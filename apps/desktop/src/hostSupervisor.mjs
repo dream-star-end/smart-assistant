@@ -14,17 +14,75 @@ export const DEFAULT_HOST_ENTRY = path.join(HERE, 'host', 'hostMain.mjs')
 const MAX_RESTARTS = 5
 const RESTART_WINDOW_MS = 10 * 60 * 1000
 
+function normalizeWorkspaceRoots(roots) {
+  if (!Array.isArray(roots)) return []
+  return roots
+    .filter((entry) => typeof entry === 'string' && entry.trim().length > 0)
+    .map((entry) => entry.trim())
+}
+
+function isIgnorableIpcError(err) {
+  if (!err || typeof err !== 'object') return false
+  const code = err.code
+  return code === 'EPIPE' || code === 'ERR_IPC_CHANNEL_CLOSED' || code === 'EBADF' || code === 'ECONNRESET'
+}
+
+export function createUtilityProcessGatewayBroker(utilityProcess) {
+  if (!utilityProcess || typeof utilityProcess.fork !== 'function') return null
+  return {
+    spawn({ entryPath, env = {}, cwd } = {}) {
+      if (typeof entryPath !== 'string' || !entryPath) {
+        const err = new Error('gateway entryPath required')
+        err.code = 'GATEWAY_ENTRY_MISSING'
+        throw err
+      }
+      const childEnv = { ...env }
+      Reflect.deleteProperty(childEnv, 'ELECTRON_RUN_AS_NODE')
+      Reflect.deleteProperty(childEnv, 'OPENCLAUDE_TRUST_BRIDGE_IP')
+      Reflect.deleteProperty(childEnv, 'OC_CONTAINER_ID')
+      Reflect.deleteProperty(childEnv, 'OC_BRIDGE_NONCE')
+      const proc = utilityProcess.fork(entryPath, [], {
+        env: childEnv,
+        cwd: cwd || undefined,
+        serviceName: 'clarvy-gateway',
+        stdio: 'pipe',
+      })
+      proc.stdout?.on?.('data', () => {})
+      proc.stderr?.on?.('data', () => {})
+      return {
+        get pid() {
+          return proc.pid ?? null
+        },
+        kill() {
+          try { proc.kill() } catch { /* */ }
+        },
+        onExit(cb) {
+          if (typeof cb !== 'function') return
+          proc.once('exit', (code) => {
+            cb({ code: typeof code === 'number' ? code : null, signal: null })
+          })
+        },
+      }
+    },
+  }
+}
+
 export function createHostSupervisor({
   execPath = process.execPath,
   hostEntry = DEFAULT_HOST_ENTRY,
   env = process.env,
   identityLoader,
   config,
+  workspacesPath,
+  workspaceRoots,
   utilityProcess,
+  gatewayBroker,
   forkImpl,
   versions = process.versions,
   onState,
   onError,
+  onHostError,
+  onGatewayState,
   onMessage,
   onFallback,
   onApprovalRequest,
@@ -38,16 +96,147 @@ export function createHostSupervisor({
   let stopped = true
   let tunnelState = TunnelState.OFFLINE
   let lastStatus = null
+  let lastError = null
   let pendingIdentity = null
-  let pendingConfig = config || null
+  let pendingConfig = config ? { ...config } : null
+  let currentWorkspaceRoots = Array.isArray(workspaceRoots)
+    ? normalizeWorkspaceRoots(workspaceRoots)
+    : Array.isArray(config?.workspaceRoots)
+      ? normalizeWorkspaceRoots(config.workspaceRoots)
+      : null
+  const effectiveWorkspacesPath = typeof workspacesPath === 'string' && workspacesPath
+    ? workspacesPath
+    : (typeof config?.workspacesPath === 'string' && config.workspacesPath ? config.workspacesPath : undefined)
+  const effectiveGatewayBroker = gatewayBroker || createUtilityProcessGatewayBroker(utilityProcess)
+  let activeGateway = null
   const restartTimes = []
   let restartTimer = null
   let stopWait = null
 
+  function killActiveGateway(reason) {
+    const current = activeGateway
+    activeGateway = null
+    if (!current) return
+    try { current.handle?.kill?.() } catch { /* */ }
+    if (reason) {
+      onGatewayState?.({ running: false, error: reason === 'stop' ? undefined : reason })
+    }
+  }
+
+  function buildStartConfig() {
+    if (!pendingConfig && !effectiveWorkspacesPath && currentWorkspaceRoots === null) return null
+    return {
+      ...(pendingConfig || {}),
+      ...(effectiveWorkspacesPath ? { workspacesPath: effectiveWorkspacesPath } : {}),
+      ...(currentWorkspaceRoots !== null ? { workspaceRoots: currentWorkspaceRoots.slice() } : {}),
+      ...(effectiveGatewayBroker ? { useGatewayBroker: true } : {}),
+    }
+  }
+
   function send(message) {
-    if (!child) return
-    if (typeof child.send === 'function') child.send(message)
-    else if (typeof child.postMessage === 'function') child.postMessage(message)
+    const target = child
+    if (!target) return false
+    if (target.connected === false || target.exitCode !== null || target.signalCode !== null || target.killed === true) {
+      return false
+    }
+    try {
+      if (typeof target.send === 'function') {
+        if (typeof target.connected === 'boolean') {
+          target.send(message, (err) => {
+            if (err && !isIgnorableIpcError(err)) {
+              onError?.({ code: err.code || 'IPC_SEND_ERROR', message: err.message || String(err) })
+            }
+          })
+        } else {
+          target.send(message)
+        }
+        return true
+      }
+      if (typeof target.postMessage === 'function') {
+        target.postMessage(message)
+        return true
+      }
+    } catch (err) {
+      if (!isIgnorableIpcError(err)) {
+        onError?.({ code: err.code || 'IPC_SEND_ERROR', message: err.message || String(err) })
+      }
+      return false
+    }
+    return false
+  }
+
+  function handleStartGateway(raw) {
+    const requestId = typeof raw.requestId === 'string' ? raw.requestId : ''
+    killActiveGateway()
+    if (!effectiveGatewayBroker || typeof effectiveGatewayBroker.spawn !== 'function') {
+      const message = 'gateway broker unavailable'
+      onGatewayState?.({ running: false, error: message })
+      send({
+        type: ElectronToHost.GATEWAY_EVENT,
+        event: 'error',
+        requestId,
+        message,
+      })
+      return
+    }
+    try {
+      const handle = effectiveGatewayBroker.spawn({
+        entryPath: raw.entryPath,
+        env: raw.env && typeof raw.env === 'object' ? raw.env : {},
+        cwd: typeof raw.cwd === 'string' && raw.cwd ? raw.cwd : undefined,
+      })
+      const entry = { requestId, handle }
+      activeGateway = entry
+      const port = Number(raw.env?.OPENCLAUDE_GATEWAY_PORT) || undefined
+      onGatewayState?.({ running: true, port })
+      send({
+        type: ElectronToHost.GATEWAY_EVENT,
+        event: 'started',
+        requestId,
+        pid: handle?.pid ?? null,
+      })
+      if (typeof handle?.onExit === 'function') {
+        handle.onExit((info = {}) => {
+          if (activeGateway === entry) activeGateway = null
+          const code = typeof info.code === 'number' ? info.code : null
+          const signal = typeof info.signal === 'string' ? info.signal : null
+          onGatewayState?.({
+            running: false,
+            port,
+            ...(code && code !== 0 ? { error: `gateway exited with code ${code}` } : {}),
+          })
+          send({
+            type: ElectronToHost.GATEWAY_EVENT,
+            event: 'exited',
+            requestId,
+            pid: handle?.pid ?? null,
+            code,
+            signal,
+          })
+        })
+      }
+    } catch (err) {
+      const message = err?.message || String(err)
+      onGatewayState?.({ running: false, error: message })
+      send({
+        type: ElectronToHost.GATEWAY_EVENT,
+        event: 'error',
+        requestId,
+        message,
+      })
+    }
+  }
+
+  function handleStopGateway(raw) {
+    const requestId = typeof raw.requestId === 'string' ? raw.requestId : ''
+    killActiveGateway('stop')
+    send({
+      type: ElectronToHost.GATEWAY_EVENT,
+      event: 'exited',
+      requestId,
+      code: 0,
+      signal: null,
+    })
   }
 
   function handleMessage(raw) {
@@ -62,9 +251,31 @@ export function createHostSupervisor({
         send({
           type: ElectronToHost.START,
           identity: pendingIdentity,
-          config: pendingConfig,
+          config: buildStartConfig(),
+        })
+      } else if (currentWorkspaceRoots !== null) {
+        send({
+          type: ElectronToHost.SET_WORKSPACE,
+          roots: currentWorkspaceRoots.slice(),
         })
       }
+      return
+    }
+    if (raw.type === HostToElectron.START_GATEWAY || raw.type === 'START_GATEWAY') {
+      handleStartGateway(raw)
+      return
+    }
+    if (raw.type === HostToElectron.STOP_GATEWAY || raw.type === 'STOP_GATEWAY') {
+      handleStopGateway(raw)
+      return
+    }
+    if (raw.type === HostToElectron.GATEWAY_STATE) {
+      onGatewayState?.({
+        running: Boolean(raw.running),
+        port: raw.port,
+        degraded: raw.degraded,
+        error: raw.error,
+      })
       return
     }
     if (raw.type === HostToElectron.STATE) {
@@ -73,16 +284,26 @@ export function createHostSupervisor({
       return
     }
     if (raw.type === HostToElectron.STARTED || raw.type === HostToElectron.STATUS) {
+      if (raw.type === HostToElectron.STARTED) lastError = null
       lastStatus = raw
       if (raw.tunnelState) {
         tunnelState = raw.tunnelState
         onState?.(tunnelState)
+      }
+      if (raw.ports?.gateway != null || raw.degraded != null) {
+        onGatewayState?.({
+          running: Boolean(raw.started),
+          port: raw.ports?.gateway,
+          degraded: Boolean(raw.degraded),
+          ...(raw.lastError ? { error: raw.lastError } : {}),
+        })
       }
       return
     }
     if (raw.type === HostToElectron.DEGRADED) {
       tunnelState = TunnelState.DEGRADED
       onState?.(tunnelState)
+      onGatewayState?.({ running: true, degraded: true, error: raw.reason })
       return
     }
     if (raw.type === HostToElectron.FALLBACK) {
@@ -92,9 +313,15 @@ export function createHostSupervisor({
       onApprovalRequest?.(raw)
     }
     if (raw.type === HostToElectron.ERROR) {
+      const normalizedError = {
+        code: typeof raw.code === 'string' && raw.code ? raw.code : 'HOST_ERROR',
+        message: typeof raw.message === 'string' && raw.message ? raw.message : 'Host error',
+      }
+      lastError = normalizedError
       onError?.(raw)
-      if (raw.code === 'HOST_RESTART_LIMIT' || raw.code === 'UPDATE_REQUIRED') {
-        onFallback?.({ reason: raw.code })
+      onHostError?.(normalizedError)
+      if (normalizedError.code === 'HOST_RESTART_LIMIT' || normalizedError.code === 'UPDATE_REQUIRED') {
+        onFallback?.({ reason: normalizedError.code })
       }
     }
     if (raw.type === HostToElectron.STOPPED && stopWait) {
@@ -115,9 +342,20 @@ export function createHostSupervisor({
     transportKind = spawned.kind
     child.stderr?.on?.('data', () => {})
     child.stdout?.on?.('data', () => {})
+    child.on?.('error', (err) => {
+      if (isIgnorableIpcError(err)) return
+      const normalizedError = {
+        code: err?.code || 'HOST_CHILD_ERROR',
+        message: err?.message || String(err),
+      }
+      lastError = normalizedError
+      onError?.(normalizedError)
+      onHostError?.(normalizedError)
+    })
     child.on('message', handleMessage)
     child.on('exit', (code, signal) => {
       if (child === spawned.child) child = null
+      killActiveGateway('host_exit')
       if (stopped) return
       const t = now()
       restartTimes.push(t)
@@ -125,7 +363,10 @@ export function createHostSupervisor({
       if (restartTimes.length > maxRestarts) {
         tunnelState = TunnelState.OFFLINE
         onState?.(tunnelState)
-        onError?.({ code: 'HOST_RESTART_LIMIT', message: 'host crashed too many times' })
+        const err = { code: 'HOST_RESTART_LIMIT', message: 'host crashed too many times' }
+        lastError = err
+        onError?.(err)
+        onHostError?.(err)
         onFallback?.({ reason: 'host_unavailable' })
         return
       }
@@ -142,9 +383,14 @@ export function createHostSupervisor({
   }
 
   function sendHello(target) {
+    if (!target || target.connected === false || target.exitCode !== null || target.killed === true) return
     try {
       if (typeof target.send === 'function') {
-        target.send({ type: ElectronToHost.HELLO, v: HOST_IPC_VERSION })
+        if (typeof target.connected === 'boolean') {
+          target.send({ type: ElectronToHost.HELLO, v: HOST_IPC_VERSION }, () => {})
+        } else {
+          target.send({ type: ElectronToHost.HELLO, v: HOST_IPC_VERSION })
+        }
       } else if (typeof target.postMessage === 'function') {
         target.postMessage({ type: ElectronToHost.HELLO, v: HOST_IPC_VERSION })
       }
@@ -153,6 +399,7 @@ export function createHostSupervisor({
 
   async function start() {
     stopped = false
+    lastError = null
     if (typeof identityLoader === 'function') {
       try {
         pendingIdentity = await identityLoader()
@@ -160,13 +407,13 @@ export function createHostSupervisor({
         pendingIdentity = null
       }
     }
-    if (!pendingConfig) pendingConfig = config || readDesktopHostConfigFromEnv(env)
+    if (!pendingConfig) pendingConfig = config ? { ...config } : readDesktopHostConfigFromEnv(env)
     spawnHost()
   }
 
   async function sendEnrollResult(identity, nextConfig) {
     pendingIdentity = identity
-    if (nextConfig) pendingConfig = nextConfig
+    if (nextConfig) pendingConfig = { ...(pendingConfig || {}), ...nextConfig }
     if (!child) {
       if (!stopped) spawnHost()
       return
@@ -174,7 +421,17 @@ export function createHostSupervisor({
     send({
       type: ElectronToHost.ENROLL_RESULT,
       identity,
-      config: pendingConfig,
+      config: buildStartConfig(),
+    })
+  }
+
+  function setWorkspace(roots) {
+    const normalized = normalizeWorkspaceRoots(roots)
+    currentWorkspaceRoots = normalized
+    pendingConfig = { ...(pendingConfig || {}), workspaceRoots: normalized }
+    return send({
+      type: ElectronToHost.SET_WORKSPACE,
+      roots: normalized,
     })
   }
 
@@ -184,30 +441,66 @@ export function createHostSupervisor({
       clearTimeout(restartTimer)
       restartTimer = null
     }
+    killActiveGateway('stop')
     const current = child
     if (!current) {
       tunnelState = TunnelState.OFFLINE
       return
     }
-    send({ type: ElectronToHost.SHUTDOWN })
-    await new Promise((resolve) => {
-      const timer = setTimeout(() => {
-        killProcessTree(current.pid)
-        try { current.kill?.('SIGKILL') } catch { /* */ }
-        resolve()
-      }, stopTimeoutMs)
-      stopWait = () => {
-        clearTimeout(timer)
-        resolve()
-      }
-      current.once('exit', () => {
-        clearTimeout(timer)
-        resolve()
+    const alreadyExited = current.exitCode !== null || current.signalCode !== null
+    if (!alreadyExited) {
+      send({ type: ElectronToHost.SHUTDOWN })
+      await new Promise((resolve) => {
+        const timer = setTimeout(() => {
+          killProcessTree(current.pid)
+          try { current.kill?.('SIGKILL') } catch { /* */ }
+          resolve()
+        }, stopTimeoutMs)
+        stopWait = () => {
+          clearTimeout(timer)
+          resolve()
+        }
+        current.once('exit', () => {
+          clearTimeout(timer)
+          resolve()
+        })
       })
-    })
+    }
+    killActiveGateway('stop')
     child = null
     tunnelState = TunnelState.OFFLINE
     stopWait = null
+  }
+
+  function sendPower(event) {
+    return send({ type: ElectronToHost.POWER_EVENT, event })
+  }
+
+  function sendApprovalResult(id, approved) {
+    return send({ type: ElectronToHost.APPROVAL_RESULT, id, approved: approved === true })
+  }
+
+  function sendApprovalResponse(resp, approvedArg) {
+    if (resp && typeof resp === 'object') {
+      return sendApprovalResult(resp.id, resp.approved === true)
+    }
+    return sendApprovalResult(resp, approvedArg)
+  }
+
+  function isRunning() {
+    return Boolean(child && !stopped)
+  }
+
+  function getStatus() {
+    return {
+      state: tunnelState,
+      running: isRunning(),
+      pid: child?.pid ?? null,
+      lastStatus,
+      lastError,
+      workspaceRoots: currentWorkspaceRoots ? currentWorkspaceRoots.slice() : [],
+      transportKind,
+    }
   }
 
   return {
@@ -216,14 +509,18 @@ export function createHostSupervisor({
     setConfig(next) {
       if (!next || typeof next !== 'object') return
       pendingConfig = { ...(pendingConfig || {}), ...next }
+      if (Array.isArray(next.workspaceRoots)) {
+        currentWorkspaceRoots = normalizeWorkspaceRoots(next.workspaceRoots)
+      }
     },
+    setWorkspace,
     sendEnrollResult,
-    sendPower(event) {
-      send({ type: ElectronToHost.POWER_EVENT, event })
-    },
-    sendApprovalResult(id, approved) {
-      send({ type: ElectronToHost.APPROVAL_RESULT, id, approved: approved === true })
-    },
+    sendPower,
+    sendPowerEvent: sendPower,
+    sendApprovalResult,
+    sendApprovalResponse,
+    getStatus,
+    isRunning,
     get state() {
       return tunnelState
     },
@@ -232,6 +529,9 @@ export function createHostSupervisor({
     },
     get lastStatus() {
       return lastStatus
+    },
+    get lastError() {
+      return lastError
     },
     get child() {
       return child

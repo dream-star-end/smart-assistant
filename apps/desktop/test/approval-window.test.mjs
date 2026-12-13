@@ -197,3 +197,37 @@ test('local renderer script binds approval buttons with textContent not innerHTM
   assert.equal(payload.deadlineAt, 120_000)
   assert.equal(payload.summary.workspaceRoot, 'C:\\w\\proj')
 })
+
+test('createPendingApprovalStore.list returns FIFO non-expired queue for race-free flush and multi-approval UI', () => {
+  let now = 1_000
+  const store = createPendingApprovalStore({ now: () => now, timeoutMs: 120_000 })
+  store.add({ id: 'op-1', kind: 'rm-rf', command: 'rm -rf a', detail: { toolName: 'Bash', workspaceRoot: 'C:\\a' } })
+  now += 500
+  store.add({ id: 'op-2', kind: 'git-push', command: 'git push --force', detail: { toolName: 'Bash', workspaceRoot: 'C:\\b' } })
+  const listed = store.list()
+  assert.equal(listed.length, 2)
+  assert.equal(listed[0].opId, 'op-1')
+  assert.equal(listed[1].opId, 'op-2')
+  assert.equal(listed[1].summary.command, 'git push --force')
+
+  now = 121_000
+  const afterFirstExpires = store.list()
+  assert.equal(afterFirstExpires.length, 1)
+  assert.equal(afterFirstExpires[0].opId, 'op-2')
+})
+
+test('local renderer supports multi-approval queue, workspace removal, DEVICE_LIMIT guidance, and live status push', () => {
+  const html = resolveLocalHostAsset('app://clarvy-local/index.html')
+  const js = resolveLocalHostAsset('app://clarvy-local/local.mjs')
+  assert.equal(html?.body.includes('id="approval"'), true)
+  assert.equal(html?.body.includes('id="approval-detail"'), true)
+  assert.equal(html?.body.includes('id="approval-queue"'), true)
+  assert.equal(html?.body.includes('id="workspace-list"'), true)
+  assert.equal(html?.body.includes('id="device-limit-card"'), true)
+  assert.equal(js?.body.includes('pendingApprovalsList'), true)
+  assert.equal(js?.body.includes('remove-workspace'), true)
+  assert.equal(js?.body.includes('onStatusChange'), true)
+  assert.equal(js?.body.includes('DEVICE_LIMIT'), true)
+  assert.equal(js?.body.includes('innerHTML'), false)
+})
+

@@ -1,5 +1,6 @@
 import { AlertCircle } from "lucide-react";
-import { type ReactNode, useMemo, useState } from "react";
+import { type ReactNode, useCallback, useMemo, useState } from "react";
+import { api, apiErrorMessage } from "../../lib/api";
 import { LazyBoundary } from "../ChunkErrorBoundary";
 import { Composer } from "../Composer";
 import { ModelSelector } from "../ModelSelector";
@@ -153,7 +154,13 @@ function AppChatSecondaryBanners(props: {
   );
 }
 
-function AppChatBannerStack(props: AppChatViewportProps & { onOpenTopUp: () => void }) {
+function AppChatBannerStack(
+  props: AppChatViewportProps & {
+    onOpenTopUp: () => void;
+    onSwitchToCloud?: () => void;
+    switchingToCloud?: boolean;
+  },
+) {
   const { views, demo, gated, chatError, connBanner, bannersExpanded, setBannersExpanded, user } = props;
   const activeBannerKinds = computeBannerKinds(props);
   const bannerCanCollapse = activeBannerKinds.length > 2;
@@ -184,6 +191,8 @@ function AppChatBannerStack(props: AppChatViewportProps & { onOpenTopUp: () => v
             banner={connBanner}
             canRetryConnect={props.canRetryConnect}
             onRetryConnect={() => props.chat.retryConnectNow()}
+            onSwitchToCloud={props.onSwitchToCloud}
+            switchingToCloud={props.switchingToCloud}
           />
         </div>
       )}
@@ -314,7 +323,10 @@ function AppChatModelSelectorSlot(props: AppChatViewportProps & { modelSwitchQuo
   );
 }
 
-function buildMobileConnBanner(props: AppChatViewportProps): ReactNode {
+function buildMobileConnBanner(
+  props: AppChatViewportProps,
+  cloudFallback?: { onSwitchToCloud?: () => void; switchingToCloud?: boolean },
+): ReactNode {
   if (props.gated || !props.connBanner || props.isMdViewport) return undefined;
   return (
     <div className="mb-2">
@@ -322,6 +334,8 @@ function buildMobileConnBanner(props: AppChatViewportProps): ReactNode {
         banner={props.connBanner}
         canRetryConnect={props.canRetryConnect}
         onRetryConnect={() => props.chat.retryConnectNow()}
+        onSwitchToCloud={cloudFallback?.onSwitchToCloud}
+        switchingToCloud={cloudFallback?.switchingToCloud}
       />
     </div>
   );
@@ -441,6 +455,23 @@ export function AppChatComposerSection(
     return null;
   }, [props.activeExpertTeam, props.agent]);
 
+  const toast = useToast();
+  const [switchingToCloud, setSwitchingToCloud] = useState(false);
+  const handleSwitchToCloud = useCallback(async () => {
+    if (demo || !props.auth || switchingToCloud) return;
+    setSwitchingToCloud(true);
+    try {
+      await api.setDesktopRoutingMode(props.auth, "cloud");
+      props.chat.retryConnectNow();
+      toast("已切回云端容器，正在重连，稍候即可继续对话", "success");
+    } catch (err) {
+      toast(apiErrorMessage(err, "切回云端失败，请稍后重试"), "error");
+    } finally {
+      setSwitchingToCloud(false);
+    }
+  }, [demo, props.auth, props.chat, switchingToCloud, toast]);
+  const onSwitchToCloud = !demo && props.auth ? () => void handleSwitchToCloud() : undefined;
+
   return (
     <div className="shrink-0 composer-safe-b">
       {!assistantMode && !demo && !gated && (
@@ -449,7 +480,11 @@ export function AppChatComposerSection(
         </LazyBoundary>
       )}
       {!assistantMode && <AppChatPinnedHud {...props} />}
-      <AppChatBannerStack {...props} />
+      <AppChatBannerStack
+        {...props}
+        onSwitchToCloud={onSwitchToCloud}
+        switchingToCloud={switchingToCloud}
+      />
       {assistantMode && props.assistant.failed && (
         <div className="mx-auto flex max-w-3xl items-center justify-center gap-2 px-4 text-meta text-muted">
           <output>暂时连不上助理</output>
@@ -489,7 +524,7 @@ export function AppChatComposerSection(
         onStop={props.stopTurn}
         disabled={gated || !props.assistant.ready}
         environmentPreparing={!assistantMode && environmentPreparing}
-        banner={buildMobileConnBanner(props)}
+        banner={buildMobileConnBanner(props, { onSwitchToCloud, switchingToCloud })}
         placeholder={
           assistantMode ? (props.assistant.ready || props.assistant.failed ? "告诉我需要处理的事…" : "正在连接助理…") : props.activeExpertTeam
             ? props.activeExpertTeam.collabMode === "swarm" && props.swarmSupported

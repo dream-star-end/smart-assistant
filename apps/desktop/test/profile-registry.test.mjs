@@ -10,8 +10,10 @@ import {
   parseOpenClaudeDeepLink,
 } from '../src/desktop-protocol.mjs'
 import {
+  establishNativeWebSession,
   exchangeNativeOAuthCode,
   refreshNativeProductAccessToken,
+  resolveActiveProductAccessToken,
 } from '../src/productAccessToken.mjs'
 import {
   AUTH_FLOW_TTL_MS,
@@ -31,9 +33,11 @@ import {
 import {
   BUILTIN_PROD_INSTANCE_UID,
   PINNED_APP_ORIGIN,
+  PINNED_APP_URL,
   ProfileOriginRegistry,
   classifyTopLevelNavigation,
   isPinnedOrigin,
+  resolveStartUrl,
   validateProfileOrigin,
 } from '../src/security-policy.mjs'
 
@@ -485,3 +489,121 @@ test('createSafeStorageSecureStore: encrypted round-trip, CAS deleteIfEquals, an
   assert.equal(await store.get(k1), null)
   assert.deepEqual(await store.keys(), [k2])
 })
+
+test('resolveStartUrl honors active registered HTTPS profile in packaged mode and fails closed on non-HTTPS', () => {
+  const r = new ProfileOriginRegistry()
+  r.register('dogfood', DOGFOOD_ORIGIN)
+  r.setActive('dogfood')
+  assert.equal(
+    resolveStartUrl({ isPackaged: true, devUrl: 'http://localhost:5173/evil', registry: r }),
+    `${DOGFOOD_ORIGIN}/`,
+  )
+  assert.equal(resolveStartUrl({ isPackaged: false, registry: r }), `${DOGFOOD_ORIGIN}/`)
+
+  // Loopback HTTP profile is allowed in dev mode but rejected (fail-closed to PINNED_APP_URL) in packaged mode
+  r.register('local-dev', 'http://127.0.0.1:8787')
+  r.setActive('local-dev')
+  assert.equal(resolveStartUrl({ isPackaged: true, registry: r }), PINNED_APP_URL)
+  assert.equal(resolveStartUrl({ isPackaged: false, registry: r }), 'http://127.0.0.1:8787/')
+})
+
+test('establishNativeWebSession posts to /api/auth/native/web-session with 3 headers and falls back only on 404', async () => {
+  const calls = []
+  const okRes = await establishNativeWebSession({
+    origin: DOGFOOD_ORIGIN,
+    accessToken: 'jwt-abc',
+    refreshToken: 'rt-xyz',
+    fetchImpl: async (url, init) => {
+      calls.push({ url, headers: init.headers })
+      return { ok: true, status: 200 }
+    },
+  })
+  assert.equal(okRes.ok, true)
+  assert.equal(okRes.endpoint, 'native-web-session')
+  assert.equal(calls.length, 1)
+  assert.equal(calls[0].url, `${DOGFOOD_ORIGIN}/api/auth/native/web-session`)
+  assert.equal(calls[0].headers['x-openclaude-client-mode'], 'native')
+  assert.equal(calls[0].headers.authorization, 'Bearer jwt-abc')
+  assert.equal(calls[0].headers['x-openclaude-refresh-token'], 'rt-xyz')
+
+  // 404 falls back to legacy /api/auth/session
+  const fallbackCalls = []
+  const fbRes = await establishNativeWebSession({
+    origin: DOGFOOD_ORIGIN,
+    accessToken: 'jwt-abc',
+    refreshToken: 'rt-xyz',
+    fetchImpl: async (url, init) => {
+      fallbackCalls.push({ url, headers: init.headers })
+      if (url.endsWith('/api/auth/native/web-session')) return { ok: false, status: 404 }
+      return { ok: true, status: 200 }
+    },
+  })
+  assert.equal(fbRes.ok, true)
+  assert.equal(fbRes.endpoint, 'legacy-session')
+  assert.equal(fallbackCalls.length, 2)
+  assert.equal(fallbackCalls[1].url, `${DOGFOOD_ORIGIN}/api/auth/session`)
+
+  // 401 does NOT fall back
+  const authFailCalls = []
+  const failRes = await establishNativeWebSession({
+    origin: DOGFOOD_ORIGIN,
+    accessToken: 'jwt-bad',
+    refreshToken: 'rt-bad',
+    fetchImpl: async (url) => {
+      authFailCalls.push(url)
+      return { ok: false, status: 401 }
+    },
+  })
+  assert.equal(failRes.ok, false)
+  assert.equal(authFailCalls.length, 1)
+})
+
+test('resolveActiveProductAccessToken prefers native refresh token renewal and falls back to cookie refresh', async () => {
+  const r = registry()
+  r.setActive('dogfood-sg')
+  const uid = r.instanceUidOf('dogfood-sg')
+  const store = createMemorySecureStore()
+  const key = secureRefreshTokenKey('dogfood-sg', '99', uid, DOGFOOD_ORIGIN)
+  await store.set(key, 'RT-INITIAL')
+
+  const nativeRes = await resolveActiveProductAccessToken({
+    registry: r,
+    profileId: 'dogfood-sg',
+    userId: '99',
+    secureStore: store,
+    nativeFetch: async (url, init) => {
+      assert.equal(url, `${DOGFOOD_ORIGIN}/api/auth/refresh`)
+      assert.equal(init.headers['x-openclaude-client-mode'], 'native')
+      assert.equal(init.headers['x-openclaude-refresh-token'], 'RT-INITIAL')
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({ access_token: 'jwt-rotated', refresh_token: 'RT-ROTATED' }),
+      }
+    },
+    sessionFetch: async () => assert.fail('should not fall back to cookie when native succeeds'),
+  })
+  assert.equal(nativeRes.ok, true)
+  assert.equal(nativeRes.channel, 'native')
+  assert.equal(nativeRes.accessToken, 'jwt-rotated')
+  assert.equal(await store.get(key), 'RT-ROTATED')
+
+  // Without native userId, falls back to cookie session fetch
+  const cookieRes = await resolveActiveProductAccessToken({
+    registry: r,
+    profileId: 'dogfood-sg',
+    secureStore: store,
+    sessionFetch: async (url) => {
+      assert.equal(url, `${DOGFOOD_ORIGIN}/api/auth/refresh`)
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({ access_token: 'jwt-cookie' }),
+      }
+    },
+  })
+  assert.equal(cookieRes.ok, true)
+  assert.equal(cookieRes.channel, 'cookie')
+  assert.equal(cookieRes.accessToken, 'jwt-cookie')
+})
+

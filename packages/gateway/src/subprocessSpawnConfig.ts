@@ -16,8 +16,8 @@ import {
   parseTraceIdCandidate,
 } from '@openclaude/protocol'
 import type { IdentityCompatRuntimeContext } from '@openclaude/storage'
-import { existsSync } from 'node:fs'
-import { isAbsolute, resolve } from 'node:path'
+import { existsSync, statSync } from 'node:fs'
+import { dirname, isAbsolute, join, resolve } from 'node:path'
 import type { McpServerConfig, OpenClaudeConfig } from '@openclaude/storage'
 import { resolveHostStaticProviderEnv } from './hostStaticProviders.js'
 import type { ServiceTier, StaticProviderKeys } from '@openclaude/protocol'
@@ -369,12 +369,72 @@ export function buildCcbSpawnProcessEnv(
  * oauth-direct explicitly deletes CLAUDE_CODE_SUBAGENT_MODEL so a leftover
  * host pin cannot override Anthropic Haiku.
  */
+/**
+ * Probe common Windows Git Bash installations (skipping WSL `System32\bash.exe`).
+ * Purely injectable (`probeFile`) so tests on Linux can exercise Win32 discovery.
+ */
+export function resolveWindowsGitBashPath(
+  env: NodeJS.ProcessEnv = process.env,
+  opts?: { readonly probeFile?: (p: string) => boolean },
+): string | null {
+  const probe = opts?.probeFile ?? existsSync
+  const explicit = env.CLAUDE_CODE_GIT_BASH_PATH?.trim()
+  if (explicit) return explicit
+  const seen = new Set<string>()
+  const candidates: string[] = []
+  const add = (p: string | undefined) => {
+    if (!p) return
+    const trimmed = p.trim()
+    if (!trimmed) return
+    const key = trimmed.toLowerCase()
+    if (seen.has(key)) return
+    seen.add(key)
+    candidates.push(trimmed)
+  }
+  const pf = env.ProgramFiles?.trim()
+  if (pf) {
+    add(join(pf, 'Git', 'bin', 'bash.exe'))
+    add(join(pf, 'Git', 'usr', 'bin', 'bash.exe'))
+  }
+  const pf86 = env['ProgramFiles(x86)']?.trim()
+  if (pf86) {
+    add(join(pf86, 'Git', 'bin', 'bash.exe'))
+    add(join(pf86, 'Git', 'usr', 'bin', 'bash.exe'))
+  }
+  const localAppData = env.LOCALAPPDATA?.trim()
+  if (localAppData) {
+    add(join(localAppData, 'Programs', 'Git', 'bin', 'bash.exe'))
+    add(join(localAppData, 'Programs', 'Git', 'usr', 'bin', 'bash.exe'))
+  }
+  const userProfile = env.USERPROFILE?.trim()
+  if (userProfile) {
+    add(join(userProfile, 'scoop', 'apps', 'git', 'current', 'bin', 'bash.exe'))
+    add(join(userProfile, 'scoop', 'apps', 'git', 'current', 'usr', 'bin', 'bash.exe'))
+  }
+  add('C:\\Program Files\\Git\\bin\\bash.exe')
+  add('C:\\Program Files\\Git\\usr\\bin\\bash.exe')
+  add('C:\\Program Files (x86)\\Git\\bin\\bash.exe')
+  const pathVal = env.PATH || env.Path || ''
+  for (const dir of pathVal.split(';')) {
+    const trimmedDir = dir.trim()
+    if (!trimmedDir) continue
+    if (/\\system32(?:\\|$)/i.test(trimmedDir)) continue
+    add(join(trimmedDir, 'bash.exe'))
+  }
+  for (const candidate of candidates) {
+    if (probe(candidate)) return candidate
+  }
+  return null
+}
+
 export function finalizeCcbSpawnEnv(input: {
   source?: NodeJS.ProcessEnv
   providerEnv: Record<string, string>
   routing: 'host-static' | 'oauth-direct' | 'settings-default'
   assistantOrchestrator?: boolean
   sessionKey?: string
+  platform?: NodeJS.Platform
+  probeFile?: (p: string) => boolean
 }): NodeJS.ProcessEnv {
   const source = input.source ?? process.env
   const env: NodeJS.ProcessEnv = {
@@ -396,6 +456,12 @@ export function finalizeCcbSpawnEnv(input: {
   if (input.assistantOrchestrator ?? isRegisteredAssistantOrchestrator(input.sessionKey)) {
     env.ENABLE_SEARCH_EXTRA_TOOLS = 'false'
     env.CLAUDE_CODE_DISABLE_ADVISOR_TOOL = '1'
+  }
+  if ((input.platform ?? process.platform) === 'win32' && !env.CLAUDE_CODE_GIT_BASH_PATH?.trim()) {
+    const detected = resolveWindowsGitBashPath(env, { probeFile: input.probeFile })
+    if (detected) {
+      env.CLAUDE_CODE_GIT_BASH_PATH = detected
+    }
   }
   return env
 }
@@ -1214,19 +1280,75 @@ export interface CcbCliArgsInput {
  * permissions.ts fires before any ask result is ever produced for them.
  */
 
+export interface ClaudeCodeLaunch {
+  binaryDir: string
+  entry: string
+  runtime: 'bun' | 'node' | 'direct'
+  command?: string
+}
+
+const SCRIPT_FILE_EXT_RE = /\.(?:m?js|cjs|tsx?)$/i
+const PLAIN_JS_EXT_RE = /\.(?:m?js|cjs)$/i
+const DIRECT_EXE_EXT_RE = /\.(?:exe|cmd|bat)$/i
+
+function isExistingRegularFile(filePath: string): boolean {
+  try {
+    return statSync(filePath).isFile()
+  } catch {
+    return false
+  }
+}
+
 export function resolveClaudeCodeLaunch(
   config: OpenClaudeConfig,
   env: NodeJS.ProcessEnv = process.env,
-): { binaryDir: string; entry: string; runtime: 'bun' | 'node' } {
+): ClaudeCodeLaunch {
   const pathRaw = env.OPENCLAUDE_CLAUDE_CODE_PATH?.trim() || config.auth.claudeCodePath
-  const binaryDir = resolve(pathRaw)
-  const entryRaw =
-    env.OPENCLAUDE_CLAUDE_CODE_ENTRY?.trim() ||
-    config.auth.claudeCodeEntry ||
-    'src/entrypoints/cli.tsx'
+  const resolvedPath = resolve(pathRaw)
+  const explicitEntry = env.OPENCLAUDE_CLAUDE_CODE_ENTRY?.trim()
+  const explicitRuntime = env.OPENCLAUDE_CLAUDE_CODE_RUNTIME?.trim()
+
+  if (!explicitEntry) {
+    const isScriptExt = SCRIPT_FILE_EXT_RE.test(resolvedPath)
+    const isExeExt = DIRECT_EXE_EXT_RE.test(resolvedPath)
+    const isFile = isExistingRegularFile(resolvedPath)
+
+    if (
+      (isExeExt || (isFile && !isScriptExt)) &&
+      explicitRuntime !== 'node' &&
+      explicitRuntime !== 'bun'
+    ) {
+      return {
+        binaryDir: dirname(resolvedPath),
+        entry: '',
+        runtime: 'direct',
+        command: resolvedPath,
+      }
+    }
+
+    if (isScriptExt) {
+      const runtime: 'bun' | 'node' =
+        explicitRuntime === 'node'
+          ? 'node'
+          : explicitRuntime === 'bun'
+            ? 'bun'
+            : PLAIN_JS_EXT_RE.test(resolvedPath)
+              ? 'node'
+              : config.auth.claudeCodeRuntime === 'node'
+                ? 'node'
+                : 'bun'
+      return {
+        binaryDir: dirname(resolvedPath),
+        entry: resolvedPath,
+        runtime,
+      }
+    }
+  }
+
+  const binaryDir = resolvedPath
+  const entryRaw = explicitEntry || config.auth.claudeCodeEntry || 'src/entrypoints/cli.tsx'
   const entry = isAbsolute(entryRaw) ? entryRaw : resolve(binaryDir, entryRaw)
-  const runtimeRaw =
-    env.OPENCLAUDE_CLAUDE_CODE_RUNTIME?.trim() || config.auth.claudeCodeRuntime || 'bun'
+  const runtimeRaw = explicitRuntime || config.auth.claudeCodeRuntime || 'bun'
   const runtime: 'bun' | 'node' = runtimeRaw === 'node' ? 'node' : 'bun'
   return { binaryDir, entry, runtime }
 }
@@ -1248,10 +1370,19 @@ export function buildCcbCliArgs(input: CcbCliArgsInput): string[] {
     settingsFile,
     structuredOutputSchema,
   } = input
+  const runtimePrefix: string[] =
+    runtime === 'direct' || !entry
+      ? []
+      : [
+          ...(runtime === 'bun'
+            ? ['run']
+            : !PLAIN_JS_EXT_RE.test(entry) && Number(process.versions.node.split('.')[0]) >= 22
+              ? ['--experimental-strip-types']
+              : []),
+          entry,
+        ]
   const args: string[] = [
-    ...(runtime === 'bun' ? ['run']
-      : Number(process.versions.node.split('.')[0]) >= 22 ? ['--experimental-strip-types'] : []),
-    entry,
+    ...runtimePrefix,
     '-p',
     '--input-format=stream-json',
     '--output-format=stream-json',

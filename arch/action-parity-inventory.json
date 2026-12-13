@@ -1,9 +1,9 @@
 {
   "schemaVersion": 1,
   "summary": {
-    "totalEntries": 565,
+    "totalEntries": 570,
     "bySurface": {
-      "http_commercial": 368,
+      "http_commercial": 373,
       "http_org": 40,
       "system_operation": 52,
       "gateway_bridge": 105
@@ -11,7 +11,7 @@
     "byCoverageStatus": {
       "full": 85,
       "partial": 74,
-      "manual_l3": 62,
+      "manual_l3": 67,
       "exempt_internal": 12,
       "unresolved": 332
     },
@@ -19,7 +19,7 @@
       "readable": 80,
       "direct_writable": 23,
       "confirm_required": 23,
-      "manual_only": 95,
+      "manual_only": 100,
       "exempt": 12,
       "unverified": 332
     },
@@ -3966,6 +3966,51 @@
       "targetMilestone": "P3"
     },
     {
+      "actionKey": "http_commercial:GET:/api/desktop/devices",
+      "sourceSurface": "http_commercial",
+      "method": "GET",
+      "canonicalPath": "/api/desktop/devices",
+      "operationIds": [],
+      "subAction": null,
+      "businessHandler": "handleDesktopDevicesList",
+      "authoritativePolicyId": "policy.auth.session.read",
+      "coverageStatus": "manual_l3",
+      "businessCapability": "manual_only",
+      "criticalDomain": false,
+      "owner": "auth-security",
+      "targetMilestone": "P3"
+    },
+    {
+      "actionKey": "http_commercial:GET:/api/desktop/releases/latest",
+      "sourceSurface": "http_commercial",
+      "method": "GET",
+      "canonicalPath": "/api/desktop/releases/latest",
+      "operationIds": [],
+      "subAction": null,
+      "businessHandler": "handleDesktopReleasesLatest",
+      "authoritativePolicyId": "policy.auth.session.read",
+      "coverageStatus": "manual_l3",
+      "businessCapability": "manual_only",
+      "criticalDomain": false,
+      "owner": "auth-security",
+      "targetMilestone": "P3"
+    },
+    {
+      "actionKey": "http_commercial:GET:/api/desktop/releases/latest.yml",
+      "sourceSurface": "http_commercial",
+      "method": "GET",
+      "canonicalPath": "/api/desktop/releases/latest.yml",
+      "operationIds": [],
+      "subAction": null,
+      "businessHandler": "handleDesktopReleasesLatestYml",
+      "authoritativePolicyId": "policy.auth.session.read",
+      "coverageStatus": "manual_l3",
+      "businessCapability": "manual_only",
+      "criticalDomain": false,
+      "owner": "auth-security",
+      "targetMilestone": "P3"
+    },
+    {
       "actionKey": "http_commercial:GET:/api/desktop/runtime-manifest",
       "sourceSurface": "http_commercial",
       "method": "GET",
@@ -6237,6 +6282,21 @@
       "targetMilestone": "P3"
     },
     {
+      "actionKey": "http_commercial:POST:/api/auth/native/web-session",
+      "sourceSurface": "http_commercial",
+      "method": "POST",
+      "canonicalPath": "/api/auth/native/web-session",
+      "operationIds": [],
+      "subAction": null,
+      "businessHandler": "handleNativeWebSession",
+      "authoritativePolicyId": "policy.auth.session.manual_l3",
+      "coverageStatus": "manual_l3",
+      "businessCapability": "manual_only",
+      "criticalDomain": false,
+      "owner": "auth-security",
+      "targetMilestone": "P3"
+    },
+    {
       "actionKey": "http_commercial:POST:/api/auth/oauth/exchange",
       "sourceSurface": "http_commercial",
       "method": "POST",
@@ -6503,6 +6563,21 @@
       "operationIds": [],
       "subAction": null,
       "businessHandler": "handleDesktopRevoke",
+      "authoritativePolicyId": "policy.auth.session.manual_l3",
+      "coverageStatus": "manual_l3",
+      "businessCapability": "manual_only",
+      "criticalDomain": false,
+      "owner": "auth-security",
+      "targetMilestone": "P3"
+    },
+    {
+      "actionKey": "http_commercial:POST:/api/desktop/routing-mode",
+      "sourceSurface": "http_commercial",
+      "method": "POST",
+      "canonicalPath": "/api/desktop/routing-mode",
+      "operationIds": [],
+      "subAction": null,
+      "businessHandler": "handleDesktopRoutingMode",
       "authoritativePolicyId": "policy.auth.session.manual_l3",
       "coverageStatus": "manual_l3",
       "businessCapability": "manual_only",

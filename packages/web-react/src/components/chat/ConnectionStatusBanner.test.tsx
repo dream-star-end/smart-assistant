@@ -1,7 +1,7 @@
 import "@testing-library/jest-dom/vitest";
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { ConnectionStatusBanner } from "./ConnectionStatusBanner";
+import { ConnectionStatusBanner, isDesktopOfflineBanner } from "./ConnectionStatusBanner";
 
 afterEach(() => {
   cleanup();
@@ -54,5 +54,50 @@ describe("ConnectionStatusBanner", () => {
 
     fireEvent.click(retryBtn);
     expect(onRetry).toHaveBeenCalledTimes(1);
+  });
+
+  it("desktop_offline（即使首连为 info 态）渲染高质感警告恢复横幅与一键切回云端按钮", () => {
+    const onSwitchToCloud = vi.fn();
+    const onRetry = vi.fn();
+    const banner = { tone: "info" as const, text: "桌面端未在线 · 5 秒后重试…" };
+    expect(isDesktopOfflineBanner(banner)).toBe(true);
+    expect(isDesktopOfflineBanner({ tone: "warning", text: "4 秒后重连…" })).toBe(false);
+
+    render(
+      <ConnectionStatusBanner
+        banner={banner}
+        canRetryConnect
+        onRetryConnect={onRetry}
+        onSwitchToCloud={onSwitchToCloud}
+      />,
+    );
+
+    const alert = screen.getByRole("alert");
+    expect(alert).toHaveAttribute("data-variant", "card");
+    expect(alert).toHaveAttribute("data-tone", "warning");
+    expect(alert).toHaveAttribute("data-desktop-offline", "true");
+    expect(alert).toHaveTextContent("桌面端未在线 · 5 秒后重试…");
+
+    const switchBtn = screen.getByRole("button", {
+      name: /本地电脑已离线 · 切回云端继续对话/,
+    });
+    fireEvent.click(switchBtn);
+    expect(onSwitchToCloud).toHaveBeenCalledTimes(1);
+
+    fireEvent.click(screen.getByRole("button", { name: "立即重连" }));
+    expect(onRetry).toHaveBeenCalledTimes(1);
+  });
+
+  it("切回云端进行中按钮禁用并显示切换中文案", () => {
+    render(
+      <ConnectionStatusBanner
+        banner={{ tone: "warning", text: "桌面端未在线" }}
+        onSwitchToCloud={() => {}}
+        switchingToCloud
+      />,
+    );
+
+    const switchBtn = screen.getByRole("button", { name: /正在切回云端/ });
+    expect(switchBtn).toBeDisabled();
   });
 });

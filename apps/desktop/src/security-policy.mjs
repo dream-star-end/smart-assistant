@@ -581,11 +581,22 @@ function protectWindowsReservedName(value) {
 }
 
 /**
- * Packaged builds always use the production origin. Development overrides fail closed and are
- * limited to explicit loopback hostnames; no DNS names that merely resolve to loopback are trusted.
+ * Packaged builds follow the active registered profile origin (strict HTTPS + registered profile
+ * whitelist; fail-closed to PINNED_APP_URL). Development overrides fail closed and are limited to
+ * explicit loopback hostnames; no DNS names that merely resolve to loopback are trusted.
  */
-export function resolveStartUrl({ isPackaged, devUrl } = {}) {
-  if (isPackaged || devUrl == null || devUrl === '') return PINNED_APP_URL
+export function resolveStartUrl({ isPackaged, devUrl, registry = defaultProfileOriginRegistry } = {}) {
+  if (isPackaged || devUrl == null || devUrl === '') {
+    const activeOrigin = typeof registry?.activeOrigin === 'string' ? registry.activeOrigin : ''
+    if (activeOrigin && registry?.hasOrigin?.(activeOrigin) === true) {
+      const canonical = validateProfileOrigin(activeOrigin)
+      const parsed = canonical ? parseUrl(canonical) : null
+      if (parsed && (!isPackaged || parsed.protocol === 'https:')) {
+        return `${canonical}/`
+      }
+    }
+    return PINNED_APP_URL
+  }
 
   const url = parseUrl(devUrl)
   if (

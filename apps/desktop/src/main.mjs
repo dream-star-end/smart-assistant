@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { stat, writeFile } from 'node:fs/promises'
+import { mkdir, rename, rm, stat, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -53,8 +53,10 @@ import {
   findOpenClaudeUrlInArgv,
 } from './desktop-protocol.mjs'
 import { DownloadRegistry, taskbarProgressState } from './download-registry.mjs'
+import { fetchClientBootstrap } from './clientBootstrap.mjs'
 import {
   createEnrollmentController,
+  enrollPlatformName,
   LOCAL_HOST_PARTITION,
   LOCAL_HOST_URL,
   registerLocalHostProtocol,
@@ -77,7 +79,6 @@ import {
 import { runLocalHostSmoke } from './localHostSmoke.mjs'
 import { createSmokeRunner } from './smokeRunner.mjs'
 import { createHostLogger, resolveLogsDirectory } from './host/log.mjs'
-import { createApprovalController } from './host/workspace/approval.mjs'
 import {
   APPROVAL_PENDING_CHANNEL,
   createPendingApprovalStore,
@@ -88,6 +89,8 @@ import { createLocalModeController, LocalMode } from './localMode.mjs'
 import { createPowerEventBridge } from './powerEvents.mjs'
 import {
   IPC_CHANNELS,
+  LOCAL_STATUS_CHANNEL,
+  SHELL_INVOKE_CHANNELS,
   createLocalHostIpcHandler,
   isTrustedShellEvent,
   parseShellCommand,
@@ -95,8 +98,9 @@ import {
 import { permissionDecision } from './permission-adapter.mjs'
 import {
   createSessionCookieFetch,
+  establishNativeWebSession,
   exchangeNativeOAuthCode,
-  refreshProductAccessToken,
+  resolveActiveProductAccessToken,
 } from './productAccessToken.mjs'
 import {
   AuthFlowRegistry,
@@ -106,6 +110,7 @@ import {
   createSafeStorageSecureStore,
   profilePartition,
   resolveProductPartition,
+  secureRefreshTokenKey,
 } from './profileRegistry.mjs'
 import {
   PRODUCT_PARTITION,
@@ -116,6 +121,7 @@ import {
 } from './product-view.mjs'
 import {
   PINNED_APP_ORIGIN,
+  ProfileOriginRegistry,
   classifyDownload,
   classifyTopLevelNavigation,
   classifyWindowOpen,
@@ -126,15 +132,19 @@ import {
   isPinnedOrigin,
   resolveStartUrl,
   sanitizeWindowsFilename,
+  validateProfileOrigin,
 } from './security-policy.mjs'
 import {
   canFocusProduct,
   canOpenDownloads,
   canOpenMoreMenu,
+  canOpenSettings,
   normalizeShellMode,
   shellModeAfterDownloadsClose,
+  shellModeAfterSettingsClose,
   shouldShowProduct,
 } from './shell-mode.mjs'
+import { checkForDesktopUpdate } from './updateChecker.mjs'
 import {
   SHELL_ORIGIN,
   SHELL_URL,
@@ -205,14 +215,21 @@ let desktopTrayApi = null
 let isQuitting = false
 let pendingDeepLinkTarget = null
 let localHostWindow = null
+let localHostWindowLoaded = false
 let enrollmentController = null
 let localHostIpcHandler = null
 let workspaceStore = null
-let approvalController = null
 let desktopBootstrapState = null
+let clientBootstrapState = null
+let latestUpdateState = null
+let hostUpdateRequired = false
+let lastHostError = null
+let lastGatewayState = null
 const pendingApprovals = createPendingApprovalStore()
 const profileOriginRegistry = defaultProfileOriginRegistry
 const authFlowRegistry = new AuthFlowRegistry({ registry: profileOriginRegistry })
+const profileMeta = new Map([['prod', { name: '生产版', deployEnv: 'prod' }]])
+const lastNativeUserIdByProfile = new Map()
 let profileCredentialStore = null
 let nativeAuthController = null
 
@@ -222,6 +239,121 @@ function activeProductPartition() {
 
 function partitionForProfile(profileId, instanceUid) {
   return profileId === 'prod' ? PRODUCT_PARTITION : profilePartition(profileId, instanceUid)
+}
+
+function activePublicOrigin() {
+  if (!app.isPackaged && process.env.OPENCLAUDE_DESKTOP_DEV_URL) {
+    return publicOriginFromProductUrl(process.env.OPENCLAUDE_DESKTOP_DEV_URL, {
+      isPackaged: false,
+    })
+  }
+  return profileOriginRegistry.activeOrigin || PINNED_APP_ORIGIN
+}
+
+function describeProfile(entry) {
+  if (!entry) return null
+  const meta = profileMeta.get(entry.id)
+  return {
+    id: entry.id,
+    name: meta?.name || (entry.id === 'prod' ? '生产版' : entry.id),
+    origin: entry.origin,
+    deployEnv: meta?.deployEnv || (entry.id === 'prod' ? 'prod' : 'custom'),
+    builtin: entry.builtin === true,
+    active: entry.active === true,
+  }
+}
+
+function listProfilesForShell() {
+  return profileOriginRegistry.list().map(describeProfile).filter(Boolean)
+}
+
+function activeProfileForShell() {
+  return describeProfile(profileOriginRegistry.getProfile(profileOriginRegistry.activeProfileId)) || {
+    id: 'prod',
+    name: '生产版',
+    origin: PINNED_APP_ORIGIN,
+    deployEnv: 'prod',
+    builtin: true,
+    active: true,
+  }
+}
+
+export function applyAutoLaunchSetting(
+  enabled,
+  { appImpl = app, isPackaged = app.isPackaged } = {},
+) {
+  if (isPackaged !== true || typeof appImpl?.setLoginItemSettings !== 'function') {
+    return { applied: false, enabled: enabled === true }
+  }
+  try {
+    appImpl.setLoginItemSettings({ openAtLogin: enabled === true })
+    return { applied: true, enabled: enabled === true }
+  } catch (error) {
+    console.warn('[windows] setLoginItemSettings failed:', error instanceof Error ? error.message : error)
+    return { applied: false, enabled: enabled === true }
+  }
+}
+
+async function restorePersistedProfiles() {
+  if (!desktopSettingsStore) return
+  const persistedBindings = desktopSettingsStore.profileBindings
+  if (persistedBindings.length > 0) {
+    try {
+      profileOriginRegistry.loadPersistedBindings(persistedBindings)
+    } catch (error) {
+      console.warn(
+        '[windows] persisted profile bindings rejected:',
+        error instanceof Error ? error.message : String(error),
+      )
+    }
+  }
+
+  let needsSync = false
+  const updatedProfiles = []
+  for (const entry of desktopSettingsStore.customProfiles) {
+    try {
+      const canonical = profileOriginRegistry.register(entry.id, entry.origin, {
+        instanceUid: entry.instanceUid,
+        restore: Boolean(entry.instanceUid),
+      })
+      const assignedUid = profileOriginRegistry.instanceUidOf(entry.id)
+      profileMeta.set(entry.id, {
+        name: entry.name || entry.id,
+        deployEnv: entry.deployEnv || 'custom',
+      })
+      if (assignedUid !== entry.instanceUid || canonical !== entry.origin) {
+        needsSync = true
+      }
+      updatedProfiles.push({
+        ...entry,
+        origin: canonical,
+        instanceUid: assignedUid,
+      })
+    } catch (error) {
+      needsSync = true
+      console.warn(
+        '[windows] skipped persisted custom profile:',
+        entry.id,
+        error instanceof Error ? error.message : String(error),
+      )
+    }
+  }
+
+  const desiredActiveId = desktopSettingsStore.activeProfileId
+  if (profileOriginRegistry.hasProfile(desiredActiveId)) {
+    profileOriginRegistry.setActive(desiredActiveId)
+  } else {
+    profileOriginRegistry.setActive('prod')
+    needsSync = true
+  }
+
+  if (needsSync) {
+    await desktopSettingsStore.update({
+      customProfiles: updatedProfiles,
+      activeProfileId: profileOriginRegistry.activeProfileId,
+      profileBindings: profileOriginRegistry.exportPersistedBindings(),
+    })
+  }
 }
 
 function ensureProfileCredentialStore() {
@@ -259,17 +391,32 @@ function ensureNativeAuthController() {
     fetchImpl: (url, init) => net.fetch(url, init),
     openExternal: (url) => openExternal(url),
     onSessionAccessToken: async (exchanged) => {
-      // Inject returned access_token into the profile's isolated session partition & host supervisor.
+      if (exchanged?.profileId && exchanged?.userId) {
+        lastNativeUserIdByProfile.set(exchanged.profileId, String(exchanged.userId))
+      }
+      // Establish embedded WebView HttpOnly session via POST /api/auth/native/web-session
+      // (with automatic 404 fallback to legacy POST /api/auth/session) without rotating native RT.
       try {
         const targetPartition = partitionForProfile(exchanged.profileId, exchanged.instanceUid)
         const targetSession = session.fromPartition(targetPartition)
         const sessionFetch = createSessionCookieFetch(targetSession)
-        await sessionFetch(`${exchanged.origin}/api/auth/session`, {
-          method: 'POST',
-          headers: {
-            accept: 'application/json',
-            authorization: `Bearer ${exchanged.accessToken}`,
-          },
+        let refreshToken = ''
+        try {
+          const key = secureRefreshTokenKey(
+            exchanged.profileId,
+            exchanged.userId,
+            exchanged.instanceUid,
+            exchanged.origin,
+          )
+          refreshToken = (await ensureProfileCredentialStore().get(key)) || ''
+        } catch {
+          refreshToken = ''
+        }
+        await establishNativeWebSession({
+          origin: exchanged.origin,
+          accessToken: exchanged.accessToken,
+          refreshToken,
+          fetchImpl: sessionFetch,
         })
       } catch (error) {
         console.warn(
@@ -290,12 +437,17 @@ function ensureNativeAuthController() {
     onAuthError: (err) => {
       console.warn('[windows] native oauth exchange failed:', err?.error || err?.status)
     },
-    onNavigate: (landing) => {
+    onNavigate: (landing, exchanged) => {
+      const targetUrl =
+        exchanged?.kind === 'session' && exchanged?.origin
+          ? `${exchanged.origin}/?native_login=1`
+          : landing
       if (productWebContents && !productWebContents.isDestroyed()) {
-        void loadProductUrl(landing)
+        if (shellMode === 'settings') setShellMode('toolbar', { focusProductOnToolbar: true })
+        void loadProductUrl(targetUrl)
         showMainWindow()
       } else {
-        pendingDeepLinkTarget = landing
+        pendingDeepLinkTarget = targetUrl
         if (!smokeTest) void ensureNormalMainWindow()
       }
     },
@@ -340,24 +492,42 @@ function ensureWorkspaceStore() {
 
 async function applyWorkspaceRoot(rootPath) {
   const result = await ensureWorkspaceStore().setWorkspace(rootPath)
-  if (result.ok && result.path) {
-    void snapshotWorkspace(result.path).then((snap) => {
-      if (snap.warning) console.warn('[windows] git snapshot:', snap.warning)
-    })
+  if (result.ok) {
+    hostSupervisor?.setWorkspace?.(result.roots || [])
+    if (result.path) {
+      void snapshotWorkspace(result.path).then((snap) => {
+        if (snap.warning) console.warn('[windows] git snapshot:', snap.warning)
+      })
+    }
+    void pushLocalHostStatus()
   }
   return result
 }
 
-function ensureApprovalController() {
-  if (approvalController) return approvalController
-  approvalController = createApprovalController({
-    prompt: async () => {
-      const win = ensureLocalHostWindow()
-      if (isAlive(win)) win.show()
-    },
-    audit: (entry) => ensureAppLogger().info(entry.event, { id: entry.id, reason: entry.reason }),
-  })
-  return approvalController
+async function removeWorkspaceRoot(rootPath) {
+  if (typeof rootPath !== 'string' || rootPath.trim().length === 0) {
+    return { ok: false, error: 'invalid-path' }
+  }
+  const store = ensureWorkspaceStore()
+  const current = await store.getRoots()
+  const needle = rootPath.trim().toLowerCase()
+  const nextRoots = current.filter((entry) => entry.trim().toLowerCase() !== needle)
+  const target = store.filePath
+  const temporaryPath = `${target}.tmp-${process.pid}-${Date.now()}`
+  const body = `${JSON.stringify({ version: 1, roots: nextRoots }, null, 2)}\n`
+  await mkdir(path.dirname(target), { recursive: true })
+  try {
+    await writeFile(temporaryPath, body, { encoding: 'utf8', mode: 0o600 })
+    await rename(temporaryPath, target)
+  } catch (error) {
+    await rm(temporaryPath, { force: true }).catch(() => {})
+    throw error
+  }
+  workspaceStore = null
+  ensureWorkspaceStore()
+  hostSupervisor?.setWorkspace?.(nextRoots)
+  void pushLocalHostStatus()
+  return { ok: true, roots: nextRoots, removed: rootPath }
 }
 let appIdentityStore = null
 let hostSupervisor = null
@@ -851,6 +1021,15 @@ function shellStateSnapshot() {
     shellMode,
     zoomFactor,
     overlayActive,
+    appVersion: typeof app.getVersion === 'function' ? app.getVersion() : '0.5.0',
+    activeProfile: activeProfileForShell(),
+    profiles: listProfilesForShell(),
+    settings: {
+      autoLaunch: desktopSettingsStore?.autoLaunch === true,
+      closeToTray: desktopSettingsStore?.closeToTray === true,
+      localModeEnabled: desktopSettingsStore?.localModeEnabled === true,
+    },
+    update: latestUpdateState,
   }
 }
 
@@ -990,6 +1169,54 @@ function adjustProductZoom(delta) {
   return setProductZoom(productWebContents.getZoomFactor() + delta)
 }
 
+function openSettingsPanel() {
+  if (!isAlive(mainWindow)) {
+    void ensureNormalMainWindow().then(() => {
+      if (isAlive(mainWindow)) {
+        showMainWindow()
+        setShellMode('settings')
+      }
+    })
+    return true
+  }
+  showMainWindow()
+  if (canOpenSettings(productState)) setShellMode('settings')
+  return true
+}
+
+function showAboutDialog() {
+  const version = typeof app.getVersion === 'function' ? app.getVersion() : '0.5.0'
+  const active = activeProfileForShell()
+  void showMessage(mainWindow, {
+    type: 'info',
+    title: `关于 ${APP_NAME}`,
+    message: `从简（${APP_NAME}）桌面端 v${version}`,
+    detail: [
+      `当前实例：${active.name} (${active.deployEnv})`,
+      `实例地址：${active.origin}`,
+      `Electron ${process.versions.electron || '-'} · Chrome ${process.versions.chrome || '-'} · Node ${process.versions.node || '-'}`,
+    ].join('\n'),
+  })
+}
+
+async function setAutoLaunchEnabled(enabled) {
+  const value = enabled === true
+  await desktopSettingsStore?.setAutoLaunch(value)
+  applyAutoLaunchSetting(value)
+  installApplicationMenu()
+  desktopTrayApi?.rebuild()
+  pushShellState()
+  return { ok: true, autoLaunch: value }
+}
+
+async function setCloseToTrayEnabled(enabled) {
+  const value = enabled === true
+  await desktopSettingsStore?.setCloseToTray(value)
+  desktopTrayApi?.rebuild()
+  pushShellState()
+  return { ok: true, closeToTray: value }
+}
+
 function menuActions() {
   return {
     back: goBack,
@@ -1000,6 +1227,15 @@ function menuActions() {
     zoomOut: () => adjustProductZoom(-ZOOM_STEP),
     zoomReset: () => setProductZoom(1),
     openDownloadsFolder,
+    openLocalSettings: () => openLocalHostWindow(),
+    openSettings: () => openSettingsPanel(),
+    toggleAutoLaunch: (enabled) => {
+      void setAutoLaunchEnabled(enabled)
+    },
+    checkUpdates: () => {
+      void checkUpdatesQuietly({ openSettingsOnFinish: true })
+    },
+    showAbout: () => showAboutDialog(),
   }
 }
 
@@ -1014,6 +1250,7 @@ function installApplicationMenu() {
       platform: process.platform,
       actions: menuActions(),
       navigation: navigationSnapshot(),
+      settings: { autoLaunch: desktopSettingsStore?.autoLaunch === true },
     }),
   )
   Menu.setApplicationMenu(applicationMenu)
@@ -1044,6 +1281,7 @@ function openMoreMenu() {
       platform: process.platform,
       actions: menuActions(),
       navigation: navigationSnapshot(),
+      settings: { autoLaunch: desktopSettingsStore?.autoLaunch === true },
     }),
   )
   menu.popup({
@@ -1106,6 +1344,18 @@ function executeShellCommand(command) {
       setShellMode(nextMode, { focusProductOnToolbar: nextMode === 'toolbar' })
       return true
     }
+    case 'settings-open':
+      if (!canOpenSettings(productState)) return false
+      setShellMode('settings')
+      return true
+    case 'settings-close': {
+      const nextMode = shellModeAfterSettingsClose(productState)
+      setShellMode(nextMode, { focusProductOnToolbar: nextMode === 'toolbar' })
+      return true
+    }
+    case 'open-local-settings':
+      openLocalHostWindow()
+      return true
     case 'open-downloads-folder':
       openDownloadsFolder()
       return true
@@ -1258,16 +1508,23 @@ function installWindowLifecycle(window, localShellView, localProductView) {
       windowStateStore = null
     }
 
+    const activeViewToClose = productView || localProductView
     closeWebContentsView(localShellView)
-    closeWebContentsView(localProductView)
+    closeWebContentsView(activeViewToClose)
+    if (activeViewToClose !== localProductView) closeWebContentsView(localProductView)
     downloads.clear()
     liveNotifications.clear()
     shellReady = false
     overlayActive = false
     if (mainWindow === window) mainWindow = null
     if (shellView === localShellView) shellView = null
-    if (productView === localProductView) productView = null
-    if (productWebContents === localProductView.webContents) productWebContents = null
+    if (productView === activeViewToClose || productView === localProductView) productView = null
+    if (
+      productWebContents === activeViewToClose?.webContents ||
+      productWebContents === localProductView.webContents
+    ) {
+      productWebContents = null
+    }
   })
 }
 
@@ -1440,6 +1697,65 @@ function localHostWebPreferences() {
   }
 }
 
+function flushPendingApprovalsToWindow() {
+  if (!localHostWindowLoaded || !isAlive(localHostWindow)) return
+  const wc = localHostWindow.webContents
+  if (!wc || wc.isDestroyed?.()) return
+  for (const item of pendingApprovals.list()) {
+    wc.send(APPROVAL_PENDING_CHANNEL, {
+      opId: item.opId,
+      summary: item.summary,
+      deadlineAt: item.deadlineAt,
+    })
+  }
+}
+
+async function buildLocalHostStatusSnapshot() {
+  const base =
+    typeof enrollmentController?.getStatus === 'function'
+      ? enrollmentController.getStatus()
+      : { phase: 'idle', hasIdentity: false, enrollmentId: null }
+  let workspaces = []
+  try {
+    workspaces = await ensureWorkspaceStore().getRoots()
+  } catch {
+    workspaces = []
+  }
+  const activeProfile = activeProfileForShell()
+  const pendingList = pendingApprovals.list()
+  return {
+    ...base,
+    localMode: ensureLocalMode().mode,
+    tunnelState,
+    desiredLocal: ensureLocalMode().desired,
+    pendingApprovals: pendingList.length,
+    pendingApprovalsList: pendingList,
+    workspaces,
+    bootstrapReady: desktopBootstrapState?.ready === true,
+    bootstrapDisabled: desktopBootstrapState?.disabled === true,
+    bootstrapMessage: desktopBootstrapState?.message || '',
+    gatewayState: lastGatewayState,
+    hostError: lastHostError,
+    activeProfileId: activeProfile.id,
+    activeProfileName: activeProfile.name,
+    activeOrigin: activeProfile.origin,
+  }
+}
+
+async function pushLocalHostStatus() {
+  if (!localHostWindowLoaded || !isAlive(localHostWindow)) return
+  const wc = localHostWindow.webContents
+  if (!wc || wc.isDestroyed?.()) return
+  try {
+    const snapshot = await buildLocalHostStatusSnapshot()
+    if (!wc.isDestroyed?.()) {
+      wc.send(LOCAL_STATUS_CHANNEL, snapshot)
+    }
+  } catch {
+    /* best-effort status push */
+  }
+}
+
 function ensureLocalHostWindow() {
   if (isAlive(localHostWindow)) return localHostWindow
   const desktopSession = session.fromPartition(LOCAL_HOST_PARTITION)
@@ -1451,11 +1767,15 @@ function ensureLocalHostWindow() {
   desktopSession.setPermissionRequestHandler((_webContents, _permission, callback) => {
     callback(false)
   })
+  localHostWindowLoaded = false
   localHostWindow = new BrowserWindow({
-    width: 480,
-    height: 640,
+    width: 560,
+    height: 700,
+    minWidth: 440,
+    minHeight: 520,
     show: false,
     autoHideMenuBar: true,
+    title: `${APP_NAME} · 本地模式与工作区`,
     webPreferences: localHostWebPreferences(),
   })
   installWebContentsHardening(localHostWindow.webContents)
@@ -1463,18 +1783,39 @@ function ensureLocalHostWindow() {
   localHostWindow.webContents.on('will-navigate', (event, targetUrl) => {
     if (targetUrl !== LOCAL_HOST_URL) event.preventDefault()
   })
+  localHostWindow.webContents.on('did-finish-load', () => {
+    localHostWindowLoaded = true
+    flushPendingApprovalsToWindow()
+    void pushLocalHostStatus()
+  })
   localHostWindow.once('closed', () => {
     localHostWindow = null
+    localHostWindowLoaded = false
   })
   void localHostWindow.loadURL(LOCAL_HOST_URL)
   return localHostWindow
+}
+
+function openLocalHostWindow() {
+  const win = ensureLocalHostWindow()
+  if (!isAlive(win)) return null
+  if (win.isMinimized()) win.restore()
+  win.show()
+  win.focus()
+  if (localHostWindowLoaded) {
+    flushPendingApprovalsToWindow()
+    void pushLocalHostStatus()
+  }
+  return win
 }
 
 function installEnrollment() {
   if (enrollmentController) return enrollmentController
   if (!appIdentityStore) appIdentityStore = createAppIdentityStore()
   enrollmentController = createEnrollmentController({
-    origin: PINNED_APP_ORIGIN,
+    origin: activePublicOrigin(),
+    getOrigin: () => activePublicOrigin(),
+    platform: enrollPlatformName(process.platform),
     identityStore: appIdentityStore,
     openExternal: (targetUrl) => openExternal(targetUrl),
     publicName: os.hostname().slice(0, 128),
@@ -1482,17 +1823,36 @@ function installEnrollment() {
       ensureAppLogger().info(event, fields || {})
     },
   })
+  void Promise.resolve(appIdentityStore.load())
+    .then((existing) => {
+      if (existing) {
+        enrollmentController?.markExistingIdentity?.(existing)
+        void pushLocalHostStatus()
+      }
+    })
+    .catch(() => {})
   const originalCallback = enrollmentController.handleCallback.bind(enrollmentController)
   enrollmentController.handleCallback = async (parsed) => {
     const result = await originalCallback(parsed)
     if (result?.ok && appIdentityStore) {
       try {
         const rec = await appIdentityStore.load()
-        if (rec) await hostSupervisor?.sendEnrollResult(rec)
+        if (rec) {
+          enrollmentController?.markExistingIdentity?.(rec)
+          if (!hostSupervisor && ensureLocalMode().desired) {
+            installLocalAgentHost()
+          }
+          await hostSupervisor?.sendEnrollResult(rec)
+        }
       } catch (error) {
         console.warn('[windows] host enroll-result failed:', error instanceof Error ? error.message : error)
       }
+      if (ensureLocalMode().desired) {
+        void syncDesktopRoutingMode('desktop')
+      }
     }
+    desktopTrayApi?.rebuild()
+    void pushLocalHostStatus()
     return result
   }
   localHostIpcHandler = createLocalHostIpcHandler({
@@ -1500,15 +1860,11 @@ function installEnrollment() {
     enrollment: enrollmentController,
     audit: (entry) => ensureAppLogger().info(entry.event || 'ipc', entry),
     localMode: ensureLocalMode(),
-    getProductStatus: () => ({
-      localMode: ensureLocalMode().mode,
-      tunnelState,
-      desiredLocal: ensureLocalMode().desired,
-      pendingApprovals: pendingApprovals.size,
-      bootstrapDisabled: desktopBootstrapState?.disabled === true,
-    }),
+    onFallbackCloud: (reason) => handleFallbackCloud(reason),
+    getProductStatus: () => buildLocalHostStatusSnapshot(),
     workspace: {
       setWorkspace: (rootPath) => applyWorkspaceRoot(rootPath),
+      removeWorkspace: (rootPath) => removeWorkspaceRoot(rootPath),
       chooseWorkspace: async () => {
         const win = ensureLocalHostWindow()
         if (isAlive(win)) win.show()
@@ -1527,12 +1883,14 @@ function installEnrollment() {
         const resolved = pendingApprovals.resolve(id, true)
         if (!resolved.ok) return resolved
         hostSupervisor?.sendApprovalResult(id, true)
+        void pushLocalHostStatus()
         return resolved
       },
       deny(id) {
         const resolved = pendingApprovals.resolve(id, false)
         if (!resolved.ok) return resolved
         hostSupervisor?.sendApprovalResult(id, false)
+        void pushLocalHostStatus()
         return resolved
       },
     },
@@ -1540,13 +1898,53 @@ function installEnrollment() {
   return enrollmentController
 }
 
+async function loadClientBootstrapForActiveProfile() {
+  const origin = activePublicOrigin()
+  const version = typeof app.getVersion === 'function' ? app.getVersion() : '0.5.0'
+  const result = await fetchClientBootstrap({
+    origin,
+    clientVersion: version,
+    fetchImpl: (url, init) => net.fetch(url, init),
+  })
+  if (result.ok && result.data) {
+    clientBootstrapState = result.data
+    const activeId = profileOriginRegistry.activeProfileId
+    const prevMeta = profileMeta.get(activeId) || {}
+    profileMeta.set(activeId, {
+      name: prevMeta.name || result.data.instanceName || (activeId === 'prod' ? '生产版' : activeId),
+      deployEnv: result.data.deployEnv || prevMeta.deployEnv || 'prod',
+    })
+    pushShellState()
+    void pushLocalHostStatus()
+  }
+  return result
+}
+
+async function checkUpdatesQuietly({ openSettingsOnFinish = false } = {}) {
+  const version = typeof app.getVersion === 'function' ? app.getVersion() : '0.5.0'
+  const result = await checkForDesktopUpdate({
+    origin: activePublicOrigin(),
+    currentVersion: version,
+    platform: process.platform,
+    arch: process.arch,
+    bootstrapUpgradePolicy: clientBootstrapState?.upgradePolicy || 'none',
+    hostUpdateRequired,
+    fetchImpl: (url, init) => net.fetch(url, init),
+  })
+  latestUpdateState = result
+  pushShellState()
+  if (openSettingsOnFinish) {
+    openSettingsPanel()
+  }
+  return result
+}
+
 async function loadDesktopBootstrap() {
   try {
     desktopBootstrapState = await loadDesktopHostConfig({
-      publicOrigin: publicOriginFromProductUrl(process.env.OPENCLAUDE_DESKTOP_DEV_URL, {
-        isPackaged: app.isPackaged,
-      }),
+      publicOrigin: activePublicOrigin(),
       env: process.env,
+      fetchImpl: (url, init) => net.fetch(url, init),
     })
   } catch (error) {
     desktopBootstrapState = {
@@ -1559,6 +1957,7 @@ async function loadDesktopBootstrap() {
     applyHostFallback('pin_changed')
     ensureAppLogger().warn('bootstrap_pin_changed', { message: BOOTSTRAP_PIN_CHANGED_MESSAGE })
   }
+  void pushLocalHostStatus()
   return desktopBootstrapState
 }
 
@@ -1567,10 +1966,84 @@ function desktopHostConfig() {
   return readDesktopHostConfigFromEnv(process.env)
 }
 
+async function resolveCurrentAccessToken() {
+  const profileId = profileOriginRegistry.activeProfileId
+  const productSession = session.fromPartition(activeProductPartition())
+  const sessionFetch = createSessionCookieFetch(productSession)
+  const nativeUserId =
+    lastNativeUserIdByProfile.get(profileId) ||
+    ensureNativeAuthController().getSessionAccessToken(profileId)?.userId
+  return resolveActiveProductAccessToken({
+    registry: profileOriginRegistry,
+    profileId,
+    userId: nativeUserId,
+    secureStore: ensureProfileCredentialStore(),
+    sessionFetch,
+    nativeFetch: (url, init) => net.fetch(url, init),
+  })
+}
+
+async function syncDesktopRoutingMode(mode) {
+  if (mode !== 'desktop' && mode !== 'cloud') return { ok: false, error: 'invalid-mode' }
+  try {
+    const origin = activePublicOrigin()
+    const tokenResult = await resolveCurrentAccessToken()
+    const productSession = session.fromPartition(activeProductPartition())
+    const sessionFetch = createSessionCookieFetch(productSession)
+    const headers = {
+      accept: 'application/json',
+      'content-type': 'application/json',
+    }
+    if (tokenResult?.ok && tokenResult.accessToken) {
+      headers.authorization = `Bearer ${tokenResult.accessToken}`
+    }
+    const response = await sessionFetch(`${origin}/api/desktop/routing-mode`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ mode }),
+    })
+    return { ok: response.ok, status: response.status }
+  } catch (error) {
+    ensureAppLogger().debug?.('routing_mode_sync_skipped', {
+      mode,
+      message: error instanceof Error ? error.message : String(error),
+    })
+    return { ok: false, error: 'network-error' }
+  }
+}
+
+async function stopLocalAgentHost() {
+  const sup = hostSupervisor
+  hostSupervisor = null
+  tunnelState = 'offline'
+  lastGatewayState = null
+  if (sup) {
+    try {
+      await sup.stop()
+    } catch (error) {
+      console.warn('[windows] host stop warning:', error instanceof Error ? error.message : error)
+    }
+  }
+  desktopTrayApi?.rebuild()
+  void pushLocalHostStatus()
+}
+
+async function handleFallbackCloud(reason = 'user') {
+  const mode = ensureLocalMode()
+  const result = mode.fallbackCloud(reason)
+  await desktopSettingsStore?.setLocalModeEnabled(false)
+  await stopLocalAgentHost()
+  void syncDesktopRoutingMode('cloud')
+  desktopTrayApi?.rebuild()
+  pushShellState()
+  void pushLocalHostStatus()
+  return result
+}
+
 async function toggleLocalMode(enabled) {
   const mode = ensureLocalMode()
   if (enabled && desktopBootstrapState?.disabled === true) {
-    ensureLocalHostWindow()?.show()
+    openLocalHostWindow()
     return {
       ok: false,
       reason: desktopBootstrapState.disabledReason || 'bootstrap-disabled',
@@ -1584,25 +2057,201 @@ async function toggleLocalMode(enabled) {
       desktopTrayApi?.rebuild()
       return result
     }
+    lastHostError = null
     await desktopSettingsStore?.setLocalModeEnabled(true)
     if (!hostSupervisor) installLocalAgentHost()
-    ensureLocalHostWindow()?.show()
+    void syncDesktopRoutingMode('desktop')
+    openLocalHostWindow()
   } else {
     mode.disableLocal('user')
     await desktopSettingsStore?.setLocalModeEnabled(false)
+    await stopLocalAgentHost()
+    void syncDesktopRoutingMode('cloud')
   }
   desktopTrayApi?.rebuild()
+  pushShellState()
+  void pushLocalHostStatus()
   return { ok: true, mode: mode.mode }
 }
 
 function applyHostFallback(reason) {
+  if (reason === 'UPDATE_REQUIRED' || reason === 'update_required') {
+    hostUpdateRequired = true
+    void checkUpdatesQuietly()
+  }
   const mode = ensureLocalMode()
   if (reason === 'killswitch') mode.noteKillSwitch()
   else if (reason === 'flag_off') mode.noteFlagOff()
   else mode.noteHostUnavailable(reason || 'host_unavailable')
   void desktopSettingsStore?.setLocalModeEnabled(false)
   desktopTrayApi?.rebuild()
+  pushShellState()
+  void pushLocalHostStatus()
   ensureAppLogger().warn('fallback_cloud', { reason })
+}
+
+function deriveProfileIdFromOrigin(origin) {
+  try {
+    const host = new URL(origin).hostname.toLowerCase()
+    const base = host.replace(/[^a-z0-9.-]+/g, '-').replace(/^-+|-+$/g, '').replace(/__/g, '-')
+    const candidate = (base || 'instance').slice(0, 48)
+    if (!profileOriginRegistry.hasProfile(candidate) && ProfileOriginRegistry.isValidProfileId(candidate)) {
+      return candidate
+    }
+    for (let i = 2; i <= 99; i += 1) {
+      const numbered = `${candidate.slice(0, 44)}-${i}`
+      if (!profileOriginRegistry.hasProfile(numbered) && ProfileOriginRegistry.isValidProfileId(numbered)) {
+        return numbered
+      }
+    }
+  } catch {
+    /* fallback below */
+  }
+  return `inst-${Date.now().toString(36)}`
+}
+
+async function swapProductViewForActiveProfile() {
+  const nextOrigin = activePublicOrigin()
+  const nextStartUrl = `${nextOrigin}/`
+  activeStartUrl = nextStartUrl
+  productState.loading = true
+  productState.network = 'unknown'
+  productState.error = null
+
+  if (!isAlive(mainWindow) || !shellView) {
+    pushShellState()
+    return
+  }
+
+  const oldView = productView
+  const nextView = createProductView({
+    partition: activeProductPartition(),
+    devTools: !app.isPackaged,
+  })
+  configureProductSession(nextView.webContents.session, nextOrigin)
+  installProductEvents(nextView.webContents, { appOrigin: nextOrigin, isSmoke: false })
+  nextView.setVisible(shouldShowProduct('toolbar'))
+
+  mainWindow.contentView.addChildView(nextView, 0)
+  productView = nextView
+  productWebContents = nextView.webContents
+
+  if (oldView && oldView !== nextView) {
+    try {
+      mainWindow.contentView.removeChildView(oldView)
+    } catch {
+      /* ignore */
+    }
+    closeWebContentsView(oldView)
+  }
+
+  setShellMode('toolbar', { focusProductOnToolbar: true })
+  void loadProductUrl(nextStartUrl)
+}
+
+async function switchProfile(profileId) {
+  if (!profileOriginRegistry.hasProfile(profileId)) {
+    return { ok: false, error: '未找到指定的服务器实例' }
+  }
+  profileOriginRegistry.setActive(profileId)
+  await desktopSettingsStore?.setActiveProfileId(profileId)
+  hostUpdateRequired = false
+  clientBootstrapState = null
+  latestUpdateState = null
+
+  const nextOrigin = activePublicOrigin()
+  enrollmentController?.setOrigin?.(nextOrigin)
+
+  await swapProductViewForActiveProfile()
+
+  await Promise.allSettled([
+    loadClientBootstrapForActiveProfile(),
+    loadDesktopBootstrap(),
+  ])
+  if (hostSupervisor) {
+    hostSupervisor.setConfig({
+      publicOrigin: nextOrigin,
+      ...desktopHostConfig(),
+    })
+  }
+  void checkUpdatesQuietly()
+  desktopTrayApi?.rebuild()
+  pushShellState()
+  void pushLocalHostStatus()
+  return { ok: true, profile: activeProfileForShell() }
+}
+
+async function addCustomProfile({ id, name, origin, deployEnv } = {}) {
+  const canonical = validateProfileOrigin(origin)
+  if (!canonical) {
+    return { ok: false, error: '请输入有效的 HTTPS 实例地址（不能包含路径或参数）' }
+  }
+  if (app.isPackaged && !canonical.startsWith('https://')) {
+    return { ok: false, error: '正式打包版仅允许添加 HTTPS 实例' }
+  }
+  const existingId = profileOriginRegistry.profileIdForOrigin(canonical)
+  if (existingId) {
+    return switchProfile(existingId)
+  }
+
+  const version = typeof app.getVersion === 'function' ? app.getVersion() : '0.5.0'
+  const probed = await fetchClientBootstrap({
+    origin: canonical,
+    clientVersion: version,
+    fetchImpl: (url, init) => net.fetch(url, init),
+  })
+
+  const profileId =
+    typeof id === 'string' && ProfileOriginRegistry.isValidProfileId(id) && id !== 'prod'
+      ? id
+      : deriveProfileIdFromOrigin(canonical)
+  const resolvedName =
+    (typeof name === 'string' && name.trim().slice(0, 64)) ||
+    probed.data?.instanceName ||
+    new URL(canonical).hostname
+  const resolvedEnv =
+    (typeof deployEnv === 'string' && deployEnv.trim().slice(0, 32)) ||
+    probed.data?.deployEnv ||
+    'custom'
+
+  try {
+    profileOriginRegistry.register(profileId, canonical)
+  } catch (error) {
+    return { ok: false, error: error instanceof Error ? error.message : '注册实例失败' }
+  }
+
+  const instanceUid = profileOriginRegistry.instanceUidOf(profileId)
+  profileMeta.set(profileId, { name: resolvedName, deployEnv: resolvedEnv })
+  await desktopSettingsStore?.upsertCustomProfile(
+    {
+      id: profileId,
+      name: resolvedName,
+      origin: canonical,
+      deployEnv: resolvedEnv,
+      instanceUid,
+    },
+    { profileBindings: profileOriginRegistry.exportPersistedBindings() },
+  )
+
+  return switchProfile(profileId)
+}
+
+async function removeCustomProfile(profileId) {
+  if (profileId === 'prod' || !profileOriginRegistry.hasProfile(profileId)) {
+    return { ok: false, error: '无法移除默认生产实例' }
+  }
+  const wasActive = profileOriginRegistry.activeProfileId === profileId
+  await profileOriginRegistry.unregisterProfile(profileId)
+  profileMeta.delete(profileId)
+  await desktopSettingsStore?.removeCustomProfile(profileId, {
+    profileBindings: profileOriginRegistry.exportPersistedBindings(),
+  })
+  if (wasActive) {
+    await switchProfile('prod')
+  } else {
+    pushShellState()
+  }
+  return { ok: true }
 }
 
 function applyDeepLink(raw) {
@@ -1671,6 +2320,8 @@ async function installDesktopTray() {
     onError: (error) => console.error('[windows] desktop settings save failed:', error.message),
   })
   await desktopSettingsStore.load()
+  await restorePersistedProfiles()
+  applyAutoLaunchSetting(desktopSettingsStore.autoLaunch)
   const icon = await loadTrayIcon(nativeImage, {
     app,
     isPackaged: app.isPackaged,
@@ -1686,6 +2337,7 @@ async function installDesktopTray() {
     getState: () => ({
       windowVisible: isAlive(mainWindow) && mainWindow.isVisible(),
       closeToTray: desktopSettingsStore?.closeToTray === true,
+      autoLaunch: desktopSettingsStore?.autoLaunch === true,
       tunnelState,
       localModeEnabled: ensureLocalMode().desired === true || desktopSettingsStore?.localModeEnabled === true,
       localMode: ensureLocalMode().mode,
@@ -1693,10 +2345,25 @@ async function installDesktopTray() {
     onShow: showMainWindow,
     onHide: hideMainWindow,
     onToggleCloseToTray: (value) => {
-      void desktopSettingsStore?.setCloseToTray(value === true)
+      void setCloseToTrayEnabled(value === true)
+    },
+    onToggleAutoLaunch: (value) => {
+      void setAutoLaunchEnabled(value === true)
     },
     onToggleLocalMode: (enabled) => {
       void toggleLocalMode(enabled === true)
+    },
+    onOpenLocalSettings: () => {
+      openLocalHostWindow()
+    },
+    onOpenSettings: () => {
+      openSettingsPanel()
+    },
+    onCheckUpdates: () => {
+      void checkUpdatesQuietly({ openSettingsOnFinish: true })
+    },
+    onShowAbout: () => {
+      showAboutDialog()
     },
     onQuit: quitApplication,
   })
@@ -1706,6 +2373,7 @@ function normalStartUrl() {
   return resolveStartUrl({
     isPackaged: app.isPackaged,
     devUrl: process.env.OPENCLAUDE_DESKTOP_DEV_URL,
+    registry: profileOriginRegistry,
   })
 }
 
@@ -1716,13 +2384,18 @@ async function ensureNormalMainWindow() {
   pendingDeepLinkTarget = null
   creatingMainWindow = createMainWindow({
     startUrl,
-    appOrigin: originOf(startUrl) || PINNED_APP_ORIGIN,
+    appOrigin: originOf(startUrl) || activePublicOrigin(),
   })
     .then(({ window }) => window)
     .finally(() => {
       creatingMainWindow = null
     })
   return creatingMainWindow
+}
+
+function isTrustedMainShellEvent(event) {
+  const shellWebContents = shellView?.webContents
+  return Boolean(shellWebContents && isTrustedShellEvent(event, shellWebContents, SHELL_ORIGIN))
 }
 
 ipcMain.on(IPC_CHANNELS.command, onShellCommand)
@@ -1732,9 +2405,9 @@ ipcMain.handle(IPC_CHANNELS.localHost, (event, payload) => {
   }
   return localHostIpcHandler(event, payload)
 })
-ipcMain.handle('openclaude:native-oauth-begin', (event, payload) => {
-  const shellWebContents = shellView?.webContents
-  if (!shellWebContents || !isTrustedShellEvent(event, shellWebContents, SHELL_ORIGIN)) {
+// IPC channel: openclaude:native-oauth-begin
+ipcMain.handle(SHELL_INVOKE_CHANNELS.nativeOAuthBegin, (event, payload) => {
+  if (!isTrustedMainShellEvent(event)) {
     return { ok: false, error: 'forbidden' }
   }
   const input = payload && typeof payload === 'object' ? payload : {}
@@ -1745,6 +2418,130 @@ ipcMain.handle('openclaude:native-oauth-begin', (event, payload) => {
     openBrowser: true,
   })
 })
+ipcMain.handle(SHELL_INVOKE_CHANNELS.profiles, async (event, payload) => {
+  if (!isTrustedMainShellEvent(event)) {
+    return { ok: false, error: 'forbidden' }
+  }
+  const input = payload && typeof payload === 'object' ? payload : {}
+  if (input.action === 'list') {
+    return { ok: true, activeProfileId: profileOriginRegistry.activeProfileId, profiles: listProfilesForShell() }
+  }
+  if (input.action === 'switch' && typeof input.profileId === 'string') {
+    return switchProfile(input.profileId)
+  }
+  if (input.action === 'add') {
+    return addCustomProfile({
+      id: input.id,
+      name: input.name,
+      origin: input.origin,
+      deployEnv: input.deployEnv,
+    })
+  }
+  if (input.action === 'remove' && typeof input.profileId === 'string') {
+    return removeCustomProfile(input.profileId)
+  }
+  if (input.action === 'probe' && typeof input.origin === 'string') {
+    const version = typeof app.getVersion === 'function' ? app.getVersion() : '0.5.0'
+    return fetchClientBootstrap({
+      origin: input.origin,
+      clientVersion: version,
+      fetchImpl: (url, init) => net.fetch(url, init),
+    })
+  }
+  return { ok: false, error: 'invalid-action' }
+})
+ipcMain.handle(SHELL_INVOKE_CHANNELS.settings, async (event, payload) => {
+  if (!isTrustedMainShellEvent(event)) {
+    return { ok: false, error: 'forbidden' }
+  }
+  const input = payload && typeof payload === 'object' ? payload : {}
+  if (input.action === 'get') {
+    return {
+      ok: true,
+      settings: desktopSettingsStore?.snapshot?.() || {
+        autoLaunch: false,
+        closeToTray: false,
+        localModeEnabled: false,
+        activeProfileId: profileOriginRegistry.activeProfileId,
+      },
+    }
+  }
+  if (input.action === 'set-auto-launch') {
+    return setAutoLaunchEnabled(input.enabled === true)
+  }
+  if (input.action === 'set-close-to-tray') {
+    return setCloseToTrayEnabled(input.enabled === true)
+  }
+  return { ok: false, error: 'invalid-action' }
+})
+ipcMain.handle(SHELL_INVOKE_CHANNELS.update, async (event, payload) => {
+  if (!isTrustedMainShellEvent(event)) {
+    return { ok: false, error: 'forbidden' }
+  }
+  const input = payload && typeof payload === 'object' ? payload : {}
+  if (input.action === 'check') {
+    return checkUpdatesQuietly({ openSettingsOnFinish: false })
+  }
+  if (input.action === 'open-download') {
+    const url = latestUpdateState?.downloadUrl || latestUpdateState?.releasePageUrl
+    if (typeof url === 'string' && url.startsWith('https://')) {
+      openExternal(url)
+      return { ok: true, url }
+    }
+    return { ok: false, error: 'no-download-url' }
+  }
+  return { ok: false, error: 'invalid-action' }
+})
+ipcMain.handle(SHELL_INVOKE_CHANNELS.localSettings, (event, payload) => {
+  if (!isTrustedMainShellEvent(event)) {
+    return { ok: false, error: 'forbidden' }
+  }
+  const input = payload && typeof payload === 'object' ? payload : {}
+  if (input.action === 'open') {
+    openLocalHostWindow()
+    return { ok: true }
+  }
+  return { ok: false, error: 'invalid-action' }
+})
+
+function installProcessSafetyHandlers() {
+  process.on('uncaughtException', (error) => {
+    const message = error instanceof Error ? error.message : String(error)
+    ensureAppLogger().error('uncaught_exception', { message })
+    console.error('[windows] uncaughtException:', message)
+    if (!smokeTest && !smokeLocalHost && app.isReady?.()) {
+      void showMessage(mainWindow, {
+        type: 'error',
+        title: `${APP_NAME} 异常提示`,
+        message: '桌面主进程发生未预期错误',
+        detail: `${message}\n\n如界面无法恢复，请重新启动应用。`,
+      }).catch(() => {})
+    }
+  })
+  process.on('unhandledRejection', (reason) => {
+    const message = reason instanceof Error ? reason.message : String(reason)
+    ensureAppLogger().error('unhandled_rejection', { message })
+    console.warn('[windows] unhandledRejection:', message)
+  })
+  app.on('child-process-gone', (_event, details) => {
+    ensureAppLogger().warn('child_process_gone', {
+      type: details?.type || 'unknown',
+      reason: details?.reason || 'unknown',
+      exitCode: details?.exitCode ?? null,
+    })
+    if (details?.reason && details.reason !== 'clean-exit') {
+      console.warn(
+        '[windows] child-process-gone:',
+        details.type,
+        details.reason,
+        'exitCode=',
+        details.exitCode,
+      )
+    }
+  })
+}
+
+installProcessSafetyHandlers()
 
 const hasSingleInstanceLock = smokeTest || app.requestSingleInstanceLock()
 if (!hasSingleInstanceLock) {
@@ -1798,7 +2595,11 @@ if (!hasSingleInstanceLock) {
         return
       }
       await installDesktopTray()
-      await loadDesktopBootstrap()
+      installApplicationMenu()
+      await Promise.allSettled([
+        loadClientBootstrapForActiveProfile(),
+        loadDesktopBootstrap(),
+      ])
       installEnrollment()
       ensureLocalMode()
       powerBridge = createPowerEventBridge({
@@ -1810,13 +2611,12 @@ if (!hasSingleInstanceLock) {
       if (desktopSettingsStore?.localModeEnabled === true) {
         ensureLocalMode().enableLocal({ force: true })
         installLocalAgentHost()
-      } else {
-        installLocalAgentHost()
       }
       const launchDeepLink = findOpenClaudeUrlInArgv(process.argv)
       if (launchDeepLink) applyDeepLink(launchDeepLink)
       openUrlQueue.markReady()
       await ensureNormalMainWindow()
+      void checkUpdatesQuietly()
     })
     .catch(async (error) => {
       console.error('[windows] startup failed:', error instanceof Error ? error.stack : error)
@@ -1831,9 +2631,20 @@ app.on('activate', () => {
 
 function installLocalAgentHost() {
   if (smokeTest || hostSupervisor) return hostSupervisor
+  const wsStore = ensureWorkspaceStore()
+  const handleHostError = (err) => {
+    const normalized =
+      err && typeof err === 'object'
+        ? { code: String(err.code || 'HOST_ERROR'), message: String(err.message || err) }
+        : { code: 'HOST_ERROR', message: String(err || 'unknown host error') }
+    lastHostError = normalized
+    ensureAppLogger().warn('host_error', { errCode: normalized.code, message: normalized.message })
+    void pushLocalHostStatus()
+  }
   hostSupervisor = createHostSupervisor({
     utilityProcess,
     env: process.env,
+    workspacesPath: wsStore.filePath,
     identityLoader: async () => {
       try {
         return (await appIdentityStore?.load()) ?? null
@@ -1844,51 +2655,67 @@ function installLocalAgentHost() {
     config: desktopHostConfig(),
     onState: (state) => {
       tunnelState = state
+      if (state === 'registered') lastHostError = null
       if (state === 'offline' && ensureLocalMode().mode === LocalMode.LOCAL) {
         applyHostFallback('tunnel_offline')
       }
       desktopTrayApi?.rebuild()
+      void pushLocalHostStatus()
     },
-    onError: (err) => {
-      ensureAppLogger().warn('host_error', { errCode: err?.code, message: err?.message || String(err) })
+    onError: handleHostError,
+    onHostError: handleHostError,
+    onGatewayState: (gwState) => {
+      lastGatewayState = gwState && typeof gwState === 'object' ? { ...gwState } : null
+      void pushLocalHostStatus()
     },
-    onFallback: (info) => applyHostFallback(info?.reason || 'host_unavailable'),
+    onFallback: (info) => applyHostFallback(info?.reason || info?.code || 'host_unavailable'),
     onApprovalRequest: (info) => {
       const payload = pendingApprovals.add(info)
       const win = ensureLocalHostWindow()
       if (payload && isAlive(win) && !win.webContents.isDestroyed?.()) {
-        win.webContents.send(APPROVAL_PENDING_CHANNEL, {
-          opId: payload.opId,
-          summary: payload.summary,
-          deadlineAt: payload.deadlineAt,
-        })
+        if (localHostWindowLoaded) {
+          win.webContents.send(APPROVAL_PENDING_CHANNEL, {
+            opId: payload.opId,
+            summary: payload.summary,
+            deadlineAt: payload.deadlineAt,
+          })
+          void pushLocalHostStatus()
+        }
+        if (win.isMinimized()) win.restore()
         win.show()
+        win.focus()
       }
       ensureAppLogger().info('approval_request', { id: info?.id, kind: info?.kind })
     },
   })
   void (async () => {
+    const sup = hostSupervisor
+    if (!sup) return
+    let workspaceRoots = []
     try {
-      const publicOrigin = publicOriginFromProductUrl(process.env.OPENCLAUDE_DESKTOP_DEV_URL, {
-        isPackaged: app.isPackaged,
-      })
-      const productSession = session.fromPartition(activeProductPartition())
-      const tokenResult = await refreshProductAccessToken({
-        publicOrigin,
-        fetchImpl: createSessionCookieFetch(productSession),
-      })
-      hostSupervisor.setConfig({
+      workspaceRoots = await wsStore.getRoots()
+    } catch {
+      workspaceRoots = []
+    }
+    try {
+      const publicOrigin = activePublicOrigin()
+      const tokenResult = await resolveCurrentAccessToken()
+      sup.setConfig({
         publicOrigin,
         masterHttps: desktopBootstrapState?.masterHttps || '',
         runtimeManifestUrl: desktopHostConfig().runtimeManifestUrl || '',
-        runtimeManifestToken: tokenResult.ok ? tokenResult.accessToken : undefined,
+        runtimeManifestToken: tokenResult?.ok ? tokenResult.accessToken : undefined,
+        workspaceRoots,
       })
     } catch {
       /* JWT is optional; bake remains the fallback */
     }
-    await hostSupervisor.start()
+    if (workspaceRoots.length > 0) {
+      sup.setWorkspace?.(workspaceRoots)
+    }
+    await sup.start()
   })().catch((error) => {
-    console.warn('[windows] host start failed:', error instanceof Error ? error.message : error)
+    handleHostError({ code: 'HOST_START_FAILED', message: error instanceof Error ? error.message : String(error) })
   })
   return hostSupervisor
 }

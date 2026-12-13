@@ -48,9 +48,17 @@ export interface DesktopEnsureAttachedDeps {
 
 async function defaultFindDesktopContainerId(uid: bigint): Promise<number | null> {
   const r = await query<{ id: string }>(
-    `SELECT id::text AS id FROM agent_containers
-      WHERE user_id = $1 AND state = 'active' AND runtime_kind = 'desktop' AND runtime_channel = $2
-      ORDER BY updated_at DESC LIMIT 1`,
+    `SELECT ac.id::text AS id
+       FROM agent_containers ac
+       LEFT JOIN desktop_devices d
+         ON d.container_id = ac.id AND d.revoked_at IS NULL
+      WHERE ac.user_id = $1
+        AND ac.state = 'active'
+        AND ac.runtime_kind = 'desktop'
+        AND ac.runtime_channel = $2
+        AND COALESCE(d.routing_mode, 'desktop') = 'desktop'
+      ORDER BY ac.updated_at DESC
+      LIMIT 1`,
     [uid.toString(), getRuntimeChannel()],
   );
   const id = r.rows[0] ? Number(r.rows[0].id) : NaN;

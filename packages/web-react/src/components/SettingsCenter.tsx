@@ -28,6 +28,7 @@ import { useMdViewport } from "../hooks/useMdViewport";
 import { api, apiErrorMessage, getCachedPublicConfig } from "../lib/api";
 import { appUpdate } from "../lib/appUpdate";
 import { BRAND } from "../lib/brand";
+import { isRunningInDesktopApp } from "../lib/desktopClientEnv";
 import { filedIcp } from "../lib/legal";
 import type { ManageTab } from "../lib/manageTabs";
 import {
@@ -46,6 +47,7 @@ import type { AuthSession, User } from "../lib/types";
 import { cn } from "../lib/utils";
 import { AccountTab } from "./settings/AccountTab";
 import { ApiAccessTab } from "./settings/ApiAccessTab";
+import { DesktopDevicesSection } from "./settings/DesktopDevicesSection";
 import { FeedbackTab } from "./settings/FeedbackTab";
 import { QqBindingCard } from "./settings/QqBindingCard";
 import { BuiltinHotkeysTable, PreferencesTab } from "./settings/PreferencesTab";
@@ -226,7 +228,29 @@ const SECTIONS: SectionDef[] = [
     label: "关于",
     heading: "关于",
     icon: <Info size={16} strokeWidth={1.7} />,
-    keywords: ["关于", "版本", "更新", "协议", "隐私", "公众号", "微信", "二维码", "about", "wechat"],
+    keywords: [
+      "关于",
+      "版本",
+      "更新",
+      "协议",
+      "隐私",
+      "公众号",
+      "微信",
+      "二维码",
+      "桌面",
+      "桌面端",
+      "Windows",
+      "下载",
+      "客户端",
+      "本地模式",
+      "设备",
+      "解绑",
+      "about",
+      "wechat",
+      "desktop",
+      "windows",
+      "download",
+    ],
     group: "other",
     mobileGroup: "support",
     mobileIconClass: "bg-hover text-muted",
@@ -347,6 +371,14 @@ const SETTINGS_SUBSECTIONS: readonly SubSectionDef[] = [
     sectionLabel: "用量与计费",
     keywords: ["按模型", "模型用量", "模型消耗"],
     usageView: "by-model",
+  },
+  {
+    id: "sub-about-desktop",
+    section: "about",
+    anchorId: "settings-about-desktop",
+    label: "桌面客户端与设备管理",
+    sectionLabel: "关于",
+    keywords: ["桌面", "桌面端", "Windows", "下载", "客户端", "本地模式", "云端模式", "设备", "解绑", "desktop"],
   },
 ];
 
@@ -1421,7 +1453,13 @@ function SettingsPanel({
   }
 
   if (section === "about") {
-    return <AboutSection changelogVersion={changelogVersion} onOpenChangelog={onOpenChangelog} />;
+    return (
+      <AboutSection
+        auth={auth}
+        changelogVersion={changelogVersion}
+        onOpenChangelog={onOpenChangelog}
+      />
+    );
   }
 
   // 未知分区（含已删的 github/plugins）回落账户页。
@@ -1545,14 +1583,17 @@ function UpdateCheckRow({ clientBuild }: { clientBuild: string }) {
 }
 
 function AboutSection({
+  auth,
   changelogVersion,
   onOpenChangelog,
 }: {
+  auth: AuthSession;
   changelogVersion?: string | null;
   onOpenChangelog?: () => void;
 }) {
   const build = currentBuildId();
   const formattedVersion = formatChangelogVersion(changelogVersion);
+  const clientLabel = isRunningInDesktopApp() ? `${BRAND.name} 桌面端` : `${BRAND.name} Web`;
   return (
     <div className="max-w-2xl px-5 py-4 md:px-7 md:py-5">
       <div className="border-b border-border pb-5">
@@ -1588,8 +1629,8 @@ function AboutSection({
         )}
         <div className="flex items-center justify-between gap-4 py-3.5">
           <dt className="shrink-0 text-muted">客户端</dt>
-          <dd className="truncate text-fg">
-            {BRAND.name} Web · © {BRAND.year}
+          <dd className="truncate text-fg" data-testid="about-client-label">
+            {clientLabel} · © {BRAND.year}
           </dd>
         </div>
         {(formattedVersion || onOpenChangelog) && (
@@ -1632,6 +1673,8 @@ function AboutSection({
       </dl>
 
       {build && <UpdateCheckRow clientBuild={build} />}
+
+      <DesktopDevicesSection auth={auth} />
 
       <WechatAboutCard info={BRAND.wechatMp} />
 

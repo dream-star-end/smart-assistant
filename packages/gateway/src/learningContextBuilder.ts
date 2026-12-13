@@ -118,6 +118,19 @@ export function resolveHarnessBinaryLaunch(input: {
     return { command, binaryDir: dirname(command) }
   }
   const launch = resolveClaudeCodeLaunch(input.opts.config)
+  if (launch.runtime === 'direct' && launch.command) {
+    if (!existsSync(launch.command)) {
+      throw new Error(
+        `Claude Code binary not found: ${launch.command}. Set auth.claudeCodePath in ~/.openclaude/openclaude.json or OPENCLAUDE_CLAUDE_CODE_PATH`,
+      )
+    }
+    return {
+      command: launch.command,
+      binaryDir: launch.binaryDir,
+      ccbEntry: '',
+      ccbRuntime: 'direct',
+    }
+  }
   if (!existsSync(launch.binaryDir)) {
     throw new Error(
       `Claude Code path not found: ${launch.binaryDir}. Set auth.claudeCodePath in ~/.openclaude/openclaude.json or OPENCLAUDE_CLAUDE_CODE_PATH`,

@@ -30,11 +30,13 @@ import { recordProductFrictionEvent } from "../../productFriction/events.js";
 import { query, tx, type QueryRunner } from "../../db/queries.js";
 import { refreshTokenHash, signAccess, verifyAccess } from "../../auth/jwt.js";
 import {
+  NATIVE_CLIENT_MODE_HEADER,
   NATIVE_REDIRECT_URI,
   consumeNativeAuthCode,
   isNativeClientMode,
   isValidCodeVerifier,
   readNativeRefreshHeader,
+  singleHeader,
   verifyPkceS256,
 } from "../../auth/nativeAuth.js";
 import { bindNativeDevice, parseNativeDeviceInput } from "../../auth/nativeDeviceBinding.js";
@@ -815,3 +817,110 @@ export async function handleOAuthExchange(
     lane: "active",
   });
 }
+
+// ─── POST /api/auth/native/web-session (OCV5-1274 Native PKCE → WebView handoff) ─
+
+export interface NativeWebSessionOverrides {
+  runner?: QueryRunner;
+  issueWebSession?: typeof issueVerifiedUserSession;
+}
+
+const NATIVE_WEB_SESSION_RATE_LIMIT: RateLimitConfig = {
+  scope: "native_web_session",
+  windowSeconds: 60,
+  max: 30,
+};
+
+/**
+ * Mint an independent WebView HttpOnly cookie session (`oc_rt` + `oc_session`)
+ * for an authenticated native client WITHOUT consuming or rotating the caller's
+ * native refresh token (prevents family collision with DPAPI token rotation).
+ */
+export async function handleNativeWebSession(
+  req: IncomingMessage,
+  res: ServerResponse,
+  ctx: RequestContext,
+  deps: CommercialHttpDeps,
+  overrides: NativeWebSessionOverrides = {},
+): Promise<void> {
+  await enforceRateLimit(deps, NATIVE_WEB_SESSION_RATE_LIMIT, ctx.clientIp);
+  res.setHeader("Cache-Control", "no-store");
+
+  const modeHeader = singleHeader(req, NATIVE_CLIENT_MODE_HEADER);
+  if (!modeHeader || modeHeader.trim().toLowerCase() !== "native") {
+    throw new HttpError(401, "UNAUTHORIZED", "native client mode required");
+  }
+
+  const bearer = getBearerToken(req);
+  if (!bearer) {
+    throw new HttpError(401, "UNAUTHORIZED", "bearer token required");
+  }
+  let claims: Awaited<ReturnType<typeof verifyAccess>>;
+  try {
+    claims = await verifyAccess(bearer, deps.jwtSecret);
+  } catch {
+    throw new HttpError(401, "UNAUTHORIZED", "invalid or expired token");
+  }
+
+  const nativeRefresh = readNativeRefreshHeader(req);
+  if (!nativeRefresh) {
+    throw new HttpError(401, "UNAUTHORIZED", "native refresh token required");
+  }
+  let nativeHash: string;
+  try {
+    nativeHash = refreshTokenHash(nativeRefresh);
+  } catch {
+    throw new HttpError(401, "UNAUTHORIZED", "invalid native refresh token");
+  }
+
+  // Read-only verification: NEVER consume, rotate, or revoke the native refresh token.
+  const verifyRes = await query<{ role: string; status: string }>(
+    `SELECT u.role, u.status
+       FROM refresh_tokens rt
+       JOIN users u ON u.id = rt.user_id
+      WHERE rt.token_hash = $1
+        AND rt.user_id = $2::bigint
+        AND rt.revoked_at IS NULL
+        AND rt.rotated_to_id IS NULL
+        AND rt.expires_at > CURRENT_TIMESTAMP
+        AND u.deleted_at IS NULL
+      LIMIT 1`,
+    [nativeHash, claims.sub],
+    overrides.runner,
+  );
+  const verified = verifyRes.rows[0];
+  if (
+    !verified ||
+    verified.status !== "active" ||
+    (verified.role !== "user" && verified.role !== "admin")
+  ) {
+    throw new HttpError(401, "UNAUTHORIZED", "native session is invalid or revoked");
+  }
+
+  const issueFn = overrides.issueWebSession ?? issueVerifiedUserSession;
+  let webSession: Awaited<ReturnType<typeof issueVerifiedUserSession>>;
+  try {
+    webSession = await issueFn(claims.sub, {
+      jwtSecret: deps.jwtSecret,
+      bindIp: ctx.authBoundIp,
+      clientIp: reissueClientIp(req, ctx),
+      userAgent: ctx.userAgent ?? undefined,
+      // Only replace any existing WebView oc_rt cookie; NEVER pass nativeRefresh.
+      replaceRefreshToken: readRefreshCookie(req),
+      remember: true,
+    });
+  } catch (err) {
+    if (err instanceof VerifyError) {
+      throw new HttpError(401, "UNAUTHORIZED", "account unavailable");
+    }
+    throw err;
+  }
+
+  await applyIssuedSessionCookies(req, res, deps, webSession);
+  const nowSec = Math.floor(Date.now() / 1000);
+  const sessionTtl = Math.min(Math.max(1, webSession.access_exp - nowSec), 30 * 86400);
+  appendOcSessionCookie(req, res, webSession.access_token, sessionTtl);
+
+  sendJson(res, 200, { ok: true, webSessionReady: true });
+}
+

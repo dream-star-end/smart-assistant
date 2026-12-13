@@ -1,0 +1,153 @@
+import assert from "node:assert/strict";
+import type { IncomingMessage, ServerResponse } from "node:http";
+import { describe, test } from "node:test";
+import {
+  buildDesktopReleaseManifest,
+  handleDesktopReleasesLatest,
+  handleDesktopReleasesLatestYml,
+  renderElectronUpdaterLatestYml,
+} from "../http/desktopReleases.js";
+import type { CommercialHttpDeps, RequestContext } from "../http/handlers.js";
+import { HttpError } from "../http/util.js";
+import { rootLogger } from "../logging/logger.js";
+
+function makeCtx(): RequestContext {
+  return {
+    requestId: "rel-test",
+    clientIp: "127.0.0.1",
+    authBoundIp: "127.0.0.1",
+    userAgent: "test",
+    log: rootLogger.child({ subsys: "test" }),
+  };
+}
+
+function makeDeps(rateCount = 1): CommercialHttpDeps {
+  return {
+    jwtSecret: "test-secret",
+    mailer: { send: async () => {} },
+    redis: {
+      async incr() {
+        return rateCount;
+      },
+      async expire() {
+        return 1;
+      },
+    },
+  } as CommercialHttpDeps;
+}
+
+function makeRes() {
+  const headers = new Map<string, string | string[]>();
+  let statusCode = 0;
+  let body = "";
+  const res = {
+    get statusCode() {
+      return statusCode;
+    },
+    set statusCode(code: number) {
+      statusCode = code;
+    },
+    setHeader(k: string, v: string | string[]) {
+      headers.set(k.toLowerCase(), v);
+    },
+    getHeader(k: string) {
+      return headers.get(k.toLowerCase());
+    },
+    writeHead(code: number, hdrs?: Record<string, string>) {
+      statusCode = code;
+      if (hdrs) {
+        for (const [k, v] of Object.entries(hdrs)) {
+          headers.set(k.toLowerCase(), v);
+        }
+      }
+      return res;
+    },
+    end(chunk?: string | Buffer) {
+      if (chunk) body += Buffer.isBuffer(chunk) ? chunk.toString("utf8") : chunk;
+    },
+  } as unknown as ServerResponse;
+  return {
+    res,
+    getStatus: () => statusCode,
+    getHeader: (k: string) => headers.get(k.toLowerCase()),
+    getBody: () => body,
+  };
+}
+
+describe("desktopReleases (OCV5-1274)", () => {
+  test("unconfigured env returns configured=false with GitHub fallback page and latest.yml 404", async () => {
+    const manifest = buildDesktopReleaseManifest({});
+    assert.equal(manifest.version, "0.5.0");
+    assert.equal(manifest.configured, false);
+    assert.equal(manifest.releasePageUrl, "https://github.com/dream-star-end/smart-assistant/releases/latest");
+    assert.equal(manifest.platforms["win32-x64"].url, null);
+    assert.equal(manifest.platforms["win32-x64"].fileName, "Clarvy-Setup-0.5.0-x64.exe");
+    assert.equal(renderElectronUpdaterLatestYml(manifest, {}), null);
+
+    const r1 = makeRes();
+    await handleDesktopReleasesLatest({} as IncomingMessage, r1.res, makeCtx(), makeDeps(), {});
+    assert.equal(r1.getStatus(), 200);
+    assert.equal(r1.getHeader("cache-control"), "public, max-age=120");
+
+    const r2 = makeRes();
+    await assert.rejects(
+      () => handleDesktopReleasesLatestYml({} as IncomingMessage, r2.res, makeCtx(), makeDeps(), {}),
+      (err: unknown) => err instanceof HttpError && err.status === 404,
+    );
+  });
+
+  test("explicit OC_DESKTOP_WIN_DOWNLOAD_URL configures manifest and renders latest.yml", async () => {
+    const env: NodeJS.ProcessEnv = {
+      OC_DESKTOP_RELEASE_VERSION: "0.6.1",
+      OC_DESKTOP_WIN_DOWNLOAD_URL: "https://cdn.example.com/Clarvy-Setup-0.6.1-x64.exe",
+      OC_DESKTOP_WIN_SHA256: "a".repeat(64),
+      OC_DESKTOP_WIN_SHA512: "B".repeat(88),
+      OC_DESKTOP_WIN_SIZE: "98765432",
+      OC_DESKTOP_RELEASE_NOTES: "Windows local mode E2E",
+      OC_DESKTOP_RELEASE_PUBLISHED_AT: "2026-12-13T19:00:00.000Z",
+    };
+
+    const rJson = makeRes();
+    await handleDesktopReleasesLatest({} as IncomingMessage, rJson.res, makeCtx(), makeDeps(), env);
+    assert.equal(rJson.getStatus(), 200);
+    const parsed = JSON.parse(rJson.getBody()) as ReturnType<typeof buildDesktopReleaseManifest>;
+    assert.equal(parsed.configured, true);
+    assert.equal(parsed.version, "0.6.1");
+    assert.equal(parsed.platforms["win32-x64"].url, "https://cdn.example.com/Clarvy-Setup-0.6.1-x64.exe");
+    assert.equal(parsed.platforms["win32-x64"].sha256, "a".repeat(64));
+    assert.equal(parsed.platforms["win32-x64"].size, 98765432);
+
+    const rYml = makeRes();
+    await handleDesktopReleasesLatestYml({} as IncomingMessage, rYml.res, makeCtx(), makeDeps(), env);
+    assert.equal(rYml.getStatus(), 200);
+    assert.equal(rYml.getHeader("content-type"), "text/yaml; charset=utf-8");
+    assert.equal(rYml.getHeader("cache-control"), "public, max-age=120");
+    const yml = rYml.getBody();
+    assert.match(yml, /version: '0\.6\.1'/);
+    assert.match(yml, /url: 'https:\/\/cdn\.example\.com\/Clarvy-Setup-0\.6\.1-x64\.exe'/);
+    assert.match(yml, /size: 98765432/);
+    assert.match(yml, /path: 'Clarvy-Setup-0\.6\.1-x64\.exe'/);
+    assert.match(yml, /releaseDate: '2026-12-13T19:00:00\.000Z'/);
+  });
+
+  test("rejects unsafe download URLs and synthesizes public GitHub URL when OC_DESKTOP_RELEASE_PUBLIC=1", () => {
+    const unsafe = buildDesktopReleaseManifest({
+      OC_DESKTOP_WIN_DOWNLOAD_URL: "javascript:alert(1)",
+      OC_DESKTOP_RELEASE_VERSION: "bad\nversion: hacked",
+    });
+    assert.equal(unsafe.configured, false);
+    assert.equal(unsafe.version, "0.5.0");
+    assert.equal(unsafe.platforms["win32-x64"].url, null);
+
+    const pub = buildDesktopReleaseManifest({
+      OC_DESKTOP_RELEASE_VERSION: "0.7.0",
+      OC_DESKTOP_GITHUB_REPO: "acme/clarvy",
+      OC_DESKTOP_RELEASE_PUBLIC: "1",
+    });
+    assert.equal(pub.configured, true);
+    assert.equal(
+      pub.platforms["win32-x64"].url,
+      "https://github.com/acme/clarvy/releases/download/desktop-v0.7.0/Clarvy-Setup-0.7.0-x64.exe",
+    );
+  });
+});

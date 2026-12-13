@@ -1,10 +1,54 @@
 import { spawn } from 'node:child_process'
+import fs from 'node:fs'
 import http from 'node:http'
+import path from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { FORBIDDEN_GATEWAY_ENV, LOCAL_BRIDGE_HEADER_CANON, createLahToken, stripForbiddenGatewayEnv } from './tokens.mjs'
 
 export const GATEWAY_PORT = 18789
 export const FILE_PROXY_CAP = 'file-proxy-v1'
 export const DESKTOP_ENGINES = 'ccb'
+export const BUNDLED_GATEWAY_REL_PATH = path.join('dist', 'desktop-gateway', 'index.mjs')
+
+const HERE = path.dirname(fileURLToPath(import.meta.url))
+const DEFAULT_DESKTOP_ROOT = path.resolve(HERE, '../..')
+
+export function resolveBundledGatewayEntry({
+  baseDir = DEFAULT_DESKTOP_ROOT,
+  env = process.env,
+  resourcesPath = process.resourcesPath,
+  existsSync = fs.existsSync,
+} = {}) {
+  const searched = []
+  const explicit = typeof env?.OPENCLAUDE_GATEWAY_ENTRY === 'string' ? env.OPENCLAUDE_GATEWAY_ENTRY.trim() : ''
+  if (explicit) {
+    searched.push(explicit)
+    if (existsSync(explicit)) {
+      return { entryPath: explicit, source: 'env', searched }
+    }
+  }
+  const candidates = []
+  if (typeof baseDir === 'string' && baseDir) {
+    if (/(?:^|[\\/])app\.asar(?:[\\/]|$)/.test(baseDir) && !baseDir.includes('app.asar.unpacked')) {
+      candidates.push(path.join(baseDir.replace(/app\.asar(?=[\\/]|$)/, 'app.asar.unpacked'), BUNDLED_GATEWAY_REL_PATH))
+    }
+    candidates.push(path.join(baseDir, BUNDLED_GATEWAY_REL_PATH))
+  }
+  if (typeof resourcesPath === 'string' && resourcesPath) {
+    candidates.push(path.join(resourcesPath, 'app.asar.unpacked', BUNDLED_GATEWAY_REL_PATH))
+    candidates.push(path.join(resourcesPath, BUNDLED_GATEWAY_REL_PATH))
+  }
+  const seen = new Set(searched)
+  for (const candidate of candidates) {
+    if (!candidate || seen.has(candidate)) continue
+    seen.add(candidate)
+    searched.push(candidate)
+    if (existsSync(candidate)) {
+      return { entryPath: candidate, source: 'bundled', searched }
+    }
+  }
+  return { entryPath: null, source: null, searched }
+}
 
 function killProcessTree(pid, signal = 'SIGTERM') {
   if (!pid) return
@@ -131,6 +175,12 @@ export function createGatewayProcess({
   command,
   args = [],
   execPath,
+  gatewayEntry,
+  broker,
+  gatewayBroker,
+  resolveEntry = resolveBundledGatewayEntry,
+  baseEnv = process.env,
+  versions = process.versions,
   localBridgeToken,
   lahGwToken,
   lahToken,
@@ -149,20 +199,56 @@ export function createGatewayProcess({
   onDegraded,
   onExit,
   onSpawn,
+  onGatewayState,
 }) {
+  const effectiveBroker = broker || gatewayBroker || null
   let child = null
+  let brokerHandle = null
+  let brokerExited = false
+  let brokerExitWaiters = []
   let stopped = true
   let degraded = false
   let degradedReason = null
   let restartTimer = null
   let backoff = restartBackoffMs
   let lastEnv = null
+  let currentCwd = cwd
+  let currentExtraEnv = { ...(extraEnv && typeof extraEnv === 'object' ? extraEnv : {}) }
   const spawnLog = []
+
+  function resolveEntryPath() {
+    if (typeof gatewayEntry === 'string' && gatewayEntry.trim()) {
+      return gatewayEntry.trim()
+    }
+    const resolved = resolveEntry({ env: baseEnv })
+    if (resolved?.entryPath) return resolved.entryPath
+    const searched = Array.isArray(resolved?.searched) ? resolved.searched.join(', ') : BUNDLED_GATEWAY_REL_PATH
+    const err = new Error(`Bundled desktop gateway entry not found (${BUNDLED_GATEWAY_REL_PATH}); searched: ${searched}`)
+    err.code = 'GATEWAY_ENTRY_MISSING'
+    throw err
+  }
+
+  function scheduleRestart() {
+    if (stopped || restartTimer) return
+    restartTimer = setTimeout(() => {
+      restartTimer = null
+      if (stopped) return
+      backoff = Math.min(maxBackoffMs, backoff * 2)
+      void Promise.resolve()
+        .then(() => spawnChild())
+        .then(() => waitHealthy())
+        .catch((err) => {
+          onGatewayState?.({ running: false, port: gatewayPort, error: err?.message || String(err) })
+        })
+    }, backoff)
+    restartTimer.unref?.()
+  }
 
   async function waitHealthy() {
     const deadline = Date.now() + healthzTimeoutMs
     let lastErr = null
     while (Date.now() < deadline) {
+      if (stopped) throw new Error('gateway stopped')
       try {
         const result = await getJson(`http://127.0.0.1:${gatewayPort}${healthzPath}`, {
           [LOCAL_BRIDGE_HEADER_CANON]: localBridgeToken,
@@ -176,6 +262,7 @@ export function createGatewayProcess({
             degraded = false
             degradedReason = null
           }
+          onGatewayState?.({ running: true, port: gatewayPort, degraded })
           return result
         }
         lastErr = new Error(`healthz HTTP ${result.status}`)
@@ -184,11 +271,14 @@ export function createGatewayProcess({
       }
       await new Promise((r) => setTimeout(r, 80))
     }
-    throw lastErr || new Error('gateway healthz failed')
+    const err = lastErr || new Error('gateway healthz failed')
+    onGatewayState?.({ running: false, port: gatewayPort, error: err.message })
+    throw err
   }
 
-  function spawnChild() {
+  async function spawnChild() {
     const env = buildGatewayEnv({
+      baseEnv,
       localBridgeToken,
       lahGwToken,
       lahToken,
@@ -198,43 +288,159 @@ export function createGatewayProcess({
       claudeCodePath,
       claudeCodeEntry,
       claudeCodeRuntime,
-      extraEnv,
+      extraEnv: currentExtraEnv,
     })
     assertGatewayEnvSafe(env)
     lastEnv = env
-    const cmd = command || execPath
-    const childArgs = command ? args : args
+
+    if (!command && effectiveBroker && typeof effectiveBroker.spawn === 'function') {
+      const entryPath = resolveEntryPath()
+      brokerExited = false
+      brokerExitWaiters = []
+      const handle = await effectiveBroker.spawn({
+        entryPath,
+        env,
+        cwd: currentCwd || undefined,
+      })
+      brokerHandle = handle
+      const pid = handle?.pid ?? null
+      spawnLog.push({ pid, at: Date.now(), mode: 'broker', entryPath, envKeys: Object.keys(env).sort() })
+      onSpawn?.({ pid, env, mode: 'broker', entryPath })
+      handle?.onExit?.((info = {}) => {
+        const code = info.code ?? null
+        const signal = info.signal ?? null
+        if (brokerHandle === handle) {
+          brokerExited = true
+          brokerHandle = null
+        }
+        const waiters = brokerExitWaiters
+        brokerExitWaiters = []
+        for (const resolve of waiters) resolve()
+        onExit?.({ code, signal, pid })
+        onGatewayState?.({
+          running: false,
+          port: gatewayPort,
+          ...(code && code !== 0 ? { error: `gateway exited (${code})` } : {}),
+        })
+        scheduleRestart()
+      })
+      return handle
+    }
+
+    let cmd = command || execPath
+    let childArgs = args
+    if (!cmd) {
+      const entryPath = resolveEntryPath()
+      if (versions && typeof versions.electron === 'string' && versions.electron) {
+        const err = new Error('Gateway requires broker in Electron packaged mode (runAsNode fuse is off)')
+        err.code = 'GATEWAY_BROKER_REQUIRED'
+        throw err
+      }
+      cmd = process.execPath
+      childArgs = [entryPath, ...args]
+    }
+
     const spawned = spawn(cmd, childArgs, {
       env,
-      cwd: cwd || undefined,
+      cwd: currentCwd || undefined,
       stdio: ['pipe', 'pipe', 'pipe'],
       windowsHide: true,
       detached: process.platform !== 'win32',
     })
     child = spawned
-    spawnLog.push({ pid: spawned.pid, at: Date.now(), envKeys: Object.keys(env).sort() })
-    onSpawn?.({ pid: spawned.pid, env })
+    spawnLog.push({ pid: spawned.pid, at: Date.now(), mode: 'spawn', envKeys: Object.keys(env).sort() })
+    onSpawn?.({ pid: spawned.pid, env, mode: 'spawn' })
     spawned.on('exit', (code, signal) => {
       onExit?.({ code, signal, pid: spawned.pid })
       if (child === spawned) child = null
-      if (stopped) return
-      if (restartTimer) return
-      restartTimer = setTimeout(() => {
-        restartTimer = null
-        backoff = Math.min(maxBackoffMs, backoff * 2)
-        spawnChild()
-        void waitHealthy().catch(() => {})
-      }, backoff)
-      restartTimer.unref?.()
+      onGatewayState?.({
+        running: false,
+        port: gatewayPort,
+        ...(code && code !== 0 ? { error: `gateway exited (${code})` } : {}),
+      })
+      scheduleRestart()
     })
     spawned.stderr?.on('data', () => {})
     spawned.stdout?.on('data', () => {})
     return spawned
   }
 
+  async function stop() {
+    stopped = true
+    if (restartTimer) {
+      clearTimeout(restartTimer)
+      restartTimer = null
+    }
+    if (brokerHandle) {
+      const currentHandle = brokerHandle
+      const exited = brokerExited
+        ? Promise.resolve()
+        : new Promise((resolve) => {
+            brokerExitWaiters.push(resolve)
+          })
+      try { await currentHandle.kill?.() } catch { /* */ }
+      await Promise.race([exited, new Promise((r) => setTimeout(r, 600))])
+      brokerHandle = null
+      brokerExited = true
+      brokerExitWaiters = []
+    }
+    const current = child
+    const pid = current?.pid
+    if (pid) {
+      const exited = new Promise((resolve) => {
+        if (!current.exitCode && current.exitCode !== 0 && current.killed !== true) {
+          current.once('exit', () => resolve())
+        } else resolve()
+      })
+      if (process.platform === 'win32') {
+        killProcessTree(pid)
+        try { current.kill() } catch { /* */ }
+      } else {
+        try { process.kill(-pid, 'SIGTERM') } catch { /* */ }
+        try { current.kill('SIGTERM') } catch { /* */ }
+      }
+      const timer = new Promise((r) => setTimeout(r, 400))
+      await Promise.race([exited, timer])
+      if (current.exitCode == null && !current.killed) {
+        if (process.platform === 'win32') killProcessTree(pid)
+        else {
+          try { process.kill(-pid, 'SIGKILL') } catch { /* */ }
+          try { current.kill('SIGKILL') } catch { /* */ }
+        }
+        await Promise.race([exited, new Promise((r) => setTimeout(r, 200))])
+      }
+    }
+    child = null
+    onGatewayState?.({ running: false, port: gatewayPort })
+  }
+
+  async function start() {
+    stopped = false
+    backoff = restartBackoffMs
+    try {
+      await spawnChild()
+      await waitHealthy()
+    } catch (err) {
+      onGatewayState?.({ running: false, port: gatewayPort, error: err?.message || String(err) })
+      throw err
+    }
+  }
+
+  function updateSpawnOptions({ cwd: nextCwd, extraEnv: nextExtraEnv } = {}) {
+    if (nextCwd !== undefined) currentCwd = nextCwd
+    if (nextExtraEnv && typeof nextExtraEnv === 'object') {
+      currentExtraEnv = { ...nextExtraEnv }
+    }
+  }
+
+  async function restart() {
+    await stop()
+    await start()
+  }
+
   return {
     get pid() {
-      return child?.pid ?? null
+      return brokerHandle?.pid ?? child?.pid ?? null
     },
     get degraded() {
       return degraded
@@ -248,46 +454,10 @@ export function createGatewayProcess({
     get spawnLog() {
       return spawnLog.slice()
     },
-    async start() {
-      stopped = false
-      backoff = restartBackoffMs
-      spawnChild()
-      await waitHealthy()
-    },
-    async stop() {
-      stopped = true
-      if (restartTimer) {
-        clearTimeout(restartTimer)
-        restartTimer = null
-      }
-      const current = child
-      const pid = current?.pid
-      if (pid) {
-        const exited = new Promise((resolve) => {
-          if (!current.exitCode && current.exitCode !== 0 && current.killed !== true) {
-            current.once('exit', () => resolve())
-          } else resolve()
-        })
-        if (process.platform === 'win32') {
-          killProcessTree(pid)
-          try { current.kill() } catch { /* */ }
-        } else {
-          try { process.kill(-pid, 'SIGTERM') } catch { /* */ }
-          try { current.kill('SIGTERM') } catch { /* */ }
-        }
-        const timer = new Promise((r) => setTimeout(r, 400))
-        await Promise.race([exited, timer])
-        if (current.exitCode == null && !current.killed) {
-          if (process.platform === 'win32') killProcessTree(pid)
-          else {
-            try { process.kill(-pid, 'SIGKILL') } catch { /* */ }
-            try { current.kill('SIGKILL') } catch { /* */ }
-          }
-          await Promise.race([exited, new Promise((r) => setTimeout(r, 200))])
-        }
-      }
-      child = null
-    },
+    start,
+    stop,
+    restart,
+    updateSpawnOptions,
     waitHealthy,
     killProcessTree,
   }

@@ -22,6 +22,7 @@ const HOP = new Set([
 const FORWARD_HTTP = new Set([
   'GET /healthz',
   'POST /internal/v3/turn-reject-if-absent',
+  'POST /internal/v3/turn-cancel-if-queued',
   'GET /internal/v3/turn-dispatch-state',
 ])
 
@@ -262,10 +263,13 @@ class LoopbackWs extends EventEmitter {
   }
 }
 
-export function connectLoopbackWs({ port, path, localBridgeToken, timeoutMs = 5_000 }) {
+export function connectLoopbackWs({ port, path, localBridgeToken, timeoutMs = 5_000, maxQueuedFrames = 1024 }) {
   const key = randomBytes(16).toString('base64')
   const expectedAccept = createHash('sha1').update(key + GUID).digest('base64')
   const emitter = new EventEmitter()
+  let pendingFrames = []
+  let closed = false
+  let opened = false
   const headers = applyLocalBridgeHeaders({
     host: `127.0.0.1:${port}`,
     connection: 'Upgrade',
@@ -280,38 +284,80 @@ export function connectLoopbackWs({ port, path, localBridgeToken, timeoutMs = 5_
     method: 'GET',
     headers,
   })
+  const failAndClear = (err) => {
+    closed = true
+    pendingFrames = []
+    emitter.emit('error', err)
+  }
   const timer = setTimeout(() => {
     req.destroy()
-    emitter.emit('error', new Error('ws connect timeout'))
+    failAndClear(new Error('ws connect timeout'))
   }, timeoutMs)
   timer.unref?.()
   req.on('upgrade', (res, socket, head) => {
     clearTimeout(timer)
+    if (closed) {
+      socket.destroy()
+      return
+    }
     if (res.headers['sec-websocket-accept'] !== expectedAccept) {
       socket.destroy()
-      emitter.emit('error', new Error('sec-websocket-accept mismatch'))
+      failAndClear(new Error('sec-websocket-accept mismatch'))
       return
     }
     const ws = new LoopbackWs(socket, head)
+    opened = true
     emitter.send = (opcode, payload) => ws.send(opcode, payload)
-    emitter.close = (code, reason) => ws.close(code, reason)
-    emitter.terminate = () => ws.terminate()
+    emitter.close = (code, reason) => {
+      closed = true
+      pendingFrames = []
+      ws.close(code, reason)
+    }
+    emitter.terminate = () => {
+      closed = true
+      pendingFrames = []
+      ws.terminate()
+    }
     ws.on('message', (d, b) => emitter.emit('message', d, b))
-    ws.on('close', (c, r) => emitter.emit('close', c, r))
+    ws.on('close', (c, r) => {
+      closed = true
+      pendingFrames = []
+      emitter.emit('close', c, r)
+    })
+    const queued = pendingFrames
+    pendingFrames = []
+    for (const frame of queued) {
+      ws.send(frame.opcode, frame.payload)
+    }
     emitter.emit('open')
   })
   req.on('response', (res) => {
     clearTimeout(timer)
     res.resume()
-    emitter.emit('error', new Error(`ws upgrade HTTP ${res.statusCode}`))
+    failAndClear(new Error(`ws upgrade HTTP ${res.statusCode}`))
   })
   req.on('error', (err) => {
     clearTimeout(timer)
-    emitter.emit('error', err)
+    failAndClear(err)
   })
   req.end()
-  emitter.send = () => {}
-  emitter.close = () => { try { req.destroy() } catch { /* */ } }
-  emitter.terminate = () => { try { req.destroy() } catch { /* */ } }
+  emitter.send = (opcode, payload) => {
+    if (closed || opened) return
+    if (pendingFrames.length >= maxQueuedFrames) return
+    pendingFrames.push({
+      opcode,
+      payload: Buffer.isBuffer(payload) ? Buffer.from(payload) : Buffer.from(payload || ''),
+    })
+  }
+  emitter.close = () => {
+    closed = true
+    pendingFrames = []
+    try { req.destroy() } catch { /* */ }
+  }
+  emitter.terminate = () => {
+    closed = true
+    pendingFrames = []
+    try { req.destroy() } catch { /* */ }
+  }
   return emitter
 }

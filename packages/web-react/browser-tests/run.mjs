@@ -3636,6 +3636,44 @@ await check("T42 设置壳 390 单列可切各分区（含内嵌记忆）、1440
       body: JSON.stringify({ sessions: [] }),
     }),
   );
+  await page.route("**/api/desktop/**", (route, request) => {
+    const pathname = new URL(request.url()).pathname;
+    if (pathname === "/api/desktop/releases/latest") {
+      return route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({
+          version: "0.5.0",
+          configured: false,
+          releasePageUrl: "https://github.com/dream-star-end/smart-assistant/releases/latest",
+          publishedAt: null,
+          notes: "",
+          platforms: {
+            "win32-x64": { url: null, fileName: "Clarvy-Setup-0.5.0-x64.exe", sha256: null, size: null, signed: false },
+            "darwin-arm64": { url: null, fileName: "Clarvy-0.5.0-arm64.dmg", sha256: null, size: null, signed: false },
+            "darwin-x64": { url: null, fileName: "Clarvy-0.5.0-x64.dmg", sha256: null, size: null, signed: false },
+          },
+        }),
+      });
+    }
+    if (pathname === "/api/desktop/devices") {
+      return route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({
+          local_mode_available: false,
+          kill_switch: false,
+          active_routing_mode: "cloud",
+          devices: [],
+        }),
+      });
+    }
+    return route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: "{}",
+    });
+  });
   await page.route("**/api/me/**", (route, request) => {
     const pathname = new URL(request.url()).pathname;
     if (pathname.startsWith("/api/me/preferences")) {

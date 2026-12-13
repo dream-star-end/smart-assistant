@@ -146,6 +146,7 @@ const expectedSuffix = [
         '20261212003000_gpt63_astra_onboard_retire_62_astra',
         '20261213033000_p0_authz_revocation_and_system_action_proposals',
         '20261213112500_personal_chat_apps',
+        '20261213193000_desktop_routing_mode',
       ]),
 ].sort()
 const url = process.env.TEST_DATABASE_URL

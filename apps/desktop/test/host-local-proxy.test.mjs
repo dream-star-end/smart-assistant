@@ -8,7 +8,7 @@ import test from 'node:test'
 
 import { createIdentityBridge } from '../src/host/identityBridge.mjs'
 import { createLahToken, createLahGwToken } from '../src/host/tokens.mjs'
-import { createEgressProxy, createMasterProxy, createLocalProxy } from '../src/host/localProxy.mjs'
+import { createEgressProxy, createMasterProxy, createLocalProxy, MASTER_PATH_ALLOWLIST } from '../src/host/localProxy.mjs'
 import { spkiSha256Base64FromPem } from '../src/tunnel/bootstrap.mjs'
 import { createStub18445 } from './fixtures/stub-18445.mjs'
 
@@ -198,4 +198,11 @@ test('bind-all test variant rejects non-loopback remote addresses', async () => 
   } finally {
     await proxy.stop()
   }
+})
+
+test('MASTER_PATH_ALLOWLIST includes POST /internal/v3/turn-cancel-if-queued', () => {
+  assert.equal(
+    MASTER_PATH_ALLOWLIST.some((r) => r.method === 'POST' && r.path === '/internal/v3/turn-cancel-if-queued'),
+    true,
+  )
 })

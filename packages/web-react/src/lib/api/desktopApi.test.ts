@@ -1,0 +1,146 @@
+import { afterEach, describe, expect, test, vi } from "vitest";
+import { api } from "../api";
+import { createMemoryAuthSession } from "../authSession";
+
+function ok(body: unknown) {
+  return {
+    ok: true,
+    status: 200,
+    headers: { get: () => null },
+    json: async () => body,
+  };
+}
+
+afterEach(() => {
+  vi.unstubAllGlobals();
+  vi.restoreAllMocks();
+});
+
+describe("desktopApi", () => {
+  test("getDesktopDevices calls GET /api/desktop/devices with Bearer header and normalizes fields", async () => {
+    const fetchMock = vi.fn(async () =>
+      ok({
+        local_mode_available: true,
+        kill_switch: false,
+        active_routing_mode: "desktop",
+        devices: [
+          {
+            id: "dev-1",
+            public_name: "WORKSTATION-01",
+            platform: "windows",
+            online: true,
+            routing_mode: "desktop",
+            cert_expires_at: "2027-12-13T00:00:00.000Z",
+            last_enrolled_at: "2026-12-13T18:00:00.000Z",
+            last_seen_at: "2026-12-13T19:00:00.000Z",
+          },
+        ],
+      }),
+    );
+    vi.stubGlobal("fetch", fetchMock as unknown as typeof fetch);
+    const auth = createMemoryAuthSession(() => {}, "tok-desktop");
+
+    const res = await api.getDesktopDevices(auth);
+    expect(res.local_mode_available).toBe(true);
+    expect(res.active_routing_mode).toBe("desktop");
+    expect(res.devices).toHaveLength(1);
+    expect(res.devices[0]?.public_name).toBe("WORKSTATION-01");
+    expect(fetchMock).toHaveBeenCalledWith(
+      "/api/desktop/devices",
+      expect.objectContaining({
+        credentials: "include",
+        headers: expect.objectContaining({ Authorization: "Bearer tok-desktop" }),
+      }),
+    );
+  });
+
+  test("revokeDesktopDevice sends device_id when provided and empty object otherwise", async () => {
+    const fetchMock = vi.fn(async () => ok({ revoked: true, device_id: "dev-1" }));
+    vi.stubGlobal("fetch", fetchMock as unknown as typeof fetch);
+    const auth = createMemoryAuthSession(() => {}, "tok-revoke");
+
+    await api.revokeDesktopDevice(auth, "dev-1");
+    expect(fetchMock).toHaveBeenLastCalledWith(
+      "/api/desktop/revoke",
+      expect.objectContaining({
+        method: "POST",
+        body: JSON.stringify({ device_id: "dev-1" }),
+      }),
+    );
+
+    await api.revokeDesktopDevice(auth);
+    expect(fetchMock).toHaveBeenLastCalledWith(
+      "/api/desktop/revoke",
+      expect.objectContaining({
+        method: "POST",
+        body: JSON.stringify({}),
+      }),
+    );
+  });
+
+  test("setDesktopRoutingMode sends POST /api/desktop/routing-mode", async () => {
+    const fetchMock = vi.fn(async () =>
+      ok({ ok: true, mode: "cloud", has_device: true, device_id: "dev-1" }),
+    );
+    vi.stubGlobal("fetch", fetchMock as unknown as typeof fetch);
+    const auth = createMemoryAuthSession(() => {}, "tok-mode");
+
+    const res = await api.setDesktopRoutingMode(auth, "cloud");
+    expect(res).toEqual({ ok: true, mode: "cloud", has_device: true, device_id: "dev-1" });
+    expect(fetchMock).toHaveBeenCalledWith(
+      "/api/desktop/routing-mode",
+      expect.objectContaining({
+        method: "POST",
+        body: JSON.stringify({ mode: "cloud" }),
+      }),
+    );
+  });
+
+  test("getDesktopReleaseLatest and getClientBootstrap hit anonymous public endpoints", async () => {
+    const fetchMock = vi.fn(async (url: string) => {
+      if (url === "/api/desktop/releases/latest") {
+        return ok({
+          version: "0.5.0",
+          configured: true,
+          releasePageUrl: "https://github.com/dream-star-end/openclaude/releases/latest",
+          publishedAt: null,
+          notes: "",
+          platforms: {
+            "win32-x64": {
+              url: "https://cdn.example.com/Clarvy-Setup-0.5.0-x64.exe",
+              fileName: "Clarvy-Setup-0.5.0-x64.exe",
+              sha256: "a".repeat(64),
+              size: 88_000_000,
+              signed: true,
+            },
+          },
+        });
+      }
+      return ok({
+        protocolVersion: 1,
+        minSupportedProtocol: 1,
+        minClientVersion: "0.5.0",
+        upgradePolicy: "none",
+        deployEnv: "dogfood",
+        instanceName: "Clarvy Dogfood",
+        features: {},
+        capabilities: {
+          billingEnabled: false,
+          oauthProviders: ["linuxdo"],
+          nativePkceEnabled: true,
+          desktopLocalModeEnabled: true,
+          mobilePushEnabled: false,
+        },
+      });
+    });
+    vi.stubGlobal("fetch", fetchMock as unknown as typeof fetch);
+
+    const release = await api.getDesktopReleaseLatest();
+    expect(release.version).toBe("0.5.0");
+    expect(release.platforms["win32-x64"].fileName).toBe("Clarvy-Setup-0.5.0-x64.exe");
+
+    const boot = await api.getClientBootstrap();
+    expect(boot.deployEnv).toBe("dogfood");
+    expect(boot.capabilities.desktopLocalModeEnabled).toBe(true);
+  });
+});

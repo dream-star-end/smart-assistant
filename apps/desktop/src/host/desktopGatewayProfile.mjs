@@ -83,13 +83,19 @@ export function packPolicyFromBuilderYaml(yamlText) {
   const text = String(yamlText || '').replace(/#.*$/gm, '')
   const hasAsarTrue = /^\s*asar:\s*true\s*$/m.test(text)
   const unpacksHost = /asarUnpack:[\s\S]*src\/host/m.test(text)
+  const unpacksBundledGateway = /asarUnpack:[\s\S]*dist\/desktop-gateway/m.test(text)
+  const includesBundledGateway = /files:[\s\S]*dist\/desktop-gateway/m.test(text)
   const includesManifest = /runtime-manifest\.json/.test(text)
+  const includesNsisInstaller = /include:\s*build\/installer\.nsh/m.test(text)
   const filesIncludeTest = /(?:^|\n)\s*-\s*test\//.test(text)
   const filesIncludeFakeCcb = /(?:^|\n)\s*-\s*.*fake-ccb/.test(text)
   return {
     hasAsarTrue,
     unpacksHost,
+    unpacksBundledGateway,
+    includesBundledGateway,
     includesManifest,
+    includesNsisInstaller,
     packagesFakeCcb: filesIncludeTest || filesIncludeFakeCcb,
   }
 }

@@ -1418,6 +1418,7 @@
     "packages/web-react/src/components/AgentGate.tsx",
     "packages/web-react/src/components/AccountSwitchNotice.tsx",
     "packages/web-react/src/components/BootSplash.tsx",
+    "packages/web-react/src/components/DesktopDownloadLink.tsx",
     "packages/web-react/src/components/DesktopEnrollPage.tsx",
     "packages/web-react/src/components/Landing.tsx",
     "packages/web-react/src/components/landing/**",

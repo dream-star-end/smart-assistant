@@ -25,6 +25,12 @@ test('api domain parts are disjoint and exposed on api by reference', () => {
   expect(api.getChangelog).toBeTypeOf("function")
   expect(api.preheatSession).toBeTypeOf("function")
   expect(api.listDeveloperApiModels).toBeTypeOf("function")
+  expect(api.getDesktopDevices).toBeTypeOf("function")
+  expect(api.revokeDesktopDevice).toBeTypeOf("function")
+  expect(api.setDesktopRoutingMode).toBeTypeOf("function")
+  expect(api.getDesktopReleaseLatest).toBeTypeOf("function")
+  expect(api.getClientBootstrap).toBeTypeOf("function")
   // OCV5-1176: standalone /org workspace adds 15 org governance API entries (279 → 294).
-  expect(Object.keys(api)).toHaveLength(294)
+  // OCV5-1274: Windows desktop E2E adds 5 desktop/bootstrap API entries (294 → 299).
+  expect(Object.keys(api)).toHaveLength(299)
 })

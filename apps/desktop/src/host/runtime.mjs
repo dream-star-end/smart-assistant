@@ -23,6 +23,8 @@ export function createHostRuntime(opts = {}) {
     keyringFp = '',
     gatewayCommand,
     gatewayArgs = [],
+    gatewayEntry,
+    gatewayBroker,
     gatewayExtraEnv = {},
     claudeCodePath,
     claudeCodeEntry,
@@ -42,6 +44,7 @@ export function createHostRuntime(opts = {}) {
     workspacesPath,
     now = () => Date.now(),
     onState,
+    onGatewayState,
     onEvent,
     onDegraded,
     onUpdateRequired,
@@ -59,6 +62,10 @@ export function createHostRuntime(opts = {}) {
   let tokens = null
   let lastError = null
   let approval = null
+  let approvalBridge = null
+  let currentWorkspaceRoots = Array.isArray(workspaceRoots)
+    ? workspaceRoots.filter((r) => typeof r === 'string' && r.trim().length > 0).map((r) => r.trim())
+    : []
   const audit = []
 
   function emit(event, extra = {}) {
@@ -88,11 +95,13 @@ export function createHostRuntime(opts = {}) {
   }
 
   async function loadWorkspaceRoots() {
-    if (Array.isArray(workspaceRoots) && workspaceRoots.length > 0) return workspaceRoots
+    if (Array.isArray(currentWorkspaceRoots) && currentWorkspaceRoots.length > 0) return currentWorkspaceRoots.slice()
     if (typeof workspacesPath !== 'string' || !workspacesPath) return []
     try {
       const store = createWorkspaceStore({ filePath: workspacesPath })
-      return await store.getRoots()
+      const roots = await store.getRoots()
+      currentWorkspaceRoots = Array.isArray(roots) ? roots.slice() : []
+      return currentWorkspaceRoots.slice()
     } catch {
       return []
     }
@@ -168,6 +177,10 @@ export function createHostRuntime(opts = {}) {
       throw wrapped
     }
 
+    const roots = await loadWorkspaceRoots()
+    const workspaceEnv = buildWorkspaceEnv({ roots, platform: process.platform })
+    const spawnOpts = applyWorkspaceToGatewaySpawn(workspaceEnv, { extraEnv: gatewayExtraEnv })
+
     approval = createApprovalController({
       prompt: async (request) => {
         onApprovalRequest?.({
@@ -179,8 +192,9 @@ export function createHostRuntime(opts = {}) {
       },
       audit: (entry) => emit(entry.event, entry),
     })
-    const approvalBridge = createApprovalBridge({
+    approvalBridge = createApprovalBridge({
       approval,
+      workspaceRoot: roots[0] || '',
       audit: (entry) => emit(entry.event, entry),
     })
 
@@ -189,17 +203,13 @@ export function createHostRuntime(opts = {}) {
       localBridgeToken: tokens.localBridge,
       onGatewayFrame: (data, isBinary, { sendJson }) => {
         if (isBinary) return true
-        const forward = shouldForwardGatewayFrame(data, isBinary, classifyPermissionFrame)
+        const forward = shouldForwardGatewayFrame(data, isBinary, approvalBridge.classify)
         void approvalBridge.inspectOutbound(data, { sendJson }).catch((err) => {
           emit('approval_bridge_error', { message: err.message })
         })
         return forward
       },
     })
-
-    const roots = await loadWorkspaceRoots()
-    const workspaceEnv = buildWorkspaceEnv({ roots, platform: process.platform })
-    const spawnOpts = applyWorkspaceToGatewaySpawn(workspaceEnv, { extraEnv: gatewayExtraEnv })
 
     let resolvedClaudeCodePath = claudeCodePath
     try {
@@ -215,6 +225,7 @@ export function createHostRuntime(opts = {}) {
         const fetched = await fetchArtifact({
           url: resolvedManifest.selected.url,
           sha256: resolvedManifest.selected.sha256,
+          entryRelativePath: resolvedManifest.selected.entry,
           spkiPin,
           publicOrigin: publicOrigin || registerOrigin,
           caPem: deviceCaPem,
@@ -232,6 +243,8 @@ export function createHostRuntime(opts = {}) {
     gateway = createGatewayProcess({
       command: gatewayCommand,
       args: gatewayArgs,
+      gatewayEntry,
+      broker: gatewayBroker,
       cwd: spawnOpts.cwd,
       localBridgeToken: tokens.localBridge,
       lahGwToken: tokens.lahGw,
@@ -244,6 +257,7 @@ export function createHostRuntime(opts = {}) {
       claudeCodeEntry,
       claudeCodeRuntime,
       extraEnv: spawnOpts.extraEnv,
+      onGatewayState,
       onDegraded: (info) => {
         onDegraded?.(info)
         emit('gateway_degraded', info)
@@ -304,6 +318,25 @@ export function createHostRuntime(opts = {}) {
     emit('stopped', { reason })
   }
 
+  async function setWorkspace(nextRoots) {
+    const normalized = Array.isArray(nextRoots)
+      ? nextRoots.filter((r) => typeof r === 'string' && r.trim().length > 0).map((r) => r.trim())
+      : []
+    currentWorkspaceRoots = normalized
+    approvalBridge?.setWorkspaceRoot?.(normalized[0] || '')
+    const workspaceEnv = buildWorkspaceEnv({ roots: normalized, platform: process.platform })
+    const spawnOpts = applyWorkspaceToGatewaySpawn(workspaceEnv, { extraEnv: gatewayExtraEnv })
+    emit('workspace_updated', { roots: normalized })
+    if (gateway) {
+      gateway.updateSpawnOptions?.({ cwd: spawnOpts.cwd, extraEnv: spawnOpts.extraEnv })
+      if (started) {
+        await gateway.restart()
+        await snapshotRoots(normalized)
+      }
+    }
+    return { roots: normalized }
+  }
+
   function handlePower(event) {
     if (!tunnel) return
     if (event === 'suspend') tunnel.onSuspend()
@@ -315,6 +348,7 @@ export function createHostRuntime(opts = {}) {
     start,
     stop,
     status,
+    setWorkspace,
     handlePower,
     approve(id) {
       return approval?.approve(id) ?? { ok: false, error: 'no-approval', approved: false }
@@ -339,6 +373,12 @@ export function createHostRuntime(opts = {}) {
     },
     get approval() {
       return approval
+    },
+    get approvalBridge() {
+      return approvalBridge
+    },
+    get workspaceRoots() {
+      return currentWorkspaceRoots.slice()
     },
   }
 }

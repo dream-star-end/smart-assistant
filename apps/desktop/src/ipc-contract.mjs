@@ -4,6 +4,16 @@ export const IPC_CHANNELS = Object.freeze({
   localHost: 'clarvy:local-host',
 })
 
+export const SHELL_INVOKE_CHANNELS = Object.freeze({
+  nativeOAuthBegin: 'openclaude:native-oauth-begin',
+  profiles: 'openclaude:shell-profiles',
+  settings: 'openclaude:shell-settings',
+  update: 'openclaude:shell-update',
+  localSettings: 'openclaude:shell-local-settings',
+})
+
+export const LOCAL_STATUS_CHANNEL = 'clarvy:local-status'
+
 export const SHELL_ORIGIN = 'app://aurora-shell'
 export const LOCAL_HOST_ORIGIN = 'app://clarvy-local'
 export const MAX_SHELL_COMMAND_ID_LENGTH = 128
@@ -19,6 +29,9 @@ const SIMPLE_COMMANDS = new Set([
   'focus-product',
   'downloads-open',
   'downloads-close',
+  'settings-open',
+  'settings-close',
+  'open-local-settings',
   'open-downloads-folder',
   'zoom-in',
   'zoom-out',
@@ -66,12 +79,12 @@ export function parseLocalHostCommand(payload) {
     return keys.length === 1 && keys[0] === 'type' ? { type: payload.type } : null
   }
 
-  if (payload.type === 'set-workspace') {
+  if (payload.type === 'set-workspace' || payload.type === 'remove-workspace') {
     if (keys.length !== 2 || !Object.hasOwn(payload, 'path') || typeof payload.path !== 'string') {
       return null
     }
     if (payload.path.length < 1 || payload.path.length > MAX_LOCAL_HOST_PATH_LENGTH) return null
-    return { type: 'set-workspace', path: payload.path }
+    return { type: payload.type, path: payload.path }
   }
 
   if (payload.type === 'approve-op' || payload.type === 'deny-op') {
@@ -131,6 +144,7 @@ export function createLocalHostIpcHandler({
   workspace,
   approval,
   localMode,
+  onFallbackCloud,
   getProductStatus,
 } = {}) {
   return async function handleLocalHostIpc(event, payload) {
@@ -156,8 +170,16 @@ export function createLocalHostIpcHandler({
           enrollmentId: result.enrollmentId,
           authUrl: result.authUrl,
         }
-      } catch {
-        return { ok: false, error: 'enroll-failed' }
+      } catch (error) {
+        const code =
+          error && typeof error === 'object' && typeof error.code === 'string' && error.code
+            ? error.code
+            : 'enroll-failed'
+        const message =
+          error && typeof error === 'object' && typeof error.message === 'string'
+            ? error.message
+            : ''
+        return { ok: false, error: code, ...(message ? { message } : {}) }
       }
     }
 
@@ -166,11 +188,19 @@ export function createLocalHostIpcHandler({
         typeof enrollment?.getStatus === 'function'
           ? enrollment.getStatus()
           : { phase: 'idle', hasIdentity: false, enrollmentId: null }
-      const extra = typeof getProductStatus === 'function' ? getProductStatus() : {}
+      const extra = typeof getProductStatus === 'function' ? await getProductStatus() : {}
       return { ok: true, status: { ...status, ...extra } }
     }
 
     if (command.type === 'fallback-cloud') {
+      if (typeof onFallbackCloud === 'function') {
+        try {
+          const result = await onFallbackCloud('user')
+          return { ok: true, mode: result?.mode || 'cloud' }
+        } catch {
+          return { ok: false, error: 'fallback-failed' }
+        }
+      }
       if (typeof localMode?.fallbackCloud !== 'function') {
         return { ok: false, error: 'not-implemented' }
       }
@@ -188,6 +218,17 @@ export function createLocalHostIpcHandler({
       }
       try {
         return await workspace.setWorkspace(command.path)
+      } catch {
+        return { ok: false, error: 'workspace-failed' }
+      }
+    }
+
+    if (command.type === 'remove-workspace') {
+      if (typeof workspace?.removeWorkspace !== 'function') {
+        return { ok: false, error: 'not-implemented' }
+      }
+      try {
+        return await workspace.removeWorkspace(command.path)
       } catch {
         return { ok: false, error: 'workspace-failed' }
       }

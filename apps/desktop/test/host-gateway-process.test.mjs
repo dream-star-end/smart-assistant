@@ -10,6 +10,7 @@ import {
   buildGatewayEnv,
   createGatewayProcess,
   healthzHasFileProxy,
+  resolveBundledGatewayEntry,
 } from '../src/host/gatewayProcess.mjs'
 import { createLahGwToken, createLahToken, createLocalBridgeToken, FORBIDDEN_GATEWAY_ENV } from '../src/host/tokens.mjs'
 
@@ -138,5 +139,95 @@ test('healthz advertising file-proxy-v1 marks the gateway degraded', { timeout: 
     assert.ok(alarms.length >= 1)
   } finally {
     await proc.stop()
+  }
+})
+
+test('resolveBundledGatewayEntry prefers OPENCLAUDE_GATEWAY_ENTRY, then app.asar.unpacked, then dist', () => {
+  const customGw = path.join('/opt', 'custom', 'gw.mjs')
+  const unpackedGw = path.join('/app', 'resources', 'app.asar.unpacked', 'dist', 'desktop-gateway', 'index.mjs')
+  const distGw = path.join('/repo', 'apps', 'desktop', 'dist', 'desktop-gateway', 'index.mjs')
+  const existing = new Set([customGw, unpackedGw, distGw])
+  const exists = (p) => existing.has(p)
+
+  const fromEnv = resolveBundledGatewayEntry({
+    baseDir: path.join('/repo', 'apps', 'desktop'),
+    env: { OPENCLAUDE_GATEWAY_ENTRY: customGw },
+    existsSync: exists,
+  })
+  assert.equal(fromEnv.entryPath, customGw)
+  assert.equal(fromEnv.source, 'env')
+
+  const fromAsar = resolveBundledGatewayEntry({
+    baseDir: path.join('/app', 'resources', 'app.asar'),
+    env: {},
+    existsSync: exists,
+  })
+  assert.equal(fromAsar.entryPath, unpackedGw)
+  assert.equal(fromAsar.source, 'bundled')
+
+  const missing = resolveBundledGatewayEntry({
+    baseDir: '/nope',
+    resourcesPath: '/nope-res',
+    env: {},
+    existsSync: () => false,
+  })
+  assert.equal(missing.entryPath, null)
+  assert.ok(missing.searched.length >= 1)
+})
+
+test('createGatewayProcess throws clear GATEWAY_ENTRY_MISSING instead of spawn(undefined)', async () => {
+  const proc = createGatewayProcess({
+    localBridgeToken: createLocalBridgeToken(),
+    lahGwToken: createLahGwToken(),
+    lahToken: createLahToken(),
+    masterProxyPort: 18792,
+    resolveEntry: () => ({ entryPath: null, source: null, searched: ['/missing/dist/desktop-gateway/index.mjs'] }),
+    baseEnv: {},
+  })
+  await assert.rejects(
+    () => proc.start(),
+    (err) => err && err.code === 'GATEWAY_ENTRY_MISSING' && /dist[\\/]desktop-gateway[\\/]index\.mjs/.test(err.message),
+  )
+})
+
+test('createGatewayProcess broker mode launches via broker, reaches healthz, supports restart and stop', { timeout: 15_000 }, async () => {
+  const { spawn } = await import('node:child_process')
+  const port = await freePort()
+  const spawnedSpecs = []
+  let activeChild = null
+  const broker = {
+    spawn({ entryPath, env, cwd }) {
+      spawnedSpecs.push({ entryPath, env, cwd })
+      const c = spawn(process.execPath, [entryPath], { env, cwd, stdio: 'ignore' })
+      activeChild = c
+      return {
+        get pid() { return c.pid },
+        kill() { try { c.kill('SIGTERM') } catch { /* */ } },
+        onExit(cb) { c.once('exit', (code, signal) => cb({ code, signal })) },
+      }
+    },
+  }
+  const proc = createGatewayProcess({
+    gatewayEntry: stubGateway,
+    broker,
+    localBridgeToken: createLocalBridgeToken(),
+    lahGwToken: createLahGwToken(),
+    lahToken: createLahToken(),
+    masterProxyPort: 18792,
+    gatewayPort: port,
+    extraEnv: { OPENCLAUDE_ENGINE_CWD: '/w/one' },
+  })
+  await proc.start()
+  try {
+    assert.equal(spawnedSpecs.length, 1)
+    assert.equal(spawnedSpecs[0].entryPath, stubGateway)
+    assert.equal(spawnedSpecs[0].env.OPENCLAUDE_ENGINE_CWD, '/w/one')
+    proc.updateSpawnOptions({ extraEnv: { OPENCLAUDE_ENGINE_CWD: '/w/two' } })
+    await proc.restart()
+    assert.equal(spawnedSpecs.length, 2)
+    assert.equal(spawnedSpecs[1].env.OPENCLAUDE_ENGINE_CWD, '/w/two')
+  } finally {
+    await proc.stop()
+    try { activeChild?.kill('SIGKILL') } catch { /* */ }
   }
 })
