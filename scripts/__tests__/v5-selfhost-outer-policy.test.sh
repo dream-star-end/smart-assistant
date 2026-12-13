@@ -74,6 +74,11 @@ export LOSSLESS_TURN_TAPE_RUNTIME_BATCHING=1
 source "$RUNTIME_LIB"
 source "$SCRIPT_DIR/lib/v5-selfhost-model-policy.sh"
 source "$SCRIPT_DIR/lib/v5-selfhost-cc5-activation.sh"
+source "$SCRIPT_DIR/lib/v5-selfhost-flip-capacity.sh"
+# Service boundary only; never query host slots from this caller fixture.
+selfhost_flip_capacity() {
+  [[ "$MASTER_LIVE_LINK" == "$OUTER_CASE_DIR/master-live" && ! -e "$V5_DUAL_SLOT_RECOVERY_LOCK" ]] || return 79
+}
 for file in "$WORK/functions/"*.sh; do source "$file"; done
 
 # Transparent observer: exact Bash-declared real function body, name alone is

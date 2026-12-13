@@ -173,6 +173,7 @@ export SELFHOST_GRACEFUL_DRAIN_MAX_SEC="${SELFHOST_GRACEFUL_DRAIN_MAX_SEC:-600}"
 export SELFHOST_OLD_SLOT_WARM_SEC="${SELFHOST_OLD_SLOT_WARM_SEC:-300}"
 source "$SCRIPT_DIR/v5-selfhost-dual-slot-lib.sh"       # OCV5-854: dual-slot master + tiered idle gate
 source "$SCRIPT_DIR/v5-selfhost-remote-relay-lib.sh"    # OCV5-855: blue-green remote-relay
+source "$SCRIPT_DIR/lib/v5-selfhost-flip-capacity.sh"
 source "$SCRIPT_DIR/lib/v5-selfhost-prewarm.sh"
 source "$SCRIPT_DIR/lib/v5-selfhost-runtime-build.sh"
 # shellcheck source=lib/v5-selfhost-env.sh
@@ -1413,6 +1414,7 @@ UPDATE train SET status='building', executor_pid=$$, started_at=COALESCE(started
 $(lease_event_sql "$LEASE_TRAIN_ID" executor-begin "deploy:$$" "head=$head")
 COMMIT;
 SQL
+    LEASE_CAPACITY_OWNER="$(train_field "$LEASE_TRAIN_ID" owner)"
     log "  🎫 lease train $LEASE_TRAIN_ID building(pid $$,target ${LEASE_TARGET_SHA:0:12})"
   elif [[ "${CUTOVER_ROLLBACK:-0}" == 1 && "${OC_V5_RETENTION_INTERNAL_ROLLBACK:-0}" == 1 && -n "${OC_V5_COMPENSATE_TRAIN_ID:-}" ]] && declare -F v5_selfhost_lease_begin_compensation >/dev/null 2>&1; then v5_selfhost_lease_begin_compensation "$head"; return 0
   else # 人工直跑:登记 manual train。已有 open train(worker 列车在跑)→ 拒,避免双发布线。
@@ -2082,6 +2084,7 @@ $dirty
     || die "缺 live symlink $MASTER_LIVE_LINK。本 --deploy 假定首次翻转已完成。
 补救: --cutover --release=<已有 rel-*> 完成首次翻转,或跑应急 restore-worktree-units.sh。"
   if [[ "$SELFHOST_SPLIT_PREPARED" != 1 ]]; then
+    selfhost_require_flip_capacity "$sha" || exit "$?"
     ensure_selfhost_env_keys
     seed_web_assets_pool_from_live
     ensure_node_modules
@@ -2827,6 +2830,8 @@ cmd_cutover() {
   fi
   assert_master_release_tsx_selfcheck "$rel"
   if declare -F v5_selfhost_enforce_forward_cutover_guards >/dev/null 2>&1; then v5_selfhost_enforce_forward_cutover_guards "$head"; fi
+  # After immutable prechecks, before any split setup, migration or flip.
+  selfhost_require_flip_capacity "$head" || return "$?"
   if [[ "${SELFHOST_SPLIT_PREPARED:-0}" == 1 ]]; then
     # E1 has verified the sealed candidate before the first live setup write.
     ensure_selfhost_env_keys

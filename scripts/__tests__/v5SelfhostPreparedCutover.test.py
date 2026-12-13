@@ -131,6 +131,7 @@ PY
         self.h.script = self.h.script.replace('build_master_release() {', 'fixture_build_master_release() {')
         self.h.script += '\nsource ' + repr(str(ROOT / 'scripts/lib/v5-selfhost-model-policy.sh')) + '\n'
         self.h.script += '\nsource ' + repr(str(ROOT / 'scripts/lib/v5-selfhost-cc5-activation.sh')) + '\n'
+        self.h.script += '\nsource ' + repr(str(ROOT / 'scripts/lib/v5-selfhost-flip-capacity.sh')) + '\n'
         self.h.script += '\n' + '\n'.join((deploy_functions, runtime_functions, master_functions))
         self.h.script += r'''
 export T SHA
@@ -185,6 +186,11 @@ psql_as_postgres() {
   fixture_event idle-query
   [[ "${FAIL_IDLE:-0}" == 0 ]] || return 1
   printf '0|0\n'
+}
+V5_DUAL_SLOT_RECOVERY_LOCK="$T/dual-slot-recovery-required.json"
+# Keep systemd/relay outside this caller fixture; exercise the real wrapper.
+selfhost_flip_capacity() {
+  [[ "$MASTER_LIVE_LINK" == "$T/live" && ! -e "$V5_DUAL_SLOT_RECOVERY_LOCK" ]] || return 79
 }
 ensure_selfhost_env_keys() { fixture_event setup-env; }
 seed_web_assets_pool_from_live() { fixture_event setup-assets; }
