@@ -101,7 +101,7 @@ selfhost_flip_capacity() {
 # check the exact same filesystem floor as L0, without walking the live tree.
 # No receipt pruning, Docker access, artifact lock wait or build here.
 selfhost_build_space() (
-  local tip="$1" tree
+  local tip="$1" tree f rc hold=0
   local master="${MASTER_RELEASES_ROOT:-/opt/openclaude/openclaude-v5-selfhost-releases}"
   local runtime="${OC_HOTCFG_RELEASES_ROOT:-/var/lib/openclaude-v5-selfhost/runtime-releases}"
   local platform="${OC_HOTCFG_PLATFORM_ROOT:-/var/lib/openclaude-v5-selfhost/platform}"
@@ -110,7 +110,21 @@ selfhost_build_space() (
   source "$SCRIPT_DIR/lib/v5-release-preflight.sh" || return 79
   rpf_reset
   rpf_check_disk "$RPF_MIN_FREE_KB" "" "$master" "$runtime" "${TMPDIR:-/tmp}" || return 79
-  if ! rpf_failed; then return 0; fi
+  if rpf_failed; then
+    hold=78
+  else
+    # A cold train would sit on the host reservation waiting for this
+    # same mutex, then poison its tip after 900s (train 1874). A real
+    # conflict is a queue condition, not a failed build. Never create a
+    # lock file or retain a descriptor. The executor still checks again.
+    for f in "${MASTER_GATE_TEST_LOCK_DIR:-/var/lock}"/oc-test-*.lock; do
+      [[ -f "$f" && ! -L "$f" ]] || continue
+      rc=0
+      { flock -n -E 75 7 7<"$f"; } 2>/dev/null || rc=$?
+      if [[ "$rc" == 75 ]]; then hold=77; break; fi
+    done
+  fi
+  [[ "$hold" != 0 ]] || return 0
   # A sealed retry is not a cold build. Require the same SHA, git tree and
   # trusted artifact markers. The executor still rechecks actual image,
   # options and full digests; on a cache miss its original L0 remains mandatory.
@@ -119,6 +133,10 @@ selfhost_build_space() (
      python3 "$SCRIPT_DIR/lib/v5-selfhost-prepared.py" probe "$receipts" "$tip" \
        "$tree" "$master" "$runtime" "$platform/bundles"; then
     return 0
+  fi
+  if [[ "$hold" == 77 ]]; then
+    echo "capacity: test mutex held: ${f##*/}; defer cold build" >&2
+    return 77
   fi
   rpf_report >&2 || :
   return 78

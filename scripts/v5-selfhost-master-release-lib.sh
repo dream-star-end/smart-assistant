@@ -954,12 +954,15 @@ web_dist_digest() { # <dist-dir> → stdout 64-hex(相对路径 + 内容;拒绝�
 
 # stdout 只打印可复用 dist 的 release 绝对路径;找不到 rc=1。日志走 stderr。
 # 候选:live 优先,其次最近的已封存 rel-*(最多 8 份);拒绝 .poisoned / 缺 .complete / 记录不符 / 摘要不符。
-copy_verified_web_dist() { # <donor-root> <staging-root>; freeze evidence BEFORE verification/copy.
-  local donor="$1" staging="$2" expected got
+copy_verified_web_dist() { # <donor-root> <staging-root> [key]; 2=reject before copy, 1=hard failure
+  local donor="$1" staging="$2" key="${3:-}" expected got
   [[ ! -e "$staging/packages/web-react/dist" && ! -L "$staging/packages/web-react/dist" ]] || return 1
-  expected="$(jq -er .distDigest "$donor/$WEB_DIST_REUSE_RECORD")" || return 1
-  [[ "$expected" =~ ^[0-9a-f]{64}$ ]] || return 1
-  web_dist_donor_sealed "$donor" || return 1
+  # Freeze key and digest together BEFORE checking the seal. The source
+  # cannot redefine the expected bytes during the subsequent copy.
+  expected="$(jq -er --arg k "$key" --arg s "$WEB_DIST_REUSE_SCHEMA" \
+    'select(.schema == $s and ($k == "" or .key == $k)) | .distDigest' "$donor/$WEB_DIST_REUSE_RECORD")" || return 2
+  [[ "$expected" =~ ^[0-9a-f]{64}$ ]] || return 2
+  web_dist_donor_sealed "$donor" || return 2
   cp -a -- "$donor/packages/web-react/dist" "$staging/packages/web-react/dist" || return 1
   got="$(web_dist_digest "$staging/packages/web-react/dist")" || return 1
   [[ "$got" == "$expected" ]]
@@ -979,10 +982,14 @@ web_dist_donor_sealed() { # <release-root> → rc 0 = 完整封存且未被改�
   [[ "$got" == "$art" ]]
 }
 
-find_web_dist_donor() { # <key>
-  local key="$1" cand rec rkey rdigest got live=""
-  if declare -F prewarm_web_donor >/dev/null && prewarm_web_donor "$key"; then return 0; fi
+find_web_dist_donor() { # <key> [staging]; 1=miss, 2=hard copy failure
+  local key="$1" staging="${2:-}" cand rec rkey rdigest got live="" rc
   [[ "$key" =~ ^[0-9a-f]{64}$ ]] || return 1
+  if declare -F prewarm_web_donor >/dev/null && cand="$(prewarm_web_donor "$key")"; then
+    if [[ -n "$staging" ]]; then copy_verified_web_dist "$cand" "$staging" "$key" || return 2; fi
+    printf '%s\n' "$cand"
+    return 0
+  fi
   if [[ -L "$MASTER_LIVE_LINK" ]]; then
     live="$(readlink -f -- "$MASTER_LIVE_LINK" 2>/dev/null || true)"
   fi
@@ -1002,8 +1009,17 @@ find_web_dist_donor() { # <key>
       mlog "  web dist donor 摘要不符,跳过 $cand(recorded=${rdigest:0:12} got=${got:0:12})"
       continue
     fi
-    # 最后做最贵的一步:整份 release 的封存复核(key 匹配的候选通常只有 live 一份)。
-    if ! web_dist_donor_sealed "$cand"; then
+    # Verify the full release once at the copy boundary. Read-only lookups
+    # still require the same seal. Never rebuild over a partial copy.
+    if [[ -n "$staging" ]]; then
+      rc=0
+      copy_verified_web_dist "$cand" "$staging" "$key" || rc=$?
+      if [[ "$rc" == 2 ]]; then
+        mlog "  web dist donor 封存复核失败,跳过 $cand"
+        continue
+      fi
+      [[ "$rc" == 0 ]] || return 2
+    elif ! web_dist_donor_sealed "$cand"; then
       mlog "  web dist donor 封存复核失败(.complete/属主/artifactSha256 不符),跳过 $cand"
       continue
     fi
@@ -1454,7 +1470,13 @@ build_master_release() {
     die "无法创建发布门私有 TMPDIR(${MASTER_GATE_TMP_PREFIX}.$$.*)"
   fi
   mlog "  发布门 TMPDIR=$MASTER_GATE_TMPDIR(tsx 缓存只属于本次构建,门跑完即删)"
-  master_gate_receipt_prepare "$staging" "$full_sha"
+  # Slim runs D, SAST and DDL without C/Box receipts. Do not fetch or
+  # compute those 24 unused proofs. Never carry evidence between builds.
+  if [[ "${V5_SELFHOST_FULL_GOVERNANCE_GATES:-0}" == 1 ]]; then
+    master_gate_receipt_prepare "$staging" "$full_sha"
+  else
+    master_gate_receipt_reset
+  fi
   # OCV5-955 / OCV5-957: 个人版无论 Fast 还是 Full Lane，默认遵循 P0 脱重甲精简保命门
   # （仅阻断密钥 SAST + 破坏性 DDL / 迁移零缺口 + 核心构建；不因 Full Lane 复活已废除的 A0/Arch Steward/Debt-TTL/棘轮）。
   # Full Lane 的增厚保障体现在前置 GH Actions 全量 CI 绿门 + 完整外部金丝雀 C1-C3/G1/S1 验收；
@@ -1610,14 +1632,16 @@ build_master_release() {
     web_key="$(master_web_dist_key "$full_sha" || true)"
     web_donor=""
     if [[ -n "$web_key" && "${OC_V5_FORCE_WEB_BUILD:-0}" != 1 ]]; then
-      web_donor="$(find_web_dist_donor "$web_key" || true)"
+      local lookup_rc=0
+      web_donor="$(find_web_dist_donor "$web_key" "$staging")" || lookup_rc=$?
+      if [[ "$lookup_rc" != 0 && "$lookup_rc" != 1 ]]; then
+        mlog "复用 web dist 失败或复制后的摘要不符"
+        return 1
+      fi
+      [[ "$lookup_rc" == 0 ]] || web_donor=""
     fi
     if [[ -n "$web_donor" ]]; then
       mlog "  web-react 构建输入未变(key=${web_key:0:12})→ 复用 $web_donor 的 dist(摘要已复核)"
-      if ! copy_verified_web_dist "$web_donor" "$staging"; then
-        mlog "复用 web dist 失败或复制后的摘要不符(donor=$web_donor)"
-        return 1
-      fi
       master_seed_frontend_buildinfo "$web_donor" "$staging" || return 1
       MASTER_FRONTEND_MODE="reused"
     else

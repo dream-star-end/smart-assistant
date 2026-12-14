@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import {execFileSync,spawnSync} from 'node:child_process';
 import {createHash} from 'node:crypto';
-import {mkdtempSync,mkdirSync,writeFileSync,readFileSync,rmSync,symlinkSync,chmodSync,existsSync,statSync,lstatSync,linkSync,readlinkSync,utimesSync} from 'node:fs';
+import {cpSync,mkdtempSync,mkdirSync,writeFileSync,readFileSync,rmSync,symlinkSync,chmodSync,existsSync,statSync,lstatSync,linkSync,readlinkSync,utimesSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {fileURLToPath} from 'node:url';
@@ -86,6 +86,63 @@ test('donor search prefers live, re-verifies dist digest AND the release seal, r
  release(f,'rel-poison',{key:k,poison:true});release(f,'rel-unsealed',{key:k,seal:false});release(f,'rel-norecord',{key:k,record:false});
  release(f,'rel-otherkey',{key:'f'.repeat(64)});
  const none=bash(f,webLib,'find_web_dist_donor '+q(k));assert.equal(none.status,1,none.stdout+none.stderr);assert.equal(none.stdout,'');
+});
+
+test('post-commit sync preserves the sealed release: actual imports, empty allowlist, no remote actions',{skip:!asRoot&&'seal requires 0:0'},t=>{
+ const f=fixture(t), k=key(f,f.base);
+ const rel=release(f,'rel-sync',{key:k,seal:false});
+ cpSync(join(root,'scripts/agent-remote'),join(rel,'scripts/agent-remote'),{
+  recursive:true,filter:path=>!path.includes('__pycache__')&&!path.endsWith('.pyc'),
+ });
+ const contract='packages/gateway/src/remotePool/driverContract.json';
+ cpSync(join(root,contract),join(rel,contract));
+ const cfg=join(f.dir,'nodes.json');
+ writeFileSync(cfg,'{"nodes":[]}\n');
+ const sync=block(d,/^  if \[\[ -f "\$rel\/scripts\/agent-remote\/sync-v4-nodes\.py"/m,/^  fi$/m)+'  fi';
+ const setup='rel='+q(rel)+'; remote_v4_sync_cfg='+q(cfg)+'; cutover_clog() { exit 76; }\n'+
+  'python3() { command python3 "$@" --state-file "$TEST_ROOT/test-state.json" --dry-run; }\n';
+ ok(bash(f,webLib,'write_strong_release_marker_local '+q(rel)+' '+q(f.base)+' '+q(f.base.slice(0,9))+' 20261008-000000 2'));
+ const out=ok(bash(f,'',setup+sync));
+ assert.match(out,/ok=True bundleStamp=[a-f0-9]{64}/);
+ ok(bash(f,webLib,'web_dist_donor_sealed '+q(rel)));
+ // Control: the previous command really does spoil the same fixture.
+ ok(bash(f,'',setup+'python3 "$rel/scripts/agent-remote/sync-v4-nodes.py" --config "$remote_v4_sync_cfg"'));
+ assert.ok(existsSync(join(rel,'scripts/agent-remote/__pycache__')));
+ assert.equal(bash(f,webLib,'web_dist_donor_sealed '+q(rel)).status,1);
+});
+
+test('integrated lookup and copy: one full seal, pre-copy fallback, post-copy corruption is fatal',{skip:!asRoot&&'seal requires 0:0'},t=>{
+ const f=fixture(t), k=key(f,f.base);
+ const live=release(f,'rel-live',{key:k});symlinkSync(live,join(f.dir,'live'));
+ const stage='mkdir -p "$TEST_ROOT/next/packages/web-react"\n';
+ const lookup='find_web_dist_donor '+q(k)+' "$TEST_ROOT/next"';
+ const count='eval "$(declare -f release_artifact_digest | sed \'1s/^release_artifact_digest/original_digest/\')"\n'+
+   'release_artifact_digest() { echo scan >>"$TEST_ROOT/scans"; original_digest "$@"; }\n';
+ assert.equal(ok(bash(f,webLib,stage+count+lookup)),live);
+ assert.equal(readFileSync(join(f.dir,'scans'),'utf8'),'scan\n');
+ rmSync(join(f.dir,'next'),{recursive:true});
+ const older=release(f,'rel-older',{key:k});
+ writeFileSync(join(live,'unexpected.pyc'),'not sealed');
+ assert.equal(ok(bash(f,webLib,stage+lookup)),older);
+ rmSync(join(f.dir,'next'),{recursive:true});
+ const corrupt='cp() { command cp "$@"; echo broken >>"$TEST_ROOT/next/packages/web-react/dist/index.html"; }\n';
+ assert.equal(bash(f,webLib,stage+corrupt+lookup).status,2);
+ assert.match(readFileSync(join(f.dir,'next/packages/web-react/dist/index.html'),'utf8'),/broken/);
+});
+
+test('slim train resets unused receipt state; explicit full gates still prepare receipts; both run governance',t=>{
+ const f=fixture(t);
+ const b=fn(m,'build_master_release');
+ const section=block(b,/^  if \[\[ "\$\{V5_SELFHOST_FULL_GOVERNANCE_GATES:-0\}" == 1 \]\]; then/m,/^  # P3:/m);
+ const body=[
+   'source "$SCRIPT_DIR/lib/v5-selfhost-gate-receipts.sh"',
+   'staging=fixture; full_sha=fixture; MASTER_GATE_RECEIPT_IDS=stale; MASTER_LOCAL_GATE_CACHE_READY=1',
+   'master_gate_receipt_prepare() { echo receipts; master_gate_receipt_reset; }',
+   'master_run_governance_fast_gates() { [[ -z "$MASTER_GATE_RECEIPT_IDS" && "$MASTER_LOCAL_GATE_CACHE_READY" == 0 ]] || exit 99; echo governance; }',
+   section,
+ ].join('\n');
+ assert.equal(ok(bash(f,'',body)),'governance');
+ assert.equal(ok(bash(f,'V5_SELFHOST_FULL_GOVERNANCE_GATES=1',body)),'receipts\ngovernance');
 });
 
 test('build_master_release reuses a matching dist instead of running the web build, and records itself as a future donor',{skip:!asRoot&&'needs root (seal requires 0:0)'},t=>{
