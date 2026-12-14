@@ -806,6 +806,7 @@ function buildAntigravityMcpServerEntry(params: {
       OPENCLAUDE_HOME: openClaudeHome, OPENCLAUDE_SESSION_KEY: input.sessionKey,
       OPENCLAUDE_GATEWAY_PORT: String(input.gatewayPort), OPENCLAUDE_GATEWAY_TOKEN_FILE: tokenFile, OPENCLAUDE_DELEGATE_CONTEXT_FILE: delegateContextFile,
       OPENCLAUDE_DELEGATION_DEPTH: String(input.delegationDepth), OPENCLAUDE_ENGINE: 'antigravity', ...mcpBrokerEnv,
+      ...(process.env.OC_SELFHOST_ENGINE_LOCAL_TURNS === '1' ? { OPENCLAUDE_DOGFOOD_SKILL_SECTIONS: '1' } : {}),
       ...(!readOnly && !assistantOrchestrator && hostPathDir ? { BASH_ENV: join(launchHome, '.profile') } : {}),
       ...(readOnly ? { OC_READ_ONLY_TURN: '1', OPENCLAUDE_ADVISOR_READ_ONLY: '1' } : {}),
       ...(assistantOrchestrator ? { OPENCLAUDE_ASSISTANT_ORCHESTRATOR: '1' } : {}),

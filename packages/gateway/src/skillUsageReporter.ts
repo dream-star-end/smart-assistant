@@ -200,7 +200,9 @@ export function parseSkillSlug(inputPreview: string | undefined): string | null 
   if (typeof inputPreview !== 'string' || inputPreview.length === 0) return null
   let name: unknown
   try {
-    const obj = JSON.parse(inputPreview) as { name?: unknown }
+    const obj = JSON.parse(inputPreview) as { name?: unknown; subfile?: unknown }
+    // A projected section is a continuation of an already counted root read.
+    if (typeof obj?.subfile === 'string' && /^@section\/[a-f0-9]{16}\/[a-z][a-z0-9-]{0,31}$/.test(obj.subfile)) return null
     name = obj?.name
   } catch {
     const m = /"name"\s*:\s*"([^"\\]+)"/.exec(inputPreview)

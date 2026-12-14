@@ -2,7 +2,7 @@
 name: skill-search
 description: "查找已有技能或为新技能查重。用户要找技能、盘点技能目录，或不确定具体技能名时使用。"
 version: "1.1.0"
-tags: [system, meta, learning, discovery]
+tags: [system, meta, learning, discovery, 技能搜索, 查找技能, 技能目录, 查重]
 related_skills: [skill-management, memory-management]
 priority: 6
 ---

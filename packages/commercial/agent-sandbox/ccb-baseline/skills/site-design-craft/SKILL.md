@@ -2,6 +2,7 @@
 name: site-design-craft
 description: Design, scaffold, retrofit, and craft distinctive, non-generic, high-taste public websites, local business sites, portfolios, landing pages, interactive utilities, and fullstack web apps before publishing with `oc-site`. Supports both greenfield creation (`oc-site scaffold new`) and lossless site retrofitting (`oc-site scaffold inspect|retrofit`), enforces BM25 industry routing (`design_recommend.py`), `site-kind` & 6 zero-question blueprints, `DESIGN.md`, local WebP asset pipeline (`optimize_images.py`), local CJK WOFF2 font subsetting (`oc-site font-subset`), Emil Kowalski micro-interactions, anti-AI-slop craft floor, and dual-viewport `oc-browser` visual QA. Use whenever creating, redesigning, or upgrading a website, landing page, or `oc-site` web app.
 priority: 12
+tags: [网站, 建站, 网页设计, 官网, 个人主页, 落地页, 作品集, 交互工具, 计算器, 网站改版, web design, landing page]
 ---
 
 # Site Design Craft (`site-design-craft`) — 分级路由（微调快车道 vs 五步工艺闭环）

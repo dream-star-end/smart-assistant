@@ -372,6 +372,18 @@ describe('buildCodexLaunchOverrides', () => {
     })
   })
 
+  it('projects the section pilot switch only to selfhost MCP, not into instructions', async () => {
+    const { buildCodexLaunchOverrides } = await import('../codexLaunchOverrides.js')
+    const build = (value: string | undefined) => withEnv({ OC_SELFHOST_ENGINE_LOCAL_TURNS: value }, () =>
+      buildCodexLaunchOverrides({ agentId: 'main', sessionDir: dir, gatewayPort: 18789, gatewayToken: 'tok' }))
+    const commercial = await build(undefined)
+    const personal = await build('1')
+    assert.equal(commercial.argvOverrides.some(a => a.includes('OPENCLAUDE_DOGFOOD_SKILL_SECTIONS')), false)
+    const changed = personal.argvOverrides.filter(a => !commercial.argvOverrides.includes(a))
+    assert.equal(changed.length, 1)
+    assert.match(changed[0], /^mcp_servers\.openclaude_memory\.env=.*OPENCLAUDE_DOGFOOD_SKILL_SECTIONS/)
+  })
+
   it('mcp env injection points at OPENCLAUDE_GATEWAY_TOKEN_FILE; argv MUST NOT contain token literal', async () => {
     // v3 hardening: gateway token never lands in codex argv (would be visible
     // via `ps -ef` / /proc/<pid>/cmdline). Instead the env override sets

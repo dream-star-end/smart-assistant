@@ -20,6 +20,7 @@ import {
   type SkillStore,
 } from '@openclaude/storage'
 import { postJsonToGateway } from './gatewayClient.js'
+import { projectSections, readSectionPlan, recordSectionRead, SECTION_PATH, sectionArm } from './skillSections.js'
 
 export interface SkillReadToolResult {
   content: Array<{ type: 'text'; text: string }>
@@ -373,7 +374,27 @@ export async function handleSkillViewRead(
     if (typeof publishedSub !== 'string') return readError('skill draft subfile not found')
     return { content: [{ type: 'text', text: publishedSub }] }
   }
-  const v = await skills.view(name, args?.subfile)
+  // Resolve real attachments first; a virtual section never opens a path from
+  // a plan. Re-authorize and hash the root on *every* read (including retries).
+  const sub = args?.subfile
+  let v = await skills.view(name, sub)
+  const virtual = !v && typeof sub === 'string' && SECTION_PATH.test(sub)
+  const plan = !sub || virtual ? readSectionPlan(ctx, name) : undefined
+  if (virtual && plan) v = await skills.view(name)
+  if (v && typeof v !== 'string' && plan) {
+    const projection = projectSections(name, v.layer, v.rawContent, plan, v.files)
+    if (projection) {
+      const arm = sectionArm(env, plan.percent)
+      const section = virtual && sub ? projection.parts.get(sub) : undefined
+      if (virtual && !section) return readError('skill section expired; re-read SKILL.md')
+      const body = section ?? (arm === 'pilot' ? projection.root : v.rawContent)
+      recordSectionRead(ctx, name, projection.stamp, arm, section && sub ? sub.split('/')[2] : 'root',
+        v.rawContent, projection.root, body)
+      if (section) return { content: [{ type: 'text', text: section }] }
+      v = { ...v, rawContent: body }
+    }
+  }
+  if (virtual) return readError('skill section expired; re-read SKILL.md')
   if (!v) return readError('skill not found')
   if (typeof v === 'string') {
     if (ctx.allowSideEffects) {

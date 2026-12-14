@@ -1,7 +1,7 @@
 ---
 name: app-connectors
 description: 通过 oc-plugin 发现、查看参数并调用微博、知识星球、GitHub、文献数据库；同花顺行情通过本机 ths 技能调用。用户要连接或使用这五个应用时读取。
-tags: [plugins, github, knowledge-planet, weibo, literature-db, ths]
+tags: [plugins, github, knowledge-planet, weibo, literature-db, ths, 微博, 知识星球, 同花顺]
 ---
 
 # app-connectors 插件(CLI)
