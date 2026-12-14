@@ -34,6 +34,7 @@ export function MusicPage(props: {
   auth: AuthSession
   view: StudioProjectView
   providers: ProvidersView
+  onGenerate?: () => void
   onOpenShot: (shotId: string) => void
   onReload?: () => Promise<void> | void
 }) {
@@ -52,7 +53,9 @@ export function MusicPage(props: {
   const info = musicInfo(current)
   const stored = useMemo(() => storedEdit(view), [view])
   const tempo = useMemo(() => tempoForShots(tl.clips.map((c) => c.end - c.start)), [tl])
-  const [tab, setTab] = useState<Tab>(sources.catalog?.state === 'ready' ? 'catalog' : 'mine')
+  const needsTrack = /原曲|歌曲|音乐|卡点|MV\b/i.test(view.project.brief)
+  const [tab, setTab] = useState<Tab>(needsTrack && sources.mine?.state === 'ready'
+    ? 'mine' : sources.catalog?.state === 'ready' ? 'catalog' : 'mine')
   const [editing, setEditing] = useState(true)
   const [focus, setFocus] = useState<MusicTrack | null>(null)
   const [choosing, setChoosing] = useState(false)
@@ -92,7 +95,7 @@ export function MusicPage(props: {
             </h2>
             <div className="st-seg st-music-tabs" role="tablist" aria-label="音乐来源">
               {tabs.map(([id, label, Icon, src]) => {
-                const unconfigured = id === 'ai' && src?.state !== 'ready'
+                const unconfigured = id === 'ai' && !props.onGenerate && src?.state !== 'ready'
                 return (
                   <button
                     key={id}
@@ -103,6 +106,10 @@ export function MusicPage(props: {
                     title={unconfigured ? `${label}（未配置）` : label}
                     className={`min-w-0 overflow-hidden${!showEditor && tab === id ? ' on' : ''}`}
                     onClick={() => {
+                      if (id === 'ai' && props.onGenerate) {
+                        props.onGenerate()
+                        return
+                      }
                       setTab(id)
                       setEditing(false)
                     }}

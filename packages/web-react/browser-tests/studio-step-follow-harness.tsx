@@ -5,7 +5,8 @@ import { createMemoryAuthSession } from '../src/lib/authSession'
 import { emitStudioPush } from '../src/lib/studio/push'
 
 const ID = '11111111-2222-4333-8444-555555555555'
-const firstPage = new URLSearchParams(location.search).get('page') === 'voice' ? 'voice' : 'brief'
+const requested = new URLSearchParams(location.search).get('page')
+const firstPage = requested === 'voice' || requested === 'board' ? requested : 'brief'
 history.replaceState(null, '', `/studio/p/${ID}/${firstPage}`)
 const auth = createMemoryAuthSession(() => {
   throw new Error('Unexpected fixture auth expiration')

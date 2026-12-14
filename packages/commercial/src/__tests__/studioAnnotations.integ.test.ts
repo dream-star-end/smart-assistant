@@ -417,7 +417,7 @@ describe('studio annotations (OCV5-591 A2-1b-2)', () => {
     const task = await runOne(s.exec)
     assert.equal(task.kind, 'interpret', 'interpret runs on a finished project')
     assert.equal(s.grok.calls[0]!.billTo, 'user')
-    assert.equal(s.grok.calls[0]!.model, 'grok-build')
+    assert.equal(s.grok.calls[0]!.model, 'gpt-6.3-astra')
     assert.equal(s.grok.calls[0]!.image?.mediaType, 'image/jpeg', 'the marked frame is sent')
     const a = await annotation(id)
     assert.equal(a.interpretation?.op, 'regenerate_shot')

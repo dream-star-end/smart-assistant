@@ -102,6 +102,12 @@ function initialModeFor(providers: ProvidersView, seed: StudioFlowComposerProps[
   return 't2i'
 }
 
+function projectFlowModel(project: StudioProjectView['project'], kind: 'image' | 'video') {
+  const model = project.settings?.[kind + 'Model']
+  return project.settings?.[kind + 'Provider'] === 'flow-' + kind && typeof model === 'string' && model
+    ? model : undefined
+}
+
 function FlowComposerInner(props: StudioFlowComposerProps & { epoch: number }) {
   const { auth, view, providers, selected, seed, onRefresh, epoch } = props
   const { project } = view
@@ -119,12 +125,8 @@ function FlowComposerInner(props: StudioFlowComposerProps & { epoch: number }) {
     const initMode = initialModeFor(providers, seed)
     const initProvider = flowProviderFor(providers, flowKindOf(initMode))
     const models = initProvider?.state === 'ready' ? initProvider.models : []
-    const seeded = seed?.draft.model
-    if (seeded) {
-      const found = models.find((m) => m.id === seeded && modelSupportsMode(m, initMode))
-      if (found) return found.id
-    }
-    return pickDefaultModel(models, initMode)?.id ?? ''
+    return seed?.draft.model ?? projectFlowModel(project, flowKindOf(initMode)) ??
+      pickDefaultModel(models, initMode)?.id ?? ''
   })
   const [aspect, setAspect] = useState<FlowAspect>(() => {
     const initMode = initialModeFor(providers, seed)
@@ -134,11 +136,8 @@ function FlowComposerInner(props: StudioFlowComposerProps & { epoch: number }) {
     const initMode = initialModeFor(providers, seed)
     const initProvider = flowProviderFor(providers, flowKindOf(initMode))
     const models = initProvider?.state === 'ready' ? initProvider.models : []
-    const found =
-      (seed?.draft.model
-        ? models.find((m) => m.id === seed.draft.model && modelSupportsMode(m, initMode))
-        : null) ?? pickDefaultModel(models, initMode)
-    const spec = durationSpecFor(found)
+    const found = models.find((m) => m.id === modelId && modelSupportsMode(m, initMode))
+    const spec = durationSpecFor(found ?? null)
     return typeof seed?.draft.durationSec === 'number'
       ? clampInt(seed.draft.durationSec, spec.min, spec.max)
       : spec.defaultSec
@@ -205,14 +204,15 @@ function FlowComposerInner(props: StudioFlowComposerProps & { epoch: number }) {
     const nextKind = flowKindOf(nextMode)
     const nextProvider = flowProviderFor(providers, nextKind)
     const nextModels = nextProvider?.state === 'ready' ? nextProvider.models : []
-    const requestedModel = d.model ?? modelId
+    const configured = projectFlowModel(project, nextKind)
+    const requestedModel = d.model ?? configured ?? modelId
     const resolvedModel =
       nextModels.find((m) => m.id === requestedModel && modelSupportsMode(m, nextMode)) ??
       pickDefaultModel(nextModels, nextMode)
     const nextSpec = durationSpecFor(resolvedModel)
 
     setMode(nextMode)
-    setModelId(resolvedModel?.id ?? '')
+    setModelId(d.model ?? configured ?? resolvedModel?.id ?? '')
     setAspect(coerceAspect(d.aspect ?? aspect, nextKind))
     if (typeof d.durationSec === 'number') {
       setDurationSec(clampInt(d.durationSec, nextSpec.min, nextSpec.max))
@@ -232,7 +232,7 @@ function FlowComposerInner(props: StudioFlowComposerProps & { epoch: number }) {
     setError(null)
     setRetryState(null)
     // Intentionally keyed on seed identity/seq so user edits are never clobbered on polls.
-  }, [seed, providers, mode, modelId, aspect])
+  }, [seed, providers, mode, modelId, aspect, project.settings])
 
   const kind = flowKindOf(mode)
   const imageProvider = flowProviderFor(providers, 'image')
@@ -244,7 +244,7 @@ function FlowComposerInner(props: StudioFlowComposerProps & { epoch: number }) {
   )
   const selectedModel = useMemo(() => {
     const picked = readyModels.find((m) => m.id === modelId && modelSupportsMode(m, mode))
-    return picked ?? pickDefaultModel(readyModels, mode)
+    return modelId ? picked ?? null : pickDefaultModel(readyModels, mode)
   }, [readyModels, modelId, mode])
 
   const durationSpec = durationSpecFor(selectedModel)
@@ -332,15 +332,16 @@ function FlowComposerInner(props: StudioFlowComposerProps & { epoch: number }) {
     const nextKind = flowKindOf(nextMode)
     const nextProvider = nextKind === 'image' ? imageProvider : videoProvider
     const nextModels = nextProvider?.state === 'ready' ? nextProvider.models : []
-    const nextModel =
-      nextModels.find((m) => m.id === modelId && modelSupportsMode(m, nextMode)) ??
-      pickDefaultModel(nextModels, nextMode)
+    const configured = projectFlowModel(project, nextKind)
+    const current = nextModels.find((m) => m.id === modelId && modelSupportsMode(m, nextMode))
+    const nextId = current?.id ?? configured ?? pickDefaultModel(nextModels, nextMode)?.id ?? ''
+    const nextModel = nextModels.find((m) => m.id === nextId && modelSupportsMode(m, nextMode))
 
     setMode(nextMode)
-    setModelId(nextModel?.id ?? '')
+    setModelId(nextId)
     setAspect((prev) => coerceAspect(prev, nextKind))
     if (nextKind === 'video') {
-      const nextSpec = durationSpecFor(nextModel)
+      const nextSpec = durationSpecFor(nextModel ?? null)
       setDurationSec((prev) =>
         durationTouched ? clampInt(prev, nextSpec.min, nextSpec.max) : nextSpec.defaultSec,
       )
@@ -585,7 +586,7 @@ function FlowComposerInner(props: StudioFlowComposerProps & { epoch: number }) {
         />
         {modelUnavailableForMode && (
           <output className="sfc-inline-warn">
-            <span>当前可用的 Flow 模型不支持此模式，请切换生成方式。</span>
+            <span>{modelId ? '原模型已不可用或不支持此模式，请重新选择模型。' : '当前可用的 Flow 模型不支持此模式，请切换生成方式。'}</span>
           </output>
         )}
         {pricingMissing && (

@@ -48,7 +48,8 @@ const dispatches = (s: DState) =>
 
 describe('decide (OCV5-591 A2-1a)', () => {
   it('pauses provider availability failures before any dispatch, including with alternative providers', () => {
-    for (const errorCode of ['IMAGE_DAILY_LIMIT', 'MUSE_BRIDGE_LOST', 'MUSE_SOURCE_FETCH_FAILED']) {
+    for (const errorCode of ['IMAGE_DAILY_LIMIT', 'MUSE_BRIDGE_LOST', 'MUSE_SOURCE_FETCH_FAILED',
+      'FLOW_POOL_PREFLIGHT', 'FLOW_POOL_LOGIN', 'FLOW_POOL_BUSY', 'FLOW_POOL_CONSENT']) {
       for (const ownerKind of ['bible', 'shot_frame', 'shot_video'] as const) {
         const failed = take({ id: 'failed', ownerKind, ownerId: ownerKind === 'bible' ? 'a1' : 's0', status: 'failed', blobSha: null, errorCode })
         const s = state({
