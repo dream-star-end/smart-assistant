@@ -4,7 +4,7 @@
  * Lives in `rt-exec-env` (rank 0): zero `syncIo`, zero `R3-env`, zero `emptyCatch`.
  */
 import { type ChildProcess, spawn } from 'node:child_process'
-import { constants as fsConstants } from 'node:fs'
+import { constants as fsConstants, type Dirent } from 'node:fs'
 import { access, lstat, readdir, realpath } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { delimiter, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
@@ -352,7 +352,7 @@ export async function walkWorkspaceFiles(
     if (visitedDirs.has(key)) return
     visitedDirs.add(key)
 
-    let entries: Awaited<ReturnType<typeof readdir>>
+    let entries: Dirent[]
     try {
       entries = await readdir(realDir, { withFileTypes: true })
     } catch {

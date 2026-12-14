@@ -429,7 +429,7 @@ export async function sealAuthorityFieldsOrReject(
     requiredCapabilities: args.requiredCapabilities,
     systemPromptSha256: args.systemPromptSha256,
   });
-  const isDesktop = Boolean(ctx.endpoint.desktop);
+  const isDesktop = Boolean(ctx.endpoint?.desktop);
   const desktopPublicKeyring = isDesktop ? ctx.authorityDeps?.signer?.publicKeyringEnv() : undefined;
   return await resolveRemotePoolBackendAndSeal({
     uid: Number(ctx.uid),
@@ -676,7 +676,7 @@ export const resolveAuthorityExecOrReject = async (
   if (isCc5TestModel(exec.canonicalModel)) {
     return reject("UNAUTHORIZED_MODEL", "model not authorized for current user");
   }
-  if (!desktopAllowsTurnPlacement(!!ctx.endpoint.desktop, exec.placement)) {
+  if (!desktopAllowsTurnPlacement(!!ctx.endpoint?.desktop, exec.placement)) {
     args.log?.info("user-chat-bridge: desktop rejects non-remote-pool model", {
       model: exec.canonicalModel,
       engine: exec.engine,

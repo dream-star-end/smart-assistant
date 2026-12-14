@@ -141,7 +141,7 @@ export class RemoteEngineAdapter extends EventEmitter implements EngineAdapter {
   }
 
   async start(): Promise<void> {
-    if (!this.lane.isBindingLoaded) {
+    if (!this.lane.isBindingLoaded && typeof this.lane.ensureBindingLoaded === 'function') {
       await this.lane.ensureBindingLoaded()
       remotePoolNeed(this.lane.binding.canonicalModel === this._model, 'REMOTE_MODEL_BINDING_MISMATCH')
     }
@@ -405,7 +405,9 @@ export class RemoteEngineAdapter extends EventEmitter implements EngineAdapter {
       try {
         let validated = preValidated
         if (!validated) {
-          await this.lane.ensureBindingLoaded()
+          if (typeof this.lane.ensureBindingLoaded === 'function') {
+            await this.lane.ensureBindingLoaded()
+          }
           remotePoolNeed(this.lane.binding.canonicalModel === this._model, 'REMOTE_MODEL_BINDING_MISMATCH')
           validated = this.lane.validateTurnSubmission(params)
         }
