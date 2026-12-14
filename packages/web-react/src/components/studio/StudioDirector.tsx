@@ -226,7 +226,7 @@ function Decision({
           <summary className="cursor-pointer">
             {j.kind === 'flow'
               ? `Flow · ${j.model} · 最多 ${annotation.interpretation?.quotes?.[i]} 积分`
-              : feeFor(j.kind, annotation.interpretation?.sharedAudio)}
+              : feeFor(j.kind, annotation.interpretation?.sharedAudio, j.channel)}
             {j.shotId && ` · ${sourceName(j.shotId)}`}
             {(j.sourceIds ?? (j.sourceId ? [j.sourceId] : [])).map((id) => ` · ${sourceName(id)}`)}
           </summary>

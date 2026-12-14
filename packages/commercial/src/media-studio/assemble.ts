@@ -4,6 +4,8 @@ import {
   selectApiKey,
   reportApiKeyOutcome,
 } from '../account-pool/apiKeyPool.js'
+import { GEMINI_PLATFORM_POOL_SERVICE } from '../gemini/geminiPlatformKey.js'
+import { OPENAI_PLATFORM_POOL_SERVICE } from '../openai/openAiPlatformKey.js'
 import { classifyHttpOutcome } from '../account-pool/policy/outcome.js'
 import { AUDIO_POOL, withGoogleAudio, type AudioPool } from './orchestrator/googleAudio.js'
 import { makePersonalRunner } from './orchestrator/creativeRunner.js'
@@ -20,6 +22,7 @@ import { parseImageModelPolicy } from '../billing/imageModels.js'
 import type { PreCheckRedis } from '../billing/preCheck.js'
 import type { CommercialConfig } from '../config.js'
 import { configRegistry } from '../configRegistry/index.js'
+import { generateMusic } from '../flow/music.js'
 import type { FlowBridgeHub } from '../flow/hub.js'
 import { rootLogger } from '../logging/logger.js'
 import { resolveMiniMaxMediaKey } from '../minimax/mediaKey.js'
@@ -34,14 +37,21 @@ import { BUILTIN_ADAPTERS, type BuiltinAdapterDeps } from './providers/adapters/
 import { createProviderRegistry, parseProviderConfig } from './providers/registry.js'
 import { StudioStore } from './store.js'
 
+function service(route: 'music' | 'gemini' | 'openai' = 'music') {
+  return route === 'gemini'
+    ? GEMINI_PLATFORM_POOL_SERVICE
+    : route === 'openai'
+      ? OPENAI_PLATFORM_POOL_SERVICE
+      : AUDIO_POOL
+}
 export const studioAudioPool: AudioPool = {
-  state: () =>
-    apiKeyPoolHasActive(AUDIO_POOL)
+  state: (route) =>
+    apiKeyPoolHasActive(service(route))
       ? 'ready'
-      : apiKeyPoolHasMembers(AUDIO_POOL)
+      : apiKeyPoolHasMembers(service(route))
         ? 'paused'
         : 'empty',
-  select: (uid) => selectApiKey(AUDIO_POOL, `studio:${uid}`, undefined, { userId: uid }),
+  select: (uid, route) => selectApiKey(service(route), `studio:${uid}`, undefined, { userId: uid }),
   report: (id, result) =>
     reportApiKeyOutcome(
       id,
@@ -159,6 +169,12 @@ export async function createStudioFromConfig(
         await makePersonalRunner(hub, cfg.ELEVENLABS_API_KEY),
         (uid) => hub.isAllowed(uid),
         studioAudioPool,
+        fetch,
+        {
+          ready: () => hub.musicReady(),
+          music: (uid, input, signal) =>
+            hub.withMusic(uid, (slot) => generateMusic(slot, input, signal)),
+        },
       )
     : undefined
   return {

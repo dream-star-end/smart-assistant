@@ -82,7 +82,7 @@ after(async () => {
 beforeEach(async () => {
   if (!pgAvailable) return
   await query(
-    'TRUNCATE TABLE studio_projects, studio_blob_refs, studio_blobs, studio_quota, studio_quota_holds, studio_charges, users RESTART IDENTITY CASCADE',
+    'TRUNCATE TABLE studio_projects, studio_blob_refs, studio_blobs, studio_quota, studio_quota_holds, studio_charges, rate_limit_events, users RESTART IDENTITY CASCADE',
   )
 })
 
@@ -918,9 +918,12 @@ test('Google audio: ordinary user, encrypted pool, idempotent queue, leased gene
   const keyFn = () => Buffer.alloc(32, 7)
   const secret = randomUUID()
   const parameters = { service: AUDIO_POOL, apiKey: secret, source: 'admin' as const, keyFn }
-  await keys.upsertApiKey({ ...parameters, service: 'platform-gemini' })
+  const speechKey=randomUUID()
+  const {id:speechId}=await keys.upsertApiKey({ ...parameters, apiKey:speechKey,service: 'platform-gemini' })
   await keys.primeApiKeyPool()
   assert.equal(studioAudioPool.state(), 'empty')
+  assert.equal(studioAudioPool.state('gemini'),'ready')
+  assert.equal(studioAudioPool.state('openai'),'empty')
   const { id } = await keys.upsertApiKey(parameters)
   await keys.primeApiKeyPool()
   assert.equal(studioAudioPool.state(), 'ready')
@@ -931,11 +934,11 @@ test('Google audio: ordinary user, encrypted pool, idempotent queue, leased gene
     (x) => x === uid,
     {
       ...studioAudioPool,
-      select: (user) => keys.selectApiKey(AUDIO_POOL, user, keyFn),
+      select: (user,route) => keys.selectApiKey(route==='music'?AUDIO_POOL:'platform-'+route, user, keyFn),
     },
     async (_, init) => {
       sent++
-      assert.equal(new Headers(init?.headers).get('x-goog-api-key'), secret)
+      assert.equal(new Headers(init?.headers).get('x-goog-api-key'), sent===1 ? speechKey:secret)
       return Response.json({
         steps: [
           {
@@ -1007,6 +1010,7 @@ test('Google audio: ordinary user, encrypted pool, idempotent queue, leased gene
     "INSERT INTO rate_limit_events(scope,key,blocked) SELECT 'studio.google-audio',$1,false FROM generate_series(1,7)",
     [uid],
   )
+  await assert.rejects(submit({...req,requestId:randomUUID(),job:{...job,prompt:'雨。'.repeat(260)}}),{code:'STUDIO_AUDIO_QUOTA'})
   const last = await Promise.allSettled([
     submit({ ...req, requestId: randomUUID() }),
     submit({ ...req, requestId: randomUUID() }),
@@ -1021,8 +1025,9 @@ test('Google audio: ordinary user, encrypted pool, idempotent queue, leased gene
     ).rowCount,
     10,
   )
-  await keys.setApiKeyAdminStatus(id, 'disabled')
-  assert.equal(studioAudioPool.state(), 'paused')
+  await keys.setApiKeyAdminStatus(speechId, 'disabled')
+  assert.equal(studioAudioPool.state('gemini'), 'paused')
+  assert.equal(studioAudioPool.state('music'), 'ready')
   const [queued] = await claim()
   await executeTask({ ...exec, creative }, queued!, new AbortController().signal)
   assert.equal(
@@ -1032,4 +1037,86 @@ test('Google audio: ordinary user, encrypted pool, idempotent queue, leased gene
   )
   assert.equal(sent, 2)
   keys.resetApiKeyPoolSnapshotForTests()
+})
+
+test('Flow Music: subscription-only queue, no API fallback on pause, isolated audio and one reservation', async (t) => {
+  if (skip(t)) return
+  const { withGoogleAudio } = await import('../media-studio/orchestrator/googleAudio.js')
+  const { makePersonalRunner, localSound } = await import(
+    '../media-studio/orchestrator/creativeRunner.js'
+  )
+  const { exec, advanceDeps, p, uid, blobs } = await setup([])
+  const pool = getPool()
+  const local = await makePersonalRunner({
+    isAllowed: () => true,
+    bridgeOnline: () => false,
+    view: async () => null,
+  })
+  let ready = true
+  let keys = 0
+  let runs = 0
+  const creative = withGoogleAudio(
+    local,
+    (id) => id === uid,
+    {
+      state: () => 'ready',
+      select: async () => {
+        keys++
+        return null
+      },
+      report: async () => {},
+    },
+    fetch,
+    {
+      ready: () => ready,
+      music: async (user, input) => {
+        assert.equal(user, uid)
+        assert.equal(input.instrumental, true)
+        assert.equal(input.sound, '钢琴')
+        runs++
+        return localSound({ kind: 'ambient', seconds: 3, sound: 'chime' })
+      },
+    },
+  )
+  const api = makeOrchestratorApi(pool, () => {}, { ...advanceDeps, creative })
+  const job = { kind: 'music', channel: 'flow-music', instrumental: true, prompt: '钢琴' }
+  const request = { confirmed: true, sharedAudio: true, requestId: randomUUID(), job }
+  const submit = (body: Record<string, unknown>) => api.creative!(uid, p.id, body, false)
+  await assert.rejects(submit({ ...request, job: { ...job, channel: undefined } }))
+  const [one, two] = await Promise.all([submit(request), submit(request)])
+  assert.deepEqual(one, two)
+  const claim = async () =>
+    (await claimStudioTasks(pool, { owner: 'music-test', museOnline: false, limit: 3 })).filter(
+      (t) => t.kind === 'creative',
+    )
+  const tasks = await claim()
+  assert.equal(tasks.length, 1)
+  assert.equal(tasks[0]!.payload.sharedAudio, true)
+  await executeTask({ ...exec, creative }, tasks[0]!, new AbortController().signal)
+  const row = (
+    await query('SELECT model,status,blob_sha FROM studio_takes WHERE owner_id=$1', [one.assetId])
+  ).rows[0]
+  assert.equal(row.model, 'Flow Music')
+  assert.equal(row.status, 'succeeded')
+  assert.ok(await blobs.open(BigInt(uid), row.blob_sha))
+  assert.equal(await blobs.open(9999999n, row.blob_sha), null)
+  await submit({ ...request, requestId: randomUUID() })
+  const [paused] = await claim()
+  ready = false
+  await executeTask({ ...exec, creative }, paused!, new AbortController().signal)
+  assert.equal(
+    (await query('SELECT status FROM studio_takes WHERE owner_id=$1', [paused!.payload.assetId]))
+      .rows[0].status,
+    'failed',
+  )
+  assert.equal(runs, 1)
+  assert.equal(keys, 0)
+  assert.equal(
+    (
+      await query("SELECT id FROM rate_limit_events WHERE scope='studio.google-audio' AND key=$1", [
+        uid,
+      ])
+    ).rowCount,
+    2,
+  )
 })

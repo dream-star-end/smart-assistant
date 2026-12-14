@@ -265,6 +265,21 @@ export class FlowBridgeHub {
       members: this.pool.list(this.occupiedSlots()), queued: this.queue.length }
   }
 
+  async configureMusic(slot: Slot, active: boolean, verify: (slot: Slot) => Promise<boolean>) {
+    if (!this.pool) throw new FlowError(404, 'FLOW_DISABLED', '服务池未启用')
+    await this.pool.configureMusic(slot, active, verify)
+    return this.poolView()
+  }
+
+  musicReady() {
+    return this.pool?.managed ? !this.stopped && this.pool.musicOnline : undefined
+  }
+
+  async withMusic<T>(uid: string, run: (slot: Slot) => Promise<T>) {
+    if (!this.isAllowed(uid) || !this.pool || !this.musicReady()) throw new FlowError(503, 'FLOW_MUSIC_OFF', '音乐订阅不可用')
+    return this.pool.withMusic(run)
+  }
+
   async configurePool(slot: Slot, active: boolean) {
     if (!this.pool) throw new FlowError(404, 'FLOW_DISABLED', '服务池未启用')
     if (active && !this.poolWorkerOnline()) throw new FlowError(503, 'FLOW_POOL_OFFLINE', '生成服务尚未连接')

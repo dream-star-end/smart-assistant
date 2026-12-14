@@ -10,7 +10,7 @@ export const POOL_VERSION = '1.2-flow-pool'
 export const SLOTS = [1, 2, 3, 4] as const
 export type Slot = (typeof SLOTS)[number]
 type Status = 'active' | 'paused' | 'login' | 'review'
-interface Member { slot: Slot; status: Status; checkedAt: number }
+interface Member { slot: Slot; status: Status; checkedAt: number; music?: boolean }
 
 export const validSlot = (id: unknown): id is Slot => SLOTS.some(n => n === id)
 
@@ -62,7 +62,9 @@ export class FlowServicePool {
   private readonly path: string
   private members = new Map<Slot, Member>()
   private cursor = 0
+  private musicCursor = 0
   private checking = new Set<Slot>()
+  private playing = new Set<Slot>()
 
   constructor(root: string, private readonly verify = verifyLogin) {
     this.path = join(root, 'service-pool.json')
@@ -77,7 +79,7 @@ export class FlowServicePool {
     for (const row of rows) {
       if (!validSlot(row?.slot) || this.members.has(row.slot) || !Number.isFinite(row.checkedAt) ||
           !['active', 'paused', 'login', 'review'].includes(row.status)) throw new Error('Invalid Flow pool member')
-      this.members.set(row.slot, { slot: row.slot, status: row.status, checkedAt: row.checkedAt })
+      this.members.set(row.slot, { slot: row.slot, status: row.status, checkedAt: row.checkedAt, music: row.music === true && row.status === 'active' })
     }
   }
 
@@ -85,9 +87,53 @@ export class FlowServicePool {
   get managed() { return this.members.size > 0 }
   get online() { return SLOTS.some(n => this.members.get(n)?.status === 'active') }
 
+  get musicOnline() {
+    return [...this.members.values()].some(m => m.status === 'active' && m.music)
+  }
+
+  async withMusic<T>(run: (slot: Slot) => Promise<T>) {
+    const slot = SLOTS.map((_, i) => SLOTS[(this.musicCursor+i)%SLOTS.length]!).find(id => {
+      const member=this.members.get(id)
+      return member?.status==='active' && member.music && !this.playing.has(id)
+    })
+    if (!slot) throw new FlowError(409, 'FLOW_BUSY', '没有空闲的音乐服务账号')
+    this.musicCursor = slot % SLOTS.length
+    this.playing.add(slot)
+    const before = this.members.get(slot)!
+    try {
+      return await run(slot)
+    } catch (error) {
+      // Never retry an uncertain submit or quarantine the video channel.
+      if (this.members.get(slot) === before) {
+        const paused = { ...before, music: false }
+        this.members.set(slot, paused)
+        this.save(paused)
+      }
+      throw error
+    } finally {
+      this.playing.delete(slot)
+    }
+  }
+
+  async configureMusic(slot: Slot, enable: boolean, verify: (slot: Slot) => Promise<boolean>) {
+    const current = this.members.get(slot)
+    if (!current || current.status !== 'active') throw new FlowError(409, 'FLOW_LOGIN_REQUIRED', '请先启用图像与视频')
+    if (this.playing.has(slot)) throw new FlowError(409, 'FLOW_BUSY', '服务账号使用中')
+    this.playing.add(slot)
+    try {
+      const music = enable && await verify(slot)
+      if (this.members.get(slot) !== current) throw new FlowError(409, 'FLOW_BUSY', '账号状态已变化')
+      this.save({ ...current, music })
+      if (enable && !music) throw new FlowError(409, 'FLOW_MUSIC_LOGIN', '请在服务账号窗口登录 Flow Music 并授权 Google One 权益')
+    } finally {
+      this.playing.delete(slot)
+    }
+  }
+
   list(busy: Set<number>) {
     return SLOTS.map(slot => ({ slot, status: this.members.get(slot)?.status ?? 'empty',
-      checkedAt: this.members.get(slot)?.checkedAt ?? null, busy: busy.has(slot) || this.checking.has(slot) }))
+      checkedAt: this.members.get(slot)?.checkedAt ?? null, music: this.members.get(slot)?.music === true && this.members.get(slot)?.status === 'active',
+      busy: busy.has(slot) || this.checking.has(slot), musicBusy: this.playing.has(slot) }))
   }
 
   private save(member: Member) {
@@ -104,7 +150,7 @@ export class FlowServicePool {
     if (this.checking.has(slot)) throw new FlowError(409, 'FLOW_BUSY', '正在验证该账号')
     const current = this.members.get(slot)
     if (!active) {
-      if (current) this.save({ ...current, status: 'paused' })
+      if (current) this.save({ ...current, status: 'paused', music: false })
       return
     }
     if (current?.status === 'active') return
@@ -132,7 +178,7 @@ export class FlowServicePool {
     const member = this.members.get(slot)
     if (member?.status !== 'active') return
     const status = code === 'FLOW_STUDIO_BROWSER_LOGIN' ? 'login' : 'review'
-    const row: Member = { ...member, status }
+    const row: Member = { ...member, status, music: false }
     this.members.set(slot, row) // stop dispatch even on disk failure
     this.save(row)
   }

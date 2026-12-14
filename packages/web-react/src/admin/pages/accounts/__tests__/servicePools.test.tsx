@@ -305,9 +305,14 @@ describe("服务池(合并后的一个 tab)", () => {
 });
 
 
+const releaseMusic = vi.fn(async () => true);
 vi.mock("../../../../components/chat/LiveBrowserStage", () => ({
-  LiveBrowserStage: ({ agentId, handoffRequest }: { agentId: string; handoffRequest: {url:string} }) =>
-    <div data-testid="pool-session" data-url={handoffRequest.url}>{agentId}</div>,
+  LiveBrowserStage: ({ agentId, handoffRequest, releaseOnlyRef }: {
+    agentId: string; handoffRequest: {url:string}; releaseOnlyRef?: { current: typeof releaseMusic }
+  }) => {
+    if (releaseOnlyRef) releaseOnlyRef.current = releaseMusic;
+    return <div data-testid="pool-session" data-url={handoffRequest.url}>{agentId}</div>;
+  },
 }));
 
 test("Flow: service account is opt-in, login failure stays open, activation and pause never submit credentials", async () => {
@@ -372,6 +377,10 @@ test("Flow Music authorization during video work never sends a pause or switches
   start();
   adminSend.mockRejectedValueOnce(new Error("login missing"));
   const verify = () => fireEvent.click(section.getByRole("button",{name:"验证音乐登录"}));
+  releaseMusic.mockResolvedValueOnce(false);
+  verify();
+  expect(await section.findByText(/仍在接管中/)).toBeTruthy();
+  expect(adminSend).not.toHaveBeenCalled();
   verify();
   expect(await section.findByRole("alert")).toBeTruthy();
   expect(section.getByTestId("pool-session").textContent).toBe("flow-music-1");
@@ -382,4 +391,7 @@ test("Flow Music authorization during video work never sends a pause or switches
   expect(section.getByText(/2 个排队/)).toBeTruthy();
   const check = ["PATCH","/pools/google-flow",{slot:1,action:"verify-music-login"}];
   expect(adminSend.mock.calls).toEqual([check,check]);
+  expect(releaseMusic).toHaveBeenCalledTimes(3);
+  fireEvent.click(section.getByRole("button", {name:"启用订阅配乐"}));
+  expect(adminSend).toHaveBeenLastCalledWith("PATCH", "/pools/google-flow", {slot:1,channel:"music",active:true});
 });

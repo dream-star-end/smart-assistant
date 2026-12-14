@@ -27,6 +27,10 @@ export interface CreativeRunner {
     audioOnly?: boolean
     sharedAudio?: boolean
     audioReady?: boolean
+    openaiReady?: boolean
+    apiMusicReady?: boolean
+    subscriptionMusic?: boolean
+    sharedEdge?: boolean
     sfx: boolean
     engine: boolean
     upscale: boolean
@@ -113,8 +117,12 @@ function runFile(
 }
 
 export function localSound(job: Extract<CreativeJob, { kind: 'ambient' }>) {
+  const samples = 24000 * job.seconds
+  const b = pcmWave(samples)
+  return fillSound(b, samples, job.sound)
+}
+export function pcmWave(samples: number) {
   const hz = 24000
-  const samples = hz * job.seconds
   const b = Buffer.alloc(44 + samples * 2)
   b.write('RIFF')
   b.writeUInt32LE(b.length - 8, 4)
@@ -128,6 +136,14 @@ export function localSound(job: Extract<CreativeJob, { kind: 'ambient' }>) {
   b.writeUInt16LE(16, 34)
   b.write('data', 36)
   b.writeUInt32LE(samples * 2, 40)
+  return b
+}
+function fillSound(
+  b: Buffer,
+  samples: number,
+  sound: Extract<CreativeJob, { kind: 'ambient' }>['sound'],
+) {
+  const hz = 24000
   let slow = 0
   let mid = 0
   let drop = 0
@@ -139,15 +155,15 @@ export function localSound(job: Extract<CreativeJob, { kind: 'ambient' }>) {
     drop = Math.random() < 0.001 ? 1 : drop * 0.991
     const oscillate = (freq: number) => Math.sin(2 * Math.PI * t * freq)
     const a =
-      job.sound === 'wind'
+      sound === 'wind'
         ? slow * (1.4 + 0.6 * oscillate(0.3) + 0.35 * oscillate(0.61))
-        : job.sound === 'sea'
+        : sound === 'sea'
           ? (mid + slow) * (0.35 + 0.29 * oscillate(0.19))
-          : job.sound === 'chime'
+          : sound === 'chime'
             ? (oscillate(660) + 0.45 * oscillate(990) + 0.28 * oscillate(1320)) *
               0.4 *
               Math.exp(-t * 2.4)
-            : job.sound === 'impact'
+            : sound === 'impact'
               ? (oscillate(98 - 35 * t) + 0.55 * v) * 0.72 * Math.exp(-t * 9)
               : mid * 0.29 + v * 0.14 + drop * oscillate(1650) * 0.22
     b.writeInt16LE(
@@ -173,6 +189,35 @@ export function audioOutput(bytes: Buffer): CreativeOutput {
   if (!durationMs) throw new Error('CREATIVE_AUDIO_FORMAT')
   return { bytes, mime, durationMs }
 }
+// Public text-to-speech adapter, independent of owner credentials and Google billing.
+export async function edgeSpeech(job: Extract<CreativeJob, { kind: 'edge' }>, signal: AbortSignal) {
+  const dir = await mkdtemp(join(tmpdir(), 'studio-edge-'))
+  try {
+    const path = join(dir, 'narration.txt')
+    const out = join(dir, 'voice.mp3')
+    await writeFile(path, job.prompt, { mode: 0o600 })
+    await runFile(
+      FLOW,
+      [
+        'voice',
+        'tts',
+        '--provider',
+        'edge',
+        '--voice',
+        job.voice,
+        '--text-file',
+        path,
+        '--out-file',
+        out,
+        '--json',
+      ],
+      signal,
+    )
+    return audioOutput(await boundedFile(out, AUDIO_LIMIT))
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+}
 export async function makePersonalRunner(
   hub: Pick<FlowBridgeHub, 'isAllowed' | 'bridgeOnline' | 'view'> &
     Partial<Pick<FlowBridgeHub, 'poolView'>>,
@@ -183,13 +228,17 @@ export async function makePersonalRunner(
       () => true,
       () => false,
     )
-  const [flow, docker] = await Promise.all([canRun(FLOW), canRun('/usr/bin/docker')])
+  const [flow, docker, edgeInstalled] = await Promise.all([
+    canRun(FLOW),
+    canRun('/usr/bin/docker'),
+    canRun('/opt/openclaude/flow-bridge/.venv/bin/edge-tts'),
+  ])
   const allowed = (uid: string) => uid === '3' && hub.isAllowed(uid)
   const capabilities = () => {
     const pooled = hub.poolView?.()?.managed === true
     return {
       engine: docker,
-      edge: flow,
+      edge: flow && edgeInstalled,
       upscale: !pooled && flow && hub.bridgeOnline(),
       sfx: flow && !!sfxKey,
       ...(pooled ? { pooled: true } : {}),
@@ -200,6 +249,7 @@ export async function makePersonalRunner(
     capabilities,
     async run(uid, job, source, signal) {
       if (!allowed(uid)) throw new Error('CREATIVE_DISABLED')
+      if (job.kind === 'edge') return edgeSpeech(job, signal)
       if (job.kind === 'ambient') return audioOutput(localSound(job))
       if (
         job.kind === 'music' ||
@@ -237,29 +287,6 @@ export async function makePersonalRunner(
       }
       const dir = await mkdtemp(join(tmpdir(), 'studio-tool-'))
       try {
-        if (job.kind === 'edge') {
-          const path = join(dir, 'narration.txt')
-          const out = join(dir, 'voice.mp3')
-          await writeFile(path, job.prompt, { mode: 0o600 })
-          await runFile(
-            FLOW,
-            [
-              'voice',
-              'tts',
-              '--provider',
-              'edge',
-              '--voice',
-              job.voice,
-              '--text-file',
-              path,
-              '--out-file',
-              out,
-              '--json',
-            ],
-            signal,
-          )
-          return audioOutput(await boundedFile(out, AUDIO_LIMIT))
-        }
         if (job.kind === 'sfx') {
           if (!capabilities().sfx) throw new Error('SFX_DISABLED')
           const path = join(dir, 'sound.toml')

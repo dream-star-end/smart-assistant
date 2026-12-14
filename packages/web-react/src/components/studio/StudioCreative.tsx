@@ -27,7 +27,8 @@ type Props = {
   onLocate: (id: string) => void
   onCreated?: (id: string) => void
 }
-const voices = ['Kore', 'Puck', 'Charon', 'Aoede', 'Fenrir', 'Leda', 'Orus', 'Zephyr']
+const voices = ['Kore', 'Puck', 'Charon', 'Aoede', 'Fenrir', 'Leda', 'Orus', 'Zephyr', 'Erinome']
+const openaiVoices = ['coral', 'alloy', 'nova', 'onyx', 'sage', 'marin', 'cedar']
 const edge = ['zh-CN-XiaoxiaoNeural', 'zh-CN-YunxiNeural', 'en-US-JennyNeural']
 const ambience = { rain: '雨声', wind: '风声', sea: '海浪', impact: '撞击', chime: '提示音' }
 function Target({
@@ -203,6 +204,9 @@ function Result({ item, props }: { item: CreativeAsset; props: Props }) {
   )
 }
 // The project shell is keyed by auth epoch and project. Keep drafts in memory only.
+function toolLimit(tool: Tool, voiceLimit: number) {
+  return tool === 'sfx' ? 400 : tool === 'voice' ? voiceLimit : 2000
+}
 type ToolDraft = { text?: string; style?: string; voice?: string; seconds?: number }
 export function StudioCreative(
   props: Props & {
@@ -217,7 +221,13 @@ export function StudioCreative(
   },
 ) {
   const { auth, view, cap, selected, onRefresh, seed } = props
-  const [kind, setKind] = useState<Tool>('voice')
+  const [kind, setKind] = useState<Tool>(
+    cap.sharedEdge ? 'edge' : cap.subscriptionMusic && !cap.audioReady ? 'music' : 'voice',
+  )
+  const [openai, setOpenai] = useState(!cap.audioReady && !!cap.openaiReady)
+  const [openaiVoice, setOpenaiVoice] = useState('coral')
+  const useOpenai = kind === 'voice' && openai
+  const [paidMusic, setPaidMusic] = useState(false)
   const [drafts, setDrafts] = useState<Partial<Record<Tool, ToolDraft>>>({})
   const { text = '', style = '', voice = 'Kore', seconds = 5 } = drafts[kind] ?? {}
   const updateDraft = (patch: ToolDraft) => {
@@ -242,7 +252,8 @@ export function StudioCreative(
     setShot(selectedId)
   }, [selectedId])
   const hasPrompt = kind !== 'upscale' && kind !== 'captions' && kind !== 'ambient'
-  const maxLength = kind === 'sfx' ? 400 : 2000
+  const voiceLimit = cap.sharedAudio ? 3200 : 2000
+  const maxLength = toolLimit(kind, voiceLimit)
   const directorPrompt = seed?.history ? '' : (seed?.prompt.trim() ?? '')
   const lastSeed = useRef<number | null>(null)
   useEffect(() => {
@@ -250,6 +261,7 @@ export function StudioCreative(
     if (!seed || lastSeed.current === seed.seq) return
     lastSeed.current = seed.seq
     setHistory(!!seed.history)
+    setPaidMusic(false)
     const target = seed.kind ?? kind
     if (seed.kind) {
       setKind(target)
@@ -260,13 +272,13 @@ export function StudioCreative(
     if (
       ['upscale', 'captions', 'ambient'].includes(target) ||
       !directorPrompt ||
-      directorPrompt.length > (target === 'sfx' ? 400 : 2000)
+      directorPrompt.length > toolLimit(target, voiceLimit)
     )
       return
     setDrafts((prev) =>
       prev[target]?.text ? prev : { ...prev, [target]: { ...prev[target], text: directorPrompt } },
     )
-  }, [seed, kind, selectedId, directorPrompt])
+  }, [seed, kind, selectedId, directorPrompt, voiceLimit])
   const quoted = text ? `${text}\n${directorPrompt}` : directorPrompt
   const results = view.assets.filter(isCreative).reverse()
   const first = seed?.assetId
@@ -307,21 +319,36 @@ export function StudioCreative(
             label: `${t.ownerKind === 'music' ? '配乐' : (view.lines.find((l) => l.id === t.ownerId)?.text ?? '台词')} · v${t.version}`,
           })),
       ]
-  const shared = !!cap.sharedAudio && googleTool(kind)
-  const blocked =
-    cap.audioOnly && !googleTool(kind)
-      ? true
-      : shared
-        ? !cap.audioReady
-        : kind === 'sfx'
-          ? !cap.sfx
-          : video
-            ? !cap.upscale
-            : kind === 'edge'
-              ? !cap.edge
-              : kind === 'ambient'
-                ? false
-                : !cap.engine
+  const managedMusic = kind === 'music' && cap.subscriptionMusic !== undefined
+  const channel = useOpenai
+    ? 'openai'
+    : managedMusic
+      ? paidMusic
+        ? 'api'
+        : 'flow-music'
+      : undefined
+  const edgeShared = kind === 'edge' && !!cap.sharedEdge
+  const shared = (!!cap.sharedAudio && googleTool(kind)) || edgeShared
+  const apiMusicReady = cap.apiMusicReady ?? cap.audioReady
+  const blocked = useOpenai
+    ? !cap.openaiReady || !shared
+    : channel === 'flow-music'
+      ? !cap.subscriptionMusic
+      : edgeShared
+        ? !cap.edge
+        : cap.audioOnly && !googleTool(kind)
+          ? true
+          : shared
+            ? !(kind === 'music' ? apiMusicReady : cap.audioReady)
+            : kind === 'sfx'
+              ? !cap.sfx
+              : video
+                ? !cap.upscale
+                : kind === 'edge'
+                  ? !cap.edge
+                  : kind === 'ambient'
+                    ? false
+                    : !cap.engine
   const badDialogue =
     kind === 'dialogue' && (voice === voice2 || !/^A:/m.test(text) || !/^B:/m.test(text))
   const disabled =
@@ -329,6 +356,7 @@ export function StudioCreative(
       !!bpm &&
       (!Number.isInteger(Number(bpm)) || Number(bpm) < 40 || Number(bpm) > 220)) ||
     (kind === 'sfx' && text.trim().length > 400) ||
+    text.length > maxLength ||
     blocked ||
     busy ||
     badDialogue ||
@@ -362,13 +390,15 @@ export function StudioCreative(
     } else {
       job.prompt = text.trim()
       if (kind === 'music') {
+        if (channel) job.channel = channel
         job.instrumental = instrumental
         if (!instrumental && lyrics.trim()) job.lyrics = lyrics.trim()
         if (bpm) job.bpm = Number(bpm)
       }
       if (kind === 'edge') job.voice = edgeVoice
       if (kind === 'voice' || kind === 'dialogue') {
-        job.voice = voice
+        if (useOpenai) job.channel = 'openai'
+        job.voice = useOpenai ? openaiVoice : voice
         job.style = style.trim() || undefined
         if (kind === 'dialogue') job.voice2 = voice2
       }
@@ -423,7 +453,7 @@ export function StudioCreative(
             <summary>创作类型 · {tools[kind]}</summary>
             <div className="sfc-mode-grid">
               {(Object.keys(tools) as Tool[])
-                .filter((k) => !cap.audioOnly || googleTool(k))
+                .filter((k) => !cap.audioOnly || googleTool(k) || (cap.sharedEdge && k === 'edge'))
                 .map((k) => (
                   <button
                     className="sfc-pill sfc-mode-btn"
@@ -431,6 +461,7 @@ export function StudioCreative(
                     type="button"
                     aria-pressed={kind === k}
                     onClick={() => {
+                      setPaidMusic(false)
                       setKind(k)
                       setError('')
                       setSource('')
@@ -443,18 +474,51 @@ export function StudioCreative(
           </details>
           {(kind === 'music' || kind === 'voice' || kind === 'dialogue') && (
             <div className="st-cap">
-              {shared
-                ? 'Google 共享音频池 · 每人 24 小时最多 10 条，不消耗 Flow 积分。'
-                : '使用个人 Google API 额度，不走 Flow 共享池。'}
+              {kind === 'voice' && cap.sharedAudio && cap.openaiReady !== undefined && (
+                <label>
+                  配音服务
+                  <select
+                    value={openai ? 'openai' : 'gemini'}
+                    onChange={(e) => setOpenai(e.target.value === 'openai')}
+                  >
+                    <option value="gemini" disabled={!cap.audioReady}>
+                      Gemini{!cap.audioReady ? ' · 暂不可用' : ''}
+                    </option>
+                    <option value="openai" disabled={!cap.openaiReady}>
+                      OpenAI{!cap.openaiReady ? ' · 暂不可用' : ''}
+                    </option>
+                  </select>
+                </label>
+              )}
+              {managedMusic && apiMusicReady && (
+                <label>
+                  音乐来源
+                  <select value={channel} onChange={(e) => setPaidMusic(e.target.value === 'api')}>
+                    <option value="flow-music">Flow Music · 订阅优先</option>
+                    <option value="api">Lyria API · 另行计费</option>
+                  </select>
+                </label>
+              )}
+              {channel === 'flow-music'
+                ? '消耗服务账号的 Flow Music 订阅积分 · 每人 24 小时最多 10 条共享音频。'
+                : shared
+                  ? kind === 'voice'
+                    ? '长文自动分段，合成一条音轨。每段计一次，24 小时内共享音频最多 10 次。'
+                    : '使用平台 API 额度，每人 24 小时最多 10 次。'
+                  : '使用个人 Google API 额度，不走 Flow 共享池。'}
             </div>
           )}
           {blocked && (
             <output>
-              {shared
-                ? '共享音频池暂不可用。请稍后刷新，或联系管理员检查服务池。'
-                : kind === 'sfx'
-                  ? '未配置 ElevenLabs。也可选择「环境音」，本地生成雨声、海浪等。'
-                  : '服务未连接，请刷新服务后再试。'}
+              {channel === 'flow-music'
+                ? 'Flow Music 订阅未就绪，请联系管理员验证音乐权益。不会自动改用 API。'
+                : shared && kind !== 'music'
+                  ? '所选配音服务暂不可用，请检查对应平台 API 密钥池或手动选择其他服务。'
+                  : shared
+                    ? '共享音频池暂不可用。请稍后刷新，或联系管理员检查服务池。'
+                    : kind === 'sfx'
+                      ? '未配置 ElevenLabs。也可选择「环境音」，本地生成雨声、海浪等。'
+                      : '服务未连接，请刷新服务后再试。'}
             </output>
           )}
           {src && (
@@ -502,11 +566,13 @@ export function StudioCreative(
                   ? '音效描述'
                   : kind === 'dialogue'
                     ? '对白脚本 · 每行以 A: 或 B: 开头'
-                    : '朗读文本'}
+                    : kind === 'voice' && shared
+                      ? '朗读文本 · ' + text.length + ' / ' + maxLength
+                      : '朗读文本'}
               <textarea
                 value={text}
                 rows={4}
-                maxLength={maxLength}
+                maxLength={kind === 'voice' && shared ? undefined : maxLength}
                 onChange={(e) => updateDraft({ text: e.target.value })}
                 placeholder={
                   kind === 'dialogue'
@@ -517,6 +583,9 @@ export function StudioCreative(
                 }
               />
             </label>
+          )}
+          {kind === 'voice' && text.length > maxLength && (
+            <output>单次最多 {maxLength} 字，已保留完整原稿，请分批提交。</output>
           )}
           {hasPrompt && directorPrompt && !text.includes(directorPrompt) && (
             <button
@@ -535,13 +604,14 @@ export function StudioCreative(
                 <label>
                   {kind === 'dialogue' ? '角色 A' : '音色'}
                   <select
-                    value={kind === 'edge' ? edgeVoice : voice}
+                    value={kind === 'edge' ? edgeVoice : useOpenai ? openaiVoice : voice}
                     onChange={(e) => {
                       if (kind === 'edge') setEdge(e.target.value)
+                      else if (useOpenai) setOpenaiVoice(e.target.value)
                       else updateDraft({ voice: e.target.value })
                     }}
                   >
-                    {(kind === 'edge' ? edge : voices).map((v) => (
+                    {(kind === 'edge' ? edge : useOpenai ? openaiVoices : voices).map((v) => (
                       <option key={v}>{v}</option>
                     ))}
                   </select>
@@ -632,7 +702,7 @@ export function StudioCreative(
           )}
           <Target view={view} value={shot} onChange={setShot} />
           <div className="sfc-footer">
-            <small>{feeFor(kind, shared)}。结果先保存到项目，采用后才进入时间轴。</small>
+            <small>{feeFor(kind, shared, channel)}。结果先保存到项目，采用后才进入时间轴。</small>
             {error && <span role="alert">{error}</span>}
             <button
               className="sfc-submit"

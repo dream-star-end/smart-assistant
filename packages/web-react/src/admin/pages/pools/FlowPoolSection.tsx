@@ -1,5 +1,5 @@
 import { Clapperboard, Plus } from "lucide-react";
-import { useState } from "react";
+import { useState, useRef } from "react";
 import { LazyBoundary } from "../../../components/ChunkErrorBoundary";
 import { Button, useToast } from "../../../components/ui";
 import { createRetryableLazy } from "../../../components/ui/retryableLazy";
@@ -12,6 +12,7 @@ const labels = { active: "已启用", login: "需重新登录", review: "待核�
 export function FlowPoolSection({ view, refresh }: { view: FlowPoolView; refresh: () => void }) {
   const [editing, setEditing] = useState<number | null>(null);
   const [musicSlot, setMusicSlot] = useState<number | null>(null);
+  const release = useRef<(() => Promise<boolean>) | null>(null);
   const [verified, setVerified] = useState<number | null>(null);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
@@ -29,12 +30,30 @@ export function FlowPoolSection({ view, refresh }: { view: FlowPoolView; refresh
     setSaving(true);
     setError("");
     try {
+      if (release.current && !await release.current()) {
+        setError("音乐窗口仍在接管中。请在顶栏点「仅交还」后重试，无需重新登录。");
+        return;
+      }
       const result = await adminSend<{ musicLogin: boolean }>("PATCH", "/pools/google-flow", { slot, action: "verify-music-login" });
       if (result.musicLogin !== true) throw new Error("未确认音乐登录");
       setMusicSlot(null);
       setVerified(slot);
     } catch (e) {
       setError(apiErrorMessage(e, "请在音乐窗口完成登录并交还控制，再验证。"));
+    } finally {
+      setSaving(false);
+    }
+  };
+  const setMusic = async (slot: number, active: boolean) => {
+    setSaving(true);
+    setError("");
+    try {
+      await adminSend("PATCH", "/pools/google-flow", { slot, active, channel: "music" });
+      setVerified(null);
+      toast(active ? "音乐已启用，可在画布和导演对话中配乐" : "音乐已暂停，图像和视频不受影响", "success");
+      refresh();
+    } catch (e) {
+      setError(apiErrorMessage(e, "请检查 Flow Music 会员状态后重试。"));
     } finally {
       setSaving(false);
     }
@@ -78,8 +97,17 @@ export function FlowPoolSection({ view, refresh }: { view: FlowPoolView; refresh
             {m.checkedAt && <p className="text-meta text-muted">上次验证 {new Date(m.checkedAt).toLocaleString()}</p>}
           </div>
           <div className="flex flex-wrap items-center gap-2">
-          {verified === m.slot && <output className="text-meta text-muted">音乐登录已验证 · 尚未开放生成</output>}
-          <Button size="sm" variant="secondary" disabled={saving || !!editing || !!musicSlot} onClick={() => openMusic(m.slot)}>授权音乐</Button>
+          {verified === m.slot && <output className="text-meta text-muted">音乐登录已验证 · 可启用共享配乐</output>}
+          {m.status === "active" && (
+            <>
+              <span className="text-meta text-muted">{m.musicBusy ? "音乐处理中" : m.music ? "音乐已启用" : "音乐未启用"}</span>
+              <Button size="sm" variant={m.music ? "secondary" : "primary"}
+                title="独立验证订阅，使用服务账号积分。每人每天最多 10 次共享音频请求。"
+                disabled={saving || !!editing || !!musicSlot || m.musicBusy}
+                onClick={() => void setMusic(m.slot, !m.music)}>{m.music ? "暂停音乐" : "启用订阅配乐"}</Button>
+            </>
+          )}
+          {!m.music && <Button size="sm" variant="secondary" disabled={saving || !!editing || !!musicSlot || m.musicBusy} onClick={() => openMusic(m.slot)}>授权音乐</Button>}
           {m.status === "active" ? (
             <Button size="sm" variant="secondary" disabled={saving || !!musicSlot} onClick={() => void apply(m.slot, false)}>暂停接单</Button>
           ) : (
@@ -91,9 +119,9 @@ export function FlowPoolSection({ view, refresh }: { view: FlowPoolView; refresh
       {musicSlot && (
         <div className="flex flex-col gap-3 border-t border-border pt-3" role="group" aria-label="Flow Music 授权">
           <p className="text-sm text-fg">服务账号 {musicSlot} · 音乐专用窗口。图像与视频继续接单，无需暂停或退出原账号。</p>
-          <p className="text-sm text-muted">用同一 Google 账号登录，首次授权勾选 Google One benefits。进入音乐创作主页后交还控制。这里只验证登录，不生成歌曲、不扣额度。</p>
+          <p className="text-sm text-muted">用同一 Google 账号登录，首次授权勾选 Google One benefits。进入音乐创作主页后点击验证，系统会先交还控制。这里只验证登录，不生成歌曲、不扣额度。</p>
           <LazyBoundary fallback={<output>正在连接音乐窗口…</output>}>
-            <Browser key={"music-" + musicSlot} slot={musicSlot} music />
+            <Browser key={"music-" + musicSlot} slot={musicSlot} music releaseOnlyRef={release} />
           </LazyBoundary>
           <div className="flex flex-wrap gap-2">
             <Button size="sm" variant="primary" disabled={saving} onClick={() => void checkMusic(musicSlot)}>{saving ? "验证中…" : "验证音乐登录"}</Button>

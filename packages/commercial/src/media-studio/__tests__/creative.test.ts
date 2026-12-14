@@ -218,7 +218,7 @@ test('shared audio: pinned Google requests, no owner fallback or cross-tool acce
   assert.equal(plan([rain], source).op, null)
   assert.equal(plan([song, dialogue], source).op, 'create_media')
   const prompt = buildInterpretPrompt(source, false)
-  assert.match(prompt, /共享音频池/)
+  assert.match(prompt, /Gemini 辅助密钥/)
   assert.doesNotMatch(prompt, /kind:"(?:edge|captions|upscale|ambient)"/)
   const run = (job: unknown, id = '52', shared = true) =>
     runner.run(id, creativeJob.parse(job), {}, new AbortController().signal, shared)
@@ -258,5 +258,157 @@ test('shared audio: pinned Google requests, no owner fallback or cross-tool acce
   state = 'empty'
   assert.equal(runner.allowed('52'), false)
   await assert.rejects(run(song, '3'))
+  assert.equal(calls.length, 4)
+})
+
+test('subscription wins over paid music, fails closed, and director cannot select a key', async () => {
+  const { withGoogleAudio } = await import('../orchestrator/googleAudio.js')
+  let enabled = true
+  let attempts = 0
+  let keyCalls = 0
+  const runner = withGoogleAudio(
+    {
+      allowed: (uid) => uid === '3',
+      capabilities: () => ({ engine: true, edge: true, upscale: true, sfx: true }),
+      run: async () => assert.fail('owner credential leaked'),
+    },
+    (uid) => uid !== '4',
+    {
+      state: () => 'ready',
+      select: async () => {
+        keyCalls++
+        return null
+      },
+      report: async () => {},
+    },
+    async () => assert.fail('unexpected API request'),
+    {
+      ready: () => enabled,
+      music: async (uid, input) => {
+        assert.equal(uid, '52')
+        assert.match(input.sound, /88 BPM/)
+        assert.equal(input.lyrics, '窗外雨声')
+        if (++attempts > 1) throw Error('UNKNOWN_RESULT')
+        return localSound(rain)
+      },
+    },
+  )
+  const caps = runner.capabilities('52')
+  const context = { ...ctx, creative: { ...ctx.creative!, ...caps } }
+  assert.equal(caps.subscriptionMusic, true)
+  assert.equal(caps.engine, false)
+  assert.equal(caps.sharedEdge, true)
+  assert.match(buildInterpretPrompt(context, false), /Flow Music/)
+  const result = plan(
+    [song, { kind: 'edge', prompt: '你好', voice: 'zh-CN-XiaoxiaoNeural' }],
+    context,
+  )
+  assert.ok(result.op === 'create_media')
+  const job = creativeJob.parse(result.args.jobs[0])
+  assert.ok(job.kind === 'music' && job.channel === 'flow-music')
+  assert.equal(plan([{ ...song, channel: 'api' }], context).op, null)
+  const run = (id = '52', confirmed = true) =>
+    runner.run(id, job, {}, new AbortController().signal, confirmed)
+  await assert.rejects(run('4'))
+  await assert.rejects(run('3', false))
+  await assert.rejects(
+    runner.run('52', creativeJob.parse(song), {}, new AbortController().signal, true),
+  )
+  assert.equal((await run()).durationMs, 3000)
+  await assert.rejects(run(), /UNKNOWN_RESULT/)
+  enabled = false
+  await assert.rejects(run())
+  assert.equal(
+    plan([song], { ...ctx, creative: { ...ctx.creative!, ...runner.capabilities('52') } }).op,
+    null,
+  )
+  assert.equal(attempts, 2)
+  assert.equal(keyCalls, 0)
+  await assert.rejects(
+    runner.run(
+      '52',
+      creativeJob.parse({ ...song, channel: 'api' }),
+      {},
+      new AbortController().signal,
+      true,
+    ),
+  )
+  assert.equal(keyCalls, 1)
+})
+
+test('platform speech: provider, script and voice stay pinned across segments; no partial result or fallback', async () => {
+  const { withGoogleAudio } = await import('../orchestrator/googleAudio.js')
+  const { speechParts, waveSamples } = await import('../orchestrator/speech.js')
+  const job = {
+    kind: 'voice',
+    channel: 'openai',
+    voice: 'coral',
+    style: '温暖',
+    prompt: '雨。'.repeat(245),
+  }
+  assert.ok(!creativeJob.safeParse({ ...job, voice: 'Kore' }).success)
+  assert.ok(!creativeJob.safeParse({ ...job, channel: undefined }).success)
+  assert.ok(!creativeJob.safeParse({ ...job, prompt: '雨'.repeat(3201) }).success)
+  const emoji = '雨'.repeat(479) + '🌧️雨'
+  assert.equal(speechParts(emoji)[0]!.length, 479)
+  assert.equal(speechParts(emoji).join(''), emoji)
+  let enabled = true
+  let failAt = 0
+  const calls: string[] = []
+  const runner = withGoogleAudio(
+    {
+      allowed: () => false,
+      capabilities: () => ({ engine: false, sfx: false, upscale: false, edge: false }),
+      run: async () => assert.fail('unexpected private route'),
+    },
+    () => true,
+    {
+      state: (route) => (route === 'openai' && enabled ? 'ready' : 'empty'),
+      select: async (uid, route) => {
+        assert.equal(uid, '52')
+        assert.equal(route, 'openai')
+        return { apiKey: 'fixture-only', memberId: '42' }
+      },
+      report: async () => {},
+    },
+    async (url, init) => {
+      assert.equal(url, 'https://api.openai.com/v1/audio/speech')
+      assert.equal(init?.redirect, 'error')
+      const headers = new Headers(init?.headers)
+      assert.equal(headers.get('authorization'), 'Bearer fixture-only')
+      assert.equal(headers.has('x-goog-api-key'), false)
+      const data = JSON.parse(String(init?.body))
+      assert.equal(data.voice, 'coral')
+      assert.equal(data.instructions, '温暖')
+      assert.equal(data.response_format, 'pcm')
+      calls.push(data.input)
+      if (calls.length === failAt) return new Response('unavailable', { status: 403 })
+      return new Response(new Uint8Array(48000).fill(calls.length), {
+        headers: { 'content-type': 'audio/pcm' },
+      })
+    },
+  )
+  const caps = runner.capabilities('52')
+  const source = { ...ctx, creative: { ...ctx.creative!, ...caps } }
+  assert.equal(caps.audioReady, false)
+  assert.equal(plan([dialogue], source).op, null)
+  assert.equal(plan([job], source).op, 'create_media')
+  const run = (shared = true) =>
+    runner.run('52', creativeJob.parse(job), {}, new AbortController().signal, shared)
+  await assert.rejects(run(false))
+  const result = await run()
+  assert.equal(result.durationMs, 2150)
+  assert.equal(calls.length, 2)
+  assert.equal(calls.join(''), job.prompt)
+  const pcm = waveSamples(result.bytes!)
+  assert.equal(pcm[0], 1)
+  assert.equal(pcm[48000], 0)
+  // Second request returned twice the level; the joined take matches the first.
+  assert.equal(pcm.readInt16LE(pcm.length - 2), 257)
+  assert.throws(() => waveSamples(result.bytes!.subarray(0, -1)))
+  failAt = 4
+  await assert.rejects(run(), { message: 'CREATIVE_PROVIDER_FAILED' })
+  enabled = false
+  await assert.rejects(run())
   assert.equal(calls.length, 4)
 })

@@ -20,6 +20,7 @@ import { DEFAULT_POLICY } from "../../account-pool/policy/decide.js";
 import { listPoolAdapters, type PoolMemberView } from "../../account-pool/policy/registry.js";
 import { affinityCounts } from "../../account-pool/policy/affinity.js";
 import { FlowError } from "../../flow/protocol.js";
+import { verifyMusic } from "../../flow/music.js";
 import { validSlot, verifyMusicLogin } from "../../flow/servicePool.js";
 import { collectBoxClaude } from "./boxClaudePool.js";
 import { STATIC_PROVIDER_META } from "../proxy/staticProviderMeta.js";
@@ -138,7 +139,7 @@ export async function handleAdminFlowPoolPatch(
   if (String(admin.id) !== "3" || !deps.flowHub?.poolView()) {
     throw new HttpError(403, "FORBIDDEN", "仅限当前实例的服务账号管理员");
   }
-  const body = (await readJsonBody(req)) as { slot?: unknown; active?: unknown; action?: unknown } | null;
+  const body = (await readJsonBody(req)) as { slot?: unknown; active?: unknown; channel?: unknown; action?: unknown } | null;
   // Read-only, even when the matching video slot is busy. No configurePool,
   // queue mutation, credential transfer or generation on this branch.
   if (body?.action === "verify-music-login") {
@@ -154,15 +155,18 @@ export async function handleAdminFlowPoolPatch(
     return;
   }
   if (!validSlot(body?.slot) || typeof body?.active !== "boolean" ||
-      Object.keys(body).some((k) => k !== "slot" && k !== "active")) {
+      (body.channel !== undefined && body.channel !== "music") ||
+      Object.keys(body).some((k) => k !== "slot" && k !== "active" && k !== "channel")) {
     throw new HttpError(400, "VALIDATION", "只接受服务账号编号和启停状态");
   }
   try {
-    const before = deps.flowHub.poolView()?.members.find((m) => m.slot === body.slot)?.status;
-    const view = await deps.flowHub.configurePool(body.slot, body.active);
+    const before = deps.flowHub.poolView()?.members.find((m) => m.slot === body.slot);
+    const view = body.channel === "music"
+      ? await deps.flowHub.configureMusic(body.slot, body.active, verifyMusic)
+      : await deps.flowHub.configurePool(body.slot, body.active);
     await writeAdminAuditBestEffort(
       { adminId: admin.id, ip: ctx.clientIp, userAgent: ctx.userAgent },
-      "flow_pool.patch", "flow_pool:" + body.slot, { status: before }, { active: body.active },
+      "flow_pool.patch", "flow_pool:" + body.slot, { status: before?.status, music: before?.music }, { active: body.active, channel: body.channel ?? "flow" },
     );
     sendJson(res, 200, view);
   } catch (err) {
