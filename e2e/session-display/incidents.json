@@ -11242,7 +11242,7 @@
       "occurredAt": "2026-12-14",
       "severity": "P1",
       "symptom": "个人版 cron_origin 续接同账号会话时，同步缓存与持久权威位置分叉导致误路由并丢回执，且模型拒绝与送达未知混同。在同一准备队列内按原会话 uid、sessionKey 与 model 做权威位置预决策，只投递单个 lane，并仅在终止 CAS 成功后返回明确拒收（SESSION_MODEL_ROUTE_REJECTED）。",
-      "rootFixCommit": "7c78d65e",
+      "rootFixCommit": "6d1e5449",
       "regressions": [
         {
           "layer": "unit",
@@ -11283,6 +11283,35 @@
           "layer": "deploy-gate",
           "path": "scripts/check-v5-master-incident-proofs.ts",
           "assertion": "only a confirmed model refusal is surfaced as a rejected send, not an ambiguous delivery"
+        }
+      ]
+    },
+    {
+      "id": "INC-20261213-RELEASE-NOTICE-BUSY",
+      "occurredAt": "2026-12-13",
+      "severity": "P1",
+      "symptom": "个人版列车 1833、1834 期间两次 GET /api/me/release-notices 因 SQLite 短锁返回 500。只读路径释放连接后有界异步重读同一游标，重验项目归属，断连停止；持续繁忙返回 503，不重放写入。",
+      "rootFixCommit": "208d7b36",
+      "regressions": [
+        {
+          "layer": "unit",
+          "path": "packages/commercial/src/__tests__/releaseNotices.test.ts",
+          "assertion": "GET recovers from a real exclusive WAL lock with the same cursor and scope"
+        },
+        {
+          "layer": "unit",
+          "path": "packages/commercial/src/__tests__/releaseNotices.test.ts",
+          "assertion": "GET aborts on disconnect, bounds busy retries, and never hides a broken schema"
+        },
+        {
+          "layer": "deploy-gate",
+          "path": "scripts/check-v5-master-incident-proofs.ts",
+          "assertion": "GET recovers from a real exclusive WAL lock with the same cursor and scope"
+        },
+        {
+          "layer": "deploy-gate",
+          "path": "scripts/check-v5-master-incident-proofs.ts",
+          "assertion": "GET aborts on disconnect, bounds busy retries, and never hides a broken schema"
         }
       ]
     }

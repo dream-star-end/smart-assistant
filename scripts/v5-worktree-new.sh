@@ -8,7 +8,6 @@ set -euo pipefail
 
 CANONICAL="${OC_V5_CANONICAL:-/opt/openclaude/openclaude-v5-aurora}"
 BASE_DIR="${OC_V5_WORKTREE_BASE_DIR:-/opt/openclaude}"
-CACHE_ROOT="${OC_V5_WORKTREE_CACHE:-/var/cache/openclaude-v5/worktree}"
 DEFAULT_BASE="${OC_V5_WORKTREE_BASE_BRANCH:-feat/v5-aurora-rewrite}"
 REGISTRY_FILE="${OC_V5_WORKTREE_REGISTRY:-}"
 STAMP_NAME=".v5-worktree-cache.json"
@@ -45,7 +44,7 @@ Options:
   --self-test-share     在临时目录实测第三方共享 + 工作区自指
 
 环境:
-  OC_V5_CANONICAL  OC_V5_WORKTREE_BASE_DIR  OC_V5_WORKTREE_CACHE
+  OC_V5_CANONICAL  OC_V5_WORKTREE_BASE_DIR
   OC_V5_WORKTREE_BASE_BRANCH  OC_V5_WORKTREE_REGISTRY
   OC_V5_GC_PROTECTED_BRANCHES  OC_V5_GC_PROTECTED_NAMES
 EOF
@@ -182,10 +181,8 @@ assert_workspace_self_point() {
 
 install_tsc_cache() {
   local donor="$1" wt="$2" head="$3"
-  local donor_head bucket src dest
+  local donor_head src dest
   donor_head="$(git -C "$donor" rev-parse HEAD)"
-  bucket="$CACHE_ROOT/tsc/$head"
-  mkdir -p "$bucket"
 
   if [[ "$donor_head" != "$head" ]]; then
     echo "  · tsc 缓存跳过:donor HEAD=${donor_head:0:12} ≠ worktree HEAD=${head:0:12}(防跨 commit 污染)"
@@ -199,16 +196,14 @@ install_tsc_cache() {
     rm -rf "$dest"
     cp -a "$src" "$dest"
     copied=$((copied + 1))
-  done < <(find "$donor/packages" \( -name dist-types -o -name tsconfig.tsbuildinfo \) \
-            -not -path '*/node_modules/*' 2>/dev/null || true)
+  done < <(find "$donor/packages" -type d -name node_modules -prune -o \
+            \( \( -type d -name dist-types \) -o \( -type f -name tsconfig.tsbuildinfo \) \) \
+            -print -prune 2>/dev/null || true)
 
   if [[ "$copied" -gt 0 ]]; then
-    mkdir -p "$bucket/packages"
-    rsync -a --delete \
-      --include='*/' --include='dist-types/***' --include='tsconfig.tsbuildinfo' \
-      --exclude='*' \
-      "$donor/packages/" "$bucket/packages/" 2>/dev/null || true
-    echo "  · tsc 增量缓存已从 donor 拷入 $copied 项(bucket=${head:0:12})"
+    # Only the worktree consumes this copy. A second rsync into a shared
+    # per-HEAD directory raced sibling writers and had no read path.
+    echo "  · tsc 增量缓存已从 donor 拷入 $copied 项(HEAD=${head:0:12}，有效性由 tsc 校验)"
   else
     echo "  · donor 无 tsbuildinfo/dist-types,tsc 将冷启动"
   fi
