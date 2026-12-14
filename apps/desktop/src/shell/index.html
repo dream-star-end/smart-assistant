@@ -128,6 +128,7 @@
             <h1 id="settings-heading">桌面设置</h1>
           </div>
           <div class="drawer-actions">
+            <button id="app-version-label" class="version-pill" type="button" title="查看更新与版本" aria-controls="update-section">—</button>
             <button id="settings-close" class="icon-button" type="button" aria-label="关闭设置面板" title="关闭 (Esc)">
               <span class="fluent-icon icon-dismiss" aria-hidden="true"></span>
             </button>
@@ -216,12 +217,12 @@
             <p id="preferences-feedback" role="status" class="field-feedback"></p>
           </section>
 
-          <section id="update-section" class="settings-section" aria-labelledby="update-section-title">
+          <section id="update-section" class="settings-section" tabindex="-1" aria-labelledby="update-section-title">
             <div class="section-head">
               <h2 id="update-section-title">更新与版本</h2>
+              <span id="update-platform" hidden></span>
               <div class="section-head-badges">
                 <span id="update-verify-badge" class="verify-badge" hidden></span>
-                <span id="app-version-label" class="version-pill">—</span>
               </div>
             </div>
             <p id="update-status-text" class="section-hint" role="status" aria-live="polite">点击「检查更新」获取最新桌面端版本。</p>
@@ -242,10 +243,15 @@
                 <span id="update-progress-speed"></span>
               </div>
             </div>
-            <p id="update-sha-text" class="mono-meta" hidden></p>
+            <details id="update-details" class="settings-disclosure" hidden>
+              <summary>版本说明与校验信息</summary>
+              <p id="update-notes" hidden></p>
+              <p id="update-sha-text" class="mono-meta" hidden></p>
+            </details>
+            <p id="update-signature" class="section-hint" hidden>未声明代码签名。SHA-256 只能校验文件是否一致，不能确认发布者身份。</p>
             <div class="button-row">
-              <button id="check-update-btn" class="secondary-button" type="button">检查更新</button>
               <button id="download-update-btn" class="primary-small-button" type="button" hidden>应用内下载更新</button>
+              <button id="check-update-btn" class="secondary-button" type="button">检查更新</button>
               <button id="cancel-update-download-btn" class="secondary-button" type="button" hidden>取消下载</button>
               <button id="reveal-update-download-btn" class="secondary-button" type="button" hidden>打开所在文件夹</button>
               <button id="open-update-download-btn" class="secondary-button" type="button" hidden>浏览器下载</button>

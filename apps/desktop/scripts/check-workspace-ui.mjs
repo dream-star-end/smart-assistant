@@ -52,7 +52,15 @@ try {
     }
     window.auroraDesktop = {
       subscribe: cb => { window.paint = cb },
-      send: () => {},
+      send: payload => {
+        if (payload.type === 'reload') window.events.push('reload')
+        return true
+      },
+      updateAction: async ({ action }) => {
+        window.events.push(action)
+        if (action === 'check') throw Error('IPC failed')
+        return { ok: false, cancelled: true }
+      },
       settings: { setAutoLaunch: async () => ({ ok: false }) },
       profiles: { removeProfile: async () => { window.events.push('remove'); return { ok: true } } },
     }
@@ -111,13 +119,74 @@ try {
   assert.deepEqual(await clicks(), [])
   await remove.click()
   assert.deepEqual(await clicks(), ['remove'])
+  // Open a clean instance so previous rollback/removal feedback does not pollute the update UI.
+  await page.reload()
+  await paint({})
+  const release = {
+    latestVersion: '0.5.3', status: 'recommended', newerRelease: true, updateAvailable: true,
+    installerUrl: 'https://downloads.example.com/Clarvy-Setup-0.5.3-x64.exe',
+    downloadUrl: 'https://downloads.example.com/Clarvy-Setup-0.5.3-x64.exe',
+    releasePageUrl: 'https://downloads.example.com/releases',
+    platformKey: 'win32-x64', size: 98 * 1024 * 1024, canDownloadInApp: true, sha256: 'a'.repeat(64),
+    notes: '网络恢复后自动重连。安装前再次校验文件。',
+  }
+  const primary = page.locator('#download-update-btn')
+  const browserLink = page.locator('#open-update-download-btn')
+  await paint({ update: release })
+  await page.locator('#app-version-label').click()
+  assert.match(await page.locator('#update-platform').innerText(), /Windows.*98.0 MB/)
+  assert.equal(await page.locator('#update-sha-text').isVisible(), false)
+  await capture('windows')
+  await page.locator('#update-details summary').click()
+  assert.match(await page.locator('#update-sha-text').innerText(), /a{64}/)
+  await page.locator('#update-details summary').click()
+  await paint({ update: release, checkingUpdate: true })
+  assert.equal(await primary.isDisabled(), true)
+  await paint({ update: release })
+  await primary.click()
+  assert.doesNotMatch(await page.locator('#update-status-text').innerText(), /失败/)
+  await page.locator('#check-update-btn').click()
+  assert.match(await page.locator('#update-status-text').innerText(), /无法检查/)
+  await page.setViewportSize({ width: 440, height: 540 })
+  await paint({ theme: { mode: 'dark' }, update: { ...release, platformKey: 'darwin-arm64' },
+    updateDownload: { status: 'ready', verified: true, targetVersion: '0.5.3', downloadedBytes: release.size } })
+  await page.locator('#app-version-label').click()
+  assert.match(await page.locator('#update-platform').innerText(), /Apple/)
+  assert.equal(await primary.innerText(), '打开安装包')
+  await capture('mac')
+  await paint({ updateDownload: null, update: { ...release, platformKey: 'darwin-x64',
+    installerUrl: null, downloadUrl: release.releasePageUrl, canDownloadInApp: false, size: null, sha256: null } })
+  assert.match(await page.locator('#update-platform').innerText(), /Intel/)
+  assert.equal(await primary.isVisible(), false)
+  assert.equal(await browserLink.innerText(), '查看发布页')
+  await paint({ update: null, activeProfile: { ...profile, id: 'new', origin: 'https://new.example.com' } })
+  assert.equal(await browserLink.isVisible(), false)
+  assert.equal(await page.locator('#update-details').isVisible(), false)
+  assert.equal(await page.locator('#update-pill').isVisible(), false)
+  const reconnect = () => page.evaluate(() => {
+    for (const event of ['offline', 'online', 'online']) window.dispatchEvent(new Event(event))
+  })
+  const reloads = async () => (await clicks()).filter(type => type === 'reload').length
+  await reconnect()
+  await paint({ shellMode: 'toolbar', error: null })
+  await reconnect()
   const offline = { shellMode: 'offline', error: { kind: 'load-failed' }, network: 'unknown' }
   await paint(offline)
   assert.equal(await page.locator('#offline-server').innerText(), profile.origin)
   await paint({ ...offline, loading: { active: true } })
   assert.equal(await page.locator('#offline-retry').isDisabled(), true)
+  await reconnect()
+  await paint(offline)
+  await reconnect()
+  assert.equal(await reloads(), 0)
+  await paint({ ...offline, error: { kind: 'offline' }, network: 'offline' })
+  await reconnect()
+  assert.equal(await reloads(), 1)
+  await paint({ ...offline, error: { kind: 'offline' }, loading: { active: true } })
+  await reconnect()
+  assert.equal(await reloads(), 1)
   assert.deepEqual(errors, [])
-  console.log('PASS: pair → reconnect → grant → recover; settings rollback, remove confirmation, offline retry')
+  console.log('PASS: pair → reconnect → grant → recover; settings rollback, remove confirmation, version actions, offline-only retry')
 } finally {
   await browser.close()
 }

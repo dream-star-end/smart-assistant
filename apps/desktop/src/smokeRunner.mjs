@@ -809,6 +809,7 @@ export function createSmokeRunner({
       'offline retry did not preserve recovery focus while the product started loading',
     )
     await offlineReloadFinished
+    assert.ok([SMOKE_PRODUCT_URL, SMOKE_PRODUCT_ROUTE_URL].includes(productContents.getURL()), 'offline retry left the local fixture')
     await waitForCondition(
       async () =>
         smokeProductView.getVisible() === true &&

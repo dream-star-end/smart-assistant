@@ -19,6 +19,11 @@ const UPDATE_ERROR_MESSAGES = {
   NO_DOWNLOAD_URL: '未找到当前平台的有效安装包下载地址。',
   INVALID_FILENAME: '安装包文件名未通过安全校验，已停止下载。',
   FILE_MISSING: '本地安装包文件不存在或已被移除，请重新下载。',
+  INSTALL_LAUNCH_FAILED: '系统未能启动安装程序。从简仍在运行，请检查系统提示后重试。',
+  OPEN_INSTALLER_FAILED: '无法打开安装包，请检查系统提示后重试。',
+  INCOMPLETE_DOWNLOAD: '下载的文件大小不符，已停止安装。请重新下载。',
+  ENOSPC: '磁盘可用空间不足，请清理空间后重试。',
+  EACCES: '无法写入更新目录，请检查文件访问权限。',
   CANCELLED: '已取消更新下载。',
   DOWNLOAD_ABORTED: '已取消更新下载。',
 }
@@ -96,17 +101,8 @@ export function formatUpdateDownloadError(dl) {
   if (code && UPDATE_ERROR_MESSAGES[code]) {
     return UPDATE_ERROR_MESSAGES[code]
   }
-  const err = typeof dl?.error === 'string' ? dl.error.trim() : ''
-  if (code === 'INSTALL_FAILED' || code === 'OPEN_FAILED') {
-    return err ? `启动安装程序失败：${err}` : '启动安装程序失败，请尝试打开所在文件夹手动安装。'
-  }
-  if (err) {
-    if (err === 'no-download-url') return UPDATE_ERROR_MESSAGES.NO_DOWNLOAD_URL
-    return err.startsWith('更新') || err.startsWith('下载') || err.startsWith('安装')
-      ? err
-      : `更新下载失败：${err}`
-  }
-  return '更新下载失败，请重试或使用浏览器下载。'
+  if (dl?.error === 'no-download-url') return UPDATE_ERROR_MESSAGES.NO_DOWNLOAD_URL
+  return '更新未完成，请重新检查网络和可用存储空间。'
 }
 
 export function computeUpdateUiModel({
@@ -117,9 +113,14 @@ export function computeUpdateUiModel({
 } = {}) {
   const dl = normalizeUpdateDownloadState(updateDownload)
   const upd = update && typeof update === 'object' ? update : null
-  const verTag = formatVersionTag(dl.targetVersion || upd?.latestVersion)
-  const hasBrowserUrl = Boolean(upd && (upd.downloadUrl || upd.releasePageUrl))
-  const hasDirectDownloadUrl = Boolean(upd?.updateAvailable && upd.downloadUrl)
+  const newer = upd?.updateAvailable && upd.newerRelease !== false && Boolean(upd.latestVersion)
+  const verTag = formatVersionTag(dl.targetVersion || (newer ? upd.latestVersion : null))
+  const hasBrowserUrl = Boolean(newer && (upd.downloadUrl || upd.releasePageUrl))
+  const hasDirectDownloadUrl = Boolean(newer && (
+    upd.canDownloadInApp === true ? upd.installerUrl :
+    upd.canDownloadInApp == null && upd.downloadUrl && upd.downloadUrl !== upd.releasePageUrl &&
+      /^[a-f0-9]{64}$/i.test(upd.sha256)
+  ))
   const severity = upd?.required ? 'required' : 'recommended'
 
   let pill = { visible: false, state: 'idle', severity, label: '' }
@@ -137,12 +138,12 @@ export function computeUpdateUiModel({
       visible: true,
       state: 'ready',
       severity,
-      label: verTag ? `${verTag} 已就绪 · 点击安装` : '更新已就绪 · 点击安装',
+      label: !dl.verified ? '安装包未校验' : verTag ? `${verTag} 已就绪 · 点击安装` : '更新已就绪 · 点击安装',
     }
   } else if (dl.status === 'installing') {
     pill = { visible: true, state: 'installing', severity, label: '正在安装更新…' }
   } else if (upd && upd.updateAvailable === true) {
-    const labelPrefix = upd.required ? '需升级' : '发现新版本'
+    const labelPrefix = upd.required ? '需升级' : newer ? '发现新版本' : '检查更新'
     pill = {
       visible: true,
       state: upd.required ? 'required' : 'available',
@@ -213,8 +214,8 @@ export function computeUpdateUiModel({
       : { visible: false, tone: '', text: '' }
 
   const sha =
-    dl.actualSha256 ||
     dl.expectedSha256 ||
+    dl.actualSha256 ||
     (typeof upd?.sha256 === 'string' && upd.sha256 ? upd.sha256 : '')
   const shaText = sha ? `SHA-256: ${sha}` : ''
 
@@ -224,7 +225,11 @@ export function computeUpdateUiModel({
   let primary = { visible: false, disabled: false, text: '应用内下载更新', action: null }
   let cancel = { visible: false, disabled: false, text: '取消下载' }
   let reveal = { visible: false, disabled: false, text: '打开所在文件夹' }
-  let browserFallback = { visible: false, disabled: false, text: '浏览器下载' }
+  const browserFallback = {
+    visible: false,
+    disabled: isChecking,
+    text: hasDirectDownloadUrl || !upd?.releasePageUrl ? '浏览器下载' : '查看发布页',
+  }
   let installHint = ''
 
   if (dl.status === 'downloading') {
@@ -238,14 +243,16 @@ export function computeUpdateUiModel({
     primary = { visible: true, disabled: true, text: '校验中…', action: 'download' }
     cancel = { visible: true, disabled: false, text: '取消下载' }
   } else if (dl.status === 'ready') {
-    statusText = verTag ? `${verTag} 已下载就绪，可立即升级。` : '更新安装包已就绪，可立即升级。'
+    statusText = dl.verified
+      ? `${verTag || '更新'} 已就绪。安装前请保存文件，等待本机任务完成。`
+      : '安装包缺少校验信息，无法安装。请重新检查更新。'
     primary = {
-      visible: true,
-      disabled: false,
+      visible: dl.verified,
+      disabled: !dl.verified,
       text: dl.platformAction === 'install-and-relaunch' ? '立即安装并重启' : '打开安装包',
       action: 'install',
     }
-    reveal = { visible: true, disabled: false, text: '打开所在文件夹' }
+    reveal = { visible: dl.verified, disabled: false, text: '打开所在文件夹' }
     if (dl.platformAction === 'open-installer') {
       installHint = '打开后将 Clarvy 拖入「应用程序」并重启即可完成升级'
     }
@@ -256,13 +263,15 @@ export function computeUpdateUiModel({
   } else if (dl.status === 'error') {
     statusText = formatUpdateDownloadError(dl)
     statusTone = 'error'
-    primary = { visible: true, disabled: false, text: '重试下载', action: 'download' }
-    browserFallback = { visible: hasBrowserUrl, disabled: false, text: '浏览器下载' }
+    primary = { visible: hasDirectDownloadUrl, disabled: false, text: '重试下载', action: 'download' }
+    browserFallback.visible = hasBrowserUrl
   } else {
     if (isChecking) {
       statusText = '正在检查更新…'
     } else if (!upd) {
       statusText = '点击「检查更新」获取最新桌面端版本。'
+    } else if (upd.updateAvailable && upd.newerRelease === false) {
+      statusText = upd.required ? '需要升级，但服务器尚未提供更高版本。请稍后检查。' : '服务器尚未提供更高版本。'
     } else if (upd.status === 'required') {
       statusText = upd.latestVersion
         ? `服务端要求升级至 ${formatVersionTag(upd.latestVersion)}（当前 v${appVersion}）`
@@ -274,16 +283,26 @@ export function computeUpdateUiModel({
     } else if (upd.status === 'up-to-date') {
       statusText = `当前已是最新版本（v${appVersion}）。`
     } else {
-      statusText = `检查更新失败：${upd.reason || '网络异常'}`
+      statusText = upd.reason === 'timeout' ? '检查更新超时，请稍后重试。'
+        : ['invalid-version', 'invalid-payload'].includes(upd.reason)
+          ? '服务器未提供有效的版本信息，请稍后重试。'
+          : '暂时无法检查更新，请检查网络后重试。'
       statusTone = 'error'
     }
 
     if (hasDirectDownloadUrl) {
       primary = { visible: true, disabled: false, text: '应用内下载更新', action: 'download' }
     }
-    if (upd?.updateAvailable && hasBrowserUrl) {
-      browserFallback = { visible: true, disabled: false, text: '浏览器下载' }
+    browserFallback.visible = hasBrowserUrl
+    if (newer && !hasDirectDownloadUrl && !isChecking) {
+      installHint = upd.externalOnly ? '自定义服务器仅支持在浏览器中查看发布信息。'
+        : '暂时没有可验证的本机安装包，请稍后再检查。'
     }
+  }
+  if (isChecking) {
+    statusText = '正在检查更新…'
+    statusTone = ''
+    primary.disabled = true
   }
 
   return {
@@ -409,6 +428,10 @@ export function initializeShell() {
     updateProgressFill: document.getElementById('update-progress-fill'),
     updateProgressBytes: document.getElementById('update-progress-bytes'),
     updateProgressSpeed: document.getElementById('update-progress-speed'),
+    updatePlatform: document.getElementById('update-platform'),
+    updateDetails: document.getElementById('update-details'),
+    updateNotes: document.getElementById('update-notes'),
+    updateSignature: document.getElementById('update-signature'),
     updateShaText: document.getElementById('update-sha-text'),
     checkUpdateBtn: document.getElementById('check-update-btn'),
     downloadUpdateBtn: document.getElementById('download-update-btn'),
@@ -441,6 +464,8 @@ export function initializeShell() {
   let isCheckingUpdate = false
   let scrollToUpdatePending = false
   let pendingUpdateActionError = null
+  let profileGeneration = 0
+  let wasOffline = navigator.onLine === false
 
   function measureWcoReady(overlayIsActive) {
     if (overlayIsActive !== true) return false
@@ -545,7 +570,10 @@ export function initializeShell() {
       activeProfile,
       profiles: Array.isArray(value.profiles) ? value.profiles : state.profiles,
       settings: settingsObj,
-      update: value.update && typeof value.update === 'object' ? value.update : state.update,
+      checkingUpdate: value.checkingUpdate === true,
+      update: Object.hasOwn(value, 'update')
+        ? (value.update && typeof value.update === 'object' ? value.update : null)
+        : state.update,
       updateDownload: Object.hasOwn(value, 'updateDownload')
         ? normalizeUpdateDownloadState(value.updateDownload)
         : state.updateDownload,
@@ -581,12 +609,12 @@ export function initializeShell() {
   function renderConnection() {
     let label = '正在连接'
     let status = 'unknown'
-    if (state.network === 'offline' || state.error?.kind === 'offline') {
+    if (state.loading.active) {
+      label = state.error ? '正在重新连接' : '正在载入'
+      status = 'loading'
+    } else if (state.network === 'offline' || state.error?.kind === 'offline') {
       label = '网络已断开'
       status = 'offline'
-    } else if (state.loading.active) {
-      label = '正在载入'
-      status = 'loading'
     } else if (state.error?.kind === 'load-failed') {
       label = '载入失败'
       status = 'offline'
@@ -600,15 +628,11 @@ export function initializeShell() {
   }
 
   function renderUpdateSurface() {
-    const effectiveDownload =
-      pendingUpdateActionError && state.updateDownload.status === 'idle'
-        ? { ...state.updateDownload, status: 'error', ...pendingUpdateActionError }
-        : state.updateDownload
     const model = computeUpdateUiModel({
       appVersion: state.appVersion,
       update: state.update,
-      updateDownload: effectiveDownload,
-      isChecking: isCheckingUpdate,
+      updateDownload: state.updateDownload,
+      isChecking: isCheckingUpdate || state.checkingUpdate,
     })
 
     if (elements.updatePill) {
@@ -624,9 +648,27 @@ export function initializeShell() {
       elements.appVersionLabel.textContent = `v${state.appVersion}`
     }
 
+    const release = state.update
+    if (elements.updatePlatform) {
+      const platform = {
+        'darwin-x64': 'Mac · Intel',
+        'darwin-arm64': 'Mac · Apple 芯片',
+        'win32-x64': 'Windows · x64',
+      }[release?.platformKey]
+      const size = release?.size > 0 ? formatBytesToMb(release.size) : ''
+      elements.updatePlatform.textContent = [platform, size].filter(Boolean).join(' · ')
+      elements.updatePlatform.hidden = !elements.updatePlatform.textContent
+    }
+    if (elements.updateDetails) {
+      const notes = release?.newerRelease ? release.notes?.trim() : ''
+      elements.updateNotes.textContent = notes || ''
+      elements.updateNotes.hidden = !notes
+      elements.updateDetails.hidden = !notes && !model.shaText
+      elements.updateSignature.hidden = !release?.canDownloadInApp || release.signed === true
+    }
     if (elements.updateStatusText) {
-      elements.updateStatusText.textContent = model.statusText
-      elements.updateStatusText.dataset.tone = model.statusTone
+      elements.updateStatusText.textContent = pendingUpdateActionError || model.statusText
+      elements.updateStatusText.dataset.tone = pendingUpdateActionError ? 'error' : model.statusTone
     }
 
     if (elements.updateProgressContainer) {
@@ -1001,8 +1043,15 @@ export function initializeShell() {
   }
 
   function render(nextState) {
+    const previous = state
     state = normalizedState(nextState)
-    if (state.updateDownload.status !== 'idle') {
+    if (previous.activeProfile.origin !== state.activeProfile.origin || previous.activeProfile.id !== state.activeProfile.id) {
+      profileGeneration++
+      isCheckingUpdate = false
+      pendingUpdateActionError = null
+      if (elements.updateDetails) elements.updateDetails.open = false
+    }
+    if (state.updateDownload.status !== previous.updateDownload.status || state.checkingUpdate) {
       pendingUpdateActionError = null
     }
     document.documentElement.dataset.theme = state.theme.mode
@@ -1037,6 +1086,10 @@ export function initializeShell() {
   elements.settingsButton?.addEventListener('click', () => {
     send(state.shellMode === 'settings' ? 'settings-close' : 'settings-open')
   })
+  elements.appVersionLabel?.addEventListener('click', () => {
+    elements.updateSection?.scrollIntoView?.({ block: 'nearest' })
+    elements.updateSection?.focus?.({ preventScroll: true })
+  })
   elements.updatePill?.addEventListener('click', () => {
     if (state.shellMode === 'settings') {
       elements.updateSection?.scrollIntoView?.({ block: 'nearest' })
@@ -1051,9 +1104,12 @@ export function initializeShell() {
   elements.settingsClose?.addEventListener('click', closeSettings)
   elements.settingsScrim?.addEventListener('click', closeSettings)
   elements.openDownloadsFolder.addEventListener('click', () => send('open-downloads-folder'))
-  elements.offlineRetry.addEventListener('click', () => {
-    if (!state.loading.active) send('reload')
-  })
+  function reconnect() {
+    if (state.shellMode !== 'offline' || state.loading.active || elements.offlineRetry.disabled) return
+    elements.offlineRetry.disabled = true
+    if (!send('reload')) elements.offlineRetry.disabled = false
+  }
+  elements.offlineRetry.addEventListener('click', reconnect)
   elements.offlineSettings?.addEventListener('click', () => send('settings-open'))
 
   elements.addProfileForm?.addEventListener('submit', async (event) => {
@@ -1171,59 +1227,38 @@ export function initializeShell() {
     }
   })
 
-  elements.checkUpdateBtn?.addEventListener('click', async () => {
-    pendingUpdateActionError = null
-    isCheckingUpdate = true
-    renderUpdateSurface()
-    try {
-      await callUpdateAction('check')
-    } finally {
-      isCheckingUpdate = false
+  function bindUpdateButton(button, command, failure) {
+    button?.addEventListener('click', async () => {
+      if (button.disabled) return
+      const action = command || button.dataset.action
+      if (!command && !['download', 'install'].includes(action)) return
+      const owner = profileGeneration
+      pendingUpdateActionError = null
+      if (action === 'check') isCheckingUpdate = true
       renderUpdateSurface()
-    }
-  })
-
-  elements.downloadUpdateBtn?.addEventListener('click', async () => {
-    const action = elements.downloadUpdateBtn?.dataset?.action
-    if (action !== 'download' && action !== 'install') return
-    pendingUpdateActionError = null
-    elements.downloadUpdateBtn.disabled = true
-    try {
-      const res = await callUpdateAction(action)
-      if (res && res.ok === false && res.error && state.updateDownload.status === 'idle') {
-        pendingUpdateActionError = {
-          errorCode: res.errorCode || (res.error === 'no-download-url' ? 'NO_DOWNLOAD_URL' : ''),
-          error: res.error,
+      button.disabled = true
+      try {
+        const result = await callUpdateAction(action)
+        if (owner !== profileGeneration || result?.cancelled || result?.error === 'profile-changed') return
+        // Feed and downloader errors already have specific localised status messages.
+        if (result?.ok === false && !result.status && !result.state) {
+          pendingUpdateActionError = failure
+        }
+      } catch {
+        if (owner === profileGeneration) pendingUpdateActionError = failure
+      } finally {
+        if (owner === profileGeneration) {
+          if (action === 'check') isCheckingUpdate = false
+          renderUpdateSurface()
         }
       }
-    } catch {
-      if (state.updateDownload.status === 'idle') {
-        pendingUpdateActionError = {
-          errorCode: '',
-          error: '触发更新操作失败，请重试或使用浏览器下载。',
-        }
-      }
-    } finally {
-      renderUpdateSurface()
-    }
-  })
-
-  elements.cancelUpdateDownloadBtn?.addEventListener('click', async () => {
-    if (elements.cancelUpdateDownloadBtn) elements.cancelUpdateDownloadBtn.disabled = true
-    try {
-      await callUpdateAction('cancel-download')
-    } finally {
-      renderUpdateSurface()
-    }
-  })
-
-  elements.revealUpdateDownloadBtn?.addEventListener('click', async () => {
-    await callUpdateAction('reveal-download')
-  })
-
-  elements.openUpdateDownloadBtn?.addEventListener('click', async () => {
-    await callUpdateAction('open-download')
-  })
+    })
+  }
+  bindUpdateButton(elements.checkUpdateBtn, 'check', '无法检查更新，请稍后重试。')
+  bindUpdateButton(elements.downloadUpdateBtn, null, '无法开始更新，请重新检查版本。')
+  bindUpdateButton(elements.cancelUpdateDownloadBtn, 'cancel-download', '取消失败，请重试。')
+  bindUpdateButton(elements.revealUpdateDownloadBtn, 'reveal-download', '找不到安装包，请重新检查更新。')
+  bindUpdateButton(elements.openUpdateDownloadBtn, 'open-download', '无法打开浏览器，请检查默认浏览器设置。')
 
   function trapFocus(event, dialogEl) {
     if (!dialogEl) return
@@ -1257,8 +1292,16 @@ export function initializeShell() {
     }
   })
 
-  window.addEventListener('offline', () => render({ ...state, network: 'offline' }))
-  window.addEventListener('online', () => render({ ...state, network: 'online' }))
+  window.addEventListener('offline', () => {
+    wasOffline = true
+    render({ ...state, network: 'offline' })
+  })
+  window.addEventListener('online', () => {
+    const shouldReconnect = wasOffline && state.shellMode === 'offline' && state.error?.kind === 'offline'
+    wasOffline = false
+    render({ ...state, network: 'online' })
+    if (shouldReconnect) reconnect()
+  })
   attachWcoGeometryListeners({
     window,
     overlay: globalThis.navigator?.windowControlsOverlay,
