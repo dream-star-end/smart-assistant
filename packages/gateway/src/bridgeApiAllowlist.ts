@@ -121,6 +121,12 @@ export const BRIDGE_API_ALLOWLIST: readonly BridgeApiAllowRule[] = [
     proxyFromCommercial: true,
   },
   {
+    label: '/api/assistant/artifacts',
+    re: /^\/api\/assistant\/artifacts$/,
+    methods: M('GET'),
+    proxyFromCommercial: true,
+  },
+  {
     label: '/api/assistant/artifacts/preview',
     re: /^\/api\/assistant\/artifacts\/preview$/,
     methods: M('GET'),
@@ -130,6 +136,12 @@ export const BRIDGE_API_ALLOWLIST: readonly BridgeApiAllowRule[] = [
     label: '/api/assistant/preferences',
     re: /^\/api\/assistant\/preferences$/,
     methods: M('GET', 'PUT'),
+    proxyFromCommercial: true,
+  },
+  {
+    label: '/api/assistant/preferences/reset-learning',
+    re: /^\/api\/assistant\/preferences\/reset-learning$/,
+    methods: M('POST'),
     proxyFromCommercial: true,
   },
   {

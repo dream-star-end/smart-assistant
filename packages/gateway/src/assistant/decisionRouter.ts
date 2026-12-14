@@ -16,6 +16,11 @@ import {
 
 export const DEFAULT_DECISION_API_TIMEOUT_MS = 800
 export const DEFAULT_PLATFORM_LLM_TIMEOUT_MS = 4500
+export const MAX_ROUTER_USER_HINT_CHARS = 180
+
+export interface DecisionRouteOptions {
+  readonly userHint?: string | null
+}
 
 export interface PlatformLlmRouterConfig {
   baseUrl: string
@@ -451,6 +456,13 @@ async function raceWithAbort<T>(promise: Promise<T>, signal: AbortSignal): Promi
   ])
 }
 
+function formatRouterInput(req: AssistantDispatchRequest, userHint?: string | null): string {
+  const base = req.context ? `${req.goal}\n上下文：${req.context}` : req.goal
+  const normalizedHint = typeof userHint === 'string' ? userHint.replace(/\s+/g, ' ').trim() : ''
+  if (!normalizedHint) return base
+  return `${base}\n用户历史偏好参考（不覆盖高危安全底线）：${normalizedHint.slice(0, MAX_ROUTER_USER_HINT_CHARS)}`
+}
+
 export class DecisionRouter {
   constructor(private readonly config: DecisionRouterConfig = {}) {}
 
@@ -458,7 +470,11 @@ export class DecisionRouter {
     return this.config.modelMap?.[tier]?.trim() || ASSISTANT_DEFAULT_MODEL_MAP[tier]
   }
 
-  private async callDecisionApi(req: AssistantDispatchRequest): Promise<ParsedRouteAnswer> {
+  private async callDecisionApi(
+    req: AssistantDispatchRequest,
+    heuristicGuard: ParsedRouteAnswer,
+    userHint?: string | null,
+  ): Promise<ParsedRouteAnswer> {
     const cfg = this.config
     const timeout = AbortSignal.timeout(cfg.timeoutMs ?? DEFAULT_DECISION_API_TIMEOUT_MS)
     const base = (cfg.baseUrl || 'https://generativelanguage.googleapis.com')
@@ -471,12 +487,17 @@ export class DecisionRouter {
       headers: { 'content-type': 'application/json', 'x-goog-api-key': cfg.apiKey!.trim() },
       body: JSON.stringify({
         model: cfg.model ?? DEFAULT_DECISION_ROUTER_MODEL,
-        input: req.context ? `${req.goal}\n上下文：${req.context}` : req.goal,
+        input: formatRouterInput(req, userHint),
         questions,
       }),
     }).then(async response => {
       if (!response.ok) throw Error('Decision API unsuccessful')
-      return parseAnswers(await response.json())
+      const parsed = parseAnswers(await response.json())
+      return {
+        ...parsed,
+        riskProbability: Math.max(parsed.riskProbability, heuristicGuard.riskProbability),
+        injectionProbability: Math.max(parsed.injectionProbability, heuristicGuard.injectionProbability),
+      }
     })
     return raceWithAbort(request, timeout)
   }
@@ -484,6 +505,7 @@ export class DecisionRouter {
   private async callPlatformLlm(
     req: AssistantDispatchRequest,
     heuristicGuard: ParsedRouteAnswer,
+    userHint?: string | null,
   ): Promise<ParsedRouteAnswer> {
     const cfg = this.config
     const llm = cfg.platformLlm!
@@ -539,7 +561,7 @@ export class DecisionRouter {
         messages: [
           {
             role: 'user',
-            content: req.context ? `${req.goal}\n上下文：${req.context}` : req.goal,
+            content: formatRouterInput(req, userHint),
           },
         ],
       }),
@@ -566,6 +588,7 @@ export class DecisionRouter {
     req: AssistantDispatchRequest,
     heuristic: ParsedRouteAnswer,
     hasOverride: boolean,
+    userHint?: string | null,
   ): Promise<{ answer: ParsedRouteAnswer; source: AssistantRouteDecision['source'] }> {
     const cfg = this.config
     if (cfg.enabled === false) {
@@ -574,7 +597,7 @@ export class DecisionRouter {
     if (cfg.apiKey?.trim()) {
       try {
         return {
-          answer: await this.callDecisionApi(req),
+          answer: await this.callDecisionApi(req, heuristic, userHint),
           source: hasOverride ? 'explicit_override' : 'decision_api',
         }
       } catch (err) {
@@ -585,7 +608,7 @@ export class DecisionRouter {
     if (cfg.platformLlm?.baseUrl?.trim() && cfg.platformLlm?.bearer?.trim()) {
       try {
         return {
-          answer: await this.callPlatformLlm(req, heuristic),
+          answer: await this.callPlatformLlm(req, heuristic, userHint),
           source: hasOverride ? 'explicit_override' : 'platform_llm',
         }
       } catch (err) {
@@ -596,11 +619,14 @@ export class DecisionRouter {
     return { answer: heuristic, source: 'heuristic_rules' }
   }
 
-  async route(req: AssistantDispatchRequest): Promise<AssistantRouteDecision> {
+  async route(
+    req: AssistantDispatchRequest,
+    opts?: DecisionRouteOptions,
+  ): Promise<AssistantRouteDecision> {
     const started = Date.now()
     const heuristic = classifyHeuristically(req)
     const hasOverride = Boolean(req.model || req.effort || req.execMode || req.targetAgentId)
-    const { answer, source } = await this.resolveAnswer(req, heuristic, hasOverride)
+    const { answer, source } = await this.resolveAnswer(req, heuristic, hasOverride, opts?.userHint)
 
     const riskAlert = answer.riskProbability >= 0.6
     const injectionRisk = answer.injectionProbability >= 0.6

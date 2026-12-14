@@ -545,8 +545,10 @@ export {
 } from './assistantMode.js'
 export type {
   AssistantArtifactKind,
+  AssistantArtifactListResponse,
   AssistantArtifactPreviewResponse,
   AssistantArtifactRef,
+  AssistantArtifactShelfItem,
   AssistantComplexityTier,
   AssistantConfirmationKind,
   AssistantConfirmationResolveRequest,
@@ -559,6 +561,8 @@ export type {
   AssistantInflightItemState,
   AssistantInflightPushReason,
   AssistantInflightResponse,
+  AssistantLearningResetResponse,
+  AssistantLearningSummary,
   AssistantManagedSessionSummary,
   AssistantMarkReadRequest,
   AssistantMarkReadResponse,

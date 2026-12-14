@@ -1,16 +1,28 @@
 import { randomUUID } from 'node:crypto'
-import Database from 'better-sqlite3'
 import type {
   AssistantArtifactRef,
   AssistantConfirmationKind,
   AssistantDispatchRequest,
   AssistantDispatchResponse,
+  AssistantLearningSummary,
   AssistantMetricsResponse,
   AssistantNotifyPolicy,
   AssistantPreferences,
   AssistantPreferencesPatch,
   AssistantRouteDecision,
 } from '@openclaude/protocol'
+import Database from 'better-sqlite3'
+import {
+  type AssistantMetricEventType,
+  getAssistantLearningSummary,
+  getAssistantMetrics,
+  getAssistantPreferences,
+  recordAssistantMetric,
+  resetAssistantLearningSignals,
+  updateAssistantPreferences,
+} from './preferencesStore.js'
+
+export type { AssistantMetricEventType }
 
 export const DEFAULT_CONFIRMATION_TTL_MS = 15 * 60_000
 
@@ -36,6 +48,7 @@ export interface CallbackInput {
   terminalVersion: number
   notifyPolicy: AssistantNotifyPolicy
   payload: Record<string, unknown>
+  createdAt?: number
 }
 export interface CallbackItem extends CallbackInput {
   id: number
@@ -72,28 +85,8 @@ export interface ConfirmationRecord {
   updatedAt: number
 }
 
-export type AssistantMetricEventType =
-  | 'dispatches'
-  | 'confirmations_requested'
-  | 'confirmations_approved'
-  | 'confirmations_cancelled'
-  | 'completed'
-  | 'failed'
-  | 'cancelled'
-  | 'retries'
-
 export class OperationConflict extends Error {
   constructor() { super('ASSISTANT_OPERATION_CONFLICT') }
-}
-
-const DEFAULT_PREFERENCES: Omit<AssistantPreferences, 'updatedAt'> = {
-  defaultNotifyPolicy: 'immediate',
-  quietHoursEnabled: false,
-  quietHoursStart: '22:00',
-  quietHoursEnd: '08:00',
-  timezoneOffsetMinutes: 480,
-  budgetNoticeEnabled: true,
-  chatAppsSyncEnabled: false,
 }
 
 const columns = `id, user_id AS userId, origin_session_key AS originSessionKey,
@@ -160,17 +153,6 @@ function decodeConfirmation(row: RawConfirmationRow): ConfirmationRecord {
   }
 }
 
-interface RawPreferencesRow {
-  defaultNotifyPolicy: AssistantNotifyPolicy
-  quietHoursEnabled: number
-  quietHoursStart: string
-  quietHoursEnd: string
-  timezoneOffsetMinutes: number
-  budgetNoticeEnabled: number
-  chatAppsSyncEnabled: number
-  updatedAt: number
-}
-
 export class AssistantCallbackInbox {
   private readonly db: Database.Database
 
@@ -228,6 +210,9 @@ export class AssistantCallbackInbox {
         timezone_offset_minutes INTEGER NOT NULL DEFAULT 480,
         budget_notice_enabled INTEGER NOT NULL DEFAULT 1,
         chat_apps_sync_enabled INTEGER NOT NULL DEFAULT 0,
+        adaptive_routing_enabled INTEGER NOT NULL DEFAULT 1,
+        desktop_notifications_enabled INTEGER NOT NULL DEFAULT 0,
+        learning_reset_at INTEGER,
         updated_at INTEGER NOT NULL
       );
       CREATE TABLE IF NOT EXISTS assistant_metrics (
@@ -256,6 +241,15 @@ export class AssistantCallbackInbox {
     const prefCols = this.db.prepare<[], { name: string }>('PRAGMA table_info(assistant_preferences)').all()
     if (!prefCols.some(c => c.name === 'chat_apps_sync_enabled')) {
       this.db.exec('ALTER TABLE assistant_preferences ADD COLUMN chat_apps_sync_enabled INTEGER NOT NULL DEFAULT 0')
+    }
+    if (!prefCols.some(c => c.name === 'adaptive_routing_enabled')) {
+      this.db.exec('ALTER TABLE assistant_preferences ADD COLUMN adaptive_routing_enabled INTEGER NOT NULL DEFAULT 1')
+    }
+    if (!prefCols.some(c => c.name === 'desktop_notifications_enabled')) {
+      this.db.exec('ALTER TABLE assistant_preferences ADD COLUMN desktop_notifications_enabled INTEGER NOT NULL DEFAULT 0')
+    }
+    if (!prefCols.some(c => c.name === 'learning_reset_at')) {
+      this.db.exec('ALTER TABLE assistant_preferences ADD COLUMN learning_reset_at INTEGER')
     }
   }
 
@@ -534,30 +528,7 @@ export class AssistantCallbackInbox {
   }
 
   getPreferences(userId: string): AssistantPreferences {
-    const row = this.db.prepare<[string], RawPreferencesRow>(
-      `SELECT default_notify_policy AS defaultNotifyPolicy,
-       quiet_hours_enabled AS quietHoursEnabled,
-       quiet_hours_start AS quietHoursStart,
-       quiet_hours_end AS quietHoursEnd,
-       timezone_offset_minutes AS timezoneOffsetMinutes,
-       budget_notice_enabled AS budgetNoticeEnabled,
-       chat_apps_sync_enabled AS chatAppsSyncEnabled,
-       updated_at AS updatedAt
-       FROM assistant_preferences WHERE user_id=?`,
-    ).get(userId)
-    if (!row) {
-      return { ...DEFAULT_PREFERENCES, updatedAt: 0 }
-    }
-    return {
-      defaultNotifyPolicy: row.defaultNotifyPolicy,
-      quietHoursEnabled: row.quietHoursEnabled === 1,
-      quietHoursStart: row.quietHoursStart,
-      quietHoursEnd: row.quietHoursEnd,
-      timezoneOffsetMinutes: row.timezoneOffsetMinutes,
-      budgetNoticeEnabled: row.budgetNoticeEnabled === 1,
-      chatAppsSyncEnabled: row.chatAppsSyncEnabled === 1,
-      updatedAt: row.updatedAt,
-    }
+    return getAssistantPreferences(this.db, userId)
   }
 
   updatePreferences(
@@ -565,44 +536,7 @@ export class AssistantCallbackInbox {
     patch: AssistantPreferencesPatch,
     now = Date.now(),
   ): AssistantPreferences {
-    const current = this.getPreferences(userId)
-    const next: AssistantPreferences = {
-      defaultNotifyPolicy: patch.defaultNotifyPolicy ?? current.defaultNotifyPolicy,
-      quietHoursEnabled: patch.quietHoursEnabled ?? current.quietHoursEnabled,
-      quietHoursStart: patch.quietHoursStart ?? current.quietHoursStart,
-      quietHoursEnd: patch.quietHoursEnd ?? current.quietHoursEnd,
-      timezoneOffsetMinutes: patch.timezoneOffsetMinutes ?? current.timezoneOffsetMinutes,
-      budgetNoticeEnabled: patch.budgetNoticeEnabled ?? current.budgetNoticeEnabled,
-      chatAppsSyncEnabled: patch.chatAppsSyncEnabled ?? current.chatAppsSyncEnabled,
-      updatedAt: now,
-    }
-    this.db.prepare(
-      `INSERT INTO assistant_preferences (
-        user_id, default_notify_policy, quiet_hours_enabled, quiet_hours_start,
-        quiet_hours_end, timezone_offset_minutes, budget_notice_enabled,
-        chat_apps_sync_enabled, updated_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-      ON CONFLICT(user_id) DO UPDATE SET
-        default_notify_policy=excluded.default_notify_policy,
-        quiet_hours_enabled=excluded.quiet_hours_enabled,
-        quiet_hours_start=excluded.quiet_hours_start,
-        quiet_hours_end=excluded.quiet_hours_end,
-        timezone_offset_minutes=excluded.timezone_offset_minutes,
-        budget_notice_enabled=excluded.budget_notice_enabled,
-        chat_apps_sync_enabled=excluded.chat_apps_sync_enabled,
-        updated_at=excluded.updated_at`,
-    ).run(
-      userId,
-      next.defaultNotifyPolicy,
-      next.quietHoursEnabled ? 1 : 0,
-      next.quietHoursStart,
-      next.quietHoursEnd,
-      next.timezoneOffsetMinutes,
-      next.budgetNoticeEnabled ? 1 : 0,
-      next.chatAppsSyncEnabled ? 1 : 0,
-      next.updatedAt,
-    )
-    return next
+    return updateAssistantPreferences(this.db, userId, patch, now)
   }
 
   recordMetric(input: {
@@ -612,48 +546,19 @@ export class AssistantCallbackInbox {
     durationMs?: number
     createdAt?: number
   }): void {
-    const duration =
-      typeof input.durationMs === 'number' && Number.isFinite(input.durationMs) && input.durationMs >= 0
-        ? Math.round(input.durationMs)
-        : null
-    this.db.prepare(
-      `INSERT INTO assistant_metrics (user_id, event_type, job_id, duration_ms, created_at)
-       VALUES (?, ?, ?, ?, ?)`,
-    ).run(input.userId, input.event, input.jobId ?? null, duration, input.createdAt ?? Date.now())
+    recordAssistantMetric(this.db, input)
+  }
+
+  getLearningSummary(userId: string, nowMs = Date.now()): AssistantLearningSummary {
+    return getAssistantLearningSummary(this.db, userId, nowMs)
+  }
+
+  resetLearningSignals(userId: string, nowMs = Date.now()): AssistantLearningSummary {
+    return resetAssistantLearningSignals(this.db, userId, nowMs)
   }
 
   getMetrics(userId: string, windowHours = 24, now = Date.now()): AssistantMetricsResponse {
-    const clampedHours = Math.max(1, Math.min(168, Math.floor(windowHours)))
-    const since = now - clampedHours * 3_600_000
-    const rows = this.db.prepare<[string, number], { eventType: string; cnt: number }>(
-      `SELECT event_type AS eventType, COUNT(*) AS cnt
-       FROM assistant_metrics
-       WHERE user_id=? AND created_at >= ?
-       GROUP BY event_type`,
-    ).all(userId, since)
-    const countMap = new Map(rows.map(r => [r.eventType, r.cnt]))
-    const avgRow = this.db.prepare<[string, number], { avgMs: number | null }>(
-      `SELECT AVG(duration_ms) AS avgMs
-       FROM assistant_metrics
-       WHERE user_id=? AND created_at >= ? AND duration_ms IS NOT NULL
-         AND event_type IN ('completed','failed','cancelled')`,
-    ).get(userId, since)
-    return {
-      ok: true,
-      windowHours: clampedHours,
-      counts: {
-        dispatches: countMap.get('dispatches') ?? 0,
-        confirmationsRequested: countMap.get('confirmations_requested') ?? 0,
-        confirmationsApproved: countMap.get('confirmations_approved') ?? 0,
-        confirmationsCancelled: countMap.get('confirmations_cancelled') ?? 0,
-        completed: countMap.get('completed') ?? 0,
-        failed: countMap.get('failed') ?? 0,
-        cancelled: countMap.get('cancelled') ?? 0,
-        retries: countMap.get('retries') ?? 0,
-      },
-      avgDurationMs: typeof avgRow?.avgMs === 'number' ? Math.round(avgRow.avgMs) : null,
-      updatedAt: now,
-    }
+    return getAssistantMetrics(this.db, userId, windowHours, now)
   }
 
   hasCallbackForJob(userId: string, jobId: string): boolean {
@@ -669,7 +574,7 @@ export class AssistantCallbackInbox {
     const result = this.db.prepare(`INSERT INTO assistant_callback_inbox
       (user_id,origin_session_key,job_id,terminal_version,notify_policy,payload_json,created_at)
       VALUES(?,?,?,?,?,?,?) ON CONFLICT(user_id,origin_session_key,job_id,terminal_version) DO NOTHING`)
-      .run(...keys, input.notifyPolicy, JSON.stringify(input.payload), Date.now())
+      .run(...keys, input.notifyPolicy, JSON.stringify(input.payload), input.createdAt ?? Date.now())
     const row = this.db.prepare<unknown[], CallbackRow>(`SELECT ${columns} FROM assistant_callback_inbox
       WHERE user_id=? AND origin_session_key=? AND job_id=? AND terminal_version=?`).get(...keys)!
     let item = decode(row)
@@ -764,5 +669,10 @@ export class AssistantCallbackInbox {
   listRecentItems(userId: string, limit = 50) {
     return this.db.prepare<[string, number], CallbackRow>(`SELECT ${columns} FROM assistant_callback_inbox
       WHERE user_id=? ORDER BY id DESC LIMIT ?`).all(userId, limit).map(decode)
+  }
+
+  listRecentItemsWithArtifacts(userId: string, limit = 200) {
+    return this.db.prepare<[string, number], CallbackRow>(`SELECT ${columns} FROM assistant_callback_inbox
+      WHERE user_id=? AND payload_json LIKE '%"artifacts"%' ORDER BY created_at DESC, id DESC LIMIT ?`).all(userId, limit).map(decode)
   }
 }

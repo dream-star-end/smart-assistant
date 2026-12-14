@@ -1015,3 +1015,206 @@ test('Phase 3B-2: preferences chatAppsSyncEnabled triggers sync_prefs and pushes
   assert.match(chatPushes[1].input.text, new RegExp(`取消 ${budgetCode}`))
 })
 
+test('Phase 3B-3: GET /api/assistant/artifacts lists deduplicated safe deliverables, supports kind/limit, and strips unsafe paths', async t => {
+  const f = await fixture(t)
+  const dir = mkdtempSync(join(tmpdir(), 'assistant-shelf-route-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const generatedDir = join(dir, 'generated')
+  const workspaceRoot = join(dir, 'workspace')
+  const ownedDir = join(workspaceRoot, 'sessions', 'web-root')
+  const foreignDir = join(workspaceRoot, 'sessions', 'web-foreign')
+  const secretsDir = join(dir, '.secrets')
+  for (const d of [generatedDir, ownedDir, foreignDir, secretsDir]) mkdirSync(d, { recursive: true })
+  f.io.artifactDirs = { generatedDir, workspaceRoot }
+
+  const reportPath = join(generatedDir, 'brief.md')
+  const scriptPath = join(ownedDir, 'tool.ts')
+  const secretFile = join(secretsDir, 'key.txt')
+  const escapeLink = join(generatedDir, 'escape.md')
+  writeFileSync(reportPath, '# Brief')
+  writeFileSync(scriptPath, 'export const ok = true\n')
+  writeFileSync(secretFile, 'top-secret')
+  symlinkSync(secretFile, escapeLink)
+
+  f.io.inbox.enqueueCallback({
+    userId: 'u',
+    originSessionKey: parent,
+    jobId: 'job-shelf-1',
+    terminalVersion: 1,
+    notifyPolicy: 'immediate',
+    createdAt: 1000,
+    payload: {
+      goal: '初版简报',
+      artifacts: [
+        { path: reportPath, name: 'brief-v1.md', kind: 'markdown' },
+        { path: join(generatedDir, '.env'), name: '.env', kind: 'file' },
+        { path: join(generatedDir, 'gcli.json'), name: 'gcli.json', kind: 'data' },
+        { path: join(generatedDir, 'container-auth.json'), name: 'container-auth.json', kind: 'data' },
+        { path: join(foreignDir, 'leak.md'), name: 'leak.md', kind: 'markdown' },
+        { path: escapeLink, name: 'escape.md', kind: 'markdown' },
+      ],
+    },
+  })
+  f.io.inbox.enqueueCallback({
+    userId: 'u',
+    originSessionKey: parent,
+    jobId: 'job-shelf-2',
+    terminalVersion: 1,
+    notifyPolicy: 'immediate',
+    createdAt: 2000,
+    payload: {
+      goal: '终版简报与脚本',
+      artifacts: [
+        { path: reportPath, name: 'brief-v2.md', kind: 'markdown' },
+        { path: scriptPath, name: 'tool.ts', kind: 'code' },
+      ],
+    },
+  })
+
+  const listAll = await f.call('artifacts')
+  assert.equal(listAll.status, 200)
+  assert.equal(listAll.body.ok, true)
+  assert.equal(listAll.body.total, 2)
+  assert.equal(listAll.body.items.length, 2)
+  assert.equal(listAll.body.items[0].name, 'brief-v2.md')
+  assert.equal(listAll.body.items[0].jobId, 'job-shelf-2')
+  assert.equal(listAll.body.items[0].taskTitle, '终版简报与脚本')
+  assert.equal(listAll.body.items[1].path, scriptPath)
+
+  const codeOnly = await f.call('artifacts?kind=code&limit=1')
+  assert.equal(codeOnly.status, 200)
+  assert.equal(codeOnly.body.total, 1)
+  assert.equal(codeOnly.body.items.length, 1)
+  assert.equal(codeOnly.body.items[0].kind, 'code')
+
+  const badKind = await f.call('artifacts?kind=bogus')
+  assert.equal(badKind.status, 400)
+  assert.equal(badKind.body.code, 'INVALID_kind')
+
+  const badLimit = await f.call('artifacts?limit=0')
+  assert.equal(badLimit.status, 400)
+  assert.equal(badLimit.body.code, 'INVALID_limit')
+})
+
+test('Phase 3B-4/5: preferences persist adaptive/desktop toggles, learning signals feed router userHint, and reset-learning clears hints', async t => {
+  const f = await fixture(t)
+  const seenHints: Array<string | null | undefined> = []
+  let nextJobSeq = 0
+  f.io.delegate = async (_req, input) => {
+    nextJobSeq++
+    return { jobId: `dlgjob-learn-${nextJobSeq}`, agentId: input.targetAgentId, status: 'running' }
+  }
+  const baseRouter = new DecisionRouter()
+  f.io.router = {
+    async route(input, opts) {
+      seenHints.push(opts?.userHint)
+      return baseRouter.route(input, opts)
+    },
+    resolveModelForTier: tier => baseRouter.resolveModelForTier(tier),
+  }
+
+  // 1. Default preferences & validation
+  const initialPref = await f.call('preferences')
+  assert.equal(initialPref.status, 200)
+  assert.equal(initialPref.body.preferences.adaptiveRoutingEnabled, true)
+  assert.equal(initialPref.body.preferences.desktopNotificationsEnabled, false)
+
+  const badAdaptive = await f.call('preferences', { adaptiveRoutingEnabled: 'yes' }, {}, 'PUT')
+  assert.equal(badAdaptive.status, 400)
+  assert.equal(badAdaptive.body.code, 'INVALID_adaptiveRoutingEnabled')
+
+  const badDesktop = await f.call('preferences', { desktopNotificationsEnabled: 1 }, {}, 'PUT')
+  assert.equal(badDesktop.status, 400)
+  assert.equal(badDesktop.body.code, 'INVALID_desktopNotificationsEnabled')
+
+  const desktopOn = await f.call('preferences', { desktopNotificationsEnabled: true }, {}, 'PUT')
+  assert.equal(desktopOn.status, 200)
+  assert.equal(desktopOn.body.preferences.desktopNotificationsEnabled, true)
+
+  // 2. Two budget confirmations resolved via confirm_light -> builds learning hint
+  for (let i = 1; i <= 2; i++) {
+    const pending = await f.call('dispatch', {
+      operationId: `op-light-sig-${i}`,
+      goal: '并行调研三个竞品并做多维度对比',
+      parentSessionKey: parent,
+    })
+    assert.equal(pending.status, 200)
+    assert.equal(pending.body.confirmationKind, 'budget')
+    const resolved = await f.call(`confirmations/${pending.body.confirmationId}/resolve`, {
+      action: 'confirm_light',
+    })
+    assert.equal(resolved.status, 200)
+    assert.equal(resolved.body.action, 'confirm_light')
+  }
+
+  // Metrics includes learning summary with lightPreferenceCount === 2 and non-null hintSummary
+  const metricsLight = await f.call('metrics?windowHours=168')
+  assert.equal(metricsLight.status, 200)
+  assert.equal(metricsLight.body.learning.lightPreferenceCount, 2)
+  assert.ok(metricsLight.body.learning.hintSummary)
+
+  // Subsequent dispatch passes non-empty userHint to router.route
+  seenHints.length = 0
+  const afterLight = await f.call('dispatch', {
+    operationId: 'op-after-light',
+    goal: '写代码修一下脚本格式',
+    parentSessionKey: parent,
+  })
+  assert.equal(afterLight.status, 200)
+  assert.equal(seenHints.length, 1)
+  assert.equal(seenHints[0], metricsLight.body.learning.hintSummary)
+
+  // 3. Two escalateModel retries record escalate_retry signal
+  const jobId = afterLight.body.jobId
+  for (let i = 0; i < 2; i++) {
+    const retried = await f.call(`workers/${jobId}/retry`, { escalateModel: true })
+    assert.equal(retried.status, 200)
+  }
+  const metricsBoth = await f.call('metrics?windowHours=168')
+  assert.equal(metricsBoth.body.learning.escalateRetryCount, 2)
+  assert.equal(metricsBoth.body.learning.lightPreferenceCount, 2)
+  assert.match(metricsBoth.body.learning.hintSummary, /轻量/)
+  assert.match(metricsBoth.body.learning.hintSummary, /强模|高档/)
+
+  // 4. Disabling adaptiveRoutingEnabled stops hint injection
+  await f.call('preferences', { adaptiveRoutingEnabled: false }, {}, 'PUT')
+  seenHints.length = 0
+  await f.call('dispatch', {
+    operationId: 'op-adaptive-off',
+    goal: '写代码修一下注释',
+    parentSessionKey: parent,
+  })
+  assert.equal(seenHints.length, 1)
+  assert.equal(seenHints[0], undefined)
+
+  // Re-enable adaptiveRoutingEnabled, then call POST /api/assistant/preferences/reset-learning
+  await f.call('preferences', { adaptiveRoutingEnabled: true }, {}, 'PUT')
+  const resetRes = await f.call('preferences/reset-learning', {}, {}, 'POST')
+  assert.equal(resetRes.status, 200)
+  assert.equal(resetRes.body.ok, true)
+  assert.equal(resetRes.body.learning.lightPreferenceCount, 0)
+  assert.equal(resetRes.body.learning.escalateRetryCount, 0)
+  assert.equal(resetRes.body.learning.hintSummary, null)
+  assert.equal(typeof resetRes.body.learning.resetAt, 'number')
+
+  seenHints.length = 0
+  await f.call('dispatch', {
+    operationId: 'op-after-reset',
+    goal: '写代码加个日志',
+    parentSessionKey: parent,
+  })
+  assert.equal(seenHints.length, 1)
+  assert.equal(seenHints[0], undefined)
+
+  // 5. Orchestrator delegate context token cannot call reset-learning (USER_ONLY_ACTIONS)
+  const tok = issueDelegateContextToken({ sessionKey: parent, agentId: 'main', depth: 0 })
+  const forbiddenReset = await f.call(
+    'preferences/reset-learning',
+    {},
+    { [DELEGATE_CONTEXT_HEADER]: tok },
+    'POST',
+  )
+  assert.equal(forbiddenReset.status, 403)
+  assert.equal(forbiddenReset.body.code, 'ASSISTANT_ORCHESTRATOR_REQUIRED')
+})
+

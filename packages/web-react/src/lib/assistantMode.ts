@@ -1,10 +1,14 @@
 import {
+  type AssistantArtifactKind,
+  type AssistantArtifactListResponse,
   type AssistantArtifactPreviewResponse,
   type AssistantConfirmationResolveRequest,
   type AssistantConfirmationResolveResponse,
   type AssistantInflightResponse,
+  type AssistantLearningResetResponse,
   type AssistantMarkReadRequest,
   type AssistantMarkReadResponse,
+  type AssistantMetricsResponse,
   type AssistantPreferences,
   type AssistantPreferencesPatch,
   type AssistantPreferencesResponse,
@@ -19,6 +23,7 @@ import {
   isAssistantPrimarySessionId,
 } from '@openclaude/protocol/browser'
 import { ApiError, fetchAuthenticatedJson } from './api'
+import { cacheAssistantPreferencesForEpoch } from './assistantDesktopNotify'
 import type { AuthSession, Session, SessionMeta } from './types'
 
 export type AssistantPendingDecisionSource =
@@ -246,11 +251,48 @@ export function resolveAssistantPendingDecision(
   )
 }
 
+export function fetchAssistantArtifacts(
+  auth: AuthSession,
+  opts?: { kind?: AssistantArtifactKind; limit?: number },
+) {
+  const params = new URLSearchParams()
+  if (opts?.kind) params.set('kind', opts.kind)
+  if (typeof opts?.limit === 'number' && Number.isFinite(opts.limit) && opts.limit > 0) {
+    params.set('limit', String(Math.floor(opts.limit)))
+  }
+  const qs = params.toString()
+  const path = qs ? `/api/assistant/artifacts?${qs}` : '/api/assistant/artifacts'
+  return fetchAuthenticatedJson<AssistantArtifactListResponse>(auth, path, {
+    signal: AbortSignal.timeout?.(12_000),
+  })
+}
+
 export function fetchAssistantArtifactPreview(auth: AuthSession, path: string) {
   return fetchAuthenticatedJson<AssistantArtifactPreviewResponse>(
     auth,
     `/api/assistant/artifacts/preview?path=${encodeURIComponent(path)}`,
     { signal: AbortSignal.timeout?.(12_000) },
+  )
+}
+
+export function fetchAssistantMetrics(auth: AuthSession, windowHours = 168) {
+  const hours = Number.isFinite(windowHours) && windowHours > 0 ? Math.floor(windowHours) : 168
+  return fetchAuthenticatedJson<AssistantMetricsResponse>(
+    auth,
+    `/api/assistant/metrics?windowHours=${encodeURIComponent(String(hours))}`,
+    { signal: AbortSignal.timeout?.(12_000) },
+  )
+}
+
+export function resetAssistantLearning(auth: AuthSession) {
+  return fetchAuthenticatedJson<AssistantLearningResetResponse>(
+    auth,
+    '/api/assistant/preferences/reset-learning',
+    {
+      method: 'POST',
+      body: JSON.stringify({}),
+      signal: AbortSignal.timeout?.(12_000),
+    },
   )
 }
 
@@ -262,6 +304,8 @@ export const DEFAULT_ASSISTANT_PREFERENCES: AssistantPreferences = {
   timezoneOffsetMinutes: 0,
   budgetNoticeEnabled: true,
   chatAppsSyncEnabled: false,
+  adaptiveRoutingEnabled: true,
+  desktopNotificationsEnabled: false,
   updatedAt: 0,
 }
 
@@ -272,25 +316,33 @@ export function normalizeAssistantPreferences(
     ...DEFAULT_ASSISTANT_PREFERENCES,
     ...raw,
     chatAppsSyncEnabled: raw?.chatAppsSyncEnabled === true,
+    adaptiveRoutingEnabled: raw?.adaptiveRoutingEnabled !== false,
+    desktopNotificationsEnabled: raw?.desktopNotificationsEnabled === true,
   }
 }
 
 export async function fetchAssistantPreferences(
   auth: AuthSession,
 ): Promise<AssistantPreferencesResponse> {
+  const reqEpoch = auth.snapshot().epoch
   const res = await fetchAuthenticatedJson<AssistantPreferencesResponse>(
     auth,
     '/api/assistant/preferences',
     { signal: AbortSignal.timeout?.(12_000) },
   )
   if (!res?.ok || !res.preferences) return res
-  return { ...res, preferences: normalizeAssistantPreferences(res.preferences) }
+  const preferences = normalizeAssistantPreferences(res.preferences)
+  if (auth.snapshot().epoch === reqEpoch) {
+    cacheAssistantPreferencesForEpoch(reqEpoch, preferences)
+  }
+  return { ...res, preferences }
 }
 
 export async function updateAssistantPreferences(
   auth: AuthSession,
   patch: AssistantPreferencesPatch,
 ): Promise<AssistantPreferencesResponse> {
+  const reqEpoch = auth.snapshot().epoch
   const res = await fetchAuthenticatedJson<AssistantPreferencesResponse>(
     auth,
     '/api/assistant/preferences',
@@ -301,7 +353,11 @@ export async function updateAssistantPreferences(
     },
   )
   if (!res?.ok || !res.preferences) return res
-  return { ...res, preferences: normalizeAssistantPreferences(res.preferences) }
+  const preferences = normalizeAssistantPreferences(res.preferences)
+  if (auth.snapshot().epoch === reqEpoch) {
+    cacheAssistantPreferencesForEpoch(reqEpoch, preferences)
+  }
+  return { ...res, preferences }
 }
 
 export function fetchAssistantSchedules(auth: AuthSession) {

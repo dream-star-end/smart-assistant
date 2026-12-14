@@ -1,10 +1,17 @@
-import type {
-  AssistantConfirmationKind,
-  AssistantDispatchRequest,
-  AssistantRouteDecision,
+import { randomUUID } from 'node:crypto'
+import {
+  ASSISTANT_DEFAULT_MODEL_MAP,
+  type AssistantConfirmationKind,
+  type AssistantConfirmationResolveResponse,
+  type AssistantDispatchRequest,
+  type AssistantDispatchResponse,
+  type AssistantInflightPushReason,
+  type AssistantRouteDecision,
 } from '@openclaude/protocol'
+import { parseOriginWebchatSessionKey } from '../cronOriginSession.js'
 import type { AssistantRoutesIo } from '../routes/assistant.js'
 import { formatAssistantConfirmationChatAppsText } from './masterSessionsBridge.js'
+import { AssistantError, type Body } from './operations.js'
 
 export function buildConfirmationReason(decision: AssistantRouteDecision): string {
   if (decision.injectionRisk && decision.riskAlert) {
@@ -90,5 +97,101 @@ export function createPendingConfirmationOutcome(
           ? '该任务预计耗时较长且额度消耗较高，请确认继续或改用轻量快速执行。'
           : '该操作存在潜在风险，需您确认后再继续执行。',
     },
+  }
+}
+
+export type ConfirmationDispatchFn = (
+  parentKey: string,
+  input: AssistantDispatchRequest,
+  opts?: {
+    precomputedDecision?: AssistantRouteDecision
+    pushReason?: AssistantInflightPushReason
+  },
+) => Promise<AssistantDispatchResponse>
+
+export async function resolvePendingConfirmation(
+  io: AssistantRoutesIo,
+  userId: string,
+  confirmationId: string,
+  body: Body,
+  verifyOwnedSession: (userId: string, sessionId: string) => Promise<unknown>,
+  executeDispatch: ConfirmationDispatchFn,
+): Promise<AssistantConfirmationResolveResponse> {
+  const action = body.action
+  if (action !== 'confirm' && action !== 'confirm_light' && action !== 'cancel') {
+    throw new AssistantError(400, 'INVALID_action')
+  }
+  if (action === 'cancel') {
+    const cancelled = io.inbox.cancelConfirmation(confirmationId, userId)
+    if (!cancelled.ok) throw new AssistantError(cancelled.status, cancelled.code)
+    io.inbox.recordMetric({ userId, event: 'confirmations_cancelled', jobId: confirmationId })
+    io.emitInflightPush?.(userId, 'confirmation', confirmationId)
+    return { ok: true, confirmationId, action: 'cancel' }
+  }
+  if (action === 'confirm_light') {
+    const existing = io.inbox.getConfirmation(confirmationId)
+    if (!existing || existing.userId !== userId) {
+      throw new AssistantError(404, 'CONFIRMATION_NOT_FOUND')
+    }
+    if (existing.confirmationKind !== 'budget') {
+      throw new AssistantError(400, 'INVALID_action')
+    }
+  }
+  const claimed = io.inbox.claimConfirmationForApprove(confirmationId, userId)
+  if (!claimed.ok) throw new AssistantError(claimed.status, claimed.code)
+  const record = claimed.confirmation
+  if (action === 'confirm_light' && record.confirmationKind !== 'budget') {
+    io.inbox.revertConfirmationToPending(confirmationId, userId)
+    throw new AssistantError(400, 'INVALID_action')
+  }
+  const origin = parseOriginWebchatSessionKey(record.parentSessionKey)
+  if (!origin) {
+    io.inbox.revertConfirmationToPending(confirmationId, userId)
+    throw new AssistantError(400, 'INVALID_PARENT_SESSION')
+  }
+  try {
+    await verifyOwnedSession(userId, origin.peerId)
+    const dispatchOpId = io.inbox.getOperation(record.operationId) ? randomUUID() : record.operationId
+    const lightModel = io.router.resolveModelForTier?.('light') ?? ASSISTANT_DEFAULT_MODEL_MAP.light
+    const dispatchReq: AssistantDispatchRequest =
+      action === 'confirm_light'
+        ? {
+            ...record.request,
+            operationId: dispatchOpId,
+            parentSessionKey: record.parentSessionKey,
+            model: lightModel,
+            effort: 'low',
+            execMode: 'single_worker',
+            confirmed: true,
+          }
+        : {
+            ...record.request,
+            operationId: dispatchOpId,
+            parentSessionKey: record.parentSessionKey,
+            confirmed: true,
+          }
+    const precomputedDecision: AssistantRouteDecision =
+      action === 'confirm_light'
+        ? {
+            ...record.routeDecision,
+            complexityTier: 'light',
+            execMode: 'single_worker',
+            recommendedModel: lightModel,
+            recommendedEffort: 'low',
+          }
+        : record.routeDecision
+    const dispatch = await executeDispatch(record.parentSessionKey, dispatchReq, {
+      precomputedDecision,
+    })
+    const metricJobId = dispatch.jobId || confirmationId
+    io.inbox.recordMetric({ userId, event: 'confirmations_approved', jobId: metricJobId })
+    if (action === 'confirm_light') {
+      io.inbox.recordMetric({ userId, event: 'confirm_light', jobId: metricJobId })
+    }
+    io.emitInflightPush?.(userId, 'confirmation', confirmationId)
+    return { ok: true, confirmationId, action, dispatch }
+  } catch (error) {
+    io.inbox.revertConfirmationToPending(confirmationId, userId)
+    throw error
   }
 }

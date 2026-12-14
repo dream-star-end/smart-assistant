@@ -671,7 +671,7 @@ export function buildAssistantRoutesIo(gw: Gateway, ports: RuntimePorts): Assist
     artifactDirs: ports.artifactDirs,
     operations: new AssistantOperations(inbox, gw),
     router: {
-      route: async input => (await ports.router).route(input),
+      route: async (input, opts) => (await ports.router).route(input, opts),
       resolveModelForTier: tier => resolvedRouter?.resolveModelForTier(tier) ?? ASSISTANT_DEFAULT_MODEL_MAP[tier],
     },
     readBody: (req, max) => gw.readBody(req, max),
