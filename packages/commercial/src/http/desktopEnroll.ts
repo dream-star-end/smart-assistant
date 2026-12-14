@@ -37,6 +37,9 @@ import { enforceRateLimit, type CommercialHttpDeps, type RequestContext } from "
 import type { RateLimitConfig } from "../middleware/rateLimit.js";
 import { getBearerToken } from "./authHelpers.js";
 
+const DESKTOP_PLATFORMS = ["windows", "macos", "sim"] as const;
+type DesktopPlatform = (typeof DESKTOP_PLATFORMS)[number];
+
 export const DESKTOP_RATE_LIMITS = {
   enrollStartIp: { scope: "desktop_enroll_start", windowSeconds: 600, max: 20 } satisfies RateLimitConfig,
   enrollConfirmIp: { scope: "desktop_enroll_confirm", windowSeconds: 600, max: 10 } satisfies RateLimitConfig,
@@ -221,9 +224,9 @@ export async function handleDesktopEnrollStart(
   const pkce_challenge = typeof body.pkce_challenge === "string" ? body.pkce_challenge.trim() : "";
   const app_id = typeof body.app_id === "string" ? body.app_id.trim() : "";
   const public_name = typeof body.public_name === "string" ? body.public_name.slice(0, 128) : "";
-  const platform = typeof body.platform === "string" ? body.platform : "";
+  const platform = DESKTOP_PLATFORMS.find((value) => value === body.platform);
   if (app_id !== DESKTOP_APP_ID) throw new HttpError(400, "INVALID_APP_ID", "invalid app_id");
-  if (platform !== "windows" && platform !== "sim") throw new HttpError(400, "INVALID_PLATFORM", "invalid platform");
+  if (!platform) throw new HttpError(400, "INVALID_PLATFORM", "invalid platform");
   if (!isSimEnrollAllowed(platform)) throw new HttpError(400, "INVALID_PLATFORM", "sim enroll disabled");
   if (pkce_challenge.length < 43 || pkce_challenge.length > 128) {
     throw new HttpError(400, "INVALID_PKCE", "invalid pkce_challenge");
@@ -297,7 +300,7 @@ export async function handleDesktopEnrollConfirm(
   }
   const code = randomBytes(32).toString("hex");
   const codeHash = createHash("sha256").update(code, "utf8").digest();
-  const upd = await query<{ id: string; platform: string }>(
+  const upd = await query<{ id: string; platform: DesktopPlatform }>(
     `UPDATE desktop_enrollments
         SET user_id = $2, code_hash = $3, updated_at = NOW()
       WHERE id = $1 AND consumed_at IS NULL AND expires_at > NOW()
@@ -356,7 +359,7 @@ export async function handleDesktopEnrollFinish(
       user_id: string | null;
       consumed_at: Date | null;
       expires_at: Date;
-      platform: string;
+      platform: DesktopPlatform;
       public_name: string;
     }>(
       `SELECT id::text AS id, pkce_challenge, code_hash, user_id::text AS user_id,
@@ -718,7 +721,7 @@ export async function handleDesktopDevicesList(
     id: string;
     container_id: string;
     public_name: string;
-    platform: string;
+    platform: DesktopPlatform;
     routing_mode: string | null;
     cert_expires_at: Date | string | null;
     last_enrolled_at: Date | string | null;
