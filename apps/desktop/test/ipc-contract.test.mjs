@@ -8,11 +8,13 @@ import {
   IPC_CHANNELS,
   LOCAL_HOST_ORIGIN,
   MAX_SHELL_COMMAND_ID_LENGTH,
+  UPDATE_ACTIONS,
   createLocalHostIpcHandler,
   isTrustedLocalHostEvent,
   isTrustedShellEvent,
   parseLocalHostCommand,
   parseShellCommand,
+  parseUpdateAction,
 } from '../src/ipc-contract.mjs'
 
 const srcDirectory = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../src')
@@ -198,4 +200,21 @@ test('product preload and product WebContentsView do not expose clarvy:local-hos
   assert.equal(shellPreload.includes('clarvyLocalHost'), false)
   assert.equal(localPreload.includes("exposeInMainWorld('clarvyLocalHost'"), true)
   assert.equal(localPreload.includes('clarvy:local-host'), true)
+})
+
+test('parseUpdateAction accepts only the 6 whitelisted in-app update actions', () => {
+  assert.deepEqual(UPDATE_ACTIONS, [
+    'check',
+    'download',
+    'cancel-download',
+    'install',
+    'reveal-download',
+    'open-download',
+  ])
+  for (const action of UPDATE_ACTIONS) {
+    assert.deepEqual(parseUpdateAction({ action }), { action })
+  }
+  assert.equal(parseUpdateAction({ action: 'download', url: 'https://evil.example' }), null)
+  assert.equal(parseUpdateAction({ action: 'exec' }), null)
+  assert.equal(parseUpdateAction(null), null)
 })

@@ -7,6 +7,7 @@ import {
   buildApplicationMenuTemplate,
   buildCommandMenuItem,
   buildMoreMenuTemplate,
+  resolveUpdateMenuPresentation,
 } from '../src/desktop-menu.mjs'
 
 function actionsSpy() {
@@ -155,4 +156,49 @@ test('macOS application menu includes App and standard Edit role groups without 
     navigation: {},
   })
   assert.equal(more.filter((item) => typeof item.click === 'function').length, 13)
+})
+
+test('desktop menu dynamically updates check-updates label and click action from updateDownload state', () => {
+  assert.deepEqual(resolveUpdateMenuPresentation({}), { label: '检查更新', mode: 'check' })
+  assert.deepEqual(
+    resolveUpdateMenuPresentation({ update: { updateAvailable: true, latestVersion: '0.6.0' } }),
+    { label: '发现新版本 v0.6.0…', mode: 'open-settings' },
+  )
+  assert.deepEqual(
+    resolveUpdateMenuPresentation({ updateDownload: { status: 'downloading', percent: 67 } }),
+    { label: '正在下载更新 67%', mode: 'open-settings' },
+  )
+  assert.deepEqual(
+    resolveUpdateMenuPresentation({ updateDownload: { status: 'verifying' } }),
+    { label: '正在校验更新…', mode: 'open-settings' },
+  )
+  assert.deepEqual(
+    resolveUpdateMenuPresentation({
+      updateDownload: {
+        status: 'ready',
+        targetVersion: '0.6.0',
+        platformAction: 'open-installer',
+      },
+    }),
+    { label: '打开更新安装包 (v0.6.0)', mode: 'install' },
+  )
+
+  const calls = []
+  const more = buildMoreMenuTemplate({
+    platform: 'darwin',
+    actions: {
+      openSettings: () => calls.push('openSettings'),
+      installUpdate: () => calls.push('installUpdate'),
+      checkUpdates: () => calls.push('checkUpdates'),
+    },
+    updateDownload: {
+      status: 'ready',
+      targetVersion: '0.6.0',
+      platformAction: 'open-installer',
+    },
+  })
+  const item = more.find((entry) => entry.id === 'check-updates')
+  assert.equal(item.label, '打开更新安装包 (v0.6.0)')
+  item.click()
+  assert.deepEqual(calls, ['installUpdate'])
 })

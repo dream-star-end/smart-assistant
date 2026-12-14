@@ -27,6 +27,7 @@ import {
 import { BRAND } from "../../lib/brand";
 import {
   formatDesktopFileSize,
+  isNewerDesktopVersion,
   resolvePlatformDownloads,
   triggerDesktopShellAction,
   type ResolvedPlatformDownload,
@@ -60,11 +61,21 @@ function truncateSha256(hash: string): string {
   return `${hash.slice(0, 12)}…${hash.slice(-10)}`;
 }
 
-function DesktopCurrentClientCard({ env }: { env: UseClientEnvResult }) {
+function DesktopCurrentClientCard({
+  env,
+  latestRelease,
+}: {
+  env: UseClientEnvResult;
+  latestRelease: DesktopReleaseLatest | null;
+}) {
   const host =
     typeof location !== "undefined" && location.host ? location.host : "claudeai.chat";
   const platformLabel = env.desktopPlatform ? formatPlatformLabel(env.desktopPlatform) : "桌面端";
   const versionLabel = env.desktopVersion ? `v${env.desktopVersion}` : "当前版本";
+  const normalizedLatestVersion = latestRelease?.version?.trim().replace(/^[vV]/, "") || null;
+  const hasNewVersion = Boolean(
+    normalizedLatestVersion && isNewerDesktopVersion(env.desktopVersion, normalizedLatestVersion),
+  );
 
   return (
     <div
@@ -97,6 +108,33 @@ function DesktopCurrentClientCard({ env }: { env: UseClientEnvResult }) {
           </div>
         </div>
       </div>
+
+      {hasNewVersion && normalizedLatestVersion && (
+        <output
+          data-testid="desktop-update-available"
+          className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-accent/30 bg-accent-soft/60 px-3.5 py-2.5 text-caption"
+        >
+          <div className="flex min-w-0 flex-wrap items-center gap-2">
+            <Badge tone="accent" size="sm" data-testid="desktop-new-version-badge">
+              发现新版本 v{normalizedLatestVersion}
+            </Badge>
+            <span className="text-fg">
+              当前为 {versionLabel}，可直接下载并校验安装包完成更新
+            </span>
+          </div>
+          <Button
+            type="button"
+            size="sm"
+            variant="primary"
+            data-testid="desktop-action-inapp-update"
+            onClick={() => triggerDesktopShellAction("check-update")}
+            className="oc-btn-tactile shrink-0 gap-1.5 [@media(hover:none)]:min-h-11"
+          >
+            <Download size={13.5} strokeWidth={1.85} aria-hidden="true" />
+            应用内下载更新
+          </Button>
+        </output>
+      )}
 
       <div className="oc-surface-recessed grid grid-cols-1 gap-2.5 rounded-xl px-3.5 py-3 text-caption sm:grid-cols-3">
         <div className="flex flex-col gap-0.5">
@@ -438,7 +476,7 @@ function DesktopWebDownloadCard({
 export function DesktopDevicesSection({ auth }: { auth: AuthSession | null }) {
   const env = useClientEnv();
   const { release, loading: releaseLoading, refresh: refreshRelease } = useDesktopRelease({
-    enabled: !env.isDesktopApp,
+    enabled: !env.isDesktopApp || Boolean(env.desktopVersion),
   });
 
   const {
@@ -506,7 +544,7 @@ export function DesktopDevicesSection({ auth }: { auth: AuthSession | null }) {
   return (
     <section id="settings-about-desktop" className="mt-5 flex flex-col gap-4 border-t border-border pt-5">
       {env.isDesktopApp ? (
-        <DesktopCurrentClientCard env={env} />
+        <DesktopCurrentClientCard env={env} latestRelease={release} />
       ) : (
         <DesktopWebDownloadCard
           env={env}

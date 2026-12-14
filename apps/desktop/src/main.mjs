@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { spawn } from 'node:child_process'
 import { mkdir, rename, rm, stat, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
@@ -40,6 +41,7 @@ import {
 import {
   canNotifyDownloadComplete,
   createDownloadCompletedNotification,
+  retainNotification,
   shouldReleaseNotificationOnClose,
 } from './download-notify.mjs'
 import { DesktopSettingsStore } from './desktop-settings.mjs'
@@ -96,6 +98,7 @@ import {
   createLocalHostIpcHandler,
   isTrustedShellEvent,
   parseShellCommand,
+  parseUpdateAction,
 } from './ipc-contract.mjs'
 import { permissionDecision } from './permission-adapter.mjs'
 import {
@@ -148,6 +151,7 @@ import {
   shouldShowProduct,
 } from './shell-mode.mjs'
 import { checkForDesktopUpdate } from './updateChecker.mjs'
+import { createUpdateDownloader } from './updateDownloader.mjs'
 import {
   SHELL_ORIGIN,
   SHELL_URL,
@@ -225,6 +229,8 @@ let workspaceStore = null
 let desktopBootstrapState = null
 let clientBootstrapState = null
 let latestUpdateState = null
+let updateDownloader = null
+let lastNotifiedReadyFilePath = null
 let hostUpdateRequired = false
 let lastHostError = null
 let lastGatewayState = null
@@ -1077,6 +1083,7 @@ function shellStateSnapshot() {
       localModeEnabled: desktopSettingsStore?.localModeEnabled === true,
     },
     update: latestUpdateState,
+    updateDownload: ensureUpdateDownloader().getState(),
   }
 }
 
@@ -1282,6 +1289,10 @@ function menuActions() {
     checkUpdates: () => {
       void checkUpdatesQuietly({ openSettingsOnFinish: true })
     },
+    installUpdate: () => {
+      openSettingsPanel()
+      void installDownloadedUpdate()
+    },
     showAbout: () => showAboutDialog(),
   }
 }
@@ -1298,6 +1309,8 @@ function installApplicationMenu() {
       actions: menuActions(),
       navigation: navigationSnapshot(),
       settings: { autoLaunch: desktopSettingsStore?.autoLaunch === true },
+      update: latestUpdateState,
+      updateDownload: updateDownloader?.getState?.() ?? null,
     }),
   )
   Menu.setApplicationMenu(applicationMenu)
@@ -1329,6 +1342,8 @@ function openMoreMenu() {
       actions: menuActions(),
       navigation: navigationSnapshot(),
       settings: { autoLaunch: desktopSettingsStore?.autoLaunch === true },
+      update: latestUpdateState,
+      updateDownload: updateDownloader?.getState?.() ?? null,
     }),
   )
   menu.popup({
@@ -1985,6 +2000,97 @@ async function loadClientBootstrapForActiveProfile() {
   return result
 }
 
+function resolveUpdatesDirectory() {
+  return path.join(clarvyUserDataPath(), 'updates')
+}
+
+function notifyUpdateReady(downloadState) {
+  if (smokeTest || smokeLocalHost || typeof Notification !== 'function') return
+  if (typeof Notification.isSupported === 'function' && !Notification.isSupported()) return
+  const rawVersion = downloadState?.targetVersion || latestUpdateState?.latestVersion || ''
+  const versionTag = rawVersion ? `v${String(rawVersion).replace(/^v/i, '')}` : '新版本'
+  let notification = null
+  try {
+    notification = new Notification({
+      title: APP_NAME,
+      body: `Clarvy ${versionTag} 已下载完成，点击立即安装`,
+    })
+    if (typeof notification.on === 'function') {
+      notification.on('click', () => {
+        showMainWindow()
+        openSettingsPanel()
+      })
+    }
+    retainNotification(notification, liveNotifications, {
+      releaseOnClose: shouldReleaseNotificationOnClose(process.platform),
+    })
+    notification.show?.()
+  } catch {
+    if (notification) liveNotifications.delete(notification)
+  }
+}
+
+function ensureUpdateDownloader() {
+  if (updateDownloader) return updateDownloader
+  updateDownloader = createUpdateDownloader({
+    updatesDir: resolveUpdatesDirectory(),
+    fetchImpl: (url, init) => net.fetch(url, init),
+    platform: process.platform,
+    arch: process.arch,
+    spawnImpl: spawn,
+    openPathImpl: (filePath) => shell.openPath(filePath),
+    showItemInFolderImpl: (filePath) => shell.showItemInFolder(filePath),
+    onStateChange: (nextState, prevState) => {
+      pushShellState()
+      const statusChanged = nextState.status !== prevState?.status
+      if (statusChanged) {
+        if (app.isReady?.()) installApplicationMenu()
+        desktopTrayApi?.rebuild()
+      }
+      if (
+        nextState.status === 'ready' &&
+        prevState?.status !== 'ready' &&
+        prevState?.status !== 'installing' &&
+        nextState.filePath &&
+        nextState.filePath !== lastNotifiedReadyFilePath
+      ) {
+        lastNotifiedReadyFilePath = nextState.filePath
+        notifyUpdateReady(nextState)
+      }
+    },
+  })
+  return updateDownloader
+}
+
+function startInAppUpdateDownload() {
+  const downloadUrl =
+    latestUpdateState?.installerUrl ||
+    (latestUpdateState?.downloadUrl &&
+    latestUpdateState.downloadUrl !== latestUpdateState?.releasePageUrl
+      ? latestUpdateState.downloadUrl
+      : null)
+  if (!downloadUrl) {
+    return { ok: false, error: 'no-download-url' }
+  }
+  return ensureUpdateDownloader().startDownload({
+    url: downloadUrl,
+    targetVersion: latestUpdateState?.latestVersion ?? null,
+    fileName: latestUpdateState?.fileName ?? null,
+    expectedSha256: latestUpdateState?.sha256 ?? null,
+    expectedSize: latestUpdateState?.size ?? null,
+  })
+}
+
+async function installDownloadedUpdate() {
+  return ensureUpdateDownloader().installUpdate({
+    stopHost: () => stopLocalAgentHost(),
+    quitApp: () => {
+      isQuitting = true
+      app.quit()
+    },
+  })
+}
+
 async function checkUpdatesQuietly({ openSettingsOnFinish = false } = {}) {
   const version = typeof app.getVersion === 'function' ? app.getVersion() : '0.5.0'
   const result = await checkForDesktopUpdate({
@@ -1997,6 +2103,8 @@ async function checkUpdatesQuietly({ openSettingsOnFinish = false } = {}) {
     fetchImpl: (url, init) => net.fetch(url, init),
   })
   latestUpdateState = result
+  if (app.isReady?.()) installApplicationMenu()
+  desktopTrayApi?.rebuild()
   pushShellState()
   if (openSettingsOnFinish) {
     openSettingsPanel()
@@ -2226,6 +2334,8 @@ async function switchProfile(profileId) {
   hostUpdateRequired = false
   clientBootstrapState = null
   latestUpdateState = null
+  lastNotifiedReadyFilePath = null
+  await updateDownloader?.reset?.().catch(() => {})
 
   const nextOrigin = activePublicOrigin()
   enrollmentController?.setOrigin?.(nextOrigin)
@@ -2409,6 +2519,8 @@ async function installDesktopTray() {
       tunnelState,
       localModeEnabled: ensureLocalMode().desired === true || desktopSettingsStore?.localModeEnabled === true,
       localMode: ensureLocalMode().mode,
+      update: latestUpdateState,
+      updateDownload: updateDownloader?.getState?.() ?? null,
     }),
     onShow: showMainWindow,
     onHide: hideMainWindow,
@@ -2429,6 +2541,10 @@ async function installDesktopTray() {
     },
     onCheckUpdates: () => {
       void checkUpdatesQuietly({ openSettingsOnFinish: true })
+    },
+    onInstallUpdate: () => {
+      openSettingsPanel()
+      void installDownloadedUpdate()
     },
     onShowAbout: () => {
       showAboutDialog()
@@ -2552,11 +2668,26 @@ ipcMain.handle(SHELL_INVOKE_CHANNELS.update, async (event, payload) => {
   if (!isTrustedMainShellEvent(event)) {
     return { ok: false, error: 'forbidden' }
   }
-  const input = payload && typeof payload === 'object' ? payload : {}
-  if (input.action === 'check') {
+  const parsed = parseUpdateAction(payload)
+  if (!parsed) {
+    return { ok: false, error: 'invalid-action' }
+  }
+  if (parsed.action === 'check') {
     return checkUpdatesQuietly({ openSettingsOnFinish: false })
   }
-  if (input.action === 'open-download') {
+  if (parsed.action === 'download') {
+    return startInAppUpdateDownload()
+  }
+  if (parsed.action === 'cancel-download') {
+    return ensureUpdateDownloader().cancelDownload()
+  }
+  if (parsed.action === 'install') {
+    return installDownloadedUpdate()
+  }
+  if (parsed.action === 'reveal-download') {
+    return ensureUpdateDownloader().revealDownload()
+  }
+  if (parsed.action === 'open-download') {
     const url = latestUpdateState?.downloadUrl || latestUpdateState?.releasePageUrl
     if (typeof url === 'string' && url.startsWith('https://')) {
       openExternal(url)
@@ -2690,6 +2821,10 @@ if (!hasSingleInstanceLock) {
       if (launchDeepLink) applyDeepLink(launchDeepLink)
       openUrlQueue.markReady()
       await ensureNormalMainWindow()
+      const currentVersion = typeof app.getVersion === 'function' ? app.getVersion() : '0.5.0'
+      void ensureUpdateDownloader()
+        .cleanupStaleInstallers({ currentVersion })
+        .catch(() => {})
       void checkUpdatesQuietly()
     })
     .catch(async (error) => {

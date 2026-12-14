@@ -7,6 +7,7 @@ import {
   buildOpenInDesktopUrl,
   formatDesktopFileSize,
   getClientEnvironment,
+  isNewerDesktopVersion,
   isRunningInDesktopApp,
   isSafeHttpUrl,
   resolveDesktopShellActionPath,
@@ -234,5 +235,39 @@ describe("desktopClientEnv", () => {
     const addListenerSpy = vi.spyOn(window, "addEventListener");
     registerServiceWorker();
     expect(addListenerSpy).not.toHaveBeenCalledWith("load", expect.any(Function));
+  });
+
+  test("isNewerDesktopVersion compares semver with v-prefix and prereleases accurately", () => {
+    expect(isNewerDesktopVersion("0.5.0", "0.5.1")).toBe(true);
+    expect(isNewerDesktopVersion("v0.5.0", "V0.6.0")).toBe(true);
+    expect(isNewerDesktopVersion("0.5.9", "1.0.0")).toBe(true);
+    expect(isNewerDesktopVersion("0.5.0", "v0.5.0")).toBe(false);
+    expect(isNewerDesktopVersion("0.6.0", "0.5.9")).toBe(false);
+
+    // Prerelease precedence
+    expect(isNewerDesktopVersion("0.6.0-rc.1", "0.6.0")).toBe(true);
+    expect(isNewerDesktopVersion("0.6.0", "0.6.0-rc.1")).toBe(false);
+    expect(isNewerDesktopVersion("0.6.0-rc.2", "0.6.0-rc.10")).toBe(true);
+    expect(isNewerDesktopVersion("0.6.0-rc.10", "0.6.0-rc.2")).toBe(false);
+    expect(isNewerDesktopVersion("0.6.0-alpha", "0.6.0-beta")).toBe(true);
+    expect(isNewerDesktopVersion("0.6.0-alpha", "0.6.0-alpha.1")).toBe(true);
+    expect(isNewerDesktopVersion("0.6.0-1", "0.6.0-alpha")).toBe(true);
+
+    // Build metadata does not affect precedence
+    expect(isNewerDesktopVersion("0.6.0+build1", "0.6.0+build2")).toBe(false);
+    expect(isNewerDesktopVersion("0.6.0+build1", "0.6.1+build1")).toBe(true);
+
+    // Invalid inputs return false
+    expect(isNewerDesktopVersion(null, "0.6.0")).toBe(false);
+    expect(isNewerDesktopVersion("0.5.0", undefined)).toBe(false);
+    expect(isNewerDesktopVersion("", "0.6.0")).toBe(false);
+    expect(isNewerDesktopVersion("0.5", "0.6.0")).toBe(false);
+    expect(isNewerDesktopVersion("0.5.0", "0.6")).toBe(false);
+    expect(isNewerDesktopVersion("0.5.0.1", "0.6.0")).toBe(false);
+    expect(isNewerDesktopVersion("0.5.0", "bad-version")).toBe(false);
+    expect(isNewerDesktopVersion("0.5.0", "0.6.0-")).toBe(false);
+    expect(isNewerDesktopVersion("0.5.0", "0.6.0-rc..1")).toBe(false);
+    expect(isNewerDesktopVersion("0.5.0", "0.6.0-01")).toBe(false);
+    expect(isNewerDesktopVersion("01.0.0", "1.0.1")).toBe(false);
   });
 });

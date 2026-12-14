@@ -135,6 +135,7 @@ export function buildDesktopReleaseManifest(
   const notes = (env.OC_DESKTOP_RELEASE_NOTES ?? "").trim().slice(0, 2000);
   const publishedAt = parseIsoTimestamp(env.OC_DESKTOP_RELEASE_PUBLISHED_AT);
   const winSigned = isTruthyFlag(env.OC_DESKTOP_WIN_SIGNED);
+  const macSigned = isTruthyFlag(env.OC_DESKTOP_MAC_SIGNED);
 
   return {
     version,
@@ -153,16 +154,16 @@ export function buildDesktopReleaseManifest(
       "darwin-arm64": {
         url: macArm64Url,
         fileName: fileNameFromUrl(macArm64Url, `Clarvy-${version}-arm64.dmg`),
-        sha256: null,
-        size: null,
-        signed: false,
+        sha256: parseSha256(env.OC_DESKTOP_MAC_ARM64_SHA256),
+        size: parsePositiveInt(env.OC_DESKTOP_MAC_ARM64_SIZE),
+        signed: macSigned,
       },
       "darwin-x64": {
         url: macX64Url,
         fileName: fileNameFromUrl(macX64Url, `Clarvy-${version}-x64.dmg`),
-        sha256: null,
-        size: null,
-        signed: false,
+        sha256: parseSha256(env.OC_DESKTOP_MAC_X64_SHA256),
+        size: parsePositiveInt(env.OC_DESKTOP_MAC_X64_SIZE),
+        signed: macSigned,
       },
     },
   };

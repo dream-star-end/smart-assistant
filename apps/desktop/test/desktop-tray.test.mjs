@@ -193,3 +193,38 @@ test('createDesktopTray rebuilds the menu, shows on click, and forwards all call
   handlers.get('click')()
   assert.equal(menus.includes('shown'), true)
 })
+
+test('buildTrayMenuTemplate dynamically adapts update label and click action to updateDownload state', () => {
+  const calls = []
+  const readyWin = buildTrayMenuTemplate({
+    windowVisible: true,
+    update: { updateAvailable: true, latestVersion: '0.6.0' },
+    updateDownload: {
+      status: 'ready',
+      targetVersion: '0.6.0',
+      platformAction: 'install-and-relaunch',
+    },
+    onInstallUpdate: () => calls.push('install'),
+    onOpenSettings: () => calls.push('settings'),
+    onCheckUpdates: () => calls.push('check'),
+  })
+  const installItem = readyWin.find((item) => item.label === '立即安装更新 (v0.6.0)')
+  assert.ok(installItem)
+  installItem.click()
+
+  const downloading = buildTrayMenuTemplate({
+    windowVisible: true,
+    updateDownload: {
+      status: 'downloading',
+      percent: 42,
+      platformAction: 'open-installer',
+    },
+    onOpenSettings: () => calls.push('settings'),
+    onCheckUpdates: () => calls.push('check'),
+  })
+  const dlItem = downloading.find((item) => item.label === '正在下载更新 42%')
+  assert.ok(dlItem)
+  dlItem.click()
+
+  assert.deepEqual(calls, ['install', 'settings'])
+})

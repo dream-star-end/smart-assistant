@@ -91,6 +91,8 @@ test('checkForDesktopUpdate detects newer version, up-to-date, and required poli
     newer.downloadUrl,
     'https://github.com/dream-star-end/openclaude/releases/download/v0.6.0/Clarvy-Setup-0.6.0-x64.exe',
   )
+  assert.equal(newer.installerUrl, newer.downloadUrl)
+  assert.equal(newer.canDownloadInApp, true)
 
   const same = await checkForDesktopUpdate({
     origin: 'https://claudeai.chat',

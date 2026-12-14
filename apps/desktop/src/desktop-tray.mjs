@@ -1,5 +1,6 @@
 import path from 'node:path'
 
+import { resolveUpdateMenuPresentation } from './desktop-menu.mjs'
 import { localModeTrayLabel } from './localMode.mjs'
 
 export function shouldHideInsteadOfClose({ isQuitting, closeToTray, smokeTest } = {}) {
@@ -70,6 +71,8 @@ export function buildTrayMenuTemplate({
   tunnelState,
   localModeEnabled,
   localMode,
+  update,
+  updateDownload,
   onShow,
   onHide,
   onToggleCloseToTray,
@@ -78,9 +81,25 @@ export function buildTrayMenuTemplate({
   onOpenLocalSettings,
   onOpenSettings,
   onCheckUpdates,
+  onInstallUpdate,
   onShowAbout,
   onQuit,
 } = {}) {
+  const updateItem = resolveUpdateMenuPresentation({ update, updateDownload })
+  const onUpdateClick = () => {
+    if (updateItem.mode === 'install') {
+      if (typeof onInstallUpdate === 'function') onInstallUpdate()
+      else if (typeof onOpenSettings === 'function') onOpenSettings()
+      else onCheckUpdates?.()
+      return
+    }
+    if (updateItem.mode === 'open-settings') {
+      if (typeof onOpenSettings === 'function') onOpenSettings()
+      else onCheckUpdates?.()
+      return
+    }
+    onCheckUpdates?.()
+  }
   const items = [
     {
       label: windowVisible === true ? '隐藏主窗口' : '显示主窗口',
@@ -127,8 +146,8 @@ export function buildTrayMenuTemplate({
       },
     },
     {
-      label: '检查更新',
-      click: onCheckUpdates,
+      label: updateItem.label,
+      click: onUpdateClick,
     },
     {
       label: '关于从简',
@@ -159,6 +178,7 @@ export function createDesktopTray({
   onOpenLocalSettings,
   onOpenSettings,
   onCheckUpdates,
+  onInstallUpdate,
   onShowAbout,
   onQuit,
 } = {}) {
@@ -177,6 +197,8 @@ export function createDesktopTray({
           tunnelState: state.tunnelState,
           localModeEnabled: state.localModeEnabled === true,
           localMode: state.localMode,
+          update: state.update,
+          updateDownload: state.updateDownload,
           onShow,
           onHide,
           onToggleCloseToTray: (value) => {
@@ -194,6 +216,7 @@ export function createDesktopTray({
           onOpenLocalSettings,
           onOpenSettings,
           onCheckUpdates,
+          onInstallUpdate,
           onShowAbout,
           onQuit,
         }),
