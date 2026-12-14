@@ -22,6 +22,7 @@ import { DESKTOP_IDENTITY_PUBLIC_MESSAGE } from "../desktop/flags.js";
 import { verifyDesktopIdentity, DesktopIdentityError, type DesktopIdentityRepo } from "../auth/desktopIdentity.js";
 import { createPgDesktopIdentityRepo } from "../http/desktopEnroll.js";
 import {
+  handleDesktopDevicesList,
   handleDesktopEnrollConfirm,
   handleDesktopEnrollFinish,
   handleDesktopEnrollStart,
@@ -106,6 +107,78 @@ function derFromPem(pem: string): Buffer {
 }
 
 describe("desktop enrollment integ", () => {
+  test("native platforms survive PKCE and device listing; sim and unknown platforms stay gated", async (t) => {
+    if (db.skipIfUnavailable(t)) return;
+    const caDir = await mkdtemp(path.join(os.tmpdir(), "oc-native-ca-"));
+    const keys = ["OPENCLAUDE_DEVICE_CA_DIR", "OC_DESKTOP_VIRTUAL_CONTAINER", "OC_DESKTOP_SIM_ENROLL", "NODE_ENV"];
+    const previous = keys.map((key) => [key, process.env[key]] as const);
+    t.after(async () => {
+      for (const [key, value] of previous) {
+        if (value === undefined) delete process.env[key];
+        else process.env[key] = value;
+      }
+      setDesktopSettingsLoader(null);
+      resetDesktopFlagCache();
+      await rm(caDir, { recursive: true, force: true });
+    });
+    process.env.OPENCLAUDE_DEVICE_CA_DIR = caDir;
+    process.env.OC_DESKTOP_VIRTUAL_CONTAINER = "1";
+    delete process.env.OC_DESKTOP_SIM_ENROLL;
+    // NODE_ENV=test explicitly permits sim, so exercise the default-off path here.
+    delete process.env.NODE_ENV;
+    const allowlist: number[] = [];
+    setDesktopSettingsLoader(async () => ({ settingsOn: true, allowlist }));
+    const deps = {
+      jwtSecret: JWT,
+      mailer: { send: async () => {} },
+      redis: memRedis(),
+      desktopTunnelRegistry: createMemoryDesktopTunnelRegistry(),
+    } as CommercialHttpDeps;
+    const verifier = generatePkceVerifier();
+    const pkce_challenge = await pkceChallengeS256(verifier);
+    const start = async (platform: unknown) => {
+      const out = response();
+      await handleDesktopEnrollStart(request({ app_id: "chat.claudeai.clarvy", platform, pkce_challenge }), out.res, ctx(), deps);
+      return String(out.body().enrollment_id);
+    };
+    for (const invalid of ["sim", "linux", "darwin", "macOS", "macos ", null, undefined, ["macos"]]) {
+      await assert.rejects(() => start(invalid), { status: 400, code: "INVALID_PLATFORM" });
+    }
+    for (const platform of ["windows", "macos"]) {
+      const u = await query<{ id: string }>(
+        "INSERT INTO users(email,password_hash,role,status) VALUES ($1,'x','user','active') RETURNING id::text",
+        [`desk-${platform}-${Date.now()}@t.local`],
+      );
+      const uid = Number(u.rows[0]!.id);
+      allowlist.push(uid);
+      const headers = { authorization: `Bearer ${await bearer(uid, "user")}` };
+      const enrollment_id = await start(platform);
+      await assert.rejects(
+        () => handleDesktopEnrollConfirm(request({ enrollment_id }), response().res, ctx(), deps),
+        { status: 401, code: "UNAUTHORIZED" },
+      );
+      const confirm = response();
+      await handleDesktopEnrollConfirm(request({ enrollment_id }, headers), confirm.res, ctx(), deps);
+      const { code, deep_link } = confirm.body();
+      assert.equal(deep_link, `openclaude://enroll/callback?enrollment_id=${enrollment_id}&code=${code}`);
+      const finish = (pkce_verifier: string) =>
+        handleDesktopEnrollFinish(request({ enrollment_id, code, pkce_verifier }), response().res, ctx(), deps);
+      await assert.rejects(() => finish(generatePkceVerifier()), { status: 401, code: "PKCE_MISMATCH" });
+      await finish(verifier);
+      const listed = response();
+      await handleDesktopDevicesList(request({}, headers), listed.res, ctx(), deps);
+      const devices = listed.body().devices as Array<{ platform: string }>;
+      assert.deepEqual(devices.map((d) => d.platform), [platform]);
+      const saved = await query(
+        "SELECT e.platform, d.platform AS device FROM desktop_enrollments e JOIN desktop_devices d ON d.enrollment_id=e.id WHERE e.id=$1",
+        [enrollment_id],
+      );
+      assert.deepEqual(saved.rows, [{ platform, device: platform }]);
+      await assert.rejects(() => query("UPDATE desktop_enrollments SET platform='linux' WHERE id=$1", [enrollment_id]), { code: "23514" });
+      await assert.rejects(() => query("UPDATE desktop_devices SET platform='linux' WHERE enrollment_id=$1", [enrollment_id]), { code: "23514" });
+    }
+  });
+
   test("full enroll, token rotate, revoke, CAS, gates", async (t) => {
     if (db.skipIfUnavailable(t)) return;
     const caDir = await mkdtemp(path.join(os.tmpdir(), "oc-dca-"));
@@ -158,6 +231,7 @@ describe("desktop enrollment integ", () => {
       deps,
     );
     assert.equal(confirmOut.status(), 200);
+    assert.equal(confirmOut.body().deep_link, null);
     const code = String(confirmOut.body().code);
 
     const finishOnce = () =>
