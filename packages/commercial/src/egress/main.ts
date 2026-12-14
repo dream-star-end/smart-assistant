@@ -134,6 +134,7 @@ import { makeForwarder } from "./forwarder.js";
 import { makeMasterWebSearch } from "./masterWebSearch.js";
 import { shutdownDurableMetricRollups } from "../admin/durableMetricRollups.js";
 import { computeListenPlan, type SlotHealthBody } from "./listenPlan.js";
+import { selfhostResponseDrain } from "./responseDrain.js";
 import { type DesktopTlsListener, startDesktopTlsListener } from "../http/desktopTlsListener.js";
 import { createPgDesktopIdentityRepo } from "../http/desktopEnroll.js";
 import { makeDesktopIdentityStrategy } from "../auth/desktopIdentity.js";
@@ -742,6 +743,8 @@ export async function startEgress(): Promise<void> {
 
   const forward = makeForwarder({ controlBaseUrl });
 
+  const responseDrain = selfhostResponseDrain(flavorIdentity, listenPlan);
+  const trackRequest = responseDrain?.track ?? (<T>(work: T) => Promise.resolve(work));
   const server = createHttpServer((req, res) => {
     const path = (req.url ?? "/").split("?")[0];
     const peerIp = req.socket.remoteAddress ?? "";
@@ -751,7 +754,7 @@ export async function startEgress(): Promise<void> {
     });
     if (turnRoute) bindEgressTrace(req, turnRoute);
     if (path === "/internal/box/idle-proof") {
-      Promise.resolve(boxIdleProofHandler(req, res, {
+      trackRequest(boxIdleProofHandler(req, res, {
         hostUuid: selfHostUuid, boundIp: peerIp,
       })).catch((err) => {
         log.error("box_idle_proof_handler_threw", { err: (err as Error).message });
@@ -763,6 +766,8 @@ export async function startEgress(): Promise<void> {
       });
       return;
     }
+    // These control RPCs finish their work (including exec-target disposal)
+    // before replying. The HTTP listener already drains their responses.
     if (isBoxInteractiveMasterPath(path)) {
       Promise.resolve(boxLoginHandler(req, res, {
         hostUuid: selfHostUuid, boundIp: peerIp,
@@ -777,7 +782,7 @@ export async function startEgress(): Promise<void> {
       return;
     }
     if (path === "/internal/box/stop") {
-      Promise.resolve(boxStopHandler(req, res, {
+      trackRequest(boxStopHandler(req, res, {
         hostUuid: selfHostUuid, boundIp: peerIp,
       })).catch((err) => {
         log.error("box_stop_handler_threw", { err: (err as Error).message });
@@ -790,7 +795,7 @@ export async function startEgress(): Promise<void> {
       return;
     }
     if (path === "/v1/messages" || path === "/v1/messages/context") {
-      Promise.resolve(
+      trackRequest(
         proxyHandler(req, res, { hostUuid: selfHostUuid, boundIp: peerIp }),
       ).catch((err) => {
         log.error("proxy_handler_threw", { err: (err as Error).message });
@@ -809,7 +814,7 @@ export async function startEgress(): Promise<void> {
       return;
     }
     if (path === CODEX_TOKEN_REFRESH_PATH) {
-      Promise.resolve(
+      trackRequest(
         codexTokenRefreshHandler(req, res, { hostUuid: selfHostUuid, boundIp: peerIp }),
       ).catch((err) => {
         log.error("codex_token_refresh_handler_threw", { err: (err as Error).message });
@@ -824,7 +829,7 @@ export async function startEgress(): Promise<void> {
       return;
     }
     if (path === CODEX_RELAY_PREFIX || path.startsWith(`${CODEX_RELAY_PREFIX}/`)) {
-      Promise.resolve(
+      trackRequest(
         codexRelayHandler(req, res, { hostUuid: selfHostUuid, boundIp: peerIp }),
       ).catch((err) => {
         log.error("codex_relay_handler_threw", { err: (err as Error).message });
@@ -839,7 +844,7 @@ export async function startEgress(): Promise<void> {
       return;
     }
     if (path === GROK_RELAY_PREFIX || path.startsWith(`${GROK_RELAY_PREFIX}/`)) {
-      Promise.resolve(
+      trackRequest(
         grokRelayHandler(req, res, { hostUuid: selfHostUuid, boundIp: peerIp }),
       ).catch((err) => {
         log.error("grok_relay_handler_threw", { err: (err as Error).message });
@@ -854,7 +859,7 @@ export async function startEgress(): Promise<void> {
       return;
     }
     if (path === ZCODE_RELAY_PREFIX || path.startsWith(`${ZCODE_RELAY_PREFIX}/`)) {
-      Promise.resolve(
+      trackRequest(
         zcodeRelayHandler(req, res, { hostUuid: selfHostUuid, boundIp: peerIp }),
       ).catch((err) => {
         log.error("zcode_relay_handler_threw", { err: (err as Error).message });
@@ -869,7 +874,7 @@ export async function startEgress(): Promise<void> {
       return;
     }
     if (path === ANTIGRAVITY_RELAY_PREFIX || path.startsWith(`${ANTIGRAVITY_RELAY_PREFIX}/`)) {
-      Promise.resolve(
+      trackRequest(
         antigravityRelayHandler(req, res, { hostUuid: selfHostUuid, boundIp: peerIp }),
       ).catch((err) => {
         log.error("antigravity_relay_handler_threw", { err: (err as Error).message });
@@ -967,7 +972,10 @@ export async function startEgress(): Promise<void> {
       if (req.method === "GET" && (p === "/internal/v5/egress-slot-health" || p === "/healthz")) {
         res.statusCode = 200;
         res.setHeader("Content-Type", "application/json");
-        res.end(JSON.stringify({ ...body, inflight: snapshotInflight().total_current }));
+        res.end(JSON.stringify({
+          ...body, inflight: snapshotInflight().total_current,
+          ...(responseDrain ? { responseDrain: "selfhost-v1" } : {}),
+        }));
         return;
       }
       res.statusCode = 404;
@@ -994,7 +1002,7 @@ export async function startEgress(): Promise<void> {
     desktopTlsListener = null;
     if (active) await active.close();
   };
-  void (async () => {
+  const desktopStarting = (async () => {
     const deskFlags = await getDesktopFlagSnapshot();
     if (!deskFlags.assembled || desktopTlsAbort.signal.aborted) return;
     const deskRepo = createPgDesktopIdentityRepo();
@@ -1047,6 +1055,7 @@ export async function startEgress(): Promise<void> {
     const listener = await startDesktopTlsListener({
       role: "egress",
       allowRegister: false,
+      drainActive: !!responseDrain,
       retryOnBusy: true,
       signal: desktopTlsAbort.signal,
       identityRepo: deskRepo,
@@ -1084,7 +1093,7 @@ export async function startEgress(): Promise<void> {
     if (boxCleanupTimer) clearInterval(boxCleanupTimer);
     clearInterval(boxRecoveryTimer);
     clearInterval(boxStopCleanupTimer);
-    void desktopTlsClose?.().catch(() => {});
+    const desktopClosing = desktopTlsClose().catch(() => {});
     // eslint-disable-next-line no-console
     console.log(
       `[egress] SIGTERM — draining in-flight streams (max ${EGRESS_DRAIN_MS}ms)${slot ? ` slot ${slot}` : ""}…`,
@@ -1096,6 +1105,10 @@ export async function startEgress(): Promise<void> {
     // 里的半开连接迁到另一槽),另一槽继续接新连接 —— 这就是零停机的全部机制。
     server.close(() => {
       void (async () => {
+        if (responseDrain) {
+          await responseDrain.wait(desktopClosing, desktopStarting);
+          log.info("egress_slot_handlers_drained", { slot, processStartId });
+        }
         try { await costSink.flush(); } finally {
           try { await shutdownModelCatalogRuntime(); } catch { /* best-effort */ }
           try { await shutdownDurableMetricRollups(); } catch { /* best-effort */ }
@@ -1103,11 +1116,13 @@ export async function startEgress(): Promise<void> {
         }
       })();
     });
-    setTimeout(() => {
+    const deadline = setTimeout(() => {
       // eslint-disable-next-line no-console
       console.log("[egress] drain timeout — force exit");
       process.exit(0);
-    }, EGRESS_DRAIN_MS).unref();
+    }, EGRESS_DRAIN_MS);
+    // An outstanding finalizer alone is not a Node event-loop reference.
+    if (!responseDrain) deadline.unref();
   };
   process.on("SIGTERM", shutdown);
   process.on("SIGINT", shutdown);
