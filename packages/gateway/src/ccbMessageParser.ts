@@ -1,3 +1,5 @@
+import { NativeTaskProjection } from './engine/nativeTaskProjection.js'
+import { observeNativeDelegation } from './engine/nativeDelegation.js'
 import { parseCcbContextObservation } from './ccbContextObservation.js'
 /**
  * CcbMessageParser — parses stream-json output from CCB subprocess
@@ -168,6 +170,7 @@ function _snapshotToolEntry(raw: {
  * Create a new instance per turn; call `parse(msg)` for each SdkMessage.
  */
 export class CcbMessageParser {
+  private readonly nativeTasks?: NativeTaskProjection
   /** tool_use id → name mapping (persists across turns, passed in from session) */
   private toolUseIdToName: Map<string, string>
   /** Streaming tool_use state within this turn */
@@ -408,6 +411,12 @@ export class CcbMessageParser {
     nextDurableEventOrdinal?: () => number
   }) {
     this.toolUseIdToName = opts.toolUseIdToName
+    if (observeNativeDelegation()) this.nativeTasks = new NativeTaskProjection(
+      id => this.pendingToolUses.get(id) ?? this.completedTools.find(t => t.toolUseId === id),
+      // A delayed task patch belongs to its original tool, never to the
+      // unrelated model call currently emitting usage. Bypass target capture.
+      block => opts.onEvent({ kind: 'block', block }), opts.toolMessageIdFactory,
+    )
     // Observe every top-level block through one choke point so the exact
     // per-call usage can follow the card even though usage snapshots arrive
     // on separate stream events.
@@ -471,6 +480,7 @@ export class CcbMessageParser {
     if (rawEarly?.type === 'system' && rawEarly?.subtype === 'task_notification') {
       try {
         const event = taskNotificationEvent(rawEarly)
+        if (!this.finalized && event) this.nativeTasks?.ccb(rawEarly)
         if (event) this.onEvent(event)
       } catch (err) {
         this.onEvent({ kind: 'error', error: String(err) })
@@ -524,7 +534,15 @@ export class CcbMessageParser {
         this._handleTransientToolSnapshot(msg)
         return
       }
+      if (rawEarly?.type === 'openclaude_native_snapshot') {
+        this.nativeTasks?.codex(rawEarly.tool)
+        return
+      }
       this.captureRuntimeEvent(msg)
+      if (rawEarly?.type === 'system' && ['task_started', 'task_progress'].includes(rawEarly.subtype)) {
+        this.nativeTasks?.ccb(rawEarly)
+        return
+      }
       this._parseInner(msg)
     } catch (err) {
       this.onEvent({ kind: 'error', error: String(err) })
@@ -614,8 +632,7 @@ export class CcbMessageParser {
     }
 
     // ── system messages ──
-    // Most system subtypes (init / success / error / task_started /
-    // task_progress) are ignored by the gateway; CCB emits them for SDK
+    // Most system subtypes (init / success / error) are ignored; CCB emits them for SDK
     // consumers like VS Code and Scuttle that listen on stdout directly.
     // We surface a small whitelist:
     //   - `task_notification` — handled at parse() entry (even after
@@ -1188,6 +1205,7 @@ export class CcbMessageParser {
           this._markToolBoundary(c.id)
         }
         this.onEvent({ kind: 'block', block: block as any })
+        if (!parentToolUseId && (c.name === 'Agent' || c.name === 'Task')) this.nativeTasks?.observed(c.id)
         if (streamed) streamed.done = true
       } else if (
         isSyntheticError &&

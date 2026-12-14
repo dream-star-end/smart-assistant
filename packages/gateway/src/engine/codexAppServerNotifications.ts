@@ -82,6 +82,7 @@ export interface CodexNotificationHost {
   callUsageByEpoch: CodexAppServerRunner['callUsageByEpoch']
   callUsageEpoch: CodexAppServerRunner['callUsageEpoch']
   callUsageRecord: CodexAppServerRunner['callUsageRecord']
+  nativeDelegation: CodexAppServerRunner['nativeDelegation']
   collabReceiverToSpawnId: CodexAppServerRunner['collabReceiverToSpawnId']
   collabSpawnReceivers: CodexAppServerRunner['collabSpawnReceivers']
   completedCollabSpawnResults: CodexAppServerRunner['completedCollabSpawnResults']
@@ -464,6 +465,10 @@ export function handleNotification(
   if (!params || typeof params !== 'object') return
   const p = params as Record<string, unknown>
   const turnId = typeof p.turnId === 'string' ? p.turnId : undefined
+  // A child thread can emit before the parent's turn/start promise settles.
+  // Never adopt that turnId, attribute its usage or forward its deltas.
+  if (this.nativeDelegation && this.threadId && typeof p.threadId === 'string' &&
+      p.threadId && p.threadId !== this.threadId) return
   const native = this.nativeContext.notification(method, p)
   if (native === 'usage') {
     handleTokenUsage.call(this, p)
@@ -703,6 +708,11 @@ export function handleNotification(
     } as unknown as RunnerMessage)
     this.recordCallUsageTarget(itemId)
     return
+  }
+  if (this.nativeDelegation && (method === 'item/started' || method === 'item/completed')) {
+    const item = asRecord(p.item)
+    if (this.nativeDelegation.handle(this, typeof item.id === 'string' ? item.id : '',
+        _normaliseCodexItemType(item.type), item, method === 'item/completed')) return
   }
   if (method === 'item/started') {
     this.bindItemCallUsageEpochFromItem(p.item)
@@ -1461,6 +1471,7 @@ export function emitResult(
 ): void {
   // turn-retry 台账:任何 result 终态帧发出即封死本 attempt 的 turn/start 重试。
   this.attemptEmittedTerminal = true
+  this.nativeDelegation?.finish(this)
   const msg: RunnerMessage = {
     type: 'result',
     subtype: opts.ok ? 'success' : 'error_during_execution',

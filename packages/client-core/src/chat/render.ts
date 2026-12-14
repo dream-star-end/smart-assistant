@@ -15,6 +15,7 @@ import { attachmentTotalLimitMessage, parseAttachmentTotalExceeded } from "@open
 import { isDisplayableServerMessage, normalizeTurnErrorCode, turnErrorSemantics, WAIVED_TURN_ERROR_CODES } from "@openclaude/protocol/turnErrorTaxonomy";
 import { REVIEW_VERDICT_NEEDS_FIX, REVIEW_VERDICT_PASS } from "@openclaude/protocol/teamCards";
 import { isServerAuthoredRow } from "./model";
+import { nativeGroup, nativeOutcome } from "./nativeDelegation";
 import type { BashTail, ChatMessage, ChildBlock } from "./model";
 import { friendlyBridgeErrorMessage, insufficientCreditsCopy, isSilentTurnErrorCode, problemCardPresentation } from "./pure";
 import { isRemoteCapacityExhaustedCode, REMOTE_CAPACITY_EXHAUSTED_TITLE } from "./remoteCapacityErrors";
@@ -495,6 +496,7 @@ export function messageSignature(
         m._delegateAgentId ?? "",
         m._delegateGoal ?? "",
         m._agentGroupOrigin ?? "",
+        nativeGroup(m)?.revision ?? "",
         m._teamFallback ? 1 : 0,
         m._completed ? 1 : 0,
         m._isError ? 1 : 0,
@@ -549,8 +551,10 @@ export function safeMessageSignature(
  * 两态。仅在非运行态(已完成 / server 骨架)使用——运行态由调用方单独渲染"运行中"。
  */
 export function agentTerminalStatus(
-  m: Pick<ChatMessage, "_isError" | "_delegateStatus" | "cancelled">,
+  m: Pick<ChatMessage, "_isError" | "_delegateStatus" | "cancelled" | "inputJson" | "toolName" | "_delegate">,
 ): { label: string; tone: "success" | "danger" | "warning" | "neutral" } {
+  const observed = nativeOutcome(m);
+  if (observed) return observed;
   if (m.cancelled) return { label: "已取消", tone: "neutral" };
   if (m._delegateStatus === "timeout") return { label: "超时", tone: "warning" };
   if (m._isError || m._delegateStatus === "failed") return { label: "失败", tone: "danger" };

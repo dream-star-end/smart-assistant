@@ -24,6 +24,7 @@ import { CrewAvatar, CrewStack, deskPalette } from "./ClarvyCrew";
 import { resolveStudioRoleMeta } from "./clarvyCrewIdentity";
 import { ProgressivePlainText } from "./delegateViews";
 import { DelegateProcessList } from "./delegateProcessList";
+import { NativeMembers, nativeTaskTitle } from "./NativeMembers";
 import { agentDisplayName } from "./agentNames";
 import { TokenUsageBadge, addTokenUsage, delegateTokenUsage } from "./tokenUsage";
 
@@ -49,14 +50,15 @@ function TeamMemberRow({ msg, idx, cost }: { msg: ChatMessage; idx: number; cost
   const isServerRow = isServerAuthoredRow(msg);
   const running = memberRunning(msg);
   const status = agentTerminalStatus(msg);
+  const native = nativeTaskTitle(msg);
   // 审查裁决徽记:仅隐藏审查员行返回非 null(PASS/未通过),与执行态徽记并列展示。
   const verdict = reviewVerdictBadge(msg);
   const [userOpen, setUserOpen] = useState<boolean | null>(null);
   const open = userOpen ?? running;
   const children = Array.isArray(msg.childBlocks) ? msg.childBlocks : [];
-  const name = memberName(msg, idx);
+  const name = native || memberName(msg, idx);
   const { desk } = resolveStudioRoleMeta({ name: msg._delegateAgentId || msg.id, role: "worker" });
-  const goal = msg._delegateGoal || msg.text || "";
+  const goal = native ? "" : msg._delegateGoal || msg.text || "";
   const terminalNoChildren = !running && children.length === 0;
   const tokenUsage = delegateTokenUsage(msg);
 
@@ -83,9 +85,10 @@ function TeamMemberRow({ msg, idx, cost }: { msg: ChatMessage; idx: number; cost
             <span aria-hidden className={cn(
               "absolute -bottom-1 -right-1 grid size-4 place-items-center rounded-full ring-2 ring-surface",
               status.tone === "warning" ? "bg-warning text-warning-fg"
-                : status.tone === "danger" ? "bg-danger text-danger-fg" : "bg-success text-success-fg",
+                : status.tone === "danger" ? "bg-danger text-danger-fg"
+                : status.tone === "neutral" ? "bg-surface text-muted" : "bg-success text-success-fg",
             )}>
-              {status.tone === "warning" ? <Clock size={11} /> : status.tone === "danger" ? <X size={11} /> : <Check size={11} />}
+              {status.tone === "warning" ? <Clock size={11} /> : status.tone === "danger" ? <X size={11} /> : status.tone === "neutral" ? <Clock size={11} /> : <Check size={11} />}
             </span>
           )}
         </span>
@@ -117,7 +120,8 @@ function TeamMemberRow({ msg, idx, cost }: { msg: ChatMessage; idx: number; cost
 
       {open && (
         <div className="border-t border-border/70">
-          {children.length === 0 && running && (
+          {native && <NativeMembers msg={msg} />}
+          {!native && children.length === 0 && running && (
             <div className="flex items-center gap-2 px-3 py-2.5 text-meta text-faint">
               <Spinner size={11} /> 启动中…
             </div>
@@ -140,6 +144,7 @@ function TeamMemberRow({ msg, idx, cost }: { msg: ChatMessage; idx: number; cost
       {!open && !running && typeof msg._resultPreview === "string" && msg._resultPreview && (
         <div className="flex items-start gap-1.5 border-t border-border/70 bg-bg/35 px-3 py-1.5 text-meta text-muted">
           {status.tone === "danger" ? <X size={12} className="mt-0.5 shrink-0 text-danger" />
+            : status.tone === "neutral" ? <Clock size={12} className="mt-0.5 shrink-0 text-muted" />
             : status.tone === "warning" ? <Clock size={12} className="mt-0.5 shrink-0 text-warning" />
             : <Check size={12} className="mt-0.5 shrink-0 text-success" />}
           <span className="line-clamp-1">
@@ -170,7 +175,9 @@ export const TeamPanel = memo(
     const terminal = members.filter((m) => !memberRunning(m));
     const failed = terminal.filter((m) => agentTerminalStatus(m).tone === "danger").length;
     const timedOut = terminal.filter((m) => agentTerminalStatus(m).tone === "warning").length;
-    const done = terminal.length - failed - timedOut;
+    const unresolved = terminal.filter((m) => agentTerminalStatus(m).tone === "neutral").length;
+    const done = terminal.length - failed - timedOut - unresolved;
+    const hasNative = members.some(m => nativeTaskTitle(m));
     const allDone = running === 0;
     const teamTokenUsage = addTokenUsage(members.map(delegateTokenUsage));
     const [userCollapsed, setUserCollapsed] = useState<boolean | null>(null);
@@ -194,13 +201,14 @@ export const TeamPanel = memo(
           className="flex min-h-11 w-full flex-wrap items-center gap-x-2.5 gap-y-1 bg-warning/[0.035] px-3.5 py-2.5 text-left transition-colors hover:bg-hover/70"
         >
           <CrewStack members={portraits} resting={allDone} />
-          <span className="min-w-0 flex-1 basis-32 truncate text-body font-semibold text-fg">团队协作 · {total} 个专家</span>
+          <span className="min-w-0 flex-1 basis-32 truncate text-body font-semibold text-fg">团队协作 · {total} {hasNative ? "组任务" : "个专家"}</span>
           <span className="ml-auto flex max-w-[55%] flex-wrap items-center justify-end gap-x-2 gap-y-1 text-caption tabular-nums @max-[440px]:max-w-full">
             {running > 0 && (
               <span className="flex items-center gap-1 font-medium text-accent">
                 <Spinner size={10} /> {running} 运行中
               </span>
             )}
+            {unresolved > 0 && <span className="text-muted">{unresolved} 未确认完成</span>}
             {done > 0 && <span className="text-success">✓ {done} 完成</span>}
             {failed > 0 && <span className="text-danger">✕ {failed} 失败</span>}
             {timedOut > 0 && <span className="text-warning">⏱ {timedOut} 超时</span>}

@@ -9,6 +9,8 @@ import {
   replaceMessageSlice,
 } from "../model";
 import { applyPartialJsonDelta, findOrCreateStreamingRow } from "../pure";
+import { nativeSnapshot } from "@openclaude/protocol/teamCards";
+import { latestAgentInput, nativeGroup } from "../nativeDelegation";
 import { applySwarmSnapshotBlock } from "../swarmReducer";
 import {
   adoptMaterializedFanoutGroupForTool,
@@ -351,6 +353,10 @@ function updateExistingAgentOrDelegateGroup(
   if (groupMsg._source !== "server" && !groupMsg._turnOwnerId && frameTurnOwnerId) {
     groupMsg._turnOwnerId = frameTurnOwnerId;
   }
+  if (nativeGroup(groupMsg)) {
+    const next = latestAgentInput(groupMsg.inputJson, tb.inputJson);
+    if (next === groupMsg.inputJson) return;
+  }
   if (desc && groupMsg.text !== desc) groupMsg.text = desc;
   groupMsg.inputPreview = tb.inputPreview || groupMsg.inputPreview;
   if (tb.inputJson !== undefined) groupMsg.inputJson = tb.inputJson;
@@ -380,6 +386,17 @@ function upsertAgentOrDelegateGroupBlock(
       return;
     }
     if (adoptMaterializedFanoutGroupForTool(sess, delegateInfo, tb.blockId, desc)) return;
+  }
+  if (nativeSnapshot(tb.inputJson) && frameTurnOwnerId) {
+    const prior = sess.messages.find(m => m.id === sess._agentGroups!.get(tb.blockId!));
+    if (prior?._turnOwnerId && prior._turnOwnerId !== frameTurnOwnerId) {
+      const match = sess.messages.find(m => m.role === "agent-group" && m.blockId === tb.blockId && m._turnOwnerId === frameTurnOwnerId);
+      if (match) {
+        updateExistingAgentOrDelegateGroup(sess, match, desc, tb, delegateFields, agentFields, frameTurnOwnerId);
+        return;
+      }
+      sess._agentGroups.delete(tb.blockId);
+    }
   }
   if (!sess._agentGroups.has(tb.blockId)) {
     const groupMsg = addMessage(sess, "agent-group", desc, {
@@ -482,9 +499,10 @@ function closeStreamingRowsBeforeTool(sess: ChatSession): void {
 }
 
 function handleToolUseBlock(sess: ChatSession, b: RichBlock, ctx: OutboundBlockContext): void {
-  closeStreamingRowsBeforeTool(sess);
   const tb = b as ToolUseBlockFields;
-  const isAgent = /^Agent$/i.test(tb.toolName || "");
+  const isAgent = /^(Agent|Task)$/i.test(tb.toolName || "");
+  const patch = isAgent && nativeSnapshot(tb.inputJson) && tb.blockId && sess._agentGroups?.has(tb.blockId);
+  if (!patch) closeStreamingRowsBeforeTool(sess);
   const delegateInfo = parseDelegateToolInfo(tb.toolName, tb.inputJson, tb.inputPreview);
   if (isAgent || delegateInfo) {
     upsertAgentOrDelegateGroupBlock(sess, tb, delegateInfo, ctx.frameTurnOwnerId);
@@ -508,7 +526,10 @@ function applyAgentGroupToolResult(
 ): boolean {
   if (!agentToolUseId || !sess._agentGroups?.has(agentToolUseId)) return false;
   const groupMsgId = sess._agentGroups.get(agentToolUseId);
-  const groupMsg = sess.messages.find((m) => m.id === groupMsgId);
+  let groupMsg = sess.messages.find((m) => m.id === groupMsgId);
+  if (groupMsg && nativeGroup(groupMsg) && frameTurnOwnerId && groupMsg._turnOwnerId && frameTurnOwnerId !== groupMsg._turnOwnerId) {
+    groupMsg = sess.messages.find(m => m.role === "agent-group" && m.blockId === agentToolUseId && m._turnOwnerId === frameTurnOwnerId);
+  }
   if (!groupMsg) return true;
   if (frameTurnOwnerId && !groupMsg._turnOwnerId) groupMsg._turnOwnerId = frameTurnOwnerId;
   const rawOutput = rb.output ?? rb.preview ?? "";
@@ -518,7 +539,7 @@ function applyAgentGroupToolResult(
     (isDelegateResultWrapper(rawPreview) ? "" : rawPreview);
   groupMsg.output = rawOutput;
   if (rb.outputJson !== undefined) groupMsg.outputJson = rb.outputJson;
-  if (isRunningBackgroundToolResult(rawOutput, rb.outputJson)) {
+  if (!nativeGroup(groupMsg) && isRunningBackgroundToolResult(rawOutput, rb.outputJson)) {
     groupMsg._background = true;
     groupMsg._completed = false;
     const jobId = backgroundDelegateJobId(rawOutput, rb.outputJson);
