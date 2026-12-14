@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import https from "node:https";
+import net from "node:net";
 import { mkdtemp, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -156,6 +157,118 @@ describe("desktop TLS split assembly", () => {
     if (prevCa === undefined) delete process.env.OPENCLAUDE_DEVICE_CA_DIR;
     else process.env.OPENCLAUDE_DEVICE_CA_DIR = prevCa;
     if (prevFlag === undefined) delete process.env.OC_DESKTOP_VIRTUAL_CONTAINER;
+    else process.env.OC_DESKTOP_VIRTUAL_CONTAINER = prevFlag;
+    setDesktopSettingsLoader(null);
+    resetDesktopFlagCache();
+    await rm(dir, { recursive: true, force: true });
+  });
+
+  test("retryOnBusy recovers EADDRINUSE once prior slot releases the port", async () => {
+    const dir = await mkdtemp(path.join(os.tmpdir(), "oc-dca-busy-"));
+    const prevCa = process.env.OPENCLAUDE_DEVICE_CA_DIR;
+    const prevFlag = process.env.OC_DESKTOP_VIRTUAL_CONTAINER;
+    process.env.OPENCLAUDE_DEVICE_CA_DIR = dir;
+    process.env.OC_DESKTOP_VIRTUAL_CONTAINER = "1";
+    resetDesktopFlagCache();
+    setDesktopSettingsLoader(async () => ({ settingsOn: true, allowlist: [1] }));
+    resetDesktopTunnelRegistryForTest({ owners: createMemoryDesktopTunnelOwnerStore() });
+    const origin = await ensureDesktopOriginCert();
+    const issued = await issueDeviceCertificate(randomUUID());
+
+    const blocker = net.createServer();
+    await new Promise<void>((resolve) => blocker.listen(0, "127.0.0.1", resolve));
+    const busyAddr = blocker.address();
+    assert.ok(busyAddr && typeof busyAddr === "object");
+    const busyPort = busyAddr.port;
+
+    const hits: string[] = [];
+    const startPromise = startDesktopTlsListener({
+      role: "egress",
+      allowRegister: false,
+      bind: "127.0.0.1",
+      port: busyPort,
+      retryOnBusy: true,
+      retryMs: 20,
+      maxRetryMs: 40,
+      warnIntervalMs: 1_000,
+      handlers: stubHandlers(hits),
+    });
+
+    await new Promise((resolve) => setTimeout(resolve, 65));
+    await new Promise<void>((resolve) => blocker.close(() => resolve()));
+
+    const listener = await startPromise;
+    assert.ok(listener);
+    assert.equal(listener.address.port, busyPort);
+
+    const res = await httpsReq(
+      {
+        hostname: "127.0.0.1",
+        port: busyPort,
+        method: "POST",
+        path: "/v1/messages",
+        headers: { "content-type": "application/json" },
+        rejectUnauthorized: true,
+        ca: origin.caCertPem,
+        cert: issued.certPem,
+        key: issued.keyPem,
+        minVersion: "TLSv1.3",
+      },
+      "{}",
+    );
+    assert.equal(res.status, 204);
+    assert.deepEqual(hits, ["messages"]);
+
+    await listener.close();
+    if (prevCa === undefined) Reflect.deleteProperty(process.env, "OPENCLAUDE_DEVICE_CA_DIR");
+    else process.env.OPENCLAUDE_DEVICE_CA_DIR = prevCa;
+    if (prevFlag === undefined) Reflect.deleteProperty(process.env, "OC_DESKTOP_VIRTUAL_CONTAINER");
+    else process.env.OC_DESKTOP_VIRTUAL_CONTAINER = prevFlag;
+    setDesktopSettingsLoader(null);
+    resetDesktopFlagCache();
+    await rm(dir, { recursive: true, force: true });
+  });
+
+  test("retryOnBusy stops cleanly and returns null when signal aborts while waiting", async () => {
+    const dir = await mkdtemp(path.join(os.tmpdir(), "oc-dca-abort-"));
+    const prevCa = process.env.OPENCLAUDE_DEVICE_CA_DIR;
+    const prevFlag = process.env.OC_DESKTOP_VIRTUAL_CONTAINER;
+    process.env.OPENCLAUDE_DEVICE_CA_DIR = dir;
+    process.env.OC_DESKTOP_VIRTUAL_CONTAINER = "1";
+    resetDesktopFlagCache();
+    setDesktopSettingsLoader(async () => ({ settingsOn: true, allowlist: [1] }));
+    resetDesktopTunnelRegistryForTest({ owners: createMemoryDesktopTunnelOwnerStore() });
+    await ensureDesktopOriginCert();
+
+    const blocker = net.createServer();
+    await new Promise<void>((resolve) => blocker.listen(0, "127.0.0.1", resolve));
+    const busyAddr = blocker.address();
+    assert.ok(busyAddr && typeof busyAddr === "object");
+    const busyPort = busyAddr.port;
+
+    const ac = new AbortController();
+    const startPromise = startDesktopTlsListener({
+      role: "master",
+      allowRegister: true,
+      bind: "127.0.0.1",
+      port: busyPort,
+      retryOnBusy: true,
+      retryMs: 20,
+      maxRetryMs: 40,
+      signal: ac.signal,
+      handlers: stubHandlers([]),
+    });
+
+    await new Promise((resolve) => setTimeout(resolve, 55));
+    ac.abort();
+
+    const listener = await startPromise;
+    assert.equal(listener, null);
+
+    await new Promise<void>((resolve) => blocker.close(() => resolve()));
+    if (prevCa === undefined) Reflect.deleteProperty(process.env, "OPENCLAUDE_DEVICE_CA_DIR");
+    else process.env.OPENCLAUDE_DEVICE_CA_DIR = prevCa;
+    if (prevFlag === undefined) Reflect.deleteProperty(process.env, "OC_DESKTOP_VIRTUAL_CONTAINER");
     else process.env.OC_DESKTOP_VIRTUAL_CONTAINER = prevFlag;
     setDesktopSettingsLoader(null);
     resetDesktopFlagCache();
