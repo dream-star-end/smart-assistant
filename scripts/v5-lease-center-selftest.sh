@@ -138,6 +138,8 @@ echo "═══ T2 live 已含 SHA → 不发车、register 直接返回;未 pus
 reset_db; set_live "$C2" committed
 out="$("$LEASE" register --resource deploy:selfhost --mode ride --sha "$C1" --owner s1)"; rc=$?
 assert_eq "$rc" 0 "已上线 register exit 0"; grep -q "已上线" <<<"$out" && ok "提示已上线" || bad "缺已上线提示"
+[[ "$out" == *"无需登记"*"原任务"*"验收标准"*"复验"* && "$out" != *"并收口本单"* ]] &&
+  ok "已上线也继续原任务" || bad "已上线不等于完成原任务: $out"
 assert_eq "$(q "SELECT COUNT(*) FROM lease;")" 0 "未建 lease"
 "$WORKER" >/dev/null 2>&1; assert_eq "$(starts)" 0 "不发车"
 set +e; "$LEASE" register --resource deploy:selfhost --mode ride --sha "$UNPUSHED" --owner s1 >/dev/null 2>&1; rc=$?; set -e
