@@ -11199,6 +11199,35 @@
       ]
     },
     {
+      "id": "INC-20261214-DESKTOP-WEB-ISOLATION",
+      "occurredAt": "2026-12-14",
+      "severity": "P1",
+      "symptom": "同账号配对电脑离线会令普通网页的聊天连接一并失败。网页与手机在选路前绕开本机查找，桌面按已认证账号、开关和配对状态选路；本机离线明确报错，不将本机请求静默送去云端。",
+      "rootFixCommit": "61d3ff3f",
+      "regressions": [
+        {
+          "layer": "unit",
+          "path": "packages/commercial/src/__tests__/desktopEnsure.test.ts",
+          "assertion": "unmarked and web peers skip even a live device, on the same uid"
+        },
+        {
+          "layer": "unit",
+          "path": "packages/commercial/src/__tests__/userChatBridge.test.ts",
+          "assertion": "same account: desktop offline must not take down the web chat transport"
+        },
+        {
+          "layer": "unit",
+          "path": "packages/web-react/src/lib/chat/desktopSocket.test.ts",
+          "assertion": "surface selection and a real reconnect on desktop only"
+        },
+        {
+          "layer": "deploy-gate",
+          "path": "scripts/check-v5-master-incident-proofs.ts",
+          "assertion": "same account: desktop offline must not take down the web chat transport"
+        }
+      ]
+    },
+    {
       "id": "INC-20261214-REMOTE-TOOLHOST-RECOVERY",
       "occurredAt": "2026-12-14",
       "severity": "P1",
@@ -11242,7 +11271,7 @@
       "occurredAt": "2026-12-14",
       "severity": "P1",
       "symptom": "个人版 cron_origin 续接同账号会话时，同步缓存与持久权威位置分叉导致误路由并丢回执，且模型拒绝与送达未知混同。在同一准备队列内按原会话 uid、sessionKey 与 model 做权威位置预决策，只投递单个 lane，并仅在终止 CAS 成功后返回明确拒收（SESSION_MODEL_ROUTE_REJECTED）。",
-      "rootFixCommit": "7c78d65e",
+      "rootFixCommit": "6d1e5449",
       "regressions": [
         {
           "layer": "unit",
