@@ -108,6 +108,7 @@ function evalGhaExpr(
     eventName: string
     cancelled?: boolean
     matrixName?: string
+    matrixPart?: number
     needs: Record<string, { result: string; outputs?: Record<string, string> }>
     jobNeeds?: string[]
     priorStepFailed?: boolean
@@ -141,6 +142,7 @@ function evalGhaExpr(
     .replace(/\bfailure\(\)/g, String(upstreamFailed))
     .replace(/\bsuccess\(\)/g, String(!ctx.cancelled && upstreamOk))
     .replace(/\bgithub\.event_name\b/g, JSON.stringify(ctx.eventName))
+    .replace(/\bmatrix\.part\b/g, String(ctx.matrixPart ?? 0))
     .replace(/\bmatrix\.name\b/g, JSON.stringify(ctx.matrixName ?? ''))
     .replace(/\bneeds\.([a-zA-Z0-9_-]+)\.result\b/g, (_, j: string) =>
       JSON.stringify(ctx.needs[j]?.result ?? ''),
@@ -328,13 +330,14 @@ test('v5-ci.yml workflow-level resilience: changes failure, missing outputs, and
     return Array.isArray(raw) ? raw : raw ? [raw] : []
   }
 
-  // Verify all 6 required check names exist verbatim
+  // Verify all 7 required check names exist verbatim
   const suiteNames = (jobs.suite?.strategy?.matrix?.include ?? []).map((item) => item.name)
-  for (const req of ['typecheck', 'storage', 'web-react']) {
+  for (const req of ['typecheck', 'lint', 'storage']) {
     assert.ok(suiteNames.includes(req), `required suite check missing: ${req}`)
   }
   assert.equal(jobs['v5-ops']?.name, 'v5-ops')
   assert.equal(jobs.gateway?.name, 'gateway')
+  assert.equal(jobs['web-react']?.name, 'web-react')
   assert.equal(jobs['commercial-unit-result']?.name, 'commercial-unit (known-failures diff gate)')
 
   const suiteSteps = jobs.suite!.steps!
@@ -346,7 +349,6 @@ test('v5-ci.yml workflow-level resilience: changes failure, missing outputs, and
   const skipStep = stepByPrefix('Skip notice')
   const checkoutStep = stepByPrefix('Checkout')
   const runMainStep = stepByPrefix('Run ${{ matrix.name }}')
-  const incidentsOnlyStep = stepByPrefix('Run cross-package incidents gate')
 
   // Scenario A: `changes` job FAILS on PR -> ALL required checks (and non-required jobs) MUST run in FULL!
   const failedChangesNeeds = {
@@ -365,7 +367,7 @@ test('v5-ci.yml workflow-level resilience: changes failure, missing outputs, and
     true,
     'suite MUST still run when changes job fails',
   )
-  for (const matrixName of ['typecheck', 'lint', 'storage', 'web-react']) {
+  for (const matrixName of ['typecheck', 'lint', 'storage']) {
     assert.equal(
       evalGhaExpr(skipStep.if, { scope: 'step', eventName: 'pull_request', matrixName, needs: failedChangesNeeds }),
       false,
@@ -382,7 +384,7 @@ test('v5-ci.yml workflow-level resilience: changes failure, missing outputs, and
       `${matrixName}: main run step must execute when changes fails`,
     )
   }
-  for (const jobKey of ['v5-ops', 'v5-ops-parts', 'gateway-parts', 'commercial-unit', 'protocol', 'client-core', 'channels', 'web-react-browser', 'node-agent-go', 'integ-budget', 'commercial-integ']) {
+  for (const jobKey of ['v5-ops', 'v5-ops-parts', 'web-react-parts', 'gateway-parts', 'commercial-unit', 'protocol', 'client-core', 'channels', 'web-react-browser', 'node-agent-go', 'integ-budget', 'commercial-integ']) {
     assert.equal(
       evalGhaExpr(jobs[jobKey]?.if, {
         scope: 'job',
@@ -402,7 +404,7 @@ test('v5-ci.yml workflow-level resilience: changes failure, missing outputs, and
     'ci-queue-sentinel': { result: 'success', outputs: {} },
     'integ-budget': { result: 'success', outputs: {} },
   }
-  for (const matrixName of ['typecheck', 'storage', 'web-react']) {
+  for (const matrixName of ['typecheck', 'lint', 'storage']) {
     assert.equal(
       evalGhaExpr(skipStep.if, { scope: 'step', eventName: 'pull_request', matrixName, needs: missingOutputsNeeds }),
       false,
@@ -436,26 +438,27 @@ test('v5-ci.yml workflow-level resilience: changes failure, missing outputs, and
     'ci-queue-sentinel': { result: 'success', outputs: {} },
     'integ-budget': { result: 'success', outputs: {} },
   }
-  // web-react skips vitest/build but STILL runs cross-package check:v5:incidents!
-  assert.equal(
-    evalGhaExpr(skipStep.if, { scope: 'step', eventName: 'pull_request', matrixName: 'web-react', needs: commOnlyNeeds }),
-    false,
-  )
-  assert.equal(
-    evalGhaExpr(checkoutStep.if, { scope: 'step', eventName: 'pull_request', matrixName: 'web-react', needs: commOnlyNeeds }),
-    true,
-  )
-  assert.equal(
-    evalGhaExpr(incidentsOnlyStep.if, { scope: 'step', eventName: 'pull_request', matrixName: 'web-react', needs: commOnlyNeeds }),
-    true,
-    'commercial-only PR must still execute cross-package check:v5:incidents inside required web-react check',
-  )
-  assert.equal(
-    evalGhaExpr(runMainStep.if, { scope: 'step', eventName: 'pull_request', matrixName: 'web-react', needs: commOnlyNeeds }),
-    false,
-    'commercial-only PR skips heavy web-react vitest/build',
-  )
-  // Gateway left the suite matrix: check every setup and run step on both runners.
+  // Exercise every actual step, not just the aggregate name. The build shard
+  // owns incidents even when a commercial-only PR needs no frontend build.
+  const parts = jobs['web-react-parts']!.steps!
+  const unaffected = { changes: { result: 'success', outputs: { web_react: 'false', incidents: 'false' } } }
+  for (const matrixPart of [1, 2, 3, 4, 5]) {
+    for (const [needs, mode] of [
+      [failedChangesNeeds, 'full'], [missingOutputsNeeds, 'full'], [unaffected, 'skip'],
+      [commOnlyNeeds, matrixPart === 1 ? 'incidents' : 'skip'],
+      [{ changes: { result: 'success', outputs: { web_react: 'true', incidents: 'false' } } }, 'full'],
+    ] as const) {
+      const ran = parts.filter(step => evalGhaExpr(step.if, {
+        scope: 'step', eventName: 'pull_request', matrixPart, needs,
+      })).map(step => step.name)
+      assert.deepEqual(ran, mode === 'skip' ? ['Skip notice (web-react unaffected)'] : [
+        'Checkout', 'Setup Node', 'Install dependencies', 'Install ripgrep',
+        mode === 'full' ? 'Run web-react part' : 'Run cross-package incidents gate (web-react tests/build skipped)',
+      ], 'web-react part ' + matrixPart + ' ' + mode)
+    }
+  }
+  assert.match(parts.find(st => st.name?.startsWith('Run cross-package'))!.run!, /npm run check:v5:incidents/)
+  // Gateway left the suite matrix: check every setup and run step on all runners.
   const gatewaySteps = jobs['gateway-parts']!.steps!
   assert.match(gatewaySteps[0]!.name!, /^Skip notice/)
   assert.ok(gatewaySteps.some(step => step.name === 'Checkout'))
@@ -496,12 +499,12 @@ test('required shard jobs: exact cover, preserved runtime contracts and fail-clo
   }
   const jobs = parseYaml(readFileSync(WORKFLOW_PATH, 'utf8')).jobs as Record<string, {
     name: string; needs: string[]; if: string; steps: Step[]; env: Record<string, string>
-    strategy: { 'fail-fast': boolean; matrix: { include: { part: number }[] } }
+    strategy: { 'fail-fast': boolean; matrix: { include: { part: number; run?: string }[] } }
   }>
   const cu = jobs['commercial-unit']!
   const run = cu.steps.find(st => st.run?.includes('npm run test:commercial:unit:gate'))!
   const upload = cu.steps.find(st => st.name === 'Upload TAP output')!
-  assert.equal(cu.env.COMMERCIAL_UNIT_SHARD, '${{ matrix.part }}/2')
+  assert.equal(cu.env.COMMERCIAL_UNIT_SHARD, '${{ matrix.part }}/4')
   assert.equal(cu.env.COMMERCIAL_UNIT_TAP, 'commercial-unit-${{ matrix.part }}.tap')
   assert.equal(run.env?.TAP_OUT, '${{ env.COMMERCIAL_UNIT_TAP }}')
   assert.equal(upload.with?.path, run.env?.TAP_OUT)
@@ -517,19 +520,22 @@ test('required shard jobs: exact cover, preserved runtime contracts and fail-clo
   assert.deepEqual(baseline('counts'), ['fail_max = 0', 'cancelled_max = 0'])
 
   const gw = jobs['gateway-parts']!.steps.find(st => st.name === 'Run gateway')!.run!
-  assert.ok(gw.includes('GATEWAY_UNIT_SHARD="${{ matrix.part }}/2"'))
-  assert.match(gw, /test "\$\(id -u\)" = 1000\s+npm run build:gateway-test-artifacts\s+npm run test:gateway\s+if \[\[ "\$GATEWAY_UNIT_SHARD" == 2\/2 \]\]; then\s+npm run test:cli/)
+  assert.ok(gw.includes('GATEWAY_UNIT_SHARD="${{ matrix.part }}/5"'))
+  assert.match(gw, /test "\$\(id -u\)" = 1000\s+npm run build:gateway-test-artifacts\s+npm run test:gateway\s+if \[\[ "\$GATEWAY_UNIT_SHARD" == 5\/5 \]\]; then\s+npm run test:cli/)
   const cmd = JSON.parse(readFileSync(join(ROOT, 'package.json'), 'utf8')).scripts['test:gateway']
   assert.match(cmd, /test-mutex\.sh gateway .*check-gateway-test-discovery\.ts && bash \.github\/scripts\/gateway-unit\.sh/)
-  for (const [pkg, source, gate, script] of [
-    ['commercial', 'commercial-unit', 'commercial-unit-result', 'commercial-unit-gate.sh'],
-    ['gateway', 'gateway-parts', 'gateway', 'gateway-unit.sh'],
+  for (const [pkg, source, gate, script, count] of [
+    ['commercial', 'commercial-unit', 'commercial-unit-result', 'commercial-unit-gate.sh', 4],
+    ['gateway', 'gateway-parts', 'gateway', 'gateway-unit.sh', 5],
+    ['web', 'web-react-parts', 'web-react', '', 5],
   ] as const) {
     const shards = jobs[source]!
     const result = jobs[gate]!
     assert.equal(shards.strategy['fail-fast'], false)
-    assert.deepEqual(shards.strategy.matrix, { include: [{ part: 1 }, { part: 2 }] })
-    assert.equal(shards.name, (pkg === 'gateway' ? 'gateway' : 'commercial-unit') + ' (${{ matrix.part }}/2)')
+    const matrix = shards.strategy.matrix.include
+    assert.deepEqual(matrix.map(row => row.part), Array.from({ length: count }, (_, i) => i + 1))
+    const label = pkg === 'commercial' ? 'commercial-unit' : gate
+    assert.equal(shards.name, label + ' (${{ matrix.part }}/' + count + ')')
     assert.deepEqual(result.needs, ['same-tree', source])
     for (const key of [source, gate]) {
       assert.ok(jobs['ci-classify']!.needs.includes(key))
@@ -544,6 +550,12 @@ test('required shard jobs: exact cover, preserved runtime contracts and fail-clo
       const r = spawnSync('bash', ['-ec', check.run!], { env: { ...process.env, RESULT: status } })
       assert.equal(r.status, status === 'success' ? 0 : 1)
     }
+    if (pkg === 'web') {
+      assert.equal(matrix[0]!.run, "bash .github/scripts/run-parallel.sh 'npm run check:v5:incidents && npm run check:v5:e2e-selectors && npm run check:tutorials' 'npm run build:web-react'")
+      assert.deepEqual(matrix.slice(1).map(row => row.run), [1, 2, 3, 4].map(k => 'npm run test:web-react -- --shard=' + k + '/4'))
+      assert.equal(shards.steps.find(st => st.name === 'Run web-react part')!.run?.trim(), '${{ matrix.run }}')
+      continue
+    }
     const expected = execFileSync('find', ['packages/' + pkg + '/src', '-type', 'f', '-name', '*.test.ts',
       '!', '-name', '*.integ.test.ts'], { cwd: ROOT, encoding: 'utf8' }).trim().split('\n').sort()
     const list = (spec: string) => spawnSync('bash', ['.github/scripts/' + script, '--list-shard'], {
@@ -556,8 +568,8 @@ test('required shard jobs: exact cover, preserved runtime contracts and fail-clo
       return r.stdout.trim().split('\n')
     }
     assert.deepEqual(files('').sort(), expected)
-    assert.deepEqual(shards.strategy.matrix.include.flatMap(({ part }) => files(part + '/2')).sort(), expected)
-    for (const bad of ['0/2', '3/2', '2/0', '1/', '1/2x']) assert.equal(list(bad).status, 2, bad)
+    assert.deepEqual(shards.strategy.matrix.include.flatMap(({ part }) => files(part + '/' + count)).sort(), expected)
+    for (const bad of ['0/2', '3/2', '2/0', '1/', '1/2x', (count + 1) + '/' + count]) assert.equal(list(bad).status, 2, bad)
   }
 })
 
