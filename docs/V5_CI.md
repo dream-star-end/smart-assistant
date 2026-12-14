@@ -35,7 +35,8 @@ containers 配置照抄 v3,端口/凭证/健康检查完全一致。
 | storage | `npm run test:storage && npm run test:mcp-memory` | 持久化层与记忆子系统 | 15 min |
 | web-react | 汇总 `web-react-parts` | 五片均成功才通过，保留原 required 名 | 2 min |
 | web-react-parts | `npm run check:v5:incidents && npm run check:v5:e2e-selectors && npm run check:tutorials` 与 `npm run build:web-react` 并行；另四片各跑 `npm run test:web-react -- --shard=K/4` | 历史事故、教程只追加、选择器、正式构建和 jsdom 全量单测；仅跨包事故门受影响时由第一片执行 | 30 min |
-| web-react-browser | `npm run test:browser` | 真 Chromium 受信点击:附件/选择器一类"jsdom 恒假阴性"的交互真的能点开 | 20 min |
+| web-react-browser | `npm run test:browser -- --part K/3` | 三个独立 PG/Redis runner，保留真 Chromium、中文字体和原四段测试；按历史耗时分配主段文件 | 20 min |
+| web-react-browser-result | 汇总 `web-react-browser` 三片 | 保留原检查名；调度、矩阵均成功且三片均交回本 SHA 的对应凭证才通过 | 2 min |
 | node-agent-go | `npm run build:node-agent && npm run test:node-agent` | node-agent(Go)编译 + vet + `-race` 单测闭合:容器资源限额/运维参数改动不能带着编译错误或竞态合入(2026-08 FormatFloat 事故) | 10 min |
 | v5-ops | 汇总 `v5-ops-parts` | 仅矩阵成功且收到两份不同分片的成功标记才通过，缺片、取消或失败均不通过 | 2 min |
 | v5-ops-parts | `npm run test:v5:ops`（本地默认全量，CI 传 `V5_OPS_SHARD=1/2` 或 `2/2`，独立 PG 和 root runner） | 发布/回滚脚本的安全契约(真 psql 持久化);迁移编号门规则 + **对真实仓库状态的断言**(不重号、缺口必须声明 `-- order-dependency:`、新迁移登记进 `requiredMigrations`,规则同 `npm run lint:migration-order`) | 20 min |
@@ -77,8 +78,13 @@ vanilla 前端包及其 `test:web` 脚本已在 V5 仓库彻底移除。
 
 硬要求:**CI 里禁止写 `npm run --workspace <ws> <script>`** —— 脚本名不在固定位置、
 无法与根脚本集合对齐。要跑 workspace 脚本就在根 `package.json` 加 alias(例:
-`test:browser` → `npm run --workspace @openclaude/web-react test:browser`),两侧都用 alias。
-违反时 parity 门直接红并给出改法。
+`test:browser`),两侧都用 alias。违反时 parity 门直接红并给出改法。
+
+`npm run test:browser` 默认仍执行 web-react 工作区的完整命令。分片只读取该命令：
+第一片执行前置冒烟，第三片执行 session-display 和末段测试，三片各自以原 4 并发执行
+主段的一个不重叠子集。`.github/scripts/browser-weights.json` 的毫秒数只用于调度，
+新文件无样本按 25 秒估算，不能决定是否执行。调整命令结构时必须同步更新解析及等价性测试。
+比较优化前后以完整 Actions 首跑（含排队和汇总）为准，另列 runner 分钟，不能将估算当作实测。
 
 ### 快门 vs 慢速治理巡检（OCV5-1185）
 

@@ -493,6 +493,22 @@ test('v5-ci.yml workflow-level resilience: changes failure, missing outputs, and
     }
   }
   // non-required untouched jobs skip; commercial-integ runs
+  // Missing proof must run the browser fan-in even if the sentinel or matrix failed.
+  for (const [needs, expected] of [
+    [commOnlyNeeds, false],
+    [missingOutputsNeeds, true],
+    [failedChangesNeeds, true],
+    [{ ...failedChangesNeeds, changes: { result: 'failure', outputs: { browser: 'false' } } }, true],
+    [{ ...failedChangesNeeds, 'same-tree': { result: 'success', outputs: { skip: 'true' } } }, false],
+    [{ ...failedChangesNeeds, 'same-tree': { result: 'failure', outputs: { skip: 'true' } } }, true],
+  ] as const) {
+    for (const result of ['success', 'failure', 'skipped', 'cancelled']) {
+      assert.equal(evalGhaExpr(jobs['web-react-browser-result']?.if, {
+        scope: 'job', eventName: 'pull_request', jobNeeds: needsOf('web-react-browser-result'),
+        needs: { ...needs, 'ci-queue-sentinel': { result }, 'web-react-browser': { result } },
+      }), expected)
+    }
+  }
   assert.equal(
     evalGhaExpr(jobs['web-react-browser']?.if, {
       scope: 'job',
