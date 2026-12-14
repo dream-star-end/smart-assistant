@@ -48,6 +48,7 @@ export type { AntigravityRouteOverride } from '../routeOverrides.js'
 
 export type AntigravityTimingTestHooks = {
   keepaliveMs?: number
+  onCredentialRefreshComplete?: (tickAt: number) => void
   routeRenewMs?: number
   renewRoute?: (routeToken: string) => Promise<boolean | AntigravityRouteRenewResult>
   resultSettleMs?: number

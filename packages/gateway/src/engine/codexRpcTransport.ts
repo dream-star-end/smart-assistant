@@ -17,6 +17,7 @@ import {
   shouldOmitPlatformMcp,
 } from '../codexLaunchOverrides.js'
 import type { RepoSnapshot } from '../sessionRepoWorkspace.js'
+import { codexLeafRestrictions } from './nativeAdmission.js'
 import { buildAdvisorReadOnlyArgs, readAdvisorReadOnlyConfig } from './codexAdvisorReadOnly.js'
 import {
   asRecord,
@@ -598,6 +599,7 @@ export async function ensureSpawnedInternal(
     ...effortArgs,
     ...reasoningSummaryArgs,
     ...multiAgentDisableArgs,
+    ...codexLeafRestrictions(this.opts.delegationDepth),
     ...requestUserInputArgs,
     ...applyPatchStreamingArgs,
     ...telemetryArgs,

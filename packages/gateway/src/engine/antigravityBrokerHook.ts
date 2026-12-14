@@ -217,9 +217,12 @@ def _local_custom_agent_check(name, args):
         )
 
     if eff_name == "invoke_subagent":
+        if os.environ.get("OC_AGY_NATIVE_LEAF") == "1":
+            return "DELEGATION_DEPTH_LIMIT: nested subagent not allowed"
         if isinstance(eff_args, dict):
             type_keys = [k for k in ("TypeName", "type_name", "typeName") if k in eff_args]
-            if len(type_keys) == 1:
+            batch = any(k.replace("_", "").lower() == "subagents" for k in eff_args)
+            if not batch and len(type_keys) == 1:
                 raw_type = eff_args[type_keys[0]]
                 if isinstance(raw_type, str) and raw_type.strip() in BUILTIN_SUBAGENT_TYPES:
                     return None

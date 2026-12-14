@@ -128,6 +128,24 @@ function counters(gw: any) {
 }
 
 describe('SM pre-reserved slot is released when core rejects before the gate', () => {
+  it('only legacy parentless internal jobs may omit depth; children start at 1 and invalid callers never spawn', async () => {
+    const gw = makeGateway()
+    const root = { sourceAgent: 'main', targetAgentId: 'coding-assistant', goal: 'check', model: 'deepseek-v4-flash' }
+    for (const invalid of [
+      { parentSessionKey: PARENT_KEY }, { parentTraceId: 'a'.repeat(32) },
+      { depth: undefined }, { depth: null }, { depth: NaN }, { depth: -1 }, { depth: 0.5 }, { depth: 3 },
+    ]) {
+      const result = await gw._runDelegateTask({ ...root, ...invalid })
+      assert.equal(result.httpStatus, 400, JSON.stringify(result))
+      assert.match(result.message, /depth/)
+    }
+    assert.equal(gw._created, undefined)
+    const result = await gw._runDelegateTask({ ...root })
+    assert.equal(result.kind, 'completed', JSON.stringify(result))
+    assert.deepEqual(gw._created.map((s: { delegationDepth: number }) => s.delegationDepth), [1])
+    assert.deepEqual(counters(gw), { active: 0, perParent: 0, waiters: 0 })
+  })
+
   it('swarm checks resolved agent defaults and explicit models before spawning; same-family and opt-in remain usable', async () => {
     const gw = makeGateway()
     const parent = gw.sessions.getByKey(PARENT_KEY)

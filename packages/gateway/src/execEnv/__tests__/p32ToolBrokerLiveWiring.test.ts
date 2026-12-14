@@ -3686,6 +3686,14 @@ test('OCV5-936: PreToolUse Python guard and ToolBroker /hook-evaluate block defi
     assert.equal(evalDefine.body.decision, 'deny')
     assert.equal(evalDefine.body.code, 'ANTIGRAVITY_CUSTOM_AGENT_FORBIDDEN')
 
+    const leaf = await runCmd(normalHook.pythonBin, ['-I', '-B', normalHook.guardScriptPath], {
+      input: JSON.stringify({ toolCall: { name: 'invoke_subagent', args: { TypeName: 'research' } } }),
+      env: { ...process.env, OC_AGY_NATIVE_LEAF: '1' },
+    })
+    assert.equal(leaf.code, 0)
+    assert.equal(JSON.parse(leaf.stdout).decision, 'deny')
+    assert.match(JSON.parse(leaf.stdout).reason, /DELEGATION_DEPTH_LIMIT/)
+
     // 2. Built-in 1x invoke_subagent types ("self", "research", "browser", "image-generator") are allowed on normal turns
     for (const builtinType of ['self', 'research', 'browser', 'image-generator', '  self  ']) {
       const allowPy = await runPy(normalHook, {
@@ -3721,6 +3729,9 @@ test('OCV5-936: PreToolUse Python guard and ToolBroker /hook-evaluate block defi
       { TypeName: 42 },
       {},
       { TypeName: 'self', type_name: 'my-agent' },
+      { TypeName: 'self', Subagents: [{ TypeName: 'research' }, { TypeName: 'custom' }] },
+      { type_name: 'research', sub_agents: null },
+      { typeName: 'browser', subAgents: [{ TypeName: 'self' }] },
     ]
     for (const args of badSubagentArgs) {
       const denyPy = await runPy(normalHook, { toolCall: { name: 'invoke_subagent', args } })

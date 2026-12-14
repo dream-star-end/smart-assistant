@@ -2,6 +2,7 @@
  * Turn finalization pipeline (extracted from `finalizeTurn`).
  * Each stage receives explicit `state`, `params`, and `deps` with zero hidden closures.
  */
+import { nativeRuns } from '../nativeRuns.js'
 import { assessTurnRecoveryTape } from '@openclaude/protocol'
 import type { GatewayTerminalErrorCode } from '../ccbMessageParser.js'
 import { isCcbUserCancellationDiagnostic } from '../engine/ccbAdapter.js'
@@ -613,13 +614,16 @@ export async function finalizeTurnAttempt(
     return
   }
   const transientErrorClass = await handlePostTurnProviderRecovery(params, deps, result)
-  if (await tryRetryableAttemptRejection({ state, params, deps, result, transientErrorClass })) return
+  const native = nativeRuns.has(params.session.sessionKey, params.turnKey)
+  if (native) nativeRuns.noteParent(params.session.sessionKey, params.turnKey, result?.usage?.totalTokens)
+  // Do not discard live child evidence, roll back parent usage, or re-submit.
+  if (!native && await tryRetryableAttemptRejection({ state, params, deps, result, transientErrorClass })) return
   let terminalOverride = resolveTerminalOverrideForResult(state, params, result)
   const userInputStr = typeof params.userTextOrBlocks === 'string' ? params.userTextOrBlocks : null
   const isStringInput = userInputStr !== null
   const isSlashCommand = isStringInput && userInputStr.trimStart().startsWith('/')
   const signals = state.turn ? state.turn.getPhantomSignals() : result!.phantomSignals
-  if (!terminalOverride && detectPhantomTurn(state, params, result, signals, isStringInput, isSlashCommand)) {
+  if (!native && !terminalOverride && detectPhantomTurn(state, params, result, signals, isStringInput, isSlashCommand)) {
     await handlePhantomTurnOutcome(state, params, result)
     return
   }

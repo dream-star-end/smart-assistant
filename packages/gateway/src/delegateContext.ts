@@ -64,6 +64,11 @@ export const CONSULT_INVOCATION_HEADER = 'x-openclaude-consult-invocation'
 
 let signingKey: Buffer | undefined
 
+function checkedDepth(depth: number): number {
+  if (!Number.isSafeInteger(depth) || depth < 0) throw new Error('invalid delegation depth')
+  return depth
+}
+
 function getSigningKey(): Buffer {
   if (!signingKey) signingKey = randomBytes(32)
   return signingKey
@@ -99,7 +104,7 @@ export function issueDelegateContextToken(input: {
     agentId: input.agentId.trim(),
     sessionKey: input.sessionKey.trim(),
     ...(input.traceId ? { traceId: checkedTraceId(input.traceId) } : {}),
-    depth: Number.isFinite(input.depth) ? Math.max(0, Math.floor(input.depth)) : 0,
+    depth: checkedDepth(input.depth),
     iat: now,
     exp: now + ttlMs,
     nonce: randomBytes(8).toString('hex'),
@@ -136,7 +141,7 @@ export function issueConsultTurnToken(input: {
     agentId: input.agentId.trim(),
     sessionKey: input.sessionKey.trim(),
     ...(input.traceId ? { traceId: checkedTraceId(input.traceId) } : {}),
-    depth: Number.isFinite(input.depth) ? Math.max(0, Math.floor(input.depth)) : 0,
+    depth: checkedDepth(input.depth),
     iat: now,
     exp: now + ttlMs,
     nonce: randomBytes(8).toString('hex'),
@@ -258,7 +263,7 @@ function parseConsultTurnPayload(raw: string): DelegateContextClaimsV2 | null {
     if (parsed.traceId !== undefined && (typeof parsed.traceId !== 'string' || !/^[0-9a-f]{32}$/.test(parsed.traceId))) return null
     if (typeof parsed.agentId !== 'string' || !parsed.agentId.trim()) return null
     if (typeof parsed.sessionKey !== 'string' || !parsed.sessionKey.trim()) return null
-    if (typeof parsed.depth !== 'number' || !Number.isFinite(parsed.depth) || parsed.depth < 0) return null
+    if (typeof parsed.depth !== 'number' || !Number.isSafeInteger(parsed.depth) || parsed.depth < 0) return null
     if (typeof parsed.exp !== 'number') return null
     return hasValidConsultFields(parsed) ? parsed : null
   } catch {
@@ -315,7 +320,7 @@ export function verifyDelegateContextToken(
     if (parsed.traceId !== undefined && (typeof parsed.traceId !== 'string' || !/^[0-9a-f]{32}$/.test(parsed.traceId))) return null
     if (typeof parsed.agentId !== 'string' || !parsed.agentId.trim()) return null
     if (typeof parsed.sessionKey !== 'string' || !parsed.sessionKey.trim()) return null
-    if (typeof parsed.depth !== 'number' || !Number.isFinite(parsed.depth) || parsed.depth < 0) {
+    if (typeof parsed.depth !== 'number' || !Number.isSafeInteger(parsed.depth) || parsed.depth < 0) {
       return null
     }
     if (typeof parsed.exp !== 'number' || parsed.exp <= now) return null

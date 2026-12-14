@@ -352,8 +352,17 @@ export function stopAntigravityKeepalive(ctx: TurnContext): void {
 }
 
 function tickRouteHeartbeat(ctx: TurnContext, host: AntigravityLifecycleHost): void {
-  const renewIntervalMs = host.getTimingHooks()?.routeRenewMs ?? 60_000
-  tickAntigravityTurnCredentialKeepalive(ctx, host.getTimingHooks()?.routeRenewMs)
+  const hooks = host.getTimingHooks()
+  const renewIntervalMs = hooks?.routeRenewMs ?? 60_000
+  const refresh = tickAntigravityTurnCredentialKeepalive(ctx, renewIntervalMs)
+  if (refresh) {
+    // Observe the full refresh independently; never stall route renewal on file I/O.
+    const tickAt = ctx.credRenewAt
+    void refresh.then(
+      () => hooks?.onCredentialRefreshComplete?.(tickAt),
+      () => log.warn('antigravity credential keepalive failed', { traceId: ctx.params.traceId }),
+    )
+  }
   if (
     ctx.interrupted || ctx.procClosed || !ctx.routeToken || ctx.routeRenewBusy ||
     Date.now() - ctx.routeRenewAt < renewIntervalMs
@@ -362,7 +371,7 @@ function tickRouteHeartbeat(ctx: TurnContext, host: AntigravityLifecycleHost): v
   }
   ctx.routeRenewAt = Date.now()
   ctx.routeRenewBusy = true
-  void probeAntigravityRouteHeartbeat(ctx.routeToken, host.renewRouteLease, host.getTimingHooks()?.renewRoute)
+  void probeAntigravityRouteHeartbeat(ctx.routeToken, host.renewRouteLease, hooks?.renewRoute)
     .catch(() => 'transient_error' as const)
     .then((outcome) => {
       if (host.getActive() !== ctx || ctx.terminal || ctx.abandoned || ctx.interrupted) return
