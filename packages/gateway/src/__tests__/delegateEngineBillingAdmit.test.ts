@@ -398,6 +398,45 @@ function antigravityRoute(): Record<string, unknown> {
 }
 
 describe('handleDelegateTask antigravity delegate route (OCV5-738)', () => {
+  it('explicit calls keep the expert and exact platform model across CCB, Codex, Pi and AGY (no implicit second executor)', async () => {
+    for (const [from, to, engine] of [
+      ['gpt-6.3-astra', 'antigravity-gemini-4-hydrogen', 'antigravity'],
+      ['gpt-6.2-sol', 'gpt-6.2-sol', 'codex'],
+      ['deepseek-v4-flash', 'k3.1-pro', 'ccb'],
+      ['antigravity-gemini-4-neon', 'antigravity-gemini-4-hydrogen', 'antigravity'],
+      ['pi-gemini-4-hydrogen', 'pi-gemini-4-hydrogen', 'pi'],
+      ['pi-gemini-4-hydrogen', 'antigravity-gemini-4-hydrogen', 'antigravity'],
+      ['antigravity-gemini-4-hydrogen', 'pi-gemini-4-hydrogen', 'pi'],
+    ] as const) {
+      const billing = makeBillingClient()
+      const gw = makeGateway({ billing })
+      const parent = { ...gw.sessions.getByKey(), model: from }
+      gw.sessions.getByKey = () => parent
+      const spawned: unknown[] = []
+      const create = gw.sessions.getOrCreate
+      gw.sessions.getOrCreate = (opts: any) => {
+        spawned.push([opts.agent.id, opts.agent.model])
+        return create(opts)
+      }
+      gw._acquireDelegateAntigravityRoute = async () => ({
+        ok: true, lease: { route: antigravityRoute(), routeToken: ANTIGRAVITY_ROUTE_TOKEN, release: async () => {} },
+      })
+      const r = await delegate(gw, 'coding-assistant', memberBody({ model: to }))
+      assert.equal(r.status, 200, JSON.stringify([from, to, r.body]))
+      assert.deepEqual(spawned, [['coding-assistant', to]])
+      assert.equal(Boolean(gw._lastSubmitOpts?.antigravityRoute), engine === 'antigravity')
+      assert.deepEqual(billing.admits.map((a: any) => [a.engine, a.model]),
+        engine === 'codex' || engine === 'antigravity' ? [[engine, to]] : [])
+      assert.equal(gw._activeDelegations, 0)
+    }
+    const billing = makeBillingClient()
+    const gw = makeGateway({ billing })
+    const result = await delegate(gw, 'coding-assistant', memberBody({ model: 'antigravity-unavailable-fixture' }))
+    assert.equal(result.status, 400)
+    assert.equal(gw._lastSubmitRequestId, 'UNSET')
+    assert.equal(billing.admits.length, 0)
+  })
+
   it('(h) submit opts 带 master 签发的 antigravityRoute,admit engine=antigravity', async () => {
     const billing = makeBillingClient()
     const gw = makeGateway({ billing })

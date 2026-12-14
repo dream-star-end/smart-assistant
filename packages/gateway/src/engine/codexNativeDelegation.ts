@@ -2,6 +2,7 @@ import { nativeTerminal, type NativeState } from '@openclaude/protocol/teamCards
 import type { CodexNotificationHost } from './codexAppServerNotifications.js'
 import { collabAgentsStates, collabReceiverThreadIds, type RunnerMessage } from './codexAppServerProtocol.js'
 import { NativeMembers } from './nativeDelegation.js'
+import { CodexChildTurns } from './codexChildTurns.js'
 
 type Item = Record<string, unknown>
 type Group = { id: string; members: NativeMembers; revision: number; closed: boolean }
@@ -28,6 +29,15 @@ export class CodexNativeDelegation {
   private readonly groups = new Map<string, Group>()
   private readonly owners = new Map<string, Group>()
   private readonly early = new Map<string, Observation>()
+  private host?: CodexNotificationHost
+  readonly children = new CodexChildTurns((child, state, tokens) => {
+    const group = this.owners.get(child)
+    if (!group) return
+    const changed = group.members.update(child, state)
+    if (changed && this.host && !group.closed) this.publish(this.host, group)
+    // Late completion/usage can update the journal, never reopen a tool.
+    group.members.report(child, tokens)
+  })
 
   private group(id: string): Group {
     let group = this.groups.get(id)
@@ -39,7 +49,7 @@ export class CodexNativeDelegation {
   }
 
   private bind(group: Group, child: string): void {
-    if (!child || child.length > 256 || this.owners.has(child)) return
+    if (!child || child === this.host?.threadId || child.length > 256 || this.owners.has(child)) return
     // Bind at most the projected slots plus one overflow sentinel. Never
     // silently pass a truncated group off as a complete result.
     if (group.members.full) {
@@ -48,6 +58,7 @@ export class CodexNativeDelegation {
     }
     this.owners.set(child, group)
     const held = this.early.get(child)
+    if (held && nativeTerminal(held.state)) this.children.settle(child)
     group.members.update(child, held?.state ?? 'accepted', held?.model)
     this.early.delete(child)
   }
@@ -83,6 +94,7 @@ export class CodexNativeDelegation {
     if (!child || child.length > 256) return
     const group = this.owners.get(child)
     if (group) {
+      if (nativeTerminal(entry.state)) this.children.settle(child)
       if (!group.closed && group.members.update(child, entry.state, entry.model)) touched.add(group)
       return
     }
@@ -94,6 +106,7 @@ export class CodexNativeDelegation {
   handle(host: CodexNotificationHost, id: string, type: string | null, item: Item, done: boolean): boolean {
     if (type !== 'collabAgentToolCall' && type !== 'subAgentActivity') return false
     if (typeof item.id !== 'string' || !item.id) return true
+    this.host = host
     const touched = new Set<Group>()
     if (type === 'subAgentActivity') {
       const state = normalize(item.kind)
@@ -107,6 +120,11 @@ export class CodexNativeDelegation {
         touched.add(group)
       }
       this.record(child, { state, model: item.model }, touched)
+      if (item.kind === 'started' && this.owners.has(child)) {
+        for (const group of touched) this.publish(host, group)
+        this.children.bind(child)
+        return true
+      }
     } else {
       const spawn = item.tool === 'spawnAgent'
       const failed = done && (item.status === 'failed' || item.status === 'errored')
@@ -130,6 +148,9 @@ export class CodexNativeDelegation {
         host.emitToolResult(id, '子任务控制请求失败，结果待确认', true)
       }
       for (const group of touched) this.publish(host, group, failed && spawn && group.id === id)
+      if (spawn && !failed) for (const child of receivers) {
+        if (this.owners.has(child)) this.children.bind(child)
+      }
       return true
     }
     for (const group of touched) this.publish(host, group)
@@ -138,5 +159,6 @@ export class CodexNativeDelegation {
 
   finish(host: CodexNotificationHost): void {
     for (const group of this.groups.values()) this.publish(host, group, false, true)
+    this.host = undefined
   }
 }

@@ -468,7 +468,10 @@ export function handleNotification(
   // A child thread can emit before the parent's turn/start promise settles.
   // Never adopt that turnId, attribute its usage or forward its deltas.
   if (this.nativeDelegation && this.threadId && typeof p.threadId === 'string' &&
-      p.threadId && p.threadId !== this.threadId) return
+      p.threadId && p.threadId !== this.threadId) {
+    this.nativeDelegation.children.receive(method, p)
+    return
+  }
   const native = this.nativeContext.notification(method, p)
   if (native === 'usage') {
     handleTokenUsage.call(this, p)
