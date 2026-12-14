@@ -1630,46 +1630,141 @@ report_pending_failures() {
   done <<<"$rows"
 }
 
+_outbox_now_ms() {
+  local ms
+  ms="$(date +%s%3N 2>/dev/null || true)"
+  if [[ "$ms" =~ ^[0-9]+$ ]]; then
+    printf '%s\n' "$ms"
+  else
+    printf '%s000\n' "$(date +%s)"
+  fi
+}
+
+_outbox_sec_to_ms() {
+  local raw="$1" int_part frac_part
+  if [[ "$raw" == *.* ]]; then
+    int_part="${raw%%.*}"
+    frac_part="${raw#*.}000"
+    frac_part="${frac_part:0:3}"
+  else
+    int_part="$raw"
+    frac_part="000"
+  fi
+  printf '%d\n' $(( 10#$int_part * 1000 + 10#$frac_part ))
+}
+
+_outbox_pace_sleep() { # <wait_ms>
+  local wait_ms="$1"
+  (( wait_ms > 0 )) || return 0
+  local wait_s
+  wait_s="$(printf '%d.%03d' $(( wait_ms / 1000 )) $(( wait_ms % 1000 )))"
+  sleep "$wait_s"
+}
+
+_deliver_outbox_row() { # <id> <phase> <pace_ms> <max_sessions>
+  local id="$1" phase="$2" pace_ms="$3" max_sessions="$4"
+  local tid kind tkind target body attempts
+  IFS=$'\t' read -r tid kind tkind target attempts < <(lease_sql -separator $'\t' "SELECT transport_id,kind,target_kind,target,attempts FROM outbox WHERE id='$(lease_q "$id")';")
+  body="$(lease_sql "SELECT body FROM outbox WHERE id='$(lease_q "$id")';")"
+  # 会话投递截止：显式降级面板，给面板独立投递窗口；不能直接无声 expired。
+  if [[ "$(lease_sql "SELECT CASE WHEN deadline < strftime('%Y-%m-%dT%H:%M:%SZ','now') THEN 1 ELSE 0 END FROM outbox WHERE id='$(lease_q "$id")';")" == 1 ]]; then
+    if [[ "$phase" == ready-session ]]; then
+      early_ids+=("$id")
+    fi
+    if [[ "$tkind" == session ]]; then
+      fallback_session "$id" "session callback deadline → ticket"; return 0
+    fi
+    lease_tx <<SQL || true
+BEGIN IMMEDIATE; UPDATE outbox SET status='expired', last_error='deadline' WHERE id='$(lease_q "$id")'; COMMIT;
+SQL
+    wlog "outbox $id 过 deadline → expired(target=$tkind:$target)"; return 0
+  fi
+  case "$tkind" in
+    session)
+      if (( _outbox_session_injected >= max_sessions )); then
+        _outbox_session_deferred=$((_outbox_session_deferred + 1))
+        return 0
+      fi
+      if (( _outbox_session_injected > 0 && pace_ms > 0 )); then
+        local now_ms elapsed_ms wait_ms
+        now_ms="$(_outbox_now_ms)"
+        elapsed_ms=$(( now_ms - _outbox_last_session_injected_ms ))
+        (( elapsed_ms < 0 )) && elapsed_ms=0
+        wait_ms=$(( pace_ms - elapsed_ms ))
+        (( wait_ms > pace_ms )) && wait_ms="$pace_ms"
+        if (( wait_ms > 0 )); then
+          _outbox_pace_sleep "$wait_ms"
+        fi
+      fi
+      if [[ "$phase" == ready-session ]]; then
+        early_ids+=("$id")
+      fi
+      _last_session_delivery_outcome=""
+      deliver_session "$id" "$tid" "$target" "$body" "$attempts"
+      if [[ "$_last_session_delivery_outcome" == injected ]]; then
+        _outbox_session_injected=$((_outbox_session_injected + 1))
+        _outbox_last_session_injected_ms="$(_outbox_now_ms)"
+      fi ;;
+    ticket) deliver_ticket "$id" "$tid" "$target" "$body" "$attempts" ;;
+    log) mark_delivered_log "$id" "$body" ;;
+  esac
+}
+
 deliver_outbox() {
-  local rows id tid kind tkind target body attempts filter="" limit=20 phase="${1:-}"
-  if [[ "${1:-}" == ready-session ]]; then
+  local filter="" limit=20 phase="${1:-}"
+  local pace_sec max_sessions pace_ms
+  pace_sec="${OC_V5_LEASE_SESSION_CALLBACK_PACE_SECONDS:-$LEASE_SESSION_CALLBACK_PACE_SECONDS}"
+  max_sessions="${OC_V5_LEASE_SESSION_CALLBACK_MAX_PER_TICK:-$LEASE_SESSION_CALLBACK_MAX_PER_TICK}"
+  [[ "$pace_sec" =~ ^[0-9]+([.][0-9]+)?$ ]] || pace_sec=2
+  [[ "$max_sessions" =~ ^[1-9][0-9]*$ ]] || max_sessions=4
+  pace_ms="$(_outbox_sec_to_ms "$pace_sec")"
+  if [[ "${_outbox_tick_scoped:-0}" != 1 ]]; then
+    local _outbox_session_injected=0
+    local _outbox_last_session_injected_ms=0
+  fi
+  local _outbox_session_deferred=0
+  local id
+  if [[ "$phase" == ready-session ]]; then
     # Only immutable completion actions. Do not replay PR alerts before rechecking CI.
     filter="AND kind IN ('failed','satisfied') AND target_kind='session'"
     limit=4
+    local rows
+    rows="$(lease_sql "SELECT id FROM outbox WHERE status='pending' $filter AND next_attempt_at <= strftime('%Y-%m-%dT%H:%M:%SZ','now') ORDER BY kind='failed' DESC, created_at LIMIT $limit;")"
+    [[ -n "$rows" ]] || return 0
+    while read -r id; do
+      [[ -n "$id" ]] || continue
+      _deliver_outbox_row "$id" "$phase" "$pace_ms" "$max_sessions"
+    done <<<"$rows"
   else
     lease_expire_stale_pending_alerts "" 0
-    if [[ "${1:-}" == remaining ]]; then
+    if [[ "$phase" == remaining ]]; then
       shift
       limit=$((20 - $#))
       for id in "$@"; do filter+=" AND id<>'$(lease_q "$id")'"; done
     fi
+    (( limit > 0 )) || return 0
+    # Snapshot non-session and session rows upfront before any fallback_session mutation:
+    # non-session channels (ticket/log) are never starved or delayed by session pacing/cap,
+    # and session rows converted to ticket via fallback_session stay queued for the next pass.
+    local other_rows session_rows
+    other_rows="$(lease_sql "SELECT id FROM outbox WHERE status='pending' $filter AND target_kind<>'session' AND next_attempt_at <= strftime('%Y-%m-%dT%H:%M:%SZ','now') ORDER BY kind='failed' DESC, created_at LIMIT $limit;")"
+    session_rows="$(lease_sql "SELECT id FROM outbox WHERE status='pending' $filter AND target_kind='session' AND next_attempt_at <= strftime('%Y-%m-%dT%H:%M:%SZ','now') ORDER BY kind='failed' DESC, created_at LIMIT $limit;")"
+    if [[ -n "$other_rows" ]]; then
+      while read -r id; do
+        [[ -n "$id" ]] || continue
+        _deliver_outbox_row "$id" "$phase" "$pace_ms" "$max_sessions"
+      done <<<"$other_rows"
+    fi
+    if [[ -n "$session_rows" ]]; then
+      while read -r id; do
+        [[ -n "$id" ]] || continue
+        _deliver_outbox_row "$id" "$phase" "$pace_ms" "$max_sessions"
+      done <<<"$session_rows"
+    fi
   fi
-  rows="$(lease_sql "SELECT id FROM outbox WHERE status='pending' $filter AND next_attempt_at <= strftime('%Y-%m-%dT%H:%M:%SZ','now') ORDER BY kind='failed' DESC, created_at LIMIT $limit;")"
-  [[ -n "$rows" ]] || return 0
-  while read -r id; do
-    [[ -n "$id" ]] || continue
-    if [[ "$phase" == ready-session ]]; then
-      early_ids+=("$id")
-    fi
-    IFS=$'\t' read -r tid kind tkind target attempts < <(lease_sql -separator $'\t' "SELECT transport_id,kind,target_kind,target,attempts FROM outbox WHERE id='$(lease_q "$id")';")
-    body="$(lease_sql "SELECT body FROM outbox WHERE id='$(lease_q "$id")';")"
-    # 会话投递截止：显式降级面板，给面板独立投递窗口；不能直接无声 expired。
-    if [[ "$(lease_sql "SELECT CASE WHEN deadline < strftime('%Y-%m-%dT%H:%M:%SZ','now') THEN 1 ELSE 0 END FROM outbox WHERE id='$(lease_q "$id")';")" == 1 ]]; then
-      if [[ "$tkind" == session ]]; then
-        fallback_session "$id" "session callback deadline → ticket"; continue
-      fi
-      lease_tx <<SQL || true
-BEGIN IMMEDIATE; UPDATE outbox SET status='expired', last_error='deadline' WHERE id='$(lease_q "$id")'; COMMIT;
-SQL
-      wlog "outbox $id 过 deadline → expired(target=$tkind:$target)"; continue
-    fi
-    case "$tkind" in
-      session)
-        deliver_session "$id" "$tid" "$target" "$body" "$attempts" ;;
-      ticket) deliver_ticket "$id" "$tid" "$target" "$body" "$attempts" ;;
-      log) mark_delivered_log "$id" "$body" ;;
-    esac
-  done <<<"$rows"
+  if (( _outbox_session_deferred > 0 )); then
+    wlog "outbox session 注入已达本 tick 上限(${max_sessions})，顺延 ${_outbox_session_deferred} 条待下 tick 投递"
+  fi
 }
 
 mark_delivered_log() {
@@ -1715,6 +1810,7 @@ SQL
 
 deliver_session() { # <id> <tid> <session_key> <body> <attempts>   (P2)
   local id="$1" tid="$2" sk="$3" body="$4" attempts="$5" lid uid agent sid secret code resp
+  _last_session_delivery_outcome="error"
   lid="$(lease_sql "SELECT lease_id FROM outbox WHERE id='$(lease_q "$id")';")"
   uid="$(lease_any_field "$lid" owner_uid)"; agent="${sk#agent:}"; agent="${agent%%:*}"; sid="${sk##*:}"
   local payload
@@ -1724,21 +1820,24 @@ deliver_session() { # <id> <tid> <session_key> <body> <attempts>   (P2)
   if [[ "$scoped" == 1 ]]; then
     payload="$(jq -c '.deliveryVersion=1' <<<"$payload")"
   fi
-  resp="$(lease_callback_post "" "$payload" 2>&1)" || { retry_later "$id" "$attempts" "callback: ${resp:0:200}"; return; }
+  resp="$(lease_callback_post "" "$payload" 2>&1)" || { _last_session_delivery_outcome="retry"; retry_later "$id" "$attempts" "callback: ${resp:0:200}"; return; }
   code="${resp##*$'\n'}"; resp="${resp%$'\n'*}"
   local kind reason
   kind="$(printf '%s' "$resp" | jq -r '.kind // empty' 2>/dev/null || true)"
   reason="$(printf '%s' "$resp" | jq -r '.reason // empty' 2>/dev/null || true)"
   case "$code:$kind" in
     200:superseded)
+      _last_session_delivery_outcome="superseded"
       [[ "$scoped" == 1 ]] || return
       lease_sql "UPDATE outbox SET status='expired',last_error='superseded:action' WHERE id='$(lease_q "$id")' AND status='pending' AND target_kind='session';" ;;
     200:injected)
       lease_tx <<SQL || true
 BEGIN IMMEDIATE; UPDATE outbox SET status='delivered', delivered_at='$(lease_now)', attempts=attempts+1 WHERE id='$(lease_q "$id")' AND status='pending' AND target_kind='session'; COMMIT;
 SQL
+      _last_session_delivery_outcome="injected"
       wlog "outbox $id → session $sid injected" ;;
     200:in_flight)
+      _last_session_delivery_outcome="in_flight"
       # Never interrupt an active turn. Retry on the next ordinary 30s tick,
       # not after two or three ticks. The per-tick exclusion also covers slow CI.
       lease_tx <<SQL || true
@@ -1746,14 +1845,18 @@ BEGIN IMMEDIATE; UPDATE outbox SET next_attempt_at=strftime('%Y-%m-%dT%H:%M:%SZ'
 SQL
       ;;
     200:gone)
+      _last_session_delivery_outcome="gone"
       fallback_session "$id" "session gone → ticket" ;;
     200:failed)
+      _last_session_delivery_outcome="failed"
       case "$reason" in
         previously_failed|manual_hold|immutable_conflict|invalid_payload|MODEL_SWITCH_*)
           fallback_session "$id" "session callback terminal ($reason) → ticket" ;;
         *) retry_later "$id" "$attempts" "http=$code kind=${kind:-?} ${resp:0:160}" ;;
       esac ;;
-    *) retry_later "$id" "$attempts" "http=$code kind=${kind:-?} ${resp:0:160}" ;;
+    *)
+      _last_session_delivery_outcome="retry"
+      retry_later "$id" "$attempts" "http=$code kind=${kind:-?} ${resp:0:160}" ;;
   esac
 }
 
@@ -1832,6 +1935,9 @@ main() {
   # The PR resolver can spend its full network budget on unrelated PRs.
   # Settle before it, with exactly the same survivor/policy checks and CAS.
   local -a early_ids=()
+  local _outbox_tick_scoped=1
+  local _outbox_session_injected=0
+  local _outbox_last_session_injected_ms=0
   if [[ "$(lease_sql "SELECT 1 FROM lease WHERE resource='$RESOURCE' AND status='registered' LIMIT 1;")" == 1 ]]; then
     settle_rides
   fi
