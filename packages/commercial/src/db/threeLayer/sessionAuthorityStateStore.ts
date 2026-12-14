@@ -497,6 +497,7 @@ export class PgSessionAuthorityStateStore {
            user_id, session_key, session_id, checkpoint_generation,
            placement_epoch, mode, anchor_seq, source_engine, summary, instructions
          ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+         ON CONFLICT (user_id, session_key, checkpoint_generation) DO NOTHING
          RETURNING checkpoint_generation, created_at`,
         [
           uid,
@@ -511,7 +512,34 @@ export class PgSessionAuthorityStateStore {
           input.instructions ?? null,
         ],
       )
-      const row = insertRes.rows[0]!
+      let row = insertRes.rows[0]
+      if (!row) {
+        // READ COMMITTED needs a new statement to see a concurrent winner. Never
+        // update on replay: the original timestamp and even a later ACK must survive.
+        const replay = await client.query<CheckpointRow>(
+          `SELECT session_key, session_id, checkpoint_generation, placement_epoch, mode,
+                  anchor_seq, source_engine, summary, instructions, acked_by_turn_key,
+                  acked_at, created_at
+             FROM session_rolling_checkpoints
+            WHERE user_id = $1 AND session_key = $2 AND checkpoint_generation = $3
+            FOR SHARE`,
+          [uid, key, generation],
+        )
+        const prior = replay.rows[0]
+        if (!prior) throw new Error('AUTHORITY_CHECKPOINT_REPLAY_ROW_MISSING')
+        if (
+          prior.session_id !== sessionId ||
+          Number(prior.placement_epoch) !== expectedEpoch ||
+          prior.mode !== input.mode ||
+          Number(prior.anchor_seq) !== input.anchorSeq ||
+          prior.source_engine !== input.sourceEngine ||
+          prior.summary !== summary ||
+          prior.instructions !== (input.instructions ?? null)
+        ) {
+          throw new Error('CHECKPOINT_GENERATION_PAYLOAD_MISMATCH')
+        }
+        row = prior
+      }
       return Object.freeze({
         checkpointGeneration: String(row.checkpoint_generation),
         createdAtMs: Date.parse(toIsoString(row.created_at)),

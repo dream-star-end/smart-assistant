@@ -324,6 +324,12 @@ class InMemoryThreeLayerPgPool implements PgTransactionPool {
     // ── session_rolling_checkpoints ──
     if (sql.startsWith('INSERT INTO session_rolling_checkpoints')) {
       const key = `${params[0]}::${params[1]}::${params[3]}`
+      if (db.checkpoints.has(key)) {
+        if (sql.includes('ON CONFLICT (user_id, session_key, checkpoint_generation) DO NOTHING')) {
+          return { rows: [], rowCount: 0 }
+        }
+        throw Object.assign(new Error('duplicate checkpoint'), { code: '23505' })
+      }
       const now = this.nowIso(db)
       const row: Record<string, unknown> = {
         user_id: String(params[0]),
@@ -350,6 +356,13 @@ class InMemoryThreeLayerPgPool implements PgTransactionPool {
     if (sql.includes('FROM session_rolling_checkpoints') && sql.startsWith('SELECT')) {
       const uid = String(params[0])
       const sKey = String(params[1])
+      if (sql.includes('checkpoint_generation = $3')) {
+        const row = db.checkpoints.get(`${uid}::${sKey}::${params[2]}`)
+        if (!row || (sql.includes('acked_at IS NULL') && row.acked_at !== null)) {
+          return { rows: [], rowCount: 0 }
+        }
+        return { rows: [{ ...row }], rowCount: 1 }
+      }
       const hasEpochFilter = sql.includes('placement_epoch = $3')
       const expectedEpoch = hasEpochFilter ? Number(params[2]) : undefined
       const rows = [...db.checkpoints.values()]
@@ -740,6 +753,32 @@ describe('OCV5-890 Wave 1B: PgSessionAuthorityStateStore', () => {
     assert.equal(rebuilt.tier, 'tape_rebuilt')
     assert.equal(rebuilt.checkpointGeneration, cp.checkpointGeneration)
     assert.equal(rebuilt.degradedReason, 'engine_switched')
+  })
+
+  it('replays the exact generation after lost responses, including an already consumed row', async () => {
+    const store = new PgSessionAuthorityStateStore(new InMemoryThreeLayerPgPool())
+    const input = {
+      userId: 10, sessionKey: 'sess-replay', sessionId: 'id', checkpointGeneration: 'g1',
+      expectedPlacementEpoch: 1, mode: 'anchored_v2', sourceEngine: 'codex',
+      anchorSeq: 7, summary: 'original', instructions: 'next',
+    } as const
+    const first = await store.saveRollingCheckpoint(input)
+    assert.deepEqual(await store.saveRollingCheckpoint(input), first)
+    assert.equal(await store.ackRollingCheckpoint({
+      userId: 10, sessionKey: input.sessionKey, checkpointGeneration: 'g1', consumedByTurnKey: 'turn-1',
+    }), true)
+    await store.saveRollingCheckpoint({ ...input, checkpointGeneration: 'g2', summary: 'later' })
+    assert.deepEqual(await store.saveRollingCheckpoint(input), first)
+    for (const change of [
+      { summary: 'changed' }, { instructions: 'different' }, { sessionId: 'other' },
+      { anchorSeq: 8 }, { sourceEngine: 'ccb' as const }, { mode: 'native_handoff' as const },
+    ]) {
+      await assert.rejects(store.saveRollingCheckpoint({ ...input, ...change }), /CHECKPOINT_GENERATION_PAYLOAD_MISMATCH/)
+    }
+    const saved = await store.getRollingCheckpointByGeneration(10, input.sessionKey, 'g1', { includeAcked: true })
+    assert.equal(saved?.ackedByTurnKey, 'turn-1')
+    assert.equal(saved?.summary, 'original')
+    assert.equal((await store.peekRollingCheckpoint(10, input.sessionKey))?.checkpointGeneration, 'g2')
   })
 
   it('enforces placement epoch on saveRollingCheckpoint and generation CAS on ackRollingCheckpoint', async () => {
