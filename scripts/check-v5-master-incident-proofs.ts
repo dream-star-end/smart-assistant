@@ -223,6 +223,25 @@ export const MASTER_INCIDENT_PROOFS: readonly Proof[] = [
       'OCV5-1264: solo and swarm switch generations before dispatch while busy lanes stay fenced',
     ],
   },
+  {
+    incident: 'INC-20261214-AUTHORITY-WRITEBACK', slug: 'inc-20261214-authority-writeback', db: false,
+    file: 'packages/gateway/src/__tests__/authorityWriteback.test.ts',
+    cases: [
+      'a cold map and repeated saves cannot swamp an active turn or lose the tail',
+      'live checkpoint and durable replay share one write, and a failed send stays durable',
+      'a transport timeout pauses cold work, never ACKs unsent heads and leaves the live lane open',
+      'a queued key can become active and an authorized migration cancels an old queued head',
+      'live retries only a current timeout, never a permanent rejection or an outdated rev',
+      'a late checkpoint receipt cannot clear different pending bytes of the same generation',
+    ],
+  },
+  {
+    incident: 'INC-20261214-AUTHORITY-WRITEBACK', slug: 'inc-20261214-checkpoint-receipt', db: false,
+    file: 'packages/commercial/src/db/__tests__/threeLayerStateStore.test.ts',
+    cases: [
+      'replays the exact generation after lost responses, including an already consumed row',
+    ],
+  },
 ]
 
 function fail(message: string): never {
