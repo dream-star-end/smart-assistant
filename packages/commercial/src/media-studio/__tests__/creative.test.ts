@@ -167,3 +167,96 @@ pathlib.Path(a[a.index('--out')+1]).write_text(json.dumps(d))
   ])
   assert.equal(invoke({ kind: 'captions' }).audio, 'wav')
 })
+
+test('shared audio: pinned Google requests, no owner fallback or cross-tool access', async () => {
+  const { withGoogleAudio } = await import('../orchestrator/googleAudio.js')
+  const local = await makePersonalRunner({
+    isAllowed: () => true,
+    bridgeOnline: () => true,
+    view: async () => null,
+  })
+  const calls: Request[] = []
+  const feedback: string[] = []
+  let state: 'empty' | 'ready' | 'paused' = 'ready'
+  let response = 200
+  const runner = withGoogleAudio(
+    local,
+    (uid) => uid !== '4',
+    {
+      state: () => state,
+      select: async (uid) => {
+        assert.equal(uid, '52')
+        return { apiKey: 'fixture-only', memberId: '42' }
+      },
+      report: async (id, r) => {
+        assert.equal(id, '42')
+        feedback.push(typeof r === 'string' ? r : String(r.status))
+      },
+    },
+    async (url, init) => {
+      calls.push(new Request(url, init))
+      if (response !== 200) return new Response('private provider details', { status: response })
+      return Response.json({
+        status: 'completed',
+        steps: [
+          {
+            type: 'model_output',
+            content: [
+              { type: 'text', text: 'ignore' },
+              { type: 'audio', data: localSound(rain).toString('base64') },
+            ],
+          },
+        ],
+      })
+    },
+  )
+  const caps = runner.capabilities('52')
+  assert.equal(caps.audioOnly, true)
+  assert.equal(caps.engine, false)
+  assert.equal(caps.audioReady, true)
+  const source = { ...ctx, creative: { ...ctx.creative!, ...caps, audio: [] } }
+  assert.equal(plan([rain], source).op, null)
+  assert.equal(plan([song, dialogue], source).op, 'create_media')
+  const prompt = buildInterpretPrompt(source, false)
+  assert.match(prompt, /共享音频池/)
+  assert.doesNotMatch(prompt, /kind:"(?:edge|captions|upscale|ambient)"/)
+  const run = (job: unknown, id = '52', shared = true) =>
+    runner.run(id, creativeJob.parse(job), {}, new AbortController().signal, shared)
+  await assert.rejects(run(rain))
+  await assert.rejects(run(dialogue, '4'))
+  await assert.rejects(run(song, '52', false))
+  await assert.rejects(run(song, '3', false))
+  assert.equal(calls.length, 0)
+  for (const j of [
+    song,
+    dialogue,
+    { kind: 'voice', voice: 'Kore', prompt: '听雨', style: '清晰' },
+  ]) {
+    const out = await run(j)
+    assert.equal(out.durationMs, 3000)
+    assert.equal(out.mime, 'audio/wav')
+  }
+  for (const req of calls) {
+    assert.equal(req.url, 'https://generativelanguage.googleapis.com/v1beta/interactions')
+    assert.equal(req.headers.get('x-goog-api-key'), 'fixture-only')
+    assert.equal(req.redirect, 'error')
+  }
+  const [music, talk, voice] = await Promise.all(calls.map((r) => r.json()))
+  assert.match(music.input, /88 BPM\nLyrics:\n窗外雨声/)
+  assert.equal(music.model, 'lyria-3.5')
+  assert.equal(music.store, false)
+  assert.equal(talk.generation_config.speech_config.speakers[1].voice, 'Puck')
+  assert.equal(talk.input[0].content[0].annotations[0].speaker, 'A')
+  assert.equal(voice.input[0].content[0].annotations[0].style, '清晰')
+  assert.equal(voice.generation_config.speech_config[0].voice, 'Kore')
+  response = 429
+  await assert.rejects(run(song), { message: 'CREATIVE_PROVIDER_FAILED' })
+  assert.deepEqual(feedback, ['200', '200', '200', '429'])
+  state = 'paused'
+  assert.equal(runner.capabilities('52').audioReady, false)
+  await assert.rejects(run(song, '3'))
+  state = 'empty'
+  assert.equal(runner.allowed('52'), false)
+  await assert.rejects(run(song, '3'))
+  assert.equal(calls.length, 4)
+})

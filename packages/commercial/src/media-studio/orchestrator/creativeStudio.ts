@@ -1,3 +1,4 @@
+import { reserveAudio } from './googleAudio.js'
 import { randomUUID } from 'node:crypto'
 import { readFile } from 'node:fs/promises'
 import type { Pool, PoolClient } from 'pg'
@@ -15,6 +16,7 @@ import {
   creativePlan,
   creativeProviders,
   creativeRequest,
+  googleJob,
   jobTitle,
   placeRequest,
 } from './creativeContract.js'
@@ -31,7 +33,12 @@ const gone = () => new HttpError(404, 'STUDIO_FLOW_GONE', 'media not found')
 const conflict = () => new HttpError(409, 'STUDIO_BAD_TRANSITION', 'project cannot take work now')
 function requireRunner(runner: CreativeRunner | undefined, uid: string, job?: CreativeJob) {
   if (!runner?.allowed(uid)) throw unavailable()
-  const cap = runner.capabilities()
+  const cap = runner.capabilities(uid)
+  if (job && cap.sharedAudio && googleJob(job)) {
+    if (!cap.audioReady) throw unavailable()
+    return runner
+  }
+  if (job && cap.audioOnly) throw unavailable()
   if (
     job &&
     (job.kind === 'sfx'
@@ -111,20 +118,29 @@ export async function creativeInputs(
   uid: string,
   shotId?: string | null,
 ): Promise<CreativeInputs> {
+  const cap = runner.capabilities(uid)
   const rows = (await lookup(pool, project, uid)).filter(
     (r) => !shotId || !r.shot || r.shot === shotId,
   )
   return {
     labels: Object.fromEntries(rows.map((r) => [r.id, r.label.slice(0, 48)])),
-    sfx: runner.capabilities().sfx,
-    audio: rows
-      .filter((r) => r.type !== 'bible' && audio(r))
-      .map((r) => r.id)
-      .slice(0, 32),
-    video: rows
-      .filter((r) => r.job && r.mime.startsWith('video/'))
-      .map((r) => r.id)
-      .slice(0, 32),
+    sfx: cap.sfx,
+    audioOnly: cap.audioOnly,
+    sharedAudio: cap.sharedAudio,
+    audioReady: cap.audioReady,
+    audio: cap.audioOnly
+      ? []
+      : rows
+          .filter((r) => r.type !== 'bible' && audio(r))
+          .map((r) => r.id)
+          .slice(0, 32),
+    video:
+      cap.audioOnly || cap.pooled
+        ? []
+        : rows
+            .filter((r) => r.job && r.mime.startsWith('video/'))
+            .map((r) => r.id)
+            .slice(0, 32),
     images: rows
       .filter(
         (r) =>
@@ -153,7 +169,7 @@ export async function queueCreative(
   const parsed = creativeRequest.safeParse(body)
   if (!parsed.success) throw invalid()
   const { job, requestId } = parsed.data
-  requireRunner(deps?.creative, uid, job)
+  const runner = requireRunner(deps?.creative, uid, job)
   const p = await lock(c, uid, project, job.shotId)
   const prev = await c.query<{ id: string; same: boolean }>(
     `SELECT id::text,meta->'job'=$4::jsonb AS same FROM studio_assets WHERE project_id=$1 AND user_id=$2 AND meta->>'source'='director_tools' AND meta->>'requestId'=$3`,
@@ -174,6 +190,9 @@ export async function queueCreative(
   )
   if ((active.rowCount ?? 0) >= MAX_INFLIGHT_PER_PROJECT)
     throw new HttpError(409, 'STUDIO_FLOW_LIMIT', 'project queue full')
+  const sharedAudio = googleJob(job) && runner.capabilities(uid).sharedAudio === true
+  if (sharedAudio !== (parsed.data.sharedAudio === true)) throw unavailable()
+  if (sharedAudio) await reserveAudio(c, uid)
   await sourceFor(c, project, uid, job)
   const assetId = randomUUID()
   const takeId = randomUUID()
@@ -190,7 +209,7 @@ export async function queueCreative(
   await enqueueStudioTask(c, {
     projectId: project,
     kind: 'creative',
-    payload: { assetId, takeId },
+    payload: { assetId, takeId, ...(sharedAudio ? { sharedAudio: true } : {}) },
     idempotencyKey: `creative:${takeId}`,
     reservedCredits: 0n,
   })
@@ -235,7 +254,7 @@ export async function runCreative(deps: ExecuteDeps, task: StudioTask, signal: A
     source.durationMs = src.duration ?? undefined
   }
   signal.throwIfAborted()
-  const out = await runner.run(uid, job, source, signal)
+  const out = await runner.run(uid, job, source, signal, task.payload.sharedAudio === true)
   signal.throwIfAborted()
   const blob = out.bytes
     ? await deps.blobs.put({
@@ -333,6 +352,7 @@ export async function queueDirectorPlan(
   id: string,
   args: unknown,
   quotes: unknown,
+  sharedAudio = false,
 ) {
   const { jobs } = creativePlan.parse(args)
   if (!Array.isArray(quotes) || quotes.length !== jobs.length) throw invalid()
@@ -354,6 +374,7 @@ export async function queueDirectorPlan(
         : await queueCreative(c, deps, uid, project, {
             requestId: randomUUID(),
             confirmed: true,
+            ...(sharedAudio && googleJob(j) ? { sharedAudio: true } : {}),
             job: j,
           })
     assets.push(r.assetId)

@@ -152,8 +152,9 @@ export default function AccountsPage() {
   const snapshot = data?.snapshot ?? null;
   const pools = data?.pools ?? null;
   const keyServices = (pools?.pools ?? []).filter((p) => p.accepts_api_keys).map((p) => p.service);
+  const audioPool = keyMembersOf(pools, "google-audio");
   const otherPools = (pools?.pools ?? []).filter(
-    (p) => !ACCOUNT_SERVICES.has(p.service) && (p.members.length > 0 || p.accepts_api_keys),
+    (p) => p.service !== "google-audio" && !ACCOUNT_SERVICES.has(p.service) && (p.members.length > 0 || p.accepts_api_keys),
   );
   const [addKeyFor, setAddKeyFor] = useState<string | null | undefined>(undefined);
 
@@ -518,6 +519,9 @@ export default function AccountsPage() {
       ) : (
         <div className="flex flex-col gap-6">
           {!provider && pools?.google_flow && <FlowPoolSection view={pools.google_flow} refresh={refresh} />}
+          {!provider && audioPool && (
+            <PoolSection pool={audioPool} loading={loading && !data} onAdd={setAddKeyFor} onToggle={togglePoolMember} />
+          )}
           {PROVIDER_SECTIONS.filter((section) => !provider || provider === section.id).map((section) => {
             const sectionRows = rows.filter((row) => row.provider === section.id);
             const hidden = hiddenColumnsForSection(section.id);

@@ -335,3 +335,18 @@ test("Flow: service account is opt-in, login failure stays open, activation and 
   fireEvent.click(await within(section).findByRole("button", { name: "暂停接单" }));
   expect(adminSend).toHaveBeenLastCalledWith("PATCH", "/pools/google-flow", { slot: 1, active: false });
 });
+
+test("Google audio has a dedicated add-key path separate from Flow sign-in", async () => {
+  const audio = { service: "google-audio", accepts_api_keys: true, members: [],
+    counts: { active: 0, cooldown: 0, disabled: 0, total: 0 } };
+  const get = adminGet.getMockImplementation()!;
+  adminGet.mockImplementation(async (path: string) =>
+    path === "/pools" ? { ...POOLS, pools: [...POOLS.pools, audio] } : get(path),
+  );
+  renderPage(<ServicePoolsPage />);
+  const section = await screen.findByTestId("pool-google-audio");
+  expect(section.textContent).toContain("不消耗 Flow 积分");
+  fireEvent.click(within(section).getByRole("button", { name: /添加 key/ }));
+  expect((await screen.findByRole("dialog")).textContent).toContain("Google 音频");
+  expect(adminSend).not.toHaveBeenCalled();
+});

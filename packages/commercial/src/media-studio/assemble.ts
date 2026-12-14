@@ -1,3 +1,11 @@
+import {
+  apiKeyPoolHasActive,
+  apiKeyPoolHasMembers,
+  selectApiKey,
+  reportApiKeyOutcome,
+} from '../account-pool/apiKeyPool.js'
+import { classifyHttpOutcome } from '../account-pool/policy/outcome.js'
+import { AUDIO_POOL, withGoogleAudio, type AudioPool } from './orchestrator/googleAudio.js'
 import { makePersonalRunner } from './orchestrator/creativeRunner.js'
 // OCV5-591 media studio — build the browser API deps and the GC tick from config (kept out of
 // index.ts). Off unless OC_STUDIO_ENABLED=1; a failed start leaves the feature off instead of
@@ -25,6 +33,25 @@ import type { StudioHttpDeps } from './http.js'
 import { BUILTIN_ADAPTERS, type BuiltinAdapterDeps } from './providers/adapters/index.js'
 import { createProviderRegistry, parseProviderConfig } from './providers/registry.js'
 import { StudioStore } from './store.js'
+
+export const studioAudioPool: AudioPool = {
+  state: () =>
+    apiKeyPoolHasActive(AUDIO_POOL)
+      ? 'ready'
+      : apiKeyPoolHasMembers(AUDIO_POOL)
+        ? 'paused'
+        : 'empty',
+  select: (uid) => selectApiKey(AUDIO_POOL, `studio:${uid}`, undefined, { userId: uid }),
+  report: (id, result) =>
+    reportApiKeyOutcome(
+      id,
+      result === 'network'
+        ? { kind: 'network' }
+        : result === 'format'
+          ? { kind: 'upstream_error', detail: 'audio_format' }
+          : classifyHttpOutcome(result.status, result.headers, new Date()),
+    ),
+}
 
 export const STUDIO_DEFAULT_ROOT = '/var/lib/openclaude-v5/studio'
 
@@ -126,10 +153,14 @@ export async function createStudioFromConfig(
     void compose
       .sweepStale()
       .catch((err) => log.warn('studio_compose_sweep_failed', { err: err as Error }))
-  const creative =
-    services.personalStudio && services.flowHub
-      ? await makePersonalRunner(services.flowHub, cfg.ELEVENLABS_API_KEY)
-      : undefined
+  const hub = services.personalStudio && services.flowHub
+  const creative = hub
+    ? withGoogleAudio(
+        await makePersonalRunner(hub, cfg.ELEVENLABS_API_KEY),
+        (uid) => hub.isAllowed(uid),
+        studioAudioPool,
+      )
+    : undefined
   return {
     access,
     store: new StudioStore(pool),

@@ -95,6 +95,15 @@ export const fees = {
   captions: 'Gemini STT · 上传所选音频到 Google，使用个人 API 额度',
   upscale: 'Google Flow · 直接使用个人账号，4K 会消耗 Flow 积分',
 }
+export function googleTool(kind: Tool) {
+  return kind === 'music' || kind === 'voice' || kind === 'dialogue'
+}
+export function feeFor(kind: Tool, shared?: boolean | null) {
+  if (!shared || !googleTool(kind)) return fees[kind]
+  return kind === 'music'
+    ? 'Lyria · 发送描述与歌词到 Google，使用共享音频池'
+    : 'Gemini TTS · 发送台词到 Google，使用共享音频池'
+}
 export function creativeSrt(asset: CreativeAsset) {
   const stamp = (t: number) =>
     new Date(Math.round(t * 1000)).toISOString().slice(11, 23).replace('.', ',')

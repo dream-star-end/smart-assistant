@@ -7,7 +7,8 @@ import {
   type Tool,
   creativeSrt,
   creativeTake,
-  fees,
+  feeFor,
+  googleTool,
   isCreative,
   placements,
   tools,
@@ -306,16 +307,21 @@ export function StudioCreative(
             label: `${t.ownerKind === 'music' ? '配乐' : (view.lines.find((l) => l.id === t.ownerId)?.text ?? '台词')} · v${t.version}`,
           })),
       ]
+  const shared = !!cap.sharedAudio && googleTool(kind)
   const blocked =
-    kind === 'sfx'
-      ? !cap.sfx
-      : video
-        ? !cap.upscale
-        : kind === 'edge'
-          ? !cap.edge
-          : kind === 'ambient'
-            ? false
-            : !cap.engine
+    cap.audioOnly && !googleTool(kind)
+      ? true
+      : shared
+        ? !cap.audioReady
+        : kind === 'sfx'
+          ? !cap.sfx
+          : video
+            ? !cap.upscale
+            : kind === 'edge'
+              ? !cap.edge
+              : kind === 'ambient'
+                ? false
+                : !cap.engine
   const badDialogue =
     kind === 'dialogue' && (voice === voice2 || !/^A:/m.test(text) || !/^B:/m.test(text))
   const disabled =
@@ -374,7 +380,13 @@ export function StudioCreative(
     setError('')
     setBusy(true)
     try {
-      const result = await studioApi.createMedia(auth, view.project.id, job, retry.current.id)
+      const result = await studioApi.createMedia(
+        auth,
+        view.project.id,
+        job,
+        retry.current.id,
+        shared,
+      )
       if (auth.snapshot().epoch !== epoch) return
       retry.current = null
       setHistory(true)
@@ -390,7 +402,7 @@ export function StudioCreative(
   return (
     <div className="smx">
       <div className="flex items-center justify-between">
-        <strong>{history ? '创作记录' : '声音、字幕与超分'}</strong>
+        <strong>{history ? '创作记录' : cap.audioOnly ? '音乐与配音' : '声音、字幕与超分'}</strong>
         <button className="st-btn st-btn-sm" type="button" onClick={() => setHistory(!history)}>
           {history ? '＋ 新建创作' : `查看记录 · ${results.length}`}
         </button>
@@ -410,34 +422,39 @@ export function StudioCreative(
           <details className="sf-settings" open={!seed?.kind}>
             <summary>创作类型 · {tools[kind]}</summary>
             <div className="sfc-mode-grid">
-              {(Object.keys(tools) as Tool[]).map((k) => (
-                <button
-                  className="sfc-pill sfc-mode-btn"
-                  key={k}
-                  type="button"
-                  aria-pressed={kind === k}
-                  onClick={() => {
-                    setKind(k)
-                    setError('')
-                    setSource('')
-                  }}
-                >
-                  {tools[k]}
-                </button>
-              ))}
+              {(Object.keys(tools) as Tool[])
+                .filter((k) => !cap.audioOnly || googleTool(k))
+                .map((k) => (
+                  <button
+                    className="sfc-pill sfc-mode-btn"
+                    key={k}
+                    type="button"
+                    aria-pressed={kind === k}
+                    onClick={() => {
+                      setKind(k)
+                      setError('')
+                      setSource('')
+                    }}
+                  >
+                    {tools[k]}
+                  </button>
+                ))}
             </div>
           </details>
           {(kind === 'music' || kind === 'voice' || kind === 'dialogue') && (
             <div className="st-cap">
-              {kind === 'music' ? 'Google Lyria · 音乐' : 'Google Gemini TTS · 语音'} · 使用个人 API
-              额度，不走 Flow 共享池。
+              {shared
+                ? 'Google 共享音频池 · 每人 24 小时最多 10 条，不消耗 Flow 积分。'
+                : '使用个人 Google API 额度，不走 Flow 共享池。'}
             </div>
           )}
           {blocked && (
             <output>
-              {kind === 'sfx'
-                ? '未配置 ElevenLabs。也可选择「环境音」，本地生成雨声、海浪等。'
-                : '服务未连接，请刷新服务后再试。'}
+              {shared
+                ? '共享音频池暂不可用。请稍后刷新，或联系管理员检查服务池。'
+                : kind === 'sfx'
+                  ? '未配置 ElevenLabs。也可选择「环境音」，本地生成雨声、海浪等。'
+                  : '服务未连接，请刷新服务后再试。'}
             </output>
           )}
           {src && (
@@ -615,7 +632,7 @@ export function StudioCreative(
           )}
           <Target view={view} value={shot} onChange={setShot} />
           <div className="sfc-footer">
-            <small>{fees[kind]}。结果先保存到项目，采用后才进入时间轴。</small>
+            <small>{feeFor(kind, shared)}。结果先保存到项目，采用后才进入时间轴。</small>
             {error && <span role="alert">{error}</span>}
             <button
               className="sfc-submit"

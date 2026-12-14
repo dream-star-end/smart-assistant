@@ -490,6 +490,7 @@ export function StudioWorkspace(props: Props) {
                   flow: flow.enabled ? openFlow : undefined,
                   visual: flow.visual,
                   creative: !!providers.creative,
+                  audioOnly: providers.creative?.audioOnly,
                   inspect,
                   upload: () => fileInput.current?.click(),
                   note: () => {
@@ -695,6 +696,7 @@ export function StudioWorkspace(props: Props) {
             onClose={closeDirector}
             focusSeq={focusSeq}
             toolsEnabled={!!providers.creative}
+            audioOnly={providers.creative?.audioOnly}
             visualEnabled={flow.visual}
             onFlow={flow.enabled ? openFlow : undefined}
             briefOpen={page === 'brief'}

@@ -362,7 +362,11 @@ export async function runInterpret(
     try {
       const jobs = interpretation.args.jobs
       const quotes = directorQuotes(deps, p.user_id, jobs)
-      Object.assign(interpretation, { quotes, explanation: describePlan(jobs) })
+      Object.assign(interpretation, {
+        quotes,
+        sharedAudio: ctx.creative?.sharedAudio,
+        explanation: describePlan(jobs),
+      })
     } catch {
       interpretation = {
         op: null,

@@ -82,7 +82,9 @@ async function describeProvidersResponse(
   const directorModels = studio.directorModels
     ? await studio.directorModels(user).catch(() => undefined)
     : undefined
-  const creative = studio.creative?.allowed(user.id) ? studio.creative.capabilities() : undefined
+  const creative = studio.creative?.allowed(user.id)
+    ? studio.creative.capabilities(user.id)
+    : undefined
   return {
     ...base,
     ...(directorModels ? { directorModels } : {}),

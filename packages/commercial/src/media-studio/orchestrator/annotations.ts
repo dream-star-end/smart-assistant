@@ -268,6 +268,7 @@ export function makeAnnotationApi(
             id,
             a.interpretation.args,
             a.interpretation.quotes,
+            a.interpretation.sharedAudio === true,
           )
           return a.project_id
         }
