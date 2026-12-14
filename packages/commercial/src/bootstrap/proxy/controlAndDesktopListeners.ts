@@ -48,6 +48,7 @@ import {
   handleDesktopTokenRefresh,
 } from "../../http/desktopEnroll.js";
 import {
+  type DesktopTlsListener,
   makeDesktopRequestVerifier,
   startDesktopTlsListener,
 } from "../../http/desktopTlsListener.js";
@@ -89,9 +90,18 @@ export function startDesktopTlsListenerInBackground(args: {
     sharedProxyFallback,
   } = shared;
 
+  const desktopTlsAbort = new AbortController();
+  let desktopTlsListener: DesktopTlsListener | null = null;
+  deps.setDesktopTlsClose(async () => {
+    desktopTlsAbort.abort();
+    const active = desktopTlsListener;
+    desktopTlsListener = null;
+    if (active) await active.close();
+  });
+
   void (async () => {
     const deskFlags = await getDesktopFlagSnapshot();
-    if (!deskFlags.assembled) return;
+    if (!deskFlags.assembled || desktopTlsAbort.signal.aborted) return;
     const deskRepo = createPgDesktopIdentityRepo();
     const deskVerify = makeDesktopRequestVerifier(deskRepo);
     const deskIdentity = makeDesktopIdentityStrategy({
@@ -142,6 +152,8 @@ export function startDesktopTlsListenerInBackground(args: {
     const listener = await startDesktopTlsListener({
       role: "master",
       allowRegister: true,
+      retryOnBusy: true,
+      signal: desktopTlsAbort.signal,
       handlers: {
         messages: deskMessages,
         tokenMint: (req, res) =>
@@ -185,7 +197,13 @@ export function startDesktopTlsListenerInBackground(args: {
       },
       identityRepo: deskRepo,
     });
-    if (listener) deps.setDesktopTlsClose(() => listener.close());
+    if (listener) {
+      if (desktopTlsAbort.signal.aborted) {
+        await listener.close();
+        return;
+      }
+      desktopTlsListener = listener;
+    }
   })().catch((err) => {
     rootLogger.warn("[commercial] desktop TLS listener not started", {
       err: (err as Error)?.message,
