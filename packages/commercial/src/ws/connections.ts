@@ -1,16 +1,16 @@
 /**
  * T-40 — 每用户 WS 连接管理。
  *
- * 规约(01-SPEC F-6.5,04-API §11):
- *   - 同用户最多 3 个并发 `/ws/chat` 连接
- *   - 开第 4 个 → **把最老的那个 kick 掉**(发 error frame + close 1008)
+ * 规约(01-SPEC F-6.5,04-API §11; 多端并存调整至 8):
+ *   - 同用户默认最多 8 个并发 `/ws/chat` 连接(网页多标签 + 桌面端 + 移动端并存)
+ *   - 超出上限 → **把最老的那个 kick 掉**(close 4505)
  *
  * 不用 Redis(同用户在同一 gateway 实例即可 — MVP 单机,后续多机再谈)。
  *
  * API 极小:`register / unregister`。关闭老连接用回调,避免本模块直接依赖 ws lib。
  */
 
-export const DEFAULT_MAX_PER_USER = 3;
+export const DEFAULT_MAX_PER_USER = 8;
 
 /** 连接被关闭的原因分类——决定 ws close code 与前端 UX 语义,**绝不合流**:
  *   - 'kick'    :同用户超额,踢最老连接(4505,前端提示关闭多余标签页);

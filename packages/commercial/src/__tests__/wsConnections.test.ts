@@ -29,8 +29,8 @@ function mkConn(
 }
 
 describe("ConnectionRegistry", () => {
-  test("默认 maxPerUser = 3", () => {
-    assert.equal(DEFAULT_MAX_PER_USER, 3);
+  test("默认 maxPerUser = 8（网页多标签 + 桌面端并存不互踢）", () => {
+    assert.equal(DEFAULT_MAX_PER_USER, 8);
   });
 
   test("constructor 拒绝 maxPerUser < 1", () => {
@@ -47,29 +47,32 @@ describe("ConnectionRegistry", () => {
     assert.equal(typeof unregister, "function");
   });
 
-  test("同用户开 4 条 → 最老的被 kick", () => {
+  test("同用户开满 8 条不互踢,开第 9 条 → 最老的被 kick", () => {
     const reg = new ConnectionRegistry();
-    const c1 = mkConn({ id: "c1", user_id: 100n, opened_at: 100 });
-    const c2 = mkConn({ id: "c2", user_id: 100n, opened_at: 200 });
-    const c3 = mkConn({ id: "c3", user_id: 100n, opened_at: 300 });
-    const c4 = mkConn({ id: "c4", user_id: 100n, opened_at: 400 });
+    const conns = Array.from({ length: 8 }, (_, idx) =>
+      mkConn({ id: `c${idx + 1}`, user_id: 100n, opened_at: (idx + 1) * 100 }),
+    );
+    for (const c of conns) {
+      const r = reg.register(c);
+      assert.equal(r.evicted.length, 0);
+    }
+    assert.equal(reg.count(100n), 8);
+    assert.equal(conns[0]!.closed.length, 0);
 
-    reg.register(c1);
-    reg.register(c2);
-    reg.register(c3);
-    const r4 = reg.register(c4);
+    const c9 = mkConn({ id: "c9", user_id: 100n, opened_at: 900 });
+    const r9 = reg.register(c9);
 
-    assert.equal(r4.evicted.length, 1);
-    assert.equal(r4.evicted[0]?.id, "c1");
-    assert.equal(c1.closed.length, 1);
-    assert.ok(c1.closed[0].includes("kicked"));
+    assert.equal(r9.evicted.length, 1);
+    assert.equal(r9.evicted[0]?.id, "c1");
+    assert.equal(conns[0]!.closed.length, 1);
+    assert.ok(conns[0]!.closed[0].includes("kicked"));
     // 超额挤出 = kick 语义(前端 4505 提示关多余标签页),绝不能与 shutdown 合流
-    assert.deepEqual(c1.causes, ["kick"]);
-    assert.equal(reg.count(100n), 3);
+    assert.deepEqual(conns[0]!.causes, ["kick"]);
+    assert.equal(reg.count(100n), 8);
   });
 
   test("opened_at 乱序插入,仍然踢最老的", () => {
-    const reg = new ConnectionRegistry();
+    const reg = new ConnectionRegistry({ maxPerUser: 3 });
     const c1 = mkConn({ id: "c1", user_id: 7n, opened_at: 500 });
     const c2 = mkConn({ id: "c2", user_id: 7n, opened_at: 100 }); // 这个才是最老
     const c3 = mkConn({ id: "c3", user_id: 7n, opened_at: 300 });
@@ -130,7 +133,7 @@ describe("ConnectionRegistry", () => {
   });
 
   test("被 kick 的连接,其 unregister 调用不应影响 registry", () => {
-    const reg = new ConnectionRegistry();
+    const reg = new ConnectionRegistry({ maxPerUser: 3 });
     const c1 = mkConn({ id: "c1", user_id: 1n, opened_at: 100 });
     const c2 = mkConn({ id: "c2", user_id: 1n, opened_at: 200 });
     const c3 = mkConn({ id: "c3", user_id: 1n, opened_at: 300 });
@@ -148,7 +151,7 @@ describe("ConnectionRegistry", () => {
   });
 
   test("close 回调抛错被吞掉", () => {
-    const reg = new ConnectionRegistry();
+    const reg = new ConnectionRegistry({ maxPerUser: 3 });
     const c1: Conn = {
       id: "bad",
       user_id: 1n,

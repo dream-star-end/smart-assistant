@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 
-import { PINNED_APP_ORIGIN } from '../src/security-policy.mjs'
+import { PINNED_APP_ORIGIN, ProfileOriginRegistry } from '../src/security-policy.mjs'
 import {
   findOpenClaudeUrlInArgv,
   parseOpenClaudeDeepLink,
@@ -115,5 +115,78 @@ test('parseOpenClaudeDeepLink rejects enroll callbacks with extra query, hash, p
     assert.equal(parsed.reason, reason, raw)
     assert.equal('enrollmentId' in parsed, false, raw)
     assert.equal('code' in parsed, false, raw)
+  }
+})
+
+test('parseOpenClaudeDeepLink routes semantic chat, settings, and new deep links against active profile', () => {
+  assert.deepEqual(parseOpenClaudeDeepLink('openclaude://chat/sess_123-ABC'), {
+    action: 'open',
+    targetUrl: `${PINNED_APP_ORIGIN}/s/sess_123-ABC`,
+  })
+  assert.deepEqual(parseOpenClaudeDeepLink('openclaude://settings'), {
+    action: 'open',
+    targetUrl: `${PINNED_APP_ORIGIN}/?panel=settings`,
+  })
+  assert.deepEqual(parseOpenClaudeDeepLink('openclaude://settings/'), {
+    action: 'open',
+    targetUrl: `${PINNED_APP_ORIGIN}/?panel=settings`,
+  })
+  assert.deepEqual(parseOpenClaudeDeepLink('openclaude://settings?section=desktop_devices'), {
+    action: 'open',
+    targetUrl: `${PINNED_APP_ORIGIN}/?panel=settings&section=about`,
+  })
+  assert.deepEqual(parseOpenClaudeDeepLink('openclaude://settings?section=about'), {
+    action: 'open',
+    targetUrl: `${PINNED_APP_ORIGIN}/?panel=settings&section=about`,
+  })
+  assert.deepEqual(parseOpenClaudeDeepLink('openclaude://new'), {
+    action: 'open',
+    targetUrl: `${PINNED_APP_ORIGIN}/?new=1`,
+  })
+  assert.deepEqual(parseOpenClaudeDeepLink('openclaude://new/'), {
+    action: 'open',
+    targetUrl: `${PINNED_APP_ORIGIN}/?new=1`,
+  })
+
+  // Respects active profile origin when registry is provided
+  const registry = new ProfileOriginRegistry()
+  registry.register('dogfood', 'https://v3-dev-sg.claudeai.chat')
+  registry.setActive('dogfood')
+  assert.deepEqual(parseOpenClaudeDeepLink('openclaude://chat/s-42', { registry }), {
+    action: 'open',
+    targetUrl: 'https://v3-dev-sg.claudeai.chat/s/s-42',
+  })
+  assert.deepEqual(parseOpenClaudeDeepLink('openclaude://settings?section=memory', { registry }), {
+    action: 'open',
+    targetUrl: 'https://v3-dev-sg.claudeai.chat/?panel=settings&section=memory',
+  })
+  assert.deepEqual(parseOpenClaudeDeepLink('openclaude://new', { registry }), {
+    action: 'open',
+    targetUrl: 'https://v3-dev-sg.claudeai.chat/?new=1',
+  })
+
+  for (const invalid of [
+    'openclaude://chat',
+    'openclaude://chat/',
+    'openclaude://chat/a/b',
+    'openclaude://chat/bad.id',
+    `openclaude://chat/${'a'.repeat(65)}`,
+    'openclaude://chat/abc?extra=1',
+    'openclaude://chat/abc#frag',
+    'openclaude://chat:443/abc',
+    'openclaude://settings/extra',
+    'openclaude://settings?section=UPPER',
+    'openclaude://settings?section=bad/sec',
+    `openclaude://settings?section=${'a'.repeat(33)}`,
+    'openclaude://settings?foo=bar',
+    'openclaude://settings?section=memory&extra=1',
+    'openclaude://settings#hash',
+    'openclaude://new/extra',
+    'openclaude://new?x=1',
+    'openclaude://new#hash',
+  ]) {
+    const parsed = parseOpenClaudeDeepLink(invalid)
+    assert.equal(parsed.action, 'ignore', invalid)
+    assert.equal('targetUrl' in parsed, false, invalid)
   }
 })

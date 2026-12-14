@@ -35,6 +35,7 @@ import {
   NATIVE_STATE_PREFIX,
   buildNativeCallbackUrl,
   buildNativeErrorUrl,
+  isAllowedNativeRedirectUri,
   isNativeClientMode,
   isNativeState,
   isValidCodeChallenge,
@@ -356,8 +357,9 @@ async function handleLinuxdoNativeCallback(
   try {
     profileHint = profileHintFromConfig(readLinuxdoConfig().redirectUri)
   } catch { /* config absent in tests → omit hint */ }
+  let redirectUri: string = NATIVE_REDIRECT_URI
   const fail = (code: string): void =>
-    sendNativeRedirect(res, buildNativeErrorUrl({ error: code, state, profileHint }))
+    sendNativeRedirect(res, buildNativeErrorUrl({ error: code, state, profileHint, redirectUri }))
 
   // Atomic single-use consume: replay / expiry / unknown state → invalid_state. The unguessable
   // 128-bit state is the anti-injection factor; the PKCE challenge is the binding to the app.
@@ -371,12 +373,13 @@ async function handleLinuxdoNativeCallback(
     !pending ||
     pending.clientMode !== 'native' ||
     !isValidCodeChallenge(pending.codeChallenge) ||
-    pending.redirectUri !== NATIVE_REDIRECT_URI
+    !isAllowedNativeRedirectUri(pending.redirectUri)
   ) {
     ctx.log.warn('linuxdo_native_callback_pending_miss', {})
     fail('invalid_state')
     return
   }
+  redirectUri = pending.redirectUri
   if (queryError) {
     ctx.log.info('linuxdo_native_callback_provider_error', { error: queryError })
     fail(mapErrorCode(queryError))
@@ -442,7 +445,7 @@ async function handleLinuxdoNativeCallback(
       kind: 'session',
       userId: result.user.id,
       codeChallenge: pending.codeChallenge,
-      redirectUri: NATIVE_REDIRECT_URI,
+      redirectUri,
       session: {
         refresh_token: result.refresh_token,
         refresh_exp: result.refresh_exp,
@@ -453,5 +456,5 @@ async function handleLinuxdoNativeCallback(
     { runner: overrides.pendingRunner, key: overrides.pendingKey },
   )
   ctx.log.info('linuxdo_native_callback_success', { sub: result.user.id, isNew: result.isNew })
-  sendNativeRedirect(res, buildNativeCallbackUrl({ code, state, profileHint }))
+  sendNativeRedirect(res, buildNativeCallbackUrl({ code, state, profileHint, redirectUri }))
 }

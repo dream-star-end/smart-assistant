@@ -16,7 +16,10 @@ const ENROLL_CODE_PATTERN = /^[0-9a-f]{64}$/i
 const AUTH_CODE_PATTERN = /^[A-Za-z0-9_-]{43}$/
 const AUTH_STATE_PATTERN = /^nat_[0-9a-f]{32}$/
 const AUTH_ERROR_PATTERN = /^[a-z_]{1,48}$/
+const CHAT_SESSION_ID_PATTERN = /^[A-Za-z0-9_-]{1,64}$/
+const SETTINGS_SECTION_PATTERN = /^[a-z_-]{1,32}$/
 const MAX_PROFILE_HINT_LENGTH = 256
+const DEFAULT_NATIVE_REDIRECT_URI = 'openclaude://auth/callback'
 
 export function findOpenClaudeUrlInArgv(argv) {
   if (!Array.isArray(argv)) return null
@@ -64,6 +67,15 @@ export function parseOpenClaudeDeepLink(raw, { appOrigin, registry, authFlows } 
   if (url.hostname === 'auth') {
     return parseAuthCallback(url, authFlows)
   }
+  if (url.hostname === 'chat') {
+    return parseChatDeepLink(url, { openOrigin, registry })
+  }
+  if (url.hostname === 'settings') {
+    return parseSettingsDeepLink(url, { openOrigin, registry })
+  }
+  if (url.hostname === 'new') {
+    return parseNewDeepLink(url, { openOrigin, registry })
+  }
 
   if (url.hostname !== 'open' || (url.pathname !== '' && url.pathname !== '/')) {
     return { action: 'ignore', reason: 'unsupported-host' }
@@ -84,6 +96,10 @@ export function parseOpenClaudeDeepLink(raw, { appOrigin, registry, authFlows } 
     return { action: 'ignore', reason: 'invalid-path' }
   }
 
+  return resolveOpenTarget(pathValue, { openOrigin, registry })
+}
+
+function resolveOpenTarget(pathValue, { openOrigin, registry }) {
   let target
   try {
     target = new URL(pathValue, `${openOrigin}/`)
@@ -108,6 +124,59 @@ export function parseOpenClaudeDeepLink(raw, { appOrigin, registry, authFlows } 
   }
 
   return { action: 'open', targetUrl: target.href }
+}
+
+function parseChatDeepLink(url, { openOrigin, registry }) {
+  if (url.port !== '') return { action: 'ignore', reason: 'port' }
+  if (url.hash !== '') return { action: 'ignore', reason: 'hash' }
+  if (url.search !== '') return { action: 'ignore', reason: 'invalid-query' }
+  const match = /^\/([A-Za-z0-9_-]{1,64})$/.exec(url.pathname)
+  if (!match || !CHAT_SESSION_ID_PATTERN.test(match[1])) {
+    return { action: 'ignore', reason: 'invalid-session-id' }
+  }
+  return resolveOpenTarget(`/s/${match[1]}`, { openOrigin, registry })
+}
+
+const SETTINGS_SECTION_ALIASES = Object.freeze({
+  desktop_devices: 'about',
+  desktop: 'about',
+  devices: 'about',
+})
+
+function parseSettingsDeepLink(url, { openOrigin, registry }) {
+  if (url.port !== '') return { action: 'ignore', reason: 'port' }
+  if (url.hash !== '') return { action: 'ignore', reason: 'hash' }
+  if (url.pathname !== '' && url.pathname !== '/') {
+    return { action: 'ignore', reason: 'invalid-path' }
+  }
+  const keys = [...url.searchParams.keys()]
+  if (keys.length === 0) {
+    return resolveOpenTarget('/?panel=settings', { openOrigin, registry })
+  }
+  if (keys.length !== 1 || keys[0] !== 'section') {
+    return { action: 'ignore', reason: 'invalid-query' }
+  }
+  const section = url.searchParams.get('section')
+  if (typeof section !== 'string' || !SETTINGS_SECTION_PATTERN.test(section)) {
+    return { action: 'ignore', reason: 'invalid-section' }
+  }
+  const normalizedSection = SETTINGS_SECTION_ALIASES[section] ?? section
+  return resolveOpenTarget(`/?panel=settings&section=${normalizedSection}`, {
+    openOrigin,
+    registry,
+  })
+}
+
+function parseNewDeepLink(url, { openOrigin, registry }) {
+  if (url.port !== '') return { action: 'ignore', reason: 'port' }
+  if (url.hash !== '') return { action: 'ignore', reason: 'hash' }
+  if (url.pathname !== '' && url.pathname !== '/') {
+    return { action: 'ignore', reason: 'invalid-path' }
+  }
+  if (url.search !== '') {
+    return { action: 'ignore', reason: 'invalid-query' }
+  }
+  return resolveOpenTarget('/?new=1', { openOrigin, registry })
 }
 
 function parseEnrollCallback(url) {
@@ -220,6 +289,9 @@ function parseAuthCallback(url, authFlows) {
     state,
     codeVerifier: routed.codeVerifier,
     flowKind: routed.flowKind ?? 'session',
+    ...(routed.redirectUri && routed.redirectUri !== DEFAULT_NATIVE_REDIRECT_URI
+      ? { redirectUri: routed.redirectUri }
+      : {}),
     ...(routed.accessToken ? { accessToken: routed.accessToken } : {}),
   }
 }

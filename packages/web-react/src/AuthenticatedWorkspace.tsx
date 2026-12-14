@@ -236,7 +236,7 @@ export function AuthenticatedWorkspace({
   pendingImageCacheClearRef,
 }: AuthenticatedWorkspaceProps) {
   const {
-    urlRoute, demo, resetToken, desktopEnroll, studio, routingEnabled, initialSettingsMemory,
+    urlRoute, demo, resetToken, desktopEnroll, studio, routingEnabled, initialSettingsMemory, initialNewChat,
     pendingRouteSession, setPendingRouteSession, boardOpen, setBoardOpen, setBoardOpenState,
     sitesOpen, setSitesOpenState, activeSiteSlug, setActiveSiteSlug, openSites,
     libraryOpen, setLibraryOpenState, openLibrary,
@@ -438,8 +438,18 @@ export function AuthenticatedWorkspace({
     },
     onActiveSessionDeleted: () => { setMessages([]); setChatError(null); setActiveExpertTeam(null); },
     holdAutoSelect:
-      pendingRouteSession !== null || Boolean(assistantModeEnabled && overlays.assistantMode && !demo),
+      pendingRouteSession !== null ||
+      initialNewChat ||
+      Boolean(assistantModeEnabled && overlays.assistantMode && !demo),
   });
+  useEffect(() => {
+    if (!initialNewChat) return;
+    const current = new URLSearchParams(location.search);
+    if (!current.has("new")) return;
+    current.delete("new");
+    const q = current.toString();
+    history.replaceState({}, "", location.pathname + (q ? `?${q}` : "") + location.hash);
+  }, [initialNewChat]);
   const { sessions, setSessions, activeId, setActiveId, selectSession: selectSessionRaw, newSession } = sessionList;
   const routeSessionIsAssistant = Boolean(pendingRouteSession && isAssistantPrimarySessionId(pendingRouteSession));
   const routeSessionIsNormal = Boolean(pendingRouteSession && !isAssistantPrimarySessionId(pendingRouteSession));

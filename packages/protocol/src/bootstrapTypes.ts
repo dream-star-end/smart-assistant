@@ -51,12 +51,19 @@ export interface ClientCapabilities {
   mobilePushEnabled: boolean
 }
 
+export interface ClientAuthBootstrapBlock {
+  browserAuthorizePath: string
+  browserAuthorizePagePath: string
+  supportsLoopbackCallback: boolean
+}
+
 export interface ClientDesktopBootstrapBlock {
   registerOrigin: string
   egressOrigin: string
   spkiPin: string
   deviceCaPem: string
   keyringFp: string
+  deepLinkScheme?: string
 }
 
 export interface ClientBootstrapResponse {
@@ -73,6 +80,8 @@ export interface ClientBootstrapResponse {
   features: ServerFeatures
   /** 实例级能力声明（对应 configRegistry 开关） */
   capabilities: ClientCapabilities
+  /** 原生浏览器 PKCE 授权与回调能力声明（增量向后兼容） */
+  auth?: ClientAuthBootstrapBlock
   /** Desktop 本地通道引导信息（仅 desktop/assembled 时下发） */
   desktop?: ClientDesktopBootstrapBlock
 }

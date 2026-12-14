@@ -14,6 +14,7 @@ import { createHash, randomBytes } from 'node:crypto'
 import * as defaultFs from 'node:fs/promises'
 import path from 'node:path'
 
+import { isLoopbackOAuthRedirectUri, startOAuthLoopbackServer } from './oauthLoopback.mjs'
 import { ProfileOriginRegistry, validateProfileOrigin } from './security-policy.mjs'
 
 const USER_ID_PATTERN = /^[A-Za-z0-9_-]{1,64}$/
@@ -23,7 +24,11 @@ const VALID_FLOW_KINDS = new Set(['session', 'link'])
 export const AUTH_FLOW_TTL_MS = 10 * 60 * 1000
 const MAX_PENDING_FLOWS = 8
 const CREDENTIALS_FILE_NAME = 'profile-credentials.enc'
-const NATIVE_REDIRECT_URI = 'openclaude://auth/callback'
+export const NATIVE_REDIRECT_URI = 'openclaude://auth/callback'
+
+export function isAllowedNativeRedirectUri(uri) {
+  return uri === NATIVE_REDIRECT_URI || isLoopbackOAuthRedirectUri(uri)
+}
 
 function assertProfileId(profileId) {
   if (!ProfileOriginRegistry.isValidProfileId(profileId)) throw new TypeError('invalid profile id')
@@ -352,11 +357,18 @@ export class AuthFlowRegistry {
   }
 
   /**
-   * Bind `(state, profileId, origin, instanceUid, codeVerifier, flowKind, accessToken?)` before
-   * launching the browser. For `flowKind === 'link'` (GitHub), `accessToken` is required so the
-   * deferred exchange authenticates as the initiating user.
+   * Bind `(state, profileId, origin, instanceUid, codeVerifier, flowKind, redirectUri, accessToken?)`
+   * before launching the browser. For `flowKind === 'link'` (GitHub), `accessToken` is required so
+   * the deferred exchange authenticates as the initiating user.
    */
-  begin({ profileId, state, codeVerifier, flowKind = 'session', accessToken }) {
+  begin({
+    profileId,
+    state,
+    codeVerifier,
+    flowKind = 'session',
+    accessToken,
+    redirectUri = NATIVE_REDIRECT_URI,
+  }) {
     assertProfileId(profileId)
     const profile = this.#registry.getProfile(profileId)
     if (!profile) throw new TypeError('unknown profile id')
@@ -368,6 +380,9 @@ export class AuthFlowRegistry {
     }
     if (!VALID_FLOW_KINDS.has(flowKind)) {
       throw new TypeError('invalid flowKind')
+    }
+    if (!isAllowedNativeRedirectUri(redirectUri)) {
+      throw new TypeError('invalid redirectUri')
     }
     if (flowKind === 'link' && (typeof accessToken !== 'string' || accessToken.length === 0)) {
       throw new TypeError('link flow requires initiating accessToken')
@@ -386,6 +401,7 @@ export class AuthFlowRegistry {
       codeVerifier,
       state,
       flowKind,
+      redirectUri,
       ...(typeof accessToken === 'string' && accessToken.length > 0 ? { accessToken } : {}),
       createdAt: this.#now(),
     })
@@ -395,6 +411,7 @@ export class AuthFlowRegistry {
       instanceUid: profile.instanceUid,
       origin: profile.origin,
       flowKind,
+      redirectUri,
     }
   }
 
@@ -431,6 +448,7 @@ export class AuthFlowRegistry {
       codeVerifier: flow.codeVerifier,
       state: flow.state,
       flowKind: flow.flowKind,
+      redirectUri: flow.redirectUri,
       ...(flow.accessToken ? { accessToken: flow.accessToken } : {}),
     }
   }
@@ -469,6 +487,9 @@ export function createNativeAuthController({
   exchangeCode,
   fetchImpl = globalThis.fetch,
   openExternal,
+  startLoopbackServer = startOAuthLoopbackServer,
+  loopbackTimeoutMs,
+  onFocusWindow,
   onSessionAccessToken,
   onLinkComplete,
   onAuthError,
@@ -479,9 +500,31 @@ export function createNativeAuthController({
   if (typeof exchangeCode !== 'function') throw new TypeError('exchangeCode required')
 
   const sessionTokens = new Map() // profileId -> { instanceUid, origin, userId, accessToken, accessExp }
+  const activeLoopbacks = new Map() // state -> { profileId, instanceUid, handle }
+
+  function closeLoopbackForState(state) {
+    if (!state) return
+    const entry = activeLoopbacks.get(state)
+    if (!entry) return
+    activeLoopbacks.delete(state)
+    void Promise.resolve(entry.handle?.close?.()).catch(() => {})
+  }
+
+  function closeAllLoopbacks() {
+    for (const [state, entry] of activeLoopbacks) {
+      activeLoopbacks.delete(state)
+      void Promise.resolve(entry.handle?.close?.()).catch(() => {})
+    }
+  }
+
   const unsub = registry.onUnregister(({ profileId, instanceUid }) => {
     const cur = sessionTokens.get(profileId)
     if (cur && cur.instanceUid === instanceUid) sessionTokens.delete(profileId)
+    for (const [state, entry] of activeLoopbacks) {
+      if (entry.profileId === profileId || (instanceUid && entry.instanceUid === instanceUid)) {
+        closeLoopbackForState(state)
+      }
+    }
   })
 
   function getSessionAccessToken(profileId) {
@@ -495,18 +538,120 @@ export function createNativeAuthController({
     return { ...entry }
   }
 
+  async function handleLoopbackCallback(cbPayload) {
+    if (!cbPayload || typeof cbPayload !== 'object') return
+    closeLoopbackForState(cbPayload.state)
+    if (cbPayload.kind === 'error') {
+      const routed = authFlows.resolveCallback({
+        state: cbPayload.state,
+        profileHint: cbPayload.profileHint,
+        requireHint: false,
+      })
+      if (!routed) return
+      onAuthError?.({ ok: false, error: cbPayload.error }, routed)
+      return
+    }
+    if (cbPayload.kind === 'code') {
+      const routed = authFlows.resolveCallback({
+        state: cbPayload.state,
+        profileHint: cbPayload.profileHint,
+        requireHint: false,
+      })
+      if (!routed) return
+      await handleAuthExchange({
+        ...routed,
+        code: cbPayload.code,
+      })
+    }
+  }
+
   async function beginNativeOAuthLogin({
     profileId = registry.activeProfileId,
-    provider = 'linuxdo',
+    provider = 'browser',
     accessToken,
     openBrowser = true,
   } = {}) {
     const profile = registry.getProfile(profileId)
     if (!profile) return { ok: false, error: 'unknown-profile' }
-    if (provider !== 'linuxdo' && provider !== 'github') {
+    if (provider !== 'browser' && provider !== 'linuxdo' && provider !== 'github') {
       return { ok: false, error: 'unsupported-provider' }
     }
     const { codeVerifier, codeChallenge } = generatePkcePair()
+
+    if (provider === 'browser') {
+      const state = `nat_${randomBytes(16).toString('hex')}`
+      let redirectUri = NATIVE_REDIRECT_URI
+      let callbackMode = 'deep-link'
+      let loopbackHandle = null
+
+      if (typeof startLoopbackServer === 'function') {
+        try {
+          const started = await startLoopbackServer({
+            expectedState: state,
+            ...(Number.isFinite(loopbackTimeoutMs) ? { timeoutMs: loopbackTimeoutMs } : {}),
+            onFocusWindow,
+            onTimeout: () => {
+              activeLoopbacks.delete(state)
+            },
+            onCallback: (cbPayload) => handleLoopbackCallback(cbPayload),
+          })
+          if (started && isLoopbackOAuthRedirectUri(started.redirectUri)) {
+            loopbackHandle = started
+            redirectUri = started.redirectUri
+            callbackMode = 'loopback'
+            activeLoopbacks.set(state, {
+              profileId,
+              instanceUid: profile.instanceUid,
+              handle: started,
+            })
+          } else {
+            await started?.close?.()
+          }
+        } catch {
+          redirectUri = NATIVE_REDIRECT_URI
+          callbackMode = 'deep-link'
+          loopbackHandle = null
+        }
+      }
+
+      try {
+        authFlows.begin({
+          profileId,
+          state,
+          codeVerifier,
+          flowKind: 'session',
+          redirectUri,
+        })
+      } catch (error) {
+        closeLoopbackForState(state)
+        if (loopbackHandle) await Promise.resolve(loopbackHandle.close?.()).catch(() => {})
+        throw error
+      }
+
+      const authorizeParams = new URLSearchParams({
+        client_mode: 'native',
+        code_challenge: codeChallenge,
+        code_challenge_method: 'S256',
+        redirect_uri: redirectUri,
+        state,
+      })
+      const authorizeUrl = `${profile.origin}/auth/native/authorize?${authorizeParams.toString()}`
+      if (openBrowser && typeof openExternal === 'function') {
+        openExternal(authorizeUrl)
+      }
+      return {
+        ok: true,
+        provider: 'browser',
+        flowKind: 'session',
+        callbackMode,
+        redirectUri,
+        profileId,
+        instanceUid: profile.instanceUid,
+        origin: profile.origin,
+        state,
+        authorizeUrl,
+      }
+    }
 
     if (provider === 'github') {
       const token = accessToken || getSessionAccessToken(profileId)?.accessToken
@@ -539,6 +684,7 @@ export function createNativeAuthController({
         codeVerifier,
         flowKind: 'link',
         accessToken: token,
+        redirectUri: NATIVE_REDIRECT_URI,
       })
       if (openBrowser && typeof openExternal === 'function') {
         openExternal(body.authorizeUrl)
@@ -582,6 +728,7 @@ export function createNativeAuthController({
       state,
       codeVerifier,
       flowKind: 'session',
+      redirectUri: NATIVE_REDIRECT_URI,
     })
     if (openBrowser && typeof openExternal === 'function') {
       openExternal(authorizeUrl)
@@ -598,12 +745,14 @@ export function createNativeAuthController({
   }
 
   async function handleAuthExchange(parsed, { device } = {}) {
+    closeLoopbackForState(parsed?.state)
     const exchanged = await exchangeCode({
       registry,
       profileId: parsed.profileId,
       instanceUid: parsed.instanceUid,
       code: parsed.code,
       codeVerifier: parsed.codeVerifier,
+      redirectUri: parsed.redirectUri || NATIVE_REDIRECT_URI,
       accessToken: parsed.accessToken,
       device,
       secureStore,
@@ -642,7 +791,10 @@ export function createNativeAuthController({
     beginNativeOAuthLogin,
     handleAuthExchange,
     getSessionAccessToken,
+    closeLoopbackForState,
+    activeLoopbackCount: () => activeLoopbacks.size,
     dispose() {
+      closeAllLoopbacks()
       unsub?.()
     },
   }

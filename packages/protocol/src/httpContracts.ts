@@ -269,6 +269,22 @@ export const AuthOAuthExchangeLinkResponseSchema = Type.Object({ linked: NonEmpt
 export type AuthOAuthExchangeLinkResponseContract = Static<typeof AuthOAuthExchangeLinkResponseSchema>
 export const AuthOAuthExchangeResponseSchema = Type.Union([AuthOAuthExchangeSessionResponseSchema, AuthOAuthExchangeLinkResponseSchema])
 export type AuthOAuthExchangeResponseContract = Static<typeof AuthOAuthExchangeResponseSchema>
+export const AuthNativeAuthorizeRequestSchema = Type.Object({
+  code_challenge: Type.String({ minLength: 43, maxLength: 43 }),
+  code_challenge_method: Type.Literal('S256'),
+  redirect_uri: NonEmptyStr,
+  state: NonEmptyStr,
+})
+export type AuthNativeAuthorizeRequestContract = Static<typeof AuthNativeAuthorizeRequestSchema>
+export const AuthNativeAuthorizeResponseSchema = Type.Object({
+  callback_url: NonEmptyStr,
+  deep_link_url: NonEmptyStr,
+  code: Type.String({ minLength: 43, maxLength: 43 }),
+  state: NonEmptyStr,
+  profile_hint: Str,
+  expires_in: PosInt,
+})
+export type AuthNativeAuthorizeResponseContract = Static<typeof AuthNativeAuthorizeResponseSchema>
 export const AuthLogoutRequestSchema = Type.Object({ refresh_token: OptStr })
 export type AuthLogoutRequestContract = Static<typeof AuthLogoutRequestSchema>
 export const AuthLogoutResponseSchema = Type.Object({ revoked: Bool })
@@ -328,14 +344,23 @@ export const ClientCapabilitiesSchema = Type.Object({
   nativePkceEnabled: Bool, desktopLocalModeEnabled: Bool, mobilePushEnabled: Bool,
 })
 export type ClientCapabilitiesContract = Static<typeof ClientCapabilitiesSchema>
+export const ClientAuthBootstrapBlockSchema = Type.Object({
+  browserAuthorizePath: NonEmptyStr,
+  browserAuthorizePagePath: NonEmptyStr,
+  supportsLoopbackCallback: Bool,
+})
+export type ClientAuthBootstrapBlockContract = Static<typeof ClientAuthBootstrapBlockSchema>
 export const ClientDesktopBootstrapBlockSchema = Type.Object({
   registerOrigin: NonEmptyStr, egressOrigin: NonEmptyStr, spkiPin: NonEmptyStr, deviceCaPem: NonEmptyStr, keyringFp: NonEmptyStr,
+  deepLinkScheme: Type.Optional(NonEmptyStr),
 })
 export type ClientDesktopBootstrapBlockContract = Static<typeof ClientDesktopBootstrapBlockSchema>
 export const ClientBootstrapResponseSchema = Type.Object({
   protocolVersion: PosInt, minSupportedProtocol: PosInt, minClientVersion: ClientMinVersionSchema,
   upgradePolicy: ClientUpgradePolicySchema, deployEnv: ClientDeployEnvSchema, instanceName: NonEmptyStr,
-  features: ClientServerFeaturesSchema, capabilities: ClientCapabilitiesSchema, desktop: Type.Optional(ClientDesktopBootstrapBlockSchema),
+  features: ClientServerFeaturesSchema, capabilities: ClientCapabilitiesSchema,
+  auth: Type.Optional(ClientAuthBootstrapBlockSchema),
+  desktop: Type.Optional(ClientDesktopBootstrapBlockSchema),
 })
 export type ClientBootstrapResponseContract = Static<typeof ClientBootstrapResponseSchema>
 
@@ -396,12 +421,13 @@ export const HTTP_REST_CONTRACTS_MAP = {
   'GET /api/public/config': { domain: 'models', method: 'GET', path: '/api/public/config', response: Type.Object({ turnstile_site_key: OptNullStr, billing_enabled: OptBool, oauth_providers: Type.Optional(Type.Array(Str)) }) },
   'GET /api/public/changelog': { domain: 'models', method: 'GET', path: '/api/public/changelog', response: Type.Object({ entries: OptOpenArr, items: OptOpenArr, version: OptStr }) },
   'GET /api/features': { domain: 'models', method: 'GET', path: '/api/features', response: Type.Object({ features: OptOpenRec, taskboard: OptBool, chips: OptBool }) },
-  // ── 6. auth (8) ──
+  // ── 6. auth (9) ──
   'POST /api/auth/login': { domain: 'auth', method: 'POST', path: '/api/auth/login', request: AuthLoginRequestSchema, response: AuthLoginResponseSchema },
   'GET /api/me': { domain: 'auth', method: 'GET', path: '/api/me', response: AuthMeResponseSchema },
   'POST /api/auth/refresh': { domain: 'auth', method: 'POST', path: '/api/auth/refresh', request: AuthRefreshRequestSchema, response: AuthRefreshResponseSchema },
   'POST /api/auth/logout': { domain: 'auth', method: 'POST', path: '/api/auth/logout', request: AuthLogoutRequestSchema, response: AuthLogoutResponseSchema },
   'POST /api/auth/oauth/exchange': { domain: 'auth', method: 'POST', path: '/api/auth/oauth/exchange', request: AuthOAuthExchangeRequestSchema, response: AuthOAuthExchangeResponseSchema },
+  'POST /api/auth/native/authorize': { domain: 'auth', method: 'POST', path: '/api/auth/native/authorize', request: AuthNativeAuthorizeRequestSchema, response: AuthNativeAuthorizeResponseSchema },
   'POST /api/auth/register': { domain: 'auth', method: 'POST', path: '/api/auth/register', request: Type.Object({ email: OptStr, password: OptStr, turnstile_token: OptStr, display_name: OptStr }), response: Type.Object({ ok: OptBool, user: OptOpenRec }) },
   'POST /api/auth/request-password-reset': { domain: 'auth', method: 'POST', path: '/api/auth/request-password-reset', request: Type.Object({ email: OptStr, turnstile_token: OptStr }), response: OkFlexResp },
   'POST /api/auth/verify-email': { domain: 'auth', method: 'POST', path: '/api/auth/verify-email', request: Type.Object({ token: OptStr }), response: OkFlexResp },

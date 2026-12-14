@@ -73,6 +73,17 @@ export function useAppWorkspaceState() {
       ? parseSessionPath(location.pathname)
       : null,
   );
+  // 桌面端深链 `openclaude://new` → `/?new=1`：跳过启动自动选中历史会话，直达空白新对话。
+  const [initialNewChat] = useState<boolean>(
+    () =>
+      routingEnabled &&
+      !hasExplicitWorkspacePath &&
+      !legacyManageTab &&
+      !legacyMarketRedirect &&
+      !legacyOrgSection &&
+      !hasOrgInvite &&
+      params.get("new") === "1",
+  );
   // 「我的任务」并列工作区（整段替换 <main>）。boot 自 /board 或旧 /automations 定时入口。
   const [boardOpen, setBoardOpenState] = useState(
     () =>
@@ -269,7 +280,7 @@ export function useAppWorkspaceState() {
   const [authMode, setAuthMode] = useState<AuthMode>(resetToken ? "reset" : "login");
   return {
     urlRoute, params, demo, resetToken, desktopEnroll, studio, routingEnabled,
-    initialSettingsMemory,
+    initialSettingsMemory, initialNewChat,
     pendingRouteSession, setPendingRouteSession, boardOpen, setBoardOpen, setBoardOpenState,
     sitesOpen, setSitesOpenState, activeSiteSlug, setActiveSiteSlug, openSites,
     libraryOpen, setLibraryOpenState, openLibrary,

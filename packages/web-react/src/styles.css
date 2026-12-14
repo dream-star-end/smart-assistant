@@ -142,23 +142,8 @@
   --grad-cta: linear-gradient(120deg, #1b7be2 0%, #0b66c3 100%);
   --shine-base: #3d3d3c;
   --shine-peak: #9e9e9b;
-  --status-running: var(--accent);
-  --status-attention: var(--warning);
-  --status-done: var(--success);
-  --status-failed: var(--danger);
-  --status-idle: var(--faint);
-  --z-base: 0;
-  --z-sticky: 10;
-  --z-sidebar: 20;
-  --z-header: 30;
-  --z-popover-inline: 40;
-  --z-drawer: 50;
-  --z-modal: 60;
-  --z-viewer: 70;
-  --z-popover-portal: 80;
-  --z-select-portal: 85;
-  --z-tooltip: 90;
-  --z-toast: 100;
+  --status-running: var(--accent); --status-attention: var(--warning); --status-done: var(--success); --status-failed: var(--danger); --status-idle: var(--faint);
+  --z-base: 0; --z-sticky: 10; --z-sidebar: 20; --z-header: 30; --z-popover-inline: 40; --z-drawer: 50; --z-modal: 60; --z-viewer: 70; --z-popover-portal: 80; --z-select-portal: 85; --z-tooltip: 90; --z-toast: 100;
 }
 
 .dark {
@@ -723,3 +708,6 @@ to{background-position:0 0}
 .oc-composer-expert-pill-close:active{transform:scale(0.92)}
 @media (prefers-reduced-motion:reduce){.oc-composer-expert-pill-close{transition:none}
 }
+.oc-surface-desktop *{scrollbar-width:thin}
+.oc-surface-desktop *::-webkit-scrollbar{width:6px;height:6px}
+@media (min-width:420px) and (max-width:767.98px){.oc-surface-desktop header[data-product-entry-scope]>div{min-height:44px;height:44px;padding:4px 12px}.oc-surface-desktop .composer-safe-b{padding-bottom:8px}}

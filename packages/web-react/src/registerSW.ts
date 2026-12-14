@@ -11,8 +11,11 @@
  * no-cache，确保新 SW 能被及时发现(sw.js 内 skipWaiting+clientsClaim 即时接管)。
  * 注册失败静默吞掉——PWA 是渐进增强，失败即退回普通网页，不影响主流程。
  */
+import { isRunningInDesktopApp } from "./lib/desktopClientEnv";
+
 export function registerServiceWorker(): void {
   if (typeof window === "undefined") return;
+  if (isRunningInDesktopApp()) return;
   if (!import.meta.env.PROD) return;
   if (!("serviceWorker" in navigator)) return;
   if (!window.isSecureContext) return;

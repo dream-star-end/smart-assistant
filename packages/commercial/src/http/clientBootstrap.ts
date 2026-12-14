@@ -264,6 +264,7 @@ async function resolveDesktopBootstrapBlockIfReady(): Promise<ClientDesktopBoots
     spkiPin,
     deviceCaPem: `${material.caCertPem.trim()}\n`,
     keyringFp: liveKeyringFp(),
+    deepLinkScheme: 'openclaude',
   }
 }
 
@@ -334,6 +335,11 @@ export async function handleClientBootstrap(
       nativePkceEnabled,
       desktopLocalModeEnabled,
       mobilePushEnabled,
+    },
+    auth: {
+      browserAuthorizePath: '/api/auth/native/authorize',
+      browserAuthorizePagePath: '/auth/native/authorize',
+      supportsLoopbackCallback: true,
     },
     ...(desktopBlock ? { desktop: desktopBlock } : {}),
   }

@@ -24,6 +24,10 @@ import type { IncomingMessage, ServerResponse } from "node:http";
 /** 选短名,降抓包/排查噪音;`oc_rt` = OpenClaude Refresh Token */
 export const REFRESH_COOKIE_NAME = "oc_rt";
 
+/** HttpOnly session cookie carrying the short-lived access JWT for `/api/*` media/file requests. */
+export const SESSION_COOKIE_NAME = "oc_session";
+export const SESSION_COOKIE_PATH = "/api/";
+
 /**
  * 仅在 `/api/auth/*` 路径下随请求发送。
  * 主页面任何 `/api/me`、`/api/chat` 之类业务 API 都拿不到该 cookie,降低 XSS
@@ -93,6 +97,41 @@ export function clearRefreshCookie(res: ServerResponse, opts: CookieOptions = {}
   ];
   if (secure) parts.push("Secure");
   appendSetCookie(res, parts.join("; "));
+}
+
+/**
+ * Determine whether `oc_session` should carry the `Secure` attribute for `req`.
+ * Matches `handleCreateSession` / `handleClearSession` so set and clear attributes stay identical.
+ */
+export function isSecureCookieRequest(req: IncomingMessage): boolean {
+  const socket = req.socket as { encrypted?: boolean } | undefined;
+  const xfp = req.headers["x-forwarded-proto"];
+  const isLoopback = /^(::1|127\.|::ffff:127\.)/.test(req.socket?.remoteAddress ?? "");
+  return Boolean(socket?.encrypted || (isLoopback && xfp === "https"));
+}
+
+/** Set the HttpOnly `oc_session` cookie (used by `/api/auth/session` and `/api/auth/native/web-session`). */
+export function setSessionCookie(
+  res: ServerResponse,
+  value: string,
+  maxAgeSeconds: number,
+  opts: { secure?: boolean } = {},
+): void {
+  const secure = opts.secure ?? true;
+  const parts = [
+    `${SESSION_COOKIE_NAME}=${value}`,
+    "HttpOnly",
+    "SameSite=Strict",
+    ...(secure ? ["Secure"] : []),
+    `Path=${SESSION_COOKIE_PATH}`,
+    `Max-Age=${Math.max(0, Math.floor(maxAgeSeconds))}`,
+  ];
+  appendSetCookie(res, parts.join("; "));
+}
+
+/** Clear `oc_session` with matching `Path=/api/` and security attributes (`Max-Age=0`). */
+export function clearSessionCookie(res: ServerResponse, opts: { secure?: boolean } = {}): void {
+  setSessionCookie(res, "", 0, opts);
 }
 
 /** 从请求 cookie 头里读 refresh token,没有 → null。 */

@@ -54,6 +54,22 @@ export interface DesktopReleaseLatest {
   };
 }
 
+export interface NativeAuthorizeRequest {
+  code_challenge: string;
+  code_challenge_method: "S256";
+  redirect_uri: string;
+  state: string;
+}
+
+export interface NativeAuthorizeResponse {
+  callback_url: string;
+  deep_link_url: string;
+  code: string;
+  state: string;
+  profile_hint: string;
+  expires_in: number;
+}
+
 export interface ClientBootstrapResponse {
   protocolVersion: number;
   minSupportedProtocol: number;
@@ -158,5 +174,20 @@ export const desktopApi = {
       fetch("/api/client/bootstrap", {
         headers: { Accept: "application/json" },
       }),
+    ),
+
+  authorizeNative: (
+    a: AuthSession,
+    input: NativeAuthorizeRequest,
+  ): Promise<NativeAuthorizeResponse> =>
+    jsonOrThrow<NativeAuthorizeResponse>(
+      callWithRefresh(a, (t) =>
+        fetchWithExecutionGuard("/api/auth/native/authorize", {
+          method: "POST",
+          credentials: "include",
+          headers: bearerHeaders(t, true),
+          body: JSON.stringify(input),
+        }),
+      ),
     ),
 };

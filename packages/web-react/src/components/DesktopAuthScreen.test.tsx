@@ -1,0 +1,90 @@
+import "@testing-library/jest-dom/vitest";
+import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { afterEach, describe, expect, test, vi } from "vitest";
+import { DesktopAuthScreen } from "./DesktopAuthScreen";
+
+const originalUserAgent = navigator.userAgent;
+
+afterEach(() => {
+  cleanup();
+  vi.restoreAllMocks();
+  Object.defineProperty(navigator, "userAgent", {
+    value: originalUserAgent,
+    configurable: true,
+  });
+});
+
+describe("DesktopAuthScreen", () => {
+  test("展示 Codex 风格欢迎屏、触发浏览器授权等待态、支持重新打开与取消、切换服务器与切邮箱登录", () => {
+    Object.defineProperty(navigator, "userAgent", {
+      value: "Mozilla/5.0 Electron/43.0.0 ClarvyDesktop/0.5.0 (win32; x64)",
+      configurable: true,
+    });
+    const openSpy = vi.spyOn(window, "open").mockReturnValue(null);
+    const onUseEmailPassword = vi.fn();
+
+    render(
+      <DesktopAuthScreen
+        theme="light"
+        onCycleTheme={vi.fn()}
+        onUseEmailPassword={onUseEmailPassword}
+      />,
+    );
+
+    expect(screen.getByRole("heading", { name: "登录从简" })).toBeInTheDocument();
+    expect(
+      screen.getByText("通过系统浏览器完成安全授权，即可同步云端与本地工作区"),
+    ).toBeInTheDocument();
+    expect(screen.getByTestId("desktop-auth-version")).toHaveTextContent("v0.5.0");
+    expect(screen.getByTestId("desktop-auth-host")).toHaveTextContent(location.host || "claudeai.chat");
+    expect(screen.queryByRole("button", { name: "返回首页" })).toBeNull();
+    expect(screen.queryByTestId("auth-desktop-download")).toBeNull();
+
+    // 点击主 CTA 触发浏览器 PKCE 登录并进入等待态
+    fireEvent.click(screen.getByRole("button", { name: "在浏览器中登录" }));
+    expect(openSpy).toHaveBeenCalledWith("/__desktop/auth/browser-login", "_blank");
+    expect(screen.getByTestId("desktop-browser-login-waiting")).toHaveTextContent(
+      "正在等待浏览器授权…",
+    );
+
+    // 等待态点击「重新打开浏览器」再次触发
+    fireEvent.click(screen.getByRole("button", { name: "重新打开浏览器" }));
+    expect(openSpy).toHaveBeenCalledTimes(2);
+    expect(openSpy).toHaveBeenLastCalledWith("/__desktop/auth/browser-login", "_blank");
+
+    // 点击「取消」回到默认按钮
+    fireEvent.click(screen.getByRole("button", { name: "取消" }));
+    expect(screen.queryByTestId("desktop-browser-login-waiting")).toBeNull();
+    expect(screen.getByRole("button", { name: "在浏览器中登录" })).toBeInTheDocument();
+
+    // 点击「切换服务器」触发 /__desktop/settings
+    fireEvent.click(screen.getByRole("button", { name: "切换服务器" }));
+    expect(openSpy).toHaveBeenLastCalledWith("/__desktop/settings", "_blank");
+
+    // 点击次级折叠入口「改用邮箱密码登录」
+    fireEvent.click(screen.getByRole("button", { name: "改用邮箱密码登录" }));
+    expect(onUseEmailPassword).toHaveBeenCalledTimes(1);
+  });
+
+  test("存在恢复会话报错时展示告警与重试恢复登录按钮", () => {
+    Object.defineProperty(navigator, "userAgent", {
+      value: "Mozilla/5.0 Electron/43.0.0 ClarvyDesktop/0.5.0 (darwin; arm64)",
+      configurable: true,
+    });
+    const onRetrySession = vi.fn();
+
+    render(
+      <DesktopAuthScreen
+        theme="dark"
+        onCycleTheme={vi.fn()}
+        onUseEmailPassword={vi.fn()}
+        error="登录状态恢复失败，请检查网络后重试"
+        onRetrySession={onRetrySession}
+      />,
+    );
+
+    expect(screen.getByText("登录状态恢复失败，请检查网络后重试")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "重试恢复登录状态" }));
+    expect(onRetrySession).toHaveBeenCalledTimes(1);
+  });
+});

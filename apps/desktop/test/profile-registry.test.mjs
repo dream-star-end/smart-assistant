@@ -607,3 +607,182 @@ test('resolveActiveProductAccessToken prefers native refresh token renewal and f
   assert.equal(cookieRes.accessToken, 'jwt-cookie')
 })
 
+test('provider=browser: loopback PKCE authorize -> 127.0.0.1 callback -> exchange with exact redirect_uri & auto-close', async () => {
+  const r = registry()
+  r.setActive('dogfood-sg')
+  const dogfoodUid = r.instanceUidOf('dogfood-sg')
+  const f = new AuthFlowRegistry({ registry: r })
+  const store = createMemorySecureStore()
+  const openedUrls = []
+  const exchangeBodies = []
+  const injectedSessions = []
+  const navigated = []
+  let focused = 0
+  let resolveExchangeDone
+  const exchangeDone = new Promise((resolve) => {
+    resolveExchangeDone = resolve
+  })
+
+  const controller = createNativeAuthController({
+    registry: r,
+    authFlows: f,
+    secureStore: store,
+    exchangeCode: exchangeNativeOAuthCode,
+    openExternal: (url) => openedUrls.push(url),
+    onFocusWindow: () => {
+      focused += 1
+    },
+    onSessionAccessToken: (ex) => {
+      injectedSessions.push(ex)
+    },
+    onNavigate: (url, ex) => {
+      navigated.push(url)
+      resolveExchangeDone(ex)
+    },
+    fetchImpl: async (url, init) => {
+      assert.equal(url, `${DOGFOOD_ORIGIN}/api/auth/oauth/exchange`)
+      const body = JSON.parse(init.body)
+      exchangeBodies.push(body)
+      return jsonResponse(200, {
+        access_token: 'jwt-browser-loopback',
+        access_exp: 9999999,
+        refresh_token: 'RT-BROWSER-LOOPBACK',
+        refresh_exp: 99999999,
+        user: { id: '88' },
+      })
+    },
+  })
+
+  try {
+    const started = await controller.beginNativeOAuthLogin({ profileId: 'dogfood-sg', provider: 'browser' })
+    assert.equal(started.ok, true)
+    assert.equal(started.provider, 'browser')
+    assert.equal(started.callbackMode, 'loopback')
+    assert.match(started.redirectUri, /^http:\/\/127\.0\.0\.1:\d+\/auth\/callback$/)
+    assert.match(started.state, /^nat_[0-9a-f]{32}$/)
+    assert.equal(controller.activeLoopbackCount(), 1)
+
+    const authUrl = new URL(openedUrls[0])
+    assert.equal(authUrl.origin, DOGFOOD_ORIGIN)
+    assert.equal(authUrl.pathname, '/auth/native/authorize')
+    assert.equal(authUrl.searchParams.get('client_mode'), 'native')
+    assert.equal(authUrl.searchParams.get('code_challenge_method'), 'S256')
+    assert.equal(authUrl.searchParams.get('code_challenge')?.length, 43)
+    assert.equal(authUrl.searchParams.get('redirect_uri'), started.redirectUri)
+    assert.equal(authUrl.searchParams.get('state'), started.state)
+
+    // Browser redirects to loopback callback URL
+    const cbRes = await fetch(
+      `${started.redirectUri}?code=${CODE}&state=${started.state}&profile_hint=${encodeURIComponent(DOGFOOD_ORIGIN)}`,
+    )
+    assert.equal(cbRes.status, 200)
+    const html = await cbRes.text()
+    assert.match(html, /已授权登录从简桌面端，可关闭此标签页/)
+
+    const exchanged = await exchangeDone
+    assert.equal(exchanged.ok, true)
+    assert.equal(focused, 1)
+    assert.equal(exchangeBodies.length, 1)
+    assert.equal(exchangeBodies[0].code, CODE)
+    assert.equal(exchangeBodies[0].redirect_uri, started.redirectUri)
+    assert.equal(injectedSessions[0].accessToken, 'jwt-browser-loopback')
+    assert.equal(
+      await store.get(secureRefreshTokenKey('dogfood-sg', '88', dogfoodUid, DOGFOOD_ORIGIN)),
+      'RT-BROWSER-LOOPBACK',
+    )
+    assert.equal(navigated[0], `${DOGFOOD_ORIGIN}/?source=native_oauth`)
+    assert.equal(controller.activeLoopbackCount(), 0)
+  } finally {
+    controller.dispose()
+    f.dispose()
+  }
+})
+
+test('provider=browser: falls back to openclaude://auth/callback on loopback bind failure, and deep-link fallback preserves loopback redirect_uri', async () => {
+  const r = registry()
+  r.setActive('dogfood-sg')
+  const f = new AuthFlowRegistry({ registry: r })
+  const store = createMemorySecureStore()
+  const openedUrls = []
+  const exchangeBodies = []
+
+  // Case 1: loopback bind fails -> auto-fallback to openclaude://auth/callback
+  const fallbackController = createNativeAuthController({
+    registry: r,
+    authFlows: f,
+    secureStore: store,
+    exchangeCode: exchangeNativeOAuthCode,
+    startLoopbackServer: async () => {
+      throw new Error('EACCES bind failed')
+    },
+    openExternal: (url) => openedUrls.push(url),
+    fetchImpl: async (_url, init) => {
+      exchangeBodies.push(JSON.parse(init.body))
+      return jsonResponse(200, {
+        access_token: 'jwt-fallback',
+        refresh_token: 'RT-FALLBACK',
+        user: { id: '89' },
+      })
+    },
+  })
+
+  const startedFallback = await fallbackController.beginNativeOAuthLogin({ profileId: 'dogfood-sg' })
+  assert.equal(startedFallback.ok, true)
+  assert.equal(startedFallback.callbackMode, 'deep-link')
+  assert.equal(startedFallback.redirectUri, 'openclaude://auth/callback')
+  assert.equal(new URL(openedUrls[0]).searchParams.get('redirect_uri'), 'openclaude://auth/callback')
+
+  let p1
+  const d1 = dispatchOpenClaudeDeepLink(
+    cb(`code=${CODE}&state=${startedFallback.state}&profile_hint=${encodeURIComponent(DOGFOOD_ORIGIN)}`),
+    { registry: r, authFlows: f, onAuthExchange: (p) => { p1 = fallbackController.handleAuthExchange(p) } },
+  )
+  assert.equal(d1.handled, true)
+  const ex1 = await p1
+  assert.equal(ex1.ok, true)
+  assert.equal(exchangeBodies[0].redirect_uri, 'openclaude://auth/callback')
+  fallbackController.dispose()
+
+  // Case 2: loopback started, user clicks "openclaude://auth/callback" fallback button ->
+  // exchange MUST still send the original loopback redirect_uri AND close the waiting loopback server
+  const deepFallbackController = createNativeAuthController({
+    registry: r,
+    authFlows: f,
+    secureStore: store,
+    exchangeCode: exchangeNativeOAuthCode,
+    openExternal: () => {},
+    fetchImpl: async (_url, init) => {
+      exchangeBodies.push(JSON.parse(init.body))
+      return jsonResponse(200, {
+        access_token: 'jwt-dl-over-lb',
+        refresh_token: 'RT-DL-OVER-LB',
+        user: { id: '90' },
+      })
+    },
+  })
+
+  try {
+    const startedLb = await deepFallbackController.beginNativeOAuthLogin({
+      profileId: 'dogfood-sg',
+      provider: 'browser',
+    })
+    assert.equal(startedLb.callbackMode, 'loopback')
+    assert.equal(deepFallbackController.activeLoopbackCount(), 1)
+
+    let p2
+    const d2 = dispatchOpenClaudeDeepLink(
+      cb(`code=${CODE}&state=${startedLb.state}&profile_hint=${encodeURIComponent(DOGFOOD_ORIGIN)}`),
+      { registry: r, authFlows: f, onAuthExchange: (p) => { p2 = deepFallbackController.handleAuthExchange(p) } },
+    )
+    assert.equal(d2.handled, true)
+    assert.equal(d2.parsed.redirectUri, startedLb.redirectUri)
+    const ex2 = await p2
+    assert.equal(ex2.ok, true)
+    assert.equal(exchangeBodies[1].redirect_uri, startedLb.redirectUri)
+    assert.equal(deepFallbackController.activeLoopbackCount(), 0)
+  } finally {
+    deepFallbackController.dispose()
+    f.dispose()
+  }
+})
+

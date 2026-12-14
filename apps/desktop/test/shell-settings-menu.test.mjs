@@ -111,6 +111,29 @@ test('shell-preload.cjs exposes narrow Native OAuth, profiles, settings, update,
   assert.equal(preloadSrc.includes('localSettings: localSettingsApi'), true)
   assert.equal(preloadSrc.includes('clarvy:local-host'), false)
   assert.equal(preloadSrc.includes('clarvyLocalHost'), false)
+  assert.equal(preloadSrc.includes("'browser'"), true)
+})
+
+test('shell settings drawer includes recommended browser login button and macOS traffic-light padding', async () => {
+  const [html, css, shellJs, mainSrc] = await Promise.all([
+    readFile(path.join(desktopRoot, 'src/shell/index.html'), 'utf8'),
+    readFile(path.join(desktopRoot, 'src/shell/shell.css'), 'utf8'),
+    readFile(path.join(desktopRoot, 'src/shell/shell.mjs'), 'utf8'),
+    readFile(path.join(desktopRoot, 'src/main.mjs'), 'utf8'),
+  ])
+
+  const browserBtnIdx = html.indexOf('id="native-oauth-browser"')
+  const linuxdoBtnIdx = html.indexOf('id="native-oauth-linuxdo"')
+  assert.ok(browserBtnIdx > 0, 'missing #native-oauth-browser button')
+  assert.ok(browserBtnIdx < linuxdoBtnIdx, '#native-oauth-browser must appear first in login section')
+  assert.match(html, /在浏览器中登录（推荐）/)
+
+  assert.match(css, /body\[data-platform="darwin"\]\s+\.command-surface[\s\S]*padding-left:\s*76px/)
+  assert.match(shellJs, /document\.body\.dataset\.platform\s*=\s*state\.platform/)
+  assert.match(shellJs, /bridge\.beginNativeOAuth\('browser'\)/)
+  assert.match(mainSrc, /classifyDesktopShellTrigger/)
+  assert.match(mainSrc, /attachProductContextMenu/)
+  assert.match(mainSrc, /platform:\s*process\.platform/)
 })
 
 test('Clarvy brand icons: aurora.svg matches 从简 SVG and build/icon.ico is a valid multi-size ICO', async () => {

@@ -118,3 +118,41 @@ test('More and application menus share descriptors and update enabled state by i
   assert.equal(items.get('back').enabled, true)
   assert.equal(items.get('forward').enabled, false)
 })
+
+test('macOS application menu includes App and standard Edit role groups without breaking More menu contract', () => {
+  const application = buildApplicationMenuTemplate({
+    platform: 'darwin',
+    actions: {},
+    navigation: {},
+  })
+  assert.deepEqual(
+    application.map((group) => group.label),
+    ['从简', '编辑', '转到', '查看', '文件'],
+  )
+  const editGroup = application.find((group) => group.label === '编辑')
+  const editRoles = editGroup.submenu.filter((item) => item.role).map((item) => item.role)
+  assert.deepEqual(editRoles, [
+    'undo',
+    'redo',
+    'cut',
+    'copy',
+    'paste',
+    'pasteAndMatchStyle',
+    'delete',
+    'selectAll',
+  ])
+  for (const group of application) {
+    for (const item of group.submenu) {
+      assert.equal('accelerator' in item, false)
+    }
+  }
+
+  // More menu remains strictly 8 base / 13 extended items across all platforms
+  const more = buildMoreMenuTemplate({
+    platform: 'darwin',
+    includeDesktopExtras: true,
+    actions: {},
+    navigation: {},
+  })
+  assert.equal(more.filter((item) => typeof item.click === 'function').length, 13)
+})

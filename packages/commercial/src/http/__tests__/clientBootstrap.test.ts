@@ -382,6 +382,11 @@ describe('GET /api/client/bootstrap — HTTP handler & conditional desktop block
       )
       assert.equal((deskOldBody.features as Record<string, unknown>).chips, true)
       assert.equal((deskOldBody.features as Record<string, unknown>).recipeSchedule, true)
+      assert.deepEqual(deskOldBody.auth, {
+        browserAuthorizePath: '/api/auth/native/authorize',
+        browserAuthorizePagePath: '/auth/native/authorize',
+        supportsLoopbackCallback: true,
+      })
       const desktopBlock = deskOldBody.desktop as Record<string, unknown>
       assert.ok(desktopBlock, 'desktop client must receive desktop bootstrap block when assembled')
       assert.equal(desktopBlock.registerOrigin, 'https://desktop.example.test:18445')
@@ -389,6 +394,7 @@ describe('GET /api/client/bootstrap — HTTP handler & conditional desktop block
       assert.equal(typeof desktopBlock.spkiPin, 'string')
       assert.match(String(desktopBlock.deviceCaPem), /BEGIN CERTIFICATE/)
       assert.match(String(desktopBlock.keyringFp), /^[0-9a-f]{16,64}$/)
+      assert.equal(desktopBlock.deepLinkScheme, 'openclaude')
 
       // 2. Web client on dogfood -> deployEnv='dogfood', desktop block omitted
       const webCap = response()

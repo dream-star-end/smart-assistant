@@ -12,7 +12,8 @@ import type { Pool } from 'pg'
 import type { exchangeGithubOAuth } from '../auth/github.js'
 import type { exchangeLinuxdoOAuth } from '../auth/linuxdo.js'
 import {
-  NATIVE_REDIRECT_URI, consumeNativeAuthCode, isNativeClientMode, isValidCodeChallenge, issueNativeAuthCode,
+  NATIVE_REDIRECT_URI, buildNativeCallbackUrl, buildNativeErrorUrl, consumeNativeAuthCode,
+  isAllowedNativeRedirectUri, isNativeClientMode, isValidCodeChallenge, issueNativeAuthCode,
   nativeStartParamsFromQuery, validateNativeStartParams, verifyPkceS256,
 } from '../auth/nativeAuth.js'
 import { consumeOAuthPendingState } from '../auth/oauthPendingStore.js'
@@ -461,5 +462,106 @@ describe('github native start/callback + deferred PKCE link persistence (Finding
     await handleGithubStart(makeReq({ method: 'POST', url: '/api/auth/github/start', headers: { authorization: `Bearer ${await userToken('7')}` } }), res.res, makeCtx(), makeDeps(), { pendingRunner: db.runner, pendingKey: TEST_KMS_KEY })
     assert.match((JSON.parse(res.body) as { state: string }).state, /^[0-9a-f]{32}$/)
     assert.match(String(setCookies(res)[0]), /^oc_oauth_gh_state=/)
+  })
+})
+
+describe('RFC 8252 strict loopback redirect_uri & RFC 6749 §4.1.3 exchange binding', () => {
+  const LOOPBACK_URI = 'http://127.0.0.1:49152/auth/callback'
+
+  test('isAllowedNativeRedirectUri accepts exact deep link and 127.0.0.1:1024..65535/auth/callback, rejects all deviations', () => {
+    for (const good of [
+      NATIVE_REDIRECT_URI,
+      'http://127.0.0.1:1024/auth/callback',
+      'http://127.0.0.1:49152/auth/callback',
+      'http://127.0.0.1:65535/auth/callback',
+    ]) {
+      assert.equal(isAllowedNativeRedirectUri(good), true, `expected allowed: ${good}`)
+      const validated = validateNativeStartParams({
+        code_challenge: challenge,
+        code_challenge_method: 'S256',
+        redirect_uri: good,
+      })
+      assert.equal(validated.redirectUri, good)
+    }
+
+    for (const bad of [
+      'http://localhost:49152/auth/callback',
+      'http://0.0.0.0:49152/auth/callback',
+      'http://[::1]:49152/auth/callback',
+      'https://127.0.0.1:49152/auth/callback',
+      'http://127.0.0.1/auth/callback',
+      'http://127.0.0.1:80/auth/callback',
+      'http://127.0.0.1:1023/auth/callback',
+      'http://127.0.0.1:65536/auth/callback',
+      'http://127.0.0.1:01024/auth/callback',
+      'http://user:pass@127.0.0.1:49152/auth/callback',
+      'http://127.0.0.1:49152/auth/callback?x=1',
+      'http://127.0.0.1:49152/auth/callback#frag',
+      'http://127.0.0.1:49152/auth/callback/',
+      'http://127.0.0.1:49152/other',
+      'http://127.0.0.1:49152/auth/../auth/callback',
+      'HTTP://127.0.0.1:49152/auth/callback',
+      ' http://127.0.0.1:49152/auth/callback',
+      null,
+      123,
+    ]) {
+      assert.equal(isAllowedNativeRedirectUri(bad), false, `expected rejected: ${String(bad)}`)
+    }
+  })
+
+  test('buildNativeCallbackUrl & buildNativeErrorUrl support loopback redirectUri and fail-closed on untrusted URI', () => {
+    const state = `nat_${'a'.repeat(32)}`
+    const okUrl = new URL(buildNativeCallbackUrl({ code: 'C'.repeat(43), state, profileHint: 'https://srv.example', redirectUri: LOOPBACK_URI }))
+    assert.equal(`${okUrl.protocol}//${okUrl.host}${okUrl.pathname}`, LOOPBACK_URI)
+    assert.equal(okUrl.searchParams.get('code'), 'C'.repeat(43))
+    assert.equal(okUrl.searchParams.get('state'), state)
+    assert.equal(okUrl.searchParams.get('profile_hint'), 'https://srv.example')
+
+    const errUrl = new URL(buildNativeErrorUrl({ error: 'denied', state, profileHint: 'https://srv.example', redirectUri: LOOPBACK_URI }))
+    assert.equal(`${errUrl.protocol}//${errUrl.host}${errUrl.pathname}`, LOOPBACK_URI)
+    assert.equal(errUrl.searchParams.get('error'), 'denied')
+
+    assert.throws(() => buildNativeCallbackUrl({ code: 'C'.repeat(43), state, profileHint: '', redirectUri: 'http://localhost:49152/auth/callback' }))
+    assert.throws(() => buildNativeErrorUrl({ error: 'denied', state, redirectUri: 'https://evil.example/auth/callback' }))
+  })
+
+  test('exchange strictly enforces grant.redirectUri === redirect_uri (rejects omitted/mismatched loopback URI)', async () => {
+    const db = makeFakeDb()
+    seedActiveSession(db)
+
+    // Matching loopback redirect_uri succeeds
+    const codeOk = await issueNativeAuthCode(sessionPayload('55', { provider: 'browser', redirectUri: LOOPBACK_URI }), {
+      runner: db.runner,
+      key: TEST_KMS_KEY,
+    })
+    const ok = await exchange(db, { code: codeOk, code_verifier: verifier, redirect_uri: LOOPBACK_URI })
+    assert.equal(ok.error, null, JSON.stringify(ok.error))
+    assert.equal(ok.res.statusCode, 200)
+    assert.equal(ok.json?.refresh_token, RAW_RT)
+
+    // Omitting redirect_uri for a loopback code fails (RFC 6749 §4.1.3) and burns code
+    const codeOmitted = await issueNativeAuthCode(sessionPayload('55', { provider: 'browser', redirectUri: LOOPBACK_URI }), {
+      runner: db.runner,
+      key: TEST_KMS_KEY,
+    })
+    const omitted = await exchange(db, { code: codeOmitted, code_verifier: verifier })
+    assert.equal(omitted.error?.code, 'INVALID_GRANT')
+    assert.equal((await exchange(db, { code: codeOmitted, code_verifier: verifier, redirect_uri: LOOPBACK_URI })).error?.code, 'INVALID_GRANT')
+
+    // Different loopback port fails and burns code
+    const codeWrongPort = await issueNativeAuthCode(sessionPayload('55', { provider: 'browser', redirectUri: LOOPBACK_URI }), {
+      runner: db.runner,
+      key: TEST_KMS_KEY,
+    })
+    const wrongPort = await exchange(db, { code: codeWrongPort, code_verifier: verifier, redirect_uri: 'http://127.0.0.1:49153/auth/callback' })
+    assert.equal(wrongPort.error?.code, 'INVALID_GRANT')
+
+    // Passing loopback redirect_uri for a deep-link code fails
+    const codeDeepLink = await issueNativeAuthCode(sessionPayload('55', { redirectUri: NATIVE_REDIRECT_URI }), {
+      runner: db.runner,
+      key: TEST_KMS_KEY,
+    })
+    const wrongScheme = await exchange(db, { code: codeDeepLink, code_verifier: verifier, redirect_uri: LOOPBACK_URI })
+    assert.equal(wrongScheme.error?.code, 'INVALID_GRANT')
   })
 })

@@ -167,6 +167,10 @@ button:focus-visible,
   padding-right: 140px;
 }
 
+body[data-platform="darwin"] .command-surface {
+  padding-left: 76px;
+}
+
 :root[data-overlay-active="true"][data-wco-ready="true"] .brand,
 :root[data-overlay-active="true"][data-wco-ready="true"] .command-spacer {
   -webkit-app-region: drag;

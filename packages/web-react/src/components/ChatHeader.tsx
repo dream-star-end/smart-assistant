@@ -1,13 +1,21 @@
 import type { CursorContextTier, ServiceTier } from "@openclaude/protocol/browser";
 import {
+  ExternalLink,
+  FolderOpen,
   Loader2,
+  Monitor,
   MoreHorizontal,
   Search,
   Share2,
 } from "lucide-react";
 import { memo, useState } from "react";
+import { useClientEnv } from "../hooks/useClientEnv";
 import type { SubscriptionSummary } from "../hooks/useSubscriptionSummary";
 import type { Agent } from "../lib/agents";
+import {
+  buildOpenInDesktopUrl,
+  triggerDesktopShellAction,
+} from "../lib/desktopClientEnv";
 import type { PreferenceEffort } from "../lib/modelPreferences";
 import { PRODUCT_CAPABILITIES } from "../lib/productCapabilities";
 import type { LockedPublicModel, PublicModel } from "../lib/types";
@@ -20,12 +28,20 @@ import {
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
+  DropdownMenuSeparator,
   DropdownMenuTrigger,
   IconButton,
   Popover,
   PopoverContent,
   PopoverTrigger,
 } from "./ui";
+
+/** 可测导航缝：生产通过 window.location.assign 唤起 openclaude:// 协议。 */
+export const chatHeaderNavigation = {
+  openDesktopUrl(url: string): void {
+    window.location.assign(url);
+  },
+};
 import { SolarIcon } from "./ui/SolarIcons";
 import { AssistantHeader, type AssistantHeaderProps } from "./chat/AssistantStatusCapsule";
 import { AtelierIcon } from "./ui/AtelierIcons";
@@ -169,6 +185,8 @@ export type ChatHeaderProps = {
   projectSuggestion?: { name: string; onAccept: () => void; onDismiss: () => void } | null;
   /** @deprecated OCV5-1001 顶栏与溢出菜单不再渲染项目跳转入口，保留可选类型兼容旧调用方。 */
   onOpenProjectScope?: () => void;
+  /** 当前活跃会话 ID（用于 Web → 桌面端深链切流）。 */
+  sessionId?: string | null;
   /** 可选当前会话标题（桌面宽屏在模型区旁以安静层次展示，省略则不占空间）。 */
   sessionTitle?: string | null;
   /** @deprecated 顶栏不再展示纯展示型运行中胶囊，保留可选类型兼容旧调用方。 */
@@ -222,6 +240,7 @@ export const ChatHeader = memo(function ChatHeader({
   projectBreadcrumb,
   projectSuggestion,
   onOpenProjectScope,
+  sessionId,
   sessionTitle,
   running = false,
   updateAvailable = false,
@@ -254,13 +273,27 @@ export const ChatHeader = memo(function ChatHeader({
   void models;
   void lockedModels;
   void teamLeaderModelId;
+  const clientEnv = useClientEnv();
   const trimmedSessionTitle = typeof sessionTitle === "string" ? sessionTitle.trim() : "";
   const showSessionTitle = Boolean(trimmedSessionTitle && trimmedSessionTitle !== "新对话");
   const hasWorkspaceToggles = Boolean(onToggleQuickAsk || onTogglePane);
-  const hasDesktopOverflowTools = Boolean(onOpenFind || onShare);
+  const hasSessionOverflowBase = Boolean(onOpenFind || onShare);
+  const showOpenInDesktopItem =
+    !clientEnv.isDesktopApp &&
+    clientEnv.capabilities.canOpenInDesktop &&
+    Boolean(sessionId || hasSessionOverflowBase);
+  const showDesktopNativeItems = clientEnv.isDesktopApp;
+  const hasDesktopOverflowTools = Boolean(
+    hasSessionOverflowBase || showOpenInDesktopItem || showDesktopNativeItems,
+  );
   const hasAnyOverflowTools = Boolean(onToggleQuickAsk || hasDesktopOverflowTools);
   const hasAnyOverflowItems = hasAnyOverflowTools;
   const hasDesktopOverflowItems = hasDesktopOverflowTools;
+  const overflowTriggerVisibilityClass = !hasDesktopOverflowItems
+    ? "sm:hidden"
+    : !onToggleQuickAsk && !hasSessionOverflowBase && !showDesktopNativeItems && showOpenInDesktopItem
+      ? "hidden sm:block"
+      : undefined;
   const subscriptionMeta = buildSubscriptionEntryMeta(subscriptionSummary);
   // 团队模式说明弹层的受控开关：点「关闭团队模式」需要主动收起弹层（chip 随
   // teamModeActive 翻 false 一起卸载,不控 open 会留下无锚点的浮层）。
@@ -487,7 +520,7 @@ export const ChatHeader = memo(function ChatHeader({
         )}
 
         {hasAnyOverflowItems && (
-        <div className={cn("relative", !hasDesktopOverflowItems && "sm:hidden")}>
+        <div className={cn("relative", overflowTriggerVisibilityClass)}>
           <DropdownMenu>
             <DropdownMenuTrigger asChild>
               <IconButton
@@ -550,6 +583,53 @@ export const ChatHeader = memo(function ChatHeader({
                   <Share2 size={15} strokeWidth={1.65} className="shrink-0 text-muted" />
                   <span className="flex-1">分享会话</span>
                 </DropdownMenuItem>
+              )}
+              {showOpenInDesktopItem && (
+                <>
+                  {hasSessionOverflowBase && <DropdownMenuSeparator className="hidden sm:block" />}
+                  <DropdownMenuItem
+                    data-product-control
+                    data-testid="overflow-open-in-desktop-item"
+                    className="hidden sm:flex"
+                    onSelect={() => {
+                      chatHeaderNavigation.openDesktopUrl(buildOpenInDesktopUrl({ sessionId }));
+                    }}
+                  >
+                    <Monitor size={15} strokeWidth={1.65} className="shrink-0 text-muted" />
+                    <span className="flex-1">在桌面端打开</span>
+                  </DropdownMenuItem>
+                </>
+              )}
+              {showDesktopNativeItems && (
+                <>
+                  {hasSessionOverflowBase && <DropdownMenuSeparator />}
+                  <DropdownMenuItem
+                    data-product-control
+                    data-testid="overflow-open-in-browser-item"
+                    onSelect={() => {
+                      const path =
+                        typeof location !== "undefined"
+                          ? `${location.pathname || "/"}${location.search || ""}`
+                          : sessionId
+                            ? `/s/${sessionId}`
+                            : "/";
+                      triggerDesktopShellAction({ type: "open-in-browser", path });
+                    }}
+                  >
+                    <ExternalLink size={15} strokeWidth={1.65} className="shrink-0 text-muted" />
+                    <span className="flex-1">在浏览器中打开</span>
+                  </DropdownMenuItem>
+                  <DropdownMenuItem
+                    data-product-control
+                    data-testid="overflow-local-workspace-item"
+                    onSelect={() => {
+                      triggerDesktopShellAction("local-host");
+                    }}
+                  >
+                    <FolderOpen size={15} strokeWidth={1.65} className="shrink-0 text-muted" />
+                    <span className="flex-1">本地工作区</span>
+                  </DropdownMenuItem>
+                </>
               )}
             </DropdownMenuContent>
           </DropdownMenu>

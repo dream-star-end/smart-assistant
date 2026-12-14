@@ -75,6 +75,34 @@ test('permission adapter maps Electron check and request details into the strict
     permissionDecision({
       webContents: mainWebContents,
       mainWebContents,
+      permission: 'notifications',
+      details: {
+        isMainFrame: true,
+        requestingUrl: `${appOrigin}/s/chat-1`,
+        securityOrigin: appOrigin,
+      },
+      appOrigin,
+    }),
+    'allow',
+  )
+  assert.equal(
+    permissionDecision({
+      webContents: mainWebContents,
+      mainWebContents,
+      permission: 'notifications',
+      details: {
+        isMainFrame: false,
+        requestingUrl: `${appOrigin}/s/chat-1`,
+        securityOrigin: appOrigin,
+      },
+      appOrigin,
+    }),
+    'deny',
+  )
+  assert.equal(
+    permissionDecision({
+      webContents: mainWebContents,
+      mainWebContents,
       permission: 'media',
       details: {
         isMainFrame: true,

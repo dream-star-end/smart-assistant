@@ -38,7 +38,7 @@ import { rootLogger } from "../logging/logger.js";
 
 const log = rootLogger.child({ subsys: "oauthPendingStore" });
 
-export type OAuthProvider = "github" | "linuxdo";
+export type OAuthProvider = "github" | "linuxdo" | "browser";
 
 /**
  * OCV5-1168 native auth channel namespaces. They reuse the same short-TTL, hash-only,

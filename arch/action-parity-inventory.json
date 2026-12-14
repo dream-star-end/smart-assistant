@@ -1,9 +1,9 @@
 {
   "schemaVersion": 1,
   "summary": {
-    "totalEntries": 575,
+    "totalEntries": 576,
     "bySurface": {
-      "http_commercial": 373,
+      "http_commercial": 374,
       "http_org": 40,
       "system_operation": 53,
       "gateway_bridge": 109
@@ -11,7 +11,7 @@
     "byCoverageStatus": {
       "full": 86,
       "partial": 78,
-      "manual_l3": 67,
+      "manual_l3": 68,
       "exempt_internal": 12,
       "unresolved": 332
     },
@@ -19,7 +19,7 @@
       "readable": 83,
       "direct_writable": 25,
       "confirm_required": 23,
-      "manual_only": 100,
+      "manual_only": 101,
       "exempt": 12,
       "unverified": 332
     },
@@ -6334,6 +6334,21 @@
       "operationIds": [],
       "subAction": null,
       "businessHandler": "handleLogout",
+      "authoritativePolicyId": "policy.auth.session.manual_l3",
+      "coverageStatus": "manual_l3",
+      "businessCapability": "manual_only",
+      "criticalDomain": false,
+      "owner": "auth-security",
+      "targetMilestone": "P3"
+    },
+    {
+      "actionKey": "http_commercial:POST:/api/auth/native/authorize",
+      "sourceSurface": "http_commercial",
+      "method": "POST",
+      "canonicalPath": "/api/auth/native/authorize",
+      "operationIds": [],
+      "subAction": null,
+      "businessHandler": "handleNativeAuthorize",
       "authoritativePolicyId": "policy.auth.session.manual_l3",
       "coverageStatus": "manual_l3",
       "businessCapability": "manual_only",

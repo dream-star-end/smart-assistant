@@ -813,3 +813,51 @@ describe("AuthGate — 弱网公开安全配置失败 / 超时止血(UX-1)", () 
     expect(screen.getByRole("status")).not.toHaveTextContent("正在准备登录");
   });
 });
+
+describe("AuthGate — 桌面端 Codex 风格欢迎屏与无首页返回约束", () => {
+  const originalUa = navigator.userAgent;
+
+  afterEach(() => {
+    Object.defineProperty(navigator, "userAgent", {
+      value: originalUa,
+      configurable: true,
+    });
+  });
+
+  test("桌面端默认渲染 DesktopAuthScreen，隐藏「返回首页」与下载推广，可展开邮箱表单且非登录态保留「返回登录」", () => {
+    Object.defineProperty(navigator, "userAgent", {
+      value: "Mozilla/5.0 Electron/43.0.0 ClarvyDesktop/0.5.0 (win32; x64)",
+      configurable: true,
+    });
+    render(
+      <AuthGate
+        {...base}
+        onLogin={vi.fn()}
+        onRegister={vi.fn()}
+        onBack={vi.fn()}
+        turnstileBypass={true}
+      />,
+    );
+
+    expect(screen.getByTestId("desktop-auth-screen")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "返回首页" })).toBeNull();
+    expect(screen.queryByTestId("auth-desktop-download")).toBeNull();
+
+    // 点击「改用邮箱密码登录」展开原邮箱登录表，仍无「返回首页」和营销文案
+    fireEvent.click(screen.getByTestId("desktop-use-email-login-btn"));
+    expect(screen.getByLabelText("邮箱")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "返回首页" })).toBeNull();
+    expect(screen.queryByText(/多模型协作/)).toBeNull();
+
+    // 切到注册态时保留「返回登录」按钮
+    fireEvent.click(screen.getByRole("button", { name: "立即注册" }));
+    const backToLogin = screen.getByRole("button", { name: "返回登录" });
+    expect(backToLogin).toBeInTheDocument();
+    fireEvent.click(backToLogin);
+    expect(screen.getByLabelText("邮箱")).toBeInTheDocument();
+
+    // 点「返回浏览器授权登录」平滑回到欢迎屏
+    fireEvent.click(screen.getByTestId("desktop-back-to-browser-login-btn"));
+    expect(screen.getByTestId("desktop-auth-screen")).toBeInTheDocument();
+  });
+});

@@ -1,15 +1,51 @@
 import { TOOLBAR_HEIGHT } from './window-layout.mjs'
 
 export const CAPTION_OVERLAY_HEIGHT = TOOLBAR_HEIGHT
+export const MAC_TRAFFIC_LIGHT_POSITION = Object.freeze({ x: 14, y: 14 })
 
 function opaqueHex(value, fallback) {
   return typeof value === 'string' && /^#[0-9a-fA-F]{6}$/.test(value) ? value.toLowerCase() : fallback
+}
+
+function sanitizeUaToken(value, fallback) {
+  if (typeof value !== 'string') return fallback
+  const trimmed = value.trim()
+  if (trimmed.length === 0 || /[\s();/\\]/.test(trimmed)) return fallback
+  return trimmed
+}
+
+/**
+ * Append the ClarvyDesktop product identity token to Electron's default User-Agent string so
+ * web-react can detect desktop surface, version, platform, and architecture without any preload.
+ * Example suffix: `ClarvyDesktop/0.5.0 (win32; x64)`.
+ */
+export function buildDesktopUserAgent(
+  baseUserAgent = '',
+  {
+    appVersion = '0.5.0',
+    platform = typeof process !== 'undefined' ? process.platform : 'unknown',
+    arch = typeof process !== 'undefined' ? process.arch : 'unknown',
+  } = {},
+) {
+  const base = typeof baseUserAgent === 'string' ? baseUserAgent.trim() : ''
+  if (/\bClarvyDesktop\/[^\s]+/.test(base)) return base
+  const version = sanitizeUaToken(appVersion, '0.5.0')
+  const resolvedPlatform = sanitizeUaToken(platform, 'unknown')
+  const resolvedArch = sanitizeUaToken(arch, 'unknown')
+  const token = `ClarvyDesktop/${version} (${resolvedPlatform}; ${resolvedArch})`
+  return base ? `${base} ${token}` : token
 }
 
 export function shouldUseCaptionOverlay({
   platform = typeof process !== 'undefined' ? process.platform : '',
 } = {}) {
   return platform === 'win32'
+}
+
+export function shouldUseMacTrafficLights({
+  platform = typeof process !== 'undefined' ? process.platform : '',
+} = {}) {
+  return platform === 'darwin'
 }
 
 export function captionOverlayColors({ dark = false, forcedColors = false } = {}) {
@@ -33,26 +69,39 @@ export function captionOverlayOptions(theme = {}) {
 }
 
 export function overlayWindowOptions({ platform, theme } = {}) {
-  if (!shouldUseCaptionOverlay({ platform })) {
-    return { overlayActive: false, windowOptions: {} }
+  if (shouldUseCaptionOverlay({ platform })) {
+    return {
+      overlayActive: true,
+      windowOptions: {
+        titleBarStyle: 'hidden',
+        titleBarOverlay: captionOverlayOptions(theme),
+      },
+    }
   }
-  return {
-    overlayActive: true,
-    windowOptions: {
-      titleBarStyle: 'hidden',
-      titleBarOverlay: captionOverlayOptions(theme),
-    },
+  if (shouldUseMacTrafficLights({ platform })) {
+    return {
+      overlayActive: false,
+      windowOptions: {
+        titleBarStyle: 'hiddenInset',
+        trafficLightPosition: { ...MAC_TRAFFIC_LIGHT_POSITION },
+      },
+    }
   }
+  return { overlayActive: false, windowOptions: {} }
 }
 
 export function hasCaptionOverlayKeys(options = {}) {
-  return Object.hasOwn(options, 'titleBarStyle') || Object.hasOwn(options, 'titleBarOverlay')
+  return (
+    Object.hasOwn(options, 'titleBarStyle') ||
+    Object.hasOwn(options, 'titleBarOverlay') ||
+    Object.hasOwn(options, 'trafficLightPosition')
+  )
 }
 
 /**
- * Create a BaseWindow with Window Controls Overlay on Windows, or a standard frame otherwise.
- * Overlay construction is atomic: a failed overlay path never leaves a hidden window without
- * caption buttons. Non-overlay failures from the fallback constructor still propagate.
+ * Create a BaseWindow with Window Controls Overlay on Windows, `hiddenInset` traffic lights on
+ * macOS, or a standard frame on Linux. Custom titlebar construction is atomic: a failed chrome
+ * option path falls back cleanly to a standard frame without leaving a hidden unmanageable window.
  */
 export function createWindowWithCaptionFallback({
   platform,
@@ -70,13 +119,14 @@ export function createWindowWithCaptionFallback({
     throw new TypeError('extraOptions must not include titleBarStyle or titleBarOverlay')
   }
 
-  if (requested.overlayActive !== true) {
+  const hasCustomChrome = Object.keys(requested.windowOptions).length > 0
+  if (!hasCustomChrome) {
     return { window: createWindow(baseOptions), overlayActive: false }
   }
 
   try {
     const window = createWindow({ ...baseOptions, ...requested.windowOptions })
-    return { window, overlayActive: true }
+    return { window, overlayActive: requested.overlayActive === true }
   } catch {
     const window = createWindow(baseOptions)
     return { window, overlayActive: false }

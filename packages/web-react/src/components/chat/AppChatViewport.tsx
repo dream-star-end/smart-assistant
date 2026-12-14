@@ -402,6 +402,7 @@ function AppChatHeaderBar(
                 onPreviewArtifact: props.onPreviewArtifact,
               }
         }
+        sessionId={demo ? undefined : (props.activeId ?? null)}
         sessionTitle={activeSess?.title}
         projectBreadcrumb={null}
         models={props.models}

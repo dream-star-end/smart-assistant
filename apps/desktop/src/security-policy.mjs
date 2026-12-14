@@ -461,7 +461,7 @@ function isExactAppOriginValue(value, appOrigin) {
   )
 }
 
-function isSafeExternalUrl(value) {
+export function isSafeExternalUrl(value) {
   if (typeof value !== 'string' || value.length > MAX_EXTERNAL_URL_LENGTH) return false
   const url = parseUrl(value)
   if (!url) return false
@@ -665,6 +665,72 @@ export function classifyTopLevelNavigation({
   return 'deny'
 }
 
+const DESKTOP_TRIGGER_SIMPLE_ACTIONS = Object.freeze({
+  '/__desktop/auth/browser-login': 'browser-login',
+  '/__desktop/settings': 'open-settings',
+  '/__desktop/local-host': 'open-local-host',
+  '/__desktop/check-update': 'check-update',
+})
+const DESKTOP_OPEN_IN_BROWSER_PATH = '/__desktop/open-in-browser'
+const MAX_DESKTOP_OPEN_PATH_LENGTH = 4096
+
+/**
+ * Zero-preload desktop shell action classifier for `productView.webContents.setWindowOpenHandler`.
+ * Only accepts exact same-origin `/__desktop/*` allowlisted triggers originating from the pinned
+ * main product window. Returns an action descriptor or `null` (fail-closed).
+ */
+export function classifyDesktopShellTrigger({
+  windowKind = 'main',
+  currentUrl,
+  targetUrl,
+  appOrigin = PINNED_APP_ORIGIN,
+} = {}) {
+  const trustedOrigin = normalizeAppOrigin(appOrigin)
+  if (!trustedOrigin || windowKind !== 'main') return null
+  if (!isPinnedOrigin(currentUrl, trustedOrigin)) return null
+
+  const target = parseUrl(targetUrl)
+  if (!target || !isPinnedOrigin(target, trustedOrigin)) return null
+
+  if (Object.hasOwn(DESKTOP_TRIGGER_SIMPLE_ACTIONS, target.pathname)) {
+    return { action: DESKTOP_TRIGGER_SIMPLE_ACTIONS[target.pathname] }
+  }
+
+  if (target.pathname === DESKTOP_OPEN_IN_BROWSER_PATH) {
+    const paths = target.searchParams.getAll('path')
+    if (paths.length !== 1) return null
+    const rawPath = paths[0]
+    if (
+      typeof rawPath !== 'string' ||
+      rawPath.length === 0 ||
+      rawPath.length > MAX_DESKTOP_OPEN_PATH_LENGTH ||
+      !rawPath.startsWith('/') ||
+      rawPath.includes('//') ||
+      rawPath.includes('\\') ||
+      URL_CONTROL_CHARACTERS.test(rawPath)
+    ) {
+      return null
+    }
+    let resolved
+    try {
+      resolved = new URL(rawPath, `${trustedOrigin}/`)
+    } catch {
+      return null
+    }
+    if (
+      hasCredentials(resolved) ||
+      resolved.origin !== trustedOrigin ||
+      !isPinnedOrigin(resolved, trustedOrigin) ||
+      resolved.pathname.startsWith('/__desktop/')
+    ) {
+      return null
+    }
+    return { action: 'open-in-browser', targetUrl: resolved.href }
+  }
+
+  return null
+}
+
 /**
  * Renderer-created windows never inherit privileges. Main-page blobs get a restricted viewer;
  * ordinary links (including short-lived signed media URLs) are delegated to the system browser.
@@ -706,6 +772,7 @@ export function classifyPermission({
   }
 
   if (permission === 'clipboard-sanitized-write') return 'allow'
+  if (permission === 'notifications') return 'allow'
   if (
     permission === 'media' &&
     Array.isArray(mediaTypes) &&
