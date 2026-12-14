@@ -11,10 +11,10 @@
  *   with `deltaMode` normalization.
  * - Full CJK IME + local clipboard paste via visually-hidden `<textarea>` sink (`Shift+Esc`
  *   releases keyboard capture without conflicting with theater dialog `Esc`).
- * - Webpage JS dialog bar (`alert`/`confirm`/`prompt`), watch-mode hover guide, and reconnect band.
+ * - Webpage JS dialog bar (`alert`/`confirm`/`prompt`), and reconnect band.
  */
 import { type LiveBrowserDecodedFrame, type LiveBrowserDialogInfo, type LiveBrowserMouseButton, type LiveBrowserViewport, liveBrowserModifiersToBitmask } from "@openclaude/protocol/liveBrowser";
-import { Hand, MessageSquareWarning, RotateCw, WifiOff } from "lucide-react";
+import { MessageSquareWarning, RotateCw, WifiOff } from "lucide-react";
 import {
   type ClipboardEvent as ReactClipboardEvent,
   type CompositionEvent as ReactCompositionEvent,
@@ -42,6 +42,7 @@ export interface NormalizedPoint {
 
 export interface LiveBrowserCanvasHandle {
   focusCapture: () => void;
+  cancelScroll: () => void;
   blurCapture: () => void;
   isCaptureFocused: () => boolean;
   exportScreenshotDataUrl: () => string | null;
@@ -127,8 +128,8 @@ const TOUCH_DRAG_SLOP = 8;
 const MOUSE_DRAG_SLOP = 8;
 const TOUCH_SCROLL_GAIN = 2;
 const HOVER_THROTTLE_MS = 33; // ~30Hz
-const WS_WHEEL_COALESCE_MS = 32;
-const HTTP_WHEEL_COALESCE_MS = 160;
+const WS_WHEEL_COALESCE_MS = 16;
+const HTTP_WHEEL_COALESCE_MS = 48;
 
 const SPECIAL_KEY_MAP: Record<string, string> = {
   Enter: "Enter",
@@ -230,8 +231,9 @@ export function normalizeWheelDeltas(
 ): { deltaX: number; deltaY: number } {
   const scale = deltaMode === 1 ? 16 : deltaMode === 2 ? Math.max(200, viewportHeight) : 1;
   return {
-    deltaX: Math.round(deltaX * scale),
-    deltaY: Math.round(deltaY * scale),
+    // Trackpads can emit sub-pixel deltas. Round only after batching.
+    deltaX: deltaX * scale,
+    deltaY: deltaY * scale,
   };
 }
 
@@ -306,6 +308,13 @@ export function LiveBrowserCanvas({
     timer: number | null;
   }>({ dx: 0, dy: 0, modifiers: 0, timer: null });
 
+  const cancelScroll = useCallback(() => {
+    const buf = wheelBufRef.current;
+    if (buf.timer !== null) window.clearTimeout(buf.timer);
+    wheelBufRef.current = { dx: 0, dy: 0, modifiers: 0, timer: null };
+    touchGestureRef.current = null;
+  }, []);
+
   const decodingRef = useRef(false);
   const decodeGenRef = useRef(0);
   const pendingFrameRef = useRef<LiveBrowserDecodedFrame | null>(null);
@@ -349,20 +358,14 @@ export function LiveBrowserCanvas({
     }
   }, [activeStreamFrame]);
 
-  // Clear pending wheel buffer whenever takeover exits.
+  // A delayed scroll belongs to the original page, connection and control session only.
   useEffect(() => {
     if (!effectiveTakeover) {
-      if (wheelBufRef.current.timer !== null) {
-        window.clearTimeout(wheelBufRef.current.timer);
-        wheelBufRef.current.timer = null;
-      }
-      wheelBufRef.current.dx = 0;
-      wheelBufRef.current.dy = 0;
-      touchGestureRef.current = null;
       mouseDragRef.current = null;
       composingRef.current = false;
     }
-  }, [effectiveTakeover]);
+    return cancelScroll;
+  }, [effectiveTakeover, wsConnected, cancelScroll]);
 
   // Blob + <img> fallback when createImageBitmap is unavailable in the runtime environment.
   useEffect(() => {
@@ -426,7 +429,9 @@ export function LiveBrowserCanvas({
       })
       .finally(() => {
         decodingRef.current = false;
-        if (mountedRef.current && myGen === decodeGenRef.current && pendingFrameRef.current) {
+        // A reconnect can enqueue a new frame while the previous generation is decoding.
+        // The stale bitmap is discarded above; do not strand the new frame until another arrives.
+        if (mountedRef.current && pendingFrameRef.current) {
           drainDecodeQueue();
         }
       });
@@ -441,6 +446,7 @@ export function LiveBrowserCanvas({
   useImperativeHandle(
     canvasHandleRef,
     () => ({
+      cancelScroll,
       focusCapture: () => {
         if (imeSinkRef.current) {
           imeSinkRef.current.focus({ preventScroll: true });
@@ -489,7 +495,7 @@ export function LiveBrowserCanvas({
         return null;
       },
     }),
-    [useCanvasSurface, canvasReady, imageBase64, mimeType, stageRef, blobFrameUrl, activeStreamFrame],
+    [cancelScroll, useCanvasSurface, canvasReady, imageBase64, mimeType, stageRef, blobFrameUrl, activeStreamFrame],
   );
 
   const getMediaElement = useCallback((): HTMLElement | null => {
@@ -556,10 +562,8 @@ export function LiveBrowserCanvas({
       buf.dx += norm.deltaX;
       buf.dy += norm.deltaY;
       buf.modifiers = modifiersFromEvent(e);
-      if (pt) {
-        buf.x = pt.x;
-        buf.y = pt.y;
-      }
+      buf.x = pt?.x;
+      buf.y = pt?.y;
 
       if (buf.timer === null) {
         const delay = curr.wsConnected ? WS_WHEEL_COALESCE_MS : HTTP_WHEEL_COALESCE_MS;
@@ -569,10 +573,10 @@ export function LiveBrowserCanvas({
           const x = buf.x;
           const y = buf.y;
           const modifiers = buf.modifiers;
-          buf.dx = 0;
-          buf.dy = 0;
+          buf.dx -= dx;
+          buf.dy -= dy;
           buf.timer = null;
-          if (!latestWheelPropsRef.current.effectiveTakeover) return;
+          if (!latestWheelPropsRef.current.effectiveTakeover || buf !== wheelBufRef.current || document.hidden) return;
           if (dx !== 0 || dy !== 0) {
             latestWheelPropsRef.current.onWheelEvent({ x, y, deltaX: dx, deltaY: dy, modifiers });
           }
@@ -653,7 +657,7 @@ export function LiveBrowserCanvas({
         suppressNextClickRef.current = true;
       }
       const now = performance.now();
-      if (now - g.lastSentAt < 100) return;
+      if (now - g.lastSentAt < (wsConnected ? WS_WHEEL_COALESCE_MS : HTTP_WHEEL_COALESCE_MS)) return;
       const dx = Math.round((g.lastX - e.clientX) * TOUCH_SCROLL_GAIN);
       const dy = Math.round((g.lastY - e.clientY) * TOUCH_SCROLL_GAIN);
       g.lastX = e.clientX;
@@ -1231,14 +1235,6 @@ export function LiveBrowserCanvas({
         </div>
       )}
 
-      {/* Watch-mode subtle hover guide pill */}
-      {!effectiveTakeover && !lockedByAssistant && !originMismatchLocked && hasVisualFrame && (
-        <div className="lb-watch-guide absolute inline-flex items-center gap-1.5 rounded-full whitespace-nowrap pointer-events-none oc-surface-glass" data-testid="live-browser-watch-guide" aria-hidden>
-          <Hand size={12} className="shrink-0 text-accent" />
-          <span>点击画布开始人工接管</span>
-          <span className="lb-watch-guide-narrow">· 建议全屏放大操作</span>
-        </div>
-      )}
     </div>
   );
 }
