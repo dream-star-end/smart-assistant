@@ -250,3 +250,35 @@ describe('decide after an annotation redo (OCV5-591 A2-1b-2)', () => {
     assert.deepEqual(adopt, { type: 'adopt_video', shotId: 's0', takeId: 'v2' })
   })
 })
+
+it('discussion mode cannot schedule media, even in automatic mode', () => {
+  const message = '这段可以从远景切到手部特写。'.repeat(20)
+  const result = parseInterpretation(JSON.stringify({
+    op: null, reply: true, args: { shotId: 's1' }, confidence: 1, explanation: message,
+  }), ctx)
+  assert.equal(result.op, null)
+  assert.equal(result.args, null)
+  assert.equal(result.explanation, message)
+  assert.equal(autoApply(result, 'max'), false)
+})
+
+it('ignores conflicting executable fields in a discussion response', () => {
+  const result = parseInterpretation(answer({
+    op: 'retime_shot', reply: true, args: { shotId: 's1', durationSec: 6 },
+  }), ctx)
+  assert.equal(result.op, null)
+  assert.equal(autoApply(result, 'max'), false)
+})
+
+it('fits long scripts without dropping the selected shot or the reply contract', () => {
+  const prompt = buildInterpretPrompt({
+    ...ctx, projectNote: '背景'.repeat(1000),
+    shots: [...Array.from({length: 150}, (_, i) => ({
+      ...ctx.shots[1]!, id: 'other-' + i, action: '行走'.repeat(200),
+    })), ctx.shots[0]!],
+  }, false)
+  assert.ok(prompt.length <= 8000)
+  assert.match(prompt, /shotId=s1 #1/)
+  assert.match(prompt, /尾巴应该是白色/)
+  assert.match(prompt, /"reply":true/)
+})

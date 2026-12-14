@@ -197,7 +197,7 @@ describe('StudioApp (OCV5-593)', () => {
     await screen.findByTestId('studio-canvas')
     expect(location.pathname).toBe(`/studio/p/${ID}`)
     expect(calls.filter(c=>c.method!=='GET').map(c=>[c.path,c.body])).toEqual([
-      ['/api/studio/projects',{title:'未命名画布',aspect:'16:9',autonomy:'confirm'}],
+      ['/api/studio/projects',{title:'',aspect:'16:9',autonomy:'confirm'}],
     ])
     expect(screen.queryByRole('dialog')).toBeNull()
     expect(screen.queryByRole('region',{name:'分镜剪辑'})).toBeNull()
@@ -668,7 +668,7 @@ describe('StudioApp (OCV5-593)', () => {
     expect(patch?.body).toEqual({ aspect: '9:16', expectedRev: 1 })
   })
 
-  test('brief page: renders server-provided non-Grok director models as default', async () => {
+  test('brief page: unavailable Astra requires explicit choice, not the first fallback', async () => {
     routes['GET /api/studio/providers'] = () => ({
       status: 200,
       body: {
@@ -684,9 +684,9 @@ describe('StudioApp (OCV5-593)', () => {
       body: { project: project(), shots: [], lines: [], assets: [], takes: [], events: [] },
     })
     mount(`/studio/p/${ID}/brief`)
-    expect(await screen.findByText(/默认 k3\.1-pro/)).toBeInTheDocument()
+    expect(await screen.findByText(/所选导演暂不可用/)).toBeInTheDocument()
     const select = screen.getByRole('combobox', { name: '导演模型' })
-    expect(select).toHaveTextContent('Kimi K3.1 Pro（默认）')
+    expect(select).toHaveTextContent('gpt-6.3-astra · 暂不可用')
   })
 
   test('a selected shot stays targeted through refresh, confirmation is explicit and not a new instruction', async () => {

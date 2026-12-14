@@ -1,3 +1,4 @@
+import { DEFAULT_CODEX_ENGINE_MODEL } from '@openclaude/protocol/engineModels'
 import {
   ArrowUp,
   AtSign,
@@ -9,6 +10,8 @@ import {
   X,
 } from 'lucide-react'
 import { memo, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
+import { musicInfo, soundtrack } from '../../lib/studio/music'
+import type { ProvidersView } from '../../lib/studio/types'
 import { creativeTake, feeFor, isCreative, tools } from '../../lib/studio/creative'
 
 import { sentState } from '../../lib/studio/annotations'
@@ -36,6 +39,8 @@ import './StudioDirector.css'
 
 export interface StudioDirectorProps {
   auth: AuthSession
+  providers?: ProvidersView
+  onMusic?: () => void
   view: StudioProjectView
   cards: ShotCardModel[]
   selected: string[]
@@ -61,13 +66,16 @@ export interface StudioDirectorProps {
 type Context = Pick<StudioDirectorProps, 'auth' | 'onLocate'>
 type Actions = ReturnType<typeof useDirectorActions>
 
-function DirectorName({ label }: { label?: string }) {
+// Reuse the normal chat renderer, including Markdown, copy and safe read-only
+// content. Studio controls stay outside the message, never in generated markup.
+function Reply({ id, text, ts }: { id: string; text: string; ts: number }) {
   return (
-    <div className="sd-line sd-byline">
-      <AtelierIcon name="sparkles" size={18} className="sd-mark" />
-      <strong>导演</strong>
-      {label && <span className="sd-meta">{label}</span>}
-    </div>
+    <AssistantCard
+      readOnly
+      msg={{ id: 'studio:' + id, ts, text, role: 'assistant' }}
+      ctx={{ isLast: false, sending: false }}
+      cb={{}}
+    />
   )
 }
 
@@ -129,22 +137,14 @@ const Turn = memo(function Turn({
       />
       {turn.label && (
         <div className="sd-response">
-          <DirectorName label={turn.label} />
           {turn.explanation && (
-            <AssistantCard
-              readOnly
-              msg={{
-                id: turn.id + ':explanation',
-                ts: turn.ts,
-                text: turn.explanation,
-                role: 'assistant',
-              }}
-              ctx={{ isLast: false, sending: false }}
-              cb={{}}
-            />
+            <Reply id={turn.id} ts={turn.ts} text={turn.explanation} />
+          )}
+          {turn.label !== '导演建议' && (
+            <span className="sd-meta" role="status">{turn.label}</span>
           )}
           {turn.failure && turn.failure !== turn.explanation && (
-            <p className="sd-error">{turn.failure}</p>
+            <Reply id={turn.id + ':failure'} ts={turn.ts} text={turn.failure} />
           )}
           {decision}
         </div>
@@ -192,6 +192,7 @@ function Decision({
   const state = sentState(annotation)
   if (
     annotation.takeId ||
+    annotation.interpretation?.reply ||
     !['understood', 'failed', 'not_understood'].includes(state) ||
     annotation.interpretation?.state === 'done'
   )
@@ -651,7 +652,20 @@ function DirectorPanel({
   const [limit, setLimit] = useState(20)
   const context = { auth, onLocate }
   const status = directorStatus(view)
-  const latest = activity.find((a) => a.text !== actions.pause?.reason && a.text !== status)
+  const latest = actions.pause ? undefined : activity.find((a) => a.text !== status && a.text !== '已加入生成队列')
+  const model = typeof project.settings?.directorModel === 'string' && project.settings.directorModel
+    ? project.settings.directorModel : DEFAULT_CODEX_ENGINE_MODEL
+  const options = props.providers?.directorModels
+  const director = options?.find((m) => m.id === model)
+  const modelName = director?.label ?? (model === DEFAULT_CODEX_ENGINE_MODEL ? 'GPT-6.3 Astra · xhigh' : model)
+  const music = soundtrack(view)
+  const track = musicInfo(music)?.track
+  const musicRequest = /原曲|配乐|歌曲|音乐|节拍|卡点|MV\b/i.test(project.brief)
+  const intro = project.status === 'draft'
+    ? '说说你想拍什么，或在画布选中素材，告诉我怎么改。'
+    : cards.length && project.status === 'running'
+      ? '分镜已就绪，正在制作画面。选中镜头可以单独调整。'
+      : status
   const pending = cards.filter((c) => c.shot.status === 'needs_user')
   const instructions = new Map((view.annotations ?? []).map((a) => [`annotation:${a.id}`, a]))
   const lastTool = view.assets.filter(isCreative).at(-1)
@@ -668,7 +682,13 @@ function DirectorPanel({
     <aside className="sd-panel" aria-label="导演会话">
       <div className="sd-line sd-head">
         <AtelierIcon name="sparkles" size={23} className="sd-mark" />
-        <strong>导演 Agent</strong>
+        <div className="sd-identity">
+          <strong>导演 Agent</strong>
+          <button type="button" className="sd-model" title="查看导演模型与项目设置"
+            disabled={!props.onBrief || props.briefOpen} onClick={props.onBrief}>
+            {modelName}{options && !director ? ' · 暂不可用' : ''}
+          </button>
+        </div>
         <button
           type="button"
           aria-label="项目记录"
@@ -713,11 +733,29 @@ function DirectorPanel({
                 />
               )}
               <div className="sd-summary">
-                <DirectorName label={status} />
-                {latest && (
-                  <Activity {...context} entry={latest} card={byId.get(latest.shotId ?? '')} />
+                {!actions.pause && (!turns.length || !!brief) && (
+                  <Reply id={project.id + ':summary'} ts={Date.parse(project.createdAt) || 0}
+                    text={project.status === 'running' && cards.length ? intro : latest?.text || intro} />
+                )}
+                {latest?.shotId && byId.has(latest.shotId) && (
+                  <div><Reference {...context} card={byId.get(latest.shotId)!} /></div>
                 )}
                 <BoardSummary {...context} cards={cards} view={view} />
+                {props.onMusic && (music || musicRequest) && (
+                  <button type="button" className="sd-music" onClick={props.onMusic}>
+                    <span>{music ? '配乐 · ' + (track?.title || '已采用音轨') : '使用指定原曲'}</span>
+                    <small>{music ? '查看剪辑与混音' : '尚未绑定音频 · 上传并采用，歌名不能代替音源'}</small>
+                  </button>
+                )}
+                {!turns.length && !brief && !closed && !actions.draft && (
+                  <div className="sd-suggestions">
+                    {['给我三个短片创意', '设计一组连贯的分镜', '写一段开场旁白'].map((prompt) => (
+                      <button key={prompt} type="button" onClick={() => actions.edit(prompt + '：')}>
+                        {prompt}
+                      </button>
+                    ))}
+                  </div>
+                )}
                 {props.toolsEnabled && props.onFlow && lastTool && (
                   <button
                     type="button"
@@ -774,7 +812,7 @@ function DirectorPanel({
                 )
               })}
               {!props.briefOpen && project.status === 'draft' && props.onBrief && (
-                <button type="button" className="sd-clear" onClick={props.onBrief}>
+                <button type="button" className="sd-clear sd-configure" onClick={props.onBrief}>
                   设置影片需求与预算 <ChevronRight size={16} />
                 </button>
               )}
@@ -791,16 +829,22 @@ function DirectorPanel({
                   </button>
                 )}
               {actions.pause && !props.briefOpen && (
-                <div className="sd-pending oc-surface-card">
-                  <div>{actions.pause.reason}</div>
+                <div className="sd-pending" role="status">
+                  <Reply id={project.id + ':pause'} ts={Date.parse(project.updatedAt) || 0}
+                    text={actions.pause.reason} />
                   <button
                     type="button"
-                    className="sd-line sd-clear"
+                    className="sd-line sd-resume"
                     disabled={!!actions.busy}
                     onClick={() => void actions.resume()}
                   >
                     <Play size={14} /> {actions.busy === 'continue' ? '正在继续…' : '继续'}
                   </button>
+                  {actions.pause.action === 'approve' && props.onBrief && (
+                    <button type="button" className="sd-clear sd-configure" onClick={props.onBrief}>
+                      查看模型与预算 <ChevronRight size={16} />
+                    </button>
+                  )}
                   {actions.resumeError && (
                     <div role="alert" className="sd-error">
                       {actions.resumeError}

@@ -207,3 +207,23 @@ test('a pooled generation needs a brand new, blank project: no recent project or
   assert.equal((await run(page, job)).code, 'SETUP')
   assert.equal(await page.evaluate(() => clicks), 0)
 })
+
+test('pooled editor rechecks stale preflight once and never submits an invalid quote', async t => {
+  const browser = await chromium.launch({ executablePath: resolveBrowserExecutable() })
+  t.after(() => browser.close())
+  const page = await browser.newPage()
+  const blank = html.replace(/<flow-grid-tile-container .*?<\/flow-grid-tile-container>/, '')
+  await page.route('**/*', route => route.fulfill({contentType:'text/html',body:blank}))
+  await page.goto(url)
+  const job = {slot:1,project:'qa_studio_1255',step:'prepare',model:'nano3',kind:'image',
+    cap:0,aspect:'16:9',marker:'retry',deadline:Date.now()+30000,inputs:[]}
+  await page.evaluate(() => {
+    const el = document.querySelector('a')
+    el.innerText = '10 个点数'
+    setTimeout(() => { el.innerText = '0 个点数' }, 950)
+  })
+  assert.equal((await run(page, job)).code, 'READY')
+  await page.getByRole('link').evaluate(el => { el.innerText = '10 个点数' })
+  assert.equal((await run(page, job)).code, 'SETUP')
+  assert.equal(await page.evaluate(() => clicks), 0)
+})

@@ -1,3 +1,4 @@
+import { DEFAULT_CODEX_ENGINE_MODEL } from '@openclaude/protocol/engineModels'
 // OCV5-593 studio home (d01 / m01): one-line brief on the stage, project cards, templates.
 
 import {
@@ -146,7 +147,10 @@ export function StudioHome(props: {
   const [brief, setBrief] = useState('')
   const [aspect, setAspect] = useState<StudioAspect>('16:9')
   const [finishMode, setFinishMode] = useState<'auto' | 'titles' | 'plain'>('auto')
-  const director = props.providers.directorModels?.[0]
+  const choices = props.providers.directorModels
+  const [chosen, setChosen] = useState<string>(DEFAULT_CODEX_ENGINE_MODEL)
+  const director = choices?.find((m) => m.id === chosen)
+  const unavailable = !!choices && !director
   const [sec, setSec] = useState(30)
   const [creating, setCreating] = useState(false)
   const [projects, setProjects] = useState<StudioProject[] | null>(null)
@@ -196,9 +200,11 @@ export function StudioHome(props: {
     setCreating(true)
     try {
       const project = await studioApi.createProject(auth, {
-        title: '未命名画布',
+        // Leave the stored title empty so the director's first plan can name this canvas.
+        title: '',
         aspect,
         autonomy: 'confirm',
+        ...(director ? { directorModel: director.id } : {}),
       })
       navigate({ kind: 'project', id: project.id, page: 'board' })
     } catch (err) {
@@ -210,7 +216,7 @@ export function StudioHome(props: {
 
   const start = async () => {
     const text = brief.trim()
-    if (!text || creating) return
+    if (!text || creating || unavailable) return
     setCreating(true)
     try {
       const project = await studioApi.createProject(auth, {
@@ -353,7 +359,7 @@ export function StudioHome(props: {
               <button
                 type="submit"
                 className="st-btn st-btn-agent st-btn-lg"
-                disabled={!brief.trim() || creating}
+                disabled={!brief.trim() || creating || unavailable}
               >
                 <WandSparkles />
                 {creating ? (
@@ -368,7 +374,17 @@ export function StudioHome(props: {
             </div>
           </form>
           <p className="st-cap" style={{ marginTop: 10, color: 'var(--st-stage-muted)' }}>
-            {director ? `导演 · ${director.label} ｜ ` : ''}
+            {choices && (
+              <label className="inline-flex max-w-full items-center gap-2">
+                导演
+                <select className="min-w-0 max-w-full rounded-lg bg-surface px-2 py-1 text-fg"
+                  value={chosen} onChange={(e) => setChosen(e.target.value)} disabled={creating || !choices.length}>
+                  {!director && <option disabled value={chosen}>请选择可用模型</option>}
+                  {choices.map((m) => <option key={m.id} value={m.id}>{m.label}</option>)}
+                </select>
+              </label>
+            )}{' '}
+            {unavailable && '默认导演暂不可用，可切换模型或先建空白画布。'}
             {finishMode === 'auto'
               ? '片头与分句字幕，按导演方案搭配本地轻音乐。精剪本身不消耗 Google 额度。'
               : finishMode === 'titles'

@@ -5,6 +5,7 @@ import { afterEach, describe, expect, test, vi } from 'vitest'
 import { createMemoryAuthSession } from '../../lib/authSession'
 import { shotCard } from '../../lib/studio/model'
 import type { StudioProjectView } from '../../lib/studio/types'
+import { prefetchMarkdownImpl } from '../Markdown'
 import { StudioDirector, type StudioDirectorProps } from './StudioDirector'
 
 afterEach(() => {
@@ -246,4 +247,28 @@ test('mixed canvas references travel once with each explicit target, never as sh
   expect(JSON.stringify(calls)).not.toContain('private-sha')
   fireEvent.click(screen.getByRole('button',{name:'移除素材引用 参考图'}))
   expect(props.onDropReference).toHaveBeenCalledWith('asset:ref')
+})
+
+test('a discussion uses normal chat rendering, with no action, stale queued message or raw plan', async () => {
+  const props = fixture()
+  props.view.project.status = 'awaiting_user'
+  props.view.project.settings = { awaitingReason: 'provider_failure' }
+  props.view.events = [
+    { id: '3', ts: '', type: 'plan.delta', payload: { delta: 'partial-json' } },
+    { id: '2', ts: '', type: 'take.queued', payload: {} },
+    { id: '1', ts: '', type: 'project.awaiting_user', payload: { message: '预检没有通过' } },
+  ]
+  props.view.annotations = [{ id: 'note', targetKind: 'project', targetId: 'p', kind: 'text',
+    text: '怎么剪？', takeId: null, tStartMs: null, tEndMs: null, geom: null, status: 'sent',
+    createdAt: '', appliedTakeId: null,
+    interpretation: { op: null, explanation: '**慢推**，然后切入远景。', confidence: 1,
+      state: null, error: null, reply: true },
+  }]
+  // Wait for the actual lazy chat chunk, not a one-second DOM polling race against its import.
+  await prefetchMarkdownImpl()
+  render(<StudioDirector {...props} />)
+  expect(screen.getByText('慢推').tagName).toBe('STRONG')
+  expect(screen.getByText(/预检没有通过/)).toBeVisible()
+  expect(screen.queryByText(/已加入生成队列|partial-json|没看懂|确认执行|不采用/)).toBeNull()
+  expect(screen.getByText(/GPT-6.3 Astra · xhigh/)).toBeVisible()
 })

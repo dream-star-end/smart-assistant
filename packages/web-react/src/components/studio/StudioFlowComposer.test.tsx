@@ -255,6 +255,22 @@ const submitBtn = () =>
   screen.getByRole('button', { name: /生成图片|生成视频|重试生成|正在提交|等待素材处理/ })
 
 describe('StudioFlowComposer', () => {
+  test('honors project models across kinds and requires an explicit switch for unsupported edits', () => {
+    const props = makeFixture({ projectPatch: { settings: {
+      imageProvider: 'flow-image', imageModel: 'imagen4',
+      videoProvider: 'flow-video', videoModel: 'veo-lite',
+    } } })
+    render(<StudioFlowComposer {...props} />)
+    expect(screen.getByRole('button', { name: /Imagen 4/ })).toHaveAttribute('aria-pressed', 'true')
+    fireEvent.click(modeBtn('图生图'))
+    expect(screen.getByText(/原模型已不可用或不支持此模式/)).toBeInTheDocument()
+    expect(submitBtn()).toBeDisabled()
+    fireEvent.click(screen.getByRole('button', { name: /Nano Banana 3/ }))
+    expect(screen.queryByText(/原模型已不可用或不支持此模式/)).toBeNull()
+    fireEvent.click(modeBtn('文生视频'))
+    expect(screen.getByRole('button', { name: /Veo 3.1 Lite/ })).toHaveAttribute('aria-pressed', 'true')
+  })
+
   test('renders ready models & prices, enforces 5 image / 2 video aspects, and follows the provider’s advertised operations', async () => {
     const gen = stubGenerateFlow()
     const props = makeFixture({ projectPatch: { aspect: '1:1' } })

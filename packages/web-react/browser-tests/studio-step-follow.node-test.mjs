@@ -102,6 +102,25 @@ test('#1260: real StudioApp preserves form drafts while progress remains live', 
 
   async function scenario(stage, firstPage, run, providers = PROVIDERS) {
     let aggregate = view(stage)
+    if (stage === 'recovery') {
+      aggregate.project.status = 'awaiting_user'
+      aggregate.project.settings = { awaitingReason: 'provider_failure' }
+      aggregate.project.brief = '将这首音乐拍成一部短片'
+      aggregate.events = [
+        {id:'e1', type:'take.queued',ts:'2026-11-11T08:04:00Z',payload:{}},
+        {id:'e2', type:'project.awaiting_user',ts:'2026-11-11T08:05:00Z',
+          payload:{code:'FLOW_POOL_PREFLIGHT',message:'Flow 未能核对模型、画幅或点数，本次未提交。'}},
+      ]
+      aggregate.shots = ['海风车站','白色纸鹤','堤坝漫步','星海回望'].map((title,ordinal)=>({
+        ...aggregate.shots[0],status:'planned',id:'s'+ordinal,ordinal,
+        spec:{title,framing:'中景',action:'风吹起蓝色的窗帘，镜头越过站台，远处是海。',durationSec:6},
+      }))
+    }
+    if (stage === 'blank') {
+      aggregate.project.status = 'draft'
+      aggregate.project.brief = ''
+      aggregate.shots = []
+    }
     const writes = []
     const unexpectedApi = []
     const errors = []
@@ -137,7 +156,8 @@ test('#1260: real StudioApp preserves form drafts while progress remains live', 
         return route.continue()
       })
       await page.goto(`${server.url}?page=${firstPage}`)
-      await currentStep(page, stage === 'voice' ? '配音' : '需求').waitFor()
+      if (firstPage === 'board') await page.getByTestId('studio-workspace').waitFor()
+      else await currentStep(page, stage === 'voice' ? '配音' : '需求').waitFor()
       const advance = async (next) => {
         aggregate = view(next)
         await page.evaluate(() => window.studioStepFollow.push())
@@ -156,6 +176,38 @@ test('#1260: real StudioApp preserves form drafts while progress remains live', 
       await context.close()
     }
   }
+
+  await t.test('studio director: recovery is truthful, mobile preserves draft and original music link', async () => {
+    await scenario('recovery', 'board', async page => {
+      await page.getByText(/Flow 未能核对模型/).first().waitFor()
+      assert.equal(await page.getByText('已加入生成队列').count(), 0)
+      await page.getByRole('button', {name:/使用指定原曲/}).waitFor()
+      const input = page.getByLabel('导演指令')
+      await input.fill('请把第二个镜头改成远景')
+      await shot(page,'director-recovery')
+      await page.setViewportSize({width:390,height:844})
+      await page.getByRole('button',{name:'展开导演会话'}).click()
+      await input.waitFor()
+      assert.equal(await input.inputValue(),'请把第二个镜头改成远景')
+      assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth <= innerWidth),true)
+      await shot(page,'director-mobile')
+    })
+  })
+
+  await t.test('canvas shortcuts open explicit audio tools without creating jobs', async () => {
+    await scenario('blank','board',async page => {
+      await page.getByText('从一张空白画布开始').waitFor()
+      await shot(page,'director-empty')
+      await page.locator('.sc-quick').getByText('生成配音').click()
+      await page.getByRole('combobox',{name:'配音服务'}).selectOption('openai')
+      await page.getByRole('button',{name:'关闭画布创作'}).click()
+      await page.locator('.sc-quick').getByText('原创音乐').click()
+      await page.getByText(/不会自动改用 API/).waitFor()
+      assert.equal(await page.getByRole('button',{name:/确认生成.*原创音乐/}).isDisabled(),true)
+      await shot(page,'director-music')
+    },{...PROVIDERS,creative:{pooled:true,sharedAudio:true,audioReady:true,openaiReady:true,
+        subscriptionMusic:false,audioOnly:true}, directorModels:[{id:'gpt-6.3-astra',label:'GPT-6.3 Astra · xhigh'}]})
+  })
 
   await t.test('budget: unsaved input survives planning completion', async () => {
     await scenario('brief', 'brief', async (page, advance) => {

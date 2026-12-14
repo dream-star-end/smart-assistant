@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'vitest'
 
-import { compactEdit, editProblem, musicSources, soundtrack, tempoForShots } from './music'
+import { beatAlignedIn, compactEdit, editProblem, musicSources, soundtrack, tempoForShots } from './music'
 import type { StudioProjectView, StudioTake } from './types'
 
 const take = (id: string, version: number, status: StudioTake['status'] = 'succeeded') =>
@@ -76,4 +76,13 @@ describe('music helpers (OCV5-593 FE-5)', () => {
       ai: null,
     })
   })
+})
+
+test('an offset beat lands on the shot, never outside the trimmed source or before the downbeat', () => {
+  expect(beatAlignedIn(120, 0.12, 2.3, 1.72, 10)).toBeCloseTo(1.82)
+  expect(beatAlignedIn(120, 0.2, 0, 1.95, 3)).toBeCloseTo(1.7)
+  expect(beatAlignedIn(120, 1.25, 0, 0, 4)).toBe(1.25)
+  expect(beatAlignedIn(120, 0, 4, 0, 4)).toBeNull()
+  expect(beatAlignedIn(0, 0, 1, 0, 4)).toBeNull()
+  expect(beatAlignedIn(120, 0, -1, 0, 4)).toBeNull()
 })
