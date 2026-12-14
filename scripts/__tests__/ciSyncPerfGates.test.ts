@@ -724,3 +724,114 @@ test("v5-ops: exact ordered argv, independent failures and two required receipts
     }
   }
 });
+
+const browserRunner = join(ROOT, ".github/scripts/browser-parts.mjs");
+
+test("browser: exact four-stage cover from the workspace, independent of historical weights", async () => {
+  const { plan } = await import(browserRunner);
+  const cmd = JSON.parse(readFileSync(join(ROOT, "packages/web-react/package.json"), "utf8")).scripts["test:browser"];
+  const sample = JSON.parse(readFileSync(join(ROOT, ".github/scripts/browser-weights.json"), "utf8"));
+  const [intro, primary, display, last] = cmd.split(" && ").map((s: string) => s.split(" ").slice(1));
+  for (const weights of [sample, {}, { "browser-tests/stale.node-test.mjs": 999999 }]) {
+    const parts: string[][][] = plan(cmd, weights);
+    assert.deepEqual(parts.map(p => p.length), [2, 1, 3]);
+    assert.deepEqual(parts[0]![0], intro);
+    assert.deepEqual(parts[2]!.slice(1), [display, last]);
+    const files = [parts[0]![1]!, parts[1]![0]!, parts[2]![0]!].flatMap(args => {
+      assert.deepEqual(args.slice(0, 2), ["--test", "--test-concurrency=4"]);
+      assert.ok(args.length > 2);
+      return args.slice(2);
+    });
+    assert.deepEqual(files.sort(), primary.slice(2).sort());
+  }
+  for (const broken of [
+    cmd.replace("--test-concurrency=4", "--test-concurrency=1"),
+    cmd.replace(" --test-concurrency=4 ", " --test-concurrency=4 " + last[1] + " "),
+    cmd.replace(" && ", " ; "), cmd + " && true", cmd + " --test-only",
+    cmd.replace(primary.slice(2).join(" "), ""), cmd.replace(last.slice(1).join(" "), ""),
+  ]) assert.throws(() => plan(broken, sample));
+});
+
+test("browser: real npm entrypoint runs all by default; receipts follow successful child exits only", (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "browser-entry-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const alias = JSON.parse(readFileSync(join(ROOT, "package.json"), "utf8")).scripts["test:browser"];
+  writeRel(dir, "package.json", JSON.stringify({ private: true, workspaces: ["packages/*"],
+    scripts: { "test:browser": alias } }));
+  writeRel(dir, ".github/scripts/browser-parts.mjs", readFileSync(browserRunner, "utf8"));
+  writeRel(dir, ".github/scripts/browser-weights.json", "{}");
+  const web = join(dir, "packages/web-react");
+  const names = ["run.mjs", "a.node-test.mjs", "b.node-test.mjs", "c.node-test.mjs",
+    "session-display/run.mjs", "end.node-test.mjs"];
+  const files = names.map(n => "browser-tests/" + n);
+  writeRel(web, "package.json", JSON.stringify({ name: "@openclaude/web-react", version: "1.0.0",
+    scripts: { "test:browser": [
+      "node " + files[0], "node --test --test-concurrency=4 " + files.slice(1, 4).join(" "),
+      "node " + files[4], "node --test " + files[5],
+    ].join(" && ") } }));
+  for (const name of names) writeRel(web, "browser-tests/" + name, [
+    'import { appendFileSync } from "node:fs";',
+    'const name = ' + JSON.stringify(name) + ';',
+    'appendFileSync(process.env.TRACE, name + "\\n");',
+    'if (process.env.FAIL === name) process.exit(31);',
+  ].join("\n"));
+  const output = join(dir, "receipts"), trace = join(dir, "trace"), sha = "a".repeat(40);
+  const run = (part?: string, fail = "") => {
+    const env: NodeJS.ProcessEnv = { ...process.env, GITHUB_ACTIONS: "true", GITHUB_OUTPUT: output, GITHUB_SHA: sha, FAIL: fail, TRACE: trace };
+    delete env.NODE_TEST_CONTEXT;
+    return spawnSync("npm", ["run", "test:browser", ...(part ? ["--", "--part", part] : [])],
+      { cwd: dir, env, encoding: "utf8" });
+  };
+  writeFileSync(output, "");
+  const full = run();
+  assert.equal(full.status, 0, full.stdout + full.stderr);
+  const executed = () => readFileSync(trace, "utf8").trim().split("\n").sort();
+  assert.deepEqual(executed(), [...names].sort());
+  assert.equal(readFileSync(output, "utf8"), "");
+  writeFileSync(trace, "");
+  for (const part of [1, 2, 3]) {
+    const r = run(part + "/3");
+    assert.equal(r.status, 0, r.stdout + r.stderr);
+  }
+  assert.deepEqual(executed(), [...names].sort());
+  const success = [1, 2, 3].map(i => "part" + i + "=" + i + ":" + sha + "\n").join("");
+  assert.equal(readFileSync(output, "utf8"), success);
+  writeFileSync(trace, "");
+  assert.notEqual(run("1/2").status, 0);
+  assert.equal(readFileSync(trace, "utf8"), "");
+  assert.notEqual(run("1/3", "run.mjs").status, 0);
+  assert.deepEqual(executed(), ["run.mjs"]);
+  assert.notEqual(run("3/3", "end.node-test.mjs").status, 0);
+  assert.ok(executed().includes("end.node-test.mjs"));
+  assert.equal(readFileSync(output, "utf8"), success);
+});
+
+test("browser: original check refuses missing, duplicated, stale and unsuccessful shards", () => {
+  const { jobs } = parseYaml(readFileSync(V5_CI_YML, "utf8"));
+  const parts = jobs["web-react-browser"], gate = jobs["web-react-browser-result"];
+  assert.deepEqual(parts.strategy, { "fail-fast": false, matrix: { include: [{ part: 1 }, { part: 2 }, { part: 3 }] } });
+  assert.equal(parts.name, "web-react-browser (${{ matrix.part }}/3)");
+  const run = parts.steps.find((s: { id?: string }) => s.id === "browser");
+  assert.equal(run.env.PART, "${{ matrix.part }}");
+  assert.equal(run.run, 'npm run test:browser -- --part "$PART/3"');
+  assert.deepEqual(parts.outputs, { part1: "${{ steps.browser.outputs.part1 }}",
+    part2: "${{ steps.browser.outputs.part2 }}", part3: "${{ steps.browser.outputs.part3 }}" });
+  assert.equal(gate.name, "web-react-browser");
+  assert.deepEqual(gate.needs, ["same-tree", "changes", "ci-queue-sentinel", "web-react-browser"]);
+  for (const id of ["web-react-browser", "web-react-browser-result"]) assert.ok(jobs["ci-classify"].needs.includes(id));
+  const check = gate.steps[0];
+  assert.deepEqual(check.env, { SENTINEL: "${{ needs.ci-queue-sentinel.result }}", RESULT: "${{ needs.web-react-browser.result }}",
+    FIRST: "${{ needs.web-react-browser.outputs.part1 }}", SECOND: "${{ needs.web-react-browser.outputs.part2 }}",
+    THIRD: "${{ needs.web-react-browser.outputs.part3 }}" });
+  const sha = "a".repeat(40);
+  const ok = { SENTINEL: "success", RESULT: "success", GITHUB_SHA: sha, FIRST: "1:" + sha, SECOND: "2:" + sha, THIRD: "3:" + sha };
+  const accept = (change: Record<string, string>) => spawnSync("bash", ["-c", check.run], { env: { ...ok, ...change } }).status === 0;
+  assert.ok(accept({}));
+  for (const key of Object.keys(ok)) assert.ok(!accept({ [key]: "" }));
+  for (const status of ["cancelled", "skipped", "failure"]) {
+    assert.ok(!accept({ RESULT: status }));
+    assert.ok(!accept({ SENTINEL: status }));
+  }
+  assert.ok(!accept({ THIRD: ok.SECOND }));
+  assert.ok(!accept({ SECOND: "2:" + "b".repeat(40) }));
+});

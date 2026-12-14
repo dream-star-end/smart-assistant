@@ -476,7 +476,18 @@ jobs:
   # 从 suite matrix 拆出,才能单独 needs sentinel。check 上下文名仍是
   # web-react-browser;命令仍是 npm run test:browser。
   web-react-browser:
-    name: web-react-browser
+    name: web-react-browser (${{ matrix.part }}/3)
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - part: 1
+          - part: 2
+          - part: 3
+    outputs:
+      part1: ${{ steps.browser.outputs.part1 }}
+      part2: ${{ steps.browser.outputs.part2 }}
+      part3: ${{ steps.browser.outputs.part3 }}
     needs: [same-tree, changes, ci-queue-sentinel]
     if: ${{ always() && !cancelled() && !(needs.same-tree.result == 'success' && needs.same-tree.outputs.skip == 'true') && needs.ci-queue-sentinel.result == 'success' && (needs.changes.result != 'success' || needs.changes.outputs.browser != 'false') }}
     runs-on: ubuntu-latest
@@ -575,7 +586,35 @@ jobs:
         run: sudo install -d -m 0755 -o "$(id -u)" -g "$(id -g)" /home/agent/.openclaude/generated
 
       - name: Run web-react-browser
-        run: npm run test:browser
+        id: browser
+        env:
+          PART: ${{ matrix.part }}
+        run: npm run test:browser -- --part "$PART/3"
+
+  web-react-browser-result:
+    name: web-react-browser
+    needs: [same-tree, changes, ci-queue-sentinel, web-react-browser]
+    # Skip only for proven same-tree or an explicit unaffected path. A
+    # failed sentinel or missing matrix must not become a successful skip.
+    if: ${{ always() && !(needs.same-tree.result == 'success' && needs.same-tree.outputs.skip == 'true') && (needs.changes.result != 'success' || needs.changes.outputs.browser != 'false') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - name: Require three distinct browser receipts
+        env:
+          SENTINEL: ${{ needs.ci-queue-sentinel.result }}
+          RESULT: ${{ needs.web-react-browser.result }}
+          FIRST: ${{ needs.web-react-browser.outputs.part1 }}
+          SECOND: ${{ needs.web-react-browser.outputs.part2 }}
+          THIRD: ${{ needs.web-react-browser.outputs.part3 }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$SENTINEL" = success
+          test "$RESULT" = success
+          test "$FIRST" = "1:${GITHUB_SHA:?}"
+          test "$SECOND" = "2:$GITHUB_SHA"
+          test "$THIRD" = "3:$GITHUB_SHA"
 
   node-agent-go:
     name: node-agent-go
@@ -1084,6 +1123,7 @@ jobs:
       - client-core
       - channels
       - web-react-browser
+      - web-react-browser-result
       - node-agent-go
       - v5-ops-parts
       - v5-ops

@@ -45,7 +45,7 @@
     "test:commercial:unit:gate": "bash .github/scripts/commercial-unit-gate.sh",
     "build:web-react": "npm run build --workspace packages/web-react",
     "test:web-react": "npm run test --workspace packages/web-react --",
-    "test:browser": "npm run --workspace @openclaude/web-react test:browser",
+    "test:browser": "node .github/scripts/browser-parts.mjs",
     "test:commercial:integ": "REQUIRE_TEST_DB=1 bash scripts/test-mutex.sh commercial 'npx tsx --import ./scripts/lib/test-blocking-stdio.mjs --test --test-force-exit --test-concurrency=1 --test-timeout=180000 $(find packages/commercial/src -type f -name \"*.integ.test.ts\")'",
     "test:commercial:integ:strict": "npm run test:commercial:integ",
     "test:commercial:integ:shard": "bash .github/scripts/commercial-integ-gate.sh",
