@@ -302,6 +302,8 @@ export class DelegateInflightSurfaceStore {
   private readonly foldedMaxBytes: number
   private readonly onWriteError?: (err: unknown, ctx: Record<string, unknown>) => void
   private readonly byJob = new Map<string, SurfaceRow>()
+  /** Non-terminal rows hydrated from SQLite at boot and not yet updated/claimed in this process. */
+  private readonly diskLoadedLiveJobs = new Set<string>()
   /** Queue-full / explicit drops. Backed by durable tombstone rows. */
   private readonly droppedJobs = new Set<string>()
   /** Tombstone rows that must still land in SQLite (busy_timeout=0 miss). */
@@ -456,7 +458,12 @@ export class DelegateInflightSurfaceStore {
           continue
         }
         const parsed = fromRow(row)
-        if (parsed) this.byJob.set(parsed.jobId, parsed)
+        if (parsed) {
+          if (!this.byJob.has(parsed.jobId) && !isDelegateTerminalState(parsed.state)) {
+            this.diskLoadedLiveJobs.add(parsed.jobId)
+          }
+          this.byJob.set(parsed.jobId, parsed)
+        }
       }
     } catch (err) {
       try {
@@ -924,6 +931,15 @@ export class DelegateInflightSurfaceStore {
 
   isDirty(): boolean {
     return this.dirty
+  }
+
+  /**
+   * True when `jobId` was hydrated in a non-terminal state from SQLite on boot
+   * and has never been written/claimed by this gateway process.
+   */
+  isStaleDiskLive(jobId: string): boolean {
+    const row = this.byJob.get(jobId)
+    return Boolean(row && !isDelegateTerminalState(row.state) && this.diskLoadedLiveJobs.has(jobId))
   }
 
   private hasJobsDrift(
@@ -1399,6 +1415,7 @@ export class DelegateInflightSurfaceStore {
   private rememberTombstone(jobId: string): void {
     this.droppedJobs.add(jobId)
     this.byJob.delete(jobId)
+    this.diskLoadedLiveJobs.delete(jobId)
   }
 
   /**
@@ -1513,6 +1530,7 @@ export class DelegateInflightSurfaceStore {
 
   private persist(row: SurfaceRow): boolean {
     if (this.consumeTombstone(row.jobId)) return false
+    this.diskLoadedLiveJobs.delete(row.jobId)
     try {
       if (!this.upsertStmt) {
         this.byJob.set(row.jobId, row)

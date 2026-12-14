@@ -195,7 +195,8 @@ export function cancelSingleDelegateJob(
     row.runId,
   )
   const confirmed = matchedChildKey ? interruptChildSession(host, matchedChildKey) : false
-  if (!confirmed) {
+  const isStaleOrphanFromPriorBoot = !confirmed && surface?.isStaleDiskLive?.(jid) === true
+  if (!confirmed && !isStaleOrphanFromPriorBoot) {
     return {
       ok: false,
       status: 409,

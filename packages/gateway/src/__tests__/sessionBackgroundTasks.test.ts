@@ -17,6 +17,7 @@ import { cancelSingleDelegateJob, type DelegateCancelHost } from '../delegateCan
 import { DelegateInflightSurfaceStore } from '../delegateInflightSurface.js'
 import { DelegateJobStore } from '../delegateJobs.js'
 import { registerDelegateTraceWait } from '../delegateTrace.js'
+import { reconcileDelegateBootState } from '../gatewayLifecycle.js'
 import {
   buildSignedInternalBridgeHeaders,
   InternalBridgeReplayCache,
@@ -717,6 +718,135 @@ describe('cancelSingleDelegateJob', () => {
       assert.equal(res.code, 'DELEGATE_CANCEL_CONFLICT')
     }
     assert.equal(surface.get(created.jobId)?.state, 'running', 'must not write cancelled on CAS conflict')
+  })
+
+  it('reconciles prior-boot zombie running rows on boot when OC_DELEGATE_SM=0 and OC_DELEGATE_INFLIGHT_SURFACE=1', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'oc-bg-boot-reconcile-'))
+    try {
+      const dbPath = join(dir, 'delegate-inflight-surface.db')
+      const parentSessionKey = 'agent:main:webchat:dm:sess-zombie-boot'
+
+      // Prior process writes 2 running rows and 1 completed row, then exits/restarts.
+      const prior = new DelegateInflightSurfaceStore({ dbPath })
+      prior.upsertEnqueue({
+        jobId: 'dlgjob-prior-run-1',
+        parentSessionKey,
+        agentId: 'main',
+        goal: '',
+        state: 'running',
+        fencingEpoch: 1,
+      })
+      prior.upsertEnqueue({
+        jobId: 'dlgjob-prior-run-2',
+        parentSessionKey,
+        agentId: 'main',
+        goal: '',
+        state: 'queued',
+        fencingEpoch: 1,
+      })
+      prior.upsertEnqueue({
+        jobId: 'dlgjob-prior-done-1',
+        parentSessionKey,
+        agentId: 'main',
+        goal: 'finished before restart',
+        state: 'completed',
+      })
+      prior.close()
+
+      // New process boots with OC_DELEGATE_SM unset and OC_DELEGATE_INFLIGHT_SURFACE=1.
+      const rebooted = new DelegateInflightSurfaceStore({ dbPath })
+      assert.equal(rebooted.isStaleDiskLive('dlgjob-prior-run-1'), true)
+      assert.equal(rebooted.isStaleDiskLive('dlgjob-prior-done-1'), false)
+
+      let jobStoreCalled = false
+      await reconcileDelegateBootState(
+        {
+          _ensureDelegateJobStore: () => {
+            jobStoreCalled = true
+            return new DelegateJobStore({ sm: false })
+          },
+          _ensureDelegateInflightSurface: () => rebooted,
+        },
+        { OC_DELEGATE_INFLIGHT_SURFACE: '1' },
+      )
+      assert.equal(jobStoreCalled, false, 'SM=0 must not eagerly open DelegateJobStore')
+      const page = rebooted.listForSessionId('sess-zombie-boot', { readOnly: true })
+      assert.deepEqual(
+        page.items.map((item) => ({ jobId: item.jobId, state: item.state })),
+        [{ jobId: 'dlgjob-prior-done-1', state: 'completed' }],
+        'prior-boot running/queued zombies must be tombstoned while terminal history survives',
+      )
+      rebooted.close()
+
+      // Re-opening SQLite confirms tombstones persisted across further restarts.
+      const thirdBoot = new DelegateInflightSurfaceStore({ dbPath })
+      assert.equal(thirdBoot.get('dlgjob-prior-run-1'), undefined)
+      assert.equal(thirdBoot.get('dlgjob-prior-run-2'), undefined)
+      assert.equal(thirdBoot.get('dlgjob-prior-done-1')?.state, 'completed')
+      thirdBoot.close()
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
+  it('cancels stale prior-boot orphan rows hydrated from disk instead of deadlocking with 409', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'oc-bg-orphan-cancel-'))
+    try {
+      const dbPath = join(dir, 'delegate-inflight-surface.db')
+      const parentSessionKey = 'agent:main:webchat:dm:sess-orphan-1'
+
+      const prior = new DelegateInflightSurfaceStore({ dbPath })
+      prior.upsertEnqueue({
+        jobId: 'dlgjob-orphan-1',
+        parentSessionKey,
+        agentId: 'main',
+        goal: '',
+        state: 'running',
+        fencingEpoch: 1,
+      })
+      prior.close()
+
+      // Even if boot reconcile has not run yet, clicking cancel on a prior-boot disk orphan
+      // with no job store entry and no live child handle must converge to cancelled.
+      const reopened = new DelegateInflightSurfaceStore({ dbPath })
+      assert.equal(reopened.isStaleDiskLive('dlgjob-orphan-1'), true)
+
+      const host: DelegateCancelHost = {
+        delegateJobs: () => undefined,
+        delegateInflightSurface: () => reopened,
+        sessions: { getByKey: () => undefined, interrupt: () => false },
+        _activeDelegationsByParent: new Map(),
+        _interruptDelegationsForParent: () => false,
+      }
+      const res = cancelSingleDelegateJob(host, 'sess-orphan-1', 'dlgjob-orphan-1')
+      assert.deepEqual(res, { ok: true, cancelled: true, state: 'cancelled' })
+      assert.equal(reopened.get('dlgjob-orphan-1')?.state, 'cancelled')
+      assert.equal(reopened.isStaleDiskLive('dlgjob-orphan-1'), false)
+
+      // Repeat cancel is idempotent.
+      const again = cancelSingleDelegateJob(host, 'sess-orphan-1', 'dlgjob-orphan-1')
+      assert.deepEqual(again, { ok: true, cancelled: false, state: 'cancelled' })
+
+      // In contrast, a fresh row created in this process without a live handle still returns 409.
+      reopened.upsertEnqueue({
+        jobId: 'dlgjob-fresh-sync-1',
+        parentSessionKey,
+        agentId: 'main',
+        runId: 'run-fresh-sync-1',
+        goal: 'in-process sync delegate',
+        state: 'running',
+      })
+      assert.equal(reopened.isStaleDiskLive('dlgjob-fresh-sync-1'), false)
+      const freshDenied = cancelSingleDelegateJob(host, 'sess-orphan-1', 'dlgjob-fresh-sync-1')
+      assert.equal(freshDenied.ok, false)
+      if (!freshDenied.ok) {
+        assert.equal(freshDenied.status, 409)
+        assert.equal(freshDenied.code, 'DELEGATE_CANCEL_UNCONFIRMED')
+      }
+      reopened.close()
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
   })
 })
 

@@ -35,6 +35,7 @@ import { postInboxMessageDurable } from './v3InboxPost.js'
 import { postInboxAlertDurable } from './v3InboxAlert.js'
 import {
   isDelegateDurableEffective,
+  isDelegateInflightSurfaceEffective,
   isDelegateNotifierEffective,
   isDelegateSmEnabled,
   resolveDelegateCallbackOwner,
@@ -95,6 +96,7 @@ export interface GatewayLifecycleHost {
   _drainFlagOffCronOriginNotifies: Gateway['_drainFlagOffCronOriginNotifies']
   _durableTurnDispatchReady: Gateway['_durableTurnDispatchReady']
   _engineNotifier: Gateway['_engineNotifier']
+  _ensureDelegateInflightSurface: Gateway['_ensureDelegateInflightSurface']
   _ensureDelegateJobStore: Gateway['_ensureDelegateJobStore']
   _ensureDurableSendToAgentCallback: Gateway['_ensureDurableSendToAgentCallback']
   _getAgentsConfig: Gateway['_getAgentsConfig']
@@ -169,6 +171,31 @@ export type GatewayConfigHealTarget = Pick<
 >
 
 /**
+ * Reconcile persisted delegate state on gateway boot.
+ *
+ * When `OC_DELEGATE_SM=1`, `_ensureDelegateJobStore()` reconciles both the job store
+ * and the inflight surface (`dropMissingLive: true`). When `OC_DELEGATE_SM=0` but
+ * `OC_DELEGATE_INFLIGHT_SURFACE=1` (e.g. commercial containers), no job store is
+ * hydrated on boot, so we must still drop non-terminal rows left behind in
+ * `delegate-inflight-surface.db` by a prior process while preserving terminal rows.
+ */
+export async function reconcileDelegateBootState(
+  host: Pick<GatewayLifecycleHost, '_ensureDelegateJobStore' | '_ensureDelegateInflightSurface'>,
+  env: NodeJS.ProcessEnv = process.env,
+): Promise<void> {
+  if (isDelegateSmEnabled(env)) {
+    const store = host._ensureDelegateJobStore()
+    if (!isDelegateDurableEffective(env)) {
+      await restoreDelegateJobSnapshots(store, env)
+    }
+    return
+  }
+  if (isDelegateInflightSurfaceEffective(env)) {
+    host._ensureDelegateInflightSurface().rebuildFromJobs([], { dropMissingLive: true })
+  }
+}
+
+/**
  * Run `healConfigModelPointers` and immediately publish any healed `openclaude.json`
  * and `agents.yaml` into the live Gateway, Router, SessionManager, and Cron config ref
  * so subsequent turns route using the healed default model without requiring a restart.
@@ -241,12 +268,7 @@ export async function start(this: GatewayLifecycleHost): Promise<void> {
   }
 
   try {
-    if (isDelegateSmEnabled()) {
-      const store = this._ensureDelegateJobStore()
-      if (!isDelegateDurableEffective()) {
-        await restoreDelegateJobSnapshots(store)
-      }
-    }
+    await reconcileDelegateBootState(this, process.env)
     const summary = await recoverInterruptedSendToAgentIntents(
       (intent) => this._deliverInterruptedSendToAgentIntent(intent),
       process.env,
