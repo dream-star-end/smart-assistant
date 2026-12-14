@@ -113,6 +113,12 @@ _sanitize_label() {
 }
 
 _now_ms() {
+  # Queue elapsed time must not jump with NTP or a wall-clock correction.
+  local up rest
+  if read -r up rest < /proc/uptime && [[ "$up" =~ ^([0-9]+)\.([0-9][0-9])$ ]]; then
+    printf '%d\n' "$((10#${BASH_REMATCH[1]} * 1000 + 10#${BASH_REMATCH[2]} * 10))"
+    return
+  fi
   if [[ -n "${EPOCHREALTIME:-}" ]]; then
     local rt="$EPOCHREALTIME"
     local sec="${rt%.*}"
@@ -1452,6 +1458,18 @@ if ! [[ "$WAIT_TIMEOUT_SEC" =~ ^[0-9]+$ ]]; then
   WAIT_TIMEOUT_SEC=180
 fi
 
+# OCV5-1284: ordinary admission still gets 180s. Only a confirmed release
+# can pause it, for at most 20 minutes TOTAL across all trains. Honour an
+# explicitly shorter caller deadline unless the host opts in separately.
+RELEASE_GRACE_SEC="${OC_HOST_RELEASE_GRACE_SEC:-1200}"
+if [[ -n "${OC_HOST_WAIT_TIMEOUT_SEC:-}" && -z "${OC_HOST_RELEASE_GRACE_SEC:-}" ]]; then
+  RELEASE_GRACE_SEC=0
+fi
+if [[ ! "$RELEASE_GRACE_SEC" =~ ^(0|[1-9][0-9]{0,3})$ ]] ||
+   (( RELEASE_GRACE_SEC > 1200 || WAIT_TIMEOUT_SEC == 0 )); then
+  RELEASE_GRACE_SEC=0
+fi
+
 POLL_INTERVAL_SEC="${OC_HOST_POLL_INTERVAL_SEC:-1}"
 if ! [[ "$POLL_INTERVAL_SEC" =~ ^[0-9]+([.][0-9]+)?$ ]]; then
   POLL_INTERVAL_SEC=1
@@ -1710,7 +1728,9 @@ _scope_has_live_procs() {
   local cg_procs=""
   if cg_procs="$(_scope_cgroup_procs_path "$_SCOPE_UNIT")"; then
     local first_pid=""
-    IFS= read -r first_pid < "$cg_procs" || true
+    # systemd may collect the scope between lookup and open. Still check
+    # is-active below; a disappearing file alone never proves termination.
+    IFS= read -r first_pid 2>/dev/null < "$cg_procs" || true
     if [[ "$first_pid" =~ ^[0-9]+$ ]]; then
       return 0
     fi
@@ -1909,6 +1929,8 @@ _dump_active_holders() {
 
 _start_ms="$(_now_ms)"
 _deadline_ms=$(( _start_ms + WAIT_TIMEOUT_SEC * 1000 ))
+_absolute_ms=$(( _deadline_ms + RELEASE_GRACE_SEC * 1000 ))
+_release_ms=0 _paused_until=0 _last_ms=$_start_ms _queue_head=""
 _wait_reason="slot_busy"
 _avail_mb="-1"
 _swap_pct="-1"
@@ -2027,7 +2049,8 @@ _queue_turn() {
     exec {_QUEUE_FD}>>"$_QUEUE_FILE" || { _QUEUE_FILE=""; return 1; }
     flock -n "$_QUEUE_FD" || { _queue_leave; return 1; }
   fi
-  if [[ -n "$first" && "$first" != "$_QUEUE_FILE" ]]; then
+  _queue_head="${first:-$_QUEUE_FILE}"
+  if [[ "$_queue_head" != "$_QUEUE_FILE" ]]; then
     _wait_reason=fifo
     return 1
   fi
@@ -2160,20 +2183,78 @@ _try_slot() {
 # Redirection scoped to this call: FD 7 cannot reach sleep or the job.
 # Lock order: one FIFO -> shared decision -> nonblocking slot probes.
 _shared_select() {
-  flock -n 7 && _try_slot
+  # Contention for the short selector is not a fresh observation. Let an
+  # earlier hint expire on its own rather than erase it on a missed poll.
+  flock -n 7 || return 1
+  _try_slot && return 0
+  _mark_release_wait
+  return 1
+}
+
+# Only the FIFO head probes the ledger. Publish an expiring hint on its
+# locked ticket, not a persistent reservation or another source of admission.
+# Followers use it for accounting ONLY; selection still runs every fence.
+_mark_release_wait() {
+  [[ -n "$_QUEUE_FILE" && "$_queue_head" == "$_QUEUE_FILE" ]] || return 0
+  case "$_wait_reason" in
+    train_active|drive_granted|deploy_lock)
+      printf '%s\n' "$(( _now + 2500 ))" > "$_QUEUE_FILE" ;;
+    *) [[ ! -s "$_QUEUE_FILE" ]] || : > "$_QUEUE_FILE" ;;
+  esac
+}
+
+_account_wait() {
+  local until=$_paused_until
+  (( until <= _now )) || until=$_now
+  if (( until > _last_ms )); then
+    (( _release_ms += until - _last_ms ))
+    if (( _release_ms > RELEASE_GRACE_SEC * 1000 )); then
+      _release_ms=$(( RELEASE_GRACE_SEC * 1000 ))
+    fi
+  fi
+  _last_ms=$_now
+}
+
+_next_wait_interval() {
+  local hint=""
+  _paused_until=0
+  if (( RELEASE_GRACE_SEC > 0 )) && [[ -n "$_QUEUE_FILE" && -n "$_queue_head" ]] &&
+     read -r hint 2>/dev/null < "$_queue_head" && [[ "$hint" =~ ^[1-9][0-9]{0,14}$ ]] &&
+     (( hint > _now && hint <= _now + 2500 )); then
+    _paused_until=$hint
+  fi
 }
 
 _budget=0 _mem_full=0 _io_full=0 _swap_hot=0 _reported_reservation=0
 _joint_limit=0 _joint_next=0 _reported_joint=0
+_first_attempt=1
 while true; do
-  _wait_reason=slot_busy
-  exec 8>>"$SLOTS_DIR/$_POOL.admission" || exit 75
-  if flock -n 8 && _queue_turn && _shared_select 7>>"$SLOTS_DIR/joint.admission"; then
-    _queue_leave
+  # The execution watchdog starts only after admission. Do not resurrect
+  # a queued SSH request whose parent vanished during a long reservation.
+  if (( _GATE_PARENT_PID > 1 )) && ! kill -0 "$_GATE_PARENT_PID" 2>/dev/null; then exit 143; fi
+  _now="$(_now_ms)"
+  _account_wait
+  if (( _first_attempt || _now < _deadline_ms + _release_ms )); then
+    _wait_reason=slot_busy
+    exec 8>>"$SLOTS_DIR/$_POOL.admission" || exit 75
+    if flock -n 8 && _queue_turn && _shared_select 7>>"$SLOTS_DIR/joint.admission"; then
+      _now="$(_now_ms)"
+      _account_wait
+      if (( _first_attempt || _now < _deadline_ms + _release_ms )); then
+        _queue_leave
+        exec 8>&-
+        break
+      fi
+      # An observation may itself cross the deadline. Do not launch late.
+      exec 9>&-
+      _FD9_OPEN=0
+      _ACQUIRED_SLOT=""
+      _wait_reason=deadline
+    fi
+    _first_attempt=0
     exec 8>&-
-    break
+    _next_wait_interval
   fi
-  exec 8>&-
 
   if (( ! _reported_reservation )) && [[ "$_wait_reason" =~ ^(deploy_lock|train_active|drive_granted|release_unknown)$ ]]; then
     _reported_reservation=1
@@ -2183,12 +2264,16 @@ while true; do
     _log_syslog "action=queued class=$_POOL reason=$_wait_reason job_id=$_JOB_ID cmd_kind=$_CMD_KIND joint=$_joint_next/$_joint_limit"
   fi
   _now="$(_now_ms)"
-  if (( _now >= _deadline_ms )); then
+  _account_wait
+  if (( _now >= _deadline_ms + _release_ms )); then
+    _timeout=admission
+    if (( RELEASE_GRACE_SEC > 0 && _now >= _absolute_ms )); then _timeout=absolute; fi
     _waited_sec=$(( (_now - _start_ms) / 1000 ))
-    _log_syslog "action=reject rc=75 class=${_POOL} reason=${_wait_reason} job_id=${_JOB_ID} wait_sec=${_waited_sec} avail_mb=${_avail_mb} budget=$_budget mem_full=$_mem_full io_full=$_io_full swap_hot=$_swap_hot min_avail_mb=${MIN_AVAIL_MB} pool=${_POOL} slots=${_POOL_SLOTS} session=${CALLER_SESSION} pid=${_GATE_PID} cmd_kind=${_CMD_KIND}"
+    _log_syslog "action=reject rc=75 class=${_POOL} reason=${_wait_reason} job_id=${_JOB_ID} wait_sec=${_waited_sec} avail_mb=${_avail_mb} budget=$_budget mem_full=$_mem_full io_full=$_io_full swap_hot=$_swap_hot min_avail_mb=${MIN_AVAIL_MB} pool=${_POOL} slots=${_POOL_SLOTS} session=${CALLER_SESSION} pid=${_GATE_PID} cmd_kind=${_CMD_KIND} timeout=$_timeout release_ms=$_release_ms"
     {
       printf '[oc-host-cmd-gate] EX_TEMPFAIL (75): %s command admission timed out after %ss (reason=%s)\n' \
         "$_POOL" "$_waited_sec" "$_wait_reason"
+      printf '  Not started: timeout=%s release_ms=%s ordinary_ms=%s\n' "$_timeout" "$_release_ms" "$(( _now - _start_ms - _release_ms ))"
       printf '  MemAvailable: %s MiB (threshold: %s MiB)\n' "$_avail_mb" "$MIN_AVAIL_MB"
       printf '  Pool: %s (slots: %s; heavy=%s, medium=%s)\n' "$_POOL" "$_POOL_SLOTS" "$HEAVY_SLOTS" "$MEDIUM_SLOTS"
       printf '  Caller: job_id=%s session=%s cmd_kind=%s\n' "$_JOB_ID" "$CALLER_SESSION" "$_CMD_KIND"
@@ -2232,7 +2317,7 @@ _write_slot_meta
 
 _admit_ms="$(_now_ms)"
 _wait_sec=$(( (_admit_ms - _start_ms) / 1000 ))
-_log_syslog "action=admit class=${_POOL} job_id=${_JOB_ID} slot=${_POOL}-${_ACQUIRED_SLOT}/${_POOL_SLOTS} wait_sec=${_wait_sec} avail_mb=${_avail_mb} budget=$_budget joint=$_joint_next/$_joint_limit mem_full=$_mem_full io_full=$_io_full swap_hot=$_swap_hot session=${CALLER_SESSION} pid=${_GATE_PID} detach=${OC_HOST_DETACH} cmd_kind=${_CMD_KIND}"
+_log_syslog "action=admit class=${_POOL} job_id=${_JOB_ID} slot=${_POOL}-${_ACQUIRED_SLOT}/${_POOL_SLOTS} wait_sec=${_wait_sec} avail_mb=${_avail_mb} budget=$_budget joint=$_joint_next/$_joint_limit mem_full=$_mem_full io_full=$_io_full swap_hot=$_swap_hot session=${CALLER_SESSION} pid=${_GATE_PID} detach=${OC_HOST_DETACH} cmd_kind=${_CMD_KIND} release_ms=$_release_ms"
 
 # ─── Default NODE_OPTIONS memory guardrail ────────────────────────────────────
 if [[ "${NODE_OPTIONS:-}" != *"--max-old-space-size"* ]] && [[ "$_INNER_CMD" != *"--max-old-space-size"* ]]; then
