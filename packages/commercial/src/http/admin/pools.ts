@@ -20,7 +20,7 @@ import { DEFAULT_POLICY } from "../../account-pool/policy/decide.js";
 import { listPoolAdapters, type PoolMemberView } from "../../account-pool/policy/registry.js";
 import { affinityCounts } from "../../account-pool/policy/affinity.js";
 import { FlowError } from "../../flow/protocol.js";
-import { validSlot } from "../../flow/servicePool.js";
+import { validSlot, verifyMusicLogin } from "../../flow/servicePool.js";
 import { collectBoxClaude } from "./boxClaudePool.js";
 import { STATIC_PROVIDER_META } from "../proxy/staticProviderMeta.js";
 import type { CommercialHttpDeps, RequestContext } from "../handlers.js";
@@ -138,7 +138,21 @@ export async function handleAdminFlowPoolPatch(
   if (String(admin.id) !== "3" || !deps.flowHub?.poolView()) {
     throw new HttpError(403, "FORBIDDEN", "仅限当前实例的服务账号管理员");
   }
-  const body = (await readJsonBody(req)) as { slot?: unknown; active?: unknown } | null;
+  const body = (await readJsonBody(req)) as { slot?: unknown; active?: unknown; action?: unknown } | null;
+  // Read-only, even when the matching video slot is busy. No configurePool,
+  // queue mutation, credential transfer or generation on this branch.
+  if (body?.action === "verify-music-login") {
+    if (!validSlot(body.slot) || Object.keys(body).some(k => k !== "slot" && k !== "action")) {
+      throw new HttpError(400, "VALIDATION", "只接受服务账号编号和音乐登录验证操作");
+    }
+    const member = deps.flowHub.poolView()?.members.find(m => m.slot === body.slot);
+    if (!member || member.status === "empty") throw new HttpError(404, "FLOW_SLOT_MISSING", "服务账号不存在");
+    if (!await verifyMusicLogin(body.slot)) {
+      throw new HttpError(409, "FLOW_MUSIC_LOGIN", "未确认音乐登录。请进入 Flow Music 创作主页并交还控制，再重试。");
+    }
+    sendJson(res, 200, { musicLogin: true });
+    return;
+  }
   if (!validSlot(body?.slot) || typeof body?.active !== "boolean" ||
       Object.keys(body).some((k) => k !== "slot" && k !== "active")) {
     throw new HttpError(400, "VALIDATION", "只接受服务账号编号和启停状态");

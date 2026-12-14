@@ -25,13 +25,32 @@ const CHECK = String.raw`async page => {
   return await page.getByRole('button', {name:/^(?:\+\s*)?(?:新建项目|创建项目|New project|Create project)$/i}).isVisible()
 }`
 
+// Human takeover locks an entire browser profile, not a tab. Never borrow a
+// picture/video profile, including during a failed login or re-authorization.
+export const MUSIC_LOGIN_CHECK = String.raw`async page => {
+  if (!page.url().startsWith('https://www.flowmusic.app/')) return false
+  const visible = async re => page.getByText(re).first().isVisible()
+  if (await visible(/^(?:Log in|Sign in|Sign up|Continue with Google|登录|注册|登入|使用 Google 账号继续)$/i)) return false
+  return (await visible(/^(?:New session|新建会话|新对话|新建对话)$/i)) &&
+    (await visible(/^(?:Songs|歌曲|我的歌曲)$/i)) &&
+    page.url().startsWith('https://www.flowmusic.app/')
+}`
+
+export async function verifyMusicLogin(slot: Slot): Promise<boolean> {
+  if (!validSlot(slot)) return false
+  return probeBrowser('flow-music-' + slot, MUSIC_LOGIN_CHECK)
+}
+
 async function verifyLogin(slot: Slot): Promise<boolean> {
-  const name = 'flow-pool-' + slot
+  return probeBrowser('flow-pool-' + slot, CHECK)
+}
+
+async function probeBrowser(name: string, check: string): Promise<boolean> {
   try {
     const { stdout } = await promisify(execFile)('/usr/bin/docker', [
       'exec', '--user', '1000', '-e', 'OPENCLAUDE_AGENT_ID=' + name, '-e', 'OC_AGENT_ID=' + name,
       '-e', 'OPENCLAUDE_LIVE_BROWSER_INTERNAL=0', 'oc-v5-u3', '/usr/local/bin/oc-browser',
-      'run-code', CHECK, '--raw',
+      'run-code', check, '--raw',
     ], { timeout: 15000, maxBuffer: 4096 })
     return stdout.trim() === 'true'
   } catch {
