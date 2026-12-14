@@ -599,3 +599,25 @@ export function verifyLiveBrowserUpgrade(
   }
   return { agentId }
 }
+
+/** Extract exact viewport pixel dimensions from a PNG IHDR chunk (0 extra RPCs). */
+export function readPngDimensions(buf: Buffer): { width: number; height: number } | null {
+  if (
+    buf.length >= 24 &&
+    buf[0] === 0x89 &&
+    buf[1] === 0x50 &&
+    buf[2] === 0x4e &&
+    buf[3] === 0x47 &&
+    buf[12] === 0x49 && // 'I'
+    buf[13] === 0x48 && // 'H'
+    buf[14] === 0x44 && // 'D'
+    buf[15] === 0x52 // 'R'
+  ) {
+    const width = buf.readUInt32BE(16)
+    const height = buf.readUInt32BE(20)
+    if (width >= 64 && width <= 8192 && height >= 64 && height <= 8192) {
+      return { width, height }
+    }
+  }
+  return null
+}

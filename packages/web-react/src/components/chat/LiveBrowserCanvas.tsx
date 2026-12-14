@@ -34,6 +34,16 @@ import { Spinner } from "../ui";
 
 export type LiveBrowserZoomMode = "fit" | "1:1";
 
+// OCLB payloads are views into a packet (not the whole packet). Blob synchronously
+// snapshots that view; a second per-frame JS copy is only needed for shared buffers.
+function frameBlob(frame: LiveBrowserDecodedFrame): Blob {
+  const { payload } = frame;
+  const bytes = payload.buffer instanceof ArrayBuffer
+    ? new Uint8Array(payload.buffer, payload.byteOffset, payload.byteLength)
+    : new Uint8Array(payload);
+  return new Blob([bytes], { type: frame.format === "png" ? "image/png" : "image/jpeg" });
+}
+
 export interface NormalizedPoint {
   x: number;
   y: number;
@@ -290,7 +300,8 @@ export function LiveBrowserCanvas({
 
   const [ripple, setRipple] = useState<ClickRipple | null>(null);
   const [promptDraft, setPromptDraft] = useState(dialog?.defaultPrompt ?? "");
-  const [canvasReady, setCanvasReady] = useState(false);
+  const [paintedSize, setPaintedSize] = useState<{ width: number; height: number } | null>(null);
+  const canvasReady = paintedSize !== null;
   const [blobFrameUrl, setBlobFrameUrl] = useState<string | null>(null);
 
   const rippleTimerRef = useRef<number | null>(null);
@@ -326,8 +337,10 @@ export function LiveBrowserCanvas({
   const activeStreamFrame = wsConnected ? streamFrame : null;
   const useCanvasSurface = Boolean(activeStreamFrame && supportsBitmap);
 
-  const mediaWidth = activeStreamFrame?.width || viewport?.width || 1280;
-  const mediaHeight = activeStreamFrame?.height || viewport?.height || 720;
+  // Preserve the visible surface (including 1:1 sizing and click geometry) during decode.
+  const mediaSize = useCanvasSurface && paintedSize ? paintedSize : activeStreamFrame;
+  const mediaWidth = mediaSize?.width || viewport?.width || 1280;
+  const mediaHeight = mediaSize?.height || viewport?.height || 720;
 
   useEffect(() => {
     setPromptDraft(dialog?.defaultPrompt ?? "");
@@ -354,7 +367,7 @@ export function LiveBrowserCanvas({
     if (!activeStreamFrame) {
       decodeGenRef.current += 1;
       pendingFrameRef.current = null;
-      setCanvasReady(false);
+      setPaintedSize(null);
     }
   }, [activeStreamFrame]);
 
@@ -377,10 +390,7 @@ export function LiveBrowserCanvas({
       setBlobFrameUrl(null);
       return;
     }
-    const mime = activeStreamFrame.format === "png" ? "image/png" : "image/jpeg";
-    const copy = new Uint8Array(activeStreamFrame.payload.byteLength);
-    copy.set(activeStreamFrame.payload);
-    const nextUrl = URL.createObjectURL(new Blob([copy.buffer], { type: mime }));
+    const nextUrl = URL.createObjectURL(frameBlob(activeStreamFrame));
     const prevUrl = blobUrlRef.current;
     blobUrlRef.current = nextUrl;
     setBlobFrameUrl(nextUrl);
@@ -395,34 +405,34 @@ export function LiveBrowserCanvas({
     decodingRef.current = true;
     const myGen = decodeGenRef.current;
 
-    const mime = next.format === "png" ? "image/png" : "image/jpeg";
-    const copy = new Uint8Array(next.payload.byteLength);
-    copy.set(next.payload);
-    const blob = new Blob([copy.buffer], { type: mime });
-
     window
-      .createImageBitmap(blob)
+      .createImageBitmap(frameBlob(next))
       .then((bitmap) => {
-        if (!mountedRef.current || myGen !== decodeGenRef.current) {
+        try {
+          const pending = pendingFrameRef.current;
+          // Don't flash a late still over resumed motion or paint a previous navigation.
+          // Keep painting same-page motion under continuous input to avoid starvation.
+          if (!mountedRef.current || myGen !== decodeGenRef.current ||
+              (pending && (pending.navGen !== next.navGen || (next.settled && !pending.settled)))) return;
+          const canvas = canvasRef.current;
+          if (canvas) {
+            const targetW = next.width || bitmap.width;
+            const targetH = next.height || bitmap.height;
+            if (canvas.width !== targetW || canvas.height !== targetH) {
+              canvas.width = targetW;
+              canvas.height = targetH;
+            }
+            const ctx = canvas.getContext("2d");
+            if (ctx) {
+              ctx.drawImage(bitmap, 0, 0, targetW, targetH);
+              setPaintedSize((prev) => prev?.width === targetW && prev.height === targetH
+                ? prev : { width: targetW, height: targetH });
+              onFramePaintedRef.current?.(next);
+            }
+          }
+        } finally {
           bitmap.close();
-          return;
         }
-        const canvas = canvasRef.current;
-        if (canvas) {
-          const targetW = next.width || bitmap.width;
-          const targetH = next.height || bitmap.height;
-          if (canvas.width !== targetW || canvas.height !== targetH) {
-            canvas.width = targetW;
-            canvas.height = targetH;
-          }
-          const ctx = canvas.getContext("2d");
-          if (ctx) {
-            ctx.drawImage(bitmap, 0, 0, targetW, targetH);
-            setCanvasReady(true);
-            onFramePaintedRef.current?.(next);
-          }
-        }
-        bitmap.close();
       })
       .catch(() => {
         /* ignore malformed frame */
@@ -1190,8 +1200,6 @@ export function LiveBrowserCanvas({
           {useCanvasSurface ? (
             <canvas
               ref={canvasRef}
-              width={mediaWidth}
-              height={mediaHeight}
               className="lb-frame-canvas"
               data-testid="live-browser-frame"
               aria-label={title ? `${title} 实时画面` : "云端浏览器实时画面"}
