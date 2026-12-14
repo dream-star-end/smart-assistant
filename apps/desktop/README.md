@@ -56,7 +56,7 @@ BaseWindow
   modal 或网络恢复后，main 恢复 product view、重新布局并把焦点还给产品区。两块 renderer 不叠层
   抢占输入。
 - 支持托盘常驻：托盘菜单可显示/隐藏主窗口、切换「关闭时最小化到托盘」（默认关闭，写入 userData/desktop-settings.json）、退出。未开启该开关时点窗口 X 仍直接退出。
-- 打包态注册 `openclaude://` 深链；仅 `openclaude://open?path=/...` 且 path 通过 pinned-origin 校验时才导航产品区，其余深链忽略并记日志。开发态不注册协议。暂不做自动启动、自动更新或离线聊天。
+- 打包态注册 `openclaude://` 深链；仅 `openclaude://open?path=/...` 且 path 通过 pinned-origin 校验时才导航产品区，其余深链忽略并记日志。开发态不注册协议。开机自动启动可选；不静默安装更新，也不支持离线聊天。
 
 ## 开发与验证
 
@@ -94,6 +94,15 @@ npm --prefix apps/desktop run dist:win
 主要产物是 `release/win-unpacked/Clarvy.exe`、`release/Clarvy-Setup-<version>-x64.exe` 和 CI
 生成的 `release/SHA256SUMS.txt`。
 
+## 0.5.3 候选版 · 升级检查
+
+- 启动时先显示窗口，服务器策略和本机服务并行准备。仅当停留在断网页、网络真实恢复时自动重连一次，不刷新正常聊天或设置页。
+- 在「桌面设置」点击当前版本可定位到更新区域。只接受内置服务器发布的更高版本、匹配本机架构的 HTTPS 文件和 SHA-256；自定义服务器只显示发布页。取消下载或切换服务器后不继承旧的安装操作。
+- Windows 在启动安装程序前要求确认；保存工作并等待本机任务完成再继续。macOS 打开 DMG 后退出旧版，将 Clarvy 拖到「应用程序」替换，再重新打开。
+- 从 0.5.2 覆盖升级，不要先清空数据。真机核对同一服务器的登录、设置和配对恢复，旧版全局目录需重新授权；换服务器确认不会复用原授权。同步验证网页端仍独立使用云端。
+- `dist:win` 核 Windows x64 NSIS，`dist:mac` 同时核 Apple 芯片及 Intel 各一份 DMG 和 ZIP。脚本检查版本文件集合、格式标记和解包目录中程序的 CPU 类型。CI 另生成 SHA-256 清单；下载后核对全部五个文件，不能用文件名或校验值替代系统签名、安装和升级测试。
+- PR 构建仅供内测。正式分发前另核 macOS Developer ID 签名、公证、Gatekeeper 和两种芯片真机升级；当前 CI 只冒烟运行与构建机器匹配的 Mac 程序。
+
 ## 发布边界
 
 `Windows app gate` 是 Windows canonical 的 required check：执行独立 `npm ci`、策略/合同测试、
@@ -103,7 +112,7 @@ Windows 可能显示未知发布者/SmartScreen 警告，不能伪装成公开�
 安装/升级/卸载真机矩阵。
 
 本目录的 shell、Electron main、测试、图标、文档或 installer 改动均为 app-only：
-**server runtime image rebuild = no**，不得运行 `scripts/deploy-v5.sh`，只走 Windows installer lane。
+**server runtime image rebuild = no**，不得运行 `scripts/deploy-v5.sh`，只走独立桌面安装包构建流程。
 
 本地 shell 使用的 Microsoft Fluent UI System Icons 第三方来源、固定版本、registry integrity 与
 MIT 许可见 [`THIRD_PARTY_NOTICES.md`](./THIRD_PARTY_NOTICES.md)。

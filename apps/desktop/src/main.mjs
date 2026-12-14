@@ -231,6 +231,10 @@ let workspaceStore = null
 let desktopBootstrapState = null
 let clientBootstrapState = null
 let latestUpdateState = null
+let updateCheckGeneration = 0
+let checkingUpdate = false
+let confirmingInstall = false
+let startingServices = null
 let updateDownloader = null
 let lastNotifiedReadyFilePath = null
 let hostUpdateRequired = false
@@ -1104,6 +1108,7 @@ function shellStateSnapshot() {
         !lastGatewayState.degraded && !lastGatewayState.error && !lastHostError,
     },
     update: latestUpdateState,
+    checkingUpdate,
     updateDownload: ensureUpdateDownloader().getState(),
   }
 }
@@ -1216,7 +1221,13 @@ function goForward() {
 
 function reloadProduct() {
   if (!productWebContents || productWebContents.isDestroyed()) return false
+  if (productState.error && productState.loading) return false
   if (!canFocusProduct(shellMode)) focusShell()
+  // A failed initial navigation or a crashed view may have no reloadable URL.
+  if (productState.error && !isPinnedOrigin(productWebContents.getURL(), activePublicOrigin())) {
+    void loadProductUrl(smokeTest ? SMOKE_PRODUCT_URL : activePublicOrigin() + '/')
+    return true
+  }
   markProductLoading()
   productWebContents.reload()
   focusForShellMode()
@@ -1493,18 +1504,25 @@ function installProductEvents(webContents, { appOrigin, isSmoke }) {
   }
 
   const current = () => productWebContents === webContents && !webContents.isDestroyed()
-  webContents.on('did-start-loading', () => { if (current()) markProductLoading() })
+  let failedNavigation = false
+  webContents.on('did-start-loading', () => {
+    if (!current()) return
+    failedNavigation = false
+    markProductLoading()
+  })
   webContents.on('did-stop-loading', () => {
     if (!current()) return
     productState.loading = false
     pushShellState()
   })
-  webContents.on('did-finish-load', () => { if (current()) markProductReady() })
+  // Chromium can finish rendering its own error document after did-fail-load.
+  webContents.on('did-finish-load', () => { if (current() && !failedNavigation) markProductReady() })
   webContents.on('did-navigate', pushShellState)
   webContents.on('did-navigate-in-page', pushShellState)
   webContents.on('did-fail-load', (_event, errorCode, _description, validatedUrl, isMainFrame) => {
     if (!current() || !isMainFrame || errorCode === -3) return
     if (isSmoke || isPinnedOrigin(validatedUrl, appOrigin)) {
+      failedNavigation = true
       const offlineCodes = new Set([-2, -6, -7, -21, -105, -106, -109])
       markProductFailed(offlineCodes.has(errorCode) ? 'offline' : 'load-failed')
     }
@@ -1967,7 +1985,9 @@ function installEnrollment() {
   controller.start = async () => {
     const restoring = restoringIdentity
     await identityReady
+    if (startingServices) await startingServices
     if (!isCurrent()) throw new Error('服务器已切换，请重新打开本机工作区。')
+    if (desktopBootstrapState?.disabled) throw new Error('当前服务器未开放本机工作区。')
     if (restoring && controller.getStatus().hasIdentity) throw new Error('已恢复配对，请直接重新连接。')
     return start()
   }
@@ -2118,17 +2138,12 @@ function ensureUpdateDownloader() {
 }
 
 function startInAppUpdateDownload() {
-  const downloadUrl =
-    latestUpdateState?.installerUrl ||
-    (latestUpdateState?.downloadUrl &&
-    latestUpdateState.downloadUrl !== latestUpdateState?.releasePageUrl
-      ? latestUpdateState.downloadUrl
-      : null)
-  if (!downloadUrl) {
+  if (profileSwitching || confirmingInstall || checkingUpdate || !latestUpdateState?.canDownloadInApp ||
+      latestUpdateState.origin !== activePublicOrigin()) {
     return { ok: false, error: 'no-download-url' }
   }
   return ensureUpdateDownloader().startDownload({
-    url: downloadUrl,
+    url: latestUpdateState.installerUrl,
     targetVersion: latestUpdateState?.latestVersion ?? null,
     fileName: latestUpdateState?.fileName ?? null,
     expectedSha256: latestUpdateState?.sha256 ?? null,
@@ -2137,7 +2152,34 @@ function startInAppUpdateDownload() {
 }
 
 async function installDownloadedUpdate() {
-  return ensureUpdateDownloader().installUpdate({
+  const downloader = ensureUpdateDownloader()
+  const release = latestUpdateState
+  const ready = downloader.getState()
+  if (confirmingInstall || checkingUpdate || profileSwitching || ready.status !== 'ready' ||
+      !release?.canDownloadInApp || release.origin !== activePublicOrigin() ||
+      ready.targetVersion !== release.latestVersion || !ready.verified || ready.actualSha256 !== release.sha256) {
+    return { ok: false, error: '请重新检查更新。' }
+  }
+  if (process.platform === 'win32') {
+    confirmingInstall = true
+    try {
+      const choice = await dialog.showMessageBox({
+        type: 'question',
+        title: '更新从简',
+        message: `退出从简并启动 ${ready.targetVersion} 安装程序？`,
+        detail: '请先保存文件并等待本机任务完成。安装程序启动后，当前工作区将关闭。' +
+          (release.signed ? '' : '\n此版本未声明代码签名，文件校验不能替代签名。'),
+        buttons: ['稍后', '退出并安装'], cancelId: 0, defaultId: 0, noLink: true,
+      })
+      if (choice.response !== 1) return { ok: false, cancelled: true }
+    } catch {
+      return { ok: false, error: '无法打开安装确认窗口，请重试。' }
+    } finally {
+      confirmingInstall = false
+    }
+    if (latestUpdateState !== release || profileSwitching) return { ok: false, error: '请重新检查更新。' }
+  }
+  return downloader.installUpdate({
     stopHost: () => stopLocalAgentHost(),
     quitApp: () => {
       isQuitting = true
@@ -2147,26 +2189,44 @@ async function installDownloadedUpdate() {
 }
 
 async function checkUpdatesQuietly({ openSettingsOnFinish = false } = {}) {
-  const version = typeof app.getVersion === 'function' ? app.getVersion() : '0.5.0'
-  const instance = profileOriginRegistry.activeInstanceUid
-  const result = await checkForDesktopUpdate({
-    origin: activePublicOrigin(),
-    currentVersion: version,
-    platform: process.platform,
-    arch: process.arch,
-    bootstrapUpgradePolicy: clientBootstrapState?.upgradePolicy || 'none',
-    hostUpdateRequired,
-    fetchImpl: (url, init) => net.fetch(url, init),
-  })
-  if (instance !== profileOriginRegistry.activeInstanceUid) return { ok: false, error: 'profile-changed' }
-  latestUpdateState = result
-  if (app.isReady?.()) installApplicationMenu()
-  desktopTrayApi?.rebuild()
-  pushShellState()
-  if (openSettingsOnFinish) {
-    openSettingsPanel()
+  if (openSettingsOnFinish) openSettingsPanel()
+  const downloader = ensureUpdateDownloader()
+  if (profileSwitching || confirmingInstall || ['downloading', 'verifying', 'installing'].includes(downloader.getState().status)) {
+    return { ok: false, error: '请等待当前操作完成。' }
   }
-  return result
+  const generation = ++updateCheckGeneration
+  const instance = profileOriginRegistry.activeInstanceUid
+  const isCurrent = () => generation === updateCheckGeneration && instance === profileOriginRegistry.activeInstanceUid
+  checkingUpdate = true
+  pushShellState()
+  try {
+    const result = await checkForDesktopUpdate({
+      origin: activePublicOrigin(),
+      currentVersion: typeof app.getVersion === 'function' ? app.getVersion() : '0.5.0',
+      platform: process.platform,
+      arch: process.arch,
+      bootstrapUpgradePolicy: clientBootstrapState?.upgradePolicy || 'none',
+      hostUpdateRequired,
+      fetchImpl: (url, init) => net.fetch(url, init),
+    })
+    if (!isCurrent()) return { ok: false, error: 'profile-changed' }
+    const previous = downloader.getState()
+    if (previous.status === 'error' || (previous.status === 'ready' &&
+        (!result.canDownloadInApp || previous.actualSha256 !== result.sha256 ||
+         previous.targetVersion !== result.latestVersion))) {
+      await downloader.reset()
+      if (!isCurrent()) return { ok: false, error: 'profile-changed' }
+    }
+    latestUpdateState = result
+    if (app.isReady?.()) installApplicationMenu()
+    desktopTrayApi?.rebuild()
+    return result
+  } finally {
+    if (isCurrent()) {
+      checkingUpdate = false
+      pushShellState()
+    }
+  }
 }
 
 async function loadDesktopBootstrap() {
@@ -2317,6 +2377,7 @@ async function toggleLocalMode(enabled) {
   localAction = owner
   try {
     if (!enabled) return await handleFallbackCloud()
+    if (startingServices) await startingServices
     await identityReady
     if (!owner || owner !== enrollmentController) return { ok: false, error: 'profile-changed' }
     if (!owner.getStatus().hasIdentity || desktopBootstrapState?.disabled) {
@@ -2432,11 +2493,17 @@ async function switchProfile(profileId) {
     return { ok: false, error: '未找到指定的服务器实例' }
   }
   if (profileSwitching || localAction) return { ok: false, error: '正在切换，请稍候' }
+  if (confirmingInstall || updateDownloader?.getState().status === 'installing') {
+    return { ok: false, error: '正在准备安装，请稍后再切换服务器。' }
+  }
   profileSwitching = true
+  ++updateCheckGeneration
+  checkingUpdate = false
   try {
     return await activateProfile(profileId)
   } finally {
     profileSwitching = false
+    void checkUpdatesQuietly()
   }
 }
 
@@ -2465,7 +2532,6 @@ async function activateProfile(profileId) {
   await swapProductViewForActiveProfile()
   await Promise.allSettled([loadClientBootstrapForActiveProfile(), loadDesktopBootstrap()])
   installEnrollment()
-  void checkUpdatesQuietly()
   desktopTrayApi?.rebuild()
   pushShellState()
   void pushLocalHostStatus()
@@ -2805,10 +2871,15 @@ ipcMain.handle(SHELL_INVOKE_CHANNELS.update, async (event, payload) => {
     return installDownloadedUpdate()
   }
   if (parsed.action === 'reveal-download') {
+    if (profileSwitching || latestUpdateState?.origin !== activePublicOrigin()) {
+      return { ok: false, error: 'profile-changed' }
+    }
     return ensureUpdateDownloader().revealDownload()
   }
   if (parsed.action === 'open-download') {
-    const url = latestUpdateState?.downloadUrl || latestUpdateState?.releasePageUrl
+    if (profileSwitching || checkingUpdate || !latestUpdateState?.newerRelease ||
+        latestUpdateState.origin !== activePublicOrigin()) return { ok: false, error: 'no-download-url' }
+    const url = latestUpdateState.downloadUrl || latestUpdateState.releasePageUrl
     if (typeof url === 'string' && url.startsWith('https://')) {
       openExternal(url)
       return { ok: true, url }
@@ -2921,11 +2992,13 @@ if (!hasSingleInstanceLock) {
       }
       await installDesktopTray()
       installApplicationMenu()
-      await Promise.allSettled([
+      // Do not put the first window behind two remote bootstrap requests.
+      // Local activation and pairing still wait for the current server policy.
+      startingServices = Promise.allSettled([
         loadClientBootstrapForActiveProfile(),
         loadDesktopBootstrap(),
       ])
-      installEnrollment()
+      const startupOwner = installEnrollment()
       ensureLocalMode()
       powerBridge = createPowerEventBridge({
         onSuspend: () => hostSupervisor?.sendPower('suspend'),
@@ -2933,19 +3006,22 @@ if (!hasSingleInstanceLock) {
         onNetworkChange: () => hostSupervisor?.sendPower('network_change'),
       })
       powerBridge.attachElectron({ powerMonitor, net })
-      if (desktopSettingsStore?.localModeEnabled === true) {
+      const launchDeepLink = findOpenClaudeUrlInArgv(process.argv)
+      if (launchDeepLink) applyDeepLink(launchDeepLink)
+      openUrlQueue.markReady()
+      await ensureNormalMainWindow()
+      await startingServices
+      startingServices = null
+      if (isQuitting || startupOwner !== enrollmentController || profileSwitching) return
+      if (desktopSettingsStore?.localModeEnabled === true && !localAction && !hostSupervisor) {
         const controller = enrollmentController
         void identityReady.then(() => {
-          if (controller !== enrollmentController || !controller?.getStatus().hasIdentity ||
+          if (controller !== enrollmentController || localAction || hostSupervisor || !controller?.getStatus().hasIdentity ||
               !desktopSettingsStore.localModeEnabled || !desktopHostConfig().ready || desktopBootstrapState?.disabled) return
           ensureLocalMode().enableLocal({ force: true })
           installLocalAgentHost()
         })
       }
-      const launchDeepLink = findOpenClaudeUrlInArgv(process.argv)
-      if (launchDeepLink) applyDeepLink(launchDeepLink)
-      openUrlQueue.markReady()
-      await ensureNormalMainWindow()
       const currentVersion = typeof app.getVersion === 'function' ? app.getVersion() : '0.5.0'
       void ensureUpdateDownloader()
         .cleanupStaleInstallers({ currentVersion })

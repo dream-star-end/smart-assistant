@@ -1,4 +1,5 @@
 import { spawn } from 'node:child_process'
+import { once } from 'node:events'
 import crypto from 'node:crypto'
 import { createReadStream, createWriteStream } from 'node:fs'
 import { mkdir, readdir, rename, rm, stat } from 'node:fs/promises'
@@ -235,7 +236,6 @@ export function createUpdateDownloader({
 } = {}) {
   let state = createInitialState(platform)
   let activeJob = null
-  let jobCounter = 0
 
   function getState() {
     return { ...state }
@@ -336,14 +336,26 @@ export function createUpdateDownloader({
   }
 
   async function startDownload(options = {}) {
-    if (activeJob) {
-      return {
-        ok: false,
-        error: '当前已有正在进行的更新下载',
-        errorCode: 'DOWNLOAD_IN_PROGRESS',
-        state: getState(),
-      }
+    if (activeJob || state.status === 'installing') {
+      return { ok: false, error: '正在处理更新，请稍候', errorCode: 'DOWNLOAD_IN_PROGRESS', state: getState() }
     }
+    // Reserve before the first filesystem await, including the cache hash.
+    const job = {
+      abortController: new AbortController(), partPath: null,
+      fileStream: null, cancelled: false, stalled: false, stallTimer: null,
+    }
+    activeJob = job
+    try {
+      job.done = runDownload(options, job)
+      return await job.done
+    } finally {
+      if (activeJob === job) activeJob = null
+    }
+  }
+
+  async function runDownload(options, job) {
+    const { abortController } = job
+    const cancelled = () => ({ ok: false, cancelled: true, error: '下载已取消', errorCode: 'CANCELLED', state: getState() })
 
     const rawUrl = options.url ?? options.downloadUrl
     const rawVersion = options.targetVersion ?? options.latestVersion ?? null
@@ -404,7 +416,19 @@ export function createUpdateDownloader({
       resolvedDir = resolved.resolvedDir
       finalPath = resolved.targetPath
       partPath = resolveSafePath(`${safeFileName}.part`).targetPath
+      job.partPath = partPath
+      // Keep menu and shell locked even while opening or hashing the local cache.
+      setState({
+        ...createInitialState(platform),
+        status: 'downloading',
+        targetVersion,
+        fileName: safeFileName,
+        totalBytes: expectedSize,
+        percent: expectedSize ? 0 : null,
+        expectedSha256,
+      })
       await mkdir(resolvedDir, { recursive: true })
+      if (job.cancelled) return cancelled()
     } catch (err) {
       return failWith(err?.code || 'FS_ERROR', err instanceof Error ? err.message : String(err), {
         targetVersion,
@@ -422,7 +446,8 @@ export function createUpdateDownloader({
       if (existingStat.isFile()) {
         if (expectedSha256) {
           const cachedSha = await computeFileSha256(finalPath)
-          if (cachedSha === expectedSha256) {
+          if (job.cancelled) return cancelled()
+          if (cachedSha === expectedSha256 && (expectedSize === null || existingStat.size === expectedSize)) {
             setState({
               status: 'ready',
               targetVersion,
@@ -443,6 +468,7 @@ export function createUpdateDownloader({
           await rm(finalPath, { force: true }).catch(() => {})
         } else if (expectedSize !== null && existingStat.size === expectedSize) {
           const cachedSha = await computeFileSha256(finalPath)
+          if (job.cancelled) return cancelled()
           setState({
             status: 'ready',
             targetVersion,
@@ -465,18 +491,7 @@ export function createUpdateDownloader({
       // File does not exist or cannot be stat'd; proceed with fresh download.
     }
 
-    const abortController = new AbortController()
-    const jobId = ++jobCounter
-    const job = {
-      id: jobId,
-      abortController,
-      partPath,
-      fileStream: null,
-      cancelled: false,
-      stalled: false,
-      stallTimer: null,
-    }
-    activeJob = job
+    if (job.cancelled) return cancelled()
 
     const clearStallTimer = () => {
       if (job.stallTimer) {
@@ -494,34 +509,28 @@ export function createUpdateDownloader({
       }
     }
 
-    setState({
-      status: 'downloading',
-      targetVersion,
-      fileName: safeFileName,
-      downloadedBytes: 0,
-      totalBytes: expectedSize,
-      percent: expectedSize ? 0 : null,
-      bytesPerSecond: null,
-      filePath: null,
-      expectedSha256,
-      actualSha256: null,
-      verified: false,
-      error: null,
-      errorCode: null,
-    })
-
     try {
       await rm(partPath, { force: true }).catch(() => {})
+      if (job.cancelled) return cancelled()
       const { response } = await fetchWithValidatedRedirects(
         urlCheck.url,
         abortController.signal,
         resetStallTimer,
       )
 
+      if (job.cancelled) {
+        await response.body?.cancel?.().catch(() => {})
+        return cancelled()
+      }
       const contentLength = parsePositiveLength(response.headers?.get?.('content-length'))
       const totalBytes = contentLength ?? expectedSize ?? null
 
       const fileStream = createWriteStream(partPath, { flags: 'w' })
+      let streamError
+      fileStream.on('error', err => {
+        streamError = err
+        abortController.abort()
+      })
       job.fileStream = fileStream
       const hash = crypto.createHash('sha256')
 
@@ -607,18 +616,18 @@ export function createUpdateDownloader({
       }
 
       clearStallTimer()
+      if (streamError) throw streamError
+      if (job.cancelled) throw makeDownloadError('ABORTED', '下载已中止')
       await endWriteStream(fileStream)
       job.fileStream = null
 
       if (job.cancelled) {
         await rm(partPath, { force: true }).catch(() => {})
-        if (activeJob?.id === jobId) {
-          setState(createInitialState(platform))
-        }
-        return { ok: false, cancelled: true, error: '下载已取消', errorCode: 'CANCELLED', state: getState() }
+        return cancelled()
       }
 
-      if (contentLength !== null && downloadedBytes !== contentLength) {
+      if (downloadedBytes === 0 || (contentLength !== null && downloadedBytes !== contentLength) ||
+          (expectedSize !== null && downloadedBytes !== expectedSize)) {
         await rm(partPath, { force: true }).catch(() => {})
         return failWith('INCOMPLETE_DOWNLOAD', '安装包下载不完整，请重试', {
           downloadedBytes,
@@ -660,13 +669,11 @@ export function createUpdateDownloader({
 
       if (job.cancelled) {
         await rm(partPath, { force: true }).catch(() => {})
-        if (activeJob?.id === jobId) {
-          setState(createInitialState(platform))
-        }
-        return { ok: false, cancelled: true, error: '下载已取消', errorCode: 'CANCELLED', state: getState() }
+        return cancelled()
       }
 
       await atomicReplaceFile(partPath, finalPath)
+      if (job.cancelled) return cancelled()
 
       setState({
         status: 'ready',
@@ -695,22 +702,8 @@ export function createUpdateDownloader({
         }
         job.fileStream = null
       }
-      if (!activeJob || activeJob.id === jobId || activeJob.partPath !== partPath) {
-        await rm(partPath, { force: true }).catch(() => {})
-      }
-
-      if (job.cancelled) {
-        if (activeJob?.id === jobId) {
-          setState(createInitialState(platform))
-        }
-        return {
-          ok: false,
-          cancelled: true,
-          error: '下载已取消',
-          errorCode: 'CANCELLED',
-          state: getState(),
-        }
-      }
+      await rm(partPath, { force: true }).catch(() => {})
+      if (job.cancelled) return cancelled()
 
       if (job.stalled) {
         return failWith('STALL_TIMEOUT', '下载超时（网络长时间无响应），请重试', {
@@ -731,9 +724,6 @@ export function createUpdateDownloader({
       })
     } finally {
       clearStallTimer()
-      if (activeJob?.id === jobId) {
-        activeJob = null
-      }
     }
   }
 
@@ -755,28 +745,22 @@ export function createUpdateDownloader({
     } catch {
       // Ignore abort errors.
     }
-    if (job.fileStream) {
-      try {
-        job.fileStream.destroy()
-      } catch {
-        // Ignore stream destroy errors.
-      }
-      job.fileStream = null
-    }
-    await rm(job.partPath, { force: true }).catch(() => {})
-    activeJob = null
-    setState(createInitialState(platform))
+    // Drain the only writer before reusing its .part path. Do not destroy the
+    // stream during finish; aborting the transport releases pending reads.
+    await job.done
+    if (!activeJob || activeJob === job) setState(createInitialState(platform))
     return { ok: true, state: getState() }
   }
 
   async function reset() {
-    await cancelDownload()
+    if (state.status === 'installing') return { ok: false, errorCode: 'INSTALL_IN_PROGRESS' }
+    if (activeJob) await cancelDownload()
     setState(createInitialState(platform))
     return { ok: true, state: getState() }
   }
 
   async function installUpdate({ stopHost, quitApp } = {}) {
-    if (state.status !== 'ready' || !state.filePath) {
+    if (activeJob || state.status !== 'ready' || !state.filePath) {
       return {
         ok: false,
         error: '安装包尚未就绪，请先完成下载',
@@ -785,6 +769,11 @@ export function createUpdateDownloader({
       }
     }
 
+    if (!state.verified || !state.expectedSha256) {
+      return failWith('INVALID_SHA256', '缺少可信校验值，请重新检查更新。')
+    }
+    // The menu, tray and settings can all reach this method concurrently.
+    setState({ status: 'installing', error: null, errorCode: null })
     const filePath = state.filePath
     const resolvedDir = typeof updatesDir === 'string' && updatesDir.trim() ? path.resolve(updatesDir) : null
     if (!resolvedDir || path.dirname(path.resolve(filePath)) !== resolvedDir) {
@@ -810,36 +799,28 @@ export function createUpdateDownloader({
     }
 
     // Re-verify SHA-256 right before executing the installer to prevent TOCTOU tampering.
-    const hashToMatch = state.expectedSha256 || state.actualSha256
-    if (hashToMatch) {
-      let currentSha256
-      try {
-        currentSha256 = await computeFileSha256(filePath)
-      } catch {
-        return failWith('FILE_READ_ERROR', '无法读取安装包文件，请重新下载', {
-          filePath: null,
-          verified: false,
-        })
-      }
-      if (currentSha256 !== hashToMatch) {
-        await rm(filePath, { force: true }).catch(() => {})
-        return failWith(
-          'SHA256_MISMATCH',
-          '安装前二次 SHA-256 校验失败，文件可能已被篡改，已删除该文件',
-          {
-            filePath: null,
-            actualSha256: currentSha256,
-            verified: false,
-          },
-        )
-      }
+    const hashToMatch = state.expectedSha256
+    let currentSha256
+    try {
+      currentSha256 = await computeFileSha256(filePath)
+    } catch {
+      return failWith('FILE_READ_ERROR', '无法读取安装包文件，请重新下载', {
+        filePath: null,
+        verified: false,
+      })
     }
-
-    setState({
-      status: 'installing',
-      error: null,
-      errorCode: null,
-    })
+    if (currentSha256 !== hashToMatch) {
+      await rm(filePath, { force: true }).catch(() => {})
+      return failWith(
+        'SHA256_MISMATCH',
+        '安装前二次 SHA-256 校验失败，文件可能已被篡改，已删除该文件',
+        {
+          filePath: null,
+          actualSha256: currentSha256,
+          verified: false,
+        },
+      )
+    }
 
     if (platform === 'win32' && filePath.toLowerCase().endsWith('.exe')) {
       if (typeof spawnImpl !== 'function') {
@@ -851,6 +832,9 @@ export function createUpdateDownloader({
           stdio: 'ignore',
           windowsHide: false,
         })
+        // ChildProcess reports OS launch failures asynchronously (e.g. EACCES).
+        // Do not stop the running app until the installer has actually spawned.
+        if (typeof child?.once === 'function') await once(child, 'spawn')
         child?.unref?.()
       } catch (err) {
         return failWith(
@@ -912,16 +896,18 @@ export function createUpdateDownloader({
     if (typeof showItemInFolderImpl !== 'function') {
       return { ok: false, error: '当前环境不支持打开所在文件夹', errorCode: 'REVEAL_UNAVAILABLE' }
     }
+    const filePath = state.filePath
     try {
-      const metadata = await stat(state.filePath)
+      const metadata = await stat(filePath)
       if (!metadata.isFile()) {
         return { ok: false, error: '安装包文件不存在', errorCode: 'FILE_MISSING' }
       }
     } catch {
       return { ok: false, error: '安装包文件不存在', errorCode: 'FILE_MISSING' }
     }
-    showItemInFolderImpl(state.filePath)
-    return { ok: true, filePath: state.filePath }
+    if (filePath !== state.filePath) return { ok: false, error: 'profile-changed' }
+    showItemInFolderImpl(filePath)
+    return { ok: true, filePath }
   }
 
   async function cleanupStaleInstallers({ currentVersion } = {}) {

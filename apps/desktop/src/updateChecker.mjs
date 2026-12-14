@@ -1,8 +1,8 @@
-import { validateProfileOrigin } from './security-policy.mjs'
+import { PINNED_APP_ORIGIN, validateProfileOrigin } from './security-policy.mjs'
 
 export const UPDATE_CHECK_TIMEOUT_MS = 10_000
 
-const SEMVER_PATTERN = /^v?(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?(?:\+[0-9A-Za-z.-]+)?$/
+const SEMVER_PATTERN = /^v?(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$/
 const SHA256_HEX_PATTERN = /^[a-f0-9]{64}$/i
 // biome-ignore lint/suspicious/noControlCharactersInRegex: URL validation rejects control characters.
 const CONTROL_CHARACTERS = /[\u0000-\u001f\u007f]/
@@ -10,7 +10,8 @@ const CONTROL_CHARACTERS = /[\u0000-\u001f\u007f]/
 export function parseSemver(value) {
   if (typeof value !== 'string') return null
   const match = SEMVER_PATTERN.exec(value.trim())
-  if (!match) return null
+  if (!match || match.slice(1, 4).some(n => !Number.isSafeInteger(Number(n)) || /^0\d/.test(n))) return null
+  if (match[4]?.split('.').some(part => !part || /^0\d+$/.test(part))) return null
   return {
     major: Number.parseInt(match[1], 10),
     minor: Number.parseInt(match[2], 10),
@@ -32,12 +33,22 @@ export function compareSemver(a, b) {
   if (pa.prerelease === pb.prerelease) return 0
   if (pa.prerelease === null) return 1
   if (pb.prerelease === null) return -1
-  return pa.prerelease < pb.prerelease ? -1 : 1
+  const left = pa.prerelease.split('.')
+  const right = pb.prerelease.split('.')
+  for (let i = 0; i < Math.min(left.length, right.length); i++) {
+    const x = left[i]
+    const y = right[i]
+    if (x === y) continue
+    const xn = /^\d+$/.test(x)
+    const yn = /^\d+$/.test(y)
+    if (xn !== yn) return xn ? -1 : 1
+    if (xn && x.length !== y.length) return x.length < y.length ? -1 : 1
+    return x < y ? -1 : 1
+  }
+  return left.length < right.length ? -1 : 1
 }
 
 export function platformKeyFor({ platform = process.platform, arch = process.arch } = {}) {
-  if (platform === 'win32') return 'win32-x64'
-  if (platform === 'darwin') return arch === 'arm64' ? 'darwin-arm64' : 'darwin-x64'
   return `${platform}-${arch}`
 }
 
@@ -228,6 +239,12 @@ export async function checkForDesktopUpdate({
   const latestVersion =
     typeof payload.version === 'string' && parseSemver(payload.version) ? payload.version.trim() : null
   const cmp = latestVersion ? compareSemver(currentVersion, latestVersion) : null
+  if (cmp === null) {
+    return buildPolicyFallbackResult({
+      origin: canonical, currentVersion, bootstrapUpgradePolicy, hostUpdateRequired,
+      error: 'invalid-version', checkedAt,
+    })
+  }
   const newerRelease = cmp === -1
   const required = hostUpdateRequired === true || bootstrapUpgradePolicy === 'required'
   const recommended = newerRelease || bootstrapUpgradePolicy === 'recommended'
@@ -235,8 +252,23 @@ export async function checkForDesktopUpdate({
 
   const platformRelease = selectPlatformRelease(payload.platforms, { platform, arch })
   const releasePageUrl = isSafeHttpsUrl(payload.releasePageUrl) ? payload.releasePageUrl : null
-  const installerUrl = platformRelease?.url ?? null
-  const downloadUrl = installerUrl || releasePageUrl
+  // Policy can require a newer build even before its installer is published.
+  // Never mistake a release page, a different platform or an old build for that installer.
+  const version = latestVersion.replace(/^v/, '')
+  const platformKey = platformKeyFor({ platform, arch })
+  const expectedFile = {
+    'win32-x64': `Clarvy-Setup-${version}-x64.exe`,
+    'darwin-arm64': `Clarvy-${version}-arm64.dmg`,
+    'darwin-x64': `Clarvy-${version}-x64.dmg`,
+  }[platformKey]
+  // A user-added server can describe its required version but must not choose
+  // an executable to launch on this computer, even when it also supplied a hash.
+  const externalOnly = canonical !== PINNED_APP_ORIGIN
+  const installerUrl = !externalOnly && newerRelease && expectedFile && platformRelease?.fileName === expectedFile &&
+    platformRelease.url && platformRelease.url !== releasePageUrl && platformRelease.sha256 &&
+    new URL(platformRelease.url).pathname.endsWith('/' + expectedFile)
+    ? platformRelease.url : null
+  const downloadUrl = installerUrl || (newerRelease ? releasePageUrl : null)
 
   const reason = hostUpdateRequired
     ? 'host_update_required'
@@ -258,11 +290,14 @@ export async function checkForDesktopUpdate({
     required,
     downloadUrl,
     installerUrl,
+    externalOnly,
     canDownloadInApp: installerUrl !== null,
+    platformKey,
+    newerRelease,
     releasePageUrl,
-    fileName: platformRelease?.fileName ?? null,
-    sha256: platformRelease?.sha256 ?? null,
-    size: platformRelease?.size ?? null,
+    fileName: installerUrl ? platformRelease.fileName : null,
+    sha256: installerUrl ? platformRelease.sha256 : null,
+    size: installerUrl ? platformRelease.size : null,
     signed: platformRelease?.signed === true,
     notes: typeof payload.notes === 'string' ? payload.notes.slice(0, 1000) : '',
     publishedAt: typeof payload.publishedAt === 'string' ? payload.publishedAt : null,

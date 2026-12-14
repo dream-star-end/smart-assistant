@@ -73,7 +73,7 @@ function formatVersionTag(version) {
 
 export function resolveUpdateMenuPresentation({ update = null, updateDownload = null } = {}) {
   const status = updateDownload?.status
-  if (status === 'ready') {
+  if (status === 'ready' && updateDownload.verified !== false) {
     const ver = formatVersionTag(updateDownload.targetVersion || update?.latestVersion)
     const suffix = ver ? ` (${ver})` : ''
     const label =
@@ -96,6 +96,7 @@ export function resolveUpdateMenuPresentation({ update = null, updateDownload = 
     return { label: '正在校验更新…', mode: 'open-settings' }
   }
   if (update?.updateAvailable === true) {
+    if (update.newerRelease === false) return { label: '查看更新要求…', mode: 'open-settings' }
     const ver = formatVersionTag(update.latestVersion)
     return { label: ver ? `发现新版本 ${ver}…` : '发现新版本…', mode: 'open-settings' }
   }
