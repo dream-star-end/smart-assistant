@@ -896,10 +896,12 @@ jobs:
           RESULT: ${{ needs.commercial-unit.result }}
         run: test "$RESULT" = success
 
+  # Read only workflow metadata while the first wave claims runners. No npm
+  # install or services here. The actual integration jobs still wait for both.
   integ-budget:
     name: integ-budget
-    needs: [same-tree, changes, ci-queue-sentinel]
-    if: ${{ always() && !cancelled() && !(needs.same-tree.result == 'success' && needs.same-tree.outputs.skip == 'true') && needs.ci-queue-sentinel.result == 'success' && (needs.changes.result != 'success' || needs.changes.outputs.commercial_integ != 'false') }}
+    needs: [same-tree, changes]
+    if: ${{ always() && !cancelled() && !(needs.same-tree.result == 'success' && needs.same-tree.outputs.skip == 'true') && (needs.changes.result != 'success' || needs.changes.outputs.commercial_integ != 'false') }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     outputs:
@@ -907,6 +909,11 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+        with:
+          sparse-checkout: |
+            .github/scripts
+            .github/workflows
+            .github/integ-tiers
       - name: Setup Node
         uses: actions/setup-node@v4
         with:
@@ -1129,6 +1136,7 @@ jobs:
       - v5-ops
       - commercial-unit
       - commercial-unit-result
+      - integ-budget
       - commercial-integ
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -1138,6 +1146,8 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+        with:
+          sparse-checkout: .github/scripts
 
       - name: Setup Node
         uses: actions/setup-node@v4
@@ -1153,8 +1163,17 @@ jobs:
           set -euo pipefail
           mkdir -p /tmp/ci-classify/artifacts
           gh api "repos/${GH_REPO}/actions/runs/${{ github.run_id }}/jobs?per_page=100" > /tmp/ci-classify/jobs.json
-          gh run download "${{ github.run_id }}" -D /tmp/ci-classify/artifacts || true
-          gh run view "${{ github.run_id }}" --log-failed > /tmp/ci-classify/failed.log || true
+          # Only failure signatures consume TAP/logs. For an incomplete
+          # page, a nonterminal peer or any non-green status keep both reads.
+          if ! jq -e '
+            .total_count == (.jobs | length) and .total_count > 1 and
+            ([.jobs[] | select(.name == "ci-classify")] | length) == 1 and
+            all(.jobs[] | select(.name != "ci-classify");
+              .status == "completed" and (.conclusion == "success" or .conclusion == "skipped"))
+          ' /tmp/ci-classify/jobs.json >/dev/null; then
+            gh run download "${{ github.run_id }}" -D /tmp/ci-classify/artifacts || true
+            gh run view "${{ github.run_id }}" --log-failed > /tmp/ci-classify/failed.log || true
+          fi
           node .github/scripts/ci-classify.mjs \
             --jobs /tmp/ci-classify/jobs.json \
             --artifacts-dir /tmp/ci-classify/artifacts \
