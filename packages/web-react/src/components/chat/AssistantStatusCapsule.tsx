@@ -591,6 +591,17 @@ export function AssistantStatusCapsule({
   if (!hasIndicator && !(open && (sortedItems.length > 0 || drawerTab === 'artifacts'))) return null
 
   const lead = sortedItems[0]
+  const unreadTerminals = items.filter((item) => isUnreadTerminal(item, unreadCompletedCount))
+  const hasUnreadSuccess = unreadTerminals.some((item) => item.state === 'completed')
+  const hasUnreadNonSuccess = unreadTerminals.some(
+    (item) => item.state === 'failed' || item.state === 'cancelled',
+  )
+  const unreadLabel =
+    hasUnreadNonSuccess && !hasUnreadSuccess
+      ? `任务未完成（${unreadCompletedCount}）`
+      : hasUnreadNonSuccess
+        ? `任务更新（${unreadCompletedCount}）`
+        : `已完成（${unreadCompletedCount}）`
   const label = syncing
     ? '状态同步中'
     : needsUserCount
@@ -598,7 +609,7 @@ export function AssistantStatusCapsule({
       : runningCount
         ? `后台处理中（${runningCount}）`
         : unreadCompletedCount
-          ? `已完成（${unreadCompletedCount}）`
+          ? unreadLabel
           : '后台任务'
 
   const subtitle = syncing
@@ -645,7 +656,9 @@ export function AssistantStatusCapsule({
                     ? 'oc-status-breathe bg-warning'
                     : runningCount
                       ? 'oc-status-breathe bg-success'
-                      : 'bg-accent',
+                      : hasUnreadNonSuccess && !hasUnreadSuccess
+                        ? 'bg-warning'
+                        : 'bg-accent',
               )}
             />
             <span className="min-w-0 truncate whitespace-nowrap font-medium min-[390px]:shrink-0">{label}</span>

@@ -89,6 +89,7 @@ export function createAssistantInspectWorkerFn(
   gw: Gateway,
   inbox: AssistantCallbackInbox,
   owner: (userId: string, id: string) => Promise<OwnedSession | null>,
+  containerUid?: string,
 ) {
   return async (
     userId: string,
@@ -100,14 +101,14 @@ export function createAssistantInspectWorkerFn(
     const op = inbox.byJob(jobId)
     if (!job && !surface && !op) return null
 
-    if (job?.callbackOriginUserId && !sameAssistantUserId(job.callbackOriginUserId, userId)) {
+    if (job?.callbackOriginUserId && !sameAssistantUserId(job.callbackOriginUserId, userId, containerUid)) {
       return null
     }
     const surfaceUserId = (surface as { userId?: string } | undefined)?.userId
-    if (surfaceUserId && !sameAssistantUserId(surfaceUserId, userId)) {
+    if (surfaceUserId && !sameAssistantUserId(surfaceUserId, userId, containerUid)) {
       return null
     }
-    if (op?.userId && !sameAssistantUserId(op.userId, userId)) {
+    if (op?.userId && !sameAssistantUserId(op.userId, userId, containerUid)) {
       return null
     }
 

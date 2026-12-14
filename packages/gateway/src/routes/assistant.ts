@@ -78,6 +78,7 @@ export interface AssistantRoutesIo extends GatewayHttpIo {
   delivery?: AssistantCallbackDelivery
   router: Pick<DecisionRouter, 'route'> & Partial<Pick<DecisionRouter, 'resolveModelForTier'>>
   artifactDirs?: ArtifactDirs
+  allowWorkspaceRootArtifacts?: (userId: string) => boolean
   warn(error: unknown): void
   owner(userId: string, id: string): Promise<OwnedSession | null>
   list(userId: string, archived: boolean, limit: number): Promise<AssistantManagedSessionSummary[]>
@@ -555,6 +556,7 @@ async function handleSimpleAction(
       kind,
       limit: shelfLimit,
       checkSessionOwner: async (uid, sid) => Boolean(await io.owner(uid, sid)),
+      allowWorkspaceRootFiles: io.allowWorkspaceRootArtifacts?.(userId) === true,
       ...io.artifactDirs,
     })
   }
@@ -564,6 +566,7 @@ async function handleSimpleAction(
     return previewAssistantArtifact(rawPath, {
       userId,
       checkSessionOwner: async (uid, sid) => Boolean(await io.owner(uid, sid)),
+      allowWorkspaceRootFiles: io.allowWorkspaceRootArtifacts?.(userId) === true,
       ...io.artifactDirs,
     })
   }
