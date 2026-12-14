@@ -648,7 +648,9 @@ describe("Composer goalIntentRequest 与输入框目标标签流（OCV5-1056）"
     fireEvent.change(textarea, { target: { value: "完成首版重构" } });
     fireEvent.click(screen.getByRole("button", { name: "发送" }));
 
-    await waitFor(() => expect(onSend).toHaveBeenCalledTimes(1));
+    // onSend 被调用不等于发送已完成；等草稿清空后再核对最终状态。
+    await waitFor(() => expect(textarea).toHaveValue(""));
+    expect(onSend).toHaveBeenCalledTimes(1);
     expect(order).toEqual(["set:完成首版重构", "send"]);
     expect(onSetGoal).toHaveBeenCalledWith({
       objective: "完成首版重构",
@@ -662,7 +664,6 @@ describe("Composer goalIntentRequest 与输入框目标标签流（OCV5-1056）"
       undefined,
       { sessionId: "s-new", projectId: "p-1" },
     );
-    expect(textarea).toHaveValue("");
     expect(screen.queryByTestId("composer-goal-draft-chip")).toBeNull();
   });
 
@@ -685,15 +686,17 @@ describe("Composer goalIntentRequest 与输入框目标标签流（OCV5-1056）"
     fireEvent.change(textarea, { target: { value: "需要保留的目标" } });
     fireEvent.click(screen.getByRole("button", { name: "发送" }));
 
-    await waitFor(() => expect(onSetGoal).toHaveBeenCalledTimes(1));
+    expect(await screen.findByRole("alert")).toHaveTextContent("保存失败：网络中断");
+    expect(onSetGoal).toHaveBeenCalledTimes(1);
     expect(onSend).not.toHaveBeenCalled();
     expect(textarea).toHaveValue("需要保留的目标");
     expect(screen.getByTestId("composer-goal-draft-chip")).toBeInTheDocument();
-    expect(await screen.findByRole("alert")).toHaveTextContent("保存失败：网络中断");
   });
 
   test("busy 运行中带目标标签发送仅调用 onSetGoal 不调用 onSend", async () => {
-    const onSetGoal = vi.fn(async () => undefined);
+    let resolveSave!: () => void;
+    const saved = new Promise<void>((resolve) => { resolveSave = resolve; });
+    const onSetGoal = vi.fn(() => saved);
     const onSend = vi.fn();
     render(
       <ToastProvider>
@@ -718,10 +721,19 @@ describe("Composer goalIntentRequest 与输入框目标标签流（OCV5-1056）"
       creditBudget: null,
       expectedStateRevision: 0,
     });
+    // 保存尚未完成时不能提前丢弃用户输入；成功提示才是提交完成的信号。
+    expect(textarea).toHaveValue("后续聚焦性能优化");
+    expect(screen.getByTestId("composer-goal-draft-chip")).toBeInTheDocument();
+    expect(onSend).not.toHaveBeenCalled();
+    await act(async () => {
+      resolveSave();
+      await saved;
+    });
+    expect(await screen.findByRole("status")).toHaveTextContent("会话目标已更新，后续将按新目标推进");
+    expect(onSetGoal).toHaveBeenCalledTimes(1);
     expect(onSend).not.toHaveBeenCalled();
     expect(textarea).toHaveValue("");
     expect(screen.queryByTestId("composer-goal-draft-chip")).toBeNull();
-    expect(screen.getByRole("status")).toHaveTextContent("会话目标已更新，后续将按新目标推进");
   });
 });
 
