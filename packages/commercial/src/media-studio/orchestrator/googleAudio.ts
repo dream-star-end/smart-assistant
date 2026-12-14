@@ -1,9 +1,10 @@
-// One confirmed job -> one stateless interaction. Never fall through to a browser or CLI.
+// One confirmed job -> one pinned route. No automatic fallback on failure.
+import type { MusicInput } from '../../flow/music.js'
 import type { PoolClient } from 'pg'
 import { STUDIO_GOOGLE_AUDIO_MODELS } from '../../platformDefaults.js'
 import { HttpError } from '../../http/util.js'
 import { type CreativeJob, creativeJob, googleJob } from './creativeContract.js'
-import { type CreativeRunner, audioOutput } from './creativeRunner.js'
+import { type CreativeRunner, audioOutput, edgeSpeech } from './creativeRunner.js'
 
 export const AUDIO_POOL = 'google-audio'
 type Audio = Extract<CreativeJob, { kind: 'music' | 'voice' | 'dialogue' }>
@@ -45,7 +46,12 @@ function request(job: Audio) {
     ]
       .filter(Boolean)
       .join('\n')
-    return { model: STUDIO_GOOGLE_AUDIO_MODELS.music, input, store: false, response_format: { type: 'audio' } }
+    return {
+      model: STUDIO_GOOGLE_AUDIO_MODELS.music,
+      input,
+      store: false,
+      response_format: { type: 'audio' },
+    }
   }
   const turn = (text: string, speaker?: string) => ({
     type: 'text',
@@ -110,14 +116,21 @@ async function decode(response: Response) {
   return audioOutput(bytes)
 }
 
+export interface SubscriptionAudio {
+  // undefined = no managed pool, false = configured but not ready
+  ready(): boolean | undefined
+  music(uid: string, input: MusicInput, signal: AbortSignal): Promise<Buffer>
+}
 export function withGoogleAudio(
   privateRunner: CreativeRunner,
   allowed: (uid: string) => boolean,
   pool: AudioPool,
   send: typeof fetch = fetch,
+  subscription?: SubscriptionAudio,
 ): CreativeRunner {
   const permitted = (uid: string) =>
-    allowed(uid) && (privateRunner.allowed(uid) || pool.state() !== 'empty')
+    allowed(uid) &&
+    (privateRunner.allowed(uid) || pool.state() !== 'empty' || subscription?.ready() !== undefined)
   return {
     allowed: permitted,
     capabilities(uid) {
@@ -126,6 +139,18 @@ export function withGoogleAudio(
       const base = owner
         ? privateRunner.capabilities(uid)
         : { engine: false, edge: false, sfx: false, upscale: false, pooled: true, audioOnly: true }
+      const music = subscription?.ready()
+      if (music !== undefined) {
+        const edge = allowed(uid) && privateRunner.capabilities(uid).edge
+        return {
+          ...base,
+          sharedAudio: true,
+          sharedEdge: edge,
+          edge,
+          subscriptionMusic: music && allowed(uid),
+          audioReady: state === 'ready' && allowed(uid),
+        }
+      }
       return state === 'empty'
         ? base
         : { ...base, sharedAudio: true, audioReady: state === 'ready' && allowed(uid) }
@@ -134,8 +159,29 @@ export function withGoogleAudio(
       signal.throwIfAborted()
       const job = creativeJob.parse(raw)
       if (!permitted(uid)) throw new Error('CREATIVE_DISABLED')
+      const managed = subscription?.ready() !== undefined
+      if (job.kind === 'music') {
+        if (job.channel === 'flow-music') {
+          if (!shared || !subscription?.ready()) throw new Error('CREATIVE_DISABLED')
+          const input = {
+            sound: job.bpm ? job.prompt + '\nTempo: ' + job.bpm + ' BPM' : job.prompt,
+            instrumental: job.instrumental,
+            lyrics: job.lyrics,
+          }
+          return audioOutput(await subscription.music(uid, input, signal))
+        }
+        if ((managed && job.channel !== 'api') || (job.channel && !shared))
+          throw new Error('CREATIVE_DISABLED')
+      }
+      if (managed && job.kind === 'edge') {
+        if (!shared || !privateRunner.capabilities(uid).edge) throw new Error('CREATIVE_DISABLED')
+        return edgeSpeech(job, signal)
+      }
       if (!shared) {
-        if (!privateRunner.allowed(uid) || (googleJob(job) && pool.state() !== 'empty'))
+        if (
+          !privateRunner.allowed(uid) ||
+          (googleJob(job) && (managed || pool.state() !== 'empty'))
+        )
           throw new Error('CREATIVE_DISABLED')
         return privateRunner.run(uid, job, source, signal)
       }

@@ -27,6 +27,8 @@ import {
 import {
   type FormEvent,
   useCallback,
+  useImperativeHandle,
+  type Ref,
   useEffect,
   useRef,
   useState,
@@ -109,6 +111,8 @@ export function formatPlaywrightKey(key: string, modifiers = 0): string {
 }
 
 export interface LiveBrowserStageProps {
+  /** Embedded service account verification: release this exact stage, never send a chat turn. */
+  releaseOnlyRef?: Ref<() => Promise<boolean>>;
   agentId: string;
   auth: AuthSession;
   /** Whether the assistant is currently executing a browser tool step (speeds up idle→active detection). */
@@ -303,6 +307,7 @@ function mergeStreamState(prev: LiveBrowserState | null, next: LiveBrowserStateP
 }
 
 export function LiveBrowserStage({
+  releaseOnlyRef,
   agentId,
   auth,
   running = false,
@@ -2098,6 +2103,12 @@ export function LiveBrowserStage({
     return await finishTakeover({ kind: "continue", message: sanitizeHandoffContinuePrompt(req.continueMessage) ?? undefined })
       ? { handled: true } : { handled: false, failed: true };
   }), [finishTakeover, originMismatch, lockedByAssistant, leaseReady, toast]);
+
+  useImperativeHandle(releaseOnlyRef, () => async () => {
+    if (handbackInFlightRef.current || lockedByAssistant || pendingHandoffRef.current || pendingPostOpenHandoffRef.current) return false;
+    if (!takeoverActiveRef.current) return !httpLeaseHeldRef.current && !wsTakeoverRequestedRef.current;
+    return finishTakeover({ kind: "only" });
+  }, [finishTakeover, lockedByAssistant]);
 
   const handleHandBackAndContinue = () => void finishTakeover({ kind: "continue" });
   const handleHandBackOnly = () => void finishTakeover({ kind: "only" });

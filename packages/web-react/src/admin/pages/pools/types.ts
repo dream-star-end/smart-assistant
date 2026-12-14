@@ -93,6 +93,8 @@ export interface FlowPoolView {
     slot: number;
     status: "active" | "paused" | "login" | "review" | "empty";
     busy: boolean;
+    music?: boolean;
+    musicBusy?: boolean;
     checkedAt: number | null;
   }>;
 }

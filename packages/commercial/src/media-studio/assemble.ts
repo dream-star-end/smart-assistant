@@ -20,6 +20,7 @@ import { parseImageModelPolicy } from '../billing/imageModels.js'
 import type { PreCheckRedis } from '../billing/preCheck.js'
 import type { CommercialConfig } from '../config.js'
 import { configRegistry } from '../configRegistry/index.js'
+import { generateMusic } from '../flow/music.js'
 import type { FlowBridgeHub } from '../flow/hub.js'
 import { rootLogger } from '../logging/logger.js'
 import { resolveMiniMaxMediaKey } from '../minimax/mediaKey.js'
@@ -159,6 +160,12 @@ export async function createStudioFromConfig(
         await makePersonalRunner(hub, cfg.ELEVENLABS_API_KEY),
         (uid) => hub.isAllowed(uid),
         studioAudioPool,
+        fetch,
+        {
+          ready: () => hub.musicReady(),
+          music: (uid, input, signal) =>
+            hub.withMusic(uid, (slot) => generateMusic(slot, input, signal)),
+        },
       )
     : undefined
   return {

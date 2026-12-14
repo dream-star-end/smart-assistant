@@ -162,3 +162,36 @@ test('shared Google audio exposes only music and TTS, sends explicit queue conse
   expect(button(/确认生成/)).toBeDisabled()
   expect(screen.getByText(/共享音频池暂不可用/)).toBeInTheDocument()
 })
+
+test('subscription music is explicit in the request; losing access never flips the draft to paid API', async () => {
+  const props = fixture()
+  const cap = {
+    ...props.cap,
+    sharedAudio: true,
+    audioOnly: true,
+    subscriptionMusic: true,
+    sharedEdge: true,
+    audioReady: true,
+  }
+  const calls: unknown[] = []
+  vi.stubGlobal('fetch', async (_: string, init: RequestInit) => {
+    calls.push(JSON.parse(String(init.body)))
+    return Response.json({ error: { code: 'STUDIO_TOOL_OFF' } }, { status: 503 })
+  })
+  const { rerender } = render(<StudioCreative {...props} cap={cap} />)
+  expect(button('Edge 朗读')).toHaveAttribute('aria-pressed', 'true')
+  open('原创音乐')
+  change(prompt(), '小提琴')
+  open(/确认生成/)
+  await screen.findByRole('alert')
+  expect(calls).toMatchObject([
+    { confirmed: true, sharedAudio: true, job: { channel: 'flow-music' } },
+  ])
+  rerender(<StudioCreative {...props} cap={{ ...cap, subscriptionMusic: false }} />)
+  expect(button(/确认生成/)).toBeDisabled()
+  expect(screen.getByText(/不会自动改用 API/)).toBeInTheDocument()
+  change(screen.getByRole('combobox', { name: /音乐来源/ }), 'api')
+  open(/确认生成/)
+  await waitFor(() => expect(calls).toHaveLength(2))
+  expect(calls[1]).toMatchObject({ confirmed: true, sharedAudio: true, job: { channel: 'api' } })
+})

@@ -39,6 +39,7 @@ export const creativeJob = z
       .object({
         ...base,
         kind: z.literal('music'),
+        channel: z.enum(['flow-music', 'api']).optional(),
         prompt,
         instrumental: z.boolean(),
         lyrics: prompt.optional(),
@@ -111,6 +112,9 @@ export const creativeProviders = {
   captions: 'Gemini STT',
   upscale: 'Google Flow',
 } as const
+export function providerFor(j: CreativeJob) {
+  return j.kind === 'music' && j.channel === 'flow-music' ? 'Flow Music' : creativeProviders[j.kind]
+}
 export function jobTitle(j: CreativeJob) {
   if (j.kind === 'ambient')
     return `${{ rain: '雨声', wind: '风声', sea: '海浪', chime: '提示音', impact: '撞击声' }[j.sound]} · ${j.seconds} 秒`
@@ -174,6 +178,8 @@ export interface CreativeInputs {
   audioOnly?: boolean
   sharedAudio?: boolean
   audioReady?: boolean
+  subscriptionMusic?: boolean
+  sharedEdge?: boolean
   labels?: Record<string, string>
   audio: string[]
   video: string[]
@@ -185,7 +191,7 @@ export function describePlan(jobs: CreativePlan['jobs']) {
     .map((j) =>
       j.kind === 'flow'
         ? `Flow · ${j.model} ${j.aspect} ${j.durationSec ? `${j.durationSec}秒` : ''} ${j.prompt.slice(0, 44)}`
-        : `${creativeProviders[j.kind]} · ${jobTitle(j)}${'voice' in j ? ` · ${j.voice}${j.kind === 'dialogue' ? ` + ${j.voice2}` : ''}` : ''}`,
+        : `${providerFor(j)} · ${jobTitle(j)}${'voice' in j ? ` · ${j.voice}${j.kind === 'dialogue' ? ` + ${j.voice2}` : ''}` : ''}`,
     )
     .join('；')
 }

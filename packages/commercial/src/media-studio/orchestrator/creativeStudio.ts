@@ -14,7 +14,7 @@ import {
   type CreativePlan,
   type Cue,
   creativePlan,
-  creativeProviders,
+  providerFor,
   creativeRequest,
   googleJob,
   jobTitle,
@@ -34,6 +34,15 @@ const conflict = () => new HttpError(409, 'STUDIO_BAD_TRANSITION', 'project cann
 function requireRunner(runner: CreativeRunner | undefined, uid: string, job?: CreativeJob) {
   if (!runner?.allowed(uid)) throw unavailable()
   const cap = runner.capabilities(uid)
+  if (job?.kind === 'music') {
+    if (job.channel === 'flow-music') {
+      if (!cap.subscriptionMusic || !cap.sharedAudio) throw unavailable()
+      return runner
+    }
+    if (cap.subscriptionMusic !== undefined && job.channel !== 'api') throw unavailable()
+    if (job.channel === 'api' && !cap.sharedAudio) throw unavailable()
+  }
+  if (job?.kind === 'edge' && cap.sharedEdge && cap.edge) return runner
   if (job && cap.sharedAudio && googleJob(job)) {
     if (!cap.audioReady) throw unavailable()
     return runner
@@ -128,6 +137,8 @@ export async function creativeInputs(
     audioOnly: cap.audioOnly,
     sharedAudio: cap.sharedAudio,
     audioReady: cap.audioReady,
+    subscriptionMusic: cap.subscriptionMusic,
+    sharedEdge: cap.sharedEdge ?? cap.edge,
     audio: cap.audioOnly
       ? []
       : rows
@@ -190,7 +201,9 @@ export async function queueCreative(
   )
   if ((active.rowCount ?? 0) >= MAX_INFLIGHT_PER_PROJECT)
     throw new HttpError(409, 'STUDIO_FLOW_LIMIT', 'project queue full')
-  const sharedAudio = googleJob(job) && runner.capabilities(uid).sharedAudio === true
+  const cap = runner.capabilities(uid)
+  const sharedAudio =
+    (googleJob(job) && cap.sharedAudio === true) || (job.kind === 'edge' && cap.sharedEdge === true)
   if (sharedAudio !== (parsed.data.sharedAudio === true)) throw unavailable()
   if (sharedAudio) await reserveAudio(c, uid)
   await sourceFor(c, project, uid, job)
@@ -204,7 +217,7 @@ export async function queueCreative(
   await c.query(
     `INSERT INTO studio_takes(id,project_id,owner_kind,owner_id,version,provider,model,op,status)
    VALUES ($1,$2,'bible',$3,1,'studio-creative',$4,$5,'queued')`,
-    [takeId, project, assetId, creativeProviders[job.kind], `creative.${job.kind}`],
+    [takeId, project, assetId, providerFor(job), `creative.${job.kind}`],
   )
   await enqueueStudioTask(c, {
     projectId: project,
@@ -216,7 +229,7 @@ export async function queueCreative(
   await appendStudioEvent(c, project, 'take.queued', {
     ownerId: assetId,
     takeId,
-    message: `${creativeProviders[job.kind]} 已排队：${jobTitle(job)}`,
+    message: `${providerFor(job)} 已排队：${jobTitle(job)}`,
   })
   return { assetId }
 }
@@ -285,7 +298,7 @@ export async function runCreative(deps: ExecuteDeps, task: StudioTask, signal: A
     await appendStudioEvent(c, project, 'take.succeeded', {
       ownerId: assetId,
       takeId,
-      message: `${creativeProviders[job.kind]} 已生成，可在「创作」中预览和采用。`,
+      message: `${providerFor(job)} 已生成，可在「创作」中预览和采用。`,
     })
     await finishStudioTask(c, task, { status: 'done' })
   })
@@ -374,7 +387,10 @@ export async function queueDirectorPlan(
         : await queueCreative(c, deps, uid, project, {
             requestId: randomUUID(),
             confirmed: true,
-            ...(sharedAudio && googleJob(j) ? { sharedAudio: true } : {}),
+            ...(sharedAudio &&
+            (googleJob(j) || (j.kind === 'edge' && deps.creative?.capabilities(uid).sharedEdge))
+              ? { sharedAudio: true }
+              : {}),
             job: j,
           })
     assets.push(r.assetId)
@@ -485,7 +501,7 @@ export async function placeCreative(
           project,
           ownerKind,
           owner,
-          creativeProviders[kind],
+          providerFor(a.job),
           video ? 'video.upscale' : 'music.generate',
           a.sha,
           JSON.stringify({

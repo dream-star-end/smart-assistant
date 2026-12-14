@@ -12,6 +12,7 @@ export const tools = {
 export type Tool = keyof typeof tools
 export type Job = {
   kind: Tool | 'flow'
+  channel?: 'flow-music' | 'api'
   shotId?: string
   prompt?: string
   style?: string
@@ -98,11 +99,13 @@ export const fees = {
 export function googleTool(kind: Tool) {
   return kind === 'music' || kind === 'voice' || kind === 'dialogue'
 }
-export function feeFor(kind: Tool, shared?: boolean | null) {
+export function feeFor(kind: Tool, shared?: boolean | null, channel?: Job['channel']) {
+  if (kind === 'music' && channel === 'flow-music')
+    return 'Flow Music · 消耗服务账号订阅积分，不自动转付费 API'
   if (!shared || !googleTool(kind)) return fees[kind]
   return kind === 'music'
-    ? 'Lyria · 发送描述与歌词到 Google，使用共享音频池'
-    : 'Gemini TTS · 发送台词到 Google，使用共享音频池'
+    ? 'Lyria · 发送描述与歌词到 Google，使用共享音频池（API 单独计费）'
+    : 'Gemini TTS · 发送台词到 Google，使用共享音频池（API 单独计费）'
 }
 export function creativeSrt(asset: CreativeAsset) {
   const stamp = (t: number) =>

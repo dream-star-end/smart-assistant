@@ -260,3 +260,78 @@ test('shared audio: pinned Google requests, no owner fallback or cross-tool acce
   await assert.rejects(run(song, '3'))
   assert.equal(calls.length, 4)
 })
+
+test('subscription wins over paid music, fails closed, and director cannot select a key', async () => {
+  const { withGoogleAudio } = await import('../orchestrator/googleAudio.js')
+  let enabled = true
+  let attempts = 0
+  let keyCalls = 0
+  const runner = withGoogleAudio(
+    {
+      allowed: (uid) => uid === '3',
+      capabilities: () => ({ engine: true, edge: true, upscale: true, sfx: true }),
+      run: async () => assert.fail('owner credential leaked'),
+    },
+    (uid) => uid !== '4',
+    {
+      state: () => 'ready',
+      select: async () => {
+        keyCalls++
+        return null
+      },
+      report: async () => {},
+    },
+    async () => assert.fail('unexpected API request'),
+    {
+      ready: () => enabled,
+      music: async (uid, input) => {
+        assert.equal(uid, '52')
+        assert.match(input.sound, /88 BPM/)
+        assert.equal(input.lyrics, '窗外雨声')
+        if (++attempts > 1) throw Error('UNKNOWN_RESULT')
+        return localSound(rain)
+      },
+    },
+  )
+  const caps = runner.capabilities('52')
+  const context = { ...ctx, creative: { ...ctx.creative!, ...caps } }
+  assert.equal(caps.subscriptionMusic, true)
+  assert.equal(caps.engine, false)
+  assert.equal(caps.sharedEdge, true)
+  assert.match(buildInterpretPrompt(context, false), /Flow Music/)
+  const result = plan(
+    [song, { kind: 'edge', prompt: '你好', voice: 'zh-CN-XiaoxiaoNeural' }],
+    context,
+  )
+  assert.ok(result.op === 'create_media')
+  const job = creativeJob.parse(result.args.jobs[0])
+  assert.ok(job.kind === 'music' && job.channel === 'flow-music')
+  assert.equal(plan([{ ...song, channel: 'api' }], context).op, null)
+  const run = (id = '52', confirmed = true) =>
+    runner.run(id, job, {}, new AbortController().signal, confirmed)
+  await assert.rejects(run('4'))
+  await assert.rejects(run('3', false))
+  await assert.rejects(
+    runner.run('52', creativeJob.parse(song), {}, new AbortController().signal, true),
+  )
+  assert.equal((await run()).durationMs, 3000)
+  await assert.rejects(run(), /UNKNOWN_RESULT/)
+  enabled = false
+  await assert.rejects(run())
+  assert.equal(
+    plan([song], { ...ctx, creative: { ...ctx.creative!, ...runner.capabilities('52') } }).op,
+    null,
+  )
+  assert.equal(attempts, 2)
+  assert.equal(keyCalls, 0)
+  await assert.rejects(
+    runner.run(
+      '52',
+      creativeJob.parse({ ...song, channel: 'api' }),
+      {},
+      new AbortController().signal,
+      true,
+    ),
+  )
+  assert.equal(keyCalls, 1)
+})

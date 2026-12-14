@@ -217,7 +217,8 @@ export function StudioCreative(
   },
 ) {
   const { auth, view, cap, selected, onRefresh, seed } = props
-  const [kind, setKind] = useState<Tool>('voice')
+  const [kind, setKind] = useState<Tool>(cap.sharedEdge ? 'edge' : cap.subscriptionMusic && !cap.audioReady ? 'music' : 'voice')
+  const [paidMusic, setPaidMusic] = useState(false)
   const [drafts, setDrafts] = useState<Partial<Record<Tool, ToolDraft>>>({})
   const { text = '', style = '', voice = 'Kore', seconds = 5 } = drafts[kind] ?? {}
   const updateDraft = (patch: ToolDraft) => {
@@ -250,7 +251,8 @@ export function StudioCreative(
     if (!seed || lastSeed.current === seed.seq) return
     lastSeed.current = seed.seq
     setHistory(!!seed.history)
-    const target = seed.kind ?? kind
+    setPaidMusic(false)
+    const target = seed.kind === 'voice' && cap.sharedEdge ? 'edge' : (seed.kind ?? kind)
     if (seed.kind) {
       setKind(target)
       setSource(seed.sourceId ?? '')
@@ -266,7 +268,7 @@ export function StudioCreative(
     setDrafts((prev) =>
       prev[target]?.text ? prev : { ...prev, [target]: { ...prev[target], text: directorPrompt } },
     )
-  }, [seed, kind, selectedId, directorPrompt])
+  }, [seed, kind, selectedId, directorPrompt, cap.sharedEdge])
   const quoted = text ? `${text}\n${directorPrompt}` : directorPrompt
   const results = view.assets.filter(isCreative).reverse()
   const first = seed?.assetId
@@ -307,21 +309,28 @@ export function StudioCreative(
             label: `${t.ownerKind === 'music' ? '配乐' : (view.lines.find((l) => l.id === t.ownerId)?.text ?? '台词')} · v${t.version}`,
           })),
       ]
-  const shared = !!cap.sharedAudio && googleTool(kind)
+  const managedMusic = kind === 'music' && cap.subscriptionMusic !== undefined
+  const channel = managedMusic ? (paidMusic ? 'api' : 'flow-music') : undefined
+  const edgeShared = kind === 'edge' && !!cap.sharedEdge
+  const shared = (!!cap.sharedAudio && googleTool(kind)) || edgeShared
   const blocked =
-    cap.audioOnly && !googleTool(kind)
-      ? true
-      : shared
-        ? !cap.audioReady
-        : kind === 'sfx'
-          ? !cap.sfx
-          : video
-            ? !cap.upscale
-            : kind === 'edge'
-              ? !cap.edge
-              : kind === 'ambient'
-                ? false
-                : !cap.engine
+    channel === 'flow-music'
+      ? !cap.subscriptionMusic
+      : edgeShared
+        ? !cap.edge
+        : cap.audioOnly && !googleTool(kind)
+          ? true
+          : shared
+            ? !cap.audioReady
+            : kind === 'sfx'
+              ? !cap.sfx
+              : video
+                ? !cap.upscale
+                : kind === 'edge'
+                  ? !cap.edge
+                  : kind === 'ambient'
+                    ? false
+                    : !cap.engine
   const badDialogue =
     kind === 'dialogue' && (voice === voice2 || !/^A:/m.test(text) || !/^B:/m.test(text))
   const disabled =
@@ -362,6 +371,7 @@ export function StudioCreative(
     } else {
       job.prompt = text.trim()
       if (kind === 'music') {
+        if (channel) job.channel = channel
         job.instrumental = instrumental
         if (!instrumental && lyrics.trim()) job.lyrics = lyrics.trim()
         if (bpm) job.bpm = Number(bpm)
@@ -423,7 +433,7 @@ export function StudioCreative(
             <summary>创作类型 · {tools[kind]}</summary>
             <div className="sfc-mode-grid">
               {(Object.keys(tools) as Tool[])
-                .filter((k) => !cap.audioOnly || googleTool(k))
+                .filter((k) => !cap.audioOnly || googleTool(k) || (cap.sharedEdge && k === 'edge'))
                 .map((k) => (
                   <button
                     className="sfc-pill sfc-mode-btn"
@@ -431,6 +441,7 @@ export function StudioCreative(
                     type="button"
                     aria-pressed={kind === k}
                     onClick={() => {
+                      setPaidMusic(false)
                       setKind(k)
                       setError('')
                       setSource('')
@@ -443,18 +454,33 @@ export function StudioCreative(
           </details>
           {(kind === 'music' || kind === 'voice' || kind === 'dialogue') && (
             <div className="st-cap">
-              {shared
-                ? 'Google 共享音频池 · 每人 24 小时最多 10 条，不消耗 Flow 积分。'
-                : '使用个人 Google API 额度，不走 Flow 共享池。'}
+              {managedMusic && cap.audioReady && (
+                <label>
+                  音乐来源
+                  <select value={channel} onChange={(e) => setPaidMusic(e.target.value === 'api')}>
+                    <option value="flow-music">Flow Music · 订阅优先</option>
+                    <option value="api">Lyria API · 另行计费</option>
+                  </select>
+                </label>
+              )}
+              {channel === 'flow-music'
+                ? '消耗服务账号的 Flow Music 订阅积分 · 每人 24 小时最多 10 条共享音频。'
+                : shared
+                  ? 'Google 共享音频池 · API 单独计费，每人 24 小时最多 10 条。'
+                  : '使用个人 Google API 额度，不走 Flow 共享池。'}
             </div>
           )}
           {blocked && (
             <output>
-              {shared
-                ? '共享音频池暂不可用。请稍后刷新，或联系管理员检查服务池。'
-                : kind === 'sfx'
-                  ? '未配置 ElevenLabs。也可选择「环境音」，本地生成雨声、海浪等。'
-                  : '服务未连接，请刷新服务后再试。'}
+              {channel === 'flow-music'
+                ? 'Flow Music 订阅未就绪，请联系管理员验证音乐权益。不会自动改用 API。'
+                : shared && kind !== 'music' && cap.sharedEdge
+                  ? 'Gemini 配音需单独开通 API。普通旁白可选「Edge 朗读」。'
+                  : shared
+                    ? '共享音频池暂不可用。请稍后刷新，或联系管理员检查服务池。'
+                    : kind === 'sfx'
+                      ? '未配置 ElevenLabs。也可选择「环境音」，本地生成雨声、海浪等。'
+                      : '服务未连接，请刷新服务后再试。'}
             </output>
           )}
           {src && (
@@ -632,7 +658,7 @@ export function StudioCreative(
           )}
           <Target view={view} value={shot} onChange={setShot} />
           <div className="sfc-footer">
-            <small>{feeFor(kind, shared)}。结果先保存到项目，采用后才进入时间轴。</small>
+            <small>{feeFor(kind, shared, channel)}。结果先保存到项目，采用后才进入时间轴。</small>
             {error && <span role="alert">{error}</span>}
             <button
               className="sfc-submit"

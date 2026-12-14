@@ -178,13 +178,17 @@ export function buildInterpretPrompt(ctx: InterpretContext, withImage: boolean):
         '新增候选素材用 create_media {jobs:[任务,...]}。一次可同时调用 1–3 个任务，均可加 shotId 对应目标镜头。不要把生成音乐/音效/配音误当成重做镜头或已有台词。',
         ctx.creative.sharedAudio &&
           ctx.creative.audioReady &&
-          '配乐、歌曲用 Google Lyria，单人配音和双人对白用 Gemini TTS，走共享音频池，不需要用户提供密钥。',
+          'Gemini TTS 使用另行计费的共享音频池，只有明确要求 Gemini 或双人对白才建议，不能代替订阅。',
         ctx.creative.audioReady !== false &&
           '任务格式（严格 JSON）：{kind:"voice",prompt:"朗读原文",voice:"Kore",style:"语气"}；{kind:"dialogue",prompt:"A: 第一段\\nB: 下一段",voice:"Kore",voice2:"Puck"}（音色可选 Kore/Puck/Charon/Aoede/Fenrir/Leda/Orus/Zephyr）。',
-        ctx.creative.audioReady !== false &&
+        ctx.creative.subscriptionMusic &&
+          '配乐、歌曲只走 Flow Music 订阅，不切换付费 API。不要提供 channel 字段。',
+        (ctx.creative.subscriptionMusic ?? ctx.creative.audioReady !== false) &&
           '{kind:"music",prompt:"风格及场景",instrumental:true}（歌曲为 false，可带 lyrics、bpm）。',
+        (ctx.creative.sharedEdge ?? !ctx.creative.audioOnly) &&
+          '普通旁白优先推荐微软 Edge 朗读（不是 Flow 配音）：{kind:"edge",prompt:"朗读原文",voice:"zh-CN-XiaoxiaoNeural"}。',
         !ctx.creative.audioOnly &&
-          '{kind:"edge",prompt:"朗读原文",voice:"zh-CN-XiaoxiaoNeural"}；{kind:"ambient",sound:"rain",seconds:5}（本地可选 rain/wind/sea/chime/impact，1-15秒）。',
+          '{kind:"ambient",sound:"rain",seconds:5}（本地可选 rain/wind/sea/chime/impact，1-15秒）。',
         ctx.creative.sfx && '其它音效 {kind:"sfx",prompt:"音效描述",seconds:5}。',
         ctx.creative.audio.length &&
           `转写字幕 {kind:"captions",sourceId:"音频 ID"}，可用音频：${sourceList(ctx.creative.audio)}`,
@@ -263,14 +267,22 @@ export function parseInterpretation(answer: string, ctx: InterpretContext): Inte
       if (j.shotId && !shotIds.has(j.shotId)) return none('所选镜头不在范围内')
       if (!j.shotId && ctx.shotId && shotIds.has(ctx.shotId)) j.shotId = ctx.shotId
       if (
-        (sources.audioOnly && j.kind !== 'flow' && !googleJob(j)) ||
-        (googleJob(j) && sources.audioReady === false) ||
+        (sources.audioOnly &&
+          j.kind !== 'flow' &&
+          !googleJob(j) &&
+          !(j.kind === 'edge' && sources.sharedEdge)) ||
+        (j.kind === 'music' && (j.channel || sources.subscriptionMusic === false)) ||
+        (googleJob(j) &&
+          sources.audioReady === false &&
+          !(j.kind === 'music' && sources.subscriptionMusic)) ||
         (j.kind === 'captions' && !sources.audio.includes(j.sourceId)) ||
         (j.kind === 'upscale' && !sources.video.includes(j.sourceId)) ||
         (j.kind === 'sfx' && !sources.sfx) ||
         (j.kind === 'flow' && j.sourceIds.some((id) => !sources.images.includes(id)))
       )
         return none('来源或服务不可用')
+      // The model cannot pick a paid channel. Freeze the server's route before confirmation.
+      if (j.kind === 'music' && sources.subscriptionMusic) j.channel = 'flow-music'
     }
   }
   if (k === 'edit_frame') {
