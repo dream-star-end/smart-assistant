@@ -13,9 +13,9 @@
 - **只读查询**：
   - `oc-system read plugins.list --args '{}'`：查看本机插件与运行时连接器列表、启用状态与已连接账号数（零密钥）。
   - `oc-system read mcp.remote.list --args '{}'`：查看本人远程 MCP 服务器列表（仅展示 `hasCredentials`、`headerKeys`、`queryParamKeys`，绝不返回密文/Token）。
-- **中风险需确认（`riskTier: "medium"`，仅 `oc-system prepare` + 确认卡）**：
+- **中风险需确认（`riskTier: "medium"`，仅 `oc-system prepare` + 确认卡，严禁调 `apply`）**：
   - **启停插件**：`oc-system prepare plugins.toggle --args '{"slug":"<插件slug>","enabled":true}' --request-id <唯一ID>`。
-  - **新增免鉴权远程 MCP**：`oc-system prepare mcp.remote.create --args '{"name":"名称","url":"https://...","slug":"可选","transport":"可选","enabled":true}' --request-id <唯一ID>`（服务端强制仅限 `authType: "none"`）。
+  - **新增免鉴权远程 MCP**：`oc-system prepare mcp.remote.create --args '{"name":"名称","url":"https://...","slug":"可选","transport":"可选","enabled":false}' --request-id <唯一ID>`（服务端强制 `enabled: false` 与 `auth_type: "none"`，不发起外部探测，拒绝内网/含凭据 URL）。
   - **编辑远程 MCP 基础信息**：`oc-system prepare mcp.remote.update --args '{"serverId":"<ID>","patch":{"name":"...","url":"...","transport":"...","enabled":true}}' --request-id <唯一ID>`（不含密钥字段）。
   - **启停远程 MCP**：`oc-system prepare mcp.remote.toggle --args '{"serverId":"<ID>","enabled":true}' --request-id <唯一ID>`。
 - **高风险强确认（`riskTier: "high"`, `destructive: true`，仅 `prepare`）**：

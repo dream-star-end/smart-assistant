@@ -26,6 +26,7 @@ function fixture(t: import('node:test').TestContext, initial: Preferences = { in
     effect: async (_actor, _execution, work) => work({ query: async () => { throw new Error('Unexpected PG use in isolated preference fixture') } }),
     backgroundApprovalReady: async () => brokerReady,
     read: async () => ({ prefs: { ...prefs }, version: String(version), updated_at: '2026-10-24T00:00:00Z' }),
+    checkAutoDreamFeature: async () => ({ eligible, available: true }),
     resolve: (uid, raw) => resolvePreferencesPatch(uid, raw, { feature: async () => ({ eligible, available: true }) }),
     write: async (uid, raw, expected, role) => {
       assert.equal(uid, '765'); assert.equal(role, 'user')

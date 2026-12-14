@@ -323,15 +323,39 @@ describe('P0 PR-4 real PostgreSQL single-authority, concurrency, revocation & cr
     })
     assert.equal('state' in confirmed && confirmed.state, 'succeeded')
 
-    // 3. Low-risk applyDirect under k2
+    // 3. Single-field notify_email preferences.update now rejects applyDirect (L2) and completes prepare->confirm under k2
+    await assert.rejects(
+      runtime2.service.applyDirect(
+        actor,
+        'preferences.update',
+        { notify_email: false },
+        randomUUID(),
+        { admission, sourceScope: admission.source, tenantOrgId: null },
+      ),
+      (e: unknown) => e instanceof SystemOperationRejected && e.code === 'CONFIRMATION_REQUIRED',
+    )
     const applyKey = `case1-apply-${randomUUID()}`
-    const applied = await runtime2.service.applyDirect(
+    const prepared2 = await runtime2.service.prepare(
       actor,
       'preferences.update',
       { notify_email: false },
       applyKey,
       { admission, sourceScope: admission.source, tenantOrgId: null },
     )
+    const detail2 = await runtime2.service.detail(user.userId, prepared2.id, 'user')
+    const deviceId2 = randomUUID()
+    const challenged2 = await runtime2.service.challenge(
+      user.principal,
+      prepared2.id,
+      deviceId2,
+      detail2.previewHash,
+    )
+    const appliedRaw = await runtime2.service.confirm(user.principal, prepared2.id, {
+      deviceId: deviceId2,
+      previewHash: detail2.previewHash,
+      nonce: challenged2.nonce,
+    })
+    const applied = 'action' in appliedRaw ? appliedRaw.action : appliedRaw
     assert.equal(applied.state, 'succeeded')
 
     // Verify business preferences actually persisted
@@ -787,14 +811,32 @@ describe('P0 PR-4 real PostgreSQL single-authority, concurrency, revocation & cr
     const session3b = `sess-${randomUUID()}`
     const actor3b: SystemActor = { ...actor, sessionId: session3b }
     const admission3b = await makeAdmissionForUser(poolA, user.userId, 'user', session3b)
+    await assert.rejects(
+      service.applyDirect(actor3b, 'preferences.update', { notify_email: false }, randomUUID(), {
+        admission: admission3b,
+        sourceScope: admission3b.source,
+        tenantOrgId: null,
+      }),
+      (e: unknown) => e instanceof SystemOperationRejected && e.code === 'CONFIRMATION_REQUIRED',
+    )
+    assert.equal(workExecuted, 0)
     const key3b = `case3b-${randomUUID()}`
-    const committed3b = await service.applyDirect(
+    const prep3b = await service.prepare(
       actor3b,
       'preferences.update',
       { notify_email: false },
       key3b,
       { admission: admission3b, sourceScope: admission3b.source, tenantOrgId: null },
     )
+    const det3b = await service.detail(user.userId, prep3b.id)
+    const dev3b = randomUUID()
+    const chal3b = await service.challenge(user.principal, prep3b.id, dev3b, det3b.previewHash)
+    const committed3bRaw = await service.confirm(user.principal, prep3b.id, {
+      deviceId: dev3b,
+      previewHash: det3b.previewHash,
+      nonce: chal3b.nonce,
+    })
+    const committed3b = 'action' in committed3bRaw ? committed3bRaw.action : committed3bRaw
     assert.equal(committed3b.state, 'succeeded')
     assert.equal(workExecuted, 1)
 
@@ -1351,13 +1393,22 @@ describe('P0 PR-4 real PostgreSQL single-authority, concurrency, revocation & cr
     const chal = await activeSvc.challenge(user.principal, prepProposal.id, devId, det.previewHash)
 
     const unkKey = `case6-unk-${randomUUID()}`
-    const unkProposal = await activeSvc.applyDirect(
+    const unkPrep = await activeSvc.prepare(
       actor,
       'preferences.update',
       { notify_email: false },
       unkKey,
       { admission, sourceScope: admission.source, tenantOrgId: null },
     )
+    const unkDet = await activeSvc.detail(user.userId, unkPrep.id)
+    const unkDev = randomUUID()
+    const unkChal = await activeSvc.challenge(user.principal, unkPrep.id, unkDev, unkDet.previewHash)
+    const unkProposalRaw = await activeSvc.confirm(user.principal, unkPrep.id, {
+      deviceId: unkDev,
+      previewHash: unkDet.previewHash,
+      nonce: unkChal.nonce,
+    })
+    const unkProposal = 'action' in unkProposalRaw ? unkProposalRaw.action : unkProposalRaw
     assert.equal(unkProposal.state, 'unknown')
 
     // 2. Enable domain write kill switch OC_SYSTEM_ACTIONS_DISABLED_DOMAINS=preferences

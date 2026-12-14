@@ -68,7 +68,7 @@ const EXPECTED_53_OPERATION_SNAPSHOT: readonly OperationSnapshotEntry[] = [
     version: 1,
     effect: 'write',
     roles: ['admin'],
-    riskTier: 'low',
+    riskTier: 'medium',
     executor: 'master',
   },
   {
@@ -199,7 +199,7 @@ const EXPECTED_53_OPERATION_SNAPSHOT: readonly OperationSnapshotEntry[] = [
     version: 1,
     effect: 'write',
     roles: ['user', 'admin'],
-    riskTier: 'low',
+    riskTier: 'medium',
     executor: 'master',
   },
   {
@@ -267,7 +267,7 @@ const EXPECTED_53_OPERATION_SNAPSHOT: readonly OperationSnapshotEntry[] = [
     version: 1,
     effect: 'write',
     roles: ['user', 'admin'],
-    riskTier: 'low',
+    riskTier: 'medium',
     executor: 'master',
   },
   {
@@ -275,7 +275,7 @@ const EXPECTED_53_OPERATION_SNAPSHOT: readonly OperationSnapshotEntry[] = [
     version: 1,
     effect: 'write',
     roles: ['user', 'admin'],
-    riskTier: 'low',
+    riskTier: 'medium',
     executor: 'master',
   },
   {
@@ -297,7 +297,7 @@ const EXPECTED_53_OPERATION_SNAPSHOT: readonly OperationSnapshotEntry[] = [
     version: 1,
     effect: 'write',
     roles: ['user', 'admin'],
-    riskTier: 'low',
+    riskTier: 'medium',
     executor: 'master',
   },
   {
@@ -312,7 +312,7 @@ const EXPECTED_53_OPERATION_SNAPSHOT: readonly OperationSnapshotEntry[] = [
     version: 1,
     effect: 'write',
     roles: ['user', 'admin'],
-    riskTier: 'low',
+    riskTier: 'medium',
     executor: 'master',
   },
   {
@@ -327,7 +327,7 @@ const EXPECTED_53_OPERATION_SNAPSHOT: readonly OperationSnapshotEntry[] = [
     version: 1,
     effect: 'write',
     roles: ['user', 'admin'],
-    riskTier: 'low',
+    riskTier: 'medium',
     executor: 'master',
   },
   {
@@ -364,7 +364,7 @@ const EXPECTED_53_OPERATION_SNAPSHOT: readonly OperationSnapshotEntry[] = [
     version: 1,
     effect: 'write',
     roles: ['user', 'admin'],
-    riskTier: 'low',
+    riskTier: 'medium',
     executor: 'master',
   },
   {
@@ -372,7 +372,7 @@ const EXPECTED_53_OPERATION_SNAPSHOT: readonly OperationSnapshotEntry[] = [
     version: 1,
     effect: 'write',
     roles: ['user', 'admin'],
-    riskTier: 'low',
+    riskTier: 'medium',
     executor: 'master',
   },
   {
@@ -380,7 +380,7 @@ const EXPECTED_53_OPERATION_SNAPSHOT: readonly OperationSnapshotEntry[] = [
     version: 1,
     effect: 'write',
     roles: ['user', 'admin'],
-    riskTier: 'low',
+    riskTier: 'medium',
     executor: 'master',
   },
   {
@@ -403,7 +403,7 @@ const EXPECTED_53_OPERATION_SNAPSHOT: readonly OperationSnapshotEntry[] = [
     version: 1,
     effect: 'write',
     roles: ['user', 'admin'],
-    riskTier: 'low',
+    riskTier: 'medium',
     executor: 'master',
   },
   {
@@ -418,7 +418,7 @@ const EXPECTED_53_OPERATION_SNAPSHOT: readonly OperationSnapshotEntry[] = [
     version: 1,
     effect: 'write',
     roles: ['user', 'admin'],
-    riskTier: 'low',
+    riskTier: 'medium',
     executor: 'master',
   },
   {
@@ -426,7 +426,7 @@ const EXPECTED_53_OPERATION_SNAPSHOT: readonly OperationSnapshotEntry[] = [
     version: 1,
     effect: 'write',
     roles: ['user', 'admin'],
-    riskTier: 'low',
+    riskTier: 'medium',
     executor: 'master',
   },
   {
@@ -586,14 +586,14 @@ test('1. 53 项 oc-system 注册表精确快照（52 存量 + org.self.permissio
   assert.equal(actualSnapshot.filter((op) => op.effect === 'read').length, 30)
   assert.equal(actualSnapshot.filter((op) => op.effect === 'write').length, 23)
 
-  // 2) 写操作静态 riskTier 分布 = 13 low + 4 medium + 6 high
+  // 2) 写操作静态 riskTier 分布 = 0 low + 17 medium + 6 high（PR-5b 已完成 13 项静态 low → L2 升档）
   const writeTierCounts: Record<SystemActionRiskTier, number> = { low: 0, medium: 0, high: 0 }
   for (const op of actualSnapshot) {
     if (op.effect === 'write') {
       writeTierCounts[op.riskTier ?? 'medium'] += 1
     }
   }
-  assert.deepStrictEqual(writeTierCounts, { low: 13, medium: 4, high: 6 })
+  assert.deepStrictEqual(writeTierCounts, { low: 0, medium: 17, high: 6 })
 
   // 3) admin-only 操作集合（精确 9 项）
   const actualAdminOnly = actualSnapshot
@@ -629,7 +629,7 @@ test('1. 53 项 oc-system 注册表精确快照（52 存量 + org.self.permissio
   )
 })
 
-test('2. 13 项存量静态 low 刻意变更预告清册（v2.1 C4 锚点）与 3 个幽灵别名防错', async () => {
+test('2. 13 项存量静态 low 刻意变更预告清册（v2.1 C4 锚点：PR-5b 已全部升档为 medium，零静态 low）与 3 个幽灵别名防错', async () => {
   const operations = buildBaselineOperations()
   const registry = new SystemOperationRegistry(operations)
   const byId = new Map(operations.map((op) => [op.id, op]))
@@ -637,24 +637,24 @@ test('2. 13 项存量静态 low 刻意变更预告清册（v2.1 C4 锚点）与 
   const plannedLowIds = Object.keys(PLANNED_LOW_TIER_DISPOSITION).sort()
   assert.equal(plannedLowIds.length, 13)
 
-  // 逐项断言全部 13 个真实注册 ID 存在且当前静态 riskTier === 'low'
+  // 逐项断言全部 13 个真实注册 ID 存在且 PR-5b 已全部升档为 riskTier === 'medium'
   for (const id of plannedLowIds) {
     const op = byId.get(id)
-    assert.ok(op, `expected registered low-tier operation: ${id}`)
+    assert.ok(op, `expected registered upgraded operation: ${id}`)
     assert.equal(op.effect, 'write', `${id} must be write`)
-    assert.equal(op.riskTier ?? 'medium', 'low', `${id} must currently be static riskTier='low'`)
+    assert.equal(op.riskTier ?? 'medium', 'medium', `${id} must be upgraded to riskTier='medium'`)
     assert.ok(
       PLANNED_LOW_TIER_DISPOSITION[id]?.includes('PR-5b 切换升档时同步更新本基线表'),
       `${id} must carry PR-5b update marker`,
     )
   }
 
-  // 确保注册表中所有静态 low 写操作与本清册完全一致（无漏项、无多余项）
+  // 确保注册表中静态 low 写操作已彻底归零
   const actualStaticLowIds = operations
     .filter((op) => op.effect === 'write' && (op.riskTier ?? 'medium') === 'low')
     .map((op) => op.id)
     .sort()
-  assert.deepStrictEqual(actualStaticLowIds, plannedLowIds)
+  assert.deepStrictEqual(actualStaticLowIds, [])
 
   // 断言 v2 旧草案中写错的 3 个幽灵别名在注册表与 catalog 中均不存在
   const adminCatalog = await collectFullCatalog(registry, ADMIN_ACTOR, 50)

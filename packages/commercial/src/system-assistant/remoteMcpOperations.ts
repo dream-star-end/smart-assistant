@@ -13,15 +13,18 @@ import {
 } from '../mcp/remoteMcpService.js'
 import {
   acquireDomainQuotaLock,
+  MAX_PG_RECEIPT_RESULT_BYTES,
   type PgActionReceiptTxOptions,
   REMOTE_MCP_QUOTA_LOCK_DOMAIN,
   withPgActionReceipt,
 } from './pgReceipts.js'
 import {
+  adaptCapabilitySpecToOperation,
   type SystemActionExecutionContext,
   SystemOperationRejected,
   type SystemActor,
   type SystemOperation,
+  type WriteCapabilitySpec,
 } from './operations.js'
 import {
   boundOptionalUntrustedText,
@@ -31,6 +34,32 @@ import {
 } from './readBounds.js'
 
 const MAX_SERVERS_PER_USER = 50
+const URL_DISPLAY_SUMMARY_MAX_BYTES = 160
+
+const SQL_SELECT_REMOTE_MCP_SERVER_ROW = `SELECT id, name, slug, url, transport, enabled, xmin::text AS version
+  FROM user_remote_mcp_servers
+ WHERE id = $1 AND user_id = $2::bigint`
+
+const SQL_COUNT_USER_REMOTE_MCP_SERVERS =
+  'SELECT COUNT(*)::int AS cnt FROM user_remote_mcp_servers WHERE user_id = $1::bigint'
+
+const SQL_INSERT_REMOTE_MCP_SERVER_DISABLED_NO_AUTH = `INSERT INTO user_remote_mcp_servers (
+  id, user_id, name, slug, url, transport, auth_type,
+  encrypted_credentials, credentials_nonce, credentials_aad_seed,
+  credential_header_keys, enabled
+) VALUES ($1, $2::bigint, $3, $4, $5, $6, 'none', NULL, NULL, NULL, '[]'::jsonb, FALSE)`
+
+const BLOCKED_INTERNAL_HOST_SUFFIXES: readonly string[] = Object.freeze([
+  '.localhost',
+  '.local',
+  '.internal',
+  '.localdomain',
+  '.home.arpa',
+  '.intranet',
+  '.corp',
+  '.lan',
+])
+
 const uuidSchema = z.string().uuid()
 const versionSchema = z.string().regex(/^[0-9]{1,10}$/)
 const transportSchema = z.enum(['streamable-http', 'sse'])
@@ -39,24 +68,95 @@ const singleLine = (value: string) => ![...value].some(ch => ch.charCodeAt(0) < 
 const nameSchema = z.string().trim().min(1).max(120).refine(singleLine)
 const urlSchema = z.string().trim().min(1).max(2048).refine(singleLine)
 
+function hasDisallowedControlChar(value: string, allowWhitespace: boolean): boolean {
+  for (let i = 0; i < value.length; i += 1) {
+    const code = value.charCodeAt(i)
+    if (code === 127) return true
+    if (code < 32 && (!allowWhitespace || (code !== 9 && code !== 10 && code !== 13))) return true
+  }
+  return false
+}
+
 const listInput = z.object({ includeTools: z.boolean().default(false) }).strict()
 
-const createInput = z.object({
-  name: nameSchema,
-  url: urlSchema,
-  slug: slugSchema.optional(),
-  transport: transportSchema.default('streamable-http'),
-  enabled: z.boolean().default(true),
-}).strict()
+/**
+ * P0 v2.1 §4.2 card #3 public input:
+ * - Strictly enforces `enabled: false` (default false; passing `enabled: true` fails closed with `INVALID_INPUT`).
+ * - Strictly enforces `auth_type: 'none'` when specified (no credentials accepted).
+ */
+export const mcpRemoteCreatePublicInputSchema = z
+  .object({
+    name: nameSchema,
+    url: urlSchema,
+    slug: slugSchema.optional(),
+    transport: transportSchema.default('streamable-http'),
+    enabled: z.literal(false).default(false),
+    auth_type: z.literal('none').optional(),
+  })
+  .strict()
 
-const createFrozen = z.object({
-  serverId: uuidSchema,
-  name: nameSchema,
-  slug: slugSchema,
-  url: urlSchema,
-  transport: transportSchema,
-  enabled: z.boolean(),
-}).strict()
+export type McpRemoteCreatePublicInput = z.infer<typeof mcpRemoteCreatePublicInputSchema>
+
+export const mcpRemoteCreateFrozenArgsSchema = z
+  .object({
+    serverId: uuidSchema,
+    name: nameSchema,
+    slug: slugSchema,
+    url: urlSchema,
+    urlDisplaySummary: z
+      .string()
+      .min(1)
+      .max(URL_DISPLAY_SUMMARY_MAX_BYTES)
+      .refine(singleLine),
+    transport: transportSchema,
+    authType: z.literal('none'),
+    enabled: z.literal(false),
+  })
+  .strict()
+
+export type McpRemoteCreateFrozenArgs = z.infer<typeof mcpRemoteCreateFrozenArgsSchema>
+
+const receiptChangeSchema = z
+  .object({
+    label: z
+      .string()
+      .min(1)
+      .max(200)
+      .refine(s => !hasDisallowedControlChar(s, false)),
+    before: z
+      .string()
+      .max(500)
+      .refine(s => !hasDisallowedControlChar(s, true))
+      .optional(),
+    after: z
+      .string()
+      .max(500)
+      .refine(s => !hasDisallowedControlChar(s, true)),
+  })
+  .strict()
+
+export const mcpRemoteCreateReceiptSchema = z
+  .object({
+    summary: z
+      .string()
+      .min(1)
+      .max(4000)
+      .refine(s => !hasDisallowedControlChar(s, false)),
+    completion: z.literal('done'),
+    effectReference: z.string().regex(/^remote-mcp:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i),
+    code: z
+      .string()
+      .min(1)
+      .max(200)
+      .refine(s => !hasDisallowedControlChar(s, false))
+      .optional(),
+    changes: z.array(receiptChangeSchema).max(16).optional(),
+  })
+  .strict()
+  .refine(
+    receipt => Buffer.byteLength(JSON.stringify(receipt), 'utf8') <= MAX_PG_RECEIPT_RESULT_BYTES,
+    'mcp.remote.create receipt exceeds 8 KiB UTF-8 ceiling',
+  )
 
 const updatePatchSchema = z.object({
   name: nameSchema.optional(),
@@ -102,6 +202,8 @@ export interface RemoteMcpOperationDeps {
     work: (runner: QueryRunner) => Promise<SystemActionResult>,
     options?: PgActionReceiptTxOptions,
   ) => Promise<SystemActionResult>
+  /** Optional same-connection pre-commit audit hook forwarded to `withPgActionReceipt`. */
+  preCommitAudit?: PgActionReceiptTxOptions['preCommitAudit']
 }
 
 function buildRemoteMcpReceiptOptions(
@@ -124,6 +226,77 @@ function safeLabel(raw: string | null | undefined, fallback: string, max = 120):
   return cleaned || fallback
 }
 
+/**
+ * Produce a sanitized origin-only display summary for confirmation previews and receipts.
+ * Never echoes raw untrusted paths, query parameters, fragments, or userinfo credentials.
+ */
+export function summarizeRemoteMcpUrlForDisplay(input: URL | string): string {
+  const parsed = typeof input === 'string' ? new URL(input) : input
+  const origin = `${parsed.protocol}//${parsed.host}`
+  const hasPath = parsed.pathname !== '' && parsed.pathname !== '/'
+  const hasQuery = parsed.search !== ''
+  const suffix =
+    hasPath && hasQuery
+      ? '（已省略路径与查询参数）'
+      : hasPath
+        ? '（已省略路径）'
+        : hasQuery
+          ? '（已省略查询参数）'
+          : ''
+  const suffixBytes = Buffer.byteLength(suffix, 'utf8')
+  const originBudget = Math.max(16, URL_DISPLAY_SUMMARY_MAX_BYTES - suffixBytes)
+  const boundedOrigin = boundUntrustedText(origin, originBudget, { singleLine: true })
+  return `${boundedOrigin}${suffix}`
+}
+
+function assertNoAmbiguousOrInternalUrl(rawUrl: string, parsed: URL, allowPlainHttp: boolean): void {
+  const trimmed = rawUrl.trim()
+  // Reject backslashes and embedded whitespace to prevent parser/proxy authority ambiguity.
+  if (trimmed.includes('\\') || /\s/.test(trimmed)) {
+    throw new SystemOperationRejected('INVALID_INPUT')
+  }
+  // Reject any '@' in the authority segment (also blocks empty-userinfo ambiguity like https://@host/).
+  const schemeSep = trimmed.indexOf('://')
+  if (schemeSep < 0) throw new SystemOperationRejected('INVALID_INPUT')
+  const afterScheme = trimmed.slice(schemeSep + 3)
+  const authorityEnd = afterScheme.search(/[/?#]/)
+  const authority = authorityEnd >= 0 ? afterScheme.slice(0, authorityEnd) : afterScheme
+  if (authority.includes('@')) {
+    throw new SystemOperationRejected('INVALID_INPUT')
+  }
+  if (!allowPlainHttp) {
+    const host = parsed.hostname.toLowerCase()
+    if (
+      host.length === 0 ||
+      host.endsWith('.') ||
+      !host.includes('.') ||
+      host === 'localhost' ||
+      BLOCKED_INTERNAL_HOST_SUFFIXES.some(suffix => host.endsWith(suffix))
+    ) {
+      throw new SystemOperationRejected('INVALID_INPUT')
+    }
+  }
+}
+
+function validateCreateUrlOrReject(
+  rawUrl: string,
+  env?: NodeJS.ProcessEnv,
+): { normalizedUrl: string; urlDisplaySummary: string } {
+  try {
+    const validated = validateRemoteMcpUrl(rawUrl, { env })
+    assertNoAmbiguousOrInternalUrl(rawUrl, validated.url, validated.allowPlainHttp)
+    const normalizedUrl = validated.url.toString()
+    return {
+      normalizedUrl,
+      urlDisplaySummary: summarizeRemoteMcpUrlForDisplay(validated.url),
+    }
+  } catch (err) {
+    if (err instanceof SystemOperationRejected) throw err
+    if (err instanceof RemoteMcpError) throw new SystemOperationRejected('INVALID_INPUT')
+    throw err
+  }
+}
+
 function validateUrlOrReject(rawUrl: string, env?: NodeJS.ProcessEnv): string {
   try {
     return validateRemoteMcpUrl(rawUrl, { env }).url.toString()
@@ -138,9 +311,7 @@ async function defaultReadServer(userId: string, serverId: string, runner?: Quer
     id: string; name: string; slug: string; url: string; transport: 'streamable-http' | 'sse'
     enabled: boolean; version: string
   }>(
-    `SELECT id, name, slug, url, transport, enabled, xmin::text AS version
-       FROM user_remote_mcp_servers
-      WHERE id = $1 AND user_id = $2::bigint`,
+    SQL_SELECT_REMOTE_MCP_SERVER_ROW,
     [serverId, userId],
     runner,
   )
@@ -150,15 +321,176 @@ async function defaultReadServer(userId: string, serverId: string, runner?: Quer
 }
 
 async function defaultCountServers(userId: string, runner?: QueryRunner): Promise<number> {
-  const res = await query<{ cnt: string | number }>('SELECT COUNT(*)::int AS cnt FROM user_remote_mcp_servers WHERE user_id = $1::bigint', [userId], runner)
+  const res = await query<{ cnt: string | number }>(SQL_COUNT_USER_REMOTE_MCP_SERVERS, [userId], runner)
   return Number(res.rows[0]?.cnt ?? 0)
+}
+
+interface RemoteMcpCreateSnapshot {
+  serverCount: number
+  normalizedUrl: string
+  urlDisplaySummary: string
+}
+
+export function createRemoteMcpCreateSpec(
+  deps: RemoteMcpOperationDeps,
+): WriteCapabilitySpec<McpRemoteCreatePublicInput, RemoteMcpCreateSnapshot, McpRemoteCreateFrozenArgs> {
+  const env = deps.env ?? process.env
+  const countServers = deps.countServers ?? (uid => defaultCountServers(uid, deps.runner))
+  const effectPool: Pick<Pool, 'connect'> | undefined =
+    deps.runner && typeof (deps.runner as Partial<Pool>).connect === 'function'
+      ? (deps.runner as unknown as Pick<Pool, 'connect'>)
+      : undefined
+  const runEffect = (
+    actor: SystemActor,
+    execution: SystemActionExecutionContext,
+    work: (runner: QueryRunner) => Promise<SystemActionResult>,
+    txOptions?: PgActionReceiptTxOptions,
+  ): Promise<SystemActionResult> =>
+    deps.effect
+      ? deps.effect(actor, execution, work, txOptions)
+      : withPgActionReceipt(actor, execution, work, effectPool, txOptions)
+
+  return {
+    effect: 'write',
+    id: 'mcp.remote.create',
+    operationVersion: 1,
+    title: '新增远程 MCP 服务',
+    topic: 'plugins',
+    executor: 'master',
+    roles: ['user', 'admin'],
+    policyId: 'mcp.remote.create',
+    input: {
+      name: '1..120 chars',
+      url: 'https:// remote MCP endpoint (SSRF-validated; no internal hosts or userinfo)',
+      slug: 'optional lowercase slug',
+      transport: ['streamable-http', 'sse'],
+      enabled: 'must be false (default false; enable manually in browser UI after verification)',
+      auth_type: 'optional "none" only (credentials must be added in browser UI)',
+    },
+    publicInputSchema: mcpRemoteCreatePublicInputSchema,
+    frozenArgsSchema: mcpRemoteCreateFrozenArgsSchema,
+    receiptSchema: mcpRemoteCreateReceiptSchema,
+    maxRiskTier: 'medium',
+    baseRiskTier: 'medium',
+    concurrencyPolicy: 'quota_serial',
+    auditSpec: {
+      action: 'system_action.mcp.remote.create',
+      targetType: 'user_remote_mcp_servers',
+      requireSameTxAudit: true,
+    },
+    authorizeSubject: async actor => {
+      await deps.authorize(actor)
+    },
+    loadSnapshot: async (actor, input) => {
+      const { normalizedUrl, urlDisplaySummary } = validateCreateUrlOrReject(input.url, env)
+      const serverCount = await countServers(actor.userId)
+      return { serverCount, normalizedUrl, urlDisplaySummary }
+    },
+    evaluateRiskTier: (_actor, _input, _snapshot) => 'medium',
+    freeze: (actor, input, snapshot, riskTier) => {
+      if (snapshot.serverCount >= MAX_SERVERS_PER_USER) {
+        throw new SystemOperationRejected('CONFLICT')
+      }
+      const slug = normalizeRemoteMcpSlug(input.slug, input.name)
+      const serverId = randomUUID()
+      const displayName = boundUntrustedText(input.name, 80, { singleLine: true }) || slug
+      const frozen: McpRemoteCreateFrozenArgs = {
+        serverId,
+        name: input.name,
+        slug,
+        url: snapshot.normalizedUrl,
+        urlDisplaySummary: snapshot.urlDisplaySummary,
+        transport: input.transport,
+        authType: 'none',
+        enabled: false,
+      }
+      return {
+        args: frozen,
+        resourceKey: `remote-mcp-list:${actor.userId}`,
+        preview: {
+          title: '新增远程 MCP 服务',
+          description:
+            '将以停用且无鉴权模式登记此外部 MCP 服务（不会发起任何外部探测请求；如需凭证或启用，请在浏览器「插件 → 远程 MCP」页面手动完成）。',
+          scope: '本人远程 MCP 列表',
+          before: [],
+          after: [
+            { label: '名称', value: displayName },
+            { label: 'Slug', value: frozen.slug },
+            { label: '服务源摘要', value: frozen.urlDisplaySummary },
+            { label: '传输协议', value: frozen.transport },
+            { label: '鉴权模式', value: 'none（无凭证）' },
+            { label: '初始状态', value: '停用（需在设置页手动启用）' },
+          ],
+          consequences: [
+            '本次仅以停用且无鉴权模式保存配置，不发起任何外部网络探测请求。',
+            '停用状态下 AI 回合无法调用该服务；后续可在设置页核验地址、补充加密凭证后手动启用。',
+          ],
+          price: { kind: 'none', label: '添加远程 MCP 不收费' },
+          destructive: false,
+          riskTier,
+        },
+      }
+    },
+    evaluateExecutionRiskTier: () => 'medium',
+    recheckRiskOnExecute: false,
+    authorizeExecution: async (actor, execution) => {
+      await deps.authorize(actor)
+      const args = execution.args
+      if (args.enabled !== false || args.authType !== 'none') {
+        throw new SystemOperationRejected('INVALID_INPUT')
+      }
+      const validated = validateCreateUrlOrReject(args.url, env)
+      if (validated.urlDisplaySummary !== args.urlDisplaySummary) {
+        throw new SystemOperationRejected('CONFLICT')
+      }
+    },
+    execute: async (actor, execution) =>
+      runEffect(
+        actor,
+        execution,
+        async runner => {
+          const args = execution.args
+          if (args.enabled !== false || args.authType !== 'none') {
+            throw new SystemOperationRejected('INVALID_INPUT')
+          }
+          await acquireDomainQuotaLock(runner, REMOTE_MCP_QUOTA_LOCK_DOMAIN, actor.userId)
+          const countRes = await query<{ cnt: string | number }>(
+            SQL_COUNT_USER_REMOTE_MCP_SERVERS,
+            [actor.userId],
+            runner,
+          )
+          if (Number(countRes.rows[0]?.cnt ?? 0) >= MAX_SERVERS_PER_USER) {
+            throw new SystemOperationRejected('CONFLICT')
+          }
+          try {
+            await query(
+              SQL_INSERT_REMOTE_MCP_SERVER_DISABLED_NO_AUTH,
+              [args.serverId, actor.userId, args.name, args.slug, args.url, args.transport],
+              runner,
+            )
+          } catch (err) {
+            if ((err as { code?: string })?.code === '23505') throw new SystemOperationRejected('CONFLICT')
+            throw err
+          }
+          const displayName = boundUntrustedText(args.name, 80, { singleLine: true }) || args.slug
+          return {
+            completion: 'done',
+            summary: `已添加远程 MCP 服务「${displayName}」（源 ${args.urlDisplaySummary}，初始停用且无鉴权凭证）。`,
+            effectReference: `remote-mcp:${args.serverId}`,
+          }
+        },
+        buildRemoteMcpReceiptOptions(execution, {
+          quotaLock: { domain: REMOTE_MCP_QUOTA_LOCK_DOMAIN, key: actor.userId },
+          ...(deps.preCommitAudit ? { preCommitAudit: deps.preCommitAudit } : {}),
+        }),
+      ),
+  }
 }
 
 export function remoteMcpOperations(deps: RemoteMcpOperationDeps): SystemOperation[] {
   const env = deps.env ?? process.env
   const listServers = deps.listServers ?? (uid => new RemoteMcpService({ pool: deps.runner, env }).listServers(uid))
   const readServer = deps.readServer ?? ((uid, id) => defaultReadServer(uid, id, deps.runner))
-  const countServers = deps.countServers ?? (uid => defaultCountServers(uid, deps.runner))
   const effectPool: Pick<Pool, 'connect'> | undefined =
     deps.runner && typeof (deps.runner as Partial<Pool>).connect === 'function'
       ? (deps.runner as unknown as Pick<Pool, 'connect'>)
@@ -219,78 +551,7 @@ export function remoteMcpOperations(deps: RemoteMcpOperationDeps): SystemOperati
         }
       },
     },
-    {
-      id: 'mcp.remote.create', version: 1, topic: 'plugins', title: '新增远程 MCP 服务',
-      executor: 'master', effect: 'write', riskTier: 'medium', roles: ['user', 'admin'],
-      schema: createInput, frozenSchema: createFrozen,
-      input: { name: '1..120 chars', url: 'https:// remote MCP endpoint (SSRF-validated)', slug: 'optional lowercase slug', transport: ['streamable-http', 'sse'], enabled: 'boolean; default true; note: credentials must be added in browser UI' },
-      authorize: deps.authorize,
-      prepare: async (actor, raw) => {
-        const parsed = createInput.parse(raw)
-        const normalizedUrl = validateUrlOrReject(parsed.url, env)
-        if (await countServers(actor.userId) >= MAX_SERVERS_PER_USER) throw new SystemOperationRejected('CONFLICT')
-        const slug = normalizeRemoteMcpSlug(parsed.slug, parsed.name)
-        const serverId = randomUUID()
-        const frozen = { serverId, name: parsed.name, slug, url: normalizedUrl, transport: parsed.transport, enabled: parsed.enabled }
-        return {
-          args: frozen,
-          resourceKey: `remote-mcp-list:${actor.userId}`,
-          preview: {
-            title: '新增远程 MCP 服务',
-            description: '将此外部 MCP 服务接入本人账号（无鉴权模式；若需 Token/Header 凭证请在浏览器「插件 → 远程 MCP」页面安全录入）。',
-            scope: '本人远程 MCP 列表',
-            before: [],
-            after: [
-              { label: '名称', value: safeLabel(frozen.name, frozen.slug) },
-              { label: 'Slug', value: frozen.slug },
-              { label: '服务地址', value: frozen.url },
-              { label: '传输协议', value: frozen.transport },
-              { label: '初始状态', value: frozen.enabled ? '启用' : '停用' },
-            ],
-            consequences: [
-              '启用后新回合中 AI 可调用该远程 MCP 暴露的工具，数据会发送至目标地址。',
-              '本次创建不含任何鉴权密钥，后续可在设置页补充加密凭证并执行探测。',
-            ],
-            price: { kind: 'none', label: '添加远程 MCP 不收费' },
-            destructive: false,
-          },
-        }
-      },
-      authorizeExecution: async (actor, execution) => {
-        await deps.authorize(actor)
-        const args = createFrozen.parse(execution.args)
-        validateUrlOrReject(args.url, env)
-      },
-      execute: async (actor, execution) =>
-        runEffect(
-          actor,
-          execution,
-          async runner => {
-            const args = createFrozen.parse(execution.args)
-            await acquireDomainQuotaLock(runner, REMOTE_MCP_QUOTA_LOCK_DOMAIN, actor.userId)
-            const countRes = await query<{ cnt: string | number }>('SELECT COUNT(*)::int AS cnt FROM user_remote_mcp_servers WHERE user_id = $1::bigint', [actor.userId], runner)
-            if (Number(countRes.rows[0]?.cnt ?? 0) >= MAX_SERVERS_PER_USER) throw new SystemOperationRejected('CONFLICT')
-            try {
-              await query(
-                `INSERT INTO user_remote_mcp_servers (
-                   id, user_id, name, slug, url, transport, auth_type,
-                   encrypted_credentials, credentials_nonce, credentials_aad_seed,
-                   credential_header_keys, enabled
-                 ) VALUES ($1, $2::bigint, $3, $4, $5, $6, 'none', NULL, NULL, NULL, '[]'::jsonb, $7)`,
-                [args.serverId, actor.userId, args.name, args.slug, args.url, args.transport, args.enabled],
-                runner,
-              )
-            } catch (err) {
-              if ((err as { code?: string })?.code === '23505') throw new SystemOperationRejected('CONFLICT')
-              throw err
-            }
-            return { completion: 'done', summary: `已添加远程 MCP 服务「${safeLabel(args.name, args.slug)}」。`, effectReference: `remote-mcp:${args.serverId}` }
-          },
-          buildRemoteMcpReceiptOptions(execution, {
-            quotaLock: { domain: REMOTE_MCP_QUOTA_LOCK_DOMAIN, key: actor.userId },
-          }),
-        ),
-    },
+    adaptCapabilitySpecToOperation(createRemoteMcpCreateSpec(deps)),
     {
       id: 'mcp.remote.update', version: 1, topic: 'plugins', title: '修改远程 MCP 配置',
       executor: 'master', effect: 'write', riskTier: 'medium', roles: ['user', 'admin'],

@@ -4,7 +4,16 @@ import type { SystemActionExecution } from '@openclaude/storage'
 import type { SystemActionResult } from '@openclaude/protocol'
 import { query, type QueryRunner } from '../db/queries.js'
 import { withPgActionReceipt } from './pgReceipts.js'
+import { boundOptionalUntrustedText, boundUntrustedText } from './readBounds.js'
 import type { SystemActor, SystemOperation } from './operations.js'
+
+const FEEDBACK_PREVIEW_CATEGORY_MAX_BYTES = 64
+const FEEDBACK_PREVIEW_DESCRIPTION_MAX_BYTES = 256
+const SQL_INSERT_FEEDBACK = `INSERT INTO feedback
+       (user_id, category, description, request_id, version, session_id, user_agent, meta, traffic_class)
+     VALUES ($1::bigint, $2, $3, NULL, NULL, $4, 'oc-system', '{"source":"system-assistant"}'::jsonb,
+             (SELECT signal_traffic_class FROM users WHERE id = $1::bigint))
+     RETURNING id::text AS id`
 
 const noControl = (value: string) => ![...value].some(ch => {
   const n = ch.charCodeAt(0)
@@ -35,11 +44,7 @@ async function defaultInsertFeedbackInTx(
   input: { userId: string; category: string; description: string; sessionId: string | null },
 ): Promise<{ id: string }> {
   const res = await query<{ id: string }>(
-    `INSERT INTO feedback
-       (user_id, category, description, request_id, version, session_id, user_agent, meta, traffic_class)
-     VALUES ($1::bigint, $2, $3, NULL, NULL, $4, 'oc-system', '{"source":"system-assistant"}'::jsonb,
-             (SELECT signal_traffic_class FROM users WHERE id = $1::bigint))
-     RETURNING id::text AS id`,
+    SQL_INSERT_FEEDBACK,
     [input.userId, input.category, input.description, input.sessionId],
     runner,
   )
@@ -51,14 +56,16 @@ export function feedbackOperations(deps: FeedbackOperationDeps): SystemOperation
   const effect = deps.effect ?? withPgActionReceipt
   return [{
     id: 'feedback.submit', version: 1, topic: 'sharing-notices', title: '提交产品反馈',
-    executor: 'master', effect: 'write', riskTier: 'low', roles: ['user', 'admin'],
+    executor: 'master', effect: 'write', riskTier: 'medium', roles: ['user', 'admin'],
     schema: feedbackInput, frozenSchema: feedbackFrozen,
     input: { description: 'feedback text (1..10000 chars)', category: 'optional category (default general, max 32 chars)', sessionId: 'optional related session ID' },
     authorize: deps.authorize,
     prepare: async (actor, raw) => {
       const parsed = feedbackInput.parse(raw)
       const args = { description: parsed.description, category: parsed.category, sessionId: parsed.sessionId ?? actor.sessionId.slice(0, 64) }
-      const snippet = parsed.description.length > 200 ? `${parsed.description.slice(0, 200)}…` : parsed.description
+      const safeCategory = boundUntrustedText(args.category, FEEDBACK_PREVIEW_CATEGORY_MAX_BYTES, { singleLine: true }) || 'general'
+      const boundedDesc = boundOptionalUntrustedText(parsed.description, FEEDBACK_PREVIEW_DESCRIPTION_MAX_BYTES, { singleLine: true })
+      const snippet = boundedDesc ? (boundedDesc.truncated ? `${boundedDesc.text}…` : boundedDesc.text) : ''
       return {
         args,
         resourceKey: `feedback:${actor.userId}`,
@@ -68,7 +75,7 @@ export function feedbackOperations(deps: FeedbackOperationDeps): SystemOperation
           scope: '本人反馈记录',
           before: [],
           after: [
-            { label: '反馈分类', value: args.category },
+            { label: '反馈分类', value: safeCategory },
             { label: '反馈内容', value: snippet },
           ],
           consequences: ['反馈仅提交给平台管理员查看，不会修改账号设置或对话记录。'],

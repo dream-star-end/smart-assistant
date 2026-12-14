@@ -17,8 +17,8 @@
     },
     "byBusinessCapability": {
       "readable": 83,
-      "direct_writable": 25,
-      "confirm_required": 23,
+      "direct_writable": 12,
+      "confirm_required": 36,
       "manual_only": 101,
       "exempt": 12,
       "unverified": 332
@@ -8026,10 +8026,10 @@
         "admin.alerts.ack"
       ],
       "subAction": null,
-      "businessHandler": "oc-system:v1:master:admin-ops:write:low:admin",
+      "businessHandler": "oc-system:v1:master:admin-ops:write:medium:admin",
       "authoritativePolicyId": "policy.admin.op.admin.alerts.ack",
       "coverageStatus": "full",
-      "businessCapability": "direct_writable",
+      "businessCapability": "confirm_required",
       "criticalDomain": true,
       "owner": "admin-ops",
       "targetMilestone": "P0"
@@ -8332,10 +8332,10 @@
         "feedback.submit"
       ],
       "subAction": null,
-      "businessHandler": "oc-system:v1:master:sharing-notices:write:low:user,admin",
+      "businessHandler": "oc-system:v1:master:sharing-notices:write:medium:user,admin",
       "authoritativePolicyId": "policy.system.op.feedback.submit",
       "coverageStatus": "full",
-      "businessCapability": "direct_writable",
+      "businessCapability": "confirm_required",
       "criticalDomain": true,
       "owner": "system-assistant",
       "targetMilestone": "P0"
@@ -8485,10 +8485,10 @@
         "notifications.mark-read"
       ],
       "subAction": null,
-      "businessHandler": "oc-system:v1:master:sharing-notices:write:low:user,admin",
+      "businessHandler": "oc-system:v1:master:sharing-notices:write:medium:user,admin",
       "authoritativePolicyId": "policy.system.op.notifications.mark-read",
       "coverageStatus": "full",
-      "businessCapability": "direct_writable",
+      "businessCapability": "confirm_required",
       "criticalDomain": true,
       "owner": "system-assistant",
       "targetMilestone": "P0"
@@ -8502,10 +8502,10 @@
         "notifications.read-all"
       ],
       "subAction": null,
-      "businessHandler": "oc-system:v1:master:sharing-notices:write:low:user,admin",
+      "businessHandler": "oc-system:v1:master:sharing-notices:write:medium:user,admin",
       "authoritativePolicyId": "policy.system.op.notifications.read-all",
       "coverageStatus": "full",
-      "businessCapability": "direct_writable",
+      "businessCapability": "confirm_required",
       "criticalDomain": true,
       "owner": "system-assistant",
       "targetMilestone": "P0"
@@ -8553,10 +8553,10 @@
         "plugins.toggle"
       ],
       "subAction": null,
-      "businessHandler": "oc-system:v1:master:plugins:write:low:user,admin",
+      "businessHandler": "oc-system:v1:master:plugins:write:medium:user,admin",
       "authoritativePolicyId": "policy.system.op.plugins.toggle",
       "coverageStatus": "full",
-      "businessCapability": "direct_writable",
+      "businessCapability": "confirm_required",
       "criticalDomain": false,
       "owner": "system-assistant",
       "targetMilestone": "P1"
@@ -8587,10 +8587,10 @@
         "preferences.update"
       ],
       "subAction": null,
-      "businessHandler": "oc-system:v1:master:preferences:write:low:user,admin",
+      "businessHandler": "oc-system:v1:master:preferences:write:medium:user,admin",
       "authoritativePolicyId": "policy.system.op.preferences.update",
       "coverageStatus": "full",
-      "businessCapability": "direct_writable",
+      "businessCapability": "confirm_required",
       "criticalDomain": true,
       "owner": "system-assistant",
       "targetMilestone": "P0"
@@ -8621,10 +8621,10 @@
         "projects.create"
       ],
       "subAction": null,
-      "businessHandler": "oc-system:v1:master:projects-files:write:low:user,admin",
+      "businessHandler": "oc-system:v1:master:projects-files:write:medium:user,admin",
       "authoritativePolicyId": "policy.system.op.projects.create",
       "coverageStatus": "full",
-      "businessCapability": "direct_writable",
+      "businessCapability": "confirm_required",
       "criticalDomain": false,
       "owner": "system-assistant",
       "targetMilestone": "P1"
@@ -8706,10 +8706,10 @@
         "projects.restore"
       ],
       "subAction": null,
-      "businessHandler": "oc-system:v1:master:projects-files:write:low:user,admin",
+      "businessHandler": "oc-system:v1:master:projects-files:write:medium:user,admin",
       "authoritativePolicyId": "policy.system.op.projects.restore",
       "coverageStatus": "full",
-      "businessCapability": "direct_writable",
+      "businessCapability": "confirm_required",
       "criticalDomain": false,
       "owner": "system-assistant",
       "targetMilestone": "P1"
@@ -8723,10 +8723,10 @@
         "projects.update"
       ],
       "subAction": null,
-      "businessHandler": "oc-system:v1:master:projects-files:write:low:user,admin",
+      "businessHandler": "oc-system:v1:master:projects-files:write:medium:user,admin",
       "authoritativePolicyId": "policy.system.op.projects.update",
       "coverageStatus": "full",
-      "businessCapability": "direct_writable",
+      "businessCapability": "confirm_required",
       "criticalDomain": false,
       "owner": "system-assistant",
       "targetMilestone": "P1"
@@ -8740,10 +8740,10 @@
         "sessions.archive.update"
       ],
       "subAction": null,
-      "businessHandler": "oc-system:v1:master:sessions-goals:write:low:user,admin",
+      "businessHandler": "oc-system:v1:master:sessions-goals:write:medium:user,admin",
       "authoritativePolicyId": "policy.system.op.sessions.archive.update",
       "coverageStatus": "full",
-      "businessCapability": "direct_writable",
+      "businessCapability": "confirm_required",
       "criticalDomain": false,
       "owner": "system-assistant",
       "targetMilestone": "P1"
@@ -8791,10 +8791,10 @@
         "sessions.metadata.update"
       ],
       "subAction": null,
-      "businessHandler": "oc-system:v1:master:sessions-goals:write:low:user,admin",
+      "businessHandler": "oc-system:v1:master:sessions-goals:write:medium:user,admin",
       "authoritativePolicyId": "policy.system.op.sessions.metadata.update",
       "coverageStatus": "full",
-      "businessCapability": "direct_writable",
+      "businessCapability": "confirm_required",
       "criticalDomain": false,
       "owner": "system-assistant",
       "targetMilestone": "P1"
@@ -8825,10 +8825,10 @@
         "sessions.model.update"
       ],
       "subAction": null,
-      "businessHandler": "oc-system:v1:master:models:write:low:user,admin",
+      "businessHandler": "oc-system:v1:master:models:write:medium:user,admin",
       "authoritativePolicyId": "policy.system.op.sessions.model.update",
       "coverageStatus": "full",
-      "businessCapability": "direct_writable",
+      "businessCapability": "confirm_required",
       "criticalDomain": true,
       "owner": "system-assistant",
       "targetMilestone": "P0"
@@ -8842,10 +8842,10 @@
         "sessions.project.move"
       ],
       "subAction": null,
-      "businessHandler": "oc-system:v1:master:sessions-goals:write:low:user,admin",
+      "businessHandler": "oc-system:v1:master:sessions-goals:write:medium:user,admin",
       "authoritativePolicyId": "policy.system.op.sessions.project.move",
       "coverageStatus": "full",
-      "businessCapability": "direct_writable",
+      "businessCapability": "confirm_required",
       "criticalDomain": false,
       "owner": "system-assistant",
       "targetMilestone": "P1"

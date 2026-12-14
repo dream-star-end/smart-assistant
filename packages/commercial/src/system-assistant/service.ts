@@ -11,13 +11,16 @@ import type {
   SystemActionExecutor,
   SystemActionPreview,
   SystemActionResult,
+  SystemActionRiskTier,
   SystemActionState,
   SystemActionSummary,
   SystemHelpLookupResult,
 } from '@openclaude/protocol'
 import type { BrowserConfirmationPrincipal } from '../auth/browserConfirmation.js'
+import { evaluateSystemPolicy, isProhibitedAgentOperation } from '../auth/policyEngine.js'
 import type { QueryRunner } from '../db/queries.js'
 import type { SystemHelpAdmissionSnapshot } from './helpGrant.js'
+import { throwIfPolicyDecisionDenied } from './legacyWriteAdapter.js'
 import {
   type SystemActionExecutionContext,
   type SystemOperationRegistry,
@@ -44,6 +47,7 @@ import { lookupPgProposalByIdempotencyKey, type PgProposalCompatRow } from './pr
 import {
   assertWriteAllowedByControls,
   DEFAULT_SYSTEM_ACTION_WRITE_CONTROLS,
+  isWriteBlockedByControls,
   shouldUsePgProposalAuthority,
   type SystemActionWriteControls,
 } from './writeControls.js'
@@ -229,8 +233,58 @@ export class SystemActionsService {
     await Promise.allSettled([...this.inFlight])
   }
   private assertWriteAllowed(operationId: string): void {
+    if (isProhibitedAgentOperation(operationId)) {
+      throw new SystemOperationRejected('FORBIDDEN')
+    }
     const descriptor = this.registry.getOperationDescriptor(operationId)
     assertWriteAllowedByControls(this.writeControls, operationId, descriptor?.topic)
+  }
+  private assertWritePolicy(
+    actor: SystemActor,
+    operationId: string,
+    commandKind: 'prepare' | 'apply',
+    riskTier?: SystemActionRiskTier,
+    admission?: SystemHelpAdmissionSnapshot | null,
+  ): void {
+    if (isProhibitedAgentOperation(operationId)) {
+      throw new SystemOperationRejected('FORBIDDEN')
+    }
+    const descriptor = this.registry.getOperationDescriptor(operationId)
+    assertWriteAllowedByControls(this.writeControls, operationId, descriptor?.topic)
+    if (descriptor && descriptor.effect !== 'write') return
+    const blocked = isWriteBlockedByControls(this.writeControls, operationId, descriptor?.topic).blocked
+    const decision = evaluateSystemPolicy({
+      channel: 'normal',
+      subject: {
+        userId: actor.userId,
+        role: actor.role,
+        userStatus: 'active',
+        ...(admission ? { admission } : {}),
+      },
+      environment: {
+        flavor: this.flavor,
+        serviceEnabled: true,
+        entrySurface: 'agent_system_help',
+        writeCircuitBreakerOpen: blocked,
+      },
+      operation: {
+        id: operationId,
+        effect: 'write',
+        registered: this.registry.isOperationRegistered(operationId),
+        ...(riskTier !== undefined
+          ? { riskTier }
+          : descriptor?.riskTier !== undefined
+            ? { riskTier: descriptor.riskTier }
+            : {}),
+        ...(descriptor?.minProtocolVersion !== undefined
+          ? { minProtocolVersion: descriptor.minProtocolVersion }
+          : {}),
+        ...(operationId.startsWith('admin.') ? { domain: 'admin' } : {}),
+      },
+      commandKind,
+      ...(descriptor?.minProtocolVersion === 2 ? { clientProtocolVersion: 2 } : {}),
+    })
+    throwIfPolicyDecisionDenied(decision)
   }
   private async resolveProposalMeta(userId: string, id: string): Promise<ResolvedProposalMeta> {
     if (this.pgStore) {
@@ -307,7 +361,7 @@ export class SystemActionsService {
     idempotencyKey: string,
     opts?: SystemActionWriteOptions,
   ): Promise<SystemActionSummary> {
-    this.assertWriteAllowed(operationId)
+    this.assertWritePolicy(actor, operationId, 'prepare', undefined, opts?.admission ?? null)
     await this.registry.authorizePreparation(actor, operationId, raw)
     if (shouldUsePgProposalAuthority(this.writeControls, operationId)) {
       if (!this.pgStore) throw new SystemOperationRejected('UNAVAILABLE')
@@ -385,6 +439,7 @@ export class SystemActionsService {
   ): Promise<SystemActionSummary> {
     this.assertWriteAllowed(operationId)
     const { riskTier } = await this.registry.authorizePreparation(actor, operationId, raw)
+    this.assertWritePolicy(actor, operationId, 'apply', riskTier, opts?.admission ?? null)
     if (riskTier !== 'low') throw new SystemOperationRejected('CONFIRMATION_REQUIRED')
     if (shouldUsePgProposalAuthority(this.writeControls, operationId)) {
       if (!this.pgStore) throw new SystemOperationRejected('UNAVAILABLE')

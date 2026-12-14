@@ -3,7 +3,7 @@
 `system_action` 卡片必须引用服务端工具真实签发的不透明 `proposalId`；标题、参数、变更前后对比、风险等级、金额与后果全部由前端向第一方服务端重新拉取，绝不信任模型手写字段。
 
 ## 卡片输出格式（严格唯一字段）
-无论是 `oc-system apply` 还是 `oc-system prepare`，收到工具真实返回的 `reference` 后，在回复中输出完整 `ui` 代码块，且**只放 `type` 与 `proposalId`**：
+收到 `oc-system prepare`（或未来经严格证明开放的 L1 `oc-system apply`）工具真实返回的 `reference` 后，在回复中输出完整 `ui` 代码块，且**只放 `type` 与 `proposalId`**：
 
 ```ui
 {"type":"system_action","proposalId":"工具刚返回的UUID"}
@@ -15,9 +15,8 @@
 
 ## 三档风险行为差异
 - **低风险（`riskTier: "low"`）**：
-  - 通过 `oc-system apply` 执行后，服务端已直接落盘审计账本并推进至终态（`succeeded` / `failed` / `unknown`）。
-  - 单条修改：贴出 `system_action` 块后，前端展示紧凑的已生效回执卡（含对象名、白话摘要与变更明细）并自动触发侧栏/项目/偏好实时刷新；同时在正文用一句话说明可撤销方式。
-  - 大批量同类修改（如一次归档/移动几十上百条会话或项目）：在正文用表格或统计卡完整汇总本次批量改动，仅在确需触发前端侧栏自动刷新时附 1 条代表性且清晰的回执卡，不要刷屏贴多条，也不要让用户误以为只改了 1 条。
+  - **P0 当前无开放的 `low` 直通写操作**：全部 23 项存量写操作均不低于 `medium`，调用 `oc-system apply` 会被服务端拒绝 `CONFIRMATION_REQUIRED`，必须使用 `oc-system prepare` 走确认卡。
+  - 未来仅经服务端动态准入并满足可逆/CAS/限流证明的 L1 项才可使用 `oc-system apply`。
 - **中风险（`riskTier: "medium"`）**：
   - 仅可走 `oc-system prepare`；前端卡片显示「需确认」说明与变更前后对比，由本人在原生确认 sheet 拍板。取消无副作用。
 - **高风险（`riskTier: "high"` 或 `destructive: true`）**：

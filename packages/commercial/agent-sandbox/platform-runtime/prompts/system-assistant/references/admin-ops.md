@@ -30,16 +30,16 @@
    ```
    - `onlyOverridden:true` 仅列出偏离默认值的已修改设置；返回白名单设置项 `key`、当前值 `value` / `value_label`、`is_default`、`type`、`description` 与 `editable_by_assistant`（绝不返回任何密钥或 L0 环境变量）。
 
-## 2. 风险分级写操作与确认卡流程（全部自动写 `admin_audit` 且幂等防重）
+## 2. 风险分级写操作与确认卡流程（全部走 `prepare` 确认，自动写 `admin_audit` 且幂等防重）
 
-### 低风险直接代办（`riskTier: "low"` → `oc-system apply`）
+### 中风险确认卡代办（`riskTier: "medium"` → 仅 `oc-system prepare`，严禁调 `apply`）
 - **确认（认领）正在触发的告警**：
-  ```bash
-  /run/oc/platform/current/bin/oc-system apply admin.alerts.ack --args '{"ruleId":"<触发中的rule_id>"}' --request-id <唯一UUID>
-  ```
-  - 成功后在回复中贴出回执卡 ` ```ui {"type":"system_action","proposalId":"<返回的proposalId>"} ``` `，并一句话说明已认领该告警（故障恢复后告警会自动解除）。
-
-### 中风险确认卡代办（`riskTier: "medium"` → 仅 `oc-system prepare`）
+  1. 先用 `admin.ops.overview` 核实目标 `rule_id` 正处于触发状态；
+  2. 生成确认提议（冻结当前告警触发代次 `since` / `last_transition_at`，若确认前发生新一轮告警轮次变更，服务端将以 `CONFLICT` 拒绝，需重新发起）：
+     ```bash
+     /run/oc/platform/current/bin/oc-system prepare admin.alerts.ack --args '{"ruleId":"<触发中的rule_id>"}' --request-id <唯一UUID>
+     ```
+  3. 正文用白话说明告警规则与状态变更，再贴 ` ```ui {"type":"system_action","proposalId":"<返回的proposalId>"} ``` ` 确认卡请管理员点击确认。
 - **解除订阅账号冷却并恢复调度**：
   1. 先用 `admin.pools.summary` 核实目标 `accountId`、渠道与标签；
   2. 生成确认提议（严禁调 `apply`，服务端会拒绝 `CONFIRMATION_REQUIRED`）：
@@ -56,7 +56,7 @@
      /run/oc/platform/current/bin/oc-system prepare admin.users.adjust-credits --args '{"userId":"<用户ID>","deltaCents":5000,"memo":"客服补偿：线上超时退回"}' --request-id <唯一UUID>
      ```
   3. 正文必须先复述**目标用户邮箱（#ID）、当前余额 ¥X、本次变动 ±¥Y、预计新余额 ¥Z 与备注**，再输出 ` ```ui {"type":"system_action","proposalId":"<id>"} ``` ` 由管理员本人在浏览器强确认弹窗拍板。
-- **修改合法系统设置项**（仅支持 `editable_by_assistant: true` 的合法白名单、非密钥标量配置）：
+- **修改合法系统设置项**（仅支持 `editable_by_assistant: true` 的合法白名单、非安全/非密钥标量配置；安全开关、熔断键、禁用域/操作名单、PG 提案/密钥环与治理开关均被硬编码黑名单拦截 `FORBIDDEN`）：
   1. 先用 `admin.settings.list` 核对当前值与说明（例如 `allow_registration`、`maintenance_mode`、`rate_limit_chat_per_min`、`idle_sweep_min`）；
   2. 生成高风险确认卡：
      ```bash
