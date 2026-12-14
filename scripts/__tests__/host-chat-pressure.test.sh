@@ -191,7 +191,25 @@ sql "UPDATE train SET status='committed';"
   grep -q 'reason=artifact_budget' "$root/err"
   grep -q 'release_ms=0' "$root/err"
   attempt 0 medium
+  # Replay with an actual, harmless executable. The only remaining point
+  # fits a medium command but NOT the timed compiler. No caller class hint.
+  printf '%s\n' '#!/bin/sh' 'echo ran >>"$TEST_DIR/timed"' >"$root/tsc"
+  chmod +x "$root/tsc"
+  timed='time -p "$TEST_DIR/tsc" -p project.json'
+  if [[ -x /usr/bin/time ]]; then
+    timed='/usr/bin/time -f "%e %M" -o "$TEST_DIR/cost" "$TEST_DIR/tsc" -p project.json'
+  fi
+  rc=0
+  SSH_ORIGINAL_COMMAND="$timed" "$gate" 4>&- 5>&- 2>"$root/err" || rc=$?
+  if [[ "$rc" != 75 || -e "$root/timed" || -e "$root/cost" ]]; then
+    echo "timed compiler escaped artifact budget: rc=$rc" >&2
+    exit 1
+  fi
+  grep -q 'reason=artifact_budget' "$root/err"
+  grep -q 'release_ms=0' "$root/err"
   exec 5>&-
+  SSH_ORIGINAL_COMMAND="$timed" "$gate" 4>&- 2>"$root/err"
+  [[ "$(<"$root/timed")" == ran ]]
   sample 8000 2900 0.00 3.00
   attempt 75 medium
   grep -q 'reason=artifact_budget' "$root/err"

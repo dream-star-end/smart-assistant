@@ -95,6 +95,19 @@ check_class() {
 }
 
 check_class heavy 'cd /wt && tsc -b'
+# OCV5-1329: instrumentation must not make the work invisible.
+check_class heavy 'time -p ./node_modules/.bin/tsc -p project.json'
+check_class heavy '/usr/bin/time -f "tsc elapsed=%e rss=%M" ./node_modules/.bin/tsc -p project.json'
+check_class heavy "$(make_host_wrapper_cmd 'cd /wt && /usr/bin/time -f "%e %M" ./node_modules/.bin/tsc -p project.json' 'timed' 0 light)" 'wrapper(timed tsc; no downgrade)'
+check_class medium 'env time -a -o "my file" -v npm run check:governance:fast'
+check_class heavy '/bin/time --format %e --output out -- nice -n 10 tsc --build'
+check_class heavy 'timeout 10 /usr/bin/time -aqf %U -oout npm test'
+check_class medium '/usr/bin/time --format=%e --output=out npx vitest run src/foo.test.ts'
+check_class heavy 'git status; /usr/bin/time -v docker system df'
+check_class light '/usr/bin/time -f tsc -o make git status'
+check_class light 'git log -1 -- time tsc'
+check_class light '/usr/bin/time --version'
+
 check_class heavy 'cd /wt || exit 1; node --max-old-space-size=4096 node_modules/typescript/bin/tsc -b'
 check_class heavy 'node ./node_modules/vite/bin/vite.js build'
 check_class heavy 'node ./node_modules/typescript/lib/tsc.js --noEmit'

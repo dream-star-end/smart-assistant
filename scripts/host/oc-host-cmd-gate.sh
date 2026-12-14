@@ -683,14 +683,14 @@ _PKG_SUB=""
 _PKG_SUB2=""
 
 # Advance _SKIP_POS past leading shell keywords, redirections, VAR=VAL assignments,
-# and transparent command wrappers (env/timeout/nice/ionice/setsid/stdbuf/sudo).
+# and transparent command wrappers (env/time/timeout/nice/ionice/setsid/stdbuf/sudo).
 _skip_command_wrappers() {
   local words=("$@")
   local len=${#words[@]} pos=0 tok base
   while (( pos < len )); do
     tok="${words[pos]}"
     case "$tok" in
-      if|then|elif|else|fi|do|done|while|until|for|in|time|'!'|coproc|'{'|'}'|command|builtin|exec|nohup)
+      if|then|elif|else|fi|do|done|while|until|for|in|'!'|coproc|'{'|'}'|command|builtin|exec|nohup)
         (( pos += 1 )); continue ;;
       '>'|'>>'|'<'|'<<'|'<<<'|'2>'|'2>>'|'&>'|'&>>'|'1>'|'1>>')
         (( pos += 2 )); continue ;;
@@ -702,13 +702,21 @@ _skip_command_wrappers() {
     fi
     base="${tok##*/}"
     case "$base" in
-      env|timeout|nice|ionice|setsid|stdbuf|sudo)
+      env|time|timeout|nice|ionice|setsid|stdbuf|sudo)
         (( pos += 1 ))
         while (( pos < len )); do
           tok="${words[pos]}"
           [[ "$tok" == "--" ]] && { (( pos += 1 )); break; }
           if [[ "$base" == "env" && "$tok" =~ ^[A-Za-z_][A-Za-z0-9_]*= ]]; then
             (( pos += 1 )); continue
+          fi
+          # Bash time -p and external GNU time both precede a command.
+          # Only a trailing -f/-o in a short option cluster consumes the
+          # next token. Attached values (including --format=...) do not.
+          if [[ "$base" == time && ( "$tok" =~ ^-[apqv]*[fo]$ ||
+                "$tok" == --format || "$tok" == --output ) ]]; then
+            (( pos += 2 ))
+            continue
           fi
           case "${base}:${tok}" in
             env:-u|env:-C|env:--unset|env:--chdir|\
