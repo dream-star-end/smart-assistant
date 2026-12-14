@@ -30,6 +30,7 @@
  * Layer: gateway-turn (L4). Zero `process.env`, zero `R3-special-case`.
  */
 import { join } from 'node:path'
+import { setTimeout as delay } from 'node:timers/promises'
 import {
   AUTHORITY_ENGINE_KINDS,
   type AuthoritativeRollingCheckpoint,
@@ -199,12 +200,49 @@ interface SessionSyncSlot {
   epochRev: number
   desired: DesiredResumeOp | null
   inFlightRev: number
+  inFlightFp: string | null
+  invalidatedThrough: number
   ackedFp: string | null
   running: boolean
   resetTombstone: boolean
   quarantined: boolean
   quarantinedHead: string | null
   activePromise: Promise<void> | null
+}
+
+class ResumeWriteLane {
+  private available = 4
+  private readonly waiting = new Map<SessionSyncSlot, (lane: ResumeWriteLane) => void>()
+
+  acquire(slot: SessionSyncSlot): Promise<ResumeWriteLane> | undefined {
+    if (this.available > 0) {
+      this.available--
+      return
+    }
+    return new Promise<ResumeWriteLane>((resolve) => this.waiting.set(slot, resolve))
+  }
+
+  // A queued historical key may become active during the sweep. Transfer
+  // its waiter (not a permit), so there is still exactly one pump for the key.
+  promote(slot: SessionSyncSlot, live: ResumeWriteLane): void {
+    const admit = this.waiting.get(slot)
+    if (!admit) return
+    this.waiting.delete(slot)
+    const queued = live.acquire(slot)
+    if (queued) void queued.then(admit)
+    else admit(live)
+  }
+
+  release(): void {
+    const next = this.waiting.entries().next()
+    if (next.done) {
+      this.available++
+    } else {
+      const [slot, admit] = next.value
+      this.waiting.delete(slot)
+      admit(this)
+    }
+  }
 }
 
 export interface AuthorityStateRuntimeOptions {
@@ -216,6 +254,7 @@ export interface AuthorityStateRuntimeOptions {
   readonly env?: NodeJS.ProcessEnv
   readonly now?: () => number
   /** B1: Callback invoked on HTTP 409 quarantine to unbind live runner & persist cleaned disk map. */
+  readonly isActiveSession?: (sessionKey: string) => boolean
   readonly onConflictQuarantine?: (sessionKey: string) => void
 }
 
@@ -243,8 +282,14 @@ export class AuthorityStateRuntime {
   private readonly checkpointBaseDir?: string
   private readonly antigravityRootDir: string
   private readonly now: () => number
+  private readonly isActiveSession?: (sessionKey: string) => boolean
   private readonly onConflictQuarantine?: (sessionKey: string) => void
   private readonly slots = new Map<string, SessionSyncSlot>()
+  // Four permits per lane. A cold volume may contain thousands of legacy heads;
+  // neither the RPC deadline nor the HTTP request starts until admission.
+  private readonly coldWrites = new ResumeWriteLane()
+  private readonly liveWrites = new ResumeWriteLane()
+  private coldBlockedUntil = 0
   private readonly sideOps = new Set<Promise<void>>()
   private readonly inFlightCheckpointWrites = new Map<
     string,
@@ -262,6 +307,7 @@ export class AuthorityStateRuntime {
     this.checkpointBaseDir = options.checkpointBaseDir
     this.antigravityRootDir = options.antigravityRootDir ?? join(paths.home, 'antigravity-cli')
     this.now = options.now ?? (() => Date.now())
+    this.isActiveSession = options.isActiveSession
     this.onConflictQuarantine = options.onConflictQuarantine
 
     let authorityStore = options.authorityStore ?? null
@@ -304,6 +350,8 @@ export class AuthorityStateRuntime {
         epochRev: 0,
         desired: null,
         inFlightRev: 0,
+        inFlightFp: null,
+        invalidatedThrough: 0,
         ackedFp: null,
         running: false,
         resetTombstone: false,
@@ -384,6 +432,7 @@ export class AuthorityStateRuntime {
     if (placementEpoch < observed) return
     const slot = this.slotFor(sessionKey)
     this.recordOwnedEpoch(sessionKey, placementEpoch)
+    slot.invalidatedThrough = slot.localRev
     slot.localRev += 1
     slot.resetTombstone = false
     slot.quarantined = false
@@ -416,6 +465,7 @@ export class AuthorityStateRuntime {
     err: unknown,
     failedHead?: string | null,
   ): void {
+    slot.invalidatedThrough = slot.localRev
     const staleHead = failedHead ?? this.resumeStore.ids.get(sessionKey) ?? null
     slot.localRev += 1
     slot.desired = null
@@ -608,7 +658,43 @@ export class AuthorityStateRuntime {
     this.trackSideOp(run)
   }
 
-  private async sendCheckpointRecord(
+  private readonly checkpointRequests = new Map<string, Promise<boolean>>()
+
+  private sendCheckpointRecord(
+    entry: Extract<PendingAuthorityOpEntry, { readonly kind: 'checkpoint' }>,
+  ): Promise<boolean> {
+    // Durable replay, hydration and the live observer can overlap. Different
+    // generations are independent; never use the latest session ACK for another.
+    const key = JSON.stringify([
+      entry.sessionKey, entry.generation, entry.placementEpoch, entry.engine,
+      entry.summary, entry.instructions ?? null,
+    ])
+    const current = this.checkpointRequests.get(key)
+    if (current) return current
+    const request = this.writeCheckpointRecord(entry).finally(() => {
+      this.checkpointRequests.delete(key)
+    })
+    this.checkpointRequests.set(key, request)
+    return request
+  }
+
+  private removeMatchingCheckpoint(
+    entry: Extract<PendingAuthorityOpEntry, { readonly kind: 'checkpoint' }>,
+  ): void {
+    // A newly enqueued payload with the same generation must not inherit
+    // a late response for different bytes.
+    const pending = listPendingAuthorityOps(this.checkpointBaseDir).find((op) => op.id === entry.id)
+    if (
+      pending?.kind === 'checkpoint' &&
+      pending.sessionKey === entry.sessionKey && pending.generation === entry.generation &&
+      pending.placementEpoch === entry.placementEpoch && pending.engine === entry.engine &&
+      pending.summary === entry.summary && pending.instructions === entry.instructions
+    ) {
+      removePendingAuthorityOp(entry.id, this.checkpointBaseDir)
+    }
+  }
+
+  private async writeCheckpointRecord(
     entry: Extract<PendingAuthorityOpEntry, { readonly kind: 'checkpoint' }>,
   ): Promise<boolean> {
     if (!this.authorityStore) return false
@@ -630,11 +716,11 @@ export class AuthorityStateRuntime {
         ackedAt: null,
         createdAt: new Date(entry.createdAt).toISOString(),
       })
-      removePendingAuthorityOp(entry.id, this.checkpointBaseDir)
+      this.removeMatchingCheckpoint(entry)
       return true
     } catch (err) {
       if (this.handlePossibleUnsupported(err) || isConflictErr(err)) {
-        removePendingAuthorityOp(entry.id, this.checkpointBaseDir)
+        this.removeMatchingCheckpoint(entry)
         return true
       }
       log.warn('authority checkpoint write-through deferred for durable retry', {
@@ -901,7 +987,13 @@ export class AuthorityStateRuntime {
         snap.lastCost ?? null,
         snap.promotedFromHistory ?? false,
       ])
-      if (!slot.running && slot.desired === null && slot.ackedFp === fp) {
+      const foreground = this.isActiveSession?.(snap.sessionKey) ?? (snapshots.length <= 4)
+      if (foreground) this.coldWrites.promote(slot, this.liveWrites)
+      if (
+        slot.desired?.fp === fp ||
+        (slot.desired === null && slot.inFlightFp === fp && slot.inFlightRev === slot.localRev) ||
+        (!slot.running && slot.desired === null && slot.ackedFp === fp)
+      ) {
         continue
       }
       const ownedEpoch = this.ownedHeadEpochs.get(snap.sessionKey)
@@ -915,11 +1007,11 @@ export class AuthorityStateRuntime {
         kind: 'upsert',
         rev: slot.localRev,
         fp,
-        snap,
+        snap: { ...snap, history: snap.history?.slice(), rejectedIds: snap.rejectedIds?.slice() },
         sourceEpoch: ownedEpoch,
         inheritCreatedEpoch,
       }
-      this.pumpSlot(snap.sessionKey, slot)
+      this.pumpSlot(snap.sessionKey, slot, foreground)
     }
   }
 
@@ -970,34 +1062,59 @@ export class AuthorityStateRuntime {
       pendingOpId,
       ...(inFlightCp ? { afterCheckpointGeneration: inFlightCp.generation } : {}),
     }
+    this.coldWrites.promote(slot, this.liveWrites)
     this.pumpSlot(sessionKey, slot)
   }
 
-  private pumpSlot(sessionKey: string, slot: SessionSyncSlot): void {
+  private pumpSlot(sessionKey: string, slot: SessionSyncSlot, foreground = true): void {
     if (slot.running) return
     slot.running = true
+    let lane = foreground ? this.liveWrites : this.coldWrites
+    let admission = lane.acquire(slot)
     const run = (async () => {
       let chainCreatedEpoch: number | undefined
+      let retriedRev: number | undefined
       try {
         while (slot.desired !== null && this.isRemoteEnabled && this.authorityStore) {
           const op = slot.desired
           slot.desired = null
           slot.inFlightRev = op.rev
+          slot.inFlightFp = op.fp
+          if (admission) {
+            lane = await admission
+            admission = undefined
+            if (!this.isRemoteEnabled || op.rev <= slot.invalidatedThrough) continue
+          }
+          // Don't spend thousands of per-request timeouts draining cold work
+          // during an outage. No ACK is recorded; a later save can reconcile.
+          if (
+            lane === this.coldWrites && op.kind === 'upsert' &&
+            this.now() < this.coldBlockedUntil && !this.isActiveSession?.(sessionKey)
+          ) {
+            slot.ackedFp = null
+            continue
+          }
 
           // B4: If this reset follows a compact checkpoint, wait for the checkpoint write first.
           if (op.kind === 'reset') {
             const cpTracker = this.inFlightCheckpointWrites.get(sessionKey)
-            if (cpTracker && (!op.afterCheckpointGeneration || cpTracker.generation === op.afterCheckpointGeneration)) {
-              const cpConfirmed = await cpTracker.promise
-              if (!cpConfirmed) {
-                log.warn('deferring remote reset until compact checkpoint is confirmed on master', {
-                  sessionKey,
-                  generation: cpTracker.generation,
-                })
-                this.triggerBackgroundReplay()
-                continue
-              }
+            const dependency = op.afterCheckpointGeneration
+            const cpConfirmed =
+              cpTracker && (!dependency || cpTracker.generation === dependency)
+                ? await cpTracker.promise
+                : !dependency ||
+                  !listPendingAuthorityOps(this.checkpointBaseDir).some(
+                    (entry) => entry.kind === 'checkpoint' && entry.sessionKey === sessionKey && entry.generation === dependency,
+                  )
+            if (!cpConfirmed) {
+              log.warn('deferring remote reset until compact checkpoint is confirmed on master', {
+                sessionKey,
+                generation: dependency ?? cpTracker?.generation,
+              })
+              this.triggerBackgroundReplay()
+              continue
             }
+            if (op.rev <= slot.invalidatedThrough || !this.isRemoteEnabled) continue
           }
 
           const effectiveEpoch =
@@ -1053,6 +1170,25 @@ export class AuthorityStateRuntime {
               )
               break
             }
+            // A lost response is ambiguous: an older ACK must not suppress
+            // the next save, including A -> B (timeout) -> A.
+            slot.ackedFp = null
+            if (err instanceof Error && err.name === 'AbortError') {
+              this.coldBlockedUntil = this.now() + 4_000
+              // A live turn may not save again. Retry one identical, fenced
+              // patch, never a reset, a superseded rev or a permanent error.
+              if (
+                op.kind === 'upsert' && lane === this.liveWrites &&
+                op.rev === slot.localRev && retriedRev !== op.rev
+              ) {
+                retriedRev = op.rev
+                await delay(250)
+                if (slot.localRev === op.rev && this.isRemoteEnabled) {
+                  slot.desired = effectiveOp
+                  continue
+                }
+              }
+            }
             log.warn('authority pointer write-through degraded (non-fatal)', {
               sessionKey,
               kind: op.kind,
@@ -1063,9 +1199,13 @@ export class AuthorityStateRuntime {
             }
           } finally {
             slot.inFlightRev = 0
+            slot.inFlightFp = null
           }
         }
       } finally {
+        lane.release()
+        slot.inFlightFp = null
+        slot.inFlightRev = 0
         slot.running = false
         slot.activePromise = null
         if (slot.desired !== null && this.isRemoteEnabled) {
@@ -1073,7 +1213,7 @@ export class AuthorityStateRuntime {
         }
       }
     })()
-    slot.activePromise = run
+    if (slot.running) slot.activePromise = run
   }
 
   private async executeNarrowResumeOp(
@@ -1192,7 +1332,7 @@ export class AuthorityStateRuntime {
 
     const resultPromise = this.sendCheckpointRecord(pendingOp).finally(() => {
       const cur = this.inFlightCheckpointWrites.get(record.sessionKey)
-      if (cur && cur.generation === record.generation) {
+      if (cur?.promise === resultPromise) {
         this.inFlightCheckpointWrites.delete(record.sessionKey)
       }
     })
