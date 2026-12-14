@@ -130,6 +130,13 @@ selfhost_prepare_candidate() { # <sha>; default deploy and standalone prepare sh
     || die "prepare refuses an inherited deploy lock/fd"
   [[ "${OC_V5_SKIP_TRAILER_GATE:-0}" != 1 ]] || die "prepare requires the trailer gate"
   selfhost_prepare_lock
+  # Between the worker probe and systemd launch an SSH batch may have
+  # acquired a slot. Speculation yields before ANY cache/receipt change.
+  if [[ "${MODE:-}" == prepare && "${OC_V5_SELFHOST_DRAIN_PREPARE:-0}" == 1 ]] &&
+     ! prewarm_host_idle; then
+    selfhost_prepare_unlock
+    die "drain prepare deferred: host budget in use"
+  fi
   selfhost_prepared_state init "$sha" || die "cannot initialize trusted prepared state"
   # Validate after waiting for the artifact lock and before deleting any receipt:
   # a delayed request for an old SHA must not invalidate a newer ready candidate.

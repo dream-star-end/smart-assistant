@@ -48,6 +48,11 @@ class Prepared(unittest.TestCase):
             f'SCRIPT_DIR={str(ROOT / "scripts")!r}', f'SHA={self.sha}',
             'OC_V5_SELFHOST_PREPARED_ROOT="$T/prepared"; OC_V5_SELFHOST_PREPARE_LOCK="$T/run/prepare.lock"',
             f'source {str(LIB)!r}',
+            'source "$SCRIPT_DIR/lib/v5-selfhost-prewarm.sh"',
+            'OC_HOST_GATE_SLOTS_DIR="$T/slots"; OC_V5_PREWARM_PRESSURE_DIR="$T/psi"',
+            'mkdir -p "$T/slots" "$T/psi"',
+            'echo "full avg10=0.00 avg60=0.00 avg300=0.00 total=0" >"$T/psi/io"',
+            'cp "$T/psi/io" "$T/psi/memory"',
             'SELFHOST_DEPLOY_LOCK_DIR="$T/run"; SELFHOST_DEPLOY_LOCK="$T/run/deploy.lock"',
             'SELFHOST_DEPLOY_LOCK_WAIT=5; SELFHOST_DEPLOY_LOCK_POLL=1',
             'SELFHOST_DEPLOY_LOCK_HOLDER=""; SELFHOST_DEPLOY_LOCK_HOLDER_OWNED=0',
@@ -344,13 +349,24 @@ cmd_prepare
         self.assertIn('changes the build controller', result.stderr)
         self.assertFalse((self.t / 'events').exists())
 
+    def test_drain_prepare_rechecks_host_after_dispatch(self):
+        cmd = 'MODE=prepare OC_V5_SELFHOST_DRAIN_PREPARE=1 selfhost_prepare_candidate "$SHA"'
+        busy = self.bash('exec 5>"$T/slots/heavy-1.lock"; flock -xn 5; ' + cmd, ok=False)
+        self.assertIn('host budget in use', busy.stderr)
+        self.assertFalse((self.t / 'events').exists())
+        self.assertFalse((self.t / 'prepared').exists())
+        self.assert_artifact_lock()
+        self.bash(cmd)
+        self.assertTrue(self.receipt.exists())
+        self.assertEqual(self.build_count(), 1)
+
     def test_drain_prepare_cannot_prune_receipt_sealed_after_dispatch(self):
         self.prepare()
         original = self.receipt.read_bytes()
         self.advance()
         tip = self.git('rev-parse', 'HEAD')
         result = self.bash(f'MODE=prepare OC_V5_SELFHOST_DRAIN_PREPARE=1 selfhost_prepare_candidate {tip}', ok=False)
-        self.assertIn('drain prepare deferred', result.stderr)
+        self.assertIn('drain prepare deferred: sealed receipt already present', result.stderr)
         self.assertEqual(self.receipt.read_bytes(), original)
         self.assertEqual(self.build_count(), 1)
         self.assert_artifact_lock()

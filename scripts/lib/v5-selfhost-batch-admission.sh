@@ -1,11 +1,86 @@
 #!/usr/bin/env bash
+# OCV5-1329. One short, negative-only admission hint per host. Only
+# dispatch_train after eligibility can renew it, never speculative probes.
+# Called with joint.admission. No cross-tick file descriptor or wall clock.
+selfhost_turn_clock() {
+  local up
+  read -r up _ </proc/uptime || return 1
+  printf '%s\n' "${up%.*}"
+}
+
+selfhost_offer_turn() {
+  local file="$1/plan.turn" seq="$2" now started beat prior
+  [[ "$seq" =~ ^[1-9][0-9]{0,17}$ ]] || return 0
+  now="$(selfhost_turn_clock)" || return 1
+  if [[ -e "$file" || -L "$file" ]]; then
+    [[ -f "$file" && ! -L "$file" ]] || return 1
+    if read -r prior started beat <"$file" &&
+       [[ "$started:$beat" =~ ^[0-9]{1,12}:[0-9]{1,12}$ ]] &&
+       (( 10#$started <= 10#$beat && 10#$beat <= now && now - 10#$started < 990 )); then
+      # Even tip churn cannot slide the 15 min cap. Yield at least 90s
+      # to ordinary work before a new episode if the old one ran out.
+      (( now - 10#$started < 900 )) || return 0
+    else
+      started="$now"
+    fi
+  else
+    started="$now"
+  fi
+  (umask 077; printf '%s %s %s\n' "$seq" "$started" "$now" >"$file")
+}
+
+# A detached command can outlive its gate flock. Never source slot metadata
+# or infer ownership from a PID alone. A live process can only defer work.
+selfhost_detached_busy() {
+  local pid="$1" ticks="$2" group="$3" scope="$4" stat dir first fields
+  if [[ "$scope" =~ ^oc-host-cmd-(heavy|medium)-[0-9]+-[0-9]+$ ]]; then
+    for dir in /sys/fs/cgroup/{,oc.slice/oc-host.slice/}oc-host-cmd.slice; do
+      if read -r first 2>/dev/null <"$dir/$scope.scope/cgroup.procs" && [[ "$first" =~ ^[0-9]+$ ]]; then return 0; fi
+    done
+  fi
+  if [[ "$pid:$ticks" =~ ^[1-9][0-9]{0,8}:[0-9]+$ ]] &&
+     read -r stat 2>/dev/null <"/proc/$pid/stat"; then
+    read -ra fields <<<"${stat##*) }"
+    [[ "${fields[19]:-}" == "$ticks" ]] && return 0
+    [[ "$pid" != "$group" ]] || return 1
+  fi
+  [[ "$group" =~ ^[1-9][0-9]{1,8}$ ]] && kill -0 -- "-$group" 2>/dev/null
+}
+
+# Reserve six of seven normal credits for the release (parallel master,
+# runtime and I/O). One medium holder can fit only in the normal band;
+# do not wait for an unrelated idle host if there are no competing jobs.
+selfhost_residual_medium() {
+  local mem="${OC_HOST_MEMINFO_FILE:-/proc/meminfo}" key n rest avail=0 total=0 free=0 max=3 seen file
+  while read -r key n rest; do
+    case "$key" in
+      MemAvailable:) avail="$n" ;;
+      SwapTotal:) total="$n" ;;
+      SwapFree:) free="$n" ;;
+    esac
+  done <"$mem" || return 1
+  [[ "$avail:$total:$free" =~ ^[0-9]+:[0-9]+:[0-9]+$ ]] || return 1
+  (( avail >= 6144*1024 && (total == 0 || (total-free)*100 < total*85) )) || return 1
+  for file in "${mem%/*}"/pressure/{io,memory}; do
+    seen=0
+    while read -r key n rest; do
+      [[ "$key" == full ]] || continue
+      [[ "$n" =~ ^avg10=([0-9]{1,3})[.][0-9]{2}$ ]] && (( 10#${BASH_REMATCH[1]} < max )) || return 1
+      seen=1
+    done <"$file" || return 1
+    (( seen )) || return 1
+    max=1
+  done
+}
+
 # OCV5-1324. The SSH selector owns joint.admission until it has a pool
 # flock AND a release decision. Take the same short lock in the same order.
 # Never grab deploy.lock first: even a momentary EX lock can fail an admitted
 # parent's later test-mutex. Only fd 8 (opened by the worker) survives success.
-# 1 = deploy busy, 76 = active batch, 79 = ambiguous; close 8 on any error.
+# 1 = deploy busy, 76 = active batch, 80 = budget, 79 = ambiguous; close 8 on any error.
 selfhost_try_planning_lock() (
   local slots="${OC_HOST_GATE_SLOTS_DIR:-/run/oc-host-cmd/slots}"
+  local busy=0 medium=0 batch=0 pid ticks group scope
   local joint="$slots/joint.admission" file meta rc kind key value
   if [[ ! -e "$joint" && ! -L "$joint" ]]; then
     # Before the first SSH job there may be no selector yet. If it
@@ -28,23 +103,43 @@ selfhost_try_planning_lock() (
     [[ -f "$file" && ! -L "$file" ]] || return 79
     rc=0
     { flock -n -E 75 6 6<"$file"; } 2>/dev/null || rc=$?
-    (( rc != 0 )) || continue  # no holder; stale .meta is not evidence
-    (( rc == 75 )) || return 79
+    (( rc == 0 || rc == 75 )) || return 79
     # The slot may be between selection and atomic metadata publication.
     # Neither this gap nor concurrent cleanup proves idle. Never source
     # metadata. A category can only defer, not grant test/owner permission.
     meta="${file%.lock}.meta"
-    [[ -f "$meta" && ! -L "$meta" ]] || return 79
-    kind=""
+    if [[ ! -f "$meta" || -L "$meta" ]]; then
+      (( rc == 0 )) && continue
+      return 79
+    fi
+    kind="" pid="" ticks="" group="" scope=""
     while IFS='=' read -r key value; do
-      if [[ "$key" == cmd_kind ]]; then kind="$value"; fi
+      case "$key" in
+        cmd_kind) kind="$value" ;;
+        child_pid) pid="$value" ;;
+        child_start_ticks) ticks="$value" ;;
+        child_pgid) group="$value" ;;
+        scope_unit) scope="$value" ;;
+      esac
     done <"$meta" || return 79
+    if (( rc == 0 )) && ! selfhost_detached_busy "$pid" "$ticks" "$group" "$scope"; then continue; fi
+    if [[ "$file" == "$slots"/heavy-* ]]; then busy=1; else medium=$((medium+1)); fi
     case "$kind" in
       '') return 79 ;;
-      npm:test|npm:run:test*|npm:run-script:test*|npm:run:check:v5*|npm:run-script:check:v5*) return 76 ;;
+      npm:test|npm:run:test*|npm:run-script:test*|npm:run:check:v5*|npm:run-script:check:v5*) batch=1 ;;
     esac
   done
+  if (( medium > 1 )) || { (( medium == 1 )) && ! selfhost_residual_medium; }; then busy=1; fi
+  if (( batch || busy )); then
+    selfhost_offer_turn "$slots" "${1:-}" || return 79
+    (( batch == 0 )) || return 76
+    return 80
+  fi
   # Once this succeeds an SSH contender must observe deploy.lock or the
   # planned train. Keep no queue/slot descriptors while probing capacity.
   flock -n 8 || return 1
+  if [[ -n "${1:-}" && -f "$slots/plan.turn" && ! -L "$slots/plan.turn" ]]; then
+    rm -f -- "$slots/plan.turn" || return 79
+  fi
+  return 0
 )

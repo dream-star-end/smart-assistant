@@ -1173,7 +1173,7 @@ SQL
 worker_capacity_hold() {
   local now detail
   now="$(lease_now)" || return 1
-  case "$1" in 75) detail=draining ;; 76) detail=test-batch ;; 77) detail=test-mutex ;; 78) detail=build-disk ;; *) detail=unverified ;; esac
+  case "$1" in 75) detail=draining ;; 76) detail=test-batch ;; 77) detail=test-mutex ;; 78) detail=build-disk ;; 80) detail=host-budget ;; *) detail=unverified ;; esac
   lease_tx <<SQL
 .bail on
 BEGIN IMMEDIATE;
@@ -1380,6 +1380,12 @@ dispatch_train() {
   if declare -F lease_expire_stale_pending_alerts >/dev/null 2>&1; then
     lease_expire_stale_pending_alerts "$tip" 0
   fi
+  # Pin an existing ride BEFORE eligibility. A stale, cancelled or never
+  # eligible registration cannot by itself reserve a future planning turn.
+  local turn_seq=""
+  if [[ "${DRY:-1}" == 0 && "${DEPLOY_BIN:-}" == "$LEASE_REPO_ROOT/scripts/deploy-v5-selfhost.sh" ]]; then
+    turn_seq="$(lease_sql "SELECT MIN(seq) FROM lease WHERE resource='deploy:selfhost' AND status='registered' AND mode='ride';")" || return 0
+  fi
   # target 必须 ⊇ 所有 pending want_sha
   miss="$(lease_sql "SELECT want_sha FROM lease WHERE resource='$RESOURCE' AND status='registered' AND mode='ride';" \
           | while read -r w; do lease_sha_contained "$w" "$tip" || echo "$w"; done)"
@@ -1441,7 +1447,7 @@ dispatch_train() {
   local planning_rc=0
   if [[ "${DEPLOY_BIN:-}" == "$LEASE_REPO_ROOT/scripts/deploy-v5-selfhost.sh" ]]; then
     source "$SCRIPT_DIR/lib/v5-selfhost-batch-admission.sh" || { exec 8>&-; wlog "batch admission unavailable"; return 0; }
-    selfhost_try_planning_lock || planning_rc=$?
+    selfhost_try_planning_lock "$turn_seq" || planning_rc=$?
   else
     flock -n 8 || planning_rc=1
   fi
