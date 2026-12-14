@@ -11015,6 +11015,65 @@
       ]
     },
     {
+      "id": "INC-20261215-LINK-TAKEOVER-SCAN",
+      "occurredAt": "2026-12-15",
+      "severity": "P1",
+      "symptom": "隔离复现：主槽接管时，扫描在途容器若遇 PostgreSQL 暂错，会缓存失败结果，旧任务仍在执行却无法自动接收输出。仅对失败页做有限重试，退主取消，按原任务和游标恢复，不重发输入或工具。",
+      "rootFixCommit": "dd871840",
+      "regressions": [
+        {
+          "layer": "integration",
+          "path": "packages/commercial/src/__tests__/containerLink.integ.test.ts",
+          "assertion": "leader replacement survives a PG serialization failure without resending work or changing the billing anchor"
+        },
+        {
+          "layer": "unit",
+          "path": "packages/commercial/src/__tests__/containerLinkRecovery.test.ts",
+          "assertion": "transient activation failure retries only the failed page, without revisiting restored carriers"
+        },
+        {
+          "layer": "unit",
+          "path": "packages/commercial/src/__tests__/containerLinkRecovery.test.ts",
+          "assertion": "step-down cancels scan backoff; the next activation owns exactly one fresh scan"
+        },
+        {
+          "layer": "unit",
+          "path": "packages/commercial/src/__tests__/containerLinkRecovery.test.ts",
+          "assertion": "a late old scan cannot clear the next leader scan or restore a stale carrier"
+        },
+        {
+          "layer": "unit",
+          "path": "packages/commercial/src/__tests__/containerLinkRecovery.test.ts",
+          "assertion": "control-only wake from a previous leader cannot keep an ended dispatch alive"
+        },
+        {
+          "layer": "deploy-gate",
+          "path": "scripts/check-v5-master-incident-proofs.ts",
+          "assertion": "leader replacement survives a PG serialization failure without resending work or changing the billing anchor"
+        },
+        {
+          "layer": "deploy-gate",
+          "path": "scripts/check-v5-master-incident-proofs.ts",
+          "assertion": "transient activation failure retries only the failed page, without revisiting restored carriers"
+        },
+        {
+          "layer": "deploy-gate",
+          "path": "scripts/check-v5-master-incident-proofs.ts",
+          "assertion": "step-down cancels scan backoff; the next activation owns exactly one fresh scan"
+        },
+        {
+          "layer": "deploy-gate",
+          "path": "scripts/check-v5-master-incident-proofs.ts",
+          "assertion": "a late old scan cannot clear the next leader scan or restore a stale carrier"
+        },
+        {
+          "layer": "deploy-gate",
+          "path": "scripts/check-v5-master-incident-proofs.ts",
+          "assertion": "control-only wake from a previous leader cannot keep an ended dispatch alive"
+        }
+      ]
+    },
+    {
       "id": "INC-20261213-CHAT-ADMISSION-PRESSURE",
       "occurredAt": "2026-12-13",
       "severity": "P1",

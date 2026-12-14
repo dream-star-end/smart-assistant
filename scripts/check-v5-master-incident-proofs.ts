@@ -139,6 +139,23 @@ export const MASTER_INCIDENT_PROOFS: readonly Proof[] = [
     cases: ['an API error stand-in is the named upstream refusal on both decoders and a login signal, as on -p'],
   },
   {
+    incident: 'INC-20261215-LINK-TAKEOVER-SCAN', slug: 'inc-20261215-link-takeover-realpg', db: true,
+    file: 'packages/commercial/src/__tests__/containerLink.integ.test.ts',
+    cases: [
+      'leader replacement survives a PG serialization failure without resending work or changing the billing anchor',
+    ],
+  },
+  {
+    incident: 'INC-20261215-LINK-TAKEOVER-SCAN', slug: 'inc-20261215-link-takeover-epoch', db: false,
+    file: 'packages/commercial/src/__tests__/containerLinkRecovery.test.ts',
+    cases: [
+      'transient activation failure retries only the failed page, without revisiting restored carriers',
+      'step-down cancels scan backoff; the next activation owns exactly one fresh scan',
+      'a late old scan cannot clear the next leader scan or restore a stale carrier',
+      'control-only wake from a previous leader cannot keep an ended dispatch alive',
+    ],
+  },
+  {
     incident: 'INC-20261029-SESSION-WS-BOUNDARY', slug: 'inc-20261029-session-ws-boundary', db: false,
     file: 'packages/gateway/src/__tests__/promptToolRecovery.test.ts',
     cases: ['keeps file search/deletion inside the current conversation unless the user names another one'],
