@@ -34,6 +34,10 @@ it('reserves only the personal owner’s isolated studio browser, never a genera
   assert.equal(isPersonalStudioBrowser('flow-pool-1', owner), true)
   assert.equal(isPersonalStudioBrowser('flow-pool-4', { ...owner, OC_USER_ID: '2506' }), false)
   assert.equal(isPersonalStudioBrowser('flow-pool-5', owner), false)
+  for (const n of [1, 2, 3, 4]) assert.equal(isPersonalStudioBrowser('flow-music-' + n, owner), true)
+  for (const id of ['flow-music', 'flow-music-0', 'flow-music-01', 'flow-music-5', 'flow-music-1-extra']) {
+    assert.equal(isPersonalStudioBrowser(id, owner), false)
+  }
   assert.equal(isPersonalStudioBrowser('studio-flow', { OC_USER_ID: '3' }), false)
   assert.equal(isPersonalStudioBrowser('studio-flow', { ...owner, OC_USER_ID: '2506' }), false)
   for (const name of ['main', 'studio-flow-2', 'studio-flow/..', '']) {
@@ -331,6 +335,54 @@ describe('liveBrowserController', () => {
       assert.equal(closed.active, false)
       const closedAgain = await ctrl.performAction('main', { action: 'close' })
       assert.equal(closedAgain.active, false)
+    } finally {
+      rmSync(stateRoot, { recursive: true, force: true })
+    }
+  })
+
+  it('lets only the selfhost owner read and open music slots without touching the video profile', async () => {
+    const stateRoot = mkdtempSync(join(tmpdir(), 'oc-lb-music-'))
+    const url = 'https://www.flowmusic.app/'
+    const calls: string[] = []
+    try {
+      const ctrl = new LiveBrowserController({
+        stateRoot,
+        existsSync: (p) => p === '/usr/local/bin/oc-browser' || (calls.length > 0 && p.endsWith('/activity')),
+        ocBrowserBin: '/usr/local/bin/oc-browser',
+        execFn: async (_bin, args, opts) => {
+          calls.push(String(opts?.env?.OPENCLAUDE_AGENT_ID))
+          return { stdout: args[0] === 'open' ? '' : mockRunCodeOutput({
+            url, title: 'Flow Music', viewport: { width: 1280, height: 720 },
+            tabs: [{ index: 0, title: 'Flow Music', url, active: true }], imageBase64: 'BBBB',
+          }), stderr: '' }
+        },
+      })
+      const owner = { OC_SELFHOST_ENGINE_LOCAL_TURNS: '1', OC_USER_ID: '3' }
+      const slot = 'flow-music-1'
+      for (const [id, env, status] of [
+        ['flow-music-5', owner, 404],
+        [slot, { ...owner, OC_USER_ID: '2506' }, 404],
+        [slot, { ...owner, OC_SELFHOST_ENGINE_LOCAL_TURNS: '0' }, 404],
+        [slot, owner, 200],
+      ] as const) {
+        const r = makeFakeRes()
+        const host = {
+          controller: ctrl, hasAgent: async (key: string) => isPersonalStudioBrowser(key, env),
+          readBody: async () => JSON.stringify({ action: 'open', url, ifIdle: true }),
+          sendError: r.sendError, sendJson: r.sendJson,
+        }
+        await handleLiveBrowserLiveHttp(host, { method: 'GET' } as IncomingMessage, r.res, id, new URL('http://gw/api/agents/' + id + '/browser/live'))
+        assert.equal(r.statusCode, status)
+        const action = makeFakeRes()
+        await handleLiveBrowserActionHttp({ ...host, sendError: action.sendError, sendJson: action.sendJson },
+          { method: 'POST' } as IncomingMessage, action.res, id)
+        assert.equal(action.statusCode, status)
+        if (status === 404) assert.equal(calls.length, 0)
+        else assert.equal((action.body as { active: boolean }).active, true)
+      }
+      assert.ok(calls.length > 0)
+      assert.deepEqual([...new Set(calls)], [slot])
+      assert.notEqual(ocBrowserAgentKey(slot), ocBrowserAgentKey('flow-pool-1'))
     } finally {
       rmSync(stateRoot, { recursive: true, force: true })
     }
