@@ -24,6 +24,129 @@ test('startup scans open carriers and restores exact dispatch identity after dra
   finally { recovery.stop(); await recovery.drain() }
 })
 
+test('transient activation failure retries only the failed page, without revisiting restored carriers', async () => {
+  const cursors: unknown[][] = []
+  const attached: number[] = []
+  const first = Array.from({ length: 100 }, (_, i) => ({ user_id: '42', container_id: i + 1 }))
+  const recovery = new ContainerLinkRecovery({ ...options(async (got) => {
+    attached.push(got.containerId)
+    return 'rebuilt'
+  }), paused: true, pool: { query: async (sql: string, params: unknown[]) => {
+    if (!sql.includes('SELECT DISTINCT')) return { rows: [row] }
+    cursors.push(params)
+    if (cursors.length === 2) throw Object.assign(new Error('read conflict'), { code: '40001' })
+    return { rows: cursors.length === 1 ? first : [{ user_id: '42', container_id: 101 }] }
+  } } as unknown as Queryable })
+  try {
+    await recovery.setActive(true)
+    await Promise.all([recovery.start(), recovery.start()])
+    assert.deepEqual(cursors, [['v5', null, null], ['v5', '42', 100], ['v5', '42', 100]])
+    assert.deepEqual(attached, Array.from({ length: 101 }, (_, i) => i + 1))
+  } finally { recovery.stop(); await recovery.drain() }
+})
+
+test('bounded scan retries do not poison a later start or reset a carrier dial budget', async () => {
+  let scans = 0
+  let dials = 0
+  let failed = true
+  const recovery = new ContainerLinkRecovery({ ...options(async () => { dials++; throw new Error('offline') }),
+    maxAttempts: 1, pool: { query: async (sql: string) => {
+      if (!sql.includes('SELECT DISTINCT')) return { rows: [row] }
+      scans++
+      if (failed) throw Object.assign(new Error('not ready'), { code: '57P03' })
+      return { rows: [{ user_id: '42', container_id: 7 }] }
+    } } as unknown as Queryable })
+  try {
+    recovery.lost(42n, 7)
+    await recovery.drain()
+    await recovery.start()
+    assert.equal(scans, 4)
+    failed = false
+    await Promise.all([recovery.start(), recovery.start()])
+    await recovery.start()
+    assert.equal(scans, 5)
+    assert.equal(dials, 1)
+  } finally { recovery.stop(); await recovery.drain() }
+})
+
+test('non-transient scan errors are not retried based on text or masked by later starts', async () => {
+  for (const fields of [{ code: '42501' }, { code: 'ECONNRESET', retryable: false }, {}]) {
+    let scans = 0
+    const recovery = new ContainerLinkRecovery({ ...options(async () => 'rebuilt'),
+      pool: { query: async () => { scans++; throw Object.assign(new Error('ECONNRESET'), fields) } } as unknown as Queryable })
+    try {
+      await recovery.start()
+      assert.equal(scans, 1)
+      await recovery.start()
+      assert.equal(scans, 2)
+    } finally { recovery.stop(); await recovery.drain() }
+  }
+})
+
+test('step-down cancels scan backoff; the next activation owns exactly one fresh scan', async () => {
+  let scans = 0
+  let retries = 0
+  let dials = 0
+  const recovery = new ContainerLinkRecovery({ ...options(async () => { dials++; return 'rebuilt' }),
+    paused: true, retryMs: 60_000, log: { warn: message => {
+      if (message === 'container-link: retrying startup scan') retries++
+    } },
+    pool: { query: async (sql: string) => {
+      if (!sql.includes('SELECT DISTINCT')) return { rows: [row] }
+      if (++scans === 1) throw Object.assign(new Error('unavailable'), { retryable: true })
+      return { rows: [{ user_id: '42', container_id: 7 }] }
+    } } as unknown as Queryable })
+  try {
+    await recovery.setActive(true)
+    await until(() => retries === 1)
+    await recovery.setActive(false)
+    assert.equal(scans, 1)
+    assert.equal(dials, 0)
+    await recovery.setActive(true)
+    await recovery.setActive(true)
+    await recovery.drain()
+    assert.equal(scans, 2)
+    assert.equal(dials, 1)
+  } finally { recovery.stop(); await recovery.drain() }
+})
+
+test('a late old scan cannot clear the next leader scan or restore a stale carrier', async () => {
+  const replies: Array<(rows: unknown[]) => void> = []
+  const dials: number[] = []
+  const recovery = new ContainerLinkRecovery({ ...options(async got => { dials.push(got.containerId); return 'rebuilt' }),
+    paused: true, pool: { query: async (sql: string) => {
+      if (!sql.includes('SELECT DISTINCT')) return { rows: [row] }
+      return { rows: await new Promise<unknown[]>(resolve => replies.push(resolve)) }
+    } } as unknown as Queryable })
+  try {
+    await recovery.setActive(true)
+    const draining = recovery.setActive(false)
+    await recovery.setActive(true)
+    replies[0]!([{ user_id: '42', container_id: 7 }])
+    await draining
+    const joining = recovery.rescan()
+    assert.equal(replies.length, 2)
+    replies[1]!([{ user_id: '42', container_id: 8 }])
+    await joining
+    assert.deepEqual(dials, [8])
+  } finally { recovery.stop(); for (const reply of replies) reply([]); await recovery.drain() }
+})
+
+test('control-only wake from a previous leader cannot keep an ended dispatch alive', async () => {
+  let dials = 0
+  const recovery = new ContainerLinkRecovery({ ...options(async () => { dials++; return 'rebuilt' }),
+    pool: { query: async (sql: string) => ({ rows: sql.includes('SELECT DISTINCT')
+      ? [{ user_id: '42', container_id: 7 }] : [] }) } as unknown as Queryable })
+  try {
+    await recovery.wake(carrier)
+    assert.equal(dials, 1)
+    await recovery.setActive(false)
+    await recovery.setActive(true)
+    await recovery.drain()
+    assert.equal(dials, 1)
+  } finally { recovery.stop(); await recovery.drain() }
+})
+
 test('transport flapping has a lifetime retry cap, including successful TCP reconnects', async () => {
   resetMetricsForTest()
   let attempts = 0
