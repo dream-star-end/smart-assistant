@@ -140,10 +140,21 @@ export const studioApi = {
       )
     ).asset
   },
-  createMedia: (auth: AuthSession, id: string, job: import('./creative').Job, requestId: string) =>
+  createMedia: (
+    auth: AuthSession,
+    id: string,
+    job: import('./creative').Job,
+    requestId: string,
+    sharedAudio?: boolean,
+  ) =>
     call<{ assetId: string }>(auth, `/projects/${encodeURIComponent(id)}/creative`, {
       method: 'POST',
-      body: JSON.stringify({ job, requestId, confirmed: true }),
+      body: JSON.stringify({
+        job,
+        requestId,
+        confirmed: true,
+        ...(sharedAudio ? { sharedAudio: true } : {}),
+      }),
     }),
   placeMedia: (
     auth: AuthSession,
@@ -291,6 +302,10 @@ export function studioErrorText(err: unknown): string {
     switch (err.code) {
       case 'STUDIO_TOOL_INPUT':
         return '请核对台词、素材和镜头内起点。独立音轨与字幕合计最多 12 条。'
+      case 'STUDIO_AUDIO_QUOTA':
+        return '共享音频池已达滚动 24 小时限额（每人 10 条，全站 60 条）。请稍后再试。'
+      case 'STUDIO_AUDIO_BUSY':
+        return '共享音频池排队已满，请等待已有任务完成。'
       case 'STUDIO_TOOL_OFF':
         return '这项服务尚未开通或暂不可用，不会改用其他服务。'
       case 'STUDIO_FLOW_INPUT':

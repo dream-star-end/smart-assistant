@@ -894,3 +894,142 @@ test('director tool confirmation is atomic and replay-safe; real WAV enters and 
     api.creative!(uid, p.id, { ...request, job: { ...rain, seconds: 5 } }, false),
   )
 })
+
+test('Google audio: ordinary user, encrypted pool, idempotent queue, leased generation, blob access, quota and pause', async (t) => {
+  if (skip(t)) return
+  const { withGoogleAudio, AUDIO_POOL } = await import(
+    '../media-studio/orchestrator/googleAudio.js'
+  )
+  const { makePersonalRunner, localSound } = await import(
+    '../media-studio/orchestrator/creativeRunner.js'
+  )
+  const { studioAudioPool } = await import('../media-studio/assemble.js')
+  const keys = await import('../account-pool/apiKeyPool.js')
+  const { apiKeyServices } = await import('../http/admin/pools.js')
+  assert.ok(apiKeyServices(true).includes(AUDIO_POOL))
+  assert.ok(!apiKeyServices().includes(AUDIO_POOL))
+  const { exec, advanceDeps, p, uid, blobs, shots } = await setup([])
+  const pool = getPool()
+  const privateRunner = await makePersonalRunner({
+    isAllowed: () => true,
+    bridgeOnline: () => false,
+    view: async () => null,
+  })
+  const keyFn = () => Buffer.alloc(32, 7)
+  const secret = randomUUID()
+  const parameters = { service: AUDIO_POOL, apiKey: secret, source: 'admin' as const, keyFn }
+  await keys.upsertApiKey({ ...parameters, service: 'platform-gemini' })
+  await keys.primeApiKeyPool()
+  assert.equal(studioAudioPool.state(), 'empty')
+  const { id } = await keys.upsertApiKey(parameters)
+  await keys.primeApiKeyPool()
+  assert.equal(studioAudioPool.state(), 'ready')
+  assert.equal(await keys.setApiKeyAdminStatus(id, 'disabled', AUDIO_POOL), null)
+  let sent = 0
+  const creative = withGoogleAudio(
+    privateRunner,
+    (x) => x === uid,
+    {
+      ...studioAudioPool,
+      select: (user) => keys.selectApiKey(AUDIO_POOL, user, keyFn),
+    },
+    async (_, init) => {
+      sent++
+      assert.equal(new Headers(init?.headers).get('x-goog-api-key'), secret)
+      return Response.json({
+        steps: [
+          {
+            type: 'model_output',
+            content: [
+              {
+                type: 'audio',
+                data: localSound({ kind: 'ambient', seconds: 2, sound: 'sea' }).toString('base64'),
+              },
+            ],
+          },
+        ],
+      })
+    },
+  )
+  const deps = { ...advanceDeps, creative }
+  const api = makeOrchestratorApi(pool, () => {}, deps)
+  const job = { kind: 'voice', prompt: '旁白测试', voice: 'Kore' }
+  const req = { requestId: randomUUID(), job, sharedAudio: true, confirmed: true }
+  const submit = (r: Record<string, unknown>) => api.creative!(uid, p.id, r, false)
+  await assert.rejects(submit({ ...req, sharedAudio: undefined }))
+  await assert.rejects(submit({ ...req, job: { kind: 'ambient', seconds: 2, sound: 'sea' } }))
+  await assert.rejects(api.creative!('9999999', p.id, req, false))
+  const [one, two] = await Promise.all([submit(req), submit(req)])
+  assert.deepEqual(one, two)
+  const claim = async () =>
+    (await claimStudioTasks(pool, { owner: 'audio-test', museOnline: false, limit: 3 })).filter(
+      (t) => t.kind === 'creative',
+    )
+  const tasks = await claim()
+  assert.equal(tasks.length, 1)
+  assert.equal(tasks[0]!.payload.sharedAudio, true)
+  await executeTask({ ...exec, creative }, tasks[0]!, new AbortController().signal)
+  const result = (
+    await query('SELECT blob_sha,status,meta FROM studio_takes WHERE owner_id=$1', [one.assetId])
+  ).rows[0]
+  assert.equal(result.status, 'succeeded')
+  assert.equal(result.meta.durationMs, 2000)
+  assert.ok(await blobs.open(BigInt(uid), result.blob_sha))
+  assert.equal(await blobs.open(9999999n, result.blob_sha), null)
+  const { makeAnnotationApi } = await import('../media-studio/orchestrator/annotations.js')
+  const action = makeAnnotationApi(pool, deps, () => {})
+  const note = randomUUID()
+  await query(
+    "INSERT INTO studio_annotations(id,project_id,target_kind,target_id,author,kind,text,interpretation,status) VALUES($1,$2,'shot',$3,'user','text','配乐',$4::jsonb,'sent')",
+    [
+      note,
+      p.id,
+      shots[1],
+      JSON.stringify({
+        op: 'create_media',
+        args: { jobs: [{ kind: 'music', prompt: '钢琴', instrumental: true }] },
+        sharedAudio: true,
+        quotes: [0],
+      }),
+    ],
+  )
+  await action.apply(uid, note)
+  const music = await claim()
+  assert.equal(music.length, 1)
+  await executeTask({ ...exec, creative }, music[0]!, new AbortController().signal)
+  assert.equal(sent, 2)
+  assert.equal(
+    (await query('SELECT status FROM studio_takes WHERE owner_id=$1', [music[0]!.payload.assetId]))
+      .rows[0].status,
+    'succeeded',
+  )
+  await query(
+    "INSERT INTO rate_limit_events(scope,key,blocked) SELECT 'studio.google-audio',$1,false FROM generate_series(1,7)",
+    [uid],
+  )
+  const last = await Promise.allSettled([
+    submit({ ...req, requestId: randomUUID() }),
+    submit({ ...req, requestId: randomUUID() }),
+  ])
+  assert.equal(last.filter((r) => r.status === 'fulfilled').length, 1)
+  await assert.rejects(submit({ ...req, requestId: randomUUID() }), { code: 'STUDIO_AUDIO_QUOTA' })
+  assert.equal(
+    (
+      await query("SELECT id FROM rate_limit_events WHERE scope='studio.google-audio' AND key=$1", [
+        uid,
+      ])
+    ).rowCount,
+    10,
+  )
+  await keys.setApiKeyAdminStatus(id, 'disabled')
+  assert.equal(studioAudioPool.state(), 'paused')
+  const [queued] = await claim()
+  await executeTask({ ...exec, creative }, queued!, new AbortController().signal)
+  assert.equal(
+    (await query('SELECT status FROM studio_takes WHERE owner_id=$1', [queued!.payload.assetId]))
+      .rows[0].status,
+    'failed',
+  )
+  assert.equal(sent, 2)
+  keys.resetApiKeyPoolSnapshotForTests()
+})

@@ -143,6 +143,7 @@ export interface StudioAnnotation {
   status: 'draft' | 'sent' | 'applied' | 'rejected'
   interpretation: {
     jobs?: import('./creative').Job[] | null
+    sharedAudio?: boolean | null
     quotes?: number[] | null
     op: string | null
     explanation: string | null
@@ -196,7 +197,16 @@ export interface DirectorModelOption {
 }
 
 export interface ProvidersView {
-  creative?: { sfx: boolean; engine: boolean; edge: boolean; upscale: boolean; pooled?: boolean }
+  creative?: {
+    audioOnly?: boolean
+    sharedAudio?: boolean
+    audioReady?: boolean
+    sfx: boolean
+    engine: boolean
+    edge: boolean
+    upscale: boolean
+    pooled?: boolean
+  }
   kinds: ProviderKindView[]
   directorModels?: DirectorModelOption[]
 }

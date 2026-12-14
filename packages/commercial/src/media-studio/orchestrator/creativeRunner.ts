@@ -23,12 +23,22 @@ export interface Source {
 }
 export interface CreativeRunner {
   allowed: (uid: string) => boolean
-  capabilities: () => { sfx: boolean; engine: boolean; upscale: boolean; edge: boolean; pooled?: boolean }
+  capabilities: (uid: string) => {
+    audioOnly?: boolean
+    sharedAudio?: boolean
+    audioReady?: boolean
+    sfx: boolean
+    engine: boolean
+    upscale: boolean
+    edge: boolean
+    pooled?: boolean
+  }
   run: (
     uid: string,
     job: CreativeJob,
     source: Source,
     signal: AbortSignal,
+    sharedAudio?: boolean,
   ) => Promise<CreativeOutput>
 }
 const FLOW = '/opt/openclaude/flow-bridge/gflow-upstream'
@@ -164,7 +174,8 @@ export function audioOutput(bytes: Buffer): CreativeOutput {
   return { bytes, mime, durationMs }
 }
 export async function makePersonalRunner(
-  hub: Pick<FlowBridgeHub, 'isAllowed' | 'bridgeOnline' | 'view'> & Partial<Pick<FlowBridgeHub, 'poolView'>>,
+  hub: Pick<FlowBridgeHub, 'isAllowed' | 'bridgeOnline' | 'view'> &
+    Partial<Pick<FlowBridgeHub, 'poolView'>>,
   sfxKey?: string,
 ): Promise<CreativeRunner> {
   const canRun = (path: string) =>

@@ -69,15 +69,28 @@ export const creativeJob = z
   .superRefine((job, ctx) => {
     if (
       job.kind === 'dialogue' &&
-      (job.voice === job.voice2 || !/^A:/m.test(job.prompt) || !/^B:/m.test(job.prompt))
+      (job.voice === job.voice2 ||
+        !/^A:/m.test(job.prompt) ||
+        !/^B:/m.test(job.prompt) ||
+        job.prompt
+          .split(/\n(?=[AB]:)/)
+          .some((line) => !/^[AB]:/.test(line) || !line.slice(2).trim()))
     )
       ctx.addIssue({ code: 'custom', message: 'Use A: and B: with distinct voices' })
     if (job.kind === 'music' && job.instrumental && job.lyrics)
       ctx.addIssue({ code: 'custom', message: 'Instrumental music has no lyrics' })
   })
 export type CreativeJob = z.infer<typeof creativeJob>
+export function googleJob(job: { kind: string }): boolean {
+  return ['music', 'voice', 'dialogue'].includes(job.kind)
+}
 export const creativeRequest = z
-  .object({ requestId: id, job: creativeJob, confirmed: z.literal(true) })
+  .object({
+    requestId: id,
+    job: creativeJob,
+    sharedAudio: z.literal(true).optional(),
+    confirmed: z.literal(true),
+  })
   .strict()
 export const placeRequest = z
   .object({
@@ -158,6 +171,9 @@ export const creativePlan = z
   .strict()
 export type CreativePlan = z.infer<typeof creativePlan>
 export interface CreativeInputs {
+  audioOnly?: boolean
+  sharedAudio?: boolean
+  audioReady?: boolean
   labels?: Record<string, string>
   audio: string[]
   video: string[]

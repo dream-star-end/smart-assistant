@@ -240,6 +240,8 @@ export function PoolSection({
         emptyTitle={
           pool.service === "gemini"
             ? "尚无成员:Antigravity 订阅账号登录后出现在这里,也可添加 API key"
+            : pool.service === "google-audio"
+              ? "添加已开通 Lyria 和 Gemini TTS 的专用 Gemini API 密钥，工坊用户无需自行登录。"
             : pool.service === "platform-gemini"
               ? "尚无成员:在此添加专用 Gemini API key（仅用于向量/多模态，不参与会话 Agent）"
               : pool.service === "platform-openai"

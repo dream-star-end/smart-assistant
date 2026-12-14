@@ -13,6 +13,7 @@ import type { IncomingMessage, ServerResponse } from "node:http";
 import { writeAdminAuditBestEffort } from "../../admin/audit.js";
 import { requireAdmin, requireAdminVerifyDb } from "../../admin/requireAdmin.js";
 import { API_KEY_SERVICE_RE, setApiKeyAdminStatus, upsertApiKey } from "../../account-pool/apiKeyPool.js";
+import { AUDIO_POOL } from "../../media-studio/orchestrator/googleAudio.js";
 import { GEMINI_PLATFORM_POOL_SERVICE } from "../../gemini/geminiPlatformKey.js";
 import { OPENAI_PLATFORM_POOL_SERVICE } from "../../openai/openAiPlatformKey.js";
 import { DEFAULT_POLICY } from "../../account-pool/policy/decide.js";
@@ -26,10 +27,11 @@ import type { CommercialHttpDeps, RequestContext } from "../handlers.js";
 import { HttpError, readJsonBody, sendJson } from "../util.js";
 
 /** Services that take API keys in pool_api_keys. */
-export function apiKeyServices(): string[] {
+export function apiKeyServices(audio = false): string[] {
   return [
     "claude",
     "gemini",
+    ...(audio ? [AUDIO_POOL] : []),
     GEMINI_PLATFORM_POOL_SERVICE,
     OPENAI_PLATFORM_POOL_SERVICE,
     "openai",
@@ -63,7 +65,7 @@ function affinityServiceOf(m: PoolMemberView): string {
   return m.service;
 }
 
-export async function collectPools(): Promise<PoolView[]> {
+export async function collectPools(audio = false): Promise<PoolView[]> {
   const members: PoolMemberView[] = [];
   for (const adapter of listPoolAdapters()) {
     if (adapter.listMembers) members.push(...(await adapter.listMembers()));
@@ -78,13 +80,13 @@ export async function collectPools(): Promise<PoolView[]> {
   } catch {
     /* counts are informational */
   }
-  const keyServices = new Set(apiKeyServices());
+  const keyServices = new Set(apiKeyServices(audio));
   const services = new Set<string>([...SERVICE_ORDER, ...keyServices, ...members.map((m) => m.service)]);
   const order = (s: string): number => {
     const i = SERVICE_ORDER.indexOf(s);
     return i === -1 ? SERVICE_ORDER.length : i;
   };
-  return [...services]
+  return [...services].filter(s=>audio || s!==AUDIO_POOL)
     .sort((a, b) => order(a) - order(b) || a.localeCompare(b))
     .map((service) => {
       const list = members.filter((m) => m.service === service);
@@ -121,8 +123,8 @@ export async function handleAdminPoolsList(
   deps: CommercialHttpDeps,
 ): Promise<void> {
   const admin = await requireAdmin(req, deps.jwtSecret);
-  const [pools, boxClaude] = await Promise.all([collectPools(), collectBoxClaude().catch(() => null)]);
   const flow = String(admin.id) === "3" ? deps.flowHub?.poolView() : null;
+  const [pools, boxClaude] = await Promise.all([collectPools(!!flow), collectBoxClaude().catch(() => null)]);
   sendJson(res, 200, { pools, policy: policySummary(), box_claude: boxClaude, ...(flow ? { google_flow: flow } : {}) });
 }
 
@@ -170,7 +172,7 @@ export async function handleAdminPoolKeyCreate(
     weight?: unknown;
   } | null;
   const service = typeof body?.service === "string" ? body.service.trim() : "";
-  if (!API_KEY_SERVICE_RE.test(service) || !apiKeyServices().includes(service)) {
+  if (!API_KEY_SERVICE_RE.test(service) || !apiKeyServices(String(admin.id) === "3" && !!deps.flowHub?.poolView()).includes(service)) {
     throw new HttpError(400, "VALIDATION", "service does not take API keys");
   }
   if (typeof body?.api_key !== "string") throw new HttpError(400, "VALIDATION", "api_key required");
@@ -214,7 +216,7 @@ export async function handleAdminPoolKeyPatch(
   if (body?.status !== "active" && body?.status !== "disabled") {
     throw new HttpError(400, "VALIDATION", "status must be active or disabled");
   }
-  const row = await setApiKeyAdminStatus(m[1], body.status);
+  const row = await setApiKeyAdminStatus(m[1], body.status, String(admin.id) === "3" && deps.flowHub?.poolView() ? undefined : AUDIO_POOL);
   if (!row) throw new HttpError(404, "NOT_FOUND", "key not found");
   await writeAdminAuditBestEffort(
     { adminId: admin.id, ip: ctx.clientIp, userAgent: ctx.userAgent },

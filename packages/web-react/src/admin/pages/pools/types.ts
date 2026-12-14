@@ -118,6 +118,7 @@ const SERVICE_LABELS: Record<string, string> = {
   grok: "Grok",
   box: "Box(Cursor)",
   gemini: "Gemini",
+  "google-audio": "Google 音频 · Lyria 与 Gemini TTS",
   "platform-gemini": "Gemini 辅助池（向量/多模态）",
   "platform-openai": "OpenAI 辅助池（语音/向量/审核）",
   deepseek: "DeepSeek",
@@ -133,6 +134,7 @@ const SERVICE_LABELS: Record<string, string> = {
 };
 
 const SERVICE_DESCRIPTIONS: Record<string, string> = {
+  "google-audio": "工坊与导演共享 · 原创音乐、单人配音、双人对白。按 Google API 用量计费，不消耗 Flow 积分。滚动 24 小时每人 10 条、全站 60 条，提交即计入。停用后不切换到私人密钥。",
   "platform-gemini": "仅用于 Embedding 向量与多模态检索，绝不参与正常会话 Agent、外部网关或导演推理。",
   "platform-openai": "仅用于语音转写/交互、备用 Embedding 与内容审核，绝不参与正常会话 Agent 或外部网关推理。",
   gemini: "Antigravity 订阅账号与外部网关/导演推理池；纯向量/多模态配额请放在「Gemini 辅助池」。",

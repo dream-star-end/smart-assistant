@@ -9,7 +9,7 @@ import {
   X,
 } from 'lucide-react'
 import { memo, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
-import { creativeTake, fees, isCreative, tools } from '../../lib/studio/creative'
+import { creativeTake, feeFor, isCreative, tools } from '../../lib/studio/creative'
 
 import { sentState } from '../../lib/studio/annotations'
 import { studioApi, studioErrorText } from '../../lib/studio/api'
@@ -52,6 +52,7 @@ export interface StudioDirectorProps {
   /** The brief already owns these project controls. Don't enable duplicate mutations. */
   briefOpen?: boolean
   onBrief?: () => void
+  audioOnly?: boolean
   toolsEnabled?: boolean
   visualEnabled?: boolean
   onFlow?: (options?: Omit<FlowOpen, 'seq'>) => void
@@ -225,7 +226,7 @@ function Decision({
           <summary className="cursor-pointer">
             {j.kind === 'flow'
               ? `Flow · ${j.model} · 最多 ${annotation.interpretation?.quotes?.[i]} 积分`
-              : fees[j.kind]}
+              : feeFor(j.kind, annotation.interpretation?.sharedAudio)}
             {j.shotId && ` · ${sourceName(j.shotId)}`}
             {(j.sourceIds ?? (j.sourceId ? [j.sourceId] : [])).map((id) => ` · ${sourceName(id)}`)}
           </summary>
@@ -595,11 +596,15 @@ function Composer({
                   <button
                     className="sd-flow"
                     type="button"
-                    aria-label="声音、字幕与超分"
-                    title="带入草稿，创作配音、音乐、音效、字幕或超分"
+                    aria-label={props.audioOnly ? '音乐与配音' : '声音、字幕与超分'}
+                    title={
+                      props.audioOnly
+                        ? '带入草稿，创作音乐、单人配音或双人对白'
+                        : '带入草稿，创作配音、音乐、音效、字幕或超分'
+                    }
                     onClick={() => props.onFlow?.({ tools: { prompt: draft.trim() } })}
                   >
-                    声音与字幕
+                    {props.audioOnly ? '音乐与配音' : '声音与字幕'}
                   </button>
                 )}
               </div>

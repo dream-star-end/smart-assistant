@@ -138,3 +138,27 @@ test('a director seed fills the active blank draft once, never overwrites edits 
   open('单人配音')
   expect(prompt()).toHaveValue('我的独白')
 })
+
+test('shared Google audio exposes only music and TTS, sends explicit queue consent and stops on pause', async () => {
+  const props = fixture()
+  const cap = { ...props.cap, engine: false, audioOnly: true, sharedAudio: true, audioReady: true }
+  const calls: unknown[] = []
+  vi.stubGlobal('fetch', async (_: string, init: RequestInit) => {
+    calls.push(JSON.parse(String(init.body)))
+    return Response.json({ error: { code: 'STUDIO_AUDIO_QUOTA' } }, { status: 429 })
+  })
+  const { rerender } = render(<StudioCreative {...props} cap={cap} />)
+  expect(screen.getByText('音乐与配音')).toBeInTheDocument()
+  expect(screen.queryByText(/个人 API|Edge 朗读|字幕|环境音|AI 音效|超分/)).toBeNull()
+  expect(button('双人对白')).toBeInTheDocument()
+  open('原创音乐')
+  change(prompt(), '轻快木吉他')
+  open(/确认生成/)
+  expect(await screen.findByRole('alert')).toHaveTextContent('24 小时')
+  expect(calls).toMatchObject([
+    { confirmed: true, sharedAudio: true, job: { kind: 'music', prompt: '轻快木吉他' } },
+  ])
+  rerender(<StudioCreative {...props} cap={{ ...cap, audioReady: false }} />)
+  expect(button(/确认生成/)).toBeDisabled()
+  expect(screen.getByText(/共享音频池暂不可用/)).toBeInTheDocument()
+})

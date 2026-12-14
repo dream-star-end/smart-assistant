@@ -29,6 +29,7 @@ export interface CanvasTools {
   flow?: (request: Open) => void
   visual?: boolean
   creative?: boolean
+  audioOnly?: boolean
   inspect?: (item: CanvasMedia) => void
   upload?: () => void
   note?: () => void
@@ -100,14 +101,23 @@ export function StudioCanvasActions(props: Props) {
         <Music />
         音乐
       </button>
-      <button type="button" onClick={() => sound('ambient')}>
-        <AudioLines />
-        环境音
-      </button>
-      <button type="button" onClick={() => sound('sfx')}>
-        <WandSparkles />
-        音效
-      </button>
+      {props.audioOnly ? (
+        <button type="button" onClick={() => sound('dialogue')}>
+          <AudioLines />
+          双人对白
+        </button>
+      ) : (
+        <>
+          <button type="button" onClick={() => sound('ambient')}>
+            <AudioLines />
+            环境音
+          </button>
+          <button type="button" onClick={() => sound('sfx')}>
+            <WandSparkles />
+            音效
+          </button>
+        </>
+      )}
     </>
   )
   if (menu) {
@@ -261,13 +271,13 @@ export function StudioCanvasActions(props: Props) {
               生成图片
             </button>
           )}
-          {creative && video && (
+          {creative && !props.audioOnly && video && (
             <button type="button" onClick={() => sound('upscale')}>
               <ScanLine />
               超分
             </button>
           )}
-          {creative && item?.kind === 'audio' && (
+          {creative && !props.audioOnly && item?.kind === 'audio' && (
             <button type="button" onClick={() => sound('captions')}>
               <Captions />
               转字幕

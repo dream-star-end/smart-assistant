@@ -147,6 +147,12 @@ export function apiKeyPoolHasMembers(service: string): boolean {
   return (snapshot?.rows ?? []).some((r) => r.service === service)
 }
 
+/** Non-secret capability check; actual dispatch always selects again. */
+export function apiKeyPoolHasActive(service: string): boolean {
+  return (snapshot?.rows ?? []).some((r) => r.service === service && r.status === 'active' &&
+    (r.cooldown_until === null || r.cooldown_until.getTime() <= Date.now()))
+}
+
 /**
  * Whether embedding lookup should call selectApiKey for `service`.
  *
@@ -394,17 +400,17 @@ export async function importEnvApiKeys(
 }
 
 /** Admin enable/disable. Disabling records disabled_by='admin' in the same UPDATE. */
-export async function setApiKeyAdminStatus(id: string, status: 'active' | 'disabled'): Promise<ApiKeyMemberRow | null> {
+export async function setApiKeyAdminStatus(id: string, status: 'active' | 'disabled', excludedService?: string): Promise<ApiKeyMemberRow | null> {
   const res = await query<ApiKeyMemberRow>(
     status === 'disabled'
       ? `UPDATE pool_api_keys SET status = 'disabled', disabled_by = 'admin', cooldown_until = NULL,
            cooldown_reason = NULL, next_probe_at = NULL, updated_at = NOW()
-         WHERE id = $1 RETURNING ${MEMBER_COLUMNS}`
+         WHERE id = $1 AND service IS DISTINCT FROM $2::text RETURNING ${MEMBER_COLUMNS}`
       : `UPDATE pool_api_keys SET status = 'active', disabled_by = NULL, cooldown_until = NULL,
            cooldown_reason = NULL, next_probe_at = NULL, backoff_level = 0, health_score = 100,
            last_error = NULL, updated_at = NOW()
-         WHERE id = $1 RETURNING ${MEMBER_COLUMNS}`,
-    [id],
+         WHERE id = $1 AND service IS DISTINCT FROM $2::text RETURNING ${MEMBER_COLUMNS}`,
+    [id, excludedService ?? null],
   )
   if (res.rows[0]) patchCachedStatus(id, res.rows[0].status)
   invalidateApiKeyPoolCache()

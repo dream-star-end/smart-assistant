@@ -188,7 +188,9 @@ export function StudioFlow({
           ? '创作结果'
           : toolSeed?.kind
             ? tools[toolSeed.kind]
-            : '声音与字幕'
+            : catalog.creative?.audioOnly
+              ? '音乐与配音'
+              : '声音与字幕'
         : '生成画面'
   return (
     <dialog
