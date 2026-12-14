@@ -289,4 +289,113 @@ describe('assistant artifacts extraction & sandboxed preview (OCV5-1252 P1-2)', 
       inbox.close()
     }
   })
+
+  it('OCV5-1301: allows non-session workspace root deliverables only when allowWorkspaceRootFiles is true while keeping foreign sessions and dotfiles blocked', async () => {
+    const sb = setupSandbox()
+    const rootReport = join(sb.workspaceRoot, 'assistant-live-walkthrough.md')
+    const subReport = join(sb.workspaceRoot, 'reports', 'q4.md')
+    const dotEnvPath = join(sb.workspaceRoot, '.env')
+    const dotGitConfig = join(sb.workspaceRoot, '.git', 'config')
+    const nodeModulesFile = join(sb.workspaceRoot, 'node_modules', 'pkg', 'index.js')
+    const foreignSessionFile = join(sb.foreignSessionDir, 'private.md')
+    const credFile = join(sb.credentialsDir, 'oauth.json')
+    const symlinkEscape = join(sb.workspaceRoot, 'escape.md')
+    const symlinkForeignSession = join(sb.workspaceRoot, 'foreign-link.md')
+    const wsKeyFile = join(sb.workspaceRoot, 'prod.pem')
+    const wsSecretsFile = join(sb.workspaceRoot, 'secrets', 'token.txt')
+
+    mkdirSync(join(sb.workspaceRoot, 'reports'), { recursive: true })
+    mkdirSync(join(sb.workspaceRoot, '.git'), { recursive: true })
+    mkdirSync(join(sb.workspaceRoot, 'node_modules', 'pkg'), { recursive: true })
+    mkdirSync(join(sb.workspaceRoot, 'secrets'), { recursive: true })
+    writeFileSync(rootReport, '# Walkthrough\nSQLite WAL vs PG')
+    writeFileSync(subReport, '# Q4 Summary')
+    writeFileSync(dotEnvPath, 'SECRET=1')
+    writeFileSync(dotGitConfig, '[core]')
+    writeFileSync(nodeModulesFile, 'export const a = 1')
+    writeFileSync(foreignSessionFile, 'do not read')
+    writeFileSync(credFile, '{"secret":true}')
+    writeFileSync(wsKeyFile, '-----BEGIN PRIVATE KEY-----')
+    writeFileSync(wsSecretsFile, 'secret-token')
+    symlinkSync(credFile, symlinkEscape)
+    symlinkSync(foreignSessionFile, symlinkForeignSession)
+
+    // Multi-tenant default (allowWorkspaceRootFiles unset): rootReport MUST remain rejected
+    const strictExtracted = await extractAssistantArtifacts(
+      `已生成：${rootReport}\n${subReport}`,
+      sb.opts,
+    )
+    assert.equal(strictExtracted.length, 0)
+    await assert.rejects(
+      () => previewAssistantArtifact(rootReport, sb.opts),
+      (err: any) => err?.status === 403 && err?.code === 'ARTIFACT_ACCESS_DENIED',
+    )
+
+    // Single-user container owner (allowWorkspaceRootFiles: true): allows root/subdir deliverables
+    const containerOpts = { ...sb.opts, allowWorkspaceRootFiles: true }
+    const extracted = await extractAssistantArtifacts(
+      [
+        `对比文档：[assistant-live-walkthrough.md](file://${rootReport})`,
+        `季度报告：${subReport}`,
+        `敏感：${dotEnvPath} ${dotGitConfig} ${nodeModulesFile} ${foreignSessionFile} ${symlinkEscape}`,
+      ].join('\n'),
+      containerOpts,
+    )
+    assert.deepEqual(
+      extracted.map(a => a.path),
+      [rootReport, subReport],
+    )
+
+    const preview = await previewAssistantArtifact(rootReport, containerOpts)
+    assert.equal(preview.ok, true)
+    assert.equal(preview.kind, 'markdown')
+    assert.match(preview.content, /SQLite WAL vs PG/)
+
+    // Forbidden paths STILL strictly blocked even with allowWorkspaceRootFiles: true
+    for (const forbidden of [
+      dotEnvPath,
+      dotGitConfig,
+      nodeModulesFile,
+      foreignSessionFile,
+      symlinkEscape,
+      symlinkForeignSession,
+      wsKeyFile,
+      wsSecretsFile,
+    ]) {
+      await assert.rejects(
+        () => previewAssistantArtifact(forbidden, containerOpts),
+        (err: any) => err?.status === 403 && err?.code === 'ARTIFACT_ACCESS_DENIED',
+      )
+    }
+
+    // Shelf listing honors allowWorkspaceRootFiles and filters out forbidden paths
+    const dbPath = join(sb.root, 'inbox-workspace-root.db')
+    const inbox = new AssistantCallbackInbox(dbPath)
+    try {
+      inbox.enqueueCallback({
+        userId: 'u1',
+        originSessionKey: 'agent:main:webchat:dm:web-owned-1',
+        jobId: 'job-ws-root',
+        terminalVersion: 1,
+        notifyPolicy: 'immediate',
+        payload: {
+          goal: '输出工作区对比文档',
+          artifacts: [
+            ...extracted,
+            { path: foreignSessionFile, name: 'private.md', kind: 'markdown' },
+            { path: dotEnvPath, name: '.env', kind: 'file' },
+          ],
+        },
+      })
+      const shelfAllowed = await listAssistantArtifactShelf(inbox, 'u1', containerOpts)
+      assert.deepEqual(
+        shelfAllowed.items.map(i => i.path),
+        [rootReport, subReport],
+      )
+      const shelfStrict = await listAssistantArtifactShelf(inbox, 'u1', sb.opts)
+      assert.equal(shelfStrict.total, 0)
+    } finally {
+      inbox.close()
+    }
+  })
 })

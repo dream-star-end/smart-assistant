@@ -827,4 +827,149 @@ describe('assistant runtime container userId normalization (OCV5-1248 P0-2)', ()
       io.inbox.close()
     }
   })
+
+  it('OCV5-1301: surfaces, inspects, and cancels single-user container jobs stamped with default userId while blocking foreign users', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'oc-assistant-default-uid-'))
+    dirs.push(dir)
+    const primarySid = 'web-assistant-default-uid-1'
+    const primaryKey = `agent:main:webchat:dm:${primarySid}`
+    const runningJob = {
+      id: 'dlgjob-default-live-1',
+      agentId: 'office-assistant',
+      state: 'running',
+      parentSessionKey: primaryKey,
+      sessionKey: 'agent:office-assistant:delegate:main:1:abc',
+      callbackOriginUserId: 'default',
+      createdAt: 1000,
+      lastActivityAt: 1500,
+    }
+    const surfaceRow = {
+      jobId: runningJob.id,
+      parentSessionKey: primaryKey,
+      agentId: 'office-assistant',
+      state: 'running',
+      goal: '写一份对比报告',
+      liveHint: '正在写入 Markdown',
+      userId: 'default',
+      createdAt: 1000,
+      updatedAt: 1500,
+    }
+    const cancelledIds: string[] = []
+    const gw = {
+      log: { warn() {} },
+      wsClients: new Map(),
+      sessions: {
+        sessions: new Map(),
+        getByKey(key: string) {
+          return key === primaryKey ? { key: primaryKey, agentId: 'main' } : undefined
+        },
+        getById(id: string) {
+          return id === primarySid ? { key: primaryKey, agentId: 'main' } : undefined
+        },
+      },
+      _ensureDelegateInflightSurface: () => ({
+        writeFailures: 0,
+        listForSessionId(sid: string, opts: { userId?: string }) {
+          if (sid === primarySid && opts.userId === 'default') {
+            return { items: [surfaceRow], truncated: false }
+          }
+          return { items: [], truncated: false }
+        },
+        get(jobId: string) {
+          return jobId === runningJob.id ? surfaceRow : undefined
+        },
+      }),
+      _ensureDelegateJobStore: () => ({
+        listNonTerminal: () => [runningJob],
+        snapshotOf: (id: string) => (id === runningJob.id ? runningJob : undefined),
+        onTerminal: () => () => {},
+      }),
+      _delegateCancelHost: () => ({
+        delegateJobs: () => ({
+          snapshotOf: (id: string) => (id === runningJob.id ? runningJob : undefined),
+          fail: (id: string) => {
+            cancelledIds.push(id)
+            runningJob.state = 'failed'
+            return runningJob
+          },
+        }),
+        delegateInflightSurface: () => ({
+          get: (id: string) => (id === runningJob.id ? surfaceRow : undefined),
+          markTerminal: () => {},
+        }),
+        abortDelegateRun: () => true,
+        sessions: { sessions: new Map(), getByKey: () => undefined },
+        log: { info() {}, warn() {} },
+      }),
+    } as any
+
+    const io = buildAssistantRoutesIo(gw, {
+      uid: '2506',
+      dbPath: join(dir, 'inbox.db'),
+      router: Promise.resolve({ route: async () => ({}) } as any),
+      port: () => 0,
+      replay: async () => ({ delivered: true, mode: 'injected' } as any),
+      sendLocal: async () => ({ kind: 'injected' } as any),
+    })
+
+    try {
+      io.inbox.setPrimarySession({
+        userId: '2506',
+        sessionId: primarySid,
+        agentId: 'main',
+        title: '个人助理',
+      })
+      io.inbox.setMode('2506', primaryKey, true)
+
+      // Container owner ("2506" and commercial alias "c:2506") sees live "default"-stamped job
+      const snapBare = await io.workers('2506')
+      assert.equal(snapBare.items.length, 1)
+      assert.equal(snapBare.items[0].jobId, runningJob.id)
+      assert.equal(snapBare.items[0].state, 'running')
+      assert.equal(snapBare.items[0].title, '写一份对比报告')
+
+      const snapComm = await io.workers('c:2506')
+      assert.equal(snapComm.items.length, 1)
+      assert.equal(snapComm.items[0].jobId, runningJob.id)
+
+      // Owner can inspectWorker (required for Steer)
+      const inspected = await io.inspectWorker?.('2506', runningJob.id)
+      assert.ok(inspected)
+      assert.equal(inspected?.jobId, runningJob.id)
+      assert.equal(inspected?.terminal, false)
+
+      // Foreign user MUST NOT see, inspect, or cancel the container owner's "default" job
+      const snapForeign = await io.workers('c:9999')
+      assert.equal(snapForeign.items.length, 0)
+      assert.equal(await io.inspectWorker?.('c:9999', runningJob.id), null)
+      await assert.rejects(
+        () => io.cancel('c:9999', runningJob.id),
+        (err: any) => err?.status === 404 && err?.code === 'JOB_NOT_FOUND',
+      )
+
+      // Container owner CAN cancel the "default"-stamped live job
+      const cancelRes = (await io.cancel('2506', runningJob.id)) as { ok?: boolean; jobId?: string }
+      assert.equal(cancelRes.ok, true)
+      assert.equal(cancelRes.jobId, runningJob.id)
+      assert.ok(cancelledIds.includes(runningJob.id))
+
+      // Container owner CAN allowWorkspaceRootArtifacts while foreign user CANNOT
+      assert.equal(io.allowWorkspaceRootArtifacts?.('2506'), true)
+      assert.equal(io.allowWorkspaceRootArtifacts?.('c:2506'), true)
+      assert.equal(io.allowWorkspaceRootArtifacts?.('c:9999'), false)
+
+      // Multi-tenant (no containerUid) MUST NOT equate "default" with any numeric user
+      assert.equal(sameAssistantUserId('default', '2506'), false)
+      assert.equal(sameAssistantUserId('default', 'c:2506'), false)
+      assert.deepEqual(assistantUserIdCandidates('2506'), ['2506', 'c:2506'])
+      // Even with containerUid='2506', foreign user 'c:9999' NEVER gets 'default' or matches '2506'
+      assert.equal(sameAssistantUserId('default', 'c:9999', '2506'), false)
+      assert.equal(sameAssistantUserId('c:9999', '2506', '2506'), false)
+      assert.deepEqual(assistantUserIdCandidates('c:9999', '2506'), ['c:9999', '9999'])
+    } finally {
+      disableAssistantOrchestratorSession(primaryKey)
+      io.stop()
+      io.inbox.close()
+    }
+  })
 })
