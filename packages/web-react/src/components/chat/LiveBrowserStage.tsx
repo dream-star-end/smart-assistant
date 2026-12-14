@@ -492,6 +492,7 @@ export function LiveBrowserStage({
   onHandoffSettledRef.current = onHandoffSettled;
 
   const clearPendingInputBuffers = useCallback(() => {
+    canvasHandleRef.current?.cancelScroll();
     setTypeDraft("");
     setPointImage(null);
     setManualReady(false);
@@ -720,6 +721,7 @@ export function LiveBrowserStage({
   const focusCanvasSoon = useCallback(() => {
     window.requestAnimationFrame(() => {
       if (!mountedRef.current || !takeoverActiveRef.current) return;
+      if (window.matchMedia?.("(pointer: coarse)").matches) return;
       const activeEl = document.activeElement;
       if (activeEl && activeEl !== document.body && activeEl !== stageRef.current) return;
       canvasHandleRef.current?.focusCapture();
@@ -838,6 +840,7 @@ export function LiveBrowserStage({
   // Invalidate, never defer, an unattended countdown.
   useEffect(() => {
     const suspend = () => {
+      canvasHandleRef.current?.cancelScroll();
       autoResumeRef.current?.invalidatePending();
       setPointImage(null);
       setManualReady(false);
@@ -1632,6 +1635,19 @@ export function LiveBrowserStage({
   const enqueueCanvasInput = useCallback(
     (payload: LiveBrowserActionPayload): boolean => {
       if (!takeoverActiveRef.current) return false;
+      // The HTTP fallback is serial. Combine only the unsent tail of a same-direction
+      // gesture at the same point, never a click/key boundary or the in-flight request.
+      const tail = inputQueueRef.current.at(-1);
+      if (payload.action === "wheel" && tail?.action === "wheel" &&
+          tail.x === payload.x && tail.y === payload.y &&
+          Math.sign(tail.deltaX) === Math.sign(payload.deltaX) &&
+          Math.sign(tail.deltaY) === Math.sign(payload.deltaY) &&
+          Math.abs(tail.deltaX + payload.deltaX) <= 4000 &&
+          Math.abs(tail.deltaY + payload.deltaY) <= 4000) {
+        tail.deltaX += payload.deltaX;
+        tail.deltaY += payload.deltaY;
+        return true;
+      }
       if (inputQueueRef.current.length >= 12) {
         setBusinessError("操作队列已满，请等待当前操作完成后再试");
         return false;
@@ -1871,11 +1887,11 @@ export function LiveBrowserStage({
       }
       const buf = keyBufferRef.current;
       buf.text += char;
-      if (buf.timer !== null) window.clearTimeout(buf.timer);
-      buf.timer = window.setTimeout(() => {
+      // A fixed window, not an endlessly reset debounce, keeps feedback visible during continuous typing.
+      if (buf.timer === null) buf.timer = window.setTimeout(() => {
         buf.timer = null;
         flushKeyBufferToQueue();
-      }, 160);
+      }, 80);
     },
     [flushKeyBufferToQueue, getWsInputFence],
   );
@@ -2446,7 +2462,7 @@ export function LiveBrowserStage({
           originMismatchLocked={Boolean(originMismatch)}
           wsConnected={wsConnected}
           connectionStatus={streamStatus}
-          busy={busy}
+          busy={Boolean(state.loading)}
           zoomMode={zoomMode}
           remoteCursor={remoteCursor}
           dialog={state.dialog}
@@ -2471,7 +2487,10 @@ export function LiveBrowserStage({
             busy={busy || syncingFrame}
             onTypeDraftChange={setTypeDraft}
             onSendText={handleSendText}
-            onPressQuickKey={(key) => handleKeyEvent({ action: "press", key })}
+            onPressQuickKey={(key) => {
+              flushKeyBufferToQueue();
+              handleKeyEvent({ action: "press", key });
+            }}
           />
         )}
       </div>

@@ -14,9 +14,11 @@ import {
   Code2,
   Copy,
   CornerDownLeft,
+  Ellipsis,
   Globe,
   GraduationCap,
   Hand,
+  Keyboard,
   Link2,
   Lock,
   Maximize2,
@@ -32,7 +34,7 @@ import {
   Target,
   X,
 } from "lucide-react";
-import { type FormEvent, type RefObject, useEffect, useId, useRef, useState } from "react";
+import { type FormEvent, type RefObject, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import type { LiveBrowserTabInfo } from "../../lib/liveBrowserApi";
 import type {
   LiveBrowserConnectionStatus,
@@ -381,16 +383,29 @@ export function LiveBrowserTakeoverDock({
   onPressQuickKey: (key: string) => void;
 }) {
   const composingRef = useRef(false);
+  const [keysOpen, setKeysOpen] = useState(false);
+  const keysId = useId();
   return (
-    <div className="lb-takeover-dock flex flex-col gap-2" data-testid="live-browser-takeover-dock">
+    <div className="lb-takeover-dock flex flex-col gap-1.5" data-testid="live-browser-takeover-dock">
       <form
-        className="lb-type-form flex items-center gap-1.5"
+        className="lb-type-form flex items-center gap-1"
         onSubmit={(e) => {
           e.preventDefault();
           if (composingRef.current || busy || !typeDraft) return;
           onSendText(false);
         }}
       >
+        <button
+          type="button"
+          className="lb-icon-btn oc-btn-tactile"
+          aria-expanded={keysOpen}
+          aria-controls={keysId}
+          aria-label="快捷按键"
+          title="快捷按键"
+          onClick={() => setKeysOpen((open) => !open)}
+        >
+          <Keyboard size={17} aria-hidden />
+        </button>
         <input
           type="text"
           value={typeDraft}
@@ -407,8 +422,10 @@ export function LiveBrowserTakeoverDock({
             }
           }}
           placeholder="输入普通文本"
+          autoComplete="off"
+          aria-describedby={keysId + "-help"}
           aria-label="向云端浏览器输入普通文本"
-          className="lb-type-input flex-auto min-w-0 oc-surface-recessed"
+          className="lb-type-input flex-auto min-w-0"
           data-testid="live-browser-type-input"
         />
         <button
@@ -431,25 +448,25 @@ export function LiveBrowserTakeoverDock({
           data-testid="live-browser-type-submit"
           onClick={() => onSendText(true)}
         >
-          <CornerDownLeft size={12} />
+          <CornerDownLeft size={14} aria-hidden />
         </button>
       </form>
-      <div className="lb-dock-footer flex items-center justify-between flex-wrap min-w-0">
-        <div className="lb-keys-row flex items-center gap-1.5 min-w-0 max-w-full" aria-label="快捷按键">
+      <div id={keysId} hidden={!keysOpen}>
+        <div className="lb-keys-row flex flex-wrap gap-1" role="group" aria-label="发送按键到网页">
           {QUICK_KEYS.map((item) => (
             <button
               key={item.key}
               type="button"
               disabled={busy}
-              className="lb-key-chip shrink-0 oc-btn-tactile"
+              className="lb-key-chip flex-1 oc-btn-tactile"
               onClick={() => onPressQuickKey(item.key)}
             >
               {item.label}
             </button>
           ))}
         </div>
-        <span className="lb-type-hint whitespace-nowrap">Enter 只输入不提交 · 敏感信息请在网页填写</span>
       </div>
+      <span id={keysId + "-help"} className="lb-type-hint">回车只输入，不提交 · 敏感信息请在网页填写</span>
     </div>
   );
 }
@@ -561,6 +578,28 @@ export function LiveBrowserToolbar({
   onScreenshot,
 }: LiveBrowserToolbarProps) {
   const [closePopoverOpen, setClosePopoverOpen] = useState(false);
+  const [toolsOpen, setToolsOpen] = useState(false);
+  const [compact, setCompact] = useState(false);
+  const toolbar = useRef<HTMLDivElement>(null);
+
+  // Use the actual column width, including when the inspector is resized without a window resize.
+  useLayoutEffect(() => {
+    const el = toolbar.current;
+    if (!el || typeof ResizeObserver === "undefined") return;
+    const measure = () => {
+      const width = el.clientWidth;
+      if (width) setCompact(width < 510);
+    };
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, []);
+
+  useEffect(() => {
+    setClosePopoverOpen(false);
+    setToolsOpen(false);
+  }, [compact, expanded, effectiveTakeover]);
   const [urlCopied, setUrlCopied] = useState(false);
   const copiedTimerRef = useRef<number | null>(null);
 
@@ -616,7 +655,7 @@ export function LiveBrowserToolbar({
     if (controlPhase === "acquiring") return "接管中";
     if (controlPhase === "releasing") return "交还中";
     if (controlPhase === "syncing") return "同步中";
-    if (showTakeover) return "已接管";
+    if (showTakeover) return connectionStatus === "connected" ? "实时流" : "自动同步";
     return "实时同步中";
   })();
 
@@ -650,10 +689,99 @@ export function LiveBrowserToolbar({
     }, 1500);
   };
 
+  const tools = (
+    <>
+      {tabs.length <= 1 && (
+        <button
+          type="button"
+          className="lb-icon-btn oc-btn-tactile"
+          aria-label="新建标签页"
+          title={writeDisabledTitle ?? "新建标签页"}
+          disabled={busy || writeLocked}
+          data-testid="live-browser-new-tab-btn"
+          onClick={() => { setToolsOpen(false); onTabNew(); }}
+        >
+          <Plus size={15} aria-hidden />
+          {compact && "新建标签页"}
+        </button>
+      )}
+      <button
+        type="button"
+        className="lb-zoom-btn inline-flex items-center justify-center font-mono tabular-nums whitespace-nowrap oc-btn-tactile"
+        data-active={zoomMode === "1:1" ? "true" : "false"}
+        aria-label={zoomMode === "fit" ? "切换为 1:1 原始比例" : "切换为适应视口"}
+        title={zoomMode === "fit" ? "切换为 1:1 原始像素比例" : "切换为自适应缩放"}
+        data-testid="live-browser-zoom-btn"
+        onClick={() => { setToolsOpen(false); onToggleZoom(); }}
+      >
+        {compact ? (
+          <><Maximize2 size={15} aria-hidden />{zoomMode === "1:1" ? "适应窗口" : "原始大小 (1:1)"}</>
+        ) : zoomMode === "1:1" ? "1:1" : "适应"}
+      </button>
+      <button
+        type="button"
+        className="lb-icon-btn oc-btn-tactile"
+        aria-label="保存当前画面截图"
+        title="保存当前画面截图"
+        data-testid="live-browser-screenshot-btn"
+        onClick={() => { setToolsOpen(false); onScreenshot(); }}
+      >
+        <Camera size={15} aria-hidden />
+        {compact && "保存截图"}
+      </button>
+      <Popover open={closePopoverOpen && !writeLocked} onOpenChange={(next) => {
+        if (!writeLocked) setClosePopoverOpen(next);
+      }}>
+        <PopoverTrigger asChild>
+          <button
+            type="button"
+            className="lb-icon-btn lb-icon-btn-danger oc-btn-tactile"
+            aria-label="关闭云端浏览器"
+            title={writeDisabledTitle ?? "关闭云端浏览器"}
+            disabled={busy || writeLocked}
+            data-testid="live-browser-close-btn"
+          >
+            <Power size={15} aria-hidden />
+            {compact && "关闭浏览器"}
+          </button>
+        </PopoverTrigger>
+        <PopoverContent align="end" sideOffset={8} className="w-64 p-3">
+          <p className="text-section font-semibold text-fg">关闭云端浏览器？</p>
+          <p className="mt-1 text-caption leading-relaxed text-muted">
+            将关闭所有标签页。已保存的登录状态会保留。
+          </p>
+          <div className="mt-3 flex items-center justify-end gap-2">
+            <button
+              type="button"
+              className="lb-overlay-btn oc-btn-tactile oc-btn-secondary-craft"
+              onClick={() => setClosePopoverOpen(false)}
+            >
+              取消
+            </button>
+            <button
+              type="button"
+              disabled={busy || writeLocked}
+              className="lb-overlay-btn lb-overlay-btn-danger oc-btn-tactile"
+              data-testid="live-browser-close-confirm"
+              onClick={() => {
+                if (writeLocked) return;
+                setClosePopoverOpen(false);
+                setToolsOpen(false);
+                onCloseBrowser();
+              }}
+            >
+              确认关闭
+            </button>
+          </div>
+        </PopoverContent>
+      </Popover>
+    </>
+  );
+
   return (
     <>
       {/* Unified Clarvy Atelier Browser Chrome */}
-      <div className="lb-toolbar flex items-center" data-expanded={expanded ? "true" : "false"}>
+      <div ref={toolbar} className="lb-toolbar flex items-center" data-expanded={expanded ? "true" : "false"}>
         {expanded && (
           <span className="lb-chrome-dots inline-flex items-center shrink-0" aria-hidden>
             <span />
@@ -710,7 +838,7 @@ export function LiveBrowserToolbar({
         </div>
 
         <form
-          className="lb-address-form flex items-center gap-1.5 rounded-full oc-surface-recessed"
+          className="lb-address-form flex items-center gap-1.5 rounded-md"
           onSubmit={(e) => {
             if (writeLocked) {
               e.preventDefault();
@@ -794,7 +922,7 @@ export function LiveBrowserToolbar({
             <>
               <button
                 type="button"
-                className="lb-cta-btn oc-btn-tactile oc-btn-accent-craft"
+                className="lb-cta-btn oc-btn-tactile oc-btn-primary-craft"
                 data-variant="takeover"
                 data-testid="live-browser-handback-btn"
                 title={
@@ -858,50 +986,16 @@ export function LiveBrowserToolbar({
               type="button"
               className="lb-cta-btn lb-cta-point oc-btn-tactile"
               data-variant="point"
-              title="在页面上指向目标位置告诉助手"
+              aria-label="指给助手" title="指给助手：点选或框选网页内容"
               data-testid="live-browser-point-btn"
               onClick={onPoint}
             >
-              <Target size={13} aria-hidden />
-              指给助手
+              <Target size={15} aria-hidden />
+              <span>指给助手</span>
             </button>
           )}
 
           <div className="lb-util-group">
-            {tabs.length <= 1 && (
-              <button
-                type="button"
-                className="lb-icon-btn oc-btn-tactile"
-                aria-label="新建标签页"
-                title={writeDisabledTitle ?? "新建标签页"}
-                disabled={busy || writeLocked}
-                data-testid="live-browser-new-tab-btn"
-                onClick={onTabNew}
-              >
-                <Plus size={13} />
-              </button>
-            )}
-            <button
-              type="button"
-              className="lb-zoom-btn inline-flex items-center justify-center font-mono tabular-nums whitespace-nowrap oc-btn-tactile"
-              data-active={zoomMode === "1:1" ? "true" : "false"}
-              aria-label={zoomMode === "fit" ? "切换为 1:1 原始比例" : "切换为适应视口"}
-              title={zoomMode === "fit" ? "切换为 1:1 原始像素比例" : "切换为自适应缩放"}
-              data-testid="live-browser-zoom-btn"
-              onClick={onToggleZoom}
-            >
-              {zoomMode === "1:1" ? "1:1" : "适应"}
-            </button>
-            <button
-              type="button"
-              className="lb-icon-btn oc-btn-tactile"
-              aria-label="保存当前画面截图"
-              title="保存当前画面截图"
-              data-testid="live-browser-screenshot-btn"
-              onClick={onScreenshot}
-            >
-              <Camera size={13} />
-            </button>
             <button
               ref={expanded ? undefined : expandBtnRef}
               type="button"
@@ -911,52 +1005,24 @@ export function LiveBrowserToolbar({
               data-testid="live-browser-expand-btn"
               onClick={onToggleExpand}
             >
-              {expanded ? <Minimize2 size={13} /> : <Maximize2 size={13} />}
+              {expanded ? <Minimize2 size={15} /> : <Maximize2 size={15} />}
             </button>
-            <Popover open={closePopoverOpen && !writeLocked} onOpenChange={(next) => {
-              if (!writeLocked) setClosePopoverOpen(next);
-            }}>
-              <PopoverTrigger asChild>
-                <button
-                  type="button"
-                  className="lb-icon-btn lb-icon-btn-danger oc-btn-tactile"
-                  aria-label="关闭云端浏览器"
-                  title={writeDisabledTitle ?? "关闭云端浏览器"}
-                  disabled={busy || writeLocked}
-                  data-testid="live-browser-close-btn"
-                >
-                  <Power size={13} />
-                </button>
-              </PopoverTrigger>
-              <PopoverContent align="end" sideOffset={8} className="w-64 p-3">
-                <p className="text-section font-semibold text-fg">关闭云端浏览器？</p>
-                <p className="mt-1 text-caption leading-relaxed text-muted">
-                  将结束当前云端浏览器进程（已保存的 Cookie 与登录态持久化目录仍会保留）。
-                </p>
-                <div className="mt-3 flex items-center justify-end gap-2">
-                  <button
-                    type="button"
-                    className="lb-overlay-btn oc-btn-tactile oc-btn-secondary-craft"
-                    onClick={() => setClosePopoverOpen(false)}
-                  >
-                    取消
+            {compact ? (
+              <Popover open={toolsOpen} onOpenChange={(open) => {
+                setToolsOpen(open);
+                if (!open) setClosePopoverOpen(false);
+              }}>
+                <PopoverTrigger asChild>
+                  <button type="button" className="lb-icon-btn oc-btn-tactile"
+                    aria-label="更多浏览器工具" title="更多浏览器工具" data-testid="live-browser-more">
+                    <Ellipsis size={17} aria-hidden />
                   </button>
-                  <button
-                    type="button"
-                    disabled={busy || writeLocked}
-                    className="lb-overlay-btn lb-overlay-btn-danger oc-btn-tactile"
-                    data-testid="live-browser-close-confirm"
-                    onClick={() => {
-                      if (writeLocked) return;
-                      setClosePopoverOpen(false);
-                      onCloseBrowser();
-                    }}
-                  >
-                    确认关闭
-                  </button>
-                </div>
-              </PopoverContent>
-            </Popover>
+                </PopoverTrigger>
+                <PopoverContent align="end" sideOffset={6} className="lb-tools w-48 p-1.5" aria-label="浏览器工具">
+                  {tools}
+                </PopoverContent>
+              </Popover>
+            ) : tools}
           </div>
         </div>
       </div>
@@ -1019,7 +1085,7 @@ export function LiveBrowserToolbar({
             data-busy={lockedByAssistant || hasControlPhase ? "true" : "false"}
             aria-hidden
           />
-          <span className="lb-status-text truncate">
+          <span className="lb-status-text truncate" title={title}>
             {isReplaced
               ? "已在其他标签页接管实时画面 · 可点击画布上方「重新连接」切回本页"
               : isReconnecting
@@ -1036,7 +1102,7 @@ export function LiveBrowserToolbar({
                           ? "正在同步浏览器控制权与画面（只读）…"
                           : lockedByAssistant
                             ? running
-                              ? "助手正在操作浏览器 · 实时观看中（停止本轮或结束后可接管）"
+                              ? "助手正在浏览 · 可停止本轮并接管"
                               : "助手正在执行浏览器步骤，稍候即可接管"
                             : showTakeover
                               ? (() => {
@@ -1051,9 +1117,11 @@ export function LiveBrowserToolbar({
                                     ? `${prefix} · ${title}`
                                     : `${prefix} · 可直接键鼠操作或粘贴文本，完成后点击「${actionHint}」`;
                                 })()
-                              : title
-                                ? `实时画面 · ${title}`
-                                : "实时画面同步中 · 点击画布或「接管」即可操作"}
+                              : originMismatchLocked
+                                ? "请先核对网页域名"
+                                : title
+                                ? `点击接管 · ${title}`
+                                : "实时画面 · 点击网页即可接管"}
           </span>
         </div>
 
@@ -1089,7 +1157,7 @@ export function LiveBrowserToolbar({
             </span>
           )}
           <span
-            className="lb-status-meta shrink-0 rounded-full font-mono tabular-nums"
+            className="lb-status-meta shrink-0 tabular-nums"
             data-mode={
               isDisconnected || controlPhase === "uncertain"
                 ? "warn"
