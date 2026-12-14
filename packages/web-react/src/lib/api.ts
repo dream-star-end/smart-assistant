@@ -467,6 +467,7 @@ function adaptUser(u: WireUser): User {
 
 export type ContainerPreviewTicketResponse = {
   ticket: string;
+  resumeOnly?: true;
   expiresAt: number;
   url: string;
   viewport: ContainerPreviewViewport;

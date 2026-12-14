@@ -58,9 +58,11 @@ function makeDeps(accounts: ReadonlyMap<string, 'user' | 'admin'>): {
   }
 }
 
-async function makeRequest(sub: string, role: 'user' | 'admin'): Promise<IncomingMessage> {
+async function makeRequest(
+  sub: string, role: 'user' | 'admin', options: { direct?: boolean; resumeOnly?: boolean } = {},
+): Promise<IncomingMessage> {
   const { token } = await signAccess({ sub, role }, JWT_SECRET)
-  const req = Readable.from([Buffer.from(JSON.stringify({ url: TARGET_URL }))])
+  const req = Readable.from([Buffer.from(JSON.stringify({ url: TARGET_URL, ...options }))])
   Object.assign(req, {
     method: 'POST',
     url: '/api/container-preview/ticket',
@@ -109,6 +111,36 @@ function assertActiveMultiRoleQuery(call: PoolCall | undefined, sub: string): vo
 }
 
 describe('container preview ticket account authorization', () => {
+  test('recovery requires fresh account validation, a selfhost handoff and a legacy-only owner ticket', async () => {
+    const accounts = new Map<string, 'admin'>([['3', 'admin'], ['4', 'admin']])
+    const { deps, tickets, poolCalls } = makeDeps(accounts)
+    const resume = async (sub = '3', direct = false) => {
+      const response = makeResponse()
+      await handleCreateContainerPreviewTicket(
+        await makeRequest(sub, 'admin', { direct, resumeOnly: true }), response.res, ctx, deps,
+      )
+      return response.body()
+    }
+    const conflict = (err: unknown) => err instanceof HttpError && err.status === 409
+    await assert.rejects(resume(), conflict)
+    Object.assign(deps.v3Supervisor!, { imageHandoff: {} })
+    await assert.rejects(resume('4'), conflict)
+    await assert.rejects(resume('3', true), conflict)
+    assert.equal(tickets.size, 0)
+    const result = await resume()
+    assert.equal(result.resumeOnly, true)
+    assert.equal(result.direct, undefined)
+    await assert.rejects(resume(), conflict)
+    const issued = tickets.consume(String(result.ticket))
+    assert.equal(issued?.uid, 3n)
+    assert.equal(issued?.resumeOnly, true)
+    accounts.delete('3')
+    await assert.rejects(resume(), (err: unknown) => err instanceof HttpError && err.status === 403)
+    assert.equal(tickets.size, 0)
+    assert.equal(poolCalls.length, 6)
+    assertActiveMultiRoleQuery(poolCalls[5], '3')
+  })
+
   for (const role of ['user', 'admin'] as const) {
     test(`active ${role} receives a user-scoped preview ticket`, async () => {
       const sub = role === 'user' ? '42' : '1'

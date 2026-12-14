@@ -249,7 +249,7 @@ export function ContainerWebPreview({
           const bytes = next.jpeg.slice()
           const blob = new Blob([bytes], { type: 'image/jpeg' })
           const drawable = await decodeJpeg(blob)
-          if (pendingFrameRef.current) {
+          if (pendingFrameRef.current || next.isCurrent?.() === false) {
             closeDrawable(drawable)
             continue
           }

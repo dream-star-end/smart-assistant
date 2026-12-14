@@ -2,6 +2,7 @@ import type { IncomingMessage, ServerResponse } from 'node:http'
 
 import type { ContainerPreviewViewport } from '@openclaude/protocol'
 
+import { PreviewTicketPending } from '../ws/containerPreviewTickets.js'
 import { requireAuth } from './auth.js'
 import type { CommercialHttpDeps, RequestContext } from './handlers.js'
 import { requireActiveAccountVerifyDb } from './requireUser.js'
@@ -39,6 +40,11 @@ export async function handleCreateContainerPreviewTicket(
   if (value.direct !== undefined && typeof value.direct !== 'boolean') {
     throw new HttpError(400, 'VALIDATION', 'direct must be a boolean')
   }
+  const resumeOnly = value.resumeOnly === true
+  if (value.resumeOnly !== undefined &&
+      (!resumeOnly || value.direct !== false || !deps.v3Supervisor.imageHandoff || BigInt(user.id) !== 3n)) {
+    throw new HttpError(409, 'PREVIEW_RESUME_UNAVAILABLE', '请重新打开预览')
+  }
   try {
     let direct = null
     if (deps.directContainerPreview && value.direct !== false) {
@@ -60,6 +66,7 @@ export async function handleCreateContainerPreviewTicket(
       BigInt(user.id),
       value.url,
       value.viewport as Partial<ContainerPreviewViewport> | undefined,
+      resumeOnly,
     )
     sendJson(res, 201, {
       ticket: issued.ticket,
@@ -67,9 +74,13 @@ export async function handleCreateContainerPreviewTicket(
       url: issued.url,
       viewport: issued.viewport,
       protocol: 'preview-v1',
+      ...(issued.resumeOnly ? { resumeOnly: true } : {}),
       ...(direct ? { direct } : {}),
     })
   } catch (err) {
+    if (err instanceof PreviewTicketPending) {
+      throw new HttpError(409, 'PREVIEW_PENDING', '另一预览正在打开')
+    }
     throw new HttpError(
       400,
       'INVALID_PREVIEW_URL',
