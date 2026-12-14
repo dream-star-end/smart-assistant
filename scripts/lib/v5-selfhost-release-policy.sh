@@ -963,6 +963,9 @@ lease_train_finish() { # <committed|failed> <reason>
     rel="$(readlink -f -- "$MASTER_LIVE_LINK" 2>/dev/null || true)"
   fi
   ev="$(jq -cn --arg rel "$rel" --arg log "${CUTOVER_LOG:-}" --arg phase "${CUTOVER_PHASE:-}" '{live:$rel,cutover_log:$log,phase:$phase}')"
+  if [[ "$st" == failed && "${SELFHOST_HOST_IMPORT:-}" =~ ^packages/([a-zA-Z0-9_-]+/)+[a-zA-Z0-9_.-]+:[1-9][0-9]{0,7}$ ]]; then
+    ev="$(jq -c --arg loc "$SELFHOST_HOST_IMPORT" '.hostImportV1=$loc' <<<"$ev")" || return 1
+  fi
   local evidence_merge
   evidence_merge="$(lease_json_object_merge_sql evidence_json "$ev")" || return 1
   local terminal_rc=0 policy_terminal_guard="" policy_terminal_event policy_readback
@@ -1010,6 +1013,13 @@ SQL
   fi
   LEASE_TRAIN_ACTIVE=0
   echo "  🎫 lease train $LEASE_TRAIN_ID → $st"
+  # Wake after the durable terminal record, including explicit failure paths
+  # outside the EXIT trap. Recovery and capacity deferrals have separate owners.
+  if [[ "$st" == failed && -n "${INVOCATION_ID:-}" && "$LEASE_TRAIN_ID" == "${OC_V5_LEASE_TRAIN_ID:-}" &&
+        "${DRY:-1}" == 0 && "${LEASE_DB:-}" == /var/lib/openclaude-v5-selfhost/lease.db ]]; then
+    timeout 3 systemctl --no-block start openclaude-v5-selfhost-lease-worker.service \
+      || echo "  · failed train worker wake deferred to timer"
+  fi
   if [[ "$st" == recovery_required ]]; then
     deploy_alert deploy_recovery_required "$(readlink -f -- "$MASTER_LIVE_LINK" 2>/dev/null || true)" \
       "个人版列车 $LEASE_TRAIN_ID 未完成也未干净回滚(phase=${phase:-?}),已标 recovery_required,发车暂停。现场:${CUTOVER_LOG:-?}。autorecover 接管:现场稳定绿后自动结束本班并重跑,否则退避兜底,仍失败自动开工单派给 AI。"

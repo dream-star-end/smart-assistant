@@ -1,0 +1,188 @@
+/**
+ * Hot code, single state owner. A generation contains only turn functions;
+ * storage, dispatch, leases, runner objects and the WS remain in the boot host.
+ */
+import { AsyncLocalStorage } from 'node:async_hooks'
+import { createHash } from 'node:crypto'
+import { lstat, readFile } from 'node:fs/promises'
+import { join } from 'node:path'
+import { pathToFileURL } from 'node:url'
+
+// Defined only by the selfhost daemon bundler. A shared gateway import must
+// never give a host daemon the container's hot-code loader.
+declare const __OC_SELFHOST_DAEMON__: boolean
+
+export interface TurnCore {
+  submit: typeof import('../sessionSubmit.js').submit
+  runOneTurnWithRetry: typeof import('../sessionTurnRunner.js').runOneTurnWithRetry
+  _runOneTurn: typeof import('../sessionTurnRunner.js')._runOneTurn
+}
+
+type Generation = { release: string; core?: TurnCore }
+type Pin = { generation: Generation; refs: number }
+type Status = 'boot' | 'ready' | 'disabled' | 'incompatible' | 'rejected' | 'capacity'
+const RELEASE = /^rel-[a-f0-9]{12}$/
+const SHA = /^[a-f0-9]{64}$/
+const MAX_GENERATIONS = 12 // Node cannot unload an ESM namespace. Bound imports, even failed imports.
+const DIR = '/run/oc/platform/turn-generations'
+const BASE_ABI = '/opt/openclaude/packages/gateway/dist/turn-core.abi'
+
+export interface TurnHost {
+  release: string
+  image: string
+  boot: string
+  abi: string
+}
+
+export function isTurnCore(value: unknown): value is TurnCore {
+  const mod = value as Partial<TurnCore> | null
+  return typeof mod?.submit === 'function' && typeof mod.runOneTurnWithRetry === 'function'
+    && typeof mod._runOneTurn === 'function'
+}
+
+async function readSealed(path: string, max: number): Promise<Buffer> {
+  const file = await lstat(path)
+  if (!file.isFile() || file.uid !== 0 || (file.mode & 0o022) !== 0 || file.size > max) {
+    throw new Error('unsealed turn artifact')
+  }
+  const bytes = await readFile(path)
+  if (bytes.length !== file.size) throw new Error('changed turn artifact')
+  return bytes
+}
+
+export interface TurnSource {
+  pointer(): Promise<string>
+  load(digest: string): Promise<unknown>
+}
+
+// Both ancestors are root-owned and mounted read-only by the local supervisor.
+// Nothing here accepts a URL, path or source string from a client or a turn.
+export function sealedTurnSource(): TurnSource {
+  return {
+    async pointer() {
+      const dir = await lstat(DIR)
+      if (!dir.isDirectory() || dir.uid !== 0 || (dir.mode & 0o022) !== 0) throw new Error('bad turn root')
+      return (await readSealed(join(DIR, 'current.json'), 1024)).toString('utf8')
+    },
+    async load(digest) {
+      if (!SHA.test(digest)) throw new Error('invalid digest')
+      const path = join(DIR, digest + '.mjs')
+      const bytes = await readSealed(path, 2 * 1024 * 1024)
+      if (createHash('sha256').update(bytes).digest('hex') !== digest) throw new Error('invalid turn core')
+      // esbuild folds the short-circuit expression, but preserves an if (false)
+      // block (including the dynamic import) in non-minified daemon bundles.
+      const core = (typeof __OC_SELFHOST_DAEMON__ === 'undefined' || !__OC_SELFHOST_DAEMON__)
+        && import(pathToFileURL(path).href)
+      if (!core) throw new Error('turn generations require the container gateway')
+      return core
+    },
+  }
+}
+
+export class TurnGenerations {
+  private readonly scope = new AsyncLocalStorage<Generation>()
+  private readonly pins = new Map<string, Pin>()
+  private readonly loaded = new Set<string>()
+  private current: Generation
+  private state: Status = 'boot'
+  private applied?: string
+  private pending?: Promise<void>
+  private calls = 0
+
+  constructor(private readonly host: TurnHost, private readonly source: TurnSource) {
+    this.current = { release: host.release }
+  }
+
+  private reset(state: Status): void {
+    this.current = { release: this.host.release }
+    this.state = state
+    this.applied = undefined
+  }
+
+  refresh(): Promise<void> {
+    if (!this.pending) {
+      this.pending = this.prepare().catch(() => this.reset('rejected')).finally(() => {
+        this.pending = undefined
+      })
+    }
+    return this.pending
+  }
+
+  private async prepare(): Promise<void> {
+    const raw = await this.source.pointer()
+    if (raw === this.applied) return
+    const next = JSON.parse(raw)
+    if (next?.disabled === true) return this.reset('disabled')
+    if (next?.version !== 1 || typeof next.release !== 'string' || !RELEASE.test(next.release)
+      || typeof next.sha256 !== 'string' || !SHA.test(next.sha256)) return this.reset('rejected')
+    if (!SHA.test(this.host.abi) || next.abi !== this.host.abi || next.image !== this.host.image || next.boot !== this.host.boot) {
+      return this.reset('incompatible')
+    }
+    if (next.release === this.host.release) return this.reset('boot')
+    if (!this.loaded.has(next.sha256) && this.loaded.size >= MAX_GENERATIONS) return this.reset('capacity')
+    this.loaded.add(next.sha256)
+    const core = await this.source.load(next.sha256)
+    if (!isTurnCore(core)) return this.reset('rejected')
+    // A rollback or superseding deployment may have won while import was pending.
+    if (await this.source.pointer() !== raw) return this.reset('boot')
+    this.current = { release: next.release, core }
+    this.state = 'ready'
+    this.applied = raw
+  }
+
+  // Synchronous pin before any await; the existing admission checks still own
+  // ordering. Never replay an already-started call on failure.
+  async run<T>(key: string, invoke: (core?: TurnCore) => Promise<T>): Promise<T> {
+    const pin = this.pins.get(key) ?? { generation: this.current, refs: 0 }
+    this.pins.set(key, pin)
+    pin.refs++
+    this.calls++
+    try {
+      return await this.scope.run(pin.generation, () => invoke(pin.generation.core))
+    } finally {
+      if (--pin.refs === 0) this.pins.delete(key)
+    }
+  }
+
+  pinned(): TurnCore | undefined {
+    return this.scope.getStore()?.core
+  }
+
+  serves(target: string): boolean {
+    return this.state === 'ready' && this.current.release === target
+  }
+
+  health() {
+    let oldCalls = 0
+    for (const pin of this.pins.values()) {
+      if (pin.generation.release !== this.current.release) oldCalls += pin.refs
+    }
+    return {
+      base: this.host.release, active: this.current.release, state: this.state,
+      oldCalls, pinnedSessions: this.pins.size, calls: this.calls, imports: this.loaded.size,
+    }
+  }
+}
+
+let runtime: TurnGenerations | undefined
+
+export function turnRuntime(): TurnGenerations | undefined { return runtime }
+
+export function startTurnRuntime(): void {
+  if (typeof __OC_SELFHOST_DAEMON__ !== 'undefined' && __OC_SELFHOST_DAEMON__) return
+  const base = process.env.OC_TURN_RUNTIME_BASE
+  if (runtime || !base || import.meta.url !== 'file:///opt/openclaude/packages/gateway/dist/session/turnGeneration.js') return
+  const [release, image, boot] = base.split('|')
+  if (!RELEASE.test(release) || !/^sha256:[a-f0-9]{64}$/.test(image) || !/^[a-f0-9]{12}$/.test(boot)) return
+  // Pin submissions even when the asynchronous bootstrap is still in flight.
+  const host = { release, image, boot, abi: '' }
+  const lane = new TurnGenerations(host, sealedTurnSource())
+  runtime = lane
+  void readSealed(BASE_ABI, 128).then(bytes => {
+    const abi = bytes.toString().trim()
+    if (!SHA.test(abi)) return
+    host.abi = abi
+    void lane.refresh()
+    setInterval(() => { void lane.refresh() }, 2_000).unref()
+  }).catch(() => { /* legacy or non-sealed builds stay on their boot code */ })
+}

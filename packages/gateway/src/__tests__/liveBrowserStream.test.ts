@@ -72,6 +72,7 @@ class MockCdpTransport implements LiveBrowserCdpTransport {
     { targetId: 't-1', type: 'page', title: 'Initial Page', url: 'https://example.com/' },
   ]
   closed = false
+  capture?: (params?: Record<string, unknown>) => Promise<Buffer>
 
   async send(method: string, params?: Record<string, unknown>, sessionId?: string): Promise<any> {
     this.calls.push({ method, params, sessionId })
@@ -101,6 +102,7 @@ class MockCdpTransport implements LiveBrowserCdpTransport {
           ],
         }
       case 'Page.captureScreenshot':
+        if (this.capture) return { data: (await this.capture(params)).toString('base64') }
         return { data: makeTestJpeg(1000, 500).toString('base64') }
       case 'Browser.getWindowForTarget':
         return { windowId: 7 }
@@ -379,6 +381,49 @@ describe('liveBrowserStream', () => {
         mockCdp.calls.find((c) => c.method === 'Page.screencastFrameAck' && c.params?.sessionId === 77),
       )
       await waitFor(() => binaryFrames.find((f) => f.settled === false))
+
+      // Passive CDP motion (e.g. agent scroll) must settle without a user click or load event.
+      const png = Buffer.alloc(24)
+      png.writeUInt32BE(0x89504e47, 0)
+      png.write('IHDR', 12)
+      png.writeUInt32BE(1200, 16)
+      png.writeUInt32BE(600, 20)
+      const stills: string[] = []
+      let finishOld: ((buf: Buffer) => void) | undefined
+      mockCdp.capture = async (params) => {
+        stills.push(String(params?.format))
+        if (stills.length === 1) return new Promise<Buffer>((resolve) => { finishOld = resolve })
+        return params?.format === 'png' ? png : makeTestJpeg(1000, 500)
+      }
+      const motion = (w: number) => mockCdp.emitEvent(
+        'Page.screencastFrame', { sessionId: w, data: makeTestJpeg(w, 500).toString('base64') }, 'sid-t-1',
+      )
+      const release = await waitFor(() => finishOld)
+      motion(1002)
+      const moved = await waitFor(() => binaryFrames.find((f) => !f.settled && f.width === 1002))
+      release(makeTestJpeg(999, 500))
+      const sharp = await waitFor(() => binaryFrames.find((f) => f.settled && f.seq > moved.seq))
+      assert.equal(sharp.format, 'png')
+      assert.equal(sharp.width, 1200)
+      assert.equal(sharp.height, 600)
+      assert.equal(sharp.navGen, moved.navGen)
+      assert.equal(binaryFrames.some((f) => f.width === 999), false, 'late still must not rewind the scroll')
+      assert.deepEqual(stills, ['png', 'png'])
+      // Duplicate repaints are acknowledged but do not replace the lossless frame.
+      motion(1002)
+      await waitFor(() => mockCdp.calls.filter((c) => c.method === 'Page.screencastFrameAck' && c.params?.sessionId === 1002).length === 2)
+      mockCdp.capture = async (params) => {
+        stills.push(String(params?.format))
+        return params?.format === 'png' ? Buffer.concat([png, Buffer.alloc(512 * 1024)]) : makeTestJpeg(1004, 500)
+      }
+      motion(1003)
+      const fallback = await waitFor(() => binaryFrames.find((f) => f.settled && f.seq > sharp.seq))
+      assert.deepEqual(stills.slice(2), ['png', 'jpeg'])
+      assert.equal(fallback.format, 'jpeg')
+      assert.equal(fallback.width, 1004)
+      assert.equal(binaryFrames.filter((f) => !f.settled && f.width === 1002).length, 1)
+      assert.ok(binaryFrames.every((f, i) => i === 0 || binaryFrames[i - 1]!.seq < f.seq))
+      mockCdp.capture = undefined
 
       // Takeover acquires lease file
       ws.send(JSON.stringify({ type: 'takeover', active: true }))

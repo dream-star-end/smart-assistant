@@ -150,4 +150,43 @@ describe("desktopReleases (OCV5-1274)", () => {
       "https://github.com/acme/clarvy/releases/download/desktop-v0.7.0/Clarvy-Setup-0.7.0-x64.exe",
     );
   });
+
+  test("populates macOS arm64/x64 sha256, size, signed and degrades invalid values to null", () => {
+    const armHash = "A".repeat(64);
+    const x64Hash = "f0".repeat(32);
+    const valid = buildDesktopReleaseManifest({
+      OC_DESKTOP_RELEASE_VERSION: "0.7.1",
+      OC_DESKTOP_MAC_ARM64_URL: "https://cdn.example.com/Clarvy-0.7.1-arm64.dmg",
+      OC_DESKTOP_MAC_ARM64_SHA256: armHash,
+      OC_DESKTOP_MAC_ARM64_SIZE: "104857600",
+      OC_DESKTOP_MAC_X64_URL: "https://cdn.example.com/Clarvy-0.7.1-x64.dmg",
+      OC_DESKTOP_MAC_X64_SHA256: `  ${x64Hash}  `,
+      OC_DESKTOP_MAC_X64_SIZE: "109051904",
+      OC_DESKTOP_MAC_SIGNED: "true",
+    });
+
+    assert.equal(valid.platforms["darwin-arm64"].url, "https://cdn.example.com/Clarvy-0.7.1-arm64.dmg");
+    assert.equal(valid.platforms["darwin-arm64"].sha256, "a".repeat(64));
+    assert.equal(valid.platforms["darwin-arm64"].size, 104857600);
+    assert.equal(valid.platforms["darwin-arm64"].signed, true);
+
+    assert.equal(valid.platforms["darwin-x64"].url, "https://cdn.example.com/Clarvy-0.7.1-x64.dmg");
+    assert.equal(valid.platforms["darwin-x64"].sha256, x64Hash);
+    assert.equal(valid.platforms["darwin-x64"].size, 109051904);
+    assert.equal(valid.platforms["darwin-x64"].signed, true);
+
+    const invalid = buildDesktopReleaseManifest({
+      OC_DESKTOP_MAC_ARM64_SHA256: "not-a-sha256",
+      OC_DESKTOP_MAC_ARM64_SIZE: "0",
+      OC_DESKTOP_MAC_X64_SHA256: "b".repeat(63),
+      OC_DESKTOP_MAC_X64_SIZE: "-123",
+    });
+
+    assert.equal(invalid.platforms["darwin-arm64"].sha256, null);
+    assert.equal(invalid.platforms["darwin-arm64"].size, null);
+    assert.equal(invalid.platforms["darwin-arm64"].signed, false);
+    assert.equal(invalid.platforms["darwin-x64"].sha256, null);
+    assert.equal(invalid.platforms["darwin-x64"].size, null);
+    assert.equal(invalid.platforms["darwin-x64"].signed, false);
+  });
 });

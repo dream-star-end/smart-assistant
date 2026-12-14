@@ -500,30 +500,45 @@ test('admin read operations return plain-Chinese summaries, dual cents/yuan fiel
   assert.equal(state.audits.length, 0)
 })
 
-test('admin.alerts.ack supports low-risk applyDirect with PG receipt idempotency and admin_audit logging', async t => {
+test('admin.alerts.ack rejects applyDirect at L2, succeeds via prepare -> confirm with PG receipt idempotency and admin_audit logging', async t => {
   const { state, service } = makeAdminService(t)
 
+  await assert.rejects(
+    service.applyDirect(adminActor, 'admin.alerts.ack', { ruleId: 'pool.low_capacity' }, randomUUID()),
+    e => e instanceof SystemOperationRejected && e.code === 'CONFIRMATION_REQUIRED',
+  )
+  assert.equal(state.alerts.get('pool.low_capacity')?.acked, false)
+  assert.equal(state.audits.length, 0)
+  assert.equal(state.receipts.size, 0)
+
   const reqKey = randomUUID()
-  const acked = await service.applyDirect(adminActor, 'admin.alerts.ack', { ruleId: 'pool.low_capacity' }, reqKey)
-  assert.equal(acked.state, 'succeeded')
+  const prepared = await service.prepare(adminActor, 'admin.alerts.ack', { ruleId: 'pool.low_capacity' }, reqKey)
+  const detail = await service.detail(adminActor.userId, prepared.id, adminActor.role)
+  assert.equal(detail.preview?.riskTier, 'medium')
+  const deviceId = randomUUID()
+  const { nonce } = await service.challenge(adminPrincipal, prepared.id, deviceId, detail.previewHash)
+  const acked = await service.confirm(adminPrincipal, prepared.id, { deviceId, previewHash: detail.previewHash, nonce })
+  assert.equal('state' in acked && acked.state, 'succeeded')
   assert.equal(state.alerts.get('pool.low_capacity')?.acked, true)
   assert.equal(state.audits.length, 1)
   assert.equal(state.audits[0]?.action, 'alert_rule.ack')
   assert.equal(state.audits[0]?.target, 'rule:pool.low_capacity')
   assert.equal(state.receipts.size, 1)
 
-  // Replaying with same idempotencyKey returns identical summary without second audit row
-  const replay = await service.applyDirect(adminActor, 'admin.alerts.ack', { ruleId: 'pool.low_capacity' }, reqKey)
-  assert.equal(replay.id, acked.id)
+  // Replaying prepare/confirm with same idempotencyKey/proof returns identical result without second audit row
+  const replayPrep = await service.prepare(adminActor, 'admin.alerts.ack', { ruleId: 'pool.low_capacity' }, reqKey)
+  assert.equal(replayPrep.id, prepared.id)
+  const replayConfirm = await service.confirm(adminPrincipal, prepared.id, { deviceId, previewHash: detail.previewHash, nonce })
+  assert.equal('state' in replayConfirm && replayConfirm.state, 'succeeded')
   assert.equal(state.audits.length, 1)
 
   // Non-firing alert rejects CONFLICT; unknown rule rejects NOT_FOUND
   await assert.rejects(
-    service.applyDirect(adminActor, 'admin.alerts.ack', { ruleId: 'pool.resolved_rule' }, randomUUID()),
+    service.prepare(adminActor, 'admin.alerts.ack', { ruleId: 'pool.resolved_rule' }, randomUUID()),
     e => e instanceof SystemOperationRejected && e.code === 'CONFLICT',
   )
   await assert.rejects(
-    service.applyDirect(adminActor, 'admin.alerts.ack', { ruleId: 'rule.does_not_exist' }, randomUUID()),
+    service.prepare(adminActor, 'admin.alerts.ack', { ruleId: 'rule.does_not_exist' }, randomUUID()),
     e => e instanceof SystemOperationRejected && e.code === 'NOT_FOUND',
   )
 })
@@ -531,7 +546,7 @@ test('admin.alerts.ack supports low-risk applyDirect with PG receipt idempotency
 test('medium/high-risk admin writes reject applyDirect with CONFIRMATION_REQUIRED and complete prepare -> confirm idempotently', async t => {
   const { state, service } = makeAdminService(t)
 
-  for (const [opId, args] of ALL_ADMIN_WRITE_OPS.slice(1)) {
+  for (const [opId, args] of ALL_ADMIN_WRITE_OPS) {
     await assert.rejects(
       service.applyDirect(adminActor, opId, args, randomUUID()),
       e => e instanceof SystemOperationRejected && e.code === 'CONFIRMATION_REQUIRED',

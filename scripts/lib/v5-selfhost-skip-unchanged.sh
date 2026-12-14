@@ -9,7 +9,7 @@
 #   2. Running slot's release hash (`/proc/$active_pid/cwd/.{egress,remote-relay}-hash`)
 #      and target release's hash both exist, are valid 64-char hex sha256, and match.
 #   3. `/etc/openclaude/commercial-v5-selfhost.env` mtime is strictly older than the
-#      running slot unit's `ActiveEnterTimestamp` (fail-closed if unreadable/unparseable).
+#      running slot unit's `ActiveEnterTimestamp`, or relay-only launch proof below.
 #   4. Force-restart env (`OC_V5_FORCE_RESTART_EGRESS=1` / `OC_V5_FORCE_RESTART_RELAY=1`)
 #      is not set, and we are not inside a saga rollback (`HOTCFG_SAGA_ROLLING_BACK=1`).
 
@@ -94,6 +94,69 @@ v5_skip_env_mtime_older_than_unit() { # <unit> [env_file]
   raw_ts="$(systemctl show -p ActiveEnterTimestamp --value "$unit" 2>/dev/null || true)"
   active_enter="$(v5_skip_parse_timestamp_epoch "$raw_ts")" || return 1
   (( env_mtime < active_enter ))
+}
+
+# A joint saga atomically rewrites the environment on *every* release. The
+# app-container mount path isn't a relay input. Do not normalize credentials,
+# quoting, whitespace, image/bundle identity, or any other env bytes. Only
+# recognize the one unambiguous physical line written by the tuple writer.
+# Never export or log env contents. The stat suffix detects edits during start.
+v5_relay_env_stamp() {
+  python3 -B - "${V5_ENV:-/etc/openclaude/commercial-v5-selfhost.env}" <<'PY'
+import hashlib, os, re, sys
+with open(sys.argv[1], "rb") as f:
+    st = os.fstat(f.fileno())
+    raw = f.read()
+    if os.fstat(f.fileno()).st_ctime_ns != st.st_ctime_ns:
+        sys.exit(1)
+rows = raw.split(b"\n")
+seen = set()
+found = False
+for idx, row in enumerate(rows):
+    if not row:
+        continue
+    if row.endswith(b"\\") or b"\r" in row or b"\x00" in row:
+        sys.exit(1)
+    if row.startswith((b"#", b";")):
+        continue
+    key, sep, val = row.partition(b"=")
+    if (not sep or not re.fullmatch(rb"[A-Za-z_][A-Za-z0-9_]*", key)
+            or key in seen or val.lstrip().startswith((b'"', b"'"))):
+        sys.exit(1)
+    seen.add(key)
+    if key == b"OC_RUNTIME_RELEASE":
+        if not re.fullmatch(rb"/var/lib/openclaude-v5-selfhost/runtime-releases/rel-[0-9a-f]{12}", val):
+            sys.exit(1)
+        rows[idx] = key + b"="
+        found = True
+if not found:
+    sys.exit(1)
+print(hashlib.sha256(b"\n".join(rows)).hexdigest(), st.st_dev, st.st_ino, st.st_ctime_ns)
+PY
+}
+
+# One private, disposable receipt next to the state file. Write only after a
+# verified inactive -> healthy transition with identical before/after stamps.
+# A service restart (even a recycled PID) invalidates the systemd invocation.
+v5_relay_env_proof() {
+  local mode="$1" unit="$2" before="${3:-}" id stamp proof file tmp
+  [[ -n "${V5_REMOTE_RELAY_STATE_FILE:-}" ]] || return 1
+  file="$V5_REMOTE_RELAY_STATE_FILE.env-proof"
+  id="$(systemctl show -p InvocationID --value "$unit" 2>/dev/null)" || return 1
+  [[ "$id" =~ ^[a-f0-9]{32}$ && "$id" != 00000000000000000000000000000000 ]] || return 1
+  stamp="$(v5_relay_env_stamp 2>/dev/null)" || return 1
+  [[ "${stamp%% *}" =~ ^[0-9a-f]{64}$ ]] || return 1
+  proof="v1 $unit $id ${stamp%% *}"
+  if [[ "$mode" == verify ]]; then
+    [[ -f "$file" && ! -L "$file" ]] && cmp -s -- "$file" - <<<"$proof"
+    return $?
+  fi
+  [[ "$mode" == record && "$stamp" == "$before" ]] || return 1
+  tmp="$(mktemp "$file.tmp.XXXXXX")" || return 1
+  if ! printf '%s\n' "$proof" >"$tmp" || ! mv -Tf -- "$tmp" "$file"; then
+    rm -f -- "$tmp"
+    return 1
+  fi
 }
 
 v5_skip_probe_egress_health() { # <active_slot:A|B>
@@ -221,7 +284,10 @@ v5_selfhost_should_skip_remote_relay_flip() {
   target_hash="$(v5_skip_read_hash_file "$target_rel" ".remote-relay-hash")" || return 1
   [[ "$running_hash" == "$target_hash" ]] || return 1
 
-  v5_skip_env_mtime_older_than_unit "$active_unit" "${V5_ENV:-/etc/openclaude/commercial-v5-selfhost.env}" || return 1
+  if ! v5_skip_env_mtime_older_than_unit "$active_unit" "${V5_ENV:-/etc/openclaude/commercial-v5-selfhost.env}"; then
+    v5_relay_env_proof verify "$active_unit" || return 1
+    [[ "$(v5_skip_read_unit_main_pid "$active_unit")" == "$active_pid" ]] || return 1
+  fi
 
   v5_skip_log "  · remote-relay: skip-unchanged reason=hash_match active_slot=${active_slot} hash=${running_hash:0:12} running_rel=$(basename -- "$running_rel") target_rel=$(basename -- "$target_rel")"
   return 0

@@ -150,6 +150,8 @@ export async function pushMasterChatAppsNotification(
 }
 
 export interface MasterSessionsBridge {
+  /** Cross-chat permissions must not fall back to local, possibly stale owner records. */
+  masterOnly?: boolean
   readConfig: () => V3WechatOutboundConfig | null
   fetchImpl: typeof fetch
   warn: (error: unknown) => void
@@ -174,6 +176,7 @@ export async function listSessionsWithMasterBridge(
         .slice(0, limit)
     }
   }
+  if (bridge.masterOnly) throw new AssistantError(503, 'SESSION_LIST_UNAVAILABLE')
   const result = await listClientSessions(userId, { includeArchived, limit: limit + 1 })
   return result.sessions
     .filter(s => !isAssistantPrimarySessionId(s.id))
@@ -202,11 +205,12 @@ export async function ownerWithMasterBridge(
     const remote = await callMasterAssistantSessions(cfg, { action: 'owner', sessionId: id }, bridge.fetchImpl)
     if (remote.ok && remote.data.ok === true && remote.data.session && typeof remote.data.session === 'object') {
       const s = remote.data.session as { sessionId?: unknown; agentId?: unknown }
-      if (typeof s.sessionId === 'string' && typeof s.agentId === 'string') {
+      if (s.sessionId === id && typeof s.agentId === 'string') {
         return { sessionId: s.sessionId, agentId: s.agentId }
       }
     }
   }
+  if (bridge.masterOnly) return null
   const row = await getClientSessionCollabParent(id, userId)
   if (row) return row
   const primary = inbox.getPrimarySession(userId)
@@ -243,6 +247,7 @@ export async function peekWithMasterBridge(
       return remote.data.messages
     }
   }
+  if (bridge.masterOnly) throw new AssistantError(503, 'SESSION_PEEK_UNAVAILABLE')
   const page = await readClientTimelinePage(id, userId, null, limit)
   if (!page) throw new AssistantError(404, 'SESSION_NOT_FOUND')
   return page.messages

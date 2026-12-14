@@ -124,17 +124,18 @@ export function createAntigravityTurnCredentialRefresher(
   }
 }
 
+/** Return the started refresh, not just the synchronous broker renewal. Skipped ticks do nothing. */
 export function tickAntigravityTurnCredentialKeepalive(
   state: {
     interrupted: boolean
     procClosed: boolean
     credRenewAt: number
-    projection: { refreshTurnCredentials?: (nowMs?: number) => unknown } | null
+    projection: { refreshTurnCredentials?: (nowMs?: number) => Promise<void> | void } | null
   },
   intervalMs = 60_000,
   nowMs = Date.now(),
-): void {
+): Promise<void> | void {
   if (state.interrupted || state.procClosed || nowMs - state.credRenewAt < intervalMs) return
   state.credRenewAt = nowMs
-  void state.projection?.refreshTurnCredentials?.(nowMs)
+  return state.projection?.refreshTurnCredentials?.(nowMs)
 }

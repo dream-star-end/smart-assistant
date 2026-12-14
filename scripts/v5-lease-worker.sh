@@ -5,7 +5,7 @@
 #   1 单例 flock(双 worker 防线)
 #   2 train 对账:非终态 train 无活 executor → 按 survivor 证据结算 / recovery_required
 #   2b autorecover(OCV5-420):recovery_required / manual-recovery / 看护停用 → 自动恢复,不等人
-#   2c 优先结算已上线 ride 并投递至多 4 条成功回调；告警仍等 PR 查账/过时清理。
+#   2c 优先结算已上线 ride、消费当班失败并优先投递至多 4 条终态回调；告警仍等 PR 查账/过时清理。
 #   3 过期:granted 超 ack/heartbeat 且执行器确认退出 → revoked;ride 超 6h → 面板告警(不过期)
 #   4 结算:live committed sha ⊇ want_sha → satisfied(同事务写 outbox)
 #   5 发车:仅剩余 ride、无 open train、锁可取 → 固定 target_sha 起一班 deploy(锁 fd 继承给执行器)
@@ -886,7 +886,7 @@ describe_blocker() {
 
 # 通用:CAS 状态迁移 + 同事务 outbox（区分“正常 CAS 未命中”与“真 SQLite 错误”：
 # CAS 命中 0 行说明已被并发 cancel/状态变更，0 event / 0 outbox 优雅 no-op 返回 0，绝不中止整个 tick）。
-transition_with_outbox() { # <id> <from> <to> <detail> <body>
+transition_with_outbox() { # <id> <from> <to> <detail> <body> [train receipt SQL, guarded by _lease_cas]
   local id="$1" from="$2" to="$3" detail="$4" body="$5" tk tt
   IFS=$'\t' read -r tk tt < <(lease_callback_target "$id")
   local result_patch result_merge now changed=""
@@ -908,6 +908,7 @@ INSERT OR IGNORE INTO outbox(id,transport_id,lease_id,kind,target_kind,target,bo
 INSERT INTO event(subject_id,event,actor,detail,created_at)
  SELECT '$(lease_q "$id")','$to','$ACTOR','$(lease_q "$detail")','$now'
   WHERE (SELECT changed FROM _lease_cas)=1;
+${6:-}
 COMMIT;
 SELECT changed FROM _lease_cas;
 SQL
@@ -1253,6 +1254,106 @@ SQL
   wlog "drain: preparing ${tip:0:12} without checkout or flip; rides stay registered"
 }
 
+# Only an independently mapped, single import at the immutable train SHA can
+# override the target. No paths, commands or session IDs are read from logs.
+worker_import_commit() {
+  local sha="$1" loc="$2" path line blame
+  [[ "$loc" =~ ^packages/([a-zA-Z0-9_-]+/)+[a-zA-Z0-9_.-]+\.[cm]?[jt]sx?:[1-9][0-9]{0,7}$ ]] || return 1
+  path="${loc%:*}"; line="${loc##*:}"
+  blame="$(timeout 3 git -C "$LEASE_REPO_ROOT" blame --porcelain -L "$line,$line" "$sha" -- "$path" 2>/dev/null)" || return 1
+  [[ "${blame##*$'\n'}" =~ import[[:space:]]*\( ]] || return 1
+  lease_valid_sha "${blame%% *}" || return 1
+  printf '%s' "${blame%% *}"
+}
+
+notify_train_failures() {
+  local rows train sha loc
+  # The latest legacy train covers an in-progress upgrade. Never replay the
+  # historic backlog, worker reconciliations, rc75 deferrals or recovery holds.
+  rows="$(lease_sql "SELECT t.id,t.target_sha,CASE WHEN json_valid(t.evidence_json)
+         THEN json_extract(t.evidence_json,'$.hostImportV1') END
+    FROM train t WHERE t.resource='$RESOURCE' AND t.status='failed' AND t.finished_at IS NOT NULL
+    AND t.seq > COALESCE((SELECT MAX(seq) FROM train WHERE resource='$RESOURCE' AND status='committed'),0)
+    AND (t.seq=(SELECT MAX(seq) FROM train WHERE resource='$RESOURCE')
+      OR CASE WHEN json_valid(t.evidence_json) THEN json_type(t.evidence_json,'$.failureRidesV1')='array' END)
+    AND EXISTS (SELECT 1 FROM event WHERE subject_id=t.id AND event='train-failed' AND actor LIKE 'deploy:%')
+    AND NOT EXISTS (SELECT 1 FROM event WHERE subject_id=t.id AND event='train-failed-notified')
+    ORDER BY t.seq;")" || return 1
+  while IFS='|' read -r train sha loc; do
+    [[ -n "$train" ]] || continue
+    lease_valid_train_id "$train" && lease_valid_sha "$sha" || continue
+    notify_train_failure "$train" "$sha" "$loc" || return 1
+  done <<<"$rows"
+}
+
+notify_train_failure() {
+  local train="$1" sha="$2" loc="$3" blame="" scope rows id want rid="" note key prior="" receipt
+  blame="$(worker_import_commit "$sha" "$loc" || true)"
+  # Freeze eligibility at planning. Pre-registered PRs keep their original
+  # created_at, so a time filter alone would incorrectly include future tips.
+  scope="FROM lease l JOIN train t ON t.id='$train'
+    WHERE l.resource=t.resource AND l.mode='ride' AND l.status='registered'
+    AND l.created_at<=t.finished_at AND CASE WHEN json_type(t.evidence_json,'$.failureRidesV1')='array'
+      THEN l.id IN (SELECT value FROM json_each(t.evidence_json,'$.failureRidesV1'))
+      ELSE l.created_at<=t.created_at END"
+  rows="$(lease_sql "SELECT l.id,l.want_sha $scope
+    ORDER BY (l.want_sha='$blame') DESC, (l.want_sha='$sha') DESC,
+      (COALESCE(l.callback_session_key,'')<>'') DESC, l.seq DESC;")" || return 1
+  note="未定位引入提交，请作为本班排障代表接手（不代表你的改动有错）"
+  key=""
+  while IFS='|' read -r id want; do
+    [[ -n "$id" ]] || continue
+    lease_valid_sha "$want" || continue
+    if [[ "$want" != "$sha" ]]; then
+      local rc=0
+      lease_sha_contained "$want" "$sha" || rc=$?
+      # Missing objects / git failures are not a negative ancestry proof.
+      if (( rc > 1 )); then wlog "train $train ancestry unavailable; retry"; return 1; fi
+      if (( rc == 1 )); then continue; fi
+    fi
+    rid="$id"
+    if [[ -n "$blame" ]]; then
+      key="host-import:$blame:$loc"
+      if [[ "$want" == "$blame" ]]; then
+        note="宿主打包动态导入 $loc，行来源 ${blame:0:12}，请先核实根因"
+      else
+        # Do not wake a different passenger for the same mapped defect while
+        # the original repair is pending/just accepted. A fresh retry wins.
+        prior="$(lease_sql "SELECT o.lease_id FROM event e JOIN outbox o
+          ON o.lease_id=json_extract(CASE WHEN json_valid(e.detail) THEN e.detail END,'$.owner')
+          WHERE e.event='train-failed-notified'
+          AND json_extract(CASE WHEN json_valid(e.detail) THEN e.detail END,'$.key')='$key'
+          AND o.kind='failed' AND o.target_kind='session' AND (
+            (o.status='pending' AND unixepoch(o.deadline)>unixepoch('now')) OR
+            (o.status='delivered' AND unixepoch(o.delivered_at)>=unixepoch('now')-300)
+          ) LIMIT 1;")" || return 1
+      fi
+    fi
+    break
+  done <<<"$rows"
+  # CAS, outbox, passenger progress and receipt commit together. A cancelled
+  # owner leaves no receipt so a later tick can elect a remaining passenger.
+  receipt="INSERT INTO event(subject_id,event,actor,detail,created_at)
+    SELECT '$train','train-failed-notified','$ACTOR',
+      json_object('target','$sha','owner','$(lease_q "${prior:-$rid}")','key','$key'),'$(lease_now)'
+    WHERE (SELECT changed FROM _lease_cas)=1;
+    INSERT INTO release_notice_v1(lease_id,phase)
+    SELECT l.id,'blocked' $scope AND (SELECT changed FROM _lease_cas)=1
+      AND EXISTS (SELECT 1 FROM release_subscription_v1 s WHERE s.lease_id=l.id);"
+  if [[ -n "$rid" && -z "$prior" ]]; then
+    transition_with_outbox "$rid" registered failed "train $train(target ${sha:0:12}) failed" \
+      "$(lease_body_train_failure "$rid" "$train" "$sha" "$note")" "$receipt"
+  else
+    lease_tx <<SQL
+.bail on
+BEGIN IMMEDIATE;
+CREATE TEMP TABLE _lease_cas AS SELECT 1 AS changed;
+$receipt
+COMMIT;
+SQL
+  fi
+}
+
 dispatch_train() {
   lease_release_policy_held && { wlog "unresolved release policy blocks dispatch"; return 0; }
   if declare -F worker_governor_blocks_dispatch >/dev/null 2>&1 && worker_governor_blocks_dispatch; then
@@ -1309,43 +1410,26 @@ dispatch_train() {
   fi
   # 同一 target 上一班由执行器自己上报 failed(门禁/构建拒绝 = 确定性失败)→ 不自动重发
   # (2026-09-05 实测:0274 迁移门拒绝后 worker 每 15min 烧一班)。worker 对账判的 failed(planned 超时、执行器被外力杀)不受此限。
-  # OCV5-1159: 仅把当事 ride(want_sha=tip；无匹配时取最新代表)置 failed 并回调，不连坐同车非当事 rides；
-  # 只有在该班结束之后新登记(created_at > ffin)的 ride 才允许同 target 再发一班。
-  local lastf ftid ffin freason flog
-  lastf="$(lease_sql -separator $'\t' "SELECT t.id,t.finished_at,COALESCE(t.reason,''),COALESCE(t.log_path,'') FROM train t
+  # Delivery is independent of dispatch. Keep the same-target retry fence here.
+  local lastf ftid ffin rid targets new_rides
+  lastf="$(lease_sql "SELECT t.id||'|'||t.finished_at FROM train t
              WHERE t.resource='$RESOURCE' AND t.target_sha='$tip' AND t.status='failed'
                AND EXISTS (SELECT 1 FROM event e WHERE e.subject_id=t.id AND e.event='train-failed' AND e.actor LIKE 'deploy:%')
              ORDER BY t.seq DESC LIMIT 1;")"
   if [[ -n "$lastf" ]]; then
-    IFS=$'\t' read -r ftid ffin freason flog <<<"$lastf"
-    local already_notified="" rid targets new_rides
-    already_notified="$(lease_sql "SELECT 1 FROM event WHERE subject_id='$(lease_q "$ftid")' AND event='train-failed-notified' LIMIT 1;" 2>/dev/null || true)"
-    if [[ -z "$already_notified" ]]; then
-      targets="$(lease_select_failure_target_ids "$RESOURCE" "$tip" "created_at <= '$(lease_q "$ffin")'" 2>/dev/null || true)"
-      while read -r rid; do
-        [[ -n "$rid" ]] || continue
-        transition_with_outbox "$rid" registered failed "train $ftid(target ${tip:0:12})failed,同 target 不自动重发" \
-          "$(lease_body_failed "$rid" "列车 $ftid 失败: $freason" "${flog:-无日志}(target ${tip:0:12} 仍是分支 tip;修复后 push 新 tip 或人工放行后再 register)")"
-      done <<<"$targets"
-      lease_tx <<SQL || true
-BEGIN IMMEDIATE;
-$(lease_event_sql "$ftid" "train-failed-notified" "$ACTOR" "target=$tip")
-COMMIT;
-SQL
-    else
-      # P2 #4: 晚于 train-failed-notified 才从 pr_lease 升格进来的旧当事申请（created_at <= ffin 且 want_sha = tip）：
-      # 独立置为 failed 并写回调，不触发同 target 自动重发，同时解除阻塞允许原 owner 明确重新登记重试。
-      targets="$(lease_sql "SELECT id FROM lease
-                             WHERE resource='$RESOURCE' AND mode='ride' AND status='registered'
-                               AND want_sha='$(lease_q "$tip")'
-                               AND created_at <= '$(lease_q "$ffin")'
-                             ORDER BY seq ASC;" 2>/dev/null || true)"
-      while read -r rid; do
-        [[ -n "$rid" ]] || continue
-        transition_with_outbox "$rid" registered failed "train $ftid(target ${tip:0:12})failed,同 target 不自动重发" \
-          "$(lease_body_failed "$rid" "列车 $ftid 失败: $freason" "${flog:-无日志}(target ${tip:0:12} 仍是分支 tip;修复后 push 新 tip 或人工放行后再 register)")"
-      done <<<"$targets"
-    fi
+    IFS='|' read -r ftid ffin <<<"$lastf"
+    # A PR registered before the failure can promote after its receipt. It is
+    # not a manual retry. Never reclassify a protected passenger as a late PR.
+    targets="$(lease_sql "SELECT l.id FROM lease l JOIN train t ON t.id='$(lease_q "$ftid")'
+      WHERE l.resource='$RESOURCE' AND l.mode='ride' AND l.status='registered'
+        AND l.want_sha='$tip' AND l.created_at <= '$(lease_q "$ffin")'
+        AND EXISTS (SELECT 1 FROM event WHERE subject_id=t.id AND event='train-failed-notified')
+        AND l.id NOT IN (SELECT value FROM json_each(t.evidence_json,'$.failureRidesV1'));")"
+    while read -r rid; do
+      [[ -n "$rid" ]] || continue
+      transition_with_outbox "$rid" registered failed "train $ftid: PR promoted after failure" \
+        "$(lease_body_train_failure "$rid" "$ftid" "$tip" 'PR 延迟升格，原目标已失败')"
+    done <<<"$targets"
     new_rides="$(lease_sql "SELECT COUNT(*) FROM lease WHERE resource='$RESOURCE' AND status='registered' AND mode='ride' AND created_at > '$(lease_q "$ffin")';")"
     [[ "$new_rides" -gt 0 ]] || { wlog "tip ${tip:0:12} 上一班 $ftid 已 failed 且无新 ride,不发车"; return 0; }
     pending="$(lease_sql "SELECT COUNT(*) FROM lease WHERE resource='$RESOURCE' AND status='registered' AND mode='ride';")"
@@ -1406,8 +1490,9 @@ lease_tx <<SQL || { wlog 'insert/bind train 拒绝；不发车'; exec 8>&-; retu
 .bail on
 BEGIN IMMEDIATE;
 $lp_views
-INSERT INTO train(id,resource,target_sha,status,owner,log_path,lane,created_at,updated_at)
-VALUES('$id','$RESOURCE','$tip','planned','$ACTOR','$(lease_q "$logf")','$TRAIN_LANE','$now','$now');
+INSERT INTO train(id,resource,target_sha,status,owner,log_path,lane,created_at,updated_at,evidence_json)
+VALUES('$id','$RESOURCE','$tip','planned','$ACTOR','$(lease_q "$logf")','$TRAIN_LANE','$now','$now',
+ json_object('failureRidesV1',(SELECT json_group_array(id) FROM _lp_open WHERE status='registered')));
 $lp_bind
 $(lease_inflight_bind_sql "$id" "$tip" "$ACTOR")
 $(lease_event_sql "$id" train-planned "$ACTOR" "target=$tip rides=$pending lane=$TRAIN_LANE reason=$TRAIN_LANE_REASON")
@@ -1515,11 +1600,27 @@ task_cli() {
   docker exec -u agent -e HOME=/home/agent "$ctr" /home/agent/.local/bin/oc-task "$@"
 }
 
+# A slow session is not an accepted action. Surface a single ticket receipt
+# after five minutes without replacing the retryable, scope-bound session row.
+report_pending_failures() {
+  local rows id ticket
+  rows="$(lease_sql "SELECT l.id,l.ticket_ref FROM outbox o JOIN lease l ON l.id=o.lease_id
+    WHERE l.resource='$RESOURCE' AND l.status='failed' AND l.ticket_ref IS NOT NULL
+      AND o.kind='failed' AND o.target_kind='session' AND o.status='pending'
+      AND unixepoch(o.created_at)<=unixepoch('now')-300 AND unixepoch(o.deadline)>unixepoch('now')
+      AND NOT EXISTS (SELECT 1 FROM outbox WHERE id='lease:'||l.id||':repair-pending');")" || return 1
+  while IFS='|' read -r id ticket; do
+    [[ -n "$id" && -n "$ticket" ]] || continue
+    lease_sql "$(lease_outbox_sql "lease:$id:repair-pending" "$id" train_alert ticket "$ticket" \
+      "⚠ 发布失败（$id）：原会话 5 分钟内未确认接收，后台仍在重试。此提示不代表已接手，请勿重复发车。")" || return 1
+  done <<<"$rows"
+}
+
 deliver_outbox() {
   local rows id tid kind tkind target body attempts filter="" limit=20 phase="${1:-}"
   if [[ "${1:-}" == ready-session ]]; then
     # Only immutable completion actions. Do not replay PR alerts before rechecking CI.
-    filter="AND kind='satisfied' AND target_kind='session'"
+    filter="AND kind IN ('failed','satisfied') AND target_kind='session'"
     limit=4
   else
     lease_expire_stale_pending_alerts "" 0
@@ -1529,7 +1630,7 @@ deliver_outbox() {
       for id in "$@"; do filter+=" AND id<>'$(lease_q "$id")'"; done
     fi
   fi
-  rows="$(lease_sql "SELECT id FROM outbox WHERE status='pending' $filter AND next_attempt_at <= strftime('%Y-%m-%dT%H:%M:%SZ','now') ORDER BY created_at LIMIT $limit;")"
+  rows="$(lease_sql "SELECT id FROM outbox WHERE status='pending' $filter AND next_attempt_at <= strftime('%Y-%m-%dT%H:%M:%SZ','now') ORDER BY kind='failed' DESC, created_at LIMIT $limit;")"
   [[ -n "$rows" ]] || return 0
   while read -r id; do
     [[ -n "$id" ]] || continue
@@ -1720,7 +1821,10 @@ main() {
   if [[ "$(lease_sql "SELECT 1 FROM lease WHERE resource='$RESOURCE' AND status='registered' LIMIT 1;")" == 1 ]]; then
     settle_rides
   fi
+  # Do not gate failure delivery on a network check, capacity, policy, or today's tip.
+  notify_train_failures
   deliver_outbox ready-session
+  report_pending_failures || wlog "failed callback ticket notice deferred"
   resolve_pr_leases || wlog "resolve_pr_leases 异常(下 tick 重试)"
   expire_and_alert
   settle_rides

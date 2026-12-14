@@ -12,6 +12,16 @@ export const SHELL_INVOKE_CHANNELS = Object.freeze({
   localSettings: 'openclaude:shell-local-settings',
 })
 
+export const UPDATE_ACTIONS = Object.freeze([
+  'check',
+  'download',
+  'cancel-download',
+  'install',
+  'reveal-download',
+  'open-download',
+])
+const UPDATE_ACTION_SET = new Set(UPDATE_ACTIONS)
+
 export const LOCAL_STATUS_CHANNEL = 'clarvy:local-status'
 
 export const SHELL_ORIGIN = 'app://aurora-shell'
@@ -69,6 +79,14 @@ export function parseShellCommand(payload) {
     return null
   }
   return { type: 'show-download', id: payload.id }
+}
+
+export function parseUpdateAction(payload) {
+  if (!isPlainRecord(payload) || typeof payload.action !== 'string') return null
+  const keys = Object.keys(payload)
+  if (keys.length !== 1 || keys[0] !== 'action') return null
+  if (!UPDATE_ACTION_SET.has(payload.action)) return null
+  return { action: payload.action }
 }
 
 export function parseLocalHostCommand(payload) {

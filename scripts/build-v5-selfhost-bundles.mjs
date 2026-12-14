@@ -26,7 +26,7 @@ import {
   statSync,
   writeFileSync,
 } from 'node:fs'
-import { builtinModules, createRequire } from 'node:module'
+import { builtinModules, createRequire, SourceMap } from 'node:module'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 
@@ -892,7 +892,28 @@ function makeDaemonWrapperSource(targetImportPath, exportFnName, tag) {
   ].join('\n')
 }
 
-function verifyNoUnsafeDynamicImports(filePath) {
+// Failure-only attribution. Do not publish source maps or add work to healthy builds.
+// Trust a single mapped import only if the diagnostic build is byte-identical.
+async function importLocation(esbuild, options, source, hit) {
+  const { outputFiles } = await esbuild.build({
+    ...options, write: false, sourcemap: 'external', sourcesContent: false,
+  })
+  if (outputFiles.find(f => f.path === options.outfile)?.text !== source) return
+  const map = outputFiles.find(f => f.path === options.outfile + '.map')
+  const line = source.split('\n')[hit.line - 1]
+  const matches = [...line.matchAll(/\bimport\s*\(/g)]
+  if (!map || matches.length !== 1) return
+  const entry = new SourceMap(JSON.parse(map.text)).findEntry(hit.line - 1, matches[0].index)
+  if (!entry.originalSource || !Number.isInteger(entry.originalLine)) return
+  const file = path.resolve(path.dirname(map.path), entry.originalSource)
+  const rel = path.relative(options.absWorkingDir, file)
+  if (/^packages\/(?:[\w-]+\/)+[\w.-]+\.[cm]?[jt]sx?$/.test(rel)) {
+    return `${rel}:${entry.originalLine + 1}`
+  }
+}
+
+async function verifyNoUnsafeDynamicImports(esbuild, options) {
+  const filePath = options.outfile
   const source = readFileSync(filePath, 'utf8')
   const hits = findUnsafeDynamicImports(source)
   if (hits.length > 0) {
@@ -900,9 +921,13 @@ function verifyNoUnsafeDynamicImports(filePath) {
       .slice(0, 10)
       .map((h) => `line ${h.line} [${h.reason}]: import(${h.expression})`)
       .join('; ')
-    throw new Error(
+    const error = new Error(
       `unsafe unbundled dynamic import(s) in ${filePath} (plain Node cannot import .ts or unresolved dynamic paths; use static ESM import so esbuild bundles it): ${detail}`,
     )
+    if (hits.length === 1) {
+      error.hostImport = await importLocation(esbuild, options, source, hits[0]).catch(() => undefined)
+    }
+    throw error
   }
 }
 
@@ -933,6 +958,8 @@ export async function buildSelfhostBundles(rawStageDir = process.cwd(), opts = {
   const preserveImportMetaFiles = new Set(['packages/cli/src/index.ts'])
 
   const sharedOptions = {
+    // Compile out container-only hot imports; still scan every emitted daemon.
+    define: { __OC_SELFHOST_DAEMON__: 'true' },
     bundle: true,
     platform: 'node',
     format: 'esm',
@@ -1022,7 +1049,7 @@ export async function buildSelfhostBundles(rawStageDir = process.cwd(), opts = {
         throw new Error(`esbuild ${t.name} produced empty output: ${t.outfile}`)
       }
       verifyNodeSyntax(t.outfile)
-      verifyNoUnsafeDynamicImports(t.outfile)
+      await verifyNoUnsafeDynamicImports(esbuild, t.options)
       return {
         name: t.name,
         outfile: t.outfile,
@@ -1093,6 +1120,10 @@ if (isCliEntrypoint()) {
   const stageArg = process.argv[2] ?? process.cwd()
   buildSelfhostBundles(stageArg).catch((err) => {
     console.error('[build-v5-selfhost-bundles] FATAL:', err instanceof Error ? err.message : err)
+    // Separate descriptor: build logs and exception text are never routing instructions.
+    if (process.argv[3] === '--failure-fd3' && err?.hostImport) {
+      writeFileSync(3, err.hostImport)
+    }
     process.exit(1)
   })
 }

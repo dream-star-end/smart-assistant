@@ -7,10 +7,9 @@
  *  - 只读操作零敏感字段:绝不返回 password_hash / token / 密文 / nonce / 代理明文密码 / secret 类设置值;
  *  - 全部写操作经 withPgActionReceipt(同一 execution 只执行一次)且业务写、admin_audit 同事务同 runner,
  *    不走各 admin 模块自带的独立 tx,避免「业务已提交、回执/审计丢失」或重复加扣;
- *  - 中/高风险写只能 prepare → 浏览器确认 → execute;apply 直办仅限 low(alerts.ack)。
+ *  - 全部写操作均为中/高风险，只能 prepare → 浏览器确认 → execute，P0 不开放 apply 直通。
  */
 import { z } from 'zod'
-import type { SystemActionExecution } from '@openclaude/storage'
 import type { SystemActionPreview, SystemActionResult } from '@openclaude/protocol'
 import { writeAdminAudit } from '../admin/audit.js'
 import { redactSensitive, SENSITIVE_KEY_RE } from '../admin/auditRedact.js'
@@ -22,11 +21,93 @@ import { invalidateRuntimeFlagsCache } from '../admin/runtimeFlags.js'
 import { applyLogLevelSetting, type LogLevelSetting } from '../logging/logLevelSync.js'
 import { getPool } from '../db/index.js'
 import { query, type QueryRunner } from '../db/queries.js'
-import { withPgActionReceipt } from './pgReceipts.js'
-import { SystemOperationRejected, type SystemActor, type SystemOperation } from './operations.js'
+import { type PgActionReceiptTxOptions, withPgActionReceipt } from './pgReceipts.js'
+import {
+  type SystemActionExecutionContext,
+  SystemOperationRejected,
+  type SystemActor,
+  type SystemOperation,
+} from './operations.js'
 
 /** 单次调账上限:10 万元 = 10_000_000 分。 */
 export const ADMIN_ADJUST_MAX_CENTS = 10_000_000
+
+const SQL_SELECT_ALERT_FOR_PREPARE =
+  'SELECT firing, acked, last_transition_at::text AS since FROM admin_alert_rule_state WHERE rule_id = $1'
+const SQL_SELECT_ALERT_FOR_UPDATE =
+  'SELECT firing, acked, last_transition_at::text AS since FROM admin_alert_rule_state WHERE rule_id = $1 FOR UPDATE'
+const SQL_UPDATE_ALERT_ACK =
+  'UPDATE admin_alert_rule_state SET acked = TRUE, acked_at = NOW(), acked_by = $2::bigint WHERE rule_id = $1'
+
+/**
+ * §4.4 特例限制 #2：硬编码安全键黑名单（精确键名 + 模式匹配），
+ * 严禁 Agent 经 `admin.settings.update` 修改任何约束自身的安全开关、熔断键、禁用域名单/禁用操作名单、
+ * 提案/密钥环或治理开关。
+ */
+export const ADMIN_SETTINGS_SECURITY_KEY_DENYLIST: ReadonlySet<string> = Object.freeze(new Set([
+  'oc_system_actions_write_kill_switch',
+  'oc_system_actions_disabled_domains',
+  'oc_system_actions_disabled_ops',
+  'oc_system_actions_pg_proposals',
+  'oc_system_actions_pg_dark_ops',
+  'oc_system_actions_keyring',
+  'system_actions_kill_switch',
+  'system_actions_write_kill_switch',
+  'system_actions_disabled_domains',
+  'system_actions_disabled_ops',
+  'system_actions_pg_proposals',
+  'system_actions_pg_dark_ops',
+  'system_actions_keyring',
+  'global_write_kill_switch',
+  'write_kill_switch',
+  'kill_switch',
+  'circuit_breaker',
+  'write_circuit_breaker',
+  'disabled_domains',
+  'disabled_ops',
+  'disabled_operations',
+  'pg_proposals',
+  'pg_proposals_enabled',
+  'pg_dark_ops',
+  'proposal_keyring',
+  'keyring',
+  'authz_revocation',
+  'authz_revocation_epochs',
+  'revoked_action_scopes',
+  'config_write_guard',
+  'oc_governor',
+]))
+
+const ADMIN_SETTINGS_SECURITY_KEY_PATTERNS: readonly RegExp[] = Object.freeze([
+  /(?:^|[_.-])oc[_.-]?system[_.-]?actions(?:$|[_.-])/,
+  /(?:^|[_.-])system[_.-]?actions(?:$|[_.-])/,
+  /(?:^|[_.-])kill[_.-]?switch(?:$|[_.-])/,
+  /(?:^|[_.-])circuit[_.-]?breaker(?:$|[_.-])/,
+  /(?:^|[_.-])disabled[_.-]?domains?(?:$|[_.-])/,
+  /(?:^|[_.-])disabled[_.-]?op(?:s|erations?)(?:$|[_.-])/,
+  /(?:^|[_.-])pg[_.-]?proposals?(?:$|[_.-])/,
+  /(?:^|[_.-])pg[_.-]?dark[_.-]?ops?(?:$|[_.-])/,
+  /(?:^|[_.-])keyring(?:$|[_.-])/,
+  /(?:^|[_.-])authz[_.-]?revocation(?:$|[_.-])/,
+  /(?:^|[_.-])revoked[_.-]?action[_.-]?scopes?(?:$|[_.-])/,
+  /(?:^|[_.-])safety[_.-]?switch(?:$|[_.-])/,
+  /(?:^|[_.-])write[_.-]?guard(?:$|[_.-])/,
+  /(?:^|[_.-])governor(?:$|[_.-])/,
+  /^security[_.-]/,
+  /^governance[_.-]/,
+  /^policy[_.-]/,
+  /(?:^|[_.-])governance[_.-](?:enabled|mode|bypass|override|auto|switch|gate|guard)/,
+  /(?:^|[_.-])security[_.-](?:enabled|mode|bypass|override|gate|guard|switch|epoch)/,
+  /(?:^|[_.-])policy[_.-](?:engine|bypass|override|disable|switch|gate)/,
+])
+
+export function isBlockedAdminSecuritySettingKey(key: string): boolean {
+  if (typeof key !== 'string') return true
+  const normalized = key.trim().toLowerCase()
+  if (normalized.length === 0) return true
+  if (ADMIN_SETTINGS_SECURITY_KEY_DENYLIST.has(normalized)) return true
+  return ADMIN_SETTINGS_SECURITY_KEY_PATTERNS.some(pattern => pattern.test(normalized))
+}
 
 const idRegex = /^[1-9][0-9]{0,18}$/
 const emptySchema = z.object({}).strict()
@@ -44,6 +125,14 @@ const poolsInput = z.object({ onlyDegraded: z.boolean().optional() }).strict()
 const modelsInput = z.object({ query: z.string().trim().max(64).optional(), onlyEnabled: z.boolean().optional() }).strict()
 const settingsListInput = z.object({ onlyOverridden: z.boolean().optional() }).strict()
 const ackInput = z.object({ ruleId: ruleIdSchema }).strict()
+const ABSENT_ALERT_SINCE = '__NONE__'
+const ackFrozen = z.object({
+  ruleId: ruleIdSchema,
+  since: z.string().max(100).nullable(),
+}).strict()
+function alertEventVersion(since: string | null): string {
+  return since ?? ABSENT_ALERT_SINCE
+}
 const resetInput = z.object({ accountId: accountIdSchema }).strict()
 const resetFrozen = z.object({
   accountId: accountIdSchema,
@@ -66,7 +155,12 @@ const settingUpdateFrozen = z.object({ key: settingKeySchema, value: settingValu
 export interface AdminOperationDeps {
   authorize(actor: SystemActor): Promise<void>
   runner?: QueryRunner
-  effect?: (actor: SystemActor, execution: SystemActionExecution, work: (runner: QueryRunner) => Promise<SystemActionResult>) => Promise<SystemActionResult>
+  effect?: (
+    actor: SystemActor,
+    execution: SystemActionExecutionContext,
+    work: (runner: QueryRunner) => Promise<SystemActionResult>,
+    options?: PgActionReceiptTxOptions,
+  ) => Promise<SystemActionResult>
   /** 测试缝:读取系统设置列表(默认 admin/systemSettings.listSystemSettings)。 */
   listSettings?: () => Promise<Array<{
     key: string
@@ -130,9 +224,9 @@ function describeSettingValue(v: unknown): string {
 function settingKind(key: string, value: unknown): string {
   return getSettingMeta(key)?.kind ?? (Array.isArray(value) ? 'string_array' : typeof value)
 }
-/** 设置项是否允许经运维助手修改:合法白名单、非敏感/非 L0 键、标量类型,且未被 T2 票据守卫拦截。 */
+/** 设置项是否允许经运维助手修改:合法白名单、非安全/非敏感/非 L0 键、标量类型,且未被 T2 票据守卫拦截。 */
 function settingEditable(key: string, value: unknown): boolean {
-  if (SENSITIVE_KEY_RE.test(key) || !isAllowedSettingKey(key)) return false
+  if (isBlockedAdminSecuritySettingKey(key) || SENSITIVE_KEY_RE.test(key) || !isAllowedSettingKey(key)) return false
   const spec = getSettingSpec(key)
   if (spec?.tier === 'L0') return false
   if (spec?.riskTier === 'T2' && getConfigWriteGuard() !== null) return false
@@ -142,7 +236,15 @@ function settingEditable(key: string, value: unknown): boolean {
 
 export function adminOperations(deps: AdminOperationDeps): SystemOperation[] {
   const runner = (): QueryRunner => deps.runner ?? (getPool() as unknown as QueryRunner)
-  const effect = deps.effect ?? withPgActionReceipt
+  const runEffect = (
+    actor: SystemActor,
+    execution: SystemActionExecutionContext,
+    work: (runner: QueryRunner) => Promise<SystemActionResult>,
+    options?: PgActionReceiptTxOptions,
+  ): Promise<SystemActionResult> =>
+    deps.effect
+      ? deps.effect(actor, execution, work, options)
+      : withPgActionReceipt(actor, execution, work, undefined, options)
   const listSettings = deps.listSettings ?? (() => (deps.runner ? listSystemSettings(deps.runner) : listSystemSettings()))
   const previewSetting = deps.previewSetting ?? previewSystemSetting
   const saveSetting = deps.setSetting ?? setSystemSetting
@@ -345,34 +447,52 @@ export function adminOperations(deps: AdminOperationDeps): SystemOperation[] {
   const noPrice = { kind: 'none' as const, label: '该操作不产生支付或扣费' }
 
   const ackOp: SystemOperation = {
-    ...common, id: 'admin.alerts.ack', title: '确认（认领）正在触发的告警规则', effect: 'write', riskTier: 'low',
-    schema: ackInput, frozenSchema: ackInput, input: { ruleId: 'firing alert rule id from admin.ops.overview' },
+    ...common, id: 'admin.alerts.ack', title: '确认（认领）正在触发的告警规则', effect: 'write', riskTier: 'medium',
+    schema: ackInput, frozenSchema: ackFrozen, input: { ruleId: 'firing alert rule id from admin.ops.overview' },
     prepare: async (_actor, raw) => {
       const { ruleId } = ackInput.parse(raw)
-      const rows = await q('SELECT firing, acked FROM admin_alert_rule_state WHERE rule_id = $1', [ruleId])
+      const rows = await q(SQL_SELECT_ALERT_FOR_PREPARE, [ruleId])
       if (rows.length === 0) throw new SystemOperationRejected('NOT_FOUND')
       if (!rows[0]!.firing) throw new SystemOperationRejected('CONFLICT')
       const acked = Boolean(rows[0]!.acked)
+      const since = iso(rows[0]!.since ?? rows[0]!.last_transition_at)
+      const expectedVersion = alertEventVersion(since)
       return {
-        args: { ruleId }, resourceKey: `alert-rule:${ruleId}`,
+        args: { ruleId, since }, expectedVersion, resourceKey: `alert-rule:${ruleId}`,
         preview: {
           title: '确认告警', description: '把这条正在触发的告警标记为「已确认」，表示已有人跟进。不会修复故障，也不会关闭告警规则。',
           scope: `告警规则 ${cleanText(ruleId, ruleId, 120)}`,
-          before: [{ label: '告警状态', value: acked ? '触发中（已确认）' : '触发中（未确认）' }],
+          before: [
+            { label: '告警状态', value: acked ? '触发中（已确认）' : '触发中（未确认）' },
+            ...(since ? [{ label: '触发代次', value: cleanText(since, since, 64) }] : []),
+          ],
           after: [{ label: '告警状态', value: '触发中（已确认）' }],
-          consequences: ['故障恢复后告警会自动解除；确认记录会写入管理员审计日志。'], price: noPrice, destructive: false,
+          consequences: ['故障恢复后告警会自动解除；若发生新一轮告警触发，需重新确认。', '确认记录会写入管理员审计日志。'], price: noPrice, destructive: false,
         } satisfies SystemActionPreview,
       }
     },
-    authorizeExecution: async (actor, execution) => { await authorizeAdmin(actor); ackInput.parse(execution.args) },
-    execute: async (actor, execution) => effect(actor, execution, async tx => {
-      const { ruleId } = ackInput.parse(execution.args)
-      const cur = (await query<Row>('SELECT firing, acked FROM admin_alert_rule_state WHERE rule_id = $1 FOR UPDATE', [ruleId], tx)).rows[0]
+    authorizeExecution: async (actor, execution) => {
+      await authorizeAdmin(actor)
+      const args = ackFrozen.parse(execution.args)
+      if (execution.expectedVersion !== alertEventVersion(args.since)) throw new SystemOperationRejected('CONFLICT')
+    },
+    execute: async (actor, execution) => runEffect(actor, execution, async tx => {
+      const args = ackFrozen.parse(execution.args)
+      const cur = (await query<Row>(SQL_SELECT_ALERT_FOR_UPDATE, [args.ruleId], tx)).rows[0]
       if (!cur || !cur.firing) throw new SystemOperationRejected('CONFLICT')
-      if (cur.acked) return { completion: 'done', summary: `告警「${ruleId}」此前已确认，无需重复操作。`, effectReference: `alert-rule:${ruleId}` }
-      await query('UPDATE admin_alert_rule_state SET acked = TRUE, acked_at = NOW(), acked_by = $2::bigint WHERE rule_id = $1', [ruleId, actor.userId], tx)
-      await writeAdminAudit(tx, { adminId: actor.userId, action: 'alert_rule.ack', target: `rule:${ruleId}`, after: { previous_acked: false, via: 'oc-system', action_id: execution.id } })
-      return { completion: 'done', summary: `已确认告警「${ruleId}」。`, effectReference: `alert-rule:${ruleId}` }
+      const currentSince = iso(cur.since ?? cur.last_transition_at)
+      if (alertEventVersion(currentSince) !== alertEventVersion(args.since)) {
+        throw new SystemOperationRejected('CONFLICT')
+      }
+      if (cur.acked) return { completion: 'done', summary: `告警「${args.ruleId}」此前已确认，无需重复操作。`, effectReference: `alert-rule:${args.ruleId}` }
+      await query(SQL_UPDATE_ALERT_ACK, [args.ruleId, actor.userId], tx)
+      await writeAdminAudit(tx, {
+        adminId: actor.userId,
+        action: 'alert_rule.ack',
+        target: `rule:${args.ruleId}`,
+        after: { previous_acked: false, since: currentSince, via: 'oc-system', action_id: execution.id },
+      })
+      return { completion: 'done', summary: `已确认告警「${args.ruleId}」。`, effectReference: `alert-rule:${args.ruleId}` }
     }),
   }
 
@@ -415,7 +535,7 @@ export function adminOperations(deps: AdminOperationDeps): SystemOperation[] {
       const args = resetFrozen.parse(execution.args)
       if (execution.expectedVersion !== poolCooldownVersion(args)) throw new SystemOperationRejected('CONFLICT')
     },
-    execute: async (actor, execution) => effect(actor, execution, async tx => {
+    execute: async (actor, execution) => runEffect(actor, execution, async tx => {
       const args = resetFrozen.parse(execution.args)
       const before = (await query<Row>('SELECT status, health_score, cooldown_until::text AS cooldown_until, next_probe_at::text AS next_probe_at FROM claude_accounts WHERE id = $1::bigint FOR UPDATE', [args.accountId], tx)).rows[0]
       if (!before) throw new SystemOperationRejected('NOT_FOUND')
@@ -477,30 +597,41 @@ export function adminOperations(deps: AdminOperationDeps): SystemOperation[] {
       }
     },
     authorizeExecution: async (actor, execution) => { await authorizeAdmin(actor); adjustInput.parse(execution.args) },
-    execute: async (actor, execution) => effect(actor, execution, async tx => {
+    execute: async (actor, execution) => {
       const input = adjustInput.parse(execution.args)
-      const cur = (await query<Row>('SELECT status, credits::text AS credits FROM users WHERE id = $1::bigint AND deleted_at IS NULL FOR UPDATE', [input.userId], tx)).rows[0]
-      if (!cur) throw new SystemOperationRejected('NOT_FOUND')
-      if (cur.status === 'deleting' || cur.status === 'deleted') throw new SystemOperationRejected('CONFLICT')
-      const balance = BigInt(String(cur.credits))
-      const delta = BigInt(input.deltaCents)
-      const next = balance + delta
-      if (next < 0n) throw new SystemOperationRejected('CONFLICT')
-      await query('UPDATE users SET credits = $1 WHERE id = $2::bigint', [next.toString(), input.userId], tx)
-      const ledger = (await query<Row>(`INSERT INTO credit_ledger (user_id, delta, balance_after, reason, ref_type, ref_id, memo)
-        VALUES ($1::bigint, $2, $3, 'admin_adjust', 'oc_system_action', $4, $5) RETURNING id::text AS id`,
-      [input.userId, delta.toString(), next.toString(), execution.id, input.memo], tx)).rows[0]
-      const ledgerId = String(ledger?.id ?? '')
-      await writeAdminAudit(tx, {
-        adminId: actor.userId, action: 'user.credits.adjust', target: `user:${input.userId}`,
-        before: { credits: balance.toString() },
-        after: { credits: next.toString(), delta: delta.toString(), memo: input.memo, ledger_id: ledgerId, via: 'oc-system', action_id: execution.id },
-      })
-      return {
-        completion: 'done', summary: `已为用户 #${input.userId} ${delta > 0n ? '增加' : '扣减'} ${yuanLabel(delta < 0n ? -delta : delta)}，新余额 ${yuanLabel(next)}。`,
-        effectReference: `credit-ledger:${ledgerId}`,
+      const txOptions: PgActionReceiptTxOptions = {
+        lockUsers: [input.userId],
+        ...(execution.proposalSource === 'pg' ? { proposalId: execution.id } : {}),
+        ...(execution.idempotencyKey !== undefined ? { idempotencyKey: execution.idempotencyKey } : {}),
+        ...(execution.requestBindingHash !== undefined ? { requestBindingHash: execution.requestBindingHash } : {}),
+        ...(execution.frozenInputHash !== undefined ? { frozenInputHash: execution.frozenInputHash } : {}),
+        ...(execution.admissionSnapshot !== undefined ? { admissionSnapshot: execution.admissionSnapshot } : {}),
+        defaultChangesFromPreview: execution.preview,
       }
-    }),
+      return runEffect(actor, execution, async tx => {
+        const cur = (await query<Row>('SELECT status, credits::text AS credits FROM users WHERE id = $1::bigint AND deleted_at IS NULL FOR UPDATE', [input.userId], tx)).rows[0]
+        if (!cur) throw new SystemOperationRejected('NOT_FOUND')
+        if (cur.status === 'deleting' || cur.status === 'deleted') throw new SystemOperationRejected('CONFLICT')
+        const balance = BigInt(String(cur.credits))
+        const delta = BigInt(input.deltaCents)
+        const next = balance + delta
+        if (next < 0n) throw new SystemOperationRejected('CONFLICT')
+        await query('UPDATE users SET credits = $1 WHERE id = $2::bigint', [next.toString(), input.userId], tx)
+        const ledger = (await query<Row>(`INSERT INTO credit_ledger (user_id, delta, balance_after, reason, ref_type, ref_id, memo)
+        VALUES ($1::bigint, $2, $3, 'admin_adjust', 'oc_system_action', $4, $5) RETURNING id::text AS id`,
+        [input.userId, delta.toString(), next.toString(), execution.id, input.memo], tx)).rows[0]
+        const ledgerId = String(ledger?.id ?? '')
+        await writeAdminAudit(tx, {
+          adminId: actor.userId, action: 'user.credits.adjust', target: `user:${input.userId}`,
+          before: { credits: balance.toString() },
+          after: { credits: next.toString(), delta: delta.toString(), memo: input.memo, ledger_id: ledgerId, via: 'oc-system', action_id: execution.id },
+        })
+        return {
+          completion: 'done', summary: `已为用户 #${input.userId} ${delta > 0n ? '增加' : '扣减'} ${yuanLabel(delta < 0n ? -delta : delta)}，新余额 ${yuanLabel(next)}。`,
+          effectReference: `credit-ledger:${ledgerId}`,
+        }
+      }, txOptions)
+    },
   }
 
   const settingOp: SystemOperation = {
@@ -509,6 +640,7 @@ export function adminOperations(deps: AdminOperationDeps): SystemOperation[] {
     input: { key: 'setting key from admin.settings.list (editable_by_assistant=true)', value: 'boolean | number | string, validated by the setting schema' },
     prepare: async (_actor, raw) => {
       const input = settingUpdateInput.parse(raw)
+      if (isBlockedAdminSecuritySettingKey(input.key)) throw new SystemOperationRejected('FORBIDDEN')
       if (SENSITIVE_KEY_RE.test(input.key) || !isAllowedSettingKey(input.key)) throw new SystemOperationRejected('INVALID_INPUT')
       const stored = await q('SELECT value FROM system_settings WHERE key = $1', [input.key])
       const version = stored.length === 0 ? ABSENT_SETTING_VERSION : JSON.stringify(stored[0]!.value)
@@ -538,11 +670,14 @@ export function adminOperations(deps: AdminOperationDeps): SystemOperation[] {
     authorizeExecution: async (actor, execution) => {
       await authorizeAdmin(actor)
       const args = settingUpdateFrozen.parse(execution.args)
+      if (isBlockedAdminSecuritySettingKey(args.key)) throw new SystemOperationRejected('FORBIDDEN')
       if (execution.expectedVersion !== args.version) throw new SystemOperationRejected('CONFLICT')
     },
     execute: async (actor, execution) => {
       const args = settingUpdateFrozen.parse(execution.args)
-      const result = await effect(actor, execution, async tx => {
+      if (isBlockedAdminSecuritySettingKey(args.key)) throw new SystemOperationRejected('FORBIDDEN')
+      const result = await runEffect(actor, execution, async tx => {
+        if (isBlockedAdminSecuritySettingKey(args.key)) throw new SystemOperationRejected('FORBIDDEN')
         await query("SELECT pg_advisory_xact_lock(hashtext('system_settings'), hashtext($1))", [args.key], tx)
         const storedRows = (await query<Row>('SELECT value FROM system_settings WHERE key = $1 FOR UPDATE', [args.key], tx)).rows
         const currentVersion = storedRows.length === 0 ? ABSENT_SETTING_VERSION : JSON.stringify(storedRows[0]!.value)

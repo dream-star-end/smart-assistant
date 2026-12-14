@@ -385,6 +385,37 @@ export interface SystemReceiptUiBindings {
   refreshProjects?: (event: SystemReceiptProjectEvent) => void | Promise<void>;
   notifyPluginsChanged?: () => void;
 }
+export type SystemReceiptRefreshCategory =
+  | "session_metadata"
+  | "session_list"
+  | "project"
+  | "preferences"
+  | "notifications"
+  | "plugin";
+
+export function classifySystemReceiptOperation(
+  operationId: string,
+): SystemReceiptRefreshCategory | null {
+  if (SESSION_METADATA_OPERATIONS.has(operationId)) return "session_metadata";
+  if (SESSION_LIST_OPERATIONS.has(operationId)) return "session_list";
+  if (PROJECT_OPERATIONS.has(operationId)) return "project";
+  if (PREFERENCE_OPERATIONS.has(operationId)) return "preferences";
+  if (NOTIFICATION_OPERATIONS.has(operationId)) return "notifications";
+  if (PLUGIN_OPERATIONS.has(operationId)) return "plugin";
+  return null;
+}
+
+/**
+ * W4 §6.4.4 completion predicate: only `state === "succeeded"` with `result.completion === "done"`
+ * qualifies as completed; `accepted`, `awaiting_user`, `unknown`, and non-terminal states never
+ * trigger completion view refreshes.
+ */
+export function isCompletedSystemActionReceipt(
+  receipt: Pick<SystemActionSummary, "state" | "result">,
+): boolean {
+  return receipt.state === "succeeded" && receipt.result?.completion === "done";
+}
+
 /** Loaded with the approval transport, outside the first-screen preload graph. */
 export function createSystemReceiptObserver(input: {
   getClient: () => Promise<
@@ -404,28 +435,20 @@ export function createSystemReceiptObserver(input: {
   const pending = new Map<string, Promise<void>>();
   let tail = Promise.resolve();
   return (receipt, context) => {
-    const isSessionMetadata = SESSION_METADATA_OPERATIONS.has(receipt.operationId);
-    const isSessionList = SESSION_LIST_OPERATIONS.has(receipt.operationId);
-    const isProject = PROJECT_OPERATIONS.has(receipt.operationId);
-    const isPreferences = PREFERENCE_OPERATIONS.has(receipt.operationId);
-    const isNotifications = NOTIFICATION_OPERATIONS.has(receipt.operationId);
-    const isPlugin = PLUGIN_OPERATIONS.has(receipt.operationId);
-    if (
-      (!isPreferences &&
-        !isNotifications &&
-        !isSessionMetadata &&
-        !isSessionList &&
-        !isProject &&
-        !isPlugin) ||
-      receipt.state !== "succeeded" ||
-      completed.has(receipt.id)
-    )
-      return;
+    const category = classifySystemReceiptOperation(receipt.operationId);
+    if (!category || !isCompletedSystemActionReceipt(receipt)) return;
+    try {
+      context.assertCurrent();
+    } catch (error) {
+      return Promise.reject(error);
+    }
+    if (completed.has(receipt.id)) return;
     const existing = pending.get(receipt.id);
     if (existing) return existing;
     const work = tail.then(async () => {
       context.assertCurrent();
-      if (isSessionMetadata) {
+      if (completed.has(receipt.id)) return;
+      if (category === "session_metadata") {
         const reference = receipt.result?.effectReference;
         if (
           typeof reference !== "string" ||
@@ -442,13 +465,13 @@ export function createSystemReceiptObserver(input: {
         apply(metadata);
         context.assertCurrent();
         input.sessionsChanged?.((revision) => revision + 1);
-      } else if (isNotifications) {
+      } else if (category === "notifications") {
         const count = await (await input.getClient()).getInboxUnreadCountSnapshot();
         context.assertCurrent();
         input.currentUi().applyInboxUnreadCount?.(count);
         context.assertCurrent();
         input.inboxChanged((revision) => revision + 1);
-      } else if (isPreferences) {
+      } else if (category === "preferences") {
         if (receipt.operationId === "plugins.toggle") {
           parsePrefixedReference(receipt.result?.effectReference, "plugin:");
         }
@@ -470,10 +493,10 @@ export function createSystemReceiptObserver(input: {
         ui.notifyPluginsChanged?.();
         context.assertCurrent();
         input.preferencesChanged((revision) => revision + 1);
-        if (isPlugin) {
+        if (PLUGIN_OPERATIONS.has(receipt.operationId)) {
           input.pluginsChanged?.((revision) => revision + 1);
         }
-      } else if (isSessionList) {
+      } else if (category === "session_list") {
         const sessionId = parsePrefixedReference(receipt.result?.effectReference, "session:");
         await input.currentUi().refreshSessions?.({
           operationId: receipt.operationId,
@@ -481,7 +504,7 @@ export function createSystemReceiptObserver(input: {
         });
         context.assertCurrent();
         input.sessionsChanged?.((revision) => revision + 1);
-      } else if (isProject) {
+      } else if (category === "project") {
         const projectId = parsePrefixedReference(receipt.result?.effectReference, "project:");
         await input.currentUi().refreshProjects?.({
           operationId: receipt.operationId,
@@ -497,7 +520,7 @@ export function createSystemReceiptObserver(input: {
           context.assertCurrent();
           input.sessionsChanged?.((revision) => revision + 1);
         }
-      } else if (isPlugin) {
+      } else if (category === "plugin") {
         parsePrefixedReference(receipt.result?.effectReference, "remote-mcp:");
         input.currentUi().notifyPluginsChanged?.();
         context.assertCurrent();

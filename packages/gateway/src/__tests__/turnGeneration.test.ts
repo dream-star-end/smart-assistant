@@ -1,0 +1,124 @@
+import * as assert from 'node:assert/strict'
+import { test } from 'node:test'
+import { TurnGenerations, isTurnCore, type TurnCore } from '../session/turnGeneration.js'
+
+const host = { release: 'rel-111111111111', abi: 'a'.repeat(64), boot: '3'.repeat(12), image: 'sha256:' + '4'.repeat(64) }
+const green = { ...host, version: 1, release: 'rel-222222222222', sha256: 'b'.repeat(64) }
+const core: TurnCore = {
+  submit: async () => {},
+  runOneTurnWithRetry: async () => {},
+  _runOneTurn: async () => {},
+}
+
+function fixture() {
+  let raw = JSON.stringify(green)
+  let imports = 0
+  const lane = new TurnGenerations(host, {
+    pointer: async () => raw,
+    load: async () => { imports++; return core },
+  })
+  return { lane, set: (value: unknown) => { raw = JSON.stringify(value) }, imports: () => imports }
+}
+
+function latch() {
+  let open!: () => void
+  const hold = new Promise<void>(resolve => { open = resolve })
+  return { open, hold }
+}
+
+test('old turn, same-session overlap and retries are pinned; unrelated work switches before drain', async () => {
+  const { lane, set, imports } = fixture()
+  const old = latch()
+  const newer = latch()
+  const calls: string[] = []
+  const a = lane.run('a', async module => {
+    assert.equal(module, undefined)
+    calls.push('a:start')
+    await old.hold
+    assert.equal(lane.pinned(), undefined)
+    calls.push('a:finish')
+  })
+  await Promise.all([lane.refresh(), lane.refresh()])
+  assert.equal(lane.serves(green.release), true)
+  assert.equal(lane.serves(host.release), false)
+  assert.equal(imports(), 1)
+  await lane.run('a', async module => { assert.equal(module, undefined) })
+  const b = lane.run('b', async module => {
+    assert.equal(module, core)
+    calls.push('b:start')
+    await newer.hold
+    assert.equal(lane.pinned(), core)
+    calls.push('b:retry')
+  })
+  assert.equal(lane.health().oldCalls, 1)
+  old.open()
+  await a
+  await lane.run('a', async module => { assert.equal(module, core) })
+  set({ disabled: true })
+  await lane.refresh()
+  assert.equal(lane.health().oldCalls, 1)
+  await lane.run('c', async module => { assert.equal(module, undefined) })
+  newer.open()
+  await b
+  assert.deepEqual(calls, ['a:start', 'b:start', 'a:finish', 'b:retry'])
+  assert.equal(lane.health().pinnedSessions, 0)
+  assert.equal(lane.pinned(), undefined)
+})
+
+test('fail closed for incompatible or malformed pointers, never import by an arbitrary name', async () => {
+  const { lane, set, imports } = fixture()
+  for (const patch of [{ version: 2 }, { abi: 'other' }, { boot: 'other' }, { image: 'other' },
+    { release: '../rel-222222222222' }, { sha256: '../../bad' }, { release: host.release }]) {
+    set({ ...green, ...patch })
+    await lane.refresh()
+    assert.equal(lane.health().active, host.release)
+  }
+  assert.equal(imports(), 0)
+  assert.equal(isTurnCore({ submit() {} }), false)
+})
+
+test('a rollback racing a cold import cannot resurrect the candidate', async () => {
+  const loading = latch()
+  const finish = latch()
+  let raw = JSON.stringify(green)
+  const lane = new TurnGenerations(host, {
+    pointer: async () => raw,
+    async load() { loading.open(); await finish.hold; return core },
+  })
+  const pending = lane.refresh()
+  await loading.hold
+  await lane.run('a', async m => { assert.equal(m, undefined) })
+  raw = JSON.stringify({ disabled: true })
+  finish.open()
+  await pending
+  assert.equal(lane.health().active, host.release)
+})
+
+test('broken artifacts never get called, thrown turns are not replayed and pins are released', async () => {
+  for (const load of [async () => ({}), async () => { throw new Error('import failed') }]) {
+    const lane = new TurnGenerations(host, { pointer: async () => JSON.stringify(green), load })
+    await lane.refresh()
+    assert.equal(lane.health().state, 'rejected')
+    assert.equal(lane.serves(green.release), false)
+  }
+  const { lane } = fixture()
+  await lane.refresh()
+  let attempts = 0
+  await assert.rejects(lane.run('b', async () => { attempts++; throw new Error('after dispatch') }), /after dispatch/)
+  assert.equal(attempts, 1)
+  assert.equal(lane.health().pinnedSessions, 0)
+})
+
+test('bound cached modules and permit rollback to a previously seen digest', async () => {
+  const { lane, set } = fixture()
+  await lane.refresh()
+  for (let i = 0; i < 15; i++) {
+    set({ ...green, sha256: i.toString(16).padStart(64, '0') })
+    await lane.refresh()
+  }
+  assert.equal(lane.health().state, 'capacity')
+  assert.equal(lane.health().imports, 12)
+  set(green)
+  await lane.refresh()
+  assert.equal(lane.serves(green.release), true)
+})

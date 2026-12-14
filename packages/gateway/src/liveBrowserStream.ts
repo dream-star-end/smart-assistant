@@ -16,15 +16,18 @@ import { WebSocket, WebSocketServer } from 'ws'
 
 import { LiveBrowserAutoResumeWatcher } from './liveBrowserAutoResume.js'
 
-import { LiveBrowserUpgradeAuthError, type LiveBrowserCdpEndpoint, type LiveBrowserCdpTransport, type VerifiedLiveBrowserUpgrade, defaultConnectCdp, discoverLiveBrowserCdpEndpoint, extractHttpOrigin, readJpegDimensions, resolveLiveBrowserKeyEvent, safePathname, verifyLiveBrowserUpgrade, writeHttpRejection } from './liveBrowserCdpHelpers.js'
+import { LiveBrowserUpgradeAuthError, type LiveBrowserCdpEndpoint, type LiveBrowserCdpTransport, type VerifiedLiveBrowserUpgrade, defaultConnectCdp, discoverLiveBrowserCdpEndpoint, extractHttpOrigin, readPngDimensions, readJpegDimensions, resolveLiveBrowserKeyEvent, safePathname, verifyLiveBrowserUpgrade, writeHttpRejection } from './liveBrowserCdpHelpers.js'
 import { DEFAULT_HUMAN_TAKEOVER_TTL_MS, LiveBrowserError, acquireHumanTakeoverLease, assertLiveBrowserUrlPublic, readActiveHumanTakeoverLease, releaseHumanTakeoverLease, renewHumanTakeoverLease } from './liveBrowserSecurity.js'
 
 export { LiveBrowserUpgradeAuthError, type LiveBrowserCdpEndpoint, type LiveBrowserCdpTransport, type VerifiedLiveBrowserUpgrade, discoverLiveBrowserCdpEndpoint, readJpegDimensions, resolveLiveBrowserKeyEvent, verifyLiveBrowserUpgrade }
 
 const MAX_CONTROL_BYTES = 64 * 1024
-const MAX_BUFFERED_BYTES = 2 * 1024 * 1024
-const MOTION_FRAME_INTERVAL_MS = 70 // ~14 FPS
-const SETTLED_SCREENSHOT_MS = 180
+// Coalesce before a slow receiver accumulates seconds of obsolete frames.
+const MAX_BUFFERED_BYTES = 512 * 1024
+const LIGHT_FRAME_BYTES = 160 * 1024
+const MAX_LOSSLESS_BYTES = 384 * 1024
+const MOTION_FRAME_INTERVAL_MS = 42 // up to ~24 FPS, only for light, uncongested frames
+const SETTLED_SCREENSHOT_MS = 125
 const TAKEOVER_RENEW_INTERVAL_MS = 30_000
 const TAKEOVER_TOUCH_THROTTLE_MS = 10_000
 const ATTACH_POLL_INTERVAL_MS = 1_500
@@ -117,6 +120,9 @@ class LiveBrowserStreamSession {
   private lastAgentBusy = false
   private frameSeq = 0
   private lastMotionSentAt = 0
+  private lastMotion: { jpeg: Buffer; navGen: number } | null = null
+  private lastStillAt = 0
+  private lossyUntil = 0
   private lastLeaseRenewAt = 0
   private pendingMotion: { buf: Buffer; seq: number; navGen: number } | null = null
   private pendingBinary: { buf: Buffer; settled: boolean; seq: number; navGen: number } | null = null
@@ -502,6 +508,8 @@ class LiveBrowserStreamSession {
     this.activeTargetId = targetId
     this.pageSessionId = sessionId
     this.navGen += 1
+    this.lossyUntil = 0
+    this.lastStillAt = 0
     this.dialog = null
 
     const target = this.targets.find((t) => t.targetId === targetId)
@@ -635,6 +643,7 @@ class LiveBrowserStreamSession {
       this.cdp = null
     }
     this.pageSessionId = null
+    this.lastMotion = null
     this.activeTargetId = null
     this.targets = []
     this.dialog = null
@@ -849,10 +858,18 @@ class LiveBrowserStreamSession {
   }
 
   private handleScreencastPayload(jpeg: Buffer): void {
+    // Identical CDP repaints (including screenshot echoes) must not undo a sharp still.
+    // Keep at most one small JPEG and never deduplicate across navigations.
+    if (this.lastMotion?.navGen === this.navGen && this.lastMotion.jpeg.equals(jpeg)) return
+    const light = jpeg.length <= LIGHT_FRAME_BYTES
+    this.lastMotion = light ? { jpeg, navGen: this.navGen } : null
+    // Agent scrolling and lazy rendering can finish without any client input / load event.
+    this.scheduleSettledScreenshot(true)
     // P1 #14 + R2 #4: assign monotonic seq and snapshot navGen at capture/receipt time.
     const seq = this.allocateFrameSeq()
     const navGen = this.navGen & 0xffff
-    const interval = this.deps.motionIntervalMs ?? MOTION_FRAME_INTERVAL_MS
+    const interval = this.deps.motionIntervalMs ??
+      (this.ws.bufferedAmount >= LIGHT_FRAME_BYTES ? 100 : light ? MOTION_FRAME_INTERVAL_MS : 70)
     const now = this.now()
     const wait = interval - (now - this.lastMotionSentAt)
     if (wait <= 0) {
@@ -877,9 +894,11 @@ class LiveBrowserStreamSession {
     }, wait)
   }
 
-  private scheduleSettledScreenshot(): void {
+  private scheduleSettledScreenshot(passive = false): void {
     if (this.settledTimer) clearTimeout(this.settledTimer)
-    const delay = this.deps.settledDelayMs ?? SETTLED_SCREENSHOT_MS
+    const quiet = this.deps.settledDelayMs ?? SETTLED_SCREENSHOT_MS
+    // Don't repeatedly encode expensive stills for a blinking caret or an intermittent animation.
+    const delay = passive && this.lastStillAt ? Math.max(quiet, 600 - (this.now() - this.lastStillAt)) : quiet
     this.settledTimer = setTimeout(() => {
       this.settledTimer = null
       void this.captureSettledScreenshot()
@@ -897,24 +916,36 @@ class LiveBrowserStreamSession {
     const expectedNavGen = this.navGen
     const cdp = this.cdp
     const sid = this.pageSessionId
+    // Reserve ordering before the RPC: an old, slow still must never replace a newer scroll.
+    const seq = this.allocateFrameSeq()
+    const current = () => this.isAlive(expectedGen) && this.cdp === cdp && this.pageSessionId === sid &&
+      this.activeTargetId === expectedTargetId && this.navGen === expectedNavGen && this.frameSeq === seq
+    const capture = async (params: Record<string, unknown>) => {
+      const res = (await cdp.send('Page.captureScreenshot', params, sid)) as { data?: unknown }
+      return current() && typeof res?.data === 'string' && res.data ? Buffer.from(res.data, 'base64') : null
+    }
     this.screenshotInFlight = true
+    this.lastStillAt = this.now()
     try {
-      const res = (await cdp.send(
-        'Page.captureScreenshot',
-        { format: 'jpeg', quality: 82 },
-        sid,
-      )) as { data?: unknown }
-      // P1 #14: drop stale settled screenshot if target/navigation/session changed while in flight.
-      if (
-        !this.isAlive(expectedGen) ||
-        this.activeTargetId !== expectedTargetId ||
-        this.navGen !== expectedNavGen
-      ) {
-        return
+      // Lossless for small text-heavy viewports; constrain *both* encoding work and wire bytes.
+      const pixels = this.viewport.width * this.viewport.height * (this.viewport.deviceScaleFactor ?? 1) ** 2
+      const light = this.lastMotion?.navGen === expectedNavGen && pixels <= 1_440_000
+      const congested = this.ws.bufferedAmount >= LIGHT_FRAME_BYTES
+      let still: Buffer | null = null
+      if (light && !congested && this.now() >= this.lossyUntil) {
+        still = await capture({ format: 'png' }).catch(() => null)
+        if (!current()) return
+        if (!still || still.length > MAX_LOSSLESS_BYTES || !readPngDimensions(still)) {
+          // Avoid probing a photo-heavy page again on every pause.
+          this.lossyUntil = this.now() + 15_000
+          still = null
+        }
       }
-      if (typeof res?.data === 'string' && res.data.length > 0) {
-        const seq = this.allocateFrameSeq()
-        this.queueBinary(Buffer.from(res.data, 'base64'), true, seq, expectedNavGen & 0xffff)
+      if (!still) {
+        still = await capture({ format: 'jpeg', quality: congested ? 78 : pixels > 1_440_000 ? 84 : 90 })
+      }
+      if (still && current()) {
+        this.queueBinary(still, true, seq, expectedNavGen & 0xffff)
       }
     } catch {
       // Best-effort settled frame.
@@ -928,7 +959,7 @@ class LiveBrowserStreamSession {
   }
 
   private queueBinary(buf: Buffer, settled: boolean, seq: number, navGen: number): void {
-    if (this.closed || this.ws.readyState !== WebSocket.OPEN) return
+    if (this.closed || this.ws.readyState !== WebSocket.OPEN || navGen !== (this.navGen & 0xffff)) return
     if (this.ws.bufferedAmount >= MAX_BUFFERED_BYTES) {
       if (!this.pendingBinary || seq > this.pendingBinary.seq) {
         this.pendingBinary = { buf, settled, seq, navGen }
@@ -948,17 +979,19 @@ class LiveBrowserStreamSession {
   }
 
   private sendBinaryNow(buf: Buffer, settled: boolean, seq: number, navGen: number): void {
+    if (!this.pageSessionId || navGen !== (this.navGen & 0xffff)) return
     if (buf.byteLength + LIVE_BROWSER_BINARY_HEADER_BYTES > LIVE_BROWSER_MAX_BINARY_FRAME_BYTES) {
       return
     }
-    const dims = readJpegDimensions(buf)
+    const png = settled ? readPngDimensions(buf) : null
+    const dims = png ?? readJpegDimensions(buf)
     const width = dims?.width ?? this.viewport.width
     const height = dims?.height ?? this.viewport.height
     const packet = encodeLiveBrowserFrame({
       seq,
       width: clampNum(width, 1, 65_535),
       height: clampNum(height, 1, 65_535),
-      format: 'jpeg',
+      format: png ? 'png' : 'jpeg',
       settled,
       navGen,
       payload: buf,

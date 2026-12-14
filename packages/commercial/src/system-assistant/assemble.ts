@@ -8,10 +8,16 @@ import { accountAndDevApiOperations } from './accountAndDevApiOperations.js'
 import { adminOperations } from './adminOperations.js'
 import { feedbackOperations } from './feedbackOperations.js'
 import { makeInternalSystemActionsHandler } from './internalHttp.js'
+import { wrapLegacyWriteOperations } from './legacyWriteAdapter.js'
 import { marketplaceReadOperations } from './marketplaceReadOperations.js'
 import { modelReadOperations, type SystemModelReadSources } from './modelReadOperations.js'
 import { notificationOperations } from './notificationOperations.js'
-import { SystemOperationRegistry, SystemOperationRejected, type SystemActor } from './operations.js'
+import {
+  type SystemActor,
+  type SystemOperation,
+  SystemOperationRegistry,
+  SystemOperationRejected,
+} from './operations.js'
 import { type OrgMultiActiveAlertEvent, orgReadOperations } from './orgReadOperations.js'
 import type { SystemActionFlavor, UnknownP1AlertEvent } from './pgProposalStore.js'
 import { pluginOperations } from './pluginOperations.js'
@@ -25,7 +31,10 @@ import { openSystemActionsRuntime } from './runtime.js'
 import { sessionMetadataOperations } from './sessionMetadataOperations.js'
 import { sessionWriteOperations } from './sessionWriteOperations.js'
 import { stateReadOperations, type SystemStateReadSources } from './stateReadOperations.js'
-import type { SystemActionWriteControls } from './writeControls.js'
+import {
+  resolveSystemActionWriteControls,
+  type SystemActionWriteControls,
+} from './writeControls.js'
 
 export function makeAuthorizeSystemActor(runner: QueryRunner): (actor: SystemActor) => Promise<void> {
   return async actor => {
@@ -33,6 +42,62 @@ export function makeAuthorizeSystemActor(runner: QueryRunner): (actor: SystemAct
     const current = await runner.query<{ role: string }>("SELECT role FROM users WHERE id=$1::bigint AND status='active' AND deleted_at IS NULL", [actor.userId])
     if (current.rows.length !== 1 || current.rows[0]?.role !== actor.role) throw new SystemOperationRejected('FORBIDDEN')
   }
+}
+
+export interface AssembleSystemOperationsDeps {
+  runner: QueryRunner
+  modelReads?: SystemModelReadSources
+  stateReads?: SystemStateReadSources
+  pluginRuntime?: Pick<PluginRuntimeFacade, 'management'>
+  isSelfhost?: boolean
+  onSessionsDeleted?: (owner: string, sessionIds: readonly string[]) => void
+  privacySupported(userId: string): Promise<boolean>
+  pool?: Pick<Pool, 'connect' | 'query'>
+  env?: NodeJS.ProcessEnv
+  writeControls?: SystemActionWriteControls
+  flavor?: SystemActionFlavor
+  onMultiActiveOrgsAlert?: (event: OrgMultiActiveAlertEvent) => void
+}
+
+/**
+ * Assemble all 53 system operations with all 23 writes protected by the P0 v2.1 public security gate:
+ * - 3 native `WriteCapabilitySpec` writes (`preferences.update`, `notifications.read-all`, `mcp.remote.create`)
+ * - 20 legacy writes wrapped via `wrapLegacyWriteOperations` (`wrappedByLegacyWriteGate: true`, riskTier >= `'medium'`).
+ */
+export function assembleSystemOperations(deps: AssembleSystemOperationsDeps): SystemOperation[] {
+  const authorize = makeAuthorizeSystemActor(deps.runner)
+  const pgSessionsReady = deps.stateReads?.sessions !== undefined
+  const defaultPool =
+    isPoolLike(deps.runner) && typeof (deps.runner as { query?: unknown }).query === 'function'
+      ? (deps.runner as unknown as Pick<Pool, 'connect' | 'query'>)
+      : undefined
+  const effectivePool = deps.pool ?? defaultPool
+  const effectiveFlavor: SystemActionFlavor =
+    deps.flavor ?? (deps.isSelfhost === false ? 'prod' : 'dogfood')
+  const writeControls = deps.writeControls ?? resolveSystemActionWriteControls(deps.env ?? process.env)
+
+  const rawOperations: SystemOperation[] = [
+    ...preferenceOperations({ authorize, runner: deps.runner, privacySupported: deps.privacySupported }),
+    ...systemReadOperations({ authorize, runner: deps.runner }),
+    ...notificationOperations({ authorize }),
+    ...sessionMetadataOperations({ authorize, pgSessionsReady }),
+    ...sessionWriteOperations({ authorize, pgSessionsReady, runner: deps.runner, modelReads: deps.modelReads, onSessionsDeleted: deps.onSessionsDeleted }),
+    ...projectWriteOperations({ authorize, pgSessionsReady, runner: deps.runner }),
+    ...feedbackOperations({ authorize }),
+    ...pluginOperations({ authorize, pluginRuntime: deps.pluginRuntime }),
+    ...remoteMcpOperations({ authorize, runner: deps.runner }),
+    ...accountAndDevApiOperations({ authorize, runner: deps.runner, isSelfhost: deps.isSelfhost }),
+    ...orgReadOperations({ authorize, runner: deps.runner, pool: effectivePool, onMultiActiveOrgsAlert: deps.onMultiActiveOrgsAlert }),
+    ...adminOperations({ authorize, runner: deps.runner }),
+    ...marketplaceReadOperations({ authorize, runner: deps.runner }),
+    ...modelReadOperations({ authorize, sources: deps.modelReads }),
+    ...stateReadOperations({ authorize, sources: deps.stateReads }),
+  ]
+
+  return wrapLegacyWriteOperations(rawOperations, {
+    flavor: effectiveFlavor,
+    writeControls,
+  })
 }
 
 export function assembleSystemActions(deps: {
@@ -55,35 +120,25 @@ export function assembleSystemActions(deps: {
   onUnknownP1Alert?: (ev: UnknownP1AlertEvent) => void
   onMultiActiveOrgsAlert?: (event: OrgMultiActiveAlertEvent) => void
 }) {
-  const authorize = makeAuthorizeSystemActor(deps.runner)
-  const pgSessionsReady = deps.stateReads?.sessions !== undefined
   const defaultPool =
     isPoolLike(deps.runner) && typeof (deps.runner as { query?: unknown }).query === 'function'
       ? (deps.runner as unknown as Pick<Pool, 'connect' | 'query'>)
       : undefined
   const effectivePool = deps.pool ?? defaultPool
-  const registry = new SystemOperationRegistry([
-    ...preferenceOperations({ authorize, runner: deps.runner, privacySupported: deps.privacySupported }),
-    ...systemReadOperations({ authorize, runner: deps.runner }),
-    ...notificationOperations({ authorize }),
-    ...sessionMetadataOperations({ authorize, pgSessionsReady }),
-    ...sessionWriteOperations({ authorize, pgSessionsReady, runner: deps.runner, modelReads: deps.modelReads, onSessionsDeleted: deps.onSessionsDeleted }),
-    ...projectWriteOperations({ authorize, pgSessionsReady, runner: deps.runner }),
-    ...feedbackOperations({ authorize }),
-    ...pluginOperations({ authorize, pluginRuntime: deps.pluginRuntime }),
-    ...remoteMcpOperations({ authorize, runner: deps.runner }),
-    ...accountAndDevApiOperations({ authorize, runner: deps.runner, isSelfhost: deps.isSelfhost }),
-    ...orgReadOperations({ authorize, runner: deps.runner, pool: effectivePool, onMultiActiveOrgsAlert: deps.onMultiActiveOrgsAlert }),
-    ...adminOperations({ authorize, runner: deps.runner }),
-    ...marketplaceReadOperations({ authorize, runner: deps.runner }),
-    ...modelReadOperations({ authorize, sources: deps.modelReads }),
-    ...stateReadOperations({ authorize, sources: deps.stateReads }),
-  ])
   const effectiveFlavor: SystemActionFlavor | undefined =
     deps.flavor ?? (deps.isSelfhost === undefined ? undefined : deps.isSelfhost ? 'dogfood' : 'prod')
+  const writeControls = deps.writeControls ?? resolveSystemActionWriteControls(deps.env ?? process.env)
+  const operations = assembleSystemOperations({
+    ...deps,
+    ...(effectivePool ? { pool: effectivePool } : {}),
+    ...(effectiveFlavor ? { flavor: effectiveFlavor } : {}),
+    writeControls,
+  })
+  const registry = new SystemOperationRegistry(operations)
   const runtime = openSystemActionsRuntime({
     ...deps,
     registry,
+    writeControls,
     ...(effectivePool ? { pool: effectivePool } : {}),
     ...(effectiveFlavor ? { flavor: effectiveFlavor } : {}),
   })

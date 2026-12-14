@@ -224,6 +224,12 @@ ln -sfn "$TMP/rel-rr" "$MASTER_LIVE_LINK"
 export OC_REMOTE_RELAY_READY_TIMEOUT_SEC=1
 export OC_REMOTE_RELAY_READY_POLL_SEC=0.05
 
+export V5_ENV="$TMP/test.env"
+RR_INVOCATION=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+rr_fixture_env() {
+  printf 'OC_RUNTIME_RELEASE=/var/lib/openclaude-v5-selfhost/runtime-releases/rel-%s\nOTHER=%s\n' "$1" "$2" >"$V5_ENV"
+}
+rr_fixture_env 111111111111 initial
 RR_STATE_DIR="$TMP/rr-state"
 mkdir -p "$RR_STATE_DIR"
 printf 'inactive\n' >"$RR_STATE_DIR/A"
@@ -238,6 +244,12 @@ systemctl() {
   local cmd="$1"; shift
   printf 'SYS:%s %s\n' "$cmd" "$*" >>"$TMP/rr.trace"
   case "$cmd" in
+    show)
+      case "$2" in
+        InvocationID) echo "$RR_INVOCATION" ;;
+        MainPID) echo 123 ;;
+        ActiveEnterTimestamp) echo @1700000000 ;;
+      esac ;;
     is-active)
       local u="$1" st
       if [[ "$u" == *"@A.service" ]]; then st="$(cat "$RR_STATE_DIR/A")"
@@ -356,6 +368,40 @@ if remote_relay_slot_flip; then
 else
   fail "flip none->A failed"
 fi
+
+# Real none -> A promotion above must have attested this exact invocation.
+# Simulate the next joint write, with an env mtime newer than slot startup.
+export V5_SKIP_PROC_ROOT="$TMP/proc"
+mkdir -p "$TMP/proc/123"
+ln -s "$TMP/rel-rr" "$TMP/proc/123/cwd"
+printf '%064d\n' 1 >"$TMP/rel-rr/.remote-relay-hash"
+rr_fixture_env 222222222222 initial
+if v5_selfhost_should_skip_remote_relay_flip; then
+  pass "same relay and launch env, new runtime mount: no additional drain"
+else
+  fail "tuple-only env rewrite caused unnecessary relay flip"
+fi
+if grep -q initial "$V5_REMOTE_RELAY_STATE_FILE.env-proof" || [[ "$(stat -c %a "$V5_REMOTE_RELAY_STATE_FILE.env-proof")" != 600 ]]; then
+  fail "receipt leaked env or has unsafe mode"
+fi
+rr_fixture_env 222222222222 changed
+if v5_selfhost_should_skip_remote_relay_flip; then fail "real env change skipped"; fi
+rr_fixture_env 222222222222 initial
+if RR_INVOCATION=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb v5_selfhost_should_skip_remote_relay_flip; then fail "restarted service reused old attestation"; fi
+if OC_V5_FORCE_RESTART_RELAY=1 v5_selfhost_should_skip_remote_relay_flip; then fail "forced restart was skipped"; fi
+if HOTCFG_SAGA_ROLLING_BACK=1 v5_selfhost_should_skip_remote_relay_flip; then fail "rollback was skipped"; fi
+stamp="$(v5_relay_env_stamp)"
+rr_fixture_env 333333333333 initial
+if v5_relay_env_proof record "$(remote_relay_slot_unit A)" "$stamp"; then fail "env changed while starting"; fi
+printf 'OTHER=additional\n' >>"$V5_ENV"
+if v5_relay_env_stamp >/dev/null; then fail "duplicate env assignment accepted"; fi
+rr_fixture_env bad initial
+if v5_relay_env_stamp >/dev/null; then fail "unexpected runtime path accepted"; fi
+rr_fixture_env 111111111111 initial
+rm -f "$V5_REMOTE_RELAY_STATE_FILE.env-proof"
+if v5_selfhost_should_skip_remote_relay_flip; then fail "missing receipt accepted after env rewrite"; fi
+rm -f "$TMP/rel-rr/.remote-relay-hash"
+unset V5_SKIP_PROC_ROOT
 
 : >"$TMP/rr.trace"
 if remote_relay_slot_flip; then

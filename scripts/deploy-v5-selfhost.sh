@@ -3148,6 +3148,10 @@ cmd_cutover() {
     || cutover_clog "  ⚠ 看护同步失败(仅告警,不回滚;--smoke 会因看护漂移失败)"
   fi
   if [[ "${CUTOVER_ROLLBACK:-0}" != 1 ]] && declare -F v5_selfhost_post_committed_sync_referee >/dev/null 2>&1; then v5_selfhost_post_committed_sync_referee "$rel" "$head" || cutover_clog "  ⚠ 外置裁判刷新失败(仅告警,不回滚)"; fi
+  # Publish only the committed tuple, including rollback. Missing or incompatible
+  # turn code keeps the existing single-writer container on its boot version.
+  ( source "$SCRIPT_DIR/lib/v5-selfhost-turn-rollout.sh" && selfhost_turn_publish "$V5_ENV" ) \
+    || cutover_clog "  ⚠ 回合代码预热未通过，继续走原有容器排空路径"
   local remote_v4_sync_cfg="${REMOTE_V4_SYNC_CONFIG:-/etc/openclaude/remote-v4-sync-nodes.json}"
   if [[ -f "$rel/scripts/agent-remote/sync-v4-nodes.py" && -f "$remote_v4_sync_cfg" ]]; then
     # The controller and its installer import Python modules from this sealed

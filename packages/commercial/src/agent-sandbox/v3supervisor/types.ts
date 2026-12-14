@@ -152,6 +152,8 @@ export interface ResolvedCcbBaselineMounts {
 export interface V3SupervisorDeps {
   /** Only the verified V5 selfhost bootstrap enables local admin memory.low. */
   protectLocalAdminChat?: boolean;
+  /** Verified selfhost only; never inherited by remote or synthetic containers. */
+  localTurnRollout?: boolean;
   /** Personal test-only fresh container lane; omitted entirely while OFF. */
   cc5?: RemoteLaneRuntimePort;
   docker: Docker;

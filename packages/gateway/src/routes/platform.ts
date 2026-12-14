@@ -30,6 +30,7 @@ import type { SessionRegistryPort } from '../contracts/sessionRegistryPort.js'
 import type { GatewayDeps } from '../gatewayTypes.js'
 import type { Logger } from '../logger.js'
 import type { RunLog } from '../runLog.js'
+import { turnRuntime } from '../session/turnGeneration.js'
 import { RuntimeRecycleDrainCoordinator } from '../runtimeRecycleDrain.js'
 import { OFFICE_PREVIEW_INTERNAL_ROUTES } from './officePreviewRoute.js'
 import { SWARM_COMMAND_INTERNAL_ROUTES } from './swarmCommandRoute.js'
@@ -144,6 +145,15 @@ export const PLATFORM_ROUTES: readonly HttpRoute<PlatformRoutesIo>[] = [
         io.sendJson(res, 401, { error: 'unauthorized' })
         return true
       }
+      // An attested new core can service the foreground request without a
+      // cold start. The background two-phase retire must never short-circuit.
+      const target = req.headers['x-openclaude-turn-target']
+      if (typeof target === 'string' && !req.headers['x-openclaude-drain-owner']
+        && !req.headers['x-openclaude-drain-mode'] && !url.searchParams.has('owner')
+        && !url.searchParams.has('mode') && turnRuntime()?.serves(target)) {
+        io.sendJson(res, 409, { ok: false, reason: 'turn_runtime_ready' })
+        return true
+      }
       const ttlMs = 10_000
       let coordinator = io._runtimeRecycleDrainCoordinator
       if (coordinator === null) {
@@ -166,7 +176,9 @@ export const PLATFORM_ROUTES: readonly HttpRoute<PlatformRoutesIo>[] = [
           isSessionDrainActive: (now) => io.sessions.isRuntimeRecycleDraining(now),
           releaseSessionDrain: () => io.sessions.releaseRuntimeRecycleDrain(),
           retireSessionDrain: () => io.sessions.retireRuntimeRecycleDrain(),
-          activeIngress: () => io._runtimeRecycleIngressActive,
+          // Include direct/cron submits already pinned but still awaiting
+          // identity preparation, before the session active counter is set.
+          activeIngress: () => Math.max(io._runtimeRecycleIngressActive, turnRuntime()?.health().pinnedSessions ?? 0),
           countDurableRunning: () => countRuntimeRecycleUnsafeTurnDispatches(),
           ...(isDelegateCutoverEffective()
             ? {

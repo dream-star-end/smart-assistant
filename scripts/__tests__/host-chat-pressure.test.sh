@@ -247,3 +247,54 @@ wait "$hp"; wait "$mp"
 [[ "$(sort "$root/joint-order" | tr '\n' ' ')" == 'heavy medium ' ]]
 ! compgen -G "$root/slots/*.wait.*" >/dev/null
 echo 'PASS: shared 7/4/2 decisions, detached peer, simultaneous release, no leaked waiters'
+
+# OCV5-1284: one ordinary second cannot cover these two successive reservations.
+# Keep one connection, job and FIFO position per caller, including non-heads.
+sample 8000 2900 0 0
+export OC_HOST_WAIT_TIMEOUT_SEC=1 OC_HOST_RELEASE_GRACE_SEC=8
+sql "UPDATE train SET status='building';"
+enqueue() {
+  OC_HOST_CLASS=heavy QUEUE_KEY="$1" SSH_ORIGINAL_COMMAND='echo "$QUEUE_KEY" >>"$TEST_DIR/served"' \
+    "$gate" 2>"$root/$1.err" &
+  waiter=$!
+}
+enqueue head; a=$waiter; wait_match tickets 1
+enqueue cancel; b=$waiter; wait_match tickets 2
+enqueue last; c=$waiter; wait_match tickets 3
+initial=("$root"/slots/heavy.wait.*)
+sleep .75
+sql "BEGIN; UPDATE train SET status='committed'; UPDATE lease SET status='granted'; COMMIT;"
+sleep .75
+[[ ! -e "$root/served" && -e "${initial[0]}" && -e "${initial[2]}" ]]
+kill -HUP "$b"
+rc=0; wait "$b" || rc=$?
+[[ "$rc" == 129 ]]
+wait_match tickets 2
+attempt 0 light
+flock -w 1 "$lock" true
+flock -w 1 "$root/slots/heavy-1.lock" true
+sql "UPDATE lease SET status='released';"
+wait "$a"; wait "$c"
+[[ "$(cat "$root/served")" == $'head\nlast' ]]
+! compgen -G "$root/slots/*.wait.*" >/dev/null
+echo 'PASS: FIFO head and follower keep their original tickets across two reservations, HUP cancels'
+
+# A bad ledger and local pressure never buy extra time. An explicit wait limit
+# remains strict without a separate opt-in; zero wait stays single-attempt.
+OC_HOST_LEASE_DB_PATH="$root/bad.db" attempt 75
+grep -q 'reason=release_unknown' "$root/err"
+grep -q 'release_ms=0' "$root/err"
+sample 2800 100 8 16
+sql "UPDATE train SET status='building';"
+attempt 75
+grep -q 'reason=pressure' "$root/err"
+grep -q 'release_ms=0' "$root/err"
+sample 8000 2900 0 0
+OC_HOST_WAIT_TIMEOUT_SEC=0 attempt 75
+grep -q 'release_ms=0' "$root/err"
+( unset OC_HOST_RELEASE_GRACE_SEC; attempt 75; grep -q 'release_ms=0' "$root/err" )
+OC_HOST_RELEASE_GRACE_SEC=1 attempt 75
+grep -q 'timeout=absolute' "$root/err"
+grep -q 'release_ms=1000' "$root/err"
+! compgen -G "$root/slots/*.wait.*" >/dev/null
+echo 'PASS: unverified/local holds excluded; explicit deadlines and cumulative hard stop preserved'

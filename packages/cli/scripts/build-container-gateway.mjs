@@ -5,6 +5,7 @@
 //
 // Node ESM requires a file extension on relative imports; tsx does not.
 // After emit, rewrite extension-less relative specifiers to `.js`.
+import { buildTurnGeneration } from "./build-turn-generation.mjs";
 import { createRequire } from "node:module";
 import {
   existsSync,
@@ -230,6 +231,7 @@ if (syntax.status !== 0) {
 }
 
 verifyGraphLoads();
+await buildTurnGeneration({ root: repoRoot, esbuild, walk });
 
 writeFileSync(
   MARKER,

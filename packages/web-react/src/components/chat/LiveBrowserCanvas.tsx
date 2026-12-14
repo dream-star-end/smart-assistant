@@ -11,10 +11,10 @@
  *   with `deltaMode` normalization.
  * - Full CJK IME + local clipboard paste via visually-hidden `<textarea>` sink (`Shift+Esc`
  *   releases keyboard capture without conflicting with theater dialog `Esc`).
- * - Webpage JS dialog bar (`alert`/`confirm`/`prompt`), watch-mode hover guide, and reconnect band.
+ * - Webpage JS dialog bar (`alert`/`confirm`/`prompt`), and reconnect band.
  */
 import { type LiveBrowserDecodedFrame, type LiveBrowserDialogInfo, type LiveBrowserMouseButton, type LiveBrowserViewport, liveBrowserModifiersToBitmask } from "@openclaude/protocol/liveBrowser";
-import { Hand, MessageSquareWarning, RotateCw, WifiOff } from "lucide-react";
+import { MessageSquareWarning, RotateCw, WifiOff } from "lucide-react";
 import {
   type ClipboardEvent as ReactClipboardEvent,
   type CompositionEvent as ReactCompositionEvent,
@@ -34,6 +34,16 @@ import { Spinner } from "../ui";
 
 export type LiveBrowserZoomMode = "fit" | "1:1";
 
+// OCLB payloads are views into a packet (not the whole packet). Blob synchronously
+// snapshots that view; a second per-frame JS copy is only needed for shared buffers.
+function frameBlob(frame: LiveBrowserDecodedFrame): Blob {
+  const { payload } = frame;
+  const bytes = payload.buffer instanceof ArrayBuffer
+    ? new Uint8Array(payload.buffer, payload.byteOffset, payload.byteLength)
+    : new Uint8Array(payload);
+  return new Blob([bytes], { type: frame.format === "png" ? "image/png" : "image/jpeg" });
+}
+
 export interface NormalizedPoint {
   x: number;
   y: number;
@@ -42,6 +52,7 @@ export interface NormalizedPoint {
 
 export interface LiveBrowserCanvasHandle {
   focusCapture: () => void;
+  cancelScroll: () => void;
   blurCapture: () => void;
   isCaptureFocused: () => boolean;
   exportScreenshotDataUrl: () => string | null;
@@ -127,8 +138,8 @@ const TOUCH_DRAG_SLOP = 8;
 const MOUSE_DRAG_SLOP = 8;
 const TOUCH_SCROLL_GAIN = 2;
 const HOVER_THROTTLE_MS = 33; // ~30Hz
-const WS_WHEEL_COALESCE_MS = 32;
-const HTTP_WHEEL_COALESCE_MS = 160;
+const WS_WHEEL_COALESCE_MS = 16;
+const HTTP_WHEEL_COALESCE_MS = 48;
 
 const SPECIAL_KEY_MAP: Record<string, string> = {
   Enter: "Enter",
@@ -230,8 +241,9 @@ export function normalizeWheelDeltas(
 ): { deltaX: number; deltaY: number } {
   const scale = deltaMode === 1 ? 16 : deltaMode === 2 ? Math.max(200, viewportHeight) : 1;
   return {
-    deltaX: Math.round(deltaX * scale),
-    deltaY: Math.round(deltaY * scale),
+    // Trackpads can emit sub-pixel deltas. Round only after batching.
+    deltaX: deltaX * scale,
+    deltaY: deltaY * scale,
   };
 }
 
@@ -288,7 +300,8 @@ export function LiveBrowserCanvas({
 
   const [ripple, setRipple] = useState<ClickRipple | null>(null);
   const [promptDraft, setPromptDraft] = useState(dialog?.defaultPrompt ?? "");
-  const [canvasReady, setCanvasReady] = useState(false);
+  const [paintedSize, setPaintedSize] = useState<{ width: number; height: number } | null>(null);
+  const canvasReady = paintedSize !== null;
   const [blobFrameUrl, setBlobFrameUrl] = useState<string | null>(null);
 
   const rippleTimerRef = useRef<number | null>(null);
@@ -306,6 +319,13 @@ export function LiveBrowserCanvas({
     timer: number | null;
   }>({ dx: 0, dy: 0, modifiers: 0, timer: null });
 
+  const cancelScroll = useCallback(() => {
+    const buf = wheelBufRef.current;
+    if (buf.timer !== null) window.clearTimeout(buf.timer);
+    wheelBufRef.current = { dx: 0, dy: 0, modifiers: 0, timer: null };
+    touchGestureRef.current = null;
+  }, []);
+
   const decodingRef = useRef(false);
   const decodeGenRef = useRef(0);
   const pendingFrameRef = useRef<LiveBrowserDecodedFrame | null>(null);
@@ -317,8 +337,10 @@ export function LiveBrowserCanvas({
   const activeStreamFrame = wsConnected ? streamFrame : null;
   const useCanvasSurface = Boolean(activeStreamFrame && supportsBitmap);
 
-  const mediaWidth = activeStreamFrame?.width || viewport?.width || 1280;
-  const mediaHeight = activeStreamFrame?.height || viewport?.height || 720;
+  // Preserve the visible surface (including 1:1 sizing and click geometry) during decode.
+  const mediaSize = useCanvasSurface && paintedSize ? paintedSize : activeStreamFrame;
+  const mediaWidth = mediaSize?.width || viewport?.width || 1280;
+  const mediaHeight = mediaSize?.height || viewport?.height || 720;
 
   useEffect(() => {
     setPromptDraft(dialog?.defaultPrompt ?? "");
@@ -345,24 +367,18 @@ export function LiveBrowserCanvas({
     if (!activeStreamFrame) {
       decodeGenRef.current += 1;
       pendingFrameRef.current = null;
-      setCanvasReady(false);
+      setPaintedSize(null);
     }
   }, [activeStreamFrame]);
 
-  // Clear pending wheel buffer whenever takeover exits.
+  // A delayed scroll belongs to the original page, connection and control session only.
   useEffect(() => {
     if (!effectiveTakeover) {
-      if (wheelBufRef.current.timer !== null) {
-        window.clearTimeout(wheelBufRef.current.timer);
-        wheelBufRef.current.timer = null;
-      }
-      wheelBufRef.current.dx = 0;
-      wheelBufRef.current.dy = 0;
-      touchGestureRef.current = null;
       mouseDragRef.current = null;
       composingRef.current = false;
     }
-  }, [effectiveTakeover]);
+    return cancelScroll;
+  }, [effectiveTakeover, wsConnected, cancelScroll]);
 
   // Blob + <img> fallback when createImageBitmap is unavailable in the runtime environment.
   useEffect(() => {
@@ -374,10 +390,7 @@ export function LiveBrowserCanvas({
       setBlobFrameUrl(null);
       return;
     }
-    const mime = activeStreamFrame.format === "png" ? "image/png" : "image/jpeg";
-    const copy = new Uint8Array(activeStreamFrame.payload.byteLength);
-    copy.set(activeStreamFrame.payload);
-    const nextUrl = URL.createObjectURL(new Blob([copy.buffer], { type: mime }));
+    const nextUrl = URL.createObjectURL(frameBlob(activeStreamFrame));
     const prevUrl = blobUrlRef.current;
     blobUrlRef.current = nextUrl;
     setBlobFrameUrl(nextUrl);
@@ -392,41 +405,43 @@ export function LiveBrowserCanvas({
     decodingRef.current = true;
     const myGen = decodeGenRef.current;
 
-    const mime = next.format === "png" ? "image/png" : "image/jpeg";
-    const copy = new Uint8Array(next.payload.byteLength);
-    copy.set(next.payload);
-    const blob = new Blob([copy.buffer], { type: mime });
-
     window
-      .createImageBitmap(blob)
+      .createImageBitmap(frameBlob(next))
       .then((bitmap) => {
-        if (!mountedRef.current || myGen !== decodeGenRef.current) {
+        try {
+          const pending = pendingFrameRef.current;
+          // Don't flash a late still over resumed motion or paint a previous navigation.
+          // Keep painting same-page motion under continuous input to avoid starvation.
+          if (!mountedRef.current || myGen !== decodeGenRef.current ||
+              (pending && (pending.navGen !== next.navGen || (next.settled && !pending.settled)))) return;
+          const canvas = canvasRef.current;
+          if (canvas) {
+            const targetW = next.width || bitmap.width;
+            const targetH = next.height || bitmap.height;
+            if (canvas.width !== targetW || canvas.height !== targetH) {
+              canvas.width = targetW;
+              canvas.height = targetH;
+            }
+            const ctx = canvas.getContext("2d");
+            if (ctx) {
+              ctx.drawImage(bitmap, 0, 0, targetW, targetH);
+              setPaintedSize((prev) => prev?.width === targetW && prev.height === targetH
+                ? prev : { width: targetW, height: targetH });
+              onFramePaintedRef.current?.(next);
+            }
+          }
+        } finally {
           bitmap.close();
-          return;
         }
-        const canvas = canvasRef.current;
-        if (canvas) {
-          const targetW = next.width || bitmap.width;
-          const targetH = next.height || bitmap.height;
-          if (canvas.width !== targetW || canvas.height !== targetH) {
-            canvas.width = targetW;
-            canvas.height = targetH;
-          }
-          const ctx = canvas.getContext("2d");
-          if (ctx) {
-            ctx.drawImage(bitmap, 0, 0, targetW, targetH);
-            setCanvasReady(true);
-            onFramePaintedRef.current?.(next);
-          }
-        }
-        bitmap.close();
       })
       .catch(() => {
         /* ignore malformed frame */
       })
       .finally(() => {
         decodingRef.current = false;
-        if (mountedRef.current && myGen === decodeGenRef.current && pendingFrameRef.current) {
+        // A reconnect can enqueue a new frame while the previous generation is decoding.
+        // The stale bitmap is discarded above; do not strand the new frame until another arrives.
+        if (mountedRef.current && pendingFrameRef.current) {
           drainDecodeQueue();
         }
       });
@@ -441,6 +456,7 @@ export function LiveBrowserCanvas({
   useImperativeHandle(
     canvasHandleRef,
     () => ({
+      cancelScroll,
       focusCapture: () => {
         if (imeSinkRef.current) {
           imeSinkRef.current.focus({ preventScroll: true });
@@ -489,7 +505,7 @@ export function LiveBrowserCanvas({
         return null;
       },
     }),
-    [useCanvasSurface, canvasReady, imageBase64, mimeType, stageRef, blobFrameUrl, activeStreamFrame],
+    [cancelScroll, useCanvasSurface, canvasReady, imageBase64, mimeType, stageRef, blobFrameUrl, activeStreamFrame],
   );
 
   const getMediaElement = useCallback((): HTMLElement | null => {
@@ -556,10 +572,8 @@ export function LiveBrowserCanvas({
       buf.dx += norm.deltaX;
       buf.dy += norm.deltaY;
       buf.modifiers = modifiersFromEvent(e);
-      if (pt) {
-        buf.x = pt.x;
-        buf.y = pt.y;
-      }
+      buf.x = pt?.x;
+      buf.y = pt?.y;
 
       if (buf.timer === null) {
         const delay = curr.wsConnected ? WS_WHEEL_COALESCE_MS : HTTP_WHEEL_COALESCE_MS;
@@ -569,10 +583,10 @@ export function LiveBrowserCanvas({
           const x = buf.x;
           const y = buf.y;
           const modifiers = buf.modifiers;
-          buf.dx = 0;
-          buf.dy = 0;
+          buf.dx -= dx;
+          buf.dy -= dy;
           buf.timer = null;
-          if (!latestWheelPropsRef.current.effectiveTakeover) return;
+          if (!latestWheelPropsRef.current.effectiveTakeover || buf !== wheelBufRef.current || document.hidden) return;
           if (dx !== 0 || dy !== 0) {
             latestWheelPropsRef.current.onWheelEvent({ x, y, deltaX: dx, deltaY: dy, modifiers });
           }
@@ -653,7 +667,7 @@ export function LiveBrowserCanvas({
         suppressNextClickRef.current = true;
       }
       const now = performance.now();
-      if (now - g.lastSentAt < 100) return;
+      if (now - g.lastSentAt < (wsConnected ? WS_WHEEL_COALESCE_MS : HTTP_WHEEL_COALESCE_MS)) return;
       const dx = Math.round((g.lastX - e.clientX) * TOUCH_SCROLL_GAIN);
       const dy = Math.round((g.lastY - e.clientY) * TOUCH_SCROLL_GAIN);
       g.lastX = e.clientX;
@@ -1186,8 +1200,6 @@ export function LiveBrowserCanvas({
           {useCanvasSurface ? (
             <canvas
               ref={canvasRef}
-              width={mediaWidth}
-              height={mediaHeight}
               className="lb-frame-canvas"
               data-testid="live-browser-frame"
               aria-label={title ? `${title} 实时画面` : "云端浏览器实时画面"}
@@ -1231,14 +1243,6 @@ export function LiveBrowserCanvas({
         </div>
       )}
 
-      {/* Watch-mode subtle hover guide pill */}
-      {!effectiveTakeover && !lockedByAssistant && !originMismatchLocked && hasVisualFrame && (
-        <div className="lb-watch-guide absolute inline-flex items-center gap-1.5 rounded-full whitespace-nowrap pointer-events-none oc-surface-glass" data-testid="live-browser-watch-guide" aria-hidden>
-          <Hand size={12} className="shrink-0 text-accent" />
-          <span>点击画布开始人工接管</span>
-          <span className="lb-watch-guide-narrow">· 建议全屏放大操作</span>
-        </div>
-      )}
     </div>
   );
 }

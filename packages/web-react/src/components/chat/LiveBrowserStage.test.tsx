@@ -3,6 +3,7 @@ import {
   LIVE_BROWSER_TICKET_PROTOCOL,
   encodeLiveBrowserFrame,
 } from "@openclaude/protocol/browser";
+import { LIVE_BROWSER_PROTOCOL_VERSION } from "@openclaude/protocol/liveBrowser";
 import "@testing-library/jest-dom/vitest";
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
@@ -10,7 +11,7 @@ import type { LiveBrowserState } from "../../lib/liveBrowserApi";
 import type { AuthSession } from "../../lib/types";
 import { ChatInteractionContext } from "../tool/context";
 import { Sheet } from "../ui";
-import { mapClientPointToNormalized, normalizeWheelDeltas } from "./LiveBrowserCanvas";
+import { LiveBrowserCanvas, type LiveBrowserCanvasProps, mapClientPointToNormalized, normalizeWheelDeltas } from "./LiveBrowserCanvas";
 import { LiveBrowserStage, formatPlaywrightKey } from "./LiveBrowserStage";
 
 const fetchLiveMock = vi.fn();
@@ -277,7 +278,7 @@ describe("LiveBrowserStage", () => {
       expectedOrigin: "https://arxiv.org",
     });
 
-    // Type + wheel then immediately hand back within 160ms: no text/wheel action sent after handback!
+    // Type + wheel then immediately hand back before dispatch: no text/wheel action sent after handback!
     sendActionMock.mockClear();
     fireEvent.keyDown(stage, { key: "z" });
     fireEvent.wheel(stage, { deltaY: 120 });
@@ -288,6 +289,108 @@ describe("LiveBrowserStage", () => {
       (c) => (c[2] as { action?: string })?.action !== "takeover",
     );
     expect(canvasCalls).toHaveLength(0);
+  });
+
+  test("batches fractional scrolling within 48 ms, bounds pending HTTP scroll and preserves key order", async () => {
+    fetchLiveMock.mockResolvedValue(ACTIVE_STATE);
+    render(<LiveBrowserStage agentId="main" auth={MOCK_AUTH} />);
+    fireEvent.click(await screen.findByTestId("live-browser-takeover-btn"));
+    await screen.findByTestId("live-browser-takeover-dock");
+    const stage = screen.getByTestId("live-browser-stage");
+    sendActionMock.mockClear();
+    let release!: (next: LiveBrowserState) => void;
+    sendActionMock.mockReturnValueOnce(new Promise<LiveBrowserState>((done) => { release = done; }));
+    vi.useFakeTimers();
+    try {
+      const step = (deltaY: number) => {
+        fireEvent.wheel(stage, { deltaY });
+        act(() => { vi.advanceTimersByTime(48); });
+      };
+      for (let i = 0; i < 7; i++) fireEvent.wheel(stage, { deltaY: 0.25 });
+      step(0.25);
+      expect(sendActionMock.mock.calls[0]?.[2]).toMatchObject({ action: "wheel", deltaY: 2 });
+      for (let i = 0; i < 16; i++) step(25);
+      fireEvent.keyDown(stage, { key: "Enter" });
+      step(60);
+      step(-15);
+      expect(sendActionMock).toHaveBeenCalledTimes(1);
+      await act(async () => { release(ACTIVE_STATE); });
+      expect(sendActionMock.mock.calls.map(([, , p]) => [p.action, p.deltaY ?? p.key])).toEqual([
+        ["wheel", 2], ["wheel", 400], ["press", "Enter"], ["wheel", 60], ["wheel", -15],
+      ]);
+      expect(screen.queryByTestId("live-browser-error")).toBeNull();
+      fireEvent.wheel(stage, { deltaY: 100 });
+      fireEvent.blur(window);
+      act(() => { vi.advanceTimersByTime(180); });
+      expect(sendActionMock).toHaveBeenCalledTimes(5);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  test("reconnection paints the single new frame even if a stale decode is still in flight", async () => {
+    let resolveOld!: (bitmap: ImageBitmap) => void;
+    const close = vi.fn();
+    const old = { close } as unknown as ImageBitmap;
+    const fresh = { close: vi.fn() } as unknown as ImageBitmap;
+    const decode = vi.fn().mockReturnValueOnce(new Promise<ImageBitmap>((done) => { resolveOld = done; }))
+      .mockResolvedValueOnce(fresh);
+    const drawImage = vi.fn();
+    const context = vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue({ drawImage } as unknown as CanvasRenderingContext2D);
+    vi.stubGlobal("createImageBitmap", decode);
+    const onFramePainted = vi.fn();
+    const props: LiveBrowserCanvasProps = {
+      stageRef: { current: null }, streamFrame: null, effectiveTakeover: false,
+      lockedByAssistant: false, originMismatchLocked: false, wsConnected: true,
+      connectionStatus: "connected", busy: false, zoomMode: "fit", onFramePainted,
+      onRequestTakeover: vi.fn(), onRetryConnection: vi.fn(), onPointerEvent: vi.fn(),
+      onDragFallback: vi.fn(), onWheelEvent: vi.fn(), onKeyEvent: vi.fn(), onInsertText: vi.fn(),
+      onPasteText: vi.fn(), onStagePrintableKey: vi.fn(), onFlushKeyBuffer: vi.fn(), onRespondDialog: vi.fn(),
+    };
+    const frame = (seq: number): NonNullable<LiveBrowserCanvasProps["streamFrame"]> => ({
+      version: LIVE_BROWSER_PROTOCOL_VERSION, seq, width: 640, height: 360, format: "jpeg",
+      settled: true, flags: 0, navGen: seq, payload: new Uint8Array([seq]),
+    });
+    try {
+      const { rerender } = render(<LiveBrowserCanvas {...props} streamFrame={frame(1)} />);
+      rerender(<LiveBrowserCanvas {...props} wsConnected={false} />);
+      const latest = frame(2);
+      rerender(<LiveBrowserCanvas {...props} streamFrame={latest} />);
+      expect(decode).toHaveBeenCalledTimes(1);
+      await act(async () => { resolveOld(old); });
+      expect(close).toHaveBeenCalledOnce();
+      expect(drawImage).toHaveBeenCalledOnce();
+      expect(drawImage).toHaveBeenCalledWith(fresh, 0, 0, 640, 360);
+      expect(onFramePainted).toHaveBeenCalledExactlyOnceWith(latest);
+      expect(fresh.close).toHaveBeenCalledOnce();
+
+      // High-resolution stills must not resize (and implicitly erase) the canvas before
+      // decode finishes. If scrolling resumes, the pending motion wins over that late still.
+      const canvas = screen.getByTestId("live-browser-frame") as HTMLCanvasElement;
+      const late = { close: vi.fn() } as unknown as ImageBitmap;
+      const resumed = { close: vi.fn() } as unknown as ImageBitmap;
+      let finish!: (bitmap: ImageBitmap) => void;
+      decode.mockReturnValueOnce(new Promise<ImageBitmap>((done) => { finish = done; }))
+        .mockResolvedValueOnce(resumed);
+      const payload = new Uint8Array([10, 20, 30, 40]).subarray(1, 3);
+      rerender(<LiveBrowserCanvas {...props} streamFrame={{ ...latest, seq: 3, format: "png", width: 1280, height: 720, payload }} />);
+      expect(canvas.width).toBe(640);
+      expect(canvas.height).toBe(360);
+      expect(decode.mock.calls[2]?.[0]).toMatchObject({ type: "image/png", size: 2 });
+      const motion = { ...latest, seq: 4, width: 960, height: 540, settled: false };
+      rerender(<LiveBrowserCanvas {...props} streamFrame={motion} />);
+      await act(async () => { finish(late); });
+      expect(late.close).toHaveBeenCalledOnce();
+      expect(canvas.width).toBe(960);
+      expect(canvas.height).toBe(540);
+      expect(drawImage).toHaveBeenCalledTimes(2);
+      expect(drawImage).toHaveBeenLastCalledWith(resumed, 0, 0, 960, 540);
+      expect(onFramePainted).toHaveBeenLastCalledWith(motion);
+      expect(resumed.close).toHaveBeenCalledOnce();
+    } finally {
+      context.mockRestore();
+      vi.unstubAllGlobals();
+    }
   });
 
   test("queues rapid clicks while an action is in-flight instead of dropping the second click", async () => {

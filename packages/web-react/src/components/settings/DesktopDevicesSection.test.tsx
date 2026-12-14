@@ -240,7 +240,9 @@ describe("DesktopDevicesSection", () => {
     expect(screen.queryByTestId("desktop-download-card")).toBeNull();
     expect(screen.queryByTestId("desktop-download-cta")).toBeNull();
     expect(screen.queryByTestId("desktop-download-sha256")).toBeNull();
-    expect(releaseSpy).not.toHaveBeenCalled();
+    await waitFor(() => expect(releaseSpy).toHaveBeenCalledTimes(1));
+    expect(screen.queryByTestId("desktop-update-available")).toBeNull();
+    expect(screen.queryByTestId("desktop-action-inapp-update")).toBeNull();
 
     expect(screen.getByTestId("desktop-current-client-card")).toBeInTheDocument();
     expect(screen.getByTestId("desktop-running-badge")).toHaveTextContent("当前正在从简桌面端运行");
@@ -259,6 +261,34 @@ describe("DesktopDevicesSection", () => {
     // 下方保留已配对设备与运行模式切换
     expect(await screen.findByTestId("desktop-devices-card")).toBeInTheDocument();
     expect(screen.getByText("DESKTOP-STUDIO")).toBeInTheDocument();
+  });
+
+  test("桌面端检测到远端有更高版本时高亮提示「发现新版本」并提供「应用内下载更新」主按钮", async () => {
+    Object.defineProperty(navigator, "userAgent", {
+      value: "Mozilla/5.0 Electron/43.0.0 ClarvyDesktop/0.5.0 (darwin; arm64)",
+      configurable: true,
+    });
+    const openSpy = vi.spyOn(window, "open").mockReturnValue(null);
+    vi.spyOn(api, "getDesktopReleaseLatest").mockResolvedValue({
+      ...CONFIGURED_RELEASE,
+      version: "v0.6.0",
+    });
+    vi.spyOn(api, "getDesktopDevices").mockResolvedValue(ACTIVE_DEVICES);
+
+    render(<DesktopDevicesSection auth={auth} />);
+
+    const updateBanner = await screen.findByTestId("desktop-update-available");
+    expect(updateBanner).toHaveTextContent("发现新版本 v0.6.0");
+
+    const updateBtn = screen.getByTestId("desktop-action-inapp-update");
+    expect(updateBtn).toHaveTextContent("应用内下载更新");
+    fireEvent.click(updateBtn);
+    expect(openSpy).toHaveBeenLastCalledWith("/__desktop/check-update", "_blank");
+
+    // 原有按钮文案与动作仍保持可用
+    expect(screen.getByTestId("desktop-action-check-update")).toHaveTextContent("检查桌面端更新");
+    expect(screen.getByTestId("desktop-action-settings")).toHaveTextContent("桌面端设置与实例切换");
+    expect(screen.getByTestId("desktop-action-local-host")).toHaveTextContent("本地工作目录与代理");
   });
 
   test("kill_switch 开启时展示维护告警并禁用本地电脑切换项", async () => {

@@ -1,0 +1,72 @@
+// A closed set of turn functions. Never duplicate the engine registry, authority,
+// dispatch inbox, model policy, cancellation/error classes or any storage handle.
+import { createHash } from 'node:crypto'
+import { readFileSync, writeFileSync, existsSync } from 'node:fs'
+import { join, relative, resolve, dirname, sep } from 'node:path'
+import { pathToFileURL } from 'node:url'
+
+const modules = [
+  'sessionSubmit', 'sessionTurnRunner', 'session/submitContextPrep',
+  'session/turnEvents', 'session/turnTerminal', 'session/turnFinalizer',
+  'session/turnCompletedPersist', 'session/turnRetryLoop',
+]
+
+export async function buildTurnGeneration({ root, esbuild, walk }) {
+  const dist = join(root, 'packages/gateway/dist')
+  const allowed = new Set(modules.map(name => join(dist, name + '.js')))
+  const build = await esbuild.build({
+    stdin: {
+      contents: 'export { submit } from "./sessionSubmit.js";' +
+        'export { runOneTurnWithRetry, _runOneTurn } from "./sessionTurnRunner.js";',
+      resolveDir: dist, sourcefile: 'turn-entry.js',
+    },
+    absWorkingDir: root, bundle: true, write: false, platform: 'node',
+    format: 'esm', target: 'node20', metafile: true, legalComments: 'none',
+    plugins: [{
+      name: 'pin-state-to-boot',
+      setup(builder) {
+        builder.onResolve({ filter: /.*/ }, ({ path, resolveDir }) => {
+          if (path.startsWith('node:')) return { path, external: true }
+          let target
+          if (path === '@openclaude/protocol' || path === '@openclaude/storage') {
+            target = join(root, 'packages', path.split('/')[1], 'dist/index.js')
+          } else if (path.startsWith('.')) {
+            target = resolve(resolveDir, path)
+          } else {
+            throw new Error('Unknown turn import: ' + path)
+          }
+          if (allowed.has(target)) return { path: target }
+          const rel = relative(root, target)
+          if (!rel.startsWith('packages' + sep) || !existsSync(target)) {
+            throw new Error('Unresolved turn host dependency: ' + rel)
+          }
+          // Identical URL to the precompiled gateway. Native Node ESM cache is
+          // the only owner of state; no relative load from a mutable symlink.
+          return { path: pathToFileURL('/opt/openclaude/' + rel).href, external: true }
+        })
+      },
+    }],
+  })
+  const inputs = new Set(Object.keys(build.metafile.inputs).map(p => resolve(root, p)))
+  for (const path of allowed) {
+    if (!inputs.has(path)) throw new Error('Unreachable turn module: ' + path)
+  }
+  // Any change to the host ABI or installed dependencies requires the normal
+  // container drain. No "compatible" flag supplied by the candidate is trusted.
+  const hash = createHash('sha256').update('turn-core-v1\0')
+  const files = ['package-lock.json', 'package.json', 'claude-code-best/dist/cli.js'].map(p => join(root, p))
+  for (const pkg of ['gateway', 'protocol', 'storage', 'kernel', 'plugin-sdk', 'cli', 'mcp-memory']) {
+    const base = join(root, 'packages', pkg)
+    files.push(join(base, 'package.json'))
+    if (existsSync(join(base, 'dist'))) files.push(...walk(join(base, 'dist'), () => true))
+  }
+  for (const path of files.sort()) {
+    if (allowed.has(path) || !existsSync(path)) continue
+    hash.update(relative(root, path)).update('\0')
+      .update(createHash('sha256').update(readFileSync(path)).digest())
+  }
+  const artifact = join(dist, 'turn-core.mjs')
+  writeFileSync(artifact, build.outputFiles[0].contents)
+  writeFileSync(join(dirname(artifact), 'turn-core.abi'), hash.digest('hex') + '\n')
+  return artifact
+}

@@ -1,7 +1,7 @@
 // OCV5-1291: Real Chromium regression proof for LiveBrowserStage workbench chrome & takeover flow.
 // Mounts the real LiveBrowserStage (with project Tailwind + liveBrowser.css) against a stateful
 // loopback HTTP server that issues/revokes exclusive takeover leases and validates click actions.
-// Verifies across desktop column widths (320/390/440/520/868) and 390px touch viewport:
+// Verifies across desktop column widths (320/390/440/520/868) and 320/390/768px touch viewports:
 //   1. First canvas click/tap only enters takeover & acquires HTTP lease (0 webpage clicks).
 //   2. Second canvas click/tap sends exactly 1 webpage click with the granted lease token.
 //   3. After entering takeover, no visible toolbar/dock button overflows or overlaps bounds.
@@ -538,7 +538,7 @@ async function pressControl(locator, isTouch, options) {
 }
 
 test(
-  "OCV5-1291: LiveBrowserStage desktop column widths (320/390/440/520/868) & 390 touch takeover chrome, click gating, and draft reset",
+  "OCV5-1291: LiveBrowserStage desktop column widths (320/390/440/520/868) & 320/390/768 touch takeover chrome, click gating, and draft reset",
   { timeout: 180_000 },
   async (t) => {
     const assetDir = mkdtempSync(join(tmpdir(), "oc-live-browser-workbench-"));
@@ -567,18 +567,18 @@ test(
           serviceWorkers: "block",
         },
       })),
-      {
-        name: "touch mobile 390px",
+      ...[320, 390, 768].map((width) => ({
+        name: "touch " + width + "px",
         colWidth: null,
         isTouch: true,
         contextOptions: {
-          viewport: { width: 390, height: 844 },
+          viewport: { width, height: 844 },
           isMobile: true,
           hasTouch: true,
           deviceScaleFactor: 2,
           serviceWorkers: "block",
         },
-      },
+      })),
     ];
 
     for (const sc of scenarios) {
@@ -606,7 +606,7 @@ test(
             assert.equal(
               await page.evaluate(() => window.matchMedia("(hover: none)").matches),
               true,
-              "390px touch scenario must activate (hover: none) media query",
+              "touch scenario must activate (hover: none) media query",
             );
           }
 
@@ -680,6 +680,9 @@ test(
           // forwards EXACTLY 1 webpage click carrying the granted lease token.
           const secondBox = await frame.boundingBox();
           assert.ok(secondBox && secondBox.width > 20 && secondBox.height > 20, "canvas frame must stay visible after takeover");
+          assert.ok(Math.abs(firstBox.y - secondBox.y) < 1,
+            sc.name + ": the webpage moved under the pointer during takeover: " + (secondBox.y - firstBox.y));
+          assert.ok(Math.abs(firstBox.width - secondBox.width) < 1);
           await pressControl(frame, sc.isTouch, {
             position: { x: Math.round(secondBox.width * 0.65), y: Math.round(secondBox.height * 0.55) },
           });
@@ -724,6 +727,33 @@ test(
             return { available: el.clientWidth, required: range.getBoundingClientRect().width };
           });
           assert.ok(labelWidth.available >= labelWidth.required, "status must show the full control state before truncating the page title");
+
+          const more = page.getByTestId("live-browser-more");
+          if ((sc.colWidth ?? sc.contextOptions.viewport.width) <= 440) {
+            assert.ok(await more.isVisible());
+            await pressControl(more, sc.isTouch);
+            const close = page.getByTestId("live-browser-close-btn");
+            await close.waitFor();
+            assert.ok(await page.getByTestId("live-browser-screenshot-btn").isEnabled());
+            await pressControl(close, sc.isTouch);
+            await page.getByTestId("live-browser-close-confirm").waitFor();
+            await pressControl(page.getByRole("button", { name: "取消", exact: true }), sc.isTouch);
+            await page.getByTestId("live-browser-close-confirm").waitFor({ state: "hidden" });
+            await pressControl(more, sc.isTouch);
+            await close.waitFor({ state: "hidden" });
+            assert.ok(server.state.humanTakeover);
+            assert.equal(server.state.actions.some((a) => a.action === "close"), false);
+          }
+
+          const keyboard = page.getByRole("button", { name: "快捷按键" });
+          const pageDown = page.getByRole("button", { name: "下翻" });
+          assert.equal(await pageDown.isVisible(), false);
+          await pressControl(keyboard, sc.isTouch);
+          await pressControl(pageDown, sc.isTouch);
+          await waitUntil("exactly one page-down", () => server.state.actions.some((a) => a.action === "press"));
+          assert.deepEqual(server.state.actions.filter((a) => a.action === "press").map((a) => a.key), ["PageDown"]);
+          await pressControl(keyboard, sc.isTouch);
+          assert.equal(await pageDown.isVisible(), false);
 
           // 4) Unsent plain text in `live-browser-type-input` must not survive `live-browser-handback-only-btn` -> re-takeover.
           const typeInput = page.getByTestId("live-browser-type-input");

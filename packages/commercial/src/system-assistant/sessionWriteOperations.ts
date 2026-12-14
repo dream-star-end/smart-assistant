@@ -1,4 +1,5 @@
 /** Owned session lifecycle writes: archive, project move, model switch, and delete. */
+import { createHash } from 'node:crypto'
 import { z } from 'zod'
 import type { SystemActionExecution } from '@openclaude/storage'
 import type { SystemActionResult } from '@openclaude/protocol'
@@ -6,7 +7,7 @@ import { query, type QueryRunner } from '../db/queries.js'
 import { patchSessionMetadataInTx, SessionMetadataConflict } from '../db/sessionMetadataApproval.js'
 import { readSessionWriteSnapshot, softDeleteSessionInTx } from '../db/sessions/pgSystemAssistantStore.js'
 import { scopeFromAuthz } from '../auth/userModelAuthz.js'
-import { projectPublicModels } from '../billing/modelPublicProjection.js'
+import { projectLockedModels, projectPublicModels, type PublicModelProjection } from '../billing/modelPublicProjection.js'
 import type { SystemModelReadSources } from './modelReadOperations.js'
 import { withPgActionReceipt } from './pgReceipts.js'
 import { SystemOperationRejected, type SystemActor, type SystemOperation } from './operations.js'
@@ -15,6 +16,7 @@ const sessionIdSchema = z.string().min(1).max(160).refine(value => !value.includ
 const projectIdSchema = z.string().regex(/^[A-Za-z0-9_-]{8,64}$/)
 const modelIdSchema = z.string().trim().min(1).max(64).refine(value => ![...value].some(c => c.charCodeAt(0) < 32 || c.charCodeAt(0) === 127))
 const versionSchema = z.string().regex(/^[0-9]{1,10}$/)
+const modelPricingDigestSchema = z.string().regex(/^[0-9a-f]{64}$/)
 
 const archiveInput = z.object({ sessionId: sessionIdSchema, archived: z.boolean() }).strict()
 const archiveFrozen = z.object({ sessionId: sessionIdSchema, archived: z.boolean(), version: versionSchema }).strict()
@@ -23,7 +25,12 @@ const moveInput = z.object({ sessionId: sessionIdSchema, projectId: projectIdSch
 const moveFrozen = z.object({ sessionId: sessionIdSchema, projectId: projectIdSchema.nullable(), version: versionSchema }).strict()
 
 const modelInput = z.object({ sessionId: sessionIdSchema, modelId: modelIdSchema }).strict()
-const modelFrozen = z.object({ sessionId: sessionIdSchema, modelId: modelIdSchema, version: versionSchema }).strict()
+const modelFrozen = z.object({
+  sessionId: sessionIdSchema,
+  modelId: modelIdSchema,
+  version: versionSchema,
+  pricingDigest: modelPricingDigestSchema.optional(),
+}).strict()
 
 const deleteInput = z.object({ sessionId: sessionIdSchema }).strict()
 const deleteFrozen = z.object({ sessionId: sessionIdSchema, version: versionSchema }).strict()
@@ -82,22 +89,47 @@ export function sessionWriteOperations(deps: SessionWriteOperationDeps): SystemO
   const effect = deps.effect ?? withPgActionReceipt
   const owner = (actor: SystemActor) => `c:${actor.userId}`
 
-  async function assertModelAllowed(actor: SystemActor, modelId: string): Promise<void> {
+  function computeModelPricingDigest(model: PublicModelProjection): string {
+    return createHash('sha256')
+      .update(
+        JSON.stringify({
+          input: model.input_per_ktok_credits,
+          output: model.output_per_ktok_credits,
+          cacheRead: model.cache_read_per_ktok_credits,
+          cacheWrite: model.cache_write_per_ktok_credits,
+          multiplier: model.multiplier,
+        }),
+      )
+      .digest('hex')
+  }
+
+  async function resolveAllowedModel(
+    actor: SystemActor,
+    modelId: string,
+    phase: 'prepare' | 'execute',
+  ): Promise<{ model: PublicModelProjection; pricingDigest: string } | null> {
     const sources = deps.modelReads
-    if (!sources?.catalog) return
+    if (!sources?.catalog) return null
     const snapshot = await sources.catalog.assertFresh()
     const authz = await sources.loadUserModelAuthz(BigInt(actor.userId), snapshot.securityEpoch)
     if (authz.role !== actor.role) throw new SystemOperationRejected('FORBIDDEN')
+    if (authz.deniedModelIds?.has(modelId)) throw new SystemOperationRejected('FORBIDDEN')
     const scope = scopeFromAuthz(actor.userId, authz)
     const degraded = await sources.getDegradedProviders()
     const available = projectPublicModels(snapshot, scope, degraded)
-    if (!available.some(m => m.id === modelId)) throw new SystemOperationRejected('INVALID_INPUT')
+    const matched = available.find(m => m.id === modelId)
+    if (!matched) {
+      const locked = projectLockedModels(snapshot, scope)
+      if (locked.some(m => m.id === modelId)) throw new SystemOperationRejected('FORBIDDEN')
+      throw new SystemOperationRejected(phase === 'execute' ? 'CONFLICT' : 'INVALID_INPUT')
+    }
+    return { model: matched, pricingDigest: computeModelPricingDigest(matched) }
   }
 
   return [
     {
       id: 'sessions.archive.update', version: 1, topic: 'sessions-goals', title: '归档或取消归档会话',
-      executor: 'master', effect: 'write', riskTier: 'low', roles: ['user', 'admin'],
+      executor: 'master', effect: 'write', riskTier: 'medium', roles: ['user', 'admin'],
       schema: archiveInput, frozenSchema: archiveFrozen,
       input: { sessionId: 'owned session ID', archived: 'boolean (true = archive, false = unarchive)' },
       authorize: deps.authorize,
@@ -150,7 +182,7 @@ export function sessionWriteOperations(deps: SessionWriteOperationDeps): SystemO
     },
     {
       id: 'sessions.project.move', version: 1, topic: 'sessions-goals', title: '将会话移入或移出项目',
-      executor: 'master', effect: 'write', riskTier: 'low', roles: ['user', 'admin'],
+      executor: 'master', effect: 'write', riskTier: 'medium', roles: ['user', 'admin'],
       schema: moveInput, frozenSchema: moveFrozen,
       input: { sessionId: 'owned session ID', projectId: 'owned project ID or null to ungroup' },
       authorize: deps.authorize,
@@ -212,19 +244,24 @@ export function sessionWriteOperations(deps: SessionWriteOperationDeps): SystemO
     },
     {
       id: 'sessions.model.update', version: 1, topic: 'models', title: '切换指定会话的模型',
-      executor: 'master', effect: 'write', riskTier: 'low', roles: ['user', 'admin'],
+      executor: 'master', effect: 'write', riskTier: 'medium', roles: ['user', 'admin'],
       schema: modelInput, frozenSchema: modelFrozen,
       input: { sessionId: 'owned session ID', modelId: 'available model ID from models.available.list' },
       authorize: deps.authorize,
       prepare: async (actor, raw) => {
         requirePg()
         const parsed = modelInput.parse(raw)
-        await assertModelAllowed(actor, parsed.modelId)
+        const allowed = await resolveAllowedModel(actor, parsed.modelId, 'prepare')
         const current = await readSession(owner(actor), parsed.sessionId)
         if (!current) throw new SystemOperationRejected('NOT_FOUND')
         const title = safeLabel(current.title, parsed.sessionId)
         return {
-          args: { sessionId: parsed.sessionId, modelId: parsed.modelId, version: current.version },
+          args: {
+            sessionId: parsed.sessionId,
+            modelId: parsed.modelId,
+            version: current.version,
+            ...(allowed ? { pricingDigest: allowed.pricingDigest } : {}),
+          },
           expectedVersion: current.version,
           resourceKey: `session-model:${actor.userId}:${parsed.sessionId}`,
           preview: {
@@ -242,13 +279,20 @@ export function sessionWriteOperations(deps: SessionWriteOperationDeps): SystemO
       authorizeExecution: async (actor, execution) => {
         await deps.authorize(actor); requirePg()
         const args = modelFrozen.parse(execution.args)
-        await assertModelAllowed(actor, args.modelId)
+        const allowed = await resolveAllowedModel(actor, args.modelId, 'execute')
+        if (args.pricingDigest !== undefined && (!allowed || allowed.pricingDigest !== args.pricingDigest)) {
+          throw new SystemOperationRejected('CONFLICT')
+        }
         if (execution.expectedVersion !== args.version) throw new SystemOperationRejected('CONFLICT')
       },
       execute: async (actor, execution) => {
         requirePg()
         return effect(actor, execution, async runner => {
           const args = modelFrozen.parse(execution.args)
+          const allowed = await resolveAllowedModel(actor, args.modelId, 'execute')
+          if (args.pricingDigest !== undefined && (!allowed || allowed.pricingDigest !== args.pricingDigest)) {
+            throw new SystemOperationRejected('CONFLICT')
+          }
           try {
             const res = await patchMeta(runner, args.sessionId, owner(actor), { modelId: args.modelId }, args.version)
             if (!res.ok) throw new SystemOperationRejected('NOT_FOUND')
