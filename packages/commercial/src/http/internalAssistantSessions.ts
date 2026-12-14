@@ -131,7 +131,56 @@ export type ContainerVerifyFn = (
   ctx: InternalAssistantSessionsCtx,
 ) => Promise<{ userId: number | bigint; containerId?: number }>;
 
+interface CoordinationReceiptDb {
+  query(sql: string, params: unknown[]): Promise<{
+    rows: { client_message_id: string; status: string; outcome: string | null }[];
+  }>;
+}
+
+// A send receipt confirms injection, not execution. Join only the visible user messages
+// after the owning session lookup, never a session's last turn or a timestamp heuristic.
+async function coordinationPeek(
+  messages: MessageLike[], userId: string, sessionId: string, db?: CoordinationReceiptDb,
+): Promise<Record<string, unknown>[]> {
+  const result = messages.map(sanitizePeekMessage);
+  if (!db) return result;
+  const matches = result.filter((m): m is Record<string, unknown> & { id: string } =>
+    m.role === "user" && typeof m.id === "string" && /^sta-cb-as-[0-9a-f]{32}$/.test(m.id));
+  if (!matches.length) return result;
+  for (const m of matches) m.coordinationDelivery = "unknown";
+  try {
+    const ids = matches.map(m => m.id);
+    const { rows } = await db.query(
+      `SELECT client_message_id, status, outcome FROM turn_dispatches
+         WHERE user_id = $1 AND session_id = $2 AND client_message_id = ANY($3::text[])
+           AND owner_id = 'cron-origin:' || client_message_id`,
+      [userId.slice(2), sessionId, ids],
+    );
+    const byId = new Map(rows.map(row => [row.client_message_id, row]));
+    for (const m of matches) {
+      const row = byId.get(m.id);
+      if (!row) continue;
+      if (row.status === "terminal") {
+        switch (row.outcome) {
+          case "completed":
+          case "interrupted":
+          case "not_accepted": m.coordinationDelivery = row.outcome; break;
+          case "crashed":
+          case "executed_error": m.coordinationDelivery = "failed"; break;
+        }
+      } else if (row.status === "admitted" || row.status === "accepted" || row.status === "rejecting") {
+        m.coordinationDelivery = "pending";
+      }
+    }
+  } catch {
+    // Receipt lookup is ancillary. An unavailable proof must not hide the original messages.
+    rootLogger.warn("assistant_coordination_receipt_unavailable");
+  }
+  return result;
+}
+
 export interface InternalAssistantSessionsDeps {
+  readonly coordinationDb?: CoordinationReceiptDb;
   readonly identityRepo?: ContainerIdentityRepo;
   readonly verify?: ContainerVerifyFn;
   readonly storage?: AssistantSessionsStorage;
@@ -237,7 +286,7 @@ async function dispatchAssistantSessionsAction(
   body: AssistantSessionsBody,
   userId: string,
   storage: AssistantSessionsStorage,
-  deps: Pick<InternalAssistantSessionsDeps, "onSyncPrefs" | "sendAssistantPush">,
+  deps: Pick<InternalAssistantSessionsDeps, "onSyncPrefs" | "sendAssistantPush" | "coordinationDb">,
   res: ServerResponse,
   requestId: string,
 ): Promise<void> {
@@ -304,7 +353,8 @@ async function dispatchAssistantSessionsAction(
       sendError(res, 404, "SESSION_NOT_FOUND", "session not found", requestId);
       return;
     }
-    sendJson(res, 200, { ok: true, messages: page.messages.map(sanitizePeekMessage) });
+    const messages = await coordinationPeek(page.messages, userId, body.sessionId, deps.coordinationDb);
+    sendJson(res, 200, { ok: true, messages });
     return;
   }
 

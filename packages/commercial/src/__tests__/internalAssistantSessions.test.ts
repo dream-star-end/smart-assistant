@@ -589,3 +589,71 @@ describe("POST /internal/v3/assistant-sessions", () => {
     assert.deepEqual(res.body, { ok: true, delivered: 0 });
   });
 });
+
+test("coordination peek binds each delivery to the verified owner and exact admitted message", async () => {
+  const first = "sta-cb-as-" + "a".repeat(32);
+  const second = "sta-cb-as-" + "b".repeat(32);
+  const third = "sta-cb-as-" + "c".repeat(32);
+  const fake = makeFakeStorage([{
+    userId: "c:42", meta: sessionMeta("web-check"),
+    messages: [
+      { id: first, role: "user", text: "hello", status: "sent", coordinationDelivery: "completed" },
+      { id: second, role: "user", text: "next" },
+      { id: third, role: "user", text: "unknown" },
+      { id: "other", role: "user", text: "unrelated", coordinationDelivery: "completed" },
+      { id: second, role: "assistant", text: "other role" },
+    ],
+  }]);
+  const queries: unknown[][] = [];
+  const h = makeInternalAssistantSessionsHandler({
+    identityRepo: repoFor(), storage: fake.storage,
+    coordinationDb: {
+      async query(sql: string, params: unknown[]) {
+        queries.push(params);
+        assert.match(sql, /user_id = \$1 AND session_id = \$2/);
+        assert.match(sql, /client_message_id = ANY/);
+        assert.match(sql, /owner_id = 'cron-origin:' \|\| client_message_id/);
+        return { rows: [
+          { client_message_id: second, status: "accepted", outcome: null },
+          { client_message_id: first, status: "terminal", outcome: "not_accepted" },
+        ] };
+      },
+    },
+  });
+  const peek = async (sessionId: string) => {
+    const res = makeRes();
+    await h(makeReq({ auth: `Bearer ${TOKEN_U42}`, body: { action: "peek", sessionId } }), res, CTX);
+    return res;
+  };
+  assert.equal((await peek("web-foreign")).statusCode, 404);
+  assert.equal(queries.length, 0);
+  const res = await peek("web-check");
+  assert.equal(res.statusCode, 200);
+  assert.deepEqual(queries, [["42", "web-check", [first, second, third]]]);
+  assert.deepEqual(res.body.messages.map((m: any) => m.coordinationDelivery),
+    ["not_accepted", "pending", "unknown", undefined, undefined]);
+  assert.equal(res.body.messages[0].text, "hello");
+});
+
+test("coordination peek never substitutes a successful turn for an error, stale or missing proof", async () => {
+  const id = "sta-cb-as-" + "d".repeat(32);
+  const fake = makeFakeStorage([{
+    userId: "c:42", meta: sessionMeta("web-check"), messages: [{ id, role: "user", text: "hi" }],
+  }]);
+  for (const [outcome, expected] of [
+    ["completed", "completed"], ["executed_error", "failed"], ["private_code", "unknown"], ["offline", "unknown"],
+  ]) {
+    const h = makeInternalAssistantSessionsHandler({
+      identityRepo: repoFor(), storage: fake.storage,
+      coordinationDb: { async query() {
+        if (outcome === "offline") throw new Error("private_code");
+        return { rows: [{ client_message_id: id, status: "terminal", outcome }] };
+      } },
+    });
+    const res = makeRes();
+    await h(makeReq({ auth: `Bearer ${TOKEN_U42}`, body: { action: "peek", sessionId: "web-check" } }), res, CTX);
+    assert.equal(res.statusCode, 200);
+    assert.equal(res.body.messages[0].coordinationDelivery, expected);
+    assert.doesNotMatch(JSON.stringify(res.body), /private_code/);
+  }
+});
