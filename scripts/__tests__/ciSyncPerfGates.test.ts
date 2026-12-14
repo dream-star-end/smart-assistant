@@ -73,8 +73,46 @@ test("2. v5-ci.yml ci-queue-sentinel waits for changes so first-wave suite requi
   for (const firstWave of ["suite", "web-react-parts", "web-react", "gateway-parts", "v5-ops-parts", "v5-ops", "commercial-unit"]) {
     assert.ok(!needsOf(firstWave).includes("ci-queue-sentinel"), `${firstWave} must NOT wait on ci-queue-sentinel`);
   }
-  for (const secondWave of ["web-react-browser", "node-agent-go", "integ-budget", "commercial-integ"]) {
+  for (const secondWave of ["protocol", "client-core", "channels", "web-react-browser", "node-agent-go", "integ-budget", "commercial-integ"]) {
     assert.ok(needsOf(secondWave).includes("ci-queue-sentinel"), `${secondWave} MUST wait on ci-queue-sentinel`);
+  }
+});
+
+test("required jobs: real parallel installer waits for both sides and cannot hide either failure", (t) => {
+  const { jobs } = parseYaml(readFileSync(V5_CI_YML, "utf8"));
+  const step = (job: string, name: string): string =>
+    jobs[job].steps.find((item: { name: string }) => item.name === name).run;
+  const gateway = step("gateway-parts", "Run gateway");
+  assert.ok(gateway.indexOf("cp -a") >= 0 && gateway.indexOf("cp -a") < gateway.indexOf("npm ci"));
+  assert.ok(!jobs["gateway-parts"].steps.some((item: { name: string; run?: string }) =>
+    item.name !== "Run gateway" && item.run?.includes("npm ci")));
+  assert.match(gateway, /cd "\$runtime_tree"\s+bash .*run-parallel\.sh .*npm ci .*ripgrep/);
+  for (const job of ["suite", "web-react-parts"]) {
+    assert.match(step(job, "Install dependencies"), /run-parallel\.sh .*npm ci .*ripgrep/);
+  }
+  const install = step("commercial-unit", "Install dependencies");
+  assert.match(install, /libreoffice-writer.*poppler-utils/);
+  assert.match(step("commercial-unit", "Verify isolated proof runtimes"), /import docx, PIL, fontTools, brotli/);
+  for (const fail of ["none", "npm", "sudo"]) {
+    const dir = mkdtempSync(join(tmpdir(), "ci-install-"));
+    t.after(() => rmSync(dir, { recursive: true, force: true }));
+    for (const [name, other] of [["npm", "sudo"], ["sudo", "npm"]] as const) {
+      const path = join(dir, name);
+      writeFileSync(path, [
+        "#!/bin/bash", "set -eu", 'touch "$FIXTURE/' + name + '"',
+        'for i in {1..100}; do [[ ! -f "$FIXTURE/' + other + '" ]] || break; sleep .02; done',
+        '[[ -f "$FIXTURE/' + other + '" ]] || exit 24',
+        '[[ "$FAIL" != ' + name + ' ]] || exit 41', "",
+      ].join("\n"));
+      chmodSync(path, 0o755);
+    }
+    const r = spawnSync("bash", ["-eo", "pipefail", "-c", install], {
+      cwd: ROOT, encoding: "utf8", timeout: 10_000,
+      env: { PATH: dir + ":/usr/bin:/bin", FAIL: fail, FIXTURE: dir },
+    });
+    assert.equal(r.status, fail === "none" ? 0 : 1, r.stdout + r.stderr);
+    assert.doesNotMatch(r.stdout, /rc=24/);
+    if (fail !== "none") assert.match(r.stdout, /rc=41/);
   }
 });
 

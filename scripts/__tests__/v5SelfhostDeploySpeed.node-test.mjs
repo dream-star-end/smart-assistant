@@ -168,6 +168,45 @@ test('build_master_release reuses a matching dist instead of running the web bui
  const forced=bash(f,webLib,'OC_V5_FORCE_WEB_BUILD=1\n'+body);assert.equal(forced.status,73,forced.stderr);assert.match(forced.stderr,/NPM_BUILD_RAN/);
 });
 
+test('slim train overlaps D with MCP → host, drains failures and retains only the FD3 coordinate',t=>{
+ const f=fixture(t);
+ const bmr=fn(m,'build_master_release');
+ const worker=block(bmr,/^  master_job_bundles\(\) \{/m,/^  tsum_mark C\.parallel/m);
+ const barrier=block(bmr,/^  # Slim: MCP/m,/^  # Only the parent writes/m);
+ const full=block(bmr,/^  # Full governance keeps/m,/^  tsum_mark P\.seal/m);
+ const src=['source "$SCRIPT_DIR/lib/v5-selfhost-build-jobs.sh"',worker,
+  'master_gate_load1() { echo 0; }; master_gate_attempt_log() { echo "$TEST_ROOT/$1.log"; }',
+  'master_gate_first_failure() { echo failed; }; master_gate_receipt_has() { return 1; }',
+  'tsum_note() { echo "$1=$2" >>"$TEST_ROOT/summary"; }; tsum_mark() { :; }',
+  'cleanup_master_staging() { reap_master_build_jobs; echo "import=$SELFHOST_HOST_IMPORT"; }',
+  'MASTER_GATE_IDLE_TIMEOUT_S=3; MASTER_BOX_GATE_LOAD_MAX=8; MASTER_GATE_TMPDIR="$TEST_ROOT/jobs"; staging="$TEST_ROOT/stage"',
+  'mkdir -p "$MASTER_GATE_TMPDIR" "$staging/scripts" "$staging/packages/mcp-memory/scripts"',
+  'touch "$staging/scripts/build-v5-selfhost-bundles.mjs"',
+  'wait_for() { for i in {1..100}; do [[ ! -f "$TEST_ROOT/$1" ]] || return 0; sleep .03; done; return 1; }',
+  'web() { touch "$TEST_ROOT/web"; wait_for host || return 2; [[ "$FAIL" != D ]]; }',
+  'node() { [[ -s packages/mcp-memory/dist/oc-memory-mcp.cjs && "$3" == --failure-fd3 ]] || return 2; touch "$TEST_ROOT/host"; wait_for web || return 3; echo packages/wrong.ts:8; if [[ "$FAIL" == host ]]; then printf packages/demo/src/bad.ts:4 >&3; return 41; fi; }',
+ ].join('\n');
+ for (const fail of ['','D','host','mcp','full']) {
+  const one=join(f.dir,fail||'ok');mkdirSync(one);
+  const body=['FAIL='+q(fail),'full_gates='+(fail==='full'?'1':'0'),
+   'echo '+q(fail==='mcp'?'exit 0':'mkdir -p packages/mcp-memory/dist; echo ok >packages/mcp-memory/dist/oc-memory-mcp.cjs')+' >"$staging/packages/mcp-memory/scripts/build-oc-memory-mcp.sh"',
+   'if [[ "$full_gates" == 1 ]]; then touch "$TEST_ROOT/web"; else master_build_job_start D web; fi',
+   barrier, full, 'echo SEALED'].join('\n');
+  const r=bash({...f,dir:one},src,body);
+  if (!fail || fail==='full') {
+   assert.equal(ok(r),'SEALED');
+   const summary=readFileSync(join(one,'summary'),'utf8');
+   assert.match(summary,/hostBundlesElapsedSec=\d+/);
+   assert.equal(summary.includes('job.P.bundles.rc=0'),!fail);
+  } else {
+   assert.equal(r.status,73,r.stdout+r.stderr);
+   assert.doesNotMatch(r.stdout,/SEALED/);
+   assert.equal(r.stdout.trim(),'import='+(fail==='host'?'packages/demo/src/bad.ts:4':''));
+   if(fail==='mcp')assert.equal(existsSync(join(one,'host')),false);
+  }
+ }
+});
+
 const bgSrc=()=>[fn(d,'start_runtime_release_bg'),fn(d,'await_runtime_release_bg'),fn(d,'collect_runtime_release_bg'),fn(d,'reap_runtime_release_bg')].join('\n');
 const bgPrelude='DRY=0; RUNTIME_BG_PID=""; RUNTIME_BG_LOG=""; RUNTIME_BG_RESULT=""; RUNTIME_BG_RC=""; OC_HOTCFG_RELEASES_ROOT="$TEST_ROOT/rt"; mkdir -p "$OC_HOTCFG_RELEASES_ROOT"';
 

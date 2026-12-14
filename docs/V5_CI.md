@@ -4,12 +4,12 @@ Workflow:`.github/workflows/v5-ci.yml`
 触发:push / PR 到 **feat/v5-aurora-rewrite**,以及手动 `workflow_dispatch`。
 调度分两梯队、`fail-fast: false`(一个套件失败不取消其余,永远看全量结果)。
 第一梯队立即入队:产生 7 个 required check 的测试任务(`lint` / `typecheck` / `gateway` / `storage` /
-`web-react` / `commercial-unit (known-failures diff gate)` / `v5-ops`)以及轻量
-非 required(`protocol` / `client-core` / `channels`),外加秒级 `ci-queue-sentinel`。
-第二梯队(`web-react-browser`、`node-agent-go`、`commercial-integ` 7 个 PR 分片)`needs: [ci-queue-sentinel]`,
-等调度闸完成后再抢 runner,避免最重的 required job 被 integ/browser 挤到十几分钟后
-才开工。sentinel 失败会 skip 二梯队——它们本就不挡合并。required 7 job 之间不加
-`needs`。Gateway 与 commercial-unit 分别用 5、4 台独立 runner，按文件路径 C 序交替分配，
+`web-react` / `commercial-unit (known-failures diff gate)` / `v5-ops`)和秒级调度闸 `ci-queue-sentinel`。
+第二梯队(`protocol`、`client-core`、`channels`、`web-react-browser`、`node-agent-go`、`commercial-integ`)
+等调度闸结束后再抢 runner。第一梯队最多 19 个测试任务，避免非必需任务先占满 20 台 runner。
+调度不替代测试，仍由各 job 的 `if` 判定是否执行。互相独立的 npm 和系统依赖并行安装，
+任一失败即阻断后续测试。Gateway 在仅复制源码和历史的临时目录安装一次依赖，再用 UID/GID 1000 测试。
+Gateway 与 commercial-unit 分别用 5、4 台独立 runner，按文件路径 C 序交替分配，
 各自仅在全部分片成功后汇总为原 required 名（已命中同树复用除外）。本地不设分片变量仍全跑。
 同一 PR / ref 的新 push 会取消上一轮(concurrency cancel-in-progress)。
 

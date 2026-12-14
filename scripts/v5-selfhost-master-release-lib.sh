@@ -1484,6 +1484,56 @@ build_master_release() {
   master_run_governance_fast_gates "$staging" "$full_sha" || { cleanup_master_staging; die "pinned Wave 1/2 governance fast gates 失败(live 未改)"; }
   # P3: C/D share up to three load-budgeted slots; Box/ccb-mcp stay isolated.
   # Keep literal commands in these nested functions: parity/incident gates inspect this body.
+  master_job_bundles() {
+    [[ "$full_gates" != 1 ]] || tsum_mark P.mcp-bundle 2>/dev/null || :
+    # openclaude-memory MCP server 预编译 CJS(dist/ 被 gitignore,git archive 不带产物,
+    # 必须在 staging 构建;缺产物则引擎回落 tsx ~7s 冷启动路径,故 fail-loud)。
+    if [[ -f "$staging/packages/mcp-memory/scripts/build-oc-memory-mcp.sh" ]]; then
+      mlog "  build oc-memory MCP bundle @ staging"
+      if ! ( cd "$staging" && bash packages/mcp-memory/scripts/build-oc-memory-mcp.sh ); then
+        mlog "staging oc-memory MCP bundle 构建失败"
+        return 1
+      fi
+      [[ -s "$staging/packages/mcp-memory/dist/oc-memory-mcp.cjs" ]] || {
+        mlog "构建后缺 staging packages/mcp-memory/dist/oc-memory-mcp.cjs"
+        return 1
+      }
+    fi
+    if [[ -f "$staging/packages/mcp-memory/scripts/build-oc-memory-cli.sh" ]]; then
+      mlog "  build oc-memory CLI bundle @ staging"
+      if ! ( cd "$staging" && bash packages/mcp-memory/scripts/build-oc-memory-cli.sh ); then
+        mlog "staging oc-memory CLI bundle 构建失败"
+        return 1
+      fi
+      [[ -s "$staging/packages/mcp-memory/dist/oc-memory.cjs" ]] || {
+        mlog "构建后缺 staging packages/mcp-memory/dist/oc-memory.cjs"
+        return 1
+      }
+    fi
+
+    [[ "$full_gates" != 1 ]] || tsum_mark P.host-bundles 2>/dev/null || :
+    if [[ -f "$staging/scripts/build-v5-selfhost-bundles.mjs" ]]; then
+      local _hb_t0 _hb_t1
+      _hb_t0="$(date +%s)"
+      mlog "  build host runtime bundles @ staging"
+      # Capture only the optional machine-readable source coordinate, never stdout/stderr.
+      if ! SELFHOST_HOST_IMPORT="$(cd "$staging" && node "$staging/scripts/build-v5-selfhost-bundles.mjs" "$staging" --failure-fd3 3>&1 1>&2)"; then
+        if [[ "$full_gates" != 1 && -n "$SELFHOST_HOST_IMPORT" ]]; then
+          printf '%s\n' "$SELFHOST_HOST_IMPORT" >"$MASTER_GATE_TMPDIR/host-import" || return 1
+        fi
+        mlog "staging host runtime bundles 构建失败"
+        return 1
+      fi
+      _hb_t1="$(date +%s)"
+      if [[ "$full_gates" == 1 ]]; then
+        tsum_note hostBundlesElapsedSec "$((_hb_t1 - _hb_t0))" 2>/dev/null || :
+      else
+        printf '%s\n' "$((_hb_t1 - _hb_t0))" >"$MASTER_GATE_TMPDIR/host-elapsed" || return 1
+      fi
+      mlog "  ✓ P.host-bundles elapsed=$((_hb_t1 - _hb_t0))s"
+    fi
+  }
+
   tsum_mark C.parallel 2>/dev/null || :
   MASTER_BUILD_JOB_FAILED=0
   master_job_cursor_sand() {
@@ -1772,9 +1822,17 @@ build_master_release() {
       die "pinned C/D 并行任务失败或负载预算超时"
     fi
   done
+  # Slim: MCP -> host bundles write separate outputs from D (web-react/dist).
+  # Admit last, under the same load budget and cleanup barrier. No receipt can
+  # bypass packaging; no child may write the parent's train summary.
+  SELFHOST_HOST_IMPORT=""
+  if [[ "$full_gates" != 1 ]] && ! master_build_job_start P.bundles master_job_bundles; then
+    cleanup_master_staging
+    die "pinned bundles 并行任务未启动或负载预算超时"
+  fi
   if ! master_build_jobs_wait; then
     cleanup_master_staging
-    die "pinned C/D 并行任务失败(逐项退出码与日志见上)"
+    die "pinned C/D/bundles 并行任务失败(逐项退出码与日志见上)"
   fi
   # Only the parent writes the summary; never source/eval a worker's result.
   local frontend_extra
@@ -1926,45 +1984,10 @@ build_master_release() {
   fi
   cleanup_master_gate_tmpdir
 
-  tsum_mark P.mcp-bundle 2>/dev/null || :
-  # openclaude-memory MCP server 预编译 CJS(dist/ 被 gitignore,git archive 不带产物,
-  # 必须在 staging 构建;缺产物则引擎回落 tsx ~7s 冷启动路径,故 fail-loud)。
-  if [[ -f "$staging/packages/mcp-memory/scripts/build-oc-memory-mcp.sh" ]]; then
-    mlog "  build oc-memory MCP bundle @ staging"
-    if ! ( cd "$staging" && bash packages/mcp-memory/scripts/build-oc-memory-mcp.sh ); then
-      cleanup_master_staging
-      die "staging oc-memory MCP bundle 构建失败"
-    fi
-    [[ -s "$staging/packages/mcp-memory/dist/oc-memory-mcp.cjs" ]] || {
-      cleanup_master_staging
-      die "构建后缺 staging packages/mcp-memory/dist/oc-memory-mcp.cjs"
-    }
-  fi
-  if [[ -f "$staging/packages/mcp-memory/scripts/build-oc-memory-cli.sh" ]]; then
-    mlog "  build oc-memory CLI bundle @ staging"
-    if ! ( cd "$staging" && bash packages/mcp-memory/scripts/build-oc-memory-cli.sh ); then
-      cleanup_master_staging
-      die "staging oc-memory CLI bundle 构建失败"
-    fi
-    [[ -s "$staging/packages/mcp-memory/dist/oc-memory.cjs" ]] || {
-      cleanup_master_staging
-      die "构建后缺 staging packages/mcp-memory/dist/oc-memory.cjs"
-    }
-  fi
-
-  tsum_mark P.host-bundles 2>/dev/null || :
-  if [[ -f "$staging/scripts/build-v5-selfhost-bundles.mjs" ]]; then
-    local _hb_t0 _hb_t1
-    _hb_t0="$(date +%s)"
-    mlog "  build host runtime bundles @ staging"
-    # Capture only the optional machine-readable source coordinate, never stdout/stderr.
-    if ! SELFHOST_HOST_IMPORT="$(cd "$staging" && node "$staging/scripts/build-v5-selfhost-bundles.mjs" "$staging" --failure-fd3 3>&1 1>&2)"; then
-      cleanup_master_staging
-      die "staging host runtime bundles 构建失败"
-    fi
-    _hb_t1="$(date +%s)"
-    tsum_note hostBundlesElapsedSec "$((_hb_t1 - _hb_t0))" 2>/dev/null || :
-    mlog "  ✓ P.host-bundles elapsed=$((_hb_t1 - _hb_t0))s"
+  # Full governance keeps all proof jobs and Box gates ahead of packaging.
+  if [[ "$full_gates" == 1 ]] && ! master_job_bundles; then
+    cleanup_master_staging
+    die "staging MCP/host bundles 构建失败"
   fi
 
   tsum_mark P.seal 2>/dev/null || :

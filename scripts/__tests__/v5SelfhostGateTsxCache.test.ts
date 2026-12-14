@@ -45,7 +45,7 @@ describe("selfhost release gates use a per-build tsx cache (OCV5-357)", () => {
   test("every gate in the staging block runs with the private TMPDIR, and the dir is removed after", () => {
     // P3: C/D workers have private subdirectories; all commands still set the private TMPDIR.
     const a = lib.indexOf("\n  tsum_mark C.", lib.indexOf("build_master_release() {"));
-    const b = lib.indexOf('  tsum_mark P.mcp-bundle', a);
+    const b = lib.indexOf('  tsum_mark P.seal', a);
     assert.ok(a > 0 && b > a);
     const block = lib.slice(a, b);
     const gates = block.match(/\( cd "\$staging" && [^\n]*/g) ?? [];
