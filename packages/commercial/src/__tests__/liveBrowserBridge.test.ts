@@ -20,6 +20,7 @@ import {
 import { WebSocket, WebSocketServer } from 'ws'
 
 import { signAccess } from '../auth/jwt.js'
+import { holdImagePeers, pinLocalPreview, hasGenerationClients } from '../dispatch/imageHandoffGate.js'
 import { createCommercialPendingDecisionsRuntime } from '../bootstrap/pendingDecisionsBootstrap.js'
 import { handleCreateLiveBrowserStreamTicket } from '../http/liveBrowserTicket.js'
 import {
@@ -219,6 +220,7 @@ describe('createLiveBrowserBridge', () => {
     const containerPort = (containerServer.address() as { port: number }).port
 
     const bridge = createLiveBrowserBridge({
+      pinLocalGeneration: pinLocalPreview,
       tickets,
       signer,
       allowedOrigin: 'https://app.example.com',
@@ -287,6 +289,7 @@ describe('createLiveBrowserBridge', () => {
       const verified = verifyLiveBrowserAssertion(receivedAssertion, signer.publicKeyring())
       assert.equal(verified.uid, 42)
       assert.equal(verified.containerId, 777)
+      assert.equal(holdImagePeers(777), null)
       assert.equal(verified.agentId, 'main')
       // Domain isolation: live-browser assertion must fail container-preview verifier
       assert.throws(() => verifyContainerPreviewAssertion(receivedAssertion, signer.publicKeyring()))
@@ -361,6 +364,7 @@ describe('createLiveBrowserBridge', () => {
       client.close()
     } finally {
       await bridge.shutdown()
+      assert.equal(hasGenerationClients(777), false)
       await new Promise<void>((resolve) => publicServer.close(() => resolve()))
       await new Promise<void>((resolve) => containerWss.close(() => resolve()))
       await new Promise<void>((resolve) => containerServer.close(() => resolve()))

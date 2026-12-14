@@ -2,6 +2,8 @@
  * Local bridge rendezvous only. PG row locks and gateway retire, NOT this
  * process-local table, decide whether the old writer can be removed.
  */
+import { isContainerStopFenced } from "./containerStopFence.js";
+
 export interface ImagePeer {
   idle(): boolean;
   hold(): void;
@@ -12,6 +14,27 @@ export interface ImagePeer {
 type Entry = { peers: Set<ImagePeer>; held: boolean };
 const connections = new Map<number, Entry>();
 const pending = new Map<number, () => void>();
+
+export function hasGenerationClients(id: number): boolean {
+  return connections.has(id);
+}
+
+// Unlike a chat socket, a browser stream or iframe cannot be rebound by
+// replaying its open frame. Keep the writer until the session itself ends.
+export function pinLocalPreview(id: number): () => void {
+  if (isContainerStopFenced(id)) throw new Error("preview generation retiring");
+  const off = registerImagePeer(id, {
+    idle: () => false, hold() {}, release() {}, replace() {},
+  });
+  if (!off) throw new Error("preview generation changing");
+  let released = false;
+  return () => {
+    if (released) return;
+    released = true;
+    signalImageBoundary(id);
+    off();
+  };
+}
 
 export function registerImagePeer(id: number, peer: ImagePeer): (() => void) | null {
   const entry = connections.get(id) ?? { peers: new Set<ImagePeer>(), held: false };

@@ -24,6 +24,7 @@ import { SYNTHETIC_EVAL_MANIFEST_LABEL } from "./syntheticEvalOverlay.js";
 import {
   computeRuntimeStale,
   deriveDesiredRuntime,
+  usesGenerationHandoff,
   type DesiredRuntime,
   type RuntimeStaleResult,
 } from "./v3ensureRunning.js";
@@ -548,9 +549,9 @@ async function rollOneCandidate(
   if (status.state !== "running") return { kind: "not_stale" };
   const staleCheck = computeSteadyStaleRuntime(status, deps, desired);
   if (!staleCheck.stale) return { kind: "not_stale" };
-  // Managed image changes use the same singleflight as foreground requests.
-  // Never race a failed/uncommitted image probe through the quiet-roll path.
-  if (deps.imageHandoff && desired.imageId && status.imageId && status.imageId !== desired.imageId) {
+  // The same-image release case also belongs to the held singleflight.
+  // Do not race it or destroy a healthy, hot-compatible boot host.
+  if (usesGenerationHandoff(deps, status, desired)) {
     return { kind: "skip", reason: "skippedGeneration" };
   }
 

@@ -108,6 +108,7 @@ export interface QuickTunnelLease {
 export interface DirectContainerPreviewDeps {
   signer: AuthoritySigner
   resolveContainerEndpoint: ResolveContainerEndpoint
+  pinLocalGeneration?: (id: number) => () => void
   parentOrigin: string
   /** Loopback origin of this exact master slot (A/B have different ports). */
   tunnelOrigin: string
@@ -137,6 +138,7 @@ interface DirectSession {
   readonly aborters: Set<() => void>
   readonly sockets: Set<Duplex>
   endpointPromise: Promise<ResolvedEndpoint> | null
+  releaseGeneration?: () => void
   bootstrapTimer: ReturnType<typeof setTimeout> | null
   activeHttpRequests: number
   lastHeartbeatAt: number
@@ -637,8 +639,26 @@ export function createDirectContainerPreviewService(
   }
 
   function resolveSessionEndpoint(record: DirectSession): Promise<ResolvedEndpoint> {
-    record.endpointPromise ??= deps.resolveContainerEndpoint(record.uid)
-    return record.endpointPromise
+    if (record.endpointPromise) return record.endpointPromise
+    const pending = deps.resolveContainerEndpoint(record.uid).then(endpoint => {
+      if (record.revoked) {
+        clearEndpointSecret(endpoint)
+        throw new Error('preview session revoked')
+      }
+      if (!endpoint.tunnel && deps.pinLocalGeneration) {
+        if (!Number.isSafeInteger(endpoint.containerId) || Number(endpoint.containerId) < 1 ||
+            endpoint.port !== OPENCLAUDE_CONTAINER_GATEWAY_PORT) throw new Error('invalid local preview endpoint')
+        record.releaseGeneration = deps.pinLocalGeneration(endpoint.containerId!)
+      }
+      return endpoint
+    })
+    record.endpointPromise = pending
+    // Do not poison the entire ticket on a transient handoff. Only a new
+    // browser request may resolve again; never replay the original request.
+    if (deps.pinLocalGeneration) void pending.catch(() => {
+      if (record.endpointPromise === pending) record.endpointPromise = null
+    })
+    return pending
   }
 
   async function createGatewayRequest(
@@ -748,6 +768,7 @@ export function createDirectContainerPreviewService(
       } catch {}
     }
     record.sockets.clear()
+    record.releaseGeneration?.()
     const endpointPromise = record.endpointPromise
     record.endpointPromise = null
     if (endpointPromise) {

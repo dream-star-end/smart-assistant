@@ -10,6 +10,7 @@ import { verifyContainerPreviewAssertion } from '@openclaude/protocol/containerP
 import { WebSocket, WebSocketServer } from 'ws'
 
 import { AuthoritySigner } from '../ws/authoritySigner.js'
+import { holdImagePeers, pinLocalPreview, hasGenerationClients } from '../dispatch/imageHandoffGate.js'
 import { createContainerPreviewBridge } from '../ws/containerPreviewBridge.js'
 import { ContainerPreviewTicketStore } from '../ws/containerPreviewTickets.js'
 
@@ -59,6 +60,7 @@ describe('public container preview bridge', () => {
     })
     containerPort = await listen(containerHttp)
     bridge = createContainerPreviewBridge({
+      pinLocalGeneration: pinLocalPreview,
       tickets,
       signer,
       allowedOrigin: origin,
@@ -106,6 +108,7 @@ describe('public container preview bridge', () => {
     const assertion = verifyContainerPreviewAssertion(lastAssertion, signer.publicKeyring())
     assert.equal(assertion.uid, 42)
     assert.equal(assertion.containerId, 77)
+    assert.equal(holdImagePeers(77), null)
 
     const statusPromise = nextMessage(browser)
     container.send(JSON.stringify({ type: 'preview.status', status: 'loading' }))
@@ -119,8 +122,10 @@ describe('public container preview bridge', () => {
     assert.equal(forwarded.data.byteLength, jpeg.byteLength)
     assert.equal(forwarded.data[0], 0x5a)
 
+    const closed = new Promise<void>(resolve => container.once('close', () => resolve()))
     browser.close()
-    container.close()
+    await closed
+    assert.equal(hasGenerationClients(77), false)
   })
 
   test('wrong Origin is rejected before ticket consumption, then the same ticket works once', async () => {

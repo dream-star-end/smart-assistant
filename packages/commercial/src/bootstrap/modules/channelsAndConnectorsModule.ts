@@ -144,6 +144,7 @@ export function createChannelsAndConnectorsModule(args: {
 
       ctx.containerPreviewBridge = createOptionalContainerPreviewBridge({
         env,
+        holdLocalGeneration: !!ctx.v3Deps?.imageHandoff,
         containerPreviewTickets: previewTickets.containerPreviewTickets,
         liveBrowserTickets: previewTickets.liveBrowserTickets,
         modelAuthoritySigner: ctx.modelAuthoritySigner,

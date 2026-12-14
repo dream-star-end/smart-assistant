@@ -252,6 +252,7 @@ export function createSandboxAndRemotePoolModule(args: {
         makeDesktopOrDockerResolver(containerHelpers.sharedEnsureRunning);
       ctx.directContainerPreview = createOptionalDirectContainerPreview({
         env,
+        holdLocalGeneration: !!ctx.v3Deps?.imageHandoff,
         containerPreviewTickets: previewTickets.containerPreviewTickets,
         modelAuthoritySigner: ctx.modelAuthoritySigner,
         containerPreviewBaseUrl,
