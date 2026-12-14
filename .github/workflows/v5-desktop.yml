@@ -580,10 +580,22 @@ jobs:
             echo "no release assets found to publish" >&2
             exit 1
           fi
+          notes_file="${RUNNER_TEMP}/desktop-release-notes.md"
+          {
+            echo "## Clarvy（从简）桌面版 ${TAG}"
+            echo ""
+            echo "跨平台桌面安装包（Windows x64 NSIS + macOS arm64/x64 DMG & ZIP）。"
+            echo ""
+            echo "### SHA-256 Checksums"
+            echo "\`\`\`"
+            [ -f release-assets/win/SHA256SUMS.txt ] && cat release-assets/win/SHA256SUMS.txt
+            [ -f release-assets/mac/SHA256SUMS-mac.txt ] && cat release-assets/mac/SHA256SUMS-mac.txt
+            echo "\`\`\`"
+          } > "$notes_file"
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release upload "$TAG" "${assets[@]}" --clobber
           else
             gh release create "$TAG" "${assets[@]}" \
               --title "Clarvy Desktop $TAG" \
-              --generate-notes
+              --notes-file "$notes_file"
           fi
