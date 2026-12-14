@@ -115,6 +115,11 @@ import {
   useSessionInputPrediction,
 } from "./hooks/useContextGovernance";
 import { useDraftPreparation } from "./hooks/useDraftPreparation";
+import {
+  clearDesktopExecutionEnvStore,
+  useDesktopExecutionEnv,
+} from "./hooks/useDesktopExecutionEnv";
+import { filterModelsForExecutionEnv } from "./lib/modelExecutionEnv";
 import { countSubstantiveHistoryMessages, useHistorySkeleton } from "./hooks/useHistorySkeleton";
 import { useInflightDelegates } from "./hooks/useInflightDelegates";
 import { useLocalComposerPrefs } from "./hooks/useLocalComposerPrefs";
@@ -319,6 +324,7 @@ export function AuthenticatedWorkspace({
   authCallbacksRef.current = {
     onClearAuth: () => {
       catalog.clearModelCatalog();
+      clearDesktopExecutionEnvStore();
       teardownComposerDrafts(user?.id);
       clearAssistantReturnTarget(user?.id);
       resetComposerAttachmentCache();
@@ -331,12 +337,14 @@ export function AuthenticatedWorkspace({
       overlays.resetForClearAuth(routingEnabled, clearLiveMediaJobs);
     },
     onLogout: () => {
+      clearDesktopExecutionEnvStore();
       clearAssistantReturnTarget(user?.id);
       imageByteCache.clear({ clearPersistent: true });
       void sockRef.current?.wipePersistence();
     },
     onAccountSwitchPending: () => {
       catalog.clearModelCatalog();
+      clearDesktopExecutionEnvStore();
       clearAssistantReturnTarget(user?.id);
       setActiveExpertTeam(null);
       overlays.resetForAccountSwitch(clearLiveMediaJobs);
@@ -346,6 +354,7 @@ export function AuthenticatedWorkspace({
     },
     onLoginSuccess: () => {
       catalog.clearModelCatalog();
+      clearDesktopExecutionEnvStore();
       imageByteCache.clear({ clearPersistent: true });
       sessionsResetRef.current();
       setMessages([]);
@@ -571,6 +580,8 @@ export function AuthenticatedWorkspace({
     setPaneSheetOpen: pane.setPaneSheetOpen, serviceTier, setServiceTier,
   });
 
+  const desktopExecEnv = useDesktopExecutionEnv(demo ? null : auth);
+  const effectiveExecutionEnv = demo ? "cloud" : desktopExecEnv.executionEnv;
   const swarmStateRef = useRef<{ swarmMode: boolean; swarmRunning: boolean; disableSwarm?: () => void }>({
     swarmMode: false, swarmRunning: false,
   });
@@ -580,6 +591,7 @@ export function AuthenticatedWorkspace({
     modelSwitchPreparing: catalog.modelSwitchPreparing, models, queueModelPatch: sessionList.queueModelPatch,
     resetSessionList: sessionList.reset, sessions, sessionsResetRef, serviceTier, setServiceTier,
     userId: user?.id, legacyDefaultSwarmMode: catalog.modelPrefs.default_swarm_mode,
+    executionEnv: effectiveExecutionEnv,
     setModelId: catalog.setModelId, setModelSwitchPreparing: catalog.setModelSwitchPreparing,
     setSessions, sockRef, toast,
   });
@@ -1147,7 +1159,11 @@ export function AuthenticatedWorkspace({
       void import("./components/chat/roundtableUtils").then(
         ({ buildRoundtableHandoffDraftText, pickPreferredAntigravityModel, publicModelDisplayName }) => {
           if (targetMode === "swarm" && !isAntigravityModelForUi(catalog.modelId, models)) {
-            const preferred = pickPreferredAntigravityModel(models);
+            const candidateModels =
+              effectiveExecutionEnv === "desktop"
+                ? filterModelsForExecutionEnv(models, "desktop")
+                : models;
+            const preferred = pickPreferredAntigravityModel(candidateModels);
             if (preferred) {
               modelCollab.selectModel(preferred.id);
               toast(`已切换至 ${publicModelDisplayName(preferred)} 以支持蜂群并行执行`, "info");
@@ -1164,7 +1180,7 @@ export function AuthenticatedWorkspace({
         },
       );
     },
-    [modelCollab.setCollabMode, modelCollab.selectModel, catalog.modelId, models, swarmUi.setBoardOpen, overlays.setComposerPrefill, toast],
+    [modelCollab.setCollabMode, modelCollab.selectModel, catalog.modelId, models, effectiveExecutionEnv, swarmUi.setBoardOpen, overlays.setComposerPrefill, toast],
   );
   const handleSaveRoundtableTicket = useCallback(
     async (snapshot: SwarmSnapshot) => {

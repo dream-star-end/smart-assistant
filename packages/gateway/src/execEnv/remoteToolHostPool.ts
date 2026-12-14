@@ -7,6 +7,7 @@ import { randomUUID } from 'node:crypto'
 import { rm } from 'node:fs/promises'
 import { join } from 'node:path'
 import { StringDecoder } from 'node:string_decoder'
+import { isDesktopExecEnvEnabled } from './desktopNodeToolHost.js'
 import type { Cc5HostProfile } from './remoteToolCatalog.js'
 import {
   DEFAULT_TOOLHOST_SUPERVISOR_PATH,
@@ -203,7 +204,9 @@ export class StandbyRemoteToolHostPool {
     baseEnv: NodeJS.ProcessEnv,
     options?: StandbyPrewarmOptions,
   ): Promise<boolean> {
-    if (this.disabled || this.disposed) return Promise.resolve(false)
+    if (this.disabled || this.disposed || isDesktopExecEnvEnabled(baseEnv)) {
+      return Promise.resolve(false)
+    }
     const supervisorPath = options?.supervisorPath ?? this.defaultSupervisorPath
     const existing = this.slot
     if (

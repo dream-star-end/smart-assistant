@@ -1,6 +1,10 @@
 import "@testing-library/jest-dom/vitest";
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
+import {
+  EXECUTION_ENV_CHANGED_EVENT,
+  resetDesktopExecutionEnvStoreForTest,
+} from "../../hooks/useDesktopExecutionEnv";
 import { resetDesktopReleaseCacheForTest } from "../../hooks/useDesktopRelease";
 import { api, type DesktopDevicesResponse, type DesktopReleaseLatest } from "../../lib/api";
 import { createMemoryAuthSession } from "../../lib/authSession";
@@ -54,12 +58,14 @@ const originalUserAgent = navigator.userAgent;
 
 beforeEach(() => {
   resetDesktopReleaseCacheForTest();
+  resetDesktopExecutionEnvStoreForTest();
 });
 
 afterEach(() => {
   cleanup();
   vi.restoreAllMocks();
   resetDesktopReleaseCacheForTest();
+  resetDesktopExecutionEnvStoreForTest();
   Object.defineProperty(navigator, "userAgent", {
     value: originalUserAgent,
     configurable: true,
@@ -126,10 +132,20 @@ describe("DesktopDevicesSection", () => {
     expect(screen.getByText("DESKTOP-STUDIO")).toBeInTheDocument();
     expect(screen.getByTestId("desktop-device-status-dev-win-1")).toHaveTextContent("在线");
 
-    // 切换运行模式到云端容器
-    fireEvent.click(screen.getByRole("radio", { name: "云端容器" }));
-    await waitFor(() => expect(setModeSpy).toHaveBeenCalledWith(auth, "cloud"));
-    expect(await screen.findByRole("status")).toHaveTextContent("已切换至云端容器模式");
+    // 切换运行模式到云端容器（标注全部模型 / 仅远程服务池模型，并广播同步事件）
+    const envEvents: CustomEvent[] = [];
+    const onEnvChange = (e: Event) => envEvents.push(e as CustomEvent);
+    window.addEventListener(EXECUTION_ENV_CHANGED_EVENT, onEnvChange);
+    try {
+      expect(screen.getByRole("radio", { name: "本机桌面（仅远程服务池模型）" })).toBeChecked();
+      fireEvent.click(screen.getByRole("radio", { name: "云端容器（全部模型）" }));
+      await waitFor(() => expect(setModeSpy).toHaveBeenCalledWith(auth, "cloud"));
+      expect(await screen.findByRole("status")).toHaveTextContent("已切换至云端容器模式");
+      expect(envEvents).toHaveLength(1);
+      expect(envEvents[0]?.detail).toMatchObject({ mode: "cloud", previousMode: "desktop" });
+    } finally {
+      window.removeEventListener(EXECUTION_ENV_CHANGED_EVENT, onEnvChange);
+    }
 
     // 点击解绑设备 → 弹出二次确认 → 确认后调 revoke 并刷新列表
     fireEvent.click(screen.getByRole("button", { name: /解绑设备/ }));
@@ -256,6 +272,6 @@ describe("DesktopDevicesSection", () => {
     render(<DesktopDevicesSection auth={auth} />);
 
     expect(await screen.findByTestId("desktop-killswitch-alert")).toBeInTheDocument();
-    expect(screen.getByRole("radio", { name: "本地电脑" })).toBeDisabled();
+    expect(screen.getByRole("radio", { name: "本机桌面（仅远程服务池模型）" })).toBeDisabled();
   });
 });

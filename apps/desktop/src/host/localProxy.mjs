@@ -5,6 +5,7 @@ import { createOutboundTlsOptions, parseHttpsOrigin } from '../tunnel/bootstrap.
 import {
   checkBearerToken,
   LOCAL_BRIDGE_HEADER,
+  timingSafeEqualString,
 } from './tokens.mjs'
 import {
   closeServers,
@@ -28,6 +29,49 @@ export const MASTER_PATH_ALLOWLIST = Object.freeze([
   { method: 'GET', path: '/internal/v3/model-catalog-epoch' },
 ])
 
+export const REMOTE_RELAY_LANE_PREFIX = '/internal/v3/remote-relay/lanes/'
+export const REMOTE_RELAY_UUID_RE = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i
+export const REMOTE_RELAY_POST_SUFFIXES = Object.freeze([
+  'admit',
+  'command',
+  'poll',
+  'stream',
+  'baseline',
+  'tool/next',
+  'tool/result',
+  'tool/ack',
+  'tool/stopped',
+  'renew',
+  'abandon',
+  'recycle',
+  'stop',
+])
+
+const REMOTE_RELAY_POST_SUFFIX_SET = new Set(REMOTE_RELAY_POST_SUFFIXES)
+
+export function matchRemoteRelayRoute(pathname) {
+  if (typeof pathname !== 'string' || !pathname.startsWith(REMOTE_RELAY_LANE_PREFIX)) {
+    return null
+  }
+  if (pathname.includes('..') || pathname.includes('\\') || pathname.includes('//') || pathname.includes('%')) {
+    return null
+  }
+  const rest = pathname.slice(REMOTE_RELAY_LANE_PREFIX.length)
+  const slashIdx = rest.indexOf('/')
+  if (slashIdx <= 0) return null
+  const laneId = rest.slice(0, slashIdx)
+  if (!REMOTE_RELAY_UUID_RE.test(laneId)) return null
+  const suffix = rest.slice(slashIdx + 1)
+  if (!suffix) return null
+  if (suffix === 'binding') {
+    return { method: 'GET', laneId, suffix }
+  }
+  if (REMOTE_RELAY_POST_SUFFIX_SET.has(suffix)) {
+    return { method: 'POST', laneId, suffix }
+  }
+  return null
+}
+
 const HOP_BY_HOP = new Set([
   'connection',
   'keep-alive',
@@ -49,6 +93,20 @@ function pathnameOf(url) {
   }
 }
 
+function rawPathnameOf(url) {
+  if (typeof url !== 'string' || !url.startsWith('/')) return null
+  const q = url.indexOf('?')
+  const hash = url.indexOf('#')
+  let end = url.length
+  if (q >= 0 && q < end) end = q
+  if (hash >= 0 && hash < end) end = hash
+  const raw = url.slice(0, end)
+  if (raw.includes('..') || raw.includes('\\') || raw.includes('//') || raw.includes('%')) {
+    return null
+  }
+  return raw
+}
+
 function sendJson(res, status, body) {
   const raw = Buffer.from(JSON.stringify(body), 'utf8')
   res.writeHead(status, {
@@ -59,17 +117,43 @@ function sendJson(res, status, body) {
   res.end(raw)
 }
 
-function allowlisted(method, path, rules) {
-  const m = String(method || '').toUpperCase()
-  return rules.some((rule) => rule.method === m && rule.path === path)
+function resolveAllowedMethods(path, rules, matchRoute) {
+  const methods = []
+  for (const rule of rules) {
+    if (rule.path === path) methods.push(String(rule.method || '').toUpperCase())
+  }
+  if (typeof matchRoute === 'function') {
+    const matched = matchRoute(path)
+    if (matched && typeof matched.method === 'string') {
+      methods.push(matched.method.toUpperCase())
+    }
+  }
+  return methods
 }
 
-function methodAllowedOnPath(method, path, rules) {
-  return rules.some((rule) => rule.path === path && rule.method === String(method || '').toUpperCase())
-}
+function isAuthorizedRequest(req, expectedToken, expectedBridgeToken) {
+  const authHeader = req.headers.authorization
+  const bridgeHeader = req.headers[LOCAL_BRIDGE_HEADER]
+  if (authHeader !== undefined && typeof authHeader !== 'string') return false
+  if (bridgeHeader !== undefined && typeof bridgeHeader !== 'string') return false
 
-function pathKnown(path, rules) {
-  return rules.some((rule) => rule.path === path)
+  const hasAuth = typeof authHeader === 'string' && authHeader.length > 0
+  const hasBridge = typeof bridgeHeader === 'string' && bridgeHeader.length > 0
+  const bridgeConfigured = typeof expectedBridgeToken === 'string' && expectedBridgeToken.length > 0
+
+  if (hasAuth && !checkBearerToken(authHeader, expectedToken)) {
+    return false
+  }
+  if (hasBridge && bridgeConfigured && !timingSafeEqualString(bridgeHeader, expectedBridgeToken)) {
+    return false
+  }
+  if (hasAuth && checkBearerToken(authHeader, expectedToken)) {
+    return true
+  }
+  if (hasBridge && bridgeConfigured && timingSafeEqualString(bridgeHeader, expectedBridgeToken)) {
+    return true
+  }
+  return false
 }
 
 function copyHeaders(src) {
@@ -101,7 +185,18 @@ function createBodyLimiter(maxBytes, onTooLarge) {
   })
 }
 
-function proxyHttps({ origin, tls, req, res, identity, onOutbound, onUpstreamStatus, onUpstreamError, onTooLarge }) {
+function proxyHttps({
+  origin,
+  tls,
+  req,
+  res,
+  identity,
+  onOutbound,
+  onUpstreamStatus,
+  onUpstreamError,
+  onTooLarge,
+  maxBodyBytes = MAX_PROXY_BODY_BYTES,
+}) {
   let url
   try {
     url = parseHttpsOrigin(origin, 'proxyOrigin')
@@ -122,6 +217,14 @@ function proxyHttps({ origin, tls, req, res, identity, onOutbound, onUpstreamSta
   headers.host = url.host
   headers.authorization = `Bearer ${token}`
   let tooLarge = false
+  let clientClosed = false
+  let upstreamRes = null
+  const destroyUpstream = () => {
+    if (clientClosed) return
+    clientClosed = true
+    try { upstreamRes?.destroy() } catch { /* */ }
+    try { upstream.destroy() } catch { /* */ }
+  }
   const abortTooLarge = () => {
     tooLarge = true
     try { upstream.destroy() } catch { /* */ }
@@ -132,7 +235,7 @@ function proxyHttps({ origin, tls, req, res, identity, onOutbound, onUpstreamSta
       try { res.destroy() } catch { /* */ }
     }
   }
-  const limiter = createBodyLimiter(MAX_PROXY_BODY_BYTES, abortTooLarge)
+  const limiter = createBodyLimiter(maxBodyBytes, abortTooLarge)
   const upstream = https.request({
     hostname: url.hostname,
     port: Number(url.port) || 443,
@@ -148,18 +251,39 @@ function proxyHttps({ origin, tls, req, res, identity, onOutbound, onUpstreamSta
     rejectUnauthorized: true,
     checkServerIdentity: tls.checkServerIdentity,
   }, (up) => {
-    if (tooLarge) {
-      up.resume()
+    upstreamRes = up
+    if (tooLarge || clientClosed) {
+      up.destroy()
       return
     }
     const status = up.statusCode || 502
-    onUpstreamStatus?.({ status, contentType: up.headers['content-type'] })
+    const contentType = String(up.headers['content-type'] || '')
+    const isSse = /^text\/event-stream\b/i.test(contentType)
+    onUpstreamStatus?.({ status, contentType })
     const outHeaders = copyHeaders(up.headers)
+    if (isSse) {
+      delete outHeaders['content-length']
+      res.socket?.setNoDelay?.(true)
+      up.socket?.setNoDelay?.(true)
+      req.setTimeout?.(0)
+      res.setTimeout?.(0)
+      upstream.setTimeout?.(0)
+    }
     res.writeHead(status, outHeaders)
     if (typeof res.flushHeaders === 'function') res.flushHeaders()
+    up.on('error', () => {
+      if (!clientClosed) {
+        try { res.destroy() } catch { /* */ }
+      }
+    })
     up.pipe(res)
   })
+  req.on('aborted', destroyUpstream)
+  res.on('close', () => {
+    if (!res.writableEnded) destroyUpstream()
+  })
   upstream.on('error', () => {
+    if (tooLarge || clientClosed) return
     onUpstreamError?.()
     if (!res.headersSent) sendJson(res, 502, { error: { code: 'UPSTREAM', message: 'upstream failed' } })
     else try { res.destroy() } catch { /* */ }
@@ -171,11 +295,13 @@ export function createLocalProxy({
   kind,
   port,
   expectedToken,
+  expectedBridgeToken,
   identity,
   outboundOrigin,
   spkiPin,
   deviceCaPem,
   allowlist,
+  matchRoute,
   bindAllForTest = false,
   inspectRemote = remoteAddressOf,
   onUnauth,
@@ -209,22 +335,29 @@ export function createLocalProxy({
       sendJson(res, 403, { error: { code: 'FORBIDDEN', message: 'loopback only' } })
       return
     }
-    if (!checkBearerToken(req.headers.authorization, expectedToken)) {
+    if (!isAuthorizedRequest(req, expectedToken, expectedBridgeToken)) {
       stats.unauth += 1
       onUnauth?.({ kind, path: req.url, remote })
       sendJson(res, 401, { error: { code: 'UNAUTHORIZED', message: 'invalid proxy token' } })
       return
     }
-    const path = pathnameOf(req.url)
-    const method = String(req.method || 'GET').toUpperCase()
-    if (pathKnown(path, allowlist) && !methodAllowedOnPath(method, path, allowlist)) {
-      stats.rejected += 1
-      sendJson(res, 405, { error: { code: 'METHOD_NOT_ALLOWED', message: 'method not allowed' } })
-      return
-    }
-    if (!allowlisted(method, path, allowlist)) {
+    const rawPath = rawPathnameOf(req.url)
+    const normalizedPath = pathnameOf(req.url)
+    if (!rawPath || rawPath !== normalizedPath) {
       stats.rejected += 1
       sendJson(res, 404, { error: { code: 'NOT_FOUND', message: 'path not allowed' } })
+      return
+    }
+    const method = String(req.method || 'GET').toUpperCase()
+    const allowedMethods = resolveAllowedMethods(rawPath, allowlist, matchRoute)
+    if (allowedMethods.length === 0) {
+      stats.rejected += 1
+      sendJson(res, 404, { error: { code: 'NOT_FOUND', message: 'path not allowed' } })
+      return
+    }
+    if (!allowedMethods.includes(method)) {
+      stats.rejected += 1
+      sendJson(res, 405, { error: { code: 'METHOD_NOT_ALLOWED', message: 'method not allowed' } })
       return
     }
     const declared = Number(req.headers['content-length'] || 0)
@@ -259,6 +392,12 @@ export function createLocalProxy({
     })
   }
 
+  function makeHttpServer() {
+    const server = http.createServer(onRequest)
+    server.requestTimeout = 0
+    return server
+  }
+
   return {
     kind,
     get port() {
@@ -270,7 +409,7 @@ export function createLocalProxy({
     async start() {
       if (!closed) return boundPort
       if (bindAllForTest) {
-        const server = http.createServer(onRequest)
+        const server = makeHttpServer()
         await new Promise((resolve, reject) => {
           server.once('error', reject)
           server.listen({ host: '0.0.0.0', port, exclusive: true }, () => {
@@ -280,7 +419,7 @@ export function createLocalProxy({
         })
         servers = [server]
       } else {
-        const pair = await listenLoopbackPair(() => http.createServer(onRequest), port)
+        const pair = await listenLoopbackPair(makeHttpServer, port)
         servers = [pair.v4, pair.v6]
         boundPort = pair.port
       }
@@ -311,7 +450,9 @@ export function createMasterProxy(opts) {
     kind: 'master',
     port: opts.port ?? MASTER_PROXY_PORT,
     expectedToken: opts.lahGwToken,
+    expectedBridgeToken: opts.localBridgeToken,
     allowlist: MASTER_PATH_ALLOWLIST,
+    matchRoute: matchRemoteRelayRoute,
     outboundOrigin: opts.registerOrigin,
     ...opts,
   })

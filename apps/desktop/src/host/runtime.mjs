@@ -163,6 +163,7 @@ export function createHostRuntime(opts = {}) {
       ...proxyOpts,
       port: masterPort,
       lahGwToken: tokens.lahGw,
+      localBridgeToken: tokens.localBridge,
     })
     try {
       await egressProxy.start()

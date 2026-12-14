@@ -1286,6 +1286,7 @@
     "packages/web-react/src/components/ChatHeader.tsx",
     "packages/web-react/src/components/Composer*.tsx",
     "packages/web-react/src/components/composer/**",
+    "packages/web-react/src/components/ExecutionEnvSwitch.tsx",
     "packages/web-react/src/components/ModelSelector*.tsx",
     "packages/web-react/src/components/modelSelectorMeta.ts",
     "packages/web-react/src/components/lazyModelSelectorPanel.tsx",

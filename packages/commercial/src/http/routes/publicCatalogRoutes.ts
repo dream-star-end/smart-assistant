@@ -92,6 +92,18 @@ async function loadFreshCatalogSnapshot(deps: CommercialHttpDeps): Promise<Model
   }
 }
 
+function parseExecutionEnvQuery(req: IncomingMessage): "desktop" | "cloud" | null {
+  try {
+    const parsedUrl = new URL(req.url ?? "/", "http://local.invalid");
+    const raw = parsedUrl.searchParams.get("execution_env")?.trim().toLowerCase();
+    if (raw === "desktop") return "desktop";
+    if (raw === "cloud") return "cloud";
+    return null;
+  } catch {
+    return null;
+  }
+}
+
 export async function serveListPublicModels(
   req: IncomingMessage,
   res: ServerResponse,
@@ -103,20 +115,34 @@ export async function serveListPublicModels(
   }
   const claims = extractOptionalPublicModelClaims(req, deps.jwtSecret);
   const degraded = await getDegradedProviders();
+  const executionEnv = parseExecutionEnvQuery(req);
+  const desktopOnly = executionEnv === "desktop";
 
   if (deps.modelCatalog) {
     const snapshot = await loadFreshCatalogSnapshot(deps);
     const effective = claims
       ? await loadPublicModelScope(deps, claims, snapshot.securityEpoch)
       : anonymousModelScope();
+    const projectedModels = projectPublicModels(snapshot, effective, degraded);
+    const projectedLocked = projectLockedModels(snapshot, effective);
+    const models = desktopOnly
+      ? projectedModels.filter((m) => m.placement === "remote_pool")
+      : projectedModels;
+    const lockedModels = desktopOnly
+      ? projectedLocked.filter((m) => m.placement === "remote_pool")
+      : projectedLocked;
     const teamLeaderModel = resolveAuthorizedTeamLeaderModel(
-      (m) =>
-        Boolean(snapshot.billingPricingFor(m)?.enabled) &&
-        snapshot.canUseModel(effective, snapshot.aliasToCanonical(m)),
+      (m) => {
+        const canonical = snapshot.aliasToCanonical(m);
+        if (desktopOnly && snapshot.resolve(canonical)?.placement !== "remote_pool") {
+          return false;
+        }
+        return Boolean(snapshot.billingPricingFor(m)?.enabled) && snapshot.canUseModel(effective, canonical);
+      },
     );
     sendJson(res, 200, {
-      models: projectPublicModels(snapshot, effective, degraded),
-      locked_models: projectLockedModels(snapshot, effective),
+      models,
+      locked_models: lockedModels,
       team_leader_model: teamLeaderModel,
     });
     return;
@@ -124,7 +150,14 @@ export async function serveListPublicModels(
 
   const pricing = deps.pricing!;
   const scope = claims ? await loadPublicModelScope(deps, claims) : null;
-  const models = scope ? pricing.listForUser(scope) : pricing.listPublic();
+  const rawModels = scope ? pricing.listForUser(scope) : pricing.listPublic();
+  const models = desktopOnly
+    ? rawModels.filter(
+        (m) =>
+          (m as PublicModel & { placement?: string }).placement === "remote_pool" ||
+          m.id.endsWith("-remote"),
+      )
+    : rawModels;
   const visibleIds = new Set(models.map((m) => m.id));
   const teamLeaderModel = resolveAuthorizedTeamLeaderModel((m) => visibleIds.has(m));
   sendJson(res, 200, {

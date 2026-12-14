@@ -234,6 +234,12 @@ test('local-host protocol only serves app://clarvy-local assets', async () => {
   assert.equal(resolveLocalHostAsset('app://clarvy-local/index.html?x=1'), null)
   const ok = createLocalHostResponse({ method: 'GET', url: 'app://clarvy-local/index.html' })
   assert.equal(ok.status, 200)
+  const html = await ok.text()
+  assert.match(html, /本机作为执行环境/)
+  assert.match(html, /云端远程服务池/)
+  assert.match(html, /本机零模型凭证/)
+  assert.match(html, /无需下载引擎 CLI/)
+  assert.match(html, /切回云端容器可使用全部模型/)
   const denied = createLocalHostResponse({ method: 'GET', url: 'https://claudeai.chat/' })
   assert.equal(denied.status, 404)
 

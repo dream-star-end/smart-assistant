@@ -1,4 +1,5 @@
 /** Master wiring of the remote-pool lane runtime. OFF performs no configuration I/O. */
+import { createHash } from 'node:crypto'
 import { existsSync, readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -39,7 +40,57 @@ import {
   isExternalRemoteLaneRuntime,
 } from './remoteRelayClient.js'
 
-const BASE_ROOT = '/run/oc-cc5-t1555u'
+export const DEFAULT_CC5_BASE_ROOT = '/run/oc-cc5-t1555u'
+const BASE_ROOT = DEFAULT_CC5_BASE_ROOT
+
+export function resolveCc5BaseRoot(env: NodeJS.ProcessEnv = process.env): string {
+  const raw = env.OC_REMOTE_RELAY_BASE_ROOT?.trim()
+  if (raw && raw.startsWith('/') && raw.length > 1 && !raw.split('/').includes('..')) {
+    return raw.replace(/\/+$/, '')
+  }
+  return DEFAULT_CC5_BASE_ROOT
+}
+
+const desktopCc5ActivationLocks = new Map<string, Promise<void>>()
+
+export function desktopSyntheticDockerId(containerId: number): string {
+  return createHash('sha256').update(`desktop-container:${containerId}`).digest('hex')
+}
+
+async function ensureDesktopCc5ContainerActivated(
+  runtime: RemoteLaneRuntimePort,
+  input: {
+    readonly uid: number
+    readonly containerDbId: string
+    readonly dockerId: string
+    readonly publicKeyring: string
+  },
+): Promise<void> {
+  const existing = desktopCc5ActivationLocks.get(input.containerDbId)
+  if (existing) {
+    await existing
+    return
+  }
+  const run = (async () => {
+    const prepared = await runtime.prepare({
+      uid: input.uid,
+      containerDbId: input.containerDbId,
+      local: true,
+      publicKeyring: input.publicKeyring,
+    })
+    if (!prepared) return
+    await runtime.bindCreated(prepared, input.dockerId)
+    await runtime.activate(prepared, input.dockerId)
+  })()
+  desktopCc5ActivationLocks.set(input.containerDbId, run)
+  try {
+    await run
+  } finally {
+    if (desktopCc5ActivationLocks.get(input.containerDbId) === run) {
+      desktopCc5ActivationLocks.delete(input.containerDbId)
+    }
+  }
+}
 const NON_DEFAULT_LANE_ENGINES: ReadonlyMap<string, 'codex' | 'antigravity'> = new Map([
   ['codex', 'codex'],
   ['antigravity', 'antigravity'],
@@ -325,6 +376,8 @@ export async function selectMasterCc5Backend(
     requiredCapabilities?: RequiredTurnCapabilities
     systemPromptSha256?: string
     slotGroupSessionKey?: string
+    isDesktop?: boolean
+    publicKeyring?: string
   },
   selfhost: boolean,
   env: Cc5PolicyEnvironment,
@@ -361,7 +414,32 @@ export async function selectMasterCc5Backend(
       ? { slotGroupSessionKey: input.slotGroupSessionKey }
       : {}),
   }
-  const backend = await runtime.ensureLane(laneRequest)
+  let backend: RemoteExecutionBackend
+  try {
+    backend = await runtime.ensureLane(laneRequest)
+  } catch (err) {
+    const canLazyActivateDesktop =
+      input.isDesktop === true &&
+      err instanceof Error &&
+      err.message === 'REMOTE_LANE_UNAVAILABLE' &&
+      typeof input.publicKeyring === 'string' &&
+      input.publicKeyring.trim().length > 0 &&
+      typeof runtime.prepare === 'function' &&
+      typeof runtime.bindCreated === 'function' &&
+      typeof runtime.activate === 'function'
+    if (!canLazyActivateDesktop) throw err
+    try {
+      await ensureDesktopCc5ContainerActivated(runtime, {
+        uid: input.uid,
+        containerDbId: String(input.containerId),
+        dockerId: desktopSyntheticDockerId(input.containerId),
+        publicKeyring: input.publicKeyring!.trim(),
+      })
+    } catch {
+      // Another concurrent turn may have activated this desktop container; retry ensureLane once.
+    }
+    backend = await runtime.ensureLane(laneRequest)
+  }
   if (
     !isRemoteBackendAuthority({
       engine: input.engine,

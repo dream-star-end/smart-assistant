@@ -2,11 +2,14 @@ import assert from "node:assert/strict";
 import { describe, test } from "node:test";
 import {
   DESKTOP_ENGINE_NOT_ENABLED,
+  DESKTOP_REMOTE_RELAY_ALLOWED_POST_PATHS,
   classifyDesktopPath,
+  desktopRemoteRelayAction,
   desktopRuntimeManifestAction,
+  parseDesktopRemoteRelayPath,
 } from "../http/desktopInternalDispatch.js";
 import { CODEX_RELAY_PREFIX, GROK_RELAY_PREFIX, ZCODE_RELAY_PREFIX } from "@openclaude/protocol";
-import { desktopAllowsEngine } from "../ws/containerTransportKind.js";
+import { desktopAllowsEngine, desktopAllowsTurnPlacement } from "../ws/containerTransportKind.js";
 
 describe("desktop 18445 whitelist", () => {
   test("allows P1 paths", () => {
@@ -41,9 +44,61 @@ describe("desktop 18445 whitelist", () => {
     assert.equal(desktopRuntimeManifestAction("master", "tokenMint"), "not_found");
   });
 
-  test("W-01 desktop only allows ccb", () => {
+  test("remote-relay lane binding and allowlisted POST paths are master-only whitelisted", () => {
+    const opId = "11111111-2222-4333-8444-555555555555";
+    assert.equal(
+      classifyDesktopPath("GET", `/internal/v3/remote-relay/lanes/${opId}/binding`),
+      "remoteRelayBinding",
+    );
+    assert.equal(
+      classifyDesktopPath("POST", `/internal/v3/remote-relay/lanes/${opId}/binding`),
+      "not_found",
+    );
+    for (const subPath of DESKTOP_REMOTE_RELAY_ALLOWED_POST_PATHS) {
+      assert.equal(
+        classifyDesktopPath("POST", `/internal/v3/remote-relay/lanes/${opId}/${subPath}`),
+        "remoteRelayRpc",
+        `POST ${subPath} must be whitelisted`,
+      );
+      assert.deepEqual(
+        parseDesktopRemoteRelayPath("POST", `/internal/v3/remote-relay/lanes/${opId}/${subPath}`),
+        { kind: "remoteRelayRpc", operationId: opId, subPath },
+      );
+      assert.equal(
+        classifyDesktopPath("GET", `/internal/v3/remote-relay/lanes/${opId}/${subPath}`),
+        "not_found",
+      );
+    }
+    assert.equal(
+      classifyDesktopPath("GET", "/internal/v3/remote-relay/lanes/not-a-uuid/binding"),
+      "not_found",
+    );
+    assert.equal(
+      classifyDesktopPath("POST", `/internal/v3/remote-relay/lanes/${opId}/rpc/prepare`),
+      "not_found",
+    );
+    assert.equal(desktopRemoteRelayAction("master", "remoteRelayBinding"), "handle");
+    assert.equal(desktopRemoteRelayAction("master", "remoteRelayRpc"), "handle");
+    assert.equal(desktopRemoteRelayAction("egress", "remoteRelayBinding"), "not_found");
+    assert.equal(desktopRemoteRelayAction("egress", "remoteRelayRpc"), "not_found");
+  });
+
+  test("desktop allows remote_pool placement across remote engines and rejects local models", () => {
+    assert.equal(desktopAllowsTurnPlacement(false, "local"), true);
+    assert.equal(desktopAllowsTurnPlacement(false, "remote_pool"), true);
+    assert.equal(desktopAllowsTurnPlacement(true, "remote_pool"), true);
+    assert.equal(desktopAllowsTurnPlacement(true, "local"), false);
+    assert.equal(desktopAllowsTurnPlacement(true, undefined), false);
+
     assert.equal(desktopAllowsEngine(false, "grok"), true);
     assert.equal(desktopAllowsEngine(true, "ccb"), true);
+    assert.equal(desktopAllowsEngine(true, "codex"), true);
+    assert.equal(desktopAllowsEngine(true, "antigravity"), true);
+    assert.equal(desktopAllowsEngine(true, "ccb", "remote_pool"), true);
+    assert.equal(desktopAllowsEngine(true, "ccb", "local"), false);
+    assert.equal(desktopAllowsEngine(true, "codex", "remote_pool"), true);
+    assert.equal(desktopAllowsEngine(true, "codex", "local"), false);
+    assert.equal(desktopAllowsEngine(true, "antigravity", "remote_pool"), true);
     assert.equal(desktopAllowsEngine(true, "grok"), false);
     assert.equal(desktopAllowsEngine(true, "cursor"), false);
   });

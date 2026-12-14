@@ -1,7 +1,11 @@
 import { Cloud, Laptop, Loader2, RotateCw, WifiOff } from "lucide-react";
+import { useCallback } from "react";
+import { useDesktopExecutionEnv } from "../../hooks/useDesktopExecutionEnv";
+import { apiErrorMessage } from "../../lib/api";
 import type { ConnBanner } from "../../lib/chat/pure";
+import type { AuthSession } from "../../lib/types";
 import { cn } from "../../lib/utils";
-import { Button } from "../ui";
+import { Button, useToast } from "../ui";
 
 /** 识别后端 4503 desktop_offline 投影出的连接状态文案。 */
 export function isDesktopOfflineBanner(banner: ConnBanner | null | undefined): boolean {
@@ -10,6 +14,7 @@ export function isDesktopOfflineBanner(banner: ConnBanner | null | undefined): b
 
 export interface ConnectionStatusBannerProps {
   banner: NonNullable<ConnBanner>;
+  auth?: AuthSession | null;
   canRetryConnect?: boolean;
   onRetryConnect?: () => void;
   /** 本地桌面端离线时，一键切换回云端容器并立刻触发重连。 */
@@ -25,14 +30,31 @@ export interface ConnectionStatusBannerProps {
  */
 export function ConnectionStatusBanner({
   banner,
+  auth = null,
   canRetryConnect = false,
   onRetryConnect,
   onSwitchToCloud,
   switchingToCloud = false,
   className,
 }: ConnectionStatusBannerProps) {
+  const { switching: envSwitching, switchExecutionEnv } = useDesktopExecutionEnv(auth);
+  const toast = useToast();
+  const handleBuiltinSwitchToCloud = useCallback(async () => {
+    if (!auth || envSwitching) return;
+    try {
+      await switchExecutionEnv("cloud");
+      onRetryConnect?.();
+      toast("已切回云端容器，正在重连，稍候即可继续对话", "success");
+    } catch (err) {
+      toast(apiErrorMessage(err, "切回云端失败，请稍后重试"), "error");
+    }
+  }, [auth, envSwitching, onRetryConnect, switchExecutionEnv, toast]);
+
+  const effectiveSwitching = Boolean(switchingToCloud || envSwitching);
+  const effectiveSwitchToCloud =
+    onSwitchToCloud ?? (auth ? () => void handleBuiltinSwitchToCloud() : undefined);
   const isDesktopOffline = isDesktopOfflineBanner(banner);
-  const showSwitchToCloud = Boolean(isDesktopOffline && onSwitchToCloud);
+  const showSwitchToCloud = Boolean(isDesktopOffline && effectiveSwitchToCloud);
   const isWarning = banner.tone === "warning" || showSwitchToCloud;
   const showRetry = Boolean(canRetryConnect && onRetryConnect);
   const role = isWarning ? "alert" : "status";
@@ -75,7 +97,7 @@ export function ConnectionStatusBanner({
               shape="pill"
               variant="ghost"
               className="shrink-0 gap-1.5 px-2.5 text-meta font-medium text-muted hover:text-fg"
-              disabled={switchingToCloud}
+              disabled={effectiveSwitching}
               onClick={onRetryConnect}
             >
               <RotateCw size={12.5} strokeWidth={2} aria-hidden="true" />
@@ -87,12 +109,12 @@ export function ConnectionStatusBanner({
             shape="pill"
             variant="primary"
             className="shrink-0 gap-1.5 px-3.5 text-meta font-medium"
-            loading={switchingToCloud}
-            disabled={switchingToCloud}
-            onClick={onSwitchToCloud}
+            loading={effectiveSwitching}
+            disabled={effectiveSwitching}
+            onClick={effectiveSwitchToCloud}
           >
             <Cloud size={13} strokeWidth={2} aria-hidden="true" />
-            {switchingToCloud ? "正在切回云端…" : "本地电脑已离线 · 切回云端继续对话"}
+            {effectiveSwitching ? "正在切回云端…" : "本地电脑已离线 · 切回云端继续对话"}
           </Button>
         </div>
       </div>

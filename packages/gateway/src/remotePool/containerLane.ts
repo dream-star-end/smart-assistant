@@ -27,77 +27,35 @@ import { lookupRemoteSwarmMcpContext } from '../remoteSwarmRuntime.js'
 import type { RemoteLaneToolBroker, SelfhostRemoteLaneBrokerBinding } from './containerLaneBroker.js'
 import { RemoteObservationGate, type RemoteObservationFenceDetail } from './observationGate.js'
 import {
-  assertGenerationAdvanceDetachScope,
-  assertSameBackendReplacementDetachScope,
-  readRemotePoolAuthorityKeyring,
-  readRemotePoolBinding,
-  refreshRemotePoolBinding,
-  registerDefaultSupervisorRootJsonReader,
-  remotePoolLanePaths,
-  type RemoteAdmittedIdentity,
+  assertGenerationAdvanceDetachScope, assertSameBackendReplacementDetachScope,
+  readRemotePoolAuthorityKeyring, readRemotePoolBinding, refreshRemotePoolBinding,
+  registerDefaultSupervisorRootJsonReader, remotePoolLanePaths, type RemoteAdmittedIdentity,
 } from './remoteLeaseManager.js'
 import {
-  RemotePoolRelayClient,
-  proveLocalToolStop,
-  remotePoolControlRequest,
-  remotePoolStreamRequest,
+  RemotePoolRelayClient, buildRemoteRelayHttpTarget, createRemotePoolHttpRelayClient,
+  fetchRemotePoolBindingAndKeyringHttp, proveLocalToolStop, remotePoolControlRequest,
+  remotePoolStreamRequest, resolveRemoteRelayHttpConfig, type RemotePoolHttpTarget,
 } from './remotePoolTransport.js'
 import {
-  buildLanePlatformContext,
-  cancelLaneInflightTools,
-  extractCatalogSchemas,
-  handleLaneHostPermission,
-  initializeLaneToolHostAndCatalog,
-  propagateLaneToolCancel,
-  type ActiveLaneTurn,
-  type LaneToolHost,
-  type PlatformToolContext,
-  type RemoteContainerLaneOptions,
-  type RemoteContainerTurnOutcome,
-  type RemoteTurnHandlers,
+  buildLanePlatformContext, cancelLaneInflightTools, extractCatalogSchemas,
+  handleLaneHostPermission, initializeLaneToolHostAndCatalog, isDesktopExecEnvEnabled,
+  propagateLaneToolCancel, resolveDesktopExecutionRoot, type ActiveLaneTurn,
+  type LaneToolHost, type PlatformToolContext, type RemoteContainerLaneOptions,
+  type RemoteContainerTurnOutcome, type RemoteTurnHandlers,
 } from './remoteToolHostLifecycle.js'
 import {
-  computeLaneToolCatalogFingerprint,
-  executePreparedRemoteTurn,
-  preheatLaneToolCatalog,
-  resolveCachedWireToolsAndInstructions,
-  validateLaneTurnSubmission,
-  type LaneWirePromptCache,
-  type ValidatedLaneTurnSubmission,
+  computeLaneToolCatalogFingerprint, executePreparedRemoteTurn, preheatLaneToolCatalog,
+  resolveCachedWireToolsAndInstructions, validateLaneTurnSubmission,
+  type LaneWirePromptCache, type ValidatedLaneTurnSubmission,
 } from './remoteTurnExecutor.js'
 import type { Cc5ToolCatalog } from './toolCatalog.js'
 import { remotePoolBackendOf, remotePoolNeed, type RemotePoolBinding } from './types.js'
 
 export { toHostSessionUuid } from './toolCatalog.js'
-export {
-  readRemotePoolBinding,
-  refreshRemotePoolBinding,
-  remotePoolLanePaths,
-  remotePoolMount,
-  type RemoteAdmittedIdentity,
-} from './remoteLeaseManager.js'
-export {
-  RemotePoolRelayClient,
-  RemoteStreamUnsupportedError,
-  remotePoolControlRequest,
-  remotePoolStreamRequest,
-  type RemotePoolStreamEvent,
-  type RemotePoolStreamOpener,
-  type RemotePoolStreamOptions,
-} from './remotePoolTransport.js'
-export {
-  computeLaneToolCatalogFingerprint,
-  preheatLaneToolCatalog,
-  resolveCachedWireToolsAndInstructions,
-  type LaneToolCatalogFingerprintInput,
-  type LaneWirePromptCache,
-} from './remoteTurnExecutor.js'
-export type {
-  LaneToolHost,
-  RemoteContainerLaneOptions,
-  RemoteContainerTurnOutcome,
-  RemoteTurnHandlers,
-} from './remoteToolHostLifecycle.js'
+export { readRemotePoolBinding, refreshRemotePoolBinding, remotePoolLanePaths, remotePoolMount, type RemoteAdmittedIdentity } from './remoteLeaseManager.js'
+export { RemotePoolRelayClient, RemoteStreamUnsupportedError, openRemotePoolStream, remotePoolControlRequest, remotePoolStreamRequest, type RemotePoolHttpTarget, type RemotePoolStreamEvent, type RemotePoolStreamOpener, type RemotePoolStreamOptions } from './remotePoolTransport.js'
+export { computeLaneToolCatalogFingerprint, preheatLaneToolCatalog, resolveCachedWireToolsAndInstructions, type LaneToolCatalogFingerprintInput, type LaneWirePromptCache } from './remoteTurnExecutor.js'
+export type { LaneToolHost, RemoteContainerLaneOptions, RemoteContainerTurnOutcome, RemoteTurnHandlers } from './remoteToolHostLifecycle.js'
 
 const log = createLogger({ module: 'remoteContainerLane' })
 const DEFAULT_EXECUTION_ROOT = '/home/agent/.openclaude/.cc5-native-tools'
@@ -123,14 +81,16 @@ function readSupervisorRootJson(path: string, maxSize: number, errCode: string):
 registerDefaultSupervisorRootJsonReader(readSupervisorRootJson)
 
 export class RemoteContainerLane {
-  readonly binding: Readonly<RemotePoolBinding>
+  private _binding?: Readonly<RemotePoolBinding>
   readonly backend: RemoteDriverExecutionBackend
   private readonly opts: EngineCreateOpts
   private readonly laneOptions: RemoteContainerLaneOptions
-  private readonly keyring: AuthorityKeyring
+  private _keyring?: AuthorityKeyring
   private readonly executionRoot: string
   private readonly socketPath?: string
-  private readonly client: RemotePoolRelayClient
+  private readonly httpRelayTarget?: RemotePoolHttpTarget
+  private _client?: RemotePoolRelayClient
+  private bindingInitPromise?: Promise<Readonly<RemotePoolBinding>>
   private readonly allowedAliases = new Set<string>()
   private readonly toolInputSchemas = new Map<string, Record<string, unknown>>()
   private readonly observation: RemoteObservationGate
@@ -176,51 +136,82 @@ export class RemoteContainerLane {
 
   constructor(opts: EngineCreateOpts, laneOptions: RemoteContainerLaneOptions = {}) {
     const scope = parseRemoteDriverExecutionBackend(opts.executionBackend)
-    const binding =
-      laneOptions.binding ?? readRemotePoolBinding(remotePoolLanePaths(scope.operationId).binding)
-    remotePoolNeed(
-      binding.sessionKey === opts.sessionKey &&
-        binding.sessionKey === scope.sessionKey &&
-        sameRemoteExecutionBackend(remotePoolBackendOf(binding), scope),
-      'REMOTE_BINDING_SCOPE_MISMATCH',
-    )
+    remotePoolNeed(scope.sessionKey === opts.sessionKey, 'REMOTE_BINDING_SCOPE_MISMATCH')
     this.opts = opts
     this.laneOptions = laneOptions
-    this.binding = binding
-    this.backend = remotePoolBackendOf(binding)
-    this.keyring = laneOptions.keyring ?? readRemotePoolAuthorityKeyring()
-    this.executionRoot = laneOptions.executionRoot ?? DEFAULT_EXECUTION_ROOT
-    this.socketPath =
-      laneOptions.socketPath ??
-      (laneOptions.call ? undefined : remotePoolLanePaths(binding.operationId).socket)
-    this.client = new RemotePoolRelayClient(
-      binding,
-      laneOptions.call ?? ((path, body) => remotePoolControlRequest(path, body, this.socketPath!)),
-      this.socketPath && !laneOptions.binding
-        ? () => refreshRemotePoolBinding(this.binding, this.socketPath!)
-        : () => this.binding,
-      laneOptions.openStream ??
-        (this.socketPath
-          ? (path, body, streamOpts) =>
-              remotePoolStreamRequest(path, body, this.socketPath!, streamOpts)
-          : undefined),
-    )
+    this.backend = scope
+    this.executionRoot =
+      laneOptions.executionRoot ??
+      (isDesktopExecEnvEnabled(process.env) ? resolveDesktopExecutionRoot(process.env) : DEFAULT_EXECUTION_ROOT)
+    const httpCfg =
+      !laneOptions.socketPath && !laneOptions.call ? resolveRemoteRelayHttpConfig(process.env) : null
+    this.httpRelayTarget =
+      laneOptions.httpRelayTarget ??
+      (httpCfg ? buildRemoteRelayHttpTarget(httpCfg, scope.operationId) : undefined)
+    if (this.httpRelayTarget) {
+      if (laneOptions.binding && laneOptions.keyring) {
+        this.attachVerifiedBinding(laneOptions.binding, laneOptions.keyring)
+      }
+    } else {
+      const binding =
+        laneOptions.binding ?? readRemotePoolBinding(remotePoolLanePaths(scope.operationId).binding)
+      const keyring = laneOptions.keyring ?? readRemotePoolAuthorityKeyring()
+      this.socketPath =
+        laneOptions.socketPath ??
+        (laneOptions.call ? undefined : remotePoolLanePaths(binding.operationId).socket)
+      this.attachVerifiedBinding(binding, keyring)
+    }
     if (laneOptions.observationOptions?.toolInputSchemas) {
       for (const [alias, schema] of laneOptions.observationOptions.toolInputSchemas) {
         this.toolInputSchemas.set(alias, schema)
       }
     }
     this.observation = new RemoteObservationGate(
-      {
-        operationId: binding.operationId,
-        generation: binding.generation,
-        profileId: binding.profileId,
-        authEpoch: binding.authEpoch,
-      },
+      { operationId: scope.operationId, generation: scope.generation, profileId: scope.profileId, authEpoch: scope.authEpoch },
       this.allowedAliases,
       (reason, detail) => this.fence(reason, detail),
       { ...laneOptions.observationOptions, toolInputSchemas: this.toolInputSchemas },
     )
+  }
+
+  private attachVerifiedBinding(binding: Readonly<RemotePoolBinding>, keyring: AuthorityKeyring): void {
+    remotePoolNeed(
+      binding.sessionKey === this.opts.sessionKey &&
+        binding.sessionKey === this.backend.sessionKey &&
+        sameRemoteExecutionBackend(remotePoolBackendOf(binding), this.backend),
+      'REMOTE_BINDING_SCOPE_MISMATCH',
+    )
+    this._binding = binding
+    this._keyring = keyring
+    this._client = this.httpRelayTarget
+      ? createRemotePoolHttpRelayClient(binding, this.httpRelayTarget, this.laneOptions)
+      : new RemotePoolRelayClient(
+          binding,
+          this.laneOptions.call ?? ((path, body) => remotePoolControlRequest(path, body, this.socketPath!)),
+          this.socketPath && !this.laneOptions.binding
+            ? () => refreshRemotePoolBinding(this.binding, this.socketPath!)
+            : () => this.binding,
+          this.laneOptions.openStream ??
+            (this.socketPath ? (path, body, streamOpts) => remotePoolStreamRequest(path, body, this.socketPath!, streamOpts) : undefined),
+        )
+  }
+
+  get isBindingLoaded(): boolean { return this._binding !== undefined && this._keyring !== undefined && this._client !== undefined }
+  get binding(): Readonly<RemotePoolBinding> { remotePoolNeed(this._binding !== undefined, 'REMOTE_BINDING_NOT_LOADED'); return this._binding }
+  private get keyring(): AuthorityKeyring { remotePoolNeed(this._keyring !== undefined, 'REMOTE_BINDING_NOT_LOADED'); return this._keyring }
+  private get client(): RemotePoolRelayClient { remotePoolNeed(this._client !== undefined, 'REMOTE_BINDING_NOT_LOADED'); return this._client }
+
+  async ensureBindingLoaded(): Promise<Readonly<RemotePoolBinding>> {
+    if (this._binding && this._keyring && this._client) return this._binding
+    remotePoolNeed(this.httpRelayTarget !== undefined, 'REMOTE_BINDING_NOT_LOADED')
+    return (this.bindingInitPromise ??= (async () => {
+      const { binding, keyring } = await fetchRemotePoolBindingAndKeyringHttp(this.httpRelayTarget!)
+      this.attachVerifiedBinding(binding, keyring)
+      return binding
+    })().catch((err) => {
+      this.bindingInitPromise = undefined
+      throw err
+    }))
   }
 
   get stopped(): boolean {
@@ -267,6 +258,7 @@ export class RemoteContainerLane {
    * without tearing down the lane or touching any active turn.
    */
   async preheatTools(opts?: { readonly supportsVision?: boolean }): Promise<boolean> {
+    if (!this.isBindingLoaded) await this.ensureBindingLoaded()
     const desiredFp = this.computeCurrentToolCatalogFingerprint(opts?.supportsVision)
     return await preheatLaneToolCatalog({
       isStopped: () => this.retiring,
@@ -372,7 +364,7 @@ export class RemoteContainerLane {
       detail ?? (this.observation.fenceCode === err.message ? this.observation.fenceDetail : undefined)
     log.warn('remote-driver-v4 container lane fenced', {
       sessionKey: this.opts.sessionKey,
-      driverId: this.binding.driverId,
+      driverId: this._binding?.driverId ?? this.backend.driverId,
       reason: err.message,
       ...(effectiveDetail?.itemType ? { disallowedItemType: effectiveDetail.itemType } : {}),
       ...(effectiveDetail?.itemReason ? { disallowedItemReason: effectiveDetail.itemReason } : {}),
@@ -807,20 +799,19 @@ export class RemoteContainerLane {
   stopLane(): Promise<void> {
     this.cancelLocalActivity('REMOTE_LANE_STOPPING')
     return (this.stopRun ??= (async () => {
-      const stopping = this.client.stop()
-      stopping.catch((err) => {
-        void err
-      })
-      const localErr = await this.closeLocalToolResources()
-      let toolStoppedAcked = false
-      if (!localErr) {
-        toolStoppedAcked = await proveLocalToolStop(
-          this.client,
-          this.admitted ?? { authorityTurnId: '', turnKey: '' },
-          stopping,
-        )
+      if (!this._client) {
+        const localErr = await this.closeLocalToolResources()
+        if (localErr) throw localErr
+        this.markLaneTeardownComplete()
+        return
       }
-      await (toolStoppedAcked ? stopping.catch(() => this.client.stop()) : stopping)
+      const stopping = this._client.stop()
+      stopping.catch((err) => { void err })
+      const localErr = await this.closeLocalToolResources()
+      const toolStoppedAcked = !localErr
+        ? await proveLocalToolStop(this._client, this.admitted ?? { authorityTurnId: '', turnKey: '' }, stopping)
+        : false
+      await (toolStoppedAcked ? stopping.catch(() => this._client!.stop()) : stopping)
       if (localErr) throw localErr
       this.markLaneTeardownComplete()
     })().catch((err) => {
@@ -831,7 +822,7 @@ export class RemoteContainerLane {
 
   private detachLocalOnly(reason: string): Promise<void> {
     this.cancelLocalActivity(reason)
-    this.client.markClosed()
+    this._client?.markClosed()
     return (this.stopRun ??= (async () => {
       const localErr = await this.closeLocalToolResources()
       if (localErr) throw localErr

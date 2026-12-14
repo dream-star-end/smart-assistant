@@ -143,6 +143,8 @@ export const SITES_AGENT_INTERNAL_PREFIX = '/internal/v3/sites/'
 export const AUTHORITY_STATE_INTERNAL_PREFIX = '/internal/v3/authority-state/'
 /** OCV5-907 Wave 2 (P1-2): 容器 ↔ master 内容寻址 Artifact Blob 存储 RPC 前缀(startsWith 匹配)。 */
 export const ARTIFACT_BLOB_INTERNAL_PREFIX = '/internal/v3/artifact-blobs/'
+/** OCV5-1290: Desktop gateway ↔ master 18445 mTLS remote-relay proxy 前缀(startsWith 匹配)。 */
+export const REMOTE_RELAY_INTERNAL_PREFIX = '/internal/v3/remote-relay/'
 
 // ── v3 master→容器 面(容器 gateway 18789 上服务;不经 egress forwarder)────
 export const WECHAT_INBOUND_CONTAINER_PATH = '/internal/v3/wechat-inbound'
@@ -757,6 +759,16 @@ export const INTERNAL_ROUTES = [
     sources: [
       'gateway/src/storageSeam/remoteArtifactBlobClient.ts',
       'commercial/src/http/internalArtifactBlobs.ts',
+    ],
+  },
+  {
+    path: REMOTE_RELAY_INTERNAL_PREFIX,
+    match: 'prefix',
+    plane: 'v3',
+    sources: [
+      'gateway/src/remotePool/remotePoolHttpRelay.ts',
+      'commercial/src/http/desktopRemoteRelayProxy.ts',
+      'apps/desktop/src/host/localProxy.mjs',
     ],
   },
 ] as const satisfies readonly InternalRouteEntry[]

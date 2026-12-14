@@ -35,24 +35,14 @@ import type { EngineCreateOpts } from '../engine/registry.js'
 import type { IntelligentUiApplied } from '../promptSlots.js'
 import type { ExecutionTarget } from '../remoteTarget.js'
 import { RemoteContainerLane, type RemoteContainerLaneOptions } from './containerLane.js'
+import { isDesktopExecEnvEnabled } from './remoteToolHostLifecycle.js'
 import { resolveRemoteDriverCapabilities } from './driverContract.js'
 import {
-  DEFAULT_PHANTOM_SIGNALS,
-  ZERO_RAW_USAGE,
-  applyPresentationItemEvent,
-  applyTextDeltaEvent,
-  applyToolCallObservedStarted,
-  applyUsageSecurityEvent,
-  clonePartialSnapshotFromState,
-  completeAdapterToolResult,
-  createAdapterTurnStreamState,
-  formatOrthogonalCapsuleToken,
-  parseOrthogonalResumeToken,
-  rawUsageFromCounters,
-  resolveAdapterSupportsVision,
-  settleTurnWithReceipt,
-  type ParsedOrthogonalResumeToken,
-  type RawUsageCounters,
+  DEFAULT_PHANTOM_SIGNALS, ZERO_RAW_USAGE, applyPresentationItemEvent, applyTextDeltaEvent,
+  applyToolCallObservedStarted, applyUsageSecurityEvent, clonePartialSnapshotFromState,
+  completeAdapterToolResult, createAdapterTurnStreamState, formatOrthogonalCapsuleToken,
+  parseOrthogonalResumeToken, rawUsageFromCounters, resolveAdapterSupportsVision,
+  settleTurnWithReceipt, type ParsedOrthogonalResumeToken, type RawUsageCounters,
 } from './remoteAdapterHelpers.js'
 import { createRemoteSwarmBoardBridge, resolveActiveRemoteSwarmTarget } from './remoteSwarmBridge.js'
 import { remoteV4ResumeId } from './resumeId.js'
@@ -120,15 +110,16 @@ export class RemoteEngineAdapter extends EventEmitter implements EngineAdapter {
     this._toolsets = opts.agentToolsets
 
     this.lane = new RemoteContainerLane(
-      {
-        ...opts,
-        resumeSessionId: parsedResume?.nativeSessionId,
-      },
+      { ...opts, resumeSessionId: parsedResume?.nativeSessionId },
       laneOptions,
     )
-    remotePoolNeed(this.lane.binding.canonicalModel === opts.model, 'REMOTE_MODEL_BINDING_MISMATCH')
-
-    const supportsVision = resolveAdapterSupportsVision(opts, this.lane.binding)
+    if (this.lane.isBindingLoaded) {
+      remotePoolNeed(this.lane.binding.canonicalModel === opts.model, 'REMOTE_MODEL_BINDING_MISMATCH')
+    }
+    const supportsVision = resolveAdapterSupportsVision(
+      opts,
+      this.lane.isBindingLoaded ? this.lane.binding : undefined,
+    )
     this.capabilities = resolveRemoteDriverCapabilities(backend.authorityEngine, supportsVision)
   }
 
@@ -137,7 +128,7 @@ export class RemoteEngineAdapter extends EventEmitter implements EngineAdapter {
   }
 
   get remoteBindingUid(): string {
-    return this.lane.binding.uid
+    return this.lane.isBindingLoaded ? this.lane.binding.uid : ''
   }
 
   /** Expose active container-side Remote Swarm board location for `POST /internal/swarm/command`. */
@@ -150,20 +141,15 @@ export class RemoteEngineAdapter extends EventEmitter implements EngineAdapter {
   }
 
   async start(): Promise<void> {
-    // Admission occurs lazily on the first authorized turn (`beginTurn`/`executeTurn`).
+    if (!this.lane.isBindingLoaded && typeof this.lane.ensureBindingLoaded === 'function') {
+      await this.lane.ensureBindingLoaded()
+      remotePoolNeed(this.lane.binding.canonicalModel === this._model, 'REMOTE_MODEL_BINDING_MISMATCH')
+    }
   }
 
-  /**
-   * Non-destructive container-side preheat for `remote-driver-v4` lanes:
-   * warms ToolHost + compiled tool catalog cache (or standby ToolHost pool)
-   * without admitting a turn or triggering destructive `shutdown()` / `stopLane()`.
-   * Idempotently no-ops when a turn is active or the lane is stopped/fenced.
-   */
+  /** Non-destructive container-side preheat for `remote-driver-v4` lanes. */
   async preheat(_opts?: { reason?: string; model?: string; effort?: string }): Promise<void> {
-    if (this._shuttingDown || this.lane.stopped || this.lane.fenceError) {
-      return
-    }
-    if (this._activeRun !== undefined) {
+    if (this._shuttingDown || this.lane.stopped || this.lane.fenceError || this._activeRun !== undefined) {
       return
     }
     const preheatableLane = this.lane as RemoteContainerLane & {
@@ -173,12 +159,14 @@ export class RemoteEngineAdapter extends EventEmitter implements EngineAdapter {
       const warmed = await preheatableLane.preheatTools({
         supportsVision: this.capabilities.multimodalInput === 'native',
       })
-      if (warmed) {
-        this.lastActivityAt = Date.now()
-      }
+      if (warmed) this.lastActivityAt = Date.now()
       return
     }
-    if (isStandbyCc5ToolHostEnabled(process.env) && process.env.OPENCLAUDE_V3_CONTAINER_TOKEN) {
+    if (
+      !isDesktopExecEnvEnabled(process.env) &&
+      isStandbyCc5ToolHostEnabled(process.env) &&
+      process.env.OPENCLAUDE_V3_CONTAINER_TOKEN
+    ) {
       await prewarmStandbyCc5ToolHost('/home/agent/.openclaude/.cc5-native-tools', process.env).catch(
         () => false,
       )
@@ -195,7 +183,7 @@ export class RemoteEngineAdapter extends EventEmitter implements EngineAdapter {
         ),
       'REMOTE_TURN_BACKEND_MISMATCH',
     )
-    const validated = this.lane.validateTurnSubmission(params)
+    const preValidated = this.lane.isBindingLoaded ? this.lane.validateTurnSubmission(params) : undefined
     this.lastActivityAt = Date.now()
 
     const state = createAdapterTurnStreamState(this._threadCumulativeBaseline)
@@ -302,7 +290,7 @@ export class RemoteEngineAdapter extends EventEmitter implements EngineAdapter {
 
     const creditGuard = new CreditBudgetGuard({
       budgetFen: params.creditBudgetFen,
-      modelId: () => this._model ?? this.lane.binding.canonicalModel,
+      modelId: () => this._model ?? (this.lane.isBindingLoaded ? this.lane.binding.canonicalModel : ''),
       agentId: this._agentId,
       composeAgentMultiplier: false,
       codexServiceTier:
@@ -415,6 +403,14 @@ export class RemoteEngineAdapter extends EventEmitter implements EngineAdapter {
 
     const drainPromise = (async () => {
       try {
+        let validated = preValidated
+        if (!validated) {
+          if (typeof this.lane.ensureBindingLoaded === 'function') {
+            await this.lane.ensureBindingLoaded()
+          }
+          remotePoolNeed(this.lane.binding.canonicalModel === this._model, 'REMOTE_MODEL_BINDING_MISMATCH')
+          validated = this.lane.validateTurnSubmission(params)
+        }
         const effectiveServiceTier =
           validated.serviceTier ??
           (params.serviceTier === 'fast' || params.serviceTier === 'ultrafast'
@@ -681,7 +677,8 @@ export class RemoteEngineAdapter extends EventEmitter implements EngineAdapter {
   }
 
   requiresReopenForModel(model: string | undefined): boolean {
-    return model !== this.lane.binding.canonicalModel
+    const bound = this.lane.isBindingLoaded ? this.lane.binding.canonicalModel : this._model
+    return model !== bound
   }
 
   isUserCancellationResult(summary: TurnSummary): boolean {
@@ -689,10 +686,8 @@ export class RemoteEngineAdapter extends EventEmitter implements EngineAdapter {
   }
 
   setModel(model: string | undefined): void {
-    remotePoolNeed(
-      model === this.lane.binding.canonicalModel,
-      'REMOTE_ROUTE_CHANGED_REOPEN_SESSION',
-    )
+    const bound = this.lane.isBindingLoaded ? this.lane.binding.canonicalModel : this._model
+    remotePoolNeed(model === bound, 'REMOTE_ROUTE_CHANGED_REOPEN_SESSION')
     this._model = model
   }
 

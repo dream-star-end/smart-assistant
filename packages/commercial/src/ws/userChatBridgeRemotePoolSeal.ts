@@ -644,6 +644,8 @@ export interface RemotePoolSealDeps<TExec extends SealExecLike> {
   readonly authorityTurnId?: string;
   readonly requiredCapabilities?: import("@openclaude/protocol").RequiredTurnCapabilities;
   readonly systemPromptSha256?: string;
+  readonly isDesktop?: boolean;
+  readonly publicKeyring?: string;
   readonly log: Logger | null;
   readonly cc5BackendSelector?: (input: {
     uid: number;
@@ -654,6 +656,8 @@ export interface RemotePoolSealDeps<TExec extends SealExecLike> {
     placement: "local" | "remote_pool";
     requiredCapabilities?: import("@openclaude/protocol").RequiredTurnCapabilities;
     systemPromptSha256?: string;
+    isDesktop?: boolean;
+    publicKeyring?: string;
   }) => Promise<RemoteExecutionBackend | undefined>;
   readonly crossPoolFallbackSelector?: (args: {
     uid: number;
@@ -839,6 +843,8 @@ function buildCc5SelectorRequest<TExec extends SealExecLike>(
     placement: input.exec.placement,
     ...(input.requiredCapabilities !== undefined ? { requiredCapabilities: input.requiredCapabilities } : {}),
     ...(input.systemPromptSha256 !== undefined ? { systemPromptSha256: input.systemPromptSha256 } : {}),
+    ...(input.isDesktop === true ? { isDesktop: true } : {}),
+    ...(input.publicKeyring !== undefined ? { publicKeyring: input.publicKeyring } : {}),
   };
 }
 

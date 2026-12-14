@@ -708,6 +708,7 @@ export async function handleDesktopDevicesList(
       local_mode_available: false,
       kill_switch: false,
       active_routing_mode: "cloud",
+      remote_pool_only: true,
       devices: [],
     });
     return;
@@ -776,6 +777,7 @@ export async function handleDesktopDevicesList(
     local_mode_available: true,
     kill_switch: flags.killSwitch,
     active_routing_mode: activeRoutingMode,
+    remote_pool_only: true,
     devices,
   });
 }

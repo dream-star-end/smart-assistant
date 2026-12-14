@@ -118,3 +118,13 @@ export type {
   OpenExecEnvFrameLinkContext,
   OpenExecEnvFrameLinkFn,
 } from './liveExecEnvHandle.js'
+
+export {
+  DESKTOP_EXEC_ENV_FLAG,
+  DESKTOP_NODE_TOOL_NAMES,
+  DesktopNodeToolHost,
+  isDesktopExecEnvEnabled,
+  parseWorkspaceAddDirs,
+  resolveDesktopExecutionRoot,
+  type DesktopNodeToolHostOptions,
+} from './desktopNodeToolHost.js'

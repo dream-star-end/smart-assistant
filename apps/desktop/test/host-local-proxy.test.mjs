@@ -7,8 +7,15 @@ import { fileURLToPath } from 'node:url'
 import test from 'node:test'
 
 import { createIdentityBridge } from '../src/host/identityBridge.mjs'
-import { createLahToken, createLahGwToken } from '../src/host/tokens.mjs'
-import { createEgressProxy, createMasterProxy, createLocalProxy, MASTER_PATH_ALLOWLIST } from '../src/host/localProxy.mjs'
+import { createLahToken, createLahGwToken, createLocalBridgeToken, LOCAL_BRIDGE_HEADER } from '../src/host/tokens.mjs'
+import {
+  createEgressProxy,
+  createMasterProxy,
+  createLocalProxy,
+  MASTER_PATH_ALLOWLIST,
+  REMOTE_RELAY_POST_SUFFIXES,
+  matchRemoteRelayRoute,
+} from '../src/host/localProxy.mjs'
 import { spkiSha256Base64FromPem } from '../src/tunnel/bootstrap.mjs'
 import { createStub18445 } from './fixtures/stub-18445.mjs'
 
@@ -205,4 +212,173 @@ test('MASTER_PATH_ALLOWLIST includes POST /internal/v3/turn-cancel-if-queued', (
     MASTER_PATH_ALLOWLIST.some((r) => r.method === 'POST' && r.path === '/internal/v3/turn-cancel-if-queued'),
     true,
   )
+})
+
+test('matchRemoteRelayRoute strictly validates UUID and allowlisted suffixes', () => {
+  const uuid = '11111111-2222-4333-8444-555555555555'
+  assert.deepEqual(
+    matchRemoteRelayRoute(`/internal/v3/remote-relay/lanes/${uuid}/binding`),
+    { method: 'GET', laneId: uuid, suffix: 'binding' },
+  )
+  for (const suffix of REMOTE_RELAY_POST_SUFFIXES) {
+    assert.deepEqual(
+      matchRemoteRelayRoute(`/internal/v3/remote-relay/lanes/${uuid}/${suffix}`),
+      { method: 'POST', laneId: uuid, suffix },
+    )
+  }
+
+  const invalid = [
+    '/internal/v3/remote-relay/lanes/not-a-uuid/binding',
+    `/internal/v3/remote-relay/lanes/${uuid}/`,
+    `/internal/v3/remote-relay/lanes/${uuid}`,
+    `/internal/v3/remote-relay/lanes/${uuid}/binding/`,
+    `/internal/v3/remote-relay/lanes/${uuid}/binding/extra`,
+    `/internal/v3/remote-relay/lanes/${uuid}/tool/result/extra`,
+    `/internal/v3/remote-relay/lanes/${uuid}/unknown`,
+    `/internal/v3/remote-relay/lanes/${uuid}/../other/binding`,
+    `/internal/v3/remote-relay/lanes/${uuid}/%2e%2e/binding`,
+    `/internal/v3/remote-relay/lanes/${uuid}//binding`,
+    `/internal/v3/remote-relay/lanes/${uuid}\\binding`,
+    `/internal/v3/remote-relay/lanes/${uuid}x/binding`,
+  ]
+  for (const badPath of invalid) {
+    assert.equal(matchRemoteRelayRoute(badPath), null, `expected null for ${badPath}`)
+  }
+})
+
+test('18792 masterProxy forwards remote-relay binding/control with bridge auth and blocks traversal/egress', async () => {
+  const https = await import('node:https')
+  const seen = []
+  const upstream = https.createServer({
+    key: pem('origin.key'),
+    cert: pem('origin.crt'),
+    ca: pem('ca.crt'),
+    requestCert: true,
+    rejectUnauthorized: true,
+    minVersion: 'TLSv1.3',
+    maxVersion: 'TLSv1.3',
+  }, (req, res) => {
+    seen.push({
+      method: req.method,
+      url: req.url,
+      authorization: req.headers.authorization,
+      bridgeHeader: req.headers[LOCAL_BRIDGE_HEADER],
+    })
+    req.resume()
+    req.on('end', () => {
+      res.writeHead(200, { 'content-type': 'application/json' })
+      res.end(JSON.stringify({ ok: true, method: req.method, path: req.url }))
+    })
+  })
+  await new Promise((resolve) => upstream.listen(0, '127.0.0.1', resolve))
+  const originPort = upstream.address().port
+  const origin = `https://127.0.0.1:${originPort}`
+  const identity = identityWithSession()
+  const pin = spkiSha256Base64FromPem(pem('origin.crt'))
+  const gwToken = createLahGwToken()
+  const bridgeToken = createLocalBridgeToken()
+  const lahToken = createLahToken()
+
+  const master = createMasterProxy({
+    port: 0,
+    lahGwToken: gwToken,
+    localBridgeToken: bridgeToken,
+    identity,
+    registerOrigin: origin,
+    spkiPin: pin,
+    deviceCaPem: pem('ca.crt'),
+  })
+  const egress = createEgressProxy({
+    port: 0,
+    lahToken,
+    identity,
+    egressOrigin: origin,
+    spkiPin: pin,
+    deviceCaPem: pem('ca.crt'),
+  })
+  await master.start()
+  await egress.start()
+  const laneId = 'abcdef12-3456-4789-9abc-def123456789'
+  const bridgeHeaders = { [LOCAL_BRIDGE_HEADER]: bridgeToken }
+  try {
+    // Allowed GET binding via x-openclaude-local-bridge (stripped before upstream, stamped with oc-v3)
+    const bindingRes = await jsonRequest(master.port, {
+      method: 'GET',
+      path: `/internal/v3/remote-relay/lanes/${laneId}/binding`,
+      headers: bridgeHeaders,
+    })
+    assert.equal(bindingRes.status, 200)
+    assert.equal(JSON.parse(bindingRes.body).ok, true)
+
+    // Allowed POST control route (/tool/result) via Bearer lahGwToken
+    const toolRes = await jsonRequest(master.port, {
+      method: 'POST',
+      path: `/internal/v3/remote-relay/lanes/${laneId}/tool/result`,
+      headers: { authorization: `Bearer ${gwToken}`, 'content-type': 'application/json' },
+      body: '{"callId":"c1"}',
+    })
+    assert.equal(toolRes.status, 200)
+    assert.equal(seen.length, 2)
+    assert.equal(seen[0].bridgeHeader, undefined)
+    assert.match(String(seen[0].authorization || ''), /^Bearer oc-v3\./)
+    assert.equal(seen[1].bridgeHeader, undefined)
+    assert.match(String(seen[1].authorization || ''), /^Bearer oc-v3\./)
+
+    // Wrong HTTP methods -> 405
+    const wrongBindingMethod = await jsonRequest(master.port, {
+      method: 'POST',
+      path: `/internal/v3/remote-relay/lanes/${laneId}/binding`,
+      headers: bridgeHeaders,
+      body: '{}',
+    })
+    assert.equal(wrongBindingMethod.status, 405)
+
+    const wrongStreamMethod = await jsonRequest(master.port, {
+      method: 'GET',
+      path: `/internal/v3/remote-relay/lanes/${laneId}/stream`,
+      headers: bridgeHeaders,
+    })
+    assert.equal(wrongStreamMethod.status, 405)
+
+    // Bad UUID / traversal / encoded traversal / extra segment / unknown suffix -> 404 (never reaches upstream)
+    for (const badPath of [
+      '/internal/v3/remote-relay/lanes/not-a-uuid/binding',
+      `/internal/v3/remote-relay/lanes/${laneId}/foo/../binding`,
+      `/internal/v3/remote-relay/lanes/${laneId}/%2e%2e/binding`,
+      `/internal/v3/remote-relay/lanes/${laneId}/tool/result/extra`,
+      `/internal/v3/remote-relay/lanes/${laneId}/rpc/ensure-lane`,
+    ]) {
+      const r = await jsonRequest(master.port, {
+        method: 'POST',
+        path: badPath,
+        headers: bridgeHeaders,
+        body: '{}',
+      })
+      assert.equal(r.status, 404, `expected 404 for ${badPath}, got ${r.status}`)
+    }
+
+    // Wrong bridge token -> 401
+    const unauth = await jsonRequest(master.port, {
+      method: 'GET',
+      path: `/internal/v3/remote-relay/lanes/${laneId}/binding`,
+      headers: { [LOCAL_BRIDGE_HEADER]: '00'.repeat(32) },
+    })
+    assert.equal(unauth.status, 401)
+
+    // Egress proxy (18791) must never allow remote-relay paths
+    const egressBlocked = await jsonRequest(egress.port, {
+      method: 'POST',
+      path: `/internal/v3/remote-relay/lanes/${laneId}/admit`,
+      headers: { authorization: `Bearer ${lahToken}` },
+      body: '{}',
+    })
+    assert.equal(egressBlocked.status, 404)
+
+    // None of the rejected requests reached upstream
+    assert.equal(seen.length, 2)
+  } finally {
+    await master.stop()
+    await egress.stop()
+    await new Promise((r) => upstream.close(r))
+  }
 })

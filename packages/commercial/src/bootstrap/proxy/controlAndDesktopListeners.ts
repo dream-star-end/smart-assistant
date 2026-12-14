@@ -4,7 +4,10 @@
 import type { IncomingMessage, Server as HttpServer, ServerResponse } from "node:http";
 import { listEnabledGroupsForModel } from "../../account-pool/groups.js";
 import { getPhase6AccountUuidEnforce, getSessionPinMode } from "../../admin/runtimeFlags.js";
-import { probeMasterCc5RemoteRelayReadiness } from "../../agent-sandbox/cc5Runtime.js";
+import {
+  probeMasterCc5RemoteRelayReadiness,
+  resolveCc5BaseRoot,
+} from "../../agent-sandbox/cc5Runtime.js";
 import {
   assertCurrentMatches,
   resolvePlatformBundleMount,
@@ -48,6 +51,7 @@ import {
   makeDesktopRequestVerifier,
   startDesktopTlsListener,
 } from "../../http/desktopTlsListener.js";
+import { makeDesktopRemoteRelayHandlers } from "../../http/desktopRemoteRelayProxy.js";
 import type { CommercialHttpDeps } from "../../http/handlers.js";
 import {
   LEASE_CALLBACK_PATH,
@@ -126,6 +130,15 @@ export function startDesktopTlsListenerInBackground(args: {
       redis: wrapIoredis(deps.redis),
       desktopTunnelRegistry: getDesktopTunnelRegistry(),
     } as CommercialHttpDeps;
+    const deskRemoteRelay = makeDesktopRemoteRelayHandlers({
+      baseRoot: resolveCc5BaseRoot(deps.env),
+      getAuthorityKeyring: () => {
+        const signer = deps.getModelAuthoritySigner?.();
+        if (!signer) return null;
+        const keyring = signer.publicKeyringEnv();
+        return keyring ? { version: 1, keyring } : null;
+      },
+    });
     const listener = await startDesktopTlsListener({
       role: "master",
       allowRegister: true,
@@ -137,6 +150,8 @@ export function startDesktopTlsListenerInBackground(args: {
           handleDesktopTokenRefresh(req, res, desktopTokenRequestContext(req), deskHttpDeps),
         runtimeManifest: (req, res) =>
           handleDesktopRuntimeManifest(req, res, desktopTokenRequestContext(req), deskHttpDeps),
+        remoteRelayBinding: deskRemoteRelay.binding,
+        remoteRelayRpc: deskRemoteRelay.rpc,
         serverAuthored: makeServerAuthoredHandler({
           identityRepo,
           verify: deskVerify,

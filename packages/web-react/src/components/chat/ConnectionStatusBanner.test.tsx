@@ -1,10 +1,19 @@
 import "@testing-library/jest-dom/vitest";
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import {
+  EXECUTION_ENV_CHANGED_EVENT,
+  resetDesktopExecutionEnvStoreForTest,
+} from "../../hooks/useDesktopExecutionEnv";
+import { api } from "../../lib/api";
+import { createMemoryAuthSession } from "../../lib/authSession";
+import { ToastProvider } from "../ui";
 import { ConnectionStatusBanner, isDesktopOfflineBanner } from "./ConnectionStatusBanner";
 
 afterEach(() => {
   cleanup();
+  vi.restoreAllMocks();
+  resetDesktopExecutionEnvStoreForTest();
 });
 
 describe("ConnectionStatusBanner", () => {
@@ -99,5 +108,43 @@ describe("ConnectionStatusBanner", () => {
 
     const switchBtn = screen.getByRole("button", { name: /正在切回云端/ });
     expect(switchBtn).toBeDisabled();
+  });
+
+  it("传入 auth 且未传自定义回调时通过 useDesktopExecutionEnv 切回云端并派发同步事件", async () => {
+    const auth = createMemoryAuthSession(() => {}, "tok-banner");
+    vi.spyOn(api, "getDesktopDevices").mockResolvedValue({
+      local_mode_available: true,
+      kill_switch: false,
+      active_routing_mode: "desktop",
+      devices: [],
+    });
+    const setModeSpy = vi
+      .spyOn(api, "setDesktopRoutingMode")
+      .mockResolvedValue({ ok: true, mode: "cloud", has_device: true, device_id: "dev-1" });
+    const onRetry = vi.fn();
+    const events: CustomEvent[] = [];
+    const listener = (e: Event) => events.push(e as CustomEvent);
+    window.addEventListener(EXECUTION_ENV_CHANGED_EVENT, listener);
+
+    try {
+      render(
+        <ToastProvider>
+          <ConnectionStatusBanner
+            banner={{ tone: "warning", text: "桌面端未在线 · 3 秒后重试…" }}
+            auth={auth}
+            canRetryConnect
+            onRetryConnect={onRetry}
+          />
+        </ToastProvider>,
+      );
+
+      fireEvent.click(screen.getByRole("button", { name: /本地电脑已离线 · 切回云端继续对话/ }));
+      await waitFor(() => expect(setModeSpy).toHaveBeenCalledWith(auth, "cloud"));
+      await waitFor(() => expect(onRetry).toHaveBeenCalledTimes(1));
+      expect(events).toHaveLength(1);
+      expect(events[0]?.detail).toMatchObject({ mode: "cloud" });
+    } finally {
+      window.removeEventListener(EXECUTION_ENV_CHANGED_EVENT, listener);
+    }
   });
 });

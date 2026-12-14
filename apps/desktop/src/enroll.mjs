@@ -113,9 +113,9 @@ button:disabled { opacity: 0.52; cursor: not-allowed; }
 <body>
 <main>
   <header>
-    <p class="eyebrow">从简 · 桌面本地宿主</p>
+    <p class="eyebrow">从简 · 桌面本机执行环境</p>
     <h1>本地模式与工作区</h1>
-    <p class="subtitle">管理设备配对、授权工作区目录与本地命令安全审批。</p>
+    <p class="subtitle">本机作为执行环境（代码/文件工具在本地工作区运行）· 模型由云端远程服务池驱动（本机零模型凭证、无需下载引擎 CLI）；切回云端容器可使用全部模型。</p>
   </header>
 
   <section class="card" aria-label="运行状态">
@@ -128,10 +128,11 @@ button:disabled { opacity: 0.52; cursor: not-allowed; }
     </div>
     <p id="status" class="status-line">本地通道就绪</p>
     <p id="mode-status" class="muted-line"></p>
+    <p class="muted-line">设备配对后，工具调用仅在已授权工作区目录内运行并受本地安全审批保护；随时可回落云端容器以使用全部模型。</p>
     <div class="actions">
       <button id="start-enroll" class="btn-primary" type="button">启用本地模式</button>
       <button id="choose-workspace" type="button">添加工作区目录</button>
-      <button id="fallback-cloud" type="button">回落云端</button>
+      <button id="fallback-cloud" type="button">切回云端容器</button>
     </div>
   </section>
 

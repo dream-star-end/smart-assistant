@@ -27,7 +27,30 @@ import {
   type renewTurnLease,
 } from '../masterTurnLease.js'
 import { CC5_AUTHORITY_KEYRING_FILE, CC5_MOUNT, isLaneBindingPath } from './toolCatalog.js'
+import {
+  buildRemoteRelayHttpTarget,
+  fetchRemotePoolBindingAndKeyringHttp,
+  parseRemotePoolAuthorityKeyringPayload,
+  parseRemoteRelayHttpBaseUrl,
+  resolveRemoteRelayHttpConfig,
+  validateRemotePoolBindingPayload,
+  type RemotePoolHttpTarget,
+  type RemotePoolTransportTarget,
+  type RemoteRelayHttpConfig,
+} from './remotePoolHttpRelay.js'
 import { assertRemotePoolBinding, remotePoolNeed, type RemotePoolBinding } from './types.js'
+
+export {
+  buildRemoteRelayHttpTarget,
+  fetchRemotePoolBindingAndKeyringHttp,
+  parseRemotePoolAuthorityKeyringPayload,
+  parseRemoteRelayHttpBaseUrl,
+  resolveRemoteRelayHttpConfig,
+  validateRemotePoolBindingPayload,
+  type RemotePoolHttpTarget,
+  type RemotePoolTransportTarget,
+  type RemoteRelayHttpConfig,
+}
 
 const log = createLogger({ module: 'remoteLeaseManager' })
 const LANE_UUID_RE = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i
@@ -152,6 +175,24 @@ export function refreshRemotePoolBinding(
     }
     remotePoolNeed(disk.expiresAt >= initial.expiresAt, 'REMOTE_BINDING_EXPIRY_REGRESSED')
     return disk
+  } catch {
+    return initial
+  }
+}
+
+export async function refreshRemotePoolBindingHttp(
+  initial: Readonly<RemotePoolBinding>,
+  target: RemotePoolHttpTarget,
+  now = Date.now(),
+): Promise<Readonly<RemotePoolBinding>> {
+  assertRemotePoolBinding(initial)
+  try {
+    const { binding } = await fetchRemotePoolBindingAndKeyringHttp(target, now)
+    for (const key of BINDING_IMMUTABLE_FIELDS) {
+      remotePoolNeed(binding[key] === initial[key], 'REMOTE_BINDING_SCOPE_CHANGED')
+    }
+    remotePoolNeed(binding.expiresAt >= initial.expiresAt, 'REMOTE_BINDING_EXPIRY_REGRESSED')
+    return binding
   } catch {
     return initial
   }

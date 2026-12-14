@@ -16,6 +16,17 @@ import {
   readRemotePoolBinding,
   remotePoolLanePaths,
 } from './remoteLeaseManager.js'
+import {
+  buildRemotePoolHttpRequestOptions,
+  buildRemoteRelayHttpTarget,
+  fetchRemotePoolBindingAndKeyringHttp,
+  isRemotePoolHttpTarget,
+  parseRemoteRelayHttpBaseUrl,
+  resolveRemoteRelayHttpConfig,
+  type RemotePoolHttpTarget,
+  type RemotePoolTransportTarget,
+  type RemoteRelayHttpConfig,
+} from './remotePoolHttpRelay.js'
 import type { Cc5ToolResult } from './toolCatalog.js'
 import {
   assertRemotePoolBinding,
@@ -25,6 +36,16 @@ import {
 } from './types.js'
 
 export { remotePoolLanePaths, remotePoolMount } from './remoteLeaseManager.js'
+export {
+  buildRemoteRelayHttpTarget,
+  fetchRemotePoolBindingAndKeyringHttp,
+  isRemotePoolHttpTarget,
+  parseRemoteRelayHttpBaseUrl,
+  resolveRemoteRelayHttpConfig,
+  type RemotePoolHttpTarget,
+  type RemotePoolTransportTarget,
+  type RemoteRelayHttpConfig,
+}
 
 const MAX_FRAME_BYTES = 32 * 1024 * 1024
 const DEFAULT_STREAM_IDLE_TIMEOUT_MS = 60_000
@@ -85,6 +106,12 @@ function parseControlErrorBody(text: string): Error | null {
     if (typeof parsedErr.error === 'string' && /^[A-Z][A-Z0-9_]+$/.test(parsedErr.error)) {
       return new Error(parsedErr.error)
     }
+    if (parsedErr.error && typeof parsedErr.error === 'object' && !Array.isArray(parsedErr.error)) {
+      const nestedCode = (parsedErr.error as { code?: unknown }).code
+      if (typeof nestedCode === 'string' && /^[A-Z][A-Z0-9_]+$/.test(nestedCode)) {
+        return new Error(nestedCode)
+      }
+    }
     return null
   } catch (err) {
     void err
@@ -92,26 +119,21 @@ function parseControlErrorBody(text: string): Error | null {
   }
 }
 
-/** Single HTTP request over AF_UNIX `relay.sock` — never retries unknown deliveries. */
+/** Single HTTP request over AF_UNIX `relay.sock` or loopback HTTP relay — never retries unknown deliveries. */
 export function remotePoolControlRequest(
   path: string,
   body: Readonly<Record<string, unknown>>,
-  socketPath: string,
+  target: RemotePoolTransportTarget,
   timeoutMs = 120_000,
 ): Promise<Record<string, unknown>> {
   const payload = JSON.stringify(body)
+  const reqOpts = buildRemotePoolHttpRequestOptions(target, path, 'POST', {
+    'content-type': 'application/json',
+    'content-length': Buffer.byteLength(payload),
+  })
   return new Promise((resolve, reject) => {
     const req = httpRequest(
-      {
-        socketPath,
-        agent: false,
-        path,
-        method: 'POST',
-        headers: {
-          'content-type': 'application/json',
-          'content-length': Buffer.byteLength(payload),
-        },
-      },
+      reqOpts,
       (res) => {
         const chunks: Buffer[] = []
         let size = 0
@@ -216,15 +238,20 @@ function parseSseEventBlock(block: string): RemotePoolStreamEvent | null {
   return null
 }
 
-/** Long-lived SSE event stream over AF_UNIX `relay.sock` with idle watchdog and graceful abort. */
+/** Long-lived SSE event stream over AF_UNIX `relay.sock` or loopback HTTP relay with idle watchdog and graceful abort. */
 export function remotePoolStreamRequest(
   path: string,
   body: Readonly<Record<string, unknown>>,
-  socketPath: string,
+  target: RemotePoolTransportTarget,
   options: RemotePoolStreamOptions,
 ): Promise<void> {
   if (options.signal.aborted) return Promise.resolve()
   const payload = JSON.stringify(body)
+  const reqOpts = buildRemotePoolHttpRequestOptions(target, path, 'POST', {
+    'content-type': 'application/json',
+    accept: 'text/event-stream',
+    'content-length': Buffer.byteLength(payload),
+  })
   const idleTimeoutMs = Math.max(
     1_000,
     options.idleTimeoutMs ??
@@ -275,17 +302,7 @@ export function remotePoolStreamRequest(
     options.signal.addEventListener('abort', onAbort, { once: true })
 
     const req = httpRequest(
-      {
-        socketPath,
-        agent: false,
-        path,
-        method: 'POST',
-        headers: {
-          'content-type': 'application/json',
-          accept: 'text/event-stream',
-          'content-length': Buffer.byteLength(payload),
-        },
-      },
+      reqOpts,
       (res) => {
         const status = res.statusCode ?? 0
         if (status === 404 || status === 405 || status === 501) {
@@ -393,6 +410,8 @@ export function remotePoolStreamRequest(
     req.end(payload)
   })
 }
+
+export const openRemotePoolStream = remotePoolStreamRequest
 
 function parseAdmittedCountersBaseline(
   rawBaseline: unknown,
@@ -705,6 +724,26 @@ export class RemotePoolRelayClient {
     this.stopped = true
     this.stopping ??= Promise.resolve()
   }
+}
+
+export function createRemotePoolHttpRelayClient(
+  binding: Readonly<RemotePoolBinding>,
+  target: RemotePoolHttpTarget,
+  overrides?: {
+    readonly call?: (
+      path: string,
+      body: Readonly<Record<string, unknown>>,
+    ) => Promise<Record<string, unknown>>
+    readonly openStream?: RemotePoolStreamOpener
+  },
+): RemotePoolRelayClient {
+  return new RemotePoolRelayClient(
+    binding,
+    overrides?.call ?? ((path, body) => remotePoolControlRequest(path, body, target)),
+    () => binding,
+    overrides?.openStream ??
+      ((path, body, streamOpts) => remotePoolStreamRequest(path, body, target, streamOpts)),
+  )
 }
 
 export async function proveLocalToolStop(

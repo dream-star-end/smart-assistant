@@ -91,6 +91,8 @@ export interface UserChatBridgeDeps {
     placement: "local" | "remote_pool";
     requiredCapabilities?: import("@openclaude/protocol").RequiredTurnCapabilities;
     systemPromptSha256?: string;
+    isDesktop?: boolean;
+    publicKeyring?: string;
   }) => Promise<RemoteExecutionBackend | undefined>;
   crossPoolFallbackSelector?: RemotePoolSealDeps<SealExecLike>["crossPoolFallbackSelector"];
   returnToRemoteGrantResolver?: RemotePoolSealDeps<SealExecLike>["returnToRemoteGrantResolver"];

@@ -49,14 +49,17 @@ test('buildGatewayEnv strips TRUST_BRIDGE trio and never puts oc-v3 in child env
   }
   assert.equal(env.OPENCLAUDE_V3_CONTAINER_TOKEN.startsWith('oc-lah-gw.'), true)
   assert.equal(env.OPENCLAUDE_GATEWAY_BIND, '127.0.0.1')
+  assert.equal(env.OPENCLAUDE_LOCAL_BRIDGE_TOKEN, 'aa'.repeat(32))
+  assert.equal(env.OPENCLAUDE_DESKTOP_EXEC_ENV, '1')
+  assert.equal(env.OPENCLAUDE_REMOTE_RELAY_URL, 'http://127.0.0.1:18792/internal/v3/remote-relay')
   assert.equal(env.ANTHROPIC_AUTH_TOKEN, lah)
   assert.equal(env.ANTHROPIC_BASE_URL, 'http://127.0.0.1:18791')
-  assert.equal(env.OPENCLAUDE_ENGINES, 'ccb')
+  assert.equal(env.OPENCLAUDE_ENGINES, 'ccb,codex,antigravity')
   assert.equal(Object.hasOwn(env, 'ANTHROPIC_API_KEY'), false)
   assertGatewayEnvSafe(env)
 })
 
-test('assertGatewayEnvSafe rejects real provider keys and non-oc-lah auth tokens', () => {
+test('assertGatewayEnvSafe rejects real provider keys, non-oc-lah auth tokens, and non-loopback relay URLs', () => {
   const lah = createLahToken()
   const env = buildGatewayEnv({
     localBridgeToken: 'aa'.repeat(32),
@@ -75,6 +78,14 @@ test('assertGatewayEnvSafe rejects real provider keys and non-oc-lah auth tokens
   assert.throws(
     () => assertGatewayEnvSafe({ ...env, ANTHROPIC_AUTH_TOKEN: env.OPENCLAUDE_V3_CONTAINER_TOKEN }),
     /oc-lah/,
+  )
+  assert.throws(
+    () => assertGatewayEnvSafe({ ...env, OPENCLAUDE_REMOTE_RELAY_URL: 'https://evil.example/internal/v3/remote-relay' }),
+    /loopback masterProxy/,
+  )
+  assert.throws(
+    () => assertGatewayEnvSafe({ ...env, OPENCLAUDE_REMOTE_RELAY_URL: 'http://127.0.0.1:18792/oc-v3.leak' }),
+    /oc-v3/,
   )
 })
 
@@ -111,7 +122,9 @@ test('gateway spawn env probe has bridge token and no TRUST_BRIDGE trio', { time
     assert.equal(body.bind, '127.0.0.1')
     assert.equal(body.tokenIsOcV3, false)
     assert.equal(body.tokenPrefix.startsWith('oc-lah-gw.'), true)
-    assert.equal(proc.lastEnv.OPENCLAUDE_ENGINES, 'ccb')
+    assert.equal(proc.lastEnv.OPENCLAUDE_DESKTOP_EXEC_ENV, '1')
+    assert.equal(proc.lastEnv.OPENCLAUDE_REMOTE_RELAY_URL, 'http://127.0.0.1:18792/internal/v3/remote-relay')
+    assert.equal(proc.lastEnv.OPENCLAUDE_ENGINES, 'ccb,codex,antigravity')
     assert.equal(proc.lastEnv.ANTHROPIC_AUTH_TOKEN.startsWith('oc-lah.'), true)
   } finally {
     await proc.stop()

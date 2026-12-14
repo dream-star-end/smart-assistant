@@ -8,6 +8,11 @@ import { open, rename } from 'node:fs/promises'
 import { join } from 'node:path'
 import { StringDecoder } from 'node:string_decoder'
 import { fileURLToPath } from 'node:url'
+import {
+  DesktopNodeToolHost,
+  isDesktopExecEnvEnabled,
+  type DesktopNodeToolHostOptions,
+} from './desktopNodeToolHost.js'
 import type { Cc5HostProfile, Cc5HostTool } from './remoteToolCatalog.js'
 import {
   CC5_TOOL_RESULT_MAX_BYTES,
@@ -607,4 +612,24 @@ export class RemoteToolHost {
     })
     return this.closePromise
   }
+}
+
+export { DesktopNodeToolHost, isDesktopExecEnvEnabled, type DesktopNodeToolHostOptions }
+
+/**
+ * Factory selecting `DesktopNodeToolHost` when `OPENCLAUDE_DESKTOP_EXEC_ENV=1`,
+ * or preserving the Linux Python-supervised `RemoteToolHost` otherwise.
+ */
+export function createRemoteToolHost(
+  root: string,
+  lifecycleId: string,
+  profile: Cc5HostProfile,
+  onPermission?: (request: Record<string, unknown>) => Promise<Record<string, unknown>>,
+  environment?: NodeJS.ProcessEnv,
+  options?: RemoteToolHostOptions & DesktopNodeToolHostOptions,
+): RemoteToolHost | DesktopNodeToolHost {
+  if (isDesktopExecEnvEnabled(environment)) {
+    return new DesktopNodeToolHost(profile, onPermission, environment, options)
+  }
+  return new RemoteToolHost(root, lifecycleId, profile, onPermission, environment, options)
 }

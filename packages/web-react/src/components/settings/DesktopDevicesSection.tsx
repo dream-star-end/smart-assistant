@@ -13,14 +13,14 @@ import {
   ShieldCheck,
   Unlink,
 } from "lucide-react";
-import { useCallback, useEffect, useState } from "react";
+import { useState } from "react";
 import { useClientEnv, type UseClientEnvResult } from "../../hooks/useClientEnv";
+import { useDesktopExecutionEnv } from "../../hooks/useDesktopExecutionEnv";
 import { useDesktopRelease } from "../../hooks/useDesktopRelease";
 import {
   api,
   apiErrorMessage,
   type DesktopDeviceSummary,
-  type DesktopDevicesResponse,
   type DesktopReleaseLatest,
   type DesktopRoutingMode,
 } from "../../lib/api";
@@ -441,63 +441,37 @@ export function DesktopDevicesSection({ auth }: { auth: AuthSession | null }) {
     enabled: !env.isDesktopApp,
   });
 
-  const [devicesState, setDevicesState] = useState<DesktopDevicesResponse | null>(null);
-  const [devicesLoading, setDevicesLoading] = useState<boolean>(Boolean(auth));
-  const [switchingMode, setSwitchingMode] = useState(false);
+  const {
+    routingMode,
+    devices,
+    localModeAvailable,
+    killSwitch,
+    loading: devicesLoading,
+    switching: switchingMode,
+    loaded: devicesLoaded,
+    refresh: refreshDevices,
+    switchExecutionEnv,
+  } = useDesktopExecutionEnv(auth);
   const [revokingId, setRevokingId] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
   const [actionNotice, setActionNotice] = useState<string | null>(null);
   const [confirmDialog, confirmDialogEl] = useConfirm();
 
-  const loadDevices = useCallback(async () => {
-    if (!auth) {
-      setDevicesState(null);
-      setDevicesLoading(false);
-      return;
-    }
-    const epoch = auth.snapshot().epoch;
-    setDevicesLoading(true);
-    try {
-      const next = await api.getDesktopDevices(auth);
-      if (auth.snapshot().epoch !== epoch) return;
-      setDevicesState(next);
-    } catch {
-      // 未开旗或旧服务端不阻断关于页渲染
-    } finally {
-      setDevicesLoading(false);
-    }
-  }, [auth]);
-
-  useEffect(() => {
-    void loadDevices();
-  }, [loadDevices]);
-
   async function handleModeChange(nextMode: DesktopRoutingMode) {
-    if (!auth || !devicesState || switchingMode) return;
-    if (nextMode === devicesState.active_routing_mode) return;
-    setSwitchingMode(true);
+    if (!auth || !devicesLoaded || switchingMode) return;
+    if (nextMode === routingMode) return;
     setActionError(null);
     setActionNotice(null);
     try {
-      const res = await api.setDesktopRoutingMode(auth, nextMode);
-      setDevicesState((prev) =>
-        prev
-          ? {
-              ...prev,
-              active_routing_mode: res.mode,
-              devices: prev.devices.map((d) => ({ ...d, routing_mode: res.mode })),
-            }
-          : prev,
-      );
+      const res = await switchExecutionEnv(nextMode);
+      if (!res) return;
       setActionNotice(
         res.mode === "cloud"
-          ? "已切换至云端容器模式，已绑定设备仍保留授权。"
-          : "已切换至本地电脑模式，后续对话将优先连往你的电脑。",
+          ? "已切换至云端容器模式（全部模型），已绑定设备仍保留授权。"
+          : "已切换至本机桌面模式（仅远程服务池模型），后续对话将优先连往你的电脑。",
       );
     } catch (err) {
       setActionError(apiErrorMessage(err, "切换运行模式失败，请稍后重试"));
-    } finally {
-      setSwitchingMode(false);
     }
   }
 
@@ -517,7 +491,7 @@ export function DesktopDevicesSection({ auth }: { auth: AuthSession | null }) {
     try {
       await api.revokeDesktopDevice(auth, device.id);
       setActionNotice(`已解绑「${device.public_name || "该设备"}」。`);
-      await loadDevices();
+      await refreshDevices({ force: true });
     } catch (err) {
       setActionError(apiErrorMessage(err, "解绑设备失败，请重试"));
     } finally {
@@ -526,9 +500,7 @@ export function DesktopDevicesSection({ auth }: { auth: AuthSession | null }) {
   }
 
   const showDeviceManagement = Boolean(
-    auth &&
-      devicesState &&
-      (devicesState.local_mode_available || devicesState.devices.length > 0),
+    auth && devicesLoaded && (localModeAvailable || devices.length > 0),
   );
 
   return (
@@ -545,7 +517,7 @@ export function DesktopDevicesSection({ auth }: { auth: AuthSession | null }) {
       )}
 
       {/* ── 桌面设备管理与云端/本地模式切换卡 ── */}
-      {showDeviceManagement && devicesState && (
+      {showDeviceManagement && (
         <div
           data-testid="desktop-devices-card"
           className="oc-surface-card flex flex-col gap-4 rounded-2xl p-4 sm:p-5"
@@ -558,7 +530,7 @@ export function DesktopDevicesSection({ auth }: { auth: AuthSession | null }) {
               <div className="min-w-0">
                 <h3 className="text-section font-semibold text-fg">桌面设备与运行模式</h3>
                 <p className="mt-0.5 text-caption text-muted">
-                  查看已绑定电脑在线状态，按需在云端容器与本地电脑之间切换
+                  查看已绑定电脑在线状态，按需在云端容器与本机桌面之间切换
                 </p>
               </div>
             </div>
@@ -568,7 +540,7 @@ export function DesktopDevicesSection({ auth }: { auth: AuthSession | null }) {
               variant="ghost"
               className="gap-1.5 text-caption"
               disabled={devicesLoading}
-              onClick={() => void loadDevices()}
+              onClick={() => void refreshDevices({ force: true })}
             >
               <RefreshCw
                 size={13}
@@ -580,7 +552,7 @@ export function DesktopDevicesSection({ auth }: { auth: AuthSession | null }) {
             </Button>
           </div>
 
-          {devicesState.kill_switch && (
+          {killSwitch && (
             <Alert tone="warning" data-testid="desktop-killswitch-alert">
               本地模式当前处于临时维护熔断状态，对话将自动走云端容器；你仍可在此切回云端模式或解绑设备。
             </Alert>
@@ -593,7 +565,7 @@ export function DesktopDevicesSection({ auth }: { auth: AuthSession | null }) {
             </Alert>
           )}
 
-          {devicesState.devices.length > 0 && (
+          {devices.length > 0 && (
             <div className="oc-surface-recessed flex flex-col gap-2.5 rounded-xl p-3.5">
               <div className="flex flex-wrap items-center justify-between gap-3">
                 <div className="flex items-center gap-2 text-body font-medium text-fg">
@@ -603,26 +575,26 @@ export function DesktopDevicesSection({ auth }: { auth: AuthSession | null }) {
                 <SegmentedControl<DesktopRoutingMode>
                   aria-label="桌面运行模式"
                   size="sm"
-                  value={devicesState.active_routing_mode}
+                  value={routingMode}
                   disabled={switchingMode}
                   onValueChange={(mode) => void handleModeChange(mode)}
                   options={[
-                    { value: "cloud", label: "云端容器" },
+                    { value: "cloud", label: "云端容器（全部模型）" },
                     {
                       value: "desktop",
-                      label: "本地电脑",
-                      disabled: devicesState.kill_switch,
+                      label: "本机桌面（仅远程服务池模型）",
+                      disabled: killSwitch,
                     },
                   ]}
                 />
               </div>
               <p className="text-caption leading-relaxed text-muted">
-                切到「云端容器」不会解绑你的电脑，电脑离线或外出时可随时切回云端继续对话，回到电脑旁可再切回本地模式。
+                云端容器可用全部模型；本机桌面仅支持远程服务池模型。切到「云端容器」不会解绑你的电脑，电脑离线或外出时可随时切回云端继续对话，回到电脑旁可再切回本机桌面。
               </p>
             </div>
           )}
 
-          {devicesState.devices.length === 0 ? (
+          {devices.length === 0 ? (
             <div
               data-testid="desktop-devices-empty"
               className="oc-surface-recessed rounded-xl px-4 py-4 text-caption leading-relaxed text-muted"
@@ -631,7 +603,7 @@ export function DesktopDevicesSection({ auth }: { auth: AuthSession | null }) {
             </div>
           ) : (
             <ul className="flex flex-col gap-2.5" aria-label="已绑定桌面设备">
-              {devicesState.devices.map((device) => (
+              {devices.map((device) => (
                 <li
                   key={device.id}
                   data-testid={`desktop-device-${device.id}`}

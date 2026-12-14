@@ -69,6 +69,7 @@ import {
 import { createLazyApiDomain } from "./api/lazyDomain";
 import { projectsApi } from "./api/projectsApi";
 import { knownUserError } from "./userErrorView";
+import { DESKTOP_REQUIRES_REMOTE_POOL_MODEL_CODE, DESKTOP_REQUIRES_REMOTE_POOL_MODEL_MESSAGE } from "./modelExecutionEnv";
 import { memorySkillsApi } from "./api/memorySkillsApi";
 import { integrationsApi } from "./api/integrationsApi";
 import { desktopApi } from "./api/desktopApi";
@@ -279,6 +280,7 @@ export function authErrorMessage(err: unknown): string {
  */
 const CROSS_DOMAIN_ERROR_MESSAGES: Record<string, string> = {
   RATE_LIMITED: "操作过于频繁，请稍后再试",
+  [DESKTOP_REQUIRES_REMOTE_POOL_MODEL_CODE]: DESKTOP_REQUIRES_REMOTE_POOL_MODEL_MESSAGE,
 };
 
 /** 管理台 VALIDATION issues.path → 中文。不进 CROSS_DOMAIN（VALIDATION 跨域语义不同）。 */
@@ -377,8 +379,9 @@ export function apiErrorMessage(err: unknown, fallback: string): string {
   if (isTimeoutError(err)) return "请求超时，请检查网络后重试";
 
   if (err instanceof ApiError) {
-    if (err.code && CROSS_DOMAIN_ERROR_MESSAGES[err.code]) {
-      return CROSS_DOMAIN_ERROR_MESSAGES[err.code];
+    const normalizedCode = err.code ? err.code.trim().toUpperCase() : "";
+    if (normalizedCode && CROSS_DOMAIN_ERROR_MESSAGES[normalizedCode]) {
+      return CROSS_DOMAIN_ERROR_MESSAGES[normalizedCode];
     }
     if (err.issues) {
       for (const issue of err.issues) {
