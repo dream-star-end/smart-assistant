@@ -337,6 +337,9 @@ export interface TurnIncompleteDiagnostics {
  */
 export interface TurnSummary {
   retryHint?: Readonly<UpstreamRetryHint>
+  /** Last main prompt including cached input, never a sum across calls/workers.
+   * Explicit zero requests the byte estimate when the adapter only saw worker usage. */
+  lastCallContextTokens?: number
   usage: {
     cost: number
     inputTokens: number

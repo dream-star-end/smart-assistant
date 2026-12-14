@@ -529,6 +529,7 @@ describe('AntigravityAdapter', () => {
       assert.equal(summary.usage.inputTokens, 900)
       assert.equal(summary.usage.outputTokens, 32)
       assert.equal(summary.usage.cacheReadTokens, 1300)
+      assert.equal(summary.lastCallContextTokens, 1200, 'last prompt = 300 fresh + 900 cached, not 2200 across both hops')
       assert.deepEqual(sessionIds, ['4187c78c-e96d-4840-8c1c-3de86f92ddd9'])
       assert.equal(h.adapter.nativeSessionId, '4187c78c-e96d-4840-8c1c-3de86f92ddd9')
       assert.ok(events.some((e) => e.kind === 'tool_use_detected'))
@@ -1576,6 +1577,7 @@ describe('Antigravity current launch event isolation', () => {
       assert.equal(summary?.assistantText, 'Alpha Beta Gamma.\n')
       assert.equal(summary?.usage.inputTokens, 100)
       assert.equal(summary?.usage.outputTokens, 14)
+      assert.equal(summary?.lastCallContextTokens, 100)
       assert.equal(events.filter(e => e.kind === 'usage').length, 1)
     } finally { await h.restore() }
   })

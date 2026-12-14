@@ -34,16 +34,10 @@ function emitTurnLevelContextPressureIfNeeded(
   state: TurnAttemptState,
   params: TurnAttemptParams,
   deps: TurnRunnerDeps,
-  result: TurnSummary,
+  turnCtxTokens: number,
 ): void {
   const { session, modelAuthority, onEvent } = params
   if (session._turnInternalCompact || state.emittedTurnPressure || session.channel !== 'webchat') return
-  const turnCtxTokens =
-    state.lastCallContextTokens > 0
-      ? state.lastCallContextTokens
-      : result.usage.inputTokens +
-        result.usage.cacheReadTokens +
-        result.usage.cacheCreationTokens
   const engineTag = session.providerTag || session.runner.engineId || 'unknown'
   const windowTokens = resolveEffectiveModelHistoryContextWindow(
     modelAuthority?.executionDescriptor.contextWindow,
@@ -483,17 +477,20 @@ export async function persistCompletedTurnResult(args: {
   session.totalOutputTokens += result.usage.outputTokens
   session.totalCacheReadTokens += result.usage.cacheReadTokens
   session.totalCacheCreationTokens += result.usage.cacheCreationTokens
+  // Pressure and pre-turn compaction must use the same single-prompt measure.
+  // Only legacy engines without either signal fall back to their turn usage.
+  const turnCtxTokens = state.lastCallContextTokens > 0
+    ? state.lastCallContextTokens
+    : result.lastCallContextTokens ??
+      (result.usage.inputTokens + result.usage.cacheReadTokens + result.usage.cacheCreationTokens)
   deps.recordTurnContextWatermarkForAutoCompact(session, {
-    usedTokens:
-      state.lastCallContextTokens > 0
-        ? state.lastCallContextTokens
-        : result.usage.inputTokens + result.usage.cacheReadTokens + result.usage.cacheCreationTokens,
+    usedTokens: turnCtxTokens,
     modelContextWindow: params.modelAuthority?.executionDescriptor.contextWindow,
     userText: session.currentUserText,
     assistantText: artifacts.completedAssistant.text,
     toolsBytes: state.turnToolsBytes,
   })
-  emitTurnLevelContextPressureIfNeeded(state, params, deps, result)
+  emitTurnLevelContextPressureIfNeeded(state, params, deps, turnCtxTokens)
   deps.saveResumeMap()
   const { persistenceAcknowledged, persistenceQueuedToOutbox } = await persistCompletedToMasterSink(
     state, params, deps, result, terminalOverride, artifacts,
