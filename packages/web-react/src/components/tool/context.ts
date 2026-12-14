@@ -129,6 +129,7 @@ export type ChatInteraction = {
    * （`useChatCardActions` 返回 `Promise<boolean>` / `Promise<unknown>`，未受理时返回 `false`）。
    */
   sendUserText?: (text: string) => unknown;
+  assistBrowser?: () => void;
   busy?: boolean;
   sessionId?: string | null;
   /**

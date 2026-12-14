@@ -292,7 +292,7 @@ describe("浏览器页", () => {
 
       // Initial handoff enters fullscreen theater + takeover
       await screen.findByTestId("live-browser-theater-dialog");
-      expect(screen.getByTestId("live-browser-takeover-dock")).toBeInTheDocument();
+      expect(await screen.findByTestId("live-browser-takeover-dock")).toBeInTheDocument();
 
       // Hand back -> closes fullscreen theater
       fireEvent.click(screen.getByTestId("live-browser-handback-btn"));
@@ -405,7 +405,7 @@ describe("浏览器页", () => {
       await screen.findByTestId("live-browser-active");
       // 进入人工接管并在输入框写入草稿，用于验证实例与状态完全保留
       fireEvent.click(screen.getByTestId("live-browser-takeover-btn"));
-      const typeInput = screen.getByTestId("live-browser-type-input");
+      const typeInput = await screen.findByTestId("live-browser-type-input");
       fireEvent.change(typeInput, { target: { value: "keep-me-alive" } });
       const keepaliveWrapper = screen.getByTestId("pane-browser-keepalive");
       expect(keepaliveWrapper).not.toHaveClass("hidden");

@@ -395,7 +395,7 @@ function parseHandoffUrl(url: string): { isHttps: boolean; host: string; path: s
     return {
       isHttps: u.protocol === "https:",
       host: u.host,
-      path: `${u.pathname === "/" ? "" : u.pathname}${u.search}`,
+      path: u.pathname === "/" ? "" : u.pathname,
     };
   } catch {
     return { isHttps: url.startsWith("https://"), host: url, path: "" };
@@ -405,7 +405,7 @@ function parseHandoffUrl(url: string): { isHttps: boolean; host: string; path: s
 export function BrowserHandoffBlock({ spec, notes, streaming, readOnly, nested }: BlockProps<BrowserHandoffSpec>) {
   const { openLiveBrowser } = useArtifactInspect();
   const { sendUserText, busy, reason, sessionId } = useChatInteraction();
-  const [opened, setOpened] = useState(false);
+  const toast = useToast();
   const [sent, setSent] = useState(false);
   const [continuing, setContinuing] = useState(false);
   const instanceId = useId();
@@ -419,7 +419,7 @@ export function BrowserHandoffBlock({ spec, notes, streaming, readOnly, nested }
   const matchedPhase = getLiveBrowserHandoffPhaseFor(sessionId ?? null, handoffId);
 
   const parsedUrl = spec.url ? parseHandoffUrl(spec.url) : null;
-  const handedBack = Boolean(matchedHandback);
+  const handedBack = Boolean(matchedHandback && matchedHandback.completed !== false);
   const effectiveSent = sent || Boolean(matchedHandback?.autoSent);
 
   // Secondary button auto-sends immediately: strictly send transparent user-visible copy,
@@ -429,9 +429,31 @@ export function BrowserHandoffBlock({ spec, notes, streaming, readOnly, nested }
     ? `我已完成 ${parsedUrl.host} 的浏览器操作，请继续。`
     : "我已完成云端浏览器操作，请继续。";
   const handbackDraft = spec.continue_prompt ?? visibleContinueMessage;
-  const canTakeover = !readOnly && !streaming && Boolean(openLiveBrowser);
-  const canContinue = !readOnly && !streaming && Boolean(sendUserText) && !busy && !effectiveSent && !continuing;
-  const activePhase = matchedPhase?.phase ?? (opened ? "opening" : null);
+  const activePhase = matchedPhase?.phase;
+  const canTakeover = !readOnly && !streaming && Boolean(openLiveBrowser) && !continuing;
+  const canContinue = !readOnly && !streaming && Boolean(sendUserText) && !busy && !effectiveSent && !continuing &&
+    (!activePhase || (activePhase === "active" && hasLiveBrowserHandbackHandler()));
+  const handleContinue = async () => {
+    if (!canContinue || !sendUserText) return;
+    setContinuing(true);
+    try {
+      const result = await requestLiveBrowserHandback({
+        sessionId: sessionId ?? null, handoffId, continueMessage: visibleContinueMessage,
+      });
+      if (result.handled || result.failed || result.blocked) return;
+      // Never bypass a pending or orphaned lease. Only an untouched/released card can send directly.
+      if (activePhase || getLiveBrowserHandoffPhaseFor(sessionId, handoffId)) {
+        toast("请在浏览器中核对接管状态", "info");
+        return;
+      }
+      if (await sendUserText(visibleContinueMessage) !== false) setSent(true);
+      else toast("消息未受理，请重试", "error");
+    } catch {
+      toast("未确认消息是否送达，请查看对话。", "error");
+    } finally {
+      setContinuing(false);
+    }
+  };
 
   return (
     <Frame
@@ -454,7 +476,7 @@ export function BrowserHandoffBlock({ spec, notes, streaming, readOnly, nested }
           </div>
         )}
         {parsedUrl && (
-          <div className="oc-iui-bh-url" title={spec.url}>
+          <div className="oc-iui-bh-url" title={parsedUrl.host + parsedUrl.path}>
             <span className="oc-iui-bh-url-icon" aria-hidden>
               {parsedUrl.isHttps ? <Lock size={13} /> : <Globe size={13} />}
             </span>
@@ -475,7 +497,7 @@ export function BrowserHandoffBlock({ spec, notes, streaming, readOnly, nested }
             data-testid="iui-browser-handoff-open"
             onClick={() => {
               if (!canTakeover) return;
-              setOpened(true);
+              setSent(false);
               notifyLiveBrowserHandoffPhase({
                 sessionId: sessionId ?? null,
                 handoffId,
@@ -499,32 +521,10 @@ export function BrowserHandoffBlock({ spec, notes, streaming, readOnly, nested }
             className="oc-iui-btn"
             disabled={!canContinue}
             data-testid="iui-browser-handoff-continue"
-            onClick={() => {
-              if (!canContinue) return;
-              if (!hasLiveBrowserHandbackHandler()) {
-                setSent(true);
-                sendUserText?.(visibleContinueMessage);
-                return;
-              }
-              setContinuing(true);
-              void requestLiveBrowserHandback({
-                sessionId: sessionId ?? null,
-                handoffId,
-                continueMessage: visibleContinueMessage,
-              })
-                .then((res) => {
-                  if (!res.handled && !res.blocked && !res.failed) {
-                    setSent(true);
-                    sendUserText?.(visibleContinueMessage);
-                  }
-                })
-                .finally(() => {
-                  setContinuing(false);
-                });
-            }}
+            onClick={() => void handleContinue()}
           >
             <Check size={14} aria-hidden />
-            {effectiveSent ? "已通知助手继续" : continuing ? "正在交还并继续…" : (spec.continue_label ?? "我已完成，继续任务")}
+            {effectiveSent ? "已通知助手继续" : continuing ? "正在交还并继续…" : (spec.continue_label ?? "交还并继续")}
           </button>
         </div>
         {handedBack ? (
@@ -533,14 +533,16 @@ export function BrowserHandoffBlock({ spec, notes, streaming, readOnly, nested }
               ? "已完成接管并已通知助手继续任务。"
               : "已完成接管并交还浏览器控制权；如需继续任务请点击上方按钮。"}
           </p>
+        ) : matchedHandback?.completed === false && !effectiveSent ? (
+          <p className="oc-iui-bh-note" role="status">已交还浏览器，未通知助手继续。</p>
         ) : activePhase && !effectiveSent ? (
           <p className="oc-iui-bh-note" role="status" data-phase={activePhase}>
             {activePhase === "active"
-              ? "实时浏览器已就绪，请完成操作后点击下方「我已完成，继续任务」或浏览器顶栏「完成并继续」。"
+              ? "实时浏览器已就绪，完成操作后可在此处或浏览器顶栏点击「交还并继续」。"
               : activePhase === "blocked"
                 ? matchedPhase?.reason || "助手正在执行浏览器步骤，稍候即可在右侧接管操作。"
                 : activePhase === "error"
-                  ? `${matchedPhase?.reason ? `${matchedPhase.reason}，` : "打开实时浏览器失败，"}请重新点击上方按钮重试。`
+                  ? `${matchedPhase?.reason ? `${matchedPhase.reason}，` : "打开实时浏览器失败，"}请在浏览器中核对状态后重试。`
                   : "正在为你打开实时浏览器…"}
           </p>
         ) : null}

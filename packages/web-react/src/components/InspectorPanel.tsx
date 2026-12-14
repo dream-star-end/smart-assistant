@@ -78,6 +78,7 @@ import { collectWorkTurns, formatStepSummary, turnIndexOf } from "./chat/workTur
 import { findTurnIndexForPath } from "./chat/workbench";
 import { isBrowserStepMessage } from "./tool/browserDetect";
 import { useChatInteraction } from "./tool/context";
+import { latestBrowserLink } from "./chat/browserIntent";
 import { collectPaneSteps } from "./chat/workPane";
 import {
   type DisplayTool,
@@ -805,6 +806,8 @@ export function InspectorPanelContent({
       setBrowserMountedFor(null);
     }
   }, [liveBrowserAvailable, browserVisible, browserSessionKey, browserMountedFor]);
+  // Only suggest an explicit link from the latest user message, never a tool result or a truncated title.
+  const browserLink = useMemo(() => liveBrowserAvailable ? latestBrowserLink(messages) : undefined, [liveBrowserAvailable, messages]);
   const renderBrowserView = browserVisible || (liveBrowserAvailable && browserMountedFor === browserSessionKey);
 
   const handledNonce = useRef(request?.nonce);
@@ -1001,6 +1004,8 @@ export function InspectorPanelContent({
                 index={outputsIndex}
                 running={liveBrowserRunning && outputsIndex === lastTurn}
                 liveRunning={liveBrowserRunning}
+                paneHidden={!browserVisible}
+                suggestedUrl={browserLink}
                 focusId={browserFocus}
                 onSelectTurn={(i) => {
                   const t = workTurns[i];

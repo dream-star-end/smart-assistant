@@ -80,7 +80,13 @@ import {
   registerLiveBrowserHandbackHandler,
   useInspectorStopTurn,
 } from "../../lib/chat/inspectorState";
+import { isBrowserInstruction, safeBrowserLink } from "./browserIntent";
+import { LiveBrowserPoint } from "./LiveBrowserPoint";
 import "./liveBrowser.css";
+
+type Handback = { kind: "only" | "continue" | "auto" | "point"; message?: string };
+const sensitiveStep = (url?: string) =>
+  /(?:^|[./_?#&=-])(?:auth|oauth2?|login|log-in|signin|sign-in|password|sso|otp|mfa|2fa|verify|captcha|authorize|consent|checkout|payment|pay|billing|accounts?|challenge)(?:[./_?#&=-]|$)/i.test(url ?? "");
 
 const MAX_POLL_BACKOFF_MS = 30_000;
 const UNAVAILABLE_BASE_BACKOFF_MS = 3_000;
@@ -109,6 +115,7 @@ export interface LiveBrowserStageProps {
   running?: boolean;
   /** Whether this view is currently hidden behind another sub-mode (e.g. 步骤记录 keep-alive). */
   hidden?: boolean;
+  suggestedUrl?: string;
   /** Optional one-click handoff request emitted by a chat `browser_handoff` card. */
   handoffRequest?: (LiveBrowserHandoffRequest & { nonce: number }) | null;
   /** Notifies parent once a handoff request has been settled so remounting never replays it. */
@@ -148,20 +155,20 @@ function LiveBrowserAutoResumeStrip({
     const fileHint = uiFile ? `（已捕获：${uiFile}）` : "";
     return (
       <output
-        className="lb-autoresume-bar"
+        className="lb-autoresume-bar flex flex-wrap items-center justify-between"
         aria-live="polite"
         data-testid="live-browser-autoresume-banner"
       >
-        <span className="lb-autoresume-copy">
+        <span className="lb-autoresume-copy inline-flex items-center min-w-0">
           <Check size={13} className="shrink-0 text-success" aria-hidden />
           <span>
             检测到已完成操作{fileHint}，<strong>{snapshot.remainingSec}</strong> 秒后自动交还助手继续…
           </span>
         </span>
-        <div className="lb-autoresume-actions">
+        <div className="lb-autoresume-actions inline-flex items-center gap-1.5 shrink-0">
           <button
             type="button"
-            className="lb-autoresume-btn oc-btn-tactile oc-btn-accent-craft"
+            className="lb-autoresume-btn inline-flex items-center justify-center gap-1 rounded-full whitespace-nowrap oc-btn-tactile oc-btn-accent-craft"
             data-testid="live-browser-autoresume-now"
             onClick={onContinueNow}
           >
@@ -169,7 +176,7 @@ function LiveBrowserAutoResumeStrip({
           </button>
           <button
             type="button"
-            className="lb-autoresume-btn oc-btn-tactile oc-btn-secondary-craft"
+            className="lb-autoresume-btn inline-flex items-center justify-center gap-1 rounded-full whitespace-nowrap oc-btn-tactile oc-btn-secondary-craft"
             data-testid="live-browser-autoresume-wait"
             onClick={onWait}
           >
@@ -183,19 +190,19 @@ function LiveBrowserAutoResumeStrip({
   if (snapshot.phase === "circuit_open") {
     return (
       <output
-        className="lb-autoresume-bar"
+        className="lb-autoresume-bar flex flex-wrap items-center justify-between"
         data-mode="manual-lock"
         aria-live="polite"
         data-testid="live-browser-autoresume-manual-lock"
       >
-        <span className="lb-autoresume-copy">
+        <span className="lb-autoresume-copy inline-flex items-center min-w-0">
           <ShieldAlert size={13} className="shrink-0 text-warning" aria-hidden />
           <span>检测到已完成操作；连续往返保护已启用，请确认后手动交还助手。</span>
         </span>
-        <div className="lb-autoresume-actions">
+        <div className="lb-autoresume-actions inline-flex items-center gap-1.5 shrink-0">
           <button
             type="button"
-            className="lb-autoresume-btn oc-btn-tactile oc-btn-accent-craft"
+            className="lb-autoresume-btn inline-flex items-center justify-center gap-1 rounded-full whitespace-nowrap oc-btn-tactile oc-btn-accent-craft"
             data-testid="live-browser-autoresume-manual-btn"
             onClick={onManualHandBack}
           >
@@ -300,6 +307,7 @@ export function LiveBrowserStage({
   auth,
   running = false,
   hidden = false,
+  suggestedUrl,
   handoffRequest = null,
   onHandoffSettled,
   onHandBackToComposer,
@@ -308,8 +316,8 @@ export function LiveBrowserStage({
 }: LiveBrowserStageProps) {
   const toast = useToast();
   const ctxStopTurn = useInspectorStopTurn();
-  const effectiveStopTurn = onStopTurn ?? ctxStopTurn;
-  const { sendUserText, busy: chatBusy, sessionId: chatSessionId } = useChatInteraction();
+  const { sendUserText, assistBrowser, busy: chatBusy, sessionId: chatSessionId } = useChatInteraction();
+  const effectiveStopTurn = (onStopTurn ?? ctxStopTurn) && (assistBrowser ?? onStopTurn ?? ctxStopTurn);
 
   const [state, setState] = useState<LiveBrowserState | null>(null);
   const [initialLoading, setInitialLoading] = useState(true);
@@ -339,6 +347,7 @@ export function LiveBrowserStage({
   }, []);
 
   const [streamStatus, setStreamStatus] = useState<LiveBrowserConnectionStatus>("idle");
+  const hiddenFrame = useRef<LiveBrowserDecodedFrame | null>(null);
   const [streamFrame, setStreamFrame] = useState<LiveBrowserDecodedFrame | null>(null);
   const [streamStats, setStreamStats] = useState<LiveBrowserStreamStats>({
     fps: 0,
@@ -349,7 +358,7 @@ export function LiveBrowserStage({
   const [remoteCursor, setRemoteCursor] = useState<string>("default");
   const [captureFocused, setCaptureFocused] = useState(false);
 
-  const [launchUrl, setLaunchUrl] = useState("https://scholar.google.com");
+  const [launchUrl, setLaunchUrl] = useState("");
   const [addressDraft, setAddressDraft] = useState("");
   const [addressEditing, setAddressEditing] = useState(false);
   const [typeDraft, setTypeDraft] = useState("");
@@ -376,6 +385,21 @@ export function LiveBrowserStage({
   const chatBusyRef = useRef(chatBusy);
   chatBusyRef.current = chatBusy;
   const handbackInFlightRef = useRef(false);
+  const pendingRelease = useRef<Handback | null>(null);
+  const [releasePhase, setReleasePhase] = useState<"releasing" | "uncertain" | null>(null);
+  const [pointImage, setPointImage] = useState<string | null>(null);
+  const [sendingTask, setSendingTask] = useState(false);
+  const [syncingFrame, setSyncingFrame] = useState(false);
+  const [wsGranted, setWsGranted] = useState(false);
+  const [manualReady, setManualReady] = useState(false);
+  const manualOnly = useRef(false);
+  const ownerEpoch = useRef(0);
+  const taskPending = useRef(false);
+  const hiddenRef = useRef(hidden);
+  hiddenRef.current = hidden;
+  const blurred = useRef(false);
+  const canAutoResume = () => !hiddenRef.current && !blurred.current && !document.hidden &&
+    !manualOnly.current && !pendingRelease.current && !chatBusyRef.current;
 
   const reportHandoffPhase = useCallback(
     (handoffId: string | null | undefined, phase: LiveBrowserHandoffPhase, reason?: string) => {
@@ -411,6 +435,9 @@ export function LiveBrowserStage({
   wsConnectedRef.current = wsConnected;
   const lockedByAssistant = running || state?.agentBusy === true;
   const effectiveTakeover = takeover && !lockedByAssistant;
+  const httpLeaseHeldRef = useRef(false);
+  const leaseReady = wsConnected ? wsGranted : (httpLeaseHeldRef.current || takeoverLeaseMode === "compat");
+  const canInteract = effectiveTakeover && leaseReady && !releasePhase && !syncingFrame;
   const takeoverActiveRef = useRef(false);
   takeoverActiveRef.current = effectiveTakeover;
   const runningRef = useRef(running);
@@ -426,7 +453,6 @@ export function LiveBrowserStage({
 
   const httpTakeoverTokenRef = useRef<string | null>(null);
   const httpLeaseRenewTimerRef = useRef<number | null>(null);
-  const httpLeaseHeldRef = useRef(false);
   const httpLeaseAcquiringRef = useRef(false);
   const httpLeaseGenRef = useRef(0);
   const wsTakeoverRequestedRef = useRef(false);
@@ -466,6 +492,9 @@ export function LiveBrowserStage({
   onHandoffSettledRef.current = onHandoffSettled;
 
   const clearPendingInputBuffers = useCallback(() => {
+    setTypeDraft("");
+    setPointImage(null);
+    setManualReady(false);
     keyBufferRef.current.text = "";
     if (keyBufferRef.current.timer !== null) {
       window.clearTimeout(keyBufferRef.current.timer);
@@ -476,6 +505,7 @@ export function LiveBrowserStage({
 
   const handleFramePainted = useCallback((frame: LiveBrowserDecodedFrame) => {
     const ng = frame.navGen & 0xffff;
+    if (stateRef.current?.navGen !== undefined && (stateRef.current.navGen & 0xffff) === ng) setSyncingFrame(false);
     paintedNavGenRef.current = ng;
     const meta = navGenMetaRef.current.get(ng);
     if (meta) {
@@ -519,7 +549,7 @@ export function LiveBrowserStage({
       active && activeHandoffNonceRef.current !== null
         ? `handoff-${activeHandoffNonceRef.current}`
         : undefined;
-    streamClientRef.current?.send({
+    return streamClientRef.current?.send({
       type: "takeover",
       active,
       ...(tok ? { takeoverToken: tok } : {}),
@@ -540,6 +570,10 @@ export function LiveBrowserStage({
       httpLeaseGenRef.current += 1;
       httpLeaseAcquiringRef.current = false;
       stopHttpLeaseRenewal();
+      ownerEpoch.current++;
+      setWsGranted(false);
+      pendingRelease.current = null;
+      setReleasePhase(null);
       httpTakeoverTokenRef.current = null;
       httpLeaseHeldRef.current = false;
       wsTakeoverRequestedRef.current = false;
@@ -565,7 +599,7 @@ export function LiveBrowserStage({
 
   const releaseHttpTakeoverLease = useCallback(
     (keepalive = false, strict = false): Promise<void> => {
-      httpLeaseGenRef.current += 1;
+      const generation = ++httpLeaseGenRef.current;
       httpLeaseAcquiringRef.current = false;
       stopHttpLeaseRenewal();
       const token = httpTakeoverTokenRef.current;
@@ -587,7 +621,8 @@ export function LiveBrowserStage({
           keepalive ? { keepalive: true } : undefined,
         ),
       )
-        .then(() => {
+        .then((response) => {
+          if (strict && (generation !== httpLeaseGenRef.current || response?.humanTakeover !== false || response.agentBusy)) throw new Error("release_not_confirmed");
           if (strict) {
             httpTakeoverTokenRef.current = null;
             httpLeaseHeldRef.current = false;
@@ -657,6 +692,8 @@ export function LiveBrowserStage({
                 }
               });
           }, HTTP_TAKEOVER_RENEW_MS);
+        } else if (!res?.active || res.humanTakeover === false) {
+          revokeTakeoverOnLeaseLost("未获得控制权，已保持只读。");
         } else {
           // Legacy server without exclusive human-takeover lease support: display honestly.
           httpTakeoverTokenRef.current = null;
@@ -676,10 +713,7 @@ export function LiveBrowserStage({
           revokeTakeoverOnLeaseLost(msg);
           return;
         }
-        // Legacy server rejecting unknown `takeover` action: honestly enter compat mode.
-        httpTakeoverTokenRef.current = null;
-        httpLeaseHeldRef.current = false;
-        setTakeoverLeaseMode("compat");
+        revokeTakeoverOnLeaseLost("接管未确认，请检查连接后重试。");
       });
   }, [agentId, stopHttpLeaseRenewal, revokeTakeoverOnLeaseLost]);
 
@@ -706,6 +740,9 @@ export function LiveBrowserStage({
       actualUrl: string | undefined,
       isBusyNow: boolean,
     ) => {
+      manualOnly.current = sensitiveStep(req.url) || sensitiveStep(actualUrl) ||
+        Boolean(req.resumeWhen?.urlLeave?.some(sensitiveStep));
+      setManualReady(false);
       const nextHandoffId = req.handoffId ?? null;
       const nextNonce = req.nonce ?? null;
       const sanitizedPrompt = sanitizeHandoffContinuePrompt(req.continuePrompt);
@@ -770,7 +807,7 @@ export function LiveBrowserStage({
         focusCanvasSoon();
       }
       if (req.expand) setExpanded(true);
-      reportHandoffPhase(nextHandoffId, "active");
+      if (!req.takeover || takeoverActiveRef.current) reportHandoffPhase(nextHandoffId, "active");
     },
     [clearPendingInputBuffers, syncTakeoverToStream, releaseHttpTakeoverLease, focusCanvasSoon, reportHandoffPhase],
   );
@@ -788,6 +825,8 @@ export function LiveBrowserStage({
     autoResumeRef.current = ctrl;
     return () => {
       mountedRef.current = false;
+      ownerEpoch.current++;
+      flushWsReleaseWaiters();
       ctrl.dispose();
       if (autoResumeRef.current === ctrl) autoResumeRef.current = null;
       pollAbortRef.current?.abort();
@@ -795,6 +834,55 @@ export function LiveBrowserStage({
       releaseHttpTakeoverLease(true);
     };
   }, [clearPendingInputBuffers, releaseHttpTakeoverLease]);
+
+  // Invalidate, never defer, an unattended countdown.
+  useEffect(() => {
+    const suspend = () => {
+      autoResumeRef.current?.invalidatePending();
+      setPointImage(null);
+      setManualReady(false);
+    };
+    const onBlur = () => { blurred.current = true; suspend(); };
+    const onFocus = () => { blurred.current = false; };
+    const showLatestFrame = () => {
+      if (!hidden && !document.hidden && hiddenFrame.current) {
+        setStreamFrame(hiddenFrame.current);
+        hiddenFrame.current = null;
+      }
+    };
+    const onVisibility = () => { if (document.hidden) suspend(); else showLatestFrame(); };
+    window.addEventListener("blur", onBlur);
+    window.addEventListener("focus", onFocus);
+    document.addEventListener("visibilitychange", onVisibility);
+    if (hidden) suspend(); else showLatestFrame();
+    return () => {
+      window.removeEventListener("blur", onBlur);
+      window.removeEventListener("focus", onFocus);
+      document.removeEventListener("visibilitychange", onVisibility);
+    };
+  }, [hidden]);
+
+  useEffect(() => {
+    if (!effectiveTakeover) {
+      setWsGranted(false);
+      setManualReady(false);
+      setTypeDraft("");
+      pendingRelease.current = null;
+      setReleasePhase(null);
+      return;
+    }
+    if (releasePhase) return;
+    if (leaseReady) {
+      reportHandoffPhase(activeHandoffIdRef.current, "active");
+      focusCanvasSoon();
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      syncTakeoverToStream(false);
+      revokeTakeoverOnLeaseLost("未能确认控制权，已切回只读。请重试。");
+    }, 8000);
+    return () => window.clearTimeout(timer);
+  }, [effectiveTakeover, leaseReady, releasePhase, reportHandoffPhase, focusCanvasSoon, syncTakeoverToStream, revokeTakeoverOnLeaseLost]);
 
   // Synchronize effectiveTakeover, typing state, page loading, and HTTP-fallback URL resumeWhen with auto-resume controller.
   const prevAutoResumeTakeoverRef = useRef(false);
@@ -814,14 +902,16 @@ export function LiveBrowserStage({
   }, [effectiveTakeover]);
 
   useEffect(() => {
-    autoResumeRef.current?.setTyping(addressEditing || typeDraft.length > 0);
-  }, [addressEditing, typeDraft]);
+    autoResumeRef.current?.setTyping(addressEditing || typeDraft.length > 0 || !!pointImage || !!releasePhase);
+  }, [addressEditing, typeDraft, pointImage, releasePhase]);
 
   useEffect(() => {
-    if (state?.loading) {
+    if (state?.loading || state?.dialog) {
+      setManualReady(false);
+      setPointImage(null);
       autoResumeRef.current?.onPageLoading();
     }
-  }, [state?.loading]);
+  }, [state?.loading, state?.dialog]);
 
   // Client-side fallback evaluation for URL-only resumeWhen rules when WS gateway stream is not connected.
   useEffect(() => {
@@ -835,20 +925,11 @@ export function LiveBrowserStage({
     clientSawUrlLeaveRef.current = res.sawUrlLeaveMatch;
     if (res.matched && state.url) {
       clientResumeMatchedRef.current = true;
-      const watchId =
-        activeHandoffNonceRef.current !== null
-          ? `handoff-${activeHandoffNonceRef.current}`
-          : undefined;
-      autoResumeRef.current?.onHandoffReady({
-        type: "handoff_ready",
-        signal: "resume_when_matched",
-        url: state.url,
-        title: state.title,
-        ...(watchId ? { watchId } : {}),
-        detectedAt: Date.now(),
-      });
+      // A URL change alone does not prove an OTP or consent screen was cleared.
+      setManualReady(true);
     } else if (clientResumeMatchedRef.current) {
       clientResumeMatchedRef.current = false;
+      setManualReady(false);
       autoResumeRef.current?.onHandoffVetoed();
     }
   }, [
@@ -863,13 +944,14 @@ export function LiveBrowserStage({
   ]);
 
   // Synchronize HTTP fallback human-takeover lease & honest WS lease confirmation.
-  const serverConfirmedHumanTakeover = state?.humanTakeover === true;
+  const serverConfirmedHumanTakeover = wsGranted;
   useEffect(() => {
     if (!effectiveTakeover) {
       wsTakeoverRequestedRef.current = false;
       releaseHttpTakeoverLease(false);
       return;
     }
+    if (pendingRelease.current) return;
     if (wsConnected) {
       if (httpLeaseHeldRef.current || httpTakeoverTokenRef.current) {
         releaseHttpTakeoverLease(false);
@@ -915,7 +997,7 @@ export function LiveBrowserStage({
       setTakeover(true);
       syncTakeoverToStream(true);
       focusCanvasSoon();
-      toast("已暂停助手并进入人工接管", "success");
+      toast("本轮已停止，正在接管网页…", "info");
     }
   }, [
     lockedByAssistant,
@@ -935,16 +1017,20 @@ export function LiveBrowserStage({
 
   // Reset state cleanly when switching agents or chat sessions.
   useEffect(() => {
+    ownerEpoch.current++;
     releaseHttpTakeoverLease(false);
     setTakeover(false);
     setTakeoverLeaseMode("none");
     setExpanded(false);
     setZoomMode("fit");
     setAddressEditing(false);
+    setAddressDraft("");
+    setLaunchUrl("");
     setErrorState(null);
     setOriginMismatch(null);
     setOriginMismatchDismissed(false);
     setState(null);
+    hiddenFrame.current = null;
     setStreamFrame(null);
     paintedNavGenRef.current = null;
     paintedOriginRef.current = undefined;
@@ -982,6 +1068,11 @@ export function LiveBrowserStage({
   useEffect(() => {
     if (prevSessionIdRef.current !== chatSessionId) {
       prevSessionIdRef.current = chatSessionId;
+      setLaunchUrl("");
+      setAddressEditing(false);
+      setAddressDraft(stateRef.current?.url ?? "");
+      ownerEpoch.current++;
+      clearPendingInputBuffers();
       if (takeoverActiveRef.current) {
         takeoverActiveRef.current = false;
         setTakeover(false);
@@ -1022,9 +1113,13 @@ export function LiveBrowserStage({
       const wasActive = prevActiveRef.current;
       prevActiveRef.current = next.active;
       setState(next);
-      if (next.humanTakeover === false || !next.active) {
-        flushWsReleaseWaiters();
+      const prior = stateRef.current;
+      if (prior && (prior.targetId !== next.targetId || prior.url !== next.url || prior.navGen !== next.navGen ||
+          prior.tabs?.find((t) => t.active)?.index !== next.tabs?.find((t) => t.active)?.index)) {
+        clearPendingInputBuffers();
+        autoResumeRef.current?.invalidatePending();
       }
+      if (takeoverActiveRef.current && sensitiveStep(next.url)) manualOnly.current = true;
       setInitialLoading(false);
       setErrorState((prev) => {
         if (!prev) return null;
@@ -1043,9 +1138,15 @@ export function LiveBrowserStage({
       }
 
       if (!next.active) {
+        if (wasActive) {
+          setLaunchUrl("");
+          setAddressDraft("");
+          setAddressEditing(false);
+        }
         pendingPostOpenHandoffRef.current = null;
         setOriginMismatch(null);
         setOriginMismatchDismissed(false);
+        hiddenFrame.current = null;
         setStreamFrame(null);
         const unexpectedClose = wasActive && !userClosingRef.current;
         userClosingRef.current = false;
@@ -1094,9 +1195,12 @@ export function LiveBrowserStage({
         onStatus: (nextStatus) => {
           if (!mountedRef.current) return;
           setStreamStatus(nextStatus);
+          setWsGranted(false);
+          setSyncingFrame(false);
           if (nextStatus === "connected") {
             clearConnectionError();
-            if (takeoverActiveRef.current) {
+            if (takeoverActiveRef.current && !pendingRelease.current) {
+              wsTakeoverRequestedRef.current = true;
               const rw = handoffResumeWhenRef.current;
               const watchId =
                 activeHandoffNonceRef.current !== null
@@ -1112,7 +1216,9 @@ export function LiveBrowserStage({
           } else {
             // B4: Invalidate any running WS auto-resume countdown on WS disconnect/reconnect/fallback.
             autoResumeRef.current?.invalidatePending();
+            if (nextStatus !== "connecting") clearPendingInputBuffers();
             // Immediately clear stale canvas frame so HTTP polling <img> renders cleanly without overlap.
+            hiddenFrame.current = null;
             setStreamFrame(null);
             paintedNavGenRef.current = null;
             paintedOriginRef.current = undefined;
@@ -1126,8 +1232,11 @@ export function LiveBrowserStage({
         },
         onState: (payload) => {
           if (!mountedRef.current) return;
+          setWsGranted(payload.active && payload.humanTakeover === true && payload.cdpAvailable !== false);
+          if (payload.humanTakeover === false && pendingRelease.current && payload.active && !payload.agentBusy) flushWsReleaseWaiters();
           if (typeof payload.navGen === "number") {
             const key = payload.navGen & 0xffff;
+            setSyncingFrame(payload.cdpAvailable !== false && payload.navGen > 0 && key !== paintedNavGenRef.current);
             if (navGenMetaRef.current.size > 32) {
               const firstKey = navGenMetaRef.current.keys().next().value;
               if (firstKey !== undefined) navGenMetaRef.current.delete(firstKey);
@@ -1139,6 +1248,7 @@ export function LiveBrowserStage({
           }
           if (payload.cdpAvailable === false) {
             autoResumeRef.current?.invalidatePending();
+            hiddenFrame.current = null;
             setStreamFrame(null);
             paintedNavGenRef.current = null;
           }
@@ -1148,6 +1258,8 @@ export function LiveBrowserStage({
         },
         onFrame: (frame) => {
           if (!mountedRef.current) return;
+          // Hidden panes retain only the newest frame without decoding/rendering the entire stream.
+          if (hiddenRef.current || document.hidden) { hiddenFrame.current = frame; return; }
           clearConnectionError();
           setStreamFrame(frame);
         },
@@ -1157,10 +1269,19 @@ export function LiveBrowserStage({
         },
         onHandoffReady: (evt) => {
           if (!mountedRef.current || !handoffResumeWhenRef.current) return;
+          if (!takeoverActiveRef.current || hiddenRef.current || document.hidden || blurred.current ||
+            pendingRelease.current || stateRef.current?.dialog || stateRef.current?.loading) return;
+          if (evt.watchId && evt.watchId !== "handoff-" + activeHandoffNonceRef.current) return;
+          if (evt.signal === "login_completed" || evt.signal === "captcha_cleared" || !canAutoResume()) {
+            autoResumeRef.current?.invalidatePending();
+            setManualReady(true);
+            return;
+          }
           autoResumeRef.current?.onHandoffReady(evt);
         },
         onHandoffVetoed: () => {
           if (!mountedRef.current) return;
+          setManualReady(false);
           autoResumeRef.current?.onHandoffVetoed();
         },
         onStats: (stats) => {
@@ -1172,7 +1293,10 @@ export function LiveBrowserStage({
           if (code === "CDP_UNAVAILABLE") {
             // Silently fall back to HTTP polling preserving active HTTP screenshot.
             autoResumeRef.current?.invalidatePending();
+            hiddenFrame.current = null;
             setStreamFrame(null);
+            setSyncingFrame(false);
+            setWsGranted(false);
             setState((prev) => (prev ? { ...prev, cdpAvailable: false } : prev));
             setPollEpoch((n) => n + 1);
             return;
@@ -1226,6 +1350,7 @@ export function LiveBrowserStage({
         onFallback: () => {
           if (!mountedRef.current) return;
           autoResumeRef.current?.invalidatePending();
+          hiddenFrame.current = null;
           setStreamFrame(null);
         },
       },
@@ -1295,13 +1420,14 @@ export function LiveBrowserStage({
 
   // Adaptive HTTP polling: active whenever WS is NOT connected; automatically pauses when WS is live.
   // Also handles exponential backoff re-check when `available: false` (cold-start recovery).
+  const wasHiddenRef = useRef(hidden);
   const isActive = state?.active === true;
   const isAvailable = state?.available !== false;
   const stateIsNull = state === null;
 
   useEffect(() => {
     if (wsConnected) return;
-    if (hidden && !effectiveTakeover) return;
+    if (hidden) { wasHiddenRef.current = true; return; }
 
     let cancelled = false;
     let timer: number | null = null;
@@ -1347,7 +1473,8 @@ export function LiveBrowserStage({
     if (epochChanged) {
       lastPollEpochRef.current = pollEpoch;
     }
-    if (stateIsNull || epochChanged) {
+    if (stateIsNull || epochChanged || wasHiddenRef.current) {
+      wasHiddenRef.current = false;
       void runCycle();
     } else {
       schedule(nextDelayMs());
@@ -1555,7 +1682,7 @@ export function LiveBrowserStage({
 
   const handleAddressSubmit = (e: FormEvent) => {
     e.preventDefault();
-    if (lockedByAssistant || busy || !takeoverActiveRef.current) return;
+    if (lockedByAssistant || busy || !canInteract || !takeoverActiveRef.current) return;
     const url = normalizeBrowserUrlInput(addressDraft);
     if (!url) {
       setBusinessError("仅支持打开 http:// 或 https:// 网址");
@@ -1642,7 +1769,8 @@ export function LiveBrowserStage({
   }, [lockedByAssistant, clearPendingInputBuffers, runAction]);
 
   const handleEnterTakeover = useCallback(() => {
-    if (lockedByAssistant || originMismatch) return;
+    if (lockedByAssistant || originMismatch || takeoverActiveRef.current || pendingRelease.current) return;
+    manualOnly.current = sensitiveStep(stateUrlRef.current);
     activeHandoffIdRef.current = null;
     activeHandoffNonceRef.current = null;
     handoffContinuePromptRef.current = null;
@@ -1762,67 +1890,72 @@ export function LiveBrowserStage({
   );
 
   const handleSendText = (submit: boolean) => {
-    if (!typeDraft || busy || lockedByAssistant || !takeoverActiveRef.current) return;
+    if (!typeDraft || busy || !canInteract || !takeoverActiveRef.current) return;
     autoResumeRef.current?.recordUserActivity();
     const text = typeDraft;
-    setTypeDraft("");
     if (streamClientRef.current?.isConnected()) {
       const fence = getWsInputFence();
-      if (!fence) return;
-      streamClientRef.current.send({ type: "insert_text", text, ...fence });
-      if (submit) {
-        streamClientRef.current.send({ type: "key", action: "press", key: "Enter", code: "Enter", ...fence });
+      if (!fence || !streamClientRef.current.send({ type: "insert_text", text, ...fence })) {
+        setBusinessError("画面正在更新，文字尚未发送。请核对页面后再试。");
+        return;
+      }
+      setTypeDraft("");
+      if (submit && !streamClientRef.current.send({ type: "key", action: "press", key: "Enter", code: "Enter", ...fence })) {
+        setBusinessError("已发送文字，但未发送回车。请核对网页。");
       }
       return;
     }
+    setTypeDraft("");
     void runAction({ action: "type", text, submit });
   };
 
-  const releaseTakeoverCommon = useCallback(
-    async (strict = false): Promise<void> => {
-      const clearLocal = () => {
-        takeoverActiveRef.current = false;
-        prevTakeoverRef.current = false;
-        prevAutoResumeTakeoverRef.current = false;
-        pendingTakeoverAfterStopRef.current = false;
-        clientSawUrlLeaveRef.current = false;
-        clientResumeMatchedRef.current = false;
-        autoResumeRef.current?.onTakeoverExited();
-        clearPendingInputBuffers();
-        if (!mountedRef.current) return;
-        setTakeover(false);
-        setExpanded(false);
-        setOriginMismatch(null);
-        setOriginMismatchDismissed(false);
-      };
-      if (!strict) {
-        clearLocal();
-        syncTakeoverToStream(false);
-        await releaseHttpTakeoverLease(false, false);
-        return;
+  // WS and HTTP both describe control, not message delivery. Never use elapsed time as an ACK.
+  const confirmRelease = useCallback(async (retry: boolean) => {
+    const epoch = ownerEpoch.current;
+    const pending = pendingRelease.current;
+    const recheck = async () => {
+      const status = await fetchLiveBrowserState(authRef.current, agentId, {
+        includeFrame: false, signal: AbortSignal.timeout(5000),
+      });
+      if (!mountedRef.current || epoch !== ownerEpoch.current || pendingRelease.current !== pending ||
+          !takeoverActiveRef.current) throw new Error("stale_release");
+      return status.active && status.humanTakeover === false && !status.agentBusy;
+    };
+    if (retry && await recheck()) {
+      httpLeaseHeldRef.current = false;
+      httpTakeoverTokenRef.current = null;
+      return;
+    }
+    if (httpLeaseHeldRef.current) {
+      try {
+        await releaseHttpTakeoverLease(false, true);
+      } catch {
+        // A lost response must not force a person to redo a web action that already succeeded.
+        if (!await recheck()) throw new Error("release_not_confirmed");
+        httpLeaseHeldRef.current = false;
+        httpTakeoverTokenRef.current = null;
       }
-      const waitWsAck =
-        wsConnectedRef.current && stateRef.current?.humanTakeover === true
-          ? new Promise<void>((resolve) => {
-              let done = false;
-              const finish = () => {
-                if (done) return;
-                done = true;
-                window.clearTimeout(timer);
-                wsReleaseWaitersRef.current.delete(finish);
-                resolve();
-              };
-              const timer = window.setTimeout(finish, 1200);
-              wsReleaseWaitersRef.current.add(finish);
-            })
-          : null;
-      syncTakeoverToStream(false);
-      await releaseHttpTakeoverLease(false, true);
-      if (waitWsAck) await waitWsAck;
-      clearLocal();
-    },
-    [clearPendingInputBuffers, syncTakeoverToStream, releaseHttpTakeoverLease],
-  );
+      return;
+    }
+    if (!wsConnectedRef.current) {
+      // Older HTTP servers have no persistent human lease or release RPC.
+      if (takeoverLeaseMode === "compat" && !retry) return;
+      if (!await recheck()) throw new Error("unknown_owner");
+      return;
+    }
+    const ack = await new Promise<boolean>((resolve) => {
+      const finish = (ok: boolean) => {
+        window.clearTimeout(timer);
+        wsReleaseWaitersRef.current.delete(onRelease);
+        resolve(ok);
+      };
+      const onRelease = () => finish(true);
+      const timer = window.setTimeout(() => finish(false), 1600);
+      wsReleaseWaitersRef.current.add(onRelease);
+      if (!syncTakeoverToStream(false)) finish(false);
+    });
+    if (!ack && !await recheck()) throw new Error("release_not_confirmed");
+  }, [agentId, releaseHttpTakeoverLease, syncTakeoverToStream, takeoverLeaseMode]);
 
   const emitHandback = useCallback(
     (
@@ -1836,112 +1969,153 @@ export function LiveBrowserStage({
     [agentId],
   );
 
-  // Allow chat BrowserHandoffBlock's "我已完成，继续任务" button to release our active takeover
-  // lease BEFORE sending the single continuation message (strictly matching sessionId + handoffId).
-  useEffect(() => {
-    return registerLiveBrowserHandbackHandler(async (req) => {
-      const currentSessionId = chatSessionIdRef.current ?? null;
-      if (req.sessionId !== currentSessionId) return { handled: false };
-      if (!takeoverActiveRef.current && !httpLeaseHeldRef.current && !wsTakeoverRequestedRef.current) {
-        return { handled: false };
-      }
-      if (activeHandoffIdRef.current !== req.handoffId) {
-        toast("当前正在进行另一项浏览器接管，请先从浏览器顶栏完成或退出接管", "info");
-        return { handled: false, blocked: true };
-      }
-      if (handbackInFlightRef.current) return { handled: true };
-      handbackInFlightRef.current = true;
-      try {
-        await releaseTakeoverCommon(true);
-        handoffContinuePromptRef.current = null;
-        handoffResumeWhenRef.current = null;
-        activeHandoffIdRef.current = null;
-        activeHandoffNonceRef.current = null;
-        const canSend = Boolean(sendUserTextRef.current && !chatBusyRef.current);
-        if (canSend) {
-          sendUserTextRef.current?.(
-            sanitizeHandoffContinuePrompt(req.continueMessage) || SAFE_HANDBACK_CONTINUE_MESSAGE,
-          );
-          emitHandback(req.handoffId, true, currentSessionId);
-          toast("已交还控制权并通知助手继续任务", "success");
-        } else {
-          emitHandback(req.handoffId, false, currentSessionId);
-          toast("已交还云端浏览器控制权", "success");
-        }
-        return { handled: true };
-      } catch {
-        toast("交还浏览器控制权失败，请重试", "error");
-        return { handled: false, failed: true };
-      } finally {
-        handbackInFlightRef.current = false;
-      }
-    });
-  }, [emitHandback, releaseTakeoverCommon, toast]);
-
-  const handleHandBackAndContinue = useCallback(async () => {
-    if (handbackInFlightRef.current) return;
-    handbackInFlightRef.current = true;
+  const dispatchBrowserTask = useCallback(async (message: string) => {
+    if (taskPending.current) return false;
+    const epoch = ownerEpoch.current;
+    const current = () => mountedRef.current && epoch === ownerEpoch.current;
+    const send = sendUserTextRef.current;
+    if (!send || chatBusyRef.current) {
+      if (onHandBackToComposer) {
+        onHandBackToComposer(message);
+        toast("已填入对话框，尚未发送", "info");
+      } else toast("助手暂忙，尚未发出请求", "info");
+      return false;
+    }
+    taskPending.current = true;
+    setSendingTask(true);
     try {
-      await releaseTakeoverCommon(true);
-      // B-P0-3: customPrompt originates strictly from trusted protocol handoffRequest.continuePrompt
-      // and is sanitized (control chars stripped, trimmed, bounded length); never interpolate untrusted page title/URL.
-      const customPrompt = sanitizeHandoffContinuePrompt(handoffContinuePromptRef.current);
-      const handoffId = activeHandoffIdRef.current;
+      const accepted = await send(message);
+      if (!current()) return false;
+      if (accepted === false) {
+        onHandBackToComposer?.(message);
+        toast(onHandBackToComposer ? "消息未受理，已填入对话框" : "消息未受理，请重试", "error");
+        return false;
+      }
+      toast("已向助手发送请求", "success");
+      return true;
+    } catch {
+      if (current()) toast("未确认消息是否送达，请查看对话。", "error");
+      return false;
+    } finally {
+      taskPending.current = false;
+      if (mountedRef.current) setSendingTask(false);
+    }
+  }, [onHandBackToComposer, toast]);
+
+  // The toolbar, chat card and automatic handback share one in-flight operation and owner fence.
+  const finishTakeover = useCallback(async (request: Handback): Promise<boolean> => {
+    if (handbackInFlightRef.current) return true;
+    const action = request.kind === "only" ? request : pendingRelease.current ?? request;
+    if (!takeoverActiveRef.current || (!leaseReady && !pendingRelease.current)) return false;
+    const retry = pendingRelease.current !== null;
+    const handoffId = activeHandoffIdRef.current;
+    const nonce = activeHandoffNonceRef.current;
+    const sessionId = chatSessionIdRef.current ?? null;
+    const epoch = ownerEpoch.current;
+    const current = () => mountedRef.current && epoch === ownerEpoch.current &&
+      sessionId === (chatSessionIdRef.current ?? null);
+    handbackInFlightRef.current = true;
+    pendingRelease.current = action;
+    setReleasePhase("releasing");
+    autoResumeRef.current?.invalidatePending();
+    clearPendingInputBuffers();
+    clearError();
+    reportHandoffPhase(handoffId, "blocked", "正在核对交还状态，请勿重复提交。");
+    try {
+      await confirmRelease(retry);
+      if (!current() || !takeoverActiveRef.current || pendingRelease.current !== action ||
+          nonce !== activeHandoffNonceRef.current || handoffId !== activeHandoffIdRef.current) return false;
+      const prefill = sanitizeHandoffContinuePrompt(handoffContinuePromptRef.current);
+      takeoverActiveRef.current = false;
+      wsTakeoverRequestedRef.current = false;
+      pendingTakeoverAfterStopRef.current = false;
+      autoResumeRef.current?.onTakeoverExited();
       handoffContinuePromptRef.current = null;
       handoffResumeWhenRef.current = null;
       activeHandoffIdRef.current = null;
       activeHandoffNonceRef.current = null;
-      const safeContinue = customPrompt || SAFE_HANDBACK_CONTINUE_MESSAGE;
-      if (sendUserText && !chatBusy) {
-        sendUserText(safeContinue);
-        emitHandback(handoffId, true);
-        toast("已交还控制权并通知助手继续任务", "success");
-      } else if (onHandBackToComposer) {
-        onHandBackToComposer(safeContinue);
-        emitHandback(handoffId, false);
-        toast("已交还控制权，并将续跑指令填入输入框", "success");
-      } else {
-        emitHandback(handoffId, false);
-        toast("已交还云端浏览器控制权", "success");
+      pendingRelease.current = null;
+      setReleasePhase(null);
+      setTakeoverLeaseMode("none");
+      setTakeover(false);
+      setExpanded(false);
+      if (action.kind === "only" || (action.kind === "auto" && (hiddenRef.current || blurred.current || document.hidden))) {
+        emitHandback(handoffId, false, sessionId, false);
+        toast("已交还，未发送继续请求", "info");
+        return true;
       }
+      // A model-authored continue_prompt can be reviewed in Composer but never silently sent as user speech.
+      const message = action.message || ((!sendUserTextRef.current || chatBusyRef.current) && prefill) ||
+        SAFE_HANDBACK_CONTINUE_MESSAGE;
+      const sent = await dispatchBrowserTask(message);
+      // Asking about a spot on the page does not confirm the original sign-in or approval task.
+      if (current()) emitHandback(handoffId, sent, sessionId, action.kind !== "point");
+      return true;
     } catch {
-      toast("交还浏览器控制权失败，请重试", "error");
+      if (current() && pendingRelease.current === action) {
+        setReleasePhase("uncertain");
+        const notice = "交还尚未确认，助手未继续。请重新核对，无需重做网页操作。";
+        reportHandoffPhase(handoffId, "error", notice);
+        setBusinessError(notice);
+      }
+      return false;
     } finally {
       handbackInFlightRef.current = false;
     }
-  }, [releaseTakeoverCommon, sendUserText, chatBusy, emitHandback, onHandBackToComposer, toast]);
+  }, [leaseReady, clearPendingInputBuffers, clearError, reportHandoffPhase, confirmRelease,
+      emitHandback, toast, dispatchBrowserTask, setBusinessError]);
 
-  const handleAutoHandBack = useCallback(
-    (_evt: LiveBrowserHandoffReadyMessage, ctx: AutoResumeBindingContext) => {
-      if (!takeoverActiveRef.current) return;
-      if (
-        ctx.handoffId !== activeHandoffIdRef.current ||
-        ctx.handoffNonce !== activeHandoffNonceRef.current
-      ) {
-        return;
+  useEffect(() => registerLiveBrowserHandbackHandler(async (req) => {
+    if (req.sessionId !== (chatSessionIdRef.current ?? null)) return { handled: false };
+    if (handbackInFlightRef.current) return { handled: true };
+    if (!takeoverActiveRef.current && !httpLeaseHeldRef.current && !wsTakeoverRequestedRef.current) {
+      if (originMismatch || pendingHandoffRef.current || pendingPostOpenHandoffRef.current || lockedByAssistant) {
+        return { handled: false, blocked: true };
       }
-      void handleHandBackAndContinue();
-    },
-    [handleHandBackAndContinue],
-  );
-  handleAutoHandBackRef.current = handleAutoHandBack;
+      return { handled: false };
+    }
+    if (activeHandoffIdRef.current !== req.handoffId || !leaseReady || pendingRelease.current) {
+      toast("请先在浏览器顶栏核对当前接管状态", "info");
+      return { handled: false, blocked: true };
+    }
+    return await finishTakeover({ kind: "continue", message: sanitizeHandoffContinuePrompt(req.continueMessage) ?? undefined })
+      ? { handled: true } : { handled: false, failed: true };
+  }), [finishTakeover, originMismatch, lockedByAssistant, leaseReady, toast]);
 
-  const handleHandBackOnly = useCallback(() => {
-    void releaseTakeoverCommon();
-    const handoffId = activeHandoffIdRef.current;
-    handoffContinuePromptRef.current = null;
-    handoffResumeWhenRef.current = null;
-    activeHandoffIdRef.current = null;
-    activeHandoffNonceRef.current = null;
-    emitHandback(handoffId, false, undefined, false);
-    toast("已退出人工接管，交还助手控制权", "info");
-  }, [releaseTakeoverCommon, emitHandback, toast]);
+  const handleHandBackAndContinue = () => void finishTakeover({ kind: "continue" });
+  const handleHandBackOnly = () => void finishTakeover({ kind: "only" });
+  handleAutoHandBackRef.current = (_evt, ctx) => {
+    if (!canAutoResume() || !canInteract || !wsConnected || pointImage || state?.loading || state?.dialog ||
+        ctx.handoffId !== activeHandoffIdRef.current || ctx.handoffNonce !== activeHandoffNonceRef.current) return;
+    void finishTakeover({ kind: "auto" });
+  };
+
+  const handleAskAgent = (input: string) => {
+    const value = input.trim();
+    if (isBrowserInstruction(value)) {
+      for (const raw of value.match(/https?:\/\/[^\s<>"‘’“”。，、；！？）】]+/giu) ?? []) {
+        const link = normalizeBrowserUrlInput(raw);
+        if (!link || !safeBrowserLink(new URL(link))) return setBusinessError("请先移除网址中的登录凭据或敏感参数。");
+      }
+      clearError();
+      void dispatchBrowserTask("请用云端浏览器处理：" + value);
+      return;
+    }
+    const url = value && normalizeBrowserUrlInput(value);
+    if (value && !url) return setBusinessError("请输入有效的 http:// 或 https:// 网址");
+    if (url && !safeBrowserLink(new URL(url))) {
+      return setBusinessError("网址可能含登录凭据，请移除敏感参数或自行打开。");
+    }
+    clearError();
+    void dispatchBrowserTask(url ? "请使用云端浏览器打开 " + url + " 并结合当前任务查阅，概括重点，保留来源。"
+      : "请使用云端浏览器继续本轮网页任务，优先自动查阅；仅在需要本人验证或确认时请我接管。");
+  };
 
   const handlePauseAndTakeover = () => {
     if (!effectiveStopTurn) return;
     pendingTakeoverAfterStopRef.current = true;
     effectiveStopTurn();
-    toast("正在暂停助手，暂停完成后自动进入人工接管…", "info");
+    toast("正在停止本轮，随后自动申请控制权…", "info");
   };
 
   const handleCopyUrl = useCallback(async (): Promise<boolean> => {
@@ -2007,6 +2181,10 @@ export function LiveBrowserStage({
       onHandoffSettledRef.current?.(req.nonce);
       return;
     }
+    if (pendingRelease.current || handbackInFlightRef.current) {
+      reportHandoffPhase(req.handoffId, "blocked", "正在核对上一次交还状态，请稍候。");
+      return;
+    }
     if (lockedByAssistant || busy || actionInFlightRef.current) {
       reportHandoffPhase(req.handoffId, "blocked", "助手正在执行浏览器步骤，稍候即可在右侧接管操作。");
       return;
@@ -2041,9 +2219,12 @@ export function LiveBrowserStage({
     onHandoffSettledRef.current?.(req.nonce);
   }, [
     handoffRequest,
+    releasePhase,
     initialLoading,
     error,
     stateLoaded,
+    releasePhase,
+    sendingTask,
     stateActive,
     stateAvailable,
     stateUrl,
@@ -2073,7 +2254,9 @@ export function LiveBrowserStage({
         error={error}
         errorRetryable={errorRetryable}
         launchUrl={launchUrl}
-        busy={busy}
+        suggestedUrl={suggestedUrl}
+        onAskAgent={sendUserText || onHandBackToComposer ? handleAskAgent : undefined}
+        busy={busy || sendingTask}
         lockedByAssistant={lockedByAssistant}
         onLaunchUrlChange={setLaunchUrl}
         onLaunchSubmit={handleLaunch}
@@ -2090,7 +2273,18 @@ export function LiveBrowserStage({
   }
 
   const tabs = state.tabs ?? [];
-  const canAutoSendContinue = Boolean(sendUserText && !chatBusy);
+  const canAutoSendContinue = Boolean(sendUserText && !chatBusy && !sendingTask);
+
+  const controlPhase = releasePhase ?? (effectiveTakeover && !leaseReady ? "acquiring" : undefined);
+  const canPoint = Boolean((sendUserText || onHandBackToComposer) && (state.imageBase64 || streamFrame)
+    && !state.loading && !state.dialog && !originMismatch && !controlPhase && !syncingFrame && !sensitiveStep(state.url)
+    && !sendingTask && !errorRetryable && streamStatus !== "replaced" && streamStatus !== "reconnecting");
+  const openPoint = () => {
+    const img = canvasHandleRef.current?.exportScreenshotDataUrl();
+    if (!img) return toast("等待当前页面画面就绪", "info");
+    autoResumeRef.current?.invalidatePending();
+    setPointImage(img);
+  };
 
   const browserShell = (
     <>
@@ -2104,8 +2298,8 @@ export function LiveBrowserStage({
       )}
 
       {originMismatch && !originMismatchDismissed && !effectiveTakeover && (
-        <div className="lb-handoff-banner oc-callout oc-callout-warning" role="alert" data-testid="live-browser-origin-mismatch">
-          <span className="lb-handoff-body">
+        <div className="lb-handoff-banner flex flex-wrap items-center justify-between oc-callout oc-callout-warning" role="alert" data-testid="live-browser-origin-mismatch">
+          <span className="lb-handoff-body flex items-center gap-2 min-w-0">
             <span className="oc-icon-badge oc-icon-badge-warning size-6 rounded-xs" aria-hidden>
               <ShieldAlert size={13} />
             </span>
@@ -2114,7 +2308,7 @@ export function LiveBrowserStage({
               <strong>{originMismatch.expectedHost}</strong>）。请核对地址栏；如为正常跳转（如第三方 SSO 登录），确认后再开启接管。
             </span>
           </span>
-          <div className="lb-handoff-actions">
+          <div className="lb-handoff-actions flex items-center gap-1.5 shrink-0">
             <button
               type="button"
               className="lb-cta-btn oc-btn-tactile"
@@ -2148,7 +2342,7 @@ export function LiveBrowserStage({
                 setTakeover(true);
                 syncTakeoverToStream(true);
                 focusCanvasSoon();
-                reportHandoffPhase(nextHandoffId, "active");
+                manualOnly.current = true;
               }}
             >
               确认接管当前页
@@ -2167,7 +2361,7 @@ export function LiveBrowserStage({
         </div>
       )}
 
-      <div className="lb-shell" data-takeover={effectiveTakeover ? "true" : "false"}>
+      <div className="lb-shell flex flex-col overflow-hidden" data-takeover={effectiveTakeover ? "true" : "false"}>
         <LiveBrowserToolbar
           url={state.url}
           title={state.title}
@@ -2179,6 +2373,9 @@ export function LiveBrowserStage({
           onAddressEditingChange={setAddressEditing}
           onAddressSubmit={handleAddressSubmit}
           effectiveTakeover={effectiveTakeover}
+          controlPhase={controlPhase}
+          syncingFrame={syncingFrame}
+          onPoint={canPoint ? openPoint : undefined}
           takeoverLeaseMode={takeoverLeaseMode}
           lockedByAssistant={lockedByAssistant}
           running={running}
@@ -2211,7 +2408,23 @@ export function LiveBrowserStage({
           onScreenshot={handleScreenshot}
         />
 
-        {effectiveTakeover && (
+        {canPoint && pointImage && (
+          <LiveBrowserPoint image={pointImage} onClose={() => setPointImage(null)}
+            action={!canAutoSendContinue ? (effectiveTakeover ? "交还并填入对话框" : "填入对话框") :
+              effectiveTakeover ? "交还并发送" : "发送给助手"}
+            onSubmit={(message) => {
+              setPointImage(null);
+              if (effectiveTakeover) void finishTakeover({ kind: "point", message });
+              else void dispatchBrowserTask(message);
+            }}
+          />
+        )}
+        {effectiveTakeover && leaseReady && !releasePhase && (manualReady || syncingFrame) && (
+          <output className="lb-autoresume-bar flex flex-wrap items-center justify-between" data-testid="live-browser-manual-ready">
+            {syncingFrame ? "正在同步新画面，暂不发送输入。" : "页面已变化。请确认操作完成，再交还助手。"}
+          </output>
+        )}
+        {canInteract && (
           <LiveBrowserAutoResumeStrip
             snapshot={autoResumeState}
             onContinueNow={() => autoResumeRef.current?.triggerNow(false)}
@@ -2228,8 +2441,8 @@ export function LiveBrowserStage({
           imageBase64={state.imageBase64}
           mimeType={state.mimeType}
           streamFrame={streamFrame}
-          effectiveTakeover={effectiveTakeover}
-          lockedByAssistant={lockedByAssistant}
+          effectiveTakeover={canInteract && !pointImage}
+          lockedByAssistant={lockedByAssistant || Boolean(controlPhase || syncingFrame || pointImage)}
           originMismatchLocked={Boolean(originMismatch)}
           wsConnected={wsConnected}
           connectionStatus={streamStatus}
@@ -2252,10 +2465,10 @@ export function LiveBrowserStage({
           onFramePainted={handleFramePainted}
         />
 
-        {effectiveTakeover && (
+        {effectiveTakeover && leaseReady && !releasePhase && (
           <LiveBrowserTakeoverDock
             typeDraft={typeDraft}
-            busy={busy}
+            busy={busy || syncingFrame}
             onTypeDraftChange={setTypeDraft}
             onSendText={handleSendText}
             onPressQuickKey={(key) => handleKeyEvent({ action: "press", key })}
@@ -2269,14 +2482,14 @@ export function LiveBrowserStage({
     <>
       {expanded ? (
         <div className="lb-root" data-testid="live-browser-docked">
-          <div className="lb-docked-placeholder oc-surface-card">
+          <div className="lb-docked-placeholder flex flex-col items-center text-center oc-surface-card">
             <span className="lb-idle-icon oc-icon-badge oc-icon-badge-accent" aria-hidden>
               <Maximize2 size={17} />
             </span>
             <p className="lb-idle-desc">云端浏览器正在全屏放大视图中运行</p>
             <button
               type="button"
-              className="lb-preset-chip oc-btn-tactile oc-btn-secondary-craft"
+              className="lb-preset-chip inline-flex items-center rounded-full oc-btn-tactile oc-btn-secondary-craft"
               onClick={() => setExpanded(false)}
             >
               <Minimize2 size={12} />
@@ -2294,7 +2507,7 @@ export function LiveBrowserStage({
         <RD.Portal>
           <RD.Overlay className="lb-theater-backdrop" data-testid="live-browser-theater-backdrop" />
           <RD.Content
-            className="lb-theater-dialog"
+            className="lb-theater-dialog flex flex-col gap-2"
             data-testid="live-browser-theater-dialog"
             aria-describedby={undefined}
             onCloseAutoFocus={(e) => {

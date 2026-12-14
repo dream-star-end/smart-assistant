@@ -232,7 +232,7 @@ export function useChatCardActions({
   } = chat;
   // 停止当前轮：demo 本地停回放；非 demo 发 inbound.control.stop 并本地收尾。
   // biome-ignore lint/correctness/useExhaustiveDependencies: deps verbatim from App() (OCV5-472); sendImplicitRatingRef, setBusy, setChatError, setStreamText, stopRef, stoppedTurnRef are App useState setter/useRef passed in, stable
-  const stopTurnTarget = useCallback((expectedClientMessageId?: string) => {
+  const stopTurnTarget = useCallback((expectedClientMessageId?: string, humanAssistance = false) => {
     // A confirmation may outlive the rendered turn. Check the mutable socket
     // before feedback/local teardown, then carry the same identity to Stop.
     if (!demo && expectedClientMessageId !== undefined &&
@@ -245,7 +245,7 @@ export function useChatCardActions({
     } else if (activeId) {
       // 隐式负反馈（中途打断）：过秒停窗后 Stop → 对本轮末条 assistant 静默记 implicit down。
       // 现场取消息（走稳定 chatGetMessages），不捕获每帧刷新的 wsMessages / chat 对象。
-      const stopTarget = findStopTarget(chatGetMessages(activeId), Date.now());
+      const stopTarget = humanAssistance ? null : findStopTarget(chatGetMessages(activeId), Date.now());
       if (stopTarget) sendImplicitRatingRef.current?.(stopTarget, { reason: "中途打断" });
       // 本轮由用户主动打断 → 不做完成脉冲高亮（nudge effect 消费该标记后清）。
       stoppedTurnRef.current = true;
@@ -255,6 +255,12 @@ export function useChatCardActions({
   }, [demo, activeId, chatIsSending, chatGetSession, chatGetMessages, chatStop]);
   // Keep event-facing callbacks argument-free (React may supply a click event).
   const stopTurn = useCallback(() => stopTurnTarget(), [stopTurnTarget]);
+  // Helping with a browser step is not a negative rating. Only stop the turn we observed.
+  const assistBrowser = useCallback(() => {
+    const id = activeId && chatGetSession(activeId)?._activeClientMessageId;
+    if (id) stopTurnTarget(id, true);
+    else if (activeId && chatIsSending(activeId)) stopTurnTarget(undefined, true);
+  }, [activeId, chatGetSession, chatIsSending, stopTurnTarget]);
   const stopTurnIfCurrent = useCallback((clientMessageId: string) => stopTurnTarget(clientMessageId), [stopTurnTarget]);
 
   // ── P5 渲染层接线 ──────────────────────────────────────────────────────
@@ -362,8 +368,8 @@ export function useChatCardActions({
   // 对话交互(```options 选择卡片等):点选即替用户发送。demo 不给发送能力(纯展示),
   // 但带上 reason 让交互块说清「演示模式仅供浏览」,而不是笼统的「此会话中不可交互」(misc-p3 D-08)。
   const chatInteraction = useMemo<ChatInteraction>(
-    () => (demo ? { reason: "demo" } : { sendUserText: (t: string) => send(t), busy: sending, sessionId: activeId ?? null }),
-    [demo, send, sending, activeId],
+    () => (demo ? { reason: "demo" } : { sendUserText: (t: string) => send(t), assistBrowser, busy: sending, sessionId: activeId ?? null }),
+    [demo, send, sending, activeId, assistBrowser],
   );
 
   // 产物详情列 open 回调:引用稳定,不随面板开合变化,避免打穿 MessageList 的 sig-memo。
