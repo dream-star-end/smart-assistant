@@ -18,11 +18,14 @@ import { liveKeyringFp } from "./desktopBootstrap.js";
 import { DESKTOP_REGISTER_PATH, handleDesktopRegisterUpgrade } from "../ws/desktopRegister.js";
 import {
   classifyDesktopPath,
+  desktopRemoteRelayAction,
   desktopRuntimeManifestAction,
   desktopTokenAction,
+  parseDesktopRemoteRelayPath,
   pathnameOf,
   sendDesktopEngineDisabled,
   sendDesktopNotFound,
+  type DesktopRemoteRelayPostPath,
 } from "./desktopInternalDispatch.js";
 import { getDesktopTunnelRegistry, sweepDesktopOwnersBeforeListen } from "../ws/desktopTunnelRegistry.js";
 import { HttpError, sendJson } from "./util.js";
@@ -41,6 +44,23 @@ export interface DesktopTlsHandlers {
   tokenRefresh?: (req: IncomingMessage, res: ServerResponse) => Promise<void> | void;
   /** Master-only: runtime manifest (device mTLS). Egress omits → 404. */
   runtimeManifest?: (req: IncomingMessage, res: ServerResponse) => Promise<void> | void;
+  /** Master-only: remote-relay lane binding + public keyring (device mTLS + oc-v3). Egress omits → 404. */
+  remoteRelayBinding?: (
+    req: IncomingMessage,
+    res: ServerResponse,
+    ctx: { operationId: string; uid: number; containerDbId: string },
+  ) => Promise<void> | void;
+  /** Master-only: remote-relay lane RPC/SSE proxy (device mTLS + oc-v3). Egress omits → 404. */
+  remoteRelayRpc?: (
+    req: IncomingMessage,
+    res: ServerResponse,
+    ctx: {
+      operationId: string;
+      subPath: DesktopRemoteRelayPostPath;
+      uid: number;
+      containerDbId: string;
+    },
+  ) => Promise<void> | void;
 }
 
 export type DesktopTlsRole = "master" | "egress";
@@ -221,6 +241,59 @@ async function handleHttps(
     }
     try {
       await manifestHandler(req, res);
+    } catch (err) {
+      if (err instanceof HttpError) {
+        if (!res.headersSent) sendJson(res, err.status, { error: { code: err.code, message: err.message } });
+        return;
+      }
+      throw err;
+    }
+    return;
+  }
+  if (kind === "remoteRelayBinding" || kind === "remoteRelayRpc") {
+    if (desktopRemoteRelayAction(role, kind) !== "handle") {
+      sendDesktopNotFound(res);
+      return;
+    }
+    const parsedRoute = parseDesktopRemoteRelayPath(method, path);
+    if (!parsedRoute || parsedRoute.kind !== kind) {
+      sendDesktopNotFound(res);
+      return;
+    }
+    if (
+      (parsedRoute.kind === "remoteRelayBinding" && !opts.handlers.remoteRelayBinding) ||
+      (parsedRoute.kind === "remoteRelayRpc" && !opts.handlers.remoteRelayRpc)
+    ) {
+      sendDesktopNotFound(res);
+      return;
+    }
+    const tlsRelay = extractDesktopTlsContext(req);
+    if (!tlsRelay) {
+      sendJson(res, 401, { error: { code: "UNAUTHORIZED", message: "container identity verification failed" } });
+      return;
+    }
+    let ident;
+    try {
+      ident = await verifyDesktopIdentity(repo, tlsRelay, req.headers.authorization);
+    } catch {
+      sendJson(res, 401, { error: { code: "UNAUTHORIZED", message: "container identity verification failed" } });
+      return;
+    }
+    try {
+      if (parsedRoute.kind === "remoteRelayBinding") {
+        await opts.handlers.remoteRelayBinding!(req, res, {
+          operationId: parsedRoute.operationId,
+          uid: ident.userId,
+          containerDbId: String(ident.containerId),
+        });
+      } else {
+        await opts.handlers.remoteRelayRpc!(req, res, {
+          operationId: parsedRoute.operationId,
+          subPath: parsedRoute.subPath,
+          uid: ident.userId,
+          containerDbId: String(ident.containerId),
+        });
+      }
     } catch (err) {
       if (err instanceof HttpError) {
         if (!res.headersSent) sendJson(res, err.status, { error: { code: err.code, message: err.message } });

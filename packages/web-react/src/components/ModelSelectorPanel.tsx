@@ -19,6 +19,7 @@ import {
   resolveContextPickerSelection,
   resolveCursorPickerSelection,
 } from '../lib/cursorModelPicker'
+import { type ExecutionEnv, filterModelsForExecutionEnv } from '../lib/modelExecutionEnv'
 import type { PreferenceEffort } from '../lib/modelPreferences'
 import { readRecentModels, writeRecentModel } from '../lib/recentModels'
 import type { LockedPublicModel, PublicModel } from '../lib/types'
@@ -40,6 +41,8 @@ import {
   ModelPickerDoneBar,
   ModelPickerSearchBox,
   ModelPickerSearchEmpty,
+  ModelSelectorDesktopEmpty,
+  ModelSelectorDesktopEnvBanner,
   PickerItem,
   PickerLabel,
   PickerSeparator,
@@ -111,6 +114,11 @@ export type ModelSelectorPanelProps = {
   side?: 'top' | 'bottom'
   /** 桌面端下拉水平对齐（顶栏左对齐 start / 中屏居中 center / 输入坞右侧右对齐 end）。 */
   align?: 'start' | 'center' | 'end'
+  /** 当前执行环境：desktop 时严格仅显示远程服务池模型并展示顶部提示条。 */
+  executionEnv?: ExecutionEnv
+  /** 快捷切换执行环境回调（用于本机提示条与空态「切到云端容器」）。 */
+  onSwitchExecutionEnv?: (next: ExecutionEnv) => void
+  switchingExecutionEnv?: boolean
 }
 
 function PromoBadge({ label, className }: { label?: string; className?: string }) {
@@ -128,8 +136,8 @@ export function ModelSelectorPanel({
   mode,
   open,
   onOpenChange,
-  models,
-  lockedModels,
+  models: rawModels,
+  lockedModels: rawLockedModels,
   selectedId,
   onSelect,
   onLockedSelect,
@@ -165,8 +173,16 @@ export function ModelSelectorPanel({
   effectiveMultiplier = 1,
   side = 'bottom',
   align = 'start',
+  executionEnv = 'cloud',
+  onSwitchExecutionEnv,
+  switchingExecutionEnv = false,
 }: ModelSelectorPanelProps) {
   void teamEngineActive
+  const isDesktopEnv = executionEnv === 'desktop'
+  const models = isDesktopEnv ? filterModelsForExecutionEnv(rawModels, 'desktop') : rawModels
+  const lockedModels = isDesktopEnv
+    ? filterModelsForExecutionEnv(rawLockedModels, 'desktop')
+    : rawLockedModels
   const selected = models.find((m) => m.id === selectedId)
   const selectedCursor = cursorPickerDef(
     selected ?? (selectedId ? { id: selectedId } : null),
@@ -615,9 +631,17 @@ export function ModelSelectorPanel({
   const degradedVisibleRows = dedupedVisibleRows.filter(isDegradedRow)
   const familyGroups = groupUsableByFamily(usableVisibleRows)
   const showFamilyGroups = familyGroups.length >= 2 && usableVisibleRows.length >= 3
-  const searchEmpty = isSearching && dedupedVisibleRows.length === 0
+  const desktopEmpty = isDesktopEnv && rows.length === 0
+  const searchEmpty = !desktopEmpty && isSearching && dedupedVisibleRows.length === 0
 
-  const searchBar = (
+  const desktopEnvBanner = isDesktopEnv ? (
+    <ModelSelectorDesktopEnvBanner
+      onSwitchExecutionEnv={onSwitchExecutionEnv}
+      switchingExecutionEnv={switchingExecutionEnv}
+    />
+  ) : null
+
+  const searchBar = desktopEmpty ? null : (
     <ModelPickerSearchBox
       value={searchQuery}
       onChange={setSearchQuery}
@@ -651,7 +675,12 @@ export function ModelSelectorPanel({
     </p>
   ) : null
 
-  const list = searchEmpty ? (
+  const list = desktopEmpty ? (
+    <ModelSelectorDesktopEmpty
+      onSwitchExecutionEnv={onSwitchExecutionEnv}
+      switchingExecutionEnv={switchingExecutionEnv}
+    />
+  ) : searchEmpty ? (
     <ModelPickerSearchEmpty onClear={() => setSearchQuery('')} />
   ) : (
     <>
@@ -870,6 +899,7 @@ export function ModelSelectorPanel({
                     aria-labelledby="model-picker-tab-models"
                     className="flex min-h-0 flex-1 flex-col"
                   >
+                    {desktopEnvBanner}
                     {searchBar}
                     <div
                       ref={listContainerRef}
@@ -909,6 +939,7 @@ export function ModelSelectorPanel({
                   >
                     对话模型
                   </PickerLabel>
+                  {desktopEnvBanner}
                   {searchBar}
                   {notes}
                   <div
@@ -929,6 +960,7 @@ export function ModelSelectorPanel({
               </div>
             ) : (
               <>
+                {desktopEnvBanner}
                 {searchBar}
                 <div
                   ref={listContainerRef}
@@ -983,6 +1015,7 @@ export function ModelSelectorPanel({
               >
                 对话模型
               </PickerLabel>
+              {desktopEnvBanner}
               {searchBar}
               {notes}
               <div
@@ -1022,6 +1055,7 @@ export function ModelSelectorPanel({
         >
           对话模型
         </PickerLabel>
+        {desktopEnvBanner}
         {searchBar}
         {notes}
         <div

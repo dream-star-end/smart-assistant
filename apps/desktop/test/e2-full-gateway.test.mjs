@@ -58,7 +58,9 @@ test('E2 profile + env for full Gateway class is loopback-safe', () => {
     claudeCodeRuntime: 'node',
   })
   assertGatewayEnvSafe(env)
-  assert.equal(env.OPENCLAUDE_ENGINES, 'ccb')
+  assert.equal(env.OPENCLAUDE_DESKTOP_EXEC_ENV, '1')
+  assert.equal(env.OPENCLAUDE_REMOTE_RELAY_URL, 'http://127.0.0.1:18792/internal/v3/remote-relay')
+  assert.equal(env.OPENCLAUDE_ENGINES, 'ccb,codex,antigravity')
   assert.equal(env.OPENCLAUDE_CLAUDE_CODE_PATH, fakeCcb)
 })
 

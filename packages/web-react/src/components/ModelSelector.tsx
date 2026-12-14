@@ -12,6 +12,7 @@ import {
   modelCostLabel,
 } from '../lib/cursorModelPicker'
 import { isDegraded, modelLabel, type LockedSelectInfo } from './modelSelectorMeta'
+import { type ExecutionEnv, filterModelsForExecutionEnv } from '../lib/modelExecutionEnv'
 import type { PreferenceEffort } from '../lib/modelPreferences'
 import { PRODUCT_CAPABILITIES } from '../lib/productCapabilities'
 import type { LockedPublicModel, PublicModel } from '../lib/types'
@@ -150,6 +151,22 @@ function measureComposerPlacement(el: HTMLElement | null): ComposerDynamicPlacem
   return DEFAULT_COMPOSER_PLACEMENT
 }
 
+function resolveSelectorCatalog(
+  models: PublicModel[],
+  lockedModels: LockedPublicModel[],
+  selectedId: string | undefined,
+  executionEnv: ExecutionEnv,
+) {
+  const isDesktopEnv = executionEnv === 'desktop'
+  const effectiveModels = isDesktopEnv ? filterModelsForExecutionEnv(models, 'desktop') : models
+  const effectiveLockedModels = isDesktopEnv
+    ? filterModelsForExecutionEnv(lockedModels, 'desktop')
+    : lockedModels
+  const selected = effectiveModels.find((m) => m.id === selectedId)
+  const effectiveSelectedId = selected?.id ?? (isDesktopEnv ? undefined : selectedId)
+  return { isDesktopEnv, effectiveModels, effectiveLockedModels, selected, effectiveSelectedId }
+}
+
 /**
  * 对话模型选择器（Aurora 顶栏）。完全由 GET /api/public/models 的结果驱动，
  * 不持有任何硬编码/demo 模型列表。下拉/Sheet 主体已拆至懒块 ModelSelectorPanel.tsx，
@@ -192,6 +209,9 @@ export function ModelSelector({
   onOpenChange,
   onCancelSwitch,
   placement = 'header',
+  executionEnv = 'cloud',
+  onSwitchExecutionEnv,
+  switchingExecutionEnv = false,
 }: {
   models: PublicModel[]
   lockedModels?: LockedPublicModel[]
@@ -241,24 +261,30 @@ export function ModelSelector({
   onCancelSwitch?: () => void
   /** 渲染宿主：header = 顶栏向下左对齐；composer = 输入框底栏右侧向上右对齐（OCV5-872）。 */
   placement?: 'header' | 'composer'
+  /** 当前执行环境：desktop 严格过滤为仅远程服务池模型；cloud 展示全部模型。 */
+  executionEnv?: ExecutionEnv
+  /** 在模型面板内快捷切换执行环境（如「切到云端容器」）。 */
+  onSwitchExecutionEnv?: (next: ExecutionEnv) => void
+  switchingExecutionEnv?: boolean
 }) {
   void teamEngineActive
   void teamLeaderModelId
-  const selected = models.find((m) => m.id === selectedId)
+  const { isDesktopEnv, effectiveModels, effectiveLockedModels, selected, effectiveSelectedId } =
+    resolveSelectorCatalog(models, lockedModels, selectedId, executionEnv)
   const selectedCursor = cursorPickerDef(
-    selected ?? (selectedId ? { id: selectedId } : null),
+    selected ?? (effectiveSelectedId ? { id: effectiveSelectedId } : null),
   )
   const selectedDegraded = selected ? isDegraded(selected) : false
-  const effectiveServiceTier = normalizeServiceTierForModel(selectedId, serviceTier)
-  const triggerCostMultiplier = serviceTierBillingMultiplierNumber(selectedId, effectiveServiceTier)
-  const label = triggerLabel(models, selectedId, loading)
+  const effectiveServiceTier = normalizeServiceTierForModel(effectiveSelectedId, serviceTier)
+  const triggerCostMultiplier = serviceTierBillingMultiplierNumber(effectiveSelectedId, effectiveServiceTier)
+  const label = triggerLabel(effectiveModels, effectiveSelectedId, loading)
   const mobileLabel = compactMobileModelLabel(label)
   const hasCompactLabel = mobileLabel !== label
-  const fastTierMult = serviceTierBillingMultiplierNumber(selectedId, 'fast')
-  const ultraTierMult = serviceTierBillingMultiplierNumber(selectedId, 'ultrafast')
+  const fastTierMult = serviceTierBillingMultiplierNumber(effectiveSelectedId, 'fast')
+  const ultraTierMult = serviceTierBillingMultiplierNumber(effectiveSelectedId, 'ultrafast')
   const mobileSpeedBadge = (() => {
     if (selectedCursor?.fast) return 'Fast'
-    if (grokBuildFastSelected(selectedId)) return 'Fast'
+    if (grokBuildFastSelected(effectiveSelectedId)) return 'Fast'
     if (effectiveServiceTier === 'ultrafast') return `Ultra ${ultraTierMult}×`
     if (effectiveServiceTier === 'fast') return `Fast ${fastTierMult}×`
     return null
@@ -274,13 +300,16 @@ export function ModelSelector({
         const effort = EFFORT_OPTIONS.find((o) => o.value === effortActive)?.label
         if (effort) parts.push(effort)
       }
-      if (grokBuildFastSelected(selectedId)) parts.push('Fast')
+      if (grokBuildFastSelected(effectiveSelectedId)) parts.push('Fast')
       else if (effectiveServiceTier === 'ultrafast') parts.push('Ultrafast')
       else if (effectiveServiceTier === 'fast') parts.push('Fast')
     }
     return parts.length > 0 ? parts.join(' · ') : null
   })()
-  const disabled = Boolean(loading || (models.length === 0 && lockedModels.length === 0))
+  const disabled = Boolean(
+    loading ||
+      (!isDesktopEnv && effectiveModels.length === 0 && effectiveLockedModels.length === 0),
+  )
   const isComposer = placement === 'composer'
   const triggerRef = useRef<HTMLButtonElement | null>(null)
   const viewportClass = useViewportClass()
@@ -527,11 +556,14 @@ export function ModelSelector({
   const panelProps = {
     open: sheetOpen,
     onOpenChange: setSheetOpen,
-    models,
-    lockedModels,
-    selectedId,
+    models: effectiveModels,
+    lockedModels: effectiveLockedModels,
+    selectedId: effectiveSelectedId,
     onSelect,
     onLockedSelect,
+    executionEnv,
+    onSwitchExecutionEnv,
+    switchingExecutionEnv,
     effortSupported,
     effortActive,
     onSelectEffort,

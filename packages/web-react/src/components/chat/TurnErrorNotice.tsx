@@ -43,6 +43,7 @@ const RATE_LIMIT_OR_MODEL_UNAVAILABLE_CODES = new Set([
   "model_unavailable",
   "unresolved_agent_model",
   "unauthorized_model",
+  "desktop_requires_remote_pool_model",
   "upstream_overloaded",
   "provider_overloaded",
   "service_unavailable",

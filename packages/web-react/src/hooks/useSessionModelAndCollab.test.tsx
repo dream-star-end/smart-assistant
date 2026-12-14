@@ -1680,3 +1680,90 @@ test('ODF-03 & UX-3: short conversation switches to Opus/200k without fresh-sess
   expect(confirmDialog).toHaveBeenCalledTimes(1)
   expect(handleNew).toHaveBeenCalledTimes(1)
 })
+
+test('executionEnv 切为 desktop 时自动同族回落至 remote_pool 模型并提示 toast，已有远程模型不重复提示', async () => {
+  vi.spyOn(api, 'getCollaborationConfig').mockResolvedValue(doc('solo', 1))
+  const auth = createMemoryAuthSession(() => {}, 'fixture-desktop-env')
+  const queueModelPatch = vi.fn()
+  const setSessionModel = vi.fn()
+  const toast = vi.fn()
+  const models: PublicModel[] = [
+    { id: 'antigravity-gemini-4-neon', display_name: 'Gemini 4 Neon', engine: 'antigravity', placement: 'local' },
+    {
+      id: 'antigravity-gemini-4-neon-remote',
+      display_name: 'Gemini 4 Neon 远程池',
+      engine: 'antigravity',
+      placement: 'remote_pool',
+    },
+    { id: 'gpt-6.2-sol', display_name: 'GPT-6.2 Sol', engine: 'codex', placement: 'local' },
+    {
+      id: 'gpt-6.2-sol-remote',
+      display_name: 'GPT-6.2 Sol 远程池',
+      engine: 'codex',
+      placement: 'remote_pool',
+    },
+  ]
+
+  const hook = renderHook(
+    ({ executionEnv }: { executionEnv: 'cloud' | 'desktop' }) => {
+      const [modelId, setModelId] = useState<string | undefined>('antigravity-gemini-4-neon')
+      const [sessions, setSessions] = useState<Session[]>([
+        {
+          id: 's-exec-1',
+          title: '桌面测试',
+          ownerUserId: 'u1',
+          updatedAt: '',
+          messageCount: 1,
+          modelId: 'antigravity-gemini-4-neon',
+        },
+      ])
+      const collab = useSessionModelAndCollab({
+        activeId: 's-exec-1',
+        auth,
+        agent: { id: 'main', name: 'Main', description: '' },
+        demo: false,
+        executionEnv,
+        modelId,
+        models,
+        modelPrefs: {},
+        modelSwitchPreparing: false,
+        sessions,
+        confirmDialog: vi.fn(),
+        handleNew: vi.fn(),
+        queueModelPatch,
+        resetSessionList: vi.fn(),
+        sessionsResetRef: { current: vi.fn() },
+        setModelId,
+        setModelSwitchPreparing: vi.fn(),
+        setSessions,
+        sockRef: {
+          current: {
+            setSessionModel,
+            getMessages: () => [],
+            getSession: () => undefined,
+          } as unknown as UseChatSocket,
+        },
+        toast,
+      })
+      return { modelId, sessions, collab }
+    },
+    { initialProps: { executionEnv: 'cloud' as 'cloud' | 'desktop' } },
+  )
+
+  expect(hook.result.current.modelId).toBe('antigravity-gemini-4-neon')
+  expect(toast).not.toHaveBeenCalled()
+
+  hook.rerender({ executionEnv: 'desktop' })
+
+  await waitFor(() =>
+    expect(hook.result.current.modelId).toBe('antigravity-gemini-4-neon-remote'),
+  )
+  expect(hook.result.current.sessions[0]?.modelId).toBe('antigravity-gemini-4-neon-remote')
+  expect(setSessionModel).toHaveBeenCalledWith('s-exec-1', 'antigravity-gemini-4-neon-remote')
+  expect(queueModelPatch).toHaveBeenCalledWith('s-exec-1', 'antigravity-gemini-4-neon-remote')
+  expect(toast).toHaveBeenCalledTimes(1)
+  expect(toast).toHaveBeenCalledWith(
+    '已切换至本机执行环境，模型已自动适配为「Gemini 4 Neon 远程池」',
+    'info',
+  )
+})

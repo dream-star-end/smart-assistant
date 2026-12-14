@@ -11,7 +11,9 @@ import type {ModelSwitchCostRequest} from '@openclaude/protocol/browser';
  */
 import { useEffect, useRef, useCallback, useState } from "react";
 import { FORCED_UNATTENDED_SWITCH_SUFFIX, isForcedUnattendedModel } from "../lib/engineCapabilityHints";
+import type { ExecutionEnv } from "../lib/modelExecutionEnv";
 import { resolveNewSessionModel, resolveSessionModel } from "../lib/modelPreferences";
+import { useDesktopModelAutoAdapt } from "./useDesktopExecutionEnv";
 import { freshSessionRequiredForSwitch, freshSessionSwitchNotice, modelSwitchCompactionReason } from "../lib/modelSwitch";
 import {
   beginModelSwitchQuoting,
@@ -85,6 +87,8 @@ export type SessionModelAndCollabInput = {
   userId?: string;
   /** 旧版 user_preferences.default_swarm_mode，用于一次性平滑迁移。 */
   legacyDefaultSwarmMode?: boolean;
+  /** 当前执行环境：desktop 仅允许远程服务池模型，非远程模型自动智能回落。 */
+  executionEnv?: ExecutionEnv;
   setModelId: React.Dispatch<React.SetStateAction<string | undefined>>;
   setModelSwitchPreparing: React.Dispatch<React.SetStateAction<boolean>>;
   setSessions: React.Dispatch<React.SetStateAction<Session[]>>;
@@ -117,6 +121,7 @@ export function useSessionModelAndCollab({
   getSwarmState,
   userId,
   legacyDefaultSwarmMode,
+  executionEnv = "cloud",
   setModelId,
   setModelSwitchPreparing,
   setSessions,
@@ -133,16 +138,6 @@ export function useSessionModelAndCollab({
   // "下一个新会话"的初始意图;空态显式选择只改 modelId state,不进本 effect 依赖,不被覆盖。
   const activeSessionModelId =
     !demo && activeId ? sessions.find((s) => s.id === activeId)?.modelId : undefined;
-  // biome-ignore lint/correctness/useExhaustiveDependencies: deps verbatim from App() (OCV5-472); setModelId is App useState setter/useRef passed in, stable
-  useEffect(() => {
-    // 活动会话解析:切会话/会话模型到达(注水·listSessions·detail 回填)/偏好变更时恢复。
-    // activeId 必须进依赖:A(有模型)→B(无模型)切换时 activeSessionModelId 可能不变,
-    // 仅 activeId 变,不重跑就会把 A 的模型粘给 B。
-    if (demo || models.length === 0 || !activeId) return;
-    setModelId(resolveSessionModel(models, activeSessionModelId, modelPrefs));
-  }, [demo, models, activeId, activeSessionModelId, modelPrefs]);
-  // 「新建会话并以目标模型起手」的一次性意图(Opus/Fable 只能新会话使用的弹窗确认后写入):
-  // 空态 effect 消费一次即清空,下一次新建仍回默认解析。
   const nextSessionModelRef = useRef<string | undefined>(undefined);
   const draftExplicitModelRef = useRef(false);
   const prevDraftContextRef = useRef({
@@ -165,6 +160,16 @@ export function useSessionModelAndCollab({
     };
     draftExplicitModelRef.current = false;
   }
+  const onDraftDesktopAdapted = useCallback(() => { draftExplicitModelRef.current = true; }, []);
+  const { applyResolvedForEnv } = useDesktopModelAutoAdapt({
+    demo, executionEnv, activeId, modelId, models, serviceTier, setServiceTier,
+    setModelId, setSessions, sockRef, queueModelPatch, toast, onDraftAdapted: onDraftDesktopAdapted,
+  });
+  // biome-ignore lint/correctness/useExhaustiveDependencies: deps verbatim from App() (OCV5-472); setModelId is App useState setter/useRef passed in, stable
+  useEffect(() => {
+    if (demo || models.length === 0 || !activeId) return;
+    applyResolvedForEnv(resolveSessionModel(models, activeSessionModelId, modelPrefs), activeId);
+  }, [demo, models, activeId, activeSessionModelId, modelPrefs, applyResolvedForEnv]);
   const newSessionDefaultModel = resolveNewSessionModel(
     models,
     modelPrefs,
@@ -172,25 +177,19 @@ export function useSessionModelAndCollab({
   );
   // biome-ignore lint/correctness/useExhaustiveDependencies: deps verbatim from App() (OCV5-472); setModelId is App useState setter/useRef passed in, stable
   useEffect(() => {
-    // 空会话态默认:优先取用户最近一次实际使用会话的模型(服务端/持久化 sessions),回落
-    // default_model 偏好与平台默认;空态已显式选模时锁定意图,不被迟到列表轮询覆盖。
     if (demo || models.length === 0 || activeId !== undefined) return;
     const pinned = nextSessionModelRef.current;
     nextSessionModelRef.current = undefined;
     if (pinned && models.some((m) => m.id === pinned)) {
       draftExplicitModelRef.current = true;
-      setModelId(pinned);
+      applyResolvedForEnv(pinned, undefined);
       return;
     }
     if (draftExplicitModelRef.current) return;
-    setModelId(newSessionDefaultModel);
+    applyResolvedForEnv(newSessionDefaultModel, undefined);
   }, [
-    demo,
-    models,
-    activeId,
-    newSessionDefaultModel,
-    modelPrefs.default_model,
-    modelPrefs.default_model_updated_at,
+    demo, models, activeId, newSessionDefaultModel,
+    modelPrefs.default_model, modelPrefs.default_model_updated_at, applyResolvedForEnv,
   ]);
 
   // 显式选择模型:活动会话存在则写通三持有方(服务端经 queueModelPatch:选择即挂 pending

@@ -1,13 +1,16 @@
 import { AlertCircle } from "lucide-react";
 import { type ReactNode, useCallback, useMemo, useState } from "react";
-import { api, apiErrorMessage } from "../../lib/api";
+import { apiErrorMessage } from "../../lib/api";
 import { LazyBoundary } from "../ChunkErrorBoundary";
 import { Composer } from "../Composer";
+import { ExecutionEnvSwitch } from "../ExecutionEnvSwitch";
 import { ModelSelector } from "../ModelSelector";
 import type { ActivePluginSummary } from "../../hooks/useActivePluginsList";
 import type { AssistantInflightState } from "../../hooks/useAssistantInflight";
 import type { AssistantPendingDecisionsState } from "../../hooks/useAssistantPendingDecisions";
+import { useDesktopExecutionEnv } from "../../hooks/useDesktopExecutionEnv";
 import { useModelSwitchQuoting } from "../../hooks/sessionModelSwitchHelpers";
+import type { ExecutionEnv } from "../../lib/modelExecutionEnv";
 import { Button, useToast } from "../ui";
 import { createRetryableLazy } from "../ui/retryableLazy";
 const ActivePluginsBridge = createRetryableLazy(() => import("./ActivePluginsBridge"));
@@ -189,6 +192,7 @@ function AppChatBannerStack(
         <div className="mx-auto mb-2 max-w-3xl px-4">
           <ConnectionStatusBanner
             banner={connBanner}
+            auth={demo ? null : props.auth}
             canRetryConnect={props.canRetryConnect}
             onRetryConnect={() => props.chat.retryConnectNow()}
             onSwitchToCloud={props.onSwitchToCloud}
@@ -268,13 +272,23 @@ function AppChatPinnedHud(props: AppChatViewportProps) {
   );
 }
 
-function AppChatModelSelectorSlot(props: AppChatViewportProps & { modelSwitchQuoting?: boolean }) {
+function AppChatModelSelectorSlot(
+  props: AppChatViewportProps & {
+    modelSwitchQuoting?: boolean;
+    executionEnv?: ExecutionEnv;
+    onSwitchExecutionEnv?: (next: ExecutionEnv) => void;
+    switchingExecutionEnv?: boolean;
+  },
+) {
   const { demo } = props;
   const storeQuoting = useModelSwitchQuoting(props.activeId);
   const quoting = !demo && (props.modelSwitchQuoting ?? storeQuoting);
   return (
     <ModelSelector
       placement="composer"
+      executionEnv={demo ? "cloud" : (props.executionEnv ?? "cloud")}
+      onSwitchExecutionEnv={demo ? undefined : props.onSwitchExecutionEnv}
+      switchingExecutionEnv={props.switchingExecutionEnv}
       models={props.models}
       lockedModels={props.lockedModels}
       selectedId={props.modelId}
@@ -332,6 +346,7 @@ function buildMobileConnBanner(
     <div className="mb-2">
       <ConnectionStatusBanner
         banner={props.connBanner}
+        auth={props.demo ? null : props.auth}
         canRetryConnect={props.canRetryConnect}
         onRetryConnect={() => props.chat.retryConnectNow()}
         onSwitchToCloud={cloudFallback?.onSwitchToCloud}
@@ -456,21 +471,38 @@ export function AppChatComposerSection(
   }, [props.activeExpertTeam, props.agent]);
 
   const toast = useToast();
-  const [switchingToCloud, setSwitchingToCloud] = useState(false);
-  const handleSwitchToCloud = useCallback(async () => {
-    if (demo || !props.auth || switchingToCloud) return;
-    setSwitchingToCloud(true);
-    try {
-      await api.setDesktopRoutingMode(props.auth, "cloud");
-      props.chat.retryConnectNow();
-      toast("已切回云端容器，正在重连，稍候即可继续对话", "success");
-    } catch (err) {
-      toast(apiErrorMessage(err, "切回云端失败，请稍后重试"), "error");
-    } finally {
-      setSwitchingToCloud(false);
-    }
-  }, [demo, props.auth, props.chat, switchingToCloud, toast]);
-  const onSwitchToCloud = !demo && props.auth ? () => void handleSwitchToCloud() : undefined;
+  const desktopExecEnv = useDesktopExecutionEnv(demo ? null : props.auth);
+  const effectiveExecutionEnv: ExecutionEnv = demo ? "cloud" : desktopExecEnv.executionEnv;
+  const switchingToCloud = desktopExecEnv.switching;
+  const handleSwitchExecutionEnv = useCallback(
+    async (next: ExecutionEnv, opts?: { offlineBanner?: boolean }) => {
+      if (demo || !props.auth || desktopExecEnv.switching) return;
+      try {
+        await desktopExecEnv.switchExecutionEnv(next);
+        props.chat.retryConnectNow();
+        if (next === "cloud") {
+          toast(
+            opts?.offlineBanner
+              ? "已切回云端容器，正在重连，稍候即可继续对话"
+              : "已切回云端容器，全部模型已解锁",
+            "success",
+          );
+        }
+      } catch (err) {
+        toast(apiErrorMessage(err, "切换执行环境失败，请稍后重试"), "error");
+      }
+    },
+    [demo, props.auth, desktopExecEnv, props.chat, toast],
+  );
+  const onSwitchToCloud =
+    !demo && props.auth
+      ? () => void handleSwitchExecutionEnv("cloud", { offlineBanner: true })
+      : undefined;
+  const onSwitchExecutionEnv =
+    !demo && props.auth
+      ? (next: ExecutionEnv) => void handleSwitchExecutionEnv(next)
+      : undefined;
+  const activeModel = demo ? null : (props.models.find((m) => m.id === props.modelId) ?? null);
 
   return (
     <div className="shrink-0 composer-safe-b">
@@ -558,11 +590,31 @@ export function AppChatComposerSection(
         contextPressure={demo ? null : (activeSess?._contextPressure ?? null)}
         contextCompactBusy={contextCompactBusy}
         hasActiveSession={Boolean(activeId && !demo)}
-        activeModel={demo ? null : (props.models.find((m) => m.id === props.modelId) ?? null)}
+        activeModel={activeModel}
         activeModelId={demo ? null : (props.modelId ?? null)}
         onOpenModelPicker={demo || assistantMode ? undefined : () => props.setModelPickerOpen(true)}
         {...handlers}
-        modelSlot={assistantMode ? undefined : <AppChatModelSelectorSlot {...props} />}
+        executionEnvSlot={
+          assistantMode || demo ? undefined : (
+            <ExecutionEnvSwitch
+              auth={props.auth}
+              disabled={gated || !props.assistant.ready}
+              currentModel={activeModel}
+              models={props.models}
+              onSwitched={() => props.chat.retryConnectNow()}
+            />
+          )
+        }
+        modelSlot={
+          assistantMode ? undefined : (
+            <AppChatModelSelectorSlot
+              {...props}
+              executionEnv={effectiveExecutionEnv}
+              onSwitchExecutionEnv={onSwitchExecutionEnv}
+              switchingExecutionEnv={desktopExecEnv.switching}
+            />
+          )
+        }
       />
     </div>
   );

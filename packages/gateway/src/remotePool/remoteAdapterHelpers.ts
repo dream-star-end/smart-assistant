@@ -169,7 +169,7 @@ export function mergeCumulativeUsageBaseline(
 
 export function resolveAdapterSupportsVision(
   opts: EngineCreateOpts,
-  binding: Readonly<RemotePoolBinding>,
+  binding?: Readonly<RemotePoolBinding>,
 ): boolean {
   const optsWithAuthority = opts as EngineCreateOpts & {
     readonly executionAuthority?: {
@@ -177,7 +177,7 @@ export function resolveAdapterSupportsVision(
       readonly executionDescriptor?: { readonly supportsVision?: boolean }
     }
   }
-  const bindingVision = Reflect.get(binding, 'supportsVision') === true
+  const bindingVision = binding !== undefined && Reflect.get(binding, 'supportsVision') === true
   return (
     optsWithAuthority.executionAuthority?.executionDescriptor?.supportsVision === true ||
     optsWithAuthority.executionAuthority?.supportsVision === true ||

@@ -15,7 +15,7 @@ const E_MATRIX = Object.freeze([
   { id: 'E4', kind: 'automated', files: ['tunnel-client.test.mjs'], tests: ['token refresh drop reconnects with new token after in-flight drain'] },
   { id: 'E5', kind: 'automated', files: ['e5-expired.test.mjs'], tests: ['expired token without refresh is unauthorized and does not keep the tunnel alive'] },
   { id: 'E6', kind: 'automated', files: ['e6-killswitch.test.mjs'], tests: ['E6 killswitch 503 does not tight-loop: backoff >= killSwitchBackoffMs and UI falls back once'] },
-  { id: 'E7', kind: 'automated', files: ['e7-engine-not-enabled.test.mjs', '../../../packages/gateway/src/__tests__/engineEnabled.test.ts'], tests: ['E7 desktop gateway env pins OPENCLAUDE_ENGINES=ccb so cursor is client-side disabled', 'createEngine(cursor) under desktop env throws ENGINE_NOT_ENABLED'] },
+  { id: 'E7', kind: 'automated', files: ['e7-engine-not-enabled.test.mjs', '../../../packages/gateway/src/__tests__/engineEnabled.test.ts'], tests: ['E7 desktop gateway env pins OPENCLAUDE_ENGINES=ccb,codex,antigravity so cursor is client-side disabled', 'createEngine(cursor) under desktop env throws ENGINE_NOT_ENABLED'] },
   { id: 'E8', kind: 'automated', files: ['host-gateway-integration.test.mjs'], tests: ['S3c-4/5/6 real local-bridge gateway: healthz, needsAuth HTTP, WS, non-loopback'] },
   { id: 'E9', kind: 'citation', files: ['../../../packages/commercial/src/__tests__/desktopE2e.integ.test.ts'], tests: ['packages/commercial/src/__tests__/desktopE2e.integ.test.ts (P1)'] },
   { id: 'E10', kind: 'automated', files: ['e10-flag-off.test.mjs'], tests: ['E10 flag-off enroll 404 leaves cloud shell usable and stops local reconnect'] },

@@ -100,6 +100,7 @@ function desktopGatewayEntrySource() {
   const storageIndex = JSON.stringify(path.join(REPO_ROOT, 'packages', 'storage', 'src', 'index.ts'))
   return `
 import {
+  DESKTOP_EXEC_ENV_ENGINES,
   buildDesktopGatewayConfig,
   resolveGatewayProfileDir,
   writeDesktopGatewayProfile,
@@ -119,7 +120,8 @@ async function main() {
   })
   writeDesktopGatewayProfile(profileDir, config)
   process.env.OPENCLAUDE_HOME = profileDir
-  process.env.OPENCLAUDE_ENGINES = process.env.OPENCLAUDE_ENGINES || 'ccb'
+  process.env.OPENCLAUDE_DESKTOP_EXEC_ENV = process.env.OPENCLAUDE_DESKTOP_EXEC_ENV || '1'
+  process.env.OPENCLAUDE_ENGINES = process.env.OPENCLAUDE_ENGINES || DESKTOP_EXEC_ENV_ENGINES
   Reflect.deleteProperty(process.env, 'OPENCLAUDE_TRUST_BRIDGE_IP')
   Reflect.deleteProperty(process.env, 'OC_CONTAINER_ID')
   Reflect.deleteProperty(process.env, 'OC_BRIDGE_NONCE')

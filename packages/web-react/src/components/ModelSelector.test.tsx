@@ -2429,3 +2429,98 @@ describe('ModelSelector Pi 引擎支持', () => {
     expect(onSelect).toHaveBeenCalledWith('pi-gemini-3.5-flash-lite')
   })
 })
+
+describe('ModelSelector 执行环境联动（本机桌面仅远程服务池模型 vs 云端全部模型）', () => {
+  const MIXED_MODELS: PublicModel[] = [
+    { id: 'deepseek-v4-flash', display_name: 'DeepSeek V4 Flash', engine: 'ccb', placement: 'local' },
+    { id: 'gpt-6.2-sol', display_name: 'GPT-6.2 Sol', engine: 'codex', placement: 'local' },
+    {
+      id: 'gpt-6.2-sol-remote',
+      display_name: 'GPT-6.2 Sol 远程池',
+      engine: 'codex',
+      placement: 'remote_pool',
+    },
+    {
+      id: 'antigravity-gemini-4-neon-remote',
+      display_name: 'Gemini 4 Neon 远程池',
+      engine: 'antigravity',
+      placement: 'remote_pool',
+    },
+  ]
+
+  const MIXED_LOCKED: LockedPublicModel[] = [
+    { id: 'gpt-6.3-astra', display_name: 'GPT-6.3 Astra', min_plan_code: 'pro' },
+    { id: 'gpt-6-luna-remote', display_name: 'GPT-6 Luna 远程池', min_plan_code: 'pro' },
+  ]
+
+  it('desktop 环境严格仅展示远程服务池模型与远程锁定行，并支持顶部一键「切到云端容器」', async () => {
+    const onSwitchEnv = vi.fn()
+    const { rerender } = render(
+      <ModelSelector
+        models={MIXED_MODELS}
+        lockedModels={MIXED_LOCKED}
+        selectedId="gpt-6.2-sol-remote"
+        onSelect={() => {}}
+        executionEnv="desktop"
+        onSwitchExecutionEnv={onSwitchEnv}
+      />,
+    )
+
+    const trigger = screen.getByRole('button', { name: '选择对话模型' })
+    openMenu(trigger)
+
+    const banner = await screen.findByTestId('model-picker-desktop-env-banner')
+    expect(banner).toHaveTextContent('本机执行环境仅支持远程服务池模型')
+
+    expect(document.querySelector('[data-model-id="gpt-6.2-sol-remote"]')).toBeInTheDocument()
+    expect(document.querySelector('[data-model-id="antigravity-gemini-4-neon-remote"]')).toBeInTheDocument()
+    expect(document.querySelector('[data-model-id="gpt-6-luna-remote"]')).toBeInTheDocument()
+    expect(document.querySelector('[data-model-id="deepseek-v4-flash"]')).toBeNull()
+    expect(document.querySelector('[data-model-id="gpt-6.2-sol"]')).toBeNull()
+    expect(document.querySelector('[data-model-id="gpt-6.3-astra"]')).toBeNull()
+
+    fireEvent.click(screen.getByTestId('model-picker-switch-to-cloud-btn'))
+    expect(onSwitchEnv).toHaveBeenCalledWith('cloud')
+
+    // 切回云端容器后全部模型与本地锁定行均恢复可见，顶部本机提示条消失
+    rerender(
+      <ModelSelector
+        models={MIXED_MODELS}
+        lockedModels={MIXED_LOCKED}
+        selectedId="gpt-6.2-sol-remote"
+        onSelect={() => {}}
+        executionEnv="cloud"
+        onSwitchExecutionEnv={onSwitchEnv}
+      />,
+    )
+    expect(screen.queryByTestId('model-picker-desktop-env-banner')).toBeNull()
+    expect(document.querySelector('[data-model-id="deepseek-v4-flash"]')).toBeInTheDocument()
+    expect(document.querySelector('[data-model-id="gpt-6.2-sol"]')).toBeInTheDocument()
+    expect(document.querySelector('[data-model-id="gpt-6.3-astra"]')).toBeInTheDocument()
+  })
+
+  it('desktop 环境无任何远程服务池模型时仍可打开并展示空态与「切到云端容器」按钮', async () => {
+    const onSwitchEnv = vi.fn()
+    const localOnly: PublicModel[] = [
+      { id: 'deepseek-v4-flash', display_name: 'DeepSeek V4 Flash', placement: 'local' },
+    ]
+    render(
+      <ModelSelector
+        models={localOnly}
+        selectedId="deepseek-v4-flash"
+        onSelect={() => {}}
+        executionEnv="desktop"
+        onSwitchExecutionEnv={onSwitchEnv}
+      />,
+    )
+
+    const trigger = screen.getByRole('button', { name: '选择对话模型' })
+    expect(trigger).not.toBeDisabled()
+    openMenu(trigger)
+
+    const empty = await screen.findByTestId('model-picker-desktop-empty')
+    expect(empty).toHaveTextContent('暂无可用的远程服务池模型')
+    fireEvent.click(screen.getByTestId('model-picker-empty-switch-cloud-btn'))
+    expect(onSwitchEnv).toHaveBeenCalledWith('cloud')
+  })
+})

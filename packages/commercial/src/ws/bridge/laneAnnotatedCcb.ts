@@ -201,7 +201,7 @@ function makeCcbLocalFallbackOption(
   fallbackBox: { current: LocalFallbackCommittedHandle | null },
 ) {
   const { ctx } = args;
-  if (authorityExec.placement !== "remote_pool" || ctx.containerId === undefined) return {};
+  if (ctx.endpoint.desktop || authorityExec.placement !== "remote_pool" || ctx.containerId === undefined) return {};
   const cid = ctx.containerId;
   const { deps, adapters } = ctx.shared;
   return {

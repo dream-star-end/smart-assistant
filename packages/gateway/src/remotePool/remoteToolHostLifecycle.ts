@@ -4,7 +4,7 @@
  * for `RemoteContainerLane`.
  */
 import { randomUUID } from 'node:crypto'
-import { readFile } from 'node:fs/promises'
+import { mkdir, readFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import type {
   AuthorityKeyring,
@@ -22,6 +22,11 @@ import type { Cc5FinanceTerminalOutcome } from '../cc5Finance.js'
 import type { TurnParams } from '../engine/engineAdapter.js'
 import type { PermissionRequest } from '../engine/engineEvents.js'
 import { resolveEngineRemoteContextBuilder, type EngineCreateOpts } from '../engine/registry.js'
+import {
+  DesktopNodeToolHost,
+  isDesktopExecEnvEnabled,
+  resolveDesktopExecutionRoot,
+} from '../execEnv/desktopNodeToolHost.js'
 import {
   getSharedStandbyToolHostPool,
   type StandbyRemoteToolHostPool,
@@ -45,7 +50,7 @@ import {
   materializeRemoteTurnContentBlocks,
   resolveTrustedMediaRoots,
 } from './remoteMediaMaterializer.js'
-import type { RemotePoolStreamOpener } from './remotePoolTransport.js'
+import type { RemotePoolHttpTarget, RemotePoolStreamOpener } from './remotePoolTransport.js'
 import {
   Cc5ToolHost,
   REMOTE_V4_TOOL_INPUT_MAX_BYTES,
@@ -91,6 +96,7 @@ export interface RemoteContainerLaneOptions {
   }) => Promise<PlatformToolContext>
   readonly binding?: Readonly<RemotePoolBinding>
   readonly socketPath?: string
+  readonly httpRelayTarget?: RemotePoolHttpTarget
   readonly call?: (
     path: string,
     body: Readonly<Record<string, unknown>>,
@@ -297,11 +303,14 @@ export async function resolveRemoteTurnVisionContent(input: {
   return materialized.some((b) => b.type === 'image') ? materialized : undefined
 }
 
+export { isDesktopExecEnvEnabled, resolveDesktopExecutionRoot }
+
 export function resolveLaneStandbyPool(
   laneOptions: RemoteContainerLaneOptions,
   env: NodeJS.ProcessEnv,
 ): StandbyRemoteToolHostPool | undefined {
   if (laneOptions.hostFactory || laneOptions.standbyPool === false) return undefined
+  if (isDesktopExecEnvEnabled(env)) return undefined
   if (laneOptions.standbyPool) return laneOptions.standbyPool
   const raw = env.OC_CC5_TOOLHOST_STANDBY?.trim().toLowerCase()
   if (raw === '0' || raw === 'false' || raw === 'off') return undefined
@@ -387,6 +396,16 @@ export async function spawnOrClaimLaneToolHost(input: {
       input.env,
       input.onPermission,
     )
+    return { root, host }
+  }
+  if (isDesktopExecEnvEnabled(input.baseEnv) || isDesktopExecEnvEnabled(input.env)) {
+    const lifecycleId = randomUUID()
+    const root = join(input.executionRoot, `remotev4-${input.driverId}-${lifecycleId}`)
+    await mkdir(root, { recursive: true })
+    const desktopEnv: NodeJS.ProcessEnv = { ...input.baseEnv, ...input.env }
+    const host = new DesktopNodeToolHost(input.profile, input.onPermission, desktopEnv, {
+      maxResultBytes: REMOTE_V4_TOOL_RESULT_MAX_BYTES,
+    })
     return { root, host }
   }
   if (input.standbyPool) {

@@ -1,6 +1,6 @@
 import { cursorFamilySupportsContextTier, cursorFamilySupportsFast } from '@openclaude/protocol/engineModels'
 import { supportedServiceTiers } from '@openclaude/protocol/serviceTiers'
-import { Search, X } from 'lucide-react'
+import { Cloud, Monitor, Search, X } from 'lucide-react'
 import { type CSSProperties, type KeyboardEvent, type ReactNode, type RefObject } from 'react'
 import { isAntigravityModelForUi } from '../lib/chat/swarmDetect'
 import {
@@ -9,10 +9,12 @@ import {
   contextFamilyHasLong,
 } from '../lib/cursorModelPicker'
 import { parseModelDisplayMeta } from '../lib/modelDisplayMeta'
+import type { ExecutionEnv } from '../lib/modelExecutionEnv'
 import type { LockedPublicModel, PublicModel } from '../lib/types'
 import { cn } from '../lib/utils'
 import { isDegraded, modelLabel } from './modelSelectorMeta'
 import {
+  Button,
   DropdownMenuItem,
   DropdownMenuLabel,
   DropdownMenuSeparator,
@@ -399,6 +401,76 @@ export function ModelPickerDoneBar({
       >
         完成
       </button>
+    </div>
+  )
+}
+
+export function ModelSelectorDesktopEnvBanner({
+  onSwitchExecutionEnv,
+  switchingExecutionEnv = false,
+}: {
+  onSwitchExecutionEnv?: (next: ExecutionEnv) => void
+  switchingExecutionEnv?: boolean
+}) {
+  return (
+    <div
+      data-testid="model-picker-desktop-env-banner"
+      className="mx-2 mt-1.5 mb-1 flex shrink-0 items-center justify-between gap-2 rounded-lg border border-border/80 bg-bg/75 px-2.5 py-1.5 text-caption text-muted"
+    >
+      <span className="flex min-w-0 items-center gap-1.5 leading-snug">
+        <Monitor size={12.5} strokeWidth={1.85} className="shrink-0 text-fg/75" aria-hidden />
+        <span className="truncate">本机执行环境仅支持远程服务池模型</span>
+      </span>
+      {onSwitchExecutionEnv && (
+        <button
+          type="button"
+          data-testid="model-picker-switch-to-cloud-btn"
+          disabled={switchingExecutionEnv}
+          onClick={() => onSwitchExecutionEnv('cloud')}
+          className="oc-btn-tactile shrink-0 rounded-full px-2 py-0.5 text-caption font-medium text-accent transition-colors hover:bg-accent-soft/70 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-50"
+        >
+          {switchingExecutionEnv ? '切换中…' : '切到云端容器'}
+        </button>
+      )}
+    </div>
+  )
+}
+
+export function ModelSelectorDesktopEmpty({
+  onSwitchExecutionEnv,
+  switchingExecutionEnv = false,
+}: {
+  onSwitchExecutionEnv?: (next: ExecutionEnv) => void
+  switchingExecutionEnv?: boolean
+}) {
+  return (
+    <div
+      data-testid="model-picker-desktop-empty"
+      className="flex flex-col items-center justify-center gap-2 px-4 py-7 text-center"
+    >
+      <span aria-hidden className="oc-icon-badge size-9 rounded-xl text-muted">
+        <Cloud size={17} strokeWidth={1.75} />
+      </span>
+      <p className="text-body font-medium text-fg">暂无可用的远程服务池模型</p>
+      <p className="max-w-[240px] text-caption leading-relaxed text-muted">
+        本机执行环境仅支持远程服务池模型，可切回云端容器使用全部模型。
+      </p>
+      {onSwitchExecutionEnv && (
+        <Button
+          type="button"
+          size="sm"
+          variant="secondary"
+          shape="pill"
+          data-testid="model-picker-empty-switch-cloud-btn"
+          loading={switchingExecutionEnv}
+          disabled={switchingExecutionEnv}
+          onClick={() => onSwitchExecutionEnv('cloud')}
+          className="mt-1 gap-1.5"
+        >
+          <Cloud size={13} strokeWidth={1.85} aria-hidden />
+          切到云端容器
+        </Button>
+      )}
     </div>
   )
 }

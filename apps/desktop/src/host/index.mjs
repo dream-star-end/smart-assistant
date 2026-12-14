@@ -24,6 +24,10 @@ export {
   EGRESS_PROXY_PORT,
   MASTER_PROXY_PORT,
   MASTER_PATH_ALLOWLIST,
+  REMOTE_RELAY_LANE_PREFIX,
+  REMOTE_RELAY_UUID_RE,
+  REMOTE_RELAY_POST_SUFFIXES,
+  matchRemoteRelayRoute,
 } from './localProxy.mjs'
 export {
   createGatewayProcess,
@@ -33,6 +37,7 @@ export {
   killProcessTree,
   GATEWAY_PORT,
   FILE_PROXY_CAP,
+  DESKTOP_ENGINES,
 } from './gatewayProcess.mjs'
 export { createMuxHttpForwarder, classifyMuxHttp, connectLoopbackWs } from './muxForward.mjs'
 export { createHostRuntime } from './runtime.mjs'
@@ -54,7 +59,10 @@ export { createApprovalBridge } from './approvalBridge.mjs'
 export { spawnHostProcess, assertElectronHostTransport } from './hostTransport.mjs'
 export { detectHostIpcChannel, announceHostReady } from './ipcChannel.mjs'
 export {
+  DESKTOP_EXEC_ENV_ENGINES,
   buildDesktopGatewayConfig,
+  buildDesktopRemoteRelayUrl,
+  buildDesktopExecGatewayEnv,
   resolveGatewayProfileDir,
   writeDesktopGatewayProfile,
 } from './desktopGatewayProfile.mjs'

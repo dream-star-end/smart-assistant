@@ -112,8 +112,10 @@ export function renderComposerBottomToolbar(
   onVoiceClick: () => void, plusSlot: ReactNode, attachSlot: ReactNode, submitting: boolean,
   canSend: boolean, showRunningSend: boolean, showPrimaryStop: boolean,
   onStopTurn: () => void, onPrimaryAction: () => void,
+  executionEnvSlot?: ReactNode,
 ) {
   const [, , , , , , onFiles, fileRef, fileInputId] = att;
+  const hasModelSlot = Boolean(executionEnvSlot || modelSlot);
   return (
     <div
       className="mt-2.5 flex min-w-0 flex-nowrap items-center gap-0.5 min-[380px]:gap-1 sm:gap-1.5"
@@ -137,11 +139,12 @@ export function renderComposerBottomToolbar(
       <div
         className={cn(
           "ml-auto flex max-w-full items-center justify-end gap-0.5 min-[380px]:gap-1 sm:gap-1.5",
-          modelSlot ? "min-w-0 flex-1" : "shrink-0",
+          hasModelSlot ? "min-w-0 flex-1" : "shrink-0",
         )}
       >
-        {modelSlot && (
-          <div data-testid="composer-model-slot" className="flex min-w-0 max-w-full items-center gap-0.5 min-[380px]:gap-1">
+        {hasModelSlot && (
+          <div data-testid="composer-model-slot" className="flex min-w-0 max-w-full items-center gap-0.5 min-[380px]:gap-1 sm:gap-1.5">
+            {executionEnvSlot}
             {modelSlot}
           </div>
         )}

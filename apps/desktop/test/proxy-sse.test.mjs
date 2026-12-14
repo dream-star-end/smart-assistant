@@ -7,8 +7,8 @@ import { fileURLToPath } from 'node:url'
 import test from 'node:test'
 
 import { createIdentityBridge } from '../src/host/identityBridge.mjs'
-import { createLahToken } from '../src/host/tokens.mjs'
-import { createEgressProxy, MAX_PROXY_BODY_BYTES } from '../src/host/localProxy.mjs'
+import { createLahGwToken, createLahToken, createLocalBridgeToken, LOCAL_BRIDGE_HEADER } from '../src/host/tokens.mjs'
+import { createEgressProxy, createMasterProxy, MAX_PROXY_BODY_BYTES } from '../src/host/localProxy.mjs'
 import { spkiSha256Base64FromPem } from '../src/tunnel/bootstrap.mjs'
 
 const here = path.dirname(fileURLToPath(import.meta.url))
@@ -174,6 +174,123 @@ test('18791 rejects request bodies larger than 8 MiB', async () => {
     assert.equal(outboundHits, 0)
   } finally {
     await proxy.stop()
+    await origin.close()
+  }
+})
+
+test('18792 masterProxy streams remote-relay SSE without buffering and destroys upstream on client disconnect', async () => {
+  const laneId = '11111111-2222-4333-8444-555555555555'
+  const streamPath = `/internal/v3/remote-relay/lanes/${laneId}/stream`
+
+  let releaseSecondChunk
+  const secondChunkGate = new Promise((resolve) => { releaseSecondChunk = resolve })
+  let upstreamDisconnected
+  const upstreamDisconnectedPromise = new Promise((resolve) => { upstreamDisconnected = resolve })
+  let requestCount = 0
+
+  const origin = await serveOrigin((req, res) => {
+    requestCount += 1
+    const currentReq = requestCount
+    req.resume()
+    req.on('end', () => {
+      res.writeHead(200, {
+        'content-type': 'text/event-stream; charset=utf-8',
+        'cache-control': 'no-cache',
+      })
+      if (currentReq === 1) {
+        res.write('event: frame\ndata: {"seq":1}\n\n')
+        void secondChunkGate.then(() => {
+          res.write('event: end\ndata: {"seq":2}\n\n')
+          res.end()
+        })
+        return
+      }
+      // Second request stays open until client aborts; must detect close promptly.
+      res.write('event: heartbeat\ndata: {"seq":1}\n\n')
+      const onClose = () => {
+        if (!res.writableEnded) upstreamDisconnected()
+      }
+      res.once('close', onClose)
+    })
+  })
+
+  const gwToken = createLahGwToken()
+  const bridgeToken = createLocalBridgeToken()
+  const master = createMasterProxy({
+    port: 0,
+    lahGwToken: gwToken,
+    localBridgeToken: bridgeToken,
+    identity: identityWithSession(),
+    registerOrigin: `https://127.0.0.1:${origin.port}`,
+    spkiPin: spkiSha256Base64FromPem(pem('origin.crt')),
+    deviceCaPem: pem('ca.crt'),
+  })
+  await master.start()
+
+  try {
+    // 1. Prove chunk 1 is flushed to client BEFORE upstream sends chunk 2 or ends.
+    const fullStream = await new Promise((resolve, reject) => {
+      let received = ''
+      let released = false
+      const req = http.request({
+        host: '127.0.0.1',
+        port: master.port,
+        path: streamPath,
+        method: 'POST',
+        headers: {
+          [LOCAL_BRIDGE_HEADER]: bridgeToken,
+          'content-type': 'application/json',
+        },
+      }, (res) => {
+        assert.equal(res.statusCode, 200)
+        assert.match(String(res.headers['content-type'] || ''), /text\/event-stream/)
+        res.on('data', (chunk) => {
+          received += chunk.toString('utf8')
+          if (!released && received.includes('"seq":1')) {
+            released = true
+            releaseSecondChunk()
+          }
+        })
+        res.on('end', () => resolve({ received, released }))
+      })
+      req.on('error', reject)
+      req.end('{"afterSeq":0}')
+    })
+    assert.equal(fullStream.released, true)
+    assert.match(fullStream.received, /"seq":1/)
+    assert.match(fullStream.received, /"seq":2/)
+
+    // 2. Prove client abort immediately destroys upstream HTTPS request (no connection leak).
+    await new Promise((resolve, reject) => {
+      const req = http.request({
+        host: '127.0.0.1',
+        port: master.port,
+        path: streamPath,
+        method: 'POST',
+        headers: {
+          [LOCAL_BRIDGE_HEADER]: bridgeToken,
+          'content-type': 'application/json',
+        },
+      }, (res) => {
+        res.once('data', () => {
+          req.destroy()
+          resolve()
+        })
+      })
+      req.on('error', (err) => {
+        if (err?.code === 'ECONNRESET') resolve()
+        else reject(err)
+      })
+      req.end('{"afterSeq":0}')
+    })
+
+    const disconnectedInTime = await Promise.race([
+      upstreamDisconnectedPromise.then(() => true),
+      new Promise((resolve) => setTimeout(() => resolve(false), 3_000)),
+    ])
+    assert.equal(disconnectedInTime, true, 'upstream SSE connection must close promptly when client disconnects')
+  } finally {
+    await master.stop()
     await origin.close()
   }
 })

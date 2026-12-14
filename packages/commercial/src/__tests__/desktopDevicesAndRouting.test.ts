@@ -103,6 +103,7 @@ describe("GET /api/desktop/devices (OCV5-1274)", () => {
       local_mode_available: false,
       kill_switch: false,
       active_routing_mode: "cloud",
+      remote_pool_only: true,
       devices: [],
     });
   });
@@ -154,6 +155,7 @@ describe("GET /api/desktop/devices (OCV5-1274)", () => {
     assert.equal(body.local_mode_available, true);
     assert.equal(body.kill_switch, false);
     assert.equal(body.active_routing_mode, "desktop");
+    assert.equal(body.remote_pool_only, true);
     const devices = body.devices as Array<Record<string, unknown>>;
     assert.equal(devices.length, 1);
     assert.equal(devices[0]!.online, true);

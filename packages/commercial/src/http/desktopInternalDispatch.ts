@@ -19,6 +19,70 @@ export const DESKTOP_ENGINE_NOT_ENABLED = "ENGINE_NOT_ENABLED";
 export const DESKTOP_TOKEN_MINT_PATH = "/api/desktop/token";
 export const DESKTOP_TOKEN_REFRESH_PATH = "/api/desktop/token/refresh";
 export const DESKTOP_RUNTIME_MANIFEST_PATH = "/api/desktop/runtime-manifest";
+export const DESKTOP_REMOTE_RELAY_LANES_PREFIX = "/internal/v3/remote-relay/lanes/";
+
+/**
+ * Exact allowlist of per-lane `relay.sock` POST routes (verified against
+ * `packages/gateway/src/remotePool/relay.ts`: `serveHttp` + `handleControl`).
+ */
+export const DESKTOP_REMOTE_RELAY_ALLOWED_POST_PATHS = Object.freeze([
+  "admit",
+  "command",
+  "poll",
+  "stream",
+  "baseline",
+  "tool/next",
+  "tool/result",
+  "tool/ack",
+  "tool/stopped",
+  "renew",
+  "abandon",
+  "recycle",
+  "stop",
+] as const);
+
+export type DesktopRemoteRelayPostPath = (typeof DESKTOP_REMOTE_RELAY_ALLOWED_POST_PATHS)[number];
+
+const DESKTOP_REMOTE_RELAY_ALLOWED_POST_SET: ReadonlySet<string> = new Set(
+  DESKTOP_REMOTE_RELAY_ALLOWED_POST_PATHS,
+);
+
+const LANE_OPERATION_UUID_RE =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+export type DesktopRemoteRelayRoute =
+  | { readonly kind: "remoteRelayBinding"; readonly operationId: string }
+  | {
+      readonly kind: "remoteRelayRpc";
+      readonly operationId: string;
+      readonly subPath: DesktopRemoteRelayPostPath;
+    };
+
+export function parseDesktopRemoteRelayPath(
+  method: string,
+  pathname: string,
+): DesktopRemoteRelayRoute | null {
+  if (!pathname.startsWith(DESKTOP_REMOTE_RELAY_LANES_PREFIX)) return null;
+  const rest = pathname.slice(DESKTOP_REMOTE_RELAY_LANES_PREFIX.length);
+  const slashIdx = rest.indexOf("/");
+  if (slashIdx <= 0) return null;
+  const operationId = rest.slice(0, slashIdx);
+  if (!LANE_OPERATION_UUID_RE.test(operationId)) return null;
+  const subPath = rest.slice(slashIdx + 1);
+  if (!subPath || subPath.includes("..") || subPath.includes("\\")) return null;
+  const m = method.toUpperCase();
+  if (m === "GET" && subPath === "binding") {
+    return { kind: "remoteRelayBinding", operationId: operationId.toLowerCase() };
+  }
+  if (m === "POST" && DESKTOP_REMOTE_RELAY_ALLOWED_POST_SET.has(subPath)) {
+    return {
+      kind: "remoteRelayRpc",
+      operationId: operationId.toLowerCase(),
+      subPath: subPath as DesktopRemoteRelayPostPath,
+    };
+  }
+  return null;
+}
 
 export const DESKTOP_ALLOWED_PATHS = {
   messages: { method: "POST", path: "/v1/messages" },
@@ -30,6 +94,14 @@ export const DESKTOP_ALLOWED_PATHS = {
   tokenMint: { method: "POST", path: DESKTOP_TOKEN_MINT_PATH },
   tokenRefresh: { method: "POST", path: DESKTOP_TOKEN_REFRESH_PATH },
   runtimeManifest: { method: "GET", path: DESKTOP_RUNTIME_MANIFEST_PATH },
+  remoteRelayBinding: {
+    method: "GET",
+    path: `${DESKTOP_REMOTE_RELAY_LANES_PREFIX}:operationId/binding`,
+  },
+  remoteRelayRpc: {
+    method: "POST",
+    path: `${DESKTOP_REMOTE_RELAY_LANES_PREFIX}:operationId/<allowlisted>`,
+  },
 } as const;
 
 export type DesktopDispatchTarget =
@@ -41,7 +113,9 @@ export type DesktopDispatchTarget =
   | "catalogEpoch"
   | "tokenMint"
   | "tokenRefresh"
-  | "runtimeManifest";
+  | "runtimeManifest"
+  | "remoteRelayBinding"
+  | "remoteRelayRpc";
 
 export function classifyDesktopPath(method: string, pathname: string): DesktopDispatchTarget | "engine_disabled" | "not_found" {
   const m = method.toUpperCase();
@@ -54,6 +128,8 @@ export function classifyDesktopPath(method: string, pathname: string): DesktopDi
   if (m === "POST" && pathname === DESKTOP_TOKEN_MINT_PATH) return "tokenMint";
   if (m === "POST" && pathname === DESKTOP_TOKEN_REFRESH_PATH) return "tokenRefresh";
   if (m === "GET" && pathname === DESKTOP_RUNTIME_MANIFEST_PATH) return "runtimeManifest";
+  const remoteRelay = parseDesktopRemoteRelayPath(m, pathname);
+  if (remoteRelay) return remoteRelay.kind;
   return "not_found";
 }
 
@@ -89,5 +165,14 @@ export function desktopTokenAction(role: "master" | "egress", kind: DesktopDispa
 /** Runtime manifest is master 18445 only. Egress 404s it. Public 443 uses the commercial router JWT path. */
 export function desktopRuntimeManifestAction(role: "master" | "egress", kind: DesktopDispatchTarget | "engine_disabled" | "not_found"): "handle" | "not_found" {
   if (kind !== "runtimeManifest") return "not_found";
+  return role === "egress" ? "not_found" : "handle";
+}
+
+/** Remote-relay lane binding & RPC/SSE proxy are master 18445 only. Egress 18446 strictly 404s them. */
+export function desktopRemoteRelayAction(
+  role: "master" | "egress",
+  kind: DesktopDispatchTarget | "engine_disabled" | "not_found",
+): "handle" | "not_found" {
+  if (kind !== "remoteRelayBinding" && kind !== "remoteRelayRpc") return "not_found";
   return role === "egress" ? "not_found" : "handle";
 }

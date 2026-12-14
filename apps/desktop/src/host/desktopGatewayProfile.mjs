@@ -10,6 +10,30 @@ import path from 'node:path'
 
 export const GATEWAY_PROFILE_PRODUCT = 'Clarvy'
 export const GATEWAY_PROFILE_DIRNAME = 'gateway'
+export const DESKTOP_EXEC_ENV_ENGINES = 'ccb,codex,antigravity'
+
+export function buildDesktopRemoteRelayUrl(masterProxyPort = 18792) {
+  const port = Number(masterProxyPort) || 18792
+  return `http://127.0.0.1:${port}/internal/v3/remote-relay`
+}
+
+export function buildDesktopExecGatewayEnv({
+  masterProxyPort = 18792,
+  localBridgeToken,
+  engines = DESKTOP_EXEC_ENV_ENGINES,
+} = {}) {
+  const normalizedEngines = typeof engines === 'string' && engines.trim()
+    ? engines.trim()
+    : DESKTOP_EXEC_ENV_ENGINES
+  return {
+    OPENCLAUDE_DESKTOP_EXEC_ENV: '1',
+    OPENCLAUDE_REMOTE_RELAY_URL: buildDesktopRemoteRelayUrl(masterProxyPort),
+    ...(typeof localBridgeToken === 'string' && localBridgeToken
+      ? { OPENCLAUDE_LOCAL_BRIDGE_TOKEN: localBridgeToken }
+      : {}),
+    OPENCLAUDE_ENGINES: normalizedEngines,
+  }
+}
 
 export function resolveGatewayProfileDir({
   platform = process.platform,

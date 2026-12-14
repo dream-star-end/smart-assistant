@@ -6,7 +6,10 @@ import { fileURLToPath } from 'node:url'
 import test from 'node:test'
 
 import {
+  DESKTOP_EXEC_ENV_ENGINES,
+  buildDesktopExecGatewayEnv,
   buildDesktopGatewayConfig,
+  buildDesktopRemoteRelayUrl,
   packPolicyFromBuilderYaml,
   resolveGatewayProfileDir,
   writeDesktopGatewayProfile,
@@ -58,4 +61,27 @@ test('electron-builder unpacks Host modules, bakes runtime-manifest, and does no
   assert.equal(policy.unpacksHost, true)
   assert.equal(policy.includesManifest, true)
   assert.equal(policy.packagesFakeCcb, false)
+})
+
+test('buildDesktopExecGatewayEnv injects desktop exec env, remote-relay loopback URL, bridge token, and remote pool engines', () => {
+  assert.equal(DESKTOP_EXEC_ENV_ENGINES, 'ccb,codex,antigravity')
+  assert.equal(buildDesktopRemoteRelayUrl(18792), 'http://127.0.0.1:18792/internal/v3/remote-relay')
+  assert.equal(buildDesktopRemoteRelayUrl(29111), 'http://127.0.0.1:29111/internal/v3/remote-relay')
+
+  const env = buildDesktopExecGatewayEnv({
+    masterProxyPort: 29111,
+    localBridgeToken: 'bb'.repeat(32),
+  })
+  assert.deepEqual(env, {
+    OPENCLAUDE_DESKTOP_EXEC_ENV: '1',
+    OPENCLAUDE_REMOTE_RELAY_URL: 'http://127.0.0.1:29111/internal/v3/remote-relay',
+    OPENCLAUDE_LOCAL_BRIDGE_TOKEN: 'bb'.repeat(32),
+    OPENCLAUDE_ENGINES: 'ccb,codex,antigravity',
+  })
+
+  const withoutBridge = buildDesktopExecGatewayEnv({ masterProxyPort: 18792 })
+  assert.equal(withoutBridge.OPENCLAUDE_DESKTOP_EXEC_ENV, '1')
+  assert.equal(withoutBridge.OPENCLAUDE_REMOTE_RELAY_URL, 'http://127.0.0.1:18792/internal/v3/remote-relay')
+  assert.equal(withoutBridge.OPENCLAUDE_ENGINES, 'ccb,codex,antigravity')
+  assert.equal(Object.hasOwn(withoutBridge, 'OPENCLAUDE_LOCAL_BRIDGE_TOKEN'), false)
 })

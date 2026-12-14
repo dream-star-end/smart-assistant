@@ -4,10 +4,11 @@ import http from 'node:http'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { FORBIDDEN_GATEWAY_ENV, LOCAL_BRIDGE_HEADER_CANON, createLahToken, stripForbiddenGatewayEnv } from './tokens.mjs'
+import { DESKTOP_EXEC_ENV_ENGINES, buildDesktopExecGatewayEnv } from './desktopGatewayProfile.mjs'
 
 export const GATEWAY_PORT = 18789
 export const FILE_PROXY_CAP = 'file-proxy-v1'
-export const DESKTOP_ENGINES = 'ccb'
+export const DESKTOP_ENGINES = DESKTOP_EXEC_ENV_ENGINES
 export const BUNDLED_GATEWAY_REL_PATH = path.join('dist', 'desktop-gateway', 'index.mjs')
 
 const HERE = path.dirname(fileURLToPath(import.meta.url))
@@ -101,13 +102,14 @@ export function buildGatewayEnv({
   claudeCodeRuntime,
   extraEnv = {},
 }) {
+  const resolvedMasterPort = Number(masterProxyPort) || 18792
   const env = stripForbiddenGatewayEnv({
     ...baseEnv,
     ...extraEnv,
     OPENCLAUDE_LOCAL_BRIDGE_TOKEN: localBridgeToken,
     OPENCLAUDE_GATEWAY_BIND: gatewayBind,
     OPENCLAUDE_GATEWAY_PORT: String(gatewayPort),
-    OPENCLAUDE_V3_MASTER_BASE_URL: `http://127.0.0.1:${masterProxyPort}`,
+    OPENCLAUDE_V3_MASTER_BASE_URL: `http://127.0.0.1:${resolvedMasterPort}`,
     OPENCLAUDE_V3_CONTAINER_TOKEN: lahGwToken,
     ...buildCcbGatewayEnv({
       lahToken,
@@ -115,6 +117,11 @@ export function buildGatewayEnv({
       claudeCodePath,
       claudeCodeEntry,
       claudeCodeRuntime,
+    }),
+    ...buildDesktopExecGatewayEnv({
+      masterProxyPort: resolvedMasterPort,
+      localBridgeToken,
+      engines: DESKTOP_ENGINES,
     }),
   })
   for (const key of FORBIDDEN_GATEWAY_ENV) delete env[key]
@@ -139,6 +146,14 @@ export function assertGatewayEnvSafe(env) {
   }
   if (typeof env.ANTHROPIC_BASE_URL === 'string' && /oc-v3\./.test(env.ANTHROPIC_BASE_URL)) {
     throw new Error('gateway env must not contain oc-v3')
+  }
+  if (typeof env.OPENCLAUDE_REMOTE_RELAY_URL === 'string' && env.OPENCLAUDE_REMOTE_RELAY_URL.length > 0) {
+    if (/oc-v3\./.test(env.OPENCLAUDE_REMOTE_RELAY_URL)) {
+      throw new Error('gateway env must not contain oc-v3')
+    }
+    if (!/^http:\/\/127\.0\.0\.1:\d+\/internal\/v3\/remote-relay$/.test(env.OPENCLAUDE_REMOTE_RELAY_URL)) {
+      throw new Error('OPENCLAUDE_REMOTE_RELAY_URL must target loopback masterProxy')
+    }
   }
 }
 

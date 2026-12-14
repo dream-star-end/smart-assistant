@@ -4,7 +4,7 @@ import test from 'node:test'
 import { assertGatewayEnvSafe, buildGatewayEnv, DESKTOP_ENGINES } from '../src/host/gatewayProcess.mjs'
 import { createLahGwToken, createLahToken } from '../src/host/tokens.mjs'
 
-test('E7 desktop gateway env pins OPENCLAUDE_ENGINES=ccb so cursor is client-side disabled', () => {
+test('E7 desktop gateway env pins OPENCLAUDE_ENGINES=ccb,codex,antigravity so cursor is client-side disabled', () => {
   const env = buildGatewayEnv({
     localBridgeToken: 'aa'.repeat(32),
     lahGwToken: createLahGwToken(),
@@ -12,6 +12,7 @@ test('E7 desktop gateway env pins OPENCLAUDE_ENGINES=ccb so cursor is client-sid
     masterProxyPort: 18792,
   })
   assertGatewayEnvSafe(env)
-  assert.equal(DESKTOP_ENGINES, 'ccb')
-  assert.equal(env.OPENCLAUDE_ENGINES, 'ccb')
+  assert.equal(DESKTOP_ENGINES, 'ccb,codex,antigravity')
+  assert.equal(env.OPENCLAUDE_ENGINES, 'ccb,codex,antigravity')
+  assert.equal(env.OPENCLAUDE_ENGINES.split(',').includes('cursor'), false)
 })

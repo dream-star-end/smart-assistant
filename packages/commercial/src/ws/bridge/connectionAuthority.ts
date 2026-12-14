@@ -21,7 +21,11 @@ import { projectContextWindowForRole } from "../../billing/modelRolePolicy.js";
 import { releaseRecoveryForTransportWait } from "../../dispatch/turnRecoveryStore.js";
 import type { Logger } from "../../logging/logger.js";
 import { registerBridgeExecutors } from "../bridgeExecutorRegistration.js";
-import { desktopAllowsEngine } from "../containerTransportKind.js";
+import {
+  DESKTOP_REQUIRES_REMOTE_POOL_MODEL,
+  DESKTOP_REQUIRES_REMOTE_POOL_MODEL_MESSAGE,
+  desktopAllowsTurnPlacement,
+} from "../containerTransportKind.js";
 import {
   resolveRemotePoolBackendAndSeal,
   type LocalFallbackCommittedHandle,
@@ -425,6 +429,8 @@ export async function sealAuthorityFieldsOrReject(
     requiredCapabilities: args.requiredCapabilities,
     systemPromptSha256: args.systemPromptSha256,
   });
+  const isDesktop = Boolean(ctx.endpoint.desktop);
+  const desktopPublicKeyring = isDesktop ? ctx.authorityDeps?.signer?.publicKeyringEnv() : undefined;
   return await resolveRemotePoolBackendAndSeal({
     uid: Number(ctx.uid),
     containerId: ctx.containerId,
@@ -438,14 +444,16 @@ export async function sealAuthorityFieldsOrReject(
     billingRequestId: args.billingRequestId,
     authorityTurnId: args.authorityTurnId,
     ...turnReqs,
+    ...(isDesktop ? { isDesktop: true } : {}),
+    ...(desktopPublicKeyring ? { publicKeyring: desktopPublicKeyring } : {}),
     log: args.log,
     cc5BackendSelector: deps.cc5BackendSelector,
-    crossPoolFallbackSelector: deps.crossPoolFallbackSelector,
+    crossPoolFallbackSelector: isDesktop ? undefined : deps.crossPoolFallbackSelector,
     returnToRemoteGrantResolver: deps.returnToRemoteGrantResolver,
-    forcedLocalMigrationResolver: deps.forcedLocalMigrationResolver,
+    forcedLocalMigrationResolver: isDesktop ? undefined : deps.forcedLocalMigrationResolver,
     recordRemotePlacement: deps.recordRemotePlacement,
-    prepareLocalFallbackTransport: args.prepareLocalFallbackTransport,
-    onLocalFallbackCommitted: args.onLocalFallbackCommitted,
+    prepareLocalFallbackTransport: isDesktop ? undefined : args.prepareLocalFallbackTransport,
+    onLocalFallbackCommitted: isDesktop ? undefined : args.onLocalFallbackCommitted,
     resolveLocalExec: ctx.authorityDeps
       ? (canonicalModel) => resolveTurnExecution(ctx.authorityDeps!.catalog, canonicalModel)
       : undefined,
@@ -668,9 +676,16 @@ export const resolveAuthorityExecOrReject = async (
   if (isCc5TestModel(exec.canonicalModel)) {
     return reject("UNAUTHORIZED_MODEL", "model not authorized for current user");
   }
-  if (!desktopAllowsEngine(!!ctx.endpoint.desktop, exec.engine)) {
-    args.log?.info("user-chat-bridge: desktop rejects non-ccb engine", { engine: exec.engine });
-    return reject("ENGINE_NOT_ENABLED", "desktop runtime only supports the CCB engine");
+  if (!desktopAllowsTurnPlacement(!!ctx.endpoint.desktop, exec.placement)) {
+    args.log?.info("user-chat-bridge: desktop rejects non-remote-pool model", {
+      model: exec.canonicalModel,
+      engine: exec.engine,
+      placement: exec.placement,
+    });
+    return reject(
+      DESKTOP_REQUIRES_REMOTE_POOL_MODEL,
+      DESKTOP_REQUIRES_REMOTE_POOL_MODEL_MESSAGE,
+    );
   }
   const execIsCodex = isNonCcbAuthorityEngine(exec.engine);
   const placementDrift =

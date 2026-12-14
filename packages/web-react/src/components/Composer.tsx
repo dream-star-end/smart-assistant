@@ -140,6 +140,7 @@ export type ComposerProps = {
   onConsumeGoalIntent?: () => void;
   trayItems?: readonly (ComposerTrayItem | null | undefined | false)[];
   projectSlot?: ReactNode;
+  executionEnvSlot?: ReactNode;
   modelSlot?: ReactNode;
   prediction?: InputPrediction | null;
   onQuickAskCommand?: (question: string) => void;
@@ -180,7 +181,7 @@ export function Composer(props: ComposerProps) {
     onSend, busy, stopping, onStop, disabled, banner, placeholder, onUpload, getVoiceToken,
     prefill, repoSelection, onOpenRepo, goal, onSetGoal, onGoalAction, replyTo, onCancelReply,
     environmentPreparing, fontSize = "default", draftKey, goalIntentRequest, onConsumeGoalIntent,
-    trayItems, projectSlot, modelSlot, prediction, onQuickAskCommand, swarmSupported = false,
+    trayItems, projectSlot, executionEnvSlot, modelSlot, prediction, onQuickAskCommand, swarmSupported = false,
     swarmMode = false, onCompactCommand, onOpenContextHealth, recentSessions, auth, websiteMode,
     onToggleWebsiteMode, activeExpert, onClickExpertPill, onClearExpert, activePlugins,
     onOpenPluginsManage, knownAgents, currentAgentId, activeExpertTeamId, onSelectExpert,
@@ -732,6 +733,7 @@ export function Composer(props: ComposerProps) {
             if (busy) return;
             submit(true);
           },
+          executionEnvSlot,
         )}
       </div>
     </>
