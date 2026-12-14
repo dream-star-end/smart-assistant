@@ -27,6 +27,8 @@ export interface CreativeRunner {
     audioOnly?: boolean
     sharedAudio?: boolean
     audioReady?: boolean
+    openaiReady?: boolean
+    apiMusicReady?: boolean
     subscriptionMusic?: boolean
     sharedEdge?: boolean
     sfx: boolean
@@ -115,8 +117,12 @@ function runFile(
 }
 
 export function localSound(job: Extract<CreativeJob, { kind: 'ambient' }>) {
+  const samples = 24000 * job.seconds
+  const b = pcmWave(samples)
+  return fillSound(b, samples, job.sound)
+}
+export function pcmWave(samples: number) {
   const hz = 24000
-  const samples = hz * job.seconds
   const b = Buffer.alloc(44 + samples * 2)
   b.write('RIFF')
   b.writeUInt32LE(b.length - 8, 4)
@@ -130,6 +136,14 @@ export function localSound(job: Extract<CreativeJob, { kind: 'ambient' }>) {
   b.writeUInt16LE(16, 34)
   b.write('data', 36)
   b.writeUInt32LE(samples * 2, 40)
+  return b
+}
+function fillSound(
+  b: Buffer,
+  samples: number,
+  sound: Extract<CreativeJob, { kind: 'ambient' }>['sound'],
+) {
+  const hz = 24000
   let slow = 0
   let mid = 0
   let drop = 0
@@ -141,15 +155,15 @@ export function localSound(job: Extract<CreativeJob, { kind: 'ambient' }>) {
     drop = Math.random() < 0.001 ? 1 : drop * 0.991
     const oscillate = (freq: number) => Math.sin(2 * Math.PI * t * freq)
     const a =
-      job.sound === 'wind'
+      sound === 'wind'
         ? slow * (1.4 + 0.6 * oscillate(0.3) + 0.35 * oscillate(0.61))
-        : job.sound === 'sea'
+        : sound === 'sea'
           ? (mid + slow) * (0.35 + 0.29 * oscillate(0.19))
-          : job.sound === 'chime'
+          : sound === 'chime'
             ? (oscillate(660) + 0.45 * oscillate(990) + 0.28 * oscillate(1320)) *
               0.4 *
               Math.exp(-t * 2.4)
-            : job.sound === 'impact'
+            : sound === 'impact'
               ? (oscillate(98 - 35 * t) + 0.55 * v) * 0.72 * Math.exp(-t * 9)
               : mid * 0.29 + v * 0.14 + drop * oscillate(1650) * 0.22
     b.writeInt16LE(

@@ -1,22 +1,25 @@
 // One confirmed job -> one pinned route. No automatic fallback on failure.
 import type { MusicInput } from '../../flow/music.js'
 import type { PoolClient } from 'pg'
-import { STUDIO_GOOGLE_AUDIO_MODELS } from '../../platformDefaults.js'
+import { joinSpeech, speechParts, waveSamples } from './speech.js'
+import { STUDIO_GOOGLE_AUDIO_MODELS, STUDIO_OPENAI_SPEECH_MODEL } from '../../platformDefaults.js'
 import { HttpError } from '../../http/util.js'
 import { type CreativeJob, creativeJob, googleJob } from './creativeContract.js'
 import { type CreativeRunner, audioOutput, edgeSpeech } from './creativeRunner.js'
 
+// Legacy Lyria only. Speech uses the existing platform API-key pools.
 export const AUDIO_POOL = 'google-audio'
 type Audio = Extract<CreativeJob, { kind: 'music' | 'voice' | 'dialogue' }>
+type Route = 'music' | 'gemini' | 'openai'
 export interface AudioPool {
-  state(): 'empty' | 'ready' | 'paused'
-  select(uid: string): Promise<{ memberId: string; apiKey: string } | null>
+  state(route?: Route): 'empty' | 'ready' | 'paused'
+  select(uid: string, route?: Route): Promise<{ memberId: string; apiKey: string } | null>
   report(id: string, result: Response | 'network' | 'format'): Promise<void>
 }
 
 // Serialize only admission inside the existing enqueue transaction. Count attempts even if
 // the project is later deleted or Google times out. A rejected batch rolls back all holds.
-export async function reserveAudio(c: PoolClient, uid: string) {
+export async function reserveAudio(c: PoolClient, uid: string, count = 1) {
   await c.query("SELECT pg_advisory_xact_lock(hashtext('studio.google-audio'))")
   const {
     rows: [usage],
@@ -27,12 +30,12 @@ export async function reserveAudio(c: PoolClient, uid: string) {
      FROM rate_limit_events WHERE scope='studio.google-audio' AND created_at>=now()-interval '24 hours'`,
     [uid],
   )
-  if (!usage || usage.mine >= 10 || usage.total >= 60)
+  if (!usage || count < 1 || usage.mine + count > 10 || usage.total + count > 60)
     throw new HttpError(429, 'STUDIO_AUDIO_QUOTA', 'shared audio limit')
   if (usage.pending >= 6) throw new HttpError(429, 'STUDIO_AUDIO_BUSY', 'audio queue full')
   await c.query(
-    "INSERT INTO rate_limit_events(scope,key,blocked) VALUES('studio.google-audio',$1,false)",
-    [uid],
+    "INSERT INTO rate_limit_events(scope,key,blocked) SELECT 'studio.google-audio',$1,false FROM generate_series(1,$2::int)",
+    [uid, count],
   )
 }
 
@@ -86,8 +89,7 @@ function request(job: Audio) {
   }
 }
 
-async function decode(response: Response) {
-  const limit = 46 * 1024 * 1024
+async function readLimited(response: Response, limit: number) {
   const chunks: Uint8Array[] = []
   let n = 0
   const reader = response.body?.getReader()
@@ -102,7 +104,10 @@ async function decode(response: Response) {
     }
     chunks.push(value)
   }
-  const data = JSON.parse(Buffer.concat(chunks).toString('utf8')) as {
+  return Buffer.concat(chunks)
+}
+async function decode(response: Response) {
+  const data = JSON.parse((await readLimited(response, 46 * 1024 * 1024)).toString('utf8')) as {
     status?: string
     steps: { type: string; content?: { type: string; data?: string }[] }[]
   }
@@ -113,7 +118,7 @@ async function decode(response: Response) {
   if (items.length !== 1 || !items[0]?.data) throw new Error('FORMAT')
   const bytes = Buffer.from(items[0].data, 'base64')
   if (bytes.length > 32 * 1024 * 1024) throw new Error('SIZE')
-  return audioOutput(bytes)
+  return bytes
 }
 
 export interface SubscriptionAudio {
@@ -128,14 +133,23 @@ export function withGoogleAudio(
   send: typeof fetch = fetch,
   subscription?: SubscriptionAudio,
 ): CreativeRunner {
+  const configured = () =>
+    pool.state('music') !== 'empty' ||
+    pool.state('gemini') !== 'empty' ||
+    pool.state('openai') !== 'empty'
   const permitted = (uid: string) =>
     allowed(uid) &&
-    (privateRunner.allowed(uid) || pool.state() !== 'empty' || subscription?.ready() !== undefined)
+    (privateRunner.allowed(uid) || configured() || subscription?.ready() !== undefined)
   return {
     allowed: permitted,
     capabilities(uid) {
       const owner = privateRunner.allowed(uid)
-      const state = pool.state()
+      const available = {
+        sharedAudio: true,
+        audioReady: allowed(uid) && pool.state('gemini') === 'ready',
+        openaiReady: allowed(uid) && pool.state('openai') === 'ready',
+        apiMusicReady: allowed(uid) && pool.state('music') === 'ready',
+      }
       const base = owner
         ? privateRunner.capabilities(uid)
         : { engine: false, edge: false, sfx: false, upscale: false, pooled: true, audioOnly: true }
@@ -144,16 +158,13 @@ export function withGoogleAudio(
         const edge = allowed(uid) && privateRunner.capabilities(uid).edge
         return {
           ...base,
-          sharedAudio: true,
+          ...available,
           sharedEdge: edge,
           edge,
           subscriptionMusic: music && allowed(uid),
-          audioReady: state === 'ready' && allowed(uid),
         }
       }
-      return state === 'empty'
-        ? base
-        : { ...base, sharedAudio: true, audioReady: state === 'ready' && allowed(uid) }
+      return configured() ? { ...base, ...available } : base
     },
     async run(uid, raw, source, signal, shared = false) {
       signal.throwIfAborted()
@@ -179,51 +190,92 @@ export function withGoogleAudio(
       }
       if (!shared) {
         if (
+          (job.kind === 'voice' && (job.channel || job.prompt.length > 2000)) ||
           !privateRunner.allowed(uid) ||
-          (googleJob(job) && (managed || pool.state() !== 'empty'))
+          (googleJob(job) && (managed || configured()))
         )
           throw new Error('CREATIVE_DISABLED')
         return privateRunner.run(uid, job, source, signal)
       }
-      if (
-        pool.state() !== 'ready' ||
-        (job.kind !== 'voice' && job.kind !== 'dialogue' && job.kind !== 'music')
-      )
-        throw new Error('CREATIVE_DISABLED')
-      const body = JSON.stringify(request(job))
-      const key = await pool.select(uid)
-      if (!key || !permitted(uid) || pool.state() !== 'ready') throw new Error('STUDIO_TOOL_OFF')
-      signal.throwIfAborted()
-      let result: Response | 'network' | 'format' = 'network'
-      try {
-        const response = await send(
-          'https://generativelanguage.googleapis.com/v1beta/interactions',
-          {
-            method: 'POST',
-            redirect: 'error',
-            signal: AbortSignal.any([signal, AbortSignal.timeout(180000)]),
-            headers: {
-              'Content-Type': 'application/json',
-              'x-goog-api-key': key.apiKey,
-              ...(job.kind === 'music' ? { 'Api-Revision': '2026-05-20' } : {}),
+      if (job.kind !== 'voice' && job.kind !== 'dialogue' && job.kind !== 'music')
+        throw Error('CREATIVE_DISABLED')
+      const route: Route =
+        job.kind === 'music'
+          ? 'music'
+          : job.kind === 'voice' && job.channel === 'openai'
+            ? 'openai'
+            : 'gemini'
+      const parts = job.kind === 'voice' ? speechParts(job.prompt) : [job.prompt]
+      const pieces: Buffer[] = []
+      let size = 0
+      for (const prompt of parts) {
+        signal.throwIfAborted()
+        if (!permitted(uid) || pool.state(route) !== 'ready') throw Error('CREATIVE_DISABLED')
+        const key = await pool.select(uid, route)
+        if (!key || !permitted(uid) || pool.state(route) !== 'ready') throw Error('STUDIO_TOOL_OFF')
+        signal.throwIfAborted()
+        let result: Response | 'network' | 'format' = 'network'
+        try {
+          const openai = job.kind === 'voice' && job.channel === 'openai'
+          const headers: Record<string, string> = { 'Content-Type': 'application/json' }
+          if (openai) headers.Authorization = 'Bearer ' + key.apiKey
+          else headers['x-goog-api-key'] = key.apiKey
+          if (job.kind === 'music') headers['Api-Revision'] = '2026-05-20'
+          const body = openai
+            ? {
+                model: STUDIO_OPENAI_SPEECH_MODEL,
+                voice: job.voice,
+                input: prompt,
+                instructions: job.style || undefined,
+                response_format: 'pcm',
+              }
+            : request({ ...job, prompt })
+          const response = await send(
+            openai
+              ? 'https://api.openai.com/v1/audio/speech'
+              : 'https://generativelanguage.googleapis.com/v1beta/interactions',
+            {
+              method: 'POST',
+              redirect: 'error',
+              headers,
+              body: JSON.stringify(body),
+              signal: AbortSignal.any([signal, AbortSignal.timeout(180000)]),
             },
-            body,
-          },
-        )
-        if (!response.ok) {
+          )
+          if (!response.ok) {
+            result = response
+            await response.body?.cancel()
+            throw Error('REJECTED')
+          }
+          result = 'format'
+          if (
+            openai &&
+            !/^application\/octet-stream|^audio\/(?:pcm|l16)/i.test(
+              response.headers.get('content-type') ?? '',
+            )
+          )
+            throw Error('FORMAT')
+          const bytes = openai
+            ? await readLimited(response, 32 * 1024 * 1024)
+            : await decode(response)
+          if (job.kind !== 'voice') {
+            const output = audioOutput(bytes)
+            result = response
+            return output
+          }
+          const pcm = openai ? bytes : waveSamples(bytes)
+          size += pcm.length
+          if (pcm.length < 480 || pcm.length % 2 || size > 64 * 1024 * 1024) throw Error('FORMAT')
+          pieces.push(pcm)
           result = response
-          await response.body?.cancel()
-          throw new Error('REJECTED')
+        } catch {
+          throw new Error('CREATIVE_PROVIDER_FAILED')
+        } finally {
+          await pool.report(key.memberId, result).catch(() => {})
         }
-        result = 'format'
-        const output = await decode(response)
-        result = response
-        return output
-      } catch {
-        throw new Error('CREATIVE_PROVIDER_FAILED')
-      } finally {
-        await pool.report(key.memberId, result).catch(() => {})
       }
+      signal.throwIfAborted()
+      return joinSpeech(pieces, signal)
     },
   }
 }

@@ -195,3 +195,43 @@ test('subscription music is explicit in the request; losing access never flips t
   await waitFor(() => expect(calls).toHaveLength(2))
   expect(calls[1]).toMatchObject({ confirmed: true, sharedAudio: true, job: { channel: 'api' } })
 })
+
+test('narration keeps pasted text and provider on pause and sends only the confirmed voice', async () => {
+  const props = fixture()
+  const cap = {
+    ...props.cap,
+    sharedAudio: true,
+    sharedEdge: true,
+    audioReady: true,
+    openaiReady: true,
+    apiMusicReady: false,
+  }
+  const calls: unknown[] = []
+  vi.stubGlobal('fetch', async (_: string, init: RequestInit) => {
+    calls.push(JSON.parse(String(init.body)))
+    return Response.json({ error: { code: 'STUDIO_TOOL_OFF' } }, { status: 503 })
+  })
+  const seed = { seq: 1, kind: 'voice' as const, prompt: '' }
+  const { rerender } = render(<StudioCreative {...props} cap={cap} seed={seed} />)
+  change(prompt(), '你'.repeat(3201))
+  expect(button(/确认生成/)).toBeDisabled()
+  expect(prompt()).toHaveValue('你'.repeat(3201))
+  const text = '从一滴雨开始。'.repeat(370)
+  change(prompt(), text)
+  change(screen.getByLabelText('配音服务'), 'openai')
+  expect(prompt()).toHaveValue(text)
+  expect(screen.getByLabelText('音色')).toHaveValue('coral')
+  open(/确认生成/)
+  await screen.findByRole('alert')
+  expect(calls).toMatchObject([
+    {
+      confirmed: true,
+      sharedAudio: true,
+      job: { kind: 'voice', channel: 'openai', voice: 'coral', prompt: text },
+    },
+  ])
+  rerender(<StudioCreative {...props} cap={{ ...cap, openaiReady: false }} seed={seed} />)
+  expect(button(/确认生成/)).toBeDisabled()
+  expect(screen.getByLabelText('配音服务')).toHaveValue('openai')
+  expect(calls).toHaveLength(1)
+})

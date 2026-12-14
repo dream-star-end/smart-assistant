@@ -918,9 +918,12 @@ test('Google audio: ordinary user, encrypted pool, idempotent queue, leased gene
   const keyFn = () => Buffer.alloc(32, 7)
   const secret = randomUUID()
   const parameters = { service: AUDIO_POOL, apiKey: secret, source: 'admin' as const, keyFn }
-  await keys.upsertApiKey({ ...parameters, service: 'platform-gemini' })
+  const speechKey=randomUUID()
+  const {id:speechId}=await keys.upsertApiKey({ ...parameters, apiKey:speechKey,service: 'platform-gemini' })
   await keys.primeApiKeyPool()
   assert.equal(studioAudioPool.state(), 'empty')
+  assert.equal(studioAudioPool.state('gemini'),'ready')
+  assert.equal(studioAudioPool.state('openai'),'empty')
   const { id } = await keys.upsertApiKey(parameters)
   await keys.primeApiKeyPool()
   assert.equal(studioAudioPool.state(), 'ready')
@@ -931,11 +934,11 @@ test('Google audio: ordinary user, encrypted pool, idempotent queue, leased gene
     (x) => x === uid,
     {
       ...studioAudioPool,
-      select: (user) => keys.selectApiKey(AUDIO_POOL, user, keyFn),
+      select: (user,route) => keys.selectApiKey(route==='music'?AUDIO_POOL:'platform-'+route, user, keyFn),
     },
     async (_, init) => {
       sent++
-      assert.equal(new Headers(init?.headers).get('x-goog-api-key'), secret)
+      assert.equal(new Headers(init?.headers).get('x-goog-api-key'), sent===1 ? speechKey:secret)
       return Response.json({
         steps: [
           {
@@ -1007,6 +1010,7 @@ test('Google audio: ordinary user, encrypted pool, idempotent queue, leased gene
     "INSERT INTO rate_limit_events(scope,key,blocked) SELECT 'studio.google-audio',$1,false FROM generate_series(1,7)",
     [uid],
   )
+  await assert.rejects(submit({...req,requestId:randomUUID(),job:{...job,prompt:'雨。'.repeat(260)}}),{code:'STUDIO_AUDIO_QUOTA'})
   const last = await Promise.allSettled([
     submit({ ...req, requestId: randomUUID() }),
     submit({ ...req, requestId: randomUUID() }),
@@ -1021,8 +1025,9 @@ test('Google audio: ordinary user, encrypted pool, idempotent queue, leased gene
     ).rowCount,
     10,
   )
-  await keys.setApiKeyAdminStatus(id, 'disabled')
-  assert.equal(studioAudioPool.state(), 'paused')
+  await keys.setApiKeyAdminStatus(speechId, 'disabled')
+  assert.equal(studioAudioPool.state('gemini'), 'paused')
+  assert.equal(studioAudioPool.state('music'), 'ready')
   const [queued] = await claim()
   await executeTask({ ...exec, creative }, queued!, new AbortController().signal)
   assert.equal(

@@ -201,6 +201,8 @@ export interface ProvidersView {
     audioOnly?: boolean
     sharedAudio?: boolean
     audioReady?: boolean
+    openaiReady?: boolean
+    apiMusicReady?: boolean
     subscriptionMusic?: boolean
     sharedEdge?: boolean
     sfx: boolean

@@ -178,15 +178,18 @@ export function buildInterpretPrompt(ctx: InterpretContext, withImage: boolean):
         '新增候选素材用 create_media {jobs:[任务,...]}。一次可同时调用 1–3 个任务，均可加 shotId 对应目标镜头。不要把生成音乐/音效/配音误当成重做镜头或已有台词。',
         ctx.creative.sharedAudio &&
           ctx.creative.audioReady &&
-          'Gemini TTS 使用另行计费的共享音频池，只有明确要求 Gemini 或双人对白才建议，不能代替订阅。',
+          'Gemini TTS 直接使用平台 Gemini 辅助密钥，按 API 计费，不能代替订阅。长篇旁白按原文提交一个 voice 任务，后台分段合成。',
         ctx.creative.audioReady !== false &&
-          '任务格式（严格 JSON）：{kind:"voice",prompt:"朗读原文",voice:"Kore",style:"语气"}；{kind:"dialogue",prompt:"A: 第一段\\nB: 下一段",voice:"Kore",voice2:"Puck"}（音色可选 Kore/Puck/Charon/Aoede/Fenrir/Leda/Orus/Zephyr）。',
+          '任务格式（严格 JSON）：{kind:"voice",prompt:"朗读原文",voice:"Kore",style:"语气"}；{kind:"dialogue",prompt:"A: 第一段\\nB: 下一段",voice:"Kore",voice2:"Puck"}（音色可选 Kore/Puck/Charon/Aoede/Fenrir/Leda/Orus/Zephyr/Erinome）。',
+        ctx.creative.openaiReady &&
+          '用户指定 OpenAI 配音时提议 {kind:"voice",channel:"openai",voice:"coral",prompt:"朗读原文",style:"语气"}，音色 alloy/coral/nova/onyx/sage/marin/cedar，按 API 计费。不要把指定的渠道替换成其他渠道。',
         ctx.creative.subscriptionMusic &&
-          '配乐、歌曲只走 Flow Music 订阅，不切换付费 API。不要提供 channel 字段。',
-        (ctx.creative.subscriptionMusic ?? ctx.creative.audioReady !== false) &&
+          '配乐、歌曲只走 Flow Music 订阅，不切换付费 API。音乐任务不要提供 channel 字段。',
+        (ctx.creative.subscriptionMusic ??
+          (ctx.creative.apiMusicReady ?? ctx.creative.audioReady) !== false) &&
           '{kind:"music",prompt:"风格及场景",instrumental:true}（歌曲为 false，可带 lyrics、bpm）。',
         (ctx.creative.sharedEdge ?? !ctx.creative.audioOnly) &&
-          '普通旁白优先推荐微软 Edge 朗读（不是 Flow 配音）：{kind:"edge",prompt:"朗读原文",voice:"zh-CN-XiaoxiaoNeural"}。',
+          '仅用户指定 Edge 时推荐微软 Edge 朗读（不是 Flow 配音）：{kind:"edge",prompt:"朗读原文",voice:"zh-CN-XiaoxiaoNeural"}。',
         !ctx.creative.audioOnly &&
           '{kind:"ambient",sound:"rain",seconds:5}（本地可选 rain/wind/sea/chime/impact，1-15秒）。',
         ctx.creative.sfx && '其它音效 {kind:"sfx",prompt:"音效描述",seconds:5}。',
@@ -272,16 +275,19 @@ export function parseInterpretation(answer: string, ctx: InterpretContext): Inte
           !googleJob(j) &&
           !(j.kind === 'edge' && sources.sharedEdge)) ||
         (j.kind === 'music' && (j.channel || sources.subscriptionMusic === false)) ||
-        (googleJob(j) &&
-          sources.audioReady === false &&
-          !(j.kind === 'music' && sources.subscriptionMusic)) ||
+        (j.kind === 'music' &&
+          !sources.subscriptionMusic &&
+          (sources.apiMusicReady ?? sources.audioReady) === false) ||
+        (j.kind === 'dialogue' && sources.audioReady === false) ||
+        (j.kind === 'voice' &&
+          (j.channel === 'openai' ? !sources.openaiReady : sources.audioReady === false)) ||
         (j.kind === 'captions' && !sources.audio.includes(j.sourceId)) ||
         (j.kind === 'upscale' && !sources.video.includes(j.sourceId)) ||
         (j.kind === 'sfx' && !sources.sfx) ||
         (j.kind === 'flow' && j.sourceIds.some((id) => !sources.images.includes(id)))
       )
         return none('来源或服务不可用')
-      // The model cannot pick a paid channel. Freeze the server's route before confirmation.
+      // The model cannot pick paid music. Freeze the server's route before confirmation.
       if (j.kind === 'music' && sources.subscriptionMusic) j.channel = 'flow-music'
     }
   }

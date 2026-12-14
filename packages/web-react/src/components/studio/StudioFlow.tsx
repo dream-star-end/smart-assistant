@@ -187,9 +187,7 @@ export function StudioFlow({
         ? toolSeed?.history
           ? '创作结果'
           : toolSeed?.kind
-            ? tools[
-                toolSeed.kind === 'voice' && catalog.creative?.sharedEdge ? 'edge' : toolSeed.kind
-              ]
+            ? tools[toolSeed.kind]
             : catalog.creative?.audioOnly
               ? '音乐与配音'
               : '声音与字幕'

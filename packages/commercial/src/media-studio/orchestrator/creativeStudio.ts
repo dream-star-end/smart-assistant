@@ -1,3 +1,4 @@
+import { speechParts } from './speech.js'
 import { reserveAudio } from './googleAudio.js'
 import { randomUUID } from 'node:crypto'
 import { readFile } from 'node:fs/promises'
@@ -44,9 +45,16 @@ function requireRunner(runner: CreativeRunner | undefined, uid: string, job?: Cr
   }
   if (job?.kind === 'edge' && cap.sharedEdge && cap.edge) return runner
   if (job && cap.sharedAudio && googleJob(job)) {
-    if (!cap.audioReady) throw unavailable()
+    const ready =
+      job.kind === 'voice' && job.channel === 'openai'
+        ? cap.openaiReady
+        : job.kind === 'music'
+          ? (cap.apiMusicReady ?? cap.audioReady)
+          : cap.audioReady
+    if (!ready) throw unavailable()
     return runner
   }
+  if (job?.kind === 'voice' && (job.channel || job.prompt.length > 2000)) throw unavailable()
   if (job && cap.audioOnly) throw unavailable()
   if (
     job &&
@@ -137,6 +145,8 @@ export async function creativeInputs(
     audioOnly: cap.audioOnly,
     sharedAudio: cap.sharedAudio,
     audioReady: cap.audioReady,
+    apiMusicReady: cap.apiMusicReady,
+    openaiReady: cap.openaiReady,
     subscriptionMusic: cap.subscriptionMusic,
     sharedEdge: cap.sharedEdge ?? cap.edge,
     audio: cap.audioOnly
@@ -205,7 +215,8 @@ export async function queueCreative(
   const sharedAudio =
     (googleJob(job) && cap.sharedAudio === true) || (job.kind === 'edge' && cap.sharedEdge === true)
   if (sharedAudio !== (parsed.data.sharedAudio === true)) throw unavailable()
-  if (sharedAudio) await reserveAudio(c, uid)
+  if (sharedAudio)
+    await reserveAudio(c, uid, job.kind === 'voice' ? speechParts(job.prompt).length : 1)
   await sourceFor(c, project, uid, job)
   const assetId = randomUUID()
   const takeId = randomUUID()

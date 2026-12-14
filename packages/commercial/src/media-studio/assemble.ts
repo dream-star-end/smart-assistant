@@ -4,6 +4,8 @@ import {
   selectApiKey,
   reportApiKeyOutcome,
 } from '../account-pool/apiKeyPool.js'
+import { GEMINI_PLATFORM_POOL_SERVICE } from '../gemini/geminiPlatformKey.js'
+import { OPENAI_PLATFORM_POOL_SERVICE } from '../openai/openAiPlatformKey.js'
 import { classifyHttpOutcome } from '../account-pool/policy/outcome.js'
 import { AUDIO_POOL, withGoogleAudio, type AudioPool } from './orchestrator/googleAudio.js'
 import { makePersonalRunner } from './orchestrator/creativeRunner.js'
@@ -35,14 +37,21 @@ import { BUILTIN_ADAPTERS, type BuiltinAdapterDeps } from './providers/adapters/
 import { createProviderRegistry, parseProviderConfig } from './providers/registry.js'
 import { StudioStore } from './store.js'
 
+function service(route: 'music' | 'gemini' | 'openai' = 'music') {
+  return route === 'gemini'
+    ? GEMINI_PLATFORM_POOL_SERVICE
+    : route === 'openai'
+      ? OPENAI_PLATFORM_POOL_SERVICE
+      : AUDIO_POOL
+}
 export const studioAudioPool: AudioPool = {
-  state: () =>
-    apiKeyPoolHasActive(AUDIO_POOL)
+  state: (route) =>
+    apiKeyPoolHasActive(service(route))
       ? 'ready'
-      : apiKeyPoolHasMembers(AUDIO_POOL)
+      : apiKeyPoolHasMembers(service(route))
         ? 'paused'
         : 'empty',
-  select: (uid) => selectApiKey(AUDIO_POOL, `studio:${uid}`, undefined, { userId: uid }),
+  select: (uid, route) => selectApiKey(service(route), `studio:${uid}`, undefined, { userId: uid }),
   report: (id, result) =>
     reportApiKeyOutcome(
       id,

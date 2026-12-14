@@ -16,14 +16,31 @@ export const voices = [
   'Leda',
   'Orus',
   'Zephyr',
+  'Erinome',
 ] as const
 const voice = z.enum(voices)
+const openaiVoice = z.enum(['alloy', 'coral', 'nova', 'onyx', 'sage', 'marin', 'cedar'])
+const narration = z
+  .string()
+  .trim()
+  .min(1)
+  .max(3200)
+  .refine((v) => !v.includes('\0'))
 const style = z.string().trim().max(120).optional()
 const seconds = z.number().int().min(1).max(15)
 const base = { shotId: id.optional() }
 export const creativeJob = z
   .discriminatedUnion('kind', [
-    z.object({ ...base, kind: z.literal('voice'), prompt, voice, style }).strict(),
+    z
+      .object({
+        ...base,
+        kind: z.literal('voice'),
+        prompt: narration,
+        channel: z.literal('openai').optional(),
+        voice: z.union([voice, openaiVoice]),
+        style,
+      })
+      .strict(),
     z
       .object({
         ...base,
@@ -69,6 +86,11 @@ export const creativeJob = z
   ])
   .superRefine((job, ctx) => {
     if (
+      job.kind === 'voice' &&
+      (job.channel === 'openai') !== openaiVoice.safeParse(job.voice).success
+    )
+      ctx.addIssue({ code: 'custom', message: 'Voice and provider must match' })
+    if (
       job.kind === 'dialogue' &&
       (job.voice === job.voice2 ||
         !/^A:/m.test(job.prompt) ||
@@ -113,6 +135,7 @@ export const creativeProviders = {
   upscale: 'Google Flow',
 } as const
 export function providerFor(j: CreativeJob) {
+  if (j.kind === 'voice' && j.channel === 'openai') return 'OpenAI TTS'
   return j.kind === 'music' && j.channel === 'flow-music' ? 'Flow Music' : creativeProviders[j.kind]
 }
 export function jobTitle(j: CreativeJob) {
@@ -178,6 +201,8 @@ export interface CreativeInputs {
   audioOnly?: boolean
   sharedAudio?: boolean
   audioReady?: boolean
+  openaiReady?: boolean
+  apiMusicReady?: boolean
   subscriptionMusic?: boolean
   sharedEdge?: boolean
   labels?: Record<string, string>
