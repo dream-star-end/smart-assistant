@@ -52,3 +52,47 @@ export function inHeadLineage(root: string, sha: string, head = "HEAD"): boolean
   }
   return isAncestorOf(root, sha, head) || exactCherryPicksInHead(root, sha, head).length > 0;
 }
+
+/**
+ * Resolve only unambiguous short commit IDs in this invocation. Missing keys
+ * are NOT proof. Keep Git's object resolution (including unreachable objects)
+ * separate from reachability: matching a prefix in rev-list alone is unsafe.
+ */
+export function resolveIncidentLineage(root: string, refs: readonly string[]): Map<string, string> {
+  const resolved = new Map<string, string>();
+  const ids = [...new Set(refs)].filter(id => typeof id === "string" && /^[0-9a-f]{8}$/.test(id));
+  if (!ids.length) return resolved;
+
+  const head = git(root, ["rev-parse", "--verify", "HEAD^{commit}"]);
+  const rows = git(root, ["cat-file", "--batch-check=%(objectname) %(objecttype)"],
+    Buffer.from(ids.join("\n") + "\n")).split("\n");
+  if (rows.length !== ids.length) throw new Error("incomplete incident object lookup");
+  const ancestors = new Set(git(root, ["rev-list", head]).split("\n"));
+  for (const [index, id] of ids.entries()) {
+    const full = /^([a-f0-9]{40}|[a-f0-9]{64}) commit$/.exec(rows[index])?.[1];
+    if (!full?.startsWith(id)) continue; // missing, ambiguous, ref shadow or non-commit
+    if (ancestors.has(full) || exactCherryPicksInHead(root, full, head).length > 0) {
+      resolved.set(id, full); // evidence must come from the original commit
+    }
+  }
+  return resolved;
+}
+
+/** Keep git show --name-only semantics for roots, merges, renames and empty commits. */
+export function incidentFiles(root: string, verified: ReadonlyMap<string, string>): Map<string, string[]> {
+  const files = new Map<string, string[]>();
+  const entries = [...verified];
+  // Bound argv size. NUL cannot occur in a Git path. Check the full ID of every
+  // section before associating paths; missing/reordered output must fail closed.
+  for (let i = 0; i < entries.length; i += 512) {
+    const chunk = entries.slice(i, i + 512);
+    const output = git(root, ["show", "--no-walk=unsorted", "--format=%x00%H%x00", "--name-only",
+      ...chunk.map(([, full]) => full), "--"]).split("\0");
+    if (output.length !== 2 * chunk.length + 1 || output[0] !== "") throw new Error("incomplete incident file lookup");
+    for (const [index, [id, full]] of chunk.entries()) {
+      if (output[2 * index + 1] !== full) throw new Error("incident file lookup mismatch for " + id);
+      files.set(id, output[2 * index + 2].split("\n").map(path => path.trim()).filter(Boolean));
+    }
+  }
+  return files;
+}

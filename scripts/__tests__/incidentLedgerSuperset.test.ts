@@ -429,6 +429,26 @@ function runSeverityCli(f: SeverityFixture, args: string[] = [], extraEnv: Recor
     stdout: result.stdout ?? "", stderr: result.stderr ?? "" };
 }
 
+test("incident CLI batches repeated commits without lending a different incident its proof", (t) => {
+  const f = makeSeverityFixture();
+  t.after(() => rmSync(f.dir, { recursive: true, force: true }));
+  const trace = path.join(f.dir, "git-trace.jsonl");
+  const item = f.manifest.incidents[0];
+  item.coverageCommits = Array(32).fill(f.unanchored);
+  const ok = runSeverityCli(f, [], { GIT_TRACE2_EVENT: trace });
+  assert.equal(ok.exit, 0, JSON.stringify(ok));
+  const calls = readFileSync(trace, "utf8").trim().split("\n").map(s => JSON.parse(s))
+    .filter(x => x.event === "start").map(x => x.argv.slice(1) as string[]);
+  // Count actual Git commands (not a wall-clock threshold). Fixture has no trailer marker.
+  const probes = calls.filter(a => ["cat-file", "show", "rev-list", "merge-base"].includes(a[0]));
+  assert.ok(probes.length > 0 && probes.length <= 4, "Git lineage probes: " + probes.length);
+  t.diagnostic("Git lineage probes: " + probes.length);
+  f.manifest.incidents.push({ ...item, id: "INC-20260909-UNRELATED", rootFixCommit: f.unanchored, coverageCommits: [] });
+  const bad = runSeverityCli(f);
+  assert.notEqual(bad.exit, 0);
+  assert.match(bad.stderr, /INC-20260909-UNRELATED.*没有动过任何一条登记的证据/);
+});
+
 describe("incident severity CLI admission", () => {
   for (const name of severityCatalog) {
     test(name, () => {

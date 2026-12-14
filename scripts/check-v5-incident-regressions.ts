@@ -14,7 +14,7 @@
 import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync, readdirSync } from "node:fs";
 import { join, relative, resolve } from "node:path";
-import { inHeadLineage } from "./lib/lineage.ts";
+import { incidentFiles, resolveIncidentLineage } from "./lib/lineage.ts";
 
 const ROOT = resolve(import.meta.dirname, "..");
 const MANIFEST = join(ROOT, "e2e/session-display/incidents.json");
@@ -397,6 +397,9 @@ if (EDITION === "selfhost") {
 }
 
 if (!TRAILER_ONLY) {
+const verified = resolveIncidentLineage(ROOT,
+  manifest.incidents.flatMap(item => [item.rootFixCommit, ...(item.coverageCommits ?? [])]));
+const pathsByCommit = incidentFiles(ROOT, verified);
 for (const incident of manifest.incidents) {
   if (!/^INC-[0-9]{8}-[A-Z0-9-]{3,40}$/.test(incident.id)) fail(`invalid id ${incident.id}`);
   if (ids.has(incident.id)) fail(`duplicate id ${incident.id}`);
@@ -408,17 +411,11 @@ for (const incident of manifest.incidents) {
   const lineageCommits = [incident.rootFixCommit, ...(incident.coverageCommits ?? [])];
   for (const sha of lineageCommits) {
     if (!/^[0-9a-f]{8}$/.test(sha)) fail(`${incident.id}: lineage commit ${sha} must be 8 hex`);
-    try {
-      git("cat-file", "-e", `${sha}^{commit}`);
-    } catch {
-      fail(`${incident.id}: lineage commit ${sha} is not an ancestor of HEAD`);
-    }
-    // 祖先,或 HEAD 里有它的逐行相同的 cherry-pick -x(两棵树互相移植修复,见 scripts/lib/lineage.ts)。
-    if (!inHeadLineage(ROOT, sha)) {
+    if (!pathsByCommit.has(sha)) {
       fail(`${incident.id}: lineage commit ${sha} is not an ancestor of HEAD(也没有 patch-id 相同、注明 cherry picked from 它的提交)`);
     }
   }
-  const lineageFiles = new Set(lineageCommits.flatMap((sha) => commitFiles(sha)));
+  const lineageFiles = new Set(lineageCommits.flatMap((sha) => pathsByCommit.get(sha)!));
 
   if (!Array.isArray(incident.regressions) || incident.regressions.length === 0) {
     fail(`${incident.id}: no automated regression`);
