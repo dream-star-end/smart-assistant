@@ -19,7 +19,7 @@
  */
 
 import { z } from "zod";
-import { query, tx } from "../db/queries.js";
+import { query, tx, type QueryRunner } from "../db/queries.js";
 import {
   InboxAssetValidationError,
   prepareInboxRichBody,
@@ -196,7 +196,7 @@ const MAX_LIMIT = 100;
  * 1) 主列表:join reads 计算 read 标志;按时间倒序;limit/offset 分页。
  * 2) 未读数:同 visibility 谓词 但 LEFT JOIN reads WHERE r.user_id IS NULL,COUNT(*)。
  */
-export async function listMyInbox(input: ListMyInboxInput): Promise<ListMyInboxResult> {
+export async function listMyInbox(input: ListMyInboxInput, runner?: QueryRunner): Promise<ListMyInboxResult> {
   const userId = String(input.userId);
   const limit = Math.min(Math.max(input.limit ?? DEFAULT_LIMIT, 1), MAX_LIMIT);
   const offset = Math.max(input.offset ?? 0, 0);
@@ -273,7 +273,7 @@ export async function listMyInbox(input: ListMyInboxInput): Promise<ListMyInboxR
     source_id: string | null;
     source_phase: string | null;
     read: boolean;
-  }>(listSql, listParams);
+  }>(listSql, listParams, runner);
 
   // 未读数(独立查询,与分页解耦 — 不管 unreadOnly 都是全量未读总数)
   const countSql = `
@@ -283,7 +283,7 @@ export async function listMyInbox(input: ListMyInboxInput): Promise<ListMyInboxR
         ON r.message_id = m.id AND r.user_id = $1::bigint
      WHERE ${visibilitySql} AND r.user_id IS NULL
   `;
-  const countRes = await query<{ n: number }>(countSql, [userId]);
+  const countRes = await query<{ n: number }>(countSql, [userId], runner);
 
   return {
     messages: listRes.rows.map((row) => ({
@@ -312,7 +312,7 @@ export async function listMyInbox(input: ListMyInboxInput): Promise<ListMyInboxR
 /**
  * 仅返未读总数(polling 用,比 listMyInbox 便宜 — 不返 body)。
  */
-export async function countMyUnread(userId: string | bigint): Promise<number> {
+export async function countMyUnread(userId: string | bigint, runner?: QueryRunner): Promise<number> {
   const sql = `
     SELECT COUNT(*)::int AS n
       FROM inbox_messages m
@@ -325,7 +325,7 @@ export async function countMyUnread(userId: string | bigint): Promise<number> {
        AND (m.expires_at IS NULL OR m.expires_at > NOW())
        AND r.user_id IS NULL
   `;
-  const r = await query<{ n: number }>(sql, [String(userId)]);
+  const r = await query<{ n: number }>(sql, [String(userId)], runner);
   return r.rows[0]?.n ?? 0;
 }
 

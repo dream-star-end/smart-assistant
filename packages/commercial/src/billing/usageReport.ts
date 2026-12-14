@@ -15,7 +15,7 @@
  * user_id 由 HTTP 层从 requireAuth 的 JWT sub 推导后传入,本层**不接受**客户端传 user_id(无 IDOR)。
  */
 
-import { query } from "../db/queries.js";
+import { query, type QueryRunner } from "../db/queries.js";
 import { parseBoardProjectIdAttr, pgUsageBoardProjectSql } from "./boardProjectAttribution.js";
 import {
   WINDOW_SPEC,
@@ -129,6 +129,7 @@ export async function getUserUsageReport(
   userId: string,
   window: UsageWindow,
   boardProjectId?: string | null,
+  runner?: QueryRunner,
 ): Promise<UserUsageReport> {
   const spec = WINDOW_SPEC[window];
   const windowStartSql = usageWindowStartSql(spec.trendUnit, "$2");
@@ -150,6 +151,7 @@ export async function getUserUsageReport(
          FROM usage_records
         ${usageWhere}`,
       usageParams,
+      runner,
     ),
     // ── 按模型 ─────────────────────────────────────────────────────────
     query<UserModelUsage>(
@@ -165,6 +167,7 @@ export async function getUserUsageReport(
         GROUP BY model
         ORDER BY SUM(cost_credits) DESC, model ASC`,
       usageParams,
+      runner,
     ),
     // ── 用量趋势(补零,桶语义同 org)────────────────────────────────────
     trendBuckets<UserUsageTrendPoint>({
@@ -178,6 +181,7 @@ export async function getUserUsageReport(
         { name: "requests", expr: "COUNT(*)" },
         { name: "credits", expr: "COALESCE(SUM(cost_credits), 0)" },
       ],
+      runner,
     }),
     // ── 流水趋势(credit_ledger,credited=进账 / debited=出账)────────────
     trendBuckets<UserLedgerTrendPoint>({
@@ -190,6 +194,7 @@ export async function getUserUsageReport(
         { name: "credited", expr: "COALESCE(SUM(delta) FILTER (WHERE delta > 0), 0)" },
         { name: "debited", expr: "COALESCE(SUM(-delta) FILTER (WHERE delta < 0), 0)" },
       ],
+      runner,
     }),
     // ── 流水按事由(仅支出侧 delta<0,与 ledger.trend 同窗口下界)──────────
     query<UserLedgerReasonRow>(
@@ -201,6 +206,7 @@ export async function getUserUsageReport(
         GROUP BY reason
         ORDER BY SUM(-delta) DESC, reason ASC`,
       [userId, spec.points],
+      runner,
     ),
   ]);
 

@@ -32,6 +32,7 @@ import {
   type SystemOperation,
   SystemOperationRegistry,
 } from '../src/system-assistant/operations.js'
+import { orgReadOperations } from '../src/system-assistant/orgReadOperations.js'
 import { pluginOperations } from '../src/system-assistant/pluginOperations.js'
 import { preferenceOperations } from '../src/system-assistant/preferenceOperations.js'
 import { projectWriteOperations } from '../src/system-assistant/projectWriteOperations.js'
@@ -1303,7 +1304,7 @@ export function buildOrgEntries(): ActionParityEntry[] {
   })
 }
 
-/** Instantiate all 14 real `oc-system` operation groups without opening SQLite/PG. */
+/** Instantiate all 15 real `oc-system` operation groups without opening SQLite/PG. */
 export function instantiateSystemOperations(): readonly SystemOperation[] {
   const authorize = async () => {}
   const runner: QueryRunner = {
@@ -1320,6 +1321,7 @@ export function instantiateSystemOperations(): readonly SystemOperation[] {
     ...pluginOperations({ authorize }),
     ...remoteMcpOperations({ authorize, runner }),
     ...accountAndDevApiOperations({ authorize, runner, isSelfhost: true }),
+    ...orgReadOperations({ authorize, runner }),
     ...adminOperations({ authorize, runner }),
     ...marketplaceReadOperations({ authorize }),
     ...modelReadOperations({ authorize }),
@@ -1339,12 +1341,14 @@ export function buildSystemOperationEntries(
 ): ActionParityEntry[] {
   return ops.map((op): ActionParityEntry => {
     const isAdmin = op.roles.length === 1 && op.roles[0] === 'admin'
+    const isOrgPerm = op.id === 'org.self.permissions'
     const isCritical =
       op.topic === 'preferences' ||
       op.topic === 'sharing-notices' ||
       op.id.startsWith('mcp.remote.') ||
       op.id.startsWith('admin.') ||
-      op.id === 'sessions.model.update'
+      op.id === 'sessions.model.update' ||
+      isOrgPerm
 
     const businessCapability: BusinessCapability =
       op.effect === 'read'
@@ -1366,7 +1370,7 @@ export function buildSystemOperationEntries(
       coverageStatus: 'full',
       businessCapability,
       criticalDomain: isCritical,
-      owner: isAdmin ? 'admin-ops' : 'system-assistant',
+      owner: isAdmin ? 'admin-ops' : isOrgPerm ? 'enterprise-org' : 'system-assistant',
       targetMilestone: isCritical ? 'P0' : 'P1',
     }
   })

@@ -341,6 +341,7 @@ export async function getAgentCapabilityReadiness(
 export async function getAgentCapabilityReadinessMany(
   userId: number,
   targets: readonly { slug: string; versionId: string | null; preset?: boolean }[],
+  runner?: QueryRunner,
 ): Promise<AgentCapabilityReadiness[]> {
   const readiness = await getAgentCapabilityReadinessBatch(
     userId,
@@ -349,6 +350,7 @@ export async function getAgentCapabilityReadinessMany(
       targetVersionId: target.versionId,
       preset: target.preset === true,
     })),
+    runner,
   )
   return targets.map((target) => {
     const preset = target.preset === true

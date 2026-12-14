@@ -35,7 +35,7 @@ import {
   type ConfigKeySpec,
   type ConfigWriteGuard,
 } from "../configRegistry/index.js";
-import { query, tx } from "../db/queries.js";
+import { query, tx, type QueryRunner } from "../db/queries.js";
 import { writeAdminAudit } from "./audit.js";
 import { SENSITIVE_KEY_RE } from "./auditRedact.js";
 import { safeEnqueueAlert } from "./alertOutbox.js";
@@ -664,7 +664,7 @@ export interface SystemSettingRow<K extends string = SystemSettingKey> {
 }
 
 /** 列出全部 legacy allowlist key 的当前值(行不存在 → DEFAULTS,is_default=true)。 */
-export async function listSystemSettings(): Promise<SystemSettingRow[]> {
+export async function listSystemSettings(runner?: QueryRunner): Promise<SystemSettingRow[]> {
   const r = await query<{
     key: string;
     value: unknown;
@@ -674,6 +674,8 @@ export async function listSystemSettings(): Promise<SystemSettingRow[]> {
   }>(
     `SELECT key, value, description, updated_at, updated_by::text AS updated_by
        FROM system_settings`,
+    undefined,
+    runner,
   );
   const byKey = new Map<string, (typeof r.rows)[number]>();
   for (const row of r.rows) byKey.set(row.key, row);

@@ -1,5 +1,6 @@
 /** Authoritative PG read operations for available agents and installed marketplace artifacts. */
 import { z } from 'zod'
+import type { QueryRunner } from '../db/queries.js'
 import {
   getAgentCapabilityReadinessMany, listActiveInstalledAgents, listInstalled,
   listPlatformPresetAgents, type AgentCapabilityReadiness,
@@ -22,8 +23,10 @@ export interface MarketplaceReadSources {
 
 export function marketplaceReadOperations(deps: {
   authorize(actor: SystemActor): Promise<void>
+  runner?: QueryRunner
   sources?: MarketplaceReadSources
 }): SystemOperation[] {
+  const runner = deps.runner
   const getPresetSlugs = deps.sources?.platformPresetAgentSlugs ?? platformPresetAgentSlugs
   const readPresets = deps.sources?.listPlatformPresetAgents ?? listPlatformPresetAgents
   const readInstalledAgents = deps.sources?.listActiveInstalledAgents ?? listActiveInstalledAgents
@@ -39,10 +42,12 @@ export function marketplaceReadOperations(deps: {
       read: async actor => {
         const userId = Number(actor.userId)
         // 管理员专属预设只对服务端实时鉴权后的 admin actor 露出(authorize 已核 DB 角色 === actor.role)。
-        const presetSlugs = await getPresetSlugs({ includeAdmin: actor.role === 'admin' })
+        const presetSlugs = await getPresetSlugs(
+          runner ? { includeAdmin: actor.role === 'admin', runner } : { includeAdmin: actor.role === 'admin' },
+        )
         const [presets, installed] = await Promise.all([
-          readPresets(presetSlugs),
-          readInstalledAgents(userId),
+          runner ? readPresets(presetSlugs, runner) : readPresets(presetSlugs),
+          runner ? readInstalledAgents(userId, runner) : readInstalledAgents(userId),
         ])
         const presetSet = new Set(presets.map(p => p.slug))
         const candidates = [
@@ -52,8 +57,13 @@ export function marketplaceReadOperations(deps: {
               && (actor.role === 'admin' || !PLATFORM_ADMIN_AGENT_SLUGS.includes(agent.slug)))
             .map(agent => ({ agent, preset: false })),
         ]
+        const readinessTargets = candidates.map(({ agent, preset }) => ({
+          slug: agent.slug,
+          versionId: agent.versionId,
+          preset,
+        }))
         const readiness = candidates.length > 0
-          ? await readReadiness(userId, candidates.map(({ agent, preset }) => ({ slug: agent.slug, versionId: agent.versionId, preset })))
+          ? await (runner ? readReadiness(userId, readinessTargets, runner) : readReadiness(userId, readinessTargets))
           : []
         const toRow = (
           a: { slug: string; version: string; rawManifest: string },
@@ -89,11 +99,15 @@ export function marketplaceReadOperations(deps: {
       authorize: deps.authorize,
       read: async (actor, raw) => {
         const { kind } = installedInput.parse(raw)
+        const presetSlugs = await getPresetSlugs(
+          runner ? { includeAdmin: actor.role === 'admin', runner } : { includeAdmin: actor.role === 'admin' },
+        )
         const presetSet = new Set([
-          ...await getPresetSlugs({ includeAdmin: actor.role === 'admin' }),
+          ...presetSlugs,
           ...PLATFORM_ADMIN_AGENT_SLUGS,
         ])
-        const rows = (await readInstalled(Number(actor.userId)))
+        const installedRows = await (runner ? readInstalled(Number(actor.userId), runner) : readInstalled(Number(actor.userId)))
+        const rows = installedRows
           .filter(r => !presetSet.has(r.slug) && (kind === undefined || r.kind === kind))
         return {
           installed: rows.map(row => ({

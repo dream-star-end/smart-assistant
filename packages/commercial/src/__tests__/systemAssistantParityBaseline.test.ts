@@ -29,6 +29,7 @@ import {
   SystemOperationRegistry,
   SystemOperationRejected,
 } from '../system-assistant/operations.js'
+import { orgReadOperations } from '../system-assistant/orgReadOperations.js'
 import { pluginOperations } from '../system-assistant/pluginOperations.js'
 import { preferenceOperations } from '../system-assistant/preferenceOperations.js'
 import { projectWriteOperations } from '../system-assistant/projectWriteOperations.js'
@@ -51,10 +52,10 @@ interface OperationSnapshotEntry {
 }
 
 /**
- * 52 项存量 `oc-system` 完整声明快照表（按 id 字典序排列）。
- * 来源：与 `system-assistant/assemble.ts` 完全相同的 14 组 `*Operations(...)` 工厂实测结果。
+ * 53 项 `oc-system` 完整声明快照表（按 id 字典序排列：52 存量 + PR-5a `org.self.permissions`）。
+ * 来源：与 `system-assistant/assemble.ts` 完全相同的 15 组 `*Operations(...)` 工厂实测结果。
  */
-const EXPECTED_52_OPERATION_SNAPSHOT: readonly OperationSnapshotEntry[] = [
+const EXPECTED_53_OPERATION_SNAPSHOT: readonly OperationSnapshotEntry[] = [
   {
     id: 'account.profile.get',
     version: 1,
@@ -275,6 +276,13 @@ const EXPECTED_52_OPERATION_SNAPSHOT: readonly OperationSnapshotEntry[] = [
     effect: 'write',
     roles: ['user', 'admin'],
     riskTier: 'low',
+    executor: 'master',
+  },
+  {
+    id: 'org.self.permissions',
+    version: 1,
+    effect: 'read',
+    roles: ['user', 'admin'],
     executor: 'master',
   },
   {
@@ -518,7 +526,7 @@ function buildBaselineOperations(opts?: {
       query: async () => ({ rows: [], rowCount: 0 }),
     } as unknown as QueryRunner)
 
-  // 与 `packages/commercial/src/system-assistant/assemble.ts` 完全相同的 14 组工厂
+  // 与 `packages/commercial/src/system-assistant/assemble.ts` 完全相同的 15 组工厂
   return [
     ...preferenceOperations({ authorize, privacySupported: async () => true }),
     ...systemReadOperations({ authorize }),
@@ -535,6 +543,7 @@ function buildBaselineOperations(opts?: {
       isSelfhost: opts?.isSelfhost ?? true,
       env: opts?.env ?? { OC_DEVELOPER_API_PUBLIC: '1' },
     }),
+    ...orgReadOperations({ authorize, runner }),
     ...adminOperations({ authorize, runner }),
     ...marketplaceReadOperations({ authorize }),
     ...modelReadOperations({ authorize }),
@@ -558,7 +567,7 @@ async function collectFullCatalog(
   return all
 }
 
-test('1. 52 项存量 oc-system 注册表精确快照（总数/读写/风险档/admin-only/全量表）', async () => {
+test('1. 53 项 oc-system 注册表精确快照（52 存量 + org.self.permissions，总数/读写/风险档/admin-only/全量表）', async () => {
   const operations = buildBaselineOperations()
   const registry = new SystemOperationRegistry(operations)
 
@@ -572,9 +581,9 @@ test('1. 52 项存量 oc-system 注册表精确快照（总数/读写/风险档/
     executor: op.executor,
   }))
 
-  // 1) 总数 = 52（29 读 + 23 写）
-  assert.equal(actualSnapshot.length, 52)
-  assert.equal(actualSnapshot.filter((op) => op.effect === 'read').length, 29)
+  // 1) 总数 = 53（30 读 + 23 写）
+  assert.equal(actualSnapshot.length, 53)
+  assert.equal(actualSnapshot.filter((op) => op.effect === 'read').length, 30)
   assert.equal(actualSnapshot.filter((op) => op.effect === 'write').length, 23)
 
   // 2) 写操作静态 riskTier 分布 = 13 low + 4 medium + 6 high
@@ -592,15 +601,15 @@ test('1. 52 项存量 oc-system 注册表精确快照（总数/读写/风险档/
     .map((op) => op.id)
   assert.deepStrictEqual(actualAdminOnly, EXPECTED_ADMIN_ONLY_IDS)
 
-  // 4) 锁死全部 52 项完整声明快照表
-  assert.deepStrictEqual(actualSnapshot, EXPECTED_52_OPERATION_SNAPSHOT)
+  // 4) 锁死全部 53 项完整声明快照表
+  assert.deepStrictEqual(actualSnapshot, EXPECTED_53_OPERATION_SNAPSHOT)
 
-  // 5) 通过真实 registry.catalog(...) 分页收集全量，核验 admin(52) 与 user(43) 可见性
+  // 5) 通过真实 registry.catalog(...) 分页收集全量，核验 admin(53) 与 user(44) 可见性
   const adminCatalog = await collectFullCatalog(registry, ADMIN_ACTOR, 20)
   const userCatalog = await collectFullCatalog(registry, USER_ACTOR, 20)
 
-  assert.equal(adminCatalog.length, 52)
-  assert.equal(userCatalog.length, 52 - EXPECTED_ADMIN_ONLY_IDS.length)
+  assert.equal(adminCatalog.length, 53)
+  assert.equal(userCatalog.length, 53 - EXPECTED_ADMIN_ONLY_IDS.length)
 
   assert.deepStrictEqual(
     adminCatalog.map((d) => ({
@@ -610,13 +619,13 @@ test('1. 52 项存量 oc-system 注册表精确快照（总数/读写/风险档/
       ...(d.effect === 'write' ? { riskTier: d.riskTier } : {}),
       executor: d.executor,
     })),
-    EXPECTED_52_OPERATION_SNAPSHOT.map(({ roles: _roles, ...rest }) => rest),
+    EXPECTED_53_OPERATION_SNAPSHOT.map(({ roles: _roles, ...rest }) => rest),
   )
 
   const adminOnlySet = new Set(EXPECTED_ADMIN_ONLY_IDS)
   assert.deepStrictEqual(
     userCatalog.map((d) => d.id),
-    EXPECTED_52_OPERATION_SNAPSHOT.filter((op) => !adminOnlySet.has(op.id)).map((op) => op.id),
+    EXPECTED_53_OPERATION_SNAPSHOT.filter((op) => !adminOnlySet.has(op.id)).map((op) => op.id),
   )
 })
 

@@ -12,11 +12,13 @@ import { marketplaceReadOperations } from './marketplaceReadOperations.js'
 import { modelReadOperations, type SystemModelReadSources } from './modelReadOperations.js'
 import { notificationOperations } from './notificationOperations.js'
 import { SystemOperationRegistry, SystemOperationRejected, type SystemActor } from './operations.js'
+import { type OrgMultiActiveAlertEvent, orgReadOperations } from './orgReadOperations.js'
 import type { SystemActionFlavor, UnknownP1AlertEvent } from './pgProposalStore.js'
 import { pluginOperations } from './pluginOperations.js'
 import { preferenceOperations } from './preferenceOperations.js'
 import { projectWriteOperations } from './projectWriteOperations.js'
 import type { ProposalKeyring } from './proposalKeyring.js'
+import { isPoolLike } from './readOnlyTx.js'
 import { systemReadOperations } from './readOperations.js'
 import { remoteMcpOperations } from './remoteMcpOperations.js'
 import { openSystemActionsRuntime } from './runtime.js'
@@ -51,12 +53,18 @@ export function assembleSystemActions(deps: {
   keyring?: ProposalKeyring
   flavor?: SystemActionFlavor
   onUnknownP1Alert?: (ev: UnknownP1AlertEvent) => void
+  onMultiActiveOrgsAlert?: (event: OrgMultiActiveAlertEvent) => void
 }) {
   const authorize = makeAuthorizeSystemActor(deps.runner)
   const pgSessionsReady = deps.stateReads?.sessions !== undefined
+  const defaultPool =
+    isPoolLike(deps.runner) && typeof (deps.runner as { query?: unknown }).query === 'function'
+      ? (deps.runner as unknown as Pick<Pool, 'connect' | 'query'>)
+      : undefined
+  const effectivePool = deps.pool ?? defaultPool
   const registry = new SystemOperationRegistry([
-    ...preferenceOperations({ authorize, privacySupported: deps.privacySupported }),
-    ...systemReadOperations({ authorize }),
+    ...preferenceOperations({ authorize, runner: deps.runner, privacySupported: deps.privacySupported }),
+    ...systemReadOperations({ authorize, runner: deps.runner }),
     ...notificationOperations({ authorize }),
     ...sessionMetadataOperations({ authorize, pgSessionsReady }),
     ...sessionWriteOperations({ authorize, pgSessionsReady, runner: deps.runner, modelReads: deps.modelReads, onSessionsDeleted: deps.onSessionsDeleted }),
@@ -65,17 +73,12 @@ export function assembleSystemActions(deps: {
     ...pluginOperations({ authorize, pluginRuntime: deps.pluginRuntime }),
     ...remoteMcpOperations({ authorize, runner: deps.runner }),
     ...accountAndDevApiOperations({ authorize, runner: deps.runner, isSelfhost: deps.isSelfhost }),
+    ...orgReadOperations({ authorize, runner: deps.runner, pool: effectivePool, onMultiActiveOrgsAlert: deps.onMultiActiveOrgsAlert }),
     ...adminOperations({ authorize, runner: deps.runner }),
-    ...marketplaceReadOperations({ authorize }),
+    ...marketplaceReadOperations({ authorize, runner: deps.runner }),
     ...modelReadOperations({ authorize, sources: deps.modelReads }),
     ...stateReadOperations({ authorize, sources: deps.stateReads }),
   ])
-  const runnerCandidate = deps.runner as unknown as { connect?: unknown; query?: unknown }
-  const defaultPool =
-    typeof runnerCandidate.connect === 'function' && typeof runnerCandidate.query === 'function'
-      ? (runnerCandidate as unknown as Pick<Pool, 'connect' | 'query'>)
-      : undefined
-  const effectivePool = deps.pool ?? defaultPool
   const effectiveFlavor: SystemActionFlavor | undefined =
     deps.flavor ?? (deps.isSelfhost === undefined ? undefined : deps.isSelfhost ? 'dogfood' : 'prod')
   const runtime = openSystemActionsRuntime({

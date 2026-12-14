@@ -22,7 +22,7 @@
 
 import { randomBytes } from "node:crypto";
 import type { PoolClient } from "pg";
-import { query, tx } from "../db/queries.js";
+import { query, tx, type QueryRunner } from "../db/queries.js";
 import {
   applyUpgradeOrRefundTx,
   creditPeriodBucketTx,
@@ -145,10 +145,11 @@ export class FirstTopupAlreadyUsedError extends Error {
 }
 
 /** 用户是否有过任何 paid 订单(用于判定「新用户」)。 */
-async function userHasAnyPaidOrder(uid: string): Promise<boolean> {
+async function userHasAnyPaidOrder(uid: string, runner?: QueryRunner): Promise<boolean> {
   const r = await query<{ one: number }>(
     `SELECT 1 AS one FROM orders WHERE user_id = $1 AND status = 'paid' LIMIT 1`,
     [uid],
+    runner,
   );
   return r.rowCount !== null && r.rowCount > 0;
 }
@@ -328,18 +329,20 @@ export interface ListPlansOptions {
 }
 
 /** 读所有 enabled 套餐,按 sort_order DESC。 */
-export async function listPlans(opts: ListPlansOptions = {}): Promise<TopupPlan[]> {
+export async function listPlans(opts: ListPlansOptions = {}, runner?: QueryRunner): Promise<TopupPlan[]> {
   const r = await query<PlanDbRow>(
     `SELECT ${TOPUP_PLAN_COLS}
        FROM topup_plans
       WHERE enabled = TRUE
       ORDER BY sort_order DESC, id ASC`,
+    undefined,
+    runner,
   );
   const all = r.rows.map(rowToPlan);
   if (opts.userId == null) return all;
   const uid = normalizeUserId(opts.userId);
   // 已老用户 → 过滤首充套餐
-  if (await userHasAnyPaidOrder(uid)) {
+  if (await userHasAnyPaidOrder(uid, runner)) {
     return all.filter((p) => p.code !== FIRST_TOPUP_PLAN_CODE);
   }
   return all;
@@ -766,6 +769,7 @@ export interface GetOrderOptions {
 export async function getOrderByNo(
   orderNo: string,
   opts: GetOrderOptions = {},
+  runner?: QueryRunner,
 ): Promise<OrderRow | null> {
   const params: unknown[] = [orderNo];
   let sql = `SELECT ${ORDER_COLS} FROM orders WHERE order_no = $1`;
@@ -773,7 +777,7 @@ export async function getOrderByNo(
     params.push(normalizeUserId(opts.userId));
     sql += " AND user_id = $2";
   }
-  const r = await query<OrderDbRow>(sql, params);
+  const r = await query<OrderDbRow>(sql, params, runner);
   return r.rows.length === 0 ? null : rowToOrder(r.rows[0]);
 }
 

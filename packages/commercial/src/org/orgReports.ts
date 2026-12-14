@@ -6,7 +6,7 @@
  * 绝不在 SQL/JS 里对积分金额数值化。
  */
 
-import { query } from "../db/queries.js";
+import { query, type QueryRunner } from "../db/queries.js";
 import type { OrgAvatarColor } from "./types.js";
 
 export type UsageWindow = "24h" | "7d" | "30d";
@@ -216,8 +216,9 @@ export async function trendBuckets<T extends { bucket: string }>(opts: {
   extraWhere?: string;
   scopeValue: string | number;
   metrics: TrendMetric[];
+  runner?: QueryRunner;
 }): Promise<T[]> {
-  const { unit, points, from, scopeWhere, extraWhere, scopeValue, metrics } = opts;
+  const { unit, points, from, scopeWhere, extraWhere, scopeValue, metrics, runner } = opts;
   const where = extraWhere ? `${scopeWhere} AND ${extraWhere}` : scopeWhere;
   const innerAgg = metrics.map((m) => `${m.expr} AS ${m.name}`).join(",\n                ");
   const outerAgg = metrics
@@ -247,6 +248,7 @@ export async function trendBuckets<T extends { bucket: string }>(opts: {
          LEFT JOIN agg ON agg.day = days.day
         ORDER BY days.day ASC`,
       [scopeValue, points],
+      runner,
     );
     return r.rows;
   }
@@ -272,6 +274,7 @@ export async function trendBuckets<T extends { bucket: string }>(opts: {
        LEFT JOIN agg ON agg.hour = hours.hour
       ORDER BY hours.hour ASC`,
     [scopeValue, points],
+    runner,
   );
   return r.rows;
 }

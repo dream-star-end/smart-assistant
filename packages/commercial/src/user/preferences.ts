@@ -300,9 +300,15 @@ export class PreferencesError extends Error {
 
 
 /** Pure read, with a database tuple version for the short-lived confirmed-action CAS. */
-export async function getVersionedPreferences(userId: string): Promise<PreferencesSnapshot & { version: string }> {
+export async function getVersionedPreferences(
+  userId: string,
+  runner?: QueryRunner,
+): Promise<PreferencesSnapshot & { version: string }> {
   const r = await query<{ prefs: unknown; updated_at: Date; version: string }>(
-    'SELECT prefs, updated_at, xmin::text AS version FROM user_preferences WHERE user_id=$1', [userId]);
+    'SELECT prefs, updated_at, xmin::text AS version FROM user_preferences WHERE user_id=$1',
+    [userId],
+    runner,
+  );
   const row = r.rows[0];
   if (!row) return { prefs: {}, updated_at: new Date().toISOString(), version: 'missing' };
   const parsed = PreferencesSchema.safeParse(row.prefs);

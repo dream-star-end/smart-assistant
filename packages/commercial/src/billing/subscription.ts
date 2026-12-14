@@ -18,7 +18,7 @@
  */
 
 import type { PoolClient } from "pg";
-import { query, tx } from "../db/queries.js";
+import { query, tx, type QueryRunner } from "../db/queries.js";
 
 export const FREE_PLAN_CODE = "free";
 
@@ -97,20 +97,23 @@ const PLAN_COLS =
  * 加 org 档后个人档端点(http/subscription.ts)必须按 scope 分区,否则企业席位档泄漏进
  * 个人订阅卡片。org 档枚举走 org/orgSubscriptions.ts:listOrgSubscriptionPlans(scope='org')。
  */
-export async function listSubscriptionPlans(): Promise<SubscriptionPlan[]> {
+export async function listSubscriptionPlans(runner?: QueryRunner): Promise<SubscriptionPlan[]> {
   const r = await query<Parameters<typeof rowToPlan>[0]>(
     `SELECT ${PLAN_COLS} FROM subscription_plans
       WHERE enabled = TRUE AND scope = 'user' ORDER BY sort_order DESC, tier ASC`,
+    undefined,
+    runner,
   );
   return r.rows.map(rowToPlan);
 }
 
 /** 按 code 取一档（含 disabled，调用方判断）。 */
-export async function getPlan(code: string): Promise<SubscriptionPlan | null> {
+export async function getPlan(code: string, runner?: QueryRunner): Promise<SubscriptionPlan | null> {
   if (typeof code !== "string" || code.length === 0 || code.length > 64) return null;
   const r = await query<Parameters<typeof rowToPlan>[0]>(
     `SELECT ${PLAN_COLS} FROM subscription_plans WHERE code = $1`,
     [code],
+    runner,
   );
   return r.rows.length === 0 ? null : rowToPlan(r.rows[0]);
 }
@@ -133,6 +136,7 @@ function rowToSub(r: {
 /** 读用户当前订阅行（无则 null）。 */
 export async function getUserSubscription(
   userId: bigint | number | string,
+  runner?: QueryRunner,
 ): Promise<UserSubscriptionRow | null> {
   const uid = normUid(userId);
   const r = await query<Parameters<typeof rowToSub>[0]>(
@@ -140,6 +144,7 @@ export async function getUserSubscription(
             period_start, period_end, period_credits::text AS period_credits
        FROM user_subscriptions WHERE user_id = $1`,
     [uid],
+    runner,
   );
   return r.rows.length === 0 ? null : rowToSub(r.rows[0]);
 }

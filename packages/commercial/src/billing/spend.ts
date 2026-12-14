@@ -34,7 +34,7 @@
  */
 
 import type { PoolClient } from "pg";
-import { query } from "../db/queries.js";
+import { query, type QueryRunner } from "../db/queries.js";
 import { resolveOrgBillingContext, sumMemberOrgMonthSpend } from "../org/orgBilling.js";
 export { resolveOrgBillingContext };
 import type { LedgerBucket, LedgerRef, LedgerReason } from "./ledger.js";
@@ -433,6 +433,7 @@ export interface BalanceBreakdown {
  */
 export async function getBalanceBreakdown(
   userId: bigint | number | string,
+  runner?: QueryRunner,
 ): Promise<BalanceBreakdown> {
   const uid = normUid(userId);
   const r = await query<{ wallet: string; period: string }>(
@@ -443,6 +444,7 @@ export async function getBalanceBreakdown(
          ON us.user_id = u.id AND us.status = 'active' AND us.period_end > NOW()
       WHERE u.id = $1`,
     [uid],
+    runner,
   );
   if (r.rows.length === 0) throw new TypeError(`user not found: ${uid}`);
   const wallet = BigInt(r.rows[0].wallet);

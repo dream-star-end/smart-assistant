@@ -29,7 +29,7 @@ export interface InstalledRow {
   latestVersionId: string | null
 }
 
-export async function listInstalled(userId: number): Promise<InstalledRow[]> {
+export async function listInstalled(userId: number, runner?: QueryRunner): Promise<InstalledRow[]> {
   const r = await query<{
     slug: string
     kind: string
@@ -62,6 +62,7 @@ export async function listInstalled(userId: number): Promise<InstalledRow[]> {
       WHERE i.user_id = $1 AND i.uninstalled_at IS NULL
       ORDER BY i.installed_at DESC`,
     [userId],
+    runner,
   )
   const agentsOk = isMarketplaceAgentsChannelEnabled()
   const connectorsOk = isMarketplaceConnectorsChannelEnabled()
