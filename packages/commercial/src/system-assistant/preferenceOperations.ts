@@ -48,6 +48,7 @@ interface Snapshot { prefs: Preferences; updated_at: string; version: string }
 export interface PreferenceOperationDeps {
   /** Fresh account status/role check; no ensure/account mutation. */
   authorize(actor: SystemActor): Promise<void>
+  runner?: QueryRunner
   privacySupported(userId: string): Promise<boolean>
   /** True only after each background formal write also creates its own approved proposal. */
   backgroundApprovalReady?: (userId: string) => Promise<boolean>
@@ -85,7 +86,7 @@ async function translate<T>(work: () => Promise<T>): Promise<T> {
   }
 }
 export function preferenceOperations(deps: PreferenceOperationDeps): SystemOperation[] {
-  const read = deps.read ?? getVersionedPreferences
+  const read = deps.read ?? (deps.runner ? ((uid: string) => getVersionedPreferences(uid, deps.runner)) : getVersionedPreferences)
   const resolve =
     deps.resolve ??
     ((uid: string, raw: unknown) =>

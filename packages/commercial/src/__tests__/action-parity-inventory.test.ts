@@ -40,8 +40,8 @@ describe('action-parity-inventory (PR-0 mechanical gate)', () => {
     )
     assert.equal(
       summary.bySurface.system_operation,
-      52,
-      `expected system_operation === 52, got ${summary.bySurface.system_operation}`,
+      53,
+      `expected system_operation === 53, got ${summary.bySurface.system_operation}`,
     )
     assert.ok(
       summary.bySurface.gateway_bridge >= 80,
@@ -105,6 +105,13 @@ describe('action-parity-inventory (PR-0 mechanical gate)', () => {
       byKey.get('http_commercial:POST:/api/creator/earnings/withdraw')?.authoritativePolicyId,
       'policy.forbidden.l3.payout',
     )
+    const orgPermEntry = byKey.get('system_operation:org.self.permissions')
+    assert.ok(orgPermEntry, 'expected system_operation:org.self.permissions entry')
+    assert.equal(orgPermEntry.coverageStatus, 'full')
+    assert.equal(orgPermEntry.businessCapability, 'readable')
+    assert.equal(orgPermEntry.criticalDomain, true)
+    assert.equal(orgPermEntry.targetMilestone, 'P0')
+    assert.equal(orgPermEntry.owner, 'enterprise-org')
   })
 
   test('② structural invariants: unique sorted keys, critical domains resolved, real opIds, non-HTTP null route, valid exemptions', () => {

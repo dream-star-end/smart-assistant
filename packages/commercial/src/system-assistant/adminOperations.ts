@@ -143,7 +143,7 @@ function settingEditable(key: string, value: unknown): boolean {
 export function adminOperations(deps: AdminOperationDeps): SystemOperation[] {
   const runner = (): QueryRunner => deps.runner ?? (getPool() as unknown as QueryRunner)
   const effect = deps.effect ?? withPgActionReceipt
-  const listSettings = deps.listSettings ?? listSystemSettings
+  const listSettings = deps.listSettings ?? (() => (deps.runner ? listSystemSettings(deps.runner) : listSystemSettings()))
   const previewSetting = deps.previewSetting ?? previewSystemSetting
   const saveSetting = deps.setSetting ?? setSystemSetting
   const afterSettingChange = deps.afterSettingChange ?? ((key: string, value: unknown) => {

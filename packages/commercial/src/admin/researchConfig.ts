@@ -26,7 +26,7 @@
 import { type Static, Type } from "@sinclair/typebox";
 import { Value } from "@sinclair/typebox/value";
 import type { PoolClient } from "pg";
-import { query, tx } from "../db/queries.js";
+import { query, tx, type QueryRunner } from "../db/queries.js";
 import { writeAdminAudit } from "./audit.js";
 import { encrypt, decryptToBuffer } from "../crypto/aead.js";
 import { loadKmsKey, zeroBuffer } from "../crypto/keys.js";
@@ -207,9 +207,9 @@ function disabledDefaultRow(): ConfigDbRow {
   };
 }
 
-async function readRow(): Promise<ConfigDbRow> {
+async function readRow(runner?: QueryRunner): Promise<ConfigDbRow> {
   try {
-    const r = await query<ConfigDbRow>(`SELECT ${COLS} FROM research_config WHERE id = 1`);
+    const r = await query<ConfigDbRow>(`SELECT ${COLS} FROM research_config WHERE id = 1`, undefined, runner);
     if (r.rows.length > 0) return r.rows[0];
   } catch (err) {
     // 迁移(0095)未应用 → research_config 表不存在(PG SQLSTATE 42P01 undefined_table)。
@@ -230,8 +230,8 @@ export interface ResearchConfigPublic {
   config: ResearchConfigJson;
 }
 
-export async function getResearchConfigPublic(): Promise<ResearchConfigPublic> {
-  const row = await readRow();
+export async function getResearchConfigPublic(runner?: QueryRunner): Promise<ResearchConfigPublic> {
+  const row = await readRow(runner);
   return { enabled: row.enabled, config: coerceConfigJson(row.config_json) };
 }
 

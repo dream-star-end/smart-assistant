@@ -247,6 +247,19 @@ const PROHIBITED_CATEGORIES: ReadonlySet<string> = new Set([
   'governance',
 ])
 
+/** Canonical L0 policy metadata for `org.self.permissions` (P0 v2.1 §4.2 card #4). */
+export const ORG_SELF_PERMISSIONS_POLICY_META: PolicyOperationMeta = Object.freeze({
+  id: 'org.self.permissions',
+  effect: 'read',
+  registered: true,
+  roles: Object.freeze(['user', 'admin'] as const),
+  domain: 'org',
+  org: Object.freeze({
+    orgScoped: true,
+    requiredOrgRole: 'member',
+  }),
+})
+
 const PLAN_TIER_BY_CODE: Readonly<Record<string, number>> = Object.freeze({
   free: 0,
   pro: 1,

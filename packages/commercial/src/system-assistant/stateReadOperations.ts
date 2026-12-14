@@ -4,6 +4,7 @@ import type { ChatProject, ClientSessionMeta } from '@openclaude/storage'
 import type { PgSessionsBackend } from '../db/pgSessionsBackend.js'
 import type { V3ContainerStatus } from '../agent-sandbox/v3supervisor.js'
 import { SystemOperationRejected, type SystemActor, type SystemOperation } from './operations.js'
+import { boundOptionalUntrustedText, boundUntrustedText, READ_TEXT_BYTE_LIMITS } from './readBounds.js'
 export type SystemSessionReadBackend = Readonly<Pick<PgSessionsBackend,
   'getClientSessionCollabParent' | 'getClientSessionWorkspaceMode' | 'listClientSessions' | 'searchClientSessions'
   | 'listChatProjects' | 'listDeletedChatProjects' | 'listProjectAssets'>>
@@ -24,11 +25,11 @@ const owner = (actor: SystemActor) => `c:${actor.userId}`
 function required<T>(value: T | null | undefined): NonNullable<T> { if (value == null) throw new SystemOperationRejected('UNAVAILABLE'); return value }
 function found<T>(value: T | null): T { if (value === null) throw new SystemOperationRejected('NOT_FOUND'); return value }
 function projectView(row: ChatProject) {
-  return { id: row.id, name: row.name, color: row.color, sortOrder: row.sortOrder, createdAt: row.createdAt, updatedAt: row.updatedAt,
+  return { id: row.id, name: boundUntrustedText(row.name, READ_TEXT_BYTE_LIMITS.projectName, { singleLine: true }), color: row.color, sortOrder: row.sortOrder, createdAt: row.createdAt, updatedAt: row.updatedAt,
     sessionCount: row.sessionCount, boardProjectId: row.boardProjectId, archivedAt: row.archivedAt, pinnedAt: row.pinnedAt, template: row.template }
 }
 function sessionView(row: ClientSessionMeta) {
-  return { id: row.id, agentId: row.agentId, title: row.title, pinned: row.pinned, createdAt: row.createdAt, lastAt: row.lastAt, updatedAt: row.updatedAt,
+  return { id: row.id, agentId: row.agentId, title: boundUntrustedText(row.title, READ_TEXT_BYTE_LIMITS.sessionTitle, { singleLine: true }), pinned: row.pinned, createdAt: row.createdAt, lastAt: row.lastAt, updatedAt: row.updatedAt,
     messageCount: row.messageCount, persistedModelId: row.modelId ?? null, projectId: row.projectId, runState: row.runState, lastOutcome: row.lastOutcome,
     lastErrorCode: row.lastErrorCode, archived: row.archived, unread: row.unread }
 }
@@ -53,7 +54,19 @@ export function stateReadOperations(deps: { authorize(actor: SystemActor): Promi
       const b = backend()
       const { includeSnippet, ...query } = args
       const result = await required(b.searchClientSessions).call(b, owner(actor), query)
-      return { results: result.results.map(row => ({ sessionId: row.sessionId, title: row.title, projectId: row.projectId, matchedAt: row.matchedAt, kind: row.kind, unread: row.unread, ...(includeSnippet ? { snippet: row.snippet } : {}) })) }
+      return {
+        results: result.results.map(row => ({
+          sessionId: row.sessionId,
+          title: boundUntrustedText(row.title, READ_TEXT_BYTE_LIMITS.sessionTitle, { singleLine: true }),
+          projectId: row.projectId,
+          matchedAt: row.matchedAt,
+          kind: row.kind,
+          unread: row.unread,
+          ...(includeSnippet
+            ? { snippet: boundOptionalUntrustedText(row.snippet, READ_TEXT_BYTE_LIMITS.sessionSnippet)?.text ?? '' }
+            : {}),
+        })),
+      }
     }),
     op('projects.list', '查看本人项目', 'projects-files', empty, {}, async actor => {
       const b = backend()
@@ -62,11 +75,27 @@ export function stateReadOperations(deps: { authorize(actor: SystemActor): Promi
     op('projects.get', '查看本人项目详情', 'projects-files', project, { projectId: 'owned project ID', includeInstructions: 'boolean; default false; untrusted project instructions' }, async (actor, args) => {
       backend() // A PG helper must not run when the configured sessions authority is SQLite.
       const row = found(await sources().readProject(owner(actor), args.projectId))
-      return { ...projectView(row), ...(args.includeInstructions ? { instructions: row.instructions } : {}) }
+      return {
+        ...projectView(row),
+        ...(args.includeInstructions
+          ? {
+              instructions: row.instructions == null
+                ? null
+                : (boundOptionalUntrustedText(row.instructions, READ_TEXT_BYTE_LIMITS.projectInstructions)?.text ?? ''),
+            }
+          : {}),
+      }
     }),
     op('projects.deleted.list', '查看本人可恢复项目', 'projects-files', empty, {}, async actor => {
       const b = backend()
-      return { projects: (await required(b.listDeletedChatProjects).call(b, owner(actor))).map(row => ({ id: row.id, name: row.name, deletedAt: row.deletedAt, sessionCount: row.sessionCount })) }
+      return {
+        projects: (await required(b.listDeletedChatProjects).call(b, owner(actor))).map(row => ({
+          id: row.id,
+          name: boundUntrustedText(row.name, READ_TEXT_BYTE_LIMITS.projectName, { singleLine: true }),
+          deletedAt: row.deletedAt,
+          sessionCount: row.sessionCount,
+        })),
+      }
     }),
     op('sessions.workspace-policy.get', '查看会话工作区策略', 'projects-files', session, { sessionId: 'owned session ID' }, async (actor, args) => {
       const b = backend()
@@ -74,8 +103,22 @@ export function stateReadOperations(deps: { authorize(actor: SystemActor): Promi
     }),
     op('project.assets.list', '查看本人项目资产', 'projects-files', assets, { projectId: 'owned project ID or null', limit: 'integer1..500; default100' }, async (actor, args) => {
       const b = backend()
-      return { assets: (await required(b.listProjectAssets).call(b, owner(actor), args)).map(row => ({ id: row.id, projectId: row.projectId, source: row.source,
-        sessionId: row.sessionId, name: row.name, mime: row.mime, sizeBytes: row.sizeBytes, digest: row.digest, pinned: row.pinned, createdAt: row.createdAt, updatedAt: row.updatedAt, versionCount: row.versionCount ?? 1 })) }
+      return {
+        assets: (await required(b.listProjectAssets).call(b, owner(actor), args)).map(row => ({
+          id: row.id,
+          projectId: row.projectId,
+          source: row.source,
+          sessionId: row.sessionId,
+          name: boundUntrustedText(row.name, READ_TEXT_BYTE_LIMITS.projectAssetName, { singleLine: true }),
+          mime: row.mime,
+          sizeBytes: row.sizeBytes,
+          digest: row.digest,
+          pinned: row.pinned,
+          createdAt: row.createdAt,
+          updatedAt: row.updatedAt,
+          versionCount: row.versionCount ?? 1,
+        })),
+      }
     }),
     op('agent.status.get', '查看本人运行容器状态', 'account-privacy', empty, {}, async actor => {
       const value = await sources().readRuntimeStatus(actor.userId)

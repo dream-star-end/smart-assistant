@@ -20,7 +20,7 @@ import {
   listApprovedForSearch,
   marketplaceAgentsEnabled,
 } from './marketplaceDb.js'
-import { query } from '../db/queries.js'
+import { query, type QueryRunner } from '../db/queries.js'
 import {
   PLATFORM_ADMIN_AGENT_SLUGS,
   PLATFORM_GENERAL_AGENT_SLUGS,
@@ -61,12 +61,15 @@ export async function isActiveAdminUser(
  * `includeAdmin` 默认 false:管理员专属预设(platform-admin-ops)对既有无参调用零暴露;
  * 只有调用方已实时核验管理员身份(isActiveAdminUser)后才可传 true。
  */
-export async function platformPresetAgentSlugs(opts?: { includeAdmin?: boolean }): Promise<string[]> {
+export async function platformPresetAgentSlugs(opts?: {
+  includeAdmin?: boolean
+  runner?: QueryRunner
+}): Promise<string[]> {
   if (!marketplaceAgentsEnabled()) return []
   const slugs = [...PLATFORM_GENERAL_AGENT_SLUGS]
   if (opts?.includeAdmin === true) slugs.push(...PLATFORM_ADMIN_AGENT_SLUGS)
   try {
-    const rc = await getResearchConfigPublic()
+    const rc = await getResearchConfigPublic(opts?.runner)
     if (rc.enabled) slugs.push(...PLATFORM_RESEARCH_AGENT_SLUGS)
   } catch {
     /* research config 不可读 → 视为关闭,只出通用预设 */

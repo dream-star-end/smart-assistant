@@ -23,6 +23,12 @@ import {
   type SystemActor,
   type SystemOperation,
 } from './operations.js'
+import {
+  boundOptionalUntrustedText,
+  boundUntrustedText,
+  READ_TEXT_BYTE_LIMITS,
+  sanitizeUntrustedUrl,
+} from './readBounds.js'
 
 const MAX_SERVERS_PER_USER = 50
 const uuidSchema = z.string().uuid()
@@ -179,19 +185,34 @@ export function remoteMcpOperations(deps: RemoteMcpOperationDeps): SystemOperati
         return {
           servers: servers.map(s => ({
             id: s.id,
-            name: s.name,
-            slug: s.slug,
-            url: s.url,
+            name: boundUntrustedText(s.name, READ_TEXT_BYTE_LIMITS.remoteMcpName, { singleLine: true }),
+            slug: boundUntrustedText(s.slug, READ_TEXT_BYTE_LIMITS.remoteMcpName, { singleLine: true }),
+            url: sanitizeUntrustedUrl(s.url, READ_TEXT_BYTE_LIMITS.remoteMcpUrl),
             transport: s.transport,
             auth_type: s.authType,
-            has_credentials: s.hasCredentials,
-            header_keys: s.headerKeys,
-            query_param_keys: s.queryParamKeys,
-            enabled: s.enabled,
+            has_credentials: Boolean(s.hasCredentials),
+            header_keys: (s.headerKeys ?? [])
+              .slice(0, READ_TEXT_BYTE_LIMITS.remoteMcpMaxKeyCount)
+              .map(k => boundUntrustedText(k, READ_TEXT_BYTE_LIMITS.remoteMcpKeyName, { singleLine: true })),
+            query_param_keys: (s.queryParamKeys ?? [])
+              .slice(0, READ_TEXT_BYTE_LIMITS.remoteMcpMaxKeyCount)
+              .map(k => boundUntrustedText(k, READ_TEXT_BYTE_LIMITS.remoteMcpKeyName, { singleLine: true })),
+            enabled: Boolean(s.enabled),
             tool_count: s.toolCount,
-            ...(includeTools ? { tools: s.tools.map(t => ({ name: t.name, description: t.description })) } : {}),
+            ...(includeTools
+              ? {
+                  tools: (s.tools ?? [])
+                    .slice(0, READ_TEXT_BYTE_LIMITS.remoteMcpMaxTools)
+                    .map(t => ({
+                      name: boundUntrustedText(t.name, READ_TEXT_BYTE_LIMITS.remoteMcpToolName, { singleLine: true }),
+                      description: boundUntrustedText(t.description, READ_TEXT_BYTE_LIMITS.remoteMcpToolDescription),
+                    })),
+                }
+              : {}),
             last_probed_at: s.lastProbedAt,
-            last_probe_error: s.lastProbeError,
+            last_probe_error: s.lastProbeError == null
+              ? null
+              : (boundOptionalUntrustedText(s.lastProbeError, READ_TEXT_BYTE_LIMITS.remoteMcpLastError, { singleLine: true })?.text ?? null),
             created_at: s.createdAt,
             updated_at: s.updatedAt,
           })),

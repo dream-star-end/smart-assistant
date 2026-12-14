@@ -104,10 +104,12 @@ export async function getOrgPlan(
 }
 
 /** 列所有 enabled 的 org 套餐档(scope='org',sort_order DESC);批次 F/G 开通向导用。 */
-export async function listOrgSubscriptionPlans(): Promise<OrgSubscriptionPlan[]> {
+export async function listOrgSubscriptionPlans(runner?: QueryRunner): Promise<OrgSubscriptionPlan[]> {
   const r = await query<Parameters<typeof rowToOrgPlan>[0]>(
     `SELECT ${ORG_PLAN_COLS} FROM subscription_plans
       WHERE enabled = TRUE AND scope = 'org' ORDER BY sort_order DESC, tier ASC`,
+    undefined,
+    runner,
   );
   return r.rows.map(rowToOrgPlan);
 }

@@ -1,30 +1,30 @@
 {
   "schemaVersion": 1,
   "summary": {
-    "totalEntries": 570,
+    "totalEntries": 571,
     "bySurface": {
       "http_commercial": 373,
       "http_org": 40,
-      "system_operation": 52,
+      "system_operation": 53,
       "gateway_bridge": 105
     },
     "byCoverageStatus": {
-      "full": 85,
+      "full": 86,
       "partial": 74,
       "manual_l3": 67,
       "exempt_internal": 12,
       "unresolved": 332
     },
     "byBusinessCapability": {
-      "readable": 80,
+      "readable": 81,
       "direct_writable": 23,
       "confirm_required": 23,
       "manual_only": 100,
       "exempt": 12,
       "unverified": 332
     },
-    "criticalDomainCount": 121,
-    "linkedOperationCount": 87
+    "criticalDomainCount": 122,
+    "linkedOperationCount": 88
   },
   "entries": [
     {
@@ -8433,6 +8433,23 @@
       "businessCapability": "direct_writable",
       "criticalDomain": true,
       "owner": "system-assistant",
+      "targetMilestone": "P0"
+    },
+    {
+      "actionKey": "system_operation:org.self.permissions",
+      "sourceSurface": "system_operation",
+      "method": null,
+      "canonicalPath": null,
+      "operationIds": [
+        "org.self.permissions"
+      ],
+      "subAction": null,
+      "businessHandler": "oc-system:v1:master:account-privacy:read:read:user,admin",
+      "authoritativePolicyId": "policy.system.op.org.self.permissions",
+      "coverageStatus": "full",
+      "businessCapability": "readable",
+      "criticalDomain": true,
+      "owner": "enterprise-org",
       "targetMilestone": "P0"
     },
     {
