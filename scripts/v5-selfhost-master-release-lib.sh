@@ -265,8 +265,18 @@ master_gate_busy_reason() {
     args=()
     { mapfile -d '' -t args <"$f"; } 2>/dev/null || continue
     (( ${#args[@]} > 0 )) || continue
+    # An idle host can have a long-lived bash -c script *mentioning* npm
+    # tests (e.g. "... && (npm run check:v5:incidents) ..."). Only the npm
+    # process itself, including npm's rewritten argv[0], is a busy signal.
     cmd=" ${args[*]} "
-    if [[ "$cmd" =~ [[:space:]/]npm(-cli\.js)?[[:space:]]+(test|run[[:space:]]+(test|check:v5)[^[:space:]]*)[[:space:]] ]]; then
+    if [[ "${args[0]##*/}" == node || "${args[0]##*/}" == nodejs ]]; then
+      local i=1
+      while [[ "${args[i]:-}" == --* && "${args[i]}" != --eval && "${args[i]}" != --print ]]; do
+        i=$((i + 1))
+      done
+      cmd=" ${args[*]:i} "
+    fi
+    if [[ "$cmd" =~ ^[[:space:]]([^[:space:]]*/)?npm(-cli\.js)?[[:space:]]+(test|run[[:space:]]+(test|check:v5)[^[:space:]]*)[[:space:]] ]]; then
       reasons+=("pid$pid:${BASH_REMATCH[0]//[[:space:]]/ }")
     fi
   done

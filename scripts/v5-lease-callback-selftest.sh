@@ -201,7 +201,21 @@ for strategy in notice verify; do
   fi
 done
 echo busy >"$T/mode"
-deliver_outbox
+# The real worker must attempt verification before PR network I/O. Simulate
+# a long CI lookup by making that action due again inside the same tick.
+(
+  WORKER_LOCK="$T/run/worker.lock"; LEASE_LIVE_LINK="$T/absent-live"
+  OC_V5_LEASE_EVIDENCE=off; AR_BLOCK_DISPATCH=1
+  flush_task_spool() { :; }; prewarm_idle_tick() { :; }
+  resolve_pr_leases() {
+    [[ "$(q "SELECT count(*) FROM outbox WHERE status='pending' AND last_error='in_flight'
+      AND unixepoch(next_attempt_at)-unixepoch('now') BETWEEN 1 AND 15;")" == 1 ]] || exit 51
+    due
+    echo injected >"$T/mode"
+  }
+  main
+)
+echo busy >"$T/mode"
 eq "$(q "SELECT count(*) FROM outbox WHERE status='pending' AND last_error='in_flight' AND attempts=0")" 1 "only explicit verification wakes"
 q "UPDATE outbox SET created_at=datetime('now','-90 minutes') WHERE status='pending'"
 due; deliver_outbox

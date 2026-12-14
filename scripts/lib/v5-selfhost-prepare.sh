@@ -134,6 +134,12 @@ selfhost_prepare_candidate() { # <sha>; default deploy and standalone prepare sh
   # Validate after waiting for the artifact lock and before deleting any receipt:
   # a delayed request for an old SHA must not invalidate a newer ready candidate.
   selfhost_prepare_assert_tip "$sha"
+  # A manual prepare can seal a receipt between worker admission and this lock.
+  # Only the regular train or an explicit prepare may replace such evidence.
+  if [[ "${MODE:-}" == prepare && "${OC_V5_SELFHOST_DRAIN_PREPARE:-0}" == 1 ]] &&
+     compgen -G "$SELFHOST_PREPARED_ROOT/*.json" >/dev/null; then
+    die "drain prepare deferred: sealed receipt already present"
+  fi
   selfhost_prepared_state prune "$sha" || die "cannot invalidate stale prepared receipts"
   selfhost_prepare_identity "$sha"
   if [[ -e "$SELFHOST_PREPARED_ROOT/$sha.json" ]]; then
@@ -191,6 +197,9 @@ cmd_prepare() {
   [[ -n "$LEASE_TARGET_SHA" ]] || die "--prepare requires --target-sha"
   PLATFORM_FROM_HEAD=1
   selfhost_prepare_assert_tip "$LEASE_TARGET_SHA"
+  if declare -F resolve_selfhost_deploy_lane >/dev/null 2>&1; then
+    resolve_selfhost_deploy_lane "$LEASE_TARGET_SHA"
+  fi
   if declare -F v5_selfhost_load_runtime_image_pin_for_commit >/dev/null 2>&1; then
     v5_selfhost_load_runtime_image_pin_for_commit "$LEASE_TARGET_SHA"
   fi

@@ -11,7 +11,7 @@ source "$SCRIPT_DIR/v5-lease-lib.sh"
 source "$SCRIPT_DIR/v5-selfhost-remote-relay-lib.sh"
 source "$SCRIPT_DIR/lib/v5-selfhost-release-policy.sh"
 source "$SCRIPT_DIR/lib/v5-selfhost-flip-capacity.sh"
-source <(awk '/^worker_capacity_hold\(\)|^dispatch_train\(\)/ {p=1} p{print} /^}/{p=0}' "$SCRIPT_DIR/v5-lease-worker.sh")
+source <(awk '/^worker_capacity_hold\(\)|^worker_drain_unit\(\)|^worker_prepare_during_drain\(\)|^dispatch_train\(\)/ {p=1} p{print} /^}/{p=0}' "$SCRIPT_DIR/v5-lease-worker.sh")
 MASTER_LIVE_LINK="$t/live"
 LEASE_LIVE_LINK="$MASTER_LIVE_LINK"
 mkdir -p "$MASTER_LIVE_LINK/deploy/v5-selfhost"
@@ -20,8 +20,12 @@ touch "$t"/remote-relay-{A,B}.sock
 ln -s remote-relay-A.sock "$t/active"
 echo '{"activeSlot":"A","instanceId":"original","migrated":true}' > "$t/state"
 DRY=0
+unset INVOCATION_ID
 declare -A states=([egress@A.service]=active [egress@A.socket]=active [remote-relay@A.service]=active)
 systemctl() {
+  if [[ "$1 $2" == "is-active --quiet" && "$3" == oc-v5-drain-prepare-*.service ]]; then
+    [[ -e "$t/prepare-running" ]]; return
+  fi
   [[ "$1" == show ]] || { echo "mutation $*" >>"$t/bad"; return 1; }
   local key="${2#openclaude-v5-selfhost-}"
   printf 'LoadState=loaded\nActiveState=%s\nJob=%s\n' "${states[$key]:-inactive}" "${JOB:-}"
@@ -109,8 +113,51 @@ dispatch_train
 [[ "$(lease_sql "SELECT count(*) FROM event WHERE event='capacity-held' AND detail='draining';")" == 1 ]]
 [[ "$(lease_sql "SELECT count(*) FROM release_notice_v1 WHERE phase='blocked';")" == 1 ]]
 [[ "$(lease_sql 'SELECT count(*) FROM outbox;')" == 0 ]]
-states[remote-relay@B.service]=inactive
 [[ ! -e "$t/df-called" ]]
+# A long, proved drain can do P4 build work, never a deploy. Only the
+# transient service boundary is substituted; exercise real dispatch+SQL.
+(
+  lease_sql ".backup '$t/drain.db'"
+  LEASE_DB="$t/drain.db"
+  INVOCATION_ID=fixture
+  LEASE_BRANCH=feat/v5-aurora-rewrite
+  systemd-run() {
+    [[ ! -e "/proc/$BASHPID/fd/8" ]] || exit 31
+    flock -xn "$LEASE_DEPLOY_LOCK" true || exit 32
+    printf '%s\n' "$*" >>"$t/prepare-calls"
+  }
+  git() { [[ "$*" != *" diff --quiet "* || "${DRIFT:-0}" == 0 ]]; }
+  free_kb=12000000
+  dispatch_train
+  [[ ! -f "$t/prepare-calls" ]]
+  lease_sql "UPDATE event SET created_at='2020-01-01T00:00:00Z' WHERE event='capacity-held';"
+  free_kb=7835112 worker_prepare_during_drain "$sha" full
+  DRIFT=1 worker_prepare_during_drain "$sha" full
+  DRY=1 worker_prepare_during_drain "$sha" full
+  touch "$t/recovery"
+  dispatch_train
+  rm "$t/recovery"
+  touch "$OC_V5_SELFHOST_PREPARED_ROOT/reserved.json"
+  worker_prepare_during_drain "$sha" full
+  rm "$OC_V5_SELFHOST_PREPARED_ROOT/reserved.json"
+  [[ ! -f "$t/prepare-calls" ]]
+  # A previous drain is not evidence of continuous waiting after a fence.
+  dispatch_train
+  [[ ! -f "$t/prepare-calls" ]]
+  lease_sql "UPDATE event SET created_at='2020-01-01T00:00:00Z' WHERE event='capacity-held';"
+  dispatch_train
+  worker_prepare_during_drain "$sha" full
+  touch "$t/prepare-running"
+  test_tip="$(printf 'b%.0s' {1..40})" dispatch_train
+  [[ "$(wc -l <"$t/prepare-calls")" == 1 ]]
+  grep -qF -- "--setenv=OC_V5_SELFHOST_DRAIN_PREPARE=1" "$t/prepare-calls"
+  grep -qF -- " $DEPLOY_BIN --prepare --target-sha=$sha --lane=full" "$t/prepare-calls"
+  [[ "$(lease_sql "SELECT count(*) FROM event WHERE event='drain-prepare' AND subject_id='$sha';")" == 1 ]]
+  [[ "$(lease_sql "SELECT count(*) FROM train;")" == 0 && ! -e "$t/prewarm" && ! -e "$t/bad" ]]
+  [[ "$(lease_sql "SELECT status FROM lease WHERE id='ride';")" == registered ]]
+  echo 'capacity overlap: one independent pinned preparation; no checkout, train or live write'
+)
+states[remote-relay@B.service]=inactive
 # Replay 1845. Multiple ticks and a moving remote tip must not create
 # train-failed, consume the subscription, or turn old evidence into a hit.
 dispatch_train

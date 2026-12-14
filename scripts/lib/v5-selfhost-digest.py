@@ -4,7 +4,6 @@
 Keep the shared runtime/commercial implementation untouched. Never print a
 digest until every directory, regular file and symlink has been read.
 """
-from concurrent.futures import ThreadPoolExecutor
 import hashlib
 import json
 import os
@@ -52,8 +51,10 @@ def digest_tree(root):
     root = os.fsencode(root)
     # Retain the old TSV round trip, even for unusual symlink targets containing
     # tabs/newlines. sort -t TAB -k1,1 uses the entire line to break equal keys.
-    with ThreadPoolExecutor(max_workers=min(8, os.cpu_count() or 1)) as pool:
-        rows = b''.join(pool.map(lambda item: hash_row(root, item), file_rows(root)))
+    # Warm release trees are dominated by tiny files. Submitting a Future
+    # per inode costs more CPU and wall time than the reads. Stream in one
+    # pass; retain the exact same row format, global sort and error semantics.
+    rows = b''.join(hash_row(root, item) for item in file_rows(root))
     lines = rows.split(b'\n')[:-1]
     lines.sort(key=lambda line: (line.split(b'\t', 1)[0], line))
     digest = hashlib.sha256()

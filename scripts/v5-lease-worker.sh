@@ -5,6 +5,7 @@
 #   1 单例 flock(双 worker 防线)
 #   2 train 对账:非终态 train 无活 executor → 按 survivor 证据结算 / recovery_required
 #   2b autorecover(OCV5-420):recovery_required / manual-recovery / 看护停用 → 自动恢复,不等人
+#   2c 优先结算已上线 ride 并投递至多 4 条成功回调；告警仍等 PR 查账/过时清理。
 #   3 过期:granted 超 ack/heartbeat 且执行器确认退出 → revoked;ride 超 6h → 面板告警(不过期)
 #   4 结算:live committed sha ⊇ want_sha → satisfied(同事务写 outbox)
 #   5 发车:仅剩余 ride、无 open train、锁可取 → 固定 target_sha 起一班 deploy(锁 fd 继承给执行器)
@@ -1187,6 +1188,71 @@ COMMIT;
 SQL
 }
 
+# OCV5-1292: only the official systemd worker may overlap a *proved* drain
+# with P4. This is not a train: no checkout, live mutation, ride consumption,
+# lock inheritance or cutover permission. Keep one named unit per deploy lock.
+worker_drain_unit() {
+  printf 'oc-v5-drain-prepare-%s.service' "$(printf '%s' "$LEASE_DEPLOY_LOCK" | sha256sum | cut -c1-16)"
+}
+
+worker_prepare_during_drain() { # <tip> <lane>; caller has already released fd 8
+  local tip="$1" lane="$2" unit claimed receipts consume=0
+  [[ "$DRY" == 0 && -n "${INVOCATION_ID:-}" && "$tip" =~ ^[a-f0-9]{40}$ &&
+     "$LEASE_BRANCH" == feat/v5-aurora-rewrite && "$DEPLOY_BIN" == "$LEASE_REPO_ROOT/scripts/deploy-v5-selfhost.sh" &&
+     ( "$lane" == fast || "$lane" == full ) ]] || return 0
+  receipts="${OC_V5_SELFHOST_PREPARED_ROOT:-/var/lib/openclaude-v5-selfhost/prepared}"
+  # Never let speculation evict a sealed candidate, including another SHA.
+  [[ ! -L "$receipts" ]] && ! compgen -G "$receipts/*.json" >/dev/null || return 0
+  unit="$(worker_drain_unit)" || return 1
+  systemctl is-active --quiet "$unit" && return 0
+  # Allow a short drain to complete; don't rebuild serially for moving tips.
+  # Stale/failed hints are harmless: the real train still owns every gate.
+  [[ "$(lease_sql "SELECT EXISTS(SELECT 1 FROM event e JOIN lease l ON l.id=e.subject_id
+    WHERE e.event='capacity-held' AND e.detail='draining' AND l.status='registered'
+    AND l.resource='deploy:selfhost' AND l.mode='ride' AND unixepoch(e.created_at)<=unixepoch('now')-30
+    AND e.seq=(SELECT MAX(h.seq) FROM event h WHERE h.subject_id=l.id AND h.event='capacity-held'))
+    AND NOT EXISTS(SELECT 1 FROM event WHERE event='drain-prepare' AND subject_id='$tip');")" == 1 ]] || return 0
+  git -C "$LEASE_REPO_ROOT" diff --quiet "$tip" -- scripts/deploy-v5-selfhost.sh \
+    scripts/v5-selfhost-master-release-lib.sh scripts/v5-runtime-release-lib.sh scripts/lib || return 0
+  # Same L0 disk floor, under the same short lock as the normal worker filter.
+  # Probe again after reacquisition: a stale 75 must never override a fence.
+  (
+    exec 8>"$LEASE_DEPLOY_LOCK" || exit 1
+    flock -n 8 || exit 1
+    source "$SCRIPT_DIR/v5-selfhost-remote-relay-lib.sh" || exit 1
+    source "$SCRIPT_DIR/lib/v5-selfhost-flip-capacity.sh" || exit 1
+    MASTER_LIVE_LINK="$LEASE_LIVE_LINK"
+    local rc=0
+    selfhost_flip_capacity || rc=$?
+    [[ "$rc" == 75 ]] || exit 1
+    selfhost_build_space "$tip" || exit 1
+  ) || return 0
+  # Reserve once before launch, even if systemd is unavailable or we crash.
+  claimed="$(lease_tx <<SQL
+.bail on
+BEGIN IMMEDIATE;
+INSERT INTO event(subject_id,event,actor,detail,created_at)
+ SELECT '$tip','drain-prepare','worker:$$','$lane','$(lease_now)'
+ WHERE NOT EXISTS(SELECT 1 FROM event WHERE event='drain-prepare' AND subject_id='$tip')
+ AND NOT EXISTS(SELECT 1 FROM train WHERE resource='deploy:selfhost' AND status NOT IN ('committed','failed'))
+ AND NOT EXISTS(SELECT 1 FROM lease WHERE resource='deploy:selfhost' AND status='granted')
+ AND EXISTS(SELECT 1 FROM lease WHERE resource='deploy:selfhost' AND status='registered' AND mode='ride');
+SELECT changes();
+COMMIT;
+SQL
+)" || return 1
+  [[ "$claimed" == 1 ]] || return 0
+  [[ "$lane" != full ]] || consume=1
+  systemd-run --quiet --collect --unit="$unit" --property=Nice=10 --property=CPUWeight=20 \
+    --property=IOWeight=20 --property=KillMode=mixed --property=TimeoutStopSec=35min \
+    --property=RuntimeMaxSec=35min --setenv=HOME=/root \
+    --setenv=PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin \
+    --setenv=OC_V5_SELFHOST_DRAIN_PREPARE=1 \
+    --setenv=OC_V5_SELFHOST_LANE="$lane" --setenv=V5_SELFHOST_GATE_RECEIPT_CONSUME="$consume" \
+    "$DEPLOY_BIN" --prepare --target-sha="$tip" --lane="$lane" </dev/null || return 1
+  wlog "drain: preparing ${tip:0:12} without checkout or flip; rides stay registered"
+}
+
 dispatch_train() {
   lease_release_policy_held && { wlog "unresolved release policy blocks dispatch"; return 0; }
   if declare -F worker_governor_blocks_dispatch >/dev/null 2>&1 && worker_governor_blocks_dispatch; then
@@ -1200,6 +1266,11 @@ dispatch_train() {
   [[ -n "$(lease_sql "SELECT id FROM lease WHERE resource='$RESOURCE' AND status='granted' LIMIT 1;")" ]] && { wlog "有 granted drive,不发车"; return 0; }
   lease_deploy_process_running && { wlog "外部 deploy 进程在跑,不发车"; return 0; }
   lease_in_cutover_grace && { wlog "cutover grace 窗口,不发车"; return 0; }
+  if [[ -n "${INVOCATION_ID:-}" && "$DRY" == 0 ]] && declare -F worker_drain_unit >/dev/null &&
+     systemctl is-active --quiet "$(worker_drain_unit)"; then
+    wlog "drain prepare active; defer checkout until sealed"
+    return 0
+  fi
 
   git -C "$LEASE_REPO_ROOT" fetch -q origin "$LEASE_BRANCH" 2>/dev/null || true
   tip="$(lease_remote_tip)" || { wlog "读不到 origin tip"; return 0; }
@@ -1306,6 +1377,9 @@ SQL
       worker_capacity_hold "$capacity_rc" || wlog "capacity hold receipt unavailable"
       exec 8>&-
       wlog "capacity hold rc=$capacity_rc tip=${tip:0:12}; keep registered rides, no train"
+      if [[ "$capacity_rc" == 75 ]] && declare -F worker_prepare_during_drain >/dev/null; then
+        worker_prepare_during_drain "$tip" "$TRAIN_LANE" || wlog "drain prepare unavailable; keep ordinary train path"
+      fi
       return 0
     fi
   fi
@@ -1442,12 +1516,26 @@ task_cli() {
 }
 
 deliver_outbox() {
-  lease_expire_stale_pending_alerts "" 0
-  local rows id tid kind tkind target body attempts
-  rows="$(lease_sql "SELECT id FROM outbox WHERE status='pending' AND next_attempt_at <= strftime('%Y-%m-%dT%H:%M:%SZ','now') ORDER BY created_at LIMIT 20;")"
+  local rows id tid kind tkind target body attempts filter="" limit=20 phase="${1:-}"
+  if [[ "${1:-}" == ready-session ]]; then
+    # Only immutable completion actions. Do not replay PR alerts before rechecking CI.
+    filter="AND kind='satisfied' AND target_kind='session'"
+    limit=4
+  else
+    lease_expire_stale_pending_alerts "" 0
+    if [[ "${1:-}" == remaining ]]; then
+      shift
+      limit=$((20 - $#))
+      for id in "$@"; do filter+=" AND id<>'$(lease_q "$id")'"; done
+    fi
+  fi
+  rows="$(lease_sql "SELECT id FROM outbox WHERE status='pending' $filter AND next_attempt_at <= strftime('%Y-%m-%dT%H:%M:%SZ','now') ORDER BY created_at LIMIT $limit;")"
   [[ -n "$rows" ]] || return 0
   while read -r id; do
     [[ -n "$id" ]] || continue
+    if [[ "$phase" == ready-session ]]; then
+      early_ids+=("$id")
+    fi
     IFS=$'\t' read -r tid kind tkind target attempts < <(lease_sql -separator $'\t' "SELECT transport_id,kind,target_kind,target,attempts FROM outbox WHERE id='$(lease_q "$id")';")
     body="$(lease_sql "SELECT body FROM outbox WHERE id='$(lease_q "$id")';")"
     # 会话投递截止：显式降级面板，给面板独立投递窗口；不能直接无声 expired。
@@ -1536,9 +1624,10 @@ BEGIN IMMEDIATE; UPDATE outbox SET status='delivered', delivered_at='$(lease_now
 SQL
       wlog "outbox $id → session $sid injected" ;;
     200:in_flight)
-      # 会话在飞:不计 attempts,60s 后再试,直到 deadline
+      # Never interrupt an active turn. Retry on the next ordinary 30s tick,
+      # not after two or three ticks. The per-tick exclusion also covers slow CI.
       lease_tx <<SQL || true
-BEGIN IMMEDIATE; UPDATE outbox SET next_attempt_at=strftime('%Y-%m-%dT%H:%M:%SZ','now','+60 seconds'), last_error='in_flight' WHERE id='$(lease_q "$id")' AND status='pending' AND target_kind='session'; COMMIT;
+BEGIN IMMEDIATE; UPDATE outbox SET next_attempt_at=strftime('%Y-%m-%dT%H:%M:%SZ','now','+15 seconds'), last_error='in_flight' WHERE id='$(lease_q "$id")' AND status='pending' AND target_kind='session'; COMMIT;
 SQL
       ;;
     200:gone)
@@ -1625,6 +1714,13 @@ main() {
   reconcile_trains
   # 未决恢复只挡同资源发车；结算、投递和 PR 查账照常。
   autorecover_tick || wlog "autorecover tick 异常(下 tick 重试)"
+  # The PR resolver can spend its full network budget on unrelated PRs.
+  # Settle before it, with exactly the same survivor/policy checks and CAS.
+  local -a early_ids=()
+  if [[ "$(lease_sql "SELECT 1 FROM lease WHERE resource='$RESOURCE' AND status='registered' LIMIT 1;")" == 1 ]]; then
+    settle_rides
+  fi
+  deliver_outbox ready-session
   resolve_pr_leases || wlog "resolve_pr_leases 异常(下 tick 重试)"
   expire_and_alert
   settle_rides
@@ -1637,7 +1733,7 @@ main() {
   else
     wlog "recovery pending: hold dispatch until reconciliation"
   fi
-  deliver_outbox
+  deliver_outbox remaining "${early_ids[@]}"
   flush_task_spool
   prewarm_idle_tick || wlog "预热调度失败(不影响列车/投递)"
 }
