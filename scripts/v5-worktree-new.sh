@@ -30,6 +30,10 @@ Options:
   --branch NAME         新分支名(默认 feat/v5-<name>)
   --path PATH           worktree 路径(默认 <base-dir>/openclaude-v5-<name>)
   --fresh               不复用,在新 worktree 里 npm ci
+  默认仅复用已验证的同级工作树声明快照；未命中按需运行 tsc --build。
+  可在独立工作树显式执行完整冷编译并发布快照（不会读写 donor 产物）：
+    node --max-old-space-size=4608 scripts/lib/build-v5-worktree-tsc-seed.mjs publish
+  建树后仍须运行原类型检查；快照不构成验证结果。
   --heal PATH           拆整棵 donor 软链、把 @openclaude/* 自指回本树
   --self-check PATH     只跑工作区自指断言(不改树)
   --report              列出重复 node_modules 磁盘占用;绝不删除
@@ -180,33 +184,11 @@ assert_workspace_self_point() {
 }
 
 install_tsc_cache() {
-  local donor="$1" wt="$2" head="$3"
-  local donor_head src dest
-  donor_head="$(git -C "$donor" rev-parse HEAD)"
-
-  if [[ "$donor_head" != "$head" ]]; then
-    echo "  · tsc 缓存跳过:donor HEAD=${donor_head:0:12} ≠ worktree HEAD=${head:0:12}(防跨 commit 污染)"
-    return 0
-  fi
-
-  local copied=0
-  while IFS= read -r src; do
-    dest="$wt/${src#"$donor"/}"
-    mkdir -p "$(dirname "$dest")"
-    rm -rf "$dest"
-    cp -a "$src" "$dest"
-    copied=$((copied + 1))
-  done < <(find "$donor/packages" -type d -name node_modules -prune -o \
-            \( \( -type d -name dist-types \) -o \( -type f -name tsconfig.tsbuildinfo \) \) \
-            -print -prune 2>/dev/null || true)
-
-  if [[ "$copied" -gt 0 ]]; then
-    # Only the worktree consumes this copy. A second rsync into a shared
-    # per-HEAD directory raced sibling writers and had no read path.
-    echo "  · tsc 增量缓存已从 donor 拷入 $copied 项(HEAD=${head:0:12}，有效性由 tsc 校验)"
-  else
-    echo "  · donor 无 tsbuildinfo/dist-types,tsc 将冷启动"
-  fi
+  # Only restore into the worktree we just created. No donor outputs and no
+  # per-HEAD writes. The explicit producer is a full, separately admitted build.
+  local wt="$1" seed
+  seed="$(realpath "$(dirname "${BASH_SOURCE[0]}")/lib/build-v5-worktree-tsc-seed.mjs")"
+  (cd "$wt" && node "$seed" restore) || die "tsc 私有缓存安装异常，拒绝交付不完整的树"
 }
 
 write_stamp() {
@@ -278,7 +260,7 @@ create_worktree() {
     assert_workspace_self_point "$path" "$donor" || die "工作区自指自检失败,拒绝交付这棵树"
     verify_bins "$path"
     echo "── 安装 tsc 增量缓存──"
-    install_tsc_cache "$donor" "$path" "$head"
+    install_tsc_cache "$path"
   fi
   write_stamp "$path" "$donor" "$method" "$head" "$base_branch" "$fresh"
   echo "✓ worktree 就绪:$path"

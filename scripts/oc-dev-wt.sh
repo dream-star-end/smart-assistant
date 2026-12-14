@@ -4,7 +4,7 @@
 # 核心特性:
 #   1. 唯一持久化裸仓对象池 (.git-bare/smart-assistant.git)，容器与宿主机双视角自动识别；
 #   2. 幂等配置 git safe.directory '*'；宿主机 root 执行时自动 chown -RP 1000:1000 (零权限报错)；
-#   3. <3s 零拷贝创建隔离工作树 + 秒级 node_modules 软链挂接 + 可选 donor .tsbuildinfo 暖态播种；
+#   3. <3s 零拷贝创建隔离工作树 + 秒级 node_modules 软链挂接 + 可选已验真私有声明播种；
 #   4. 商业专用分支防护 (严禁同步/检出/删除 feat/v5-aurora*、commercial/*、feat/commercial*、release/commercial* 等商业分支；仅精确放行单主干 feat/v5-aurora-rewrite) 与 live/donor 目录保护；
 #   5. 合入即焚 (clean) 与安全僵尸清扫 (prune: 自动保护脏树、未合入提交与近期活跃目录)。
 #
@@ -51,6 +51,7 @@ Usage:
   scripts/oc-dev-wt.sh clean <name> [--force] [--delete-branch]
   scripts/oc-dev-wt.sh prune [--older-than-days N] [--dry-run]
   scripts/oc-dev-wt.sh seed-tsc <wt-path> [--donor <dir>]
+    仅对依赖自指的工作树复用已验证快照；无证或整树软链则冷建，不拷 donor 缓存。
 
 Environment Overrides:
   OC_DEV_WT_ROOT            Override worktree parent directory
@@ -433,24 +434,18 @@ do_seed_tsc() {
   [[ "$canon_wt" != "$canon_donor" ]] || die "seed-tsc 的目标工作树与 donor 不能为同一目录: $canon_wt"
   assert_not_protected_path "$canon_wt" "$canon_donor"
 
-  local copied=0 src rel dst
-  while IFS= read -r -d '' src; do
-    rel="${src#"$canon_donor"/}"
-    if [[ "$rel" == "$src" || "$rel" == *..* ]]; then
-      continue
-    fi
-    dst="$canon_wt/$rel"
-    mkdir -p "$(dirname "$dst")"
-    cp -pf -- "$src" "$dst"
-    chmod u+w -- "$dst" 2>/dev/null || true
-    copied=$((copied + 1))
-  done < <(
-    find "$canon_donor" \( -name .git -o -name node_modules \) -prune \
-      -o -type f -name '*.tsbuildinfo' -print0 2>/dev/null
-  )
-
+  # Keep the protected-path checks above, but never copy bare build info.
+  # In particular a whole node_modules symlink can resolve another tree's
+  # workspace packages. Such a checkout cannot consume a private snapshot.
+  local lib
+  lib="$(realpath "$(dirname "${BASH_SOURCE[0]}")/lib")"
+  if [[ -L "$canon_wt/node_modules" || ! -d "$canon_wt/node_modules" ]] ||
+     ! python3 -I -B "$lib/v5-workspace-links.py" check "$canon_wt" "$canon_donor" >/dev/null; then
+    echo "  · seed-tsc: cold: 工作区依赖未自指，跳过缓存"
+    return 0
+  fi
+  (cd "$canon_wt" && node "$lib/build-v5-worktree-tsc-seed.mjs" restore) || die "seed-tsc 恢复失败"
   fix_permissions "$canon_wt"
-  echo "  · seed-tsc: 已从 $canon_donor 播种 ${copied} 个 .tsbuildinfo 缓存文件 -> $canon_wt"
 }
 
 resolve_wt_path_by_name() {

@@ -7,6 +7,7 @@ import {
   mkdirSync,
   mkdtempSync,
   readFileSync,
+  readdirSync,
   readlinkSync,
   realpathSync,
   rmSync,
@@ -72,7 +73,7 @@ function fakeDonor(): { dir: string; cleanup: () => void } {
   // 复现缺陷:相对链接。整棵 node_modules 被软链时会解析进 donor。
   mkdirSync(path.join(dir, 'node_modules/@openclaude'), { recursive: true })
   symlinkSync('../../packages/protocol', path.join(dir, 'node_modules/@openclaude/protocol'))
-  writeFileSync(path.join(dir, '.gitignore'), 'node_modules\n')
+  writeFileSync(path.join(dir, '.gitignore'), 'node_modules\ndist-types\n')
   git(['add', '.'])
   git(['commit', '-m', 'donor'])
   return { dir, cleanup: () => rmSync(dir, { recursive: true, force: true }) }
@@ -106,7 +107,8 @@ test('shared tree self-points @openclaude/* and keeps third-party on donor', () 
     assert.equal(created.status, 0, created.stderr + created.stdout)
     assert.match(created.stdout, /symlink/)
     assert.match(created.stdout, /\.bin 可用/)
-    assert.match(created.stdout, /tsc 增量缓存已从 donor 拷入/)
+    assert.match(created.stdout, /tsc cold:/)
+    assert.equal(existsSync(path.join(base, 'openclaude-v5-probe1/packages/protocol/dist-types')), false)
     assert.match(created.stdout, /自检通过/)
 
     const wt = path.join(base, 'openclaude-v5-probe1')
@@ -160,32 +162,121 @@ test('shared tree self-points @openclaude/* and keeps third-party on donor', () 
   }
 })
 
-test('parallel siblings get private seeds without touching a shared HEAD bucket', async () => {
+const seedScript = path.join(root, 'scripts/lib/build-v5-worktree-tsc-seed.mjs')
+const tsc = path.join(root, 'node_modules/typescript/bin/tsc')
+
+function project(dir: string) {
+  // The donor's ordinary output remains stale. Use the real TS API and CLI,
+  // not its --version stub, for a two-project solution and a real dependency.
+  const put = (name: string, value: unknown) => {
+    const file = path.join(dir, name)
+    mkdirSync(path.dirname(file), { recursive: true })
+    writeFileSync(file, typeof value === 'string' ? value : JSON.stringify(value))
+  }
+  symlinkSync(realpathSync(path.join(root, 'node_modules/typescript/lib')), path.join(dir, 'node_modules/typescript/lib'))
+  put('node_modules/typescript/package.json', { main: './lib/typescript.js' })
+  put('node_modules/fixture-dep/index.d.ts', 'export type Id = number\n')
+  put('tsconfig.json', { files: [], references: [{ path: 'packages/client' }] })
+  put('tsconfig.base.json', {
+    compilerOptions: {
+      composite: true, declaration: true, emitDeclarationOnly: true, strict: true,
+      moduleResolution: 'node', types: [], lib: ['es5'],
+    },
+  })
+  for (const pkg of ['protocol', 'client']) {
+    put('packages/' + pkg + '/tsconfig.json', {
+      extends: '../../tsconfig.base.json',
+      compilerOptions: { outDir: 'dist-types', tsBuildInfoFile: 'dist-types/.tsbuildinfo' },
+      include: ['src'], references: pkg === 'client' ? [{ path: '../protocol' }] : [],
+    })
+  }
+  put('packages/protocol/src/index.ts', 'import type { Id } from "fixture-dep"; export const getFenceState = (): Id => 42\n')
+  put('packages/client/package.json', { name: '@openclaude/client' })
+  put('packages/client/src/index.ts', 'import { getFenceState } from "../../protocol/src/index"; export const n: number = getFenceState()\n')
+  for (const args of [['add', '.'], ['commit', '-m', 'real solution']]) {
+    const r = spawnSync('git', args, { cwd: dir, encoding: 'utf8' })
+    assert.equal(r.status, 0, r.stderr)
+  }
+  return put
+}
+
+test('only a complete verified build seeds parallel siblings, even on the same HEAD', async () => {
   const donor = fakeDonor()
   const base = mkdtempSync(path.join(tmpdir(), 'v5-wt-seeds-'))
   const cache = path.join(base, 'legacy')
+  const env = {
+    ...process.env, OC_V5_CANONICAL: donor.dir, OC_V5_WORKTREE_BASE_DIR: base,
+    OC_V5_WORKTREE_CACHE: cache, HOME: path.join(base, 'home'),
+  }
+  const tree = (name: string) => path.join(base, 'openclaude-v5-' + name)
+  const seed = 'packages/protocol/dist-types/.tsbuildinfo'
+  const decl = 'packages/protocol/dist-types/src/index.d.ts'
+  const run = (cwd: string, ...args: string[]) => spawnSync(process.execPath, args, { cwd, env, encoding: 'utf8' })
+  const create = (name: string) => {
+    const r = sh([name, 'HEAD'], env)
+    assert.equal(r.status, 0, r.stdout + r.stderr)
+    return tree(name)
+  }
   try {
-    const seed = 'packages/protocol/dist-types/.tsbuildinfo'
-    const deps = 'packages/protocol/node_modules/local/dist-types'
-    mkdirSync(path.join(donor.dir, deps), { recursive: true })
-    writeFileSync(path.join(donor.dir, deps, '.tsbuildinfo'), 'third-party')
-    const env = {
-      ...process.env, OC_V5_CANONICAL: donor.dir, OC_V5_WORKTREE_BASE_DIR: base,
-      OC_V5_WORKTREE_CACHE: cache,
-    }
+    const put = project(donor.dir)
+    put('packages/protocol/node_modules/local/dist-types/.tsbuildinfo', 'third-party')
+    const producer = create('producer')
+    assert.equal(existsSync(path.join(producer, seed)), false, 'uncertified donor output')
+    const publish = () => run(producer, seedScript, 'publish')
+    const first = publish()
+    assert.equal(first.status, 0, first.stdout + first.stderr)
+    assert.equal(existsSync(path.join(producer, seed)), false, 'publisher does not write to checkout')
+    const vault = path.join(env.HOME, '.cache/oc-v5-worktree-tsc-v1')
+    const slot = path.join(vault, readdirSync(vault).find(f => f.endsWith('.gz'))!)
+    const bytes = readFileSync(slot)
+    writeFileSync(slot + '.tmp', bytes.subarray(0, 100))
     const results = await Promise.allSettled(['left', 'right'].map(name =>
       promisify(execFile)('bash', [runner, name, 'HEAD'], { env })))
     for (const result of results) {
       if (result.status === 'rejected') throw result.reason
-      assert.match(result.value.stdout, /从 donor 拷入 1 项/)
+      assert.match(result.value.stdout, /verified private seed: 2 packages/)
     }
     assert.equal(existsSync(cache), false)
-    const left = path.join(base, 'openclaude-v5-left', seed)
-    const right = path.join(base, 'openclaude-v5-right', seed)
-    writeFileSync(left, 'changed')
-    for (const f of [right, path.join(donor.dir, seed)]) {
-      assert.equal(readFileSync(f, 'utf8'), '{"version":"fake"}\n')
+    const left = tree('left'), right = tree('right')
+    for (const wt of [left, right]) {
+      assert.match(readFileSync(path.join(wt, decl), 'utf8'), /getFenceState/)
+      assert.ok(existsSync(path.join(wt, 'packages/client/dist-types/.tsbuildinfo')))
+      assert.equal(run(wt, tsc, '--build').status, 0)
     }
+    const prior = readFileSync(path.join(right, seed))
+    writeFileSync(path.join(left, seed), 'changed')
+    assert.deepEqual(readFileSync(path.join(right, seed)), prior)
+    assert.equal(readFileSync(path.join(donor.dir, seed), 'utf8'), '{"version":"fake"}' + '\n')
+    writeFileSync(path.join(right, decl), 'developer data')
+    assert.notEqual(run(right, seedScript, 'restore').status, 0)
+    assert.equal(readFileSync(path.join(right, decl), 'utf8'), 'developer data')
+
+    const cold = () => {
+      const r = run(producer, seedScript, 'restore')
+      assert.equal(r.status, 0, r.stderr)
+      assert.match(r.stdout, /cold:/)
+      assert.equal(existsSync(path.join(producer, seed)), false)
+    }
+    writeFileSync(slot, bytes.subarray(0, 100))
+    cold()
+    writeFileSync(slot, bytes)
+    for (const f of ['tsconfig.base.json', 'packages/client/tsconfig.json', 'node_modules/fixture-dep/index.d.ts']) {
+      const p = path.join(producer, f)
+      const old = readFileSync(p)
+      try {
+        writeFileSync(p, old.toString() + '\n')
+        cold()
+      } finally { writeFileSync(p, old) }
+    }
+    writeFileSync(path.join(producer, 'packages/protocol/src/new.ts'), 'export const bad: number = "oops"\n')
+    cold()
+    const failed = publish()
+    assert.notEqual(failed.status, 0)
+    assert.match(failed.stdout + failed.stderr, /TS2322/)
+    assert.deepEqual(readFileSync(slot), bytes, 'no partial or failed publication')
+    const real = run(producer, tsc, '--build')
+    assert.notEqual(real.status, 0)
+    assert.match(real.stdout, /TS2322/)
   } finally {
     rmSync(base, { recursive: true, force: true })
     donor.cleanup()
