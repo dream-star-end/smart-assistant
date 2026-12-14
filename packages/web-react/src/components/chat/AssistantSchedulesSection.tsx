@@ -1,194 +1,273 @@
 import type { AssistantScheduleItem } from '@openclaude/protocol/browser'
 import { ChevronDown, Clock } from 'lucide-react'
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import {
   deleteAssistantSchedule,
   fetchAssistantSchedules,
   patchAssistantSchedule,
 } from '../../lib/assistantMode'
+import { buildSchedule, CRON_TZ, cronHuman, WEEKDAY_OPTIONS } from '../../lib/cron'
 import type { AuthSession } from '../../lib/types'
 import { cn } from '../../lib/utils'
+import { Input } from '../ui/Input'
+import { Select } from '../ui/Select'
 import { useToast } from '../ui/Toast'
 
 const controlBtn =
-  'oc-btn-tactile inline-flex min-h-11 min-w-11 items-center justify-center rounded-lg px-2.5 text-meta font-medium outline-none hover:bg-hover focus-visible:ring-2 focus-visible:ring-ring sm:min-h-8 [@media(hover:none)]:min-h-11'
+  'oc-btn-tactile inline-flex min-h-11 min-w-11 items-center justify-center rounded-lg px-2.5 text-meta font-medium outline-none hover:bg-hover focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-55 sm:min-h-8 [@media(hover:none)]:min-h-11'
 
-const WEEKDAY_LABELS: Readonly<Record<string, string>> = {
-  '0': '周日',
-  '1': '周一',
-  '2': '周二',
-  '3': '周三',
-  '4': '周四',
-  '5': '周五',
-  '6': '周六',
-  '7': '周日',
+const runLabels = { ok: '成功', error: '失败', silent: '静默' }
+const runTime = new Intl.DateTimeFormat('zh-CN', {
+  timeZone: CRON_TZ,
+  year: 'numeric',
+  month: '2-digit',
+  day: '2-digit',
+  hour: '2-digit',
+  minute: '2-digit',
+  hourCycle: 'h23',
+})
+
+function formatRun(ms: number | undefined, fallback: string) {
+  return ms !== undefined && Number.isFinite(new Date(ms).getTime()) ? runTime.format(ms) : fallback
 }
 
-function pad2(value: number): string {
-  return String(value).padStart(2, '0')
+const cycles = [
+  { value: '*', label: '每天' },
+  { value: '1-5', label: '工作日' },
+  { value: '0,6', label: '周末' },
+  ...WEEKDAY_OPTIONS.map(({ value, label }) => ({ value: String(value), label: `每${label}` })),
+]
+
+function fixedTime(schedule: string) {
+  const parts = schedule.trim().split(/\s+/)
+  const [minute, hour, day, month, weekday] = parts
+  if (parts.length !== 5 || !/^\d{1,2}$/.test(minute) || !/^\d{1,2}$/.test(hour)) return null
+  if (+minute > 59 || +hour > 23) return null
+  const time = `${hour.padStart(2, '0')}:${minute.padStart(2, '0')}`
+  const cycle = day === '*' && month === '*' && cycles.find((c) => c.value === weekday)
+  return { time, cycle, suffix: parts.slice(2).join(' ') }
 }
 
 export function formatScheduleSummary(schedule: string): string {
   const raw = schedule.trim()
-  if (!raw) return ''
-  const parts = raw.split(/\s+/)
-  if (parts.length !== 5) return raw
-  const [min, hour, dom, mon, dow] = parts as [string, string, string, string, string]
-
-  const stepMin = /^\*\/(\d+)$/.exec(min)
-  if (stepMin && hour === '*' && dom === '*' && mon === '*' && dow === '*') {
-    return `每 ${stepMin[1]} 分钟`
-  }
-
-  const stepHour = /^\*\/(\d+)$/.exec(hour)
-  if (min === '0' && stepHour && dom === '*' && mon === '*' && dow === '*') {
-    return `每 ${stepHour[1]} 小时`
-  }
-
-  if (/^\d{1,2}$/.test(min) && /^\d{1,2}$/.test(hour)) {
-    const mm = Number(min)
-    const hh = Number(hour)
-    if (mm >= 0 && mm <= 59 && hh >= 0 && hh <= 23) {
-      const time = `${pad2(hh)}:${pad2(mm)}`
-      if (dom === '*' && mon === '*') {
-        if (dow === '*') return `每天 ${time}`
-        if (dow === '1-5') return `工作日 ${time}`
-        if (dow === '0,6' || dow === '6,0') return `周末 ${time}`
-        const weekday = WEEKDAY_LABELS[dow]
-        if (weekday) return `每${weekday} ${time}`
-      }
-      if (/^\d{1,2}$/.test(dom) && mon === '*' && dow === '*') {
-        return `每月 ${Number(dom)} 日 ${time}`
-      }
-      if (/^\d{1,2}$/.test(dom) && /^\d{1,2}$/.test(mon) && dow === '*') {
-        return `${Number(mon)}月${Number(dom)}日 ${time}`
-      }
-    }
-  }
-
-  return raw
+  const fixed = fixedTime(raw)
+  if (fixed?.cycle) return `${fixed.cycle.label} ${fixed.time}`
+  if (fixed?.suffix === '* * 6,0') return `周末 ${fixed.time}`
+  if (fixed?.suffix === '* * 7') return `每周日 ${fixed.time}`
+  const human = cronHuman(raw)
+  return human === raw ? '自定义时间' : human
 }
 
-export type AssistantSchedulesSectionProps = {
-  auth: AuthSession
+function initialOnceTime(item: AssistantScheduleItem) {
+  const ms = item.nextRunAt
+  if (ms == null || !Number.isFinite(new Date(ms).getTime())) return ''
+  // datetime-local represents a wall clock; use the same UTC+8 as the schedule.
+  return new Date(ms + 8 * 3_600_000).toISOString().slice(0, 16)
+}
+
+function ScheduleEditor({
+  item,
+  busy,
+  onSave,
+  onCancel,
+}: {
+  item: AssistantScheduleItem
+  busy: boolean
+  onSave: (schedule: string) => void
+  onCancel: () => void
+}) {
+  const fixed = fixedTime(item.schedule)
+  const [cycle, setCycle] = useState(fixed?.cycle ? fixed.cycle.value : fixed ? 'keep' : '')
+  const [time, setTime] = useState(() =>
+    item.oneshot ? initialOnceTime(item) : (fixed?.time ?? ''),
+  )
+  const [error, setError] = useState('')
+  const save = () => {
+    try {
+      if (item.oneshot) {
+        onSave(buildSchedule('once', { at: `${time}+08:00` }).schedule)
+        return
+      }
+      if (!cycle) throw new Error('请选择新的重复周期')
+      const { schedule } = buildSchedule('daily', { time })
+      const suffix = cycle === 'keep' && fixed ? fixed.suffix : `* * ${cycle}`
+      onSave(schedule.replace(/\* \* \*$/, suffix))
+    } catch (err) {
+      setError(err instanceof Error ? err.message : '请检查提醒时间')
+    }
+  }
+  return (
+    <form
+      className="space-y-2"
+      onSubmit={(event) => {
+        event.preventDefault()
+        event.stopPropagation()
+        save()
+      }}
+    >
+      <div className="flex flex-wrap items-center gap-2">
+        {!item.oneshot && (
+          <Select
+            data-product-control
+            aria-label="重复周期"
+            className="min-w-0 flex-1 basis-28"
+            placeholder="选择新周期"
+            disabled={busy}
+            value={cycle}
+            options={
+              fixed && !fixed.cycle ? [{ value: 'keep', label: '保留原周期' }, ...cycles] : cycles
+            }
+            onValueChange={(value) => {
+              setCycle(value)
+              setError('')
+            }}
+          />
+        )}
+        <Input
+          data-product-control
+          aria-label="提醒时间（北京时间）"
+          data-testid={`assistant-schedule-time-${item.id}`}
+          type={item.oneshot ? 'datetime-local' : 'time'}
+          className="min-h-11 min-w-0 flex-1 basis-32 sm:min-h-10"
+          disabled={busy}
+          required
+          value={time}
+          onChange={(event) => {
+            setTime(event.target.value)
+            setError('')
+          }}
+        />
+      </div>
+      {error && (
+        <p role="alert" className="text-meta text-danger">
+          {error}
+        </p>
+      )}
+      <div className="flex flex-wrap items-center justify-end gap-1">
+        <button
+          type="button"
+          data-product-control
+          disabled={busy}
+          className={controlBtn}
+          onClick={onCancel}
+        >
+          取消
+        </button>
+        <button
+          type="submit"
+          data-product-control
+          disabled={busy}
+          className={cn(controlBtn, 'bg-accent text-accent-fg hover:bg-accent/90')}
+        >
+          {busy ? '保存中…' : '保存时间'}
+        </button>
+      </div>
+    </form>
+  )
+}
+
+export type AssistantSchedulesSectionProps = { auth: AuthSession }
+
+type Action = 'toggle' | 'edit' | 'delete'
+const errors = {
+  toggle: '未能更新提醒状态，请重试',
+  edit: '未能修改提醒时间，请重试',
+  delete: '未能删除该提醒，请重试',
 }
 
 export function AssistantSchedulesSection({ auth }: AssistantSchedulesSectionProps) {
-  const toast = useToast()
   const epoch = auth.snapshot().epoch
+  // Two independent AuthSession instances can both be at epoch zero.
+  const [session, setSession] = useState({ auth, generation: 0 })
+  if (session.auth !== auth) {
+    setSession({ auth, generation: session.generation + 1 })
+    return null
+  }
+  return <Schedules key={`${session.generation}:${epoch}`} auth={auth} epoch={epoch} />
+}
+
+function Schedules({ auth, epoch }: AssistantSchedulesSectionProps & { epoch: number }) {
+  const toast = useToast()
   const [open, setOpen] = useState(false)
-  const [items, setItems] = useState<AssistantScheduleItem[]>([])
-  const [loaded, setLoaded] = useState(false)
-  const [loading, setLoading] = useState(false)
+  const [items, setItems] = useState<AssistantScheduleItem[] | null>(null)
   const [loadFailed, setLoadFailed] = useState(false)
   const [reloadNonce, setReloadNonce] = useState(0)
-  const [busyById, setBusyById] = useState<Record<string, 'toggle' | 'delete'>>({})
+  const [active, setActive] = useState<{ id: string; mode: 'edit' | 'delete' } | null>(null)
+  const [busy, setBusy] = useState<{ id: string; mode: Action } | null>(null)
   const [actionError, setActionError] = useState<string | null>(null)
+  const owner = useRef<AuthSession | null>(null)
+  const writing = useRef(false)
 
   useEffect(() => {
-    void epoch
-    setItems([])
-    setLoaded(false)
-    setLoading(false)
-    setLoadFailed(false)
-    setBusyById({})
-    setActionError(null)
-  }, [epoch])
+    owner.current = auth
+    return () => {
+      owner.current = null
+    }
+  }, [auth])
 
   useEffect(() => {
     void reloadNonce
-    if (!open || loaded) return
+    // If reopened mid-write, wait until the write settles before reading back.
+    if (!open || items !== null || busy) return
     let cancelled = false
-    setLoading(true)
-    setLoadFailed(false)
     void fetchAssistantSchedules(auth)
       .then((res) => {
         if (cancelled || auth.snapshot().epoch !== epoch) return
-        if (!res?.ok || !Array.isArray(res.items)) {
-          setLoadFailed(true)
-          setLoading(false)
-          return
-        }
-        setItems([...res.items])
-        setLoaded(true)
-        setLoading(false)
+        if (!res?.ok || !Array.isArray(res.items)) setLoadFailed(true)
+        else setItems([...res.items])
       })
       .catch(() => {
-        if (cancelled || auth.snapshot().epoch !== epoch) return
-        setLoadFailed(true)
-        setLoading(false)
+        if (!cancelled && auth.snapshot().epoch === epoch) setLoadFailed(true)
       })
     return () => {
       cancelled = true
     }
-  }, [auth, epoch, loaded, open, reloadNonce])
+  }, [auth, epoch, items, open, reloadNonce, busy])
 
-  const setBusy = (id: string, mode: 'toggle' | 'delete' | null) => {
-    setBusyById((cur) => {
-      if (mode === null) {
-        const next = { ...cur }
-        delete next[id]
-        return next
-      }
-      return { ...cur, [id]: mode }
-    })
+  const resetAction = () => {
+    setActive(null)
+    setActionError(null)
   }
 
-  const handleToggle = async (item: AssistantScheduleItem) => {
-    if (busyById[item.id]) return
-    const nextEnabled = !item.enabled
+  const mutate = async (item: AssistantScheduleItem, mode: Action, schedule?: string) => {
+    const current = () => owner.current === auth && auth.snapshot().epoch === epoch
+    if (!current() || writing.current) return
+    writing.current = true
     setActionError(null)
-    setBusy(item.id, 'toggle')
-    setItems((cur) => cur.map((it) => (it.id === item.id ? { ...it, enabled: nextEnabled } : it)))
+    setBusy({ id: item.id, mode })
+    const replace = (updated: AssistantScheduleItem) =>
+      setItems((cur) => cur?.map((row) => (row.id === item.id ? updated : row)) ?? null)
+    if (mode === 'toggle') replace({ ...item, enabled: !item.enabled })
     try {
-      const res = await patchAssistantSchedule(auth, item.id, { enabled: nextEnabled })
-      if (auth.snapshot().epoch !== epoch) return
-      if (!res?.ok) {
-        setItems((cur) =>
-          cur.map((it) => (it.id === item.id ? { ...it, enabled: item.enabled } : it)),
-        )
-        setActionError('未能更新提醒状态，请重试')
-        toast('未能更新提醒状态，请重试', 'error')
-      } else if (res.item) {
-        const updated = res.item
-        setItems((cur) => cur.map((it) => (it.id === item.id ? updated : it)))
+      const res =
+        mode === 'delete'
+          ? await deleteAssistantSchedule(auth, item.id)
+          : await patchAssistantSchedule(
+              auth,
+              item.id,
+              mode === 'toggle' ? { enabled: !item.enabled } : { schedule },
+            )
+      if (!current()) return
+      if (!res?.ok) throw new Error()
+      if (mode === 'delete') {
+        setItems((cur) => cur?.filter((row) => row.id !== item.id) ?? null)
+      } else if (res.item?.id === item.id) {
+        replace(res.item)
+      } else {
+        setItems(null)
       }
+      resetAction()
     } catch {
-      if (auth.snapshot().epoch !== epoch) return
-      setItems((cur) =>
-        cur.map((it) => (it.id === item.id ? { ...it, enabled: item.enabled } : it)),
-      )
-      setActionError('未能更新提醒状态，请重试')
-      toast('未能更新提醒状态，请重试', 'error')
+      if (!current()) return
+      if (mode === 'toggle') replace(item)
+      if (mode === 'delete') setActive(null)
+      setActionError(errors[mode])
+      toast(errors[mode], 'error')
     } finally {
-      if (auth.snapshot().epoch === epoch) setBusy(item.id, null)
-    }
-  }
-
-  const handleDelete = async (item: AssistantScheduleItem, index: number) => {
-    if (busyById[item.id]) return
-    setActionError(null)
-    setBusy(item.id, 'delete')
-    setItems((cur) => cur.filter((it) => it.id !== item.id))
-    const rollback = () => {
-      setItems((cur) => {
-        if (cur.some((it) => it.id === item.id)) return cur
-        const next = [...cur]
-        next.splice(Math.min(index, next.length), 0, item)
-        return next
-      })
-      setActionError('未能删除该提醒，请重试')
-      toast('未能删除该提醒，请重试', 'error')
-    }
-    try {
-      const res = await deleteAssistantSchedule(auth, item.id)
-      if (auth.snapshot().epoch !== epoch) return
-      if (!res?.ok) rollback()
-    } catch {
-      if (auth.snapshot().epoch !== epoch) return
-      rollback()
-    } finally {
-      if (auth.snapshot().epoch === epoch) setBusy(item.id, null)
+      if (current()) {
+        writing.current = false
+        setBusy(null)
+      }
     }
   }
 
@@ -200,12 +279,17 @@ export function AssistantSchedulesSection({ auth }: AssistantSchedulesSectionPro
         data-testid="assistant-schedules-toggle"
         aria-expanded={open}
         className="oc-btn-tactile flex min-h-11 w-full items-center justify-between gap-2 rounded-xl border border-border/60 bg-hover/50 px-3 py-1.5 text-meta font-medium text-fg outline-none hover:bg-hover focus-visible:ring-2 focus-visible:ring-ring sm:min-h-8 [@media(hover:none)]:min-h-11"
-        onClick={() => setOpen((v) => !v)}
+        onClick={() => {
+          resetAction()
+          setLoadFailed(false)
+          setItems(null)
+          setOpen((v) => !v)
+        }}
       >
         <span className="flex min-w-0 items-center gap-1.5">
           <Clock aria-hidden size={14} className="shrink-0 text-muted" />
           <span className="truncate">已安排的提醒与简报</span>
-          {loaded && items.length > 0 && (
+          {items && items.length > 0 && (
             <span className="shrink-0 rounded-full bg-hover px-2 py-0.5 text-caption font-medium tabular-nums text-muted">
               {items.length}
             </span>
@@ -223,14 +307,18 @@ export function AssistantSchedulesSection({ auth }: AssistantSchedulesSectionPro
           data-testid="assistant-schedules-panel"
           className="oc-surface-recessed space-y-2 rounded-xl p-3"
         >
+          {items && items.length > 0 && (
+            <p className="text-caption text-muted">以下时间均为北京时间</p>
+          )}
           {actionError && (
-            <output data-testid="assistant-schedules-error" className="block text-caption text-danger">
+            <output
+              data-testid="assistant-schedules-error"
+              className="block text-caption text-danger"
+            >
               {actionError}
             </output>
           )}
-          {loading && !loaded ? (
-            <p className="text-meta text-muted">正在读取提醒与简报…</p>
-          ) : loadFailed && !loaded ? (
+          {loadFailed ? (
             <div className="flex items-center justify-between gap-2 text-meta text-danger">
               <span>暂时无法读取提醒列表</span>
               <button
@@ -238,19 +326,25 @@ export function AssistantSchedulesSection({ auth }: AssistantSchedulesSectionPro
                 data-product-control
                 data-testid="assistant-schedules-retry"
                 className={controlBtn}
-                onClick={() => setReloadNonce((n) => n + 1)}
+                onClick={() => {
+                  setLoadFailed(false)
+                  setReloadNonce((n) => n + 1)
+                }}
               >
                 重试
               </button>
             </div>
+          ) : !items ? (
+            <p className="text-meta text-muted">正在读取提醒与简报…</p>
           ) : items.length === 0 ? (
             <p data-testid="assistant-schedules-empty" className="text-meta text-muted">
               暂无定时提醒或周期简报，直接告诉我即可安排
             </p>
           ) : (
-            <ul className="divide-y divide-border">
-              {items.map((item, index) => {
-                const busy = busyById[item.id]
+            <ul className="divide-y divide-border" aria-label="已安排的提醒与简报（北京时间）">
+              {items.map((item) => {
+                const mode = active?.id === item.id ? active.mode : null
+                const saving = busy?.id === item.id ? busy.mode : null
                 const summary = formatScheduleSummary(item.schedule)
                 return (
                   <li
@@ -276,39 +370,101 @@ export function AssistantSchedulesSection({ auth }: AssistantSchedulesSectionPro
                         data-testid={`assistant-schedule-status-${item.id}`}
                         className={cn(
                           'shrink-0 rounded-full px-2 py-0.5 text-caption font-medium',
-                          item.enabled
-                            ? 'bg-success-soft/70 text-success'
-                            : 'bg-hover text-muted',
+                          item.enabled ? 'bg-success-soft/70 text-success' : 'bg-hover text-muted',
                         )}
                       >
                         {item.enabled ? '启用中' : '已暂停'}
                       </span>
                     </div>
-                    <div className="flex flex-wrap items-center justify-end gap-1">
-                      <button
-                        type="button"
-                        data-product-control
-                        data-testid={`assistant-schedule-toggle-${item.id}`}
-                        disabled={Boolean(busy)}
-                        className={cn(
-                          controlBtn,
-                          item.enabled ? 'text-muted hover:text-fg' : 'text-accent',
+                    <div className="space-y-0.5 text-meta tabular-nums text-muted">
+                      <p>
+                        上次：{formatRun(item.lastRunAt, item.lastStatus ? '时间未知' : '暂无记录')}
+                        {item.lastStatus && (
+                          <span className={cn(item.lastStatus === 'error' && 'text-danger')}>
+                            {' '}
+                            · {runLabels[item.lastStatus]}
+                          </span>
                         )}
-                        onClick={() => void handleToggle(item)}
-                      >
-                        {busy === 'toggle' ? '处理中…' : item.enabled ? '暂停' : '恢复'}
-                      </button>
-                      <button
-                        type="button"
-                        data-product-control
-                        data-testid={`assistant-schedule-delete-${item.id}`}
-                        disabled={Boolean(busy)}
-                        className={cn(controlBtn, 'text-muted hover:text-danger')}
-                        onClick={() => void handleDelete(item, index)}
-                      >
-                        {busy === 'delete' ? '删除中…' : '删除'}
-                      </button>
+                      </p>
+                      <p>下次：{item.enabled ? formatRun(item.nextRunAt, '暂无时间') : '已暂停'}</p>
+                      <p>去向：{item.isOriginSession ? '原对话' : '独立后台会话'}</p>
                     </div>
+                    {mode === 'edit' ? (
+                      <ScheduleEditor
+                        item={item}
+                        busy={Boolean(busy)}
+                        onCancel={resetAction}
+                        onSave={(schedule) => void mutate(item, 'edit', schedule)}
+                      />
+                    ) : mode === 'delete' ? (
+                      <div className="flex flex-wrap items-center justify-end gap-1">
+                        <span className="mr-auto text-meta text-fg">删除后无法恢复</span>
+                        <button
+                          type="button"
+                          data-product-control
+                          disabled={Boolean(busy)}
+                          className={controlBtn}
+                          onClick={resetAction}
+                        >
+                          取消
+                        </button>
+                        <button
+                          type="button"
+                          data-product-control
+                          data-testid={`assistant-schedule-confirm-delete-${item.id}`}
+                          disabled={Boolean(busy)}
+                          className={cn(controlBtn, 'bg-danger text-danger-fg hover:bg-danger/90')}
+                          onClick={() => void mutate(item, 'delete')}
+                        >
+                          {saving === 'delete' ? '删除中…' : '确认删除'}
+                        </button>
+                      </div>
+                    ) : (
+                      <div className="flex flex-wrap items-center justify-end gap-1">
+                        <button
+                          type="button"
+                          data-product-control
+                          data-testid={`assistant-schedule-edit-${item.id}`}
+                          disabled={Boolean(busy)}
+                          className={cn(controlBtn, 'text-accent')}
+                          onClick={() => {
+                            setActionError(null)
+                            setActive({ id: item.id, mode: 'edit' })
+                          }}
+                        >
+                          改时间
+                        </button>
+                        <button
+                          type="button"
+                          data-product-control
+                          data-testid={`assistant-schedule-toggle-${item.id}`}
+                          disabled={Boolean(busy)}
+                          className={cn(
+                            controlBtn,
+                            item.enabled ? 'text-muted hover:text-fg' : 'text-accent',
+                          )}
+                          onClick={() => {
+                            resetAction()
+                            void mutate(item, 'toggle')
+                          }}
+                        >
+                          {saving === 'toggle' ? '处理中…' : item.enabled ? '暂停' : '恢复'}
+                        </button>
+                        <button
+                          type="button"
+                          data-product-control
+                          data-testid={`assistant-schedule-delete-${item.id}`}
+                          disabled={Boolean(busy)}
+                          className={cn(controlBtn, 'text-muted hover:text-danger')}
+                          onClick={() => {
+                            setActionError(null)
+                            setActive({ id: item.id, mode: 'delete' })
+                          }}
+                        >
+                          删除
+                        </button>
+                      </div>
+                    )}
                   </li>
                 )
               })}

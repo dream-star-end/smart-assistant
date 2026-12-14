@@ -157,8 +157,8 @@ function resolveOrchestratorHint(
           ? '该任务预计耗时较长且额度消耗较高，需先向用户说明并征得确认。'
           : '该操作存在潜在高风险，需先向用户说明风险并征得确认。'
   return isBudget
-    ? `【待用户确认高耗任务预算】${rawReason} 请立即用简洁清晰的中文告知用户该任务耗时与额度消耗较高，提醒其可直接确认继续或改用轻量快速执行；在用户明确确认后，重新调用 assistant_dispatch_async 并传入 confirmed: true。`
-    : `【待用户确认高危操作】${rawReason} 请立即用简洁清晰的中文向用户说明风险与影响并征得明确同意；在用户确认后，重新调用 assistant_dispatch_async 并传入 confirmed: true。`
+    ? `【待用户确认高耗任务预算】${rawReason} 请立即用简洁清晰的中文告知用户该任务耗时与额度消耗较高，提醒其可直接确认继续或改用轻量快速执行；请用户点原确认卡，勿重新派发或代为确认。`
+    : `【待用户确认高危操作】${rawReason} 请立即用简洁清晰的中文向用户说明风险与影响并征得明确同意；仅由用户点原确认卡，禁止代为确认或重派。`
 }
 
 function formatGatewayErrorDetail(
@@ -244,6 +244,7 @@ export async function handleAssistantDispatchAsync(
 
   const confirmedNorm = optionalBoolean(args?.confirmed, 'confirmed')
   if (!confirmedNorm.ok) return toolError(confirmedNorm.error)
+  if (confirmedNorm.value) return toolError('请用户操作原确认卡，不得重派。')
 
   const opNorm = deriveAssistantOperationId({
     explicitOperationId: args?.operationId,
@@ -267,7 +268,6 @@ export async function handleAssistantDispatchAsync(
       ...(effortNorm.value ? { effort: effortNorm.value } : {}),
       ...(execModeNorm.value ? { execMode: execModeNorm.value } : {}),
       ...(notifyNorm.value ? { notifyPolicy: notifyNorm.value } : {}),
-      ...(confirmedNorm.value !== undefined ? { confirmed: confirmedNorm.value } : {}),
       ...(s.ctx.sessionKey ? { parentSessionKey: s.ctx.sessionKey } : {}),
     },
     orchestratorHint: REPLY_IMMEDIATELY_HINT,

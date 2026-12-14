@@ -19,6 +19,7 @@ import {
   normalizeCronEffortField,
   normalizeCronModelField,
 } from './cronModelPolicy.js'
+import { ASSISTANT_DUTY_PREFIX } from './cronTypes.js'
 import { listCronDeliverChannels } from './cronChannels.js'
 import {
   deriveFixedBoardProjectId,
@@ -660,7 +661,7 @@ export async function handleCronApi(
   if (!this.cron) return this.sendError(res, 503, 'cron not initialized')
   if (req.method === 'GET') {
     const url = new URL(req.url ?? '/', `http://${req.headers.host ?? 'localhost'}`)
-    let jobs = filterUserVisibleByAgentField(await this.cron.listJobsWithMeta())
+    let jobs = filterUserVisibleByAgentField(await this.cron.listJobsWithMeta()).filter(j => !j.id.startsWith(ASSISTANT_DUTY_PREFIX))
     const boardRaw = url.searchParams.get('boardProjectId')
     if (boardRaw && boardRaw !== 'all') {
       jobs = await filterCronJobsForBoard(jobs, boardRaw, this.cronProjectPorts())
@@ -733,6 +734,7 @@ export async function handleCronItem(
   res: ServerResponse,
   id: string,
 ): Promise<void> {
+  if (id.startsWith(ASSISTANT_DUTY_PREFIX)) return this.sendError(res, 404, 'cron job not found')
   if (!this.cron) return this.sendError(res, 503, 'cron not initialized')
   if (req.method === 'DELETE') {
     const existing = (await this.cron.listJobsWithMeta()).find((job) => job.id === id)
@@ -821,6 +823,7 @@ export async function handleCronRun(
   id: string,
 ): Promise<void> {
   if (req.method !== 'POST') return this.sendError(res, 405, 'method not allowed')
+  if (id.startsWith(ASSISTANT_DUTY_PREFIX)) return this.sendError(res, 404, 'cron job not found')
   if (!this.cron) return this.sendError(res, 503, 'cron not initialized')
   const result = await this.cron.runJobNow(id)
   if (!result.ok) {
@@ -837,6 +840,7 @@ export async function handleCronRuns(
   id: string,
 ): Promise<void> {
   if (req.method !== 'GET') return this.sendError(res, 405, 'method not allowed')
+  if (id.startsWith(ASSISTANT_DUTY_PREFIX)) return this.sendError(res, 404, 'cron job not found')
   if (!this.cron) return this.sendError(res, 503, 'cron not initialized')
   const url = new URL(req.url ?? '/', `http://${req.headers.host ?? 'localhost'}`)
   const limitRaw = Number(url.searchParams.get('limit') ?? '20')

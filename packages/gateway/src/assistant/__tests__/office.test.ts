@@ -1,0 +1,159 @@
+import assert from 'node:assert/strict'
+import { test, type TestContext } from 'node:test'
+import type { CronJobWithMeta } from '../../cronCrud.js'
+import { withDutyEvidence } from '../../cronDutyContext.js'
+import { cronMatches, deriveCronIndexPayload } from '../../cronExpr.js'
+import type { CronRunRecord } from '../../cronTypes.js'
+import { openTaskboardDb } from '../../taskboard/db/index.js'
+import { updateSettings } from '../../taskboard/db/settings.js'
+import { AssistantCallbackInbox } from '../callbackInbox.js'
+import { AssistantOffice } from '../office.js'
+import { isAssistantUserScheduleJob } from '../schedules.js'
+
+function setup(t: TestContext) {
+  const db = openTaskboardDb(':memory:')
+  const inbox = new AssistantCallbackInbox(':memory:')
+  const uid = '3'
+  inbox.setPrimarySession({ userId: uid, agentId: 'main', sessionId: 'web-assistant-office', title: '助理' })
+  const jobs: CronJobWithMeta[] = []
+  const runs: CronRunRecord[] = []
+  const wakes: string[] = []
+  const errors: unknown[] = []
+  const counters = { now: Date.UTC(2026, 11, 14, 15, 59), reconciled: 0, healthy: true }
+  const create = () => new AssistantOffice({
+    uid, inbox, db: () => db, now: () => counters.now, wake: id => wakes.push(id),
+    warn: error => errors.push(error), output: async () => '核验完成'.repeat(200),
+    reconcile: () => { counters.reconciled++ }, healthy: () => counters.healthy,
+    clock: () => ({
+      async listJobsWithMeta() { return jobs },
+      async listJobRuns(id) { return runs.filter(r => r.jobId === id) },
+      async addJob(job) { jobs.push(job) },
+      async updateJob(id, patch) {
+        const job = jobs.find(j => j.id === id)
+        if (!job) return false
+        Object.assign(job, patch)
+        return true
+      },
+      async removeJob(id) {
+        const i = jobs.findIndex(j => j.id === id)
+        return i < 0 ? false : Boolean(jobs.splice(i, 1).length)
+      },
+    }),
+  })
+  const office = create()
+  db.prepare("INSERT INTO tb_project(id,key,name,created_at,updated_at) VALUES('project','AA','演示',1,1)").run()
+  const add = (id: string, status: string, reason?: string, due?: number) => {
+    db.prepare(`INSERT INTO tb_ticket(id,identifier,project_id,title,status,priority,blocked_reason,due_date,
+      type,reporter,source,created_at,updated_at) VALUES (?,?,'project',?,?,'P1',?,?,'task','me','user',1,1)`)
+      .run(id, id, id, status, reason ?? null, due ?? null)
+  }
+  t.after(() => { office.stop(); inbox.close(); db.close(); assert.deepEqual(errors, []) })
+  return { db, inbox, jobs, runs, wakes, create, office, add, uid, counters }
+}
+
+test('offline inspections batch changes once, preserve held/blocked work and honor board and assistant stops across restart', async t => {
+  const { db, inbox, uid, add, office, create, wakes, counters } = setup(t)
+  add('A', 'ready')
+  add('B', 'blocked', '等待依赖')
+  add('C', 'blocked', '用户明确暂停', 1)
+  add('D', 'waiting_human')
+  add('E', 'backlog')
+  add('F', 'ready', undefined, counters.now + 86_401_000)
+  db.exec("INSERT INTO tb_ticket_relation VALUES('r','A','B','blocks',1)")
+  const first = await office.handle(uid)
+  assert.equal(first.board, 'available')
+  assert.deepEqual(first.counts, { ready: 2, running: 0, blocked: 2, waiting_human: 1, held: 1 })
+  assert.equal(first.focus[0].identifier, 'D')
+  assert.equal(wakes.length, 0)
+  db.exec("UPDATE tb_ticket SET status='done' WHERE id='A'")
+  counters.now += 120_000
+  await Promise.all([office.tick(), office.tick()])
+  assert.equal(counters.reconciled, 1)
+  assert.equal(wakes.length, 1)
+  const report = inbox.callbackForJob(uid, wakes[0])!
+  assert.equal(report.notifyPolicy, 'quiet_pill')
+  assert.match(String(report.payload.output), /前置已完成/)
+  assert.match(String(report.payload.output), /一天内到期/)
+  assert.doesNotMatch(String(report.payload.output), /C ·|D ·/)
+  assert.equal(db.prepare("SELECT count(*) n FROM tb_ticket WHERE status='blocked'").pluck().get(), 2)
+  office.stop()
+  const restarted = create()
+  t.after(() => restarted.stop())
+  await restarted.tick()
+  assert.equal(wakes.length, 1)
+  await restarted.handle(uid, { action: 'watch', enabled: false })
+  add('G', 'waiting_human')
+  updateSettings(db, { patrolPaused: true })
+  await restarted.tick()
+  const paused = await restarted.handle(uid)
+  assert.equal(paused.nextCheckAt, null)
+  assert.equal(paused.board, 'paused')
+  assert.equal(wakes.length, 1)
+  await restarted.handle(uid, { action: 'watch', enabled: true })
+  assert.equal(wakes.length, 1, 'resume starts with a fresh baseline')
+})
+
+test('explicit duties use the real wake-index contract; no double create, no cross-owner control, receipts survive restart', async t => {
+  const { inbox, uid, office, create, jobs, runs, wakes, counters } = setup(t)
+  const request = { action: 'create', goal: '跟进交付', hours: 6, projectId: 'project' }
+  await assert.rejects(office.handle('4', request), /OWNER_REQUIRED/)
+  await assert.rejects(office.handle(uid, { ...request, hours: 1 }), /INVALID_DUTY/)
+  await assert.rejects(office.handle(uid, { ...request, projectId: 'wrong' }), /PROJECT_UNAVAILABLE/)
+  const created = await Promise.allSettled([office.handle(uid, request), office.handle(uid, request)])
+  assert.deepEqual(created.map(r => r.status), ['fulfilled', 'rejected'])
+  assert.equal(jobs.length, 1)
+  const job = jobs[0]
+  assert.equal(job.projectMode, 'fixed')
+  assert.equal(job.resume, 'isolated')
+  assert.equal(job.deliver, 'local')
+  assert.equal(job.sourceUserId, uid)
+  assert.equal(isAssistantUserScheduleJob(job), false)
+  assert.match(job.prompt, /不重复执行/)
+  const expected = new Date(new Date(counters.now + 120_000).toLocaleString('en-US', {
+    timeZone: process.env.TZ || 'Asia/Shanghai',
+  }))
+  assert.equal(cronMatches(job.schedule, expected), true)
+  assert.equal(Array.from({ length: 24 }, (_, h) => {
+    expected.setHours(h)
+    return cronMatches(job.schedule, expected)
+  }).filter(Boolean).length, 4)
+  assert.equal(deriveCronIndexPayload({ jobs }, new Date(counters.now)).enabledCount, 1)
+  jobs.push({ ...job, id: 'oc-assistant-duty-foreign', sourceUserId: '7' }, { ...job, id: 'ordinary' })
+  await assert.rejects(office.handle(uid, { action: 'remove', id: 'oc-assistant-duty-foreign' }), /NOT_FOUND/)
+  const run = { jobId: job.id, trigger: 'scheduled' as const, startedAt: counters.now, durationMs: 10 }
+  runs.push(
+    { ...run, id: '3', status: 'succeeded', outputFile: `${job.id}-report.txt`, finishedAt: counters.now + 30 },
+    { ...run, id: '2', status: 'failed', error: '未能连接', finishedAt: counters.now + 20 },
+    { ...run, id: '1', status: 'silent', finishedAt: counters.now + 10 },
+  )
+  const context = await withDutyEvidence(job, async () => [
+    { ...runs[0], jobId: 'foreign', summary: '外部职责' },
+    { ...runs[0], startedAt: counters.now - 1, summary: '旧职责' },
+    runs[2], runs[1],
+  ])
+  assert.match(context, /未能连接/)
+  assert.doesNotMatch(context, /外部职责|旧职责/)
+  assert.ok(context.endsWith(job.prompt))
+  assert.equal(await withDutyEvidence(jobs[2], async () => { throw new Error('unexpected') }), job.prompt)
+  job.lastRunFinishedAt = new Date(counters.now + 30).toISOString()
+  await office.tick()
+  assert.equal(wakes.length, 2)
+  assert.equal(inbox.callbackForJob(uid, wakes[0])?.payload.error, '未能连接')
+  assert.equal(inbox.callbackForJob(uid, wakes[1])?.payload.output, '核验完成'.repeat(200))
+  office.stop()
+  const next = create()
+  t.after(() => next.stop())
+  await next.tick()
+  assert.equal(wakes.length, 2)
+  counters.healthy = false
+  const result = await next.handle(uid, { action: 'pauseAll' })
+  assert.equal(result.scheduler, 'unavailable')
+  assert.equal(result.watching, false)
+  assert.equal(result.duties.length, 1)
+  assert.deepEqual(jobs.map(j => j.enabled), [false, true, true])
+  await next.handle(uid, { action: 'resume', id: job.id })
+  assert.equal(job.enabled, true)
+  await next.handle(uid, { action: 'remove', id: job.id })
+  assert.equal(jobs.length, 2)
+  assert.equal(inbox.countUnread(uid), 2)
+})

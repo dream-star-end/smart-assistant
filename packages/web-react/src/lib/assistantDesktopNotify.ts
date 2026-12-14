@@ -7,6 +7,8 @@ const MAX_SEEN_KEYS = 200
 let cachedPrefsByEpoch: { epoch: number; prefs: AssistantPreferences } | null = null
 
 export function cacheAssistantPreferencesForEpoch(epoch: number, prefs: AssistantPreferences): void {
+  // A slow GET must not undo a more recent preference change (e.g. opt-out).
+  if (cachedPrefsByEpoch?.epoch === epoch && cachedPrefsByEpoch.prefs.updatedAt > prefs.updatedAt) return
   cachedPrefsByEpoch = { epoch, prefs }
 }
 
@@ -52,42 +54,53 @@ export function isNotifiableInflightReason(
 }
 
 export function canTriggerAssistantDesktopNotify(frame: AssistantInflightWire | null): boolean {
-  if (!frame || !isNotifiableInflightReason(frame.reason)) return false
+  if (!frame?.jobId?.trim() || !isNotifiableInflightReason(frame.reason)) return false
   if (typeof document === 'undefined' || document.visibilityState !== 'hidden') return false
   if (typeof Notification === 'undefined' || Notification.permission !== 'granted') return false
   return true
 }
 
-function resolveTaskTitle(
+function resolveTask(
   frame: AssistantInflightWire,
   items?: readonly AssistantInflightItem[],
-): string {
+): AssistantInflightItem | undefined {
   const targetId = frame.jobId?.trim()
-  if (!targetId || !items?.length) return ''
-  const matched = items.find(
-    (item) => item.jobId === targetId || item.confirmationId === targetId || item.id === targetId,
-  )
-  return matched?.title?.trim().split('\n', 1)[0]?.trim() ?? ''
+  if (!targetId || !items?.length) return
+  // A confirmation hint contains a confirmationId, not the worker's jobId.
+  let latest: AssistantInflightItem | undefined
+  for (const item of items) {
+    const id = frame.reason === 'confirmation' ? item.confirmationId : item.jobId
+    if ((id ?? item.id) !== targetId) continue
+    if (!latest || item.updatedAt > latest.updatedAt) latest = item
+  }
+  return latest
 }
 
 export function buildAssistantDesktopNotificationContent(
   frame: AssistantInflightWire,
   items?: readonly AssistantInflightItem[],
-): { title: string; body: string } {
-  const taskTitle = resolveTaskTitle(frame, items)
+): { title: string; body: string } | null {
+  const item = resolveTask(frame, items)
+  if (!item || (item.notifyPolicy && item.notifyPolicy !== 'immediate')) return null
+  const taskTitle = item.title?.trim().split('\n', 1)[0]?.trim()
+  const subject = taskTitle ? `「${taskTitle}」` : '后台任务'
   if (frame.reason === 'confirmation') {
+    if (item.state !== 'needs_user') return null
     return {
       title: '个人助理 · 待你确认',
-      body: taskTitle
-        ? `「${taskTitle}」需要你确认后继续`
-        : '有一项后台任务需要你确认后继续',
+      body: `${subject}需要你确认后继续`,
     }
   }
-  return {
-    title: '个人助理 · 任务已完成',
-    body: taskTitle
-      ? `「${taskTitle}」已处理完成，点此回来查看`
-      : '后台安排的任务已有新进展，点此回来查看',
+  if (frame.reason !== 'callback' || item.unread === false) return null
+  switch (item.state) {
+    case 'completed':
+      return { title: '个人助理 · 任务已完成', body: `${subject}已处理完成，点此回来查看` }
+    case 'failed':
+      return { title: '个人助理 · 任务失败', body: `${subject}执行失败，点此查看原因` }
+    case 'cancelled':
+      return { title: '个人助理 · 任务已取消', body: `${subject}已取消` }
+    default:
+      return null
   }
 }
 
@@ -117,17 +130,18 @@ export function createAssistantDesktopNotifier(): AssistantDesktopNotifier {
       if (!prefs.desktopNotificationsEnabled) return false
       if (isWithinAssistantQuietHours(prefs, opts?.nowMs)) return false
 
-      const jobKey = frame.jobId?.trim() || String(frame.updatedAt || 'global')
-      const dedupeKey = `${jobKey}:${frame.reason}`
+      const dedupeKey = `${frame.jobId?.trim()}:${frame.reason}`
       if (seen.has(dedupeKey)) return false
-      remember(dedupeKey)
+      const content = buildAssistantDesktopNotificationContent(frame, opts?.items)
+      if (!content) return false
 
-      const { title, body } = buildAssistantDesktopNotificationContent(frame, opts?.items)
+      const { title, body } = content
       try {
         const notification = new Notification(title, {
           body,
           tag: `oc-assistant-${dedupeKey}`,
         })
+        remember(dedupeKey)
         notification.onclick = () => {
           try {
             window.focus()

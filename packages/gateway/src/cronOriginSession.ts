@@ -12,6 +12,7 @@ import {
   type JobTerminal,
 } from '@openclaude/protocol'
 
+import { cronReminderContent } from './cronTypes.js'
 import {
   ORIGIN_MESSAGE_PREVIOUSLY_FAILED_CODE,
   type CronOriginFireResult,
@@ -138,10 +139,17 @@ export function resolveCronOriginStampRequest(args: {
   }
 }
 
+const RESUME_SUFFIX = '\n\n请带着本对话已有上下文继续执行上述任务。不要只播报，要真的做完。'
+
+function resumePrefix(label?: string): string {
+  const title = label?.trim()
+  return title ? `⏰ 定时续跑「${title}」\n\n` : '⏰ 定时续跑\n\n'
+}
+
 export function buildCronOriginResumeText(job: { label?: string; prompt: string }): string {
-  const title = (job.label || '').trim()
-  const heading = title ? `⏰ 定时续跑「${title}」` : '⏰ 定时续跑'
-  return `${heading}\n\n${job.prompt}\n\n请带着本对话已有上下文继续执行上述任务。不要只播报，要真的做完。`
+  // Never append an instruction to execute the contents of a broadcast.
+  if (cronReminderContent(job.prompt) !== undefined) return job.prompt
+  return resumePrefix(job.label) + job.prompt + RESUME_SUFFIX
 }
 
 export function cronOriginIdempotencyKey(jobId: string, deliveryId: string): string {
@@ -298,6 +306,14 @@ export function resolveCronOriginInjectPayload(
       ? fallbackText
       : ''
   if (!text) return null
+  // Notifier replays carry formatted resume text, including pre-upgrade reminders.
+  // Restore the prompt for the same classification as a direct scheduler fire.
+  const prefix = envelope?.label
+    ? resumePrefix(envelope.label)
+    : /^⏰ 定时续跑(?:「[^\n]*」)?\n\n/.exec(text)?.[0]
+  const prompt = prefix && text.startsWith(prefix) && text.endsWith(RESUME_SUFFIX)
+    ? text.slice(prefix.length, -RESUME_SUFFIX.length)
+    : text
   const projectMode =
     envelope?.projectMode === 'fixed' || envelope?.projectMode === 'follow_session'
       ? envelope.projectMode
@@ -307,7 +323,7 @@ export function resolveCronOriginInjectPayload(
       id: envelope?.cronJobId || event.jobId,
       schedule: '* * * * *',
       agent: event.agentId || origin.agentId,
-      prompt: text,
+      prompt,
       resume: 'origin-session',
       sourceSessionKey: originKey,
       sourceUserId: envelope?.sourceUserId || event.callbackOriginUserId,
@@ -317,7 +333,7 @@ export function resolveCronOriginInjectPayload(
     },
     delivery: { dueMinuteKey: 0, deliveryId: event.jobId },
     override: {
-      text,
+      text: cronReminderContent(prompt) !== undefined ? prompt : text,
       clientMessageId: delegateCallbackMessageId(event.jobId, event.callbackEpoch),
       idempotencyKey: `cron-origin-notify:${event.jobId}:${event.callbackEpoch}`,
     },

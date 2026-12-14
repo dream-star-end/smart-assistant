@@ -5,6 +5,7 @@ import type {
   AssistantPreferences,
   AssistantWorkerRetryRequest,
 } from '@openclaude/protocol/browser'
+import type { AssistantInflightWire } from '@openclaude/protocol/framesTypes'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { ApiError } from '../lib/api'
 import {
@@ -115,6 +116,8 @@ export function useAssistantInflight({ enabled, auth, refreshTrigger, wsConnecte
     reschedulePoll: () => void
     bumpMutation: () => number
     getMutationVersion: () => number
+    resolving: Set<string>
+    dismissNotice: (id?: string) => void
   } | null>(null)
 
   useEffect(() => {
@@ -133,8 +136,45 @@ export function useAssistantInflight({ enabled, auth, refreshTrigger, wsConnecte
     let throttleTimer: number | undefined
     let pollTimer: number | undefined
     let wasHidden = !isPageVisible()
+    const desktopNotifier = createAssistantDesktopNotifier()
+    const resolving = new Set<string>()
+    let prefsFetchInFlight: Promise<AssistantPreferences | null> | null = null
+    // Pushes are refresh hints, not results. A pull already in flight at the time
+    // of a hint cannot confirm it. Keep distinct tasks when pushes are coalesced.
+    let pullId = 0
+    const pending = new Map<string, { frame: AssistantInflightWire; afterPull: number }>()
 
     const current = () => !disposed && owner.auth.snapshot().epoch === owner.epoch
+    const cachedPrefs = () =>
+      typeof owner.epoch === 'number' ? getCachedAssistantPreferencesForEpoch(owner.epoch) : null
+    const finishNotices = (id: number, version: number, data?: AssistantInflightResponse) => {
+      const ready = [...pending.entries()].filter(([, hint]) => hint.afterPull < id)
+      if (!ready.length) return
+      const flush = (prefs: AssistantPreferences | null) => {
+        if (!current() || id !== pullId || version !== mutationVersion) return
+        for (const [key, hint] of ready) {
+          if (pending.get(key) !== hint) continue
+          pending.delete(key)
+          if (prefs && data && !resolving.has(key)) {
+            desktopNotifier.notify(hint.frame, prefs, { items: data.items })
+          }
+        }
+      }
+      const cached = cachedPrefs()
+      if (!data || cached) {
+        flush(cached)
+        return
+      }
+      if (!prefsFetchInFlight) {
+        prefsFetchInFlight = fetchAssistantPreferences(owner.auth)
+          .then((res) => (res?.ok && res.preferences ? res.preferences : null))
+          .catch(() => null)
+          .finally(() => {
+            prefsFetchInFlight = null
+          })
+      }
+      void prefsFetchInFlight.then((prefs) => flush(cachedPrefs() ?? prefs))
+    }
     const clearTimers = () => {
       window.clearTimeout(throttleTimer)
       throttleTimer = undefined
@@ -164,6 +204,7 @@ export function useAssistantInflight({ enabled, auth, refreshTrigger, wsConnecte
       }
       clearTimers()
       busy = true
+      const id = ++pullId
       lastStart = Date.now()
       const versionAtStart = mutationVersion
       setSnapshot((prev) => ({
@@ -183,8 +224,10 @@ export function useAssistantInflight({ enabled, auth, refreshTrigger, wsConnecte
         lastRunningCount = data.runningCount
         latestDataRef.current = { owner, data }
         setSnapshot({ owner, data, failed: false, loading: false })
+        finishNotices(id, versionAtStart, data)
       } catch {
         if (current() && mutationVersion === versionAtStart) {
+          finishNotices(id, versionAtStart)
           setSnapshot((prev) => ({
             owner,
             data: prev?.owner === owner ? prev.data : undefined,
@@ -222,6 +265,7 @@ export function useAssistantInflight({ enabled, auth, refreshTrigger, wsConnecte
     const onVisibilityChange = () => {
       if (!current()) return
       if (isPageVisible()) {
+        pending.clear()
         if (wasHidden) {
           wasHidden = false
           refresh(false)
@@ -247,46 +291,41 @@ export function useAssistantInflight({ enabled, auth, refreshTrigger, wsConnecte
         return mutationVersion
       },
       getMutationVersion: () => mutationVersion,
+      resolving,
+      dismissNotice: (id) => {
+        if (id) pending.delete(id)
+        else {
+          for (const [key, hint] of pending) {
+            if (hint.frame.reason === 'callback') pending.delete(key)
+          }
+        }
+      },
     }
-    const desktopNotifier = createAssistantDesktopNotifier()
-    let prefsFetchInFlight: Promise<AssistantPreferences | null> | null = null
     if (typeof document !== 'undefined') {
       document.addEventListener('visibilitychange', onVisibilityChange)
     }
     const offPush = onAssistantInflightPush((detail) => {
       if (!current()) return
-      refresh(false)
       const frame = detail.frame
-      if (!frame || !canTriggerAssistantDesktopNotify(frame)) return
-      const emit = (prefs: AssistantPreferences) => {
-        if (!current()) return
-        const items =
-          latestDataRef.current.owner === owner ? latestDataRef.current.data?.items : undefined
-        desktopNotifier.notify(frame, prefs, { items })
+      const key = frame?.jobId?.trim()
+      if (key && frame) {
+        if (frame.reason === 'mark_read' || resolving.has(key)) pending.delete(key)
+        else if (canTriggerAssistantDesktopNotify(frame)) pending.set(key, { frame, afterPull: pullId })
+        else {
+          // A later status change for the same task invalidates the older snapshot.
+          const prev = pending.get(key)
+          if (prev) pending.set(key, { frame: prev.frame, afterPull: pullId })
+        }
       }
-      const cached =
-        typeof owner.epoch === 'number' ? getCachedAssistantPreferencesForEpoch(owner.epoch) : null
-      if (cached) {
-        emit(cached)
-        return
-      }
-      if (!prefsFetchInFlight) {
-        prefsFetchInFlight = fetchAssistantPreferences(owner.auth)
-          .then((res) => (res?.ok && res.preferences ? res.preferences : null))
-          .catch(() => null)
-          .finally(() => {
-            prefsFetchInFlight = null
-          })
-      }
-      void prefsFetchInFlight.then((prefs) => {
-        if (prefs) emit(prefs)
-      })
+      refresh(false)
     })
     refresh()
     return () => {
       disposed = true
       controller.current = null
       clearTimers()
+      pending.clear()
+      resolving.clear()
       desktopNotifier.reset()
       offPush()
       if (typeof document !== 'undefined') {
@@ -382,6 +421,9 @@ export function useAssistantInflight({ enabled, auth, refreshTrigger, wsConnecte
       if (!owner || !confirmationId || request?.owner !== owner || owner.auth.snapshot().epoch !== owner.epoch) {
         return false
       }
+      if (request.resolving.has(confirmationId)) return false
+      request.resolving.add(confirmationId)
+      request.dismissNotice(confirmationId)
       const prevData = latestDataRef.current.owner === owner ? latestDataRef.current.data : undefined
       const version = request.bumpMutation()
       if (prevData) {
@@ -418,6 +460,8 @@ export function useAssistantInflight({ enabled, auth, refreshTrigger, wsConnecte
       } catch {
         rollback()
         return false
+      } finally {
+        request.resolving.delete(confirmationId)
       }
     },
     [owner],
@@ -426,6 +470,7 @@ export function useAssistantInflight({ enabled, auth, refreshTrigger, wsConnecte
   const markRead = useCallback(async (jobId: string) => {
     const request = controller.current
     if (!owner || !jobId || request?.owner !== owner || owner.auth.snapshot().epoch !== owner.epoch) return false
+    request.dismissNotice(jobId)
     request.bumpMutation()
     setSnapshot((prev) => {
       if (!prev || prev.owner !== owner || !prev.data) return prev
@@ -448,6 +493,7 @@ export function useAssistantInflight({ enabled, auth, refreshTrigger, wsConnecte
   const markAllRead = useCallback(async () => {
     const request = controller.current
     if (!owner || request?.owner !== owner || owner.auth.snapshot().epoch !== owner.epoch) return false
+    request.dismissNotice()
     request.bumpMutation()
     setSnapshot((prev) => {
       if (!prev || prev.owner !== owner || !prev.data) return prev

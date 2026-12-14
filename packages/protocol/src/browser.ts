@@ -215,3 +215,5 @@ export type {
   RuntimeConfigWirePayload,
 } from './configContracts.js'
 export * from './assistantMode.js'
+
+export * from './assistantOffice.js'

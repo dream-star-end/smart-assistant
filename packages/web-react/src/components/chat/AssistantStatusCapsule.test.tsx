@@ -324,7 +324,7 @@ describe('个人助理微状态胶囊与欢迎态', () => {
     for (const action of actions) expect(action).toHaveAttribute('data-product-control')
     fireEvent.click(actions[3]!)
     fireEvent.click(actions[0]!)
-    expect(send).toHaveBeenCalledExactlyOnceWith(expect.stringContaining('晚餐'))
+    expect(send).toHaveBeenCalledExactlyOnceWith(expect.stringContaining('不重启暂停项'))
   })
 
   it('带 confirmationId 的高危确认项在抽屉内原地一键确认/取消，所有按钮含 data-product-control', async () => {
@@ -1057,16 +1057,25 @@ describe('个人助理微状态胶囊与欢迎态', () => {
     await act(async () => {
       fireEvent.click(within(row1).getByTestId('assistant-schedule-delete-sch-1'))
     })
+    await act(async () => {
+      fireEvent.click(within(dialog).getByTestId('assistant-schedule-confirm-delete-sch-1'))
+    })
     expect(within(dialog).getByTestId('assistant-schedule-row-sch-1')).toBeVisible()
     expect(within(dialog).getByTestId('assistant-schedules-error')).toHaveTextContent('未能删除该提醒，请重试')
 
     await act(async () => {
       fireEvent.click(within(dialog).getByTestId('assistant-schedule-delete-sch-1'))
     })
+    await act(async () => {
+      fireEvent.click(within(dialog).getByTestId('assistant-schedule-confirm-delete-sch-1'))
+    })
     expect(within(dialog).queryByTestId('assistant-schedule-row-sch-1')).toBeNull()
 
     await act(async () => {
       fireEvent.click(within(dialog).getByTestId('assistant-schedule-delete-sch-2'))
+    })
+    await act(async () => {
+      fireEvent.click(within(dialog).getByTestId('assistant-schedule-confirm-delete-sch-2'))
     })
     expect(within(dialog).getByTestId('assistant-schedules-empty')).toHaveTextContent(
       '暂无定时提醒或周期简报，直接告诉我即可安排',

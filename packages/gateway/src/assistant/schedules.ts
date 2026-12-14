@@ -11,6 +11,8 @@ import { frequencyQuotaError, validateCronSchedule } from '../cronExpr.js'
 import { parseOriginWebchatSessionKey, type CronOriginFireResult } from '../cronOriginSession.js'
 import type { CronScheduler } from '../cronScheduler.js'
 import {
+  ASSISTANT_DUTY_PREFIX,
+  cronReminderContent,
   deriveDefaultCronLabel,
   isUserInitiatedCronJob,
   type CronDeliveryContext,
@@ -32,9 +34,6 @@ const SYSTEM_SCHEDULE_ID_PREFIXES = [
   'auto-dream',
 ] as const
 
-const REMINDER_BROADCAST_PREFIX_RE =
-  /^请直接输出以下提醒内容[,，]\s*不要添加任何额外文字[:：]\s*(?:⏰\s*提醒[:：]\s*)?/
-
 export type AssistantCronHandle = Pick<CronScheduler, 'listJobsWithMeta' | 'updateJob' | 'removeJob'>
 
 export interface AssistantSchedulesPort {
@@ -51,6 +50,7 @@ export function isAssistantUserScheduleJob(
   job: Pick<CronJob, 'id' | 'agent' | 'heartbeat'>,
 ): boolean {
   if (!job || typeof job.id !== 'string' || !job.id.trim()) return false
+  if (job.id.startsWith(ASSISTANT_DUTY_PREFIX)) return false
   if (isHiddenSystemAgentId(job.agent)) return false
   if (!isUserInitiatedCronJob(job)) return false
   const lower = job.id.trim().toLowerCase()
@@ -143,7 +143,7 @@ export function createAssistantSchedulesPort(
   return {
     async list(userId) {
       const cron = getCron()
-      if (!cron) return { ok: true, items: [] }
+      if (!cron) throw new AssistantError(503, 'SCHEDULES_UNAVAILABLE')
       const jobs = await cron.listJobsWithMeta()
       const items = jobs
         .filter(j => isAssistantUserScheduleJob(j) && belongsToScheduleUser(j, userId))
@@ -190,9 +190,19 @@ export function createAssistantSchedulesPort(
 export function summarizeAssistantCronContent(
   job: Pick<CronJob, 'label' | 'prompt'>,
 ): { label: string; summary: string } {
-  const cleanPrompt = (job.prompt ?? '').trim().replace(REMINDER_BROADCAST_PREFIX_RE, '').trim()
-  const label = (job.label?.trim() || deriveDefaultCronLabel(job.prompt || '') || '定时提醒').slice(0, 100)
-  const summary = (cleanPrompt || label).slice(0, 600)
+  const reminder = cronReminderContent(job.prompt)
+  if (reminder === undefined) {
+    // POST /api/cron defaults label to a (potentially sensitive) prompt excerpt.
+    // Injection is a dispatch receipt, not evidence that execution finished.
+    const title = job.label?.replace(/\s+/g, ' ').trim() ?? ''
+    const prompt = job.prompt.replace(/\s+/g, ' ').trim()
+    const independentTitle = title && title !== deriveDefaultCronLabel(job.prompt) &&
+      !prompt.includes(title) && !title.includes(prompt)
+    const label = independentTitle ? title.slice(0, 100) : '定时任务'
+    return { label, summary: '已投递至原会话，请在会话中查看进展。' }
+  }
+  const label = (job.label?.trim() || deriveDefaultCronLabel(job.prompt) || '定时提醒').slice(0, 100)
+  const summary = (reminder || label).slice(0, 600)
   return { label, summary }
 }
 
@@ -214,10 +224,8 @@ export interface AssistantCronOriginDeliveryOptions {
 
 /**
  * Intercepts origin-session cron deliveries aimed at an assistant orchestrator session:
- * - Inside user quiet hours: captures as a silent `quiet_pill` callback + pushes
- *   `sys.assistant_inflight` (`reason: 'callback'`) without waking the main thread.
- * - Outside quiet hours: delivers normally and, if `chatAppsSyncEnabled` is on,
- *   fire-and-forget pushes a concise reminder/briefing summary to bound chat apps.
+ * Quiet hours silence broadcasts but never consume execution requests. Outside
+ * quiet hours, chat apps may receive the reminder or a task dispatch receipt.
  */
 export async function deliverAssistantCronOrigin(
   opts: AssistantCronOriginDeliveryOptions,
@@ -237,11 +245,13 @@ export async function deliverAssistantCronOrigin(
   const uid = opts.normalizeUserId ? opts.normalizeUserId(rawUid) : rawUid
   const prefs = opts.inbox.getPreferences(uid)
   const nowMs = opts.now ? opts.now() : Date.now()
-  const cronCallbackJobId = `cron-${job.id}-${delivery.dueMinuteKey}`
+  // Notifier sets dueMinuteKey=0; its deliveryId identifies the actual occurrence.
+  const cronCallbackJobId = `cron-${job.id}-${delivery.dueMinuteKey || delivery.deliveryId}`
 
   if (isWithinQuietHours(prefs, nowMs)) {
+    if (cronReminderContent(job.prompt) === undefined) return deliver()
     const { label, summary } = summarizeAssistantCronContent(job)
-    opts.inbox.enqueueCallback({
+    const { reused } = opts.inbox.enqueueCallback({
       userId: uid,
       originSessionKey: origin.sessionKey,
       jobId: cronCallbackJobId,
@@ -257,7 +267,7 @@ export async function deliverAssistantCronOrigin(
       },
     })
     try {
-      opts.emitInflightPush?.(uid, 'callback', cronCallbackJobId)
+      if (!reused) opts.emitInflightPush?.(uid, 'callback', cronCallbackJobId)
     } catch (err) {
       void err
     }

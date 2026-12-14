@@ -593,3 +593,5 @@ export type {
   AssistantWorkerSteerRequest,
   AssistantWorkerSteerResponse,
 } from './assistantMode.js'
+
+export * from './assistantOffice.js'

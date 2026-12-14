@@ -1,4 +1,3 @@
-import { randomUUID } from 'node:crypto'
 import {
   ASSISTANT_DEFAULT_MODEL_MAP,
   type AssistantConfirmationKind,
@@ -11,6 +10,7 @@ import {
 import { parseOriginWebchatSessionKey } from '../cronOriginSession.js'
 import type { AssistantRoutesIo } from '../routes/assistant.js'
 import { formatAssistantConfirmationChatAppsText } from './masterSessionsBridge.js'
+import { completeSteerHandoff } from './workerSteer.js'
 import { AssistantError, type Body } from './operations.js'
 
 export function buildConfirmationReason(decision: AssistantRouteDecision): string {
@@ -46,7 +46,10 @@ export function createPendingConfirmationOutcome(
     confirmationKind === 'budget'
       ? buildBudgetConfirmationReason(decision)
       : buildConfirmationReason(decision)
-  const confirmation = io.inbox.createConfirmation({
+  const pending = io.inbox.listPendingConfirmations(userId).find(c =>
+    c.parentSessionKey === parentKey && c.confirmationKind === confirmationKind &&
+    JSON.stringify(c.request) === JSON.stringify(persisted))
+  const confirmation = pending ?? io.inbox.createConfirmation({
     operationId,
     userId,
     parentSessionKey: parentKey,
@@ -55,13 +58,13 @@ export function createPendingConfirmationOutcome(
     confirmationKind,
     reason: confirmationReason,
   })
-  io.inbox.recordMetric({
+  if (!pending) io.inbox.recordMetric({
     userId,
     event: 'confirmations_requested',
     jobId: confirmation.confirmationId,
   })
   io.emitInflightPush?.(userId, 'confirmation', confirmation.confirmationId)
-  if (io.pushChatAppsNotification && io.inbox.getPreferences(userId).chatAppsSyncEnabled) {
+  if (!pending && io.pushChatAppsNotification && io.inbox.getPreferences(userId).chatAppsSyncEnabled) {
     try {
       io.pushChatAppsNotification(userId, {
         outboundId: `cfm-${confirmation.confirmationId}`,
@@ -81,8 +84,8 @@ export function createPendingConfirmationOutcome(
   return {
     shortCircuit: {
       ok: true as const,
-      operationId,
-      reused: false,
+      operationId: confirmation.operationId,
+      reused: Boolean(pending),
       jobId: '',
       agentId: decision.targetAgentId,
       status: 'needs_user' as const,
@@ -151,7 +154,15 @@ export async function resolvePendingConfirmation(
   }
   try {
     await verifyOwnedSession(userId, origin.peerId)
-    const dispatchOpId = io.inbox.getOperation(record.operationId) ? randomUUID() : record.operationId
+    const originalId = record.request.replacesJobId
+    if (originalId) {
+      const original = io.inbox.byJob(originalId)
+      if (!original || original.userId !== userId || original.request?.parentSessionKey !== record.parentSessionKey ||
+          !['running', 'queued'].includes(original.status) || io.inbox.hasCallbackForJob(userId, originalId)) {
+        throw new AssistantError(409, 'STEER_SOURCE_CHANGED')
+      }
+    }
+    const dispatchOpId = record.operationId
     const lightModel = io.router.resolveModelForTier?.('light') ?? ASSISTANT_DEFAULT_MODEL_MAP.light
     const dispatchReq: AssistantDispatchRequest =
       action === 'confirm_light'
@@ -183,6 +194,7 @@ export async function resolvePendingConfirmation(
     const dispatch = await executeDispatch(record.parentSessionKey, dispatchReq, {
       precomputedDecision,
     })
+    if (originalId) await completeSteerHandoff(io, userId, originalId, record.parentSessionKey, dispatch)
     const metricJobId = dispatch.jobId || confirmationId
     io.inbox.recordMetric({ userId, event: 'confirmations_approved', jobId: metricJobId })
     if (action === 'confirm_light') {
@@ -191,7 +203,8 @@ export async function resolvePendingConfirmation(
     io.emitInflightPush?.(userId, 'confirmation', confirmationId)
     return { ok: true, confirmationId, action, dispatch }
   } catch (error) {
-    io.inbox.revertConfirmationToPending(confirmationId, userId)
+    // Never create a fresh id for an unknown receipt. An accepted turn may still be running.
+    if (!io.inbox.getOperation(record.operationId)) io.inbox.revertConfirmationToPending(confirmationId, userId)
     throw error
   }
 }

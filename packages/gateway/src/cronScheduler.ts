@@ -9,6 +9,7 @@
 
 import { type AgentDef, type OpenClaudeConfig, readAgentsConfig } from '@openclaude/storage'
 import { isHiddenSystemAgentId } from './agentVisibility.js'
+import { withDutyEvidence } from './cronDutyContext.js'
 import { isAllowedCronDeliverValue } from './cronChannels.js'
 import {
   addCronJobImpl,
@@ -297,6 +298,14 @@ export class CronScheduler {
     void postCronIndex(payload, { config: this.cronIndexCfg }).catch(() => {
       // Best-effort wake-index push; master periodic rescan recovers dropped pushes.
     })
+  }
+
+  private lastSuccessfulScan = 0
+
+  /** A loaded cron file alone is not proof that the scanner is still ticking. */
+  isScanHealthy(now = Date.now()): boolean {
+    return !this.stopped && this.timer !== null && this.lastSuccessfulScan > 0 &&
+      now - this.lastSuccessfulScan < 3 * 60_000
   }
 
   async start(): Promise<void> {
@@ -828,6 +837,7 @@ export class CronScheduler {
       }
 
       this.maybePushCronIndex(file)
+      this.lastSuccessfulScan = Date.now()
       return { launched, recoveryNotices: allRecoveryNotices }
     } finally {
       this.scanning = false
@@ -1013,6 +1023,8 @@ export class CronScheduler {
     capture?: CronRunCapture,
   ): Promise<CronRunOutcome> {
     logger.info(`running job ${job.id}`, { jobId: job.id, heartbeat: !!job.heartbeat })
+    const prompt = await withDutyEvidence(job, id => this.listJobRuns(id)).catch(() => null)
+    if (prompt === null) return { kind: 'retryable_failure', code: 'DUTY_HISTORY_UNAVAILABLE' }
     const prepared = await prepareCronRunJobImpl({
       config: this.config,
       sessions: this.sessions,
@@ -1073,7 +1085,7 @@ export class CronScheduler {
       durability.beginExecutionHeartbeat?.()
       await this.sessions.submit(
         session,
-        job.prompt,
+        prompt,
         (e) => collector.onEvent(e),
         cronEffort,
         cronModel,

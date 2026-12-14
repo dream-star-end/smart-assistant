@@ -15,12 +15,21 @@ export function cronDeliveryId(jobId: string, dueMinuteKey: number): string {
   return `cron.${createHash('sha256').update(`${jobId}\0${dueMinuteKey}`).digest('hex')}`
 }
 
+// Exclusive namespace: duties use the cron executor, but only the owner's office UI may manage them.
+export const ASSISTANT_DUTY_PREFIX = 'oc-assistant-duty-'
 export const MAX_RUN_HISTORY_PER_JOB = 20
 export const MAX_RUN_SUMMARY_CHARS = 240
 export const DEFAULT_CRON_LABEL_MAX_CHARS = 50
 
 const REMINDER_BROADCAST_PREFIX_RE =
   /^请直接输出以下提醒内容[,，]\s*不要添加任何额外文字[:：]\s*(?:⏰\s*提醒[:：]\s*)?/
+
+/** Only the create_reminder broadcast wrapper is a reminder. Raw prompts need execution. */
+export function cronReminderContent(prompt: string): string | undefined {
+  const text = prompt.trim()
+  const prefix = REMINDER_BROADCAST_PREFIX_RE.exec(text)
+  return prefix ? text.slice(prefix[0].length).trim() : undefined
+}
 
 // Delimiters separating spans that may contain a filesystem path or URL.
 const PATH_SPAN_STOP_RE = /[\s`'"()（）\[\]【】<>《》,，。；;！!？?：]/
@@ -71,7 +80,7 @@ export function deriveDefaultCronLabel(
   maxChars = DEFAULT_CRON_LABEL_MAX_CHARS,
 ): string {
   if (maxChars <= 0) return ''
-  const unwrapped = text.trim().replace(REMINDER_BROADCAST_PREFIX_RE, '')
+  const unwrapped = cronReminderContent(text) ?? text
   const flat = unwrapped.replace(/\s+/g, ' ').trim()
   if (!flat) return ''
   if (flat.length <= maxChars) return flat

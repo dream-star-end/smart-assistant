@@ -527,7 +527,7 @@ describe('assistant_* MCP tools (OCV5-1228)', () => {
     })
   })
 
-  it('forwards confirmed flag on assistant_dispatch_async and returns confirmation guidance when requiresConfirmation=true', async () => {
+  it('refuses model confirmation on assistant_dispatch_async and returns confirmation guidance when requiresConfirmation=true', async () => {
     recorded.length = 0
     const s = makeSession({ OPENCLAUDE_ASSISTANT_ORCHESTRATOR: '1' })
 
@@ -573,7 +573,7 @@ describe('assistant_* MCP tools (OCV5-1228)', () => {
     assert.notEqual('isError' in needConfirmRes && needConfirmRes.isError, true)
     const needConfirmJson = parseTextJson(needConfirmRes as any)
     assert.equal(needConfirmJson.requiresConfirmation, true)
-    assert.match(String(needConfirmJson.orchestratorHint), /confirmed:\s*true/)
+    assert.match(String(needConfirmJson.orchestratorHint), /原确认卡/)
     assert.match(String(needConfirmJson.orchestratorHint), /涉及批量删除生产缓存/)
 
     const confirmedRes = await handleAssistantDispatchAsync(s, {
@@ -581,10 +581,8 @@ describe('assistant_* MCP tools (OCV5-1228)', () => {
       operationId: 'op-confirm-2',
       confirmed: true,
     })
-    assert.notEqual('isError' in confirmedRes && confirmedRes.isError, true)
-    const confirmedJson = parseTextJson(confirmedRes as any)
-    assert.equal(confirmedJson.jobId, 'dlgjob-confirmed-1')
-    assert.equal(recorded[1]?.body?.confirmed, true)
+    assert.equal('isError' in confirmedRes && confirmedRes.isError, true)
+    assert.equal(recorded.length, 1)
   })
 
   it('Phase 3A P0-2: assistant_worker_steer dispatches POST /api/assistant/workers/:jobId/steer, validates args, enforces single-hop, and exposes budget confirmation hint', async () => {

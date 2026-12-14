@@ -499,6 +499,10 @@ test('Astra P1-4 & P1-5: markRead preserves pending digest delivery; terminal fa
     assert.ok(replayed.some(r => r.jobId === 'job-good'), 'subsequent immediate item must not be blocked by poison head')
     assert.ok(replayed.some(r => r.jobId === 'job-dig-pending'), 'digest marked read while pending must still deliver')
     assert.ok(warned.length >= 1)
+    const poison = inbox.callbackForJob('u', 'job-poison')
+    assert.equal(poison?.deliveredAt, null)
+    assert.equal(poison?.payload.deliveryFailed, 1)
+    assert.equal(poison?.notifyPolicy, 'quiet_pill')
   } finally {
     delivery.stop()
     inbox.close()

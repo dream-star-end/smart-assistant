@@ -235,7 +235,7 @@ export class AssistantCallbackDelivery {
       } else {
         this.failureAttempts.delete(attemptKey)
         this.warn(new Error(`assistant immediate callback dropped after terminal/exhausted failure (${result.kind})`))
-        this.inbox.markDelivered(item.id)
+        this.inbox.markUndelivered([item.id])
         if (this.inbox.peekPendingByPolicy(userId, key, 'immediate', 1).length > 0) {
           this.scheduleImmediate(userId, key, this.immediateRetryDelayMs)
         }
@@ -303,7 +303,7 @@ export class AssistantCallbackDelivery {
       } else {
         this.failureAttempts.delete(attemptKey)
         this.warn(new Error(`assistant digest callback dropped after terminal/exhausted failure (${result.kind})`))
-        this.inbox.markDelivered(batch.map(item => item.id))
+        this.inbox.markUndelivered(batch.map(item => item.id))
         if (this.inbox.peekPendingByPolicy(userId, key, 'digest', 1).length > 0) {
           this.scheduleDigest(userId, key, this.digestWindowMs)
         }

@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto'
+import { sha256Hex } from '@openclaude/kernel'
 import {
   isDelegateTerminalState,
   type AssistantDispatchRequest,
@@ -236,9 +236,49 @@ function sessionKeyOf(session: OwnedSession): string {
 
 const TERMINAL_CANCEL_STATES = new Set(['completed', 'failed', 'cancelled', 'killed_by_cutover'])
 
-function isCancelledResultTerminal(cancelRes: unknown): boolean {
-  const res = cancelRes as { cancelled?: boolean; state?: string } | undefined
-  return Boolean(res?.cancelled === false && typeof res.state === 'string' && TERMINAL_CANCEL_STATES.has(res.state))
+// A source job can have only one outstanding handoff, even across HTTP retries,
+// changing progress hints or a gateway restart. The dispatch ledger retains an
+// empty reservation on ambiguous acceptance; never bypass it with a fresh UUID.
+function steerOperationId(
+  inbox: AssistantCallbackInbox,
+  worker: AssistantWorkerLiveSnapshot,
+  userId: string,
+): string {
+  const seed = JSON.stringify([worker.parentSessionKey, worker.jobId])
+  let operationId = `steer-${sha256Hex(seed)}`
+  let previous = inbox.getOperation(operationId)
+  while (previous) {
+    if (!previous.jobId || (previous.status !== 'cancelled' && previous.status !== 'failed')) {
+      throw new AssistantError(409, 'STEER_REPLACEMENT_PENDING')
+    }
+    // Only a definitively failed or rolled-back replacement permits a new attempt.
+    operationId = `steer-${sha256Hex(operationId)}`
+    previous = inbox.getOperation(operationId)
+  }
+  if (inbox.listPendingConfirmations(userId).some(c => c.operationId === operationId)) {
+    throw new AssistantError(409, 'STEER_CONFIRMATION_REQUIRED')
+  }
+  return operationId
+}
+
+async function cancelForHandoff(io: AssistantRoutesIo, userId: string, jobId: string, parentKey: string) {
+  markSteeredReplacedJob(jobId)
+  try {
+    const result = (await io.cancel(userId, jobId, parentKey)) as {
+      ok?: boolean
+      cancelled?: boolean
+      state?: string
+    } | undefined
+    if (result?.cancelled === false && result.state && TERMINAL_CANCEL_STATES.has(result.state)) {
+      throw new AssistantError(409, 'JOB_ALREADY_TERMINAL')
+    }
+    if (result?.cancelled !== true || result.ok === false || (result.state && result.state !== 'cancelled')) {
+      throw new AssistantError(409, 'STEER_CANCEL_UNCONFIRMED')
+    }
+  } catch (error) {
+    unmarkSteeredReplacedJob(jobId)
+    throw error
+  }
 }
 
 function buildSteeredDispatchRequest(
@@ -246,19 +286,25 @@ function buildSteeredDispatchRequest(
   op: ReturnType<AssistantCallbackInbox['byJob']>,
   message: string,
   milestone: ReturnType<typeof getAssistantWorkerMilestone>,
+  operationId: string,
 ): AssistantDispatchRequest {
-  const baseGoal = (op?.request?.goal || worker.goal || '继续完成后台任务').trim().slice(0, 44000)
+  const baseGoal = (op?.request?.goal || worker.goal || '继续完成后台任务').trim()
   const progress = milestone ? `${milestone.phase}（${milestone.liveHint}）` : worker.liveHint?.trim() || ''
-  const steeredGoal = progress
-    ? `${baseGoal}\n\n【此前执行进度】\n${progress}\n\n【用户最新补充要求】\n${message}`
-    : `${baseGoal}\n\n【用户最新补充要求】\n${message}`
+  // Confirmation titles show only the beginning of the goal. The new instruction
+  // must be visible even when the original brief is long.
+  const steeredGoal = [
+    `【用户最新补充要求】\n${message}`,
+    `【原任务】\n${baseGoal}`,
+    ...(progress ? [`【此前执行进度】\n${progress}`] : []),
+  ].join('\n\n')
+  if (steeredGoal.length > 64000) throw new AssistantError(400, 'STEER_GOAL_TOO_LONG')
   const targetAgentId = op?.request?.targetAgentId ?? op?.routeDecision?.targetAgentId ?? worker.agentId
   const req = op?.request
   return {
     goal: steeredGoal,
+    replacesJobId: worker.jobId,
     parentSessionKey: worker.parentSessionKey,
-    operationId: randomUUID(),
-    confirmed: true,
+    operationId,
     ...(req?.context ? { context: req.context } : {}),
     ...(isPlatformAgentId(targetAgentId) ? { targetAgentId } : {}),
     ...(req?.model ? { model: req.model } : {}),
@@ -310,6 +356,8 @@ async function resolveWorkerForSteer(
   }
 }
 
+const activeSteers = new WeakMap<AssistantCallbackInbox, Set<string>>()
+
 export async function executeWorkerSteer(
   io: AssistantRoutesIo,
   userId: string,
@@ -326,49 +374,91 @@ export async function executeWorkerSteer(
   if (!message) throw new AssistantError(400, 'MESSAGE_REQUIRED')
   const worker = await resolveWorkerForSteer(io, userId, jobId, parent)
   if (!worker) throw new AssistantError(404, 'JOB_NOT_FOUND')
-  if (worker.terminal) throw new AssistantError(409, 'JOB_ALREADY_TERMINAL')
-
-  const native = await io.tryNativeSteer?.(userId, worker, message)
-  if (native?.ok) {
-    io.emitInflightPush?.(userId, 'worker_steered', jobId)
-    return {
-      ok: true,
-      mode: 'native_steer',
-      jobId,
-      agentId: worker.agentId,
-      status: native.status ?? (worker.state === 'queued' ? 'queued' : 'running'),
-      message: native.message ?? '已将最新补充要求实时传达给后台任务。',
-    }
-  }
-
-  const milestone = getAssistantWorkerMilestone(jobId)
   const op = io.inbox.byJob(jobId)
-  markSteeredReplacedJob(jobId)
-  let cancelRes: unknown
-  try {
-    cancelRes = await io.cancel(userId, jobId, worker.parentSessionKey)
-  } catch (err) {
-    unmarkSteeredReplacedJob(jobId)
-    throw err
-  }
-  if (isCancelledResultTerminal(cancelRes)) {
-    unmarkSteeredReplacedJob(jobId)
+  if (worker.terminal || (op && isOperationTerminalStatus(op.status)) || isSteeredReplacedJob(jobId)) {
     throw new AssistantError(409, 'JOB_ALREADY_TERMINAL')
   }
-  io.inbox.updateOperationStatus(jobId, 'cancelled')
 
-  const steerReq = buildSteeredDispatchRequest(worker, op, message, milestone)
-  const dispatch = await dispatchFn(worker.parentSessionKey, steerReq, {
-    ...(op?.routeDecision ? { precomputedDecision: op.routeDecision } : {}),
-    pushReason: 'worker_steered',
-  })
-  return {
-    ok: true,
-    mode: 'cancel_and_redispatch',
-    jobId: dispatch.jobId,
-    replacedJobId: jobId,
-    agentId: dispatch.agentId,
-    status: dispatch.status,
-    message: '已按你的最新补充要求调整后台任务并继续执行。',
+  const active = activeSteers.get(io.inbox) ?? new Set<string>()
+  if (active.has(jobId)) throw new AssistantError(409, 'STEER_IN_PROGRESS')
+  activeSteers.set(io.inbox, active)
+  active.add(jobId)
+  try {
+    const native = await io.tryNativeSteer?.(userId, worker, message)
+    if (native?.ok) {
+      io.emitInflightPush?.(userId, 'worker_steered', jobId)
+      return {
+        ok: true,
+        mode: 'native_steer',
+        jobId,
+        agentId: worker.agentId,
+        status: native.status ?? (worker.state === 'queued' ? 'queued' : 'running'),
+        message: native.message ?? '已将最新补充要求实时传达给后台任务。',
+      }
+    }
+
+    const operationId = steerOperationId(io.inbox, worker, userId)
+    const milestone = getAssistantWorkerMilestone(jobId)
+    const steerReq = buildSteeredDispatchRequest(worker, op, message, milestone, operationId)
+    // The amended goal is a new instruction: use normal routing and confirmation,
+    // never the original decision or its approval.
+    const dispatch = await dispatchFn(worker.parentSessionKey, steerReq, { pushReason: 'worker_steered' })
+    if (dispatch.status === 'needs_user' || dispatch.requiresConfirmation) {
+      throw new AssistantError(409, 'STEER_CONFIRMATION_REQUIRED')
+    }
+    await completeSteerHandoff(io, userId, jobId, worker.parentSessionKey, dispatch)
+    return {
+      ok: true,
+      mode: 'cancel_and_redispatch',
+      jobId: dispatch.jobId,
+      replacedJobId: jobId,
+      agentId: dispatch.agentId,
+      status: dispatch.status,
+      message: '已按你的最新补充要求调整后台任务并继续执行。',
+    }
+  } finally {
+    active.delete(jobId)
   }
+}
+
+export async function completeSteerHandoff(
+  io: AssistantRoutesIo, userId: string, jobId: string, parentKey: string, dispatch: AssistantDispatchResponse,
+) {
+  if (
+    !dispatch.ok ||
+    !dispatch.jobId?.trim() ||
+    dispatch.jobId.trim() === jobId ||
+    dispatch.reused ||
+    !['queued', 'running', 'completed'].includes(dispatch.status)
+  ) {
+    throw new AssistantError(409, 'STEER_REPLACEMENT_NOT_ACCEPTED')
+  }
+
+  // A terminal callback may have overtaken the acceptance response.
+  const current = io.inbox.byJob(dispatch.jobId)?.status
+  if (current === 'failed' || current === 'cancelled') {
+    throw new AssistantError(409, 'STEER_REPLACEMENT_NOT_ACCEPTED')
+  }
+
+  try {
+    await cancelForHandoff(io, userId, jobId, parentKey)
+  } catch (error) {
+    // The source may have finished while routing. Do not leave a second
+    // worker running, or convert a real completion into a cancellation.
+    if (dispatch.status !== 'completed' && current !== 'completed') {
+      try {
+        await cancelForHandoff(io, userId, dispatch.jobId, parentKey)
+        io.inbox.updateOperationStatus(dispatch.jobId, 'cancelled')
+        io.emitInflightPush?.(userId, 'worker_cancelled', dispatch.jobId)
+      } catch (rollbackError) {
+        io.warn(rollbackError)
+        throw new AssistantError(409, 'STEER_HANDOFF_UNCONFIRMED')
+      }
+    }
+    throw error
+  }
+  // A projection failure after confirmed cancellation must NOT roll back
+  // the only remaining worker.
+  io.inbox.updateOperationStatus(jobId, 'cancelled')
+  io.emitInflightPush?.(userId, 'worker_cancelled', jobId)
 }
