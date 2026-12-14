@@ -100,6 +100,9 @@ git() { :; }
 prewarm_quiesce() { echo entered >>"$t/prewarm"; return 1; }
 MASTER_GATE_TEST_LOCK_DIR="$t/mutex"
 mkdir "$MASTER_GATE_TEST_LOCK_DIR"
+export OC_HOST_GATE_SLOTS_DIR="$t/slots"
+mkdir -m 700 "$OC_HOST_GATE_SLOTS_DIR"
+: > "$OC_HOST_GATE_SLOTS_DIR/joint.admission"
 MASTER_RELEASES_ROOT="$t/master"
 OC_HOTCFG_RELEASES_ROOT="$t/runtime"
 OC_V5_SELFHOST_PREPARED_ROOT="$t/receipts"
@@ -109,6 +112,110 @@ df() {
   echo called >>"$t/df-called"
   printf 'header\nfixture 0 0 %s 0 /\n' "$free_kb"
 }
+# 1891: a real already-admitted npm parent invokes test-mutex only AFTER
+# dispatch. Use a private ledger, release locks, process group and npm root.
+batch_case() (
+  states[remote-relay@B.service]=inactive
+  free_kb=8388608
+  : > "$t/lock"
+  export OC_HOST_LEASE_DB_PATH="$OC_V5_LEASE_DB"
+  export OC_HOST_WAIT_TIMEOUT_SEC=2 OC_HOST_RELEASE_GRACE_SEC=0
+  export OC_HOST_DEPLOY_LOCK_PATH="$t/lock" OC_V5_SELFHOST_DEPLOY_LOCK="$t/lock"
+  export OC_HOST_SYSTEMD_RUN_BIN=none OC_HOST_SYSTEMCTL_BIN=none OC_TEST_MUTEX_LOCK_DIR="$t/mutex"
+  export OC_HOST_MEMINFO_FILE="$t/meminfo" OC_HOST_OOM_SCORE_ADJ_FILE="$t/oom"
+  export npm_config_cache="$t/cache" npm_config_offline=true npm_config_update_notifier=false
+  export BATCH="$t/npm" MUTEX="$SCRIPT_DIR/test-mutex.sh"
+  mkdir "$BATCH"
+  printf 'MemAvailable: 20000000 kB\nSwapTotal: 0 kB\nSwapFree: 0 kB\n' >"$t/meminfo"
+  printf '%s\n' '{"name":"nested-test","scripts":{"check:v5:incidents":"bash batch.sh"}}' >"$BATCH/package.json"
+  cat >"$BATCH/batch.sh" <<'EOF'
+set -eu
+echo parent >>"$BATCH/log"
+for i in {1..400}; do
+  if [[ -e "$BATCH/go" ]]; then
+    exec bash "$MUTEX" gateway 'echo child >>"$BATCH/log"'
+  fi
+  sleep 0.05
+done
+exit 42
+EOF
+  (cd "$BATCH"; unset OC_HOST_GATE_ACTIVE; export SSH_ORIGINAL_COMMAND='npm run check:v5:incidents'
+   exec bash "$SCRIPT_DIR/host/oc-host-cmd-gate.sh") >"$t/gate-log" 2>&1 &
+  check=$!
+  trap 'touch "$BATCH/go"; wait "$check" 2>/dev/null || true' EXIT
+  for i in {1..300}; do [[ -s "$BATCH/log" ]] && break; kill -0 "$check" || break; sleep 0.05; done
+  [[ -s "$BATCH/log" ]] || { cat "$t/gate-log"; exit 1; }
+  grep -qx 'cmd_kind=npm:run:check:v5:incidents' "$OC_HOST_GATE_SLOTS_DIR/heavy-1.meta"
+  expect 75 flock -n -E 75 "$OC_HOST_GATE_SLOTS_DIR/heavy-1.lock" true
+  [[ ! -e "$MASTER_GATE_TEST_LOCK_DIR/oc-test-gateway.lock" ]]
+  # Use the actual planned transaction and stop before spawning any
+  # executor. A planned train fences the late child just as building does.
+  DRY=1
+  ACTOR=worker:99
+  git() { if [[ "$*" == *" rev-parse HEAD" ]]; then echo "$sha"; fi; }
+  prewarm_quiesce() { echo once >>"$t/prewarm"; }
+  dispatch_train
+  dispatch_train
+  flock -xn "$LEASE_DEPLOY_LOCK" true
+  touch "$BATCH/go"
+  wait "$check" || { cat "$t/gate-log" "$t/events"; exit 1; }
+  trap - EXIT
+  [[ "$(cat "$BATCH/log")" == $'parent\nchild' ]]
+  [[ ! -e "$t/prewarm" && "$(lease_sql 'SELECT count(*) FROM train;')" == 0 ]]
+  [[ "$(lease_sql "SELECT count(*) FROM event WHERE event='capacity-held' AND detail='test-batch';")" == 1 ]]
+  [[ "$(lease_sql "SELECT status FROM lease WHERE id='ride';")" == registered ]]
+  [[ "$(lease_sql 'SELECT count(*) FROM outbox;')" == 0 ]]
+  # Reverse order: the planner gets deploy.lock, releases joint immediately,
+  # and the real gate refuses a fresh batch BEFORE starting npm.
+  (
+    exec 8>"$LEASE_DEPLOY_LOCK"
+    selfhost_try_planning_lock
+    flock -xn "$OC_HOST_GATE_SLOTS_DIR/joint.admission" true
+    expect 75 flock -n -E 75 "$LEASE_DEPLOY_LOCK" true
+    cd "$BATCH"
+    unset OC_HOST_GATE_ACTIVE
+    export SSH_ORIGINAL_COMMAND='npm run check:v5:incidents' OC_HOST_WAIT_TIMEOUT_SEC=0
+    expect 75 bash "$SCRIPT_DIR/host/oc-host-cmd-gate.sh" 8>&- 2>"$t/blocked"
+    grep -q 'reason=deploy_lock' "$t/blocked"
+    [[ "$(cat "$BATCH/log")" == $'parent\nchild' ]]
+    ! compgen -G "$OC_HOST_GATE_SLOTS_DIR/heavy.wait.*" >/dev/null || exit 1
+  )
+  (
+    # Startup gap, ambiguous state, a different pool above its configured
+    # limit, and unrelated work. No fake command string can grant a bypass.
+    exec 8>"$LEASE_DEPLOY_LOCK" 5>"$OC_HOST_GATE_SLOTS_DIR/medium-9.lock"
+    flock -xn 5
+    meta="$OC_HOST_GATE_SLOTS_DIR/medium-9.meta"
+    expect 79 selfhost_try_planning_lock
+    ln -s "$t/lock" "$meta"
+    expect 79 selfhost_try_planning_lock
+    rm "$meta"
+    printf 'cmd_kind=npm:run:test:web-react\n' >"$meta"
+    expect 76 selfhost_try_planning_lock
+    flock -xn "$LEASE_DEPLOY_LOCK" true
+    printf 'cmd_kind=tsc\n' >"$meta"
+    exec 4<"$OC_HOST_GATE_SLOTS_DIR/joint.admission"
+    flock -xn 4
+    expect 79 selfhost_try_planning_lock
+    exec 4<&-
+    selfhost_try_planning_lock
+    expect 75 flock -n -E 75 "$LEASE_DEPLOY_LOCK" true
+  )
+  # An unlocked leftover is not a reservation; the same queued ride
+  # reaches the prewarm boundary once and only once after release.
+  printf 'cmd_kind=npm:run:check:v5:incidents\n' >"$OC_HOST_GATE_SLOTS_DIR/heavy-1.meta"
+  dispatch_train
+  dispatch_train
+  [[ "$(cat "$t/prewarm")" == once ]]
+  [[ "$(lease_sql 'SELECT status FROM train;')" == planned ]]
+  [[ "$(lease_sql "SELECT count(*) FROM event WHERE event='train-planned';")" == 1 ]]
+  [[ "$(lease_sql "SELECT status FROM lease WHERE id='ride';")" == registered ]]
+  echo '1891: SSH batch ran parent and child once; same ride resumed once'
+)
+if [[ "${1:-}" == --batch ]]; then
+  batch_case
+  exit 0
+fi
 dispatch_train
 dispatch_train
 [[ ! -e "$t/prewarm" && "$(lease_sql 'SELECT count(*) FROM train;')" == 0 ]]
