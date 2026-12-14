@@ -1,0 +1,182 @@
+import assert from 'node:assert/strict'
+import { mkdtempSync, rmSync } from 'node:fs'
+import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { test, type TestContext } from 'node:test'
+import { ASSISTANT_SESSIONS_INTERNAL_PATH } from '@openclaude/protocol'
+import type { GatewayRouteBuilderHost } from '../../contracts/gatewayHostPort.js'
+import { DELEGATE_CONTEXT_HEADER, issueDelegateContextToken, issueParentCallerToken } from '../../delegateContext.js'
+import { ASSISTANT_ROUTES } from '../../routes/assistant.js'
+import { dispatchRoutes } from '../../routes/routeTable.js'
+import { DecisionRouter } from '../decisionRouter.js'
+import { isAssistantOrchestratorSession } from '../orchestratorGuard.js'
+import { buildAssistantRoutesIo } from '../runtime.js'
+
+const source = 'agent:main:webchat:dm:web-root'
+const target = 'agent:main:webchat:dm:web-other'
+const sendPath = 'sessions/web-other/send-async'
+const command = { message: 'continue isolated task', operationId: 'coord-1' }
+
+async function listen(t: TestContext, server: Server) {
+  await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve))
+  t.after(() => { server.close(); server.closeAllConnections() })
+  const address = server.address()
+  assert.ok(address && typeof address !== 'string')
+  return `http://127.0.0.1:${address.port}`
+}
+
+async function readBody(req: IncomingMessage) {
+  let text = ''
+  for await (const part of req) text += part
+  return text
+}
+
+async function fixture(t: TestContext, selfhost = true) {
+  const dir = mkdtempSync(join(tmpdir(), 'oc-coordination-'))
+  t.after(() => rmSync(dir, { force: true, recursive: true }))
+  const sent: Record<string, string>[] = []
+  const audit: unknown[] = []
+  const current = {
+    agentId: 'main', channel: 'webchat', sessionKey: source, peerId: 'web-root', userId: 'c:3',
+    _runningClientMessageId: 'm-user', _currentTurnTraceId: 'a'.repeat(32),
+  }
+  const state = { user: 'default', busy: false, fail: false, ownSource: true, masterBusy: false }
+  const master = await listen(t, createServer(async (req, res) => {
+    if (req.headers.authorization !== 'Bearer fixture-only') return res.writeHead(401).end()
+    const body = JSON.parse(await readBody(req))
+    if (req.url === ASSISTANT_SESSIONS_INTERNAL_PATH) {
+      if (state.fail) return res.writeHead(503).end()
+      const sessions = ['web-root', 'web-other'].map(sessionId => ({ sessionId, agentId: 'main' }))
+      const session = sessions.find(s => s.sessionId === body.sessionId && (s.sessionId !== 'web-root' || state.ownSource))
+      return res.end(JSON.stringify({ ok: true, sessions, session: session ?? null,
+        messages: [{ role: 'assistant', text: 'x'.repeat(400), private: 'hidden' }] }))
+    }
+    if (req.url !== '/internal/v3/cron-origin-inject') return res.writeHead(404).end()
+    if (state.masterBusy) return res.writeHead(409).end()
+    sent.push(body)
+    res.end('{}')
+  }))
+  const gw = {
+    getUserId: () => state.user, readBody,
+    sendJson(res: ServerResponse, code: number, value: unknown) { res.writeHead(code).end(JSON.stringify(value)) },
+    sessions: {
+      sessions: new Map(),
+      getByKey(k: string) {
+        if (k === source) return current
+        if (k === target && state.busy) return { _activeClientTurnCount: 1 }
+      },
+    },
+    log: { info(_msg: string, event: unknown) { audit.push(event) }, warn() {} },
+    _ensureDelegateInflightSurface: () => ({ writeFailures: 0, listForSessionId: () => ({ items: [] }) }),
+    _ensureDelegateJobStore: () => ({ listNonTerminal: () => [], snapshotOf: () => undefined }),
+  }
+  const original = process.env.OC_SELFHOST_ENGINE_LOCAL_TURNS
+  function build() {
+    process.env.OC_SELFHOST_ENGINE_LOCAL_TURNS = selfhost ? '1' : '0'
+    try {
+      return buildAssistantRoutesIo(gw as unknown as GatewayRouteBuilderHost, {
+        uid: '3', dbPath: join(dir, 'inbox.db'), port: () => 18789,
+        router: Promise.resolve(new DecisionRouter({ enabled: false })),
+        replay: async () => ({ kind: 'injected' }),
+        sendLocal: async () => assert.fail('no local fallback'),
+        masterConfigProvider: () => ({ baseUrl: master, bearer: 'fixture-only' }),
+      })
+    } finally {
+      if (original === undefined) Reflect.deleteProperty(process.env, 'OC_SELFHOST_ENGINE_LOCAL_TURNS')
+      else process.env.OC_SELFHOST_ENGINE_LOCAL_TURNS = original
+    }
+  }
+  let io = build()
+  function close() { io.stop(); io.inbox.close() }
+  t.after(close)
+  const base = await listen(t, createServer((req, res) => {
+    if (!dispatchRoutes(ASSISTANT_ROUTES, io, req, res, new URL(req.url!, 'http://localhost'))) res.writeHead(404).end('{}')
+  }))
+  const signed = issueDelegateContextToken({ agentId: 'main', sessionKey: source, depth: 0, traceId: current._currentTurnTraceId })
+  async function call(path: string, data?: object, token: string | null = signed) {
+    const r = await fetch(`${base}/api/assistant/${path}`, {
+      headers: token === null ? {} : { [DELEGATE_CONTEXT_HEADER]: token },
+      method: data ? (path === 'preferences' ? 'PUT' : 'POST') : 'GET',
+      body: data ? JSON.stringify(data) : undefined,
+    })
+    return { status: r.status, body: await r.json() }
+  }
+  return { call, state, audit, sent, current, restart() { close(); io = build() } }
+}
+
+test('personal root can coordinate, but never acquires orchestrator management tools', async t => {
+  const f = await fixture(t)
+  assert.equal((await f.call('preferences', undefined, null)).body.preferences.sessionCoordinationEnabled, true)
+  f.state.busy = true
+  assert.equal((await f.call('sessions')).body.sessions[1].runningHere, true)
+  const peek = (await f.call('sessions/web-other/peek')).body.messages
+  assert.equal(peek[0].text.length, 240)
+  assert.equal(peek[0].private, undefined)
+  assert.equal((await f.call(sendPath, command)).status, 409)
+  f.state.busy = false
+  f.state.masterBusy = true
+  assert.equal((await f.call(sendPath, command)).status, 409)
+  assert.equal(f.sent.length, 0)
+  f.state.masterBusy = false
+  const both = await Promise.all([f.call(sendPath, command), f.call(sendPath, command)])
+  assert.deepEqual(both.map(r => r.status), [200, 200])
+  assert.ok(both.every(r => r.body.sessionCoordination === true))
+  assert.equal(f.sent.length, 1)
+  assert.equal(f.sent[0].sessionId, 'web-other')
+  assert.match(f.sent[0].clientMessageId, /^sta-cb-/)
+  assert.equal(isAssistantOrchestratorSession(source), false)
+  assert.equal((await f.call(sendPath, { ...command, message: 'changed' })).status, 409)
+  assert.ok(f.audit.length >= 3)
+  assert.ok(!JSON.stringify(f.audit).includes(command.message))
+  for (const path of ['sessions', 'sessions/web-other/archive', 'sessions/web-root/orchestrator-mode', 'dispatch', 'preferences']) {
+    assert.equal((await f.call(path, { enabled: true })).status, 403, path)
+  }
+  f.restart()
+  assert.equal((await f.call(sendPath, command)).body.reused, true)
+  assert.equal(f.sent.length, 1)
+})
+
+test('owner, source identity, source turn, target, role and hop fences cannot be bypassed by request data', async t => {
+  const f = await fixture(t)
+  const claims = { agentId: 'main', sessionKey: source, depth: 0 }
+  const restricted = [
+    issueDelegateContextToken({ ...claims, depth: 1 }),
+    issueParentCallerToken({ ...claims, consultTurn: { turnKey: 'turn', configVersion: 'x', turnIndex: 1 } }),
+    issueDelegateContextToken({ ...claims, traceId: 'b'.repeat(32) }),
+  ]
+  for (const token of restricted) assert.equal((await f.call(sendPath, command, token)).status, 403)
+  assert.equal((await f.call(sendPath, command, 'invalid')).status, 401)
+  assert.equal((await f.call(sendPath, { ...command, parentSessionKey: target })).status, 403)
+  assert.equal((await f.call('sessions/web-root/send-async', command)).status, 403)
+  assert.equal((await f.call('sessions/web-foreign/send-async', command)).status, 404)
+  f.state.user = 'c:4'
+  assert.equal((await f.call('sessions')).status, 403)
+  f.state.user = 'c:3'
+  f.state.ownSource = false
+  assert.equal((await f.call('sessions')).status, 404)
+  f.state.ownSource = true
+  f.state.fail = true
+  assert.notEqual((await f.call(sendPath, command)).status, 200)
+  f.state.fail = false
+  f.current._runningClientMessageId = 'sta-cb-as-previous'
+  assert.equal((await f.call(sendPath, command)).status, 403)
+  assert.equal(f.sent.length, 0)
+})
+
+test('revocation survives a gateway restart; only user can restore; commercial remains unavailable', async t => {
+  const f = await fixture(t)
+  const set = (enabled: boolean) => f.call('preferences', { sessionCoordinationEnabled: enabled }, null)
+  assert.equal((await set(false)).body.preferences.sessionCoordinationEnabled, false)
+  f.restart()
+  assert.equal((await f.call('sessions')).status, 403)
+  assert.equal((await f.call(sendPath, command)).status, 403)
+  assert.equal((await f.call('preferences', { sessionCoordinationEnabled: true })).status, 403)
+  assert.equal((await set(true)).status, 200)
+  assert.equal((await f.call('sessions')).status, 200)
+  const commercial = await fixture(t, false)
+  assert.equal((await commercial.call('preferences', undefined, null)).body.preferences.sessionCoordinationEnabled, undefined)
+  assert.equal((await commercial.call('preferences', { sessionCoordinationEnabled: true }, null)).status, 403)
+  assert.equal((await commercial.call('sessions')).status, 403)
+  assert.equal((await commercial.call(sendPath, command)).status, 403)
+})

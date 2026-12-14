@@ -38,6 +38,7 @@ import {
 } from '../assistant/confirmations.js'
 import type { DecisionRouter } from '../assistant/decisionRouter.js'
 import { inflight } from '../assistant/inflight.js'
+import { type PersonalCoordination, scopePersonalCoordination } from '../assistant/sessionCoordination.js'
 import {
   AssistantError,
   type AssistantOperations,
@@ -71,6 +72,7 @@ import type { HttpRoute, RouteMatch } from './routeTable.js'
 export type OwnedSession = { sessionId: string; agentId: string }
 type Receipt = Pick<AssistantDispatchResponse, 'jobId' | 'agentId' | 'sessionKey' | 'status'>
 export interface AssistantRoutesIo extends GatewayHttpIo {
+  coordination?: PersonalCoordination
   inbox: AssistantCallbackInbox
   operations: AssistantOperations
   delivery?: AssistantCallbackDelivery
@@ -397,6 +399,12 @@ function parsePreferencesPatch(body: Body): AssistantPreferencesPatch {
     if (typeof body.budgetNoticeEnabled !== 'boolean') throw new AssistantError(400, 'INVALID_budgetNoticeEnabled')
     patch.budgetNoticeEnabled = body.budgetNoticeEnabled
   }
+  if (body.sessionCoordinationEnabled !== undefined) {
+    if (typeof body.sessionCoordinationEnabled !== 'boolean') {
+      throw new AssistantError(400, 'INVALID_sessionCoordinationEnabled')
+    }
+    patch.sessionCoordinationEnabled = body.sessionCoordinationEnabled
+  }
   if (body.chatAppsSyncEnabled !== undefined) {
     if (typeof body.chatAppsSyncEnabled !== 'boolean') {
       throw new AssistantError(400, 'INVALID_chatAppsSyncEnabled')
@@ -433,6 +441,11 @@ function handleMarkRead(io: AssistantRoutesIo, userId: string, body: Body): Assi
   const markedCount = io.inbox.markRead(userId, jobId)
   io.emitInflightPush?.(userId, 'mark_read', jobId)
   return { ok: true, markedCount }
+}
+
+async function listManagedSessions(io: AssistantRoutesIo, userId: string, url: URL) {
+  const includeArchived = url.searchParams.get('includeArchived') === 'true'
+  return { ok: true, sessions: await io.list(userId, includeArchived, limit(url, 50)) }
 }
 
 async function handleSessionAction(
@@ -555,11 +568,17 @@ async function handleSimpleAction(
     })
   }
   if (action === 'getPreferences') {
-    return { ok: true, preferences: io.inbox.getPreferences(userId) } satisfies AssistantPreferencesResponse
+    return preferenceResponse(io, userId, io.inbox.getPreferences(userId))
   }
   if (action === 'updatePreferences') {
     const patch = parsePreferencesPatch(body)
+    if (patch.sessionCoordinationEnabled !== undefined && io.coordination?.uid !== userId) {
+      throw new AssistantError(403, 'SESSION_COORDINATION_UNAVAILABLE')
+    }
     const preferences = io.inbox.updatePreferences(userId, patch)
+    if (patch.sessionCoordinationEnabled !== undefined) {
+      io.coordination?.audit({ userId, action: patch.sessionCoordinationEnabled ? 'enable' : 'disable' })
+    }
     if (patch.chatAppsSyncEnabled !== undefined) {
       try {
         io.syncChatAppsPrefs?.(userId, preferences.chatAppsSyncEnabled)
@@ -567,7 +586,7 @@ async function handleSimpleAction(
         io.warn(err)
       }
     }
-    return { ok: true, preferences } satisfies AssistantPreferencesResponse
+    return preferenceResponse(io, userId, preferences)
   }
   if (action === 'resetLearning') {
     return {
@@ -598,6 +617,14 @@ async function handleSimpleAction(
   return undefined
 }
 
+function preferenceResponse(
+  io: AssistantRoutesIo, userId: string, preferences: AssistantPreferencesResponse['preferences'],
+): AssistantPreferencesResponse {
+  if (io.coordination?.uid !== userId) return { ok: true, preferences }
+  const sessionCoordinationEnabled = io.inbox.sessionCoordinationEnabled(userId)
+  return { ok: true, preferences: { ...preferences, sessionCoordinationEnabled } }
+}
+
 function verifyCallerHeaders(action: string, req: IncomingMessage) {
   const raw = readDelegateContextHeader(req.headers)
   const signed = verifyDelegateContextToken(raw)
@@ -605,7 +632,7 @@ function verifyCallerHeaders(action: string, req: IncomingMessage) {
   if (Number(req.headers['x-delegation-depth'] ?? 0) !== 0 || (signed && signed.depth !== 0)) {
     throw new AssistantError(403, 'ASSISTANT_ORCHESTRATOR_SINGLE_HOP_ONLY')
   }
-  if (signed && (!isAssistantOrchestratorSession(signed.sessionKey) || USER_ONLY_ACTIONS.has(action))) {
+  if (signed && USER_ONLY_ACTIONS.has(action)) {
     throw new AssistantError(403, 'ASSISTANT_ORCHESTRATOR_REQUIRED')
   }
   return signed
@@ -632,12 +659,11 @@ function resolveParentIdentifiers(
 async function authorizeAndResolveParent(
   action: string,
   io: AssistantRoutesIo,
-  req: IncomingMessage,
+  signed: ReturnType<typeof verifyDelegateContextToken>,
   userId: string,
   body: Body,
   id: string,
 ): Promise<OwnedSession | null> {
-  const signed = verifyCallerHeaders(action, req)
   const { parentKey, parentId } = resolveParentIdentifiers(signed, body)
   if (action === 'send' && (id === parentId || id === parentKey || isAssistantOrchestratorSession(id))) {
     throw new AssistantError(403, 'ASSISTANT_ORCHESTRATOR_SINGLE_HOP_ONLY')
@@ -656,7 +682,16 @@ async function handle(
 ) {
   const userId = io.getUserId(req)
   const body = await bodyOf(io, req)
-  const parent = await authorizeAndResolveParent(action, io, req, userId, body, id)
+  const signed = verifyCallerHeaders(action, req)
+  if (signed && !isAssistantOrchestratorSession(signed.sessionKey)) {
+    const scoped = scopePersonalCoordination(io, signed, userId, action, id)
+    const parent = await authorizeAndResolveParent(action, scoped, signed, userId, body, id)
+    const result = action === 'list'
+      ? await listManagedSessions(scoped, userId, url)
+      : await handleSessionAction(action, scoped, userId, url, id, body, parent)
+    return { ...result, sessionCoordination: true }
+  }
+  const parent = await authorizeAndResolveParent(action, io, signed, userId, body, id)
 
   const simpleResult = await handleSimpleAction(action, io, req, userId, url, id, body, parent)
   if (simpleResult !== undefined) return simpleResult
@@ -666,12 +701,7 @@ async function handle(
     const input = dispatchInput(body, key(parent))
     return executeAssistantDispatch(io, req, userId, key(parent), input)
   }
-  if (action === 'list') {
-    return {
-      ok: true,
-      sessions: await io.list(userId, url.searchParams.get('includeArchived') === 'true', limit(url, 50)),
-    }
-  }
+  if (action === 'list') return listManagedSessions(io, userId, url)
   if (action === 'create') {
     const sessionId = `web-${randomUUID()}`
     const agentId = field(body, 'agentId') ?? 'main'
