@@ -338,6 +338,12 @@ export async function _runDelegateTask(
   this: DelegateRuntimeHost,
   input: RunDelegateInput,
 ): Promise<DelegateTaskResult> {
+  // Legacy in-process root jobs predate the required depth field. Normalize
+  // only an omitted root field, before both validation and child depth + 1.
+  // HTTP callers already have a parsed depth; never repair a nested caller.
+  if (!Object.hasOwn(input, 'depth') && input.parentSessionKey === undefined && input.parentTraceId === undefined) {
+    input.depth = 0
+  }
   let sessionSpawned = false
   let leave: (() => void) | undefined
   let detachStop: (() => void) | undefined
