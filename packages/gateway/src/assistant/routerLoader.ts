@@ -1,0 +1,140 @@
+import { readFile } from 'node:fs/promises'
+import { paths } from '@openclaude/storage'
+import {
+  ASSISTANT_DEFAULT_MODEL_MAP,
+  type AssistantComplexityTier,
+} from '@openclaude/protocol'
+import {
+  getLocalCatalogToken,
+  getModelCatalogClient,
+  type LocalCatalogView,
+} from '../modelCatalogClient.js'
+import { resolveConnectorEndpoint } from '../ocConnectorsClient.js'
+import { DecisionRouter, type PlatformLlmRouterConfig } from './decisionRouter.js'
+
+function parseModelMap(raw: unknown): Partial<Record<AssistantComplexityTier, string>> {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {}
+  const src = raw as Record<string, unknown>
+  const out: Partial<Record<AssistantComplexityTier, string>> = {}
+  for (const tier of ['light', 'standard', 'heavy'] as const) {
+    const val = src[tier]
+    if (typeof val === 'string' && val.trim()) out[tier] = val.trim()
+  }
+  return out
+}
+
+export interface LoadDecisionRouterOptions {
+  env?: NodeJS.ProcessEnv
+  homeDir?: string
+  fetchImpl?: typeof fetch
+  localCatalogTokenProvider?: () => Promise<string | undefined>
+  catalogViewProvider?: () => Promise<LocalCatalogView | null>
+}
+
+function resolvePairedPlatformEndpoint(
+  opts: LoadDecisionRouterOptions,
+): { baseUrl: string; bearer: string } | null {
+  const env = opts.env ?? process.env
+  const homeDir = opts.homeDir ?? env.OPENCLAUDE_HOME?.trim() ?? paths.home
+  const endpointEnv: NodeJS.ProcessEnv = {
+    ...env,
+    // Prefer OPENCLAUDE_V3_MASTER_BASE_URL when set so an external ANTHROPIC_BASE_URL cannot
+    // cross-mix with OPENCLAUDE_V3_CONTAINER_TOKEN; resolveConnectorEndpoint enforces pairing.
+    OPENCLAUDE_V3_MASTER_BASE_URL:
+      env.OPENCLAUDE_V3_MASTER_BASE_URL?.trim() || env.ANTHROPIC_BASE_URL?.trim(),
+    OPENCLAUDE_HOME: homeDir,
+  }
+  if (env.OPENCLAUDE_V3_CONTAINER_TOKEN_FILE?.trim()) {
+    endpointEnv.OPENCLAUDE_V3_CONTAINER_TOKEN = undefined
+  }
+  try {
+    const endpoint = resolveConnectorEndpoint(endpointEnv)
+    return { baseUrl: endpoint.masterBaseUrl, bearer: endpoint.containerToken }
+  } catch {
+    return null
+  }
+}
+
+function createCcbModelResolver(
+  opts: LoadDecisionRouterOptions,
+): (preferredModel: string) => Promise<string | null | undefined> {
+  return async (preferredModel: string) => {
+    let view: LocalCatalogView | null = null
+    if (opts.catalogViewProvider) {
+      try {
+        view = await opts.catalogViewProvider()
+      } catch {
+        return undefined
+      }
+    } else {
+      try {
+        const client = getModelCatalogClient()
+        if (!client.configured) return undefined
+        view = await client.getView()
+      } catch {
+        return undefined
+      }
+    }
+    if (!view) return undefined
+    const canonical = view.canonicalize(preferredModel)
+    if (view.isRoutable(canonical)) {
+      const resolved = view.resolve(canonical)
+      if (resolved?.engine === 'ccb' && resolved.available !== false) {
+        return canonical
+      }
+    }
+    const fallback =
+      view.models.find(
+        m => m.engine === 'ccb' && m.available !== false && !m.capabilityZero && view!.isRoutable(m.modelId),
+      ) ??
+      view.models.find(m => m.engine === 'ccb' && m.available !== false && view!.isRoutable(m.modelId))
+    return fallback ? fallback.modelId : null
+  }
+}
+
+async function resolvePlatformLlmConfig(
+  opts: LoadDecisionRouterOptions,
+): Promise<PlatformLlmRouterConfig | null> {
+  const endpoint = resolvePairedPlatformEndpoint(opts)
+  if (!endpoint) return null
+  const tokenProvider = opts.localCatalogTokenProvider ?? (() => getLocalCatalogToken())
+  return {
+    baseUrl: endpoint.baseUrl,
+    bearer: endpoint.bearer,
+    localCatalogTokenProvider: tokenProvider,
+    resolveRoutableModel: createCcbModelResolver(opts),
+  }
+}
+
+export async function loadDecisionRouter(
+  path: string,
+  baseModelMap: Partial<Record<AssistantComplexityTier, string>> = ASSISTANT_DEFAULT_MODEL_MAP,
+  opts: LoadDecisionRouterOptions = {},
+): Promise<DecisionRouter> {
+  const defaultMap: Partial<Record<AssistantComplexityTier, string>> = {
+    ...ASSISTANT_DEFAULT_MODEL_MAP,
+    ...baseModelMap,
+  }
+  let modelMap = defaultMap
+  try {
+    const parsed = JSON.parse(await readFile(path, 'utf8')) as Record<string, unknown>
+    const api_key = parsed.api_key
+    const base_url = parsed.base_url
+    modelMap = {
+      ...defaultMap,
+      ...parseModelMap(parsed.model_map ?? parsed.modelMap),
+    }
+    if (typeof api_key === 'string' && api_key.trim()) {
+      const baseUrl = typeof base_url === 'string' && base_url ? base_url : undefined
+      if (baseUrl && new URL(baseUrl).protocol !== 'https:') throw Error('Unsafe decisions endpoint')
+      return new DecisionRouter({ apiKey: api_key, baseUrl, modelMap, fetchImpl: opts.fetchImpl })
+    }
+  } catch (err) {
+    void err
+  }
+  const platformLlm = await resolvePlatformLlmConfig(opts)
+  if (platformLlm) {
+    return new DecisionRouter({ platformLlm, modelMap, fetchImpl: opts.fetchImpl })
+  }
+  return new DecisionRouter({ enabled: false, modelMap, fetchImpl: opts.fetchImpl })
+}

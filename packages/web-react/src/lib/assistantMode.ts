@@ -5,9 +5,13 @@ import {
   type AssistantInflightResponse,
   type AssistantMarkReadRequest,
   type AssistantMarkReadResponse,
+  type AssistantPreferences,
   type AssistantPreferencesPatch,
   type AssistantPreferencesResponse,
   type AssistantPrimarySessionResponse,
+  type AssistantScheduleListResponse,
+  type AssistantScheduleMutateResponse,
+  type AssistantSchedulePatchRequest,
   type AssistantWorkerRetryRequest,
   type AssistantWorkerRetryResponse,
   type AssistantWorkerSteerRequest,
@@ -250,18 +254,87 @@ export function fetchAssistantArtifactPreview(auth: AuthSession, path: string) {
   )
 }
 
-export function fetchAssistantPreferences(auth: AuthSession) {
-  return fetchAuthenticatedJson<AssistantPreferencesResponse>(auth, '/api/assistant/preferences', {
+export const DEFAULT_ASSISTANT_PREFERENCES: AssistantPreferences = {
+  defaultNotifyPolicy: 'immediate',
+  quietHoursEnabled: false,
+  quietHoursStart: '23:00',
+  quietHoursEnd: '08:00',
+  timezoneOffsetMinutes: 0,
+  budgetNoticeEnabled: true,
+  chatAppsSyncEnabled: false,
+  updatedAt: 0,
+}
+
+export function normalizeAssistantPreferences(
+  raw?: Partial<AssistantPreferences> | null,
+): AssistantPreferences {
+  return {
+    ...DEFAULT_ASSISTANT_PREFERENCES,
+    ...raw,
+    chatAppsSyncEnabled: raw?.chatAppsSyncEnabled === true,
+  }
+}
+
+export async function fetchAssistantPreferences(
+  auth: AuthSession,
+): Promise<AssistantPreferencesResponse> {
+  const res = await fetchAuthenticatedJson<AssistantPreferencesResponse>(
+    auth,
+    '/api/assistant/preferences',
+    { signal: AbortSignal.timeout?.(12_000) },
+  )
+  if (!res?.ok || !res.preferences) return res
+  return { ...res, preferences: normalizeAssistantPreferences(res.preferences) }
+}
+
+export async function updateAssistantPreferences(
+  auth: AuthSession,
+  patch: AssistantPreferencesPatch,
+): Promise<AssistantPreferencesResponse> {
+  const res = await fetchAuthenticatedJson<AssistantPreferencesResponse>(
+    auth,
+    '/api/assistant/preferences',
+    {
+      method: 'PUT',
+      body: JSON.stringify(patch),
+      signal: AbortSignal.timeout?.(12_000),
+    },
+  )
+  if (!res?.ok || !res.preferences) return res
+  return { ...res, preferences: normalizeAssistantPreferences(res.preferences) }
+}
+
+export function fetchAssistantSchedules(auth: AuthSession) {
+  return fetchAuthenticatedJson<AssistantScheduleListResponse>(auth, '/api/assistant/schedules', {
     signal: AbortSignal.timeout?.(12_000),
   })
 }
 
-export function updateAssistantPreferences(auth: AuthSession, patch: AssistantPreferencesPatch) {
-  return fetchAuthenticatedJson<AssistantPreferencesResponse>(auth, '/api/assistant/preferences', {
-    method: 'PUT',
-    body: JSON.stringify(patch),
-    signal: AbortSignal.timeout?.(12_000),
-  })
+export function patchAssistantSchedule(
+  auth: AuthSession,
+  id: string,
+  patch: AssistantSchedulePatchRequest,
+) {
+  return fetchAuthenticatedJson<AssistantScheduleMutateResponse>(
+    auth,
+    `/api/assistant/schedules/${encodeURIComponent(id)}`,
+    {
+      method: 'PATCH',
+      body: JSON.stringify(patch),
+      signal: AbortSignal.timeout?.(12_000),
+    },
+  )
+}
+
+export function deleteAssistantSchedule(auth: AuthSession, id: string) {
+  return fetchAuthenticatedJson<AssistantScheduleMutateResponse>(
+    auth,
+    `/api/assistant/schedules/${encodeURIComponent(id)}`,
+    {
+      method: 'DELETE',
+      signal: AbortSignal.timeout?.(12_000),
+    },
+  )
 }
 
 export function setAssistantOrchestratorMode(auth: AuthSession, sessionId: string, enabled: boolean) {

@@ -2,6 +2,8 @@ import '@testing-library/jest-dom/vitest'
 import type { AssistantArtifactRef, AssistantInflightItem } from '@openclaude/protocol/browser'
 import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import * as apiModule from '../../lib/api'
+import { chatAppsApi, type AppBinding } from '../../lib/api/chatApps'
 import { createMemoryAuthSession } from '../../lib/authSession'
 import type { AssistantPendingDecisionItem } from '../../lib/assistantMode'
 import { notifyLiveBrowserHandback } from '../../lib/chat/inspectorState'
@@ -940,5 +942,252 @@ describe('个人助理微状态胶囊与欢迎态', () => {
     expect(onHandbackCompleteExit).not.toHaveBeenCalled()
     expect(onDismissExit).toHaveBeenCalledWith(exitTarget)
     expect(onCloseExit).toHaveBeenCalledOnce()
+  })
+
+  it('Phase 3B-1: 抽屉日程折叠区懒加载、乐观暂停/恢复与失败回滚、删除与空态，全部按钮含 data-product-control', async () => {
+    const auth = createMemoryAuthSession(() => {}, 'token')
+    const initialItems = [
+      {
+        id: 'sch-1',
+        label: '每日早间简报',
+        schedule: '0 9 * * *',
+        enabled: true,
+        oneshot: false,
+        isOriginSession: true,
+      },
+      {
+        id: 'sch-2',
+        label: '提醒交周报',
+        schedule: '30 14 20 12 *',
+        enabled: false,
+        oneshot: true,
+        isOriginSession: false,
+      },
+    ]
+
+    let resolvePatch!: (res: Response) => void
+    let failNextPatch = true
+    let failNextDelete = true
+    const fetcher = vi.fn(async (url: string, init?: RequestInit) => {
+      if (url === '/api/assistant/schedules' && (!init?.method || init.method === 'GET')) {
+        return Response.json({ ok: true, items: initialItems })
+      }
+      if (url === '/api/assistant/schedules/sch-1' && init?.method === 'PATCH') {
+        if (failNextPatch) {
+          failNextPatch = false
+          return new Promise<Response>((resolve) => {
+            resolvePatch = resolve
+          })
+        }
+        return Response.json({ ok: true, item: { ...initialItems[0], enabled: false } })
+      }
+      if (url === '/api/assistant/schedules/sch-2' && init?.method === 'PATCH') {
+        return Response.json({ ok: true, item: { ...initialItems[1], enabled: true } })
+      }
+      if (url === '/api/assistant/schedules/sch-1' && init?.method === 'DELETE') {
+        if (failNextDelete) {
+          failNextDelete = false
+          return new Response(JSON.stringify({ ok: false }), { status: 500 })
+        }
+        return Response.json({ ok: true, deletedId: 'sch-1' })
+      }
+      if (url === '/api/assistant/schedules/sch-2' && init?.method === 'DELETE') {
+        return Response.json({ ok: true, deletedId: 'sch-2' })
+      }
+      return Response.json({ ok: true })
+    })
+    vi.stubGlobal('fetch', fetcher)
+
+    render(<AssistantStatusCapsule {...props()} auth={auth} />)
+    fireEvent.click(screen.getByTestId('assistant-status-capsule'))
+    const dialog = await screen.findByRole('dialog', { name: '后台任务' })
+
+    // 展开抽屉但未展开日程区前绝不请求 /api/assistant/schedules
+    expect(fetcher).not.toHaveBeenCalled()
+    const toggleBtn = within(dialog).getByTestId('assistant-schedules-toggle')
+    expect(toggleBtn).toHaveTextContent('已安排的提醒与简报')
+    expect(toggleBtn).toHaveAttribute('data-product-control')
+
+    await act(async () => {
+      fireEvent.click(toggleBtn)
+    })
+
+    expect(await within(dialog).findByTestId('assistant-schedule-row-sch-1')).toBeVisible()
+    expect(fetcher).toHaveBeenCalledTimes(1)
+    expect(fetcher).toHaveBeenCalledWith('/api/assistant/schedules', expect.any(Object))
+
+    const row1 = within(dialog).getByTestId('assistant-schedule-row-sch-1')
+    const row2 = within(dialog).getByTestId('assistant-schedule-row-sch-2')
+    expect(row1).toHaveTextContent('每日早间简报')
+    expect(row1).toHaveTextContent('周期重复')
+    expect(row1).toHaveTextContent('每天 09:00')
+    expect(within(row1).getByTestId('assistant-schedule-status-sch-1')).toHaveTextContent('启用中')
+    expect(row2).toHaveTextContent('提醒交周报')
+    expect(row2).toHaveTextContent('一次性')
+    expect(row2).toHaveTextContent('12月20日 14:30')
+    expect(within(row2).getByTestId('assistant-schedule-status-sch-2')).toHaveTextContent('已暂停')
+
+    for (const button of screen.getAllByRole('button')) {
+      expect(button).toHaveAttribute('data-product-control')
+    }
+
+    // 暂停：先乐观切换为「已暂停」，随后请求失败自动回滚到「启用中」并提示错误
+    fireEvent.click(within(row1).getByTestId('assistant-schedule-toggle-sch-1'))
+    expect(within(row1).getByTestId('assistant-schedule-status-sch-1')).toHaveTextContent('已暂停')
+    await act(async () => {
+      resolvePatch(new Response(JSON.stringify({ ok: false }), { status: 500 }))
+    })
+    expect(within(row1).getByTestId('assistant-schedule-status-sch-1')).toHaveTextContent('启用中')
+    expect(within(dialog).getByTestId('assistant-schedules-error')).toHaveTextContent('未能更新提醒状态，请重试')
+
+    // 再次暂停成功 + 恢复 sch-2 成功
+    await act(async () => {
+      fireEvent.click(within(row1).getByTestId('assistant-schedule-toggle-sch-1'))
+    })
+    expect(within(row1).getByTestId('assistant-schedule-status-sch-1')).toHaveTextContent('已暂停')
+
+    await act(async () => {
+      fireEvent.click(within(row2).getByTestId('assistant-schedule-toggle-sch-2'))
+    })
+    expect(within(row2).getByTestId('assistant-schedule-status-sch-2')).toHaveTextContent('启用中')
+
+    // 删除 sch-1 首次失败回滚，再次删除成功，再删 sch-2 进入空态
+    await act(async () => {
+      fireEvent.click(within(row1).getByTestId('assistant-schedule-delete-sch-1'))
+    })
+    expect(within(dialog).getByTestId('assistant-schedule-row-sch-1')).toBeVisible()
+    expect(within(dialog).getByTestId('assistant-schedules-error')).toHaveTextContent('未能删除该提醒，请重试')
+
+    await act(async () => {
+      fireEvent.click(within(dialog).getByTestId('assistant-schedule-delete-sch-1'))
+    })
+    expect(within(dialog).queryByTestId('assistant-schedule-row-sch-1')).toBeNull()
+
+    await act(async () => {
+      fireEvent.click(within(dialog).getByTestId('assistant-schedule-delete-sch-2'))
+    })
+    expect(within(dialog).getByTestId('assistant-schedules-empty')).toHaveTextContent(
+      '暂无定时提醒或周期简报，直接告诉我即可安排',
+    )
+  })
+
+  it('Phase 3B-2: 偏好面板渲染聊天应用同步开关、保存并展示已连接渠道摘要，失败静默降级', async () => {
+    const auth = createMemoryAuthSession(() => {}, 'token')
+    vi.spyOn(apiModule, 'getCachedPublicConfig').mockReturnValue({
+      featureChatApps: true,
+    } as ReturnType<typeof apiModule.getCachedPublicConfig>)
+
+    const connectedItems: AppBinding[] = [
+      {
+        platform: 'feishu',
+        revision: '1',
+        agent: 'main',
+        model: 'm1',
+        verified: true,
+        state: 'online',
+        group: false,
+        notify: true,
+      },
+      {
+        platform: 'wechat',
+        revision: '1',
+        agent: 'main',
+        model: 'm1',
+        verified: true,
+        state: 'online',
+        group: false,
+        notify: true,
+      },
+      {
+        platform: 'dingtalk',
+        revision: '1',
+        agent: 'main',
+        model: 'm1',
+        verified: false,
+        state: 'online',
+        group: false,
+        notify: false,
+      },
+    ]
+    const chatListSpy = vi.spyOn(chatAppsApi, 'list').mockResolvedValue({ items: connectedItems })
+
+    let serverPrefs = {
+      defaultNotifyPolicy: 'immediate' as const,
+      quietHoursEnabled: false,
+      quietHoursStart: '23:00',
+      quietHoursEnd: '08:00',
+      timezoneOffsetMinutes: 480,
+      budgetNoticeEnabled: true,
+      chatAppsSyncEnabled: false,
+      updatedAt: 1000,
+    }
+    const fetcher = vi.fn(async (url: string, init?: RequestInit) => {
+      if (url === '/api/assistant/preferences' && init?.method === 'PUT') {
+        const patch = JSON.parse(String(init.body ?? '{}')) as Partial<typeof serverPrefs>
+        serverPrefs = { ...serverPrefs, ...patch, updatedAt: Date.now() }
+        return Response.json({ ok: true, preferences: serverPrefs })
+      }
+      return Response.json({ ok: true, preferences: serverPrefs })
+    })
+    vi.stubGlobal('fetch', fetcher)
+
+    render(<AssistantStatusCapsule {...props()} auth={auth} />)
+    fireEvent.click(screen.getByTestId('assistant-status-capsule'))
+    const dialog = await screen.findByRole('dialog', { name: '后台任务' })
+
+    // 折叠区展开前不请求聊天应用列表
+    expect(chatListSpy).not.toHaveBeenCalled()
+
+    await act(async () => {
+      fireEvent.click(within(dialog).getByTestId('assistant-prefs-toggle'))
+    })
+
+    const chatAppsSwitch = await within(dialog).findByTestId('assistant-pref-chatapps-switch')
+    expect(chatAppsSwitch).toHaveAttribute('data-product-control')
+    expect(chatAppsSwitch).toHaveAttribute('aria-checked', 'false')
+    expect(await within(dialog).findByTestId('assistant-pref-chatapps-summary')).toHaveTextContent(
+      '已连接：飞书、微信',
+    )
+
+    await act(async () => {
+      fireEvent.click(chatAppsSwitch)
+    })
+    expect(chatAppsSwitch).toHaveAttribute('aria-checked', 'true')
+    expect(fetcher).toHaveBeenLastCalledWith(
+      '/api/assistant/preferences',
+      expect.objectContaining({
+        method: 'PUT',
+        body: expect.stringContaining('"chatAppsSyncEnabled":true'),
+      }),
+    )
+    expect(within(dialog).getByTestId('assistant-prefs-status')).toHaveTextContent('已自动保存')
+
+    // 未绑定渠道展示引导文案
+    cleanup()
+    chatListSpy.mockResolvedValueOnce({ items: [] })
+    render(<AssistantStatusCapsule {...props()} auth={auth} />)
+    fireEvent.click(screen.getByTestId('assistant-status-capsule'))
+    const dialogEmpty = await screen.findByRole('dialog', { name: '后台任务' })
+    await act(async () => {
+      fireEvent.click(within(dialogEmpty).getByTestId('assistant-prefs-toggle'))
+    })
+    expect(
+      await within(dialogEmpty).findByTestId('assistant-pref-chatapps-summary'),
+    ).toHaveTextContent('尚未连接聊天应用，可在设置中绑定')
+
+    // featureChatApps 为假但 chatAppsSyncEnabled 已为真时仍渲染开关，且 list 失败静默降级不报错
+    cleanup()
+    vi.spyOn(apiModule, 'getCachedPublicConfig').mockReturnValue(null)
+    chatListSpy.mockRejectedValueOnce(new Error('network error'))
+    serverPrefs = { ...serverPrefs, chatAppsSyncEnabled: true }
+    render(<AssistantStatusCapsule {...props()} auth={auth} />)
+    fireEvent.click(screen.getByTestId('assistant-status-capsule'))
+    const dialogFallback = await screen.findByRole('dialog', { name: '后台任务' })
+    await act(async () => {
+      fireEvent.click(within(dialogFallback).getByTestId('assistant-prefs-toggle'))
+    })
+    const fallbackSwitch = await within(dialogFallback).findByTestId('assistant-pref-chatapps-switch')
+    expect(fallbackSwitch).toHaveAttribute('aria-checked', 'true')
+    expect(within(dialogFallback).queryByTestId('assistant-prefs-status')).toBeNull()
   })
 })

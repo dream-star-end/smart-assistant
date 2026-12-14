@@ -93,6 +93,7 @@ const DEFAULT_PREFERENCES: Omit<AssistantPreferences, 'updatedAt'> = {
   quietHoursEnd: '08:00',
   timezoneOffsetMinutes: 480,
   budgetNoticeEnabled: true,
+  chatAppsSyncEnabled: false,
 }
 
 const columns = `id, user_id AS userId, origin_session_key AS originSessionKey,
@@ -166,6 +167,7 @@ interface RawPreferencesRow {
   quietHoursEnd: string
   timezoneOffsetMinutes: number
   budgetNoticeEnabled: number
+  chatAppsSyncEnabled: number
   updatedAt: number
 }
 
@@ -225,6 +227,7 @@ export class AssistantCallbackInbox {
         quiet_hours_end TEXT NOT NULL DEFAULT '08:00',
         timezone_offset_minutes INTEGER NOT NULL DEFAULT 480,
         budget_notice_enabled INTEGER NOT NULL DEFAULT 1,
+        chat_apps_sync_enabled INTEGER NOT NULL DEFAULT 0,
         updated_at INTEGER NOT NULL
       );
       CREATE TABLE IF NOT EXISTS assistant_metrics (
@@ -249,6 +252,10 @@ export class AssistantCallbackInbox {
     const confirmCols = this.db.prepare<[], { name: string }>('PRAGMA table_info(assistant_confirmations)').all()
     if (!confirmCols.some(c => c.name === 'confirmation_kind')) {
       this.db.exec("ALTER TABLE assistant_confirmations ADD COLUMN confirmation_kind TEXT NOT NULL DEFAULT 'risk'")
+    }
+    const prefCols = this.db.prepare<[], { name: string }>('PRAGMA table_info(assistant_preferences)').all()
+    if (!prefCols.some(c => c.name === 'chat_apps_sync_enabled')) {
+      this.db.exec('ALTER TABLE assistant_preferences ADD COLUMN chat_apps_sync_enabled INTEGER NOT NULL DEFAULT 0')
     }
   }
 
@@ -534,6 +541,7 @@ export class AssistantCallbackInbox {
        quiet_hours_end AS quietHoursEnd,
        timezone_offset_minutes AS timezoneOffsetMinutes,
        budget_notice_enabled AS budgetNoticeEnabled,
+       chat_apps_sync_enabled AS chatAppsSyncEnabled,
        updated_at AS updatedAt
        FROM assistant_preferences WHERE user_id=?`,
     ).get(userId)
@@ -547,6 +555,7 @@ export class AssistantCallbackInbox {
       quietHoursEnd: row.quietHoursEnd,
       timezoneOffsetMinutes: row.timezoneOffsetMinutes,
       budgetNoticeEnabled: row.budgetNoticeEnabled === 1,
+      chatAppsSyncEnabled: row.chatAppsSyncEnabled === 1,
       updatedAt: row.updatedAt,
     }
   }
@@ -564,13 +573,15 @@ export class AssistantCallbackInbox {
       quietHoursEnd: patch.quietHoursEnd ?? current.quietHoursEnd,
       timezoneOffsetMinutes: patch.timezoneOffsetMinutes ?? current.timezoneOffsetMinutes,
       budgetNoticeEnabled: patch.budgetNoticeEnabled ?? current.budgetNoticeEnabled,
+      chatAppsSyncEnabled: patch.chatAppsSyncEnabled ?? current.chatAppsSyncEnabled,
       updatedAt: now,
     }
     this.db.prepare(
       `INSERT INTO assistant_preferences (
         user_id, default_notify_policy, quiet_hours_enabled, quiet_hours_start,
-        quiet_hours_end, timezone_offset_minutes, budget_notice_enabled, updated_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+        quiet_hours_end, timezone_offset_minutes, budget_notice_enabled,
+        chat_apps_sync_enabled, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
       ON CONFLICT(user_id) DO UPDATE SET
         default_notify_policy=excluded.default_notify_policy,
         quiet_hours_enabled=excluded.quiet_hours_enabled,
@@ -578,6 +589,7 @@ export class AssistantCallbackInbox {
         quiet_hours_end=excluded.quiet_hours_end,
         timezone_offset_minutes=excluded.timezone_offset_minutes,
         budget_notice_enabled=excluded.budget_notice_enabled,
+        chat_apps_sync_enabled=excluded.chat_apps_sync_enabled,
         updated_at=excluded.updated_at`,
     ).run(
       userId,
@@ -587,6 +599,7 @@ export class AssistantCallbackInbox {
       next.quietHoursEnd,
       next.timezoneOffsetMinutes,
       next.budgetNoticeEnabled ? 1 : 0,
+      next.chatAppsSyncEnabled ? 1 : 0,
       next.updatedAt,
     )
     return next

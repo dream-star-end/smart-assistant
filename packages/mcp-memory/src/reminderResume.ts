@@ -1,7 +1,11 @@
 /**
  * create_reminder 的 origin-session 解析。
  * 模型只许传 resume=origin-session|isolated；会话键从 OPENCLAUDE_SESSION_KEY 盖章。
+ * 当调用来自个人助理专属长线（agent:*:webchat:dm:web-assistant-*）且未显式指定 resume 时，
+ * 默认回流 origin-session，确保提醒与周期简报统一回到助理主长线（显式传 isolated 不覆盖）。
  */
+
+import { isAssistantPrimarySessionId, parseSessionKey } from '@openclaude/protocol'
 
 export const CLIENT_FORBIDDEN_RESUME_KEYS = [
   'originSessionKey',
@@ -15,6 +19,22 @@ export type ReminderResumeResolution =
   | { ok: true; resume?: 'origin-session'; originSessionKey?: string }
   | { ok: false; error: string }
 
+export function isAssistantPrimaryWebchatSessionKey(sessionKey: string | undefined): boolean {
+  const trimmed = (sessionKey ?? '').trim()
+  if (!trimmed) return false
+  try {
+    const parsed = parseSessionKey(trimmed)
+    return (
+      Boolean(parsed.agentId) &&
+      parsed.scope === 'dm' &&
+      parsed.channel === 'webchat' &&
+      isAssistantPrimarySessionId(parsed.peerId)
+    )
+  } catch {
+    return false
+  }
+}
+
 export function rejectClientAssignedResumeIds(args: object): string | null {
   const raw = args as Record<string, unknown>
   const hit = CLIENT_FORBIDDEN_RESUME_KEYS.filter((key) => key in raw)
@@ -26,13 +46,19 @@ export function resolveReminderResume(
   args: { resume?: unknown },
   env: NodeJS.ProcessEnv = process.env,
 ): ReminderResumeResolution {
-  if (args.resume === undefined || args.resume === null || args.resume === 'isolated') {
+  if (args.resume === 'isolated') {
+    return { ok: true }
+  }
+  const originSessionKey = (env.OPENCLAUDE_SESSION_KEY ?? '').trim()
+  if (args.resume === undefined || args.resume === null) {
+    if (isAssistantPrimaryWebchatSessionKey(originSessionKey)) {
+      return { ok: true, resume: 'origin-session', originSessionKey }
+    }
     return { ok: true }
   }
   if (args.resume !== 'origin-session') {
     return { ok: false, error: 'resume 只接受 origin-session 或 isolated' }
   }
-  const originSessionKey = (env.OPENCLAUDE_SESSION_KEY ?? '').trim()
   if (!originSessionKey) {
     return {
       ok: false,

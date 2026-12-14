@@ -13,9 +13,11 @@ import { dispatchRoutes } from '../../routes/routeTable.js'
 import { AssistantCallbackInbox } from '../callbackInbox.js'
 import { DecisionRouter } from '../decisionRouter.js'
 import { clearAssistantWorkerMilestone, recordAssistantWorkerMilestone } from '../liveMilestone.js'
+import { deriveAssistantConfirmationShortCode, type MasterChatAppsPushInput } from '../masterSessionsBridge.js'
 import { AssistantOperations, recordAssistantAcceptance, type DelegateInput } from '../operations.js'
 import { disableAssistantOrchestratorSession, isAssistantOrchestratorSession } from '../orchestratorGuard.js'
 import { buildAssistantRoutesIo, buildModelFallbackDelegatePayload } from '../runtime.js'
+import { createAssistantSchedulesPort, type AssistantCronHandle } from '../schedules.js'
 
 const parent = 'agent:main:webchat:dm:web-root'
 async function fixture(t: TestContext) {
@@ -79,7 +81,7 @@ async function fixture(t: TestContext) {
     path: string,
     body?: object,
     headers: Record<string, string> = {},
-    method?: 'GET' | 'POST' | 'PUT',
+    method?: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE',
   ) {
     const response = await fetch(`http://127.0.0.1:${port}/api/assistant/${path}`, {
       method: method ?? (body ? 'POST' : 'GET'),
@@ -769,5 +771,247 @@ test('Phase 3A P0-2 + P0-1b: POST /api/assistant/workers/:jobId/steer validates 
   } finally {
     clearAssistantWorkerMilestone(origJobId)
   }
+})
+
+test('Phase 3B-1: /api/assistant/schedules GET/PATCH/DELETE filters system jobs, maps metadata, validates patches, and enforces allowlist', async t => {
+  const f = await fixture(t)
+  const jobs = new Map<string, any>([
+    [
+      'remind-morning-1',
+      {
+        id: 'remind-morning-1',
+        label: '每日早报',
+        schedule: '0 9 * * 1-5',
+        agent: 'main',
+        prompt: '生成工作日早报',
+        enabled: true,
+        oneshot: false,
+        resume: 'origin-session',
+        sourceSessionKey: parent,
+        sourceUserId: 'u',
+        lastRunAt: '2026-12-13T01:00:00.000Z',
+        lastRunStatus: 'succeeded',
+        nextRunAt: '2026-12-14T01:00:00.000Z',
+      },
+    ],
+    [
+      'remind-once-2',
+      {
+        id: 'remind-once-2',
+        schedule: '30 14 14 12 *',
+        agent: 'main',
+        prompt: '请直接输出以下提醒内容,不要添加任何额外文字:\n\n⏰ 提醒: 下午茶会议',
+        enabled: true,
+        oneshot: true,
+        lastRunStatus: 'failed',
+      },
+    ],
+    [
+      'daily-reflection',
+      {
+        id: 'daily-reflection',
+        schedule: '17 3 * * *',
+        agent: 'main',
+        prompt: 'internal reflection',
+        enabled: true,
+      },
+    ],
+    [
+      'heartbeat',
+      {
+        id: 'heartbeat',
+        schedule: '*/30 * * * *',
+        agent: 'main',
+        prompt: 'hb',
+        heartbeat: true,
+        enabled: true,
+      },
+    ],
+    [
+      'system:gc',
+      {
+        id: 'system:gc',
+        schedule: '0 4 * * *',
+        agent: 'main',
+        prompt: 'gc',
+        enabled: true,
+      },
+    ],
+    [
+      'self-evolve-patrol',
+      {
+        id: 'self-evolve-patrol',
+        schedule: '0 */6 * * *',
+        agent: 'main',
+        prompt: 'patrol',
+        enabled: true,
+      },
+    ],
+    [
+      'remind-hidden-agent',
+      {
+        id: 'remind-hidden-agent',
+        schedule: '0 8 * * *',
+        agent: 'hidden-reviewer',
+        prompt: 'hidden',
+        enabled: true,
+      },
+    ],
+    [
+      'remind-other-tenant',
+      {
+        id: 'remind-other-tenant',
+        schedule: '0 8 * * *',
+        agent: 'main',
+        prompt: 'other user job',
+        sourceUserId: 'other-user',
+        enabled: true,
+      },
+    ],
+  ])
+  const mockCron: AssistantCronHandle = {
+    async listJobsWithMeta() {
+      return [...jobs.values()]
+    },
+    async updateJob(id, updates) {
+      const existing = jobs.get(id)
+      if (!existing) return false
+      Object.assign(existing, updates)
+      return true
+    },
+    async removeJob(id) {
+      return jobs.delete(id)
+    },
+  }
+  f.io.schedules = createAssistantSchedulesPort(() => mockCron)
+
+  // Allowlist check: GET / PATCH / DELETE allowed, POST blocked
+  assert.equal(matchBridgeApiAllowlist('/api/assistant/schedules', 'GET')?.proxyFromCommercial, true)
+  assert.equal(matchBridgeApiAllowlist('/api/assistant/schedules', 'POST'), null)
+  assert.equal(matchBridgeApiAllowlist('/api/assistant/schedules/remind-morning-1', 'PATCH')?.proxyFromCommercial, true)
+  assert.equal(matchBridgeApiAllowlist('/api/assistant/schedules/remind-morning-1', 'DELETE')?.proxyFromCommercial, true)
+
+  // GET filters out all system & cross-tenant jobs and maps fields cleanly
+  const listed = await f.call('schedules')
+  assert.equal(listed.status, 200)
+  assert.equal(listed.body.ok, true)
+  assert.deepEqual(
+    listed.body.items.map((i: { id: string }) => i.id),
+    ['remind-morning-1', 'remind-once-2'],
+  )
+  assert.deepEqual(listed.body.items[0], {
+    id: 'remind-morning-1',
+    label: '每日早报',
+    schedule: '0 9 * * 1-5',
+    enabled: true,
+    oneshot: false,
+    isOriginSession: true,
+    lastRunAt: Date.parse('2026-12-13T01:00:00.000Z'),
+    lastStatus: 'ok',
+    nextRunAt: Date.parse('2026-12-14T01:00:00.000Z'),
+  })
+  assert.equal(listed.body.items[1].label, '下午茶会议')
+  assert.equal(listed.body.items[1].oneshot, true)
+  assert.equal(listed.body.items[1].isOriginSession, false)
+  assert.equal(listed.body.items[1].lastStatus, 'error')
+
+  // PATCH updates enabled / label / schedule
+  const patched = await f.call(
+    'schedules/remind-morning-1',
+    { enabled: false, label: '工作日早报（暂停）', schedule: '30 9 * * 1-5' },
+    {},
+    'PATCH',
+  )
+  assert.equal(patched.status, 200)
+  assert.equal(patched.body.ok, true)
+  assert.equal(patched.body.item.enabled, false)
+  assert.equal(patched.body.item.label, '工作日早报（暂停）')
+  assert.equal(patched.body.item.schedule, '30 9 * * 1-5')
+
+  // PATCH validation errors & 404 for system / missing jobs
+  assert.equal((await f.call('schedules/remind-morning-1', {}, {}, 'PATCH')).status, 400)
+  assert.equal((await f.call('schedules/remind-morning-1', { schedule: 'not-a-cron' }, {}, 'PATCH')).status, 400)
+  assert.equal((await f.call('schedules/remind-morning-1', { enabled: 'yes' }, {}, 'PATCH')).status, 400)
+  assert.equal((await f.call('schedules/daily-reflection', { enabled: false }, {}, 'PATCH')).status, 404)
+  assert.equal((await f.call('schedules/self-evolve-patrol', { enabled: false }, {}, 'PATCH')).status, 404)
+  assert.equal((await f.call('schedules/remind-other-tenant', { enabled: false }, {}, 'PATCH')).status, 404)
+  assert.equal((await f.call('schedules/does-not-exist', { enabled: false }, {}, 'PATCH')).status, 404)
+
+  // DELETE removes user job, rejects system / missing jobs with 404
+  assert.equal((await f.call('schedules/daily-reflection', undefined, {}, 'DELETE')).status, 404)
+  assert.equal((await f.call('schedules/does-not-exist', undefined, {}, 'DELETE')).status, 404)
+  const deleted = await f.call('schedules/remind-once-2', undefined, {}, 'DELETE')
+  assert.equal(deleted.status, 200)
+  assert.deepEqual(deleted.body, { ok: true, deletedId: 'remind-once-2' })
+  const afterDelete = await f.call('schedules')
+  assert.deepEqual(afterDelete.body.items.map((i: { id: string }) => i.id), ['remind-morning-1'])
+})
+
+test('Phase 3B-2: preferences chatAppsSyncEnabled triggers sync_prefs and pushes risk/budget confirmation short codes', async t => {
+  const f = await fixture(t)
+  const prefSyncs: Array<{ userId: string; enabled: boolean }> = []
+  const chatPushes: Array<{ userId: string; input: MasterChatAppsPushInput }> = []
+  f.io.syncChatAppsPrefs = (userId, enabled) => prefSyncs.push({ userId, enabled })
+  f.io.pushChatAppsNotification = (userId, input) => chatPushes.push({ userId, input })
+
+  // Canonical UID parity for shortCode derivation
+  assert.equal(
+    deriveAssistantConfirmationShortCode('2506', 'cfm-abc'),
+    deriveAssistantConfirmationShortCode('c:2506', 'cfm-abc'),
+  )
+  assert.match(deriveAssistantConfirmationShortCode('2506', 'cfm-abc'), /^[0-9A-F]{4}$/)
+
+  // Validation rejects non-boolean chatAppsSyncEnabled
+  const badPref = await f.call('preferences', { chatAppsSyncEnabled: 'true' }, {}, 'PUT')
+  assert.equal(badPref.status, 400)
+  assert.equal(badPref.body.code, 'INVALID_chatAppsSyncEnabled')
+
+  // When chatAppsSyncEnabled is false (default), confirmations do NOT push to chatApps
+  const riskOff = await f.call('dispatch', {
+    operationId: 'op-risk-sync-off',
+    goal: '删除生产数据库 DROP TABLE users',
+    parentSessionKey: parent,
+  })
+  assert.equal(riskOff.status, 200)
+  assert.equal(riskOff.body.confirmationKind, 'risk')
+  assert.equal(chatPushes.length, 0)
+
+  // Enabling chatAppsSyncEnabled triggers sync_prefs
+  const prefOn = await f.call('preferences', { chatAppsSyncEnabled: true }, {}, 'PUT')
+  assert.equal(prefOn.status, 200)
+  assert.equal(prefOn.body.preferences.chatAppsSyncEnabled, true)
+  assert.deepEqual(prefSyncs, [{ userId: 'u', enabled: true }])
+
+  // Risk confirmation pushes 4-char short code with ONLY 确认/取消 (never 轻量)
+  const riskOn = await f.call('dispatch', {
+    operationId: 'op-risk-sync-on',
+    goal: '删除生产数据库 DROP TABLE orders',
+    parentSessionKey: parent,
+  })
+  assert.equal(riskOn.status, 200)
+  assert.equal(riskOn.body.confirmationKind, 'risk')
+  const riskCode = deriveAssistantConfirmationShortCode('u', riskOn.body.confirmationId)
+  assert.equal(chatPushes.length, 1)
+  assert.equal(chatPushes[0].input.kind, 'confirmation')
+  assert.equal(chatPushes[0].input.outboundId, `cfm-${riskOn.body.confirmationId}`)
+  assert.match(chatPushes[0].input.text, new RegExp(`确认 ${riskCode}`))
+  assert.match(chatPushes[0].input.text, new RegExp(`取消 ${riskCode}`))
+  assert.doesNotMatch(chatPushes[0].input.text, /轻量/)
+
+  // Budget confirmation pushes 4-char short code WITH 确认 / 轻量 / 取消
+  const budgetOn = await f.call('dispatch', {
+    operationId: 'op-budget-sync-on',
+    goal: '并行调研三个竞品并做多维度对比',
+    parentSessionKey: parent,
+  })
+  assert.equal(budgetOn.status, 200)
+  assert.equal(budgetOn.body.confirmationKind, 'budget')
+  const budgetCode = deriveAssistantConfirmationShortCode('u', budgetOn.body.confirmationId)
+  assert.equal(chatPushes.length, 2)
+  assert.equal(chatPushes[1].input.kind, 'confirmation')
+  assert.equal(chatPushes[1].input.outboundId, `cfm-${budgetOn.body.confirmationId}`)
+  assert.match(chatPushes[1].input.text, new RegExp(`确认 ${budgetCode}`))
+  assert.match(chatPushes[1].input.text, new RegExp(`轻量 ${budgetCode}`))
+  assert.match(chatPushes[1].input.text, new RegExp(`取消 ${budgetCode}`))
 })
 

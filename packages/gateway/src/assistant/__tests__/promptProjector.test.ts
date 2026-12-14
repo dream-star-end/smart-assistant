@@ -20,8 +20,12 @@ test('buildAssistantOrchestratorPrompt enforces Chief-of-Staff persona, async di
   assert.match(prompt, /memory_core_search/)
   assert.match(prompt, /memory_session_search/)
   assert.match(prompt, /memory_archival_search/)
+  assert.match(prompt, /create_reminder/)
+  assert.match(prompt, /oneshot:\s*false/)
+  assert.match(prompt, /周期简报|定期巡检/)
   assert.match(prompt, /预期/)
   assert.match(prompt, /严禁向用户暴露/)
+  assert.match(prompt, /cron/)
 })
 
 test('assistantPromptProjector activates strictly for registered orchestrator sessions and returns null otherwise', () => {

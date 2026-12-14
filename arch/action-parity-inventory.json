@@ -1,23 +1,23 @@
 {
   "schemaVersion": 1,
   "summary": {
-    "totalEntries": 571,
+    "totalEntries": 573,
     "bySurface": {
       "http_commercial": 373,
       "http_org": 40,
       "system_operation": 53,
-      "gateway_bridge": 105
+      "gateway_bridge": 107
     },
     "byCoverageStatus": {
       "full": 86,
-      "partial": 74,
+      "partial": 76,
       "manual_l3": 67,
       "exempt_internal": 12,
       "unresolved": 332
     },
     "byBusinessCapability": {
-      "readable": 81,
-      "direct_writable": 23,
+      "readable": 82,
+      "direct_writable": 24,
       "confirm_required": 23,
       "manual_only": 100,
       "exempt": 12,
@@ -455,6 +455,36 @@
       "operationIds": [],
       "subAction": null,
       "businessHandler": "bridgeAllowlist(proxy=true,methods=GET,POST)",
+      "authoritativePolicyId": "policy.assistant.orchestrator.write",
+      "coverageStatus": "partial",
+      "businessCapability": "direct_writable",
+      "criticalDomain": false,
+      "owner": "personal-assistant",
+      "targetMilestone": "P2-B"
+    },
+    {
+      "actionKey": "gateway_bridge:/api/assistant/schedules",
+      "sourceSurface": "gateway_bridge",
+      "method": "GET",
+      "canonicalPath": "/api/assistant/schedules",
+      "operationIds": [],
+      "subAction": null,
+      "businessHandler": "bridgeAllowlist(proxy=true,methods=GET)",
+      "authoritativePolicyId": "policy.assistant.orchestrator.read",
+      "coverageStatus": "partial",
+      "businessCapability": "readable",
+      "criticalDomain": false,
+      "owner": "personal-assistant",
+      "targetMilestone": "P2-B"
+    },
+    {
+      "actionKey": "gateway_bridge:/api/assistant/schedules/:id",
+      "sourceSurface": "gateway_bridge",
+      "method": "ANY",
+      "canonicalPath": "/api/assistant/schedules/:id",
+      "operationIds": [],
+      "subAction": null,
+      "businessHandler": "bridgeAllowlist(proxy=true,methods=DELETE,PATCH)",
       "authoritativePolicyId": "policy.assistant.orchestrator.write",
       "coverageStatus": "partial",
       "businessCapability": "direct_writable",

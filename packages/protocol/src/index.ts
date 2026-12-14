@@ -541,6 +541,7 @@ export {
   ASSISTANT_SPECIALIST_AGENT_MAP,
   isAssistantOrchestratorMcpTool,
   isAssistantPrimarySessionId,
+  normalizeAssistantCanonicalUid,
 } from './assistantMode.js'
 export type {
   AssistantArtifactKind,
@@ -572,6 +573,10 @@ export type {
   AssistantRouteAction,
   AssistantRouteDecision,
   AssistantRouteDecisionSource,
+  AssistantScheduleItem,
+  AssistantScheduleListResponse,
+  AssistantScheduleMutateResponse,
+  AssistantSchedulePatchRequest,
   AssistantSpecialistKey,
   AssistantWorkerRetryRequest,
   AssistantWorkerRetryResponse,

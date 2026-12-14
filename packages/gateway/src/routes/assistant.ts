@@ -46,6 +46,11 @@ import {
   type AssistantNativeSteerResult,
   type AssistantWorkerLiveSnapshot,
 } from '../assistant/workerSteer.js'
+import type { MasterChatAppsPushInput } from '../assistant/masterSessionsBridge.js'
+import {
+  parseAssistantSchedulePatch,
+  type AssistantSchedulesPort,
+} from '../assistant/schedules.js'
 import { parseOriginWebchatSessionKey } from '../cronOriginSession.js'
 import { readDelegateContextHeader, verifyDelegateContextToken } from '../delegateContext.js'
 import { isPlatformAgentId } from '../delegateModel.js'
@@ -81,6 +86,9 @@ export interface AssistantRoutesIo extends GatewayHttpIo {
     message: string,
   ): Promise<AssistantNativeSteerResult | null>
   emitInflightPush?(userId: string, reason: AssistantInflightPushReason, jobId?: string): void
+  syncChatAppsPrefs?(userId: string, chatAppsSyncEnabled: boolean): void
+  pushChatAppsNotification?(userId: string, input: MasterChatAppsPushInput): void
+  schedules?: AssistantSchedulesPort
 }
 
 const primarySessionInFlight = new WeakMap<AssistantRoutesIo, Map<string, Promise<AssistantPrimarySessionResponse>>>()
@@ -102,7 +110,7 @@ function limit(url: URL, max: number) {
   return Number.isInteger(value) && value > 0 ? Math.min(value, max) : max
 }
 async function bodyOf(io: AssistantRoutesIo, req: IncomingMessage): Promise<Body> {
-  if (req.method !== 'POST' && req.method !== 'PUT') return {}
+  if (req.method !== 'POST' && req.method !== 'PUT' && req.method !== 'PATCH') return {}
   try {
     const data = JSON.parse((await io.readBody(req, 256 * 1024)) || '{}')
     if (data && typeof data === 'object' && !Array.isArray(data)) return data
@@ -446,6 +454,12 @@ function parsePreferencesPatch(body: Body): AssistantPreferencesPatch {
     if (typeof body.budgetNoticeEnabled !== 'boolean') throw new AssistantError(400, 'INVALID_budgetNoticeEnabled')
     patch.budgetNoticeEnabled = body.budgetNoticeEnabled
   }
+  if (body.chatAppsSyncEnabled !== undefined) {
+    if (typeof body.chatAppsSyncEnabled !== 'boolean') {
+      throw new AssistantError(400, 'INVALID_chatAppsSyncEnabled')
+    }
+    patch.chatAppsSyncEnabled = body.chatAppsSyncEnabled
+  }
   return patch as AssistantPreferencesPatch
 }
 
@@ -556,7 +570,27 @@ async function handleSimpleAction(
   }
   if (action === 'updatePreferences') {
     const patch = parsePreferencesPatch(body)
-    return { ok: true, preferences: io.inbox.updatePreferences(userId, patch) } satisfies AssistantPreferencesResponse
+    const preferences = io.inbox.updatePreferences(userId, patch)
+    if (patch.chatAppsSyncEnabled !== undefined) {
+      try {
+        io.syncChatAppsPrefs?.(userId, preferences.chatAppsSyncEnabled)
+      } catch (err) {
+        io.warn(err)
+      }
+    }
+    return { ok: true, preferences } satisfies AssistantPreferencesResponse
+  }
+  if (action === 'listSchedules') {
+    if (!io.schedules) return { ok: true, items: [] }
+    return io.schedules.list(userId)
+  }
+  if (action === 'patchSchedule') {
+    if (!io.schedules) throw new AssistantError(503, 'SCHEDULES_UNAVAILABLE')
+    return io.schedules.patch(userId, id, parseAssistantSchedulePatch(body))
+  }
+  if (action === 'deleteSchedule') {
+    if (!io.schedules) throw new AssistantError(503, 'SCHEDULES_UNAVAILABLE')
+    return io.schedules.delete(userId, id)
   }
   if (action === 'metrics') {
     const rawHours = url.searchParams.get('windowHours')
@@ -708,6 +742,17 @@ export const ASSISTANT_ROUTES = [
   route('GET /api/assistant/artifacts/preview', 'artifactPreview', url => url.pathname === '/api/assistant/artifacts/preview'),
   route('GET /api/assistant/preferences', 'getPreferences', url => url.pathname === '/api/assistant/preferences'),
   route('PUT /api/assistant/preferences', 'updatePreferences', url => url.pathname === '/api/assistant/preferences'),
+  route('GET /api/assistant/schedules', 'listSchedules', url => url.pathname === '/api/assistant/schedules'),
+  route(
+    'PATCH /api/assistant/schedules/:id',
+    'patchSchedule',
+    url => url.pathname.match(/^\/api\/assistant\/schedules\/([a-zA-Z0-9_-]+)$/),
+  ),
+  route(
+    'DELETE /api/assistant/schedules/:id',
+    'deleteSchedule',
+    url => url.pathname.match(/^\/api\/assistant\/schedules\/([a-zA-Z0-9_-]+)$/),
+  ),
   route('GET /api/assistant/metrics', 'metrics', url => url.pathname === '/api/assistant/metrics'),
   route('GET /api/assistant/sessions', 'list', url => url.pathname === '/api/assistant/sessions'),
   route('GET /api/assistant/sessions/:id/peek', 'peek', url => url.pathname.match(/^\/api\/assistant\/sessions\/([a-zA-Z0-9_-]+)\/peek$/)),

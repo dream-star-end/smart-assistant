@@ -17,6 +17,7 @@ import { Popover, PopoverContent, PopoverTrigger } from '../ui/Popover'
 import { StatusPill } from '../ui/StatusPill'
 import { WorkspaceShellHeader } from '../ui/WorkspaceShellHeader'
 import { AssistantPreferencesPanel } from './AssistantPreferencesPanel'
+import { AssistantSchedulesSection } from './AssistantSchedulesSection'
 import { AssistantWorkerSteerBox } from './AssistantWorkerSteerBox'
 
 const labels: Record<AssistantInflightItem['state'], string> = {
@@ -691,6 +692,7 @@ export function AssistantStatusCapsule({
             )}
           </div>
         </div>
+        {auth && <AssistantSchedulesSection auth={auth} />}
         {prefsOpen && auth && (
           <AssistantPreferencesPanel
             auth={auth}

@@ -13,6 +13,7 @@ import {
   type AssistantSpecialistKey,
   isAssistantOrchestratorMcpTool,
   isAssistantPrimarySessionId,
+  normalizeAssistantCanonicalUid,
 } from '../assistantMode.js'
 
 test('ASSISTANT_ORCHESTRATOR_ALLOWED_MCP_TOOLS strictly excludes sync/exec/approval tools and includes all 9 orchestrator tools', () => {
@@ -76,6 +77,10 @@ test('ASSISTANT_SPECIALIST_AGENT_MAP covers every AssistantSpecialistKey with no
   assert.equal(Object.isFrozen(ASSISTANT_SPECIALIST_AGENT_MAP), true)
   assert.equal(ASSISTANT_ORCHESTRATOR_MODE, 'assistant_orchestrator')
   assert.equal(ASSISTANT_ORCHESTRATOR_DELEGATE_HOP_LIMIT, 1)
+  assert.equal(normalizeAssistantCanonicalUid('c:2506'), '2506')
+  assert.equal(normalizeAssistantCanonicalUid(' 2506 '), '2506')
+  assert.equal(normalizeAssistantCanonicalUid('c:abc'), 'c:abc')
+  assert.equal(normalizeAssistantCanonicalUid(undefined), '')
 })
 
 test('ASSISTANT_PRIMARY_SESSION_PREFIX, isAssistantPrimarySessionId and ASSISTANT_DEFAULT_MODEL_MAP satisfy Phase 2A contract', () => {

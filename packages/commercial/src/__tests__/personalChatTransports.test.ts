@@ -8,15 +8,18 @@ import { wechat, qq } from '../chatApps/personal.js'
 import { wecom, dingtalk, dingDestination, type stream } from '../chatApps/stream.js'
 import { feishu, Frame } from '../chatApps/feishu.js'
 
-function harness() {
+function harness(botOverrides: Partial<Channel['bot']> = {}) {
   const events: Incoming[] = []
   const wire: unknown[] = []
   const abort = new AbortController()
+  let notifyFn: ((text: string) => Promise<void>) | undefined
   const channel: Channel = {
-    bot: { id: 'bot1', secret: 'test-only', sender: 'owner' },
+    bot: { id: 'bot1', secret: 'test-only', sender: 'owner', ...botOverrides },
     signal: abort.signal,
     state: () => {},
-    notify: () => {},
+    notify: (fn) => {
+      notifyFn = fn
+    },
     cursor: async () => {},
     deliver: async (m) => {
       events.push(m)
@@ -30,7 +33,7 @@ function harness() {
   }
   const receive = (msg: object) =>
     handler.message(ws, Buffer.isBuffer(msg) ? msg : Buffer.from(JSON.stringify(msg)))
-  return { channel, events, abort, wire, connect, receive }
+  return { channel, events, abort, wire, connect, receive, getNotify: () => notifyFn }
 }
 test('WeChat: ignore room and bot echoes, return the context token only to the canonical DM', async (t) => {
   const { channel, abort, events } = harness()
@@ -190,4 +193,98 @@ test('Feishu: PBBP2 delivery filters cross-app events, bot authors and unrelated
     [['owner', 'room', 'hello']],
   )
   await events[0]!.reply('done')
+})
+
+test('all 5 transports bind c.notify strictly to private DM target and never group', async (t) => {
+  // 1. WeChat DM notify
+  {
+    const { channel, abort, getNotify } = harness({ dmToken: 'dm-ctx' })
+    const posted: any[] = []
+    t.mock.method(globalThis, 'fetch', async (url: string, init: RequestInit) => {
+      if (url.endsWith('/getupdates')) {
+        abort.abort()
+        return Response.json({ msgs: [] })
+      }
+      posted.push(JSON.parse(String(init.body)).msg)
+      return Response.json({ ret: 0 })
+    })
+    await wechat(channel)
+    await getNotify()!('wechat-dm')
+    assert.equal(posted[0].to_user_id, 'owner@im.wechat')
+    assert.equal(posted[0].context_token, 'dm-ctx')
+  }
+
+  // 2. QQ C2C DM notify
+  {
+    const { channel, abort, getNotify } = harness()
+    const calls: unknown[] = []
+    const sdk = Object.assign(new EventEmitter(), {
+      start: async () => {
+        sdk.emit('ready')
+        await new Promise<void>((resolve) =>
+          channel.signal.addEventListener('abort', () => resolve()),
+        )
+      },
+      stop: () => {},
+      sendText: async (...a: unknown[]) => calls.push(a),
+    })
+    const running = qq(channel, sdk as unknown as QQBot)
+    await getNotify()!('qq-dm')
+    abort.abort()
+    await running
+    assert.deepEqual(calls, [[{ scope: 'c2c', targetId: 'owner' }, 'qq-dm']])
+  }
+
+  // 3. WeCom chat_type: 1 DM markdown notify
+  {
+    const { channel, connect, wire, receive, getNotify } = harness()
+    await wecom(channel, connect)
+    const sub = JSON.parse(String(wire[0]))
+    receive({ headers: sub.headers, errcode: 0 })
+    const pending = getNotify()!('wecom-dm')
+    const out = JSON.parse(String(wire[1]))
+    assert.equal(out.body.chatid, 'owner')
+    assert.equal(out.body.chat_type, 1)
+    assert.equal(out.body.markdown.content, 'wecom-dm')
+    receive({ headers: out.headers, errcode: 0 })
+    await pending
+  }
+
+  // 4. Feishu open_id DM notify
+  {
+    const { channel, connect, getNotify } = harness()
+    const urls: string[] = []
+    const payloads: any[] = []
+    t.mock.method(globalThis, 'fetch', async (url: string, init: RequestInit) => {
+      if (url.endsWith('/internal'))
+        return Response.json({ code: 0, tenant_access_token: 'test-token' })
+      if (url.endsWith('/info/')) return Response.json({ bot: { open_id: 'robot' } })
+      if (url.endsWith('/endpoint'))
+        return Response.json({ code: 0, data: { URL: 'wss://msg.feishu.cn/socket?service_id=1' } })
+      urls.push(url)
+      payloads.push(JSON.parse(String(init.body)))
+      return Response.json({ code: 0 })
+    })
+    await feishu(channel, connect)
+    await getNotify()!('feishu-dm')
+    assert.ok(urls[0]!.endsWith('/open-apis/im/v1/messages?receive_id_type=open_id'))
+    assert.equal(payloads[0].receive_id, 'owner')
+  }
+
+  // 5. DingTalk private sessionWebhook DM notify
+  {
+    const dest = 'https://oapi.dingtalk.com/robot/sendBySession?session=dm-only'
+    const { channel, connect, getNotify } = harness({ dmToken: dest })
+    const posted: Array<{ url: string; body: any }> = []
+    t.mock.method(globalThis, 'fetch', async (url: string, init: RequestInit) => {
+      if (url.endsWith('/open'))
+        return Response.json({ ticket: 'sample', endpoint: 'wss://gateway.dingtalk.com/connect' })
+      posted.push({ url, body: JSON.parse(String(init.body)) })
+      return Response.json({ errcode: 0 })
+    })
+    await dingtalk(channel, connect)
+    await getNotify()!('ding-dm')
+    assert.equal(posted[0]!.url, dest)
+    assert.equal(posted[0]!.body.text.content, 'ding-dm')
+  }
 })

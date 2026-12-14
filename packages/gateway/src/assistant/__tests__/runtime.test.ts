@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, it } from 'node:test'
@@ -12,6 +13,10 @@ import {
   getAssistantWorkerMilestone,
   recordAssistantWorkerMilestone,
 } from '../liveMilestone.js'
+import {
+  disableAssistantOrchestratorSession,
+  enableAssistantOrchestratorSession,
+} from '../orchestratorGuard.js'
 import {
   assistantUserIdCandidates,
   buildAssistantRoutesIo,
@@ -593,6 +598,231 @@ describe('assistant runtime container userId normalization (OCV5-1248 P0-2)', ()
       assert.match(boardText, /优先修复类型检查/)
     } finally {
       setDefaultRoundtableManager(null)
+      io.stop()
+      io.inbox.close()
+    }
+  })
+
+  it('Phase 3B-1 & 3B-2: wrapCronOriginInject respects quietHours + chatApps sync, syncChatAppsPrefs posts to Master, and cold parent lazily hydrates', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'oc-assistant-3b-'))
+    dirs.push(dir)
+    const primaryId = 'web-assistant-cold-2506'
+    const primaryKey = `agent:main:webchat:dm:${primaryId}`
+    const normalKey = 'agent:main:webchat:dm:web-normal-2506'
+
+    const masterCalls: Array<Record<string, unknown>> = []
+    const wsFrames: SysAssistantInflight[] = []
+    const sessions = new Map<string, any>()
+    let getOrCreateCalls = 0
+
+    // Local mock /api/agents/:id/delegate server to verify cold hydration end-to-end
+    const delegateServer = createServer((req, res) => {
+      const chunks: Buffer[] = []
+      req.on('data', c => chunks.push(c))
+      req.on('end', () => {
+        res.writeHead(200, { 'content-type': 'application/json' })
+        res.end(
+          JSON.stringify({
+            jobId: 'dlgjob-hydrated-1',
+            agentId: 'coding-assistant',
+            sessionKey: 'agent:coding-assistant:delegate:dm:child-1',
+            status: 'running',
+          }),
+        )
+      })
+    })
+    await new Promise<void>(resolve => delegateServer.listen(0, '127.0.0.1', resolve))
+    const addr = delegateServer.address()
+    assert.ok(addr && typeof addr !== 'string')
+
+    const nightUtcMs = Date.UTC(2026, 11, 13, 15, 30, 0) // 23:30 UTC+8
+    const dayUtcMs = Date.UTC(2026, 11, 13, 2, 30, 0) // 10:30 UTC+8
+    let currentNow = nightUtcMs
+
+    const gw = {
+      log: { warn() {} },
+      deps: {
+        agentsConfig: { agents: [{ id: 'main', name: 'Main' }] },
+        config: { defaults: { model: 'antigravity-gemini-4-carbon' } },
+      },
+      sessions: {
+        sessions,
+        getByKey: (k: string) => sessions.get(k),
+        getOrCreate: async (opts: any) => {
+          getOrCreateCalls++
+          const created = {
+            sessionKey: opts.sessionKey,
+            agentId: opts.agent.id,
+            channel: opts.channel,
+            peerId: opts.peerId,
+            userId: opts.userId,
+          }
+          sessions.set(opts.sessionKey, created)
+          return created
+        },
+      },
+      readBody: async () => '{}',
+      sendJson() {},
+      getUserId: () => '2506',
+      _getAgentsConfigUserView: async () => ({ agents: [{ id: 'main', name: 'Main' }] }),
+      _ensureDelegateInflightSurface: () => ({
+        writeFailures: 0,
+        listForSessionId: () => ({ items: [], nextCursor: null, truncated: false }),
+        get: () => undefined,
+      }),
+      _ensureDelegateJobStore: () => ({ listNonTerminal: () => [], snapshotOf: () => undefined }),
+    }
+
+    const io = buildAssistantRoutesIo(gw as any, {
+      uid: '2506',
+      dbPath: join(dir, 'inbox.db'),
+      router: Promise.resolve(new DecisionRouter({ enabled: false })),
+      port: () => addr.port,
+      now: () => currentNow,
+      broadcastInflightPush: (_uid, frame) => wsFrames.push(frame),
+      masterConfigProvider: () => ({
+        baseUrl: 'http://127.0.0.1:18791',
+        bearer: 'oc-v3.c2506.secret',
+      }),
+      masterFetchImpl: async (_url, init) => {
+        masterCalls.push(JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>)
+        return Response.json({ ok: true })
+      },
+      replay: async () => ({ kind: 'injected' as const }),
+      sendLocal: async () => ({ kind: 'injected' as const }),
+    })
+
+    enableAssistantOrchestratorSession(primaryKey)
+    try {
+      // 1. Enable quietHours + chatAppsSyncEnabled and verify sync_prefs hits Master
+      io.inbox.updatePreferences('2506', {
+        quietHoursEnabled: true,
+        quietHoursStart: '22:00',
+        quietHoursEnd: '08:00',
+        timezoneOffsetMinutes: 480,
+        chatAppsSyncEnabled: true,
+      })
+      io.syncChatAppsPrefs?.('2506', true)
+      await new Promise(resolve => setTimeout(resolve, 20))
+      assert.equal(masterCalls.length, 1)
+      assert.deepEqual(masterCalls[0], { action: 'sync_prefs', chatAppsSyncEnabled: true })
+
+      // 2. Cron origin-session during quiet hours -> silenced into quiet_pill + WS callback push, NO deliver() and NO chat_apps_push
+      let delivered = 0
+      const quietRes = await io.wrapCronOriginInject(
+        {
+          id: 'remind-daily-brief',
+          schedule: '0 9 * * *',
+          agent: 'main',
+          label: '每日简报',
+          prompt: '请直接输出以下提醒内容,不要添加任何额外文字:\n\n⏰ 提醒: 检查今日待办',
+          sourceSessionKey: primaryKey,
+          sourceUserId: 'c:2506',
+        },
+        { dueMinuteKey: 29912345, deliveryId: 'cron.abc' },
+        async () => {
+          delivered++
+          return { kind: 'injected' }
+        },
+      )
+      assert.deepEqual(quietRes, { kind: 'injected' })
+      assert.equal(delivered, 0, 'quiet hours must NOT wake the main conversation')
+      const storedQuiet = io.inbox
+        .listRecentItems('2506')
+        .find(i => i.jobId === 'cron-remind-daily-brief-29912345')
+      assert.ok(storedQuiet)
+      assert.equal(storedQuiet.notifyPolicy, 'quiet_pill')
+      assert.equal(storedQuiet.payload.goal, '每日简报')
+      assert.equal(storedQuiet.payload.output, '检查今日待办')
+      assert.equal(
+        wsFrames.some(f => f.reason === 'callback' && f.jobId === 'cron-remind-daily-brief-29912345'),
+        true,
+      )
+      await new Promise(resolve => setTimeout(resolve, 20))
+      assert.equal(masterCalls.length, 1, 'quiet hours cron must NOT push to chatApps')
+
+      // 3. Outside quiet hours with chatAppsSyncEnabled=true -> delivers normally + fires chat_apps_push
+      currentNow = dayUtcMs
+      const dayRes = await io.wrapCronOriginInject(
+        {
+          id: 'remind-daily-brief',
+          schedule: '0 9 * * *',
+          agent: 'main',
+          label: '每日简报',
+          prompt: '整理今日热点简报',
+          sourceSessionKey: primaryKey,
+          sourceUserId: '2506',
+        },
+        { dueMinuteKey: 29912999, deliveryId: 'cron.def' },
+        async () => {
+          delivered++
+          return { kind: 'injected' }
+        },
+      )
+      assert.deepEqual(dayRes, { kind: 'injected' })
+      assert.equal(delivered, 1)
+      await new Promise(resolve => setTimeout(resolve, 20))
+      assert.equal(masterCalls.length, 2)
+      assert.equal(masterCalls[1].action, 'chat_apps_push')
+      assert.equal(masterCalls[1].outboundId, 'cron-remind-daily-brief-29912999')
+      assert.equal(masterCalls[1].kind, 'callback')
+      assert.match(String(masterCalls[1].text), /每日简报/)
+
+      // 4. Non-assistant session passes straight through even during quiet hours
+      currentNow = nightUtcMs
+      const normalRes = await io.wrapCronOriginInject(
+        {
+          id: 'remind-normal-1',
+          schedule: '0 9 * * *',
+          agent: 'main',
+          prompt: '普通会话提醒',
+          sourceSessionKey: normalKey,
+          sourceUserId: '2506',
+        },
+        { dueMinuteKey: 29913000, deliveryId: 'cron.ghi' },
+        async () => {
+          delivered++
+          return { kind: 'injected' }
+        },
+      )
+      assert.deepEqual(normalRes, { kind: 'injected' })
+      assert.equal(delivered, 2)
+
+      // 5. Cold container parent lazy hydration on delegate() for orchestrator session
+      assert.equal(sessions.has(primaryKey), false)
+      const receipt = await io.delegate({ headers: {} } as any, {
+        async: true,
+        goal: '手机端确认后执行任务',
+        parentSessionKey: primaryKey,
+        targetAgentId: 'coding-assistant',
+        effort: 'medium',
+        execMode: 'single_worker',
+        callbackOnComplete: 'origin-inject',
+        idempotencyKey: 'op-cold-1',
+      })
+      assert.equal(getOrCreateCalls, 1)
+      assert.equal(sessions.has(primaryKey), true)
+      assert.equal(receipt.jobId, 'dlgjob-hydrated-1')
+
+      // 6. Cold non-orchestrator session STILL fails closed with 409 PARENT_NOT_LIVE
+      await assert.rejects(
+        () =>
+          io.delegate({ headers: {} } as any, {
+            async: true,
+            goal: '普通会话冷态委派',
+            parentSessionKey: normalKey,
+            targetAgentId: 'coding-assistant',
+            effort: 'medium',
+            execMode: 'single_worker',
+            callbackOnComplete: 'origin-inject',
+            idempotencyKey: 'op-cold-normal',
+          }),
+        (err: any) => err?.status === 409 && err?.code === 'PARENT_NOT_LIVE',
+      )
+      assert.equal(getOrCreateCalls, 1, 'non-orchestrator session must NOT be lazily hydrated')
+    } finally {
+      disableAssistantOrchestratorSession(primaryKey)
+      delegateServer.close()
       io.stop()
       io.inbox.close()
     }

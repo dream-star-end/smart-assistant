@@ -1,30 +1,55 @@
+import { normalizeAssistantCanonicalUid } from '@openclaude/protocol'
 import { upsertClientSession, verifyClientSessionOwnership } from '@openclaude/storage'
-import { ChatHub } from '../chatApps/hub.js'
+import {
+  createAssistantChatBridge,
+  type AssistantChatBridge,
+  type AssistantContainerReply,
+} from '../chatApps/assistantBridge.js'
+import { ChatHub, type ChatRequest } from '../chatApps/hub.js'
 import { ChatStore } from '../chatApps/store.js'
 import { getPool } from '../db/index.js'
+import {
+  ContainerInternalRequestError,
+  requestUserContainerInternal,
+  type ContainerInternalResponse,
+} from '../http/containerInternalClient.js'
+import type { PairedTurn } from '../ws/bridge/pairedTurn.js'
 import type { CommercialBootstrapContext } from './modules/context.js'
 
-export function personalChatApps(ctx: CommercialBootstrapContext) {
-  if (
-    ctx.runtimeChannel !== 'v5' ||
-    ctx.flavorIdentity.status !== 'ok' ||
-    ctx.flavorIdentity.flavor !== 'selfhost'
-  )
-    return
-  const hub = new ChatHub(new ChatStore(getPool()), async (input) => {
-    const bridge = ctx.userChatBridge
-    if (!bridge?.pairedTurn || !(await input.current())) return '助手暂时无法连接，请稍后重试。'
-    const userId = 'c:' + input.uid
-    const ownership = await verifyClientSessionOwnership(input.peer, userId)
-    if (ownership === 'forbidden') throw new Error('invalid session owner')
+export interface PersonalChatSessionStorage {
+  upsertClientSession: typeof upsertClientSession
+  verifyClientSessionOwnership: typeof verifyClientSessionOwnership
+}
+
+export function createPersonalChatDispatch(deps: {
+  assistantBridge: Pick<AssistantChatBridge, 'handleInbound' | 'invalidate'>
+  storage: PersonalChatSessionStorage
+  getBridge: () => { pairedTurn?: (turn: PairedTurn) => Promise<string> } | undefined
+}): (input: ChatRequest) => Promise<string> {
+  return async (input) => {
+    if (!(await input.current())) return '助手暂时无法连接，请稍后重试。'
+    const outcome = await deps.assistantBridge.handleInbound(input)
+    if (outcome.kind === 'reply') return outcome.text
+    const routed = outcome.request
+    const bridge = deps.getBridge()
+    if (!bridge?.pairedTurn || !(await routed.current())) {
+      return '助手暂时无法连接，请稍后重试。'
+    }
+    const canonicalUid = normalizeAssistantCanonicalUid(routed.uid)
+    const userId = `c:${canonicalUid}`
+    const ownership = await deps.storage.verifyClientSessionOwnership(routed.peer, userId)
+    if (ownership === 'forbidden') {
+      deps.assistantBridge.invalidate(canonicalUid)
+      throw new Error('invalid session owner')
+    }
     if (ownership === 'not_found') {
       const now = Date.now()
-      await upsertClientSession(
+      await deps.storage.upsertClientSession(
         {
-          id: input.peer,
+          id: routed.peer,
           userId,
-          agentId: input.agent,
-          title: input.title,
+          agentId: routed.agent,
+          title: routed.title,
           pinned: false,
           messages: [],
           createdAt: now,
@@ -33,16 +58,132 @@ export function personalChatApps(ctx: CommercialBootstrapContext) {
         },
         0,
       )
-      if ((await verifyClientSessionOwnership(input.peer, userId)) !== 'owner')
+      if ((await deps.storage.verifyClientSessionOwnership(routed.peer, userId)) !== 'owner') {
+        deps.assistantBridge.invalidate(canonicalUid)
         return '无法打开会话，请重新连接应用。'
+      }
     }
-    return bridge.pairedTurn({ ...input, uid: BigInt(input.uid) })
+    return bridge.pairedTurn({
+      uid: BigInt(canonicalUid),
+      peer: routed.peer,
+      agent: routed.agent,
+      model: routed.model,
+      message: routed.message,
+      text: routed.text,
+      signal: routed.signal,
+      current: routed.current,
+    })
+  }
+}
+
+export async function requestUserAssistantContainer(
+  ctx: Pick<CommercialBootstrapContext, 'v3Deps' | 'mailerBridgeAuthority' | 'dockerEnsureRunning'>,
+  input: {
+    uid: string
+    method: 'GET' | 'POST'
+    pathAndQuery: string
+    body?: unknown
+  },
+  requestInternal = requestUserContainerInternal,
+): Promise<AssistantContainerReply> {
+  const v3 = ctx.v3Deps
+  const bridgeSecret = ctx.mailerBridgeAuthority?.bridgeSecret
+  const canonicalUid = normalizeAssistantCanonicalUid(input.uid)
+  if (!v3 || !bridgeSecret || !/^\d+$/.test(canonicalUid)) {
+    throw new Error('assistant container client unavailable')
+  }
+  const uidBig = BigInt(canonicalUid)
+  const reqInput = {
+    uid: uidBig,
+    method: input.method,
+    pathAndQuery: input.pathAndQuery,
+    ...(input.body !== undefined
+      ? {
+          headers: { 'Content-Type': 'application/json; charset=utf-8' },
+          body: JSON.stringify(input.body),
+        }
+      : {}),
+    connectTimeoutMs: 2_000,
+    idleTimeoutMs: 30_000,
+  }
+  const clientDeps = {
+    v3,
+    bridgeSecret,
+    selfHostId: v3.selfHostId,
+  }
+  let resp: ContainerInternalResponse
+  try {
+    resp = await requestInternal(clientDeps, reqInput)
+  } catch (err) {
+    if (
+      err instanceof ContainerInternalRequestError &&
+      (err.code === 'CONTAINER_NOT_RUNNING' || err.code === 'BAD_GATEWAY') &&
+      ctx.dockerEnsureRunning
+    ) {
+      const endpoint = await ctx.dockerEnsureRunning(uidBig)
+      try {
+        endpoint.tunnel?.nodeAgent.psk?.fill(0)
+      } catch {
+        /* best-effort secret cleanup */
+      }
+      resp = await requestInternal(clientDeps, reqInput)
+    } else {
+      throw err
+    }
+  }
+  let data: unknown = null
+  if (resp.body.length > 0) {
+    try {
+      data = JSON.parse(resp.body.toString('utf8'))
+    } catch {
+      data = null
+    }
+  }
+  return { status: resp.status, data }
+}
+
+export function personalChatApps(ctx: CommercialBootstrapContext) {
+  if (
+    ctx.runtimeChannel !== 'v5' ||
+    ctx.flavorIdentity.status !== 'ok' ||
+    ctx.flavorIdentity.flavor !== 'selfhost'
+  )
+    return
+  const assistantBridge = createAssistantChatBridge({
+    requestContainer: (input) => requestUserAssistantContainer(ctx, input),
   })
+  const hub = new ChatHub(
+    new ChatStore(getPool()),
+    createPersonalChatDispatch({
+      assistantBridge,
+      storage: { upsertClientSession, verifyClientSessionOwnership },
+      getBridge: () => ctx.userChatBridge,
+    }),
+  )
+  const assistantHooks = {
+    syncPrefs: (uid: string, enabled: boolean) => assistantBridge.setSyncEnabled(uid, enabled),
+    sendPush: (uid: string, outboundId: string, text: string) =>
+      hub.sendAssistantPush(uid, outboundId, text),
+  }
+  if (ctx.chatAppsAssistantRef) {
+    ctx.chatAppsAssistantRef.current = assistantHooks
+  }
   ctx.leaderBundle!.add({
     name: 'personalChatApps',
     domain: 'v5-owned',
     required: false,
-    start: () => hub.start(),
+    start: async () => {
+      const handle = await hub.start()
+      if (ctx.chatAppsAssistantRef) {
+        ctx.chatAppsAssistantRef.current = assistantHooks
+      }
+      return {
+        stop: () => {
+          if (ctx.chatAppsAssistantRef) ctx.chatAppsAssistantRef.current = null
+          handle.stop()
+        },
+      }
+    },
   })
   return hub
 }

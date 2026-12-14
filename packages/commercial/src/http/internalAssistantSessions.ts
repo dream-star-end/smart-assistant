@@ -19,6 +19,7 @@ import {
   ASSISTANT_SESSIONS_INTERNAL_PATH,
   isAssistantPrimarySessionId,
   isCanonicalSessionId,
+  normalizeAssistantCanonicalUid,
   type AssistantManagedSessionSummary,
 } from "@openclaude/protocol";
 import {
@@ -86,11 +87,29 @@ const ArchiveActionSchema = z
   })
   .strict();
 
+const SyncPrefsActionSchema = z
+  .object({
+    action: z.literal("sync_prefs"),
+    chatAppsSyncEnabled: z.boolean(),
+  })
+  .strict();
+
+const ChatAppsPushActionSchema = z
+  .object({
+    action: z.literal("chat_apps_push"),
+    outboundId: z.string().min(1).max(128),
+    kind: z.enum(["confirmation", "callback"]),
+    text: z.string().min(1).max(4000),
+  })
+  .strict();
+
 const RequestBodySchema = z.discriminatedUnion("action", [
   ListActionSchema,
   OwnerActionSchema,
   PeekActionSchema,
   ArchiveActionSchema,
+  SyncPrefsActionSchema,
+  ChatAppsPushActionSchema,
 ]);
 
 type AssistantSessionsBody = z.infer<typeof RequestBodySchema>;
@@ -116,6 +135,13 @@ export interface InternalAssistantSessionsDeps {
   readonly identityRepo?: ContainerIdentityRepo;
   readonly verify?: ContainerVerifyFn;
   readonly storage?: AssistantSessionsStorage;
+  readonly onSyncPrefs?: (uid: string, chatAppsSyncEnabled: boolean) => void | Promise<void>;
+  readonly sendAssistantPush?: (
+    uid: string,
+    outboundId: string,
+    text: string,
+    kind?: "confirmation" | "callback",
+  ) => Promise<number> | number;
   readonly logger?: Logger;
 }
 
@@ -211,9 +237,27 @@ async function dispatchAssistantSessionsAction(
   body: AssistantSessionsBody,
   userId: string,
   storage: AssistantSessionsStorage,
+  deps: Pick<InternalAssistantSessionsDeps, "onSyncPrefs" | "sendAssistantPush">,
   res: ServerResponse,
   requestId: string,
 ): Promise<void> {
+  if (body.action === "sync_prefs") {
+    const canonicalUid = normalizeAssistantCanonicalUid(userId);
+    await deps.onSyncPrefs?.(canonicalUid, body.chatAppsSyncEnabled);
+    sendJson(res, 200, { ok: true });
+    return;
+  }
+
+  if (body.action === "chat_apps_push") {
+    const canonicalUid = normalizeAssistantCanonicalUid(userId);
+    const rawDelivered = deps.sendAssistantPush
+      ? await deps.sendAssistantPush(canonicalUid, body.outboundId, body.text, body.kind)
+      : 0;
+    const delivered = Number.isFinite(rawDelivered) ? Math.max(0, Math.floor(rawDelivered)) : 0;
+    sendJson(res, 200, { ok: true, delivered });
+    return;
+  }
+
   if (body.action === "list") {
     const limit = clampInt(body.limit, LIST_LIMIT_MAX, LIST_LIMIT_MIN, LIST_LIMIT_MAX);
     const result = await storage.listClientSessions(userId, {
@@ -323,7 +367,7 @@ export function makeInternalAssistantSessionsHandler(
     if (!body) return;
 
     try {
-      await dispatchAssistantSessionsAction(body, userId, storage, res, requestId);
+      await dispatchAssistantSessionsAction(body, userId, storage, deps, res, requestId);
     } catch (err) {
       log.warn("assistant_sessions_action_failed", { action: body.action, userId, err });
       sendError(
