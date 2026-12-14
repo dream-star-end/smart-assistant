@@ -2,7 +2,8 @@
 .sfc-root fieldset{border:0;margin:0;padding:0;min-width:0}
 .sfc-root button:focus-visible,.sfc-root input[type='range']:focus-visible{outline:2px solid var(--sw-key);outline-offset:2px}
 .sfc-root button:disabled{cursor:not-allowed;opacity:.48}
-.sfc-banner{display:flex;align-items:flex-start;gap:9px;padding:10px 12px;border-radius:var(--radius-lg);font-size:var(--text-meta);line-height:1.5;background:var(--warning-soft);color:var(--warning-fg,var(--fg));border:1px solid color-mix(in oklch,var(--warning) 36%,var(--border))}
+.sfc-banner{display:flex;align-items:flex-start;gap:9px;padding:10px 12px;border-radius:var(--radius-lg);font-size:var(--text-meta);line-height:1.5;background:var(--warning-soft);color:var(--fg);border:1px solid color-mix(in oklch,var(--warning) 36%,var(--border))}
+.sfc-banner .sfc-alternative{display:block;margin-top:4px}
 .sfc-banner svg{flex:none;margin-top:2px;color:var(--warning)}
 .sfc-banner[data-tone='danger']{background:var(--danger-soft);color:var(--danger);border-color:color-mix(in oklch,var(--danger) 36%,var(--border))}
 .sfc-banner[data-tone='danger'] svg{color:var(--danger)}
