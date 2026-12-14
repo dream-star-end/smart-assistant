@@ -1,23 +1,23 @@
 {
   "schemaVersion": 1,
   "summary": {
-    "totalEntries": 574,
+    "totalEntries": 576,
     "bySurface": {
       "http_commercial": 374,
       "http_org": 40,
       "system_operation": 53,
-      "gateway_bridge": 107
+      "gateway_bridge": 109
     },
     "byCoverageStatus": {
       "full": 86,
-      "partial": 76,
+      "partial": 78,
       "manual_l3": 68,
       "exempt_internal": 12,
       "unresolved": 332
     },
     "byBusinessCapability": {
-      "readable": 82,
-      "direct_writable": 24,
+      "readable": 83,
+      "direct_writable": 25,
       "confirm_required": 23,
       "manual_only": 101,
       "exempt": 12,
@@ -343,6 +343,21 @@
       "targetMilestone": "P2-B"
     },
     {
+      "actionKey": "gateway_bridge:/api/assistant/artifacts",
+      "sourceSurface": "gateway_bridge",
+      "method": "GET",
+      "canonicalPath": "/api/assistant/artifacts",
+      "operationIds": [],
+      "subAction": null,
+      "businessHandler": "bridgeAllowlist(proxy=true,methods=GET)",
+      "authoritativePolicyId": "policy.assistant.orchestrator.read",
+      "coverageStatus": "partial",
+      "businessCapability": "readable",
+      "criticalDomain": false,
+      "owner": "personal-assistant",
+      "targetMilestone": "P2-B"
+    },
+    {
       "actionKey": "gateway_bridge:/api/assistant/artifacts/preview",
       "sourceSurface": "gateway_bridge",
       "method": "GET",
@@ -440,6 +455,21 @@
       "operationIds": [],
       "subAction": null,
       "businessHandler": "bridgeAllowlist(proxy=true,methods=GET,PUT)",
+      "authoritativePolicyId": "policy.assistant.orchestrator.write",
+      "coverageStatus": "partial",
+      "businessCapability": "direct_writable",
+      "criticalDomain": false,
+      "owner": "personal-assistant",
+      "targetMilestone": "P2-B"
+    },
+    {
+      "actionKey": "gateway_bridge:/api/assistant/preferences/reset-learning",
+      "sourceSurface": "gateway_bridge",
+      "method": "POST",
+      "canonicalPath": "/api/assistant/preferences/reset-learning",
+      "operationIds": [],
+      "subAction": null,
+      "businessHandler": "bridgeAllowlist(proxy=true,methods=POST)",
       "authoritativePolicyId": "policy.assistant.orchestrator.write",
       "coverageStatus": "partial",
       "businessCapability": "direct_writable",
