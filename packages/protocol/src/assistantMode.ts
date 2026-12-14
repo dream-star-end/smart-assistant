@@ -267,6 +267,7 @@ export interface AssistantPreferences {
   readonly quietHoursEnd: string
   readonly timezoneOffsetMinutes: number
   readonly budgetNoticeEnabled: boolean
+  readonly chatAppsSyncEnabled: boolean
   readonly updatedAt: number
 }
 
@@ -277,11 +278,41 @@ export interface AssistantPreferencesPatch {
   readonly quietHoursEnd?: string
   readonly timezoneOffsetMinutes?: number
   readonly budgetNoticeEnabled?: boolean
+  readonly chatAppsSyncEnabled?: boolean
 }
 
 export interface AssistantPreferencesResponse {
   readonly ok: true
   readonly preferences: AssistantPreferences
+}
+
+export interface AssistantScheduleItem {
+  readonly id: string
+  readonly label: string
+  readonly schedule: string
+  readonly enabled: boolean
+  readonly oneshot: boolean
+  readonly isOriginSession: boolean
+  readonly lastRunAt?: number
+  readonly lastStatus?: 'ok' | 'error' | 'silent'
+  readonly nextRunAt?: number
+}
+
+export interface AssistantScheduleListResponse {
+  readonly ok: true
+  readonly items: readonly AssistantScheduleItem[]
+}
+
+export interface AssistantSchedulePatchRequest {
+  readonly enabled?: boolean
+  readonly label?: string
+  readonly schedule?: string
+}
+
+export interface AssistantScheduleMutateResponse {
+  readonly ok: true
+  readonly item?: AssistantScheduleItem
+  readonly deletedId?: string
 }
 
 export interface AssistantMetricsResponse {
@@ -336,6 +367,17 @@ export const ASSISTANT_PRIMARY_SESSION_PREFIX = 'web-assistant-' as const
 
 export function isAssistantPrimarySessionId(sessionId: string | null | undefined): boolean {
   return typeof sessionId === 'string' && sessionId.startsWith(ASSISTANT_PRIMARY_SESSION_PREFIX)
+}
+
+/**
+ * Normalize numeric container user IDs (`c:2506` → `2506`) so Gateway and
+ * Commercial Master derive identical cross-process keys (e.g. confirmation short codes).
+ */
+export function normalizeAssistantCanonicalUid(userId: string | null | undefined): string {
+  if (typeof userId !== 'string') return ''
+  const trimmed = userId.trim()
+  if (/^c:\d+$/.test(trimmed)) return trimmed.slice(2)
+  return trimmed
 }
 
 export { ASSISTANT_DEFAULT_MODEL_MAP } from './engineModels.js'

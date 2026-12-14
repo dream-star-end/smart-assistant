@@ -128,4 +128,41 @@ describe('handleCreateReminder — label forwarding contract', () => {
       else process.env.OPENCLAUDE_SESSION_KEY = prevKey
     }
   })
+
+  it('OCV5-1277 3B-1: handleCreateReminder defaults to origin-session in assistant primary session unless resume=isolated', async () => {
+    const assistantKey = 'agent:main:webchat:dm:web-assistant-daily-1'
+    receivedBodies.length = 0
+
+    // 1. Omitted resume in assistant primary session -> auto origin-session
+    const resAuto = await handleCreateReminder(
+      makeSession({ OPENCLAUDE_SESSION_KEY: assistantKey }),
+      {
+        schedule: '0 9 * * 1-5',
+        message: '生成工作日早报',
+        kind: 'task',
+        oneshot: false,
+      },
+    )
+    assert.equal('isError' in resAuto, false)
+    assert.equal(receivedBodies.length, 1)
+    assert.equal(receivedBodies[0]!.resume, 'origin-session')
+    assert.equal(receivedBodies[0]!.originSessionKey, assistantKey)
+    assert.equal(receivedBodies[0]!.oneshot, false)
+
+    // 2. Explicit resume='isolated' in assistant primary session -> NOT overridden
+    const resIsolated = await handleCreateReminder(
+      makeSession({ OPENCLAUDE_SESSION_KEY: assistantKey }),
+      {
+        schedule: '0 10 * * *',
+        message: '独立巡检',
+        kind: 'task',
+        oneshot: false,
+        resume: 'isolated',
+      },
+    )
+    assert.equal('isError' in resIsolated, false)
+    assert.equal(receivedBodies.length, 2)
+    assert.equal('resume' in receivedBodies[1]!, false)
+    assert.equal('originSessionKey' in receivedBodies[1]!, false)
+  })
 })

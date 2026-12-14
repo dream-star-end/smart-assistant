@@ -446,4 +446,146 @@ describe("POST /internal/v3/assistant-sessions", () => {
       archived: false,
     });
   });
+
+  test("sync_prefs validates strict schema, derives canonical uid from identity only, and invokes callback", async () => {
+    const syncCalls: Array<{ uid: string; enabled: boolean }> = [];
+    const h = makeInternalAssistantSessionsHandler({
+      identityRepo: repoFor(42),
+      storage: makeFakeStorage([]).storage,
+      onSyncPrefs: (uid, enabled) => {
+        syncCalls.push({ uid, enabled });
+      },
+    });
+
+    // Forged body.userId rejected by .strict()
+    let res = makeRes();
+    await h(
+      makeReq({
+        auth: `Bearer ${TOKEN_U42}`,
+        body: { action: "sync_prefs", chatAppsSyncEnabled: true, userId: "999" },
+      }),
+      res,
+      CTX,
+    );
+    assert.equal(res.statusCode, 400);
+    assert.equal(syncCalls.length, 0);
+
+    // Non-boolean chatAppsSyncEnabled rejected
+    res = makeRes();
+    await h(
+      makeReq({
+        auth: `Bearer ${TOKEN_U42}`,
+        body: { action: "sync_prefs", chatAppsSyncEnabled: "yes" },
+      }),
+      res,
+      CTX,
+    );
+    assert.equal(res.statusCode, 400);
+
+    // Valid call normalizes c:42 -> "42"
+    res = makeRes();
+    await h(
+      makeReq({
+        auth: `Bearer ${TOKEN_U42}`,
+        body: { action: "sync_prefs", chatAppsSyncEnabled: true },
+      }),
+      res,
+      CTX,
+    );
+    assert.equal(res.statusCode, 200);
+    assert.deepEqual(res.body, { ok: true });
+    assert.deepEqual(syncCalls, [{ uid: "42", enabled: true }]);
+
+    // No-op when callback omitted
+    const noopHandler = makeInternalAssistantSessionsHandler({
+      identityRepo: repoFor(42),
+      storage: makeFakeStorage([]).storage,
+    });
+    res = makeRes();
+    await noopHandler(
+      makeReq({
+        auth: `Bearer ${TOKEN_U42}`,
+        body: { action: "sync_prefs", chatAppsSyncEnabled: false },
+      }),
+      res,
+      CTX,
+    );
+    assert.equal(res.statusCode, 200);
+    assert.deepEqual(res.body, { ok: true });
+  });
+
+  test("chat_apps_push validates bounds, rejects forged userId, delivers via identity uid, and falls back to delivered:0 when disabled", async () => {
+    const pushCalls: Array<{ uid: string; outboundId: string; text: string; kind?: string }> = [];
+    const h = makeInternalAssistantSessionsHandler({
+      identityRepo: repoFor(42),
+      storage: makeFakeStorage([]).storage,
+      sendAssistantPush: async (uid, outboundId, text, kind) => {
+        pushCalls.push({ uid, outboundId, text, kind });
+        return 3;
+      },
+    });
+
+    // Reject forged userId, bad kind, empty/oversized outboundId or text
+    for (const badBody of [
+      { action: "chat_apps_push", outboundId: "o1", kind: "confirmation", text: "hi", userId: "99" },
+      { action: "chat_apps_push", outboundId: "", kind: "confirmation", text: "hi" },
+      { action: "chat_apps_push", outboundId: "x".repeat(129), kind: "confirmation", text: "hi" },
+      { action: "chat_apps_push", outboundId: "o1", kind: "other", text: "hi" },
+      { action: "chat_apps_push", outboundId: "o1", kind: "callback", text: "" },
+      { action: "chat_apps_push", outboundId: "o1", kind: "callback", text: "t".repeat(4001) },
+    ]) {
+      const res = makeRes();
+      await h(makeReq({ auth: `Bearer ${TOKEN_U42}`, body: badBody }), res, CTX);
+      assert.equal(res.statusCode, 400);
+    }
+    assert.equal(pushCalls.length, 0);
+
+    // Valid confirmation push -> canonical uid "42"
+    let res = makeRes();
+    await h(
+      makeReq({
+        auth: `Bearer ${TOKEN_U42}`,
+        body: {
+          action: "chat_apps_push",
+          outboundId: "conf-123",
+          kind: "confirmation",
+          text: "请确认操作 [A3F9]",
+        },
+      }),
+      res,
+      CTX,
+    );
+    assert.equal(res.statusCode, 200);
+    assert.deepEqual(res.body, { ok: true, delivered: 3 });
+    assert.deepEqual(pushCalls, [
+      {
+        uid: "42",
+        outboundId: "conf-123",
+        text: "请确认操作 [A3F9]",
+        kind: "confirmation",
+      },
+    ]);
+
+    // Feature disabled / no callback -> { ok: true, delivered: 0 }
+    const disabledHandler = makeInternalAssistantSessionsHandler({
+      identityRepo: repoFor(42),
+      storage: makeFakeStorage([]).storage,
+    });
+    res = makeRes();
+    await disabledHandler(
+      makeReq({
+        auth: `Bearer ${TOKEN_U42}`,
+        body: {
+          action: "chat_apps_push",
+          outboundId: "cb-1",
+          kind: "callback",
+          text: "任务完成",
+        },
+      }),
+      res,
+      CTX,
+    );
+    assert.equal(res.statusCode, 200);
+    assert.deepEqual(res.body, { ok: true, delivered: 0 });
+  });
 });

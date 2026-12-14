@@ -6,6 +6,10 @@ import type {
 import type { CronOriginFireResult } from '../cronOriginSession.js'
 import type { InjectSendToAgentCallbackArgs } from '../delegateCallbacks.js'
 import type { AssistantCallbackInbox, CallbackItem } from './callbackInbox.js'
+import {
+  formatAssistantCallbackChatAppsText,
+  type MasterChatAppsPushInput,
+} from './masterSessionsBridge.js'
 import { isAssistantOrchestratorSession } from './orchestratorGuard.js'
 import { isSteeredReplacedJob } from './workerSteer.js'
 
@@ -28,6 +32,7 @@ export interface AssistantCallbackDeliveryOptions {
     text: string,
   ) => Promise<AssistantArtifactRef[]>
   onCallbackEnqueued?: (userId: string, jobId: string) => void
+  pushChatAppsNotification?: (userId: string, input: MasterChatAppsPushInput) => void
 }
 
 const HHMM_RE = /^([01]\d|2[0-3]):([0-5]\d)$/
@@ -107,6 +112,7 @@ export class AssistantCallbackDelivery {
   private readonly normalizeUserId?: (userId: string) => string
   private readonly extractArtifacts?: AssistantCallbackDeliveryOptions['extractArtifacts']
   private readonly onCallbackEnqueued?: AssistantCallbackDeliveryOptions['onCallbackEnqueued']
+  private readonly pushChatAppsNotification?: AssistantCallbackDeliveryOptions['pushChatAppsNotification']
   private readonly maxFailureAttempts = 8
   private stopped = false
 
@@ -125,6 +131,7 @@ export class AssistantCallbackDelivery {
     this.normalizeUserId = opts.normalizeUserId
     this.extractArtifacts = opts.extractArtifacts
     this.onCallbackEnqueued = opts.onCallbackEnqueued
+    this.pushChatAppsNotification = opts.pushChatAppsNotification
   }
 
   resume() {
@@ -351,6 +358,21 @@ export class AssistantCallbackDelivery {
         durationMs: op ? Math.max(0, nowMs - op.createdAt) : undefined,
         createdAt: nowMs,
       })
+      if (prefs.chatAppsSyncEnabled && item.notifyPolicy !== 'quiet_pill' && this.pushChatAppsNotification) {
+        try {
+          this.pushChatAppsNotification(userId, {
+            outboundId: `cb-${args.jobId}`,
+            kind: 'callback',
+            text: formatAssistantCallbackChatAppsText({
+              goal: args.goal,
+              output: args.output,
+              error: args.error,
+            }),
+          })
+        } catch (err) {
+          void err
+        }
+      }
     }
     try {
       this.onCallbackEnqueued?.(userId, args.jobId)

@@ -284,6 +284,10 @@ export function assembleAuxAndInboxHandlers(
   });
   const assistantSessionsHandler = makeInternalAssistantSessionsHandler({
     verify: containerRequestVerifier,
+    onSyncPrefs: (uid, chatAppsSyncEnabled) =>
+      deps.chatAppsAssistantRef?.current?.syncPrefs(uid, chatAppsSyncEnabled),
+    sendAssistantPush: async (uid, outboundId, text) =>
+      (await deps.chatAppsAssistantRef?.current?.sendPush(uid, outboundId, text)) ?? 0,
   });
   const tavilyWebSearchHandler: TavilyWebSearchHandler = makeTavilyWebSearchHandler({
     identityRepo,

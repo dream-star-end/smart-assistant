@@ -3,14 +3,20 @@ import { createMemoryAuthSession } from './authSession'
 import {
   ASSISTANT_MODE_STORAGE_KEY,
   ASSISTANT_RETURN_TARGET_DRAFT,
+  DEFAULT_ASSISTANT_PREFERENCES,
   cancelAssistantWorker,
   clearAssistantReturnTarget,
+  deleteAssistantSchedule,
   ensureAssistantPrimarySession,
   fetchAssistantInflight,
   fetchAssistantPendingDecisions,
+  fetchAssistantPreferences,
   fetchAssistantPrimarySession,
+  fetchAssistantSchedules,
   markAssistantInboxRead,
   mergeSyncedSidebarSessions,
+  normalizeAssistantPreferences,
+  patchAssistantSchedule,
   readAssistantMode,
   readAssistantReturnTarget,
   resolveAssistantConfirmation,
@@ -18,6 +24,7 @@ import {
   setAssistantOrchestratorMode,
   steerAssistantWorker,
   subscribeAssistantMode,
+  updateAssistantPreferences,
   writeAssistantMode,
   writeAssistantReturnTarget,
 } from './assistantMode'
@@ -291,5 +298,91 @@ describe('个人助理偏好与网关契约', () => {
     expect(merged.find((s) => s.id === 'web-eng-1')?.title).toBe('重命名后的工程会话')
     expect(merged.find((s) => s.id === 'web-eng-1')?.pinned).toBe(true)
     expect(merged.some((s) => s.id.startsWith('web-assistant-'))).toBe(false)
+  })
+
+  it('Phase 3B: 偏好默认合并包含 chatAppsSyncEnabled，日程接口走统一鉴权路由', async () => {
+    expect(DEFAULT_ASSISTANT_PREFERENCES.chatAppsSyncEnabled).toBe(false)
+    expect(normalizeAssistantPreferences({ quietHoursEnabled: true })).toEqual({
+      ...DEFAULT_ASSISTANT_PREFERENCES,
+      quietHoursEnabled: true,
+      chatAppsSyncEnabled: false,
+    })
+    expect(normalizeAssistantPreferences({ chatAppsSyncEnabled: true }).chatAppsSyncEnabled).toBe(true)
+
+    const auth = createMemoryAuthSession(() => {}, 'test-token')
+    const scheduleItem = {
+      id: 'rem/1',
+      label: '每日早报',
+      schedule: '0 9 * * *',
+      enabled: true,
+      oneshot: false,
+      isOriginSession: true,
+    }
+    const fetcher = vi.fn(async (path: string, init?: RequestInit) => {
+      if (path === '/api/assistant/preferences' && init?.method === 'PUT') {
+        const patch = JSON.parse(String(init.body ?? '{}'))
+        return Response.json({
+          ok: true,
+          preferences: {
+            defaultNotifyPolicy: 'immediate',
+            quietHoursEnabled: false,
+            quietHoursStart: '23:00',
+            quietHoursEnd: '08:00',
+            timezoneOffsetMinutes: 480,
+            budgetNoticeEnabled: true,
+            ...patch,
+            updatedAt: 200,
+          },
+        })
+      }
+      if (path === '/api/assistant/preferences') {
+        return Response.json({
+          ok: true,
+          preferences: {
+            defaultNotifyPolicy: 'immediate',
+            quietHoursEnabled: false,
+            quietHoursStart: '23:00',
+            quietHoursEnd: '08:00',
+            timezoneOffsetMinutes: 480,
+            budgetNoticeEnabled: true,
+            updatedAt: 100,
+          },
+        })
+      }
+      if (path === '/api/assistant/schedules') {
+        return Response.json({ ok: true, items: [scheduleItem] })
+      }
+      if (path === '/api/assistant/schedules/rem%2F1' && init?.method === 'PATCH') {
+        return Response.json({ ok: true, item: { ...scheduleItem, enabled: false } })
+      }
+      if (path === '/api/assistant/schedules/rem%2F1' && init?.method === 'DELETE') {
+        return Response.json({ ok: true, deletedId: 'rem/1' })
+      }
+      return Response.json({ ok: true })
+    })
+    vi.stubGlobal('fetch', fetcher)
+
+    const fetchedPrefs = await fetchAssistantPreferences(auth)
+    expect(fetchedPrefs.preferences.chatAppsSyncEnabled).toBe(false)
+
+    const updatedPrefs = await updateAssistantPreferences(auth, { chatAppsSyncEnabled: true })
+    expect(updatedPrefs.preferences.chatAppsSyncEnabled).toBe(true)
+
+    const schedules = await fetchAssistantSchedules(auth)
+    expect(schedules.items).toEqual([scheduleItem])
+
+    const patched = await patchAssistantSchedule(auth, 'rem/1', { enabled: false })
+    expect(patched.item?.enabled).toBe(false)
+
+    const deleted = await deleteAssistantSchedule(auth, 'rem/1')
+    expect(deleted.deletedId).toBe('rem/1')
+
+    expect(fetcher.mock.calls.map(([path, init]) => [init?.method ?? 'GET', path, init?.body])).toEqual([
+      ['GET', '/api/assistant/preferences', undefined],
+      ['PUT', '/api/assistant/preferences', '{"chatAppsSyncEnabled":true}'],
+      ['GET', '/api/assistant/schedules', undefined],
+      ['PATCH', '/api/assistant/schedules/rem%2F1', '{"enabled":false}'],
+      ['DELETE', '/api/assistant/schedules/rem%2F1', undefined],
+    ])
   })
 })

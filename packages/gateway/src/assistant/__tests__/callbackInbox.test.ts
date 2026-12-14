@@ -848,4 +848,172 @@ test('Phase 3A P0-2 audit: steered cancel_and_redispatch suppresses spurious can
   }
 })
 
+test('Phase 3B-2: migrates legacy assistant_preferences without chat_apps_sync_enabled and gates callback chatApps pushes by sync flag & quietHours', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'assistant-pref-chatapps-'))
+  const dbPath = join(dir, 'legacy-prefs.db')
+  try {
+    const rawDb = new Database(dbPath)
+    rawDb.exec(`
+      CREATE TABLE assistant_preferences (
+        user_id TEXT PRIMARY KEY,
+        default_notify_policy TEXT NOT NULL DEFAULT 'immediate'
+          CHECK(default_notify_policy IN ('immediate','quiet_pill','digest')),
+        quiet_hours_enabled INTEGER NOT NULL DEFAULT 0,
+        quiet_hours_start TEXT NOT NULL DEFAULT '22:00',
+        quiet_hours_end TEXT NOT NULL DEFAULT '08:00',
+        timezone_offset_minutes INTEGER NOT NULL DEFAULT 480,
+        budget_notice_enabled INTEGER NOT NULL DEFAULT 1,
+        updated_at INTEGER NOT NULL
+      );
+      INSERT INTO assistant_preferences (
+        user_id, default_notify_policy, quiet_hours_enabled, quiet_hours_start,
+        quiet_hours_end, timezone_offset_minutes, budget_notice_enabled, updated_at
+      ) VALUES ('u-legacy', 'immediate', 1, '22:00', '08:00', 480, 1, 1000);
+    `)
+    rawDb.close()
+
+    let inbox = new AssistantCallbackInbox(dbPath)
+    try {
+      const migrated = inbox.getPreferences('u-legacy')
+      assert.equal(migrated.chatAppsSyncEnabled, false)
+      assert.equal(migrated.quietHoursEnabled, true)
+
+      const updated = inbox.updatePreferences('u-legacy', { chatAppsSyncEnabled: true }, 2000)
+      assert.equal(updated.chatAppsSyncEnabled, true)
+      assert.equal(updated.quietHoursEnabled, true)
+    } finally {
+      inbox.close()
+    }
+
+    // Reopen to verify persistence across restarts
+    inbox = new AssistantCallbackInbox(dbPath)
+    const nightUtcMs = Date.UTC(2026, 11, 13, 15, 30, 0) // 23:30 UTC+8 (inside quietHours)
+    const dayUtcMs = Date.UTC(2026, 11, 13, 2, 30, 0) // 10:30 UTC+8 (outside quietHours)
+    let currentNow = nightUtcMs
+    const chatPushes: Array<{ userId: string; outboundId: string; kind: string; text: string }> = []
+    const delivery = new AssistantCallbackDelivery(
+      inbox,
+      () => ({ _activeClientTurnCount: 0, userId: 'u-legacy' }),
+      async () => ({ kind: 'injected' }),
+      error => { throw error },
+      {
+        now: () => currentNow,
+        pushChatAppsNotification: (userId, input) => chatPushes.push({ userId, ...input }),
+      },
+    )
+    enableAssistantOrchestratorSession(key)
+    try {
+      assert.equal(inbox.getPreferences('u-legacy').chatAppsSyncEnabled, true)
+
+      // 1. Inside quiet hours: normal callback downgrades to quiet_pill and must NOT push to chatApps
+      await delivery.accept(
+        {
+          parentSessionKey: key,
+          userId: 'u-legacy',
+          jobId: 'job-quiet-night',
+          agentId: 'research-assistant',
+          goal: '夜间调研',
+          output: '调研结论',
+          once: true,
+        },
+        key,
+        async () => ({ kind: 'injected' }),
+      )
+      assert.equal(chatPushes.length, 0)
+
+      // 2. Inside quiet hours: high-risk callback breaks silence and DOES push to chatApps
+      const riskDecision = await new DecisionRouter().route({ goal: '删除生产表' })
+      inbox.upsertOperation({
+        operationId: 'op-night-highrisk',
+        userId: 'u-legacy',
+        requestHash: 'h-hr',
+        jobId: 'job-night-highrisk',
+        agentId: 'platform-admin-ops',
+        status: 'running',
+        routeDecision: riskDecision,
+      })
+      await delivery.accept(
+        {
+          parentSessionKey: key,
+          userId: 'u-legacy',
+          jobId: 'job-night-highrisk',
+          agentId: 'platform-admin-ops',
+          goal: '高危维护',
+          output: '已完成高危变更',
+          once: true,
+        },
+        key,
+        async () => ({ kind: 'injected' }),
+      )
+      assert.equal(chatPushes.length, 1)
+      assert.equal(chatPushes[0].outboundId, 'cb-job-night-highrisk')
+      assert.equal(chatPushes[0].kind, 'callback')
+      assert.match(chatPushes[0].text, /高危维护/)
+
+      // 3. Outside quiet hours: reconcileDelegateTerminal pushes completed & failed, skips cancelled
+      currentNow = dayUtcMs
+      const baseSnap: DelegateJobSnapshot = {
+        id: 'job-rec-ok',
+        agentId: 'coding-assistant',
+        state: 'completed',
+        parentSessionKey: key,
+        callbackOriginSessionKey: key,
+        callbackOriginUserId: 'u-legacy',
+        fencingEpoch: 1,
+        attemptNo: 1,
+        checkpointKind: 'none',
+        callback: 'origin-inject',
+        callbackState: 'pending',
+        callbackEpoch: 1,
+        kind: 'delegate',
+        generation: 1,
+        result: { httpStatus: 200, body: { output: '构建全绿' } },
+      }
+      reconcileDelegateTerminal(inbox, baseSnap, {
+        goal: '跑完测试',
+        now: () => currentNow,
+        pushChatAppsNotification: (userId, input) => chatPushes.push({ userId, ...input }),
+      })
+      assert.equal(chatPushes.length, 2)
+      assert.equal(chatPushes[1].outboundId, 'cb-job-rec-ok')
+      assert.match(chatPushes[1].text, /构建全绿/)
+
+      // Cancelled job must NOT push to chatApps
+      reconcileDelegateTerminal(
+        inbox,
+        { ...baseSnap, id: 'job-rec-cancel', state: 'cancelled', result: undefined },
+        {
+          goal: '已取消任务',
+          now: () => currentNow,
+          pushChatAppsNotification: (userId, input) => chatPushes.push({ userId, ...input }),
+        },
+      )
+      assert.equal(chatPushes.length, 2)
+
+      // 4. Turning off chatAppsSyncEnabled stops pushes completely
+      inbox.updatePreferences('u-legacy', { chatAppsSyncEnabled: false }, dayUtcMs)
+      await delivery.accept(
+        {
+          parentSessionKey: key,
+          userId: 'u-legacy',
+          jobId: 'job-sync-off',
+          agentId: 'main',
+          goal: '普通任务',
+          output: '结果',
+          once: true,
+        },
+        key,
+        async () => ({ kind: 'injected' }),
+      )
+      assert.equal(chatPushes.length, 2)
+    } finally {
+      delivery.stop()
+      disableAssistantOrchestratorSession(key)
+      inbox.close()
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
 

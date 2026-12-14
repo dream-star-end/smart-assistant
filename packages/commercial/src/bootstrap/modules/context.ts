@@ -171,6 +171,12 @@ export interface CommercialBootstrapContext {
   readonly wechatProactiveRef: { current: ProactiveReceiverHandler | null };
   readonly qqOutboundRef: { current: ReturnType<typeof makeQqOutboundReceiver> | null };
   readonly qqProactiveRef: { current: ReturnType<typeof makeQqProactiveReceiver> | null };
+  readonly chatAppsAssistantRef: {
+    current: {
+      syncPrefs: (uid: string, chatAppsSyncEnabled: boolean) => void | Promise<void>;
+      sendPush: (uid: string, outboundId: string, text: string) => Promise<number>;
+    } | null;
+  };
   readonly triggerCodexDisableFanoutRef: { current: (accountId: bigint) => void };
   readonly triggerCodexDisableFanout: (accountId: bigint) => void;
   readonly qqBotServiceRef: { current: QqBotService | undefined };
@@ -387,6 +393,7 @@ export function createBootstrapContext(args: {
     wechatProactiveRef: { current: null },
     qqOutboundRef: { current: null },
     qqProactiveRef: { current: null },
+    chatAppsAssistantRef: { current: null },
     triggerCodexDisableFanoutRef,
     triggerCodexDisableFanout: (accountId: bigint) =>
       triggerCodexDisableFanoutRef.current(accountId),

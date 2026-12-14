@@ -1,6 +1,5 @@
 import { createHash } from 'node:crypto'
 import { mkdirSync } from 'node:fs'
-import { readFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { listClientSessions, paths, upsertClientSession } from '@openclaude/storage'
 import {
@@ -8,7 +7,6 @@ import {
   isAssistantPrimarySessionId,
   isDelegateTerminalState,
   type AssistantArtifactRef,
-  type AssistantComplexityTier,
   type AssistantDispatchResponse,
   type AssistantInflightItem,
   type AssistantInflightPushReason,
@@ -16,24 +14,19 @@ import {
 } from '@openclaude/protocol'
 import type { GatewayRouteBuilderHost as Gateway } from '../contracts/gatewayHostPort.js'
 import { stripSwarmCommandPrefix, type AssistantRoutesIo } from '../routes/assistant.js'
-import { parseOriginWebchatSessionKey } from '../cronOriginSession.js'
+import { parseOriginWebchatSessionKey, type CronOriginFireResult } from '../cronOriginSession.js'
+import type { CronDeliveryContext, CronJob } from '../cronTypes.js'
 import { postCronOriginInject, readV3CronOriginInjectConfig } from '../v3CronOriginInject.js'
 import type { V3WechatOutboundConfig } from '../v3WechatOutbound.js'
 import { cancelSingleDelegateJob } from '../delegateCancel.js'
 import { DELEGATE_CONTEXT_HEADER, issueDelegateContextToken, readDelegateContextHeader } from '../delegateContext.js'
 import type { DelegateCallbacksHost } from '../delegateCallbacks.js'
 import type { DelegateJobSnapshot } from '../delegateJobs.js'
-import {
-  getLocalCatalogToken,
-  getModelCatalogClient,
-  type LocalCatalogView,
-} from '../modelCatalogClient.js'
-import { resolveConnectorEndpoint } from '../ocConnectorsClient.js'
 import { callbackPayloadFromDurableJob } from '../sendToAgentCallback.js'
 import { type ArtifactDirs, extractAssistantArtifacts } from './artifacts.js'
 import { AssistantCallbackInbox } from './callbackInbox.js'
 import { AssistantCallbackDelivery, resolveEffectiveNotifyPolicy } from './callbackDelivery.js'
-import { DecisionRouter, type PlatformLlmRouterConfig } from './decisionRouter.js'
+import type { DecisionRouter } from './decisionRouter.js'
 import { fromSurface, inferWorkerPhase } from './inflight.js'
 import {
   broadcastAssistantInflightToWsClients,
@@ -47,11 +40,17 @@ import {
 } from './liveMilestone.js'
 import {
   archiveWithMasterBridge,
+  formatAssistantCallbackChatAppsText,
   listSessionsWithMasterBridge,
   ownerWithMasterBridge,
   peekWithMasterBridge,
+  pushMasterChatAppsNotification,
+  syncMasterChatAppsPrefs,
+  type MasterChatAppsPushInput,
   type MasterSessionsBridge,
 } from './masterSessionsBridge.js'
+import { hydrateColdAssistantParent } from './coldParentHydrate.js'
+import { createAssistantSchedulesPort, deliverAssistantCronOrigin } from './schedules.js'
 import {
   AssistantError,
   AssistantOperations,
@@ -63,6 +62,7 @@ import { enableAssistantOrchestratorSession, isAssistantOrchestratorSession } fr
 import { createAssistantInspectWorkerFn, createAssistantNativeSteerFn } from './workerSteer.js'
 
 export { assistantUserIdCandidates, broadcastAssistantInflightToWsClients, sameAssistantUserId }
+export { loadDecisionRouter, type LoadDecisionRouterOptions } from './routerLoader.js'
 
 export const ORPHAN_OPERATION_TIMEOUT_MS = 2 * 60_000
 
@@ -81,133 +81,6 @@ export function notifyAssistantDelegateTerminal(host: object, job: DelegateJobSn
   } catch (err) {
     void err
   }
-}
-
-function parseModelMap(raw: unknown): Partial<Record<AssistantComplexityTier, string>> {
-  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {}
-  const src = raw as Record<string, unknown>
-  const out: Partial<Record<AssistantComplexityTier, string>> = {}
-  for (const tier of ['light', 'standard', 'heavy'] as const) {
-    const val = src[tier]
-    if (typeof val === 'string' && val.trim()) out[tier] = val.trim()
-  }
-  return out
-}
-
-export interface LoadDecisionRouterOptions {
-  env?: NodeJS.ProcessEnv
-  homeDir?: string
-  fetchImpl?: typeof fetch
-  localCatalogTokenProvider?: () => Promise<string | undefined>
-  catalogViewProvider?: () => Promise<LocalCatalogView | null>
-}
-
-function resolvePairedPlatformEndpoint(
-  opts: LoadDecisionRouterOptions,
-): { baseUrl: string; bearer: string } | null {
-  const env = opts.env ?? process.env
-  const homeDir = opts.homeDir ?? env.OPENCLAUDE_HOME?.trim() ?? paths.home
-  const endpointEnv: NodeJS.ProcessEnv = {
-    ...env,
-    // Prefer OPENCLAUDE_V3_MASTER_BASE_URL when set so an external ANTHROPIC_BASE_URL cannot
-    // cross-mix with OPENCLAUDE_V3_CONTAINER_TOKEN; resolveConnectorEndpoint enforces pairing.
-    OPENCLAUDE_V3_MASTER_BASE_URL:
-      env.OPENCLAUDE_V3_MASTER_BASE_URL?.trim() || env.ANTHROPIC_BASE_URL?.trim(),
-    OPENCLAUDE_HOME: homeDir,
-  }
-  if (env.OPENCLAUDE_V3_CONTAINER_TOKEN_FILE?.trim()) {
-    endpointEnv.OPENCLAUDE_V3_CONTAINER_TOKEN = undefined
-  }
-  try {
-    const endpoint = resolveConnectorEndpoint(endpointEnv)
-    return { baseUrl: endpoint.masterBaseUrl, bearer: endpoint.containerToken }
-  } catch {
-    return null
-  }
-}
-
-function createCcbModelResolver(
-  opts: LoadDecisionRouterOptions,
-): (preferredModel: string) => Promise<string | null | undefined> {
-  return async (preferredModel: string) => {
-    let view: LocalCatalogView | null = null
-    if (opts.catalogViewProvider) {
-      try {
-        view = await opts.catalogViewProvider()
-      } catch {
-        return undefined
-      }
-    } else {
-      try {
-        const client = getModelCatalogClient()
-        if (!client.configured) return undefined
-        view = await client.getView()
-      } catch {
-        return undefined
-      }
-    }
-    if (!view) return undefined
-    const canonical = view.canonicalize(preferredModel)
-    if (view.isRoutable(canonical)) {
-      const resolved = view.resolve(canonical)
-      if (resolved?.engine === 'ccb' && resolved.available !== false) {
-        return canonical
-      }
-    }
-    const fallback =
-      view.models.find(
-        m => m.engine === 'ccb' && m.available !== false && !m.capabilityZero && view!.isRoutable(m.modelId),
-      ) ??
-      view.models.find(m => m.engine === 'ccb' && m.available !== false && view!.isRoutable(m.modelId))
-    return fallback ? fallback.modelId : null
-  }
-}
-
-async function resolvePlatformLlmConfig(
-  opts: LoadDecisionRouterOptions,
-): Promise<PlatformLlmRouterConfig | null> {
-  const endpoint = resolvePairedPlatformEndpoint(opts)
-  if (!endpoint) return null
-  const tokenProvider = opts.localCatalogTokenProvider ?? (() => getLocalCatalogToken())
-  return {
-    baseUrl: endpoint.baseUrl,
-    bearer: endpoint.bearer,
-    localCatalogTokenProvider: tokenProvider,
-    resolveRoutableModel: createCcbModelResolver(opts),
-  }
-}
-
-export async function loadDecisionRouter(
-  path: string,
-  baseModelMap: Partial<Record<AssistantComplexityTier, string>> = ASSISTANT_DEFAULT_MODEL_MAP,
-  opts: LoadDecisionRouterOptions = {},
-): Promise<DecisionRouter> {
-  const defaultMap: Partial<Record<AssistantComplexityTier, string>> = {
-    ...ASSISTANT_DEFAULT_MODEL_MAP,
-    ...baseModelMap,
-  }
-  let modelMap = defaultMap
-  try {
-    const parsed = JSON.parse(await readFile(path, 'utf8')) as Record<string, unknown>
-    const api_key = parsed.api_key
-    const base_url = parsed.base_url
-    modelMap = {
-      ...defaultMap,
-      ...parseModelMap(parsed.model_map ?? parsed.modelMap),
-    }
-    if (typeof api_key === 'string' && api_key.trim()) {
-      const baseUrl = typeof base_url === 'string' && base_url ? base_url : undefined
-      if (baseUrl && new URL(baseUrl).protocol !== 'https:') throw Error('Unsafe decisions endpoint')
-      return new DecisionRouter({ apiKey: api_key, baseUrl, modelMap, fetchImpl: opts.fetchImpl })
-    }
-  } catch (err) {
-    void err
-  }
-  const platformLlm = await resolvePlatformLlmConfig(opts)
-  if (platformLlm) {
-    return new DecisionRouter({ platformLlm, modelMap, fetchImpl: opts.fetchImpl })
-  }
-  return new DecisionRouter({ enabled: false, modelMap, fetchImpl: opts.fetchImpl })
 }
 
 function mapTerminalState(state: DelegateJobSnapshot['state']): AssistantDispatchResponse['status'] {
@@ -270,6 +143,8 @@ function enqueueReconciledCallback(
     goal?: string
     delivery?: Pick<AssistantCallbackDelivery, 'nudge'>
     extractArtifacts?: (userId: string, originSessionKey: string, text: string) => Promise<AssistantArtifactRef[]>
+    pushChatAppsNotification?: (userId: string, input: MasterChatAppsPushInput) => void
+    now?: () => number
   },
 ): void {
   const extracted = callbackPayloadFromDurableJob(job)
@@ -278,7 +153,7 @@ function enqueueReconciledCallback(
   const goal = (opts.goal || bodyGoal || '后台任务').trim()
   const prefs = inbox.getPreferences(userId)
   const highRisk = Boolean(op?.routeDecision?.riskAlert || op?.routeDecision?.injectionRisk)
-  const nowMs = Date.now()
+  const nowMs = opts.now ? opts.now() : Date.now()
   const notifyPolicy = resolveEffectiveNotifyPolicy(
     op?.routeDecision?.notifyPolicy ?? prefs.defaultNotifyPolicy,
     prefs,
@@ -309,6 +184,22 @@ function enqueueReconciledCallback(
       durationMs: op ? Math.max(0, nowMs - op.createdAt) : undefined,
       createdAt: nowMs,
     })
+    if (
+      status !== 'cancelled' &&
+      prefs.chatAppsSyncEnabled &&
+      item.notifyPolicy !== 'quiet_pill' &&
+      opts.pushChatAppsNotification
+    ) {
+      try {
+        opts.pushChatAppsNotification(userId, {
+          outboundId: `cb-${job.id}`,
+          kind: 'callback',
+          text: formatAssistantCallbackChatAppsText({ goal, output: extracted.output, error }),
+        })
+      } catch (err) {
+        void err
+      }
+    }
   }
   if (extracted.output && opts.extractArtifacts) {
     void opts
@@ -334,6 +225,8 @@ export function reconcileDelegateTerminal(
     canonicalUid?: string
     extractArtifacts?: (userId: string, originSessionKey: string, text: string) => Promise<AssistantArtifactRef[]>
     onTerminal?: (userId: string, jobId: string) => void
+    pushChatAppsNotification?: (userId: string, input: MasterChatAppsPushInput) => void
+    now?: () => number
   } = {},
 ): boolean {
   if (!isDelegateTerminalState(job.state)) return false
@@ -540,11 +433,17 @@ interface RuntimePorts {
   resolveGoal?(jobId: string): string | undefined
   broadcastInflightPush?: AssistantInflightPushBroadcaster
   milestoneThrottleMs?: number
+  now?: () => number
 }
 
 export interface AssistantRuntimeBundle extends AssistantRoutesIo {
   onDelegateTerminal(job: DelegateJobSnapshot): void
   emitInflightPush(userId: string, reason: AssistantInflightPushReason, jobId?: string): void
+  wrapCronOriginInject(
+    job: CronJob,
+    delivery: CronDeliveryContext,
+    deliver: () => Promise<CronOriginFireResult>,
+  ): Promise<CronOriginFireResult>
   stop(): void
 }
 
@@ -593,8 +492,12 @@ function createAssistantDelegateFn(
   return async (req, input) => {
     const origin = parseOriginWebchatSessionKey(input.parentSessionKey)
     const port = ports.port()
-    if (!origin || !port || !gw.sessions.getByKey(input.parentSessionKey)) {
+    if (!origin || !port) {
       throw new AssistantError(409, 'PARENT_NOT_LIVE')
+    }
+    if (!gw.sessions.getByKey(input.parentSessionKey)) {
+      const hydrated = await hydrateColdAssistantParent(gw, req, origin, ports.uid)
+      if (!hydrated) throw new AssistantError(409, 'PARENT_NOT_LIVE')
     }
     const context =
       readDelegateContextHeader(req.headers) ??
@@ -694,10 +597,21 @@ export function buildAssistantRoutesIo(gw: Gateway, ports: RuntimePorts): Assist
   const emitInflightPush = (userId: string, reason: AssistantInflightPushReason, jobId?: string) => {
     pushEmitter.emit(userId, reason, jobId)
   }
+  const isContainerOwner = (userId: string) => !ports.uid || sameAssistantUserId(userId, ports.uid)
+  const syncChatAppsPrefs = (userId: string, chatAppsSyncEnabled: boolean) => {
+    if (!isContainerOwner(userId)) return
+    void syncMasterChatAppsPrefs(masterBridge.readConfig(), chatAppsSyncEnabled, masterBridge.fetchImpl)
+  }
+  const pushChatAppsNotification = (userId: string, input: MasterChatAppsPushInput) => {
+    if (!isContainerOwner(userId)) return
+    void pushMasterChatAppsNotification(masterBridge.readConfig(), input, masterBridge.fetchImpl)
+  }
   const delivery = new AssistantCallbackDelivery(inbox, key => gw.sessions.getByKey(key), ports.replay, warn, {
+    now: ports.now,
     normalizeUserId,
     extractArtifacts: extractForCallback,
     onCallbackEnqueued: (userId, jobId) => emitInflightPush(userId, 'callback', jobId),
+    pushChatAppsNotification,
   })
   delivery.resume()
 
@@ -716,6 +630,8 @@ export function buildAssistantRoutesIo(gw: Gateway, ports: RuntimePorts): Assist
       canonicalUid: ports.uid,
       extractArtifacts: extractForCallback,
       onTerminal: (userId, jobId) => emitInflightPush(userId, 'worker_terminal', jobId),
+      pushChatAppsNotification,
+      now: ports.now,
     })
   }
   registerAssistantTerminalHook(gw, onDelegateTerminal)
@@ -730,6 +646,23 @@ export function buildAssistantRoutesIo(gw: Gateway, ports: RuntimePorts): Assist
     warn,
     onDelegateTerminal,
     emitInflightPush,
+    syncChatAppsPrefs,
+    pushChatAppsNotification,
+    schedules: createAssistantSchedulesPort(() => gw.cron),
+    wrapCronOriginInject: (job, cronDelivery, deliver) =>
+      deliverAssistantCronOrigin(
+        {
+          inbox,
+          normalizeUserId,
+          emitInflightPush,
+          pushChatAppsNotification,
+          now: ports.now,
+          fallbackUserId: ports.uid,
+        },
+        job,
+        cronDelivery,
+        deliver,
+      ),
     stop() {
       unsubscribeMilestone()
       pushEmitter.stop()

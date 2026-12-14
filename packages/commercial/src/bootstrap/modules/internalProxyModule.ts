@@ -86,6 +86,7 @@ export function createInternalProxyModule(args: {
         wechatProactiveRef: ctx.wechatProactiveRef,
         qqOutboundRef: ctx.qqOutboundRef,
         qqProactiveRef: ctx.qqProactiveRef,
+        chatAppsAssistantRef: ctx.chatAppsAssistantRef,
         getModelAuthoritySigner: () => ctx.modelAuthoritySigner,
         getArtifactBlobStore: () => ctx.artifactBlobStore,
         getCronOriginBridge: () => ctx.cronOriginBridgeRef,

@@ -4,6 +4,7 @@ import type {
   AssistantRouteDecision,
 } from '@openclaude/protocol'
 import type { AssistantRoutesIo } from '../routes/assistant.js'
+import { formatAssistantConfirmationChatAppsText } from './masterSessionsBridge.js'
 
 export function buildConfirmationReason(decision: AssistantRouteDecision): string {
   if (decision.injectionRisk && decision.riskAlert) {
@@ -53,6 +54,23 @@ export function createPendingConfirmationOutcome(
     jobId: confirmation.confirmationId,
   })
   io.emitInflightPush?.(userId, 'confirmation', confirmation.confirmationId)
+  if (io.pushChatAppsNotification && io.inbox.getPreferences(userId).chatAppsSyncEnabled) {
+    try {
+      io.pushChatAppsNotification(userId, {
+        outboundId: `cfm-${confirmation.confirmationId}`,
+        kind: 'confirmation',
+        text: formatAssistantConfirmationChatAppsText({
+          userId,
+          confirmationId: confirmation.confirmationId,
+          confirmationKind,
+          goal: persisted.goal,
+          reason: confirmationReason,
+        }),
+      })
+    } catch (err) {
+      io.warn(err)
+    }
+  }
   return {
     shortCircuit: {
       ok: true as const,

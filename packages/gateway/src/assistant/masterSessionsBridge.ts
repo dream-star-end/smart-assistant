@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto'
 import {
   getClientSessionCollabParent,
   listClientSessions,
@@ -7,6 +8,8 @@ import {
 import {
   ASSISTANT_SESSIONS_INTERNAL_PATH,
   isAssistantPrimarySessionId,
+  normalizeAssistantCanonicalUid,
+  type AssistantConfirmationKind,
   type AssistantManagedSessionSummary,
 } from '@openclaude/protocol'
 import type { GatewayRouteBuilderHost as Gateway } from '../contracts/gatewayHostPort.js'
@@ -17,23 +20,81 @@ import type { AssistantCallbackInbox } from './callbackInbox.js'
 import { AssistantError, sameAssistantUserId } from './operations.js'
 
 const MASTER_SESSIONS_TIMEOUT_MS = 5_000
+const MASTER_CHAT_APPS_TIMEOUT_MS = 3_000
+const MAX_CHAT_APPS_OUTBOUND_ID_LEN = 128
+const MAX_CHAT_APPS_TEXT_LEN = 4_000
 
-export interface MasterSessionsBridge {
-  readConfig: () => V3WechatOutboundConfig | null
-  fetchImpl: typeof fetch
-  warn: (error: unknown) => void
+export interface MasterChatAppsPushInput {
+  readonly outboundId: string
+  readonly kind: 'confirmation' | 'callback'
+  readonly text: string
+}
+
+export function deriveAssistantConfirmationShortCode(
+  userId: string,
+  confirmationId: string,
+): string {
+  return createHash('sha256')
+    .update(`${normalizeAssistantCanonicalUid(userId)}:${confirmationId}`)
+    .digest('hex')
+    .slice(0, 4)
+    .toUpperCase()
+}
+
+export function formatAssistantConfirmationChatAppsText(input: {
+  userId: string
+  confirmationId: string
+  confirmationKind: AssistantConfirmationKind
+  goal?: string
+  reason: string
+}): string {
+  const code = deriveAssistantConfirmationShortCode(input.userId, input.confirmationId)
+  const goalPreview = (input.goal || '后台操作').replace(/\s+/g, ' ').trim().slice(0, 120)
+  const heading = input.confirmationKind === 'budget' ? '⏳ 任务执行确认' : '⚠️ 高风险操作确认'
+  const actionLine =
+    input.confirmationKind === 'budget'
+      ? `请回复「确认 ${code}」、「轻量 ${code}」或「取消 ${code}」。`
+      : `请回复「确认 ${code}」或「取消 ${code}」。`
+  return `${heading}（确认码 ${code}）\n事项：${goalPreview}\n说明：${input.reason}\n${actionLine}`.slice(
+    0,
+    MAX_CHAT_APPS_TEXT_LEN,
+  )
+}
+
+export function formatAssistantCallbackChatAppsText(input: {
+  goal?: string
+  output?: string
+  error?: string
+}): string {
+  const goal = (input.goal || '后台任务').replace(/\s+/g, ' ').trim().slice(0, 100)
+  const err = typeof input.error === 'string' ? input.error.trim() : ''
+  const out = typeof input.output === 'string' ? input.output.trim() : ''
+  if (err) {
+    return `❌ 任务未完成：${goal}\n原因：${err.slice(0, 500)}`.slice(0, MAX_CHAT_APPS_TEXT_LEN)
+  }
+  const summary = (out || '已处理完成，可前往网页端查看完整结果。').slice(0, 800)
+  return `✅ 任务已完成：${goal}\n${summary}`.slice(0, MAX_CHAT_APPS_TEXT_LEN)
+}
+
+function clampOutboundId(raw: string): string {
+  const trimmed = raw.trim()
+  if (!trimmed) return ''
+  if (trimmed.length <= MAX_CHAT_APPS_OUTBOUND_ID_LEN) return trimmed
+  const digest = createHash('sha256').update(trimmed).digest('hex').slice(0, 16)
+  return `${trimmed.slice(0, MAX_CHAT_APPS_OUTBOUND_ID_LEN - 17)}-${digest}`
 }
 
 async function callMasterAssistantSessions(
   config: V3WechatOutboundConfig,
   payload: Record<string, unknown>,
   fetchImpl: typeof fetch,
+  timeoutMs = MASTER_SESSIONS_TIMEOUT_MS,
 ): Promise<{ ok: true; status: number; data: Record<string, unknown> } | { ok: false; status?: number }> {
   try {
     const res = await fetchImpl(`${config.baseUrl}${ASSISTANT_SESSIONS_INTERNAL_PATH}`, {
       method: 'POST',
       redirect: 'error',
-      signal: AbortSignal.timeout(MASTER_SESSIONS_TIMEOUT_MS),
+      signal: AbortSignal.timeout(timeoutMs),
       headers: {
         'content-type': 'application/json; charset=utf-8',
         authorization: `Bearer ${config.bearer}`,
@@ -48,6 +109,50 @@ async function callMasterAssistantSessions(
     void err
     return { ok: false }
   }
+}
+
+export async function syncMasterChatAppsPrefs(
+  cfg: V3WechatOutboundConfig | null | undefined,
+  chatAppsSyncEnabled: boolean,
+  fetchImpl: typeof fetch = fetch,
+): Promise<boolean> {
+  if (!cfg) return false
+  const remote = await callMasterAssistantSessions(
+    cfg,
+    { action: 'sync_prefs', chatAppsSyncEnabled: Boolean(chatAppsSyncEnabled) },
+    fetchImpl,
+    MASTER_CHAT_APPS_TIMEOUT_MS,
+  )
+  return remote.ok && remote.data.ok === true
+}
+
+export async function pushMasterChatAppsNotification(
+  cfg: V3WechatOutboundConfig | null | undefined,
+  input: MasterChatAppsPushInput,
+  fetchImpl: typeof fetch = fetch,
+): Promise<boolean> {
+  if (!cfg) return false
+  const outboundId = clampOutboundId(input.outboundId)
+  const text = input.text.trim().slice(0, MAX_CHAT_APPS_TEXT_LEN)
+  if (!outboundId || !text) return false
+  const remote = await callMasterAssistantSessions(
+    cfg,
+    {
+      action: 'chat_apps_push',
+      outboundId,
+      kind: input.kind,
+      text,
+    },
+    fetchImpl,
+    MASTER_CHAT_APPS_TIMEOUT_MS,
+  )
+  return remote.ok && remote.data.ok === true
+}
+
+export interface MasterSessionsBridge {
+  readConfig: () => V3WechatOutboundConfig | null
+  fetchImpl: typeof fetch
+  warn: (error: unknown) => void
 }
 
 export async function listSessionsWithMasterBridge(

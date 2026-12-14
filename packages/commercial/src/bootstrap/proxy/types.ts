@@ -119,6 +119,12 @@ export interface InternalProxyBootstrapDeps {
   wechatProactiveRef: { current: ProactiveReceiverHandler | null };
   qqOutboundRef: { current: ReturnType<typeof makeQqOutboundReceiver> | null };
   qqProactiveRef: { current: ReturnType<typeof makeQqProactiveReceiver> | null };
+  chatAppsAssistantRef?: {
+    current: {
+      syncPrefs: (uid: string, chatAppsSyncEnabled: boolean) => void | Promise<void>;
+      sendPush: (uid: string, outboundId: string, text: string) => Promise<number>;
+    } | null;
+  };
   getModelAuthoritySigner: () => AuthoritySigner | undefined;
   getArtifactBlobStore?: () => LocalCasArtifactBlobStore | undefined;
   getCronOriginBridge: () => UserChatBridgeHandler | null;

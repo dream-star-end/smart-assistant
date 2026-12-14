@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto'
+import { isAssistantPrimarySessionId } from '@openclaude/protocol'
 import {
   type Adapter,
   type Bot,
@@ -40,6 +41,7 @@ export interface ChatRequest {
   model: string
   text: string
   title: string
+  group?: boolean
   signal: AbortSignal
   current: () => Promise<boolean>
 }
@@ -164,6 +166,7 @@ export class ChatHub {
           model: row.model,
           text,
           title: labels[row.platform] + (m.group ? ' · 群聊' : ' · 私聊'),
+          group: Boolean(m.group),
           signal,
           current,
         })
@@ -197,7 +200,7 @@ export class ChatHub {
     })
   }
   onTaskFinal(uid: string, peer: string, message: string) {
-    if (!this.active || message.startsWith('im-')) return
+    if (!this.active || message.startsWith('im-') || isAssistantPrimarySessionId(peer)) return
     for (const p of Object.keys(adapters) as Platform[]) {
       const run = this.runs.get(key(uid, p))
       if (!run?.row.notify || !run.row.verified_at || !run.notify || run.state !== 'online')
@@ -269,6 +272,66 @@ export class ChatHub {
       this.deliveries.delete(id)
       throw error
     }
+  }
+  async sendAssistantPush(uid: string, outboundId: string, text: string): Promise<number> {
+    if (!this.active || !outboundId || !text) return 0
+    const chars = Array.from(text)
+    const truncated =
+      chars.length > 1000 ? `${chars.slice(0, 970).join('')}…（完整内容请在从简查看）` : text
+    const results = await Promise.all(
+      (Object.keys(adapters) as Platform[]).map(async (p): Promise<number> => {
+        const run = this.runs.get(key(uid, p))
+        if (
+          !run?.row.verified_at ||
+          run.row.paused ||
+          run.state !== 'online' ||
+          !run.notify ||
+          run.controller.signal.aborted
+        ) {
+          return 0
+        }
+        const id = hash(JSON.stringify([uid, run.row.platform, run.row.revision, outboundId]))
+        const pending = this.deliveries.get(id)
+        if (pending) {
+          await pending.catch(() => false)
+          return 0
+        }
+        const send = async () => {
+          try {
+            if (
+              !(await this.store.current(run.row)) ||
+              run.controller.signal.aborted ||
+              !run.notify
+            ) {
+              return false
+            }
+            await run.notify(truncated)
+            run.lastError = undefined
+            return true
+          } catch {
+            run.lastError = `${labels[p]} 未能送达助理消息，请私聊发送 /ping，或检查机器人权限。`
+            return false
+          }
+        }
+        const delivery = send()
+        this.deliveries.set(id, delivery)
+        try {
+          const sent = await delivery
+          if (!sent) {
+            this.deliveries.delete(id)
+            return 0
+          }
+          if (this.deliveries.size > 512) {
+            this.deliveries.delete(this.deliveries.keys().next().value!)
+          }
+          return 1
+        } catch {
+          this.deliveries.delete(id)
+          return 0
+        }
+      }),
+    )
+    return results.reduce((sum, n) => sum + n, 0)
   }
   async list(uid: string) {
     return Promise.all(

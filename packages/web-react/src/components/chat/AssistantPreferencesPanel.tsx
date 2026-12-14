@@ -3,7 +3,13 @@ import type {
   AssistantPreferencesPatch,
 } from '@openclaude/protocol/browser'
 import { useEffect, useRef, useState } from 'react'
-import { fetchAssistantPreferences, updateAssistantPreferences } from '../../lib/assistantMode'
+import { getCachedPublicConfig } from '../../lib/api'
+import { chatAppsApi, type ChatAppList, type ChatPlatform } from '../../lib/api/chatApps'
+import {
+  fetchAssistantPreferences,
+  normalizeAssistantPreferences,
+  updateAssistantPreferences,
+} from '../../lib/assistantMode'
 import type { AuthSession } from '../../lib/types'
 import { cn } from '../../lib/utils'
 import { Input } from '../ui/Input'
@@ -12,6 +18,36 @@ import { useToast } from '../ui/Toast'
 
 const controlBtn =
   'oc-btn-tactile inline-flex min-h-11 min-w-11 items-center justify-center rounded-lg px-2.5 text-meta font-medium outline-none hover:bg-hover focus-visible:ring-2 focus-visible:ring-ring sm:min-h-8 [@media(hover:none)]:min-h-11'
+
+const CHAT_PLATFORM_LABELS: Readonly<Record<ChatPlatform, string>> = {
+  wechat: '微信',
+  qq: 'QQ',
+  wecom: '企业微信',
+  feishu: '飞书',
+  dingtalk: '钉钉',
+}
+
+function summarizeConnectedChatApps(list: ChatAppList): string {
+  const names: string[] = []
+  const seen = new Set<string>()
+  const add = (label: string) => {
+    if (!seen.has(label)) {
+      seen.add(label)
+      names.push(label)
+    }
+  }
+  if (Array.isArray(list.items)) {
+    for (const item of list.items) {
+      if (item.verified && item.state !== 'failed' && item.state !== 'paused') {
+        add(CHAT_PLATFORM_LABELS[item.platform] ?? item.platform)
+      }
+    }
+  }
+  if (list.qqShared?.bound) {
+    add('QQ')
+  }
+  return names.length > 0 ? `已连接：${names.join('、')}` : '尚未连接聊天应用，可在设置中绑定'
+}
 
 export type AssistantPreferencesPanelProps = {
   auth: AuthSession
@@ -26,17 +62,54 @@ export function AssistantPreferencesPanel({
 }: AssistantPreferencesPanelProps) {
   const toast = useToast()
   const epoch = auth.snapshot().epoch
-  const [prefs, setPrefs] = useState<AssistantPreferences | null>(cachedPrefs)
+  const [prefs, setPrefs] = useState<AssistantPreferences | null>(() =>
+    cachedPrefs ? normalizeAssistantPreferences(cachedPrefs) : null,
+  )
   const [loading, setLoading] = useState(!cachedPrefs)
   const [loadFailed, setLoadFailed] = useState(false)
   const [saving, setSaving] = useState(false)
   const [saveStatus, setSaveStatus] = useState<'saved' | 'failed' | null>(null)
   const [reloadNonce, setReloadNonce] = useState(0)
+  const [keepChatAppsVisible, setKeepChatAppsVisible] = useState(false)
+  const [chatAppsSummary, setChatAppsSummary] = useState<string | null>(null)
   const feedbackTimerRef = useRef<number | undefined>(undefined)
 
   useEffect(() => {
-    setPrefs(cachedPrefs)
+    setPrefs(cachedPrefs ? normalizeAssistantPreferences(cachedPrefs) : null)
   }, [cachedPrefs])
+
+  useEffect(() => {
+    void epoch
+    setKeepChatAppsVisible(false)
+    setChatAppsSummary(null)
+  }, [epoch])
+
+  useEffect(() => {
+    if (prefs?.chatAppsSyncEnabled) setKeepChatAppsVisible(true)
+  }, [prefs?.chatAppsSyncEnabled])
+
+  const showChatAppsSync = Boolean(
+    getCachedPublicConfig()?.featureChatApps === true ||
+      prefs?.chatAppsSyncEnabled ||
+      keepChatAppsVisible,
+  )
+
+  useEffect(() => {
+    if (!showChatAppsSync) return
+    let cancelled = false
+    void chatAppsApi
+      .list(auth)
+      .then((list) => {
+        if (cancelled || auth.snapshot().epoch !== epoch || !list) return
+        setChatAppsSummary(summarizeConnectedChatApps(list))
+      })
+      .catch(() => {
+        // 聊天应用摘要为非阻塞辅助信息，失败时静默降级不报错。
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [auth, epoch, showChatAppsSync])
 
   useEffect(() => {
     return () => {
@@ -205,6 +278,24 @@ export function AssistantPreferencesPanel({
               onCheckedChange={(checked) => void handlePatch({ budgetNoticeEnabled: checked })}
             />
           </div>
+          {showChatAppsSync && (
+            <div className="flex items-center justify-between gap-3">
+              <div className="min-w-0">
+                <p className="text-meta font-medium text-fg">同步到微信 / 飞书等聊天应用</p>
+                <p data-testid="assistant-pref-chatapps-summary" className="text-caption text-muted">
+                  {chatAppsSummary ?? '重要进度与提醒同步推送到已连接渠道'}
+                </p>
+              </div>
+              <Switch
+                data-product-control
+                data-testid="assistant-pref-chatapps-switch"
+                aria-label="同步到微信 / 飞书等聊天应用"
+                checked={prefs.chatAppsSyncEnabled}
+                disabled={saving}
+                onCheckedChange={(checked) => void handlePatch({ chatAppsSyncEnabled: checked })}
+              />
+            </div>
+          )}
           {saveStatus && (
             <output
               data-testid="assistant-prefs-status"
