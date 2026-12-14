@@ -298,3 +298,103 @@ grep -q 'timeout=absolute' "$root/err"
 grep -q 'release_ms=1000' "$root/err"
 ! compgen -G "$root/slots/*.wait.*" >/dev/null
 echo 'PASS: unverified/local holds excluded; explicit deadlines and cumulative hard stop preserved'
+
+# OCV5-1305: 5/7 in use. At 6/7 a heavy head cannot run; at 5/7
+# either pool can claim the last opportunity, but not both. New arrivals
+# must not repeatedly win just because an older head is between polls.
+sample 9700 2400 0 0
+export OC_HOST_HEAVY_SLOTS=3 OC_HOST_MEDIUM_SLOTS=2
+export OC_HOST_WAIT_TIMEOUT_SEC=0
+exec 3>"$root/slots/heavy-1.lock" 4>"$root/slots/heavy-2.lock" 5>"$root/slots/medium-1.lock"
+flock -n 3; flock -n 4; flock -n 5
+reserved() {
+  local value=""
+  read -r value 2>/dev/null < "$1" && [[ "$value" =~ ^[1-9][0-9]*$ ]]
+}
+for older in heavy medium; do
+  younger=medium
+  if [[ "$older" == medium ]]; then younger=heavy; fi
+  sql "UPDATE train SET status='building';"
+  OC_HOST_POLL_INTERVAL_SEC=2 OC_HOST_WAIT_TIMEOUT_SEC=12 OC_HOST_CLASS="$older" \
+    SSH_ORIGINAL_COMMAND='echo served' "$gate" 3>&- 4>&- 5>&- >"$root/older" 2>"$root/older.err" &
+  pid=$!
+  wait_match compgen -G "$root/slots/$older.wait.*" >/dev/null
+  wait_match reserved "$root/slots/$older.wait."*
+  sql "UPDATE train SET status='committed';"
+  sleep .04
+  if [[ "$older" == heavy ]]; then
+    # 6/7: the older heavy no longer fits. A medium must run immediately.
+    exec 5>&- 6>"$root/slots/heavy-3.lock"; flock -n 6
+    attempt 0 medium
+    exec 6>&- 5>"$root/slots/medium-1.lock"; flock -n 5
+  fi
+  attempt 75 "$younger"
+  grep -q 'reason=older_peer' "$root/err"
+  grep -q 'Not started: timeout=admission release_ms=0' "$root/err"
+  attempt 0 light
+  wait "$pid"
+  grep -qx served "$root/older"
+  attempt 0 "$younger"
+done
+# A stopped head with an expired heartbeat cannot reserve capacity.
+ghost="$root/slots/heavy.wait.0000000000000001-g-111-222"
+exec 6>"$ghost"; flock -n 6
+printf '0\n1 2 3\n' >&6
+attempt 0 medium
+exec 6>&-; rm "$ghost"
+! compgen -G "$root/slots/*.wait.*" >/dev/null
+exec 3>&- 4>&- 5>&-
+echo 'PASS: oldest runnable peer keeps the last weighted opening in both directions'
+
+# OCV5-1315. All executable probes use an absolute private fake: never walk
+# the host's real volumes or talk to a Docker socket, even on a regression.
+fake="$root/docker"
+cat >"$fake" <<'EOF'
+#!/bin/bash
+printf '%s\n' "$*" >>"$TEST_DIR/docker.calls"
+EOF
+chmod 700 "$fake"
+for cmd in 'docker system df' 'set -e; df -h /; docker system df --format "{{.Size}}"' \
+  'timeout 10 docker -c default system df -v' 'docker ps -as' 'docker container list --size' \
+  'docker container inspect --size abc' 'docker buildx du' 'echo "$(docker system df)"'; do
+  [[ "$("$gate" --classify "$cmd")" == heavy ]]
+done
+for cmd in 'df -h /' 'docker ps --format "{{.Size}}"' 'docker ps --size=false' \
+  'docker container inspect abc' 'docker system df --help' 'echo "docker system df"'; do
+  [[ "$("$gate" --classify "$cmd")" == light ]]
+done
+inventory() {
+  local rc=0
+  OC_HOST_CLASS=light OC_HOST_WAIT_TIMEOUT_SEC=30 SSH_ORIGINAL_COMMAND="$2" \
+    "$gate" 3>&- 4>&- 5>&- 6>&- >"$root/scan.out" 2>"$root/scan.err" || rc=$?
+  [[ "$rc" == "$1" ]] || { cat "$root/scan.err"; echo "inventory rc=$rc, expected $1"; exit 1; }
+  if [[ "$rc" == 75 ]]; then grep -q 'Not started: Docker full inventory' "$root/scan.err"; fi
+}
+scan="set -e; $fake system df --format '{{.Type}} {{.Size}} {{.Reclaimable}}'"
+sql "UPDATE train SET status='building';"
+inventory 75 "$scan"
+grep -q reason=train_active "$root/scan.err"
+inventory 0 "$fake ps"
+inventory 0 "$fake inspect abc"
+sql "UPDATE train SET status='committed';"
+sample 8000 2200 0 4
+inventory 75 "bash -c '$fake system df'"
+sample 9700 2400 0 0
+exec 5>"$root/slots/medium-1.lock"; flock -n 5
+inventory 75 "tsc --version; $fake system df"
+grep -q reason=inventory_busy "$root/scan.err"
+exec 5>&-
+peer="$root/slots/medium.wait.0000000000000001-g-123-456"
+exec 6>"$peer"; flock -n 6; printf '0\n' >&6
+inventory 75 "$scan"
+exec 6>&-; rm "$peer"
+[[ ! -e "$root/slots/docker-df.last" ]]
+[[ "$(cat "$root/docker.calls")" == $'ps\ninspect abc' ]]
+inventory 0 "$scan"
+inventory 75 "$scan"
+grep -q reason=inventory_cooldown "$root/scan.err"
+[[ "$(wc -l <"$root/docker.calls")" == 3 ]]
+grep -qxF 'system df --format {{.Type}} {{.Size}} {{.Reclaimable}}' "$root/docker.calls"
+! compgen -G "$root/slots/*.wait.*" >/dev/null
+attempt 0 heavy
+echo 'PASS: full Docker inventory yields to releases, pressure, work and waiters; cooldown and lightweight probes'

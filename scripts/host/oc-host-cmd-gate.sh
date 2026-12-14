@@ -1010,7 +1010,8 @@ _classify_runtime_tool() { # <cmd_base> <args...>
       while (( j < len )); do
         tok="${words[j]}"
         case "$tok" in
-          -H|--host|--context|--config) (( j += 2 )); continue ;;
+          -H|--host|-c|--context|--config|-l|--log-level|--tlscacert|--tlscert|--tlskey)
+            (( j += 2 )); continue ;;
           -*) (( j += 1 )); continue ;;
           *) sub="$tok"; (( j += 1 )); break ;;
         esac
@@ -1018,6 +1019,38 @@ _classify_runtime_tool() { # <cmd_base> <args...>
       _is_safe_subcmd_token "$sub" && _SEG_KIND="docker:${sub}"
       case "$sub" in
         build) _SEG_TIER=2; return 0 ;;
+        system|container|ps|inspect)
+          # Docker computes sizes in the daemon, outside this client's slice.
+          # Never classify an ordinary ps/inspect or a quoted format as a scan.
+          if [[ "$sub" == system || "$sub" == container ]]; then
+            sub2="${words[j]:-}"
+            (( j += 1 ))
+          else
+            sub2="$sub"
+          fi
+          case "$sub:$sub2" in
+            system:df)
+              for tok in "${words[@]:j}"; do
+                case "$tok" in --help|-h) return 0 ;; esac
+              done
+              _IO_INVENTORY=1
+              _SEG_KIND=docker:system:df
+              _SEG_TIER=2
+              ;;
+            ps:ps|inspect:inspect|container:ls|container:list|container:ps|container:inspect)
+              while (( j < len )); do
+                tok="${words[j]}"
+                case "$tok" in
+                  --) break ;;
+                  --format|--filter|--type|-f|-n|--last) (( j += 2 )); continue ;;
+                  --size|--size=true|--size=1) _SEG_TIER=2 ;;
+                  -[a-zA-Z]*) [[ "$tok" != --* && "$tok" == *s* ]] && _SEG_TIER=2 ;;
+                esac
+                (( j += 1 ))
+              done
+              ;;
+          esac
+          ;;
         buildx|compose)
           while (( j < len )); do
             tok="${words[j]}"
@@ -1028,7 +1061,7 @@ _classify_runtime_tool() { # <cmd_base> <args...>
             esac
           done
           _is_safe_subcmd_token "$sub2" && _SEG_KIND="docker:${sub}:${sub2}"
-          [[ "$sub2" == "build" ]] && _SEG_TIER=2
+          if [[ "$sub2" == build || "$sub:$sub2" == buildx:du ]]; then _SEG_TIER=2; fi
           ;;
       esac
       return 0
@@ -1324,6 +1357,9 @@ _classify_cmd_tier() {
   local max_tier=0
   local match_kind=""
   local first_light_kind=""
+  # A preceding build must not hide a later full inventory in a compound job.
+  local seek_inventory=0
+  if [[ "$cmd_str" == *docker* ]]; then seek_inventory=1; fi
 
   _tokenize_shell_cmd "$cmd_str"
   if (( ${#_TOKENS[@]} > 0 )); then
@@ -1339,7 +1375,7 @@ _classify_cmd_tier() {
           if (( _SEG_TIER > max_tier )); then
             max_tier="$_SEG_TIER"
             match_kind="${_SEG_KIND:-}"
-            if (( max_tier >= 2 )); then
+            if (( max_tier >= 2 && (!seek_inventory || _IO_INVENTORY) )); then
               _CMD_TIER=2
               _LAST_MATCH_KIND="${match_kind:-heavy}"
               return 0
@@ -1361,7 +1397,7 @@ _classify_cmd_tier() {
       if (( _SEG_TIER > max_tier )); then
         max_tier="$_SEG_TIER"
         match_kind="${_SEG_KIND:-}"
-        if (( max_tier >= 2 )); then
+        if (( max_tier >= 2 && (!seek_inventory || _IO_INVENTORY) )); then
           _CMD_TIER=2
           _LAST_MATCH_KIND="${match_kind:-heavy}"
           return 0
@@ -1384,7 +1420,7 @@ _classify_cmd_tier() {
         if (( _CMD_TIER > max_tier )); then
           max_tier="$_CMD_TIER"
           match_kind="${_LAST_MATCH_KIND:-}"
-          if (( max_tier >= 2 )); then
+          if (( max_tier >= 2 && (!seek_inventory || _IO_INVENTORY) )); then
             _CMD_TIER=2
             _LAST_MATCH_KIND="${match_kind:-heavy}"
             return 0
@@ -1504,6 +1540,7 @@ elif [[ -n "${OC_HOST_CLASS:-}" ]]; then
 fi
 
 _AUTO_TIER=0
+_IO_INVENTORY=0
 _CMD_KIND=""
 
 if (( _MULTI_B64_SMUGGLE )); then
@@ -1519,7 +1556,7 @@ else
   _AUTO_TIER="$_raw_tier"
   _CMD_KIND="${_raw_kind:-cmd}"
 
-  if (( _IS_WRAPPER_PAYLOAD && _AUTO_TIER < 2 )); then
+  if (( _IS_WRAPPER_PAYLOAD )) && { (( _AUTO_TIER < 2 )) || [[ "$_INNER_CMD" == *docker* ]]; }; then
     _LAST_MATCH_KIND=""
     _CMD_TIER=0
     _classify_cmd_tier "$_INNER_CMD" 0
@@ -1530,6 +1567,14 @@ else
       _CMD_KIND="$_LAST_MATCH_KIND"
     fi
   fi
+fi
+if (( _IO_INVENTORY )); then
+  # Optional inventory is never queued ahead of actual work. One attempt;
+  # the entire command either starts normally or gets explicit NOT STARTED.
+  _CMD_KIND=docker:system:df
+  _AUTO_TIER=2
+  WAIT_TIMEOUT_SEC=0
+  RELEASE_GRACE_SEC=0
 fi
 _CMD_KIND="$(_sanitize_label "${_CMD_KIND:-cmd}")"
 
@@ -2048,6 +2093,8 @@ _queue_turn() {
     printf -v _QUEUE_FILE '%s%016d-%s' "$prefix" "$((seq+1))" "$_JOB_ID"
     exec {_QUEUE_FD}>>"$_QUEUE_FILE" || { _QUEUE_FILE=""; return 1; }
     flock -n "$_QUEUE_FD" || { _queue_leave; return 1; }
+    _queued_ms=$_now
+    _publish_ticket 0 || { _queue_leave; return 1; }
   fi
   _queue_head="${first:-$_QUEUE_FILE}"
   if [[ "$_queue_head" != "$_QUEUE_FILE" ]]; then
@@ -2109,6 +2156,9 @@ _joint_allows() {
   local own=2 other=medium weight=1 s meta rc
   if [[ "$_POOL" == medium ]]; then own=1; other=heavy; weight=2; fi
   _joint_next=$(( ($1 + 1) * own ))
+  _peer_pool=$other
+  _peer_active=0
+  _check_peer=0
   # Existing slot files include pre-upgrade and detached holders, even
   # above today's configured slot count. A waiting ticket is not a slot.
   for s in "$SLOTS_DIR/$other-"*.lock; do
@@ -2119,6 +2169,7 @@ _joint_allows() {
     flock -n -E 75 9 || rc=$?
     if (( rc == 75 )) || { [[ -r "$meta" ]] && _slot_task_is_alive "$meta"; }; then
       (( _joint_next += weight ))
+      (( _peer_active += 1 ))
     elif (( rc != 0 )); then
       exec 9>&-
       return 1
@@ -2129,7 +2180,75 @@ _joint_allows() {
     _wait_reason=joint_budget
     return 1
   fi
+  # Only arbitrate if either could run now but both cannot fit together.
+  if (( _joint_next + weight > _joint_limit && _joint_next - own + weight <= _joint_limit )); then
+    _check_peer=1
+  fi
   return 0
+}
+
+# OCV5-1305. Line one remains the R5e accounting hint. Line two is
+# advisory only: monotonic arrival, short heartbeat, configured pool size.
+# Never acquire the opposite FIFO mutex or grant work from another ticket.
+_publish_ticket() {
+  local expiry=$(( _now + 2500 ))
+  if (( expiry > _absolute_ms )); then expiry=$_absolute_ms; fi
+  printf '%s\n%s %s %s\n' "$1" "$_queued_ms" "$expiry" "$_POOL_SLOTS" > "$_QUEUE_FILE"
+}
+
+_older_peer() {
+  local LC_ALL=C file rc since expiry slots
+  local prefix="$SLOTS_DIR/$_peer_pool.wait."
+  # Both pools have the same pressure caps (1/2/unrestricted).
+  if (( (_joint_limit == 2 && _peer_active >= 1) ||
+        (_joint_limit == 4 && _peer_active >= 2) )); then return 1; fi
+  for file in "$prefix"*; do
+    [[ -f "$file" && "${file#"$prefix"}" =~ ^[0-9]{16}-g-[0-9]+-[0-9]+$ ]] || continue
+    # Do not race the creator for its initial flock on a brand-new file.
+    [[ -s "$file" ]] || return 1
+    # Open read-only. Never recreate or remove the peer's abandoned ticket.
+    {
+      rc=0
+      flock -n -E 75 6 || rc=$?
+      if (( rc == 0 )); then continue; fi
+      (( rc == 75 )) || return 1
+      read -r _ <&6 && read -r since expiry slots <&6 || return 1
+    } 2>/dev/null 6<"$file" || continue
+    [[ "$since" =~ ^[1-9][0-9]{0,14}$ && "$expiry" =~ ^[1-9][0-9]{0,14}$ &&
+       "$slots" =~ ^[1-9][0-9]?$ ]] || return 1
+    (( _peer_active < slots && slots <= _MAX_POOL_SLOTS &&
+       expiry > _now && expiry <= _now + 2500 )) || return 1
+    # /proc/uptime has 10ms resolution. Use a stable tie break.
+    if (( since < _queued_ms )) || { (( since == _queued_ms )) && [[ "$file" < "$_QUEUE_FILE" ]]; }; then
+      return 0
+    fi
+    return 1
+  done
+  return 1
+}
+
+# OCV5-1315. A full volume walk can keep dockerd doing metadata I/O for
+# minutes after the SSH client leaves. Reserve only at idle, at most once
+# per 15 minutes per boot. Called under the joint selector, AFTER the
+# normal pressure/slot/ledger checks. No lock held for the duration of a scan.
+_inventory_reserve() {
+  local stamp="$SLOTS_DIR/docker-df.last" last file
+  _wait_reason=inventory_busy
+  (( $1 == 0 && _peer_active == 0 && _joint_limit == 7 )) || return 1
+  # Our own FIFO was checked under FD 8. Do not overtake a waiting medium
+  # job either. Never delete its ticket or take its selector.
+  for file in "$SLOTS_DIR"/medium.wait.*; do
+    [[ -f "$file" ]] || continue
+    [[ -s "$file" ]] || return 1
+    { flock -n 6; } 2>/dev/null 6<"$file" || return 1
+  done
+  _wait_reason=inventory_cooldown
+  if [[ -e "$stamp" ]]; then
+    read -r last < "$stamp" || return 1
+    [[ "$last" =~ ^(0|[1-9][0-9]{0,14})$ ]] || return 1
+    (( _now - last >= 900000 )) || return 1
+  fi
+  printf '%s\n' "$_now" > "$stamp"
 }
 
 # Serialize only selection. Count leases across ALL physical slots, including
@@ -2174,6 +2293,15 @@ _try_slot() {
     exec 9>&-
     return 1
   fi
+  if (( _check_peer )) && _older_peer; then
+    exec 9>&-
+    _wait_reason=older_peer
+    return 1
+  fi
+  if (( _IO_INVENTORY )) && ! _inventory_reserve "$active"; then
+    exec 9>&-
+    return 1
+  fi
   [[ ! -e "$meta" ]] || rm -f "$meta"
   _FD9_OPEN=1
   _ACQUIRED_SLOT=$candidate
@@ -2198,8 +2326,8 @@ _mark_release_wait() {
   [[ -n "$_QUEUE_FILE" && "$_queue_head" == "$_QUEUE_FILE" ]] || return 0
   case "$_wait_reason" in
     train_active|drive_granted|deploy_lock)
-      printf '%s\n' "$(( _now + 2500 ))" > "$_QUEUE_FILE" ;;
-    *) [[ ! -s "$_QUEUE_FILE" ]] || : > "$_QUEUE_FILE" ;;
+      _publish_ticket "$(( _now + 2500 ))" ;;
+    *) _publish_ticket 0 ;;
   esac
 }
 
@@ -2226,7 +2354,7 @@ _next_wait_interval() {
 }
 
 _budget=0 _mem_full=0 _io_full=0 _swap_hot=0 _reported_reservation=0
-_joint_limit=0 _joint_next=0 _reported_joint=0
+_joint_limit=0 _joint_next=0 _reported_joint=0 _reported_peer=0
 _first_attempt=1
 while true; do
   # The execution watchdog starts only after admission. Do not resurrect
@@ -2259,6 +2387,9 @@ while true; do
   if (( ! _reported_reservation )) && [[ "$_wait_reason" =~ ^(deploy_lock|train_active|drive_granted|release_unknown)$ ]]; then
     _reported_reservation=1
     _log_syslog "action=queued class=$_POOL reason=$_wait_reason job_id=$_JOB_ID cmd_kind=$_CMD_KIND"
+  elif (( ! _reported_peer )) && [[ "$_wait_reason" == older_peer ]]; then
+    _reported_peer=1
+    _log_syslog "action=queued class=$_POOL reason=older_peer job_id=$_JOB_ID cmd_kind=$_CMD_KIND joint=$_joint_next/$_joint_limit"
   elif (( ! _reported_joint )) && [[ "$_wait_reason" == joint_budget ]]; then
     _reported_joint=1
     _log_syslog "action=queued class=$_POOL reason=$_wait_reason job_id=$_JOB_ID cmd_kind=$_CMD_KIND joint=$_joint_next/$_joint_limit"
@@ -2280,7 +2411,11 @@ while true; do
       printf '  Active slot holders:\n'
     } >&2
     _dump_active_holders
+    if (( _IO_INVENTORY )); then
+      printf '  Not started: Docker full inventory requires an idle host (15 min cooldown). Use df -h / or docker ps without --size.\n' >&2
+    fi
     case "$_wait_reason" in
+      older_peer) printf '  Not started: last weighted opening yielded to older %s waiter.\n' "$_peer_pool" >&2 ;;
       joint_budget) printf '  Not started: shared heavy/medium budget (%s requested, limit %s).\n' "$_joint_next" "$_joint_limit" >&2 ;;
       train_active|drive_granted|deploy_lock|release_unknown)
         printf '  Not started: selfhost release reservation or unknown state; check lease status.\n' >&2 ;;

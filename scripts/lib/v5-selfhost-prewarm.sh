@@ -92,6 +92,33 @@ prewarm_quiesce() ( # <deploy.lock>; caller already holds that lock. Never sends
   flock -w 15 9
 )
 
+# OCV5-1316. Speculation only. An idle lease DB does not mean the host
+# is idle. Check before a remote fetch and again inside the actual service;
+# no mutex is held while probing or during the build. Fail closed for
+# unreadable data. Never reclaim tickets, alter holders or stop active jobs.
+prewarm_host_idle() {
+  local slots="${OC_HOST_GATE_SLOTS_DIR:-/run/oc-host-cmd/slots}"
+  local psi="${OC_V5_PREWARM_PRESSURE_DIR:-/proc/pressure}" file kind avg rest limit seen
+  [[ -d "$slots" && ! -L "$slots" && -r "$slots" && -x "$slots" ]] || return 1
+  for file in "$slots"/{heavy,medium}.wait.* "$slots"/{heavy,medium}-*.meta; do
+    if [[ -e "$file" || -L "$file" ]]; then return 1; fi
+  done
+  # Use the existing host gate's first pressure band: at that point
+  # resources are already being taken away from interactive development.
+  for file in "$psi/io" "$psi/memory"; do
+    [[ -r "$file" ]] || return 1
+    limit=3; [[ "$file" != "$psi/memory" ]] || limit=1
+    seen=0
+    while read -r kind avg rest; do
+      [[ "$kind" == full ]] || continue
+      [[ "$avg" =~ ^avg10=([0-9]{1,3})[.][0-9]{2}$ ]] || return 1
+      (( 10#${BASH_REMATCH[1]} < limit )) || return 1
+      seen=1
+    done < "$file" || return 1
+    (( seen )) || return 1
+  done
+}
+
 prewarm_idle_tick() {
   [[ "${OC_V5_SELFHOST_PREWARM:-1}" == 1 && "${DRY:-0}" != 1 ]] || return 0
   [[ ( "${LEASE_BRANCH:-}" == feat/v5-aurora-rewrite || "${LEASE_BRANCH:-}" == feat/v5-selfhost ) && -n "${INVOCATION_ID:-}" ]] || return 0
@@ -99,6 +126,7 @@ prewarm_idle_tick() {
   lease_release_policy_held && return 0
   lease_in_cutover_grace && return 0
   lease_deploy_process_running && return 0
+  prewarm_host_idle || return 0
   local tip cache unit
   # Do not build an unpushed/local head. A failed fetch cannot warm a stale remote ref.
   git -C "$LEASE_REPO_ROOT" fetch -q origin "$LEASE_BRANCH" || return 0
@@ -317,6 +345,7 @@ cmd_prewarm_artifacts() {
   flock -n 10 || { prewarm_skip artifact-lock; return 0; }
   busy="$(master_gate_busy_reason)" || { prewarm_skip host-probe-failed; return 0; }
   [[ -z "$busy" ]] || { prewarm_skip host-busy; return 0; }
+  prewarm_host_idle || { prewarm_skip host-io-or-queue; return 0; }
   cache="$(prewarm_cache_root)"
   prewarm_attempt_next "$cache" "$sha" >/dev/null || { prewarm_skip retry-policy; return 0; }
   [[ ! -L "$cache" ]] || die "prewarm cache cannot be a symlink"
