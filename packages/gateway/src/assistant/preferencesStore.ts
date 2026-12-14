@@ -6,6 +6,7 @@ import type {
   AssistantPreferencesPatch,
 } from '@openclaude/protocol'
 import type Database from 'better-sqlite3'
+import { getAssistantRoutingMetrics } from './routingMetrics.js'
 
 export const LEARNING_WINDOW_14D_MS = 14 * 86_400_000
 export const COMPLETED_WINDOW_7D_MS = 7 * 86_400_000
@@ -299,6 +300,7 @@ export function getAssistantMetrics(
     },
     avgDurationMs: typeof avgRow?.avgMs === 'number' ? Math.round(avgRow.avgMs) : null,
     learning: getAssistantLearningSummary(db, userId, now),
+    routing: getAssistantRoutingMetrics(db, userId, clampedHours, now),
     updatedAt: now,
   }
 }

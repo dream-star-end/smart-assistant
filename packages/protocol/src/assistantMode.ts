@@ -352,6 +352,19 @@ export interface AssistantScheduleMutateResponse {
   readonly deletedId?: string
 }
 
+export interface AssistantRoutingMetrics {
+  readonly totalRoutes: number
+  readonly tier1Count: number
+  readonly tier2Count: number
+  readonly fallbackCount: number
+  readonly escalatedCount: number
+  readonly riskAlertCount: number
+  readonly budgetAlertCount: number
+  readonly avgLatencyMs: number | null
+  readonly p95LatencyMs: number | null
+  readonly bySource: Readonly<Record<string, number>>
+}
+
 export interface AssistantMetricsResponse {
   readonly ok: true
   readonly windowHours: number
@@ -367,6 +380,7 @@ export interface AssistantMetricsResponse {
   }
   readonly avgDurationMs: number | null
   readonly learning?: AssistantLearningSummary
+  readonly routing?: AssistantRoutingMetrics
   readonly updatedAt: number
 }
 

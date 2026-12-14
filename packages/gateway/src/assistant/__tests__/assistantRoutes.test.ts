@@ -1218,3 +1218,164 @@ test('Phase 3B-4/5: preferences persist adaptive/desktop toggles, learning signa
   assert.equal(forbiddenReset.body.code, 'ASSISTANT_ORCHESTRATOR_REQUIRED')
 })
 
+test('Phase 4A-1: dispatch records routing metrics non-blockingly and GET /api/assistant/metrics returns routing summary without double-counting confirmation approve', async t => {
+  const f = await fixture(t)
+  const warnings: unknown[] = []
+  f.io.warn = err => warnings.push(err)
+
+  let seq = 0
+  f.io.delegate = async (_req, input) => {
+    seq++
+    return { jobId: `dlgjob-rt-${seq}`, agentId: input.targetAgentId, status: 'running' }
+  }
+
+  const decisions = [
+    {
+      source: 'platform_llm' as const,
+      latencyMs: 180,
+      routeAction: 'delegate_async' as const,
+      routeActionConfidence: 0.95,
+      specialistKey: 'coding' as const,
+      specialistConfidence: 0.92,
+      targetAgentId: 'coding-assistant',
+      complexityTier: 'standard' as const,
+      complexityConfidence: 0.65,
+      execMode: 'single_worker' as const,
+      execModeConfidence: 0.95,
+      recommendedModel: 'antigravity-gemini-4-carbon',
+      recommendedEffort: 'medium' as const,
+      notifyPolicy: 'immediate' as const,
+      riskAlert: false,
+      riskProbability: 0.05,
+      injectionRisk: false,
+      injectionProbability: 0.02,
+      escalatedByConfidence: true,
+    },
+    {
+      source: 'decision_api' as const,
+      latencyMs: 40,
+      routeAction: 'delegate_async' as const,
+      routeActionConfidence: 0.98,
+      specialistKey: 'ops_admin' as const,
+      specialistConfidence: 0.95,
+      targetAgentId: 'platform-admin-ops',
+      complexityTier: 'heavy' as const,
+      complexityConfidence: 0.9,
+      execMode: 'single_worker' as const,
+      execModeConfidence: 0.95,
+      recommendedModel: 'gpt-6.3-astra',
+      recommendedEffort: 'high' as const,
+      notifyPolicy: 'immediate' as const,
+      riskAlert: true,
+      riskProbability: 0.95,
+      injectionRisk: false,
+      injectionProbability: 0.01,
+      escalatedByConfidence: false,
+    },
+    {
+      source: 'heuristic_rules' as const,
+      latencyMs: 12,
+      routeAction: 'delegate_async' as const,
+      routeActionConfidence: 0.9,
+      specialistKey: 'research' as const,
+      specialistConfidence: 0.9,
+      targetAgentId: 'research-assistant',
+      complexityTier: 'heavy' as const,
+      complexityConfidence: 0.9,
+      execMode: 'swarm_parallel' as const,
+      execModeConfidence: 0.9,
+      recommendedModel: 'gpt-6.3-astra',
+      recommendedEffort: 'high' as const,
+      notifyPolicy: 'immediate' as const,
+      riskAlert: false,
+      riskProbability: 0.01,
+      injectionRisk: false,
+      injectionProbability: 0.01,
+      escalatedByConfidence: false,
+    },
+  ]
+  let idx = 0
+  f.io.router = {
+    async route() {
+      const picked = decisions[Math.min(idx, decisions.length - 1)]
+      idx++
+      return picked
+    },
+  }
+
+  // 1. Standard platform_llm route (escalatedByConfidence=true)
+  const r1 = await f.call('dispatch', {
+    operationId: 'op-rt-1',
+    goal: '修一下单测',
+    parentSessionKey: parent,
+  })
+  assert.equal(r1.status, 200)
+  assert.equal(r1.body.status, 'running')
+
+  // 2. High-risk decision_api route -> triggers risk confirmation (riskAlert=true, budgetAlert=false)
+  const r2 = await f.call('dispatch', {
+    operationId: 'op-rt-2',
+    goal: '清空线上目录',
+    parentSessionKey: parent,
+  })
+  assert.equal(r2.status, 200)
+  assert.equal(r2.body.requiresConfirmation, true)
+  assert.equal(r2.body.confirmationKind, 'risk')
+
+  // Approving confirmation reuses precomputedDecision -> must NOT double-count route metrics
+  const approved = await f.call(`confirmations/${r2.body.confirmationId}/resolve`, { action: 'confirm' })
+  assert.equal(approved.status, 200)
+
+  // 3. Heavy heuristic_rules route -> triggers budget confirmation (budgetAlert=true)
+  const r3 = await f.call('dispatch', {
+    operationId: 'op-rt-3',
+    goal: '并行调研多个竞品',
+    parentSessionKey: parent,
+  })
+  assert.equal(r3.status, 200)
+  assert.equal(r3.body.requiresConfirmation, true)
+  assert.equal(r3.body.confirmationKind, 'budget')
+
+  // Verify GET /api/assistant/metrics?windowHours=168 returns exact routing metrics
+  const metrics = await f.call('metrics?windowHours=168')
+  assert.equal(metrics.status, 200)
+  assert.equal(metrics.body.ok, true)
+  assert.equal(metrics.body.windowHours, 168)
+  assert.ok(metrics.body.learning)
+  assert.deepEqual(metrics.body.routing, {
+    totalRoutes: 3,
+    tier1Count: 1,
+    tier2Count: 1,
+    fallbackCount: 1,
+    escalatedCount: 1,
+    riskAlertCount: 1,
+    budgetAlertCount: 1,
+    avgLatencyMs: 77,
+    p95LatencyMs: 180,
+    bySource: {
+      platform_llm: 1,
+      decision_api: 1,
+      heuristic_rules: 1,
+    },
+  })
+
+  // 4. Non-blocking tolerance: throwing inside recordRoutingMetric must NOT fail dispatch
+  const origRecord = f.io.inbox.recordRoutingMetric.bind(f.io.inbox)
+  f.io.inbox.recordRoutingMetric = () => {
+    throw new Error('simulated sqlite busy')
+  }
+  try {
+    const r4 = await f.call('dispatch', {
+      operationId: 'op-rt-4',
+      goal: '写个小脚本',
+      parentSessionKey: parent,
+      confirmed: true,
+    })
+    assert.equal(r4.status, 200)
+    assert.equal(r4.body.status, 'running')
+    assert.equal(warnings.length, 1)
+  } finally {
+    f.io.inbox.recordRoutingMetric = origRecord
+  }
+})
+

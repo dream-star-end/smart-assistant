@@ -10,6 +10,7 @@ import type {
   AssistantPreferences,
   AssistantPreferencesPatch,
   AssistantRouteDecision,
+  AssistantRoutingMetrics,
 } from '@openclaude/protocol'
 import Database from 'better-sqlite3'
 import {
@@ -21,8 +22,14 @@ import {
   resetAssistantLearningSignals,
   updateAssistantPreferences,
 } from './preferencesStore.js'
+import {
+  type AssistantRoutingMetricInput,
+  ensureAssistantRoutingMetricsSchema,
+  getAssistantRoutingMetrics,
+  recordAssistantRoutingMetric,
+} from './routingMetrics.js'
 
-export type { AssistantMetricEventType }
+export type { AssistantMetricEventType, AssistantRoutingMetricInput }
 
 export const DEFAULT_CONFIRMATION_TTL_MS = 15 * 60_000
 
@@ -254,6 +261,7 @@ export class AssistantCallbackInbox {
     if (!prefCols.some(c => c.name === 'learning_reset_at')) {
       this.db.exec('ALTER TABLE assistant_preferences ADD COLUMN learning_reset_at INTEGER')
     }
+    ensureAssistantRoutingMetricsSchema(this.db)
   }
 
   close() { this.db.close() }
@@ -578,6 +586,14 @@ export class AssistantCallbackInbox {
 
   getMetrics(userId: string, windowHours = 24, now = Date.now()): AssistantMetricsResponse {
     return getAssistantMetrics(this.db, userId, windowHours, now)
+  }
+
+  recordRoutingMetric(input: AssistantRoutingMetricInput): void {
+    recordAssistantRoutingMetric(this.db, input)
+  }
+
+  getRoutingMetrics(userId: string, windowHours = 24, now = Date.now()): AssistantRoutingMetrics {
+    return getAssistantRoutingMetrics(this.db, userId, windowHours, now)
   }
 
   hasCallbackForJob(userId: string, jobId: string): boolean {
