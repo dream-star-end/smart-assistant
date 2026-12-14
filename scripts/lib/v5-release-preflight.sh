@@ -83,6 +83,9 @@ rpf_check_workspace_links() { # <repo> <repairable 0|1>
   if ! declare -F ws_links_ensure >/dev/null; then
     rpf_add fail workspace-links "ws_links_ensure not loaded (scripts/lib/v5-selfhost-workspace-links.sh)"; return 0
   fi
+  if [[ -L "$repo/node_modules" ]]; then
+    rpf_add fail workspace-links "$repo/node_modules is a shared or dangling symlink"; return 0
+  fi
   if [[ ! -d "$repo/node_modules" ]]; then
     rpf_add warn workspace-links "$repo has no node_modules (a full npm ci runs first)"; return 0
   fi
@@ -95,6 +98,8 @@ rpf_check_workspace_links() { # <repo> <repairable 0|1>
     rpf_add fail workspace-links "$planned workspace link(s) missing: $(grep -o 'node_modules/[^ ]*' <<<"$out" | head -3 | paste -sd ' ' - || true)"
   elif [[ "$planned" != 0 ]]; then
     rpf_add warn workspace-links "$planned missing link(s) will be created by ensure_node_modules"
+  elif [[ "$out" == *"⚠ dangling nested link:"* ]]; then
+    rpf_add warn workspace-links "$out"
   else
     rpf_add ok workspace-links "all workspace links resolve"
   fi

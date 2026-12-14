@@ -80,25 +80,9 @@ valid_name() {
   [[ "$1" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ && ${#1} -le 80 ]]
 }
 
-# stdout: "name<TAB>relpath" 一行一个工作区包。无 package.json 则空。
-list_workspace_packages() {
-  local root="$1"
-  python3 - "$root" <<'PY'
-import json, glob, os, sys
-root = sys.argv[1]
-pj = os.path.join(root, "package.json")
-if not os.path.isfile(pj):
-    sys.exit(0)
-meta = json.load(open(pj))
-for pat in meta.get("workspaces") or []:
-    for d in glob.glob(os.path.join(root, pat)):
-        pkg = os.path.join(d, "package.json")
-        if not os.path.isfile(pkg):
-            continue
-        name = json.load(open(pkg)).get("name") or ""
-        if name:
-            print(f"{name}\t{os.path.relpath(d, root)}")
-PY
+# OCV5-1280: never stream a failing manifest parser through process substitution.
+workspace_links() {
+  python3 -I -B "$(dirname "${BASH_SOURCE[0]}")/lib/v5-workspace-links.py" "$@"
 }
 
 link_third_party() {
@@ -110,7 +94,22 @@ link_third_party() {
   fi
 }
 
-# 拆开共享:第三方条目链到 donor, @openclaude/* 绝对软链回本树 packages/。
+share_third_party_entries() {
+  local src="$1" dst="$2" method="$3"
+  local entry name
+  shopt -s dotglob nullglob
+  for entry in "$src"/*; do
+    name="${entry##*/}"
+    case "$name" in @openclaude|.cache|.vite|.vite-temp) continue ;; esac
+    if [[ -e "$dst/$name" || -L "$dst/$name" ]]; then
+      continue
+    fi
+    link_third_party "$entry" "$dst/$name" "$method"
+  done
+  shopt -u dotglob nullglob
+}
+
+# 拆开共享:第三方条目链到 donor, @openclaude/* 相对软链回本树 packages/。
 share_root_node_modules() {
   local donor="$1" wt="$2" method="$3"
   local src="$donor/node_modules" dst="$wt/node_modules"
@@ -120,41 +119,18 @@ share_root_node_modules() {
   fi
   mkdir -p "$dst"
 
-  local entry name
-  shopt -s dotglob nullglob
-  for entry in "$src"/*; do
-    name="$(basename "$entry")"
-    [[ "$name" == @openclaude ]] && continue
-    if [[ -e "$dst/$name" || -L "$dst/$name" ]]; then
-      continue
-    fi
-    link_third_party "$entry" "$dst/$name" "$method"
-  done
-  shopt -u dotglob nullglob
-
+  share_third_party_entries "$src" "$dst" "$method"
   rebind_workspace_packages "$wt"
   echo "  · 根 node_modules:第三方→$method donor, @openclaude/* → 本树 packages/"
 }
 
 rebind_workspace_packages() {
-  local wt="$1" name rel dest
-  if [[ ! -f "$wt/package.json" ]]; then
-    echo "  · 无 package.json,跳过工作区自指"
-    return 0
-  fi
-  # 整棵 @openclaude 若是指向 donor 的软链,mkdir -p 会跟进去改 donor。先拆掉。
+  local wt="$1"
+  [[ ! -L "$wt/node_modules" ]] || die "拒绝沿共享 node_modules 写入"
   if [[ -L "$wt/node_modules/@openclaude" ]]; then
-    rm -f "$wt/node_modules/@openclaude"
+    rm -- "$wt/node_modules/@openclaude"
   fi
-  mkdir -p "$wt/node_modules/@openclaude"
-  while IFS=$'\t' read -r name rel; do
-    [[ -n "$name" ]] || continue
-    dest="$wt/node_modules/${name}"
-    mkdir -p "$(dirname "$dest")"
-    rm -f "$dest"
-    ln -sfn "$wt/$rel" "$dest"
-    echo "  · 自指 $name -> $wt/$rel"
-  done < <(list_workspace_packages "$wt")
+  workspace_links bind "$wt" || die "工作区自指重绑失败"
 }
 
 share_package_node_modules() {
@@ -163,23 +139,9 @@ share_package_node_modules() {
     return 0
   fi
   [[ -e "$src" ]] || return 0
-  # 包级 node_modules 若含 @openclaude,整棵软链同样会泄漏到 donor。
-  if [[ -e "$src/@openclaude" || -L "$src/@openclaude" ]]; then
-    mkdir -p "$dst"
-    local entry name
-    shopt -s dotglob nullglob
-    for entry in "$src"/*; do
-      name="$(basename "$entry")"
-      [[ "$name" == @openclaude ]] && continue
-      link_third_party "$entry" "$dst/$name" "$method"
-    done
-    shopt -u dotglob nullglob
-    echo "  · 包级拆分 $dst (去掉 @openclaude,避免二次泄漏)"
-  else
-    mkdir -p "$(dirname "$dst")"
-    link_third_party "$src" "$dst" "$method"
-    echo "  · 包级第三方 $dst -> $src"
-  fi
+  # Whole directory links would import future donor installs and their caches.
+  mkdir -p "$dst"
+  share_third_party_entries "$src" "$dst" "$method"
 }
 
 share_all_node_modules() {
@@ -187,39 +149,17 @@ share_all_node_modules() {
   share_root_node_modules "$donor" "$wt" "$method"
   while IFS= read -r src; do
     rel="${src#"$donor"/}"
+    [[ "$rel" != */node_modules/* ]] || continue
+    [[ -d "$wt/${rel%/*}" ]] || continue
+    [[ "$(realpath "$wt/${rel%/*}")" == "$(realpath "$wt")/${rel%/*}" ]] || die "包级依赖父目录越出本树:$rel"
     share_package_node_modules "$src" "$wt/$rel" "$method"
   done < <(find "$donor/packages" -mindepth 2 -maxdepth 4 -type d -name node_modules 2>/dev/null || true)
 }
 
-# 0=通过。有 workspaces 时每个包的 realpath 必须在本树内;
-# 非 --fresh 时第三方(typescript/tsx)必须仍落在 donor 内。
+# Each workspace must resolve to its declared package, not merely somewhere in this tree.
 assert_workspace_self_point() {
-  local wt="$1" donor="${2:-}"
-  local name rel dest real wt_real leaked=0 expected=0
-  wt_real="$(realpath "$wt")"
-  while IFS=$'\t' read -r name rel; do
-    [[ -n "$name" ]] || continue
-    expected=$((expected + 1))
-    dest="$wt/node_modules/${name}"
-    if [[ ! -e "$dest" && ! -L "$dest" ]]; then
-      echo "✗ 自检失败:缺少 $dest($name → $rel)" >&2
-      leaked=1
-      continue
-    fi
-    real="$(realpath "$dest")"
-    if [[ "$real" != "$wt_real" && "$real" != "$wt_real"/* ]]; then
-      echo "✗ 自检失败:$name → $real 不在本树 $wt_real" >&2
-      echo "  Node 会解析软链到真实路径。整棵 node_modules 链到 donor 时,相对 ../../packages 会落到 donor 源码。" >&2
-      leaked=1
-    fi
-  done < <(list_workspace_packages "$wt")
-  if [[ "$expected" -gt 0 && "$leaked" != 0 ]]; then
-    return 2
-  fi
-  if [[ "$expected" -gt 0 && ! -d "$wt/node_modules/@openclaude" ]]; then
-    echo "✗ 自检失败:没有 $wt/node_modules/@openclaude —— 工作区包未自指,门会验到别的树" >&2
-    return 2
-  fi
+  local wt="$1" donor="${2:-}" real expected
+  expected="$(workspace_links check "$wt" "$donor")" || return 2
 
   if [[ -n "$donor" && -d "$donor/node_modules" ]]; then
     local donor_real sample
@@ -338,9 +278,10 @@ create_worktree() {
     assert_workspace_self_point "$path" "" || die "工作区自指自检失败,拒绝交付这棵树"
   else
     echo "── 复用第三方依赖($method)并自指工作区包──"
+    workspace_links manifest "$path" "$donor" || die "不能安全复用依赖"
     share_all_node_modules "$donor" "$path" "$method"
-    verify_bins "$path"
     assert_workspace_self_point "$path" "$donor" || die "工作区自指自检失败,拒绝交付这棵树"
+    verify_bins "$path"
     echo "── 安装 tsc 增量缓存──"
     install_tsc_cache "$donor" "$path" "$head"
   fi
@@ -388,37 +329,14 @@ heal_worktree() {
   fi
   [[ "$method" == hardlink || "$method" == symlink ]] || method=symlink
 
-  local broken=0
+  workspace_links manifest "$wt" "$donor" || die "不能安全修复依赖"
+  # Only detach the top-level symlink from this worktree. Never recursively
+  # remove an existing scope: unexpected dirs and files are not ours.
   if [[ -L "$wt/node_modules" ]]; then
-    echo "  · 整棵 node_modules 是软链 — 这会把 @openclaude 解析进 donor,正在拆开重绑"
-    rm -f "$wt/node_modules"
-    share_all_node_modules "$donor" "$wt" "$method"
-    broken=1
-  elif [[ -d "$wt/node_modules/@openclaude" ]]; then
-    echo "  · 重绑 @openclaude/* 到本树"
-    rebind_workspace_packages "$wt"
-    broken=1
+    echo "  · 整棵 node_modules 是软链 — 拆开重绑"
   fi
-
-  if [[ ! -x "$wt/node_modules/.bin/tsc" ]] || ! "$wt/node_modules/.bin/tsc" --version >/dev/null 2>&1; then
-    echo "  · .bin 不可用 — 重新共享第三方"
-    share_all_node_modules "$donor" "$wt" "$method"
-    broken=1
-  else
-    echo "  · .bin 正常"
-  fi
-
-  if ! assert_workspace_self_point "$wt" "$donor"; then
-    echo "  · 自检仍失败,再拆一次根 node_modules 重绑"
-    if [[ -L "$wt/node_modules" ]]; then
-      rm -f "$wt/node_modules"
-    elif [[ -d "$wt/node_modules/@openclaude" ]]; then
-      rm -rf "$wt/node_modules/@openclaude"
-    fi
-    share_all_node_modules "$donor" "$wt" "$method"
-    assert_workspace_self_point "$wt" "$donor" || die "heal 后自检仍失败"
-    broken=1
-  fi
+  share_all_node_modules "$donor" "$wt" "$method"
+  assert_workspace_self_point "$wt" "$donor" || die "heal 后自检仍失败"
 
   local stamp_head current
   if [[ -f "$wt/$STAMP_NAME" ]]; then
@@ -428,7 +346,6 @@ heal_worktree() {
       echo "  · HEAD 已离开缓存桶($stamp_head → $current) — 丢弃本树 tsbuildinfo"
       find "$wt/packages" \( -name .tsbuildinfo -o -name tsconfig.tsbuildinfo \) \
         -not -path '*/node_modules/*' -delete 2>/dev/null || true
-      broken=1
     fi
   fi
 
