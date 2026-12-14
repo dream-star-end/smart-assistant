@@ -1379,7 +1379,8 @@ export function LiveBrowserStage({
     try {
       const next = await fetchLiveBrowserState(authRef.current, agentId, {
         includeFrame: true,
-        quality: 70,
+        // Retain the lightweight profile on heavy pages. The daemon's PNG path is unchanged.
+        quality: (stateRef.current?.imageBase64?.length ?? 0) > 256 * 1024 ? 70 : 84,
         signal: ctrl.signal,
       });
       if (ctrl.signal.aborted) return true;

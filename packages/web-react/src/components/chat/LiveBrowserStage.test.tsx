@@ -363,6 +363,30 @@ describe("LiveBrowserStage", () => {
       expect(drawImage).toHaveBeenCalledWith(fresh, 0, 0, 640, 360);
       expect(onFramePainted).toHaveBeenCalledExactlyOnceWith(latest);
       expect(fresh.close).toHaveBeenCalledOnce();
+
+      // High-resolution stills must not resize (and implicitly erase) the canvas before
+      // decode finishes. If scrolling resumes, the pending motion wins over that late still.
+      const canvas = screen.getByTestId("live-browser-frame") as HTMLCanvasElement;
+      const late = { close: vi.fn() } as unknown as ImageBitmap;
+      const resumed = { close: vi.fn() } as unknown as ImageBitmap;
+      let finish!: (bitmap: ImageBitmap) => void;
+      decode.mockReturnValueOnce(new Promise<ImageBitmap>((done) => { finish = done; }))
+        .mockResolvedValueOnce(resumed);
+      const payload = new Uint8Array([10, 20, 30, 40]).subarray(1, 3);
+      rerender(<LiveBrowserCanvas {...props} streamFrame={{ ...latest, seq: 3, format: "png", width: 1280, height: 720, payload }} />);
+      expect(canvas.width).toBe(640);
+      expect(canvas.height).toBe(360);
+      expect(decode.mock.calls[2]?.[0]).toMatchObject({ type: "image/png", size: 2 });
+      const motion = { ...latest, seq: 4, width: 960, height: 540, settled: false };
+      rerender(<LiveBrowserCanvas {...props} streamFrame={motion} />);
+      await act(async () => { finish(late); });
+      expect(late.close).toHaveBeenCalledOnce();
+      expect(canvas.width).toBe(960);
+      expect(canvas.height).toBe(540);
+      expect(drawImage).toHaveBeenCalledTimes(2);
+      expect(drawImage).toHaveBeenLastCalledWith(resumed, 0, 0, 960, 540);
+      expect(onFramePainted).toHaveBeenLastCalledWith(motion);
+      expect(resumed.close).toHaveBeenCalledOnce();
     } finally {
       context.mockRestore();
       vi.unstubAllGlobals();
