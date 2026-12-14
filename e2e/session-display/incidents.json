@@ -11158,6 +11158,45 @@
           "assertion": "replays the exact generation after lost responses, including an already consumed row"
         }
       ]
+    },
+    {
+      "id": "INC-20261214-REMOTE-TOOLHOST-RECOVERY",
+      "occurredAt": "2026-12-14",
+      "severity": "P1",
+      "symptom": "远端工具监督进程异常退出后，旧代反复返回 CC5_TOOLHOST_STOP_UNKNOWN，导致原会话换代时连续拒收新消息。独立回收进程确认子进程全部退出，异常路径同时校验私有回执和本代停止文件；验证后仅重建失效的工具环境，不重放执行结果不明的命令。",
+      "rootFixCommit": "2a03eb4d",
+      "regressions": [
+        {
+          "layer": "unit",
+          "path": "packages/gateway/src/__tests__/remoteGenerationAdvance.test.ts",
+          "assertion": "survives real supervisor death before generation handoff"
+        },
+        {
+          "layer": "unit",
+          "path": "packages/gateway/src/__tests__/cc5ToolHost.test.ts",
+          "assertion": "OCV5-1287: losing the supervisor in-flight never replays or completes an uncertain effect"
+        },
+        {
+          "layer": "unit",
+          "path": "packages/gateway/src/__tests__/remoteToolHostPool.test.ts",
+          "assertion": "OCV5-1287: even a matching file without private witness cannot rescue an abnormal exit"
+        },
+        {
+          "layer": "deploy-gate",
+          "path": "scripts/check-v5-master-incident-proofs.ts",
+          "assertion": "OCV5-1287: even a matching file without private witness cannot rescue an abnormal exit"
+        },
+        {
+          "layer": "unit",
+          "path": "packages/gateway/src/remotePool/__tests__/remoteStreamAndReuse.test.ts",
+          "assertion": "concurrent recovery must join a single replacement"
+        },
+        {
+          "layer": "deploy-gate",
+          "path": "scripts/check-v5-master-incident-proofs.ts",
+          "assertion": "Warm continuation reuses admitted session, ToolHost, catalog, and preheatTools; invalidates on toolset change"
+        }
+      ]
     }
   ]
 }

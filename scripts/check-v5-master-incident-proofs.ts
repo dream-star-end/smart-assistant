@@ -242,6 +242,20 @@ export const MASTER_INCIDENT_PROOFS: readonly Proof[] = [
       'replays the exact generation after lost responses, including an already consumed row',
     ],
   },
+  {
+    incident: 'INC-20261214-REMOTE-TOOLHOST-RECOVERY', slug: 'inc-20261214-remote-stop-witness', db: false,
+    file: 'packages/gateway/src/__tests__/remoteToolHostPool.test.ts',
+    cases: [
+      'OCV5-1287: even a matching file without private witness cannot rescue an abnormal exit',
+    ],
+  },
+  {
+    incident: 'INC-20261214-REMOTE-TOOLHOST-RECOVERY', slug: 'inc-20261214-remote-lane-recovery', db: false,
+    file: 'packages/gateway/src/remotePool/__tests__/remoteStreamAndReuse.test.ts',
+    cases: [
+      'Warm continuation reuses admitted session, ToolHost, catalog, and preheatTools; invalidates on toolset change',
+    ],
+  },
 ]
 
 function fail(message: string): never {
