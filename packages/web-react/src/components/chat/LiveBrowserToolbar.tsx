@@ -8,15 +8,19 @@ import {
   ArrowLeft,
   ArrowRight,
   ArrowUpRight,
+  BookOpen,
   Camera,
   Check,
+  Code2,
   Copy,
   CornerDownLeft,
   Globe,
+  GraduationCap,
   Hand,
   Link2,
   Lock,
   Maximize2,
+  MessageSquare,
   Minimize2,
   Plus,
   Power,
@@ -28,7 +32,7 @@ import {
   Target,
   X,
 } from "lucide-react";
-import { type FormEvent, type RefObject, useEffect, useRef, useState } from "react";
+import { type FormEvent, type RefObject, useEffect, useId, useRef, useState } from "react";
 import type { LiveBrowserTabInfo } from "../../lib/liveBrowserApi";
 import type {
   LiveBrowserConnectionStatus,
@@ -39,9 +43,9 @@ import { isBrowserInstruction } from "./browserIntent";
 import type { LiveBrowserZoomMode } from "./LiveBrowserCanvas";
 
 const QUICK_PRESETS = [
-  { label: "Google Scholar", url: "https://scholar.google.com" },
-  { label: "arXiv", url: "https://arxiv.org" },
-  { label: "GitHub", url: "https://github.com" },
+  { label: "Google Scholar", icon: GraduationCap, tint: "text-accent", url: "https://scholar.google.com" },
+  { label: "arXiv", icon: BookOpen, tint: "text-danger", url: "https://arxiv.org" },
+  { label: "GitHub", icon: Code2, tint: "text-fg", url: "https://github.com" },
 ] as const;
 
 const QUICK_KEYS = [
@@ -61,7 +65,7 @@ export function LiveBrowserLoadingView() {
           <Spinner size={18} />
         </span>
         <h3 className="lb-idle-title">云端实时浏览器</h3>
-        <p className="lb-idle-desc">正在连接云端浏览器视口…</p>
+        <p className="lb-idle-desc">正在连接…</p>
       </div>
     </div>
   );
@@ -84,8 +88,8 @@ export function LiveBrowserUnavailableView({
         <h3 className="lb-idle-title">当前环境未启用云端浏览器</h3>
         <p className="lb-idle-desc">
           {customReason
-            ? `${customReason}（系统将自动重试检测，你也可以立即点击重新检测；历史步骤快照仍可在「步骤记录」查看）`
-            : "该运行容器暂未挂载实时浏览器引擎，系统将自动退避重试检测；助手的浏览器步骤快照仍可在「步骤记录」中查看。"}
+            ? `${customReason}（将自动重试，历史画面可在「步骤记录」查看）`
+            : "将自动重试。你仍可在「步骤记录」查看历史画面。"}
         </p>
         <button
           type="button"
@@ -182,6 +186,33 @@ function extractSuggestedHost(rawUrl?: string): string | null {
   }
 }
 
+/** A small, theme-aware globe. No site assets or remote favicon requests. */
+function BrowserOrbit() {
+  const id = useId();
+  return (
+    <svg viewBox="0 0 158 104" width="31%" className="shrink-0 text-accent" aria-hidden="true" fill="none">
+      <defs>
+        <linearGradient id={id} x1="0" y1="0" x2="0.8" y2="1">
+          <stop stopColor="currentColor" stopOpacity=".02" />
+          <stop offset="1" stopColor="currentColor" stopOpacity=".2" />
+        </linearGradient>
+      </defs>
+      <g transform="rotate(-17 83 52)" stroke="currentColor">
+        <circle cx="83" cy="52" r="38" fill={`url(#${id})`} strokeOpacity=".48" />
+        <g strokeOpacity=".32">
+          <ellipse cx="83" cy="52" rx="19" ry="38" />
+          <path d="M45 52h76M83 14v76M50 33q33 13 66 0M50 71q33-13 66 0" />
+        </g>
+        <path d="M47 40C-6 46 7 75 93 65S167 31 118 39" strokeWidth="1.5" strokeLinecap="round" strokeDasharray="2 4" opacity=".75" />
+        <circle cx="31" cy="64" r="3" fill="currentColor" />
+      </g>
+      <path fill="currentColor" d="M35 14q.8 7.8 8 8-7.2.6-8 8-.6-7.4-8-8 7.4-.2 8-8M132 8q.4 5.6 6 6-5.6.4-6 6-.4-5.6-6-6 5.6-.4 6-6M53 85q.4 5 5 5-4.6.4-5 5-.4-4.6-5-5 4.6 0 5-5" />
+      <path d="m101 55 33 13-14 5-5 14Z" fill="currentColor" stroke="var(--surface)" strokeWidth="6" strokeLinejoin="round" />
+      <path d="m101 55 33 13-14 5-5 14Z" fill="currentColor" stroke="currentColor" strokeWidth="2.5" strokeLinejoin="round" />
+    </svg>
+  );
+}
+
 export interface LiveBrowserIdleViewProps {
   error: string | null;
   errorRetryable?: boolean;
@@ -213,9 +244,14 @@ export function LiveBrowserIdleView({
 }: LiveBrowserIdleViewProps) {
   const trimmedSuggestedUrl = suggestedUrl?.trim() ?? "";
   const suggestedHost = extractSuggestedHost(trimmedSuggestedUrl);
-  const askAgentTargetUrl = launchUrl.trim() || trimmedSuggestedUrl;
-  const isInstruction = Boolean(onAskAgent && isBrowserInstruction(launchUrl));
-  const askAgentHost = isInstruction ? null : extractSuggestedHost(askAgentTargetUrl);
+  const value = launchUrl.trim();
+  const showSuggestion = !value && Boolean(suggestedHost);
+  const target = showSuggestion ? trimmedSuggestedUrl : value;
+  const isInstruction = Boolean(onAskAgent && isBrowserInstruction(value));
+  const askHost = isInstruction ? null : extractSuggestedHost(target);
+  const locked = busy || lockedByAssistant;
+  // Pressing Enter on a typed address opens it directly in the cloud browser, never silently sending it to chat.
+  const askOnEnter = Boolean(onAskAgent && (isInstruction || !value));
 
   return (
     <div className="lb-root" data-testid="live-browser-idle">
@@ -227,106 +263,104 @@ export function LiveBrowserIdleView({
           onDismiss={onDismissError}
         />
       )}
-      <div className="lb-idle-surface relative flex flex-col items-center text-center gap-2.5 overflow-hidden oc-surface-card">
-        <span className="lb-idle-icon oc-icon-badge oc-icon-badge-accent" aria-hidden>
-          <Globe size={18} />
-        </span>
-        <h3 className="lb-idle-title">云端实时浏览器</h3>
-        <p className="lb-idle-desc">
-          常规查资料可直接交给助手自动操作；需要登录、核验或手动处理时，也可以直接打开网页与助手共享状态。
-        </p>
-
-        {suggestedHost && trimmedSuggestedUrl && (
-          <div className="lb-suggested-card flex items-center justify-between gap-2 w-full min-w-0" data-testid="live-browser-suggested-url">
-            <div className="lb-suggested-meta flex items-center min-w-0 flex-auto text-left">
-              <span className="lb-suggested-label inline-flex items-center gap-1 shrink-0 rounded-full whitespace-nowrap">
-                <Link2 size={11} aria-hidden />
-                本轮链接
-              </span>
-              <span className="lb-suggested-host min-w-0 truncate font-mono" title={trimmedSuggestedUrl}>
-                {suggestedHost}
-              </span>
-            </div>
-            <button
-              type="button"
-              disabled={busy || lockedByAssistant}
-              className="lb-suggested-open inline-flex items-center justify-center gap-1 shrink-0 whitespace-nowrap oc-btn-tactile oc-btn-secondary-craft"
-              data-testid="live-browser-suggested-open"
-              title={`直接打开 ${trimmedSuggestedUrl}`}
-              onClick={() => onSelectPreset(trimmedSuggestedUrl)}
-            >
-              直接打开
-              <ArrowUpRight size={12} aria-hidden />
-            </button>
+      <div className="lb-home mx-auto w-full">
+        <div className="flex items-center justify-between gap-2">
+          <div>
+            <h3 className="lb-question font-semibold">{onAskAgent ? "想浏览什么？" : "云端浏览器"}</h3>
+            <p className="mt-1.5 text-meta text-faint">
+              {onAskAgent ? "助手代你浏览，随时可接管。" : "输入网址或选择常用网站。"}
+            </p>
           </div>
-        )}
+          <BrowserOrbit />
+        </div>
 
-        {onAskAgent && (
-          <button
-            type="button"
-            disabled={busy || lockedByAssistant}
-            className="lb-ask-agent-btn inline-flex items-center justify-center w-full min-w-0 oc-btn-tactile oc-btn-accent-craft"
-            data-testid="live-browser-ask-agent-btn"
-            title={
-              askAgentTargetUrl
-                ? isInstruction ? "让助手使用云端浏览器处理这项任务" : "让助手打开并处理该网址"
-                : "让助手直接使用云端浏览器处理当前任务"
-            }
-            onClick={() => onAskAgent(askAgentTargetUrl)}
-          >
-            <Sparkles size={14} className="shrink-0" aria-hidden />
-            <span className="lb-ask-agent-text min-w-0 truncate">
-              {askAgentHost ? `交给助手打开 ${askAgentHost}` : isInstruction ? "交给助手处理" : askAgentTargetUrl ? "交给助手打开" : "交给助手浏览"}
-            </span>
-          </button>
-        )}
-
-        <form className="lb-launch-form flex items-center w-full" onSubmit={(e) => {
-          if (!isInstruction) return onLaunchSubmit(e);
-          e.preventDefault();
-          if (!busy && !lockedByAssistant) onAskAgent?.(launchUrl);
-        }}>
+        <form
+          className="lb-composer oc-surface-card flex flex-col gap-3"
+          onSubmit={(e) => {
+            if (!locked && !askOnEnter && value) return onLaunchSubmit(e);
+            e.preventDefault();
+            if (locked) return;
+            if (askOnEnter) onAskAgent?.(target);
+            else if (showSuggestion) onSelectPreset(target);
+          }}
+        >
           <input
             type="text"
             value={launchUrl}
             disabled={lockedByAssistant}
             onChange={(e) => onLaunchUrlChange(e.target.value)}
-            placeholder={onAskAgent ? "输入网址，或直接说想查什么" : "输入网址，例如 https://arxiv.org"}
+            placeholder={onAskAgent ? "描述任务，或粘贴网址" : "输入网址，例如 arxiv.org"}
             aria-label={onAskAgent ? "网址或浏览任务" : "启动网址"}
             autoComplete="off"
+            enterKeyHint={askOnEnter ? "send" : "go"}
             onKeyDown={(e) => { if (e.key === "Enter" && e.nativeEvent.isComposing) e.preventDefault(); }}
-            className="lb-launch-input flex-auto min-w-0 font-mono oc-surface-recessed"
+            className="lb-task w-full min-w-0 text-section"
             data-testid="live-browser-launch-input"
           />
-          {!isInstruction && <button
-            type="submit"
-            disabled={busy || lockedByAssistant || !launchUrl.trim()}
-            className={
-              onAskAgent
-                ? "lb-launch-btn inline-flex items-center justify-center gap-1.5 shrink-0 whitespace-nowrap lb-launch-btn-secondary oc-btn-tactile oc-btn-secondary-craft"
-                : "lb-launch-btn inline-flex items-center justify-center gap-1.5 shrink-0 whitespace-nowrap oc-btn-tactile oc-btn-primary-craft"
-            }
-            data-testid="live-browser-launch-btn"
-          >
-            {busy ? <Spinner size={13} /> : <Globe size={13} />}
-            启动
-          </button>}
-        </form>
-        <div className="lb-presets-section flex flex-col items-center w-full">
-          <span className="lb-presets-label">常用直达</span>
-          <div className="lb-presets flex flex-wrap justify-center" aria-label="快捷入口">
-            {QUICK_PRESETS.map((preset) => (
+          <div className="flex items-center justify-between gap-2">
+            {showSuggestion ? (
               <button
-                key={preset.url}
-                type="button"
-                disabled={busy || lockedByAssistant}
-                className="lb-preset-chip inline-flex items-center rounded-full oc-btn-tactile oc-btn-secondary-craft"
-                onClick={() => onSelectPreset(preset.url)}
+                type={onAskAgent ? "button" : "submit"}
+                disabled={locked}
+                className="lb-suggested-open inline-flex min-w-0 items-center gap-1.5 rounded-md text-meta oc-btn-tactile"
+                data-testid="live-browser-suggested-open"
+                title={`直接打开对话中的链接：${target}`}
+                aria-label={`直接打开 ${suggestedHost}`}
+                onClick={onAskAgent ? () => onSelectPreset(target) : undefined}
               >
-                {preset.label}
+                <Link2 size={14} className="shrink-0" aria-hidden />
+                <span className="truncate" data-testid="live-browser-suggested-url">{suggestedHost}</span>
+                <ArrowUpRight size={13} className="shrink-0" aria-hidden />
               </button>
-            ))}
+            ) : onAskAgent && (!value || isInstruction) ? (
+              <span className="inline-flex items-center gap-1.5 px-1.5 text-meta text-faint">
+                <MessageSquare size={14} aria-hidden />
+                结合当前对话
+              </span>
+            ) : (
+              <button
+                type="submit"
+                disabled={locked || !value}
+                className={onAskAgent
+                  ? "lb-suggested-open inline-flex items-center gap-1 rounded-md text-meta oc-btn-tactile"
+                  : "lb-launch-btn ml-auto inline-flex items-center gap-1.5 oc-btn-tactile oc-btn-primary-craft"}
+                data-testid="live-browser-launch-btn"
+              >
+                {busy ? <Spinner size={14} /> : <ArrowUpRight size={14} aria-hidden />}
+                直接打开
+              </button>
+            )}
+            {onAskAgent && (
+              <button
+                type={askOnEnter ? "submit" : "button"}
+                disabled={locked}
+                className="lb-ask-agent-btn inline-flex items-center justify-center gap-1.5 shrink-0 whitespace-nowrap oc-btn-tactile oc-btn-primary-craft"
+                data-testid="live-browser-ask-agent-btn"
+                aria-label={askHost ? `交给助手打开 ${askHost}` : isInstruction ? "交给助手处理" : "交给助手继续当前浏览任务"}
+                title={askHost ? `让助手打开 ${askHost} 并概括重点` : value ? "让助手处理这项任务" : "让助手继续当前浏览任务"}
+                onClick={askOnEnter ? undefined : () => onAskAgent(target)}
+              >
+                {busy ? <Spinner size={14} /> : <Sparkles size={14} aria-hidden />}
+                交给助手
+              </button>
+            )}
           </div>
+        </form>
+
+        <div className="lb-sites flex flex-wrap justify-center" role="group" aria-label="快捷访问">
+          {QUICK_PRESETS.map(({ url, icon: Icon, label, tint }) => (
+            <button
+              key={url}
+              type="button"
+              title={`直接打开 ${label}`}
+              disabled={locked}
+              className="lb-preset-chip inline-flex items-center justify-center rounded-md oc-btn-tactile"
+              onClick={() => onSelectPreset(url)}
+            >
+              <Icon size={16} className={tint} aria-hidden />
+              {label}
+            </button>
+          ))}
         </div>
       </div>
     </div>
@@ -372,7 +406,7 @@ export function LiveBrowserTakeoverDock({
               e.preventDefault();
             }
           }}
-          placeholder="仅普通文本：输入到页面焦点（Enter 不提交网页，敏感内容请直接点画面）"
+          placeholder="输入普通文本"
           aria-label="向云端浏览器输入普通文本"
           className="lb-type-input flex-auto min-w-0 oc-surface-recessed"
           data-testid="live-browser-type-input"
@@ -407,14 +441,14 @@ export function LiveBrowserTakeoverDock({
               key={item.key}
               type="button"
               disabled={busy}
-              className="lb-key-chip shrink-0 oc-kbd oc-btn-tactile"
+              className="lb-key-chip shrink-0 oc-btn-tactile"
               onClick={() => onPressQuickKey(item.key)}
             >
               {item.label}
             </button>
           ))}
         </div>
-        <span className="lb-type-hint whitespace-nowrap">仅普通文本 · Enter 不提交网页</span>
+        <span className="lb-type-hint whitespace-nowrap">Enter 只输入不提交 · 敏感信息请在网页填写</span>
       </div>
     </div>
   );
@@ -702,7 +736,7 @@ export function LiveBrowserToolbar({
             }}
             placeholder="输入网址并回车…"
             aria-label="浏览器地址栏"
-            className="lb-address-input flex-auto min-w-0 font-mono"
+            className="lb-address-input flex-auto min-w-0"
             data-testid="live-browser-address"
           />
           {url && (
@@ -775,7 +809,7 @@ export function LiveBrowserToolbar({
               </button>
               <button
                 type="button"
-                className="lb-cta-btn lb-cta-secondary oc-btn-tactile oc-btn-secondary-craft"
+                className="lb-cta-btn lb-cta-secondary oc-btn-tactile"
                 data-variant="secondary"
                 data-testid="live-browser-handback-only-btn"
                 title="仅交还控制权给助手，不发送对话消息"
@@ -822,7 +856,7 @@ export function LiveBrowserToolbar({
           {onPoint && (
             <button
               type="button"
-              className="lb-cta-btn lb-cta-point oc-btn-tactile oc-btn-secondary-craft"
+              className="lb-cta-btn lb-cta-point oc-btn-tactile"
               data-variant="point"
               title="在页面上指向目标位置告诉助手"
               data-testid="live-browser-point-btn"
@@ -860,7 +894,7 @@ export function LiveBrowserToolbar({
             </button>
             <button
               type="button"
-              className="lb-icon-btn lb-util-optional oc-btn-tactile"
+              className="lb-icon-btn oc-btn-tactile"
               aria-label="保存当前画面截图"
               title="保存当前画面截图"
               data-testid="live-browser-screenshot-btn"
@@ -1045,7 +1079,7 @@ export function LiveBrowserToolbar({
               <kbd className="oc-kbd">Shift</kbd>
               <span>+</span>
               <kbd className="oc-kbd">Esc</kbd>
-              <span>退出捕获</span>
+              <span>释放键盘</span>
             </button>
           )}
           {expanded && !captureFocused && (
