@@ -616,10 +616,25 @@ test(
           const ask = page.getByTestId("live-browser-ask-agent-btn");
           const launch = page.getByTestId("live-browser-launch-input");
           assert.equal(await launch.inputValue(), "");
-          assert.match(await ask.innerText(), /arxiv.org/);
+          // Surface the host just once, in the direct-open link, and name the AI action unambiguously.
+          assert.equal(await ask.getAttribute("aria-label"), "交给助手打开 arxiv.org");
+          assert.equal(await idle.getByTestId("live-browser-suggested-open").innerText(), "arxiv.org");
+          assert.equal((await idle.innerText()).split("arxiv.org").length, 2);
           assert.equal(await idle.evaluate((el) => el.scrollWidth <= el.clientWidth + 1), true);
+          const before = await ask.boundingBox();
+          const tops = await idle.getByRole("group", { name: "快捷访问" }).getByRole("button")
+            .evaluateAll((buttons) => buttons.map((el) => el.getBoundingClientRect().top));
+          assert.equal(tops.length, 3);
+          assert.equal(new Set(tops).size, 1, "site shortcuts must fit on a single row");
           await launch.fill("对比两款产品并列出来源");
-          await pressControl(ask, sc.isTouch);
+          assert.equal(await idle.getByTestId("live-browser-suggested-open").count(), 0);
+          assert.equal(await ask.getAttribute("aria-label"), "交给助手处理");
+          const after = await ask.boundingBox();
+          assert.ok(before && after && Math.abs(before.x - after.x) < 1 && Math.abs(before.y - after.y) < 1,
+            "switching from the suggested page to a typed instruction must not shift the primary button");
+          assert.equal(await idle.evaluate((el) => el.scrollWidth <= el.clientWidth + 1), true);
+          if (sc.isTouch) await pressControl(ask, true);
+          else await launch.press("Enter");
           await page.waitForFunction(() => window.__liveBrowserFixture.sentChatMessages.length > 0);
           const requested = await page.evaluate(() => window.__liveBrowserFixture.sentChatMessages);
           assert.deepEqual(requested, ["请用云端浏览器处理：对比两款产品并列出来源"]);
@@ -699,6 +714,16 @@ test(
             [],
             `${sc.name}: takeover chrome layout overflow/overlap detected:\n${layout.violations.join("\n")}`,
           );
+
+          const labelWidth = await page.getByTestId("live-browser-status").locator(".lb-status-text").evaluate((el) => {
+            const range = document.createRange();
+            range.selectNodeContents(el);
+            const text = el.firstChild;
+            if (!text || !text.textContent?.startsWith("独占接管中")) throw new Error("missing lease status");
+            range.setEnd(text, "独占接管中".length);
+            return { available: el.clientWidth, required: range.getBoundingClientRect().width };
+          });
+          assert.ok(labelWidth.available >= labelWidth.required, "status must show the full control state before truncating the page title");
 
           // 4) Unsent plain text in `live-browser-type-input` must not survive `live-browser-handback-only-btn` -> re-takeover.
           const typeInput = page.getByTestId("live-browser-type-input");

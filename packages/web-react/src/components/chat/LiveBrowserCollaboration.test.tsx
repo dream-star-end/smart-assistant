@@ -72,10 +72,31 @@ describe("browser assistance", () => {
     fireEvent.click(ask);
     expect(sendUserText).not.toHaveBeenCalled();
     fireEvent.change(input, { target: { value: "对比两个方案并附上来源" } });
-    expect(ask).toHaveTextContent("交给助手处理");
+    expect(ask).toHaveTextContent("交给助手");
+    expect(ask).toHaveAccessibleName("交给助手处理");
+    expect(screen.queryByTestId("live-browser-suggested-open")).toBeNull();
     await act(async () => { fireEvent.click(ask); });
     expect(sendUserText).toHaveBeenCalledWith("请用云端浏览器处理：对比两个方案并附上来源");
     expect(action).not.toHaveBeenCalled();
+  });
+
+  test("a typed URL replaces the conversation link, and direct open never sends it to chat", async () => {
+    fetchState.mockResolvedValue({ available: true, active: false });
+    action.mockResolvedValue(held);
+    render(stage("manual-open"));
+    const input = await screen.findByTestId("live-browser-launch-input");
+    const change = (value: string) => fireEvent.change(input, { target: { value } });
+    const ask = screen.getByTestId("live-browser-ask-agent-btn");
+    expect(ask).toHaveAccessibleName("交给助手打开 example.org");
+    change("https://new.example/path");
+    expect(ask).toHaveAccessibleName("交给助手打开 new.example");
+    expect(screen.queryByTestId("live-browser-suggested-url")).toBeNull();
+    change("");
+    expect(screen.getByTestId("live-browser-suggested-open")).toHaveAccessibleName("直接打开 example.org");
+    change("https://new.example/path");
+    fireEvent.click(screen.getByTestId("live-browser-launch-btn"));
+    await waitFor(() => expect(action).toHaveBeenCalledWith(auth, "main", { action: "open", url: "https://new.example/path" }));
+    expect(sendUserText).not.toHaveBeenCalled();
   });
 
   test("pending grant stays read-only; release reconciliation never replays an action or continuation", async () => {
