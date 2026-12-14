@@ -45,7 +45,7 @@ class MockSocket implements WebSocketLike {
   }
 }
 
-function createHarness() {
+function createHarness(clientKind: RuntimeEnvAdapter['clientKind'] = 'mobile') {
   let online = true
   let background = false
   const sockets: MockSocket[] = []
@@ -54,7 +54,7 @@ function createHarness() {
   const lifeListeners = new Map<RuntimeLifecycleEvent, Set<() => void>>()
 
   const runtimeEnv: RuntimeEnvAdapter = {
-    clientKind: 'mobile',
+    clientKind,
     clientVersion: '1.0.0-test',
     isBackground: () => background,
     isOnline: () => online,
@@ -188,6 +188,39 @@ describe('ChatSocketCore zero-DOM transport & lifecycle hooks (P1-3B)', () => {
 
     h.socket.stop()
     assert.deepEqual(h.listenerCounts(), { bg: 0, net: 0, life: 0 })
+  })
+
+  it('negotiates on a later browser connection and sends only a fresh hello once per generation', () => {
+    for (const kind of ['mobile', 'web'] as const) {
+      const h = createHarness(kind)
+      try {
+        h.socket.start()
+        h.socket.setGateReady(true)
+        const old = h.sockets[0]!
+        old.open()
+        old.receive({ type: 'sys.chat_offer', version: 1 })
+        old.receive({ type: 'sys.chat_reattach', generation: 2 })
+        assert.equal(old.sent.length, 1)
+        assert.equal(h.sockets.length, 1)
+        old.readyState = 3
+        h.setOnline(false)
+        h.setOnline(true)
+        const current = h.sockets[1]!
+        assert.equal(current.url, old.url + (kind === 'web' ? '?ingress=1' : ''))
+        current.open()
+        const before = current.sent.length
+        h.socket.ensureSession('new-peer', 'main')
+        old.receive({ type: 'sys.chat_reattach', generation: 5 })
+        for (const generation of [0, 2, 2, 1]) current.receive({ type: 'sys.chat_reattach', generation })
+        const sent = current.sent.slice(before).map(raw => JSON.parse(raw))
+        if (kind === 'web') {
+          assert.deepEqual(sent.map(f => f.type), ['inbound.hello'])
+          assert.equal(sent[0].ingressGeneration, 2)
+          assert.equal(sent[0].peers[0].peerId, 'new-peer')
+        } else assert.deepEqual(sent, [])
+        assert.equal(h.sockets.length, 2)
+      } finally { h.socket.stop() }
+    }
   })
 
   it('reacts to RuntimeEnvAdapter network, background, and billing-paid lifecycle events', () => {

@@ -16,6 +16,7 @@ import {
   onopenSetInitialStatus,
 } from '../pure'
 import { clearAllDispatchWatchdogTimers } from '../socket/dispatchWatchdog'
+import { sendHelloFrameOnSocket } from '../socket/snapshotSync'
 import {
   attachFirstTextPaintProbe,
   createTextReplayProbe,
@@ -33,6 +34,36 @@ function isHostExplicitlyOffline(ctx: SocketCoreCtx): boolean {
 function resolveHostSocketUrl(ctx: SocketCoreCtx): string | null {
   if (ctx.host?.resolveWsUrl) return ctx.host.resolveWsUrl()
   return null
+}
+
+// One-shot server offer, scoped to this browser instance and endpoint. Never
+// replace a live socket for an upgrade. Do not persist credentials or cursors.
+const offered = new WeakMap<SocketCoreCtx, string>()
+const negotiated = new WeakMap<WebSocketLike, number>()
+
+function handleIngress(ctx: SocketCoreCtx, ws: WebSocketLike, raw: unknown): boolean {
+  const msg = raw as { type?: string; version?: number; generation?: number } | null
+  if (msg?.type === 'sys.chat_offer') {
+    if (msg.version === 1 && ctx.host?.runtimeEnv?.clientKind === 'web') {
+      const url = resolveHostSocketUrl(ctx)
+      if (url?.endsWith('/ws/user-chat-bridge')) offered.set(ctx, url)
+    }
+    return true
+  }
+  if (msg?.type !== 'sys.chat_reattach') return false
+  const last = negotiated.get(ws)
+  const gen = msg.generation
+  if (last === undefined || gen === undefined || !Number.isSafeInteger(gen) || gen <= last) return true
+  negotiated.set(ws, gen)
+  // Only re-announce current subscriptions. Do not run onopen, retry the
+  // offline queue, fabricate an ACK, or replay a pending client message.
+  if (!sendHelloFrameOnSocket(ctx, true, undefined, gen)) {
+    ws.close(4509, 'server_restart')
+    return true
+  }
+  ctx.armSnapshotWatchdog()
+  if (ctx.activeSessionId) ctx.reconcileSession(ctx.activeSessionId)
+  return true
 }
 
 function instantiateHostSocket(
@@ -280,6 +311,7 @@ function handleSocketMessage(ctx: SocketCoreCtx, ws: WebSocketLike, ev: { data: 
   } catch {
     return
   }
+  if (handleIngress(ctx, ws, f)) return
   if (f.type === 'pong') {
     if (
       ctx.pendingPing &&
@@ -451,7 +483,10 @@ export function openSocketConnection(ctx: SocketCoreCtx): void {
   ctx.helloSentAt.clear()
   let ws: WebSocketLike | null
   try {
-    ws = instantiateHostSocket(ctx, url, token)
+    const upgrade = offered.get(ctx) === url
+    offered.delete(ctx)
+    ws = instantiateHostSocket(ctx, upgrade ? url + '?ingress=1' : url, token)
+    if (ws && upgrade) negotiated.set(ws, 0)
   } catch {
     ctx.setStatus('连接失败', 'disconnected')
     return
