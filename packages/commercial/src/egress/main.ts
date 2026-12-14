@@ -766,8 +766,10 @@ export async function startEgress(): Promise<void> {
       });
       return;
     }
+    // These control RPCs finish their work (including exec-target disposal)
+    // before replying. The HTTP listener already drains their responses.
     if (isBoxInteractiveMasterPath(path)) {
-      trackRequest(boxLoginHandler(req, res, {
+      Promise.resolve(boxLoginHandler(req, res, {
         hostUuid: selfHostUuid, boundIp: peerIp,
       })).catch((err) => {
         log.error("box_login_handler_threw", { err: (err as Error).message });
