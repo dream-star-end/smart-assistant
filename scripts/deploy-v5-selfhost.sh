@@ -2127,6 +2127,14 @@ $dirty
   log "── 进入 --cutover 翻转窗口(同一套状态机,不是第二份逻辑) release=$DEPLOY_BUILT_RELEASE ──"
   cmd_cutover
   lease_train_finish committed "cutover committed live=$DEPLOY_BUILT_RELEASE"
+  # Wake the existing singleton only for official successful trains. A busy
+  # oneshot coalesces the request; the ordinary timer remains the fallback.
+  if [[ -n "${INVOCATION_ID:-}" && -n "${OC_V5_LEASE_TRAIN_ID:-}" &&
+        "${LEASE_TRAIN_ID:-}" == "$OC_V5_LEASE_TRAIN_ID" && "${DRY:-1}" == 0 &&
+        "${LEASE_DB:-}" == /var/lib/openclaude-v5-selfhost/lease.db ]]; then
+    timeout 3 systemctl --no-block start openclaude-v5-selfhost-lease-worker.service \
+      || log "  · lease worker wake deferred to timer"
+  fi
   log "✓ --deploy 完成 live → $DEPLOY_BUILT_RELEASE"
 }
 

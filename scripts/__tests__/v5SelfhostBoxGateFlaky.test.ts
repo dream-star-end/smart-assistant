@@ -100,6 +100,23 @@ describe("host idle before the Box gates (OCV5-557 item 3)", () => {
     assert.equal(r.stdout.trim(), "[]");
   });
 
+  test("quoted future test commands do not reserve the host; genuine npm process titles do", (t) => {
+    const fx = fixture(t);
+    proc(fx, 4244, ["/bin/bash", "-c", "build && (npm run check:v5:incidents) && npm test"]);
+    proc(fx, 4245, ["node", "-e", "console.log(' npm run test:gateway ')"]);
+    proc(fx, 4246, ["rg", " npm test ", "scripts"]);
+    const idle = run(fx, "master_gate_busy_reason");
+    assert.equal(idle.status, 0, idle.stderr);
+    assert.equal(idle.stdout, "");
+    proc(fx, 4247, ["npm run check:v5:incidents"]);
+    proc(fx, 4248, ["/usr/bin/npm", "test"]);
+    proc(fx, 4249, ["/usr/bin/node", "--no-warnings", "/path/npm-cli.js", "run", "test:gateway"]);
+    const busy = run(fx, "master_gate_busy_reason");
+    assert.match(busy.stdout, /pid4247:/);
+    assert.match(busy.stdout, /pid4248:/);
+    assert.match(busy.stdout, /pid4249:/);
+  });
+
   test("load1 >= 8, a held test-mutex lock, or an npm test run is busy", async (t) => {
     const fx = fixture(t);
     setLoad(fx, "8.00");

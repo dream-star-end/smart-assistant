@@ -344,6 +344,17 @@ cmd_prepare
         self.assertIn('changes the build controller', result.stderr)
         self.assertFalse((self.t / 'events').exists())
 
+    def test_drain_prepare_cannot_prune_receipt_sealed_after_dispatch(self):
+        self.prepare()
+        original = self.receipt.read_bytes()
+        self.advance()
+        tip = self.git('rev-parse', 'HEAD')
+        result = self.bash(f'MODE=prepare OC_V5_SELFHOST_DRAIN_PREPARE=1 selfhost_prepare_candidate {tip}', ok=False)
+        self.assertIn('drain prepare deferred', result.stderr)
+        self.assertEqual(self.receipt.read_bytes(), original)
+        self.assertEqual(self.build_count(), 1)
+        self.assert_artifact_lock()
+
     def test_receipt_reuse_needs_no_second_build_space_admission(self):
         self.prepare()
         self.bash('LOW_SPACE=1; selfhost_prepare_candidate "$SHA"; selfhost_prepared_enter_flip "$SHA"')
@@ -883,10 +894,16 @@ cmd_cutover() {
   echo cutover >>"$T/events"
 }
 lease_train_finish() { echo "$1" >>"$T/events"; }
+INVOCATION_ID=fixture; LEASE_TRAIN_ID=fixture; OC_V5_LEASE_TRAIN_ID=fixture
+LEASE_DB=/var/lib/openclaude-v5-selfhost/lease.db
+timeout() {
+  [[ "$*" == "3 systemctl --no-block start openclaude-v5-selfhost-lease-worker.service" ]] || exit 91
+  echo wake >>"$T/events"; return 1
+}
 cmd_deploy
 ''')
         self.assertEqual((self.t / 'events').read_text().splitlines(),
-                         ['begin', 'deploy-free', 'build', 'bind', 'cutover', 'committed'])
+                         ['begin', 'deploy-free', 'build', 'bind', 'cutover', 'committed', 'wake'])
 
     def test_busy_prepare_cannot_hold_flip_lock_for_build_duration(self):
         self.prepare()
