@@ -44,6 +44,7 @@ export type CronOriginInjectClientResult =
   | { kind: 'gone' }
   | { kind: 'in_flight' }
   | { kind: 'previously_failed' }
+  | { kind: 'model_rejected'; code: 'SESSION_MODEL_ROUTE_REJECTED' }
   | { kind: 'retryable'; code: string }
 
 export interface PostCronOriginInjectOpts {
@@ -161,6 +162,10 @@ export async function postCronOriginInject(
     }
     if (res.statusCode === 409) return { kind: 'in_flight' }
     const errorInfo = parseCronOriginInjectErrorBody(chunks)
+    if (res.statusCode === 422 && bodyReadComplete && !bodyTruncated &&
+        errorInfo?.code === 'SESSION_MODEL_ROUTE_REJECTED' && payload.clientMessageId.startsWith('sta-cb-as-')) {
+      return { kind: 'model_rejected', code: errorInfo.code }
+    }
     if (isPreviouslyFailedResponse(res.statusCode, errorInfo)) {
       log.warn('cron-origin-inject clientMessageId previously failed (unexecuted) on master', {
         status: res.statusCode,

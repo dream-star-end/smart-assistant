@@ -271,6 +271,21 @@ export const MASTER_INCIDENT_PROOFS: readonly Proof[] = [
       'Warm continuation reuses admitted session, ToolHost, catalog, and preheatTools; invalidates on toolset change',
     ],
   },
+  {
+    incident: 'INC-20261214-CRON-ORIGIN-AUTHORITY', slug: 'inc-20261214-cron-origin-placement', db: false,
+    file: 'packages/commercial/src/ws/bridge/__tests__/connectionAuthorityDiagnostics.test.ts',
+    cases: [
+      'uses the original peer and authoritative placement in both directions, exactly one lane',
+      'rejects revoked/disabled targets and only confirms rejection after a successful terminal CAS',
+    ],
+  },
+  {
+    incident: 'INC-20261214-CRON-ORIGIN-AUTHORITY', slug: 'inc-20261214-cron-origin-refusal', db: false,
+    file: 'packages/gateway/src/assistant/__tests__/sessionCoordination.test.ts',
+    cases: [
+      'only a confirmed model refusal is surfaced as a rejected send, not an ambiguous delivery',
+    ],
+  },
 ]
 
 function fail(message: string): never {

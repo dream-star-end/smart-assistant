@@ -11236,6 +11236,55 @@
           "assertion": "Warm continuation reuses admitted session, ToolHost, catalog, and preheatTools; invalidates on toolset change"
         }
       ]
+    },
+    {
+      "id": "INC-20261214-CRON-ORIGIN-AUTHORITY",
+      "occurredAt": "2026-12-14",
+      "severity": "P1",
+      "symptom": "个人版 cron_origin 续接同账号会话时，同步缓存与持久权威位置分叉导致误路由并丢回执，且模型拒绝与送达未知混同。在同一准备队列内按原会话 uid、sessionKey 与 model 做权威位置预决策，只投递单个 lane，并仅在终止 CAS 成功后返回明确拒收（SESSION_MODEL_ROUTE_REJECTED）。",
+      "rootFixCommit": "7c78d65e",
+      "regressions": [
+        {
+          "layer": "unit",
+          "path": "packages/commercial/src/ws/bridge/__tests__/connectionAuthorityDiagnostics.test.ts",
+          "assertion": "uses the original peer and authoritative placement in both directions, exactly one lane"
+        },
+        {
+          "layer": "deploy-gate",
+          "path": "scripts/check-v5-master-incident-proofs.ts",
+          "assertion": "uses the original peer and authoritative placement in both directions, exactly one lane"
+        },
+        {
+          "layer": "unit",
+          "path": "packages/commercial/src/ws/bridge/__tests__/connectionAuthorityDiagnostics.test.ts",
+          "assertion": "rejects revoked/disabled targets and only confirms rejection after a successful terminal CAS"
+        },
+        {
+          "layer": "deploy-gate",
+          "path": "scripts/check-v5-master-incident-proofs.ts",
+          "assertion": "rejects revoked/disabled targets and only confirms rejection after a successful terminal CAS"
+        },
+        {
+          "layer": "unit",
+          "path": "packages/commercial/src/__tests__/cronOriginAdmitModel.test.ts",
+          "assertion": "model rejection survives the executor boundary and never tries a second transport"
+        },
+        {
+          "layer": "unit",
+          "path": "packages/commercial/src/__tests__/internalCronOriginInject.test.ts",
+          "assertion": "a durable model refusal is distinct from delivery_unknown"
+        },
+        {
+          "layer": "unit",
+          "path": "packages/gateway/src/assistant/__tests__/sessionCoordination.test.ts",
+          "assertion": "only a confirmed model refusal is surfaced as a rejected send, not an ambiguous delivery"
+        },
+        {
+          "layer": "deploy-gate",
+          "path": "scripts/check-v5-master-incident-proofs.ts",
+          "assertion": "only a confirmed model refusal is surfaced as a rejected send, not an ambiguous delivery"
+        }
+      ]
     }
   ]
 }

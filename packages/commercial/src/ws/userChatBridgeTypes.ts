@@ -160,7 +160,7 @@ export type ResolveContainerEndpoint = (
 export type CronOriginExecutorClaimResult =
   | { kind: "claimed" }
   | { kind: "not_claimed" }
-  | { kind: "rejected" }
+  | { kind: "rejected"; reason?: "model_route_rejected" }
   | { kind: "delivery_unknown" };
 
 export type CronOriginExecutor = ((payload: {

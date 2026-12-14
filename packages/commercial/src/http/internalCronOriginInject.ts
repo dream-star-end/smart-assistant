@@ -141,6 +141,10 @@ export function makeCronOriginInjectHandler(
       sendError(res, 503, "NO_TRANSPORT", "no attested container bridge", requestId);
       return;
     }
+    if (result.reason === "model_route_rejected") {
+      sendError(res, 422, "SESSION_MODEL_ROUTE_REJECTED", "origin model route rejected before dispatch", requestId);
+      return;
+    }
     if(result.reason.startsWith('MODEL_SWITCH_')){
       sendError(res,409,result.reason,'origin model switch requires user confirmation',requestId);return;
     }

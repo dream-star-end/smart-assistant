@@ -489,6 +489,7 @@ function createAssistantSendFn(
       ? await postCronOriginInject({ sessionId, agentId, text, clientMessageId }, { config })
       : await ports.sendLocal({ origin, userId, text, clientMessageId, jobId })
     if (result.kind !== 'injected') {
+      if (result.kind === 'model_rejected') throw new AssistantError(422, result.code)
       if (result.kind === 'in_flight' || result.kind === 'gone' || result.kind === 'fallback') {
         throw new AssistantError(409, 'SESSION_NOT_AVAILABLE')
       }
