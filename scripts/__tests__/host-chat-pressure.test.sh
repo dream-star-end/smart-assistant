@@ -20,7 +20,7 @@ sample() {
 }
 attempt() {
   local expected="$1" class="${2:-heavy}" rc=0
-  OC_HOST_CLASS="$class" SSH_ORIGINAL_COMMAND="echo ran" "$gate" > "$root/out" 2>"$root/err" 5>&- 6>&- || rc=$?
+  OC_HOST_CLASS="$class" SSH_ORIGINAL_COMMAND="echo ran" "$gate" > "$root/out" 2>"$root/err" 3>&- 4>&- 5>&- 6>&- || rc=$?
   if [[ "$rc" != "$expected" ]]; then cat "$root/err"; echo "expected $expected, got $rc ($class)"; exit 1; fi
   if [[ "$rc" == 0 ]]; then grep -qx ran "$root/out"; else [[ ! -s "$root/out" ]]; fi
 }
@@ -164,5 +164,86 @@ OC_HOST_WAIT_TIMEOUT_SEC=0 SSH_ORIGINAL_COMMAND='OC_HOST_LEASE_DB_PATH=/dev/null
   "$gate" >"$root/injectout" 2>"$root/injecterr" || rc=$?
 [[ "$rc" == 75 && ! -s "$root/injectout" ]]
 grep -q reason=train_active "$root/injecterr"
+# A helper forwarding "$@" once ran a real compiler in a light user
+# scope. Prove a build reservation prevents even the harmless marker.
+forward='run_job() { shift; "$@"; }; run_job checks touch "$TEST_DIR/forwarded"'
+rc=0
+OC_HOST_WAIT_TIMEOUT_SEC=0 OC_HOST_CLASS=light SSH_ORIGINAL_COMMAND="$forward" \
+  "$gate" >"$root/forwardout" 2>"$root/forwarderr" || rc=$?
+[[ "$rc" == 75 && ! -e "$root/forwarded" ]]
+grep -q reason=train_active "$root/forwarderr"
 ! compgen -G "$root/slots/*.wait.*" >/dev/null
 echo 'PASS: split prepare, lock, grant, corrupt state, FIFO, abandoned waiter, owner spoof, light path and non-preemption'
+
+# At normal pressure 3 heavy + 1 medium is allowed; 3+2 exceeds 7.
+sql "UPDATE train SET status='committed';"
+SSH_ORIGINAL_COMMAND="$forward" "$gate"
+[[ -e "$root/forwarded" ]]
+export OC_HOST_HEAVY_SLOTS=3 OC_HOST_MEDIUM_SLOTS=2 OC_HOST_WAIT_TIMEOUT_SEC=0
+sample 9700 2400 0 0
+exec 5>"$root/slots/heavy-1.lock" 6>"$root/slots/heavy-2.lock"
+flock -n 5; flock -n 6
+(
+  exec 4>"$root/slots/heavy-3.lock"
+  flock -n 4
+  attempt 0 medium
+  exec 3>"$root/slots/medium-2.lock"
+  flock -n 3
+  attempt 75 medium
+  grep -q reason=joint_budget "$root/err"
+  attempt 0 light
+)
+exec 5>&- 6>&-
+sample 4900 2400 0 0
+exec 5>"$root/slots/medium-2.lock" 6>"$root/slots/heavy-3.lock"
+flock -n 5; flock -n 6
+attempt 75 heavy
+grep -q reason=joint_budget "$root/err"
+attempt 0 medium
+exec 5>&- 6>&-
+# Detached survivor without an FD, above the current pool size, still counts.
+sample 3900 2400 0 0
+export OC_HOST_HEAVY_SLOTS=1
+sleep 15 &
+detached=$!
+printf 'child_pid=%s\n' "$detached" > "$root/slots/heavy-3.meta"
+attempt 75 medium
+grep -q reason=joint_budget "$root/err"
+# A downward reconfiguration must also count this survivor in its own
+# pool; it must not allocate heavy-1 just because heavy-3 is out of range.
+attempt 75 heavy
+grep -q reason=slot_busy "$root/err"
+kill "$detached"
+wait "$detached" || :
+attempt 0 heavy
+attempt 0 medium
+rm "$root/slots/heavy-3.meta"
+attempt 0 medium
+
+# A release ends with two runnable FIFO heads. Neither can sleep holding
+# the selector, and under pressure the two real children must not overlap.
+sql "UPDATE train SET status='building';"
+export OC_HOST_WAIT_TIMEOUT_SEC=12
+for pool in heavy medium; do
+  OC_HOST_CLASS="$pool" POOL_TEST="$pool" SSH_ORIGINAL_COMMAND='
+    mkdir "$TEST_DIR/live" || exit 37
+    echo "$POOL_TEST" >>"$TEST_DIR/joint-order"
+    for i in {1..160}; do
+      if [[ -f "$TEST_DIR/finish-joint" ]]; then rmdir "$TEST_DIR/live"; exit 0; fi
+      sleep .05
+    done; exit 38' "$gate" 2>"$root/$pool.err" &
+  if [[ "$pool" == heavy ]]; then hp=$!; else mp=$!; fi
+done
+wait_match tickets 1
+wait_match compgen -G "$root/slots/medium.wait.*" >/dev/null
+sql "UPDATE train SET status='committed';"
+wait_match test -s "$root/joint-order"
+sleep .35
+[[ "$(wc -l <"$root/joint-order")" == 1 ]]
+# Retry the non-blocking probe on a short scan, but not across either job.
+wait_match flock -xn "$root/slots/joint.admission" true
+touch "$root/finish-joint"
+wait "$hp"; wait "$mp"
+[[ "$(sort "$root/joint-order" | tr '\n' ' ')" == 'heavy medium ' ]]
+! compgen -G "$root/slots/*.wait.*" >/dev/null
+echo 'PASS: shared 7/4/2 decisions, detached peer, simultaneous release, no leaked waiters'
