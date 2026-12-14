@@ -742,6 +742,45 @@ describe('PR-2B: SQLite backup restore + custom domain Origin + edgeSandbox cros
     }
   })
 
+  test('first API write survives a competing WAL transition without replaying the handler', async (t) => {
+    if (!hasBwrapAndSqlite()) return t.skip('needs bwrap and better-sqlite3')
+    const siteDir = join(workDir, 'wal-contention')
+    const srvDir = join(workDir, 'wal-handler')
+    mkdirSync(join(siteDir, 'data'), { recursive: true })
+    mkdirSync(srvDir)
+    const entryFilePath = join(srvDir, 'api.mjs')
+    writeFileSync(entryFilePath, `export default function handler(ctx) {
+      console.log('before-first-write')
+      ctx.db.run("INSERT INTO hits (tag) VALUES (?)", ["once"])
+      return ctx.json({ ok: true })
+    }`)
+    // A reserved lock permits reads but makes journal_mode=WAL fail immediately:
+    // SQLite does not always invoke busy_timeout when upgrading a lock.
+    const Sqlite = loadSqliteCtor()
+    const db = new Sqlite(join(siteDir, 'data', 'site.db'))
+    let release: ReturnType<typeof setTimeout> | undefined
+    let starts = 0
+    try {
+      db.exec('CREATE TABLE hits (tag TEXT); BEGIN IMMEDIATE')
+      const result = await runSiteApiWorker({
+        slug: 'wal-contention', siteDir, entryFilePath, revision: 1, method: 'POST',
+        pathname: '/api/write', url: '/api/write', query: {}, headers: {}, body: Buffer.alloc(0), env: {},
+        onLog({ message }) {
+          if (message !== 'before-first-write') return
+          starts++
+          if (!release) release = setTimeout(() => db.exec('COMMIT'), 80)
+        },
+      })
+      assert.equal(result.status, 200, result.body.toString())
+      assert.equal(starts, 1)
+      assert.deepEqual(db.prepare('SELECT tag FROM hits').all(), [{ tag: 'once' }])
+      assert.deepEqual(db.pragma('journal_mode'), [{ journal_mode: 'wal' }])
+    } finally {
+      if (release) clearTimeout(release)
+      db.close()
+    }
+  })
+
   test('SQLite restore hardening: pre-body auth & HMAC reject, early magic-header abort, concurrent API drain safety, and non-default page_size data cap', async () => {
     if (!hasBwrapAndSqlite()) return
 
