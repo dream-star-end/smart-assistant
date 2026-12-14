@@ -222,7 +222,8 @@ export function StudioCreative(
 ) {
   const { auth, view, cap, selected, onRefresh, seed } = props
   const [kind, setKind] = useState<Tool>(
-    cap.sharedEdge ? 'edge' : cap.subscriptionMusic && !cap.audioReady ? 'music' : 'voice',
+    cap.sharedEdge && cap.edge ? 'edge'
+      : cap.subscriptionMusic && !cap.audioReady && !cap.openaiReady ? 'music' : 'voice',
   )
   const [openai, setOpenai] = useState(!cap.audioReady && !!cap.openaiReady)
   const [openaiVoice, setOpenaiVoice] = useState('coral')
@@ -361,7 +362,7 @@ export function StudioCreative(
     busy ||
     badDialogue ||
     (src ? !sources.some((s) => s.id === sourceId) : kind !== 'ambient' && !text.trim()) ||
-    ['failed', 'paused', 'canceled', 'composing'].includes(view.project.status)
+    ['failed', 'paused', 'canceled', 'composing', 'done'].includes(view.project.status)
   const upload = async (file: File) => {
     const epoch = auth.snapshot().epoch
     setError('')
@@ -432,7 +433,7 @@ export function StudioCreative(
   return (
     <div className="smx">
       <div className="flex items-center justify-between">
-        <strong>{history ? '创作记录' : cap.audioOnly ? '音乐与配音' : '声音、字幕与超分'}</strong>
+        <strong>{history ? '创作记录' : seed?.kind ? '创作设置' : cap.audioOnly ? '音乐与配音' : '声音、字幕与超分'}</strong>
         <button className="st-btn st-btn-sm" type="button" onClick={() => setHistory(!history)}>
           {history ? '＋ 新建创作' : `查看记录 · ${results.length}`}
         </button>
@@ -494,13 +495,15 @@ export function StudioCreative(
                 <label>
                   音乐来源
                   <select value={channel} onChange={(e) => setPaidMusic(e.target.value === 'api')}>
-                    <option value="flow-music">Flow Music · 订阅优先</option>
+                    <option value="flow-music">Flow Music · {cap.subscriptionMusic ? '订阅优先' : '订阅暂不可用'}</option>
                     <option value="api">Lyria API · 另行计费</option>
                   </select>
                 </label>
               )}
-              {channel === 'flow-music'
-                ? '消耗服务账号的 Flow Music 订阅积分 · 每人 24 小时最多 10 条共享音频。'
+              {kind === 'dialogue' && <p>双人对白使用 Gemini，按 A: 和 B: 分行填写。</p>}
+              {kind === 'music' && <p>已有原曲？请在「配乐库 → 我的音乐」上传并采用。</p>}
+              {blocked ? null : channel === 'flow-music'
+                ? '每人 24 小时最多 10 条共享音频。'
                 : shared
                   ? kind === 'voice'
                     ? '长文自动分段，合成一条音轨。每段计一次，24 小时内共享音频最多 10 次。'
@@ -511,7 +514,7 @@ export function StudioCreative(
           {blocked && (
             <output>
               {channel === 'flow-music'
-                ? 'Flow Music 订阅未就绪，请联系管理员验证音乐权益。不会自动改用 API。'
+                ? '订阅暂不可用，请联系管理员验证音乐权益。不会自动改用 API。'
                 : shared && kind !== 'music'
                   ? '所选配音服务暂不可用，请检查对应平台 API 密钥池或手动选择其他服务。'
                   : shared
@@ -702,7 +705,7 @@ export function StudioCreative(
           )}
           <Target view={view} value={shot} onChange={setShot} />
           <div className="sfc-footer">
-            <small>{feeFor(kind, shared, channel)}。结果先保存到项目，采用后才进入时间轴。</small>
+            <small>{!blocked && feeFor(kind, shared, channel) + '。'}结果先保存到项目，采用后才进入时间轴。</small>
             {error && <span role="alert">{error}</span>}
             <button
               className="sfc-submit"

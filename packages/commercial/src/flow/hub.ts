@@ -654,11 +654,20 @@ export class FlowBridgeHub {
       if (!body.ok) {
         const issue = body.error_code ?? ''
         if (issue === 'FLOW_STUDIO_BROWSER_LOGIN' || issue === 'FLOW_STUDIO_BROWSER_UNCERTAIN' ||
-            issue === 'FLOW_CLI_EXIT_46' || issue === 'FLOW_STUDIO_BROWSER_SETUP' || issue === 'FLOW_STUDIO_BROWSER_BUSY') {
+            issue === 'FLOW_CLI_EXIT_46' || issue === 'FLOW_STUDIO_BROWSER_BUSY') {
           try { this.pool?.quarantine(job.slot, issue) }
           catch { this.log.error('flow_pool_state_write_failed', { slot: job.slot }) }
         }
-        body.error_code = issue === 'FLOW_STUDIO_BROWSER_UNCERTAIN' ? 'FLOW_POOL_UNCERTAIN' : 'FLOW_POOL_UNAVAILABLE'
+        // Only sanitized categories can reach the canvas. SETUP is a failed
+        // pre-submit check, not evidence of an expired service account.
+        switch (issue) {
+          case 'FLOW_STUDIO_BROWSER_SETUP': body.error_code = 'FLOW_POOL_PREFLIGHT'; break
+          case 'FLOW_STUDIO_BROWSER_LOGIN': body.error_code = 'FLOW_POOL_LOGIN'; break
+          case 'FLOW_STUDIO_BROWSER_BUSY': body.error_code = 'FLOW_POOL_BUSY'; break
+          case 'FLOW_CLI_EXIT_46': body.error_code = 'FLOW_POOL_CONSENT'; break
+          case 'FLOW_STUDIO_BROWSER_UNCERTAIN': body.error_code = 'FLOW_POOL_UNCERTAIN'; break
+          default: body.error_code = 'FLOW_POOL_UNAVAILABLE'
+        }
       }
     }
     if (!body.ok) {

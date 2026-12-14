@@ -101,7 +101,8 @@ async function studioBrowser(page, j) {
     return n
   }
   const configure = async verify => {
-    await click(settings)
+    // Some editors restore an expanded popover. A blind click would close it.
+    if (!(await family.isVisible())) await click(settings)
     const kind = radio(video ? /^(视频|Video)$/i : /^(图片|Image)$/i)
     if (!verify) await choose(kind)
     check(await kind.isChecked({ timeout: 2500 }))
@@ -166,6 +167,23 @@ async function studioBrowser(page, j) {
     await page.waitForTimeout(250)
     return quote
   }
+  // One extra check only in the isolated, pre-submit editor. Never replay
+  // uploads, dismiss consent, refill a draft or retry a generation click.
+  const preflight = async verify => {
+    try {
+      return await configure(verify)
+    } catch (err) {
+      if (j.slot == null || Date.now() + 5000 >= j.deadline || project() !== id ||
+          await page.getByRole('dialog').count() || await prompt() ||
+          await page.locator('flow-grid-tile-container').count() ||
+          await attachments.count() !== (verify ? j.inputs.length : 0)) throw err
+      await page.waitForTimeout(800)
+      guard()
+      if (await page.getByRole('dialog').count() || await prompt() ||
+          await page.locator('flow-grid-tile-container').count()) throw err
+      return configure(verify)
+    }
+  }
   const release = async ix => {
     const src = j.inputs[ix]
     const control = j.mode === 'i2v'
@@ -211,15 +229,19 @@ async function studioBrowser(page, j) {
       await file.saveAs(j.dest)
       return { code: 'OK' }
     }
-    if (!(await settings.isVisible()) || !(await input.isVisible())) return error('LOGIN')
+    if (j.slot != null && j.step === 'prepare') {
+      await settings.waitFor({ state: 'visible', timeout: 6000 })
+      await input.waitFor({ state: 'visible', timeout: 6000 })
+    }
+    if (!(await settings.isVisible()) || !(await input.isVisible())) return error(j.slot != null ? 'SETUP' : 'LOGIN')
     if (j.step === 'prepare') {
       if (j.project && j.project !== id) return error('BUSY')
       if (j.slot != null && (!j.project || await page.locator('flow-grid-tile-container').count())) return error('SETUP')
       if (await prompt() || await box.locator('img').count()) return error('BUSY')
       check(model)
-      await configure(false)
+      await preflight(false)
       for (let i = 0; i < j.inputs.length; i++) if (!(await release(i))) return error('CONSENT')
-      const quote = await configure(true)
+      const quote = await preflight(true)
       guard()
       if (await prompt()) return error('BUSY')
       check((await box.locator('img').count()) === j.inputs.length)

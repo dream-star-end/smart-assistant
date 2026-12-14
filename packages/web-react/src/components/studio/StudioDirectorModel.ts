@@ -18,6 +18,8 @@ export function directorStatus({ project }: StudioProjectView) {
   if (project.status === 'awaiting_user' && project.settings?.awaitingReason === 'compose_failed') {
     return '合成失败，可在成片页重新合成'
   }
+  if (project.status === 'awaiting_user' && project.settings?.awaitingReason === 'provider_failure')
+    return '生成已暂停'
   return statusText[project.status]
 }
 
@@ -102,13 +104,15 @@ export function directorFeed(view: StudioProjectView) {
       text: a.text,
       shotId: target ?? resolve(takes.get(a.takeId ?? '')?.ownerId) ??
         resolve(takes.get(a.appliedTakeId ?? '')?.ownerId),
-      label: a.interpretation?.state === 'done' ? SENT_LABEL.applied : SENT_LABEL[state],
+      label: a.interpretation?.reply ? '导演建议' : a.interpretation?.state === 'done' ? SENT_LABEL.applied : SENT_LABEL[state],
       explanation: a.interpretation?.explanation?.trim() ||
         (interpreted ? field(interpreted, 'message').replace(/^agent 理解为：/, '') : ''),
       failure: state === 'failed' ? (failure && field(failure, 'message')) || sentDetail(a) : '',
     })
   }
   for (const e of events) {
+    // Plan deltas are partial JSON for the live board, not chat messages.
+    if (e.type === 'plan.delta') continue
     const annotationId = field(e, 'annotationId')
     const linked = annotations.has(annotationId)
     const ts = Date.parse(e.ts) || 0

@@ -157,8 +157,19 @@ it('service pool requires verified login; isolates user files and bills once acr
   assert.ok(next)
   assert.equal(next.pool_slot, 2)
   await hub.result(nextId, session, { ok: false, job_nonce: next.job_nonce, error_code: 'FLOW_STUDIO_BROWSER_LOGIN' })
-  assert.equal((await hub.view('3', nextId, 0))?.error_code, 'FLOW_POOL_UNAVAILABLE')
+  assert.equal((await hub.view('3', nextId, 0))?.error_code, 'FLOW_POOL_LOGIN')
   assert.equal(hub.poolView()?.members[1]?.status, 'login')
+  assert.equal(await hub.poll(session, 0), null)
+  const checkId = await hub.submit('247', null, spec)
+  const check = await hub.poll(session, 0)
+  assert.ok(check)
+  await hub.result(checkId, session, { ok: false, job_nonce: check.job_nonce,
+    error_code: 'FLOW_STUDIO_BROWSER_SETUP', upstream_error_code: 'private' })
+  const failed = await hub.view('247', checkId, 0)
+  assert.equal(failed?.error_code, 'FLOW_POOL_PREFLIGHT')
+  assert.ok(!failed?.upstream_error_code)
+  assert.equal(hub.poolView()?.members[0]?.status, 'active')
+  assert.equal(hub.bridgeOnline(), true)
   assert.equal(await hub.poll(session, 0), null)
   await hub.configurePool(1, false)
   assert.equal(hub.bridgeOnline(), false)
@@ -341,7 +352,22 @@ it('exposes an offline bridge as retryable and a disallowed account as disabled'
   })
 })
 
-it('freezes and reserves the selected model, or the compatible fallback default after failure', async () => {
+it('a pinned Flow subscription cannot fail over to a paid provider or reserve its price', async () => {
+  const { hub, online } = bridge()
+  await online()
+  const providers = registry(hub)
+  const result = await dispatchRequest(
+    { query: () => assert.fail('no reservation or queue insert') } as unknown as PoolClient,
+    { providers, pool: {} as Pool },
+    { id:'project',userId:user.id,settings:{videoProvider:'flow-video',videoModel:'veo-lite'} },
+    { ownerKind:'shot_video',ownerId:'shot',op:'video.from_image',exclude:['flow-video'] },
+    { op:'video.from_image',durationSec:6 },
+  )
+  assert.equal(result, 'no_provider')
+  await hub.stop()
+})
+
+it('freezes and reserves the selected model, or the compatible fallback default in auto mode', async () => {
   const { hub, online } = bridge()
   await online()
   const providers = registry(hub)
@@ -362,7 +388,7 @@ it('freezes and reserves the selected model, or the compatible fallback default 
         return { rows: [{ next: 1 }], rowCount: 1 }
       },
     } as unknown as PoolClient
-    const settings = { videoProvider: 'flow-video', videoModel: 'veo-lite' }
+    const settings = fallback ? {} : { videoProvider: 'flow-video', videoModel: 'veo-lite' }
     assert.equal(
       await dispatchRequest(
         client,

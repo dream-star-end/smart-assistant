@@ -101,3 +101,11 @@
 .sc-canvas[data-compact=true] .sc-zoom button{min-height:44px}
 .sc-canvas[data-compact=true] .sc-dock{left:6px;bottom:10px;gap:1px}
 @media (forced-colors:active){.sc-shot[data-selected=true] .sc-frame{outline:2px solid Highlight}}
+
+.sc-quick{display:flex;justify-content:center;gap:8px;flex-wrap:wrap;max-width:100%;margin-top:8px}
+.sc-quick button{background:var(--surface);border:1px solid var(--border);border-radius:12px;display:flex;align-items:center;gap:7px;color:var(--fg);box-shadow:var(--shadow-soft);min-height:44px}
+.sc-quick svg{color:var(--sc-key)}
+.sc-scene-copy{width:100%;display:grid;gap:.45em;padding:2em 1.35em;text-align:left;color:var(--muted);line-height:1.55;font-size:1em}
+.sc-scene-copy b{font-weight:500;color:var(--sc-key)}
+.sc-scene-copy>span{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:3;overflow:hidden;overflow-wrap:anywhere}
+@media(max-height:480px){.sc-intro>span,.sc-intro>svg{display:none}.sc-intro{gap:3px}}

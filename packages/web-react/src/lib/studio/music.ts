@@ -158,6 +158,22 @@ export function editProblem(e: MusicEdit, filmSec: number): string | null {
   return null
 }
 
+/** Move the source in-point, not the shot. Only whole beats inside the clip are valid. */
+export function beatAlignedIn(
+  bpm: number, firstBeat: number, target: number, inSec: number, outSec: number,
+): number | null {
+  if (![bpm, firstBeat, target, inSec, outSec].every(Number.isFinite) ||
+      bpm < 20 || bpm > 300 || firstBeat < 0 || target < 0 || inSec < 0 || outSec <= inSec) return null
+  const step = 60 / bpm
+  const earliest = Math.max(0, Math.ceil((target - firstBeat) / step - 1e-9))
+  const lastIn = outSec - Math.max(1, target + 0.001)
+  const latest = Math.floor((lastIn + target - firstBeat) / step + 1e-9)
+  if (latest < earliest) return null
+  const beat = Math.min(latest, Math.max(earliest, Math.round((inSec + target - firstBeat) / step)))
+  const next = Math.round((firstBeat + beat * step - target) * 1000) / 1000
+  return next >= 0 && next <= lastIn + 1e-9 ? next : null
+}
+
 /** Drops values equal to the defaults so the stored edit says only what the user changed. */
 export function compactEdit(e: MusicEdit): MusicEdit {
   const out: MusicEdit = {}

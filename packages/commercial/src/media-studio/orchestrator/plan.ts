@@ -105,6 +105,7 @@ export const PLAN_SYSTEM = [
   '每个镜头都会原样带上 bible 描述，所以 descriptor 要写清颜色、材质、光线等可复现的细节；',
   'narration（{voiceId 必须从 voices 里选, emotion 可省略, speed 0.8–1.2 可省略}，没有旁白时为 null）；music（{mood ≤60 字} 或 null）。',
   'title 用简洁片名，不要复制需求或生成参数。旁白按每秒不超过四个汉字来写，留出停顿。开启 autoFinish 时，除非用户要求无音乐或静音，请给出适合的纯音乐 mood，否则 music 为 null。',
+  '音乐短片用镜头长短、动作落点与色彩变化形成节奏层次，按开场、发展、高潮与收束安排。没有音源或节拍数据，不要编造歌词或声称精准卡点。',
   'available 里为 false 的能力不要依赖（例如 voice 为 false 时 narration 必须为 null，dialogue 都省略）。',
 ].join('\n')
 
