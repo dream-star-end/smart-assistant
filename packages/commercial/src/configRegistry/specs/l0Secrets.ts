@@ -236,6 +236,8 @@ export const L0_NON_SECRET_SPECS: readonly ConfigKeySpec<string | undefined>[] =
   l0AnchorSpec('OC_PLATFORM_BUNDLE_OPTIONAL', 'Infra/Boot', 'app-container', 'Allow missing platform bundle in dev', 'T1'),
   l0AnchorSpec('OC_PLATFORM_ROOT', 'Infra/Boot', 'app-container', 'Host platform artifacts root directory', 'T2'),
   l0AnchorSpec('OC_RUNTIME_RELEASE', 'Infra/Boot', 'app-container', 'Pinned runtime release identifier', 'T2'),
+  l0AnchorSpec('OC_SELFHOST_TURN_ROLLOUT', 'Infra/Boot', 'app-container', 'Selfhost local turn rollout opt-out, 0 disables publishing and provisioning', 'T2'),
+  l0AnchorSpec('OC_TURN_RUNTIME_BASE', 'Infra/Boot', 'app-container', 'Verified container boot release, image digest and platform boot hash', 'T2'),
   l0AnchorSpec('OC_RUNTIME_RELEASES_ROOT', 'Infra/Boot', 'app-container', 'Host runtime releases root directory', 'T2'),
   l0AnchorSpec('OC_RUNTIME_RELEASES_DIR', 'Infra/Boot', 'app-container', 'Container mount target for runtime releases', 'T2'),
   l0AnchorSpec('OC_RUNTIME_CURRENT_DIR', 'Infra/Boot', 'app-container', 'Container symlink target for active runtime release', 'T2'),

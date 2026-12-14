@@ -1,0 +1,80 @@
+#!/usr/bin/env bash
+# Post-commit only. SOURCE from the selfhost deployer with the deploy lock held.
+# No user home, network, credentials, shared state, or gateway listener in the probe.
+selfhost_turn_probe() {
+  local image="$1" release="$2"
+  timeout -k 2s 15s "${OC_DOCKER_BIN:-docker}" run --rm --pull=never --network none --read-only \
+    --user 1000:1000 --cap-drop ALL --security-opt no-new-privileges \
+    --memory 768m --pids-limit 96 --cpus 1 --tmpfs /tmp:rw,nosuid,nodev,size=32m \
+    -e HOME=/tmp -v "$release:/opt/openclaude:ro" --workdir /opt/openclaude \
+    --entrypoint /usr/local/bin/node "$image" --conditions=openclaude-precompiled \
+    --input-type=module -e '
+      const timeout = setTimeout(() => process.exit(3), 10000)
+      await import("./packages/cli/dist/commands/gateway.js")
+      const m = await import("./packages/gateway/dist/turn-core.mjs")
+      const {isTurnCore} = await import("./packages/gateway/dist/session/turnGeneration.js")
+      clearTimeout(timeout)
+      process.exit(isTurnCore(m) ? 0 : 2)
+    '
+}
+
+selfhost_turn_pointer() {
+  local dir="$1" payload="$2" tmp
+  tmp="$(mktemp "$dir/.next.XXXXXXXX")" || return 1
+  if printf '%s\n' "$payload" >"$tmp" && chmod 0444 "$tmp" && mv -Tf "$tmp" "$dir/current.json"; then
+    return 0
+  fi
+  rm -f -- "$tmp"
+  return 1
+}
+
+selfhost_turn_stage() {
+  local dir="$1" release="$2" bundle="$3" image="$4"
+  local name="${release##*/}" dist="$release/packages/gateway/dist" abi boot sha tmp json
+  [[ "$name" =~ ^rel-[0-9a-f]{12}$ && "$image" =~ ^sha256:[0-9a-f]{64}$ ]] || return 1
+  [[ "$release" == "$OC_HOTCFG_RELEASES_ROOT/$name" && "$(realpath -e "$release")" == "$release" ]] || return 1
+  [[ "$bundle" == "$OC_HOTCFG_PLATFORM_ROOT"/bundles/* && "$(realpath -e "$bundle")" == "$bundle" ]] || return 1
+  [[ "$(realpath -e "$OC_HOTCFG_PLATFORM_ROOT/current" 2>/dev/null)" == "$bundle" ]] || return 1
+  [[ -f "$dist/turn-core.mjs" && ! -L "$dist/turn-core.mjs" && -f "$dist/turn-core.abi" ]] || return 1
+  abi="$(cat "$dist/turn-core.abi")" || return 1
+  boot="$(jq -er .bootHash "$bundle/MANIFEST.json")" || return 1
+  [[ "$abi" =~ ^[0-9a-f]{64}$ && "$boot" =~ ^[0-9a-f]{12}$ ]] || return 1
+  sha="$(sha256sum "$dist/turn-core.mjs")" || return 1
+  sha="${sha%% *}"
+  [[ "$sha" =~ ^[0-9a-f]{64}$ ]] || return 1
+  json="$(printf '{"version":1,"release":"%s","image":"%s","boot":"%s","abi":"%s","sha256":"%s"}' \
+    "$name" "$image" "$boot" "$abi" "$sha")"
+  if [[ -f "$dir/current.json" && "$(cat "$dir/current.json")" == "$json" && -f "$dir/$sha.mjs" ]] &&
+    [[ "$(sha256sum "$dir/$sha.mjs" | cut -d' ' -f1)" == "$sha" ]]; then return 0; fi
+  selfhost_turn_probe "$image" "$release" || return 1
+  tmp="$(mktemp "$dir/.code.XXXXXXXX")" || return 1
+  if ! install -m 0444 "$dist/turn-core.mjs" "$tmp" ||
+     [[ "$(sha256sum "$tmp" | cut -d' ' -f1)" != "$sha" ]] ||
+     ! mv -Tf "$tmp" "$dir/$sha.mjs"; then
+    rm -f -- "$tmp"; return 1
+  fi
+  selfhost_turn_pointer "$dir" "$json" || return 1
+  # Imports are fully linked before activation; no late relative reads from here.
+  find "$dir" -maxdepth 1 -type f -name '*.mjs' ! -name "$sha.mjs" -mtime +2 -delete || :
+  printf '[turn-rollout] active=%s core=%s\n' "$name" "${sha:0:12}"
+}
+
+selfhost_turn_publish() {
+  local env_file="$1" dir="$OC_HOTCFG_PLATFORM_ROOT/turn-generations" release image bundle
+  [[ -d "$OC_HOTCFG_PLATFORM_ROOT" && ! -L "$dir" ]] || return 1
+  if [[ ! -d "$dir" ]]; then mkdir -m 0755 "$dir" || return 1; fi
+  [[ "$(stat -c '%u:%a' "$dir")" == "0:755" ]] || return 1
+  release="$(oc_hotcfg_env_get "$env_file" OC_RUNTIME_RELEASE)"
+  image="$(oc_hotcfg_env_get "$env_file" OC_RUNTIME_IMAGE_ID)"
+  bundle="$(oc_hotcfg_env_get "$env_file" OC_PLATFORM_BUNDLE)"
+  if [[ "$(oc_hotcfg_env_get "$env_file" OC_SELFHOST_TURN_ROLLOUT)" == 0 ||
+        -z "$release" || ! -f "$release/packages/gateway/dist/turn-core.abi" ]]; then
+    selfhost_turn_pointer "$dir" '{"disabled":true}'
+    return $?
+  fi
+  if ! selfhost_turn_stage "$dir" "$release" "$bundle" "$image"; then
+    # Do not leave a stale target advertised after rollback or failed verification.
+    selfhost_turn_pointer "$dir" '{"disabled":true}' || return 1
+    return 1
+  fi
+}

@@ -639,6 +639,10 @@ export async function provisionV3Container(
       env,
       procEnv,
     );
+    if (deps.localTurnRollout && !useRemote && !syntheticEvalOverlay && tupleState.injectPlatformEnv
+      && tupleState.appliedRuntimeRelease && deps.runtimeTuple?.imageId && deps.runtimeTuple.bootHash) {
+      env.push(`OC_TURN_RUNTIME_BASE=${tupleState.appliedRuntimeRelease}|${deps.runtimeTuple.imageId}|${deps.runtimeTuple.bootHash}`);
+    }
     appliedBundleRev = tupleState.appliedBundleRev;
     appliedRuntimeRelease = tupleState.appliedRuntimeRelease;
 
