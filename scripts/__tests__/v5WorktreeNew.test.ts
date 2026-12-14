@@ -1,11 +1,12 @@
 import assert from 'node:assert/strict'
-import { spawnSync } from 'node:child_process'
+import { execFile, spawnSync } from 'node:child_process'
 import {
   chmodSync,
   existsSync,
   lstatSync,
   mkdirSync,
   mkdtempSync,
+  readFileSync,
   readlinkSync,
   realpathSync,
   rmSync,
@@ -16,6 +17,7 @@ import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
+import { promisify } from 'node:util'
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..')
 const runner = path.join(root, 'scripts/v5-worktree-new.sh')
@@ -154,6 +156,38 @@ test('shared tree self-points @openclaude/* and keeps third-party on donor', () 
     spawnSync('git', ['-C', donor.dir, 'worktree', 'remove', '--force', wt], { encoding: 'utf8' })
     rmSync(base, { recursive: true, force: true })
     rmSync(cache, { recursive: true, force: true })
+    donor.cleanup()
+  }
+})
+
+test('parallel siblings get private seeds without touching a shared HEAD bucket', async () => {
+  const donor = fakeDonor()
+  const base = mkdtempSync(path.join(tmpdir(), 'v5-wt-seeds-'))
+  const cache = path.join(base, 'legacy')
+  try {
+    const seed = 'packages/protocol/dist-types/.tsbuildinfo'
+    const deps = 'packages/protocol/node_modules/local/dist-types'
+    mkdirSync(path.join(donor.dir, deps), { recursive: true })
+    writeFileSync(path.join(donor.dir, deps, '.tsbuildinfo'), 'third-party')
+    const env = {
+      ...process.env, OC_V5_CANONICAL: donor.dir, OC_V5_WORKTREE_BASE_DIR: base,
+      OC_V5_WORKTREE_CACHE: cache,
+    }
+    const results = await Promise.allSettled(['left', 'right'].map(name =>
+      promisify(execFile)('bash', [runner, name, 'HEAD'], { env })))
+    for (const result of results) {
+      if (result.status === 'rejected') throw result.reason
+      assert.match(result.value.stdout, /从 donor 拷入 1 项/)
+    }
+    assert.equal(existsSync(cache), false)
+    const left = path.join(base, 'openclaude-v5-left', seed)
+    const right = path.join(base, 'openclaude-v5-right', seed)
+    writeFileSync(left, 'changed')
+    for (const f of [right, path.join(donor.dir, seed)]) {
+      assert.equal(readFileSync(f, 'utf8'), '{"version":"fake"}\n')
+    }
+  } finally {
+    rmSync(base, { recursive: true, force: true })
     donor.cleanup()
   }
 })

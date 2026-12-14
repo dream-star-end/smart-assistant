@@ -15,10 +15,10 @@ const key = (i: Identity) => `agent:${i.agentId}:webchat:dm:${i.sessionId}`;
 
 const releaseProject = (i: Identity) => lookupReleaseProject(getPool(), i);
 
-async function snapshot<T>(read: (db: Database) => T): Promise<T> {
+async function snapshot<T>(read: (db: Database) => T, directory = ledgerRoot, timeout = 30): Promise<T> {
   const { default: Sqlite } = await import("better-sqlite3");
-  const db = new Sqlite(ledgerRoot + "/lease.db",
-    { readonly: true, fileMustExist: true, timeout: 30 });
+  const db = new Sqlite(directory + "/lease.db",
+    { readonly: true, fileMustExist: true, timeout });
   try { return read(db); } finally { db.close(); }
 }
 
@@ -34,6 +34,39 @@ export function releasePage(db: Database, i: Identity, project: string, after: n
      ORDER BY n.revision ${after ? "ASC" : "DESC"} LIMIT 50`)
     .all(i.uid, key(i), project, after);
   return after ? rows : rows.reverse();
+}
+
+// GET only: never replay delivery or busy-release side effects. SQLite's
+// synchronous busy handler must not stall unrelated chats on the master.
+export async function readNoticePage(res: ServerResponse, i: Identity, project: string,
+  after: number, directory = ledgerRoot, projectFor = releaseProject) {
+  const waits = [20, 50, 100];
+  for (let attempt = 0; !res.destroyed; attempt++) {
+    let page;
+    try {
+      page = await snapshot(db => releasePage(db, i, project, after), directory, 0);
+    } catch (error) {
+      const code = (error as { code?: unknown } | null)?.code;
+      if (typeof code !== "string" || !/^SQLITE_(BUSY|LOCKED)(_|$)/.test(code)) throw error;
+      if (res.destroyed) return;
+      if (attempt >= waits.length) {
+        throw new HttpError(503, "RELEASE_NOTICES_BUSY", "release notices temporarily busy",
+          { extraHeaders: { "Retry-After": "1" } });
+      }
+      // snapshot has already closed the handle. Stop on disconnect even if
+      // the close event arrives before the delay expires.
+      const closed = await new Promise<boolean>(resolve => {
+        const timer = setTimeout(() => { res.off("close", close); resolve(false); }, waits[attempt]);
+        function close() { clearTimeout(timer); resolve(true); }
+        res.once("close", close);
+      });
+      if (closed) return;
+      continue;
+    }
+    if (res.destroyed) return;
+    if (attempt && await projectFor(i) !== project) throw new HttpError(403, "FORBIDDEN", "scope changed");
+    return page;
+  }
 }
 
 // One bounded foreground wait. A WAL change is just a hint; it never carries
@@ -71,13 +104,15 @@ export const handleReleaseNotices: RouteHandler = async (req, res, _ctx, deps) =
       || !Number.isSafeInteger(after) || after < 0) throw new HttpError(400, "INVALID_REQUEST", "bad scope");
   const project = await releaseProject(i);
   if (project === null || project !== q.get("project")) throw new HttpError(403, "FORBIDDEN", "invalid scope");
-  const load = () => snapshot(db => releasePage(db, i, project, after));
+  const load = () => readNoticePage(res, i, project, after);
   let notices = await load();
+  if (!notices || res.destroyed) return;
   if (!notices.length && q.get("wait") === "1") {
     await waitForReleaseWrite(res);
     if (res.destroyed) return;
     if (await releaseProject(i) !== project) throw new HttpError(403, "FORBIDDEN", "scope changed");
     notices = await load();
+    if (!notices || res.destroyed) return;
   }
   sendJson(res, 200, { notices });
 };

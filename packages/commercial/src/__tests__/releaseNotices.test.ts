@@ -8,12 +8,12 @@ import { test } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 import Sqlite from "better-sqlite3";
 import { signalReleaseIdle } from "../db/sessions/releaseIdleHints.js";
-import { makeReleaseDelivery, releasePage, validReleaseAction, waitForReleaseWrite } from "../http/releaseNotices.js";
+import { makeReleaseDelivery, readNoticePage, releasePage, validReleaseAction, waitForReleaseWrite } from "../http/releaseNotices.js";
 
 const i = { uid: "3", agentId: "main", sessionId: "original" };
 const input = { ...i, uid: 3n, clientMessageId: "lsc-1", text: "verify" };
-function fixture() {
-  const db = new Sqlite(":memory:");
+function fixture(path = ":memory:") {
+  const db = new Sqlite(path);
   const scripts = new URL("../../../../scripts/", import.meta.url);
   const lib = readFileSync(new URL("v5-lease-lib.sh", scripts), "utf8");
   db.exec(lib.slice(lib.indexOf("CREATE TABLE IF NOT EXISTS lease ("), lib.indexOf("\nSQL\n", lib.indexOf("CREATE TABLE IF NOT EXISTS lease ("))));
@@ -27,6 +27,61 @@ function fixture() {
     VALUES('lease:r:satisfied','lsc-1','r','satisfied','session','agent:main:webchat:dm:original','verify','pending','x','2099-01-01T00:00:00Z');`);
   return db;
 }
+
+test("GET recovers from a real exclusive WAL lock with the same cursor and scope", async t => {
+  const dir = mkdtempSync(join(tmpdir(), "release-busy-"));
+  const db = fixture(join(dir, "lease.db"));
+  t.after(() => { if (db.open) db.close(); rmSync(dir, { recursive: true, force: true }); });
+  const expected = releasePage(db, i, "p", 1);
+  assert.equal(expected.length, 1);
+  db.pragma("locking_mode = EXCLUSIVE");
+  db.pragma("journal_mode = WAL");
+  db.exec("BEGIN EXCLUSIVE");
+  const res = new EventEmitter() as ServerResponse;
+  // Release only after all readers have actually hit the busy path.
+  let blocked = 0;
+  const readers = Array.from({ length: 24 }, (_, n) => {
+    const response = n === 0 ? res : new EventEmitter() as ServerResponse;
+    response.once("newListener", event => {
+      assert.equal(event, "close");
+      if (++blocked === 24) queueMicrotask(() => db.close());
+    });
+    return readNoticePage(response, n === 2 ? { ...i, uid: "4" } : i, "p", 1, dir,
+      async () => n === 1 ? "moved" : "p");
+  });
+  const results = await Promise.allSettled(readers);
+  assert.equal(blocked, 24);
+  for (const [n, result] of results.entries()) {
+    if (n === 1) {
+      assert.equal(result.status, "rejected");
+      assert.equal(result.reason.status, 403);
+    } else {
+      assert.equal(result.status, "fulfilled");
+      assert.deepEqual(result.value, n === 2 ? [] : expected);
+    }
+  }
+  assert.equal(res.listenerCount("close"), 0);
+});
+
+test("GET aborts on disconnect, bounds busy retries, and never hides a broken schema", async t => {
+  const dir = mkdtempSync(join(tmpdir(), "release-locked-"));
+  const db = new Sqlite(join(dir, "lease.db"));
+  t.after(() => { if (db.open) db.close(); rmSync(dir, { recursive: true, force: true }); });
+  db.exec("BEGIN EXCLUSIVE");
+  const res = new EventEmitter() as ServerResponse;
+  res.once("newListener", () => queueMicrotask(() => res.emit("close")));
+  const load = () => readNoticePage(res, i, "p", 0, dir, async () => "p");
+  assert.equal(await load(), undefined);
+  assert.equal(res.listenerCount("close"), 0);
+  let waits = 0;
+  res.on("newListener", event => { if (event === "close") waits++; });
+  await assert.rejects(load(), { status: 503, code: "RELEASE_NOTICES_BUSY", extraHeaders: { "Retry-After": "1" } });
+  assert.equal(waits, 3);
+  assert.equal(res.listenerCount("close"), 0);
+  db.close();
+  await assert.rejects(load(), { code: "SQLITE_ERROR" });
+  assert.equal(waits, 3);
+});
 
 test("original scope only, monotonic cursor, SHA frozen, no log/body or actor in feed", () => {
   const db = fixture();
