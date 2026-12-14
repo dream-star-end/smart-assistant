@@ -19,6 +19,7 @@
 #   selfhost-setup-host-access.sh --uid <admin_uid> [--dry-run|--apply]
 #   selfhost-setup-host-access.sh --gate-only [--uid <admin_uid>] [--dry-run|--apply]
 #   selfhost-setup-host-access.sh --refresh-gate <installed-sha256> [--dry-run|--apply]
+#   selfhost-setup-host-access.sh --refresh-wrapper <installed-sha256> [--dry-run|--apply]
 #   不带 --apply 默认 dry-run,只打印将要做的改动。
 set -euo pipefail
 
@@ -28,6 +29,7 @@ UID_ARG=""
 APPLY=0
 GATE_ONLY=0
 REFRESH_GATE=""
+REFRESH_WRAPPER=""
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --uid) UID_ARG="${2:-}"; shift 2 ;;
@@ -37,11 +39,16 @@ while [[ $# -gt 0 ]]; do
     --refresh-gate)
       [[ "${2:-}" =~ ^[0-9a-f]{64}$ && -z "$REFRESH_GATE" ]] || exit 2
       REFRESH_GATE="$2"; shift 2 ;;
+    --refresh-wrapper)
+      [[ "${2:-}" =~ ^[0-9a-f]{64}$ && -z "$REFRESH_WRAPPER" ]] || exit 2
+      REFRESH_WRAPPER="$2"; shift 2 ;;
     *) echo "未知参数: $1" >&2; exit 2 ;;
   esac
 done
 
-if [[ -n "$REFRESH_GATE" ]]; then
+if [[ -n "$REFRESH_WRAPPER" ]]; then
+  [[ $GATE_ONLY == 0 && -z "$UID_ARG" && -z "$REFRESH_GATE" ]] || exit 2
+elif [[ -n "$REFRESH_GATE" ]]; then
   [[ $GATE_ONLY == 0 && -z "$UID_ARG" ]] || exit 2
 elif [[ $GATE_ONLY -eq 0 ]]; then
   [[ "$UID_ARG" =~ ^[0-9]+$ ]] || { echo "用法: $0 --uid <admin_uid> [--dry-run|--apply] | --gate-only [--dry-run|--apply]" >&2; exit 2; }
@@ -416,7 +423,7 @@ CALLER_PWD=$(printf '%s' "${PWD:-unknown}" | tr -cd 'A-Za-z0-9_./:-')
 DETACH_FLAG=$(printf '%s' "${OC_HOST_DETACH:-0}" | tr -cd '0-9')
 HOST_CLASS=$(printf '%s' "${OC_HOST_CLASS:-}" | tr -cd 'A-Za-z0-9_-')
 
-if [ "$#" -gt 0 ]; then
+host_send() {
   REMOTE_CMD="$*"
   CMD_BYTES=$(printf '%s' "$REMOTE_CMD" | wc -c | tr -cd '0-9')
   CMD_HEAD="cmd"
@@ -474,6 +481,65 @@ exec setsid -w /bin/bash -c '
     -o UserKnownHostsFile="$PERSISTENT_HOME/.openclaude/.ssh/known_hosts" \
     -o ConnectTimeout=10 \
     root@172.31.0.1 "$REMOTE_WRAP"
+}
+
+# OCV5-1270: separate SSH lifetimes, not a sleep inside an admitted shell.
+# The existing forced command still classifies and executes EVERY request.
+# No eval, no splitting arbitrary shell. Automatic mode is restricted to
+# ordinary non-interactive validations, with an optional absolute worktree.
+host_simple_chain() {
+  [ "$DETACH_FLAG" = 0 ] && [ /dev/null -ef /proc/self/fd/0 ] || return 1
+  case "$1" in *' && '*) ;; *) return 1 ;; esac
+  rest=$1 prefix='' count=0
+  while :; do
+    part=${rest%%' && '*}
+    case "$part" in ''|*[!a-zA-Z0-9_./:@=+\ -]*) return 1 ;; esac
+    case "$part" in
+      'cd /'*)
+        [ "$count" = 0 ] && [ -z "$prefix" ] || return 1
+        path=${part#cd }
+        case "$path" in *' '*) return 1 ;; esac
+        prefix="$part && " ;;
+      'npm run check:'*|'npm run test:'*|'npm run build:'*|'npm run build'|'npm test'|\
+      'npx tsc -b'|'npx tsc -b '*|'./node_modules/.bin/tsc -b'|'./node_modules/.bin/tsc -b '*|\
+      'tsc -b'|'tsc -b '*|'npx tsx --test '*|'./node_modules/.bin/tsx --test '*)
+        count=$((count+1)) ;;
+      *) return 1 ;;
+    esac
+    [ "$part" != "$rest" ] || break
+    rest=${rest#*' && '}
+  done
+  [ "$count" -ge 2 ]
+}
+
+host_stages() {
+  [ "$DETACH_FLAG" = 0 ] && [ "$#" -ge 2 ] || exit 2
+  for step do [ -n "$step" ] || exit 2; done
+  pid=''
+  trap 'if [ -n "$pid" ]; then kill -TERM "$pid" 2>/dev/null || :; fi; exit 143' HUP INT TERM
+  for step do
+    host_send "$step" </dev/null &
+    pid=$!
+    wait "$pid" || exit "$?"
+    pid=''
+  done
+  exit 0
+}
+
+if [ "$#" -gt 0 ]; then
+  if [ "$1" = --stages ]; then shift; host_stages "$@"; fi
+  if [ "$#" = 1 ] && host_simple_chain "$1"; then
+    rest=${1#"$prefix"}
+    set --
+    while :; do
+      part=${rest%%' && '*}
+      set -- "$@" "$prefix$part"
+      [ "$part" != "$rest" ] || break
+      rest=${rest#*' && '}
+    done
+    host_stages "$@"
+  fi
+  host_send "$@"
 fi
 
 exec "$SSH_BIN" -i "$KEY" \
@@ -511,6 +577,29 @@ install_host_wrapper() {
     todo "写入 $wrapper"
   fi
 }
+
+# Narrow client-side refresh. Run as the existing wrapper owner; never
+# create or chown a user directory, edit keys, or configure host access.
+if [[ -n "$REFRESH_WRAPPER" ]]; then
+  dst="${WRAPPER_DST_OVERRIDE:-/home/agent/.local/bin/host}"
+  [[ -f "$dst" && ! -L "$dst" && -x "$dst" && -O "$dst" ]] || exit 2
+  wdir="$(dirname "$dst")"
+  exec 8<"$wdir"
+  flock -n 8 || exit 75
+  [[ "$(sha256sum "$dst" | cut -d' ' -f1)" == "$REFRESH_WRAPPER" ]] || exit 75
+  render_host_wrapper | sh -n
+  if [[ "$APPLY" == 1 ]]; then
+    tmp="$(mktemp "$wdir/.host-wrapper.XXXXXXXX")"
+    trap 'rm -f -- "$tmp"' EXIT
+    render_host_wrapper >"$tmp"
+    chmod 0755 "$tmp"
+    mv -Tf "$tmp" "$dst"
+    render_host_wrapper | cmp -s - "$dst"
+  else
+    todo "仅更新已有 wrapper：$dst"
+  fi
+  exit 0
+fi
 
 # Update an existing binary only. Do not touch credentials, sshd, Docker
 # or wrappers. The expected hash prevents rolling over a different revision.

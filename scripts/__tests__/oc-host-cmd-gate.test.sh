@@ -135,6 +135,12 @@ check_class heavy 'bash scripts/check-v5-box-gate.sh'
 check_class heavy 'oc-lease.sh register && npx tsc -b'
 check_class heavy 'OC_HOST_CLASS=heavy echo hi'
 check_class heavy "$(make_host_wrapper_cmd 'cd /wt && tsc -b' 's-heavy')" 'wrapper(tsc -b)'
+forward='cd /wt || exit; run_job() { local label=$1; shift; "$@" >job.log 2>&1; }; cc=./node_modules/.bin/tsc; run_job checks "$cc" -b'
+check_class heavy "$forward" 'OCV5-1270: positional command inside a helper'
+check_class heavy "$(make_host_wrapper_cmd "$forward" 's-forward')" 'wrapper(positional compiler)'
+check_class heavy 'run_job() { exec "${@:2}"; }; run_job checks ./node_modules/.bin/tsc -b'
+check_class light 'say() { printf "%s" "$@"; }; say tsc -b'
+check_class light 'inspect() { git status "$@"; }; inspect --short'
 
 # Blocker 2A: Authoritative host classification — OC_HOST_CLASS=light MUST NOT downgrade heavy!
 check_class heavy 'OC_HOST_CLASS=light npx tsc -b' 'no-downgrade(inline light + tsc)'
@@ -966,6 +972,25 @@ assert_eq "refresh rejects stale hash" 75 "$rc"
 [[ ! -e "$T9/never-create" && ! -e "$T9/never-install" ]]
 cmp "$AUTH_FILE" "$T9/auth.orig"
 
+# Wrapper refresh is client-only; stale digests and combined modes cannot
+# fall through to the broader SSH setup path.
+client="$T9/bin/client"
+printf '#!/bin/sh\nexit 1\n' >"$client"
+chmod 0755 "$client"
+client_hash="$(sha256sum "$client" | cut -d' ' -f1)"
+client_refresh() {
+  OC_SETUP_GATE_DST="$T9/never-gate" OC_SETUP_AUTH="$T9/never-auth" OC_SETUP_WRAPPER_DST="$client" \
+    bash "$SETUP" --refresh-wrapper "$client_hash" "$@"
+}
+client_refresh --dry-run >/dev/null
+assert_eq 'wrapper preview leaves existing client alone' "$client_hash" "$(sha256sum "$client" | cut -d' ' -f1)"
+client_refresh --apply >/dev/null
+rc=0; client_refresh --apply || rc=$?
+assert_eq 'wrapper stale hash rejected' 75 "$rc"
+rc=0; client_refresh --gate-only --apply || rc=$?
+assert_eq 'wrapper refresh cannot change keys' 2 "$rc"
+[[ ! -e "$T9/never-auth" && ! -e "$T9/never-gate" ]]
+
 # 9a: Dry-run must not touch files
 OC_SETUP_KEY="$CONTAINER_KEY" \
 OC_SETUP_AUTH="$AUTH_FILE" \
@@ -1158,6 +1183,69 @@ e2e_wrap_out="$(env -u OC_HOST_GATE_ACTIVE \
   "$GATE")"
 assert_eq "real rendered host wrapper executes end-to-end through gate with env & args intact" \
   "E2E_NPX:supersecret_999:tsc -b --token=secret_abc" "$e2e_wrap_out"
+
+# Exercise the actual rendered wrapper and gate end to end, replacing
+# only ssh transport + business executables. Never touch a real ledger.
+cmp "$client" "$WRAPPER_DST"
+(
+  export OC_HOST_SSH_BIN="$T9/mock-ssh-stage" TEST_GATE="$GATE" TEST_STAGE="$T9/phases"
+  mkdir -p "$TEST_STAGE"
+  export OC_HOST_GATE_SLOTS_DIR="$TEST_STAGE/slots" OC_HOST_SYSTEMD_RUN_BIN=none
+  export OC_HOST_MEMINFO_FILE="$MEMINFO_OK" OC_HOST_POLL_INTERVAL_SEC=0.06 OC_HOST_WAIT_TIMEOUT_SEC=12
+  export PATH="$FAKE_NPX_T9:$PATH"
+  unset OC_HOST_GATE_ACTIVE OC_HOST_DETACH OC_HOST_CLASS
+  cat >"$OC_HOST_SSH_BIN" <<'EOF'
+#!/usr/bin/env bash
+echo call >>"$TEST_STAGE/transport"
+[[ "${CAPTURE_ONLY:-}" == 1 ]] && exit 0
+export SSH_ORIGINAL_COMMAND="${!#}"
+exec "$TEST_GATE"
+EOF
+  cat >"$FAKE_NPX_T9/npm" <<'EOF'
+#!/usr/bin/env bash
+set -eu
+[[ "$PWD" == "$TEST_STAGE" ]]
+echo "$*" >>"$TEST_STAGE/log"
+case "$*" in
+  'run check:governance:fast')
+    sqlite3 "$OC_HOST_LEASE_DB_PATH" "INSERT INTO train VALUES('deploy:selfhost','building');" ;;
+  'run test:failure') exit 39 ;;
+esac
+EOF
+  chmod +x "$OC_HOST_SSH_BIN" "$FAKE_NPX_T9/npm"
+  command_chain="cd $TEST_STAGE && npm run check:governance:fast && npm run build"
+  "$client" "$command_chain" </dev/null >"$T9/stage.out" 2>"$T9/stage.err" &
+  phase_pid=$!
+  for i in {1..200}; do
+    if compgen -G "$OC_HOST_GATE_SLOTS_DIR/heavy.wait.*" >/dev/null; then break; fi
+    sleep .04
+  done
+  compgen -G "$OC_HOST_GATE_SLOTS_DIR/heavy.wait.*" >/dev/null
+  [[ "$(cat "$TEST_STAGE/log")" == 'run check:governance:fast' ]]
+  [[ "$(wc -l <"$TEST_STAGE/transport")" == 2 ]]
+  for f in "$OC_HOST_GATE_SLOTS_DIR"/*.lock; do flock -w 1 "$f" true; done
+  ! compgen -G "$OC_HOST_GATE_SLOTS_DIR/*.meta" >/dev/null
+  flock -w 1 "$OC_HOST_DEPLOY_LOCK_PATH" true
+  sqlite3 "$OC_HOST_LEASE_DB_PATH" "DELETE FROM train WHERE resource='deploy:selfhost';"
+  wait "$phase_pid"
+  [[ "$(cat "$TEST_STAGE/log")" == $'run check:governance:fast\nrun build' ]]
+  rc=0
+  "$client" --stages "cd $TEST_STAGE && npm run test:failure" "cd $TEST_STAGE && npm run build" || rc=$?
+  [[ "$rc" == 39 && "$(wc -l <"$TEST_STAGE/log")" == 3 ]]
+  rc=0; OC_HOST_DETACH=1 "$client" --stages true true || rc=$?
+  [[ "$rc" == 2 ]]
+  export CAPTURE_ONLY=1
+  : >"$TEST_STAGE/transport"
+  for opaque in 'npm run check:foo && echo done' 'npm run check:a && npm run build >out' \
+    'npm run check:a && npm run test:x "$x"' 'npm run check:a && npm run test:x; false' \
+    'npm run check:a && npm run test:x & true' 'cd /tmp && npm run test:x'; do
+    "$client" "$opaque" </dev/null
+  done
+  printf 'stdin' | "$client" "$command_chain"
+  OC_HOST_DETACH=1 "$client" "$command_chain" </dev/null
+  [[ "$(wc -l <"$TEST_STAGE/transport")" == 8 ]]
+)
+pass 'OCV5-1270: stage boundary releases slots, waits behind train, keeps order, failure, stdin and opaque commands'
 
 # ─── 10. OCV5-971: CLI Flags & Re-entrancy Fork-Bomb Prevention ───────────────
 printf '\n=== 10. OCV5-971: CLI Flags & Re-entrancy Fork-Bomb Prevention ===\n'

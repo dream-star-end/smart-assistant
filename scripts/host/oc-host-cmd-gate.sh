@@ -10,9 +10,9 @@
 #     _OC_B64_CMD payload; caller OC_HOST_CLASS can only upgrade, NEVER downgrade.
 #   - Light commands (git/gh/rg/cat/leases/deploy wrappers): sanitized syslog + direct exec.
 #   - Medium commands (targeted unit tests, fast lint/governance static checks):
-#       independent bounded flock pool (default 2 slots, medium-1..M, NODE_OPTIONS 1536 MiB)
+#       separate bounded FIFO pool (default 2 slots, medium-1..M, NODE_OPTIONS 1536 MiB)
 #       sharing the same MemAvailable admission guard & oc-host-cmd.slice cgroup protection
-#       so fast verification is never starved by concurrent cold tsc/vite builds.
+#       plus a shared weighted envelope with the heavy pool (OCV5-1270).
 #   - Heavy commands (tsc/vite/playwright/docker build/npm ci|build|check/full suites/unknown scripts):
 #       1) Bounded kernel flock slots (default 3, heavy-1..N) + live scope/pgid quota accounting
 #          (surviving SIGKILL / OC_HOST_DETACH=1 tasks stay accounted until exit)
@@ -1098,6 +1098,17 @@ _classify_segment() {
   _SEG_KIND="$safe_cmd_base"
   local rest=("${words[@]:pos+1}")
 
+  # OCV5-1270: a per-step shell helper can execute its positional
+  # arguments (e.g. run() { shift; "$@"; }). We cannot know that argv at
+  # classification time. Reserve heavy for the command position only;
+  # normal argument forwarding to a known command stays unchanged.
+  case "$cmd" in
+    '$@'|'${@}'|'${@:'*'}'|'$*'|'${*}'|'${*:'*'}')
+      _SEG_KIND=positional_exec
+      _SEG_TIER=2
+      return 0 ;;
+  esac
+
   case "$cmd_base" in
     bash|sh|dash|zsh)
       _classify_shell_wrapper "$depth" "$safe_cmd_base" "${rest[@]}"
@@ -1414,13 +1425,14 @@ fi
 
 # Host-authoritative gate tunables (NEVER overridable from SSH_ORIGINAL_COMMAND)
 SLOTS_DIR="${OC_HOST_GATE_SLOTS_DIR:-/run/oc-host-cmd/slots}"
+_MAX_POOL_SLOTS=16
 HEAVY_SLOTS="${OC_HOST_HEAVY_SLOTS:-3}"
-if ! [[ "$HEAVY_SLOTS" =~ ^[0-9]+$ ]] || (( HEAVY_SLOTS < 1 || HEAVY_SLOTS > 16 )); then
+if ! [[ "$HEAVY_SLOTS" =~ ^[0-9]+$ ]] || (( HEAVY_SLOTS < 1 || HEAVY_SLOTS > _MAX_POOL_SLOTS )); then
   HEAVY_SLOTS=3
 fi
 
 MEDIUM_SLOTS="${OC_HOST_MEDIUM_SLOTS:-2}"
-if ! [[ "$MEDIUM_SLOTS" =~ ^[0-9]+$ ]] || (( MEDIUM_SLOTS < 1 || MEDIUM_SLOTS > 16 )); then
+if ! [[ "$MEDIUM_SLOTS" =~ ^[0-9]+$ ]] || (( MEDIUM_SLOTS < 1 || MEDIUM_SLOTS > _MAX_POOL_SLOTS )); then
   MEDIUM_SLOTS=2
 fi
 
@@ -1968,6 +1980,7 @@ _refresh_budget() {
   _io_full="$(_psi_full_pct "$_proc_root/pressure/io")"
   _sample_swap
   _budget="$_POOL_SLOTS"
+  _joint_limit=7
   if (( _avail_mb >= 0 && _avail_mb < MIN_AVAIL_MB )); then
     _wait_reason=low_memory; _budget=0
   elif (( _mem_full >= 5 || _io_full >= 12 ||
@@ -1975,10 +1988,11 @@ _refresh_budget() {
     _wait_reason=pressure; _budget=0
   elif (( _swap_hot || _mem_full >= 2 || _io_full >= 6 ||
           (_avail_mb >= 0 && _avail_mb < 4096) )); then
-    _budget=1
-  elif (( _budget > 2 && (_mem_full >= 1 || _io_full >= 3 ||
-          _swap_pct >= MAX_SWAP_PCT || (_avail_mb >= 0 && _avail_mb < 6144)) )); then
-    _budget=2
+    _budget=1; _joint_limit=2
+  elif (( _mem_full >= 1 || _io_full >= 3 ||
+          _swap_pct >= MAX_SWAP_PCT || (_avail_mb >= 0 && _avail_mb < 6144) )); then
+    if (( _budget > 2 )); then _budget=2; fi
+    _joint_limit=4
   fi
 }
 
@@ -2065,6 +2079,36 @@ _release_allows_work() {
   return 1
 }
 
+# OCV5-1270. The two FIFO heads share one short critical section. Weights
+# match the 2:1 default heap ratio, not RAM guarantees. Keep one medium
+# place alongside three heavies at normal pressure. Never evict holders.
+_joint_allows() {
+  local own=2 other=medium weight=1 s meta rc
+  if [[ "$_POOL" == medium ]]; then own=1; other=heavy; weight=2; fi
+  _joint_next=$(( ($1 + 1) * own ))
+  # Existing slot files include pre-upgrade and detached holders, even
+  # above today's configured slot count. A waiting ticket is not a slot.
+  for s in "$SLOTS_DIR/$other-"*.lock; do
+    [[ -f "$s" ]] || continue
+    meta="${s%.lock}.meta"
+    rc=0
+    exec 9<"$s" || return 1
+    flock -n -E 75 9 || rc=$?
+    if (( rc == 75 )) || { [[ -r "$meta" ]] && _slot_task_is_alive "$meta"; }; then
+      (( _joint_next += weight ))
+    elif (( rc != 0 )); then
+      exec 9>&-
+      return 1
+    fi
+    exec 9>&-
+  done
+  if (( _joint_next > _joint_limit )); then
+    _wait_reason=joint_budget
+    return 1
+  fi
+  return 0
+}
+
 # Serialize only selection. Count leases across ALL physical slots, including
 # high-numbered live or detached holders after a budget reduction. Never revoke
 # running work. FD 8 must be released before sleeping or starting the child.
@@ -2072,12 +2116,15 @@ _try_slot() {
   local s active=0 candidate=0 meta
   _refresh_budget
   (( _budget > 0 )) || return 1
-  for (( s=1; s<=_POOL_SLOTS; s++ )); do
+  for (( s=1; s<=_MAX_POOL_SLOTS; s++ )); do
+    # Count old holders after a pool shrink. Never create or reassign a
+    # slot above the current limit, even if its old lock is now free.
+    if (( s > _POOL_SLOTS )) && [[ ! -f "$SLOTS_DIR/$_POOL-$s.lock" ]]; then continue; fi
     meta="$SLOTS_DIR/$_POOL-$s.meta"
     exec 9>>"$SLOTS_DIR/$_POOL-$s.lock" || return 1
     if ! flock -n 9 || { [[ -r "$meta" ]] && _slot_task_is_alive "$meta"; }; then
       (( active += 1 ))
-    elif (( candidate == 0 )); then
+    elif (( candidate == 0 && s <= _POOL_SLOTS )); then
       candidate=$s
     fi
     exec 9>&-
@@ -2086,6 +2133,7 @@ _try_slot() {
     if (( active < _POOL_SLOTS )); then _wait_reason=pressure; fi
     return 1
   fi
+  _joint_allows "$active" || return 1
   # A pre-upgrade waiter may still acquire a physical slot without FD 8.
   exec 9>>"$SLOTS_DIR/$_POOL-$candidate.lock" || return 1
   meta="$SLOTS_DIR/$_POOL-$candidate.meta"
@@ -2109,11 +2157,18 @@ _try_slot() {
   return 0
 }
 
+# Redirection scoped to this call: FD 7 cannot reach sleep or the job.
+# Lock order: one FIFO -> shared decision -> nonblocking slot probes.
+_shared_select() {
+  flock -n 7 && _try_slot
+}
+
 _budget=0 _mem_full=0 _io_full=0 _swap_hot=0 _reported_reservation=0
+_joint_limit=0 _joint_next=0 _reported_joint=0
 while true; do
   _wait_reason=slot_busy
   exec 8>>"$SLOTS_DIR/$_POOL.admission" || exit 75
-  if flock -n 8 && _queue_turn && _try_slot; then
+  if flock -n 8 && _queue_turn && _shared_select 7>>"$SLOTS_DIR/joint.admission"; then
     _queue_leave
     exec 8>&-
     break
@@ -2123,6 +2178,9 @@ while true; do
   if (( ! _reported_reservation )) && [[ "$_wait_reason" =~ ^(deploy_lock|train_active|drive_granted|release_unknown)$ ]]; then
     _reported_reservation=1
     _log_syslog "action=queued class=$_POOL reason=$_wait_reason job_id=$_JOB_ID cmd_kind=$_CMD_KIND"
+  elif (( ! _reported_joint )) && [[ "$_wait_reason" == joint_budget ]]; then
+    _reported_joint=1
+    _log_syslog "action=queued class=$_POOL reason=$_wait_reason job_id=$_JOB_ID cmd_kind=$_CMD_KIND joint=$_joint_next/$_joint_limit"
   fi
   _now="$(_now_ms)"
   if (( _now >= _deadline_ms )); then
@@ -2138,6 +2196,7 @@ while true; do
     } >&2
     _dump_active_holders
     case "$_wait_reason" in
+      joint_budget) printf '  Not started: shared heavy/medium budget (%s requested, limit %s).\n' "$_joint_next" "$_joint_limit" >&2 ;;
       train_active|drive_granted|deploy_lock|release_unknown)
         printf '  Not started: selfhost release reservation or unknown state; check lease status.\n' >&2 ;;
       *) printf '  Hint: retry after active %s tasks finish.\n' "$_POOL" >&2 ;;
@@ -2173,7 +2232,7 @@ _write_slot_meta
 
 _admit_ms="$(_now_ms)"
 _wait_sec=$(( (_admit_ms - _start_ms) / 1000 ))
-_log_syslog "action=admit class=${_POOL} job_id=${_JOB_ID} slot=${_POOL}-${_ACQUIRED_SLOT}/${_POOL_SLOTS} wait_sec=${_wait_sec} avail_mb=${_avail_mb} budget=$_budget mem_full=$_mem_full io_full=$_io_full swap_hot=$_swap_hot session=${CALLER_SESSION} pid=${_GATE_PID} detach=${OC_HOST_DETACH} cmd_kind=${_CMD_KIND}"
+_log_syslog "action=admit class=${_POOL} job_id=${_JOB_ID} slot=${_POOL}-${_ACQUIRED_SLOT}/${_POOL_SLOTS} wait_sec=${_wait_sec} avail_mb=${_avail_mb} budget=$_budget joint=$_joint_next/$_joint_limit mem_full=$_mem_full io_full=$_io_full swap_hot=$_swap_hot session=${CALLER_SESSION} pid=${_GATE_PID} detach=${OC_HOST_DETACH} cmd_kind=${_CMD_KIND}"
 
 # ─── Default NODE_OPTIONS memory guardrail ────────────────────────────────────
 if [[ "${NODE_OPTIONS:-}" != *"--max-old-space-size"* ]] && [[ "$_INNER_CMD" != *"--max-old-space-size"* ]]; then
