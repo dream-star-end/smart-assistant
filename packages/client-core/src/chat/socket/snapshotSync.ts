@@ -123,9 +123,12 @@ export function sendHelloFrameOnSocket(
   ctx: SocketCtx,
   includeInFlight = true,
   onlySessionId?: string,
+  ingressGeneration?: number,
 ): boolean {
   const hello = composeHelloFramePayload(ctx, includeInFlight, onlySessionId);
-  if (!ctx.safeWsSend(hello.data)) return false;
+  const data = ingressGeneration === undefined ? hello.data
+    : JSON.stringify({ ...JSON.parse(hello.data), ingressGeneration });
+  if (!ctx.safeWsSend(data)) return false;
   const sentAt = Date.now();
   const sentOrder = currentFrameSeqAcceptOrder();
   for (const id of hello.sessionIds) {

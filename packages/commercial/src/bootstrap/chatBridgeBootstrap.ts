@@ -78,6 +78,7 @@ import type {
 } from "../db/pgSessionsBackend.js";
 import { tx } from "../db/queries.js";
 import type { createSlotRelayClient } from "../deploy/slotRelay.js";
+import { selfhostChatIngress } from "../ws/bridge/selfhostChatIngress.js";
 import type { assertFlavorIdentity } from "../flavor/assertFlavor.js";
 import type { GoalStateService } from "../goal/goalStateService.js";
 import { createAntigravityBridgeHooks } from "../http/antigravityRouteRuntime.js";
@@ -498,6 +499,7 @@ export function createCommercialUserChatBridge(deps: {
     }),
     containerLinkEnabled: deps.containerLinkOn,
     imageHandoffEnabled: isSelfhostV5 && !!deps.v3Deps?.imageHandoff,
+    chatIngress: selfhostChatIngress(isSelfhostV5, deps.env.OC_SLOT),
     containerLinkToolBrokerEnabled: isSelfhostV5,
     resolveContainerLinkEndpoint: async (uid, cid) => {
       const ep = await resolveContainerLinkEndpoint(getPool(), deps.runtimeChannel, uid, cid);

@@ -4,6 +4,7 @@ import type { Duplex } from "node:stream";
 import type { RawData, WebSocket } from "ws";
 import { JwtError, verifyAccess, type AccessClaims } from "../../auth/jwt.js";
 import { getContainerLinkHandle } from "../containerLink.js";
+import { transferChatSocket } from "./selfhostChatIngress.js";
 import { attachContainerTransport } from "../containerLinkTransport.js";
 import { parseClientTelemetryFromUserAgent, type ClientTelemetryContext } from "../turnPerformance.js";
 import type { ModelCheckerHandle } from "../userChatBridgeTypes.js";
@@ -200,7 +201,11 @@ async function runUpgradePipeline(
   const surfaces = parseWsUrl(req)?.searchParams.getAll("surface");
   const desktop = surfaces?.length === 1 && surfaces[0] === "desktop";
   return attachAuthenticatedPeer(ws, shared, auth.uid, auth.claims, pendingMessages, earlyState,
-    detachEarlyHandlers, connId, clientTelemetry, desktop ? "desktop" : "browser");
+    detachEarlyHandlers, connId, clientTelemetry, desktop ? "desktop" : "browser",
+    auth.uid === 3n && auth.claims.role === "admin" && shared.deps.chatIngress
+      ? req.url === "/ws/user-chat-bridge?via=chat-v1" ? shared.deps.chatIngress.slot
+        : req.url === "/ws/user-chat-bridge" ? "offer" : undefined
+      : undefined);
 }
 
 function browserReattach(
@@ -225,13 +230,15 @@ export async function attachAuthenticatedPeer(
   connId: string,
   clientTelemetry: ClientTelemetryContext,
   source?: "browser" | "desktop" | { previousContainerId: number },
+  ingressSlot?: "A" | "B" | "offer",
 ): Promise<void> {
   const handoff = typeof source === "object";
   if (handoff && (shared.shuttingDown || ws.readyState !== 1)) {
     closeWsSafely(ws, CLOSE_BRIDGE.SERVER_RESTART, "server_restart");
     return;
   }
-  const gate = await verifyUpgradeUserStatusAndMaintenance(ws, uid, claims, shared, handoff);
+  const gate = await verifyUpgradeUserStatusAndMaintenance(ws, uid, claims, shared,
+    handoff || ingressSlot === "A" || ingressSlot === "B");
   if (!gate.ok) return;
   const resolved = await resolveUpgradeEndpointAndAgentResolver(ws, uid, shared, source === "desktop" ? "desktop" : "web");
   if (!resolved) return;
@@ -308,6 +315,11 @@ export async function attachAuthenticatedPeer(
     clientTelemetry,
   });
   getContainerLinkHandle(containerWs)?.activate();
+  if (ingressSlot && !shared.shuttingDown && ws.readyState === 1) {
+    sendJsonSafely(ws, ingressSlot === "offer"
+      ? { type: "sys.chat_offer", version: 1 }
+      : { type: "sys.chat_attached", slot: ingressSlot });
+  }
 }
 
 export function createHandleUpgrade(
@@ -324,7 +336,7 @@ export function createHandleUpgrade(
       return true;
     }
     if (url.pathname !== BRIDGE_WS_PATH) return false;
-    shared.wss.handleUpgrade(req, socket, head, (ws) => {
+    const direct = () => shared.wss.handleUpgrade(req, socket, head, (ws) => {
       try {
         const feBuild = shared.deps.getFrontendBuildId?.();
         if (feBuild) sendJsonSafely(ws, { type: "sys.frontend_build", build: feBuild });
@@ -364,6 +376,21 @@ export function createHandleUpgrade(
         closeWsSafely(ws, CLOSE_BRIDGE.INTERNAL, "internal error");
       });
     });
+    const ingress = shared.deps.chatIngress;
+    if (!ingress || req.url !== "/ws/user-chat-bridge?ingress=1") {
+      direct();
+      return true;
+    }
+    socket.pause();
+    const fallback = () => {
+      if (socket.destroyed) return;
+      if (shared.shuttingDown) return socket.destroy();
+      direct();
+      socket.resume();
+    };
+    void transferChatSocket(ingress, req, socket, head, shared.deps.jwtSecret)
+      .then(transferred => { if (!transferred) fallback(); }, fallback)
+      .catch(() => socket.destroy());
     return true;
   };
 }

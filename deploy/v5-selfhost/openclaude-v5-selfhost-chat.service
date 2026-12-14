@@ -1,0 +1,31 @@
+[Unit]
+Description=OpenClaude selfhost private browser chat transport
+After=openclaude-v5-selfhost-frontdoor.service
+ConditionFileIsExecutable=/usr/bin/python3
+ConditionPathExists=/opt/openclaude/openclaude-v5-selfhost-live/scripts/v5-selfhost-chat-ingress.mjs
+
+[Service]
+Type=simple
+WorkingDirectory=/opt/openclaude/openclaude-v5-selfhost-live
+RuntimeDirectory=openclaude-v5-selfhost-chat
+RuntimeDirectoryMode=0700
+UMask=0077
+ExecStart=/usr/bin/node scripts/v5-selfhost-chat-ingress.mjs
+KillMode=mixed
+TimeoutStopSec=infinity
+Restart=on-failure
+RestartSec=5
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectHome=true
+ProtectSystem=strict
+RestrictAddressFamilies=AF_UNIX AF_INET
+IPAddressDeny=any
+IPAddressAllow=localhost
+CapabilityBoundingSet=
+LimitCORE=0
+TasksMax=64
+MemoryMax=512M
+
+[Install]
+WantedBy=multi-user.target

@@ -149,6 +149,7 @@ export interface UserChatBridgeDeps {
   modelAuthority?: BridgeModelAuthorityDeps;
   resolveContainerEndpoint: ResolveContainerEndpoint;
   imageHandoffEnabled?: boolean;
+  chatIngress?: import("./selfhostChatIngress.js").ChatIngress;
   getFrontendBuildId?: () => string | null;
   frontendBuildReannounceMs?: number;
   maxPerUser?: number;
