@@ -129,6 +129,7 @@ function DelegateRow({
   onCancel?: (jobId: string) => Promise<boolean> | void;
 }) {
   const [cancelling, setCancelling] = useState(false);
+  const [cancelFailed, setCancelFailed] = useState(false);
   const terminal = isTerminalDelegateState(item.state);
   const succeeded = item.state === "completed";
   const goalLine = firstLine(item.goal);
@@ -139,9 +140,13 @@ function DelegateRow({
   const handleCancel = async (e: React.MouseEvent<HTMLButtonElement>) => {
     e.stopPropagation();
     if (!onCancel || cancelling) return;
+    setCancelFailed(false);
     setCancelling(true);
     try {
-      await onCancel(item.jobId);
+      const ok = await onCancel(item.jobId);
+      if (ok === false) setCancelFailed(true);
+    } catch {
+      setCancelFailed(true);
     } finally {
       setCancelling(false);
     }
@@ -161,6 +166,11 @@ function DelegateRow({
         {hint ? (
           <div className="truncate text-faint" title={hint}>
             {hint}
+          </div>
+        ) : null}
+        {!terminal && cancelFailed ? (
+          <div role="alert" className="truncate text-danger">
+            暂未能取消，请稍后重试
           </div>
         ) : null}
         {summary ? (

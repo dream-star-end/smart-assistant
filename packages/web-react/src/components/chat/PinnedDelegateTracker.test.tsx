@@ -269,4 +269,26 @@ describe("PinnedDelegateTracker", () => {
     expect(cancelBtn).not.toBeDisabled();
     expect(cancelBtn).toHaveTextContent("取消");
   });
+
+  test("单条取消返回 false 时显示可见错误提示，重试成功后清除", async () => {
+    const onCancel = vi.fn().mockResolvedValueOnce(false).mockResolvedValueOnce(true);
+    render(
+      <PinnedDelegateTracker
+        items={[item({ jobId: "run-err", state: "running", goal: "卡住的后台任务" })]}
+        onDismiss={() => {}}
+        onCancel={onCancel}
+      />,
+    );
+
+    const cancelBtn = screen.getByRole("button", { name: "取消任务：卡住的后台任务" });
+    await act(async () => {
+      fireEvent.click(cancelBtn);
+    });
+    expect(screen.getByRole("alert")).toHaveTextContent("暂未能取消，请稍后重试");
+
+    await act(async () => {
+      fireEvent.click(cancelBtn);
+    });
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
 });
