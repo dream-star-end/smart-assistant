@@ -89,7 +89,7 @@ describe("DesktopDownloadLink 与 Landing / AuthGate 入口", () => {
 
   test("已在桌面壳内运行时静默隐藏下载入口", () => {
     Object.defineProperty(navigator, "userAgent", {
-      value: "Mozilla/5.0 Electron/43.0.0",
+      value: "Mozilla/5.0 Electron/43.0.0 ClarvyDesktop/0.5.2 (win32; x64)",
       configurable: true,
     });
     const spy = vi.spyOn(api, "getDesktopReleaseLatest").mockResolvedValue(RELEASE);

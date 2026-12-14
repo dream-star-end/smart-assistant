@@ -69,6 +69,8 @@ import {
   createMemoryIdentityStore,
   createSafeStorageIdentityStore,
   resolveIdentityDirectory,
+  localProfileDirectory,
+  restoreProfileIdentity,
 } from './identity.mjs'
 import {
   createHostSupervisor,
@@ -89,7 +91,7 @@ import {
 } from './approvalWindow.mjs'
 import { snapshotWorkspace } from './host/workspace/snapshot.mjs'
 import { createWorkspaceStore } from './host/workspace/workspaces.mjs'
-import { createLocalModeController, LocalMode } from './localMode.mjs'
+import { createLocalModeController, createLocalRouteIntent } from './localMode.mjs'
 import { createPowerEventBridge } from './powerEvents.mjs'
 import {
   IPC_CHANNELS,
@@ -490,9 +492,18 @@ function clarvyUserDataPath() {
   }
 }
 
+function identityRoot() {
+  return resolveIdentityDirectory({ userDataPath: app.getPath('userData'), env: process.env })
+}
+
+function localProfileRoot() {
+  return localProfileDirectory(identityRoot(), profileOriginRegistry.activeInstanceUid, activePublicOrigin())
+}
+
 function ensureWorkspaceStore() {
   if (workspaceStore) return workspaceStore
   workspaceStore = createWorkspaceStore({
+    filePath: path.join(localProfileRoot(), 'workspaces.json'),
     platform: process.platform,
     env: process.env,
     userDataPath: clarvyUserDataPath(),
@@ -501,7 +512,9 @@ function ensureWorkspaceStore() {
 }
 
 async function applyWorkspaceRoot(rootPath) {
-  const result = await ensureWorkspaceStore().setWorkspace(rootPath)
+  const store = ensureWorkspaceStore()
+  const result = await store.setWorkspace(rootPath)
+  if (store !== workspaceStore) return { ok: false, error: 'profile-changed' }
   if (result.ok) {
     hostSupervisor?.setWorkspace?.(result.roots || [])
     if (result.path) {
@@ -533,6 +546,7 @@ async function removeWorkspaceRoot(rootPath) {
     await rm(temporaryPath, { force: true }).catch(() => {})
     throw error
   }
+  if (store !== workspaceStore) return { ok: false, error: 'profile-changed' }
   workspaceStore = null
   ensureWorkspaceStore()
   hostSupervisor?.setWorkspace?.(nextRoots)
@@ -541,6 +555,11 @@ async function removeWorkspaceRoot(rootPath) {
 }
 let appIdentityStore = null
 let hostSupervisor = null
+let profileSwitching = false
+let identityReady = Promise.resolve()
+let restoringIdentity = false
+const localRouteIntent = createLocalRouteIntent()
+let routingError = false
 let tunnelState = 'offline'
 let hostStopStarted = false
 let appLogger = null
@@ -1081,6 +1100,8 @@ function shellStateSnapshot() {
       autoLaunch: desktopSettingsStore?.autoLaunch === true,
       closeToTray: desktopSettingsStore?.closeToTray === true,
       localModeEnabled: desktopSettingsStore?.localModeEnabled === true,
+      localConnected: tunnelState === 'registered' && lastGatewayState?.running === true &&
+        !lastGatewayState.degraded && !lastGatewayState.error && !lastHostError,
     },
     update: latestUpdateState,
     updateDownload: ensureUpdateDownloader().getState(),
@@ -1144,7 +1165,8 @@ function markProductFailed(kind = 'load-failed') {
     message:
       kind === 'offline' ? '网络连接不可用，请检查后重试。' : '产品页面暂时无法加载，请重试。',
   }
-  setShellMode('offline')
+  if (shellMode === 'settings') pushShellState()
+  else setShellMode('offline')
 }
 
 function focusShell() {
@@ -1255,8 +1277,14 @@ function showAboutDialog() {
 
 async function setAutoLaunchEnabled(enabled) {
   const value = enabled === true
-  await desktopSettingsStore?.setAutoLaunch(value)
-  applyAutoLaunchSetting(value)
+  const previous = desktopSettingsStore?.autoLaunch === true
+  if (!applyAutoLaunchSetting(value).applied) return { ok: false, error: 'not-applied' }
+  try {
+    await desktopSettingsStore?.setAutoLaunch(value)
+  } catch (error) {
+    applyAutoLaunchSetting(previous)
+    throw error
+  }
   installApplicationMenu()
   desktopTrayApi?.rebuild()
   pushShellState()
@@ -1464,22 +1492,24 @@ function installProductEvents(webContents, { appOrigin, isSmoke }) {
     })
   }
 
-  webContents.on('did-start-loading', markProductLoading)
+  const current = () => productWebContents === webContents && !webContents.isDestroyed()
+  webContents.on('did-start-loading', () => { if (current()) markProductLoading() })
   webContents.on('did-stop-loading', () => {
+    if (!current()) return
     productState.loading = false
     pushShellState()
   })
-  webContents.on('did-finish-load', markProductReady)
+  webContents.on('did-finish-load', () => { if (current()) markProductReady() })
   webContents.on('did-navigate', pushShellState)
   webContents.on('did-navigate-in-page', pushShellState)
   webContents.on('did-fail-load', (_event, errorCode, _description, validatedUrl, isMainFrame) => {
-    if (!isMainFrame || errorCode === -3) return
+    if (!current() || !isMainFrame || errorCode === -3) return
     if (isSmoke || isPinnedOrigin(validatedUrl, appOrigin)) {
       const offlineCodes = new Set([-2, -6, -7, -21, -105, -106, -109])
       markProductFailed(offlineCodes.has(errorCode) ? 'offline' : 'load-failed')
     }
   })
-  webContents.on('render-process-gone', () => markProductFailed('load-failed'))
+  webContents.on('render-process-gone', () => { if (current()) markProductFailed('load-failed') })
   webContents.on('before-input-event', (event, input) => {
     if (handleDesktopShortcut(input, desktopActions('product'))) event.preventDefault()
   })
@@ -1487,12 +1517,13 @@ function installProductEvents(webContents, { appOrigin, isSmoke }) {
 
 async function loadProductUrl(targetUrl, { throwOnFailure = false } = {}) {
   if (!productWebContents || productWebContents.isDestroyed()) return false
+  const target = productWebContents
   markProductLoading()
   try {
-    await productWebContents.loadURL(targetUrl)
+    await target.loadURL(targetUrl)
     return true
   } catch (error) {
-    if (!productState.error) markProductFailed('load-failed')
+    if (target === productWebContents && !productState.error && error?.code !== 'ERR_ABORTED') markProductFailed('load-failed')
     if (throwOnFailure) throw error
     return false
   }
@@ -1734,14 +1765,11 @@ const { runSmokeTest, writeSmokeFailureReport } = createSmokeRunner({
   shellStateSnapshot,
 })
 
-function createAppIdentityStore() {
+function createAppIdentityStore(directory = localProfileRoot()) {
   try {
     if (typeof safeStorage?.isEncryptionAvailable === 'function' && safeStorage.isEncryptionAvailable()) {
       return createSafeStorageIdentityStore({
-        directory: resolveIdentityDirectory({
-          userDataPath: app.getPath('userData'),
-          env: process.env,
-        }),
+        directory,
         safeStorage,
       })
     }
@@ -1791,6 +1819,7 @@ function flushPendingApprovalsToWindow() {
 }
 
 async function buildLocalHostStatusSnapshot() {
+  const owner = enrollmentController
   const base =
     typeof enrollmentController?.getStatus === 'function'
       ? enrollmentController.getStatus()
@@ -1801,6 +1830,7 @@ async function buildLocalHostStatusSnapshot() {
   } catch {
     workspaces = []
   }
+  if (owner !== enrollmentController) return null
   const activeProfile = activeProfileForShell()
   const pendingList = pendingApprovals.list()
   return {
@@ -1808,6 +1838,8 @@ async function buildLocalHostStatusSnapshot() {
     localMode: ensureLocalMode().mode,
     tunnelState,
     desiredLocal: ensureLocalMode().desired,
+    restoringIdentity,
+    routingError,
     pendingApprovals: pendingList.length,
     pendingApprovalsList: pendingList,
     workspaces,
@@ -1828,7 +1860,7 @@ async function pushLocalHostStatus() {
   if (!wc || wc.isDestroyed?.()) return
   try {
     const snapshot = await buildLocalHostStatusSnapshot()
-    if (!wc.isDestroyed?.()) {
+    if (snapshot && !wc.isDestroyed?.()) {
       wc.send(LOCAL_STATUS_CHANNEL, snapshot)
     }
   } catch {
@@ -1894,7 +1926,6 @@ function installEnrollment() {
   if (!appIdentityStore) appIdentityStore = createAppIdentityStore()
   enrollmentController = createEnrollmentController({
     origin: activePublicOrigin(),
-    getOrigin: () => activePublicOrigin(),
     platform: enrollPlatformName(process.platform),
     identityStore: appIdentityStore,
     openExternal: (targetUrl) => openExternal(targetUrl),
@@ -1903,32 +1934,53 @@ function installEnrollment() {
       ensureAppLogger().info(event, fields || {})
     },
   })
-  void Promise.resolve(appIdentityStore.load())
-    .then((existing) => {
-      if (existing) {
-        enrollmentController?.markExistingIdentity?.(existing)
-        void pushLocalHostStatus()
-      }
-    })
-    .catch(() => {})
+  const controller = enrollmentController
+  const store = appIdentityStore
+  const isCurrent = () => controller === enrollmentController
+  restoringIdentity = true
+  identityReady = restoreProfileIdentity({
+    store,
+    legacy: store.kind === 'encrypted-file' ? createAppIdentityStore(identityRoot()) : null,
+    isCurrent,
+    async listDevices() {
+      const origin = activePublicOrigin()
+      const token = await resolveCurrentAccessToken()
+      if (!isCurrent() || !token?.ok || !token.accessToken) return []
+      const fetch = createSessionCookieFetch(session.fromPartition(activeProductPartition()))
+      const res = await fetch(origin + '/api/desktop/devices', {
+        headers: { authorization: 'Bearer ' + token.accessToken },
+        signal: AbortSignal.timeout(8000),
+      })
+      return res.ok ? (await res.json()).devices : []
+    },
+  }).then(existing => {
+    if (existing && isCurrent()) controller.markExistingIdentity(existing)
+  }).catch(() => {
+    if (isCurrent()) lastHostError = { code: 'IDENTITY_READ', message: '暂时无法恢复配对，请检查登录和网络。' }
+  }).finally(() => {
+    if (isCurrent()) {
+      restoringIdentity = false
+      void pushLocalHostStatus()
+    }
+  })
+  const start = controller.start.bind(controller)
+  controller.start = async () => {
+    const restoring = restoringIdentity
+    await identityReady
+    if (!isCurrent()) throw new Error('服务器已切换，请重新打开本机工作区。')
+    if (restoring && controller.getStatus().hasIdentity) throw new Error('已恢复配对，请直接重新连接。')
+    return start()
+  }
   const originalCallback = enrollmentController.handleCallback.bind(enrollmentController)
   enrollmentController.handleCallback = async (parsed) => {
     const result = await originalCallback(parsed)
-    if (result?.ok && appIdentityStore) {
-      try {
-        const rec = await appIdentityStore.load()
-        if (rec) {
-          enrollmentController?.markExistingIdentity?.(rec)
-          if (!hostSupervisor && ensureLocalMode().desired) {
-            installLocalAgentHost()
-          }
-          await hostSupervisor?.sendEnrollResult(rec)
-        }
-      } catch (error) {
-        console.warn('[windows] host enroll-result failed:', error instanceof Error ? error.message : error)
-      }
-      if (ensureLocalMode().desired) {
-        void syncDesktopRoutingMode('desktop')
+    if (!isCurrent()) return { ok: false, reason: 'profile-changed' }
+    // Pairing was explicitly requested in the trusted local window. Reuse
+    // the normal start path (which loads the saved key), never double-spawn.
+    if (result?.ok) {
+      const connected = await toggleLocalMode(true)
+      if (!connected?.ok && isCurrent()) {
+        lastHostError = { code: 'LOCAL_START', message: connected?.message || '设备已配对，请重新连接。' }
       }
     }
     desktopTrayApi?.rebuild()
@@ -1940,7 +1992,8 @@ function installEnrollment() {
     enrollment: enrollmentController,
     audit: (entry) => ensureAppLogger().info(entry.event || 'ipc', entry),
     localMode: ensureLocalMode(),
-    onFallbackCloud: (reason) => handleFallbackCloud(reason),
+    onFallbackCloud: () => toggleLocalMode(false),
+    onConnectLocal: () => toggleLocalMode(true),
     getProductStatus: () => buildLocalHostStatusSnapshot(),
     workspace: {
       setWorkspace: (rootPath) => applyWorkspaceRoot(rootPath),
@@ -1952,6 +2005,7 @@ function installEnrollment() {
           title: '选择工作区',
           properties: ['openDirectory'],
         })
+        if (!isCurrent()) return { ok: false, error: 'profile-changed' }
         if (picked.canceled || !picked.filePaths?.[0]) {
           return { ok: false, error: 'cancelled' }
         }
@@ -1986,6 +2040,7 @@ async function loadClientBootstrapForActiveProfile() {
     clientVersion: version,
     fetchImpl: (url, init) => net.fetch(url, init),
   })
+  if (origin !== activePublicOrigin()) return { ok: false, error: 'profile-changed' }
   if (result.ok && result.data) {
     clientBootstrapState = result.data
     const activeId = profileOriginRegistry.activeProfileId
@@ -2093,6 +2148,7 @@ async function installDownloadedUpdate() {
 
 async function checkUpdatesQuietly({ openSettingsOnFinish = false } = {}) {
   const version = typeof app.getVersion === 'function' ? app.getVersion() : '0.5.0'
+  const instance = profileOriginRegistry.activeInstanceUid
   const result = await checkForDesktopUpdate({
     origin: activePublicOrigin(),
     currentVersion: version,
@@ -2102,6 +2158,7 @@ async function checkUpdatesQuietly({ openSettingsOnFinish = false } = {}) {
     hostUpdateRequired,
     fetchImpl: (url, init) => net.fetch(url, init),
   })
+  if (instance !== profileOriginRegistry.activeInstanceUid) return { ok: false, error: 'profile-changed' }
   latestUpdateState = result
   if (app.isReady?.()) installApplicationMenu()
   desktopTrayApi?.rebuild()
@@ -2113,19 +2170,24 @@ async function checkUpdatesQuietly({ openSettingsOnFinish = false } = {}) {
 }
 
 async function loadDesktopBootstrap() {
+  const instance = profileOriginRegistry.activeInstanceUid
+  let result
   try {
-    desktopBootstrapState = await loadDesktopHostConfig({
+    result = await loadDesktopHostConfig({
       publicOrigin: activePublicOrigin(),
+      cachePath: path.join(localProfileRoot(), 'bootstrap.json'),
       env: process.env,
       fetchImpl: (url, init) => net.fetch(url, init),
     })
   } catch (error) {
-    desktopBootstrapState = {
+    result = {
       ready: false,
       disabled: false,
       error: error instanceof Error ? error.message : String(error),
     }
   }
+  if (instance !== profileOriginRegistry.activeInstanceUid) return null
+  desktopBootstrapState = result
   if (desktopBootstrapState?.pinChanged) {
     applyHostFallback('pin_changed')
     ensureAppLogger().warn('bootstrap_pin_changed', { message: BOOTSTRAP_PIN_CHANGED_MESSAGE })
@@ -2160,7 +2222,9 @@ async function syncDesktopRoutingMode(mode) {
   if (mode !== 'desktop' && mode !== 'cloud') return { ok: false, error: 'invalid-mode' }
   try {
     const origin = activePublicOrigin()
+    const owner = enrollmentController
     const tokenResult = await resolveCurrentAccessToken()
+    if (!owner || owner !== enrollmentController) return { ok: false, error: 'profile-changed' }
     const productSession = session.fromPartition(activeProductPartition())
     const sessionFetch = createSessionCookieFetch(productSession)
     const headers = {
@@ -2174,7 +2238,15 @@ async function syncDesktopRoutingMode(mode) {
       method: 'POST',
       headers,
       body: JSON.stringify({ mode }),
+      signal: AbortSignal.timeout(8000),
     })
+    // A constant, non-privileged invalidation only. The product re-reads the
+    // authenticated device API; no device details are injected into the page.
+    const target = productWebContents
+    if (response.ok && owner === enrollmentController && target && !target.isDestroyed() &&
+        isPinnedOrigin(target.getURL(), origin)) {
+      void target.executeJavaScript("window.dispatchEvent(new Event('clarvy:devices-changed'))").catch(() => {})
+    }
     return { ok: response.ok, status: response.status }
   } catch (error) {
     ensureAppLogger().debug?.('routing_mode_sync_skipped', {
@@ -2185,9 +2257,31 @@ async function syncDesktopRoutingMode(mode) {
   }
 }
 
+// User requests can overlap a late tunnel registration. Apply in order, never
+// write a previous instance's choice to the new active profile.
+let routingTail = Promise.resolve()
+function syncRequestedRoute(mode, controller) {
+  const write = routingTail.then(async () => {
+    if (controller !== enrollmentController || !controller) return false
+    const result = await syncDesktopRoutingMode(mode)
+    if (controller !== enrollmentController) return false
+    routingError = !result.ok
+    void pushLocalHostStatus()
+    return result.ok
+  })
+  routingTail = write.catch(() => false)
+  return write
+}
+
 async function stopLocalAgentHost() {
   const sup = hostSupervisor
   hostSupervisor = null
+  localRouteIntent.cancel()
+  routingError = false
+  for (const item of pendingApprovals.list()) {
+    pendingApprovals.take(item.opId)
+    sup?.sendApprovalResult(item.opId, false)
+  }
   tunnelState = 'offline'
   lastGatewayState = null
   if (sup) {
@@ -2202,52 +2296,60 @@ async function stopLocalAgentHost() {
 }
 
 async function handleFallbackCloud(reason = 'user') {
-  const mode = ensureLocalMode()
-  const result = mode.fallbackCloud(reason)
+  const owner = enrollmentController
+  if (!owner || profileSwitching) return { ok: false, error: 'profile-changed' }
+  const result = ensureLocalMode().fallbackCloud(reason)
+  lastHostError = null
   await desktopSettingsStore?.setLocalModeEnabled(false)
+  if (owner !== enrollmentController) return { ok: false, error: 'profile-changed' }
   await stopLocalAgentHost()
-  void syncDesktopRoutingMode('cloud')
+  const synced = await syncRequestedRoute('cloud', owner)
   desktopTrayApi?.rebuild()
   pushShellState()
   void pushLocalHostStatus()
-  return result
+  return synced ? result : { ok: false, error: 'routing-failed' }
 }
 
+let localAction = null
 async function toggleLocalMode(enabled) {
-  const mode = ensureLocalMode()
-  if (enabled && desktopBootstrapState?.disabled === true) {
-    openLocalHostWindow()
-    return {
-      ok: false,
-      reason: desktopBootstrapState.disabledReason || 'bootstrap-disabled',
-      message: desktopBootstrapState.message,
+  if (profileSwitching || localAction) return { ok: false, error: 'busy' }
+  const owner = enrollmentController
+  localAction = owner
+  try {
+    if (!enabled) return await handleFallbackCloud()
+    await identityReady
+    if (!owner || owner !== enrollmentController) return { ok: false, error: 'profile-changed' }
+    if (!owner.getStatus().hasIdentity || desktopBootstrapState?.disabled) {
+      openLocalHostWindow()
+      return { ok: false, error: 'not-ready', message: desktopBootstrapState?.message }
     }
-  }
-  if (enabled) {
-    const result = mode.enableLocal()
-    if (!result.ok) {
-      ensureAppLogger().info('local_mode_blocked', { reason: result.reason })
-      desktopTrayApi?.rebuild()
-      return result
+    if (!desktopHostConfig().ready) await loadDesktopBootstrap()
+    if (owner !== enrollmentController || !desktopHostConfig().ready || desktopBootstrapState?.disabled) {
+      return { ok: false, error: 'not-ready', message: '暂时无法连接本机服务，请检查网络后重试。' }
     }
-    lastHostError = null
+    const result = ensureLocalMode().enableLocal()
+    if (!result.ok) return result
+    if (hostSupervisor) await stopLocalAgentHost()
+    if (owner !== enrollmentController) return { ok: false, error: 'profile-changed' }
     await desktopSettingsStore?.setLocalModeEnabled(true)
-    if (!hostSupervisor) installLocalAgentHost()
-    void syncDesktopRoutingMode('desktop')
+    if (owner !== enrollmentController) return { ok: false, error: 'profile-changed' }
+    lastHostError = null
+    routingError = false
+    localRouteIntent.request()
+    tunnelState = 'connecting'
+    installLocalAgentHost()
     openLocalHostWindow()
-  } else {
-    mode.disableLocal('user')
-    await desktopSettingsStore?.setLocalModeEnabled(false)
-    await stopLocalAgentHost()
-    void syncDesktopRoutingMode('cloud')
+    desktopTrayApi?.rebuild()
+    pushShellState()
+    void pushLocalHostStatus()
+    return { ok: true, mode: 'connecting' }
+  } finally {
+    localAction = null
   }
-  desktopTrayApi?.rebuild()
-  pushShellState()
-  void pushLocalHostStatus()
-  return { ok: true, mode: mode.mode }
 }
 
 function applyHostFallback(reason) {
+  localRouteIntent.cancel()
   if (reason === 'UPDATE_REQUIRED' || reason === 'update_required') {
     hostUpdateRequired = true
     void checkUpdatesQuietly()
@@ -2329,6 +2431,29 @@ async function switchProfile(profileId) {
   if (!profileOriginRegistry.hasProfile(profileId)) {
     return { ok: false, error: '未找到指定的服务器实例' }
   }
+  if (profileSwitching || localAction) return { ok: false, error: '正在切换，请稍候' }
+  profileSwitching = true
+  try {
+    return await activateProfile(profileId)
+  } finally {
+    profileSwitching = false
+  }
+}
+
+async function activateProfile(profileId) {
+  // Stop the old process before changing its origin. No pending approval,
+  // folder picker, credential or late callback can cross the boundary.
+  localHostIpcHandler = null
+  enrollmentController = null
+  if (isAlive(localHostWindow)) localHostWindow.destroy()
+  ensureLocalMode().disableLocal('profile-change')
+  await stopLocalAgentHost()
+  await desktopSettingsStore?.setLocalModeEnabled(false)
+  workspaceStore = null
+  appIdentityStore = null
+  lastHostError = null
+  desktopBootstrapState = null
+  localModeController = null
   profileOriginRegistry.setActive(profileId)
   await desktopSettingsStore?.setActiveProfileId(profileId)
   hostUpdateRequired = false
@@ -2337,21 +2462,9 @@ async function switchProfile(profileId) {
   lastNotifiedReadyFilePath = null
   await updateDownloader?.reset?.().catch(() => {})
 
-  const nextOrigin = activePublicOrigin()
-  enrollmentController?.setOrigin?.(nextOrigin)
-
   await swapProductViewForActiveProfile()
-
-  await Promise.allSettled([
-    loadClientBootstrapForActiveProfile(),
-    loadDesktopBootstrap(),
-  ])
-  if (hostSupervisor) {
-    hostSupervisor.setConfig({
-      publicOrigin: nextOrigin,
-      ...desktopHostConfig(),
-    })
-  }
+  await Promise.allSettled([loadClientBootstrapForActiveProfile(), loadDesktopBootstrap()])
+  installEnrollment()
   void checkUpdatesQuietly()
   desktopTrayApi?.rebuild()
   pushShellState()
@@ -2418,17 +2531,24 @@ async function removeCustomProfile(profileId) {
   if (profileId === 'prod' || !profileOriginRegistry.hasProfile(profileId)) {
     return { ok: false, error: '无法移除默认生产实例' }
   }
+  if (profileSwitching || localAction) return { ok: false, error: '正在切换，请稍候' }
+  const removed = profileOriginRegistry.list().find(item => item.id === profileId)
   const wasActive = profileOriginRegistry.activeProfileId === profileId
+  if (wasActive) {
+    const switched = await switchProfile('prod')
+    if (!switched.ok) return switched
+  }
   await profileOriginRegistry.unregisterProfile(profileId)
+  if (removed) {
+    // Only the profile-scoped copy; never delete the old unscoped file or any user directory.
+    const root = localProfileDirectory(identityRoot(), removed.instanceUid, removed.origin)
+    await createAppIdentityStore(root).revoke()
+  }
   profileMeta.delete(profileId)
   await desktopSettingsStore?.removeCustomProfile(profileId, {
     profileBindings: profileOriginRegistry.exportPersistedBindings(),
   })
-  if (wasActive) {
-    await switchProfile('prod')
-  } else {
-    pushShellState()
-  }
+  pushShellState()
   return { ok: true }
 }
 
@@ -2814,8 +2934,13 @@ if (!hasSingleInstanceLock) {
       })
       powerBridge.attachElectron({ powerMonitor, net })
       if (desktopSettingsStore?.localModeEnabled === true) {
-        ensureLocalMode().enableLocal({ force: true })
-        installLocalAgentHost()
+        const controller = enrollmentController
+        void identityReady.then(() => {
+          if (controller !== enrollmentController || !controller?.getStatus().hasIdentity ||
+              !desktopSettingsStore.localModeEnabled || !desktopHostConfig().ready || desktopBootstrapState?.disabled) return
+          ensureLocalMode().enableLocal({ force: true })
+          installLocalAgentHost()
+        })
       }
       const launchDeepLink = findOpenClaudeUrlInArgv(process.argv)
       if (launchDeepLink) applyDeepLink(launchDeepLink)
@@ -2844,6 +2969,7 @@ function installLocalAgentHost() {
   if (smokeTest || hostSupervisor) return hostSupervisor
   const wsStore = ensureWorkspaceStore()
   const handleHostError = (err) => {
+    if (hostSupervisor !== supervisor) return
     const normalized =
       err && typeof err === 'object'
         ? { code: String(err.code || 'HOST_ERROR'), message: String(err.message || err) }
@@ -2852,35 +2978,47 @@ function installLocalAgentHost() {
     ensureAppLogger().warn('host_error', { errCode: normalized.code, message: normalized.message })
     void pushLocalHostStatus()
   }
-  hostSupervisor = createHostSupervisor({
+  const requestRouteIfReady = () => {
+    if (ensureLocalMode().desired && localRouteIntent.takeIfReady(tunnelState, lastGatewayState)) {
+      void syncRequestedRoute('desktop', enrollmentController)
+    }
+  }
+  const identityStore = appIdentityStore
+  const supervisor = createHostSupervisor({
     utilityProcess,
     env: process.env,
     workspacesPath: wsStore.filePath,
     identityLoader: async () => {
       try {
-        return (await appIdentityStore?.load()) ?? null
+        return (await identityStore?.load()) ?? null
       } catch {
         return null
       }
     },
     config: desktopHostConfig(),
     onState: (state) => {
+      if (hostSupervisor !== supervisor) return
       tunnelState = state
       if (state === 'registered') lastHostError = null
-      if (state === 'offline' && ensureLocalMode().mode === LocalMode.LOCAL) {
-        applyHostFallback('tunnel_offline')
-      }
+      requestRouteIfReady()
       desktopTrayApi?.rebuild()
+      pushShellState()
       void pushLocalHostStatus()
     },
     onError: handleHostError,
     onHostError: handleHostError,
     onGatewayState: (gwState) => {
+      if (hostSupervisor !== supervisor) return
       lastGatewayState = gwState && typeof gwState === 'object' ? { ...gwState } : null
+      requestRouteIfReady()
+      pushShellState()
       void pushLocalHostStatus()
     },
-    onFallback: (info) => applyHostFallback(info?.reason || info?.code || 'host_unavailable'),
+    onFallback: (info) => {
+      if (hostSupervisor === supervisor) applyHostFallback(info?.reason || info?.code || 'host_unavailable')
+    },
     onApprovalRequest: (info) => {
+      if (hostSupervisor !== supervisor) return
       const payload = pendingApprovals.add(info)
       const win = ensureLocalHostWindow()
       if (payload && isAlive(win) && !win.webContents.isDestroyed?.()) {
@@ -2899,6 +3037,7 @@ function installLocalAgentHost() {
       ensureAppLogger().info('approval_request', { id: info?.id, kind: info?.kind })
     },
   })
+  hostSupervisor = supervisor
   void (async () => {
     const sup = hostSupervisor
     if (!sup) return
@@ -2909,6 +3048,7 @@ function installLocalAgentHost() {
       workspaceRoots = []
     }
     try {
+      if (hostSupervisor !== supervisor) return
       const publicOrigin = activePublicOrigin()
       const tokenResult = await resolveCurrentAccessToken()
       sup.setConfig({
@@ -2924,7 +3064,7 @@ function installLocalAgentHost() {
     if (workspaceRoots.length > 0) {
       sup.setWorkspace?.(workspaceRoots)
     }
-    await sup.start()
+    if (hostSupervisor === supervisor) await sup.start()
   })().catch((error) => {
     handleHostError({ code: 'HOST_START_FAILED', message: error instanceof Error ? error.message : String(error) })
   })

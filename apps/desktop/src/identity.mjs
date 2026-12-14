@@ -1,5 +1,6 @@
 import * as defaultFs from 'node:fs/promises'
 import os from 'node:os'
+import { createHash } from 'node:crypto'
 import path from 'node:path'
 
 export const IDENTITY_FILE_NAME = 'identity.enc'
@@ -103,6 +104,29 @@ export function normalizeIdentityRecord(input) {
     device_key,
     device_credential,
   }
+}
+
+/** Device keys, trust cache and granted folders have the same lifetime as
+ * the registered instance, not its editable label or its hostname alone. */
+export function localProfileDirectory(root, instanceUid, origin) {
+  if (!root || !instanceUid || !origin) throw new TypeError('missing local profile binding')
+  const binding = JSON.stringify([instanceUid, new URL(origin).origin])
+  return path.join(root, 'profiles', createHash('sha256').update(binding).digest('hex'))
+}
+
+/** Older builds had one unscoped key. Prove ownership with the authenticated
+ * device list before copying it. Never send the old key or inherit its folders. */
+export async function restoreProfileIdentity({ store, legacy, listDevices, isCurrent }) {
+  const current = await store.load()
+  if (current || !legacy || !isCurrent()) return current
+  const candidate = await legacy.load()
+  if (!candidate?.deviceId || !isCurrent()) return null
+  const devices = await listDevices()
+  if (!Array.isArray(devices) || !devices.some(d => d.id === candidate.deviceId) || !isCurrent()) return null
+  const newer = await store.load()
+  if (newer || !isCurrent()) return newer
+  await store.save(candidate)
+  return candidate
 }
 
 export function createMemoryIdentityStore() {

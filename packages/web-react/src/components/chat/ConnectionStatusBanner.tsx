@@ -42,7 +42,7 @@ export function ConnectionStatusBanner({
   const handleBuiltinSwitchToCloud = useCallback(async () => {
     if (!auth || envSwitching) return;
     try {
-      await switchExecutionEnv("cloud");
+      if (!(await switchExecutionEnv("cloud"))) return;
       onRetryConnect?.();
       toast("已切回云端容器，正在重连，稍候即可继续对话", "success");
     } catch (err) {

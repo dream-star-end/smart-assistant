@@ -1,4 +1,6 @@
 import type {AuthorizeSwitch} from './useModelSwitchCost';
+import { useDesktopExecutionEnv } from "./useDesktopExecutionEnv";
+import { isModelIdRemotePool } from "../lib/modelExecutionEnv";
 import {mintMsgId} from '../lib/chat/model';
 import { isAssistantPrimarySessionId } from "@openclaude/protocol/browser";
 import { formatMessageReplyPrompt } from "@openclaude/protocol/messageReplyTypes";
@@ -185,6 +187,7 @@ export function useComposerSend({
   toast,
   user,
 }: ComposerSendInput) {
+  const { executionEnv, switching, awaitingConfirmation } = useDesktopExecutionEnv(demo ? null : auth);
   const userRef = useRef(user);
   userRef.current = user;
   const sessionsRef = useRef(sessions);
@@ -215,6 +218,18 @@ export function useComposerSend({
       roundtableHandoff?: RoundtableHandoffPayload,
     ) => {
       if (canSendInMode && !canSendInMode(target?.sessionId ?? activeId ?? draftSessionId)) return false;
+      if (switching) {
+        toast("正在切换执行环境，请稍后再发送。", "info");
+        return false;
+      }
+      if (awaitingConfirmation) {
+        toast("执行环境尚未确认。请在输入框旁重新检查，或选择云端容器。", "info");
+        return false;
+      }
+      if (executionEnv === "desktop" && !isModelIdRemotePool(modelId, models)) {
+        toast("当前模型不能在本机使用。请选择远程服务池模型，或切回云端容器。", "info");
+        return false;
+      }
       setChatError(null);
       const collabSlash = !assistantMode && !imageEdit ? parseCollabSlashCommand(text) : null;
       if (collabSlash && !collabSlash.restText && !media?.length) {
@@ -615,7 +630,7 @@ export function useComposerSend({
     // teamMode 不再入依赖:自 08326136f 起 send 只从 collabUi/collabMode 取模式(sendCollabFields),
     // 不读 teamMode 本身(OCV5-376)。user / sessions 经 ref 读取以稳定 send 与下游 cardCallbacks 引用。
     [
-      assistantMode, canSendInMode, activeExpertTeam, activeId, authorizeSwitch, draftSessionId, stopPreparing, auth, demo,
+      executionEnv, switching, awaitingConfirmation, assistantMode, canSendInMode, activeExpertTeam, activeId, authorizeSwitch, draftSessionId, stopPreparing, auth, demo,
       agent, modelId, swarmMode, swarmAllowCrossFamily, models, preferenceEffort, persistCollab, sessionEffort,
       contextTier, serviceTier, collabUi, collabAsDefault, setSessions, setActiveId,
       applyCollabDoc, promoteDraftCollab, queueModelPatch, toast, setDraftProject,

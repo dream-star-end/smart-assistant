@@ -146,7 +146,7 @@ export async function makeDesktopEnsureAttached(
  * Production composition root selector for **userChatBridge** (and other
  * surfaces that are allowed to prefer a live desktop tunnel).
  *
- * assembled + active desktop row → desktop (registry miss is desktop_offline,
+ * Explicit desktop surface + assembled + active desktop row → desktop (registry miss is desktop_offline,
  * never silent docker provision). Otherwise the caller-supplied docker ensure
  * (must be the existing sharedEnsureRunning instance).
  *
@@ -158,9 +158,13 @@ export function makeDesktopOrDockerResolver(
   desktopLookup: (uid: bigint) => Promise<DesktopAttachedEndpoint | null> = makeDesktopEnsureAttached,
 ): ResolveContainerEndpoint {
   const desktopEnsure = makeUidSingleflight(desktopLookup);
-  return async (uid) => {
-    const desktop = await desktopEnsure(uid);
-    if (desktop) return desktop;
+  return async (uid, surface) => {
+    // Decide before joining the per-uid desktop flight: a laptop going offline
+    // must not block the same account's browser, mobile or recovery peers.
+    if (surface === "desktop") {
+      const desktop = await desktopEnsure(uid);
+      if (desktop) return desktop;
+    }
     if (dockerEnsure) return dockerEnsure(uid);
     throw new ContainerUnreadyError(5, "supervisor_not_wired");
   };

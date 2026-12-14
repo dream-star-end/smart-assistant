@@ -165,7 +165,7 @@ function PairedDesktopEnvOption({
         )}
         {!killSwitch && hasDevice && !online && (
           <p className="mt-1 text-caption leading-relaxed text-warning">
-            当前设备离线，请确认桌面端正在运行。
+            设备离线，请先恢复连接，或使用云端容器。
           </p>
         )}
       </div>
@@ -250,6 +250,7 @@ function ExecutionEnvTriggerButton({
   open,
   disabled,
   switching,
+  unconfirmed,
   title,
   className,
 }: {
@@ -258,6 +259,7 @@ function ExecutionEnvTriggerButton({
   open: boolean;
   disabled: boolean;
   switching: boolean;
+  unconfirmed: boolean;
   title: string;
   className?: string;
 }) {
@@ -267,7 +269,7 @@ function ExecutionEnvTriggerButton({
         type="button"
         data-product-control
         data-testid="execution-env-trigger"
-        data-execution-env={activeMode}
+        data-execution-env={unconfirmed ? "unknown" : activeMode}
         aria-label="切换执行环境"
         aria-expanded={open}
         title={title}
@@ -296,7 +298,7 @@ function ExecutionEnvTriggerButton({
         ) : (
           <Cloud size={13.5} strokeWidth={1.8} className="shrink-0 text-muted" aria-hidden />
         )}
-        <span className="whitespace-nowrap">{activeMode === "desktop" ? "本机桌面" : "云端容器"}</span>
+        <span className="whitespace-nowrap">{unconfirmed ? "待确认" : activeMode === "desktop" ? "本机桌面" : "云端容器"}</span>
         <ChevronDown
           size={12.5}
           strokeWidth={1.8}
@@ -310,7 +312,7 @@ function ExecutionEnvTriggerButton({
 
 /**
  * 输入区执行环境切换器（本机桌面 vs 云端容器）：
- * - 桌面端内始终可见；网页端仅在已配对桌面设备且开启本地模式时可见；
+ * - 仅桌面壳内可见；网页与移动端不查询或继承设备的运行模式；
  * - 视觉与输入坞 ModelSelector 胶囊齐高、精致克制、深浅色一致；
  * - 浮层复用设计系统 Popover（z-[var(--z-popover-portal)] + Esc / 键盘方向键无障碍）。
  */
@@ -328,6 +330,8 @@ export function ExecutionEnvSwitch({
     devices,
     onlineDevice,
     localModeAvailable,
+    loadFailed,
+    loaded,
     killSwitch,
     switching,
     refresh,
@@ -338,11 +342,11 @@ export function ExecutionEnvSwitch({
   const desktopOptionRef = useRef<HTMLButtonElement | null>(null);
   const cloudOptionRef = useRef<HTMLButtonElement | null>(null);
 
-  if (!auth || (!isDesktopApp && !(localModeAvailable && devices.length > 0))) return null;
+  if (!auth || !isDesktopApp) return null;
 
   const hasDevice = devices.length > 0;
   const deviceName = (onlineDevice ?? devices[0])?.public_name?.trim() || "当前电脑";
-  const desktopSelectable = hasDevice && !killSwitch;
+  const desktopSelectable = Boolean(onlineDevice && localModeAvailable && !killSwitch && !loadFailed);
   const triggerTitle =
     activeMode === "desktop"
       ? `本机桌面（${deviceName} · ${onlineDevice ? "在线" : "离线"}）`
@@ -350,12 +354,12 @@ export function ExecutionEnvSwitch({
 
   const handleOpenChange = (nextOpen: boolean) => {
     setOpen(nextOpen);
-    if (nextOpen) void refresh({ force: false, silent: true });
+    if (nextOpen) void refresh({ force: true, silent: true });
   };
 
   const handleSelect = async (next: ExecutionEnv) => {
     if (disabled || switching || (next === "desktop" && !desktopSelectable)) return;
-    if (next === activeMode) {
+    if (next === activeMode && loaded && !loadFailed) {
       setOpen(false);
       return;
     }
@@ -388,7 +392,8 @@ export function ExecutionEnvSwitch({
         open={open}
         disabled={disabled}
         switching={switching}
-        title={triggerTitle}
+        unconfirmed={!loaded || loadFailed}
+        title={!loaded || loadFailed ? "执行环境待确认" : triggerTitle}
         className={className}
       />
 
@@ -404,7 +409,12 @@ export function ExecutionEnvSwitch({
           执行环境
         </div>
         <div role="radiogroup" aria-label="选择执行环境" className="flex flex-col gap-1">
-          {!hasDevice && isDesktopApp ? (
+          {loadFailed || !loaded || (!localModeAvailable && !killSwitch) ? (
+            <div className="space-y-2 px-2.5 py-2 text-meta text-muted" role="status">
+              <p>{loadFailed ? "暂时无法获取设备状态" : loaded ? "当前服务未开放本机执行" : "正在检查设备…"}</p>
+              {loadFailed && <Button size="sm" variant="secondary" onClick={() => void refresh()}>重新检查</Button>}
+            </div>
+          ) : !hasDevice ? (
             <UnpairedDesktopEnvCard
               killSwitch={killSwitch}
               onEnableLocalHost={() => {
@@ -425,9 +435,15 @@ export function ExecutionEnvSwitch({
               onKeyDown={(e) => handleRadioKeyDown(e, "desktop")}
             />
           )}
+          {hasDevice && !onlineDevice && !killSwitch && !loadFailed && (
+            <Button type="button" size="sm" variant="secondary" className="mx-2 mb-1"
+              onClick={() => { setOpen(false); triggerDesktopShellAction("local-host"); }}>
+              打开本机工作区，检查连接
+            </Button>
+          )}
           <CloudEnvOption
             optionRef={cloudOptionRef}
-            selected={activeMode === "cloud"}
+            selected={loaded && !loadFailed && activeMode === "cloud"}
             disabled={switching}
             onSelect={() => void handleSelect("cloud")}
             onKeyDown={(e) => handleRadioKeyDown(e, "cloud")}

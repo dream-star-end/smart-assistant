@@ -1,5 +1,5 @@
 import { ExternalLink, Mail, RefreshCw, Server } from "lucide-react";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useClientEnv } from "../hooks/useClientEnv";
 import type { Theme } from "../hooks/useTheme";
 import { triggerDesktopShellAction } from "../lib/desktopClientEnv";
@@ -27,21 +27,32 @@ export function DesktopAuthScreen({
   onRetrySession,
 }: DesktopAuthScreenProps) {
   const env = useClientEnv();
-  const [waiting, setWaiting] = useState(false);
+  const [attempt, setAttempt] = useState(0);
   const [triggerError, setTriggerError] = useState<string | null>(null);
 
   const host =
     typeof location !== "undefined" && location.host ? location.host : "claudeai.chat";
   const versionLabel = env.desktopVersion ? `v${env.desktopVersion}` : "桌面端";
 
+  useEffect(() => {
+    if (!attempt) return;
+    // Match the native loopback window. Dismissing the screen is not revocation.
+    const timer = window.setTimeout(() => {
+      setAttempt(0);
+      setTriggerError("还没收到浏览器确认。请重新登录，或改用邮箱密码。");
+    }, 5 * 60_000);
+    return () => window.clearTimeout(timer);
+  }, [attempt]);
+
   function startBrowserLogin() {
     setTriggerError(null);
     const triggered = triggerDesktopShellAction("browser-login");
     if (!triggered) {
+      setAttempt(0);
       setTriggerError("未能唤起系统浏览器，请重试或改用邮箱密码登录。");
       return;
     }
-    setWaiting(true);
+    setAttempt(n => n + 1);
   }
 
   function openServerSettings() {
@@ -76,9 +87,9 @@ export function DesktopAuthScreen({
         <div className="relative w-full max-w-[400px]">
           <div className="mb-7 flex flex-col items-center text-center">
             <BrandMark className="mb-4 size-12" fontSize="text-2xl" />
-            <h1 className="text-xl font-semibold tracking-tight text-fg">登录从简</h1>
+            <h1 className="text-title font-semibold tracking-tight text-fg">登录从简</h1>
             <p className="mt-1.5 text-body leading-relaxed text-muted">
-              通过系统浏览器完成安全授权，即可同步云端与本地工作区
+              登录后继续你的对话。本机文件需单独授权。
             </p>
           </div>
 
@@ -106,7 +117,7 @@ export function DesktopAuthScreen({
               </Alert>
             )}
 
-            {waiting ? (
+            {attempt > 0 ? (
               <div
                 data-testid="desktop-browser-login-waiting"
                 role="status"
@@ -138,12 +149,12 @@ export function DesktopAuthScreen({
                     variant="ghost"
                     data-testid="desktop-cancel-browser-login-btn"
                     onClick={() => {
-                      setWaiting(false);
+                      setAttempt(0);
                       setTriggerError(null);
                     }}
                     className="rounded-xl text-muted hover:text-fg"
                   >
-                    取消
+                    返回登录
                   </Button>
                 </div>
               </div>
@@ -160,7 +171,7 @@ export function DesktopAuthScreen({
                   在浏览器中登录
                 </Button>
                 <p className="text-center text-caption text-faint">
-                  独立 PKCE 安全授权 · 不会影响浏览器现有登录态
+                  在浏览器中确认账号后，会自动回到这里。
                 </p>
               </div>
             )}

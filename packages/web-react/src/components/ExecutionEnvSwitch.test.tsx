@@ -56,25 +56,18 @@ afterEach(() => {
 });
 
 describe("ExecutionEnvSwitch", () => {
-  it("网页端未配对桌面设备时隐藏，配对后展示「本机桌面」+ 在线绿点并可切换到云端容器", async () => {
-    Object.defineProperty(navigator, "userAgent", {
-      value: "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) Chrome/136.0.0.0",
-      configurable: true,
-    });
-    vi.spyOn(api, "getDesktopDevices").mockResolvedValueOnce({
-      local_mode_available: true,
-      kill_switch: false,
-      active_routing_mode: "cloud",
-      devices: [],
-    });
-
-    const { unmount } = renderWithToast(<ExecutionEnvSwitch auth={auth} models={MODELS} />);
-    await waitFor(() => expect(api.getDesktopDevices).toHaveBeenCalledTimes(1));
+  it("网页聊天即使账号已配对也不读设备或展示切换器", async () => {
+    const read = vi.spyOn(api, "getDesktopDevices").mockResolvedValue(PAIRED_DESKTOP_DEVICES);
+    renderWithToast(<ExecutionEnvSwitch auth={auth} models={MODELS} />);
+    expect(read).not.toHaveBeenCalled();
     expect(screen.queryByTestId("execution-env-trigger")).toBeNull();
-    unmount();
+  });
 
-    resetDesktopExecutionEnvStoreForTest();
-    vi.spyOn(api, "getDesktopDevices").mockResolvedValueOnce(PAIRED_DESKTOP_DEVICES);
+  it("桌面端配对后展示设备与在线状态，可切换至云端", async () => {
+    Object.defineProperty(navigator, "userAgent", {
+      value: "Electron/43.0.0 ClarvyDesktop/0.5.2 (darwin; arm64)", configurable: true,
+    });
+    vi.spyOn(api, "getDesktopDevices").mockResolvedValue(PAIRED_DESKTOP_DEVICES);
     const setModeSpy = vi
       .spyOn(api, "setDesktopRoutingMode")
       .mockResolvedValue({ ok: true, mode: "cloud", has_device: true, device_id: "dev-1" });
@@ -116,6 +109,40 @@ describe("ExecutionEnvSwitch", () => {
     }
   });
 
+  it("状态获取失败时不假定云端，显式切云并收到确认后才显示云端", async () => {
+    Object.defineProperty(navigator, "userAgent", { value: "ClarvyDesktop/0.5.2", configurable: true });
+    vi.spyOn(api, "getDesktopDevices").mockRejectedValue(new Error("offline"));
+    const switchMode = vi.spyOn(api, "setDesktopRoutingMode")
+      .mockResolvedValue({ ok: true, mode: "cloud", has_device: false });
+    renderWithToast(<ExecutionEnvSwitch auth={auth} models={MODELS} />);
+    const trigger = await screen.findByTestId("execution-env-trigger");
+    fireEvent.click(trigger);
+    await screen.findByText("暂时无法获取设备状态");
+    expect(trigger).toHaveTextContent("待确认");
+    const cloud = screen.getByTestId("execution-env-option-cloud");
+    expect(cloud).toHaveAttribute("aria-checked", "false");
+    fireEvent.click(cloud);
+    await waitFor(() => expect(trigger).toHaveTextContent("云端容器"));
+    expect(switchMode).toHaveBeenCalledWith(auth, "cloud");
+  });
+
+  it("late device refresh must not undo an explicit switch", async () => {
+    Object.defineProperty(navigator, "userAgent", { value: "ClarvyDesktop/0.5.2", configurable: true });
+    let release!: (value: DesktopDevicesResponse) => void;
+    const slow = new Promise<DesktopDevicesResponse>(resolve => { release = resolve; });
+    vi.spyOn(api, "getDesktopDevices").mockResolvedValueOnce(PAIRED_DESKTOP_DEVICES).mockReturnValueOnce(slow);
+    vi.spyOn(api, "setDesktopRoutingMode").mockResolvedValue({ ok: true, mode: "cloud", has_device: true });
+    renderWithToast(<ExecutionEnvSwitch auth={auth} models={MODELS} />);
+    const trigger = await screen.findByTestId("execution-env-trigger");
+    await waitFor(() => expect(trigger).toHaveAttribute("data-execution-env", "desktop"));
+    fireEvent.click(trigger);
+    fireEvent.click(await screen.findByTestId("execution-env-option-cloud"));
+    await waitFor(() => expect(trigger).toHaveAttribute("data-execution-env", "cloud"));
+    release(PAIRED_DESKTOP_DEVICES);
+    await slow;
+    expect(trigger).toHaveAttribute("data-execution-env", "cloud");
+  });
+
   it("桌面端内尚未配对设备时始终可见，浮层提供「启用本机执行环境」一键触发 local-host", async () => {
     Object.defineProperty(navigator, "userAgent", {
       value: "Mozilla/5.0 Electron/43.0.0 ClarvyDesktop/0.5.0 (win32; x64)",
@@ -143,21 +170,24 @@ describe("ExecutionEnvSwitch", () => {
 
   it("设备离线时展示离线琥珀点，killSwitch 开启时禁用本机选项并展示维护说明，Esc 关闭浮层", async () => {
     Object.defineProperty(navigator, "userAgent", {
-      value: "Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/136.0.0.0",
+      value: "Electron/43.0.0 ClarvyDesktop/0.5.2 (win32; x64)",
       configurable: true,
     });
-    vi.spyOn(api, "getDesktopDevices").mockResolvedValueOnce({
+    vi.spyOn(api, "getDesktopDevices").mockResolvedValue({
       ...PAIRED_DESKTOP_DEVICES,
       devices: [{ ...PAIRED_DESKTOP_DEVICES.devices[0]!, online: false }],
     });
 
     const { unmount } = renderWithToast(<ExecutionEnvSwitch auth={auth} models={MODELS} />);
-    await screen.findByTestId("execution-env-trigger");
+    const offline = await screen.findByTestId("execution-env-trigger");
+    fireEvent.click(offline);
+    expect(await screen.findByTestId("execution-env-option-desktop")).toBeDisabled();
+    expect(screen.getByRole("button", { name: /检查连接/ })).toBeEnabled();
     expect(screen.getByTestId("execution-env-status-dot")).toHaveAttribute("data-online", "false");
     unmount();
 
     resetDesktopExecutionEnvStoreForTest();
-    vi.spyOn(api, "getDesktopDevices").mockResolvedValueOnce({
+    vi.spyOn(api, "getDesktopDevices").mockResolvedValue({
       ...PAIRED_DESKTOP_DEVICES,
       kill_switch: true,
       active_routing_mode: "desktop",

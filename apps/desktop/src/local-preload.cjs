@@ -7,6 +7,7 @@ const LOCAL_STATUS_CHANNEL = 'clarvy:local-status'
 const COMMAND_TYPES = new Set([
   'approve-op',
   'choose-workspace',
+  'connect-local',
   'deny-op',
   'fallback-cloud',
   'get-status',

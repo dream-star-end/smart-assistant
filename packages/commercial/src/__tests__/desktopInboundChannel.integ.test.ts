@@ -170,7 +170,7 @@ describe("desktop inbound channel production composition", () => {
       const port = (httpServer.address() as AddressInfo).port;
       const issued = await signAccess({ sub: String(uid), role: "user" }, JWT);
       const ws = new WebSocket(
-        `ws://127.0.0.1:${port}/ws/user-chat-bridge`,
+        `ws://127.0.0.1:${port}/ws/user-chat-bridge?surface=desktop`,
         ["bearer", issued.token],
       );
       const closeInfo = await new Promise<{ code: number; reason: string }>((resolve, reject) => {
