@@ -15,6 +15,7 @@ import {
   type RemoteToolHostOptions,
   buildToolHostChildEnv,
   computeStandbyEnvOverrides,
+  observeSupervisorExit,
   verifyStoppedProofFileAsync,
 } from './remoteToolHost.js'
 import { privateDirAsync, syncDirAsync } from './remoteToolPrimitives.js'
@@ -112,7 +113,7 @@ interface StandbySlot {
   state: 'warming' | 'ready' | 'failed' | 'disposed'
   claimed: boolean
   child?: ChildProcessWithoutNullStreams
-  exited?: Promise<{ code: number | null; signal: NodeJS.Signals | null }>
+  exited?: PreboundStandbyToolHost['exited']
   leftoverStdout: string
   detachIdleWatchers?: () => void
   readonly readyPromise: Promise<boolean>
@@ -273,13 +274,11 @@ export class StandbyRemoteToolHostPool {
         {
           env: slot.standbyEnv,
           detached: true,
-          stdio: ['pipe', 'pipe', 'pipe'],
+          stdio: ['pipe', 'pipe', 'pipe', 'pipe'],
         },
       )
       slot.child = child
-      slot.exited = new Promise((resolve) =>
-        child.once('exit', (code, signal) => resolve({ code, signal })),
-      )
+      slot.exited = observeSupervisorExit(child, slot.lifecycleId)
       child.stderr.resume()
       if (this.disposed || this.slot !== slot || slot.claimed) {
         await stopUnclaimedSlot(slot)
@@ -498,7 +497,8 @@ export class StandbyRemoteToolHostPool {
           }
         } catch (err) {
           void err
-          await host.close().catch((closeErr) => void closeErr)
+          // Cold fallback is allowed only after the bound tree is proven stopped.
+          await host.close()
           await rm(standbySlot.root, { recursive: true, force: true }).catch((rmErr) => void rmErr)
         }
       } else {

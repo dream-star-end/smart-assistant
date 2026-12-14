@@ -931,6 +931,7 @@ test('404 / non-SSE server triggers RemoteStreamUnsupportedError and gracefully 
 test('Warm continuation reuses admitted session, ToolHost, catalog, and preheatTools; invalidates on toolset change', async (t) => {
   const h = await createLiveRelayHarness(t)
   let oldHostUnproven = false
+  let deadHost = 0
   let hostCreateCount = 0
   let hostToolsCount = 0
 
@@ -949,7 +950,9 @@ test('Warm continuation reuses admitted session, ToolHost, catalog, and preheatT
     }),
     hostFactory: () => {
       hostCreateCount += 1
+      const number = hostCreateCount
       return {
+        get closed() { return number === deadHost },
         async tools() {
           hostToolsCount += 1
           return [
@@ -1043,6 +1046,24 @@ test('Warm continuation reuses admitted session, ToolHost, catalog, and preheatT
   assert.equal(res4.kind, 'settled')
   assert.equal(hostCreateCount, 2, 'toolset change must invalidate and rebuild ToolHost')
   assert.equal(hostToolsCount, 2)
+
+  // OCV5-1287: a dead idle host cannot be reused, even with an identical catalog.
+  deadHost = 2
+  assert.equal(lane.toolCatalogWarm, false)
+  const res5 = await runTurn(5, 'xhigh')
+  assert.equal(res5.kind, 'settled')
+  assert.equal(hostCreateCount, 3)
+  assert.equal(h.encodedCommands.filter((c) => c.kind === 'newTurn').length, 5)
+  deadHost = 3
+  await Promise.all([lane.preheatTools({ supportsVision: true }), lane.preheatTools({ supportsVision: true })])
+  assert.equal(hostCreateCount, 4, 'concurrent recovery must join a single replacement')
+  oldHostUnproven = true
+  await assert.rejects(lane.detachForSameBackendReplacement(lane.backend), /CC5_TOOLHOST_STOP_UNKNOWN/)
+  assert.equal(await lane.preheatTools({ supportsVision: true }), false, 'retired lane stays sealed')
+  assert.equal(hostCreateCount, 4)
+  oldHostUnproven = false
+  await lane.detachForSameBackendReplacement(lane.backend)
+  assert.equal(lane.stopped, true)
 
   // 6. Pure cache helpers & non-destructive preheat guard
   const fpA = computeLaneToolCatalogFingerprint({

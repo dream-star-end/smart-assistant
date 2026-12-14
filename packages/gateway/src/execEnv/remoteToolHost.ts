@@ -68,11 +68,45 @@ const BLOCKED_ENV_OVERRIDE_KEYS: ReadonlySet<string> = new Set([
   'DYLD_INSERT_LIBRARIES',
 ])
 
+interface SupervisorExit {
+  readonly code: number | null
+  readonly signal: NodeJS.Signals | null
+  readonly witnessed?: boolean
+}
+
+/** Subscribe at spawn (also for standby). Never treat EOF or a disk file alone
+ * as authority after an abnormal exit. The independent reaper owns fd 3 until
+ * it has reached ECHILD and durably published this exact lifecycle's proof. */
+export function observeSupervisorExit(
+  child: ChildProcessWithoutNullStreams,
+  lifecycleId: string,
+): Promise<SupervisorExit> {
+  const expected = Buffer.from(`${child.pid}:${lifecycleId}`)
+  const witness = new Promise<boolean>((resolve) => {
+    const stream = child.stdio[3]
+    if (!stream || !('read' in stream)) return resolve(false)
+    let offset = 0
+    stream.on('data', (chunk: Buffer) => {
+      if (!expected.subarray(offset, offset + chunk.length).equals(chunk)) resolve(false)
+      offset += chunk.length
+    })
+    stream.once('end', () => resolve(offset === expected.length))
+    stream.once('error', () => resolve(false))
+    stream.once('close', () => resolve(false))
+  })
+  return new Promise((resolve) => {
+    child.once('exit', (code, signal) => {
+      if (code === 0 && !signal) resolve({ code, signal })
+      else void witness.then((witnessed) => resolve({ code, signal, witnessed }))
+    })
+  })
+}
+
 export interface PreboundStandbyToolHost {
   readonly root: string
   readonly lifecycleId: string
   readonly child: ChildProcessWithoutNullStreams
-  readonly exited: Promise<{ code: number | null; signal: NodeJS.Signals | null }>
+  readonly exited: Promise<SupervisorExit>
   readonly standbyEnv: NodeJS.ProcessEnv
   readonly leftoverStdout?: string
 }
@@ -200,7 +234,7 @@ export async function verifyStoppedProofFileAsync(
 
 export class RemoteToolHost {
   private child?: ChildProcessWithoutNullStreams
-  private exited?: Promise<{ code: number | null; signal: NodeJS.Signals | null }>
+  private exited?: Promise<SupervisorExit>
   private readonly pending = new Map<number, PendingRpcRequest>()
   private readonly rpcIdByToolUseId = new Map<string, number>()
   private readonly cancelledIds = new Set<number>()
@@ -223,6 +257,12 @@ export class RemoteToolHost {
     options?: RemoteToolHostOptions,
   ) {
     this.maxResultBytes = options?.maxResultBytes ?? CC5_TOOL_RESULT_MAX_BYTES
+    // Claim custody before the first asynchronous profile write. If binding
+    // fails, close() must still drain this exact prewarmed tree.
+    if (options?.standby) {
+      this.child = options.standby.child
+      this.exited = options.standby.exited
+    }
     this.ready = this.startAndLoad(profile, environment, options)
     void this.ready.catch(() => this.fail())
   }
@@ -238,8 +278,6 @@ export class RemoteToolHost {
     const effectiveEnv = buildEffectiveEnv(environment, options)
     if (options?.standby) {
       const standby = options.standby
-      this.child = standby.child
-      this.exited = standby.exited
       this.attachChildStreams(standby.child, standby.leftoverStdout ?? '')
       if (standby.child.exitCode !== null || standby.child.signalCode !== null) {
         throw new Error('CC5_TOOLHOST_STANDBY_EXITED')
@@ -271,13 +309,11 @@ export class RemoteToolHost {
       {
         env: effectiveEnv,
         detached: true,
-        stdio: ['pipe', 'pipe', 'pipe'],
+        stdio: ['pipe', 'pipe', 'pipe', 'pipe'],
       },
     )
     this.child = child
-    this.exited = new Promise((resolve) =>
-      child.once('exit', (code, signal) => resolve({ code, signal })),
-    )
+    this.exited = observeSupervisorExit(child, this.lifecycleId)
     this.attachChildStreams(child)
     await this.load(child)
   }
@@ -503,6 +539,10 @@ export class RemoteToolHost {
     return this.ready
   }
 
+  get closed(): boolean {
+    return this.closing || this.child?.exitCode != null || this.child?.signalCode != null
+  }
+
   async tools(): Promise<Cc5HostTool[]> {
     await this.ready
     return structuredClone(this.toolList!)
@@ -557,7 +597,9 @@ export class RemoteToolHost {
           timer = setTimeout(() => reject(new Error('CC5_TOOLHOST_STOP_UNKNOWN')), STOP_PROOF_TIMEOUT_MS)
         }),
       ]).finally(() => clearTimeout(timer))
-      if (status.code !== 0 || status.signal) throw new Error('CC5_TOOLHOST_STOP_UNKNOWN')
+      if ((status.code !== 0 || status.signal) && !status.witnessed) {
+        throw new Error('CC5_TOOLHOST_STOP_UNKNOWN')
+      }
       await verifyStoppedProofFileAsync(this.root, this.lifecycleId, child.pid)
     })().catch((error) => {
       this.closePromise = undefined

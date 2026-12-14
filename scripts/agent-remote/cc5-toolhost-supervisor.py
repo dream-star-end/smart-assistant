@@ -8,6 +8,7 @@ import importlib.util
 import json
 import os
 from pathlib import Path
+import select
 import signal
 import stat
 import subprocess
@@ -23,50 +24,98 @@ def keeper_module():
     return module
 
 
-def supervise(command, proof_path, lifecycle_id):
-    keeper = keeper_module()
+def publish_stop(proof_path, lifecycle_id, supervisor_pid, evidence_fd):
+    proof = {'version': 1, 'lifecycleId': lifecycle_id,
+             'supervisorPid': supervisor_pid, 'localStopped': True}
+    fd = os.open(proof_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+    with os.fdopen(fd, 'w') as target:
+        json.dump(proof, target, separators=(',', ':'))
+        target.flush()
+        os.fsync(target.fileno())
+    parent = os.open(Path(proof_path).parent, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        os.fsync(parent)
+    finally:
+        os.close(parent)
+    # FD 3 is a per-spawn socket, never inherited by the MCP process. In
+    # particular a file written by a tool cannot attest to its own shutdown.
+    if evidence_fd is not None:
+        os.write(evidence_fd, f'{supervisor_pid}:{lifecycle_id}'.encode('ascii'))
+
+
+def drain_owned(keeper):
+    # The gateway bounds each caller, not our custody of children. A budget
+    # miss must not orphan an entire setsid tree or permanently poison close().
+    while not keeper.reap_adopted_after_last_signal():
+        time.sleep(.2)
+
+
+def own_tool_tree(keeper, command, lifeline):
+    # Subreaper state is NOT inherited across fork. Only this process spawns
+    # tools; losing the gateway-facing supervisor closes the lifeline too.
     if not keeper.prctl(keeper.PR_SET_CHILD_SUBREAPER, 1):
         raise RuntimeError('CC5_TOOLHOST_SUBREAPER_UNAVAILABLE')
+    if select.select([lifeline], [], [], 0)[0]:
+        return
+    child = subprocess.Popen(command, start_new_session=True, close_fds=True)
+    pidfd = os.pidfd_open(child.pid, 0)
+    try:
+        # Readiness does not reap the leader: its PID/PGID is still pinned.
+        select.select([lifeline, pidfd], [], [])
+        if not keeper.stop_adopted_group(child.pid):
+            raise RuntimeError('CC5_TOOLHOST_LEADER_EXIT_UNKNOWN')
+        child.returncode = 0  # Already waited by stop_adopted_group.
+    finally:
+        os.close(pidfd)
+
+
+def supervise(command, proof_path, lifecycle_id):
+    try:
+        evidence_fd = 3 if stat.S_ISSOCK(os.fstat(3).st_mode) else None
+    except OSError:
+        evidence_fd = None  # Standalone invocation without a gateway.
+    keeper = keeper_module()
+    signal.signal(signal.SIGCHLD, signal.SIG_DFL)
+    if not keeper.prctl(keeper.PR_SET_CHILD_SUBREAPER, 1):
+        raise RuntimeError('CC5_TOOLHOST_SUBREAPER_UNAVAILABLE')
+    supervisor_pid = os.getpid()
+    reader, writer = os.pipe()
     stopping = False
 
     def stop(_sig, _frame):
         nonlocal stopping
-        stopping = True
+        if not stopping:
+            stopping = True
+            os.close(writer)
 
-    for sig in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
+    signals = (signal.SIGTERM, signal.SIGINT, signal.SIGHUP)
+    for sig in signals:
         signal.signal(sig, stop)
-    # The child inherits stdin/stdout, but is a dedicated process group. The
-    # supervisor never competes for MCP stdin or writes to its stdout channel.
-    child = subprocess.Popen(command, start_new_session=True)
-    pidfd = os.pidfd_open(child.pid, 0)
-    try:
-        # waitid WNOWAIT deliberately retains our child fence until the last
-        # numeric process-group signal, preventing PID/PGID reuse races.
-        while not stopping:
-            status = os.waitid(os.P_PIDFD, pidfd, os.WEXITED | os.WNOHANG | os.WNOWAIT)
-            if status is not None:
-                break
-            time.sleep(.02)
-        if not keeper.stop_adopted_group(child.pid):
-            raise RuntimeError('CC5_TOOLHOST_LEADER_EXIT_UNKNOWN')
-        child.returncode = 0  # Already genuinely waited by stop_adopted_group.
-        if not keeper.reap_adopted_after_last_signal():
-            raise RuntimeError('CC5_TOOLHOST_DESCENDANT_EXIT_UNKNOWN')
-        proof = {'version': 1, 'lifecycleId': lifecycle_id,
-                 'supervisorPid': os.getpid(), 'localStopped': True}
-        fd = os.open(proof_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
-        with os.fdopen(fd, 'w') as target:
-            json.dump(proof, target, separators=(',', ':'))
-            target.flush()
-            os.fsync(target.fileno())
-        parent = os.open(Path(proof_path).parent, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    owner = os.fork()
+    if owner == 0:
         try:
-            os.fsync(parent)
-        finally:
-            os.close(parent)
-        return 0
-    finally:
-        os.close(pidfd)
+            for sig in signals:
+                signal.signal(sig, signal.SIG_DFL)
+            if not stopping:
+                os.close(writer)
+            os.setsid()
+            own_tool_tree(keeper, command, reader)
+            drain_owned(keeper)
+            publish_stop(proof_path, lifecycle_id, supervisor_pid, evidence_fd)
+        except BaseException:
+            # Outer subreaper takes custody, including escaped descendants.
+            os._exit(125)
+        os._exit(0)
+
+    os.close(reader)
+    _, status = os.waitpid(owner, 0)
+    stop(None, None)
+    if status != 0:
+        # Never equate a dead owner with a stopped tool tree. After adoption
+        # only pidfd-verified children are signalled, never a recycled PGID.
+        drain_owned(keeper)
+        publish_stop(proof_path, lifecycle_id, supervisor_pid, evidence_fd)
+    return 0
 
 
 STANDBY_FLAG = '--standby'

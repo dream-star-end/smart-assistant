@@ -26,6 +26,7 @@ async function createMockSupervisorScript(
   opts: {
     readonly stopDelayMs?: number
     readonly wrongLifecycle?: boolean
+    readonly abnormalExit?: boolean
     readonly standbyDelayMs?: number
     readonly failStandbyBind?: boolean
   } = {},
@@ -153,7 +154,7 @@ proof = {'version': 1, 'lifecycleId': lifecycle_id, 'supervisorPid': os.getpid()
 fd = os.open(proof_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
 with os.fdopen(fd, 'w') as f:
     json.dump(proof, f, separators=(',', ':'))
-sys.exit(0)
+sys.exit(${opts.abnormalExit ? 125 : 0})
 `,
     'utf8',
   )
@@ -162,6 +163,20 @@ sys.exit(0)
 }
 
 describe('StandbyRemoteToolHostPool', () => {
+  it('OCV5-1287: even a matching file without private witness cannot rescue an abnormal exit', async (t) => {
+    const root = await mkdtemp(join(tmpdir(), 'oc-no-witness-'))
+    t.after(() => rm(root, { recursive: true, force: true }))
+    const supervisorPath = await createMockSupervisorScript(root, { abnormalExit: true })
+    const host = new RemoteToolHost(root, '11111111-1111-4111-8111-111111111111', {
+      cwd: root, settingsPath: null, mcpConfigPath: null, disallowedTools: [],
+    }, undefined, { PATH: '/usr/bin:/bin', HOME: root }, { supervisorPath })
+    await host.tools()
+    await assert.rejects(host.close(), /CC5_TOOLHOST_STOP_UNKNOWN/)
+    assert.ok((await stat(join(root, 'stopped.json'))).isFile())
+    await assert.rejects(host.close(), /CC5_TOOLHOST_STOP_UNKNOWN/)
+    assert.equal(host.closed, true)
+  })
+
   it('OCV5-1264: slow supervisor exit joins one verified close without reopening tools', async (t) => {
     const root = await mkdtemp(join(tmpdir(), 'oc-late-proof-'))
     const supervisorPath = await createMockSupervisorScript(root, { stopDelayMs: 4250 })

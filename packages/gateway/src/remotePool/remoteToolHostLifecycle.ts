@@ -63,7 +63,7 @@ const inferredMimeBlocks = new WeakSet<RemoteDriverTurnContentBlock>()
 const optionalImageBlocks = new WeakSet<RemoteDriverTurnContentBlock>()
 
 export type LaneToolHost = Pick<Cc5ToolHost, 'tools' | 'execute' | 'close'> &
-  Partial<Pick<Cc5ToolHost, 'cancel'>>
+  Partial<Pick<Cc5ToolHost, 'cancel' | 'closed'>>
 
 export interface PlatformToolContext {
   profile: Cc5HostProfile
@@ -693,9 +693,9 @@ export async function initializeLaneToolHostAndCatalog(input: {
       defaultBroker: brokers.defaultBroker,
     }
   } catch (err) {
-    await attachedHost?.close().catch((closeErr) => {
-      void closeErr
-    })
+    // Retain the exact host and context on unproved shutdown. The next lane
+    // reset must join that close before it can attach a new tool tree.
+    await attachedHost?.close()
     input.onHostAttached(undefined)
     context.cleanup()
     input.onContextCleanupAttached(undefined)
