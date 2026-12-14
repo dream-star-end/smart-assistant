@@ -3,6 +3,7 @@ import { readFile } from 'node:fs/promises'
 import path from 'node:path'
 import test from 'node:test'
 import { fileURLToPath } from 'node:url'
+import vm from 'node:vm'
 
 import {
   buildApplicationMenuTemplate,
@@ -114,6 +115,54 @@ test('shell-preload.cjs exposes narrow Native OAuth, profiles, settings, update,
   assert.equal(preloadSrc.includes('clarvy:local-host'), false)
   assert.equal(preloadSrc.includes('clarvyLocalHost'), false)
   assert.equal(preloadSrc.includes("'browser'"), true)
+
+  // Runtime contract proof matching smokeRunner.mjs:313 exact 7-key auroraDesktop surface
+  const exposed = {}
+  const invoked = []
+  const mockElectron = {
+    contextBridge: {
+      exposeInMainWorld(key, val) {
+        exposed[key] = val
+      },
+    },
+    ipcRenderer: {
+      send() {},
+      on() {},
+      removeListener() {},
+      invoke(channel, payload) {
+        invoked.push({ channel, payload })
+        return Promise.resolve({ ok: true })
+      },
+    },
+  }
+  const mod = { exports: {} }
+  const fn = vm.runInThisContext(
+    `(function(require, module, exports) {\n${preloadSrc}\n})`,
+    { filename: 'shell-preload.cjs' },
+  )
+  fn((id) => {
+    if (id === 'electron') return mockElectron
+    throw new Error(`Unexpected preload require: ${id}`)
+  }, mod, mod.exports)
+
+  assert.equal(Object.isFrozen(exposed.auroraDesktop), true)
+  assert.deepEqual(Object.keys(exposed.auroraDesktop).sort(), [
+    'beginNativeOAuth',
+    'localSettings',
+    'profiles',
+    'send',
+    'settings',
+    'subscribe',
+    'update',
+  ])
+  assert.equal(Object.isFrozen(exposed.clarvyShell), true)
+  assert.deepEqual(Object.keys(exposed.clarvyShell), ['updateAction'])
+  await exposed.clarvyShell.updateAction({ action: 'download' })
+  await exposed.auroraDesktop.update.install()
+  assert.deepEqual(invoked, [
+    { channel: SHELL_INVOKE_CHANNELS.update, payload: { action: 'download' } },
+    { channel: SHELL_INVOKE_CHANNELS.update, payload: { action: 'install' } },
+  ])
 })
 
 test('shell settings drawer includes recommended browser login button and macOS traffic-light padding', async () => {

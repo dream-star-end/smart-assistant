@@ -188,6 +188,15 @@ const localSettingsApi = Object.freeze({
   },
 })
 
+function updateAction(payload) {
+  const action = isPlainRecord(payload)
+    ? payload.action
+    : typeof payload === 'string'
+      ? payload
+      : null
+  return invokeUpdateAction(action)
+}
+
 const api = Object.freeze({
   send(command) {
     const normalized = normalizeCommand(command)
@@ -223,15 +232,6 @@ const api = Object.freeze({
     return ipcRenderer.invoke(NATIVE_OAUTH_CHANNEL, Object.freeze(payload))
   },
 
-  updateAction(payload) {
-    const action = isPlainRecord(payload)
-      ? payload.action
-      : typeof payload === 'string'
-        ? payload
-        : null
-    return invokeUpdateAction(action)
-  },
-
   profiles: profilesApi,
   settings: settingsApi,
   update: updateApi,
@@ -239,4 +239,4 @@ const api = Object.freeze({
 })
 
 contextBridge.exposeInMainWorld('auroraDesktop', api)
-contextBridge.exposeInMainWorld('clarvyShell', Object.freeze({ updateAction: api.updateAction }))
+contextBridge.exposeInMainWorld('clarvyShell', Object.freeze({ updateAction }))
