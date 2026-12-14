@@ -279,15 +279,33 @@ async function executeAssistantDispatch(
       const decision =
         opts.precomputedDecision ??
         (await io.router.route(routeInput, userHint ? { userHint } : undefined))
-      if ((decision.riskAlert || decision.injectionRisk) && !input.confirmed) {
-        return createPendingConfirmationOutcome(io, userId, operationId, parentKey, persisted, decision, 'risk')
-      }
+      const riskOrInjection = Boolean(decision.riskAlert || decision.injectionRisk)
       const needsBudgetNotice =
+        !riskOrInjection &&
         prefs.budgetNoticeEnabled &&
         !input.confirmed &&
         !input.model &&
         !input.execMode &&
         (decision.complexityTier === 'heavy' || decision.execMode !== 'single_worker')
+      if (!opts.precomputedDecision) {
+        try {
+          io.inbox.recordRoutingMetric({
+            userId,
+            source: decision.source,
+            routeAction: decision.routeAction,
+            complexityTier: decision.complexityTier,
+            latencyMs: decision.latencyMs,
+            escalated: decision.escalatedByConfidence,
+            riskAlert: riskOrInjection,
+            budgetAlert: needsBudgetNotice,
+          })
+        } catch (err) {
+          io.warn(err)
+        }
+      }
+      if (riskOrInjection && !input.confirmed) {
+        return createPendingConfirmationOutcome(io, userId, operationId, parentKey, persisted, decision, 'risk')
+      }
       if (needsBudgetNotice) {
         return createPendingConfirmationOutcome(io, userId, operationId, parentKey, persisted, decision, 'budget')
       }
