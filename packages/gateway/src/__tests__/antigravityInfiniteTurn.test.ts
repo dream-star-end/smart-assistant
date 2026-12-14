@@ -6,7 +6,7 @@
  * Run: npx tsx --test packages/gateway/src/__tests__/antigravityInfiniteTurn.test.ts
  */
 import assert from 'node:assert/strict'
-import { EventEmitter } from 'node:events'
+import { EventEmitter, once } from 'node:events'
 import { existsSync, lstatSync, readFileSync, readdirSync } from 'node:fs'
 import { appendFile, chmod, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
@@ -133,8 +133,14 @@ describe('Antigravity infinite-turn credential refresher', () => {
         assert.equal(claims13h.traceId, TRACE_ID)
 
         const t30h = t0 + 30 * 60 * 60_000
-        await projection.refreshTurnCredentials(t30h)
+        // Exercise the actual timer entry point without a route. The broker renews
+        // synchronously, but a completed tick must include BOTH file rotations.
+        await tickAntigravityTurnCredentialKeepalive(
+          { interrupted: false, procClosed: false, credRenewAt: t13h, projection }, 60_000, t30h,
+        )
         assert.equal(renewCount, 2)
+        const expectedExpiry = antigravityCliTokenFileExpiry(ROUTE.accessTokenExpiresAt, t30h)
+        assert.equal(projection.cliTokenFileExpiry, expectedExpiry)
 
         const oauthStat = lstatSync(oauthPath)
         assert.equal(oauthStat.isFile() && !oauthStat.isSymbolicLink(), true)
@@ -147,7 +153,6 @@ describe('Antigravity infinite-turn credential refresher', () => {
         assert.equal(readdirSync(cliDir).some((n) => n.includes('.tmp')), false)
         assert.equal(readdirSync(projection.launchHome).some((n) => n.includes('.tmp')), false)
 
-        const expectedExpiry = antigravityCliTokenFileExpiry(ROUTE.accessTokenExpiresAt, t30h)
         assert.equal(expectedExpiry, new Date(t30h + ANTIGRAVITY_CLI_TOKEN_FILE_TTL_MS).toISOString())
         const parsedOauth = JSON.parse(readFileSync(oauthPath, 'utf8')) as {
           token: { access_token: string; expiry: string; refresh_token: string }
@@ -157,7 +162,6 @@ describe('Antigravity infinite-turn credential refresher', () => {
         assert.equal(parsedOauth.token.refresh_token, '')
         assert.equal(parsedOauth.token.expiry, expectedExpiry)
         assert.equal(parsedOauth.id_token, ROUTE.idToken)
-        assert.equal(projection.cliTokenFileExpiry, expectedExpiry)
 
         const delegateAt30h = readFileSync(projection.delegateContextFile, 'utf8').trim()
         assert.ok(verifyDelegateContextToken(delegateAt30h, t30h + 11 * 60 * 60_000))
@@ -279,8 +283,10 @@ process.stdin.on('end', () => { clearInterval(timer); process.exit(0) })
       },
     }))
 
+    const refreshes = new EventEmitter()
     agyInternals.setTimingTestHooks({
       keepaliveMs: 15,
+      onCredentialRefreshComplete: (tickAt) => { refreshes.emit('complete', tickAt) },
       routeRenewMs: 20,
       renewRoute: async () => 'ok',
       resultSettleMs: 10,
@@ -319,9 +325,14 @@ process.stdin.on('end', () => { clearInterval(timer); process.exit(0) })
       const launchHome = readFileSync(homeCaptureFile, 'utf8').trim()
       assert.ok(launchHome)
 
-      // Jump clock +26h while CLI is silent; keepalive interval refreshes credentials.
+      // Wait for this silent turn's actual tick, not a guessed disk latency or
+      // the earlier OAuth rename. A missing tick must still fail the test.
+      const delegatePath = path.join(launchHome, 'delegate-context')
+      const initialDelegate = readFileSync(delegatePath, 'utf8').trim()
+      const completed = once(refreshes, 'complete', { signal: AbortSignal.timeout(5_000) })
       simulatedNow += 26 * 60 * 60_000
-      await new Promise((r) => setTimeout(r, 60))
+      const [tickAt] = await completed
+      assert.equal(tickAt, simulatedNow)
 
       assert.ok(brokerRenewCount >= 1, 'keepalive must renew broker tokens')
       const oauthRaw = JSON.parse(
@@ -331,8 +342,16 @@ process.stdin.on('end', () => { clearInterval(timer); process.exit(0) })
         Date.parse(oauthRaw.token.expiry) >= simulatedNow + 23 * 60 * 60_000,
         `expected slid oauth expiry >= +23h from simulatedNow, got ${oauthRaw.token.expiry}`,
       )
-      const delegateRaw = readFileSync(path.join(launchHome, 'delegate-context'), 'utf8').trim()
-      assert.ok(verifyDelegateContextToken(delegateRaw, simulatedNow + 60 * 60_000))
+      const checkAt = simulatedNow + 60 * 60_000
+      assert.equal(verifyDelegateContextToken(initialDelegate, checkAt), null)
+      const delegateRaw = readFileSync(delegatePath, 'utf8').trim()
+      const renewed = verifyDelegateContextToken(delegateRaw, checkAt)
+      assert.ok(renewed, 'keepalive must rotate the expired delegate-context')
+      assert.equal(renewed.iat, tickAt)
+      assert.equal(renewed.agentId, 'main')
+      assert.equal(renewed.sessionKey, 'agent:main:webchat:dm:keepalive-inf')
+      assert.equal(renewed.traceId, TRACE_ID)
+      assert.equal(renewed.depth, 0)
 
       // Finish turn cleanly.
       await appendFile(

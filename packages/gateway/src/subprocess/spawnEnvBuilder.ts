@@ -79,6 +79,7 @@ export function appendMaxTurnsCliArgs(
 }
 
 export function buildRunnerHarnessCliArgs(input: {
+  readonly denyNative?: boolean
   readonly harness: 'ccb' | 'official-cc'
   readonly opts: SubprocessRunnerOpts
   readonly readOnlyTurn: boolean
@@ -120,6 +121,12 @@ export function buildRunnerHarnessCliArgs(input: {
           settingsFile: learningContext.settingsFile,
           structuredOutputSchema: opts.structuredOutputSchema,
         })
+  if (input.denyNative) {
+    // Both harnesses use variadic --disallowedTools before the next flag.
+    // The no-tools harness has no such flag and is already sealed.
+    const index = baseArgs.indexOf('--disallowedTools')
+    if (index >= 0) baseArgs.splice(index + 1, 0, 'Agent', 'Task')
+  }
   return appendMaxTurnsCliArgs(baseArgs, input.maxTurns, harness)
 }
 

@@ -23,9 +23,12 @@ import { sendErrorFrame } from "../userErrorFrames.js";
 import {
   broadcastRecoveryJobRefused,
   failDispatchPreForward,
+  isEnriching,
+  settleCronOriginClaim,
   terminalizeEnrichmentDispatch,
 } from "./connectionDispatch.js";
 import { CLOSE_BRIDGE } from "./constants.js";
+import { resolveAuthorityExecOrReject } from "./connectionAuthority.js";
 import {
   preprocessInboundFrame,
   type ExecutionAuthorityResult,
@@ -390,6 +393,34 @@ function abortTurnIfContainerStopFenced(
   return true;
 }
 
+// An admitted assistant send may resume a session whose persisted pool pointer
+// differs from the synchronous catalog hint. Select one lane before any engine
+// work; the selected lane still verifies the live grants and placement itself.
+async function routeCoordinatedTurn(
+  ctx: BridgeConnectionCtx,
+  state: EnrichmentDispatchState,
+  cls: InboundMessageClassification,
+  callbacks: TurnControlCallbacks,
+): Promise<void> {
+  if (ctx.cleaned || !isEnriching(state)) return;
+  const exec = await resolveAuthorityExecOrReject(ctx, {
+    model: cls.authorityModel, turn: cls.turnIdentity, log: cls.turnLog,
+    classifiedCodex: true, allowRemotePlacement: true,
+    onReject: callbacks.rejectPromptQueueDispatch,
+  });
+  if (ctx.cleaned || !isEnriching(state)) return;
+  if (!exec || exec.engine !== "antigravity") {
+    callbacks.rejectPromptQueueDispatch("MODEL_CONFIG_CHANGED_RETRY_TURN");
+    return;
+  }
+  if (abortTurnIfContainerStopFenced(ctx, "cron_origin", state, callbacks)) return;
+  dispatchClassifiedInboundTurn({
+    ctx,
+    cls: { ...cls, effectiveModel: exec.canonicalModel, isRemoteNative: exec.placement === "remote_pool" },
+    ingress: "cron_origin", pretrackedEnrichment: state, callbacks, dispatchRequest: undefined, recoveryJob: undefined,
+  });
+}
+
 function runIdentitySerializedPreparation(args: {
   ctx: BridgeConnectionCtx;
   len: number;
@@ -403,7 +434,7 @@ function runIdentitySerializedPreparation(args: {
   identity: ReturnType<typeof inboundTurnIdentityFromParsed>;
   peerKey: string;
   previous: Promise<void> | undefined;
-  continuePreparation: (executionAuthority: ExecutionAuthorityResult) => void;
+  continuePreparation: (executionAuthority: ExecutionAuthorityResult) => void | Promise<void>;
 }): void {
   const { ctx, len, ingress, isCronOriginDispatch, pretrackedEnrichment, callbacks } = args;
   if (ctx.identityPreparationBytes + len > ctx.shared.config.maxBufferedBytes) {
@@ -449,7 +480,8 @@ function runIdentitySerializedPreparation(args: {
       }
     }
     if (isCancelled()) return;
-    args.continuePreparation(executionAuthority);
+    const preparation = args.continuePreparation(executionAuthority);
+    if (preparation) await preparation;
   })().catch((err) => {
     callbacks.rejectPromptQueueDispatch("ERR_INTERNAL");
     if (isCronOriginDispatch && pretrackedEnrichment) {
@@ -513,7 +545,27 @@ export function executeAdmittedTurn(
     return;
   }
   callbacks.armFallbackTimer();
-  const continuePreparation = (executionAuthority: ExecutionAuthorityResult): void => {
+  const coordinated =
+    isCronOriginDispatch && ctx.authorityOn && ctx.shared.deps.resolveLogicalModelPoolTarget &&
+    pretrackedEnrichment?.record.clientMessageId.startsWith("sta-cb-as-")
+      ? pretrackedEnrichment : undefined;
+  if (coordinated) {
+    const reject = callbacks.rejectPromptQueueDispatch;
+    callbacks.rejectPromptQueueDispatch = (code) => {
+      reject(code);
+      if (!isEnriching(coordinated) || ![
+        "MODEL_CONFIG_CHANGED_RETRY_TURN", "MODEL_NOT_AVAILABLE",
+        "UNAUTHORIZED_MODEL", "MODEL_AUTHORITY_UNAVAILABLE",
+      ].includes(code)) return;
+      // A lost CAS or an in-flight send must remain delivery_unknown.
+      terminalizeEnrichmentDispatch(ctx, coordinated, code, {
+        onTerminal: () => settleCronOriginClaim(ctx, coordinated.record.dispatchId, {
+          kind: "rejected", reason: "model_route_rejected",
+        }),
+      });
+    };
+  }
+  const continuePreparation = (executionAuthority: ExecutionAuthorityResult): void | Promise<void> => {
     const res = preprocessInboundFrame({
       ctx, data, isBinary, len, ingress, receivedAtMs, pretrackedEnrichment, executionAuthority,
       rejectPromptQueueDispatch: callbacks.rejectPromptQueueDispatch,
@@ -521,6 +573,9 @@ export function executeAdmittedTurn(
     if (res.kind === "stop") return;
     if (res.kind === "inbound_message") {
       if (abortTurnIfContainerStopFenced(ctx, ingress, pretrackedEnrichment, callbacks)) return;
+      if (coordinated && res.classification.isAntigravity) {
+        return routeCoordinatedTurn(ctx, coordinated, res.classification, callbacks);
+      }
       dispatchClassifiedInboundTurn({
         ctx, cls: res.classification, ingress, dispatchRequest, recoveryJob, pretrackedEnrichment, callbacks,
       });
@@ -538,7 +593,7 @@ export function executeAdmittedTurn(
   const identity = inboundTurnIdentityFromParsed(identityFrame);
   const peerKey = identity.peerId ?? "__missing_peer__";
   const previous = identityFrame !== null ? ctx.identityPreparations.get(peerKey) : undefined;
-  if (!needsIdentity && !previous) {
+  if (!needsIdentity && !previous && !coordinated) {
     continuePreparation(null);
     return;
   }

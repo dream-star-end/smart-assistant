@@ -134,7 +134,7 @@ import { makeForwarder } from "./forwarder.js";
 import { makeMasterWebSearch } from "./masterWebSearch.js";
 import { shutdownDurableMetricRollups } from "../admin/durableMetricRollups.js";
 import { computeListenPlan, type SlotHealthBody } from "./listenPlan.js";
-import { startDesktopTlsListener } from "../http/desktopTlsListener.js";
+import { type DesktopTlsListener, startDesktopTlsListener } from "../http/desktopTlsListener.js";
 import { createPgDesktopIdentityRepo } from "../http/desktopEnroll.js";
 import { makeDesktopIdentityStrategy } from "../auth/desktopIdentity.js";
 import { extractDesktopTlsContext } from "../desktop/tlsContext.js";
@@ -986,10 +986,17 @@ export async function startEgress(): Promise<void> {
     console.log(`[egress] slot ${slot} health on 127.0.0.1:${listenPlan.privatePort}`);
   }
 
-  let desktopTlsClose: (() => Promise<void>) | undefined;
+  const desktopTlsAbort = new AbortController();
+  let desktopTlsListener: DesktopTlsListener | null = null;
+  const desktopTlsClose = async () => {
+    desktopTlsAbort.abort();
+    const active = desktopTlsListener;
+    desktopTlsListener = null;
+    if (active) await active.close();
+  };
   void (async () => {
     const deskFlags = await getDesktopFlagSnapshot();
-    if (!deskFlags.assembled) return;
+    if (!deskFlags.assembled || desktopTlsAbort.signal.aborted) return;
     const deskRepo = createPgDesktopIdentityRepo();
     const deskIdentity = makeDesktopIdentityStrategy({
       repo: deskRepo,
@@ -1040,6 +1047,8 @@ export async function startEgress(): Promise<void> {
     const listener = await startDesktopTlsListener({
       role: "egress",
       allowRegister: false,
+      retryOnBusy: true,
+      signal: desktopTlsAbort.signal,
       identityRepo: deskRepo,
       handlers: {
         messages: deskMessages,
@@ -1050,7 +1059,11 @@ export async function startEgress(): Promise<void> {
       },
     });
     if (listener) {
-      desktopTlsClose = () => listener.close();
+      if (desktopTlsAbort.signal.aborted) {
+        await listener.close();
+        return;
+      }
+      desktopTlsListener = listener;
       log.info("desktop_tls_egress_listening", listener.address);
     }
   })().catch((err) => {

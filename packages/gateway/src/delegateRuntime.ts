@@ -2,6 +2,7 @@
  * Gateway delegate runtime thin facade: delegate task/wait, core runner, capacity
  * slots and queue wait, reaper/reconcile, inflight surface.
  */
+import { nativeRuns } from './nativeRuns.js'
 import { readFileSync } from 'node:fs'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { resolveCanonicalModelFamily, type OutboundMessage } from '@openclaude/protocol'
@@ -337,6 +338,12 @@ export async function _runDelegateTask(
   this: DelegateRuntimeHost,
   input: RunDelegateInput,
 ): Promise<DelegateTaskResult> {
+  // Legacy in-process root jobs predate the required depth field. Normalize
+  // only an omitted root field, before both validation and child depth + 1.
+  // HTTP callers already have a parsed depth; never repair a nested caller.
+  if (!Object.hasOwn(input, 'depth') && input.parentSessionKey === undefined && input.parentTraceId === undefined) {
+    input.depth = 0
+  }
   let sessionSpawned = false
   let leave: (() => void) | undefined
   let detachStop: (() => void) | undefined
@@ -432,6 +439,9 @@ export async function _runDelegateTaskCore(
   }
   input.taskboardControl?.assertOpen()
   const { targetAgentId, goal, sourceAgent, toolsets, depth, parentSessionKey } = input
+  const parentStop = input.backgroundJobId ? undefined : nativeRuns.stopSignal(parentSessionKey)
+  const stopped = () => parentStop?.aborted || (!input.backgroundJobId && nativeRuns.stopSignal(parentSessionKey)?.aborted)
+  if (stopped()) return cancelledBeforeSpawn
   const launchOwner = captureLaunchOwnerInfo(this, parentSessionKey)
   const reviewSetup = await resolveTeamReviewSetup(this, DELEGATE_RUNTIME_DEPS, input)
   if (!reviewSetup.ok) return reviewSetup.result
@@ -538,6 +548,7 @@ export async function _runDelegateTaskCore(
   const buffers = createDelegateTurnBuffers(routeBundle.resetIdleLeaseBeats, () => session)
   let detachAncestorActivity: (() => void) | undefined
   try {
+    if (stopped()) return routeBundle.cancelPreparation()
     session = await this.sessions.getOrCreate({
       sessionKey, agent: routeBundle.execAgent,
       ...buildDelegateExecutionModelOverride(DELEGATE_RUNTIME_DEPS, routeBundle, modelRes.requestedModel),
@@ -547,7 +558,10 @@ export async function _runDelegateTaskCore(
         : sourceAgent || 'system',
       repoSessionId: progressTarget?.peerId ?? delegateParent?.repoSessionId,
     })
-    if (input.taskboardControl?.signal.aborted) { await this.sessions.destroySession(sessionKey); return routeBundle.cancelPreparation() }
+    if (stopped() || input.taskboardControl?.signal.aborted) {
+      await this.sessions.destroySession(sessionKey)
+      return routeBundle.cancelPreparation()
+    }
     session._swarmRequiredFamily = requiredFamily
     detachAncestorActivity = attachSpawnedDelegateSession(this, DELEGATE_RUNTIME_DEPS, {
       input, session, isReview, progressRouting, delegateParent, progressCtx, buffers, hooks,

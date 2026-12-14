@@ -16,14 +16,31 @@ export const voices = [
   'Leda',
   'Orus',
   'Zephyr',
+  'Erinome',
 ] as const
 const voice = z.enum(voices)
+const openaiVoice = z.enum(['alloy', 'coral', 'nova', 'onyx', 'sage', 'marin', 'cedar'])
+const narration = z
+  .string()
+  .trim()
+  .min(1)
+  .max(3200)
+  .refine((v) => !v.includes('\0'))
 const style = z.string().trim().max(120).optional()
 const seconds = z.number().int().min(1).max(15)
 const base = { shotId: id.optional() }
 export const creativeJob = z
   .discriminatedUnion('kind', [
-    z.object({ ...base, kind: z.literal('voice'), prompt, voice, style }).strict(),
+    z
+      .object({
+        ...base,
+        kind: z.literal('voice'),
+        prompt: narration,
+        channel: z.literal('openai').optional(),
+        voice: z.union([voice, openaiVoice]),
+        style,
+      })
+      .strict(),
     z
       .object({
         ...base,
@@ -39,6 +56,7 @@ export const creativeJob = z
       .object({
         ...base,
         kind: z.literal('music'),
+        channel: z.enum(['flow-music', 'api']).optional(),
         prompt,
         instrumental: z.boolean(),
         lyrics: prompt.optional(),
@@ -67,6 +85,11 @@ export const creativeJob = z
       .strict(),
   ])
   .superRefine((job, ctx) => {
+    if (
+      job.kind === 'voice' &&
+      (job.channel === 'openai') !== openaiVoice.safeParse(job.voice).success
+    )
+      ctx.addIssue({ code: 'custom', message: 'Voice and provider must match' })
     if (
       job.kind === 'dialogue' &&
       (job.voice === job.voice2 ||
@@ -111,6 +134,10 @@ export const creativeProviders = {
   captions: 'Gemini STT',
   upscale: 'Google Flow',
 } as const
+export function providerFor(j: CreativeJob) {
+  if (j.kind === 'voice' && j.channel === 'openai') return 'OpenAI TTS'
+  return j.kind === 'music' && j.channel === 'flow-music' ? 'Flow Music' : creativeProviders[j.kind]
+}
 export function jobTitle(j: CreativeJob) {
   if (j.kind === 'ambient')
     return `${{ rain: '雨声', wind: '风声', sea: '海浪', chime: '提示音', impact: '撞击声' }[j.sound]} · ${j.seconds} 秒`
@@ -174,6 +201,10 @@ export interface CreativeInputs {
   audioOnly?: boolean
   sharedAudio?: boolean
   audioReady?: boolean
+  openaiReady?: boolean
+  apiMusicReady?: boolean
+  subscriptionMusic?: boolean
+  sharedEdge?: boolean
   labels?: Record<string, string>
   audio: string[]
   video: string[]
@@ -185,7 +216,7 @@ export function describePlan(jobs: CreativePlan['jobs']) {
     .map((j) =>
       j.kind === 'flow'
         ? `Flow · ${j.model} ${j.aspect} ${j.durationSec ? `${j.durationSec}秒` : ''} ${j.prompt.slice(0, 44)}`
-        : `${creativeProviders[j.kind]} · ${jobTitle(j)}${'voice' in j ? ` · ${j.voice}${j.kind === 'dialogue' ? ` + ${j.voice2}` : ''}` : ''}`,
+        : `${providerFor(j)} · ${jobTitle(j)}${'voice' in j ? ` · ${j.voice}${j.kind === 'dialogue' ? ` + ${j.voice2}` : ''}` : ''}`,
     )
     .join('；')
 }

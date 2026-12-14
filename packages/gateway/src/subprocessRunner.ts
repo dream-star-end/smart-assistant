@@ -1,3 +1,4 @@
+import { denyNativeAtDepth } from './engine/nativeAdmission.js'
 import { sameRemoteExecutionBackend } from '@openclaude/protocol'
 import { promptPrivacyFingerprint } from './promptPrivacyPolicy.js'
 import { createCcbTranscriptRestoreSocket, type CcbTranscriptRestoreSocket } from './ccbTranscriptRestore.js'
@@ -647,6 +648,7 @@ export class SubprocessRunner extends EventEmitter {
     const args = applyOrchestratorCliArgs(
       buildRunnerHarnessCliArgs({
         harness,
+        denyNative: denyNativeAtDepth(this.opts.delegationDepth),
         opts: this.opts,
         readOnlyTurn: this.readOnlyTurn,
         maxTurns: this.maxTurns,

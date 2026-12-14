@@ -4,6 +4,8 @@
 Keep the shared runtime/commercial implementation untouched. Never print a
 digest until every directory, regular file and symlink has been read.
 """
+from concurrent.futures import ProcessPoolExecutor
+from functools import partial
 import hashlib
 import json
 import os
@@ -51,10 +53,16 @@ def digest_tree(root):
     root = os.fsencode(root)
     # Retain the old TSV round trip, even for unusual symlink targets containing
     # tabs/newlines. sort -t TAB -k1,1 uses the entire line to break equal keys.
-    # Warm release trees are dominated by tiny files. Submitting a Future
-    # per inode costs more CPU and wall time than the reads. Stream in one
-    # pass; retain the exact same row format, global sort and error semantics.
-    rows = b''.join(hash_row(root, item) for item in file_rows(root))
+    # Exhaust enumeration in the parent: a late scandir failure must never
+    # produce a partial digest. Amortize IPC over batches, not one Future per
+    # inode. map preserves order and propagates read errors and worker death.
+    items = list(file_rows(root))
+    row = partial(hash_row, root)
+    if len(items) < 2048:
+        rows = b''.join(map(row, items))
+    else:
+        with ProcessPoolExecutor(max_workers=4) as workers:
+            rows = b''.join(workers.map(row, items, chunksize=128))
     lines = rows.split(b'\n')[:-1]
     lines.sort(key=lambda line: (line.split(b'\t', 1)[0], line))
     digest = hashlib.sha256()

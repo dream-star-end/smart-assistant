@@ -4,6 +4,7 @@
 
 import { createServer as createHttpsServer, type Server as HttpsServer } from "node:https";
 import type { IncomingMessage, ServerResponse } from "node:http";
+import type { Socket } from "node:net";
 import { assertOriginCertCoversHost, ensureDesktopOriginCert } from "../desktop/deviceCa.js";
 import { readDesktopPublicHost } from "../desktop/publicHost.js";
 import { extractDesktopTlsContext, stripUntrustedDeviceHeaders } from "../desktop/tlsContext.js";
@@ -65,6 +66,10 @@ export interface DesktopTlsHandlers {
 
 export type DesktopTlsRole = "master" | "egress";
 
+const DEFAULT_BUSY_RETRY_MS = 250;
+const DEFAULT_BUSY_MAX_RETRY_MS = 5_000;
+const DEFAULT_BUSY_WARN_INTERVAL_MS = 60_000;
+
 export interface DesktopTlsListenerOpts {
   bind?: string;
   port?: number;
@@ -74,6 +79,15 @@ export interface DesktopTlsListenerOpts {
   handlers: DesktopTlsHandlers;
   identityRepo?: DesktopIdentityRepo;
   v3Deps?: V3SupervisorDeps | null;
+  /** Retry listen on EADDRINUSE so dual-slot/egress cutovers take over 18445/18446 once the prior slot drains. */
+  retryOnBusy?: boolean;
+  retryMs?: number;
+  maxRetryMs?: number;
+  warnIntervalMs?: number;
+  /** Finite positive deadline in ms; omit, 0, or Infinity to keep retrying until bound or aborted. */
+  maxWaitMs?: number;
+  signal?: AbortSignal;
+  now?: () => number;
 }
 
 export interface DesktopTlsListener {
@@ -102,10 +116,12 @@ export function desktopUpgradeAction(role: DesktopTlsRole, pathname: string): "r
 }
 
 export async function startDesktopTlsListener(opts: DesktopTlsListenerOpts): Promise<DesktopTlsListener | null> {
+  if (opts.signal?.aborted) return null;
   const flags = await getDesktopFlagSnapshot();
-  if (!flags.assembled) return null;
+  if (!flags.assembled || opts.signal?.aborted) return null;
   const origin = await ensureDesktopOriginCert();
   await assertOriginCertCoversHost(origin.certPem, readDesktopPublicHost());
+  if (opts.signal?.aborted) return null;
   const role: DesktopTlsRole = opts.role ?? "master";
   const allowRegister = opts.allowRegister ?? role !== "egress";
   const explicit = opts.bind !== undefined && opts.port !== undefined;
@@ -135,7 +151,45 @@ export async function startDesktopTlsListener(opts: DesktopTlsListenerOpts): Pro
     },
   );
 
+  // Track raw TCP sockets (including pre-TLS sockets that closeAllConnections may miss)
+  // so slot stop/cutover releases 18445/18446 promptly instead of stalling past stop timeout.
+  const sockets = new Set<Socket>();
+  server.on("connection", (socket: Socket) => {
+    sockets.add(socket);
+    socket.once("close", () => sockets.delete(socket));
+  });
+  server.on("clientError", (_err, socket) => {
+    try {
+      socket.destroy();
+    } catch { /* best-effort socket cleanup */ }
+  });
+
+  const closeServer = (): Promise<void> =>
+    new Promise((resolve) => {
+      if (!server.listening) {
+        for (const socket of sockets) {
+          try {
+            socket.destroy();
+          } catch { /* best-effort socket cleanup */ }
+        }
+        sockets.clear();
+        resolve();
+        return;
+      }
+      server.close(() => resolve());
+      try {
+        server.closeAllConnections?.();
+      } catch { /* best-effort socket cleanup */ }
+      for (const socket of sockets) {
+        try {
+          socket.destroy();
+        } catch { /* best-effort socket cleanup */ }
+      }
+      sockets.clear();
+    });
+
   await sweepDesktopOwnersBeforeListen();
+  if (opts.signal?.aborted) return null;
 
   server.on("upgrade", (req, socket, head) => {
     const path = pathnameOf(req);
@@ -152,23 +206,152 @@ export async function startDesktopTlsListener(opts: DesktopTlsListenerOpts): Pro
     });
   });
 
-  await new Promise<void>((resolve, reject) => {
-    server.once("error", reject);
-    server.listen(port, bind, () => {
-      server.removeListener("error", reject);
-      resolve();
-    });
+  // Keep a persistent 'error' listener attached before listen() so neither runtime
+  // socket errors nor a late EADDRINUSE after abort can crash master/egress.
+  server.on("error", (err: NodeJS.ErrnoException) => {
+    if (server.listening) {
+      rootLogger.warn("desktop_tls_server_error", {
+        role,
+        bind,
+        port,
+        err: err?.message ?? String(err),
+      });
+    }
   });
+
+  const retryEnabled = opts.retryOnBusy === true && port > 0;
+  const now = opts.now ?? Date.now;
+  const initialRetryMs = Math.max(1, opts.retryMs ?? DEFAULT_BUSY_RETRY_MS);
+  const maxRetryMs = Math.max(initialRetryMs, opts.maxRetryMs ?? DEFAULT_BUSY_MAX_RETRY_MS);
+  const warnIntervalMs = Math.max(0, opts.warnIntervalMs ?? DEFAULT_BUSY_WARN_INTERVAL_MS);
+  const hasFiniteMaxWait =
+    opts.maxWaitMs !== undefined && Number.isFinite(opts.maxWaitMs) && opts.maxWaitMs > 0;
+  const startedAt = now();
+  const deadline = hasFiniteMaxWait ? startedAt + opts.maxWaitMs! : Number.POSITIVE_INFINITY;
+  let attempts = 0;
+  let nextRetryMs = initialRetryMs;
+  let lastWarnAt: number | null = null;
+
+  const listenResult = await new Promise<"listening" | "aborted">((resolve, reject) => {
+    let settled = false;
+    let retryTimer: ReturnType<typeof setTimeout> | null = null;
+    let activeCleanup: (() => void) | null = null;
+
+    const finish = (outcome: { ok: true; value: "listening" | "aborted" } | { ok: false; err: unknown }) => {
+      if (settled) return;
+      settled = true;
+      if (retryTimer) {
+        clearTimeout(retryTimer);
+        retryTimer = null;
+      }
+      activeCleanup?.();
+      activeCleanup = null;
+      opts.signal?.removeEventListener("abort", onAbort);
+      if (outcome.ok) resolve(outcome.value);
+      else reject(outcome.err);
+    };
+
+    const onAbort = () => {
+      finish({ ok: true, value: "aborted" });
+    };
+
+    if (opts.signal?.aborted) {
+      finish({ ok: true, value: "aborted" });
+      return;
+    }
+    opts.signal?.addEventListener("abort", onAbort, { once: true });
+
+    const attempt = () => {
+      retryTimer = null;
+      if (settled || opts.signal?.aborted) {
+        finish({ ok: true, value: "aborted" });
+        return;
+      }
+      let attemptDone = false;
+      const cleanup = () => {
+        if (attemptDone) return;
+        attemptDone = true;
+        server.off("listening", onListening);
+        server.off("error", onError);
+        if (activeCleanup === cleanup) activeCleanup = null;
+      };
+      const onError = (err: NodeJS.ErrnoException) => {
+        cleanup();
+        if (settled || opts.signal?.aborted) {
+          finish({ ok: true, value: "aborted" });
+          return;
+        }
+        const t = now();
+        const remaining = deadline - t;
+        // During dual-slot / egress cutover, the prior slot holds 18445/18446 until warm-stop or drain exits.
+        if (retryEnabled && err?.code === "EADDRINUSE" && remaining > 0) {
+          attempts += 1;
+          const delay = Number.isFinite(remaining)
+            ? Math.min(nextRetryMs, Math.max(1, remaining))
+            : nextRetryMs;
+          nextRetryMs = Math.min(nextRetryMs * 2, maxRetryMs);
+          const elapsedMs = Math.max(0, t - startedAt);
+          if (lastWarnAt === null || t - lastWarnAt >= warnIntervalMs) {
+            lastWarnAt = t;
+            rootLogger.warn("desktop_tls_port_busy_retry", {
+              role,
+              bind,
+              port,
+              retryMs: delay,
+              attempts,
+              elapsedMs,
+            });
+          }
+          retryTimer = setTimeout(attempt, delay);
+          retryTimer.unref?.();
+          return;
+        }
+        finish({ ok: false, err });
+      };
+      const onListening = () => {
+        cleanup();
+        if (settled || opts.signal?.aborted) {
+          finish({ ok: true, value: "aborted" });
+          return;
+        }
+        finish({ ok: true, value: "listening" });
+      };
+      activeCleanup = cleanup;
+      server.once("error", onError);
+      server.once("listening", onListening);
+      server.listen(port, bind);
+    };
+
+    attempt();
+  });
+
+  if (listenResult === "aborted") {
+    if (!server.listening) {
+      server.once("listening", () => {
+        void closeServer();
+      });
+    }
+    await closeServer();
+    return null;
+  }
 
   const addr = server.address();
   const boundPort = typeof addr === "object" && addr ? addr.port : port;
-  rootLogger.info("desktop_tls_listening", { bind, port: boundPort, role, allowRegister });
+  rootLogger.info("desktop_tls_listening", {
+    bind,
+    port: boundPort,
+    role,
+    allowRegister,
+    ...(attempts > 0 ? { attempts, elapsedMs: Math.max(0, now() - startedAt) } : {}),
+  });
+  let closePromise: Promise<void> | null = null;
   return {
     server,
     address: { host: bind, port: boundPort },
-    close: () => new Promise((resolve) => {
-      server.close(() => resolve());
-    }),
+    close: () => {
+      if (!closePromise) closePromise = closeServer();
+      return closePromise;
+    },
   };
 }
 

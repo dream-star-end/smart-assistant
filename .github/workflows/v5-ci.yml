@@ -159,7 +159,7 @@ jobs:
         # Wait until `changes` finishes so first-wave jobs (typecheck, lint, gateway shards,
         # storage, web-react) enqueue alongside commercial-unit and v5-ops during this 20s
         # window before second-wave jobs (commercial-integ 9 shards, web-react-browser,
-        # node-agent-go) fan out and saturate the 20 concurrent runners.
+        # node-agent-go, protocol, client-core, channels) fan out and saturate the 20 concurrent runners.
         run: |
           echo 'first-wave jobs claiming runners'
           sleep 20
@@ -223,11 +223,18 @@ jobs:
           ${{ matrix.name == 'typecheck' || matrix.name == 'lint'
            || needs.changes.result != 'success'
            || (matrix.name == 'storage' && needs.changes.outputs.storage != 'false') }}
-        run: npm ci
+        env:
+          SUITE: ${{ matrix.name }}
+        run: |
+          if [[ "$SUITE" == storage ]]; then
+            bash .github/scripts/run-parallel.sh 'npm ci --prefer-offline' 'command -v rg >/dev/null || (sudo apt-get update && sudo apt-get install -y --no-install-recommends ripgrep)'
+          else
+            npm ci --prefer-offline
+          fi
 
       - name: Install ripgrep (mcp-memory and real CCB tools)
         if: ${{ matrix.name == 'storage' && (needs.changes.result != 'success' || needs.changes.outputs.storage != 'false') }}
-        run: command -v rg >/dev/null || (sudo apt-get update && sudo apt-get install -y --no-install-recommends ripgrep)
+        run: rg --version
 
       - name: Run ${{ matrix.name }}
         if: >-
@@ -281,10 +288,10 @@ jobs:
           cache: npm
       - name: Install dependencies
         if: ${{ needs.changes.result != 'success' || needs.changes.outputs.web_react != 'false' || (matrix.part == 1 && needs.changes.outputs.incidents != 'false') }}
-        run: npm ci
+        run: bash .github/scripts/run-parallel.sh 'npm ci --prefer-offline' 'command -v rg >/dev/null || (sudo apt-get update && sudo apt-get install -y --no-install-recommends ripgrep)'
       - name: Install ripgrep
         if: ${{ needs.changes.result != 'success' || needs.changes.outputs.web_react != 'false' || (matrix.part == 1 && needs.changes.outputs.incidents != 'false') }}
-        run: command -v rg >/dev/null || (sudo apt-get update && sudo apt-get install -y --no-install-recommends ripgrep)
+        run: rg --version
       - name: Run cross-package incidents gate (web-react tests/build skipped)
         if: >-
           ${{ matrix.part == 1
@@ -342,18 +349,13 @@ jobs:
         uses: actions/checkout@v4
         with:
           fetch-depth: 0
+          persist-credentials: false
       - name: Setup Node
         if: ${{ needs.changes.result != 'success' || needs.changes.outputs.gateway != 'false' }}
         uses: actions/setup-node@v4
         with:
           node-version: '20'
           cache: npm
-      - name: Install dependencies
-        if: ${{ needs.changes.result != 'success' || needs.changes.outputs.gateway != 'false' }}
-        run: npm ci
-      - name: Install ripgrep
-        if: ${{ needs.changes.result != 'success' || needs.changes.outputs.gateway != 'false' }}
-        run: command -v rg >/dev/null || (sudo apt-get update && sudo apt-get install -y --no-install-recommends ripgrep)
       - name: Setup Bun for gateway's real CCB catalog identity
         if: ${{ needs.changes.result != 'success' || needs.changes.outputs.gateway != 'false' }}
         uses: oven-sh/setup-bun@v2
@@ -369,7 +371,14 @@ jobs:
           # GitHub's runner UID and checkout permissions are not that runtime.
           runtime_tree=$(mktemp -d /tmp/oc-gateway-ci-XXXXXX)
           trap 'sudo rm -rf -- "$runtime_tree"' EXIT
+          # Copy only the clean checkout (including history), not an installed
+          # node_modules tree. Install once in the final location using setup-node's cache.
           cp -a --reflink=auto "$GITHUB_WORKSPACE/." "$runtime_tree/"
+          (
+            cd "$runtime_tree"
+            bash .github/scripts/run-parallel.sh 'npm ci --prefer-offline' 'command -v rg >/dev/null || (sudo apt-get update && sudo apt-get install -y --no-install-recommends ripgrep)'
+            rg --version
+          )
           getent group 1000 >/dev/null || sudo groupadd --gid 1000 oc-gateway-runtime
           getent passwd 1000 >/dev/null || sudo useradd --uid 1000 --gid 1000 --no-create-home --home-dir /home/agent oc-gateway-runtime
           sudo install -d -o 1000 -g 1000 /home/agent /home/agent/.openclaude
@@ -407,7 +416,7 @@ jobs:
   # 非 required 套件从 suite matrix 拆出,保留原 job 名以便按 changes.outputs job 级跳过(fail-closed:仅显式 false 才跳)。
   protocol:
     name: protocol
-    needs: [same-tree, changes]
+    needs: [same-tree, changes, ci-queue-sentinel]
     if: ${{ always() && !cancelled() && !(needs.same-tree.result == 'success' && needs.same-tree.outputs.skip == 'true') && (needs.changes.result != 'success' || needs.changes.outputs.protocol != 'false') }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -428,7 +437,7 @@ jobs:
 
   client-core:
     name: client-core
-    needs: [same-tree, changes]
+    needs: [same-tree, changes, ci-queue-sentinel]
     if: ${{ always() && !cancelled() && !(needs.same-tree.result == 'success' && needs.same-tree.outputs.skip == 'true') && (needs.changes.result != 'success' || needs.changes.outputs.client_core != 'false') }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -447,7 +456,7 @@ jobs:
 
   channels:
     name: channels
-    needs: [same-tree, changes]
+    needs: [same-tree, changes, ci-queue-sentinel]
     if: ${{ always() && !cancelled() && !(needs.same-tree.result == 'success' && needs.same-tree.outputs.skip == 'true') && (needs.changes.result != 'success' || needs.changes.outputs.channels != 'false') }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -615,9 +624,9 @@ jobs:
           - 55432:5432
         options: >-
           --health-cmd "pg_isready -U test -d openclaude_test"
-          --health-interval 10s
+          --health-interval 2s
           --health-timeout 5s
-          --health-retries 12
+          --health-retries 60
 
     env:
       CI: 'true'
@@ -636,7 +645,7 @@ jobs:
           cache: npm
 
       - name: Install dependencies
-        run: npm ci
+        run: npm ci --prefer-offline
 
       - name: Wait for test fixture
         shell: bash
@@ -710,18 +719,18 @@ jobs:
           - 55432:5432
         options: >-
           --health-cmd "pg_isready -U test -d openclaude_test"
-          --health-interval 10s
+          --health-interval 2s
           --health-timeout 5s
-          --health-retries 12
+          --health-retries 60
       redis:
         image: redis:7
         ports:
           - 56379:6379
         options: >-
           --health-cmd "redis-cli ping"
-          --health-interval 10s
+          --health-interval 2s
           --health-timeout 5s
-          --health-retries 12
+          --health-retries 60
 
     env:
       CI: 'true'
@@ -748,12 +757,13 @@ jobs:
           cache: npm
 
       - name: Install dependencies
-        run: npm ci
-
-      - name: Install isolated proof runtimes
         run: |
-          sudo apt-get update -qq
-          sudo apt-get install -y --no-install-recommends redis-server python3-docx python3-pil python3-fonttools python3-brotli fonts-noto-cjk pandoc libreoffice-writer libreoffice-math poppler-utils
+          bash .github/scripts/run-parallel.sh \
+            'npm ci --prefer-offline' \
+            'sudo apt-get update -qq && sudo apt-get install -y --no-install-recommends redis-server python3-docx python3-pil python3-fonttools python3-brotli fonts-noto-cjk pandoc libreoffice-writer libreoffice-math poppler-utils'
+
+      - name: Verify isolated proof runtimes
+        run: |
           redis-server --version
           /usr/bin/python3 -c 'import docx, PIL, fontTools, brotli, os; assert os.path.isfile("/usr/share/fonts/opentype/noto/NotoSerifCJK-Regular.ttc"); print("python-docx", docx.__version__, "Pillow", PIL.__version__, "fontTools", fontTools.__version__)'
           pandoc --version

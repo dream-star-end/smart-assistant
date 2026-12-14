@@ -19,18 +19,35 @@ function canonicalNumericUid(id: string | undefined): string | null {
  * Equate exact numeric UIDs with their "c:" commercial alias while keeping strict isolation
  * across distinct users and non-numeric identities.
  */
-export function sameAssistantUserId(a: string | undefined, b: string | undefined): boolean {
+export function sameAssistantUserId(
+  a: string | undefined,
+  b: string | undefined,
+  containerUid?: string,
+): boolean {
   if (!a || !b) return false
   if (a === b) return true
+  if (containerUid) {
+    const normA = a === 'default' ? containerUid : a
+    const normB = b === 'default' ? containerUid : b
+    if (normA === normB) return true
+    const cna = canonicalNumericUid(normA)
+    if (cna !== null && cna === canonicalNumericUid(normB)) return true
+  }
   const ca = canonicalNumericUid(a)
   return ca !== null && ca === canonicalNumericUid(b)
 }
 
-export function assistantUserIdCandidates(userId: string): string[] {
+export function assistantUserIdCandidates(userId: string, containerUid?: string): string[] {
   const num = canonicalNumericUid(userId)
-  if (!num) return [userId]
-  const commercial = `c:${num}`
-  return userId === commercial ? [commercial, num] : [userId, commercial]
+  const base = !num
+    ? [userId]
+    : userId === `c:${num}`
+      ? [`c:${num}`, num]
+      : [userId, `c:${num}`]
+  if (containerUid && sameAssistantUserId(userId, containerUid) && !base.includes('default')) {
+    return [...base, 'default']
+  }
+  return base
 }
 export type Body = Record<string, unknown>
 export function field(body: Body, key: string, max = 128) {

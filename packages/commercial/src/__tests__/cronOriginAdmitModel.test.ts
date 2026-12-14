@@ -282,6 +282,20 @@ describe("injectCronOriginTurn stamps admit + inbound.model", () => {
     assert.equal(secondCalls, 0);
   });
 
+  test("model rejection survives the executor boundary and never tries a second transport", async () => {
+    let calls = 0;
+    const result = await executeCronOriginInject({
+      input,
+      admitUserTurn: async (arg) => fakeAdmitted(arg),
+      getExecutors: () => [
+        () => ({ kind: "rejected", reason: "model_route_rejected" }),
+        () => { calls++; return { kind: "claimed" }; },
+      ],
+    });
+    assert.deepEqual(result, { kind: "failed", reason: "model_route_rejected" });
+    assert.equal(calls, 0);
+  });
+
   test("rejected executor receipt returns a non-success result and stops reselection", async () => {
     let secondCalls = 0;
     const result = await executeCronOriginInject({

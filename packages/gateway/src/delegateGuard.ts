@@ -1,3 +1,4 @@
+import { nativeRuns } from './nativeRuns.js'
 import { cancelDelegateTraceWait } from './delegateTrace.js'
 /**
  * Gateway delegate guard: resource/concurrency gates, active-delegation registry and parent interrupts, collaboration engine/capability and consult liveness
@@ -63,12 +64,13 @@ export type CheckDelegateResourceGateOpts = {
 export function _checkDelegateResourceGate(this: DelegateGuardHost, opts?: CheckDelegateResourceGateOpts): DelegateGateBlock | null {
   const isReview = opts?.isReview === true
   const globalCap = delegateConcurrencyCap(isReview)
-  if (this._activeDelegations >= globalCap) {
+  const native = nativeRuns.capacity(opts?.parentBucketKey)
+  if (this._activeDelegations + native.global >= globalCap) {
     return { kind: 'concurrency' }
   }
   if (!isReview && opts?.parentBucketKey) {
     const running = (this._runningDelegationsByParent ??= new Map()).get(opts.parentBucketKey) ?? 0
-    if (running >= getDelegateMaxPerParent()) {
+    if (running + native.active >= getDelegateMaxPerParent()) {
       return { kind: 'concurrency' }
     }
   }
@@ -92,14 +94,15 @@ export type FormatDelegateConcurrencyRejectOpts = {
   }
 
 export function _formatDelegateConcurrencyReject(this: DelegateGuardHost, opts: FormatDelegateConcurrencyRejectOpts): string {
+  const native = nativeRuns.capacity(opts.parentBucketKey)
   const perParentMax = getDelegateMaxPerParent()
   const perParentInUse =
     !opts.isReview && opts.parentBucketKey
-      ? (this._runningDelegationsByParent ??= new Map()).get(opts.parentBucketKey) ?? 0
+      ? ((this._runningDelegationsByParent ??= new Map()).get(opts.parentBucketKey) ?? 0) + native.active
       : undefined
   return formatDelegateConcurrencyReject({
     isReview: opts.isReview,
-    inUse: this._activeDelegations,
+    inUse: this._activeDelegations + native.global,
     perParentInUse,
     perParentMax,
     waitedS: opts.waitedS,
@@ -127,6 +130,9 @@ export function _registerActiveDelegation(this: DelegateGuardHost, parentSession
 export function _interruptDelegationsForParent(this: DelegateGuardHost, parentSessionKey: string, visited = new Set<string>()): boolean {
   if (visited.has(parentSessionKey)) return false
   visited.add(parentSessionKey)
+  // Close admission; the parent's normal interrupt still owns cancellation.
+  // A request is NOT proof that a child has been stopped.
+  nativeRuns.requestStop(parentSessionKey)
   const childSessionKeys = this._activeDelegationsByParent.get(parentSessionKey)
   if (!childSessionKeys || childSessionKeys.size === 0) return false
 

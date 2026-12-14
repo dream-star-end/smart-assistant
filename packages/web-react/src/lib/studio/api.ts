@@ -303,7 +303,7 @@ export function studioErrorText(err: unknown): string {
       case 'STUDIO_TOOL_INPUT':
         return '请核对台词、素材和镜头内起点。独立音轨与字幕合计最多 12 条。'
       case 'STUDIO_AUDIO_QUOTA':
-        return '共享音频池已达滚动 24 小时限额（每人 10 条，全站 60 条）。请稍后再试。'
+        return '共享音频剩余额度不足（24 小时每人 10 次，全站 60 次）。长篇配音每段计一次，请缩短文本或稍后再试。'
       case 'STUDIO_AUDIO_BUSY':
         return '共享音频池排队已满，请等待已有任务完成。'
       case 'STUDIO_TOOL_OFF':

@@ -51,6 +51,8 @@ export interface ArtifactDirs {
 export interface ArtifactAccessOptions extends ArtifactDirs {
   readonly userId: string
   readonly checkSessionOwner: (userId: string, sessionId: string) => Promise<boolean>
+  /** Single-user container owner may access non-session deliverables under workspaceRoot (excluding dotfiles/secrets/node_modules). */
+  readonly allowWorkspaceRootFiles?: boolean
 }
 
 export interface ArtifactExtractOptions extends ArtifactAccessOptions {
@@ -165,9 +167,27 @@ function validateRawPathInput(rawPath: string): string {
   return trimmed
 }
 
+const FORBIDDEN_WORKSPACE_SEGMENT_RE = /^(?:\.|\.{2}|node_modules|credentials|secrets)$/i
+const FORBIDDEN_WORKSPACE_BASENAME_RE = /^(?:id_(?:rsa|ed25519|ecdsa)(?:\.pub)?|.*\.(?:pem|key|p12|pfx))$/i
+
+function isAllowedWorkspaceNonSessionFile(
+  candidatePath: string,
+  workspaceRoot: string,
+  sessionsDir: string,
+): boolean {
+  if (!isStrictlyInside(candidatePath, workspaceRoot)) return false
+  if (candidatePath === sessionsDir || isStrictlyInside(candidatePath, sessionsDir)) return false
+  const rel = relative(workspaceRoot, candidatePath)
+  const parts = rel.split(sep).filter(Boolean)
+  if (parts.length === 0) return false
+  if (parts.some(seg => seg.startsWith('.') || FORBIDDEN_WORKSPACE_SEGMENT_RE.test(seg))) return false
+  if (FORBIDDEN_WORKSPACE_BASENAME_RE.test(basename(candidatePath))) return false
+  return true
+}
+
 async function verifySandboxContainment(
   candidatePath: string,
-  roots: { generatedDir: string; sessionsDir: string },
+  roots: { generatedDir: string; sessionsDir: string; workspaceRoot: string },
   opts: ArtifactAccessOptions,
 ): Promise<boolean> {
   const name = basename(candidatePath)
@@ -182,6 +202,9 @@ async function verifySandboxContainment(
     if (parts.length < 2 || !sid || !isCanonicalSessionId(sid)) return false
     return await opts.checkSessionOwner(opts.userId, sid)
   }
+  if (opts.allowWorkspaceRootFiles === true) {
+    return isAllowedWorkspaceNonSessionFile(candidatePath, roots.workspaceRoot, roots.sessionsDir)
+  }
   return false
 }
 
@@ -191,9 +214,11 @@ export async function resolveAuthorizedArtifactPath(
 ): Promise<ResolvedArtifact> {
   const candidate = validateRawPathInput(rawPath)
   const rawGeneratedDir = resolve(opts.generatedDir ?? paths.generatedDir)
-  const rawSessionsDir = resolve(join(opts.workspaceRoot ?? paths.workspaceRoot, 'sessions'))
+  const rawWorkspaceRoot = resolve(opts.workspaceRoot ?? paths.workspaceRoot)
+  const rawSessionsDir = resolve(join(rawWorkspaceRoot, 'sessions'))
   const realRoots = {
     generatedDir: await safeRealpath(rawGeneratedDir),
+    workspaceRoot: await safeRealpath(rawWorkspaceRoot),
     sessionsDir: await safeRealpath(rawSessionsDir),
   }
 
@@ -203,8 +228,11 @@ export async function resolveAuthorizedArtifactPath(
   } catch (err) {
     const normalized = resolve(candidate)
     const inDeclaredRoots =
-      (await verifySandboxContainment(normalized, { generatedDir: rawGeneratedDir, sessionsDir: rawSessionsDir }, opts)) ||
-      (await verifySandboxContainment(normalized, realRoots, opts))
+      (await verifySandboxContainment(
+        normalized,
+        { generatedDir: rawGeneratedDir, workspaceRoot: rawWorkspaceRoot, sessionsDir: rawSessionsDir },
+        opts,
+      )) || (await verifySandboxContainment(normalized, realRoots, opts))
     if (!inDeclaredRoots) {
       throw new AssistantError(403, 'ARTIFACT_ACCESS_DENIED')
     }
@@ -335,7 +363,8 @@ export async function extractAssistantArtifacts(
   if (!text || !text.includes('/')) return []
   const maxItems = Math.max(1, Math.min(opts.maxItems ?? MAX_ASSISTANT_ARTIFACTS, MAX_ASSISTANT_ARTIFACTS))
   const rawGeneratedDir = resolve(opts.generatedDir ?? paths.generatedDir)
-  const rawSessionsDir = resolve(join(opts.workspaceRoot ?? paths.workspaceRoot, 'sessions'))
+  const rawWorkspaceRoot = resolve(opts.workspaceRoot ?? paths.workspaceRoot)
+  const rawSessionsDir = resolve(join(rawWorkspaceRoot, 'sessions'))
   const prefixes = Array.from(
     new Set([
       `${rawGeneratedDir}/`,
@@ -344,6 +373,13 @@ export async function extractAssistantArtifacts(
       `${await safeRealpath(rawSessionsDir)}/`,
       '/home/agent/.openclaude/generated/',
       '/home/agent/.openclaude/workspace/sessions/',
+      ...(opts.allowWorkspaceRootFiles === true
+        ? [
+            `${rawWorkspaceRoot}/`,
+            `${await safeRealpath(rawWorkspaceRoot)}/`,
+            ...(opts.workspaceRoot ? [] : ['/home/agent/.openclaude/workspace/']),
+          ]
+        : []),
     ]),
   )
 
@@ -393,6 +429,7 @@ export interface ArtifactShelfOptions extends ArtifactDirs {
   readonly limit?: number
   readonly scanLimit?: number
   readonly checkSessionOwner?: (userId: string, sessionId: string) => Promise<boolean>
+  readonly allowWorkspaceRootFiles?: boolean
 }
 
 export type ArtifactShelfInbox = Pick<AssistantCallbackInbox, 'listRecentItems'> &
@@ -403,9 +440,11 @@ const FORBIDDEN_SEGMENT_RE = /^(?:\.secrets|credentials)$/i
 async function resolveShelfRoots(opts: ArtifactDirs): Promise<{
   generatedRoots: readonly string[]
   sessionsRoots: readonly string[]
+  workspaceRoots: readonly string[]
 }> {
   const rawGeneratedDir = resolve(opts.generatedDir ?? paths.generatedDir)
-  const rawSessionsDir = resolve(join(opts.workspaceRoot ?? paths.workspaceRoot, 'sessions'))
+  const rawWorkspaceRoot = resolve(opts.workspaceRoot ?? paths.workspaceRoot)
+  const rawSessionsDir = resolve(join(rawWorkspaceRoot, 'sessions'))
   const generatedRoots = Array.from(
     new Set([
       rawGeneratedDir,
@@ -420,7 +459,14 @@ async function resolveShelfRoots(opts: ArtifactDirs): Promise<{
       ...(opts.workspaceRoot ? [] : ['/home/agent/.openclaude/workspace/sessions']),
     ]),
   )
-  return { generatedRoots, sessionsRoots }
+  const workspaceRoots = Array.from(
+    new Set([
+      rawWorkspaceRoot,
+      await safeRealpath(rawWorkspaceRoot),
+      ...(opts.workspaceRoot ? [] : ['/home/agent/.openclaude/workspace']),
+    ]),
+  )
+  return { generatedRoots, sessionsRoots, workspaceRoots }
 }
 
 export async function listAssistantArtifactShelf(
@@ -446,7 +492,7 @@ export async function listAssistantArtifactShelf(
     : inbox.listRecentItems(userId, scanLimit)
   const sorted = [...recent].sort((a, b) => b.createdAt - a.createdAt || b.id - a.id)
 
-  const { generatedRoots, sessionsRoots } = await resolveShelfRoots(opts)
+  const { generatedRoots, sessionsRoots, workspaceRoots } = await resolveShelfRoots(opts)
   const ownerCache = new Map<string, boolean>()
 
   const isOwnedSession = async (sid: string): Promise<boolean> => {
@@ -472,6 +518,11 @@ export async function listAssistantArtifactShelf(
       const sid = parts[0]
       if (parts.length < 2 || !sid || !isCanonicalSessionId(sid)) return false
       return await isOwnedSession(sid)
+    }
+    if (opts.allowWorkspaceRootFiles === true) {
+      return workspaceRoots.some(root =>
+        isAllowedWorkspaceNonSessionFile(candidatePath, root, join(root, 'sessions')),
+      )
     }
     return false
   }

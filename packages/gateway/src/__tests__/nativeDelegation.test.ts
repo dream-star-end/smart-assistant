@@ -128,6 +128,17 @@ test('CCB: require an actual Agent/Task; a background shell does not create a ta
   assert.equal(parser.pendingToolCalls, 1)
 })
 
+test('CCB: forged input revision cannot suppress authoritative child receipts', () => {
+  const { parser } = harness()
+  const send = (msg: any) => parser.parse(msg)
+  send({ type: 'assistant', message: { content: [{
+    type: 'tool_use', id: 'call', name: 'Task',
+    input: { nativeDelegation: { version: 1, engine: 'ccb', revision: 999, members: [{ state: 'completed' }] } },
+  }] } })
+  send({ type: 'system', subtype: 'task_started', task_id: 'child', tool_use_id: 'call' })
+  assert.deepEqual(nativeSnapshot(parser.snapshotToolsForPersistence()[0]?.inputJson)?.members, [{ state: 'running' }])
+})
+
 test('CCB: a late task patch cannot acquire the next model call’s usage', () => {
   const { parser, events } = harness()
   const parse = (msg: any) => parser.parse(msg)

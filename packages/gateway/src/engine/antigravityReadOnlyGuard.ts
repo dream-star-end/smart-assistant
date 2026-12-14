@@ -71,12 +71,15 @@ export function evaluateAntigravityCustomAgentHookGuard(
     return { code: ANTIGRAVITY_CUSTOM_AGENT_FORBIDDEN, reason: DEFINE_SUBAGENT_DENY_REASON }
   }
   const typeKeys = (['TypeName', 'type_name', 'typeName'] as const).filter((k) => k in effectiveArgs)
+  // A top-level TypeName does not authorize a nested batch. The CLI's
+  // per-item permission and accounting contract is not certified yet.
+  const batch = Object.keys(effectiveArgs).some(k => k.replace(/_/g, '').toLowerCase() === 'subagents')
   if (
     effectiveName === 'invoke_subagent' &&
-    (!ctx.engine || ctx.engine === 'antigravity' || typeKeys.length > 0)
+    (!ctx.engine || ctx.engine === 'antigravity' || typeKeys.length > 0 || batch)
   ) {
     const rawType = typeKeys.length === 1 ? effectiveArgs[typeKeys[0]!] : undefined
-    if (typeof rawType !== 'string' || !BUILTIN_SUBAGENT_SET.has(rawType.trim())) {
+    if (batch || typeof rawType !== 'string' || !BUILTIN_SUBAGENT_SET.has(rawType.trim())) {
       return { code: ANTIGRAVITY_CUSTOM_AGENT_FORBIDDEN, reason: CUSTOM_SUBAGENT_DENY_REASON }
     }
   }

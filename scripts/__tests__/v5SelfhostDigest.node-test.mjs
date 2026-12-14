@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import {
@@ -187,7 +188,8 @@ with patch("os.scandir", side_effect=scandir):
 });
 
 test('an unreadable file fails closed even when the test runner is root', (t) => {
-  const { dir, tree } = fixture(t, '/tmp');
+  // Respect TMPDIR: on the build host /tmp itself is root-only.
+  const { dir, tree } = fixture(t);
   // Execute a temporary copy so nobody needs access through the repository's ancestors.
   const copy = join(dir, 'digest.py');
   copyFileSync(script, copy);
@@ -196,7 +198,32 @@ test('an unreadable file fails closed even when the test runner is root', (t) =>
   chmodSync(tree, 0o755);
   chmodSync(join(tree, 'payload.txt'), 0);
   const identity = process.getuid?.() === 0 ? { uid: 65534, gid: 65534 } : {};
-  const result = run('python3', [copy, 'digest', tree], identity);
-  assertRejected(result);
-  assert.match(result.stderr, /payload\.txt/, 'must fail when reading the payload, not opening the script');
+  for (const batched of [false, true]) {
+    if (batched) for (let i = 0; i < 2050; i++) writeFileSync(join(tree, String(i)), 'ok', { mode: 0o644 });
+    const result = run('python3', [copy, 'digest', tree], identity);
+    assertRejected(result);
+    assert.match(result.stderr, /payload\.txt/, 'must fail when reading the payload, not opening the script');
+  }
+});
+
+test('large-tree batches preserve global order, modes, links, and fail on a changed byte', (t) => {
+  const { tree } = fixture(t);
+  unlinkSync(join(tree, 'payload.txt'));
+  const expected = createHash('sha256');
+  for (let i = 0; i < 2050; i++) {
+    const name = String(i).padStart(4, '0');
+    writeFileSync(join(tree, name), name);
+    chmodSync(join(tree, name), 0o640);
+    const value = createHash('sha256').update(name).digest('hex');
+    expected.update([name, value, '640\n'].join('\0'));
+  }
+  symlinkSync('0000\n', join(tree, 'link'));
+  expected.update(['link', 'link:0000', '777\n'].join('\0'));
+  const digest = expected.digest('hex').slice(0, 12);
+  writeFileSync(join(tree, 'MANIFEST.json'), JSON.stringify({ digest }));
+  const valid = fast('verify', tree);
+  assert.equal(valid.status, 0, valid.stderr);
+  assert.equal(valid.stdout, digest + '\n');
+  writeFileSync(join(tree, '2049'), '2048');
+  assertRejected(fast('verify', tree));
 });

@@ -345,7 +345,7 @@ export async function executeCronOriginInject(opts: {
       return { kind: "injected" };
     }
     if (claim.kind === "rejected") {
-      return { kind: "failed", reason: "dispatch_rejected" };
+      return { kind: "failed", reason: claim.reason ?? "dispatch_rejected" };
     }
     if (claim.kind === "delivery_unknown") {
       return { kind: "failed", reason: "delivery_unknown" };

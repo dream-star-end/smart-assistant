@@ -230,7 +230,8 @@ cmd_register() {
     # 2) live 已含 → 不建 lease,直接告知。
     if live_sha="$(lease_live_committed_sha)" && lease_sha_contained "$sha" "$live_sha"; then
       echo "✓ 已上线:live $(lease_live_rel_path) sourceCommit ${live_sha:0:12} 已包含 ${sha:0:7}${pr_num:+ (PR #$pr_num)}。"
-      echo "▶ 无需登记。直接做发布后只读核验(v5-selfhost-post-deploy-verify)并收口本单。"
+      echo "▶ 无需登记。"
+      lease_success_next_steps
       return 0
     fi
   fi

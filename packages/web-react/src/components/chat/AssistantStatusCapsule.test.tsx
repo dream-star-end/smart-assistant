@@ -1578,4 +1578,86 @@ describe('个人助理微状态胶囊与欢迎态', () => {
       expect(button).toHaveAttribute('data-product-control')
     }
   })
+
+  it('OCV5-1301: distinguishes failed/cancelled unread tasks from completed tasks in the status capsule pill', () => {
+    const failedItem = {
+      id: 'job-failed-1',
+      jobId: 'job-failed-1',
+      kind: 'worker' as const,
+      agentId: 'main',
+      title: '对比 Bun 与 Deno 2',
+      state: 'failed' as const,
+      phase: '执行失败',
+      liveHint: 'user-cancelled',
+      resultSummary: 'user-cancelled',
+      unread: true,
+      startedAt: 1000,
+      updatedAt: 2000,
+    }
+    const completedItem = {
+      id: 'job-ok-1',
+      jobId: 'job-ok-1',
+      kind: 'worker' as const,
+      agentId: 'office-assistant',
+      title: 'SQLite WAL vs PG 对比文档',
+      state: 'completed' as const,
+      phase: '已完成',
+      liveHint: '已生成报告',
+      resultSummary: '已生成报告',
+      unread: true,
+      startedAt: 1000,
+      updatedAt: 3000,
+    }
+
+    const baseProps = {
+      health: 'ok' as const,
+      runningCount: 0,
+      needsUserCount: 0,
+      onView: vi.fn(),
+      cancelWorker: vi.fn(async () => true),
+      refresh: vi.fn(async () => {}),
+    }
+
+    // 1. All unread items failed/cancelled -> "任务未完成（1）" (NEVER "已完成")
+    const { rerender } = render(
+      <AssistantStatusCapsule
+        {...baseProps}
+        unreadCompletedCount={1}
+        items={[failedItem]}
+      />,
+    )
+    expect(screen.getByTestId('assistant-capsule-pill')).toHaveTextContent('任务未完成（1）')
+    expect(screen.getByTestId('assistant-capsule-pill')).not.toHaveTextContent('已完成（1）')
+
+    // 1b. Cancelled-only unread -> "任务未完成（1）"
+    rerender(
+      <AssistantStatusCapsule
+        {...baseProps}
+        unreadCompletedCount={1}
+        items={[{ ...failedItem, id: 'job-cancel-1', jobId: 'job-cancel-1', state: 'cancelled' as const, phase: '已停止' }]}
+      />,
+    )
+    expect(screen.getByTestId('assistant-capsule-pill')).toHaveTextContent('任务未完成（1）')
+    expect(screen.getByTestId('assistant-capsule-pill')).not.toHaveTextContent('已完成（1）')
+
+    // 2. Mixed unread (1 completed + 1 failed) -> "任务更新（2）"
+    rerender(
+      <AssistantStatusCapsule
+        {...baseProps}
+        unreadCompletedCount={2}
+        items={[completedItem, failedItem]}
+      />,
+    )
+    expect(screen.getByTestId('assistant-capsule-pill')).toHaveTextContent('任务更新（2）')
+
+    // 3. All unread completed -> "已完成（1）"
+    rerender(
+      <AssistantStatusCapsule
+        {...baseProps}
+        unreadCompletedCount={1}
+        items={[completedItem]}
+      />,
+    )
+    expect(screen.getByTestId('assistant-capsule-pill')).toHaveTextContent('已完成（1）')
+  })
 })

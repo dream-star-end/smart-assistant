@@ -24,6 +24,7 @@ export const PLATFORM_HIDDEN_REVIEWER_MODEL = "deepseek-v4-flash";
 export const PLATFORM_HIDDEN_REVIEWER_PROVIDER = "opencodego";
 
 // Media Studio only: fixed synthesis models, not reasoning or chat fallbacks.
+export const STUDIO_OPENAI_SPEECH_MODEL = "gpt-4o-mini-tts";
 export const STUDIO_GOOGLE_AUDIO_MODELS = {
   music: "lyria-3.5",
   speech: "gemini-3.8-flash-tts",

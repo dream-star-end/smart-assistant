@@ -10,7 +10,9 @@ import {
 import { PgLogicalModelBindingStore, type PgQueryResult } from '../../../db/threeLayerStateStore.js'
 import type { Logger } from '../../../logging/logger.js'
 import { resolveAuthorityExecOrReject } from '../connectionAuthority.js'
-import type { BridgeConnectionCtx } from '../types.js'
+import type { BridgeConnectionCtx, EnrichmentDispatchState } from '../types.js'
+import { executeAdmittedTurn } from '../turnExecution.js'
+import { beginCronOriginClaim } from '../connectionDispatch.js'
 
 function makeEntry(
   over: Partial<ModelCatalogEntry> & Pick<ModelCatalogEntry, 'entryId' | 'modelId'>,
@@ -292,5 +294,82 @@ describe('OCV5-1006 — connectionAuthority structured rejection diagnostic logs
     assert.equal(logs[2]!.fields?.reason, 'MODEL_POOL_BINDING_READ_FAILED')
     assert.equal(logs[2]!.fields?.requestId, 'req-err-3')
     assert.equal(logs[2]!.fields?.userId, '42')
+  })
+})
+
+describe('OCV5-1314 — same-session coordination placement', () => {
+  const local = 'antigravity-gemini-4-neon'
+  const remote = `${local}-remote`
+  const clientMessageId = 'sta-cb-as-0123456789abcdef0123456789abcdef'
+  const frame = Buffer.from(JSON.stringify({
+    type: 'inbound.message', channel: 'webchat', peer: { kind: 'dm', id: 'web-other' },
+    agentId: 'main', model: local, clientMessageId, content: { text: 'resume' },
+  }))
+
+  async function run(peek: string, resolved: string, mode = 'normal') {
+    const snapshot = new ModelCatalogSnapshot({
+      entries: [makeEntry({ entryId: 1, modelId: local, placement: 'local' }),
+        makeEntry({ entryId: 2, modelId: remote, state: mode === 'disabled' ? 'disabled' : 'active' })],
+      aliases: new Map(), pricing: new Map([[local, makePricing(local)], [remote, makePricing(remote)]]),
+      securityEpoch: 7n,
+    })
+    const state = { phase: 'enriching', timer: null, record: {
+      clientMessageId, sessionId: 'web-other', dispatchId: 'd1', leaseEpoch: 1, agentId: 'main',
+    } } as unknown as EnrichmentDispatchState
+    const resolvedFor: unknown[] = []
+    const ctx = createMockCtx({ snapshot, resolveLogicalModelPoolTarget: async args => {
+      resolvedFor.push([args.uid, args.sessionKey, args.rawModelId])
+      if (mode === 'lost') state.phase = 'terminalizing'
+      return { ok: true, canonicalModelId: resolved }
+    } })
+    const lanes: string[] = []
+    const work: Promise<void>[] = []
+    Object.assign(ctx, {
+      containerId: 778899, authorityOn: true, attestState: 'ok', agentModelResolverHandle: null,
+      identityPreparations: new Map(), identityPreparationBytes: 0, firstUserFrameAtMs: null,
+      responseMilestoneTracker: { begin() {} }, admittedDispatches: new Map([[clientMessageId, state.record]]),
+      cronOriginClaimWaiters: new Map(), enrichmentDispatches: new Map([[clientMessageId, state]]),
+      enrichmentDeadlineChecks: new Set(), checkDrainComplete() {},
+      modelCheckerHandle: { epoch: () => 7n, isAllowed: (id: string) => mode !== 'revoked' || id !== remote },
+    })
+    Object.assign(ctx.shared, {
+      config: { maxBufferedBytes: 65536, maxFrameBytes: 65536 },
+      adapters: {
+        inboundSessionKey: () => 'agent:main:webchat:dm:web-other',
+        runTrackedPreparation(_ctx: unknown, item: { lane: string; work?: Promise<void> }) {
+          if (item.work) work.push(item.work)
+          else lanes.push(item.lane)
+        },
+      },
+    })
+    Object.assign(ctx.shared.deps, {
+      peekLogicalModelPoolTarget: () => peek,
+      pgPool: { query: async (sql: string) => ({
+        rows: sql.includes("SET status = 'terminal'") && mode !== 'miss'
+          ? [{ user_id: '42', anchor_seq: null, lease_epoch: '1', dispatch_id: 'd1', status: 'terminal' }] : [],
+      }) },
+    })
+    const receipt = ['revoked', 'disabled', 'miss'].includes(mode) ? beginCronOriginClaim(ctx, 'd1') : null
+    executeAdmittedTurn(ctx, frame, false, 'cron_origin', undefined, undefined, Date.now(), state)
+    await Promise.all(work)
+    return { lanes, resolvedFor, receipt }
+  }
+
+  it('uses the original peer and authoritative placement in both directions, exactly one lane', async () => {
+    const a = await run(local, remote)
+    assert.deepEqual(a.lanes, ['ccb'])
+    assert.deepEqual(a.resolvedFor, [[42, 'agent:main:webchat:dm:web-other', local]])
+    assert.deepEqual((await run(remote, local)).lanes, ['antigravityLane'])
+  })
+  it('does not forward a cancelled preparation', async () => {
+    assert.deepEqual((await run(local, remote, 'lost')).lanes, [])
+  })
+  it('rejects revoked/disabled targets and only confirms rejection after a successful terminal CAS', async () => {
+    for (const mode of ['revoked', 'disabled', 'miss']) {
+      const result = await run(local, mode === 'miss' ? 'unlisted' : remote, mode)
+      assert.deepEqual(result.lanes, [])
+      assert.deepEqual(await result.receipt, mode === 'miss'
+        ? { kind: 'delivery_unknown' } : { kind: 'rejected', reason: 'model_route_rejected' })
+    }
   })
 })

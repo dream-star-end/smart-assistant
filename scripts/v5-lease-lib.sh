@@ -1136,14 +1136,23 @@ lease_pid_alive() {
 
 # ---------- 回调正文模板(冻结进 outbox,零调查) ----------
 
+# 异步回调和登记时已在线的同步路径共用同一份续办指引。
+lease_success_next_steps() {
+  cat <<'EOF'
+继续完成本次发布对应的原任务，无需等用户再说“继续”。以用户最新指示为准，已取消或已完成的任务不重做。
+先按 v5-selfhost-post-deploy-verify 核对发布，再按原验收标准验证实际效果；涉及宿主或容器时，核对实际运行入口。
+未达标或仍有后续步骤时，在原授权内继续执行、修复并复验，全部达标后再收口。需要审批或无法继续时，说明阻塞原因。
+禁止原样重发或设置轮询提醒；有新改动需要上线时，按流程登记新 SHA。
+EOF
+}
+
 lease_body_satisfied() { # <lease_id> <want_sha> <rel> <live_sha>
   cat <<EOF
 🎫 lease $1(deploy:selfhost/ride)已满足 — 你的 ${2:0:7} 已在线
 - live: $3
 - sourceCommit: ${4:0:12}(survivor committed,smoke 已过)
-- 容器 runtime 需下次 provision 才吃到(现网 idleSweep 关);容器侧生效请另走 recycle
-下一步:按 v5-selfhost-post-deploy-verify 做只读核验 → 收口本单。**不要重新发布,不要再订 reminder。**
 EOF
+  lease_success_next_steps
 }
 
 lease_body_train_failure() { # <lease_id> <train_id> <target> <routing note>

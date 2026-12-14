@@ -1,6 +1,6 @@
 import { nativeSnapshot, type NativeState } from '@openclaude/protocol/teamCards'
 import type { OutboundContentBlock } from '@openclaude/protocol'
-import { NativeMembers } from './nativeDelegation.js'
+import { isNativeReceipt, NativeMembers } from './nativeDelegation.js'
 
 type Tool = { toolName: string; inputJson: unknown; inputPreview: string }
 type Frame = Record<string, unknown>
@@ -22,7 +22,11 @@ export class NativeTaskProjection {
   private patch(id: string, tool: Tool, snapshot: ReturnType<typeof nativeSnapshot>): void {
     if (!snapshot) return
     const prior = nativeSnapshot(tool.inputJson)
-    if (prior && (prior.engine !== snapshot.engine || prior.revision >= snapshot.revision)) return
+    const fromParser = isNativeReceipt((tool.inputJson as { nativeDelegation?: unknown } | null)?.nativeDelegation)
+    // CCB tool arguments are model-controlled. A fake, high-revision input
+    // must not veto a subsequent trusted task_started / task_notification.
+    if ((snapshot.engine !== 'ccb' || fromParser) && prior &&
+        (prior.engine !== snapshot.engine || prior.revision >= snapshot.revision)) return
     tool.inputJson = { ...tool.inputJson as object, nativeDelegation: snapshot }
     this.emit({
       kind: 'tool_use', blockId: id, toolName: tool.toolName, partial: false,
@@ -37,7 +41,7 @@ export class NativeTaskProjection {
     const snapshot = nativeSnapshot({ nativeDelegation: frame.snapshot })
     if (tool?.toolName !== 'Agent' || snapshot?.engine !== 'codex' ||
         nativeSnapshot(tool.inputJson)?.engine !== 'codex') return
-    this.patch(frame.id, tool, snapshot)
+    this.patch(frame.id, tool, isNativeReceipt(frame.snapshot) ? frame.snapshot : snapshot)
   }
 
   observed(id: string): void {

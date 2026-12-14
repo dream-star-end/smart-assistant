@@ -31,7 +31,7 @@ const fn = (name) => {
   return m[0];
 };
 const build = fn('build_master_release');
-const gates = build.slice(build.indexOf('  # P3:'), build.indexOf('  tsum_mark P.mcp-bundle'));
+const gates = build.slice(build.indexOf('  # P3:'), build.indexOf('  tsum_mark P.seal'));
 
 function fixture(t, load = '0.00') {
   const dir = mkdtempSync(join(tmpdir(), 'oc-parallel-gates-'));

@@ -355,7 +355,7 @@ class LocalGateCacheTest(unittest.TestCase):
     def test_production_shell_breakpoint_resume_and_cross_commit_frontend_fixup(self) -> None:
         master_src = MASTER_LIB_SH.read_text(encoding="utf-8")
         build_fn = extract_fn(master_src, "build_master_release")
-        gates_body = build_fn[build_fn.index("  # P3:"):build_fn.index("  tsum_mark P.mcp-bundle")]
+        gates_body = build_fn[build_fn.index("  # P3:"):build_fn.index("  tsum_mark P.seal")]
         helpers = "\n".join(
             extract_fn(master_src, name)
             for name in ("master_gate_load1", "master_gate_attempt_log", "master_gate_first_failure",
@@ -619,8 +619,13 @@ printf 'EVENT sealed\\n' >>"$EVENTS"
         self.assertNotEqual(r_gw.returncode, 0)
 
         if os.geteuid() == 0:
-            # Under root, a cache directory beneath world-writable /tmp MUST be rejected!
-            with tempfile.TemporaryDirectory(prefix="oc-untrusted-root-", dir="/tmp") as bad_tmp:
+            # Model a world-writable, sticky ancestor inside our private fixture.
+            # The host's /tmp may itself be root-only, unlike a stock runner.
+            unsafe_parent = self.base / "untrusted-tmp"
+            unsafe_parent.mkdir()
+            unsafe_parent.chmod(0o1777)
+            self.assertEqual(unsafe_parent.stat().st_mode & 0o1777, 0o1777)
+            with tempfile.TemporaryDirectory(prefix="oc-untrusted-root-", dir=unsafe_parent) as bad_tmp:
                 bad_cache = Path(bad_tmp) / "gate-receipts"
                 r_bad = self.run_cli(
                     "plan", str(bad_cache), str(self.repo), self.sha1, str(plan_file), "v20", "py3", "", "bun:1", "0"

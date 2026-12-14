@@ -11,6 +11,7 @@ import {
   readFileSync,
   rmSync,
   statSync,
+  symlinkSync,
   utimesSync,
   writeFileSync,
 } from 'node:fs'
@@ -226,29 +227,55 @@ test('--gc-stale defaults to dry-run, enforces every safety guard, and --apply d
     const externalPath = '/opt/external-other-root/keep-me'
     writeFileSync(
       regPath,
-      JSON.stringify(
+      `${JSON.stringify(
         {
           worktrees: {
-            [wtStaleOk]: { branch: 'feat/v5-stale-ok', status: 'retired', updated: '2026-07-01T00:00:00Z' },
-            [wtRegActive]: { branch: 'feat/v5-reg-active', status: 'active', updated: '2027-01-12T00:00:00Z' },
-            [wtDirtyMod]: { branch: 'feat/v5-dirty-mod', status: 'active', updated: '2026-07-01T00:00:00Z' },
-            [ghostPath]: { branch: 'feat/v5-ghost', status: 'removed', updated: '2026-07-01T00:00:00Z' },
-            [externalPath]: { branch: 'feat/external', status: 'active', updated: '2026-07-01T00:00:00Z' },
+            [wtStaleOk]: {
+              branch: 'feat/v5-stale-ok',
+              status: 'retired',
+              updated: '2026-07-01T00:00:00Z',
+            },
+            [wtRegActive]: {
+              branch: 'feat/v5-reg-active',
+              status: 'active',
+              updated: '2027-01-12T00:00:00Z',
+            },
+            [wtDirtyMod]: {
+              branch: 'feat/v5-dirty-mod',
+              status: 'active',
+              updated: '2026-07-01T00:00:00Z',
+            },
+            [ghostPath]: {
+              branch: 'feat/v5-ghost',
+              status: 'removed',
+              updated: '2026-07-01T00:00:00Z',
+            },
+            [externalPath]: {
+              branch: 'feat/external',
+              status: 'active',
+              updated: '2026-07-01T00:00:00Z',
+            },
           },
         },
         null,
         1,
-      ) + '\n',
+      )}\n`,
     )
     chmodSync(regPath, 0o600)
 
     const commonArgs = [
-      '--base-dir', sb.base,
-      '--donor', sb.mainRepo,
-      '--days', '14',
-      '--registry', regPath,
-      '--protected-branch', 'feat/v5-keep-branch',
-      '--protected-name', 'ocv5-822-ui-redesign',
+      '--base-dir',
+      sb.base,
+      '--donor',
+      sb.mainRepo,
+      '--days',
+      '14',
+      '--registry',
+      regPath,
+      '--protected-branch',
+      'feat/v5-keep-branch',
+      '--protected-name',
+      'ocv5-822-ui-redesign',
     ]
 
     // Step 1: Default invocation (implicit --dry-run) must NOT delete anything or touch registry
@@ -258,13 +285,18 @@ test('--gc-stale defaults to dry-run, enforces every safety guard, and --apply d
     assert.equal(dry.mode, 'dry-run')
     assert.equal(dry.candidateCount, 1)
     assert.equal(dry.candidates[0].path, wtStaleOk)
-    assert.ok(dry.estimatedReclaimBytes >= 4096, `expected >= 4096 bytes, got ${dry.estimatedReclaimBytes}`)
+    assert.ok(
+      dry.estimatedReclaimBytes >= 4096,
+      `expected >= 4096 bytes, got ${dry.estimatedReclaimBytes}`,
+    )
     assert.equal(dry.deletedCount, 0)
     assert.equal(dry.registryCleaned.length, 0)
     assert.ok(existsSync(wtStaleOk), 'dry-run must never delete worktree')
 
-    const skipByName = Object.fromEntries(dry.skipped.map((s: { name: string; reason: string }) => [s.name, s.reason]))
-    assert.equal(skipByName['sessions'], 'whitelisted-name')
+    const skipByName = Object.fromEntries(
+      dry.skipped.map((s: { name: string; reason: string }) => [s.name, s.reason]),
+    )
+    assert.equal(skipByName.sessions, 'whitelisted-name')
     assert.equal(skipByName['openclaude-v5-main'], 'main-repository')
     assert.match(skipByName['ocv5-dirty-mod'], /^dirty-working-tree:/)
     assert.match(skipByName['ocv5-dirty-untracked'], /^dirty-working-tree:/)
@@ -313,11 +345,25 @@ test('--gc-stale defaults to dry-run, enforces every safety guard, and --apply d
     // Registry synced cleanly, permissions preserved (0600)
     assert.equal(statSync(regPath).mode & 0o777, 0o600)
     const updatedReg = JSON.parse(readFileSync(regPath, 'utf8'))
-    assert.equal(updatedReg.worktrees[wtStaleOk], undefined, 'deleted worktree must be removed from registry')
-    assert.equal(updatedReg.worktrees[ghostPath], undefined, 'missing worktree under base-dir must be pruned from registry')
-    assert.ok(updatedReg.worktrees[wtRegActive], 'surviving recent active worktree stays in registry')
+    assert.equal(
+      updatedReg.worktrees[wtStaleOk],
+      undefined,
+      'deleted worktree must be removed from registry',
+    )
+    assert.equal(
+      updatedReg.worktrees[ghostPath],
+      undefined,
+      'missing worktree under base-dir must be pruned from registry',
+    )
+    assert.ok(
+      updatedReg.worktrees[wtRegActive],
+      'surviving recent active worktree stays in registry',
+    )
     assert.ok(updatedReg.worktrees[wtDirtyMod], 'surviving dirty worktree stays in registry')
-    assert.ok(updatedReg.worktrees[externalPath], 'external registry entry outside base-dir must not be touched')
+    assert.ok(
+      updatedReg.worktrees[externalPath],
+      'external registry entry outside base-dir must not be touched',
+    )
 
     // git worktree list no longer references wtStaleOk
     const wtList = git(sb.mainRepo, ['worktree', 'list', '--porcelain'])
@@ -338,7 +384,14 @@ test('gc-merged-worktrees.sh defaults --target-branch to origin/feat/v5-aurora-r
     const pastEpoch = Math.floor(Date.now() / 1000) - 48 * 3600
     // Add an already-merged clean worktree at feat/v5-aurora-rewrite HEAD and an unmerged worktree
     const mergedWt = path.join(sb.base, 'wt-merged-ok')
-    git(sb.mainRepo, ['worktree', 'add', '-b', 'feat/merged-ok', mergedWt, 'feat/v5-aurora-rewrite'])
+    git(sb.mainRepo, [
+      'worktree',
+      'add',
+      '-b',
+      'feat/merged-ok',
+      mergedWt,
+      'feat/v5-aurora-rewrite',
+    ])
     setOldTimes(mergedWt, pastEpoch)
     const mergedGitDir = git(mergedWt, ['rev-parse', '--absolute-git-dir'])
     for (const f of ['HEAD', 'index', 'logs/HEAD']) {
@@ -371,6 +424,183 @@ test('gc-merged-worktrees.sh defaults --target-branch to origin/feat/v5-aurora-r
     assert.match(dryLocal.stdout, /target=feat\/v5-aurora-rewrite/)
     assert.match(dryLocal.stdout, /\[DRY-RUN\]\s+.*wt-merged-ok/)
     assert.match(dryLocal.stdout, /\[SKIP:unmerged\]\s+.*wt-unmerged/)
+  } finally {
+    sb.cleanup()
+  }
+})
+
+test('gc-merged-worktrees.sh reclaims squash-merged ocv5-*/wt-* worktrees with gitignored donor symlinks while protecting unmerged, post-PR commits, and sessions/*', () => {
+  const gcMergedScript = path.join(root, 'scripts/gc-merged-worktrees.sh')
+  const sb = makeSandbox()
+  try {
+    const pastEpoch = Math.floor(Date.now() / 1000) - 48 * 3600
+    const backdateWorktree = (wtPath: string) => {
+      setOldTimes(wtPath, pastEpoch)
+      const wtGitDir = git(wtPath, ['rev-parse', '--absolute-git-dir'])
+      for (const f of ['HEAD', 'index', 'logs/HEAD']) {
+        const p = path.join(wtGitDir, f)
+        if (existsSync(p)) utimesSync(p, pastEpoch, pastEpoch)
+      }
+    }
+
+    // Add .gitignore on main branch so node_modules (incl. symlinks) and dist/ are gitignored (matching real V5 repo)
+    writeFileSync(path.join(sb.mainRepo, '.gitignore'), 'node_modules\nnode_modules/\ndist/\n')
+    git(sb.mainRepo, ['add', '.gitignore'])
+    git(sb.mainRepo, ['commit', '-m', 'chore: add gitignore'])
+    git(sb.mainRepo, ['push', 'origin', 'feat/v5-aurora-rewrite'])
+
+    // Donor node_modules directory outside worktree — must never be modified or unlinked
+    const donorModules = path.join(sb.sandbox, 'donor-node-modules')
+    mkdirSync(path.join(donorModules, 'pkg-a'), { recursive: true })
+    writeFileSync(path.join(donorModules, 'pkg-a', 'index.js'), 'module.exports = 42;\n')
+
+    // 1) Pure-Git squash-merged `ocv5-*` worktree with gitignored node_modules symlink, dist/, and cache stamp
+    const squashOcv5Wt = path.join(sb.base, 'ocv5-1317-squash')
+    git(sb.mainRepo, [
+      'worktree',
+      'add',
+      '-b',
+      'feat/ocv5-1317-squash',
+      squashOcv5Wt,
+      'feat/v5-aurora-rewrite',
+    ])
+    writeFileSync(
+      path.join(squashOcv5Wt, 'squash-feature.ts'),
+      'export const squashMerged = true;\n',
+    )
+    git(squashOcv5Wt, ['add', 'squash-feature.ts'])
+    git(squashOcv5Wt, ['commit', '-m', 'feat: add squash feature'])
+    symlinkSync(donorModules, path.join(squashOcv5Wt, 'node_modules'))
+    mkdirSync(path.join(squashOcv5Wt, 'dist'), { recursive: true })
+    writeFileSync(path.join(squashOcv5Wt, 'dist', 'out.js'), '// built\n')
+    writeFileSync(path.join(squashOcv5Wt, '.v5-worktree-cache.json'), '{"donor":"sandbox"}\n')
+    // Squash-merge into feat/v5-aurora-rewrite so squashOcv5Wt HEAD is NOT a commit ancestor
+    git(sb.mainRepo, ['merge', '--squash', 'feat/ocv5-1317-squash'])
+    git(sb.mainRepo, ['commit', '-m', 'feat: squash merge ocv5-1317 (#9901)'])
+    git(sb.mainRepo, ['push', 'origin', 'feat/v5-aurora-rewrite'])
+    backdateWorktree(squashOcv5Wt)
+
+    // 2) Conflict-adjusted PR merged via exact 40-char headRefOid (patch-id differs from main)
+    const prOidExactWt = path.join(sb.base, 'wt-pr-oid-exact')
+    git(sb.mainRepo, [
+      'worktree',
+      'add',
+      '-b',
+      'feat/pr-oid-exact',
+      prOidExactWt,
+      'feat/v5-aurora-rewrite',
+    ])
+    writeFileSync(path.join(prOidExactWt, 'conflict-feature.ts'), 'export const v = 1;\n')
+    git(prOidExactWt, ['add', 'conflict-feature.ts'])
+    git(prOidExactWt, ['commit', '-m', 'feat: original PR head'])
+    const exactMergedSha = git(prOidExactWt, ['rev-parse', 'HEAD'])
+    // Land a conflict-adjusted commit on main so patch-id is intentionally different
+    writeFileSync(
+      path.join(sb.mainRepo, 'conflict-feature.ts'),
+      'export const v = 2; // resolved on merge\n',
+    )
+    git(sb.mainRepo, ['add', 'conflict-feature.ts'])
+    git(sb.mainRepo, ['commit', '-m', 'feat: conflict-resolved merge (#9902)'])
+    git(sb.mainRepo, ['push', 'origin', 'feat/v5-aurora-rewrite'])
+    backdateWorktree(prOidExactWt)
+
+    // 3) Safety counterexample A: branch had a merged PR headRefOid, THEN added a local unpushed commit
+    const prOidAheadWt = path.join(sb.base, 'wt-pr-oid-ahead')
+    git(sb.mainRepo, [
+      'worktree',
+      'add',
+      '-b',
+      'feat/pr-oid-ahead',
+      prOidAheadWt,
+      'feat/v5-aurora-rewrite',
+    ])
+    writeFileSync(path.join(prOidAheadWt, 'ahead.ts'), 'export const step = 1;\n')
+    git(prOidAheadWt, ['add', 'ahead.ts'])
+    git(prOidAheadWt, ['commit', '-m', 'feat: merged step 1'])
+    const staleMergedSha = git(prOidAheadWt, ['rev-parse', 'HEAD'])
+    writeFileSync(
+      path.join(prOidAheadWt, 'ahead.ts'),
+      'export const step = 2; // unpushed follow-up\n',
+    )
+    git(prOidAheadWt, ['add', 'ahead.ts'])
+    git(prOidAheadWt, ['commit', '-m', 'feat: unpushed follow-up after PR merge'])
+    backdateWorktree(prOidAheadWt)
+
+    // 4) Safety counterexample B: worktree nested inside workspace/sessions/* must NEVER be touched
+    const sessionsDir = path.join(sb.base, 'sessions')
+    mkdirSync(sessionsDir, { recursive: true })
+    const sessionPrivateWt = path.join(sessionsDir, 'wt-session-private')
+    git(sb.mainRepo, [
+      'worktree',
+      'add',
+      '-b',
+      'feat/session-private',
+      sessionPrivateWt,
+      'feat/v5-aurora-rewrite',
+    ])
+    backdateWorktree(sessionPrivateWt)
+
+    // 5) Safety counterexample C: dirty squash-merged worktree must NEVER be deleted
+    const dirtySquashWt = path.join(sb.base, 'ocv5-1317-dirty')
+    git(sb.mainRepo, [
+      'worktree',
+      'add',
+      '-b',
+      'feat/ocv5-1317-dirty',
+      dirtySquashWt,
+      'feat/v5-aurora-rewrite',
+    ])
+    writeFileSync(path.join(dirtySquashWt, 'local-wip.ts'), 'wip\n')
+    backdateWorktree(dirtySquashWt)
+
+    const mergedOidsFile = path.join(sb.sandbox, 'merged-prs.json')
+    writeFileSync(
+      mergedOidsFile,
+      JSON.stringify([{ headRefOid: exactMergedSha }, { headRefOid: staleMergedSha }]),
+    )
+
+    const applyRes = spawnSync(
+      'bash',
+      [gcMergedScript, '--apply', '--repo', sb.mainRepo, '--min-age-hours', '24'],
+      {
+        cwd: root,
+        encoding: 'utf8',
+        env: { ...process.env, OC_GC_MERGED_OIDS_FILE: mergedOidsFile },
+      },
+    )
+    assert.equal(applyRes.status, 0, `${applyRes.stdout}\n${applyRes.stderr}`)
+
+    // Business outcomes:
+    assert.equal(
+      existsSync(squashOcv5Wt),
+      false,
+      'squash-merged ocv5-* worktree with donor symlink must be reclaimed',
+    )
+    assert.equal(
+      existsSync(prOidExactWt),
+      false,
+      'exact headRefOid merged worktree must be reclaimed',
+    )
+    assert.equal(
+      readFileSync(path.join(donorModules, 'pkg-a', 'index.js'), 'utf8'),
+      'module.exports = 42;\n',
+      'donor node_modules files must remain completely untouched',
+    )
+
+    // Protected / unsafe counterexamples must survive intact:
+    assert.equal(
+      existsSync(prOidAheadWt),
+      true,
+      'branch with post-PR local commit must NOT be deleted',
+    )
+    assert.match(applyRes.stdout, /\[SKIP:unmerged\]\s+.*wt-pr-oid-ahead/)
+    assert.equal(
+      existsSync(sessionPrivateWt),
+      true,
+      'workspace/sessions/* worktree must NEVER be touched',
+    )
+    assert.equal(existsSync(dirtySquashWt), true, 'dirty worktree must NEVER be deleted')
+    assert.match(applyRes.stdout, /\[SKIP:dirty\]\s+.*ocv5-1317-dirty/)
   } finally {
     sb.cleanup()
   }

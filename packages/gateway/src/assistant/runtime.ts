@@ -321,12 +321,15 @@ async function collectUserSessionIds(
   gw: Gateway,
   inbox: AssistantCallbackInbox,
   userId: string,
+  containerUid?: string,
 ): Promise<Set<string>> {
   const ids = new Set((await listClientSessions(userId, { includeArchived: true })).sessions.map(s => s.id))
-  const primary = inbox.getPrimarySession(userId)
-  if (primary) ids.add(primary.sessionId)
+  for (const candidate of assistantUserIdCandidates(userId, containerUid)) {
+    const primary = inbox.getPrimarySession(candidate)
+    if (primary) ids.add(primary.sessionId)
+  }
   for (const session of gw.sessions.sessions.values()) {
-    if (sameAssistantUserId(session.userId, userId) && session.channel === 'webchat' && session.peerId) {
+    if (sameAssistantUserId(session.userId, userId, containerUid) && session.channel === 'webchat' && session.peerId) {
       ids.add(session.peerId)
     }
   }
@@ -371,11 +374,13 @@ function mergeJobStoreWorkers(
   userId: string,
   rows: Map<string, AssistantInflightItem>,
   liveJobIds: Set<string>,
+  containerUid?: string,
 ): void {
   for (const job of jobs.listNonTerminal()) {
     liveJobIds.add(job.id)
     const origin = parseOriginWebchatSessionKey(job.parentSessionKey ?? '')
-    const ownerMismatch = job.callbackOriginUserId && !sameAssistantUserId(job.callbackOriginUserId, userId)
+    const ownerMismatch =
+      job.callbackOriginUserId && !sameAssistantUserId(job.callbackOriginUserId, userId, containerUid)
     if (!origin || !ids.has(origin.peerId) || ownerMismatch) continue
     const row = rows.get(job.id)
     const state = job.state === 'running' ? 'running' : 'queued'
@@ -403,14 +408,21 @@ async function collectWorkerSnapshots(
   inbox: AssistantCallbackInbox,
   delivery: AssistantCallbackDelivery,
   userId: string,
+  containerUid?: string,
 ): Promise<{ items: AssistantInflightItem[]; degraded: boolean }> {
   const surface = gw._ensureDelegateInflightSurface()
   const jobs = gw._ensureDelegateJobStore()
-  const ids = await collectUserSessionIds(gw, inbox, userId)
+  const ids = await collectUserSessionIds(gw, inbox, userId, containerUid)
   const rows = new Map<string, AssistantInflightItem>()
   const liveJobIds = new Set<string>()
-  const degraded = mergeSurfaceWorkers(surface, ids, assistantUserIdCandidates(userId), rows, liveJobIds)
-  mergeJobStoreWorkers(jobs, ids, userId, rows, liveJobIds)
+  const degraded = mergeSurfaceWorkers(
+    surface,
+    ids,
+    assistantUserIdCandidates(userId, containerUid),
+    rows,
+    liveJobIds,
+  )
+  mergeJobStoreWorkers(jobs, ids, userId, rows, liveJobIds, containerUid)
   reconcileOrphanOperations(inbox, {
     userId,
     liveJobIds,
@@ -477,6 +489,7 @@ function createAssistantSendFn(
       ? await postCronOriginInject({ sessionId, agentId, text, clientMessageId }, { config })
       : await ports.sendLocal({ origin, userId, text, clientMessageId, jobId })
     if (result.kind !== 'injected') {
+      if (result.kind === 'model_rejected') throw new AssistantError(422, result.code)
       if (result.kind === 'in_flight' || result.kind === 'gone' || result.kind === 'fallback') {
         throw new AssistantError(409, 'SESSION_NOT_AVAILABLE')
       }
@@ -528,12 +541,14 @@ function createAssistantDelegateFn(
 function createAssistantCancelFn(
   gw: Gateway,
   owner: AssistantRoutesIo['owner'],
+  containerUid?: string,
 ): AssistantRoutesIo['cancel'] {
   return async (userId, jobId, parentKey) => {
     const job = gw._ensureDelegateJobStore().snapshotOf(jobId)
     const parent = job?.parentSessionKey ?? gw._ensureDelegateInflightSurface().get(jobId)?.parentSessionKey
     const origin = parseOriginWebchatSessionKey(parent ?? '')
-    const userMismatch = job?.callbackOriginUserId && !sameAssistantUserId(job.callbackOriginUserId, userId)
+    const userMismatch =
+      job?.callbackOriginUserId && !sameAssistantUserId(job.callbackOriginUserId, userId, containerUid)
     if (!origin || (parentKey && parentKey !== parent) || userMismatch || !(await owner(userId, origin.peerId))) {
       throw new AssistantError(404, 'JOB_NOT_FOUND')
     }
@@ -595,10 +610,13 @@ export function buildAssistantRoutesIo(gw: Gateway, ports: RuntimePorts): Assist
       : undefined
   const owner: AssistantRoutesIo['owner'] = (userId, id) =>
     ownerWithMasterBridge(masterBridge, gw, inbox, userId, id)
+  const allowWorkspaceRootArtifacts = (userId: string) =>
+    Boolean(ports.uid) && sameAssistantUserId(userId, ports.uid, ports.uid)
   const extractForCallback = (userId: string, _originSessionKey: string, text: string) =>
     extractAssistantArtifacts(text, {
       userId,
       checkSessionOwner: async (uid, sid) => Boolean(await owner(uid, sid)),
+      allowWorkspaceRootFiles: allowWorkspaceRootArtifacts(userId),
       ...ports.artifactDirs,
     })
   const normalizeUserId = (user: string): string =>
@@ -684,6 +702,7 @@ export function buildAssistantRoutesIo(gw: Gateway, ports: RuntimePorts): Assist
     },
     artifactDirs: ports.artifactDirs,
     coordination,
+    allowWorkspaceRootArtifacts,
     operations: new AssistantOperations(inbox, gw),
     router: {
       route: async (input, opts) => (await ports.router).route(input, opts),
@@ -705,9 +724,9 @@ export function buildAssistantRoutesIo(gw: Gateway, ports: RuntimePorts): Assist
     },
     send: createAssistantSendFn(masterBridge, ports),
     delegate: createAssistantDelegateFn(gw, ports),
-    workers: userId => collectWorkerSnapshots(gw, inbox, delivery, userId),
-    cancel: createAssistantCancelFn(gw, owner),
-    inspectWorker: createAssistantInspectWorkerFn(gw, inbox, owner),
+    workers: userId => collectWorkerSnapshots(gw, inbox, delivery, userId, ports.uid),
+    cancel: createAssistantCancelFn(gw, owner, ports.uid),
+    inspectWorker: createAssistantInspectWorkerFn(gw, inbox, owner, ports.uid),
     tryNativeSteer: createAssistantNativeSteerFn(gw),
   }
 }

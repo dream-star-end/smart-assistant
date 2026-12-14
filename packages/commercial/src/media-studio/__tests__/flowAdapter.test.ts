@@ -635,3 +635,57 @@ it('applies a Flow result to the explicitly chosen shot, links its blob, never r
     assert.equal(picks, 1)
   }
 })
+
+it('music requires independent opt-in, isolates the browser lock and cannot disable video on failure', async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), 'studio-music-'))
+  t.after(() => rm(dir, { recursive: true, force: true }))
+  const pool = new FlowServicePool(dir, async () => true)
+  const { hub } = bridge(dir, true, pool)
+  assert.equal(hub.musicReady(), undefined)
+  const { session_id: session } = await hub.hello({ credentialId: 'worker', bridgeVersion: POOL_VERSION, hostnameHash: null })
+  await hub.configurePool(1, true)
+  assert.equal(hub.musicReady(), false)
+  await assert.rejects(hub.configureMusic(1, true, async () => false))
+  assert.equal(hub.bridgeOnline(), true)
+  await hub.configureMusic(1, true, async () => true)
+  assert.equal(new FlowServicePool(dir).musicOnline, true)
+  await assert.rejects(
+    hub.withMusic('52', async (slot) => {
+      assert.equal(slot, 1)
+      assert.equal(pool.pick(new Set()), 1)
+      assert.equal(hub.poolView()?.members[0]?.busy, false)
+      assert.equal(hub.poolView()?.members[0]?.musicBusy, true)
+      const spec = parseFlowSubmission({kind:'image',model:'nano3',prompt:'Sky',aspect:'16:9'})
+      const id=await hub.submit('2506',null,spec)
+      const next=await hub.poll(session,50)
+      assert.ok(next)
+      assert.equal(next.pool_slot,1)
+      assert.equal(next.job_id,id)
+      await hub.result(id,session,{ok:false, job_nonce:next.job_nonce})
+      await assert.rejects(hub.withMusic('53', async () => assert.fail('slot shared')))
+      throw Error('uncertain')
+    }),
+    /uncertain/,
+  )
+  assert.equal(hub.musicReady(), false)
+  assert.equal(new FlowServicePool(dir).musicOnline, false)
+  assert.equal(pool.pick(new Set()), 1)
+  assert.equal(hub.bridgeOnline(), true)
+  await hub.configureMusic(1, true, async () => true)
+  await hub.configurePool(1, false)
+  await hub.configurePool(1, true)
+  assert.equal(hub.musicReady(), false)
+  await hub.stop()
+})
+
+it('removes shared account tags and rejects empty or non-audio browser downloads', async () => {
+  const { stripMusicTags } = await import('../../flow/music.js')
+  const frame = Buffer.from([255, 251, 144, 0, 10, 11, 12])
+  const tagged = Buffer.concat([
+    Buffer.from('ID3'), Buffer.from([4,0,0,0,0,0,6]), Buffer.from('artist'),
+    frame, Buffer.from('TAG'), Buffer.alloc(125),
+  ])
+  assert.deepEqual(stripMusicTags(tagged), frame)
+  assert.throws(() => stripMusicTags(Buffer.from('<html>')))
+  assert.throws(() => stripMusicTags(tagged.subarray(0,15)))
+})

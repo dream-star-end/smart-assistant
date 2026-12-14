@@ -1092,6 +1092,32 @@ describe("crash/interrupt partial persistence", () => {
     } finally { setV3MasterSinkSingleton(null); }
   });
 
+  test("personal: native CCB invocation fences capacity retry and retains the original turn", async () => {
+    const old = process.env.OC_SELFHOST_ENGINE_LOCAL_TURNS
+    process.env.OC_SELFHOST_ENGINE_LOCAL_TURNS = '1'
+    const captured = makeCapturingSink()
+    setV3MasterSinkSingleton(captured.sink)
+    try {
+      const sm = new SessionManager(makeConfigStub())
+      ;(sm as any)._transientRetryDelayMs = () => 0
+      const events: SessionStreamEvent[] = []
+      const runner = new FakeCcbRunner(r => setImmediate(() => {
+        r.toolPair('native-1', 'Agent', 'launch received')
+        r.result({ is_error: true, subtype: 'error_during_execution',
+          result: 'Selected model is at capacity. Please retry later.', errorClass: 'model_capacity' })
+      }))
+      const session = makeSession(runner, { channel: 'webchat', userId: 'user-1' })
+      await sm.submit(session, 'run', e => events.push(e))
+      assert.equal(runner.submittedInputs.length, 1)
+      assert.equal(events.some(e => e.kind === 'turn_status' && typeof e.status === 'object' && e.status?.status === 'retrying'), false)
+      assert.equal(captured.payloads.length, 1)
+    } finally {
+      setV3MasterSinkSingleton(null)
+      if (old === undefined) delete process.env.OC_SELFHOST_ENGINE_LOCAL_TURNS
+      else process.env.OC_SELFHOST_ENGINE_LOCAL_TURNS = old
+    }
+  })
+
   test("capacity failure succeeds within the shared 3-failure circuit and persists one exact paid turn", async () => {
     const captured = makeCapturingSink();
     setV3MasterSinkSingleton(captured.sink);
