@@ -2,7 +2,9 @@
  * Run: npx tsx --test packages/mcp-memory/src/__tests__/localCliTools.test.ts
  */
 import assert from 'node:assert/strict'
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { spawn } from 'node:child_process'
+import { once } from 'node:events'
+import { closeSync, mkdirSync, mkdtempSync, openSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, it } from 'node:test'
@@ -67,7 +69,38 @@ describe('rg argv', () => {
   })
 })
 
+function running(childPid: number, statFd?: number): boolean {
+  try {
+    const stat = readFileSync(statFd ?? `/proc/${childPid}/stat`, 'utf8')
+    return stat.slice(stat.lastIndexOf(')') + 2).split(' ')[0] !== 'Z'
+  } catch (err) {
+    // Linux procfs: a reaped PID disappears before open (ENOENT) or between open and read (ESRCH).
+    const code = (err as NodeJS.ErrnoException).code
+    if (code === 'ENOENT' || code === 'ESRCH') return false
+    throw err
+  }
+}
+
 describe('oc_bash', () => {
+  it('detects exit between opening and reading /proc/<pid>/stat', { skip: process.platform !== 'linux' }, async () => {
+    const child = spawn(process.execPath, ['-e', 'process.stdin.resume()'])
+    const exited = once(child, 'exit')
+    let fd: number | undefined
+    try {
+      const pid = child.pid
+      assert.ok(pid)
+      fd = openSync(`/proc/${pid}/stat`, 'r')
+      assert.equal(running(pid), true)
+      child.stdin.end()
+      await exited
+      assert.equal(running(pid, fd), false)
+      assert.equal(running(pid), false)
+    } finally {
+      if (fd !== undefined) closeSync(fd)
+      if (child.exitCode === null && child.signalCode === null) child.kill()
+    }
+  })
+
   it('rejects an empty command', async () => {
     const result = await handleOcBash({ command: '   ' })
     assert.equal(result.isError, true)
@@ -117,15 +150,6 @@ describe('oc_bash', () => {
     const dir = mkdtempSync(join(tmpdir(), 'oc-cli-timeout-'))
     const pidFile = join(dir, 'child.pid')
     let pid: number | undefined
-    const running = (childPid: number): boolean => {
-      try {
-        const stat = readFileSync(`/proc/${childPid}/stat`, 'utf8')
-        return stat.slice(stat.lastIndexOf(')') + 2).split(' ')[0] !== 'Z'
-      } catch (err) {
-        if ((err as NodeJS.ErrnoException).code === 'ENOENT') return false
-        throw err
-      }
-    }
     try {
       const result = await handleOcBash({
         command: `bash -c 'trap "" TERM; echo $$ > "${pidFile}"; exec sleep 30' >/dev/null 2>&1 & wait`,
@@ -190,15 +214,6 @@ describe('oc_bash', () => {
     const pidFile = join(dir, 'child.pid')
     const mgr = new OcBashJobManager()
     let pid: number | undefined
-    const running = (childPid: number): boolean => {
-      try {
-        const stat = readFileSync(`/proc/${childPid}/stat`, 'utf8')
-        return stat.slice(stat.lastIndexOf(')') + 2).split(' ')[0] !== 'Z'
-      } catch (err) {
-        if ((err as NodeJS.ErrnoException).code === 'ENOENT') return false
-        throw err
-      }
-    }
     try {
       const yielded = await handleOcBash(
         {
@@ -277,15 +292,6 @@ describe('oc_bash', () => {
     const pidFile = join(dir, 'idle.pid')
     const mgr = new OcBashJobManager({ idleJobTtlMs: 250 })
     let pid: number | undefined
-    const running = (childPid: number): boolean => {
-      try {
-        const stat = readFileSync(`/proc/${childPid}/stat`, 'utf8')
-        return stat.slice(stat.lastIndexOf(')') + 2).split(' ')[0] !== 'Z'
-      } catch (err) {
-        if ((err as NodeJS.ErrnoException).code === 'ENOENT') return false
-        throw err
-      }
-    }
     try {
       const yielded = await handleOcBash(
         {

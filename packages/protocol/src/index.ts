@@ -583,6 +583,7 @@ export type {
   AssistantRouteAction,
   AssistantRouteDecision,
   AssistantRouteDecisionSource,
+  AssistantRoutingMetrics,
   AssistantScheduleItem,
   AssistantScheduleListResponse,
   AssistantScheduleMutateResponse,

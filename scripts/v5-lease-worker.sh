@@ -1173,7 +1173,7 @@ SQL
 worker_capacity_hold() {
   local now detail
   now="$(lease_now)" || return 1
-  case "$1" in 75) detail=draining ;; 77) detail=test-mutex ;; 78) detail=build-disk ;; *) detail=unverified ;; esac
+  case "$1" in 75) detail=draining ;; 76) detail=test-batch ;; 77) detail=test-mutex ;; 78) detail=build-disk ;; *) detail=unverified ;; esac
   lease_tx <<SQL
 .bail on
 BEGIN IMMEDIATE;
@@ -1219,7 +1219,8 @@ worker_prepare_during_drain() { # <tip> <lane>; caller has already released fd 8
   # Probe again after reacquisition: a stale 75 must never override a fence.
   (
     exec 8>"$LEASE_DEPLOY_LOCK" || exit 1
-    flock -n 8 || exit 1
+    source "$SCRIPT_DIR/lib/v5-selfhost-batch-admission.sh" || exit 1
+    selfhost_try_planning_lock || exit 1
     source "$SCRIPT_DIR/v5-selfhost-remote-relay-lib.sh" || exit 1
     source "$SCRIPT_DIR/lib/v5-selfhost-flip-capacity.sh" || exit 1
     MASTER_LIVE_LINK="$LEASE_LIVE_LINK"
@@ -1437,7 +1438,20 @@ dispatch_train() {
   # 取 deploy.lock(fd 8,与 deploy 脚本同一把;取到就持有并传给执行器继承)
   mkdir -p "$(dirname "$LEASE_DEPLOY_LOCK")" 2>/dev/null || true
   exec 8>"$LEASE_DEPLOY_LOCK"
-  if ! flock -n 8; then
+  local planning_rc=0
+  if [[ "${DEPLOY_BIN:-}" == "$LEASE_REPO_ROOT/scripts/deploy-v5-selfhost.sh" ]]; then
+    source "$SCRIPT_DIR/lib/v5-selfhost-batch-admission.sh" || { exec 8>&-; wlog "batch admission unavailable"; return 0; }
+    selfhost_try_planning_lock || planning_rc=$?
+  else
+    flock -n 8 || planning_rc=1
+  fi
+  if (( planning_rc > 1 )); then
+    exec 8>&-
+    worker_capacity_hold "$planning_rc" || wlog "capacity hold receipt unavailable"
+    wlog "pre-plan capacity hold rc=$planning_rc tip=${tip:0:12}; keep registered rides, no train"
+    return 0
+  fi
+  if (( planning_rc == 1 )); then
     # 个人版 PG 备份整次运行共享持锁(OCV5-600):写明是备份,列车留在队里,备份结束后下一 tick 发车。
     local bk=""
     [[ -f "$LEASE_DEPLOY_LOCK.backup" && ! -L "$LEASE_DEPLOY_LOCK.backup" ]] && bk="$(head -c 200 "$LEASE_DEPLOY_LOCK.backup" 2>/dev/null | head -n1)"

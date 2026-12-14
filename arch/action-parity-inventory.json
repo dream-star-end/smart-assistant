@@ -1,23 +1,23 @@
 {
   "schemaVersion": 1,
   "summary": {
-    "totalEntries": 576,
+    "totalEntries": 577,
     "bySurface": {
       "http_commercial": 374,
       "http_org": 40,
       "system_operation": 53,
-      "gateway_bridge": 109
+      "gateway_bridge": 110
     },
     "byCoverageStatus": {
       "full": 86,
-      "partial": 78,
+      "partial": 79,
       "manual_l3": 68,
       "exempt_internal": 12,
       "unresolved": 332
     },
     "byBusinessCapability": {
       "readable": 83,
-      "direct_writable": 12,
+      "direct_writable": 13,
       "confirm_required": 36,
       "manual_only": 101,
       "exempt": 12,
@@ -443,6 +443,21 @@
       "authoritativePolicyId": "policy.assistant.orchestrator.read",
       "coverageStatus": "partial",
       "businessCapability": "readable",
+      "criticalDomain": false,
+      "owner": "personal-assistant",
+      "targetMilestone": "P2-B"
+    },
+    {
+      "actionKey": "gateway_bridge:/api/assistant/office",
+      "sourceSurface": "gateway_bridge",
+      "method": "ANY",
+      "canonicalPath": "/api/assistant/office",
+      "operationIds": [],
+      "subAction": null,
+      "businessHandler": "bridgeAllowlist(proxy=true,methods=GET,PUT)",
+      "authoritativePolicyId": "policy.assistant.orchestrator.write",
+      "coverageStatus": "partial",
+      "businessCapability": "direct_writable",
       "criticalDomain": false,
       "owner": "personal-assistant",
       "targetMilestone": "P2-B"

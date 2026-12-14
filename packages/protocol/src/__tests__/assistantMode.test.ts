@@ -10,6 +10,8 @@ import {
   ASSISTANT_ORCHESTRATOR_MODE,
   ASSISTANT_PRIMARY_SESSION_PREFIX,
   ASSISTANT_SPECIALIST_AGENT_MAP,
+  type AssistantMetricsResponse,
+  type AssistantRoutingMetrics,
   type AssistantSpecialistKey,
   isAssistantOrchestratorMcpTool,
   isAssistantPrimarySessionId,
@@ -97,4 +99,39 @@ test('ASSISTANT_PRIMARY_SESSION_PREFIX, isAssistantPrimarySessionId and ASSISTAN
     standard: 'antigravity-gemini-4-carbon',
     heavy: 'gpt-6.3-astra',
   })
+})
+
+test('AssistantMetricsResponse supports optional AssistantRoutingMetrics contract', () => {
+  const retries = 0
+  const routing: AssistantRoutingMetrics = {
+    totalRoutes: 4,
+    tier1Count: 1,
+    tier2Count: 2,
+    fallbackCount: 1,
+    escalatedCount: 1,
+    riskAlertCount: 1,
+    budgetAlertCount: 0,
+    avgLatencyMs: 55,
+    p95LatencyMs: 120,
+    bySource: { onnx: 1, platform_llm: 2, heuristic_fallback: 1 },
+  }
+  const withRouting: AssistantMetricsResponse = {
+    ok: true,
+    windowHours: 168,
+    counts: {
+      dispatches: 4,
+      confirmationsRequested: 1,
+      confirmationsApproved: 1,
+      confirmationsCancelled: 0,
+      completed: 3,
+      failed: 0,
+      cancelled: 0,
+      retries,
+    },
+    avgDurationMs: 1000,
+    routing,
+    updatedAt: 1,
+  }
+  assert.equal(withRouting.routing?.totalRoutes, 4)
+  assert.equal(withRouting.routing?.p95LatencyMs, 120)
 })

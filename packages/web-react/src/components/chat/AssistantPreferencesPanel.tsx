@@ -102,7 +102,7 @@ export function AssistantPreferencesPanel({
     void fetchAssistantMetrics(auth, 168)
       .then((res) => {
         if (cancelled || auth.snapshot().epoch !== epoch) return
-        if (res?.ok && (res.counts || res.learning)) {
+        if (res?.ok && (res.counts || res.learning || res.routing)) {
           setMetrics(res)
         }
       })
@@ -291,6 +291,22 @@ export function AssistantPreferencesPanel({
         ? metrics.counts.completed
         : 0
 
+  const routingSummary = (() => {
+    const routing = metrics?.routing
+    if (!routing || !Number.isFinite(routing.totalRoutes) || routing.totalRoutes <= 0) return null
+    const base = `智能分流 ${routing.totalRoutes} 次`
+    if (
+      typeof routing.avgLatencyMs === 'number' &&
+      Number.isFinite(routing.avgLatencyMs) &&
+      routing.avgLatencyMs >= 0
+    ) {
+      const avgText =
+        routing.avgLatencyMs < 100 ? '<0.1' : (routing.avgLatencyMs / 1000).toFixed(1)
+      return `${base} · 平均 ${avgText} 秒`
+    }
+    return base
+  })()
+
   const hasLearningSignals = Boolean(
     metrics?.learning &&
       (metrics.learning.lightPreferenceCount > 0 || metrics.learning.escalateRetryCount > 0),
@@ -458,11 +474,16 @@ export function AssistantPreferencesPanel({
               />
             </div>
           )}
-          {(completed7dCount > 0 || hasLearningSignals || learningResetDone) && (
+          {(completed7dCount > 0 || routingSummary !== null || hasLearningSignals || learningResetDone) && (
             <div className="space-y-1.5 border-t border-border/60 pt-2">
               {completed7dCount > 0 && (
                 <p data-testid="assistant-prefs-summary" className="text-caption text-muted">
                   近 7 天已替你后台办成 {completed7dCount} 件事
+                </p>
+              )}
+              {routingSummary && (
+                <p data-testid="assistant-prefs-routing-summary" className="text-caption text-muted">
+                  {routingSummary}
                 </p>
               )}
               {hasLearningSignals && (

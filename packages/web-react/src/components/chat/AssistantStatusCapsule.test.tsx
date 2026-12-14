@@ -1669,4 +1669,149 @@ describe('个人助理微状态胶囊与欢迎态', () => {
     )
     expect(screen.getByTestId('assistant-capsule-pill')).toHaveTextContent('已完成（1）')
   })
+
+  it('Phase 4A-3b: 偏好面板仅在有分流记录时克制展示路由概览（含 <0.1 秒、正常秒数、无耗时与零次/缺省隐藏）', async () => {
+    const serverPrefs = {
+      defaultNotifyPolicy: 'immediate' as const,
+      quietHoursEnabled: false,
+      quietHoursStart: '23:00',
+      quietHoursEnd: '08:00',
+      timezoneOffsetMinutes: 480,
+      budgetNoticeEnabled: true,
+      chatAppsSyncEnabled: false,
+      adaptiveRoutingEnabled: true,
+      desktopNotificationsEnabled: false,
+      updatedAt: 1000,
+    }
+    const retries = 0
+    const baseCounts = {
+      dispatches: 0,
+      confirmationsRequested: 0,
+      confirmationsApproved: 0,
+      confirmationsCancelled: 0,
+      completed: 0,
+      failed: 0,
+      cancelled: 0,
+      retries,
+    }
+
+    const openPrefsWithRouting = async (
+      routing:
+        | {
+            totalRoutes: number
+            tier1Count: number
+            tier2Count: number
+            fallbackCount: number
+            escalatedCount: number
+            riskAlertCount: number
+            budgetAlertCount: number
+            avgLatencyMs: number | null
+            p95LatencyMs: number | null
+            bySource: Record<string, number>
+          }
+        | undefined,
+    ) => {
+      cleanup()
+      const auth = createMemoryAuthSession(() => {}, 'token')
+      const fetcher = vi.fn(async (url: string) => {
+        if (url === '/api/assistant/preferences') {
+          return Response.json({ ok: true, preferences: serverPrefs })
+        }
+        if (url.startsWith('/api/assistant/metrics')) {
+          return Response.json({
+            ok: true,
+            windowHours: 168,
+            counts: baseCounts,
+            avgDurationMs: null,
+            ...(routing !== undefined ? { routing } : {}),
+            updatedAt: 2000,
+          })
+        }
+        return Response.json({ ok: true })
+      })
+      vi.stubGlobal('fetch', fetcher)
+
+      render(<AssistantStatusCapsule {...props()} auth={auth} />)
+      fireEvent.click(screen.getByTestId('assistant-status-capsule'))
+      const dialog = await screen.findByRole('dialog', { name: '后台任务' })
+      await act(async () => {
+        fireEvent.click(within(dialog).getByTestId('assistant-prefs-toggle'))
+      })
+      await within(dialog).findByTestId('assistant-pref-quiet-switch')
+      return dialog
+    }
+
+    // 1. avgLatencyMs < 100ms -> "<0.1 秒"
+    const dialogFast = await openPrefsWithRouting({
+      totalRoutes: 12,
+      tier1Count: 10,
+      tier2Count: 2,
+      fallbackCount: 0,
+      escalatedCount: 0,
+      riskAlertCount: 1,
+      budgetAlertCount: 0,
+      avgLatencyMs: 42,
+      p95LatencyMs: 95,
+      bySource: { local: 10, remote: 2 },
+    })
+    expect(await within(dialogFast).findByTestId('assistant-prefs-routing-summary')).toHaveTextContent(
+      '智能分流 12 次 · 平均 <0.1 秒',
+    )
+
+    // 2. 正常秒数 (>= 100ms) -> 保留 1 位小数
+    const dialogNormal = await openPrefsWithRouting({
+      totalRoutes: 5,
+      tier1Count: 1,
+      tier2Count: 4,
+      fallbackCount: 1,
+      escalatedCount: 0,
+      riskAlertCount: 0,
+      budgetAlertCount: 1,
+      avgLatencyMs: 1260,
+      p95LatencyMs: 2100,
+      bySource: { local: 1, remote: 4 },
+    })
+    expect(await within(dialogNormal).findByTestId('assistant-prefs-routing-summary')).toHaveTextContent(
+      '智能分流 5 次 · 平均 1.3 秒',
+    )
+
+    // 3. avgLatencyMs 为 null -> 仅展示次数
+    const dialogNoLatency = await openPrefsWithRouting({
+      totalRoutes: 3,
+      tier1Count: 3,
+      tier2Count: 0,
+      fallbackCount: 0,
+      escalatedCount: 0,
+      riskAlertCount: 0,
+      budgetAlertCount: 0,
+      avgLatencyMs: null,
+      p95LatencyMs: null,
+      bySource: { local: 3 },
+    })
+    expect(
+      await within(dialogNoLatency).findByTestId('assistant-prefs-routing-summary'),
+    ).toHaveTextContent('智能分流 3 次')
+    expect(within(dialogNoLatency).getByTestId('assistant-prefs-routing-summary')).not.toHaveTextContent(
+      '平均',
+    )
+
+    // 4. totalRoutes === 0 -> 不渲染
+    const dialogZero = await openPrefsWithRouting({
+      totalRoutes: 0,
+      tier1Count: 0,
+      tier2Count: 0,
+      fallbackCount: 0,
+      escalatedCount: 0,
+      riskAlertCount: 0,
+      budgetAlertCount: 0,
+      avgLatencyMs: null,
+      p95LatencyMs: null,
+      bySource: {},
+    })
+    expect(within(dialogZero).queryByTestId('assistant-prefs-routing-summary')).toBeNull()
+
+    // 5. routing 缺省 -> 不渲染
+    const dialogMissing = await openPrefsWithRouting(undefined)
+    expect(within(dialogMissing).queryByTestId('assistant-prefs-routing-summary')).toBeNull()
+  })
 })

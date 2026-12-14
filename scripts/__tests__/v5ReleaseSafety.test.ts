@@ -1277,8 +1277,8 @@ describe('V5 durable development release queue', () => {
   })
 })
 
-function run(script: string, args: string[], env: NodeJS.ProcessEnv = {}) {
-  const childEnv = { ...process.env, ALLOW_ANY_BRANCH: '1', ...env }
+function run(script: string, args: readonly string[], env: NodeJS.ProcessEnv = {}) {
+  const childEnv: NodeJS.ProcessEnv = { ...process.env, ALLOW_ANY_BRANCH: '1', ...env }
   for (const [key, value] of Object.entries(childEnv)) {
     if (value === undefined) delete childEnv[key]
   }
@@ -11635,4 +11635,12 @@ test('R4a: old relay drains before any cutover write, without losing the pending
   })
   assert.equal(r.status, 0, [r.error, r.stderr, r.stdout].join('\n'))
   assert.match(r.stdout, /sealed candidate deferred without setup or same-tip failure/)
+})
+
+test('R5j: admitted SSH checks finish before planning and the original ride resumes once', () => {
+  const r = spawnSync('bash', ['scripts/__tests__/fixtures/selfhost-flip-capacity.sh', '--batch'], {
+    cwd: root, encoding: 'utf8', timeout: 30000,
+  })
+  assert.equal(r.status, 0, [r.error, r.stderr, r.stdout].join('\n'))
+  assert.match(r.stdout, /1891: SSH batch ran parent and child once; same ride resumed once/)
 })

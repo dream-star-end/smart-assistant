@@ -60,7 +60,7 @@ lease_sql() {
     *"SELECT id FROM lease"*"status='granted'"*)
       if [[ "$SCENARIO" == held-lease ]]; then printf 'lease-already-granted\n'; fi ;;
     *"SELECT want_sha FROM lease"*) printf '%s\n' "$FIXTURE_SHA" ;;
-    *"SELECT t.id,t.finished_at"*) : ;;
+    *"SELECT t.id||'|'||t.finished_at FROM train t"*"t.status='failed'"*"e.event='train-failed'"*) : ;;
     *) printf 'unimplemented SQL fixture\n' >&2; return 91 ;;
   esac
 }
