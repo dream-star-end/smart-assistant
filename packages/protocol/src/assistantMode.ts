@@ -260,6 +260,21 @@ export interface AssistantArtifactPreviewResponse {
   readonly byteLength: number
 }
 
+export interface AssistantArtifactShelfItem {
+  readonly path: string
+  readonly name: string
+  readonly kind: AssistantArtifactKind
+  readonly jobId: string
+  readonly taskTitle: string
+  readonly createdAt: number
+}
+
+export interface AssistantArtifactListResponse {
+  readonly ok: true
+  readonly items: readonly AssistantArtifactShelfItem[]
+  readonly total: number
+}
+
 export interface AssistantPreferences {
   readonly defaultNotifyPolicy: AssistantNotifyPolicy
   readonly quietHoursEnabled: boolean
@@ -268,6 +283,8 @@ export interface AssistantPreferences {
   readonly timezoneOffsetMinutes: number
   readonly budgetNoticeEnabled: boolean
   readonly chatAppsSyncEnabled: boolean
+  readonly adaptiveRoutingEnabled: boolean
+  readonly desktopNotificationsEnabled: boolean
   readonly updatedAt: number
 }
 
@@ -279,6 +296,23 @@ export interface AssistantPreferencesPatch {
   readonly timezoneOffsetMinutes?: number
   readonly budgetNoticeEnabled?: boolean
   readonly chatAppsSyncEnabled?: boolean
+  readonly adaptiveRoutingEnabled?: boolean
+  readonly desktopNotificationsEnabled?: boolean
+}
+
+export interface AssistantLearningSummary {
+  readonly enabled: boolean
+  readonly lightPreferenceCount: number
+  readonly escalateRetryCount: number
+  readonly cancelledCount: number
+  readonly completed7dCount: number
+  readonly hintSummary: string | null
+  readonly resetAt: number | null
+}
+
+export interface AssistantLearningResetResponse {
+  readonly ok: true
+  readonly learning: AssistantLearningSummary
 }
 
 export interface AssistantPreferencesResponse {
@@ -329,6 +363,7 @@ export interface AssistantMetricsResponse {
     readonly retries: number
   }
   readonly avgDurationMs: number | null
+  readonly learning?: AssistantLearningSummary
   readonly updatedAt: number
 }
 

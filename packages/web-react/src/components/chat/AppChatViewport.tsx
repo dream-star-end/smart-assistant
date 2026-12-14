@@ -266,6 +266,7 @@ function AppChatTimeline(
     onOpenTopUp: () => void;
     isCenteredEmpty: boolean;
     onPrefillStarter: (text: string) => void;
+    assistantUnreadCompletedCount: number;
   },
 ) {
   const { views, gated, loadingHistory, historySurface, activeId, retryHistory, historyError } = props;
@@ -306,7 +307,22 @@ function AppChatTimeline(
   }
   if (props.showEmpty || historySurface === "empty") {
     if (props.assistant.enabled) {
-      return <AssistantEmptyState disabled={!props.assistant.ready || props.sending || !!props.queuedOutgoing.length} onSend={props.guardAndSend} />;
+      const unreadCount = props.assistantUnreadCompletedCount;
+      const contextHint =
+        unreadCount > 0
+          ? {
+              title: `你有 ${unreadCount} 项新完成的成果，点此查看汇总`,
+              detail: "我可以直接为你梳理重点结论与交付文件",
+              prompt: "请帮我汇总刚刚后台完成的新成果，列出重点结论和可以查看的文件。",
+            }
+          : null;
+      return (
+        <AssistantEmptyState
+          disabled={!props.assistant.ready || props.sending || !!props.queuedOutgoing.length}
+          onSend={props.guardAndSend}
+          contextHint={contextHint}
+        />
+      );
     }
     return (
       <LazyBoundary fallback={<div className="min-h-[76px] sm:h-[68px] sm:min-h-[68px]" />}>
@@ -550,6 +566,7 @@ export function AppChatViewport(props: AppChatViewportProps) {
             onOpenTopUp={onOpenTopUp}
             isCenteredEmpty={isCenteredEmpty}
             onPrefillStarter={onPrefillStarter}
+            assistantUnreadCompletedCount={assistantInflight.unreadCompletedCount}
           />
         </div>
         <AppChatComposerSection
@@ -585,6 +602,9 @@ export function AppChatViewport(props: AppChatViewportProps) {
         artifact={props.assistant.enabled && !demo ? activeArtifact : null}
         auth={demo ? null : auth}
         onClose={() => setActiveArtifact(null)}
+        onContinueWithArtifact={(draft) =>
+          props.setComposerPrefill({ text: draft, nonce: Date.now() })
+        }
       />
       <AssistantBrowserTakeoverModal
         target={props.assistant.enabled && !demo ? activeBrowserTakeover : null}

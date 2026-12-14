@@ -8,7 +8,9 @@ import {
   clearAssistantReturnTarget,
   deleteAssistantSchedule,
   ensureAssistantPrimarySession,
+  fetchAssistantArtifacts,
   fetchAssistantInflight,
+  fetchAssistantMetrics,
   fetchAssistantPendingDecisions,
   fetchAssistantPreferences,
   fetchAssistantPrimarySession,
@@ -19,6 +21,7 @@ import {
   patchAssistantSchedule,
   readAssistantMode,
   readAssistantReturnTarget,
+  resetAssistantLearning,
   resolveAssistantConfirmation,
   resolveAssistantPendingDecision,
   setAssistantOrchestratorMode,
@@ -28,9 +31,15 @@ import {
   writeAssistantMode,
   writeAssistantReturnTarget,
 } from './assistantMode'
+import {
+  clearCachedAssistantPreferences,
+  createAssistantDesktopNotifier,
+  isWithinAssistantQuietHours,
+} from './assistantDesktopNotify'
 import { emitAssistantInflightPush, onAssistantInflightPush } from './assistantPush'
 
 afterEach(() => {
+  clearCachedAssistantPreferences()
   vi.unstubAllGlobals()
   vi.restoreAllMocks()
   localStorage.removeItem(ASSISTANT_MODE_STORAGE_KEY)
@@ -384,5 +393,165 @@ describe('个人助理偏好与网关契约', () => {
       ['PATCH', '/api/assistant/schedules/rem%2F1', '{"enabled":false}'],
       ['DELETE', '/api/assistant/schedules/rem%2F1', undefined],
     ])
+  })
+
+  it('Phase 3B Batch 2: 偏好含 adaptiveRoutingEnabled/desktopNotificationsEnabled，新增 artifacts/metrics/reset-learning 客户端', async () => {
+    expect(DEFAULT_ASSISTANT_PREFERENCES.adaptiveRoutingEnabled).toBe(true)
+    expect(DEFAULT_ASSISTANT_PREFERENCES.desktopNotificationsEnabled).toBe(false)
+    expect(normalizeAssistantPreferences({ adaptiveRoutingEnabled: false }).adaptiveRoutingEnabled).toBe(false)
+    expect(normalizeAssistantPreferences({}).adaptiveRoutingEnabled).toBe(true)
+    expect(
+      normalizeAssistantPreferences({ desktopNotificationsEnabled: true }).desktopNotificationsEnabled,
+    ).toBe(true)
+
+    const auth = createMemoryAuthSession(() => {}, 'test-token')
+    const artifactItem = {
+      path: '/home/agent/.openclaude/generated/report.md',
+      name: 'report.md',
+      kind: 'markdown' as const,
+      jobId: 'job-9',
+      taskTitle: '竞品调研',
+      createdAt: 1_700_000_000_000,
+    }
+    const learningSummary = {
+      enabled: true,
+      lightPreferenceCount: 2,
+      escalateRetryCount: 0,
+      cancelledCount: 1,
+      completed7dCount: 5,
+      hintSummary: '用户近期偏好轻量快速执行',
+      resetAt: null,
+    }
+    const fetcher = vi.fn(async (path: string, init?: RequestInit) => {
+      if (path.startsWith('/api/assistant/artifacts')) {
+        return Response.json({ ok: true, items: [artifactItem], total: 1 })
+      }
+      if (path.startsWith('/api/assistant/metrics')) {
+        return Response.json({
+          ok: true,
+          windowHours: 168,
+          counts: {
+            dispatches: 6,
+            confirmationsRequested: 2,
+            confirmationsApproved: 2,
+            confirmationsCancelled: 0,
+            completed: 5,
+            failed: 0,
+            cancelled: 1,
+            retries: 0,
+          },
+          avgDurationMs: 12000,
+          learning: learningSummary,
+          updatedAt: 1_700_000_000_000,
+        })
+      }
+      if (path === '/api/assistant/preferences/reset-learning' && init?.method === 'POST') {
+        return Response.json({
+          ok: true,
+          learning: { ...learningSummary, lightPreferenceCount: 0, hintSummary: null, resetAt: 12345 },
+        })
+      }
+      return Response.json({ ok: true })
+    })
+    vi.stubGlobal('fetch', fetcher)
+
+    const allArtifacts = await fetchAssistantArtifacts(auth)
+    expect(allArtifacts.items).toEqual([artifactItem])
+    await fetchAssistantArtifacts(auth, { kind: 'image', limit: 15 })
+    const metrics = await fetchAssistantMetrics(auth)
+    expect(metrics.learning?.completed7dCount).toBe(5)
+    const reset = await resetAssistantLearning(auth)
+    expect(reset.learning.lightPreferenceCount).toBe(0)
+
+    expect(fetcher.mock.calls.map(([path, init]) => [init?.method ?? 'GET', path, init?.body])).toEqual([
+      ['GET', '/api/assistant/artifacts', undefined],
+      ['GET', '/api/assistant/artifacts?kind=image&limit=15', undefined],
+      ['GET', '/api/assistant/metrics?windowHours=168', undefined],
+      ['POST', '/api/assistant/preferences/reset-learning', '{}'],
+    ])
+  })
+
+  it('Phase 3B-5: 本地免打扰时段判断与后台原生通知触发/去重/抑制/点击聚焦', () => {
+    const basePrefs = {
+      ...DEFAULT_ASSISTANT_PREFERENCES,
+      quietHoursEnabled: true,
+      quietHoursStart: '23:00',
+      quietHoursEnd: '08:00',
+      timezoneOffsetMinutes: 480, // UTC+8
+      desktopNotificationsEnabled: true,
+    }
+    const nightUtcMs = Date.UTC(2026, 11, 13, 15, 30, 0) // 23:30 UTC+8
+    const earlyMorningUtcMs = Date.UTC(2026, 11, 13, 23, 30, 0) // 07:30 UTC+8
+    const dayUtcMs = Date.UTC(2026, 11, 13, 2, 30, 0) // 10:30 UTC+8
+    expect(isWithinAssistantQuietHours(basePrefs, nightUtcMs)).toBe(true)
+    expect(isWithinAssistantQuietHours(basePrefs, earlyMorningUtcMs)).toBe(true)
+    expect(isWithinAssistantQuietHours(basePrefs, dayUtcMs)).toBe(false)
+    expect(isWithinAssistantQuietHours({ ...basePrefs, quietHoursEnabled: false }, nightUtcMs)).toBe(false)
+    expect(
+      isWithinAssistantQuietHours(
+        { ...basePrefs, quietHoursStart: '12:00', quietHoursEnd: '14:00' },
+        Date.UTC(2026, 11, 13, 5, 0, 0), // 13:00 UTC+8
+      ),
+    ).toBe(true)
+
+    let hidden = true
+    Object.defineProperty(document, 'visibilityState', {
+      configurable: true,
+      get: () => (hidden ? 'hidden' : 'visible'),
+    })
+    const created: Array<{ title: string; body?: string; close: ReturnType<typeof vi.fn>; onclick: (() => void) | null }> = []
+    class MockNotification {
+      static permission: NotificationPermission = 'granted'
+      title: string
+      body?: string
+      onclick: (() => void) | null = null
+      close = vi.fn()
+      constructor(title: string, options?: NotificationOptions) {
+        this.title = title
+        this.body = options?.body
+        created.push(this)
+      }
+    }
+    vi.stubGlobal('Notification', MockNotification)
+    const focusSpy = vi.spyOn(window, 'focus').mockImplementation(() => {})
+
+    const notifier = createAssistantDesktopNotifier()
+    const callbackFrame = {
+      type: 'sys.assistant_inflight' as const,
+      reason: 'callback',
+      jobId: 'job-1',
+      updatedAt: dayUtcMs,
+    }
+
+    // 免打扰时段抑制
+    expect(notifier.notify(callbackFrame, basePrefs, { nowMs: nightUtcMs })).toBe(false)
+    expect(created).toHaveLength(0)
+
+    // 前台标签页不打扰
+    hidden = false
+    expect(notifier.notify(callbackFrame, basePrefs, { nowMs: dayUtcMs })).toBe(false)
+    expect(created).toHaveLength(0)
+
+    // 后台非免打扰触发 + 同 jobId+reason 去重
+    hidden = true
+    expect(notifier.notify(callbackFrame, basePrefs, { nowMs: dayUtcMs })).toBe(true)
+    expect(notifier.notify(callbackFrame, basePrefs, { nowMs: dayUtcMs })).toBe(false)
+    expect(created).toHaveLength(1)
+    expect(created[0]!.title).toContain('任务已完成')
+
+    // 点击通知聚焦窗口并关闭通知
+    created[0]!.onclick?.()
+    expect(focusSpy).toHaveBeenCalledOnce()
+    expect(created[0]!.close).toHaveBeenCalledOnce()
+
+    // 非 callback/confirmation 原因不发通知
+    expect(
+      notifier.notify(
+        { type: 'sys.assistant_inflight', reason: 'milestone', jobId: 'job-2', updatedAt: dayUtcMs },
+        basePrefs,
+        { nowMs: dayUtcMs },
+      ),
+    ).toBe(false)
+    expect(created).toHaveLength(1)
   })
 })

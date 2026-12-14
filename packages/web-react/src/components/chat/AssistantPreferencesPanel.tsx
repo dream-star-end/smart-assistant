@@ -1,4 +1,5 @@
 import type {
+  AssistantMetricsResponse,
   AssistantPreferences,
   AssistantPreferencesPatch,
 } from '@openclaude/protocol/browser'
@@ -6,8 +7,10 @@ import { useEffect, useRef, useState } from 'react'
 import { getCachedPublicConfig } from '../../lib/api'
 import { chatAppsApi, type ChatAppList, type ChatPlatform } from '../../lib/api/chatApps'
 import {
+  fetchAssistantMetrics,
   fetchAssistantPreferences,
   normalizeAssistantPreferences,
+  resetAssistantLearning,
   updateAssistantPreferences,
 } from '../../lib/assistantMode'
 import type { AuthSession } from '../../lib/types'
@@ -72,6 +75,11 @@ export function AssistantPreferencesPanel({
   const [reloadNonce, setReloadNonce] = useState(0)
   const [keepChatAppsVisible, setKeepChatAppsVisible] = useState(false)
   const [chatAppsSummary, setChatAppsSummary] = useState<string | null>(null)
+  const [metrics, setMetrics] = useState<AssistantMetricsResponse | null>(null)
+  const [resettingLearning, setResettingLearning] = useState(false)
+  const [learningResetDone, setLearningResetDone] = useState(false)
+  const [requestingNotify, setRequestingNotify] = useState(false)
+  const [notifyDeniedNotice, setNotifyDeniedNotice] = useState(false)
   const feedbackTimerRef = useRef<number | undefined>(undefined)
 
   useEffect(() => {
@@ -82,7 +90,29 @@ export function AssistantPreferencesPanel({
     void epoch
     setKeepChatAppsVisible(false)
     setChatAppsSummary(null)
+    setMetrics(null)
+    setResettingLearning(false)
+    setLearningResetDone(false)
+    setRequestingNotify(false)
+    setNotifyDeniedNotice(false)
   }, [epoch])
+
+  useEffect(() => {
+    let cancelled = false
+    void fetchAssistantMetrics(auth, 168)
+      .then((res) => {
+        if (cancelled || auth.snapshot().epoch !== epoch) return
+        if (res?.ok && (res.counts || res.learning)) {
+          setMetrics(res)
+        }
+      })
+      .catch(() => {
+        // 统计与学习摘要为非阻塞辅助信息，失败时静默降级不报错。
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [auth, epoch])
 
   useEffect(() => {
     if (prefs?.chatAppsSyncEnabled) setKeepChatAppsVisible(true)
@@ -193,6 +223,87 @@ export function AssistantPreferencesPanel({
     }
   }
 
+  const handleToggleDesktopNotify = async (checked: boolean) => {
+    if (!checked) {
+      setNotifyDeniedNotice(false)
+      await handlePatch({ desktopNotificationsEnabled: false })
+      return
+    }
+    if (typeof Notification === 'undefined') {
+      toast('当前浏览器暂不支持桌面提醒', 'info')
+      return
+    }
+    if (Notification.permission === 'denied') {
+      setNotifyDeniedNotice(true)
+      return
+    }
+    if (Notification.permission === 'default') {
+      setRequestingNotify(true)
+      setNotifyDeniedNotice(false)
+      try {
+        const permission = await Notification.requestPermission()
+        if (auth.snapshot().epoch !== epoch) return
+        if (permission === 'granted') {
+          await handlePatch({ desktopNotificationsEnabled: true })
+        } else if (permission === 'denied') {
+          setNotifyDeniedNotice(true)
+        }
+      } catch {
+        if (auth.snapshot().epoch === epoch) {
+          setNotifyDeniedNotice(true)
+        }
+      } finally {
+        if (auth.snapshot().epoch === epoch) setRequestingNotify(false)
+      }
+      return
+    }
+    setNotifyDeniedNotice(false)
+    await handlePatch({ desktopNotificationsEnabled: true })
+  }
+
+  const handleResetLearning = async () => {
+    if (resettingLearning) return
+    setResettingLearning(true)
+    try {
+      const res = await resetAssistantLearning(auth)
+      if (auth.snapshot().epoch !== epoch) return
+      if (!res?.ok) {
+        toast('重置学习偏好失败，请重试', 'error')
+        return
+      }
+      setMetrics((cur) => (cur ? { ...cur, learning: res.learning } : cur))
+      setLearningResetDone(true)
+      toast('已重置学习偏好', 'success')
+    } catch {
+      if (auth.snapshot().epoch === epoch) {
+        toast('重置学习偏好失败，请重试', 'error')
+      }
+    } finally {
+      if (auth.snapshot().epoch === epoch) setResettingLearning(false)
+    }
+  }
+
+  const completed7dCount =
+    typeof metrics?.learning?.completed7dCount === 'number' &&
+    metrics.learning.completed7dCount > 0
+      ? metrics.learning.completed7dCount
+      : typeof metrics?.counts?.completed === 'number' && metrics.counts.completed > 0
+        ? metrics.counts.completed
+        : 0
+
+  const hasLearningSignals = Boolean(
+    metrics?.learning &&
+      (metrics.learning.lightPreferenceCount > 0 || metrics.learning.escalateRetryCount > 0),
+  )
+
+  const showNotifyDenied =
+    notifyDeniedNotice ||
+    Boolean(
+      prefs?.desktopNotificationsEnabled &&
+        typeof Notification !== 'undefined' &&
+        Notification.permission === 'denied',
+    )
+
   return (
     <div
       data-testid="assistant-prefs-panel"
@@ -278,6 +389,41 @@ export function AssistantPreferencesPanel({
               onCheckedChange={(checked) => void handlePatch({ budgetNoticeEnabled: checked })}
             />
           </div>
+          <div className="flex items-center justify-between gap-3">
+            <div className="min-w-0">
+              <p className="text-meta font-medium text-fg">根据习惯自动调整派发节奏</p>
+              <p className="text-caption text-muted">参考你的确认与重试习惯，减少不必要打扰</p>
+            </div>
+            <Switch
+              data-product-control
+              data-testid="assistant-pref-adaptive-switch"
+              aria-label="根据习惯自动调整派发节奏"
+              checked={prefs.adaptiveRoutingEnabled}
+              disabled={saving}
+              onCheckedChange={(checked) => void handlePatch({ adaptiveRoutingEnabled: checked })}
+            />
+          </div>
+          <div className="space-y-1">
+            <div className="flex items-center justify-between gap-3">
+              <div className="min-w-0">
+                <p className="text-meta font-medium text-fg">后台完成或待确认时桌面提醒</p>
+                <p className="text-caption text-muted">离开当前页面时，重要进展通过系统通知提醒</p>
+              </div>
+              <Switch
+                data-product-control
+                data-testid="assistant-pref-notify-switch"
+                aria-label="后台完成或待确认时桌面提醒"
+                checked={prefs.desktopNotificationsEnabled}
+                disabled={saving || requestingNotify}
+                onCheckedChange={(checked) => void handleToggleDesktopNotify(checked)}
+              />
+            </div>
+            {showNotifyDenied && (
+              <p data-testid="assistant-pref-notify-denied" className="text-caption text-warning">
+                浏览器已关闭通知权限，请在地址栏开启
+              </p>
+            )}
+          </div>
           {showChatAppsSync && (
             <div className="flex items-center justify-between gap-3">
               <div className="min-w-0">
@@ -294,6 +440,38 @@ export function AssistantPreferencesPanel({
                 disabled={saving}
                 onCheckedChange={(checked) => void handlePatch({ chatAppsSyncEnabled: checked })}
               />
+            </div>
+          )}
+          {(completed7dCount > 0 || hasLearningSignals || learningResetDone) && (
+            <div className="space-y-1.5 border-t border-border/60 pt-2">
+              {completed7dCount > 0 && (
+                <p data-testid="assistant-prefs-summary" className="text-caption text-muted">
+                  近 7 天已替你后台办成 {completed7dCount} 件事
+                </p>
+              )}
+              {hasLearningSignals && (
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-caption text-muted">已记录你的任务节奏偏好</span>
+                  <button
+                    type="button"
+                    data-product-control
+                    data-testid="assistant-pref-reset-learning"
+                    disabled={resettingLearning}
+                    className={cn(controlBtn, 'text-muted hover:text-fg')}
+                    onClick={() => void handleResetLearning()}
+                  >
+                    {resettingLearning ? '重置中…' : '重置学习偏好'}
+                  </button>
+                </div>
+              )}
+              {learningResetDone && (
+                <output
+                  data-testid="assistant-pref-reset-status"
+                  className="block text-caption text-muted"
+                >
+                  已重置
+                </output>
+              )}
             </div>
           )}
           {saveStatus && (

@@ -1016,4 +1016,148 @@ test('Phase 3B-2: migrates legacy assistant_preferences without chat_apps_sync_e
   }
 })
 
+test('Phase 3B-4/5: migrates legacy assistant_preferences for adaptive/desktop/reset_at, aggregates 14d learning signals, and resets cleanly', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'assistant-pref-learning-'))
+  const dbPath = join(dir, 'legacy-learning.db')
+  try {
+    const rawDb = new Database(dbPath)
+    rawDb.exec(`
+      CREATE TABLE assistant_preferences (
+        user_id TEXT PRIMARY KEY,
+        default_notify_policy TEXT NOT NULL DEFAULT 'immediate'
+          CHECK(default_notify_policy IN ('immediate','quiet_pill','digest')),
+        quiet_hours_enabled INTEGER NOT NULL DEFAULT 0,
+        quiet_hours_start TEXT NOT NULL DEFAULT '22:00',
+        quiet_hours_end TEXT NOT NULL DEFAULT '08:00',
+        timezone_offset_minutes INTEGER NOT NULL DEFAULT 480,
+        budget_notice_enabled INTEGER NOT NULL DEFAULT 1,
+        chat_apps_sync_enabled INTEGER NOT NULL DEFAULT 0,
+        updated_at INTEGER NOT NULL
+      );
+      INSERT INTO assistant_preferences (
+        user_id, default_notify_policy, quiet_hours_enabled, quiet_hours_start,
+        quiet_hours_end, timezone_offset_minutes, budget_notice_enabled,
+        chat_apps_sync_enabled, updated_at
+      ) VALUES ('u-learn', 'digest', 1, '23:00', '07:00', 480, 1, 1, 5000);
+    `)
+    rawDb.close()
+
+    const nowMs = Date.UTC(2026, 11, 14, 12, 0, 0)
+    const dayMs = 86_400_000
+    let inbox = new AssistantCallbackInbox(dbPath)
+    try {
+      const migrated = inbox.getPreferences('u-learn')
+      assert.equal(migrated.adaptiveRoutingEnabled, true)
+      assert.equal(migrated.desktopNotificationsEnabled, false)
+      assert.equal(migrated.defaultNotifyPolicy, 'digest')
+      assert.equal(migrated.chatAppsSyncEnabled, true)
+
+      const updated = inbox.updatePreferences(
+        'u-learn',
+        { desktopNotificationsEnabled: true, adaptiveRoutingEnabled: true },
+        nowMs,
+      )
+      assert.equal(updated.desktopNotificationsEnabled, true)
+      assert.equal(updated.adaptiveRoutingEnabled, true)
+
+      // Signals older than 14d and completed older than 7d must be ignored
+      inbox.recordMetric({ userId: 'u-learn', event: 'confirm_light', createdAt: nowMs - 15 * dayMs })
+      inbox.recordMetric({ userId: 'u-learn', event: 'escalate_retry', createdAt: nowMs - 15 * dayMs })
+      inbox.recordMetric({ userId: 'u-learn', event: 'completed', createdAt: nowMs - 8 * dayMs })
+
+      // Below threshold (1 light, 1 escalate) -> hintSummary is null
+      inbox.recordMetric({ userId: 'u-learn', event: 'confirm_light', createdAt: nowMs - 3 * dayMs })
+      inbox.recordMetric({ userId: 'u-learn', event: 'escalate_retry', createdAt: nowMs - 2 * dayMs })
+      inbox.recordMetric({ userId: 'u-learn', event: 'confirmations_cancelled', createdAt: nowMs - dayMs })
+      inbox.recordMetric({ userId: 'u-learn', event: 'cancelled', createdAt: nowMs - dayMs })
+      inbox.recordMetric({ userId: 'u-learn', event: 'completed', createdAt: nowMs - 2 * dayMs })
+      inbox.recordMetric({ userId: 'u-learn', event: 'completed', createdAt: nowMs - dayMs })
+
+      const below = inbox.getLearningSummary('u-learn', nowMs)
+      assert.equal(below.enabled, true)
+      assert.equal(below.lightPreferenceCount, 1)
+      assert.equal(below.escalateRetryCount, 1)
+      assert.equal(below.cancelledCount, 2)
+      assert.equal(below.completed7dCount, 2)
+      assert.equal(below.hintSummary, null)
+      assert.equal(below.resetAt, null)
+
+      // 2nd confirm_light -> light hint generated (<= 100 chars)
+      inbox.recordMetric({ userId: 'u-learn', event: 'confirm_light', createdAt: nowMs - 10_000 })
+      const lightSummary = inbox.getLearningSummary('u-learn', nowMs)
+      assert.equal(lightSummary.lightPreferenceCount, 2)
+      assert.ok(lightSummary.hintSummary && lightSummary.hintSummary.length <= 100)
+      assert.match(lightSummary.hintSummary, /轻量/)
+
+      // 2nd escalate_retry -> combined hint generated (<= 100 chars)
+      inbox.recordMetric({ userId: 'u-learn', event: 'escalate_retry', createdAt: nowMs - 5_000 })
+      const combined = inbox.getLearningSummary('u-learn', nowMs)
+      assert.equal(combined.escalateRetryCount, 2)
+      assert.ok(combined.hintSummary && combined.hintSummary.length <= 100)
+      assert.match(combined.hintSummary, /轻量/)
+      assert.match(combined.hintSummary, /强模|高档/)
+
+      // getMetrics includes learning summary
+      const metrics = inbox.getMetrics('u-learn', 168, nowMs)
+      assert.deepEqual(metrics.learning, combined)
+
+      // Disabling adaptiveRoutingEnabled suppresses hintSummary without losing counts
+      inbox.updatePreferences('u-learn', { adaptiveRoutingEnabled: false }, nowMs)
+      const disabled = inbox.getLearningSummary('u-learn', nowMs)
+      assert.equal(disabled.enabled, false)
+      assert.equal(disabled.lightPreferenceCount, 2)
+      assert.equal(disabled.hintSummary, null)
+
+      // Re-enabling restores hintSummary
+      inbox.updatePreferences('u-learn', { adaptiveRoutingEnabled: true }, nowMs)
+      assert.ok(inbox.getLearningSummary('u-learn', nowMs).hintSummary)
+
+      // Reset learning signals zeroes 14d signals (including events at exact resetAt) while preserving preferences
+      inbox.recordMetric({ userId: 'u-learn', event: 'confirm_light', createdAt: nowMs })
+      const reset = inbox.resetLearningSignals('u-learn', nowMs)
+      assert.equal(reset.lightPreferenceCount, 0)
+      assert.equal(reset.escalateRetryCount, 0)
+      assert.equal(reset.cancelledCount, 0)
+      assert.equal(reset.completed7dCount, 2)
+      assert.equal(reset.hintSummary, null)
+      assert.equal(reset.resetAt, nowMs)
+
+      // Updating unrelated preference must NOT clear learning_reset_at
+      inbox.updatePreferences('u-learn', { quietHoursEnabled: false }, nowMs + 100)
+      assert.equal(inbox.getLearningSummary('u-learn', nowMs + 100).resetAt, nowMs)
+      assert.equal(inbox.getPreferences('u-learn').desktopNotificationsEnabled, true)
+
+      // New signals after resetAt are counted
+      inbox.recordMetric({ userId: 'u-learn', event: 'escalate_retry', createdAt: nowMs + 200 })
+      inbox.recordMetric({ userId: 'u-learn', event: 'escalate_retry', createdAt: nowMs + 300 })
+      const postReset = inbox.getLearningSummary('u-learn', nowMs + 400)
+      assert.equal(postReset.lightPreferenceCount, 0)
+      assert.equal(postReset.escalateRetryCount, 2)
+      assert.ok(postReset.hintSummary && postReset.hintSummary.length <= 100)
+      assert.match(postReset.hintSummary, /强模|高档/)
+
+      // Reset works cleanly for a brand-new user without any preferences row
+      const freshReset = inbox.resetLearningSignals('u-brand-new', nowMs)
+      assert.equal(freshReset.enabled, true)
+      assert.equal(freshReset.resetAt, nowMs)
+      assert.equal(freshReset.lightPreferenceCount, 0)
+    } finally {
+      inbox.close()
+    }
+
+    // Reopen to confirm persistence across restart
+    inbox = new AssistantCallbackInbox(dbPath)
+    try {
+      const persisted = inbox.getPreferences('u-learn')
+      assert.equal(persisted.desktopNotificationsEnabled, true)
+      assert.equal(persisted.adaptiveRoutingEnabled, true)
+      assert.equal(inbox.getLearningSummary('u-learn', nowMs + 500).resetAt, nowMs)
+    } finally {
+      inbox.close()
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
 

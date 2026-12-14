@@ -2,13 +2,20 @@ import type {
   AssistantConfirmationResolveRequest,
   AssistantInflightItem,
   AssistantInflightResponse,
+  AssistantPreferences,
   AssistantWorkerRetryRequest,
 } from '@openclaude/protocol/browser'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { ApiError } from '../lib/api'
 import {
+  canTriggerAssistantDesktopNotify,
+  createAssistantDesktopNotifier,
+  getCachedAssistantPreferencesForEpoch,
+} from '../lib/assistantDesktopNotify'
+import {
   cancelAssistantWorker,
   fetchAssistantInflight,
+  fetchAssistantPreferences,
   markAssistantInboxRead,
   resolveAssistantConfirmation,
   retryAssistantWorker,
@@ -241,17 +248,46 @@ export function useAssistantInflight({ enabled, auth, refreshTrigger, wsConnecte
       },
       getMutationVersion: () => mutationVersion,
     }
+    const desktopNotifier = createAssistantDesktopNotifier()
+    let prefsFetchInFlight: Promise<AssistantPreferences | null> | null = null
     if (typeof document !== 'undefined') {
       document.addEventListener('visibilitychange', onVisibilityChange)
     }
-    const offPush = onAssistantInflightPush(() => {
-      if (current()) refresh(false)
+    const offPush = onAssistantInflightPush((detail) => {
+      if (!current()) return
+      refresh(false)
+      const frame = detail.frame
+      if (!frame || !canTriggerAssistantDesktopNotify(frame)) return
+      const emit = (prefs: AssistantPreferences) => {
+        if (!current()) return
+        const items =
+          latestDataRef.current.owner === owner ? latestDataRef.current.data?.items : undefined
+        desktopNotifier.notify(frame, prefs, { items })
+      }
+      const cached =
+        typeof owner.epoch === 'number' ? getCachedAssistantPreferencesForEpoch(owner.epoch) : null
+      if (cached) {
+        emit(cached)
+        return
+      }
+      if (!prefsFetchInFlight) {
+        prefsFetchInFlight = fetchAssistantPreferences(owner.auth)
+          .then((res) => (res?.ok && res.preferences ? res.preferences : null))
+          .catch(() => null)
+          .finally(() => {
+            prefsFetchInFlight = null
+          })
+      }
+      void prefsFetchInFlight.then((prefs) => {
+        if (prefs) emit(prefs)
+      })
     })
     refresh()
     return () => {
       disposed = true
       controller.current = null
       clearTimers()
+      desktopNotifier.reset()
       offPush()
       if (typeof document !== 'undefined') {
         document.removeEventListener('visibilitychange', onVisibilityChange)

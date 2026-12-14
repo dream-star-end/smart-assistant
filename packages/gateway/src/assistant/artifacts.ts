@@ -13,16 +13,35 @@
 import { open, realpath, stat } from 'node:fs/promises'
 import { basename, extname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import {
-  isCanonicalSessionId,
   type AssistantArtifactKind,
+  type AssistantArtifactListResponse,
   type AssistantArtifactPreviewResponse,
   type AssistantArtifactRef,
+  type AssistantArtifactShelfItem,
+  isCanonicalSessionId,
 } from '@openclaude/protocol'
 import { paths } from '@openclaude/storage'
+import type { AssistantCallbackInbox } from './callbackInbox.js'
 import { AssistantError } from './operations.js'
 
 export const MAX_ASSISTANT_ARTIFACTS = 8
 export const MAX_ARTIFACT_PREVIEW_BYTES = 256 * 1024
+export const DEFAULT_ARTIFACT_SHELF_LIMIT = 30
+export const MAX_ARTIFACT_SHELF_LIMIT = 100
+export const ARTIFACT_SHELF_SCAN_LIMIT = 200
+
+export const VALID_ARTIFACT_KINDS: ReadonlySet<AssistantArtifactKind> = new Set([
+  'markdown',
+  'code',
+  'html',
+  'image',
+  'data',
+  'file',
+])
+
+export function isAssistantArtifactKind(value: string): value is AssistantArtifactKind {
+  return VALID_ARTIFACT_KINDS.has(value as AssistantArtifactKind)
+}
 
 export interface ArtifactDirs {
   readonly generatedDir?: string
@@ -353,19 +372,167 @@ export async function extractAssistantArtifacts(
 
 export function normalizeStoredArtifacts(raw: unknown): AssistantArtifactRef[] {
   if (!Array.isArray(raw)) return []
-  const validKinds = new Set<AssistantArtifactKind>(['markdown', 'code', 'html', 'image', 'data', 'file'])
   const out: AssistantArtifactRef[] = []
   for (const entry of raw) {
     if (!entry || typeof entry !== 'object') continue
     const rec = entry as Record<string, unknown>
     if (typeof rec.path !== 'string' || typeof rec.name !== 'string') continue
-    if (typeof rec.kind !== 'string' || !validKinds.has(rec.kind as AssistantArtifactKind)) continue
+    if (typeof rec.kind !== 'string' || !isAssistantArtifactKind(rec.kind)) continue
     out.push({
       path: rec.path,
       name: rec.name,
-      kind: rec.kind as AssistantArtifactKind,
+      kind: rec.kind,
     })
     if (out.length >= MAX_ASSISTANT_ARTIFACTS) break
   }
   return out
+}
+
+export interface ArtifactShelfOptions extends ArtifactDirs {
+  readonly kind?: AssistantArtifactKind
+  readonly limit?: number
+  readonly scanLimit?: number
+  readonly checkSessionOwner?: (userId: string, sessionId: string) => Promise<boolean>
+}
+
+export type ArtifactShelfInbox = Pick<AssistantCallbackInbox, 'listRecentItems'> &
+  Partial<Pick<AssistantCallbackInbox, 'listRecentItemsWithArtifacts'>>
+
+const FORBIDDEN_SEGMENT_RE = /^(?:\.secrets|credentials)$/i
+
+async function resolveShelfRoots(opts: ArtifactDirs): Promise<{
+  generatedRoots: readonly string[]
+  sessionsRoots: readonly string[]
+}> {
+  const rawGeneratedDir = resolve(opts.generatedDir ?? paths.generatedDir)
+  const rawSessionsDir = resolve(join(opts.workspaceRoot ?? paths.workspaceRoot, 'sessions'))
+  const generatedRoots = Array.from(
+    new Set([
+      rawGeneratedDir,
+      await safeRealpath(rawGeneratedDir),
+      ...(opts.generatedDir ? [] : ['/home/agent/.openclaude/generated']),
+    ]),
+  )
+  const sessionsRoots = Array.from(
+    new Set([
+      rawSessionsDir,
+      await safeRealpath(rawSessionsDir),
+      ...(opts.workspaceRoot ? [] : ['/home/agent/.openclaude/workspace/sessions']),
+    ]),
+  )
+  return { generatedRoots, sessionsRoots }
+}
+
+export async function listAssistantArtifactShelf(
+  inbox: ArtifactShelfInbox,
+  userId: string,
+  opts: ArtifactShelfOptions = {},
+): Promise<AssistantArtifactListResponse> {
+  if (opts.kind !== undefined && !isAssistantArtifactKind(opts.kind)) {
+    throw new AssistantError(400, 'INVALID_kind')
+  }
+  const rawLimit = opts.limit ?? DEFAULT_ARTIFACT_SHELF_LIMIT
+  const clampedLimit =
+    typeof rawLimit === 'number' && Number.isFinite(rawLimit) && rawLimit > 0
+      ? Math.min(Math.floor(rawLimit), MAX_ARTIFACT_SHELF_LIMIT)
+      : DEFAULT_ARTIFACT_SHELF_LIMIT
+  const scanLimit = Math.max(
+    1,
+    Math.min(Math.floor(opts.scanLimit ?? ARTIFACT_SHELF_SCAN_LIMIT), 500),
+  )
+
+  const recent = inbox.listRecentItemsWithArtifacts
+    ? inbox.listRecentItemsWithArtifacts(userId, scanLimit)
+    : inbox.listRecentItems(userId, scanLimit)
+  const sorted = [...recent].sort((a, b) => b.createdAt - a.createdAt || b.id - a.id)
+
+  const { generatedRoots, sessionsRoots } = await resolveShelfRoots(opts)
+  const ownerCache = new Map<string, boolean>()
+
+  const isOwnedSession = async (sid: string): Promise<boolean> => {
+    if (!opts.checkSessionOwner) return true
+    const cached = ownerCache.get(sid)
+    if (cached !== undefined) return cached
+    const allowed = await opts.checkSessionOwner(userId, sid)
+    ownerCache.set(sid, allowed)
+    return allowed
+  }
+
+  const isContainedSafePath = async (candidatePath: string): Promise<boolean> => {
+    const name = basename(candidatePath)
+    if (!name || FORBIDDEN_BASENAME_RE.test(name)) return false
+    if (candidatePath.split(sep).some(seg => FORBIDDEN_SEGMENT_RE.test(seg))) return false
+    if (generatedRoots.some(root => isStrictlyInside(candidatePath, root))) {
+      return true
+    }
+    for (const root of sessionsRoots) {
+      if (!isStrictlyInside(candidatePath, root)) continue
+      const rel = relative(root, candidatePath)
+      const parts = rel.split(sep).filter(Boolean)
+      const sid = parts[0]
+      if (parts.length < 2 || !sid || !isCanonicalSessionId(sid)) return false
+      return await isOwnedSession(sid)
+    }
+    return false
+  }
+
+  const validateShelfPath = async (rawPath: string): Promise<string | null> => {
+    const trimmed = rawPath.trim()
+    if (
+      !trimmed ||
+      trimmed.length > 2048 ||
+      trimmed.includes('\0') ||
+      trimmed.includes('\\') ||
+      !trimmed.startsWith('/') ||
+      trimmed.split('/').includes('..')
+    ) {
+      return null
+    }
+    const normalized = resolve(trimmed)
+    if (!(await isContainedSafePath(normalized))) return null
+    try {
+      const real = await realpath(normalized)
+      if (real !== normalized && !(await isContainedSafePath(real))) {
+        return null
+      }
+    } catch (err) {
+      const code = (err as NodeJS.ErrnoException | null)?.code
+      if (code !== 'ENOENT' && code !== 'ENOTDIR') {
+        return null
+      }
+    }
+    return normalized
+  }
+
+  const seenPaths = new Set<string>()
+  const matched: AssistantArtifactShelfItem[] = []
+  for (const item of sorted) {
+    const artifacts = normalizeStoredArtifacts(item.payload.artifacts)
+    if (!artifacts.length) continue
+    const rawGoal =
+      typeof item.payload.goal === 'string' && item.payload.goal.trim()
+        ? item.payload.goal.trim()
+        : '后台任务'
+    const taskTitle = rawGoal.slice(0, 100)
+    for (const art of artifacts) {
+      const safePath = await validateShelfPath(art.path)
+      if (!safePath || seenPaths.has(safePath)) continue
+      seenPaths.add(safePath)
+      if (opts.kind && art.kind !== opts.kind) continue
+      matched.push({
+        path: safePath,
+        name: art.name.trim() || basename(safePath),
+        kind: art.kind,
+        jobId: item.jobId,
+        taskTitle,
+        createdAt: item.createdAt,
+      })
+    }
+  }
+
+  return {
+    ok: true,
+    items: matched.slice(0, clampedLimit),
+    total: matched.length,
+  }
 }

@@ -1,4 +1,4 @@
-import { Compass, ListChecks, PenLine, Utensils } from 'lucide-react'
+import { Compass, ListChecks, PenLine, Sparkles, Utensils } from 'lucide-react'
 import { useState } from 'react'
 import { AtelierIcon } from '../ui/AtelierIcons'
 
@@ -25,9 +25,21 @@ const suggestions = [
   },
 ] as const
 
-export function AssistantEmptyState({ disabled, onSend }: {
+export type AssistantEmptyContextHint = {
+  title: string
+  detail: string
+  prompt?: string
+  onClick?: () => void
+}
+
+export function AssistantEmptyState({
+  disabled,
+  onSend,
+  contextHint,
+}: {
   disabled: boolean
   onSend: (text: string) => unknown
+  contextHint?: AssistantEmptyContextHint | null
 }) {
   const [pending, setPending] = useState(false)
   const send = async (prompt: string) => {
@@ -36,6 +48,16 @@ export function AssistantEmptyState({ disabled, onSend }: {
       await onSend(prompt)
     } finally {
       setPending(false)
+    }
+  }
+  const handleContextHintClick = () => {
+    if (!contextHint || disabled || pending) return
+    if (contextHint.onClick) {
+      contextHint.onClick()
+      return
+    }
+    if (contextHint.prompt) {
+      void send(contextHint.prompt)
     }
   }
   return (
@@ -52,6 +74,22 @@ export function AssistantEmptyState({ disabled, onSend }: {
           直接说目标就好，小事立刻答复，费时的事我会在后台跟进，办好了叫你。
         </p>
       </div>
+      {contextHint && (
+        <button
+          type="button"
+          data-product-control
+          data-testid="assistant-empty-context-hint"
+          disabled={disabled || pending}
+          onClick={handleContextHintClick}
+          className="oc-btn-tactile flex w-full max-w-xl items-center gap-2.5 rounded-2xl border border-accent/35 bg-accent-soft/45 px-3.5 py-2.5 text-left outline-none hover:border-accent/40 hover:bg-accent-soft focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50"
+        >
+          <Sparkles aria-hidden size={15} className="shrink-0 text-accent" />
+          <span className="min-w-0 flex-1">
+            <span className="block text-meta font-medium text-fg">{contextHint.title}</span>
+            <span className="block text-caption text-muted">{contextHint.detail}</span>
+          </span>
+        </button>
+      )}
       <div className="flex w-full max-w-xl flex-col items-stretch gap-2 sm:w-auto sm:flex-row sm:flex-wrap sm:justify-center">
         {suggestions.map(({ icon: Icon, title, prompt }) => (
           <button

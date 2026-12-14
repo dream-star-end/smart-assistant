@@ -5,6 +5,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import * as apiModule from '../../lib/api'
 import { chatAppsApi, type AppBinding } from '../../lib/api/chatApps'
 import { createMemoryAuthSession } from '../../lib/authSession'
+import { clearCachedAssistantPreferences } from '../../lib/assistantDesktopNotify'
 import type { AssistantPendingDecisionItem } from '../../lib/assistantMode'
 import { notifyLiveBrowserHandback } from '../../lib/chat/inspectorState'
 import { AssistantArtifactModal } from './AssistantArtifactModal'
@@ -16,6 +17,7 @@ import { MediaSignProvider } from './media'
 
 afterEach(() => {
   cleanup()
+  clearCachedAssistantPreferences()
   vi.useRealTimers()
   vi.unstubAllGlobals()
   vi.restoreAllMocks()
@@ -1189,5 +1191,391 @@ describe('个人助理微状态胶囊与欢迎态', () => {
     const fallbackSwitch = await within(dialogFallback).findByTestId('assistant-pref-chatapps-switch')
     expect(fallbackSwitch).toHaveAttribute('aria-checked', 'true')
     expect(within(dialogFallback).queryByTestId('assistant-prefs-status')).toBeNull()
+  })
+
+  it('Phase 3B-3: 抽屉「任务 / 产出」两段切换懒加载产出物书架、按类型筛选、点击预览并支持空态与换号重置', async () => {
+    const now = Date.UTC(2026, 11, 14, 4, 0, 0)
+    vi.spyOn(Date, 'now').mockReturnValue(now)
+    const auth = createMemoryAuthSession(() => {}, 'token')
+    const onPreviewArtifact = vi.fn()
+    const shelfItems = [
+      {
+        path: '/home/agent/.openclaude/generated/report.md',
+        name: '季度竞品报告.md',
+        kind: 'markdown' as const,
+        jobId: 'job-1',
+        taskTitle: '竞品调研',
+        createdAt: now - 5 * 60_000,
+      },
+      {
+        path: '/home/agent/.openclaude/generated/chart.png',
+        name: '价格趋势图.png',
+        kind: 'image' as const,
+        jobId: 'job-2',
+        taskTitle: '可视化图表',
+        createdAt: now - 2 * 3_600_000,
+      },
+      {
+        path: '/home/agent/.openclaude/generated/summary.csv',
+        name: '销售明细.csv',
+        kind: 'data' as const,
+        jobId: 'job-3',
+        taskTitle: '数据整理',
+        createdAt: now - 2 * 86_400_000,
+      },
+    ]
+    let returnEmpty = false
+    const fetcher = vi.fn(async (url: string) => {
+      if (url === '/api/assistant/artifacts') {
+        return Response.json({
+          ok: true,
+          items: returnEmpty ? [] : shelfItems,
+          total: returnEmpty ? 0 : shelfItems.length,
+        })
+      }
+      return Response.json({ ok: true })
+    })
+    vi.stubGlobal('fetch', fetcher)
+
+    const view = render(
+      <AssistantStatusCapsule
+        {...props()}
+        auth={auth}
+        onPreviewArtifact={onPreviewArtifact}
+      />,
+    )
+    fireEvent.click(screen.getByTestId('assistant-status-capsule'))
+    const dialog = await screen.findByRole('dialog', { name: '后台任务' })
+
+    // 默认在「任务」页，不请求 /api/assistant/artifacts
+    expect(fetcher).not.toHaveBeenCalled()
+    const tasksTab = within(dialog).getByTestId('assistant-drawer-tab-tasks')
+    const artifactsTab = within(dialog).getByTestId('assistant-drawer-tab-artifacts')
+    expect(tasksTab).toHaveAttribute('aria-pressed', 'true')
+    expect(artifactsTab).toHaveAttribute('data-product-control')
+
+    await act(async () => {
+      fireEvent.click(artifactsTab)
+    })
+    expect(fetcher).toHaveBeenCalledWith('/api/assistant/artifacts', expect.any(Object))
+
+    const rows = within(dialog).getAllByTestId('assistant-artifact-shelf-item')
+    expect(rows).toHaveLength(3)
+    expect(rows[0]).toHaveTextContent('季度竞品报告.md')
+    expect(rows[0]).toHaveTextContent('竞品调研')
+    expect(rows[0]).toHaveTextContent('5 分钟前')
+    for (const button of screen.getAllByRole('button')) {
+      expect(button).toHaveAttribute('data-product-control')
+    }
+
+    // 筛选「图片」仅保留 chart.png
+    fireEvent.click(within(dialog).getByTestId('assistant-artifacts-filter-image'))
+    const imageRows = within(dialog).getAllByTestId('assistant-artifact-shelf-item')
+    expect(imageRows).toHaveLength(1)
+    expect(imageRows[0]).toHaveTextContent('价格趋势图.png')
+    expect(imageRows[0]).toHaveTextContent('2 小时前')
+
+    // 点击条目触发 onPreviewArtifact
+    fireEvent.click(imageRows[0]!)
+    expect(onPreviewArtifact).toHaveBeenCalledWith({
+      path: '/home/agent/.openclaude/generated/chart.png',
+      name: '价格趋势图.png',
+      kind: 'image',
+    })
+
+    // 筛选「代码」无匹配时展示分类空态
+    fireEvent.click(within(dialog).getByTestId('assistant-artifacts-filter-code'))
+    expect(within(dialog).getByTestId('assistant-artifacts-filter-empty')).toBeVisible()
+
+    // 切换账号（epoch 递增）：回到「任务」页并清掉旧账号产出列表
+    returnEmpty = true
+    auth.commitToken(auth.beginIdentity(), 'token-user-2')
+    view.rerender(
+      <AssistantStatusCapsule
+        {...props()}
+        auth={auth}
+        onPreviewArtifact={onPreviewArtifact}
+      />,
+    )
+    expect(within(dialog).getByTestId('assistant-drawer-tab-tasks')).toHaveAttribute(
+      'aria-pressed',
+      'true',
+    )
+    await act(async () => {
+      fireEvent.click(within(dialog).getByTestId('assistant-drawer-tab-artifacts'))
+    })
+    expect(within(dialog).getByTestId('assistant-artifacts-empty')).toHaveTextContent(
+      '还没有后台生成的文档或图片，安排专家产出后会收在这里',
+    )
+  })
+
+  it('Phase 3B-3: 产出预览弹窗支持「基于这份产出继续修改」草稿回填并关闭弹窗，动态欢迎态按未读展示快捷卡', async () => {
+    const auth = createMemoryAuthSession(() => {}, 'token')
+    const artifact: AssistantArtifactRef = {
+      path: '/home/agent/.openclaude/generated/report.md',
+      name: '竞品分析报告.md',
+      kind: 'markdown',
+    }
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () =>
+        Response.json({
+          ok: true,
+          path: artifact.path,
+          name: artifact.name,
+          kind: 'markdown',
+          contentType: 'text/markdown; charset=utf-8',
+          content: '# 报告正文',
+          truncated: false,
+          byteLength: 128,
+        }),
+      ),
+    )
+
+    const onClose = vi.fn()
+    const onContinue = vi.fn()
+    const view = render(
+      <MediaSignProvider sign={vi.fn(async () => ({}))} authKey="u1">
+        <AssistantArtifactModal artifact={artifact} auth={auth} onClose={onClose} />
+      </MediaSignProvider>,
+    )
+    await screen.findByTestId('assistant-artifact-markdown')
+    expect(screen.queryByTestId('assistant-artifact-continue')).toBeNull()
+
+    view.rerender(
+      <MediaSignProvider sign={vi.fn(async () => ({}))} authKey="u1">
+        <AssistantArtifactModal
+          artifact={artifact}
+          auth={auth}
+          onClose={onClose}
+          onContinueWithArtifact={onContinue}
+        />
+      </MediaSignProvider>,
+    )
+    const continueBtn = screen.getByTestId('assistant-artifact-continue')
+    expect(continueBtn).toHaveAttribute('data-product-control')
+    expect(continueBtn).toHaveTextContent('基于这份产出继续修改')
+    fireEvent.click(continueBtn)
+    expect(onContinue).toHaveBeenCalledWith(
+      '请基于「竞品分析报告.md」（/home/agent/.openclaude/generated/report.md）继续修改：',
+    )
+    expect(onClose).toHaveBeenCalledOnce()
+
+    // 柔和动态欢迎态：无 contextHint 时不渲染，有 contextHint 时可点击触发发送或自定义回调
+    cleanup()
+    const send = vi.fn()
+    const emptyView = render(<AssistantEmptyState disabled={false} onSend={send} contextHint={null} />)
+    expect(screen.queryByTestId('assistant-empty-context-hint')).toBeNull()
+    expect(screen.getAllByRole('button')).toHaveLength(4)
+
+    emptyView.rerender(
+      <AssistantEmptyState
+        disabled={false}
+        onSend={send}
+        contextHint={{
+          title: '你有 2 项新完成的成果，点此查看汇总',
+          detail: '我可以直接为你梳理重点结论与交付文件',
+          prompt: '请帮我汇总刚刚后台完成的新成果',
+        }}
+      />,
+    )
+    const hintBtn = screen.getByTestId('assistant-empty-context-hint')
+    expect(hintBtn).toHaveAttribute('data-product-control')
+    expect(hintBtn).toHaveTextContent('你有 2 项新完成的成果，点此查看汇总')
+    await act(async () => {
+      fireEvent.click(hintBtn)
+    })
+    expect(send).toHaveBeenCalledWith('请帮我汇总刚刚后台完成的新成果')
+
+    const customClick = vi.fn()
+    emptyView.rerender(
+      <AssistantEmptyState
+        disabled={false}
+        onSend={send}
+        contextHint={{
+          title: '你有 1 项新完成的成果，点此查看汇总',
+          detail: '点击直接打开',
+          onClick: customClick,
+        }}
+      />,
+    )
+    fireEvent.click(screen.getByTestId('assistant-empty-context-hint'))
+    expect(customClick).toHaveBeenCalledOnce()
+  })
+
+  it('Phase 3B-4 & 3B-5: 自适应偏好开关、近 7 天成果单行统计、一键重置学习、桌面提醒授权与拒绝提示', async () => {
+    const auth = createMemoryAuthSession(() => {}, 'token')
+    let permissionState: NotificationPermission = 'default'
+    let nextRequestResult: NotificationPermission = 'denied'
+    const requestPermission = vi.fn(async () => {
+      permissionState = nextRequestResult
+      return permissionState
+    })
+    vi.stubGlobal('Notification', {
+      get permission() {
+        return permissionState
+      },
+      requestPermission,
+    })
+
+    let serverPrefs = {
+      defaultNotifyPolicy: 'immediate' as const,
+      quietHoursEnabled: false,
+      quietHoursStart: '23:00',
+      quietHoursEnd: '08:00',
+      timezoneOffsetMinutes: 480,
+      budgetNoticeEnabled: true,
+      chatAppsSyncEnabled: false,
+      adaptiveRoutingEnabled: true,
+      desktopNotificationsEnabled: false,
+      updatedAt: 1000,
+    }
+    const fetcher = vi.fn(async (url: string, init?: RequestInit) => {
+      if (url === '/api/assistant/preferences' && init?.method === 'PUT') {
+        const patch = JSON.parse(String(init.body ?? '{}')) as Partial<typeof serverPrefs>
+        serverPrefs = { ...serverPrefs, ...patch, updatedAt: Date.now() }
+        return Response.json({ ok: true, preferences: serverPrefs })
+      }
+      if (url === '/api/assistant/preferences') {
+        return Response.json({ ok: true, preferences: serverPrefs })
+      }
+      if (url.startsWith('/api/assistant/metrics')) {
+        const retries = 1
+        return Response.json({
+          ok: true,
+          windowHours: 168,
+          counts: {
+            dispatches: 8,
+            confirmationsRequested: 3,
+            confirmationsApproved: 3,
+            confirmationsCancelled: 0,
+            completed: 6,
+            failed: 0,
+            cancelled: 0,
+            retries,
+          },
+          avgDurationMs: 9000,
+          learning: {
+            enabled: true,
+            lightPreferenceCount: 2,
+            escalateRetryCount: 1,
+            cancelledCount: 0,
+            completed7dCount: 6,
+            hintSummary: '偏好轻量方案',
+            resetAt: null,
+          },
+          updatedAt: 2000,
+        })
+      }
+      if (url === '/api/assistant/preferences/reset-learning' && init?.method === 'POST') {
+        return Response.json({
+          ok: true,
+          learning: {
+            enabled: true,
+            lightPreferenceCount: 0,
+            escalateRetryCount: 0,
+            cancelledCount: 0,
+            completed7dCount: 6,
+            hintSummary: null,
+            resetAt: 3000,
+          },
+        })
+      }
+      return Response.json({ ok: true })
+    })
+    vi.stubGlobal('fetch', fetcher)
+
+    render(<AssistantStatusCapsule {...props()} auth={auth} />)
+    fireEvent.click(screen.getByTestId('assistant-status-capsule'))
+    const dialog = await screen.findByRole('dialog', { name: '后台任务' })
+
+    await act(async () => {
+      fireEvent.click(within(dialog).getByTestId('assistant-prefs-toggle'))
+    })
+
+    // 自适应开关默认开启，关闭时走 PUT 保存
+    const adaptiveSwitch = await within(dialog).findByTestId('assistant-pref-adaptive-switch')
+    expect(adaptiveSwitch).toHaveAttribute('data-product-control')
+    expect(adaptiveSwitch).toHaveAttribute('aria-checked', 'true')
+    await act(async () => {
+      fireEvent.click(adaptiveSwitch)
+    })
+    expect(adaptiveSwitch).toHaveAttribute('aria-checked', 'false')
+    expect(fetcher).toHaveBeenCalledWith(
+      '/api/assistant/preferences',
+      expect.objectContaining({
+        method: 'PUT',
+        body: expect.stringContaining('"adaptiveRoutingEnabled":false'),
+      }),
+    )
+
+    // 近 7 天统计单行 + 重置学习偏好按钮
+    expect(await within(dialog).findByTestId('assistant-prefs-summary')).toHaveTextContent(
+      '近 7 天已替你后台办成 6 件事',
+    )
+    const resetBtn = within(dialog).getByTestId('assistant-pref-reset-learning')
+    expect(resetBtn).toHaveAttribute('data-product-control')
+    await act(async () => {
+      fireEvent.click(resetBtn)
+    })
+    expect(fetcher).toHaveBeenCalledWith(
+      '/api/assistant/preferences/reset-learning',
+      expect.objectContaining({ method: 'POST' }),
+    )
+    expect(within(dialog).getByTestId('assistant-pref-reset-status')).toHaveTextContent('已重置')
+    expect(within(dialog).queryByTestId('assistant-pref-reset-learning')).toBeNull()
+
+    // 桌面提醒开关：default -> requestPermission 返回 denied -> 温和提示且不保存 true
+    const notifySwitch = within(dialog).getByTestId('assistant-pref-notify-switch')
+    expect(notifySwitch).toHaveAttribute('data-product-control')
+    expect(notifySwitch).toHaveAttribute('aria-checked', 'false')
+    fetcher.mockClear()
+    await act(async () => {
+      fireEvent.click(notifySwitch)
+    })
+    expect(requestPermission).toHaveBeenCalledTimes(1)
+    expect(notifySwitch).toHaveAttribute('aria-checked', 'false')
+    expect(within(dialog).getByTestId('assistant-pref-notify-denied')).toHaveTextContent(
+      '浏览器已关闭通知权限，请在地址栏开启',
+    )
+    expect(fetcher).not.toHaveBeenCalled()
+
+    // 桌面提醒开关：default -> requestPermission 返回 granted -> PUT desktopNotificationsEnabled:true
+    permissionState = 'default'
+    nextRequestResult = 'granted'
+    await act(async () => {
+      fireEvent.click(notifySwitch)
+    })
+    expect(requestPermission).toHaveBeenCalledTimes(2)
+    expect(notifySwitch).toHaveAttribute('aria-checked', 'true')
+    expect(within(dialog).queryByTestId('assistant-pref-notify-denied')).toBeNull()
+    expect(fetcher).toHaveBeenCalledWith(
+      '/api/assistant/preferences',
+      expect.objectContaining({
+        method: 'PUT',
+        body: expect.stringContaining('"desktopNotificationsEnabled":true'),
+      }),
+    )
+
+    // 先关闭桌面提醒，再模拟浏览器已拒绝通知权限 -> 温和提示且不调用 requestPermission 或 PUT
+    await act(async () => {
+      fireEvent.click(notifySwitch)
+    })
+    expect(notifySwitch).toHaveAttribute('aria-checked', 'false')
+    permissionState = 'denied'
+    fetcher.mockClear()
+    await act(async () => {
+      fireEvent.click(notifySwitch)
+    })
+    expect(requestPermission).toHaveBeenCalledTimes(2)
+    expect(notifySwitch).toHaveAttribute('aria-checked', 'false')
+    expect(within(dialog).getByTestId('assistant-pref-notify-denied')).toHaveTextContent(
+      '浏览器已关闭通知权限，请在地址栏开启',
+    )
+    expect(fetcher).not.toHaveBeenCalled()
+
+    for (const button of screen.getAllByRole('button')) {
+      expect(button).toHaveAttribute('data-product-control')
+    }
   })
 })

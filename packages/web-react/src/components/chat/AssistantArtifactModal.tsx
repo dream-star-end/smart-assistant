@@ -2,7 +2,7 @@ import type {
   AssistantArtifactKind,
   AssistantArtifactPreviewResponse,
 } from '@openclaude/protocol/browser'
-import { Check, Copy, Download } from 'lucide-react'
+import { Check, Copy, Download, PenLine } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 import { ApiError } from '../../lib/api'
 import { fetchAssistantArtifactPreview } from '../../lib/assistantMode'
@@ -27,6 +27,7 @@ export type AssistantArtifactModalProps = {
   artifact: AssistantArtifactTarget | null
   auth: AuthSession | null
   onClose: () => void
+  onContinueWithArtifact?: (draft: string) => void
 }
 
 function basenameFromPath(rawPath?: string): string {
@@ -52,7 +53,12 @@ function isNotPreviewableError(err: unknown): boolean {
   return err.status === 415 || err.code === 'ARTIFACT_NOT_PREVIEWABLE'
 }
 
-export function AssistantArtifactModal({ artifact, auth, onClose }: AssistantArtifactModalProps) {
+export function AssistantArtifactModal({
+  artifact,
+  auth,
+  onClose,
+  onContinueWithArtifact,
+}: AssistantArtifactModalProps) {
   const toast = useToast()
   const [data, setData] = useState<AssistantArtifactPreviewResponse | null>(null)
   const [loading, setLoading] = useState(false)
@@ -202,6 +208,27 @@ export function AssistantArtifactModal({ artifact, auth, onClose }: AssistantArt
     </div>
   )
 
+  const continueDraft = artifactPath
+    ? `请基于「${displayTitle}」（${artifactPath}）继续修改：`
+    : `请基于「${displayTitle}」继续修改：`
+
+  const footer = onContinueWithArtifact ? (
+    <Button
+      data-product-control
+      data-testid="assistant-artifact-continue"
+      variant="primary"
+      size="sm"
+      className="gap-1.5"
+      onClick={() => {
+        onContinueWithArtifact(continueDraft)
+        onClose()
+      }}
+    >
+      <PenLine aria-hidden size={14} />
+      基于这份产出继续修改
+    </Button>
+  ) : undefined
+
   const showDirectDownloadCard =
     !loading &&
     !error &&
@@ -220,6 +247,7 @@ export function AssistantArtifactModal({ artifact, auth, onClose }: AssistantArt
       title={displayTitle}
       description={sizeLabel ? `文件大小 ${sizeLabel}` : undefined}
       headerActions={headerActions}
+      footer={footer}
     >
       <div data-testid="assistant-artifact-modal-body" className="min-w-0 space-y-3">
         {loading && (

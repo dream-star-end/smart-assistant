@@ -6,8 +6,10 @@ import { afterEach, describe, it } from 'node:test'
 import {
   MAX_ARTIFACT_PREVIEW_BYTES,
   extractAssistantArtifacts,
+  listAssistantArtifactShelf,
   previewAssistantArtifact,
 } from '../artifacts.js'
+import { AssistantCallbackInbox } from '../callbackInbox.js'
 
 describe('assistant artifacts extraction & sandboxed preview (OCV5-1252 P1-2)', () => {
   const dirs: string[] = []
@@ -153,5 +155,138 @@ describe('assistant artifacts extraction & sandboxed preview (OCV5-1252 P1-2)', 
       () => previewAssistantArtifact(join(sb.generatedDir, 'nope.md'), sb.opts),
       (err: { status?: number; code?: string }) => err?.status === 404 && err?.code === 'ARTIFACT_NOT_FOUND',
     )
+  })
+
+  it('lists artifact shelf in createdAt DESC order, deduplicates by path, supports kind/limit, and strips unsafe paths', async () => {
+    const sb = setupSandbox()
+    const inbox = new AssistantCallbackInbox(':memory:')
+    try {
+      const reportPath = join(sb.generatedDir, 'report.md')
+      const codePath = join(sb.ownedSessionDir, 'index.ts')
+      const dataPath = join(sb.generatedDir, 'metrics.csv')
+      const envPath = join(sb.generatedDir, '.env')
+      const envProdPath = join(sb.generatedDir, '.env.production')
+      const gcliPath = join(sb.generatedDir, 'gcli.json')
+      const authPath = join(sb.generatedDir, 'container-auth.json')
+      const foreignPath = join(sb.foreignSessionDir, 'private.md')
+      const credPath = join(sb.credentialsDir, 'token.json')
+      const symlinkEscape = join(sb.generatedDir, 'escape.md')
+      writeFileSync(reportPath, '# v2')
+      writeFileSync(codePath, 'export const a = 1\n')
+      writeFileSync(credPath, '{"secret":1}')
+      symlinkSync(credPath, symlinkEscape)
+
+      const originKey = 'agent:main:webchat:dm:web-owned-1'
+      // Older callback containing reportPath + unsafe entries
+      inbox.enqueueCallback({
+        userId: 'u1',
+        originSessionKey: originKey,
+        jobId: 'job-old',
+        terminalVersion: 1,
+        notifyPolicy: 'immediate',
+        createdAt: 1000,
+        payload: {
+          goal: '初版分析报告',
+          artifacts: [
+            { path: reportPath, name: 'report-v1.md', kind: 'markdown' },
+            { path: envPath, name: '.env', kind: 'file' },
+            { path: envProdPath, name: '.env.production', kind: 'file' },
+            { path: gcliPath, name: 'gcli.json', kind: 'data' },
+            { path: authPath, name: 'container-auth.json', kind: 'data' },
+            { path: foreignPath, name: 'private.md', kind: 'markdown' },
+            { path: `${sb.generatedDir}/../credentials/token.json`, name: 'token.json', kind: 'data' },
+            { path: symlinkEscape, name: 'escape.md', kind: 'markdown' },
+          ],
+        },
+      })
+
+      // 60 non-artifact callbacks afterwards should NOT hide older artifact-bearing callbacks
+      for (let i = 0; i < 60; i++) {
+        inbox.enqueueCallback({
+          userId: 'u1',
+          originSessionKey: originKey,
+          jobId: `job-text-${i}`,
+          terminalVersion: 1,
+          notifyPolicy: 'quiet_pill',
+          createdAt: 1100 + i,
+          payload: { goal: `纯文本任务 ${i}`, output: 'done' },
+        })
+      }
+
+      // Newer callback updating reportPath + adding code + historical data file (not on disk)
+      inbox.enqueueCallback({
+        userId: 'u1',
+        originSessionKey: originKey,
+        jobId: 'job-new',
+        terminalVersion: 1,
+        notifyPolicy: 'immediate',
+        createdAt: 3000,
+        payload: {
+          goal: '终版报告与脚本',
+          artifacts: [
+            { path: reportPath, name: 'report-v2.md', kind: 'markdown' },
+            { path: codePath, name: 'index.ts', kind: 'code' },
+            { path: dataPath, name: 'metrics.csv', kind: 'data' },
+            { path: '/etc/passwd', name: 'passwd', kind: 'file' },
+          ],
+        },
+      })
+
+      const all = await listAssistantArtifactShelf(inbox, 'u1', {
+        generatedDir: sb.generatedDir,
+        workspaceRoot: sb.workspaceRoot,
+        checkSessionOwner: sb.opts.checkSessionOwner,
+      })
+      assert.equal(all.ok, true)
+      assert.equal(all.total, 3)
+      assert.equal(all.items.length, 3)
+      assert.equal(all.items[0].path, reportPath)
+      assert.equal(all.items[0].name, 'report-v2.md')
+      assert.equal(all.items[0].jobId, 'job-new')
+      assert.equal(all.items[0].taskTitle, '终版报告与脚本')
+      assert.equal(all.items[0].createdAt, 3000)
+      assert.deepEqual(
+        all.items.map(i => i.kind),
+        ['markdown', 'code', 'data'],
+      )
+      // Verify none of the sensitive/unsafe paths leaked
+      for (const item of all.items) {
+        assert.equal(item.path.includes('.env'), false)
+        assert.equal(item.path.includes('gcli.json'), false)
+        assert.equal(item.path.includes('container-auth.json'), false)
+        assert.equal(item.path.includes('web-foreign-2'), false)
+        assert.equal(item.path.includes('escape.md'), false)
+        assert.equal(item.path.includes('/etc/passwd'), false)
+      }
+
+      // Filter by kind and respect limit while keeping accurate total
+      const codeOnly = await listAssistantArtifactShelf(inbox, 'u1', {
+        generatedDir: sb.generatedDir,
+        workspaceRoot: sb.workspaceRoot,
+        checkSessionOwner: sb.opts.checkSessionOwner,
+        kind: 'code',
+      })
+      assert.equal(codeOnly.total, 1)
+      assert.equal(codeOnly.items[0].path, codePath)
+
+      const limited = await listAssistantArtifactShelf(inbox, 'u1', {
+        generatedDir: sb.generatedDir,
+        workspaceRoot: sb.workspaceRoot,
+        checkSessionOwner: sb.opts.checkSessionOwner,
+        limit: 2,
+      })
+      assert.equal(limited.total, 3)
+      assert.equal(limited.items.length, 2)
+
+      await assert.rejects(
+        () =>
+          listAssistantArtifactShelf(inbox, 'u1', {
+            kind: 'invalid_kind' as never,
+          }),
+        (err: { status?: number; code?: string }) => err?.status === 400 && err?.code === 'INVALID_kind',
+      )
+    } finally {
+      inbox.close()
+    }
   })
 })

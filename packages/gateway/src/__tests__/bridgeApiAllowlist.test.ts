@@ -510,5 +510,24 @@ describe('bridge API allowlist', () => {
       matchCommercialContainerApiProxy('/api/agents/main/skills/foo/bar', 'DELETE'),
       null,
     )
+    // Assistant artifacts shelf & preferences reset-learning allowlist & method strictness
+    assert.equal(
+      matchCommercialContainerApiProxy('/api/assistant/artifacts', 'GET')?.label,
+      '/api/assistant/artifacts',
+    )
+    assert.equal(matchCommercialContainerApiProxy('/api/assistant/artifacts', 'POST'), null)
+    assert.equal(matchCommercialContainerApiProxy('/api/assistant/artifacts/extra', 'GET'), null)
+    assert.equal(
+      matchCommercialContainerApiProxy('/api/assistant/preferences/reset-learning', 'POST')?.label,
+      '/api/assistant/preferences/reset-learning',
+    )
+    assert.equal(
+      matchCommercialContainerApiProxy('/api/assistant/preferences/reset-learning', 'GET'),
+      null,
+    )
+    assert.equal(
+      matchCommercialContainerApiProxy('/api/assistant/preferences/reset-learning', 'DELETE'),
+      null,
+    )
   })
 })

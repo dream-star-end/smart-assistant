@@ -1,6 +1,7 @@
 import { act, cleanup, renderHook } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { createMemoryAuthSession } from '../lib/authSession'
+import { clearCachedAssistantPreferences } from '../lib/assistantDesktopNotify'
 import { type AssistantPendingDecisionItem, readAssistantReturnTarget } from '../lib/assistantMode'
 import { emitAssistantInflightPush } from '../lib/assistantPush'
 import { dispatchOpenInWorkbench } from '../lib/workbenchOpen'
@@ -14,8 +15,10 @@ import { useWorkbenchBridge } from './useWorkbenchBridge'
 
 afterEach(() => {
   cleanup()
+  clearCachedAssistantPreferences()
   sessionStorage.clear()
   vi.unstubAllGlobals()
+  vi.restoreAllMocks()
   vi.useRealTimers()
 })
 
@@ -423,6 +426,132 @@ describe('助理任务的请求生命周期', () => {
     expect(fetcher).toHaveBeenCalledTimes(4)
     await act(() => vi.advanceTimersByTimeAsync(1))
     expect(fetcher).toHaveBeenCalledTimes(5)
+  })
+
+  it('Phase 3B-5: 后台标签页收到 confirmation/callback 推帧发 1 条去重原生通知，免打扰与前台均抑制', async () => {
+    vi.useFakeTimers()
+    const dayUtcMs = Date.UTC(2026, 11, 13, 2, 30, 0) // 10:30 UTC+8
+    const nightUtcMs = Date.UTC(2026, 11, 13, 15, 30, 0) // 23:30 UTC+8
+    vi.setSystemTime(dayUtcMs)
+
+    let hidden = true
+    Object.defineProperty(document, 'visibilityState', {
+      configurable: true,
+      get: () => (hidden ? 'hidden' : 'visible'),
+    })
+    const notices: Array<{
+      title: string
+      body?: string
+      onclick: (() => void) | null
+      close: ReturnType<typeof vi.fn>
+    }> = []
+    class MockNotification {
+      static permission: NotificationPermission = 'granted'
+      title: string
+      body?: string
+      onclick: (() => void) | null = null
+      close = vi.fn()
+      constructor(title: string, options?: NotificationOptions) {
+        this.title = title
+        this.body = options?.body
+        notices.push(this)
+      }
+    }
+    vi.stubGlobal('Notification', MockNotification)
+    const focusSpy = vi.spyOn(window, 'focus').mockImplementation(() => {})
+
+    const auth = createMemoryAuthSession(() => {}, 'token')
+    const fetcher = vi.fn(async (url: string) => {
+      if (url === '/api/assistant/preferences') {
+        return Response.json({
+          ok: true,
+          preferences: {
+            defaultNotifyPolicy: 'immediate',
+            quietHoursEnabled: true,
+            quietHoursStart: '23:00',
+            quietHoursEnd: '08:00',
+            timezoneOffsetMinutes: 480,
+            budgetNoticeEnabled: true,
+            chatAppsSyncEnabled: false,
+            adaptiveRoutingEnabled: true,
+            desktopNotificationsEnabled: true,
+            updatedAt: dayUtcMs,
+          },
+        })
+      }
+      return Response.json(list)
+    })
+    vi.stubGlobal('fetch', fetcher)
+
+    renderHook(() => useAssistantInflight({ enabled: true, auth, wsConnected: true }))
+    await act(async () => {})
+    expect(notices).toHaveLength(0)
+
+    // 后台收到 callback 推帧：懒拉偏好后发出 1 条含任务标题的原生通知
+    await act(async () => {
+      emitAssistantInflightPush({
+        type: 'sys.assistant_inflight',
+        reason: 'callback',
+        jobId: 'job-2',
+        updatedAt: dayUtcMs,
+      })
+    })
+    expect(notices).toHaveLength(1)
+    expect(notices[0]!.title).toBe('个人助理 · 任务已完成')
+    expect(notices[0]!.body).toContain('竞品分析报告')
+
+    // 点击通知聚焦窗口并关闭通知
+    notices[0]!.onclick?.()
+    expect(focusSpy).toHaveBeenCalledOnce()
+    expect(notices[0]!.close).toHaveBeenCalledOnce()
+
+    // 同 jobId + reason 重复推帧去重，不发第二条
+    await act(async () => {
+      emitAssistantInflightPush({
+        type: 'sys.assistant_inflight',
+        reason: 'callback',
+        jobId: 'job-2',
+        updatedAt: dayUtcMs + 1000,
+      })
+    })
+    expect(notices).toHaveLength(1)
+
+    // 后台收到 confirmation 推帧触发待确认通知
+    await act(async () => {
+      emitAssistantInflightPush({
+        type: 'sys.assistant_inflight',
+        reason: 'confirmation',
+        jobId: 'conf-99',
+        updatedAt: dayUtcMs + 2000,
+      })
+    })
+    expect(notices).toHaveLength(2)
+    expect(notices[1]!.title).toBe('个人助理 · 待你确认')
+
+    // 免打扰时段内抑制新通知
+    vi.setSystemTime(nightUtcMs)
+    await act(async () => {
+      emitAssistantInflightPush({
+        type: 'sys.assistant_inflight',
+        reason: 'callback',
+        jobId: 'job-night',
+        updatedAt: nightUtcMs,
+      })
+    })
+    expect(notices).toHaveLength(2)
+
+    // 回到非免打扰但标签页在前台：不发原生通知
+    vi.setSystemTime(dayUtcMs)
+    hidden = false
+    await act(async () => {
+      emitAssistantInflightPush({
+        type: 'sys.assistant_inflight',
+        reason: 'callback',
+        jobId: 'job-visible',
+        updatedAt: dayUtcMs + 3000,
+      })
+    })
+    expect(notices).toHaveLength(2)
   })
 
   it('steerWorker 支持执行中插话与 409 自动刷新，confirm_light 触发即刷', async () => {

@@ -6,7 +6,7 @@ import {
   type AssistantPreferences,
   type AssistantWorkerRetryRequest,
 } from '@openclaude/protocol/browser'
-import { AlertTriangle, CheckCheck, ChevronDown, FileText, PanelsTopLeft, Settings2, Sparkles } from 'lucide-react'
+import { AlertTriangle, ChevronDown, FileText, PanelsTopLeft, Sparkles } from 'lucide-react'
 import { type ButtonHTMLAttributes, useCallback, useEffect, useMemo, useState } from 'react'
 import { useAssistantInflight, type AssistantInflightState } from '../../hooks/useAssistantInflight'
 import type { AssistantSession } from '../../hooks/useAssistantSession'
@@ -16,6 +16,11 @@ import { looksLikeRawShellNoise } from '../tool/shellSummary'
 import { Popover, PopoverContent, PopoverTrigger } from '../ui/Popover'
 import { StatusPill } from '../ui/StatusPill'
 import { WorkspaceShellHeader } from '../ui/WorkspaceShellHeader'
+import {
+  AssistantArtifactsTab,
+  AssistantDrawerHeader,
+  type AssistantDrawerTab,
+} from './AssistantArtifactsTab'
 import { AssistantPreferencesPanel } from './AssistantPreferencesPanel'
 import { AssistantSchedulesSection } from './AssistantSchedulesSection'
 import { AssistantWorkerSteerBox } from './AssistantWorkerSteerBox'
@@ -542,6 +547,7 @@ export function AssistantStatusCapsule({
   refresh,
 }: CapsuleProps) {
   const [open, setOpen] = useState(false)
+  const [drawerTab, setDrawerTab] = useState<AssistantDrawerTab>('tasks')
   const [prefsOpen, setPrefsOpen] = useState(false)
   const [prefsCache, setPrefsCache] = useState<{
     epoch: number
@@ -551,6 +557,12 @@ export function AssistantStatusCapsule({
   const syncing = health === 'degraded'
   const hasActive = runningCount > 0 || items.some(isRunning)
   const now = useLiveNow(hasActive)
+
+  useEffect(() => {
+    void epoch
+    setDrawerTab('tasks')
+    setPrefsOpen(false)
+  }, [epoch])
 
   const cachedPrefs = epoch !== null && prefsCache?.epoch === epoch ? prefsCache.prefs : null
   const handlePrefsChange = useCallback(
@@ -572,11 +584,11 @@ export function AssistantStatusCapsule({
   const hasIndicator = syncing || runningCount > 0 || needsUserCount > 0 || unreadCompletedCount > 0
 
   useEffect(() => {
-    if (open && !hasIndicator && sortedItems.length === 0) setOpen(false)
-  }, [open, hasIndicator, sortedItems.length])
+    if (open && drawerTab === 'tasks' && !hasIndicator && sortedItems.length === 0) setOpen(false)
+  }, [open, drawerTab, hasIndicator, sortedItems.length])
 
   // Completed rows are also returned after acknowledgement. They must not pin an idle pill.
-  if (!hasIndicator && !(open && sortedItems.length > 0)) return null
+  if (!hasIndicator && !(open && (sortedItems.length > 0 || drawerTab === 'artifacts'))) return null
 
   const lead = sortedItems[0]
   const label = syncing
@@ -662,37 +674,15 @@ export function AssistantStatusCapsule({
         collisionPadding={12}
         className="oc-surface-popover z-[var(--z-popover-portal)] max-h-[min(65dvh,var(--radix-popover-content-available-height))] w-[min(24rem,calc(100vw-24px))] overflow-y-auto overscroll-contain rounded-2xl p-4"
       >
-        <div className="mb-2.5 flex items-center justify-between gap-2 border-b border-border/60 pb-2">
-          <span className="text-meta font-semibold text-fg">后台任务</span>
-          <div className="flex items-center gap-1">
-            {hasUnread && markAllRead && (
-              <button
-                type="button"
-                data-product-control
-                data-testid="assistant-mark-all-read"
-                className={cn(control, 'gap-1 text-accent')}
-                onClick={() => void markAllRead()}
-              >
-                <CheckCheck aria-hidden size={14} />
-                全部已读
-              </button>
-            )}
-            {auth && (
-              <button
-                type="button"
-                data-product-control
-                data-testid="assistant-prefs-toggle"
-                aria-label="助理提醒设置"
-                aria-expanded={prefsOpen}
-                className={cn(control, 'px-2 text-muted hover:text-fg', prefsOpen && 'bg-hover text-fg')}
-                onClick={() => setPrefsOpen((v) => !v)}
-              >
-                <Settings2 aria-hidden size={14} />
-              </button>
-            )}
-          </div>
-        </div>
-        {auth && <AssistantSchedulesSection auth={auth} />}
+        <AssistantDrawerHeader
+          tab={drawerTab}
+          onTabChange={setDrawerTab}
+          hasUnread={hasUnread}
+          markAllRead={markAllRead}
+          hasAuth={Boolean(auth)}
+          prefsOpen={prefsOpen}
+          onTogglePrefs={() => setPrefsOpen((v) => !v)}
+        />
         {prefsOpen && auth && (
           <AssistantPreferencesPanel
             auth={auth}
@@ -700,31 +690,38 @@ export function AssistantStatusCapsule({
             onPrefsChange={handlePrefsChange}
           />
         )}
-        {syncing && (
-          <div className="mb-2 flex items-center justify-between gap-2 rounded-xl bg-hover/60 px-2.5 py-1.5 text-meta text-muted">
-            <span>正在同步任务进展</span>
-            <button type="button" data-product-control className={control} onClick={refresh}>
-              刷新
-            </button>
-          </div>
+        {drawerTab === 'artifacts' ? (
+          <AssistantArtifactsTab auth={auth ?? null} onPreviewArtifact={onPreviewArtifact} />
+        ) : (
+          <>
+            {auth && <AssistantSchedulesSection auth={auth} />}
+            {syncing && (
+              <div className="mb-2 flex items-center justify-between gap-2 rounded-xl bg-hover/60 px-2.5 py-1.5 text-meta text-muted">
+                <span>正在同步任务进展</span>
+                <button type="button" data-product-control className={control} onClick={refresh}>
+                  刷新
+                </button>
+              </div>
+            )}
+            <ul className="divide-y divide-border">
+              {sortedItems.map((item) => (
+                <TaskRow
+                  key={item.id}
+                  item={item}
+                  now={now}
+                  unread={isUnreadTerminal(item, unreadCompletedCount)}
+                  onView={onView}
+                  onPreviewArtifact={onPreviewArtifact}
+                  cancelWorker={cancelWorker}
+                  resolveConfirmation={resolveConfirmation}
+                  retryWorker={retryWorker}
+                  steerWorker={steerWorker}
+                  markRead={markRead}
+                />
+              ))}
+            </ul>
+          </>
         )}
-        <ul className="divide-y divide-border">
-          {sortedItems.map((item) => (
-            <TaskRow
-              key={item.id}
-              item={item}
-              now={now}
-              unread={isUnreadTerminal(item, unreadCompletedCount)}
-              onView={onView}
-              onPreviewArtifact={onPreviewArtifact}
-              cancelWorker={cancelWorker}
-              resolveConfirmation={resolveConfirmation}
-              retryWorker={retryWorker}
-              steerWorker={steerWorker}
-              markRead={markRead}
-            />
-          ))}
-        </ul>
       </PopoverContent>
     </Popover>
   )

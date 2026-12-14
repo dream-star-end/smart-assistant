@@ -1,12 +1,16 @@
 import { randomUUID } from 'node:crypto'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import {
+  ASSISTANT_DEFAULT_MODEL_MAP,
+  ASSISTANT_ORCHESTRATOR_MODE,
+  ASSISTANT_PRIMARY_SESSION_PREFIX,
+  type AssistantArtifactKind,
   type AssistantComplexityTier,
-  type AssistantConfirmationResolveResponse,
   type AssistantDispatchRequest,
   type AssistantDispatchResponse,
   type AssistantInflightItem,
   type AssistantInflightPushReason,
+  type AssistantLearningResetResponse,
   type AssistantManagedSessionSummary,
   type AssistantMarkReadResponse,
   type AssistantNotifyPolicy,
@@ -15,16 +19,23 @@ import {
   type AssistantPrimarySessionResponse,
   type AssistantRouteDecision,
   type AssistantWorkerRetryResponse,
-  ASSISTANT_DEFAULT_MODEL_MAP,
-  ASSISTANT_ORCHESTRATOR_MODE,
-  ASSISTANT_PRIMARY_SESSION_PREFIX,
   isAssistantPrimarySessionId,
   isCanonicalSessionId,
 } from '@openclaude/protocol'
-import { type ArtifactDirs, previewAssistantArtifact } from '../assistant/artifacts.js'
-import { type AssistantCallbackInbox, OperationConflict } from '../assistant/callbackInbox.js'
+import {
+  type ArtifactDirs,
+  DEFAULT_ARTIFACT_SHELF_LIMIT,
+  MAX_ARTIFACT_SHELF_LIMIT,
+  isAssistantArtifactKind,
+  listAssistantArtifactShelf,
+  previewAssistantArtifact,
+} from '../assistant/artifacts.js'
 import type { AssistantCallbackDelivery } from '../assistant/callbackDelivery.js'
-import { createPendingConfirmationOutcome } from '../assistant/confirmations.js'
+import { type AssistantCallbackInbox, OperationConflict } from '../assistant/callbackInbox.js'
+import {
+  createPendingConfirmationOutcome,
+  resolvePendingConfirmation,
+} from '../assistant/confirmations.js'
 import type { DecisionRouter } from '../assistant/decisionRouter.js'
 import { inflight } from '../assistant/inflight.js'
 import {
@@ -94,7 +105,12 @@ export interface AssistantRoutesIo extends GatewayHttpIo {
 const primarySessionInFlight = new WeakMap<AssistantRoutesIo, Map<string, Promise<AssistantPrimarySessionResponse>>>()
 const HHMM_RE = /^([01]\d|2[0-3]):[0-5]\d$/
 const VALID_NOTIFY_POLICIES = new Set<AssistantNotifyPolicy>(['immediate', 'quiet_pill', 'digest'])
-const USER_ONLY_ACTIONS = new Set(['mode', 'resolveConfirmation', 'updatePreferences'])
+const USER_ONLY_ACTIONS = new Set([
+  'mode',
+  'resolveConfirmation',
+  'updatePreferences',
+  'resetLearning',
+])
 
 function key(session: OwnedSession) {
   return `agent:${session.agentId}:webchat:dm:${session.sessionId}`
@@ -254,7 +270,12 @@ async function executeAssistantDispatch(
       const routeInput: AssistantDispatchRequest = input.notifyPolicy
         ? input
         : { ...input, notifyPolicy: prefs.defaultNotifyPolicy }
-      const decision = opts.precomputedDecision ?? (await io.router.route(routeInput))
+      const userHint = opts.precomputedDecision
+        ? null
+        : io.inbox.getLearningSummary(userId).hintSummary
+      const decision =
+        opts.precomputedDecision ??
+        (await io.router.route(routeInput, userHint ? { userHint } : undefined))
       if ((decision.riskAlert || decision.injectionRisk) && !input.confirmed) {
         return createPendingConfirmationOutcome(io, userId, operationId, parentKey, persisted, decision, 'risk')
       }
@@ -291,88 +312,6 @@ async function executeAssistantDispatch(
     io.emitInflightPush?.(userId, opts.pushReason ?? 'worker_started', resp.jobId)
   }
   return resp
-}
-
-async function handleResolveConfirmation(
-  io: AssistantRoutesIo,
-  req: IncomingMessage,
-  userId: string,
-  confirmationId: string,
-  body: Body,
-): Promise<AssistantConfirmationResolveResponse> {
-  const action = body.action
-  if (action !== 'confirm' && action !== 'confirm_light' && action !== 'cancel') {
-    throw new AssistantError(400, 'INVALID_action')
-  }
-  if (action === 'cancel') {
-    const cancelled = io.inbox.cancelConfirmation(confirmationId, userId)
-    if (!cancelled.ok) throw new AssistantError(cancelled.status, cancelled.code)
-    io.inbox.recordMetric({ userId, event: 'confirmations_cancelled', jobId: confirmationId })
-    io.emitInflightPush?.(userId, 'confirmation', confirmationId)
-    return { ok: true, confirmationId, action: 'cancel' }
-  }
-  if (action === 'confirm_light') {
-    const existing = io.inbox.getConfirmation(confirmationId)
-    if (!existing || existing.userId !== userId) {
-      throw new AssistantError(404, 'CONFIRMATION_NOT_FOUND')
-    }
-    if (existing.confirmationKind !== 'budget') {
-      throw new AssistantError(400, 'INVALID_action')
-    }
-  }
-  const claimed = io.inbox.claimConfirmationForApprove(confirmationId, userId)
-  if (!claimed.ok) throw new AssistantError(claimed.status, claimed.code)
-  const record = claimed.confirmation
-  if (action === 'confirm_light' && record.confirmationKind !== 'budget') {
-    io.inbox.revertConfirmationToPending(confirmationId, userId)
-    throw new AssistantError(400, 'INVALID_action')
-  }
-  const origin = parseOriginWebchatSessionKey(record.parentSessionKey)
-  if (!origin) {
-    io.inbox.revertConfirmationToPending(confirmationId, userId)
-    throw new AssistantError(400, 'INVALID_PARENT_SESSION')
-  }
-  try {
-    await owned(io, userId, origin.peerId)
-    const dispatchOpId = io.inbox.getOperation(record.operationId) ? randomUUID() : record.operationId
-    const lightModel = io.router.resolveModelForTier?.('light') ?? ASSISTANT_DEFAULT_MODEL_MAP.light
-    const dispatchReq: AssistantDispatchRequest =
-      action === 'confirm_light'
-        ? {
-            ...record.request,
-            operationId: dispatchOpId,
-            parentSessionKey: record.parentSessionKey,
-            model: lightModel,
-            effort: 'low',
-            execMode: 'single_worker',
-            confirmed: true,
-          }
-        : {
-            ...record.request,
-            operationId: dispatchOpId,
-            parentSessionKey: record.parentSessionKey,
-            confirmed: true,
-          }
-    const precomputedDecision: AssistantRouteDecision =
-      action === 'confirm_light'
-        ? {
-            ...record.routeDecision,
-            complexityTier: 'light',
-            execMode: 'single_worker',
-            recommendedModel: lightModel,
-            recommendedEffort: 'low',
-          }
-        : record.routeDecision
-    const dispatch = await executeAssistantDispatch(io, req, userId, record.parentSessionKey, dispatchReq, {
-      precomputedDecision,
-    })
-    io.inbox.recordMetric({ userId, event: 'confirmations_approved', jobId: dispatch.jobId || confirmationId })
-    io.emitInflightPush?.(userId, 'confirmation', confirmationId)
-    return { ok: true, confirmationId, action, dispatch }
-  } catch (error) {
-    io.inbox.revertConfirmationToPending(confirmationId, userId)
-    throw error
-  }
 }
 
 async function handleRetryWorker(
@@ -412,7 +351,11 @@ async function handleRetryWorker(
     ...(escalatedEffort ? { effort: escalatedEffort } : {}),
   }
   const dispatch = await executeAssistantDispatch(io, req, userId, parentKey, retryReq)
-  io.inbox.recordMetric({ userId, event: 'retries', jobId: dispatch.jobId || jobId })
+  const metricJobId = dispatch.jobId || jobId
+  io.inbox.recordMetric({ userId, event: 'retries', jobId: metricJobId })
+  if (escalateModel) {
+    io.inbox.recordMetric({ userId, event: 'escalate_retry', jobId: metricJobId })
+  }
   return dispatch
 }
 
@@ -459,6 +402,18 @@ function parsePreferencesPatch(body: Body): AssistantPreferencesPatch {
       throw new AssistantError(400, 'INVALID_chatAppsSyncEnabled')
     }
     patch.chatAppsSyncEnabled = body.chatAppsSyncEnabled
+  }
+  if (body.adaptiveRoutingEnabled !== undefined) {
+    if (typeof body.adaptiveRoutingEnabled !== 'boolean') {
+      throw new AssistantError(400, 'INVALID_adaptiveRoutingEnabled')
+    }
+    patch.adaptiveRoutingEnabled = body.adaptiveRoutingEnabled
+  }
+  if (body.desktopNotificationsEnabled !== undefined) {
+    if (typeof body.desktopNotificationsEnabled !== 'boolean') {
+      throw new AssistantError(400, 'INVALID_desktopNotificationsEnabled')
+    }
+    patch.desktopNotificationsEnabled = body.desktopNotificationsEnabled
   }
   return patch as AssistantPreferencesPatch
 }
@@ -555,7 +510,41 @@ async function handleSimpleAction(
       executeAssistantDispatch(io, req, userId, parentKey, input, opts),
     )
   }
-  if (action === 'resolveConfirmation') return handleResolveConfirmation(io, req, userId, id, body)
+  if (action === 'resolveConfirmation') {
+    return resolvePendingConfirmation(
+      io,
+      userId,
+      id,
+      body,
+      (uid, sid) => owned(io, uid, sid),
+      (parentKey, input, opts) => executeAssistantDispatch(io, req, userId, parentKey, input, opts),
+    )
+  }
+  if (action === 'listArtifacts') {
+    const rawKind = url.searchParams.get('kind')?.trim()
+    let kind: AssistantArtifactKind | undefined
+    if (rawKind) {
+      if (!isAssistantArtifactKind(rawKind)) {
+        throw new AssistantError(400, 'INVALID_kind')
+      }
+      kind = rawKind
+    }
+    const rawLimit = url.searchParams.get('limit')
+    let shelfLimit = DEFAULT_ARTIFACT_SHELF_LIMIT
+    if (rawLimit !== null && rawLimit !== '') {
+      const parsed = Number(rawLimit)
+      if (!Number.isInteger(parsed) || parsed <= 0) {
+        throw new AssistantError(400, 'INVALID_limit')
+      }
+      shelfLimit = Math.min(parsed, MAX_ARTIFACT_SHELF_LIMIT)
+    }
+    return listAssistantArtifactShelf(io.inbox, userId, {
+      kind,
+      limit: shelfLimit,
+      checkSessionOwner: async (uid, sid) => Boolean(await io.owner(uid, sid)),
+      ...io.artifactDirs,
+    })
+  }
   if (action === 'artifactPreview') {
     const rawPath = url.searchParams.get('path')
     if (!rawPath) throw new AssistantError(400, 'PATH_REQUIRED')
@@ -579,6 +568,12 @@ async function handleSimpleAction(
       }
     }
     return { ok: true, preferences } satisfies AssistantPreferencesResponse
+  }
+  if (action === 'resetLearning') {
+    return {
+      ok: true,
+      learning: io.inbox.resetLearningSignals(userId),
+    } satisfies AssistantLearningResetResponse
   }
   if (action === 'listSchedules') {
     if (!io.schedules) return { ok: true, items: [] }
@@ -739,9 +734,15 @@ export const ASSISTANT_ROUTES = [
     'steer',
     url => url.pathname.match(/^\/api\/assistant\/workers\/([a-zA-Z0-9_-]+)\/steer$/),
   ),
+  route('GET /api/assistant/artifacts', 'listArtifacts', url => url.pathname === '/api/assistant/artifacts'),
   route('GET /api/assistant/artifacts/preview', 'artifactPreview', url => url.pathname === '/api/assistant/artifacts/preview'),
   route('GET /api/assistant/preferences', 'getPreferences', url => url.pathname === '/api/assistant/preferences'),
   route('PUT /api/assistant/preferences', 'updatePreferences', url => url.pathname === '/api/assistant/preferences'),
+  route(
+    'POST /api/assistant/preferences/reset-learning',
+    'resetLearning',
+    url => url.pathname === '/api/assistant/preferences/reset-learning',
+  ),
   route('GET /api/assistant/schedules', 'listSchedules', url => url.pathname === '/api/assistant/schedules'),
   route(
     'PATCH /api/assistant/schedules/:id',
