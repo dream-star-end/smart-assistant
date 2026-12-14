@@ -10,7 +10,7 @@ import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { inHeadLineage } from "./lib/lineage.ts";
+import { resolveIncidentLineage } from "./lib/lineage.ts";
 
 export type LedgerIncident = {
   id: string;
@@ -261,6 +261,7 @@ export function checkIncidentLedgerSuperset(input: SupersetInput = {}): Superset
     errors.push(`merged incidents missing baseline ids (no tombstone): ${missing.join(", ")}`);
   }
 
+  const lineageRefs: { id: string; sha: string }[] = [];
   for (const id of baseline.incidentIds) {
     const frozen = baseline.incidents[id];
     if (!frozen?.rootFixCommit) {
@@ -281,11 +282,15 @@ export function checkIncidentLedgerSuperset(input: SupersetInput = {}): Superset
     }
     if (!input.skipGit) {
       for (const sha of [live.rootFixCommit, ...liveCoverage]) {
-        // 祖先,或 HEAD 里有逐行相同的 cherry-pick -x(见 scripts/lib/lineage.ts)。
-        if (sha && !inHeadLineage(root, sha)) {
-          errors.push(`${id}: lineage ${sha} is not an ancestor of HEAD`);
-        }
+        if (sha) lineageRefs.push({ id, sha });
       }
+    }
+  }
+  // Tombstones and trailer tips below still require strict ancestry.
+  if (lineageRefs.length) {
+    const lineage = resolveIncidentLineage(root, lineageRefs.map(ref => ref.sha));
+    for (const { id, sha } of lineageRefs) {
+      if (!lineage.has(sha)) errors.push(`${id}: lineage ${sha} is not an ancestor of HEAD`);
     }
   }
 
