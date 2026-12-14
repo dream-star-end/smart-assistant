@@ -50,6 +50,7 @@ import {
 import {
   canRunLocalCcbNativeSlashCompact,
   clearSessionAutoCompactState,
+  sessionAutoStates,
 } from './session/autoCompactState.js'
 import { runPeriodicBgCommandSweep } from './sessionBgCommands.js'
 import {
@@ -1313,6 +1314,13 @@ export function peekPendingCheckpointSummary(session: AgentSession): string | nu
   return peekPendingCheckpoint(session.sessionKey)?.summary ?? null
 }
 
+// Snapshot the same context estimate used by pre-turn pressure before the
+// native call can replace it. Lifetime input is not a context measurement.
+function nativeCompactWatermark(sessionKey: string): number | undefined {
+  const used = sessionAutoStates.get(sessionKey)?.watermark.usedTokens
+  return used !== undefined && Number.isSafeInteger(used) && used > 0 ? used : undefined
+}
+
 /**
  * Unified cross-engine session compaction (OCV5-840 B3/B6/B7/B8):
  * - Shared per-session compaction mutex + `session.lock` coordination (`try/finally` release).
@@ -1369,7 +1377,7 @@ export async function compactSession(
         opts,
       )
     ) {
-      const beforeTokens = session.totalInputTokens > 0 ? session.totalInputTokens : undefined
+      const beforeTokens = nativeCompactWatermark(session.sessionKey)
       const compactStartedAt = Date.now()
       session._lastNativeCompactionSummary = undefined
       let sawCompactedCompletion = false
@@ -1480,7 +1488,7 @@ export async function compactSession(
         compactMode === 'rpc_handoff' &&
         typeof session.runner.compactForHandoff === 'function'
       ) {
-        const beforeTokens = session.totalInputTokens > 0 ? session.totalInputTokens : undefined
+        const beforeTokens = nativeCompactWatermark(session.sessionKey)
         const artifact = await session.runner.compactForHandoff()
         const summary = artifact?.summaryText?.trim() ?? ''
         const afterTokens = summary ? estimateModelHistoryTokens(summary) : undefined

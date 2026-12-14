@@ -73,6 +73,7 @@ import {
   buildRollingCheckpointPayload,
   type AgentSession,
 } from '../sessionManager.js'
+import { clearSessionAutoCompactState, recordSessionContextWatermark } from '../sessionAutoCompact.js'
 import { submit, type SessionSubmitHost } from '../sessionSubmit.js'
 import { enrichContextPressure } from '../sessionTurnRunner.js'
 import { handleControlSessionCompactFrame } from '../wsConnection.js'
@@ -233,10 +234,14 @@ describe('OCV5-840 Protocol extensions & backward compatibility', () => {
 })
 
 describe('OCV5-840 Cross-engine compactSession & concurrency guard', () => {
-  it('routes Codex Local directly to compactForHandoff() without calling submit()', async () => {
+  it('routes Codex Local directly to compactForHandoff() without calling submit()', async (t) => {
+    const sessionKey = 'agent:main:webchat:dm:compact-rpc-watermark'
+    t.after(() => clearSessionAutoCompactState(sessionKey))
+    recordSessionContextWatermark(sessionKey, { usedTokens: 182_000 })
     let compactCalls = 0
     let submitCalls = 0
     const session = makeFakeSession({
+      sessionKey,
       providerTag: 'codex',
       runner: Object.assign(new EventEmitter(), {
         engineId: 'codex',
@@ -255,6 +260,7 @@ describe('OCV5-840 Cross-engine compactSession & concurrency guard', () => {
         },
         compactForHandoff: async () => {
           compactCalls += 1
+          recordSessionContextWatermark(sessionKey, { usedTokens: 3_200 })
           return { summaryText: 'Compacted Codex state summary', source: 'codex', compactStartedAt: Date.now() }
         },
         shutdown: async () => {},
@@ -268,6 +274,7 @@ describe('OCV5-840 Cross-engine compactSession & concurrency guard', () => {
     const res = await compactSession.call(host, session)
     assert.equal(res.ok, true)
     assert.equal(res.strategy, 'native_summary')
+    assert.equal(res.beforeTokens, 182_000, 'snapshot the pre-handoff watermark, not the cumulative 42k or post-handoff 3.2k')
     assert.equal(compactCalls, 1)
     assert.equal(submitCalls, 0)
     assert.match(res.summaryPreview ?? '', /Compacted Codex state/)
@@ -438,6 +445,7 @@ describe('OCV5-840 Cross-engine compactSession & concurrency guard', () => {
     const confirmed = await compactSession.call(confirmedHost, ccbSession, { instructions: 'keep decisions' })
     assert.equal(confirmed.ok, true)
     assert.equal(confirmed.strategy, 'native_summary')
+    assert.equal(Object.hasOwn(confirmed, 'beforeTokens'), false, 'no watermark: omit rather than report lifetime input')
     assert.match(confirmed.summaryPreview ?? '', /Preserved decisions/)
   })
 })
@@ -1533,7 +1541,7 @@ process.stdout.write(JSON.stringify({ ok: true, markdown: sliced, truncated: raw
     assert.equal(existsSync(ckptPath), false)
   })
 
-  it('OCV5-1149 P1-1b: capability-driven compactSession routes local grok slash_compact via readCompactionHandoffSince without silent downgrade', async () => {
+  it('OCV5-1149 P1-1b: capability-driven compactSession routes local grok slash_compact via readCompactionHandoffSince without silent downgrade', async (t) => {
     let submittedPrompt = ''
     const grokSession = makeFakeSession({
       sessionKey: 'agent:main:webchat:dm:p11b-grok-compact',
@@ -1566,8 +1574,11 @@ process.stdout.write(JSON.stringify({ ok: true, markdown: sliced, truncated: raw
         clearSessionId: () => {},
       }) as unknown as AgentSession['runner'],
     })
+    t.after(() => clearSessionAutoCompactState(grokSession.sessionKey))
+    recordSessionContextWatermark(grokSession.sessionKey, { usedTokens: 21_000 })
     const host = makeFakeHost({
       submit: async (_s, prompt) => {
+        recordSessionContextWatermark(grokSession.sessionKey, { usedTokens: 900 })
         submittedPrompt = String(prompt)
       },
     })
@@ -1575,6 +1586,7 @@ process.stdout.write(JSON.stringify({ ok: true, markdown: sliced, truncated: raw
     assert.equal(res.ok, true)
     assert.equal(res.strategy, 'native_summary')
     assert.match(submittedPrompt, /^\/compact/)
+    assert.equal(res.beforeTokens, 21_000, 'use the watermark from before slash submission')
     assert.equal(res.summaryPreview, 'Grok native compacted handoff summary')
   })
 })
