@@ -108,7 +108,7 @@ async function readJsonWithDeadline(
 ): Promise<Record<string, unknown> | null> {
   if (signal.aborted) {
     await cancelBodySafe(res)
-    throw new Error('AUTHORITY_RPC_TIMEOUT')
+    throw new DOMException('AUTHORITY_RPC_TIMEOUT', 'AbortError')
   }
   const onAbort = () => {
     void cancelBodySafe(res)
@@ -116,7 +116,7 @@ async function readJsonWithDeadline(
   signal.addEventListener('abort', onAbort, { once: true })
   try {
     const parsed: unknown = await new Promise<unknown>((resolve, reject) => {
-      const abortReject = () => reject(new Error('AUTHORITY_RPC_TIMEOUT'))
+      const abortReject = () => reject(new DOMException('AUTHORITY_RPC_TIMEOUT', 'AbortError'))
       signal.addEventListener('abort', abortReject, { once: true })
       res
         .json()

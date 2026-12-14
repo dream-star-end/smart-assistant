@@ -365,6 +365,7 @@ export function installTurnAuthorityRuntime(sessions: SessionManager): {
   const resumeStore = sessions.getResumeStore()
   const authorityRuntime = new AuthorityStateRuntime({
     resumeStore,
+    isActiveSession: (sessionKey) => sessions.sessions.has(sessionKey),
     onConflictQuarantine: (sessionKey) => sessions.quarantineSessionResume(sessionKey),
   })
   sessions.authorityStateRuntime = authorityRuntime

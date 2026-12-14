@@ -11129,6 +11129,35 @@
           "assertion": "OCV5-1264: solo and swarm switch generations before dispatch while busy lanes stay fenced"
         }
       ]
+    },
+    {
+      "id": "INC-20261214-AUTHORITY-WRITEBACK",
+      "occurredAt": "2026-12-14",
+      "severity": "P0",
+      "symptom": "容器冷启动后一次保存同时写回上千个会话指针，触发超时与重复扇出；已消费检查点重放又因主键冲突返回 500。限制并发、优先处理活跃会话，以不可变载荷核对同代回执，保留原消费标记与迁移围栏。",
+      "rootFixCommit": "ffe8a15e",
+      "regressions": [
+        {
+          "layer": "unit",
+          "path": "packages/gateway/src/__tests__/authorityWriteback.test.ts",
+          "assertion": "a cold map and repeated saves cannot swamp an active turn or lose the tail"
+        },
+        {
+          "layer": "deploy-gate",
+          "path": "scripts/check-v5-master-incident-proofs.ts",
+          "assertion": "a cold map and repeated saves cannot swamp an active turn or lose the tail"
+        },
+        {
+          "layer": "unit",
+          "path": "packages/commercial/src/db/__tests__/threeLayerStateStore.test.ts",
+          "assertion": "replays the exact generation after lost responses, including an already consumed row"
+        },
+        {
+          "layer": "deploy-gate",
+          "path": "scripts/check-v5-master-incident-proofs.ts",
+          "assertion": "replays the exact generation after lost responses, including an already consumed row"
+        }
+      ]
     }
   ]
 }
