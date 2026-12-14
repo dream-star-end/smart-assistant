@@ -1,6 +1,6 @@
 import type { DesktopReleaseLatest, DesktopReleasePlatformAsset } from "./api/desktopApi";
 
-const DESKTOP_UA_RE = /\b(ClarvyDesktop|OpenClaudeDesktop|Electron)\/\d+/i;
+const DESKTOP_UA_RE = /\b(ClarvyDesktop|OpenClaudeDesktop)\/\d+/i;
 const DESKTOP_VERSION_RE =
   /\b(?:ClarvyDesktop|OpenClaudeDesktop)\/([0-9]+(?:\.[0-9]+){1,3}(?:-[A-Za-z0-9._-]+)?)/i;
 const DESKTOP_PLATFORM_RE =

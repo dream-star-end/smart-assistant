@@ -11199,6 +11199,35 @@
       ]
     },
     {
+      "id": "INC-20261214-DESKTOP-WEB-ISOLATION",
+      "occurredAt": "2026-12-14",
+      "severity": "P1",
+      "symptom": "同账号配对电脑离线会令普通网页的聊天连接一并失败。网页与手机在选路前绕开本机查找，桌面按已认证账号、开关和配对状态选路；本机离线明确报错，不将本机请求静默送去云端。",
+      "rootFixCommit": "61d3ff3f",
+      "regressions": [
+        {
+          "layer": "unit",
+          "path": "packages/commercial/src/__tests__/desktopEnsure.test.ts",
+          "assertion": "unmarked and web peers skip even a live device, on the same uid"
+        },
+        {
+          "layer": "unit",
+          "path": "packages/commercial/src/__tests__/userChatBridge.test.ts",
+          "assertion": "same account: desktop offline must not take down the web chat transport"
+        },
+        {
+          "layer": "unit",
+          "path": "packages/web-react/src/lib/chat/desktopSocket.test.ts",
+          "assertion": "surface selection and a real reconnect on desktop only"
+        },
+        {
+          "layer": "deploy-gate",
+          "path": "scripts/check-v5-master-incident-proofs.ts",
+          "assertion": "same account: desktop offline must not take down the web chat transport"
+        }
+      ]
+    },
+    {
       "id": "INC-20261214-REMOTE-TOOLHOST-RECOVERY",
       "occurredAt": "2026-12-14",
       "severity": "P1",

@@ -48,6 +48,7 @@ const SIMPLE_COMMANDS = new Set([
   'zoom-reset',
 ])
 const SIMPLE_LOCAL_HOST_COMMANDS = new Set([
+  'connect-local',
   'get-status',
   'choose-workspace',
   'fallback-cloud',
@@ -163,6 +164,7 @@ export function createLocalHostIpcHandler({
   approval,
   localMode,
   onFallbackCloud,
+  onConnectLocal,
   getProductStatus,
 } = {}) {
   return async function handleLocalHostIpc(event, payload) {
@@ -175,6 +177,16 @@ export function createLocalHostIpcHandler({
     const command = parseLocalHostCommand(payload)
     if (!command) {
       return { ok: false, error: 'invalid-payload' }
+    }
+
+    if (command.type === 'connect-local') {
+      if (!enrollment?.getStatus?.().hasIdentity) return { ok: false, error: 'unpaired' }
+      if (!onConnectLocal) return { ok: false, error: 'not-implemented' }
+      try {
+        return await onConnectLocal()
+      } catch {
+        return { ok: false, error: 'connect-failed' }
+      }
     }
 
     if (command.type === 'start-enroll') {
@@ -214,6 +226,7 @@ export function createLocalHostIpcHandler({
       if (typeof onFallbackCloud === 'function') {
         try {
           const result = await onFallbackCloud('user')
+          if (result?.ok === false) return result
           return { ok: true, mode: result?.mode || 'cloud' }
         } catch {
           return { ok: false, error: 'fallback-failed' }

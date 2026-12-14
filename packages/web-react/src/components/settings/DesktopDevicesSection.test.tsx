@@ -73,7 +73,7 @@ afterEach(() => {
 });
 
 describe("DesktopDevicesSection", () => {
-  test("网页端展示 Windows/macOS 双平台直连下载、SHA-256 复制、设备在线状态、模式切换与二次确认解绑", async () => {
+  test("网页端展示 Windows/macOS 双平台直连下载、SHA-256 复制、设备在线状态、无运行模式写入口与二次确认解绑", async () => {
     Object.defineProperty(navigator, "userAgent", {
       value: "Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/136.0.0.0",
       configurable: true,
@@ -132,20 +132,9 @@ describe("DesktopDevicesSection", () => {
     expect(screen.getByText("DESKTOP-STUDIO")).toBeInTheDocument();
     expect(screen.getByTestId("desktop-device-status-dev-win-1")).toHaveTextContent("在线");
 
-    // 切换运行模式到云端容器（标注全部模型 / 仅远程服务池模型，并广播同步事件）
-    const envEvents: CustomEvent[] = [];
-    const onEnvChange = (e: Event) => envEvents.push(e as CustomEvent);
-    window.addEventListener(EXECUTION_ENV_CHANGED_EVENT, onEnvChange);
-    try {
-      expect(screen.getByRole("radio", { name: "本机桌面（仅远程服务池模型）" })).toBeChecked();
-      fireEvent.click(screen.getByRole("radio", { name: "云端容器（全部模型）" }));
-      await waitFor(() => expect(setModeSpy).toHaveBeenCalledWith(auth, "cloud"));
-      expect(await screen.findByRole("status")).toHaveTextContent("已切换至云端容器模式");
-      expect(envEvents).toHaveLength(1);
-      expect(envEvents[0]?.detail).toMatchObject({ mode: "cloud", previousMode: "desktop" });
-    } finally {
-      window.removeEventListener(EXECUTION_ENV_CHANGED_EVENT, onEnvChange);
-    }
+    expect(screen.getByText(/网页始终在云端运行/)).toBeInTheDocument();
+    expect(screen.queryByRole("radio")).toBeNull();
+    expect(setModeSpy).not.toHaveBeenCalled();
 
     // 点击解绑设备 → 弹出二次确认 → 确认后调 revoke 并刷新列表
     fireEvent.click(screen.getByRole("button", { name: /解绑设备/ }));
@@ -258,9 +247,25 @@ describe("DesktopDevicesSection", () => {
     fireEvent.click(screen.getByTestId("desktop-action-check-update"));
     expect(openSpy).toHaveBeenLastCalledWith("/__desktop/check-update", "_blank");
 
+    const setModeSpy = vi.spyOn(api, "setDesktopRoutingMode").mockResolvedValue({ ok: true, mode: "cloud", has_device: true, device_id: "dev-win-1" });
     // 下方保留已配对设备与运行模式切换
     expect(await screen.findByTestId("desktop-devices-card")).toBeInTheDocument();
     expect(screen.getByText("DESKTOP-STUDIO")).toBeInTheDocument();
+    // 切换运行模式到云端容器（标注全部模型 / 仅远程服务池模型，并广播同步事件）
+    const envEvents: CustomEvent[] = [];
+    const onEnvChange = (e: Event) => envEvents.push(e as CustomEvent);
+    window.addEventListener(EXECUTION_ENV_CHANGED_EVENT, onEnvChange);
+    try {
+      expect(screen.getByRole("radio", { name: "本机桌面（仅远程服务池模型）" })).toBeChecked();
+      fireEvent.click(screen.getByRole("radio", { name: "云端容器（全部模型）" }));
+      await waitFor(() => expect(setModeSpy).toHaveBeenCalledWith(auth, "cloud"));
+      expect(await screen.findByRole("status")).toHaveTextContent("已切换至云端容器模式");
+      expect(envEvents).toHaveLength(1);
+      expect(envEvents[0]?.detail).toMatchObject({ mode: "cloud", previousMode: "desktop" });
+    } finally {
+      window.removeEventListener(EXECUTION_ENV_CHANGED_EVENT, onEnvChange);
+    }
+
   });
 
   test("桌面端检测到远端有更高版本时高亮提示「发现新版本」并提供「应用内下载更新」主按钮", async () => {
@@ -292,6 +297,7 @@ describe("DesktopDevicesSection", () => {
   });
 
   test("kill_switch 开启时展示维护告警并禁用本地电脑切换项", async () => {
+    Object.defineProperty(navigator, "userAgent", { value: "ClarvyDesktop/0.5.2 (win32; x64)", configurable: true });
     vi.spyOn(api, "getDesktopReleaseLatest").mockResolvedValue(CONFIGURED_RELEASE);
     vi.spyOn(api, "getDesktopDevices").mockResolvedValue({
       ...ACTIVE_DEVICES,

@@ -1,7 +1,6 @@
 import { normalizeServiceTierForModel, type ServiceTier } from "@openclaude/protocol/serviceTiers";
 import {
   type Dispatch,
-  type RefObject,
   type SetStateAction,
   useCallback,
   useEffect,
@@ -18,11 +17,10 @@ import {
 import {
   type ExecutionEnv,
   isModelIdRemotePool,
-  pickRemotePoolFallbackModel,
+  isRemotePoolModel,
 } from "../lib/modelExecutionEnv";
-import { writeSessionServiceTier } from "../lib/sessionServiceTier";
-import type { AuthSession, PublicModel, Session } from "../lib/types";
-import type { UseChatSocket } from "./useChatSocket";
+import { isRunningInDesktopApp } from "../lib/desktopClientEnv";
+import type { AuthSession, PublicModel } from "../lib/types";
 
 export const EXECUTION_ENV_CHANGED_EVENT = "openclaude:execution-env-changed";
 
@@ -44,9 +42,11 @@ export interface DesktopExecutionEnvSnapshot {
   loading: boolean;
   switching: boolean;
   loaded: boolean;
+  loadFailed: boolean;
 }
 
 export interface UseDesktopExecutionEnvResult extends DesktopExecutionEnvSnapshot {
+  awaitingConfirmation: boolean;
   refresh: (opts?: { force?: boolean; silent?: boolean }) => Promise<DesktopDevicesResponse | null>;
   switchExecutionEnv: (next: ExecutionEnv) => Promise<DesktopRoutingModeResponse | null>;
 }
@@ -63,6 +63,7 @@ const IDLE_SNAPSHOT: DesktopExecutionEnvSnapshot = Object.freeze({
   loading: false,
   switching: false,
   loaded: false,
+  loadFailed: false,
 });
 
 const authIds = new WeakMap<AuthSession, number>();
@@ -82,8 +83,7 @@ let storeScopeKey: string | null = null;
 let storeSnapshot: DesktopExecutionEnvSnapshot = IDLE_SNAPSHOT;
 let inflightLoad: { scopeKey: string; promise: Promise<DesktopDevicesResponse | null> } | null = null;
 let lastFetchedAt = 0;
-let dispatchingOwnEvent = false;
-let windowListenerBound = false;
+let revision = 0;
 const listeners = new Set<() => void>();
 
 function emit(): void {
@@ -100,6 +100,7 @@ function buildSnapshot(partial: {
   loading: boolean;
   switching: boolean;
   loaded: boolean;
+  loadFailed?: boolean;
 }): DesktopExecutionEnvSnapshot {
   const onlineDevice = partial.devices.find((device) => device.online) ?? null;
   const executionEnv: ExecutionEnv = partial.killSwitch ? "cloud" : partial.routingMode;
@@ -113,6 +114,7 @@ function buildSnapshot(partial: {
     loading: partial.loading,
     switching: partial.switching,
     loaded: partial.loaded,
+    loadFailed: partial.loadFailed === true,
   };
 }
 
@@ -121,30 +123,9 @@ function updateStore(next: DesktopExecutionEnvSnapshot): void {
   emit();
 }
 
-function handleExternalEnvChanged(event: Event): void {
-  if (dispatchingOwnEvent) return;
-  const detail = (event as CustomEvent<Partial<ExecutionEnvChangedDetail>>).detail;
-  if (!detail || (detail.mode !== "desktop" && detail.mode !== "cloud")) return;
-  if (!storeScopeKey) return;
-  const nextMode = detail.mode;
-  if (storeSnapshot.routingMode === nextMode) return;
-  updateStore(
-    buildSnapshot({
-      ...storeSnapshot,
-      routingMode: nextMode,
-      devices: storeSnapshot.devices.map((device) => ({ ...device, routing_mode: nextMode })),
-    }),
-  );
-}
-
-function ensureWindowListener(): void {
-  if (windowListenerBound || typeof window === "undefined") return;
-  windowListenerBound = true;
-  window.addEventListener(EXECUTION_ENV_CHANGED_EVENT, handleExternalEnvChanged);
-}
+const noopSubscribe = () => () => {};
 
 function subscribe(listener: () => void): () => void {
-  ensureWindowListener();
   listeners.add(listener);
   return () => {
     listeners.delete(listener);
@@ -154,6 +135,7 @@ function subscribe(listener: () => void): () => void {
 /** 退出登录 / 切换账号时清空共享桌面执行环境缓存，避免跨账号串态。 */
 export function clearDesktopExecutionEnvStore(): void {
   storeScopeKey = null;
+  revision++;
   storeSnapshot = IDLE_SNAPSHOT;
   inflightLoad = null;
   lastFetchedAt = 0;
@@ -168,6 +150,7 @@ export function resetDesktopExecutionEnvStoreForTest(): void {
 function ensureScope(scopeKey: string): void {
   if (storeScopeKey === scopeKey) return;
   storeScopeKey = scopeKey;
+  revision++;
   storeSnapshot = IDLE_SNAPSHOT;
   inflightLoad = null;
   lastFetchedAt = 0;
@@ -186,6 +169,7 @@ function fetchDesktopDevices(
 
   const force = opts?.force === true;
   const silent = opts?.silent === true;
+  if (storeSnapshot.switching) return Promise.resolve(null);
   if (!force && inflightLoad && inflightLoad.scopeKey === scopeKey) {
     return inflightLoad.promise;
   }
@@ -202,6 +186,7 @@ function fetchDesktopDevices(
     });
   }
 
+  const request = ++revision;
   if (!silent) {
     updateStore(
       buildSnapshot({
@@ -214,7 +199,7 @@ function fetchDesktopDevices(
   const req = api
     .getDesktopDevices(auth)
     .then((res) => {
-      if (storeScopeKey !== scopeKey || auth.snapshot().epoch !== startEpoch) {
+      if (revision !== request || storeScopeKey !== scopeKey || auth.snapshot().epoch !== startEpoch) {
         return null;
       }
       lastFetchedAt = Date.now();
@@ -232,11 +217,12 @@ function fetchDesktopDevices(
       return res;
     })
     .catch(() => {
-      if (storeScopeKey === scopeKey && auth.snapshot().epoch === startEpoch && storeSnapshot.loading) {
+      if (revision === request && storeScopeKey === scopeKey && auth.snapshot().epoch === startEpoch) {
         updateStore(
           buildSnapshot({
             ...storeSnapshot,
             loading: false,
+            loadFailed: true,
           }),
         );
       }
@@ -261,18 +247,25 @@ async function performSwitchExecutionEnv(
   const startEpoch = auth.snapshot().epoch;
   ensureScope(scopeKey);
 
+  if (storeSnapshot.switching) return null;
+  if (next === "desktop" && (!storeSnapshot.onlineDevice || storeSnapshot.killSwitch ||
+      !storeSnapshot.localModeAvailable || storeSnapshot.loadFailed)) return null;
+  // A GET issued before this write cannot restore the previous routing mode.
+  const request = ++revision;
+  inflightLoad = null;
   const previousMode = storeSnapshot.routingMode;
   updateStore(
     buildSnapshot({
       ...storeSnapshot,
       switching: true,
+      loading: false,
     }),
   );
 
   try {
     const res = await api.setDesktopRoutingMode(auth, next);
-    if (storeScopeKey !== scopeKey || auth.snapshot().epoch !== startEpoch) {
-      return res;
+    if (revision !== request || storeScopeKey !== scopeKey || auth.snapshot().epoch !== startEpoch) {
+      return null;
     }
     const nextMode: ExecutionEnv = res.mode;
     lastFetchedAt = Date.now();
@@ -280,6 +273,7 @@ async function performSwitchExecutionEnv(
       buildSnapshot({
         ...storeSnapshot,
         routingMode: nextMode,
+        loadFailed: false,
         devices: storeSnapshot.devices.map((device) => ({
           ...device,
           routing_mode: nextMode,
@@ -296,23 +290,12 @@ async function performSwitchExecutionEnv(
         hasDevice: res.has_device,
         deviceId: res.device_id ?? null,
       };
-      dispatchingOwnEvent = true;
-      try {
-        window.dispatchEvent(new CustomEvent<ExecutionEnvChangedDetail>(EXECUTION_ENV_CHANGED_EVENT, { detail }));
-      } finally {
-        dispatchingOwnEvent = false;
-      }
+      window.dispatchEvent(new CustomEvent<ExecutionEnvChangedDetail>(EXECUTION_ENV_CHANGED_EVENT, { detail }));
     }
     return res;
   } catch (err) {
-    if (storeScopeKey === scopeKey && auth.snapshot().epoch === startEpoch) {
-      updateStore(
-        buildSnapshot({
-          ...storeSnapshot,
-          switching: false,
-        }),
-      );
-    }
+    if (revision !== request || storeScopeKey !== scopeKey || auth.snapshot().epoch !== startEpoch) return null;
+    updateStore(buildSnapshot({ ...storeSnapshot, switching: false }));
     throw err;
   }
 }
@@ -323,13 +306,14 @@ async function performSwitchExecutionEnv(
  */
 export function useDesktopExecutionEnv(
   auth: AuthSession | null,
-  options?: { enabled?: boolean },
+  options?: { enabled?: boolean; manageDevices?: boolean; watchFocus?: boolean },
 ): UseDesktopExecutionEnvResult {
-  const enabled = options?.enabled !== false && Boolean(auth);
+  const desktop = isRunningInDesktopApp();
+  const enabled = options?.enabled !== false && Boolean(auth) && (desktop || options?.manageDevices === true);
   const scopeKey = enabled ? scopeKeyFor(auth) : null;
 
   const snapshot = useSyncExternalStore(
-    subscribe,
+    enabled ? subscribe : noopSubscribe,
     () => {
       if (!scopeKey || storeScopeKey !== scopeKey) return IDLE_SNAPSHOT;
       return storeSnapshot;
@@ -346,82 +330,75 @@ export function useDesktopExecutionEnv(
 
   const refresh = useCallback(
     (opts?: { force?: boolean; silent?: boolean }) => {
-      if (!auth) return Promise.resolve(null);
+      if (!auth || !enabled || scopeKeyFor(auth) !== scopeKey) return Promise.resolve(null);
       return fetchDesktopDevices(auth, { force: opts?.force ?? true, silent: opts?.silent });
     },
-    [auth],
+    [auth, enabled, scopeKey],
   );
+
+  useEffect(() => {
+    if (!desktop || !options?.watchFocus || !enabled) return;
+    const refreshOnReturn = () => void refresh({ force: true, silent: true });
+    window.addEventListener("focus", refreshOnReturn);
+    window.addEventListener("online", refreshOnReturn);
+    window.addEventListener("clarvy:devices-changed", refreshOnReturn);
+    return () => {
+      window.removeEventListener("focus", refreshOnReturn);
+      window.removeEventListener("online", refreshOnReturn);
+      window.removeEventListener("clarvy:devices-changed", refreshOnReturn);
+    };
+  }, [desktop, enabled, options?.watchFocus, refresh]);
 
   const switchExecutionEnv = useCallback(
     (next: ExecutionEnv) => {
-      if (!auth) return Promise.resolve(null);
+      if (!auth || !desktop || !enabled || scopeKeyFor(auth) !== scopeKey) return Promise.resolve(null);
       return performSwitchExecutionEnv(auth, next);
     },
-    [auth],
+    [auth, desktop, enabled, scopeKey],
   );
 
   return {
     ...snapshot,
+    executionEnv: desktop ? snapshot.executionEnv : "cloud",
+    awaitingConfirmation: desktop && enabled && (!snapshot.loaded || snapshot.loadFailed),
     refresh,
     switchExecutionEnv,
   };
 }
 
 export interface DesktopModelAutoAdaptInput {
-  demo: boolean;
   executionEnv: ExecutionEnv;
-  activeId: string | undefined;
-  modelId: string | undefined;
   models: readonly PublicModel[];
   serviceTier: ServiceTier | null;
   setServiceTier?: (tier: ServiceTier | null) => void;
   setModelId: Dispatch<SetStateAction<string | undefined>>;
-  setSessions: Dispatch<SetStateAction<Session[]>>;
-  sockRef: RefObject<UseChatSocket | null>;
-  queueModelPatch: (sessId: string, modelId: string) => void;
   toast: ToastFn;
-  onDraftAdapted: () => void;
 }
 
 /**
- * 本机执行环境模型自动适配（从 useSessionModelAndCollab 抽离以保持文件与复杂度在基线内）：
- * 当处于 `desktop` 模式且目标/当前模型不在远程服务池时，自动同族回落并同步会话/WS/Toast。
+ * A desktop-only projection, not a user model selection. Never persist it to
+ * the shared session or replace an unavailable model with an unrelated one.
  */
 export function useDesktopModelAutoAdapt({
-  demo,
   executionEnv,
-  activeId,
-  modelId,
   models,
   serviceTier,
   setServiceTier,
   setModelId,
-  setSessions,
-  sockRef,
-  queueModelPatch,
   toast,
-  onDraftAdapted,
 }: DesktopModelAutoAdaptInput) {
   const lastAdaptTargetRef = useRef<string | null>(null);
 
   const applyFallback = useCallback(
     (fallback: PublicModel, sid: string | undefined) => {
       const adaptKey = `${sid ?? "__draft__"}:${fallback.id}`;
-      if (lastAdaptTargetRef.current === adaptKey) return;
-      lastAdaptTargetRef.current = adaptKey;
       setModelId(fallback.id);
       if (setServiceTier) {
         const nextTier = normalizeServiceTierForModel(fallback.id, serviceTier);
-        if (sid) writeSessionServiceTier(sid, nextTier);
         setServiceTier(nextTier);
       }
-      if (!sid) {
-        onDraftAdapted();
-      } else if (!demo) {
-        setSessions((c) => c.map((s) => (s.id === sid ? { ...s, modelId: fallback.id } : s)));
-        sockRef.current?.setSessionModel(sid, fallback.id);
-        queueModelPatch(sid, fallback.id);
-      }
+      if (lastAdaptTargetRef.current === adaptKey) return;
+      lastAdaptTargetRef.current = adaptKey;
       const displayName =
         typeof fallback.display_name === "string" && fallback.display_name.trim()
           ? fallback.display_name.trim()
@@ -429,14 +406,9 @@ export function useDesktopModelAutoAdapt({
       toast(`已切换至本机执行环境，模型已自动适配为「${displayName}」`, "info");
     },
     [
-      demo,
-      onDraftAdapted,
-      queueModelPatch,
       serviceTier,
       setModelId,
       setServiceTier,
-      setSessions,
-      sockRef,
       toast,
     ],
   );
@@ -447,11 +419,11 @@ export function useDesktopModelAutoAdapt({
         setModelId(candidateId);
         return false;
       }
-      const fallback = pickRemotePoolFallbackModel(candidateId ?? "", models);
+      const fallback = models.find(row => row.id === `${candidateId}-remote` && isRemotePoolModel(row));
       if (fallback) {
         applyFallback(fallback, sid);
       } else {
-        setModelId(undefined);
+        setModelId(candidateId);
       }
       return true;
     },
@@ -459,14 +431,8 @@ export function useDesktopModelAutoAdapt({
   );
 
   useEffect(() => {
-    if (demo || executionEnv !== "desktop") {
-      lastAdaptTargetRef.current = null;
-      return;
-    }
-    if (models.length === 0 || isModelIdRemotePool(modelId, models)) return;
-    const fallback = pickRemotePoolFallbackModel(modelId ?? "", models);
-    if (fallback) applyFallback(fallback, activeId);
-  }, [demo, executionEnv, models, modelId, activeId, applyFallback]);
+    if (executionEnv !== "desktop") lastAdaptTargetRef.current = null;
+  }, [executionEnv]);
 
   return { applyResolvedForEnv };
 }

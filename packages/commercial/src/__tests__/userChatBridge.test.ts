@@ -23,6 +23,7 @@ import * as http from "node:http";
 import * as net from "node:net";
 import { WebSocket, WebSocketServer } from "ws";
 import type { Pool } from "pg";
+import { makeDesktopOrDockerResolver } from "../agent-sandbox/desktopEnsure.js";
 import { signAccess } from "../auth/jwt.js";
 import type { Logger } from "../logging/logger.js";
 import {
@@ -127,7 +128,7 @@ async function startRig(opts: {
   const bridge = createUserChatBridge({
     jwtSecret: JWT_SECRET,
     imageHandoffEnabled: opts.imageHandoffEnabled,
-    resolveContainerEndpoint: (uid) => rig.resolveImpl!(uid),
+    resolveContainerEndpoint: (...args) => rig.resolveImpl!(...args),
     containerLinkEnabled: opts.containerLinkEnabled,
     containerLinkHeartbeatMs: opts.containerLinkHeartbeatMs,
     maxPerUser: opts.maxPerUser,
@@ -559,6 +560,36 @@ describe("userChatBridge — container not ready", () => {
     assert.equal(reason.retryAfterSec, 2);
     assert.equal(reason.reason, "provisioning");
   });
+});
+
+test("same account: desktop offline must not take down the web chat transport", async () => {
+  let lookups = 0;
+  const rig: TestRig = await startRig({
+    resolve: makeDesktopOrDockerResolver(
+      async () => ({ host: "127.0.0.1", port: rig.containerPort }),
+      async () => {
+        lookups++;
+        throw new ContainerUnreadyError(5, "desktop_offline");
+      },
+    ),
+  });
+  const token = await makeJwt("42");
+  const desktop = new WebSocket(`ws://127.0.0.1:${rig.gatewayPort}${BRIDGE_WS_PATH}?surface=desktop`, ["bearer", token]);
+  const web = openClient(rig.gatewayPort, token);
+  try {
+    const offline = await waitClose(desktop);
+    assert.equal(offline.code, CLOSE_BRIDGE.CONTAINER_UNREADY);
+    assert.equal(JSON.parse(offline.reason).reason, "desktop_offline");
+    await waitFor(() => rig.containerSockets.length === 1);
+    web.send("web-still-here", { binary: true });
+    await waitFor(() => rig.containerSeen.some(frame => frame.data.toString() === "web-still-here"));
+    assert.equal(lookups, 1);
+    assert.equal(web.readyState, WebSocket.OPEN);
+  } finally {
+    desktop.terminate();
+    web.terminate();
+    await stopRig(rig);
+  }
 });
 
 // ------- end-to-end:resolve throw 普通 error -----------------------------

@@ -21,6 +21,17 @@ const desktopEp: DesktopAttachedEndpoint = {
 };
 
 describe("makeDesktopOrDockerResolver", () => {
+  test("unmarked and web peers skip even a live device, on the same uid", async () => {
+    let desktopCalls = 0;
+    const resolve = makeDesktopOrDockerResolver(
+      async () => ({ host: "docker", port: 1 }),
+      async () => { desktopCalls++; return desktopEp; },
+    );
+    const peers = await Promise.all([resolve(1n), resolve(1n, "web"), resolve(1n, "desktop")]);
+    assert.deepEqual(peers.map(ep => ep.host), ["docker", "docker", "desktop-reverse"]);
+    assert.equal(desktopCalls, 1);
+  });
+
   test("assembled desktop hit does not call docker ensure", async () => {
     let dockerCalls = 0;
     const docker = async () => {
@@ -28,7 +39,7 @@ describe("makeDesktopOrDockerResolver", () => {
       return { host: "127.0.0.1", port: 1 };
     };
     const resolve = makeDesktopOrDockerResolver(docker, async () => desktopEp);
-    const got = await resolve(1n);
+    const got = await resolve(1n, "desktop");
     assert.equal(got.containerId, 9);
     assert.deepEqual(got.desktop, { containerId: 9 });
     assert.equal(dockerCalls, 0);
@@ -44,7 +55,7 @@ describe("makeDesktopOrDockerResolver", () => {
       throw new ContainerUnreadyError(5, "desktop_offline");
     });
     await assert.rejects(
-      () => resolve(1n),
+      () => resolve(1n, "desktop"),
       (e: unknown) => e instanceof ContainerUnreadyError && e.reason === "desktop_offline",
     );
     assert.equal(dockerCalls, 0);
@@ -60,7 +71,7 @@ describe("makeDesktopOrDockerResolver", () => {
       throw new ContainerUnreadyError(5, "desktop_owned_elsewhere");
     });
     await assert.rejects(
-      () => resolve(1n),
+      () => resolve(1n, "desktop"),
       (e: unknown) => e instanceof ContainerUnreadyError && e.reason === "desktop_owned_elsewhere",
     );
     assert.equal(dockerCalls, 0);
@@ -69,7 +80,7 @@ describe("makeDesktopOrDockerResolver", () => {
   test("no desktop row falls through to the same docker ensure", async () => {
     const docker = async (uid: bigint) => ({ host: "docker", port: Number(uid), containerId: 3 });
     const resolve = makeDesktopOrDockerResolver(docker, async () => null);
-    const got = await resolve(7n);
+    const got = await resolve(7n, "desktop");
     assert.equal(got.host, "docker");
     assert.equal(got.port, 7);
     assert.equal(got.desktop, undefined);
@@ -78,7 +89,7 @@ describe("makeDesktopOrDockerResolver", () => {
   test("flag-off / no docker ensure → supervisor_not_wired", async () => {
     const resolve = makeDesktopOrDockerResolver(undefined, async () => null);
     await assert.rejects(
-      () => resolve(1n),
+      () => resolve(1n, "desktop"),
       (e: unknown) => e instanceof ContainerUnreadyError && e.reason === "supervisor_not_wired",
     );
   });
@@ -92,7 +103,7 @@ describe("makeInboundChannelResolver", () => {
       throw new ContainerUnreadyError(5, "desktop_offline");
     });
     await assert.rejects(
-      () => chat(1n),
+      () => chat(1n, "desktop"),
       (e: unknown) => e instanceof ContainerUnreadyError && e.reason === "desktop_offline",
     );
     const ep = await inbound(1n);

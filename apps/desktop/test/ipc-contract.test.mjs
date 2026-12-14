@@ -151,7 +151,7 @@ test('createLocalHostIpcHandler rejects forged product frames for start-enroll a
 
   for (const url of ['https://claudeai.chat/', 'app://aurora-shell/index.html']) {
     const forged = trustedFixture(url)
-    for (const payload of [{ type: 'start-enroll' }, { type: 'approve-op', id: 'op-1' }, { type: 'set-workspace', path: 'C:\\w' }, { type: 'choose-workspace' }]) {
+    for (const payload of [{ type: 'connect-local' }, { type: 'start-enroll' }, { type: 'approve-op', id: 'op-1' }, { type: 'set-workspace', path: 'C:\\w' }, { type: 'choose-workspace' }]) {
       const result = await handler(forged.event, payload)
       assert.equal(result.ok, false, url)
       assert.equal(result.error, 'forbidden', url)
@@ -217,4 +217,22 @@ test('parseUpdateAction accepts only the 6 whitelisted in-app update actions', (
   assert.equal(parseUpdateAction({ action: 'download', url: 'https://evil.example' }), null)
   assert.equal(parseUpdateAction({ action: 'exec' }), null)
   assert.equal(parseUpdateAction(null), null)
+})
+
+test('reconnect reuses the registered identity; never re-enroll or claim a failed cloud switch', async () => {
+  const local = trustedFixture('app://clarvy-local/index.html')
+  let paired = false
+  let attempts = 0
+  const handler = createLocalHostIpcHandler({
+    getLocalWebContents: () => local.webContents,
+    enrollment: { getStatus: () => ({ hasIdentity: paired }), start: () => assert.fail('unexpected enrollment') },
+    onConnectLocal: () => { attempts++; return { ok: true } },
+    onFallbackCloud: () => ({ ok: false, error: 'routing-failed' }),
+  })
+  assert.equal((await handler(local.event, { type: 'connect-local' })).error, 'unpaired')
+  assert.equal((await handler(local.event, { type: 'connect-local', url: 'invalid' })).error, 'invalid-payload')
+  paired = true
+  assert.equal((await handler(local.event, { type: 'connect-local' })).ok, true)
+  assert.equal(attempts, 1)
+  assert.equal((await handler(local.event, { type: 'fallback-cloud' })).ok, false)
 })

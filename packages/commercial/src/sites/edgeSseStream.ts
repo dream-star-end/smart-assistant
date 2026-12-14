@@ -422,12 +422,27 @@ async function runTask(initMsg) {
     const loaded = require('/sandbox/node_modules/better-sqlite3/lib/index.js');
     return typeof loaded === 'function' ? loaded : loaded.default;
   }
-  function getRwDb() {
-    if (dbInstance) return dbInstance;
-    const Ctor = loadSqliteCtor();
-    dbInstance = new Ctor('/site/data/site.db', { timeout: 3000 });
+  function initializeRwDb(dbInstance) {
     dbInstance.unsafeMode(false);
-    dbInstance.pragma('journal_mode = WAL');
+    // Concurrent first opens (also after restore) can return SQLITE_BUSY
+    // immediately on the journal lock upgrade, ignoring busy_timeout.
+    // Wait only in this isolated child, before executing ANY handler SQL.
+    const deadline = performance.now() + 3000;
+    let waitCell;
+    for (;;) {
+      try {
+        dbInstance.pragma('journal_mode = WAL');
+        break;
+      } catch (err) {
+        const left = deadline - performance.now();
+        if (err?.code !== 'SQLITE_BUSY' || left <= 0) throw err;
+        waitCell ??= new Int32Array(new SharedArrayBuffer(4));
+        Atomics.wait(waitCell, 0, 0, Math.min(20, left));
+        const remaining = Math.floor(deadline - performance.now());
+        if (remaining <= 0) throw err;
+        dbInstance.pragma('busy_timeout = ' + remaining);
+      }
+    }
     dbInstance.pragma('foreign_keys = ON');
     dbInstance.pragma('busy_timeout = 3000');
     const ps = Number(dbInstance.pragma('page_size', { simple: true }));
@@ -436,6 +451,18 @@ async function runTask(initMsg) {
         ? Math.max(1, Math.min(${SITE_DB_MAX_PAGE_COUNT}, Math.floor(${SITE_DB_MAX_DATA_BYTES} / ps)))
         : ${SITE_DB_MAX_PAGE_COUNT};
     dbInstance.pragma('max_page_count = ' + effectiveMaxPages);
+  }
+  function getRwDb() {
+    if (dbInstance) return dbInstance;
+    const Ctor = loadSqliteCtor();
+    const db = new Ctor('/site/data/site.db', { timeout: 3000 });
+    try {
+      initializeRwDb(db);
+      dbInstance = db;
+    } catch (err) {
+      db.close();
+      throw err;
+    }
     return dbInstance;
   }
   const startSse = (status, headers, setCookies) => {

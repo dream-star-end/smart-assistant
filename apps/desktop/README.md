@@ -3,7 +3,7 @@
 Clarvy（从简）Desktop（`@openclaude/desktop`）是 OpenClaude V5 的跨平台桌面客户端（Windows + macOS）。它不是把线上站点直接塞进单个
 `BrowserWindow`：安装包自带本地桌面 shell，远端 V5 产品区运行在另一块隔离的
 `WebContentsView` 中。认证、会话、聊天协议、计费和核心聊天 UI 仍复用 V5 Web/服务端单一
-权威，桌面端不复制 gateway、用户 runtime 或模型凭据。
+权威。启用本机模式后，随包的本机网关在授权目录中运行工具；模型仍由云端提供，不在电脑上存放模型密钥。
 
 桌面端已收敛至 V5 单主干 `feat/v5-aurora-rewrite`，应用代码位于 `apps/desktop/**`，通过
 `desktop-v*` Tag 触发 `.github/workflows/v5-desktop.yml` 独立构建发布。app-only 变化不运行
@@ -26,6 +26,18 @@ BaseWindow
 - OAuth/connector 窗与 product 共用 session，但没有 shell preload；外链、权限、blob 预览和
   危险下载继续 fail-closed。
 - 下载面板只持有 opaque ID；只有已完成且仍在 main 登记表中的文件才能“在文件夹中显示”。
+
+## 本机工作区与网页隔离
+
+- 普通浏览器、手机和内部联系通道始终走云端。桌面产品页单独声明连接来源，是否能连接本机仍由服务端校验登录、配对、开关和设备隧道。配对不会把同账号网页引流到本机。
+- 从「设置 → 本机工作区」首次连接，在浏览器确认后回到桌面端，按需添加项目目录。已配对的电脑断线用「重新连接」，不必重新配对。隧道注册且本机网关就绪后才请求切换。可从输入框旁确认实际执行位置。
+- 换服务器会停止原本机进程。设备凭证及授权目录按服务器实例隔离；旧版的全局设备凭证须与当前登录账号的设备列表匹配才迁移，旧目录需要重新授权。移除目录授权不会删除用户文件。
+
+### 回归检查
+
+在装有 Playwright Chromium 的仓库根目录运行 `node apps/desktop/scripts/check-workspace-ui.mjs [截图目录]`。
+该脚本使用真实壳层页面和模拟原生 IPC；不能代替 Win/macOS 安装包验证。发包前需用同一账号同时打开浏览器与桌面端，
+核对网页可在电脑离线时独立发送，桌面端切换后下一条消息走所选环境，切换服务器后不出现上一台服务器的目录及审批。
 
 ## Windows 适配
 

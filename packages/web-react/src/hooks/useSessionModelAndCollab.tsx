@@ -87,7 +87,7 @@ export type SessionModelAndCollabInput = {
   userId?: string;
   /** 旧版 user_preferences.default_swarm_mode，用于一次性平滑迁移。 */
   legacyDefaultSwarmMode?: boolean;
-  /** 当前执行环境：desktop 仅允许远程服务池模型，非远程模型自动智能回落。 */
+  /** 当前执行环境：desktop 仅允许远程服务池模型，仅自动映射同型号的远程版本。 */
   executionEnv?: ExecutionEnv;
   setModelId: React.Dispatch<React.SetStateAction<string | undefined>>;
   setModelSwitchPreparing: React.Dispatch<React.SetStateAction<boolean>>;
@@ -139,7 +139,7 @@ export function useSessionModelAndCollab({
   const activeSessionModelId =
     !demo && activeId ? sessions.find((s) => s.id === activeId)?.modelId : undefined;
   const nextSessionModelRef = useRef<string | undefined>(undefined);
-  const draftExplicitModelRef = useRef(false);
+  const draftExplicitModelRef = useRef<string | undefined>(undefined);
   const prevDraftContextRef = useRef({
     activeId,
     auth,
@@ -158,12 +158,10 @@ export function useSessionModelAndCollab({
       defaultModel: modelPrefs.default_model,
       defaultModelUpdatedAt: modelPrefs.default_model_updated_at,
     };
-    draftExplicitModelRef.current = false;
+    draftExplicitModelRef.current = undefined;
   }
-  const onDraftDesktopAdapted = useCallback(() => { draftExplicitModelRef.current = true; }, []);
   const { applyResolvedForEnv } = useDesktopModelAutoAdapt({
-    demo, executionEnv, activeId, modelId, models, serviceTier, setServiceTier,
-    setModelId, setSessions, sockRef, queueModelPatch, toast, onDraftAdapted: onDraftDesktopAdapted,
+    executionEnv, models, serviceTier, setServiceTier, setModelId, toast,
   });
   // biome-ignore lint/correctness/useExhaustiveDependencies: deps verbatim from App() (OCV5-472); setModelId is App useState setter/useRef passed in, stable
   useEffect(() => {
@@ -181,12 +179,12 @@ export function useSessionModelAndCollab({
     const pinned = nextSessionModelRef.current;
     nextSessionModelRef.current = undefined;
     if (pinned && models.some((m) => m.id === pinned)) {
-      draftExplicitModelRef.current = true;
-      applyResolvedForEnv(pinned, undefined);
-      return;
+      draftExplicitModelRef.current = pinned;
     }
-    if (draftExplicitModelRef.current) return;
-    applyResolvedForEnv(newSessionDefaultModel, undefined);
+    // A late session-list refresh must not reapply the explicit draft pick.
+    if (draftExplicitModelRef.current && executionEnv === "cloud" && modelId === draftExplicitModelRef.current) return;
+    // Preserve the actual draft selection, not the temporary desktop twin.
+    applyResolvedForEnv(draftExplicitModelRef.current ?? newSessionDefaultModel, undefined);
   }, [
     demo, models, activeId, newSessionDefaultModel,
     modelPrefs.default_model, modelPrefs.default_model_updated_at, applyResolvedForEnv,
@@ -229,7 +227,7 @@ export function useSessionModelAndCollab({
       const selectionEpoch=++modelSelectionEpochRef.current;
       const commit = (modelSwitchId?: string) => {
         if (activeModelSwitchSessionRef.current !== sid||modelSelectionEpochRef.current!==selectionEpoch) return;
-        if (!sid) draftExplicitModelRef.current = true;
+        if (!sid) draftExplicitModelRef.current = id;
         setModelId(id);
         const currentTier = latestServiceTierRef.current !== undefined ? latestServiceTierRef.current : readSessionServiceTier(sid);
         const nextTier = normalizeServiceTierForModel(id, currentTier);

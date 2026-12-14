@@ -266,6 +266,13 @@ export const MASTER_INCIDENT_PROOFS: readonly Proof[] = [
     ],
   },
   {
+    incident: 'INC-20261214-DESKTOP-WEB-ISOLATION', slug: 'inc-20261214-desktop-web-isolation', db: false,
+    file: 'packages/commercial/src/__tests__/userChatBridge.test.ts',
+    cases: [
+      'same account: desktop offline must not take down the web chat transport',
+    ],
+  },
+  {
     incident: 'INC-20261214-REMOTE-TOOLHOST-RECOVERY', slug: 'inc-20261214-remote-stop-witness', db: false,
     file: 'packages/gateway/src/__tests__/remoteToolHostPool.test.ts',
     cases: [

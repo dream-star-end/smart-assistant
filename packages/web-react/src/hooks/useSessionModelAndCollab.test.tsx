@@ -1705,7 +1705,7 @@ test('executionEnv 切为 desktop 时自动同族回落至 remote_pool 模型并
   ]
 
   const hook = renderHook(
-    ({ executionEnv }: { executionEnv: 'cloud' | 'desktop' }) => {
+    ({ executionEnv, activeId = 's-exec-1' }: { executionEnv: 'cloud' | 'desktop'; activeId?: string }) => {
       const [modelId, setModelId] = useState<string | undefined>('antigravity-gemini-4-neon')
       const [sessions, setSessions] = useState<Session[]>([
         {
@@ -1716,9 +1716,13 @@ test('executionEnv 切为 desktop 时自动同族回落至 remote_pool 模型并
           messageCount: 1,
           modelId: 'antigravity-gemini-4-neon',
         },
+        {
+          id: 's-exec-2', title: '已有远程模型', ownerUserId: 'u1',
+          updatedAt: '', messageCount: 1, modelId: 'gpt-6.2-sol-remote',
+        },
       ])
       const collab = useSessionModelAndCollab({
-        activeId: 's-exec-1',
+        activeId,
         auth,
         agent: { id: 'main', name: 'Main', description: '' },
         demo: false,
@@ -1747,20 +1751,26 @@ test('executionEnv 切为 desktop 时自动同族回落至 remote_pool 模型并
       })
       return { modelId, sessions, collab }
     },
-    { initialProps: { executionEnv: 'cloud' as 'cloud' | 'desktop' } },
+    { initialProps: { executionEnv: 'cloud' as 'cloud' | 'desktop', activeId: 's-exec-1' } },
   )
 
   expect(hook.result.current.modelId).toBe('antigravity-gemini-4-neon')
   expect(toast).not.toHaveBeenCalled()
 
-  hook.rerender({ executionEnv: 'desktop' })
+  hook.rerender({ executionEnv: 'desktop', activeId: 's-exec-1' })
 
   await waitFor(() =>
     expect(hook.result.current.modelId).toBe('antigravity-gemini-4-neon-remote'),
   )
-  expect(hook.result.current.sessions[0]?.modelId).toBe('antigravity-gemini-4-neon-remote')
-  expect(setSessionModel).toHaveBeenCalledWith('s-exec-1', 'antigravity-gemini-4-neon-remote')
-  expect(queueModelPatch).toHaveBeenCalledWith('s-exec-1', 'antigravity-gemini-4-neon-remote')
+  expect(hook.result.current.sessions[0]?.modelId).toBe('antigravity-gemini-4-neon')
+  expect(setSessionModel).not.toHaveBeenCalled()
+  expect(queueModelPatch).not.toHaveBeenCalled()
+  hook.rerender({ executionEnv: 'desktop', activeId: 's-exec-2' })
+  expect(hook.result.current.modelId).toBe('gpt-6.2-sol-remote')
+  hook.rerender({ executionEnv: 'desktop', activeId: 's-exec-1' })
+  expect(hook.result.current.modelId).toBe('antigravity-gemini-4-neon-remote')
+  hook.rerender({ executionEnv: 'cloud', activeId: 's-exec-1' })
+  await waitFor(() => expect(hook.result.current.modelId).toBe('antigravity-gemini-4-neon'))
   expect(toast).toHaveBeenCalledTimes(1)
   expect(toast).toHaveBeenCalledWith(
     '已切换至本机执行环境，模型已自动适配为「Gemini 4 Neon 远程池」',

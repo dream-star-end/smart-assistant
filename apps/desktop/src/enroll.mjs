@@ -24,7 +24,7 @@ const LOCAL_INDEX_HTML = `<!doctype html>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="color-scheme" content="light dark">
-<title>从简 · 本地模式</title>
+<title>从简 · 本机工作区</title>
 <style>
 :root {
   color-scheme: light dark;
@@ -74,7 +74,7 @@ const LOCAL_INDEX_HTML = `<!doctype html>
 }
 * { box-sizing: border-box; }
 html, body { margin: 0; padding: 0; background: var(--canvas); color: var(--text); font-size: 13px; line-height: 1.5; }
-main { max-width: 560px; margin: 0 auto; padding: 20px; display: flex; flex-direction: column; gap: 14px; }
+main { max-width: 640px; margin: 0 auto; padding: 24px; display: flex; flex-direction: column; gap: 14px; }
 header { display: flex; flex-direction: column; gap: 4px; }
 .eyebrow { margin: 0; font-size: 10px; font-weight: 650; letter-spacing: 0.08em; text-transform: uppercase; color: var(--text-muted); }
 h1 { margin: 0; font-size: 19px; font-weight: 650; letter-spacing: -0.015em; }
@@ -107,43 +107,73 @@ button:disabled { opacity: 0.52; cursor: not-allowed; }
 .approval-meta { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 11.5px; color: var(--text-muted); margin-bottom: 6px; }
 .approval-queue-item { padding: 10px; border-radius: 10px; background: var(--surface); border: 1px solid var(--border); display: flex; flex-direction: column; gap: 6px; }
 .approval-queue-detail { margin: 0; font-family: ui-monospace, "Cascadia Mono", Consolas, monospace; font-size: 11px; white-space: pre-wrap; word-break: break-all; }
+button:focus-visible, summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
+button { min-height: 36px; font-size: 13px; }
+.card { border-color: var(--border); padding: 18px; }
+header { gap: 5px; }
+h1 { font-size: 23px; }
+h2 { font-size: 14px; }
+.summary { display: flex; align-items: center; gap: 14px; min-width: 0; }
+.summary > div { min-width: 0; }
+.summary h2 { margin: 0 0 3px; font-size: 16px; }
+.symbol { display: grid; place-items: center; width: 44px; height: 44px; flex-shrink: 0; border-radius: 13px; background: var(--accent-soft); color: var(--accent); }
+#connection-card:not([data-tone="ok"]) .connected-mark { display: none; }
+[data-tone="ok"] .symbol { color: var(--success); background: var(--success-soft); }
+[data-tone="warn"] .symbol { color: var(--warn); background: var(--warn-soft); }
+#mode-status, #status, #host-error-message, #badge-profile { overflow-wrap: anywhere; }
+#status:empty { display: none; }
+#status { margin: 12px 0 0; color: var(--warn); }
+#server-name { color: var(--text-muted); font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.steps { display: flex; gap: 8px; padding: 14px 0 0; margin: 16px 0 0; border-top: 1px solid var(--border); list-style: none; }
+.steps li { flex: 1; font-size: 12px; color: var(--text-muted); display: flex; gap: 6px; align-items: center; }
+.steps li::before { content: attr(data-index); font-size: 11px; display: grid; place-items: center; width: 19px; height: 19px; background: var(--surface-subtle); border-radius: 50%; }
+.steps li[data-done="true"]::before { content: "✓"; color: var(--success); background: var(--success-soft); }
+.folder-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.folder-head h2 { margin: 0; }
+summary { cursor: pointer; font-weight: 550; color: var(--text-muted); }
+details .badges { margin-top: 12px; }
+details.card { background: transparent; border: 0; padding: 4px; }
+@media (max-width: 480px) { main { padding: 16px; } .card { padding: 14px; } .steps { gap: 4px; } }
+@media (prefers-reduced-motion: reduce) { button { transition: none; } }
 [hidden] { display: none !important; }
 </style>
 </head>
 <body>
 <main>
   <header>
-    <p class="eyebrow">从简 · 桌面本机执行环境</p>
-    <h1>本地模式与工作区</h1>
-    <p class="subtitle">本机作为执行环境（代码/文件工具在本地工作区运行）· 模型由云端远程服务池驱动（本机零模型凭证、无需下载引擎 CLI）；切回云端容器可使用全部模型。</p>
+    <span id="server-name">从简桌面版</span>
+    <h1>本机工作区</h1>
+    <p class="subtitle">让从简在这台电脑上处理文件和运行工具。网页端仍使用云端。</p>
   </header>
 
-  <section class="card" aria-label="运行状态">
-    <div class="badges">
-      <span id="badge-profile" class="badge badge-accent">实例：prod</span>
-      <span id="badge-bootstrap" class="badge">引导：检查中</span>
-      <span id="badge-pairing" class="badge">设备：未配对</span>
-      <span id="badge-tunnel" class="badge">隧道：离线</span>
-      <span id="badge-gateway" class="badge">本地网关：未启动</span>
+  <section class="card" id="connection-card" aria-label="设备连接">
+    <div class="summary">
+      <span class="symbol" aria-hidden="true">
+        <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round">
+          <rect x="3" y="4" width="18" height="13" rx="2.5"/><path d="M12 17v3m-4 0h8"/><path class="connected-mark" d="M9 10l2 2 4-4"/>
+        </svg>
+      </span>
+      <div role="status" aria-live="polite">
+        <h2 id="connection-title">正在检查这台电脑…</h2>
+        <p id="mode-status" class="muted-line"></p>
+      </div>
     </div>
-    <p id="status" class="status-line">本地通道就绪</p>
-    <p id="mode-status" class="muted-line"></p>
-    <p class="muted-line">设备配对后，工具调用仅在已授权工作区目录内运行并受本地安全审批保护；随时可回落云端容器以使用全部模型。</p>
+    <ol class="steps" aria-label="完整设置">
+      <li id="step-pair" data-index="1">确认设备</li>
+      <li id="step-connect" data-index="2">连接本机</li>
+      <li id="step-folder" data-index="3">授权目录</li>
+    </ol>
     <div class="actions">
-      <button id="start-enroll" class="btn-primary" type="button">启用本地模式</button>
-      <button id="choose-workspace" type="button">添加工作区目录</button>
-      <button id="fallback-cloud" type="button">切回云端容器</button>
+      <button id="start-enroll" class="btn-primary" type="button" disabled>连接这台电脑</button>
+      <button id="fallback-cloud" type="button" hidden>切回云端</button>
+      <button id="refresh-local" type="button">刷新状态</button>
     </div>
-  </section>
-
-  <section id="host-error-banner" class="card card-danger" hidden>
-    <h2>本地宿主告警</h2>
-    <p id="host-error-message" class="status-line"></p>
+    <p id="status" class="status-line" role="status"></p>
   </section>
 
   <section id="device-limit-card" class="card card-warn" hidden>
     <h2>已达到设备绑定上限</h2>
-    <p id="device-limit-message" class="status-line">当前账号已绑定设备数达到上限。请先在网页端「设置 → 本地模式设备」解绑旧设备，然后重新点击「启用本地模式」。</p>
+    <p id="device-limit-message" class="status-line">当前账号已绑定设备数达到上限。请在网页端「设置 → 关于」中解绑旧设备，再连接这台电脑。</p>
   </section>
 
   <section id="approval" class="card card-warn" hidden>
@@ -160,10 +190,29 @@ button:disabled { opacity: 0.52; cursor: not-allowed; }
   </section>
 
   <section class="card" aria-label="已授权工作区">
-    <h2>已授权工作区目录</h2>
-    <p id="workspace-empty" class="empty-hint">尚未授权本地目录，点击上方「添加工作区目录」选择允许访问的项目目录。</p>
+    <div class="folder-head">
+      <h2>授权目录</h2>
+      <button id="choose-workspace" type="button">添加目录</button>
+    </div>
+    <p id="workspace-empty" class="empty-hint">选择一个项目文件夹。只授权需要处理的目录，不要选择整块磁盘。</p>
     <ul id="workspace-list" class="workspace-list"></ul>
+    <p class="muted-line">移除授权不会删除电脑上的文件。</p>
   </section>
+  <details class="card">
+    <summary>连接详情与排查</summary>
+    <div class="badges">
+      <span id="badge-profile" class="badge badge-accent"></span>
+      <span id="badge-bootstrap" class="badge"></span>
+      <span id="badge-pairing" class="badge"></span>
+      <span id="badge-tunnel" class="badge"></span>
+      <span id="badge-gateway" class="badge"></span>
+    </div>
+    <div id="host-error-banner" hidden><p id="host-error-message" class="status-line"></p></div>
+    <p class="muted-line">本机作为执行环境，工具在这台电脑上运行，模型请求仍发往云端远程服务池。切回云端容器可使用全部模型。</p>
+    <p class="muted-line">本机零模型凭证：无需在电脑上保存模型密钥，也无需下载引擎 CLI。</p>
+    <p class="muted-line">已在账号设置中解绑，或设备证书失效？请重新配对。普通断线只需重新连接。</p>
+    <div class="actions"><button id="repair-device" type="button" hidden>重新配对设备</button></div>
+  </details>
 </main>
 <script src="./local.mjs"></script>
 </body>
@@ -325,12 +374,13 @@ function renderWorkspaces(roots) {
     removeBtn.type = 'button'
     removeBtn.className = 'btn-small'
     removeBtn.textContent = '移除'
+    removeBtn.setAttribute('aria-label', '移除授权：' + String(rootPath))
     removeBtn.addEventListener('click', async () => {
       removeBtn.disabled = true
       try {
         const res = await invoke({ type: 'remove-workspace', path: String(rootPath) })
         if (res?.ok) {
-          status.textContent = '已移除工作区：' + String(rootPath)
+          status.textContent = ''
           renderWorkspaces(res.roots)
         } else {
           status.textContent = res?.error || '移除工作区失败'
@@ -354,10 +404,69 @@ function tunnelBadgeText(tunnel) {
   return ['隧道：离线', '']
 }
 
-function modeText(mode) {
-  if (mode === 'local') return '本地模式运行中'
-  if (mode === 'fallback') return '已回落云端（冷却保护）'
-  return '云端模式'
+let lastStatus = null
+let busy = false
+let generation = 0
+const cloudButton = document.getElementById('fallback-cloud')
+const repairButton = document.getElementById('repair-device')
+
+function showConnection(st) {
+  const paired = st.hasIdentity === true
+  const online = paired && st.tunnelState === 'registered' && st.gatewayState?.running === true &&
+    !st.gatewayState.degraded && !st.gatewayState.error && !st.hostError && !st.bootstrapDisabled
+  const folder = Boolean(st.workspaces?.length)
+  const waiting = st.phase === 'awaiting-callback' && !st.lastEnrollError
+  const connecting = paired && !st.hostError && !st.gatewayState?.degraded && !st.gatewayState?.error &&
+    (st.tunnelState === 'connecting' || (st.tunnelState === 'registered' && !st.gatewayState?.running))
+  let title = '首次设置'
+  let detail = '先在浏览器确认设备，再选择允许访问的文件夹。'
+  let tone = ''
+  if (st.restoringIdentity) {
+    title = '正在检查配对状态…'
+    detail = '正在验证这台电脑之前的配对记录。'
+  } else if (st.bootstrapDisabled) {
+    title = '本机执行暂不可用'
+    detail = st.bootstrapMessage || '当前服务器未开放本机执行，请使用云端。'
+    tone = 'warn'
+  } else if (st.routingError) {
+    title = '执行环境未切换'
+    detail = '未收到服务器确认。请在聊天输入框旁检查执行环境，或重试切换。'
+    tone = 'warn'
+  } else if (waiting) {
+    title = '请在浏览器中确认设备'
+    detail = '授权后会自动连接。未打开浏览器？请重新发起配对。'
+  } else if (st.lastEnrollError || st.hostError || st.gatewayState?.error || st.gatewayState?.degraded) {
+    title = st.lastEnrollError ? '设备配对未完成' : '本机连接中断'
+    detail = '检查网络和登录状态后重试。详细原因可在下方查看。'
+    tone = 'warn'
+  } else if (online) {
+    title = folder ? '本机已连接' : '已连接，下一步授权目录'
+    detail = folder ? '在聊天输入框旁选择本机，即可在授权目录中工作。' : '添加项目文件夹，让从简知道可以在哪里工作。'
+    tone = 'ok'
+  } else if (connecting) {
+    title = '正在连接本机…'
+    detail = '正在启动本机服务并连接服务器。'
+  } else if (paired) {
+    title = '设备已配对，尚未连接'
+    detail = '可以直接重新连接，无需再次授权设备。'
+  }
+  document.getElementById('server-name').textContent = '从简桌面版' + (st.activeProfileName ? ' · ' + st.activeProfileName : '')
+  document.getElementById('connection-card').dataset.tone = tone
+  document.getElementById('connection-title').textContent = title
+  modeStatus.textContent = detail
+  for (const [id, done] of [['pair', paired], ['connect', online], ['folder', folder]]) {
+    const step = document.getElementById('step-' + id)
+    step.dataset.done = String(done)
+    step.setAttribute('aria-label', step.textContent + (done ? '，已完成' : '，未完成'))
+  }
+  startEnrollButton.hidden = online && !st.routingError || st.bootstrapDisabled
+  startEnrollButton.disabled = busy || connecting || Boolean(st.restoringIdentity)
+  startEnrollButton.textContent = waiting ? '重新打开浏览器' : connecting ? '连接中…' : paired ? '重新连接' : '连接这台电脑'
+  cloudButton.hidden = !paired
+  cloudButton.disabled = busy
+  repairButton.hidden = !paired || st.bootstrapDisabled || online
+  repairButton.disabled = busy
+  document.getElementById('choose-workspace').classList.toggle('btn-primary', online && !folder)
 }
 
 function applyStatus(st) {
@@ -367,30 +476,11 @@ function applyStatus(st) {
   const profileOrigin = st.activeOrigin ? (' · ' + st.activeOrigin) : ''
   setBadge(badgeProfile, '实例：' + profileLabel + profileOrigin, 'accent')
 
-  const bootstrapDisabled = st.bootstrapDisabled === true
-  if (bootstrapDisabled) {
-    setBadge(badgeBootstrap, '引导：未开放', 'danger')
-    modeStatus.textContent = st.bootstrapMessage || '服务端未开放本地模式'
-    if (startEnrollButton) startEnrollButton.disabled = true
-  } else if (st.bootstrapReady === true) {
-    setBadge(badgeBootstrap, '引导：已就绪', 'ok')
-    if (startEnrollButton) startEnrollButton.disabled = false
-  } else {
-    setBadge(badgeBootstrap, '引导：待配置', 'warn')
-    if (startEnrollButton) startEnrollButton.disabled = false
-  }
-
-  if (st.hasIdentity === true) {
-    const suffix = st.deviceId ? (' (' + String(st.deviceId).slice(0, 8) + ')') : ''
-    setBadge(badgePairing, '设备：已配对' + suffix, 'ok')
-    if (startEnrollButton) startEnrollButton.textContent = '重新配对设备'
-  } else if (st.phase === 'awaiting-callback') {
-    setBadge(badgePairing, '设备：等待浏览器确认', 'warn')
-    if (startEnrollButton) startEnrollButton.textContent = '启用本地模式'
-  } else {
-    setBadge(badgePairing, '设备：未配对', '')
-    if (startEnrollButton) startEnrollButton.textContent = '启用本地模式'
-  }
+  if (lastStatus && (lastStatus.tunnelState !== st.tunnelState || lastStatus.phase !== st.phase)) status.textContent = ''
+  lastStatus = st
+  setBadge(badgeBootstrap, st.bootstrapDisabled ? '服务：未开放' : st.bootstrapReady ? '服务：可用' : '服务：待确认', st.bootstrapReady ? 'ok' : 'warn')
+  setBadge(badgePairing, st.hasIdentity ? '设备：已配对' : '设备：未配对', st.hasIdentity ? 'ok' : '')
+  showConnection(st)
 
   const [tText, tVariant] = tunnelBadgeText(st.tunnelState)
   setBadge(badgeTunnel, tText, tVariant)
@@ -403,13 +493,6 @@ function applyStatus(st) {
     setBadge(badgeGateway, '本地网关：异常', 'danger')
   } else {
     setBadge(badgeGateway, '本地网关：未启动', '')
-  }
-
-  if (!bootstrapDisabled) {
-    const pendingList = Array.isArray(st.pendingApprovalsList) ? st.pendingApprovalsList : []
-    const pendingCount = Number(st.pendingApprovals) || pendingList.length
-    const pendingLabel = pendingCount > 0 ? (' · 待审批 ' + pendingCount + ' 项') : ''
-    modeStatus.textContent = '状态：' + modeText(st.localMode || st.phase || 'cloud') + pendingLabel
   }
 
   if (Array.isArray(st.pendingApprovalsList)) {
@@ -447,60 +530,64 @@ function applyStatus(st) {
 }
 
 async function refreshStatus() {
+  const request = ++generation
   try {
     const result = await invoke({ type: 'get-status' })
-    if (result?.ok && result.status) {
-      applyStatus(result.status)
-    }
+    if (request !== generation) return
+    if (!result?.ok || !result.status) throw new Error()
+    applyStatus(result.status)
   } catch {
-    /* */
+    if (request !== generation) return
+    document.getElementById('connection-title').textContent = '无法读取设备状态'
+    modeStatus.textContent = '请刷新状态，或重新打开本机工作区。'
   }
 }
 
-document.getElementById('start-enroll')?.addEventListener('click', async (event) => {
-  event.target.disabled = true
+async function deviceAction(type) {
+  if (busy) return
+  busy = true
+  status.textContent = ''
+  if (lastStatus) showConnection(lastStatus)
   try {
-    const result = await invoke({ type: 'start-enroll' })
-    if (result?.ok) {
-      if (deviceLimitCard) deviceLimitCard.hidden = true
-      status.textContent = '已打开浏览器，请在网页确认这台电脑'
-    } else if (result?.error === 'DEVICE_LIMIT') {
-      if (deviceLimitCard) deviceLimitCard.hidden = false
-      status.textContent = '设备绑定数已达上限，请先解绑旧设备'
-    } else {
-      status.textContent = result?.message || result?.error || '启动配对失败'
+    const result = await invoke({ type })
+    if (!result?.ok) {
+      if (result?.error === 'DEVICE_LIMIT') deviceLimitCard.hidden = false
+      status.textContent = result?.reason === 'cooldown' ? '请稍等 ' + Math.ceil(result.retryAfterMs / 1000) + ' 秒再连接。'
+        : result?.error === 'routing-failed' ? '本机服务已停止，请在聊天页确认是否切回云端。'
+        : result?.message || '操作未完成，请稍后重试。'
+    } else if (type === 'fallback-cloud') {
+      status.textContent = '已切回云端，设备配对和目录授权保留。'
     }
   } catch {
-    status.textContent = '启动配对失败'
+    status.textContent = '操作未完成，请重试。'
   } finally {
-    event.target.disabled = false
+    busy = false
+    if (lastStatus) showConnection(lastStatus)
     void refreshStatus()
   }
+}
+
+startEnrollButton.addEventListener('click', () => deviceAction(lastStatus?.hasIdentity && lastStatus.phase !== 'awaiting-callback' ? 'connect-local' : 'start-enroll'))
+repairButton.addEventListener('click', () => deviceAction('start-enroll'))
+cloudButton.addEventListener('click', () => deviceAction('fallback-cloud'))
+document.getElementById('refresh-local').addEventListener('click', () => {
+  status.textContent = ''
+  void refreshStatus()
 })
 
 document.getElementById('choose-workspace')?.addEventListener('click', async () => {
   try {
     const result = await invoke({ type: 'choose-workspace' })
     if (result?.ok) {
-      status.textContent = '已授权工作区：' + (result.path || '')
+      status.textContent = ''
       if (Array.isArray(result.roots)) renderWorkspaces(result.roots)
     } else if (result?.error === 'cancelled') {
-      status.textContent = '已取消选择工作区'
+      status.textContent = ''
     } else {
       status.textContent = result?.error || '选择工作区失败'
     }
   } catch {
     status.textContent = '选择工作区失败'
-  }
-  void refreshStatus()
-})
-
-document.getElementById('fallback-cloud')?.addEventListener('click', async () => {
-  try {
-    const result = await invoke({ type: 'fallback-cloud' })
-    status.textContent = result?.ok ? '已回落云端模式并停止本地隧道' : (result?.error || '回落失败')
-  } catch {
-    status.textContent = '回落失败'
   }
   void refreshStatus()
 })
@@ -516,7 +603,7 @@ document.getElementById('deny-op')?.addEventListener('click', async () => {
 })
 
 window.clarvyLocalHost?.onApprovalPending?.(enqueueApproval)
-window.clarvyLocalHost?.onStatusChange?.(applyStatus)
+window.clarvyLocalHost?.onStatusChange?.(st => { generation++; applyStatus(st) })
 void refreshStatus()
 `
 

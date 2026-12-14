@@ -277,3 +277,47 @@ test('supervisor gatewayBroker spawns gateway on START_GATEWAY and kills it on s
   await supervisor.stop()
   assert.equal(spawnedGateways[0].killed, true)
 })
+
+test('utilityProcess without Node exit fields receives HELLO, a single START and shutdown waits for exit', async () => {
+  const messages = []
+  const proc = Object.assign(new EventEmitter(), {
+    postMessage: msg => messages.push(msg),
+    kill: () => proc.emit('exit', 0),
+  })
+  const supervisor = createHostSupervisor({
+    utilityProcess: { fork: () => proc },
+    versions: { electron: '43.0.0' },
+    identityLoader: async () => sampleRecord(),
+    config: { registerOrigin: 'https://127.0.0.1:1' },
+  })
+  await supervisor.start()
+  proc.emit('message', { type: HostToElectron.READY, v: 1 })
+  assert.ok(messages.some(m => m.type === ElectronToHost.HELLO))
+  proc.emit('message', { type: HostToElectron.HELLO_OK, v: 1 })
+  proc.emit('message', { type: HostToElectron.HELLO_OK, v: 1 })
+  assert.equal(messages.filter(m => m.type === ElectronToHost.START).length, 1)
+  assert.equal(supervisor.setWorkspace(['/work']), true)
+  assert.deepEqual(messages.at(-1).roots, ['/work'])
+  let ended = false
+  const stop = supervisor.stop().then(() => { ended = true })
+  proc.emit('message', { type: HostToElectron.STOPPED })
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(messages.at(-1).type, ElectronToHost.SHUTDOWN)
+  assert.equal(ended, false)
+  proc.emit('exit', 0)
+  await stop
+  assert.equal(ended, true)
+})
+
+test('stopping while restoring an identity cannot start a host in the next profile', async () => {
+  let loaded
+  const supervisor = createHostSupervisor({
+    identityLoader: () => new Promise(resolve => { loaded = resolve }),
+    forkImpl: () => { throw new Error('must not spawn') },
+  })
+  const starting = supervisor.start()
+  await supervisor.stop()
+  loaded(sampleRecord())
+  await starting
+  assert.equal(supervisor.isRunning(), false)
+})

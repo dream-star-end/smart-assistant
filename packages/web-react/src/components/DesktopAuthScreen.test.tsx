@@ -1,5 +1,5 @@
 import "@testing-library/jest-dom/vitest";
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, test, vi } from "vitest";
 import { DesktopAuthScreen } from "./DesktopAuthScreen";
 
@@ -33,7 +33,7 @@ describe("DesktopAuthScreen", () => {
 
     expect(screen.getByRole("heading", { name: "登录从简" })).toBeInTheDocument();
     expect(
-      screen.getByText("通过系统浏览器完成安全授权，即可同步云端与本地工作区"),
+      screen.getByText("登录后继续你的对话。本机文件需单独授权。"),
     ).toBeInTheDocument();
     expect(screen.getByTestId("desktop-auth-version")).toHaveTextContent("v0.5.0");
     expect(screen.getByTestId("desktop-auth-host")).toHaveTextContent(location.host || "claudeai.chat");
@@ -53,7 +53,7 @@ describe("DesktopAuthScreen", () => {
     expect(openSpy).toHaveBeenLastCalledWith("/__desktop/auth/browser-login", "_blank");
 
     // 点击「取消」回到默认按钮
-    fireEvent.click(screen.getByRole("button", { name: "取消" }));
+    fireEvent.click(screen.getByRole("button", { name: "返回登录" }));
     expect(screen.queryByTestId("desktop-browser-login-waiting")).toBeNull();
     expect(screen.getByRole("button", { name: "在浏览器中登录" })).toBeInTheDocument();
 
@@ -64,6 +64,22 @@ describe("DesktopAuthScreen", () => {
     // 点击次级折叠入口「改用邮箱密码登录」
     fireEvent.click(screen.getByRole("button", { name: "改用邮箱密码登录" }));
     expect(onUseEmailPassword).toHaveBeenCalledTimes(1);
+  });
+
+  test("浏览器没有回跳时，超时后可重新登录", () => {
+    vi.useFakeTimers();
+    try {
+      Object.defineProperty(navigator, "userAgent", { value: "ClarvyDesktop/0.5.2", configurable: true });
+      vi.spyOn(window, "open").mockReturnValue(null);
+      render(<DesktopAuthScreen theme="light" onCycleTheme={vi.fn()} onUseEmailPassword={vi.fn()} />);
+      fireEvent.click(screen.getByTestId("desktop-browser-login-btn"));
+      act(() => vi.advanceTimersByTime(300_000));
+      expect(screen.queryByTestId("desktop-browser-login-waiting")).toBeNull();
+      expect(screen.getByText(/还没收到浏览器确认/)).toBeInTheDocument();
+      expect(screen.getByTestId("desktop-browser-login-btn")).toBeEnabled();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   test("存在恢复会话报错时展示告警与重试恢复登录按钮", () => {

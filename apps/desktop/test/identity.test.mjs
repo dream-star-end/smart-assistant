@@ -10,6 +10,8 @@ import {
   normalizeIdentityRecord,
   redactSecrets,
   resolveIdentityDirectory,
+  localProfileDirectory,
+  restoreProfileIdentity,
 } from '../src/identity.mjs'
 
 const SAMPLE = {
@@ -96,4 +98,29 @@ test('redactSecrets strips PEM and secret field names from audit payloads', () =
   assert.equal(redacted.device_cert, '[redacted]')
   assert.equal(redacted.pkce_verifier, '[redacted]')
   assert.equal(JSON.stringify(redacted).includes('BEGIN '), false)
+})
+
+test('local storage paths follow instance identity, not the visible server name', () => {
+  const dir = localProfileDirectory('/data', 'a', 'https://a.example')
+  assert.notEqual(dir, localProfileDirectory('/data', 'b', 'https://a.example'))
+  assert.notEqual(dir, localProfileDirectory('/data', 'a', 'https://b.example'))
+  assert.equal(dir, localProfileDirectory('/data', 'a', 'https://a.example/'))
+})
+
+test('legacy pairing requires device ownership and drops late results after switching instances', async () => {
+  const legacy = createMemoryIdentityStore()
+  await legacy.save(SAMPLE)
+  const store = createMemoryIdentityStore()
+  let active = true
+  const opts = { legacy, store, isCurrent: () => active, listDevices: async () => [{ id: SAMPLE.deviceId }] }
+  assert.equal(await restoreProfileIdentity({ ...opts, listDevices: async () => [{ id: 'other' }] }), null)
+  assert.equal(await restoreProfileIdentity({ ...opts, listDevices: async () => {
+    active = false
+    return opts.listDevices()
+  } }), null)
+  assert.equal(await store.load(), null)
+  active = true
+  await restoreProfileIdentity(opts)
+  assert.deepEqual(await store.load(), await legacy.load())
+  assert.equal(store.writes.length, 1)
 })

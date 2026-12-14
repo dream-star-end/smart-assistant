@@ -69,7 +69,7 @@ describe("desktop resolver production composition", () => {
       const port = (httpServer.address() as AddressInfo).port;
       const issued = await signAccess({ sub: String(uid), role: "user" }, JWT);
       const ws = new WebSocket(
-        `ws://127.0.0.1:${port}/ws/user-chat-bridge`,
+        `ws://127.0.0.1:${port}/ws/user-chat-bridge?surface=desktop`,
         ["bearer", issued.token],
       );
       const closeInfo = await new Promise<{ code: number; reason: string }>((resolve, reject) => {
@@ -128,7 +128,7 @@ describe("desktop resolver production composition", () => {
         dockerCalls += 1;
         throw new Error("docker ensure must not run on desktop hit");
       });
-      const ep = await resolver(BigInt(uid));
+      const ep = await resolver(BigInt(uid), "desktop");
       assert.equal(ep.host, "desktop-reverse");
       assert.equal(ep.containerId, desktopId);
       assert.deepEqual(ep.desktop, { containerId: desktopId });
@@ -214,7 +214,7 @@ describe("desktop resolver production composition", () => {
       const port = (httpServer.address() as AddressInfo).port;
       const issued = await signAccess({ sub: String(uid), role: "user" }, JWT);
       const ws = new WebSocket(
-        `ws://127.0.0.1:${port}/ws/user-chat-bridge`,
+        `ws://127.0.0.1:${port}/ws/user-chat-bridge?surface=desktop`,
         ["bearer", issued.token],
       );
       const closeInfo = await new Promise<{ code: number; reason: string }>((resolve, reject) => {

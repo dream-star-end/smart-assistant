@@ -36,6 +36,10 @@ afterEach(() => {
 });
 
 describe("desktopClientEnv", () => {
+  test("a generic Electron browser is not the Clarvy shell", () => {
+    expect(getClientEnvironment("Mozilla/5.0 Electron/43.0.0").surface).toBe("web");
+  });
+
   test("parses ClarvyDesktop win32/darwin/linux UA with version and capabilities", () => {
     const winEnv = getClientEnvironment(
       "Mozilla/5.0 (Windows NT 10.0; Win64; x64) Electron/43.0.0 ClarvyDesktop/0.5.0 (win32; x64)",

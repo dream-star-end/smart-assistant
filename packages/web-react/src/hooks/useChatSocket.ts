@@ -1,4 +1,5 @@
 import type {AuthorizeSwitch,SwitchAuthorization} from './useModelSwitchCost';
+import { useDesktopExecutionEnv } from "./useDesktopExecutionEnv";
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import type { CollaborationMode, ExpertTeamPayload, MessageReplyQuote, RoundtableHandoffPayload } from "@openclaude/protocol/browser";
 import { ApiError, api } from "../lib/api";
@@ -628,6 +629,14 @@ export function useChatSocket(opts: {
 
   // 订阅 service 快照。
   const snap = useSyncExternalStore(socket.subscribe, socket.getSnapshot);
+  const route = useDesktopExecutionEnv(enabled ? auth : null, { watchFocus: true });
+  const previousRoute = useRef<typeof route.executionEnv | "unknown" | null>(null);
+  useEffect(() => {
+    const next = route.loadFailed ? "unknown" : route.loaded ? route.executionEnv : null;
+    const previous = previousRoute.current;
+    previousRoute.current = next;
+    if (next && next !== "unknown" && previous && previous !== next) socket.reconnectForExecutionEnv();
+  }, [socket, route.loaded, route.loadFailed, route.executionEnv]);
 
   // 立即落盘句柄（isFinal / resume_failed / syncSession 触发）：推进单调 _writeEpoch、写盘并广播其他标签页。
   const persistSessionSnapshot = useCallback(
