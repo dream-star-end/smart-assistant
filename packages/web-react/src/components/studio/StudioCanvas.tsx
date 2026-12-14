@@ -1,5 +1,8 @@
 import {
   Clapperboard,
+  Music,
+  Mic,
+  Upload,
   Ellipsis,
   Hand,
   LayoutGrid,
@@ -125,8 +128,14 @@ const Card = memo(function Card({
         <MediaThumb auth={auth} take={shown} className="sc-image">
           {!shown && (
             <span className="sc-empty">
-              <Picture size="1.8em" />
-              暂无画面
+              {spec.action ? (
+                <span className="sc-scene-copy">
+                  {spec.framing && <b>{spec.framing}</b>}
+                  <span>{spec.action}</span>
+                </span>
+              ) : (
+                <><Picture size="1.8em" />暂无画面</>
+              )}
             </span>
           )}
         </MediaThumb>
@@ -627,6 +636,31 @@ function Canvas({
               ? '点 ＋ 添加素材，或告诉导演你的想法'
               : '双击空白处添加，或将图片、音频拖到这里'}
           </span>
+          <div className="sc-quick">
+            {actions?.flow && actions.visual !== false && (
+              <>
+                <button type="button" onClick={() => actions.flow?.({draft:{mode:'t2i', sources:[]}})}>
+                  <Picture size={18} />生成图片
+                </button>
+                <button type="button" onClick={() => actions.flow?.({draft:{mode:'t2v', sources:[]}})}>
+                  <Clapperboard size={18} />生成视频
+                </button>
+              </>
+            )}
+            {actions?.creative && actions.flow && (
+              <>
+                <button type="button" onClick={() => actions.flow?.({tools:{kind:'music',prompt:''}})}>
+                  <Music size={18} />原创音乐
+                </button>
+                <button type="button" onClick={() => actions.flow?.({tools:{kind:'voice',prompt:''}})}>
+                  <Mic size={18} />生成配音
+                </button>
+              </>
+            )}
+            {actions?.upload && <button type="button" onClick={actions.upload}>
+              <Upload size={18} />导入素材
+            </button>}
+          </div>
           <button type="button" onClick={() => onTool('director')}>
             告诉导演你的想法
           </button>

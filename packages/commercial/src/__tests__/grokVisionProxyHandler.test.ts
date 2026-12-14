@@ -37,6 +37,50 @@ import {
   visionToken,
 } from "./helpers/grokVisionFixtures.js";
 
+it('exposes authorized Astra with xhigh first and executes only the selected studio driver', async () => {
+  const modelId = "gpt-6.3-astra";
+  const snapshot = new ModelCatalogSnapshot({
+    entries: [{
+      entryId: 1, modelId, engine: "codex", providerId: "codex", upstreamModelId: null,
+      contextWindow: 256000, state: "active", lockVersion: 1,
+      capabilityProfile: { supportsVision: true, reasoning: { supported: ["xhigh"], codexModelDefault: "xhigh" },
+        ccb: { capabilityZero: false, supportsThinking: false } },
+      capabilitySchemaVersion: CAPABILITY_SCHEMA_VERSION,
+    }],
+    aliases: new Map(),
+    pricing: new Map([[modelId, {
+      modelId, displayName: "Astra", inputPerMtok: 250n, outputPerMtok: 1500n,
+      cacheReadPerMtok: 25n, cacheWritePerMtok: 0n, multiplier: "1.000",
+      visibility: "public", sortOrder: 0, defaultEffort: "xhigh",
+    }]]),
+    securityEpoch: 7n,
+  });
+  let available = true;
+  let calls = 0;
+  const deps = {
+    catalog: { assertFresh: async () => snapshot },
+    loadUserModelAuthz: async () => PUBLIC_VISION_AUTHZ,
+    hasCodexDirectorAccount: async () => available,
+    runCodexDirector: async () => {
+      calls++;
+      return { text: "OK", usage: { input_tokens: 12, output_tokens: 3, reasoning_output_tokens: 2,
+        cache_read_input_tokens: 0, cache_creation_input_tokens: 0 } };
+    },
+  };
+  assert.deepEqual(await listAvailableDirectorModels(deps, 7n), [{id:modelId,label:"GPT-6.3 Astra · xhigh"}]);
+  const run = makeGrokRunner({
+    ...deps, getPool: () => ({}) as Pool, preCheckRedis: new InMemoryPreCheckRedis(),
+    pricing: new PricingCache(), pickAccountId: async () => assert.fail("not a Grok request"),
+  });
+  const req = { userId: 7n, containerId: null, requestId: "studio:astra", prompt:"plan",
+    model: modelId, billTo:"platform" as const };
+  assert.equal((await run(req)).model, modelId);
+  available = false;
+  assert.deepEqual(await listAvailableDirectorModels(deps, 7n), []);
+  await assert.rejects(run(req), {code:"GROK_VISION_MODEL_UNAVAILABLE"});
+  assert.equal(calls,1);
+});
+
 const CID = 42;
 const UID = 7;
 const TOKEN = visionToken(CID);

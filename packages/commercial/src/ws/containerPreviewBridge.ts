@@ -37,6 +37,7 @@ export interface ContainerPreviewBridgeDeps {
   tickets: ContainerPreviewTicketStore
   signer: AuthoritySigner
   resolveContainerEndpoint: ResolveContainerEndpoint
+  pinLocalGeneration?: (id: number) => () => void
   allowedOrigin: string
   logger?: Logger
   maxGlobalSessions?: number
@@ -203,6 +204,7 @@ class PublicPreviewSession {
   private drainTimer: ReturnType<typeof setTimeout> | null = null
   private pendingBinary: Buffer | null = null
   private finalized = false
+  private releaseGeneration?: () => void
   private containerReady = false
 
   constructor(private readonly options: PublicPreviewSessionOptions) {}
@@ -233,12 +235,14 @@ class PublicPreviewSession {
     const { ticket, deps } = this.options
     try {
       const endpoint = await deps.resolveContainerEndpoint(ticket.uid)
+      if (this.finalized || this.abort.signal.aborted) return
       if (!Number.isSafeInteger(endpoint.containerId) || Number(endpoint.containerId) < 1) {
         throw new Error('resolved container has no signed identity')
       }
       const uid = Number(ticket.uid)
       if (!Number.isSafeInteger(uid) || uid < 1) throw new Error('preview uid is out of range')
       const sessionId = randomBytes(16).toString('hex')
+      if (!endpoint.tunnel) this.releaseGeneration = deps.pinLocalGeneration?.(endpoint.containerId!)
       const targetHash = containerPreviewTargetHash(ticket.url, ticket.viewport)
       const { envelope } = deps.signer.signContainerPreviewAssertion({
         uid,
@@ -459,6 +463,7 @@ class PublicPreviewSession {
         } catch {}
       }, 250).unref?.()
     }
+    this.releaseGeneration?.()
     this.options.onFinalize()
   }
 }

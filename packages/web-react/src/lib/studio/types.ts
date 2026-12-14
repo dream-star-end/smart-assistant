@@ -142,6 +142,7 @@ export interface StudioAnnotation {
   text: string
   status: 'draft' | 'sent' | 'applied' | 'rejected'
   interpretation: {
+    reply?: boolean | null
     jobs?: import('./creative').Job[] | null
     sharedAudio?: boolean | null
     quotes?: number[] | null

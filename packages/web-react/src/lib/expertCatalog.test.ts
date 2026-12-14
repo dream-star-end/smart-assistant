@@ -15,7 +15,7 @@ import {
 } from "./expertCatalog";
 
 describe("expertCatalog", () => {
-  test("includes all 15 real backend-seeded experts (5 original + 10 new) and zero ghost presets", () => {
+  test("includes all 16 real backend-seeded experts and zero ghost presets", () => {
     const originalExperts: Array<[string, string, string]> = [
       ["main", "全能助手", "全能搭档"],
       ["coding-assistant", "编程专家", "代码匠"],
@@ -33,6 +33,7 @@ describe("expertCatalog", () => {
       ["growth-marketing-expert", "增长与内容营销专家"],
       ["contract-compliance-reviewer", "合同与合规审阅助手"],
       ["deep-writer-knowledge", "深度写作与知识整理专家"],
+      ["studio-director", "媒体导演专家"],
       ["platform-admin-ops", "平台运维专家"],
     ];
 
@@ -41,7 +42,7 @@ describe("expertCatalog", () => {
       ...originalExperts.map(([slug]) => slug),
       ...newExperts.map(([slug]) => slug),
     ]);
-    expect(EXPERT_CATALOG).toHaveLength(15);
+    expect(EXPERT_CATALOG).toHaveLength(16);
 
     // Retired ghost presets without backend seeds must never exist in EXPERT_CATALOG
     expect(slugs).not.toContain("auditor");

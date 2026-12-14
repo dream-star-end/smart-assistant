@@ -850,6 +850,9 @@ export class CodexAppServerRunner extends EventEmitter {
   }
 
   interrupt(): boolean {
+    if (this.nativeDelegation && !this.opts.remote && this.threadId && this.currentTurnCompleter) {
+      this.nativeDelegation.children.stopAll(target => this.sendRequest('turn/interrupt', target))
+    }
     if (this.nativeContext.running) {
       this.pendingStartInterrupt = true
       this.nativeContext.abort(new Error('Native context compaction interrupted'))

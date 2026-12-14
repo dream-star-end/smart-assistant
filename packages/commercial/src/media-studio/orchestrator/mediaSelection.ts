@@ -21,6 +21,13 @@ export function selectProjectMedia(
       exclude: opts?.exclude,
     })
     .filter((p) => !opts?.only || p.id === opts.only)
+  // A pinned subscription is not consent to use a paid API on outage,
+  // unsupported edit mode, a provider exclusion, or a removed model.
+  if (prefer === 'flow-image' || prefer === 'flow-video') {
+    const pinned = candidates.find((p) => p.id === prefer)
+    if (!pinned || (typeof model === 'string' && !supportsOp(pinned, op, model))) return undefined
+    return { provider: pinned, model: typeof model === 'string' ? model : undefined }
+  }
   let provider = candidates[0]
   if (!provider) return undefined
   if (!prefer && typeof model === 'string') {

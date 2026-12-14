@@ -57,6 +57,7 @@
 
 import type { Pool, PoolClient } from "pg";
 import { getRuntimeChannel } from "../runtimeChannel.js";
+import { hasGenerationClients } from "../dispatch/imageHandoffGate.js";
 
 import { requestRuntimeRecycleDrain } from "./v3ensureRunning.js";
 import {
@@ -318,6 +319,9 @@ async function turnBarrierSkipReason(
   if (status.dockerContainerId !== (row.container_internal_id ?? "")) {
     return "skippedGeneration";
   }
+  // Preview traffic is not counted by last_ws_activity. A held browser or
+  // pinned stream is not idle even if the user's last chat is old.
+  if (deps.imageHandoff && hasGenerationClients(row.id)) return "skippedBusy";
   const drained = deps.adminRuntimeRecycleDrain
     ? await deps.adminRuntimeRecycleDrain(status)
     : await requestRuntimeRecycleDrain(deps, status);

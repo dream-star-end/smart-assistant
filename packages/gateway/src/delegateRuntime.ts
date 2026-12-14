@@ -133,7 +133,7 @@ function parseNonNegativeMs(name: string, fallback: number): number {
   return Number.isFinite(raw) && raw >= 0 ? raw : fallback
 }
 
-function resolveMemberDelegationsPerTurn(): number {
+export function resolveMemberDelegationsPerTurn(): number {
   const hot = runtimeConfigClient.getRuntimeValue('OPENCLAUDE_TEAM_MEMBER_DELEGATIONS_PER_TURN')
   if (typeof hot === 'number' && Number.isFinite(hot) && hot >= 1) return Math.floor(hot)
   if (typeof hot === 'string' && hot.trim() !== '') {

@@ -336,6 +336,7 @@ export class StudioStore {
                 kind, t_start_ms AS "tStartMs", t_end_ms AS "tEndMs", geom, text, status,
                 CASE WHEN interpretation IS NULL THEN NULL ELSE jsonb_build_object(
                   'op', interpretation->'op', 'explanation', interpretation->'explanation',
+                  'reply', interpretation->'reply',
                   'jobs', CASE WHEN interpretation->>'op'='create_media' THEN interpretation->'args'->'jobs' END,
                   'sharedAudio', interpretation->'sharedAudio',
                   'quotes', CASE WHEN interpretation->>'op'='create_media' THEN interpretation->'quotes' END,

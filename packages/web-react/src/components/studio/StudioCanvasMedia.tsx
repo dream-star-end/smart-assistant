@@ -19,6 +19,7 @@ export interface CanvasMedia {
   sha?: string | null
   shot?: string
   text?: string
+  description?: string
 }
 export const assetKey = (id: string) => 'asset:' + id
 
@@ -80,6 +81,7 @@ export function canvasMedia(view: StudioProjectView): CanvasMedia[] {
       sha,
       take,
       shot: linked.get(a.id) || flow?.targetShotId || creative?.job.shotId,
+      description: !sha && !flow && !creative && kind === 'image' ? a.descriptor?.trim() : undefined,
       text: creative?.cues?.map((c) => c.text).join(' '),
       status: linked.has(a.id)
         ? '已采用'
@@ -181,7 +183,14 @@ export function MediaTile({
             aria-hidden="true"
           />
         ) : (
-          <div className="sc-empty">{text ? <p>{text}</p> : <Icon size="2.7em" />}</div>
+          <div className="sc-empty">
+            {item.description ? (
+              <span className="sc-scene-copy">
+                <b>{take?.status === 'failed' ? '设定已保留' : '视觉设定'}</b>
+                <span>{item.description}</span>
+              </span>
+            ) : text ? <p>{text}</p> : <Icon size="2.7em" />}
+          </div>
         )}
         <span
           className="sc-chip"

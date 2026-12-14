@@ -1,3 +1,4 @@
+import { DEFAULT_CODEX_ENGINE_MODEL } from '@openclaude/protocol/engineModels'
 // OCV5-593 方案页 (d02): the brief, the shot plan (empty until the director agent writes it),
 // budget / format / autonomy, the locked bible, and the per-kind model plan from /providers.
 
@@ -19,7 +20,6 @@ import {
 import { type ReactNode, useEffect, useState } from 'react'
 
 import { kindView } from '../../../hooks/useStudioProviders'
-import { api } from '../../../lib/api'
 import {
   type ProjectDraft,
   StudioApiError,
@@ -36,7 +36,7 @@ import type {
   StudioProject,
   StudioProjectView,
 } from '../../../lib/studio/types'
-import type { AuthSession, PublicModel } from '../../../lib/types'
+import type { AuthSession } from '../../../lib/types'
 import { Select, useConfirm, useToast } from '../../ui'
 import { MediaModelPicker } from '../MediaModelPicker'
 
@@ -54,43 +54,35 @@ function DirectorModel(props: {
   saving: boolean
   selected: string | null
   directorModels?: DirectorModelOption[]
-  models: PublicModel[]
   onPick: (id: string) => void
 }) {
-  const fromServer =
-    props.directorModels && props.directorModels.length > 0 ? props.directorModels : null
-  const baseOptions: DirectorModelOption[] = fromServer
-    ? fromServer
-    : [
-        { id: 'grok-build', label: 'grok-build' },
-        ...props.models.map((m) => ({ id: m.id, label: m.id })),
-      ]
-  const deduped = new Map<string, string>()
-  for (const opt of baseOptions) {
-    if (!deduped.has(opt.id)) deduped.set(opt.id, opt.label)
-  }
-  const defaultId = baseOptions[0]?.id ?? 'grok-build'
+  const defaultId = DEFAULT_CODEX_ENGINE_MODEL
   const current = props.selected || defaultId
-  if (!deduped.has(current)) deduped.set(current, current)
-  const options = [...deduped.entries()]
+  const options = props.directorModels ?? []
+  const available = options.some((m) => m.id === current)
   return (
     <div style={{ marginTop: 12 }}>
       <div className="st-label">导演模型</div>
       <div className="st-cap" style={{ margin: '6px 0 8px' }}>
-        分镜、批注理解和画面质检用这个模型，按它的价格从你的账户扣费。默认 {defaultId}。
+        导演负责分镜、对话和画面质检，按所选模型计费。默认 GPT-6.3 Astra · xhigh。
       </div>
       <Select
         aria-label="导演模型"
         inputSize="sm"
-        disabled={props.saving}
+        disabled={props.saving || !options.length}
         value={current}
         onValueChange={props.onPick}
         className="max-w-[360px]"
-        options={options.map(([id, label]) => ({
-          value: id,
-          label: id === defaultId ? `${label}（默认）` : label,
-        }))}
+        options={[
+          ...(!available ? [{ value: current, label: current + ' · 暂不可用', disabled: true }] : []),
+          ...options.map(({ id, label }) => ({
+            value: id, label: id === defaultId ? `${label}（默认）` : label,
+          })),
+        ]}
       />
+      {!available && <p className="st-cap" role="status">
+        {options.length ? '所选导演暂不可用，请手动换一个模型。' : '暂时没有可用导演，请刷新后重试。'}
+      </p>}
     </div>
   )
 }
@@ -249,27 +241,10 @@ export function BriefPage(props: {
   const [saving, setSaving] = useState(false)
   const [starting, setStarting] = useState(false)
   const [approving, setApproving] = useState(false)
-  const [grokModels, setGrokModels] = useState<PublicModel[]>([])
 
   useEffect(() => {
     if (!editing) setBriefText(project.brief)
   }, [project.brief, editing])
-  useEffect(() => {
-    let live = true
-    const load = api?.getPublicModels
-    if (typeof load !== 'function') return
-    void load
-      .call(api, auth)
-      .then((r) => {
-        if (live) setGrokModels(r.models.filter((m) => m.engine === 'grok' && m.degraded !== true))
-      })
-      .catch(() => {
-        if (live) setGrokModels([])
-      })
-    return () => {
-      live = false
-    }
-  }, [auth])
   useEffect(() => setBudget(project.budgetCredits), [project.budgetCredits])
 
   const save = async (patch: ProjectDraft): Promise<boolean> => {
@@ -627,7 +602,6 @@ export function BriefPage(props: {
                 : null
             }
             directorModels={providers.directorModels}
-            models={grokModels}
             onPick={(id) => void save({ directorModel: id })}
           />
           {!draft ? (
@@ -692,7 +666,7 @@ export function BriefPage(props: {
               onClick={() => void startFilming()}
             >
               <Zap />
-              {starting ? '正在开拍…' : '全自动开始'}
+              {starting ? '正在开拍…' : project.autonomy === 'confirm' ? '先生成分镜方案' : '全自动开始'}
             </button>
             <div className="st-cap" style={{ textAlign: 'center' }}>
               开拍后导演助手会写分镜并开始生成。超出预算 {formatCredits(project.budgetCredits)}{' '}

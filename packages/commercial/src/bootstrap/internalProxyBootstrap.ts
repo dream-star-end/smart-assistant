@@ -87,6 +87,7 @@ import {
   startDesktopTlsListenerInBackground,
   startInternalControlAndProxyListener,
 } from "./proxy/controlAndDesktopListeners.js";
+import { createStudioDirector } from "../http/proxy/studioDirectorAdapter.js";
 import { assembleInternalRelayRoutes } from "./proxy/internalRelayRoutes.js";
 import {
   assembleMcpAndSkillHandlers,
@@ -128,6 +129,7 @@ function wireStudioOrchestrator(
     return picked?.apiKey ?? null;
   };
   const studioDirectorDeps = {
+    ...createStudioDirector({ healthTracker: deps.healthTracker }),
     staticProviderKeys: visionStaticProviderKeys,
     resolveStaticApiKey,
     apiKeyPoolHasMembers: (providerId: Parameters<typeof apiKeyPoolHasMembers>[0]) =>

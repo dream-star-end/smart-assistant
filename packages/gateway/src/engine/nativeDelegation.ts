@@ -11,6 +11,12 @@ export const observeNativeDelegation = isEngineLocalTurnExempt
 // Only live in-process engine receipts can consume a slot. Rehydrated histories,
 // tool arguments and model-supplied JSON lose object identity.
 const receipts = new WeakSet<NativeDelegation>()
+type PrivateEvidence = { report?: (snapshot: NativeDelegation, slot: number, tokens?: number) => void }
+const evidence = new WeakMap<NativeDelegation, PrivateEvidence>()
+export function bindNativeEvidence(snapshot: NativeDelegation, report: PrivateEvidence['report']): void {
+  const channel = evidence.get(snapshot)
+  if (channel && !channel.report) channel.report = report
+}
 // The parser also serves other engines. Check the session engine at consumption.
 export const parsedAgentCalls = new WeakSet<object>()
 export function isNativeReceipt(raw: unknown): raw is NativeDelegation {
@@ -20,6 +26,7 @@ export function isNativeReceipt(raw: unknown): raw is NativeDelegation {
 /** One tracker per tool call. Provider ids stay here and expire with the turn. */
 export class NativeMembers {
   private readonly slots = new Map<string, NativeMember>()
+  private readonly channel: PrivateEvidence = {}
   private revision = 1
   private truncated = false
 
@@ -27,6 +34,11 @@ export class NativeMembers {
 
   get empty(): boolean { return this.slots.size === 0 }
   get full(): boolean { return this.slots.size >= NATIVE_MEMBER_LIMIT }
+
+  report(id: string, tokens?: number): void {
+    if (!this.channel.report || !this.slots.has(id)) return
+    this.channel.report(this.snapshot(), [...this.slots.keys()].indexOf(id), tokens)
+  }
 
   update(id: unknown, state: NativeState, model?: unknown): boolean {
     if (typeof id !== 'string' || !id.trim() || id.length > 256) return false
@@ -53,6 +65,7 @@ export class NativeMembers {
       ...(this.truncated ? { truncated: true } : {}),
     }
     receipts.add(receipt)
+    if (this.engine === 'codex') evidence.set(receipt, this.channel)
     return receipt
   }
 }

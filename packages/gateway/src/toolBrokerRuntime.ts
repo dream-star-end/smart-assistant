@@ -51,7 +51,9 @@ import {
   type TurnScopedBrokerTokenClaims, type TurnTokenRevokedEvent,
 } from './toolBrokerSessionStore.js'
 
+type NativeHookVeto = (tool: string, callId: string | undefined, args: Readonly<Record<string, unknown>>) => boolean
 export interface GatewayToolBrokerRuntimeOptions extends BaseGatewayToolBrokerRuntimeOptions {
+  readonly bindNativeAdmission?: (parent: string) => NativeHookVeto | undefined
   readonly turnKeepaliveIntervalMs?: number
   /**
    * OCV5-1153 rollback switch (`OC_TOOL_BROKER_SYNC_WAL=1`): force the legacy synchronous WAL /
@@ -122,6 +124,8 @@ export class GatewayToolBrokerRuntime {
   private readonly approvals: ToolBrokerApprovalCoordinator
   private readonly bridgeRegistry: ToolBrokerBridgeRegistry
   private readonly pendingHooks = new PendingHookEvaluationTracker()
+  private readonly bindNativeAdmission: GatewayToolBrokerRuntimeOptions['bindNativeAdmission']
+  private readonly nativeGrants = new Map<string, NativeHookVeto>()
   private readonly turnKeepalives: ActiveTurnKeepaliveRegistry
   private readonly turnRuntimeEnv: TurnRuntimeEnvRegistry
   private readonly activeCallWorkspaceCwd = new CallScopedOwnerMap<string>()
@@ -130,6 +134,7 @@ export class GatewayToolBrokerRuntime {
   private unregisterRemoteLaneBroker: (() => void) | null = null
 
   constructor(opts: GatewayToolBrokerRuntimeOptions = {}) {
+    this.bindNativeAdmission = opts.bindNativeAdmission
     this.clock = opts.clock ?? (() => Date.now())
     this.execEnvId = opts.execEnvId ?? `env-local-${randomUUID().slice(0, 12)}`
     this.hostKind = opts.hostKind ?? 'local-docker'
@@ -408,6 +413,10 @@ export class GatewayToolBrokerRuntime {
         gatewayPort: input.gatewayPort,
         gatewayPortMode: input.gatewayPortMode,
       })
+      if (kind === 'hook') {
+        const grant = this.bindNativeAdmission?.(input.sessionKey)
+        if (grant) this.nativeGrants.set(issued.claims.tokenId, grant)
+      }
     } catch (err) { issued.revoke(); throw err }
     return { ...issued, lease }
   }
@@ -564,6 +573,12 @@ export class GatewayToolBrokerRuntime {
 
       const finalAuth = this.authorizeHookRequest(hookToken, input.toolName, rawArgs, pending.signal)
       if (!finalAuth.ok) return finalAuth.response
+      const grant = this.nativeGrants.get(finalAuth.claims.tokenId)
+      const tool = finalAuth.effectiveName
+      if (this.bindNativeAdmission && /^(?:Agent|Task|invoke_subagent)$/i.test(tool) &&
+          (finalAuth.claims.mode !== 'normal' || !grant?.(tool, input.callId, finalAuth.effectiveArgs))) {
+        return denyHookResponse('NATIVE_LAUNCH_DENIED', '当前回合无原生分工授权、额度不足或预留无法确认。请勿重复发起。')
+      }
       const mintedToken = input.mintCapabilityToken
         ? this.capabilityAuthority.issueToken({
             callId: input.callId ?? `hook_${randomUUID().slice(0, 12)}`, toolName: finalAuth.effectiveName,
@@ -700,6 +715,7 @@ export class GatewayToolBrokerRuntime {
   }
 
   private handleTurnTokenRevoked(scope: TurnTokenRevokedEvent): void {
+    if (scope.tokenId) this.nativeGrants.delete(scope.tokenId)
     this.turnRuntimeEnv.handleTurnRevoked(scope)
     if (scope.turnFullyRevoked) this.turnKeepalives.stop(scope.sessionKey, scope.turnId)
     const grantScope = scope.turnFullyRevoked ? undefined : scope.tokenId
@@ -836,6 +852,7 @@ export class GatewayToolBrokerRuntime {
   dispose(): void {
     this.turnKeepalives.disposeAll(); this.turnRuntimeEnv.disposeAll(); this.activeCallWorkspaceCwd.clear()
     this.unregisterAntigravityHook?.(); this.unregisterAntigravityHook = null
+    this.nativeGrants.clear()
     this.unregisterEfficiencyHook?.(); this.unregisterEfficiencyHook = null
     this.unregisterRemoteLaneBroker?.(); this.unregisterRemoteLaneBroker = null
     this.bridgeRegistry.disposeAll('broker_runtime_disposed')

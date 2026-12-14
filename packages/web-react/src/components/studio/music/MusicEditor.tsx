@@ -14,6 +14,7 @@ import {
   EDIT_DEFAULTS,
   type MusicEdit,
   type MusicTrack,
+  beatAlignedIn,
   compactEdit,
   editProblem,
   mmss,
@@ -105,6 +106,13 @@ export function MusicEditor(props: {
 
   const inSec = edit.inSec ?? 0
   const lengthKnown = trackSec !== null
+  const [tempo, setTempo] = useState(props.track?.bpm ? String(props.track.bpm) : '')
+  const [anchor, setAnchor] = useState('0')
+  const [cut, setCut] = useState<number | null>(null)
+  const bpm = Number(tempo)
+  const offset = Number(anchor)
+  const canSnap = Number.isFinite(bpm) && bpm >= 20 && bpm <= 300 &&
+    !!anchor.trim() && Number.isFinite(offset) && offset >= 0 && offset < (trackSec ?? 0)
   const outSec = edit.outSec ?? trackSec ?? film
   const trackLen = Math.max(trackSec ?? outSec, outSec, 1)
   const problem = editProblem(edit, film)
@@ -116,6 +124,8 @@ export function MusicEditor(props: {
     0,
     clips.findIndex((c) => Math.abs(c.start - (edit.startSec ?? 0)) < 0.05),
   )
+  const targetCut = cut !== null && clips[cut] && clips[cut]!.start >= (edit.startSec ?? 0) &&
+    clips[cut]!.start < (edit.endSec ?? film) ? cut : fromShot
   const toShotRaw = clips.findIndex((c) => Math.abs(c.end - (edit.endSec ?? film)) < 0.05)
   const toShot = toShotRaw < 0 ? clips.length - 1 : toShotRaw
 
@@ -245,6 +255,40 @@ export function MusicEditor(props: {
                 />
               </div>
             </div>
+            {clips.length > 0 && (
+              <details className="my-3">
+                <summary className="cursor-pointer text-sm">按节拍对齐镜头</summary>
+                <p className="st-cap">填入原曲速度和第一个重拍时间，移动音乐入点，让选中镜头的开头落在最近一拍。保存后生效。</p>
+                <div className="flex flex-wrap items-end gap-2 py-2">
+                  <label className="grid gap-1 text-xs">速度 BPM
+                    <input type="number" className="st-input w-24" min={20} max={300} value={tempo}
+                      onChange={(e) => setTempo(e.target.value)} />
+                  </label>
+                  <label className="grid gap-1 text-xs">首拍（秒）
+                    <input type="number" className="st-input w-24" min={0} step={0.01} value={anchor}
+                      onChange={(e) => setAnchor(e.target.value)} />
+                  </label>
+                  <label className="grid gap-1 text-xs">对齐镜头
+                    <select className="st-input" value={targetCut} onChange={(e) => setCut(Number(e.target.value))}>
+                      {clips.map((c, i) => <option key={c.start} value={i}
+                        disabled={c.start < (edit.startSec ?? 0) || c.start >= (edit.endSec ?? film)}>镜头 {i + 1}</option>)}
+                    </select>
+                  </label>
+                  <button type="button" className="st-btn st-btn-sm" disabled={!canSnap || saving}
+                    onClick={() => {
+                      const start = clips[targetCut]?.start
+                      const target = start === undefined ? -1 : start - (edit.startSec ?? 0)
+                      const next = beatAlignedIn(bpm, offset, target, inSec, outSec)
+                      if (next === null || start === undefined || start >= (edit.endSec ?? film)) {
+                        toast('所选镜头超出当前音乐片段，请调整入点或出点。', 'error')
+                        return
+                      }
+                      set({ inSec: next })
+                      toast('音乐入点已调整为 ' + next.toFixed(3) + ' 秒，试听后请保存。', 'success')
+                    }}>对齐节拍</button>
+                </div>
+              </details>
+            )}
             <div className="st-trim-sliders">
               <Slider
                 id="st-me-in"

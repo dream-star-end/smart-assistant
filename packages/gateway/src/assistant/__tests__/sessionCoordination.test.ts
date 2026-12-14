@@ -50,7 +50,11 @@ async function fixture(t: TestContext, selfhost = true) {
       const sessions = ['web-root', 'web-other'].map(sessionId => ({ sessionId, agentId: 'main' }))
       const session = sessions.find(s => s.sessionId === body.sessionId && (s.sessionId !== 'web-root' || state.ownSource))
       return res.end(JSON.stringify({ ok: true, sessions, session: session ?? null,
-        messages: [{ role: 'assistant', text: 'x'.repeat(400), private: 'hidden' }] }))
+        messages: [
+          { role: 'assistant', text: 'x'.repeat(400), private: 'hidden', coordinationDelivery: 'completed' },
+          { role: 'user', text: 'original', coordinationDelivery: 'not_accepted' },
+          { role: 'user', text: 'other', coordinationDelivery: 'hidden' },
+        ] }))
     }
     if (req.url !== '/internal/v3/cron-origin-inject') return res.writeHead(404).end()
     if (state.masterBusy) return res.writeHead(409).end()
@@ -117,6 +121,26 @@ test('only a confirmed model refusal is surfaced as a rejected send, not an ambi
   assert.equal(ambiguous.status, 503)
   assert.equal(ambiguous.body.code, 'SESSION_INJECTION_UNCONFIRMED')
   assert.equal(f.sent.length, 0)
+})
+
+test('personal send is submission only, including duplicate and restarted sends; peek reports independent outcomes', async t => {
+  const f = await fixture(t)
+  const initial = await f.call(sendPath, command)
+  assert.equal(initial.status, 200)
+  assert.equal(initial.body.status, 'submitted')
+  assert.match(initial.body.message, /不代表/)
+  f.restart()
+  const reused = await f.call(sendPath, command)
+  assert.equal(reused.body.reused, true)
+  assert.equal(reused.body.status, 'submitted')
+  assert.equal(f.sent.length, 1)
+  const peek = await f.call('sessions/web-other/peek')
+  assert.equal(peek.status, 200)
+  assert.equal(peek.body.messages[0].coordinationDelivery, undefined)
+  assert.equal(peek.body.messages[1].coordinationDelivery, 'not_accepted')
+  assert.equal(peek.body.messages[2].coordinationDelivery, undefined)
+  assert.equal(peek.body.messages[1].text, 'original')
+  assert.ok(!JSON.stringify(peek.body).includes('hidden'))
 })
 
 test('personal root can coordinate, but never acquires orchestrator management tools', async t => {

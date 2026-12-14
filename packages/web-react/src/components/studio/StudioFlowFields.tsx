@@ -152,7 +152,7 @@ export function projectBlockReason(project: StudioProject): string | null {
     project.status === 'awaiting_user' &&
     project.settings?.awaitingReason === 'provider_failure'
   ) {
-    return '上游服务商异常待确认，请先在导演或需求页确认后再生成。'
+    return '制作已暂停。请先在导演会话查看原因并继续。'
   }
   return null
 }

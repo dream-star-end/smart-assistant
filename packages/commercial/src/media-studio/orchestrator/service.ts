@@ -190,6 +190,26 @@ export function makeOrchestratorApi(
           )
         }
         if (p.reason === 'provider_failure') {
+          // A stale tab cannot resume a pooled step into an offline provider or
+          // silently move a subscription request to another paid channel.
+          if (deps) {
+            const pending = await c.query<{ provider: string }>(
+              `SELECT DISTINCT t.provider FROM studio_takes t JOIN studio_projects p ON p.id=t.project_id
+                WHERE t.project_id=$1 AND t.status='failed' AND t.provider IN ('flow-image','flow-video')
+                  AND COALESCE(p.settings->>(CASE WHEN t.provider='flow-image' THEN 'imageProvider'
+                    ELSE 'videoProvider' END),t.provider)=t.provider
+                  AND error_code = ANY($2::text[])
+                  AND (meta->>'providerFailureAcknowledged') IS DISTINCT FROM 'true'`,
+              [projectId, PAUSE_PROVIDER_CODES],
+            )
+            for (const row of pending.rows) {
+              const image = row.provider === 'flow-image'
+              const ready = deps.providers.candidates(image ? 'image' : 'video',
+                image ? 'image.generate' : 'video.from_image', { id: userId })
+              if (!ready.some((p) => p.id === row.provider))
+                throw new HttpError(409, 'STUDIO_FLOW_UNAVAILABLE', 'Flow still offline')
+            }
+          }
           await c.query(
             `UPDATE studio_takes SET meta = meta || '{"providerFailureAcknowledged":true}'::jsonb
               WHERE project_id = $1 AND status = 'failed' AND error_code = ANY($2::text[])`,

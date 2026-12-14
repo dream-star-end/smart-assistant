@@ -322,6 +322,7 @@ export function StudioWorkspace(props: Props) {
       case 'music':
         return (
           <MusicPage
+            onGenerate={providers.creative ? () => openFlow({ tools: { kind: 'music', prompt: '' } }) : undefined}
             auth={auth}
             view={view}
             providers={providers}
@@ -686,6 +687,8 @@ export function StudioWorkspace(props: Props) {
             />
           )}
           <StudioDirector
+            providers={providers}
+            onMusic={() => setPage('music')}
             {...common}
             onLocate={locate}
             references={refs}

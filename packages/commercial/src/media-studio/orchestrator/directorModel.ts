@@ -1,7 +1,7 @@
-// The director model (plan, interpret, visual QA). Default stays grok-build.
-// The id is checked again at run time against the user's model permission.
+// One default for planning, interpretation and visual QA. Explicit project choices win.
+import { DEFAULT_CODEX_ENGINE_MODEL } from '@openclaude/protocol'
 
-export const DIRECTOR_MODEL_DEFAULT = 'grok-build'
+export const DIRECTOR_MODEL_DEFAULT = DEFAULT_CODEX_ENGINE_MODEL
 
 const MODEL_RE = /^[A-Za-z0-9._:-]{1,64}$/
 

@@ -555,6 +555,19 @@ async function assertNoOpenMigrationForUser(uidBig: bigint, pool: V3SupervisorDe
   }
 }
 
+/** Routing only, NOT permission to stop. A skipped/deferred handoff must not
+ * fall through to the one-phase drain, even when a receipt is unavailable.
+ * Keep the pre-existing image fence, and leave unrelated skills-only drift
+ * and symlink-only releases on their existing paths. */
+export function usesGenerationHandoff(
+  deps: V3SupervisorDeps, status: V3ContainerStatus, desired: DesiredRuntime,
+): boolean {
+  if (!deps.imageHandoff || status.state !== "running") return false;
+  if (desired.imageId && status.imageId && status.imageId !== desired.imageId) return true;
+  return !!deps.selfHostId && status.hostId === deps.selfHostId &&
+    computeRuntimeStale(status, deps, desired).stale;
+}
+
 export function foregroundTurnTarget(deps: V3SupervisorDeps, status: V3ContainerStatus): string | undefined {
   const tuple = deps.runtimeTuple;
   if (!deps.localTurnRollout || status.retiring || status.state !== "running"
@@ -898,11 +911,10 @@ export function makeV3EnsureRunning(
             "synthetic_eval_recycle_blocked",
           );
         }
-      } else if (status && deps.imageHandoff && desiredRuntime.imageId && status.imageId
-        && status.imageId !== desiredRuntime.imageId) {
+      } else if (status && deps.imageHandoff && usesGenerationHandoff(deps, status, desiredRuntime)) {
         // Never fall through to the old one-phase stop, even on probe failure.
         recycleStaleImage = false;
-        const pinned = { ...deps, image: desiredRuntime.imageId, runtimeTuple: { ...deps.runtimeTuple } };
+        const pinned = { ...deps, image: desiredRuntime.imageId ?? deps.image, runtimeTuple: { ...deps.runtimeTuple } };
         try {
           if (await deps.imageHandoff.retire(status) === "removed") {
             healthzSelfHeal.clearContainer(status.containerId);
@@ -1214,7 +1226,7 @@ export function makeV3EnsureRunning(
     healthzSelfHeal.recordHealthy(provisioned.containerId, provisioned.dockerContainerId, clock());
     if (handoffDeps) {
       console.info("[v3ensureRunning] image handoff ready", {
-        uid, containerId: provisioned.containerId, image: handoffDeps.image,
+        uid, containerId: provisioned.containerId, image: handoffDeps.image, runtimeRelease: provisioned.runtimeRelease,
       });
     }
 

@@ -2,6 +2,7 @@
  * Container web preview tickets, direct Quick-Tunnel preview, and live cloud browser WS bridge bootstrap.
  */
 import type { V3SupervisorDeps } from "../agent-sandbox/index.js";
+import { pinLocalPreview } from "../dispatch/imageHandoffGate.js";
 import { rootLogger } from "../logging/logger.js";
 import type { AuthoritySigner } from "../ws/authoritySigner.js";
 import {
@@ -28,6 +29,7 @@ export { claimUnavailableLiveBrowserUpgrade };
 
 export function createOptionalDirectContainerPreview(deps: {
   env: NodeJS.ProcessEnv;
+  holdLocalGeneration?: boolean;
   containerPreviewTickets: ContainerPreviewTicketStore | undefined;
   modelAuthoritySigner: AuthoritySigner | undefined;
   containerPreviewBaseUrl: string | undefined;
@@ -44,6 +46,7 @@ export function createOptionalDirectContainerPreview(deps: {
   }
   try {
     const svc = createDirectContainerPreviewService({
+      ...(deps.holdLocalGeneration ? { pinLocalGeneration: pinLocalPreview } : {}),
       signer: deps.modelAuthoritySigner,
       resolveContainerEndpoint: deps.dockerEnsureRunning,
       parentOrigin: deps.containerPreviewBaseUrl,
@@ -86,6 +89,7 @@ export function createPreviewAndLiveBrowserTickets(deps: {
 
 export function createOptionalContainerPreviewBridge(deps: {
   env: NodeJS.ProcessEnv;
+  holdLocalGeneration?: boolean;
   containerPreviewTickets: ContainerPreviewTicketStore | undefined;
   liveBrowserTickets?: LiveBrowserTicketStore | undefined;
   modelAuthoritySigner: AuthoritySigner | undefined;
@@ -99,6 +103,7 @@ export function createOptionalContainerPreviewBridge(deps: {
   if (deps.containerPreviewTickets) {
     try {
       previewBridge = createContainerPreviewBridge({
+        ...(deps.holdLocalGeneration ? { pinLocalGeneration: pinLocalPreview } : {}),
         tickets: deps.containerPreviewTickets,
         signer: deps.modelAuthoritySigner,
         resolveContainerEndpoint: deps.dockerEnsureRunning,
@@ -125,6 +130,7 @@ export function createOptionalContainerPreviewBridge(deps: {
   if (deps.liveBrowserTickets) {
     try {
       liveBrowserBridge = createLiveBrowserBridge({
+        ...(deps.holdLocalGeneration ? { pinLocalGeneration: pinLocalPreview } : {}),
         tickets: deps.liveBrowserTickets,
         signer: deps.modelAuthoritySigner,
         resolveContainerEndpoint: deps.dockerEnsureRunning,

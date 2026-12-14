@@ -2,7 +2,7 @@ import { describePlan } from './creativeContract.js'
 import { creativeInputs, directorQuotes } from './creativeStudio.js'
 // OCV5-591 A2-1b-2 — the interpret task (plan §2.2): the annotated frame (the box / point drawn on
 // it) and the project's shots, lines and system voices go to the director model the user
-// chose (default grok-build). The call is on the user's ledger at that model's price; the answer is
+// chose (default GPT-6.3 Astra). The call is on the user's ledger at that model's price; the answer is
 // stored per request id before use, checked against the whitelist and this project, written onto
 // the annotation, and run straight away only for an autonomous project and a sure instruction.
 
@@ -232,7 +232,8 @@ export async function runInterpret(
       user_id: string
       autonomy: 'max' | 'confirm'
       settings: Record<string, unknown>
-    }>('SELECT user_id::text AS user_id, autonomy, settings FROM studio_projects WHERE id = $1', [
+      brief: string
+    }>('SELECT user_id::text AS user_id, autonomy, settings, brief FROM studio_projects WHERE id = $1', [
       task.projectId,
     ])
   ).rows[0]
@@ -296,6 +297,20 @@ export async function runInterpret(
       ).sha
     }
     signal.throwIfAborted()
+    if (!a.take_id) {
+      const recent = await deps.pool.query<{ question: string; response: string }>(
+        `SELECT left(text, 130) AS question, left(interpretation->>'explanation', 180) AS response
+         FROM studio_annotations
+         WHERE project_id=$1 AND take_id IS NULL AND interpretation IS NOT NULL
+           AND status <> 'rejected' AND created_at < (SELECT created_at FROM studio_annotations WHERE id=$2)
+         ORDER BY created_at DESC LIMIT 3`, [task.projectId, a.id],
+      )
+      ctx.projectNote = JSON.stringify({
+        brief: p.brief?.slice(0, 250),
+        musicSelected: !!p.settings.musicTakeId,
+        prior: recent.rows.reverse(),
+      })
+    }
     const res = await deps.grok({
       userId,
       containerId: null,

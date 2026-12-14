@@ -310,7 +310,7 @@ describe('studio orchestrator engine (OCV5-591 A2-1a)', () => {
     const finalized: unknown[] = []
     for (const streaming of [true, false]) {
       const userId = await user()
-      const project = await new StudioStore(getPool()).createProject(userId, { brief: '红狐短片', targetSec: 6, budgetCredits: 2000 })
+      const project = await new StudioStore(getPool()).createProject(userId, { brief: '红狐短片', targetSec: 6, budgetCredits: 2000, directorModel: 'grok-build' })
       await query("UPDATE studio_projects SET status = 'planning' WHERE id = $1", [project.id])
       const d = await deps(new FakeProvider('img', 'image'))
       await advanceProject(d, project.id)

@@ -475,17 +475,22 @@ async function handleSessionAction(
   id: string,
   body: Body,
   parent: OwnedSession | null,
+  personalCoordination = false,
 ) {
   const target = await owned(io, userId, id)
   if (action === 'peek') {
     const n = limit(url, 5)
     const messages = (await io.peek(userId, id, n)).slice(-n).map(value => {
-      const m = value as { role?: string; text?: string; content?: string; ts?: number } | null
+      const m = value as { role?: string; text?: string; content?: string; ts?: number; coordinationDelivery?: unknown } | null
       const text = m?.text ?? m?.content
+      const delivery = personalCoordination && m?.role === 'user' ? m.coordinationDelivery : undefined
       return {
         role: ['user', 'assistant', 'system'].includes(m?.role ?? '') ? m?.role : 'system',
         text: typeof text === 'string' ? text.slice(0, 240) : '',
         ts: typeof m?.ts === 'number' ? m.ts : undefined,
+        ...(typeof delivery === 'string' &&
+          ['completed', 'failed', 'interrupted', 'not_accepted', 'pending', 'unknown'].includes(delivery)
+          ? { coordinationDelivery: delivery } : {}),
       }
     })
     return { ok: true, sessionId: id, messages }
@@ -495,12 +500,19 @@ async function handleSessionAction(
     const message = field(body, 'message', 64000)
     if (!message) throw new AssistantError(400, 'MESSAGE_REQUIRED')
     const operationId = field(body, 'operationId') ?? randomUUID()
-    return io.operations.run(
+    const receipt = await io.operations.run(
       userId,
       operationId,
       ['send', key(parent), id, message, field(body, 'notifyPolicy')],
       () => io.send(userId, target, message, operationId),
     )
+    // The durable operation tracks injection only. Project after idempotency replay so old
+    // receipts are also safe, without leaving synthetic workers in the active operations set.
+    if (!personalCoordination || receipt.status !== 'completed') return receipt
+    return {
+      ...receipt, status: 'submitted' as const,
+      message: '仅确认已提交，不代表目标回合已执行或完成。请在原会话摘要中核对 coordinationDelivery。',
+    }
   }
   if (action === 'archive') {
     if (isAssistantPrimarySessionId(id)) {
@@ -709,7 +721,7 @@ async function handle(
     const parent = await authorizeAndResolveParent(action, scoped, signed, userId, body, id)
     const result = action === 'list'
       ? await listManagedSessions(scoped, userId, url)
-      : await handleSessionAction(action, scoped, userId, url, id, body, parent)
+      : await handleSessionAction(action, scoped, userId, url, id, body, parent, true)
     return { ...result, sessionCoordination: true }
   }
   const parent = await authorizeAndResolveParent(action, io, signed, userId, body, id)

@@ -24,6 +24,7 @@ import { randomBytes } from "node:crypto";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import {
   ANTIGRAVITY_DEFAULT_STRONG_MODEL,
+  DEFAULT_CODEX_ENGINE_MODEL,
   GROK_VISION_PATH,
   findRouteProviderForModel,
   grokExecutionUpstream,
@@ -80,6 +81,7 @@ export { GROK_VISION_PATH };
 export const GROK_VISION_UPSTREAM = "https://cli-chat-proxy.grok.com/v1/responses";
 /** Product model the vision backend runs on and is billed as. */
 export const GROK_VISION_MODEL = "grok-build";
+export const STUDIO_CODEX_DIRECTOR = DEFAULT_CODEX_ENGINE_MODEL;
 /**
  * Flagship Antigravity vision models allowed as director/vision models (both explicit selection
  * and primary automatic failover when `grok-build` is unavailable, prioritized before static-key
@@ -181,6 +183,9 @@ export interface GrokVisionHandlerDeps {
   resolveStaticApiKey?: (providerId: StaticProviderId, userId: bigint) => Promise<string | null>;
   /** Reports whether the provider's API-key pool has any members (disabled/cooling included). */
   apiKeyPoolHasMembers?: (providerId: StaticProviderId) => boolean;
+  /** Studio-only. Never wired into the generic vision HTTP endpoint. */
+  runCodexDirector?: (input: AntigravityDirectorInput) => Promise<AntigravityDirectorResult>;
+  hasCodexDirectorAccount?: (userId: bigint) => Promise<boolean>;
   /** Optional Antigravity director/vision executor (e.g. antigravity-gemini-4-neon). */
   runAntigravityDirector?: (input: AntigravityDirectorInput) => Promise<AntigravityDirectorResult>;
   /** Reports whether at least one selectable Antigravity account/key can serve this model. */
@@ -463,7 +468,24 @@ type FlagshipFallbackDeps = Pick<
   | "apiKeyPoolHasMembers"
   | "runAntigravityDirector"
   | "hasAntigravityDirectorAccount"
+  | "runCodexDirector"
+  | "hasCodexDirectorAccount"
 >;
+
+async function studioCodexTarget(
+  snapshot: ModelCatalogSnapshot, scope: ReturnType<typeof scopeFromAuthz>,
+  userId: bigint, deps: FlagshipFallbackDeps,
+): Promise<AntigravityVisionTarget | null> {
+  if (!deps.runCodexDirector || !deps.hasCodexDirectorAccount) return null;
+  const canonical = STUDIO_CODEX_DIRECTOR;
+  const descriptor = snapshot.resolve(canonical);
+  if (!descriptor || descriptor.engine !== "codex" ||
+      !descriptor.capabilityProfile.supportsVision ||
+      !descriptor.capabilityProfile.reasoning.supported.includes("xhigh") ||
+      !snapshot.canUseModel(scope, canonical) || !snapshot.billingPricingFor(canonical) ||
+      !(await deps.hasCodexDirectorAccount(userId).catch(() => false))) return null;
+  return { canonical, upstreamModel: descriptor.upstreamModelId || canonical };
+}
 
 async function resolveAntigravityVisionCandidate(
   snapshot: ModelCatalogSnapshot,
@@ -597,6 +619,8 @@ export async function listAvailableDirectorModels(
     | "apiKeyPoolHasMembers"
     | "runAntigravityDirector"
     | "hasAntigravityDirectorAccount"
+    | "runCodexDirector"
+    | "hasCodexDirectorAccount"
   >,
   userId: bigint,
 ): Promise<StudioDirectorModelOption[]> {
@@ -614,6 +638,11 @@ export async function listAvailableDirectorModels(
   }
   const out: StudioDirectorModelOption[] = [];
   const seen = new Set<string>();
+  const astra = await studioCodexTarget(snapshot, scope, userId, deps).catch(() => null);
+  if (astra) {
+    seen.add(astra.canonical);
+    out.push({ id: astra.canonical, label: "GPT-6.3 Astra · xhigh" });
+  }
   const userRows = snapshot.listForUser(scope);
   const grokRows = userRows
     .filter((r) => r.engine === "grok")
@@ -841,6 +870,13 @@ async function resolveRunnerModelTarget(input: {
     deps.runAntigravityDirector || deps.staticProviderKeys || deps.resolveStaticApiKey,
   );
 
+  if (canonical === STUDIO_CODEX_DIRECTOR) {
+    if (!snapshot.canUseModel(scope, canonical))
+      throw new GrokRunError(403, "GROK_VISION_NOT_AUTHORIZED", "director model not authorized");
+    const target = await studioCodexTarget(snapshot, scope, userId, deps).catch(() => null);
+    if (!target) throw new GrokRunError(503, "GROK_VISION_MODEL_UNAVAILABLE", "studio director unavailable");
+    return { ...target, staticFallback: null, antigravityTarget: null, prePickedAccountId: undefined };
+  }
   let grokUpstream: string | null = null;
   try {
     const descriptor = snapshot.resolve(canonical);
@@ -1102,7 +1138,7 @@ export function makeGrokRunner(deps: Omit<GrokVisionHandlerDeps, "identityRepo" 
           precheckCredits: precheck.maxCost,
           ...(openTurnDispatchColumns(openTurn) ?? {}),
           ctxJson: {
-            agentId: "vision",
+            agentId: canonical === STUDIO_CODEX_DIRECTOR ? "studio-director" : "vision",
             source: GROK_VISION_JOURNAL_SOURCE,
             billingPricing: serializeBillingPricing(pricing),
             // Nested so settle does not treat these as a bridge_signed stamp.
@@ -1155,8 +1191,10 @@ export function makeGrokRunner(deps: Omit<GrokVisionHandlerDeps, "identityRepo" 
     let usage: GrokVisionUsage;
     let accessToken: Buffer | null = null;
     try {
-      if (antigravityTarget) {
-        const res = await deps.runAntigravityDirector!({
+      if (antigravityTarget || canonical === STUDIO_CODEX_DIRECTOR) {
+        const runDirector = antigravityTarget ? deps.runAntigravityDirector : deps.runCodexDirector;
+        if (!runDirector) throw new GrokRunError(503, "GROK_VISION_MODEL_UNAVAILABLE", "director unavailable");
+        const res = await runDirector({
           userId,
           requestId: billingRequestId,
           canonicalModel: canonical,

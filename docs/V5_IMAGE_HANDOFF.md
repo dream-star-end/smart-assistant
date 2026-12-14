@@ -1,4 +1,4 @@
-# 个人版基础镜像交接（OCV5-1311）
+# 个人版基础镜像与运行包交接（OCV5-1311 / 1330）
 
 ## 用户能感知到什么
 
@@ -7,6 +7,19 @@
 这是**单写者交接**，不是跨镜像迁移任意进程、终端或内存，也不是两个网关同时挂同一份用户数据。若回合、工具、委派或调度持续重叠，交接会延后，不设置强制截止时间。浏览器到 Master 的连接保持只覆盖同一 Master 存活期间的镜像更换；Master 自身切流、断网、终端、预览及其他长 HTTP 连接不在此保证内。仅支持经环境身份校验的本地 selfhost V5，不启用在商业版、桌面、远端或合成评测容器。
 
 ## 运行路径
+
+**先分流再交接。** 只有个人版已启用的本地交接器负责下列更新，不需要打开常规闲置回收。使用原有 leader 调度与聊天桥，不新建任务、强制回收或重放。
+
+| 检查结果 | 动作 |
+| --- | --- |
+| 同镜像、同 boot、运行包变化且 ABI 一致 | 保持单一宿主，继续走 [1302 回合热切](V5_TURN_GENERATIONS.md)；不因 release 标签旧就重建。 |
+| 同镜像、boot 改变，或同 boot 但新旧 ABI 确认不同 | 核对旧 Docker ID、宿主、直接只读挂载、目标包指纹、预热收据和部署状态；通过后才进入下述两阶段交接。 |
+| 镜像变化 | 走原镜像交接。 |
+| 收据撤销或替换、挂载无法核实、旧 ABI 不明且只变更了 release、部署不稳定 | 保持旧端；不降级调用旧版一次性停止。普通闲置 GC 仍按自身策略执行，不承担交接。 |
+
+同镜像发现以标签为线索，实际 ABI 从受信任的 release 根目录下读取，不从用户输入或 Docker 提供的任意路径打开文件。后台在调用 ensure 前先核对在途，不能把长任务变成反复的健康自愈尝试；在事务中复核完整收据与代际。当前 Master 管理的本地网页预览、原生 iframe 和云浏览器会话在使用期间会阻止交接；最后一个连接释放后再尝试。iframe 若首次解析端点失败，只允许浏览器下一次新请求重新解析，不重放已经发出的请求。
+
+**边界**：本地阻挡不能证明另一 Master 仍持有的连接已经排空。不是跨 Master 的长连接迁移、终端进程迁移或后台任务恢复。兼容 ABI 但热加载达到容量上限时，本规则不把容量或瞬时导入失败当作不兼容证明。不得从发布成功推断用户容器已换代。
 
 1. **先验证，不碰用户卷。** 正式部署提交后，在部署锁内用目标镜像 ID、只读 runtime、无网络、无用户挂载启动探针。链接容器入口和回合代码，并实际用 better-sqlite3 做内存查询。成功才原子发布平台目录下的 turn-generations/current.json（imageReady、image、release、bundle、boot、ABI 和代码摘要）。预热失败禁用指针。探针不启动第二个用户网关。
 2. **找安全边界。** 前台 ensure 和 leader 的 60 秒扫描共用用户级 singleflight。关闭普通 idleSweep 时，调度器只做镜像发现，不重新启用常规 GC。Docker 列表只是线索，按用户重新核验 PG 当前行、主机、容器 ID 和标签。若有活跃工作，保持旧端；已连接的浏览器在流结束后还可触发一次延迟复查。扫描按游标轮转，和旧滚动路径共用上限。
@@ -17,5 +30,6 @@
 ## 运行与验证
 
 - 默认随 OC_SELFHOST_TURN_ROLLOUT 启用。单独将 OC_SELFHOST_IMAGE_HANDOFF=0 随正式发布生效可退回原滚动逻辑；不会取消已提交的退休。镜像回退同样走正式发布、验证和单写者交接。
-- 运行 bash scripts/v5-selfhost-turn-rollout.test.sh 验证发布指针。隔离演练使用 bash scripts/v5-selfhost-image-handoff-smoke.sh <旧镜像ID> <新镜像ID> <兼容两者的只读runtime路径>，只使用本地不可变镜像和临时测试库。它证明在途拒绝、旧事务落盘、停止后新端读写及完整性，不代替真实用户端到端证明。
+- 运行 bash scripts/v5-selfhost-turn-rollout.test.sh 验证发布指针。跨镜像隔离演练使用 `bash scripts/v5-selfhost-image-handoff-smoke.sh <旧镜像ID> <新镜像ID> <兼容两者的只读runtime路径>`。同镜像跨 ABI 使用 `bash scripts/v5-selfhost-image-handoff-smoke.sh --runtime <镜像ID> <只读旧包> <只读新包>`，拒绝相同 ABI。只使用本地不可变镜像和临时测试库。它证明在途拒绝、旧事务落盘、停止后新端读写及完整性，不代替真实用户端到端证明。
+- 同镜像上线验收：对账收据、主槽、容器 ID、挂载和容器自身 `/healthz.turnRuntime`。处于 busy 时应保持原容器。换代时须有旧 ID 退休、新 ID 就绪、同用户仅一个 active Docker 写者，且原任务、工具和结算无重复；不把 desktop 记录当作第二个 Docker 写者。
 - 定向测试见 v3StaleRuntimeRoll、v3StaleRuntimeRollPgLock、v3IdleSweep 和 userChatBridge。真实变更验收要记录前后不同的 Docker Image 和容器 ID、同一用户只有一个 active 写者、旧回合唯一终态、双标签页连接和新消息唯一投递，并核对结算。只有指针或 Master 已上线、镜像 ID 未变时，不得报告真实换镜像已完成。
