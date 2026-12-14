@@ -23,6 +23,14 @@ type Proof = { incident: string; slug: string; file: string; db: boolean; cases:
 
 export const MASTER_INCIDENT_PROOFS: readonly Proof[] = [
   {
+    incident: 'INC-20261213-RELEASE-NOTICE-BUSY', slug: 'inc-20261213-release-notice-busy', db: false,
+    file: 'packages/commercial/src/__tests__/releaseNotices.test.ts',
+    cases: [
+      'GET recovers from a real exclusive WAL lock with the same cursor and scope',
+      'GET aborts on disconnect, bounds busy retries, and never hides a broken schema',
+    ],
+  },
+  {
     incident: 'INC-20261031-TURN-LABEL-UNDERCOUNT', slug: 'inc-20261031-turn-label-realpg', db: true,
     file: 'packages/commercial/src/__tests__/openTurnAttribution.integ.test.ts',
     cases: [

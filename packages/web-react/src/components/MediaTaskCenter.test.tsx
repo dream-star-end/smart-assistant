@@ -381,9 +381,13 @@ describe('MediaTaskCenter', () => {
         expect.objectContaining({ method: 'POST' }),
       ),
     )
-    // 请求在飞:按钮禁用、再点不会重复发(M-16)。
-    const inflight = screen.getByRole('button', { name: /取消/ })
-    expect(inflight).toBeDisabled()
+    // fetch 记录调用可能早于 React 提交 pendingPath。POST 仍由 releasePost 挂起，
+    // 等待实际按钮变为禁用再点，不能把请求结束后的状态当作在飞状态。
+    const inflight = await waitFor(() => {
+      const button = screen.getByRole('button', { name: /取消/ })
+      expect(button).toBeDisabled()
+      return button
+    })
     fireEvent.click(inflight)
     const cancelCalls = () =>
       vi
