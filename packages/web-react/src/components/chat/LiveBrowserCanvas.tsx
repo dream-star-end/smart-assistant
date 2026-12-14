@@ -463,16 +463,33 @@ export function LiveBrowserCanvas({
           try {
             return canvasRef.current.toDataURL("image/png");
           } catch {
-            /* fallback to base64 */
+            return null;
           }
         }
+        // Freeze the actual displayed Blob frame; the previous HTTP snapshot may belong to a different page.
+        if (blobFrameUrl) {
+          const frame = imgRef.current;
+          if (!frame?.complete || !frame.naturalWidth || frame.currentSrc !== blobFrameUrl) return null;
+          try {
+            const copy = document.createElement("canvas");
+            copy.width = frame.naturalWidth;
+            copy.height = frame.naturalHeight;
+            const ctx = copy.getContext("2d");
+            if (!ctx) return null;
+            ctx.drawImage(frame, 0, 0);
+            return copy.toDataURL("image/png");
+          } catch {
+            return null;
+          }
+        }
+        if (activeStreamFrame) return null;
         if (imageBase64) {
           return `data:${mimeType};base64,${imageBase64}`;
         }
         return null;
       },
     }),
-    [useCanvasSurface, canvasReady, imageBase64, mimeType, stageRef],
+    [useCanvasSurface, canvasReady, imageBase64, mimeType, stageRef, blobFrameUrl, activeStreamFrame],
   );
 
   const getMediaElement = useCallback((): HTMLElement | null => {
@@ -1017,7 +1034,7 @@ export function LiveBrowserCanvas({
     <div
       ref={stageRef}
       tabIndex={effectiveTakeover ? 0 : -1}
-      className="lb-stage"
+      className="lb-stage relative flex items-center justify-center overflow-hidden"
       data-takeover={effectiveTakeover ? "true" : "false"}
       data-zoom={zoomMode}
       data-testid="live-browser-stage"
@@ -1029,13 +1046,13 @@ export function LiveBrowserCanvas({
       onPointerUp={handlePointerUp}
       onPointerCancel={handlePointerCancel}
     >
-      {busy && <span className="lb-progress-bar" aria-hidden />}
+      {busy && <span className="lb-progress-bar absolute overflow-hidden pointer-events-none" aria-hidden />}
 
       {/* Visually-hidden focusable textarea for native CJK IME & clipboard paste */}
       {effectiveTakeover && (
         <textarea
           ref={imeSinkRef}
-          className="lb-ime-sink"
+          className="lb-ime-sink pointer-events-none"
           data-testid="live-browser-ime-input"
           aria-label="云端浏览器键盘与中文输入捕获"
           autoCapitalize="off"
@@ -1055,11 +1072,11 @@ export function LiveBrowserCanvas({
       {/* Reconnecting or Replaced status ribbon overlay */}
       {connectionStatus === "reconnecting" && (
         <div
-          className="lb-overlay-bar lb-reconnect-bar oc-surface-glass"
+          className="lb-overlay-bar absolute flex flex-wrap items-center justify-between gap-2 lb-reconnect-bar oc-surface-glass"
           role="status"
           data-testid="live-browser-reconnecting-bar"
         >
-          <span className="lb-overlay-bar-body">
+          <span className="lb-overlay-bar-body inline-flex items-center min-w-0">
             <WifiOff size={13} className="shrink-0 text-warning" aria-hidden />
             <Spinner size={12} className="shrink-0 text-warning" />
             <span>实时连接波动，正在自动重连…</span>
@@ -1080,11 +1097,11 @@ export function LiveBrowserCanvas({
 
       {connectionStatus === "replaced" && (
         <div
-          className="lb-overlay-bar lb-reconnect-bar oc-surface-glass"
+          className="lb-overlay-bar absolute flex flex-wrap items-center justify-between gap-2 lb-reconnect-bar oc-surface-glass"
           role="status"
           data-testid="live-browser-replaced-bar"
         >
-          <span className="lb-overlay-bar-body">
+          <span className="lb-overlay-bar-body inline-flex items-center min-w-0">
             <WifiOff size={13} className="shrink-0 text-warning" aria-hidden />
             <span>已在其他标签页接管实时画面</span>
           </span>
@@ -1106,18 +1123,18 @@ export function LiveBrowserCanvas({
       {/* Webpage alert / confirm / prompt dialog overlay */}
       {dialog && (
         <div
-          className="lb-overlay-bar lb-dialog-bar oc-surface-popover"
+          className="lb-overlay-bar absolute flex flex-wrap items-center justify-between gap-2 lb-dialog-bar oc-surface-popover"
           role="alertdialog"
           aria-label={dialogTypeLabel(dialog.type)}
           data-testid="live-browser-dialog-bar"
           onClick={(e) => e.stopPropagation()}
           onPointerDown={(e) => e.stopPropagation()}
         >
-          <div className="lb-dialog-head">
+          <div className="lb-dialog-head flex gap-2">
             <span className="oc-icon-badge oc-icon-badge-warning size-6 rounded-xs" aria-hidden>
               <MessageSquareWarning size={13} />
             </span>
-            <div className="lb-dialog-copy">
+            <div className="lb-dialog-copy flex flex-col gap-0.5 min-w-0 flex-auto">
               <span className="lb-dialog-badge">{dialogTypeLabel(dialog.type)}</span>
               <span className="lb-dialog-msg">{dialog.message}</span>
             </div>
@@ -1129,7 +1146,7 @@ export function LiveBrowserCanvas({
               onChange={(e) => setPromptDraft(e.target.value)}
               placeholder="请输入内容…"
               aria-label="网页弹窗输入"
-              className="lb-dialog-input oc-surface-recessed"
+              className="lb-dialog-input w-full oc-surface-recessed"
               data-testid="live-browser-dialog-input"
               onKeyDown={(e) => {
                 if (e.key === "Enter" && !e.nativeEvent.isComposing) {
@@ -1139,7 +1156,7 @@ export function LiveBrowserCanvas({
               }}
             />
           )}
-          <div className="lb-dialog-actions">
+          <div className="lb-dialog-actions flex items-center gap-1.5">
             {dialog.type !== "alert" && (
               <button
                 type="button"
@@ -1199,14 +1216,14 @@ export function LiveBrowserCanvas({
           {ripple && (
             <span
               key={ripple.id}
-              className="lb-ripple"
+              className="lb-ripple absolute rounded-full pointer-events-none"
               style={{ left: `${ripple.xPct}%`, top: `${ripple.yPct}%` }}
               aria-hidden
             />
           )}
         </div>
       ) : (
-        <div className="lb-stage-placeholder">
+        <div className="lb-stage-placeholder flex flex-col items-center gap-2.5">
           <span className="oc-icon-badge oc-icon-badge-accent size-9 rounded-md" aria-hidden>
             <Spinner size={15} />
           </span>
@@ -1216,7 +1233,7 @@ export function LiveBrowserCanvas({
 
       {/* Watch-mode subtle hover guide pill */}
       {!effectiveTakeover && !lockedByAssistant && !originMismatchLocked && hasVisualFrame && (
-        <div className="lb-watch-guide oc-surface-glass" data-testid="live-browser-watch-guide" aria-hidden>
+        <div className="lb-watch-guide absolute inline-flex items-center gap-1.5 rounded-full whitespace-nowrap pointer-events-none oc-surface-glass" data-testid="live-browser-watch-guide" aria-hidden>
           <Hand size={12} className="shrink-0 text-accent" />
           <span>点击画布开始人工接管</span>
           <span className="lb-watch-guide-narrow">· 建议全屏放大操作</span>

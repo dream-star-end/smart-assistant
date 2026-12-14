@@ -70,7 +70,7 @@ export interface LiveBrowserHandbackEvent {
   handoffId: string;
   agentId?: string;
   autoSent?: boolean;
-  /** False when the user exited takeover without finishing ("退出接管"), true/undefined when completed ("完成并继续"). */
+  /** False when the user exited takeover without finishing ("仅交还"), true/undefined when completed ("交还并继续"). */
   completed?: boolean;
   ts: number;
 }
@@ -162,7 +162,9 @@ export function notifyLiveBrowserHandoffPhase(
 ): void {
   if (!evt.handoffId) return;
   const sessionId = evt.sessionId ?? null;
-  setBoundedMapEntry(liveBrowserHandoffPhases, handbackScopeKey(sessionId, evt.handoffId), {
+  const key = handbackScopeKey(sessionId, evt.handoffId);
+  if (evt.phase === "opening") liveBrowserHandbacks.delete(key);
+  setBoundedMapEntry(liveBrowserHandoffPhases, key, {
     sessionId,
     handoffId: evt.handoffId,
     phase: evt.phase,

@@ -117,7 +117,7 @@ export function AssistantBrowserTakeoverModal({
       mobile="fullscreen"
       title={target?.title || '接管云端浏览器'}
       description={
-        target?.reason || '完成登录或验证后，点击「完成并继续」即可交还助理继续执行。'
+        target?.reason || '完成登录或验证后，点击「交还并继续」即可交还助理继续执行。'
       }
       bodyClassName="flex min-h-0 flex-1 flex-col overflow-y-auto p-0"
     >

@@ -323,15 +323,41 @@ describe("v2 interactive components", () => {
     });
     expect(screen.getByRole("status")).toHaveTextContent("正在为你打开实时浏览器");
 
-    // Secondary CTA must only auto-send transparent user-visible copy, never unshown continue_prompt.
+    // Do not continue during opening, even when there is no registered lease handler.
     fireEvent.click(screen.getByTestId("iui-browser-handoff-continue"));
-    expect(sendUserText).toHaveBeenCalledWith("我已完成 github.com 的浏览器操作，请继续。");
+    expect(sendUserText).not.toHaveBeenCalled();
     expect(screen.getByTestId("iui-browser-handoff-continue")).toBeDisabled();
 
     cleanup();
     render(<IuiBlock readOnly code={j({ type: "browser_handoff", url: "https://github.com/login" })} />);
     expect(screen.getByTestId("iui-browser-handoff-open")).toBeDisabled();
     expect(screen.getByTestId("iui-browser-handoff-continue")).toBeDisabled();
+  });
+
+  it("does not mark a declined send or release-only as completed, clears previous completion on reopen", async () => {
+    const { notifyLiveBrowserHandback } = await import("../../lib/chat/inspectorState");
+    const sendUserText = vi.fn().mockResolvedValue(false);
+    render(
+      <ArtifactInspectContext.Provider value={{ openLiveBrowser: vi.fn() }}>
+        <ChatInteractionContext.Provider value={{ sendUserText, sessionId: "release-only" }}>
+          <IuiBlock code={j({ type: "browser_handoff", decisionId: "retry", url: "https://github.com/login?code=private", continue_prompt: "hidden" })} />
+        </ChatInteractionContext.Provider>
+      </ArtifactInspectContext.Provider>,
+    );
+    const button = screen.getByTestId("iui-browser-handoff-continue");
+    await act(async () => { fireEvent.click(button); });
+    expect(sendUserText).toHaveBeenCalledWith("我已完成 github.com 的浏览器操作，请继续。");
+    expect(button).toBeEnabled();
+    expect(screen.getByTestId("iui-browser-handoff")).not.toHaveTextContent("private");
+    const key = { sessionId: "release-only", handoffId: "retry" };
+    act(() => notifyLiveBrowserHandback({ ...key, autoSent: false, completed: false }));
+    expect(screen.queryByTestId("iui-browser-handoff-completed")).toBeNull();
+    expect(screen.getByRole("status")).toHaveTextContent("未通知助手继续");
+    act(() => notifyLiveBrowserHandback({ ...key, autoSent: true }));
+    expect(button).toBeDisabled();
+    fireEvent.click(screen.getByTestId("iui-browser-handoff-open"));
+    expect(screen.queryByTestId("iui-browser-handoff-completed")).toBeNull();
+    expect(button).toBeDisabled();
   });
 
   it("BrowserHandoffBlock updates ONLY the matching sessionId + handoffId card without affecting sibling same-origin cards", async () => {
@@ -459,7 +485,7 @@ describe("v2 interactive components", () => {
       notifyLiveBrowserHandoffPhase({ sessionId: "sess-phase", handoffId: "handoff-phase-1", phase: "active" });
     });
     expect(screen.getByRole("status")).toHaveTextContent(
-      "实时浏览器已就绪，请完成操作后点击下方「我已完成，继续任务」或浏览器顶栏「完成并继续」。",
+      "实时浏览器已就绪，完成操作后可在此处或浏览器顶栏点击「交还并继续」。",
     );
 
     // error phase
@@ -472,7 +498,7 @@ describe("v2 interactive components", () => {
       });
     });
     expect(screen.getByRole("status")).toHaveTextContent("云端浏览器连接超时");
-    expect(screen.getByRole("status")).toHaveTextContent("请重新点击上方按钮重试");
+    expect(screen.getByRole("status")).toHaveTextContent("请在浏览器中核对状态后重试");
   });
 
   it("BrowserHandoffBlock awaits handback handler release before continuing, avoids duplicate sendUserText, and falls back when unhandled", async () => {

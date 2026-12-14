@@ -59,8 +59,8 @@ function Window({ item, steps, index }: { item: BrowserTurnStep; steps: readonly
   const title = step.title || page.title;
   return (
     <div className="oc-surface-card mx-4 overflow-hidden rounded-lg" data-testid="browser-window">
-      <div className="lb-window-chrome">
-        <span aria-hidden className="lb-chrome-dots">
+      <div className="lb-window-chrome flex items-center gap-2">
+        <span aria-hidden className="lb-chrome-dots inline-flex items-center shrink-0">
           <span />
           <span />
           <span />
@@ -153,7 +153,7 @@ function LogRow({
         onClick={onPick}
         className="flex min-w-0 flex-1 items-center gap-3 text-left outline-none after:absolute after:inset-0 after:rounded-md focus-visible:after:ring-2 focus-visible:after:ring-ring"
       >
-        <span aria-hidden className="lb-step-badge" data-state={badgeState}>
+        <span aria-hidden className="lb-step-badge inline-flex items-center justify-center shrink-0 rounded-full tabular-nums" data-state={badgeState}>
           {n}
         </span>
         <span className="min-w-0 flex-1">
@@ -239,7 +239,7 @@ function TurnBrowser({
                 <Globe size={11} />
               </span>
               操作记录
-              <span className="lb-seg-count">{steps.length}</span>
+              <span className="lb-seg-count inline-flex items-center justify-center rounded-full tabular-nums">{steps.length}</span>
             </h3>
             <ol className="-mx-2 space-y-1">
               {steps.map((s, i) => (
@@ -282,6 +282,8 @@ export function BrowserView({
   index,
   running,
   liveRunning,
+  paneHidden,
+  suggestedUrl,
   focusId,
   onSelectTurn,
   onOpenStep,
@@ -296,6 +298,8 @@ export function BrowserView({
   running: boolean;
   /** 当前是否有正在执行中的浏览器工具步，用于实时浏览器接管仲裁。 */
   liveRunning?: boolean;
+  paneHidden?: boolean;
+  suggestedUrl?: string;
   /** 从卡片点进来时要看的那一步(消息 id)。 */
   focusId: string | null;
   onSelectTurn: (index: number) => void;
@@ -372,18 +376,18 @@ export function BrowserView({
   return (
     <div className="min-h-0 flex-1 overflow-y-auto" data-testid="browser-view">
       {liveEnabled && canBrowseTurns && (
-        <div className="lb-mode-bar" data-testid="browser-mode-switcher">
-          <div className="lb-segmented oc-surface-recessed" role="tablist" aria-label="浏览器视图模式">
+        <div className="lb-mode-bar flex items-center justify-between gap-2" data-testid="browser-mode-switcher">
+          <div className="lb-segmented inline-flex items-center oc-surface-recessed" role="tablist" aria-label="浏览器视图模式">
             <button
               type="button"
               role="tab"
               aria-selected={effectiveMode === "live"}
               data-active={effectiveMode === "live" ? "true" : "false"}
-              className="lb-seg-btn oc-btn-tactile"
+              className="lb-seg-btn inline-flex items-center gap-1.5 whitespace-nowrap oc-btn-tactile"
               data-testid="browser-mode-live"
               onClick={() => setMode("live")}
             >
-              {liveActive && <span className="lb-live-dot" aria-hidden />}
+              {liveActive && <span className="lb-live-dot rounded-full shrink-0" aria-hidden />}
               实时视口
             </button>
             <button
@@ -391,7 +395,7 @@ export function BrowserView({
               role="tab"
               aria-selected={effectiveMode === "steps"}
               data-active={effectiveMode === "steps" ? "true" : "false"}
-              className="lb-seg-btn oc-btn-tactile"
+              className="lb-seg-btn inline-flex items-center gap-1.5 whitespace-nowrap oc-btn-tactile"
               data-testid="browser-mode-steps"
               title={
                 stepCount === 0 && totalSessionSteps > 0
@@ -401,7 +405,7 @@ export function BrowserView({
               onClick={handleSwitchToSteps}
             >
               步骤记录
-              {badgeStepCount > 0 && <span className="lb-seg-count">{badgeStepCount}</span>}
+              {badgeStepCount > 0 && <span className="lb-seg-count inline-flex items-center justify-center rounded-full tabular-nums">{badgeStepCount}</span>}
             </button>
           </div>
         </div>
@@ -442,7 +446,8 @@ export function BrowserView({
               agentId={liveBrowserAgentId}
               auth={liveBrowserAuth}
               running={liveRunning ?? running}
-              hidden={effectiveMode !== "live"}
+              suggestedUrl={suggestedUrl}
+              hidden={Boolean(paneHidden) || effectiveMode !== "live"}
               handoffRequest={liveHandoff}
               onHandoffSettled={onHandoffSettled}
               onHandBackToComposer={onAnnotateToComposer}

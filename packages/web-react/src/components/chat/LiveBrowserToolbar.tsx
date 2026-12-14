@@ -7,12 +7,14 @@
 import {
   ArrowLeft,
   ArrowRight,
+  ArrowUpRight,
   Camera,
   Check,
   Copy,
   CornerDownLeft,
   Globe,
   Hand,
+  Link2,
   Lock,
   Maximize2,
   Minimize2,
@@ -21,6 +23,9 @@ import {
   RotateCw,
   Send,
   ShieldAlert,
+  Sparkles,
+  Square,
+  Target,
   X,
 } from "lucide-react";
 import { type FormEvent, type RefObject, useEffect, useRef, useState } from "react";
@@ -30,6 +35,7 @@ import type {
   LiveBrowserStreamStats,
 } from "../../lib/liveBrowserStreamClient";
 import { Popover, PopoverContent, PopoverTrigger, Spinner } from "../ui";
+import { isBrowserInstruction } from "./browserIntent";
 import type { LiveBrowserZoomMode } from "./LiveBrowserCanvas";
 
 const QUICK_PRESETS = [
@@ -50,7 +56,7 @@ const QUICK_KEYS = [
 export function LiveBrowserLoadingView() {
   return (
     <div className="lb-root" data-testid="live-browser-loading">
-      <div className="lb-idle-surface oc-surface-card">
+      <div className="lb-idle-surface relative flex flex-col items-center text-center gap-2.5 overflow-hidden oc-surface-card">
         <span className="lb-idle-icon oc-icon-badge oc-icon-badge-accent" aria-hidden>
           <Spinner size={18} />
         </span>
@@ -71,7 +77,7 @@ export function LiveBrowserUnavailableView({
   const customReason = reason && reason !== "unavailable" ? reason : null;
   return (
     <div className="lb-root" data-testid="live-browser-unavailable">
-      <div className="lb-idle-surface oc-surface-card" data-tone="warning">
+      <div className="lb-idle-surface relative flex flex-col items-center text-center gap-2.5 overflow-hidden oc-surface-card" data-tone="warning">
         <span className="lb-idle-icon oc-icon-badge oc-icon-badge-warning" aria-hidden>
           <ShieldAlert size={18} />
         </span>
@@ -83,7 +89,7 @@ export function LiveBrowserUnavailableView({
         </p>
         <button
           type="button"
-          className="lb-preset-chip oc-btn-tactile oc-btn-secondary-craft"
+          className="lb-preset-chip inline-flex items-center rounded-full oc-btn-tactile oc-btn-secondary-craft"
           data-testid="live-browser-retry-available"
           onClick={onRetry}
         >
@@ -104,7 +110,7 @@ export function LiveBrowserConnectErrorView({
 }) {
   return (
     <div className="lb-root" data-testid="live-browser-connect-error">
-      <div className="lb-idle-surface oc-surface-card" data-tone="warning">
+      <div className="lb-idle-surface relative flex flex-col items-center text-center gap-2.5 overflow-hidden oc-surface-card" data-tone="warning">
         <span className="lb-idle-icon oc-icon-badge oc-icon-badge-danger" aria-hidden>
           <ShieldAlert size={18} />
         </span>
@@ -112,7 +118,7 @@ export function LiveBrowserConnectErrorView({
         <p className="lb-idle-desc">{error}</p>
         <button
           type="button"
-          className="lb-preset-chip oc-btn-tactile oc-btn-secondary-craft"
+          className="lb-preset-chip inline-flex items-center rounded-full oc-btn-tactile oc-btn-secondary-craft"
           data-testid="live-browser-connect-retry"
           onClick={onRetry}
         >
@@ -136,25 +142,59 @@ export function LiveBrowserErrorBanner({
   onDismiss: () => void;
 }) {
   return (
-    <div className="lb-error-banner oc-callout oc-callout-danger" role="alert" data-testid="live-browser-error">
+    <div className="lb-error-banner flex items-center justify-between gap-2 oc-callout oc-callout-danger" role="alert" data-testid="live-browser-error">
       <span>{error}</span>
-      <div className="lb-error-actions">
+      <div className="lb-error-actions inline-flex items-center gap-1.5 shrink-0">
         {retryable && onRetry && (
           <button
             type="button"
-            className="lb-error-retry oc-btn-tactile oc-btn-secondary-craft"
+            className="lb-error-retry whitespace-nowrap oc-btn-tactile oc-btn-secondary-craft"
             data-testid="live-browser-error-retry"
             onClick={onRetry}
           >
             立即重试
           </button>
         )}
-        <button type="button" className="lb-error-close" aria-label="关闭提示" onClick={onDismiss}>
+        <button type="button" className="lb-error-close inline-flex items-center justify-center shrink-0" aria-label="关闭提示" onClick={onDismiss}>
           <X size={13} />
         </button>
       </div>
     </div>
   );
+}
+
+function extractSuggestedHost(rawUrl?: string): string | null {
+  const trimmed = rawUrl?.trim();
+  if (!trimmed) return null;
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return null;
+    return parsed.host || null;
+  } catch {
+    if (!trimmed.includes(":") && /^[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}(\/|$)/.test(trimmed)) {
+      try {
+        return new URL(`https://${trimmed}`).host || null;
+      } catch {
+        return null;
+      }
+    }
+    return null;
+  }
+}
+
+export interface LiveBrowserIdleViewProps {
+  error: string | null;
+  errorRetryable?: boolean;
+  launchUrl: string;
+  busy: boolean;
+  lockedByAssistant: boolean;
+  suggestedUrl?: string;
+  onLaunchUrlChange: (url: string) => void;
+  onLaunchSubmit: (e: FormEvent) => void;
+  onSelectPreset: (url: string) => void;
+  onAskAgent?: (url: string) => void;
+  onRetry: () => void;
+  onDismissError: () => void;
 }
 
 export function LiveBrowserIdleView({
@@ -163,23 +203,20 @@ export function LiveBrowserIdleView({
   launchUrl,
   busy,
   lockedByAssistant,
+  suggestedUrl,
   onLaunchUrlChange,
   onLaunchSubmit,
   onSelectPreset,
+  onAskAgent,
   onRetry,
   onDismissError,
-}: {
-  error: string | null;
-  errorRetryable?: boolean;
-  launchUrl: string;
-  busy: boolean;
-  lockedByAssistant: boolean;
-  onLaunchUrlChange: (url: string) => void;
-  onLaunchSubmit: (e: FormEvent) => void;
-  onSelectPreset: (url: string) => void;
-  onRetry: () => void;
-  onDismissError: () => void;
-}) {
+}: LiveBrowserIdleViewProps) {
+  const trimmedSuggestedUrl = suggestedUrl?.trim() ?? "";
+  const suggestedHost = extractSuggestedHost(trimmedSuggestedUrl);
+  const askAgentTargetUrl = launchUrl.trim() || trimmedSuggestedUrl;
+  const isInstruction = Boolean(onAskAgent && isBrowserInstruction(launchUrl));
+  const askAgentHost = isInstruction ? null : extractSuggestedHost(askAgentTargetUrl);
+
   return (
     <div className="lb-root" data-testid="live-browser-idle">
       {error && (
@@ -190,47 +227,106 @@ export function LiveBrowserIdleView({
           onDismiss={onDismissError}
         />
       )}
-      <div className="lb-idle-surface oc-surface-card">
+      <div className="lb-idle-surface relative flex flex-col items-center text-center gap-2.5 overflow-hidden oc-surface-card">
         <span className="lb-idle-icon oc-icon-badge oc-icon-badge-accent" aria-hidden>
           <Globe size={18} />
         </span>
         <h3 className="lb-idle-title">云端实时浏览器</h3>
         <p className="lb-idle-desc">
-          助手操作网页时会自动同步实时画面；你也可以现在启动，直接登录学术库或处理验证，页面状态与助手共享。
+          常规查资料可直接交给助手自动操作；需要登录、核验或手动处理时，也可以直接打开网页与助手共享状态。
         </p>
-        <form className="lb-launch-form" onSubmit={onLaunchSubmit}>
+
+        {suggestedHost && trimmedSuggestedUrl && (
+          <div className="lb-suggested-card flex items-center justify-between gap-2 w-full min-w-0" data-testid="live-browser-suggested-url">
+            <div className="lb-suggested-meta flex items-center min-w-0 flex-auto text-left">
+              <span className="lb-suggested-label inline-flex items-center gap-1 shrink-0 rounded-full whitespace-nowrap">
+                <Link2 size={11} aria-hidden />
+                本轮链接
+              </span>
+              <span className="lb-suggested-host min-w-0 truncate font-mono" title={trimmedSuggestedUrl}>
+                {suggestedHost}
+              </span>
+            </div>
+            <button
+              type="button"
+              disabled={busy || lockedByAssistant}
+              className="lb-suggested-open inline-flex items-center justify-center gap-1 shrink-0 whitespace-nowrap oc-btn-tactile oc-btn-secondary-craft"
+              data-testid="live-browser-suggested-open"
+              title={`直接打开 ${trimmedSuggestedUrl}`}
+              onClick={() => onSelectPreset(trimmedSuggestedUrl)}
+            >
+              直接打开
+              <ArrowUpRight size={12} aria-hidden />
+            </button>
+          </div>
+        )}
+
+        {onAskAgent && (
+          <button
+            type="button"
+            disabled={busy || lockedByAssistant}
+            className="lb-ask-agent-btn inline-flex items-center justify-center w-full min-w-0 oc-btn-tactile oc-btn-accent-craft"
+            data-testid="live-browser-ask-agent-btn"
+            title={
+              askAgentTargetUrl
+                ? isInstruction ? "让助手使用云端浏览器处理这项任务" : "让助手打开并处理该网址"
+                : "让助手直接使用云端浏览器处理当前任务"
+            }
+            onClick={() => onAskAgent(askAgentTargetUrl)}
+          >
+            <Sparkles size={14} className="shrink-0" aria-hidden />
+            <span className="lb-ask-agent-text min-w-0 truncate">
+              {askAgentHost ? `交给助手打开 ${askAgentHost}` : isInstruction ? "交给助手处理" : askAgentTargetUrl ? "交给助手打开" : "交给助手浏览"}
+            </span>
+          </button>
+        )}
+
+        <form className="lb-launch-form flex items-center w-full" onSubmit={(e) => {
+          if (!isInstruction) return onLaunchSubmit(e);
+          e.preventDefault();
+          if (!busy && !lockedByAssistant) onAskAgent?.(launchUrl);
+        }}>
           <input
             type="text"
             value={launchUrl}
             disabled={lockedByAssistant}
             onChange={(e) => onLaunchUrlChange(e.target.value)}
-            placeholder="输入网址，例如 https://arxiv.org"
-            aria-label="启动网址"
-            className="lb-launch-input oc-surface-recessed"
+            placeholder={onAskAgent ? "输入网址，或直接说想查什么" : "输入网址，例如 https://arxiv.org"}
+            aria-label={onAskAgent ? "网址或浏览任务" : "启动网址"}
+            autoComplete="off"
+            onKeyDown={(e) => { if (e.key === "Enter" && e.nativeEvent.isComposing) e.preventDefault(); }}
+            className="lb-launch-input flex-auto min-w-0 font-mono oc-surface-recessed"
             data-testid="live-browser-launch-input"
           />
-          <button
+          {!isInstruction && <button
             type="submit"
-            disabled={busy || lockedByAssistant}
-            className="lb-launch-btn oc-btn-tactile oc-btn-primary-craft"
+            disabled={busy || lockedByAssistant || !launchUrl.trim()}
+            className={
+              onAskAgent
+                ? "lb-launch-btn inline-flex items-center justify-center gap-1.5 shrink-0 whitespace-nowrap lb-launch-btn-secondary oc-btn-tactile oc-btn-secondary-craft"
+                : "lb-launch-btn inline-flex items-center justify-center gap-1.5 shrink-0 whitespace-nowrap oc-btn-tactile oc-btn-primary-craft"
+            }
             data-testid="live-browser-launch-btn"
           >
             {busy ? <Spinner size={13} /> : <Globe size={13} />}
             启动
-          </button>
+          </button>}
         </form>
-        <div className="lb-presets" aria-label="快捷入口">
-          {QUICK_PRESETS.map((preset) => (
-            <button
-              key={preset.url}
-              type="button"
-              disabled={busy || lockedByAssistant}
-              className="lb-preset-chip oc-btn-tactile oc-btn-secondary-craft"
-              onClick={() => onSelectPreset(preset.url)}
-            >
-              {preset.label}
-            </button>
-          ))}
+        <div className="lb-presets-section flex flex-col items-center w-full">
+          <span className="lb-presets-label">常用直达</span>
+          <div className="lb-presets flex flex-wrap justify-center" aria-label="快捷入口">
+            {QUICK_PRESETS.map((preset) => (
+              <button
+                key={preset.url}
+                type="button"
+                disabled={busy || lockedByAssistant}
+                className="lb-preset-chip inline-flex items-center rounded-full oc-btn-tactile oc-btn-secondary-craft"
+                onClick={() => onSelectPreset(preset.url)}
+              >
+                {preset.label}
+              </button>
+            ))}
+          </div>
         </div>
       </div>
     </div>
@@ -252,13 +348,13 @@ export function LiveBrowserTakeoverDock({
 }) {
   const composingRef = useRef(false);
   return (
-    <div className="lb-takeover-dock" data-testid="live-browser-takeover-dock">
+    <div className="lb-takeover-dock flex flex-col gap-2" data-testid="live-browser-takeover-dock">
       <form
-        className="lb-type-form"
+        className="lb-type-form flex items-center gap-1.5"
         onSubmit={(e) => {
           e.preventDefault();
-          if (composingRef.current) return;
-          onSendText(true);
+          if (composingRef.current || busy || !typeDraft) return;
+          onSendText(false);
         }}
       >
         <input
@@ -276,49 +372,55 @@ export function LiveBrowserTakeoverDock({
               e.preventDefault();
             }
           }}
-          placeholder="输入文字或验证码发送到页面焦点（也可直接点击画面打字/粘贴）…"
-          aria-label="向云端浏览器输入文字"
-          className="lb-type-input oc-surface-recessed"
+          placeholder="仅普通文本：输入到页面焦点（Enter 不提交网页，敏感内容请直接点画面）"
+          aria-label="向云端浏览器输入普通文本"
+          className="lb-type-input flex-auto min-w-0 oc-surface-recessed"
           data-testid="live-browser-type-input"
         />
         <button
-          type="button"
+          type="submit"
           disabled={busy || !typeDraft}
-          className="lb-type-btn oc-btn-tactile oc-btn-secondary-craft"
+          className="lb-type-btn inline-flex items-center justify-center gap-1 shrink-0 whitespace-nowrap oc-btn-tactile oc-btn-primary-craft"
+          data-primary="true"
+          title="输入普通文本到页面焦点（不按回车提交网页）"
           data-testid="live-browser-type-send"
-          onClick={() => onSendText(false)}
         >
           <Send size={12} />
           输入
         </button>
         <button
-          type="submit"
+          type="button"
           disabled={busy || !typeDraft}
-          className="lb-type-btn oc-btn-tactile oc-btn-primary-craft"
-          data-primary="true"
-          title="输入并按回车"
+          className="lb-type-btn inline-flex items-center justify-center gap-1 shrink-0 whitespace-nowrap oc-btn-tactile oc-btn-secondary-craft"
+          title="输入并按回车提交网页"
           aria-label="输入并按回车"
           data-testid="live-browser-type-submit"
+          onClick={() => onSendText(true)}
         >
           <CornerDownLeft size={12} />
         </button>
       </form>
-      <div className="lb-keys-row" aria-label="快捷按键">
-        {QUICK_KEYS.map((item) => (
-          <button
-            key={item.key}
-            type="button"
-            disabled={busy}
-            className="lb-key-chip oc-kbd oc-btn-tactile"
-            onClick={() => onPressQuickKey(item.key)}
-          >
-            {item.label}
-          </button>
-        ))}
+      <div className="lb-dock-footer flex items-center justify-between flex-wrap min-w-0">
+        <div className="lb-keys-row flex items-center gap-1.5 min-w-0 max-w-full" aria-label="快捷按键">
+          {QUICK_KEYS.map((item) => (
+            <button
+              key={item.key}
+              type="button"
+              disabled={busy}
+              className="lb-key-chip shrink-0 oc-kbd oc-btn-tactile"
+              onClick={() => onPressQuickKey(item.key)}
+            >
+              {item.label}
+            </button>
+          ))}
+        </div>
+        <span className="lb-type-hint whitespace-nowrap">仅普通文本 · Enter 不提交网页</span>
       </div>
     </div>
   );
 }
+
+export type LiveBrowserControlPhase = "acquiring" | "releasing" | "uncertain" | "syncing";
 
 export interface LiveBrowserToolbarProps {
   url?: string;
@@ -331,6 +433,8 @@ export interface LiveBrowserToolbarProps {
   onAddressEditingChange: (editing: boolean) => void;
   onAddressSubmit: (e: FormEvent) => void;
   effectiveTakeover: boolean;
+  controlPhase?: LiveBrowserControlPhase;
+  syncingFrame?: boolean;
   takeoverLeaseMode?: "none" | "exclusive" | "compat";
   lockedByAssistant: boolean;
   running: boolean;
@@ -357,6 +461,7 @@ export interface LiveBrowserToolbarProps {
   onPauseAndTakeover: () => void;
   onHandBackAndContinue: () => void;
   onHandBackOnly: () => void;
+  onPoint?: () => void;
   onToggleExpand: () => void;
   onCloseBrowser: () => void;
   onCopyUrl: () => void | Promise<boolean | void>;
@@ -387,6 +492,8 @@ export function LiveBrowserToolbar({
   onAddressEditingChange,
   onAddressSubmit,
   effectiveTakeover,
+  controlPhase,
+  syncingFrame = false,
   takeoverLeaseMode = "none",
   lockedByAssistant,
   running,
@@ -413,6 +520,7 @@ export function LiveBrowserToolbar({
   onPauseAndTakeover,
   onHandBackAndContinue,
   onHandBackOnly,
+  onPoint,
   onToggleExpand,
   onCloseBrowser,
   onCopyUrl,
@@ -422,6 +530,14 @@ export function LiveBrowserToolbar({
   const [urlCopied, setUrlCopied] = useState(false);
   const copiedTimerRef = useRef<number | null>(null);
 
+  const hasControlPhase = Boolean(controlPhase);
+  const showTakeover = effectiveTakeover && !hasControlPhase;
+  const writeLocked = lockedByAssistant || !effectiveTakeover || hasControlPhase || syncingFrame;
+
+  useEffect(() => {
+    if (writeLocked) setClosePopoverOpen(false);
+  }, [writeLocked]);
+
   useEffect(() => {
     return () => {
       if (copiedTimerRef.current !== null) window.clearTimeout(copiedTimerRef.current);
@@ -429,14 +545,17 @@ export function LiveBrowserToolbar({
   }, []);
 
   const isHttps = (url ?? "").startsWith("https://");
-  const writeLocked = lockedByAssistant || !effectiveTakeover;
-  const writeDisabledTitle = lockedByAssistant
-    ? running
-      ? "助手执行中，暂不可操作"
-      : "助手正在执行浏览器步骤，稍候即可接管"
-    : !effectiveTakeover
-      ? "观看模式下只读，请先点击「接管」"
-      : null;
+  const writeDisabledTitle = (() => {
+    if (controlPhase === "acquiring") return "正在申请控制权，当前只读";
+    if (controlPhase === "releasing") return "正在交还控制权，当前只读";
+    if (controlPhase === "uncertain") return "控制权状态待核对，请先点击「重新核对」";
+    if (controlPhase === "syncing" || syncingFrame) return "正在同步浏览器状态，当前只读";
+    if (lockedByAssistant) {
+      return running ? "助手执行中，暂不可操作" : "助手正在执行浏览器步骤，稍候即可接管";
+    }
+    if (!effectiveTakeover) return "观看模式下只读，请先点击「接管」";
+    return null;
+  })();
   const isReconnecting = connectionStatus === "reconnecting";
   const isReplaced = connectionStatus === "replaced";
   const isDisconnected = isReconnecting || isReplaced || hasConnectionError;
@@ -445,17 +564,25 @@ export function LiveBrowserToolbar({
     ? isReconnecting || isReplaced
       ? "reconnecting"
       : "error"
-    : lockedByAssistant
-      ? "busy"
-      : effectiveTakeover
-        ? "takeover"
-        : "live";
+    : controlPhase === "uncertain"
+      ? "uncertain"
+      : hasControlPhase
+        ? "busy"
+        : lockedByAssistant
+          ? "busy"
+          : showTakeover
+            ? "takeover"
+            : "live";
 
   const telemetryText = (() => {
     if (isReplaced) return "已被替换";
     if (isReconnecting) return "重连中";
     if (hasConnectionError) return "连接异常";
-    if (effectiveTakeover) return "已接管";
+    if (controlPhase === "uncertain") return "待核对";
+    if (controlPhase === "acquiring") return "接管中";
+    if (controlPhase === "releasing") return "交还中";
+    if (controlPhase === "syncing") return "同步中";
+    if (showTakeover) return "已接管";
     return "实时同步中";
   })();
 
@@ -463,6 +590,10 @@ export function LiveBrowserToolbar({
     if (isReplaced) return "当前浏览器画面已在其他标签页接管";
     if (isReconnecting) return "实时连接中断，正在自动重连";
     if (hasConnectionError) return "云端浏览器连接异常，请稍候或点击重试";
+    if (controlPhase === "uncertain") return "控制权状态未确认，当前只读；请点击「重新核对」";
+    if (controlPhase === "acquiring") return "正在向云端浏览器申请控制权";
+    if (controlPhase === "releasing") return "正在将控制权交还给助手";
+    if (controlPhase === "syncing") return "正在同步浏览器控制权与页面状态";
     if (connectionStatus === "connected" && streamStats.mode === "ws") {
       const parts = ["实时流"];
       if (streamStats.fps > 0) parts.push(`${streamStats.fps} fps`);
@@ -488,9 +619,9 @@ export function LiveBrowserToolbar({
   return (
     <>
       {/* Unified Clarvy Atelier Browser Chrome */}
-      <div className="lb-toolbar" data-expanded={expanded ? "true" : "false"}>
+      <div className="lb-toolbar flex items-center" data-expanded={expanded ? "true" : "false"}>
         {expanded && (
-          <span className="lb-chrome-dots" aria-hidden>
+          <span className="lb-chrome-dots inline-flex items-center shrink-0" aria-hidden>
             <span />
             <span />
             <span />
@@ -544,8 +675,17 @@ export function LiveBrowserToolbar({
           )}
         </div>
 
-        <form className="lb-address-form oc-surface-recessed" onSubmit={onAddressSubmit}>
-          <span className="lb-address-icon" data-secure={isHttps ? "true" : "false"} aria-hidden>
+        <form
+          className="lb-address-form flex items-center gap-1.5 rounded-full oc-surface-recessed"
+          onSubmit={(e) => {
+            if (writeLocked) {
+              e.preventDefault();
+              return;
+            }
+            onAddressSubmit(e);
+          }}
+        >
+          <span className="lb-address-icon inline-flex items-center justify-center shrink-0" data-secure={isHttps ? "true" : "false"} aria-hidden>
             {isHttps ? <Lock size={11} /> : <Globe size={11} />}
           </span>
           <input
@@ -557,16 +697,18 @@ export function LiveBrowserToolbar({
               if (!writeLocked) onAddressEditingChange(true);
             }}
             onBlur={() => onAddressEditingChange(false)}
-            onChange={(e) => onAddressDraftChange(e.target.value)}
+            onChange={(e) => {
+              if (!writeLocked) onAddressDraftChange(e.target.value);
+            }}
             placeholder="输入网址并回车…"
             aria-label="浏览器地址栏"
-            className="lb-address-input"
+            className="lb-address-input flex-auto min-w-0 font-mono"
             data-testid="live-browser-address"
           />
           {url && (
             <button
               type="button"
-              className="lb-address-copy"
+              className="lb-address-copy inline-flex items-center justify-center rounded-full shrink-0"
               aria-label="复制当前网址"
               title="复制当前网址"
               data-testid="live-browser-copy-url"
@@ -577,8 +719,44 @@ export function LiveBrowserToolbar({
           )}
         </form>
 
-        <div className="lb-toolbar-actions">
-          {effectiveTakeover ? (
+        <div className="lb-toolbar-actions inline-flex items-center shrink-0">
+          {hasControlPhase ? (
+            controlPhase === "uncertain" ? (
+              <>
+              <button
+                type="button"
+                className="lb-cta-btn oc-btn-tactile"
+                data-variant="uncertain"
+                disabled={busy}
+                title="重新核对浏览器控制权并同步状态"
+                data-testid="live-browser-recheck-btn"
+                onClick={onHandBackAndContinue}
+              >
+                <RotateCw size={13} className={busy ? "lb-spin" : undefined} aria-hidden />
+                重新核对
+              </button>
+              <button type="button" className="lb-cta-btn oc-btn-tactile" disabled={busy}
+                data-testid="live-browser-release-only-retry" onClick={onHandBackOnly}
+                title="核对并仅交还浏览器，不通知助手继续">仅交还</button>
+              </>
+            ) : (
+              <button
+                type="button"
+                className="lb-cta-btn oc-btn-tactile"
+                data-variant="phase"
+                disabled
+                title={writeDisabledTitle ?? undefined}
+                data-testid="live-browser-control-phase-btn"
+              >
+                <Spinner size={12} />
+                {controlPhase === "acquiring"
+                  ? "正在接管…"
+                  : controlPhase === "releasing"
+                    ? "正在交还…"
+                    : "状态同步中…"}
+              </button>
+            )
+          ) : showTakeover ? (
             <>
               <button
                 type="button"
@@ -593,17 +771,17 @@ export function LiveBrowserToolbar({
                 onClick={onHandBackAndContinue}
               >
                 <Check size={13} />
-                {canAutoSendContinue ? "完成并继续" : "完成并填入"}
+                {canAutoSendContinue ? "交还并继续" : "交还并填入"}
               </button>
               <button
                 type="button"
                 className="lb-cta-btn lb-cta-secondary oc-btn-tactile oc-btn-secondary-craft"
                 data-variant="secondary"
                 data-testid="live-browser-handback-only-btn"
-                title="仅退出人工接管，不发送对话消息"
+                title="仅交还控制权给助手，不发送对话消息"
                 onClick={onHandBackOnly}
               >
-                退出接管
+                仅交还
               </button>
             </>
           ) : lockedByAssistant && running && canPauseAndTakeover ? (
@@ -611,12 +789,12 @@ export function LiveBrowserToolbar({
               type="button"
               className="lb-cta-btn oc-btn-tactile"
               data-variant="watch"
-              title="暂停当前助手回合，并自动进入人工接管"
+              title="停止当前助手回合，并在停止后进入人工接管"
               data-testid="live-browser-pause-takeover-btn"
               onClick={onPauseAndTakeover}
             >
-              <Hand size={13} />
-              暂停并接管
+              <Square size={11} className="fill-current" aria-hidden />
+              停止本轮并接管
             </button>
           ) : (
             <button
@@ -641,6 +819,20 @@ export function LiveBrowserToolbar({
             </button>
           )}
 
+          {onPoint && (
+            <button
+              type="button"
+              className="lb-cta-btn lb-cta-point oc-btn-tactile oc-btn-secondary-craft"
+              data-variant="point"
+              title="在页面上指向目标位置告诉助手"
+              data-testid="live-browser-point-btn"
+              onClick={onPoint}
+            >
+              <Target size={13} aria-hidden />
+              指给助手
+            </button>
+          )}
+
           <div className="lb-util-group">
             {tabs.length <= 1 && (
               <button
@@ -657,7 +849,7 @@ export function LiveBrowserToolbar({
             )}
             <button
               type="button"
-              className="lb-zoom-btn oc-btn-tactile"
+              className="lb-zoom-btn inline-flex items-center justify-center font-mono tabular-nums whitespace-nowrap oc-btn-tactile"
               data-active={zoomMode === "1:1" ? "true" : "false"}
               aria-label={zoomMode === "fit" ? "切换为 1:1 原始比例" : "切换为适应视口"}
               title={zoomMode === "fit" ? "切换为 1:1 原始像素比例" : "切换为自适应缩放"}
@@ -687,13 +879,15 @@ export function LiveBrowserToolbar({
             >
               {expanded ? <Minimize2 size={13} /> : <Maximize2 size={13} />}
             </button>
-            <Popover open={closePopoverOpen} onOpenChange={setClosePopoverOpen}>
+            <Popover open={closePopoverOpen && !writeLocked} onOpenChange={(next) => {
+              if (!writeLocked) setClosePopoverOpen(next);
+            }}>
               <PopoverTrigger asChild>
                 <button
                   type="button"
                   className="lb-icon-btn lb-icon-btn-danger oc-btn-tactile"
                   aria-label="关闭云端浏览器"
-                  title={lockedByAssistant ? "助手执行中，暂不可关闭" : !effectiveTakeover ? "观看模式下只读，请先点击「接管」" : "关闭云端浏览器"}
+                  title={writeDisabledTitle ?? "关闭云端浏览器"}
                   disabled={busy || writeLocked}
                   data-testid="live-browser-close-btn"
                 >
@@ -715,9 +909,11 @@ export function LiveBrowserToolbar({
                   </button>
                   <button
                     type="button"
+                    disabled={busy || writeLocked}
                     className="lb-overlay-btn lb-overlay-btn-danger oc-btn-tactile"
                     data-testid="live-browser-close-confirm"
                     onClick={() => {
+                      if (writeLocked) return;
                       setClosePopoverOpen(false);
                       onCloseBrowser();
                     }}
@@ -733,15 +929,15 @@ export function LiveBrowserToolbar({
 
       {/* Multi-tab strip (rendered when >1 tab; single-tab + button stays in toolbar) */}
       {tabs.length > 1 && (
-        <div className="lb-tabs" role="tablist" aria-label="浏览器标签页" data-testid="live-browser-tabs">
+        <div className="lb-tabs flex items-center gap-1" role="tablist" aria-label="浏览器标签页" data-testid="live-browser-tabs">
           {tabs.map((t) => (
-            <div key={t.id ?? t.index} className="lb-tab" data-active={t.active ? "true" : "false"}>
+            <div key={t.id ?? t.index} className="lb-tab inline-flex items-center gap-1 shrink-0" data-active={t.active ? "true" : "false"}>
               <button
                 type="button"
                 role="tab"
                 aria-selected={t.active}
                 disabled={busy || writeLocked}
-                className="lb-tab-select"
+                className="lb-tab-select truncate"
                 title={writeDisabledTitle ?? (t.title || t.url)}
                 onClick={() => onTabSelect(t)}
               >
@@ -750,7 +946,7 @@ export function LiveBrowserToolbar({
               <button
                 type="button"
                 disabled={busy || writeLocked}
-                className="lb-tab-close"
+                className="lb-tab-close inline-flex items-center justify-center"
                 aria-label={`关闭标签页 ${t.title || t.index + 1}`}
                 title={writeDisabledTitle ?? undefined}
                 onClick={() => onTabClose(t)}
@@ -775,53 +971,63 @@ export function LiveBrowserToolbar({
 
       {/* Integrated Status & Telemetry Ribbon */}
       <div
-        className="lb-status-ribbon"
-        data-takeover={effectiveTakeover ? "true" : "false"}
+        className="lb-status-ribbon flex items-center justify-between gap-2 min-w-0 max-w-full"
+        data-takeover={showTakeover ? "true" : "false"}
         data-connection={dotState}
+        data-control-phase={controlPhase ?? undefined}
         data-testid="live-browser-status"
       >
-        <div className="lb-status-left">
+        <div className="lb-status-left flex items-center min-w-0 flex-auto">
           <span
-            className="lb-live-dot"
+            className="lb-live-dot rounded-full shrink-0"
             data-state={dotState}
-            data-takeover={effectiveTakeover ? "true" : "false"}
-            data-busy={lockedByAssistant ? "true" : "false"}
+            data-takeover={showTakeover ? "true" : "false"}
+            data-busy={lockedByAssistant || hasControlPhase ? "true" : "false"}
             aria-hidden
           />
-          <span className="lb-status-text">
+          <span className="lb-status-text truncate">
             {isReplaced
               ? "已在其他标签页接管实时画面 · 可点击画布上方「重新连接」切回本页"
               : isReconnecting
                 ? "实时连接已中断，正在自动重连…"
                 : hasConnectionError
                   ? "云端浏览器连接异常 · 画面可能未及时更新"
-                  : lockedByAssistant
-                    ? running
-                      ? "助手正在操作浏览器 · 实时观看中（本轮结束或停止后可一键接管）"
-                      : "助手正在执行浏览器步骤，稍候即可接管"
-                    : effectiveTakeover
-                      ? (() => {
-                          const prefix =
-                            takeoverLeaseMode === "exclusive"
-                              ? "独占接管中"
-                              : takeoverLeaseMode === "compat"
-                                ? "已接管（多人同时操作时可能互相覆盖）"
-                                : "已接管";
-                          return title
-                            ? `${prefix} · ${title}`
-                            : `${prefix} · 可直接键鼠操作或粘贴文本，完成后点击「完成并继续」`;
-                        })()
-                      : title
-                        ? `实时画面 · ${title}`
-                        : "实时画面同步中 · 点击画布或「接管」即可操作"}
+                  : controlPhase === "uncertain"
+                    ? "控制权状态待核对（只读）· 请点击「重新核对」确认控制权"
+                    : controlPhase === "acquiring"
+                      ? "正在申请浏览器控制权（只读）…"
+                      : controlPhase === "releasing"
+                        ? "正在将控制权交还给助手（只读）…"
+                        : controlPhase === "syncing"
+                          ? "正在同步浏览器控制权与画面（只读）…"
+                          : lockedByAssistant
+                            ? running
+                              ? "助手正在操作浏览器 · 实时观看中（停止本轮或结束后可接管）"
+                              : "助手正在执行浏览器步骤，稍候即可接管"
+                            : showTakeover
+                              ? (() => {
+                                  const prefix =
+                                    takeoverLeaseMode === "exclusive"
+                                      ? "独占接管中"
+                                      : takeoverLeaseMode === "compat"
+                                        ? "已接管（多人同时操作时可能互相覆盖）"
+                                        : "已接管";
+                                  const actionHint = canAutoSendContinue ? "交还并继续" : "交还并填入";
+                                  return title
+                                    ? `${prefix} · ${title}`
+                                    : `${prefix} · 可直接键鼠操作或粘贴文本，完成后点击「${actionHint}」`;
+                                })()
+                              : title
+                                ? `实时画面 · ${title}`
+                                : "实时画面同步中 · 点击画布或「接管」即可操作"}
           </span>
         </div>
 
-        <div className="lb-status-right">
-          {originMismatchLocked && originMismatchDismissed && !effectiveTakeover && (
+        <div className="lb-status-right inline-flex items-center gap-1.5 shrink-0">
+          {originMismatchLocked && originMismatchDismissed && !showTakeover && (
             <button
               type="button"
-              className="lb-status-action oc-btn-tactile"
+              className="lb-status-action inline-flex items-center gap-1 rounded-full whitespace-nowrap oc-btn-tactile"
               data-testid="live-browser-reopen-mismatch"
               onClick={onReopenOriginMismatch}
             >
@@ -829,10 +1035,10 @@ export function LiveBrowserToolbar({
               核对跨域
             </button>
           )}
-          {effectiveTakeover && captureFocused && (
+          {showTakeover && captureFocused && (
             <button
               type="button"
-              className="lb-status-kbd-hint lb-status-kbd-btn"
+              className="lb-status-kbd-hint inline-flex items-center gap-1 whitespace-nowrap lb-status-kbd-btn"
               title="按 Shift+Esc 或点击此处退出键盘捕获"
               onClick={onReleaseCaptureFocus}
             >
@@ -843,14 +1049,22 @@ export function LiveBrowserToolbar({
             </button>
           )}
           {expanded && !captureFocused && (
-            <span className="lb-status-kbd-hint">
+            <span className="lb-status-kbd-hint inline-flex items-center gap-1 whitespace-nowrap">
               <kbd className="oc-kbd">Esc</kbd>
               <span>返回侧栏</span>
             </span>
           )}
           <span
-            className="lb-status-meta"
-            data-mode={isDisconnected ? "warn" : connectionStatus === "connected" ? "ws" : "polling"}
+            className="lb-status-meta shrink-0 rounded-full font-mono tabular-nums"
+            data-mode={
+              isDisconnected || controlPhase === "uncertain"
+                ? "warn"
+                : hasControlPhase
+                  ? "sync"
+                  : connectionStatus === "connected"
+                    ? "ws"
+                    : "polling"
+            }
             data-testid="live-browser-telemetry"
             title={telemetryTitle}
           >
