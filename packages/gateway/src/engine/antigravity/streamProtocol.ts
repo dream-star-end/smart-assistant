@@ -279,9 +279,17 @@ function handleAgentResponseStep(
   const usage = recordOf(step.usage)
   if (state === 'DONE' && usage && (stepIndex === null || !ctx.usageSteps.has(stepIndex))) {
     if (stepIndex !== null) ctx.usageSteps.add(stepIndex)
-    ctx.usage.inputTokens += count(usage.input_tokens)
+    const input = count(usage.input_tokens)
+    const cached = count(usage.cache_read_tokens)
+    // DONE can arrive out of order. Do not let an older step or empty usage
+    // replace the current context, even though every distinct step is billable.
+    const previous = ctx.lastPrompt?.step
+    if (input + cached > 0 && (previous == null || stepIndex === null || stepIndex > previous)) {
+      ctx.lastPrompt = { step: stepIndex, tokens: input + cached }
+    }
+    ctx.usage.inputTokens += input
     ctx.usage.outputTokens += count(usage.output_tokens)
-    ctx.usage.cacheReadTokens += count(usage.cache_read_tokens)
+    ctx.usage.cacheReadTokens += cached
     ctx.usage.thinkingTokens += count(usage.thinking_tokens)
     ctx.params.onEvent({ kind: 'usage', usage: usageSnapshotOf(ctx) })
   }
@@ -740,6 +748,7 @@ export function finishAntigravityTurn(ctx: TurnContext, numTurns: number, host: 
   ctx.params.onEvent({ kind: 'final', meta: { ...usage, stopReason, cost: 0 } })
   ctx.resolveSummary({
     usage: { cost: 0, ...usage },
+    lastCallContextTokens: ctx.lastPrompt?.tokens ?? 0,
     assistantText: ctx.assistantText,
     thinkingText: ctx.thinkingText,
     assistantSegments: ctx.assistantSegments.map((segment) => ({ ...segment })),

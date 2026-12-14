@@ -109,6 +109,8 @@ export interface TurnContext {
   boundedFileToolStartedAt: Map<string, number>
   pendingToolIds: Set<string>
   usage: StepUsage
+  /** Latest valid primary agent_response, independent of cumulative usage and swarm deltas. */
+  lastPrompt?: { step: number | null; tokens: number }
   stderr: string
   conversationId: string | null
   initConversationId: string | null

@@ -133,6 +133,46 @@ function makeFakeLifecycleHost(overrides?: Partial<SessionLifecycleHost>): Sessi
 }
 
 describe('OCV5-841 Wave 2: Universal Seamless Auto-Compact & Anti-Loop Guards', () => {
+  it('multi-hop context watermark preserves a short follow-up but still resets an actually full window', async () => {
+    for (const lastCallContextTokens of [120_000, 180_000]) {
+      const session = makeFakeSession({
+        startedAt: Date.now(), totalCostUSD: 0, totalCacheReadTokens: 0, totalCacheCreationTokens: 0,
+        _activeTurnCount: 1, _lastCcbCumulativeCost: 0, turns: 1,
+      })
+      const summary = {
+        lastCallContextTokens,
+        usage: { cost: 0, inputTokens: 100_000, cacheReadTokens: 900_000, cacheCreationTokens: 0, outputTokens: 40, totalTokens: 1_000_040 },
+        assistantText: 'done', thinkingText: '', assistantSegments: [{ index: 0, text: 'done', ts: Date.now() }],
+        thinkingSegments: [], tools: [], runtimeEvents: [], isError: false, staleResumeId: false,
+        phantomSignals: { apiState: 'unknown', skipReason: null }, numTurns: 9, stopReason: 'end_turn',
+      }
+      Object.assign(session.runner, {
+        nativeSessionId: 'native-123', pendingToolCalls: 0, lastActivityAt: Date.now(), interrupt() {},
+        submitTurn: () => ({
+          submitted: Promise.resolve(), summary: Promise.resolve(summary), end() {},
+          getPartial: () => summary, getPhantomSignals: () => summary.phantomSignals,
+        }),
+      })
+      const sm = new SessionManager({} as ConstructorParameters<typeof SessionManager>[0])
+      const host = sm as unknown as TurnRunnerHost
+      Object.assign(host, { _saveResumeMap() {} })
+      const pressures: number[] = []
+      await runOneTurnWithRetry.call(host, session, 'first turn', e => {
+        if (e.kind === 'context_pressure') pressures.push(e.pressure.usedTokens ?? 0)
+      })
+      assert.equal(getSessionContextWatermark(session.sessionKey)?.usedTokens, lastCallContextTokens)
+      assert.deepEqual(pressures, [lastCallContextTokens])
+      assert.equal(session.totalCacheReadTokens, 900_000)
+      session._activeTurnCount = 0
+      const outcome = await maybeAutoCompactBeforeTurn(makeFakeLifecycleHost(), session, 'continue', () => {}, {
+        loadHistoryMessages: async () => [{ role: 'user', text: 'first turn' }, { role: 'assistant', text: 'done' }],
+        checkpointDir: makeTempDir('oc-agy-watermark-'),
+      })
+      assert.equal(outcome.compacted, lastCallContextTokens === 180_000)
+      assert.equal(session.ccbSessionId, outcome.compacted ? null : 'native-123')
+    }
+  })
+
   it('auto-compacts Antigravity, Cursor, and Codex Local at >=0.78 watermark and enforces 3m cooldown + 3/15m cap', async () => {
     const ckptDir = makeTempDir('oc-w2-auto-ckpt-')
     const history = [

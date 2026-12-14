@@ -608,8 +608,28 @@ function allocateReadOnlyLaunchHome(
   root: string,
   traceId: string | undefined,
   leaseId: string,
+  stableKey?: string,
 ): string {
   const roRoot = privateDir(join(root, 'readonly-turns'))
+  if (!lstatSync(roRoot).isDirectory()) {
+    throw new Error(`${ANTIGRAVITY_READ_ONLY_GUARD_UNAVAILABLE}: unsafe read-only launch root`)
+  }
+  // Recreate the same path, never reuse a read-only directory. Concurrent
+  // owners, crash residue and symlinks must all spill to a fresh random HOME.
+  if (stableKey) {
+    const slot = `ro-s-${createHash('sha256').update(stableKey).digest('hex').slice(0, 32)}`
+    const candidate = join(roRoot, slot)
+    const lock = tryAcquireSlotLockOnce(root, slot)
+    if (lock) {
+      try {
+        if (!activeLaunchOwners.has(candidate) && tryCreateExclusiveLaunchDir(candidate)) {
+          return finalizeExclusiveReadOnlyLaunchDir(candidate, leaseId)
+        }
+      } finally {
+        releaseSlotLock(lock)
+      }
+    }
+  }
   const sanitized = (traceId ?? '')
     .trim()
     .replace(/[^A-Za-z0-9._-]+/g, '-')
@@ -641,7 +661,9 @@ function acquireAntigravityLaunchHome(
 ): { launchHome: string; leaseId: string } {
   const leaseId = randomBytes(12).toString('hex')
   if (opts?.readOnly) {
-    return { launchHome: allocateReadOnlyLaunchHome(root, opts.traceId, leaseId), leaseId }
+    const stableKey = /^agent:[^:]+:delegate:roundtable:rt-./.test(sessionKey) &&
+      resolveAntigravityStickyLaunchMode(openClaudeHome) === 'on' ? sessionKey : undefined
+    return { launchHome: allocateReadOnlyLaunchHome(root, opts.traceId, leaseId, stableKey), leaseId }
   }
   const launchRoot = privateDir(join(root, 'launch'))
   const trimmedSession = sessionKey.trim()
@@ -677,11 +699,14 @@ function removeOwnedLaunchDir(
   expectedLeaseId: string | undefined,
   persistSummaryCache: boolean,
 ): void {
-  const isStickySlot = bucket === 'launch' && rel.startsWith('s-')
+  const readOnlySlot = bucket === 'readonly-turns' && rel.startsWith('ro-s-')
+  if (readOnlySlot && !expectedLeaseId) return
+  const isStickySlot = readOnlySlot || (bucket === 'launch' && rel.startsWith('s-'))
   const heldLock = isStickySlot ? acquireSlotLockWithRetry(root, rel) : null
   // Fail closed if a sticky slot lock is currently contended by another process: never rmSync unlocked!
   if (isStickySlot && !heldLock) return
   try {
+    if (readOnlySlot && !lstatSync(join(root, bucket)).isDirectory()) return
     if (expectedLeaseId !== undefined) {
       const diskOwner = readLaunchOwnerRecord(launchHome)
       if (diskOwner === null || diskOwner.leaseId !== expectedLeaseId) return
