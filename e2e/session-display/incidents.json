@@ -11131,6 +11131,45 @@
       ]
     },
     {
+      "id": "INC-20261214-AGY-CONTEXT-REUSE",
+      "occurredAt": "2026-12-14",
+      "severity": "P1",
+      "symptom": "Antigravity 多次调用的累计输入被误作当前上下文长度，提前压缩并清除原生会话；圆桌只读续轮的随机 HOME 改写提示词前缀。用末次主调用输入判断水位，保留累计用量和满窗压缩；圆桌按成员会话独占重建同路径目录，不复用文件或放宽只读权限。",
+      "rootFixCommit": "a8d79cc9",
+      "regressions": [
+        {
+          "layer": "unit",
+          "path": "packages/gateway/src/__tests__/antigravityAdapter.test.ts",
+          "assertion": "drives the pinned headless contract through an opaque route and maps the captured tool turn"
+        },
+        {
+          "layer": "unit",
+          "path": "packages/gateway/src/__tests__/sessionAutoGovernance.test.ts",
+          "assertion": "multi-hop context watermark preserves a short follow-up but still resets an actually full window"
+        },
+        {
+          "layer": "deploy-gate",
+          "path": "scripts/check-v5-master-incident-proofs.ts",
+          "assertion": "multi-hop context watermark preserves a short follow-up but still resets an actually full window"
+        },
+        {
+          "layer": "unit",
+          "path": "packages/gateway/src/engine/__tests__/antigravityReadOnly.test.ts",
+          "assertion": "roundtable resume keeps the guard path stable without reusing files or concurrent leases"
+        },
+        {
+          "layer": "deploy-gate",
+          "path": "scripts/check-v5-master-incident-proofs.ts",
+          "assertion": "roundtable resume keeps the guard path stable without reusing files or concurrent leases"
+        },
+        {
+          "layer": "deploy-gate",
+          "path": "scripts/check-v5-master-incident-proofs.ts",
+          "assertion": "roundtable read-only slot never adopts existing entries and honors the sticky opt-out"
+        }
+      ]
+    },
+    {
       "id": "INC-20261214-AUTHORITY-WRITEBACK",
       "occurredAt": "2026-12-14",
       "severity": "P0",
