@@ -592,6 +592,7 @@ class StaleRollFakePool {
 
 interface ContainerDockerSpec {
   imageId?: string;
+  runtimeBind?: { source: string; rw: boolean };
   labels?: Record<string, string>;
   skillsMountSource?: string;
   stopThrows?: boolean;
@@ -693,6 +694,10 @@ function makeMultiDocker(
               Propagation: "rprivate",
             }]
           : [];
+        if (spec.runtimeBind) mounts.push({
+          Type: "bind", Destination: "/opt/openclaude", Source: spec.runtimeBind.source,
+          RW: spec.runtimeBind.rw, Propagation: "rprivate",
+        });
         return {
           Id: id,
           Image: spec.imageId ?? DESIRED_IMAGE_ID,
@@ -1094,6 +1099,119 @@ describe("OCV5-944 stale-runtime idle rolling upgrade", () => {
       rmSync(root, { recursive: true, force: true });
     }
   });
+
+  for (const change of ["abi", "boot"] as const) {
+    test("runtime handoff: same image / " + change + " uses one fenced writer, never the legacy drain", async () => {
+      const root = mkdtempSync(join(tmpdir(), "runtime-switch-"));
+      const rev = "fe0022334455";
+      const bundle = join(root, "bundles", rev);
+      mkdirSync(bundle, { recursive: true });
+      symlinkSync("bundles/" + rev, join(root, "current"));
+      const id = change === "abi" ? 900001330 : 900001331;
+      const uid = 91330;
+      const cid = makeDockerId(id);
+      const pool = new StaleRollFakePool();
+      const row = pool.seedContainer({ id, userId: uid, hostUuid: TEST_HOST_UUID,
+        dockerId: cid, lastWsMinAgo: 1, createdMinAgo: 90 });
+      const source = join(DESIRED_RELEASE_PATH, "..", OLD_RELEASE_NAME);
+      const bind = { source, rw: false };
+      const labels = {
+        "com.openclaude.v3.uid": String(uid),
+        [RUNTIME_BOOT_HASH_LABEL_KEY]: DESIRED_BOOT_HASH,
+        [RUNTIME_RELEASE_LABEL_KEY]: OLD_RELEASE_NAME,
+      };
+      const rig = makeMultiDocker({ [cid]: { labels, runtimeBind: bind } }, pool.eventLog);
+      const gateway = await createRealContainerGatewayHarness();
+      const deps: V3SupervisorDeps = {
+        docker: rig.docker, pool: pool as unknown as Pool, image: TEST_IMAGE, selfHostId: TEST_HOST_UUID,
+        localTurnRollout: true,
+        runtimeTuple: desiredTuple({ bundlePath: bundle, bundleResolvedPath: bundle, bundleRev: rev,
+          platformRoot: root, runtimeSymlinkMount: false }),
+        adminRuntimeRecycleDrain: gateway.drainAdapter,
+      };
+      const receipt = { version: 1, imageReady: true, image: DESIRED_IMAGE_ID, release: DESIRED_RELEASE_NAME,
+        boot: DESIRED_BOOT_HASH, bundle: rev, abi: "a".repeat(64), sha256: "b".repeat(64) };
+      let pointer = JSON.stringify(receipt);
+      let abi = receipt.abi;
+      let targetAbi = receipt.abi;
+      let wakes = 0;
+      let legacy = 0;
+      const ensure = makeUidSingleflight(makeV3EnsureRunning(deps, {
+        probeHealthz: async () => true, probeWsUpgrade: async () => true,
+        requestRuntimeRecycleDrain: async () => { legacy++; return "busy"; },
+      }));
+      deps.imageHandoff = makeImageHandoff(deps, "/live", async u => {
+        wakes++;
+        return ensure(u);
+      }, async () => pointer, async path => path === source ? abi : path === DESIRED_RELEASE_PATH ? targetAbi : "");
+      const events: string[] = [];
+      let joined: ReturnType<typeof ensure> | undefined;
+      const off = registerImagePeer(id, {
+        idle: () => true, hold: () => events.push("hold"), release: () => events.push("release"),
+        replace: () => { events.push("replace"); joined = ensure(BigInt(uid)); },
+      });
+      try {
+        // Release skew alone does not mean an incompatible gateway. Do not
+        // wake on every discovery tick or bypass the hot code path on focus.
+        assert.equal((await ensure(BigInt(uid))).containerId, id);
+        assert.equal(legacy, 0);
+        await deps.imageHandoff.discover(1);
+        assert.equal(wakes, 0);
+        const roll = await runStaleRuntimeRollPass(deps, { quietMin: 5, remainingBudget: 1 });
+        assert.equal(roll.skippedGeneration, 1);
+        assert.equal(rig.stopped.length, 0);
+        abi = "";
+        await deps.imageHandoff.discover(1);
+        assert.equal(wakes, 0);
+        if (change === "abi") abi = "c".repeat(64);
+        else {
+          abi = receipt.abi;
+          labels[RUNTIME_BOOT_HASH_LABEL_KEY] = "f".repeat(12);
+        }
+        pointer = "{}";
+        assert.equal((await ensure(BigInt(uid))).containerId, id);
+        pointer = JSON.stringify(receipt);
+        bind.rw = true;
+        await deps.imageHandoff.discover(1);
+        bind.rw = false;
+        bind.source = DESIRED_RELEASE_PATH;
+        await deps.imageHandoff.discover(1);
+        bind.source = source;
+        targetAbi = "d".repeat(64);
+        await deps.imageHandoff.discover(1);
+        targetAbi = receipt.abi;
+        assert.equal(wakes, 0);
+        pool.seedTurn({ agent_container_id: id, status: "accepted", at: minutesAgo(1) });
+        await deps.imageHandoff.discover(1);
+        assert.equal(wakes, 0, "background discovery must not run readiness/self-heal on an accepted turn");
+        assert.equal((await ensure(BigInt(uid))).containerId, id);
+        assert.equal(row.update_required, false);
+        assert.deepEqual(events, []);
+        pool.turns[0]!.status = "terminal";
+        gateway.setActiveTurns(1);
+        assert.equal((await ensure(BigInt(uid))).containerId, id);
+        assert.deepEqual(events, ["hold", "release"]);
+        assert.equal(rig.stopped.length, 0);
+        gateway.setActiveTurns(0);
+        await runIdleSweepTick(deps, { imageHandoffOnly: true, batchLimit: 1 });
+        assert.equal(wakes, 1);
+        assert.ok(joined);
+        assert.notEqual((await joined).containerId, id);
+        assert.deepEqual(events, ["hold", "release", "hold", "replace"]);
+        assert.equal(legacy, 0);
+        assert.equal(gateway.getRetireCount(), 1);
+        assert.equal(row.state, "vanished");
+        assert.equal(pool.sawDeployStateForShare, true);
+        assert.deepEqual(rig.removeForceFlags, [{ id: cid, force: false }]);
+        assert.equal(rig.provisionedIds.length, 1);
+        assert.equal(pool.rows.filter(r => r.state === "active").length, 1);
+        assert.ok(pool.eventLog.indexOf("docker-remove:" + cid) < pool.eventLog.indexOf("create:" + DESIRED_IMAGE_ID));
+      } finally {
+        off?.();
+        rmSync(root, { recursive: true, force: true });
+      }
+    });
+  }
 
   test("u4 完整闭环:WS 保活在线时,在飞或刚结束 <5min 不动;满 5min 经 prepare -> update_required=true -> retire -> stop 安全回收", async () => {
     const cidU4 = makeDockerId(4);

@@ -8,6 +8,8 @@ import {
 } from 'node:http'
 import { PassThrough } from 'node:stream'
 import { afterEach, describe, it } from 'node:test'
+import { OPENCLAUDE_CONTAINER_GATEWAY_PORT } from '@openclaude/protocol'
+import { hasGenerationClients, holdImagePeers, pinLocalPreview } from '../dispatch/imageHandoffGate.js'
 
 import {
   type DirectContainerPreviewDeps,
@@ -23,6 +25,36 @@ afterEach(async () => {
 })
 
 describe('native direct container preview authorization', () => {
+  it('re-resolves only on a new request after a handoff and releases the cached generation on revoke', async () => {
+    const tunnel = fakeTunnel('generation-preview.trycloudflare.com')
+    let resolutions = 0
+    const service = makeService(async () => tunnel.lease, {
+      pinLocalGeneration: pinLocalPreview,
+      resolveContainerEndpoint: async () => {
+        resolutions++
+        return { host: '127.0.0.1', port: OPENCLAUDE_CONTAINER_GATEWAY_PORT, containerId: 123 }
+      },
+    })
+    const issued = await service.issue(7n, 'http://localhost:3000/', undefined)
+    assert.ok(issued)
+    const auth = await bootstrap(service, issued.url)
+    const gate = holdImagePeers(123)
+    assert.ok(gate)
+    try {
+      await once(upgrade(service, auth.hostname, auth.cookie), 'close')
+      assert.equal(resolutions, 1)
+    } finally {
+      gate.finish(false)
+    }
+    // Fixture has no signing key, so no gateway request can leave the process.
+    await once(upgrade(service, auth.hostname, auth.cookie), 'close')
+    await once(upgrade(service, auth.hostname, auth.cookie), 'close')
+    assert.equal(resolutions, 2)
+    assert.equal(holdImagePeers(123), null)
+    assert.equal(await service.revoke(7n, issued.sessionId), true)
+    assert.equal(hasGenerationClients(123), false)
+  })
+
   it('consumes bootstrap once, requires one reserved cookie, and serves platform bridge first', async () => {
     const tunnel = fakeTunnel('alpha-preview.trycloudflare.com')
     const service = makeService(async () => tunnel.lease)
@@ -300,6 +332,7 @@ function makeService(
       | 'maxWebSocketsPerSession'
       | 'maxWebSocketsGlobal'
       | 'resolveContainerEndpoint'
+      | 'pinLocalGeneration'
     >
   > = {},
 ): DirectContainerPreviewService {

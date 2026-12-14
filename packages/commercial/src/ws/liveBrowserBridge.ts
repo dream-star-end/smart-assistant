@@ -83,6 +83,7 @@ export interface LiveBrowserBridgeDeps {
   tickets: LiveBrowserTicketStore
   signer: AuthoritySigner
   resolveContainerEndpoint: ResolveContainerEndpoint
+  pinLocalGeneration?: (id: number) => () => void
   allowedOrigin: string
   logger?: Logger
   maxGlobalSessions?: number
@@ -261,6 +262,7 @@ class PublicLiveBrowserSession {
   private drainTimer: ReturnType<typeof setTimeout> | null = null
   private pendingBinary: Buffer | null = null
   private finalized = false
+  private releaseGeneration?: () => void
   private containerReady = false
 
   constructor(private readonly options: PublicLiveBrowserSessionOptions) {}
@@ -300,6 +302,7 @@ class PublicLiveBrowserSession {
         throw new Error('live browser uid is out of range')
       }
       const sessionId = randomBytes(16).toString('hex')
+      if (!endpoint.tunnel) this.releaseGeneration = deps.pinLocalGeneration?.(endpoint.containerId!)
       const { envelope } = deps.signer.signLiveBrowserAssertion({
         uid,
         containerId: endpoint.containerId!,
@@ -527,6 +530,7 @@ class PublicLiveBrowserSession {
         } catch {}
       }, 250).unref?.()
     }
+    this.releaseGeneration?.()
     this.options.onFinalize()
   }
 }

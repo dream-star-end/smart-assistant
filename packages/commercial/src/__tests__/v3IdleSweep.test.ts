@@ -21,6 +21,7 @@ import { describe, test } from "node:test";
 import assert from "node:assert/strict";
 import type Docker from "dockerode";
 import type { Pool, PoolClient } from "pg";
+import { holdImagePeers, pinLocalPreview } from "../dispatch/imageHandoffGate.js";
 
 import {
   runIdleSweepTick,
@@ -381,6 +382,35 @@ function makeStaleDate(minutesAgo: number): Date {
 // ───────────────────────────────────────────────────────────────────────
 
 describe("runIdleSweepTick", () => {
+  test("two pinned previews block idle GC and handoff; a held generation rejects late attaches", async () => {
+    const pool = new FakePool();
+    pool.seed({ id: 81, user_id: 810, bound_ip: "172.30.81.1", state: "active", port: 18789,
+      container_internal_id: "d-81", last_ws_activity: makeStaleDate(45) });
+    const { docker, captured } = makeDocker({ inspectRunning: true });
+    const releaseA = pinLocalPreview(81);
+    const releaseB = pinLocalPreview(81);
+    try {
+      releaseA();
+      releaseA();
+      assert.equal(holdImagePeers(81), null);
+      const tick = await runIdleSweepTick({
+        docker, pool: pool as unknown as Pool, image: TEST_IMAGE,
+        imageHandoff: { retire: async () => "defer", discover: async () => 0 },
+        adminRuntimeRecycleDrain: async () => "accepted",
+      });
+      assert.equal(tick.skippedBusy, 1);
+      assert.deepEqual(captured.stopped, []);
+      assert.equal(pool.rows[0]!.state, "active");
+    } finally {
+      releaseA();
+      releaseB();
+    }
+    const gate = holdImagePeers(81);
+    assert.ok(gate);
+    try { assert.throws(() => pinLocalPreview(81), /generation changing/); }
+    finally { gate.finish(false); }
+  });
+
   test("image handoff discovery works without enabling idle, stale or desktop GC", async () => {
     const { docker, captured } = makeDocker();
     const calls: number[] = [];
