@@ -47,6 +47,10 @@ function run(f, body, extra = "") {
     source "$SCRIPT_DIR/lib/v5-selfhost-prewarm.sh"
     source "$SCRIPT_DIR/lib/v5-selfhost-runtime-build.sh"
     export OC_V5_SELFHOST_PREWARM_CACHE="$T/cache"
+    OC_HOST_GATE_SLOTS_DIR="$T/slots"; OC_V5_PREWARM_PRESSURE_DIR="$T/psi"
+    mkdir -p "$T/slots" "$T/psi"
+    echo 'full avg10=0.00 avg60=0.00 avg300=0.00 total=0' >"$T/psi/io"
+    cp "$T/psi/io" "$T/psi/memory"
     OC_HOTCFG_RELEASES_ROOT="$T/official"; OC_BUN_BIN="$T/bun"; V5_ENV="$T/env"
     MASTER_RELEASES_ROOT="$T/master"; MASTER_LIVE_LINK="$T/live"
     SELFHOST_DEPLOY_LOCK_DIR="$T/run"; SELFHOST_DEPLOY_LOCK="$T/run/deploy.lock"
@@ -120,6 +124,34 @@ test("real warm entry refuses active train and held deploy lock before invoking 
     ( exec 7<>"$SELFHOST_DEPLOY_LOCK"; flock 7; cmd_prewarm_artifacts )
     test ! -e "$T/build"; test ! -e "$T/cache/attempt.json"
   `));
+});
+
+test("speculation checks queue and PSI again before modifying any cached artifact", (t) => {
+  const f = fixture(t);
+  const result = run(f, `${db}${mode}
+    mkdir "$T/cache/.work"
+    touch "$T/cache/.work/preserve"
+    for item in heavy-2.meta medium-1.meta heavy.wait.0000000000000001-g-1-2; do
+      touch "$T/slots/$item"
+      cmd_prewarm_artifacts
+      test -e "$T/cache/.work/preserve"; test ! -e "$T/cache/attempt.json"
+      rm "$T/slots/$item"
+    done
+    echo "full avg10=3.00 avg60=0.00 avg300=0.00 total=1" > "$T/psi/io"
+    cmd_prewarm_artifacts
+    test -e "$T/cache/.work/preserve"; test ! -e "$T/cache/attempt.json"
+    echo "full avg10=2.99 avg60=0.00 avg300=0.00 total=1" > "$T/psi/io"
+    echo "full avg10=1.00 avg60=0.00 avg300=0.00 total=1" > "$T/psi/memory"
+    if prewarm_host_idle; then exit 1; fi
+    echo "full avg10=0.99 avg60=0.00 avg300=0.00 total=1" > "$T/psi/memory"
+    prewarm_host_idle
+    echo "full avg10=oops" > "$T/psi/io"
+    if prewarm_host_idle; then exit 1; fi
+    rm "$T/psi/io"
+    if prewarm_host_idle; then exit 1; fi
+  `);
+  ok(result);
+  assert.equal((result.stderr.match(/host-io-or-queue/g) ?? []).length, 4);
 });
 
 test("speculation refuses a P4 artifact owner before changing cache state", (t) => {
@@ -274,6 +306,9 @@ test("idle tick launches nice bounded cgroup for pushed tip, never on read failu
     lease_release_policy_held() { return 1; }; lease_in_cutover_grace() { return 1; }; lease_deploy_process_running() { return 1; }
     lease_remote_tip() { echo "$SHA"; }; git() { [[ "$*" == *'fetch -q origin feat/v5-selfhost' ]]; }
     systemd-run() { printf '%s\n' "$@" >"$T/spawn"; }
+    touch "$T/slots/medium.wait.0000000000000001-g-1-2"
+    prewarm_idle_tick; test ! -e "$T/spawn"
+    rm "$T/slots/medium.wait.0000000000000001-g-1-2"
     prewarm_idle_tick
     grep -qx -- '--property=Nice=15' "$T/spawn"
     grep -qx -- '--property=KillMode=control-group' "$T/spawn"
