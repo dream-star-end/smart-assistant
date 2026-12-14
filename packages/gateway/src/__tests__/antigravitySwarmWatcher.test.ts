@@ -659,16 +659,22 @@ test('OCV5-819 B7: missing delta base fails closed in mergeSwarmSnapshotsStrict 
 
   // Quiet keyframe timer emits one authoritative full keyframe after delta goes quiet
   const brainDir = await mkdtemp(path.join(tmpdir(), 'oc-swarm-quiet-kf-'))
+  let watcher: AntigravitySwarmWatcher | undefined
   try {
     const { swarmDir } = await writeSwarmFixture(brainDir)
     const emitted: SwarmSnapshot[] = []
-    const watcher = new AntigravitySwarmWatcher({
+    // File I/O may take longer than the keyframe interval on a busy runner.
+    // Control only frame eligibility; the quiet timer must still fire for real.
+    const intervalMs = 40
+    let now = 10_000
+    watcher = new AntigravitySwarmWatcher({
       brainDir,
       conversationId: COORD_CONV,
       pollMs: 60_000,
       activityThrottleMs: 0,
       fullKeyframeIntervalEmits: 100,
-      fullKeyframeIntervalMs: 40,
+      fullKeyframeIntervalMs: intervalMs,
+      now: () => now,
       onSnapshot: (snap) => emitted.push(snap),
     })
     watcher.start()
@@ -683,16 +689,31 @@ test('OCV5-819 B7: missing delta base fails closed in mergeSwarmSnapshotsStrict 
         text: '静默前最后一条',
       })}\n`,
     )
+    now += intervalMs - 1
     watcher.kick()
     assert.equal(emitted.length, 2)
     assert.equal(emitted[1]!.postsMode, 'delta')
+    assert.equal(emitted[1]!.deltaBaseSeq, 2)
+    assert.deepEqual(emitted[1]!.posts.map((p) => p.seq), [3])
     // Wait for quiet keyframe timer without any new disk writes
-    await new Promise((r) => setTimeout(r, 80))
+    now += intervalMs
+    await new Promise((r) => setTimeout(r, 2 * intervalMs))
     assert.equal(emitted.length, 3, 'quiet keyframe timer must emit one full self-heal snapshot')
     assert.equal(emitted[2]!.postsMode, 'full')
     assert.equal(emitted[2]!.posts.length, 3)
-    watcher.stop()
+    assert.deepEqual(emitted[2]!.posts.map((p) => p.seq), [1, 2, 3])
+
+    // At the exact deadline a new post must instead produce an immediate full frame.
+    const board = path.join(swarmDir, 'board.jsonl')
+    const next = { seq: 4, agent: 'parser', channel: 'parser', text: '到期后新帖' }
+    await writeFile(board, readFileSync(board, 'utf8') + JSON.stringify(next) + '\n')
+    now += intervalMs
+    watcher.kick()
+    assert.equal(emitted.length, 4)
+    assert.equal(emitted[3]!.postsMode, 'full')
+    assert.deepEqual(emitted[3]!.posts.map((p) => p.seq), [1, 2, 3, 4])
   } finally {
+    watcher?.stop()
     await rm(brainDir, { recursive: true, force: true })
   }
 })
