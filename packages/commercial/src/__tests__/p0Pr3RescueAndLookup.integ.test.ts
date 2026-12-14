@@ -10,8 +10,10 @@ import { after, before, describe, test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 import { promisify } from 'node:util'
 import type { Pool, PoolClient } from 'pg'
+import { z } from 'zod'
 import { SystemActionStore } from '@openclaude/storage'
 import type { SystemActionResult } from '@openclaude/protocol'
+import type { BrowserConfirmationPrincipal } from '../auth/browserConfirmation.js'
 import type { ContainerIdentityRepo } from '../auth/containerIdentity.js'
 import { hashSecret } from '../auth/containerIdentity.js'
 import { issueRefresh, signAccess } from '../auth/jwt.js'
@@ -33,13 +35,13 @@ import {
   INTERNAL_SYSTEM_ACTIONS_PATH,
   makeInternalSystemActionsHandler,
 } from '../system-assistant/internalHttp.js'
-import { SystemOperationRegistry, type SystemActor } from '../system-assistant/operations.js'
+import { SystemOperationRegistry, SystemOperationRejected, type SystemActor } from '../system-assistant/operations.js'
 import { getPgActionReceipt, withPgActionReceipt } from '../system-assistant/pgReceipts.js'
 import { preferenceOperations } from '../system-assistant/preferenceOperations.js'
 import { systemReadOperations } from '../system-assistant/readOperations.js'
 import { openSystemActionsRuntime } from '../system-assistant/runtime.js'
 import { SystemActionsService } from '../system-assistant/service.js'
-import { getVersionedPreferences } from '../user/preferences.js'
+import { getVersionedPreferences, patchPreferences } from '../user/preferences.js'
 import { useDedicatedTestDatabase } from './helpers/db.js'
 import { TEST_KMS_KEY, makeDeviceKey, makeEnrolledCert } from './helpers/nativeAuthFakes.js'
 
@@ -491,18 +493,49 @@ describe('P0 PR-3 real PostgreSQL rescue & lookup integration tests', () => {
     assert.deepEqual(pgCrossUser.body, { found: false, safeCode: 'NOT_FOUND' })
 
     // 2. Write proposal via session A (PR-3 live SQLite ledger + PG receipt; absent from PG `system_action_proposals`).
-    const sqliteKey = `sqlite-key-${randomUUID()}`
-    const applied = await postInternalMaster(baseUrl, envSessionA.token, {
+    // Since PR-5b upgrades preferences.update to L2, direct `apply` fails closed with CONFIRMATION_REQUIRED,
+    // and completing prepare -> confirm records the SQLite proposal + PG receipt.
+    const rejectedApply = await postInternalMaster(baseUrl, envSessionA.token, {
       kind: 'apply',
+      grant: grantA,
+      operationId: 'preferences.update',
+      args: { notify_email: false },
+      idempotencyKey: `rejected-apply-${randomUUID()}`,
+      clientProtocolVersion: 2,
+    })
+    assert.equal(rejectedApply.status, 403)
+    assert.equal((rejectedApply.body.error as Record<string, unknown>).code, 'CONFIRMATION_REQUIRED')
+
+    const sqliteKey = `sqlite-key-${randomUUID()}`
+    const prepared = await postInternalMaster(baseUrl, envSessionA.token, {
+      kind: 'prepare',
       grant: grantA,
       operationId: 'preferences.update',
       args: { notify_email: false },
       idempotencyKey: sqliteKey,
       clientProtocolVersion: 2,
     })
-    assert.equal(applied.status, 200)
-    const proposalId = String(applied.body.id)
-    assert.equal(applied.body.state, 'succeeded')
+    assert.equal(prepared.status, 200)
+    const proposalId = String(prepared.body.id)
+    assert.equal(prepared.body.state, 'prepared')
+
+    const ownerPrincipal: BrowserConfirmationPrincipal = {
+      id: owner.userId,
+      role: 'user',
+      accessJti: 'pr3-lookup-jti',
+      accessExpiresAt: 9_999_999_999,
+      refreshFamilyId: randomUUID(),
+      refreshSessionId: '1',
+    }
+    const detail = await runtime.service.detail(owner.userId, proposalId, 'user')
+    const devId = randomUUID()
+    const chal = await runtime.service.challenge(ownerPrincipal, proposalId, devId, detail.previewHash)
+    const confirmed = await runtime.service.confirm(ownerPrincipal, proposalId, {
+      deviceId: devId,
+      previewHash: detail.previewHash,
+      nonce: chal.nonce,
+    })
+    assert.equal('state' in confirmed && confirmed.state, 'succeeded')
 
     const { rows: sqliteAbsenceCheck } = await query<{ n: number }>(
       'SELECT count(*)::int AS n FROM system_action_proposals WHERE id = $1::uuid',
@@ -615,9 +648,54 @@ describe('P0 PR-3 real PostgreSQL rescue & lookup integration tests', () => {
 
     const user = await createUserAndSession(`drop-e2e-${randomUUID()}@pr3.test`)
     const authorize = makeAuthorizeSystemActor(pool)
+    const l1ApplySchema = z.object({ notify_email: z.boolean() }).strict()
     const registry = new SystemOperationRegistry([
       ...preferenceOperations({ authorize, privacySupported: async () => true }),
       ...systemReadOperations({ authorize }),
+      {
+        id: 'fixture.l1.pref',
+        version: 1,
+        title: '合成 L1 偏好写入',
+        topic: 'preferences',
+        effect: 'write',
+        executor: 'master',
+        riskTier: 'low',
+        roles: ['user'],
+        input: { notify_email: 'boolean' },
+        schema: l1ApplySchema,
+        frozenSchema: l1ApplySchema,
+        authorize,
+        authorizeExecution: async (a, execution) => {
+          await authorize(a)
+          l1ApplySchema.parse(execution.args)
+        },
+        prepare: async (a, raw) => ({
+          args: l1ApplySchema.parse(raw),
+          resourceKey: `fixture-l1:${a.userId}`,
+          expectedVersion: '1',
+          preview: {
+            title: '合成 L1 偏好写入',
+            description: '隔离测试 L1 apply 断流恢复',
+            scope: '测试账号',
+            before: [],
+            after: [{ label: '邮件通知', value: '关闭' }],
+            consequences: [],
+            destructive: false,
+            price: { kind: 'none', label: '无费用' },
+          },
+        }),
+        execute: async (a, execution) =>
+          withPgActionReceipt(
+            a,
+            execution,
+            async runner => {
+              const args = l1ApplySchema.parse(execution.args)
+              await patchPreferences(a.userId, { notify_email: args.notify_email }, undefined, undefined, runner)
+              return { summary: '合成 L1 已写入。', completion: 'done' }
+            },
+            pool,
+          ),
+      },
     ])
 
     const runtime = openSystemActionsRuntime({
@@ -764,7 +842,25 @@ describe('P0 PR-3 real PostgreSQL rescue & lookup integration tests', () => {
     assert.equal(recoveredDetailJson.operationId, 'preferences.update')
     assert.equal(recoveredDetailJson.state, 'prepared')
 
-    // B. Low-risk `apply` commits PG preference mutation + receipt, then Relay drops response socket.
+    // B. Real L2 preferences.update rejects `apply` fail-closed; synthetic L1 `apply` commits PG preference mutation + receipt, then Relay drops response socket.
+    const rejectedCliApply = await execFileAsync(
+      'python3',
+      [
+        OC_SYSTEM_PY,
+        'apply',
+        'preferences.update',
+        '--args',
+        JSON.stringify({ notify_email: false }),
+        '--request-id',
+        `drop-apply-rej-${randomUUID()}`,
+      ],
+      { env: cliEnv, encoding: 'utf8' },
+    )
+      .then(res => ({ code: 0, ...res }))
+      .catch(err => err as { code: number; stdout: string; stderr: string })
+    assert.equal(rejectedCliApply.code, 1)
+    assert.equal(JSON.parse(rejectedCliApply.stderr).error.code, 'CONFIRMATION_REQUIRED')
+
     const applyKey = `drop-apply-${randomUUID()}`
     dropNextResponseForKind = 'apply'
     const droppedApply = await execFileAsync(
@@ -772,7 +868,7 @@ describe('P0 PR-3 real PostgreSQL rescue & lookup integration tests', () => {
       [
         OC_SYSTEM_PY,
         'apply',
-        'preferences.update',
+        'fixture.l1.pref',
         '--args',
         JSON.stringify({ notify_email: false }),
         '--request-id',

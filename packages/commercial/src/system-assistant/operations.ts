@@ -170,6 +170,14 @@ export interface SystemOperation extends SystemOperationDescriptor {
   frozenSchema?: ZodTypeAny
   /** Authoritative policy ID when adapted from CapabilitySpec. */
   policyId?: string
+  /** Capability specification provenance when adapted via `adaptCapabilitySpecToOperation`. */
+  capabilitySpecKind?: 'read' | 'write'
+  /** Concurrency policy declared by a native `WriteCapabilitySpec`. */
+  concurrencyPolicy?: CapabilityConcurrencyPolicy
+  /** Audit contract declared by a native `WriteCapabilitySpec`. */
+  auditSpec?: CapabilityAuditSpec
+  /** Marker set by `legacyWriteAdapter` for non-native write operations routed through the common policy gate. */
+  wrappedByLegacyWriteGate?: boolean
   /** Maximum risk tier ceiling; elevation above this throws CONFLICT. */
   maxRiskTier?: SystemActionRiskTier
   /** Server-authoritative dynamic risk tier evaluation for write operations. Defaults to riskTier ?? 'medium'. */
@@ -254,6 +262,7 @@ function adaptReadCapabilitySpec<TInput, TOutput>(spec: ReadCapabilitySpec<TInpu
     input: spec.input,
     roles: spec.roles,
     policyId: spec.policyId,
+    capabilitySpecKind: 'read',
     schema: spec.publicInputSchema,
     ...(spec.visible ? { visible: spec.visible } : {}),
     authorize: (actor, args) => spec.authorizeSubject(actor, args as TInput),
@@ -349,6 +358,9 @@ function adaptWriteCapabilitySpec<TInput, TSnapshot, TFrozen>(
     input: spec.input,
     roles: spec.roles,
     policyId: spec.policyId,
+    capabilitySpecKind: 'write',
+    concurrencyPolicy: spec.concurrencyPolicy,
+    auditSpec: Object.freeze({ ...spec.auditSpec }),
     schema: spec.publicInputSchema,
     frozenSchema: spec.frozenArgsSchema,
     ...(spec.visible ? { visible: spec.visible } : {}),
@@ -413,6 +425,19 @@ export function adaptCapabilitySpecToOperation<
   if (spec.effect === 'read') return adaptReadCapabilitySpec(spec)
   if (spec.effect === 'write') return adaptWriteCapabilitySpec(spec)
   throw new Error('CapabilitySpec effect must be read or write')
+}
+
+export interface SystemOperationSecurityMeta {
+  readonly id: string
+  readonly version: number
+  readonly effect: 'read' | 'write'
+  readonly riskTier?: SystemActionRiskTier
+  readonly maxRiskTier?: SystemActionRiskTier
+  readonly policyId?: string
+  readonly capabilitySpecKind?: 'read' | 'write'
+  readonly concurrencyPolicy?: CapabilityConcurrencyPolicy
+  readonly auditSpec?: CapabilityAuditSpec
+  readonly wrappedByLegacyWriteGate?: boolean
 }
 
 export class SystemOperationRegistry {
@@ -492,6 +517,32 @@ export class SystemOperationRegistry {
     if (typeof id !== 'string') return null
     const operation = this.entries.get(id)
     return operation ? this.toDescriptor(operation) : null
+  }
+
+  getOperationSecurityMeta(id: string): SystemOperationSecurityMeta | null {
+    if (typeof id !== 'string') return null
+    const op = this.entries.get(id)
+    if (!op) return null
+    return {
+      id: op.id,
+      version: op.version,
+      effect: op.effect,
+      ...(op.effect === 'write' ? { riskTier: op.riskTier ?? 'medium' } : {}),
+      ...(op.maxRiskTier !== undefined ? { maxRiskTier: op.maxRiskTier } : {}),
+      ...(op.policyId !== undefined ? { policyId: op.policyId } : {}),
+      ...(op.capabilitySpecKind !== undefined ? { capabilitySpecKind: op.capabilitySpecKind } : {}),
+      ...(op.concurrencyPolicy !== undefined ? { concurrencyPolicy: op.concurrencyPolicy } : {}),
+      ...(op.auditSpec !== undefined ? { auditSpec: op.auditSpec } : {}),
+      ...(op.wrappedByLegacyWriteGate !== undefined
+        ? { wrappedByLegacyWriteGate: op.wrappedByLegacyWriteGate }
+        : {}),
+    }
+  }
+
+  listOperationSecurityMeta(): SystemOperationSecurityMeta[] {
+    return [...this.entries.values()]
+      .sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0))
+      .map(op => this.getOperationSecurityMeta(op.id)!)
   }
 
   /** Channel 1 (normal) authorization check: strictly fail-closed on unregistered or retired operation IDs. */

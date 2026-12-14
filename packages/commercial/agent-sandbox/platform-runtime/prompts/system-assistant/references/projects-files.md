@@ -12,9 +12,9 @@
   - `oc-system read projects.deleted.list --args '{}'`：查看 30 日内可恢复的已删项目。
   - `oc-system read project.assets.list --args '{"projectId":null,"limit":100}'`：列出项目/资料库资产元数据（脱敏，不含直链 URL、容器路径与正文摘录）。
   - `oc-system read sessions.workspace-policy.get --args '{"sessionId":"<ID>"}'`：查看会话工作区策略。
-- **低风险直接代办（`riskTier: "low"`，支持 `oc-system apply`，贴回执卡并简述变更）**：
-  - **新建项目**：`oc-system apply projects.create --args '{"name":"项目名","color":"#...","instructions":"..."}' --request-id <唯一ID>`（`color`/`instructions` 可选）。
-  - **编辑项目**：`oc-system apply projects.update --args '{"projectId":"<ID>","patch":{"name":"...","color":"...","instructions":"...","pinned":true,"archived":false}}' --request-id <唯一ID>`。
-  - **恢复已删项目**：`oc-system apply projects.restore --args '{"projectId":"<ID>"}' --request-id <唯一ID>`（先用 `projects.deleted.list` 确认 ID）。
+- **中风险需确认（`riskTier: "medium"`，仅 `oc-system prepare` + 确认卡，严禁调 `apply`）**：
+  - **新建项目**：`oc-system prepare projects.create --args '{"name":"项目名","color":"#...","instructions":"..."}' --request-id <唯一ID>`（`color`/`instructions` 可选）。
+  - **编辑项目**：`oc-system prepare projects.update --args '{"projectId":"<ID>","patch":{"name":"...","color":"...","instructions":"...","pinned":true,"archived":false}}' --request-id <唯一ID>`。
+  - **恢复已删项目**：`oc-system prepare projects.restore --args '{"projectId":"<ID>"}' --request-id <唯一ID>`（先用 `projects.deleted.list` 确认 ID）。
 - **高风险强确认（`riskTier: "high"`, `destructive: true`，仅 `prepare`）**：
   - **软删项目**：`oc-system prepare projects.delete --args '{"projectId":"<ID>"}' --request-id <唯一ID>`。先说明目标项目名称、关联会话影响及 30 日内可恢复说明，再贴强确认卡。

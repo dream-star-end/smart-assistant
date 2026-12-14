@@ -128,7 +128,7 @@ export function projectWriteOperations(deps: ProjectWriteOperationDeps): SystemO
   return [
     {
       id: 'projects.create', version: 1, topic: 'projects-files', title: '新建项目',
-      executor: 'master', effect: 'write', riskTier: 'low', roles: ['user', 'admin'],
+      executor: 'master', effect: 'write', riskTier: 'medium', roles: ['user', 'admin'],
       schema: createInput, frozenSchema: createFrozen,
       input: { name: 'project name (1..60 chars)', color: 'optional color label or null', instructions: 'optional project instructions or null' },
       authorize: deps.authorize,
@@ -191,7 +191,7 @@ export function projectWriteOperations(deps: ProjectWriteOperationDeps): SystemO
     },
     {
       id: 'projects.update', version: 1, topic: 'projects-files', title: '修改项目信息',
-      executor: 'master', effect: 'write', riskTier: 'low', roles: ['user', 'admin'],
+      executor: 'master', effect: 'write', riskTier: 'medium', roles: ['user', 'admin'],
       schema: updateInput, frozenSchema: updateFrozen,
       input: { projectId: 'owned project ID', patch: { name: 'optional string', color: 'optional string|null', instructions: 'optional string|null', pinned: 'optional boolean', archived: 'optional boolean' } },
       authorize: deps.authorize,
@@ -311,7 +311,7 @@ export function projectWriteOperations(deps: ProjectWriteOperationDeps): SystemO
     },
     {
       id: 'projects.restore', version: 1, topic: 'projects-files', title: '恢复已删除项目',
-      executor: 'master', effect: 'write', riskTier: 'low', roles: ['user', 'admin'],
+      executor: 'master', effect: 'write', riskTier: 'medium', roles: ['user', 'admin'],
       schema: idInput, frozenSchema: idFrozen,
       input: { projectId: 'deleted project ID from projects.deleted.list' },
       authorize: deps.authorize,
