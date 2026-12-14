@@ -264,13 +264,12 @@ test('create (<3s), node_modules symlink, seed-tsc, duplicate & path traversal g
   assert.ok(nmStat.isSymbolicLink(), 'node_modules in worktree must be a symlink')
   assert.equal(realpathSync(join(alphaPath, 'node_modules')), realpathSync(h.donorNmDir))
 
-  // Verify .tsbuildinfo caches were seeded & made writable while donor stays untouched
+  // Unproven, loose .tsbuildinfo files must not be imported, even on explicit request.
   const rootBuildInfo = join(alphaPath, 'tsconfig.tsbuildinfo')
   const pkgBuildInfo = join(alphaPath, 'packages/protocol/tsconfig.tsbuildinfo')
-  assert.equal(readFileSync(rootBuildInfo, 'utf8'), '{"version":"root-warm-cache"}\n')
-  assert.equal(readFileSync(pkgBuildInfo, 'utf8'), '{"version":"pkg-warm-cache"}\n')
-  assert.ok((statSync(rootBuildInfo).mode & 0o200) !== 0, 'seeded tsbuildinfo must be writable')
-  assert.ok(existsSync(join(h.donorDir, 'tsconfig.tsbuildinfo')), 'donor file must remain intact')
+  assert.equal(existsSync(rootBuildInfo), false)
+  assert.equal(existsSync(pkgBuildInfo), false)
+  assert.equal(readFileSync(join(h.donorDir, 'tsconfig.tsbuildinfo'), 'utf8'), '{"version":"root-warm-cache"}\n')
 
   // Duplicate name creation must fail without clobbering existing worktree
   const dup = h.run(['create', 'alpha'])
@@ -281,9 +280,13 @@ test('create (<3s), node_modules symlink, seed-tsc, duplicate & path traversal g
   const betaCreate = h.run(['create', 'beta', '--branch', 'feat/custom-beta'])
   assert.equal(betaCreate.status, 0, betaCreate.stderr)
   const betaPath = join(h.wtRoot, 'wt-beta')
+  const existing = join(betaPath, 'tsconfig.tsbuildinfo')
+  writeFileSync(existing, 'local work')
   const seedCmd = h.run(['seed-tsc', betaPath, '--donor', h.donorDir])
   assert.equal(seedCmd.status, 0, seedCmd.stderr)
-  assert.ok(existsSync(join(betaPath, 'packages/protocol/tsconfig.tsbuildinfo')))
+  assert.match(seedCmd.stdout, /cold:/)
+  assert.equal(existsSync(join(betaPath, 'packages/protocol/tsconfig.tsbuildinfo')), false)
+  assert.equal(readFileSync(existing, 'utf8'), 'local work')
 
   // Make beta dirty and verify list --json reports accurate state for both alpha (clean) and beta (dirty)
   writeFileSync(join(betaPath, 'untracked-note.txt'), 'wip\n')
@@ -303,7 +306,7 @@ test('create (<3s), node_modules symlink, seed-tsc, duplicate & path traversal g
   assert.equal(
     alphaEntry.dirty,
     false,
-    'symlinked node_modules + seeded tsbuildinfo must stay clean',
+    'skipped cache on an unverified checkout must stay clean',
   )
   assert.ok(alphaEntry.mtime > 0)
   assert.match(alphaEntry.lastModified, /^\d{4}-\d{2}-\d{2}T/)
