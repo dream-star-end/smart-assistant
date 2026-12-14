@@ -170,7 +170,8 @@ export function startBridgeConnection(
     }
   }, shared.config.connectTimeoutMs);
   attachContainerSocketLifecycle(ctx);
-  attachUserSocketLifecycle(ctx);
+  attachUserSocketLifecycle(ctx, params.reattachBrowser);
+  if (ctx.cleaned) return;
   for (const m of params.earlyMessages) {
     ctx.executeAdmittedTurn(m.data, m.isBinary, "browser", undefined, undefined, m.receivedAtMs);
   }

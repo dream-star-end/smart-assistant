@@ -125,6 +125,8 @@ export interface IdleSweepLogger {
 }
 
 export interface IdleSweepTickOptions {
+  /** Selfhost may disable idle GC without disabling safe image handoff. */
+  imageHandoffOnly?: boolean;
   /** idle 阈值(分钟),默认 30 */
   idleCutoffMin?: number;
   /** 存量旧 runtime 容器在无在飞 turn 后静默多少分钟允许滚动升级,默认 5 */
@@ -508,7 +510,7 @@ export async function runIdleSweepTick(
   const log = options.logger;
   const startedAt = Date.now();
 
-  const stale = await selectStaleRows(deps.pool, idleCutoffMin, batchLimit);
+  const stale = options.imageHandoffOnly ? [] : await selectStaleRows(deps.pool, idleCutoffMin, batchLimit);
   log?.debug?.("[v3/idleSweep] scan", {
     scanned: stale.length,
     cutoffMin: idleCutoffMin,
@@ -541,10 +543,17 @@ export async function runIdleSweepTick(
     }
   }
 
+  let imageBudgetUsed = 0;
+  try {
+    imageBudgetUsed = await deps.imageHandoff?.discover(Math.max(0, batchLimit - acc.swept - acc.errors.length)) ?? 0;
+  } catch (err) {
+    log?.warn?.("[v3/idleSweep] image discovery deferred", { err: (err as Error).message });
+  }
+  if (options.imageHandoffOnly) return finalizeIdleSweepTickResult(acc, startedAt, log);
   try {
     const roll = await runStaleRuntimeRollPass(deps, {
       quietMin: staleRuntimeQuietMin,
-      remainingBudget: Math.max(0, batchLimit - acc.swept - acc.errors.length),
+      remainingBudget: Math.max(0, batchLimit - acc.swept - acc.errors.length - imageBudgetUsed),
       ...(options.staleScanPageSize !== undefined ? { scanPageSize: options.staleScanPageSize } : {}),
       ...(options.staleRollCursor !== undefined ? { cursor: options.staleRollCursor } : {}),
       ...(options.now !== undefined ? { now: options.now } : {}),

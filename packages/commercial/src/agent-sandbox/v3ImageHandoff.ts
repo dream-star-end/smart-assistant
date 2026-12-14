@@ -1,0 +1,176 @@
+/** Selfhost only. The immutable image is warmed on the release train; a
+ * browser stays on the master while the sole state owner changes at a turn
+ * boundary. No extra gateway with an attached user volume, and no force-rm.
+ */
+import { randomUUID } from "node:crypto";
+import { lstat, readFile } from "node:fs/promises";
+import { basename, join } from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
+import { RUNTIME_CHANNEL_LABEL_KEY } from "../compute-pool/containerService.js";
+import { atImageBoundary, holdImagePeers } from "../dispatch/imageHandoffGate.js";
+import { isContainerStopFenced } from "../dispatch/containerStopFence.js";
+import { isV5Channel } from "../runtimeChannel.js";
+import { SYNTHETIC_EVAL_MANIFEST_LABEL } from "./syntheticEvalOverlay.js";
+import { markCandidateRetiringProtectedInTx, resolveReadyDesiredRuntime } from "./v3staleRuntimeRoll.js";
+import {
+  DRAIN_FENCE_TTL_MS, runStaleRollPrepareRequest, runStaleRollRetireRequest, stopDockerThenConvergeVanished,
+} from "./v3staleRuntimeRollStop.js";
+import { getV3ContainerStatus } from "./v3supervisor.js";
+import {
+  V3_MANAGED_LABEL_KEY, V3_UID_LABEL_KEY, supervisorLog,
+  type V3ContainerStatus, type V3SupervisorDeps,
+} from "./v3supervisor/types.js";
+
+const IMAGE = /^sha256:[0-9a-f]{64}$/;
+const DIGEST = /^[0-9a-f]{12}$/;
+type Wake = (uid: bigint) => Promise<unknown>;
+
+export function matchesImageReceipt(deps: V3SupervisorDeps, raw: string): boolean {
+  const t = deps.runtimeTuple;
+  if (!t?.releaseResolvedPath || !t.bundleResolvedPath || !t.platformRoot ||
+      !IMAGE.test(t.imageId ?? "") || !DIGEST.test(t.bootHash ?? "") ||
+      !DIGEST.test(t.bundleRev ?? "") || t.bundleRev !== basename(t.bundleResolvedPath) ||
+      !/^rel-[0-9a-f]{12}$/.test(basename(t.releaseResolvedPath)) ||
+      t.releaseResolvedPath !== t.releasePath || raw.length > 1024) return false;
+  try {
+    const p = JSON.parse(raw);
+    return p?.version === 1 && p.imageReady === true && !p.disabled &&
+      p.image === t.imageId && p.boot === t.bootHash && p.release === basename(t.releaseResolvedPath) &&
+      p.bundle === t.bundleRev && /^[0-9a-f]{64}$/.test(p.sha256) && /^[0-9a-f]{64}$/.test(p.abi);
+  } catch { return false; }
+}
+
+// This file is published atomically *after* the locked, networkless image
+// probe. Do not infer readiness from a mutable Docker tag or the live symlink.
+async function sealedPointer(deps: V3SupervisorDeps): Promise<string> {
+  const root = deps.runtimeTuple?.platformRoot;
+  if (!root) return "";
+  const dir = join(root, "turn-generations");
+  const file = join(dir, "current.json");
+  try {
+    const [parent, stat] = await Promise.all([lstat(dir), lstat(file)]);
+    if (!parent.isDirectory() || !stat.isFile() || stat.size > 1024 ||
+        [parent, stat].some(s => s.uid !== 0 || (s.mode & 0o022) !== 0)) return "";
+    return await readFile(file, "utf8");
+  } catch { return ""; }
+}
+
+function eligible(deps: V3SupervisorDeps, s: V3ContainerStatus): boolean {
+  return isV5Channel() && s.state === "running" && !s.retiring && !isContainerStopFenced(s.containerId) &&
+    !!deps.selfHostId && s.hostId === deps.selfHostId && !!s.dockerContainerId &&
+    !!s.imageId && IMAGE.test(s.imageId) && s.imageId !== deps.runtimeTuple?.imageId &&
+    s.labels?.[V3_MANAGED_LABEL_KEY] === "1" && s.labels[V3_UID_LABEL_KEY] === String(s.userId) &&
+    s.labels[RUNTIME_CHANNEL_LABEL_KEY] === "v5" && !s.labels[SYNTHETIC_EVAL_MANIFEST_LABEL];
+}
+
+async function inspectBoundary(deps: V3SupervisorDeps, s: V3ContainerStatus, release: string) {
+  const r = await deps.pool.query<{version: string; busy: boolean}>(
+    `SELECT lock_version::text AS version, EXISTS (
+        SELECT 1 FROM turn_dispatches
+         WHERE agent_container_id=$1::bigint AND status IN ('admitted','accepted','rejecting')
+      ) AS busy FROM deploy_state
+      WHERE singleton=true AND phase='stable' AND candidate_slot IS NULL AND active_release=$2::text`,
+    [String(s.containerId), release],
+  );
+  return r.rows[0];
+}
+
+async function handoff(
+  deps: V3SupervisorDeps, status: V3ContainerStatus, release: string, retry: () => void,
+  committed: () => Promise<boolean>,
+): Promise<"defer" | "removed"> {
+  const id = status.containerId;
+  const desired = resolveReadyDesiredRuntime(deps);
+  if (!desired || !eligible(deps, status) || !(await committed())) return "defer";
+  const snapshot = await inspectBoundary(deps, status, release);
+  if (!snapshot?.version) return "defer";
+  const defer = () => { atImageBoundary(id, retry); return "defer" as const; };
+  if (snapshot.busy !== false) return defer();
+
+  const target = await deps.docker.getImage(deps.image).inspect().catch(() => null);
+  if (!target || target.Id !== desired.imageId ||
+      !target.Config?.Labels?.["oc.runtime.features"]?.split(/\s+/).includes("v3-sink")) return "defer";
+  const gate = holdImagePeers(id);
+  if (!gate) return defer();
+  const row = { id, userId: status.userId, containerInternalId: status.dockerContainerId };
+  const owner = "image:" + id + ":" + randomUUID();
+  let mayHavePrepared = true;
+  let replacing = false;
+  let uncertain = false;
+  try {
+    const started = Date.now();
+    const prepared = await runStaleRollPrepareRequest(deps, status, owner);
+    if (prepared.kind === "busy") {
+      mayHavePrepared = false;
+      return defer();
+    }
+    if (prepared.kind !== "accepted" || !prepared.supportsRetire) return "defer";
+    // Zero recent-activity grace ONLY here. Open work is still barred twice:
+    // by the gateway itself and by a new PG snapshot under the admission lock.
+    uncertain = true;
+    const mark = await markCandidateRetiringProtectedInTx(
+      deps, row, desired, snapshot.version, 0, started, Date.now, supervisorLog,
+      { release, stillCurrent: async () => (await committed()) && gate.idle() && !isContainerStopFenced(id) },
+    );
+    uncertain = false;
+    if (mark.kind !== "marked") return defer();
+    replacing = true;
+    atImageBoundary(id);
+    // The new browser binding joins this very same ensure singleflight; do not
+    // await it here. Its socket receives no ACK until normal durable admission.
+    gate.finish(true);
+    const retired = await runStaleRollRetireRequest(deps, status, owner);
+    if (retired.kind !== "retired") throw new Error("retire unconfirmed");
+    const result = await stopDockerThenConvergeVanished(
+      deps, row, mark.hostUuid, owner, ["committed_image_handoff"], false, supervisorLog,
+    );
+    if (result.kind !== "swept") throw new Error("image stop unconfirmed");
+    supervisorLog.info("image handoff: writer retired", { containerId: id, uid: row.userId, image: desired.imageId });
+    return "removed";
+  } finally {
+    // An ambiguous COMMIT must never release queued input onto the old link.
+    if (!replacing && !uncertain && mayHavePrepared) await delay(DRAIN_FENCE_TTL_MS + 100);
+    gate.finish(replacing || uncertain);
+  }
+}
+
+export function makeImageHandoff(
+  deps: V3SupervisorDeps, release: string, wake: Wake,
+  readPointer = sealedPointer,
+): NonNullable<V3SupervisorDeps["imageHandoff"]> {
+  const committed = async () => matchesImageReceipt(deps, await readPointer(deps));
+  let afterId = "";
+  const resume = async (uid: number, expected: string) => {
+    try {
+      const current = await getV3ContainerStatus(deps, uid);
+      if (current?.dockerContainerId === expected && eligible(deps, current)) await wake(BigInt(uid));
+    } catch {
+      supervisorLog.warn("image handoff: background ensure deferred", { uid });
+    }
+  };
+  return {
+    retire: s => handoff(deps, s, release, () => { void resume(s.userId, s.dockerContainerId); }, committed),
+    async discover(limit) {
+      if (limit < 1 || !isV5Channel() || !(await committed())) return 0;
+      let reserved = 0;
+      const rows = await deps.docker.listContainers({ filters: { label: [
+        V3_MANAGED_LABEL_KEY + "=1", RUNTIME_CHANNEL_LABEL_KEY + "=v5",
+      ] } });
+      // The Docker list is only a hint. Resolve PG ownership and inspect the
+      // exact ID again; never provision a user from a label.
+      // Do not starve other users behind a full batch of long-running turns.
+      const stale = rows.filter(c => c.ImageID && c.ImageID !== deps.runtimeTuple?.imageId)
+        .sort((a, b) => a.Id.localeCompare(b.Id));
+      const start = Math.max(0, stale.findIndex(c => c.Id > afterId));
+      for (let i = 0; i < stale.length; i++) {
+        const c = stale[(start + i) % stale.length]!;
+        afterId = c.Id;
+        const uid = Number(c.Labels?.[V3_UID_LABEL_KEY]);
+        if (!Number.isSafeInteger(uid) || uid < 1) continue;
+        await resume(uid, c.Id);
+        if (++reserved >= limit) break;
+      }
+      return reserved;
+    },
+  };
+}

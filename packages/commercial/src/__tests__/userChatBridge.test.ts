@@ -51,6 +51,7 @@ import {
 import { GoalStateError } from "../goal/goalStateService.js";
 import { DEFAULT_CODEX_ENGINE_MODEL, formatMessageReplyPrompt } from "@openclaude/protocol";
 import { readUserChatBridgeSource } from "./helpers/userChatBridgeSource.js";
+import { holdImagePeers } from "../dispatch/imageHandoffGate.js";
 
 // ------- 测试夹具:bridge gateway + mock 容器 ws server ------------------
 
@@ -77,6 +78,7 @@ interface TestRig {
 }
 
 async function startRig(opts: {
+  imageHandoffEnabled?: boolean;
   resolve?: ResolveContainerEndpoint;
   containerLinkEnabled?: boolean;
   containerLinkHeartbeatMs?: number;
@@ -124,6 +126,7 @@ async function startRig(opts: {
   rig.resolveImpl = opts.resolve ?? defaultResolve;
   const bridge = createUserChatBridge({
     jwtSecret: JWT_SECRET,
+    imageHandoffEnabled: opts.imageHandoffEnabled,
     resolveContainerEndpoint: (uid) => rig.resolveImpl!(uid),
     containerLinkEnabled: opts.containerLinkEnabled,
     containerLinkHeartbeatMs: opts.containerLinkHeartbeatMs,
@@ -384,7 +387,133 @@ describe("ContainerUnreadyError", () => {
   });
 });
 
-// ------- end-to-end:JWT 失败 ---------------------------------------------
+// ------- end-to-end:browser continuity during image replacement ----------
+
+test("image handoff keeps the browser WS, preserves subscriptions and forwards only unadmitted input once", async () => {
+  let port = 0;
+  let id = 131101;
+  let allowReplacement!: () => void;
+  const ready = new Promise<void>(resolve => { allowReplacement = resolve; });
+  const rig = await startRig({
+    imageHandoffEnabled: true,
+    resolve: async () => {
+      if (id !== 131101) await ready;
+      return { host: "127.0.0.1", port, containerId: id, coldStart: id !== 131101 };
+    },
+  });
+  port = rig.containerPort;
+  const ws = openClient(rig.gatewayPort, await makeJwt("1311"));
+  const received: string[] = [];
+  ws.on("message", data => received.push(data.toString()));
+  const hello = { type: "inbound.hello", peers: [{ peerId: "swap", agentId: "main", lastFrameSeq: 73 }] };
+  const frame = (n: number) => JSON.stringify({ type: "inbound.message", peer: { id: "swap", kind: "dm" },
+    channel: "webchat", agentId: "main", content: { text: "image-" + n }, clientMessageId: "swap-" + n });
+  try {
+    await waitFor(() => received.some(s => s.includes("131101")));
+    ws.send(JSON.stringify(hello));
+    await waitFor(() => rig.containerSeen.length === 1);
+    const abort = holdImagePeers(id);
+    assert.ok(abort);
+    ws.send(frame(1));
+    await new Promise(r => setTimeout(r, 40));
+    assert.equal(rig.containerSeen.length, 1);
+    abort.finish(false);
+    await waitFor(() => rig.containerSeen.length === 2);
+    const hold = holdImagePeers(id);
+    assert.ok(hold);
+    assert.equal(holdImagePeers(id), null);
+    ws.send(frame(2));
+    await new Promise(r => setTimeout(r, 40));
+    id++;
+    hold.finish(true);
+    ws.send(frame(3));
+    ws.send(JSON.stringify({ type: "ping", id: 735 }));
+    await waitFor(() => received.some(s => JSON.parse(s).type === "pong" && JSON.parse(s).id === 735), 1400);
+    assert.deepEqual(rig.containerSeen.map(m => JSON.parse(m.data.toString()).type),
+      ["inbound.hello", "inbound.message"], "nothing may reach old writer after barrier");
+    allowReplacement();
+    await waitFor(() => received.some(s => s.includes("131102")) && rig.containerSeen.length >= 5);
+    ws.send(frame(4));
+    await waitFor(() => rig.containerSeen.length >= 6);
+    assert.equal(ws.readyState, WebSocket.OPEN);
+    assert.equal(rig.containerSockets.length, 2);
+    assert.ok(!received.some(s => s.includes("sys.cold_start")));
+    const rows = rig.containerSeen.map(m => JSON.parse(m.data.toString()));
+    assert.deepEqual(rows.filter(m => m.type === "inbound.message").map(m => m.clientMessageId),
+      ["swap-1", "swap-2", "swap-3", "swap-4"]);
+    assert.deepEqual(rows[2].peers, [{ peerId: "swap", agentId: "main", lastFrameSeq: 0 }]);
+  } finally {
+    allowReplacement();
+    ws.close();
+    await stopRig(rig);
+  }
+});
+
+test("image handoff: two browser tabs rejoin one replacement ContainerLink without user socket close", async () => {
+  let id = 131103;
+  let port = 0;
+  const rig = await startRig({
+    ...helloTerminalBillingTrio({ row: null }), imageHandoffEnabled: true, containerLinkEnabled: true,
+    resolve: async () => ({ host: "127.0.0.1", port, containerId: id }),
+  });
+  port = rig.containerPort;
+  const token = await makeJwt("1312");
+  const tabs = [openClient(rig.gatewayPort, token), openClient(rig.gatewayPort, token)];
+  const generations = tabs.map(ws => {
+    const seen: number[] = [];
+    ws.on("message", d => {
+      const f = JSON.parse(d.toString());
+      if (f.type === "sys.relay_ready") seen.push(f.containerId);
+    });
+    return seen;
+  });
+  try {
+    await waitFor(() => generations.every(v => v[0] === 131103));
+    assert.equal(rig.containerSockets.length, 1);
+    const fence = holdImagePeers(id);
+    assert.ok(fence);
+    id++;
+    fence.finish(true);
+    await waitFor(() => generations.every(v => v[1] === 131104));
+    assert.equal(Number(rig.containerSockets.length), 2);
+    for (const [index, ws] of tabs.entries()) {
+      assert.equal(ws.readyState, WebSocket.OPEN);
+      ws.send(JSON.stringify({ type: "inbound.hello", peers: [{ peerId: "tab-" + index }] }));
+    }
+    await waitFor(() => tabs.every((_, i) => rig.containerSeen.some(m => m.data.toString().includes("tab-" + i))));
+  } finally {
+    for (const ws of tabs) ws.close();
+    await stopRig(rig);
+  }
+});
+
+test("image handoff never releases parked input onto an old endpoint", { timeout: 5000 }, async () => {
+  const id = 131105;
+  let port = 0;
+  const rig = await startRig({
+    imageHandoffEnabled: true,
+    resolve: async () => ({ host: "127.0.0.1", port, containerId: id }),
+  });
+  port = rig.containerPort;
+  const ws = openClient(rig.gatewayPort, await makeJwt("1313"));
+  try {
+    await waitMessage(ws);
+    await waitFor(() => rig.containerSockets.length === 1);
+    const fence = holdImagePeers(id);
+    assert.ok(fence);
+    const closed = waitClose(ws);
+    ws.send(JSON.stringify({ type: "inbound.message", clientMessageId: "unstable-target" }));
+    ws.send(JSON.stringify({ type: "ping", id: 9 }));
+    assert.equal(JSON.parse((await waitMessage(ws)).data.toString()).type, "pong");
+    fence.finish(true);
+    assert.equal((await closed).code, CLOSE_BRIDGE.SERVER_RESTART);
+    assert.equal(rig.containerSockets.length, 1);
+    assert.equal(rig.containerSeen.length, 0);
+  } finally {
+    ws.close();
+    await stopRig(rig);
+  }
+});
 
 describe("userChatBridge — JWT failure", () => {
   let rig: TestRig;

@@ -42,6 +42,7 @@ import {
   type V3SupervisorDeps,
 } from "../agent-sandbox/index.js";
 import { V3_CONTAINER_PORT } from "../agent-sandbox/v3supervisor.js";
+import { makeImageHandoff } from "../agent-sandbox/v3ImageHandoff.js";
 import { makeWorkspacePreparation } from "../agent-sandbox/workspacePreparation.js";
 import { scopeFromAuthz, type makeLoadUserModelAuthz } from "../auth/userModelAuthz.js";
 import { isModelAvailable } from "../billing/modelAvailability.js";
@@ -387,7 +388,11 @@ export function assembleV3SupervisorCore(deps: {
   }
 
   const v3Deps: V3SupervisorDeps = {
-    ...(isSelfhostV5 ? { protectLocalAdminChat: true, localTurnRollout: deps.env.OC_SELFHOST_TURN_ROLLOUT !== "0" } : {}),
+    ...(isSelfhostV5 ? {
+      protectLocalAdminChat: true,
+      localTurnRollout: deps.env.OC_SELFHOST_TURN_ROLLOUT !== "0",
+      enableImageHandoff: deps.env.OC_SELFHOST_IMAGE_HANDOFF !== "0",
+    } : {}),
     ...(cc5Runtime ? { cc5: cc5Runtime } : {}),
     docker: v3Docker,
     pool: getPool(),
@@ -563,6 +568,10 @@ export function buildContainerHelpersAndPreview(deps: {
           clearResolvedEndpointSecret(endpoint);
         }
       : undefined;
+
+  if (deps.v3Deps?.localTurnRollout && deps.v3Deps.enableImageHandoff && sharedEnsureRunning) {
+    deps.v3Deps.imageHandoff = makeImageHandoff(deps.v3Deps, process.cwd(), sharedEnsureRunning);
+  }
 
   // GET/session-open, composer focus and draft must agree on the server-owned
   // workspace before any process is spawned. A draft may not have a row yet.
