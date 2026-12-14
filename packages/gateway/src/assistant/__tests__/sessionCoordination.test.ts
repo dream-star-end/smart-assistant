@@ -41,7 +41,7 @@ async function fixture(t: TestContext, selfhost = true) {
     agentId: 'main', channel: 'webchat', sessionKey: source, peerId: 'web-root', userId: 'c:3',
     _runningClientMessageId: 'm-user', _currentTurnTraceId: 'a'.repeat(32),
   }
-  const state = { user: 'default', busy: false, fail: false, ownSource: true, masterBusy: false }
+  const state = { user: 'default', busy: false, fail: false, ownSource: true, masterBusy: false, routeCode: '' }
   const master = await listen(t, createServer(async (req, res) => {
     if (req.headers.authorization !== 'Bearer fixture-only') return res.writeHead(401).end()
     const body = JSON.parse(await readBody(req))
@@ -54,6 +54,7 @@ async function fixture(t: TestContext, selfhost = true) {
     }
     if (req.url !== '/internal/v3/cron-origin-inject') return res.writeHead(404).end()
     if (state.masterBusy) return res.writeHead(409).end()
+    if (state.routeCode) return res.writeHead(422).end(JSON.stringify({ error: { code: state.routeCode } }))
     sent.push(body)
     res.end('{}')
   }))
@@ -104,6 +105,19 @@ async function fixture(t: TestContext, selfhost = true) {
   }
   return { call, state, audit, sent, current, restart() { close(); io = build() } }
 }
+
+test('only a confirmed model refusal is surfaced as a rejected send, not an ambiguous delivery', async t => {
+  const f = await fixture(t)
+  f.state.routeCode = 'SESSION_MODEL_ROUTE_REJECTED'
+  const refused = await f.call(sendPath, command)
+  assert.equal(refused.status, 422)
+  assert.equal(refused.body.code, 'SESSION_MODEL_ROUTE_REJECTED')
+  f.state.routeCode = 'UNKNOWN'
+  const ambiguous = await f.call(sendPath, { ...command, operationId: 'coord-unknown' })
+  assert.equal(ambiguous.status, 503)
+  assert.equal(ambiguous.body.code, 'SESSION_INJECTION_UNCONFIRMED')
+  assert.equal(f.sent.length, 0)
+})
 
 test('personal root can coordinate, but never acquires orchestrator management tools', async t => {
   const f = await fixture(t)
