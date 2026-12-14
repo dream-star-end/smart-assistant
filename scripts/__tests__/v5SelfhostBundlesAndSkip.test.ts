@@ -740,6 +740,24 @@ describe('findUnsafeDynamicImports & seedDeclarationLoader plain-Node bundle con
     )
   })
 
+  test('host daemons cannot load sealed container turn generations through shared gateway code', async () => {
+    const stage = createMiniStageFixture('v5-bundle-turn-generation-')
+    const module = 'packages/gateway/src/session/turnGeneration.ts'
+    mkdirSync(path.dirname(path.join(stage, module)), { recursive: true })
+    writeFileSync(path.join(stage, module), readFileSync(path.join(root, module)))
+    for (const entry of ['cli/src/index.ts', 'commercial/src/egress/main.ts', 'commercial/src/remoteRelay/main.ts']) {
+      const file = path.join(stage, 'packages', entry)
+      const rel = path.relative(path.dirname(file), path.join(stage, module))
+      writeFileSync(file, readFileSync(file, 'utf8') + `\nexport { sealedTurnSource, startTurnRuntime } from '${rel}'\n`)
+    }
+    await buildSelfhostBundles(stage, { quiet: true })
+    for (const entry of ['master', 'egress', 'remote-relay']) {
+      const code = readFileSync(path.join(stage, 'dist', entry + '.mjs'), 'utf8')
+      assert.match(code, /turn generations require the container gateway/)
+      assert.deepEqual(findUnsafeDynamicImports(code), [])
+    }
+  })
+
   test('buildSelfhostBundles fails closed when a bundled entry retains an unsafe dynamic import', async () => {
     const stage = createMiniStageFixture('v5-bundle-unsafe-import-')
     const entryPath = path.join(stage, 'packages/cli/src/index.ts')
@@ -750,8 +768,17 @@ describe('findUnsafeDynamicImports & seedDeclarationLoader plain-Node bundle con
     )
     await assert.rejects(
       () => buildSelfhostBundles(stage, { quiet: true }),
-      /unsafe unbundled dynamic import/,
+      (err: Error & { hostImport?: string }) => {
+        assert.match(err.message, /unsafe unbundled dynamic import/)
+        assert.equal(err.hostImport, 'packages/cli/src/index.ts:' + (orig.split('\n').length + 1))
+        return true
+      },
     )
+    assert.equal(existsSync(path.join(stage, 'dist/master.mjs.map')), false)
+    const result = spawnSync(process.execPath, [path.join(root, 'scripts/build-v5-selfhost-bundles.mjs'),
+      stage, '--failure-fd3'], { stdio: ['ignore', 'pipe', 'pipe', 'pipe'] })
+    assert.equal(result.status, 1)
+    assert.match(result.output[3]!.toString(), /^packages\/cli\/src\/index\.ts:\d+$/)
   })
 
   test('seedDeclarationLoader bundles validatePlatformSeed statically and runs under plain node (no tsx)', async () => {

@@ -273,7 +273,12 @@ sqlite3 -cmd '.timeout 5000' ${q(db)} "UPDATE train SET status='committed', rel_
         '-o',
         'pipefail',
         '-c',
-        `source ${q(LEASE_WORKER)}; lease_deploy_process_running() { return 1; }; main`,
+        `source ${q(LEASE_WORKER)}; lease_deploy_process_running() { return 1; }
+        if [[ "\${TEST_HOLD_DISPATCH:-0}" == 1 ]]; then
+          # Simulate an unavailable remote: prove delivery happens *before* PR checks.
+          resolve_pr_leases() { exit 0; }
+        fi
+        main`,
       ],
       { ...workerEnv, ...extraEnv },
     )
@@ -637,5 +642,97 @@ describe('OCV5-1159: Lease failure callback scoping, same-session supersede, ded
       f.sqlVal("SELECT COUNT(*) FROM lease WHERE owner='sessCulpritTrain' AND status='satisfied';"),
       '1',
     )
+  })
+
+  test('5. Moving tip: mapped source gets the repair turn before PR/dispatch, with atomic receipt and busy retry', async t => {
+    const f = await createScopingFixture(t)
+    const env = { OC_V5_SELFHOST_REQUIRE_CI_GREEN: '0' }
+    const push = async (name: string) => {
+      const sha = f.mk(name)
+      f.g(f.pushWt, 'push', '-q', 'origin', 'feat/v5-selfhost')
+      await f.registerRide({ sha, sessionId: name, lane: 'fast' })
+      return sha
+    }
+    mkdirSync(join(f.pushWt, 'packages/demo/src'), { recursive: true })
+    writeFileSync(join(f.pushWt, 'packages/demo/src/bad.ts'), 'export const load = (p) => import(p)\n')
+    const bad = await push('introducer')
+    const tip = await push('passenger')
+    f.sqlVal(`INSERT INTO release_subscription_v1(lease_id,uid,session_key,project,on_success)
+      SELECT id,owner_uid,callback_session_key,'demo','verify' FROM lease;`)
+    writeFileSync(f.fakeDeployMode, 'fail')
+    const tick = async (hold = false) => {
+      const result = await f.tick({ ...env, ...(hold ? { TEST_HOLD_DISPATCH: '1' } : {}) })
+      assert.equal(result.status, 0, result.stderr + result.stdout)
+    }
+    const mapFailure = async () => {
+      for (let i = 0; i < 100; i++) {
+        if (f.sqlVal('SELECT status FROM train ORDER BY seq DESC LIMIT 1;') === 'failed') break
+        await new Promise(resolve => setTimeout(resolve, 50))
+      }
+      assert.equal(f.sqlVal('SELECT status FROM train ORDER BY seq DESC LIMIT 1;'), 'failed')
+      f.sqlVal(`UPDATE train SET evidence_json=json_set(evidence_json,'$.hostImportV1','packages/demo/src/bad.ts:1')
+        WHERE seq=(SELECT max(seq) FROM train);`)
+    }
+    await tick()
+    await mapFailure()
+    await push('nextTip')
+    f.g(f.repoWt, 'fetch', '-q', 'origin', 'feat/v5-selfhost')
+    // A newer ride must not enter the old snapshot even if the PR's intent is older.
+    f.sqlVal("UPDATE lease SET created_at=strftime('%Y-%m-%dT%H:%M:%SZ','now','-10 minutes') WHERE owner='nextTip';")
+    f.setBusySessions(['introducer'])
+    await tick(true)
+    assert.equal(f.sqlVal("SELECT owner FROM lease WHERE status='failed';"), 'introducer')
+    assert.equal(f.sqlVal("SELECT count(*) FROM lease WHERE status='registered';"), '2')
+    assert.equal(f.sqlVal("SELECT target_kind||':'||status||':'||last_error FROM outbox WHERE kind='failed';"),
+      'session:pending:in_flight')
+    assert.equal(f.sqlVal("SELECT l.owner FROM release_notice_v1 n JOIN lease l ON l.id=n.lease_id WHERE n.phase='blocked';"),
+      'passenger')
+    const tid = f.sqlVal("SELECT transport_id FROM outbox WHERE kind='failed';")
+    f.setBusySessions([])
+    f.sqlVal("UPDATE outbox SET next_attempt_at='2000-01-01T00:00:00Z';")
+    await tick(true)
+    await tick(true)
+    assert.deepEqual(f.sessionDeliveries.map(d => [d.sessionId, d.clientMessageId]), [['introducer', tid]])
+    assert.ok(f.sessionDeliveries[0].text.includes(tip))
+    assert.ok(f.sessionDeliveries[0].text.includes(bad.slice(0, 12)))
+    assert.match(f.sessionDeliveries[0].text, /立即在本会话继续处理/)
+    assert.equal(f.sqlVal("SELECT count(*) FROM event WHERE event='train-failed-notified';"), '1')
+    // Same failing line on a second train: one repairer; no new casualty.
+    await tick()
+    assert.equal(f.sqlVal('SELECT count(*) FROM train;'), '2')
+    await mapFailure()
+    await tick()
+    assert.equal(f.sqlVal("SELECT count(*) FROM event WHERE event='train-failed-notified';"), '2')
+    assert.equal(f.sqlVal("SELECT count(*) FROM lease WHERE status='failed';"), '1')
+    assert.deepEqual(f.sessionDeliveries.map(d => d.sessionId), ['introducer'])
+  })
+
+  test('6. No reliable mapping: use failed target, never the current tip; a failed transaction is retried', async t => {
+    const f = await createScopingFixture(t)
+    const old = f.mk('old')
+    f.g(f.pushWt, 'push', '-q', 'origin', 'feat/v5-selfhost')
+    await f.registerRide({ sha: old, sessionId: 'original', lane: 'fast' })
+    writeFileSync(f.fakeDeployMode, 'fail')
+    const start = await f.tick()
+    assert.equal(start.status, 0, start.stderr)
+    for (let i = 0; i < 100 && f.sqlVal('SELECT status FROM train;') !== 'failed'; i++) {
+      await new Promise(resolve => setTimeout(resolve, 50))
+    }
+    const next = f.mk('next')
+    f.g(f.pushWt, 'push', '-q', 'origin', 'feat/v5-selfhost')
+    await f.registerRide({ sha: next, sessionId: 'other', lane: 'fast' })
+    f.sqlVal(`UPDATE train SET evidence_json=json_set(evidence_json,'$.hostImportV1','../../secret:1');
+      CREATE TRIGGER force_error BEFORE INSERT ON event WHEN NEW.event='train-failed-notified'
+        BEGIN SELECT RAISE(ABORT,'crash before receipt'); END;`)
+    const hold = { TEST_HOLD_DISPATCH: '1' }
+    assert.notEqual((await f.tick(hold)).status, 0)
+    assert.equal(f.sqlVal("SELECT count(*) FROM lease WHERE status='failed';"), '0')
+    assert.equal(f.sqlVal("SELECT count(*) FROM outbox WHERE kind='failed';"), '0')
+    f.sqlVal('DROP TRIGGER force_error;')
+    const result = await f.tick(hold)
+    assert.equal(result.status, 0, result.stderr)
+    assert.deepEqual(f.sessionDeliveries.map(d => d.sessionId), ['original'])
+    assert.doesNotMatch(f.sessionDeliveries[0].text, /secret/)
+    assert.match(f.sessionDeliveries[0].text, /排障代表/)
   })
 })

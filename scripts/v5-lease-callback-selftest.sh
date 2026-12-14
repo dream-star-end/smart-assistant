@@ -69,6 +69,15 @@ reset; echo busy >"$T/mode"; deliver_outbox
 eq "$(q 'SELECT status FROM outbox;')" pending "busy remains pending"
 eq "$(q 'SELECT attempts FROM outbox;')" 0 "busy does not spend attempts"
 eq "$(q "SELECT next_attempt_at > strftime('%Y-%m-%dT%H:%M:%SZ','now') FROM outbox;")" 1 "busy schedules future retry"
+report_pending_failures
+eq "$(q 'SELECT count(*) FROM outbox;')" 1 "no premature ticket while busy"
+q "UPDATE outbox SET created_at=datetime('now','-6 minutes')"
+report_pending_failures; report_pending_failures
+eq "$(q "SELECT count(*) FROM outbox WHERE kind='train_alert' AND target_kind='ticket' AND target='OCV5-133'")" 1 "unaccepted failure reported once after five minutes"
+deliver_outbox
+eq "$(q "SELECT count(*) FROM outbox WHERE kind='failed' AND target_kind='session' AND status='pending'")" 1 "ticket notice does not consume repair action"
+echo injected >"$T/mode"; due; deliver_outbox
+eq "$(q "SELECT count(*) FROM outbox WHERE kind='failed' AND target_kind='session' AND status='delivered'")" 1 "original repair still resumes after delay"
 reset; echo 404 >"$T/mode"; deliver_outbox
 eq "$(q 'SELECT target_kind FROM outbox;')" session "HTTP 404 is endpoint failure not deleted conversation"
 eq "$(q 'SELECT attempts FROM outbox;')" 1 "404 spends retry attempt"

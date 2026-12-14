@@ -8,6 +8,10 @@ import { lstat, readFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 
+// Defined only by the selfhost daemon bundler. A shared gateway import must
+// never give a host daemon the container's hot-code loader.
+declare const __OC_SELFHOST_DAEMON__: boolean
+
 export interface TurnCore {
   submit: typeof import('../sessionSubmit.js').submit
   runOneTurnWithRetry: typeof import('../sessionTurnRunner.js').runOneTurnWithRetry
@@ -65,7 +69,12 @@ export function sealedTurnSource(): TurnSource {
       const path = join(DIR, digest + '.mjs')
       const bytes = await readSealed(path, 2 * 1024 * 1024)
       if (createHash('sha256').update(bytes).digest('hex') !== digest) throw new Error('invalid turn core')
-      return import(pathToFileURL(path).href)
+      // esbuild folds the short-circuit expression, but preserves an if (false)
+      // block (including the dynamic import) in non-minified daemon bundles.
+      const core = (typeof __OC_SELFHOST_DAEMON__ === 'undefined' || !__OC_SELFHOST_DAEMON__)
+        && import(pathToFileURL(path).href)
+      if (!core) throw new Error('turn generations require the container gateway')
+      return core
     },
   }
 }
@@ -160,6 +169,7 @@ let runtime: TurnGenerations | undefined
 export function turnRuntime(): TurnGenerations | undefined { return runtime }
 
 export function startTurnRuntime(): void {
+  if (typeof __OC_SELFHOST_DAEMON__ !== 'undefined' && __OC_SELFHOST_DAEMON__) return
   const base = process.env.OC_TURN_RUNTIME_BASE
   if (runtime || !base || import.meta.url !== 'file:///opt/openclaude/packages/gateway/dist/session/turnGeneration.js') return
   const [release, image, boot] = base.split('|')

@@ -1957,7 +1957,8 @@ build_master_release() {
     local _hb_t0 _hb_t1
     _hb_t0="$(date +%s)"
     mlog "  build host runtime bundles @ staging"
-    if ! ( cd "$staging" && node "$staging/scripts/build-v5-selfhost-bundles.mjs" "$staging" ); then
+    # Capture only the optional machine-readable source coordinate, never stdout/stderr.
+    if ! SELFHOST_HOST_IMPORT="$(cd "$staging" && node "$staging/scripts/build-v5-selfhost-bundles.mjs" "$staging" --failure-fd3 3>&1 1>&2)"; then
       cleanup_master_staging
       die "staging host runtime bundles 构建失败"
     fi

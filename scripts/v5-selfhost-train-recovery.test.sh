@@ -108,6 +108,24 @@ else bad "R3 st=$(st_of)"; fi
 setup r4; state symlink-flipped; run "CUTOVER_MUTATED=0; $FIN"
 [[ "$(st_of)" == failed ]] && ok "R4 stale phase from an earlier train is ignored when this run never touched units" || bad "R4 st=$(st_of)"
 
+# No production DB or systemctl: terminal SQL is captured above, and timeout
+# asserts the durable record already exists before accepting the wake.
+WAKE='timeout() {
+  [[ "$*" == "3 systemctl --no-block start openclaude-v5-selfhost-lease-worker.service" ]] || exit 98
+  grep -q "^COMMIT;" "$LEASE_SQL_LOG" || exit 97
+  echo wake >>"$C/wakes"; return 1
+}
+INVOCATION_ID=fixture; DRY=0; LEASE_DB=/var/lib/openclaude-v5-selfhost/lease.db; OC_V5_LEASE_TRAIN_ID=tr-test'
+setup wake; state committed
+run "$WAKE; SELFHOST_HOST_IMPORT=packages/demo/src/bad.ts:4; $FIN"
+if [[ "$EC" == 0 && "$(cat "$C/wakes")" == wake ]] && grep -q 'hostImportV1' "$LEASE_SQL_LOG"; then
+  ok "R4a durable typed failure wakes worker once; failed wake defers to timer"
+else bad "R4a rc=$EC out=$OUT"; fi
+setup recovery; state symlink-flipped; run "$WAKE; CUTOVER_MUTATED=1; $FIN"
+[[ "$(st_of)" == recovery_required && ! -f "$C/wakes" ]] && ok "R4b recovery remains separately owned" || bad "R4b $OUT"
+setup manual; state committed; run "$WAKE; unset OC_V5_LEASE_TRAIN_ID; $FIN"
+[[ "$(st_of)" == failed && ! -f "$C/wakes" ]] && ok "R4c no manual/test wake" || bad "R4c $OUT"
+
 setup r5; state kept-failed; run "CUTOVER_MUTATED=1; $FIN"
 [[ "$(st_of)" == failed ]] && ok "R5 kept-failed (OCV5-418 stay) stays failed" || bad "R5 st=$(st_of)"
 
