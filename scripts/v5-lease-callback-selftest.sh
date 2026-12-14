@@ -17,7 +17,16 @@ cat >"$T/bin/curl" <<'EOF'
 #!/usr/bin/env bash
 set -eu
 cat >>"$FAKE_LEASE_ROOT/requests"
-mode="$(cat "$FAKE_LEASE_ROOT/mode")"
+if [[ -f "$FAKE_LEASE_ROOT/record_times" ]]; then
+  date +%s%3N >>"$FAKE_LEASE_ROOT/curl_times"
+fi
+if [[ -s "$FAKE_LEASE_ROOT/mode_queue" ]]; then
+  mode="$(head -n 1 "$FAKE_LEASE_ROOT/mode_queue")"
+  tail -n +2 "$FAKE_LEASE_ROOT/mode_queue" >"$FAKE_LEASE_ROOT/mode_queue.tmp"
+  mv "$FAKE_LEASE_ROOT/mode_queue.tmp" "$FAKE_LEASE_ROOT/mode_queue"
+else
+  mode="$(cat "$FAKE_LEASE_ROOT/mode")"
+fi
 case "$mode" in
  scoped) printf '{"kind":"validated","deliveryVersion":1,"projectId":"demo"}\n200' ;;
  busy) printf '{"kind":"in_flight"}\n200' ;;
@@ -256,4 +265,114 @@ done
 q "$(lease_event_sql recovery-66 recovery-opened test private)"
 eq "$(q "SELECT count(DISTINCT lease_id) FROM release_notice_v1 WHERE incident='recovery-66'")" 6 "one shared incident visible in six sessions"
 eq "$(q "SELECT count(*) FROM outbox WHERE status='pending'")" 0 "no shared incident wakeups"
+
+# OCV5-1268: deliver_outbox session callback pacing, per-tick cap, and non-session isolation.
+eq "$LEASE_SESSION_CALLBACK_PACE_SECONDS" 2 "default session callback pace is 2s"
+eq "$LEASE_SESSION_CALLBACK_MAX_PER_TICK" 4 "default session callback max per tick is 4"
+
+# 1) Single session injection with default 2s pace incurs no trailing sleep.
+reset; echo injected >"$T/mode"
+t0="$(_outbox_now_ms)"
+deliver_outbox
+t1="$(_outbox_now_ms)"
+eq "$(q "SELECT status FROM outbox;")" delivered "single session still delivers cleanly under default pace"
+[[ $(( t1 - t0 )) -lt 1500 ]] || { echo "FAIL single session slept unexpectedly: $(( t1 - t0 ))ms" >&2; exit 1; }
+pass=$((pass+1)); echo "ok $pass - single session injection incurs no trailing sleep"
+
+# 2) Batch burst: 7 session + 1 expired session + 2 ticket + 1 log.
+# Cap=4, pace=0.15s -> 4 injected (real spacing >= 350ms across 3 gaps), 3 deferred untouched,
+# expired session still falls back to ticket, ticket & log channels are not blocked or starved.
+q "DELETE FROM outbox; DELETE FROM lease; DELETE FROM release_subscription_v1;"
+rm -f "$T/comments" "$T/curl_times" "$T/mode_queue"
+for i in 1 2 3 4 5 6 7 8; do
+  q "INSERT INTO lease(id,resource,mode,status,owner,owner_uid,callback_session_key,ticket_ref,created_at,updated_at)
+     VALUES('ls-pace-$i','deploy:selfhost','ride','satisfied','u$i','3','agent:main:webchat:dm:webs$i','OCV5-1268','2026-12-14T00:00:0${i}Z','2026-12-14T00:00:0${i}Z');"
+  q "$(lease_outbox_sql "ob-s-$i" "ls-pace-$i" satisfied session "agent:main:webchat:dm:webs$i" "发布已上线 $i")"
+  q "UPDATE outbox SET created_at='2026-12-14T00:00:0${i}Z', next_attempt_at='2000-01-01T00:00:00Z' WHERE id='ob-s-$i';"
+done
+# Row 8 is past deadline: must still fall back to ticket even after session cap is reached.
+q "UPDATE outbox SET deadline='2000-01-01T00:00:00Z' WHERE id='ob-s-8';"
+# Non-session rows created AFTER all session rows must never be starved or blocked.
+q "INSERT INTO lease(id,resource,mode,status,owner,owner_uid,callback_session_key,ticket_ref,created_at,updated_at)
+   VALUES('ls-pace-ticket','deploy:selfhost','ride','satisfied','ut','3',NULL,'OCV5-1268','2026-12-14T00:00:50Z','2026-12-14T00:00:50Z');"
+q "$(lease_outbox_sql "ob-t-1" "ls-pace-ticket" satisfied ticket OCV5-1268 "面板送达 1")"
+q "$(lease_outbox_sql "ob-t-2" "ls-pace-ticket" satisfied ticket OCV5-1268 "面板送达 2")"
+q "$(lease_outbox_sql "ob-l-1" "ls-pace-ticket" satisfied log stdout "日志送达 1")"
+q "UPDATE outbox SET created_at='2026-12-14T00:01:00Z', next_attempt_at='2000-01-01T00:00:00Z' WHERE id IN ('ob-t-1','ob-t-2','ob-l-1');"
+echo injected >"$T/mode"
+touch "$T/record_times"
+OC_V5_LEASE_SESSION_CALLBACK_MAX_PER_TICK=4 OC_V5_LEASE_SESSION_CALLBACK_PACE_SECONDS=0.15 deliver_outbox
+rm -f "$T/record_times"
+eq "$(q "SELECT count(*) FROM outbox WHERE id IN ('ob-s-1','ob-s-2','ob-s-3','ob-s-4') AND status='delivered' AND attempts=1;")" 4 "first 4 sessions delivered in tick 1"
+eq "$(q "SELECT count(*) FROM outbox WHERE id IN ('ob-s-5','ob-s-6','ob-s-7') AND status='pending' AND attempts=0 AND next_attempt_at='2000-01-01T00:00:00Z';")" 3 "remaining 3 sessions deferred untouched without spending attempts"
+eq "$(q "SELECT target_kind||':'||status FROM outbox WHERE id='ob-s-8';")" ticket:pending "expired session still falls back to ticket even after cap"
+eq "$(q "SELECT count(*) FROM outbox WHERE id IN ('ob-t-1','ob-t-2','ob-l-1') AND status='delivered';")" 3 "ticket and log channels delivered without being blocked by session cap"
+eq "$(wc -l <"$T/curl_times" | tr -d ' ')" 4 "exactly 4 session callback HTTP calls made in tick 1"
+first_ts="$(head -n 1 "$T/curl_times")"
+last_ts="$(tail -n 1 "$T/curl_times")"
+[[ $(( last_ts - first_ts )) -ge 350 ]] || { echo "FAIL session callbacks were not paced: span=$(( last_ts - first_ts ))ms" >&2; exit 1; }
+pass=$((pass+1)); echo "ok $pass - 4 session callbacks paced across >=350ms span"
+# Next tick delivers the remaining 3 deferred sessions + the converted fallback ticket.
+OC_V5_LEASE_SESSION_CALLBACK_MAX_PER_TICK=4 OC_V5_LEASE_SESSION_CALLBACK_PACE_SECONDS=0.05 deliver_outbox
+eq "$(q "SELECT count(*) FROM outbox WHERE id IN ('ob-s-5','ob-s-6','ob-s-7') AND status='delivered' AND attempts=1;")" 3 "deferred 3 sessions delivered on next tick"
+eq "$(q "SELECT status FROM outbox WHERE id='ob-s-8';")" fallback_ticket "expired fallback ticket delivered on next tick"
+
+# 3) Non-injected outcomes (busy / transientfail) do not consume session cap or trigger pacing sleeps.
+q "DELETE FROM outbox; DELETE FROM lease;"
+rm -f "$T/mode_queue" "$T/sleep_log"
+for i in 1 2 3 4; do
+  q "INSERT INTO lease(id,resource,mode,status,owner,owner_uid,callback_session_key,ticket_ref,created_at,updated_at)
+     VALUES('ls-mix-$i','deploy:selfhost','ride','failed','u$i','3','agent:main:webchat:dm:webmix$i','OCV5-1268','2026-12-14T00:00:0${i}Z','2026-12-14T00:00:0${i}Z');"
+  q "$(lease_outbox_sql "ob-mix-$i" "ls-mix-$i" failed session "agent:main:webchat:dm:webmix$i" "失败 $i")"
+  q "UPDATE outbox SET created_at='2026-12-14T00:00:0${i}Z', next_attempt_at='2000-01-01T00:00:00Z' WHERE id='ob-mix-$i';"
+done
+printf 'busy\ntransientfail\ninjected\ninjected\n' >"$T/mode_queue"
+(
+  _outbox_pace_sleep() { printf '%s\n' "$1" >>"$T/sleep_log"; }
+  OC_V5_LEASE_SESSION_CALLBACK_MAX_PER_TICK=2 OC_V5_LEASE_SESSION_CALLBACK_PACE_SECONDS=2 deliver_outbox
+)
+eq "$(q "SELECT status||':'||attempts||':'||last_error FROM outbox WHERE id='ob-mix-1';")" pending:0:in_flight "busy keeps retry semantics and zero attempts"
+eq "$(q "SELECT status||':'||attempts FROM outbox WHERE id='ob-mix-2';")" pending:1 "transientfail spends one retry attempt"
+eq "$(q "SELECT count(*) FROM outbox WHERE id IN ('ob-mix-3','ob-mix-4') AND status='delivered';")" 2 "non-injected outcomes do not burn max_per_tick cap"
+eq "$(wc -l <"$T/sleep_log" | tr -d ' ')" 1 "pacing sleep runs only between actual injected callbacks (1 gap for 2 injections)"
+
+# 4) Full main() tick shares one per-tick session cap across ready-session + remaining phases,
+# while still delivering ticket outbox rows and respecting invalid-config fallback safely.
+q "DELETE FROM outbox; DELETE FROM lease;"
+rm -f "$T/comments" "$T/mode_queue"
+for i in 1 2 3 4 5 6; do
+  q "INSERT INTO lease(id,resource,mode,status,owner,owner_uid,callback_session_key,ticket_ref,created_at,updated_at)
+     VALUES('ls-main-$i','deploy:selfhost','ride','satisfied','u$i','3','agent:main:webchat:dm:webmain$i','OCV5-1268','2026-12-14T00:00:0${i}Z','2026-12-14T00:00:0${i}Z');"
+  q "$(lease_outbox_sql "ob-m-$i" "ls-main-$i" satisfied session "agent:main:webchat:dm:webmain$i" "发布已上线 main $i")"
+  q "UPDATE outbox SET created_at='2026-12-14T00:00:0${i}Z', next_attempt_at='2000-01-01T00:00:00Z' WHERE id='ob-m-$i';"
+done
+q "INSERT INTO lease(id,resource,mode,status,owner,owner_uid,callback_session_key,ticket_ref,created_at,updated_at)
+   VALUES('ls-main-ticket','deploy:selfhost','ride','satisfied','ut','3',NULL,'OCV5-1268','2026-12-14T00:00:50Z','2026-12-14T00:00:50Z');"
+q "$(lease_outbox_sql "ob-m-ticket" "ls-main-ticket" satisfied ticket OCV5-1268 "主流程面板送达")"
+q "UPDATE outbox SET created_at='2026-12-14T00:01:00Z', next_attempt_at='2000-01-01T00:00:00Z' WHERE id='ob-m-ticket';"
+echo injected >"$T/mode"
+(
+  WORKER_LOCK="$T/run/worker-pace.lock"; LEASE_LIVE_LINK="$T/absent-live"
+  OC_V5_LEASE_EVIDENCE=off; AR_BLOCK_DISPATCH=1
+  OC_V5_LEASE_SESSION_CALLBACK_MAX_PER_TICK=3
+  OC_V5_LEASE_SESSION_CALLBACK_PACE_SECONDS=0.05
+  flush_task_spool() { :; }; prewarm_idle_tick() { :; }
+  resolve_pr_leases() { :; }
+  main
+)
+eq "$(q "SELECT count(*) FROM outbox WHERE id LIKE 'ob-m-%' AND target_kind='session' AND status='delivered';")" 3 "main() enforces single tick-wide cap across ready-session and remaining"
+eq "$(q "SELECT count(*) FROM outbox WHERE id LIKE 'ob-m-%' AND target_kind='session' AND status='pending' AND attempts=0;")" 3 "main() leaves excess sessions pending untouched for next tick"
+eq "$(q "SELECT status FROM outbox WHERE id='ob-m-ticket';")" delivered "main() still delivers ticket channel in same tick"
+(
+  WORKER_LOCK="$T/run/worker-pace.lock"; LEASE_LIVE_LINK="$T/absent-live"
+  OC_V5_LEASE_EVIDENCE=off; AR_BLOCK_DISPATCH=1
+  OC_V5_LEASE_SESSION_CALLBACK_MAX_PER_TICK=bad
+  OC_V5_LEASE_SESSION_CALLBACK_PACE_SECONDS=-5
+  flush_task_spool() { :; }; prewarm_idle_tick() { :; }
+  resolve_pr_leases() { :; }
+  _outbox_pace_sleep() { :; }
+  main
+)
+eq "$(q "SELECT count(*) FROM outbox WHERE id LIKE 'ob-m-%' AND target_kind='session' AND status='delivered';")" 6 "next main() tick drains remaining sessions and safely falls back on invalid config"
+
 echo "PASS: $pass assertions"
