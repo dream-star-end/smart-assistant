@@ -300,6 +300,35 @@ test(
 )
 
 
+test('OCV5-1287: losing the supervisor in-flight never replays or completes an uncertain effect', {
+  timeout: 90_000, skip: process.platform !== 'linux',
+}, async (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'cc5-crash-flight-'))
+  const marker = join(root, 'effects')
+  const host = new Cc5ToolHost(root, randomUUID(), {
+    cwd: root, mcpConfigPath: null, settingsPath: null, disallowedTools: [],
+  }, undefined, credentialFreeCiEnv(root))
+  t.after(async () => {
+    await host.close().catch(() => {})
+    rmSync(root, { recursive: true, force: true })
+  })
+  await host.tools()
+  const pending = host.execute('Bash', {
+    command: `printf started >> "${marker}"; sleep 3; printf finished >> "${marker}"`,
+  }, identity('interrupted'))
+  const rejected = assert.rejects(pending, /CC5_TOOLHOST_EXECUTION_UNKNOWN/)
+  const until = Date.now() + 15_000
+  while (!existsSync(marker) && Date.now() < until) await new Promise((r) => setTimeout(r, 20))
+  assert.equal(readFileSync(marker, 'utf8'), 'started')
+  const { child } = host as unknown as { child: import('node:child_process').ChildProcess }
+  assert.equal(child.kill('SIGKILL'), true)
+  await rejected
+  await host.close()
+  await assert.rejects(host.execute('Bash', { command: 'true' }, identity('retry')), /CLOSED/)
+  await new Promise((r) => setTimeout(r, 3100))
+  assert.equal(readFileSync(marker, 'utf8'), 'started')
+})
+
 test('R1 real supervisor late proof permits close retry but never another tool effect', { timeout: 120000 }, async () => {
   const root = mkdtempSync(join(tmpdir(), 'cc5-late-stop-'))
   const cwd = join(root, 'cwd'), home = join(root, 'home')

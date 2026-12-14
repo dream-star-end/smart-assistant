@@ -2,6 +2,7 @@
 """The tool host runs the fixed full-profile command and reaps escaped children."""
 import importlib.util
 import json
+import os
 from pathlib import Path
 import signal
 import subprocess
@@ -100,13 +101,35 @@ class ToolHostCommand(unittest.TestCase):
 @unittest.skipUnless(sys.platform == 'linux', 'Linux child/pidfd implementation')
 class ToolHostStop(unittest.TestCase):
     def test_stop_reaps_escaped_child_before_clean_proof(self):
+        self.check_stop(False)
+
+    def test_outer_subreaper_recovers_killed_owner_and_escaped_child(self):
+        self.check_stop(True)
+
+    def test_deep_adoption_does_not_abandon_the_tree_after_one_budget(self):
+        self.check_stop(False, deep=True)
+
+    def check_stop(self, kill_owner, deep=False):
         source = Path(__file__).with_name('cc5-toolhost-supervisor.py').resolve()
         with tempfile.TemporaryDirectory(prefix='cc5-stop-') as temporary:
             root = Path(temporary)
             ready, marker, proof = root / 'ready', root / 'late-write', root / 'stopped.json'
-            escaped = ('import os,time; from pathlib import Path; os.setsid(); '
-                       f'Path({str(ready)!r}).write_text("ready"); time.sleep(.6); '
-                       f'Path({str(marker)!r}).write_text("unsafe")')
+            # Each generation becomes the keeper's direct child only after
+            # its own parent is reaped. Twelve TERM-resistant layers exceed
+            # the old one-second cleanup budget without stubbing the kernel.
+            delay = 3 if deep else .6
+            escaped = f"""import os, signal, time
+from pathlib import Path
+os.setsid()
+signal.signal(signal.SIGTERM, signal.SIG_IGN)
+for _ in range({11 if deep else 0}):
+    if os.fork():
+        time.sleep(6)
+        os._exit(0)
+Path({str(ready)!r}).write_text("ready")
+time.sleep({delay})
+Path({str(marker)!r}).write_text("unsafe")
+"""
             child_code = ('import subprocess,sys,time; '
                           f'subprocess.Popen([sys.executable,"-c",{escaped!r}]); time.sleep(30)')
             lifecycle = str(uuid.uuid4())
@@ -123,13 +146,22 @@ class ToolHostStop(unittest.TestCase):
                         self.fail('supervisor exited before real escaped child readiness')
                     time.sleep(.01)
                 self.assertTrue(ready.exists())
-                worker.send_signal(signal.SIGTERM)
-                self.assertEqual(worker.wait(timeout=3), 0)
+                if kill_owner:
+                    children = Path(f'/proc/{worker.pid}/task/{worker.pid}/children')
+                    owner, = children.read_text().split()
+                    fd = os.pidfd_open(int(owner))
+                    try:
+                        signal.pidfd_send_signal(fd, signal.SIGKILL)
+                    finally:
+                        os.close(fd)
+                else:
+                    worker.send_signal(signal.SIGTERM)
+                self.assertEqual(worker.wait(timeout=8), 0)
                 record = json.loads(proof.read_text())
                 self.assertEqual(record['lifecycleId'], lifecycle)
                 self.assertEqual(record['supervisorPid'], worker.pid)
                 self.assertTrue(record['localStopped'])
-                time.sleep(.65)
+                time.sleep(delay + .05)
                 self.assertFalse(marker.exists(), 'escaped child wrote after Stop proof')
             finally:
                 if worker.poll() is None:

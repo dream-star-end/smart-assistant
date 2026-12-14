@@ -146,6 +146,7 @@ export class RemoteContainerLane {
   private catalog?: Cc5ToolCatalog
   private clientNameByRemoteName: Readonly<Record<string, string>> = {}
   private toolsInit?: Promise<Cc5ToolCatalog>
+  private toolsReset?: Promise<void>
   private appliedToolCatalogFingerprint?: string
   private readonly wirePromptCache: LaneWirePromptCache = {}
   private lastAdmittedWarmSessionReused = false
@@ -167,6 +168,9 @@ export class RemoteContainerLane {
   private readonly pendingTurns = new Set<ActiveLaneTurn>()
   private turnMutex: Promise<void> = Promise.resolve()
   private failure?: Error
+  // A failed proof may be retried, but an already retired generation must
+  // never answer a concurrent preheat or start another turn.
+  private retiring = false
   private stopRun?: Promise<void>
   private boundNativeSessionId?: string
 
@@ -220,7 +224,7 @@ export class RemoteContainerLane {
   }
 
   get stopped(): boolean {
-    return this.stopRun !== undefined
+    return this.retiring
   }
   get fenceError(): Error | undefined {
     return this.failure
@@ -235,8 +239,13 @@ export class RemoteContainerLane {
     return this.appliedPromptIntelligentUi
   }
   get toolCatalogWarm(): boolean {
-    return this.catalog !== undefined && this.host !== undefined &&
-      this.appliedToolCatalogFingerprint !== undefined && !this.failure && this.stopRun === undefined
+    return this.catalog !== undefined && this.host !== undefined && !this.host.closed && !this.toolsReset &&
+      this.appliedToolCatalogFingerprint !== undefined && !this.failure && !this.retiring
+  }
+  private needsToolReset(fingerprint: string): boolean {
+    return this.toolsReset !== undefined || this.host?.closed === true ||
+      (this.host !== undefined && !this.toolsInit) ||
+      (this.catalog !== undefined && this.appliedToolCatalogFingerprint !== fingerprint)
   }
   get lastTurnReusedWarmSession(): boolean {
     return this.lastAdmittedWarmSessionReused
@@ -246,7 +255,7 @@ export class RemoteContainerLane {
       this.remoteAdmissionAttempted &&
       !this.remoteAppStoppedProven &&
       !this.laneStopCompleted &&
-      this.stopRun === undefined &&
+      !this.retiring &&
       this.failure === undefined &&
       !this.promptRefreshRequired &&
       this.boundNativeSessionId !== undefined
@@ -260,15 +269,13 @@ export class RemoteContainerLane {
   async preheatTools(opts?: { readonly supportsVision?: boolean }): Promise<boolean> {
     const desiredFp = this.computeCurrentToolCatalogFingerprint(opts?.supportsVision)
     return await preheatLaneToolCatalog({
-      isStopped: () => this.stopRun !== undefined,
+      isStopped: () => this.retiring,
       isFenced: () => this.failure !== undefined,
       hasActiveTurn: () => this.activeTurn !== undefined,
-      isCatalogWarm: () =>
-        this.catalog !== undefined &&
-        this.host !== undefined &&
-        this.appliedToolCatalogFingerprint === desiredFp,
+      isCatalogWarm: () => this.toolCatalogWarm && this.appliedToolCatalogFingerprint === desiredFp,
       ensureTools: async () => {
-        if (this.catalog !== undefined && this.appliedToolCatalogFingerprint !== desiredFp) {
+        if (this.needsToolReset(desiredFp)) {
+          if (this.remoteAdmissionAttempted && !this.remoteAppStoppedProven) this.promptRefreshRequired = true
           await this.resetToolsInternal()
         }
         return await this.ensureTools(opts?.supportsVision, this.stagedPromptPrivacy)
@@ -327,7 +334,7 @@ export class RemoteContainerLane {
       this.resetAppliedPromptState()
       return
     }
-    remotePoolNeed(!this.failure && this.stopRun === undefined, this.failure?.message ?? 'REMOTE_LANE_CLOSED')
+    remotePoolNeed(!this.failure && !this.retiring, this.failure?.message ?? 'REMOTE_LANE_CLOSED')
     remotePoolNeed(
       !this.activeTurn || (allowPreAdmitTurn && !this.activeTurn.dispatched),
       'REMOTE_CONFIG_RESTART_DURING_ACTIVE_TURN',
@@ -439,7 +446,15 @@ export class RemoteContainerLane {
     this.wirePromptCache.instructions = undefined
   }
 
-  private async resetToolsInternal(): Promise<void> {
+  private resetToolsInternal(): Promise<void> {
+    // A preheat and a foreground turn may notice the same crash. Neither
+    // may clear a successor's catalog or create a second host.
+    return (this.toolsReset ??= this.releaseTools().finally(() => {
+      this.toolsReset = undefined
+    }))
+  }
+
+  private async releaseTools(): Promise<void> {
     await this.toolsInit?.catch((err) => { void err })
     // Do not reuse the old catalog, or forget its host before proof arrives.
     this.appliedToolCatalogFingerprint = undefined
@@ -461,6 +476,8 @@ export class RemoteContainerLane {
     supportsVision?: boolean,
     frozenPolicy?: PromptPrivacyPolicy,
   ): Promise<Cc5ToolCatalog> {
+    if (this.toolsReset) await this.toolsReset
+    remotePoolNeed(!this.retiring && !this.failure, 'REMOTE_LANE_CLOSED')
     return (this.toolsInit ??= (async () => {
       const fingerprintAtBuild = this.computeCurrentToolCatalogFingerprint(supportsVision)
       try {
@@ -495,7 +512,7 @@ export class RemoteContainerLane {
             handleLaneHostPermission({
               raw,
               turn: this.activeTurn,
-              isStopping: () => this.stopRun !== undefined,
+              isStopping: () => this.retiring,
             }),
         })
         this.selfhostBrokerBinding = init.selfhostBrokerBinding
@@ -524,7 +541,7 @@ export class RemoteContainerLane {
       params,
       hermeticNoTools: this.opts.hermeticNoTools,
       failure: this.failure,
-      isStopping: this.stopRun !== undefined,
+      isStopping: this.retiring,
       keyring: this.keyring,
       binding: this.binding,
       backend: this.backend,
@@ -586,7 +603,7 @@ export class RemoteContainerLane {
         observation: this.observation,
         activeBrokerCallIds: this.activeBrokerCallIds,
         getFailure: () => this.failure,
-        isStopping: () => this.stopRun !== undefined,
+        isStopping: () => this.retiring,
         isActiveTurn: () => this.activeTurn === turn,
         getConfigEpoch: () => this.configEpoch,
         getStagedPromptPrivacy: () => this.stagedPromptPrivacy,
@@ -646,8 +663,7 @@ export class RemoteContainerLane {
     const policyChanged =
       frozenPolicy !== undefined && desiredFingerprint !== this.appliedPromptPolicyFingerprint
     const desiredToolCatalogFp = this.computeCurrentToolCatalogFingerprint(supportsVision)
-    const toolsRefreshRequired =
-      this.catalog !== undefined && desiredToolCatalogFp !== this.appliedToolCatalogFingerprint
+    const toolsRefreshRequired = this.needsToolReset(desiredToolCatalogFp)
 
     if (
       this.remoteAdmissionAttempted &&
@@ -715,7 +731,7 @@ export class RemoteContainerLane {
   }
 
   private async sendInterrupt(turn: ActiveLaneTurn): Promise<void> {
-    if (!turn.nativeSessionId || this.stopRun !== undefined) return
+    if (!turn.nativeSessionId || this.retiring) return
     await this.client.command({
       kind: 'interrupt',
       commandId: `interrupt-${randomUUID()}`,
@@ -760,6 +776,7 @@ export class RemoteContainerLane {
   }
 
   private cancelLocalActivity(reason: string): void {
+    this.retiring = true
     this.cancelInflightTools(reason)
     this.defaultBroker?.dispose(reason)
     this.selfhostBrokerBinding = undefined
@@ -773,11 +790,7 @@ export class RemoteContainerLane {
 
   private async closeLocalToolResources(): Promise<unknown> {
     try {
-      await this.toolsInit?.catch((err) => { void err })
-      await this.host?.close()
-      this.host = undefined
-      this.cleanupContext?.()
-      this.cleanupContext = undefined
+      await this.resetToolsInternal()
       return undefined
     } catch (err) {
       return err

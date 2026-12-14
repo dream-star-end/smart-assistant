@@ -391,7 +391,6 @@ export class RemoteLaneToolBroker {
             // B08: Close and isolate stuck Cc5ToolHost before allowing lane reuse so the
             // next call never hits CC5_TOOLHOST_CLOSED_OR_BUSY.
             const iso = Promise.resolve(execCtx.host.close())
-              .catch((err) => { void err })
               .then(() => this.onHostResetNeeded?.(execCtx.host, reason))
               .catch((err) => { void err })
             this.pendingHostIsolation = this.pendingHostIsolation.then(() => iso)

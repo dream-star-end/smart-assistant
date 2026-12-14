@@ -1,6 +1,9 @@
 import assert from 'node:assert/strict'
 import { generateKeyPairSync, randomUUID } from 'node:crypto'
 import { EventEmitter } from 'node:events'
+import { mkdtemp, readFile, rm } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { describe, it } from 'node:test'
 import {
   REMOTE_DRIVER_BACKEND,
@@ -14,6 +17,8 @@ import { assertFreshCc5Session } from '../cc5SessionBackend.js'
 import type { EngineAdapter, EngineTurnRun, TurnParams } from '../engine/engineAdapter.js'
 import { type EngineCreateOpts, registerRemoteDriverAdapter } from '../engine/registry.js'
 import { remoteV4ResumeId } from '../execEnv/remoteResumeId.js'
+import type { RemoteToolHost } from '../execEnv/remoteToolHost.js'
+import { StandbyRemoteToolHostPool } from '../execEnv/remoteToolHostPool.js'
 import { RemoteEngineAdapter, type RemotePoolBinding } from '../remotePool/index.js'
 import type { ExecutionTarget } from '../remoteTarget.js'
 import { SessionManager } from '../sessionManager.js'
@@ -68,6 +73,96 @@ function makeBinding(backend: RemoteDriverExecutionBackend): RemotePoolBinding {
     capability: 'e'.repeat(64),
     expiresAt: Date.now() + 3_600_000,
   })
+}
+
+for (const [driverId, authorityEngine, model] of [
+  ['cc', 'ccb', 'claude-sonnet-4-6-remote'],
+  ['codex', 'codex', 'gpt-6.3-astra-remote'],
+  ['antigravity', 'antigravity', 'antigravity-gemini-4-neon-remote'],
+] as const) {
+  it(`OCV5-1287: ${driverId} survives real supervisor death before generation handoff`,
+    { timeout: 120_000, skip: process.platform !== 'linux' }, async (t) => {
+      const root = await mkdtemp(join(tmpdir(), 'oc-handoff-'))
+      const pool = new StandbyRemoteToolHostPool({ replenishDelayMs: 120_000 })
+      const { publicKey } = generateKeyPairSync('ed25519')
+      const pub = publicKey.export({ format: 'der', type: 'spki' }).subarray(-32)
+      const keyring = parseAuthorityKeyring(encodeAuthorityKeyring(new Map([['k1', pub]])))
+      const backend = makeBackend({ driverId, authorityEngine, engineId: driverId })
+      const next = { ...backend, generation: '2' }
+      const resume = remoteV4ResumeId(OP_ID, NATIVE_ID)
+      const env = { PATH: process.env.PATH, HOME: root, CLAUDE_CONFIG_DIR: join(root, '.claude'), CI: 'true' }
+      const calls: string[] = []
+      const sm = new SessionManager({
+        version: 1, gateway: { bind: '127.0.0.1', port: 0, accessToken: '' },
+        auth: { mode: 'subscription', claudeCodePath: '' }, sessions: { dbPath: '' }, defaults: { model },
+      } as unknown as OpenClaudeConfig)
+      const state = sm as unknown as {
+        _resumeMap: Map<string, string>
+        _resumeMapProvider: Map<string, string>
+        _saveResumeMap: () => void
+      }
+      state._saveResumeMap = () => {}
+      state._resumeMap.clear()
+      state._resumeMapProvider.clear()
+      const agent = { id: 'main', model, cwd: root } as AgentDef
+      const get = (scope: RemoteDriverExecutionBackend) => sm.getOrCreate({
+        sessionKey: SESSION_KEY, peerId: 'webmx5h1yszl1r2rb', userId: '3', channel: 'webchat',
+        agent, model, executionAuthority: {
+          source: 'bridge_signed', engine: authorityEngine, canonicalModel: model, executionBackend: scope,
+        },
+      })
+      registerRemoteDriverAdapter((opts) => new RemoteEngineAdapter(opts, {
+        executionRoot: root, keyring,
+        standbyPool: driverId === 'antigravity' ? pool : false,
+        binding: {
+          ...makeBinding(opts.executionBackend as RemoteDriverExecutionBackend),
+          canonicalModel: model, upstreamModel: model.replace(/-remote$/, ''),
+        },
+        toolContextFactory: async () => ({
+          profile: { cwd: root, settingsPath: null, mcpConfigPath: null, disallowedTools: [] },
+          env, cleanup: () => {},
+        }),
+        call: async (path) => { calls.push(path); throw new Error('unexpected relay request') },
+      }))
+      t.after(() => { registerRemoteDriverAdapter((opts) => new RemoteEngineAdapter(opts)) })
+      const hostOf = (a: RemoteEngineAdapter) =>
+        (a as unknown as { lane: { host: RemoteToolHost } }).lane.host
+      const session = await get(backend)
+      const first = session.runner as RemoteEngineAdapter
+      session.turns = 1
+      state._resumeMap.set(SESSION_KEY, resume)
+      state._resumeMapProvider.set(SESSION_KEY, authorityEngine)
+      let second: RemoteEngineAdapter | undefined
+      t.after(async () => {
+        await Promise.allSettled([pool.dispose(), hostOf(first)?.close(), second && hostOf(second)?.close()])
+        await rm(root, { recursive: true, force: true })
+      })
+      if (driverId === 'antigravity') assert.equal(await pool.prewarm(root, env), true)
+      await first.preheat()
+      const old = hostOf(first)
+      const { child, root: dir } = old as unknown as {
+        child: import('node:child_process').ChildProcess; root: string
+      }
+      if (driverId === 'antigravity') assert.match(dir, /remotev4-standby-/)
+      assert.equal(child.kill('SIGKILL'), true)
+      second = (await get(next)).runner as RemoteEngineAdapter
+      assert.notEqual(first, second)
+      assert.deepEqual(second.executionBackend, next)
+      const proof = JSON.parse(await readFile(join(dir, 'stopped.json'), 'utf8'))
+      assert.equal(child.signalCode, 'SIGKILL')
+      assert.equal(proof.supervisorPid, child.pid)
+      assert.equal(proof.localStopped, true)
+      await first.shutdown()
+      assert.deepEqual(calls, [], 'must not stop the successor relay')
+      await second.preheat()
+      assert.equal(second.nativeSessionId, resume)
+      const probe = join(root, 'after-handoff.txt')
+      const result = await hostOf(second).execute('Write', { file_path: probe, content: driverId },
+        { nativeSessionId: NATIVE_ID, turnKey: 'new-turn', toolUseId: 'new-write' })
+      assert.equal(result.isError, false)
+      assert.equal(await readFile(probe, 'utf8'), driverId)
+      await second.detachForSameBackendReplacement(next)
+    })
 }
 
 describe('OCV5-979: same-operationId remote-driver-v4 sticky generation advance', () => {
