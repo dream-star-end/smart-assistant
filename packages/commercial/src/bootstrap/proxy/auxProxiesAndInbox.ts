@@ -283,6 +283,8 @@ export function assembleAuxAndInboxHandlers(
     getStore: () => deps.getArtifactBlobStore?.(),
   });
   const assistantSessionsHandler = makeInternalAssistantSessionsHandler({
+    coordinationDb: deps.runtimeChannel === "v5" && deps.flavorIdentity.status === "ok" && deps.flavorIdentity.flavor === "selfhost"
+      ? getPool() : undefined,
     verify: containerRequestVerifier,
     onSyncPrefs: (uid, chatAppsSyncEnabled) =>
       deps.chatAppsAssistantRef?.current?.syncPrefs(uid, chatAppsSyncEnabled),
