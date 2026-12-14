@@ -158,7 +158,45 @@ export function buildMoreMenuTemplate(options = {}) {
   return [...base, { type: 'separator' }, ...buildDesktopExtraMenuItems(options)]
 }
 
+function buildMacAppMenu() {
+  return {
+    label: '从简',
+    submenu: [
+      { id: 'app-about', label: '关于从简', role: 'about' },
+      { type: 'separator' },
+      { id: 'app-hide', label: '隐藏从简', role: 'hide' },
+      { id: 'app-hide-others', label: '隐藏其他', role: 'hideOthers' },
+      { id: 'app-unhide', label: '全部显示', role: 'unhide' },
+      { type: 'separator' },
+      { id: 'app-quit', label: '退出从简', role: 'quit' },
+    ],
+  }
+}
+
+function buildMacEditMenu() {
+  return {
+    label: '编辑',
+    submenu: [
+      { id: 'edit-undo', label: '撤销', role: 'undo' },
+      { id: 'edit-redo', label: '重做', role: 'redo' },
+      { type: 'separator' },
+      { id: 'edit-cut', label: '剪切', role: 'cut' },
+      { id: 'edit-copy', label: '复制', role: 'copy' },
+      { id: 'edit-paste', label: '粘贴', role: 'paste' },
+      { id: 'edit-paste-and-match-style', label: '粘贴并匹配样式', role: 'pasteAndMatchStyle' },
+      { id: 'edit-delete', label: '删除', role: 'delete' },
+      { id: 'edit-select-all', label: '全选', role: 'selectAll' },
+    ],
+  }
+}
+
 export function buildApplicationMenuTemplate(options = {}) {
+  const platform =
+    typeof options.platform === 'string'
+      ? options.platform
+      : typeof process !== 'undefined'
+        ? process.platform
+        : ''
   const base = [
     {
       label: '转到',
@@ -173,8 +211,10 @@ export function buildApplicationMenuTemplate(options = {}) {
       submenu: commandsInGroup('file').map((command) => buildCommandMenuItem(command, options)),
     },
   ]
-  if (!hasDesktopExtraActions(options)) return base
+  const macPrefix = platform === 'darwin' ? [buildMacAppMenu(), buildMacEditMenu()] : []
+  if (!hasDesktopExtraActions(options)) return [...macPrefix, ...base]
   return [
+    ...macPrefix,
     ...base,
     {
       label: '设置',

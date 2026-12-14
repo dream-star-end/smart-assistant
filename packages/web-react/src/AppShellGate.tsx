@@ -7,6 +7,7 @@ import { useAuth, type UseAuth } from "./hooks/useAuth";
 import { useSiteReferralAndSsoAuth } from "./hooks/useSiteReferralAndSsoAuth";
 import { useTheme } from "./hooks/useTheme";
 import { api } from "./lib/api";
+import { isRunningInDesktopApp } from "./lib/desktopClientEnv";
 import { isStudioPath } from "./lib/studio/path";
 import type { PublicConfig } from "./lib/types";
 
@@ -49,6 +50,9 @@ const Landing = createRetryableLazy(() =>
 );
 const DesktopEnrollPage = createRetryableLazy(() =>
   import("./components/DesktopEnrollPage").then((m) => ({ default: m.DesktopEnrollPage })),
+);
+const NativeAuthorizePage = createRetryableLazy(() =>
+  import("./components/NativeAuthorizePage").then((m) => ({ default: m.NativeAuthorizePage })),
 );
 const StudioApp = createRetryableLazy(() =>
   import("./components/studio/StudioApp").then((m) => ({ default: m.StudioApp })),
@@ -97,20 +101,28 @@ function saveLandingStarterPrompt(prompt: string | undefined) {
 }
 
 export function AppShellGate() {
+  const desktopApp = isRunningInDesktopApp();
   const params = new URLSearchParams(location.search);
   const demo = params.get("demo") === "1";
   const resetToken =
     !demo && location.pathname === "/reset-password" ? params.get("token") || undefined : undefined;
   const desktopEnroll = !demo && location.pathname === "/desktop/enroll";
+  const nativeAuthorize = !demo && location.pathname === "/auth/native/authorize";
   const studio = !demo && isStudioPath(location.pathname);
   const sitePayOrderNo = !demo ? parseSitePayOrderNo(location.pathname) : null;
   const shareToken = !demo ? parsePublicShareToken(location.pathname) : null;
   const routingEnabled =
-    !demo && !resetToken && !desktopEnroll && !studio && !sitePayOrderNo && !shareToken;
+    !demo &&
+    !resetToken &&
+    !desktopEnroll &&
+    !nativeAuthorize &&
+    !studio &&
+    !sitePayOrderNo &&
+    !shareToken;
   const hasSiteInvite = Boolean(params.get("siteInvite")?.trim());
 
   const [view, setView] = useState<"home" | "app">(
-    resetToken || desktopEnroll || hasSiteInvite ? "app" : "home",
+    desktopApp || resetToken || desktopEnroll || nativeAuthorize || hasSiteInvite ? "app" : "home",
   );
   const [authMode, setAuthMode] = useState<AuthMode>(resetToken ? "reset" : "login");
   const [initialOrgOpen, setInitialOrgOpen] = useState(false);
@@ -139,7 +151,7 @@ export function AppShellGate() {
       } else {
         pendingImageCacheClearRef.current = "persistent";
       }
-      setView(siteAuth.clearAuthDestination());
+      setView(desktopApp || nativeAuthorize ? "app" : siteAuth.clearAuthDestination());
     },
     onLogout: () => {
       authCallbacksRef.current.onLogout?.();
@@ -260,7 +272,25 @@ export function AppShellGate() {
     );
   }
 
-  if (!demo && view === "home" && !authRecoveryAvailable && !desktopEnroll) {
+  if (nativeAuthorize) {
+    return (
+      <LazyBoundary fallback={<SplashFallback />}>
+        <NativeAuthorizePage
+          authState={authState}
+          themeState={themeState}
+          publicCfg={publicCfg}
+          publicCfgError={publicCfgError}
+          onRetryPublicConfig={() => {
+            setPublicCfgError(false);
+            setPublicCfgRetryNonce((n) => n + 1);
+          }}
+          onRegistered={() => siteAuth.markRegistered()}
+        />
+      </LazyBoundary>
+    );
+  }
+
+  if (!demo && !desktopApp && view === "home" && !authRecoveryAvailable && !desktopEnroll) {
     return (
       <>
         <LazyBoundary fallback={<SplashFallback />}>
@@ -317,15 +347,19 @@ export function AppShellGate() {
             loading={authLoading}
             error={authError}
             onRetrySession={authRecoveryAvailable ? retryBoot : undefined}
-            onBack={() => {
-              if (desktopEnroll) {
-                window.location.assign("/");
-                return;
-              }
-              if (authRecoveryAvailable) dismissAuthRecovery();
-              setAuthMode("login");
-              setView("home");
-            }}
+            onBack={
+              desktopApp
+                ? undefined
+                : () => {
+                    if (desktopEnroll) {
+                      window.location.assign("/");
+                      return;
+                    }
+                    if (authRecoveryAvailable) dismissAuthRecovery();
+                    setAuthMode("login");
+                    setView("home");
+                  }
+            }
             theme={theme}
             onCycleTheme={cycle}
             turnstileBypass={publicCfg?.turnstileBypass}

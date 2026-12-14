@@ -146,6 +146,7 @@ export interface CommercialHttpDeps {
   turnstileBypassAccounts?: readonly string[];
   turnstileSiteKey?: string;
   fetchImpl?: typeof fetch;
+  publicOrigin?: string;
   verifyEmailUrlBase?: string;
   resetPasswordUrlBase?: string;
   pricing?: PricingCache;

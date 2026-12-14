@@ -12,6 +12,7 @@ import {
   Tray,
   WebContentsView,
   app,
+  clipboard,
   dialog,
   ipcMain,
   nativeImage,
@@ -26,6 +27,7 @@ import {
   utilityProcess,
 } from 'electron'
 
+import { attachProductContextMenu } from './context-menu.mjs'
 import {
   applyCaptionOverlay,
   createWindowWithCaptionFallback,
@@ -122,6 +124,7 @@ import {
 import {
   PINNED_APP_ORIGIN,
   ProfileOriginRegistry,
+  classifyDesktopShellTrigger,
   classifyDownload,
   classifyTopLevelNavigation,
   classifyWindowOpen,
@@ -390,6 +393,7 @@ function ensureNativeAuthController() {
     exchangeCode: exchangeNativeOAuthCode,
     fetchImpl: (url, init) => net.fetch(url, init),
     openExternal: (url) => openExternal(url),
+    onFocusWindow: () => showMainWindow(),
     onSessionAccessToken: async (exchanged) => {
       if (exchanged?.profileId && exchanged?.userId) {
         lastNativeUserIdByProfile.set(exchanged.profileId, String(exchanged.userId))
@@ -666,11 +670,53 @@ function openExternal(targetUrl) {
   })
 }
 
+function handleDesktopShellTrigger(trigger) {
+  if (!trigger || typeof trigger.action !== 'string') return false
+  switch (trigger.action) {
+    case 'browser-login':
+      void beginNativeOAuthLogin({ provider: 'browser', openBrowser: true }).catch((error) => {
+        console.warn(
+          '[windows] browser login trigger failed:',
+          error instanceof Error ? error.message : String(error),
+        )
+      })
+      return true
+    case 'open-settings':
+      return openSettingsPanel()
+    case 'open-local-host':
+      openLocalHostWindow()
+      return true
+    case 'check-update':
+      void checkUpdatesQuietly({ openSettingsOnFinish: true })
+      return true
+    case 'open-in-browser':
+      if (typeof trigger.targetUrl === 'string' && trigger.targetUrl.length > 0) {
+        openExternal(trigger.targetUrl)
+        return true
+      }
+      return false
+    default:
+      return false
+  }
+}
+
 function installWindowOpenPolicy(webContents, windowKind, appOrigin) {
   webContents.setWindowOpenHandler(({ url: targetUrl }) => {
+    const currentUrl = webContents.getURL()
+    const trigger = classifyDesktopShellTrigger({
+      windowKind,
+      currentUrl,
+      targetUrl,
+      appOrigin,
+    })
+    if (trigger) {
+      handleDesktopShellTrigger(trigger)
+      return { action: 'deny' }
+    }
+
     const action = classifyWindowOpen({
       windowKind,
-      currentUrl: webContents.getURL(),
+      currentUrl,
       targetUrl,
       appOrigin,
     })
@@ -1021,6 +1067,7 @@ function shellStateSnapshot() {
     shellMode,
     zoomFactor,
     overlayActive,
+    platform: process.platform,
     appVersion: typeof app.getVersion === 'function' ? app.getVersion() : '0.5.0',
     activeProfile: activeProfileForShell(),
     profiles: listProfilesForShell(),
@@ -1386,6 +1433,21 @@ function installProductEvents(webContents, { appOrigin, isSmoke }) {
   installWebContentsHardening(webContents)
   installWindowOpenPolicy(webContents, 'main', appOrigin)
   if (!isSmoke) installNavigationPolicy(webContents, 'main', appOrigin)
+  attachProductContextMenu(webContents, {
+    MenuImpl: Menu,
+    clipboardImpl: clipboard,
+    isPackaged: app.isPackaged,
+    appOrigin,
+    getWindow: () => (isAlive(mainWindow) ? mainWindow : undefined),
+    openExternal,
+  })
+  if (!isSmoke) {
+    webContents.on('focus', () => {
+      if (isAlive(mainWindow) && (mainWindow.isMinimized() || !mainWindow.isVisible())) {
+        showMainWindow()
+      }
+    })
+  }
 
   webContents.on('did-start-loading', markProductLoading)
   webContents.on('did-stop-loading', () => {
@@ -1574,6 +1636,9 @@ async function createMainWindow({ startUrl, appOrigin, isSmoke = false } = {}) {
   const localProductView = createProductView({
     partition: isSmoke ? SMOKE_PRODUCT_PARTITION : activeProductPartition(),
     devTools: !app.isPackaged,
+    appVersion: typeof app.getVersion === 'function' ? app.getVersion() : '0.5.0',
+    platform: process.platform,
+    arch: process.arch,
   })
   const localShellView = new WebContentsView({ webPreferences: shellWebPreferences() })
   localShellView.setBackgroundColor('#00000000')
@@ -2127,6 +2192,9 @@ async function swapProductViewForActiveProfile() {
   const nextView = createProductView({
     partition: activeProductPartition(),
     devTools: !app.isPackaged,
+    appVersion: typeof app.getVersion === 'function' ? app.getVersion() : '0.5.0',
+    platform: process.platform,
+    arch: process.arch,
   })
   configureProductSession(nextView.webContents.session, nextOrigin)
   installProductEvents(nextView.webContents, { appOrigin: nextOrigin, isSmoke: false })
@@ -2411,9 +2479,15 @@ ipcMain.handle(SHELL_INVOKE_CHANNELS.nativeOAuthBegin, (event, payload) => {
     return { ok: false, error: 'forbidden' }
   }
   const input = payload && typeof payload === 'object' ? payload : {}
+  const provider =
+    input.provider === 'github'
+      ? 'github'
+      : input.provider === 'linuxdo'
+        ? 'linuxdo'
+        : 'browser'
   return beginNativeOAuthLogin({
     profileId: typeof input.profileId === 'string' ? input.profileId : profileOriginRegistry.activeProfileId,
-    provider: input.provider === 'github' ? 'github' : 'linuxdo',
+    provider,
     accessToken: typeof input.accessToken === 'string' ? input.accessToken : undefined,
     openBrowser: true,
   })
@@ -2626,7 +2700,9 @@ if (!hasSingleInstanceLock) {
 }
 
 app.on('activate', () => {
-  if (!smokeTest && !isAlive(mainWindow)) void ensureNormalMainWindow()
+  if (smokeTest) return
+  if (!isAlive(mainWindow)) void ensureNormalMainWindow()
+  else showMainWindow()
 })
 
 function installLocalAgentHost() {
@@ -2722,6 +2798,7 @@ function installLocalAgentHost() {
 
 app.on('before-quit', (event) => {
   isQuitting = true
+  nativeAuthController?.dispose?.()
   if (isAlive(localHostWindow)) localHostWindow.destroy()
   void windowStateStore?.flush().catch(() => {})
   if (smokeTest || hostStopStarted || !hostSupervisor) return

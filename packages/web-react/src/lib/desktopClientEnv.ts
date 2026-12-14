@@ -1,20 +1,186 @@
-import type { DesktopReleaseLatest } from "./api/desktopApi";
+import type { DesktopReleaseLatest, DesktopReleasePlatformAsset } from "./api/desktopApi";
 
 const DESKTOP_UA_RE = /\b(ClarvyDesktop|OpenClaudeDesktop|Electron)\/\d+/i;
+const DESKTOP_VERSION_RE =
+  /\b(?:ClarvyDesktop|OpenClaudeDesktop)\/([0-9]+(?:\.[0-9]+){1,3}(?:-[A-Za-z0-9._-]+)?)/i;
+const DESKTOP_PLATFORM_RE =
+  /\b(?:ClarvyDesktop|OpenClaudeDesktop)\/[^\s]+\s*\(\s*(win32|darwin|linux)\b/i;
+const MOBILE_UA_RE = /\b(?:iPhone|iPad|iPod|Android|Mobile|Windows Phone)\b/i;
 const SAFE_HTTP_URL_RE = /^https?:\/\//i;
+const SAFE_SESSION_ID_RE = /^[A-Za-z0-9_-]{1,64}$/;
+const CONTROL_CHAR_RE = /[\u0000-\u001f\u007f]/;
+
+export type ClientSurface = "desktop" | "web";
+export type DesktopPlatform = "win32" | "darwin" | "linux";
+export type VisitorOs = "win32" | "darwin" | "linux" | "other";
+
+export interface ClientCapabilities {
+  hasLandingPage: boolean;
+  showDesktopDownloadPromo: boolean;
+  browserOAuthLogin: boolean;
+  nativeShellSettings: boolean;
+  nativeLocalHost: boolean;
+  canOpenInDesktop: boolean;
+}
+
+export interface ClientEnvironment {
+  surface: ClientSurface;
+  isDesktopApp: boolean;
+  desktopPlatform: DesktopPlatform | null;
+  desktopVersion: string | null;
+  visitorOs: VisitorOs;
+  capabilities: ClientCapabilities;
+}
+
+export type DesktopShellAction =
+  | "browser-login"
+  | "settings"
+  | "local-host"
+  | "check-update"
+  | { type: "open-in-browser"; path: string };
+
+const SURFACE_ROOT_CLASSES = [
+  "oc-surface-desktop",
+  "oc-surface-web",
+  "oc-desktop-win32",
+  "oc-desktop-darwin",
+  "oc-desktop-linux",
+] as const;
+
+function readUserAgent(userAgent?: string): string {
+  if (typeof userAgent === "string") return userAgent;
+  if (typeof navigator !== "undefined" && typeof navigator.userAgent === "string") {
+    return navigator.userAgent;
+  }
+  return "";
+}
+
+function normalizeSafeRelativePath(path: string | null | undefined): string | null {
+  if (typeof path !== "string") return null;
+  const trimmed = path.trim();
+  if (!trimmed.startsWith("/") || trimmed.startsWith("//")) return null;
+  if (trimmed.includes("\\") || CONTROL_CHAR_RE.test(trimmed)) return null;
+  return trimmed;
+}
+
+function parseDesktopPlatformToken(ua: string): DesktopPlatform | null {
+  const match = DESKTOP_PLATFORM_RE.exec(ua);
+  const raw = match?.[1]?.toLowerCase();
+  if (raw === "win32" || raw === "darwin" || raw === "linux") return raw;
+  return null;
+}
+
+function parseVisitorOs(ua: string, explicitUa: boolean): VisitorOs {
+  const explicitDesktopPlatform = parseDesktopPlatformToken(ua);
+  if (explicitDesktopPlatform) return explicitDesktopPlatform;
+  if (MOBILE_UA_RE.test(ua)) return "other";
+  if (/\b(?:Win32|Win64|Windows NT|WOW64|Windows)\b/i.test(ua)) return "win32";
+  if (/\b(?:Macintosh|Mac OS X|MacIntel|Darwin)\b/i.test(ua)) return "darwin";
+  if (/\b(?:Linux|X11)\b/i.test(ua)) return "linux";
+  if (!explicitUa && typeof navigator !== "undefined" && typeof navigator.platform === "string") {
+    const plat = navigator.platform;
+    if (/^Win/i.test(plat)) return "win32";
+    if (/^Mac/i.test(plat)) return "darwin";
+    if (/^Linux/i.test(plat)) return "linux";
+  }
+  return "other";
+}
 
 /**
  * 检测当前网页是否运行在从简 / OpenClaude Electron 桌面壳内。
  * productView 刻意不注入 preload/IPC，仅依赖标准 User-Agent 识别。
  */
 export function isRunningInDesktopApp(userAgent?: string): boolean {
-  const ua =
-    typeof userAgent === "string"
-      ? userAgent
-      : typeof navigator !== "undefined" && typeof navigator.userAgent === "string"
-        ? navigator.userAgent
-        : "";
-  return DESKTOP_UA_RE.test(ua);
+  return DESKTOP_UA_RE.test(readUserAgent(userAgent));
+}
+
+export function getClientEnvironment(userAgent?: string): ClientEnvironment {
+  const explicitUa = typeof userAgent === "string";
+  const ua = readUserAgent(userAgent);
+  const isDesktopApp = DESKTOP_UA_RE.test(ua);
+  const surface: ClientSurface = isDesktopApp ? "desktop" : "web";
+  const versionMatch = DESKTOP_VERSION_RE.exec(ua);
+  const desktopVersion = isDesktopApp && versionMatch?.[1] ? versionMatch[1] : null;
+  const visitorOs = parseVisitorOs(ua, explicitUa);
+  const desktopPlatform: DesktopPlatform | null = isDesktopApp
+    ? (parseDesktopPlatformToken(ua) ?? (visitorOs !== "other" ? visitorOs : null))
+    : null;
+  const isMobile = MOBILE_UA_RE.test(ua);
+
+  return {
+    surface,
+    isDesktopApp,
+    desktopPlatform,
+    desktopVersion,
+    visitorOs,
+    capabilities: {
+      hasLandingPage: !isDesktopApp,
+      showDesktopDownloadPromo: !isDesktopApp,
+      browserOAuthLogin: isDesktopApp,
+      nativeShellSettings: isDesktopApp,
+      nativeLocalHost: isDesktopApp,
+      canOpenInDesktop: !isDesktopApp && !isMobile,
+    },
+  };
+}
+
+export function resolveDesktopShellActionPath(action: DesktopShellAction): string {
+  if (action === "browser-login") return "/__desktop/auth/browser-login";
+  if (action === "settings") return "/__desktop/settings";
+  if (action === "local-host") return "/__desktop/local-host";
+  if (action === "check-update") return "/__desktop/check-update";
+  const safePath = normalizeSafeRelativePath(action.path) ?? "/";
+  return `/__desktop/open-in-browser?path=${encodeURIComponent(safePath)}`;
+}
+
+/**
+ * 在桌面端通过零 preload 同源 window.open 触发 Electron 宿主原生动作。
+ * 宿主 setWindowOpenHandler 会同步拦截 `/__desktop/*` 并返回 deny，零闪烁、零新窗。
+ */
+export function triggerDesktopShellAction(action: DesktopShellAction): boolean {
+  if (!isRunningInDesktopApp() || typeof window === "undefined") return false;
+  const targetPath = resolveDesktopShellActionPath(action);
+  try {
+    window.open(targetPath, "_blank");
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export function buildOpenInDesktopUrl(opts?: {
+  sessionId?: string | null;
+  panel?: "settings" | null;
+  path?: string | null;
+}): string {
+  const sessionId = typeof opts?.sessionId === "string" ? opts.sessionId.trim() : "";
+  if (sessionId && SAFE_SESSION_ID_RE.test(sessionId)) {
+    return `openclaude://chat/${sessionId}`;
+  }
+  if (opts?.panel === "settings") {
+    return "openclaude://settings";
+  }
+  const safePath = normalizeSafeRelativePath(opts?.path);
+  if (safePath) {
+    return `openclaude://open?path=${encodeURIComponent(safePath)}`;
+  }
+  return "openclaude://open?path=%2F";
+}
+
+export function applyClientEnvRootClasses(
+  userAgent?: string,
+  root?: HTMLElement | null,
+): ClientEnvironment {
+  const env = getClientEnvironment(userAgent);
+  const target = root ?? (typeof document !== "undefined" ? document.documentElement : null);
+  if (target) {
+    target.classList.remove(...SURFACE_ROOT_CLASSES);
+    target.classList.add(env.isDesktopApp ? "oc-surface-desktop" : "oc-surface-web");
+    if (env.isDesktopApp && env.desktopPlatform) {
+      target.classList.add(`oc-desktop-${env.desktopPlatform}`);
+    }
+  }
+  return env;
 }
 
 export function isSafeHttpUrl(url: string | null | undefined): url is string {
@@ -31,6 +197,59 @@ export interface ResolvedWindowsDownload {
   sha256: string | null;
   size: number | null;
   signed: boolean;
+}
+
+export type DesktopDownloadPlatformKey = "win32-x64" | "darwin-arm64";
+
+export interface ResolvedPlatformDownload extends ResolvedWindowsDownload {
+  platform: DesktopDownloadPlatformKey;
+  label: string;
+  archLabel: string;
+}
+
+export interface ResolvedPlatformDownloads {
+  version: string;
+  releasePageUrl: string | null;
+  windows: ResolvedPlatformDownload | null;
+  macos: ResolvedPlatformDownload | null;
+}
+
+function resolvePlatformAsset(opts: {
+  release: DesktopReleaseLatest;
+  asset: DesktopReleasePlatformAsset | undefined;
+  platform: DesktopDownloadPlatformKey;
+  label: string;
+  archLabel: string;
+  defaultFileName: string;
+  requireConfiguredFlag: boolean;
+}): ResolvedPlatformDownload {
+  const version = opts.release.version?.trim() || "0.5.0";
+  const fileName = opts.asset?.fileName?.trim() || opts.defaultFileName;
+  const allowDirect = opts.requireConfiguredFlag ? opts.release.configured : true;
+  const directUrl = allowDirect && isSafeHttpUrl(opts.asset?.url) ? opts.asset.url.trim() : null;
+  const fallbackUrl = isSafeHttpUrl(opts.release.releasePageUrl)
+    ? opts.release.releasePageUrl.trim()
+    : null;
+  return {
+    platform: opts.platform,
+    label: opts.label,
+    archLabel: opts.archLabel,
+    href: directUrl ?? fallbackUrl,
+    isDirect: Boolean(directUrl),
+    fileName,
+    version,
+    sha256:
+      typeof opts.asset?.sha256 === "string" && opts.asset.sha256.trim()
+        ? opts.asset.sha256.trim()
+        : null,
+    size:
+      typeof opts.asset?.size === "number" &&
+      Number.isFinite(opts.asset.size) &&
+      opts.asset.size > 0
+        ? opts.asset.size
+        : null,
+    signed: opts.asset?.signed === true,
+  };
 }
 
 export function resolveWindowsDownload(
@@ -50,6 +269,49 @@ export function resolveWindowsDownload(
     sha256: typeof win?.sha256 === "string" && win.sha256.trim() ? win.sha256.trim() : null,
     size: typeof win?.size === "number" && Number.isFinite(win.size) && win.size > 0 ? win.size : null,
     signed: win?.signed === true,
+  };
+}
+
+export function resolvePlatformDownloads(
+  release: DesktopReleaseLatest | null,
+): ResolvedPlatformDownloads | null {
+  if (!release) return null;
+  const version = release.version?.trim() || "0.5.0";
+  const releasePageUrl = isSafeHttpUrl(release.releasePageUrl)
+    ? release.releasePageUrl.trim()
+    : null;
+  const winAsset = release.platforms?.["win32-x64"];
+  const macAsset = release.platforms?.["darwin-arm64"];
+
+  const windows = winAsset
+    ? resolvePlatformAsset({
+        release,
+        asset: winAsset,
+        platform: "win32-x64",
+        label: "Windows",
+        archLabel: "Windows 10 / 11 (x64)",
+        defaultFileName: `Clarvy-Setup-${version}-x64.exe`,
+        requireConfiguredFlag: true,
+      })
+    : null;
+
+  const macos = macAsset
+    ? resolvePlatformAsset({
+        release,
+        asset: macAsset,
+        platform: "darwin-arm64",
+        label: "macOS",
+        archLabel: "Apple Silicon (arm64)",
+        defaultFileName: `Clarvy-${version}-arm64.dmg`,
+        requireConfiguredFlag: false,
+      })
+    : null;
+
+  return {
+    version,
+    releasePageUrl,
+    windows,
+    macos,
   };
 }
 

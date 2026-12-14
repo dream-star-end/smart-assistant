@@ -198,6 +198,7 @@ export async function exchangeNativeOAuthCode({
   instanceUid,
   code,
   codeVerifier,
+  redirectUri = 'openclaude://auth/callback',
   device,
   accessToken,
   secureStore,
@@ -205,7 +206,14 @@ export async function exchangeNativeOAuthCode({
 } = {}) {
   const profile = resolveLiveProfile(registry, profileId, instanceUid)
   if (!profile) return { ok: false, error: 'unknown-profile' }
-  const payload = { code, code_verifier: codeVerifier, redirect_uri: 'openclaude://auth/callback' }
+  const payload = {
+    code,
+    code_verifier: codeVerifier,
+    redirect_uri:
+      typeof redirectUri === 'string' && redirectUri.length > 0
+        ? redirectUri
+        : 'openclaude://auth/callback',
+  }
   if (device) {
     payload.device_id = device.deviceId
     payload.device_public_key = device.publicKey

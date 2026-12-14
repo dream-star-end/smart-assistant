@@ -22,6 +22,13 @@ const CONFIGURED_RELEASE: DesktopReleaseLatest = {
       size: 92_500_000,
       signed: true,
     },
+    "darwin-arm64": {
+      url: "https://downloads.congjianai.com/Clarvy-0.5.0-arm64.dmg",
+      fileName: "Clarvy-0.5.0-arm64.dmg",
+      sha256: "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210",
+      size: 104_857_600,
+      signed: true,
+    },
   },
 };
 
@@ -60,7 +67,11 @@ afterEach(() => {
 });
 
 describe("DesktopDevicesSection", () => {
-  test("展示直连下载卡、SHA-256 一键复制、设备在线状态、云端/本地模式切换与二次确认解绑", async () => {
+  test("网页端展示 Windows/macOS 双平台直连下载、SHA-256 复制、设备在线状态、模式切换与二次确认解绑", async () => {
+    Object.defineProperty(navigator, "userAgent", {
+      value: "Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/136.0.0.0",
+      configurable: true,
+    });
     vi.spyOn(api, "getDesktopReleaseLatest").mockResolvedValue(CONFIGURED_RELEASE);
     const getDevicesSpy = vi
       .spyOn(api, "getDesktopDevices")
@@ -85,7 +96,7 @@ describe("DesktopDevicesSection", () => {
 
     render(<DesktopDevicesSection auth={auth} />);
 
-    // 下载卡直链与文件元信息
+    // Windows 访客主推 Windows 安装包，次级展示 macOS arm64
     const cta = await screen.findByTestId("desktop-download-cta");
     expect(cta).toHaveAttribute(
       "href",
@@ -95,8 +106,16 @@ describe("DesktopDevicesSection", () => {
     expect(screen.getByText("Clarvy-Setup-0.5.0-x64.exe")).toBeInTheDocument();
     expect(screen.getByText("v0.5.0")).toBeInTheDocument();
 
-    // SHA-256 一键复制
-    fireEvent.click(screen.getByRole("button", { name: /复制校验码/ }));
+    const secondaryCta = screen.getByTestId("desktop-download-secondary-cta");
+    expect(secondaryCta).toHaveAttribute(
+      "href",
+      "https://downloads.congjianai.com/Clarvy-0.5.0-arm64.dmg",
+    );
+    expect(screen.getByTestId("desktop-download-secondary")).toHaveTextContent("macOS");
+
+    // SHA-256 一键复制（主平台）
+    const copyButtons = screen.getAllByRole("button", { name: /复制校验码/ });
+    fireEvent.click(copyButtons[0]!);
     await waitFor(() =>
       expect(writeText).toHaveBeenCalledWith(CONFIGURED_RELEASE.platforms["win32-x64"].sha256),
     );
@@ -122,9 +141,39 @@ describe("DesktopDevicesSection", () => {
     expect(await screen.findByTestId("desktop-devices-empty")).toBeInTheDocument();
   });
 
-  test("未配置直链时回退到 releasePageUrl（绝无死链），且在桌面 UA 下显示正在桌面端运行徽章", async () => {
+  test("macOS 访客在网页端自动主推 macOS arm64，并提供 Windows x64 次级下载", async () => {
     Object.defineProperty(navigator, "userAgent", {
-      value: "Mozilla/5.0 ClarvyDesktop/0.5.0 Electron/43.0.0 Chrome/136.0.0.0",
+      value: "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) Chrome/136.0.0.0 Safari/537.36",
+      configurable: true,
+    });
+    vi.spyOn(api, "getDesktopReleaseLatest").mockResolvedValue(CONFIGURED_RELEASE);
+    vi.spyOn(api, "getDesktopDevices").mockResolvedValue({
+      local_mode_available: false,
+      kill_switch: false,
+      active_routing_mode: "cloud",
+      devices: [],
+    });
+
+    render(<DesktopDevicesSection auth={auth} />);
+
+    const cta = await screen.findByTestId("desktop-download-cta");
+    expect(cta).toHaveAttribute(
+      "href",
+      "https://downloads.congjianai.com/Clarvy-0.5.0-arm64.dmg",
+    );
+    expect(cta).toHaveTextContent("下载 macOS 安装包");
+
+    const secondaryCta = screen.getByTestId("desktop-download-secondary-cta");
+    expect(secondaryCta).toHaveAttribute(
+      "href",
+      "https://downloads.congjianai.com/Clarvy-Setup-0.5.0-x64.exe",
+    );
+    expect(secondaryCta).toHaveTextContent("下载 Windows 安装包");
+  });
+
+  test("网页端未配置直链时回退到 releasePageUrl（绝无死链）", async () => {
+    Object.defineProperty(navigator, "userAgent", {
+      value: "Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/136.0.0.0",
       configurable: true,
     });
     vi.spyOn(api, "getDesktopReleaseLatest").mockResolvedValue({
@@ -149,7 +198,6 @@ describe("DesktopDevicesSection", () => {
 
     render(<DesktopDevicesSection auth={auth} />);
 
-    expect(screen.getByTestId("desktop-running-badge")).toHaveTextContent("当前正在从简桌面端运行");
     const cta = await screen.findByTestId("desktop-download-cta");
     expect(cta).toHaveAttribute(
       "href",
@@ -158,6 +206,43 @@ describe("DesktopDevicesSection", () => {
     expect(cta).toHaveAttribute("target", "_blank");
     expect(screen.getByText(/前往官方发布页获取最新安装包/)).toBeInTheDocument();
     expect(screen.queryByTestId("desktop-devices-card")).not.toBeInTheDocument();
+  });
+
+  test("桌面端内隐藏下载推广卡，改展示「当前桌面客户端」控制卡并触发原生壳层动作，保留已配对设备卡", async () => {
+    Object.defineProperty(navigator, "userAgent", {
+      value: "Mozilla/5.0 Electron/43.0.0 ClarvyDesktop/0.5.0 (win32; x64)",
+      configurable: true,
+    });
+    const openSpy = vi.spyOn(window, "open").mockReturnValue(null);
+    const releaseSpy = vi
+      .spyOn(api, "getDesktopReleaseLatest")
+      .mockResolvedValue(CONFIGURED_RELEASE);
+    vi.spyOn(api, "getDesktopDevices").mockResolvedValue(ACTIVE_DEVICES);
+
+    render(<DesktopDevicesSection auth={auth} />);
+
+    expect(screen.queryByTestId("desktop-download-card")).toBeNull();
+    expect(screen.queryByTestId("desktop-download-cta")).toBeNull();
+    expect(screen.queryByTestId("desktop-download-sha256")).toBeNull();
+    expect(releaseSpy).not.toHaveBeenCalled();
+
+    expect(screen.getByTestId("desktop-current-client-card")).toBeInTheDocument();
+    expect(screen.getByTestId("desktop-running-badge")).toHaveTextContent("当前正在从简桌面端运行");
+    expect(screen.getByTestId("desktop-current-version")).toHaveTextContent("v0.5.0");
+    expect(screen.getByTestId("desktop-current-platform")).toHaveTextContent("Windows");
+
+    fireEvent.click(screen.getByTestId("desktop-action-settings"));
+    expect(openSpy).toHaveBeenLastCalledWith("/__desktop/settings", "_blank");
+
+    fireEvent.click(screen.getByTestId("desktop-action-local-host"));
+    expect(openSpy).toHaveBeenLastCalledWith("/__desktop/local-host", "_blank");
+
+    fireEvent.click(screen.getByTestId("desktop-action-check-update"));
+    expect(openSpy).toHaveBeenLastCalledWith("/__desktop/check-update", "_blank");
+
+    // 下方保留已配对设备与运行模式切换
+    expect(await screen.findByTestId("desktop-devices-card")).toBeInTheDocument();
+    expect(screen.getByText("DESKTOP-STUDIO")).toBeInTheDocument();
   });
 
   test("kill_switch 开启时展示维护告警并禁用本地电脑切换项", async () => {

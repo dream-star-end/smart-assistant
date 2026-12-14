@@ -3,13 +3,16 @@ import test from 'node:test'
 
 import {
   CAPTION_OVERLAY_HEIGHT,
+  MAC_TRAFFIC_LIGHT_POSITION,
   applyCaptionOverlay,
+  buildDesktopUserAgent,
   captionOverlayColors,
   captionOverlayOptions,
   createWindowWithCaptionFallback,
   hasCaptionOverlayKeys,
   overlayWindowOptions,
   shouldUseCaptionOverlay,
+  shouldUseMacTrafficLights,
 } from '../src/desktop-chrome.mjs'
 import { TOOLBAR_HEIGHT } from '../src/window-layout.mjs'
 
@@ -19,8 +22,15 @@ test('caption overlay is Windows-only and locked to the 44px app bar height', ()
   assert.equal(shouldUseCaptionOverlay({ platform: 'win32' }), true)
   assert.equal(shouldUseCaptionOverlay({ platform: 'darwin' }), false)
   assert.equal(shouldUseCaptionOverlay({ platform: 'linux' }), false)
+  assert.equal(shouldUseMacTrafficLights({ platform: 'darwin' }), true)
+  assert.equal(shouldUseMacTrafficLights({ platform: 'win32' }), false)
+  assert.equal(overlayWindowOptions({ platform: 'linux' }).overlayActive, false)
+  assert.deepEqual(overlayWindowOptions({ platform: 'linux' }).windowOptions, {})
   assert.equal(overlayWindowOptions({ platform: 'darwin' }).overlayActive, false)
-  assert.deepEqual(overlayWindowOptions({ platform: 'darwin' }).windowOptions, {})
+  assert.deepEqual(overlayWindowOptions({ platform: 'darwin' }).windowOptions, {
+    titleBarStyle: 'hiddenInset',
+    trafficLightPosition: { ...MAC_TRAFFIC_LIGHT_POSITION },
+  })
 })
 
 test('overlay colors stay opaque including forced-colors high-contrast pairs', () => {
@@ -78,7 +88,7 @@ test('overlay constructor failure recreates a window without hidden or overlay k
   assert.equal(calls[1].width, 800)
 })
 
-test('non-Windows creation never requests overlay options', () => {
+test('macOS creation requests hiddenInset traffic lights without WCO overlay and falls back cleanly on error', () => {
   const calls = []
   const created = createWindowWithCaptionFallback({
     platform: 'darwin',
@@ -89,7 +99,55 @@ test('non-Windows creation never requests overlay options', () => {
     },
   })
   assert.equal(created.overlayActive, false)
+  assert.equal(calls[0].titleBarStyle, 'hiddenInset')
+  assert.deepEqual(calls[0].trafficLightPosition, { x: 14, y: 14 })
+  assert.equal('titleBarOverlay' in calls[0], false)
+
+  const fallbackCalls = []
+  const recovered = createWindowWithCaptionFallback({
+    platform: 'darwin',
+    extraOptions: { width: 900, height: 600 },
+    createWindow: (options) => {
+      fallbackCalls.push({ ...options })
+      if (hasCaptionOverlayKeys(options)) throw new Error('hiddenInset unsupported')
+      return { id: 'mac-fallback' }
+    },
+  })
+  assert.equal(recovered.overlayActive, false)
+  assert.equal(recovered.window.id, 'mac-fallback')
+  assert.equal(fallbackCalls.length, 2)
+  assert.equal(hasCaptionOverlayKeys(fallbackCalls[1]), false)
+})
+
+test('Linux creation never requests custom titlebar or overlay options', () => {
+  const calls = []
+  const created = createWindowWithCaptionFallback({
+    platform: 'linux',
+    extraOptions: { width: 1000, height: 700 },
+    createWindow: (options) => {
+      calls.push(options)
+      return { id: 'linux' }
+    },
+  })
+  assert.equal(created.overlayActive, false)
   assert.equal(hasCaptionOverlayKeys(calls[0]), false)
+})
+
+test('buildDesktopUserAgent appends ClarvyDesktop/version (platform; arch) idempotently', () => {
+  const base = 'Mozilla/5.0 AppleWebKit/537.36 Electron/43.3.0 Chrome/136.0.0.0 Safari/537.36'
+  const winUa = buildDesktopUserAgent(base, { appVersion: '0.5.0', platform: 'win32', arch: 'x64' })
+  assert.equal(winUa, `${base} ClarvyDesktop/0.5.0 (win32; x64)`)
+  // Idempotent when already present
+  assert.equal(
+    buildDesktopUserAgent(winUa, { appVersion: '0.5.0', platform: 'win32', arch: 'x64' }),
+    winUa,
+  )
+  const macUa = buildDesktopUserAgent(base, {
+    appVersion: '0.6.1',
+    platform: 'darwin',
+    arch: 'arm64',
+  })
+  assert.equal(macUa, `${base} ClarvyDesktop/0.6.1 (darwin; arm64)`)
 })
 
 test('applyCaptionOverlay updates only an active overlay and keeps opaque colors', () => {

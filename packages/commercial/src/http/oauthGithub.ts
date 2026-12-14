@@ -38,6 +38,7 @@ import {
   NATIVE_STATE_PREFIX,
   buildNativeCallbackUrl,
   buildNativeErrorUrl,
+  isAllowedNativeRedirectUri,
   isNativeClientMode,
   isNativeState,
   isValidCodeChallenge,
@@ -340,8 +341,9 @@ async function handleGithubNativeCallback(
   try {
     profileHint = profileHintFromConfig(readGithubConfig().redirectUri)
   } catch { /* config absent → omit hint */ }
+  let redirectUri: string = NATIVE_REDIRECT_URI
   const fail = (code: string): void =>
-    sendNativeRedirect(res, buildNativeErrorUrl({ error: code, state, profileHint }))
+    sendNativeRedirect(res, buildNativeErrorUrl({ error: code, state, profileHint, redirectUri }))
 
   const pending = await consumeOAuthPendingState({
     provider: 'github',
@@ -354,12 +356,13 @@ async function handleGithubNativeCallback(
     pending.clientMode !== 'native' ||
     typeof pending.userId !== 'string' ||
     !isValidCodeChallenge(pending.codeChallenge) ||
-    pending.redirectUri !== NATIVE_REDIRECT_URI
+    !isAllowedNativeRedirectUri(pending.redirectUri)
   ) {
     ctx.log.warn('github_native_callback_pending_miss', {})
     fail('state_mismatch')
     return
   }
+  redirectUri = pending.redirectUri
   const userId = pending.userId
   if (queryError) {
     ctx.log.info('github_native_callback_provider_error', { error: queryError })
@@ -400,7 +403,7 @@ async function handleGithubNativeCallback(
       kind: 'link',
       userId,
       codeChallenge: pending.codeChallenge,
-      redirectUri: NATIVE_REDIRECT_URI,
+      redirectUri,
       linkPayload: {
         githubUserId: exchanged.githubUser.id,
         login: exchanged.githubUser.login,
@@ -412,5 +415,5 @@ async function handleGithubNativeCallback(
     { runner: overrides.pendingRunner, key: overrides.pendingKey },
   )
   ctx.log.info('github_native_callback_staged', { sub: userId, ghId: exchanged.githubUser.id })
-  sendNativeRedirect(res, buildNativeCallbackUrl({ code, state, profileHint: profileHintFromConfig(cfg.redirectUri) }))
+  sendNativeRedirect(res, buildNativeCallbackUrl({ code, state, profileHint: profileHintFromConfig(cfg.redirectUri), redirectUri }))
 }

@@ -5,6 +5,7 @@ import {
   OAUTH_CALLBACK_PATHS,
   PINNED_APP_ORIGIN,
   PINNED_APP_URL,
+  classifyDesktopShellTrigger,
   classifyDownload,
   classifyPermission,
   classifyTopLevelNavigation,
@@ -321,7 +322,7 @@ test('classifyWindowOpen sends ordinary links external and only pinned blobs to 
   )
 })
 
-test('classifyPermission only grants exact-origin main-frame audio and sanitized clipboard writes', () => {
+test('classifyPermission only grants exact-origin main-frame audio, notifications, and sanitized clipboard writes', () => {
   const base = {
     requestingOrigin: PINNED_APP_ORIGIN,
     embeddingOrigin: PINNED_APP_URL,
@@ -330,12 +331,16 @@ test('classifyPermission only grants exact-origin main-frame audio and sanitized
   }
   assert.equal(classifyPermission({ ...base, permission: 'media', mediaTypes: ['audio'] }), 'allow')
   assert.equal(classifyPermission({ ...base, permission: 'clipboard-sanitized-write' }), 'allow')
+  assert.equal(classifyPermission({ ...base, permission: 'notifications' }), 'allow')
 
   for (const candidate of [
     { ...base, permission: 'media', mediaTypes: [] },
     { ...base, permission: 'media', mediaTypes: ['video'] },
     { ...base, permission: 'media', mediaTypes: ['audio', 'video'] },
-    { ...base, permission: 'notifications' },
+    { ...base, permission: 'notifications', isMainWindow: false },
+    { ...base, permission: 'notifications', isMainFrame: false },
+    { ...base, permission: 'notifications', requestingOrigin: 'https://claudeai.chat.evil.test' },
+    { ...base, permission: 'notifications', embeddingOrigin: 'https://claudeai.chat.evil.test' },
     { ...base, permission: 'fullscreen' },
     { ...base, permission: 'media', mediaTypes: ['audio'], isMainWindow: false },
     { ...base, permission: 'media', mediaTypes: ['audio'], isMainFrame: false },
@@ -365,6 +370,53 @@ test('classifyPermission only grants exact-origin main-frame audio and sanitized
     },
   ]) {
     assert.equal(classifyPermission(candidate), 'deny', JSON.stringify(candidate))
+  }
+})
+
+test('classifyDesktopShellTrigger allows only exact-origin main-window /__desktop/* allowlisted triggers', () => {
+  const base = { windowKind: 'main', currentUrl: `${PINNED_APP_ORIGIN}/s/chat-1` }
+
+  assert.deepEqual(
+    classifyDesktopShellTrigger({ ...base, targetUrl: `${PINNED_APP_ORIGIN}/__desktop/auth/browser-login` }),
+    { action: 'browser-login' },
+  )
+  assert.deepEqual(
+    classifyDesktopShellTrigger({ ...base, targetUrl: `${PINNED_APP_ORIGIN}/__desktop/settings` }),
+    { action: 'open-settings' },
+  )
+  assert.deepEqual(
+    classifyDesktopShellTrigger({ ...base, targetUrl: `${PINNED_APP_ORIGIN}/__desktop/local-host` }),
+    { action: 'open-local-host' },
+  )
+  assert.deepEqual(
+    classifyDesktopShellTrigger({ ...base, targetUrl: `${PINNED_APP_ORIGIN}/__desktop/check-update` }),
+    { action: 'check-update' },
+  )
+  assert.deepEqual(
+    classifyDesktopShellTrigger({
+      ...base,
+      targetUrl: `${PINNED_APP_ORIGIN}/__desktop/open-in-browser?path=${encodeURIComponent('/s/chat-1?tab=files')}`,
+    }),
+    { action: 'open-in-browser', targetUrl: `${PINNED_APP_ORIGIN}/s/chat-1?tab=files` },
+  )
+
+  for (const denied of [
+    { ...base, windowKind: 'viewer', targetUrl: `${PINNED_APP_ORIGIN}/__desktop/settings` },
+    { ...base, windowKind: 'auth', targetUrl: `${PINNED_APP_ORIGIN}/__desktop/settings` },
+    { ...base, currentUrl: 'https://evil.example/', targetUrl: `${PINNED_APP_ORIGIN}/__desktop/settings` },
+    { ...base, targetUrl: 'https://evil.example/__desktop/settings' },
+    { ...base, targetUrl: `${PINNED_APP_ORIGIN}/__desktop/unknown` },
+    { ...base, targetUrl: `${PINNED_APP_ORIGIN}/settings` },
+    { ...base, targetUrl: `${PINNED_APP_ORIGIN}/__desktop/open-in-browser` },
+    { ...base, targetUrl: `${PINNED_APP_ORIGIN}/__desktop/open-in-browser?path=s/no-slash` },
+    { ...base, targetUrl: `${PINNED_APP_ORIGIN}/__desktop/open-in-browser?path=//evil.example/x` },
+    { ...base, targetUrl: `${PINNED_APP_ORIGIN}/__desktop/open-in-browser?path=/a//b` },
+    { ...base, targetUrl: `${PINNED_APP_ORIGIN}/__desktop/open-in-browser?path=/a\\b` },
+    { ...base, targetUrl: `${PINNED_APP_ORIGIN}/__desktop/open-in-browser?path=/a%0ab` },
+    { ...base, targetUrl: `${PINNED_APP_ORIGIN}/__desktop/open-in-browser?path=/a&path=/b` },
+    { ...base, targetUrl: `${PINNED_APP_ORIGIN}/__desktop/open-in-browser?path=/__desktop/settings` },
+  ]) {
+    assert.equal(classifyDesktopShellTrigger(denied), null, JSON.stringify(denied))
   }
 })
 

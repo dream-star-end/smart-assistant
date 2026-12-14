@@ -6,6 +6,7 @@ import { ToastProvider } from "./components/ui/Toast";
 import { createRetryableLazy } from './components/ui/retryableLazy'
 import { registerServiceWorker } from './registerSW'
 import { installGlobalClientFrictionHandlers } from './lib/clientFriction'
+import { applyClientEnvRootClasses } from './lib/desktopClientEnv'
 import { waitForEntryStyles } from './lib/nonBlockingCss'
 import './styles.css'
 
@@ -20,6 +21,7 @@ const LegalPage = createRetryableLazy(() =>
 const legalKind =
   location.pathname === '/terms' ? 'terms' : location.pathname === '/privacy' ? 'privacy' : null
 
+applyClientEnvRootClasses()
 installGlobalClientFrictionHandlers()
 
 // OCV5-422:生产构建的入口样式表不再阻塞首次绘制(见 lib/nonBlockingCss)。样式到位前 #root 里是

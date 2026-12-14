@@ -3,7 +3,13 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import "@testing-library/jest-dom/vitest";
 import { type Agent, MAIN_AGENT } from "../lib/agents";
 import type { PublicModel } from "../lib/types";
-import { ChatHeader, type ChatHeaderProps, compactMobileModelLabel, modKeyLabel } from "./ChatHeader";
+import {
+  ChatHeader,
+  type ChatHeaderProps,
+  chatHeaderNavigation,
+  compactMobileModelLabel,
+  modKeyLabel,
+} from "./ChatHeader";
 
 // 本仓 vitest 未开 globals 自动 cleanup,显式隔离每个用例的 DOM。
 afterEach(cleanup);
@@ -552,5 +558,78 @@ describe("ChatHeader compact navigation (INC-20260908-CHAT-NAVIGATION / OCV5-106
       .querySelector("svg[data-solar-icon='team']");
     expect(teamIcon).toHaveClass("oc-solar-icon");
     expect(teamIcon).not.toHaveClass("oc-solar-team");
+  });
+});
+
+describe("ChatHeader Web ↔ Desktop 跨端协同入口", () => {
+  const originalUa = navigator.userAgent;
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+    Object.defineProperty(navigator, "userAgent", {
+      value: originalUa,
+      configurable: true,
+    });
+    window.history.replaceState({}, "", "/");
+  });
+
+  it("网页桌面浏览器在更多菜单提供「在桌面端打开」，点击构造 openclaude://chat/<sessionId>", async () => {
+    Object.defineProperty(navigator, "userAgent", {
+      value: "Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/136.0.0.0",
+      configurable: true,
+    });
+    const openDesktopSpy = vi
+      .spyOn(chatHeaderNavigation, "openDesktopUrl")
+      .mockImplementation(() => {});
+
+    renderHeader({ sessionId: "sess_demo_1", onOpenFind: vi.fn() });
+    openOverflowMenu();
+
+    const item = await screen.findByTestId("overflow-open-in-desktop-item");
+    expect(item).toHaveTextContent("在桌面端打开");
+    expect(item).toHaveClass("hidden", "sm:flex");
+    expect(screen.queryByTestId("overflow-open-in-browser-item")).toBeNull();
+
+    fireEvent.click(item);
+    expect(openDesktopSpy).toHaveBeenCalledWith("openclaude://chat/sess_demo_1");
+  });
+
+  it("移动端浏览器隐藏「在桌面端打开」入口", async () => {
+    Object.defineProperty(navigator, "userAgent", {
+      value:
+        "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 Mobile/15E148",
+      configurable: true,
+    });
+    renderHeader({ sessionId: "sess_mobile_1", onOpenFind: vi.fn() });
+    openOverflowMenu();
+    await screen.findByTestId("overflow-find-item");
+    expect(screen.queryByTestId("overflow-open-in-desktop-item")).toBeNull();
+  });
+
+  it("桌面端内在更多菜单提供「在浏览器中打开」与「本地工作区」，触发零 preload /__desktop/* 动作", async () => {
+    Object.defineProperty(navigator, "userAgent", {
+      value: "Mozilla/5.0 Electron/43.0.0 ClarvyDesktop/0.5.0 (win32; x64)",
+      configurable: true,
+    });
+    window.history.replaceState({}, "", "/s/sess_desk_9?panel=files");
+    const openSpy = vi.spyOn(window, "open").mockReturnValue(null);
+
+    renderHeader({ sessionId: "sess_desk_9", onOpenFind: vi.fn() });
+    openOverflowMenu();
+
+    expect(screen.queryByTestId("overflow-open-in-desktop-item")).toBeNull();
+    const browserItem = await screen.findByTestId("overflow-open-in-browser-item");
+    expect(browserItem).toHaveTextContent("在浏览器中打开");
+    fireEvent.click(browserItem);
+    expect(openSpy).toHaveBeenLastCalledWith(
+      "/__desktop/open-in-browser?path=%2Fs%2Fsess_desk_9%3Fpanel%3Dfiles",
+      "_blank",
+    );
+
+    openOverflowMenu();
+    const localItem = await screen.findByTestId("overflow-local-workspace-item");
+    expect(localItem).toHaveTextContent("本地工作区");
+    fireEvent.click(localItem);
+    expect(openSpy).toHaveBeenLastCalledWith("/__desktop/local-host", "_blank");
   });
 });

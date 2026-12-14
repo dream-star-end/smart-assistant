@@ -13,9 +13,14 @@ import {
 } from "@openclaude/protocol";
 import {
   clearRefreshCookie,
+  clearSessionCookie,
+  isSecureCookieRequest,
   readRefreshCookie,
   setRefreshCookie,
+  setSessionCookie,
 } from "../cookies.js";
+import { readGithubConfig } from "../../auth/github.js";
+import { readLinuxdoConfig } from "../../auth/linuxdo.js";
 import { register, RegisterError } from "../../auth/register.js";
 import {
   confirmPasswordReset,
@@ -30,13 +35,20 @@ import { recordProductFrictionEvent } from "../../productFriction/events.js";
 import { query, tx, type QueryRunner } from "../../db/queries.js";
 import { refreshTokenHash, signAccess, verifyAccess } from "../../auth/jwt.js";
 import {
+  NATIVE_AUTH_CODE_TTL_MS,
   NATIVE_CLIENT_MODE_HEADER,
   NATIVE_REDIRECT_URI,
+  buildNativeCallbackUrl,
   consumeNativeAuthCode,
+  isAllowedNativeRedirectUri,
   isNativeClientMode,
+  isNativeState,
   isValidCodeVerifier,
+  issueNativeAuthCode,
+  profileHintFromConfig,
   readNativeRefreshHeader,
   singleHeader,
+  validateNativeStartParams,
   verifyPkceS256,
 } from "../../auth/nativeAuth.js";
 import { bindNativeDevice, parseNativeDeviceInput } from "../../auth/nativeDeviceBinding.js";
@@ -107,19 +119,7 @@ function appendOcSessionCookie(
   value: string,
   maxAge: number,
 ): void {
-  const socket = req.socket as { encrypted?: boolean };
-  const xfp = req.headers["x-forwarded-proto"];
-  const isLoopback = /^(::1|127\.|::ffff:127\.)/.test(req.socket.remoteAddress ?? "");
-  const secure = socket.encrypted || (isLoopback && xfp === "https") ? "; Secure" : "";
-  const line = `oc_session=${value}; HttpOnly; SameSite=Strict${secure}; Path=/api/; Max-Age=${maxAge}`;
-  const existing = res.getHeader("Set-Cookie");
-  if (existing == null) {
-    res.setHeader("Set-Cookie", line);
-  } else if (Array.isArray(existing)) {
-    res.setHeader("Set-Cookie", [...existing, line]);
-  } else {
-    res.setHeader("Set-Cookie", [String(existing), line]);
-  }
+  setSessionCookie(res, value, maxAge, { secure: isSecureCookieRequest(req) });
 }
 
 export async function handleRegister(
@@ -438,18 +438,26 @@ export async function handleRefresh(
   }
 }
 
+export interface LogoutOverrides {
+  logoutFn?: typeof logout;
+}
+
 export async function handleLogout(
   req: IncomingMessage,
   res: ServerResponse,
   ctx: RequestContext,
   deps: CommercialHttpDeps,
+  overrides: LogoutOverrides = {},
 ): Promise<void> {
   const cfg = deps.rateLimits?.logout ?? DEFAULT_RATE_LIMITS.logout;
   await enforceRateLimit(deps, cfg, ctx.clientIp);
 
   const { token, native } = await readRefreshCredentials(req);
-  const r = await logout(token ?? "");
-  if (!native) clearRefreshCookie(res, { secure: deps.refreshCookieSecure });
+  const r = await (overrides.logoutFn ?? logout)(token ?? "");
+  if (!native) {
+    clearRefreshCookie(res, { secure: deps.refreshCookieSecure });
+    clearSessionCookie(res, { secure: isSecureCookieRequest(req) });
+  }
   sendJson(
     res,
     200,
@@ -672,14 +680,21 @@ export async function handleOAuthExchange(
   if (typeof code !== "string" || !isValidCodeVerifier(codeVerifier)) {
     throw new HttpError(400, "VALIDATION", "code and code_verifier are required");
   }
-  if (redirectUri !== undefined && redirectUri !== NATIVE_REDIRECT_URI) {
+  if (redirectUri !== undefined && !isAllowedNativeRedirectUri(redirectUri)) {
     throw new HttpError(400, "VALIDATION", "redirect_uri is not allowed");
   }
   // Validate device input before the code is burned (malformed requests must not consume codes).
   const device = parseNativeDeviceInput(body);
 
   const grant = await consumeNativeAuthCode(code, { runner: overrides.runner, key: overrides.key });
-  if (!grant || !verifyPkceS256(codeVerifier, grant.codeChallenge)) {
+  // RFC 6749 §4.1.3 strict redirect_uri binding: loopback codes require explicit matching redirect_uri;
+  // omitted redirect_uri is only valid when the code was issued for the canonical deep-link target.
+  const expectedRedirectUri = redirectUri ?? NATIVE_REDIRECT_URI;
+  if (
+    !grant ||
+    grant.redirectUri !== expectedRedirectUri ||
+    !verifyPkceS256(codeVerifier, grant.codeChallenge)
+  ) {
     if (grant?.session?.refresh_token) {
       await logout(grant.session.refresh_token).catch(() => undefined);
     }
@@ -922,5 +937,201 @@ export async function handleNativeWebSession(
   appendOcSessionCookie(req, res, webSession.access_token, sessionTtl);
 
   sendJson(res, 200, { ok: true, webSessionReady: true });
+}
+
+// ─── POST /api/auth/native/authorize (Generic Browser PKCE Authorization) ─────
+
+export interface NativeAuthorizeOverrides {
+  runner?: QueryRunner;
+  key?: Buffer;
+  now?: () => number;
+  issueSession?: typeof issueVerifiedUserSession;
+  revokeSession?: typeof logout;
+}
+
+const NATIVE_AUTHORIZE_RATE_LIMIT: RateLimitConfig = {
+  scope: "native_authorize",
+  windowSeconds: 60,
+  max: 30,
+};
+
+function isLoopbackHost(hostname: string): boolean {
+  return hostname === "127.0.0.1" || hostname === "localhost";
+}
+
+/**
+ * Derive public server origin for `profile_hint`.
+ * 1) Always prefer trusted static server config first (never overridable by spoofed Host/Origin).
+ * 2) Only when no static config origin is configured (e.g. minimal custom selfhost without
+ *    OAuth/email base URLs), fall back to verified same-origin browser `Origin` whose host matches
+ *    `X-Forwarded-Host`/`Host` over https (or local loopback), so `deep_link_url` still carries a
+ *    valid `profile_hint`.
+ */
+function resolveNativeProfileHint(deps: CommercialHttpDeps, req?: IncomingMessage): string {
+  const candidates = [
+    deps.publicOrigin,
+    deps.verifyEmailUrlBase,
+    deps.resetPasswordUrlBase,
+    process.env.COMMERCIAL_BASE_URL,
+  ];
+  for (const candidate of candidates) {
+    const origin = profileHintFromConfig(candidate);
+    if (origin) return origin;
+  }
+  try {
+    const origin = profileHintFromConfig(readLinuxdoConfig().redirectUri);
+    if (origin) return origin;
+  } catch {
+    /* linuxdo OAuth not configured */
+  }
+  try {
+    const origin = profileHintFromConfig(readGithubConfig().redirectUri);
+    if (origin) return origin;
+  } catch {
+    /* github OAuth not configured */
+  }
+  const rawOrigin = req ? singleHeader(req, "origin") : null;
+  if (rawOrigin) {
+    try {
+      const parsedOrigin = new URL(rawOrigin);
+      const allowedScheme =
+        parsedOrigin.protocol === "https:" ||
+        (parsedOrigin.protocol === "http:" && isLoopbackHost(parsedOrigin.hostname));
+      const rawForwardedHost = typeof req?.headers["x-forwarded-host"] === "string"
+        ? req.headers["x-forwarded-host"].split(",")[0]?.trim()
+        : "";
+      const rawHost = typeof req?.headers.host === "string" ? req.headers.host.trim() : "";
+      const requestHost = (rawForwardedHost || rawHost).toLowerCase();
+      if (allowedScheme && requestHost && parsedOrigin.host.toLowerCase() === requestHost) {
+        return parsedOrigin.origin;
+      }
+    } catch {
+      /* ignore malformed Origin header */
+    }
+  }
+  return "";
+}
+
+/**
+ * Authorize a native client (e.g. Desktop) from an authenticated browser session using PKCE S256.
+ * Issues a brand-new independent refresh session family (never rotates or revokes the browser's
+ * current session), seals it behind a 60s single-use AEAD auth_code bound to `code_challenge` and
+ * `redirect_uri` (deep-link or strict RFC 8252 loopback), and returns callback + fallback URLs.
+ */
+export async function handleNativeAuthorize(
+  req: IncomingMessage,
+  res: ServerResponse,
+  ctx: RequestContext,
+  deps: CommercialHttpDeps,
+  overrides: NativeAuthorizeOverrides = {},
+): Promise<void> {
+  await enforceRateLimit(deps, NATIVE_AUTHORIZE_RATE_LIMIT, ctx.clientIp);
+  res.setHeader("Cache-Control", "no-store");
+  res.setHeader("Referrer-Policy", "no-referrer");
+
+  const bearer = getBearerToken(req);
+  if (!bearer) {
+    throw new HttpError(401, "UNAUTHORIZED", "missing or malformed authorization header");
+  }
+  let claims: Awaited<ReturnType<typeof verifyAccess>>;
+  try {
+    claims = await verifyAccess(bearer, deps.jwtSecret);
+  } catch {
+    throw new HttpError(401, "UNAUTHORIZED", "invalid or expired token");
+  }
+
+  const account = await query<{ role: string; status: string }>(
+    `SELECT role, status FROM users WHERE id = $1::bigint AND deleted_at IS NULL`,
+    [claims.sub],
+    overrides.runner,
+  );
+  const acct = account.rows[0];
+  if (!acct || acct.status !== "active" || (acct.role !== "user" && acct.role !== "admin")) {
+    throw new HttpError(403, "ACCOUNT_UNAVAILABLE", "account is not available");
+  }
+
+  const body = (await readJsonBody(req)) as Record<string, unknown> | undefined;
+  if (!body || typeof body !== "object" || Array.isArray(body)) {
+    throw new HttpError(
+      400,
+      "INVALID_NATIVE_START",
+      "code_challenge, code_challenge_method, redirect_uri and state are required",
+    );
+  }
+
+  const validated = validateNativeStartParams({
+    code_challenge: body.code_challenge,
+    code_challenge_method: body.code_challenge_method,
+    redirect_uri: body.redirect_uri,
+  });
+  const rawState = body.state;
+  if (!isNativeState(rawState)) {
+    throw new HttpError(400, "INVALID_NATIVE_START", "state must match nat_<32 hex>");
+  }
+
+  const issueFn = overrides.issueSession ?? issueVerifiedUserSession;
+  let session: Awaited<ReturnType<typeof issueVerifiedUserSession>>;
+  try {
+    session = await issueFn(claims.sub, {
+      jwtSecret: deps.jwtSecret,
+      bindIp: ctx.authBoundIp,
+      clientIp: reissueClientIp(req, ctx),
+      userAgent: ctx.userAgent ?? undefined,
+      // Always mint an independent refresh family for the native client; NEVER touch browser oc_rt.
+      replaceRefreshToken: null,
+      remember: true,
+    });
+  } catch (err) {
+    if (err instanceof VerifyError) {
+      throw new HttpError(403, "ACCOUNT_UNAVAILABLE", "account is not available");
+    }
+    throw err;
+  }
+
+  let code: string;
+  try {
+    code = await issueNativeAuthCode(
+      {
+        provider: "browser",
+        kind: "session",
+        userId: claims.sub,
+        codeChallenge: validated.codeChallenge,
+        redirectUri: validated.redirectUri,
+        session: {
+          refresh_token: session.refresh_token,
+          refresh_exp: session.refresh_exp,
+          remember: session.remember,
+          user: { ...session.user },
+        },
+      },
+      { runner: overrides.runner, key: overrides.key, now: overrides.now },
+    );
+  } catch (err) {
+    await (overrides.revokeSession ?? logout)(session.refresh_token).catch(() => undefined);
+    throw err;
+  }
+
+  const profileHint = resolveNativeProfileHint(deps, req);
+  const callbackUrl = buildNativeCallbackUrl({
+    code,
+    state: rawState,
+    profileHint,
+    redirectUri: validated.redirectUri,
+  });
+  const deepLinkUrl = buildNativeCallbackUrl({
+    code,
+    state: rawState,
+    profileHint,
+    redirectUri: NATIVE_REDIRECT_URI,
+  });
+
+  sendJson(res, 200, {
+    callback_url: callbackUrl,
+    deep_link_url: deepLinkUrl,
+    code,
+    state: rawState,
+    profile_hint: profileHint,
+    expires_in: Math.floor(NATIVE_AUTH_CODE_TTL_MS / 1000),
+  });
 }
 

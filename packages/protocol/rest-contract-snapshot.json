@@ -800,6 +800,27 @@
       "path": "/api/client/bootstrap",
       "response": {
         "properties": {
+          "auth": {
+            "properties": {
+              "browserAuthorizePagePath": {
+                "minLength": 1,
+                "type": "string"
+              },
+              "browserAuthorizePath": {
+                "minLength": 1,
+                "type": "string"
+              },
+              "supportsLoopbackCallback": {
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "browserAuthorizePath",
+              "browserAuthorizePagePath",
+              "supportsLoopbackCallback"
+            ],
+            "type": "object"
+          },
           "capabilities": {
             "properties": {
               "billingEnabled": {
@@ -857,6 +878,10 @@
           },
           "desktop": {
             "properties": {
+              "deepLinkScheme": {
+                "minLength": 1,
+                "type": "string"
+              },
               "deviceCaPem": {
                 "minLength": 1,
                 "type": "string"
@@ -4578,6 +4603,76 @@
             "type": "string"
           }
         },
+        "type": "object"
+      }
+    },
+    "POST /api/auth/native/authorize": {
+      "domain": "auth",
+      "method": "POST",
+      "path": "/api/auth/native/authorize",
+      "response": {
+        "properties": {
+          "callback_url": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "code": {
+            "maxLength": 43,
+            "minLength": 43,
+            "type": "string"
+          },
+          "deep_link_url": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "expires_in": {
+            "minimum": 1,
+            "type": "integer"
+          },
+          "profile_hint": {
+            "type": "string"
+          },
+          "state": {
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "callback_url",
+          "deep_link_url",
+          "code",
+          "state",
+          "profile_hint",
+          "expires_in"
+        ],
+        "type": "object"
+      },
+      "request": {
+        "properties": {
+          "code_challenge": {
+            "maxLength": 43,
+            "minLength": 43,
+            "type": "string"
+          },
+          "code_challenge_method": {
+            "const": "S256",
+            "type": "string"
+          },
+          "redirect_uri": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "state": {
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "code_challenge",
+          "code_challenge_method",
+          "redirect_uri",
+          "state"
+        ],
         "type": "object"
       }
     },

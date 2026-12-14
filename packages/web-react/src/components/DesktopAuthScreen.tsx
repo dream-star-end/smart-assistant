@@ -1,0 +1,220 @@
+import { ExternalLink, Mail, RefreshCw, Server } from "lucide-react";
+import { useState } from "react";
+import { useClientEnv } from "../hooks/useClientEnv";
+import type { Theme } from "../hooks/useTheme";
+import { triggerDesktopShellAction } from "../lib/desktopClientEnv";
+import { BrandMark } from "./BrandMark";
+import { ThemeToggle } from "./ThemeToggle";
+import { Alert, Badge, Button, Spinner } from "./ui";
+
+export interface DesktopAuthScreenProps {
+  theme: Theme;
+  onCycleTheme: () => void;
+  onUseEmailPassword: () => void;
+  error?: string | null;
+  onRetrySession?: () => void;
+}
+
+/**
+ * Codex Desktop 风格桌面端专属登录屏（零营销、零下载引导、浏览器 PKCE 优先）。
+ * 通过零 preload 的 `/__desktop/*` 动作触发宿主原生浏览器授权与服务器设置抽屉。
+ */
+export function DesktopAuthScreen({
+  theme,
+  onCycleTheme,
+  onUseEmailPassword,
+  error,
+  onRetrySession,
+}: DesktopAuthScreenProps) {
+  const env = useClientEnv();
+  const [waiting, setWaiting] = useState(false);
+  const [triggerError, setTriggerError] = useState<string | null>(null);
+
+  const host =
+    typeof location !== "undefined" && location.host ? location.host : "claudeai.chat";
+  const versionLabel = env.desktopVersion ? `v${env.desktopVersion}` : "桌面端";
+
+  function startBrowserLogin() {
+    setTriggerError(null);
+    const triggered = triggerDesktopShellAction("browser-login");
+    if (!triggered) {
+      setTriggerError("未能唤起系统浏览器，请重试或改用邮箱密码登录。");
+      return;
+    }
+    setWaiting(true);
+  }
+
+  function openServerSettings() {
+    setTriggerError(null);
+    const triggered = triggerDesktopShellAction("settings");
+    if (!triggered) {
+      setTriggerError("未能打开桌面端服务器设置，请通过顶部菜单切换实例。");
+    }
+  }
+
+  return (
+    <div
+      data-testid="desktop-auth-screen"
+      className="relative flex h-full flex-col overflow-y-auto bg-bg"
+    >
+      <div
+        aria-hidden="true"
+        className="pointer-events-none fixed inset-0 opacity-70"
+        style={{
+          background:
+            "radial-gradient(58% 48% at 50% -10%, color-mix(in srgb, var(--accent) 14%, transparent), transparent 72%)",
+        }}
+      />
+
+      <header className="relative z-10 w-full shrink-0 pt-[env(safe-area-inset-top,0px)]">
+        <div className="flex items-center justify-end px-4 py-3">
+          <ThemeToggle theme={theme} onCycle={onCycleTheme} />
+        </div>
+      </header>
+
+      <div className="relative flex flex-1 items-center justify-center px-5 pb-[max(2.5rem,env(safe-area-inset-bottom,0px))] pt-3">
+        <div className="relative w-full max-w-[400px]">
+          <div className="mb-7 flex flex-col items-center text-center">
+            <BrandMark className="mb-4 size-12" fontSize="text-2xl" />
+            <h1 className="text-xl font-semibold tracking-tight text-fg">登录从简</h1>
+            <p className="mt-1.5 text-body leading-relaxed text-muted">
+              通过系统浏览器完成安全授权，即可同步云端与本地工作区
+            </p>
+          </div>
+
+          <div className="oc-surface-card animate-in flex flex-col gap-4 rounded-2xl p-6">
+            {error && (
+              <Alert tone="danger" density="compact" aria-live="assertive">
+                <span>{error}</span>
+              </Alert>
+            )}
+
+            {error && onRetrySession && (
+              <Button
+                type="button"
+                variant="secondary"
+                onClick={onRetrySession}
+                className="oc-btn-tactile oc-btn-secondary-craft w-full rounded-xl"
+              >
+                重试恢复登录状态
+              </Button>
+            )}
+
+            {triggerError && (
+              <Alert tone="warning" density="compact" aria-live="polite">
+                <span>{triggerError}</span>
+              </Alert>
+            )}
+
+            {waiting ? (
+              <div
+                data-testid="desktop-browser-login-waiting"
+                role="status"
+                aria-live="polite"
+                className="oc-surface-recessed flex flex-col gap-3 rounded-xl p-4"
+              >
+                <div className="flex items-center gap-2.5">
+                  <Spinner size={16} className="shrink-0 text-accent" />
+                  <span className="text-body font-medium text-fg">正在等待浏览器授权…</span>
+                </div>
+                <p className="text-caption leading-relaxed text-muted">
+                  请在系统浏览器中完成账号确认，授权完成后桌面端将自动登录并切回前台。
+                </p>
+                <div className="flex items-center gap-2 pt-0.5">
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="secondary"
+                    data-testid="desktop-reopen-browser-btn"
+                    onClick={startBrowserLogin}
+                    className="oc-btn-tactile oc-btn-secondary-craft flex-1 gap-1.5 rounded-xl"
+                  >
+                    <RefreshCw size={13.5} strokeWidth={1.85} aria-hidden="true" />
+                    重新打开浏览器
+                  </Button>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="ghost"
+                    data-testid="desktop-cancel-browser-login-btn"
+                    onClick={() => {
+                      setWaiting(false);
+                      setTriggerError(null);
+                    }}
+                    className="rounded-xl text-muted hover:text-fg"
+                  >
+                    取消
+                  </Button>
+                </div>
+              </div>
+            ) : (
+              <div className="flex flex-col gap-2.5">
+                <Button
+                  type="button"
+                  variant="primary"
+                  data-testid="desktop-browser-login-btn"
+                  onClick={startBrowserLogin}
+                  className="oc-btn-primary-craft oc-spring-press oc-icon-nudge h-11 w-full gap-2 rounded-xl text-title"
+                >
+                  <ExternalLink size={16} strokeWidth={1.85} aria-hidden="true" />
+                  在浏览器中登录
+                </Button>
+                <p className="text-center text-caption text-faint">
+                  独立 PKCE 安全授权 · 不会影响浏览器现有登录态
+                </p>
+              </div>
+            )}
+
+            <div className="border-t border-border/70 pt-3.5">
+              <div
+                data-testid="desktop-auth-instance-bar"
+                className="oc-surface-recessed flex items-center justify-between gap-2.5 rounded-xl px-3.5 py-2.5"
+              >
+                <div className="flex min-w-0 items-center gap-2">
+                  <Server
+                    size={14}
+                    strokeWidth={1.75}
+                    className="shrink-0 text-muted"
+                    aria-hidden="true"
+                  />
+                  <span
+                    data-testid="desktop-auth-host"
+                    title={host}
+                    className="truncate font-mono text-meta text-fg"
+                  >
+                    {host}
+                  </span>
+                  <Badge tone="neutral" size="sm" data-testid="desktop-auth-version">
+                    {versionLabel}
+                  </Badge>
+                </div>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="ghost"
+                  data-testid="desktop-switch-server-btn"
+                  onClick={openServerSettings}
+                  className="h-7 shrink-0 rounded-lg px-2 text-caption text-muted hover:text-fg"
+                >
+                  切换服务器
+                </Button>
+              </div>
+            </div>
+          </div>
+
+          <div className="mt-4 flex justify-center">
+            <button
+              type="button"
+              data-testid="desktop-use-email-login-btn"
+              onClick={onUseEmailPassword}
+              className="oc-spring-press inline-flex items-center gap-1.5 rounded-full px-3.5 py-1.5 text-body font-medium text-muted transition-colors hover:bg-hover hover:text-fg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+            >
+              <Mail size={14} strokeWidth={1.8} aria-hidden="true" />
+              改用邮箱密码登录
+            </button>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}

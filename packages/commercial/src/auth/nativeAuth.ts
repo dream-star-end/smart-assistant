@@ -26,11 +26,45 @@ import type { QueryRunner } from "../db/queries.js";
 export const NATIVE_CLIENT_MODE_HEADER = "x-openclaude-client-mode";
 export const NATIVE_REFRESH_HEADER = "x-openclaude-refresh-token";
 export const NATIVE_REAUTH_PROOF_HEADER = "x-openclaude-reauth-proof";
-/** The only accepted Deep Link target. Exact string match — no prefix / normalization tricks. */
+/** The canonical Deep Link callback target. Exact string match — no prefix / normalization tricks. */
 export const NATIVE_REDIRECT_URI = "openclaude://auth/callback";
+/** RFC 8252 strict IPv4 loopback callback: http://127.0.0.1:<1024..65535>/auth/callback */
+const NATIVE_LOOPBACK_REDIRECT_RE = /^http:\/\/127\.0\.0\.1:([1-9]\d{3,4})\/auth\/callback$/;
 /** Native OAuth states carry this prefix so callbacks route without a pending peek. */
 export const NATIVE_STATE_PREFIX = "nat_";
 export const NATIVE_AUTH_CODE_TTL_MS = 60_000;
+
+/**
+ * Strict allowlist for native PKCE callback URIs:
+ *   1. Exact Deep Link `openclaude://auth/callback`
+ *   2. RFC 8252 strict loopback `http://127.0.0.1:<port>/auth/callback` where port is an integer
+ *      in 1024..65535, no userinfo/query/hash, exact `/auth/callback` path, and hostname === `127.0.0.1`
+ *      (rejects `localhost`, `0.0.0.0`, IPv6, `https:`, non-standard paths, and normalization tricks).
+ */
+export function isAllowedNativeRedirectUri(uri: unknown): uri is string {
+  if (typeof uri !== "string") return false;
+  if (uri === NATIVE_REDIRECT_URI) return true;
+  const m = NATIVE_LOOPBACK_REDIRECT_RE.exec(uri);
+  if (!m) return false;
+  const port = Number(m[1]);
+  if (!Number.isInteger(port) || port < 1024 || port > 65535) return false;
+  try {
+    const parsed = new URL(uri);
+    return (
+      parsed.protocol === "http:" &&
+      parsed.hostname === "127.0.0.1" &&
+      parsed.port === String(port) &&
+      parsed.username === "" &&
+      parsed.password === "" &&
+      parsed.pathname === "/auth/callback" &&
+      parsed.search === "" &&
+      parsed.hash === "" &&
+      parsed.href === uri
+    );
+  } catch {
+    return false;
+  }
+}
 
 /** RFC 7636 S256: SHA-256 is 32 bytes → canonical unpadded base64url is ALWAYS 43 chars. */
 const CODE_CHALLENGE_S256_RE = /^[A-Za-z0-9_-]{43}$/;
@@ -101,10 +135,10 @@ export function validateNativeStartParams(input: {
   if (!isValidCodeChallenge(input.code_challenge)) {
     throw new HttpError(400, "INVALID_NATIVE_START", "code_challenge must be a canonical 43-char base64url SHA-256 digest");
   }
-  if (input.redirect_uri !== NATIVE_REDIRECT_URI) {
+  if (!isAllowedNativeRedirectUri(input.redirect_uri)) {
     throw new HttpError(400, "INVALID_NATIVE_START", "redirect_uri is not allowed");
   }
-  return { codeChallenge: input.code_challenge, redirectUri: NATIVE_REDIRECT_URI };
+  return { codeChallenge: input.code_challenge, redirectUri: input.redirect_uri };
 }
 
 /** Read the native start parameters from a URLSearchParams (GET start). */
@@ -121,8 +155,8 @@ export function nativeStartParamsFromQuery(q: URLSearchParams): NativeStartParam
 }
 
 const NATIVE_STATE_RE = /^nat_[0-9a-f]{32}$/;
-export function isNativeState(state: string): boolean {
-  return NATIVE_STATE_RE.test(state);
+export function isNativeState(state: unknown): state is string {
+  return typeof state === "string" && NATIVE_STATE_RE.test(state);
 }
 
 /** Server public origin for `profile_hint`: derived from configured redirect URI, never from Host. */
@@ -195,7 +229,7 @@ export async function consumeNativeAuthCode(code: unknown, opts: NativeCodeStore
     (p.kind !== "session" && p.kind !== "link") ||
     typeof p.userId !== "string" ||
     !isValidCodeChallenge(p.codeChallenge) ||
-    p.redirectUri !== NATIVE_REDIRECT_URI
+    !isAllowedNativeRedirectUri(p.redirectUri)
   ) {
     return null;
   }
@@ -208,16 +242,34 @@ export function verifyPkceS256(codeVerifier: unknown, codeChallenge: string): bo
   return constantTimeEqualUtf8(sha256Base64Url(codeVerifier), codeChallenge);
 }
 
-/** Deep-link success URL. All values are base64url / hex / origin — encoded defensively anyway. */
-export function buildNativeCallbackUrl(params: { code: string; state: string; profileHint: string }): string {
+/** Callback success URL (deep-link or validated RFC 8252 loopback). */
+export function buildNativeCallbackUrl(params: {
+  code: string;
+  state: string;
+  profileHint: string;
+  redirectUri?: string;
+}): string {
+  const base = params.redirectUri ?? NATIVE_REDIRECT_URI;
+  if (!isAllowedNativeRedirectUri(base)) {
+    throw new HttpError(400, "INVALID_NATIVE_START", "redirect_uri is not allowed");
+  }
   const q = new URLSearchParams({ code: params.code, state: params.state });
   if (params.profileHint) q.set("profile_hint", params.profileHint);
-  return `${NATIVE_REDIRECT_URI}?${q.toString()}`;
+  return `${base}?${q.toString()}`;
 }
 
-/** Deep-link failure URL (no secrets; `error` is a short code from a fixed set). */
-export function buildNativeErrorUrl(params: { error: string; state: string; profileHint?: string }): string {
+/** Callback failure URL (no secrets; `error` is a short code from a fixed set). */
+export function buildNativeErrorUrl(params: {
+  error: string;
+  state: string;
+  profileHint?: string;
+  redirectUri?: string;
+}): string {
+  const base = params.redirectUri ?? NATIVE_REDIRECT_URI;
+  if (!isAllowedNativeRedirectUri(base)) {
+    throw new HttpError(400, "INVALID_NATIVE_START", "redirect_uri is not allowed");
+  }
   const q = new URLSearchParams({ error: params.error, state: params.state });
   if (params.profileHint) q.set("profile_hint", params.profileHint);
-  return `${NATIVE_REDIRECT_URI}?${q.toString()}`;
+  return `${base}?${q.toString()}`;
 }

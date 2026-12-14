@@ -27,6 +27,7 @@ import {
   handleCreateSession,
   handleLogin,
   handleLogout,
+  handleNativeAuthorize,
   handleNativeWebSession,
   handleOAuthExchange,
   handleRefresh,
@@ -56,8 +57,10 @@ export function buildAuthRoutes(): Route[] {
       path: '/api/auth/confirm-password-reset',
       handler: (req, res) => handleConfirmPasswordReset(req, res),
     },
-    // Native PKCE + Deep Link: one-time auth_code → session (no cookies)
+    // Native PKCE + Deep Link / Loopback: one-time auth_code → session (no cookies)
     { method: 'POST', path: '/api/auth/oauth/exchange', handler: handleOAuthExchange },
+    // Generic browser PKCE authorization for native clients (independent refresh family)
+    { method: 'POST', path: '/api/auth/native/authorize', handler: handleNativeAuthorize },
     // Native PKCE → embedded WebView independent HttpOnly session cookie handoff
     { method: 'POST', path: '/api/auth/native/web-session', handler: handleNativeWebSession },
     // LINUX DO Connect (LDC) SSO

@@ -1,10 +1,12 @@
 import { ArrowLeft, ArrowRight, Check, MailCheck } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
+import { type ReactNode, useEffect, useRef, useState } from "react";
 import type { Theme } from "../hooks/useTheme";
 import { authErrorMessage } from "../lib/api";
 import { BRAND } from "../lib/brand";
+import { isRunningInDesktopApp } from "../lib/desktopClientEnv";
 import { cn } from "../lib/utils";
 import { BrandMark } from "./BrandMark";
+import { DesktopAuthScreen } from "./DesktopAuthScreen";
 import { TERMS_VERSION } from "../lib/legal";
 import {
   LOGIN_PENDING_TIMEOUT_MS,
@@ -47,6 +49,9 @@ export function AuthGate({
   requireEmailVerified = false,
   initialMode = "login",
   resetToken,
+  hideFooterPromo = false,
+  disableDesktopScreen = false,
+  topBanner,
 }: {
   // 第三参为 Turnstile token：canary(bypass=true)发占位串 'bypass'；生产(bypass=false)为真
   // widget token；config 未就绪(undefined)时点击只登记登录意图，绝不提交或发占位 token。
@@ -89,9 +94,13 @@ export function AuthGate({
   requireEmailVerified?: boolean;
   /** 初始模式：登录页与「免费开始」入口均用 login，重置链接用 reset。 */
   initialMode?: AuthMode;
-  /** 重置密码邮件链接里的 token（mode=reset 时必有）。 */
   resetToken?: string;
+  hideFooterPromo?: boolean;
+  disableDesktopScreen?: boolean;
+  topBanner?: ReactNode;
 }) {
+  const runningInDesktop = isRunningInDesktopApp();
+  const [desktopEmailFormOpen, setDesktopEmailFormOpen] = useState(false);
   const [mode, setMode] = useState<AuthMode>(initialMode);
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
@@ -478,6 +487,13 @@ export function AuthGate({
     </div>
   );
 
+  if (runningInDesktop && !disableDesktopScreen && mode === "login" && !desktopEmailFormOpen) {
+    return (
+      <DesktopAuthScreen theme={theme} onCycleTheme={onCycleTheme} onUseEmailPassword={() => setDesktopEmailFormOpen(true)} error={shownErr} onRetrySession={onRetrySession} />
+    );
+  }
+  const showTopLeftBack = mode !== "reset" && (mode === "login" ? !runningInDesktop && Boolean(onBack) : true);
+
   return (
     <div className="relative flex h-full flex-col overflow-y-auto bg-bg">
       <div
@@ -491,7 +507,7 @@ export function AuthGate({
       <header className="relative z-10 w-full shrink-0 pt-[env(safe-area-inset-top,0px)]">
         <div className="flex items-center justify-between px-4 py-3">
           <div>
-            {onBack && mode !== "reset" && (
+            {showTopLeftBack && (
               <Button
                 variant="ghost"
                 size="sm"
@@ -510,6 +526,7 @@ export function AuthGate({
       {/* 滚动容器内居中：内容短则垂直居中，内容高(注册4字段/小屏)则可滚动不被裁。 */}
       <div className="relative flex flex-1 items-center justify-center px-5 pb-[max(2.5rem,env(safe-area-inset-bottom,0px))] pt-3">
       <div className="relative w-full max-w-[400px]">
+        {topBanner}
         <div className="mb-7 flex flex-col items-center text-center">
           {/* 品牌一致性:与落地页同一个「从」字方块(共享 BrandMark),
               替换原紫色渐变 Sparkles —— 用户从落地页点「登录」进来不再像换了个产品。 */}
@@ -609,6 +626,13 @@ export function AuthGate({
             <p className="mt-1 text-center text-meta leading-5 text-faint">
               登录即代表你已阅读并同意<LegalLinks />
             </p>
+            {runningInDesktop && !disableDesktopScreen && (
+              <div className="border-t border-border/70 pt-3 text-center">
+                <button type="button" data-testid="desktop-back-to-browser-login-btn" onClick={() => setDesktopEmailFormOpen(false)} className={cn("font-medium text-muted hover:text-fg hover:underline", TOUCH_TEXT_BTN)}>
+                  返回浏览器授权登录
+                </button>
+              </div>
+            )}
           </form>
         )}
 
@@ -907,9 +931,12 @@ export function AuthGate({
           </form>
         )}
 
-        {/* 与落地页同一套面向用户的话(多模型 / 长任务 / 成果),不用「流式」「持久会话」这类实现词。 */}
-        <p className="mt-4 text-center text-meta text-faint">多模型协作 · 长任务不中断 · 成果直接可用</p>
-        <DesktopDownloadLink variant="auth-gate" className="mt-2.5" />
+        {!runningInDesktop && !hideFooterPromo && (
+          <>
+            <p className="mt-4 text-center text-meta text-faint">多模型协作 · 长任务不中断 · 成果直接可用</p>
+            <DesktopDownloadLink variant="auth-gate" className="mt-2.5" />
+          </>
+        )}
       </div>
       </div>
     </div>

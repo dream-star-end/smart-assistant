@@ -143,4 +143,39 @@ describe("desktopApi", () => {
     expect(boot.deployEnv).toBe("dogfood");
     expect(boot.capabilities.desktopLocalModeEnabled).toBe(true);
   });
+
+  test("authorizeNative posts PKCE payload to /api/auth/native/authorize with Bearer header", async () => {
+    const responsePayload = {
+      callback_url: "http://127.0.0.1:41234/auth/callback?code=abc&state=nat_123&profile_hint=https%3A%2F%2Fclaudeai.chat",
+      deep_link_url: "openclaude://auth/callback?code=abc&state=nat_123&profile_hint=https%3A%2F%2Fclaudeai.chat",
+      code: "c".repeat(43),
+      state: `nat_${"a".repeat(32)}`,
+      profile_hint: "https://claudeai.chat",
+      expires_in: 60,
+    };
+    const fetchMock = vi.fn(async () => ok(responsePayload));
+    vi.stubGlobal("fetch", fetchMock as unknown as typeof fetch);
+    const auth = createMemoryAuthSession(() => {}, "tok-native-auth");
+
+    const input = {
+      code_challenge: "b".repeat(43),
+      code_challenge_method: "S256" as const,
+      redirect_uri: "http://127.0.0.1:41234/auth/callback",
+      state: `nat_${"a".repeat(32)}`,
+    };
+    const res = await api.authorizeNative(auth, input);
+    expect(res).toEqual(responsePayload);
+    expect(fetchMock).toHaveBeenCalledWith(
+      "/api/auth/native/authorize",
+      expect.objectContaining({
+        method: "POST",
+        credentials: "include",
+        headers: expect.objectContaining({
+          Authorization: "Bearer tok-native-auth",
+          "content-type": "application/json",
+        }),
+        body: JSON.stringify(input),
+      }),
+    );
+  });
 });

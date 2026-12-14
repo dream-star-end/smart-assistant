@@ -87,6 +87,7 @@ function initializeShell() {
     profileNameInput: document.getElementById('profile-name-input'),
     addProfileSubmit: document.getElementById('add-profile-submit'),
     profileFeedback: document.getElementById('profile-feedback'),
+    nativeOAuthBrowser: document.getElementById('native-oauth-browser'),
     nativeOAuthLinuxdo: document.getElementById('native-oauth-linuxdo'),
     nativeOAuthGithub: document.getElementById('native-oauth-github'),
     oauthFeedback: document.getElementById('oauth-feedback'),
@@ -110,6 +111,7 @@ function initializeShell() {
     shellMode: 'toolbar',
     zoomFactor: 1,
     overlayActive: false,
+    platform: '',
     appVersion: '0.5.0',
     activeProfile: { id: 'prod', name: '生产版', origin: 'https://claudeai.chat', deployEnv: 'prod' },
     profiles: [],
@@ -216,6 +218,7 @@ function initializeShell() {
           ? value.zoomFactor
           : 1,
       overlayActive: value.overlayActive === true,
+      platform: typeof value.platform === 'string' && value.platform ? value.platform : state.platform,
       appVersion: typeof value.appVersion === 'string' && value.appVersion ? value.appVersion : '0.5.0',
       activeProfile,
       profiles: Array.isArray(value.profiles) ? value.profiles : state.profiles,
@@ -571,6 +574,9 @@ function initializeShell() {
     document.documentElement.dataset.forcedColors = String(state.theme.forcedColors)
     document.documentElement.dataset.reduceTransparency = String(state.theme.reduceTransparency)
     document.documentElement.dataset.overlayActive = String(state.overlayActive === true)
+    if (state.platform) {
+      document.body.dataset.platform = state.platform
+    }
     syncWcoReady()
     const transparencyAllowed = !state.theme.forcedColors && !state.theme.reduceTransparency
     elements.commandSurface.classList.toggle('allow-transparency', transparencyAllowed)
@@ -636,6 +642,28 @@ function initializeShell() {
       setFeedback(elements.profileFeedback, '添加实例失败，请检查 HTTPS 地址', 'error')
     } finally {
       if (elements.addProfileSubmit) elements.addProfileSubmit.disabled = false
+    }
+  })
+
+  elements.nativeOAuthBrowser?.addEventListener('click', async () => {
+    if (!bridge?.beginNativeOAuth) return
+    elements.nativeOAuthBrowser.disabled = true
+    setFeedback(elements.oauthFeedback, '正在拉起系统浏览器…')
+    try {
+      const res = await bridge.beginNativeOAuth('browser')
+      if (res?.ok) {
+        const msg =
+          res.callbackMode === 'loopback'
+            ? '已在系统浏览器打开授权页，确认后将自动返回桌面端'
+            : '已在系统浏览器打开授权页，完成后请点击返回桌面端'
+        setFeedback(elements.oauthFeedback, msg, 'ok')
+      } else {
+        setFeedback(elements.oauthFeedback, res?.error || '拉起浏览器登录失败', 'error')
+      }
+    } catch {
+      setFeedback(elements.oauthFeedback, '拉起浏览器登录失败', 'error')
+    } finally {
+      elements.nativeOAuthBrowser.disabled = false
     }
   })
 

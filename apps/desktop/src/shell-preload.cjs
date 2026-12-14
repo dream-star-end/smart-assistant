@@ -32,7 +32,7 @@ const COMMAND_TYPES = new Set([
 const DOWNLOAD_COMMAND_TYPES = new Set(['show-download'])
 const OPAQUE_DOWNLOAD_ID = /^[A-Za-z0-9_-]{1,128}$/
 const PROFILE_ID_PATTERN = /^[a-z0-9][a-z0-9._-]{0,62}$/
-const OAUTH_PROVIDERS = new Set(['linuxdo', 'github'])
+const OAUTH_PROVIDERS = new Set(['browser', 'linuxdo', 'github'])
 
 function isPlainRecord(value) {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return false
@@ -181,8 +181,8 @@ const api = Object.freeze({
     })
   },
 
-  beginNativeOAuth(provider = 'linuxdo', profileId) {
-    const normalizedProvider = typeof provider === 'string' ? provider.trim().toLowerCase() : 'linuxdo'
+  beginNativeOAuth(provider = 'browser', profileId) {
+    const normalizedProvider = typeof provider === 'string' ? provider.trim().toLowerCase() : 'browser'
     if (!OAUTH_PROVIDERS.has(normalizedProvider)) {
       throw new TypeError('Unsupported OAuth provider')
     }

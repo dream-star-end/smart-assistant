@@ -52,8 +52,8 @@ export const DEFAULT_CONTAINER_CONNECT_TIMEOUT_MS = 5_000;
 /** HTTP origin-session injection receipt wait budget. */
 export const CRON_ORIGIN_RECEIPT_WAIT_MS = 5_000;
 
-/** ConnectionRegistry 默认 maxPerUser。 */
-export const DEFAULT_MAX_PER_USER = 3;
+/** ConnectionRegistry 默认 maxPerUser（与 connections.ts / runtimeKnobs ws_max_per_user 同源）。 */
+export { DEFAULT_MAX_PER_USER } from "../connections.js";
 
 export const DEFAULT_HEARTBEAT_INTERVAL_MS = 30_000;
 export const DEFAULT_HEARTBEAT_TIMEOUT_MS = 60_000;
