@@ -2,6 +2,7 @@
 name: document-writing
 description: 用 Pandoc/Quarto 或结构化 YAML/JSON 生成高质量 DOCX，并在交付前完成逐页视觉质检、结构检查和隐私清理。用户要求 Word、DOCX、报告、论文、方案或公式文档时调用。
 priority: 8
+tags: [docx, Word, pandoc, 报告, 公文, 公式, 文档排版, 论文]
 ---
 
 # 高质量 Word/DOCX 写作与分级质检

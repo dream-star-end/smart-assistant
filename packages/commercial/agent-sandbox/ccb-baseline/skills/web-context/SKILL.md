@@ -1,7 +1,7 @@
 ---
 name: web-context
 description: 用 `oc-web` 命令行把公开网页/URL 或已上传/已生成的本地文档(HTML/PDF/Office/文本)转成干净 Markdown 上下文喂给模型。用户要读公开链接、网页、公告、PDF、Office 文档或解析本地文件时使用。搜索请用内置 WebSearch,不要用 oc-web 抓搜索引擎结果页。
-tags: [web, extract, pdf, document, markdown]
+tags: [web, extract, pdf, document, markdown, 网页正文, 链接提取, 文档解析, oc-web]
 priority: 8
 ---
 

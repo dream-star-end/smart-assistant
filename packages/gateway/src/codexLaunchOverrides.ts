@@ -499,6 +499,7 @@ export async function buildCodexLaunchOverrides(
       OPENCLAUDE_DELEGATE_CONTEXT_FILE: delegateContextFile,
       OPENCLAUDE_DELEGATION_DEPTH: String(ctx.delegationDepth ?? 0),
       OPENCLAUDE_ENGINE: 'codex',
+      ...(process.env.OC_SELFHOST_ENGINE_LOCAL_TURNS === '1' ? { OPENCLAUDE_DOGFOOD_SKILL_SECTIONS: '1' } : {}),
       OPENCLAUDE_ADVISOR_READ_ONLY: ctx.readOnly ? '1' : '0',
       ...(assistantOrchestrator ? { OPENCLAUDE_ASSISTANT_ORCHESTRATOR: '1' } : {}),
       ...(process.env.OPENCLAUDE_BASELINE_SKILLS_DIR

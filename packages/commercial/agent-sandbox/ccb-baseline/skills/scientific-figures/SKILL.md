@@ -1,7 +1,7 @@
 ---
 name: scientific-figures
 description: 为论文、报告或 PPT 制作可复现的数据图、网络图与科学示意图。需要准确结构、科学标注或可编辑科研图形时使用。
-tags: [research, figures, matplotlib, scienceplots, seaborn, networkx, typst, cetz, figcheck, figspec, pptx, journal-style]
+tags: [research, figures, matplotlib, scienceplots, seaborn, networkx, typst, cetz, figcheck, figspec, pptx, journal-style, 科研绘图, 数据图, 结构图, 科学示意图, 网络图, 流程图, 可编辑图形]
 priority: 5
 ---
 

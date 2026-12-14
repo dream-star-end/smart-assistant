@@ -1,7 +1,7 @@
 ---
 name: research-slides
 description: 用 `oc-slides`/`oc-poster` 把结构化内容做成可编辑的专业 PPTX/HTML 幻灯或学术海报 PDF,覆盖工作汇报、方案宣讲、会议演示和科研报告;确定性排版并用真实渲染页检查裁切、层级、字体和可读性。
-tags: [office, research, slides, ppt, presentation, poster, quarto]
+tags: [office, research, slides, ppt, presentation, poster, quarto, pptx, 幻灯片, 演示文稿, 汇报, 海报]
 ---
 
 # research-slides 专业幻灯 / 科研海报(CLI)

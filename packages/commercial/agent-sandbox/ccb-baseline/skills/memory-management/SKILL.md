@@ -2,7 +2,7 @@
 name: memory-management
 description: "按需检索并维护 Core、Recall 与 Archival 长期记忆，避免跨项目污染和重复写入"
 version: "3.1.0"
-tags: [system, meta, learning]
+tags: [system, meta, learning, 记住, 长期记忆, 用户偏好]
 related_skills: [skill-management]
 priority: 6
 ---

@@ -126,6 +126,8 @@ describe('skillUsageReporter', () => {
   })
 
   test('parseSkillSlug reads name from JSON, regex-falls-back on truncation', () => {
+    assert.equal(parseSkillSlug('{"name":"demo","subfile":"@section/0123456789abcdef/server"}'), null)
+    assert.equal(parseSkillSlug('{"name":"demo","subfile":"references/normal.md"}'), 'demo')
     assert.equal(parseSkillSlug('{"name":"browser"}'), 'browser')
     assert.equal(parseSkillSlug('{"name":"web-context","path":"references/x.md"}'), 'web-context')
     // 截断的 JSON(path 值被切断)→ 正则仍能抓到 name。
