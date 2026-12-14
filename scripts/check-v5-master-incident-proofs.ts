@@ -31,6 +31,11 @@ export const MASTER_INCIDENT_PROOFS: readonly Proof[] = [
     ],
   },
   {
+    incident: 'INC-20261215-DESKTOP-MACOS-PAIRING', slug: 'inc-20261215-desktop-macos-pairing', db: true,
+    file: 'packages/commercial/src/__tests__/desktopEnroll.integ.test.ts',
+    cases: ['macos and windows survive native PKCE and device listing; sim and unknown platforms stay gated'],
+  },
+  {
     incident: 'INC-20261031-TURN-LABEL-UNDERCOUNT', slug: 'inc-20261031-turn-label-realpg', db: true,
     file: 'packages/commercial/src/__tests__/openTurnAttribution.integ.test.ts',
     cases: [

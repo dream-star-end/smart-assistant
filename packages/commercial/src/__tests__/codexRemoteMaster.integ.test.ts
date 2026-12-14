@@ -147,6 +147,9 @@ const expectedSuffix = [
         '20261213033000_p0_authz_revocation_and_system_action_proposals',
         '20261213112500_personal_chat_apps',
         '20261213193000_desktop_routing_mode',
+        '20261214183001_desktop_platform_expand',
+        '20261214183002_desktop_platform_validate',
+        '20261214183003_desktop_platform_switch',
       ]),
 ].sort()
 const url = process.env.TEST_DATABASE_URL

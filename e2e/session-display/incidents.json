@@ -11199,6 +11199,25 @@
       ]
     },
     {
+      "id": "INC-20261215-DESKTOP-MACOS-PAIRING",
+      "occurredAt": "2026-12-15",
+      "severity": "P1",
+      "symptom": "Mac 客户端首次配对按协议发送 macos，服务端返回 INVALID_PLATFORM，配对表和设备表也拒绝该值。真实 PG 回归覆盖原生深链、账号认证、PKCE、两表平台值、设备列表及模拟器和未知平台拒绝路径。",
+      "rootFixCommit": "360cc28b",
+      "regressions": [
+        {
+          "layer": "integration",
+          "path": "packages/commercial/src/__tests__/desktopEnroll.integ.test.ts",
+          "assertion": "macos and windows survive native PKCE and device listing; sim and unknown platforms stay gated"
+        },
+        {
+          "layer": "deploy-gate",
+          "path": "scripts/check-v5-master-incident-proofs.ts",
+          "assertion": "macos and windows survive native PKCE and device listing; sim and unknown platforms stay gated"
+        }
+      ]
+    },
+    {
       "id": "INC-20261214-DESKTOP-WEB-ISOLATION",
       "occurredAt": "2026-12-14",
       "severity": "P1",
