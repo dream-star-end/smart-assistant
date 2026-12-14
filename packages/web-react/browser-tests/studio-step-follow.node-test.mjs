@@ -194,6 +194,50 @@ test('#1260: real StudioApp preserves form drafts while progress remains live', 
     })
   })
 
+  await t.test('Flow offline: readable in both themes, refresh preserves draft and never starts a job', async () => {
+    const flow = { id: 'flow-image', label: 'Google Flow', state: 'offline', models: [] }
+    const other = { id: 'gpt-image', label: 'GPT Image', state: 'ready', models: [
+      { id: 'gpt-image-2', label: 'GPT Image 2', ops: ['image.generate'], isDefault: true },
+    ] }
+    await scenario('blank', 'board', async page => {
+      await page.locator('.sc-quick').getByText('生成图片').click()
+      const dialog = page.locator('.sf-drawer[open]')
+      const banner = dialog.locator('.sfc-banner')
+      const prompt = dialog.getByLabel('Flow 提示词')
+      await banner.waitFor()
+      await prompt.fill('雨后的一道彩虹')
+      await prompt.press('Control+Enter')
+      assert.ok(await dialog.getByRole('button', {name:'生成图片'}).isDisabled())
+      for (const dark of [false, true]) {
+        await page.evaluate(value => document.documentElement.classList.toggle('dark', value), dark)
+        const contrast = await banner.evaluate(el => {
+          const rgba = color => color.match(/[\d.]+/g).map(Number)
+          const luminance = rgb => rgb.slice(0, 3).reduce((sum, value, i) => {
+            const v = value / 255
+            return sum + [0.2126, 0.7152, 0.0722][i] * (v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4)
+          }, 0)
+          const surface = rgba(getComputedStyle(el.closest('dialog')).backgroundColor)
+          const tint = rgba(getComputedStyle(el).backgroundColor)
+          const alpha = tint[3] ?? 1
+          const bg = luminance(surface.map((v, i) => v * (1 - alpha) + tint[i] * alpha))
+          const fg = luminance(rgba(getComputedStyle(el.querySelector('span')).color))
+          return (Math.max(bg, fg) + 0.05) / (Math.min(bg, fg) + 0.05)
+        })
+        t.diagnostic(`Flow warning contrast: ${contrast.toFixed(2)}:1 (dark=${dark})`)
+        assert.ok(contrast >= 4.5, `Flow warning contrast ${contrast} (dark=${dark})`)
+        await shot(page, dark ? 'flow-offline-dark' : 'flow-offline-light')
+      }
+      assert.match(await banner.innerText(), /GPT Image/)
+      flow.state = 'ready'
+      flow.models = [{ id:'imagen4', label:'Imagen 4', ops:['image.generate'], isDefault:true,
+        pricing: {mode:'fixed', credits:10} }]
+      await dialog.getByRole('button', {name:'刷新模型与任务'}).click()
+      await banner.waitFor({ state:'hidden' })
+      assert.equal(await prompt.inputValue(), '雨后的一道彩虹')
+      assert.ok(await dialog.getByRole('button', {name:'生成图片'}).isEnabled())
+    }, { kinds:[{kind:'image', state:'ready', providers:[flow, other]}] })
+  })
+
   await t.test('canvas shortcuts open explicit audio tools without creating jobs', async () => {
     await scenario('blank','board',async page => {
       await page.getByText('从一张空白画布开始').waitFor()

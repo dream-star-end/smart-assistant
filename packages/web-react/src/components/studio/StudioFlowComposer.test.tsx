@@ -567,6 +567,29 @@ describe('StudioFlowComposer', () => {
     expect(gen).not.toHaveBeenCalled()
   })
 
+  test('distinguishes project alternatives from Flow and does not invent durations while offline', () => {
+    const providers = makeProviders({ imageState: 'offline', videoState: 'offline' })
+    const image = providers.kinds.find((k) => k.kind === 'image')!
+    image.state = 'ready'
+    image.providers.push({
+      id: 'edit-only', state: 'ready', label: 'Edit only',
+      models: [{ id: 'edit', label: 'Editor', ops: ['image.edit'] }],
+    })
+    const props = makeFixture({
+      providers, projectPatch: { status: 'draft' },
+      seed: { seq: 1, draft: { mode: 't2i', prompt: '彩虹' } },
+    })
+    render(<StudioFlowComposer {...props} contextual />)
+    expect(screen.getByRole('status')).toHaveTextContent('Flow 当前离线')
+    expect(screen.getByRole('status')).not.toHaveTextContent('Edit only')
+    expect(screen.queryByText(/Ctrl .* Enter 发起生成/)).toBeNull()
+    fireEvent.click(screen.getByText(/^生成方式 · 文生图/))
+    fireEvent.click(modeBtn('文生视频'))
+    expect(screen.queryByRole('slider', { name: '视频时长（秒）' })).toBeNull()
+    expect(screen.getByRole('status')).toHaveTextContent('视频')
+    expect(submitBtn()).toBeDisabled()
+  })
+
   test('blocks submission when browser is offline and resumes when online; awaiting_user approve_plan can submit', async () => {
     const gen = stubGenerateFlow()
     render(

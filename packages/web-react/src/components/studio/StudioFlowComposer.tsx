@@ -102,6 +102,18 @@ function initialModeFor(providers: ProvidersView, seed: StudioFlowComposerProps[
   return 't2i'
 }
 
+// Project keyframes and shot videos have their own routing. A ready project
+// model is not a substitute for a Flow canvas request, even when Flow is down.
+function projectModelHint(providers: ProvidersView, kind: 'image' | 'video') {
+  const op = kind === 'image' ? 'image.generate' : 'video.from_image'
+  const other = providers.kinds.find((k) => k.kind === kind)?.providers.find(
+    (p) => p.id !== 'flow-' + kind && p.state === 'ready' && p.models.some((m) => m.ops.includes(op)),
+  )
+  if (!other) return null
+  const usage = kind === 'image' ? '设定与关键帧' : '镜头视频'
+  return `${usage}可在「项目设置」选择 ${other.label}，这里不会自动切换。`
+}
+
 function projectFlowModel(project: StudioProjectView['project'], kind: 'image' | 'video') {
   const model = project.settings?.[kind + 'Model']
   return project.settings?.[kind + 'Provider'] === 'flow-' + kind && typeof model === 'string' && model
@@ -279,6 +291,9 @@ function FlowComposerInner(props: StudioFlowComposerProps & { epoch: number }) {
   const browserOfflineBlock = online ? null : '当前网络已离线，请恢复网络后再试。'
   const providerBlock = providerBlockMessage(activeProvider, kind)
   const topBlocker = projectBlock ?? browserOfflineBlock ?? providerBlock
+  const showProviderBlock = !projectBlock && online && !!providerBlock
+  const alternative = showProviderBlock && project.status === 'draft' && props.contextual
+    ? projectModelHint(providers, kind) : null
 
   const modelUnavailableForMode =
     !providerBlock && activeProvider?.state === 'ready' && !selectedModel
@@ -466,12 +481,17 @@ function FlowComposerInner(props: StudioFlowComposerProps & { epoch: number }) {
           ) : (
             <CircleAlert size={16} aria-hidden="true" />
           )}
-          <span>{topBlocker}</span>
+          <span>
+            {topBlocker}
+            {showProviderBlock && props.contextual && activeProvider?.state === 'offline' &&
+              '恢复后点右上角刷新。'}
+            {alternative && <span className="sfc-alternative">{alternative}</span>}
+          </span>
         </output>
       )}
 
       <details className="sf-settings" open={!props.contextual}>
-        <summary>生成方式 · {modeMetaOf(mode).label}</summary>
+        <summary>生成方式 · {modeMetaOf(mode).label} · Google Flow</summary>
         <ModeSelector
           mode={mode}
           disabled={controlsLocked}
@@ -521,7 +541,11 @@ function FlowComposerInner(props: StudioFlowComposerProps & { epoch: number }) {
             <span>
               {promptTooLong
                 ? `提示词超出 ${FLOW_PROMPT_MAX} 字上限，请精简后再提交`
-                : 'Ctrl / Cmd + Enter 发起生成'}
+                : projectBlock
+                  ? '暂不可提交'
+                  : topBlocker
+                    ? '可继续编辑提示词'
+                    : 'Ctrl / Cmd + Enter 发起生成'}
             </span>
           </div>
         </div>
@@ -572,9 +596,9 @@ function FlowComposerInner(props: StudioFlowComposerProps & { epoch: number }) {
         </div>
       )}
 
-      <details className="sf-settings" open={!props.contextual || !selectedModel || pricingMissing}>
+      <details className="sf-settings" open={!props.contextual || modelUnavailableForMode || pricingMissing}>
         <summary>
-          模型与比例 · {selectedModel?.label || selectedModel?.id || '未选择'} · {aspect}
+          模型与比例 · {providerBlock ? 'Flow 暂不可用' : selectedModel?.label || selectedModel?.id || '未选择'} · {aspect}
         </summary>
         <ModelSelector
           mode={mode}
@@ -605,7 +629,7 @@ function FlowComposerInner(props: StudioFlowComposerProps & { epoch: number }) {
           }}
         />
       </details>
-      {kind === 'video' && (
+      {kind === 'video' && selectedModel && (
         <DurationField
           model={selectedModel}
           durationSec={effectiveDuration ?? durationSpec.defaultSec}
