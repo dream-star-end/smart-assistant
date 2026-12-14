@@ -175,8 +175,34 @@ grep -q reason=train_active "$root/forwarderr"
 ! compgen -G "$root/slots/*.wait.*" >/dev/null
 echo 'PASS: split prepare, lock, grant, corrupt state, FIFO, abandoned waiter, owner spoof, light path and non-preemption'
 
-# At normal pressure 3 heavy + 1 medium is allowed; 3+2 exceeds 7.
 sql "UPDATE train SET status='committed';"
+# A speculative producer holds the real artifact lock but is NOT a train.
+# At 7 credits it can coexist with one heavy + one medium. At 4 it
+# cannot admit either pool. No grace or slot leak on local pressure.
+(
+  export OC_HOST_HEAVY_SLOTS=3 OC_HOST_MEDIUM_SLOTS=2 OC_HOST_WAIT_TIMEOUT_SEC=0
+  exec 4>"$root/prepare.lock"
+  flock -xn 4
+  sample 8000 2900 0.00 0.00
+  attempt 0 heavy
+  exec 5>"$root/slots/heavy-2.lock"
+  flock -xn 5
+  attempt 75 heavy
+  grep -q 'reason=artifact_budget' "$root/err"
+  grep -q 'release_ms=0' "$root/err"
+  attempt 0 medium
+  exec 5>&-
+  sample 8000 2900 0.00 3.00
+  attempt 75 medium
+  grep -q 'reason=artifact_budget' "$root/err"
+  attempt 0 light
+  exec 4>&-
+  attempt 0 medium
+  ! compgen -G "$root/slots/*.wait.*" >/dev/null
+)
+echo 'PASS: artifact budget is physical, bounded and not a train'
+sample 8000 2900 0 0
+# At normal pressure 3 heavy + 1 medium is allowed; 3+2 exceeds 7.
 SSH_ORIGINAL_COMMAND="$forward" "$gate"
 [[ -e "$root/forwarded" ]]
 export OC_HOST_HEAVY_SLOTS=3 OC_HOST_MEDIUM_SLOTS=2 OC_HOST_WAIT_TIMEOUT_SEC=0
@@ -247,6 +273,8 @@ wait "$hp"; wait "$mp"
 [[ "$(sort "$root/joint-order" | tr '\n' ' ')" == 'heavy medium ' ]]
 ! compgen -G "$root/slots/*.wait.*" >/dev/null
 echo 'PASS: shared 7/4/2 decisions, detached peer, simultaneous release, no leaked waiters'
+
+bash "$(dirname "$gate")/../__tests__/fixtures/selfhost-flip-capacity.sh" --budget
 
 # OCV5-1284: one ordinary second cannot cover these two successive reservations.
 # Keep one connection, job and FIFO position per caller, including non-heads.

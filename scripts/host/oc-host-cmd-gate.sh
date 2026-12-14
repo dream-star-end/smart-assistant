@@ -2149,6 +2149,52 @@ _release_allows_work() {
   return 1
 }
 
+# OCV5-1329. Only a fresh worker observation of an actual blocker can
+# yield the next turn. The marker can NEVER grant admission. Validate its
+# pinned ride again, and only charge time for a confirmed reservation.
+_plan_turn() {
+  local file="$SLOTS_DIR/plan.turn" seq started beat ok now
+  [[ -f "$file" && ! -L "$file" ]] || return 1
+  read -r seq started beat <"$file" || return 1
+  [[ "$seq:$started:$beat" =~ ^[1-9][0-9]{0,17}:[0-9]{1,12}:[0-9]{1,12}$ ]] || return 1
+  # The selector may have changed hands across a one-second boundary.
+  now="$(_now_ms)"
+  now=$((now / 1000))
+  (( 10#$started <= 10#$beat && 10#$beat <= now &&
+     now - 10#$beat < 75 && now - 10#$started < 900 )) || return 1
+  ok="$(sqlite3 -batch -bail -readonly -init /dev/null -cmd '.timeout 40' "$LEASE_DB_PATH" "
+    SELECT 1 FROM lease WHERE seq=$seq AND resource='deploy:selfhost'
+      AND status='registered' AND mode='ride';" </dev/null 2>/dev/null)" || return 1
+  [[ "$ok" == 1 ]]
+}
+
+# Master and runtime artifact producers share prepare.lock, even outside
+# a train. Charge two heavy equivalents while held. No speculative build
+# buys extra queue time. Probe only AFTER the existing train/lock fences.
+_artifact_budget() {
+  local file="${DEPLOY_LOCK_PATH%/*}/prepare.lock" rc=0
+  [[ -e "$file" || -L "$file" ]] || return 0
+  _wait_reason=artifact_budget
+  [[ -f "$file" && ! -L "$file" ]] || return 1
+  { flock -s -n -E 75 6 6<"$file"; } 2>/dev/null || rc=$?
+  (( rc != 0 )) || return 0
+  (( rc == 75 )) || return 1
+  _joint_next=$((_joint_next + 4))
+  (( _joint_next <= _joint_limit )) || return 1
+  if (( _IO_INVENTORY )); then return 1; fi
+  # Re-evaluate peer fairness with the reduced budget.
+  _peer_check_needed
+}
+
+_peer_check_needed() {
+  local own=2 weight=1
+  if [[ "$_POOL" == medium ]]; then own=1; weight=2; fi
+  _check_peer=0
+  if (( _joint_next + weight > _joint_limit && _joint_next - own + weight <= _joint_limit )); then
+    _check_peer=1
+  fi
+}
+
 # OCV5-1270. The two FIFO heads share one short critical section. Weights
 # match the 2:1 default heap ratio, not RAM guarantees. Keep one medium
 # place alongside three heavies at normal pressure. Never evict holders.
@@ -2181,9 +2227,7 @@ _joint_allows() {
     return 1
   fi
   # Only arbitrate if either could run now but both cannot fit together.
-  if (( _joint_next + weight > _joint_limit && _joint_next - own + weight <= _joint_limit )); then
-    _check_peer=1
-  fi
+  _peer_check_needed
   return 0
 }
 
@@ -2293,6 +2337,25 @@ _try_slot() {
     exec 9>&-
     return 1
   fi
+  if ! _artifact_budget; then
+    exec 9>&-
+    return 1
+  fi
+  if _plan_turn; then
+    # Leave one short lane when pressure permits. Never launch a fresh
+    # nested batch: the later test mutex could wait on the same train.
+    local reserve=0
+    if [[ "$_POOL" == heavy ]] || (( active > 0 || _joint_limit < 7 )); then reserve=1; fi
+    case "$_CMD_KIND" in
+      npm:test|npm:run:test*|npm:run-script:test*|npm:run:check:v5*|npm:run-script:check:v5*) reserve=1 ;;
+    esac
+    if (( reserve )); then
+      exec 9>&-
+      _wait_reason=plan_turn
+      return 1
+    fi
+    _check_peer=0  # the heavy peer cannot use this residual place
+  fi
   if (( _check_peer )) && _older_peer; then
     exec 9>&-
     _wait_reason=older_peer
@@ -2325,7 +2388,7 @@ _shared_select() {
 _mark_release_wait() {
   [[ -n "$_QUEUE_FILE" && "$_queue_head" == "$_QUEUE_FILE" ]] || return 0
   case "$_wait_reason" in
-    train_active|drive_granted|deploy_lock)
+    train_active|drive_granted|deploy_lock|plan_turn)
       _publish_ticket "$(( _now + 2500 ))" ;;
     *) _publish_ticket 0 ;;
   esac
@@ -2384,13 +2447,13 @@ while true; do
     _next_wait_interval
   fi
 
-  if (( ! _reported_reservation )) && [[ "$_wait_reason" =~ ^(deploy_lock|train_active|drive_granted|release_unknown)$ ]]; then
+  if (( ! _reported_reservation )) && [[ "$_wait_reason" =~ ^(deploy_lock|train_active|drive_granted|plan_turn|release_unknown)$ ]]; then
     _reported_reservation=1
     _log_syslog "action=queued class=$_POOL reason=$_wait_reason job_id=$_JOB_ID cmd_kind=$_CMD_KIND"
   elif (( ! _reported_peer )) && [[ "$_wait_reason" == older_peer ]]; then
     _reported_peer=1
     _log_syslog "action=queued class=$_POOL reason=older_peer job_id=$_JOB_ID cmd_kind=$_CMD_KIND joint=$_joint_next/$_joint_limit"
-  elif (( ! _reported_joint )) && [[ "$_wait_reason" == joint_budget ]]; then
+  elif (( ! _reported_joint )) && [[ "$_wait_reason" == joint_budget || "$_wait_reason" == artifact_budget ]]; then
     _reported_joint=1
     _log_syslog "action=queued class=$_POOL reason=$_wait_reason job_id=$_JOB_ID cmd_kind=$_CMD_KIND joint=$_joint_next/$_joint_limit"
   fi
@@ -2417,7 +2480,8 @@ while true; do
     case "$_wait_reason" in
       older_peer) printf '  Not started: last weighted opening yielded to older %s waiter.\n' "$_peer_pool" >&2 ;;
       joint_budget) printf '  Not started: shared heavy/medium budget (%s requested, limit %s).\n' "$_joint_next" "$_joint_limit" >&2 ;;
-      train_active|drive_granted|deploy_lock|release_unknown)
+      artifact_budget) printf "  Not started: artifact preparation occupies the shared host budget.\n" >&2 ;;
+      train_active|drive_granted|deploy_lock|plan_turn|release_unknown)
         printf '  Not started: selfhost release reservation or unknown state; check lease status.\n' >&2 ;;
       *) printf '  Hint: retry after active %s tasks finish.\n' "$_POOL" >&2 ;;
     esac

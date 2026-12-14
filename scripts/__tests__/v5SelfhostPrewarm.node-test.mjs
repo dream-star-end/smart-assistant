@@ -131,6 +131,18 @@ test("speculation checks queue and PSI again before modifying any cached artifac
   const result = run(f, `${db}${mode}
     mkdir "$T/cache/.work"
     touch "$T/cache/.work/preserve"
+    # A physical slot can predate the first metadata write.
+    (
+      exec 5>"$T/slots/heavy-9.lock"
+      flock -xn 5
+      cmd_prewarm_artifacts
+      test -e "$T/cache/.work/preserve"; test ! -e "$T/cache/attempt.json"
+    )
+    (
+      exec 5>"$T/slots/joint.admission"
+      flock -xn 5
+      if prewarm_host_idle; then exit 1; fi
+    )
     for item in heavy-2.meta medium-1.meta heavy.wait.0000000000000001-g-1-2; do
       touch "$T/slots/$item"
       cmd_prewarm_artifacts
@@ -151,7 +163,7 @@ test("speculation checks queue and PSI again before modifying any cached artifac
     if prewarm_host_idle; then exit 1; fi
   `);
   ok(result);
-  assert.equal((result.stderr.match(/host-io-or-queue/g) ?? []).length, 4);
+  assert.equal((result.stderr.match(/host-io-or-queue/g) ?? []).length, 5);
 });
 
 test("speculation refuses a P4 artifact owner before changing cache state", (t) => {

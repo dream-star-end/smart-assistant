@@ -94,12 +94,24 @@ prewarm_quiesce() ( # <deploy.lock>; caller already holds that lock. Never sends
 
 # OCV5-1316. Speculation only. An idle lease DB does not mean the host
 # is idle. Check before a remote fetch and again inside the actual service;
-# no mutex is held while probing or during the build. Fail closed for
+# share only the short selector, never the duration of the build. Fail closed for
 # unreadable data. Never reclaim tickets, alter holders or stop active jobs.
-prewarm_host_idle() {
+prewarm_host_idle() (
   local slots="${OC_HOST_GATE_SLOTS_DIR:-/run/oc-host-cmd/slots}"
   local psi="${OC_V5_PREWARM_PRESSURE_DIR:-/proc/pressure}" file kind avg rest limit seen
   [[ -d "$slots" && ! -L "$slots" && -r "$slots" && -x "$slots" ]] || return 1
+  # During the final check we own prepare.lock. A concurrent selector
+  # must either finish before this probe (including a held slot without
+  # .meta), or account for the artifact lock in its own budget.
+  [[ ! -L "$slots/joint.admission" ]] || return 1
+  exec 7>>"$slots/joint.admission" || return 1
+  flock -n 7 || return 1
+  [[ "$slots/joint.admission" -ef /proc/self/fd/7 ]] || return 1
+  for file in "$slots"/{heavy,medium}-*.lock; do
+    [[ -e "$file" || -L "$file" ]] || continue
+    [[ -f "$file" && ! -L "$file" ]] || return 1
+    flock -n 6 6<"$file" || return 1
+  done
   for file in "$slots"/{heavy,medium}.wait.* "$slots"/{heavy,medium}-*.meta; do
     if [[ -e "$file" || -L "$file" ]]; then return 1; fi
   done
@@ -117,7 +129,7 @@ prewarm_host_idle() {
     done < "$file" || return 1
     (( seen )) || return 1
   done
-}
+)
 
 prewarm_idle_tick() {
   [[ "${OC_V5_SELFHOST_PREWARM:-1}" == 1 && "${DRY:-0}" != 1 ]] || return 0

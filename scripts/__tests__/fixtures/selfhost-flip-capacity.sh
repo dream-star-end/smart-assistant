@@ -125,7 +125,9 @@ batch_case() (
   export OC_HOST_MEMINFO_FILE="$t/meminfo" OC_HOST_OOM_SCORE_ADJ_FILE="$t/oom"
   export npm_config_cache="$t/cache" npm_config_offline=true npm_config_update_notifier=false
   export BATCH="$t/npm" MUTEX="$SCRIPT_DIR/test-mutex.sh"
-  mkdir "$BATCH"
+  mkdir "$BATCH" "$t/pressure"
+  echo 'full avg10=0.00 avg60=0.00 avg300=0.00 total=1' >"$t/pressure/io"
+  cp "$t/pressure/io" "$t/pressure/memory"
   printf 'MemAvailable: 20000000 kB\nSwapTotal: 0 kB\nSwapFree: 0 kB\n' >"$t/meminfo"
   printf '%s\n' '{"name":"nested-test","scripts":{"check:v5:incidents":"bash batch.sh"}}' >"$BATCH/package.json"
   cat >"$BATCH/batch.sh" <<'EOF'
@@ -150,12 +152,13 @@ EOF
   [[ ! -e "$MASTER_GATE_TEST_LOCK_DIR/oc-test-gateway.lock" ]]
   # Use the actual planned transaction and stop before spawning any
   # executor. A planned train fences the late child just as building does.
-  DRY=1
+  DRY=0
   ACTOR=worker:99
   git() { if [[ "$*" == *" rev-parse HEAD" ]]; then echo "$sha"; fi; }
+  dispatch_train
+  dispatch_train
+  DRY=1
   prewarm_quiesce() { echo once >>"$t/prewarm"; }
-  dispatch_train
-  dispatch_train
   flock -xn "$LEASE_DEPLOY_LOCK" true
   touch "$BATCH/go"
   wait "$check" || { cat "$t/gate-log" "$t/events"; exit 1; }
@@ -165,6 +168,16 @@ EOF
   [[ "$(lease_sql "SELECT count(*) FROM event WHERE event='capacity-held' AND detail='test-batch';")" == 1 ]]
   [[ "$(lease_sql "SELECT status FROM lease WHERE id='ride';")" == registered ]]
   [[ "$(lease_sql 'SELECT count(*) FROM outbox;')" == 0 ]]
+  # Before the next worker tick, the previous slot is gone but a new
+  # batch must still yield (without taking deploy.lock).
+  (
+    cd "$BATCH"
+    unset OC_HOST_GATE_ACTIVE
+    export SSH_ORIGINAL_COMMAND='npm run check:v5:incidents' OC_HOST_WAIT_TIMEOUT_SEC=0
+    expect 75 bash "$SCRIPT_DIR/host/oc-host-cmd-gate.sh" 2>"$t/between"
+    grep -q 'reason=plan_turn' "$t/between"
+    [[ "$(cat "$BATCH/log")" == $'parent\nchild' ]]
+  )
   # Reverse order: the planner gets deploy.lock, releases joint immediately,
   # and the real gate refuses a fresh batch BEFORE starting npm.
   (
@@ -212,6 +225,117 @@ EOF
   [[ "$(lease_sql "SELECT status FROM lease WHERE id='ride';")" == registered ]]
   echo '1891: SSH batch ran parent and child once; same ride resumed once'
 )
+# 1895: exercise the pre-plan transaction with real slot ownership and
+# an opaque command label. Never execute a real deployment on regression.
+budget_case() (
+  states[remote-relay@B.service]=inactive
+  free_kb=8388608
+  : > "$t/lock"
+  local slots="$OC_HOST_GATE_SLOTS_DIR" gate="$SCRIPT_DIR/host/oc-host-cmd-gate.sh"
+  local turn="$slots/plan.turn" seq now
+  export OC_HOST_LEASE_DB_PATH="$OC_V5_LEASE_DB" OC_HOST_WAIT_TIMEOUT_SEC=0
+  export OC_HOST_DEPLOY_LOCK_PATH="$t/lock" OC_HOST_MEMINFO_FILE="$t/meminfo"
+  export OC_HOST_SYSTEMD_RUN_BIN=none OC_HOST_SYSTEMCTL_BIN=none OC_HOST_OOM_SCORE_ADJ_FILE="$t/oom"
+  export TEST_ROOT="$t" OC_HOST_HEAVY_SLOTS=3 OC_HOST_MEDIUM_SLOTS=2
+  unset OC_HOST_GATE_ACTIVE
+  printf 'MemAvailable: 20000000 kB\nSwapTotal: 0 kB\nSwapFree: 0 kB\n' >"$t/meminfo"
+  mkdir "$t/pressure"
+  echo 'full avg10=0.00 avg60=0.00 avg300=0.00 total=1' >"$t/pressure/memory"
+  cp "$t/pressure/memory" "$t/pressure/io"
+  seq="$(lease_sql "SELECT seq FROM lease WHERE id='ride';")"
+  run_job() {
+    local rc=0
+    OC_HOST_CLASS="$1" SSH_ORIGINAL_COMMAND='echo admitted >>"$TEST_ROOT/ran"' \
+      bash "$gate" 4>&- 5>&- 6>&- 8>&- 2>"$t/error" || rc=$?
+    [[ "$rc" == "$2" ]] || { cat "$t/error"; echo "got $rc, expected $2"; exit 1; }
+    if [[ "$rc" != 0 ]]; then grep -q "reason=$3" "$t/error"; fi
+  }
+  # A registered ride alone, before policy checks, is not a reservation.
+  run_job heavy 0
+  exec 5>"$slots/heavy-9.lock"
+  flock -xn 5
+  echo 'cmd_kind=opaque' >"$slots/heavy-9.meta"
+  dispatch_train
+  dispatch_train
+  [[ ! -e "$t/prewarm" ]] || { echo "BUG: worker entered prewarm with an active heavy"; exit 1; }
+  [[ "$(lease_sql "SELECT count(*) FROM event WHERE event='capacity-held' AND detail='host-budget';")" == 1 ]]
+  [[ "$(lease_sql 'SELECT count(*) FROM train;')" == 0 ]]
+  flock -xn "$LEASE_DEPLOY_LOCK" true
+  flock -xn "$slots/joint.admission" true
+  exec 5>&-
+  # No heavy left. Only a recent pre-plan observation can close this gap.
+  run_job heavy 75 plan_turn
+  run_job medium 0
+  run_job light 0
+  # Only verified reservation time may extend the ordinary deadline.
+  OC_HOST_WAIT_TIMEOUT_SEC=1 OC_HOST_RELEASE_GRACE_SEC=1 OC_HOST_POLL_INTERVAL_SEC=0.05 run_job heavy 75 plan_turn
+  grep -q 'timeout=absolute release_ms=1000' "$t/error"
+  [[ "$(wc -l < "$t/ran")" == 3 ]]
+  lease_sql "UPDATE lease SET status='cancelled' WHERE id='ride';"
+  run_job heavy 0
+  lease_sql "UPDATE lease SET status='registered' WHERE id='ride';"
+  read -r _ now _ <"$turn"
+  printf '%s %s %s\n' "$((seq+1))" "$now" "$now" >"$turn"
+  run_job heavy 0
+  printf '%s %s %s\n' "$seq" "$now" "$((now+1000))" >"$turn"
+  run_job heavy 0
+  printf '0 ; touch %s/unsafe\n' "$t" >"$turn"
+  run_job heavy 0
+  [[ ! -e "$t/unsafe" ]]
+  # Orphaned metadata without a live process is not a holder. With a
+  # verified live start tick the same detached slot must count again.
+  local stat ticks
+  read -r stat <"/proc/$$/stat"
+  read -ra ticks <<<"${stat##*) }"
+  printf 'cmd_kind=opaque\nchild_pid=%s\nchild_start_ticks=%s\n' "$$" "${ticks[19]}" >"$slots/heavy-9.meta"
+  dispatch_train
+  [[ ! -e "$t/prewarm" ]]
+  OC_HOST_HEAVY_SLOTS=1 run_job heavy 75 slot_busy
+  grep -q 'release_ms=0' "$t/error"
+  run_job heavy 75 plan_turn
+  echo 'child_start_ticks=1' >>"$slots/heavy-9.meta"
+  # Two normal jobs cannot join a train; one can only fit at low pressure.
+  exec 4>"$slots/medium-7.lock" 5>"$slots/medium-8.lock"
+  flock -xn 4; flock -xn 5
+  echo cmd_kind=opaque >"$slots/medium-7.meta"
+  echo cmd_kind=opaque >"$slots/medium-8.meta"
+  dispatch_train
+  [[ ! -e "$t/prewarm" ]]
+  exec 5>&-
+  echo 'full avg10=7.72 avg60=0.00 avg300=0.00 total=1' >"$t/pressure/io"
+  dispatch_train
+  [[ ! -e "$t/prewarm" ]]
+  cp "$t/pressure/memory" "$t/pressure/io"
+  # One residual medium job, take the original ride through real planning.
+  DRY=1
+  ACTOR=worker:99
+  git() { if [[ "$*" == *" rev-parse HEAD" ]]; then echo "$sha"; fi; }
+  prewarm_quiesce() { echo once >>"$t/prewarm"; }
+  dispatch_train
+  dispatch_train
+  [[ "$(cat "$t/prewarm")" == once ]]
+  [[ "$(lease_sql 'SELECT status FROM train;')" == planned ]]
+  [[ "$(lease_sql "SELECT count(*) FROM event WHERE event='train-planned';")" == 1 ]]
+  run_job heavy 75 train_active
+  # Worker clock replay does not require a host with 15 min of uptime.
+  # The caller can refresh the heartbeat, not reset the start by adding rides.
+  local stamp=1000
+  selfhost_turn_clock() { echo "$stamp"; }
+  rm "$turn"
+  selfhost_offer_turn "$slots" 1
+  stamp=1899; selfhost_offer_turn "$slots" 2
+  [[ "$(<"$turn")" == '2 1000 1899' ]]
+  stamp=1900; selfhost_offer_turn "$slots" 3
+  stamp=1989; selfhost_offer_turn "$slots" 4
+  [[ "$(<"$turn")" == '2 1000 1899' ]]
+  stamp=1990; selfhost_offer_turn "$slots" 5
+  [[ "$(<"$turn")" == '5 1990 1990' ]]
+  echo '1895: active budget held, release turn and residual capacity verified'
+)
+if [[ "${1:-}" == --budget ]]; then
+  budget_case
+  exit 0
+fi
 if [[ "${1:-}" == --batch ]]; then
   batch_case
   exit 0
