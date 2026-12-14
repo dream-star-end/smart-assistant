@@ -494,8 +494,7 @@ V5_SELFHOST_FULL_GOVERNANCE_GATES=1
 WEB_DIST_REUSE_RECORD=.web-dist-reuse.json
 master_web_dist_key() { :; }
 ${badDonor ? `master_web_dist_key() { echo ${'a'.repeat(64)}; }
-find_web_dist_donor() { echo fixture-donor; }
-copy_verified_web_dist() { event donor-rejected; touch "$EVENTS.started-D"; return 1; }` : ''}
+find_web_dist_donor() { [[ "$2" == "$staging" ]] || exit 91; event donor-rejected; touch "$EVENTS.started-D"; return 2; }` : ''}
 write_web_dist_reuse_record() { event web-record; }
 master_note_architecture() { test -s "$1"; event architecture-read; }
 master_gate_wait_host_idle() { event "idle $1"; }

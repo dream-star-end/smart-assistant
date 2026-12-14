@@ -1172,7 +1172,7 @@ SQL
 worker_capacity_hold() {
   local now detail
   now="$(lease_now)" || return 1
-  case "$1" in 75) detail=draining ;; 78) detail=build-disk ;; *) detail=unverified ;; esac
+  case "$1" in 75) detail=draining ;; 77) detail=test-mutex ;; 78) detail=build-disk ;; *) detail=unverified ;; esac
   lease_tx <<SQL
 .bail on
 BEGIN IMMEDIATE;

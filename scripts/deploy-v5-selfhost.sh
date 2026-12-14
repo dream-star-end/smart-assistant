@@ -3150,7 +3150,9 @@ cmd_cutover() {
   if [[ "${CUTOVER_ROLLBACK:-0}" != 1 ]] && declare -F v5_selfhost_post_committed_sync_referee >/dev/null 2>&1; then v5_selfhost_post_committed_sync_referee "$rel" "$head" || cutover_clog "  ⚠ 外置裁判刷新失败(仅告警,不回滚)"; fi
   local remote_v4_sync_cfg="${REMOTE_V4_SYNC_CONFIG:-/etc/openclaude/remote-v4-sync-nodes.json}"
   if [[ -f "$rel/scripts/agent-remote/sync-v4-nodes.py" && -f "$remote_v4_sync_cfg" ]]; then
-    python3 "$rel/scripts/agent-remote/sync-v4-nodes.py" --config "$remote_v4_sync_cfg" 2>&1 | sed 's/^/  /' \
+    # The controller and its installer import Python modules from this sealed
+    # tree. Do not mutate live with __pycache__ after the artifact check.
+    PYTHONDONTWRITEBYTECODE=1 python3 -B "$rel/scripts/agent-remote/sync-v4-nodes.py" --config "$remote_v4_sync_cfg" 2>&1 | sed 's/^/  /' \
       || cutover_clog "  ⚠ remote-v4 节点自动同步失败(仅告警,不回滚)"
   fi
   if [[ "${SELFHOST_SPLIT_PREPARED:-0}" == 1 ]]; then selfhost_prepared_complete "$head" "$rel" || cutover_clog "  ⚠ prepared receipt cleanup deferred"; fi

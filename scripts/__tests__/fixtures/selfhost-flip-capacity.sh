@@ -98,6 +98,8 @@ lease_remote_tip() { echo "${test_tip:-$sha}"; }
 lease_sha_contained() { return 0; }
 git() { :; }
 prewarm_quiesce() { echo entered >>"$t/prewarm"; return 1; }
+MASTER_GATE_TEST_LOCK_DIR="$t/mutex"
+mkdir "$MASTER_GATE_TEST_LOCK_DIR"
 MASTER_RELEASES_ROOT="$t/master"
 OC_HOTCFG_RELEASES_ROOT="$t/runtime"
 OC_V5_SELFHOST_PREPARED_ROOT="$t/receipts"
@@ -171,8 +173,20 @@ flock -xn "$LEASE_DEPLOY_LOCK" true
 [[ "$(lease_sql "SELECT count(*) FROM release_notice_v1 WHERE phase='blocked';")" == 2 ]]
 [[ "$(lease_sql 'SELECT count(*) FROM outbox;')" == 0 ]]
 free_kb=8388608
+# 1874: a cold train with a live test lock stays in the queue, never
+# consuming the ride. An unlocked leftover file does not block the next tick.
+exec 6>"$MASTER_GATE_TEST_LOCK_DIR/oc-test-web-react.lock"
+flock -xn 6
+expect 77 selfhost_build_space "$sha"
+dispatch_train
+[[ ! -e "$t/prewarm" && "$(lease_sql 'SELECT count(*) FROM train;')" == 0 ]]
+[[ "$(lease_sql "SELECT count(*) FROM event WHERE event='capacity-held' AND detail='test-mutex';")" == 1 ]]
+[[ "$(lease_sql "SELECT status FROM lease WHERE id='ride';")" == registered ]]
+flock -xn "$LEASE_DEPLOY_LOCK" true
+exec 6>&-
 dispatch_train
 [[ -s "$t/prewarm" ]]
+flock -xn "$MASTER_GATE_TEST_LOCK_DIR/oc-test-web-react.lock" true
 unset -f df
 echo 'worker deferred on drain and disk, changed tip; same ride eligible at exact L0 floor'
 
