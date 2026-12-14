@@ -12,6 +12,26 @@ const FILTER_SCRIPT = join(ROOT, '.github/scripts/ci-commercial-paths-filter.sh'
 const WORKFLOW_PATH = join(ROOT, '.github/workflows/v5-ci.yml')
 const DEPLOY_SH = join(ROOT, 'scripts/deploy-v5.sh')
 
+test('CI fixture ports match the loopback-only test endpoints on every service job', () => {
+  const jobs = parseYaml(readFileSync(WORKFLOW_PATH, 'utf8')).jobs as Record<string, {
+    services?: Record<string, { ports: string[] }>
+    env?: Record<string, string>
+  }>
+  const pg = ['commercial-integ', 'commercial-unit', 'v5-ops-parts', 'web-react-browser']
+  const redis = pg.filter(name => name !== 'v5-ops-parts')
+  for (const [service, mapping, variable, url, expected] of [
+    ['postgres', '127.0.0.1:55432:5432', 'TEST_DATABASE_URL', 'postgres://test:test@127.0.0.1:55432/openclaude_test', pg],
+    ['redis', '127.0.0.1:56379:6379', 'TEST_REDIS_URL', 'redis://127.0.0.1:56379/0', redis],
+  ] as const) {
+    const actual = Object.keys(jobs).filter(name => jobs[name]?.services?.[service]).sort()
+    assert.deepEqual(actual, expected, service)
+    for (const name of actual) {
+      assert.deepEqual(jobs[name]?.services?.[service]?.ports, [mapping], name + ': ' + service)
+      assert.equal(jobs[name]?.env?.[variable], url, name + ': ' + variable)
+    }
+  }
+})
+
 const ALL_AREAS = [
   'gateway',
   'storage',

@@ -238,12 +238,12 @@ attempt 1 为 failed/infra-error 且末 attempt passed → 记 candidate JSONL�
 
 ### 本地 PG/Redis fixture
 
-与 CI 完全一致的一次性 fixture(Docker):
+与 `v5-ci.yml` 一致的一次性 fixture（Docker）：只在回环地址发布，避免与 runner 其他网卡上同号的临时端口冲突。若回环端点本身被占用，初始化必须失败，不复用未知实例，也不放宽测试库身份校验。
 
 ```bash
 docker run -d --name oc-test-pg -e POSTGRES_USER=test -e POSTGRES_PASSWORD=test \
-  -e POSTGRES_DB=openclaude_test -p 55432:5432 postgres:16
-docker run -d --name oc-test-redis -p 56379:6379 redis:7
+  -e POSTGRES_DB=openclaude_test -p 127.0.0.1:55432:5432 postgres:16
+docker run -d --name oc-test-redis -p 127.0.0.1:56379:6379 redis:7
 ```
 
 unit 套件只用到 PG(`TEST_REDIS_URL` 仅 integ 测试使用);测试代码内置默认

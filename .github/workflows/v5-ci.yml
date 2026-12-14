@@ -499,7 +499,9 @@ jobs:
           POSTGRES_PASSWORD: test
           POSTGRES_DB: openclaude_test
         ports:
-          - 55432:5432
+          # Keep the test DB identity fence. A wildcard bind also contends
+          # with ephemeral source ports on unrelated runner interfaces.
+          - '127.0.0.1:55432:5432'
         options: >-
           --health-cmd "pg_isready -U test -d openclaude_test"
           --health-interval 10s
@@ -508,7 +510,7 @@ jobs:
       redis:
         image: redis:7
         ports:
-          - 56379:6379
+          - '127.0.0.1:56379:6379'
         options: >-
           --health-cmd "redis-cli ping"
           --health-interval 10s
@@ -621,7 +623,7 @@ jobs:
           POSTGRES_PASSWORD: test
           POSTGRES_DB: openclaude_test
         ports:
-          - 55432:5432
+          - '127.0.0.1:55432:5432'
         options: >-
           --health-cmd "pg_isready -U test -d openclaude_test"
           --health-interval 2s
@@ -716,7 +718,7 @@ jobs:
           POSTGRES_PASSWORD: test
           POSTGRES_DB: openclaude_test
         ports:
-          - 55432:5432
+          - '127.0.0.1:55432:5432'
         options: >-
           --health-cmd "pg_isready -U test -d openclaude_test"
           --health-interval 2s
@@ -725,7 +727,7 @@ jobs:
       redis:
         image: redis:7
         ports:
-          - 56379:6379
+          - '127.0.0.1:56379:6379'
         options: >-
           --health-cmd "redis-cli ping"
           --health-interval 2s
@@ -926,7 +928,7 @@ jobs:
           POSTGRES_PASSWORD: test
           POSTGRES_DB: openclaude_test
         ports:
-          - 55432:5432
+          - '127.0.0.1:55432:5432'
         options: >-
           --health-cmd "pg_isready -U test -d openclaude_test"
           --health-interval 10s
@@ -935,7 +937,7 @@ jobs:
       redis:
         image: redis:7
         ports:
-          - 56379:6379
+          - '127.0.0.1:56379:6379'
         options: >-
           --health-cmd "redis-cli ping"
           --health-interval 10s
