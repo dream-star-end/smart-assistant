@@ -1,0 +1,122 @@
+#!/usr/bin/env bash
+# Run on an isolated, precompiled selfhost worktree: <immutable image ID> <npm node_modules>.
+# Only dist, package metadata, dependency tree and a disposable platform fixture are mounted.
+set -euo pipefail
+image="${1:?pass a locally cached sha256 image id}"
+deps="$(realpath -e "${2:?pass npm node_modules directory}")"
+[[ "$image" =~ ^sha256:[a-f0-9]{64}$ && -d "$deps" && "$deps" == */node_modules ]]
+root="$(mktemp -d)"
+trap 'find "$root" -depth -delete' EXIT
+fixture="$root/turn-generations"
+mkdir -m 0755 "$fixture"
+chmod 0755 "$root"
+dist=packages/gateway/dist
+abi="$(cat "$dist/turn-core.abi")"
+sha="$(sha256sum "$dist/turn-core.mjs" | cut -d' ' -f1)"
+install -m 0444 "$dist/turn-core.mjs" "$fixture/$sha.mjs"
+printf '{"version":1,"release":"rel-222222222222","image":"%s","boot":"123456789abc","abi":"%s","sha256":"%s"}\n' \
+  "$image" "$abi" "$sha" >"$fixture/current.json"
+chmod 0444 "$fixture/current.json"
+mounts=(-v "$deps:/opt/openclaude/node_modules:ro" -v "$root:/run/oc/platform:ro")
+for p in packages/* packages/channels/*; do
+  if [[ -f "$p/package.json" && -d "$p/dist" ]]; then
+    mounts+=(-v "$PWD/$p/package.json:/opt/openclaude/$p/package.json:ro"
+      -v "$PWD/$p/dist:/opt/openclaude/$p/dist:ro")
+  fi
+done
+timeout -k 3s 60s docker run --rm --pull=never --network none --read-only -i \
+  --user 1000:1000 --cap-drop ALL --security-opt no-new-privileges \
+  --memory 900m --cpus 1 --pids-limit 96 --tmpfs /tmp:rw,nosuid,nodev,size=64m \
+  -e HOME=/tmp -e OPENCLAUDE_HOME=/tmp/oc \
+  -e "OC_TURN_RUNTIME_BASE=rel-111111111111|$image|123456789abc" \
+  "${mounts[@]}" --workdir /opt/openclaude --entrypoint /usr/local/bin/node \
+  "$image" --conditions=openclaude-precompiled --input-type=module - <<'JS'
+import assert from 'node:assert/strict'
+import { setTimeout as delay } from 'node:timers/promises'
+import { SessionManager } from './packages/gateway/dist/sessionManager.js'
+import { turnRuntime, isTurnCore } from './packages/gateway/dist/session/turnGeneration.js'
+import { EventEmitter } from 'node:events'
+import { CcbAdapter } from './packages/gateway/dist/engine/ccbAdapter.js'
+import { promptPrivacyFingerprint } from './packages/gateway/dist/promptPrivacyPolicy.js'
+import { DEFAULT_PROMPT_PRIVACY } from './packages/protocol/dist/index.js'
+import { PLATFORM_ROUTES } from './packages/gateway/dist/routes/platform.js'
+import { readFile } from 'node:fs/promises'
+setTimeout(() => process.exit(2), 30000).unref()
+const pointer = JSON.parse(await readFile('/run/oc/platform/turn-generations/current.json', 'utf8'))
+const sm = new SessionManager({version:1, agents:{}, channels:{}, gateway:{}, sessions:{}, auth:{mode:'subscription'}})
+const calls = []
+const finish = new Map()
+const outputs = []
+const finals = []
+// Real SessionManager, CCB adapter, submit + retry + terminal handling.
+// Only the model transport is synthetic and no user volume is present.
+class Runner extends EventEmitter {
+  isRunning = true
+  lastActivityAt = Date.now()
+  promptPolicyFingerprint = promptPrivacyFingerprint(DEFAULT_PROMPT_PRIVACY, undefined)
+  setPromptPrivacy(p) { this.policy = p }
+  clearPromptPrivacy() { this.policy = undefined }
+  assertPromptPrivacyStopped() { assert.ok(!this.isRunning) }
+  setConsultTurn() {}
+  setTraceId() {}
+  pinBoxNativeHarness() { return 'ccb' }
+  async start() { this.isRunning = true }
+  async shutdown() { this.isRunning = false }
+  async waitForOutputDrain() {}
+  interrupt() { throw new Error('unexpected turn interruption') }
+  async submit() {
+    const key = this.key
+    calls.push([key, !!turnRuntime().pinned()])
+    finish.set(key, () => {
+      this.emit('message', {type:'stream_event',event:{type:'content_block_delta',delta:{type:'text_delta',text:key+'-output'}}})
+      this.emit('message', {type:'result',total_cost_usd:0,usage:{},is_error:false})
+    })
+  }
+}
+const submit = key => {
+  const runner = new Runner()
+  runner.key = key
+  const session = { sessionKey:'agent:main:unit:dm:'+key, agentId:'main',channel:'unit',peerId:key,
+    title:key, startedAt:Date.now(), runner:new CcbAdapter({},runner), ccbSessionId:'smoke-'+key,
+    lock:Promise.resolve(), lastUsedAt:0, totalCostUSD:0, totalInputTokens:0, totalOutputTokens:0,
+    totalCacheReadTokens:0, totalCacheCreationTokens:0, turns:0, _lastCcbCumulativeCost:0,
+    toolUseIdToName:new Map(), executionTarget:{kind:'local'}, providerTag:'ccb' }
+  sm.sessions.set(session.sessionKey,session)
+  return sm.submit(session,'Hello '+key, event => {
+    if (event.kind === 'block' && event.block.kind === 'text') outputs.push(event.block.text)
+    if (event.kind === 'final') finals.push(key)
+    if (event.kind === 'error') throw new Error(event.error)
+  })
+}
+const until = async key => {
+  for(let i=0;i<200 && !finish.has(key);i++) await delay(50)
+  assert.ok(finish.has(key),'model never called: '+key)
+}
+const a = submit('A')
+await until('A')
+for (let i=0; i<200 && !turnRuntime()?.serves(pointer.release); i++) await delay(50)
+const lane = turnRuntime()
+assert.ok(lane?.serves(pointer.release), JSON.stringify(lane?.health()))
+assert.ok(isTurnCore(await import('/run/oc/platform/turn-generations/'+pointer.sha256+'.mjs')))
+assert.equal(lane.health().oldCalls, 1)
+const route = PLATFORM_ROUTES.find(r => r.id === 'POST /internal/v3/runtime-recycle-drain')
+const answer = await new Promise(resolve => route.handle({
+  checkInboundBypass: () => true,
+  sendJson: (_, code, data) => resolve([code,data.reason]),
+}, {headers:{'x-openclaude-turn-target':pointer.release}}, {}, new URL('http://localhost/'), true))
+assert.deepEqual(answer,[409,'turn_runtime_ready'])
+const b = submit('B')
+await until('B')
+finish.get('B')()
+await b
+assert.equal(lane.health().oldCalls, 1)
+finish.get('A')()
+await a
+await sm.awaitPendingPersistence()
+assert.deepEqual(calls,[['A',false],['B',true]])
+assert.deepEqual(outputs,['B-output','A-output'])
+assert.deepEqual(finals,['B','A'])
+assert.equal(lane.health().pinnedSessions, 0)
+console.log('PASS: SessionManager.submit A=boot, B=candidate, two distinct terminal outputs', calls, outputs, lane.health())
+process.exit(0)
+JS

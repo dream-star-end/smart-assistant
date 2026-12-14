@@ -126,6 +126,8 @@ const V5_RECYCLE_DRAIN_TIMEOUT_MS = 1_500;
 export type RuntimeRecycleDrainResult = "accepted" | "busy" | "failed";
 
 export interface RuntimeRecycleDrainRequestOptions {
+  /** Only foreground, local, release-only probes. Never sent by retire or the idle reconciler. */
+  turnTarget?: string;
   ownerToken?: string;
   mode?: "prepare" | "retire";
   onResponseMeta?: (meta: RuntimeRecycleDrainResponseMeta) => void;
@@ -202,7 +204,11 @@ function requestLocalRuntimeRecycleDrain(
       port: status.port,
       path: RUNTIME_RECYCLE_DRAIN_PATH,
       method: "POST",
-      headers: buildDrainRequestHeaders(bridgeSecret, status.containerId, options.ownerToken, options.mode),
+      headers: {
+        ...buildDrainRequestHeaders(bridgeSecret, status.containerId, options.ownerToken, options.mode),
+        ...(options.turnTarget && !options.ownerToken && !options.mode
+          ? { "x-openclaude-turn-target": options.turnTarget } : {}),
+      },
     }, (res) => {
       const code = res.statusCode ?? 0;
       const wantsBody = Boolean(options.onResponseMeta || (code === 409 && options.onConflictReason));
@@ -549,6 +555,17 @@ async function assertNoOpenMigrationForUser(uidBig: bigint, pool: V3SupervisorDe
   }
 }
 
+export function foregroundTurnTarget(deps: V3SupervisorDeps, status: V3ContainerStatus): string | undefined {
+  const tuple = deps.runtimeTuple;
+  if (!deps.localTurnRollout || status.retiring || status.state !== "running"
+    || isRemoteHost(status.hostId, deps.selfHostId) || !tuple?.releaseResolvedPath
+    || !tuple.imageId || status.imageId !== tuple.imageId || !tuple.bootHash
+    || status.labels?.[RUNTIME_BOOT_HASH_LABEL_KEY] !== tuple.bootHash) return undefined;
+  const release = pathBasename(tuple.releaseResolvedPath);
+  return /^rel-[0-9a-f]{12}$/.test(release) && release === pathBasename(tuple.releasePath ?? "")
+    && status.labels?.[RUNTIME_RELEASE_LABEL_KEY] !== release ? release : undefined;
+}
+
 async function resolveNonForcedStaleDrain(
   deps: V3SupervisorDeps,
   status: V3ContainerStatus,
@@ -556,8 +573,16 @@ async function resolveNonForcedStaleDrain(
   staleReasons: string[],
   drainRuntime: typeof requestRuntimeRecycleDrain,
 ): Promise<boolean> {
-  const drainResult = await drainRuntime(deps, status);
+  const turnTarget = foregroundTurnTarget(deps, status);
+  let ready = false;
+  const drainResult = turnTarget
+    ? await drainRuntime(deps, status, undefined, {
+      turnTarget,
+      onConflictReason: (reason) => { ready = reason === "turn_runtime_ready"; },
+    })
+    : await drainRuntime(deps, status);
   if (drainResult === "accepted") return true;
+  if (drainResult === "busy" && ready) return false;
   console.warn("[v3ensureRunning] stale-image recycle deferred", {
     uid,
     reason: drainResult === "busy" ? "active_turn" : "drain_failed",

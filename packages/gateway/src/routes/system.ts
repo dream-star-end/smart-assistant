@@ -14,6 +14,7 @@
 import { readFileSync } from 'node:fs'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { resolve } from 'node:path'
+import { turnRuntime } from '../session/turnGeneration.js'
 import { isHealthzFileProxyReady } from '../localBridgeAuth.js'
 import {
   getUsageSummary,
@@ -114,6 +115,8 @@ export const SYSTEM_ROUTES: readonly HttpRoute<SystemRoutesIo>[] = [
           }
         : { ok: true }
       body.containerId = OC_CONTAINER_ID || null
+      const lane = turnRuntime()
+      if (lane) body.turnRuntime = lane.health()
       // RFC-v5-durable-turn-dispatch §3/§B5 — durable-turn-dispatch-v1 runtime capability
       // 在 healthz 与 attest 两处一致广播,且**绑定完整 readiness**(验签能力 ∧ sink 装配 ∧
       // boot recovery 首跑成功);任一不满足 → 不申报(legacy)。单一权威 durableTurnDispatchCapabilities。

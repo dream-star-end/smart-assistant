@@ -3,6 +3,16 @@
   "note": "Authoritative V5 Selfhost feature flag TTL registry (OCV5-847, Blueprint §4.2 ③). Temporary rollout flags default to <=30d TTL; permanent capability/safety toggles must set permanent=true with justification. Monotonicity is guarded by scripts/check-monotonic-baselines.ts.",
   "flags": [
     {
+      "name": "OC_SELFHOST_TURN_ROLLOUT",
+      "owner": "@dream-star-end",
+      "createdAt": "2026-12-14",
+      "expireAt": "2027-01-10",
+      "permanent": false,
+      "ticket": "OCV5-1302",
+      "scope": "packages/commercial/src/bootstrap/runtimeSupervisorBootstrap.ts",
+      "description": "Local selfhost turn generation switch; 0 pins boot generation without cancelling work"
+    },
+    {
       "name": "OC_P5_CHIPS",
       "owner": "@dream-star-end",
       "createdAt": "2026-11-22",

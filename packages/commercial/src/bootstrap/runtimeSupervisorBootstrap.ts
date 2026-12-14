@@ -387,7 +387,7 @@ export function assembleV3SupervisorCore(deps: {
   }
 
   const v3Deps: V3SupervisorDeps = {
-    ...(isSelfhostV5 ? { protectLocalAdminChat: true } : {}),
+    ...(isSelfhostV5 ? { protectLocalAdminChat: true, localTurnRollout: deps.env.OC_SELFHOST_TURN_ROLLOUT !== "0" } : {}),
     ...(cc5Runtime ? { cc5: cc5Runtime } : {}),
     docker: v3Docker,
     pool: getPool(),

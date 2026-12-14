@@ -1,3 +1,4 @@
+import { startTurnRuntime, turnRuntime, type TurnCore } from './session/turnGeneration.js'
 import type { PreheatPreparation } from './speculativePreheat.js'
 import { AUTOMATIC_TURN_RETRY_DELAY_MS, type GrokExecutionDescriptor } from '@openclaude/protocol'
 import { mkdirSync, statSync } from 'node:fs'
@@ -307,6 +308,7 @@ export class SessionManager {
 
   constructor(public config: OpenClaudeConfig) {
     this._loadResumeMap()
+    startTurnRuntime()
   }
 
   getResumeStore(): ResumeStore {
@@ -755,7 +757,7 @@ export class SessionManager {
     opts?: SubmitOpts,
     legacyOpts?: SubmitOpts,
   ): Promise<void> {
-    return submitImpl.call(
+    const invoke = (core?: TurnCore) => (core?.submit ?? submitImpl).call(
       this as unknown as SessionSubmitHost,
       session,
       userTextOrBlocks,
@@ -766,6 +768,8 @@ export class SessionManager {
       traceId,
       opts ?? legacyOpts,
     )
+    const lane = turnRuntime()
+    return lane ? lane.run(session.sessionKey, invoke) : invoke()
   }
 
   private runOneTurnWithRetry(
@@ -785,7 +789,7 @@ export class SessionManager {
     modelSwitchTransition?: AgentSession['_modelSwitchTransition'],
     grokExecutionDescriptor?: GrokExecutionDescriptor, onZeroSubmitCancelled?: () => void,
   ): Promise<void> {
-    return runOneTurnWithRetryImpl.call(
+    return (turnRuntime()?.pinned()?.runOneTurnWithRetry ?? runOneTurnWithRetryImpl).call(
       this as unknown as TurnRunnerHost,
       session,
       userTextOrBlocks,
@@ -843,7 +847,7 @@ export class SessionManager {
     modelSwitchTransition?: AgentSession['_modelSwitchTransition'],
     grokExecutionDescriptor?: GrokExecutionDescriptor, attemptOutcome?: { terminalPersisted: boolean; terminalPromise?: Promise<void> },
   ): Promise<void> {
-    return _runOneTurnImpl.call(
+    return (turnRuntime()?.pinned()?._runOneTurn ?? _runOneTurnImpl).call(
       this as unknown as TurnRunnerHost,
       session,
       userTextOrBlocks,

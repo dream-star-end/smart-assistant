@@ -1,0 +1,46 @@
+#!/usr/bin/env bash
+# Self-contained publisher test. Override only the disposable Docker probe.
+set -euo pipefail
+here="$(cd "$(dirname "$0")" && pwd)"
+root="$(mktemp -d)"
+trap 'find "$root" -depth -delete' EXIT
+export OC_HOTCFG_PLATFORM_ROOT="$root/platform" OC_HOTCFG_RELEASES_ROOT="$root/releases"
+source "$here/v5-runtime-release-lib.sh"
+source "$here/lib/v5-selfhost-turn-rollout.sh"
+dir="$root/platform/turn-generations"
+bundle="$root/platform/bundles/abcdef123456"
+release="$root/releases/rel-123456789abc"
+dist="$release/packages/gateway/dist"
+mkdir -p "$bundle" "$dist" "$dir"
+ln -s bundles/abcdef123456 "$root/platform/current"
+printf '{"bootHash":"123456789abc"}\n' >"$bundle/MANIFEST.json"
+printf '%064d\n' 4 >"$dist/turn-core.abi"
+echo 'export const test = 1' >"$dist/turn-core.mjs"
+printf 'OC_RUNTIME_IMAGE_ID=sha256:%064d\nOC_RUNTIME_RELEASE=%s\nOC_PLATFORM_BUNDLE=%s\n' \
+  1 "$release" "$bundle" >"$root/env"
+selfhost_turn_probe() { [[ "$2" == "$release" && ! -f "$root/bad" ]]; }
+
+# Exercise staging on any developer uid, including CI (the outer publish
+# wrapper independently rejects non-root-owned directories on the host).
+stage() { selfhost_turn_stage "$dir" "$release" "$bundle" "$(oc_hotcfg_env_get "$root/env" OC_RUNTIME_IMAGE_ID)"; }
+stage
+hash="$(jq -r .sha256 "$dir/current.json")"
+cmp "$dir/$hash.mjs" "$dist/turn-core.mjs"
+test "$(stat -c %a "$dir/$hash.mjs")" = 444
+touch "$root/bad"
+echo 'export const test = 2' >"$dist/turn-core.mjs"
+if stage; then exit 1; fi
+test "$(jq -r .sha256 "$dir/current.json")" = "$hash"
+if [[ "$(id -u)" == 0 ]]; then
+  if selfhost_turn_publish "$root/env"; then exit 1; fi
+  jq -e .disabled "$dir/current.json" >/dev/null
+  rm "$root/bad"
+  selfhost_turn_publish "$root/env"
+  test "$(jq -r .sha256 "$dir/current.json")" != "$hash"
+  echo 'OC_SELFHOST_TURN_ROLLOUT=0' >>"$root/env"
+  selfhost_turn_publish "$root/env"
+  jq -e .disabled "$dir/current.json" >/dev/null
+fi
+ln -sfn bundles/other "$root/platform/current"
+if stage; then exit 1; fi
+echo "PASS: atomic turn-publish + probe failure + negative path"
