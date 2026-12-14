@@ -328,9 +328,11 @@ describe("check:v5:fast 不得削弱 CI", () => {
     // 全量链直接 npm run 数；新增门必须同时进 CI 与 check:v5（OCV5-119 加了 check:test-retries，
     // OCV5-548 加了 test:kernel，OCV5-607 加了 test:ccb:box-context，首屏预算加了 build:web-react，
     // OCV5-1185 加了 check:governance:fast / check:route-sync / check:rest-contract / check:ui-gates，
-    // 2026-12-12 CI 审计补齐 test:node-agent / test:client-core / test:cli）。
+    // 2026-12-12 CI 审计补齐 test:node-agent / test:client-core / test:cli，
+    // OCV5-1331 (P0 PR-6) 加了 check:action-parity）。
     const runs = pkg.scripts["check:v5"].match(/\bnpm run \S+/g) ?? [];
-    assert.equal(runs.length, 31, `check:v5 应为 31 个直接步骤,实际 ${runs.length}: ${runs.join(" , ")}`);
+    assert.equal(runs.length, 32, `check:v5 应为 32 个直接步骤,实际 ${runs.length}: ${runs.join(" , ")}`);
+    assert.ok(pkg.scripts["check:v5"].includes("check:action-parity"), "check:v5 必须含 check:action-parity");
     assert.ok(pkg.scripts["check:v5"].includes("check:test-retries"), "check:v5 必须含 check:test-retries");
     assert.ok(pkg.scripts["check:v5"].includes("npm run test:kernel"), "check:v5 必须含 test:kernel");
     assert.ok(pkg.scripts["check:v5"].includes("npm run test:ccb:box-context"), "check:v5 必须含 test:ccb:box-context");

@@ -1077,6 +1077,7 @@ test('4. Exit Gate #6 (protocol & registry): S1 UI 3-field bypass and platform_h
 
   const allOps = assembleSystemOperations({
     runner: EMPTY_RUNNER,
+    privacySupported: async () => true,
   })
   for (const op of allOps) {
     assert.equal(
