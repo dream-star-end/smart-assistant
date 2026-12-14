@@ -492,6 +492,10 @@ remote_relay_slot_flip() {
   fi
 
   remote_relay_log "  remote-relay: 启动新槽 ${target} (${new_svc})${cur:+, 当前槽 ${cur}}"
+  local relay_env_before=""
+  if [[ "$st" == inactive ]] && declare -F v5_relay_env_stamp >/dev/null; then
+    relay_env_before="$(v5_relay_env_stamp 2>/dev/null)" || relay_env_before=""
+  fi
   if ! systemctl start "$new_svc"; then
     [[ -r "$V5_REMOTE_RELAY_LOG" ]] && tail -n 40 "$V5_REMOTE_RELAY_LOG" >&2 || true
     remote_relay_stop_unit_verified "$new_svc" "remote_relay_candidate_stop_failed" || return 79
@@ -570,6 +574,11 @@ remote_relay_slot_flip() {
     systemctl disable "$new_svc" >/dev/null 2>&1 || true
     remote_relay_stop_unit_verified "$new_svc" "remote_relay_candidate_stop_failed" || return 79
     return 1
+  fi
+
+  if [[ -n "$relay_env_before" ]]; then
+    v5_relay_env_proof record "$new_svc" "$relay_env_before" ||
+      remote_relay_log "  · remote-relay: launch stamp unavailable; require normal env freshness"
   fi
 
   if [[ -n "$cur" ]]; then
