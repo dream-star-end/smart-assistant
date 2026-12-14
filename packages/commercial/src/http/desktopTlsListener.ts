@@ -76,6 +76,8 @@ export interface DesktopTlsListenerOpts {
   role?: DesktopTlsRole;
   /** WSS register belongs on master (same process as DesktopTunnelRegistry). Egress must 404. */
   allowRegister?: boolean;
+  /** Selfhost split egress only. Old Master/register teardown is unchanged. */
+  drainActive?: boolean;
   handlers: DesktopTlsHandlers;
   identityRepo?: DesktopIdentityRepo;
   v3Deps?: V3SupervisorDeps | null;
@@ -128,6 +130,10 @@ export async function startDesktopTlsListener(opts: DesktopTlsListenerOpts): Pro
   const { bind, port } = explicit ? { bind: opts.bind!, port: opts.port! } : desktopTlsBindPort(role);
   const repo = opts.identityRepo ?? createPgDesktopIdentityRepo();
 
+  const pending = role === "egress" && !allowRegister && opts.drainActive
+    ? new Set<Promise<void>>() : undefined;
+  let draining = false;
+
   const server = createHttpsServer(
     {
       key: origin.keyPem,
@@ -138,7 +144,14 @@ export async function startDesktopTlsListener(opts: DesktopTlsListenerOpts): Pro
       minVersion: "TLSv1.3",
     },
     (req, res) => {
-      void handleHttps(req, res, opts, repo).catch((err) => {
+      if (draining) {
+        // Existing keep-alive, not a request admitted before the slot retired.
+        res.writeHead(503, { Connection: "close" });
+        res.end();
+        return;
+      }
+      const closed = pending && new Promise<void>(resolve => res.once("close", resolve));
+      const work = handleHttps(req, res, opts, repo).catch((err) => {
         rootLogger.warn("desktop_tls_handler_threw", { err: (err as Error)?.message });
         if (!res.headersSent) {
           try {
@@ -148,6 +161,12 @@ export async function startDesktopTlsListener(opts: DesktopTlsListenerOpts): Pro
           } catch { /* */ }
         }
       });
+      if (pending && closed) {
+        // The response can outlive the handler, or finish first while the
+        // handler is still recording its outcome. Retain neither payload.
+        const done = Promise.allSettled([work, closed]).then(() => { pending.delete(done); });
+        pending.add(done);
+      }
     },
   );
 
@@ -164,29 +183,28 @@ export async function startDesktopTlsListener(opts: DesktopTlsListenerOpts): Pro
     } catch { /* best-effort socket cleanup */ }
   });
 
-  const closeServer = (): Promise<void> =>
-    new Promise((resolve) => {
-      if (!server.listening) {
-        for (const socket of sockets) {
-          try {
-            socket.destroy();
-          } catch { /* best-effort socket cleanup */ }
-        }
-        sockets.clear();
-        resolve();
-        return;
-      }
-      server.close(() => resolve());
-      try {
-        server.closeAllConnections?.();
-      } catch { /* best-effort socket cleanup */ }
-      for (const socket of sockets) {
-        try {
-          socket.destroy();
-        } catch { /* best-effort socket cleanup */ }
-      }
-      sockets.clear();
-    });
+  const closeServer = async (): Promise<void> => {
+    draining = !!pending;
+    // Release the listening port synchronously; the successor must be able to
+    // bind even when the old connection is still sending its first response.
+    const stopped = server.listening
+      ? new Promise<void>(resolve => server.close(() => resolve()))
+      : undefined;
+    if (pending?.size) {
+      const count = pending.size;
+      await Promise.all(pending);
+      rootLogger.info("desktop_tls_egress_drained", { count });
+    }
+    // Do not wait for a pre-TLS socket or idle keep-alive to send a request.
+    if (stopped) {
+      try { server.closeAllConnections?.(); } catch { /* best effort */ }
+    }
+    for (const socket of sockets) {
+      try { socket.destroy(); } catch { /* best effort */ }
+    }
+    sockets.clear();
+    await stopped;
+  };
 
   await sweepDesktopOwnersBeforeListen();
   if (opts.signal?.aborted) return null;

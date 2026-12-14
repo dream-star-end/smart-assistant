@@ -229,6 +229,127 @@ describe("desktop TLS split assembly", () => {
     await rm(dir, { recursive: true, force: true });
   });
 
+  test("selfhost egress releases its port without truncating an admitted mTLS stream or its finalizer", { timeout: 20_000 }, async (t) => {
+    const dir = await mkdtemp(path.join(os.tmpdir(), "oc-egress-drain-"));
+    const prevCa = process.env.OPENCLAUDE_DEVICE_CA_DIR;
+    const prevFlag = process.env.OC_DESKTOP_VIRTUAL_CONTAINER;
+    process.env.OPENCLAUDE_DEVICE_CA_DIR = dir;
+    process.env.OC_DESKTOP_VIRTUAL_CONTAINER = "1";
+    resetDesktopFlagCache();
+    setDesktopSettingsLoader(async () => ({ settingsOn: true, allowlist: [1] }));
+    resetDesktopTunnelRegistryForTest({ owners: createMemoryDesktopTunnelOwnerStore() });
+    const releases = new Set<() => void>();
+    function latch() {
+      let release!: () => void;
+      const promise = new Promise<void>(resolve => { release = resolve; });
+      releases.add(release);
+      return { promise, release };
+    }
+    const first = latch(), output = latch(), finalize = latch();
+    const listeners: Array<{ close(): Promise<void> }> = [];
+    let preTls: net.Socket | undefined;
+    t.after(async () => {
+      for (const release of releases) release();
+      preTls?.destroy();
+      await Promise.all(listeners.map(s => s.close()));
+      if (prevCa === undefined) delete process.env.OPENCLAUDE_DEVICE_CA_DIR;
+      else process.env.OPENCLAUDE_DEVICE_CA_DIR = prevCa;
+      if (prevFlag === undefined) delete process.env.OC_DESKTOP_VIRTUAL_CONTAINER;
+      else process.env.OC_DESKTOP_VIRTUAL_CONTAINER = prevFlag;
+      setDesktopSettingsLoader(null);
+      resetDesktopFlagCache();
+      await rm(dir, { recursive: true, force: true });
+    });
+    const origin = await ensureDesktopOriginCert();
+    const issued = await issueDeviceCertificate(randomUUID());
+    const tls = {
+      hostname: "127.0.0.1", rejectUnauthorized: true, ca: origin.caCertPem,
+      cert: issued.certPem, key: issued.keyPem, minVersion: "TLSv1.3" as const,
+      method: "POST", path: "/v1/messages", agent: false as const,
+    };
+    const options = { role: "egress" as const, bind: "127.0.0.1", allowRegister: false, drainActive: true };
+    const calls: string[] = [];
+    const old = await startDesktopTlsListener({ ...options, port: 0, handlers: {
+      ...stubHandlers(calls),
+      messages: async (_req, res) => {
+        calls.push("old");
+        res.write("data: before\n\n");
+        await output.promise;
+        res.end("data: after\n\n");
+        await finalize.promise;
+        calls.push("finalized");
+      },
+    } });
+    assert.ok(old);
+    listeners.push(old);
+    const port = old.address.port;
+    preTls = net.connect(port, "127.0.0.1");
+    preTls.on("error", () => { /* rejected empty connection */ });
+    await new Promise<void>(resolve => preTls!.once("connect", resolve));
+    const response = new Promise<string>((resolve, reject) => {
+      const req = https.request({ ...tls, port }, res => {
+        let body = "";
+        res.setEncoding("utf8");
+        res.on("data", chunk => { body += chunk; first.release(); });
+        res.once("aborted", () => reject(new Error("stream truncated")));
+        res.once("error", reject);
+        res.once("end", () => resolve(body));
+      });
+      req.on("error", reject);
+      req.end("{}");
+    }).catch((err: Error) => err.message);
+    await first.promise;
+    let done = false;
+    const closing = old.close();
+    assert.equal(old.close(), closing);
+    void closing.then(() => { done = true; });
+    assert.equal(old.server.listening, false);
+    const lateHeaders = latch();
+    let finishLate!: () => void;
+    const next = await startDesktopTlsListener({ ...options, port, handlers: {
+      ...stubHandlers(calls),
+      messages: (req, res, ctx) => {
+        if (req.headers["x-fixture"] !== "early-return") {
+          return stubHandlers(calls).messages(req, res, ctx);
+        }
+        res.write("open");
+        finishLate = () => res.end("-end");
+        lateHeaders.release();
+      },
+    } });
+    assert.ok(next);
+    listeners.push(next);
+    assert.equal((await httpsReq({ ...tls, port }, "{}")).status, 204);
+    output.release();
+    assert.equal(await response, "data: before\n\ndata: after\n\n");
+    assert.equal(done, false, "handler finalization is still outstanding");
+    finalize.release();
+    await closing;
+    assert.deepEqual(calls, ["old", "messages", "finalized"]);
+    assert.equal(done, true);
+
+    // Reverse the order: the handler has returned, but its response is still
+    // streaming. A pending-handler-only implementation truncates this socket.
+    const late = new Promise<string>((resolve, reject) => {
+      const req = https.request({ ...tls, port, headers: { "x-fixture": "early-return" } }, res => {
+        let data = "";
+        res.setEncoding("utf8");
+        res.on("data", chunk => { data += chunk; });
+        res.once("aborted", () => reject(new Error("aborted")));
+        res.once("error", reject);
+        res.once("end", () => resolve(data));
+      });
+      req.on("error", reject);
+      req.end("{}");
+    }).catch((err: Error) => err.message);
+    await lateHeaders.promise;
+    await new Promise<void>(resolve => setImmediate(resolve));
+    const secondClose = next.close();
+    finishLate();
+    assert.equal(await late, "open-end");
+    await secondClose;
+  });
+
   test("retryOnBusy stops cleanly and returns null when signal aborts while waiting", async () => {
     const dir = await mkdtemp(path.join(os.tmpdir(), "oc-dca-abort-"));
     const prevCa = process.env.OPENCLAUDE_DEVICE_CA_DIR;
