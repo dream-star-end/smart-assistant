@@ -3,6 +3,20 @@ import type { Queryable } from '../dispatch/turnDispatchStore.js'
 import { containerLinkRebuilt, containerLinkReconnect } from '../admin/metrics.js'
 import { readContainerLinkDispatches, scanContainerLinkCarriers, type LinkCarrier, type LinkDispatch } from './containerLinkRecoveryStore.js'
 
+// The read-only activation scan has its own small budget, not one per page or per dial.
+const MAX_SCAN_RETRIES = 3
+const TRANSIENT_SCAN_CODES = new Set([
+  '40001', '40P01', '55P03', '53300', '57P01', '57P02', '57P03', '08000', '08001', '08003', '08006',
+  'ECONNREFUSED', 'ECONNRESET', 'EPIPE', 'ETIMEDOUT', 'EHOSTUNREACH', 'ENETUNREACH', 'EAI_AGAIN',
+])
+
+function retryableScanError(error: unknown): boolean {
+  if (!error || typeof error !== 'object') return false
+  const { retryable, code } = error as { retryable?: unknown; code?: unknown }
+  if (typeof retryable === 'boolean') return retryable
+  return typeof code === 'string' && TRANSIENT_SCAN_CODES.has(code)
+}
+
 type Entry = { attempts: number; queued: boolean; again: boolean; exhausted: boolean; keepAlive: boolean }
 export interface ContainerLinkRecoveryOptions {
   pool: Queryable
@@ -22,6 +36,7 @@ export class ContainerLinkRecovery {
   private readonly entries = new Map<string, Entry>()
   private tail: Promise<void> = Promise.resolve()
   private scan: Promise<void> | null = null
+  private scanned = false
   private active: boolean
   private activationEpoch = 0
   private runAbort: AbortController | null = null
@@ -42,42 +57,61 @@ export class ContainerLinkRecovery {
   async setActive(active: boolean): Promise<void> {
     if (active) {
       if (this.abort.signal.aborted) return
+      if (this.active) { void this.start(); return }
       this.activationEpoch += 1
       this.runAbort = new AbortController()
       this.active = true
-      void this.rescan()
+      void this.start()
       return
     }
     this.active = false
     this.activationEpoch += 1
     this.runAbort?.abort()
     this.runAbort = null
-    await this.drain()
+    // Snapshot the old scan and queue before permitting a new leader to own them.
+    const draining = this.drain()
+    this.scan = null
+    this.scanned = false
+    this.entries.clear()
+    await draining
   }
 
   start(): Promise<void> {
-    if (!this.active || this.abort.signal.aborted) return Promise.resolve()
+    if (!this.active || this.abort.signal.aborted || this.scanned) return Promise.resolve()
+    if (this.scan) return this.scan
     const epoch = this.activationEpoch
     const signal = this.currentSignal()
-    this.scan ??= this.scanOpen(epoch, signal).catch(error => {
+    this.scan = this.scanOpen(epoch, signal).then(() => {
+      if (this.isCurrent(epoch, signal)) this.scanned = true
+    }).catch(error => {
       if (this.isCurrent(epoch, signal)) this.options.log?.warn?.('container-link: startup scan failed', { error })
+    }).finally(() => {
+      if (this.isCurrent(epoch, signal)) this.scan = null
     })
     return this.scan
   }
-  /** Re-scan open carriers on leader re-acquisition (resets prior scan cache & exhausted flags). */
+  /** An explicit refresh joins any current scan; only a role change resets dial budgets. */
   rescan(): Promise<void> {
-    if (!this.active || this.abort.signal.aborted) return Promise.resolve()
-    this.scan = null
-    for (const entry of this.entries.values()) {
-      entry.exhausted = false
-      entry.attempts = 0
-    }
+    if (this.scan) return this.scan
+    this.scanned = false
     return this.start()
   }
   private async scanOpen(epoch: number, signal: AbortSignal): Promise<void> {
     let after: LinkCarrier | null = null
+    let retries = 0
     while (this.isCurrent(epoch, signal)) {
-      const page = await scanContainerLinkCarriers(this.options.pool, this.options.channel, after)
+      let page: LinkCarrier[]
+      try {
+        page = await scanContainerLinkCarriers(this.options.pool, this.options.channel, after)
+      } catch (error) {
+        if (!this.isCurrent(epoch, signal)) return
+        if (retries >= MAX_SCAN_RETRIES || !retryableScanError(error)) throw error
+        const waitMs = (this.options.retryMs ?? 1000) * 2 ** retries
+        retries++
+        this.options.log?.warn?.('container-link: retrying startup scan', { error, epoch, retries, waitMs })
+        await delay(waitMs, undefined, { signal })
+        continue // Preserve the last completed page; never replay its successful attaches.
+      }
       if (!this.isCurrent(epoch, signal)) return
       for (const carrier of page) {
         if (!this.isCurrent(epoch, signal)) return

@@ -117,7 +117,7 @@ async function recoveryRig(client: Client, receive: (ws: WebSocket, frame: Recor
   const persisted: number[] = [];
   const events: string[] = [];
   let activity = 0;
-  const bridge = createUserChatBridge({
+  const makeBridge = () => createUserChatBridge({
     jwtSecret: "rebuild-only-fixture-secret-32-bytes",
     logger: createLogger({ out: line => events.push(line) }),
     // Real PG and low-priority shared hosts cannot promise a 60ms liveness window.
@@ -138,7 +138,9 @@ async function recoveryRig(client: Client, receive: (ws: WebSocket, frame: Recor
     },
     ...extra,
   });
-  return { bridge, sockets, persisted, events, url: `ws://127.0.0.1:${(server.address() as { port: number }).port}/ws`, activity: () => activity,
+  let bridge = makeBridge();
+  return { get bridge() { return bridge; }, sockets, persisted, events, url: `ws://127.0.0.1:${(server.address() as { port: number }).port}/ws`, activity: () => activity,
+    restartBridge: async () => { await bridge.shutdown(); bridge = makeBridge(); },
     stop: async () => { await bridge.shutdown(); for (const socket of sockets) socket.terminate(); await new Promise<void>(resolve => server.close(() => resolve())); } };
 }
 
@@ -279,6 +281,50 @@ test("startup rebuild without browser replays PG cursor and renews accepted; tra
     assert.deepEqual(rig.persisted, [1, 2]);
     assert.equal((await client.query("SELECT count(*)::int AS n FROM client_session_live_frames")).rows[0].n, 2);
     assert.equal(rig.sockets.filter(ws => ws.readyState === WebSocket.OPEN).length, 1);
+  } finally { await rig.stop(); await client.end(); }
+});
+
+test("leader replacement survives a PG serialization failure without resending work or changing the billing anchor", async () => {
+  const client = await recoveryFixture();
+  const pool = fixturePools.get(client)!;
+  let scans = 0;
+  const frames: Record<string, any>[] = [];
+  const output = [replayFrame(1)];
+  const rig = await recoveryRig(client, (socket, frame) => {
+    frames.push(frame);
+    if (frame.type !== "inbound.hello") return;
+    for (const pending of output.slice(frame.peers[0].lastFrameSeq)) socket.send(JSON.stringify(pending));
+  }, {
+    deferBackgroundActivation: true,
+    pgPool: { ...pool, query(sql: string, args?: unknown[]) {
+      if (sql.includes("SELECT DISTINCT d.user_id, d.agent_container_id") && ++scans === 2) {
+        return pool.query("DO $$ BEGIN RAISE EXCEPTION 'fixture transient' USING ERRCODE='40001'; END $$");
+      }
+      return pool.query(sql, args);
+    } } as unknown as Pool,
+  });
+  try {
+    await client.query("UPDATE turn_dispatches SET billing_request_id='original-anchor'");
+    await rig.bridge.setBackgroundRoleActive!(true);
+    await eventually(() => rig.persisted.length === 1);
+    await rig.bridge.setBackgroundRoleActive!(false);
+    await rig.restartBridge();
+    await eventually(() => rig.sockets[0]!.readyState === WebSocket.CLOSED);
+    // Container stays live; a second output is available before the new leader acquires.
+    output.push(replayFrame(2));
+    await client.query("UPDATE turn_dispatches SET lease_until=NOW()-interval '1 minute'");
+    await rig.bridge.setBackgroundRoleActive!(true);
+    await eventually(() => rig.persisted.length === 2);
+    await eventually(async () => (await client.query("SELECT lease_until > NOW() AS renewed FROM turn_dispatches")).rows[0].renewed);
+    assert.equal(scans, 3);
+    assert.deepEqual(frames.map(f => f.type), ["inbound.hello", "inbound.hello"]);
+    assert.deepEqual(frames.map(f => f.peers[0].recoveryOnly), [true, true]);
+    assert.deepEqual(frames.map(f => f.peers[0].lastFrameSeq), [0, 1]);
+    assert.deepEqual(rig.persisted, [1, 2]);
+    assert.equal(rig.sockets.length, 2);
+    assert.deepEqual((await client.query(`SELECT dispatch_id,attempt_no,lease_epoch::int,billing_request_id,status
+      FROM turn_dispatches`)).rows, [{ dispatch_id: restoredDispatch, attempt_no: 1, lease_epoch: 2,
+      billing_request_id: "original-anchor", status: "accepted" }]);
   } finally { await rig.stop(); await client.end(); }
 });
 
