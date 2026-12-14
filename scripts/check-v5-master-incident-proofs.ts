@@ -273,6 +273,15 @@ export const MASTER_INCIDENT_PROOFS: readonly Proof[] = [
     ],
   },
   {
+    incident: 'INC-20261215-NATIVE-COMPACT-WATERMARK', slug: 'inc-20261215-native-compact-watermark', db: false,
+    file: 'packages/gateway/src/__tests__/sessionCompactionGovernance.test.ts',
+    cases: [
+      'OCV5-1332: local RPC snapshots the pre-handoff watermark without calling submit()',
+      'OCV5-1332: CCB rejects busy or unconfirmed compaction and omits an unknown pre-compact watermark',
+      'OCV5-1149 / OCV5-1332: local slash_compact preserves the pre-submit watermark and reads the native handoff',
+    ],
+  },
+  {
     incident: 'INC-20261214-REMOTE-TOOLHOST-RECOVERY', slug: 'inc-20261214-remote-stop-witness', db: false,
     file: 'packages/gateway/src/__tests__/remoteToolHostPool.test.ts',
     cases: [

@@ -11228,6 +11228,45 @@
       ]
     },
     {
+      "id": "INC-20261215-NATIVE-COMPACT-WATERMARK",
+      "occurredAt": "2026-12-15",
+      "severity": "P2",
+      "symptom": "首响长尾诊断时，原生压缩把累计输入用量当作压缩前上下文，缓存命中和跨轮累加会让 beforeTokens 失真。RPC 与 slash 只快照调用前的上下文水位，未知不报；不改变压缩策略。",
+      "rootFixCommit": "adcbd111",
+      "regressions": [
+        {
+          "layer": "unit",
+          "path": "packages/gateway/src/__tests__/sessionCompactionGovernance.test.ts",
+          "assertion": "OCV5-1332: local RPC snapshots the pre-handoff watermark without calling submit()"
+        },
+        {
+          "layer": "unit",
+          "path": "packages/gateway/src/__tests__/sessionCompactionGovernance.test.ts",
+          "assertion": "OCV5-1332: CCB rejects busy or unconfirmed compaction and omits an unknown pre-compact watermark"
+        },
+        {
+          "layer": "unit",
+          "path": "packages/gateway/src/__tests__/sessionCompactionGovernance.test.ts",
+          "assertion": "OCV5-1149 / OCV5-1332: local slash_compact preserves the pre-submit watermark and reads the native handoff"
+        },
+        {
+          "layer": "deploy-gate",
+          "path": "scripts/check-v5-master-incident-proofs.ts",
+          "assertion": "OCV5-1332: local RPC snapshots the pre-handoff watermark without calling submit()"
+        },
+        {
+          "layer": "deploy-gate",
+          "path": "scripts/check-v5-master-incident-proofs.ts",
+          "assertion": "OCV5-1332: CCB rejects busy or unconfirmed compaction and omits an unknown pre-compact watermark"
+        },
+        {
+          "layer": "deploy-gate",
+          "path": "scripts/check-v5-master-incident-proofs.ts",
+          "assertion": "OCV5-1149 / OCV5-1332: local slash_compact preserves the pre-submit watermark and reads the native handoff"
+        }
+      ]
+    },
+    {
       "id": "INC-20261214-REMOTE-TOOLHOST-RECOVERY",
       "occurredAt": "2026-12-14",
       "severity": "P1",
