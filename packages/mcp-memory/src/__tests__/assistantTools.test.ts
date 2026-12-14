@@ -145,6 +145,14 @@ describe('assistant_* MCP tools (OCV5-1228)', () => {
     })
   })
 
+  it('keeps ordinary cross-session coordination distinct from the assistant end-turn hint', async () => {
+    nextResponse = () => ({ status: 200, body: { ok: true, sessionCoordination: true, status: 'completed' } })
+    const result = await handleAssistantSessionSendAsync(makeSession(), { sessionId: 'web-other', message: '继续' })
+    const hint = String(parseTextJson(result).orchestratorHint)
+    assert.match(hint, /不代表任务完成/)
+    assert.doesNotMatch(hint, /结束本回合/)
+  })
+
   it('dispatches all 8 tools to gateway with correct methods, paths, payloads, and orchestratorHint', async () => {
     recorded.length = 0
     nextResponse = (req) => {

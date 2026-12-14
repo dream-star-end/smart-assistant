@@ -424,6 +424,21 @@ export function AssistantPreferencesPanel({
               </p>
             )}
           </div>
+          {typeof prefs.sessionCoordinationEnabled === 'boolean' && (
+            <div className="flex items-center justify-between gap-3">
+              <div className="min-w-0">
+                <p className="text-meta font-medium text-fg">普通对话跨会话协调</p>
+                <p className="text-caption text-muted">允许主助手查看你其他对话的进度和消息摘要，并向空闲对话发送继续指令。关闭后不影响已开始的任务。</p>
+              </div>
+              <Switch
+                data-product-control
+                aria-label="普通对话跨会话协调"
+                checked={prefs.sessionCoordinationEnabled}
+                disabled={saving}
+                onCheckedChange={(checked) => void handlePatch({ sessionCoordinationEnabled: checked })}
+              />
+            </div>
+          )}
           {showChatAppsSync && (
             <div className="flex items-center justify-between gap-3">
               <div className="min-w-0">

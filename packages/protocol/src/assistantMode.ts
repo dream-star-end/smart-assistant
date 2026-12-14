@@ -282,6 +282,8 @@ export interface AssistantPreferences {
   readonly quietHoursEnd: string
   readonly timezoneOffsetMinutes: number
   readonly budgetNoticeEnabled: boolean
+  /** Present only for a personal gateway with revocable coordination. */
+  readonly sessionCoordinationEnabled?: boolean
   readonly chatAppsSyncEnabled: boolean
   readonly adaptiveRoutingEnabled: boolean
   readonly desktopNotificationsEnabled: boolean
@@ -295,6 +297,7 @@ export interface AssistantPreferencesPatch {
   readonly quietHoursEnd?: string
   readonly timezoneOffsetMinutes?: number
   readonly budgetNoticeEnabled?: boolean
+  readonly sessionCoordinationEnabled?: boolean
   readonly chatAppsSyncEnabled?: boolean
   readonly adaptiveRoutingEnabled?: boolean
   readonly desktopNotificationsEnabled?: boolean

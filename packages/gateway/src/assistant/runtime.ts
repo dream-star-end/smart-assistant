@@ -472,6 +472,7 @@ function createAssistantSendFn(
     const jobId = `as-${createHash('sha256').update(JSON.stringify([userId, sessionId, operationId])).digest('hex').slice(0, 32)}`
     const clientMessageId = `sta-cb-${jobId}`
     const config = masterBridge.readConfig()
+    if (!config && masterBridge.masterOnly) throw new AssistantError(503, 'SESSION_INJECTION_UNCONFIRMED')
     const result = config
       ? await postCronOriginInject({ sessionId, agentId, text, clientMessageId }, { config })
       : await ports.sendLocal({ origin, userId, text, clientMessageId, jobId })
@@ -579,6 +580,19 @@ export function buildAssistantRoutesIo(gw: Gateway, ports: RuntimePorts): Assist
     fetchImpl: ports.masterFetchImpl ?? fetch,
     warn,
   }
+  const strictBridge = { ...masterBridge, masterOnly: true }
+  const coordination: AssistantRoutesIo['coordination'] =
+    process.env.OC_SELFHOST_ENGINE_LOCAL_TURNS === '1' && ports.uid && /^\d+$/.test(ports.uid)
+      ? {
+          uid: ports.uid,
+          lookup: key => gw.sessions.getByKey(key),
+          audit: event => gw.log.info('personal session coordination', event),
+          owner: (uid, id) => ownerWithMasterBridge(strictBridge, gw, inbox, uid, id),
+          list: (uid, archived, limit) => listSessionsWithMasterBridge(strictBridge, uid, archived, limit),
+          peek: (uid, id, limit) => peekWithMasterBridge(strictBridge, uid, id, limit),
+          send: createAssistantSendFn(strictBridge, ports),
+        }
+      : undefined
   const owner: AssistantRoutesIo['owner'] = (userId, id) =>
     ownerWithMasterBridge(masterBridge, gw, inbox, userId, id)
   const extractForCallback = (userId: string, _originSessionKey: string, text: string) =>
@@ -669,6 +683,7 @@ export function buildAssistantRoutesIo(gw: Gateway, ports: RuntimePorts): Assist
       delivery.stop()
     },
     artifactDirs: ports.artifactDirs,
+    coordination,
     operations: new AssistantOperations(inbox, gw),
     router: {
       route: async (input, opts) => (await ports.router).route(input, opts),

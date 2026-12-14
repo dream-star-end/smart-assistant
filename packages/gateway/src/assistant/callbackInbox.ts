@@ -200,6 +200,9 @@ export class AssistantCallbackInbox {
       );
       CREATE INDEX IF NOT EXISTS assistant_confirmations_user_status
         ON assistant_confirmations(user_id, status, expires_at);
+      CREATE TABLE IF NOT EXISTS assistant_coordination_policy (
+        user_id TEXT PRIMARY KEY, enabled INTEGER NOT NULL CHECK(enabled IN (0,1)), updated_at INTEGER NOT NULL
+      );
       CREATE TABLE IF NOT EXISTS assistant_preferences (
         user_id TEXT PRIMARY KEY,
         default_notify_policy TEXT NOT NULL DEFAULT 'immediate'
@@ -527,6 +530,14 @@ export class AssistantCallbackInbox {
     ).run(Date.now(), userId, operationId).changes
   }
 
+  // Stale preference patches and learning resets must never re-enable an opt-out.
+  sessionCoordinationEnabled(userId: string): boolean {
+    const row = this.db.prepare<[string], { enabled: number }>(
+      'SELECT enabled FROM assistant_coordination_policy WHERE user_id=?',
+    ).get(userId)
+    return row === undefined || row.enabled === 1
+  }
+
   getPreferences(userId: string): AssistantPreferences {
     return getAssistantPreferences(this.db, userId)
   }
@@ -536,7 +547,15 @@ export class AssistantCallbackInbox {
     patch: AssistantPreferencesPatch,
     now = Date.now(),
   ): AssistantPreferences {
-    return updateAssistantPreferences(this.db, userId, patch, now)
+    const enabled = patch.sessionCoordinationEnabled
+    if (enabled === undefined) return updateAssistantPreferences(this.db, userId, patch, now)
+    return this.db.transaction(() => {
+      this.db.prepare(`
+        INSERT INTO assistant_coordination_policy(user_id, enabled, updated_at) VALUES (?, ?, ?)
+        ON CONFLICT(user_id) DO UPDATE SET enabled=excluded.enabled, updated_at=excluded.updated_at
+      `).run(userId, enabled ? 1 : 0, now)
+      return updateAssistantPreferences(this.db, userId, patch, now)
+    })()
   }
 
   recordMetric(input: {
