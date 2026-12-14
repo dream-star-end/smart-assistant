@@ -2,8 +2,11 @@ import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
 import {
   chmodSync,
-  mkdtempSync,
+  existsSync,
+  lstatSync,
   mkdirSync,
+  mkdtempSync,
+  readlinkSync,
   realpathSync,
   rmSync,
   symlinkSync,
@@ -38,13 +41,12 @@ function fakeDonor(): { dir: string; cleanup: () => void } {
   writeFileSync(path.join(dir, 'README.md'), 'donor\n')
   writeFileSync(
     path.join(dir, 'package.json'),
-    JSON.stringify({ name: 'openclaude', private: true, workspaces: ['packages/*'] }) + '\n',
+    `${JSON.stringify({ name: 'openclaude', private: true, workspaces: ['packages/*'] })}\n`,
   )
   mkdirSync(path.join(dir, 'packages/protocol/src'), { recursive: true })
   writeFileSync(
     path.join(dir, 'packages/protocol/package.json'),
-    JSON.stringify({ name: '@openclaude/protocol', type: 'module', exports: { '.': './src/index.ts' } }) +
-      '\n',
+    `${JSON.stringify({ name: '@openclaude/protocol', type: 'module', exports: { '.': './src/index.ts' } })}\n`,
   )
   writeFileSync(path.join(dir, 'packages/protocol/src/index.ts'), 'export const mark = "donor"\n')
   mkdirSync(path.join(dir, 'packages/protocol/dist-types'), { recursive: true })
@@ -91,6 +93,9 @@ test('shared tree self-points @openclaude/* and keeps third-party on donor', () 
   const base = mkdtempSync(path.join(tmpdir(), 'v5-wt-base-'))
   const cache = mkdtempSync(path.join(tmpdir(), 'v5-wt-cache-'))
   try {
+    mkdirSync(path.join(donor.dir, 'node_modules/.cache'))
+    mkdirSync(path.join(donor.dir, 'packages/protocol/node_modules/.vite'), { recursive: true })
+    mkdirSync(path.join(donor.dir, 'packages/protocol/node_modules/local-dep'))
     const created = sh(['probe1', 'feat/v5-aurora-rewrite'], {
       OC_V5_CANONICAL: donor.dir,
       OC_V5_WORKTREE_BASE_DIR: base,
@@ -103,13 +108,29 @@ test('shared tree self-points @openclaude/* and keeps third-party on donor', () 
     assert.match(created.stdout, /自检通过/)
 
     const wt = path.join(base, 'openclaude-v5-probe1')
+    assert.equal(existsSync(path.join(wt, 'node_modules/.cache')), false)
+    const nested = path.join(wt, 'packages/protocol/node_modules')
+    assert.ok(lstatSync(nested).isDirectory())
+    assert.equal(existsSync(path.join(nested, '.vite')), false)
+    assert.equal(
+      realpathSync(path.join(nested, 'local-dep')),
+      path.join(donor.dir, 'packages/protocol/node_modules/local-dep'),
+    )
+    mkdirSync(path.join(donor.dir, 'packages/protocol/node_modules/@openclaude'))
+    assert.equal(existsSync(path.join(nested, '@openclaude')), false)
     const proto = realpathSync(path.join(wt, 'node_modules/@openclaude/protocol'))
+    assert.equal(
+      readlinkSync(path.join(wt, 'node_modules/@openclaude/protocol')),
+      '../../packages/protocol',
+    )
     const tscPkg = realpathSync(path.join(wt, 'node_modules/typescript'))
     assert.equal(proto, realpathSync(path.join(wt, 'packages/protocol')))
     assert.ok(tscPkg.startsWith(realpathSync(donor.dir) + path.sep), tscPkg)
     assert.notEqual(proto, realpathSync(path.join(donor.dir, 'packages/protocol')))
 
-    const tsc = spawnSync(path.join(wt, 'node_modules/.bin/tsc'), ['--version'], { encoding: 'utf8' })
+    const tsc = spawnSync(path.join(wt, 'node_modules/.bin/tsc'), ['--version'], {
+      encoding: 'utf8',
+    })
     assert.equal(tsc.status, 0, tsc.stderr)
     assert.match(tsc.stdout, /5\.0\.0-fake/)
 
@@ -171,6 +192,42 @@ test('--heal rebinds a whole-tree node_modules symlink back onto this worktree',
     spawnSync('git', ['-C', donor.dir, 'worktree', 'remove', '--force', wt], { encoding: 'utf8' })
     rmSync(base, { recursive: true, force: true })
     rmSync(cache, { recursive: true, force: true })
+    donor.cleanup()
+  }
+})
+
+test('self-check rejects a wrong in-tree package, unreadable metadata and mismatched locks', () => {
+  const donor = fakeDonor()
+  const wt = mkdtempSync(path.join(tmpdir(), 'v5-wt-isolation-'))
+  const env = { OC_V5_CANONICAL: donor.dir }
+  const check = () => sh(['--self-check', wt], env)
+  try {
+    mkdirSync(path.join(wt, 'packages/a'), { recursive: true })
+    mkdirSync(path.join(wt, 'packages/b'), { recursive: true })
+    mkdirSync(path.join(wt, 'node_modules/@openclaude'), { recursive: true })
+    writeFileSync(path.join(wt, 'package.json'), '{"workspaces":["packages/*"]}')
+    for (const name of ['a', 'b']) {
+      writeFileSync(
+        path.join(wt, 'packages', name, 'package.json'),
+        JSON.stringify({ name: `@openclaude/${name}` }),
+      )
+      symlinkSync('../../packages/b', path.join(wt, 'node_modules/@openclaude', name))
+    }
+    assert.equal(check().status, 2, 'link to the wrong package must fail even inside this tree')
+    const link = path.join(wt, 'node_modules/@openclaude/a')
+    rmSync(link)
+    symlinkSync('../../packages/a', link)
+    const good = check()
+    assert.equal(good.status, 0, good.stderr)
+    writeFileSync(path.join(wt, 'package-lock.json'), '{"lockfileVersion":3}')
+    writeFileSync(path.join(donor.dir, 'package-lock.json'), '{"lockfileVersion":2}')
+    assert.equal(check().status, 2, 'donor dependency graph differs')
+    rmSync(path.join(wt, 'package-lock.json'))
+    rmSync(path.join(donor.dir, 'package-lock.json'))
+    writeFileSync(path.join(wt, 'packages/b/package.json'), '{')
+    assert.equal(check().status, 2, 'metadata failure must not become an empty workspace list')
+  } finally {
+    rmSync(wt, { recursive: true, force: true })
     donor.cleanup()
   }
 })

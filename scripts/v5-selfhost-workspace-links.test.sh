@@ -70,6 +70,32 @@ r="$T/r6"; mkdir -p "$r/node_modules"; printf '{' >"$r/package.json"
 run "$r"
 check "unreadable root package.json: exit 1" test "$RC" = 1
 
+# OCV5-1280: an existing dependency tree must not be a path back into a donor.
+for parent in node_modules node_modules/@x; do
+  r="$T/shared-${parent##*/}"; mkrepo "$r"
+  donor="$r-donor"; mkdir "$donor"
+  mv "$r/$parent" "$donor/owned"
+  ln -s "$donor/owned" "$r/$parent"
+  run "$r"
+  check "reject shared $parent before any creation" test "$RC" = 1
+  check "donor untouched via $parent" test ! -L "$r/node_modules/@x/a"
+done
+r="$T/preflight"; mkrepo "$r"; run "$r"
+check "a later dependency error leaves earlier links absent" test "$RC" = 1 -a ! -L "$r/node_modules/@x/a" -a ! -L "$r/node_modules/plain"
+mkdir -p "$r/node_modules/lodash"; run "$r"
+mkdir -p "$r/packages/b/node_modules/@x"
+ln -s "$r/packages/plain" "$r/packages/b/node_modules/@x/a"
+run "$r" 1
+check "local dependency cannot silently shadow the workspace" test "$RC" = 1
+run "$r"
+check "do not overwrite a shadow" test "$RC" = 1 -a "$(readlink "$r/packages/b/node_modules/@x/a")" = "$r/packages/plain"
+
+# A checkout without a matching manifest must not be able to write outside the tree.
+r="$T/badname"; mkrepo "$r"; mkdir -p "$r/node_modules/lodash"
+printf '%s' '{"name":"../sentinel"}' > "$r/packages/a/package.json"
+run "$r"
+check "invalid package name rejected without writing" test "$RC" = 1 -a ! -L "$r/sentinel"
+
 # 6. Wiring: ensure_node_modules runs it on the existing-node_modules path and dies on failure.
 body="$(sed -n '/^ensure_node_modules() {/,/^}/p' "$DEPLOY")"
 check "deploy sources the lib" grep -qE '^source "\$SCRIPT_DIR/lib/v5-selfhost-workspace-links\.sh"' "$DEPLOY"

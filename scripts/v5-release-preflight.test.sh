@@ -59,6 +59,24 @@ mkdir -p "$W/node_modules/@openclaude"; ln -s ../../packages/app "$W/node_module
 rpf_reset; rpf_check_workspace_links "$W" 1; expect "workspace-links red: link points elsewhere" workspace-links fail "不指向"
 rm "$W/node_modules/@openclaude/kernel"; ln -s ../../packages/kernel "$W/node_modules/@openclaude/kernel"
 rpf_reset; rpf_check_workspace_links "$W" 0; expect "workspace-links green: links resolve" workspace-links ok
+mv "$W/node_modules" "$T/node_modules-original"
+ln -s "$T/no-such-directory" "$W/node_modules"
+rpf_reset; rpf_check_workspace_links "$W" 1
+expect "workspace-links red: broken parent is not an empty tree" workspace-links fail
+rm "$W/node_modules"; mv "$T/node_modules-original" "$W/node_modules"
+local_scope="$W/packages/app/node_modules/@openclaude"
+mkdir -p "$local_scope"
+ln -s "$T/retired-checkout" "$local_scope/kernel"
+rpf_reset; rpf_check_workspace_links "$W" 1
+expect "workspace-links red: no usable fallback entry" workspace-links fail
+printf 'module.exports = 1\n' >"$W/packages/kernel/index.js"
+rpf_reset; rpf_check_workspace_links "$W" 1
+expect "workspace-links warn: dangling nested link but both resolvers use own root" workspace-links warn "ESM.CJS verified"
+mkdir "$T/retired-checkout"
+rpf_reset; rpf_check_workspace_links "$W" 1
+expect "workspace-links red: revived foreign checkout shadows root again" workspace-links fail
+[[ -L "$local_scope/kernel" ]] && ok "no mutation to nested link" || bad "changed nested link"
+rm "$local_scope/kernel"
 
 # ── migrations ────────────────────────────────────────────────────────
 M="$T/mig"; newrepo "$M"; MD="packages/commercial/src/db/migrations"
