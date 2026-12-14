@@ -11314,6 +11314,35 @@
           "assertion": "only a confirmed model refusal is surfaced as a rejected send, not an ambiguous delivery"
         }
       ]
+    },
+    {
+      "id": "INC-20261213-RELEASE-NOTICE-BUSY",
+      "occurredAt": "2026-12-13",
+      "severity": "P1",
+      "symptom": "个人版列车 1833、1834 期间两次 GET /api/me/release-notices 因 SQLite 短锁返回 500。只读路径释放连接后有界异步重读同一游标，重验项目归属，断连停止；持续繁忙返回 503，不重放写入。",
+      "rootFixCommit": "208d7b36",
+      "regressions": [
+        {
+          "layer": "unit",
+          "path": "packages/commercial/src/__tests__/releaseNotices.test.ts",
+          "assertion": "GET recovers from a real exclusive WAL lock with the same cursor and scope"
+        },
+        {
+          "layer": "unit",
+          "path": "packages/commercial/src/__tests__/releaseNotices.test.ts",
+          "assertion": "GET aborts on disconnect, bounds busy retries, and never hides a broken schema"
+        },
+        {
+          "layer": "deploy-gate",
+          "path": "scripts/check-v5-master-incident-proofs.ts",
+          "assertion": "GET recovers from a real exclusive WAL lock with the same cursor and scope"
+        },
+        {
+          "layer": "deploy-gate",
+          "path": "scripts/check-v5-master-incident-proofs.ts",
+          "assertion": "GET aborts on disconnect, bounds busy retries, and never hides a broken schema"
+        }
+      ]
     }
   ]
 }
