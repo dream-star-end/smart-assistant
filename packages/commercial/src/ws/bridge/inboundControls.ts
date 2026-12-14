@@ -435,6 +435,12 @@ function processSingleHelloPeer(args: {
     args.liveCatchupSessions.push({ sessionId: peer.peerId, afterFrameSeq });
   }
   const aid = typeof peer.agentId === "string" && peer.agentId !== "" ? peer.agentId : "main";
+  if (ctx.imageHello && peer.peerId.length <= 256 && aid.length <= 128) {
+    const key = JSON.stringify([peer.peerId, aid]);
+    ctx.imageHello.delete(key);
+    if (ctx.imageHello.size >= 64) ctx.imageHello.delete(ctx.imageHello.keys().next().value!);
+    ctx.imageHello.set(key, { peerId: peer.peerId, agentId: aid, lastFrameSeq: 0 });
+  }
   const safeId = peer.peerId.replace(/[^a-zA-Z0-9_-]/g, "_");
   const storeKey = `${uidStr}:${cidStr}:agent:${aid}:webchat:dm:${safeId}`;
   if (!args.helloPermissionPeerSeen.has(peer.peerId)) {

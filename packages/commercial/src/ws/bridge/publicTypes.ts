@@ -148,6 +148,7 @@ export interface UserChatBridgeDeps {
   deferContainerSendCompletionForTest?: (complete: () => void) => void;
   modelAuthority?: BridgeModelAuthorityDeps;
   resolveContainerEndpoint: ResolveContainerEndpoint;
+  imageHandoffEnabled?: boolean;
   getFrontendBuildId?: () => string | null;
   frontendBuildReannounceMs?: number;
   maxPerUser?: number;

@@ -24,6 +24,7 @@ selfhost_turn_probe() { [[ "$2" == "$release" && ! -f "$root/bad" ]]; }
 # wrapper independently rejects non-root-owned directories on the host).
 stage() { selfhost_turn_stage "$dir" "$release" "$bundle" "$(oc_hotcfg_env_get "$root/env" OC_RUNTIME_IMAGE_ID)"; }
 stage
+jq -e '.imageReady and .bundle == "abcdef123456" and .release == "rel-123456789abc"' "$dir/current.json" >/dev/null
 hash="$(jq -r .sha256 "$dir/current.json")"
 cmp "$dir/$hash.mjs" "$dist/turn-core.mjs"
 test "$(stat -c %a "$dir/$hash.mjs")" = 444

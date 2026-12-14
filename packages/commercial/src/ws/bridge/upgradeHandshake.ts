@@ -77,6 +77,7 @@ async function verifyUpgradeUserStatusAndMaintenance(
   uid: bigint,
   claims: Pick<AccessClaims,"role">,
   shared: BridgeSharedState,
+  handoff = false,
 ): Promise<{ ok: true; modelCheckerHandle: ModelCheckerHandle | null } | { ok: false }> {
   if (shared.deps.pgPool) {
     try {
@@ -85,7 +86,7 @@ async function verifyUpgradeUserStatusAndMaintenance(
         [uid.toString()],
       );
       const status = st.rows[0]?.status;
-      if (status !== undefined && status !== "active") {
+      if ((handoff || status !== undefined) && status !== "active") {
         shared.log?.info("user-chat-bridge: rejected non-active user", {
           uid: uid.toString(),
           status,
@@ -95,6 +96,10 @@ async function verifyUpgradeUserStatusAndMaintenance(
         return { ok: false };
       }
     } catch (err) {
+      if (handoff) {
+        closeWsSafely(ws, CLOSE_BRIDGE.SERVER_RESTART, "server_restart");
+        return { ok: false };
+      }
       shared.log?.warn("user-chat-bridge: user status check failed (fail-open)", {
         uid: uid.toString(),
         err: (err as Error).message,
@@ -189,7 +194,17 @@ async function runUpgradePipeline(
 ): Promise<void> {
   const auth = await authenticateUpgrade(ws, req, shared);
   if (!auth) return;
-  return attachAuthenticatedPeer(ws, shared, auth.uid, auth.claims, pendingMessages, earlyState, detachEarlyHandlers, connId, clientTelemetry);
+  return attachAuthenticatedPeer(ws, shared, auth.uid, auth.claims, pendingMessages, earlyState,
+    detachEarlyHandlers, connId, clientTelemetry, "browser");
+}
+
+function browserReattach(
+  ws: WebSocket, shared: BridgeSharedState, uid: bigint,
+  role: AccessClaims["role"], telemetry: ClientTelemetryContext, previousContainerId: number,
+): import("./imagePeer.js").ReattachBrowser {
+  return (messages, closed, detach) =>
+    attachAuthenticatedPeer(ws, shared, uid, { role }, messages, closed, detach,
+      randomUUID(), telemetry, { previousContainerId });
 }
 
 // Internal transports must establish a live binding before calling. Browser
@@ -204,12 +219,26 @@ export async function attachAuthenticatedPeer(
   detachEarlyHandlers: () => void,
   connId: string,
   clientTelemetry: ClientTelemetryContext,
+  source?: "browser" | { previousContainerId: number },
 ): Promise<void> {
-  const gate = await verifyUpgradeUserStatusAndMaintenance(ws, uid, claims, shared);
+  const handoff = typeof source === "object";
+  if (handoff && (shared.shuttingDown || ws.readyState !== 1)) {
+    closeWsSafely(ws, CLOSE_BRIDGE.SERVER_RESTART, "server_restart");
+    return;
+  }
+  const gate = await verifyUpgradeUserStatusAndMaintenance(ws, uid, claims, shared, handoff);
   if (!gate.ok) return;
   const resolved = await resolveUpgradeEndpointAndAgentResolver(ws, uid, shared);
   if (!resolved) return;
   const { endpoint, agentModelResolverHandle } = resolved;
+  // A workspace change or an ambiguous old-generation lookup must never
+  // redirect held user input. Let the client reconnect through normal auth.
+  if (handoff && (!endpoint.containerId || endpoint.containerId === source.previousContainerId
+      || endpoint.tunnel || endpoint.desktop || earlyState.closed || shared.shuttingDown || ws.readyState !== 1)) {
+    endpoint.tunnel?.nodeAgent.psk?.fill(0);
+    closeWsSafely(ws, CLOSE_BRIDGE.SERVER_RESTART, "server_restart");
+    return;
+  }
   const connectAbort = new AbortController();
   let containerWs: WebSocket;
   try {
@@ -244,7 +273,8 @@ export async function attachAuthenticatedPeer(
   };
   containerWs.on("error", onEarlyContainerWsError);
   detachEarlyHandlers();
-  if (earlyState.closed !== null) {
+  if (earlyState.closed !== null || (handoff && (shared.shuttingDown || ws.readyState !== 1))) {
+    if (shared.shuttingDown) closeWsSafely(ws, CLOSE_BRIDGE.SERVER_RESTART, "server_restart");
     shared.log?.info("user-chat-bridge: client closed during ensure", { uid: uid.toString() });
     terminateWsSafely(containerWs);
     try {
@@ -258,7 +288,9 @@ export async function attachAuthenticatedPeer(
   shared.startBridge({
     userWs: ws,
     uid,
-    endpoint,
+    endpoint: handoff ? { ...endpoint, coldStart: false } : endpoint,
+    ...(source && shared.deps.imageHandoffEnabled && endpoint.containerId && !endpoint.tunnel && !endpoint.desktop
+      ? { reattachBrowser: browserReattach(ws, shared, uid, claims.role, clientTelemetry, endpoint.containerId) } : {}),
     earlyMessages: pendingMessages,
     containerId: endpoint.containerId,
     containerWs,

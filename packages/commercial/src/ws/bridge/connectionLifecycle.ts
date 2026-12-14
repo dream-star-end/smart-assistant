@@ -3,6 +3,8 @@ import { reconcileDrainedCodexJournal } from "../../billing/finalizeJournalRecon
 import { releasePreCheck } from "../../billing/preCheck.js";
 import { closePendingZcodeAudits, zcodeCleanupTerminal } from "../../billing/zcodeExternalAudit.js";
 import { isContainerStopFenced } from "../../dispatch/containerStopFence.js";
+import { signalImageBoundary } from "../../dispatch/imageHandoffGate.js";
+import { installImagePeer, type ReattachBrowser } from "./imagePeer.js";
 import { hasBrowserActivity } from "../containerLinkPolicy.js";
 import { registerBridgeTransport } from "../containerLinkTransport.js";
 import { fetchActiveSelectionsForRebind } from "../sessionRepoBindBridge.js";
@@ -219,9 +221,12 @@ function clearTimersOnDetach(ctx: BridgeConnectionCtx): void {
 
 export function detachUserSide(ctx: BridgeConnectionCtx, triggerCause: BridgeCloseCause): void {
   if (ctx.userDetached) return;
+  ctx.unregisterImagePeer?.();
+  ctx.unregisterImagePeer = undefined;
   ctx.userDetached = true;
   if (
     !ctx.linkHandle &&
+    !ctx.transferringBrowser &&
     ctx.lastHelloPeerIds !== null &&
     ctx.lastHelloPeerIds.size > 0 &&
     ctx.containerWs.readyState === WebSocket.OPEN
@@ -439,6 +444,9 @@ function expireDrain(ctx: BridgeConnectionCtx, message: string): void {
 }
 
 export function checkDrainComplete(ctx: BridgeConnectionCtx): void {
+  if (ctx.containerId && ctx.unregisterImagePeer && !hasPendingDispatchWork(ctx) && !hasOpenDispatchStreams(ctx)) {
+    signalImageBoundary(ctx.containerId);
+  }
   if (
     ctx.userDetached &&
     ctx.linkHandle &&
@@ -536,6 +544,7 @@ export function cleanup(
 
 export function attachContainerSocketLifecycle(ctx: BridgeConnectionCtx): void {
   ctx.containerWs.on("open", () => {
+    if (ctx.cleaned) return;
     if (ctx.connectTimer !== null) {
       clearTimeout(ctx.connectTimer);
       ctx.connectTimer = null;
@@ -592,15 +601,19 @@ export function attachContainerSocketLifecycle(ctx: BridgeConnectionCtx): void {
       ctx.autoRebindFetchDone = true;
     }
   });
-  ctx.containerWs.on("message", (data, isBinary) => ctx.onContainerMessage(data, isBinary));
+  ctx.containerWs.on("message", (data, isBinary) => {
+    if (!ctx.cleaned) ctx.onContainerMessage(data, isBinary);
+  });
   ctx.containerWs.on("linkShutdown", () => ctx.cleanup("shutdown", true));
   ctx.containerWs.on("error", (err: Error) => {
+    if (ctx.cleaned) return;
     ctx.bridgeLog?.warn("user-chat-bridge: container ws error", { err });
     sendErrorFrame(ctx.userWs, "ERR_CONTAINER", err.message);
     closeWsSafely(ctx.userWs, CLOSE_BRIDGE.INTERNAL, "agent error");
     ctx.cleanup("container_error", true);
   });
   ctx.containerWs.on("close", (code, reason) => {
+    if (ctx.cleaned) return;
     const passCode = sanitizeCloseCode(code);
     const passReason =
       reason && reason.length > 0 && reason.length < 120 ? reason.toString("utf8") : "agent closed";
@@ -609,11 +622,14 @@ export function attachContainerSocketLifecycle(ctx: BridgeConnectionCtx): void {
   });
 }
 
-export function attachUserSocketLifecycle(ctx: BridgeConnectionCtx): void {
+export function attachUserSocketLifecycle(ctx: BridgeConnectionCtx, reattach?: ReattachBrowser): void {
   const { config, deps } = ctx.shared;
-  ctx.userWs.on("message", (data, isBinary) => {
+  let capture: ReturnType<typeof installImagePeer> | undefined;
+  const onMessage = (data: RawData, isBinary: boolean) => {
+    if (capture?.(data, isBinary)) return;
     ctx.executeAdmittedTurn(data, isBinary, "browser", undefined, undefined, Date.now());
-  });
+  };
+  ctx.userWs.on("message", onMessage);
   ctx.userWs.removeAllListeners("error");
   ctx.userWs.on("error", (err) => {
     ctx.bridgeLog?.warn("user-chat-bridge: user ws error", { err });
@@ -663,7 +679,7 @@ export function attachUserSocketLifecycle(ctx: BridgeConnectionCtx): void {
     }, config.activityKeepaliveIntervalMs);
     ctx.activityKeepaliveTimer.unref?.();
   }
-  ctx.userWs.on("close", (code, reason) => {
+  const onClose = (code: number, reason: Buffer) => {
     const passCode = sanitizeCloseCode(code);
     const passReason =
       reason && reason.length > 0 && reason.length < 120
@@ -682,5 +698,14 @@ export function attachUserSocketLifecycle(ctx: BridgeConnectionCtx): void {
     }
     const closeCause = ctx.requestedCloseCause ?? "client_close";
     ctx.cleanup(closeCause, closeCause === "shutdown");
-  });
+  };
+  ctx.userWs.on("close", onClose);
+  if (reattach && ctx.containerId) {
+    capture = installImagePeer(ctx, reattach, () => {
+      ctx.userWs.off("message", onMessage);
+      ctx.userWs.off("message", refreshAlive);
+      ctx.userWs.off("pong", refreshAlive);
+      ctx.userWs.off("close", onClose);
+    });
+  }
 }

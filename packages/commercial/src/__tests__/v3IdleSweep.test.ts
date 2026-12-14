@@ -381,6 +381,24 @@ function makeStaleDate(minutesAgo: number): Date {
 // ───────────────────────────────────────────────────────────────────────
 
 describe("runIdleSweepTick", () => {
+  test("image handoff discovery works without enabling idle, stale or desktop GC", async () => {
+    const { docker, captured } = makeDocker();
+    const calls: number[] = [];
+    let queries = 0;
+    const tick = await runIdleSweepTick({
+      docker, image: TEST_IMAGE,
+      pool: { query: () => { queries++; throw new Error("GC must stay off"); } } as unknown as Pool,
+      imageHandoff: {
+        retire: async () => "defer",
+        discover: async limit => { calls.push(limit); return 1; },
+      },
+    }, { imageHandoffOnly: true, batchLimit: 3 });
+    assert.deepEqual(calls, [3]);
+    assert.equal(queries, 0);
+    assert.equal(tick.swept, 0);
+    assert.deepEqual(captured.stopped, []);
+  });
+
   test("空表 → 0 scanned 0 swept", async () => {
     const pool = new FakePool();
     const { docker, captured } = makeDocker();

@@ -11,6 +11,14 @@ selfhost_turn_probe() {
     --input-type=module -e '
       const timeout = setTimeout(() => process.exit(3), 10000)
       await import("./packages/cli/dist/commands/gateway.js")
+      // Importing the gateway does not load native bindings. Exercise the
+      // actual image ABI on an isolated, ephemeral DB before retiring a writer.
+      const {createRequire} = await import("node:module")
+      const require = createRequire("/opt/openclaude/packages/gateway/package.json")
+      const Database = require("better-sqlite3")
+      const db = new Database(":memory:")
+      if (db.prepare("select 42 as n").get().n !== 42) process.exit(4)
+      db.close()
       const m = await import("./packages/gateway/dist/turn-core.mjs")
       const {isTurnCore} = await import("./packages/gateway/dist/session/turnGeneration.js")
       clearTimeout(timeout)
@@ -42,8 +50,9 @@ selfhost_turn_stage() {
   sha="$(sha256sum "$dist/turn-core.mjs")" || return 1
   sha="${sha%% *}"
   [[ "$sha" =~ ^[0-9a-f]{64}$ ]] || return 1
-  json="$(printf '{"version":1,"release":"%s","image":"%s","boot":"%s","abi":"%s","sha256":"%s"}' \
-    "$name" "$image" "$boot" "$abi" "$sha")"
+  [[ "${bundle##*/}" =~ ^[0-9a-f]{12}$ ]] || return 1
+  json="$(printf '{"version":1,"release":"%s","image":"%s","boot":"%s","abi":"%s","sha256":"%s","imageReady":true,"bundle":"%s"}' \
+    "$name" "$image" "$boot" "$abi" "$sha" "${bundle##*/}")"
   if [[ -f "$dir/current.json" && "$(cat "$dir/current.json")" == "$json" && -f "$dir/$sha.mjs" ]] &&
     [[ "$(sha256sum "$dir/$sha.mjs" | cut -d' ' -f1)" == "$sha" ]]; then return 0; fi
   selfhost_turn_probe "$image" "$release" || return 1

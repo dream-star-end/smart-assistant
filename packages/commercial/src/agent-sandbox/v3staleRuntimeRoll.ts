@@ -73,6 +73,7 @@ export interface SteadyDesiredRuntime extends DesiredRuntime {
 interface DeploySteadySnapshot {
   stable: boolean;
   lockVersion: string | null;
+  release?: string;
 }
 
 export type StaleRollSkipReason =
@@ -181,13 +182,13 @@ async function readDeploySteadyState(
 ): Promise<DeploySteadySnapshot> {
   try {
     const sql = lockForShare
-      ? "SELECT phase, candidate_slot, lock_version::text AS lock_version FROM deploy_state WHERE singleton = true FOR SHARE"
+      ? "SELECT phase, candidate_slot, lock_version::text AS lock_version, active_release FROM deploy_state WHERE singleton = true FOR SHARE"
       : "SELECT phase, candidate_slot, lock_version::text AS lock_version FROM deploy_state WHERE singleton = true";
-    const r = await queryable.query<{ phase: string; candidate_slot: string | null; lock_version: string }>(sql);
+    const r = await queryable.query<{ phase: string; candidate_slot: string | null; lock_version: string; active_release?: string }>(sql);
     if ((r.rowCount ?? 0) === 0 || !r.rows[0]) return { stable: true, lockVersion: null };
     const row = r.rows[0];
     const noCandidate = row.candidate_slot === null || row.candidate_slot === "";
-    return { stable: row.phase === "stable" && noCandidate, lockVersion: row.lock_version };
+    return { stable: row.phase === "stable" && noCandidate, lockVersion: row.lock_version, release: row.active_release };
   } catch (err) {
     if ((err as { code?: string } | null)?.code === "42P01") return { stable: true, lockVersion: null };
     return { stable: false, lockVersion: null };
@@ -266,9 +267,11 @@ async function verifyGenerationLockedForShare(
   deps: V3SupervisorDeps,
   expectedDesired: SteadyDesiredRuntime,
   expectedLockVersion: string | null,
+  expectedRelease?: string,
 ): Promise<boolean> {
   const steady = await readDeploySteadyState(client, true);
   if (!steady.stable || steady.lockVersion !== expectedLockVersion) return false;
+  if (expectedRelease !== undefined && steady.release !== expectedRelease) return false;
   const currentDesired = resolveReadyDesiredRuntime(deps);
   return Boolean(currentDesired && sameSteadyDesiredRuntime(currentDesired, expectedDesired));
 }
@@ -327,7 +330,7 @@ async function lockQuietCandidateRowForRetire(
   return { kind: "locked", hostUuid: lockedRow.rows[0]?.host_uuid ?? null };
 }
 
-async function markCandidateRetiringProtectedInTx(
+export async function markCandidateRetiringProtectedInTx(
   deps: V3SupervisorDeps,
   row: StaleRollCandidateRef,
   expectedDesired: SteadyDesiredRuntime,
@@ -336,6 +339,7 @@ async function markCandidateRetiringProtectedInTx(
   drainStartedAt: number,
   now: () => number,
   log: IdleSweepLogger | undefined,
+  handoff?: { release: string; stillCurrent(): Promise<boolean> },
 ): Promise<ProtectedMarkResult> {
   const client = await deps.pool.connect();
   let txOpen = false;
@@ -363,7 +367,8 @@ async function markCandidateRetiringProtectedInTx(
       });
       return { kind: "skip", reason: "skippedGeneration" };
     }
-    if (!(await verifyGenerationLockedForShare(client, deps, expectedDesired, expectedLockVersion))) {
+    if (!(await verifyGenerationLockedForShare(client, deps, expectedDesired, expectedLockVersion, handoff?.release))
+      || (handoff && (hostUuid !== deps.selfHostId || !(await handoff.stillCurrent())))) {
       await client.query("ROLLBACK");
       txOpen = false;
       return { kind: "stop_batch" };
@@ -374,7 +379,7 @@ async function markCandidateRetiringProtectedInTx(
       return { kind: "skip", reason: "skippedDrainFailed" };
     }
 
-    await client.query(
+    const updated = await client.query(
       `UPDATE agent_containers
           SET update_required = true,
               updated_at = NOW()
@@ -385,6 +390,11 @@ async function markCandidateRetiringProtectedInTx(
           AND container_internal_id = $3::text`,
       [String(row.id), getRuntimeChannel(), row.containerInternalId],
     );
+    if (handoff && updated.rowCount !== 1) {
+      await client.query("ROLLBACK");
+      txOpen = false;
+      return { kind: "skip", reason: "skippedGeneration" };
+    }
     await client.query("COMMIT");
     txOpen = false;
     markContainerStopTainted(row.id);
@@ -538,6 +548,11 @@ async function rollOneCandidate(
   if (status.state !== "running") return { kind: "not_stale" };
   const staleCheck = computeSteadyStaleRuntime(status, deps, desired);
   if (!staleCheck.stale) return { kind: "not_stale" };
+  // Managed image changes use the same singleflight as foreground requests.
+  // Never race a failed/uncommitted image probe through the quiet-roll path.
+  if (deps.imageHandoff && desired.imageId && status.imageId && status.imageId !== desired.imageId) {
+    return { kind: "skip", reason: "skippedGeneration" };
+  }
 
   const ownerToken = mintDrainOwnerToken(row.id);
   const drainStartedAt = now();

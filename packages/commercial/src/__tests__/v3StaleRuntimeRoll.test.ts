@@ -48,6 +48,9 @@ import {
   type V3SupervisorDeps,
 } from "../agent-sandbox/index.js";
 import { SYNTHETIC_EVAL_MANIFEST_LABEL } from "../agent-sandbox/syntheticEvalOverlay.js";
+import { makeImageHandoff, matchesImageReceipt } from "../agent-sandbox/v3ImageHandoff.js";
+import { makeUidSingleflight } from "../agent-sandbox/ensureContainerSingleflight.js";
+import { registerImagePeer } from "../dispatch/imageHandoffGate.js";
 import { hydrateDurableRetiringContainers } from "../bootstrap/runtimeSupervisorBootstrap.js";
 import { RUNTIME_CHANNEL_LABEL_KEY } from "../compute-pool/containerService.js";
 import { resetPool, setPoolOverride } from "../db/index.js";
@@ -224,12 +227,16 @@ class StaleRollFakePool {
       return { rowCount: 1, rows: [{ v5_migrated_at: null, v5_migration_status: null }] };
     }
     if (/FROM deploy_state/i.test(trimmed)) {
+      if (trimmed.includes("active_release=")) {
+        if (params?.[1] !== "/live" || this.deployState?.phase !== "stable") return { rowCount: 0, rows: [] };
+        return { rowCount: 1, rows: [{ version: this.deployState.lock_version, busy: this.hasInFlightTurn(Number(params?.[0])) }] };
+      }
       if (/FOR SHARE/i.test(trimmed)) {
         this.sawDeployStateForShare = true;
         this.onBeforeCommit?.();
       }
       if (!this.deployState) return { rowCount: 0, rows: [] };
-      return { rowCount: 1, rows: [{ ...this.deployState }] };
+      return { rowCount: 1, rows: [{ ...this.deployState, active_release: "/live" }] };
     }
     // hydrateDurableRetiringContainers
     if (
@@ -635,7 +642,8 @@ function makeMultiDocker(
         Config: { Labels: { "oc.runtime.features": "file-proxy-v1 v3-sink" } },
       }),
     }),
-    createContainer: async () => {
+    createContainer: async (options: { Image: string }) => {
+      eventLog?.push("create:" + options.Image);
       const newId = makeDockerId(900 + provisionedIds.length + 1);
       provisionedIds.push(newId);
       specs[newId] = {
@@ -659,6 +667,7 @@ function makeMultiDocker(
         .map(([id, spec]) => ({
           Id: id,
           Created: nowSec - (spec.createdSecAgo ?? 7_200),
+          ImageID: spec.imageId ?? DESIRED_IMAGE_ID,
           Labels: {
             "com.openclaude.v3.managed": "1",
             [RUNTIME_CHANNEL_LABEL_KEY]: "v5",
@@ -999,6 +1008,91 @@ describe("OCV5-944 stale-runtime idle rolling upgrade", () => {
     assert.equal(DEFAULT_STALE_RUNTIME_QUIET_MIN, 5);
     assert.equal(DRAIN_COMMIT_BUDGET_MS, 8_000);
     assert.equal(DRAIN_FENCE_TTL_MS, 10_000);
+  });
+
+  test("image handoff: uncommitted, busy and racing requests keep old writer; next boundary rolls once under PG lock", async () => {
+    const root = mkdtempSync(join(tmpdir(), "image-switch-"));
+    const rev = "fe0022334455";
+    const bundle = join(root, "bundles", rev);
+    mkdirSync(bundle, { recursive: true });
+    symlinkSync("bundles/" + rev, join(root, "current"));
+    const cid = makeDockerId(9_000_001_311);
+    const pool = new StaleRollFakePool();
+    const row = pool.seedContainer({ id: 9_000_001_311, userId: 91311, hostUuid: TEST_HOST_UUID,
+      dockerId: cid, createdMinAgo: 1, lastWsMinAgo: 0 });
+    const rig = makeMultiDocker({ [cid]: {
+      imageId: "sha256:" + "2".repeat(64),
+      labels: { "com.openclaude.v3.uid": "91311" },
+    } }, pool.eventLog);
+    const gateway = await createRealContainerGatewayHarness();
+    const deps: V3SupervisorDeps = {
+      docker: rig.docker, pool: pool as unknown as Pool, image: TEST_IMAGE, selfHostId: TEST_HOST_UUID,
+      runtimeTuple: desiredTuple({ bundlePath: bundle, bundleResolvedPath: bundle, bundleRev: rev,
+        platformRoot: root, runtimeSymlinkMount: false }),
+      adminRuntimeRecycleDrain: gateway.drainAdapter,
+    };
+    const receipt = { version: 1, imageReady: true, image: DESIRED_IMAGE_ID, release: DESIRED_RELEASE_NAME,
+      boot: DESIRED_BOOT_HASH, bundle: rev, abi: "a".repeat(64), sha256: "b".repeat(64) };
+    let pointer = "{}";
+    const run = makeUidSingleflight(makeV3EnsureRunning(deps, {
+      probeHealthz: async () => true, probeWsUpgrade: async () => true, runtimeChannelForTest: "v5",
+    }));
+    deps.imageHandoff = makeImageHandoff(deps, "/live", run, async () => pointer);
+    const held: string[] = [];
+    let joined: ReturnType<typeof run> | undefined;
+    let canPark = true;
+    const unregister = registerImagePeer(9_000_001_311, {
+      idle: () => canPark, hold: () => held.push("hold"), release: () => held.push("release"),
+      replace: () => { held.push("replace"); joined = run(91311n); },
+    });
+    try {
+      assert.equal((await run(91311n)).containerId, 9_000_001_311);
+      for (const change of [{ imageReady: false }, { disabled: true }, { image: "sha256:" + "3".repeat(64) },
+        { release: OLD_RELEASE_NAME }, { boot: "ab" }, { bundle: "eeeadabbccdd" }, { version: 2 }]) {
+        assert.equal(matchesImageReceipt(deps, JSON.stringify({ ...receipt, ...change })), false);
+      }
+      pointer = JSON.stringify(receipt);
+      assert.ok(matchesImageReceipt(deps, pointer));
+      pool.seedTurn({ agent_container_id: 9_000_001_311, status: "accepted", at: minutesAgo(1) });
+      await deps.imageHandoff.discover(1);
+      assert.equal((await run(91311n)).containerId, 9_000_001_311);
+      assert.equal(held.length, 0);
+      pool.turns[0]!.status = "terminal";
+      pool.deployState!.phase = "canary";
+      assert.equal((await run(91311n)).containerId, 9_000_001_311);
+      pool.deployState!.phase = "stable";
+      canPark = false;
+      assert.equal((await run(91311n)).containerId, 9_000_001_311);
+      canPark = true;
+      gateway.setActiveTurns(1);
+      assert.equal((await run(91311n)).containerId, 9_000_001_311);
+      assert.deepEqual(held, ["hold", "release"]);
+      assert.equal(rig.stopped.length, 0);
+      gateway.setActiveTurns(0);
+      pool.onBeforeCommit = () => { pointer = '{"disabled":true}'; };
+      assert.equal((await run(91311n)).containerId, row.id);
+      assert.equal(row.update_required, false);
+      assert.equal(gateway.getRetireCount(), 0);
+      assert.equal(rig.stopped.length, 0);
+      assert.deepEqual(held, ["hold", "release", "hold", "release"]);
+      pool.onBeforeCommit = undefined;
+      gateway.advanceClock(DRAIN_FENCE_TTL_MS + 1);
+      pointer = JSON.stringify(receipt);
+      await deps.imageHandoff.discover(1);
+      assert.ok(joined);
+      const fresh = await joined;
+      assert.notEqual(fresh.containerId, 9_000_001_311);
+      assert.deepEqual(held, ["hold", "release", "hold", "release", "hold", "replace"]);
+      assert.equal(pool.sawDeployStateForShare, true);
+      assert.deepEqual(rig.removeForceFlags, [{ id: cid, force: false }]);
+      assert.equal(rig.provisionedIds.length, 1);
+      assert.equal(row.state, "vanished");
+      assert.ok(pool.eventLog.indexOf("create:" + DESIRED_IMAGE_ID) > pool.eventLog.indexOf("docker-remove:" + cid));
+      assert.equal(pool.rows.filter(r => r.state === "active").length, 1);
+    } finally {
+      unregister?.();
+      rmSync(root, { recursive: true, force: true });
+    }
   });
 
   test("u4 完整闭环:WS 保活在线时,在飞或刚结束 <5min 不动;满 5min 经 prepare -> update_required=true -> retire -> stop 安全回收", async () => {

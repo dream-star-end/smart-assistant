@@ -497,6 +497,7 @@ export function createCommercialUserChatBridge(deps: {
       modelCatalogCache: deps.modelCatalogCache,
     }),
     containerLinkEnabled: deps.containerLinkOn,
+    imageHandoffEnabled: isSelfhostV5 && !!deps.v3Deps?.imageHandoff,
     containerLinkToolBrokerEnabled: isSelfhostV5,
     resolveContainerLinkEndpoint: async (uid, cid) => {
       const ep = await resolveContainerLinkEndpoint(getPool(), deps.runtimeChannel, uid, cid);

@@ -387,6 +387,7 @@ export interface BridgePlatformAdapters {
 }
 
 export interface StartBridgeParams {
+  reattachBrowser?: import("./imagePeer.js").ReattachBrowser;
   userWs: WebSocket;
   uid: bigint;
   endpoint: BridgeEndpointInfo;
@@ -464,6 +465,9 @@ export interface BridgeSharedState {
 }
 
 export interface BridgeConnectionCtx {
+  unregisterImagePeer?: () => void;
+  transferringBrowser?: boolean;
+  imageHello?: Map<string, { peerId: string; agentId: string; lastFrameSeq: number }>;
   readonly shared: BridgeSharedState;
   readonly userWs: WebSocket;
   readonly uid: bigint;

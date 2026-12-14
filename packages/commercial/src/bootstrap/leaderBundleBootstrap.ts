@@ -145,22 +145,24 @@ function registerContainerSweepAndGcMembers(
     env !== process.env
       ? env.OC_IDLE_SWEEP_DISABLED !== "1"
       : configRegistry.get<boolean>("idle_sweep_enabled");
-  if (idleSweepEnabled) {
+  if (idleSweepEnabled || v3Deps.imageHandoff) {
+    const name = idleSweepEnabled ? "idleSweep" : "imageHandoff";
     leaderBundle.add({
-      name: "idleSweep",
+      name,
       domain: "shared",
       start: () => {
         const log = rootLogger.child({ subsys: "v3/idleSweep" });
         const h = trackScheduler(
-          "idleSweep",
+          name,
           "shared",
           startIdleSweepScheduler(v3Deps, {
+            imageHandoffOnly: !idleSweepEnabled,
             logger: log,
             runOnStart: false,
             batchLimit: INITIAL_SWEEP_BATCH_LIMIT,
           }),
         );
-        log.info("scheduler started", { tickSec: 60, idleCutoffMin: 30, batchLimit: INITIAL_SWEEP_BATCH_LIMIT });
+        log.info("scheduler started", { name, tickSec: 60, idleCutoffMin: idleSweepEnabled ? 30 : null, batchLimit: INITIAL_SWEEP_BATCH_LIMIT });
         return { stop: () => h.stop() };
       },
     });

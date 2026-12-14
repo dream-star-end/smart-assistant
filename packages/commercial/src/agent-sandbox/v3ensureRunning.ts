@@ -881,6 +881,7 @@ export function makeV3EnsureRunning(
       }
     }
     let recycleStaleImage = runtimeStale.stale;
+    let handoffDeps: V3SupervisorDeps | undefined;
     if (runtimeStale.stale && applyV5StalePolicy) {
       const force = options.forceStaleImageRecycle
         ?? process.env.OC_V5_FORCE_STALE_IMAGE_RECYCLE === "1";
@@ -896,6 +897,21 @@ export function makeV3EnsureRunning(
             RETRY_AFTER_PROVISIONING_SEC,
             "synthetic_eval_recycle_blocked",
           );
+        }
+      } else if (status && deps.imageHandoff && desiredRuntime.imageId && status.imageId
+        && status.imageId !== desiredRuntime.imageId) {
+        // Never fall through to the old one-phase stop, even on probe failure.
+        recycleStaleImage = false;
+        const pinned = { ...deps, image: desiredRuntime.imageId, runtimeTuple: { ...deps.runtimeTuple } };
+        try {
+          if (await deps.imageHandoff.retire(status) === "removed") {
+            healthzSelfHeal.clearContainer(status.containerId);
+            status = null;
+            handoffDeps = pinned;
+          }
+        } catch (err) {
+          console.warn("[v3ensureRunning] image handoff fenced", { uid, error: (err as Error).message });
+          throw new ContainerUnreadyError(RETRY_AFTER_PROVISIONING_SEC, "starting");
         }
       } else if (!force && status) {
         recycleStaleImage = await resolveNonForcedStaleDrain(
@@ -1011,7 +1027,7 @@ export function makeV3EnsureRunning(
     let provisioned: Awaited<ReturnType<typeof provisionV3Container>>;
     try {
       provisioned = await provisionV3Container(
-        deps,
+        handoffDeps ?? deps,
         uid,
         placement?.hostId,
         placement?.boundIp,
@@ -1196,6 +1212,11 @@ export function makeV3EnsureRunning(
       throw new ContainerUnreadyError(RETRY_AFTER_PROVISIONING_SEC, "starting");
     }
     healthzSelfHeal.recordHealthy(provisioned.containerId, provisioned.dockerContainerId, clock());
+    if (handoffDeps) {
+      console.info("[v3ensureRunning] image handoff ready", {
+        uid, containerId: provisioned.containerId, image: handoffDeps.image,
+      });
+    }
 
     // 跨 host 容器:为 bridge hydrate 一份 NodeAgentTarget(同 running 路径)。
     const tunnel = await buildBridgeTunnelIfRemote(

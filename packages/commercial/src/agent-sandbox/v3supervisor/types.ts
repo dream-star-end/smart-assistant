@@ -154,6 +154,13 @@ export interface V3SupervisorDeps {
   protectLocalAdminChat?: boolean;
   /** Verified selfhost only; never inherited by remote or synthetic containers. */
   localTurnRollout?: boolean;
+  enableImageHandoff?: boolean;
+  /** Installed only for verified personal V5. Never use the legacy
+   * foreground destructive recycle on a managed image transition. */
+  imageHandoff?: {
+    retire(status: V3ContainerStatus): Promise<"defer" | "removed">;
+    discover(limit: number): Promise<number>;
+  };
   /** Personal test-only fresh container lane; omitted entirely while OFF. */
   cc5?: RemoteLaneRuntimePort;
   docker: Docker;
