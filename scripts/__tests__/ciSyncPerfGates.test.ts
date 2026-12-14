@@ -73,7 +73,15 @@ test("2. v5-ci.yml ci-queue-sentinel waits for changes so first-wave suite requi
   for (const firstWave of ["suite", "web-react-parts", "web-react", "gateway-parts", "v5-ops-parts", "v5-ops", "commercial-unit"]) {
     assert.ok(!needsOf(firstWave).includes("ci-queue-sentinel"), `${firstWave} must NOT wait on ci-queue-sentinel`);
   }
-  for (const secondWave of ["protocol", "client-core", "channels", "web-react-browser", "node-agent-go", "integ-budget", "commercial-integ"]) {
+  // Only the metadata reader can overlap the sentinel. Real service jobs
+  // remain behind BOTH checks regardless of which one finishes first.
+  assert.deepEqual(needsOf("integ-budget"), ["same-tree", "changes"]);
+  assert.deepEqual(needsOf("commercial-integ"), ["same-tree", "changes", "ci-queue-sentinel", "integ-budget"]);
+  const budget = wf.jobs["integ-budget"]!;
+  assert.ok(!("services" in budget));
+  const scripts = budget.steps!.map(s => s.run).filter(Boolean);
+  assert.deepEqual(scripts, ["node --experimental-strip-types .github/scripts/integ-shard-budget.ts check-workflow .github/workflows/v5-ci.yml .github/integ-tiers"]);
+  for (const secondWave of ["protocol", "client-core", "channels", "web-react-browser", "node-agent-go", "commercial-integ"]) {
     assert.ok(needsOf(secondWave).includes("ci-queue-sentinel"), `${secondWave} MUST wait on ci-queue-sentinel`);
   }
 });
@@ -834,4 +842,55 @@ test("browser: original check refuses missing, duplicated, stale and unsuccessfu
   }
   assert.ok(!accept({ THIRD: ok.SECOND }));
   assert.ok(!accept({ SECOND: "2:" + "b".repeat(40) }));
+});
+
+test("CI metadata: sparse inputs and real classifier, fetch diagnostics unless definitively green", (t) => {
+  const { jobs } = parseYaml(readFileSync(V5_CI_YML, "utf8"));
+  const classify = jobs["ci-classify"];
+  const budget = jobs["integ-budget"];
+  assert.equal(budget.steps[0].with["sparse-checkout"].trim(), ".github/scripts\n.github/workflows\n.github/integ-tiers");
+  assert.equal(budget.steps[1].with["node-version"], "22.x");
+  assert.equal(classify.steps[0].with["sparse-checkout"], ".github/scripts");
+  assert.ok(classify.needs.includes("integ-budget"));
+  const dir = mkdtempSync(join(tmpdir(), "ci-classify-workflow-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const cli = ".github/scripts/ci-classify.mjs";
+  writeRel(dir, cli, readFileSync(join(ROOT, cli), "utf8"));
+  // Supply only transport; run the actual bash step, jq decision and classifier.
+  writeRel(dir, "gh", [
+    "#!/bin/sh",
+    'case "$1 $2" in',
+    '  "api "*) printf "%s" "$JOBS" ;;',
+    '  "run download") echo download >> calls ;;',
+    '  "run view") echo view >> calls ;;',
+    "  *) exit 9 ;;",
+    "esac",
+  ].join("\n"));
+  chmodSync(join(dir, "gh"), 0o755);
+  const body = classify.steps.find((s: { name: string }) => s.name === "Classify this run").run
+    .replaceAll("/tmp/ci-classify", "./evidence")
+    .replace(/\$\{\{\s*github\.[\w_]+\s*\}\}/g, "1");
+  const self = { name: "ci-classify", status: "in_progress", conclusion: null };
+  const job = { name: "gateway (1/5)", status: "completed", conclusion: "success" };
+  function run(rows: object[], download: boolean, count = rows.length) {
+    writeRel(dir, "calls", "");
+    const r = spawnSync("bash", ["-ec", body], {
+      cwd: dir, encoding: "utf8",
+      env: { PATH: dir + ":" + process.env.PATH, GH_REPO: "test/ci", GITHUB_STEP_SUMMARY: "summary",
+        JOBS: JSON.stringify({ total_count: count, jobs: rows }) },
+    });
+    assert.equal(r.status, 0, r.stderr);
+    assert.equal(readFileSync(join(dir, "calls"), "utf8"), download ? "download\nview\n" : "");
+    const result = JSON.parse(readFileSync(join(dir, "ci-classification.json"), "utf8"));
+    assert.equal(result.jobs.length, rows.filter(row => row !== self).length);
+    return result.class;
+  }
+  assert.equal(run([self, job, { ...job, name: "same-tree-evidence", conclusion: "skipped" }], false), "passed");
+  assert.equal(run([self, { ...job, conclusion: "failure" }], true), "failed");
+  assert.equal(run([self, { ...job, conclusion: "timed_out" }], true), "failed");
+  for (const conclusion of ["cancelled", "unknown", null]) run([self, { ...job, conclusion }], true);
+  run([self, { ...job, status: "in_progress" }], true);
+  run([self, job], true, 101);
+  run([self], true);
+  run([job], true);
 });

@@ -6,7 +6,9 @@ Workflow:`.github/workflows/v5-ci.yml`
 第一梯队立即入队:产生 7 个 required check 的测试任务(`lint` / `typecheck` / `gateway` / `storage` /
 `web-react` / `commercial-unit (known-failures diff gate)` / `v5-ops`)和秒级调度闸 `ci-queue-sentinel`。
 第二梯队(`protocol`、`client-core`、`channels`、`web-react-browser`、`node-agent-go`、`commercial-integ`)
-等调度闸结束后再抢 runner。第一梯队最多 19 个测试任务，避免非必需任务先占满 20 台 runner。
+等调度闸结束后再抢 runner。集成预算检查只读清单与工作流，不安装依赖或启动数据库，
+因此与调度闸并行；真正的集成分片仍须等调度闸和预算检查均通过。预算检查和集成分片
+使用相同的路径条件：只有明确不受影响才裁剪，路径判定失败或输出缺失时仍运行。
 调度不替代测试，仍由各 job 的 `if` 判定是否执行。互相独立的 npm 和系统依赖并行安装，
 任一失败即阻断后续测试。Gateway 在仅复制源码和历史的临时目录安装一次依赖，再用 UID/GID 1000 测试。
 Gateway 与 commercial-unit 分别用 5、4 台独立 runner，按文件路径 C 序交替分配，
@@ -42,9 +44,9 @@ containers 配置照抄 v3,端口/凭证/健康检查完全一致。
 | v5-ops-parts | `npm run test:v5:ops`（本地默认全量，CI 传 `V5_OPS_SHARD=1/2` 或 `2/2`，独立 PG 和 root runner） | 发布/回滚脚本的安全契约(真 psql 持久化);迁移编号门规则 + **对真实仓库状态的断言**(不重号、缺口必须声明 `-- order-dependency:`、新迁移登记进 `requiredMigrations`,规则同 `npm run lint:migration-order`) | 20 min |
 | commercial-unit-result | 检查 `commercial-unit` 矩阵结果 | 保留原 commercial-unit (known-failures diff gate) 检查名 | 2 min |
 | commercial-unit | `npm run test:commercial:unit:gate` | 四片各自使用 PG、Redis 和零基线 diff 门，COMMERCIAL_UNIT_SHARD=K/4 | 30 min |
-| integ-budget | `npx tsx .github/scripts/integ-shard-budget.ts check-workflow` | 分片 job 上限等于清单 max-minutes；file/mutex 超时不在 workflow 里再写一套 | 10 min |
+| integ-budget | `node --experimental-strip-types .github/scripts/integ-shard-budget.ts check-workflow` | 分片 job 上限等于清单 max-minutes；file/mutex 超时不在 workflow 里再写一套 | 10 min |
 | commercial-integ | `npm run test:ccb:box-context`(CCB 无损上下文/媒体保留/转录完整性,bun) + `bash .github/scripts/commercial-integ-gate.sh <shard>` | 真 PG 语义:能注册/能收验证信/能登录/refresh 家族被盗整族吊销/下单加积分/同一 request_id 只扣一次钱/会话 tape 落库读回/新表有保留策略 | 见各片 max-minutes |
-| ci-classify | observe-only `node .github/scripts/ci-classify.mjs` | 本 attempt 的 passed / infra-error / failed 分类 + 失败签名;不进 required checks,不改变发布判定 | 10 min |
+| ci-classify | observe-only `node .github/scripts/ci-classify.mjs` | 本 attempt 的 passed / infra-error / failed 分类 + 失败签名；仅作业列表完整且其余作业均成功或跳过时省去失败材料下载，分类和上传始终保留；不改变发布判定 | 10 min |
 
 一把梭:`npm run check:v5`。**它与 CI 的 job 命令并集必须逐条相等**,由 `npm run
 check:ci-parity`(挂在 typecheck job 里)机器核对 —— 任一方向差集非空即红。

@@ -437,6 +437,31 @@ test('v5-ci.yml workflow-level resilience: changes failure, missing outputs, and
     )
   }
 
+  // A queued sentinel must not serialize the metadata-only budget job, but
+  // service jobs still need a successful budget AND a successful sentinel.
+  const integrationCases: Array<[{ result: string; outputs: Record<string, string> }, boolean]> = [
+    [{ result: 'success', outputs: { commercial_integ: 'false' } }, false],
+    [{ result: 'success', outputs: { commercial_integ: 'true' } }, true],
+    [{ result: 'success', outputs: {} }, true],
+    [{ result: 'failure', outputs: { commercial_integ: 'false' } }, true],
+  ]
+  for (const [changes, eligible] of integrationCases) {
+    const upstream = { 'same-tree': { result: 'skipped' }, changes }
+    const run = (key: string, needs: Record<string, { result: string; outputs?: Record<string, string> }>, cancelled = false) =>
+      evalGhaExpr(jobs[key]?.if, { scope: 'job', eventName: 'pull_request', jobNeeds: needsOf(key), needs, cancelled })
+    assert.equal(run('integ-budget', upstream), eligible)
+    const statuses = ['success', 'failure', 'cancelled', 'skipped', '']
+    for (const sentinel of statuses) for (const budget of statuses) {
+      const needs = { ...upstream, 'ci-queue-sentinel': { result: sentinel }, 'integ-budget': { result: budget } }
+      assert.equal(run('commercial-integ', needs), eligible && budget === 'success' && sentinel === 'success')
+    }
+    for (const key of ['integ-budget', 'commercial-integ']) {
+      const allowed = { ...upstream, 'ci-queue-sentinel': { result: 'success' }, 'integ-budget': { result: 'success' } }
+      assert.equal(run(key, allowed, true), false)
+      assert.equal(run(key, { ...allowed, 'same-tree': { result: 'success', outputs: { skip: 'true' } } }), false)
+    }
+  }
+
   // Scenario C: Commercial-only PR (web_react='false', incidents='true', commercial_integ='true')
   const commOnlyNeeds = {
     'same-tree': { result: 'skipped', outputs: {} },
