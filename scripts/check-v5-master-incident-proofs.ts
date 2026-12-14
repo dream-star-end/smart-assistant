@@ -224,6 +224,21 @@ export const MASTER_INCIDENT_PROOFS: readonly Proof[] = [
     ],
   },
   {
+    incident: 'INC-20261214-AGY-CONTEXT-REUSE', slug: 'inc-20261214-agy-watermark', db: false,
+    file: 'packages/gateway/src/__tests__/sessionAutoGovernance.test.ts',
+    cases: [
+      'multi-hop context watermark preserves a short follow-up but still resets an actually full window',
+    ],
+  },
+  {
+    incident: 'INC-20261214-AGY-CONTEXT-REUSE', slug: 'inc-20261214-agy-readonly', db: false,
+    file: 'packages/gateway/src/engine/__tests__/antigravityReadOnly.test.ts',
+    cases: [
+      'roundtable resume keeps the guard path stable without reusing files or concurrent leases',
+      'roundtable read-only slot never adopts existing entries and honors the sticky opt-out',
+    ],
+  },
+  {
     incident: 'INC-20261214-AUTHORITY-WRITEBACK', slug: 'inc-20261214-authority-writeback', db: false,
     file: 'packages/gateway/src/__tests__/authorityWriteback.test.ts',
     cases: [

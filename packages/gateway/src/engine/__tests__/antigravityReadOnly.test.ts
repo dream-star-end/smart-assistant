@@ -7,7 +7,7 @@
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs'
+import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
 import { chmod, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -629,6 +629,76 @@ rl.once('line', () => {
       if (oldBin === undefined) delete process.env.OC_ANTIGRAVITY_CLI_BIN
       else process.env.OC_ANTIGRAVITY_CLI_BIN = oldBin
     }
+  })
+})
+
+test('roundtable resume keeps the guard path stable without reusing files or concurrent leases', async () => {
+  await withIsolatedHome(async (dir) => {
+    const input = makePlatformInput({
+      readOnly: true, claudeCodePath: dir, sessionKey: 'agent:main:delegate:roundtable:rt-123-member-1',
+    })
+    const first = projectAntigravityPlatform(input)
+    const marker = join(first.sessionBrainDir, 'prior-turn')
+    const guardPath = first.readOnlyGuard!.guardScriptPath
+    try {
+      writeFileSync(marker, 'private')
+      const concurrent = projectAntigravityPlatform(input)
+      const peer = projectAntigravityPlatform({ ...input, sessionKey: input.sessionKey + '-peer' })
+      try {
+        assert.notEqual(concurrent.launchHome, first.launchHome)
+        assert.notEqual(peer.launchHome, first.launchHome)
+        assert.equal(existsSync(join(concurrent.sessionBrainDir, 'prior-turn')), false)
+      } finally {
+        cleanupAntigravityLaunch(concurrent)
+        cleanupAntigravityLaunch(peer)
+      }
+      assert.equal(existsSync(marker), true)
+    } finally { cleanupAntigravityLaunch(first) }
+    assert.equal(existsSync(first.launchHome), false)
+    const next = projectAntigravityPlatform({ ...input, traceId: 'b'.repeat(32) })
+    try {
+      assert.equal(next.launchHome, first.launchHome)
+      assert.match(next.launchHome, /\/readonly-turns\/ro-s-[a-f0-9]+$/)
+      assert.equal(existsSync(marker), false)
+      cleanupAntigravityLaunch(first)
+      cleanupAntigravityLaunch({ root: first.root, launchHome: first.launchHome })
+      assert.ok(next.readOnlyGuard)
+      assert.equal(next.readOnlyGuard.guardScriptPath, guardPath)
+      assert.equal(runGuardHook(next.readOnlyGuard.pythonBin, guardPath, '{"tool_name":"write_file"}').decision, 'deny')
+      assert.equal(runGuardHook(next.readOnlyGuard.pythonBin, guardPath, '{"tool_name":"read_file"}').decision, 'allow')
+      assert.equal(next.hostPathDir, null)
+      assert.ok(!next.advertisedMcpTools.includes('oc_bash'))
+    } finally { cleanupAntigravityLaunch(next) }
+    assert.equal(existsSync(next.launchHome), false)
+  })
+})
+
+test('roundtable read-only slot never adopts existing entries and honors the sticky opt-out', async () => {
+  await withIsolatedHome(async (dir) => {
+    const input = makePlatformInput({
+      readOnly: true, claudeCodePath: dir, sessionKey: 'agent:main:delegate:roundtable:rt-slot-safety',
+    })
+    const first = projectAntigravityPlatform(input)
+    const slot = first.launchHome
+    cleanupAntigravityLaunch(first)
+    const flags = join(process.env.OPENCLAUDE_HOME!, 'runtime-flags')
+    mkdirSync(flags, { recursive: true })
+    const flag = join(flags, 'antigravity-sticky-launch-home')
+    writeFileSync(flag, 'off')
+    const off = projectAntigravityPlatform(input)
+    try { assert.notEqual(off.launchHome, slot) } finally { cleanupAntigravityLaunch(off) }
+    writeFileSync(flag, 'on')
+    const outside = join(dir, 'not-owned')
+    mkdirSync(outside)
+    writeFileSync(join(outside, 'marker'), 'preserved')
+    symlinkSync(outside, slot)
+    const spill = projectAntigravityPlatform(input)
+    try {
+      assert.notEqual(spill.launchHome, slot)
+      assert.ok(spill.readOnlyGuard)
+    } finally { cleanupAntigravityLaunch(spill) }
+    assert.ok(lstatSync(slot).isSymbolicLink())
+    assert.deepEqual(readdirSync(outside), ['marker'])
   })
 })
 
