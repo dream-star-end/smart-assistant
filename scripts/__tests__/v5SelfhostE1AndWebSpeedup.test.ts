@@ -675,7 +675,8 @@ SELFHOST_EFFECTIVE_LANE=full
 v5_selfhost_enforce_forward_cutover_guards ${q(sha2)} base1 feat/v5-selfhost
 echo "CI_GREEN_3=$OC_V5_CI_GREEN_SHA"
 `,
-      {},
+      // This case requires real CI evidence. The default async lane must not mint any.
+      { OC_V5_SELFHOST_REQUIRE_CI_GREEN: '1' },
       dir,
     )
     assert.equal(r1.status, 0, r1.stdout + r1.stderr)
@@ -708,6 +709,18 @@ echo "CI_GREEN_3=$OC_V5_CI_GREEN_SHA"
     )
 
     // 2) OC_V5_EXPECTED_HEAD drift on cached second call MUST fail closed immediately!
+    const asyncGuard = runBash(
+      `${prelude}
+SELFHOST_EFFECTIVE_LANE=full
+v5_selfhost_enforce_forward_cutover_guards ${q(sha1)} base1 feat/v5-selfhost
+test -z "$OC_V5_CI_GREEN_SHA"
+`,
+      {},
+      dir,
+    )
+    assert.equal(asyncGuard.status, 0, asyncGuard.stdout + asyncGuard.stderr)
+    assert.match(asyncGuard.stdout, /dogfood-async|异步巡检/)
+
     const rDrift = runBash(
       `
 ${prelude}

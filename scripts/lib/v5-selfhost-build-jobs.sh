@@ -49,6 +49,16 @@ master_build_job_collect() { # <array index>, called only after the child has ex
   tsum_note "job.$id.rc" "$rc" 2>/dev/null || :
   tsum_note "job.$id.elapsedSec" "$elapsed" 2>/dev/null || :
   tsum_note "job.$id.log" "${MASTER_BUILD_JOB_LOGS[i]}" 2>/dev/null || :
+  # Also runs when EXIT cleanup drains this worker after D failed first.
+  # Never extract coordinates from arbitrary log output or source a result.
+  if [[ "$id" == P.bundles ]]; then
+    local result="$MASTER_GATE_TMPDIR/$id" value
+    if [[ "$rc" != 0 && -f "$result/host-import" ]] && IFS= read -r value <"$result/host-import"; then
+      SELFHOST_HOST_IMPORT="$value"
+    elif [[ "$rc" == 0 && -f "$result/host-elapsed" ]] && read -r value <"$result/host-elapsed" && [[ "$value" =~ ^[0-9]+$ ]]; then
+      tsum_note hostBundlesElapsedSec "$value" 2>/dev/null || :
+    fi
+  fi
   if [[ "$rc" != 0 ]]; then
     MASTER_BUILD_JOB_FAILED=1
     tsum_note "gateFailure.$id" "$(master_gate_first_failure "${MASTER_BUILD_JOB_LOGS[i]}" "$rc")" 2>/dev/null || :
