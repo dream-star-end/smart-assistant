@@ -689,7 +689,7 @@ body[data-shell-mode="settings"] .settings-layer {
   display: inline-flex;
   align-items: center;
   height: 26px;
-  max-width: 190px;
+  max-width: 240px;
   padding: 0 10px;
   border: 1px solid color-mix(in srgb, var(--accent) 36%, transparent);
   border-radius: 999px;
@@ -702,12 +702,31 @@ body[data-shell-mode="settings"] .settings-layer {
   text-overflow: ellipsis;
   -webkit-app-region: no-drag;
   app-region: no-drag;
+  transition: background-color 140ms ease, border-color 140ms ease, color 140ms ease;
 }
 
 .update-pill[data-severity="required"] {
   border-color: color-mix(in srgb, var(--danger) 42%, transparent);
   background: color-mix(in srgb, var(--danger) 12%, transparent);
   color: var(--danger);
+}
+
+.update-pill[data-state="downloading"],
+.update-pill[data-state="verifying"],
+.update-pill[data-state="installing"] {
+  border-color: color-mix(in srgb, var(--accent) 42%, transparent);
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+.update-pill[data-state="ready"] {
+  border-color: color-mix(in srgb, var(--success) 48%, transparent);
+  background: color-mix(in srgb, var(--success) 14%, transparent);
+  color: var(--success);
+}
+
+.update-pill[data-state="ready"]:hover {
+  background: color-mix(in srgb, var(--success) 20%, transparent);
 }
 
 .settings-button {
@@ -965,10 +984,106 @@ body[data-shell-mode="settings"] .settings-layer {
   background: var(--accent-hover);
 }
 
+.secondary-button:disabled,
+.primary-small-button:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+
 .button-row {
   display: flex;
   flex-wrap: wrap;
   gap: 8px;
+}
+
+.section-head-badges {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex: 0 0 auto;
+}
+
+.verify-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+  border: 1px solid var(--border);
+  background: var(--surface-subtle);
+  color: var(--text-muted);
+}
+
+.verify-badge[data-tone="verified"] {
+  border-color: color-mix(in srgb, var(--success) 40%, transparent);
+  background: color-mix(in srgb, var(--success) 13%, transparent);
+  color: var(--success);
+}
+
+.verify-badge[data-tone="unverified"] {
+  border-color: var(--border-strong);
+  background: var(--surface-subtle);
+  color: var(--text-muted);
+}
+
+.section-hint[data-tone="error"] {
+  color: var(--danger);
+}
+
+.update-progress-card {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 0 0 10px;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--surface-subtle);
+}
+
+.update-progress-track {
+  position: relative;
+  width: 100%;
+  height: 6px;
+  overflow: hidden;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--text) 10%, transparent);
+}
+
+.update-progress-fill {
+  width: 0%;
+  height: 100%;
+  border-radius: 999px;
+  background: var(--accent);
+  transition: width 160ms ease-out, background-color 160ms ease;
+}
+
+.update-progress-track[data-state="ready"] .update-progress-fill {
+  width: 100%;
+  background: var(--success);
+}
+
+.update-progress-track[data-indeterminate="true"] .update-progress-fill {
+  width: 36%;
+  animation: update-progress-sweep 1.25s cubic-bezier(0.35, 0, 0.25, 1) infinite;
+}
+
+.update-progress-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 11px;
+  color: var(--text-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.update-install-hint {
+  margin: 8px 0 0;
+  font-size: 11.5px;
+  line-height: 1.45;
+  color: var(--text-muted);
 }
 
 .toggle-row {
@@ -1059,6 +1174,15 @@ body[data-shell-mode="settings"] .settings-layer {
   }
   to {
     opacity: 1;
+  }
+}
+
+@keyframes update-progress-sweep {
+  from {
+    transform: translateX(-110%);
+  }
+  to {
+    transform: translateX(300%);
   }
 }
 
@@ -1203,7 +1327,8 @@ body[data-shell-mode="settings"] .settings-layer {
 
   .status-dot,
   .badge,
-  .loading-track span {
+  .loading-track span,
+  .update-progress-fill {
     background: Highlight;
   }
 

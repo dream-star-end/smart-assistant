@@ -1,11 +1,317 @@
 import { attachWcoGeometryListeners, isPositiveTitlebarGeometry } from './wco-geometry.mjs'
 
-const fixtureName = document.documentElement.dataset.auroraFixture
+const UPDATE_DOWNLOAD_STATUSES = new Set([
+  'idle',
+  'downloading',
+  'verifying',
+  'ready',
+  'installing',
+  'error',
+])
 
-if (fixtureName === 'smoke-product') {
-  initializeSmokeProduct()
-} else {
-  initializeShell()
+const UPDATE_ERROR_MESSAGES = {
+  SHA256_MISMATCH: '安装包 SHA-256 安全校验失败，文件可能已损坏，请重试下载或使用浏览器下载。',
+  INSECURE_URL: '下载链接安全校验未通过（仅允许 HTTPS），请重试或使用浏览器下载。',
+  INSECURE_REDIRECT: '下载重定向链接安全校验未通过（仅允许 HTTPS），请重试或使用浏览器下载。',
+  TOO_MANY_REDIRECTS: '下载重定向次数过多，请重试或使用浏览器下载。',
+  STALL_TIMEOUT: '下载网络连接超时，请检查网络后重试。',
+  TIMEOUT: '下载网络连接超时，请检查网络后重试。',
+  NO_DOWNLOAD_URL: '未找到当前平台的有效安装包下载地址。',
+  INVALID_FILENAME: '安装包文件名未通过安全校验，已停止下载。',
+  FILE_MISSING: '本地安装包文件不存在或已被移除，请重新下载。',
+  CANCELLED: '已取消更新下载。',
+  DOWNLOAD_ABORTED: '已取消更新下载。',
+}
+
+export function formatVersionTag(version) {
+  if (typeof version !== 'string') return ''
+  const trimmed = version.trim().replace(/^v/i, '')
+  return trimmed ? `v${trimmed}` : ''
+}
+
+export function formatBytesToMb(bytes) {
+  if (typeof bytes !== 'number' || !Number.isFinite(bytes) || bytes < 0) return '0.0 MB'
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`
+}
+
+export function formatSpeed(bytesPerSecond) {
+  if (typeof bytesPerSecond !== 'number' || !Number.isFinite(bytesPerSecond) || bytesPerSecond <= 0) {
+    return ''
+  }
+  if (bytesPerSecond >= 1024 * 1024) {
+    return `${(bytesPerSecond / (1024 * 1024)).toFixed(1)} MB/s`
+  }
+  if (bytesPerSecond >= 1024) {
+    return `${Math.round(bytesPerSecond / 1024)} KB/s`
+  }
+  return `${Math.round(bytesPerSecond)} B/s`
+}
+
+export function normalizeUpdateDownloadState(value) {
+  const raw = value && typeof value === 'object' ? value : {}
+  const status = UPDATE_DOWNLOAD_STATUSES.has(raw.status) ? raw.status : 'idle'
+  const downloadedBytes =
+    typeof raw.downloadedBytes === 'number' &&
+    Number.isFinite(raw.downloadedBytes) &&
+    raw.downloadedBytes >= 0
+      ? raw.downloadedBytes
+      : 0
+  const totalBytes =
+    typeof raw.totalBytes === 'number' && Number.isFinite(raw.totalBytes) && raw.totalBytes > 0
+      ? raw.totalBytes
+      : null
+  const percent =
+    typeof raw.percent === 'number' && Number.isFinite(raw.percent)
+      ? Math.max(0, Math.min(100, Math.round(raw.percent)))
+      : null
+  const bytesPerSecond =
+    typeof raw.bytesPerSecond === 'number' &&
+    Number.isFinite(raw.bytesPerSecond) &&
+    raw.bytesPerSecond >= 0
+      ? raw.bytesPerSecond
+      : null
+
+  return {
+    status,
+    targetVersion: typeof raw.targetVersion === 'string' && raw.targetVersion ? raw.targetVersion : null,
+    fileName: typeof raw.fileName === 'string' && raw.fileName ? raw.fileName : null,
+    downloadedBytes,
+    totalBytes,
+    percent,
+    bytesPerSecond,
+    filePath: typeof raw.filePath === 'string' && raw.filePath ? raw.filePath : null,
+    expectedSha256:
+      typeof raw.expectedSha256 === 'string' && raw.expectedSha256 ? raw.expectedSha256 : null,
+    actualSha256: typeof raw.actualSha256 === 'string' && raw.actualSha256 ? raw.actualSha256 : null,
+    verified: raw.verified === true,
+    error: typeof raw.error === 'string' && raw.error ? raw.error : null,
+    errorCode: typeof raw.errorCode === 'string' && raw.errorCode ? raw.errorCode : null,
+    platformAction:
+      raw.platformAction === 'install-and-relaunch' ? 'install-and-relaunch' : 'open-installer',
+  }
+}
+
+export function formatUpdateDownloadError(dl) {
+  const code = typeof dl?.errorCode === 'string' ? dl.errorCode : ''
+  if (code && UPDATE_ERROR_MESSAGES[code]) {
+    return UPDATE_ERROR_MESSAGES[code]
+  }
+  const err = typeof dl?.error === 'string' ? dl.error.trim() : ''
+  if (code === 'INSTALL_FAILED' || code === 'OPEN_FAILED') {
+    return err ? `启动安装程序失败：${err}` : '启动安装程序失败，请尝试打开所在文件夹手动安装。'
+  }
+  if (err) {
+    if (err === 'no-download-url') return UPDATE_ERROR_MESSAGES.NO_DOWNLOAD_URL
+    return err.startsWith('更新') || err.startsWith('下载') || err.startsWith('安装')
+      ? err
+      : `更新下载失败：${err}`
+  }
+  return '更新下载失败，请重试或使用浏览器下载。'
+}
+
+export function computeUpdateUiModel({
+  appVersion = '0.5.0',
+  update = null,
+  updateDownload = null,
+  isChecking = false,
+} = {}) {
+  const dl = normalizeUpdateDownloadState(updateDownload)
+  const upd = update && typeof update === 'object' ? update : null
+  const verTag = formatVersionTag(dl.targetVersion || upd?.latestVersion)
+  const hasBrowserUrl = Boolean(upd && (upd.downloadUrl || upd.releasePageUrl))
+  const hasDirectDownloadUrl = Boolean(upd?.updateAvailable && upd.downloadUrl)
+  const severity = upd?.required ? 'required' : 'recommended'
+
+  let pill = { visible: false, state: 'idle', severity, label: '' }
+  if (dl.status === 'downloading') {
+    pill = {
+      visible: true,
+      state: 'downloading',
+      severity,
+      label: dl.percent != null ? `正在下载 ${dl.percent}%` : '正在下载更新…',
+    }
+  } else if (dl.status === 'verifying') {
+    pill = { visible: true, state: 'verifying', severity, label: '正在校验更新…' }
+  } else if (dl.status === 'ready') {
+    pill = {
+      visible: true,
+      state: 'ready',
+      severity,
+      label: verTag ? `${verTag} 已就绪 · 点击安装` : '更新已就绪 · 点击安装',
+    }
+  } else if (dl.status === 'installing') {
+    pill = { visible: true, state: 'installing', severity, label: '正在安装更新…' }
+  } else if (upd && upd.updateAvailable === true) {
+    const labelPrefix = upd.required ? '需升级' : '发现新版本'
+    pill = {
+      visible: true,
+      state: upd.required ? 'required' : 'available',
+      severity,
+      label: verTag ? `${labelPrefix} ${verTag}` : labelPrefix,
+    }
+  }
+
+  let progress = {
+    visible: false,
+    indeterminate: false,
+    percent: 0,
+    state: 'downloading',
+    bytesText: '',
+    speedText: '',
+  }
+  if (dl.status === 'downloading') {
+    const speed = formatSpeed(dl.bytesPerSecond)
+    const bytesText =
+      dl.totalBytes != null
+        ? `${formatBytesToMb(dl.downloadedBytes)} / ${formatBytesToMb(dl.totalBytes)}`
+        : `已下载 ${formatBytesToMb(dl.downloadedBytes)}`
+    const speedText =
+      dl.percent != null
+        ? speed
+          ? `${dl.percent}% · ${speed}`
+          : `${dl.percent}%`
+        : speed
+    progress = {
+      visible: true,
+      indeterminate: dl.percent == null,
+      percent: dl.percent ?? 0,
+      state: 'downloading',
+      bytesText,
+      speedText,
+    }
+  } else if (dl.status === 'verifying') {
+    progress = {
+      visible: true,
+      indeterminate: false,
+      percent: 100,
+      state: 'verifying',
+      bytesText:
+        dl.totalBytes != null
+          ? `${formatBytesToMb(dl.downloadedBytes)} / ${formatBytesToMb(dl.totalBytes)}`
+          : `已下载 ${formatBytesToMb(dl.downloadedBytes)}`,
+      speedText: '正在校验 SHA-256…',
+    }
+  } else if (dl.status === 'ready') {
+    progress = {
+      visible: true,
+      indeterminate: false,
+      percent: 100,
+      state: 'ready',
+      bytesText:
+        dl.totalBytes != null
+          ? formatBytesToMb(dl.totalBytes)
+          : formatBytesToMb(dl.downloadedBytes),
+      speedText: '100% · 下载完成',
+    }
+  }
+
+  const verifyBadge =
+    dl.status === 'ready'
+      ? dl.verified
+        ? { visible: true, tone: 'verified', text: 'SHA-256 已校验' }
+        : { visible: true, tone: 'unverified', text: '已下载（未提供 SHA-256）' }
+      : { visible: false, tone: '', text: '' }
+
+  const sha =
+    dl.actualSha256 ||
+    dl.expectedSha256 ||
+    (typeof upd?.sha256 === 'string' && upd.sha256 ? upd.sha256 : '')
+  const shaText = sha ? `SHA-256: ${sha}` : ''
+
+  let statusText = '点击「检查更新」获取最新桌面端版本。'
+  let statusTone = ''
+  let checkDisabled = isChecking
+  let primary = { visible: false, disabled: false, text: '应用内下载更新', action: null }
+  let cancel = { visible: false, disabled: false, text: '取消下载' }
+  let reveal = { visible: false, disabled: false, text: '打开所在文件夹' }
+  let browserFallback = { visible: false, disabled: false, text: '浏览器下载' }
+  let installHint = ''
+
+  if (dl.status === 'downloading') {
+    statusText = verTag ? `正在应用内下载 ${verTag}…` : '正在应用内下载更新…'
+    checkDisabled = true
+    primary = { visible: true, disabled: true, text: '下载中…', action: 'download' }
+    cancel = { visible: true, disabled: false, text: '取消下载' }
+  } else if (dl.status === 'verifying') {
+    statusText = verTag ? `正在校验 ${verTag} 安装包完整性…` : '正在校验安装包完整性…'
+    checkDisabled = true
+    primary = { visible: true, disabled: true, text: '校验中…', action: 'download' }
+    cancel = { visible: true, disabled: false, text: '取消下载' }
+  } else if (dl.status === 'ready') {
+    statusText = verTag ? `${verTag} 已下载就绪，可立即升级。` : '更新安装包已就绪，可立即升级。'
+    primary = {
+      visible: true,
+      disabled: false,
+      text: dl.platformAction === 'install-and-relaunch' ? '立即安装并重启' : '打开安装包',
+      action: 'install',
+    }
+    reveal = { visible: true, disabled: false, text: '打开所在文件夹' }
+    if (dl.platformAction === 'open-installer') {
+      installHint = '打开后将 Clarvy 拖入「应用程序」并重启即可完成升级'
+    }
+  } else if (dl.status === 'installing') {
+    statusText = '正在启动安装程序…'
+    checkDisabled = true
+    primary = { visible: true, disabled: true, text: '正在启动安装程序…', action: 'install' }
+  } else if (dl.status === 'error') {
+    statusText = formatUpdateDownloadError(dl)
+    statusTone = 'error'
+    primary = { visible: true, disabled: false, text: '重试下载', action: 'download' }
+    browserFallback = { visible: hasBrowserUrl, disabled: false, text: '浏览器下载' }
+  } else {
+    if (isChecking) {
+      statusText = '正在检查更新…'
+    } else if (!upd) {
+      statusText = '点击「检查更新」获取最新桌面端版本。'
+    } else if (upd.status === 'required') {
+      statusText = upd.latestVersion
+        ? `服务端要求升级至 ${formatVersionTag(upd.latestVersion)}（当前 v${appVersion}）`
+        : '当前版本已低于最低支持版本，请尽快升级。'
+    } else if (upd.status === 'recommended') {
+      statusText = upd.latestVersion
+        ? `发现新版本 ${formatVersionTag(upd.latestVersion)}（当前 v${appVersion}）`
+        : '服务端建议升级桌面客户端。'
+    } else if (upd.status === 'up-to-date') {
+      statusText = `当前已是最新版本（v${appVersion}）。`
+    } else {
+      statusText = `检查更新失败：${upd.reason || '网络异常'}`
+      statusTone = 'error'
+    }
+
+    if (hasDirectDownloadUrl) {
+      primary = { visible: true, disabled: false, text: '应用内下载更新', action: 'download' }
+    }
+    if (upd?.updateAvailable && hasBrowserUrl) {
+      browserFallback = { visible: true, disabled: false, text: '浏览器下载' }
+    }
+  }
+
+  return {
+    pill,
+    statusText,
+    statusTone,
+    progress,
+    verifyBadge,
+    shaText,
+    buttons: {
+      checkDisabled,
+      primary,
+      cancel,
+      reveal,
+      browserFallback,
+    },
+    installHint,
+  }
+}
+
+if (typeof document !== 'undefined') {
+  const fixtureName = document.documentElement?.dataset?.auroraFixture
+
+  if (fixtureName === 'smoke-product') {
+    initializeSmokeProduct()
+  } else if (fixtureName !== 'unit-test') {
+    initializeShell()
+  }
 }
 
 function initializeSmokeProduct() {
@@ -47,7 +353,7 @@ function initializeSmokeProduct() {
   document.documentElement.dataset.smokeReady = 'true'
 }
 
-function initializeShell() {
+export function initializeShell() {
   const bridge = globalThis.auroraDesktop
   const elements = {
     commandSurface: document.querySelector('.command-surface'),
@@ -94,11 +400,22 @@ function initializeShell() {
     settingAutoLaunch: document.getElementById('setting-auto-launch'),
     settingCloseToTray: document.getElementById('setting-close-to-tray'),
     openLocalSettingsBtn: document.getElementById('open-local-settings-btn'),
+    updateSection: document.getElementById('update-section'),
     appVersionLabel: document.getElementById('app-version-label'),
+    updateVerifyBadge: document.getElementById('update-verify-badge'),
     updateStatusText: document.getElementById('update-status-text'),
+    updateProgressContainer: document.getElementById('update-progress-container'),
+    updateProgressTrack: document.getElementById('update-progress-track'),
+    updateProgressFill: document.getElementById('update-progress-fill'),
+    updateProgressBytes: document.getElementById('update-progress-bytes'),
+    updateProgressSpeed: document.getElementById('update-progress-speed'),
     updateShaText: document.getElementById('update-sha-text'),
     checkUpdateBtn: document.getElementById('check-update-btn'),
+    downloadUpdateBtn: document.getElementById('download-update-btn'),
+    cancelUpdateDownloadBtn: document.getElementById('cancel-update-download-btn'),
+    revealUpdateDownloadBtn: document.getElementById('reveal-update-download-btn'),
     openUpdateDownloadBtn: document.getElementById('open-update-download-btn'),
+    updateInstallHint: document.getElementById('update-install-hint'),
   }
 
   const initialState = {
@@ -117,9 +434,13 @@ function initializeShell() {
     profiles: [],
     settings: { autoLaunch: false, closeToTray: false, localModeEnabled: false },
     update: null,
+    updateDownload: normalizeUpdateDownloadState(null),
   }
   let state = initialState
   let previousMode = initialState.shellMode
+  let isCheckingUpdate = false
+  let scrollToUpdatePending = false
+  let pendingUpdateActionError = null
 
   function measureWcoReady(overlayIsActive) {
     if (overlayIsActive !== true) return false
@@ -224,7 +545,36 @@ function initializeShell() {
       profiles: Array.isArray(value.profiles) ? value.profiles : state.profiles,
       settings: settingsObj,
       update: value.update && typeof value.update === 'object' ? value.update : state.update,
+      updateDownload: Object.hasOwn(value, 'updateDownload')
+        ? normalizeUpdateDownloadState(value.updateDownload)
+        : state.updateDownload,
     }
+  }
+
+  async function callUpdateAction(action) {
+    const clarvyShell = globalThis.clarvyShell
+    if (typeof clarvyShell?.updateAction === 'function') {
+      return clarvyShell.updateAction({ action })
+    }
+    if (typeof bridge?.updateAction === 'function') {
+      return bridge.updateAction({ action })
+    }
+    const methodMap = {
+      check: 'check',
+      download: 'download',
+      'cancel-download': 'cancelDownload',
+      install: 'install',
+      'reveal-download': 'revealDownload',
+      'open-download': 'openDownload',
+    }
+    const method = methodMap[action]
+    if (method && typeof bridge?.update?.[method] === 'function') {
+      return bridge.update[method]()
+    }
+    if (typeof bridge?.update?.action === 'function') {
+      return bridge.update.action({ action })
+    }
+    return { ok: false, error: 'bridge-unavailable' }
   }
 
   function renderConnection() {
@@ -249,14 +599,23 @@ function initializeShell() {
   }
 
   function renderUpdateSurface() {
-    const upd = state.update
-    const showPill = Boolean(upd && upd.updateAvailable === true)
+    const effectiveDownload =
+      pendingUpdateActionError && state.updateDownload.status === 'idle'
+        ? { ...state.updateDownload, status: 'error', ...pendingUpdateActionError }
+        : state.updateDownload
+    const model = computeUpdateUiModel({
+      appVersion: state.appVersion,
+      update: state.update,
+      updateDownload: effectiveDownload,
+      isChecking: isCheckingUpdate,
+    })
+
     if (elements.updatePill) {
-      elements.updatePill.hidden = !showPill
-      if (showPill) {
-        elements.updatePill.dataset.severity = upd.required ? 'required' : 'recommended'
-        const ver = upd.latestVersion ? ` v${upd.latestVersion}` : ''
-        elements.updatePillLabel.textContent = upd.required ? `需升级${ver}` : `新版本${ver}`
+      elements.updatePill.hidden = !model.pill.visible
+      elements.updatePill.dataset.state = model.pill.state
+      elements.updatePill.dataset.severity = model.pill.severity
+      if (model.pill.visible && elements.updatePillLabel) {
+        elements.updatePillLabel.textContent = model.pill.label
       }
     }
 
@@ -264,38 +623,77 @@ function initializeShell() {
       elements.appVersionLabel.textContent = `v${state.appVersion}`
     }
 
-    if (!elements.updateStatusText || !elements.openUpdateDownloadBtn || !elements.updateShaText) {
-      return
-    }
-    if (!upd) {
-      elements.updateStatusText.textContent = '点击「检查更新」获取最新桌面端版本。'
-      elements.updateShaText.hidden = true
-      elements.openUpdateDownloadBtn.hidden = true
-      return
-    }
-    if (upd.status === 'required') {
-      elements.updateStatusText.textContent = upd.latestVersion
-        ? `服务端要求升级至 v${upd.latestVersion}（当前 v${state.appVersion}）`
-        : '当前版本已低于最低支持版本，请尽快升级。'
-    } else if (upd.status === 'recommended') {
-      elements.updateStatusText.textContent = upd.latestVersion
-        ? `发现新版本 v${upd.latestVersion}（当前 v${state.appVersion}）`
-        : '服务端建议升级桌面客户端。'
-    } else if (upd.status === 'up-to-date') {
-      elements.updateStatusText.textContent = `当前已是最新版本（v${state.appVersion}）。`
-    } else {
-      elements.updateStatusText.textContent = `检查更新失败：${upd.reason || '网络异常'}`
+    if (elements.updateStatusText) {
+      elements.updateStatusText.textContent = model.statusText
+      elements.updateStatusText.dataset.tone = model.statusTone
     }
 
-    if (typeof upd.sha256 === 'string' && upd.sha256.length > 0) {
-      elements.updateShaText.hidden = false
-      elements.updateShaText.textContent = `SHA-256: ${upd.sha256}`
-    } else {
-      elements.updateShaText.hidden = true
-      elements.updateShaText.textContent = ''
+    if (elements.updateProgressContainer) {
+      elements.updateProgressContainer.hidden = !model.progress.visible
+      if (model.progress.visible) {
+        if (elements.updateProgressTrack) {
+          elements.updateProgressTrack.dataset.indeterminate = String(model.progress.indeterminate)
+          elements.updateProgressTrack.dataset.state = model.progress.state
+          elements.updateProgressTrack.setAttribute('aria-valuenow', String(model.progress.percent))
+        }
+        if (elements.updateProgressFill) {
+          elements.updateProgressFill.style.width = model.progress.indeterminate
+            ? ''
+            : `${model.progress.percent}%`
+        }
+        if (elements.updateProgressBytes) {
+          elements.updateProgressBytes.textContent = model.progress.bytesText
+        }
+        if (elements.updateProgressSpeed) {
+          elements.updateProgressSpeed.textContent = model.progress.speedText
+        }
+      }
     }
 
-    elements.openUpdateDownloadBtn.hidden = !(upd.updateAvailable && upd.downloadUrl)
+    if (elements.updateVerifyBadge) {
+      elements.updateVerifyBadge.hidden = !model.verifyBadge.visible
+      elements.updateVerifyBadge.dataset.tone = model.verifyBadge.tone
+      elements.updateVerifyBadge.textContent = model.verifyBadge.text
+    }
+
+    if (elements.updateShaText) {
+      elements.updateShaText.hidden = !model.shaText
+      elements.updateShaText.textContent = model.shaText
+    }
+
+    if (elements.checkUpdateBtn) {
+      elements.checkUpdateBtn.disabled = model.buttons.checkDisabled
+    }
+
+    if (elements.downloadUpdateBtn) {
+      elements.downloadUpdateBtn.hidden = !model.buttons.primary.visible
+      elements.downloadUpdateBtn.disabled = model.buttons.primary.disabled
+      elements.downloadUpdateBtn.textContent = model.buttons.primary.text
+      elements.downloadUpdateBtn.dataset.action = model.buttons.primary.action || ''
+    }
+
+    if (elements.cancelUpdateDownloadBtn) {
+      elements.cancelUpdateDownloadBtn.hidden = !model.buttons.cancel.visible
+      elements.cancelUpdateDownloadBtn.disabled = model.buttons.cancel.disabled
+      elements.cancelUpdateDownloadBtn.textContent = model.buttons.cancel.text
+    }
+
+    if (elements.revealUpdateDownloadBtn) {
+      elements.revealUpdateDownloadBtn.hidden = !model.buttons.reveal.visible
+      elements.revealUpdateDownloadBtn.disabled = model.buttons.reveal.disabled
+      elements.revealUpdateDownloadBtn.textContent = model.buttons.reveal.text
+    }
+
+    if (elements.openUpdateDownloadBtn) {
+      elements.openUpdateDownloadBtn.hidden = !model.buttons.browserFallback.visible
+      elements.openUpdateDownloadBtn.disabled = model.buttons.browserFallback.disabled
+      elements.openUpdateDownloadBtn.textContent = model.buttons.browserFallback.text
+    }
+
+    if (elements.updateInstallHint) {
+      elements.updateInstallHint.hidden = !model.installHint
+      elements.updateInstallHint.textContent = model.installHint
+    }
   }
 
   function renderProfilesAndSettings() {
@@ -564,12 +962,22 @@ function initializeShell() {
         if (state.shellMode === mode && modalFocusTarget && document.activeElement !== modalFocusTarget) {
           modalFocusTarget.focus({ preventScroll: true })
         }
+        if (settingsOpen && scrollToUpdatePending) {
+          scrollToUpdatePending = false
+          elements.updateSection?.scrollIntoView?.({ block: 'nearest' })
+        }
       })
+    } else if (settingsOpen && scrollToUpdatePending) {
+      scrollToUpdatePending = false
+      elements.updateSection?.scrollIntoView?.({ block: 'nearest' })
     }
   }
 
   function render(nextState) {
     state = normalizedState(nextState)
+    if (state.updateDownload.status !== 'idle') {
+      pendingUpdateActionError = null
+    }
     document.documentElement.dataset.theme = state.theme.mode
     document.documentElement.dataset.forcedColors = String(state.theme.forcedColors)
     document.documentElement.dataset.reduceTransparency = String(state.theme.reduceTransparency)
@@ -603,6 +1011,11 @@ function initializeShell() {
     send(state.shellMode === 'settings' ? 'settings-close' : 'settings-open')
   })
   elements.updatePill?.addEventListener('click', () => {
+    if (state.shellMode === 'settings') {
+      elements.updateSection?.scrollIntoView?.({ block: 'nearest' })
+      return
+    }
+    scrollToUpdatePending = true
     send('settings-open')
   })
   elements.moreMenuButton.addEventListener('click', () => send('open-more-menu'))
@@ -720,19 +1133,57 @@ function initializeShell() {
   })
 
   elements.checkUpdateBtn?.addEventListener('click', async () => {
-    if (!bridge?.update?.check) return
-    elements.checkUpdateBtn.disabled = true
-    if (elements.updateStatusText) elements.updateStatusText.textContent = '正在检查更新…'
+    pendingUpdateActionError = null
+    isCheckingUpdate = true
+    renderUpdateSurface()
     try {
-      await bridge.update.check()
+      await callUpdateAction('check')
     } finally {
-      elements.checkUpdateBtn.disabled = false
+      isCheckingUpdate = false
+      renderUpdateSurface()
     }
   })
 
+  elements.downloadUpdateBtn?.addEventListener('click', async () => {
+    const action = elements.downloadUpdateBtn?.dataset?.action
+    if (action !== 'download' && action !== 'install') return
+    pendingUpdateActionError = null
+    elements.downloadUpdateBtn.disabled = true
+    try {
+      const res = await callUpdateAction(action)
+      if (res && res.ok === false && res.error && state.updateDownload.status === 'idle') {
+        pendingUpdateActionError = {
+          errorCode: res.errorCode || (res.error === 'no-download-url' ? 'NO_DOWNLOAD_URL' : ''),
+          error: res.error,
+        }
+      }
+    } catch {
+      if (state.updateDownload.status === 'idle') {
+        pendingUpdateActionError = {
+          errorCode: '',
+          error: '触发更新操作失败，请重试或使用浏览器下载。',
+        }
+      }
+    } finally {
+      renderUpdateSurface()
+    }
+  })
+
+  elements.cancelUpdateDownloadBtn?.addEventListener('click', async () => {
+    if (elements.cancelUpdateDownloadBtn) elements.cancelUpdateDownloadBtn.disabled = true
+    try {
+      await callUpdateAction('cancel-download')
+    } finally {
+      renderUpdateSurface()
+    }
+  })
+
+  elements.revealUpdateDownloadBtn?.addEventListener('click', async () => {
+    await callUpdateAction('reveal-download')
+  })
+
   elements.openUpdateDownloadBtn?.addEventListener('click', async () => {
-    if (!bridge?.update?.openDownload) return
-    await bridge.update.openDownload()
+    await callUpdateAction('open-download')
   })
 
   function trapFocus(event, dialogEl) {

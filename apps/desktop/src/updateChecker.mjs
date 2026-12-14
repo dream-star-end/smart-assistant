@@ -100,6 +100,8 @@ function buildPolicyFallbackResult({
       updateAvailable: true,
       required,
       downloadUrl: null,
+      installerUrl: null,
+      canDownloadInApp: false,
       releasePageUrl: null,
       fileName: null,
       sha256: null,
@@ -233,7 +235,8 @@ export async function checkForDesktopUpdate({
 
   const platformRelease = selectPlatformRelease(payload.platforms, { platform, arch })
   const releasePageUrl = isSafeHttpsUrl(payload.releasePageUrl) ? payload.releasePageUrl : null
-  const downloadUrl = platformRelease?.url || releasePageUrl
+  const installerUrl = platformRelease?.url ?? null
+  const downloadUrl = installerUrl || releasePageUrl
 
   const reason = hostUpdateRequired
     ? 'host_update_required'
@@ -254,6 +257,8 @@ export async function checkForDesktopUpdate({
     updateAvailable: required || recommended,
     required,
     downloadUrl,
+    installerUrl,
+    canDownloadInApp: installerUrl !== null,
     releasePageUrl,
     fileName: platformRelease?.fileName ?? null,
     sha256: platformRelease?.sha256 ?? null,

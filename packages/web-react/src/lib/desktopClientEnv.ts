@@ -328,3 +328,77 @@ export function formatDesktopFileSize(bytes: number | null | undefined): string 
   }
   return `${bytes} B`;
 }
+
+interface ParsedSemver {
+  major: number;
+  minor: number;
+  patch: number;
+  prerelease: (number | string)[];
+}
+
+const SEMVER_RE =
+  /^[vV]?(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$/;
+
+function parseSemver(raw: string | null | undefined): ParsedSemver | null {
+  if (typeof raw !== "string") return null;
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  const match = SEMVER_RE.exec(trimmed);
+  if (!match) return null;
+  const major = Number(match[1]);
+  const minor = Number(match[2]);
+  const patch = Number(match[3]);
+  if (!Number.isSafeInteger(major) || !Number.isSafeInteger(minor) || !Number.isSafeInteger(patch)) {
+    return null;
+  }
+  const prerelease: (number | string)[] = [];
+  if (match[4]) {
+    for (const part of match[4].split(".")) {
+      if (/^\d+$/.test(part)) {
+        if (part.length > 1 && part.startsWith("0")) return null;
+        const num = Number(part);
+        if (!Number.isSafeInteger(num)) return null;
+        prerelease.push(num);
+      } else {
+        prerelease.push(part);
+      }
+    }
+  }
+  return { major, minor, patch, prerelease };
+}
+
+function compareSemver(a: ParsedSemver, b: ParsedSemver): number {
+  if (a.major !== b.major) return a.major < b.major ? -1 : 1;
+  if (a.minor !== b.minor) return a.minor < b.minor ? -1 : 1;
+  if (a.patch !== b.patch) return a.patch < b.patch ? -1 : 1;
+
+  const aPre = a.prerelease;
+  const bPre = b.prerelease;
+  if (aPre.length === 0 && bPre.length === 0) return 0;
+  if (aPre.length === 0) return 1;
+  if (bPre.length === 0) return -1;
+
+  const len = Math.min(aPre.length, bPre.length);
+  for (let i = 0; i < len; i++) {
+    const left = aPre[i]!;
+    const right = bPre[i]!;
+    if (left === right) continue;
+    const leftIsNum = typeof left === "number";
+    const rightIsNum = typeof right === "number";
+    if (leftIsNum && rightIsNum) return left < right ? -1 : 1;
+    if (leftIsNum !== rightIsNum) return leftIsNum ? -1 : 1;
+    return String(left) < String(right) ? -1 : 1;
+  }
+  if (aPre.length === bPre.length) return 0;
+  return aPre.length < bPre.length ? -1 : 1;
+}
+
+export function isNewerDesktopVersion(
+  currentVersion: string | null | undefined,
+  latestVersion: string | null | undefined,
+): boolean {
+  const current = parseSemver(currentVersion);
+  const latest = parseSemver(latestVersion);
+  if (!current || !latest) return false;
+  return compareSemver(latest, current) > 0;
+}

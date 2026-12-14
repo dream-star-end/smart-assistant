@@ -62,8 +62,45 @@ const DESKTOP_EXTRA_ACTION_NAMES = [
   'openSettings',
   'toggleAutoLaunch',
   'checkUpdates',
+  'installUpdate',
   'showAbout',
 ]
+
+function formatVersionTag(version) {
+  if (typeof version !== 'string' || version.trim().length === 0) return ''
+  return `v${version.trim().replace(/^v/i, '')}`
+}
+
+export function resolveUpdateMenuPresentation({ update = null, updateDownload = null } = {}) {
+  const status = updateDownload?.status
+  if (status === 'ready') {
+    const ver = formatVersionTag(updateDownload.targetVersion || update?.latestVersion)
+    const suffix = ver ? ` (${ver})` : ''
+    const label =
+      updateDownload.platformAction === 'install-and-relaunch'
+        ? `立即安装更新${suffix}`
+        : `打开更新安装包${suffix}`
+    return { label, mode: 'install' }
+  }
+  if (status === 'installing') {
+    return { label: '正在启动安装程序…', mode: 'open-settings' }
+  }
+  if (status === 'downloading') {
+    const progress =
+      typeof updateDownload.percent === 'number' && Number.isFinite(updateDownload.percent)
+        ? ` ${Math.max(0, Math.min(100, Math.round(updateDownload.percent)))}%`
+        : '…'
+    return { label: `正在下载更新${progress}`, mode: 'open-settings' }
+  }
+  if (status === 'verifying') {
+    return { label: '正在校验更新…', mode: 'open-settings' }
+  }
+  if (update?.updateAvailable === true) {
+    const ver = formatVersionTag(update.latestVersion)
+    return { label: ver ? `发现新版本 ${ver}…` : '发现新版本…', mode: 'open-settings' }
+  }
+  return { label: '检查更新', mode: 'check' }
+}
 
 function omitAccelerators(platform) {
   return platform === 'darwin'
@@ -75,7 +112,13 @@ function hasDesktopExtraActions(options = {}) {
   return DESKTOP_EXTRA_ACTION_NAMES.some((name) => typeof actions[name] === 'function')
 }
 
-function buildDesktopExtraMenuItems({ actions = {}, settings = {} } = {}) {
+function buildDesktopExtraMenuItems({
+  actions = {},
+  settings = {},
+  update = null,
+  updateDownload = null,
+} = {}) {
+  const updateItem = resolveUpdateMenuPresentation({ update, updateDownload })
   return [
     {
       id: 'open-local-settings',
@@ -105,8 +148,19 @@ function buildDesktopExtraMenuItems({ actions = {}, settings = {} } = {}) {
     { type: 'separator' },
     {
       id: 'check-updates',
-      label: '检查更新',
+      label: updateItem.label,
       click: () => {
+        if (updateItem.mode === 'install') {
+          if (typeof actions.installUpdate === 'function') actions.installUpdate()
+          else if (typeof actions.openSettings === 'function') actions.openSettings()
+          else if (typeof actions.checkUpdates === 'function') actions.checkUpdates()
+          return
+        }
+        if (updateItem.mode === 'open-settings') {
+          if (typeof actions.openSettings === 'function') actions.openSettings()
+          else if (typeof actions.checkUpdates === 'function') actions.checkUpdates()
+          return
+        }
         if (typeof actions.checkUpdates === 'function') actions.checkUpdates()
       },
     },

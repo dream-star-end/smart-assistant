@@ -33,6 +33,14 @@ const DOWNLOAD_COMMAND_TYPES = new Set(['show-download'])
 const OPAQUE_DOWNLOAD_ID = /^[A-Za-z0-9_-]{1,128}$/
 const PROFILE_ID_PATTERN = /^[a-z0-9][a-z0-9._-]{0,62}$/
 const OAUTH_PROVIDERS = new Set(['browser', 'linuxdo', 'github'])
+const UPDATE_ACTIONS = new Set([
+  'check',
+  'download',
+  'cancel-download',
+  'install',
+  'reveal-download',
+  'open-download',
+])
 
 function isPlainRecord(value) {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return false
@@ -143,12 +151,34 @@ const settingsApi = Object.freeze({
   },
 })
 
+function invokeUpdateAction(action) {
+  if (typeof action !== 'string' || !UPDATE_ACTIONS.has(action)) {
+    throw new TypeError('Unsupported update action')
+  }
+  return ipcRenderer.invoke(UPDATE_CHANNEL, Object.freeze({ action }))
+}
+
 const updateApi = Object.freeze({
   check() {
-    return ipcRenderer.invoke(UPDATE_CHANNEL, Object.freeze({ action: 'check' }))
+    return invokeUpdateAction('check')
+  },
+  download() {
+    return invokeUpdateAction('download')
+  },
+  cancelDownload() {
+    return invokeUpdateAction('cancel-download')
+  },
+  install() {
+    return invokeUpdateAction('install')
+  },
+  revealDownload() {
+    return invokeUpdateAction('reveal-download')
   },
   openDownload() {
-    return ipcRenderer.invoke(UPDATE_CHANNEL, Object.freeze({ action: 'open-download' }))
+    return invokeUpdateAction('open-download')
+  },
+  action(actionName) {
+    return invokeUpdateAction(actionName)
   },
 })
 
@@ -193,6 +223,15 @@ const api = Object.freeze({
     return ipcRenderer.invoke(NATIVE_OAUTH_CHANNEL, Object.freeze(payload))
   },
 
+  updateAction(payload) {
+    const action = isPlainRecord(payload)
+      ? payload.action
+      : typeof payload === 'string'
+        ? payload
+        : null
+    return invokeUpdateAction(action)
+  },
+
   profiles: profilesApi,
   settings: settingsApi,
   update: updateApi,
@@ -200,3 +239,4 @@ const api = Object.freeze({
 })
 
 contextBridge.exposeInMainWorld('auroraDesktop', api)
+contextBridge.exposeInMainWorld('clarvyShell', Object.freeze({ updateAction: api.updateAction }))

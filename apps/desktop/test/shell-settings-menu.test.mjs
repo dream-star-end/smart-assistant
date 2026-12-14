@@ -108,6 +108,8 @@ test('shell-preload.cjs exposes narrow Native OAuth, profiles, settings, update,
   assert.equal(preloadSrc.includes('profiles: profilesApi'), true)
   assert.equal(preloadSrc.includes('settings: settingsApi'), true)
   assert.equal(preloadSrc.includes('update: updateApi'), true)
+  assert.equal(preloadSrc.includes('updateAction(payload)'), true)
+  assert.equal(preloadSrc.includes("exposeInMainWorld('clarvyShell'"), true)
   assert.equal(preloadSrc.includes('localSettings: localSettingsApi'), true)
   assert.equal(preloadSrc.includes('clarvy:local-host'), false)
   assert.equal(preloadSrc.includes('clarvyLocalHost'), false)
