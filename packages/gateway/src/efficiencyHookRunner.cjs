@@ -376,6 +376,11 @@ function runBrokerEvaluation(protocol, mode, brokerCfg, timeoutMs) {
           : {}
     const payload = JSON.stringify({
       toolName,
+      // Native children can inherit the parent's hook file. Only top-level
+      // SDK events can supply a reservable id; never take it from tool_input.
+      ...(/^(Agent|Task)$/i.test(toolName) && !parsed.agent_id && !parsed.parent_tool_use_id &&
+        typeof parsed.tool_use_id === 'string'
+        ? { callId: parsed.tool_use_id } : {}),
       arguments: args,
       ...(command ? { command } : {}),
       ...(target ? { target } : {}),

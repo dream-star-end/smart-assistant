@@ -12,6 +12,7 @@ import { ASSISTANT_ORCHESTRATOR_ALLOWED_MCP_TOOLS } from '@openclaude/protocol'
 import { resolveGuardMode, type GuardMode } from './agentEfficiencyGuard.js'
 import { isActionPolicyEnabled } from './actionPolicyEngine.js'
 import { isRegisteredAssistantOrchestrator } from './promptSlots.js'
+import { isEngineLocalTurnExempt } from './modelAuthority.js'
 
 export type HookProtocol = 'ccb' | 'cursor'
 
@@ -186,7 +187,7 @@ export function buildCcbEfficiencySettings(
     hooks: {
       PreToolUse: [
         {
-          matcher: 'Bash|Shell',
+          matcher: opts?.brokerHook && isEngineLocalTurnExempt() ? 'Bash|Shell|^Agent$|^Task$' : 'Bash|Shell',
           hooks: [{ type: 'command', command, timeout }],
         },
       ],

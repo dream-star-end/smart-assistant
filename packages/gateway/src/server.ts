@@ -17,6 +17,8 @@ import {
 import { resolveGatewayListen } from './gatewayBind.js'
 import { handleSystemHelpLocal } from './systemHelpHttp.js'
 import { createGatewayRemoteSwarmRuntime, createGatewayToolBrokerRuntime, handleGatewayRemoteSwarmHttp, interruptGatewayRemoteSwarmSession, isGatewayToolBrokerSelfhostEnabled, reconcileGatewayRemoteSwarmOnBoot, setDefaultRemoteSwarmRuntimeFactory, type GatewayToolBrokerRuntime, type RemoteSwarmRuntime, type ToolBrokerApprovalBridge } from './remoteSwarmLocal.js'
+import { bindNativeHookAdmission } from './nativeHookAdmission.js'
+import { observeNativeDelegation } from './engine/nativeDelegation.js'
 import { handleToolBrokerLocalHttp } from './routes/toolBrokerLocalRoute.js'
 import type { ToolBrokerWireFrame } from '@openclaude/protocol/exec-env'
 import { createTaskboardPreflight } from './taskboard/stagePreflight.js'
@@ -631,6 +633,8 @@ export class Gateway {
       homeDir: paths.home,
       defaultMainModel: this.deps.config.defaults.model,
       approvalBridge: this._toolBrokerApprovalBridge(),
+      bindNativeAdmission: observeNativeDelegation()
+        ? key => bindNativeHookAdmission(this as unknown as DelegateRuntimeHost, key) : undefined,
       resolveGatewayPort: () => this._resolveToolBrokerGatewayPort(),
       resolveGatewayPortAuthority: () => this._resolveToolBrokerGatewayPortAuthority(),
       resolveSystemHelpAttempt: (sessionKey) => activeSystemHelpAttemptBinding(this.sessions, sessionKey),

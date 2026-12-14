@@ -1,7 +1,7 @@
 import type { OutboundContentBlock } from '@openclaude/protocol'
 import { NATIVE_MEMBER_LIMIT, nativeTerminal, type NativeDelegation } from '@openclaude/protocol/teamCards'
 import { resolveDelegateJobsDbPath } from './delegateDurable.js'
-import { isNativeReceipt, observeNativeDelegation, parsedAgentCalls } from './engine/nativeDelegation.js'
+import { bindNativeEvidence, isNativeReceipt, observeNativeDelegation, parsedAgentCalls } from './engine/nativeDelegation.js'
 import { nativeKey, NativeRunIndex } from './nativeRunIndex.js'
 import { createLogger } from './logger.js'
 
@@ -13,11 +13,11 @@ type Context = {
 type Group = { snapshot: NativeDelegation; spent: number; active: number }
 type Turn = {
   parent: string; owner: string; groups: Map<string, Group>; tokens?: number; stop: AbortController
+  holds: Set<string>
 }
 
-/** Receipt-side reservation only: constrains subsequent platform admissions.
- * Cannot precede an opaque provider launch and never certifies a native route.
- * The ordinary delegate queue retains sole ownership of platform counters. */
+/** Hook reservations and observed receipts share the platform's resource
+ * gate. An opaque launch without a broker remains observation-only. */
 export class NativeRuns {
   private readonly turns = new Map<string, Turn>()
   // Keep a bounded process-local replay fence if the sidecar is temporarily
@@ -32,6 +32,41 @@ export class NativeRuns {
       this.warned = true
       return undefined
     }
+  }
+
+  private turn(parent: string, owner: string): Turn {
+    let turn = this.turns.get(owner)
+    if (!turn) {
+      turn = { parent, owner, groups: new Map(), holds: new Set(), stop: new AbortController() }
+      this.turns.set(owner, turn)
+    }
+    return turn
+  }
+
+  /** Only the authenticated hook path calls this. Check and debit in one
+   * synchronous gateway segment; never hold an unjournaled reservation. */
+  reserve(parent: string, turnKey: string, message: string, engine: NativeDelegation['engine'],
+          callId: string, available: () => boolean): boolean {
+    if (!observeNativeDelegation() || !parent || !turnKey || !message || typeof callId !== 'string' ||
+        !callId.trim() || callId.length > 256) return false
+    const owner = nativeKey(parent, turnKey)
+    const key = nativeKey(owner, 0, callId)
+    const current = this.turns.get(owner)
+    if (current?.stop.signal.aborted || current?.holds.has(key)) return false
+    // CCB can emit the tool_use *before* PreToolUse. Replace only that
+    // exact empty placeholder. Never discount a launched or completed task.
+    const early = current?.groups.get(key)
+    if (early && (engine !== 'ccb' || early.snapshot.engine !== engine ||
+        early.snapshot.truncated || early.snapshot.members.length)) return false
+    if (early) current!.groups.delete(key)
+    try {
+      if (!available()) return false
+    } catch { return false } finally {
+      if (early) current!.groups.set(key, early)
+    }
+    if (!this.safely(() => this.index.hold(owner, nativeKey(parent, message), key, engine, !!early))) return false
+    this.turn(parent, owner).holds.add(key)
+    return true
   }
 
   observe(ctx: Context, block: OutboundContentBlock): void {
@@ -51,11 +86,7 @@ export class NativeRuns {
     const parent = session.sessionKey
     const owner = nativeKey(parent, turnKey)
     const key = nativeKey(owner, attemptOrdinal, block.blockId)
-    let turn = this.turns.get(owner)
-    if (!turn) {
-      turn = { parent, owner, groups: new Map(), stop: new AbortController() }
-      this.turns.set(owner, turn)
-    }
+    const turn = this.turn(parent, owner)
     const old = turn.groups.get(key)?.snapshot
     if (old && (old.engine !== engine || snapshot.revision <= old.revision ||
         snapshot.members.length < old.members.length ||
@@ -70,6 +101,11 @@ export class NativeRuns {
       this.index.record({ key, owner, request, snapshot, pending: active })
       return true
     })
+    if (saved && snapshot.engine === 'codex') {
+      bindNativeEvidence(snapshot, (next, slot, tokens) => {
+        this.safely(() => this.index.evidence(owner, key, next, slot, tokens))
+      })
+    }
     if (request && !saved) {
       this.degraded.set(request, { pending: 1 })
       if (this.degraded.size > 2048) this.degraded.delete(this.degraded.keys().next().value!)
@@ -79,6 +115,11 @@ export class NativeRuns {
   capacity(parent?: string) {
     let global = 0, active = 0, spent = 0
     for (const turn of this.turns.values()) {
+      for (const key of turn.holds) {
+        if (turn.groups.has(key)) continue
+        global++
+        if (turn.parent === parent) { active++; spent++ }
+      }
       for (const group of turn.groups.values()) {
         global += group.active
         if (turn.parent === parent) { active += group.active; spent += group.spent }
@@ -124,7 +165,13 @@ export class NativeRuns {
     // Unconfirmed runs stay pending in the recovery journal, not a false
     // cancellation or a permanent reservation on unrelated future user turns.
     this.turns.delete(owner)
-    this.safely(() => this.index.finish(owner, turn.tokens))
+    this.safely(() => {
+      this.index.finish(owner, turn.tokens)
+      // No CLI proves billing coverage. Record only an observation at close;
+      // late evidence remains queryable without a duplicate settlement.
+      const usage = this.index.usage(owner)
+      if (usage) log.info('native_usage_observed', { ...usage, provisional: true })
+    })
   }
 }
 
