@@ -111,6 +111,7 @@ describe("ConnectionStatusBanner", () => {
   });
 
   it("传入 auth 且未传自定义回调时通过 useDesktopExecutionEnv 切回云端并派发同步事件", async () => {
+    vi.spyOn(navigator, "userAgent", "get").mockReturnValue("ClarvyDesktop/0.5.2 (win32; x64)");
     const auth = createMemoryAuthSession(() => {}, "tok-banner");
     vi.spyOn(api, "getDesktopDevices").mockResolvedValue({
       local_mode_available: true,

@@ -142,6 +142,8 @@ export const CONTAINER_ATTEST_FRAME_TYPE = "outbound.control.container_attest";
 
 export type ResolveContainerEndpoint = (
   uid: bigint,
+  /** Client routing intent only. Missing, browser and internal calls are cloud-only. */
+  surface?: "desktop" | "web",
 ) => Promise<{
   host: string;
   port: number;

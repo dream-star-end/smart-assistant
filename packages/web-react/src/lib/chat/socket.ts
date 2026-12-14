@@ -35,6 +35,7 @@ import { getWebRuntimeEnv } from '../adapters/webRuntimeEnv'
 import { apiErrorMessage } from '../api'
 import { appUpdate } from '../appUpdate'
 import { emitAssistantInflightPush } from '../assistantPush'
+import { isRunningInDesktopApp } from '../desktopClientEnv'
 import { incidentStore } from '../incidentStore'
 import { readSessionServiceTier } from '../sessionServiceTier'
 import { emitStudioPush } from '../studio/push'
@@ -144,7 +145,7 @@ function createWebChatSocketHostAdapter(): ChatSocketHostAdapter {
       const proto =
         typeof location !== 'undefined' && location.protocol === 'https:' ? 'wss://' : 'ws://'
       const host = typeof location !== 'undefined' && location.host ? location.host : 'localhost'
-      return `${proto}${host}${WS_PATH}`
+      return `${proto}${host}${WS_PATH}${isRunningInDesktopApp() ? '?surface=desktop' : ''}`
     },
     openWebSocket: (url, protocols) => runtimeEnv.createWebSocket(url, protocols),
     isOnline: () => runtimeEnv.isOnline(),
@@ -166,6 +167,21 @@ function createWebChatSocketHostAdapter(): ChatSocketHostAdapter {
 }
 
 export class ChatSocket extends ChatSocketCore {
+  /** A routing change requires a new handshake even on a healthy transport.
+   * Close through the normal recovery path; don't tear down session state. */
+  reconnectForExecutionEnv(): void {
+    if (!this.gateReady || !this.laneReady || !isRunningInDesktopApp()) return
+    const ws = this.ws
+    if (ws && ws.readyState < 2) {
+      this.relayReady = false
+      this.reconnectAttempts = 0
+      this.setStatus('正在切换执行环境…', 'connecting')
+      ws.close(1000, 'execution environment changed')
+    } else if (!ws || ws.readyState === 3) {
+      this.retryConnectNow()
+    }
+  }
+
   constructor(deps: ChatSocketDeps) {
     super({
       ...deps,

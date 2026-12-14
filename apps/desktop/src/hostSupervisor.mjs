@@ -111,7 +111,7 @@ export function createHostSupervisor({
   let activeGateway = null
   const restartTimes = []
   let restartTimer = null
-  let stopWait = null
+  let handshakeComplete = false
 
   function killActiveGateway(reason) {
     const current = activeGateway
@@ -136,7 +136,7 @@ export function createHostSupervisor({
   function send(message) {
     const target = child
     if (!target) return false
-    if (target.connected === false || target.exitCode !== null || target.signalCode !== null || target.killed === true) {
+    if (target.connected === false || target.exitCode != null || target.signalCode != null || target.killed === true) {
       return false
     }
     try {
@@ -247,6 +247,10 @@ export function createHostSupervisor({
       return
     }
     if (raw.type === HostToElectron.HELLO_OK) {
+      // The initial HELLO and the reply to READY can both be acknowledged.
+      // Starting twice races two gateways against the same local ports.
+      if (handshakeComplete) return
+      handshakeComplete = true
       if (pendingIdentity && pendingConfig) {
         send({
           type: ElectronToHost.START,
@@ -324,9 +328,6 @@ export function createHostSupervisor({
         onFallback?.({ reason: normalizedError.code })
       }
     }
-    if (raw.type === HostToElectron.STOPPED && stopWait) {
-      stopWait()
-    }
   }
 
   function spawnHost() {
@@ -338,6 +339,7 @@ export function createHostSupervisor({
       forkImpl,
       versions,
     })
+    handshakeComplete = false
     child = spawned.child
     transportKind = spawned.kind
     child.stderr?.on?.('data', () => {})
@@ -352,9 +354,12 @@ export function createHostSupervisor({
       onError?.(normalizedError)
       onHostError?.(normalizedError)
     })
-    child.on('message', handleMessage)
+    child.on('message', raw => {
+      if (!stopped && child === spawned.child) handleMessage(raw)
+    })
     child.on('exit', (code, signal) => {
-      if (child === spawned.child) child = null
+      if (child !== spawned.child) return
+      child = null
       killActiveGateway('host_exit')
       if (stopped) return
       const t = now()
@@ -383,7 +388,7 @@ export function createHostSupervisor({
   }
 
   function sendHello(target) {
-    if (!target || target.connected === false || target.exitCode !== null || target.killed === true) return
+    if (!target || target.connected === false || target.exitCode != null || target.killed === true) return
     try {
       if (typeof target.send === 'function') {
         if (typeof target.connected === 'boolean') {
@@ -407,6 +412,7 @@ export function createHostSupervisor({
         pendingIdentity = null
       }
     }
+    if (stopped) return // a profile switch may have stopped us during keychain I/O
     if (!pendingConfig) pendingConfig = config ? { ...config } : readDesktopHostConfigFromEnv(env)
     spawnHost()
   }
@@ -447,29 +453,25 @@ export function createHostSupervisor({
       tunnelState = TunnelState.OFFLINE
       return
     }
-    const alreadyExited = current.exitCode !== null || current.signalCode !== null
-    if (!alreadyExited) {
-      send({ type: ElectronToHost.SHUTDOWN })
+    // Electron utilityProcess has neither Node exit field. Undefined means
+    // unknown, not exited. STOPPED is an IPC acknowledgement, not process exit.
+    if (current.exitCode == null && current.signalCode == null) {
       await new Promise((resolve) => {
         const timer = setTimeout(() => {
-          killProcessTree(current.pid)
+          if (current.pid) killProcessTree(current.pid)
           try { current.kill?.('SIGKILL') } catch { /* */ }
           resolve()
         }, stopTimeoutMs)
-        stopWait = () => {
-          clearTimeout(timer)
-          resolve()
-        }
         current.once('exit', () => {
           clearTimeout(timer)
           resolve()
         })
+        send({ type: ElectronToHost.SHUTDOWN })
       })
     }
     killActiveGateway('stop')
     child = null
     tunnelState = TunnelState.OFFLINE
-    stopWait = null
   }
 
   function sendPower(event) {

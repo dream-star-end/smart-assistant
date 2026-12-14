@@ -487,9 +487,11 @@ export function DesktopDevicesSection({ auth }: { auth: AuthSession | null }) {
     loading: devicesLoading,
     switching: switchingMode,
     loaded: devicesLoaded,
+    loadFailed,
+    onlineDevice,
     refresh: refreshDevices,
     switchExecutionEnv,
-  } = useDesktopExecutionEnv(auth);
+  } = useDesktopExecutionEnv(auth, { manageDevices: true });
   const [revokingId, setRevokingId] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
   const [actionNotice, setActionNotice] = useState<string | null>(null);
@@ -555,6 +557,12 @@ export function DesktopDevicesSection({ auth }: { auth: AuthSession | null }) {
       )}
 
       {/* ── 桌面设备管理与云端/本地模式切换卡 ── */}
+      {loadFailed && (
+        <Alert tone="warning">
+          无法更新设备状态，请检查网络。
+          <Button size="sm" variant="ghost" disabled={devicesLoading} onClick={() => void refreshDevices()}>重试</Button>
+        </Alert>
+      )}
       {showDeviceManagement && (
         <div
           data-testid="desktop-devices-card"
@@ -568,7 +576,7 @@ export function DesktopDevicesSection({ auth }: { auth: AuthSession | null }) {
               <div className="min-w-0">
                 <h3 className="text-section font-semibold text-fg">桌面设备与运行模式</h3>
                 <p className="mt-0.5 text-caption text-muted">
-                  查看已绑定电脑在线状态，按需在云端容器与本机桌面之间切换
+                  {env.isDesktopApp ? "在云端或已授权的电脑上运行工具" : "网页始终在云端运行。请在桌面端切换执行环境。"}
                 </p>
               </div>
             </div>
@@ -590,7 +598,7 @@ export function DesktopDevicesSection({ auth }: { auth: AuthSession | null }) {
             </Button>
           </div>
 
-          {killSwitch && (
+          {env.isDesktopApp && killSwitch && (
             <Alert tone="warning" data-testid="desktop-killswitch-alert">
               本地模式当前处于临时维护熔断状态，对话将自动走云端容器；你仍可在此切回云端模式或解绑设备。
             </Alert>
@@ -603,7 +611,7 @@ export function DesktopDevicesSection({ auth }: { auth: AuthSession | null }) {
             </Alert>
           )}
 
-          {devices.length > 0 && (
+          {env.isDesktopApp && devices.length > 0 && (
             <div className="oc-surface-recessed flex flex-col gap-2.5 rounded-xl p-3.5">
               <div className="flex flex-wrap items-center justify-between gap-3">
                 <div className="flex items-center gap-2 text-body font-medium text-fg">
@@ -621,7 +629,7 @@ export function DesktopDevicesSection({ auth }: { auth: AuthSession | null }) {
                     {
                       value: "desktop",
                       label: "本机桌面（仅远程服务池模型）",
-                      disabled: killSwitch,
+                      disabled: killSwitch || !onlineDevice || loadFailed || !localModeAvailable,
                     },
                   ]}
                 />
@@ -637,7 +645,7 @@ export function DesktopDevicesSection({ auth }: { auth: AuthSession | null }) {
               data-testid="desktop-devices-empty"
               className="oc-surface-recessed rounded-xl px-4 py-4 text-caption leading-relaxed text-muted"
             >
-              当前账号尚未绑定本地电脑。安装并打开 {BRAND.name} 桌面版，在应用内发起「本地模式」授权即可完成绑定。
+              {env.isDesktopApp ? "还没有绑定电脑。在本机工作区中连接此设备。" : `还没有绑定电脑。打开 ${BRAND.name} 桌面版，在本机工作区中连接设备。`}
             </div>
           ) : (
             <ul className="flex flex-col gap-2.5" aria-label="已绑定桌面设备">

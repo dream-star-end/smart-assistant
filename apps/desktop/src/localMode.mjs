@@ -122,3 +122,18 @@ export function createLocalModeController({
     },
   }
 }
+
+/** A user request is single-use. Startup and automatic reconnect must never
+ * undo a later cloud selection, even if the two ready events arrive twice. */
+export function createLocalRouteIntent() {
+  let pending = false
+  return {
+    request() { pending = true },
+    cancel() { pending = false },
+    takeIfReady(tunnel, gateway) {
+      if (!pending || tunnel !== 'registered' || !gateway?.running || gateway.degraded || gateway.error) return false
+      pending = false
+      return true
+    },
+  }
+}

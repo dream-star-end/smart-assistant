@@ -782,11 +782,11 @@ body[data-shell-mode="settings"] .settings-layer {
 
 .settings-dialog {
   position: absolute;
-  top: 12px;
-  right: 12px;
-  bottom: 12px;
+  inset: 12px;
+  margin: auto;
+  max-height: 780px;
   display: flex;
-  width: min(440px, calc(100% - 24px));
+  width: min(528px, calc(100% - 24px));
   min-width: 300px;
   flex-direction: column;
   overflow: hidden;
@@ -807,6 +807,28 @@ body[data-shell-mode="settings"] .settings-layer {
   gap: 14px;
 }
 
+.local-entry {
+  display: flex;
+  align-items: center;
+  width: 100%;
+  gap: 12px;
+  padding: 14px;
+  background: var(--accent-soft);
+  color: var(--text);
+  border: 1px solid transparent;
+  border-radius: 12px;
+  text-align: left;
+  font-size: 14px;
+}
+.local-entry:hover { border-color: var(--accent); }
+.local-entry small { display: block; margin-top: 4px; color: var(--text-muted); font-size: 12px; }
+.local-icon { display: grid; place-items: center; width: 36px; height: 36px; color: var(--accent); background: var(--surface); border-radius: 10px; }
+.local-entry > span:last-child { margin-left: auto; color: var(--accent); font-size: 20px; }
+.settings-disclosure summary { cursor: pointer; font-size: 13px; font-weight: 600; color: var(--text); padding: 3px 0; }
+.settings-disclosure summary:focus-visible { outline: 2px solid var(--focus); }
+.settings-disclosure[open] summary { margin-bottom: 10px; }
+.settings-section .field-feedback:empty { display: none; }
+.offline-server { overflow-wrap: anywhere; font-size: 13px; color: var(--text-muted); margin: 4px 0; }
 .settings-section {
   padding-bottom: 14px;
   border-bottom: 1px solid var(--border);
@@ -890,6 +912,8 @@ body[data-shell-mode="settings"] .settings-layer {
 }
 
 .profile-title {
+  overflow-wrap: anywhere;
+  flex-wrap: wrap;
   margin: 0;
   font-size: 12.5px;
   font-weight: 600;
@@ -936,6 +960,7 @@ body[data-shell-mode="settings"] .settings-layer {
 }
 
 .text-input {
+  min-width: 0;
   width: 100%;
   min-height: 32px;
   padding: 0 10px;

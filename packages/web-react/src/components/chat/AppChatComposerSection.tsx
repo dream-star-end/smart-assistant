@@ -478,8 +478,9 @@ export function AppChatComposerSection(
     async (next: ExecutionEnv, opts?: { offlineBanner?: boolean }) => {
       if (demo || !props.auth || desktopExecEnv.switching) return;
       try {
-        await desktopExecEnv.switchExecutionEnv(next);
-        props.chat.retryConnectNow();
+        const switched = await desktopExecEnv.switchExecutionEnv(next);
+        if (!switched) return;
+        if (switched.mode === desktopExecEnv.executionEnv) props.chat.retryConnectNow();
         if (next === "cloud") {
           toast(
             opts?.offlineBanner
@@ -598,10 +599,9 @@ export function AppChatComposerSection(
           assistantMode || demo ? undefined : (
             <ExecutionEnvSwitch
               auth={props.auth}
-              disabled={gated || !props.assistant.ready}
+              disabled={gated || !props.assistant.ready || props.sending}
               currentModel={activeModel}
               models={props.models}
-              onSwitched={() => props.chat.retryConnectNow()}
             />
           )
         }

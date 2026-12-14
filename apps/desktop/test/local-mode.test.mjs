@@ -5,6 +5,7 @@ import {
   DEFAULT_KILL_SWITCH_COOLDOWN_MS,
   LocalMode,
   createLocalModeController,
+  createLocalRouteIntent,
   localModeTrayLabel,
 } from '../src/localMode.mjs'
 
@@ -52,4 +53,19 @@ test('host unavailable and tunnel offline also fallback without flipping back im
   mode.noteTunnelOffline()
   assert.equal(mode.mode, LocalMode.FALLBACK)
   assert.equal(mode.fallbackCloud().mode, LocalMode.CLOUD)
+})
+
+test('route only after the gateway and tunnel are ready; a reconnect never replays the choice', () => {
+  const intent = createLocalRouteIntent()
+  const ready = { running: true }
+  assert.equal(intent.takeIfReady('registered', ready), false)
+  intent.request()
+  assert.equal(intent.takeIfReady('registered', null), false)
+  assert.equal(intent.takeIfReady('registered', { ...ready, degraded: true }), false)
+  assert.equal(intent.takeIfReady('connecting', ready), false)
+  assert.equal(intent.takeIfReady('registered', ready), true)
+  assert.equal(intent.takeIfReady('registered', ready), false)
+  intent.request()
+  intent.cancel()
+  assert.equal(intent.takeIfReady('registered', ready), false)
 })

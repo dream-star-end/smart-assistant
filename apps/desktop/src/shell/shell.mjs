@@ -508,6 +508,7 @@ export function initializeShell() {
             autoLaunch: value.settings.autoLaunch === true,
             closeToTray: value.settings.closeToTray === true,
             localModeEnabled: value.settings.localModeEnabled === true,
+            localConnected: value.settings.localConnected === true,
           }
         : state.settings
     return {
@@ -696,20 +697,26 @@ export function initializeShell() {
     }
   }
 
+  let profilesKey = ''
   function renderProfilesAndSettings() {
+    const localSummary = document.getElementById('local-summary')
+    if (localSummary) localSummary.textContent = state.settings.localConnected
+      ? '本机已连接 · 查看授权目录和待审批操作'
+      : state.settings.localModeEnabled ? '本机尚未连接 · 检查连接状态' : '连接这台电脑，管理授权目录'
     const active = state.activeProfile
     if (elements.settingsProfileLabel) {
-      elements.settingsProfileLabel.textContent = active.id === 'prod' ? '设置' : active.name
+      elements.settingsProfileLabel.textContent = '设置'
     }
     if (elements.settingsProfileDot) {
       elements.settingsProfileDot.dataset.env = active.deployEnv || 'prod'
     }
     if (elements.workspaceTitle) {
       elements.workspaceTitle.textContent =
-        active.id === 'prod' ? '桌面工作区' : `${active.name} (${active.deployEnv || 'custom'})`
+        active.id === 'prod' ? '桌面工作区' : active.name
     }
     if (elements.activeEnvBadge) {
-      elements.activeEnvBadge.textContent = active.deployEnv || 'prod'
+      elements.activeEnvBadge.hidden = state.profiles.length < 2
+      elements.activeEnvBadge.textContent = state.profiles.length + ' 个服务器'
     }
     if (elements.settingAutoLaunch) {
       elements.settingAutoLaunch.checked = state.settings.autoLaunch === true
@@ -719,6 +726,10 @@ export function initializeShell() {
     }
 
     if (!elements.profilesList) return
+    // Download progress and connectivity updates must not destroy keyboard focus.
+    const nextKey = JSON.stringify([active, state.profiles])
+    if (profilesKey === nextKey) return
+    profilesKey = nextKey
     const list =
       Array.isArray(state.profiles) && state.profiles.length > 0
         ? state.profiles
@@ -735,10 +746,7 @@ export function initializeShell() {
       const title = document.createElement('p')
       title.className = 'profile-title'
       title.textContent = `${profile.name || profile.id}`
-      const envTag = document.createElement('span')
-      envTag.className = 'version-pill'
-      envTag.textContent = profile.deployEnv || (profile.id === 'prod' ? 'prod' : 'custom')
-      title.append(envTag)
+      title.title = profile.name || profile.id
       const originP = document.createElement('p')
       originP.className = 'profile-origin'
       originP.textContent = profile.origin || ''
@@ -767,8 +775,24 @@ export function initializeShell() {
         const removeBtn = document.createElement('button')
         removeBtn.type = 'button'
         removeBtn.className = 'secondary-button'
-        removeBtn.textContent = '删除'
+        removeBtn.textContent = '移除'
+        removeBtn.setAttribute('aria-label', '移除服务器：' + (profile.name || profile.id))
+        const reset = () => {
+          removeBtn.textContent = '移除'
+          removeBtn.dataset.confirm = 'false'
+          removeBtn.setAttribute('aria-label', '移除服务器：' + (profile.name || profile.id))
+        }
+        removeBtn.addEventListener('blur', reset)
         removeBtn.addEventListener('click', () => {
+          if (removeBtn.dataset.confirm !== 'true') {
+            removeBtn.focus()
+            removeBtn.dataset.confirm = 'true'
+            removeBtn.textContent = '确认移除'
+            removeBtn.setAttribute('aria-label', '确认移除服务器：' + (profile.name || profile.id))
+            setFeedback(elements.profileFeedback, '移除后需要重新登录，云端对话不受影响。点击其他位置取消。')
+            return
+          }
+          reset()
           void handleRemoveProfile(profile.id)
         })
         actions.append(removeBtn)
@@ -806,7 +830,7 @@ export function initializeShell() {
     try {
       const res = await bridge.profiles.removeProfile(profileId)
       if (res?.ok) {
-        setFeedback(elements.profileFeedback, '已移除实例并清理隔离凭证', 'ok')
+        setFeedback(elements.profileFeedback, '已移除服务器，云端对话不受影响。', 'ok')
       } else {
         setFeedback(elements.profileFeedback, res?.error || '移除失败', 'error')
       }
@@ -935,16 +959,19 @@ export function initializeShell() {
     elements.offlineWorkspace.hidden = !offlineOpen
 
     if (offlineOpen) {
+      elements.offlineRetry.disabled = state.loading.active
+      document.getElementById('retry-label').textContent = state.loading.active ? '正在重新连接…' : '重新连接'
+      document.getElementById('offline-server').textContent = state.activeProfile.origin
       elements.offlineTitle.textContent =
         state.error?.kind === 'load-failed' ? '页面加载失败' : '暂时无法连接'
       elements.offlineMessage.textContent = state.error?.message || '请检查网络连接，然后重试。'
       elements.offlineNetwork.textContent =
         state.error?.kind === 'load-failed'
-          ? '网络可能可用，但产品页面未能完成加载。'
+          ? '请重试，或切换到其他服务器。'
           : state.network === 'online'
             ? '网络已恢复，可以重新连接。'
             : state.network === 'offline'
-              ? 'Windows 当前显示为离线。'
+              ? '请检查网络连接或服务器地址。'
               : '正在检查网络状态。'
     }
 
@@ -1024,7 +1051,9 @@ export function initializeShell() {
   elements.settingsClose?.addEventListener('click', closeSettings)
   elements.settingsScrim?.addEventListener('click', closeSettings)
   elements.openDownloadsFolder.addEventListener('click', () => send('open-downloads-folder'))
-  elements.offlineRetry.addEventListener('click', () => send('reload'))
+  elements.offlineRetry.addEventListener('click', () => {
+    if (!state.loading.active) send('reload')
+  })
   elements.offlineSettings?.addEventListener('click', () => send('settings-open'))
 
   elements.addProfileForm?.addEventListener('submit', async (event) => {
@@ -1114,15 +1143,25 @@ export function initializeShell() {
     }
   })
 
-  elements.settingAutoLaunch?.addEventListener('change', async (event) => {
-    if (!bridge?.settings?.setAutoLaunch) return
-    await bridge.settings.setAutoLaunch(event.target.checked === true)
-  })
-
-  elements.settingCloseToTray?.addEventListener('change', async (event) => {
-    if (!bridge?.settings?.setCloseToTray) return
-    await bridge.settings.setCloseToTray(event.target.checked === true)
-  })
+  function bindPreference(input, method) {
+    input?.addEventListener('change', async () => {
+      const feedback = document.getElementById('preferences-feedback')
+      const next = input.checked
+      input.disabled = true
+      try {
+        const result = await bridge?.settings?.[method]?.(next)
+        if (!result?.ok) throw new Error()
+        setFeedback(feedback, '')
+      } catch {
+        input.checked = !next
+        setFeedback(feedback, '设置未保存，请检查系统权限后重试。', 'error')
+      } finally {
+        input.disabled = false
+      }
+    })
+  }
+  bindPreference(elements.settingAutoLaunch, 'setAutoLaunch')
+  bindPreference(elements.settingCloseToTray, 'setCloseToTray')
 
   elements.openLocalSettingsBtn?.addEventListener('click', async () => {
     if (bridge?.localSettings?.open) {

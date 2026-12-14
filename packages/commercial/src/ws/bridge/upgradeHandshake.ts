@@ -135,13 +135,14 @@ async function resolveUpgradeEndpointAndAgentResolver(
   ws: WebSocket,
   uid: bigint,
   shared: BridgeSharedState,
+  surface: "desktop" | "web",
 ): Promise<{
   endpoint: Awaited<ReturnType<ResolveContainerEndpoint>>;
   agentModelResolverHandle: AgentModelResolverHandle | null;
 } | null> {
   let endpoint: Awaited<ReturnType<ResolveContainerEndpoint>>;
   try {
-    endpoint = await shared.deps.resolveContainerEndpoint(uid);
+    endpoint = await shared.deps.resolveContainerEndpoint(uid, surface);
   } catch (err) {
     if (err instanceof ContainerUnreadyError) {
       shared.log?.info("user-chat-bridge: container not ready", {
@@ -194,8 +195,12 @@ async function runUpgradePipeline(
 ): Promise<void> {
   const auth = await authenticateUpgrade(ws, req, shared);
   if (!auth) return;
+  // The marker selects the resolver, never an identity or device. The user,
+  // routing preference, feature flags and tunnel still come from the server.
+  const surfaces = parseWsUrl(req)?.searchParams.getAll("surface");
+  const desktop = surfaces?.length === 1 && surfaces[0] === "desktop";
   return attachAuthenticatedPeer(ws, shared, auth.uid, auth.claims, pendingMessages, earlyState,
-    detachEarlyHandlers, connId, clientTelemetry, "browser");
+    detachEarlyHandlers, connId, clientTelemetry, desktop ? "desktop" : "browser");
 }
 
 function browserReattach(
@@ -219,7 +224,7 @@ export async function attachAuthenticatedPeer(
   detachEarlyHandlers: () => void,
   connId: string,
   clientTelemetry: ClientTelemetryContext,
-  source?: "browser" | { previousContainerId: number },
+  source?: "browser" | "desktop" | { previousContainerId: number },
 ): Promise<void> {
   const handoff = typeof source === "object";
   if (handoff && (shared.shuttingDown || ws.readyState !== 1)) {
@@ -228,7 +233,7 @@ export async function attachAuthenticatedPeer(
   }
   const gate = await verifyUpgradeUserStatusAndMaintenance(ws, uid, claims, shared, handoff);
   if (!gate.ok) return;
-  const resolved = await resolveUpgradeEndpointAndAgentResolver(ws, uid, shared);
+  const resolved = await resolveUpgradeEndpointAndAgentResolver(ws, uid, shared, source === "desktop" ? "desktop" : "web");
   if (!resolved) return;
   const { endpoint, agentModelResolverHandle } = resolved;
   // A workspace change or an ambiguous old-generation lookup must never
