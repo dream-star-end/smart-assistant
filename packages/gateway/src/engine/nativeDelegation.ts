@@ -1,0 +1,47 @@
+import {
+  NATIVE_MEMBER_LIMIT, nativeModel, nativeTerminal,
+  type NativeDelegation, type NativeEngine, type NativeMember, type NativeState,
+} from '@openclaude/protocol/teamCards'
+import { isEngineLocalTurnExempt } from '../modelAuthority.js'
+
+// Only the personal deployment projects new events. This does NOT grant spawn,
+// route a tool, change model effort or mark a child billable.
+export const observeNativeDelegation = isEngineLocalTurnExempt
+
+/** One tracker per tool call. Provider ids stay here and expire with the turn. */
+export class NativeMembers {
+  private readonly slots = new Map<string, NativeMember>()
+  private revision = 1
+  private truncated = false
+
+  constructor(readonly engine: NativeEngine) {}
+
+  get empty(): boolean { return this.slots.size === 0 }
+  get full(): boolean { return this.slots.size >= NATIVE_MEMBER_LIMIT }
+
+  update(id: unknown, state: NativeState, model?: unknown): boolean {
+    if (typeof id !== 'string' || !id.trim() || id.length > 256) return false
+    const prior = this.slots.get(id)
+    if (!prior && this.slots.size >= NATIVE_MEMBER_LIMIT) {
+      if (this.truncated) return false
+      this.truncated = true
+      this.revision++
+      return true
+    }
+    if (prior && (nativeTerminal(prior.state) ||
+        (prior.state === 'running' && state === 'accepted'))) state = prior.state
+    const actualModel = prior?.actualModel ?? nativeModel(model)
+    if (prior && state === prior.state && actualModel === prior.actualModel) return false
+    this.slots.set(id, { state, ...(actualModel ? { actualModel } : {}) })
+    this.revision++
+    return true
+  }
+
+  snapshot(): NativeDelegation {
+    return {
+      version: 1, engine: this.engine, revision: this.revision,
+      members: Array.from(this.slots.values(), m => ({ ...m })),
+      ...(this.truncated ? { truncated: true } : {}),
+    }
+  }
+}

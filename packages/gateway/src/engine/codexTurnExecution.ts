@@ -26,6 +26,7 @@ import {
   type CodexTokenBreakdown,
   type JsonRpcCallError,
 } from './codexAppServerProtocol.js'
+import { CodexNativeDelegation } from './codexNativeDelegation.js'
 import type { CodexAppServerRunner } from './codexAppServerRunner.js'
 import type { AutomaticRetryState, CollabAgentPolicy } from './engineAdapter.js'
 import { rememberImageStderr } from './imageGenerationFailure.js'
@@ -66,6 +67,7 @@ export interface CodexTurnExecutionHost {
   inflightItemHandlers: CodexAppServerRunner['inflightItemHandlers']
   emittedToolUseIds: CodexAppServerRunner['emittedToolUseIds']
   reasoningItemState: CodexAppServerRunner['reasoningItemState']
+  nativeDelegation: CodexAppServerRunner['nativeDelegation']
   collabReceiverToSpawnId: CodexAppServerRunner['collabReceiverToSpawnId']
   collabSpawnReceivers: CodexAppServerRunner['collabSpawnReceivers']
   completedCollabSpawnResults: CodexAppServerRunner['completedCollabSpawnResults']
@@ -246,6 +248,7 @@ export function resetAttemptState(this: CodexTurnExecutionHost): void {
   this.reasoningItemState.clear()
   this.emittedToolUseIds.clear()
   this.inflightItemHandlers.clear()
+  if (this.nativeDelegation) this.nativeDelegation = new CodexNativeDelegation()
   this.collabReceiverToSpawnId.clear()
   this.collabSpawnReceivers.clear()
   this.completedCollabSpawnResults.clear()

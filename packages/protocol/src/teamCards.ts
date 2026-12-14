@@ -21,6 +21,8 @@
 // completedAt / childBlocks 同时也在服务端通用允许清单
 // (CLIENT_PUT_ALLOWED_FIELDS)里 —— 重复列出无害(并集语义),列全是为了
 // 让客户端回填清单能完整从这里派生。
+export * from './nativeDelegation.js'
+
 export const TEAM_CARD_CLIENT_DISPLAY_FIELDS = [
   // 卡片时序 / 完成态
   'startTime',

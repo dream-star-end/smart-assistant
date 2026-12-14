@@ -22,6 +22,8 @@ import {
   type AgyLine, type AntigravityDeliveryDependencies, type AntigravityTimingTestHooks, type TurnContext,
 } from './types.js'
 
+import { nativeTaskStep } from './nativeTasks.js'
+
 const log = createLogger({ module: 'antigravityAdapter' })
 
 export interface AntigravityStreamHost {
@@ -362,6 +364,15 @@ function handleAntigravityStep(ctx: TurnContext, step: Record<string, unknown>, 
   }
   ctx.lastWasText = false
   ctx.lastWasThinking = false
+  if (stepIndex !== null && (type === 'tool' || step.subagent_info || type === 'subagent')) {
+    const name = asText(recordOf(step.tool_info)?.name) || asText(step.tool_name)
+    if (nativeTaskStep(ctx, toolIdFor(ctx, step), step, name, state)) {
+      ctx.sawOutput = true
+      ctx.trailingErrorStep = false
+      ctx.trailingErrorDetail = null
+      return
+    }
+  }
   if (type === 'tool') {
     // Flush any live SQLite planner thinking before registering the tool card so order is thinking -> tool.
     ctx.thinkingWatcher?.pollNow()

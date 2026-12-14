@@ -15,6 +15,7 @@ import { Badge, Spinner } from "../ui";
 import { DelegateProcessList } from "./delegateProcessList";
 import { ChildBlockView, ProgressivePlainText } from "./delegateViews";
 import { delegateTokenUsage, TokenUsageBadge } from "./tokenUsage";
+import { NativeMembers, nativeTaskTitle } from "./NativeMembers";
 import { agentDisplayName } from "./agentNames";
 
 export { ChildBlockView, ProgressivePlainText };
@@ -36,6 +37,7 @@ export function AgentGroupCard({ msg, delegateCost }: { msg: ChatMessage; delega
   const isServerRow = isServerAuthoredRow(msg);
   const running = !msg._completed && !isServerRow;
   const status = agentTerminalStatus(msg);
+  const native = nativeTaskTitle(msg);
   // 审查裁决徽记:仅隐藏审查员行返回非 null(PASS/未通过),与执行态徽记并列。
   const verdict = reviewVerdictBadge(msg);
   const [userCollapsed, setUserCollapsed] = useState<boolean | null>(null);
@@ -53,7 +55,7 @@ export function AgentGroupCard({ msg, delegateCost }: { msg: ChatMessage; delega
         onClick={() => setUserCollapsed(!collapsed)}
         aria-expanded={!collapsed}
         aria-controls={collapsed ? undefined : bodyId}
-        className="flex w-full items-center gap-2.5 px-3.5 py-2.5 text-left transition-colors hover:bg-hover/70 [@media(hover:none)]:min-h-11"
+        className="flex min-h-11 w-full flex-wrap items-center gap-2.5 px-3.5 py-2.5 text-left transition-colors hover:bg-hover/70 [@media(hover:none)]:min-h-11"
       >
         <span className="oc-icon-badge oc-icon-badge-accent flex size-6 shrink-0 items-center justify-center rounded-sm">
           {running ? <Spinner size={13} /> : <TerminalIcon tone={status.tone} size={13} />}
@@ -62,7 +64,7 @@ export function AgentGroupCard({ msg, delegateCost }: { msg: ChatMessage; delega
         {msg._delegateAgentId ? (
           <span data-testid="agent-group-assignee" className="shrink-0 text-body text-muted">{`委派给 ${agentDisplayName(msg._delegateAgentId)}`}</span>
         ) : null}
-        <span className="min-w-0 truncate text-body font-semibold text-fg">{msg.text || "子任务"}</span>
+        <span className="min-w-0 flex-1 basis-28 truncate text-body font-semibold text-fg">{native || msg.text || "子任务"}</span>
         <span className="ml-auto flex max-w-[55%] flex-wrap items-center justify-end gap-x-2 gap-y-1">
           {running ? (
             <Badge tone="accent">运行中</Badge>
@@ -89,7 +91,8 @@ export function AgentGroupCard({ msg, delegateCost }: { msg: ChatMessage; delega
 
       {!collapsed && (
         <div id={bodyId} className="border-t border-border/70">
-          {children.length === 0 && running && (
+          {native && <NativeMembers msg={msg} />}
+          {!native && children.length === 0 && running && (
             <div className="flex items-center gap-2 px-3.5 py-2.5 text-meta text-faint">
               <Spinner size={12} /> 子智能体启动中…
             </div>

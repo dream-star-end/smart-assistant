@@ -94,6 +94,8 @@ import {
   shouldRetryTurnStart as shouldRetryTurnStartImpl,
   runTurn as runTurnImpl,
 } from './codexTurnExecution.js'
+import { CodexNativeDelegation } from './codexNativeDelegation.js'
+import { observeNativeDelegation } from './nativeDelegation.js'
 import {
   type CodexNotificationHost,
   type TurnRetryMeta,
@@ -533,6 +535,7 @@ export class CodexAppServerRunner extends EventEmitter {
    *  the spawning tool_use id. Keep a small per-turn reverse index so later
    *  wait/join control items can close the original Agent card when every
    *  receiver thread reaches a terminal state. */
+  private nativeDelegation = observeNativeDelegation() ? new CodexNativeDelegation() : undefined
   private collabReceiverToSpawnId = new Map<string, string>()
   private collabSpawnReceivers = new Map<string, Set<string>>()
   private completedCollabSpawnResults = new Set<string>()

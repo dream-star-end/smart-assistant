@@ -13,6 +13,7 @@
  *  - **可测性**：IDBFactory 可注入（默认 globalThis.indexedDB），合并/命名空间为纯函数，
  *    无需真实 IndexedDB 即可单测核心逻辑。
  */
+import { latestAgentInput, nativeGroup } from "./chat/nativeDelegation";
 import { TEAM_CARD_CLIENT_DISPLAY_FIELDS } from "@openclaude/protocol/teamCards";
 import { normalizeTurnErrorCode } from "@openclaude/protocol/turnErrorTaxonomy";
 import type {
@@ -299,6 +300,7 @@ function foldResultIntoAgentGroup(group: ChatMessage, donor: ChatMessage): ChatM
     _partial: completed ? false : group._partial,
     childBlocks: Array.isArray(group.childBlocks) ? group.childBlocks : [],
     toolName: group.toolName || donor.toolName || "Agent",
+    ...(nativeGroup(group) || nativeGroup(donor) ? { inputJson: latestAgentInput(group.inputJson, donor.inputJson) } : {}),
     ...(output.length > 0 && !group._resultPreview
       ? { _resultPreview: output.slice(0, 200) }
       : {}),
@@ -1723,6 +1725,14 @@ function mergeLocalClientFields(
   // server 同 id 仍是转换前的 tool 行。直接 server-wins 会把富卡打回裸工具行、丢掉流式期
   // 积累的 childBlocks。此时以本地富卡为底,只从 server 行回填完成态/结果预览（server 可能
   // 带着客户端离线期间才到达的最终输出）。
+  if (localMsg.role === "agent-group" && (nativeGroup(localMsg) || nativeGroup(serverMsg)) &&
+      (serverMsg.role === "tool" || serverMsg.role === "agent-group") &&
+      processIdentityKey(localMsg) === processIdentityKey(serverMsg) && toolIdentity(localMsg)) {
+    return foldResultIntoAgentGroup({ ...localMsg, ...serverMsg, inputJson: localMsg.inputJson,
+      childBlocks: localMsg.childBlocks ?? serverMsg.childBlocks }, {
+        ...serverMsg, _completed: localMsg._completed || serverMsg._completed,
+      });
+  }
   if (localMsg.role === "agent-group" && localMsg._delegate === true && serverMsg.role === "tool") {
     let out: ChatMessage | null = null;
     const ensure = () => (out ??= { ...localMsg });
