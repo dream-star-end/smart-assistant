@@ -11,6 +11,8 @@ const labels = { active: "已启用", login: "需重新登录", review: "待核�
 
 export function FlowPoolSection({ view, refresh }: { view: FlowPoolView; refresh: () => void }) {
   const [editing, setEditing] = useState<number | null>(null);
+  const [musicSlot, setMusicSlot] = useState<number | null>(null);
+  const [verified, setVerified] = useState<number | null>(null);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
   const toast = useToast();
@@ -18,6 +20,25 @@ export function FlowPoolSection({ view, refresh }: { view: FlowPoolView; refresh
   const empty = view.members.find((m) => m.status === "empty");
   const enabled = members.filter((m) => m.status === "active").length;
   const open = (slot: number | null) => { setError(""); setEditing(slot); };
+  const openMusic = (slot: number | null) => {
+    setError("");
+    setVerified(null);
+    setMusicSlot(slot);
+  };
+  const checkMusic = async (slot: number) => {
+    setSaving(true);
+    setError("");
+    try {
+      const result = await adminSend<{ musicLogin: boolean }>("PATCH", "/pools/google-flow", { slot, action: "verify-music-login" });
+      if (result.musicLogin !== true) throw new Error("未确认音乐登录");
+      setMusicSlot(null);
+      setVerified(slot);
+    } catch (e) {
+      setError(apiErrorMessage(e, "请在音乐窗口完成登录并交还控制，再验证。"));
+    } finally {
+      setSaving(false);
+    }
+  };
   const apply = async (slot: number, active: boolean) => {
     setSaving(true);
     setError("");
@@ -42,7 +63,7 @@ export function FlowPoolSection({ view, refresh }: { view: FlowPoolView; refresh
             <p className="text-meta text-muted">图像与视频 · {enabled} 个启用 · {view.queued} 个排队 · {view.worker ? "生成服务在线" : "生成服务离线"}</p>
           </div>
         </div>
-        {empty && !editing && (
+        {empty && !editing && !musicSlot && (
           <Button size="sm" variant="primary" onClick={() => open(empty.slot)}><Plus size={14} />接入服务账号</Button>
         )}
       </div>
@@ -56,13 +77,30 @@ export function FlowPoolSection({ view, refresh }: { view: FlowPoolView; refresh
             <span className="text-sm font-medium text-fg">服务账号 {m.slot} · {labels[m.status]}{m.busy ? " · 使用中" : ""}</span>
             {m.checkedAt && <p className="text-meta text-muted">上次验证 {new Date(m.checkedAt).toLocaleString()}</p>}
           </div>
+          <div className="flex flex-wrap items-center gap-2">
+          {verified === m.slot && <output className="text-meta text-muted">音乐登录已验证 · 尚未开放生成</output>}
+          <Button size="sm" variant="secondary" disabled={saving || !!editing || !!musicSlot} onClick={() => openMusic(m.slot)}>授权音乐</Button>
           {m.status === "active" ? (
-            <Button size="sm" variant="secondary" disabled={saving} onClick={() => void apply(m.slot, false)}>暂停接单</Button>
+            <Button size="sm" variant="secondary" disabled={saving || !!musicSlot} onClick={() => void apply(m.slot, false)}>暂停接单</Button>
           ) : (
-            <Button size="sm" variant="secondary" disabled={saving || m.busy || !!editing} onClick={() => open(m.slot)}>登录并验证</Button>
+            <Button size="sm" variant="secondary" disabled={saving || m.busy || !!editing || !!musicSlot} onClick={() => open(m.slot)}>登录并验证</Button>
           )}
+          </div>
         </div>
       ))}
+      {musicSlot && (
+        <div className="flex flex-col gap-3 border-t border-border pt-3" role="group" aria-label="Flow Music 授权">
+          <p className="text-sm text-fg">服务账号 {musicSlot} · 音乐专用窗口。图像与视频继续接单，无需暂停或退出原账号。</p>
+          <p className="text-sm text-muted">用同一 Google 账号登录，首次授权勾选 Google One benefits。进入音乐创作主页后交还控制。这里只验证登录，不生成歌曲、不扣额度。</p>
+          <LazyBoundary fallback={<output>正在连接音乐窗口…</output>}>
+            <Browser key={"music-" + musicSlot} slot={musicSlot} music />
+          </LazyBoundary>
+          <div className="flex flex-wrap gap-2">
+            <Button size="sm" variant="primary" disabled={saving} onClick={() => void checkMusic(musicSlot)}>{saving ? "验证中…" : "验证音乐登录"}</Button>
+            <Button size="sm" variant="secondary" disabled={saving} onClick={() => openMusic(null)}>收起</Button>
+          </div>
+        </div>
+      )}
       {editing && (
         <div className="flex flex-col gap-3 border-t border-border pt-3">
           <p className="text-sm text-fg">服务账号 {editing}：完成 Google 登录，进入 Flow 项目后交还控制，再验证启用。验证不消耗生成点数。</p>

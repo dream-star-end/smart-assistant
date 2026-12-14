@@ -306,7 +306,8 @@ describe("服务池(合并后的一个 tab)", () => {
 
 
 vi.mock("../../../../components/chat/LiveBrowserStage", () => ({
-  LiveBrowserStage: ({ agentId }: { agentId: string }) => <div data-testid="pool-session">{agentId}</div>,
+  LiveBrowserStage: ({ agentId, handoffRequest }: { agentId: string; handoffRequest: {url:string} }) =>
+    <div data-testid="pool-session" data-url={handoffRequest.url}>{agentId}</div>,
 }));
 
 test("Flow: service account is opt-in, login failure stays open, activation and pause never submit credentials", async () => {
@@ -349,4 +350,36 @@ test("Google audio has a dedicated add-key path separate from Flow sign-in", asy
   fireEvent.click(within(section).getByRole("button", { name: /添加 key/ }));
   expect((await screen.findByRole("dialog")).textContent).toContain("Google 音频");
   expect(adminSend).not.toHaveBeenCalled();
+});
+
+test("Flow Music authorization during video work never sends a pause or switches the video browser", async () => {
+  const google_flow: NonNullable<PoolsResponse["google_flow"]> = {
+    worker: true, managed: true, allUsers: true, queued: 2,
+    members: [{ slot: 1, status: "active", checkedAt: null, busy: true }],
+  };
+  const base = adminGet.getMockImplementation()!;
+  adminGet.mockImplementation(async (path: string) => path === "/pools" ? { ...POOLS, google_flow } : base(path));
+  renderPage(<ServicePoolsPage />);
+  const section = within(await screen.findByRole("region", {name:"Google Flow 服务池"}));
+  const start = () => fireEvent.click(section.getByRole("button",{name:"授权音乐"}));
+  start();
+  const stage = await section.findByTestId("pool-session");
+  expect(stage.textContent).toBe("flow-music-1");
+  expect(stage.getAttribute("data-url")).toBe("https://www.flowmusic.app/");
+  expect(section.getByText(/服务账号 1 · 已启用 · 使用中/)).toBeTruthy();
+  fireEvent.click(section.getByRole("button",{name:"收起"}));
+  expect(adminSend).not.toHaveBeenCalled();
+  start();
+  adminSend.mockRejectedValueOnce(new Error("login missing"));
+  const verify = () => fireEvent.click(section.getByRole("button",{name:"验证音乐登录"}));
+  verify();
+  expect(await section.findByRole("alert")).toBeTruthy();
+  expect(section.getByTestId("pool-session").textContent).toBe("flow-music-1");
+  adminSend.mockResolvedValueOnce({musicLogin:true});
+  verify();
+  expect(await section.findByText(/音乐登录已验证/)).toBeTruthy();
+  expect(section.queryByTestId("pool-session")).toBeNull();
+  expect(section.getByText(/2 个排队/)).toBeTruthy();
+  const check = ["PATCH","/pools/google-flow",{slot:1,action:"verify-music-login"}];
+  expect(adminSend.mock.calls).toEqual([check,check]);
 });
