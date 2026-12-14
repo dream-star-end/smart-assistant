@@ -8,6 +8,15 @@ import { isEngineLocalTurnExempt } from '../modelAuthority.js'
 // route a tool, change model effort or mark a child billable.
 export const observeNativeDelegation = isEngineLocalTurnExempt
 
+// Only live in-process engine receipts can consume a slot. Rehydrated histories,
+// tool arguments and model-supplied JSON lose object identity.
+const receipts = new WeakSet<NativeDelegation>()
+// The parser also serves other engines. Check the session engine at consumption.
+export const parsedAgentCalls = new WeakSet<object>()
+export function isNativeReceipt(raw: unknown): raw is NativeDelegation {
+  return typeof raw === 'object' && raw !== null && receipts.has(raw as NativeDelegation)
+}
+
 /** One tracker per tool call. Provider ids stay here and expire with the turn. */
 export class NativeMembers {
   private readonly slots = new Map<string, NativeMember>()
@@ -38,10 +47,12 @@ export class NativeMembers {
   }
 
   snapshot(): NativeDelegation {
-    return {
+    const receipt: NativeDelegation = {
       version: 1, engine: this.engine, revision: this.revision,
       members: Array.from(this.slots.values(), m => ({ ...m })),
       ...(this.truncated ? { truncated: true } : {}),
     }
+    receipts.add(receipt)
+    return receipt
   }
 }

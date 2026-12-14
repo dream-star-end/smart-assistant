@@ -2,6 +2,7 @@
  * Logical turn reservation, inbox activation, and automatic retry loop
  * extracted from `runOneTurnWithRetry`.
  */
+import { nativeRuns } from '../nativeRuns.js'
 import { AUTOMATIC_TURN_RETRY_LIMIT, AUTOMATIC_TURN_RETRY_MAX, type GrokExecutionDescriptor } from '@openclaude/protocol'
 import {
   getTurnDispatchByDispatchId,
@@ -408,6 +409,7 @@ async function handleRetryLoopError(args: {
 }): Promise<'continue' | 'return'> {
   const { err, loop, session, onEvent, cancelCtx, attemptOutcome, deps } = args
   await settleAttemptCatchOrCancel(cancelCtx, attemptOutcome)
+  if (nativeRuns.has(session.sessionKey, cancelCtx.turnKey)) throw err
   const msg = err instanceof Error ? err.message : String(err)
   const isExplicitRemoteOverflow = deps.isExplicitRemoteOverflowError(err)
   if (session.runner.executionBackend && !isExplicitRemoteOverflow) throw err
@@ -509,6 +511,14 @@ export async function executeTurnWithRetryLoop(args: {
   onZeroSubmitCancelled?: () => void
 }): Promise<void> {
   const { deps, session, onEvent, requestId, traceId, logicalTurnSignal } = args
+  // Re-entrant delivery after a crash must not start a second executor.
+  // Only use stable request identity, never text similarity.
+  const prior = nativeRuns.recover(session.sessionKey, args.clientMessageId)
+  if (prior) {
+    throw new Error(prior.pending
+      ? 'NATIVE_DELEGATION_UNCONFIRMED: 本次请求已发起原生子任务，结果待确认，未重复执行。'
+      : 'NATIVE_DELEGATION_REPLAY: 本次请求已有原生子任务记录，请查看原回合。')
+  }
   const reserved = await reserveLogicalTurn({
     session, userTextOrBlocks: args.userTextOrBlocks, requestId, traceId,
     dispatchContext: args.dispatchContext, queueLifecycle: args.queueLifecycle, deps,
@@ -564,6 +574,7 @@ export async function executeTurnWithRetryLoop(args: {
     if (err instanceof LogicalTurnCancellationSettledError) return
     throw err
   } finally {
+    nativeRuns.finish(session.sessionKey, reserved.turnKey)
     if (reserved.memoryTrackingPromise) await reserved.memoryTrackingPromise
   }
 }

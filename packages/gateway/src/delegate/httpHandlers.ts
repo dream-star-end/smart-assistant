@@ -3,6 +3,7 @@
  * patrol delegation adapter for the Gateway delegate runtime.
  */
 import type { IncomingMessage, ServerResponse } from 'node:http'
+import { delegateDepth, validDelegateDepth } from './depth.js'
 import { fetchIdentityCompatProjection } from '@openclaude/storage'
 import {
   ADVISOR_AGENT_ID,
@@ -134,12 +135,7 @@ function parseAuthRequestFields(
   parsed: ParsedDelegateBody,
   boundContext: ReturnType<DelegateRuntimeDeps['verifyDelegateContextToken']>,
 ): { depth: number; effort?: string; parentSessionKey?: string; sourceAgentId?: string } {
-  const depthHeader = req.headers['x-delegation-depth']
-  const depth = boundContext
-    ? boundContext.depth
-    : depthHeader
-      ? Number.parseInt(String(depthHeader), 10)
-      : 0
+  const depth = delegateDepth(req.headers['x-delegation-depth'], boundContext)
   const effort =
     typeof parsed.effort === 'string' && ['low', 'medium', 'high', 'xhigh'].includes(parsed.effort)
       ? parsed.effort
@@ -179,6 +175,13 @@ async function resolveDelegateTaskAuth(
     return null
   }
   const fields = parseAuthRequestFields(req, parsed, boundContext)
+  // Reject malformed identities before creating a job. A well-formed
+  // depth-3 async request retains its job id + terminal rejection contract;
+  // the common core refuses it before starting a model.
+  if (!validDelegateDepth(fields.depth)) {
+    host.sendError(res, 400, 'invalid delegation depth')
+    return null
+  }
   if (!hasEntryContext && fields.parentSessionKey && deps.lookupTaskboardRunControl(fields.parentSessionKey)) {
     host.sendError(res, 403, 'taskboard delegation requires signed caller context')
     return null

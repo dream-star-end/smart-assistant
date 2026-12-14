@@ -1,5 +1,5 @@
 import { NativeTaskProjection } from './engine/nativeTaskProjection.js'
-import { observeNativeDelegation } from './engine/nativeDelegation.js'
+import { observeNativeDelegation, parsedAgentCalls } from './engine/nativeDelegation.js'
 import { parseCcbContextObservation } from './ccbContextObservation.js'
 /**
  * CcbMessageParser — parses stream-json output from CCB subprocess
@@ -1204,8 +1204,10 @@ export class CcbMessageParser {
         if (!parentToolUseId) {
           this._markToolBoundary(c.id)
         }
+        const agentCall = !parentToolUseId && (c.name === 'Agent' || c.name === 'Task')
+        if (agentCall && this.nativeTasks) parsedAgentCalls.add(block)
         this.onEvent({ kind: 'block', block: block as any })
-        if (!parentToolUseId && (c.name === 'Agent' || c.name === 'Task')) this.nativeTasks?.observed(c.id)
+        if (agentCall) this.nativeTasks?.observed(c.id)
         if (streamed) streamed.done = true
       } else if (
         isSyntheticError &&

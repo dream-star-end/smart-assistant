@@ -26,6 +26,7 @@ import {
   type AgentsConfig,
 } from '@openclaude/storage'
 import { isHiddenSystemAgentId } from '../agentVisibility.js'
+import { unavailableNativeEffort } from '../engine/nativeAdmission.js'
 import { inferAgentForModel } from '../inferAgentForModel.js'
 import type { TurnExecutionDescriptor } from '../modelAuthority.js'
 import type { CodexProviderConfigOverride } from '../engine/codexShared.js'
@@ -149,6 +150,14 @@ export async function resolveAgentAndModelRoute(
   const initial = await resolveInitialAgentAndSessionKey(host, frame, cfg, deps)
   if (!initial) return null
   let { agent, sessionKey } = initial
+  const unavailable = unavailableNativeEffort(frame.effortLevel)
+  if (unavailable) {
+    deps.deliverEarlyReject({
+      sessionKey, userId: readFrameUserId(frame), code: 'upstream_failed',
+      message: unavailable, legacyErrorText: '[error] ' + unavailable,
+    })
+    return null
+  }
   const safeModelForRouting: string | undefined =
     turnAuthority !== undefined
       ? turnAuthority.canonicalModel

@@ -1,3 +1,4 @@
+import { denyNativeAtDepth } from './nativeAdmission.js'
 import { renewAntigravityRouteLeaseDetailed } from '../delegateAntigravityRoute.js'
 import { lookupRemoteSwarmMcpContext } from '../remoteSwarmRuntime.js'
 import { injectSwarmDirective } from '../swarmCommand.js'
@@ -582,6 +583,7 @@ export class AntigravityAdapter extends EventEmitter implements EngineAdapter {
       OC_AGENT_ID: this.opts.agentId, OPENCLAUDE_AGENT_ID: this.opts.agentId, ...identityCompatEnvironment(this.opts.identityCompat),
       OC_SESSION_KEY: this.opts.sessionKey, OPENCLAUDE_SESSION_KEY: this.opts.sessionKey, OPENCLAUDE_ENGINE: 'antigravity',
       [TURN_REAP_TAG_ENV]: turnReapTag,
+      ...(denyNativeAtDepth(this.opts.delegationDepth) ? { OC_AGY_NATIVE_LEAF: '1' } : {}),
       OPENCLAUDE_DELEGATION_DEPTH: String(this.opts.delegationDepth ?? 0), OPENCLAUDE_HOME: projection.openClaudeHome,
       ...(this.opts.projectId ? { OPENCLAUDE_PROJECT_ID: this.opts.projectId } : {}),
       ...(projection.baselineSkillsDir ? { OPENCLAUDE_BASELINE_SKILLS_DIR: projection.baselineSkillsDir } : {}),

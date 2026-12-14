@@ -3,6 +3,8 @@
  * progress emission, owner locator freezing, and capacity-reject mapping.
  */
 import { randomBytes } from 'node:crypto'
+import { canDelegateAtDepth } from './depth.js'
+import { nativeRuns } from '../nativeRuns.js'
 import { fetchIdentityCompatProjection } from '@openclaude/storage'
 import {
   AGENT_MODEL_AUTO,
@@ -151,7 +153,7 @@ export async function lookupDelegateTargetAndCaller(
   | { ok: false; result: DelegateTaskResult }
   | { ok: true; targetAgent: AgentsConfigAgent; callerToolsets?: string[] }
 > {
-  if (input.depth >= 3) {
+  if (!canDelegateAtDepth(input.depth)) {
     return {
       ok: false,
       result: { kind: 'rejected', httpStatus: 400, message: 'delegation depth limit exceeded (max 3)' },
@@ -288,7 +290,11 @@ export function acquirePerTurnDelegateQuota(
   if (isReview) return { ok: true, refundMemberQuota: () => {} }
   const memberLimit = deps.resolveMemberDelegationsPerTurn()
   const memberGuard = (host._memberDelegateGuard ??= deps.createPerTurnDelegationGuard(memberLimit))
-  const acquired = memberGuard.acquireToken(delegateGuardKey, Date.now(), memberLimit)
+  // Completed children still count against this turn, not against concurrency.
+  // Keep the raw retry ceiling fixed when computing the remaining budget.
+  const used = nativeRuns.capacity(parentSessionKey).spent
+  const acquired = memberGuard.acquireToken(delegateGuardKey, Date.now(), memberLimit - used,
+    Math.max(memberLimit * 2, memberLimit + 4))
   if (!acquired.ok) {
     host.log.warn('delegate_member_limit', { targetAgentId, guardKey: delegateGuardKey, limit: memberLimit })
     return {

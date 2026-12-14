@@ -2,6 +2,7 @@
  * Per-turn engine event routing, startup/thinking progress phases,
  * tool detection hooks, context pressure enrichment, and parse error capture.
  */
+import { nativeRuns } from '../nativeRuns.js'
 import { resolve as resolvePath } from 'node:path'
 import { AUTOMATIC_TURN_RETRY_MAX, type CallTokenUsageSnapshot, type OutboundContentBlock } from '@openclaude/protocol'
 import { paths, recordMemoryUsageEvent } from '@openclaude/storage'
@@ -243,6 +244,7 @@ function handleBlockTracking(
         typeof rawOrdinal === 'number' ? rawOrdinal : takeDurableEventOrdinal(params.session),
     })
   }
+  if (!state.detached) nativeRuns.observe(params, block)
   state.turnBlockCount++
 }
 
