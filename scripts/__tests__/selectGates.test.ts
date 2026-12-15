@@ -338,7 +338,19 @@ describe("check:v5:fast 不得削弱 CI", () => {
     assert.ok(pkg.scripts["check:v5"].includes("npm run test:ccb:box-context"), "check:v5 必须含 test:ccb:box-context");
     assert.ok(runs.includes("npm run build:gateway-test-artifacts"), "gateway tests require actual CCB/MCP artifacts");
     assert.ok(runs.indexOf("npm run build:gateway-test-artifacts") < runs.indexOf("npm run test:gateway"));
-    assert.ok(runs.includes("npm run build:web-react"), "check:v5 必须含生产构建首屏预算门 build:web-react");
+    // The shared noEmit pass and production build must still equal standalone build:web-react.
+    const web = JSON.parse(readFileSync(join(REPO_ROOT, "packages/web-react/package.json"), "utf8")).scripts;
+    assert.equal(web.build, "tsc -b && vite build");
+    assert.equal(web.typecheck + " && " + web.bundle, web.build);
+    assert.equal(pkg.scripts["build:web-react"], "npm run build --workspace packages/web-react");
+    assert.equal(pkg.scripts["bundle:web-react"], "npm run bundle --workspace packages/web-react");
+    assert.match(pkg.scripts.typecheck!, /&& [^&]*npm run typecheck --workspace packages\/web-react$/);
+    assert.equal(runs.filter(step => step === "npm run typecheck").length, 1);
+    assert.equal(runs.filter(step => step === "npm run bundle:web-react").length, 1);
+    assert.ok(runs.indexOf("npm run typecheck") < runs.indexOf("npm run bundle:web-react"));
+    const ts = JSON.parse(readFileSync(join(REPO_ROOT, "packages/web-react/tsconfig.json"), "utf8"));
+    assert.equal(ts.compilerOptions.noEmit, true);
+    assert.deepEqual(ts.references, []);
   });
 
   test("v5-ci.yml 不引用 check:v5:fast", () => {

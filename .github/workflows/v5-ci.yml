@@ -166,6 +166,8 @@ jobs:
 
   suite:
     name: ${{ matrix.name }}
+    outputs:
+      web_types: ${{ steps.types.outputs.web_types }}
     needs: [same-tree, changes]
     if: ${{ always() && !cancelled() && !(needs.same-tree.result == 'success' && needs.same-tree.outputs.skip == 'true') }}
     runs-on: ubuntu-latest
@@ -247,12 +249,18 @@ jobs:
         run: |
           ${{ matrix.run }}
 
+      # Only the typecheck leg can emit this output, after both tsc builds and parity.
+      - name: Bind web typecheck to this run and checkout
+        id: types
+        if: ${{ success() && matrix.name == 'typecheck' }}
+        run: echo "web_types=$GITHUB_RUN_ID:$GITHUB_SHA" >> "$GITHUB_OUTPUT"
+
   # Independent runners: the build and incident gates never compete with jsdom.
   # Keep a single protected web-react result, even on an unaffected PR.
   web-react-parts:
     name: web-react (${{ matrix.part }}/5)
     needs: [same-tree, changes]
-    if: ${{ always() && !cancelled() && !(needs.same-tree.result == 'success' && needs.same-tree.outputs.skip == 'true') }}
+    if: ${{ always() && !cancelled() && !(needs.same-tree.result == 'success' && needs.same-tree.outputs.skip == 'true') && (needs.changes.result != 'success' || needs.changes.outputs.web_react != 'false' || needs.changes.outputs.incidents != 'false') }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
     strategy:
@@ -260,7 +268,7 @@ jobs:
       matrix:
         include:
           - part: 1
-            run: bash .github/scripts/run-parallel.sh 'npm run check:v5:incidents && npm run check:v5:e2e-selectors && npm run check:tutorials' 'npm run build:web-react'
+            run: bash .github/scripts/run-parallel.sh 'npm run check:v5:incidents && npm run check:v5:e2e-selectors && npm run check:tutorials' 'npm run bundle:web-react'
           - part: 2
             run: npm run test:web-react -- --shard=1/4
           - part: 3
@@ -314,7 +322,7 @@ jobs:
 
   web-react:
     name: web-react
-    needs: [same-tree, web-react-parts]
+    needs: [same-tree, web-react-parts, changes, suite]
     if: ${{ always() && !(needs.same-tree.result == 'success' && needs.same-tree.outputs.skip == 'true') }}
     runs-on: ubuntu-latest
     timeout-minutes: 2
@@ -322,13 +330,29 @@ jobs:
       - name: Require all shards
         env:
           RESULT: ${{ needs.web-react-parts.result }}
-        run: test "$RESULT" = success
+          CHANGES: ${{ needs.changes.result }}
+          AFFECTED: ${{ needs.changes.outputs.web_react }}
+          INCIDENTS: ${{ needs.changes.outputs.incidents }}
+          TYPES: ${{ needs.suite.outputs.web_types }}
+        run: |
+          set -eu
+          if [[ "$CHANGES" == success && "$AFFECTED" == false && "$INCIDENTS" == false ]]; then
+            test "$RESULT" = skipped
+          else
+            test "$RESULT" = success
+            if [[ "$CHANGES" != success || "$AFFECTED" != false ]]; then
+              test "$TYPES" = "$GITHUB_RUN_ID:$GITHUB_SHA"
+            fi
+          fi
+      - name: Reject cancellation even on unaffected paths
+        if: ${{ cancelled() }}
+        run: exit 1
 
   # Each shard needs its own UID 1000 runtime. Keep test-concurrency=1 inside it.
   gateway-parts:
     name: gateway (${{ matrix.part }}/5)
     needs: [same-tree, changes]
-    if: ${{ always() && !cancelled() && !(needs.same-tree.result == 'success' && needs.same-tree.outputs.skip == 'true') }}
+    if: ${{ always() && !cancelled() && !(needs.same-tree.result == 'success' && needs.same-tree.outputs.skip == 'true') && (needs.changes.result != 'success' || needs.changes.outputs.gateway != 'false') }}
     runs-on: ubuntu-latest
     timeout-minutes: 25
     strategy:
@@ -403,7 +427,7 @@ jobs:
 
   gateway:
     name: gateway
-    needs: [same-tree, gateway-parts]
+    needs: [same-tree, gateway-parts, changes]
     if: ${{ always() && !(needs.same-tree.result == 'success' && needs.same-tree.outputs.skip == 'true') }}
     runs-on: ubuntu-latest
     timeout-minutes: 2
@@ -411,7 +435,18 @@ jobs:
       - name: Require all shards
         env:
           RESULT: ${{ needs.gateway-parts.result }}
-        run: test "$RESULT" = success
+          CHANGES: ${{ needs.changes.result }}
+          AFFECTED: ${{ needs.changes.outputs.gateway }}
+        run: |
+          set -eu
+          if [[ "$CHANGES" == success && "$AFFECTED" == false ]]; then
+            test "$RESULT" = skipped
+          else
+            test "$RESULT" = success
+          fi
+      - name: Reject cancellation even on unaffected paths
+        if: ${{ cancelled() }}
+        run: exit 1
 
   # 非 required 套件从 suite matrix 拆出,保留原 job 名以便按 changes.outputs job 级跳过(fail-closed:仅显式 false 才跳)。
   protocol:
@@ -546,8 +581,9 @@ jobs:
           node-version: '20'
           cache: npm
 
+      # Chinese glyphs affect line breaks and screenshots. Install fonts while npm runs.
       - name: Install dependencies
-        run: npm ci
+        run: bash .github/scripts/run-parallel.sh 'npm ci' 'sudo apt-get update -qq && sudo apt-get install -y --no-install-recommends fonts-noto-cjk'
 
       - name: Wait for test fixtures
         shell: bash
@@ -573,12 +609,6 @@ jobs:
             fi
             sleep 2
           done
-
-      # 界面是中文。托管 runner 没有 CJK 字体时汉字按回退字形排版,行数和高度都和用户看到的不一样。
-      - name: Install CJK fonts
-        run: |
-          sudo apt-get update -qq
-          sudo apt-get install -y --no-install-recommends fonts-noto-cjk
 
       # 浏览器门把截图和预览地址写到用户容器的 generated 目录;托管 runner 上没有这个目录,
       # 不建它这些用例在 mkdir 就 EACCES。
@@ -1009,7 +1039,16 @@ jobs:
           cache: npm
 
       - name: Install dependencies
-        run: npm ci
+        env:
+          SHARD: ${{ matrix.shard }}
+        run: |
+          # pr-2 needs a private unix socket, pr-9 an isolated Redis proof runtime.
+          case "$SHARD" in
+            pr-2|pr-9)
+              bash .github/scripts/run-parallel.sh 'npm ci' 'sudo apt-get update -qq && sudo apt-get install -y --no-install-recommends redis-server'
+              ;;
+            *) npm ci ;;
+          esac
 
       - name: Setup Bun
         if: contains(fromJSON('["pr-4","pr-5","pr-8","pr-9"]'), matrix.shard)
@@ -1027,11 +1066,9 @@ jobs:
           test "$(sudo -u '#1000' "$tools/bun" --version)" = '1.3.14'
           echo "BUN_BIN=$tools/bun" >> "$GITHUB_ENV"
 
-      - name: Install isolated Redis proof runtime
+      - name: Verify isolated Redis proof runtime
         if: matrix.shard == 'pr-9'
         run: |
-          sudo apt-get update -qq
-          sudo apt-get install -y --no-install-recommends redis-server
           redis-server --version
           dpkg-query -W redis-server
 
@@ -1043,12 +1080,6 @@ jobs:
       - name: CCB lossless context transport and media retention tests
         if: matrix.shard == 'pr-4'
         run: npm run test:ccb:box-context
-
-      - name: Install redis-server for the isolated reservation test
-        # preCheckLongTtl starts its own redis-server on a unix socket; the
-        # service container only offers a TCP port.
-        if: matrix.shard == 'pr-2'
-        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends redis-server
 
       - name: Prepare idle box project directory
         if: matrix.shard == 'pr-5'

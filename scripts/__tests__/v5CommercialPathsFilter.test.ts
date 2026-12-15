@@ -554,6 +554,53 @@ test('v5-ci.yml workflow-level resilience: changes failure, missing outputs, and
   )
 })
 
+test('empty matrices do not enqueue; only a proven no-op may satisfy the original check with skipped', () => {
+  const jobs = parseYaml(readFileSync(WORKFLOW_PATH, 'utf8')).jobs
+  const sha = 'a'.repeat(40)
+  const suite = jobs.suite
+  assert.equal(suite.outputs.web_types, '${{ steps.types.outputs.web_types }}')
+  const stamp = suite.steps.at(-1)
+  assert.equal(stamp.id, 'types')
+  assert.equal(stamp.if, "${{ success() && matrix.name == 'typecheck' }}")
+  assert.equal(stamp.run.trim(), 'echo "web_types=$GITHUB_RUN_ID:$GITHUB_SHA" >> "$GITHUB_OUTPUT"')
+  assert.equal(suite.strategy.matrix.include.find((r: { name: string }) => r.name === 'typecheck').run,
+    'npm run typecheck && npm run check:ci-parity')
+  for (const [name, area] of [['gateway', 'gateway'], ['web-react', 'web_react']] as const) {
+    const web = name === 'web-react'
+    const parts = jobs[name + '-parts']
+    const [check, cancel] = jobs[name].steps
+    assert.equal(cancel.if, '${{ cancelled() }}')
+    assert.equal(cancel.run, 'exit 1')
+    assert.deepEqual(check.env, {
+      RESULT: '${{ needs.' + name + '-parts.result }}',
+      CHANGES: '${{ needs.changes.result }}',
+      AFFECTED: '${{ needs.changes.outputs.' + area + ' }}',
+      ...(web ? { INCIDENTS: '${{ needs.changes.outputs.incidents }}', TYPES: '${{ needs.suite.outputs.web_types }}' } : {}),
+    })
+    for (const [changes, affected, incidents, empty] of [
+      ['success', 'false', 'false', true], ['success', 'false', 'true', !web],
+      ['success', 'false', '', !web], ['success', 'true', 'false', false],
+      ['success', '', '', false], ['failure', 'false', 'false', false],
+    ] as const) {
+      const needs = { 'same-tree': { result: 'skipped' },
+        changes: { result: changes, outputs: { [area]: affected, incidents } } }
+      assert.equal(evalGhaExpr(parts.if, { scope: 'job', eventName: 'pull_request', needs }), !empty)
+      const accepts = (result: string, types = '123:' + sha) =>
+        spawnSync('bash', ['-ec', check.run], { env: {
+          CHANGES: changes, AFFECTED: affected, INCIDENTS: incidents, RESULT: result,
+          GITHUB_RUN_ID: '123', GITHUB_SHA: sha, TYPES: types,
+        } }).status === 0
+      const valid = empty ? 'skipped' : 'success'
+      for (const result of ['success', 'skipped', 'failure', 'cancelled', '']) {
+        assert.equal(accepts(result), result === valid, [name, changes, affected, incidents, result].join('/'))
+      }
+      if (web && (changes !== 'success' || affected !== 'false')) {
+        for (const stale of ['', '124:' + sha, '123:' + 'b'.repeat(40)]) assert.equal(accepts(valid, stale), false)
+      }
+    }
+  }
+})
+
 test('required shard jobs: exact cover, preserved runtime contracts and fail-closed fan-in', () => {
   type Step = {
     name: string; run?: string; env?: Record<string, string>; with?: Record<string, string>
@@ -597,7 +644,8 @@ test('required shard jobs: exact cover, preserved runtime contracts and fail-clo
     assert.deepEqual(matrix.map(row => row.part), Array.from({ length: count }, (_, i) => i + 1))
     const label = pkg === 'commercial' ? 'commercial-unit' : gate
     assert.equal(shards.name, label + ' (${{ matrix.part }}/' + count + ')')
-    assert.deepEqual(result.needs, ['same-tree', source])
+    assert.deepEqual(result.needs, ['same-tree', source,
+      ...(pkg === 'commercial' ? [] : ['changes']), ...(pkg === 'web' ? ['suite'] : [])])
     for (const key of [source, gate]) {
       assert.ok(jobs['ci-classify']!.needs.includes(key))
       assert.equal(evalGhaExpr(jobs[key]!.if, { scope: 'job', eventName: 'push',
@@ -608,11 +656,13 @@ test('required shard jobs: exact cover, preserved runtime contracts and fail-clo
     for (const status of ['failure', 'cancelled', 'skipped', '', 'success']) {
       assert.equal(evalGhaExpr(result.if, { scope: 'job', eventName: 'pull_request', cancelled: status === 'cancelled',
         needs: { 'same-tree': { result: 'skipped' }, [source]: { result: status } } }), true)
-      const r = spawnSync('bash', ['-ec', check.run!], { env: { ...process.env, RESULT: status } })
+      const r = spawnSync('bash', ['-ec', check.run!], { env: { ...process.env, RESULT: status,
+        CHANGES: 'success', AFFECTED: 'true', INCIDENTS: 'true',
+        GITHUB_RUN_ID: '456', GITHUB_SHA: 'a'.repeat(40), TYPES: '456:' + 'a'.repeat(40) } })
       assert.equal(r.status, status === 'success' ? 0 : 1)
     }
     if (pkg === 'web') {
-      assert.equal(matrix[0]!.run, "bash .github/scripts/run-parallel.sh 'npm run check:v5:incidents && npm run check:v5:e2e-selectors && npm run check:tutorials' 'npm run build:web-react'")
+      assert.equal(matrix[0]!.run, "bash .github/scripts/run-parallel.sh 'npm run check:v5:incidents && npm run check:v5:e2e-selectors && npm run check:tutorials' 'npm run bundle:web-react'")
       assert.deepEqual(matrix.slice(1).map(row => row.run), [1, 2, 3, 4].map(k => 'npm run test:web-react -- --shard=' + k + '/4'))
       assert.equal(shards.steps.find(st => st.name === 'Run web-react part')!.run?.trim(), '${{ matrix.run }}')
       continue

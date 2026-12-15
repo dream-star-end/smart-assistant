@@ -10,9 +10,9 @@ Workflow:`.github/workflows/v5-ci.yml`
 因此与调度闸并行；真正的集成分片仍须等调度闸和预算检查均通过。预算检查和集成分片
 使用相同的路径条件：只有明确不受影响才裁剪，路径判定失败或输出缺失时仍运行。
 调度不替代测试，仍由各 job 的 `if` 判定是否执行。互相独立的 npm 和系统依赖并行安装，
-任一失败即阻断后续测试。Gateway 在仅复制源码和历史的临时目录安装一次依赖，再用 UID/GID 1000 测试。
+包括浏览器的中文字体和集成 pr-2、pr-9 的独立 Redis；任一失败即阻断后续测试。Gateway 在仅复制源码和历史的临时目录安装一次依赖，再用 UID/GID 1000 测试。
 Gateway 与 commercial-unit 分别用 5、4 台独立 runner，按文件路径 C 序交替分配，
-各自仅在全部分片成功后汇总为原 required 名（已命中同树复用除外）。本地不设分片变量仍全跑。
+每组需要运行时仅在全部分片成功后汇总为原 required 名（已命中同树复用除外）。本地不设分片变量仍全跑。
 同一 PR / ref 的新 push 会取消上一轮(concurrency cancel-in-progress)。
 
 与 v3 CI(`fix/v3-test-gate` 分支的 `.github/workflows/ci.yml`)同源:依赖安装
@@ -25,18 +25,18 @@ containers 使用同一套测试端口与凭证，探活及临时存储策略见
 | --- | --- | --- | --- |
 | tested-tree | `git rev-parse HEAD^{tree}` + coverage(`full`/`filtered`) → 产物 `ci-tested-tree`(仅 pull_request) | 记下本次 PR 运行真正测的 tree(refs/pull/N/merge)与是否全量执行(coverage),供合并后 push 的 same-tree 逐字节比对;裁剪 PR 记 `filtered` 不允许被 push 复用 | 3 min |
 | same-tree | `bash .github/scripts/ci-same-tree-evidence.sh <sha>`(仅 push) | 合并后 push 去重:仅当 push commit 的 tree 已被某次全绿且 `coverage=full` 的 pull_request 运行原样测过 → 其余 job 跳过;裁剪 PR/tree 不同/产物缺失或查询失败 → 全量跑;deploy 绿门不把 skipped 当绿。PR 上为 skipped | 3 min |
-| changes | `bash .github/scripts/ci-commercial-paths-filter.sh` | 纯 `git diff` fail-closed 白名单路径过滤(`push`/`workflow_dispatch`/共享根文件/未知路径/异常一律输出全量 `true`):仅当 `changes.result == 'success'` 且对应输出显式为 `'false'` 时裁剪;非 required 重型 job job 级跳过,required 3 门(`gateway`/`storage`/`web-react`)仅 step 级跳过且 `web-react` 独立保障跨包 `check:v5:incidents`,绝不因 `changes` 失败或缺失输出导致 required check 跳过 | 5 min |
+| changes | `bash .github/scripts/ci-commercial-paths-filter.sh` | 纯 `git diff` fail-closed 白名单路径过滤(`push`/`workflow_dispatch`/共享根文件/未知路径/异常一律输出全量 `true`):仅当 `changes.result == 'success'` 且对应输出显式为 `'false'` 时裁剪;非 required 重型 job 与整组无任务的 gateway/web 分片在 job 级跳过；storage 保留 step 级跳过。原名 required 汇总照跑，web 额外核对跨包事故门,绝不因 `changes` 失败或缺失输出导致 required check 跳过 | 5 min |
 | ci-queue-sentinel | `(none; scheduling gate)` | 秒级调度闸:先让第一梯队(含 required 7 job)抢 runner,再放行 integ/browser | 2 min |
-| typecheck | `npm run typecheck && npm run check:ci-parity` | 全仓类型闭合;CI 门集合 ≡ `check:v5` 门集合(见下「CI parity 门」) | 20 min |
+| typecheck | `npm run typecheck && npm run check:ci-parity` | 全仓类型闭合（含前端 noEmit，一次供两门使用）；独立 build:web-react 仍检查类型再打包，CI 与 check:v5 的 bundle 仍执行同一 Vite 构建及预算门。CI 门集合 ≡ `check:v5` 门集合(见下「CI parity 门」) | 20 min |
 | lint | `npm run lint:scheduler-wiring && npm run lint:agent-containers-sql && npm run check:test-retries && npm run check:governance:fast && npm run check:route-sync && npm run check:rest-contract && npm run check:ui-gates` | 导出的调度器/轮询器真的被 start(HealthPoller 事故);读 `agent_containers` 显式带 state,vanished 行不渗进用户视图/计费聚合;禁止静默 test retry;核心安全快门(`check:governance:fast`)、多租户路由同步(`check:route-sync`)、核心 REST 契约(`check:rest-contract`)与 UI 硬门(`check:ui-gates`) | 10 min |
 | protocol | `npm run test:protocol && npm run test:kernel` | gateway↔web-react↔容器的帧与错误码单一权威(frames / turnErrorTaxonomy / promptQueueFrames / modelAuthority)未漂;kernel 脱敏/日志/trace 契约 | 10 min |
 | client-core | `npm run test:client-core` | Web/Desktop/Mobile 三端共享零 DOM 客户端核心（含 `typedRestClient`）契约 | 10 min |
 | channels | `npm run test:channels` | 企微 iLink 收发/媒体/配对链路契约 | 10 min |
-| gateway | 检查 `gateway-parts` 矩阵结果 | 原 gateway 必需检查，非 success 拒绝 | 2 min |
+| gateway | 检查 `gateway-parts` 矩阵结果 | 保留原必需检查；仅路径判定成功且 gateway=false 才要求矩阵 skipped，否则必须 success | 2 min |
 | gateway-parts | `npm run build:gateway-test-artifacts && npm run test:gateway && npm run test:cli` | 锁定依赖构建真实 CCB/MCP 工具宿主后验证网关侧会话/工具/路由行为及 CLI 入口契约（GATEWAY_UNIT_SHARD=K/5，CLI 仅第五片） | 25 min |
 | storage | `npm run test:storage && npm run test:mcp-memory` | 持久化层与记忆子系统 | 15 min |
-| web-react | 汇总 `web-react-parts` | 五片均成功才通过，保留原 required 名 | 2 min |
-| web-react-parts | `npm run check:v5:incidents && npm run check:v5:e2e-selectors && npm run check:tutorials` 与 `npm run build:web-react` 并行；另四片各跑 `npm run test:web-react -- --shard=K/4` | 历史事故、教程只追加、选择器、正式构建和 jsdom 全量单测；仅跨包事故门受影响时由第一片执行 | 30 min |
+| web-react | 汇总 `web-react-parts` | 仅路径判定成功且 web_react、incidents 均为 false 才要求矩阵 skipped，否则必须 success；构建时另核 typecheck 成功后签出的本次 run ID + SHA | 2 min |
+| web-react-parts | `npm run check:v5:incidents && npm run check:v5:e2e-selectors && npm run check:tutorials` 与 `npm run bundle:web-react` 并行；另四片各跑 `npm run test:web-react -- --shard=K/4` | 历史事故、教程只追加、选择器、正式构建和 jsdom 全量单测；仅跨包事故门受影响时由第一片执行 | 30 min |
 | web-react-browser | `npm run test:browser -- --part K/3` | 三个独立 PG/Redis runner，保留真 Chromium、中文字体和原四段测试；按历史耗时分配主段文件 | 20 min |
 | web-react-browser-result | 汇总 `web-react-browser` 三片 | 保留原检查名；调度、矩阵均成功且三片均交回本 SHA 的对应凭证才通过 | 2 min |
 | node-agent-go | `npm run build:node-agent && npm run test:node-agent` | node-agent(Go)编译 + vet + `-race` 单测闭合:容器资源限额/运维参数改动不能带着编译错误或竞态合入(2026-08 FormatFloat 事故) | 10 min |
