@@ -37,6 +37,21 @@ export function codexChildDispatchHint(headers: IncomingHttpHeaders): TimingFiel
   } catch { return {} }
 }
 
+/** A stop can also strand the parent's next request before its response
+ * headers. Keep the two hint namespaces disjoint, even on malformed input. */
+export function codexNativeDispatchHint(headers: IncomingHttpHeaders): TimingFields {
+  if (headers['x-codex-parent-thread-id'] !== undefined) return codexChildDispatchHint(headers)
+  const raw = headers['x-codex-turn-metadata']
+  if (typeof raw !== 'string' || raw.length > 8192) return {}
+  try {
+    const p = JSON.parse(raw)
+    if (!threadId(p?.session_id) || !threadId(p.root_turn_id) ||
+        p.thread_id !== p.session_id || p.turn_id !== p.root_turn_id ||
+        p.parent_thread_id != null || p.parent_turn_id != null || headers['thread-id'] !== p.thread_id) return {}
+    return { nativeRootHint: createHash('sha256').update(JSON.stringify(['root', p.session_id, p.root_turn_id])).digest('hex') }
+  } catch { return {} }
+}
+
 function observedServiceTier(value: unknown): string | null {
   return typeof value === 'string' && OBSERVED_SERVICE_TIERS.has(value) ? value : null
 }
@@ -114,11 +129,16 @@ export function codexResponseTiming(
   now: () => number = () => performance.now(),
   startedAt = now(),
   limit = EVENT_LIMIT,
+  nativeEvidence = false,
 ): Transform {
   const decoder = new StringDecoder('utf8')
   let buffer = ''
   let skipping = false
   const seen = new Set<string>()
+  // This is the upstream's stream state, NOT a cancellation acknowledgement
+  // from a billing system. Never promote a disconnect or a CLI interrupt.
+  let created: string | undefined
+  let ambiguous = false
   const once = (stage: string): void => {
     if (seen.has(stage)) return
     seen.add(stage)
@@ -136,14 +156,31 @@ export function codexResponseTiming(
           once('first_reasoning_delta')
         }
       }
-      if (['response.completed', 'response.incomplete', 'response.failed'].includes(String(value.type))) {
+      if (nativeEvidence && value.type === 'response.created') {
+        const id = obj(value.response).id
+        if (created || typeof id !== 'string' || !/^resp_[A-Za-z0-9_-]{1,192}$/.test(id)) ambiguous = true
+        else created = id
+      }
+      const cancelled = nativeEvidence && value.type === 'response.cancelled'
+      if (cancelled || ['response.completed', 'response.incomplete', 'response.failed'].includes(String(value.type))) {
         const response = obj(value.response)
+        const proof: TimingFields = {}
+        if (nativeEvidence) {
+          const state = response.status
+          if (!ambiguous && created && created === response.id &&
+              (state === 'completed' || state === 'cancelled' || state === 'failed' || state === 'incomplete') &&
+              value.type === 'response.' + state) {
+            proof.nativeResponseKey = createHash('sha256').update('codex-response:' + created).digest('hex')
+            proof.nativeResponseStatus = state
+          } else proof.nativeResponseStatus = 'unknown'
+        }
         const usage = obj(response.usage)
         const input = obj(usage.input_tokens_details)
         const output = obj(usage.output_tokens_details)
         const fields = obj(obj(usage.attribution).request_fields)
         emit(observe, {
-          stage: 'usage', elapsedMs: now() - startedAt,
+          ...proof,
+          stage: cancelled ? 'native_terminal' : 'usage', elapsedMs: now() - startedAt,
           inputTokens: count(usage.input_tokens), outputTokens: count(usage.output_tokens),
           cachedInputTokens: count(input.cached_tokens), cacheWriteTokens: count(input.cache_write_tokens),
           reasoningTokens: count(output.reasoning_tokens),
