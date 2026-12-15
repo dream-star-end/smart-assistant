@@ -19,6 +19,12 @@ Gateway 与 commercial-unit 分别用 5、4 台独立 runner，按文件路径 C
 (`actions/setup-node@v4` node 20 + `cache: npm` + `npm ci`)与 PG/Redis service
 containers 使用同一套测试端口与凭证，探活及临时存储策略见下文。
 
+`protocol` 与 `client-core` 使用根锁文件和 `--include-workspace-root` 安装根测试工具，
+前者选择 `packages/protocol` 和 `packages/kernel`，后者选择 `packages/client-core`
+（随依赖安装 protocol）。两者的 setup-node 下载缓存键包含根锁和这四份 package.json，
+与全仓 npm 缓存分开；不传递 node_modules、编译输出或通过凭证。测试命令不变。
+channels 需真实网关，storage 还运行 MCP 测试，均保持全仓安装。
+
 ## Job 一览与本地等价命令
 
 | Job | CI 命令 | 证明的用户可见事实 | timeout |

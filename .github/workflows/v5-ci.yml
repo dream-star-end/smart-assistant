@@ -463,8 +463,15 @@ jobs:
         with:
           node-version: '20'
           cache: npm
+          # Same small download cache for these two jobs. Never cache node_modules.
+          cache-dependency-path: |
+            package-lock.json
+            package.json
+            packages/protocol/package.json
+            packages/kernel/package.json
+            packages/client-core/package.json
       - name: Install dependencies
-        run: npm ci
+        run: npm ci --prefer-offline --include-workspace-root --workspace packages/protocol --workspace packages/kernel
       - name: Run protocol
         # protocol = gateway↔web-react↔容器的帧与错误码单一权威
         # (frames / turnErrorTaxonomy / promptQueueFrames / modelAuthority)。
@@ -484,8 +491,15 @@ jobs:
         with:
           node-version: '20'
           cache: npm
+          # Same small download cache for these two jobs. Never cache node_modules.
+          cache-dependency-path: |
+            package-lock.json
+            package.json
+            packages/protocol/package.json
+            packages/kernel/package.json
+            packages/client-core/package.json
       - name: Install dependencies
-        run: npm ci
+        run: npm ci --prefer-offline --include-workspace-root --workspace packages/client-core
       - name: Run client-core
         run: npm run test:client-core
 
