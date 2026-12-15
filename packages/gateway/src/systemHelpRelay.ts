@@ -15,6 +15,7 @@ import {
   isSystemHelpSafeErrorCode,
 } from '@openclaude/protocol'
 import { z } from 'zod'
+import { type McpCallerScope, hashConsultTurnToken, verifyDelegateContextToken } from './delegateContext.js'
 export const SYSTEM_HELP_LOCAL_PATH = '/api/internal/system-help'
 export {
   SYSTEM_HELP_CAPABILITY,
@@ -25,6 +26,8 @@ export {
 } from '@openclaude/protocol'
 
 /**
+ * CLI file projection only. The cross-engine system_proposal MCP never receives
+ * a System Help file, bootstrap or grant; it uses the gateway RPC below.
  * Frozen P0 allowlist of engines permitted to project per-turn System Help credentials
  * exclusively through ToolBroker's verified per-attempt binding (`BoundSystemHelpAttempt`).
  *
@@ -211,7 +214,11 @@ interface Logical {
   capabilities?: SystemHelpCapabilities
   capabilitiesPending?: Promise<SystemHelpCapabilities>
 }
-interface Binding { logical: Logical; session: object; sessionKey: string; nonce: string; attemptFile: string; current(): boolean; closed: boolean }
+const mcpRequestSchema = z.object({
+  command: systemHelpCommand,
+  turnRef: z.string().uuid().optional(),
+}).strict()
+interface Binding { mcp?: McpCallerScope; turnRef: string; logical: Logical; session: object; sessionKey: string; nonce: string; attemptFile: string; current(): boolean; closed: boolean }
 export class SystemHelpRelay {
   readonly #logical = new WeakMap<object, Logical>()
   readonly #active = new Map<string, Binding>()
@@ -253,7 +260,7 @@ export class SystemHelpRelay {
       if (this.#logical.get(session) === logical) this.#logical.delete(session)
     }
   }
-  openAttempt(session: object, sessionKey: string, current: () => boolean): () => void {
+  openAttempt(session: object, sessionKey: string, current: () => boolean, mcp?: McpCallerScope): () => void {
     this.endAttempt(session)
     const previousForKey = this.#bySessionKey.get(sessionKey)
     if (previousForKey) this.#close(previousForKey)
@@ -266,7 +273,7 @@ export class SystemHelpRelay {
     const dir = this.#ensureDirectory()
     const nonce = randomUUID()
     const attemptFile = join(dir, `attempt-${nonce}.json`)
-    const binding: Binding = { logical, session, sessionKey, nonce, attemptFile, current, closed: false }
+    const binding: Binding = { mcp, turnRef: randomUUID(), logical, session, sessionKey, nonce, attemptFile, current, closed: false }
     this.#active.set(binding.nonce, binding)
     this.#bySession.set(session, binding)
     this.#bySessionKey.set(sessionKey, binding)
@@ -307,6 +314,7 @@ export class SystemHelpRelay {
   }
   #close(binding: Binding): void {
     binding.closed = true
+    binding.mcp?.callers.clear()
     if (this.#active.get(binding.nonce) === binding) this.#active.delete(binding.nonce)
     if (this.#bySession.get(binding.session) === binding) this.#bySession.delete(binding.session)
     if (this.#bySessionKey.get(binding.sessionKey) === binding) this.#bySessionKey.delete(binding.sessionKey)
@@ -376,10 +384,43 @@ export class SystemHelpRelay {
     if (!binding) throw new SystemHelpRelayError('INVALID_CONTEXT')
     const supplied = Buffer.from(input.context); const expected = Buffer.from(binding.logical.bootstrap)
     if (supplied.length !== expected.length || !timingSafeEqual(supplied, expected)) throw new SystemHelpRelayError('INVALID_CONTEXT')
+    return this.#dispatch(binding, input.command)
+  }
+
+  // The existing signed caller authenticates the MCP connection, not the
+  // operation. Its exact issuance must also belong to THIS submit attempt.
+  // A cached MCP process that reads a newer caller file cannot carry an old
+  // prepare into the next attempt: require the public catalog correlation too.
+  async requestMcp(caller: string, raw: unknown): Promise<unknown> {
+    const parsed = mcpRequestSchema.safeParse(raw)
+    if (!parsed.success) throw new SystemHelpRelayError('INVALID_INPUT')
+    const { command, turnRef } = parsed.data
+    if (command.kind !== 'catalog' && command.kind !== 'read' &&
+        command.kind !== 'prepare' && command.kind !== 'result' && command.kind !== 'lookup-by-key') {
+      throw new SystemHelpRelayError('INVALID_INPUT')
+    }
+    const claims = verifyDelegateContextToken(caller)
+    if (claims?.v !== 1 || claims.depth !== 0) throw new SystemHelpRelayError('INVALID_CONTEXT')
+    const binding = this.#bySessionKey.get(claims.sessionKey)
+    if (!binding?.mcp || binding.mcp.agentId !== claims.agentId ||
+        binding.mcp.sessionKey !== claims.sessionKey || binding.mcp.traceId !== claims.traceId ||
+        !binding.mcp.callers.has(hashConsultTurnToken(caller)) ||
+        (command.kind !== 'catalog' && turnRef !== binding.turnRef)) {
+      throw new SystemHelpRelayError('INVALID_CONTEXT')
+    }
+    const result = await this.#dispatch(binding, command)
+    this.#assertCurrent(binding)
+    if (command.kind === 'catalog') return { turnRef: binding.turnRef, catalog: result }
+    if (command.kind !== 'prepare') return result
+    const proposal = z.object({ id: z.string().uuid() }).safeParse(result)
+    if (!proposal.success) throw new SystemHelpRelayError('UNAVAILABLE')
+    return { proposal: result, reference: { type: 'system_action', proposalId: proposal.data.id } }
+  }
+
+  async #dispatch(binding: Binding, cmd: z.infer<typeof systemHelpCommand>): Promise<unknown> {
     this.#assertCurrent(binding)
     const grant = await this.#grant(binding)
     this.#assertCurrent(binding)
-    const cmd = input.command
     const needsCapabilitiesProbe =
       cmd.kind === 'capabilities' ||
       cmd.kind === 'lookup-by-key' ||

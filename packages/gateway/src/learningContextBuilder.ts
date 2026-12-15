@@ -17,7 +17,7 @@ import {
   isProjectSearchEnabled,
   paths as storagePaths,
 } from '@openclaude/storage'
-import { hashConsultTurnToken, issueConsultTurnToken, issueDelegateContextToken } from './delegateContext.js'
+import { hashConsultTurnToken, issueConsultTurnToken, issueDelegateContextToken, issueMcpCallerToken } from './delegateContext.js'
 import { ccbDelegateMcpBudgetEnvironment } from './delegateMcpBudget.js'
 import {
   atomicWriteJsonFile,
@@ -765,7 +765,7 @@ export function writeDelegateContextTokenFile(input: {
         configVersion: input.consult.configVersion,
         ...(input.existingReceipt ? { receipt: input.existingReceipt } : {}),
       })
-    : issueDelegateContextToken({
+    : issueMcpCallerToken({
         agentId: input.agentId,
         sessionKey: input.sessionKey,
         depth: input.delegationDepth,

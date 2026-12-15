@@ -4,6 +4,8 @@
  * Run: npx tsx --test packages/gateway/src/__tests__/piAdapter.test.ts
  */
 import * as assert from 'node:assert/strict'
+import { withinMcpCallerScope } from '../delegateContext.js'
+import { SystemHelpRelay } from '../systemHelpRelay.js'
 import { getEngineCapabilities } from '../engine/engineAdapter.js'
 import {
   chmodSync,
@@ -1190,6 +1192,42 @@ describe('PiAdapter & piPlatform', () => {
       assert.equal(adapter.hasNativeConversationHistory, true)
       assert.deepEqual(sessionIds, ['pi-preheat-warm-001'])
     } finally {
+      await adapter.shutdown()
+      h.cleanup()
+    }
+  })
+
+  it('re-enrolls the platform caller on each warm Pi turn without respawning', async () => {
+    const h = createHarness()
+    const sessionKey = 'agent:main:webchat:dm:pi-test-1'
+    const adapter = h.makeAdapter({
+      config: { version: 1, gateway: { bind: '127.0.0.1', port: 18789, accessToken: 'fixture' },
+        auth: { mode: 'subscription', claudeCodePath: '' }, sessions: { dbPath: '' },
+        defaults: { model: 'pi-gemini-4-neon' } } as unknown as OpenClaudeConfig,
+    })
+    const relay = new SystemHelpRelay(async request => (request as { kind: string }).kind === 'refresh'
+      ? { token: 'fixture', expiresAt: Date.now() + 60000 } : { items: [] })
+    const end = relay.begin(adapter, 'fixture')
+    const readCaller = () => readFileSync(join(piRoot(h.homeDir), 'launch', 's-' + piSessionHash(sessionKey), 'delegate-context'), 'utf8').trim()
+    try {
+      await adapter.preheat({ reason: 'composer_focus' })
+      const catalog = { command: { kind: 'catalog' } }
+      for (const traceId of ['a'.repeat(32), 'b'.repeat(32)]) {
+        const old = readCaller()
+        const scope = { sessionKey, agentId: 'main', traceId, callers: new Set<string>() }
+        relay.openAttempt(adapter, sessionKey, () => true, scope)
+        const turn = withinMcpCallerScope(scope, () => adapter.submitTurn({
+          input: 'check status', traceId, onEvent: () => {},
+          sessionTotals: { totalCostUSD: 0, turns: 0 }, toolUseIdToName: new Map(),
+        }))
+        await turn.submitted
+        await assert.rejects(relay.requestMcp(old, catalog))
+        assert.ok(await relay.requestMcp(readCaller(), catalog))
+        assert.equal((await turn.summary)?.isError, false)
+      }
+      assert.equal(h.readLogs().filter(e => e.event === 'spawn').length, 1)
+    } finally {
+      end()
       await adapter.shutdown()
       h.cleanup()
     }

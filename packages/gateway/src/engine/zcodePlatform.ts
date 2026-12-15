@@ -7,7 +7,7 @@ import { isAbsolute, join } from 'node:path'
 import { type IdentityCompatRuntimeContext, identityCompatEnvironment } from '@openclaude/storage'
 
 import { paths } from '@openclaude/storage'
-import { issueDelegateContextToken } from '../delegateContext.js'
+import { issueMcpCallerToken } from '../delegateContext.js'
 import { resolveMcpMemoryLaunch } from '../mcpMemoryEntry.js'
 import {
   OPENCLAUDE_REMOTE_MCP_CODEX_ID,
@@ -96,7 +96,7 @@ export function createZcodePlatformArtifacts(
       writePrivate(tokenFile, input.gatewayToken)
       writePrivate(
         delegateContextFile,
-        `${issueDelegateContextToken({
+        `${issueMcpCallerToken({
           agentId: input.agentId,
           sessionKey: input.sessionKey,
           traceId: input.traceId,

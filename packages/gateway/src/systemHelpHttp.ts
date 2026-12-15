@@ -5,6 +5,7 @@ import {
   isSystemHelpSafeErrorCode,
   withUserError,
 } from '@openclaude/protocol'
+import { DELEGATE_CONTEXT_HEADER } from './delegateContext.js'
 import { type SystemHelpRelay, SystemHelpRelayError } from './systemHelpRelay.js'
 function json(res: ServerResponse, code: number, body: unknown): void {
   if (res.destroyed) return
@@ -54,7 +55,11 @@ export async function handleSystemHelpLocal(req: IncomingMessage, res: ServerRes
     clearTimeout(timer)
     let body: unknown
     try { body = JSON.parse(Buffer.concat(chunks).toString('utf8')) } catch { throw new SystemHelpRelayError('INVALID_INPUT') }
-    const result = await relay.request(body)
+    const caller = req.headers[DELEGATE_CONTEXT_HEADER]
+    if (caller !== undefined && (typeof caller !== 'string' || !caller || caller.length > 8192)) {
+      throw new SystemHelpRelayError('INVALID_CONTEXT')
+    }
+    const result = caller === undefined ? await relay.request(body) : await relay.requestMcp(caller, body)
     json(res, 200, result)
   } catch (e) {
     const mapped = mapRelayErrorResponse(e)

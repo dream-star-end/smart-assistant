@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { execFile } from 'node:child_process'
-import { randomBytes, randomUUID } from 'node:crypto'
+import { createHash, randomBytes, randomUUID } from 'node:crypto'
 import { chmodSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http'
 import type { AddressInfo } from 'node:net'
@@ -72,6 +72,7 @@ interface UserSessionFixture {
 }
 
 interface TurnEnvFixture {
+  internalId: string
   userId: string
   containerId: string
   sessionId: string
@@ -106,7 +107,7 @@ async function setupDockerTurnEnv(
   runtime: ReturnType<typeof openSystemActionsRuntime>,
   userId: string,
   role: 'user' | 'admin' = 'user',
-  existingContainer?: { containerId: string; token: string },
+  existingContainer?: Pick<TurnEnvFixture, 'containerId' | 'token' | 'internalId'>,
 ): Promise<TurnEnvFixture> {
   const pool = getPool()
   const sessionId = `sess-${randomUUID()}`
@@ -122,15 +123,16 @@ async function setupDockerTurnEnv(
     [sessionId, `c:${userId}`, Date.now()],
   )
 
+  const internalId = existingContainer?.internalId ?? randomBytes(32).toString('hex')
   let containerId = existingContainer?.containerId
   let token = existingContainer?.token
   if (!containerId || !token) {
     const secretHex = randomBytes(32).toString('hex')
     const { rows: ctrRows } = await query<{ id: string }>(
-      `INSERT INTO agent_containers (user_id, secret_hash, state, port, image, runtime_channel, runtime_kind)
-       VALUES ($1::bigint, $2, 'active', 18790, 'test-image', $3, 'docker')
+      `INSERT INTO agent_containers (user_id, secret_hash, state, port, image, runtime_channel, runtime_kind, container_internal_id)
+       VALUES ($1::bigint, $2, 'active', 18790, 'test-image', $3, 'docker', $4)
        RETURNING id::text AS id`,
-      [userId, hashSecret(secretHex), getRuntimeChannel()],
+      [userId, hashSecret(secretHex), getRuntimeChannel(), internalId],
     )
     containerId = ctrRows[0]!.id
     token = `${containerId}.${secretHex}`
@@ -177,12 +179,13 @@ async function setupDockerTurnEnv(
       orgMembershipEpoch: null,
       orgGlobalEpoch: null,
       sessionAgentEpoch: String(sessionEpoch),
-      containerGeneration: 'gen-1',
+      containerGeneration: createHash('sha256').update(internalId).digest('hex'),
     },
   })
 
   return {
     userId,
+    internalId,
     containerId,
     sessionId,
     dispatchId,
@@ -350,6 +353,7 @@ describe('P0 PR-3 real PostgreSQL rescue & lookup integration tests', () => {
     const envSessionA = await setupDockerTurnEnv(runtime, owner.userId)
     const envSessionB = await setupDockerTurnEnv(runtime, owner.userId, 'user', {
       containerId: envSessionA.containerId,
+      internalId: envSessionA.internalId,
       token: envSessionA.token,
     })
     const envOtherUser = await setupDockerTurnEnv(runtime, other.userId)

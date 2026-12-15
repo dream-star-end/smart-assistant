@@ -54,6 +54,7 @@ export interface EngineRemotePreparedContext {
     disallowedTools: string[]
   }
   readonly env: NodeJS.ProcessEnv
+  readonly refreshMcpCaller?: (traceId?: string) => void
   readonly platformPrompt: string
   readonly promptCwd: string
   readonly promptPolicyFingerprint?: string

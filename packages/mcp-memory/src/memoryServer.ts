@@ -20,6 +20,7 @@ import { handleTaskApprove, handleTaskComment, handleTaskCreate, handleTaskGet, 
 import { ASSISTANT_MCP_TOOLS, SKILL_PROPOSE_TOOL, TASKBOARD_MCP_TOOLS, filterMemoryMcpTools, normalizeAskUserQuestions, REMOTE_SWARM_TOOLS, TOOLS } from './toolDefs.js'
 import { handleRemoteSwarmTool, isRemoteSwarmEnabled, isRemoteSwarmToolName } from './remoteSwarmMcp.js'
 import { handlePresentOptions, shouldListPresentOptions } from './presentOptions.js'
+import { handleSystemProposal } from './systemProposal.js'
 import { handlePresentTaskApproval, shouldListPresentTaskApproval } from './presentTaskApproval.js'
 import { createMcpMemorySession, toolError, toolOk, type McpCallToolRequest, type McpMemorySession } from './memoryServerSession.js'
 import { handleSkillDelete, handleSkillList, handleSkillPropose, handleSkillSave, handleSkillSearch, handleSkillView } from './memoryServerSkills.js'
@@ -177,6 +178,10 @@ async function handleListTools(s: McpMemorySession) {
         SKILL_PROPOSE_TOOL,
       ]
     : [...TOOLS]
+  const assistantOrchestrator = s.ctx.env.OPENCLAUDE_ASSISTANT_ORCHESTRATOR === '1'
+  if (assistantOrchestrator || s.ctx.skillTrainRunId || s.ctx.delegationDepth > 0) {
+    base = base.filter((tool) => tool.name !== 'system_proposal')
+  }
   // ask_user 默认不暴露(Cursor 已改走正文 ```options 围栏)。仅当
   // OC_ASK_USER_MCP=1 且本进程是 Cursor 主会话时才恢复暴露。
   // discovery 过滤不是授权边界,CallTool 侧还有短路兜底。
@@ -201,7 +206,6 @@ async function handleListTools(s: McpMemorySession) {
   if (!isLocalCliToolEnabled(s.ctx.engineId)) {
     base = base.filter((t) => !isLocalCliToolName(t.name) || (s.ctx.advisorReadOnly && isAdvisorReadOnlyMcpTool(t.name)))
   }
-  const assistantOrchestrator = s.ctx.env.OPENCLAUDE_ASSISTANT_ORCHESTRATOR === '1'
   if (isRemoteSwarmEnabled(s.ctx.env) && !s.ctx.advisorReadOnly && !s.ctx.skillEvalMode && !assistantOrchestrator) {
     base = [...base, ...REMOTE_SWARM_TOOLS]
   }
@@ -288,6 +292,8 @@ async function handleCallTool(
       }
     }
     switch (name) {
+      case 'system_proposal':
+        return await handleSystemProposal(s, args)
       case 'skill_list':
         return await handleSkillList(s)
       case 'skill_search':

@@ -29,6 +29,7 @@ import {
   type TurnParams,
 } from './engineAdapter.js'
 import type { PartialSnapshot, TurnSummary } from './engineEvents.js'
+import { refreshScopedMcpCaller } from '../delegateContext.js'
 import { ModelProgressEmitter } from './modelProgressEmitter.js'
 import {
   EMPTY_PI_SIGNALS,
@@ -423,6 +424,7 @@ export class PiAdapter extends EventEmitter implements EngineAdapter {
     const skipAuthPrecheck = this.skipAuthPrecheck
     if (this.rpc.isAlive && this.rpc.fingerprint === args.fingerprint) {
       if (!skipAuthPrecheck && this.projection && !this.projection.hasAuth) return 'auth_missing'
+      if (!args.preheat) refreshScopedMcpCaller(this.projection?.refreshMcpCaller)
       if (!args.preheat && this.unannouncedPreheatSessionId) {
         const pendingId = this.unannouncedPreheatSessionId
         this.unannouncedPreheatSessionId = null

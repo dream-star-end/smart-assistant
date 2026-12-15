@@ -10,6 +10,8 @@ priority: 9
 
 本技能用于回答用户关于「从简怎么用 / 功能在哪 / 你能帮我做什么」的各类问题，并指导 Agent 将用户意图准确路由到**只读查询**、**低风险直办**、**中/高风险确认卡**、**高敏感页面指引**或**平台专属工具**。
 
+**跨引擎确认卡**：优先用 MCP `system_proposal`，不要求切换引擎。以下各主题 CLI 的 `catalog` / `read` / `prepare` / `result` 均可用同名 `kind`，先 `{"kind":"catalog"}`，其余调用必须带返回的本轮 `turnRef`。操作名写 `operationId`，参数写 `args` 对象，`--request-id` 对应 `idempotencyKey`。仅将 `prepare` 成功返回的 `reference` 原样放入 `ui` 块，先讲清影响、等待本人确认；结果不明用 `lookup-by-key` + 原请求号核对。工具不提供执行或代确认，原生确认规则不变。
+
 ## 1. 四条铁律
 
 1. **实时核实不猜**：涉及当前账号配置、模型价格、余额、会话、项目、插件、远程 MCP 或 API Key 时，先用 `oc-system read`（或 `oc-system catalog`）查实时状态，绝不凭记忆编造。

@@ -6,7 +6,7 @@ import { createHash, randomBytes } from 'node:crypto'
 import { chmodSync, existsSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { paths } from '@openclaude/storage'
-import { hashConsultTurnToken, issueConsultTurnToken, issueDelegateContextToken, issueParentCallerToken } from '../../delegateContext.js'
+import { hashConsultTurnToken, issueConsultTurnToken, issueMcpCallerToken, issueParentCallerToken } from '../../delegateContext.js'
 import { hasRemoteMcpBridgeEndpoint } from '../../mcpRemoteBridgeEntry.js'
 import { hasActiveAntigravityBrokerHookProvider } from '../antigravityBrokerHook.js'
 import {
@@ -235,7 +235,7 @@ function issueDelegateToken(input: AntigravityPlatformInput, nowMs?: number, con
       ...(consultReceipt ? { receipt: consultReceipt } : {}),
     })
   }
-  return issueDelegateContextToken({ ...base, now: nowMs })
+  return issueMcpCallerToken({ ...base, now: nowMs })
 }
 
 /**

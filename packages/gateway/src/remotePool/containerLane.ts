@@ -4,6 +4,7 @@
  * `remotePoolTransport`, ToolHost/context lifecycle to `remoteToolHostLifecycle`, and
  * single-turn execution to `remoteTurnExecutor`.
  */
+import { refreshScopedMcpCaller } from '../delegateContext.js'
 import { randomUUID } from 'node:crypto'
 import { closeSync, constants, fstatSync, lstatSync, openSync, readFileSync } from 'node:fs'
 import { dirname } from 'node:path'
@@ -101,6 +102,7 @@ export class RemoteContainerLane {
 
   private host?: LaneToolHost
   private cleanupContext?: () => void
+  private refreshMcpCaller?: (traceId?: string) => void
   private resolvedPlatformPrompt = ''
   private resolvedPromptCwd?: string
   private catalog?: Cc5ToolCatalog
@@ -456,6 +458,7 @@ export class RemoteContainerLane {
     this.host = undefined
     this.cleanupContext?.()
     this.cleanupContext = undefined
+    this.refreshMcpCaller = undefined
     this.toolsInit = undefined
     this.catalog = undefined
     this.clientNameByRemoteName = {}
@@ -487,6 +490,7 @@ export class RemoteContainerLane {
             this.host = host
           },
           onContextBuilt: (context) => {
+            this.refreshMcpCaller = context.refreshMcpCaller
             this.applyBuiltPlatformPrompt(context, frozenPolicy)
           },
           onContextCleanupAttached: (cleanup) => {
@@ -624,6 +628,7 @@ export class RemoteContainerLane {
             turn.payload.executionDescriptor.supportsVision,
             this.stagedPromptPrivacy,
           )
+          refreshScopedMcpCaller(this.refreshMcpCaller)
         },
         sendInterrupt: (activeTurn) => this.sendInterrupt(activeTurn),
         propagateToolCancel: (callId, reason) =>
@@ -667,6 +672,9 @@ export class RemoteContainerLane {
     if (toolsRefreshRequired) await this.resetToolsInternal()
     const hadToolsBefore = this.catalog !== undefined
     const catalog = await this.ensureTools(supportsVision, frozenPolicy)
+    // Tool hosts may have preheated outside a turn, or survived a prior turn.
+    // Rotate the caller in the local host only, never on the inference node.
+    refreshScopedMcpCaller(this.refreshMcpCaller)
     if (hadToolsBefore && (this.promptRefreshRequired || policyChanged || !this.promptInitialized)) {
       await this.refreshPlatformPrompt(supportsVision, frozenPolicy)
     }

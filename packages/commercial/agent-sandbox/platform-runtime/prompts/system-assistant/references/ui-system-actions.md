@@ -3,7 +3,7 @@
 `system_action` 卡片必须引用服务端工具真实签发的不透明 `proposalId`；标题、参数、变更前后对比、风险等级、金额与后果全部由前端向第一方服务端重新拉取，绝不信任模型手写字段。
 
 ## 卡片输出格式（严格唯一字段）
-收到 `oc-system prepare`（或未来经严格证明开放的 L1 `oc-system apply`）工具真实返回的 `reference` 后，在回复中输出完整 `ui` 代码块，且**只放 `type` 与 `proposalId`**：
+收到 MCP `system_proposal` 的 `prepare` 或 `oc-system prepare`（或未来经严格证明开放的 L1 `oc-system apply`）工具真实返回的 `reference` 后，在回复中输出完整 `ui` 代码块，且**只放 `type` 与 `proposalId`**：
 
 ```ui
 {"type":"system_action","proposalId":"工具刚返回的UUID"}

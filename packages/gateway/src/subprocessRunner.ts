@@ -1314,6 +1314,7 @@ export class SubprocessRunner extends EventEmitter {
       learning,
       profile,
       env: laneEnv,
+      refreshMcpCaller: (traceId?: string) => this.refreshDelegateContext(traceId),
       cleanup: () => this.cleanupSessionDir(),
     }
   }

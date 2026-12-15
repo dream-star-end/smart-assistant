@@ -27,6 +27,7 @@ import { snapshotAdmissionRequest } from "../../dispatch/admissionRestartRecover
 import { casToTerminal } from "../../dispatch/turnDispatchStore.js";
 import { pauseRecoveryForRefusal, type ClaimedRecoveryJob } from "../../dispatch/turnRecoveryStore.js";
 import type { Logger } from "../../logging/logger.js";
+import { bindInteractiveProposalAdmission } from "../../system-assistant/helpBridge.js";
 import { boundedSetAdd } from "../outboundFrameDecode.js";
 import { recoveryJobStatus } from "../recoveryPresentation.js";
 import { admittedTraceIdentity, updateTurnTraceDispatch } from "../turnTraces.js";
@@ -746,6 +747,17 @@ async function admitDurableUserTurn(args: {
       turnLog: args.turnLog, onReject: args.onReject,
     });
     if (admittedState !== null) {
+      const { pgPool, issueSystemHelpBootstrap } = ctx.shared.deps;
+      if (ctx.containerHasSystemHelpV2 && pgPool && issueSystemHelpBootstrap &&
+          ctx.containerId !== undefined && !ctx.endpoint.desktop &&
+          !args.recoveryJob && !args.validatedRecovery && !admit.takeover) {
+        try {
+          await bindInteractiveProposalAdmission(pgPool, admittedState.record, ctx.uid, ctx.containerId);
+        } catch {
+          args.turnLog?.warn("system help proposal admission unavailable; retaining read-only help");
+        }
+        if (!isEnriching(admittedState)) return { ok: false, admittedState: null, workspaceMode };
+      }
       scheduleChatUploadAssetCollection(
         ctx,
         peerId,

@@ -27,6 +27,7 @@ export const MEMORY_MCP_TOOL_NAMES = [
   'task_get',
   'task_approve',
   'present_task_approval',
+  'system_proposal',
   'ask_user',
   'present_options',
   'project_search',
