@@ -2,6 +2,9 @@ import { randomUUID } from "node:crypto";
 import { WebSocket } from "ws";
 import {
   AntigravityFailoverController,
+  CODEX_CONTEXT_TIER_CAPABILITY,
+  codexModelRequiresRuntimeContextTierCapability,
+  codexTransportModelId,
   formatAntigravityFailoverNotice,
   isClientMessageId,
   isGrokEngineModel,
@@ -19,6 +22,7 @@ import { shouldRejectCodexTurnForG7 } from "../modelSwitchCostGuard.js";
 import type { PromptQueueDispatchRequest } from "../promptQueueDispatchTypes.js";
 import { sendErrorFrame } from "../userErrorFrames.js";
 import {
+  formatOutdatedCodexContextTierMessage,
   resolveAuthorityExecOrReject,
   sealAuthorityFieldsOrReject,
 } from "./connectionAuthority.js";
@@ -579,6 +583,37 @@ export async function executeCodexTurnLane(
       if (authorityExec === null || !isCurrentCodexTurnState(ctx, codexTurnState)) {
         return dispatchRecordB;
       }
+    } else if (
+      !ctx.endpoint?.desktop &&
+      ctx.codexContextTierAttestSeen &&
+      !ctx.containerHasCodexContextTiers &&
+      codexModelRequiresRuntimeContextTierCapability(args.effectiveModelCapture)
+    ) {
+      const modelId = args.effectiveModelCapture!;
+      const baseId = codexTransportModelId(modelId);
+      const upstreamModelId = baseId && baseId !== modelId ? baseId : null;
+      const message = formatOutdatedCodexContextTierMessage({
+        modelId,
+        upstreamModelId,
+        modelDisplayName: ctx.shared.deps.pricing?.get(modelId)?.display_name ?? null,
+        baseDisplayName: upstreamModelId ? (ctx.shared.deps.pricing?.get(upstreamModelId)?.display_name ?? null) : null,
+      });
+      (turnLogCapture ?? ctx.bridgeLog)?.warn(
+        "user-chat-bridge: container missing codex context-tier capability (legacy lane)",
+        {
+          model: modelId,
+          upstreamModelId,
+          requiredCapability: CODEX_CONTEXT_TIER_CAPABILITY,
+          containerId: ctx.containerId ?? null,
+          runtimeRelease: ctx.endpoint?.runtimeRelease ?? null,
+          userId: ctx.uid.toString(),
+          requestId: turnIdentity.clientMessageId ?? null,
+          sessionKey: turnIdentity.sessionKey ?? null,
+        },
+      );
+      if (!ctx.cleaned) sendTurnErrorFrame("CONTAINER_OUTDATED", message);
+      else args.rejectPromptQueueDispatch("CONTAINER_OUTDATED");
+      return dispatchRecordB;
     }
     const routeRes = await acquireCodexRouteAndSlot(args, authorityExec);
     if (routeRes === null) return dispatchRecordB;

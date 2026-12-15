@@ -192,6 +192,22 @@ const PATTERNS: Array<{
     message: '模型服务上游暂时异常，请稍后重试',
   },
   {
+    // Deterministic model-unsupported / model-not-found diagnostics (e.g.
+    // Codex ChatGPT-account error `The 'gpt-6.3-astra-400k' model is not
+    // supported when using Codex with a ChatGPT account.`, OpenAI
+    // `model_not_found`, or serialized `codexErrorInfo: "modelNotFound"`).
+    // Placed above generic 400 invalid-request (which would otherwise match
+    // OpenAI `invalid_request_error` wrappers) and above CAPACITY_LEXICON / 5xx,
+    // while guarding against CAPACITY_LEXICON so capacity bursts stay on
+    // `model_capacity`.
+    re: new RegExp(
+      String.raw`^(?![\s\S]*(?:${CAPACITY_LEXICON}))[\s\S]*(?:\bthe\s+(?:\\?['"\`][^'"\`\\\n]{1,128}\\?['"\`]|[^\s'"\`\\]{1,128})\s+model\s+is\s+not\s+supported\b|\bthe\s+model\s+\\?['"\`][^'"\`\\\n]{1,128}\\?['"\`]\s+is\s+not\s+supported\b|\bthis\s+model\s+is\s+not\s+supported\b|\bmodel\s+is\s+not\s+supported\s+when\s+using\s+codex\b|\bmodel_not_found\b|\\?"codexErrorInfo\\?"\s*:\s*(?:\\?"modelNotFound\\?"|\{\s*\\?"(?:modelNotFound|type\\?"\s*:\s*\\?"modelNotFound)\\?"))`,
+      'i',
+    ),
+    code: 'model_not_available',
+    message: '当前模型不可用，请切换模型后再试',
+  },
+  {
     // CCB result terminals wrap the canonical assistant diagnostic inside
     // `{subtype,result}` JSON, so the marker is not necessarily at offset 0.
     re: /API Error:\s*400\b[\s\S]{0,500}(?:INVALID_REQUEST|invalid request)/i,
@@ -286,6 +302,56 @@ export function classifyRunError(raw: string | undefined | null): ClassifiedErro
     if (p.re.test(s)) return { code: p.code, message: p.message }
   }
   return { code: 'unknown', message: '' }
+}
+
+function normalizeCodexErrorTag(raw: string): string {
+  return raw.trim().replace(/[-_\s]+/g, '').toLowerCase()
+}
+
+function isModelNotFoundCodexTag(value: unknown): boolean {
+  return typeof value === 'string' && normalizeCodexErrorTag(value) === 'modelnotfound'
+}
+
+/**
+ * Structured classification for Codex `turn.error.codexErrorInfo`.
+ * Only maps high-certainty deterministic variants (currently `modelNotFound`),
+ * leaving ambiguous/transient tags (`other`, `httpConnectionFailed`, etc.) to
+ * fall back to text matching or unclassified handling.
+ */
+export function classifyCodexErrorInfo(
+  codexErrorInfo: unknown,
+): Exclude<ClassifiedErrorCode, 'unknown'> | undefined {
+  if (codexErrorInfo == null) return undefined
+  if (isModelNotFoundCodexTag(codexErrorInfo)) return 'model_not_available'
+  if (typeof codexErrorInfo !== 'object' || Array.isArray(codexErrorInfo)) return undefined
+  const record = codexErrorInfo as Record<string, unknown>
+  for (const [key, value] of Object.entries(record)) {
+    if (normalizeCodexErrorTag(key) === 'modelnotfound' && value !== undefined && value !== false) {
+      return 'model_not_available'
+    }
+  }
+  if (
+    isModelNotFoundCodexTag(record.type) ||
+    isModelNotFoundCodexTag(record.kind) ||
+    isModelNotFoundCodexTag(record.code)
+  ) {
+    return 'model_not_available'
+  }
+  return undefined
+}
+
+/**
+ * Classify a Codex turn failure using structured `codexErrorInfo` first, then
+ * falling back to `classifyRunError(errStr)`. Returns `undefined` when unknown.
+ */
+export function classifyCodexTurnError(
+  errStr: string | undefined,
+  codexErrorInfo?: unknown,
+): Exclude<ClassifiedErrorCode, 'unknown'> | undefined {
+  const fromInfo = classifyCodexErrorInfo(codexErrorInfo)
+  if (fromInfo) return fromInfo
+  const code = classifyRunError(errStr).code
+  return code === 'unknown' ? undefined : code
 }
 
 /**

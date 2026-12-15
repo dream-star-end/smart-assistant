@@ -15,6 +15,8 @@
  */
 import assert from "node:assert/strict";
 import http from "node:http";
+import { once } from "node:events";
+import { makeDesktopEnsureAttached } from "../agent-sandbox/desktopEnsure.js";
 import https from "node:https";
 import { randomUUID } from "node:crypto";
 import { mkdtemp, rm } from "node:fs/promises";
@@ -32,6 +34,7 @@ import { resetDesktopFlagCache, setDesktopSettingsLoader } from "../desktop/flag
 import { ensureDesktopOriginCert } from "../desktop/deviceCa.js";
 import { startDesktopTlsListener, type DesktopTlsListener } from "../http/desktopTlsListener.js";
 import {
+  handleDesktopDevicesList,
   handleDesktopEnrollConfirm,
   handleDesktopEnrollFinish,
   handleDesktopEnrollStart,
@@ -150,7 +153,7 @@ function httpsReq(
   });
 }
 
-function startFakeGateway(): Promise<{
+function startFakeGateway(greeting?: string): Promise<{
   origin: string;
   close: () => Promise<void>;
   wsInbox: Array<{ data: Buffer; binary: boolean }>;
@@ -191,6 +194,7 @@ function startFakeGateway(): Promise<{
       return;
     }
     wss.handleUpgrade(req, socket, head, (ws) => {
+      if (greeting) ws.send(greeting);
       ws.on("message", (raw, isBinary) => {
         const data = Buffer.isBuffer(raw) ? raw : Buffer.from(raw as ArrayBuffer);
         wsInbox.push({ data, binary: isBinary });
@@ -223,7 +227,7 @@ interface Harness {
   gw: Awaited<ReturnType<typeof startFakeGateway>>;
   caDir: string;
   deps: CommercialHttpDeps;
-  registerWs: (token: string) => Promise<{ ws: WebSocket; close: () => void }>;
+  registerWs: (token: string, identity?: Awaited<ReturnType<typeof enrollAndMint>>, localOrigin?: string) => Promise<{ ws: WebSocket; close: () => void }>;
 }
 
 async function enrollAndMint(caDir: string, uid: number, deps: CommercialHttpDeps): Promise<{
@@ -267,7 +271,7 @@ async function enrollAndMint(caDir: string, uid: number, deps: CommercialHttpDep
   return { containerId, deviceId, deviceCred, deviceCert, deviceKey, token: String(mint.body().token) };
 }
 
-async function boot(t: { skip: (m?: string) => void }): Promise<Harness | null> {
+async function boot(t: { skip: (m?: string) => void }, greeting?: string): Promise<Harness | null> {
   if (db.skipIfUnavailable(t)) return null;
   resetDesktopTunnelRegistryForTest();
   const caDir = await mkdtemp(path.join(os.tmpdir(), "oc-dca-e2e-"));
@@ -291,7 +295,7 @@ async function boot(t: { skip: (m?: string) => void }): Promise<Harness | null> 
   } as CommercialHttpDeps;
   const enrolled = await enrollAndMint(caDir, uid, deps);
   const origin = await ensureDesktopOriginCert();
-  const gw = await startFakeGateway();
+  const gw = await startFakeGateway(greeting);
   const listener = await startDesktopTlsListener({
     role: "master",
     allowRegister: true,
@@ -338,12 +342,12 @@ async function boot(t: { skip: (m?: string) => void }): Promise<Harness | null> 
     key: enrolled.deviceKey,
     minVersion: "TLSv1.3",
   };
-  const registerWs = (token: string) => new Promise<{ ws: WebSocket; close: () => void }>((resolve, reject) => {
+  const registerWs = (token: string, identity = enrolled, localOrigin = gw.origin) => new Promise<{ ws: WebSocket; close: () => void }>((resolve, reject) => {
     const ws = new WebSocket(`wss://127.0.0.1:${listener.address.port}/ws/desktop-container-register`, {
       rejectUnauthorized: true,
       ca: origin.caCertPem,
-      cert: enrolled.deviceCert,
-      key: enrolled.deviceKey,
+      cert: identity.deviceCert,
+      key: identity.deviceKey,
       headers: { Authorization: `Bearer ${token}` },
     });
     const timer = setTimeout(() => reject(new Error("register timeout")), 8_000);
@@ -353,7 +357,7 @@ async function boot(t: { skip: (m?: string) => void }): Promise<Harness | null> 
         ws.send(JSON.stringify({
           type: "register",
           v: 1,
-          containerId: enrolled.containerId,
+          containerId: identity.containerId,
           muxVersion: MUX_VERSION,
           keyringFp: "",
         }));
@@ -366,7 +370,7 @@ async function boot(t: { skip: (m?: string) => void }): Promise<Harness | null> 
         const msg = JSON.parse(text) as { type?: string };
         if (msg.type === "register_ok") {
           clearTimeout(timer);
-          attachDesktopMuxResponder({ localOrigin: gw.origin, transport: wsToMux(ws) });
+          attachDesktopMuxResponder({ localOrigin, transport: wsToMux(ws) });
           resolve({
             ws,
             close: () => { try { ws.close(); } catch { /* */ } },
@@ -390,6 +394,60 @@ async function teardown(h: Harness | null): Promise<void> {
 }
 
 describe("desktop E2E live TLS", () => {
+  test("two simultaneous device tunnels: UUID routes, isolated echoes and scoped revoke", async (t) => {
+    const h = await boot(t, "gateway-a");
+    if (!h) return;
+    const second = await startFakeGateway("gateway-b");
+    try {
+      const b = await enrollAndMint(h.caDir, h.uid, h.deps);
+      const [linkA, linkB] = await Promise.all([
+        h.registerWs(h.token), h.registerWs(b.token, b, second.origin),
+      ]);
+      const headers = { authorization: "Bearer " + await bearer(h.uid) };
+      const list = response();
+      await handleDesktopDevicesList(request({}, headers), list.res, ctx(), h.deps);
+      const rows = list.body().devices as { id: string; online: boolean; last_seen_at: string | null }[];
+      assert.deepEqual(rows.map(d => d.id).sort(), [h.deviceId, b.deviceId].sort());
+      assert.ok(rows.every(d => d.online && d.last_seen_at));
+      const registry = getDesktopTunnelRegistry();
+      const resolve = (deviceId: string) => makeDesktopEnsureAttached(BigInt(h.uid), {}, { role: "admin", deviceId });
+      const open = async (deviceId: string, expectedId: number, greeting: string) => {
+        const ep = await resolve(deviceId);
+        assert.equal(ep?.containerId, expectedId);
+        const socket = registry.openWs(ep!.containerId, "/ws");
+        const read = async () => {
+          const [frame] = await once(socket, "message", { signal: AbortSignal.timeout(8_000) });
+          return String(frame);
+        };
+        // Wait for the actual loopback peer, not merely the master-side mux OPEN.
+        assert.equal(await read(), greeting);
+        return async (msg: string) => {
+          const reply = read();
+          socket.send(msg, { binary: false });
+          assert.equal(await reply, msg);
+        };
+      };
+      const [echoA, echoB] = await Promise.all([
+        open(h.deviceId, h.containerId, "gateway-a"), open(b.deviceId, b.containerId, "gateway-b"),
+      ]);
+      await Promise.all([echoA("only-a"), echoB("only-b")]);
+      const closed = once(linkA.ws, "close", { signal: AbortSignal.timeout(8_000) });
+      const revoke = response();
+      await handleDesktopRevoke(request({ device_id: h.deviceId }, headers), revoke.res, ctx(), h.deps);
+      assert.equal(revoke.status(), 200);
+      await closed;
+      assert.equal(await resolve(h.deviceId), null);
+      assert.equal(linkB.ws.readyState, WebSocket.OPEN);
+      await echoB("still-b");
+      assert.deepEqual(h.gw.wsInbox.map(m => m.data.toString()), ["only-a"]);
+      assert.deepEqual(second.wsInbox.map(m => m.data.toString()), ["only-b", "still-b"]);
+      linkB.close();
+    } finally {
+      await teardown(h);
+      await second.close();
+    }
+  });
+
   test("1 enroll→mint→register then openWs echo text+binary", async (t) => {
     const h = await boot(t);
     if (!h) return;

@@ -16,6 +16,7 @@ import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, it } from 'node:test'
+import { supportsAutomaticTurnRecovery } from '@openclaude/protocol'
 import { classifyRunError } from '../errorClassify.js'
 import { CodexAppServerRunner } from '../engine/codexAppServerRunner.js'
 
@@ -128,6 +129,83 @@ describe('runTurn — failed 分支结构化(无裸文本注入)', () => {
     assert.equal(res[0].is_error, true)
     assert.equal('errorClass' in res[0], false)
     await h.cleanup()
+  })
+
+  it('OCV5-1347 status=failed: modelNotFound 与生产 Codex 不支持模型文案均归 model_not_available 且不可自动恢复', async () => {
+    const prodMsg =
+      "The 'gpt-6.3-astra-400k' model is not supported when using Codex with a ChatGPT account."
+    const cases: Array<{ label: string; error: { message?: string; codexErrorInfo?: unknown } }> = [
+      { label: 'prod+modelNotFound', error: { message: prodMsg, codexErrorInfo: 'modelNotFound' } },
+      { label: 'prod-only', error: { message: prodMsg } },
+      { label: 'non-english+string-info', error: { message: '当前账号暂不支持该模型', codexErrorInfo: 'modelNotFound' } },
+      {
+        label: 'opaque+object-info',
+        error: { message: 'opaque upstream rejection', codexErrorInfo: { modelNotFound: { model: 'gpt-6.3-astra-400k' } } },
+      },
+      {
+        label: 'opaque+type-info',
+        error: { message: 'model rejected', codexErrorInfo: { type: 'modelNotFound' } },
+      },
+    ]
+    for (const c of cases) {
+      const h = await makeRetryHarness()
+      let turnStarts = 0
+      h.r.sendRequest = async (method: string) => {
+        if (method !== 'turn/start') return {}
+        turnStarts++
+        setImmediate(() => {
+          h.r.currentTurnCompleter?.resolve({
+            status: 'failed',
+            durationMs: 2,
+            error: c.error,
+          })
+        })
+        return { turn: { id: `t-${c.label}` } }
+      }
+      await h.r.runTurn('hi', `req-${c.label}`)
+      assert.equal(turnStarts, 1, c.label)
+      assert.equal(statusFrames(h.messages).length, 0, c.label)
+      const res = results(h.messages)
+      assert.equal(res.length, 1, c.label)
+      assert.equal(res[0].is_error, true, c.label)
+      assert.equal(res[0].errorClass, 'model_not_available', c.label)
+      assert.equal(supportsAutomaticTurnRecovery(res[0].errorClass), false, c.label)
+      await h.cleanup()
+    }
+  })
+
+  it('OCV5-1347 status=failed 回归: codexErrorInfo="other" + 503/capacity 保持原分类', async () => {
+    for (const c of [
+      {
+        error: { message: 'API Error: 503 Service Unavailable', codexErrorInfo: 'other' },
+        expected: 'upstream_failed',
+      },
+      {
+        error: {
+          message: 'Selected model is at capacity. Please try a different model.',
+          codexErrorInfo: 'other',
+        },
+        expected: 'model_capacity',
+      },
+    ]) {
+      const h = await makeRetryHarness()
+      h.r.sendRequest = async (method: string) => {
+        if (method !== 'turn/start') return {}
+        setImmediate(() => {
+          h.r.currentTurnCompleter?.resolve({
+            status: 'failed',
+            durationMs: 2,
+            error: c.error,
+          })
+        })
+        return { turn: { id: `t-${c.expected}` } }
+      }
+      await h.r.runTurn('hi', `req-${c.expected}`)
+      const res = results(h.messages)
+      assert.equal(res.length, 1)
+      assert.equal(res[0].errorClass, c.expected)
+      await h.cleanup()
+    }
   })
 })
 

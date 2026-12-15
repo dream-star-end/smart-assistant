@@ -65,7 +65,7 @@ import {
 import { IMAGE_MODEL_RE, parseImageModelPolicy, type ImageModelPolicy } from '../billing/imageModels.js'
 import { InsufficientCreditsError as LedgerInsufficientCreditsError } from '../billing/ledger.js'
 
-import { codexRequestTiming, codexResponseTiming, codexBodyTiming } from './codexRelayTiming.js'
+import { codexRequestTiming, codexResponseTiming, codexBodyTiming, codexChildDispatchHint, codexThreadFields } from './codexRelayTiming.js'
 import {
   CodexModelsFallbackCache,
   MAX_CODEX_MODELS_CACHE_BYTES,
@@ -1168,13 +1168,8 @@ export function makeCodexRelayHandler(deps: CodexRelayDeps): CodexRelayHandler {
     req.once('aborted', abort)
     res.once('close', abort)
 
-    const safeThreadHeader = (key: string): string | null => {
-      const value = req.headers[key]
-      return typeof value === 'string' && /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(value) ? value : null
-    }
     const relayLog = userLog.child({
-      codexSessionId: safeThreadHeader('session_id'),
-      codexConversationId: safeThreadHeader('conversation_id'),
+      ...codexThreadFields(req.headers),
       codexAccountId: egress ? String(egress.accountId) : null,
       relayCredentialId: routeContext ? String(routeContext.credential.id) : null,
       proxyId: egress ? String(egress.proxyId) : null,
@@ -1394,6 +1389,10 @@ export function makeCodexRelayHandler(deps: CodexRelayDeps): CodexRelayHandler {
       try {
         relayLog.info('codex_relay_timing', {
           operation: observeModels ? 'models' : 'responses',
+          // Only the verified selfhost slot, bound account, trace and server-issued id.
+          ...(observeResponses && fields.stage === 'upstream_dispatch' && deps.settleOnClientClose === true &&
+            egress && egressTraceFields(req).traceId && req.headers[REQUEST_ID_HEADER] === undefined
+            ? codexChildDispatchHint(req.headers) : {}),
           timeOrigin: fields.stage === 'upstream_dispatch' || String(fields.stage).startsWith('request_')
             ? 'relay_received' : 'fetch_invoked',
           ...fields,

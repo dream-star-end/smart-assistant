@@ -69,6 +69,7 @@ export type {
 
 export interface ResolvedTurnExecution {
   canonicalModel: string;
+  upstreamModelId?: string | null;
   engine: ModelAuthorityEngine;
   descriptor: ModelExecutionDescriptor;
   pricing: ModelPricing;
@@ -541,6 +542,8 @@ export interface BridgeConnectionCtx {
   containerHasSystemHelp: boolean;
   containerHasCodexSpeedTiers: boolean;
   speedTierAttestSeen: boolean;
+  containerHasCodexContextTiers: boolean;
+  codexContextTierAttestSeen: boolean;
   recoveryExecutor: ((job: ClaimedRecoveryJob, epoch?: number) => void) | null;
   cronOriginExecutor: CronOriginExecutor | null;
   unregisterExecutors: (() => void) | null;
