@@ -90,6 +90,7 @@ import {
 } from '../../utils/model/model.js'
 import { BOX_NATIVE_CONTEXT_MODELS, boxNativeRemoteContextOwnsHistory } from '../../utils/model/boxNativeRemoteContext.js'
 import { sendWithBoxContextTransport } from '../../utils/model/boxContextTransport.js'
+import { isMiniMaxM4Model } from '../../utils/model/minimax.js'
 import {
   asSystemPrompt,
   type SystemPrompt,
@@ -1829,6 +1830,10 @@ async function* queryModel(
   let costUSD = 0
   let stopReason: BetaStopReason | null = null
   let didFallBackToNonStreaming = false
+  // OCV5-1345: the M4 route always returns SSE. An SDK JSON fallback
+  // omits "stream" and submits the whole prompt as another paid stream.
+  // Leave recovery to the turn owner, including failures before headers.
+  const singleM4Stream = isMiniMaxM4Model(resolvedModel)
   let fallbackMessage: AssistantMessage | undefined
   let maxOutputTokens = 0
   let responseHeaders: globalThis.Headers | undefined
@@ -1900,6 +1905,7 @@ async function* queryModel(
         fallbackModel: options.fallbackModel,
         thinkingConfig,
         ...(isFastModeEnabled() ? { fastMode: isFastMode } : false),
+        ...(singleM4Stream && { maxRetries: 0 }),
         signal,
         querySource: options.querySource,
       },
@@ -2421,6 +2427,13 @@ async function* queryModel(
       // structured output (--json-schema), the model calls a StructuredOutput tool
       // on turn 1, then on turn 2 responds with end_turn and no content blocks.
       // That's a legitimate empty response, not an incomplete stream.
+      // A closed reasoning block alone is not a completed M4 answer.
+      if (singleM4Stream && !stopReason && newMessages.length > 0 &&
+          newMessages.every(({ message: { content } }) => Array.isArray(content) &&
+            content.length > 0 && content.every(block =>
+              block.type === 'thinking' || block.type === 'redacted_thinking'))) {
+        throw new Error('Upstream stream ended after reasoning without a response')
+      }
       if (!partialMessage || (newMessages.length === 0 && !stopReason)) {
         logForDebugging(
           !partialMessage
@@ -2551,6 +2564,7 @@ async function* queryModel(
       // starts a tool, then the non-streaming retry produces the same tool_use
       // and runs it again. See inc-4258.
       const disableFallback =
+        singleM4Stream ||
         isEnvTruthy(process.env.CLAUDE_CODE_DISABLE_NONSTREAMING_FALLBACK) ||
         getFeatureValue_CACHED_MAY_BE_STALE(
           'tengu_disable_streaming_to_non_streaming_fallback',
@@ -2700,6 +2714,7 @@ async function* queryModel(
     // threw 404s during iteration (caught by inner catch with fallback), but now
     // with raw streams, 404s are thrown during creation (caught here).
     const is404StreamCreationError =
+      !singleM4Stream &&
       !didFallBackToNonStreaming &&
       errorFromRetry instanceof CannotRetryError &&
       errorFromRetry.originalError instanceof APIError &&

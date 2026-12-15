@@ -8,6 +8,7 @@ import {
   isCollaborationMode,
   normalizeTurnErrorCode,
   parseSwarmSlashCommand,
+  shouldPauseM4Recovery,
   shouldPauseSilentAutomaticRecovery,
   shouldResetNativeSessionForRecovery,
   supportsAutomaticTurnRecovery,
@@ -451,6 +452,7 @@ async function handlePausedOrExhaustedRecovery(
     retryLimit: number;
     errorCode: string;
     recoveryRecords: MessageLike[];
+    pauseM4: boolean;
     terminals: RecoveryJobTerminalRow[];
   },
   deps: PgSessionsDeps,
@@ -458,6 +460,7 @@ async function handlePausedOrExhaustedRecovery(
   const { input, clientMessageId, rootClientMessageId, currentAttempt, retryLimit, errorCode } =
     params;
   if (
+    params.pauseM4 ||
     shouldPauseSilentAutomaticRecovery({
       errorCode,
       currentAttempt,
@@ -545,6 +548,9 @@ async function enqueueAndFinalizeRecovery(
       retryLimit,
       errorCode,
       recoveryRecords: eligibility.recoveryRecords,
+      pauseM4: source._automaticRecovery === true && shouldPauseM4Recovery({
+        model: route.model, errorCode, currentAttempt, records: eligibility.combinedRecords,
+      }),
       terminals,
     },
     deps,

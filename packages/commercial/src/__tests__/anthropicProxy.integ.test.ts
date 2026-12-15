@@ -853,6 +853,22 @@ function boxRouteHarness() {
   return { h, headers: { [LOCAL_CATALOG_HEADER]: token } };
 }
 
+test("OCV5-1345: old M4 CCB JSON fallback is rejected before reserve, but vision and streaming reach pricing", async () => {
+  let launches = 0;
+  const h = buildHarness({ fetchImpl: async () => { launches++; throw new Error("unexpected launch"); } });
+  const request = minBody("MiniMax-M4");
+  delete request.stream;
+  const cli = { "x-app": "cli" };
+  const fallback = await h.run(request, cli);
+  assert.equal(fallback.statusCode, 400);
+  assert.equal(readErrCode(fallback), "BAD_BODY");
+  // Harness deliberately has no M4 pricing: these must pass the stream guard.
+  assert.equal(readErrCode(await h.run(request)), "UNKNOWN_MODEL");
+  assert.equal(readErrCode(await h.run({ ...request, stream: true }, cli)), "UNKNOWN_MODEL");
+  assert.equal(launches, 0);
+  assert.equal(h.preCheckSpy.reserveCalls.length, 0);
+});
+
 describe("OCV5-289 Box internal model route — existing proxy E2E", () => {
   test("authority absent never falls through to OAuth account pool", async () => {
     const h = buildHarness({ pricings: [FIXED_PRICING, DEEPSEEK_PRICING, BOX_API_PRICING] });
