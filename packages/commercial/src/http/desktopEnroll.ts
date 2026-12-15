@@ -640,7 +640,7 @@ export async function handleDesktopRevoke(
   await requireAssembled(flags);
   const user = await loadUser(deps, req);
   const body = ((await readJsonBody(req)) ?? {}) as Record<string, unknown>;
-  const deviceId = typeof body.device_id === "string" ? body.device_id : null;
+  const deviceId = requestedDevice(body);
   const row = await query<{
     id: string;
     user_id: string;
@@ -650,9 +650,10 @@ export async function handleDesktopRevoke(
        FROM desktop_devices
       WHERE user_id = $1 AND revoked_at IS NULL
         AND ($2::uuid IS NULL OR id = $2::uuid)
-      LIMIT 1`,
+      LIMIT 2`,
     [user.uid, deviceId],
   );
+  if (row.rows.length > 1) throw new HttpError(409, "DEVICE_REQUIRED", "choose a device to revoke");
   if (!row.rows[0]) throw new HttpError(404, "NOT_FOUND", "no live device");
   const d = row.rows[0];
   if (user.role !== "admin" && Number(d.user_id) !== user.uid) {
@@ -785,6 +786,15 @@ export async function handleDesktopDevicesList(
   });
 }
 
+function requestedDevice(body: Record<string, unknown>): string | null {
+  if (!Object.hasOwn(body, "device_id")) return null;
+  if (typeof body.device_id !== "string" ||
+      !/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(body.device_id)) {
+    throw new HttpError(400, "VALIDATION", "invalid device_id");
+  }
+  return body.device_id.toLowerCase();
+}
+
 export async function handleDesktopRoutingMode(
   req: IncomingMessage,
   res: ServerResponse,
@@ -801,17 +811,28 @@ export async function handleDesktopRoutingMode(
     throw new HttpError(400, "VALIDATION", "mode must be 'desktop' or 'cloud'");
   }
 
+  const deviceId = requestedDevice(body);
+  // Legacy clients omit device_id. Only a singleton is unambiguous. Resolve
+  // and update in one statement, never switch every device and drop only one.
   const updated = await query<{ id: string; container_id: string }>(
     `UPDATE desktop_devices
         SET routing_mode = $1, updated_at = NOW()
       WHERE user_id = $2 AND revoked_at IS NULL
+        AND (id = $3::uuid OR ($3::uuid IS NULL AND
+          (SELECT count(*) FROM desktop_devices WHERE user_id = $2 AND revoked_at IS NULL) = 1))
      RETURNING id::text AS id, container_id::text AS container_id`,
-    [mode, user.uid],
+    [mode, user.uid, deviceId],
     overrides.runner,
   );
   const device = updated.rows[0];
   invalidateDesktopRowMiss(user.uid);
   if (!device) {
+    if (deviceId) throw new HttpError(404, "NO_LIVE_DEVICE", "device not found");
+    const live = await query<{ id: string }>(
+      "SELECT id::text AS id FROM desktop_devices WHERE user_id = $1 AND revoked_at IS NULL LIMIT 2",
+      [user.uid], overrides.runner,
+    );
+    if (live.rows.length) throw new HttpError(409, "DEVICE_REQUIRED", "choose a device to change");
     if (mode === "cloud") {
       sendJson(res, 200, { ok: true, mode: "cloud", has_device: false });
       return;

@@ -242,6 +242,7 @@ function fetchDesktopDevices(
 async function performSwitchExecutionEnv(
   auth: AuthSession,
   next: ExecutionEnv,
+  deviceId?: string,
 ): Promise<DesktopRoutingModeResponse | null> {
   const scopeKey = scopeKeyFor(auth);
   if (!scopeKey) return null;
@@ -251,6 +252,8 @@ async function performSwitchExecutionEnv(
   if (storeSnapshot.switching) return null;
   if (next === "desktop" && (!storeSnapshot.onlineDevice || storeSnapshot.killSwitch ||
       !storeSnapshot.localModeAvailable || storeSnapshot.loadFailed)) return null;
+  if (!deviceId && storeSnapshot.devices.length > 1) return null;
+  if (deviceId && !storeSnapshot.devices.some(d => d.id === deviceId && (next === "cloud" || d.online))) return null;
   // A GET issued before this write cannot restore the previous routing mode.
   const request = ++revision;
   inflightLoad = null;
@@ -264,21 +267,22 @@ async function performSwitchExecutionEnv(
   );
 
   try {
-    const res = await api.setDesktopRoutingMode(auth, next);
+    const res = deviceId ? await api.setDesktopRoutingMode(auth, next, deviceId)
+      : await api.setDesktopRoutingMode(auth, next);
+    if (deviceId && res.device_id !== deviceId) throw new Error("设备已变更，请刷新列表");
     if (revision !== request || storeScopeKey !== scopeKey || auth.snapshot().epoch !== startEpoch) {
       return null;
     }
     const nextMode: ExecutionEnv = res.mode;
+    const devices = storeSnapshot.devices.map(d => !res.device_id || d.id === res.device_id
+      ? { ...d, routing_mode: nextMode } : d);
     lastFetchedAt = Date.now();
     updateStore(
       buildSnapshot({
         ...storeSnapshot,
-        routingMode: nextMode,
+        routingMode: devices.some(d => d.routing_mode === "desktop") ? "desktop" : "cloud",
         loadFailed: false,
-        devices: storeSnapshot.devices.map((device) => ({
-          ...device,
-          routing_mode: nextMode,
-        })),
+        devices,
         switching: false,
         loaded: true,
       }),
@@ -351,9 +355,9 @@ export function useDesktopExecutionEnv(
   }, [enabled, options?.watchFocus, refresh]);
 
   const switchExecutionEnv = useCallback(
-    (next: ExecutionEnv) => {
+    (next: ExecutionEnv, deviceId?: string) => {
       if (!auth || !desktop || !enabled || scopeKeyFor(auth) !== scopeKey) return Promise.resolve(null);
-      return performSwitchExecutionEnv(auth, next);
+      return performSwitchExecutionEnv(auth, next, deviceId);
     },
     [auth, desktop, enabled, scopeKey],
   );

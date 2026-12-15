@@ -1,5 +1,5 @@
 import "@testing-library/jest-dom/vitest";
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import {
   EXECUTION_ENV_CHANGED_EVENT,
@@ -266,6 +266,27 @@ describe("DesktopDevicesSection", () => {
       window.removeEventListener(EXECUTION_ENV_CHANGED_EVENT, onEnvChange);
     }
 
+  });
+
+  test("两台设备分别操作，只暂停选中的电脑", async () => {
+    Object.defineProperty(navigator, "userAgent", {
+      value: "Mozilla/5.0 Electron/43.0.0 ClarvyDesktop/0.5.0 (win32; x64)",
+      configurable: true,
+    });
+    vi.spyOn(api, "getDesktopReleaseLatest").mockResolvedValue(CONFIGURED_RELEASE);
+    const first = ACTIVE_DEVICES.devices[0]!;
+    vi.spyOn(api, "getDesktopDevices").mockResolvedValue({
+      ...ACTIVE_DEVICES, devices: [first, { ...first, id: "dev-2", public_name: "书房电脑" }],
+    });
+    const setMode = vi.spyOn(api, "setDesktopRoutingMode")
+      .mockResolvedValue({ ok: true, mode: "cloud", has_device: true, device_id: "dev-2" });
+    render(<DesktopDevicesSection auth={auth} />);
+    const second = within(await screen.findByTestId("desktop-device-dev-2"));
+    fireEvent.click(second.getByText("暂停此电脑"));
+    expect(await second.findByText("启用此电脑")).toBeInTheDocument();
+    expect(setMode).toHaveBeenCalledTimes(1);
+    expect(setMode).toHaveBeenCalledWith(auth, "cloud", "dev-2");
+    expect(within(screen.getByTestId("desktop-device-dev-win-1")).getByText("暂停此电脑")).toBeInTheDocument();
   });
 
   test("桌面端检测到远端有更高版本时高亮提示「发现新版本」并提供「应用内下载更新」主按钮", async () => {

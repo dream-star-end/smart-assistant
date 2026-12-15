@@ -145,6 +145,7 @@ export const desktopApi = {
   setDesktopRoutingMode: (
     a: AuthSession,
     mode: DesktopRoutingMode,
+    deviceId?: string,
   ): Promise<DesktopRoutingModeResponse> =>
     jsonOrThrow<DesktopRoutingModeResponse>(
       callWithRefresh(a, (t) =>
@@ -152,7 +153,7 @@ export const desktopApi = {
           method: "POST",
           credentials: "include",
           headers: bearerHeaders(t, true),
-          body: JSON.stringify({ mode }),
+          body: JSON.stringify({ mode, ...(deviceId ? { device_id: deviceId } : {}) }),
         }),
       ),
     ).then((b) => ({

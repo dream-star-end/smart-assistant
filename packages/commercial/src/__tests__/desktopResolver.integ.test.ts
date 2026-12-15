@@ -163,6 +163,18 @@ describe("desktop resolver production composition", () => {
          VALUES ($1, $2, $3, $4, 'Mac', $5, $6, NOW()+interval '1 day', 'desktop')`,
         [deviceId, uid, desktopId, randomBytes(32), randomBytes(32), randomUUID()],
       );
+      // Current schema must not be "worked around" by claiming a different
+      // runtime channel, platform or user for the second computer.
+      await assert.rejects(query(
+        `INSERT INTO agent_containers(user_id, secret_hash, state, port, image, runtime_channel, runtime_kind, last_ws_activity)
+         VALUES ($1,$2,'active',18789,'desktop-gateway',$3,'desktop',NOW())`,
+        [uid, randomBytes(32), getRuntimeChannel()],
+      ), { code: "23505", constraint: "uniq_ac_user_channel_kind_active" });
+      await assert.rejects(query(
+        `INSERT INTO desktop_devices(user_id, container_id, credential_hash, public_name, tls_client_fp,
+          cert_serial, cert_expires_at) VALUES ($1,$2,$3,'second',$4,$5,NOW()+interval '1 day')`,
+        [uid, desktopId, randomBytes(32), randomBytes(32), randomUUID()],
+      ), { code: "23505", constraint: "desktop_devices_one_live_per_user" });
       await assert.rejects(pinned(randomUUID()), /desktop_offline/);
       assert.equal((await pinned()).desktop?.deviceId, deviceId);
       await query("UPDATE desktop_devices SET routing_mode='cloud' WHERE id=$1", [deviceId]);
