@@ -295,3 +295,26 @@ test('grants are job/owner/content-bound, atomic across delivery IDs and roll of
   assert.equal(control.status(uid,job,counters.now).state,'expired')
   await assert.rejects(office.handle(uid,{action:'resume',id:job.id}),/GRANT_EXPIRED/)
 })
+
+test('edge release is a single quiet signal for an already enabled stage; it does not dispatch or unpause',async t=>{
+  const {db,add,office,wakes,inbox,uid,counters}=setup(t)
+  add('UP-1','running')
+  add('UP-2','ready')
+  db.exec("INSERT INTO tb_pipeline(id,project_id,name,created_at,updated_at) VALUES('pi','project','p',1,1);"+
+    "INSERT INTO tb_pipeline_stage(id,pipeline_id,ordinal,name,kind,patrol_enabled,max_runs_per_day,timeout_sec,"+
+    "circuit_breaker_threshold,on_success,on_failure,created_at,updated_at) VALUES('st','pi',1,'s','agent',1,1,60,2,'next','stop',1,1);"+
+    "UPDATE tb_ticket SET stage_id='st', pipeline_id='pi' WHERE id='UP-2';"+
+    "INSERT INTO tb_ticket_relation VALUES('prior','UP-1','UP-2','blocks',1)")
+  await office.tick()
+  assert.equal(wakes.length,0)
+  db.exec("UPDATE tb_ticket SET status='done' WHERE id='UP-1'")
+  counters.now+=60000
+  await office.tick()
+  await office.tick()
+  assert.equal(wakes.length,1)
+  const signal=inbox.callbackForJob(uid,wakes[0]!)
+  assert.equal(signal?.notifyPolicy,'quiet_pill')
+  assert.match(String(signal?.payload.output),/前置已满足/)
+  assert.equal(inbox.listActiveOperations(uid).length,0)
+  assert.deepEqual(db.prepare("SELECT status FROM tb_ticket WHERE id='UP-2'").get(),{status:'ready'})
+})

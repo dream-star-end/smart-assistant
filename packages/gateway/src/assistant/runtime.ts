@@ -26,6 +26,7 @@ import type { DelegateJobSnapshot } from '../delegateJobs.js'
 import { callbackPayloadFromDurableJob } from '../sendToAgentCallback.js'
 import { type ArtifactDirs, extractAssistantArtifacts } from './artifacts.js'
 import { PERSONAL_MODELS, ROUTINE_MODEL } from './routerLoader.js'
+import { installAssistantContext } from './contextBrief.js'
 import { AssistantOffice } from './office.js'
 import { AssistantCallbackInbox } from './callbackInbox.js'
 import { AssistantCallbackDelivery, resolveEffectiveNotifyPolicy } from './callbackDelivery.js'
@@ -669,6 +670,8 @@ export function buildAssistantRoutesIo(gw: Gateway, ports: RuntimePorts): Assist
     wake: id => emitInflightPush(coordination.uid, 'callback', id),
     healthy: () => gw.cron?.isScanHealthy() ?? false,
     reconcile: () => {
+      try { inbox.context.expire(coordination.uid,ports.now?.() ?? Date.now()) }
+      catch (error) { warn(error) }
       // No conversation enumeration and no speculative replay: adopt proven durable receipts only.
       for (const op of inbox.listActiveOperations(coordination.uid)) {
         if (op.jobId.startsWith('as-')) continue
@@ -706,6 +709,10 @@ export function buildAssistantRoutesIo(gw: Gateway, ports: RuntimePorts): Assist
     watching: () => Boolean(inbox.getPrimarySession(coordination.uid) && inbox.officeState(coordination.uid).watching),
     react: () => office.react(),
   })
+  const removeContext = coordination && gw.sessions ? installAssistantContext(gw.sessions,{
+    uid:coordination.uid, inbox, warn, now:ports.now,
+    report: stats => gw.log.debug?.('assistant_context_budget', stats),
+  }) : undefined
   office?.start()
 
   let resolvedRouter: DecisionRouter | undefined
@@ -737,6 +744,7 @@ export function buildAssistantRoutesIo(gw: Gateway, ports: RuntimePorts): Assist
         deliver,
       ),
     stop() {
+      removeContext?.()
       office?.stop()
       unsubscribeMilestone()
       pushEmitter.stop()

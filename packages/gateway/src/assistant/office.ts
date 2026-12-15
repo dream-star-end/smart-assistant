@@ -265,15 +265,24 @@ export class AssistantOffice {
     const prior = inbox.officeState(uid)
     if (!prior.watching || !inbox.getPrimarySession(uid)) return
     const signals = queue.focus.flatMap(item => signalFor(item) ?? [])
+    // Record waiting edges quietly. Only the transition from a known blocked
+    // path to an executable one is interesting, not every minute it stays ready.
     const previous = new Set(prior.signals)
+    const released = new Set<string>()
+    for (const item of queue.focus) {
+      const marker = `await-edge:${item.identifier}`
+      if (item.plan?.group==='await' && item.plan.blockers.length) signals.push(marker)
+      else if (item.plan?.group==='advance' && previous.has(marker)) released.add(item.identifier)
+    }
     const tracked = new Set(inbox.officeRecords.list(uid).map(row => row.identifier))
     const changes = queue.focus.filter(item => {
       if (tracked.has(item.identifier)) return false
+      if (released.has(item.identifier)) return true
       const key = signalFor(item)
       return key && !previous.has(key)
     })
     if (prior.checkedAt && changes.length) {
-      const lines = changes.map(t => `${t.identifier} · ${t.title}：${t.reason === 'soon' ? '一天内到期，' : t.reason === 'overdue' ? '已到期，' : ''}${t.next}`)
+      const lines = changes.map(t => `${t.identifier} · ${t.title}：${released.has(t.identifier) ? '前置已满足，仍按原授权推进。' : t.reason === 'soon' ? '一天内到期，' : t.reason === 'overdue' ? '已到期，' : ''}${t.next}`)
       this.post(`watch-${hash(prior.checkedAt + JSON.stringify(signals))}`, `事务巡查 · ${changes.length} 项变化`,
         lines.join('\n'), false, now)
     }
