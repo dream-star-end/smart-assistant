@@ -397,6 +397,7 @@ export async function runTurn(
   traceId?: string | null,
   readOnly = false,
   turnServiceTier: ServiceTier | null = this._serviceTier,
+  imageUrls: readonly string[] = [],
 ): Promise<void> {
   const turnTraceId = traceId === null ? undefined : traceId ?? this.opts.traceId
   const startedAt = Date.now()
@@ -600,8 +601,12 @@ export async function runTurn(
           stage: 'turn_start_sent',
           elapsedMs: performance.now() - timingStartedAt,
         })
+        const params = this.buildTurnStartParams(prompt, turnServiceTier)
+        if (imageUrls.length && Array.isArray(params.input)) {
+          params.input = [...params.input, ...imageUrls.map(url => ({ type: 'image', url }))]
+        }
         tres = (await this.runWithTurnTrace(this.threadId, turnTraceId, () =>
-          this.sendRequest('turn/start', this.buildTurnStartParams(prompt, turnServiceTier)),
+          this.sendRequest('turn/start', params),
         )) as { turn?: { id?: string } } | undefined
       } catch (startErr) {
         if (this.shouldRetryTurnStart(startErr, retryState)) {

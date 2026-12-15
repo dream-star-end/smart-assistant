@@ -34,7 +34,7 @@ import {
   createPendingConfirmationOutcome,
   resolvePendingConfirmation,
 } from '../assistant/confirmations.js'
-import type { DecisionRouter } from '../assistant/decisionRouter.js'
+import { type DecisionRouter, hasExplicitWorker } from '../assistant/decisionRouter.js'
 import { parsePreferencesPatch } from '../assistant/parsePreferences.js'
 import { learnedPractice } from '../assistant/contextBrief.js'
 import type { AssistantOffice } from '../assistant/office.js'
@@ -257,6 +257,7 @@ async function executeAssistantDispatch(
   parentKey: string,
   input: AssistantDispatchRequest,
   opts: {
+    retryWorker?: boolean
     precomputedDecision?: AssistantRouteDecision
     pushReason?: AssistantInflightPushReason
   } = {},
@@ -291,8 +292,11 @@ async function executeAssistantDispatch(
         (await io.router.route(routeInput, { userId, personal, userHint }))
       const riskOrInjection = Boolean(decision.riskAlert || decision.injectionRisk)
       const needsClarification = io.coordination && decision.routeAction === 'clarify_first' && !riskOrInjection
+      const direct = personal && decision.routeAction === 'direct_reply' && !riskOrInjection &&
+        !opts.retryWorker && !opts.pushReason && !opts.precomputedDecision && !hasExplicitWorker(input) &&
+        decision.execMode === 'single_worker' && decision.complexityTier !== 'heavy'
       const needsBudgetNotice =
-        !riskOrInjection && !needsClarification &&
+        !direct && !riskOrInjection && !needsClarification &&
         prefs.budgetNoticeEnabled &&
         !input.confirmed &&
         !input.model &&
@@ -314,6 +318,10 @@ async function executeAssistantDispatch(
           io.warn(err)
         }
       }
+      if (direct) return { shortCircuit: {
+        ok: true, operationId, jobId: '', agentId: '', status: 'direct_reply',
+        reused: false, routeDecision: decision, message: '未创建后台任务。请根据当前材料直接回答用户。',
+      } }
       // An unclear instruction is not consent and is not necessarily dangerous.
       // Do not turn a clarification request into a high-risk one-click approval.
       if (needsClarification && !input.confirmed) return { shortCircuit: {
@@ -349,7 +357,7 @@ async function executeAssistantDispatch(
     },
     persisted,
   )
-  if (resp.status !== 'needs_user' && !resp.reused) {
+  if (resp.jobId && resp.status !== 'needs_user' && !resp.reused) {
     io.inbox.recordMetric({ userId, event: 'dispatches', jobId: resp.jobId })
     io.emitInflightPush?.(userId, opts.pushReason ?? 'worker_started', resp.jobId)
   }
@@ -398,7 +406,7 @@ async function handleRetryWorker(
     ...(escalatedModel ? { model: escalatedModel } : {}),
     ...(escalatedEffort ? { effort: escalatedEffort } : {}),
   }
-  const dispatch = await executeAssistantDispatch(io, req, userId, parentKey, retryReq)
+  const dispatch = await executeAssistantDispatch(io, req, userId, parentKey, retryReq, { retryWorker: true })
   if (dispatch.reused || dispatch.status === 'needs_user') return dispatch
   const metricJobId = dispatch.jobId || jobId
   io.inbox.recordMetric({ userId, event: 'retries', jobId: metricJobId })

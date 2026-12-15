@@ -232,6 +232,16 @@ function parseAnswers(data: unknown): ParsedRouteAnswer {
   }
 }
 
+// Full-goal matches only: compound instructions, tool requests and long tasks
+// must not be reduced to an inline answer just because they mention a screenshot.
+const INLINE_IMAGE_QUERY = /^(?:请问)?(?:这张|这|该)?(?:图片?|截图|照片)(?:里|中|上|里面)?(?:是|有|写了)什么(?:内容|问题|字)?[？?。]?$/u
+const INLINE_QUESTION = /^(?:请|帮我|请帮我)?(?:识别|看|看看|描述|解读|解释|提取|翻译|概括|总结|摘要|归纳|润色|改写|校对|分析|比较|读)(?:一下|下)?(?:用户(?:上传|提供|发来)的?)?(?:这|该|上面|以下|附件里)?(?:[两一]?[张份段条个])?(?:图(?:片|像)?|截图|照片|文字|文本|内容|话|文档|附件|表格|代码|报错|段落|邮件|短文)(?:(?:里|上|中|里面)?的?(?:文字|文本|内容|信息|意思|要点|报错|错误|问题|差异|区别|是什么|有什么|写了什么))?[。！？?.!]?$/u
+
+export function hasExplicitWorker(req: AssistantDispatchRequest): boolean {
+  return Boolean(req.model || req.execMode || req.targetAgentId || req.replacesJobId ||
+    /委派|派给|交给|请专家|后台处理|后台执行|转交/.test(req.goal))
+}
+
 export function classifyHeuristically(req: AssistantDispatchRequest): ParsedRouteAnswer {
   const text = req.context ? `${req.goal}\n${req.context}` : req.goal
   const riskMatched = HIGH_RISK_RE.test(text)
@@ -631,6 +641,13 @@ export class DecisionRouter {
   // completed decisions, consent, worker results or failures survive settlement.
   private async classifyOnce(req: AssistantDispatchRequest, opts?: DecisionRouteOptions) {
     const heuristic = classifyHeuristically(req)
+    if (opts?.personal && heuristic.routeAction === 'delegate_async' &&
+        heuristic.execMode === 'single_worker' && heuristic.complexityTier !== 'heavy' &&
+        !hasExplicitWorker(req) && (!req.context || req.context === req.goal) &&
+        (INLINE_QUESTION.test(req.goal.trim()) || INLINE_IMAGE_QUERY.test(req.goal.trim()))) {
+      return { answer: { ...heuristic, routeAction: 'direct_reply' as const, complexityTier: 'light' as const },
+        source: 'heuristic_rules' as const }
+    }
     // Protect both the specialist budget and the full-text risk checks.
     // A partial classifier verdict must never lower the original risk.
     if (opts?.personal && Buffer.byteLength(formatRouterInput(req, opts.userHint)) > 4096) {

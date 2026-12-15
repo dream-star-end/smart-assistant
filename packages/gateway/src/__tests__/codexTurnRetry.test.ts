@@ -803,3 +803,25 @@ describe('runTurn — interrupt() before the turn has an id (OCV5-435)', () => {
     await h.cleanup()
   })
 })
+
+it('native image belongs only to its queued Codex turn and is not reduced to a path hint', async t => {
+  const h = await makeRetryHarness()
+  t.after(h.cleanup)
+  const inputs: unknown[] = []
+  h.r.sendRequest = async (method: string, params: { input?: unknown }) => {
+    if (method !== 'turn/start') return {}
+    inputs.push(params.input)
+    setImmediate(() => h.r.currentTurnCompleter?.resolve({ status: 'completed', durationMs: 2 }))
+    return { turn: { id: 'image-' + inputs.length } }
+  }
+  await Promise.all([
+    h.runner.submit([{ type: 'text', text: '图里是什么' }, {
+      type: 'image', source: { type: 'base64', media_type: 'image/png', data: 'iVBORw0KGgo=' },
+    }]),
+    h.runner.submit('继续'),
+  ])
+  assert.deepEqual(inputs, [
+    [{ type: 'text', text: '图里是什么' }, { type: 'image', url: 'data:image/png;base64,iVBORw0KGgo=' }],
+    [{ type: 'text', text: '继续' }],
+  ])
+})
