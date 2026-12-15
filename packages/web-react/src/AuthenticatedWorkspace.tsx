@@ -115,10 +115,7 @@ import {
   useSessionInputPrediction,
 } from "./hooks/useContextGovernance";
 import { useDraftPreparation } from "./hooks/useDraftPreparation";
-import {
-  clearDesktopExecutionEnvStore,
-  useDesktopExecutionEnv,
-} from "./hooks/useDesktopExecutionEnv";
+import { clearDesktopExecutionEnvStore } from "./hooks/useDesktopExecutionEnv";
 import { filterModelsForExecutionEnv } from "./lib/modelExecutionEnv";
 import { countSubstantiveHistoryMessages, useHistorySkeleton } from "./hooks/useHistorySkeleton";
 import { useInflightDelegates } from "./hooks/useInflightDelegates";
@@ -140,7 +137,8 @@ import {
 } from "./hooks/useSessionBackgroundTasks";
 import { useAssistantSession } from "./hooks/useAssistantSession";
 import { useSessionEngineOptions } from "./hooks/useSessionEngineOptions";
-import { useSessionList } from "./hooks/useSessionList";
+import { useSessionExecution } from "./hooks/useSessionExecution";
+import { genWsSessionId, useSessionList } from "./hooks/useSessionList";
 import { useSessionModelAndCollab } from "./hooks/useSessionModelAndCollab";
 import { useSessionPreheat } from "./hooks/useSessionPreheat";
 import { useSidebarWidth } from "./hooks/useSidebarWidth";
@@ -580,7 +578,15 @@ export function AuthenticatedWorkspace({
     setPaneSheetOpen: pane.setPaneSheetOpen, serviceTier, setServiceTier,
   });
 
-  const desktopExecEnv = useDesktopExecutionEnv(demo ? null : auth);
+  const draftSessionId = useMemo(() => {
+    void activeId; void user?.id; void agent.id;
+    return genWsSessionId();
+  }, [activeId, user?.id, agent.id]);
+  const executionId = activeId ?? draftSessionId;
+  const canChangeExecution = useCallback(
+    () => sockRef.current?.execution?.sessionId === executionId &&
+      Boolean(sockRef.current.canChangeExecution?.(executionId)), [executionId]);
+  const desktopExecEnv = useSessionExecution(demo ? null : auth, user?.id, executionId, canChangeExecution);
   const effectiveExecutionEnv = demo ? "cloud" : desktopExecEnv.executionEnv;
   const swarmStateRef = useRef<{ swarmMode: boolean; swarmRunning: boolean; disableSwarm?: () => void }>({
     swarmMode: false, swarmRunning: false,
@@ -632,11 +638,12 @@ export function AuthenticatedWorkspace({
     setPendingRouteSession,
   ]);
 
-  const { draftSessionId, stopPreparing } = useDraftPreparation({
+  const { stopPreparing } = useDraftPreparation({
+    sessionId: draftSessionId,
     auth, userId: user?.id ?? null, activeId, agentId: agent.id, modelId: catalog.modelId,
     effortLevel: effortForModel(models, effectiveEffortModelId(catalog.modelId, false),
       sessionEffort !== undefined ? sessionEffort : catalog.preferenceEffort),
-    enabled: !assistantPreferred && isDraftPreparationEnabled({
+    enabled: !desktopExecEnv.deviceId && !assistantPreferred && isDraftPreparationEnabled({
       demo, laneReady, view, serverListSettled: sessionList.serverListSettled, activeId, draftProjectId,
       projectHome, boardOpen, sitesOpen, libraryOpen, expertsOpen, pluginsSkillsOpen, automationsOpen, memoryOpen, orgOpen: orgWorkspaceOpen, collabMode: modelCollab.collabMode, modelId: catalog.modelId,
       serviceTier, models,
@@ -716,6 +723,7 @@ export function AuthenticatedWorkspace({
 
   const gate = useAgentGate(auth, navActions.inWorkspace && !demo);
   const chat = useChatSocket({
+    execution: desktopExecEnv,
     auth, authorizeSwitch, ready: gate.ready, laneReady, enabled: navActions.inWorkspace && !demo,
     defaultAgentId: "main", refreshBalance: refreshMe, refreshInbox: inbox.refreshUnread,
     userId: demo ? null : (user?.id ?? null), onHydrated: sessionList.onHydrated,

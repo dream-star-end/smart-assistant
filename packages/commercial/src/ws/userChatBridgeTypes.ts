@@ -144,6 +144,7 @@ export type ResolveContainerEndpoint = (
   uid: bigint,
   /** Client routing intent only. Missing, browser and internal calls are cloud-only. */
   surface?: "desktop" | "web",
+  target?: { deviceId: string; role: string },
 ) => Promise<{
   host: string;
   port: number;
@@ -154,7 +155,7 @@ export type ResolveContainerEndpoint = (
     containerInternalId: string;
     nodeAgent: NodeAgentTarget;
   };
-  desktop?: { containerId: number };
+  desktop?: { containerId: number; deviceId?: string };
   bundleRev?: string;
   runtimeRelease?: string;
 }>;

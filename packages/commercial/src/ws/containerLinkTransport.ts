@@ -16,7 +16,13 @@ export async function attachContainerTransport(input: {
   const dial = async (dialSignal: AbortSignal): Promise<WebSocket> => {
     if (endpoint.desktop) {
       const { getDesktopTunnelRegistry } = await import("./desktopTunnelRegistry.js");
-      return getDesktopTunnelRegistry().openWs(endpoint.desktop.containerId, "/ws") as unknown as WebSocket;
+      const registry = getDesktopTunnelRegistry();
+      if (endpoint.desktop.deviceId) {
+        const slot = registry.get(endpoint.desktop.containerId);
+        if (!slot || slot.deviceId !== endpoint.desktop.deviceId || slot.uid !== Number(uid) ||
+            slot.expiresAt.getTime() <= Date.now()) throw new Error("desktop_offline");
+      }
+      return registry.openWs(endpoint.desktop.containerId, "/ws") as unknown as WebSocket;
     }
     if (endpoint.tunnel) {
       if (!deps.createTunnelContainerSocket) throw new Error("tunnel not configured");

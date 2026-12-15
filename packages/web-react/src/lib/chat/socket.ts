@@ -35,7 +35,7 @@ import { getWebRuntimeEnv } from '../adapters/webRuntimeEnv'
 import { apiErrorMessage } from '../api'
 import { appUpdate } from '../appUpdate'
 import { emitAssistantInflightPush } from '../assistantPush'
-import { isRunningInDesktopApp } from '../desktopClientEnv'
+import { sessionDevice } from '../sessionExecution'
 import { incidentStore } from '../incidentStore'
 import { readSessionServiceTier } from '../sessionServiceTier'
 import { emitStudioPush } from '../studio/push'
@@ -136,7 +136,42 @@ function createBrowserSocketRuntimeEnv(): RuntimeEnvAdapter {
   }
 }
 
-function createWebChatSocketHostAdapter(): ChatSocketHostAdapter {
+// Do not release hello, pending controls or offline retries to a server that
+// ignored the device parameter (e.g. during a rolling rollback).
+function pinnedSocket(raw: WebSocketLike, id: string): WebSocketLike {
+  let bound = false
+  const socket: WebSocketLike = {
+    get readyState() { return !bound && raw.readyState === 1 ? 0 : raw.readyState },
+    get bufferedAmount() { return raw.bufferedAmount ?? 0 },
+    send(data) {
+      if (!bound) throw new Error('desktop not verified')
+      raw.send(data)
+    },
+    close(code, reason) { raw.close(code, reason) },
+    onopen: null, onmessage: null, onclose: null, onerror: null,
+  }
+  const timeout = setTimeout(() => raw.close(4000, 'desktop confirmation timeout'), 15000)
+  raw.onmessage = e => {
+    if (bound) return socket.onmessage?.(e)
+    if (raw.readyState !== 1) return
+    let ack
+    try { ack = JSON.parse(String(e.data)) } catch { /* fail closed */ }
+    if (ack?.type !== 'sys.desktop_bound' || ack.deviceId !== id) {
+      raw.close(4000, 'desktop not verified')
+      return
+    }
+    clearTimeout(timeout)
+    bound = true
+    socket.onopen?.(e)
+  }
+  raw.onclose = e => { clearTimeout(timeout); socket.onclose?.(e) }
+  raw.onerror = e => socket.onerror?.(e)
+  return socket
+}
+
+type Route = { user?: string; device: string | null }
+
+function createWebChatSocketHostAdapter(route: Route): ChatSocketHostAdapter {
   const runtimeEnv = createBrowserSocketRuntimeEnv()
   return {
     runtimeEnv,
@@ -145,9 +180,12 @@ function createWebChatSocketHostAdapter(): ChatSocketHostAdapter {
       const proto =
         typeof location !== 'undefined' && location.protocol === 'https:' ? 'wss://' : 'ws://'
       const host = typeof location !== 'undefined' && location.host ? location.host : 'localhost'
-      return `${proto}${host}${WS_PATH}${isRunningInDesktopApp() ? '?surface=desktop' : ''}`
+      return `${proto}${host}${WS_PATH}${route.device ? '?device=' + encodeURIComponent(route.device) : ''}`
     },
-    openWebSocket: (url, protocols) => runtimeEnv.createWebSocket(url, protocols),
+    openWebSocket: (url, protocols) => {
+      const raw = runtimeEnv.createWebSocket(url, protocols)
+      return route.device ? pinnedSocket(raw, route.device) : raw
+    },
     isOnline: () => runtimeEnv.isOnline(),
     detectClientDeviceClass,
     readSessionServiceTier,
@@ -167,25 +205,60 @@ function createWebChatSocketHostAdapter(): ChatSocketHostAdapter {
 }
 
 export class ChatSocket extends ChatSocketCore {
+  private readonly route: Route
+
+  canChangeExecution(id: string) {
+    return !this.isSessionBusy(id) && !this.controlQueue.some(item => item.sessId === id)
+  }
+
+  matchesExecution(id: string) {
+    return this.route.device === sessionDevice(this.route.user, id)
+  }
+
+  // The bridge binds a whole transport at upgrade. Keep it pinned while a
+  // turn is running; browsing another conversation must not interrupt it.
+  selectExecution(user: string | undefined, device: string | null) {
+    if (user === this.route.user && device === this.route.device) return true
+    if (user && this.route.user === user && this.ws &&
+        [...this.sessions.keys()].some(id => this.matchesExecution(id) && !this.canChangeExecution(id))) return false
+    const reconnect = this.route.device !== device
+    this.route.user = user
+    this.route.device = device
+    if (reconnect) this.reconnectForExecutionEnv()
+    return true
+  }
+
+  override safeWsSend(data: string): boolean {
+    if (this.route.user) {
+      const frame = JSON.parse(data)
+      if (frame.type === 'inbound.hello') {
+        frame.peers = frame.peers.filter((p: { peerId: string }) => this.matchesExecution(p.peerId))
+        data = JSON.stringify(frame)
+      } else {
+        const sid = frame.peer?.id ?? frame.sessionId
+        if (sid && !this.matchesExecution(sid)) return false
+      }
+    }
+    return super.safeWsSend(data)
+  }
+
   /** A routing change requires a new handshake even on a healthy transport.
    * Close through the normal recovery path; don't tear down session state. */
   reconnectForExecutionEnv(): void {
-    if (!this.gateReady || !this.laneReady || !isRunningInDesktopApp()) return
     const ws = this.ws
     if (ws && ws.readyState < 2) {
       this.relayReady = false
       this.reconnectAttempts = 0
       this.setStatus('正在切换执行环境…', 'connecting')
       ws.close(1000, 'execution environment changed')
-    } else if (!ws || ws.readyState === 3) {
+    } else if (this.gateReady && this.laneReady && (!ws || ws.readyState === 3)) {
       this.retryConnectNow()
     }
   }
 
   constructor(deps: ChatSocketDeps) {
-    super({
-      ...deps,
-      host: createWebChatSocketHostAdapter(),
-    })
+    const route: Route = { device: null }
+    super({ ...deps, host: createWebChatSocketHostAdapter(route) })
+    this.route = route
   }
 }

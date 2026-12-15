@@ -5,6 +5,7 @@ import { genWsSessionId } from './useSessionList'
 
 /** A draft identity is memory-only. Materialization belongs to the user's action. */
 export function useDraftPreparation(args: {
+  sessionId?: string
   auth: AuthSession | null
   userId: string | null
   activeId: string | undefined
@@ -16,8 +17,8 @@ export function useDraftPreparation(args: {
   const { auth, userId, activeId, agentId, modelId, effortLevel, enabled } = args
   const draftSessionId = useMemo(() => {
     void activeId; void userId; void agentId
-    return genWsSessionId()
-  }, [activeId, userId, agentId])
+    return args.sessionId ?? genWsSessionId()
+  }, [activeId, userId, agentId, args.sessionId])
   const viewId = useRef(genWsSessionId()).current
   const revision = useRef(0)
   const authRef = useRef(auth)

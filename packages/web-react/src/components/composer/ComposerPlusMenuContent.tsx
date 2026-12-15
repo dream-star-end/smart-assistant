@@ -3,12 +3,15 @@ import {
   ArrowLeft,
   Check,
   ChevronRight,
+  Cloud,
+  Monitor,
   Loader2,
   Search,
 } from "lucide-react";
 import {
   type KeyboardEvent as ReactKeyboardEvent,
   useCallback,
+  useContext,
   useEffect,
   useMemo,
   useRef,
@@ -27,6 +30,7 @@ import type {
   ComposerRecentSession,
   ComposerSkillRef,
 } from "../ComposerPlusMenu";
+import { ExecutionChoices, ExecutionMenuContext, executionLabel } from "../ExecutionEnvSwitch";
 import { formatPluginKindLabel } from "./pluginLabel";
 import { GithubMark } from "../github/GithubMark";
 import {
@@ -41,7 +45,7 @@ import { createRetryableLazy } from "../ui/retryableLazy";
 
 const ComposerPlusAsyncPanelsLazy = createRetryableLazy(() => import("./ComposerPlusAsyncPanels"));
 
-type PlusMenuPanel = "root" | "skills" | "plugins" | "experts" | "tasks" | "library";
+type PlusMenuPanel = "root" | "execution" | "skills" | "plugins" | "experts" | "tasks" | "library";
 
 function formatShortTime(updatedAt?: number | string): string {
   if (updatedAt == null) return "";
@@ -102,6 +106,7 @@ export function ComposerPlusMenuContent({
   onOpenExperts,
   onOpenPluginAuth,
 }: ComposerPlusMenuProps) {
+  const environment = useContext(ExecutionMenuContext);
   const hasBoundRepo = Boolean(onOpenRepo && repoSelection?.selected);
   const showPluginsItem = Boolean(
     onSelectPlugin || onOpenRepo || onOpenPluginsManage || (activePlugins && activePlugins.length > 0),
@@ -300,6 +305,23 @@ export function ComposerPlusMenuContent({
       >
         {panel === "root" && (
           <>
+            {environment && (
+              <>
+                <DropdownMenuLabel className="px-2.5 pb-1 pt-1 text-micro font-medium tracking-wide text-faint">
+                  运行环境
+                </DropdownMenuLabel>
+                <DropdownMenuItem data-testid="composer-menu-execution" className="gap-2.5 rounded-lg px-2.5 py-2 max-sm:min-h-11"
+                  onSelect={e => { e.preventDefault(); openSubPanel("execution"); }}>
+                  {environment.route.deviceId ? <Monitor size={16} /> : <Cloud size={16} />}
+                  <span className="min-w-0 flex-1 truncate font-medium">
+                    {environment.route.deviceId ? executionLabel(environment.route) : "云端环境"}
+                  </span>
+                  <span className="text-caption text-muted">当前</span>
+                  <ChevronRight size={14} aria-hidden className="shrink-0 text-faint" />
+                </DropdownMenuItem>
+                <DropdownMenuSeparator />
+              </>
+            )}
             <DropdownMenuLabel className="px-2.5 pb-1 pt-1 text-micro font-medium tracking-wide text-faint">
               能力与资源
             </DropdownMenuLabel>
@@ -482,6 +504,18 @@ export function ComposerPlusMenuContent({
           </>
         )}
 
+        {panel === "execution" && environment && (
+          <>
+            <div className="mb-1 flex items-center gap-1 border-b border-border/60 pb-1">
+              <button type="button" aria-label="返回上一级" onClick={() => setPanel("root")}
+                className="inline-flex size-8 items-center justify-center rounded-lg text-muted hover:bg-hover max-sm:size-11">
+                <ArrowLeft size={14} aria-hidden />
+              </button>
+              <span className="text-body font-medium">选择运行环境</span>
+            </div>
+            <ExecutionChoices close={closeMenu} />
+          </>
+        )}
         {panel === "plugins" && (
           <div
             data-testid="composer-menu-plugins-panel"

@@ -8,7 +8,7 @@
 
 import { ContainerUnreadyError, type ResolveContainerEndpoint } from "../ws/userChatBridge.js";
 import { getDesktopTunnelRegistry, type DesktopTunnelRegistry } from "../ws/desktopTunnelRegistry.js";
-import { getDesktopFlagSnapshot, type DesktopFlagSnapshot } from "../desktop/flags.js";
+import { getDesktopFlagSnapshot, isDesktopEntitled, type DesktopFlagSnapshot } from "../desktop/flags.js";
 import { query } from "../db/queries.js";
 import { getRuntimeChannel } from "../runtimeChannel.js";
 import type { DesktopEndpointHint } from "../ws/containerTransportKind.js";
@@ -46,7 +46,7 @@ export interface DesktopEnsureAttachedDeps {
   }) => Promise<void>;
 }
 
-async function defaultFindDesktopContainerId(uid: bigint): Promise<number | null> {
+async function defaultFindDesktopContainerId(uid: bigint, deviceId?: string): Promise<number | null> {
   const r = await query<{ id: string }>(
     `SELECT ac.id::text AS id
        FROM agent_containers ac
@@ -57,9 +57,13 @@ async function defaultFindDesktopContainerId(uid: bigint): Promise<number | null
         AND ac.runtime_kind = 'desktop'
         AND ac.runtime_channel = $2
         AND COALESCE(d.routing_mode, 'desktop') = 'desktop'
+        AND ($3::text IS NULL OR (
+          d.id::text = $3 AND d.user_id = ac.user_id AND d.cert_expires_at > NOW()
+          AND d.routing_mode = 'desktop'
+        ))
       ORDER BY ac.updated_at DESC
       LIMIT 1`,
-    [uid.toString(), getRuntimeChannel()],
+    [uid.toString(), getRuntimeChannel(), deviceId ?? null],
   );
   const id = r.rows[0] ? Number(r.rows[0].id) : NaN;
   if (!Number.isInteger(id) || id <= 0) return null;
@@ -93,18 +97,20 @@ async function defaultAuditOwnedElsewhere(input: {
 export async function makeDesktopEnsureAttached(
   uid: bigint,
   deps: DesktopEnsureAttachedDeps = {},
+  target?: { deviceId: string; role: string },
 ): Promise<DesktopAttachedEndpoint | null> {
   const flags = await (deps.flags ?? getDesktopFlagSnapshot)();
   if (!flags.assembled || flags.killSwitch) return null;
 
   const now = deps.now ?? Date.now;
   const uidNum = Number(uid);
-  if (shouldSkipDesktopRowLookup(uidNum, now())) return null;
+  if (target && !isDesktopEntitled(uidNum, target.role, flags.allowlist)) return null;
+  if (!target && shouldSkipDesktopRowLookup(uidNum, now())) return null;
 
   const find = deps.findDesktopContainerId ?? defaultFindDesktopContainerId;
-  const id = await find(uid);
+  const id = await find(uid, target?.deviceId);
   if (id === null) {
-    rememberDesktopRowMiss(uidNum, now());
+    if (!target) rememberDesktopRowMiss(uidNum, now());
     return null;
   }
   invalidateDesktopRowMiss(uidNum);
@@ -112,11 +118,13 @@ export async function makeDesktopEnsureAttached(
   const registry = deps.registry ?? getDesktopTunnelRegistry();
   const slot = registry.get(id);
   if (slot) {
+    if (target && (slot.uid !== uidNum || slot.deviceId !== target.deviceId ||
+        slot.expiresAt.getTime() <= now())) throw new ContainerUnreadyError(5, "desktop_offline");
     return {
       host: "desktop-reverse",
       port: 0,
       containerId: id,
-      desktop: { containerId: id },
+      desktop: { containerId: id, ...(target ? { deviceId: target.deviceId } : {}) },
       coldStart: false,
     };
   }
@@ -158,7 +166,15 @@ export function makeDesktopOrDockerResolver(
   desktopLookup: (uid: bigint) => Promise<DesktopAttachedEndpoint | null> = makeDesktopEnsureAttached,
 ): ResolveContainerEndpoint {
   const desktopEnsure = makeUidSingleflight(desktopLookup);
-  return async (uid, surface) => {
+  return async (uid, surface, target) => {
+    // A pinned connection must never join a uid-only flight or fall through
+    // to docker, including after certificate expiry, revoke or re-enrollment.
+    if (target) {
+      const endpoint = surface === "desktop" && target.deviceId
+        ? await makeDesktopEnsureAttached(uid, {}, target) : null;
+      if (!endpoint) throw new ContainerUnreadyError(5, "desktop_offline");
+      return endpoint;
+    }
     // Decide before joining the per-uid desktop flight: a laptop going offline
     // must not block the same account's browser, mobile or recovery peers.
     if (surface === "desktop") {

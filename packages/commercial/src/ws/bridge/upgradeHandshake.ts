@@ -137,13 +137,18 @@ async function resolveUpgradeEndpointAndAgentResolver(
   uid: bigint,
   shared: BridgeSharedState,
   surface: "desktop" | "web",
+  target?: { deviceId: string; role: string },
 ): Promise<{
   endpoint: Awaited<ReturnType<ResolveContainerEndpoint>>;
   agentModelResolverHandle: AgentModelResolverHandle | null;
 } | null> {
   let endpoint: Awaited<ReturnType<ResolveContainerEndpoint>>;
   try {
-    endpoint = await shared.deps.resolveContainerEndpoint(uid, surface);
+    endpoint = await shared.deps.resolveContainerEndpoint(uid, surface, target);
+    if (target && endpoint.desktop?.deviceId !== target.deviceId) {
+      endpoint.tunnel?.nodeAgent.psk?.fill(0);
+      throw new ContainerUnreadyError(5, "desktop_offline");
+    }
   } catch (err) {
     if (err instanceof ContainerUnreadyError) {
       shared.log?.info("user-chat-bridge: container not ready", {
@@ -198,14 +203,22 @@ async function runUpgradePipeline(
   if (!auth) return;
   // The marker selects the resolver, never an identity or device. The user,
   // routing preference, feature flags and tunnel still come from the server.
-  const surfaces = parseWsUrl(req)?.searchParams.getAll("surface");
+  const params = parseWsUrl(req)?.searchParams;
+  const surfaces = params?.getAll("surface");
+  const pins = params?.getAll("device") ?? [];
+  const deviceId = pins[0];
+  if (pins.length && (pins.length !== 1 || surfaces?.length ||
+      !deviceId || !/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/.test(deviceId))) {
+    closeWsSafely(ws, CLOSE_BRIDGE.CONTAINER_UNREADY, encode4503Reason(5, "desktop_offline"));
+    return;
+  }
   const desktop = surfaces?.length === 1 && surfaces[0] === "desktop";
   return attachAuthenticatedPeer(ws, shared, auth.uid, auth.claims, pendingMessages, earlyState,
-    detachEarlyHandlers, connId, clientTelemetry, desktop ? "desktop" : "browser",
+    detachEarlyHandlers, connId, clientTelemetry, desktop || deviceId ? "desktop" : "browser",
     auth.uid === 3n && auth.claims.role === "admin" && shared.deps.chatIngress
       ? req.url === "/ws/user-chat-bridge?via=chat-v1" ? shared.deps.chatIngress.slot
         : req.url === "/ws/user-chat-bridge" ? "offer" : undefined
-      : undefined);
+      : undefined, deviceId);
 }
 
 function browserReattach(
@@ -231,6 +244,7 @@ export async function attachAuthenticatedPeer(
   clientTelemetry: ClientTelemetryContext,
   source?: "browser" | "desktop" | { previousContainerId: number },
   ingressSlot?: "A" | "B" | "offer",
+  deviceId?: string,
 ): Promise<void> {
   const handoff = typeof source === "object";
   if (handoff && (shared.shuttingDown || ws.readyState !== 1)) {
@@ -240,7 +254,8 @@ export async function attachAuthenticatedPeer(
   const gate = await verifyUpgradeUserStatusAndMaintenance(ws, uid, claims, shared,
     handoff || ingressSlot === "A" || ingressSlot === "B");
   if (!gate.ok) return;
-  const resolved = await resolveUpgradeEndpointAndAgentResolver(ws, uid, shared, source === "desktop" ? "desktop" : "web");
+  const resolved = await resolveUpgradeEndpointAndAgentResolver(ws, uid, shared, source === "desktop" ? "desktop" : "web",
+    deviceId ? { deviceId, role: claims.role } : undefined);
   if (!resolved) return;
   const { endpoint, agentModelResolverHandle } = resolved;
   // A workspace change or an ambiguous old-generation lookup must never
@@ -297,6 +312,9 @@ export async function attachAuthenticatedPeer(
     return;
   }
   containerWs.off("error", onEarlyContainerWsError);
+  // Positive acknowledgement before accepting any scoped chat from the new UI.
+  // An older gateway that ignores the query string cannot produce this frame.
+  if (deviceId) sendJsonSafely(ws, { type: "sys.desktop_bound", deviceId });
   shared.startBridge({
     userWs: ws,
     uid,

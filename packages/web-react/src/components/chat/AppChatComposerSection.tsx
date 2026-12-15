@@ -3,7 +3,7 @@ import { type ReactNode, useCallback, useMemo, useState } from "react";
 import { apiErrorMessage } from "../../lib/api";
 import { LazyBoundary } from "../ChunkErrorBoundary";
 import { Composer } from "../Composer";
-import { ExecutionEnvSwitch } from "../ExecutionEnvSwitch";
+import { ExecutionEnvSwitch, ExecutionMenuContext } from "../ExecutionEnvSwitch";
 import { ModelSelector } from "../ModelSelector";
 import type { ActivePluginSummary } from "../../hooks/useActivePluginsList";
 import type { AssistantInflightState } from "../../hooks/useAssistantInflight";
@@ -471,7 +471,8 @@ export function AppChatComposerSection(
   }, [props.activeExpertTeam, props.agent]);
 
   const toast = useToast();
-  const desktopExecEnv = useDesktopExecutionEnv(demo ? null : props.auth);
+  const fallbackEnv = useDesktopExecutionEnv(demo || chat.execution ? null : props.auth);
+  const desktopExecEnv = chat.execution ?? fallbackEnv;
   const effectiveExecutionEnv: ExecutionEnv = demo ? "cloud" : desktopExecEnv.executionEnv;
   const switchingToCloud = desktopExecEnv.switching;
   const handleSwitchExecutionEnv = useCallback(
@@ -532,6 +533,21 @@ export function AppChatComposerSection(
           resolvePendingDecision={props.assistantPendingDecisions?.resolvePendingDecision}
           onOpenBrowserTakeover={props.onOpenBrowserTakeover}
         />
+      )}
+      <ExecutionMenuContext.Provider value={!assistantMode && !demo && chat.execution ? {
+        route: chat.execution,
+        disabled: gated || !props.assistant.ready || props.sending,
+        manage: () => props.openSettings("about"),
+      } : null}>
+      {!assistantMode && !demo && chat.execution && chat.matchesExecution?.(chat.execution.sessionId) === false && (
+        <div role="status" className="mx-auto mb-1 max-w-3xl px-4 text-caption text-muted">
+          另一环境中的任务还在运行，结束后可在此发送。也可以在新窗口中继续。
+        </div>
+      )}
+      {!assistantMode && !demo && chat.execution?.awaitingConfirmation && (
+        <div role="status" className="mx-auto mb-1 max-w-3xl px-4 text-caption text-warning-fg">
+          本机连接尚未确认，消息不会转到云端。请检查连接或手动切换环境。
+        </div>
       )}
       <Composer
         assistantMode={assistantMode}
@@ -595,16 +611,8 @@ export function AppChatComposerSection(
         activeModelId={demo ? null : (props.modelId ?? null)}
         onOpenModelPicker={demo || assistantMode ? undefined : () => props.setModelPickerOpen(true)}
         {...handlers}
-        executionEnvSlot={
-          assistantMode || demo ? undefined : (
-            <ExecutionEnvSwitch
-              auth={props.auth}
-              disabled={gated || !props.assistant.ready || props.sending}
-              currentModel={activeModel}
-              models={props.models}
-            />
-          )
-        }
+        executionEnvSlot={!assistantMode && !demo && chat.execution
+          ? <ExecutionEnvSwitch key={chat.execution.sessionId} /> : undefined}
         modelSlot={
           assistantMode ? undefined : (
             <AppChatModelSelectorSlot
@@ -616,6 +624,7 @@ export function AppChatComposerSection(
           )
         }
       />
+      </ExecutionMenuContext.Provider>
     </div>
   );
 }

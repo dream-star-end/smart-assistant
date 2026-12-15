@@ -11296,7 +11296,12 @@
         {
           "layer": "unit",
           "path": "packages/web-react/src/lib/chat/desktopSocket.test.ts",
-          "assertion": "surface selection and a real reconnect on desktop only"
+          "assertion": "only explicit session intent can dial a device"
+        },
+        {
+          "layer": "unit",
+          "path": "packages/web-react/src/lib/chat/desktopSocket.test.ts",
+          "assertion": "require a positive matching device acknowledgement"
         },
         {
           "layer": "deploy-gate",
