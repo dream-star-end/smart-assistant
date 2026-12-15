@@ -11474,7 +11474,8 @@
       "rootFixCommit": "44bbcd04",
       "coverageCommits": [
         "7c419e3a",
-        "cd572f6a"
+        "cd572f6a",
+        "91fa69e9"
       ],
       "regressions": [
         {
@@ -11521,6 +11522,11 @@
           "layer": "unit",
           "path": "packages/commercial/src/flow/__tests__/producer.test.ts",
           "assertion": "rejects unrelated or ambiguous controls, drafts and changed routes before writing or sending"
+        },
+        {
+          "layer": "unit",
+          "path": "packages/commercial/src/http/admin/__tests__/flowPool.test.ts",
+          "assertion": "owner readiness requires a clean dedicated editor or signed-in project control, never clearing a draft"
         }
       ]
     },
