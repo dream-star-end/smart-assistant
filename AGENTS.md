@@ -7,9 +7,11 @@
 | 改动范围 | 分级 & 提交前缀 | 动工前必读 | 本地秒级快门 | PR CI 与合并策略 |
 |---|---|---|---|---|
 | 换 env / 文案 / Logo / 文档 | **T0**<br>`chore/docs(v5):` | 本文 | 相关单测 + `npm run check:docs-links`（`<15s`）；**不上审** | 增量 Biome + 文档死链；阻断绿灯即可合入 |
-| 单包 UI / 组件 / 局部 Bug（不动协议/迁移） | **T1**<br>`ui/bug/perf/refactor/fix(v5):` | `docs/UI_DESIGN_SYSTEM.md` + 包级 `AGENTS.md` | 目标包单测 + 增量 `tsc` + `npm run check:ui-gates`（改入口/CSS 加 `npm run build:web-react`）；**不上审** | `test:web-react` / `typecheck:preview` / `test:browser` / 布局不变量 + L1 静态门与选择器；**阻断 CI 2 轮熔断转人** |
-| 跨包 / `gateway` / 协议 / 存储 / 计费 / 迁移 / 权限 | **T2**<br>`bug/perf/refactor/fix(v5):`（`dogfood` 轨不强制 `fix(v5):`+`Incident:` trailer） | `docs/V5_SELFHOST_PLAYBOOK.md`（涉 `prod` 发布另读 `docs/V5_DEV_PLAYBOOK.md`）+ 包级 `AGENTS.md` | `npm run check:governance:fast`（默认 8 项纯机械 core 保命门，0 LLM 调用）+ 目标单测 + 涉容器包补跑 `node packages/cli/scripts/build-container-gateway.mjs`；**`dogfood` 默认 0 `auditor`；仅 `prod` 高危红线或用户显式点名时按需 1 轮非阻断核查** | `dogfood` 合入后免等 CI 极速搭车发车（CI 异步巡检）；`prod` 仍须经 `.github/workflows/v5-ci.yml` `same-tree-evidence` 绿门与 `v5-release-queue.sh` |
+| 单包 UI / 组件 / 局部 Bug（不动协议/迁移） | **T1**<br>`ui/bug/perf/refactor(v5):`（事故见下） | `docs/UI_DESIGN_SYSTEM.md` + 包级 `AGENTS.md` | 目标包单测 + 增量 `tsc` + `npm run check:ui-gates`（改入口/CSS 加 `npm run build:web-react`）；**不上审** | `test:web-react` / `typecheck:preview` / `test:browser` / 布局不变量 + L1 静态门与选择器；**阻断 CI 2 轮熔断转人** |
+| 跨包 / `gateway` / 协议 / 存储 / 计费 / 迁移 / 权限 | **T2**<br>`bug/perf/refactor(v5):`（事故见下） | `docs/V5_SELFHOST_PLAYBOOK.md`（涉 `prod` 发布另读 `docs/V5_DEV_PLAYBOOK.md`）+ 包级 `AGENTS.md` | `npm run check:governance:fast`（默认 8 项纯机械 core 保命门，0 LLM 调用）+ 目标单测 + 涉容器包补跑 `node packages/cli/scripts/build-container-gateway.mjs`；**`dogfood` 默认 0 `auditor`；仅 `prod` 高危红线或用户显式点名时按需 1 轮非阻断核查** | `dogfood` 提 PR 后登记搭车，worker 等必需 CI 绿灯后代合；`prod` 仍须经 `.github/workflows/v5-ci.yml` `same-tree-evidence` 绿门与 `v5-release-queue.sh` |
 | 破坏性/锁表 DB 迁移、`prod`（`kl-mirror`）发布、资金/计费/鉴权/多租户/密钥 | **纯机械保命底线 / `prod` 4 红线** | `docs/V5_SELFHOST_PLAYBOOK.md` + `docs/V5_DEV_PLAYBOOK.md` | 仅候选分支准备 PR + 完整影响与回滚证据；仓库级已取消默认人工 `CODEOWNERS` 与所有阻断式 LLM 门禁 | `dogfood` 守 3 条纯机械物理保命底线（0 阻断 LLM：`check-pg-migration-safety` + `oc-governor` 确定性破坏性 DDL 黑名单仅拦 `migrations/*.sql` 真破坏操作，常规 `FUNCTION`/`GRANT`/`REVOKE`/`DROP CONSTRAINT`/安全 `DO $$` 与 `db/rollbacks/` 直接放行；`/healthz` 探针失败 0.1s 秒退旧槽；SAST+日成本熔断+`kl-mirror` 硬锁）；`prod`（`kl-mirror`）永久物理禁区并严守 4 条刚性人工红线（破坏性 DDL、计费/扣费/套餐、鉴权/多租户/密钥、回退熔断解锁） |
+
+普通修复不需要事故号；使用 `fix(v5):` 前请先看 `docs/V5_SELFHOST_PLAYBOOK.md` §5.1 的共享主干事故提交约定。
 
 ## 2. 十大北极星红线（一句话钩子）
 

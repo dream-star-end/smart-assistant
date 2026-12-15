@@ -632,6 +632,8 @@ lease_query_pr_status() { # <pr_number>
         number: $num,
         state: $st,
         baseRef: $base,
+        baseSha: (.base.sha // .baseRefOid // .baseSha // ""),
+        incidentTitle: ((.title // "") | startswith("fix(v5)")),
         headRef: (.head.ref // .headRefName // .headRef // ""),
         headSha: (.head.sha // .headRefOid // .headSha // ""),
         mergeCommitSha: $msha,
@@ -648,6 +650,18 @@ lease_query_pr_status() { # <pr_number>
   }
   [[ -n "${norm//[[:space:]]/}" ]] || { echo "PR #${pr_num} 归一化输出为空" >&2; return 1; }
   printf '%s\n' "$norm"
+}
+
+# OCV5-1350: squash/rebase replace the SHAs that incident and waiver records
+# bind. Compare the PR's immutable objects, NOT the checkout or the first
+# page of a files API. Unknown diff => preserve history, not a guessed squash.
+lease_pr_can_rewrite_history() { # <normalized PR JSON>
+  local base head
+  base="$(jq -er 'select(.incidentTitle == false) | .baseSha' <<<"$1")" || return 1
+  head="$(jq -er '.headSha' <<<"$1")" || return 1
+  lease_valid_sha "$base" && lease_valid_sha "$head" || return 1
+  git -C "$LEASE_REPO_ROOT" diff --quiet --no-ext-diff "$base...$head" -- \
+    e2e/session-display/incidents.json e2e/session-display/incident-waivers.json 2>/dev/null
 }
 
 # OCV5-1203: 宿主机锁 SHA 同步代合 PR（完整经过 /usr/local/bin/gh 即 gh-pr-merge-guard 机械 DDL 审计与 --match-head-commit）。

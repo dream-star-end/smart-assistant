@@ -1,0 +1,39 @@
+#!/usr/bin/env bash
+# OCV5-1350: shared-trunk CI reads each original commit's %b, not the PR body.
+# Catch syntax before the SHA exists; never rewrite a fix, invent an ID or
+# require a ledger entry here (the next commit binds the new SHA).
+set -euo pipefail
+msg="$(git stripspace --strip-comments < "$1")"
+[[ "$msg" == 'fix(v5)'* ]] || exit 0
+[[ ! -f "$(git rev-parse --git-path MERGE_HEAD)" ]] || exit 0
+
+# Same scope as TRAILER_GATE_SURFACES; covered by gitHooksPrePush.test.ts.
+if git diff --cached --quiet --no-ext-diff -- packages/{gateway,commercial,web-react,protocol,storage,kernel}/; then
+  exit 0
+else
+  rc=$?
+  [[ $rc == 1 ]] || exit "$rc"
+fi
+
+# %b starts after the first blank line; an adjacent line is part of %s.
+if [[ "$msg" == *$'\n\n'* ]]; then
+  while IFS= read -r line; do
+    [[ "$line" == Incident:* ]] || continue
+    if [[ "$line" =~ ^Incident:[[:blank:]]*INC-[0-9]{8}-[A-Z0-9-]{3,40}$ ]]; then
+      echo '[commit-msg] 请用后续提交将本 SHA 绑定到 incidents.json，提 PR 前跑 npm run check:v5:incidents。' >&2
+      exit 0
+    fi
+    if [[ "$line" =~ ^Incident:[[:blank:]]*none[[:blank:]]+\(.+\)$ ]]; then
+      echo '[commit-msg] Incident: none 仍须为本 SHA 登记经审批、未过期的 waiver。' >&2
+      exit 0
+    fi
+    break
+  done <<< "${msg#*$'\n\n'}"
+fi
+
+cat >&2 <<'MSG'
+[commit-msg] 未生成提交，暂存区保留。单主干 CI 会逐条检查触及用户面的 fix(v5)，后补提交或改 PR 描述无效。
+普通修复请用 bug(v5): 或准确的模块前缀；真实事故保留 fix(v5):，在标题空行后另写
+Incident: INC-YYYYMMDD-SLUG（真实事故编号，不是 OCV5 工单号），再用下一条提交登记 SHA 和回归证据。
+MSG
+exit 1

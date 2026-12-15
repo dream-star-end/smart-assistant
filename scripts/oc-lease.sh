@@ -179,6 +179,13 @@ cmd_register() {
             echo "✗ 拒绝登记: PR #${pr_num} 当前 headSha(${pr_head_sha:0:12}) 与 --lock-head(${pr_lock_head:0:12}) 不一致。" >&2
             exit 3
           fi
+          if [[ "$pr_merge_method" != merge ]] && ! lease_pr_can_rewrite_history "$pr_json"; then
+            if (( pr_merge_method_set == 1 )); then
+              echo "✗ PR #$pr_num 涉及事故标题、账本或无法确认差异；请用 --merge-method merge 保留原 SHA。" >&2
+              exit 3
+            fi
+            pr_merge_method=merge
+          fi
         fi
         pr_pending=1 ;;
       *)
@@ -306,7 +313,8 @@ cmd_register() {
     [[ "$pr_draft" == "true" ]] && pr_draft_json="true"
     id="$(lease_new_id ls)"; now="$(lease_now)"
     # Fresh nonce for each enable/relock, including A→B→A within one second.
-    # Idempotent same-head registrations leave the stored intent untouched.
+    # A same-head registration can upgrade to merge (e.g. title changed).
+    # Repeating the same intent stays idempotent; never downgrade to squash.
     if (( pr_auto_merge_req == 1 )); then
       pr_am_json="$(jq -cn \
         --arg intentId "$id" \
@@ -352,6 +360,7 @@ INSERT INTO _pr_guard SELECT CASE WHEN NOT EXISTS (
 CREATE TEMP TABLE _pr_existing AS
  SELECT id,status,owner_uid,COALESCE(lane,'auto') AS lane,promoted_lease_id,
         COALESCE(CASE WHEN json_valid(result_json) AND json_extract(result_json,'$.prAutoMerge.enabled')=1 THEN 1 ELSE 0 END, 0) AS am_enabled,
+        COALESCE(CASE WHEN json_valid(result_json) THEN json_extract(result_json,'$.prAutoMerge.mergeMethod') END, 'squash') AS am_method,
         COALESCE(CASE WHEN json_valid(result_json) THEN json_extract(result_json,'$.prAutoMerge.lockedHeadSha') END, '') AS am_locked_sha
    FROM pr_lease
   WHERE resource='$(lease_q "$resource")'
@@ -371,7 +380,10 @@ CREATE TEMP TABLE _pr_registration AS SELECT
  NOT EXISTS(SELECT 1 FROM _pr_existing) AS inserted,
  CASE WHEN EXISTS(SELECT 1 FROM _pr_existing) AND '$lane'='full' AND (SELECT lane FROM _pr_existing)<>'full' THEN 1 ELSE 0 END AS upgraded_full,
  CASE WHEN EXISTS(SELECT 1 FROM _pr_existing) AND (SELECT status FROM _pr_existing)='waiting' AND $pr_auto_merge_req=1 AND (SELECT am_enabled FROM _pr_existing)=0 THEN 1 ELSE 0 END AS upgraded_am,
- CASE WHEN EXISTS(SELECT 1 FROM _pr_existing) AND (SELECT status FROM _pr_existing)='waiting' AND $pr_auto_merge_req=1 AND (SELECT am_enabled FROM _pr_existing)=1 AND (SELECT am_locked_sha FROM _pr_existing)<>'$(lease_q "$pr_head_sha")' THEN 1 ELSE 0 END AS relocked_am;
+ CASE WHEN $pr_auto_merge_req=1 AND EXISTS(
+   SELECT 1 FROM _pr_existing WHERE status='waiting' AND am_enabled=1
+     AND (am_locked_sha<>'$(lease_q "$pr_head_sha")' OR ('$pr_merge_method'='merge' AND am_method<>'merge'))
+ ) THEN 1 ELSE 0 END AS relocked_am;
 -- 等价订阅升级为更严车道 full（waiting 改 pr_lease；已 promoted 同时升级 lease）
 UPDATE pr_lease
    SET lane='full', updated_at='$now'
@@ -448,7 +460,7 @@ SQL
       local up_notes=()
       [[ "$upgraded_full" == 1 ]] && up_notes+=("已升级为 lane=full")
       [[ "$upgraded_am" == 1 ]] && up_notes+=("已开启锁 SHA 自动代合(head=${pr_head_sha:0:12}, method=$pr_merge_method)")
-      [[ "$relocked_am" == 1 ]] && up_notes+=("已刷新自动代合锁定 SHA→${pr_head_sha:0:12}")
+      [[ "$relocked_am" == 1 ]] && up_notes+=("已刷新自动代合锁定 SHA→${pr_head_sha:0:12}, method=$pr_merge_method")
       if (( ${#up_notes[@]} > 0 )); then
         local joined; joined="$(IFS='；'; echo "${up_notes[*]}")"
         echo "= 已存在 PR #${pr_num} 预登记 $selected_id(同 pr/同订阅)，${joined}。"
