@@ -127,7 +127,7 @@ export function resolveDefaultBaseRef(realCwd: string, explicitBase?: string): s
   const isWorktreeClean = statusRes.status === 0 && statusRes.stdout.trim() === ''
 
   const envCandidates = [env.OC_V5_GOVERNANCE_BASE_REF?.trim(), env.GITHUB_EVENT_BEFORE?.trim()].filter(
-    (v): v is string => Boolean(v) && !/^0+$/.test(v),
+    (v): v is string => !!v && !/^0+$/.test(v),
   )
   for (const candidate of [...envCandidates, 'origin/feat/v5-aurora-rewrite', 'HEAD~1', 'HEAD']) {
     const r = runGit(['rev-parse', '--verify', '--quiet', `${candidate}^{commit}`])

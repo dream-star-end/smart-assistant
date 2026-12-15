@@ -101,26 +101,42 @@ test("required jobs: real parallel installer waits for both sides and cannot hid
   const install = step("commercial-unit", "Install dependencies");
   assert.match(install, /libreoffice-writer.*poppler-utils/);
   assert.match(step("commercial-unit", "Verify isolated proof runtimes"), /import docx, PIL, fontTools, brotli/);
-  for (const fail of ["none", "npm", "sudo"]) {
-    const dir = mkdtempSync(join(tmpdir(), "ci-install-"));
-    t.after(() => rmSync(dir, { recursive: true, force: true }));
-    for (const [name, other] of [["npm", "sudo"], ["sudo", "npm"]] as const) {
-      const path = join(dir, name);
-      writeFileSync(path, [
-        "#!/bin/bash", "set -eu", 'touch "$FIXTURE/' + name + '"',
-        'for i in {1..100}; do [[ ! -f "$FIXTURE/' + other + '" ]] || break; sleep .02; done',
-        '[[ -f "$FIXTURE/' + other + '" ]] || exit 24',
-        '[[ "$FAIL" != ' + name + ' ]] || exit 41', "",
-      ].join("\n"));
-      chmodSync(path, 0o755);
+  const browser = step("web-react-browser", "Install dependencies");
+  const integration = step("commercial-integ", "Install dependencies");
+  assert.match(browser, /apt-get install -y --no-install-recommends fonts-noto-cjk/);
+  assert.match(integration, /apt-get install -y --no-install-recommends redis-server/);
+  assert.equal(jobs["commercial-integ"].steps.find((s: { name: string }) => s.name === "Install dependencies").env.SHARD,
+    "${{ matrix.shard }}");
+  assert.match(step("commercial-integ", "Verify isolated Redis proof runtime"), /redis-server --version\s+dpkg-query -W redis-server/);
+  for (const [command, shard] of [[install, ""], [browser, ""], [integration, "pr-2"], [integration, "pr-9"]] as const) {
+    for (const fail of ["none", "npm", "sudo"]) {
+      const dir = mkdtempSync(join(tmpdir(), "ci-install-"));
+      t.after(() => rmSync(dir, { recursive: true, force: true }));
+      for (const [name, other] of [["npm", "sudo"], ["sudo", "npm"]] as const) {
+        const path = join(dir, name);
+        writeFileSync(path, [
+          "#!/bin/bash", "set -eu", 'touch "$FIXTURE/' + name + '"',
+          'for i in {1..100}; do [[ ! -f "$FIXTURE/' + other + '" ]] || break; sleep .02; done',
+          '[[ -f "$FIXTURE/' + other + '" ]] || exit 24',
+          '[[ "$FAIL" != ' + name + ' ]] || exit 41', "",
+        ].join("\n"));
+        chmodSync(path, 0o755);
+      }
+      const r = spawnSync("bash", ["-eo", "pipefail", "-c", command], {
+        cwd: ROOT, encoding: "utf8", timeout: 10_000,
+        env: { PATH: dir + ":/usr/bin:/bin", FAIL: fail, FIXTURE: dir, SHARD: shard },
+      });
+      assert.equal(r.status, fail === "none" ? 0 : 1, r.stdout + r.stderr);
+      assert.doesNotMatch(r.stdout, /rc=24/);
+      if (fail !== "none") assert.match(r.stdout, /rc=41/);
     }
-    const r = spawnSync("bash", ["-eo", "pipefail", "-c", install], {
-      cwd: ROOT, encoding: "utf8", timeout: 10_000,
-      env: { PATH: dir + ":/usr/bin:/bin", FAIL: fail, FIXTURE: dir },
+  }
+  for (const shard of ["pr-1", "pr-3", "pr-4", "pr-5", "pr-8"]) {
+    const result = spawnSync("bash", ["-ec", 'PATH=/nonexistent; npm() { echo "npm $*"; }; sudo() { exit 42; }; ' + integration], {
+      env: { SHARD: shard }, encoding: "utf8",
     });
-    assert.equal(r.status, fail === "none" ? 0 : 1, r.stdout + r.stderr);
-    assert.doesNotMatch(r.stdout, /rc=24/);
-    if (fail !== "none") assert.match(r.stdout, /rc=41/);
+    assert.equal(result.status, 0);
+    assert.equal(result.stdout.trim(), "npm ci");
   }
 });
 

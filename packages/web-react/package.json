@@ -5,6 +5,7 @@
   "scripts": {
     "dev": "vite --host 127.0.0.1",
     "build": "tsc -b && vite build",
+    "bundle": "vite build",
     "preview": "vite preview --host 127.0.0.1",
     "typecheck": "tsc -b",
     "typecheck:preview": "tsc -p tsconfig.browser-tests.json",
