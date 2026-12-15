@@ -128,6 +128,7 @@ describe('CronScheduler.runJobNow & HTTP /api/cron/:id/run(s)', () => {
       assert.equal((await scheduler.runJobNow(id)).ok, true)
       assert.match(prompts[1], /上次非静默回报/)
       assert.match(prompts[1], /真实归档末尾可读/)
+      assert.ok(prompts[1].startsWith(prompts[0] + '\n'), 'evidence must not invalidate the duty prefix')
       await office.tick()
       assert.equal(wakes.length, 1)
       assert.equal(outbound, 0)
