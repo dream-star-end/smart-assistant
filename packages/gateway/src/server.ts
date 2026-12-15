@@ -429,7 +429,6 @@ export class Gateway {
   constructor(/** @internal */ readonly deps: GatewayDeps) {
     this.router = new Router(deps.agentsConfig)
     this.sessions = new SessionManager(deps.config)
-    registerAssistantPromptProjector(assistantPromptProjector)
     this.assistantRoutesIo = buildAssistantRoutesIo(this, {
       uid: process.env.OC_USER_ID,
       port: () => this._resolveToolBrokerGatewayPort(),
@@ -439,6 +438,8 @@ export class Gateway {
       resolveGoal: jobId => this._activeSendToAgentCallbacks.get(jobId)?.goal,
       broadcastInflightPush: (userId, frame) => this.broadcastInflightPush(userId, frame),
     })
+    const personalAssistant = Boolean(this.assistantRoutesIo.coordination)
+    registerAssistantPromptProjector(key => assistantPromptProjector(key, personalAssistant))
     registerAssistantTerminalHook(this, job => this.assistantRoutesIo.onDelegateTerminal(job))
     this.capsuleRuntime = installTurnAuthorityRuntime(this.sessions).capsuleRuntime
     installSystemHelpRelay(this.sessions)

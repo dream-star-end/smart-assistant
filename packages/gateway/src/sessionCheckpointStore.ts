@@ -560,6 +560,12 @@ export function beginCheckpointTurnOutcome(session: AgentSession): void {
   checkpointTurnOutcomes.delete(session)
 }
 
+// Non-consuming read for ephemeral context delivery. Only the durable
+// successful finalizer sets this; the checkpoint owner still consumes it.
+export function hasCompletedTurnReceipt(session: AgentSession): boolean {
+  return checkpointTurnOutcomes.get(session) === 'completed'
+}
+
 export function markCheckpointTurnOutcome(
   session: AgentSession,
   outcome: 'completed' | 'failed',

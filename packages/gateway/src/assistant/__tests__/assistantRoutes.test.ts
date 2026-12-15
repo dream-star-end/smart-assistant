@@ -748,6 +748,8 @@ test('Phase 3A P0-2 + P0-1b: POST /api/assistant/workers/:jobId/steer validates 
     )
 
     // Native steer short-circuits without cancelling
+    f.io.coordination={uid:'u'} as NonNullable<AssistantRoutesIo['coordination']>
+    f.io.inbox.context.initialize()
     const newJobId = steered.body.jobId
     liveStates.set(newJobId, 'running')
     f.io.tryNativeSteer = async () => ({ ok: true, status: 'running', message: '已实时传达给蜂群' })
@@ -755,6 +757,9 @@ test('Phase 3A P0-2 + P0-1b: POST /api/assistant/workers/:jobId/steer validates 
     assert.equal(nativeSteer.status, 200)
     assert.equal(nativeSteer.body.mode, 'native_steer')
     assert.equal(nativeSteer.body.jobId, newJobId)
+    const {contextNeed} = await import('../contextPolicy.js')
+    const facts = f.io.inbox.context.tasks('u',parent,'继续',contextNeed('继续'),Date.now())
+    assert.ok(facts.some(x=>x.data.任务===newJobId && x.data.最近已传达补充==='重点先看网关侧'))
     assert.equal(cancelledJobs.length, 1, 'native_steer must not cancel in-flight worker')
 
     // Terminal job returns 409 JOB_ALREADY_TERMINAL

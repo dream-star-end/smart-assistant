@@ -1293,12 +1293,14 @@ export async function buildMemorySlot(ctx: PromptSlotContext): Promise<PromptSlo
 /** Memory rules (same for every session of an agent) and the current index. */
 async function buildMemorySlotParts(
   ctx: PromptSlotContext,
+  onDemand = false,
 ): Promise<{ instructions: string; index: string | null }> {
   const instructions = renderMemoryInstructions({
     memoryDir: paths.agentMemoryDir(ctx.agentId),
     memoryMd: paths.agentMemoryMd(ctx.agentId),
     userMd: paths.sharedUserMd,
   })
+  if (onDemand) return { instructions, index: null }
   let index: string | null = null
   try {
     index = await new MemoryDir(ctx.agentId).renderForInjectionReadonly(
@@ -2245,6 +2247,7 @@ export function enforceGlobalPromptBudget(
 }
 
 export interface AssistantPromptProjection {
+  readonly topicIndex?: boolean
   readonly enabled: boolean
   readonly systemPrompt: string
 }
@@ -2397,7 +2400,7 @@ export async function buildPromptContext(ctx: PromptSlotContext): Promise<Prompt
     slots.push({ name: 'SOUL', content: assistantProjection.systemPrompt })
     const [remoteResult, memoryParts] = await Promise.all([
       remotePlatformSlotsPromise,
-      buildMemorySlotParts(ctx),
+      buildMemorySlotParts(ctx, assistantProjection.topicIndex),
     ])
     const policy = effectivePromptPrivacy(
       ctx.promptPolicy ?? remoteResult?.promptPolicy ?? DEFAULT_PROMPT_PRIVACY,
