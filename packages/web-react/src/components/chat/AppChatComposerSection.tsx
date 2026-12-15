@@ -1,7 +1,7 @@
 import { AlertCircle } from "lucide-react";
 import { type ReactNode, useCallback, useMemo, useState } from "react";
 import { UltraPickerContext } from "../../lib/codexUltraTurn";
-import { UltraCheckContext, useUltraConsent } from "../../lib/useUltraConsent";
+import { UltraAvailabilityContext, useUltraConsent } from "../../lib/useUltraConsent";
 import { apiErrorMessage } from "../../lib/api";
 import { LazyBoundary } from "../ChunkErrorBoundary";
 import { Composer } from "../Composer";
@@ -508,7 +508,7 @@ export function AppChatComposerSection(
       : undefined;
   const activeModel = demo ? null : (props.models.find((m) => m.id === props.modelId) ?? null);
   const ultra = useUltraConsent({
-    session: activeId ?? "", auth: props.auth, agentId: props.agent.id,
+    pickerOpen: props.modelPickerOpen, session: activeId ?? "", auth: props.auth, agentId: props.agent.id,
     model: props.modelId ?? "", engine: activeModel?.engine ?? "", mode: props.collabMode,
     effort: props.effortActive, standardSpeed: !props.serviceTier,
     enabled: !demo && !gated && !assistantMode && !!activeSess && chat.status.cls === "connected" &&
@@ -558,13 +558,13 @@ export function AppChatComposerSection(
           本机连接尚未确认，消息不会转到云端。请检查连接或手动切换环境。
         </div>
       )}
-      {ultra.notice && (
-        <div role="alert" className="flex items-center gap-2 px-2 text-caption text-muted">
-          <span>{ultra.notice}</span>
+      {(ultra.notice || ultra.picker?.active) && (
+        <div role={ultra.notice ? "alert" : "status"} className="flex items-center gap-2 px-2 text-caption text-muted">
+          <span>{ultra.notice || "Ultra · 仅本次发送"}</span>
           <Button type="button" size="sm" variant="ghost" onClick={ultra.reset}>退出 Ultra</Button>
         </div>
       )}
-      <UltraCheckContext.Provider value={ultra.availability}>
+      <UltraAvailabilityContext.Provider value={ultra.availability}>
       <UltraPickerContext.Provider value={ultra.picker}>
       <Composer
         assistantMode={assistantMode}
@@ -644,7 +644,7 @@ export function AppChatComposerSection(
         }
       />
       </UltraPickerContext.Provider>
-      </UltraCheckContext.Provider>
+      </UltraAvailabilityContext.Provider>
       </ExecutionMenuContext.Provider>
     </div>
   );

@@ -912,6 +912,10 @@ describe('internal container background routes (bridge auth + replay)', () => {
       assert.equal(JSON.stringify(session).includes(offer.id), false)
       assert.equal(await waitForUltraConsent(session, offer, signal.signal, text, () => true), false)
       if (change !== 'missing-prepare') assert.equal((await ask(prepare)).json?.id, offer.id)
+      if (change === 'none') {
+        assert.equal((await ask({ ...prepare, mode: 'swarm' })).json?.state, 'blocked')
+        assert.equal((await ask(prepare)).json?.id, offer.id)
+      }
       if (change === 'rev') rev++
       if (change === 'turn') session._currentTurnKey = 'new'
       if (change === 'abort') signal.abort()

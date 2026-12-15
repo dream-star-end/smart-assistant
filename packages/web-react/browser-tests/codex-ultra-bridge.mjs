@@ -37,7 +37,7 @@ try {
     await page.addInitScript(value => { window.isolatedOffer = value; }, offer);
     await page.goto(preview.url + "?pilot");
     await page.getByRole("button", { name: "选择对话模型", exact: true }).click();
-    await page.getByRole("checkbox", { name: "Ultra · 仅本次发送" }).check();
+    await page.getByRole("button", { name: "Ultra", exact: true }).click();
     await page.keyboard.press("Escape");
     await page.getByText("Ultra 仅本次", { exact: true }).waitFor();
     const submit = page.getByRole("button", { name: "本次发送", exact: true });
@@ -58,19 +58,28 @@ try {
       const scope = { agentId: "main", model: offer.model, mode: "team" };
       if (body.action === "prepare") {
         assert.deepEqual(body, { ...scope, action: "prepare" });
-        return route.fulfill({ json: { state: "offered", id: offer.id, expiresAt: offer.expiresAt } });
+      } else {
+        assert.deepEqual(body, { ...scope, action: "authorize", id: offer.id,
+          digest: createHash("sha256").update("Compare two independent datasets.").digest("hex") });
       }
-      assert.deepEqual(body, { ...scope, action: "authorize", id: offer.id,
-        digest: createHash("sha256").update("Compare two independent datasets.").digest("hex") });
-      worker.stdin.write(JSON.stringify({ kind: "once", id: body.id }) + "\n");
-      await route.fulfill({ json: { state: "accepted", id: offer.id } });
+      const response = new Promise(resolve => {
+        const receive = line => {
+          if (!line.startsWith("ULTRA_RESULT ")) return;
+          outputs.off("line", receive);
+          resolve(JSON.parse(line.slice("ULTRA_RESULT ".length)));
+        };
+        outputs.on("line", receive);
+      });
+      worker.stdin.write(JSON.stringify(body) + "\n");
+      await route.fulfill({ json: await response });
     });
     await page.goto(preview.url + "?consent");
     await page.getByRole("button", { name: "选择对话模型", exact: true }).click();
-    await page.getByRole("button", { name: "检查 Ultra 授权" }).click();
-    await page.getByRole("checkbox", { name: "Ultra · 仅本次发送" }).check();
+    assert.equal(await page.getByRole("button", { name: /检查 Ultra 授权/ }).count(), 0);
+    await page.getByRole("button", { name: "Ultra", exact: true }).click();
     await page.keyboard.press("Escape");
     await page.getByText("Ultra 仅本次", { exact: true }).waitFor();
+    assert.deepEqual(calls, ["prepare"]);
     await submit.click();
     await page.getByText("true/false · 写入偏好 0").waitFor();
     assert.deepEqual(calls, ["prepare", "authorize"]);

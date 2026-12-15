@@ -1,21 +1,21 @@
 import { parseUltraConsentResult, type UltraConsentRequest } from '@openclaude/protocol/browser'
-import { createContext, useLayoutEffect, useRef, useState } from 'react'
+import { createContext, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { bearerHeaders, callWithRefresh, fetchWithExecutionGuard } from './api/http'
 import type { AuthSession } from './types'
 import { supportsUltraContext, useCodexUltraTurn, type UltraOffer } from './codexUltraTurn'
 
 type Input = {
   session: string; agentId: string; model: string; mode: string; engine: string
-  standardSpeed: boolean; enabled: boolean; auth: AuthSession | null; effort: string | null
+  pickerOpen: boolean; standardSpeed: boolean; enabled: boolean; auth: AuthSession | null; effort: string | null
 }
-type Check = { model: string; checking: boolean; detail: string; check: () => void }
-export const UltraCheckContext = createContext<Check | undefined>(undefined)
+type Availability = { model: string; detail: string }
+export const UltraAvailabilityContext = createContext<Availability | undefined>(undefined)
 const reasons = {
-  container: '当前容器暂不支持单次授权。',
-  session: '会话、模型或协作模式已改变，请重新检查。',
-  worker: '本轮没有通过准入的独立执行进程，暂不能使用 Ultra。',
-  expired: '本次授权已过期或已使用。',
-  mismatch: '草稿与待授权的任务不一致。',
+  container: '当前容器暂不支持 Ultra。',
+  session: '当前会话、模型或协作模式不支持 Ultra。',
+  worker: 'Ultra 暂不可用：本轮没有通过准入的独立执行进程。',
+  expired: '本次 Ultra 已过期或已使用。',
+  mismatch: '草稿与本轮任务不一致。',
 }
 
 async function exchange(auth: AuthSession, session: string, request: UltraConsentRequest, signal: AbortSignal) {
@@ -39,7 +39,6 @@ export function useUltraConsent(input: Input) {
   const key = eligible ? JSON.stringify([epoch, session, agentId, model, mode, effort]) : ''
   const [offer, setOffer] = useState<UltraOffer>()
   const [detail, setDetail] = useState('')
-  const [checking, setChecking] = useState(false)
   const [hold, setHold] = useState('')
   const lock = useRef(false)
   const controller = useRef<AbortController | null>(null)
@@ -47,7 +46,6 @@ export function useUltraConsent(input: Input) {
   useLayoutEffect(() => {
     setOffer(undefined)
     setDetail('')
-    setChecking(false)
     return () => { controller.current?.abort(); controller.current = null }
   }, [key, auth])
 
@@ -55,31 +53,42 @@ export function useUltraConsent(input: Input) {
     return controller.current === ac && !ac.signal.aborted && auth?.snapshot().epoch === epoch
   }
 
-  async function check() {
-    if (!auth || !eligible || checking || controller.current || lock.current) return
+  // Inspect only an open picker. Never start a turn, wake a container, or
+  // renew a selected decision implicitly when the picker is reopened.
+  const selected = !!turn.picker?.active
+  const stale = turn.stale
+  useEffect(() => {
+    if (!input.pickerOpen || !eligible || !auth || selected || stale || hold || lock.current) return
     const ac = new AbortController()
-    controller.current = ac
-    setChecking(true)
+    let disposed = false
+    setDetail('')
     const timeout = setTimeout(() => ac.abort(), 10_000)
-    try {
-      const result = await exchange(auth, session, { action: 'prepare', agentId, mode, model }, ac.signal)
-      if (!current(ac)) return
+    void exchange(auth, session, { action: 'prepare', agentId, mode, model }, ac.signal).then(result => {
+      if (disposed || ac.signal.aborted || auth.snapshot().epoch !== epoch) return
       if (result.state === 'offered') {
         setOffer({ id: result.id, expiresAt: result.expiresAt, session, model, mode })
-        setDetail('本次授权已失效，请重新检查。')
-      } else if (result.state === 'blocked') setDetail(reasons[result.reason])
-    } catch {
-      if (controller.current === ac) setDetail('暂时无法核验本人授权，请稍后再试。')
-    } finally {
+        setDetail('本次 Ultra 已失效，重新打开模型菜单可查看可用状态。')
+      } else if (result.state === 'blocked') {
+        setOffer(undefined)
+        setDetail(reasons[result.reason])
+      }
+    }).catch(() => {
+      if (!disposed) {
+        setOffer(undefined)
+        setDetail('暂时无法获取 Ultra 可用状态。')
+      }
+    }).finally(() => clearTimeout(timeout))
+    return () => {
+      disposed = true
       clearTimeout(timeout)
-      if (controller.current === ac) { controller.current = null; setChecking(false) }
+      ac.abort()
     }
-  }
+  }, [input.pickerOpen, eligible, auth, epoch, session, agentId, mode, model, effort, selected, stale, hold])
 
-  async function confirm(id: string, text: string, plain: boolean) {
+  async function sendUltra(id: string, text: string, plain: boolean) {
     lock.current = true
     if (!auth || !eligible || !plain || !text.trim() || controller.current) {
-      setHold('只支持本轮已核验的纯文本任务，未发送。')
+      setHold('Ultra 目前只支持本轮纯文本任务，未发送。')
       return false
     }
     const ac = new AbortController()
@@ -89,7 +98,7 @@ export function useUltraConsent(input: Input) {
       const bytes = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(text))
       const digest = Array.from(new Uint8Array(bytes), n => n.toString(16).padStart(2, '0')).join('')
       if (!current(ac) || !offer || Date.now() >= offer.expiresAt) {
-        setHold('授权条件已改变，未发送。')
+        setHold('本轮 Ultra 条件已改变，未发送。')
         return false
       }
       const result = await exchange(auth, session, { action: 'authorize', id, digest, agentId, mode, model }, ac.signal)
@@ -99,9 +108,9 @@ export function useUltraConsent(input: Input) {
         setOffer(undefined)
         return true
       }
-      setHold(current(ac) && result.state === 'blocked' ? reasons[result.reason] + '未发送。' : '授权结果未知，请先核对任务状态，勿重复发送。')
+      setHold(current(ac) && result.state === 'blocked' ? reasons[result.reason] + '未发送。' : 'Ultra 发送结果未知，请先核对任务状态，勿重复发送。')
     } catch {
-      setHold('授权结果未知，请先核对任务状态，勿重复发送。')
+      setHold('Ultra 发送结果未知，请先核对任务状态，勿重复发送。')
     } finally {
       clearTimeout(timeout)
       if (controller.current === ac) controller.current = null
@@ -113,8 +122,8 @@ export function useUltraConsent(input: Input) {
     if (lock.current) return false
     const selection = turn.take()
     if (selection.kind === 'ordinary') return ordinary()
-    if (selection.kind === 'once') return confirm(selection.id, text, plain)
-    setHold('单次授权已失效，未发送。')
+    if (selection.kind === 'once') return sendUltra(selection.id, text, plain)
+    setHold('本次 Ultra 已失效，未发送。')
     return false
   }
   function reset() {
@@ -124,8 +133,8 @@ export function useUltraConsent(input: Input) {
     setHold('')
     setOffer(undefined)
   }
-  const notice = hold || (turn.stale ? '单次授权已失效，未发送。' : '')
-  const availability: Check | undefined = eligible && !turn.picker && !notice && !lock.current
-    ? { model, checking, detail, check } : undefined
+  const notice = hold || (turn.stale ? '本次 Ultra 已失效，未发送。' : '')
+  const availability: Availability | undefined = eligible && !turn.picker && !notice && !lock.current
+    ? { model, detail } : undefined
   return { picker: turn.picker, availability, notice, reset, send }
 }

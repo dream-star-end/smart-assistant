@@ -9,7 +9,9 @@ export function decideUltraConsent(actor: string, sid: string, request: UltraCon
   const { session, mode, rev } = lookup(key, sid)
   const slot = session?.[ULTRA_CONSENT]
   const block = (reason: 'session' | 'expired' | 'mismatch'): UltraConsentResult => {
-    if (slot && (request.action === 'prepare' || slot.offer.id === request.id)) slot.finish(false)
+    // A background capability read from a different tab must not cancel
+    // another tab's live decision. Only an explicit matching send can spend it.
+    if (slot && request.action === 'authorize' && slot.offer.id === request.id) slot.finish(false)
     return { state: 'blocked', reason }
   }
   if (!session || session.sessionKey !== key || isHiddenSystemAgentId(request.agentId) || session.agentId !== request.agentId ||
@@ -24,7 +26,7 @@ export function decideUltraConsent(actor: string, sid: string, request: UltraCon
   if (!slot.valid() || offer.session !== key || offer.model !== request.model || offer.mode !== mode ||
       (prepared && (prepared.actor !== actor || prepared.rev !== rev))) return block('expired')
   if (request.action === 'prepare') {
-    slot.prepared = { actor, rev }
+    slot.prepared ??= { actor, rev }
     return { state: 'offered', id: offer.id, expiresAt: offer.expiresAt }
   }
   if (!prepared || request.digest !== slot.digest) return block('mismatch')

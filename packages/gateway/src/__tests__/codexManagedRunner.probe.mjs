@@ -20,12 +20,48 @@ const ultra = process.argv.includes('--ultra')
 const bridge = process.argv.includes('--browser') ? createInterface({ input: process.stdin }) : undefined
 const decisions = bridge?.[Symbol.asyncIterator]()
 const onceFor = choice => ({ kind: 'once', id: choice.offer.id })
-async function decide(choice) {
-  if (!decisions) return onceFor(choice)
+// A synthetic owner with an ephemeral fixture identity. Feed the actual browser
+// requests through the signed handler, not a manufactured accepted response.
+async function browserDecision(choice, session, text) {
+  const { Readable } = await import('node:stream')
+  const { buildSignedInternalBridgeHeaders } = await import('../../dist/routes/internalBridgeAuth.js')
+  const { handleInternalUltraConsent } = await import('../../dist/routes/sessionBackgroundRoute.js')
+  const sid = choice.offer.session.split(':').at(-1)
+  const path = '/internal/sessions/' + sid + '/codex-ultra'
+  const env = { OPENCLAUDE_TRUST_BRIDGE_IP: '127.0.0.1', OC_CONTAINER_ID: '42',
+    OC_BRIDGE_NONCE: createHash('sha256').update(randomUUID()).digest('hex') }
+  const deps = {
+    env, ultraOwner: () => '3',
+    ultraSession: (key, id) => ({ session: key === session.sessionKey && id === sid ? session : undefined, mode: 'team', rev: 1 }),
+  }
+  async function exchange(request) {
+    const body = JSON.stringify({ actor: '3', request })
+    const headers = buildSignedInternalBridgeHeaders({ method: 'POST', containerId: 42, bridgeNonce: env.OC_BRIDGE_NONCE,
+      pathAndQuery: path, body })
+    const req = Object.assign(Readable.from([Buffer.from(body)]), { method: 'POST', url: path,
+      headers: Object.fromEntries(Object.entries(headers).map(([k,v]) => [k.toLowerCase(), v])),
+      socket: { remoteAddress: '127.0.0.1' } })
+    let response
+    const res = { statusCode: 200, setHeader() {}, end(data) { response = JSON.parse(String(data)) } }
+    await handleInternalUltraConsent(req, res, new URL(path, 'http://localhost'), deps)
+    assert.equal(res.statusCode, 200)
+    return response
+  }
   console.log('ULTRA_OFFER', JSON.stringify(choice.offer))
-  const line = await decisions.next()
-  assert.ok(!line.done && line.value.length < 128)
-  return JSON.parse(line.value)
+  for (const action of ['prepare', 'authorize']) {
+    const line = await decisions.next()
+    assert.ok(!line.done && line.value.length < 512)
+    const body = JSON.parse(line.value)
+    const expected = { agentId: 'main', model: choice.offer.model, mode: 'team', action }
+    if (action === 'authorize') Object.assign(expected, { id: choice.offer.id,
+      digest: createHash('sha256').update(text).digest('hex') })
+    assert.deepEqual(body, expected)
+    const response = await exchange(body)
+    assert.equal(response.id, choice.offer.id)
+    assert.equal(response.state, action === 'prepare' ? 'offered' : 'accepted')
+    console.log('ULTRA_RESULT', JSON.stringify(response))
+    if (action === 'authorize') assert.equal((await exchange(body)).state, 'blocked')
+  }
 }
 const { CcbMessageParser } = await import('../../dist/ccbMessageParser.js')
 const { _checkDelegateResourceGate } = await import('../../dist/delegateGuard.js')
@@ -165,26 +201,14 @@ export async function run(model, scenario, selected = ultra, chain) {
       if (!selected) return submitIsolatedCodexTurn(host, runner, permit, 'offline test')
       const choice = await selectIsolatedUltra(host, runner, permit)
       if (bridge) {
-        const { decideUltraConsent } = await import('../../dist/routes/codexUltraConsent.js')
         const text = 'Compare two independent datasets.'
         const done = choice.submitWithConsent(text)
-        const sid = parent.split(':').at(-1)
-        const lookup = () => ({ session, mode: 'team', rev: 1 })
-        const scope = { agentId: 'main', model, mode: 'team' }
-        const response = decideUltraConsent('3', sid, { ...scope, action: 'prepare' }, lookup)
-        assert.equal(response.state, 'offered')
-        assert.equal(response.id, choice.offer.id)
-        const decision = await decide(choice)
-        assert.equal(decision.kind, 'once')
-        const request = { ...scope, action: 'authorize', id: decision.id,
-          digest: createHash('sha256').update(text).digest('hex') }
-        assert.deepEqual(decideUltraConsent('3', sid, request, lookup), { state: 'accepted', id: response.id })
-        assert.equal(decideUltraConsent('3', sid, request, lookup).state, 'blocked')
+        await browserDecision(choice, session, text)
         await done
-        await assert.rejects(choice.submit(decision, 'repeat'), /DENIED/)
+        await assert.rejects(choice.submit(onceFor(choice), 'repeat'), /DENIED/)
         return
       }
-      const decision = await decide(choice)
+      const decision = onceFor(choice)
       await choice.submit(decision, scenario === 'simple' ? 'Reply OK.' : 'Compare two independent datasets.')
       await assert.rejects(choice.submit(decision, 'repeat'), /DENIED/)
     }

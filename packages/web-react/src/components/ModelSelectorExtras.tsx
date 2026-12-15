@@ -31,7 +31,7 @@ import {
   modelCostLabel,
 } from '../lib/cursorModelPicker'
 import { EFFORT_OPTIONS } from '../lib/effortOptions'
-import { UltraCheckContext } from '../lib/useUltraConsent'
+import { UltraAvailabilityContext } from '../lib/useUltraConsent'
 import { UltraPickerContext } from '../lib/codexUltraTurn'
 import {
   parseModelDisplayMeta,
@@ -52,7 +52,7 @@ import {
   TEAM_MODE_SUMMARY,
 } from './ModelSelectorCollabSection'
 import { ModelPickerDoneBar } from './ModelSelectorSearch'
-import { Button, Checkbox } from './ui'
+import { Checkbox } from './ui'
 import { ModelFamilyIcon, type ModelFamilyKind, detectModelFamily } from './ui/ModelFamilyIcons'
 import { SolarIcon } from './ui/SolarIcons'
 import { SteppedLevelSlider, type SteppedLevelOption } from './ui/SteppedLevelSlider'
@@ -274,9 +274,9 @@ export function ModelSelectorExtras({
 
   const compact = layout === 'dock'
   const ultraPicker = useContext(UltraPickerContext)
-  const check = useContext(UltraCheckContext)
-  const once = ultraPicker && selectedId === ultraPicker.model && parentEngine === 'codex' &&
-    (collabMode === 'team' || collabMode === 'swarm') && !effectiveServiceTier ? ultraPicker : undefined
+  const availability = useContext(UltraAvailabilityContext)
+  const localUltra = parentEngine === 'codex' && (collabMode === 'team' || collabMode === 'swarm') && !effectiveServiceTier
+  const once = localUltra && ultraPicker?.model === selectedId ? ultraPicker : undefined
   const cursorStdMember = selectedCursor
     ? cursorMembers.find((m) => {
         const def = cursorPickerDef(m)
@@ -481,7 +481,7 @@ export function ModelSelectorExtras({
         }))
       : []
 
-  const platformEffortOptions: SteppedLevelOption<'follow' | PreferenceEffort>[] =
+  const platformEffortOptions: SteppedLevelOption<'follow' | PreferenceEffort | 'ultra-once'>[] =
     showPlatformEffort && effortSupported && onSelectEffort
       ? [
           {
@@ -498,6 +498,12 @@ export function ModelSelectorExtras({
           })),
         ]
       : []
+  // The extra step is deliberately not a PreferenceEffort or a speed tier.
+  if (once) platformEffortOptions.push({
+    value: 'ultra-once', label: 'Ultra', summaryLabel: 'Ultra · 仅本次',
+    title: '仅本次发送，可由 Codex 拆分任务，可能使用更多额度。',
+    dataAttrs: { 'data-effort': 'ultra-once' },
+  })
 
   return (
     <div className="flex min-h-0 flex-1 flex-col">
@@ -639,38 +645,27 @@ export function ModelSelectorExtras({
               ariaLabel="思考档位"
               compact={compact}
               options={platformEffortOptions}
-              value={effortActive ?? 'follow'}
+              value={once?.active ? 'ultra-once' : (effortActive ?? 'follow')}
               onPreviewChange={(opt) => setEffortPreview(opt?.summaryLabel ?? null)}
               onChange={(next) => {
+                if (next === 'ultra-once') {
+                  once?.select(true)
+                  return
+                }
                 if (once?.active) once.select(false)
                 onSelectEffort(next === 'follow' ? null : next)
               }}
               testId="model-picker-effort-slider"
             />
-            {!once && check && selectedId === check.model && parentEngine === 'codex' &&
-              (collabMode === 'team' || collabMode === 'swarm') && !effectiveServiceTier && (
-              <div className="mt-2 space-y-1 px-1">
-                <Button type="button" variant="ghost" size="sm" disabled={check.checking} onClick={check.check}>
-                  {check.checking ? '正在检查…' : '检查 Ultra 授权'}
-                </Button>
-                <p role="status" className="text-caption leading-relaxed text-muted">
-                  {check.detail || '仅检查本轮资格，不会发送消息或调用模型。'}
-                </p>
-              </div>
-            )}
-            {once && (
-              <div className="mt-2 space-y-1 px-1">
-                <Checkbox
-                  label="Ultra · 仅本次发送"
-                  checked={once.active}
-                  onChange={(e) => once.select(e.target.checked)}
-                  className="items-center text-body"
-                />
-                <p className="text-caption leading-relaxed text-muted">
-                  最高推理，可主动拆分独立任务，可能使用更多额度。
-                </p>
-              </div>
-            )}
+            {once ? (
+              <p className="mt-2 px-1 text-caption leading-relaxed text-muted">
+                Ultra 仅本次生效，Codex 可自行拆分任务，可能使用更多额度。
+              </p>
+            ) : localUltra && availability?.model === selectedId && availability?.detail ? (
+              <p role="status" className="mt-2 px-1 text-caption leading-relaxed text-muted">
+                {availability.detail}
+              </p>
+            ) : null}
           </div>
         )}
 
