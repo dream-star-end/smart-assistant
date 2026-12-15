@@ -36,6 +36,7 @@ import { deriveLosslessTurnKey } from '../v3MasterSink.js'
 import { TRANSIENT_RETRY_INPUT, takeDurableEventOrdinal } from './sessionUtils.js'
 import {
   MASTER_SINK_PERSIST_CHANNELS,
+  masterOwnsM4Recovery,
   SafeCcbContextRebuildRetryError,
   TRANSIENT_RETRY_ERROR_CODES,
   Upstream429RetryError,
@@ -360,7 +361,7 @@ async function handleTransientBackoffRetry(args: {
   const isTransient =
     TRANSIENT_RETRY_ERROR_CODES.has(errorClass) ||
     (errorClass === 'unknown' && /AbortError|operation was aborted|timed?\s*out/i.test(msg))
-  if (!isTransient || !args.canRetry()) throw err
+  if (!isTransient || !args.canRetry() || masterOwnsM4Recovery(session)) throw err
   if (TRANSIENT_RETRY_ERROR_CODES.has(errorClass)) {
     const breaker = deps.advanceTransientBreaker(
       loop.retryState,
@@ -555,7 +556,8 @@ export async function executeTurnWithRetryLoop(args: {
           retryRuntimeEvents: loop.retryRuntimeEvents, retryAssistantSegments: loop.retryAssistantSegments,
           retryThinkingSegments: loop.retryThinkingSegments, retryTools: loop.retryTools,
           retryStructuredBlocks: loop.retryStructuredBlocks, queueTurn: args.queueLifecycle?.queueTurn === true,
-          retryPhantomErrors: !loop.phantomRetryUsed, retryTransientErrors: canRetry(),
+          retryPhantomErrors: !masterOwnsM4Recovery(session) && !loop.phantomRetryUsed,
+          retryTransientErrors: canRetry(),
           attemptOrdinal: loop.attemptOrdinal, retryState: loop.retryState,
           modelSwitchTransition: args.modelSwitchTransition, grokExecutionDescriptor: args.grokExecutionDescriptor,
           attemptOutcome,

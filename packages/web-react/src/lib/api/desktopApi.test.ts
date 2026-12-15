@@ -21,6 +21,7 @@ describe("desktopApi", () => {
     const fetchMock = vi.fn(async () =>
       ok({
         local_mode_available: true,
+        device_limit: 5,
         kill_switch: false,
         active_routing_mode: "desktop",
         devices: [
@@ -42,6 +43,7 @@ describe("desktopApi", () => {
 
     const res = await api.getDesktopDevices(auth);
     expect(res.local_mode_available).toBe(true);
+    expect(res.device_limit).toBe(5);
     expect(res.active_routing_mode).toBe("desktop");
     expect(res.devices).toHaveLength(1);
     expect(res.devices[0]?.public_name).toBe("WORKSTATION-01");

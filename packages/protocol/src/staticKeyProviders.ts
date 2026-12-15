@@ -246,6 +246,9 @@ const DEEPSEEK: StaticKeyProviderSpec = {
   maxInputTokens: undefined,
 }
 
+export const MINIMAX_M4_MODEL_ID = 'MiniMax-M4'
+const m4Key = MINIMAX_M4_MODEL_ID.toLowerCase()
+
 const MINIMAX: StaticKeyProviderSpec = {
   id: 'minimax',
   // 2026-07-07:识图/文本上游从火山方舟 Agent Plan 切回 MiniMax 官方(回退 06-30 迁移)。
@@ -257,12 +260,12 @@ const MINIMAX: StaticKeyProviderSpec = {
   upstreamEndpoint: 'https://api.minimaxi.com/anthropic/v1/messages',
   matchesRoute(modelId) {
     const m = modelId.toLowerCase()
-    return m === 'minimax-m4' || m === 'minimax-m3'
+    return m === m4Key || m === 'minimax-m3'
   },
-  inboundModelIds: ['MiniMax-M4', 'MiniMax-M3'],
+  inboundModelIds: [MINIMAX_M4_MODEL_ID, 'MiniMax-M3'],
   canonicalizeForPricing(modelId) {
     const m = modelId.toLowerCase()
-    if (m === 'minimax-m4') return 'MiniMax-M4'
+    if (m === m4Key) return MINIMAX_M4_MODEL_ID
     if (m === 'minimax-m3') return 'MiniMax-M3'
     return null
   },
@@ -274,11 +277,11 @@ const MINIMAX: StaticKeyProviderSpec = {
   stripBodyFields: ['output_config', 'context_management', 'service_tier'],
   // 2026-12-04 直连探针:MiniMax-M4 接受 output_config.effort 全部 5 档且思考深度单调递增。
   modelOutputConfigEfforts: {
-    'minimax-m4': ['low', 'medium', 'high', 'xhigh', 'max'],
+    [m4Key]: ['low', 'medium', 'high', 'xhigh', 'max'],
   },
   // 2026-12-04 直连探针:MiniMax-M4 对 thinking:{type:'disabled'} 返回 400 (2013 requires adaptive thinking),
   // 故按模型精确剥离 disabled thinking;保留 M3 历史行为不变。
-  stripDisabledThinkingModels: ['minimax-m4'],
+  stripDisabledThinkingModels: [m4Key],
   // provider 机制上限取较大的 MiniMax-M4 1,000,000;MiniMax-M3 的 512,000 由 CCB per-model 表与
   // signed catalog descriptor 收紧。
   maxInputTokens: 1_000_000,

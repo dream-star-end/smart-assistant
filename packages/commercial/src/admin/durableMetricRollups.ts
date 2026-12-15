@@ -12,7 +12,8 @@ export type DurableHistogramMetric =
   | "anthropic_proxy_stream_duration_seconds"
   | "container_ensure_duration_seconds"
   | "ws_bridge_ttft_seconds"
-  | "box_continuation_decisions";
+  | "box_continuation_decisions"
+  | "m4_prompt_tokens";
 
 type MetricSpec = {
   labelName: "family" | "kind";
@@ -53,6 +54,10 @@ const SPECS: Record<DurableHistogramMetric, MetricSpec> = {
   container_ensure_duration_seconds: { labelName: "kind", allowedValues: COLD_WARM },
   ws_bridge_ttft_seconds: { labelName: "kind", allowedValues: COLD_WARM },
   box_continuation_decisions: { labelName: "kind", allowedValues: BOX_CONTINUATION_KINDS },
+  m4_prompt_tokens: {
+    labelName: "kind",
+    allowedValues: new Set(["complete_read", "complete_total", "incomplete_read", "incomplete_total", "unknown"]),
+  },
 };
 
 type RollupEntry = {

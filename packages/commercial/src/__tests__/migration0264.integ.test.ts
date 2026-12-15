@@ -101,7 +101,7 @@ describe("0254–0257 desktop virtual container apply", () => {
     const liveIdx = await query<{ def: string }>(
       `SELECT pg_get_indexdef(indexrelid) AS def
          FROM pg_index
-        WHERE indexrelid='desktop_devices_one_live_per_user'::regclass`,
+        WHERE indexrelid='uniq_desktop_live_container'::regclass`,
     );
     assert.match(liveIdx.rows[0]?.def ?? "", /UNIQUE INDEX/);
     assert.match(liveIdx.rows[0]?.def ?? "", /revoked_at IS NULL/);
@@ -117,10 +117,13 @@ describe("0254–0257 desktop virtual container apply", () => {
     const kindIdx = await query<{ def: string }>(
       `SELECT pg_get_indexdef(indexrelid) AS def
          FROM pg_index
-        WHERE indexrelid='uniq_ac_user_channel_kind_active'::regclass`,
+        WHERE indexrelid='uniq_ac_docker_channel_active'::regclass`,
     );
     assert.match(kindIdx.rows[0]?.def ?? "", /runtime_kind/);
     assert.match(kindIdx.rows[0]?.def ?? "", /runtime_channel/);
+    assert.match(kindIdx.rows[0]?.def ?? "", /docker/);
+    const retired = await query("SELECT to_regclass('desktop_devices_one_live_per_user') AS d, to_regclass('uniq_ac_user_channel_kind_active') AS a");
+    assert.deepEqual(retired.rows, [{ d: null, a: null }]);
 
     const oldIdx = await query<{ n: string }>(
       `SELECT COUNT(*)::text AS n FROM pg_class WHERE relname='uniq_ac_user_channel_active'`,
@@ -147,9 +150,9 @@ describe("0254–0257 desktop virtual container apply", () => {
     );
     assert.equal(docker.rows[0]!.runtime_kind, "docker");
 
-    // Both the previous and the expanded master must be able to update the
-    // same cloud row while the two unique indexes coexist.
-    for (const arbiter of ["state = 'active'", "state = 'active' AND runtime_kind = 'docker'"]) {
+    // Expanded master is the supported rollback target once singleton indexes retire.
+    {
+      const arbiter = "state = 'active' AND runtime_kind = 'docker'";
       const updated = await query<{ id: string }>(
         `INSERT INTO agent_containers(user_id, secret_hash, state, runtime_channel, runtime_kind)
          VALUES ($1, decode($2,'hex'), 'active', 'v3', 'docker')
@@ -160,9 +163,10 @@ describe("0254–0257 desktop virtual container apply", () => {
       assert.equal(updated.rows[0]!.id, docker.rows[0]!.id);
     }
 
-    await query(
+    const desktops = await query<{ id: string }>(
       `INSERT INTO agent_containers(user_id, secret_hash, state, runtime_channel, runtime_kind)
-       VALUES ($1, decode($2,'hex'), 'active', 'v3', 'desktop')`,
+       SELECT $1, decode($2,'hex'), 'active', 'v3', 'desktop' FROM generate_series(1,2)
+       RETURNING id::text`,
       [uid, HASH32],
     );
 
@@ -173,7 +177,7 @@ describe("0254–0257 desktop virtual container apply", () => {
            VALUES ($1, decode($2,'hex'), 'active', 'v3', 'docker')`,
           [uid, HASH32],
         ),
-      /uniq_ac_user_channel_kind_active|duplicate key/,
+      { code: "23505", constraint: "uniq_ac_docker_channel_active" },
     );
 
     await assert.rejects(
@@ -186,45 +190,20 @@ describe("0254–0257 desktop virtual container apply", () => {
       /agent_containers_runtime_kind_check|violates check constraint/,
     );
 
-    const cid = docker.rows[0]!.id;
-    await query(
+    const cid = desktops.rows[0]!.id, other = desktops.rows[1]!.id;
+    const bind = (container: string, credential: string, cert: string) => query(
       `INSERT INTO desktop_devices(
-         user_id, container_id, credential_hash, tls_client_fp,
-         cert_serial, cert_expires_at
-       ) VALUES (
-         $1, $2, decode($3,'hex'), decode($3,'hex'),
-         'serial-1', NOW() + INTERVAL '1 year'
-       )`,
-      [uid, cid, HASH32],
+         user_id, container_id, credential_hash, tls_client_fp, cert_serial, cert_expires_at
+       ) VALUES ($1, $2, decode($3,'hex'), decode($4,'hex'), 'serial', NOW() + INTERVAL '1 year')`,
+      [uid, container, credential, cert],
     );
-    await assert.rejects(
-      () =>
-        query(
-          `INSERT INTO desktop_devices(
-             user_id, container_id, credential_hash, tls_client_fp,
-             cert_serial, cert_expires_at
-           ) VALUES (
-             $1, $2, decode($3,'hex'), decode($3,'hex'),
-             'serial-2', NOW() + INTERVAL '1 year'
-           )`,
-          [uid, cid, HASH32],
-        ),
-      /desktop_devices_one_live_per_user|duplicate key/,
-    );
-    await assert.rejects(
-      () =>
-        query(
-          `INSERT INTO desktop_devices(
-             user_id, container_id, credential_hash, tls_client_fp,
-             cert_serial, cert_expires_at
-           ) VALUES (
-             $1, $2, decode('00','hex'), decode($3,'hex'),
-             'serial-3', NOW() + INTERVAL '1 year'
-           )`,
-          [uid, cid, HASH32],
-        ),
-      /desktop_devices_credential_hash_len|check constraint/,
-    );
+    const fresh = "01".repeat(32);
+    await bind(cid, HASH32, HASH32);
+    await assert.rejects(bind(cid, fresh, fresh), { code: "23505", constraint: "uniq_desktop_live_container" });
+    await assert.rejects(bind(other, fresh, HASH32), { code: "23505", constraint: "uniq_desktop_live_cert" });
+    await assert.rejects(bind(other, HASH32, fresh), { code: "23505", constraint: "uniq_desktop_live_credential" });
+    await assert.rejects(bind(other, "00", fresh), /desktop_devices_credential_hash_len|check constraint/);
+    await bind(other, fresh, fresh);
 
     const metadata = JSON.parse(await readFile(metadataPath, "utf8")) as {
       requiredMigrations: string[];

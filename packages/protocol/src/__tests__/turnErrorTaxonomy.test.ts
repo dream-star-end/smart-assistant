@@ -10,6 +10,7 @@ import {
   normalizeTurnErrorCode,
   shouldDeclineLiveServiceRestartRecovery,
   shouldPauseSilentAutomaticRecovery,
+  shouldPauseM4Recovery,
   shouldResetNativeSessionForRecovery,
   maxAutomaticTurnRetryAttempt,
   supportsAutomaticRecoveryWithoutCheckpoint,
@@ -21,6 +22,29 @@ import {
 } from '../turnErrorTaxonomy.js'
 
 describe('automatic turn recovery policy', () => {
+  it('M4 stops only failed automatic continuations with no answer or tool progress', () => {
+    const input = {
+      model: 'MiniMax-M4', errorCode: 'ENGINE_ERROR', currentAttempt: 1,
+      records: [
+        { role: 'thinking', text: 'unfinished', usage: { cacheReadTokens: 426880 } },
+        { role: 'runtime-event', _runtimeEvent: { modelUsage: { outputTokens: 812 } } },
+        { role: 'assistant', text: 'Execution error', _isError: true },
+        { role: 'assistant', text: 'API Error: 503' },
+      ],
+    }
+    assert.equal(shouldPauseM4Recovery(input), true)
+    assert.equal(shouldPauseM4Recovery({ ...input, currentAttempt: 0 }), false)
+    assert.equal(shouldPauseM4Recovery({ ...input, model: 'MiniMax-M3' }), false)
+    assert.equal(shouldPauseM4Recovery({ ...input, errorCode: 'SERVICE_RESTART' }), false)
+    assert.equal(shouldPauseM4Recovery({ ...input, errorCode: 'upstream_failed' }), true)
+    for (const progress of [
+      { role: 'assistant', text: 'partial answer' }, { role: 'tool', _completed: true },
+      { role: 'agent-group' }, { role: 'delegate-progress' }, { kind: 'tool_result' },
+    ]) {
+      assert.equal(shouldPauseM4Recovery({ ...input, records: [...input.records, progress] }), false)
+    }
+  })
+
   it('classifies every frontend-visible retryable code into automatic recovery or an explicit unsafe transport/admission exclusion', () => {
     const explicitUnsafe = new Set([
       'session_persist_unavailable', // no durable user-row/tape authority

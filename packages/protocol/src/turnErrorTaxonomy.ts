@@ -1,3 +1,4 @@
+import { MINIMAX_M4_MODEL_ID } from './staticKeyProviders.js'
 import type { AutomaticRetryStatus } from './userErrorTypes.js'
 
 /**
@@ -575,6 +576,38 @@ export function shouldDeclineLiveServiceRestartRecovery(input: {
     ...input.records,
     ...(input.leftoverRecords ?? []),
   ])
+}
+
+/** The master owns the one checkpoint retry for a failed M4 stream. Do not
+ * infer this from a provider family: M3, aliases and local engines differ. */
+export function usesM4StreamRecovery(model: unknown): boolean {
+  return typeof model === 'string' && model.trim().toLowerCase() === MINIMAX_M4_MODEL_ID.toLowerCase()
+}
+
+/** OCV5-1345: execution evidence and useful recovery progress are different.
+ * Thinking and input usage still forbid unsafe replay. They must not buy
+ * another 400k-token continuation after the first recovery also failed.
+ * Inspect only this turn's projected records, never previous tool history
+ * embedded in runtime diagnostics. This can only STOP automatic dispatch. */
+export function shouldPauseM4Recovery(input: {
+  model: unknown
+  errorCode: string
+  currentAttempt: number
+  records: readonly unknown[]
+}): boolean {
+  if (input.currentAttempt < 1 || !usesM4StreamRecovery(input.model)) return false
+  const code = normalizeTurnErrorCode(input.errorCode)
+  if (!MODEL_PLANE_CHECKPOINT_CODES.has(code) && !isSilentAutomaticRecoveryError(code)) return false
+  for (const item of input.records) {
+    if (!item || typeof item !== 'object' || Array.isArray(item)) continue
+    const row = item as Record<string, unknown>
+    if (row.role === 'tool' || row.role === 'agent-group' || row.role === 'delegate-progress' ||
+        row.role === 'permission' || row.type === 'tool_use' || row.kind === 'tool_use' ||
+        row.type === 'tool_result' || row.kind === 'tool_result') return false
+    if (row.role === 'assistant' && !isSyntheticOrTerminalErrorRow(row) &&
+        typeof row.text === 'string' && row.text.trim()) return false
+  }
+  return true
 }
 
 export function shouldPauseSilentAutomaticRecovery(input: {

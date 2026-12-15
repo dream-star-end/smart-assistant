@@ -68,7 +68,8 @@ import {
 } from "../../admin/metrics.js";
 import { recordProviderHealthSample } from "./providerHealthSink.js";
 import { recordUpstreamPerformance } from "../../ws/turnPerformance.js";
-import { findRouteProviderForModel, isBoxApiModel } from "@openclaude/protocol";
+import { findRouteProviderForModel, isBoxApiModel, usesM4StreamRecovery } from "@openclaude/protocol";
+import { observeDurableHistogram } from "../../admin/durableMetricRollups.js";
 import { BoxDurableJournalError } from "./boxDurableJournal.js";
 import { BoxContinuationDecisionError, isContinuationConflict } from "./boxPreparedContinuation.js";
 import { BoxTextFetchError } from "./boxTextFetch.js";
@@ -635,6 +636,27 @@ export async function runUpstreamRoundTrip(ctx: RoundTripCtx): Promise<void> {
       firstTextMs: result.firstTextAtMs === null ? null : result.firstTextAtMs - fetchStartMs });
     observed = result.observation;
     const streamEndMs = Date.now();
+    // A clean HTTP EOF can still be an incomplete M4 inference. Never turn
+    // unknown usage into a cache miss or alter the billing observation.
+    const m4 = !localFulfillment && usesM4StreamRecovery(body.model);
+    const incompleteM4 = m4 && (result.error !== null || observed.kind !== "final" ||
+      Number(observed.usage.output_tokens) === 0);
+    if (m4) {
+      const kind = incompleteM4 ? "incomplete" : "complete";
+      const usage = observed.kind === "none" ? null : observed.usage;
+      const read = usage ? Number(usage.cache_read_tokens) : null;
+      const total = usage && read !== null
+        ? Number(usage.input_tokens) + read + Number(usage.cache_write_tokens) : null;
+      userLog.info("m4_prompt_usage", { requestId, kind, observed: observed.kind,
+        streamRequested: body.stream === true, read, total });
+      if (total !== null && read !== null) {
+        // Sum both over the same bucket before dividing (not mean request %).
+        observeDurableHistogram("m4_prompt_tokens", kind + "_read", [], read, streamEndMs);
+        observeDurableHistogram("m4_prompt_tokens", kind + "_total", [], total, streamEndMs);
+      } else {
+        observeDurableHistogram("m4_prompt_tokens", "unknown", [], 0, streamEndMs);
+      }
+    }
     // 2I-2 metrics:TTFT 是 fetch 起到第一字节;stream duration 是 fetch 起到最后一字节。
     // 任意一项 < 0 / NaN 由 metrics observe 自动丢弃,无需在这里防御。
     // Synthetic local search responses carry no model TTFT/latency: keep them
@@ -653,7 +675,8 @@ export async function runUpstreamRoundTrip(ctx: RoundTripCtx): Promise<void> {
           model: body.model,
           ttftMs: result.firstByteAtMs === null ? null : result.firstByteAtMs - fetchStartMs,
           streamMs: streamEndMs - fetchStartMs,
-          outcome: result.error === null ? "success" : "error",
+          outcome: m4 && isClientAbort(result.error) ? "aborted"
+            : result.error === null && !incompleteM4 ? "success" : "error",
         },
       );
     }
@@ -696,7 +719,7 @@ export async function runUpstreamRoundTrip(ctx: RoundTripCtx): Promise<void> {
       outcome = await finalize.commit(observed);
       // 本地搜索合成 200 不代表模型上游健康。
       if (!localFulfillment)
-        recordProviderHealthSample(body.model, "final", session.providerId); // 完整完成:抽样 1/10
+        recordProviderHealthSample(body.model, incompleteM4 ? "partial" : "final", session.providerId);
     }
     // 把真实扣费的积分 + 扣费后余额推给该 uid 的前端 WS,前端会替换响应 meta
     // 行里 $0.xxxx(容器侧估算,口径不一致)为真实扣费积分。
