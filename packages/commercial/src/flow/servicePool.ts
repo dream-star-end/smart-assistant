@@ -18,12 +18,22 @@ export const validSlot = (id: unknown): id is Slot => SLOTS.some(n => n === id)
 // Require a signed-in editor or the real new-project control, not just an open tab.
 export const FLOW_WORKSPACE_CHECK = String.raw`async page => {
   const url = page.url()
-  if (!/^https:\/\/flow\.google\.com\/(?:projects\/?|project\/[A-Za-z0-9_-]{8,128}\/?)?(?:[?#].*)?$/.test(url)) return false
+  const chat = /^https:\/\/flow\.google\.com\/project\/([A-Za-z0-9_-]{8,128})\/chat\/new\/?(?:[?#].*)?$/.exec(url)
+  if (!chat && !/^https:\/\/flow\.google\.com\/(?:projects\/?|project\/[A-Za-z0-9_-]{8,128}\/?)?(?:[?#].*)?$/.test(url))
+    return false
   if (await page.getByRole('dialog').count()) return false
-  if (/\/project\//.test(url)) {
-    const editor = page.locator('flow-prompt-box [contenteditable=true][role=textbox]')
+  if (chat || /^https:\/\/flow\.google\.com\/project\//.test(url)) {
+    if (chat) {
+      const link = page.locator('flow-agent-centric-nav-rail a[href="/project/'+chat[1]+'"]')
+        .filter({ hasText: /(?:所有媒体|All media)\s*$/i })
+      if (!await page.locator('flow-chat-empty-state').isVisible() ||
+          await page.locator('flow-grid-tile-container').count() ||
+          await link.count()!==1 || !await link.isVisible()) return false
+    }
+    const box = chat ? 'flow-creative-agent-prompt-box' : 'flow-prompt-box'
+    const editor = page.locator(box+' [contenteditable=true][role=textbox]')
     return await editor.isVisible() && !(await editor.innerText({ timeout: 4000 })).trim() &&
-      !await page.locator('flow-prompt-box img').count() && page.url() === url && !await page.getByRole('dialog').count()
+      !await page.locator(box+' :is(img,video)').count() && page.url() === url && !await page.getByRole('dialog').count()
   }
   const create = page.getByRole('button', {name:/^(?:\+\s*)?(?:新建项目|创建项目|New project|Create project)$/i})
   await create.waitFor({state:'visible', timeout:9000})

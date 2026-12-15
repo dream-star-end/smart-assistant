@@ -35,17 +35,28 @@ it('owner readiness requires a clean dedicated editor or signed-in project contr
   const { runInNewContext } = await import('node:vm')
   const verify = runInNewContext(FLOW_WORKSPACE_CHECK, {}, { timeout: 1000 })
   const project = 'https://flow.google.com/project/abcdefgh'
-  const page = (url = project, text = '', images = 0, dialog = 0) => ({
+  const page = (url = project, text = '', images = 0, dialog = 0, links = 1, empty = true) => ({
     url: () => url,
     getByRole: (role: string) => ({
       count: async () => dialog, waitFor: async () => {}, isVisible: async () => role === 'button',
     }),
     locator: (selector: string) => ({
-      isVisible: async () => selector.includes('role=textbox'),
+      isVisible: async () => selector.includes('role=textbox') ||
+        (empty && selector === 'flow-chat-empty-state') || selector.includes('a[href="/project/abcdefgh"]'),
+      filter: () => ({ count: async () => links, isVisible: async () => selector.includes('a[href="/project/abcdefgh"]') }),
       innerText: async () => text,
-      count: async () => images,
+      count: async () => selector === 'flow-grid-tile-container' ? 0 : images,
     }),
   })
+  const fresh = project+'/chat/new'
+  assert.equal(await verify(page(fresh)), true)
+  assert.equal(await verify(page(fresh,'未发送')), false)
+  assert.equal(await verify(page(fresh,'',1)), false)
+  assert.equal(await verify(page(fresh,'',0,1)), false)
+  assert.equal(await verify(page(fresh,'',0,0,2)), false)
+  assert.equal(await verify(page(fresh,'',0,0,1,false)), false)
+  assert.equal(await verify(page(project+'/chat/old')), false)
+  assert.equal(await verify(page('https://other.invalid/project/abcdefgh/chat/new')), false)
   assert.equal(await verify(page('https://flow.google.com/')), true)
   assert.equal(await verify(page()), true)
   assert.equal(await verify(page('https://accounts.google.com/')), false)
