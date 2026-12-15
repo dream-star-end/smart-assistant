@@ -62,6 +62,8 @@ export interface PreAuthRoutesIo {
   delegateJobs?(): DelegateJobStore | undefined
   ensureDelegateInflightSurface?(): DelegateInflightSurfaceStore
   delegateCancelHost?(): DelegateCancelHost
+  ultraSession?: import('../contracts/ultraConsentPort.js').UltraSessionLookup
+  ultraOwner?: () => string | undefined
   listCronJobsWithMeta?: CronJobsWithMetaReader
   _handleSkillEvalGenStart(
     req: IncomingMessage,

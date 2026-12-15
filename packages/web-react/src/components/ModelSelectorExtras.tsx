@@ -31,6 +31,7 @@ import {
   modelCostLabel,
 } from '../lib/cursorModelPicker'
 import { EFFORT_OPTIONS } from '../lib/effortOptions'
+import { UltraCheckContext } from '../lib/useUltraConsent'
 import { UltraPickerContext } from '../lib/codexUltraTurn'
 import {
   parseModelDisplayMeta,
@@ -51,7 +52,7 @@ import {
   TEAM_MODE_SUMMARY,
 } from './ModelSelectorCollabSection'
 import { ModelPickerDoneBar } from './ModelSelectorSearch'
-import { Checkbox } from './ui'
+import { Button, Checkbox } from './ui'
 import { ModelFamilyIcon, type ModelFamilyKind, detectModelFamily } from './ui/ModelFamilyIcons'
 import { SolarIcon } from './ui/SolarIcons'
 import { SteppedLevelSlider, type SteppedLevelOption } from './ui/SteppedLevelSlider'
@@ -273,6 +274,7 @@ export function ModelSelectorExtras({
 
   const compact = layout === 'dock'
   const ultraPicker = useContext(UltraPickerContext)
+  const check = useContext(UltraCheckContext)
   const once = ultraPicker && selectedId === ultraPicker.model && parentEngine === 'codex' &&
     (collabMode === 'team' || collabMode === 'swarm') && !effectiveServiceTier ? ultraPicker : undefined
   const cursorStdMember = selectedCursor
@@ -645,6 +647,17 @@ export function ModelSelectorExtras({
               }}
               testId="model-picker-effort-slider"
             />
+            {!once && check && selectedId === check.model && parentEngine === 'codex' &&
+              (collabMode === 'team' || collabMode === 'swarm') && !effectiveServiceTier && (
+              <div className="mt-2 space-y-1 px-1">
+                <Button type="button" variant="ghost" size="sm" disabled={check.checking} onClick={check.check}>
+                  {check.checking ? '正在检查…' : '检查 Ultra 授权'}
+                </Button>
+                <p role="status" className="text-caption leading-relaxed text-muted">
+                  {check.detail || '仅检查本轮资格，不会发送消息或调用模型。'}
+                </p>
+              </div>
+            )}
             {once && (
               <div className="mt-2 space-y-1 px-1">
                 <Checkbox

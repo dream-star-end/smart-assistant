@@ -1,6 +1,7 @@
 // Optional offline acceptance. Invoke from repo root with the three arguments
 // to verify-codex-ultra-isolated.sh. No public WS or model request is needed.
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
 import { mkdtempSync, rmSync } from "node:fs";
@@ -46,7 +47,33 @@ try {
     assert.deepEqual(JSON.parse(value), { kind: "once", id: offer.id });
     await submit.click();
     await page.getByText("blocked/blocked · 写入偏好 0").waitFor();
-    worker.stdin.write(value + "\n");
+    // The production hook must send only the exact decision and digest,
+    // not the prompt. The isolated worker independently verifies the same hash.
+    const calls = [];
+    const path = "**/api/sessions/" + offer.session.split(":").at(-1) + "/codex-ultra";
+    await page.route(path, async route => {
+      const body = route.request().postDataJSON();
+      calls.push(body.action);
+      assert.equal(route.request().method(), "POST");
+      const scope = { agentId: "main", model: offer.model, mode: "team" };
+      if (body.action === "prepare") {
+        assert.deepEqual(body, { ...scope, action: "prepare" });
+        return route.fulfill({ json: { state: "offered", id: offer.id, expiresAt: offer.expiresAt } });
+      }
+      assert.deepEqual(body, { ...scope, action: "authorize", id: offer.id,
+        digest: createHash("sha256").update("Compare two independent datasets.").digest("hex") });
+      worker.stdin.write(JSON.stringify({ kind: "once", id: body.id }) + "\n");
+      await route.fulfill({ json: { state: "accepted", id: offer.id } });
+    });
+    await page.goto(preview.url + "?consent");
+    await page.getByRole("button", { name: "选择对话模型", exact: true }).click();
+    await page.getByRole("button", { name: "检查 Ultra 授权" }).click();
+    await page.getByRole("checkbox", { name: "Ultra · 仅本次发送" }).check();
+    await page.keyboard.press("Escape");
+    await page.getByText("Ultra 仅本次", { exact: true }).waitFor();
+    await submit.click();
+    await page.getByText("true/false · 写入偏好 0").waitFor();
+    assert.deepEqual(calls, ["prepare", "authorize"]);
     console.log("BROWSER_DECISION", width, offer.model);
     await page.close();
   }

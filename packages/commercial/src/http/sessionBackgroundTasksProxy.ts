@@ -18,6 +18,7 @@ import {
   INTERNAL_SWARM_USER_ID_HEADER,
   SESSION_BG_COMMAND_ID_RE,
 } from '@openclaude/gateway'
+import { parseUltraConsentRequest, parseUltraConsentResult } from '@openclaude/protocol'
 import { verifyClientSessionOwnership } from '@openclaude/storage'
 import { getV3ContainerStatus, type V3ContainerStatus } from '../agent-sandbox/v3supervisor.js'
 import type { MuseSessionJobView } from '../muse/hub.js'
@@ -32,8 +33,9 @@ import {
 import { delegateInflightSurfaceAdvertised } from './handlers.js'
 import type { CommercialSessionBackgroundTasksDeps } from './routes/routeContext.js'
 import type { CommercialHttpDeps, RequestContext } from './routes/shared.js'
-import { COMMERCIAL_SESSION_ID_RE, HttpError, sendJson } from './util.js'
+import { COMMERCIAL_SESSION_ID_RE, HttpError, readJsonBody, sendJson } from './util.js'
 
+const SESSION_ULTRA_RE = /^\/api\/sessions\/([^/]+)\/codex-ultra$/
 const SESSION_BG_TASKS_ROUTE_RE = /^\/api\/sessions\/([^/]+)\/background-tasks$/
 const SESSION_INFLIGHT_DELEGATES_ROUTE_RE = /^\/api\/sessions\/([^/]+)\/inflight-delegates$/
 const SESSION_DELEGATE_CANCEL_ROUTE_RE =
@@ -53,6 +55,7 @@ export type { CommercialSessionBackgroundTasksDeps }
 
 export function isSessionBackgroundTasksPath(path: string): boolean {
   return (
+    SESSION_ULTRA_RE.test(path) ||
     SESSION_BG_TASKS_ROUTE_RE.test(path) ||
     SESSION_INFLIGHT_DELEGATES_ROUTE_RE.test(path) ||
     SESSION_DELEGATE_CANCEL_ROUTE_RE.test(path) ||
@@ -232,6 +235,8 @@ export async function handleCommercialSessionBackgroundTasks(
   const method = (req.method ?? 'GET').toUpperCase()
   const overrides = deps.sessionBackgroundTasksRouteDeps
 
+  const ultra = SESSION_ULTRA_RE.exec(pathname)
+  if (ultra && deps.isSelfhostV5 !== true) throw new HttpError(404, 'NOT_FOUND', 'not found')
   const bgTasksMatch = SESSION_BG_TASKS_ROUTE_RE.exec(pathname)
   const inflightMatch = SESSION_INFLIGHT_DELEGATES_ROUTE_RE.exec(pathname)
   const delegateCancelMatch = SESSION_DELEGATE_CANCEL_ROUTE_RE.exec(pathname)
@@ -252,6 +257,7 @@ export async function handleCommercialSessionBackgroundTasks(
   })
 
   const rawSessionId =
+    ultra?.[1] ??
     bgTasksMatch?.[1] ??
     inflightMatch?.[1] ??
     delegateCancelMatch?.[1] ??
@@ -273,6 +279,38 @@ export async function handleCommercialSessionBackgroundTasks(
   }
 
   const uid = BigInt(user.id)
+
+  if (ultra) {
+    if (ownership !== 'owner') throw new HttpError(403, 'FORBIDDEN', 'owner required')
+    if (sessionId === '.' || sessionId === '..' || url.search || !/^Bearer \S+$/i.test(req.headers.authorization ?? '') ||
+        !/^application\/json(?:\s*;|$)/i.test(req.headers['content-type'] ?? '') ||
+        (req.headers['sec-fetch-site'] && req.headers['sec-fetch-site'] !== 'same-origin')) {
+      throw new HttpError(400, 'INVALID_ULTRA_REQUEST', 'same-origin authenticated JSON required')
+    }
+    const request = parseUltraConsentRequest(await readJsonBody(req, 2048))
+    if (!request) throw new HttpError(400, 'INVALID_ULTRA_REQUEST', 'invalid consent request')
+    const noStore = { 'Cache-Control': 'no-store' }
+    const running = await resolveRunningContainer(uid, deps, overrides)
+    if (!running) return sendJson(res, 200, { state: 'blocked', reason: 'container' }, noStore)
+    // Bind the authenticated actor INSIDE the signed body. This is not a chat
+    // ingress: no arbitrary text, identity, route or runner flags from the browser.
+    try {
+      const resp = await requestUserContainerInternal(running.clientDeps, {
+        uid, method: 'POST', pathAndQuery: '/internal/sessions/' + sessionId + '/codex-ultra',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ actor: user.id, request }),
+        connectTimeoutMs: CONTAINER_CONTROL_CONNECT_MS, idleTimeoutMs: CONTAINER_CONTROL_IDLE_MS,
+      })
+      if (resp.status === 404) return sendJson(res, 200, { state: 'blocked', reason: 'container' }, noStore)
+      const result = resp.status === 200 && resp.body.length < 2048
+        ? parseUltraConsentResult(JSON.parse(resp.body.toString('utf8')), request) : undefined
+      if (result) return sendJson(res, 200, result, noStore)
+    } catch {
+      // No automatic retry, especially after ambiguous acknowledgement.
+      throw new HttpError(502, 'ULTRA_UNCONFIRMED', 'consent unavailable')
+    }
+    throw new HttpError(502, 'ULTRA_UNCONFIRMED', 'invalid consent response')
+  }
 
   if (bgTasksMatch) {
     const [museJobs, containerState] = await Promise.all([

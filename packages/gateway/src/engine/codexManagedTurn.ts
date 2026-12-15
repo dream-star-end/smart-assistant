@@ -43,6 +43,7 @@ export async function selectIsolatedUltra(host: DelegateRuntimeHost, runner: Cod
   const r = runner as unknown as CodexRpcTransportHost
   const { isolatedUltraRoute, isolatedOffer, ultraInCatalogue, ultraThreadParams, ultraTurnParams } =
     await import('./codexManagedUltra.js')
+  const { waitForUltraConsent } = await import('./codexUltraConsent.js')
   const route = isolatedUltraRoute(r)
   const snapshot = Object.freeze({ ...permit })
   const { parent, message, owner, turnKey, model, signal, authorized } = snapshot
@@ -56,14 +57,27 @@ export async function selectIsolatedUltra(host: DelegateRuntimeHost, runner: Cod
     session._currentTurnKey === turnKey && session._runningClientMessageId === message &&
     session.userId === owner && !session.parentSessionKey && !session._turnReadOnly && !session._advisorTurn &&
     adapter?.engineId === 'codex' && adapter.model === model && !adapter.executionBackend && authorized() === true
-  if (!valid() || !observeNativeDelegation() || managedProcesses.has(r) ||
+  if (!isTopLevelInteractiveSessionKey(parent) || !isTopLevelCollabAgent(session?.agentId) ||
+      !valid() || !observeNativeDelegation() || managedProcesses.has(r) ||
       (mode !== 'team' && mode !== 'swarm')) deny()
   const { offer, take } = isolatedOffer(parent, model, mode)
+  let started = false
+  async function submit(selection: unknown, text: string) {
+    if (!take(selection) || !text.trim() || !valid() || isolatedUltraRoute(r) !== route) deny()
+    await submitManaged(host, runner, snapshot, text, { route: route!, ultraInCatalogue, ultraThreadParams, ultraTurnParams })
+  }
   return Object.freeze({
     offer,
     async submit(selection: unknown, text: string) {
-      if (!take(selection) || !text.trim() || !valid() || isolatedUltraRoute(r) !== route) deny()
-      await submitManaged(host, runner, snapshot, text, { route: route!, ultraInCatalogue, ultraThreadParams, ultraTurnParams })
+      if (started) deny()
+      started = true
+      return submit(selection, text)
+    },
+    async submitWithConsent(text: string) {
+      if (started || !session) deny()
+      started = true
+      if (!await waitForUltraConsent(session, offer, signal, text, valid)) deny()
+      return submit({ kind: 'once', id: offer.id }, text)
     },
   })
 }

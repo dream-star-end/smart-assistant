@@ -32,12 +32,16 @@ export function buildPreAuthRoutesIo(
   gw: Gateway,
   localHandlers: Pick<
     PreAuthRoutesIo,
-    'handleSystemHelp' | 'handleRemoteSwarmLocal' | 'handleToolBrokerLocal'
+    'handleSystemHelp' | 'handleRemoteSwarmLocal' | 'handleToolBrokerLocal' | 'ultraOwner'
   >,
   jwtTtlSeconds: number,
 ): PreAuthRoutesIo {
   return {
     ...localHandlers,
+    ultraSession(key, sid) {
+      const doc = gw.advisorConfigStore().read()
+      return { session: gw.sessions.getByKey(key), mode: doc.sessions[sid]?.mode ?? doc.defaultMode, rev: doc.rev }
+    },
     delegateJobs: () => gw._delegateJobs,
     ensureDelegateInflightSurface: () => gw._ensureDelegateInflightSurface(),
     delegateCancelHost: () => gw._delegateCancelHost(),

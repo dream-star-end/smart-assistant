@@ -361,7 +361,7 @@ export async function tryHandleDirectPreRoute(input: {
       ? { route: '/api/sessions/:id/swarm/command', handler: handleCommercialSwarmCommand }
       : isSessionBgTasksPath
         ? {
-            route: '/api/sessions/:id/background-tasks',
+            route: path.endsWith('/codex-ultra') ? '/api/sessions/:id/codex-ultra' : '/api/sessions/:id/background-tasks',
             handler: handleCommercialSessionBackgroundTasks,
           }
         : isLiveBrowserTicketPath

@@ -63,6 +63,46 @@ test("native task replay at 390 and 1280: two slots, no duplicate controls or in
         await submit.waitFor({ timeout: 5000 });
         assert.equal(await ultra.count(), 0);
       }
+      const handle = "3993da5a-26bb-4655-91d3-10c790d5ac85";
+      await page.addInitScript(() => {
+        window.isolatedOffer = { session: "s1", model: "gpt-6.3-astra" };
+      });
+      let checks = 0, confirmations = 0;
+      await page.route("**/api/sessions/s1/codex-ultra", async route => {
+        const { action } = route.request().postDataJSON();
+        if (action === "authorize") {
+          confirmations++;
+          return route.fulfill({ status: 401, json: {} });
+        }
+        checks++;
+        const expiresAt = await page.evaluate(() => Date.now() + 20000);
+        return route.fulfill({ json: checks === 1 ? { state: "blocked", reason: "worker" }
+          : { state: "offered", id: handle, expiresAt } });
+      });
+      const open = async () => {
+        await page.goto(preview.url + "?consent");
+        await page.getByRole("button", { name: "选择对话模型", exact: true }).click();
+        await page.getByRole("button", { name: "检查 Ultra 授权" }).click();
+      };
+      await open();
+      await page.getByText(/没有通过准入/).waitFor({ timeout: 5000 });
+      assert.equal(await ultra.count(), 0);
+      assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
+      await page.keyboard.press("Escape");
+      await submit.click();
+      await page.getByText("ordinary/ordinary · 写入偏好 0").waitFor({ timeout: 5000 });
+      for (const change of ["model", "expiry", "unknown"]) {
+        await open();
+        await ultra.check({ timeout: 5000 });
+        await page.keyboard.press("Escape");
+        if (change === "model") await page.getByText("换模型", { exact: true }).click();
+        if (change === "expiry") await page.clock.fastForward(21000);
+        await submit.click();
+        await page.getByText("false/false · 写入偏好 0").waitFor({ timeout: 5000 });
+        if (change === "unknown") await page.getByText(/授权结果未知/).waitFor({ timeout: 5000 });
+        assert.equal(confirmations, change === "unknown" ? 1 : 0);
+      }
+      assert.equal(checks, 4);
       await page.close();
     }
   } finally {

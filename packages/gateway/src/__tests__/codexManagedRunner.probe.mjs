@@ -2,7 +2,7 @@
 // the managed fixture (or no requirements for the negative control). This
 // exercises the *real* runner's spawn, stdio, pre-tool hook and teardown.
 import assert from 'node:assert/strict'
-import { randomUUID } from 'node:crypto'
+import { randomUUID, createHash } from 'node:crypto'
 import { once } from 'node:events'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { createServer } from 'node:http'
@@ -54,7 +54,7 @@ export async function run(model, scenario, selected = ultra, chain) {
   assert.deepEqual(Object.keys(process.env).sort(),
     ['CODEX_HOME', 'HOME', 'OC_SELFHOST_ENGINE_LOCAL_TURNS', 'OPENCLAUDE_HOME', 'PATH'])
   const parent = 'agent:main:webchat:dm:' + randomUUID()
-  const turnKey = randomUUID(), message = randomUUID(), owner = 'offline'
+  const turnKey = randomUUID(), message = randomUUID(), owner = bridge ? 'master:3' : 'offline'
   const runner = new CodexAppServerRunner({ sessionKey: parent, agentId: 'main', cwd, model, effortLevel: 'max',
     ...(chain ? { traceId: chain.trace } : {}) })
   const session = { sessionKey: parent, agentId: 'main', userId: owner, _currentTurnKey: turnKey,
@@ -164,6 +164,26 @@ export async function run(model, scenario, selected = ultra, chain) {
     const submit = async () => {
       if (!selected) return submitIsolatedCodexTurn(host, runner, permit, 'offline test')
       const choice = await selectIsolatedUltra(host, runner, permit)
+      if (bridge) {
+        const { decideUltraConsent } = await import('../../dist/routes/codexUltraConsent.js')
+        const text = 'Compare two independent datasets.'
+        const done = choice.submitWithConsent(text)
+        const sid = parent.split(':').at(-1)
+        const lookup = () => ({ session, mode: 'team', rev: 1 })
+        const scope = { agentId: 'main', model, mode: 'team' }
+        const response = decideUltraConsent('3', sid, { ...scope, action: 'prepare' }, lookup)
+        assert.equal(response.state, 'offered')
+        assert.equal(response.id, choice.offer.id)
+        const decision = await decide(choice)
+        assert.equal(decision.kind, 'once')
+        const request = { ...scope, action: 'authorize', id: decision.id,
+          digest: createHash('sha256').update(text).digest('hex') }
+        assert.deepEqual(decideUltraConsent('3', sid, request, lookup), { state: 'accepted', id: response.id })
+        assert.equal(decideUltraConsent('3', sid, request, lookup).state, 'blocked')
+        await done
+        await assert.rejects(choice.submit(decision, 'repeat'), /DENIED/)
+        return
+      }
       const decision = await decide(choice)
       await choice.submit(decision, scenario === 'simple' ? 'Reply OK.' : 'Compare two independent datasets.')
       await assert.rejects(choice.submit(decision, 'repeat'), /DENIED/)

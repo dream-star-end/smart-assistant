@@ -399,6 +399,11 @@ export const HTTP_REST_CONTRACTS_MAP = {
   'GET /api/sessions/search': { domain: 'sessions', method: 'GET', path: '/api/sessions/search', query: Type.Object({ q: OptStr, limit: Type.Optional(PosInt), projectId: OptStr }), response: Type.Object({ hits: OptOpenArr, results: OptOpenArr, sessions: OptOpenArr }) },
   'POST /api/sessions/preheat': { domain: 'sessions', method: 'POST', path: '/api/sessions/preheat', request: Type.Object({ agentId: OptStr, modelId: OptStr, sessionId: OptStr }), response: Type.Object({ ok: OptBool, status: OptStr }) },
   'POST /api/sessions/:id/user-message': { domain: 'sessions', method: 'POST', path: '/api/sessions/:id/user-message', request: Type.Object({ id: OptStr, content: OptStr, createdAt: OptNum }), response: Type.Object({ ok: OptBool, seq: OptNum, updatedAt: OptNum }) },
+  'POST /api/sessions/:id/codex-ultra': {
+    domain: 'sessions', method: 'POST', path: '/api/sessions/:id/codex-ultra',
+    request: Type.Object({ action: NonEmptyStr, agentId: NonEmptyStr, model: NonEmptyStr, mode: NonEmptyStr, id: OptStr, digest: OptStr }, { additionalProperties: false }),
+    response: Type.Object({ state: NonEmptyStr, id: OptStr, expiresAt: OptNum, reason: OptStr }),
+  },
   'GET /api/sessions/:id/background-tasks': { domain: 'sessions', method: 'GET', path: '/api/sessions/:id/background-tasks', response: Type.Object({ tasks: OptOpenArr, items: OptOpenArr }) },
   'POST /api/sessions/:id/swarm/command': { domain: 'sessions', method: 'POST', path: '/api/sessions/:id/swarm/command', request: Type.Object({ action: OptStr, command: OptStr, targetAgentId: OptStr, message: OptStr, idempotencyKey: OptStr }), response: Type.Object({ ok: OptBool, result: Type.Optional(Type.Unknown()) }) },
   'GET /api/sessions/:id/inflight-delegates': { domain: 'sessions', method: 'GET', path: '/api/sessions/:id/inflight-delegates', response: Type.Object({ jobs: OptOpenArr, items: OptOpenArr }) },

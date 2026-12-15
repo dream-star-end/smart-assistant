@@ -156,12 +156,13 @@ class FakeMuseStore implements MuseStore, MuseDurability {
   }
 }
 
-function makeReq(opts: { method: string; url: string; token?: string }): IncomingMessage {
-  const stream = Readable.from([]) as unknown as IncomingMessage
+function makeReq(opts: { method: string; url: string; token?: string; body?: unknown }): IncomingMessage {
+  const stream = Readable.from(opts.body ? [Buffer.from(JSON.stringify(opts.body))] : []) as unknown as IncomingMessage
   stream.method = opts.method
   stream.url = opts.url
   stream.headers = {
     host: 'localhost',
+    ...(opts.body ? { 'content-type': 'application/json', 'sec-fetch-site': 'same-origin' } : {}),
     ...(opts.token ? { authorization: `Bearer ${opts.token}` } : {}),
   }
   ;(stream as unknown as { socket: { remoteAddress: string } }).socket = {
@@ -386,6 +387,40 @@ describe('sessionBackgroundTasksProxy HTTP routes (OCV5-844)', () => {
     verifyActiveAccount: async () => true,
   })
 
+  it('Ultra consent is personal, owner-only, bounded, never wakes a container or accepts a client grant', async () => {
+    const token = await makeJwt('101')
+    const request = { action: 'prepare', model: 'gpt-6.3-astra', agentId: 'main', mode: 'team' }
+    const url = '/api/sessions/sess-run-01/codex-ultra'
+    let statusChecks = 0
+    const post = async (body: unknown, personal = true, owner = true, auth = token, cross = false) => {
+      const handler = createCommercialHandler({
+        ...baseDeps(), isSelfhostV5: personal, bridgeSecret: BRIDGE_SECRET,
+        v3Supervisor: { selfHostId: 'self' } as unknown as V3SupervisorDeps,
+        sessionBackgroundTasksRouteDeps: {
+          skipDbActiveCheck: true,
+          verifySessionOwnership: async () => owner ? 'owner' : 'forbidden',
+          getContainerStatus: async () => { statusChecks++; return null },
+        },
+      })
+      const req = makeReq({ method: 'POST', url, token: auth, body })
+      if (cross) req.headers['sec-fetch-site'] = 'cross-site'
+      const r = makeRes()
+      assert.equal(await handler(req, r.res), true)
+      return r.read()
+    }
+    assert.equal((await post(request, false)).status, 404)
+    assert.equal((await post(request, true, true, '')).status, 401)
+    assert.equal((await post(request, true, false)).status, 403)
+    assert.equal((await post(request, true, true, token, true)).status, 400)
+    for (const extra of [{ actor: '101' }, { text: 'x' }, { mode: 'solo' }, { model: 'gpt-6.3-astra-400k' },
+      { effort: 'ultra' }, { agentId: 'main:tool' }, { authorized: true }, { action: 'authorize' }]) {
+      assert.equal((await post({ ...request, ...extra })).status, 400)
+    }
+    assert.equal(statusChecks, 0)
+    assert.deepEqual((await post(request)).json, { state: 'blocked', reason: 'container' })
+    assert.equal(statusChecks, 1)
+  })
+
   it('enforces 401/403/404 isolation and NEVER wakes a sleeping container', async () => {
     let ensureReadyCalls = 0
     const root = mkdtempSync(join(tmpdir(), 'oc-bg-proxy-sleep-'))
@@ -526,6 +561,17 @@ describe('sessionBackgroundTasksProxy HTTP routes (OCV5-844)', () => {
       const url = new URL(req.url ?? '/', 'http://container')
       receivedPaths.push(`${req.method} ${url.pathname}`)
       res.writeHead(200, { 'Content-Type': 'application/json' })
+      if (url.pathname === '/internal/sessions/sess-run-01/codex-ultra') {
+        const input = JSON.parse(body.toString('utf8'))
+        assert.equal(input.actor, '101')
+        assert.equal(input.request.agentId, 'main')
+        assert.equal(input.request.model, 'gpt-6.2-sol')
+        const id = '3993da5a-26bb-4655-91d3-10c790d5ac85'
+        res.end(JSON.stringify(input.request.action === 'prepare'
+          ? { state: 'offered', id, expiresAt: 123, unexpected: true }
+          : { state: 'accepted', id, unexpected: true }))
+        return
+      }
       if (url.pathname === '/internal/sessions/sess-run-01/background-state') {
         res.end(
           JSON.stringify({
@@ -571,7 +617,7 @@ describe('sessionBackgroundTasksProxy HTTP routes (OCV5-844)', () => {
     } as unknown as V3ContainerStatus
 
     const handler = createCommercialHandler({
-      ...baseDeps(),
+      ...baseDeps(), isSelfhostV5: true,
       v3Supervisor: { selfHostId: 'self' } as unknown as V3SupervisorDeps,
       bridgeSecret: BRIDGE_SECRET,
       sessionBackgroundTasksRouteDeps: {
@@ -629,6 +675,16 @@ describe('sessionBackgroundTasksProxy HTTP routes (OCV5-844)', () => {
       assert.equal(r4.read().status, 200)
       assert.deepEqual(r4.read().json, { ok: true, cancelled: true })
 
+      const id = '3993da5a-26bb-4655-91d3-10c790d5ac85'
+      for (const step of [{ action: 'prepare' }, { action: 'authorize', id, digest: 'a'.repeat(64) }]) {
+        const r = makeRes()
+        await handler(makeReq({ method: 'POST', url: '/api/sessions/sess-run-01/codex-ultra', token: tok,
+          body: { ...step, mode: 'team', agentId: 'main', model: 'gpt-6.2-sol' } }), r.res)
+        assert.equal(r.read().status, 200)
+        assert.deepEqual(r.read().json, step.action === 'prepare'
+          ? { state: 'offered', id, expiresAt: 123 } : { state: 'accepted', id })
+        assert.equal(receivedPaths.pop(), 'POST /internal/sessions/sess-run-01/codex-ultra')
+      }
       assert.deepEqual(receivedPaths, [
         'GET /internal/sessions/sess-run-01/background-state',
         'GET /internal/sessions/sess-run-01/background-state',

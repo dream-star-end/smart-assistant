@@ -6192,6 +6192,66 @@
         "type": "object"
       }
     },
+    "POST /api/sessions/:id/codex-ultra": {
+      "domain": "sessions",
+      "method": "POST",
+      "path": "/api/sessions/:id/codex-ultra",
+      "response": {
+        "properties": {
+          "expiresAt": {
+            "type": "number"
+          },
+          "id": {
+            "type": "string"
+          },
+          "reason": {
+            "type": "string"
+          },
+          "state": {
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "state"
+        ],
+        "type": "object"
+      },
+      "request": {
+        "additionalProperties": false,
+        "properties": {
+          "action": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "agentId": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "digest": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "mode": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "model": {
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "action",
+          "agentId",
+          "model",
+          "mode"
+        ],
+        "type": "object"
+      }
+    },
     "POST /api/sessions/:id/read": {
       "domain": "sessions",
       "method": "POST",

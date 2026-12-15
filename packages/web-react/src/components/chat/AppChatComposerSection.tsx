@@ -1,5 +1,7 @@
 import { AlertCircle } from "lucide-react";
 import { type ReactNode, useCallback, useMemo, useState } from "react";
+import { UltraPickerContext } from "../../lib/codexUltraTurn";
+import { UltraCheckContext, useUltraConsent } from "../../lib/useUltraConsent";
 import { apiErrorMessage } from "../../lib/api";
 import { LazyBoundary } from "../ChunkErrorBoundary";
 import { Composer } from "../Composer";
@@ -505,6 +507,13 @@ export function AppChatComposerSection(
       ? (next: ExecutionEnv) => void handleSwitchExecutionEnv(next)
       : undefined;
   const activeModel = demo ? null : (props.models.find((m) => m.id === props.modelId) ?? null);
+  const ultra = useUltraConsent({
+    session: activeId ?? "", auth: props.auth, agentId: props.agent.id,
+    model: props.modelId ?? "", engine: activeModel?.engine ?? "", mode: props.collabMode,
+    effort: props.effortActive, standardSpeed: !props.serviceTier,
+    enabled: !demo && !gated && !assistantMode && !!activeSess && chat.status.cls === "connected" &&
+      effectiveExecutionEnv === "cloud" && !desktopExecEnv.switching && !props.modelSwitchPreparing,
+  });
 
   return (
     <div className="shrink-0 composer-safe-b">
@@ -549,6 +558,14 @@ export function AppChatComposerSection(
           本机连接尚未确认，消息不会转到云端。请检查连接或手动切换环境。
         </div>
       )}
+      {ultra.notice && (
+        <div role="alert" className="flex items-center gap-2 px-2 text-caption text-muted">
+          <span>{ultra.notice}</span>
+          <Button type="button" size="sm" variant="ghost" onClick={ultra.reset}>退出 Ultra</Button>
+        </div>
+      )}
+      <UltraCheckContext.Provider value={ultra.availability}>
+      <UltraPickerContext.Provider value={ultra.picker}>
       <Composer
         assistantMode={assistantMode}
         auth={demo ? null : props.auth}
@@ -567,7 +584,9 @@ export function AppChatComposerSection(
         activeExpert={assistantMode ? null : activeExpertPill}
         onClickExpertPill={props.openExperts}
         onClearExpert={props.onClearExpert}
-        onSend={props.guardAndSend}
+        onSend={(...args: Parameters<typeof props.guardAndSend>) => ultra.send(
+          args[0], !args[1]?.length && !args[2] && !args[3] && !args[4], () => props.guardAndSend(...args),
+        )}
         busy={props.sending}
         stopping={activeSess?._recoveryStatus?.kind === "stopping"}
         onStop={props.stopTurn}
@@ -624,6 +643,8 @@ export function AppChatComposerSection(
           )
         }
       />
+      </UltraPickerContext.Provider>
+      </UltraCheckContext.Provider>
       </ExecutionMenuContext.Provider>
     </div>
   );

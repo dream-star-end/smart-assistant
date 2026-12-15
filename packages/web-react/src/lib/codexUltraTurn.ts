@@ -10,6 +10,11 @@ export type UltraPicker = { model: string; active: boolean; select: (value: bool
 // Never look up a decision in a global store or in another conversation.
 export const UltraPickerContext = createContext<UltraPicker | undefined>(undefined)
 
+export function supportsUltraContext(context: Context) {
+  return isCodexManagedProbeModel(context.model) && context.engine === 'codex' &&
+    context.standardSpeed && (context.mode === 'team' || context.mode === 'swarm')
+}
+
 export function useCodexUltraTurn(context: Context, offer?: UltraOffer) {
   const [choice, setChoice] = useState<UltraOffer>()
   const pending = useRef<UltraOffer | undefined>(undefined)
@@ -33,8 +38,7 @@ export function useCodexUltraTurn(context: Context, offer?: UltraOffer) {
   function current() {
     const remaining = offer && offer.expiresAt - Date.now()
     return offer && offer.id && !consumed.current.has(offer.id) && offer.session === context.session &&
-      offer.model === context.model && isCodexManagedProbeModel(context.model) && context.engine === 'codex' &&
-      context.standardSpeed && offer.mode === context.mode && (context.mode === 'team' || context.mode === 'swarm') &&
+      offer.model === context.model && offer.mode === context.mode && supportsUltraContext(context) &&
       Number.isFinite(offer.expiresAt) && remaining && remaining > 0 && remaining <= 60_000 ? offer : undefined
   }
   function select(value: boolean) {

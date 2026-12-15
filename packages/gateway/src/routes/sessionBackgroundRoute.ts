@@ -13,7 +13,8 @@
  */
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { sendJson as kernelSendJson } from '@openclaude/kernel'
-import { isCanonicalSessionId } from '@openclaude/protocol'
+import { isCanonicalSessionId, parseUltraConsentRequest } from '@openclaude/protocol'
+import { decideUltraConsent } from './codexUltraConsent.js'
 import type { CronJob } from '../cron.js'
 import { cancelSingleDelegateJob, type DelegateCancelHost } from '../delegateCancel.js'
 import {
@@ -177,6 +178,7 @@ async function verifyRequest(
   res: ServerResponse,
   deps: InternalSessionBackgroundDeps,
   readBody: boolean,
+  onVerified?: (raw: Buffer) => void,
 ): Promise<boolean> {
   if (!deps.verifyAuth) {
     const pre = verifyInternalBridgeHeaderPrecheck(req, { env: deps.env, now: deps.now })
@@ -214,7 +216,29 @@ async function verifyRequest(
     })
     return false
   }
+  onVerified?.(rawBody)
   return true
+}
+
+const ULTRA_RE = /^\/internal\/sessions\/([^/]+)\/codex-ultra$/
+
+export async function handleInternalUltraConsent(
+  req: IncomingMessage, res: ServerResponse, url: URL,
+  deps: Pick<InternalSessionBackgroundDeps, 'env' | 'now' | 'replayCache'> & Pick<PreAuthRoutesIo, 'ultraSession' | 'ultraOwner'>,
+) {
+  let body = ''
+  if (!await verifyRequest(req, res, { env: deps.env, now: deps.now, replayCache: deps.replayCache },
+    true, raw => { body = raw.toString('utf8') })) return
+  const sid = ULTRA_RE.exec(url.pathname)?.[1]
+  let input: Record<string, unknown>
+  try { input = JSON.parse(body) } catch { return sendJson(res, 400, { error: 'invalid JSON' }) }
+  const request = parseUltraConsentRequest(input?.request)
+  if (req.method !== 'POST' || url.search || !sid || !isCanonicalSessionId(sid) ||
+      !request || Object.keys(input).length !== 2) return sendJson(res, 400, { error: 'invalid consent' })
+  const actor = input.actor
+  if (!deps.ultraSession || typeof actor !== 'string' ||
+      !/^[1-9]\d*$/.test(actor) || actor !== deps.ultraOwner?.()) return sendJson(res, 403, { error: 'forbidden' })
+  sendJson(res, 200, decideUltraConsent(actor, sid, request, deps.ultraSession))
 }
 
 export async function handleInternalSessionBackgroundState(
@@ -360,6 +384,16 @@ export async function handleInternalSessionBgCmdCancel(
 }
 
 export const SESSION_BACKGROUND_INTERNAL_ROUTES: readonly HttpRoute<PreAuthRoutesIo>[] = [
+  predicateRoute(
+    'POST /internal/sessions/:id/codex-ultra',
+    (req, url) => req.method === 'POST' && ULTRA_RE.test(url.pathname),
+    (io, req, res, url) => {
+      handleInternalUltraConsent(req, res, url, { ultraSession: io.ultraSession, ultraOwner: io.ultraOwner }).catch(() => {
+        if (!res.headersSent) sendJson(res, 500, { error: 'consent unavailable' })
+      })
+      return true
+    },
+  ),
   predicateRoute(
     'GET /internal/sessions/:id/background-state',
     (req, url) => INTERNAL_SESSION_BG_STATE_RE.test(url.pathname) && req.method === 'GET',

@@ -45,6 +45,13 @@ const CURRENT_HTTP_DISPATCH: Record<string, LegacyGroup> = {
     }
     const sessionBgInternalRoutes = [
       {
+        id: 'POST /internal/sessions/:id/codex-ultra',
+        line: 0,
+        calls: ['handleInternalUltraConsent'],
+        match: (req: { method?: string }, url: URL) =>
+          /^\/internal\/sessions\/([^/]+)\/codex-ultra$/.test(url.pathname) && req.method === 'POST',
+      },
+      {
         id: 'GET /internal/sessions/:id/background-state',
         line: 0,
         calls: ['handleInternalSessionBackgroundState'],
@@ -96,6 +103,7 @@ const CURRENT_HTTP_DISPATCH: Record<string, LegacyGroup> = {
         '/api/internal/system-help',
         '/internal/v3/remote-swarm/swarm',
         '/internal/v3/remote-swarm/post_message',
+        '/internal/sessions/web-sess-1/codex-ultra',
         '/internal/sessions/web-sess-1/background-state',
         '/internal/sessions/web-sess-1/inflight-delegates/dlgjob-abc/cancel',
         '/internal/sessions/web-sess-1/bg-commands/1234-ocb_1/cancel',

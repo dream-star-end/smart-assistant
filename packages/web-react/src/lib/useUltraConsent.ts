@@ -1,0 +1,131 @@
+import { parseUltraConsentResult, type UltraConsentRequest } from '@openclaude/protocol/browser'
+import { createContext, useLayoutEffect, useRef, useState } from 'react'
+import { bearerHeaders, callWithRefresh, fetchWithExecutionGuard } from './api/http'
+import type { AuthSession } from './types'
+import { supportsUltraContext, useCodexUltraTurn, type UltraOffer } from './codexUltraTurn'
+
+type Input = {
+  session: string; agentId: string; model: string; mode: string; engine: string
+  standardSpeed: boolean; enabled: boolean; auth: AuthSession | null; effort: string | null
+}
+type Check = { model: string; checking: boolean; detail: string; check: () => void }
+export const UltraCheckContext = createContext<Check | undefined>(undefined)
+const reasons = {
+  container: '当前容器暂不支持单次授权。',
+  session: '会话、模型或协作模式已改变，请重新检查。',
+  worker: '本轮没有通过准入的独立执行进程，暂不能使用 Ultra。',
+  expired: '本次授权已过期或已使用。',
+  mismatch: '草稿与待授权的任务不一致。',
+}
+
+async function exchange(auth: AuthSession, session: string, request: UltraConsentRequest, signal: AbortSignal) {
+  const post = (token: string) => fetchWithExecutionGuard('/api/sessions/' + encodeURIComponent(session) + '/codex-ultra', {
+    method: 'POST', headers: bearerHeaders(token, true), body: JSON.stringify(request),
+    credentials: 'same-origin', redirect: 'error', cache: 'no-store', signal,
+  })
+  // Checking can refresh credentials. Never replay a user decision.
+  const res = request.action === 'prepare' ? await callWithRefresh(auth, post) : await post(auth.snapshot().token)
+  if (res.status !== 200) throw new Error('consent unavailable')
+  const result = parseUltraConsentResult(await res.json(), request)
+  if (!result) throw new Error('invalid consent response')
+  return result
+}
+
+export function useUltraConsent(input: Input) {
+  const { auth, session, agentId, mode, model, effort } = input
+  const eligible = input.enabled && auth && session && supportsUltraContext(input) &&
+    (mode === 'team' || mode === 'swarm')
+  const epoch = eligible ? auth.snapshot().epoch : undefined
+  const key = eligible ? JSON.stringify([epoch, session, agentId, model, mode, effort]) : ''
+  const [offer, setOffer] = useState<UltraOffer>()
+  const [detail, setDetail] = useState('')
+  const [checking, setChecking] = useState(false)
+  const [hold, setHold] = useState('')
+  const lock = useRef(false)
+  const controller = useRef<AbortController | null>(null)
+  const turn = useCodexUltraTurn(input, eligible ? offer : undefined)
+  useLayoutEffect(() => {
+    setOffer(undefined)
+    setDetail('')
+    setChecking(false)
+    return () => { controller.current?.abort(); controller.current = null }
+  }, [key, auth])
+
+  function current(ac: AbortController) {
+    return controller.current === ac && !ac.signal.aborted && auth?.snapshot().epoch === epoch
+  }
+
+  async function check() {
+    if (!auth || !eligible || checking || controller.current || lock.current) return
+    const ac = new AbortController()
+    controller.current = ac
+    setChecking(true)
+    const timeout = setTimeout(() => ac.abort(), 10_000)
+    try {
+      const result = await exchange(auth, session, { action: 'prepare', agentId, mode, model }, ac.signal)
+      if (!current(ac)) return
+      if (result.state === 'offered') {
+        setOffer({ id: result.id, expiresAt: result.expiresAt, session, model, mode })
+        setDetail('本次授权已失效，请重新检查。')
+      } else if (result.state === 'blocked') setDetail(reasons[result.reason])
+    } catch {
+      if (controller.current === ac) setDetail('暂时无法核验本人授权，请稍后再试。')
+    } finally {
+      clearTimeout(timeout)
+      if (controller.current === ac) { controller.current = null; setChecking(false) }
+    }
+  }
+
+  async function confirm(id: string, text: string, plain: boolean) {
+    lock.current = true
+    if (!auth || !eligible || !plain || !text.trim() || controller.current) {
+      setHold('只支持本轮已核验的纯文本任务，未发送。')
+      return false
+    }
+    const ac = new AbortController()
+    controller.current = ac
+    const timeout = setTimeout(() => ac.abort(), 10_000)
+    try {
+      const bytes = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(text))
+      const digest = Array.from(new Uint8Array(bytes), n => n.toString(16).padStart(2, '0')).join('')
+      if (!current(ac) || !offer || Date.now() >= offer.expiresAt) {
+        setHold('授权条件已改变，未发送。')
+        return false
+      }
+      const result = await exchange(auth, session, { action: 'authorize', id, digest, agentId, mode, model }, ac.signal)
+      if (current(ac) && result.state === 'accepted') {
+        turn.clear()
+        lock.current = false
+        setOffer(undefined)
+        return true
+      }
+      setHold(current(ac) && result.state === 'blocked' ? reasons[result.reason] + '未发送。' : '授权结果未知，请先核对任务状态，勿重复发送。')
+    } catch {
+      setHold('授权结果未知，请先核对任务状态，勿重复发送。')
+    } finally {
+      clearTimeout(timeout)
+      if (controller.current === ac) controller.current = null
+    }
+    return false
+  }
+
+  function send(text: string, plain: boolean, ordinary: () => unknown) {
+    if (lock.current) return false
+    const selection = turn.take()
+    if (selection.kind === 'ordinary') return ordinary()
+    if (selection.kind === 'once') return confirm(selection.id, text, plain)
+    setHold('单次授权已失效，未发送。')
+    return false
+  }
+  function reset() {
+    if (controller.current) return
+    lock.current = false
+    turn.clear()
+    setHold('')
+    setOffer(undefined)
+  }
+  const notice = hold || (turn.stale ? '单次授权已失效，未发送。' : '')
+  const availability: Check | undefined = eligible && !turn.picker && !notice && !lock.current
+    ? { model, checking, detail, check } : undefined
+  return { picker: turn.picker, availability, notice, reset, send }
+}

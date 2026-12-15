@@ -106,7 +106,7 @@ import { SessionManager, persistInterruptedPromptQueueTurn } from './sessionMana
 import type { WebhookRouter } from './webhooks.js'
 import type { ToolFailureReporter } from './v3ToolFailureReporter.js'
 import type { SkillShadowReporter } from './skillShadowReporter.js'
-import { ModelAuthorityConsumer, type ConnectionAuthorityContext } from './modelAuthority.js'
+import { ModelAuthorityConsumer, isEngineLocalTurnExempt, type ConnectionAuthorityContext } from './modelAuthority.js'
 import { DispatchAuthorityConsumer, type DispatchTurnContext, type admitTurnDispatch } from './turnDispatchInbox.js'
 import type { RuntimeRecycleDrainCoordinator } from './runtimeRecycleDrain.js'
 import { localExecutionRejectCode, type LocalExecutionRejectCode } from './modelCatalogClient.js'
@@ -426,11 +426,13 @@ export class Gateway {
       this.log.error(msg, undefined, fields ? new Error(JSON.stringify(fields)) : undefined),
   })
 
+  private containerOwnerId(): string | undefined { return process.env.OC_USER_ID }
+
   constructor(/** @internal */ readonly deps: GatewayDeps) {
     this.router = new Router(deps.agentsConfig)
     this.sessions = new SessionManager(deps.config)
     this.assistantRoutesIo = buildAssistantRoutesIo(this, {
-      uid: process.env.OC_USER_ID,
+      uid: this.containerOwnerId(),
       port: () => this._resolveToolBrokerGatewayPort(),
       router: loadDecisionRouter(join(paths.home, 'config', 'gcli.json'), ASSISTANT_DEFAULT_MODEL_MAP, { homeDir: paths.home }),
       replay: args => this.injectSendToAgentCallback(args),
@@ -720,6 +722,7 @@ export class Gateway {
   private readonly preAuthRoutesIo: PreAuthRoutesIo = buildPreAuthRoutesIo(
     this,
     {
+      ultraOwner: () => isEngineLocalTurnExempt() ? this.containerOwnerId() : undefined,
       handleSystemHelp: (req, res) => handleSystemHelpLocal(req, res, getSystemHelpRelay(this.sessions)),
       handleRemoteSwarmLocal: (req, res, url) =>
         handleGatewayRemoteSwarmHttp({
