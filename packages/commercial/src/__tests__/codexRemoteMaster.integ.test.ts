@@ -146,12 +146,14 @@ const expectedSuffix = [
         '20261212003000_gpt63_astra_onboard_retire_62_astra',
         '20261213033000_p0_authz_revocation_and_system_action_proposals',
         '20261213112500_personal_chat_apps',
+        // Desktop fleet rollout (Expand / Contract); exact expectedSuffix is sorted below.
+        '20261215070000_desktop_fleet_expand',
+
         '20261213193000_desktop_routing_mode',
         '20261214183001_desktop_platform_expand',
         '20261214183002_desktop_platform_validate',
         '20261214183003_desktop_platform_switch',
         '20261215053000_selfhost_astra_400k',
-        '20261215070000_desktop_fleet_expand',
       ]),
 ].sort()
 const url = process.env.TEST_DATABASE_URL

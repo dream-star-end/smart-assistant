@@ -1,9 +1,9 @@
 {
   "schemaVersion": 1,
   "summary": {
-    "totalEntries": 577,
+    "totalEntries": 578,
     "bySurface": {
-      "http_commercial": 374,
+      "http_commercial": 375,
       "http_org": 40,
       "system_operation": 53,
       "gateway_bridge": 110
@@ -11,7 +11,7 @@
     "byCoverageStatus": {
       "full": 86,
       "partial": 79,
-      "manual_l3": 68,
+      "manual_l3": 69,
       "exempt_internal": 12,
       "unresolved": 332
     },
@@ -19,7 +19,7 @@
       "readable": 83,
       "direct_writable": 13,
       "confirm_required": 36,
-      "manual_only": 101,
+      "manual_only": 102,
       "exempt": 12,
       "unverified": 332
     },
@@ -6638,6 +6638,21 @@
       "operationIds": [],
       "subAction": null,
       "businessHandler": "handleDesktopEnrollStart",
+      "authoritativePolicyId": "policy.auth.session.manual_l3",
+      "coverageStatus": "manual_l3",
+      "businessCapability": "manual_only",
+      "criticalDomain": false,
+      "owner": "auth-security",
+      "targetMilestone": "P3"
+    },
+    {
+      "actionKey": "http_commercial:POST:/api/desktop/rename",
+      "sourceSurface": "http_commercial",
+      "method": "POST",
+      "canonicalPath": "/api/desktop/rename",
+      "operationIds": [],
+      "subAction": null,
+      "businessHandler": "handleDesktopRename",
       "authoritativePolicyId": "policy.auth.session.manual_l3",
       "coverageStatus": "manual_l3",
       "businessCapability": "manual_only",

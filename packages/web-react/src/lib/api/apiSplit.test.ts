@@ -3,6 +3,7 @@ import { api } from '../api'
 import { integrationsApi } from './integrationsApi'
 import { memorySkillsApi } from './memorySkillsApi'
 import { projectsApi } from './projectsApi'
+import { desktopApi } from './desktopApi'
 
 // FINDINGS §8 C2 (OCV5-475): `api` spreads per-domain objects at their original positions. A key
 // present in two parts would be silently overridden by the later one (spread does not error), so
@@ -26,6 +27,8 @@ test('api domain parts are disjoint and exposed on api by reference', () => {
   expect(api.preheatSession).toBeTypeOf("function")
   expect(api.listDeveloperApiModels).toBeTypeOf("function")
   expect(api.getDesktopDevices).toBeTypeOf("function")
+  expect(api.renameDesktopDevice).toBe(desktopApi.renameDesktopDevice)
+  expect(api.renameDesktopDevice).toBeTypeOf("function")
   expect(api.revokeDesktopDevice).toBeTypeOf("function")
   expect(api.setDesktopRoutingMode).toBeTypeOf("function")
   expect(api.getDesktopReleaseLatest).toBeTypeOf("function")
@@ -34,5 +37,6 @@ test('api domain parts are disjoint and exposed on api by reference', () => {
   // OCV5-1176: standalone /org workspace adds 15 org governance API entries (279 → 294).
   // OCV5-1274: Windows desktop E2E adds 5 desktop/bootstrap API entries (294 → 299).
   // Desktop multi-client browser PKCE authorize adds authorizeNative (299 → 300).
-  expect(Object.keys(api)).toHaveLength(300)
+  // OCV5-1346: rename one owned desktop device by UUID (300 → 301).
+  expect(Object.keys(api)).toHaveLength(301)
 })
