@@ -23,6 +23,7 @@ import { verifyDesktopIdentity, DesktopIdentityError, type DesktopIdentityRepo }
 import { createPgDesktopIdentityRepo } from "../http/desktopEnroll.js";
 import {
   handleDesktopDevicesList,
+  handleDesktopRename,
   handleDesktopEnrollConfirm,
   handleDesktopEnrollFinish,
   handleDesktopEnrollStart,
@@ -170,6 +171,15 @@ describe("desktop enrollment integ", () => {
       await handleDesktopDevicesList(request({}, headers), listed.res, ctx(), deps);
       const devices = listed.body().devices as Array<{ platform: string }>;
       assert.deepEqual(devices.map((d) => d.platform), [platform]);
+      const id = (listed.body().devices as { id: string }[])[0]!.id;
+      const rename = (public_name: string, device_id = id) =>
+        handleDesktopRename(request({ device_id, public_name }, headers), response().res, ctx(), deps);
+      await assert.rejects(rename("   "), { code: "VALIDATION" });
+      await assert.rejects(rename("x".repeat(65)), { code: "VALIDATION" });
+      await assert.rejects(rename("new", "00000000-0000-4000-8000-000000000002"), { code: "NO_LIVE_DEVICE" });
+      await rename("  书房电脑  ");
+      const named = await query<{ public_name: string }>("SELECT public_name FROM desktop_devices WHERE id=$1", [id]);
+      assert.equal(named.rows[0]!.public_name, "书房电脑");
       const saved = await query(
         "SELECT e.platform, d.platform AS device FROM desktop_enrollments e JOIN desktop_devices d ON d.enrollment_id=e.id WHERE e.id=$1",
         [enrollment_id],

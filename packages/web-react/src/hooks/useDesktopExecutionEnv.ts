@@ -257,7 +257,8 @@ async function performSwitchExecutionEnv(
   // A GET issued before this write cannot restore the previous routing mode.
   const request = ++revision;
   inflightLoad = null;
-  const previousMode = storeSnapshot.routingMode;
+  const previousMode = storeSnapshot.devices.find(d => d.id === deviceId)?.routing_mode
+    ?? storeSnapshot.routingMode;
   updateStore(
     buildSnapshot({
       ...storeSnapshot,

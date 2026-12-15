@@ -150,6 +150,8 @@ const expectedSuffix = [
         '20261214183001_desktop_platform_expand',
         '20261214183002_desktop_platform_validate',
         '20261214183003_desktop_platform_switch',
+        '20261215053000_selfhost_astra_400k',
+        '20261215070000_desktop_fleet_expand',
       ]),
 ].sort()
 const url = process.env.TEST_DATABASE_URL

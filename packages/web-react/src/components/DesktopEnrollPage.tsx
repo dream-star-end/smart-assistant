@@ -1,4 +1,4 @@
-import { CheckCircle2, ExternalLink, Laptop, RefreshCw } from "lucide-react";
+import { CheckCircle2, ExternalLink, Laptop } from "lucide-react";
 import { useRef, useState } from "react";
 import { BrandMark } from "./BrandMark";
 import { Alert, Button } from "./ui";
@@ -41,7 +41,7 @@ function enrollErrorCopy(err: unknown): { message: string; deviceLimit: boolean 
       return { message: "本地模式尚未对你的账号开放", deviceLimit: false };
     }
     if (err.status === 409 && err.code === "DEVICE_LIMIT") {
-      return { message: "你已有一台电脑处于本地模式，请先在设置中解绑", deviceLimit: true };
+      return { message: "已达到设备上限。请到「设置 → 设备管理」选择不再使用的电脑解绑。", deviceLimit: true };
     }
     if (err.status === 409 && err.code === "ENROLL_INVALID") {
       return { message: `链接已过期，请在 ${BRAND.nameEn} 里重新发起`, deviceLimit: false };
@@ -71,7 +71,6 @@ export function DesktopEnrollPage({ auth }: { auth: AuthSession }) {
   const publicName = parsePublicName();
   const [phase, setPhase] = useState<Phase>("idle");
   const [busy, setBusy] = useState(false);
-  const [replacing, setReplacing] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [deviceLimit, setDeviceLimit] = useState(false);
   const deepLinkRef = useRef<string | null>(null);
@@ -111,26 +110,6 @@ export function DesktopEnrollPage({ auth }: { auth: AuthSession }) {
       setDeviceLimit(copy.deviceLimit);
     } finally {
       setBusy(false);
-    }
-  }
-
-  async function replaceOldDeviceAndConfirm() {
-    if (!enrollmentId || busy || phase === "returning") return;
-    setBusy(true);
-    setReplacing(true);
-    setError(null);
-    try {
-      await api.revokeDesktopDevice(auth);
-      setDeviceLimit(false);
-      const result = await api.confirmDesktopEnroll(auth, enrollmentId);
-      applyConfirmResult(result);
-    } catch (err) {
-      const copy = enrollErrorCopy(err);
-      setError(copy.message);
-      setDeviceLimit(copy.deviceLimit);
-    } finally {
-      setBusy(false);
-      setReplacing(false);
     }
   }
 
@@ -227,12 +206,10 @@ export function DesktopEnrollPage({ auth }: { auth: AuthSession }) {
                           type="button"
                           variant="primary"
                           size="sm"
-                          loading={replacing}
                           disabled={busy}
-                          onClick={() => void replaceOldDeviceAndConfirm()}
+                          onClick={() => enrollNavigation.assign("/?panel=settings&section=devices")}
                         >
-                          <RefreshCw size={13.5} strokeWidth={1.85} aria-hidden="true" />
-                          解绑旧设备并绑定这台电脑
+                          管理已绑定设备
                         </Button>
                       ) : undefined
                     }

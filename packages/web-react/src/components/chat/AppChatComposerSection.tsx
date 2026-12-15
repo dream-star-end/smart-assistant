@@ -537,7 +537,7 @@ export function AppChatComposerSection(
       <ExecutionMenuContext.Provider value={!assistantMode && !demo && chat.execution ? {
         route: chat.execution,
         disabled: gated || !props.assistant.ready || props.sending,
-        manage: () => props.openSettings("about"),
+        manage: () => props.openSettings("devices"),
       } : null}>
       {!assistantMode && !demo && chat.execution && chat.matchesExecution?.(chat.execution.sessionId) === false && (
         <div role="status" className="mx-auto mb-1 max-w-3xl px-4 text-caption text-muted">

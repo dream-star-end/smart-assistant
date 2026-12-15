@@ -10,12 +10,13 @@ import { query } from "../db/queries.js";
 import { getRuntimeChannel } from "../runtimeChannel.js";
 import {
   verifyDesktopIdentity,
+  extractDeviceIdFromSpiffe,
   type DesktopIdentityRepo,
 } from "../auth/desktopIdentity.js";
 import { compareHash, hashSecret, parseContainerToken } from "../auth/containerIdentity.js";
 import {
   getDesktopTunnelRegistry,
-  markDesktopTunnelHeartbeat,
+  type DesktopTunnelHandle,
   DesktopTunnelGenerationError,
 } from "./desktopTunnelRegistry.js";
 import { invalidateDesktopRowMiss } from "../desktop/desktopRowCache.js";
@@ -171,7 +172,18 @@ export function handleDesktopRegisterUpgrade(
             return;
           }
           const exp = live.session_secret_expires_at ?? new Date(Date.now() + 3_600_000);
-          const mux = new DesktopMuxSession(wsToMux(ws), {
+          const deviceId = extractDeviceIdFromSpiffe(tls.deviceSpiffe);
+          if (!deviceId) {
+            ws.close(1008, "device_mismatch");
+            return;
+          }
+          const handle: DesktopTunnelHandle = {
+            close: (code, reason) => {
+              try { ws.close(code ?? 4001, reason); } catch { /* ignore: transport already closed during teardown */ }
+            },
+          };
+          const registry = getDesktopTunnelRegistry();
+          handle.mux = new DesktopMuxSession(wsToMux(ws), {
             onHeartbeat: async () => {
               const flagsNow = await getDesktopFlagSnapshot();
               if (flagsNow.killSwitch) return false;
@@ -182,14 +194,15 @@ export function handleDesktopRegisterUpgrade(
                    FROM agent_containers c
                    JOIN desktop_devices d ON d.container_id = c.id
                   WHERE c.id = $1 AND c.runtime_kind = 'desktop' AND c.state = 'active'
-                  LIMIT 1`,
-                [ident.containerId],
+                    AND c.user_id = $2 AND d.user_id = c.user_id AND d.id = $3::uuid
+                    AND d.cert_expires_at > NOW()`,
+                [ident.containerId, ident.userId, deviceId],
               );
               const r = row.rows[0];
               if (!r || r.revoked === "1") return false;
               if (r.session_secret_generation !== upgradeGeneration) return false;
               if (r.session_secret_expires_at && r.session_secret_expires_at.getTime() <= Date.now()) return false;
-              markDesktopTunnelHeartbeat(ident.containerId);
+              registry.markHeartbeat(ident.containerId, handle);
               if (deps.v3Deps) void markV3ContainerActivity(deps.v3Deps, ident.containerId);
               return true;
             },
@@ -197,18 +210,13 @@ export function handleDesktopRegisterUpgrade(
               if (deps.v3Deps) void markV3ContainerActivity(deps.v3Deps, ident.containerId);
             },
             onClose: () => {
-              getDesktopTunnelRegistry().drop(ident.containerId, "ws_close");
+              registry.drop(ident.containerId, "ws_close", undefined, handle);
               void auditTunnel("tunnel_down", ident.userId, null, ident.containerId);
             },
           });
           try {
-            await getDesktopTunnelRegistry().attach(ident.containerId, {
-              mux,
-              close: (code, reason) => {
-                try { ws.close(code ?? 4001, reason); } catch { /* */ }
-              },
-            }, {
-              deviceId: extractDeviceId(tls.deviceSpiffe),
+            await registry.attach(ident.containerId, handle, {
+              deviceId,
               uid: ident.userId,
               expiresAt: exp,
               generation: upgradeGeneration,
@@ -221,7 +229,11 @@ export function handleDesktopRegisterUpgrade(
             }
             throw err;
           }
-          await auditTunnel("tunnel_up", ident.userId, extractDeviceId(tls.deviceSpiffe), ident.containerId);
+          await auditTunnel("tunnel_up", ident.userId, deviceId, ident.containerId);
+          await query(
+            "UPDATE desktop_devices SET last_seen_at = NOW() WHERE id = $1::uuid AND user_id = $2 AND container_id = $3 AND revoked_at IS NULL",
+            [deviceId, ident.userId, ident.containerId],
+          );
           if (deps.v3Deps) void markV3ContainerActivity(deps.v3Deps, ident.containerId);
           ws.send(JSON.stringify({
             type: "register_ok",
@@ -241,9 +253,3 @@ export function handleDesktopRegisterUpgrade(
     try { socket.destroy(); } catch { /* */ }
   });
 }
-
-function extractDeviceId(spiffe: string): string {
-  const i = spiffe.lastIndexOf("/");
-  return i >= 0 ? spiffe.slice(i + 1) : spiffe;
-}
-

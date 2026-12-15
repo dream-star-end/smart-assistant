@@ -727,18 +727,18 @@ export async function handleDesktopDevicesList(
     cert_expires_at: Date | string | null;
     last_enrolled_at: Date | string | null;
     last_seen_at: Date | string | null;
+    generation: number | null;
   }>(
-    `SELECT id::text AS id,
-            container_id::text AS container_id,
-            public_name,
-            platform,
-            COALESCE(routing_mode, 'desktop') AS routing_mode,
-            cert_expires_at,
-            last_enrolled_at,
-            last_seen_at
-       FROM desktop_devices
-      WHERE user_id = $1 AND revoked_at IS NULL
-      ORDER BY last_enrolled_at DESC`,
+    `SELECT d.id::text AS id, d.container_id::text AS container_id,
+            d.public_name, d.platform, COALESCE(d.routing_mode, 'desktop') AS routing_mode,
+            d.cert_expires_at, d.last_enrolled_at, d.last_seen_at,
+            ac.session_secret_generation::int AS generation
+       FROM desktop_devices d
+       LEFT JOIN agent_containers ac ON ac.id = d.container_id AND ac.user_id = d.user_id
+         AND ac.state = 'active' AND ac.runtime_kind = 'desktop'
+         AND ac.session_secret_expires_at > NOW() AND d.cert_expires_at > NOW()
+      WHERE d.user_id = $1 AND d.revoked_at IS NULL
+      ORDER BY d.last_enrolled_at DESC, d.id`,
     [user.uid],
     overrides.runner,
   );
@@ -751,11 +751,16 @@ export async function handleDesktopDevicesList(
   const devices = await Promise.all(
     rows.rows.map(async (row) => {
       const cid = Number(row.container_id);
-      let online = Number.isInteger(cid) && cid > 0 && registry.get(cid) != null;
-      if (!online && Number.isInteger(cid) && cid > 0) {
+      const valid = Number.isSafeInteger(cid) && cid > 0 && row.generation != null;
+      const slot = valid ? registry.get(cid) : undefined;
+      let online = !!slot && slot.uid === user.uid && slot.deviceId === row.id &&
+        slot.expiresAt.getTime() > nowMs && slot.generation === row.generation;
+      if (valid && !slot) {
         try {
           const owner = await registry.lookupOwner(cid);
-          online = owner !== null && ownerHeartbeatIsFresh(owner, nowMs);
+          online = owner !== null && owner.agentContainerId === cid &&
+            owner.instanceId !== registry.instanceId && owner.generation === row.generation &&
+            ownerHeartbeatIsFresh(owner, nowMs);
         } catch {
           online = false;
         }
@@ -793,6 +798,32 @@ function requestedDevice(body: Record<string, unknown>): string | null {
     throw new HttpError(400, "VALIDATION", "invalid device_id");
   }
   return body.device_id.toLowerCase();
+}
+
+export async function handleDesktopRename(
+  req: IncomingMessage,
+  res: ServerResponse,
+  _ctx: RequestContext,
+  deps: CommercialHttpDeps,
+  overrides: DesktopEnrollHandlerOverrides = {},
+): Promise<void> {
+  const flags = await getDesktopFlagSnapshot();
+  await requireAssembled(flags);
+  const user = await (overrides.loadUser ?? loadUser)(deps, req);
+  const body = ((await readJsonBody(req)) ?? {}) as Record<string, unknown>;
+  const deviceId = requestedDevice(body);
+  const name = typeof body.public_name === "string" ? body.public_name.trim() : "";
+  if (!deviceId || !name || name.length > 64 || /[\p{Cc}\u202a-\u202e\u2066-\u2069]/u.test(name)) {
+    throw new HttpError(400, "VALIDATION", "invalid desktop name or device_id");
+  }
+  const result = await query<{ id: string; public_name: string }>(
+    'UPDATE desktop_devices SET public_name = $1, updated_at = NOW() WHERE user_id = $2 AND id = $3::uuid AND revoked_at IS NULL RETURNING id::text AS id, public_name',
+    [name, user.uid, deviceId],
+    overrides.runner,
+  );
+  const device = result.rows[0];
+  if (!device) throw new HttpError(404, "NO_LIVE_DEVICE", "device not found");
+  sendJson(res, 200, { device_id: device.id, public_name: device.public_name });
 }
 
 export async function handleDesktopRoutingMode(

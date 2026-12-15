@@ -242,7 +242,7 @@ export async function openAgentSubscription(
 
     // (6) UPSERT 容器记录。0018 将全表 user_id UNIQUE 改为 partial unique WHERE state='active',
     //     随后 0089/0090 与 0265/0266 演进为 uniq_ac_user_channel_kind_active
-    //     ON (user_id, runtime_channel, runtime_kind) WHERE state = 'active';
+    //     桌面多设备 Expand 后同时命中原索引及仅约束活跃 Docker 的 uniq_ac_docker_channel_active。
     //     0023/0024 要求 secret_hash NOT NULL 且为 32-byte BYTEA。
     //     本函数上方已由 isV5Channel() 拦住,runtime_channel 恒为 'v3';
     //     新建行写入随机 32-byte secret_hash(永不匹配任何真实容器密钥),冲突复用现有 active 行时保留原 secret_hash。
@@ -257,7 +257,7 @@ export async function openAgentSubscription(
        VALUES ($1, $2, NULL, $3, $4, $5, $6, 'provisioning', 'active',
                $7, 'docker', $8,
                NULL, NULL, NULL, NULL)
-       ON CONFLICT (user_id, runtime_channel, runtime_kind) WHERE state = 'active' DO UPDATE SET
+       ON CONFLICT (user_id, runtime_channel, runtime_kind) WHERE state = 'active' AND runtime_kind = 'docker' DO UPDATE SET
            subscription_id = EXCLUDED.subscription_id,
            docker_id = NULL,
            docker_name = EXCLUDED.docker_name,

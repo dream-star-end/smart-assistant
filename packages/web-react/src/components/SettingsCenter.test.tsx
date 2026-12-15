@@ -575,17 +575,22 @@ test("关于页:展示官方微信公众号关注卡片，二维码使用本地�
     "src",
     BRAND.wechatMp.qrSrc,
   );
+  expect(screen.queryByTestId("mock-desktop-devices")).toBeNull();
+});
+
+test("搜索桌面进入独立设备管理分区，传递当前登录身份", () => {
+  stubMd(true);
+  render(<SettingsCenter {...base} />);
+  fireEvent.change(screen.getByRole("searchbox"), { target: { value: "桌面" } });
+  fireEvent.click(screen.getByRole("tab", { name: "设备管理" }));
   expect(screen.getByTestId("mock-desktop-devices")).toBeInTheDocument();
   expect(desktopDevicesProps).toHaveBeenCalledWith(expect.objectContaining({ auth }));
 });
 
-test("关于页:搜索「桌面」可定位关于分区与桌面客户端子项", () => {
-  stubMd(true);
-  render(<SettingsCenter {...base} />);
-  const search = screen.getByRole("searchbox");
-  fireEvent.change(search, { target: { value: "桌面" } });
-  expect(screen.getByRole("tab", { name: "关于" })).toBeInTheDocument();
-  expect(screen.getByRole("button", { name: /桌面客户端与设备管理/ })).toBeInTheDocument();
+test("设备管理支持直接打开，不嵌在关于页面", () => {
+  render(<SettingsCenter {...base} initialSection="devices" />);
+  expect(screen.getByTestId("mock-desktop-devices")).toBeInTheDocument();
+  expect(screen.queryByTestId("about-wechat-follow")).toBeNull();
 });
 
 test("关于页:检查更新 → 服务端同构建号时提示已是最新,不出现刷新按钮", async () => {

@@ -147,6 +147,19 @@ describe("0254–0257 desktop virtual container apply", () => {
     );
     assert.equal(docker.rows[0]!.runtime_kind, "docker");
 
+    // Both the previous and the expanded master must be able to update the
+    // same cloud row while the two unique indexes coexist.
+    for (const arbiter of ["state = 'active'", "state = 'active' AND runtime_kind = 'docker'"]) {
+      const updated = await query<{ id: string }>(
+        `INSERT INTO agent_containers(user_id, secret_hash, state, runtime_channel, runtime_kind)
+         VALUES ($1, decode($2,'hex'), 'active', 'v3', 'docker')
+         ON CONFLICT (user_id, runtime_channel, runtime_kind) WHERE ${arbiter}
+         DO UPDATE SET updated_at = NOW() RETURNING id::text AS id`,
+        [uid, HASH32],
+      );
+      assert.equal(updated.rows[0]!.id, docker.rows[0]!.id);
+    }
+
     await query(
       `INSERT INTO agent_containers(user_id, secret_hash, state, runtime_channel, runtime_kind)
        VALUES ($1, decode($2,'hex'), 'active', 'v3', 'desktop')`,

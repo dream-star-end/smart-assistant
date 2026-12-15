@@ -23,6 +23,7 @@ export const SETTINGS_SECTIONS: ReadonlySet<string> = new Set<SettingsDestinatio
   "preferences",
   "memory",
   "hotkeys",
+  "devices",
   "feedback",
   "about",
 ]);

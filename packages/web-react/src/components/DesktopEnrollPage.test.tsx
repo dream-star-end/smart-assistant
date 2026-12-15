@@ -134,15 +134,15 @@ describe("DesktopEnrollPage", () => {
     render(<DesktopEnrollPage auth={auth} />);
     fireEvent.click(screen.getByRole("button", { name: "确认这台电脑" }));
     const alert = await screen.findByRole("alert");
-    expect(alert).toHaveTextContent("你已有一台电脑处于本地模式，请先在设置中解绑");
+    expect(alert).toHaveTextContent("已达到设备上限。请到「设置 → 设备管理」选择不再使用的电脑解绑。");
     expect(alert).toHaveAttribute("data-device-limit", "true");
-    expect(document.body.textContent).toContain("你已有一台电脑处于本地模式，请先在设置中解绑");
+    expect(document.body.textContent).toContain("已达到设备上限。请到「设置 → 设备管理」选择不再使用的电脑解绑。");
     expect(document.body.textContent).not.toContain("user already has a live desktop device");
   });
 
   test.each([
     [403, "DESKTOP_NOT_ENTITLED", "本地模式尚未对你的账号开放"],
-    [409, "DEVICE_LIMIT", "你已有一台电脑处于本地模式，请先在设置中解绑"],
+    [409, "DEVICE_LIMIT", "已达到设备上限。请到「设置 → 设备管理」选择不再使用的电脑解绑。"],
     [409, "ENROLL_INVALID", `链接已过期，请在 ${BRAND.nameEn} 里重新发起`],
     [404, "NOT_FOUND", "本地模式未启用"],
     [429, "RATE_LIMITED", "操作过于频繁，请稍后再试"],
@@ -158,57 +158,14 @@ describe("DesktopEnrollPage", () => {
     expect(document.body.textContent).not.toContain(CODE);
   });
 
-  test("409 DEVICE_LIMIT 提供「解绑旧设备并绑定这台电脑」一键换机闭环", async () => {
-    confirmMock
-      .mockRejectedValueOnce(
-        new ApiError({
-          status: 409,
-          code: "DEVICE_LIMIT",
-          message: "user already has a live desktop device",
-        }),
-      )
-      .mockResolvedValueOnce({ enrollmentId: UUID, deepLink: DEEP_LINK });
-    revokeMock.mockResolvedValueOnce({ revoked: true, device_id: "old-dev-1" });
+  test("设备已满时转到设备管理，绝不盲目撤销任一设备", async () => {
+    confirmMock.mockRejectedValueOnce(new ApiError({ status: 409, code: "DEVICE_LIMIT", message: "limit" }));
     const assign = vi.spyOn(enrollNavigation, "assign").mockImplementation(() => {});
-
     render(<DesktopEnrollPage auth={auth} />);
     fireEvent.click(screen.getByRole("button", { name: "确认这台电脑" }));
-
-    const replaceBtn = await screen.findByRole("button", {
-      name: /解绑旧设备并绑定这台电脑/,
-    });
-    fireEvent.click(replaceBtn);
-
-    await waitFor(() => expect(revokeMock).toHaveBeenCalledWith(auth));
-    await waitFor(() => expect(confirmMock).toHaveBeenCalledTimes(2));
-    await waitFor(() => expect(assign).toHaveBeenCalledWith(DEEP_LINK));
-    expect(screen.getByRole("status")).toHaveTextContent(`正在返回 ${BRAND.nameEn}`);
-    expect(screen.getByTestId("enroll-returning-guidance")).toHaveTextContent("openclaude://");
-    expect(document.body.textContent).not.toContain(CODE);
-  });
-
-  test("换机解绑失败时提示错误且不重复确认", async () => {
-    confirmMock.mockRejectedValueOnce(
-      new ApiError({
-        status: 409,
-        code: "DEVICE_LIMIT",
-        message: "device limit",
-      }),
-    );
-    revokeMock.mockRejectedValueOnce(
-      new ApiError({ status: 429, code: "RATE_LIMITED", message: "slow down" }),
-    );
-
-    render(<DesktopEnrollPage auth={auth} />);
-    fireEvent.click(screen.getByRole("button", { name: "确认这台电脑" }));
-
-    const replaceBtn = await screen.findByRole("button", {
-      name: /解绑旧设备并绑定这台电脑/,
-    });
-    fireEvent.click(replaceBtn);
-
-    const alert = await screen.findByRole("alert");
-    expect(alert).toHaveTextContent("操作过于频繁，请稍后再试");
+    fireEvent.click(await screen.findByRole("button", { name: "管理已绑定设备" }));
+    expect(assign).toHaveBeenCalledWith("/?panel=settings&section=devices");
+    expect(revokeMock).not.toHaveBeenCalled();
     expect(confirmMock).toHaveBeenCalledTimes(1);
   });
 

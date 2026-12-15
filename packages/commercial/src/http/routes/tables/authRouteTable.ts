@@ -6,6 +6,7 @@ import { handleClientBootstrap } from '../../clientBootstrap.js'
 import { handleDesktopBootstrap, handleDesktopRuntimeManifest } from '../../desktopBootstrap.js'
 import {
   handleDesktopDevicesList,
+  handleDesktopRename,
   handleDesktopEnrollConfirm,
   handleDesktopEnrollFinish,
   handleDesktopEnrollStart,
@@ -73,6 +74,7 @@ export function buildAuthRoutes(): Route[] {
     { method: 'GET', path: '/api/client/bootstrap', handler: handleClientBootstrap },
     // Desktop enrollment, bootstrap, releases, device management & mTLS token issuance
     { method: 'GET', path: '/api/desktop/devices', handler: handleDesktopDevicesList },
+    { method: 'POST', path: '/api/desktop/rename', handler: handleDesktopRename },
     { method: 'POST', path: '/api/desktop/routing-mode', handler: handleDesktopRoutingMode },
     { method: 'GET', path: '/api/desktop/releases/latest', handler: handleDesktopReleasesLatest },
     { method: 'GET', path: '/api/desktop/releases/latest.yml', handler: handleDesktopReleasesLatestYml },

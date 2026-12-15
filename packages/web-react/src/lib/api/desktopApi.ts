@@ -127,6 +127,18 @@ export const desktopApi = {
       devices: Array.isArray(b.devices) ? b.devices.map(normalizeDeviceSummary) : [],
     })),
 
+  renameDesktopDevice: (a: AuthSession, deviceId: string, publicName: string) =>
+    jsonOrThrow<{ device_id: string; public_name: string }>(
+      callWithRefresh(a, (t) =>
+        fetchWithExecutionGuard("/api/desktop/rename", {
+          method: "POST",
+          credentials: "include",
+          headers: bearerHeaders(t, true),
+          body: JSON.stringify({ device_id: deviceId, public_name: publicName }),
+        }),
+      ),
+    ),
+
   revokeDesktopDevice: (
     a: AuthSession,
     deviceId?: string,

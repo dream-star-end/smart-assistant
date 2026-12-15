@@ -132,6 +132,7 @@ describe("GET /api/desktop/devices (OCV5-1274)", () => {
             {
               id: "11111111-1111-4111-8111-111111111111",
               container_id: "42",
+              generation: 1,
               public_name: "DESKTOP-WIN11",
               platform: "windows",
               routing_mode: "desktop",
@@ -161,6 +162,16 @@ describe("GET /api/desktop/devices (OCV5-1274)", () => {
     assert.equal(devices[0]!.online, true);
     assert.equal(devices[0]!.public_name, "DESKTOP-WIN11");
     assert.equal(devices[0]!.routing_mode, "desktop");
+    for (const mismatch of [{ uid: 8 }, { generation: 2 }, { deviceId: "different" }]) {
+      await registry.attach(42, { close() {} }, {
+        deviceId: "11111111-1111-4111-8111-111111111111", uid: 7,
+        generation: 1, expiresAt: new Date(Date.now() + 60_000), ...mismatch,
+      });
+      const stale = makeRes();
+      await handleDesktopDevicesList(makeReq("GET", "/api/desktop/devices"), stale.res,
+        makeCtx(), makeDeps(registry), { loadUser: async () => ({ uid: 7, role: "user" }), runner });
+      assert.equal((stale.json().devices as Array<{ online: boolean }>)[0]!.online, false);
+    }
   });
 });
 

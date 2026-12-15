@@ -55,9 +55,9 @@ export interface DesktopTunnelRegistry {
   readonly instanceAddr: string;
   attach(containerId: number, handle: DesktopTunnelHandle | null, meta: DesktopTunnelMeta): Promise<void>;
   get(containerId: number): DesktopTunnelSlot | undefined;
-  drop(containerId: number, reason?: string, fenceGeneration?: number): boolean;
+  drop(containerId: number, reason?: string, fenceGeneration?: number, expected?: DesktopTunnelHandle): boolean;
   dropAll(reason?: string): number;
-  markHeartbeat(containerId: number): void;
+  markHeartbeat(containerId: number, expected?: DesktopTunnelHandle): void;
   size(): number;
   openWs(containerId: number, subpath: string): DesktopBridgedSocket;
   http(
@@ -182,7 +182,7 @@ class MemoryDesktopTunnelRegistry implements DesktopTunnelRegistry {
     this.drop(containerId, "replaced");
     const ms = Math.max(0, meta.expiresAt.getTime() - Date.now());
     const timer = setTimeout(() => {
-      this.drop(containerId, "expired");
+      if (this.slots.get(containerId)?.ownerEpoch === ownerEpoch) this.drop(containerId, "expired");
     }, ms);
     timer.unref?.();
     const now = new Date();
@@ -212,7 +212,7 @@ class MemoryDesktopTunnelRegistry implements DesktopTunnelRegistry {
           lastHeartbeatAt: now,
         }));
       } catch (err) {
-        this.drop(containerId, "owner_upsert_failed");
+        if (this.slots.get(containerId)?.ownerEpoch === ownerEpoch) this.drop(containerId, "owner_upsert_failed");
         throw err;
       }
     }
@@ -225,11 +225,13 @@ class MemoryDesktopTunnelRegistry implements DesktopTunnelRegistry {
       this.drop(containerId, "heartbeat_stale");
       return undefined;
     }
-    const { handle: _h, timer: _t, generation: _g, ownerEpoch: _e, lastOwnerTouchAt: _o, ...slot } = s;
+    const { handle: _h, timer: _t, ownerEpoch: _e, lastOwnerTouchAt: _o, ...slot } = s;
     return slot;
   }
 
-  drop(containerId: number, reason?: string, fenceGeneration?: number): boolean {
+  drop(containerId: number, reason?: string, fenceGeneration?: number, expected?: DesktopTunnelHandle): boolean {
+    // A delayed close from an old connection must not evict its replacement.
+    if (expected && this.slots.get(containerId)?.handle !== expected) return false;
     if (fenceGeneration !== undefined) {
       const prev = this.fence.get(containerId) ?? -1;
       this.fence.set(containerId, Math.max(prev, fenceGeneration));
@@ -282,9 +284,9 @@ class MemoryDesktopTunnelRegistry implements DesktopTunnelRegistry {
     }, timeoutMs);
   }
 
-  markHeartbeat(containerId: number): void {
+  markHeartbeat(containerId: number, expected?: DesktopTunnelHandle): void {
     const s = this.slots.get(containerId);
-    if (!s) return;
+    if (!s || (expected && s.handle !== expected)) return;
     const now = Date.now();
     s.lastHeartbeatAt = new Date(now);
     if (!this.owners) return;

@@ -1,6 +1,6 @@
 import {
   Check,
-  Cloud,
+  Plus,
   Copy,
   Download,
   ExternalLink,
@@ -22,7 +22,6 @@ import {
   apiErrorMessage,
   type DesktopDeviceSummary,
   type DesktopReleaseLatest,
-  type DesktopRoutingMode,
 } from "../../lib/api";
 import { BRAND } from "../../lib/brand";
 import {
@@ -39,7 +38,7 @@ import {
   Badge,
   Button,
   buttonVariants,
-  SegmentedControl,
+  usePrompt,
   Spinner,
   StatusDot,
   TimeAgo,
@@ -480,245 +479,193 @@ export function DesktopDevicesSection({ auth }: { auth: AuthSession | null }) {
   });
 
   const {
-    routingMode,
-    devices,
-    localModeAvailable,
-    killSwitch,
-    loading: devicesLoading,
-    switching: switchingMode,
-    loaded: devicesLoaded,
-    loadFailed,
-    onlineDevice,
-    refresh: refreshDevices,
-    switchExecutionEnv,
-  } = useDesktopExecutionEnv(auth, { manageDevices: true });
-  const [revokingId, setRevokingId] = useState<string | null>(null);
-  const [actionError, setActionError] = useState<string | null>(null);
-  const [actionNotice, setActionNotice] = useState<string | null>(null);
-  const [confirmDialog, confirmDialogEl] = useConfirm();
+    devices, localModeAvailable, killSwitch, loading, switching, loaded, loadFailed,
+    refresh, switchExecutionEnv,
+  } = useDesktopExecutionEnv(auth, { manageDevices: true, watchFocus: true });
+  const [adding, setAdding] = useState(false);
+  const [pending, setPending] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
+  const [confirm, confirmEl] = useConfirm();
+  const [prompt, promptEl] = usePrompt();
+  const busy = loading || switching || pending !== null;
+  const visible = auth && loaded && (localModeAvailable || devices.length > 0);
+  const available = devices.filter(d => d.online && d.routing_mode === "desktop").length;
 
-  async function handleModeChange(nextMode: DesktopRoutingMode, device?: DesktopDeviceSummary) {
-    if (!auth || !devicesLoaded || switchingMode) return;
-    if (nextMode === (device?.routing_mode ?? routingMode)) return;
-    setActionError(null);
-    setActionNotice(null);
+  async function manage(device: DesktopDeviceSummary, action: "rename" | "revoke" | "toggle") {
+    if (!auth || busy || loadFailed) return;
+    const epoch = auth.snapshot().epoch;
+    const name = device.public_name || "未命名电脑";
+    const identity = formatPlatformLabel(device.platform) + " · " + device.id.slice(0, 8);
+    const pause = device.routing_mode === "desktop";
+    const revoke = action === "revoke";
+    setPending(device.id);
     try {
-      const res = await switchExecutionEnv(nextMode, device?.id);
-      if (!res) return;
-      setActionNotice(
-        device ? `${device.public_name || "这台电脑"}${res.mode === "cloud" ? "已暂停执行" : "已启用执行"}，其他电脑不受影响。`
-          : res.mode === "cloud"
-          ? "已切换至云端容器模式（全部模型），已绑定设备仍保留授权。"
-          : "已切换至本机桌面模式（仅远程服务池模型），请在需要使用这台电脑的会话中选择它。",
-      );
+      let nextName: string | null = null;
+      if (action === "rename") {
+        nextName = await prompt({
+          title: "重命名电脑", body: identity + "。仅修改列表中的名称，不改变系统名称。",
+          initial: name, maxLength: 64, confirmText: "保存名称",
+        });
+        if (!nextName || nextName === name) return;
+      } else if (revoke || pause) {
+        const accepted = await confirm({
+          title: (revoke ? "解绑" : "暂停") + "「" + name + "」？",
+          body: identity + "。这会断开该电脑，可能中断正在执行的任务。其他电脑和云端不受影响。" +
+            (revoke ? "再次使用需要重新授权。" : "保留绑定，稍后可在这台电脑上重新连接。"),
+          confirmText: revoke ? "确认解绑" : "确认暂停", cancelText: "取消", danger: true,
+        });
+        if (!accepted) return;
+      }
+      if (auth.snapshot().epoch !== epoch) return;
+      setError(null);
+      setNotice(null);
+      if (action === "toggle") {
+        const result = await switchExecutionEnv(pause ? "cloud" : "desktop", device.id);
+        if (!result) {
+          setError("设备状态已改变，请刷新后重试。");
+          return;
+        }
+        setNotice(name + (result.mode === "cloud" ? "已暂停执行。" : "已启用执行。"));
+        return;
+      }
+      if (revoke) {
+        await api.revokeDesktopDevice(auth, device.id);
+        setNotice("已解绑「" + name + "」。");
+      } else if (nextName) {
+        await api.renameDesktopDevice(auth, device.id, nextName);
+        setNotice("已更新电脑名称。");
+      }
+      await refresh({ force: true });
     } catch (err) {
-      setActionError(apiErrorMessage(err, "切换运行模式失败，请稍后重试"));
-    }
-  }
-
-  async function handleRevoke(device: DesktopDeviceSummary) {
-    if (!auth || revokingId) return;
-    const confirmed = await confirmDialog({
-      title: `解绑「${device.public_name || "这台电脑"}」？`,
-      body: "解绑后该电脑会立即断开本地模式连接，下次使用需重新授权；云端对话记录与文件不受影响。",
-      confirmText: "确认解绑",
-      cancelText: "取消",
-      danger: true,
-    });
-    if (confirmed !== true) return;
-    setRevokingId(device.id);
-    setActionError(null);
-    setActionNotice(null);
-    try {
-      await api.revokeDesktopDevice(auth, device.id);
-      setActionNotice(`已解绑「${device.public_name || "该设备"}」。`);
-      await refreshDevices({ force: true });
-    } catch (err) {
-      setActionError(apiErrorMessage(err, "解绑设备失败，请重试"));
+      setError(apiErrorMessage(err, "未能更新设备，请刷新后重试。"));
     } finally {
-      setRevokingId(null);
+      setPending(null);
     }
   }
-
-  const showDeviceManagement = Boolean(
-    auth && devicesLoaded && (localModeAvailable || devices.length > 0),
-  );
 
   return (
-    <section id="settings-about-desktop" className="mt-5 flex flex-col gap-4 border-t border-border pt-5">
-      {env.isDesktopApp ? (
-        <DesktopCurrentClientCard env={env} latestRelease={release} />
-      ) : (
-        <DesktopWebDownloadCard
-          env={env}
-          release={release}
-          releaseLoading={releaseLoading}
-          refreshRelease={refreshRelease}
-        />
-      )}
-
-      {/* ── 桌面设备管理与云端/本地模式切换卡 ── */}
-      {loadFailed && (
+    <section id="settings-devices" className="flex min-w-0 flex-col gap-4">
+      <h3 className="sr-only">管理已绑定电脑和桌面客户端</h3>
+      {loadFailed ? (
         <Alert tone="warning">
           无法更新设备状态，请检查网络。
-          <Button size="sm" variant="ghost" disabled={devicesLoading} onClick={() => void refreshDevices()}>重试</Button>
+          <Button size="sm" variant="ghost" disabled={busy} onClick={() => void refresh()}>重试</Button>
         </Alert>
-      )}
-      {showDeviceManagement && (
-        <div
-          data-testid="desktop-devices-card"
-          className="oc-surface-card flex flex-col gap-4 rounded-2xl p-4 sm:p-5"
-        >
-          <div className="flex flex-wrap items-start justify-between gap-3">
-            <div className="flex min-w-0 items-start gap-3">
-              <span className="oc-icon-badge size-9 shrink-0 rounded-xl" aria-hidden="true">
-                <Laptop size={18} strokeWidth={1.75} />
-              </span>
-              <div className="min-w-0">
-                <h3 className="text-section font-semibold text-fg">桌面设备与运行模式</h3>
-                <p className="mt-0.5 text-caption text-muted">
-                  在对话输入框的「＋」或运行环境按钮中，选择云端或已授权的在线电脑。
-                </p>
-              </div>
+      ) : !loaded && auth ? (
+        <div className="flex items-center gap-2 text-caption text-muted"><Spinner size={14} />正在读取设备…</div>
+      ) : null}
+      {visible && !loadFailed && (
+        <div data-testid="desktop-devices-card" className="oc-surface-card flex min-w-0 flex-col gap-4 rounded-2xl p-4 sm:p-5">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="flex flex-wrap items-center gap-2">
+              <h3 className="text-section font-semibold text-fg">我的电脑</h3>
+              <span className="text-caption text-muted">{devices.length} 台已绑定 · {killSwitch ? 0 : available} 台可用</span>
             </div>
-            <Button
-              type="button"
-              size="sm"
-              variant="ghost"
-              className="gap-1.5 text-caption"
-              disabled={devicesLoading}
-              onClick={() => void refreshDevices({ force: true })}
-            >
-              <RefreshCw
-                size={13}
-                strokeWidth={1.85}
-                className={cn(devicesLoading && "animate-spin")}
-                aria-hidden="true"
-              />
-              刷新
-            </Button>
+            <div className="flex items-center gap-2">
+              <Button type="button" size="sm" variant="ghost" disabled={busy} onClick={() => void refresh()}>
+                <RefreshCw size={14} className={cn("mr-1.5", loading && "animate-spin")} aria-hidden="true" />
+                刷新
+              </Button>
+              <Button type="button" size="sm" variant="primary" aria-expanded={adding}
+                aria-controls="devices-add-guide" disabled={killSwitch || !localModeAvailable}
+                onClick={() => setAdding(!adding)}>
+                <Plus size={15} className="mr-1" aria-hidden="true" />添加电脑
+              </Button>
+            </div>
           </div>
-
-          {env.isDesktopApp && killSwitch && (
+          {killSwitch && (
             <Alert tone="warning" data-testid="desktop-killswitch-alert">
               本机模式临时维护中。已选择本机的会话不会自动切换至云端。
             </Alert>
           )}
-
-          {actionError && <Alert tone="danger">{actionError}</Alert>}
-          {actionNotice && (
-            <Alert tone="success" role="status">
-              {actionNotice}
-            </Alert>
-          )}
-
-          {env.isDesktopApp && devices.length === 1 && (
-            <div className="oc-surface-recessed flex flex-col gap-2.5 rounded-xl p-3.5">
-              <div className="flex flex-wrap items-center justify-between gap-3">
-                <div className="flex items-center gap-2 text-body font-medium text-fg">
-                  <Cloud size={15} strokeWidth={1.8} className="text-muted" aria-hidden="true" />
-                  <span>设备连接模式</span>
-                </div>
-                <SegmentedControl<DesktopRoutingMode>
-                  aria-label="桌面运行模式"
-                  size="sm"
-                  value={routingMode}
-                  disabled={switchingMode}
-                  onValueChange={(mode) => void handleModeChange(mode)}
-                  options={[
-                    { value: "cloud", label: "云端容器（全部模型）" },
-                    {
-                      value: "desktop",
-                      label: "本机桌面（仅远程服务池模型）",
-                      disabled: killSwitch || !onlineDevice || loadFailed || !localModeAvailable,
-                    },
-                  ]}
-                />
-              </div>
-              <p className="text-caption leading-relaxed text-muted">
-                这里控制设备连接。切到云端会断开本机连接，影响所有使用此电脑的会话。仅切换当前会话，请使用输入框中的运行环境按钮。
-              </p>
+          {adding && !killSwitch && (
+            <div id="devices-add-guide" className="oc-surface-recessed space-y-2 rounded-xl p-4 text-body">
+              <h4 className="font-medium text-fg">在要添加的电脑上操作</h4>
+              <ol className="list-decimal space-y-1.5 pl-5 text-caption leading-relaxed text-muted">
+                <li>安装并打开 {BRAND.name} 桌面版，登录同一账号。</li>
+                <li>打开「本机工作区」，选择要授权的工作目录，按提示连接。</li>
+                <li>核对电脑名称并确认配对。返回这里刷新，查看连接状态。</li>
+              </ol>
+              {env.isDesktopApp ? (
+                <Button size="sm" variant="secondary" onClick={() => triggerDesktopShellAction("local-host")}>
+                  打开此机的本机工作区
+                </Button>
+              ) : (
+                <a className="inline-flex text-caption font-medium text-accent hover:underline"
+                  href="#devices-installer" onClick={e => {
+                    e.preventDefault();
+                    document.getElementById("devices-installer")?.scrollIntoView({ block: "start" });
+                  }}>查看 Windows 和 macOS 下载</a>
+              )}
             </div>
           )}
-
+          {error && <Alert tone="danger">{error}</Alert>}
+          {notice && <Alert tone="success" role="status">{notice}</Alert>}
           {devices.length === 0 ? (
-            <div
-              data-testid="desktop-devices-empty"
-              className="oc-surface-recessed rounded-xl px-4 py-4 text-caption leading-relaxed text-muted"
-            >
-              {env.isDesktopApp ? "还没有绑定电脑。在本机工作区中连接此设备。" : `还没有绑定电脑。打开 ${BRAND.name} 桌面版，在本机工作区中连接设备。`}
+            <div data-testid="desktop-devices-empty" className="oc-surface-recessed flex items-center gap-3 rounded-xl p-4 text-caption text-muted">
+              <Laptop size={20} aria-hidden="true" />还没有绑定电脑。添加后就能在会话中选择它。
             </div>
           ) : (
-            <ul className="flex flex-col gap-2.5" aria-label="已绑定桌面设备">
-              {devices.map((device) => (
-                <li
-                  key={device.id}
-                  data-testid={`desktop-device-${device.id}`}
-                  className="oc-surface-recessed flex flex-col gap-3 rounded-xl p-3.5 sm:flex-row sm:items-center sm:justify-between"
-                >
-                  <div className="min-w-0 flex-1">
-                    <div className="flex flex-wrap items-center gap-2">
-                      {env.isDesktopApp && devices.length > 1 && (
-                        <Button type="button" size="sm" variant="secondary"
-                          disabled={switchingMode || (device.routing_mode === "cloud" && (!device.online || killSwitch || loadFailed))}
-                          onClick={() => void handleModeChange(device.routing_mode === "desktop" ? "cloud" : "desktop", device)}>
-                          {device.routing_mode === "desktop" ? "暂停此电脑" : "启用此电脑"}
+            <ul className="divide-y divide-border" aria-label="已绑定桌面设备">
+              {devices.map(device => {
+                const paused = device.routing_mode === "cloud";
+                const ready = !paused && device.online && !killSwitch;
+                return (
+                  <li key={device.id} data-testid={"desktop-device-" + device.id}
+                    className="flex min-w-0 flex-wrap items-center justify-between gap-3 py-4 first:pt-0 last:pb-0">
+                    <div className="flex min-w-0 items-start gap-3">
+                      <span className="oc-icon-badge size-9 shrink-0 rounded-xl" aria-hidden="true">
+                        <Laptop size={18} strokeWidth={1.75} />
+                      </span>
+                      <div className="min-w-0">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="break-all text-body font-medium text-fg">{device.public_name || "未命名电脑"}</span>
+                          <Badge tone={ready ? "success" : "neutral"} size="sm" data-testid={"desktop-device-status-" + device.id}>
+                            <StatusDot tone={ready ? "success" : "neutral"} />
+                            {paused ? "已暂停" : device.online ? "在线" : "离线"}
+                          </Badge>
+                        </div>
+                        <div className="mt-1 flex flex-wrap gap-x-3 gap-y-1 text-caption text-muted">
+                          <span>{formatPlatformLabel(device.platform)} · {device.id.slice(0, 8)}</span>
+                          <span>最后活跃：{device.last_seen_at ? <TimeAgo value={device.last_seen_at} /> : "暂无记录"}</span>
+                          {device.cert_expires_at && <span>证书到期：{formatDate(device.cert_expires_at, "date")}</span>}
+                        </div>
+                        {!device.online && <p className="mt-1 text-caption text-muted">请在这台电脑的本机工作区重新连接。</p>}
+                      </div>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-1">
+                      <Button size="sm" variant="ghost" disabled={busy} onClick={() => void manage(device, "rename")}>重命名</Button>
+                      {env.isDesktopApp && (
+                        <Button size="sm" variant="secondary" disabled={busy || (paused && (!device.online || killSwitch || !localModeAvailable))}
+                          onClick={() => void manage(device, "toggle")}>
+                          {paused ? "启用此电脑" : "暂停此电脑"}
                         </Button>
                       )}
-                      <StatusDot tone={device.online ? "success" : "neutral"} />
-                      <span className="truncate text-body font-medium text-fg">
-                        {device.public_name || "未命名电脑"}
-                      </span>
-                      <Badge tone="neutral" size="sm">
-                        {formatPlatformLabel(device.platform)}
-                      </Badge>
-                      <Badge
-                        tone={device.online ? "success" : "neutral"}
-                        size="sm"
-                        data-testid={`desktop-device-status-${device.id}`}
-                      >
-                        {device.online ? "在线" : "离线"}
-                      </Badge>
+                      <Button size="sm" variant="ghost" disabled={busy} className="gap-1.5 text-danger hover:bg-danger-soft/40"
+                        onClick={() => void manage(device, "revoke")}>
+                        <Unlink size={13} aria-hidden="true" />解绑设备
+                      </Button>
                     </div>
-
-                    <div className="mt-1.5 flex flex-wrap items-center gap-x-4 gap-y-1 text-caption text-muted">
-                      <span>
-                        证书到期：
-                        {device.cert_expires_at
-                          ? formatDate(device.cert_expires_at, "date")
-                          : "—"}
-                      </span>
-                      <span>
-                        最后活跃：
-                        {device.last_seen_at ? (
-                          <TimeAgo value={device.last_seen_at} />
-                        ) : (
-                          "暂无记录"
-                        )}
-                      </span>
-                    </div>
-                  </div>
-
-                  <Button
-                    type="button"
-                    size="sm"
-                    variant="secondary"
-                    className="oc-btn-tactile shrink-0 gap-1.5 text-danger hover:border-danger/40 hover:bg-danger-soft/40 [@media(hover:none)]:min-h-11"
-                    loading={revokingId === device.id}
-                    disabled={Boolean(revokingId) || switchingMode}
-                    onClick={() => void handleRevoke(device)}
-                  >
-                    <Unlink size={13.5} strokeWidth={1.85} aria-hidden="true" />
-                    解绑设备
-                  </Button>
-                </li>
-              ))}
+                  </li>
+                );
+              })}
             </ul>
           )}
+          <p className="border-t border-border pt-3 text-caption leading-relaxed text-muted">
+            在输入框「＋ → 运行环境」选择云端或已授权的在线电脑。每个会话单独选择，可同时执行。电脑离线时，任务不会自动转到云端。
+          </p>
         </div>
       )}
-
-      {confirmDialogEl}
+      {env.isDesktopApp ? (
+        <DesktopCurrentClientCard env={env} latestRelease={release} />
+      ) : (
+        <div id="devices-installer" className="min-w-0">
+          <DesktopWebDownloadCard env={env} release={release} releaseLoading={releaseLoading} refreshRelease={refreshRelease} />
+        </div>
+      )}
+      {confirmEl}
+      {promptEl}
     </section>
   );
 }
