@@ -1,10 +1,57 @@
 import { createRoot } from "react-dom/client";
+import { useState } from "react";
+import { ModelSelectorExtras } from "../src/components/ModelSelectorExtras";
+import { ModelSelector } from "../src/components/ModelSelector";
+import { UltraPickerContext, useCodexUltraTurn, type UltraOffer } from "../src/lib/codexUltraTurn";
 import { AgentGroupCard } from "../src/components/chat/AgentGroupCard";
 import { createSession, type ChatMessage } from "../src/lib/chat/model";
 import { coalesceProcessIdentities } from "@openclaude/client-core/persist";
 import { applyOutboundContentBlocks, type OutboundBlockContext } from "@openclaude/client-core/chat/reducers/outboundBlockHandlers";
 
 const root = createRoot(document.getElementById("root")!);
+function Pilot() {
+  const bridge = (window as Window & { isolatedOffer?: UltraOffer }).isolatedOffer;
+  const [model, setModel] = useState(bridge?.model ?? "gpt-6.3-astra");
+  const [outcome, setOutcome] = useState("");
+  const [decision, setDecision] = useState("");
+  const [writes, setWrites] = useState(0);
+  const [offer] = useState(() => bridge ?? ({
+    id: "offline", model: "gpt-6.3-astra", session: "test", mode: "team", expiresAt: Date.now() + 30000,
+  }));
+  const hash = location.hash;
+  const mode = hash === "#advisor" ? "advisor" : "team";
+  const controller = useCodexUltraTurn({ model, session: offer.session, mode, engine: "codex",
+    standardSpeed: hash !== "#fast" }, hash === "#absent" ? undefined : offer);
+  return <main><UltraPickerContext.Provider value={controller.picker}>
+    {bridge ? <ModelSelector
+      placement="composer" models={[{ id: model, display_name: model }]} selectedId={model}
+      onSelect={setModel} parentEngine="codex" collabMode={mode}
+      effortSupported={["high", "max"]} effortActive="max" onSelectEffort={() => setWrites(n => n + 1)}
+    /> : <ModelSelectorExtras
+      layout={innerWidth < 640 ? "dock" : "column"} label={model}
+      models={[]} selectedId={model} tierLabel={null} effectiveMultiplier={1}
+      selectedCursor={undefined} cursorMembers={[]} cursorEfforts={[]}
+      showCursorEffort={false} showCursorFast={false} showGrokFast={false}
+      showServiceTiers={false} availableServiceTiers={[]} effectiveServiceTier={null}
+      fastTierMult={2} ultraTierMult={6} showCursorContextTier={false} activeCursorContextTier="standard"
+      showContextTier={false} selectedContext={null} contextMembers={[]}
+      showPlatformEffort effortSupported={["high","max"]} effortActive="max"
+      parentEngine="codex" collabMode={mode}
+      onSelectEffort={() => setWrites(n => n + 1)}
+      onOpenChange={() => {}} onRememberAndSelect={() => {}} onSelectCursor={() => {}} onSelectContext={async () => {}}
+    />}
+    </UltraPickerContext.Provider>
+    {controller.picker?.active && <strong>Ultra 仅本次</strong>}
+    {controller.stale && <p role="alert">Ultra 已失效，请重新选择</p>}
+    <button onClick={() => setModel(v => v === offer.model ? v + "-400k" : offer.model)}>换模型</button>
+    <button onClick={() => {
+      const first = controller.take();
+      setDecision(JSON.stringify(first));
+      setOutcome(first.kind + "/" + controller.take().kind);
+    }}>本次发送</button>
+    <output data-decision={decision}>{outcome} · 写入偏好 {writes}</output>
+  </main>;
+}
 const sess = createSession({ id: "test", agentId: "main" });
 const ctx = { frame: {}, isCronPush: false, effects: {}, frameTurnOwnerId: "t" } as OutboundBlockContext;
 function paint(rows: ChatMessage[]) {
@@ -13,7 +60,9 @@ function paint(rows: ChatMessage[]) {
   </main>);
 }
 const saved = sessionStorage.getItem("native-test");
-if (saved) {
+if (location.search === "?pilot") {
+  root.render(<Pilot />);
+} else if (saved) {
   paint(coalesceProcessIdentities(JSON.parse(saved)));
 } else {
   for (const revision of [1, 2, 1, 2]) {

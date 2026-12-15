@@ -1739,8 +1739,13 @@ export function makeCodexRelayHandler(deps: CodexRelayDeps): CodexRelayHandler {
           detachBodyAbort = () => signal.removeEventListener('abort', stop)
         }
         if (observeResponses) {
+          // Some personal upstreams omit Content-Type on valid Responses
+          // streams. Require independent SSE framing in that case. Explicit
+          // non-SSE media types remain ineligible. Never rewrite the headers.
+          const contentType = upstream.headers.get('content-type')
           const nativeEvidence = !!(nativeHint?.nativeMemberHint || nativeHint?.nativeRootHint) &&
-            upstream.status === 200 && /^text\/event-stream(?:\s*;|$)/i.test(upstream.headers.get('content-type') ?? '')
+            upstream.status === 200 && (contentType === null ? 'framed' :
+              /^text\/event-stream(?:\s*;|$)/i.test(contentType))
           const tap = codexResponseTiming(observeTiming, () => performance.now(), upstreamStartedAt, undefined, nativeEvidence)
           tap.on('error', reject)
           body.pipe(tap).pipe(res)

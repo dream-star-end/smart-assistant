@@ -63,6 +63,18 @@ export class NativeRunIndex {
     }
   }
 
+  /** Consume a one-shot parent before starting its app-server. Even a simple
+   * answer with no tool calls must fence retries on a new process/signal.
+   * This is NOT a child reservation and must not reduce available slots. */
+  claimManaged(owner: string, request: string): boolean {
+    const db = this.open()
+    return db.transaction(() => {
+      if (db.prepare('SELECT 1 FROM native_turn WHERE owner=? OR request=?').get(owner, request)) return false
+      return db.prepare('INSERT INTO native_turn(owner, request, touched) VALUES (?,?,?)')
+        .run(owner, request, Date.now()).changes === 1
+    }).immediate()
+  }
+
   /** Reserve before returning a hook decision. A journal outage, replay or
    * closed owner must never turn into a best-effort grant. */
   hold(owner: string, request: string, key: string, engine: string, placeholder: boolean,

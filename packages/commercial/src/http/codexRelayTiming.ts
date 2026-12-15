@@ -129,7 +129,7 @@ export function codexResponseTiming(
   now: () => number = () => performance.now(),
   startedAt = now(),
   limit = EVENT_LIMIT,
-  nativeEvidence = false,
+  nativeEvidence: boolean | 'framed' = false,
 ): Transform {
   const decoder = new StringDecoder('utf8')
   let buffer = ''
@@ -144,12 +144,28 @@ export function codexResponseTiming(
     seen.add(stage)
     emit(observe, { stage, elapsedMs: now() - startedAt })
   }
-  const event = (block: string): void => {
+  const framed = nativeEvidence === 'framed'
+  const event = (block: string, delimited = true): void => {
     try {
-      const data = block.split('\n').filter(line => line.startsWith('data:'))
+      const lines = block.split(/\r?\n/)
+      const data = lines.filter(line => line.startsWith('data:'))
         .map(line => line.slice(5).trimStart()).join('\n')
+      if (framed) {
+        // No MIME declaration: only complete, bounded SSE events, never
+        // e.g. a trailing JSON fragment flushed after a transport abort.
+        if (!delimited || lines.some(line => !/^(?:data:|event:|:|$)/.test(line))) ambiguous = true
+        if (data === '[DONE]') ambiguous = true
+      }
       if (!data || data === '[DONE]') return
       const value = obj(JSON.parse(data))
+      if (framed) {
+        const names = lines.filter(line => line.startsWith('event:'))
+        if (names.length > 1 || (names.length === 1 && names[0].slice(6).trim() !== value.type) ||
+            typeof value.type !== 'string' || !value.type.startsWith('response.') ||
+            (!created && (value.type !== 'response.created' || obj(value.response).status !== 'in_progress'))) {
+          ambiguous = true
+        }
+      }
       if (typeof value.delta === 'string' && value.delta.trim().length > 0) {
         if (value.type === 'response.output_text.delta') once('first_text_delta')
         if (value.type === 'response.reasoning_text.delta' || value.type === 'response.reasoning_summary_text.delta') {
@@ -167,6 +183,7 @@ export function codexResponseTiming(
         const proof: TimingFields = {}
         if (nativeEvidence) {
           const state = response.status
+          if (framed) proof.nativeStreamSource = 'framed'
           if (!ambiguous && created && created === response.id &&
               (state === 'completed' || state === 'cancelled' || state === 'failed' || state === 'incomplete') &&
               value.type === 'response.' + state) {
@@ -189,7 +206,7 @@ export function codexResponseTiming(
           responseServiceTier: observedServiceTier(response.service_tier),
         })
       }
-    } catch { /* malformed/oversize events do not affect the original stream */ }
+    } catch { if (framed) ambiguous = true }
   }
   const consume = (text: string): void => {
     buffer += text
@@ -197,10 +214,12 @@ export function codexResponseTiming(
     while ((separator = /\r?\n\r?\n/.exec(buffer))) {
       const block = buffer.slice(0, separator.index)
       if (!skipping && Buffer.byteLength(block) <= limit) event(block)
+      else if (framed) ambiguous = true
       buffer = buffer.slice(separator.index + separator[0].length)
       skipping = false
     }
     if (Buffer.byteLength(buffer) > limit) {
+      if (framed) ambiguous = true
       // Retain separator lookbehind, never a partial content event.
       buffer = buffer.slice(-3)
       skipping = true
@@ -214,7 +233,8 @@ export function codexResponseTiming(
       callback(null, chunk)
     },
     flush(callback) {
-      try { consume(decoder.end()); if (buffer && !skipping) event(buffer) } catch {}
+      try { consume(decoder.end()); if (buffer && !skipping) event(buffer, false) }
+      catch { once('sse_observation_unavailable') }
       buffer = ''
       callback()
     },

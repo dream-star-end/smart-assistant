@@ -18,5 +18,5 @@ export function codexLeafRestrictions(depth?: number): string[] {
  * exist, refuse stale or forged requests. Never downgrade to a paid default. */
 export function unavailableNativeEffort(effort: unknown): string | undefined {
   if (!isEngineLocalTurnExempt() || effort !== 'ultra') return
-  return 'Ultra 暂未开放：原生子任务还不能在启动前统一核准额度和停止权限。请重新选择思考强度。'
+  return 'Ultra 暂未开放：还需验证独立运行环境、真实子任务用量和取消结果。请重新选择思考强度。'
 }

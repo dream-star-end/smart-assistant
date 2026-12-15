@@ -34,6 +34,44 @@ function deny(): never { throw new Error('CODEX_MANAGED_TURN_DENIED') }
  */
 export async function submitIsolatedCodexTurn(host: DelegateRuntimeHost, runner: CodexAppServerRunner,
                                              permit: Permit, text: string): Promise<void> {
+  return submitManaged(host, runner, permit, text)
+}
+
+/** One decision in a fresh, physically offline worker. No public frame,
+ * preference, model default, or reused session can select this entry. */
+export async function selectIsolatedUltra(host: DelegateRuntimeHost, runner: CodexAppServerRunner, permit: Permit) {
+  const r = runner as unknown as CodexRpcTransportHost
+  const { isolatedUltraRoute, isolatedOffer, ultraInCatalogue, ultraThreadParams, ultraTurnParams } =
+    await import('./codexManagedUltra.js')
+  const route = isolatedUltraRoute(r)
+  const snapshot = Object.freeze({ ...permit })
+  const { parent, message, owner, turnKey, model, signal, authorized } = snapshot
+  const session = host.sessions.getByKey(parent)
+  const adapter = session?.runner
+  const mode = session?._collabModeTurn
+  const valid = () => !!route && r.codexRouteSignature() === route && runner.serviceTier == null &&
+    isCodexManagedProbeModel(model) && r.opts.model === model && r.effortLevel === 'max' &&
+    !signal.aborted && !used.has(signal) && !!session && session === host.sessions.getByKey(parent) &&
+    session.runner === adapter && mode === session._collabModeTurn && (mode === 'team' || mode === 'swarm') &&
+    session._currentTurnKey === turnKey && session._runningClientMessageId === message &&
+    session.userId === owner && !session.parentSessionKey && !session._turnReadOnly && !session._advisorTurn &&
+    adapter?.engineId === 'codex' && adapter.model === model && !adapter.executionBackend && authorized() === true
+  if (!valid() || !observeNativeDelegation() || managedProcesses.has(r) ||
+      (mode !== 'team' && mode !== 'swarm')) deny()
+  const { offer, take } = isolatedOffer(parent, model, mode)
+  return Object.freeze({
+    offer,
+    async submit(selection: unknown, text: string) {
+      if (!take(selection) || !text.trim() || !valid() || isolatedUltraRoute(r) !== route) deny()
+      await submitManaged(host, runner, snapshot, text, { route: route!, ultraInCatalogue, ultraThreadParams, ultraTurnParams })
+    },
+  })
+}
+
+type Ultra = Pick<typeof import('./codexManagedUltra.js'), 'ultraInCatalogue' | 'ultraThreadParams' | 'ultraTurnParams'> & { route: string }
+
+async function submitManaged(host: DelegateRuntimeHost, runner: CodexAppServerRunner, permit: Permit,
+                             text: string, ultra?: Ultra): Promise<void> {
   const r = runner as unknown as CodexRpcTransportHost
   const { parent, owner, turnKey, message, model, signal, authorized } = permit
   if (!observeNativeDelegation() || used.has(signal) || signal.aborted) deny()
@@ -51,6 +89,7 @@ export async function submitIsolatedCodexTurn(host: DelegateRuntimeHost, runner:
   let admit: ReturnType<typeof bindCodexManagedAdmission>
   let threadSent = false, turnSent = false
   const live = () => !closed && !signal.aborted && !host._shuttingDown && !r.shuttingDown &&
+    (!ultra || (r.codexRouteSignature() === ultra.route && runner.serviceTier == null)) &&
     !r.opts.remote && !r.opts.hermeticNoTools && !r.advisorReadOnly && !r.opts.resumeSessionId &&
     (r.opts.delegationDepth ?? 0) === 0 && r.opts.sessionKey === parent && r.opts.agentId === agent &&
     r.opts.model === model && r.opts.cwd === cwd && r.effortLevel === 'max' && observeNativeDelegation() &&
@@ -92,7 +131,7 @@ export async function submitIsolatedCodexTurn(host: DelegateRuntimeHost, runner:
   // another invocation that got this runner in the meantime.
   let owned = false
   try {
-    if (!fresh()) deny()
+    if (!fresh() || !nativeRuns.claimManaged(parent, turnKey, message)) deny()
     used.add(signal)
     managedProcesses.set(r, {
       beforeSpawn() {
@@ -109,7 +148,7 @@ export async function submitIsolatedCodexTurn(host: DelegateRuntimeHost, runner:
         if (method === 'thread/start') {
           if (threadSent || p.cwd !== cwd || p.model !== model) deny()
           threadSent = true
-          const response = await send({ ...p, ephemeral: true })
+          const response = await send(ultra ? ultra.ultraThreadParams(p) : { ...p, ephemeral: true })
           const started = response as CodexManagedScope['started']
           const thread = started?.thread
           const version = String(asRecord(r.initializedPayload).userAgent).split(' ')[0].split('/')[1]
@@ -122,6 +161,10 @@ export async function submitIsolatedCodexTurn(host: DelegateRuntimeHost, runner:
           ])
           const requirements = asRecord(req).requirements
           if (!live() || !managedSpawnVerified(version, managedCommand, cwd, requirements, listing)) deny()
+          if (ultra) {
+            const catalogue = await r.sendRequest('model/list', { limit: 100, includeHidden: true })
+            if (!live() || !ultra.ultraInCatalogue(catalogue, model)) deny()
+          }
           root = { started, version, thread: thread.id, cwd, command: managedCommand, listing, requirements }
           return response
         }
@@ -131,7 +174,7 @@ export async function submitIsolatedCodexTurn(host: DelegateRuntimeHost, runner:
             p.threadId !== root.thread || p.model !== model || collab.mode !== 'default' ||
             asRecord(collab.settings).model !== model || asRecord(collab.settings).reasoning_effort !== 'max') deny()
         turnSent = true
-        const response = await send(params)
+        const response = await send(ultra ? ultra.ultraTurnParams(p) : params)
         const turn = asRecord(asRecord(response).turn).id
         if (typeof turn !== 'string' || !turn || !live()) deny()
         const thread = root.thread
@@ -151,7 +194,9 @@ export async function submitIsolatedCodexTurn(host: DelegateRuntimeHost, runner:
     if (owned) {
       // Fence reuse without retaining the entire session or the signing key.
       managedProcesses.set(r, { beforeSpawn: deny, attach: deny, request: async () => deny() })
-      await runner.shutdown()
+      try { await runner.shutdown() } finally {
+        if (!turnSent) nativeRuns.finish(parent, turnKey)
+      }
     }
   }
 }

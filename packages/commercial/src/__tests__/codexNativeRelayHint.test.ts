@@ -47,6 +47,7 @@ test('an unambiguous root is never a child, and a malformed child is never a roo
 })
 
 for (const scenario of ['pre-header abort', 'normal', 'no trace', 'client id', 'not selfhost',
+  'parent untyped', 'child untyped', 'untyped no trace', 'untyped error',
   'parent abort', 'parent done', 'child cancelled', 'not SSE', 'error HTTP'] as const) {
   test('actual relay native attempt: ' + scenario, { timeout: 12000 }, async t => {
     const secret = randomBytes(32).toString('hex')
@@ -80,6 +81,8 @@ for (const scenario of ['pre-header abort', 'normal', 'no trace', 'client id', '
         projected = new Headers(init?.headers)
         for await (const _ of init!.body as unknown as AsyncIterable<Buffer>) { /* drain */ }
         resolveStart()
+        if (scenario.includes('untyped')) return new Response(Buffer.from(wire),
+          { status: scenario === 'untyped error' ? 400 : 200 })
         if (!abort) return new Response(wire, { status: scenario === 'error HTTP' ? 400 : 200, headers: {
           'content-type': scenario === 'not SSE' ? 'text/plain' : 'text/event-stream; charset=utf-8',
         } })
@@ -92,7 +95,7 @@ for (const scenario of ['pre-header abort', 'normal', 'no trace', 'client id', '
       },
     })
     const server = createServer((req, res) => {
-      if (scenario !== 'no trace') bindEgressTrace(req, 'codex-relay')
+      if (!scenario.includes('no trace')) bindEgressTrace(req, 'codex-relay')
       void handler(req, res, ctx).then(resolveEnd)
     })
     t.after(() => { server.closeAllConnections(); server.close() })
@@ -126,12 +129,13 @@ for (const scenario of ['pre-header abort', 'normal', 'no trace', 'client id', '
     const dispatches = rows.filter(e => e.stage === 'upstream_dispatch')
     assert.equal(dispatches.length, 1)
     const row = dispatches[0]!
-    const eligible = !isRoot && !['client id', 'no trace', 'not selfhost'].includes(scenario)
+    const eligible = !isRoot && !['client id', 'no trace', 'untyped no trace', 'not selfhost'].includes(scenario)
     assert.equal(row.nativeRootHint, isRoot ? digest('root', parent, turn) : undefined)
     const proofs = rows.filter(e => e.nativeResponseStatus !== undefined)
-    const matched = ['parent done', 'normal', 'child cancelled'].includes(scenario)
+    const matched = ['parent done', 'normal', 'child cancelled', 'parent untyped', 'child untyped'].includes(scenario)
     assert.equal(proofs.length, Number(matched))
     if (matched) {
+      assert.equal(proofs[0].nativeStreamSource, scenario.includes('untyped') ? 'framed' : undefined)
       assert.equal(proofs[0].nativeResponseStatus, status)
       assert.equal(proofs[0].nativeResponseKey, createHash('sha256').update('codex-response:' + upstreamId).digest('hex'))
       assert.equal(proofs[0].requestId, row.requestId)

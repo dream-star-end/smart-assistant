@@ -43,6 +43,15 @@ export class NativeRuns {
     return turn
   }
 
+  claimManaged(parent: string, turnKey: string, message: string): boolean {
+    if (!observeNativeDelegation() || !parent || !turnKey || !message) return false
+    const owner = nativeKey(parent, turnKey), request = nativeKey(parent, message)
+    if (this.degraded.has(request) || this.turns.has(owner) ||
+        !this.safely(() => this.index.claimManaged(owner, request))) return false
+    this.turn(parent, owner)
+    return true
+  }
+
   /** Only the authenticated hook path calls this. Check and debit in one
    * synchronous gateway segment; never hold an unjournaled reservation. */
   reserve(parent: string, turnKey: string, message: string, engine: NativeDelegation['engine'],
