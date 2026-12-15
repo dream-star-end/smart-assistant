@@ -1,5 +1,7 @@
 import { createRoot } from "react-dom/client";
 import { useState } from "react";
+import { UltraAvailabilityContext, useUltraConsent } from "../src/lib/useUltraConsent";
+import type { AuthSession } from "../src/lib/types";
 import { ModelSelectorExtras } from "../src/components/ModelSelectorExtras";
 import { ModelSelector } from "../src/components/ModelSelector";
 import { UltraPickerContext, useCodexUltraTurn, type UltraOffer } from "../src/lib/codexUltraTurn";
@@ -9,6 +11,34 @@ import { coalesceProcessIdentities } from "@openclaude/client-core/persist";
 import { applyOutboundContentBlocks, type OutboundBlockContext } from "@openclaude/client-core/chat/reducers/outboundBlockHandlers";
 
 const root = createRoot(document.getElementById("root")!);
+const auth = { snapshot: () => ({ epoch: 1, token: "offline" }) } as unknown as AuthSession;
+function Consent() {
+  const seed = (window as Window & { isolatedOffer: UltraOffer }).isolatedOffer;
+  const [model, setModel] = useState(seed.model);
+  const [status, setStatus] = useState("");
+  const [writes, setWrites] = useState(0);
+  const [open, setOpen] = useState(false);
+  const turn = useUltraConsent({ pickerOpen: open, auth, model, engine: "codex", mode: "team", effort: "max",
+    agentId: "main", session: seed.session.split(":").at(-1)!, standardSpeed: true, enabled: true });
+  return <main>
+    <UltraAvailabilityContext.Provider value={turn.availability}>
+      <UltraPickerContext.Provider value={turn.picker}>
+        <ModelSelector open={open} onOpenChange={setOpen} placement="composer" models={[{ id: model, display_name: model }]} selectedId={model}
+          onSelect={setModel} parentEngine="codex" collabMode="team"
+          effortSupported={["high", "max"]} effortActive="max" onSelectEffort={() => setWrites(n => n + 1)} />
+      </UltraPickerContext.Provider>
+    </UltraAvailabilityContext.Provider>
+    {turn.picker?.active && <strong>Ultra 仅本次</strong>}
+    {turn.notice && <p role="alert">{turn.notice}</p>}
+    <button onClick={() => setModel(model + "-400k")}>换模型</button>
+    <button onClick={() => {
+      const send = () => turn.send("Compare two independent datasets.", true, () => "ordinary");
+      const first = send(), second = send();
+      void Promise.resolve(first).then(v => setStatus(String(v) + "/" + String(second)));
+    }}>本次发送</button>
+    <output>{status} · 写入偏好 {writes}</output>
+  </main>;
+}
 function Pilot() {
   const bridge = (window as Window & { isolatedOffer?: UltraOffer }).isolatedOffer;
   const [model, setModel] = useState(bridge?.model ?? "gpt-6.3-astra");
@@ -60,7 +90,9 @@ function paint(rows: ChatMessage[]) {
   </main>);
 }
 const saved = sessionStorage.getItem("native-test");
-if (location.search === "?pilot") {
+if (location.search === "?consent") {
+  root.render(<Consent />);
+} else if (location.search === "?pilot") {
   root.render(<Pilot />);
 } else if (saved) {
   paint(coalesceProcessIdentities(JSON.parse(saved)));

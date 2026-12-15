@@ -22,8 +22,13 @@ import {
   buildSignedInternalBridgeHeaders,
   InternalBridgeReplayCache,
 } from '../routes/internalBridgeAuth.js'
+import { createHash, randomUUID } from 'node:crypto'
+import { isEngineLocalTurnExempt } from '../modelAuthority.js'
+import { waitForUltraConsent } from '../engine/codexUltraConsent.js'
+import type { AgentSession } from '../sessionTypes.js'
 import {
   handleInternalSessionBackgroundState,
+  handleInternalUltraConsent,
   handleInternalSessionBgCmdCancel,
   handleInternalSessionDelegateCancel,
   listSessionOriginCrons,
@@ -856,6 +861,75 @@ describe('internal container background routes (bridge auth + replay)', () => {
     OC_CONTAINER_ID: '42',
     OC_BRIDGE_NONCE: 'a'.repeat(64),
   }
+
+  it('binds signed Ultra consent to one live parent and exact text; replay, owner drift and revocation fail closed', async () => {
+    const url = '/internal/sessions/sess-1/codex-ultra'
+    const key = 'agent:main:webchat:dm:sess-1'
+    const model = 'gpt-6.3-astra'
+    const session = { sessionKey: key, userId: 'master:3', agentId: 'main', runner: { engineId: 'codex', model },
+      _collabModeTurn: 'team', _currentTurnKey: 'turn', _runningClientMessageId: 'msg' } as unknown as AgentSession
+    const scope = { agentId: 'main', model, mode: 'team' }
+    const prepare = { ...scope, action: 'prepare' }
+    let rev = 1
+    const ownerEnv = { ...env, OC_SELFHOST_ENGINE_LOCAL_TURNS: '1', OC_USER_ID: '3' }
+    const deps = {
+      env: ownerEnv,
+      ultraOwner: () => isEngineLocalTurnExempt(ownerEnv) ? ownerEnv.OC_USER_ID : undefined,
+      replayCache: new InternalBridgeReplayCache(),
+      ultraSession: (k: string, sid: string) => {
+        assert.equal(k, key)
+        assert.equal(sid, 'sess-1')
+        return { session, mode: 'team', rev }
+      },
+    }
+    const sign = (body: string) => buildSignedInternalBridgeHeaders({
+      containerId: 42, bridgeNonce: env.OC_BRIDGE_NONCE, method: 'POST', pathAndQuery: url, body,
+    })
+    async function ask(request: unknown, actor = '3', signed?: Record<string, string>) {
+      const body = JSON.stringify({ actor, request })
+      const req = mockReq({ method: 'POST', url, body, headers: signed ?? sign(body) })
+      const r = mockRes()
+      await handleInternalUltraConsent(req, r.res, new URL(url, 'http://c'), deps)
+      return r.result()
+    }
+    const signed = sign(JSON.stringify({ actor: '3', request: prepare }))
+    assert.deepEqual((await ask(prepare, '3', signed)).json, { state: 'blocked', reason: 'worker' })
+    assert.equal((await ask(prepare, '3', signed)).status, 409)
+    assert.equal((await ask(prepare, '3', {})).status, 401)
+    assert.equal((await ask(prepare, '4')).status, 403)
+    deps.env.OC_SELFHOST_ENGINE_LOCAL_TURNS = '0'
+    assert.equal((await ask(prepare)).status, 403)
+    deps.env.OC_SELFHOST_ENGINE_LOCAL_TURNS = '1'
+    assert.equal((await ask({ ...prepare, model: model + '-1m' })).status, 400)
+    const text = 'current draft'
+    const digest = createHash('sha256').update(text).digest('hex')
+    for (const change of ['missing-prepare', 'text', 'rev', 'turn', 'abort', 'worker', 'owner', 'adapter', 'none']) {
+      const signal = new AbortController()
+      let live = true
+      const offer = { id: randomUUID(), model, session: key, mode: 'team' as const, expiresAt: Date.now() + 3000 }
+      const done = waitForUltraConsent(session, offer, signal.signal, text, () => live)
+      assert.equal(Object.getOwnPropertySymbols({ ...session }).length, 0)
+      assert.equal(JSON.stringify(session).includes(offer.id), false)
+      assert.equal(await waitForUltraConsent(session, offer, signal.signal, text, () => true), false)
+      if (change !== 'missing-prepare') assert.equal((await ask(prepare)).json?.id, offer.id)
+      if (change === 'none') {
+        assert.equal((await ask({ ...prepare, mode: 'swarm' })).json?.state, 'blocked')
+        assert.equal((await ask(prepare)).json?.id, offer.id)
+      }
+      if (change === 'rev') rev++
+      if (change === 'turn') session._currentTurnKey = 'new'
+      if (change === 'abort') signal.abort()
+      if (change === 'worker') live = false
+      if (change === 'owner') session.userId = 'master:9'
+      if (change === 'adapter') session.runner = { ...session.runner }
+      const auth = { ...scope, action: 'authorize', id: offer.id, digest: change === 'text' ? '0'.repeat(64) : digest }
+      const replies = await Promise.all([ask(auth), ask(auth)])
+      assert.equal(replies.filter(r => r.json?.state === 'accepted').length, change === 'none' ? 1 : 0, change)
+      assert.equal(await done, change === 'none')
+      session.userId = 'master:3'
+      session._currentTurnKey = 'turn'
+    }
+  })
 
   it('rejects unauthenticated requests fail-closed (401) and replays (409)', async () => {
     const replayCache = new InternalBridgeReplayCache()
