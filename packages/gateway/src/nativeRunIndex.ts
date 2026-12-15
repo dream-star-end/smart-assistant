@@ -65,10 +65,17 @@ export class NativeRunIndex {
 
   /** Reserve before returning a hook decision. A journal outage, replay or
    * closed owner must never turn into a best-effort grant. */
-  hold(owner: string, request: string, key: string, engine: string, placeholder: boolean): boolean {
+  hold(owner: string, request: string, key: string, engine: string, placeholder: boolean,
+       expectedCodexHolds?: number): boolean {
     const db = this.open()
     return db.transaction(() => {
       if (db.prepare('SELECT 1 FROM native_turn WHERE request=? AND owner<>?').get(request, owner)) return false
+      // The controlled Codex lane never adopts a previous process's open
+      // owner. Check durable vs in-memory claims under the same write lock.
+      if (engine === 'codex') {
+        const held = db.prepare('SELECT COUNT(*) AS n FROM native_hold WHERE owner=?').get(owner) as { n: number }
+        if (held.n !== expectedCodexHolds || held.n >= 2) return false
+      }
       const seen = db.prepare('SELECT engine,states FROM native_receipt WHERE key=?').get(key) as
         { engine: string; states: string } | undefined
       if (seen && (!placeholder || seen.engine !== engine || seen.states !== '[]')) return false
