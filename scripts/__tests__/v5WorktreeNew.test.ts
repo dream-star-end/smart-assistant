@@ -550,3 +550,95 @@ test('worktree npm hooks: one cold pass, late sibling reuse, real CLI and change
     donor.cleanup()
   }
 })
+
+test('managed tsc CLI: one cold publisher, isolated delayed restores, A/B/A replay, no false green', async t => {
+  if (process.platform !== 'linux') return t.skip('Linux host admission')
+  const donor = fakeDonor()
+  const base = mkdtempSync(path.join(tmpdir(), 'v5-cold-siblings-'))
+  const vault = path.join(base, 'home/.cache/oc-v5-worktree-tsc-v1')
+  const env: NodeJS.ProcessEnv = {
+    ...process.env, CI: '', GITHUB_ACTIONS: '', OC_V5_WORKTREE_AUTO_ROOT: '1',
+    OC_V5_CANONICAL: donor.dir, OC_V5_WORKTREE_BASE_DIR: base, HOME: path.join(base, 'home'),
+    OC_HOST_GATE_SLOTS_DIR: path.join(base, 'slots'), OC_HOST_LEASE_DB_PATH: path.join(base, 'lease.db'),
+    OC_HOST_DEPLOY_LOCK_PATH: path.join(base, 'deploy.lock'), OC_HOST_SYSTEMCTL_BIN: 'none',
+    OC_HOST_SYSTEMD_RUN_BIN: 'none', OC_HOST_OOM_SCORE_ADJ_FILE: path.join(base, 'oom'),
+    OC_HOST_MEMINFO_FILE: path.join(base, 'meminfo'), OC_HOST_POLL_INTERVAL_SEC: '0.1',
+  }
+  delete env.OC_HOST_GATE_ACTIVE
+  const cli = 'node_modules/.bin/tsc'
+  const gate = path.join(root, 'scripts/host/oc-host-cmd-gate.sh')
+  const src = 'packages/protocol/src/index.ts'
+  const file = 'packages/protocol/dist-types/src/index.d.ts'
+  const create = (name: string) => {
+    const r = sh([name, 'HEAD'], env)
+    assert.equal(r.status, 0, r.stdout + r.stderr)
+    return path.join(base, 'openclaude-v5-' + name)
+  }
+  try {
+    const put = project(donor.dir)
+    const donorBin = path.join(donor.dir, 'node_modules/typescript/bin/tsc')
+    rmSync(donorBin)
+    symlinkSync(realpathSync(tsc), donorBin)
+    for (const file of ['lib/build-v5-worktree-tsc-seed.mjs', 'lib/v5-worktree-tsc.cjs']) {
+      put('scripts/' + file, readFileSync(path.join(root, 'scripts', file), 'utf8'))
+    }
+    execFileSync('git', ['add', 'scripts'], { cwd: donor.dir })
+    execFileSync('git', ['commit', '-m', 'managed root build'], { cwd: donor.dir })
+    writeFileSync(path.join(base, 'meminfo'), 'MemAvailable: 16000000 kB\nSwapTotal: 0 kB\nSwapFree: 0 kB\n')
+    writeFileSync(path.join(base, 'deploy.lock'), '')
+    execFileSync('sqlite3', [path.join(base, 'lease.db'),
+      'CREATE TABLE train(resource TEXT,status TEXT); CREATE TABLE lease(resource TEXT,status TEXT);'])
+    const [a, b, c, d, invalid] = ['a', 'b', 'c', 'd', 'invalid'].map(create)
+    assert.ok(lstatSync(path.join(a, cli)).isFile())
+    assert.equal(realpathSync(path.join(a, 'node_modules/.bin/tsx')), realpathSync(path.join(donor.dir, 'node_modules/.bin/tsx')))
+    assert.ok(lstatSync(path.join(donor.dir, cli)).isSymbolicLink())
+    const throughGate = (tree: string) => promisify(execFile)('bash', [gate], {
+      env: { ...env, SSH_ORIGINAL_COMMAND: 'cd ' + tree + ' && ' + cli + ' -b' },
+    })
+    const both = await Promise.allSettled([throughGate(a), throughGate(b)])
+    const logs = both.map(r => {
+      if (r.status === 'rejected') throw r.reason
+      return r.value.stdout
+    }).join('\n')
+    assert.equal(logs.match(/root tsc published:/g)?.length, 1, logs)
+    assert.equal(logs.match(/verified private seed: 2 packages/g)?.length, 1, logs)
+    assert.notEqual(lstatSync(path.join(a, file)).ino, lstatSync(path.join(b, file)).ino)
+    assert.deepEqual(readFileSync(path.join(a, file)), readFileSync(path.join(b, file)))
+    const run = (cwd: string, args: string[] = ['--build', '--verbose'], extra = {}) =>
+      spawnSync(path.join(cwd, cli), args, { cwd, encoding: 'utf8', env: { ...env, ...extra } })
+    const next = run(a)
+    assert.equal(next.status, 0, next.stdout + next.stderr)
+    assert.match(next.stdout, /is up to date/)
+    assert.doesNotMatch(next.stdout, /published:|Building project/)
+    writeFileSync(path.join(c, src), 'export const getFenceState = (): number => 43\n')
+    const changed = run(c)
+    assert.equal(changed.status, 0, changed.stdout + changed.stderr)
+    assert.match(changed.stdout, /root tsc published:/)
+    const delayed = run(d)
+    assert.equal(delayed.status, 0, delayed.stdout + delayed.stderr)
+    assert.match(delayed.stdout, /verified private seed: 2 packages/)
+    assert.match(delayed.stdout, /is up to date/)
+    const generations = readdirSync(vault)
+    assert.equal(generations.filter(n => n.endsWith('.previous')).length, 1)
+    const prior = generations.map(f => readFileSync(path.join(vault, f)))
+    for (const tree of [invalid, d]) {
+      writeFileSync(path.join(tree, src), 'export const getFenceState = (): number => "bad"\n')
+      const bad = run(tree)
+      assert.notEqual(bad.status, 0)
+      assert.match(bad.stdout + bad.stderr, /TS2322/)
+    }
+    assert.equal(existsSync(path.join(invalid, file)), false)
+    assert.deepEqual(generations.map(f => readFileSync(path.join(vault, f))), prior)
+    const ci = run(invalid, ['--build', '--verbose'], { CI: 'true' })
+    assert.notEqual(ci.status, 0)
+    assert.match(ci.stdout, /Building project/)
+    assert.doesNotMatch(ci.stdout, /root tsc/)
+    assert.equal(run(a, ['-b', '--clean']).status, 0)
+    assert.equal(existsSync(path.join(a, file)), false)
+    assert.equal(existsSync(path.join(b, file)), true)
+    assert.equal(readFileSync(path.join(donor.dir, 'packages/protocol/dist-types/.tsbuildinfo'), 'utf8'), '{"version":"fake"}\n')
+  } finally {
+    rmSync(base, { recursive: true, force: true })
+    donor.cleanup()
+  }
+})

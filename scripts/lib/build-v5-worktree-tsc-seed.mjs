@@ -1,5 +1,5 @@
 // OCV5-1326. This is a seed, not type-check evidence. Never import dist-types
-// from the donor. Only an explicit, successful, cold SolutionBuilder can publish.
+// from the donor. Only a successful, cold SolutionBuilder can publish.
 // The last good snapshot is private to this UID, sibling directory and compiler.
 import { createHash, randomUUID } from 'node:crypto'
 import fs from 'node:fs'
@@ -184,6 +184,28 @@ function installWeb(ts, data) {
   }
 }
 
+// Keep exactly one previous generation, so an A/B/A sequence does not
+// evict both sessions' usable inputs. No directory scanning or partial hits.
+function snapshot(file) {
+  const stat = fs.lstatSync(file)
+  check(stat.isFile() && stat.uid === process.getuid() && !(stat.mode & 0o077) &&
+    stat.size <= 256 * 1024 * 1024, 'invalid snapshot file')
+  const bytes = fs.readFileSync(file)
+  const payload = bytes.subarray(64)
+  check(hash(payload) === bytes.subarray(0, 64).toString(), 'damaged snapshot')
+  return bytes
+}
+
+function replaceSnapshot(file, bytes) {
+  const tmp = file + '.' + randomUUID()
+  try {
+    fs.writeFileSync(tmp, bytes, { mode: 0o600, flag: 'wx' })
+    fs.renameSync(tmp, file)
+  } finally {
+    fs.rmSync(tmp, { force: true })
+  }
+}
+
 function main(mode, web, installHere = false) {
   check(mode === 'publish' || mode === 'restore', 'expected publish, publish-web, restore or restore-web')
   if (mode === 'publish') fs.mkdirSync(cache, { recursive: true, mode: 0o700 })
@@ -205,33 +227,36 @@ function main(mode, web, installHere = false) {
     const data = build(ts, web)
     const groups = web ? validateWeb(ts, data) : validate(ts, data)
     if (installHere) {
-      check(web, 'automatic installation requires independent noEmit')
-      installWeb(ts, data)
+      if (web) installWeb(ts, data)
+      else install(ts, data, groups)
     } else {
       replay(ts, data.probes)
     }
     const payload = gzipSync(JSON.stringify({ identity, ...data }), { level: 1 })
-    const tmp = slot + '.' + randomUUID()
+    const next = Buffer.concat([Buffer.from(hash(payload)), payload])
     try {
-      fs.writeFileSync(tmp, Buffer.concat([Buffer.from(hash(payload)), payload]), { mode: 0o600, flag: 'wx' })
-      fs.renameSync(tmp, slot)
-    } finally {
-      fs.rmSync(tmp, { force: true })
-    }
+      const previous = snapshot(slot)
+      if (!previous.subarray(0, 64).equals(next.subarray(0, 64))) replaceSnapshot(slot + '.previous', previous)
+    } catch { /* missing/damaged old slot: no promotion */ }
+    replaceSnapshot(slot, next)
     if (web) return 'published web: ' + data.probes.length + ' probes'
     return 'published: ' + groups.size + ' packages, ' + data.files.length + ' files, ' + data.probes.length + ' probes'
   }
-  let groups, data
-  try {
-    const bytes = fs.readFileSync(slot)
-    const payload = bytes.subarray(64)
-    check(hash(payload) === bytes.subarray(0, 64).toString(), 'damaged snapshot')
-    data = JSON.parse(gunzipSync(payload, { maxOutputLength: 256 * 1024 * 1024 }))
-    check(data.identity === identity, 'compiler or helper changed')
-    groups = web ? validateWeb(ts, data) : validate(ts, data)
-    replay(ts, data.probes)
-  } catch (e) {
-    return 'cold: ' + e.message
+  let groups, data, miss
+  for (const file of [slot, slot + '.previous']) {
+    try {
+      const payload = snapshot(file).subarray(64)
+      data = JSON.parse(gunzipSync(payload, { maxOutputLength: 256 * 1024 * 1024 }))
+      check(data.identity === identity, 'compiler or helper changed')
+      groups = web ? validateWeb(ts, data) : validate(ts, data)
+      replay(ts, data.probes)
+      break
+    } catch (e) {
+      // A corrupt or incompatible primary is a hard miss. Only different
+      // source inputs justify replaying an independently verified generation.
+      if (file !== slot || !e.message.startsWith('input changed:')) return 'cold: ' + (miss || e.message)
+      miss = e.message
+    }
   }
   if (web) {
     installWeb(ts, data)
@@ -239,6 +264,42 @@ function main(mode, web, installHere = false) {
   }
   install(ts, data, groups)
   return 'verified private seed: ' + groups.size + ' packages, ' + data.files.length + ' files'
+}
+
+// A root build has several mutually dependent outputs. Never mix our
+// cold solution with *any* existing project, including a partial CLI run.
+function rootOutputsAbsent() {
+  const dirs = ['packages', 'packages/channels']
+  for (const dir of dirs) {
+    if (!fs.existsSync(dir)) continue
+    for (const child of fs.readdirSync(dir, {withFileTypes: true})) {
+      if ((child.isDirectory() || child.isSymbolicLink()) &&
+          fs.lstatSync(path.join(dir, child.name, 'dist-types'), {throwIfNoEntry: false})) return false
+    }
+  }
+  return true
+}
+
+function warmRoot() {
+  if (process.platform !== 'linux' || process.env.CI || process.env.GITHUB_ACTIONS ||
+      process.env.OC_V5_WORKTREE_AUTO_ROOT === '0' || !privateTree('OC_V5_WORKTREE_AUTO_ROOT') ||
+      !fs.existsSync('tsconfig.json') || !rootOutputsAbsent()) return
+  const restored = main('restore', false)
+  // A missing or stale snapshot is never evidence. The cold SolutionBuilder
+  // both produces the declarations for this tree and publishes the snapshot.
+  // The CLI still runs, so edits after installation are typechecked too.
+  console.log('  · root tsc ' + (restored.startsWith('cold:') ? main('publish', false, true) : restored))
+}
+
+function privateTree(flag) {
+  const stampPath = '.v5-worktree-cache.json'
+  const meta = fs.lstatSync(stampPath, { throwIfNoEntry: false })
+  if (!meta?.isFile() || meta.size > 8192 || !fs.lstatSync('.git', { throwIfNoEntry: false })?.isFile()) return false
+  try {
+    const stamp = JSON.parse(fs.readFileSync(stampPath, 'utf8'))
+    return stamp.fresh === 0 && stamp.method === 'symlink' &&
+      (process.env[flag] === '1' || stamp.donor === '/opt/openclaude/openclaude-v5-selfhost')
+  } catch { return false }
 }
 
 // A tree can be created before a sibling finishes its cold check, then
@@ -250,13 +311,8 @@ function warmWeb() {
   if (process.platform !== 'linux' || process.env.CI || process.env.GITHUB_ACTIONS || opt === '0' ||
       !['prebuild', 'pretypecheck'].includes(process.env.npm_lifecycle_event) ||
       fs.lstatSync(webInfo, { throwIfNoEntry: false })) return
-  const stampPath = '.v5-worktree-cache.json'
-  const meta = fs.lstatSync(stampPath, { throwIfNoEntry: false })
-  if (!meta?.isFile() || meta.size > 8192 || !fs.lstatSync('.git', { throwIfNoEntry: false })?.isFile()) return
+  if (!privateTree('OC_V5_WORKTREE_AUTO_WEB')) return
   try {
-    const stamp = JSON.parse(fs.readFileSync(stampPath, 'utf8'))
-    if (stamp.fresh !== 0 || stamp.method !== 'symlink' ||
-        (opt !== '1' && stamp.donor !== '/opt/openclaude/openclaude-v5-selfhost')) return
     const web = createRequire(path.resolve(webProject))
     if (web.resolve('typescript') !== local.resolve('typescript') ||
         fs.realpathSync(path.dirname(webInfo)) !== path.resolve(path.dirname(webInfo))) return
@@ -277,7 +333,9 @@ function warmWeb() {
 
 try {
   const mode = process.argv[2]
-  if (mode === 'warm-web') {
+  if (mode === 'warm-root') {
+    warmRoot()
+  } else if (mode === 'warm-web') {
     warmWeb()
   } else if (mode === 'restore-web' || mode === 'publish-web') {
     console.log('  · web tsc ' + main(mode.split('-')[0], true))
