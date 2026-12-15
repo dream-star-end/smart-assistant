@@ -11473,7 +11473,8 @@
       "symptom": "媒体工坊在共享 Flow 提交前未能核对设置，唯一服务账号误转待复核并停用订阅配乐。画布暂停后仍显示排队。预检只在空白项目内有限重读，不重放生成，区分登录、授权与预检失败，暂停保留分镜及用户草稿。",
       "rootFixCommit": "44bbcd04",
       "coverageCommits": [
-        "7c419e3a"
+        "7c419e3a",
+        "cd572f6a"
       ],
       "regressions": [
         {
@@ -11510,6 +11511,16 @@
           "layer": "unit",
           "path": "packages/commercial/src/media-studio/__tests__/creative.test.ts",
           "assertion": "director: selected timing is factual, shot-scoped and independent of operation permissions"
+        },
+        {
+          "layer": "unit",
+          "path": "packages/commercial/src/flow/__tests__/producer.test.ts",
+          "assertion": "accepts pristine Close or legacy Done only inside the empty Style editor, without writing"
+        },
+        {
+          "layer": "unit",
+          "path": "packages/commercial/src/flow/__tests__/producer.test.ts",
+          "assertion": "rejects unrelated or ambiguous controls, drafts and changed routes before writing or sending"
         }
       ]
     },
