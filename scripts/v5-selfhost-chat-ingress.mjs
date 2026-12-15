@@ -11,6 +11,7 @@ import { WebSocket, WebSocketServer } from 'ws'
 
 const helper = fileURLToPath(new URL('./lib/selfhost-chat-fd.py', import.meta.url))
 const bridge = '/ws/user-chat-bridge'
+const renew = '/ws/user-chat-renew'
 const maxPayload = 16 * 1024 * 1024
 const maxHeld = 4 * 1024 * 1024
 const restart = 4509
@@ -44,9 +45,9 @@ function controlFrame(data, binary) {
   try { return JSON.parse(data.toString()) } catch { return undefined }
 }
 
-function relay(client, protocols, agent, { port, controlSocket, deadlineMs, observe }) {
+function relay(client, initialBearer, agent, { port, controlSocket, deadlineMs, observe, challenges }) {
   const connection = randomUUID()
-  let upstream, deadline, route
+  let upstream, deadline, route, cancelChallenge
   function report(event, code) {
     observe({ event, connection, slot: route?.slot, generation: route?.generation, code, held: pending.length })
   }
@@ -59,6 +60,7 @@ function relay(client, protocols, agent, { port, controlSocket, deadlineMs, obse
     report('closed', code)
     phase = 'closed'
     clearTimeout(deadline)
+    cancelChallenge?.()
     pending.length = 0
     if (client.readyState === WebSocket.OPEN) {
       if (code === 1005 || code === 1006 || code === 1015) client.terminate()
@@ -91,12 +93,12 @@ function relay(client, protocols, agent, { port, controlSocket, deadlineMs, obse
     if (frame?.type === 'ping' && Number.isSafeInteger(frame.id)) {
       return send(client, JSON.stringify({ type: 'pong', id: frame.id }))
     }
-    if (phase === 'hello' && !binary && data.length <= maxHeld) {
+    if (phase !== 'initial' && !binary && data.length <= maxHeld) {
       let hello
       try { hello = JSON.parse(data.toString()) } catch { /* ordinary opaque payload */ }
       if (hello?.type === 'inbound.hello') {
         // Unstamped or stale snapshots must not replace the new cursor later.
-        if (!Array.isArray(hello.peers) || hello.ingressGeneration !== route.generation) return
+        if (phase !== 'hello' || !Array.isArray(hello.peers) || hello.ingressGeneration !== route.generation) return
         delete hello.ingressGeneration
         send(upstream, JSON.stringify(hello))
         if (phase !== 'closed') {
@@ -111,8 +113,22 @@ function relay(client, protocols, agent, { port, controlSocket, deadlineMs, obse
     pending.push([data, binary])
   })
 
+  function requestBearer(generation) {
+    const nonce = randomUUID().replaceAll('-', '')
+    return new Promise(resolve => {
+      const settle = bearer => {
+        challenges.delete(nonce)
+        cancelChallenge = undefined
+        resolve(bearer)
+      }
+      challenges.set(nonce, settle)
+      cancelChallenge = () => settle(undefined)
+      send(client, JSON.stringify({ type: 'sys.chat_renew', nonce, generation }))
+    })
+  }
+
   async function attach(previous, originalCode, originalReason) {
-    phase = 'connecting'
+    phase = previous ? 'connecting' : 'initial'
     deadline = setTimeout(finish, deadlineMs)
     const next = await readRoute(controlSocket)
     if (phase === 'closed') return
@@ -122,9 +138,19 @@ function relay(client, protocols, agent, { port, controlSocket, deadlineMs, obse
       return finish(originalCode, originalReason)
     }
     route = next
+    let bearer = initialBearer
+    if (previous && challenges) {
+      bearer = await requestBearer(next.generation)
+      if (!bearer || phase === 'closed') return
+      const confirmed = await readRoute(controlSocket)
+      if (phase === 'closed') return
+      if (confirmed.generation !== next.generation || confirmed.slot !== next.slot) return finish()
+      report('renewed')
+    }
+    if (challenges) initialBearer = undefined
     // Fixed loopback target, fresh authentication at each Master. Never use a
     // client-controlled URL, cookies, forwarded identity or status-supplied ports.
-    const ws = new WebSocket('ws://127.0.0.1:' + port + bridge + '?via=chat-v1', protocols, {
+    const ws = new WebSocket('ws://127.0.0.1:' + port + bridge + '?via=chat-v1', ['bearer', bearer], {
       handshakeTimeout: 4000, perMessageDeflate: false, maxPayload, followRedirects: false,
       headers: { 'User-Agent': agent },
     })
@@ -133,8 +159,9 @@ function relay(client, protocols, agent, { port, controlSocket, deadlineMs, obse
     ws.on('message', (data, binary) => {
       if (ws !== upstream || phase === 'closed') return
       const marker = controlFrame(data, binary)
+      if (marker?.type === 'sys.chat_renew' || marker?.type === 'sys.chat_reattach') return
       if (marker?.type !== 'sys.chat_attached') return send(client, data, binary)
-      if (phase !== 'connecting' || marker.slot !== next.slot) return finish()
+      if (phase !== (previous ? 'connecting' : 'initial') || marker.slot !== next.slot) return finish()
       if (!previous) {
         report('attached')
         return release()
@@ -163,16 +190,34 @@ export async function startChatIngress({
   if (!dir.isDirectory() || dir.uid !== process.getuid() || (dir.mode & 0o077)) throw new Error('private directory required')
   const endpoint = path.join(directory, 'bridge.sock')
   const marker = path.join(directory, 'accepting')
+  const readyForRenewal = path.join(directory, 'renew-ready')
   const handoff = path.join(directory, 'handoff.sock')
-  if ([marker, handoff].some(p => fs.existsSync(p))) throw new Error('existing listener or marker')
+  if ([marker, handoff, readyForRenewal].some(p => fs.existsSync(p))) throw new Error('existing listener or marker')
+  const challenges = new Map()
+  let draining = false
   const wss = new WebSocketServer({ noServer: true, perMessageDeflate: false, maxPayload })
   const server = http.createServer((_req, res) => res.writeHead(404).end())
   server.on('upgrade', (req, socket, head) => {
     const protocols = (req.headers['sec-websocket-protocol'] || '').split(',').map(v => v.trim())
-    if (req.url !== bridge || protocols.length !== 2 || protocols[0] !== 'bearer' ||
-        !protocols[1] || wss.clients.size >= 64) return socket.destroy()
+    if (protocols[0] !== 'bearer' || !protocols.at(-1)) return socket.destroy()
+    if (req.url === renew) {
+      if (protocols.length !== 3 || !/^r-[a-f0-9]{32}$/.test(protocols[1])) return socket.destroy()
+      const accept = challenges.get(protocols[1].slice(2))
+      if (!accept) return socket.destroy()
+      // No relay, input handling or business admission on the proof channel.
+      return wss.handleUpgrade(req, socket, head, proof => {
+        proof.on('error', () => {})
+        accept(protocols[2])
+        proof.close(1000)
+      })
+    }
+    const renewable = protocols.length === 3 && protocols[1] === 'chat-renew-v1'
+    if (draining || req.url !== bridge || (!renewable && protocols.length !== 2) ||
+        wss.clients.size >= 64) return socket.destroy()
     wss.handleUpgrade(req, socket, head, client => {
-      relay(client, protocols, req.headers['user-agent'] || '', { port, controlSocket, deadlineMs, observe })
+      relay(client, protocols.at(-1), req.headers['user-agent'] || '', {
+        port, controlSocket, deadlineMs, observe, challenges: renewable ? challenges : undefined,
+      })
     })
   })
   server.listen(endpoint)
@@ -181,13 +226,19 @@ export async function startChatIngress({
   const child = spawn('/usr/bin/python3', ['-IS', helper, 'serve', directory], {
     stdio: ['ignore', 'pipe', 'inherit'], env: {},
   })
-  const drain = () => { fs.rmSync(marker, { force: true }) }
+  const drain = () => {
+    draining = true
+    fs.rmSync(marker, { force: true })
+  }
   let closing = false
   const exit = once(child, 'exit')
   const close = async (graceful = false) => {
     if (closing) return
     closing = true
     drain()
+    // Keep proof upgrades available to draining connections until they leave.
+    if (graceful) await Promise.all([...wss.clients].map(ws => new Promise(done => ws.once('close', done))))
+    fs.rmSync(readyForRenewal, { force: true })
     server.close()
     server.closeAllConnections()
     if (!graceful) for (const client of wss.clients) client.terminate()
@@ -199,6 +250,7 @@ export async function startChatIngress({
   try {
     const ready = await Promise.race([once(child.stdout, 'data'), exit])
     if (ready[0]?.toString().trim() !== 'ready') throw new Error('handoff listener unavailable')
+    fs.writeFileSync(readyForRenewal, '', { mode: 0o600, flag: 'wx' })
     fs.writeFileSync(marker, '', { mode: 0o600, flag: 'wx' })
   } catch (err) {
     await close()

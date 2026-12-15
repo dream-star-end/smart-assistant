@@ -12,6 +12,7 @@ import { startChatIngress } from '../v5-selfhost-chat-ingress.mjs'
 import { createHandleUpgrade } from '../../packages/commercial/src/ws/bridge/upgradeHandshake.ts'
 import { selfhostChatIngress } from '../../packages/commercial/src/ws/bridge/selfhostChatIngress.ts'
 import { signAccess } from '../../packages/commercial/src/auth/jwt.ts'
+import { ChatSocketCore } from '../../packages/client-core/src/chat/socketCore/chatSocketCore.ts'
 
 const options = { timeout: 15000 }
 const hello = (ingressGeneration, n) => ({
@@ -69,6 +70,7 @@ async function rig(t, { deadlineMs = 4000 } = {}) {
       startBridge: ({ userWs, containerWs, earlyMessages, uid }) => {
         slot.admissions++
         slot.ws = userWs
+        if (slot.announceReady) send(userWs, { type: 'sys.relay_ready', automaticRecoveryOwner: 'master-v1' })
         const echo = data => {
           const frame = JSON.parse(data.toString())
           frames.push([name, frame])
@@ -95,9 +97,12 @@ async function rig(t, { deadlineMs = 4000 } = {}) {
     directory, port: fd.port, controlSocket, deadlineMs, observe: event => events.push(event),
   })
   assert.equal(statSync(path.join(directory, 'handoff.sock')).mode & 0o077, 0)
-  async function connect(uid = '3', suffix = '?ingress=1') {
+  async function connect(uid = '3', suffix = '?ingress=1', renewable = false) {
     const { token } = await signAccess({ sub: uid, role: 'admin' }, key)
-    const ws = new WebSocket('ws://127.0.0.1:' + fd.port + '/ws/user-chat-bridge' + suffix, ['bearer', token])
+    const protocols = ['bearer', token]
+    // The direct/legacy handler always reads the LAST protocol as the token.
+    if (renewable) protocols.splice(1, 0, 'chat-renew-v1')
+    const ws = new WebSocket('ws://127.0.0.1:' + fd.port + '/ws/user-chat-bridge' + suffix, protocols)
     holders.push(ws)
     const offer = suffix === '' && uid === '3' ? receive(ws) : null
     await once(ws, 'open')
@@ -120,7 +125,192 @@ async function rig(t, { deadlineMs = 4000 } = {}) {
     assert.equal(response.statusCode, 200)
     await once(response, 'end')
   }
-  return { ...slots, service, frames, events, flip, connect }
+  async function renew(nonce, sub = '3', options = {}) {
+    const { token } = await signAccess({ sub, role: 'admin' }, key, options)
+    const proof = new WebSocket('ws://127.0.0.1:' + fd.port + '/ws/user-chat-renew',
+      ['bearer', 'r-' + nonce, token])
+    holders.push(proof)
+    proof.on('error', () => {})
+    const code = await new Promise(resolve => proof.once('close', resolve))
+    return { code, token }
+  }
+  return { ...slots, service, frames, events, flip, connect, renew, directory,
+    url: 'ws://127.0.0.1:' + fd.port + '/ws/user-chat-bridge',
+    issue: async () => (await signAccess({ sub: '3', role: 'admin' }, key)).token,
+  }
+}
+
+const challenge = async ws => {
+  const result = await Promise.race([
+    receive(ws),
+    once(ws, 'close').then(([code]) => ({ closed: code })),
+  ])
+  assert.equal(result.type, 'sys.chat_renew', JSON.stringify(result))
+  assert.match(result.nonce, /^[a-f0-9]{32}$/)
+  assert.equal(result.generation, 2)
+  return result.nonce
+}
+
+test('an expired original bearer really fails a legacy slot change', options, async t => {
+  t.mock.timers.enable({ apis: ['Date'], now: Date.now() })
+  const { A, B, connect, flip } = await rig(t)
+  const ws = await connect()
+  t.mock.timers.tick(16 * 60_000)
+  await flip('B')
+  const closing = once(ws, 'close')
+  A.ws.close(4509, 'server_restart')
+  assert.equal((await closing)[0], 1008)
+  assert.equal(B.admissions, 0)
+})
+
+test('ChatSocketCore + real FD: one refresh after 16 minutes, same socket, updated cursor, no work replay even while draining', options, async t => {
+  t.mock.timers.enable({ apis: ['Date'], now: Date.now() })
+  const { A, B, flip, frames, url, events, service, issue } = await rig(t)
+  const sockets = []
+  let token = await issue()
+  let refreshes = 0
+  const core = new ChatSocketCore({
+    defaultAgentId: 'main',
+    host: {
+      runtimeEnv: { clientKind: 'web', isOnline: () => true },
+      resolveWsUrl: () => url,
+      openWebSocket: (target, protocols) => {
+        const ws = new WebSocket(target, protocols)
+        sockets.push(ws)
+        return ws
+      },
+    },
+    getAuthEpoch: () => 4, getToken: () => token,
+    silentRefresh: async epoch => {
+      refreshes++
+      token = await issue()
+      return { kind: 'success', epoch, result: { accessToken: token, accessExp: 0, remember: true } }
+    },
+    onAuthExpired: () => assert.fail('unexpected expiry'),
+  })
+  t.after(() => core.stop())
+  const session = core.ensureSession('p', 'main')
+  core.setGateReady(true)
+  const direct = sockets[0]
+  assert.equal((await receive(direct)).type, 'sys.chat_offer')
+  const closed = once(direct, 'close')
+  A.ws.close(4509, 'server_restart')
+  await closed
+  core.retryConnectNow()
+  const retained = sockets[1]
+  assert.equal((await receive(retained)).slot, 'A')
+  assert.equal(service.active(), 1)
+  const ready = receive(retained)
+  send(A.ws, { type: 'sys.relay_ready', automaticRecoveryOwner: 'master-v1' })
+  assert.equal((await ready).type, 'sys.relay_ready')
+  const sent = receive(retained)
+  assert.equal(await core.sendMessage({ sessId: 'p', agentId: 'main', text: 'only-on-A' }), true)
+  const submitted = (await sent).frame
+  assert.equal(submitted.type, 'inbound.message')
+  assert.ok(submitted.clientMessageId)
+  assert.equal(core.offlineQueue[0]?.state, 'awaiting_admission')
+  session._lastFrameSeqByKey = { 'agent:main:webchat:dm:p': 64 }
+  session._sendingInFlight = true
+  t.mock.timers.tick(16 * 60_000)
+  const stopped = service.close(true)
+  B.announceReady = true
+  await flip('B')
+  const subscribed = new Promise(resolve => retained.on('message', data => {
+    const msg = JSON.parse(data.toString())
+    if (msg.slot === 'B' && msg.frame.type === 'inbound.hello') resolve(msg.frame)
+  }))
+  A.ws.close(4509, 'server_restart')
+  const hello = await subscribed
+  assert.equal(hello.peers[0].lastFrameSeq, 64)
+  assert.equal(hello.peers[0].inFlight, true)
+  assert.equal(hello.ingressGeneration, undefined)
+  assert.equal(core.ws, retained)
+  assert.equal(refreshes, 1)
+  assert.equal(sockets.length, 3)
+  assert.equal(sockets[2].url, url.replace('-bridge', '-renew'))
+  assert.equal(B.admissions, 1)
+  // An ordered response on B proves that nothing behind the hello replayed
+  // the unacknowledged dispatch, even after a second sys.relay_ready.
+  send(retained, { type: 'ping', id: 77 })
+  assert.equal((await receive(retained)).frame.id, 77)
+  assert.deepEqual(frames.filter(([, f]) => f.type === 'inbound.message'), [['A', submitted]])
+  assert.equal(core.offlineQueue[0]?.state, 'awaiting_admission')
+  assert.equal(JSON.stringify([events, frames, B.upgrades]).includes(token), false)
+  assert.deepEqual(events.map(e => e.event), ['attached', 'renewed', 'changed', 'resubscribed'])
+  core.stop()
+  await stopped
+})
+
+test('a timed out challenge cannot reopen a session or release queued input', options, async t => {
+  const { A, B, connect, flip, renew, frames } = await rig(t, { deadlineMs: 1500 })
+  const ws = await connect('3', '?ingress=1', true)
+  await flip('B')
+  const ask = challenge(ws)
+  A.ws.terminate()
+  const nonce = await ask
+  send(ws, work('blocked'))
+  assert.equal((await once(ws, 'close'))[0], 4509)
+  assert.notEqual((await renew(nonce)).code, 1000)
+  assert.equal(B.admissions, 0)
+  assert.equal(frames.length, 1)
+})
+
+test('browser renews after expiry on a single-use control upgrade; no bearer or prior work enters the replacement', options, async t => {
+  t.mock.timers.enable({ apis: ['Date'], now: Date.now() })
+  const { A, B, connect, flip, renew, frames, events } = await rig(t)
+  const ws = await connect('3', '?ingress=1', true)
+  send(ws, work('prior'))
+  assert.equal((await receive(ws)).slot, 'A')
+  t.mock.timers.tick(16 * 60_000)
+  await flip('B')
+  const ask = challenge(ws)
+  A.ws.close(4509, 'server_restart')
+  const nonce = await ask
+  send(ws, hello(1, 7))
+  send(ws, work('held'))
+  assert.equal(B.admissions, 0)
+  assert.notEqual((await renew(nonce, '4')).code, 1000)
+  assert.notEqual((await renew(nonce, '3', { ttlSeconds: -5 })).code, 1000)
+  assert.notEqual((await renew('0'.repeat(32))).code, 1000)
+  assert.equal(B.admissions, 0)
+  const changed = receive(ws)
+  const { code, token } = await renew(nonce)
+  assert.equal(code, 1000)
+  assert.deepEqual(await changed, { type: 'sys.chat_reattach', generation: 2 })
+  assert.notEqual((await renew(nonce)).code, 1000)
+  const replies = []
+  const done = new Promise(resolve => ws.on('message', data => {
+    replies.push(JSON.parse(data.toString()))
+    if (replies.length === 2) resolve()
+  }))
+  send(ws, hello(2, 27))
+  await done
+  assert.deepEqual(replies.map(r => r.frame), [JSON.parse(JSON.stringify(hello(undefined, 27))), work('held')])
+  assert.equal(B.admissions, 1)
+  assert.equal(ws.readyState, WebSocket.OPEN)
+  assert.deepEqual(frames.filter(([, f]) => f.clientMessageId), [['A', work('prior')], ['B', work('held')]])
+  assert.equal(JSON.stringify([frames, events, B.upgrades]).includes(token), false)
+  assert.equal(JSON.stringify([frames, events, B.upgrades]).includes(nonce), false)
+})
+
+for (const failure of ['suspended', 'intervening cutover']) {
+  test('a renewal cannot admit pending input after ' + failure, options, async t => {
+    const { A, B, connect, flip, renew, frames } = await rig(t)
+    const ws = await connect('3', '?ingress=1', true)
+    await flip('B')
+    const ask = challenge(ws)
+    A.ws.terminate()
+    const nonce = await ask
+    send(ws, work('blocked'))
+    if (failure === 'suspended') B.active = false
+    else await flip('A')
+    const closing = once(ws, 'close')
+    await renew(nonce)
+    assert.equal((await closing)[0], failure === 'suspended' ? 1008 : 4509)
+    assert.equal(B.admissions, 0)
+    assert.equal(A.admissions, 1)
+    assert.equal(frames.length, 1)
+  })
 }
 
 test('chat ingress: real FD survives A retirement and B loss; fresh cursors, no submitted work replay', options, async t => {
@@ -226,6 +416,23 @@ test('chat ingress: drain applies only to new sockets, other users and ordinary 
   assert.equal((await receive(retained)).frame.clientMessageId, 'draining')
   retained.close()
   await stopped
+})
+
+test('rolling upgrade: new browser on v1 ingress or direct fallback still authenticates with bearer last', options, async t => {
+  const { service, directory, connect, flip, A, B, renew } = await rig(t)
+  rmSync(path.join(directory, 'renew-ready'))
+  const ws = await connect('3', '?ingress=1', true)
+  assert.equal(service.active(), 1)
+  await flip('B')
+  A.ws.close(4509, 'server_restart')
+  assert.deepEqual(await receive(ws), { type: 'sys.chat_reattach', generation: 2 })
+  send(ws, hello(2, 28))
+  assert.equal((await receive(ws)).slot, 'B')
+  service.drain()
+  await connect('3', '?ingress=1', true)
+  assert.equal(service.active(), 1)
+  assert.notEqual((await renew('0'.repeat(32))).code, 1000)
+  assert.equal(B.admissions, 2)
 })
 
 test('chat ingress: hold limit fails closed without forwarding a partial batch', options, async t => {
