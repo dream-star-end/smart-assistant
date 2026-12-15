@@ -1,9 +1,9 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
+import { mkdtempSync, mkdirSync, readFileSync, readdirSync, writeFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { createRequire } from "node:module";
 import { dirname, join, resolve } from "node:path";
-import { test } from "node:test";
+import { after as afterAssets, test } from "node:test";
 import { fileURLToPath } from "node:url";
 import tailwindcss from "@tailwindcss/vite";
 import { build as viteBuild } from "vite";
@@ -45,6 +45,7 @@ function configErrorSnapshot(clientMessageId, ts, frameSeq) {
 
 test("INC-20261006-MODEL-CONFIG-CARD-BILLING-COPY: mid-turn config-changed card tells the billing truth and names the button it shows", { timeout: 180000 }, async (t) => {
   const assetDir = mkdtempSync(join(tmpdir(), "oc-model-config-card-browser-"));
+  afterAssets(() => rmSync(assetDir, { recursive: true, force: true }));
   await build({
     entryPoints: [join(here, "process-disclosure-app-harness.tsx")], bundle: true,
     splitting: true, format: "esm", outdir: assetDir, entryNames: "app", chunkNames: "chunks/[name]-[hash]", jsx: "automatic",
@@ -64,7 +65,7 @@ test("INC-20261006-MODEL-CONFIG-CARD-BILLING-COPY: mid-turn config-changed card 
   });
   assert.equal(transformCount, red ? 1 : 0);
   const cssDir = join(assetDir, "css-build"); mkdirSync(cssDir);
-  await viteBuild({ root: join(here, ".."), configFile: false, logLevel: "silent", plugins: [tailwindcss()], build: { outDir: cssDir, emptyOutDir: true, cssCodeSplit: false, rollupOptions: { input: join(here, "preview-styles.ts"), output: { assetFileNames: "styles[extname]" } } } });
+  await viteBuild({ root: join(here, ".."), configFile: false, logLevel: "silent", plugins: [tailwindcss()], build: { outDir: cssDir, copyPublicDir: false, emptyOutDir: true, cssCodeSplit: false, rollupOptions: { input: join(here, "preview-styles.ts"), output: { assetFileNames: "styles[extname]" } } } });
   writeFileSync(join(assetDir, "styles.css"), readFileSync(join(cssDir, readdirSync(cssDir).find((n) => n.endsWith(".css")))));
   const preview = await startPreviewServer(assetDir);
   preview.wss.removeAllListeners("connection");

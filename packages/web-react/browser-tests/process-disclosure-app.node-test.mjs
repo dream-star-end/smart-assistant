@@ -73,7 +73,7 @@ test("OCV5-265 App E2E: real WebSocket fixture, not a disconnected preview", { t
     logLevel: "silent",
     plugins: [tailwindcss()],
     build: {
-      outDir: cssDir,
+      outDir: cssDir, copyPublicDir: false,
       emptyOutDir: true,
       cssCodeSplit: false,
       rollupOptions: {

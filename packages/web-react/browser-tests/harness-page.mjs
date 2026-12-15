@@ -28,7 +28,7 @@ export async function buildHarnessPage({ harness, assetDir, plugins = [] }) {
   writeFileSync(entryJs, `import ${JSON.stringify(entry)};\n`);
   const cssDir = join(assetDir, "css-build"); mkdirSync(cssDir);
   await viteBuild({ root: join(here, ".."), configFile: false, logLevel: "silent", plugins: [tailwindcss()],
-    build: { outDir: cssDir, emptyOutDir: true, cssCodeSplit: false,
+    build: { outDir: cssDir, copyPublicDir: false, emptyOutDir: true, cssCodeSplit: false,
       rollupOptions: { input: entryJs, output: { assetFileNames: "styles[extname]" } } } });
   writeFileSync(join(assetDir, "styles.css"), readFileSync(join(cssDir, readdirSync(cssDir).find((n) => n.endsWith(".css")))));
 }

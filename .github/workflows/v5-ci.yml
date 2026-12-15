@@ -138,7 +138,9 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
         with:
+          # Full ancestry for base...head and merge parents; the filter reads names, not blobs.
           fetch-depth: 0
+          sparse-checkout: .github/scripts
 
       - name: Detect changed areas (fail-closed git diff)
         id: filter
@@ -158,7 +160,7 @@ jobs:
       - name: First-wave scheduling gate
         # Wait until `changes` finishes so first-wave jobs (typecheck, lint, gateway shards,
         # storage, web-react) enqueue alongside commercial-unit and v5-ops during this 20s
-        # window before second-wave jobs (commercial-integ 9 shards, web-react-browser,
+        # window before second-wave jobs (commercial-integ, web-react-browser,
         # node-agent-go, protocol, client-core, channels) fan out and saturate the 20 concurrent runners.
         run: |
           echo 'first-wave jobs claiming runners'
@@ -682,16 +684,18 @@ jobs:
         run: npm run build:node-agent && npm run test:node-agent
 
   v5-ops-parts:
-    name: v5-ops (${{ matrix.part }}/2)
+    name: v5-ops (${{ matrix.part }}/3)
     strategy:
       fail-fast: false
       matrix:
         include:
           - part: 1
           - part: 2
+          - part: 3
     outputs:
       part1: ${{ steps.ops.outputs.part1 }}
       part2: ${{ steps.ops.outputs.part2 }}
+      part3: ${{ steps.ops.outputs.part3 }}
     needs: [same-tree]
     if: ${{ always() && !cancelled() && !(needs.same-tree.result == 'success' && needs.same-tree.outputs.skip == 'true') }}
     runs-on: ubuntu-latest
@@ -758,9 +762,9 @@ jobs:
             "PATH=$PATH" \
             "CI=$CI" \
             "TEST_DATABASE_URL=$TEST_DATABASE_URL" \
-            "V5_OPS_SHARD=$PART/2" \
+            "V5_OPS_SHARD=$PART/3" \
             npm run test:v5:ops
-          printf 'part%s=ok\n' "$PART" >> "$GITHUB_OUTPUT"
+          printf 'part%s=%s:%s\n' "$PART" "$PART" "$GITHUB_SHA" >> "$GITHUB_OUTPUT"
 
   v5-ops:
     name: v5-ops
@@ -769,12 +773,20 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 2
     steps:
-      - name: Require both shards
+      - name: Require all three shards
         env:
           RESULT: ${{ needs.v5-ops-parts.result }}
           FIRST: ${{ needs.v5-ops-parts.outputs.part1 }}
           SECOND: ${{ needs.v5-ops-parts.outputs.part2 }}
-        run: test "$RESULT" = success && test "$FIRST" = ok && test "$SECOND" = ok
+          THIRD: ${{ needs.v5-ops-parts.outputs.part3 }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$GITHUB_SHA" =~ ^[0-9a-f]{40}$ ]]
+          test "$RESULT" = success
+          test "$FIRST" = "1:$GITHUB_SHA"
+          test "$SECOND" = "2:$GITHUB_SHA"
+          test "$THIRD" = "3:$GITHUB_SHA"
 
   commercial-unit:
     name: commercial-unit (${{ matrix.part }}/4)
@@ -986,18 +998,19 @@ jobs:
           # 2 核 runner 更慢,pr-1 是长杆 —— 超预算就**拆片**,不要调大这里。
           # pr-1/2/3 的 timeout 保持原值。下面新片的 timeout 对齐各自
           # integ-tiers max-minutes，且都不是 2 核实测（见清单头注释，待审定）。
+          # Long jobs first (advisory order only; GitHub assigns actual slots).
           - shard: pr-1
             timeout: 30
-          - shard: pr-2
-            timeout: 20
           - shard: pr-3
             timeout: 20
-          - shard: pr-4
-            timeout: 30
+          - shard: pr-2
+            timeout: 20
           - shard: pr-5
             timeout: 70
           - shard: pr-8
             timeout: 25
+          - shard: pr-4
+            timeout: 30
           - shard: pr-9
             timeout: 20
 
@@ -1060,7 +1073,7 @@ jobs:
           # pr-2 needs a private unix socket, pr-9 an isolated Redis proof runtime.
           case "$SHARD" in
             pr-2|pr-9)
-              bash .github/scripts/run-parallel.sh 'npm ci' 'sudo apt-get update -qq && sudo apt-get install -y --no-install-recommends redis-server'
+              bash .github/scripts/run-parallel.sh 'npm ci --prefer-offline' 'sudo apt-get update -qq && sudo apt-get install -y --no-install-recommends redis-server'
               ;;
             *) npm ci ;;
           esac

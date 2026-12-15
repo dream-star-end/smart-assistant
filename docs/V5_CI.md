@@ -46,8 +46,8 @@ channels 需真实网关，storage 还运行 MCP 测试，均保持全仓安装�
 | web-react-browser | `npm run test:browser -- --part K/3` | 三个独立 PG/Redis runner，保留真 Chromium、中文字体和原四段测试；按历史耗时分配主段文件 | 20 min |
 | web-react-browser-result | 汇总 `web-react-browser` 三片 | 保留原检查名；调度、矩阵均成功且三片均交回本 SHA 的对应凭证才通过 | 2 min |
 | node-agent-go | `npm run build:node-agent && npm run test:node-agent` | node-agent(Go)编译 + vet + `-race` 单测闭合:容器资源限额/运维参数改动不能带着编译错误或竞态合入(2026-08 FormatFloat 事故) | 10 min |
-| v5-ops | 汇总 `v5-ops-parts` | 仅矩阵成功且收到两份不同分片的成功标记才通过，缺片、取消或失败均不通过 | 2 min |
-| v5-ops-parts | `npm run test:v5:ops`（本地默认全量，CI 传 `V5_OPS_SHARD=1/2` 或 `2/2`，独立 PG 和 root runner） | 发布/回滚脚本的安全契约(真 psql 持久化);迁移编号门规则 + **对真实仓库状态的断言**(不重号、缺口必须声明 `-- order-dependency:`、新迁移登记进 `requiredMigrations`,规则同 `npm run lint:migration-order`) | 20 min |
+| v5-ops | 汇总 `v5-ops-parts` | 仅矩阵成功且收到三份与本次 GITHUB_SHA 及片号匹配的成功标记才通过，缺片、取消或失败均不通过 | 2 min |
+| v5-ops-parts | `npm run test:v5:ops`（本地默认全量，CI 传 `V5_OPS_SHARD=1/3`、`2/3` 或 `3/3`，独立 PG 和 root runner） | 发布/回滚脚本的安全契约(真 psql 持久化);迁移编号门规则 + **对真实仓库状态的断言**(不重号、缺口必须声明 `-- order-dependency:`、新迁移登记进 `requiredMigrations`,规则同 `npm run lint:migration-order`) | 20 min |
 | commercial-unit-result | 检查 `commercial-unit` 矩阵结果 | 保留原 commercial-unit (known-failures diff gate) 检查名 | 2 min |
 | commercial-unit | `npm run test:commercial:unit:gate` | 四片各自使用 PG、Redis 和零基线 diff 门，COMMERCIAL_UNIT_SHARD=K/4 | 30 min |
 | integ-budget | `node --experimental-strip-types .github/scripts/integ-shard-budget.ts check-workflow` | 分片 job 上限等于清单 max-minutes；file/mutex 超时不在 workflow 里再写一套 | 10 min |
@@ -98,6 +98,14 @@ vanilla 前端包及其 `test:web` 脚本已在 V5 仓库彻底移除。
 
 - **PR / push 阻断快门（`.github/workflows/v5-ci.yml` `lint` job + `check:v5`）**：运行 `npm run check:governance:fast`（核心安全与结构守卫）、`npm run check:route-sync`、`npm run check:rest-contract` 与 `npm run check:ui-gates`。
 - **每日慢速治理巡检（`.github/workflows/v5-governance-slow.yml`）**：每日 `20:00 UTC` 及 `workflow_dispatch` 运行全量历史棘轮与治理套件（`npm run check:governance:fast -- --legacy-all`）及死代码周检（`scripts/check-dead-code-weekly.ts`），并上传 JSON 回执产物 `v5-governance-slow-receipt`。
+
+### OCV5-1263：队列和长作业的验收口径
+
+- 路径判定仍取得完整提交历史，只在工作区检出过滤脚本目录。保留三点差异、合并预览双亲、缺证据全跑和 20 秒首批保留窗；矩阵声明顺序只是调度偏好，不假设 GitHub 保证派发顺序。
+- 发布工具三组按 `npm run test:v5:ops` 默认顺序串接，边界在 v5BootstrapEnv 和 v5TrainRefereeAndDebounce 之前。每组单独运行原测试，不互相取消。汇总以当前 SHA 及片号验三张回执，不能拿另外一片的回执补缺。
+- 集成片仍全量按锁安装。需额外安装 Redis 的 pr-2 和 pr-9 优先使用 npm 下载缓存，缺包时联网；其余五片仍用原命令。保留独立 PG、Redis、Bun 和全部环境证明。并行安装输出每个子命令自己的耗时，不把等待较慢一方的时间误算给另一方。
+- 比较从创建到完整首跑终态的墙钟，同时检查全部执行作业秒数、首跑成功率和各片最长时间。增加分片后若总量或排队恶化，不以局部提速宣告达标。
+
 
 ## commercial-unit:挂死看门狗(分钟级止损)
 

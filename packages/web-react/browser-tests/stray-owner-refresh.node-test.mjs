@@ -1,10 +1,10 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { mkdtempSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
+import { mkdtempSync, mkdirSync, readFileSync, readdirSync, writeFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { createRequire } from "node:module";
 import { dirname, join, resolve } from "node:path";
-import { test } from "node:test";
+import { after as afterAssets, test } from "node:test";
 import { fileURLToPath } from "node:url";
 import tailwindcss from "@tailwindcss/vite";
 import { build as viteBuild } from "vite";
@@ -27,6 +27,7 @@ const hashes = sourcePaths.map((p) => createHash("sha256").update(readFileSync(p
 let transforms = 0;
 test("OCV5-313: actual App refresh preserves owner isolation and quiet failed steps", { timeout: 180000 }, async (t) => {
  const assetDir = mkdtempSync(join(tmpdir(), "oc-stray-owner-browser-"));
+ afterAssets(() => rmSync(assetDir, { recursive: true, force: true }));
  await build({ entryPoints: [join(here, "process-disclosure-app-harness.tsx")], bundle: true, splitting: true, format: "esm", outdir: assetDir, entryNames: "app", chunkNames: "chunks/[name]-[hash]", jsx: "automatic",
  loader: { ".css": "empty", ".svg": "dataurl", ".png": "dataurl", ".jpg": "dataurl", ".webp": "dataurl" }, alias: { "node:crypto": join(here, "stubs/node-crypto.js") }, define: { "process.env.NODE_ENV": '"production"', "import.meta.env": '{"MODE":"production","PROD":true,"DEV":false}' },
  plugins: ownerRed
@@ -68,7 +69,7 @@ test("OCV5-313: actual App refresh preserves owner isolation and quiet failed st
      : [], logLevel:"warning" });
  assert.equal(transforms,ownerRed || quietRed ? 1 : 0);
  const cssDir=join(assetDir,"css-build");mkdirSync(cssDir);
- await viteBuild({root:join(here,".."),configFile:false,logLevel:"silent",plugins:[tailwindcss()],build:{outDir:cssDir,emptyOutDir:true,cssCodeSplit:false,rollupOptions:{input:join(here,"preview-styles.ts"),output:{assetFileNames:"styles[extname]"}}}});
+ await viteBuild({root:join(here,".."),configFile:false,logLevel:"silent",plugins:[tailwindcss()],build:{outDir:cssDir, copyPublicDir: false,emptyOutDir:true,cssCodeSplit:false,rollupOptions:{input:join(here,"preview-styles.ts"),output:{assetFileNames:"styles[extname]"}}}});
  writeFileSync(join(assetDir,"styles.css"),readFileSync(join(cssDir,readdirSync(cssDir).find(n=>n.endsWith(".css")))));
  const preview=await startPreviewServer(assetDir); let browser;
  const base=Date.now()-10000;

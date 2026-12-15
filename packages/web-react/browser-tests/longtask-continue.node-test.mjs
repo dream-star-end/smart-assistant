@@ -148,7 +148,7 @@ test('t1360u real App: paid and zero-output tasks continue in the original conve
   assert.equal(transforms, red ? 1 : 0, 'red run must load the real pre-fix render module');
   const cssDir = join(assets, 'css-build'); mkdirSync(cssDir);
   await viteBuild({ root: join(here, '..'), configFile: false, logLevel: 'silent', plugins: [tailwindcss()],
-    build: { outDir: cssDir, emptyOutDir: true, cssCodeSplit: false,
+    build: { outDir: cssDir, copyPublicDir: false, emptyOutDir: true, cssCodeSplit: false,
       rollupOptions: { input: join(here, 'preview-styles.ts'), output: { assetFileNames: 'styles[extname]' } } } });
   writeFileSync(join(assets, 'styles.css'), readFileSync(join(cssDir, readdirSync(cssDir).find((name) => name.endsWith('.css')))));
   const preview = await startPreviewServer(assets);

@@ -67,7 +67,7 @@ test("OCV5-265 text polish: same markdown active to final, cleared goal gone, no
     logLevel: "silent",
     plugins: [tailwindcss()],
     build: {
-      outDir: cssDir,
+      outDir: cssDir, copyPublicDir: false,
       emptyOutDir: true,
       cssCodeSplit: false,
       rollupOptions: {

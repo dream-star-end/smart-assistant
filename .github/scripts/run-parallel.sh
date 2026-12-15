@@ -22,7 +22,15 @@ for cmd in "$@"; do
   echo "[run-parallel] 启动组 [$i]: $cmd"
   # 外层 pipefail 让组的退出码穿过 sed;sed -u 逐行刷新,不攒缓冲。
   # 以 `::` 开头的 GitHub 工作流命令(::error:: / ::group:: 等)不加前缀,保持注解可识别。
-  bash -o pipefail -c "bash -eo pipefail -c \"\$1\" 2>&1 | sed -u \"/^::/!s/^/[\$2] /\"" _ "$cmd" "$i" &
+  # Measure in the child, not at wait(): a slow earlier group must not
+  # inflate a fast later group. Preserve both the command and pipe failures.
+  (
+    SECONDS=0
+    bash -eo pipefail -c "$cmd" 2>&1 | sed -u "/^::/!s/^/[$i] /"
+    status=$?
+    printf '[run-parallel] group=%s seconds=%s rc=%s\n' "$i" "$SECONDS" "$status"
+    exit "$status"
+  ) &
   pids+=("$!")
 done
 

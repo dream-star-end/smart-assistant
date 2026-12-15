@@ -198,7 +198,7 @@ async function bundleAssets(assetDir) {
     logLevel: "silent",
     plugins: [tailwindcss()],
     build: {
-      outDir: cssDir,
+      outDir: cssDir, copyPublicDir: false,
       emptyOutDir: true,
       cssCodeSplit: false,
       rollupOptions: {
