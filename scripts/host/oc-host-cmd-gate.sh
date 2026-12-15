@@ -1658,6 +1658,44 @@ if [[ -n "$_TEST_FAMILY" ]]; then
   fi
 fi
 
+# Negative hint for cold sibling compiles only. A matching stamp never
+# grants a slot or validates a snapshot. Restrict to literal, single
+# invocations; the original pressure/ledger/FIFO checks remain authoritative.
+_cold_tsc_family() {
+  local line dir kind head="" command
+  local direct='^[[:space:]]*cd[[:space:]]+(/[a-zA-Z0-9_./-]+)[[:space:]]*(&&|;)[[:space:]]*([^;&|]+)$'
+  [[ "$_POOL" == heavy && "$_INNER_CMD" =~ $direct ]] || return 0
+  dir="${BASH_REMATCH[1]}"; command="${BASH_REMATCH[3]}"
+  [[ "$dir" != *"/.."* && "$dir" != */./* && "$dir" != *//* ]] || return 0
+  if [[ "$SLOTS_DIR" == /run/oc-host-cmd/slots ]]; then
+    [[ "$dir" =~ ^/var/lib/docker/volumes/oc-v5-data-u[0-9]+/_data/workspace/[a-zA-Z0-9_.-]+$ ||
+       "$dir" =~ ^/opt/openclaude/openclaude-v5-[a-zA-Z0-9_.-]+$ ]] || return 0
+  fi
+  case "$command" in
+    'node_modules/.bin/tsc -b'|'./node_modules/.bin/tsc -b'|'node_modules/.bin/tsc --build'|'./node_modules/.bin/tsc --build'|'npm run typecheck')
+      kind=root
+      [[ -f "$dir/node_modules/.bin/tsc" && ! -L "$dir/node_modules/.bin/tsc" &&
+         ! -e "$dir/packages/protocol/dist-types" ]] || return 0 ;;
+    'npm run typecheck --workspace packages/web-react'|'npm run build --workspace packages/web-react'|'npm run build:web-react')
+      kind=web
+      [[ ! -e "$dir/packages/web-react/tsconfig.tsbuildinfo" ]] || return 0 ;;
+    *) return 0 ;;
+  esac
+  local stamp="$dir/.v5-worktree-cache.json"
+  [[ -f "$stamp" && ! -L "$stamp" && -f "$dir/.git" && ! -L "$dir/.git" ]] || return 0
+  # Stale hints can only defer a cold peer. No shell evaluation, VCS
+  # invocation, worktree program, or test mutex under the selector.
+  local size
+  size="$(stat -c '%s' -- "$stamp" 2>/dev/null)" || return 0
+  [[ "$size" =~ ^[0-9]{1,4}$ ]] && (( size <= 8192 )) || return 0
+  head="$(jq -er 'select(.fresh==0 and .method=="symlink")|.head' "$stamp" 2>/dev/null)" || return 0
+  [[ "$head" =~ ^[a-f0-9]{40}$ ]] || return 0
+  _TEST_FAMILY="tsc-$kind-$head"
+  _TEST_LOCK=""
+  _FAMILY_LAUNCH="$SLOTS_DIR/family.$_TEST_FAMILY.launch"
+}
+_cold_tsc_family
+
 _JOB_ID="g-${_GATE_PID}-${RANDOM}"
 _QUEUE_FILE="" _QUEUE_FD=""
 DEPLOY_LOCK_PATH="${OC_HOST_DEPLOY_LOCK_PATH:-/run/openclaude-v5-selfhost/deploy.lock}"

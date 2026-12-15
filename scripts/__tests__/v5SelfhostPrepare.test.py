@@ -8,6 +8,7 @@ import os
 from pathlib import Path
 import re
 import signal
+import sqlite3
 import subprocess
 import tempfile
 import time
@@ -370,6 +371,149 @@ cmd_prepare
         self.assertEqual(self.receipt.read_bytes(), original)
         self.assertEqual(self.build_count(), 1)
         self.assert_artifact_lock()
+
+    def failed_train(self):
+        # Publish through the real prepare path and bind the executor's seal
+        # in a private Lease Center, never in the host DB.
+        self.git('branch', '-m', 'feat/v5-aurora-rewrite')
+        self.git('push', '-q', 'origin', 'HEAD')
+        self.script += r'''
+export OC_V5_LEASE_DB="$T/lease.db" OC_V5_LEASE_LOCK="$T/lease-db.lock"
+source "$SCRIPT_DIR/v5-lease-lib.sh"
+'''
+        self.bash('''
+lease_init_db
+INVOCATION_ID=fixture; LEASE_TRAIN_ACTIVE=1
+LEASE_TRAIN_ID=tr-20261215T120326Z-1db0101611dc; OC_V5_LEASE_TRAIN_ID="$LEASE_TRAIN_ID"
+lease_sql "INSERT INTO train(id,resource,target_sha,status,owner,executor_pid,created_at,started_at,updated_at)
+ VALUES('$LEASE_TRAIN_ID','deploy:selfhost','$SHA','building','worker:1',$$,'now',datetime('now'),'now');"
+selfhost_prepare_candidate "$SHA"
+lease_sql "UPDATE train SET status='failed',finished_at=datetime('now');
+ $(lease_event_sql "$LEASE_TRAIN_ID" train-failed "deploy:$$" 'rc=1')"
+''')
+        self.advance()
+        return self.git('rev-parse', 'HEAD')
+
+    def test_drain_prepare_preserves_verified_failed_ancestor_and_reuses_new_seal(self):
+        tip = self.failed_train()
+        original = self.receipt.read_bytes()
+        old_inode = self.receipt.stat().st_ino
+        self.bash(f'TIP={tip}\n' + r'''
+export V5_REMOTE_RELAY_STATE_FILE="$T/state" V5_REMOTE_RELAY_ACTIVE_SOCK="$T/active"
+export V5_REMOTE_RELAY_SOCK_PREFIX="$T/remote-relay" V5_DUAL_SLOT_RECOVERY_LOCK="$T/recovery"
+source "$SCRIPT_DIR/v5-selfhost-remote-relay-lib.sh"
+source <(awk '/^worker_drain_unit\(\)|^worker_prepare_during_drain\(\)/ {p=1} p{print} /^}/{p=0}' "$SCRIPT_DIR/v5-lease-worker.sh")
+LEASE_BRANCH=feat/v5-aurora-rewrite
+LEASE_REPO_ROOT="$REPO_ROOT"; LEASE_LIVE_LINK="$T/live"; LEASE_DEPLOY_LOCK="$SELFHOST_DEPLOY_LOCK"
+DEPLOY_BIN="$REPO_ROOT/scripts/deploy-v5-selfhost.sh"; INVOCATION_ID=fixture
+MASTER_GATE_TEST_LOCK_DIR="$T/mutex"; mkdir "$MASTER_GATE_TEST_LOCK_DIR"
+mkdir -p "$T/live/deploy/v5-selfhost"
+touch "$T/live/deploy/v5-selfhost/"{openclaude-v5-selfhost-egress@.service,openclaude-v5-selfhost-egress@.socket,"$V5_REMOTE_RELAY_SLOT_TPL"}
+touch "$T"/remote-relay-{A,B}.sock
+ln -s remote-relay-A.sock "$T/active"
+echo '{"activeSlot":"A","instanceId":"original","migrated":true}' >"$T/state"
+systemctl() {
+  [[ "$1" == show ]] || return 1
+  local state=inactive
+  case "$2" in
+    *egress@A.service|*egress@A.socket|*remote-relay@A.service) state=active ;;
+    *remote-relay@B.service) state=deactivating ;;
+  esac
+  printf 'LoadState=loaded\nActiveState=%s\nJob=\n' "$state"
+}
+curl() { echo '{"ok":true,"slot":"A","listenMode":"sd_activation"}'; }
+remote_relay_probe_health() { echo original; }
+df() { printf 'header\nfixture 0 0 %s 0 /\n' "$free"; }
+wlog() { :; }
+systemd-run() { flock -xn "$LEASE_DEPLOY_LOCK" true && printf '%s\n' "$@" >>"$T/launch"; }
+lease_sql "INSERT INTO lease(id,resource,mode,status,owner,owner_uid,want_sha,created_at,updated_at)
+ VALUES('ride','deploy:selfhost','ride','registered','test','3','$TIP','now','now');
+ INSERT INTO event(subject_id,event,actor,detail,created_at)
+ VALUES('ride','capacity-held','worker:1','draining','2020-01-01T00:00:00Z');"
+free=7835112 worker_prepare_during_drain "$TIP" fast
+[[ ! -f "$T/launch" ]]
+free=12000000
+worker_prepare_during_drain "$TIP" fast
+worker_prepare_during_drain "$TIP" fast
+[[ -s "$T/launch" && $(grep -c '^--prepare$' "$T/launch") = 1 ]] || die no-prepare
+[[ $(lease_sql "SELECT status FROM lease WHERE id='ride'") = registered ]]
+[[ $(lease_sql 'SELECT count(*) FROM train') = 1 ]]
+''')
+        launch = (self.t / 'launch').read_text().splitlines()
+        self.assertIn('--setenv=OC_V5_LEASE_DB=' + str(self.t / 'lease.db'), launch)
+        self.assertIn('--target-sha=' + tip, launch)
+        peer, = [s.split('=', 2)[2] for s in launch if s.startswith('--setenv=OC_V5_SELFHOST_DRAIN_PEER=')]
+        self.assertRegex(peer, '^[a-f0-9]{64}$')
+        command = (f'MODE=prepare OC_V5_SELFHOST_DRAIN_PREPARE=1 OC_V5_SELFHOST_DRAIN_PEER={peer} '
+                   f'selfhost_prepare_candidate {tip}')
+        self.assertIn('sealed receipt', self.bash(command.replace(peer, 'f' * 64), ok=False).stderr)
+        # Even a byte-identical replacement between dispatch and lock must veto.
+        saved = self.t / 'saved'
+        self.receipt.rename(saved)
+        self.assertIn('sealed receipt', self.bash(command, ok=False).stderr)
+        self.receipt.write_bytes(original)
+        os.utime(self.receipt, ns=(saved.stat().st_atime_ns, saved.stat().st_mtime_ns))
+        self.assertIn('sealed receipt', self.bash(command, ok=False).stderr)
+        saved.replace(self.receipt)
+        self.assertIn('low-build-space', self.bash('LOW_SPACE=1; ' + command, ok=False).stderr)
+        self.assertEqual(self.build_count(), 1)
+        # Pin separate paths as the real builders would for the next SHA.
+        self.script = self.script.replace('rel-test', 'rel-second').replace(
+            'rel-0123456789ab', 'rel-abcdef012345')
+        self.bash(command)
+        self.assertEqual(self.receipt.stat().st_ino, old_inode)
+        self.assertEqual(self.receipt.read_bytes(), original)
+        self.bash('selfhost_prepare_lock; selfhost_prepare_identity "$SHA"; '
+                  'selfhost_prepared_load "$SHA"; selfhost_prepare_unlock')
+        new = self.receipt.with_name(tip + '.json')
+        self.assertEqual(json.loads(new.read_text())['sourceCommit'], tip)
+        self.bash(command, ok=False)
+        self.bash(f'LOW_SPACE=1; selfhost_prepare_candidate {tip}; selfhost_prepared_enter_flip {tip}')
+        self.assertEqual(self.build_count(), 2)
+        self.assert_artifact_lock()
+
+    def test_drain_peer_requires_the_last_executor_and_unchanged_markers(self):
+        tip = self.failed_train()
+        cmd = ('selfhost_prepared_state drain-peer ' + tip + ' "$REPO_ROOT" "$LEASE_DB" '
+               '"$MASTER_RELEASES_ROOT" "$OC_HOTCFG_RELEASES_ROOT" "$OC_HOTCFG_PLATFORM_ROOT/bundles"')
+        pin = self.bash(cmd).stdout.strip()
+        self.assertRegex(pin, '^[0-9a-f]{64}$')
+        self.bash(cmd.replace(tip, self.sha), ok=False)
+        unrelated = self.git('commit-tree', self.git('rev-parse', 'HEAD^{tree}'), '-m', 'other')
+        self.bash(cmd.replace(tip, unrelated), ok=False)
+        extra = self.receipt.with_name('reserved.json')
+        extra.touch()
+        self.bash(cmd, ok=False)
+        extra.unlink()
+        marker = self.t / 'master/rel-test/.complete'
+        original = marker.read_bytes()
+        marker.write_bytes(original + b' ')
+        self.bash(cmd, ok=False)
+        marker.write_bytes(original)
+        # Start each counterexample from the same valid snapshot.
+        with sqlite3.connect(self.t / 'lease.db') as db:
+            for sql in (
+                "DELETE FROM event WHERE event='prepare-sealed'",
+                "UPDATE event SET detail='stale' WHERE event='prepare-sealed'",
+                "INSERT INTO lease(id,resource,mode,status,owner,owner_uid,created_at,updated_at) "
+                "VALUES('other','deploy:selfhost','drive','granted','fixture','3','now','now')",
+                "UPDATE event SET actor='worker:1' WHERE event='train-failed'",
+                "UPDATE train SET status='recovery_required'",
+                "UPDATE train SET status='committed'",
+                "UPDATE train SET owner='manual:1'",
+                "UPDATE train SET finished_at='2020-01-01'",
+                "INSERT INTO train(id,resource,target_sha,status,owner,created_at,updated_at) "
+                "SELECT 'newer',resource,target_sha,'failed',owner,'now','now' FROM train",
+            ):
+                with self.subTest(sql=sql):
+                    copy = self.t / 'mutated.db'
+                    with sqlite3.connect(copy) as altered:
+                        db.backup(altered)
+                        altered.execute(sql)
+                    result = self.bash('LEASE_DB="$T/mutated.db"; ' + cmd, ok=False)
+                    self.assertIn('unproven failed predecessor', result.stderr)
+        self.assertEqual(self.bash(cmd).stdout.strip(), pin)
+        self.assertEqual(self.build_count(), 1)
 
     def test_receipt_reuse_needs_no_second_build_space_admission(self):
         self.prepare()

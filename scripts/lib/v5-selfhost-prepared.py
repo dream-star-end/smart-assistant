@@ -4,12 +4,15 @@
 Only this helper publishes/consumes receipts; JSON is data, never shell input.
 The master seal and runtime/platform manifests are reverified by the deploy lane.
 """
+from contextlib import closing
 import hashlib
 import json
 import os
 from pathlib import Path
 import re
+import sqlite3
 import stat
+import subprocess
 import sys
 import tempfile
 
@@ -42,6 +45,51 @@ def artifact(path, root, marker, pattern):
         raise ValueError('artifact outside expected root')
     data = json.loads(trusted(path / marker).read_text())
     return {'path': str(path), 'markerSha256': digest(path / marker)}, data
+
+
+def seal_id(path):
+    # A manual re-seal of the same JSON must not inherit a train's evidence.
+    st = trusted(path).stat()
+    key = [st.st_dev, st.st_ino, st.st_mtime_ns, digest(path)]
+    return hashlib.sha256(json.dumps(key).encode()).hexdigest()
+
+
+def drain_peer(root, tip, repo, db):
+    """Read-only exception to the empty-directory rule. No old artifact is used."""
+    entries = list(root.iterdir())
+    if len(entries) != 1 or not re.fullmatch(r'[0-9a-f]{40}\.json', entries[0].name):
+        raise ValueError('expected one prepared receipt')
+    receipt = entries[0]
+    sha = receipt.stem
+    if sha == tip:
+        raise ValueError('already prepared')
+    seal = seal_id(receipt)
+    # One SQLite snapshot. A time window alone cannot distinguish a manual
+    # --prepare during a train. Require that executor's exact publication.
+    with closing(sqlite3.connect(trusted(db).as_uri() + '?mode=ro', uri=True, timeout=0.25)) as conn:
+        row = conn.execute("""
+            SELECT t.id, t.seq FROM train t
+            WHERE t.seq=(SELECT MAX(seq) FROM train WHERE resource='deploy:selfhost')
+              AND t.target_sha=? AND t.status='failed' AND t.executor_pid>0
+              AND t.owner LIKE 'worker:%'
+              AND ? BETWEEN unixepoch(t.started_at) AND unixepoch(t.finished_at)
+              AND EXISTS (
+                  SELECT 1 FROM event s JOIN event f ON f.subject_id=s.subject_id
+                  WHERE s.subject_id=t.id AND s.event='prepare-sealed' AND s.detail=?
+                    AND s.actor='deploy:'||t.executor_pid
+                    AND f.event='train-failed' AND f.actor=s.actor AND f.seq>s.seq)
+              AND NOT EXISTS (SELECT 1 FROM train WHERE resource='deploy:selfhost'
+                              AND status NOT IN ('committed','failed'))
+              AND NOT EXISTS (SELECT 1 FROM lease WHERE resource='deploy:selfhost' AND status='granted')
+        """, (sha, receipt.stat().st_mtime_ns // 10**9, seal)).fetchone()
+    if not row:
+        raise ValueError('unproven failed predecessor')
+    git = ['git', '-C', repo]
+    subprocess.run(git + ['merge-base', '--is-ancestor', sha, tip], check=True, timeout=3)
+    tree = subprocess.check_output(git + ['rev-parse', '--verify', sha + '^{tree}'],
+                                   text=True, timeout=3).strip()
+    pin = hashlib.sha256(json.dumps([row, sha, tip, seal]).encode()).hexdigest()
+    return sha, tree, seal, pin
 
 
 def main():
@@ -77,7 +125,12 @@ def main():
     if action == 'pending':
         # Unknown/malformed state is conservative: never authorize GC through it.
         sys.exit(0 if any(root.iterdir()) else 1)
-    if action == 'probe':
+    if action == 'drain-peer':
+        repo, db, master_root, runtime_root, bundle_root = args
+        sha, tree, seal, pin = drain_peer(root, sha, repo, db)
+        receipt = root / (sha + '.json')
+        args = [tree, master_root, runtime_root, bundle_root]
+    if action in ('probe', 'drain-peer'):
         # Read-only scheduling hint, never a substitute for 'read'. Bind to
         # the requested tree and check the same trusted markers below.
         tree, master_root, runtime_root, bundle_root = args
@@ -94,7 +147,7 @@ def main():
     if action == 'write':
         master, runtime, bundle = paths
     else:
-        if action != 'probe':
+        if action not in ('probe', 'drain-peer'):
             doc = json.loads(trusted(receipt).read_text())
         if any(doc.get(k) != v for k, v in identity.items()):
             raise ValueError('prepared identity/options differ')
@@ -124,11 +177,16 @@ def main():
         finally:
             if os.path.exists(name):
                 os.unlink(name)
-    elif action in ('read', 'probe'):
+        print(seal_id(receipt))
+    elif action in ('read', 'probe', 'drain-peer'):
         if doc != identity:
             raise ValueError('prepared artifact marker changed')
         if action == 'read':
             print(json.dumps(identity))
+        elif action == 'drain-peer':
+            if seal_id(receipt) != seal or list(root.iterdir()) != [receipt]:
+                raise ValueError('prepared peer changed')
+            print(pin)
     else:
         raise ValueError('unknown prepared operation')
 
@@ -136,6 +194,6 @@ def main():
 if __name__ == '__main__':
     try:
         main()
-    except (OSError, ValueError, KeyError, TypeError) as error:
+    except (OSError, ValueError, KeyError, TypeError, sqlite3.Error, subprocess.SubprocessError) as error:
         print('prepared receipt rejected: ' + str(error), file=sys.stderr)
         sys.exit(2)

@@ -1197,13 +1197,11 @@ worker_drain_unit() {
 }
 
 worker_prepare_during_drain() { # <tip> <lane>; caller has already released fd 8
-  local tip="$1" lane="$2" unit claimed receipts consume=0
+  local tip="$1" lane="$2" unit claimed receipts peer="" consume=0
   [[ "$DRY" == 0 && -n "${INVOCATION_ID:-}" && "$tip" =~ ^[a-f0-9]{40}$ &&
      "$LEASE_BRANCH" == feat/v5-aurora-rewrite && "$DEPLOY_BIN" == "$LEASE_REPO_ROOT/scripts/deploy-v5-selfhost.sh" &&
      ( "$lane" == fast || "$lane" == full ) ]] || return 0
   receipts="${OC_V5_SELFHOST_PREPARED_ROOT:-/var/lib/openclaude-v5-selfhost/prepared}"
-  # Never let speculation evict a sealed candidate, including another SHA.
-  [[ ! -L "$receipts" ]] && ! compgen -G "$receipts/*.json" >/dev/null || return 0
   unit="$(worker_drain_unit)" || return 1
   systemctl is-active --quiet "$unit" && return 0
   # Allow a short drain to complete; don't rebuild serially for moving tips.
@@ -1215,6 +1213,16 @@ worker_prepare_during_drain() { # <tip> <lane>; caller has already released fd 8
     AND NOT EXISTS(SELECT 1 FROM event WHERE event='drain-prepare' AND subject_id='$tip');")" == 1 ]] || return 0
   git -C "$LEASE_REPO_ROOT" diff --quiet "$tip" -- scripts/deploy-v5-selfhost.sh \
     scripts/v5-selfhost-master-release-lib.sh scripts/v5-runtime-release-lib.sh scripts/lib || return 0
+  # Preserve the first seal. Only a proven failed ancestor can coexist
+  # with one new tip, and prepare must prove it again under artifact.lock.
+  [[ ! -L "$receipts" ]] || return 0
+  if compgen -G "$receipts/*.json" >/dev/null; then
+    peer="$(python3 "$SCRIPT_DIR/lib/v5-selfhost-prepared.py" drain-peer "$receipts" "$tip" \
+      "$LEASE_REPO_ROOT" "$LEASE_DB" "${MASTER_RELEASES_ROOT:-/opt/openclaude/openclaude-v5-selfhost-releases}" \
+      "${OC_HOTCFG_RELEASES_ROOT:-/var/lib/openclaude-v5-selfhost/runtime-releases}" \
+      "${OC_HOTCFG_PLATFORM_ROOT:-/var/lib/openclaude-v5-selfhost/platform}/bundles" 2>/dev/null)" || return 0
+    [[ "$peer" =~ ^[0-9a-f]{64}$ ]] || return 0
+  fi
   # Same L0 disk floor, under the same short lock as the normal worker filter.
   # Probe again after reacquisition: a stale 75 must never override a fence.
   (
@@ -1249,7 +1257,8 @@ SQL
     --property=IOWeight=20 --property=KillMode=mixed --property=TimeoutStopSec=35min \
     --property=RuntimeMaxSec=35min --setenv=HOME=/root \
     --setenv=PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin \
-    --setenv=OC_V5_SELFHOST_DRAIN_PREPARE=1 \
+    --setenv=OC_V5_SELFHOST_DRAIN_PREPARE=1 --setenv=OC_V5_SELFHOST_DRAIN_PEER="$peer" \
+    --setenv=OC_V5_LEASE_DB="$LEASE_DB" \
     --setenv=OC_V5_SELFHOST_LANE="$lane" --setenv=V5_SELFHOST_GATE_RECEIPT_CONSUME="$consume" \
     "$DEPLOY_BIN" --prepare --target-sha="$tip" --lane="$lane" </dev/null || return 1
   wlog "drain: preparing ${tip:0:12} without checkout or flip; rides stay registered"

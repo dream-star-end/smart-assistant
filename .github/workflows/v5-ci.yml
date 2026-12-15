@@ -286,8 +286,9 @@ jobs:
         if: ${{ needs.changes.result != 'success' || needs.changes.outputs.web_react != 'false' || (matrix.part == 1 && needs.changes.outputs.incidents != 'false') }}
         uses: actions/checkout@v4
         with:
-          # The tutorials guard reads trusted base history. Vitest runs on the same merge.
-          fetch-depth: 0
+          # Keep all trusted history for incidents/tutorials. The four
+          # Vitest-only legs execute the identical checked-out merge tree.
+          fetch-depth: ${{ matrix.part == 1 && '0' || '1' }}
       - name: Setup Node
         if: ${{ needs.changes.result != 'success' || needs.changes.outputs.web_react != 'false' || (matrix.part == 1 && needs.changes.outputs.incidents != 'false') }}
         uses: actions/setup-node@v4
@@ -597,7 +598,7 @@ jobs:
 
       # Chinese glyphs affect line breaks and screenshots. Install fonts while npm runs.
       - name: Install dependencies
-        run: bash .github/scripts/run-parallel.sh 'npm ci' 'sudo apt-get update -qq && sudo apt-get install -y --no-install-recommends fonts-noto-cjk'
+        run: bash .github/scripts/run-parallel.sh 'npm ci --prefer-offline' 'sudo apt-get update -qq && sudo apt-get install -y --no-install-recommends fonts-noto-cjk'
 
       - name: Wait for test fixtures
         shell: bash

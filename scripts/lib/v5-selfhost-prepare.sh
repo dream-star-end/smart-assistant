@@ -141,13 +141,19 @@ selfhost_prepare_candidate() { # <sha>; default deploy and standalone prepare sh
   # Validate after waiting for the artifact lock and before deleting any receipt:
   # a delayed request for an old SHA must not invalidate a newer ready candidate.
   selfhost_prepare_assert_tip "$sha"
-  # A manual prepare can seal a receipt between worker admission and this lock.
-  # Only the regular train or an explicit prepare may replace such evidence.
-  if [[ "${MODE:-}" == prepare && "${OC_V5_SELFHOST_DRAIN_PREPARE:-0}" == 1 ]] &&
-     compgen -G "$SELFHOST_PREPARED_ROOT/*.json" >/dev/null; then
-    die "drain prepare deferred: sealed receipt already present"
+  # Never prune in speculative mode. A manual seal after dispatch, a
+  # changed/disappeared peer, or any other ambiguous state is a veto.
+  if [[ "${MODE:-}" == prepare && "${OC_V5_SELFHOST_DRAIN_PREPARE:-0}" == 1 ]]; then
+    local pin="${OC_V5_SELFHOST_DRAIN_PEER:-}" peer
+    if [[ -n "$pin" ]] || compgen -G "$SELFHOST_PREPARED_ROOT/*.json" >/dev/null; then
+      [[ "$pin" =~ ^[0-9a-f]{64}$ ]] &&
+        peer="$(selfhost_prepared_state drain-peer "$sha" "$REPO_ROOT" "${OC_V5_LEASE_DB:-}" \
+          "$MASTER_RELEASES_ROOT" "$OC_HOTCFG_RELEASES_ROOT" "$OC_HOTCFG_PLATFORM_ROOT/bundles")" &&
+        [[ "$peer" == "$pin" ]] || die "drain prepare deferred: sealed receipt already present or changed"
+    fi
+  else
+    selfhost_prepared_state prune "$sha" || die "cannot invalidate stale prepared receipts"
   fi
-  selfhost_prepared_state prune "$sha" || die "cannot invalidate stale prepared receipts"
   selfhost_prepare_identity "$sha"
   if [[ -e "$SELFHOST_PREPARED_ROOT/$sha.json" ]]; then
     if selfhost_prepared_load "$sha"; then
@@ -172,7 +178,21 @@ selfhost_prepare_candidate() { # <sha>; default deploy and standalone prepare sh
   build_platform_bundle "$sha"
   CUTOVER_TUPLE_BUNDLE="$OC_HOTCFG_PLATFORM_ROOT/bundles/$BUILT_BUNDLE_REV"
   selfhost_prepare_assert_tip "$sha" allow-ancestor
-  selfhost_prepared_receipt write "$sha" || die "cannot seal prepared receipt"
+  local seal
+  seal="$(selfhost_prepared_receipt write "$sha")" || die "cannot seal prepared receipt"
+  # Record only fresh, official publications. Evidence is optional: an
+  # absent event disables speculation, never the normal deployment.
+  if [[ "${LEASE_TRAIN_ACTIVE:-0}" == 1 && -n "${INVOCATION_ID:-}" &&
+        -n "${OC_V5_LEASE_TRAIN_ID:-}" && "${LEASE_TRAIN_ID:-}" == "$OC_V5_LEASE_TRAIN_ID" &&
+        "$seal" =~ ^[0-9a-f]{64}$ ]] && declare -F lease_event_sql >/dev/null; then
+    lease_tx <<SQL || log "  · prepare provenance unavailable; normal train path only"
+.bail on
+.timeout 250
+BEGIN IMMEDIATE;
+$(lease_event_sql "$LEASE_TRAIN_ID" prepare-sealed "deploy:$$" "$seal")
+COMMIT;
+SQL
+  fi
   selfhost_prepare_unlock
 }
 

@@ -37,6 +37,8 @@ Options:
     node --max-old-space-size=4608 scripts/lib/build-v5-worktree-tsc-seed.mjs publish-web
   个人版 symlink 私有树首次 npm run typecheck/build（web-react）会再验快照，
   未命中时用必要的冷编译同时生成私有快照。OC_V5_WORKTREE_AUTO_WEB=0 可关闭。
+  个人版新建 symlink 树的根 .bin/tsc -b 或 --build 也会再验并在首次冷编译时发布。
+  OC_V5_WORKTREE_AUTO_ROOT=0 可关闭；CI、--clean、指定项目仍直接运行真实 CLI。
   建树后仍须运行原类型检查；快照不构成验证结果。
   --heal PATH           拆整棵 donor 软链、把 @openclaude/* 自指回本树
   --self-check PATH     只跑工作区自指断言(不改树)
@@ -111,6 +113,21 @@ share_third_party_entries() {
     if [[ -e "$dst/$name" || -L "$dst/$name" ]]; then
       continue
     fi
+    # A symlinked .bin belongs to the donor. Only split the new root
+    # directory before it exists; --heal never rewrites an existing bin.
+    if [[ "$name" == .bin && -n "${4:-}" && "$method" == symlink &&
+          -d "$entry" && ! -L "$entry" && -x "$entry/tsc" &&
+          "$entry/tsc" -ef "$src/typescript/bin/tsc" &&
+          -f "$4/scripts/lib/build-v5-worktree-tsc-seed.mjs" &&
+          -f "$4/scripts/lib/v5-worktree-tsc.cjs" ]]; then
+      mkdir "$dst/.bin"
+      local bin
+      for bin in "$entry"/*; do
+        [[ "${bin##*/}" == tsc ]] || ln -s "$bin" "$dst/.bin/${bin##*/}"
+      done
+      install -m 0755 "$(dirname "${BASH_SOURCE[0]}")/lib/v5-worktree-tsc.cjs" "$dst/.bin/tsc"
+      continue
+    fi
     link_third_party "$entry" "$dst/$name" "$method"
   done
   shopt -u dotglob nullglob
@@ -126,7 +143,11 @@ share_root_node_modules() {
   fi
   mkdir -p "$dst"
 
-  share_third_party_entries "$src" "$dst" "$method"
+  local auto=""
+  if [[ "${3:-}" == symlink && "${4:-}" == create &&
+        ( "$donor" == /opt/openclaude/openclaude-v5-selfhost || "${OC_V5_WORKTREE_AUTO_ROOT:-}" == 1 ) &&
+        "${OC_V5_WORKTREE_AUTO_ROOT:-}" != 0 ]]; then auto="$wt"; fi
+  share_third_party_entries "$src" "$dst" "$method" "$auto"
   rebind_workspace_packages "$wt"
   echo "  · 根 node_modules:第三方→$method donor, @openclaude/* → 本树 packages/"
 }
@@ -153,7 +174,7 @@ share_package_node_modules() {
 
 share_all_node_modules() {
   local donor="$1" wt="$2" method="$3" src rel
-  share_root_node_modules "$donor" "$wt" "$method"
+  share_root_node_modules "$donor" "$wt" "$method" "${4:-}"
   while IFS= read -r src; do
     rel="${src#"$donor"/}"
     [[ "$rel" != */node_modules/* ]] || continue
@@ -260,7 +281,7 @@ create_worktree() {
   else
     echo "── 复用第三方依赖($method)并自指工作区包──"
     workspace_links manifest "$path" "$donor" || die "不能安全复用依赖"
-    share_all_node_modules "$donor" "$path" "$method"
+    share_all_node_modules "$donor" "$path" "$method" create
     assert_workspace_self_point "$path" "$donor" || die "工作区自指自检失败,拒绝交付这棵树"
     verify_bins "$path"
     echo "── 安装 tsc 增量缓存──"
