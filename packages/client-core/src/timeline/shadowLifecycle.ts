@@ -27,43 +27,10 @@ export type ClientFrictionSignal = {
 };
 import type { ChatMessage } from "../chat/model";
 import { identityOf, lifecycleOf, projectTimeline } from "./projectLifecycle";
+import type { ShadowEntry, ShadowMismatch, ShadowObservation, ShadowStats } from "./shadowWindow";
 
+export type { ShadowEntry, ShadowMismatch, ShadowObservation, ShadowStats } from "./shadowWindow";
 export type TimelineLifecycleMode = "off" | "shadow" | "read";
-export type ShadowEntry = "full" | "incremental" | "live-units" | "durable-frames";
-
-export type ShadowMismatch = {
-  identity: string;
-  oldKeep: boolean;
-  newKeep: boolean;
-  oldText?: string;
-  newText?: string;
-};
-
-export type ShadowObservation = {
-  entry: ShadowEntry;
-  sessionId?: string;
-  mismatchCount: number;
-  mismatches: ShadowMismatch[];
-  oldMs: number;
-  newMs: number;
-  diffMs: number;
-  totalMs: number;
-  sampled: boolean;
-};
-
-export type ShadowStats = {
-  samples: number;
-  byEntry: Record<ShadowEntry, {
-    samples: number;
-    mismatches: number;
-    p95TotalMs: number;
-    p95OldMs: number;
-    p95NewMs: number;
-    p95DiffMs: number;
-  }>;
-  last?: ShadowObservation;
-};
-
 type TimingSample = { entry: ShadowEntry; oldMs: number; newMs: number; diffMs: number; totalMs: number; mismatchCount: number };
 
 const HYDRATE_SAMPLE_RATE = 0.1;
@@ -72,15 +39,6 @@ const timings: TimingSample[] = [];
 const mismatchedSessions = new Set<string>();
 let lastObservation: ShadowObservation | undefined;
 const lastByEntry = new Map<ShadowEntry, ShadowObservation>();
-
-declare global {
-  interface Window {
-    __OC_TIMELINE_LIFECYCLE_V1?: string;
-    __OC_TIMELINE_LIFECYCLE_SHADOW_FORCE?: boolean;
-    __timelineLifecycleShadowStats?: ShadowStats;
-    __timelineLifecycleLastShadow?: ShadowObservation;
-  }
-}
 
 /** Explicit local override (window / process.env / VITE); undefined when none is set. */
 function readExplicitMode(): string | undefined {

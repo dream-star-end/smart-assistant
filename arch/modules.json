@@ -1426,7 +1426,8 @@
     "packages/web-react/src/components/Landing.tsx",
     "packages/web-react/src/components/landing/**",
     "packages/web-react/src/components/LegalPage.tsx",
-    "packages/web-react/src/components/TurnstileWidget.tsx"
+    "packages/web-react/src/components/TurnstileWidget.tsx",
+    "packages/web-react/src/components/turnstileWindow.ts"
    ],
    "scope": [
     "browser"

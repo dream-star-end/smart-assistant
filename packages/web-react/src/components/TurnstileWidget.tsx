@@ -11,6 +11,7 @@
  */
 import { useEffect, useRef, useState } from "react";
 import { cn } from "../lib/utils";
+import type { TurnstileApi } from "./turnstileWindow";
 import { Skeleton } from "./ui";
 
 const SCRIPT_SRC = "https://challenges.cloudflare.com/turnstile/v0/api.js";
@@ -18,30 +19,6 @@ const SCRIPT_SRC = "https://challenges.cloudflare.com/turnstile/v0/api.js";
 /** 官方 normal 尺寸 widget 的固定尺寸(300×65):宿主先按它占位,脚本到位后不再把下方的提交按钮往下顶。 */
 const WIDGET_WIDTH_PX = 300;
 const WIDGET_HEIGHT_PX = 65;
-
-/** 官方 window.turnstile 的最小契约（只声明本组件用到的方法）。*/
-type TurnstileApi = {
-  render: (
-    el: HTMLElement,
-    opts: {
-      sitekey: string;
-      callback: (token: string) => void;
-      "expired-callback"?: () => void;
-      "error-callback"?: () => void;
-      "timeout-callback"?: () => void;
-      theme?: "light" | "dark" | "auto";
-      size?: "normal" | "compact" | "flexible";
-    },
-  ) => string;
-  remove: (widgetId: string) => void;
-  reset: (widgetId?: string) => void;
-};
-
-declare global {
-  interface Window {
-    turnstile?: TurnstileApi;
-  }
-}
 
 let scriptPromise: Promise<TurnstileApi> | null = null;
 
