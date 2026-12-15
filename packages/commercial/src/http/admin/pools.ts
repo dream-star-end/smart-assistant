@@ -148,10 +148,14 @@ export async function handleAdminFlowPoolPatch(
     }
     const member = deps.flowHub.poolView()?.members.find(m => m.slot === body.slot);
     if (!member || member.status === "empty") throw new HttpError(404, "FLOW_SLOT_MISSING", "服务账号不存在");
-    if (!await verifyMusicLogin(body.slot)) {
-      throw new HttpError(409, "FLOW_MUSIC_LOGIN", "未确认音乐登录。请进入 Flow Music 创作主页并交还控制，再重试。");
+    const result = await verifyMusicLogin(body.slot);
+    if (result === null) {
+      throw new HttpError(409, "FLOW_MUSIC_WINDOW", "暂时无法读取音乐专窗。若其他标签页正在接管，请在该页点「仅交还」后重试，无需退出账号。");
     }
-    sendJson(res, 200, { musicLogin: true });
+    if (!result) {
+      throw new HttpError(409, "FLOW_MUSIC_LOGIN", "还未识别到音乐创作页。请等 Flow Music 加载完成后再验证；若页面提示登录，再登录账号。");
+    }
+    sendJson(res, 200, result);
     return;
   }
   if (!validSlot(body?.slot) || typeof body?.active !== "boolean" ||

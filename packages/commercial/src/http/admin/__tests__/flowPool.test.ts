@@ -31,12 +31,21 @@ it('refuses anonymous and ordinary callers before any state or account operation
 })
 
 it('music login checks the dedicated origin and signed-in controls without generation or navigation', async () => {
-  const { MUSIC_LOGIN_CHECK, verifyMusicLogin } = await import('../../../flow/servicePool.js')
+  const { MUSIC_LOGIN_CHECK, MUSIC_SESSION_CHECK, verifyMusicLogin } = await import('../../../flow/servicePool.js')
   const { runInNewContext } = await import('node:vm')
   const verify = runInNewContext(MUSIC_LOGIN_CHECK, {}, {timeout:1000})
+  const inspect = runInNewContext(MUSIC_SESSION_CHECK, {}, {timeout:1000})
   const page = (url: string, labels: string[]) => ({
     url: () => url,
     getByText: (re: RegExp) => ({first:()=>({isVisible:async()=>labels.some(label=>re.test(label))})}),
+    locator: (selector: string) => ({
+      getByText: (re: RegExp) => ({isVisible: async () =>
+        selector === 'button[aria-label="Settings menu"]' && labels.includes('Settings menu') &&
+        labels.some(label=>re.test(label))}),
+    }),
+    getByRole: (role: string, {name}: {name:string}) => ({
+      isVisible: async () => labels.includes(name) && role === (name === 'Chat message' ? 'textbox' : 'button'),
+    }),
   })
   const home = 'https://www.flowmusic.app/'
   const controls = ['New session','Songs']
@@ -45,5 +54,19 @@ it('music login checks the dedicated origin and signed-in controls without gener
   assert.equal(await verify(page(home,['Send message'])),false)
   assert.equal(await verify(page('https://www.flowmusic.app.example.org/',controls)),false)
   assert.equal(await verify(page('https://flow.google.com/',controls)),false)
+  const producer = ['Settings menu','MEMBER','Chat message','Producer settings','Songs']
+  const session = home + 'session/example'
+  assert.equal(await verify(page(session,producer)),true)
+  assert.equal((await inspect(page(session,producer))).direct,false)
+  assert.equal((await inspect(page(home,[...controls,'Open compose panel']))).direct,true)
+  for (const missing of ['Settings menu','MEMBER','Chat message','Producer settings']) {
+    assert.equal(await inspect(page(session,producer.filter(v=>v!==missing))),false)
+  }
+  assert.equal(await inspect(page(session,[...producer,'Sign in'])),false)
+  assert.equal(await inspect(page('https://www.flowmusic.app.example.org/',producer)),false)
+  let current = session
+  const changed = page(current,producer)
+  changed.url = () => { const first = current; current = 'https://example.org/'; return first }
+  assert.equal(await inspect(changed),false)
   assert.equal(await verifyMusicLogin(9 as 1),false)
 })

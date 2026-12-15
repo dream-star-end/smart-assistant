@@ -13,7 +13,7 @@ export function FlowPoolSection({ view, refresh }: { view: FlowPoolView; refresh
   const [editing, setEditing] = useState<number | null>(null);
   const [musicSlot, setMusicSlot] = useState<number | null>(null);
   const release = useRef<(() => Promise<boolean>) | null>(null);
-  const [verified, setVerified] = useState<number | null>(null);
+  const [verified, setVerified] = useState<{slot: number; direct?: boolean} | null>(null);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
   const toast = useToast();
@@ -34,12 +34,12 @@ export function FlowPoolSection({ view, refresh }: { view: FlowPoolView; refresh
         setError("音乐窗口仍在接管中。请在顶栏点「仅交还」后重试，无需重新登录。");
         return;
       }
-      const result = await adminSend<{ musicLogin: boolean }>("PATCH", "/pools/google-flow", { slot, action: "verify-music-login" });
+      const result = await adminSend<{ musicLogin: boolean; direct?: boolean }>("PATCH", "/pools/google-flow", { slot, action: "verify-music-login" });
       if (result.musicLogin !== true) throw new Error("未确认音乐登录");
       setMusicSlot(null);
-      setVerified(slot);
+      setVerified({slot, direct: result.direct});
     } catch (e) {
-      setError(apiErrorMessage(e, "请在音乐窗口完成登录并交还控制，再验证。"));
+      setError(apiErrorMessage(e, "音乐专窗暂时无法验证，请确认已交还控制后再试。"));
     } finally {
       setSaving(false);
     }
@@ -97,7 +97,13 @@ export function FlowPoolSection({ view, refresh }: { view: FlowPoolView; refresh
             {m.checkedAt && <p className="text-meta text-muted">上次验证 {new Date(m.checkedAt).toLocaleString()}</p>}
           </div>
           <div className="flex flex-wrap items-center gap-2">
-          {verified === m.slot && <output className="text-meta text-muted">音乐登录已验证 · 可启用共享配乐</output>}
+          {verified?.slot === m.slot && !m.music && (
+            <output className="text-meta text-fg">
+              {verified.direct === false
+                ? "音乐登录已验证，无需重新登录。未检测到独立作曲入口，不会把用户提示词发到共享的 Producer 对话。"
+                : "音乐登录已验证。启用订阅配乐时会单独检查作曲入口与会员权益。"}
+            </output>
+          )}
           {m.status === "active" && (
             <>
               <span className="text-meta text-muted">{m.musicBusy ? "音乐处理中" : m.music ? "音乐已启用" : "音乐未启用"}</span>
@@ -119,7 +125,7 @@ export function FlowPoolSection({ view, refresh }: { view: FlowPoolView; refresh
       {musicSlot && (
         <div className="flex flex-col gap-3 border-t border-border pt-3" role="group" aria-label="Flow Music 授权">
           <p className="text-sm text-fg">服务账号 {musicSlot} · 音乐专用窗口。图像与视频继续接单，无需暂停或退出原账号。</p>
-          <p className="text-sm text-muted">用同一 Google 账号登录，首次授权勾选 Google One benefits。进入音乐创作主页后点击验证，系统会先交还控制。这里只验证登录，不生成歌曲、不扣额度。</p>
+          <p className="text-sm text-muted">已看到 Producer 或音乐创作页？直接点「验证音乐登录」，不生成歌曲、不扣额度。若另一标签页正在接管，请在该页点「仅交还」。首次登录请用同一 Google 账号并授权 Google One benefits。</p>
           <LazyBoundary fallback={<output>正在连接音乐窗口…</output>}>
             <Browser key={"music-" + musicSlot} slot={musicSlot} music releaseOnlyRef={release} />
           </LazyBoundary>
