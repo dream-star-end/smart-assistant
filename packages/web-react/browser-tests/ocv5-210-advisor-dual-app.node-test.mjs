@@ -59,7 +59,7 @@ function emptyLiveFrames() {
   };
 }
 
-function startFixture({ defaultMode = "solo", holdFinals = false } = {}) {
+function startFixture(bundle, { defaultMode = "solo", holdFinals = false } = {}) {
   const sessions = new Map();
   const goals = new Map();
   const sessionCollab = new Map();
@@ -128,6 +128,13 @@ function startFixture({ defaultMode = "solo", holdFinals = false } = {}) {
       res.end(
         '<!doctype html><html><head><meta charset="utf-8"><meta name="oc-build" content="ocv5-210-m8"><style>svg{width:16px;height:16px}.fixed{position:fixed;top:0;left:0}.hidden{display:none}@media(min-width:768px){.md\\:contents{display:contents}}.sr-only{position:absolute;width:1px;height:1px;overflow:hidden}</style></head><body><div id="root"></div></body></html>',
       );
+      return;
+    }
+    // Deliver the very same bytes locally, not as a multi-MB JSON string
+    // over Playwright and CDP for every page. No cross-fixture HTTP cache.
+    if (method === "GET" && path === "/__fixture/app.js") {
+      res.writeHead(200, { "content-type": "text/javascript; charset=utf-8", "cache-control": "no-store" });
+      res.end(bundle.outputFiles[0].contents);
       return;
     }
     if (path === "/__probe/inbounds") return json(200, { inbounds });
@@ -400,7 +407,7 @@ function startFixture({ defaultMode = "solo", holdFinals = false } = {}) {
   return { http, inbounds, sessions, sessionCollab, pendingFinals, releaseFinal, setWriteStatus: status => { writeStatus = status; }, setSessionWriteStatus: status => { sessionWriteStatus = status; } };
 }
 
-async function bootPage(context, origin, bundle) {
+async function bootPage(context, origin) {
   const page = await context.newPage();
   page.setDefaultTimeout(20_000);
   const errors = [];
@@ -409,7 +416,7 @@ async function bootPage(context, origin, bundle) {
     localStorage.setItem("oc_auth_hint", "1");
   });
   await page.goto(origin);
-  await page.addScriptTag({ content: bundle });
+  await page.addScriptTag({ url: `${origin}/__fixture/app.js` });
   try { await page.getByRole("button", { name: "选择对话模型" }).waitFor(); }
   catch (error) { throw new Error(`${error.message}; page errors=${JSON.stringify(errors)}; body=${await page.locator("body").innerText()}`); }
   return { page, errors };
@@ -473,25 +480,39 @@ async function waitForConsultAdvice(page, inbounds) {
   }
 }
 
+// Reuse only the immutable build result within this test file. Baseline builds
+// have different inputs; never share a browser, context, server or WS state.
+const collabBundles = new Map();
+function buildCollabApp(baseline = process.env.OC_COLLAB_BASELINE || "") {
+  if (collabBundles.has(baseline)) return collabBundles.get(baseline);
+  const bundle = build({
+    entryPoints: [fileURLToPath(new URL("./goal-start-harness.tsx", import.meta.url))],
+    bundle: true, write: false, format: "iife", jsx: "automatic",
+    loader: { ".css": "empty", ".svg": "dataurl", ".png": "dataurl", ".jpg": "dataurl", ".webp": "dataurl" },
+    alias: { "node:crypto": fileURLToPath(new URL("./stubs/node-crypto.js", import.meta.url)) },
+    define: { "process.env.NODE_ENV": '"production"', "import.meta.env": '{"MODE":"production","PROD":true,"DEV":false}' },
+    logLevel: "error",
+    plugins: baseline ? [{
+      name: "collab-baseline",
+      setup(builder) {
+        builder.onLoad({ filter: /src\/(?:App\.tsx|hooks\/use(?:ComposerSend\.ts|SessionModelAndCollab\.tsx|AppNavigationActions\.tsx|DraftSessionMaterialization\.ts))$/ }, args => {
+          const path = args.path.slice(args.path.indexOf("packages/web-react/"));
+          return { contents: execFileSync("git", ["show", `${baseline}:${path}`],
+            { cwd: fileURLToPath(new URL("../../..", import.meta.url)), encoding: "utf8" }), loader: "tsx" };
+        });
+      },
+    }] : [],
+  });
+  collabBundles.set(baseline, bundle);
+  return bundle;
+}
+
 test("real App two contexts: collab refresh, frozen turn, consult card, unique Stop, non-main isolation", {
   timeout: 180_000,
 }, async () => {
-  const bundle = await build({
-    entryPoints: [fileURLToPath(new URL("./goal-start-harness.tsx", import.meta.url))],
-    bundle: true,
-    write: false,
-    format: "iife",
-    jsx: "automatic",
-    loader: { ".css": "empty", ".svg": "dataurl", ".png": "dataurl", ".jpg": "dataurl", ".webp": "dataurl" },
-    alias: { "node:crypto": fileURLToPath(new URL("./stubs/node-crypto.js", import.meta.url)) },
-    define: {
-      "process.env.NODE_ENV": '"production"',
-      "import.meta.env": '{"MODE":"production","PROD":true,"DEV":false}',
-    },
-    logLevel: "error",
-  });
-  const js = bundle.outputFiles[0].text;
-  const { http, inbounds, pendingFinals, releaseFinal } = startFixture({ holdFinals: true });
+  // This check always runs current code, including in a baseline comparison.
+  const bundle = await buildCollabApp("");
+  const { http, inbounds, pendingFinals, releaseFinal } = startFixture(bundle, { holdFinals: true });
   await new Promise((done) => http.listen(0, "127.0.0.1", done));
   const origin = `http://127.0.0.1:${http.address().port}`;
   let browser;
@@ -503,7 +524,7 @@ test("real App two contexts: collab refresh, frozen turn, consult card, unique S
     });
     const ctxA = await browser.newContext({ viewport: { width: 1280, height: 1000 } });
     const ctxB = await browser.newContext({ viewport: { width: 1280, height: 1000 } });
-    const a = await bootPage(ctxA, origin, js);
+    const a = await bootPage(ctxA, origin);
     await a.page.getByRole("button", { name: "选择对话模型" }).click();
     await a.page.locator('[data-testid="model-picker-collab-section"] [data-collab-mode="advisor"]').click();
     await a.page.keyboard.press("Escape");
@@ -552,7 +573,7 @@ test("real App two contexts: collab refresh, frozen turn, consult card, unique S
     assert.equal(failedInbound.collabMode, "advisor");
     assert.equal(failedInbound.advisorModel, "gpt-6.3-astra");
 
-    const b = await bootPage(ctxB, origin, js);
+    const b = await bootPage(ctxB, origin);
     const sessionBtn = b.page.getByRole("button", { name: new RegExp(USER_TEXT) });
     await sessionBtn.waitFor({ timeout: 15_000 });
     await sessionBtn.click();
@@ -603,7 +624,7 @@ test("real App two contexts: collab refresh, frozen turn, consult card, unique S
 
     releaseFinal(retried.clientMessageId);
     await a.page.close();
-    const a2 = await bootPage(ctxA, origin, js);
+    const a2 = await bootPage(ctxA, origin);
     const reopened = a2.page.getByRole("button", { name: new RegExp(USER_TEXT) });
     await reopened.waitFor({ timeout: 15_000 });
     await reopened.click();
@@ -648,29 +669,6 @@ test("real App two contexts: collab refresh, frozen turn, consult card, unique S
   }
 });
 
-let collabAppBundle;
-async function buildCollabApp() {
-  if (!collabAppBundle) collabAppBundle = build({
-    entryPoints: [fileURLToPath(new URL("./goal-start-harness.tsx", import.meta.url))],
-    bundle: true, write: false, format: "iife", jsx: "automatic",
-    loader: { ".css": "empty", ".svg": "dataurl", ".png": "dataurl", ".jpg": "dataurl", ".webp": "dataurl" },
-    alias: { "node:crypto": fileURLToPath(new URL("./stubs/node-crypto.js", import.meta.url)) },
-    define: { "process.env.NODE_ENV": '"production"', "import.meta.env": '{"MODE":"production","PROD":true,"DEV":false}' },
-    logLevel: "error",
-    plugins: process.env.OC_COLLAB_BASELINE ? [{
-      name: "collab-baseline",
-      setup(builder) {
-        builder.onLoad({ filter: /src\/(?:App\.tsx|hooks\/use(?:ComposerSend\.ts|SessionModelAndCollab\.tsx|AppNavigationActions\.tsx|DraftSessionMaterialization\.ts))$/ }, args => {
-          const path = args.path.slice(args.path.indexOf("packages/web-react/"));
-          return { contents: execFileSync("git", ["show", `${process.env.OC_COLLAB_BASELINE}:${path}`],
-            { cwd: fileURLToPath(new URL("../../..", import.meta.url)), encoding: "utf8" }), loader: "tsx" };
-        });
-      },
-    }] : [],
-  });
-  return collabAppBundle;
-}
-
 async function fixtureIdle(page) {
   await page.waitForFunction(() => {
     const send = document.querySelector('button[aria-label="发送"]');
@@ -692,14 +690,14 @@ async function sendFixtureTurn(page, inbounds, text) {
 // A single shared doc makes a missing first-send PUT look successful.
 for (const entry of ["header", "picker", "goal", "github"]) test(`team close persists solo through first send and reload (${entry})`, { timeout: 120_000 }, async () => {
   const bundle = await buildCollabApp();
-  const fixture = startFixture({ defaultMode: "team" });
+  const fixture = startFixture(bundle, { defaultMode: "team" });
   const { http, inbounds, sessionCollab } = fixture;
   await new Promise(done => http.listen(0, "127.0.0.1", done));
   const origin = `http://127.0.0.1:${http.address().port}`;
   const browser = await chromium.launch({ executablePath: resolveBrowserExecutable(), headless: true, args: ["--no-sandbox"] });
   try {
     const context = await browser.newContext({ viewport: { width: 1280, height: 1000 } });
-    const { page, errors } = await bootPage(context, origin, bundle.outputFiles[0].text);
+    const { page, errors } = await bootPage(context, origin);
     await page.getByRole("button", { name: "圆桌模式已开启", exact: true }).waitFor();
     if (entry === "picker") {
       await page.getByRole("button", { name: "选择对话模型" }).click();
@@ -741,13 +739,19 @@ for (const entry of ["header", "picker", "goal", "github"]) test(`team close per
     await page.getByRole("button", { name: "发送", exact: true }).waitFor();
     assert.equal(await page.getByRole("button", { name: "圆桌模式已开启", exact: true }).count(), 0, "first-send GET must not reopen team");
     await page.close();
-    const reopened = await bootPage(context, origin, bundle.outputFiles[0].text);
+    const reopened = await bootPage(context, origin);
     await reopened.page.getByRole("button", { name: "关闭团队首发回归", exact: true }).click();
+    if (entry === "goal") {
+      // The independent goal GET can move the send button after hit testing.
+      // Check the restored objective before measuring or clicking the composer.
+      await reopened.page.getByRole("button", { name: "会话目标：关闭团队首发回归", exact: true }).waitFor();
+    }
     await reopened.page.getByRole("button", { name: "选择对话模型" }).click();
     assert.equal(await reopened.page.locator('[data-testid="model-picker-collab-section"] [data-collab-mode="solo"]').getAttribute("aria-pressed"), "true");
     await reopened.page.keyboard.press("Escape");
     await reopened.page.getByTestId("model-picker-collab-section").waitFor({ state: "hidden" });
-    await sendFixtureTurn(reopened.page, inbounds, "关闭团队第二轮回归");
+    const second = await sendFixtureTurn(reopened.page, inbounds, "关闭团队第二轮回归");
+    assert.deepEqual(inbounds, [first, second], "exactly one real inbound per turn, including after reload");
     assert.equal(inbounds.at(-1).peer.id, first.peer.id);
     assert.equal(inbounds.at(-1).collabMode, "solo");
     assert.equal(inbounds.at(-1).teamMode, undefined);
@@ -765,7 +769,7 @@ for (const entry of ["header", "picker", "goal", "github"]) test(`team close per
 
 test("legacy device team flag cannot activate team before account config arrives", { timeout: 120_000 }, async () => {
   const bundle = await buildCollabApp();
-  const { http, inbounds } = startFixture();
+  const { http, inbounds } = startFixture(bundle);
   await new Promise(done => http.listen(0, "127.0.0.1", done));
   const browser = await chromium.launch({ executablePath: resolveBrowserExecutable(), headless: true, args: ["--no-sandbox"] });
   let release;
@@ -777,7 +781,7 @@ test("legacy device team flag cannot activate team before account config arrives
       if (route.request().method() === "GET") await configGate;
       await route.continue();
     });
-    const { page, errors } = await bootPage(context, `http://127.0.0.1:${http.address().port}`, bundle.outputFiles[0].text);
+    const { page, errors } = await bootPage(context, `http://127.0.0.1:${http.address().port}`);
     await page.getByRole("button", { name: "选择对话模型" }).click();
     assert.equal(await page.locator('[data-testid="model-picker-collab-section"] [data-collab-mode="solo"]').getAttribute("aria-pressed"), "true", "a previous account's legacy flag must not select team while GET is pending");
     await page.keyboard.press("Escape");
@@ -802,12 +806,12 @@ test("legacy device team flag cannot activate team before account config arrives
 test("closing an existing team stays solo on save failure and can persist on explicit retry", { timeout: 180_000 }, async (t) => {
   const bundle = await buildCollabApp();
   for (const status of [409, 503]) await t.test(String(status), async () => {
-    const { http, inbounds, sessionCollab, setWriteStatus } = startFixture({ defaultMode: "team" });
+    const { http, inbounds, sessionCollab, setWriteStatus } = startFixture(bundle, { defaultMode: "team" });
     await new Promise(done => http.listen(0, "127.0.0.1", done));
     const browser = await chromium.launch({ executablePath: resolveBrowserExecutable(), headless: true, args: ["--no-sandbox"] });
     try {
       const context = await browser.newContext({ viewport: { width: 1280, height: 1000 } });
-      const { page, errors } = await bootPage(context, `http://127.0.0.1:${http.address().port}`, bundle.outputFiles[0].text);
+      const { page, errors } = await bootPage(context, `http://127.0.0.1:${http.address().port}`);
       await page.getByRole("button", { name: "圆桌模式已开启", exact: true }).waitFor();
       await sendFixtureTurn(page, inbounds, "已有团队会话");
       const sid = inbounds.at(-1).peer.id;
@@ -844,13 +848,13 @@ test("closing an existing team stays solo on save failure and can persist on exp
 
 test("solo first send stays queued when session creation fails and reconnect sends it once", { timeout: 120_000 }, async () => {
   const bundle = await buildCollabApp();
-  const { http, inbounds, setSessionWriteStatus } = startFixture({ defaultMode: "team" });
+  const { http, inbounds, setSessionWriteStatus } = startFixture(bundle, { defaultMode: "team" });
   await new Promise(done => http.listen(0, "127.0.0.1", done));
   const browser = await chromium.launch({ executablePath: resolveBrowserExecutable(), headless: true, args: ["--no-sandbox"] });
   try {
     const context = await browser.newContext({ viewport: { width: 1280, height: 1000 } });
     await context.addInitScript(() => { window.__realWebSocket = window.WebSocket; window.WebSocket = undefined; });
-    const { page, errors } = await bootPage(context, `http://127.0.0.1:${http.address().port}`, bundle.outputFiles[0].text);
+    const { page, errors } = await bootPage(context, `http://127.0.0.1:${http.address().port}`);
     await page.getByRole("button", { name: "圆桌模式已开启", exact: true }).click();
     await page.getByRole("button", { name: "关闭圆桌模式", exact: true }).click();
     setSessionWriteStatus(503);
@@ -879,13 +883,13 @@ test("solo first send stays queued when session creation fails and reconnect sen
 
 test("first-send cost confirmation keeps the draft and commits solo only after acceptance", { timeout: 120_000 }, async () => {
   const bundle = await buildCollabApp();
-  const { http, inbounds, sessionCollab } = startFixture({ defaultMode: "team" });
+  const { http, inbounds, sessionCollab } = startFixture(bundle, { defaultMode: "team" });
   await new Promise(done => http.listen(0, "127.0.0.1", done));
   const origin = `http://127.0.0.1:${http.address().port}`;
   const browser = await chromium.launch({ executablePath: resolveBrowserExecutable(), headless: true, args: ["--no-sandbox"] });
   try {
     const context = await browser.newContext({ viewport: { width: 1280, height: 1000 } });
-    const { page, errors } = await bootPage(context, origin, bundle.outputFiles[0].text);
+    const { page, errors } = await bootPage(context, origin);
     const quotes = [];
     const approvedQuotes = new Set();
     await page.route("**/api/me/sessions/*/model-switch-estimate", async route => {
@@ -933,7 +937,7 @@ test("first-send cost confirmation keeps the draft and commits solo only after a
     assert.equal(inbounds.filter(f => f.content?.text === text).length, 1);
     assert.equal(sessionCollab.get(frame.peer.id)?.session.mode, "solo");
     await page.close();
-    const reopened = await bootPage(context, origin, bundle.outputFiles[0].text);
+    const reopened = await bootPage(context, origin);
     await reopened.page.getByRole("button", { name: new RegExp(text) }).click();
     await reopened.page.getByRole("button", { name: "选择对话模型" }).click();
     assert.equal(await reopened.page.locator('[data-testid="model-picker-collab-section"] [data-collab-mode="solo"]').getAttribute("aria-pressed"), "true");
@@ -949,12 +953,12 @@ test("first-send cost confirmation keeps the draft and commits solo only after a
 
 test("one collaboration conflict saves the clicked solo mode without asking again", { timeout: 120_000 }, async () => {
   const bundle = await buildCollabApp();
-  const { http, inbounds, sessionCollab } = startFixture({ defaultMode: "team" });
+  const { http, inbounds, sessionCollab } = startFixture(bundle, { defaultMode: "team" });
   await new Promise(done => http.listen(0, "127.0.0.1", done));
   const browser = await chromium.launch({ executablePath: resolveBrowserExecutable(), headless: true, args: ["--no-sandbox"] });
   try {
     const context = await browser.newContext({ viewport: { width: 1280, height: 1000 } });
-    const { page, errors } = await bootPage(context, `http://127.0.0.1:${http.address().port}`, bundle.outputFiles[0].text);
+    const { page, errors } = await bootPage(context, `http://127.0.0.1:${http.address().port}`);
     await page.getByRole("button", { name: "圆桌模式已开启", exact: true }).waitFor();
     await sendFixtureTurn(page, inbounds, "冲突前团队会话");
     const sid = inbounds.at(-1).peer.id;
