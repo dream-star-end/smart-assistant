@@ -28,6 +28,7 @@ function fixture(t) {
     put(path, readFileSync(join(root, path)));
   }
   put("packages/web-react/src/marker", "pinned-A");
+  put("packages/client-core/src/marker", "client-core");
   put("packages/protocol/src/marker", "protocol");
   put("packages/mcp-memory/src/marker", "mcp");
   put("deploy/v5/release-metadata.json", '{"runtimeCapabilities":["test-cap"]}');

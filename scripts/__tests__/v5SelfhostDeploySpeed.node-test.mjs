@@ -24,6 +24,8 @@ function fixture(t){
  const git=(...a)=>execFileSync('git',['-C',repo,...a],{env,encoding:'utf8'}).trim();
  for(const p of['packages/web-react/src','packages/protocol/src','packages/mcp-memory/src','packages/gateway/src','scripts/lib'])mkdirSync(join(repo,p),{recursive:true});
  const files={'packages/web-react/src/App.tsx':'app-1\n','packages/protocol/src/frames.ts':'p-1\n','packages/mcp-memory/src/toolNames.ts':'t-1\n','packages/gateway/src/x.ts':'g-1\n','package-lock.json':'{"l":1}\n','package.json':'{}\n','scripts/v5-selfhost-master-release-lib.sh':'# lib-1\n','scripts/lib/v5-selfhost-prewarm.sh':'# prewarm-1\n'};
+ mkdirSync(join(repo,'packages/client-core/src/chat/socketCore'),{recursive:true});
+ files['packages/client-core/src/chat/socketCore/connectionTransport.ts']='export const transport = "original"\n';
  execFileSync('git',['init','-q',repo],{env});git('config','user.name','t');git('config','user.email','t@example.invalid');
  for(const[k,v]of Object.entries(files))writeFileSync(join(repo,k),v);git('add','.');git('commit','-qm','base');
  const commit=(path,content)=>{writeFileSync(join(repo,path),content);git('commit','-qam','c '+path);return git('rev-parse','HEAD');};
@@ -51,6 +53,30 @@ test('web dist key changes with every web build input and ignores unrelated back
   const sha=f.commit(p,'changed '+p+'\n');const k=key(f,sha);assert.notEqual(k,prev,p+' must change the key');prev=k;
  }
  assert.equal(bash(f,webLib,'master_web_dist_key 0000000000000000000000000000000000000000').status===0,false,'unknown sha must not produce a key');
+});
+
+test('web dist key tracks client-core alone, not the working copy or an unrelated gateway change', t => {
+ const f=fixture(t);
+ const before=key(f,f.base);
+ const input='packages/client-core/src/chat/socketCore/connectionTransport.ts';
+ const changed=f.commit(input,'export const transport = "chat-renew-v1"\n');
+ const after=key(f,changed);
+ assert.notEqual(after,before,'Vite resolves the chat transport directly from client-core/src');
+ assert.equal(key(f,f.base),before,'input is pinned to the requested commit');
+ assert.equal(key(f,f.commit('packages/gateway/src/x.ts','g-2\n')),after);
+ f.git('rm','-q',input); f.git('commit','-qm','remove client-core');
+ assert.equal(bash(f,webLib,'master_web_dist_key HEAD').status,1,'missing input must not mint a reuse key');
+});
+
+test('a sealed live web donor must miss after a client-core-only chat upgrade',{skip:!asRoot&&'needs root (seal requires 0:0)'},t=>{
+ const f=fixture(t);
+ const before=key(f,f.base);
+ const live=release(f,'rel-live',{key:before});symlinkSync(live,join(f.dir,'live'));
+ assert.equal(ok(bash(f,webLib,'find_web_dist_donor '+q(before))),live);
+ const changed=f.commit('packages/client-core/src/chat/socketCore/connectionTransport.ts','export const transport = "chat-renew-v1"\n');
+ const lookup=bash(f,webLib,'find_web_dist_donor '+q(key(f,changed)));
+ assert.equal(lookup.status,1,'a valid seal does not make a stale browser bundle usable');
+ assert.equal(lookup.stdout,'');
 });
 
 // Builds a really sealed release with production code: reuse record first, then write_strong_release_marker_local.
