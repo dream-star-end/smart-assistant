@@ -64,6 +64,15 @@
      ```
   3. 正文先讲清「修改前 → 修改后」及全站影响范围（如开启 `maintenance_mode` 会让普通用户请求返回维护提示），再贴 `system_action` 确认卡。
 
+### 个人版 Google Flow 已登记服务专窗（限实例所有者的 main 会话）
+- 先用 `/run/oc/platform/current/bin/oc-system read admin.pools.flow-status --args '{}'`。仅当桥接在线、槽位已登记且空闲、状态为 active 或 review 时才能提议。不要把暂停售单当成掉登录。
+- 用户要求恢复接单、启用订阅配乐并允许一次临时占用后复核时，合并为一张**高风险**卡（按实际授权填两个布尔项，不需自动复核时传 false）：
+  ```bash
+  /run/oc/platform/current/bin/oc-system prepare admin.pools.flow-enable --args '{"slot":1,"music":true,"recoverOnce":true}' --request-id <唯一UUID>
+  ```
+- 说明共享范围和后续额度消耗，按 ui-system-actions 展示原卡。确认后使用原服务专窗复核，保留已启用配乐。一次复核最多 24 小时、服务重启即失效；仅提交前占用可触发，绝不重试旧单。手动暂停、退出登录、条款确认及结果不明不自动恢复。未登记、登录失效、已暂停的账号仍由本人在后台处理。
+- 不索取凭据、不操作私人窗口、不代点确认。没有本回合系统操作上下文时，不能借用其他会话或直接调用后台写接口。
+
 > **幂等与安全铁律**：断流或超时重试必须复用同一 `--request-id` 并先用 `oc-system result <proposalId>` 核对状态，绝不更换 `request-id` 重复调账或重复改配置。全程**零密钥经手**——新建/编辑上游账号凭证、模型改价、封禁用户、企业组织席位、T2/数组类高级配置或密钥轮换一律不收明文凭据，直接指引管理员前往对应后台页操作。
 
 ## 3. 白话汇报模板（结论先行、默认隐藏底层工程噪音）

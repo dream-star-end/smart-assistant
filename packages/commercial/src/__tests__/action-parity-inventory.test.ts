@@ -38,11 +38,14 @@ describe('action-parity-inventory (PR-0 mechanical gate)', () => {
       summary.bySurface.http_org >= 35,
       `expected http_org >= 35, got ${summary.bySurface.http_org}`,
     )
-    assert.equal(
-      summary.bySurface.system_operation,
-      53,
-      `expected system_operation === 53, got ${summary.bySurface.system_operation}`,
-    )
+    // The 53 universal operations are unchanged. Two additional controls require the personal Flow hub.
+    const ownerOps = currentInventory.entries.filter(e => e.actionKey.startsWith('system_operation:admin.pools.flow-'))
+    assert.deepEqual(ownerOps.map(e => [e.actionKey, e.businessCapability, e.businessHandler]).sort(), [
+      ['system_operation:admin.pools.flow-enable', 'confirm_required', 'oc-system:v1:master:admin-ops:write:high:admin'],
+      ['system_operation:admin.pools.flow-status', 'readable', 'oc-system:v1:master:admin-ops:read:read:admin'],
+    ])
+    assert.equal(summary.bySurface.system_operation - ownerOps.length, 53)
+    assert.equal(summary.bySurface.system_operation, 55)
     assert.ok(
       summary.bySurface.gateway_bridge >= 80,
       `expected gateway_bridge >= 80, got ${summary.bySurface.gateway_bridge}`,

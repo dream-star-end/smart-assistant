@@ -8,6 +8,13 @@ import { Readable } from 'node:stream'
 import { it } from 'node:test'
 import type { Pool, PoolClient } from 'pg'
 
+import { SystemActionStore } from '../../../../storage/src/systemActions.js'
+import type { QueryRunner } from '../../db/queries.js'
+import { adminOperations } from '../../system-assistant/adminOperations.js'
+import { assembleSystemOperations, makeAuthorizeSystemActor } from '../../system-assistant/assemble.js'
+import { wrapLegacyWriteOperations } from '../../system-assistant/legacyWriteAdapter.js'
+import { SystemOperationRegistry, type SystemActor } from '../../system-assistant/operations.js'
+import { SystemActionsService } from '../../system-assistant/service.js'
 import { signAccess } from '../../auth/jwt.js'
 import { FlowServicePool, POOL_VERSION } from '../../flow/servicePool.js'
 import { FlowBridgeHub, deterministicFlowJobId } from '../../flow/hub.js'
@@ -116,6 +123,174 @@ it('pins the private browser to its owner, preserving the standard bridge for ot
   for (const issue of ['LOGIN', 'BUSY', 'OFFLINE', 'SETUP', 'UNCERTAIN']) {
     assert.equal(pausesProvider('FLOW_STUDIO_BROWSER_' + issue), true)
   }
+})
+
+const owner: SystemActor = { userId: '3', role: 'admin', sessionId: 'sess-owner', agentId: 'main' }
+const flowRead = 'admin.pools.flow-status'
+const flowEnable = 'admin.pools.flow-enable'
+const intent = { slot: 1, music: true, recoverOnce: true }
+
+async function ownerHarness(t: import('node:test').TestContext) {
+  const dir = await mkdtemp(join(tmpdir(), 'flow-owner-'))
+  const probes = { admin: true, login: true, composer: true, count: 0, duringMusic: async () => {} }
+  const service = new FlowServicePool(dir, async () => probes.login)
+  const { hub, settlements } = bridge(dir, true, service)
+  const { session_id: session } = await hub.hello({ credentialId: 'worker', bridgeVersion: POOL_VERSION, hostnameHash: null })
+  await hub.configurePool(1, true)
+  service.quarantine(1, 'FLOW_STUDIO_BROWSER_BUSY')
+  const runner = { query: async (sql: string, params: unknown[]) => {
+    assert.deepEqual(params, ['3'])
+    assert.match(sql, /FROM users WHERE .*status='active' AND deleted_at IS NULL/)
+    return { rows: probes.admin ? [{ role: 'admin', ok: 1 }] : [] }
+  } } as unknown as QueryRunner
+  const audit: unknown[] = []
+  const ops = adminOperations({
+    runner, authorize: makeAuthorizeSystemActor(runner), flow: () => hub,
+    flowProbe: async slot => { assert.equal(slot, 1); probes.count++; await probes.duringMusic(); return probes.composer },
+    flowAudit: async (_ctx, type, target, _before, after) => {
+      assert.equal(type, 'flow_pool.patch')
+      assert.equal(target, 'flow_pool:1')
+      audit.push(after)
+    },
+  })
+  const registry = new SystemOperationRegistry(wrapLegacyWriteOperations(ops, { flavor: 'dogfood' }))
+  const ledger = new SystemActionStore({ dbPath: join(dir, 'ledger.sqlite'), key: randomBytes(32) })
+  const actions = new SystemActionsService(ledger, registry, randomUUID())
+  t.after(async () => { await hub.stop(); ledger.close(); await rm(dir, { recursive: true, force: true }) })
+  const principal = { id: '3', role: 'admin' as const, accessJti: randomUUID(), accessExpiresAt: 9_999_999_999,
+    refreshFamilyId: randomUUID(), refreshSessionId: '301' }
+  const prepare = async (input = intent) => {
+    const card = await actions.prepare(owner, flowEnable, input, randomUUID())
+    const detail = await actions.detail(owner.userId, card.id, owner.role)
+    assert.equal(detail.preview?.riskTier, 'high')
+    assert.equal(detail.preview?.scope, '当前实例所有用户')
+    const deviceId = randomUUID()
+    const { nonce } = await actions.challenge(principal, card.id, deviceId, detail.previewHash)
+    return async () => {
+      const res = await actions.confirm(principal, card.id, { deviceId, previewHash: detail.previewHash, nonce })
+      assert.ok('state' in res)
+      return res.state
+    }
+  }
+  const failJob = async (code: string) => {
+    const job = await hub.submit('2506', null, parseFlowSubmission({ kind: 'image', model: 'nano3', prompt: 'Sky', aspect: '16:9' }))
+    const wire = await hub.poll(session, 0)
+    assert.ok(wire)
+    assert.equal(wire.pool_slot, 1)
+    await assert.rejects(actions.prepare(owner, flowEnable, intent, randomUUID()), { code: 'CONFLICT' })
+    const error_code = code === 'CONSENT' ? 'FLOW_CLI_EXIT_46' : 'FLOW_STUDIO_BROWSER_' + code
+    await hub.result(job, session, { ok: false, job_nonce: wire.job_nonce, error_code })
+    await new Promise<void>(resolve => setImmediate(resolve))
+    assert.equal((await hub.view('2506', job, 0))?.status, 'failed')
+    assert.equal(await hub.poll(session, 0), null)
+    assert.deepEqual(settlements, [])
+  }
+  return { probes, hub, registry, runner, audit, prepare, actions, failJob, dir, service }
+}
+
+it('Flow controls require the personal master, active owner and main; high card enables both channels only once', async t => {
+  const { registry, hub, runner, prepare, actions, audit, probes, dir, failJob } = await ownerHarness(t)
+  const options = { flowHub: hub, runner, isSelfhost: true, privacySupported: async () => true }
+  const personal = new SystemOperationRegistry(assembleSystemOperations(options))
+  assert.equal(personal.getOperationDescriptor(flowEnable)?.riskTier, 'high')
+  for (const filtered of [{ ...options, isSelfhost: false }, { ...options, flavor: 'prod' as const }, { ...options, flowHub: undefined }]) {
+    assert.ok(!assembleSystemOperations(filtered).some(op => op.id === flowEnable || op.id === flowRead))
+  }
+  for (const actor of [{ ...owner, agentId: 'other' }, { ...owner, userId: '2506' }, { ...owner, role: 'user' as const }]) {
+    assert.ok(!(await personal.catalog(actor)).items.some(item => item.id === flowEnable || item.id === flowRead))
+    await assert.rejects(personal.read(actor, flowRead, {}), { code: 'FORBIDDEN' })
+    await assert.rejects(personal.prepare(actor, flowEnable, intent), { code: 'FORBIDDEN' })
+  }
+  assert.deepEqual(await registry.read(owner, flowRead, {}), { worker: true, allUsers: true,
+    members: [{ slot: 1, status: 'review', music: false, busy: false, musicBusy: false }] })
+  await assert.rejects(actions.applyDirect(owner, flowEnable, intent, randomUUID()), { code: 'CONFIRMATION_REQUIRED' })
+  await assert.rejects(personal.prepare(owner, flowEnable, { ...intent, profile: 'private' }), { code: 'INVALID_INPUT' })
+  await assert.rejects(personal.prepare(owner, flowEnable, { ...intent, slot: 2 }), { code: 'CONFLICT' })
+  const confirm = await prepare()
+  assert.equal(hub.bridgeOnline(), false)
+  assert.equal(probes.count, 0)
+  assert.equal(await confirm(), 'succeeded')
+  assert.equal(await confirm(), 'succeeded')
+  assert.equal(audit.length, 1)
+  assert.equal(probes.count, 1)
+  assert.equal(new FlowServicePool(dir).musicOnline, true)
+  assert.equal(await hub.withMusic('2506', async slot => slot), 1)
+  await failJob('BUSY')
+  assert.equal(probes.count, 2)
+  assert.equal(audit.length, 2)
+  assert.ok(hub.musicReady() && hub.bridgeOnline())
+  await failJob('BUSY')
+  assert.equal(probes.count, 2)
+  assert.ok(!hub.musicReady() && !hub.bridgeOnline())
+  assert.equal(new FlowServicePool(dir).online, false)
+})
+
+it('Flow admission never partially enables, borrows another window, or overrides ACL revocation or manual stops', async t => {
+  const { probes, prepare, hub, dir, audit, service } = await ownerHarness(t)
+  probes.login = false
+  assert.equal(await (await prepare())(), 'failed')
+  assert.equal(probes.count, 0)
+  probes.login = true
+  probes.composer = false
+  assert.equal(await (await prepare())(), 'failed')
+  assert.equal(new FlowServicePool(dir).online, false)
+  probes.composer = true
+  probes.duringMusic = async () => { probes.admin = false }
+  assert.equal(await (await prepare())(), 'failed')
+  probes.admin = true
+  assert.ok(!hub.bridgeOnline())
+  const old = await prepare()
+  await hub.configurePool(1, true)
+  service.quarantine(1, 'FLOW_STUDIO_BROWSER_BUSY')
+  assert.equal(await old(), 'failed')
+  probes.duringMusic = async () => { await hub.configurePool(1, false) }
+  assert.equal(await (await prepare())(), 'failed')
+  await assert.rejects(prepare(), { code: 'CONFLICT' })
+  const member = new FlowServicePool(dir).list(new Set())[0]!
+  assert.equal(member.status, 'paused')
+  assert.equal(member.music, false)
+  assert.deepEqual(audit, [])
+})
+
+it('Flow releases once only for confirmed clean pre-submit BUSY, not uncertainty, consent or lost login', async t => {
+  const { probes, prepare, hub, failJob, audit } = await ownerHarness(t)
+  for (const code of ['UNCERTAIN', 'CONSENT', 'LOGIN']) {
+    assert.equal(await (await prepare())(), 'succeeded')
+    const count = probes.count
+    await failJob(code)
+    assert.equal(probes.count, count)
+    assert.ok(!hub.bridgeOnline() && !hub.musicReady())
+  }
+  await assert.rejects(prepare(), { code: 'CONFLICT' })
+  assert.equal(audit.length, 3)
+})
+
+it('Flow never revives a busy or changed workspace, even during a previously authorized recheck', async t => {
+  const { probes, prepare, hub, failJob, audit } = await ownerHarness(t)
+  assert.equal(await (await prepare({ ...intent, recoverOnce: false }))(), 'succeeded')
+  await failJob('BUSY')
+  assert.equal(hub.bridgeOnline(), false)
+  assert.equal(await (await prepare())(), 'succeeded')
+  probes.login = false
+  await failJob('BUSY')
+  assert.equal(hub.bridgeOnline(), false)
+  probes.login = true
+  assert.equal(await (await prepare())(), 'succeeded')
+  probes.duringMusic = async () => { await hub.configurePool(1, false) }
+  await failJob('BUSY')
+  assert.equal(hub.poolView()?.members[0]?.status, 'paused')
+  assert.equal(audit.length, 3)
+})
+
+it('Flow approval is invalidated by a manual stop from another master or by restarting the pool', async t => {
+  const { probes, prepare, dir, hub, service, audit } = await ownerHarness(t)
+  const other = new FlowServicePool(dir)
+  assert.notEqual(service.ownerState(1)?.version, other.ownerState(1)?.version)
+  probes.duringMusic = async () => { await other.configure(1, false) }
+  assert.equal(await (await prepare())(), 'failed')
+  assert.equal(new FlowServicePool(dir).ownerState(1)?.status, 'paused')
+  assert.equal(hub.bridgeOnline(), false)
+  assert.deepEqual(audit, [])
 })
 
 it('service pool requires verified login; isolates user files and bills once across account rotation', async (t) => {

@@ -30,6 +30,30 @@ it('refuses anonymous and ordinary callers before any state or account operation
   }
 })
 
+it('owner readiness requires a clean dedicated editor or signed-in project control, never clearing a draft', async () => {
+  const { FLOW_WORKSPACE_CHECK } = await import('../../../flow/servicePool.js')
+  const { runInNewContext } = await import('node:vm')
+  const verify = runInNewContext(FLOW_WORKSPACE_CHECK, {}, { timeout: 1000 })
+  const project = 'https://flow.google.com/project/abcdefgh'
+  const page = (url = project, text = '', images = 0, dialog = 0) => ({
+    url: () => url,
+    getByRole: (role: string) => ({
+      count: async () => dialog, waitFor: async () => {}, isVisible: async () => role === 'button',
+    }),
+    locator: (selector: string) => ({
+      isVisible: async () => selector.includes('role=textbox'),
+      innerText: async () => text,
+      count: async () => images,
+    }),
+  })
+  assert.equal(await verify(page('https://flow.google.com/')), true)
+  assert.equal(await verify(page()), true)
+  assert.equal(await verify(page('https://accounts.google.com/')), false)
+  assert.equal(await verify(page(project, '未发草稿')), false)
+  assert.equal(await verify(page(project, '', 1)), false)
+  assert.equal(await verify(page(project, '', 0, 1)), false)
+})
+
 it('music login checks the dedicated origin and signed-in controls without generation or navigation', async () => {
   const { MUSIC_LOGIN_CHECK, MUSIC_SESSION_CHECK, verifyMusicLogin } = await import('../../../flow/servicePool.js')
   const { runInNewContext } = await import('node:vm')

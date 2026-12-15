@@ -282,6 +282,7 @@ export function createSandboxAndRemotePoolModule(args: {
           env,
         });
         ctx.systemActions = assembleSystemActions({
+          flowHub: ctx.mediaAndGoal?.flowHub,
           stateParent,
           jwtSecret: ctx.jwtSecret!,
           firstPartyOrigin: env.COMMERCIAL_BASE_URL ?? "",
