@@ -2294,10 +2294,12 @@ async function syncDesktopRoutingMode(mode) {
     if (tokenResult?.ok && tokenResult.accessToken) {
       headers.authorization = `Bearer ${tokenResult.accessToken}`
     }
+    const deviceId = owner.getStatus().deviceId
+    if (!deviceId) return { ok: false, error: 'device-not-bound' }
     const response = await sessionFetch(`${origin}/api/desktop/routing-mode`, {
       method: 'POST',
       headers,
-      body: JSON.stringify({ mode }),
+      body: JSON.stringify({ mode, device_id: deviceId }),
       signal: AbortSignal.timeout(8000),
     })
     // A constant, non-privileged invalidation only. The product re-reads the

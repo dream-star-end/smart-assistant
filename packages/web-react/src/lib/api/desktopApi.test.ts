@@ -96,6 +96,15 @@ describe("desktopApi", () => {
     );
   });
 
+  test("targeted device change includes its id, not the account default", async () => {
+    const fetchMock = vi.fn(async () => ok({ ok: true, mode: "cloud", has_device: true, device_id: "dev-2" }));
+    vi.stubGlobal("fetch", fetchMock as unknown as typeof fetch);
+    await api.setDesktopRoutingMode(createMemoryAuthSession(() => {}, "tok-mode"), "cloud", "dev-2");
+    expect(fetchMock).toHaveBeenCalledWith("/api/desktop/routing-mode", expect.objectContaining({
+      method: "POST", body: JSON.stringify({ mode: "cloud", device_id: "dev-2" }),
+    }));
+  });
+
   test("getDesktopReleaseLatest and getClientBootstrap hit anonymous public endpoints", async () => {
     const fetchMock = vi.fn(async (url: string) => {
       if (url === "/api/desktop/releases/latest") {

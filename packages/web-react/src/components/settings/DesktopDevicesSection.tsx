@@ -497,16 +497,17 @@ export function DesktopDevicesSection({ auth }: { auth: AuthSession | null }) {
   const [actionNotice, setActionNotice] = useState<string | null>(null);
   const [confirmDialog, confirmDialogEl] = useConfirm();
 
-  async function handleModeChange(nextMode: DesktopRoutingMode) {
+  async function handleModeChange(nextMode: DesktopRoutingMode, device?: DesktopDeviceSummary) {
     if (!auth || !devicesLoaded || switchingMode) return;
-    if (nextMode === routingMode) return;
+    if (nextMode === (device?.routing_mode ?? routingMode)) return;
     setActionError(null);
     setActionNotice(null);
     try {
-      const res = await switchExecutionEnv(nextMode);
+      const res = await switchExecutionEnv(nextMode, device?.id);
       if (!res) return;
       setActionNotice(
-        res.mode === "cloud"
+        device ? `${device.public_name || "这台电脑"}${res.mode === "cloud" ? "已暂停执行" : "已启用执行"}，其他电脑不受影响。`
+          : res.mode === "cloud"
           ? "已切换至云端容器模式（全部模型），已绑定设备仍保留授权。"
           : "已切换至本机桌面模式（仅远程服务池模型），请在需要使用这台电脑的会话中选择它。",
       );
@@ -611,7 +612,7 @@ export function DesktopDevicesSection({ auth }: { auth: AuthSession | null }) {
             </Alert>
           )}
 
-          {env.isDesktopApp && devices.length > 0 && (
+          {env.isDesktopApp && devices.length === 1 && (
             <div className="oc-surface-recessed flex flex-col gap-2.5 rounded-xl p-3.5">
               <div className="flex flex-wrap items-center justify-between gap-3">
                 <div className="flex items-center gap-2 text-body font-medium text-fg">
@@ -657,6 +658,13 @@ export function DesktopDevicesSection({ auth }: { auth: AuthSession | null }) {
                 >
                   <div className="min-w-0 flex-1">
                     <div className="flex flex-wrap items-center gap-2">
+                      {env.isDesktopApp && devices.length > 1 && (
+                        <Button type="button" size="sm" variant="secondary"
+                          disabled={switchingMode || (device.routing_mode === "cloud" && (!device.online || killSwitch || loadFailed))}
+                          onClick={() => void handleModeChange(device.routing_mode === "desktop" ? "cloud" : "desktop", device)}>
+                          {device.routing_mode === "desktop" ? "暂停此电脑" : "启用此电脑"}
+                        </Button>
+                      )}
                       <StatusDot tone={device.online ? "success" : "neutral"} />
                       <span className="truncate text-body font-medium text-fg">
                         {device.public_name || "未命名电脑"}

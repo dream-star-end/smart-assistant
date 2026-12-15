@@ -165,6 +165,38 @@ describe("GET /api/desktop/devices (OCV5-1274)", () => {
 });
 
 describe("POST /api/desktop/routing-mode (OCV5-1274)", () => {
+  test("two devices: a scoped change drops only the target, ambiguous legacy requests fail closed", async () => {
+    process.env.OC_DESKTOP_VIRTUAL_CONTAINER = "1";
+    setDesktopSettingsLoader(async () => ({ settingsOn: true, allowlist: [7] }));
+    const ids = ["11111111-1111-4111-8111-111111111111", "22222222-2222-4222-8222-222222222222"];
+    const registry = createMemoryDesktopTunnelRegistry();
+    for (const [i, deviceId] of ids.entries()) {
+      await registry.attach(51 + i, { close() {} }, { deviceId, uid: 7, generation: 1, expiresAt: new Date(Date.now() + 60000) });
+    }
+    const runner: QueryRunner = {
+      async query(sql: string, params?: unknown[]) {
+        if (sql.includes("UPDATE desktop_devices")) {
+          assert.match(sql, /id = \$3::uuid/);
+          assert.match(sql, /count\(\*\).*user_id = \$2.*revoked_at IS NULL\) = 1/);
+          assert.equal(params?.[1], 7);
+          const rows = params?.[2] === ids[1] ? [{ id: ids[1], container_id: "52" }] : [];
+          return { rows, rowCount: rows.length } as never;
+        }
+        return { rows: ids.map(id => ({ id })), rowCount: 2 } as never;
+      },
+    };
+    const change = (extra: Record<string, unknown>) =>
+      handleDesktopRoutingMode(makeReq("POST", "/api/desktop/routing-mode", { mode: "cloud", ...extra }),
+        makeRes().res, makeCtx(), makeDeps(registry), { loadUser: async () => ({ uid: 7, role: "user" }), runner });
+    await assert.rejects(change({}), { code: "DEVICE_REQUIRED" });
+    await assert.rejects(change({ device_id: "" }), { code: "VALIDATION" });
+    await assert.rejects(change({ device_id: "33333333-3333-4333-8333-333333333333" }), { code: "NO_LIVE_DEVICE" });
+    assert.ok(registry.get(51) && registry.get(52));
+    await change({ device_id: ids[1] });
+    assert.ok(registry.get(51));
+    assert.equal(registry.get(52), undefined);
+  });
+
   test("switches to cloud (drops tunnel without revoking) and allows switching during killSwitch", async () => {
     process.env.OC_DESKTOP_VIRTUAL_CONTAINER = "1";
     resetDesktopFlagCache();

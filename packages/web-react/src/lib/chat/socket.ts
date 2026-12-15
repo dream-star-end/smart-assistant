@@ -169,7 +169,7 @@ function pinnedSocket(raw: WebSocketLike, id: string): WebSocketLike {
   return socket
 }
 
-type Route = { user?: string; device: string | null }
+type Route = { user?: string; device: string | null; unregister?: () => void }
 
 function createWebChatSocketHostAdapter(route: Route): ChatSocketHostAdapter {
   const runtimeEnv = createBrowserSocketRuntimeEnv()
@@ -195,7 +195,7 @@ function createWebChatSocketHostAdapter(route: Route): ChatSocketHostAdapter {
     onIncident: (frame) => incidentStore.ingest(frame),
     onStudioPush: (projectId) => emitStudioPush(projectId),
     onAssistantInflightPush: (frame) => emitAssistantInflightPush(frame),
-    registerBusyProbe: (probe) => appUpdate.registerBusyProbe(probe),
+    registerBusyProbe: (probe) => { route.unregister = appUpdate.registerBusyProbe(probe) },
     scheduleFrame: (cb) =>
       typeof requestAnimationFrame === 'function' ? requestAnimationFrame(() => cb()) : null,
     cancelFrame: (handle) => {
@@ -208,7 +208,10 @@ export class ChatSocket extends ChatSocketCore {
   private readonly route: Route
 
   canChangeExecution(id: string) {
-    return !this.isSessionBusy(id) && !this.controlQueue.some(item => item.sessId === id)
+    return !this.isSessionBusy(id) && !this.controlQueue.some(item => item.sessId === id) &&
+      !this.pendingRepoBind.has(id) && !this.automaticRecoveryPending.has(id) &&
+      !this.serverSessionInflight.has(id) && !this.pendingRecoveryErrors.has(id) &&
+      ![...this.claimedSteerDispatches.values()].some(item => item.sessId === id)
   }
 
   matchesExecution(id: string) {
@@ -226,6 +229,17 @@ export class ChatSocket extends ChatSocketCore {
     this.route.device = device
     if (reconnect) this.reconnectForExecutionEnv()
     return true
+  }
+
+  override dispatch(frame: Parameters<ChatSocketCore['dispatch']>[0]): void {
+    // An old subscription can still deliver a late snapshot or cold-start
+    // frame after the session moves. Never apply it to this link's first
+    // unrelated chat. A busy owner keeps receiving its settlement even if
+    // another tab has already changed the saved preference.
+    const wire = frame as { peer?: { id?: unknown }; sessionId?: unknown }
+    const id = wire.peer?.id ?? wire.sessionId
+    if (this.route.user && typeof id === 'string' && !this.sessions.has(id) && !this.matchesExecution(id)) return
+    super.dispatch(frame)
   }
 
   override safeWsSend(data: string): boolean {
@@ -254,6 +268,12 @@ export class ChatSocket extends ChatSocketCore {
     } else if (this.gateReady && this.laneReady && (!ws || ws.readyState === 3)) {
       this.retryConnectNow()
     }
+  }
+
+  disposeExecution() {
+    this.stop()
+    this.route.unregister?.()
+    this.route.unregister = undefined
   }
 
   constructor(deps: ChatSocketDeps) {
