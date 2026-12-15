@@ -7,6 +7,21 @@ import {
 } from '../ws/containerPreviewTickets.js'
 
 describe('ContainerPreviewTicketStore', () => {
+  test('a late restart cannot invalidate a pending explicit open; an explicit open supersedes recovery', () => {
+    const store = new ContainerPreviewTicketStore()
+    const url = 'http://localhost:3100/'
+    const manual = store.issue(3n, url, undefined)
+    assert.throws(() => store.issue(3n, url, undefined, true), /pending/)
+    assert.ok(store.consume(manual.ticket))
+    const recovery = store.issue(3n, url, undefined, true)
+    const newer = store.issue(3n, url, undefined)
+    assert.equal(store.consume(recovery.ticket), null)
+    assert.ok(store.consume(newer.ticket))
+    const next = store.issue(3n, url, undefined, true)
+    assert.equal(store.consume(next.ticket)?.resumeOnly, true)
+    assert.equal(store.consume(next.ticket), null)
+  })
+
   test('ticket is one-use, delete-before-return and stored only by SHA-256', () => {
     const now = 1_760_000_000_000
     const store = new ContainerPreviewTicketStore(() => now)

@@ -1,3 +1,4 @@
+import { encodeContainerPreviewFrame } from '@openclaude/protocol/containerPreview'
 import { act, cleanup, renderHook, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
 
@@ -41,7 +42,7 @@ class FakeWebSocket {
   binaryType = 'blob'
   onopen: (() => void) | null = null
   onmessage: ((event: MessageEvent) => void) | null = null
-  onclose: (() => void) | null = null
+  onclose: ((event: CloseEvent) => void) | null = null
   onerror: (() => void) | null = null
   readonly send = vi.fn()
 
@@ -51,9 +52,9 @@ class FakeWebSocket {
     FakeWebSocket.instances.push(this)
   }
 
-  close(): void {
+  close(code = 1000, reason = ''): void {
     this.readyState = FakeWebSocket.CLOSED
-    this.onclose?.()
+    this.onclose?.({ code, reason } as CloseEvent)
   }
 }
 
@@ -71,6 +72,125 @@ afterEach(() => {
 })
 
 describe('useContainerPreview native transport', () => {
+  const url = 'http://127.0.0.1:3000/'
+  const original = { ticket: 'first', url, viewport, protocol: 'preview-v1' }
+  const fresh = { ...original, ticket: 'second', resumeOnly: true }
+  const ready = JSON.stringify({ type: 'preview.ready', protocolVersion: 1, url, title: 'page', viewport })
+  const restart = 'selfhost_preview_restart'
+  const begin = async () => {
+    apiMock.createContainerPreviewTicket.mockResolvedValueOnce(original)
+    const iframeRef = { current: null }
+    const onFrame = vi.fn()
+    const hook = renderHook(() => useContainerPreview({
+      auth, url, viewport, enabled: true, reconnectKey: 0, iframeRef, onFrame,
+    }))
+    await waitFor(() => expect(FakeWebSocket.instances).toHaveLength(1))
+    const first = FakeWebSocket.instances[0]!
+    act(() => {
+      first.readyState = FakeWebSocket.OPEN
+      first.onopen?.()
+      first.onmessage?.({ data: ready } as MessageEvent)
+    })
+    return { ...hook, first, onFrame }
+  }
+  test('on a confirmed restart only, mint a non-replacing ticket and reset frame cursor without replaying input', async () => {
+    const { result, first, onFrame } = await begin()
+    const packet = (sequence: number) => ({
+      data: encodeContainerPreviewFrame({
+        pageRevision: 1, frameSequence: sequence, highQuality: true, pixelWidth: 1, pixelHeight: 1,
+      }, new Uint8Array([1])).buffer,
+    }) as MessageEvent
+    act(() => {
+      first.onmessage?.(packet(90))
+      expect(result.current.send({ type: 'preview.text', text: 'once' })).toBe(true)
+    })
+    apiMock.createContainerPreviewTicket.mockResolvedValueOnce(fresh)
+    act(() => first.close(1012, restart))
+    await waitFor(() => expect(FakeWebSocket.instances).toHaveLength(2))
+    expect(apiMock.createContainerPreviewTicket).toHaveBeenLastCalledWith(auth, url, viewport, {
+      direct: false, resumeOnly: true,
+    })
+    expect(onFrame.mock.calls[0]![0].isCurrent()).toBe(false)
+    const second = FakeWebSocket.instances[1]!
+    expect(second.protocols).toEqual(['preview-v1', 'second'])
+    act(() => {
+      first.onmessage?.(packet(95))
+      first.onerror?.()
+      first.close(1012, restart)
+      second.readyState = FakeWebSocket.OPEN
+      second.onopen?.()
+      second.onmessage?.({ data: ready } as MessageEvent)
+      second.onmessage?.(packet(1))
+      second.onmessage?.(packet(1))
+    })
+    expect(result.current.phase).toBe('ready')
+    expect(result.current.error).toBeNull()
+    expect(onFrame).toHaveBeenCalledTimes(2)
+    expect(onFrame.mock.calls[1]![0].header.frameSequence).toBe(1)
+    expect(first.send).toHaveBeenCalledTimes(1)
+    expect(second.send).not.toHaveBeenCalled()
+    expect(apiMock.createContainerPreviewTicket).toHaveBeenCalledTimes(2)
+  })
+
+  test.each([[1000, 'preview replaced'], [1001, 'server restart'], [1006, ''], [1008, restart], [1012, 'other']] as const)(
+    'does not recover an unconfirmed close %s', async (code, reason) => {
+      const { first, result } = await begin()
+      act(() => first.close(code, reason))
+      expect(result.current.phase).toBe('closed')
+      expect(apiMock.createContainerPreviewTicket).toHaveBeenCalledTimes(1)
+    },
+  )
+
+  test('never redials after closure while the replacement ticket is in flight', async () => {
+    const { first, unmount } = await begin()
+    let resolve!: (ticket: typeof fresh) => void
+    apiMock.createContainerPreviewTicket.mockReturnValueOnce(new Promise(r => { resolve = r }))
+    act(() => first.close(1012, restart))
+    expect(apiMock.createContainerPreviewTicket).toHaveBeenCalledTimes(2)
+    unmount()
+    await act(async () => { resolve(fresh) })
+    expect(FakeWebSocket.instances).toHaveLength(1)
+  })
+
+  test('an old master not acknowledging resume-only cannot displace a newer preview', async () => {
+    const { first, result } = await begin()
+    apiMock.createContainerPreviewTicket.mockResolvedValueOnce({ ...original, ticket: 'ordinary' })
+    act(() => first.close(1012, restart))
+    await waitFor(() => expect(result.current.phase).toBe('closed'))
+    expect(result.current.error).toBeTruthy()
+    expect(FakeWebSocket.instances).toHaveLength(1)
+  })
+
+  test('a rejected re-authentication never retries or reuses the original ticket', async () => {
+    const { first, result } = await begin()
+    apiMock.createContainerPreviewTicket.mockRejectedValueOnce(new Error('denied'))
+    act(() => first.close(1012, restart))
+    await waitFor(() => expect(result.current.phase).toBe('closed'))
+    expect(result.current.error?.message).toBe('denied')
+    expect(FakeWebSocket.instances).toHaveLength(1)
+    expect(apiMock.createContainerPreviewTicket).toHaveBeenCalledTimes(2)
+  })
+
+  test('user close racing a restart takes precedence', async () => {
+    const { first, result } = await begin()
+    act(() => {
+      result.current.send({ type: 'preview.close' })
+      first.close(1012, restart)
+    })
+    expect(result.current.phase).toBe('closed')
+    expect(apiMock.createContainerPreviewTicket).toHaveBeenCalledTimes(1)
+  })
+
+  test('a second restart before ready ends recovery', async () => {
+    const { first, result } = await begin()
+    apiMock.createContainerPreviewTicket.mockResolvedValueOnce(fresh)
+    act(() => first.close(1012, restart))
+    await waitFor(() => expect(FakeWebSocket.instances).toHaveLength(2))
+    act(() => FakeWebSocket.instances[1]!.close(1012, restart))
+    expect(result.current.phase).toBe('closed')
+    expect(apiMock.createContainerPreviewTicket).toHaveBeenCalledTimes(2)
+  })
+
   test('accepts only the isolated frame bridge and mints a fresh legacy ticket on fallback', async () => {
     apiMock.createContainerPreviewTicket
       .mockResolvedValueOnce({

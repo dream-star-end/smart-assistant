@@ -291,4 +291,49 @@ describe('public container preview bridge', () => {
       await new Promise<void>((resolve) => limitedHttp.close(() => resolve()))
     }
   })
+
+  test('shutdown identifies only local selfhost previews; delayed recovery cannot replace a live browser', async () => {
+    const connect = async (uid: bigint) => {
+      const issued = tickets.issue(uid, 'http://localhost:3100/', undefined)
+      const connected = new Promise<WebSocket>((resolve) => containerWss.once('connection', resolve))
+      const browser = new WebSocket(
+        `ws://127.0.0.1:${publicPort}/ws/container-preview`,
+        [CONTAINER_PREVIEW_TICKET_PROTOCOL, issued.ticket],
+        { origin },
+      )
+      await opened(browser)
+      const container = await connected
+      await nextMessage(container)
+      return browser
+    }
+    const closed = (ws: WebSocket) =>
+      new Promise<[number, string]>((resolve) =>
+        ws.once('close', (code, reason) => resolve([code, reason.toString()])),
+      )
+    const owner = await connect(3n)
+    const other = await connect(43n)
+    const ownerClose = closed(owner)
+    const otherClose = closed(other)
+    const late = tickets.issue(3n, 'http://localhost:3100/', undefined, true)
+    const rejected = new WebSocket(
+      `ws://127.0.0.1:${publicPort}/ws/container-preview`,
+      [CONTAINER_PREVIEW_TICKET_PROTOCOL, late.ticket],
+      { origin },
+    )
+    const status = await new Promise<number>((resolve) => {
+      rejected.once('unexpected-response', (_req, res) => {
+        res.resume()
+        resolve(res.statusCode ?? 0)
+      })
+      rejected.once('open', () => { rejected.close(); resolve(101) })
+      rejected.once('error', () => resolve(0))
+    })
+    assert.equal(status, 409)
+    assert.equal(owner.readyState, WebSocket.OPEN)
+    assert.equal(tickets.consume(late.ticket), null)
+    await bridge.shutdown()
+    assert.deepEqual(await ownerClose, [1012, 'selfhost_preview_restart'])
+    assert.deepEqual(await otherClose, [1001, 'server restart'])
+    assert.equal(hasGenerationClients(77), false)
+  })
 })

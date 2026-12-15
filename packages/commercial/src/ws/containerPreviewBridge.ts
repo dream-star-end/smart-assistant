@@ -124,6 +124,10 @@ export function createContainerPreviewBridge(
       // may still be in flight. Replace that user's own session atomically
       // instead of consuming the new ticket into a transient 409.
       const previous = activeByUid.get(uidKey)
+      if (record.resumeOnly && previous) {
+        rejectUpgrade(socket, 409, 'preview already active')
+        return true
+      }
       // The replaced session still occupies `sessions` until its close event
       // finalizes. Discount exactly that user's slot so a full pool cannot turn
       // a device-mode switch into "close old, reject new".
@@ -168,7 +172,7 @@ export function createContainerPreviewBridge(
       if (shuttingDown) return
       shuttingDown = true
       await Promise.allSettled(
-        [...sessions].map((session) => session.close(1001, 'server restart')),
+        [...sessions].map((session) => session.shutdown()),
       )
       sessions.clear()
       activeByUid.clear()
@@ -220,6 +224,14 @@ class PublicPreviewSession {
     ws.once('error', () => void this.finalize())
     this.send({ type: 'preview.status', status: 'connecting' })
     void this.connectContainer()
+  }
+
+  shutdown(): Promise<void> {
+    // Only a locally pinned selfhost session is eligible. Normal replacement,
+    // policy refusal, tunnel failure and user close never grant this signal.
+    return this.releaseGeneration && this.options.ticket.uid === 3n
+      ? this.close(1012, 'selfhost_preview_restart')
+      : this.close(1001, 'server restart')
   }
 
   async close(code = 1000, reason = 'closed'): Promise<void> {

@@ -11,11 +11,14 @@ export const CONTAINER_PREVIEW_TICKET_CHARS = 32
 export const CONTAINER_PREVIEW_TICKET_TTL_MS = 30_000
 const MAX_PENDING_TICKETS = 512
 
+export class PreviewTicketPending extends Error {}
+
 export interface ContainerPreviewTicketRecord {
   readonly uid: bigint
   readonly url: string
   readonly viewport: ContainerPreviewViewport
   readonly expiresAt: number
+  readonly resumeOnly?: true
 }
 
 export interface IssuedContainerPreviewTicket extends ContainerPreviewTicketRecord {
@@ -32,6 +35,7 @@ export class ContainerPreviewTicketStore {
     uid: bigint,
     rawUrl: string,
     rawViewport: Partial<ContainerPreviewViewport> | null | undefined,
+    resumeOnly = false,
   ): IssuedContainerPreviewTicket {
     if (uid <= 0n) throw new Error('invalid preview ticket uid')
     this.prune(this.now())
@@ -41,6 +45,8 @@ export class ContainerPreviewTicketStore {
     const key = ticketKey(ticket)
     const uidKey = uid.toString()
     const prior = this.keyByUid.get(uidKey)
+    // Explicit device switches take precedence in either order.
+    if (prior && resumeOnly) throw new PreviewTicketPending('preview ticket already pending')
     if (prior) this.records.delete(prior)
 
     const record: ContainerPreviewTicketRecord = {
@@ -48,6 +54,7 @@ export class ContainerPreviewTicketStore {
       url: normalized.url,
       viewport,
       expiresAt: this.now() + CONTAINER_PREVIEW_TICKET_TTL_MS,
+      ...(resumeOnly ? { resumeOnly: true } : {}),
     }
     this.records.set(key, record)
     this.keyByUid.set(uidKey, key)

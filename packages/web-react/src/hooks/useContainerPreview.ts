@@ -29,6 +29,8 @@ export type ContainerPreviewFrame = {
   header: ContainerPreviewFrameHeader
   jpeg: Uint8Array
   receivedAt: number
+  /** Decoding a JPEG may outlive the socket that produced it. */
+  isCurrent?: () => boolean
 }
 
 export type ContainerPreviewSelectionEvent = {
@@ -111,6 +113,7 @@ export function useContainerPreview({
       }
       const socket = socketRef.current
       if (!socket || socket.readyState !== WebSocket.OPEN) return false
+      if (message.type === 'preview.close') explicitCloseRef.current = true
       socket.send(JSON.stringify(message))
       return true
     },
@@ -161,16 +164,19 @@ export function useContainerPreview({
       ])
       socket.binaryType = 'arraybuffer'
       socketRef.current = socket
+      const isCurrent = () => !cancelled && socketRef.current === socket
+      let established = false
       setPhase('connecting')
 
       socket.onopen = () => {
+        if (!isCurrent()) return
         if (socket.protocol !== CONTAINER_PREVIEW_TICKET_PROTOCOL) {
           setError({ message: '网页预览安全协议协商失败，请重试', retryable: true })
           socket.close(1002, 'preview protocol mismatch')
         }
       }
       socket.onmessage = (event) => {
-        if (cancelled) return
+        if (!isCurrent()) return
         if (event.data instanceof ArrayBuffer) {
           try {
             const frame = decodeContainerPreviewFrame(event.data)
@@ -185,7 +191,7 @@ export function useContainerPreview({
               revision: frame.header.pageRevision,
               sequence: frame.header.frameSequence,
             }
-            onFrameRef.current({ ...frame, receivedAt: performance.now() })
+            onFrameRef.current({ ...frame, receivedAt: performance.now(), isCurrent })
           } catch {
             // Keep the last good frame; a later frame can recover.
           }
@@ -198,14 +204,32 @@ export function useContainerPreview({
         } catch {
           return
         }
+        if (message?.type === 'preview.ready') established = true
+        if (message?.type === 'preview.error') established = false
         applyServerMessage(message, viewport)
       }
-      socket.onclose = () => {
-        if (socketRef.current === socket) socketRef.current = null
-        if (!cancelled && !explicitCloseRef.current) setPhase('closed')
+      socket.onclose = (event) => {
+        if (!isCurrent()) return
+        socketRef.current = null
+        if (!explicitCloseRef.current && established &&
+            event.code === 1012 && event.reason === 'selfhost_preview_restart') {
+          // No queued input, navigation or old ticket crosses the slot boundary.
+          // Only another fully ready socket can qualify for a future restart.
+          legacyStarted = false
+          lastFrameRef.current = { revision: 0, sequence: 0 }
+          setError(null)
+          setReady(null)
+          setSelection(null)
+          setResolved(null)
+          setNavigation(null)
+          requestLegacy(true)
+          return
+        }
+        setPhase('closed')
       }
       socket.onerror = () => {
-        if (!cancelled) {
+        if (isCurrent()) {
+          established = false
           setError((current) => current ?? { message: '网页预览连接失败，请重试', retryable: true })
         }
       }
@@ -218,7 +242,7 @@ export function useContainerPreview({
       void api.revokeContainerPreview(auth, sessionId).catch(() => undefined)
     }
 
-    const fallback = (): void => {
+    const requestLegacy = (resumeOnly: boolean): void => {
       if (cancelled || legacyStarted || fallingBack || !issuedTicket) return
       fallingBack = true
       if (directReadyTimer) clearTimeout(directReadyTimer)
@@ -238,8 +262,12 @@ export function useContainerPreview({
           // manual compatibility mode and late tunnel failures always work.
           const fresh = await api.createContainerPreviewTicket(auth, url, viewport, {
             direct: false,
+            ...(resumeOnly ? { resumeOnly: true } : {}),
           })
           if (cancelled) return
+          if (resumeOnly && (fresh.resumeOnly !== true || fresh.direct)) {
+            throw new Error('当前服务不支持恢复，请重新打开预览')
+          }
           fallingBack = false
           openLegacy(fresh)
         } catch (err) {
@@ -254,6 +282,7 @@ export function useContainerPreview({
         }
       })()
     }
+    const fallback = () => requestLegacy(false)
     fallbackRef.current = fallback
 
     const applyServerMessage = (

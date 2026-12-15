@@ -387,7 +387,7 @@ export const secondaryAccountApiImpl = {
     a: AuthSession,
     url: string,
     viewport: ContainerPreviewViewport,
-    options?: { direct?: boolean },
+    options?: { direct?: boolean; resumeOnly?: true },
   ): Promise<ContainerPreviewTicketResponse> =>
     jsonOrThrow<ContainerPreviewTicketResponse>(
       callWithRefresh(a, (token) =>
