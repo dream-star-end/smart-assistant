@@ -479,3 +479,74 @@ test('--heal drops stale tsbuildinfo when HEAD left the cache bucket', () => {
     donor.cleanup()
   }
 })
+
+test('worktree npm hooks: one cold pass, late sibling reuse, real CLI and changed diagnostics', () => {
+  const donor = fakeDonor()
+  const base = mkdtempSync(path.join(tmpdir(), 'v5-web-hooks-'))
+  const env = { ...process.env, CI: '', GITHUB_ACTIONS: '', OC_V5_WORKTREE_AUTO_WEB: '1',
+    HOME: path.join(base, 'home'), OC_V5_CANONICAL: donor.dir, OC_V5_WORKTREE_BASE_DIR: base }
+  const web = 'packages/web-react'
+  const info = web + '/tsconfig.tsbuildinfo'
+  const run = (cwd: string, cmd: string, extra = {}) => spawnSync('npm',
+    ['run', cmd, '--workspace', web, ...(cmd === 'typecheck' ? ['--', '--verbose'] : [])],
+    { cwd, env: { ...env, ...extra }, encoding: 'utf8' })
+  try {
+    const put = project(donor.dir)
+    const scripts = JSON.parse(readFileSync(path.join(root, web, 'package.json'), 'utf8')).scripts
+    assert.equal(scripts.typecheck, 'tsc -b')
+    assert.equal(scripts.build, 'tsc -b && vite build')
+    put(web + '/package.json', { name: '@openclaude/web-react', scripts })
+    put(web + '/tsconfig.json', { compilerOptions: { noEmit: true, incremental: true,
+      tsBuildInfoFile: 'tsconfig.tsbuildinfo', strict: true, types: [], lib: ['es5'] }, include: ['src'] })
+    put(web + '/src/index.ts', 'export const value: number = 3\n')
+    put('scripts/lib/build-v5-worktree-tsc-seed.mjs', readFileSync(seedScript, 'utf8'))
+    // Use the actual CLI for both lifecycles. A failed bundle must remain fatal.
+    rmSync(path.join(donor.dir, 'node_modules/.bin/tsc'))
+    symlinkSync(realpathSync(tsc), path.join(donor.dir, 'node_modules/.bin/tsc'))
+    put('node_modules/.bin/vite', '#!/bin/sh\necho VITE_EXECUTED\nexit 34\n')
+    chmodSync(path.join(donor.dir, 'node_modules/.bin/vite'), 0o755)
+    execFileSync('git', ['add', web, 'scripts'], { cwd: donor.dir })
+    execFileSync('git', ['commit', '-m', 'web-hooks'], { cwd: donor.dir })
+    const [a, b, c] = ['producer', 'delayed', 'disabled'].map(name => {
+      const r = sh([name, 'HEAD'], env)
+      assert.equal(r.status, 0, r.stdout + r.stderr)
+      return path.join(base, 'openclaude-v5-' + name)
+    }) as [string, string, string]
+    const no = run(c, 'typecheck', { CI: 'true' })
+    assert.equal(no.status, 0, no.stdout + no.stderr)
+    assert.match(no.stdout, /Building project/)
+    assert.doesNotMatch(no.stdout, /published web/)
+    rmSync(path.join(c, info))
+    const off = run(c, 'typecheck', { OC_V5_WORKTREE_AUTO_WEB: '0' })
+    assert.equal(off.status, 0, off.stdout + off.stderr)
+    assert.match(off.stdout, /Building project/)
+    const first = run(a, 'typecheck')
+    assert.equal(first.status, 0, first.stdout + first.stderr)
+    assert.match(first.stdout, /published web:/)
+    assert.match(first.stdout, /is up to date/)
+    const vault = path.join(env.HOME, '.cache/oc-v5-worktree-tsc-v1')
+    const slot = path.join(vault, readdirSync(vault).find(f => f.endsWith('.web.gz'))!)
+    const bytes = readFileSync(slot)
+    const second = run(b, 'build')
+    assert.notEqual(second.status, 0)
+    assert.match(second.stdout, /verified private web seed/)
+    assert.match(second.stdout, /VITE_EXECUTED/)
+    assert.notEqual(lstatSync(path.join(a, info)).ino, lstatSync(path.join(b, info)).ino)
+    const again = run(a, 'typecheck')
+    assert.equal(again.status, 0, again.stdout + again.stderr)
+    assert.doesNotMatch(again.stdout, /published web|verified private web/)
+    for (const dir of [a, b]) {
+      if (dir === b) rmSync(path.join(b, info))
+      writeFileSync(path.join(dir, web, 'src/index.ts'), 'export const wrong: number = "wrong"\n')
+      const broken = run(dir, 'typecheck')
+      assert.notEqual(broken.status, 0)
+      assert.match(broken.stdout + broken.stderr, /TS2322/)
+      assert.deepEqual(readFileSync(slot), bytes)
+    }
+    assert.equal(existsSync(path.join(b, info)), false)
+    assert.equal(existsSync(path.join(donor.dir, info)), false)
+  } finally {
+    rmSync(base, { recursive: true, force: true })
+    donor.cleanup()
+  }
+})

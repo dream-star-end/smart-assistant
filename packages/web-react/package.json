@@ -4,9 +4,11 @@
   "type": "module",
   "scripts": {
     "dev": "vite --host 127.0.0.1",
+    "prebuild": "cd ../.. && node scripts/lib/build-v5-worktree-tsc-seed.mjs warm-web",
     "build": "tsc -b && vite build",
     "bundle": "vite build",
     "preview": "vite preview --host 127.0.0.1",
+    "pretypecheck": "cd ../.. && node scripts/lib/build-v5-worktree-tsc-seed.mjs warm-web",
     "typecheck": "tsc -b",
     "typecheck:preview": "tsc -p tsconfig.browser-tests.json",
     "test": "bash ../../scripts/test-mutex.sh web-react 'vitest run \"$@\"'",
