@@ -304,6 +304,23 @@ export const MASTER_INCIDENT_PROOFS: readonly Proof[] = [
     ],
   },
   {
+    incident: 'INC-20261215-CODEX-400K-OUTDATED', slug: 'inc-20261215-codex-context-tier-guard', db: false,
+    file: 'packages/commercial/src/__tests__/codexRuntimeContextTierGuard.test.ts',
+    cases: [
+      'old container without codex-context-tiers-v1 rejects gpt-6.3-astra-400k fail-fast and never forwards',
+      'new container advertising codex-context-tiers-v1 allows gpt-6.3-astra-400k and forwards signed frame',
+      'old container rejects future local Codex catalog alias (gpt-6.4-astra-400k -> gpt-6.4-astra) fail-fast; new container allows it',
+    ],
+  },
+  {
+    incident: 'INC-20261215-CODEX-400K-OUTDATED', slug: 'inc-20261215-codex-model-not-found', db: false,
+    file: 'packages/gateway/src/__tests__/codexModelNotFoundClassify.test.ts',
+    cases: [
+      'real production ChatGPT Codex unsupported model log + codexErrorInfo="modelNotFound"',
+      'localized error message + structured object codexErrorInfo',
+    ],
+  },
+  {
     incident: 'INC-20261214-REMOTE-TOOLHOST-RECOVERY', slug: 'inc-20261214-remote-stop-witness', db: false,
     file: 'packages/gateway/src/__tests__/remoteToolHostPool.test.ts',
     cases: [

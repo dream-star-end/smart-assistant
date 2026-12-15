@@ -11512,6 +11512,65 @@
           "assertion": "director: selected timing is factual, shot-scoped and independent of operation permissions"
         }
       ]
+    },
+    {
+      "id": "INC-20261215-CODEX-400K-OUTDATED",
+      "occurredAt": "2026-12-15",
+      "severity": "P1",
+      "symptom": "控制面启用 gpt-6.3-astra-400k 后，仍挂载旧 runtime 的活跃容器不认识该上下文档位，将字面量透传给 ChatGPT OAuth 导致 modelNotFound；gateway 又把 modelNotFound 误归为可重试 engine_error，触发 3 次无意义自动重试并弹出 automatic_retry_exhausted 红卡。修复：控制面按 container_attest 能力 codex-context-tiers-v1 在转发前 fail-fast 返回 CONTAINER_OUTDATED 指引；gateway 将结构化 codexErrorInfo=modelNotFound 与不支持模型文案确定性归类为 model_not_available，停止自动重试。",
+      "rootFixCommit": "eeff9809",
+      "regressions": [
+        {
+          "layer": "unit",
+          "path": "packages/commercial/src/__tests__/codexRuntimeContextTierGuard.test.ts",
+          "assertion": "old container without codex-context-tiers-v1 rejects gpt-6.3-astra-400k fail-fast and never forwards"
+        },
+        {
+          "layer": "unit",
+          "path": "packages/commercial/src/__tests__/codexRuntimeContextTierGuard.test.ts",
+          "assertion": "new container advertising codex-context-tiers-v1 allows gpt-6.3-astra-400k and forwards signed frame"
+        },
+        {
+          "layer": "unit",
+          "path": "packages/commercial/src/__tests__/codexRuntimeContextTierGuard.test.ts",
+          "assertion": "old container rejects future local Codex catalog alias (gpt-6.4-astra-400k -> gpt-6.4-astra) fail-fast; new container allows it"
+        },
+        {
+          "layer": "unit",
+          "path": "packages/gateway/src/__tests__/codexModelNotFoundClassify.test.ts",
+          "assertion": "real production ChatGPT Codex unsupported model log + codexErrorInfo=\"modelNotFound\""
+        },
+        {
+          "layer": "unit",
+          "path": "packages/gateway/src/__tests__/codexModelNotFoundClassify.test.ts",
+          "assertion": "localized error message + structured object codexErrorInfo"
+        },
+        {
+          "layer": "deploy-gate",
+          "path": "scripts/check-v5-master-incident-proofs.ts",
+          "assertion": "old container without codex-context-tiers-v1 rejects gpt-6.3-astra-400k fail-fast and never forwards"
+        },
+        {
+          "layer": "deploy-gate",
+          "path": "scripts/check-v5-master-incident-proofs.ts",
+          "assertion": "new container advertising codex-context-tiers-v1 allows gpt-6.3-astra-400k and forwards signed frame"
+        },
+        {
+          "layer": "deploy-gate",
+          "path": "scripts/check-v5-master-incident-proofs.ts",
+          "assertion": "old container rejects future local Codex catalog alias (gpt-6.4-astra-400k -> gpt-6.4-astra) fail-fast; new container allows it"
+        },
+        {
+          "layer": "deploy-gate",
+          "path": "scripts/check-v5-master-incident-proofs.ts",
+          "assertion": "real production ChatGPT Codex unsupported model log + codexErrorInfo=\"modelNotFound\""
+        },
+        {
+          "layer": "deploy-gate",
+          "path": "scripts/check-v5-master-incident-proofs.ts",
+          "assertion": "localized error message + structured object codexErrorInfo"
+        }
+      ]
     }
   ]
 }
