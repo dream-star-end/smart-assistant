@@ -65,7 +65,7 @@ import {
 import { IMAGE_MODEL_RE, parseImageModelPolicy, type ImageModelPolicy } from '../billing/imageModels.js'
 import { InsufficientCreditsError as LedgerInsufficientCreditsError } from '../billing/ledger.js'
 
-import { codexRequestTiming, codexResponseTiming, codexBodyTiming, codexChildDispatchHint, codexThreadFields } from './codexRelayTiming.js'
+import { codexRequestTiming, codexResponseTiming, codexBodyTiming, codexNativeDispatchHint, codexThreadFields } from './codexRelayTiming.js'
 import {
   CodexModelsFallbackCache,
   MAX_CODEX_MODELS_CACHE_BYTES,
@@ -1385,14 +1385,15 @@ export function makeCodexRelayHandler(deps: CodexRelayDeps): CodexRelayHandler {
     const observeResponses = method === 'POST' && mappedSuffix === '/responses' && !needsBailianVisionCompat
     const observeModels = method === 'GET' && mappedSuffix === '/models'
     const observeRequest = observeResponses || observeModels
+    // Personal route only, with bound account, trace and server-issued request id.
+    const nativeHint = observeResponses && deps.settleOnClientClose === true && egress &&
+      egressTraceFields(req).traceId && req.headers[REQUEST_ID_HEADER] === undefined
+      ? codexNativeDispatchHint(req.headers) : undefined
     const observeTiming = (fields: Record<string, number | string | null>): void => {
       try {
         relayLog.info('codex_relay_timing', {
           operation: observeModels ? 'models' : 'responses',
-          // Only the verified selfhost slot, bound account, trace and server-issued id.
-          ...(observeResponses && fields.stage === 'upstream_dispatch' && deps.settleOnClientClose === true &&
-            egress && egressTraceFields(req).traceId && req.headers[REQUEST_ID_HEADER] === undefined
-            ? codexChildDispatchHint(req.headers) : {}),
+          ...(fields.stage === 'upstream_dispatch' ? nativeHint : {}),
           timeOrigin: fields.stage === 'upstream_dispatch' || String(fields.stage).startsWith('request_')
             ? 'relay_received' : 'fetch_invoked',
           ...fields,
@@ -1738,7 +1739,9 @@ export function makeCodexRelayHandler(deps: CodexRelayDeps): CodexRelayHandler {
           detachBodyAbort = () => signal.removeEventListener('abort', stop)
         }
         if (observeResponses) {
-          const tap = codexResponseTiming(observeTiming, () => performance.now(), upstreamStartedAt)
+          const nativeEvidence = !!(nativeHint?.nativeMemberHint || nativeHint?.nativeRootHint) &&
+            upstream.status === 200 && /^text\/event-stream(?:\s*;|$)/i.test(upstream.headers.get('content-type') ?? '')
+          const tap = codexResponseTiming(observeTiming, () => performance.now(), upstreamStartedAt, undefined, nativeEvidence)
           tap.on('error', reject)
           body.pipe(tap).pipe(res)
         } else if (observeModels) {

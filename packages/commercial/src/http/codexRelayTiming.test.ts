@@ -9,6 +9,32 @@ async function through(chunks: Buffer[], stream: ReturnType<typeof codexRequestT
   return Buffer.concat(parts)
 }
 
+test('native terminal needs an exact created/id/type/status match, never a close or an untrusted field', async () => {
+  const frame = (type: string, id = 'resp_PRIVATE', status = type) =>
+    'data: ' + JSON.stringify({ type: 'response.' + type, response: { id, status } }) + '\r\n\r\n'
+  const start = frame('created')
+  const end = frame('cancelled')
+  for (const [body, expected] of [
+    [start + end, 'cancelled'], [start + frame('incomplete'), 'incomplete'], [start + frame('failed'), 'failed'],
+    [start + frame('completed'), 'completed'], [end, 'unknown'], [start + start + end, 'unknown'],
+    [start + frame('cancelled', 'resp_other'), 'unknown'], [start + frame('failed', 'resp_PRIVATE', 'cancelled'), 'unknown'],
+    [start + frame('completed', 'resp_PRIVATE', 'PRIVATE'), 'unknown'], [start + 'data: [DONE]\n\n', null],
+  ] as const) {
+    const wire = Buffer.from(body)
+    const rows: TimingFields[] = []
+    const out = await through([...wire].map(b => Buffer.from([b])), codexResponseTiming(e => rows.push(e), () => 1, 0, undefined, true))
+    assert.deepEqual(out, wire)
+    const terminal = rows.filter(r => r.nativeResponseStatus)
+    assert.deepEqual(terminal.map(r => r.nativeResponseStatus), expected === null ? [] : [expected])
+    assert.equal(!!terminal[0]?.nativeResponseKey, expected !== null && expected !== 'unknown')
+    assert.ok(!JSON.stringify(rows).includes('PRIVATE'))
+    assert.ok(!rows.some(r => r.inputTokens === 0))
+  }
+  const passive: TimingFields[] = []
+  await through([Buffer.from(start + end)], codexResponseTiming(e => passive.push(e)))
+  assert.deepEqual(passive.map(r => r.stage), ['first_body'])
+})
+
 test('request context observation preserves bytes and logs only fixed numeric summaries', async () => {
   const source = Buffer.from(JSON.stringify({ instructions: 'PRIVATE_SYSTEM', service_tier: 'ultrafast', tools: [{ name: 'PRIVATE_TOOL' }],
     input: [{ role: 'developer', content: 'PRIVATE_SKILL' }, { role: 'user', content: 'PRIVATE_USER' }] }))

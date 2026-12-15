@@ -6,7 +6,7 @@ import { createServer, request } from 'node:http'
 import { hashSecret } from '../auth/containerIdentity.js'
 import { createLogger } from '../logging/logger.js'
 import { bindEgressTrace } from '../http/egressTrace.js'
-import { codexChildDispatchHint, codexThreadFields } from '../http/codexRelayTiming.js'
+import { codexChildDispatchHint, codexNativeDispatchHint, codexThreadFields } from '../http/codexRelayTiming.js'
 import { CODEX_RELAY_PREFIX, CODEX_UPSTREAM_AUTH_HEADER, makeCodexRelayHandler } from '../http/internalCodexRelay.js'
 
 const parent = randomUUID(), turn = randomUUID(), child = randomUUID(), sub = randomUUID()
@@ -32,13 +32,35 @@ test('native child diagnostics: do not infer a member from a root, invalid, ambi
     { codexSessionId: parent, codexConversationId: child })
 })
 
-for (const scenario of ['pre-header abort', 'normal', 'no trace', 'client id', 'not selfhost'] as const) {
+const rootMeta = { session_id: parent, thread_id: parent, turn_id: turn, root_turn_id: turn }
+const rootHeaders = { 'thread-id': parent, 'x-codex-turn-metadata': JSON.stringify(rootMeta) }
+test('an unambiguous root is never a child, and a malformed child is never a root', () => {
+  assert.deepEqual(codexNativeDispatchHint(rootHeaders), { nativeRootHint: digest('root', parent, turn) })
+  assert.deepEqual(codexNativeDispatchHint(headers), { nativeMemberHint: member })
+  assert.deepEqual(codexNativeDispatchHint({ ...rootHeaders, 'x-codex-parent-thread-id': parent }), {})
+  assert.deepEqual(codexNativeDispatchHint({ ...headers, 'x-codex-parent-thread-id': undefined }), {})
+  for (const delta of [{ parent_turn_id: turn }, { parent_thread_id: parent }, { turn_id: sub },
+    { thread_id: child }, { session_id: child }, { root_turn_id: 'untrusted', turn_id: 'untrusted' }]) {
+    assert.deepEqual(codexNativeDispatchHint({ ...rootHeaders,
+      'x-codex-turn-metadata': JSON.stringify({ ...rootMeta, ...delta }) }), {})
+  }
+})
+
+for (const scenario of ['pre-header abort', 'normal', 'no trace', 'client id', 'not selfhost',
+  'parent abort', 'parent done', 'child cancelled', 'not SSE', 'error HTTP'] as const) {
   test('actual relay native attempt: ' + scenario, { timeout: 12000 }, async t => {
     const secret = randomBytes(32).toString('hex')
     const trace = randomBytes(16).toString('hex')
     const ctx = { hostUuid: 'offline', boundIp: '127.0.0.1' }
     const events: Record<string, unknown>[] = []
     let sent = 0, signalAborted = false, projected!: Headers
+    const abort = scenario === 'pre-header abort' || scenario === 'parent abort'
+    const isRoot = scenario.startsWith('parent')
+    const status = scenario === 'child cancelled' ? 'cancelled' : 'completed'
+    const upstreamId = 'resp_' + randomUUID()
+    const wire = ['created', status].map(type => 'data: ' + JSON.stringify({ type: 'response.' + type,
+      response: { id: upstreamId, status: type === 'created' ? 'in_progress' : status,
+        usage: { input_tokens: 20, output_tokens: 1 } } }) + '\n\n').join('')
     let resolveStart!: () => void, resolveEnd!: () => void
     const start = new Promise<void>(r => { resolveStart = r })
     const end = new Promise<void>(r => { resolveEnd = r })
@@ -58,7 +80,9 @@ for (const scenario of ['pre-header abort', 'normal', 'no trace', 'client id', '
         projected = new Headers(init?.headers)
         for await (const _ of init!.body as unknown as AsyncIterable<Buffer>) { /* drain */ }
         resolveStart()
-        if (scenario !== 'pre-header abort') return new Response('wire-ok')
+        if (!abort) return new Response(wire, { status: scenario === 'error HTTP' ? 400 : 200, headers: {
+          'content-type': scenario === 'not SSE' ? 'text/plain' : 'text/event-stream; charset=utf-8',
+        } })
         return new Promise<Response>((_, reject) => {
           init!.signal!.addEventListener('abort', () => {
             signalAborted = true
@@ -79,11 +103,11 @@ for (const scenario of ['pre-header abort', 'normal', 'no trace', 'client id', '
     let responseId: unknown
     const req = request({ host: '127.0.0.1', port: addr.port, agent: false, method: 'POST',
       path: CODEX_RELAY_PREFIX + '/v1/responses', headers: {
-        ...headers, authorization: 'Bearer oc-v3.11.' + secret, [CODEX_UPSTREAM_AUTH_HEADER]: 'Bearer offline',
+        ...(isRoot ? rootHeaders : headers), authorization: 'Bearer oc-v3.11.' + secret, [CODEX_UPSTREAM_AUTH_HEADER]: 'Bearer offline',
         'x-openclaude-trace-id': trace, ...(scenario === 'client id' ? { 'x-request-id': 'a'.repeat(32) } : {}),
       } })
     req.on('error', () => { /* deliberate disconnect */ })
-    const received = scenario === 'pre-header abort' ? undefined : once(req, 'response')
+    const received = abort ? undefined : once(req, 'response')
     req.end('{"input":[]}')
     await start
     if (!received) req.destroy()
@@ -92,7 +116,7 @@ for (const scenario of ['pre-header abort', 'normal', 'no trace', 'client id', '
       responseId = res.headers['x-openclaude-relay-request-id']
       let text = ''
       for await (const part of res) text += part
-      assert.equal(text, 'wire-ok')
+      assert.equal(text, wire)
     }
     await end
     assert.equal(sent, 1)
@@ -102,16 +126,27 @@ for (const scenario of ['pre-header abort', 'normal', 'no trace', 'client id', '
     const dispatches = rows.filter(e => e.stage === 'upstream_dispatch')
     assert.equal(dispatches.length, 1)
     const row = dispatches[0]!
-    const eligible = scenario === 'normal' || scenario === 'pre-header abort'
+    const eligible = !isRoot && !['client id', 'no trace', 'not selfhost'].includes(scenario)
+    assert.equal(row.nativeRootHint, isRoot ? digest('root', parent, turn) : undefined)
+    const proofs = rows.filter(e => e.nativeResponseStatus !== undefined)
+    const matched = ['parent done', 'normal', 'child cancelled'].includes(scenario)
+    assert.equal(proofs.length, Number(matched))
+    if (matched) {
+      assert.equal(proofs[0].nativeResponseStatus, status)
+      assert.equal(proofs[0].nativeResponseKey, createHash('sha256').update('codex-response:' + upstreamId).digest('hex'))
+      assert.equal(proofs[0].requestId, row.requestId)
+      assert.equal(proofs[0].inputTokens, 20)
+      assert.equal(proofs[0].stage, status === 'cancelled' ? 'native_terminal' : 'usage')
+    }
     assert.equal(rows.filter(e => e.nativeMemberHint !== undefined).length, eligible ? 1 : 0)
     assert.equal(row.nativeMemberHint, eligible ? member : undefined)
     assert.match(String(row.requestId), /^[0-9a-f]{32}$/)
     assert.equal(row.codexAccountId, '53')
-    assert.equal(signalAborted, scenario === 'pre-header abort')
-    if (scenario === 'pre-header abort') {
+    assert.equal(signalAborted, abort)
+    if (abort) {
       assert.equal(rows.filter(e => e.stage === 'aborted' && e.requestId === row.requestId).length, 1)
       assert.equal(rows.some(e => e.stage === 'usage'), false)
     } else assert.equal(row.requestId, responseId)
-    for (const raw of [secret, parent, turn, child, sub, 'DO_NOT_LOG']) assert.ok(!JSON.stringify(rows).includes(raw))
+    for (const raw of [secret, parent, turn, child, sub, upstreamId, 'DO_NOT_LOG']) assert.ok(!JSON.stringify(rows).includes(raw))
   })
 }
