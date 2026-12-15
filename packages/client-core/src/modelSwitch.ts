@@ -1,4 +1,4 @@
-import { cursorModelById } from "@openclaude/protocol/engineModels";
+import { contextFamilyByModelId, cursorModelById } from "@openclaude/protocol/engineModels";
 import type { PublicModel } from './types'
 
 /** 用户在「切换中…」时点取消：在途压缩切换撤回，保留原模型。 */
@@ -57,8 +57,10 @@ export function modelSwitchCompactionReason(
     typeof target.context_window === 'number' && target.context_window > 0
       ? target.context_window
       : null
+  const family = contextFamilyByModelId(sourceModelId)
   const explicitLongToStandardVariant =
-    sourceModelId.endsWith('-1m') && sourceModelId.slice(0, -3) === targetModelId
+    (sourceModelId.endsWith('-1m') && sourceModelId.slice(0, -3) === targetModelId) ||
+    (family && 'middleId' in family && sourceModelId === family.middleId && targetModelId === family.standardId)
   const windowShrink =
     explicitLongToStandardVariant ||
     (sourceWindow !== null && targetWindow !== null && sourceWindow > targetWindow)

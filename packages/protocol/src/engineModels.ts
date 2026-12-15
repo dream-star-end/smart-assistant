@@ -115,6 +115,8 @@ export function retiredModelEngine(modelId: string | null | undefined): RetiredM
   return retiredModelCompatEntry(modelId)?.engine
 }
 
+export const CODEX_ASTRA_400K_ID = 'gpt-6.3-astra-400k'
+
 /** Active selectable Codex engine catalog. Retired GPT-5.6 & GPT-6 Sol live in `RETIRED_MODEL_ENGINE_COMPAT_MAP`. */
 export const CODEX_ENGINE_MODELS = [
   { id: 'gpt-6-astra', displayName: 'GPT-6-Astra', defaultReasoningEffort: 'xhigh', longContext: false },
@@ -128,6 +130,7 @@ export const CODEX_ENGINE_MODELS = [
   { id: 'gpt-6.2-sol', displayName: 'GPT-6.2-Sol', defaultReasoningEffort: 'medium', longContext: false },
   { id: 'gpt-6.2-sol-1m', displayName: 'GPT-6.2-Sol', defaultReasoningEffort: 'medium', cliModel: 'gpt-6.2-sol', longContext: true },
   { id: 'gpt-6.3-astra', displayName: 'GPT-6.3-Astra', defaultReasoningEffort: 'xhigh', longContext: false },
+  { id: CODEX_ASTRA_400K_ID, displayName: 'GPT-6.3-Astra 400K', defaultReasoningEffort: 'xhigh', cliModel: 'gpt-6.3-astra', longContext: true },
   { id: 'gpt-6.3-astra-1m', displayName: 'GPT-6.3-Astra', defaultReasoningEffort: 'xhigh', cliModel: 'gpt-6.3-astra', longContext: true },
 ] as const satisfies readonly { id: string; displayName: string; defaultReasoningEffort: PlatformReasoningEffort; cliModel?: string; longContext?: boolean }[]
 
@@ -138,7 +141,7 @@ export type CodexEngineModelId = (typeof CODEX_ENGINE_MODEL_IDS)[number]
 export type CodexEngineModel = (typeof CODEX_ENGINE_MODELS)[number] | (typeof RETIRED_CODEX_COMPAT_MODELS)[number]
 
 /**
- * 标准/1M 上下文成对家族。`collapsedByDefault` 是选择器的展示语义:为 true 的家族默认
+ * 标准/可选 400K/1M 上下文家族，实际可选档位由授权目录决定。`collapsedByDefault` 是选择器的展示语义:为 true 的家族默认
  * 收进「更多 GPT 模型」折叠组。个人版目录下线的 GPT-5.6 不据此删除商业兼容映射;GPT-6 Sol 不进该家族表;
  * GPT-6.2 Astra / GPT-6.2 Sol / GPT-6 Astra / GPT-6.1 Sol / Luna 都直接展示,不进「更多」。切流冒烟 C2 选可见模型,
  * 不再依赖折叠组。商业仍启用的 GPT-5.6/6.0/6.1 家族保留原上下文与折叠合同，目录决定可见性。
@@ -149,6 +152,7 @@ export const CONTEXT_TIER_FAMILIES = [
     family: 'gpt-6.3-astra',
     familyLabel: 'GPT-6.3-Astra',
     standardId: 'gpt-6.3-astra',
+    middleId: CODEX_ASTRA_400K_ID,
     longId: 'gpt-6.3-astra-1m',
     collapsedByDefault: false,
   },
@@ -243,7 +247,8 @@ export function contextFamilyByModelId(
 ): ContextTierFamily | undefined {
   if (typeof modelId !== 'string') return undefined
   return CONTEXT_TIER_FAMILIES.find(
-    (family) => family.standardId === modelId || family.longId === modelId,
+    (family) => family.standardId === modelId || family.longId === modelId ||
+      ('middleId' in family && family.middleId === modelId),
   )
 }
 

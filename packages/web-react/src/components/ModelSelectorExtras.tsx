@@ -20,6 +20,8 @@ import {
 import {
   GROK_BUILD_FAST_MODEL_ID,
   GROK_BUILD_MODEL_ID,
+  type ContextPickerTier,
+  contextPickerTier,
   contextFamilyHasLong,
   contextFamilyHasStandard,
   cursorFamilyHasFast,
@@ -176,7 +178,7 @@ export type ModelSelectorExtrasProps = {
   onSelectContext: (
     spec: ContextTierFamily,
     members: PublicModel[],
-    next?: { longContext?: boolean },
+    next?: ContextPickerTier,
   ) => Promise<void>
   onSelectEffort?: (value: PreferenceEffort | null) => void
   onSelectContextTier?: (tier: CursorContextTier) => void
@@ -427,7 +429,11 @@ export function ModelSelectorExtras({
         ]
       : []
 
-  const contextTierOptions: SteppedLevelOption<'standard' | '1m'>[] =
+  const contextValue = selectedContext ? contextPickerTier(selectedContext, selectedId) : 'standard'
+  const middle = selectedContext && 'middleId' in selectedContext
+    ? contextMembers.find((m) => m.id === selectedContext.middleId)
+    : undefined
+  const contextTierOptions: SteppedLevelOption<ContextPickerTier>[] =
     showContextTier && selectedContext
       ? [
           {
@@ -437,6 +443,15 @@ export function ModelSelectorExtras({
             disabled: !contextFamilyHasStandard(contextMembers, selectedContext),
             dataAttrs: { 'data-context': 'standard' },
           },
+          ...(middle ? [{
+            value: '400k' as const,
+            label: '400K',
+            summaryLabel: '400K',
+            subLabel: '标准价',
+            title: '400K（与标准档单价相同，更长的上下文可能消耗更多额度）',
+            disabled: middle.degraded === true,
+            dataAttrs: { 'data-context': '400k' },
+          }] : []),
           {
             value: '1m',
             label: '1M',
@@ -726,7 +741,7 @@ export function ModelSelectorExtras({
             <SectionHeading
               title="上下文"
               summary={
-                contextPreview ?? (selectedId === selectedContext.longId ? '1M' : '标准')
+                contextPreview ?? contextTierOptions.find((opt) => opt.value === contextValue)?.summaryLabel
               }
               summaryAccent={
                 contextPreview
@@ -739,12 +754,10 @@ export function ModelSelectorExtras({
               ariaLabel="上下文长度"
               compact={compact}
               options={contextTierOptions}
-              value={selectedId === selectedContext.longId ? '1m' : 'standard'}
+              value={contextValue}
               onPreviewChange={(opt) => setContextPreview(opt?.summaryLabel ?? null)}
               onChange={(next) => {
-                void onSelectContext(selectedContext, contextMembers, {
-                  longContext: next === '1m',
-                })
+                void onSelectContext(selectedContext, contextMembers, next)
               }}
               testId="model-picker-context-slider"
             />

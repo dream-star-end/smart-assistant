@@ -463,6 +463,19 @@ describe('4. muse-spark promptFreezeInputsKey prefix stability', () => {
 })
 
 describe('5. Codex app-server avoids process restart on per-turn parameters', () => {
+  test('entering and leaving Astra 400K reloads the process window', () => {
+    for (const [prevModel, nextModel] of [
+      ['gpt-6.3-astra', 'gpt-6.3-astra-400k'],
+      ['gpt-6.3-astra-400k', 'gpt-6.3-astra'],
+      ['gpt-6.3-astra-400k', 'gpt-6.3-astra-1m'],
+    ]) {
+      assert.equal(codexProcessConfigRequiresRestart({
+        prevModel, nextModel, modelChanged: true, toolsetsChanged: false,
+        effortChanged: false, prevEffort: 'xhigh', nextEffort: 'xhigh',
+      }), true)
+    }
+  })
+
   test('codexProcessConfigRequiresRestart keeps process alive for per-turn effort/model/toolsets changes', () => {
     // Non-max effort transitions: per-turn via turn/start collaborationMode.settings.reasoning_effort
     for (const [prevEffort, nextEffort] of [

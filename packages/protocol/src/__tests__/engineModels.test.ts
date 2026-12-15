@@ -93,6 +93,7 @@ describe('GPT-5.6 / GPT-6 engine model authority', () => {
       'gpt-6.2-sol',
       'gpt-6.2-sol-1m',
       'gpt-6.3-astra',
+      'gpt-6.3-astra-400k',
       'gpt-6.3-astra-1m',
     ])
     assert.deepEqual(RETIRED_CODEX_ENGINE_MODEL_IDS, [
@@ -180,6 +181,12 @@ describe('GPT-5.6 / GPT-6 engine model authority', () => {
     assert.equal(contextFamilyCollapsedByDefault('gpt-6.1-sol'), false)
     assert.equal(contextFamilyCollapsedByDefault('gpt-6-luna'), false)
     assert.equal(isCodexEngineModel('gpt-6.3-astra'), true)
+    const middle = 'gpt-6.3-astra-400k'
+    assert.equal(isCodexEngineModel(middle), true)
+    assert.equal(isCodexLongContextModel(middle), true)
+    assert.equal(codexTransportModelId(middle), 'gpt-6.3-astra')
+    assert.equal(contextFamilyByModelId(middle), contextFamilyByModelId('gpt-6.3-astra'))
+    assert.deepEqual(modelReasoningPolicy(middle), modelReasoningPolicy('gpt-6.3-astra'))
     assert.equal(isCodexEngineModel('gpt-6.3-astra-1m'), true)
     assert.equal(isCodexLongContextModel('gpt-6.3-astra-1m'), true)
     assert.equal(isCodexLongContextModel('gpt-6.3-astra'), false)

@@ -318,7 +318,7 @@ function sameStringArray(a: readonly string[], b: readonly string[]): boolean {
  * NEVER force a process restart unless spawn-time process flags/prompts change:
  *   - entering/leaving `effort === 'max'` (toggles the spawn-time `RESEARCH` slot)
  *   - model changes that alter `-c model_catalog_json` (e.g. `qwen3.8-max`) or
- *     `-c model_context_window` (non-gpt-6 1M twins)
+ *     `-c model_context_window` (Astra 400K or non-gpt-6 1M twins)
  *   - `toolsets` has no CLI flag on Codex app-server and never requires restart.
  */
 export function codexProcessConfigRequiresRestart(changes: CodexConfigChangeSet): boolean {

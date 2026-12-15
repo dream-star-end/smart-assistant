@@ -607,6 +607,47 @@ describe('ModelSelector GPT/Kimi 上下文档', () => {
 // 2026-09-05 的「更多 GPT 模型」折叠组只为 GPT-5.6 Terra/Luna(protocol collapsedByDefault)而设;
 // 573b7c88b 在 selfhost 退役了 GPT-5.6,现行成对家族没有一个默认折叠,折叠头在本版目录上没有成员。
 // 原来的 4 条折叠/展开用例已删除(OCV5-343),这里只锁住 GPT-6 家族按目录顺序直接可见、不出折叠头。
+describe('ModelSelector Astra 400K', () => {
+  const models = ['gpt-6.3-astra', 'gpt-6.3-astra-400k', 'gpt-6.3-astra-1m'].map((id) => ({
+    id, display_name: 'GPT-6.3-Astra',
+  }))
+
+  it('groups three tiers, applies 400K without a premium dialog, and still confirms 1M', async () => {
+    const onSelect = vi.fn()
+    function Picker() {
+      const [id, setId] = useState('gpt-6.3-astra')
+      return <ModelSelector models={models} selectedId={id} onSelect={(next) => {
+        onSelect(next)
+        setId(next)
+      }} />
+    }
+    render(<Picker />)
+    const trigger = screen.getByRole('button', { name: '选择对话模型' })
+    openMenu(trigger)
+    const slider = await screen.findByTestId('model-picker-context-slider')
+    expect(document.querySelectorAll('[data-context-family="gpt-6.3-astra"]')).toHaveLength(1)
+    expect(slider).toHaveAttribute('data-slider-index', '0')
+    fireEvent.click(document.querySelector('[data-context="400k"]')!)
+    await waitFor(() => expect(onSelect).toHaveBeenCalledWith('gpt-6.3-astra-400k'))
+    expect(screen.queryByRole('dialog')).toBeNull()
+    expect(trigger).toHaveTextContent('400K')
+    if (!document.querySelector('[data-context="1m"]')) openMenu(trigger)
+    expect(await screen.findByTestId('model-picker-context-slider')).toHaveAttribute('data-slider-index', '1')
+    fireEvent.click(document.querySelector('[data-context="1m"]')!)
+    expect(await screen.findByRole('dialog')).toHaveTextContent('1.5 倍')
+    expect(onSelect).toHaveBeenCalledTimes(1)
+  })
+
+  it('never offers 400K when absent from the authorized catalog', async () => {
+    render(<ModelSelector models={models.filter((m) => !m.id.endsWith('400k'))}
+      selectedId="gpt-6.3-astra" onSelect={vi.fn()} />)
+    openMenu(screen.getByRole('button', { name: '选择对话模型' }))
+    await screen.findByTestId('model-picker-context-slider')
+    expect(document.querySelector('[data-context="400k"]')).toBeNull()
+    expect(document.querySelector('[data-context="1m"]')).toBeTruthy()
+  })
+})
+
 describe('ModelSelector GPT-6 家族(selfhost 无默认折叠组)', () => {
   const MODELS: PublicModel[] = [
     { id: 'glm-5.3', display_name: 'GLM-5.3' },
