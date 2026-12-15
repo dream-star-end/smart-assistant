@@ -152,6 +152,65 @@ describe('CronScheduler.runJobNow & HTTP /api/cron/:id/run(s)', () => {
     }
   })
 
+  it('scoped office: persisted Neon allocation uses the managed route, no generic session, pause at admission stops submit', async () => {
+    const { AssistantOffice } = await import('../assistant/office.js')
+    const { AssistantCallbackInbox } = await import('../assistant/callbackInbox.js')
+    const { ROUTINE_MODEL } = await import('../assistant/officeControl.js')
+    const inbox = new AssistantCallbackInbox(':memory:')
+    inbox.setPrimarySession({userId:'3',agentId:'main',sessionId:'web-assistant-test',title:'助理'})
+    const sessions = makeFakeSessions({submitError:Error('unrouted turn')})
+    const scheduler = new CronScheduler({defaults:{model:'glm-5.2'}} as any,sessions as any,async()=>assert.fail('external'))
+    const office = new AssistantOffice({uid:'3',routineModel:ROUTINE_MODEL,inbox,clock:()=>scheduler,wake:()=>{},warn:e=>assert.fail(String(e))})
+    const command = {action:'createLimited',mode:'normal',goal:'核实主干状态',hours:6,days:7,daily:1}
+    let submits = 0
+    let revoke = false
+    let activeId = ''
+    scheduler.setAssistantOffice({
+      uid:'3', control:inbox.control, watching:()=>true, react:()=>{},
+      async run(input) {
+        assert.equal(input.model,ROUTINE_MODEL)
+        assert.equal(input.channel,'cron')
+        assert.equal(input.targetAgentId,'main')
+        assert.match(input.goal,/核实主干状态/)
+        assert.ok(input.sessionKey?.includes(activeId))
+        if (revoke) await office.handle('3',{action:'pause',id:activeId})
+        assert.equal(input.beforeSubmit?.('another-model'),false)
+        if (!input.beforeSubmit?.(input.model)) return {kind:'rejected',httpStatus:409,message:'denied'}
+        submits++
+        assert.equal(input.beforeSubmit?.(input.model),false)
+        return {kind:'completed',runId:'fake',ok:true,output:'确认通过',timedOut:false,
+          tokensIn:200,tokensOut:25,cacheRead:123,actualModel:input.model}
+      },
+    })
+    const run=async()=>{
+      const r=await scheduler.runJobNow(activeId)
+      assert.ok(r.ok)
+      return r.run
+    }
+    try {
+      const created=await office.handle('3',command)
+      activeId=created.duties.find(d=>d.goal===command.goal)!.id
+      assert.equal(created.duties.find(d=>d.id===activeId)?.allowance?.state,'active')
+      const r=await run()
+      assert.equal(r.status,'succeeded',r.error ?? '')
+      assert.ok(r.outputFile)
+      const current=(await office.handle('3')).duties.find(d=>d.id===activeId)!
+      assert.equal(current.allowance?.used,1)
+      assert.equal(current.usage?.cacheRead,123)
+      assert.equal(current.usage?.cacheWrite,undefined)
+      assert.equal((await run()).code,'OFFICE_BUDGET_EXHAUSTED')
+      await office.handle('3',{action:'remove',id:activeId})
+      activeId=(await office.handle('3',command)).duties.find(d=>d.goal===command.goal)!.id
+      revoke=true
+      assert.equal((await run()).code,'OFFICE_NOT_SUBMITTED')
+      await office.handle('3',{action:'resume',id:activeId})
+      await scheduler.updateJob(activeId,{prompt:'篡改职责'})
+      assert.equal((await run()).code,'OFFICE_SCOPE_DENIED')
+      assert.equal(submits,1)
+      await office.handle('3',{action:'remove',id:activeId})
+    } finally { office.stop(); scheduler.stop(); inbox.close() }
+  })
+
   it('office → persisted cron → simulated model → local archive → quiet receipt survives restart; generic routes cannot mutate duties', async () => {
     const { AssistantOffice } = await import('../assistant/office.js')
     const { AssistantCallbackInbox } = await import('../assistant/callbackInbox.js')

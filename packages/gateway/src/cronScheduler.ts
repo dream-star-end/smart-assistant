@@ -9,6 +9,10 @@
 
 import { type AgentDef, type OpenClaudeConfig, readAgentsConfig } from '@openclaude/storage'
 import { isHiddenSystemAgentId } from './agentVisibility.js'
+import { runDuty, type ManagedOffice } from './assistant/dutyExecutor.js'
+import { validDuty } from './assistant/dutySpec.js'
+import { ASSISTANT_DUTY_PREFIX } from './cronTypes.js'
+import { limitedDuty } from './assistant/officeControl.js'
 import { withDutyEvidence } from './cronDutyContext.js'
 import { checkDutyChange, isChangeDuty } from './assistant/changeDuty.js'
 import { isAllowedCronDeliverValue } from './cronChannels.js'
@@ -132,6 +136,8 @@ export class CronScheduler {
   /** Reference to last-active-channel map for heartbeat session routing. */
   public lastActiveChannel?: Map<string, CronLastActiveEntry>
   private cronIndexCfg: V3WechatOutboundConfig | null = null
+  private office?: ManagedOffice
+  setAssistantOffice(office: ManagedOffice) { this.office = office }
   private lastCronIndex: CronIndexPayload | null = null
   /** 与 Gateway.channels 同一权威来源。未接线时只接受 local/webchat。 */
   public getRegisteredDeliverChannels: () => Iterable<string> = () => []
@@ -288,6 +294,15 @@ export class CronScheduler {
   private maybePushCronIndex(file: CronFile): void {
     if (!this.cronIndexCfg) return
     const payload = deriveCronIndexPayload(file, new Date())
+    // A watchdog deadline, not a cron job. The ordinary master wake loop
+    // can re-provision a missing gateway even when no paid duty is due.
+    try {
+      const next = this.office?.control.wakeAt(this.office.uid)
+      if (next && this.office?.watching() && (!payload.nextFireAt || next < Date.parse(payload.nextFireAt))) {
+        payload.nextFireAt = new Date(next).toISOString()
+        payload.enabledCount++
+      }
+    } catch { /* keep the actual cron index available during office recovery */ }
     if (
       this.lastCronIndex &&
       this.lastCronIndex.nextFireAt === payload.nextFireAt &&
@@ -1024,6 +1039,15 @@ export class CronScheduler {
     capture?: CronRunCapture,
   ): Promise<CronRunOutcome> {
     logger.info(`running job ${job.id}`, { jobId: job.id, heartbeat: !!job.heartbeat })
+    const office = job.id.startsWith(ASSISTANT_DUTY_PREFIX) ? this.office : undefined
+    if (office && !validDuty(job, office.uid)) {
+      if (capture) capture.error = '职责归属、内容或执行方式不符，未调用模型。'
+      return { kind: 'terminal_failure', code: 'OFFICE_SCOPE_DENIED' }
+    }
+    if (limitedDuty(job.id) && !this.office?.control.permits(this.office.uid, job, Date.now())) {
+      if (capture) capture.error = '授权已暂停、到期或职责内容变化；未调用模型。'
+      return { kind: 'terminal_failure', code: 'OFFICE_SCOPE_DENIED' }
+    }
     // Rule-only outcomes settle through the same scheduled run history, before
     // creating a session, reserving an execution or calling a model.
     if (isChangeDuty(job)) {
@@ -1038,6 +1062,11 @@ export class CronScheduler {
         return { kind: 'silent' }
       }
     }
+    if (limitedDuty(job.id) && !this.office?.control.canSpend(this.office.uid, job, Date.now())) {
+      if (capture) capture.error = '已达近 24 小时运行上限，未调用模型，保留上次检查基线。'
+      return { kind: 'terminal_failure', code: 'OFFICE_BUDGET_EXHAUSTED' }
+    }
+    const version = getCronYamlVersion()
     const prompt = await withDutyEvidence(job, id => this.listJobRuns(id)).catch(() => null)
     if (prompt === null) return { kind: 'retryable_failure', code: 'DUTY_HISTORY_UNAVAILABLE' }
     const prepared = await prepareCronRunJobImpl({
@@ -1045,6 +1074,14 @@ export class CronScheduler {
       sessions: this.sessions,
       projectPorts: this.projectPorts,
       onDeliver: this.onDeliver,
+      runOffice: office ? project => runDuty({
+        office, job, project, prompt, durability, deliveryContext, capture,
+        creditFailStreak: this.creditFailStreak, onDeliver: this.onDeliver,
+        track: key => this.trackActiveIsolatedSession(job.id,key),
+        untrack: key => this.untrackActiveIsolatedSession(job.id,key),
+        active: key => !this.stopped && !!this.activeIsolatedSessions.get(job.id)?.has(key),
+        unchanged: () => version === getCronYamlVersion(),
+      }) : undefined,
       hasOriginSessionFire: Boolean(this.onOriginSessionFire),
       runOriginSessionJob: (j, d, ctx, p) => this.runOriginSessionJob(j, d, ctx, p),
       job,

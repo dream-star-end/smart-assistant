@@ -437,6 +437,46 @@ describe('handleDelegateTask antigravity delegate route (OCV5-738)', () => {
     assert.equal(billing.admits.length, 0)
   })
 
+  it('personal duty exercises real root delegation: permit after route, denial abandons without a submit or stale lease', async () => {
+    for (const admitted of [false,true]) {
+      const billing = makeBillingClient()
+      const gw = makeGateway({billing})
+      let releases = 0
+      let permit = 0
+      let minted = false
+      gw.sessions.getByKey = () => undefined
+      gw._acquireDelegateAntigravityRoute = async () => {
+        minted = true
+        return {ok:true,lease:{route:antigravityRoute(),routeToken:ANTIGRAVITY_ROUTE_TOKEN,
+          release:async()=>{ releases++ }}}
+      }
+      const result = await gw._runDelegateTask({
+        targetAgentId:'main',sourceAgent:'cron',channel:'cron',goal:'核对证据',depth:0,
+        sessionKey:'agent:main:cron:dm:office:1',model:ANTIGRAVITY_MODEL,delegationGuardOwnerKey:'assistant-duty:1',
+        beforeSubmit(model: string) {
+          permit++
+          assert.ok(minted)
+          assert.equal(model,ANTIGRAVITY_MODEL)
+          return admitted
+        },
+      })
+      assert.equal(permit,1,JSON.stringify(result))
+      assert.equal(releases,1)
+      assert.equal(gw._activeDelegations,0)
+      assert.equal(billing.admits.length,1)
+      if (admitted) {
+        assert.equal(result.kind,'completed')
+        assert.equal(result.ok,true)
+        assert.equal(gw._lastSubmitOpts.antigravityRoute.routeToken,ANTIGRAVITY_ROUTE_TOKEN)
+        assert.equal(billing.settles.length,1)
+      } else {
+        assert.equal(gw._lastSubmitRequestId,'UNSET')
+        assert.equal(billing.abandons.length,1)
+        assert.equal(billing.settles.length,0)
+      }
+    }
+  })
+
   it('(h) submit opts 带 master 签发的 antigravityRoute,admit engine=antigravity', async () => {
     const billing = makeBillingClient()
     const gw = makeGateway({ billing })

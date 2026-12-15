@@ -296,6 +296,7 @@ export function isRunUsageComplete(usage: RunUsageSnapshot): boolean {
 export const DEFAULT_USAGE_BACKFILL_DELAY_MS = 500
 
 export interface PatrolEngineOptions {
+  rankReady?: (db: TaskboardDb, items: Ticket[], now: number) => ReadonlyMap<string,number> | undefined
   preflightStages?: TaskboardPreflight
   getDb: () => TaskboardDb
   delegate: PatrolDelegateFn
@@ -342,6 +343,7 @@ export function resetSharedPatrolState(): void {
 export class PatrolEngine {
   readonly slots: PatrolSlotCounter
   readonly idle: IdleBackoffState
+  private readonly rankReady?: PatrolEngineOptions['rankReady']
   private readonly preflightStages?: TaskboardPreflight
   private readonly getDb: () => TaskboardDb
   private readonly delegate: PatrolDelegateFn
@@ -357,6 +359,7 @@ export class PatrolEngine {
   private ticking = false
 
   constructor(opts: PatrolEngineOptions) {
+    this.rankReady = opts.rankReady
     this.preflightStages = opts.preflightStages
     this.getDb = opts.getDb
     this.delegate = opts.delegate
@@ -630,9 +633,15 @@ export class PatrolEngine {
       }
       runnable.push(ticket)
     }
+    // Planning never enables a stage or makes a skipped ticket eligible.
+    let ranks: ReadonlyMap<string,number> | undefined
+    try { if (runnable.length > 1) ranks = this.rankReady?.(db, runnable, now) }
+    catch { this.log('taskboard: planner unavailable, preserving FIFO') }
     runnable.sort((a, b) => {
       const pr = PRIORITY_RANK[a.priority] - PRIORITY_RANK[b.priority]
       if (pr !== 0) return pr
+      const delta = (ranks?.get(b.identifier) ?? 0) - (ranks?.get(a.identifier) ?? 0)
+      if (delta) return delta
       return a.createdAt - b.createdAt
     })
     return { runnable, skipped }

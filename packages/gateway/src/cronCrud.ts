@@ -63,6 +63,7 @@ export type CronJobUpdates = Partial<
 export type CronJobWithMeta = CronJob & {
   nextRunAt?: string
   lastRunAt?: string
+  officeUsage?: CronRunRecord['officeUsage']
   officeChecks?: { total: number; skipped: number }
   lastRunStatus?: CronRunStatus
   lastRunDurationMs?: number
@@ -223,6 +224,7 @@ export async function listCronJobsWithMetaImpl(): Promise<CronJobWithMeta[]> {
       ...(checks.length ? { officeChecks: { total: checks.length, skipped: checks.filter(r => r.officeCheck?.skipped).length } } : {}),
       ...(latestRun
         ? {
+            ...(latestRun.officeUsage ? { officeUsage: latestRun.officeUsage } : {}),
             lastRunStatus: latestRun.status,
             lastRunDurationMs: latestRun.durationMs,
             lastRunSummary: latestRun.summary ?? null,

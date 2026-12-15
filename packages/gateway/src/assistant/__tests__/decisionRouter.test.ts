@@ -727,3 +727,34 @@ test('Phase 3B-4: userHint injects bounded preference context into Tier-1/Tier-2
   assert.ok(tier1Safe.riskProbability >= 0.9)
 })
 
+
+test('personal decision → Neon routine workers, explicit pins and heavy policy survive; no change to other editions', async t => {
+  const dir = mkdtempSync(join(tmpdir(),'personal-models-'))
+  t.after(() => rmSync(dir,{recursive:true,force:true}))
+  const path = join(dir,'gcli.json')
+  const env = { OC_SELFHOST_ENGINE_LOCAL_TURNS:'1' }
+  const neon = 'antigravity-gemini-4-neon'
+  let tier = 'light'
+  writeFileSync(path,JSON.stringify({api_key:apiKey}))
+  const fetchImpl: typeof fetch = async () => Response.json(answers(tier,.95,.94))
+  const r = await loadDecisionRouter(path,undefined,{env,fetchImpl})
+  for (tier of ['light','standard','heavy']) {
+    const d = await r.route(input)
+    assert.equal(d.source,'decision_api')
+    assert.equal(d.targetAgentId,'coding-assistant')
+    assert.equal(d.execMode,'swarm_parallel')
+    assert.equal(d.recommendedModel,tier === 'heavy' ? ASSISTANT_DEFAULT_MODEL_MAP.heavy : neon)
+  }
+  const pinned = await r.route({...input,model:'pin',execMode:'single_worker'})
+  assert.equal(pinned.recommendedModel,'pin')
+  assert.equal(pinned.execMode,'single_worker')
+  tier = 'standard'
+  const other = await loadDecisionRouter(path,undefined,{env:{},fetchImpl})
+  assert.equal((await other.route(input)).recommendedModel,ASSISTANT_DEFAULT_MODEL_MAP.standard)
+  writeFileSync(path,JSON.stringify({api_key:apiKey,model_map:{standard:'custom'}}))
+  const custom = await loadDecisionRouter(path,undefined,{env,fetchImpl})
+  assert.equal((await custom.route(input)).recommendedModel,'custom')
+  const fallback = await loadDecisionRouter(join(dir,'missing'),undefined,{env,homeDir:dir})
+  assert.equal(fallback.resolveModelForTier('light'),neon)
+  assert.equal((await fallback.route(input)).source,'heuristic_rules')
+})

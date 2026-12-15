@@ -470,7 +470,18 @@ export async function executeDelegateTurn(
 ): Promise<{ abortedBeforeSubmit: true } | { abortedBeforeSubmit: false; outcome: DelegateTurnOutcome }> {
   const { input, session, sessionKey, context, isReview, requestedModel, routeBundle, progressCtx, buffers } = opts
   const { targetAgentId, goal } = input
-  if (input.taskboardControl?.signal.aborted) {
+  const submitModel =
+    routeBundle.remoteLaneLease?.canonicalModel ??
+    routeBundle.delegateExec?.canonicalModel ??
+    requestedModel ??
+    routeBundle.flagOffDelegateModel
+  // Synchronous permit, after route acquisition and before any turn effects.
+  // On refusal use the existing cancelPreparation path (no synthetic billing).
+  let admitted = !input.taskboardControl?.signal.aborted
+  if (admitted && input.beforeSubmit) {
+    try { admitted = input.beforeSubmit(submitModel) } catch { admitted = false }
+  }
+  if (!admitted) {
     opts.detachAncestorActivity?.()
     await host.sessions.destroySession(sessionKey)
     return { abortedBeforeSubmit: true }
@@ -495,11 +506,6 @@ export async function executeDelegateTurn(
   let submitSettled = false
   const watchdog = createTimeoutWatchdog(host, deps, session, input.idleTimeoutMs, buffers.getLastChildActivityAt)
   const turnStartedAt = Date.now()
-  const submitModel =
-    routeBundle.remoteLaneLease?.canonicalModel ??
-    routeBundle.delegateExec?.canonicalModel ??
-    requestedModel ??
-    routeBundle.flagOffDelegateModel
   const submitRequestId =
     routeBundle.remoteLaneLease?.billingRequestId ?? routeBundle.engineBillingAdmission?.requestId
   const submitPromise = host.sessions.submit(

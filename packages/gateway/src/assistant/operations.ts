@@ -146,6 +146,8 @@ export class AssistantOperations {
     if (host) accepting.set(host, this.pending)
   }
 
+  isActive(operationId: string) { return this.active.has(operationId) }
+
   expectDelegate(
     operationId: string,
     parentSessionKey: string,

@@ -1,4 +1,5 @@
-import { createHash } from 'node:crypto'
+import { sendJobId } from './receiptLedger.js'
+import { attachOffice, markOfficeHeartbeat } from './officeControl.js'
 import { mkdirSync } from 'node:fs'
 import { join } from 'node:path'
 import { listClientSessions, paths, upsertClientSession } from '@openclaude/storage'
@@ -24,6 +25,7 @@ import type { DelegateCallbacksHost } from '../delegateCallbacks.js'
 import type { DelegateJobSnapshot } from '../delegateJobs.js'
 import { callbackPayloadFromDurableJob } from '../sendToAgentCallback.js'
 import { type ArtifactDirs, extractAssistantArtifacts } from './artifacts.js'
+import { PERSONAL_MODELS, ROUTINE_MODEL } from './routerLoader.js'
 import { AssistantOffice } from './office.js'
 import { AssistantCallbackInbox } from './callbackInbox.js'
 import { AssistantCallbackDelivery, resolveEffectiveNotifyPolicy } from './callbackDelivery.js'
@@ -48,7 +50,7 @@ import {
   pushMasterChatAppsNotification,
   syncMasterChatAppsPrefs,
   type MasterChatAppsPushInput,
-  type MasterSessionsBridge,
+  type MasterSessionsBridge, readCoordinationProof,
 } from './masterSessionsBridge.js'
 import { hydrateColdAssistantParent } from './coldParentHydrate.js'
 import { createAssistantSchedulesPort, deliverAssistantCronOrigin } from './schedules.js'
@@ -269,7 +271,10 @@ export function reconcileOrphanOperations(
   let reconciled = 0
   for (const op of activeOps) {
     if (op.jobId.startsWith('as-')) continue
-    if (opts.liveJobIds.has(op.jobId)) continue
+    if (opts.liveJobIds.has(op.jobId)) {
+      inbox.receipts.observeDelegate(opts.userId,op.operationId,true,now)
+      continue
+    }
     const snap = opts.lookupJob?.(op.jobId)
     if (snap && isDelegateTerminalState(snap.state)) {
       if (reconcileDelegateTerminal(inbox, snap, { delivery: opts.delivery })) reconciled++
@@ -277,6 +282,7 @@ export function reconcileOrphanOperations(
     }
     if (snap) continue
     if (now - op.updatedAt < timeoutMs) continue
+    if (inbox.receipts.observeDelegate(opts.userId,op.operationId,false,now)) continue
     clearAssistantWorkerMilestone(op.jobId)
     inbox.updateOperationStatus(op.jobId, 'failed')
     if (!inbox.hasCallbackForJob(opts.userId, op.jobId)) {
@@ -483,7 +489,7 @@ function createAssistantSendFn(
     const sessionKey = `agent:${agentId}:webchat:dm:${sessionId}`
     const origin = parseOriginWebchatSessionKey(sessionKey)
     if (!origin) throw new AssistantError(400, 'INVALID_SESSION')
-    const jobId = `as-${createHash('sha256').update(JSON.stringify([userId, sessionId, operationId])).digest('hex').slice(0, 32)}`
+    const jobId = sendJobId(userId, sessionId, operationId)
     const clientMessageId = `sta-cb-${jobId}`
     const config = masterBridge.readConfig()
     if (!config && masterBridge.masterOnly) throw new AssistantError(503, 'SESSION_INJECTION_UNCONFIRMED')
@@ -528,7 +534,9 @@ function createAssistantDelegateFn(
         body: JSON.stringify({ ...body, allowSelf: targetAgentId === origin.agentId }),
       })
     let result = await postDelegate(payload)
-    if (!result.ok && payload.model && !modelExplicit && [400, 403, 422, 503].includes(result.status)) {
+    // A rejected or ambiguous personal dispatch must not be retried without
+    // its model: the worker default may be weaker or already running.
+    if (process.env.OC_SELFHOST_ENGINE_LOCAL_TURNS !== '1' && !result.ok && payload.model && !modelExplicit && [400, 403, 422, 503].includes(result.status)) {
       result = await postDelegate(buildModelFallbackDelegatePayload(payload))
     }
     const receipt = (await result.json()) as Partial<Awaited<ReturnType<AssistantRoutesIo['delegate']>>>
@@ -648,7 +656,15 @@ export function buildAssistantRoutesIo(gw: Gateway, ports: RuntimePorts): Assist
     pushChatAppsNotification,
   })
   delivery.resume()
+  const operations = new AssistantOperations(inbox, gw)
   const office = coordination ? new AssistantOffice({
+    routineModel: ROUTINE_MODEL,
+    heartbeat: ports.dbPath ? undefined : enabled => markOfficeHeartbeat(paths.home,enabled),
+    reconcileProofs: (now, stop) => inbox.receipts.reconcile(coordination.uid, now, {
+      active: op => operations.isActive(op), stop,
+      read: (session, job) => readCoordinationProof(strictBridge, session, job),
+      lookup: op => gw._ensureDelegateJobStore().findByIdempotencyKey(op),
+    }),
     uid: coordination.uid, inbox, clock: () => gw.cron, now: ports.now, warn,
     wake: id => emitInflightPush(coordination.uid, 'callback', id),
     healthy: () => gw.cron?.isScanHealthy() ?? false,
@@ -658,6 +674,9 @@ export function buildAssistantRoutesIo(gw: Gateway, ports: RuntimePorts): Assist
         if (op.jobId.startsWith('as-')) continue
         const job = gw._ensureDelegateJobStore().snapshotOf(op.jobId)
         if (job && isDelegateTerminalState(job.state)) onDelegateTerminal(job)
+        else if (job || Date.now() - op.updatedAt >= ORPHAN_OPERATION_TIMEOUT_MS) {
+          inbox.receipts.observeDelegate(coordination.uid,op.operationId,!!job,Date.now())
+        }
       }
     },
   }) : undefined
@@ -682,6 +701,11 @@ export function buildAssistantRoutesIo(gw: Gateway, ports: RuntimePorts): Assist
     })
   }
   registerAssistantTerminalHook(gw, onDelegateTerminal)
+  if (office && coordination) attachOffice(gw, {
+    uid: coordination.uid, control: inbox.control,
+    watching: () => Boolean(inbox.getPrimarySession(coordination.uid) && inbox.officeState(coordination.uid).watching),
+    react: () => office.react(),
+  })
   office?.start()
 
   let resolvedRouter: DecisionRouter | undefined
@@ -721,10 +745,10 @@ export function buildAssistantRoutesIo(gw: Gateway, ports: RuntimePorts): Assist
     artifactDirs: ports.artifactDirs,
     coordination,
     allowWorkspaceRootArtifacts,
-    operations: new AssistantOperations(inbox, gw),
+    operations,
     router: {
       route: async (input, opts) => (await ports.router).route(input, opts),
-      resolveModelForTier: tier => resolvedRouter?.resolveModelForTier(tier) ?? ASSISTANT_DEFAULT_MODEL_MAP[tier],
+      resolveModelForTier: tier => resolvedRouter?.resolveModelForTier(tier) ?? (coordination ? PERSONAL_MODELS : ASSISTANT_DEFAULT_MODEL_MAP)[tier],
     },
     readBody: (req, max) => gw.readBody(req, max),
     sendJson: (res, status, result) => gw.sendJson(res, status, result),

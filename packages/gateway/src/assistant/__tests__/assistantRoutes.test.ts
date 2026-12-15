@@ -1442,3 +1442,23 @@ test('Phase 4A-1: dispatch records routing metrics non-blockingly and GET /api/a
     f.io.inbox.recordRoutingMetric = origRecord
   }
 })
+
+test('personal clarification returns no fabricated risk card and no worker; later explicit goal uses the planned model and mode',async t=>{
+  const f=await fixture(t)
+  f.io.coordination={uid:'u'} as NonNullable<AssistantRoutesIo['coordination']>
+  const original=await new DecisionRouter({enabled:false}).route({goal:'核对'})
+  const request={operationId:'need-scope',parentSessionKey:parent,goal:'帮我处理这个'}
+  f.io.router={route:async()=>({...original,routeAction:'clarify_first',riskAlert:false,injectionRisk:false})}
+  const pending=await f.call('dispatch',request)
+  assert.equal(pending.body.status,'needs_user')
+  assert.equal(pending.body.confirmationId,undefined)
+  assert.equal(f.delegates.length,0)
+  assert.equal(f.io.inbox.getOperation(request.operationId),undefined)
+  const neon='antigravity-gemini-4-neon'
+  f.io.router={route:async()=>({...original,routeAction:'delegate_async',recommendedModel:neon,execMode:'swarm_parallel'})}
+  const sent=await f.call('dispatch',{...request,goal:'平行核实这两项',execMode:'swarm_parallel'})
+  assert.equal(sent.body.status,'running')
+  assert.equal(f.delegates[0]?.model,neon)
+  assert.match(f.delegates[0]?.goal,/^\/swarm /)
+  assert.equal(f.io.inbox.receipts.snapshot('u',Date.now()).routing[0].mode,'swarm_parallel')
+})

@@ -8,6 +8,7 @@ import assert from "node:assert/strict";
 import { describe, test } from "node:test";
 
 import {
+  assistantWatchDeadline,
   computeMinNextFire,
   cronYamlPathForUser,
   findDueCronWakeUsers,
@@ -338,4 +339,29 @@ describe("cronYamlPathForUser", () => {
       "/base/oc-v3-data-u7/_data/cron.yaml",
     );
   });
+});
+
+test("watch rescan uses only an empty regular heartbeat; removal, future stamps and symlinks cannot cause wakes", async t => {
+  const { mkdtempSync, rmSync, writeFileSync, utimesSync, symlinkSync } = await import("node:fs");
+  const { join } = await import("node:path");
+  const { tmpdir } = await import("node:os");
+  const dir = mkdtempSync(join(tmpdir(), "watch-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const file = join(dir, ".assistant-watch");
+  const path = join(dir,"cron.yaml");
+  const check = () => assistantWatchDeadline(path, 2_000_000);
+  assert.equal(await check(), null);
+  writeFileSync(file, "");
+  utimesSync(file, 1000, 1000);
+  assert.equal((await check())?.getTime(), 1_600_000);
+  utimesSync(file, 3000, 3000);
+  assert.equal(await check(), null);
+  writeFileSync(file, "x");
+  utimesSync(file, 1000, 1000);
+  assert.equal(await check(), null);
+  rmSync(file);
+  writeFileSync(path, "");
+  utimesSync(path, 1000, 1000);
+  symlinkSync(path, file);
+  assert.equal(await check(), null);
 });

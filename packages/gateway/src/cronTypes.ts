@@ -176,6 +176,7 @@ export type CronRunStatus = 'succeeded' | 'silent' | 'failed'
 export type CronRunTrigger = 'scheduled' | 'manual'
 
 export interface CronRunRecord {
+  officeUsage?: import('@openclaude/protocol').AssistantDuty['usage']
   officeCheck?: { digest: string; skipped: boolean }
   id: string
   jobId: string
@@ -192,6 +193,7 @@ export interface CronRunRecord {
 }
 
 export interface CronRunCapture {
+  officeUsage?: CronRunRecord['officeUsage']
   officeCheck?: CronRunRecord['officeCheck']
   summary?: string | null
   error?: string | null

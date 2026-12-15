@@ -97,6 +97,7 @@ export function buildRunRecord(args: {
     startedAt,
     finishedAt,
     durationMs: Math.max(0, finishedAt - startedAt),
+    ...(capture.officeUsage ? { officeUsage: capture.officeUsage } : {}),
     ...(capture.officeCheck && status !== 'failed' ? { officeCheck: capture.officeCheck } : {}),
     summary: capture.summary ?? null,
     error: status === 'failed' ? humanizeCronErrorCode(code, capture.error) : null,

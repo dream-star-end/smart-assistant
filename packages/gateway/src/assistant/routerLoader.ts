@@ -12,6 +12,13 @@ import {
 import { resolveConnectorEndpoint } from '../ocConnectorsClient.js'
 import { DecisionRouter, type PlatformLlmRouterConfig } from './decisionRouter.js'
 
+// Personal execution policy is separate from the lightweight classifier.
+import { ROUTINE_MODEL } from './officeControl.js'
+export { ROUTINE_MODEL }
+export const PERSONAL_MODELS = Object.freeze({
+  ...ASSISTANT_DEFAULT_MODEL_MAP, standard: ROUTINE_MODEL, light: ROUTINE_MODEL,
+})
+
 function parseModelMap(raw: unknown): Partial<Record<AssistantComplexityTier, string>> {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {}
   const src = raw as Record<string, unknown>
@@ -111,9 +118,10 @@ export async function loadDecisionRouter(
   baseModelMap: Partial<Record<AssistantComplexityTier, string>> = ASSISTANT_DEFAULT_MODEL_MAP,
   opts: LoadDecisionRouterOptions = {},
 ): Promise<DecisionRouter> {
+  const personal = (opts.env ?? process.env).OC_SELFHOST_ENGINE_LOCAL_TURNS === '1'
   const defaultMap: Partial<Record<AssistantComplexityTier, string>> = {
-    ...ASSISTANT_DEFAULT_MODEL_MAP,
-    ...baseModelMap,
+    ...(personal ? PERSONAL_MODELS : ASSISTANT_DEFAULT_MODEL_MAP),
+    ...(baseModelMap === ASSISTANT_DEFAULT_MODEL_MAP ? {} : baseModelMap),
   }
   let modelMap = defaultMap
   try {
@@ -134,6 +142,7 @@ export async function loadDecisionRouter(
   }
   const platformLlm = await resolvePlatformLlmConfig(opts)
   if (platformLlm) {
+    if (personal) platformLlm.model = ASSISTANT_DEFAULT_MODEL_MAP.light
     return new DecisionRouter({ platformLlm, modelMap, fetchImpl: opts.fetchImpl })
   }
   return new DecisionRouter({ enabled: false, modelMap, fetchImpl: opts.fetchImpl })
