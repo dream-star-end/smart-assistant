@@ -72,7 +72,7 @@ import {
 } from "./modelAuthorityGate.js";
 import { STATIC_PROVIDER_META } from "./staticProviderMeta.js";
 import { scopedApiKeyPoolWiring } from "./apiKeyPoolWiring.js";
-import { findRouteProviderForModel, getStaticProvider, isClassifierSideQuery, resolveCursorPublicModel, staticProviderSupportsVision, staticRouteFallback, type StaticRouteFallback } from "@openclaude/protocol";
+import { findRouteProviderForModel, getStaticProvider, isClassifierSideQuery, resolveCursorPublicModel, staticProviderSupportsVision, staticRouteFallback, usesM4StreamRecovery, type StaticRouteFallback } from "@openclaude/protocol";
 import { applyFastServiceTierPricing } from "./fastServiceTier.js";
 import {
   getDegradedProviders,
@@ -616,7 +616,12 @@ export function makeAnthropicProxyHandler(
       // A non-streaming request is never a fresh paid model dispatch. Only
       // Box can use it to retrieve the exact prior round; reject it before
       // Cursor external (which branches off ahead of the regular provider).
-      if (body.stream === false && !isBoxRouteModelName(body.model)) {
+      // Old CCB containers send a JSON fallback with stream omitted. Reject
+      // it even during rolling upgrades. Vision also omits stream but has no
+      // CLI header and consumes SSE; leave it and public API clients alone.
+      const legacyM4Fallback = identity.containerId !== null && req.headers["x-app"] === "cli" &&
+        body.stream === undefined && usesM4StreamRecovery(body.model);
+      if (legacyM4Fallback || (body.stream === false && !isBoxRouteModelName(body.model))) {
         incrAnthropicProxyReject("bad_body");
         sendJsonError(res, 400, "BAD_BODY", "invalid request body", requestId);
         return;
