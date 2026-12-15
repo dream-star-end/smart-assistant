@@ -191,6 +191,27 @@ test('#1260: real StudioApp preserves form drafts while progress remains live', 
       assert.equal(await input.inputValue(),'请把第二个镜头改成远景')
       assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth <= innerWidth),true)
       await shot(page,'director-mobile')
+      await page.getByRole('button',{name:'收起导演会话'}).click()
+      for (const width of [390, 320]) {
+        await page.setViewportSize({ width, height: 844 })
+        await page.getByRole('button', {name: /^适应画布/}).click()
+        await page.locator('.sc-scene-copy b').first().waitFor()
+        const overlaps = await page.locator('.sc-frame:has(.sc-scene-copy)').evaluateAll(frames =>
+          frames.map(frame => {
+            const text = frame.querySelector('.sc-scene-copy').getBoundingClientRect()
+            return [...frame.querySelectorAll('.sc-chip,.sc-time')].some(el => {
+              const badge = el.getBoundingClientRect()
+              return text.top < badge.bottom && text.bottom > badge.top
+            }) || text.bottom > frame.getBoundingClientRect().bottom + 1
+          }))
+        assert.deepEqual(overlaps, [false, false, false, false], 'no badges cover the storyboard at ' + width)
+        await shot(page,'storyboard-'+width)
+      }
+      await page.setViewportSize({width:1440,height:1000})
+      await page.goto(server.url + '?page=board')
+      await input.waitFor()
+      assert.equal(await input.inputValue(), '请把第二个镜头改成远景')
+      await page.getByText(/已恢复文字草稿/).waitFor()
     })
   })
 

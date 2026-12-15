@@ -16,6 +16,7 @@ import {
 import type { ProvidersView, StudioProjectView } from '../../lib/studio/types'
 import type { AuthSession } from '../../lib/types'
 import { newRequestId } from './StudioFlowComposer'
+import { projectBlockReason } from './StudioFlowFields'
 import './StudioCreative.css'
 
 type Props = {
@@ -165,6 +166,9 @@ function Result({ item, props }: { item: CreativeAsset; props: Props }) {
                 </label>
               )}
             </div>
+          )}
+          {k !== 'music' && !liveShot && (
+            <small>{view.shots.length ? '先关联镜头，再添加到时间轴。' : '还没有镜头。先在项目设置中生成分镜，再回来关联这条素材。'}</small>
           )}
           {layer && liveShot && <small>可跨镜头播放，超出全片的部分会截短。</small>}
           <div className="flex gap-2 flex-wrap">
@@ -352,6 +356,7 @@ export function StudioCreative(
                     : !cap.engine
   const badDialogue =
     kind === 'dialogue' && (voice === voice2 || !/^A:/m.test(text) || !/^B:/m.test(text))
+  const projectBlock = projectBlockReason(view.project)
   const disabled =
     (kind === 'music' &&
       !!bpm &&
@@ -362,7 +367,7 @@ export function StudioCreative(
     busy ||
     badDialogue ||
     (src ? !sources.some((s) => s.id === sourceId) : kind !== 'ambient' && !text.trim()) ||
-    ['failed', 'paused', 'canceled', 'composing', 'done'].includes(view.project.status)
+    !!projectBlock
   const upload = async (file: File) => {
     const epoch = auth.snapshot().epoch
     setError('')
@@ -450,6 +455,7 @@ export function StudioCreative(
         </>
       ) : (
         <fieldset disabled={busy}>
+          {projectBlock && <p role="status">{projectBlock}</p>}
           <details className="sf-settings" open={!seed?.kind}>
             <summary>创作类型 · {tools[kind]}</summary>
             <div className="sfc-mode-grid">

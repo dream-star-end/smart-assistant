@@ -143,9 +143,9 @@ export function isTerminalStatus(status: StudioProject['status']): boolean {
 }
 
 export function projectBlockReason(project: StudioProject): string | null {
-  if (project.status === 'done') return '项目已完成，无法继续发起 Flow 生成。'
-  if (project.status === 'canceled') return '项目已取消，无法继续发起 Flow 生成。'
-  if (project.status === 'failed') return '项目已失败，无法继续发起 Flow 生成。'
+  if (project.status === 'done') return '项目已完成，无法继续发起生成。'
+  if (project.status === 'canceled') return '项目已取消，无法继续发起生成。'
+  if (project.status === 'failed') return '项目已失败，无法继续发起生成。'
   if (project.status === 'paused') return '项目已暂停，请先恢复项目后再生成。'
   if (project.status === 'composing') return '项目正在合成成片，暂不可发起新生成。'
   if (
@@ -452,9 +452,9 @@ export function DurationField(props: {
             onChange={(e) => onChange(clampInt(Number(e.target.value), spec.min, spec.max))}
           />
           <div className="sfc-slider-scale tnum" aria-hidden="true">
-            <span>{spec.min} 秒</span>
+            <span>{durationSec !== spec.min && spec.min + ' 秒'}</span>
             <strong>{durationSec} 秒</strong>
-            <span>{spec.max} 秒</span>
+            <span>{durationSec !== spec.max && spec.max + ' 秒'}</span>
           </div>
         </div>
         <button

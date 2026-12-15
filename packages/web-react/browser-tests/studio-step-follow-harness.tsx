@@ -10,7 +10,7 @@ const firstPage = requested === 'voice' || requested === 'board' ? requested : '
 history.replaceState(null, '', `/studio/p/${ID}/${firstPage}`)
 const auth = createMemoryAuthSession(() => {
   throw new Error('Unexpected fixture auth expiration')
-}, 'studio-step-browser-fixture-token')
+}, 'fixture.' + btoa(JSON.stringify({ sub: '123' })) + '.fixture')
 
 declare global {
   interface Window {

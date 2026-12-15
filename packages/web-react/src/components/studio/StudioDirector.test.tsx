@@ -38,6 +38,37 @@ const type = () => fireEvent.change(input(), { target: { value: '  改成黄昏 
 const ok = () => Response.json({ eventId: 'e', annotationId: 'an', taskId: 't' })
 
 describe('StudioDirector', () => {
+  test('restore only unsent text in the same tab, subject and project; never replay canvas targets', async () => {
+    const p = fixture()
+    const user = (sub: string) => createMemoryAuthSession(vi.fn(), 'a.' + btoa(JSON.stringify({ sub })) + '.b')
+    const request = vi.fn(async () => ok())
+    vi.stubGlobal('fetch', request)
+    const mount = (sub = '123', id = 'p', selected: string[] = []) =>
+      render(<StudioDirector {...p} selected={selected} auth={user(sub)}
+        view={{ ...p.view, project: { ...p.view.project, id } }} />)
+    const before = mount('123', 'p', ['a'])
+    type()
+    before.unmount()
+    const other = mount('456')
+    expect(input()).toHaveValue('')
+    other.unmount()
+    const elsewhere = mount('123', 'other')
+    expect(input()).toHaveValue('')
+    elsewhere.unmount()
+    const restored = mount()
+    expect(input()).toHaveValue('  改成黄昏  ')
+    expect(screen.getByText(/已恢复文字草稿/)).toBeVisible()
+    expect(screen.queryByRole('button', { name: /移除镜头/ })).toBeNull()
+    expect(request).not.toHaveBeenCalled()
+    fireEvent.click(send())
+    await waitFor(() => expect(input()).toHaveValue(''))
+    expect(request).toHaveBeenCalledOnce()
+    restored.unmount()
+    mount()
+    expect(input()).toHaveValue('')
+    expect(screen.queryByText(/已恢复文字草稿/)).toBeNull()
+  })
+
   test('real cards, one annotation despite lifecycle events, and real shot/candidate links', async () => {
     const props = fixture()
     const { view } = props

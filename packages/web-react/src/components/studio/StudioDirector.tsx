@@ -440,6 +440,9 @@ function Composer({
           ))}
         </div>
       )}
+      {actions.restored && !closed && (
+        <p className="sd-meta" role="status">已恢复文字草稿，发送前请核对画布引用。</p>
+      )}
       {actions.tooLong && (
         <div role="alert" className="sd-error">
           指令与引用合计超过 2000 字，请精简或减少引用。
