@@ -44,6 +44,23 @@ expect() {
   "$@" || rc=$?
   if [[ "$rc" != "$want" ]]; then echo "expected $want, got $rc: $*" >&2; exit 1; fi
 }
+# Exercise the real tiered-idle query construction and inspect the same 10-field
+# record as cutover. Only the PostgreSQL transport is replaced in this fixture.
+psql_as_postgres() {
+  local sql="${!#}"
+  [[ "$*" == *"dbname=openclaude_v5_selfhost connect_timeout=5"* &&
+     "$sql" == *'BEGIN READ ONLY;'* && "$sql" == *"SET LOCAL statement_timeout = '5s'"* ]] || return 1
+  if [[ "$sql" == *"to_regclass('public.remote_agent_bindings')"* ]]; then
+    echo 'true|true|true|true|true|true|true|true|true'
+    return 0
+  fi
+  [[ "$sql" == *'FROM request_finalize_journal j'* && "$sql" == *'j.is_v4_surv IS NOT TRUE'* ]] || return 1
+  case "${JOURNAL:-0}" in
+    error) return 1 ;;
+    invalid) echo '0|2|2|0|0'; return 0 ;;
+    *) echo "0|2|2|0|${JOURNAL:-0}|abc,def|1|1|def|0" ;;
+  esac
+}
 expect 0 selfhost_flip_capacity
 JOB=stopping expect 79 selfhost_flip_capacity
 rm "$MASTER_LIVE_LINK/deploy/v5-selfhost/$V5_REMOTE_RELAY_SLOT_TPL"
@@ -404,6 +421,19 @@ flock -xn "$LEASE_DEPLOY_LOCK" true
 [[ "$(lease_sql "SELECT count(*) FROM release_notice_v1 WHERE phase='blocked';")" == 2 ]]
 [[ "$(lease_sql 'SELECT count(*) FROM outbox;')" == 0 ]]
 free_kb=8388608
+# Train 1930: two survivable turns plus an unbound delegate journal.
+# The same ride can reach planning as soon as the journal clears.
+JOURNAL=1 dispatch_train
+JOURNAL=1 dispatch_train
+flock -xn "$LEASE_DEPLOY_LOCK" true
+[[ ! -e "$t/prewarm" && "$(lease_sql 'SELECT count(*) FROM train;')" == 0 ]]
+[[ "$(lease_sql "SELECT count(*) FROM event WHERE event='capacity-held' AND detail='strict-journal';")" == 1 ]]
+[[ "$(lease_sql "SELECT status FROM lease WHERE id='ride';")" == registered ]]
+[[ "$(lease_sql 'SELECT count(*) FROM outbox;')" == 0 ]]
+JOURNAL=invalid expect 79 selfhost_flip_capacity check-journal
+JOURNAL=error expect 79 selfhost_flip_capacity check-journal
+JOURNAL=0 expect 0 selfhost_flip_capacity check-journal
+echo '1930: strict journal defers planning without consuming ride'
 # 1874: a cold train with a live test lock stays in the queue, never
 # consuming the ride. An unlocked leftover file does not block the next tick.
 exec 6>"$MASTER_GATE_TEST_LOCK_DIR/oc-test-web-react.lock"
@@ -442,6 +472,26 @@ LEASE_CAPACITY_OWNER=worker:98 expect 86 cmd_cutover
 RELEASE_POLICY_MODE=user-impact-only RELEASE_POLICY_NONCE=11111111111111111111111111111111 expect 86 cmd_cutover
 DRAIN=false expect 79 cmd_cutover
 [[ "$(train_field "$LEASE_TRAIN_ID" status)" == building ]]
+# The incident started FOUR SECONDS after planning: an admission check alone
+# would not catch this. Run the sealed-candidate case on a private ledger.
+(
+  lease_sql ".backup '$t/journal.db'"
+  LEASE_DB="$t/journal.db"
+  states[remote-relay@B.service]=inactive
+  JOURNAL=error expect 79 cmd_cutover
+  JOURNAL=invalid expect 79 cmd_cutover
+  JOURNAL=1 LEASE_CAPACITY_OWNER=worker:98 expect 86 cmd_cutover
+  [[ "$(train_field "$LEASE_TRAIN_ID" status)" == building ]]
+  JOURNAL=1 expect 75 cmd_cutover
+  lease_train_on_exit 75
+  [[ ! -e "$t/bad" && "$LEASE_TRAIN_ACTIVE" == 0 ]]
+  [[ "$(train_field "$LEASE_TRAIN_ID" reason)" == 'deferred: strict journal pending' ]]
+  [[ "$(lease_sql "SELECT count(*) FROM train WHERE status='failed' AND json_extract(evidence_json,'$.capacityDeferred')=1;")" == 1 ]]
+  [[ "$(lease_sql "SELECT count(*) FROM event WHERE event='train-capacity-deferred';")" == 1 ]]
+  [[ "$(lease_sql "SELECT count(*) FROM event WHERE event='train-failed';")" == 0 ]]
+  [[ "$(lease_sql "SELECT status FROM lease WHERE id='ride';")" == registered ]]
+  echo '1930: post-build journal stops before live setup and keeps the ride'
+)
 expect 75 cmd_cutover
 lease_train_on_exit 75
 [[ -s "$t/gates" && ! -e "$t/bad" && "$LEASE_TRAIN_ACTIVE" == 0 ]]

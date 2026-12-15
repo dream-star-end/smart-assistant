@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # OCV5-1265. Read-only admission under deploy.lock. 75 = proven draining,
 # 79 = recovery fence, ambiguous or unreadable. Never stop a unit here.
+# 81 = strict journal pending (worker/forward train only), not a relay drain.
 # The worker is only an early filter: prepare releases the lock.
 selfhost_capacity_state() {
   local data
@@ -72,6 +73,29 @@ selfhost_capacity_relay() {
   return 79
 }
 
+# Train 1930: a delegated request appeared during the build. Ask the existing
+# cutover query for its strict-journal count, without consuming a dispatch or
+# inferring survivability from a parent. This is a negative hint only: a zero
+# can never substitute for the normal preflight and fenced recheck.
+selfhost_capacity_journal() (
+  local PG_DB=openclaude_v5_selfhost row
+  local shape='^([0-9]+\|){4}([0-9]+)\|[^|]*\|[0-9]+\|[0-9]+\|[^|]*\|[0-9]+$'
+  if ! declare -F selfhost_query_tiered_idle_pg >/dev/null; then
+    source "$SCRIPT_DIR/v5-selfhost-dual-slot-lib.sh" || return 79
+  fi
+  # Worker ticks do not source the deploy entry point.
+  if ! declare -F psql_as_postgres >/dev/null; then
+    psql_as_postgres() { sudo -u postgres psql -X -v ON_ERROR_STOP=1 "$@"; }
+  fi
+  row="$(selfhost_query_tiered_idle_pg)" || return 79
+  [[ "$row" != *$'\n'* && "$row" =~ $shape ]] || return 79
+  if [[ "${BASH_REMATCH[2]}" != 0 ]]; then
+    echo "capacity: block_journal_strict=${BASH_REMATCH[2]}; retain ride before live setup" >&2
+    return 81
+  fi
+  return 0
+)
+
 selfhost_flip_capacity() {
   local lock="${V5_DUAL_SLOT_RECOVERY_LOCK:-${OC_SELFHOST_DUAL_SLOT_RECOVERY_LOCK:-/var/lib/openclaude-v5-selfhost/dual-slot-recovery-required.json}}"
   local root="${MASTER_LIVE_LINK:-/opt/openclaude/openclaude-v5-selfhost-live}" e=0 r=0
@@ -94,6 +118,7 @@ selfhost_flip_capacity() {
     (( (e==0 || e==75) && (r==0 || r==75) )) || return 79
     return 75
   fi
+  if [[ "${1:-}" == check-journal ]]; then selfhost_capacity_journal || return "$?"; fi
   return 0
 }
 
@@ -146,7 +171,8 @@ selfhost_build_space() (
 # executor row for accounting but never emit train-failed (same-tip poison).
 # Only a still-owned, non-mutating split prepare may yield this way.
 selfhost_capacity_defer() {
-  local sha="$1" now written owner_guard
+  local sha="$1" now written owner_guard reason='deferred: auxiliary slot draining'
+  if [[ "${2:-}" == 81 ]]; then reason='deferred: strict journal pending'; fi
   [[ "${SELFHOST_SPLIT_PREPARED:-0}" == 1 && "${CUTOVER_MUTATED:-0}" == 0 &&
      "${LEASE_TRAIN_ACTIVE:-0}" == 1 && "$sha" == "$LEASE_TARGET_SHA" ]] || return 79
   lease_valid_sha "$sha" && lease_valid_train_id "$LEASE_TRAIN_ID" || return 79
@@ -162,7 +188,7 @@ selfhost_capacity_defer() {
   written="$(lease_tx <<SQL
 .bail on
 BEGIN IMMEDIATE;
-UPDATE train SET status='failed',reason='deferred: auxiliary slot draining',
+UPDATE train SET status='failed',reason='$reason',
   finished_at='$now',updated_at='$now',
   evidence_json=json_set(COALESCE(evidence_json,'{}'),'$.capacityDeferred',json('true'))
  WHERE resource='deploy:selfhost' AND id='$LEASE_TRAIN_ID' AND target_sha='$sha'
@@ -181,11 +207,17 @@ SQL
 }
 
 selfhost_require_flip_capacity() {
-  local rc=0
+  local rc=0 check=slots
   [[ "$DRY" != 1 ]] || return 0
-  selfhost_flip_capacity || rc=$?
-  if [[ "$rc" == 75 && "${SELFHOST_SPLIT_PREPARED:-0}" == 1 && "${LEASE_TRAIN_ACTIVE:-0}" == 1 ]]; then
-    selfhost_capacity_defer "$1" || return $?
+  if [[ "${SELFHOST_SPLIT_PREPARED:-0}" == 1 && "${LEASE_TRAIN_ACTIVE:-0}" == 1 &&
+        "${CUTOVER_ROLLBACK:-0}" != 1 && "${LEASE_CAPACITY_OWNER:-}" == worker:* ]]; then
+    check=check-journal
+  fi
+  selfhost_flip_capacity "$check" || rc=$?
+  if [[ ( "$rc" == 75 || "$rc" == 81 ) && "${SELFHOST_SPLIT_PREPARED:-0}" == 1 && "${LEASE_TRAIN_ACTIVE:-0}" == 1 ]]; then
+    selfhost_capacity_defer "$1" "$rc" || return $?
+    # Only the owned SQLite CAS above may mark this a temporary deferral.
+    return 75
   fi
   return "$rc"
 }
