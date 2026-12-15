@@ -523,19 +523,21 @@ describe('个人助理偏好与网关契约', () => {
       updatedAt: dayUtcMs,
     }
 
+    const items = [{ id: 'job-1', jobId: 'job-1', kind: 'worker', state: 'completed', title: '报告',
+      agentId: 'main', liveHint: '', startedAt: dayUtcMs, updatedAt: dayUtcMs }] as const
     // 免打扰时段抑制
-    expect(notifier.notify(callbackFrame, basePrefs, { nowMs: nightUtcMs })).toBe(false)
+    expect(notifier.notify(callbackFrame, basePrefs, { items, nowMs: nightUtcMs })).toBe(false)
     expect(created).toHaveLength(0)
 
     // 前台标签页不打扰
     hidden = false
-    expect(notifier.notify(callbackFrame, basePrefs, { nowMs: dayUtcMs })).toBe(false)
+    expect(notifier.notify(callbackFrame, basePrefs, { items, nowMs: dayUtcMs })).toBe(false)
     expect(created).toHaveLength(0)
 
     // 后台非免打扰触发 + 同 jobId+reason 去重
     hidden = true
-    expect(notifier.notify(callbackFrame, basePrefs, { nowMs: dayUtcMs })).toBe(true)
-    expect(notifier.notify(callbackFrame, basePrefs, { nowMs: dayUtcMs })).toBe(false)
+    expect(notifier.notify(callbackFrame, basePrefs, { items, nowMs: dayUtcMs })).toBe(true)
+    expect(notifier.notify(callbackFrame, basePrefs, { items, nowMs: dayUtcMs })).toBe(false)
     expect(created).toHaveLength(1)
     expect(created[0]!.title).toContain('任务已完成')
 

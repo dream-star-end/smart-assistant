@@ -167,6 +167,9 @@ export class AssistantCallbackInbox {
     this.db = new Database(path, { timeout: 500 })
     this.db.pragma('journal_mode = WAL')
     this.db.exec(`
+      CREATE TABLE IF NOT EXISTS assistant_office_watch (
+        user_id TEXT PRIMARY KEY, watching INTEGER NOT NULL, checked_at INTEGER, signals TEXT NOT NULL DEFAULT '[]'
+      );
       CREATE TABLE IF NOT EXISTS assistant_operations (
         operation_id TEXT PRIMARY KEY, request_hash TEXT NOT NULL, user_id TEXT NOT NULL,
         job_id TEXT NOT NULL, agent_id TEXT NOT NULL, session_key TEXT, status TEXT NOT NULL,
@@ -265,6 +268,38 @@ export class AssistantCallbackInbox {
   }
 
   close() { this.db.close() }
+
+  officeState(userId: string) {
+    const row = this.db.prepare<[string], { watching: number; checkedAt: number | null; signals: string }>(
+      'SELECT watching, checked_at checkedAt, signals FROM assistant_office_watch WHERE user_id=?',
+    ).get(userId)
+    return { watching: row?.watching !== 0, checkedAt: row?.checkedAt ?? null,
+      signals: JSON.parse(row?.signals ?? '[]') as string[] }
+  }
+
+  setOfficeWatch(userId: string, enabled: boolean) {
+    this.db.prepare(`INSERT INTO assistant_office_watch(user_id,watching) VALUES(?,?)
+      ON CONFLICT(user_id) DO UPDATE SET watching=excluded.watching, checked_at=NULL, signals='[]'`)
+      .run(userId, Number(enabled))
+  }
+
+  recordOfficeCheck(userId: string, now: number, signals: string[]) {
+    this.db.prepare(`INSERT INTO assistant_office_watch(user_id,watching,checked_at,signals) VALUES(?,1,?,?)
+      ON CONFLICT(user_id) DO UPDATE SET checked_at=excluded.checked_at, signals=excluded.signals WHERE watching=1`)
+      .run(userId, now, JSON.stringify(signals))
+  }
+
+  callbackForJob(userId: string, jobId: string) {
+    const row = this.db.prepare<[string, string], CallbackRow>(`SELECT ${columns} FROM assistant_callback_inbox
+      WHERE user_id=? AND job_id=? ORDER BY id DESC LIMIT 1`).get(userId, jobId)
+    return row ? decode(row) : undefined
+  }
+
+  markUndelivered(ids: number[]) {
+    const update = this.db.prepare(`UPDATE assistant_callback_inbox SET notify_policy='quiet_pill',
+      payload_json=json_set(payload_json,'$.deliveryFailed',1) WHERE id=? AND state='pending'`)
+    this.db.transaction(() => { for (const id of ids) update.run(id) })()
+  }
 
   getPrimarySession(userId: string): PrimarySessionRecord | undefined {
     return this.db.prepare<[string], PrimarySessionRecord>(
@@ -425,7 +460,12 @@ export class AssistantCallbackInbox {
        WHERE user_id=? AND operation_id=? AND status='pending' AND expires_at > ?
        ORDER BY created_at DESC LIMIT 1`,
     ).get(input.userId, input.operationId, now)
-    if (existing) return decodeConfirmation(existing)
+    if (existing) {
+      const stored = decodeConfirmation(existing)
+      if (stored.parentSessionKey !== input.parentSessionKey ||
+          JSON.stringify(stored.request) !== JSON.stringify(input.request)) throw new OperationConflict()
+      return stored
+    }
 
     const confirmationId = input.confirmationId ?? `cfm-${randomUUID()}`
     const confirmationKind: AssistantConfirmationKind = input.confirmationKind === 'budget' ? 'budget' : 'risk'
@@ -529,13 +569,6 @@ export class AssistantCallbackInbox {
       }
       return { ok: false as const, status: 409 as const, code: 'CONFIRMATION_ALREADY_RESOLVED' as const }
     }).immediate()
-  }
-
-  markConfirmationConfirmedByOperation(userId: string, operationId: string): number {
-    return this.db.prepare(
-      `UPDATE assistant_confirmations SET status='confirmed', updated_at=?
-       WHERE user_id=? AND operation_id=? AND status='pending'`,
-    ).run(Date.now(), userId, operationId).changes
   }
 
   // Stale preference patches and learning resets must never re-enable an opt-out.
@@ -699,6 +732,11 @@ export class AssistantCallbackInbox {
   listUnreadCompleted(userId: string, limit = 50) {
     return this.db.prepare<[string, number], CallbackRow>(`SELECT ${columns} FROM assistant_callback_inbox
       WHERE user_id=? AND read_at IS NULL AND state IN ('pending','delivered') ORDER BY id DESC LIMIT ?`).all(userId, limit).map(decode)
+  }
+
+  history(userId: string, before: number, limit = 51) {
+    return this.db.prepare<[string, number, number], CallbackRow>(`SELECT ${columns} FROM assistant_callback_inbox
+      WHERE user_id=? AND id<? ORDER BY id DESC LIMIT ?`).all(userId, before, limit).map(decode)
   }
 
   listRecentItems(userId: string, limit = 50) {

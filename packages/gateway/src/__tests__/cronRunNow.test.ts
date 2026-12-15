@@ -18,7 +18,7 @@ import * as assert from 'node:assert/strict'
 import type { CronTaskWebhookHost } from '../cronTaskWebhook.js'
 
 const { CronScheduler } = await import('../cron.js')
-const { handleCronRun, handleCronRuns } = await import('../cronTaskWebhook.js')
+const { handleCronApi, handleCronItem, handleCronRun, handleCronRuns } = await import('../cronTaskWebhook.js')
 const { paths } = await import('@openclaude/storage')
 const { setHostStaticProviderKeys } = await import('../hostStaticProviders.js')
 
@@ -86,6 +86,58 @@ describe('CronScheduler.runJobNow & HTTP /api/cron/:id/run(s)', () => {
     if (ORIGINAL_SEED_DEFAULT_CRON === undefined) Reflect.deleteProperty(process.env, 'OC_SEED_DEFAULT_CRON')
     else process.env.OC_SEED_DEFAULT_CRON = ORIGINAL_SEED_DEFAULT_CRON
     rmSync(TEST_HOME, { recursive: true, force: true })
+  })
+
+  it('office → persisted cron → simulated model → local archive → quiet receipt survives restart; generic routes cannot mutate duties', async () => {
+    const { AssistantOffice } = await import('../assistant/office.js')
+    const { AssistantCallbackInbox } = await import('../assistant/callbackInbox.js')
+    const inbox = new AssistantCallbackInbox(join(TEST_HOME, 'office.db'))
+    inbox.setPrimarySession({ userId: '3', agentId: 'main', sessionId: 'web-assistant-test', title: '个人助理' })
+    const output = '真实归档末尾可读'.repeat(100)
+    const impl = { submitText: output }
+    const sessions = makeFakeSessions(impl)
+    const prompts: string[] = []
+    const submit = sessions.submit
+    sessions.submit = async (...args) => { prompts.push(args[1]); return submit(...args) }
+    let outbound = 0
+    const scheduler = new CronScheduler({ defaults: { model: 'glm-5.2' } } as any, sessions as any, async () => { outbound++ })
+    const wakes: string[] = []
+    const build = () => new AssistantOffice({ uid: '3', inbox, db: () => null, clock: () => scheduler,
+      wake: id => wakes.push(id), warn: error => assert.fail(String(error)) })
+    let office = build()
+    try {
+      const report = await office.handle('3', { action: 'create', goal: '核对交付', hours: 24 })
+      const id = report.duties[0].id
+      const { host, responses } = makeHost(scheduler)
+      await handleCronApi.call(host, { method: 'GET', headers: {} } as any, {} as any)
+      assert.ok(!responses[0].body.jobs.some((job: { id: string }) => job.id === id))
+      await handleCronItem.call(host, { method: 'PUT' } as any, {} as any, id)
+      await handleCronItem.call(host, { method: 'DELETE' } as any, {} as any, id)
+      await handleCronRun.call(host, { method: 'POST' } as any, {} as any, id)
+      assert.deepEqual(responses.slice(1).map(r => r.status), [404, 404, 404])
+      assert.equal(prompts.length, 0)
+      assert.equal((await scheduler.runJobNow(id)).ok, true)
+      office.stop()
+      office = build()
+      await office.tick()
+      assert.equal(wakes.length, 1)
+      const receipt = inbox.callbackForJob('3', wakes[0])
+      assert.equal(receipt?.payload.output, output)
+      assert.equal(receipt?.notifyPolicy, 'quiet_pill')
+      impl.submitText = 'HEARTBEAT_OK'
+      assert.equal((await scheduler.runJobNow(id)).ok, true)
+      assert.match(prompts[1], /上次非静默回报/)
+      assert.match(prompts[1], /真实归档末尾可读/)
+      await office.tick()
+      assert.equal(wakes.length, 1)
+      assert.equal(outbound, 0)
+      await office.handle('3', { action: 'pauseAll' })
+      assert.equal((await scheduler.listJobsWithMeta()).find(j => j.id === id)?.enabled, false)
+    } finally {
+      office.stop()
+      inbox.close()
+      scheduler.stop()
+    }
   })
 
   it('POST /api/cron/:id/run 真实执行并落历史记录，且不改写原定 oneshot/enabled/lastRunAt', async () => {

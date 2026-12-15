@@ -9,6 +9,8 @@ import { useAssistantInflight, type AssistantInflightState } from '../../hooks/u
 import type { AssistantSession } from '../../hooks/useAssistantSession'
 import type { AuthSession } from '../../lib/types'
 import { cn } from '../../lib/utils'
+import { LazyBoundary } from '../ChunkErrorBoundary'
+import { createRetryableLazy } from '../ui/retryableLazy'
 import { Popover, PopoverContent, PopoverTrigger } from '../ui/Popover'
 import { WorkspaceShellHeader } from '../ui/WorkspaceShellHeader'
 import {
@@ -16,6 +18,7 @@ import {
   AssistantDrawerHeader,
   type AssistantDrawerTab,
 } from './AssistantArtifactsTab'
+import { AssistantHistory } from './AssistantHistory'
 import { AssistantPreferencesPanel } from './AssistantPreferencesPanel'
 import { AssistantSchedulesSection } from './AssistantSchedulesSection'
 import {
@@ -28,6 +31,8 @@ import {
   TASK_ROW_CONTROL_CLASS,
   taskPriority,
 } from './AssistantTaskRow'
+
+const Office = createRetryableLazy(() => import('./AssistantOfficePanel'))
 
 export { formatElapsed }
 
@@ -133,20 +138,15 @@ export function AssistantStatusCapsule({
 
   const hasIndicator = syncing || runningCount > 0 || needsUserCount > 0 || unreadCompletedCount > 0
 
-  useEffect(() => {
-    if (open && drawerTab === 'tasks' && !hasIndicator && sortedItems.length === 0) setOpen(false)
-  }, [open, drawerTab, hasIndicator, sortedItems.length])
-
-  // Completed rows are also returned after acknowledgement. They must not pin an idle pill.
-  if (!hasIndicator && !(open && (sortedItems.length > 0 || drawerTab === 'artifacts'))) return null
+  if (!auth && !hasIndicator && !(open && (sortedItems.length > 0 || drawerTab === 'artifacts'))) return null
 
   const lead = sortedItems[0]
   const unreadTerminals = items.filter((item) => isUnreadTerminal(item, unreadCompletedCount))
-  const hasUnreadSuccess = unreadTerminals.some((item) => item.state === 'completed')
+  const hasUnreadSuccess = unreadTerminals.some((item) => item.state === 'completed' && !item.reviewReport)
   const hasUnreadNonSuccess = unreadTerminals.some(
     (item) => item.state === 'failed' || item.state === 'cancelled',
   )
-  const unreadLabel =
+  const unreadLabel = unreadTerminals.some(item => item.reviewReport) ? `事务更新（${unreadCompletedCount}）` :
     hasUnreadNonSuccess && !hasUnreadSuccess
       ? `任务未完成（${unreadCompletedCount}）`
       : hasUnreadNonSuccess
@@ -160,7 +160,7 @@ export function AssistantStatusCapsule({
         ? `后台处理中（${runningCount}）`
         : unreadCompletedCount
           ? unreadLabel
-          : '后台任务'
+          : '助理事务'
 
   const subtitle = syncing
     ? ''
@@ -257,6 +257,7 @@ export function AssistantStatusCapsule({
           <AssistantArtifactsTab auth={auth ?? null} onPreviewArtifact={onPreviewArtifact} />
         ) : (
           <>
+            {auth && <LazyBoundary fallback={null}><Office auth={auth} key={epoch} /></LazyBoundary>}
             {auth && <AssistantSchedulesSection auth={auth} />}
             {syncing && (
               <div className="mb-2 flex items-center justify-between gap-2 rounded-xl bg-hover/60 px-2.5 py-1.5 text-meta text-muted">
@@ -275,6 +276,7 @@ export function AssistantStatusCapsule({
               {sortedItems.map((item) => (
                 <AssistantTaskRow
                   key={item.id}
+                  auth={auth}
                   item={item}
                   now={now}
                   unread={isUnreadTerminal(item, unreadCompletedCount)}
@@ -288,6 +290,7 @@ export function AssistantStatusCapsule({
                 />
               ))}
             </ul>
+            {auth && <AssistantHistory auth={auth} key={epoch} />}
           </>
         )}
       </PopoverContent>

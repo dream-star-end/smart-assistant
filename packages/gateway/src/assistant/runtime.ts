@@ -24,6 +24,7 @@ import type { DelegateCallbacksHost } from '../delegateCallbacks.js'
 import type { DelegateJobSnapshot } from '../delegateJobs.js'
 import { callbackPayloadFromDurableJob } from '../sendToAgentCallback.js'
 import { type ArtifactDirs, extractAssistantArtifacts } from './artifacts.js'
+import { AssistantOffice } from './office.js'
 import { AssistantCallbackInbox } from './callbackInbox.js'
 import { AssistantCallbackDelivery, resolveEffectiveNotifyPolicy } from './callbackDelivery.js'
 import type { DecisionRouter } from './decisionRouter.js'
@@ -229,7 +230,7 @@ export function reconcileDelegateTerminal(
     now?: () => number
   } = {},
 ): boolean {
-  if (!isDelegateTerminalState(job.state)) return false
+  if (job.callback === 'cron-origin-inject' || !isDelegateTerminalState(job.state)) return false
   clearAssistantWorkerMilestone(job.id)
   const op = inbox.byJob(job.id)
   const originKey = job.callbackOriginSessionKey ?? job.parentSessionKey
@@ -294,7 +295,8 @@ export function reconcileOrphanOperations(
             jobId: op.jobId,
             agentId: op.agentId || 'main',
             goal: op.request?.goal || '后台任务',
-            error: '后台任务已失联超时，已自动收口，请重试',
+            error: '未能核实执行结果，请先核对原任务，避免重复执行',
+            unknownReceipt: true,
             _reconciled: true,
           },
         })
@@ -646,6 +648,19 @@ export function buildAssistantRoutesIo(gw: Gateway, ports: RuntimePorts): Assist
     pushChatAppsNotification,
   })
   delivery.resume()
+  const office = coordination ? new AssistantOffice({
+    uid: coordination.uid, inbox, clock: () => gw.cron, now: ports.now, warn,
+    wake: id => emitInflightPush(coordination.uid, 'callback', id),
+    healthy: () => gw.cron?.isScanHealthy() ?? false,
+    reconcile: () => {
+      // No conversation enumeration and no speculative replay: adopt proven durable receipts only.
+      for (const op of inbox.listActiveOperations(coordination.uid)) {
+        if (op.jobId.startsWith('as-')) continue
+        const job = gw._ensureDelegateJobStore().snapshotOf(op.jobId)
+        if (job && isDelegateTerminalState(job.state)) onDelegateTerminal(job)
+      }
+    },
+  }) : undefined
 
   const resolveMilestoneUserId = createMilestoneUserIdResolver(gw, inbox)
   const unsubscribeMilestone = ports.broadcastInflightPush
@@ -667,6 +682,7 @@ export function buildAssistantRoutesIo(gw: Gateway, ports: RuntimePorts): Assist
     })
   }
   registerAssistantTerminalHook(gw, onDelegateTerminal)
+  office?.start()
 
   let resolvedRouter: DecisionRouter | undefined
   void ports.router.then(r => { resolvedRouter = r }).catch(err => { void err })
@@ -680,6 +696,7 @@ export function buildAssistantRoutesIo(gw: Gateway, ports: RuntimePorts): Assist
     emitInflightPush,
     syncChatAppsPrefs,
     pushChatAppsNotification,
+    office,
     schedules: createAssistantSchedulesPort(() => gw.cron),
     wrapCronOriginInject: (job, cronDelivery, deliver) =>
       deliverAssistantCronOrigin(
@@ -696,6 +713,7 @@ export function buildAssistantRoutesIo(gw: Gateway, ports: RuntimePorts): Assist
         deliver,
       ),
     stop() {
+      office?.stop()
       unsubscribeMilestone()
       pushEmitter.stop()
       delivery.stop()

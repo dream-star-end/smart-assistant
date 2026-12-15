@@ -461,6 +461,7 @@ export function AssistantPreferencesPanel({
                 <p className="text-meta font-medium text-fg">同步到微信 / 飞书等聊天应用</p>
                 <p data-testid="assistant-pref-chatapps-summary" className="text-caption text-muted">
                   {chatAppsSummary ?? '重要进度与提醒同步推送到已连接渠道'}
+                  <span className="block">开启后，支持的渠道私聊也会进入主助理对话，群聊不变。</span>
                 </p>
               </div>
               <Switch

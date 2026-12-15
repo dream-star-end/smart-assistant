@@ -1,4 +1,4 @@
-import { Compass, ListChecks, PenLine, Sparkles, Utensils } from 'lucide-react'
+import { Compass, ListChecks, PenLine, Sparkles, Radar } from 'lucide-react'
 import { useState } from 'react'
 import { AtelierIcon } from '../ui/AtelierIcons'
 
@@ -19,9 +19,9 @@ const suggestions = [
     prompt: '帮我起草一段自然得体的消息回复，先问我发给谁、想表达什么。',
   },
   {
-    icon: Utensils,
-    title: '想想晚餐吃什么',
-    prompt: '想做一顿半小时内能上桌的家常晚餐，给我两套菜单和买菜清单。',
+    icon: Radar,
+    title: '排查卡住的事',
+    prompt: '核对任务看板，区分仍受阻、前置已完成和明确暂停的事项。只在已授权范围内补齐材料并核验，不重启暂停项。只告诉我有变化或需要决定的事。',
   },
 ] as const
 
@@ -71,7 +71,7 @@ export function AssistantEmptyState({
           今天，想把什么交给我？
         </h2>
         <p className="max-w-md text-body text-muted">
-          直接说目标就好，小事立刻答复，费时的事我会在后台跟进，办好了叫你。
+          把目标和边界告诉我。需要长期跟进的事，可以在上方的「助理事务」里托管。
         </p>
       </div>
       {contextHint && (

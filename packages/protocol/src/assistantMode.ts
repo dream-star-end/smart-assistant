@@ -168,6 +168,8 @@ export interface AssistantInflightItem {
   readonly unread?: boolean
   readonly completedAt?: number
   readonly resultSummary?: string
+  readonly hasFullResult?: boolean
+  readonly reviewReport?: boolean
   readonly artifacts?: readonly AssistantArtifactRef[]
   readonly canRetry?: boolean
   readonly modelUsed?: string
@@ -177,6 +179,7 @@ export interface AssistantInflightItem {
 }
 
 export interface AssistantInflightResponse {
+  readonly nextBeforeId?: number
   readonly ok: true
   readonly health: 'ok' | 'degraded'
   readonly runningCount: number
@@ -197,6 +200,8 @@ export interface AssistantDispatchRequest {
   readonly notifyPolicy?: AssistantNotifyPolicy
   readonly parentSessionId?: string
   readonly parentSessionKey?: string
+  /** Server-only linkage; never accepted by dispatchInput from the wire. */
+  readonly replacesJobId?: string
   readonly confirmed?: boolean
 }
 

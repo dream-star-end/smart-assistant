@@ -672,6 +672,18 @@ test('OCV5-1252 Personal Assistant Mode Phase 2A+2B: real Chromium acceptance', 
         )
         return
       }
+      if (url.pathname === '/api/assistant/office') {
+        const payload = rawBody ? JSON.parse(rawBody) : {}
+        const paused = payload.action === 'pauseAll'
+        res.writeHead(200, { 'content-type': 'application/json' })
+        res.end(JSON.stringify({
+          ok: true, scheduler: 'available', board: 'available', watching: !paused, checkedAt: Date.now(),
+          nextCheckAt: Date.now() + 300000, projects: [], counts: { ready: 2, running: 1, waiting_human: 3, blocked: 1 },
+          focus: [{ identifier: 'AA-42', reason: 'dependency', title: '交付复核', next: '核对剩余阻塞后再恢复' }],
+          duties: payload.action ? [{ id: 'duty-test', goal: '核查本周交付', enabled: !paused, nextAt: new Date().toISOString() }] : [],
+        }))
+        return
+      }
       if (url.pathname === '/api/assistant/preferences') {
         if (req.method === 'PUT') {
           const patch = rawBody ? JSON.parse(rawBody) : {}
@@ -1134,6 +1146,18 @@ test('OCV5-1252 Personal Assistant Mode Phase 2A+2B: real Chromium acceptance', 
             await page.getByTestId('assistant-status-capsule').click()
             const dialog = page.getByRole('dialog', { name: '后台任务' })
             await dialog.waitFor()
+            const office = dialog.getByTestId('assistant-office')
+            await office.getByRole('button', { name: /全天候托管/ }).click()
+            await office.getByText('新增职责').click()
+            const goal = office.getByLabel('长期职责')
+            await goal.fill('核查本周交付')
+            const overflow = await dialog.evaluate(el => el.scrollWidth - el.clientWidth)
+            assert.ok(overflow <= 1, `duty editor overflow: ${overflow}`)
+            await office.getByText('确认开启').click()
+            await office.getByText('暂停职责').waitFor()
+            await office.getByText('暂停全部托管').click()
+            await office.getByText('恢复职责').waitFor()
+            await office.getByRole('button', { name: /全天候托管/ }).click()
             await dialog.getByTestId('assistant-prefs-toggle').click()
             await dialog.getByTestId('assistant-pref-quiet-start').waitFor()
             const drawerMetrics = await page.evaluate(() => {

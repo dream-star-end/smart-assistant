@@ -14,7 +14,7 @@ import { AssistantCallbackInbox } from '../callbackInbox.js'
 import { DecisionRouter } from '../decisionRouter.js'
 import { clearAssistantWorkerMilestone, recordAssistantWorkerMilestone } from '../liveMilestone.js'
 import { deriveAssistantConfirmationShortCode, type MasterChatAppsPushInput } from '../masterSessionsBridge.js'
-import { AssistantOperations, recordAssistantAcceptance, type DelegateInput } from '../operations.js'
+import { AssistantError, AssistantOperations, recordAssistantAcceptance, type DelegateInput } from '../operations.js'
 import { disableAssistantOrchestratorSession, isAssistantOrchestratorSession } from '../orchestratorGuard.js'
 import { buildAssistantRoutesIo, buildModelFallbackDelegatePayload } from '../runtime.js'
 import { createAssistantSchedulesPort, type AssistantCronHandle } from '../schedules.js'
@@ -522,7 +522,7 @@ test('Phase 2B HTTP: confirmation resolve, retry/escalate, artifact preview nosn
   const failedItem = inflightFailed.body.items.find((i: { jobId?: string }) => i.jobId === lightJobId)
   assert.equal(failedItem?.state, 'failed')
   assert.equal(failedItem?.canRetry, true)
-  assert.equal(failedItem?.modelUsed, 'tier-light')
+  assert.equal(failedItem?.modelUsed, undefined, 'recommended model is not evidence of actual execution')
   assert.equal(failedItem?.artifacts?.[0]?.path, mdPath)
 
   const escalated = await f.call(`workers/${lightJobId}/retry`, { escalateModel: true })
@@ -1165,10 +1165,14 @@ test('Phase 3B-4/5: preferences persist adaptive/desktop toggles, learning signa
   assert.equal(seenHints[0], metricsLight.body.learning.hintSummary)
 
   // 3. Two escalateModel retries record escalate_retry signal
-  const jobId = afterLight.body.jobId
+  let jobId = afterLight.body.jobId
+  assert.equal((await f.call(`workers/${jobId}/retry`, { escalateModel: true })).status, 409)
   for (let i = 0; i < 2; i++) {
+    f.io.inbox.enqueueCallback({ userId: 'u', originSessionKey: parent, jobId, terminalVersion: 1,
+      notifyPolicy: 'quiet_pill', payload: { error: '超时' } })
     const retried = await f.call(`workers/${jobId}/retry`, { escalateModel: true })
     assert.equal(retried.status, 200)
+    jobId = retried.body.jobId
   }
   const metricsBoth = await f.call('metrics?windowHours=168')
   assert.equal(metricsBoth.body.learning.escalateRetryCount, 2)
@@ -1216,6 +1220,61 @@ test('Phase 3B-4/5: preferences persist adaptive/desktop toggles, learning signa
   )
   assert.equal(forbiddenReset.status, 403)
   assert.equal(forbiddenReset.body.code, 'ASSISTANT_ORCHESTRATOR_REQUIRED')
+})
+
+test('approval is bound to original goal and id; text/card races dispatch at most once', async t => {
+  const f = await fixture(t)
+  const input = { operationId: 'original', goal: '公开发布公告', parentSessionKey: parent }
+  const card = (await f.call('dispatch', input)).body
+  assert.ok(card.confirmationId)
+  const repeated = (await f.call('dispatch', { ...input, operationId: 'later-bucket' })).body
+  assert.equal(repeated.confirmationId, card.confirmationId)
+  assert.equal(repeated.operationId, 'original')
+  assert.equal(f.io.inbox.listPendingConfirmations('u').length, 1)
+  const yes = { ...input, confirmed: true }
+  assert.equal((await f.call('dispatch', { ...yes, operationId: 'later-bucket' })).status, 409)
+  assert.equal((await f.call('dispatch', { ...yes, context: 'changed' })).status, 409)
+  assert.equal(f.delegates.length, 0)
+  const attempts = await Promise.all([f.call('dispatch', yes),
+    f.call(`confirmations/${card.confirmationId}/resolve`, { action: 'confirm' })])
+  assert.deepEqual(attempts.map(r => r.status).sort(), [200, 409])
+  assert.equal(f.delegates.length, 1)
+  assert.equal((await f.call('dispatch', yes)).status, 409)
+})
+
+test('history cursor, direct lookup and original full result survive acknowledgement and enforce ownership', async t => {
+  const f = await fixture(t)
+  const output = '可复核的详细结果'.repeat(200)
+  for (let i = 0; i < 60; i++) f.io.inbox.enqueueCallback({
+    userId: 'u', originSessionKey: parent, jobId: `old-${i}`, terminalVersion: 1,
+    notifyPolicy: 'quiet_pill', payload: { output },
+  })
+  f.io.inbox.enqueueCallback({ userId: 'other', originSessionKey: parent, jobId: 'other-only',
+    terminalVersion: 1, notifyPolicy: 'quiet_pill', payload: { output: 'private' } })
+  f.io.inbox.markAllRead('u')
+  const page = (await f.call('inflight?history=1')).body
+  assert.equal(page.items.length, 50)
+  assert.equal(page.items[0].resultSummary.length, 240)
+  const rest = (await f.call(`inflight?history=1&beforeId=${page.nextBeforeId}`)).body
+  assert.equal(rest.items.length, 10)
+  assert.equal((await f.call('inflight?jobId=old-0')).body.items[0].resultSummary, output)
+  assert.deepEqual((await f.call('inflight?jobId=other-only')).body.items, [])
+})
+
+test('office HTTP surface denies unsupported editions and forwards owner commands through bridge allowlist', async t => {
+  const f = await fixture(t)
+  assert.equal((await f.call('office')).status, 404)
+  const headers = { [DELEGATE_CONTEXT_HEADER]: issueDelegateContextToken({
+    sessionKey: parent, agentId: 'main', depth: 0,
+  }) }
+  assert.equal((await f.call('office', { action: 'pauseAll' }, headers, 'PUT')).status, 403)
+  const calls: unknown[] = []
+  f.io.office = { async handle(uid, body) {
+    calls.push([uid, body])
+    throw new AssistantError(409, 'PROJECT_UNAVAILABLE')
+  } }
+  assert.equal((await f.call('office', { action: 'pauseAll' }, {}, 'PUT')).status, 409)
+  assert.deepEqual(calls, [['u', { action: 'pauseAll' }]])
 })
 
 test('Phase 4A-1: dispatch records routing metrics non-blockingly and GET /api/assistant/metrics returns routing summary without double-counting confirmation approve', async t => {
@@ -1365,17 +1424,21 @@ test('Phase 4A-1: dispatch records routing metrics non-blockingly and GET /api/a
     throw new Error('simulated sqlite busy')
   }
   try {
-    const r4 = await f.call('dispatch', {
-      operationId: 'op-rt-4',
-      goal: '写个小脚本',
-      parentSessionKey: parent,
-      confirmed: true,
-    })
+    // No pending card exists for this operation: a client flag cannot authorize it.
+    const ordinary = { operationId: 'op-rt-4', goal: '写个小脚本', parentSessionKey: parent }
+    const forged = await f.call('dispatch', { ...ordinary, confirmed: true })
+    assert.equal(forged.status, 409)
+    assert.equal(seq, 2)
+    assert.equal(warnings.length, 0)
+    // Exercise a real fresh route with the standard (non-budget) decision while metrics fail.
+    f.io.router = { async route() { return decisions[0] } }
+    const r4 = await f.call('dispatch', ordinary)
     assert.equal(r4.status, 200)
     assert.equal(r4.body.status, 'running')
+    assert.equal(seq, 3)
     assert.equal(warnings.length, 1)
+    assert.match(String(warnings[0]), /simulated sqlite busy/)
   } finally {
     f.io.inbox.recordRoutingMetric = origRecord
   }
 })
-

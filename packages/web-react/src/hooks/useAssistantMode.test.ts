@@ -479,7 +479,15 @@ describe('助理任务的请求生命周期', () => {
           },
         })
       }
-      return Response.json(list)
+      return Response.json({
+        ...list,
+        needsUserCount: 1,
+        items: [
+          ...list.items,
+          { ...list.items[0], id: 'conf-99', confirmationId: 'conf-99', state: 'needs_user' },
+          ...['job-night', 'job-visible'].map((jobId) => ({ ...list.items[1], id: jobId, jobId })),
+        ],
+      })
     })
     vi.stubGlobal('fetch', fetcher)
 
@@ -552,6 +560,107 @@ describe('助理任务的请求生命周期', () => {
       })
     })
     expect(notices).toHaveLength(2)
+  })
+
+  it('推帧须等后发请求；不串任务、不把失败或取消报成完成，静默、撤销、未终态与断网不弹', async () => {
+    vi.useFakeTimers()
+    const auth = createMemoryAuthSession(() => {}, 'token')
+    vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('hidden')
+    const notices: string[] = []
+    vi.stubGlobal('Notification', class {
+      static permission = 'granted'
+      constructor(title: string, options: NotificationOptions) {
+        notices.push(`${title} ${options.body}`)
+      }
+    })
+    const emit = (jobId: string, reason = 'callback') =>
+      emitAssistantInflightPush({ type: 'sys.assistant_inflight', reason, jobId, updatedAt: Date.now() })
+    let finishOld!: (res: Response) => void
+    const terminal = (jobId: string, state: string, title: string) =>
+      ({ ...list.items[1], id: jobId, jobId, state, title })
+    const fresh = {
+      ...list,
+      items: [
+        terminal('other', 'completed', '无关任务'),
+        terminal('job-2', 'completed', '旧结果'),
+        { ...terminal('job-2', 'failed', '日报'), updatedAt: 20_000 },
+        terminal('stop', 'cancelled', '周报'),
+        { ...terminal('quiet', 'completed', '静默任务'), notifyPolicy: 'quiet_pill' },
+        { ...terminal('digest', 'completed', '汇总任务'), notifyPolicy: 'digest' },
+        terminal('live', 'running', '进行中'),
+        { ...terminal('resolved', 'completed', '已处理'), confirmationId: 'resolved' },
+      ],
+    }
+    const fetcher = vi.fn(async (url: string) => url === '/api/assistant/preferences'
+      ? Response.json({ ok: true, preferences: { desktopNotificationsEnabled: true } })
+      : Response.json(fresh))
+    fetcher.mockImplementationOnce(() => new Promise<Response>((resolve) => { finishOld = resolve }))
+    vi.stubGlobal('fetch', fetcher)
+    renderHook(() => useAssistantInflight({ enabled: true, auth }))
+    await act(async () => {
+      emit('job-2')
+      emit('stop')
+      finishOld(Response.json(list))
+    })
+    expect(notices).toEqual([])
+    await act(() => vi.advanceTimersByTimeAsync(2_000))
+    expect(notices).toHaveLength(2)
+    expect(notices[0]).toContain('任务失败')
+    expect(notices[0]).toContain('日报')
+    expect(notices[1]).toContain('「周报」已取消')
+    for (const key of ['quiet', 'digest', 'live', 'missing', 'resolved', 'withdrawn']) {
+      await act(async () => emit(key, ['resolved', 'withdrawn'].includes(key) ? 'confirmation' : 'callback'))
+    }
+    fetcher.mockRejectedValueOnce(new Error('offline'))
+    await act(async () => emit('other'))
+    expect(notices).toHaveLength(2)
+    // 重试收到有效快照才可占用去重键。
+    await act(async () => emit('other'))
+    expect(notices[2]).toContain('「无关任务」已处理完成')
+  })
+
+  it('偏好读取未返回时确认被撤销，不得从上一张快照补发；换号后丢弃旧响应', async () => {
+    const auth = createMemoryAuthSession(() => {}, 'first')
+    vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('hidden')
+    const notices: string[] = []
+    vi.stubGlobal('Notification', class {
+      static permission = 'granted'
+      constructor(title: string) { notices.push(title) }
+    })
+    let finishPrefs!: (res: Response) => void
+    const withConfirm = {
+      ...list,
+      items: [{ ...list.items[0], id: 'confirm', confirmationId: 'confirm', state: 'needs_user' }],
+    }
+    let payload: unknown = withConfirm
+    const fetcher = vi.fn(async (url: string) => url === '/api/assistant/preferences'
+      ? new Promise<Response>((resolve) => { finishPrefs = resolve })
+      : Response.json(payload))
+    vi.stubGlobal('fetch', fetcher)
+    const { rerender } = renderHook(() => useAssistantInflight({ enabled: true, auth }))
+    await act(async () => {})
+    const push = () => emitAssistantInflightPush({
+      type: 'sys.assistant_inflight', reason: 'confirmation', jobId: 'confirm', updatedAt: Date.now(),
+    })
+    await act(async () => push())
+    payload = list
+    await act(async () => push())
+    await act(async () => finishPrefs(Response.json({ ok: true, preferences: { desktopNotificationsEnabled: true } })))
+    expect(notices).toEqual([])
+    payload = withConfirm
+    await act(async () => push())
+    expect(notices).toEqual(['个人助理 · 待你确认'])
+    let late!: (res: Response) => void
+    fetcher.mockImplementationOnce(() => new Promise<Response>((resolve) => { late = resolve }))
+    act(() => {
+      emitAssistantInflightPush({
+        type: 'sys.assistant_inflight', reason: 'callback', jobId: 'job-2', updatedAt: Date.now(),
+      })
+    })
+    auth.commitToken(auth.beginIdentity(), 'second')
+    rerender()
+    await act(async () => late(Response.json(list)))
+    expect(notices).toHaveLength(1)
   })
 
   it('steerWorker 支持执行中插话与 409 自动刷新，confirm_light 触发即刷', async () => {

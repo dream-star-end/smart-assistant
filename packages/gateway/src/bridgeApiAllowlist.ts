@@ -133,6 +133,12 @@ export const BRIDGE_API_ALLOWLIST: readonly BridgeApiAllowRule[] = [
     proxyFromCommercial: true,
   },
   {
+    label: '/api/assistant/office',
+    re: /^\/api\/assistant\/office$/,
+    methods: M('GET', 'PUT'),
+    proxyFromCommercial: true,
+  },
+  {
     label: '/api/assistant/preferences',
     re: /^\/api\/assistant\/preferences$/,
     methods: M('GET', 'PUT'),

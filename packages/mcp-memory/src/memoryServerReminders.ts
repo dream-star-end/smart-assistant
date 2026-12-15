@@ -20,6 +20,18 @@ function gatewayCronBase(s: McpMemorySession): { base: string; headers: Record<s
   }
 }
 
+function broadcastPrompt(message: string): string {
+  return `请直接输出以下提醒内容,不要添加任何额外文字:\n\n⏰ 提醒: ${message}`
+}
+
+async function readReminderJobs(base: string, headers: Record<string, string>): Promise<ReminderJobView[]> {
+  const res = await fetch(base, { headers })
+  if (!res.ok) throw new Error((await res.text()) || `HTTP ${res.status}`)
+  const data = (await res.json()) as { ok?: boolean; jobs?: ReminderJobView[] }
+  if (data?.ok === false || !Array.isArray(data?.jobs)) throw new Error('定时任务列表暂不可用')
+  return data.jobs
+}
+
 export async function handleCreateReminder(s: McpMemorySession, args: {
   schedule: string
   message: string
@@ -43,9 +55,7 @@ export async function handleCreateReminder(s: McpMemorySession, args: {
       body: JSON.stringify({
         schedule: args.schedule,
         // reminder = 到点原样播报;task = message 即任务指令,到点真执行。
-        prompt: isTask
-          ? args.message
-          : `请直接输出以下提醒内容,不要添加任何额外文字:\n\n⏰ 提醒: ${args.message}`,
+        prompt: isTask ? args.message : broadcastPrompt(args.message),
         deliver: args.deliver === 'local' ? 'local' : 'webchat',
         oneshot: args.oneshot !== false,
         // 仅在调用方显式指定时透传 label;缺省时交由网关 POST /api/cron 的
@@ -72,10 +82,7 @@ export async function handleCreateReminder(s: McpMemorySession, args: {
 export async function handleListReminders(s: McpMemorySession) {
   const { base, headers } = gatewayCronBase(s)
   try {
-    const res = await fetch(base, { headers })
-    if (!res.ok) return toolError(`获取定时任务失败: ${await res.text()}`)
-    const data = (await res.json()) as { jobs?: ReminderJobView[] }
-    const jobs = data.jobs ?? []
+    const jobs = await readReminderJobs(base, headers)
     if (jobs.length === 0) return toolOk('当前没有任何定时提醒/任务。可用 create_reminder 创建。')
     // 标题压平 + 系统任务友好名 + 逐行格式契约统一收口到 reminderFormat.ts(纯函数,单测钉死)。
     // 前端 parseReminderListOutput 严格依赖该逐行格式;系统任务 prompt 内嵌换行曾把行式输出
@@ -98,7 +105,6 @@ export async function handleUpdateReminder(s: McpMemorySession, args: {
   const { base, headers } = gatewayCronBase(s)
   const patch: Record<string, unknown> = {}
   if (args.schedule !== undefined) patch.schedule = args.schedule
-  if (args.message !== undefined) patch.prompt = args.message
   if (args.label !== undefined) patch.label = args.label
   if (args.enabled !== undefined) patch.enabled = args.enabled
   if (args.oneshot !== undefined) {
@@ -107,8 +113,17 @@ export async function handleUpdateReminder(s: McpMemorySession, args: {
     if (args.oneshot === false && args.enabled === undefined) patch.enabled = true
   }
   if (args.deliver !== undefined) patch.deliver = args.deliver
-  if (Object.keys(patch).length === 0) return toolError('没有要修改的字段')
   try {
+    if (args.message !== undefined) {
+      // update_reminder has no kind field. Never turn a broadcast into an executable
+      // prompt just because the user changed its text.
+      const current = (await readReminderJobs(base, headers)).find(job => job.id === args.id)
+      if (!current) return toolError(`任务不存在: ${args.id}(用 list_reminders 查 ID)`)
+      if (typeof current.prompt !== 'string') return toolError('无法确认原任务类型，未修改')
+      const broadcast = /^请直接输出以下提醒内容[,，]\s*不要添加任何额外文字[:：]/.test(current.prompt.trim())
+      patch.prompt = broadcast ? broadcastPrompt(args.message) : args.message
+    }
+    if (Object.keys(patch).length === 0) return toolError('没有要修改的字段')
     const res = await fetch(`${base}/${encodeURIComponent(args.id)}`, {
       method: 'PUT',
       headers,

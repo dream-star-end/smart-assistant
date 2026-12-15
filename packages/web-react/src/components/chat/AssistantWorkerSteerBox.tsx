@@ -1,4 +1,4 @@
-import { type KeyboardEvent, useEffect, useRef, useState } from 'react'
+import { type KeyboardEvent, useLayoutEffect, useRef, useState } from 'react'
 import { Button } from '../ui/Button'
 
 export type AssistantWorkerSteerBoxProps = {
@@ -9,7 +9,12 @@ export type AssistantWorkerSteerBoxProps = {
   onClose: () => void
 }
 
-export function AssistantWorkerSteerBox({
+export function AssistantWorkerSteerBox(props: AssistantWorkerSteerBoxProps) {
+  const owner = JSON.stringify([props.itemId, props.jobId, props.parentSessionId])
+  return <WorkerSteerForm key={owner} {...props} />
+}
+
+function WorkerSteerForm({
   itemId,
   jobId,
   parentSessionId,
@@ -19,41 +24,45 @@ export function AssistantWorkerSteerBox({
   const [text, setText] = useState('')
   const [submitting, setSubmitting] = useState(false)
   const [failed, setFailed] = useState(false)
-  const mountedRef = useRef(true)
+  const sending = useRef(false)
   const textareaRef = useRef<HTMLTextAreaElement>(null)
 
-  useEffect(() => {
-    mountedRef.current = true
+  useLayoutEffect(() => {
     textareaRef.current?.focus()
     return () => {
-      mountedRef.current = false
+      sending.current = false
     }
   }, [])
 
   const trimmed = text.trim()
 
   const handleSend = async () => {
-    if (!trimmed || submitting) return
+    if (!trimmed || sending.current) return
+    sending.current = true
     setFailed(false)
     setSubmitting(true)
+    let ok = false
     try {
-      const ok = await onSubmit(jobId, trimmed, parentSessionId)
-      if (!mountedRef.current) return
-      if (ok) {
-        setText('')
-        onClose()
-      } else {
-        setFailed(true)
-      }
-    } finally {
-      if (mountedRef.current) setSubmitting(false)
+      ok = await onSubmit(jobId, trimmed, parentSessionId)
+    } catch {
+      // A transport failure does not prove that the server rejected the request.
+      // Keep the draft and let the user check the refreshed task list first.
+    }
+    if (!sending.current) return
+    sending.current = false
+    setSubmitting(false)
+    if (ok) {
+      setText('')
+      onClose()
+    } else {
+      setFailed(true)
     }
   }
 
   const handleKeyDown = (e: KeyboardEvent<HTMLTextAreaElement>) => {
     if (e.key === 'Escape') {
       e.stopPropagation()
-      if (!submitting) onClose()
+      if (!sending.current) onClose()
       return
     }
     if (e.key === 'Enter' && (e.metaKey || e.ctrlKey) && !e.nativeEvent.isComposing) {
@@ -89,7 +98,7 @@ export function AssistantWorkerSteerBox({
             data-testid={`assistant-steer-error-${itemId}`}
             className="mr-auto text-meta text-danger"
           >
-            未能发送补充要求，请重试
+            未能发送补充要求或确认送达，内容已保留。请先核对后台任务和待确认项。需要确认时，原任务会继续，替换任务受理后才停止原任务。
           </output>
         )}
         <Button

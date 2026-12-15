@@ -102,7 +102,8 @@ function response(operation: Operation, reused: boolean): AssistantDispatchRespo
     ok: true, operationId, jobId, agentId, status, sessionKey, reused,
     ...(routeDecision?.execMode ? { execMode: routeDecision.execMode } : {}),
     routeDecision,
-    message: reused ? '已受理，复用原任务。' : '已交给后台处理。',
+    message: jobId.startsWith('as-') ? '消息已送达目标会话，不代表任务已完成。'
+      : reused ? '已受理，复用原任务。' : '已交给后台处理。',
   }
 }
 

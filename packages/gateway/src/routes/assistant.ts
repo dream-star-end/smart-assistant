@@ -13,8 +13,6 @@ import {
   type AssistantLearningResetResponse,
   type AssistantManagedSessionSummary,
   type AssistantMarkReadResponse,
-  type AssistantNotifyPolicy,
-  type AssistantPreferencesPatch,
   type AssistantPreferencesResponse,
   type AssistantPrimarySessionResponse,
   type AssistantRouteDecision,
@@ -37,6 +35,8 @@ import {
   resolvePendingConfirmation,
 } from '../assistant/confirmations.js'
 import type { DecisionRouter } from '../assistant/decisionRouter.js'
+import { parsePreferencesPatch } from '../assistant/parsePreferences.js'
+import type { AssistantOffice } from '../assistant/office.js'
 import { inflight } from '../assistant/inflight.js'
 import { type PersonalCoordination, scopePersonalCoordination } from '../assistant/sessionCoordination.js'
 import {
@@ -72,6 +72,7 @@ import type { HttpRoute, RouteMatch } from './routeTable.js'
 export type OwnedSession = { sessionId: string; agentId: string }
 type Receipt = Pick<AssistantDispatchResponse, 'jobId' | 'agentId' | 'sessionKey' | 'status'>
 export interface AssistantRoutesIo extends GatewayHttpIo {
+  office?: Pick<AssistantOffice, 'handle'>
   coordination?: PersonalCoordination
   inbox: AssistantCallbackInbox
   operations: AssistantOperations
@@ -106,9 +107,8 @@ export interface AssistantRoutesIo extends GatewayHttpIo {
 }
 
 const primarySessionInFlight = new WeakMap<AssistantRoutesIo, Map<string, Promise<AssistantPrimarySessionResponse>>>()
-const HHMM_RE = /^([01]\d|2[0-3]):[0-5]\d$/
-const VALID_NOTIFY_POLICIES = new Set<AssistantNotifyPolicy>(['immediate', 'quiet_pill', 'digest'])
 const USER_ONLY_ACTIONS = new Set([
+  'office',
   'mode',
   'resolveConfirmation',
   'updatePreferences',
@@ -238,6 +238,7 @@ async function resolvePrimarySession(
 function buildPersistableRequest(input: AssistantDispatchRequest, parentKey: string): AssistantDispatchRequest {
   return {
     goal: input.goal,
+    ...(input.replacesJobId ? { replacesJobId: input.replacesJobId } : {}),
     parentSessionKey: parentKey,
     ...(input.context ? { context: input.context } : {}),
     ...(input.targetAgentId ? { targetAgentId: input.targetAgentId } : {}),
@@ -261,9 +262,8 @@ async function executeAssistantDispatch(
 ): Promise<AssistantDispatchResponse> {
   const operationId = input.operationId ?? randomUUID()
   const persisted = buildPersistableRequest(input, parentKey)
-  if (input.confirmed === true) {
-    io.inbox.markConfirmationConfirmedByOperation(userId, operationId)
-  }
+  // Only the claim path below can authorize a stored decision. A model flag is not consent.
+  if (input.confirmed && !opts.precomputedDecision) throw new AssistantError(409, 'CONFIRMATION_REQUIRED')
   const resp = await io.operations.run(
     userId,
     operationId,
@@ -349,6 +349,11 @@ async function handleRetryWorker(
   const op = io.inbox.byJob(jobId)
   if (!op || !sameAssistantUserId(op.userId, userId)) throw new AssistantError(404, 'JOB_NOT_FOUND')
   if (!op.request) throw new AssistantError(409, 'RETRY_REQUEST_UNAVAILABLE')
+  const terminal = io.inbox.callbackForJob(userId, jobId)?.payload
+  if (terminal?.unknownReceipt) throw new AssistantError(409, 'WORKER_RECEIPT_UNKNOWN')
+  if (op.status !== 'failed' && op.status !== 'cancelled' && !terminal?.error && !terminal?.cancelled) {
+    throw new AssistantError(409, 'WORKER_NOT_RETRYABLE')
+  }
   const parentKey = op.request.parentSessionKey
   const origin = parentKey ? parseOriginWebchatSessionKey(parentKey) : null
   if (!parentKey || !origin) throw new AssistantError(409, 'PARENT_REQUIRED')
@@ -365,13 +370,15 @@ async function handleRetryWorker(
 
   const retryReq: AssistantDispatchRequest = {
     ...op.request,
-    operationId: randomUUID(),
+    replacesJobId: undefined,
+    operationId: `retry-${jobId}`,
     parentSessionKey: parentKey,
-    confirmed: true,
+    confirmed: false,
     ...(escalatedModel ? { model: escalatedModel } : {}),
     ...(escalatedEffort ? { effort: escalatedEffort } : {}),
   }
   const dispatch = await executeAssistantDispatch(io, req, userId, parentKey, retryReq)
+  if (dispatch.reused || dispatch.status === 'needs_user') return dispatch
   const metricJobId = dispatch.jobId || jobId
   io.inbox.recordMetric({ userId, event: 'retries', jobId: metricJobId })
   if (escalateModel) {
@@ -380,70 +387,6 @@ async function handleRetryWorker(
   return dispatch
 }
 
-function parsePreferencesPatch(body: Body): AssistantPreferencesPatch {
-  const patch: Record<string, unknown> = {}
-  if (body.defaultNotifyPolicy !== undefined) {
-    if (
-      typeof body.defaultNotifyPolicy !== 'string' ||
-      !VALID_NOTIFY_POLICIES.has(body.defaultNotifyPolicy as AssistantNotifyPolicy)
-    ) {
-      throw new AssistantError(400, 'INVALID_defaultNotifyPolicy')
-    }
-    patch.defaultNotifyPolicy = body.defaultNotifyPolicy
-  }
-  if (body.quietHoursEnabled !== undefined) {
-    if (typeof body.quietHoursEnabled !== 'boolean') throw new AssistantError(400, 'INVALID_quietHoursEnabled')
-    patch.quietHoursEnabled = body.quietHoursEnabled
-  }
-  if (body.quietHoursStart !== undefined) {
-    if (typeof body.quietHoursStart !== 'string' || !HHMM_RE.test(body.quietHoursStart.trim())) {
-      throw new AssistantError(400, 'INVALID_quietHoursStart')
-    }
-    patch.quietHoursStart = body.quietHoursStart.trim()
-  }
-  if (body.quietHoursEnd !== undefined) {
-    if (typeof body.quietHoursEnd !== 'string' || !HHMM_RE.test(body.quietHoursEnd.trim())) {
-      throw new AssistantError(400, 'INVALID_quietHoursEnd')
-    }
-    patch.quietHoursEnd = body.quietHoursEnd.trim()
-  }
-  if (body.timezoneOffsetMinutes !== undefined) {
-    const tz = body.timezoneOffsetMinutes
-    if (typeof tz !== 'number' || !Number.isInteger(tz) || tz < -720 || tz > 840) {
-      throw new AssistantError(400, 'INVALID_timezoneOffsetMinutes')
-    }
-    patch.timezoneOffsetMinutes = tz
-  }
-  if (body.budgetNoticeEnabled !== undefined) {
-    if (typeof body.budgetNoticeEnabled !== 'boolean') throw new AssistantError(400, 'INVALID_budgetNoticeEnabled')
-    patch.budgetNoticeEnabled = body.budgetNoticeEnabled
-  }
-  if (body.sessionCoordinationEnabled !== undefined) {
-    if (typeof body.sessionCoordinationEnabled !== 'boolean') {
-      throw new AssistantError(400, 'INVALID_sessionCoordinationEnabled')
-    }
-    patch.sessionCoordinationEnabled = body.sessionCoordinationEnabled
-  }
-  if (body.chatAppsSyncEnabled !== undefined) {
-    if (typeof body.chatAppsSyncEnabled !== 'boolean') {
-      throw new AssistantError(400, 'INVALID_chatAppsSyncEnabled')
-    }
-    patch.chatAppsSyncEnabled = body.chatAppsSyncEnabled
-  }
-  if (body.adaptiveRoutingEnabled !== undefined) {
-    if (typeof body.adaptiveRoutingEnabled !== 'boolean') {
-      throw new AssistantError(400, 'INVALID_adaptiveRoutingEnabled')
-    }
-    patch.adaptiveRoutingEnabled = body.adaptiveRoutingEnabled
-  }
-  if (body.desktopNotificationsEnabled !== undefined) {
-    if (typeof body.desktopNotificationsEnabled !== 'boolean') {
-      throw new AssistantError(400, 'INVALID_desktopNotificationsEnabled')
-    }
-    patch.desktopNotificationsEnabled = body.desktopNotificationsEnabled
-  }
-  return patch as AssistantPreferencesPatch
-}
 
 function handleMarkRead(io: AssistantRoutesIo, userId: string, body: Body): AssistantMarkReadResponse {
   const allRaw = body.all
@@ -600,6 +543,10 @@ async function handleSimpleAction(
       ...io.artifactDirs,
     })
   }
+  if (action === 'office') {
+    if (!io.office) throw new AssistantError(404, 'OFFICE_UNAVAILABLE')
+    return io.office.handle(userId, req.method === 'PUT' ? body : undefined)
+  }
   if (action === 'getPreferences') {
     return preferenceResponse(io, userId, io.inbox.getPreferences(userId))
   }
@@ -628,7 +575,7 @@ async function handleSimpleAction(
     } satisfies AssistantLearningResetResponse
   }
   if (action === 'listSchedules') {
-    if (!io.schedules) return { ok: true, items: [] }
+    if (!io.schedules) throw new AssistantError(503, 'SCHEDULES_UNAVAILABLE')
     return io.schedules.list(userId)
   }
   if (action === 'patchSchedule') {
@@ -732,6 +679,18 @@ async function handle(
   if (action === 'dispatch') {
     if (!parent) throw new AssistantError(400, 'PARENT_REQUIRED')
     const input = dispatchInput(body, key(parent))
+    if (input.confirmed) {
+      if (signed) throw new AssistantError(403, 'USER_CONFIRMATION_REQUIRED')
+      const stored = io.inbox.listPendingConfirmations(userId).find(c => c.operationId === input.operationId)
+      if (!stored || stored.parentSessionKey !== key(parent) ||
+          JSON.stringify(stored.request) !== JSON.stringify(buildPersistableRequest(input, key(parent)))) {
+        throw new AssistantError(409, 'CONFIRMATION_MISMATCH')
+      }
+      const resolved = await resolvePendingConfirmation(io, userId, stored.confirmationId,
+        { action: 'confirm' }, (uid, sid) => owned(io, uid, sid),
+        (pk, original, opts) => executeAssistantDispatch(io, req, userId, pk, original, opts))
+      return resolved.dispatch
+    }
     return executeAssistantDispatch(io, req, userId, key(parent), input)
   }
   if (action === 'list') return listManagedSessions(io, userId, url)
@@ -799,6 +758,8 @@ export const ASSISTANT_ROUTES = [
   ),
   route('GET /api/assistant/artifacts', 'listArtifacts', url => url.pathname === '/api/assistant/artifacts'),
   route('GET /api/assistant/artifacts/preview', 'artifactPreview', url => url.pathname === '/api/assistant/artifacts/preview'),
+  route('GET /api/assistant/office', 'office', url => url.pathname === '/api/assistant/office'),
+  route('PUT /api/assistant/office', 'office', url => url.pathname === '/api/assistant/office'),
   route('GET /api/assistant/preferences', 'getPreferences', url => url.pathname === '/api/assistant/preferences'),
   route('PUT /api/assistant/preferences', 'updatePreferences', url => url.pathname === '/api/assistant/preferences'),
   route(

@@ -7,9 +7,11 @@ import {
 } from '@openclaude/protocol/browser'
 import { AlertTriangle, FileText, Sparkles } from 'lucide-react'
 import { type ButtonHTMLAttributes, useState } from 'react'
+import type { AuthSession } from '../../lib/types'
 import { cn } from '../../lib/utils'
 import { looksLikeRawShellNoise } from '../tool/shellSummary'
 import { StatusPill } from '../ui/StatusPill'
+import { FullReport } from './AssistantHistory'
 import { AssistantWorkerSteerBox } from './AssistantWorkerSteerBox'
 
 const labels: Record<AssistantInflightItem['state'], string> = {
@@ -38,6 +40,7 @@ export type AssistantTaskRowCallbacks = {
 }
 
 export type AssistantTaskRowProps = AssistantTaskRowCallbacks & {
+  auth?: AuthSession | null
   item: AssistantInflightItem
   now: number
   unread: boolean
@@ -304,7 +307,7 @@ function TaskRowActions({
 }
 
 export function AssistantTaskRow({
-  item, now, unread, onView, onPreviewArtifact,
+  item, now, unread, onView, onPreviewArtifact, auth,
   cancelWorker, resolveConfirmation, retryWorker, steerWorker, markRead,
 }: AssistantTaskRowProps) {
   const [expanded, setExpanded] = useState(false)
@@ -375,7 +378,7 @@ export function AssistantTaskRow({
               item.state === 'completed' && 'bg-success-soft/70 text-success',
             )}
           >
-            {labels[item.state]}
+            {item.reviewReport && item.state === 'completed' ? '复查回报' : labels[item.state]}
           </span>
         </div>
       </div>
@@ -413,9 +416,15 @@ export function AssistantTaskRow({
               涉及重要操作，请先确认
             </span>
           )}
-          <p className="whitespace-pre-wrap leading-relaxed [overflow-wrap:anywhere]">{inlineDetailText}</p>
+          {auth && item.hasFullResult ? (
+            <FullReport auth={auth} item={item} />
+          ) : (
+            <p className="whitespace-pre-wrap leading-relaxed [overflow-wrap:anywhere]">{inlineDetailText}</p>
+          )}
           {item.state === 'needs_user' ? (
-            <p className="text-caption text-warning">请在当前对话中直接回复确认，无需离开助理模式。</p>
+            <p className="text-caption text-warning">
+              {item.confirmationId ? '请在当前对话的确认卡上选择。' : '请在当前对话中补充所需信息，无需离开助理模式。'}
+            </p>
           ) : isRunningTask(item) ? (
             <p className="text-caption text-muted">任务正在后台推进，完成后会自动同步到当前对话。</p>
           ) : null}
