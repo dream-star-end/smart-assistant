@@ -717,7 +717,7 @@ export async function runTurn(
       } else if (status === 'failed') {
         const errMsg = turn?.error?.message ?? 'codex turn failed'
         const codexErrorInfo = turn?.error?.codexErrorInfo
-        const errorClass = this.classifyErrorClass(errMsg)
+        const errorClass = this.classifyErrorClass(errMsg, codexErrorInfo)
         log.error('codex app-server turn failed status', {
           sessionKey: this.opts.sessionKey,
           errMsg,

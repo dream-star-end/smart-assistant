@@ -8,6 +8,8 @@ import { describe, it } from 'node:test'
 import { supportsAutomaticTurnRecovery } from '@openclaude/protocol'
 import {
   classifiedMessageForCode,
+  classifyCodexErrorInfo,
+  classifyCodexTurnError,
   classifyDelegateOutputError,
   classifyRunError,
 } from '../errorClassify.js'
@@ -594,5 +596,84 @@ describe('classifyRunError', () => {
     assert.equal(cls.code, 'model_capacity')
     assert.match(cls.message, /模型繁忙/)
     assert.equal(supportsAutomaticTurnRecovery(cls.code), true)
+  })
+
+  it('OCV5-1347: Codex unsupported/modelNotFound errors map deterministically to model_not_available', () => {
+    const prodMsg =
+      "The 'gpt-6.3-astra-400k' model is not supported when using Codex with a ChatGPT account."
+    const variants = [
+      prodMsg,
+      JSON.stringify({ subtype: 'error_during_execution', result: prodMsg }),
+      'The "gpt-6.3-astra-400k" model is not supported when using Codex with a ChatGPT account.',
+      JSON.stringify({
+        subtype: 'error_during_execution',
+        result: 'The "gpt-6.3-astra-400k" model is not supported when using Codex with a ChatGPT account.',
+      }),
+      "The model 'gpt-6.3-astra-400k' is not supported for this account.",
+      'This model is not supported when using Codex.',
+      'API Error: 400 {"error":{"message":"The model does not exist","type":"invalid_request_error","code":"model_not_found"}}',
+      '{"errMsg":"upstream error","codexErrorInfo":"modelNotFound"}',
+      JSON.stringify({
+        subtype: 'error_during_execution',
+        result: '{"errMsg":"model unsupported","codexErrorInfo":"modelNotFound"}',
+      }),
+      '{"errMsg":"opaque","codexErrorInfo":{"modelNotFound":{"model":"gpt-6.3-astra-400k"}}}',
+      '{"errMsg":"opaque","codexErrorInfo":{"type":"modelNotFound"}}',
+    ]
+    for (const raw of variants) {
+      const cls = classifyRunError(raw)
+      assert.equal(cls.code, 'model_not_available', raw)
+      assert.equal(cls.message, classifiedMessageForCode('model_not_available'), raw)
+      assert.equal(supportsAutomaticTurnRecovery(cls.code), false, raw)
+      assert.equal(_tapeErrorCodeForGenericFailure(raw), 'model_not_available', raw)
+      const frame = _buildEngineErrorFrame(
+        { sessionKey: 'sk', channel: 'webchat', peer: { id: 'u3', kind: 'dm' } },
+        { kind: 'error', error: raw },
+      )
+      assert.equal(frame.code, 'model_not_available', raw)
+    }
+  })
+
+  it('OCV5-1347: classifyCodexErrorInfo & classifyCodexTurnError handle structured modelNotFound regardless of errMsg', () => {
+    for (const info of [
+      'modelNotFound',
+      'model_not_found',
+      'MODEL_NOT_FOUND',
+      'modelnotfound',
+      { modelNotFound: { model: 'gpt-6.3-astra-400k' } },
+      { modelNotFound: null },
+      { type: 'modelNotFound' },
+      { kind: 'model_not_found' },
+      { code: 'modelNotFound' },
+    ]) {
+      assert.equal(classifyCodexErrorInfo(info), 'model_not_available')
+      assert.equal(classifyCodexTurnError('当前账号不支持该模型', info), 'model_not_available')
+      assert.equal(classifyCodexTurnError('API Error: 503 Service Unavailable', info), 'model_not_available')
+      assert.equal(classifyCodexTurnError(undefined, info), 'model_not_available')
+    }
+  })
+
+  it('OCV5-1347: negative regressions keep capacity, generic 503, other codexErrorInfo, and non-model unsupported text unchanged', () => {
+    assert.equal(
+      classifyRunError('Selected model is at capacity. Please try a different model.').code,
+      'model_capacity',
+    )
+    assert.equal(
+      classifyRunError("The 'gpt-6.3-astra-400k' model is not supported right now because it is at capacity.").code,
+      'model_capacity',
+    )
+    assert.equal(
+      classifyRunError('Permission prompts are not supported in headless webchat sessions').code,
+      'unknown',
+    )
+    for (const info of ['other', { httpConnectionFailed: { httpStatusCode: 503 } }, { modelNotFound: false }, null, undefined]) {
+      assert.equal(classifyCodexErrorInfo(info), undefined)
+    }
+    assert.equal(classifyCodexTurnError('API Error: 503 Service Unavailable', 'other'), 'upstream_failed')
+    assert.equal(
+      classifyCodexTurnError('Selected model is at capacity. Please try a different model.', 'other'),
+      'model_capacity',
+    )
+    assert.equal(classifyCodexTurnError('some weird failure', 'other'), undefined)
   })
 })

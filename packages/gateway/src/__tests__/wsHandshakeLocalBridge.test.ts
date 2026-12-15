@@ -3,6 +3,8 @@ import { EventEmitter } from 'node:events'
 import type { IncomingMessage } from 'node:http'
 import { describe, test } from 'node:test'
 import {
+  CODEX_CONTEXT_TIER_CAPABILITY,
+  CODEX_SPEED_TIERS_CAPABILITY,
   TURN_CANCEL_IF_QUEUED_PATH,
   TURN_DISPATCH_STATE_PATH,
   TURN_REJECT_IF_ABSENT_PATH,
@@ -87,6 +89,9 @@ describe('wsHandshake local-bridge attestation (OCV5-1274)', () => {
       assert.equal(frame.type, CONTAINER_ATTEST_FRAME_TYPE)
       assert.equal(typeof frame.connectionChallenge, 'string')
       assert.ok((frame.connectionChallenge as string).length > 0)
+      assert.ok(Array.isArray(frame.capabilities), 'container_attest should include capabilities array')
+      assert.ok((frame.capabilities as unknown[]).includes(CODEX_SPEED_TIERS_CAPABILITY))
+      assert.ok((frame.capabilities as unknown[]).includes(CODEX_CONTEXT_TIER_CAPABILITY))
     } finally {
       if (prevToken === undefined) delete process.env[LOCAL_BRIDGE_TOKEN_ENV]
       else process.env[LOCAL_BRIDGE_TOKEN_ENV] = prevToken

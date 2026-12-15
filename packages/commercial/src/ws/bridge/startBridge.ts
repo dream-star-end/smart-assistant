@@ -94,6 +94,7 @@ function createConnectionCtx(
     containerChallenge: null, attestState: authorityOn ? "pending" : "ok",
     containerHasDurableDispatch: false, containerHasSystemHelp: false,
     containerHasCodexSpeedTiers: false, speedTierAttestSeen: false,
+    containerHasCodexContextTiers: false, codexContextTierAttestSeen: false,
     recoveryExecutor: null, cronOriginExecutor: null, unregisterExecutors: null,
     attestQueuedBytes: 0, lastHelloPeerIds: null,
     autoRebindFetchDone: false, autoRebindFlushInFlight: false,

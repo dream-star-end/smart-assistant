@@ -1,10 +1,15 @@
 import { WebSocket } from "ws";
 import {
+  CODEX_CONTEXT_TIER_CAPABILITY,
+  CODEX_ENGINE_MODELS,
   CODEX_SPEED_TIERS_CAPABILITY,
+  codexModelRequiresRuntimeContextTierCapability,
+  codexTransportModelId,
   DURABLE_TURN_DISPATCH_CAPABILITY,
   INFERENCE_SERVICE_TIERS,
   isCc5TestModel,
   isCollaborationMode,
+  isDisplayableServerMessage,
   MODEL_AUTHORITY_CAPABILITY,
   normalizeCollabMode,
   PLATFORM_REASONING_EFFORTS,
@@ -170,6 +175,34 @@ function registerAttestedExecutors(ctx: BridgeConnectionCtx): void {
   }
 }
 
+export function formatOutdatedCodexContextTierMessage(args: {
+  modelId: string; upstreamModelId?: string | null; modelDisplayName?: string | null; baseDisplayName?: string | null;
+}): string {
+  const clean = (raw: string | null | undefined, fb: string) =>
+    ((typeof raw === "string" ? raw : "").replace(/[\r\n]+/g, " ").trim() || fb).slice(0, 64);
+  const labelOf = (id: string, fallbackDisplay?: string | null) =>
+    clean(CODEX_ENGINE_MODELS.find((m) => m.id === id)?.displayName ?? fallbackDisplay, id);
+  const modelLabel = labelOf(args.modelId, args.modelDisplayName);
+  const up = typeof args.upstreamModelId === "string" ? args.upstreamModelId.trim() : "";
+  const baseId = up && up !== args.modelId ? up : codexTransportModelId(args.modelId);
+  const baseLabel = baseId && baseId !== args.modelId ? labelOf(baseId, args.baseDisplayName) : null;
+  const switchHint = baseLabel && baseLabel !== modelLabel ? `请先切换至 ${baseLabel}` : "请先切换其他模型";
+  const msg = `当前运行环境尚未升级，暂不支持 ${modelLabel}；${switchHint}，或等其他运行中的会话结束自动升级后再试。`;
+  return isDisplayableServerMessage(msg)
+    ? msg
+    : "当前运行环境尚未升级，暂不支持该上下文档位模型；请先切换其他模型，或等其他运行中的会话结束自动升级后再试。";
+}
+
+function isCodexContextTierUnsupportedOnContainer(
+  ctx: Pick<BridgeConnectionCtx, "endpoint" | "containerHasCodexContextTiers">,
+  exec: Pick<ResolvedTurnExecution, "engine" | "placement" | "canonicalModel" | "upstreamModelId">,
+): boolean {
+  return (
+    exec.engine === "codex" && exec.placement !== "remote_pool" && !ctx.endpoint?.desktop &&
+    !ctx.containerHasCodexContextTiers && codexModelRequiresRuntimeContextTierCapability(exec.canonicalModel, exec.upstreamModelId)
+  );
+}
+
 export function onContainerAttest(
   ctx: BridgeConnectionCtx,
   frame: Record<string, unknown>,
@@ -179,6 +212,10 @@ export function onContainerAttest(
     if (!ctx.speedTierAttestSeen) {
       ctx.speedTierAttestSeen = true;
       ctx.containerHasCodexSpeedTiers = caps.includes(CODEX_SPEED_TIERS_CAPABILITY);
+    }
+    if (!ctx.codexContextTierAttestSeen) {
+      ctx.codexContextTierAttestSeen = true;
+      ctx.containerHasCodexContextTiers = caps.includes(CODEX_CONTEXT_TIER_CAPABILITY);
     }
     return;
   }
@@ -201,6 +238,8 @@ export function onContainerAttest(
   ctx.containerHasDurableDispatch = caps.includes(DURABLE_TURN_DISPATCH_CAPABILITY);
   ctx.containerHasSystemHelp = caps.includes(SYSTEM_HELP_CAPABILITY);
   ctx.containerHasCodexSpeedTiers = caps.includes(CODEX_SPEED_TIERS_CAPABILITY);
+  ctx.codexContextTierAttestSeen = true;
+  ctx.containerHasCodexContextTiers = caps.includes(CODEX_CONTEXT_TIER_CAPABILITY);
   ctx.attestState = "ok";
   registerAttestedExecutors(ctx);
   if (ctx.attestTimer !== null) {
@@ -455,7 +494,13 @@ export async function sealAuthorityFieldsOrReject(
     prepareLocalFallbackTransport: isDesktop ? undefined : args.prepareLocalFallbackTransport,
     onLocalFallbackCommitted: isDesktop ? undefined : args.onLocalFallbackCommitted,
     resolveLocalExec: ctx.authorityDeps
-      ? (canonicalModel) => resolveTurnExecution(ctx.authorityDeps!.catalog, canonicalModel)
+      ? async (canonicalModel) => {
+          const localExec = attachUpstreamModelId(
+            await resolveTurnExecution(ctx.authorityDeps!.catalog, canonicalModel),
+            ctx.authorityDeps!.catalog,
+          );
+          return isCodexContextTierUnsupportedOnContainer(ctx, localExec) ? null : localExec;
+        }
       : undefined,
     isModelAllowed: ctx.modelCheckerHandle
       ? (canonicalModel) => ctx.modelCheckerHandle!.isAllowed(canonicalModel)
@@ -517,6 +562,17 @@ function deriveModelNotAvailableReason(catDiag: {
   return "model_not_available";
 }
 
+function attachUpstreamModelId(
+  exec: ResolvedTurnExecution,
+  catalog: NonNullable<BridgeConnectionCtx["authorityDeps"]>["catalog"],
+  preloadedSnapshot?: ModelCatalogSnapshot | null,
+): ResolvedTurnExecution {
+  if (exec.upstreamModelId !== undefined) return exec;
+  const snap = preloadedSnapshot ?? (typeof catalog.peek === "function" ? catalog.peek() : null);
+  const upstreamModelId = snap?.resolve(exec.canonicalModel)?.upstreamModelId ?? null;
+  return upstreamModelId !== null ? { ...exec, upstreamModelId } : exec;
+}
+
 async function resolveModelThroughPool(
   ctx: BridgeConnectionCtx,
   rawModel: string,
@@ -528,8 +584,10 @@ async function resolveModelThroughPool(
   const deps = ctx.shared.deps;
   const sessionKey = turn?.sessionKey ?? null;
   let modelToResolve = rawModel;
+  let preloadedSnapshot: ModelCatalogSnapshot | null = null;
   if (deps.resolveLogicalModelPoolTarget) {
     const snap = await authorityDeps.catalog.assertFresh();
+    preloadedSnapshot = snap;
     if (ctx.modelCheckerHandle !== null && ctx.modelCheckerHandle.epoch() < snap.securityEpoch) {
       await ctx.modelCheckerHandle.reloadAtLeast(snap.securityEpoch);
     }
@@ -576,7 +634,8 @@ async function resolveModelThroughPool(
     }
     modelToResolve = poolRes.canonicalModelId;
   }
-  return await resolveTurnExecution(authorityDeps.catalog, modelToResolve);
+  const exec = await resolveTurnExecution(authorityDeps.catalog, modelToResolve);
+  return attachUpstreamModelId(exec, authorityDeps.catalog, preloadedSnapshot);
 }
 
 async function verifyGrantsAtEpoch(
@@ -701,6 +760,22 @@ export const resolveAuthorityExecOrReject = async (
     return reject("MODEL_CONFIG_CHANGED_RETRY_TURN", "model configuration changed, please resend");
   }
   if (!(await verifyGrantsAtEpoch(ctx, exec, args.log, reject))) return null;
+  if (isCodexContextTierUnsupportedOnContainer(ctx, exec)) {
+    const snap = typeof ctx.authorityDeps.catalog.peek === "function" ? ctx.authorityDeps.catalog.peek() : null;
+    const up = exec.upstreamModelId && exec.upstreamModelId !== exec.canonicalModel ? exec.upstreamModelId : null;
+    const message = formatOutdatedCodexContextTierMessage({
+      modelId: exec.canonicalModel, upstreamModelId: exec.upstreamModelId,
+      modelDisplayName: exec.pricing.display_name,
+      baseDisplayName: up ? (snap?.billingPricingFor(up)?.display_name ?? null) : null,
+    });
+    (args.log ?? ctx.bridgeLog)?.warn("user-chat-bridge: container missing codex context-tier capability", {
+      model: exec.canonicalModel, upstreamModelId: exec.upstreamModelId ?? null,
+      requiredCapability: CODEX_CONTEXT_TIER_CAPABILITY, containerId: ctx.containerId ?? null,
+      runtimeRelease: ctx.endpoint?.runtimeRelease ?? null, userId: ctx.uid.toString(),
+      requestId: args.turn?.clientMessageId ?? null, sessionKey: args.turn?.sessionKey ?? null,
+    });
+    return reject("CONTAINER_OUTDATED", message);
+  }
   const roleProjectedWindow = projectContextWindowForRole(
     exec.canonicalModel,
     exec.descriptor.contextWindow,
