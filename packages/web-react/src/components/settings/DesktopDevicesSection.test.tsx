@@ -256,10 +256,11 @@ describe("DesktopDevicesSection", () => {
     const onEnvChange = (e: Event) => envEvents.push(e as CustomEvent);
     window.addEventListener(EXECUTION_ENV_CHANGED_EVENT, onEnvChange);
     try {
-      expect(screen.getByRole("radio", { name: "本机桌面（仅远程服务池模型）" })).toBeChecked();
-      fireEvent.click(screen.getByRole("radio", { name: "云端容器（全部模型）" }));
-      await waitFor(() => expect(setModeSpy).toHaveBeenCalledWith(auth, "cloud"));
-      expect(await screen.findByRole("status")).toHaveTextContent("已切换至云端容器模式");
+      fireEvent.click(screen.getByRole("button", { name: "暂停此电脑" }));
+      expect(setModeSpy).not.toHaveBeenCalled();
+      fireEvent.click(await screen.findByRole("button", { name: "确认暂停" }));
+      await waitFor(() => expect(setModeSpy).toHaveBeenCalledWith(auth, "cloud", "dev-win-1"));
+      expect(await screen.findByText(/已暂停执行/)).toBeInTheDocument();
       expect(envEvents).toHaveLength(1);
       expect(envEvents[0]?.detail).toMatchObject({ mode: "cloud", previousMode: "desktop" });
     } finally {
@@ -283,6 +284,7 @@ describe("DesktopDevicesSection", () => {
     render(<DesktopDevicesSection auth={auth} />);
     const second = within(await screen.findByTestId("desktop-device-dev-2"));
     fireEvent.click(second.getByText("暂停此电脑"));
+    fireEvent.click(await screen.findByRole("button", { name: "确认暂停" }));
     expect(await second.findByText("启用此电脑")).toBeInTheDocument();
     expect(setMode).toHaveBeenCalledTimes(1);
     expect(setMode).toHaveBeenCalledWith(auth, "cloud", "dev-2");
@@ -323,12 +325,46 @@ describe("DesktopDevicesSection", () => {
     vi.spyOn(api, "getDesktopDevices").mockResolvedValue({
       ...ACTIVE_DEVICES,
       kill_switch: true,
+      devices: [{ ...ACTIVE_DEVICES.devices[0]!, routing_mode: "cloud" }],
       active_routing_mode: "cloud",
     });
 
     render(<DesktopDevicesSection auth={auth} />);
 
     expect(await screen.findByTestId("desktop-killswitch-alert")).toBeInTheDocument();
-    expect(screen.getByRole("radio", { name: "本机桌面（仅远程服务池模型）" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "启用此电脑" })).toBeDisabled();
+  });
+
+  test("添加电脑展示授权步骤，同名设备按 ID 重命名且不切换运行环境", async () => {
+    vi.spyOn(api, "getDesktopReleaseLatest").mockResolvedValue(CONFIGURED_RELEASE);
+    const first = ACTIVE_DEVICES.devices[0]!;
+    const second = { ...first, id: "dev-mac-2", platform: "darwin", online: false };
+    vi.spyOn(api, "getDesktopDevices")
+      .mockResolvedValueOnce({ ...ACTIVE_DEVICES, devices: [first, second] })
+      .mockResolvedValue({ ...ACTIVE_DEVICES, devices: [first, { ...second, public_name: "客厅电脑" }] });
+    const rename = vi.spyOn(api, "renameDesktopDevice")
+      .mockResolvedValue({ device_id: second.id, public_name: "客厅电脑" });
+    const mode = vi.spyOn(api, "setDesktopRoutingMode");
+    render(<DesktopDevicesSection auth={auth} />);
+    fireEvent.click(await screen.findByRole("button", { name: "添加电脑" }));
+    expect(screen.getByText(/登录同一账号/)).toBeInTheDocument();
+    expect(screen.getByText("2 台已绑定 · 1 台可用")).toBeInTheDocument();
+    const target = within(screen.getByTestId("desktop-device-dev-mac-2"));
+    fireEvent.click(target.getByText("重命名"));
+    fireEvent.change(await screen.findByRole("textbox"), { target: { value: " 客厅电脑 " } });
+    fireEvent.click(screen.getByRole("button", { name: "保存名称" }));
+    expect(await target.findByText("客厅电脑")).toBeInTheDocument();
+    expect(rename).toHaveBeenCalledWith(auth, second.id, "客厅电脑");
+    expect(mode).not.toHaveBeenCalled();
+  });
+
+  test("刷新失败不展示过期的可操作列表，也不显示为零台", async () => {
+    vi.spyOn(api, "getDesktopReleaseLatest").mockResolvedValue(CONFIGURED_RELEASE);
+    vi.spyOn(api, "getDesktopDevices").mockResolvedValueOnce(ACTIVE_DEVICES).mockRejectedValue(new Error("offline"));
+    render(<DesktopDevicesSection auth={auth} />);
+    fireEvent.click(await screen.findByRole("button", { name: "刷新" }));
+    expect(await screen.findByText(/无法更新设备状态/)).toBeInTheDocument();
+    expect(screen.queryByText("解绑设备")).toBeNull();
+    expect(screen.queryByTestId("desktop-devices-empty")).toBeNull();
   });
 });

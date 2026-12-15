@@ -173,7 +173,7 @@ details.card { background: transparent; border: 0; padding: 4px; }
 
   <section id="device-limit-card" class="card card-warn" hidden>
     <h2>已达到设备绑定上限</h2>
-    <p id="device-limit-message" class="status-line">当前账号已绑定设备数达到上限。请在网页端「设置 → 关于」中解绑旧设备，再连接这台电脑。</p>
+    <p id="device-limit-message" class="status-line">当前账号已绑定设备数达到上限。请在网页端「设置 → 设备管理」中选择不再使用的电脑解绑，再连接这台电脑。</p>
   </section>
 
   <section id="approval" class="card card-warn" hidden>

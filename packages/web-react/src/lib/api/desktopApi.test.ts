@@ -54,6 +54,21 @@ describe("desktopApi", () => {
     );
   });
 
+  test("renameDesktopDevice sends only the selected UUID and public name with authentication", async () => {
+    const body = { device_id: "9b118bd2-97d0-4988-91c8-fd725e387d02", public_name: "书房的电脑" };
+    const fetchMock = vi.fn(async () => ok(body));
+    vi.stubGlobal("fetch", fetchMock);
+    const auth = createMemoryAuthSession(() => {}, "tok-rename");
+    expect(await api.renameDesktopDevice(auth, body.device_id, body.public_name)).toEqual(body);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(fetchMock).toHaveBeenCalledWith("/api/desktop/rename", expect.objectContaining({
+      method: "POST",
+      credentials: "include",
+      headers: expect.objectContaining({ Authorization: "Bearer tok-rename" }),
+      body: JSON.stringify(body),
+    }));
+  });
+
   test("revokeDesktopDevice sends device_id when provided and empty object otherwise", async () => {
     const fetchMock = vi.fn(async () => ok({ revoked: true, device_id: "dev-1" }));
     vi.stubGlobal("fetch", fetchMock as unknown as typeof fetch);

@@ -131,10 +131,12 @@ test('parseOpenClaudeDeepLink routes semantic chat, settings, and new deep links
     action: 'open',
     targetUrl: `${PINNED_APP_ORIGIN}/?panel=settings`,
   })
-  assert.deepEqual(parseOpenClaudeDeepLink('openclaude://settings?section=desktop_devices'), {
-    action: 'open',
-    targetUrl: `${PINNED_APP_ORIGIN}/?panel=settings&section=about`,
-  })
+  for (const alias of ['devices', 'desktop_devices', 'desktop']) {
+    assert.deepEqual(parseOpenClaudeDeepLink('openclaude://settings?section=' + alias), {
+      action: 'open',
+      targetUrl: PINNED_APP_ORIGIN + '/?panel=settings&section=devices',
+    })
+  }
   assert.deepEqual(parseOpenClaudeDeepLink('openclaude://settings?section=about'), {
     action: 'open',
     targetUrl: `${PINNED_APP_ORIGIN}/?panel=settings&section=about`,

@@ -78,11 +78,12 @@ export function ExecutionChoices({ close }: { close: () => void }) {
               <span className="min-w-0 flex-1">
                 <span className="block truncate font-medium">{d.public_name.trim() || d.platform}</span>
                 <span className="block text-caption text-muted">
+                  {devices.length > 1 && <span className="block">{d.platform === "macos" ? "macOS" : d.platform === "windows" ? "Windows" : d.platform} · {d.id.slice(0, 8)}</span>}
                   {available ? "本机工作区 · 仅限远程模型" : "请在桌面端检查本机工作区"}
                 </span>
               </span>
               <Badge tone={available ? "success" : "warning"} size="sm">
-                {available ? "在线" : loadFailed ? "待确认" : !d.online ? "离线" : "未启用"}
+                {available ? "在线" : loadFailed ? "待确认" : d.routing_mode === "cloud" ? "已暂停" : !d.online ? "离线" : "未启用"}
               </Badge>
               {selected && <Check size={15} aria-hidden className="shrink-0 text-accent" />}
             </button>

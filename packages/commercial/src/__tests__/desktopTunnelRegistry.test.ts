@@ -17,6 +17,21 @@ describe("DesktopTunnelRegistry", () => {
     assert.equal(reg.size(), 1);
   });
 
+  test("late close cannot evict a replacement connection or another desktop", async () => {
+    const registry = createMemoryDesktopTunnelRegistry();
+    const first = { close() {} };
+    const second = { close() {} };
+    const meta = { deviceId: "first", uid: 1, expiresAt: new Date(Date.now() + 60_000), generation: 2 };
+    await registry.attach(10, first, meta);
+    await registry.attach(20, { close() {} }, { ...meta, deviceId: "other" });
+    await registry.attach(10, second, meta);
+    assert.equal(registry.drop(10, "ws_close", undefined, first), false);
+    assert.equal(registry.get(10)?.deviceId, "first");
+    assert.equal(registry.drop(10, "ws_close", undefined, second), true);
+    assert.equal(registry.get(20)?.deviceId, "other");
+    registry.dropAll();
+  });
+
   test("expiry timer drops the slot", async () => {
     const reg = createMemoryDesktopTunnelRegistry();
     let closed = 0;

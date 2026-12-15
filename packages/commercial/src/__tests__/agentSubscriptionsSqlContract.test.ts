@@ -50,6 +50,9 @@ describe("OCV5-136 migration & SQL contract for openAgentSubscription", () => {
       /CREATE UNIQUE INDEX CONCURRENTLY uniq_ac_user_channel_kind_active[\s\S]*ON agent_containers \(user_id, runtime_channel, runtime_kind\)[\s\S]*WHERE state = 'active'/i,
     );
 
+    const fleet = readMigration("20261215070000_desktop_fleet_expand.sql");
+    assert.match(fleet, /UNIQUE INDEX CONCURRENTLY IF NOT EXISTS uniq_ac_docker_channel_active[\s\S]+WHERE state = 'active' AND runtime_kind = 'docker'/i);
+
     const m0266 = readMigration("0266_drop_user_channel_active.sql");
     assert.match(m0266, /DROP INDEX CONCURRENTLY IF EXISTS uniq_ac_user_channel_active/i);
   });
@@ -63,7 +66,7 @@ describe("OCV5-136 migration & SQL contract for openAgentSubscription", () => {
     );
     assert.match(
       src,
-      /ON CONFLICT\s*\(\s*user_id,\s*runtime_channel,\s*runtime_kind\s*\)\s*WHERE\s+state\s*=\s*'active'\s*DO UPDATE[\s\S]*WHERE\s+agent_containers\.subscription_id\s+IS\s+NOT\s+NULL/i,
+      /ON CONFLICT\s*\(\s*user_id,\s*runtime_channel,\s*runtime_kind\s*\)\s*WHERE\s+state\s*=\s*'active'\s+AND\s+runtime_kind\s*=\s*'docker'\s*DO UPDATE[\s\S]*WHERE\s+agent_containers\.subscription_id\s+IS\s+NOT\s+NULL/i,
     );
   });
 
@@ -133,7 +136,7 @@ describe("OCV5-136 migration & SQL contract for openAgentSubscription", () => {
     assert.ok(upsert, "expected INSERT INTO agent_containers query");
     assert.match(
       upsert.sql,
-      /ON CONFLICT\s*\(\s*user_id,\s*runtime_channel,\s*runtime_kind\s*\)\s*WHERE\s+state\s*=\s*'active'\s*DO UPDATE[\s\S]*WHERE\s+agent_containers\.subscription_id\s+IS\s+NOT\s+NULL/i,
+      /ON CONFLICT\s*\(\s*user_id,\s*runtime_channel,\s*runtime_kind\s*\)\s*WHERE\s+state\s*=\s*'active'\s+AND\s+runtime_kind\s*=\s*'docker'\s*DO UPDATE[\s\S]*WHERE\s+agent_containers\.subscription_id\s+IS\s+NOT\s+NULL/i,
     );
     assert.match(upsert.sql, /\bstate\b[\s\S]*\bruntime_channel\b[\s\S]*\bruntime_kind\b[\s\S]*\bsecret_hash\b/i);
     assert.ok(Array.isArray(upsert.params), "expected query parameters");

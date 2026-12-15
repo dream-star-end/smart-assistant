@@ -116,6 +116,20 @@ describe("会话运行环境", () => {
     expect(manage).toHaveBeenCalledOnce();
   });
 
+  it("同名设备按平台和短 ID 区分，切换后记住精确目标", async () => {
+    const first = PAIRED_DESKTOP_DEVICES.devices[0]!;
+    vi.mocked(api.getDesktopDevices).mockResolvedValue({ ...PAIRED_DESKTOP_DEVICES,
+      devices: [first, { ...first, id: "76543210-second", platform: "macos" }] });
+    render(<SessionComposer />);
+    fireEvent.click(trigger());
+    fireEvent.click(await screen.findByText("macOS · 76543210"));
+    await waitFor(() => expect(screen.queryByTestId("execution-env-popover")).toBeNull());
+    fireEvent.click(trigger());
+    const choices = await screen.findAllByTestId("execution-env-option-desktop");
+    expect(choices[0]).toHaveAttribute("aria-checked", "false");
+    expect(choices[1]).toHaveAttribute("aria-checked", "true");
+  });
+
   it("只有桌面壳可以打开本机工作区", async () => {
     Object.defineProperty(navigator, "userAgent", { value: "ClarvyDesktop/0.5.3", configurable: true });
     vi.mocked(api.getDesktopDevices).mockResolvedValue({ ...PAIRED_DESKTOP_DEVICES, devices: [] });

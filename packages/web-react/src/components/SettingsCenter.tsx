@@ -10,6 +10,7 @@ import {
   CornerDownRight,
   Info,
   Keyboard,
+  MonitorSmartphone,
   Lock,
   MessageSquare,
   Plug,
@@ -127,6 +128,16 @@ const SECTIONS: SectionDef[] = [
     mobileIconClass: "bg-warning-soft text-warning",
   },
   {
+    id: "devices",
+    label: "设备管理",
+    heading: "设备管理",
+    icon: <MonitorSmartphone size={16} strokeWidth={1.7} />,
+    keywords: ["桌面", "电脑", "配对", "本机", "绑定", "解绑", "重命名", "执行环境", "离线", "desktop", "devices", "Windows", "macOS", "下载"],
+    group: "account",
+    mobileGroup: "common",
+    mobileIconClass: "bg-info-soft text-info",
+  },
+  {
     id: "preferences",
     label: "通用",
     heading: "通用",
@@ -237,19 +248,8 @@ const SECTIONS: SectionDef[] = [
       "公众号",
       "微信",
       "二维码",
-      "桌面",
-      "桌面端",
-      "Windows",
-      "下载",
-      "客户端",
-      "本地模式",
-      "设备",
-      "解绑",
       "about",
       "wechat",
-      "desktop",
-      "windows",
-      "download",
     ],
     group: "other",
     mobileGroup: "support",
@@ -371,14 +371,6 @@ const SETTINGS_SUBSECTIONS: readonly SubSectionDef[] = [
     sectionLabel: "用量与计费",
     keywords: ["按模型", "模型用量", "模型消耗"],
     usageView: "by-model",
-  },
-  {
-    id: "sub-about-desktop",
-    section: "about",
-    anchorId: "settings-about-desktop",
-    label: "桌面客户端与设备管理",
-    sectionLabel: "关于",
-    keywords: ["桌面", "桌面端", "Windows", "下载", "客户端", "本地模式", "云端模式", "设备", "解绑", "desktop"],
   },
 ];
 
@@ -1452,10 +1444,17 @@ function SettingsPanel({
     );
   }
 
+  if (section === "devices") {
+    return (
+      <div className="min-w-0 max-w-3xl px-4 py-4 md:px-7 md:py-5">
+        <DesktopDevicesSection auth={auth} />
+      </div>
+    );
+  }
+
   if (section === "about") {
     return (
       <AboutSection
-        auth={auth}
         changelogVersion={changelogVersion}
         onOpenChangelog={onOpenChangelog}
       />
@@ -1583,11 +1582,9 @@ function UpdateCheckRow({ clientBuild }: { clientBuild: string }) {
 }
 
 function AboutSection({
-  auth,
   changelogVersion,
   onOpenChangelog,
 }: {
-  auth: AuthSession;
   changelogVersion?: string | null;
   onOpenChangelog?: () => void;
 }) {
@@ -1674,7 +1671,6 @@ function AboutSection({
 
       {build && <UpdateCheckRow clientBuild={build} />}
 
-      <DesktopDevicesSection auth={auth} />
 
       <WechatAboutCard info={BRAND.wechatMp} />
 

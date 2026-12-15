@@ -138,9 +138,8 @@ function parseChatDeepLink(url, { openOrigin, registry }) {
 }
 
 const SETTINGS_SECTION_ALIASES = Object.freeze({
-  desktop_devices: 'about',
-  desktop: 'about',
-  devices: 'about',
+  desktop_devices: 'devices',
+  desktop: 'devices',
 })
 
 function parseSettingsDeepLink(url, { openOrigin, registry }) {
