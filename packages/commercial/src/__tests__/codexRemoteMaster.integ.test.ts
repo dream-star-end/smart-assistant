@@ -148,6 +148,7 @@ const expectedSuffix = [
         '20261213112500_personal_chat_apps',
         // Desktop fleet rollout (Expand / Contract); exact expectedSuffix is sorted below.
         '20261215070000_desktop_fleet_expand',
+        '20261215095530_desktop_fleet_contract',
 
         '20261213193000_desktop_routing_mode',
         '20261214183001_desktop_platform_expand',

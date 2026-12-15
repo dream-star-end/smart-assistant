@@ -163,22 +163,34 @@ describe("desktop resolver production composition", () => {
          VALUES ($1, $2, $3, $4, 'Mac', $5, $6, NOW()+interval '1 day', 'desktop')`,
         [deviceId, uid, desktopId, randomBytes(32), randomBytes(32), randomUUID()],
       );
-      // Current schema must not be "worked around" by claiming a different
-      // runtime channel, platform or user for the second computer.
-      await assert.rejects(query(
+      // Same account, channel and platform namespace: never masquerade as Docker.
+      const another = await query<{ id: string }>(
         `INSERT INTO agent_containers(user_id, secret_hash, state, port, image, runtime_channel, runtime_kind, last_ws_activity)
-         VALUES ($1,$2,'active',18789,'desktop-gateway',$3,'desktop',NOW())`,
+         VALUES ($1,$2,'active',18789,'desktop-gateway',$3,'desktop',NOW()) RETURNING id::text`,
         [uid, randomBytes(32), getRuntimeChannel()],
-      ), { code: "23505", constraint: "uniq_ac_user_channel_kind_active" });
-      await assert.rejects(query(
+      );
+      const otherId = randomUUID();
+      const otherContainer = Number(another.rows[0]!.id);
+      await query(
         `INSERT INTO desktop_devices(user_id, container_id, credential_hash, public_name, tls_client_fp,
-          cert_serial, cert_expires_at) VALUES ($1,$2,$3,'second',$4,$5,NOW()+interval '1 day')`,
-        [uid, desktopId, randomBytes(32), randomBytes(32), randomUUID()],
-      ), { code: "23505", constraint: "desktop_devices_one_live_per_user" });
+          cert_serial, cert_expires_at, id, routing_mode)
+          VALUES ($1,$2,$3,'second',$4,$5,NOW()+interval '1 day',$6,'desktop')`,
+        [uid, otherContainer, randomBytes(32), randomBytes(32), randomUUID(), otherId],
+      );
+      await getDesktopTunnelRegistry().attach(otherContainer, { close() {} }, {
+        uid, deviceId: otherId, expiresAt: new Date(Date.now() + 60_000), generation: 0,
+      });
+      const [one, two] = await Promise.all([pinned(), pinned(otherId)]);
+      assert.equal(one.containerId, desktopId);
+      assert.equal(two.containerId, otherContainer);
+      await assert.rejects(resolver(BigInt(uid), "desktop"), /desktop_offline/);
       await assert.rejects(pinned(randomUUID()), /desktop_offline/);
       assert.equal((await pinned()).desktop?.deviceId, deviceId);
       await query("UPDATE desktop_devices SET routing_mode='cloud' WHERE id=$1", [deviceId]);
       await assert.rejects(pinned(), /desktop_offline/);
+      assert.equal((await pinned(otherId)).containerId, otherContainer);
+      await assert.rejects(resolver(BigInt(uid), "desktop"), /desktop_offline/);
+      getDesktopTunnelRegistry().drop(otherContainer);
       assert.equal(dockerCalls, 0);
 
       const dispatchId = randomUUID();
