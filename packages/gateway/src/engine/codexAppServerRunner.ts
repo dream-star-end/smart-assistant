@@ -34,12 +34,15 @@ import {
   normalizeServiceTierForModel,
 } from '@openclaude/protocol'
 import { type OpenClaudeConfig } from '@openclaude/storage'
-import { type CodexLaunchOverrides, shouldOmitPlatformMcp } from '../codexLaunchOverrides.js'
+import { AstraTurnRecall } from './astraTurnRecall.js'
+import { isRegisteredAssistantOrchestrator } from './assistantOrchestratorHook.js'
+import { type CodexLaunchOverrides, personalAstraOutputArgs, shouldOmitPlatformMcp } from '../codexLaunchOverrides.js'
 import type { RepoSnapshot } from '../sessionRepoWorkspace.js'
 import {
   _sanitizeThreadId,
   buildCodexEnv,
   buildCodexLongContextArgs,
+  isPersonalAstra,
   buildCodexModelCatalogArgs,
   type CodexProviderConfigOverride,
 } from './codexShared.js'
@@ -296,6 +299,7 @@ export function assertPromptQueueRunnerAdmission(
 }
 
 export interface CodexConfigChangeSet {
+  localShell?: boolean
   effortChanged: boolean
   modelChanged: boolean
   toolsetsChanged: boolean
@@ -326,6 +330,10 @@ export function codexProcessConfigRequiresRestart(changes: CodexConfigChangeSet)
     return true
   }
   if (changes.modelChanged) {
+    // A different prompt profile must not inherit the old launch envelope.
+    if (changes.localShell !== false && !sameStringArray(
+      personalAstraOutputArgs(changes.prevModel), personalAstraOutputArgs(changes.nextModel),
+    )) return true
     if (
       !sameStringArray(
         buildCodexModelCatalogArgs(changes.prevModel),
@@ -636,9 +644,22 @@ export class CodexAppServerRunner extends EventEmitter {
     return 'unchanged'
   }
 
-  /** Returns true only when config changes alter spawn-time Codex argv or RESEARCH prompt slot. */
+  private recall?: AstraTurnRecall
+
+  private hasLocalTools(): boolean {
+    return !!this.opts.config && !this.opts.remote && !this.opts.hermeticNoTools &&
+      !shouldOmitPlatformMcp(this.opts.agentId, this.opts.sessionKey) &&
+      !isRegisteredAssistantOrchestrator(this.opts.sessionKey)
+  }
+
+  bindTurnRecall(query: string, allowed: boolean, readIndex: () => Promise<string | null>) {
+    if (!isPersonalAstra(this.model) || !this.hasLocalTools()) return
+    this.recall ??= new AstraTurnRecall()
+    return this.recall.bind(query, allowed, readIndex)
+  }
+
   needsRestartForConfigChange(changes: CodexConfigChangeSet): boolean {
-    return codexProcessConfigRequiresRestart(changes)
+    return codexProcessConfigRequiresRestart({ ...changes, localShell: !this.advisorReadOnly && this.hasLocalTools() })
   }
 
   setModel(model: string | undefined): void {
@@ -1330,6 +1351,10 @@ export class CodexAppServerRunner extends EventEmitter {
     prompt: string,
     serviceTier: ServiceTier | null = this._serviceTier,
   ): Record<string, unknown> {
+    const catalog = this.cachedOverrides?.recallCatalog
+    if (catalog && this.recall && !this.advisorReadOnly && isPersonalAstra(this.model) && this.hasLocalTools()) {
+      prompt = this.recall.append(prompt, catalog)
+    }
     return buildTurnStartParamsImpl.call(this as unknown as CodexTurnExecutionHost, prompt, serviceTier)
   }
 

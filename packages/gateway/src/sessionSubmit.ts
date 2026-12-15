@@ -96,6 +96,7 @@ import { isCommercialManagedRuntime } from './v3MasterSink.js'
 import { persistServerAuthoredTurnOutcome } from './sessionTurnOutcome.js'
 import { RuntimeRecycleDrainingError } from './session/sessionUtils.js'
 import { startMemoryTurnPolicyLease } from './memoryTurnPolicyLease.js'
+import { readTurnRecallIndex } from './engine/astraTurnRecall.js'
 import { contextAuthorities, type ContextTurnHandle } from './contextAuthority.js'
 import { finalizeEfficiencyTurn, prepareEfficiencyTurnNote } from './agentEfficiencyGuard.js'
 import { isRemoteV4ResumeId, parseRemoteV4ResumeId } from './remotePool/resumeId.js'
@@ -631,6 +632,7 @@ export async function submit(
   let memoryTurnPolicy: MemoryTurnPolicyDecision | undefined
   let memoryTurnPolicyLease: { stop: () => Promise<void> } | undefined
   let contextTurn: ContextTurnHandle | undefined
+  let turnRecall: Promise<(() => void) | undefined> | undefined
   let replayLifecycleStarted = false
   let unhandledTurnError: unknown | undefined
   let closeIdleWait: (() => void) | undefined
@@ -734,10 +736,18 @@ export async function submit(
     if (efficiencyNotePromise) {
       contextPrepDeps.prepareEfficiencyTurnNote = () => efficiencyNotePromise
     }
+    // Overlap optional local recall with normal payload preparation. The
+    // submit lock owns this scope, including overflow retries and aborts.
+    if (!skipEfficiencyNote && !consumingModelSwitch && !session._turnInternalCompact && !session._turnReadOnly) {
+      turnRecall = session.runner.bindTurnRecall?.(
+        turnUserText, memoryTurnPolicy.allowed, () => readTurnRecallIndex(session.sessionKey, turnUserText),
+      )
+    }
     const prep = await prepareSubmitRunnerPayload({ session, userTextOrBlocks, opts, consumingModelSwitch, transition, deps: contextPrepDeps, onHistoryGuard: (g) => { historyGuard = g } })
     const assistantTail = skipEfficiencyNote || consumingModelSwitch
       ? undefined
       : await readAssistantTail(this, session, turnUserText, memoryTurnPolicy.allowed)
+    if (turnRecall) await turnRecall
     if (assistantTail?.acknowledge) beginCheckpointTurnOutcome(session)
     pendingCheckpoint = prep.pendingCheckpoint
     assertSessionCurrent()
@@ -768,6 +778,7 @@ export async function submit(
       await handleTurnIdleTimeoutError({ err, session, traceId, logicalTurnAbort, logicalTurnRun, onEvent, trackPersistence: (p) => this._trackPersistence(p) })
     } else { historyGuard?.restoreIfNotStarted(logicalTurnRun); unhandledTurnError = err; throw err }
   } finally {
+    if (turnRecall) (await turnRecall)?.()
     const cleanupDeps = buildCleanupDeps(this)
     await runSubmitPreBarrierCleanup({ session, closeIdleWait, closeHelpLogical, consumingModelSwitch, transition, checkpointAcked, pendingCheckpoint, deps: cleanupDeps })
     contextTurn?.end()

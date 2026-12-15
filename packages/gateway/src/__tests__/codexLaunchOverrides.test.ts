@@ -1,5 +1,5 @@
 import * as assert from 'node:assert/strict'
-import { existsSync, mkdtempSync, rmSync } from 'node:fs'
+import { readFileSync, writeFileSync, statSync, existsSync, mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, it } from 'node:test'
@@ -223,6 +223,150 @@ describe('buildCodexLaunchOverrides', () => {
     } catch {
       /* ignore */
     }
+  })
+
+  it('keeps the personal Astra prefix independent of the session directory and defers only retrievable references', async () => {
+    const { buildCodexLaunchOverrides } = await import('../codexLaunchOverrides.js')
+    const ctx = { agentId: 'main', sessionDir: dir, gatewayPort: 18789, gatewayToken: 'private-token',
+      model: 'gpt-6.3-astra', localShell: true, provider: 'codex-native' }
+    await withEnv({ OC_SELFHOST_ENGINE_LOCAL_TURNS: '1' }, async () => {
+      const a = await buildCodexLaunchOverrides(ctx)
+      const b = await buildCodexLaunchOverrides({ ...ctx, sessionDir: dir + '-other' })
+      assert.match(a.instructionsContent, /oc:session-context/)
+      assert.match(a.instructionsContent, /skill_search/)
+      assert.match(a.instructionsContent, /oc-memory core-search/)
+      assert.match(a.instructionsContent, /OC_COLLABORATORS_FILE/)
+      assert.doesNotMatch(a.instructionsContent, /## 当前索引|## 委派可用型号/)
+      assert.equal(a.instructionsContent, b.instructionsContent)
+      assert.equal(a.collaborationIndex?.file, join(dir, 'collaborators.md'))
+      assert.ok(a.argvOverrides.includes('tool_output_token_limit=8000'))
+      assert.ok(a.collaborationIndex?.content)
+      assert.ok(!a.collaborationIndex.content.includes('private-token'))
+      for (const override of [{ assistantOrchestrator: true }, { localShell: false }, { readOnly: true }, { model: 'gpt-6.2-sol' }]) {
+        const other = await buildCodexLaunchOverrides({ ...ctx, ...override })
+        assert.equal(other.collaborationIndex, undefined)
+        assert.ok(!other.argvOverrides.some(arg => arg.includes('tool_output_token_limit')))
+        assert.doesNotMatch(other.instructionsContent, /OC_COLLABORATORS_FILE/)
+      }
+    })
+    const standard = await withEnv({ OC_SELFHOST_ENGINE_LOCAL_TURNS: '0' }, () => buildCodexLaunchOverrides(ctx))
+    assert.equal(standard.collaborationIndex, undefined)
+    assert.doesNotMatch(standard.instructionsContent, /OC_COLLABORATORS_FILE/)
+  })
+
+  it('keeps bound project rules and routes project skills to recall, not to the prefix', async () => {
+    const { buildCodexLaunchOverrides } = await import('../codexLaunchOverrides.js')
+    const projectId = '11111111-1111-4111-8111-111111111111'
+    const frozenProjectContext = {
+      bound: true as const, boardProjectId: projectId, contextVersion: 7, assetsRevision: 0,
+      assets: [], workspaceSpec: null, workspaceCwd: null, cwdSource: null,
+      instructions: 'project-rule-proof', projectMdSha256: 'project-hash',
+      skills: [{ name: 'project-proof', description: 'only-for-this-project', files: [], treeSha256: '', skillMd: '' }],
+      skillManifestSha256: 'skill-hash', officialMemory: [], officialMemoryIndex: '- ledger-proof',
+      officialMemoryManifestSha256: 'manifest',
+    }
+    const ctx = { agentId: 'main', sessionDir: dir, gatewayPort: 18789, gatewayToken: 'private-token',
+      model: 'gpt-6.3-astra', localShell: true, provider: 'codex-native', projectId, frozenProjectContext }
+    await withEnv({ OC_SELFHOST_ENGINE_LOCAL_TURNS: '1', OC_PROJECT_CONTEXT:'1' }, async () => {
+      const out = await buildCodexLaunchOverrides(ctx)
+      assert.match(out.instructionsContent,/project-rule-proof/)
+      assert.match(out.instructionsContent,/ledger-proof/)
+      assert.doesNotMatch(out.instructionsContent,/only-for-this-project|## 当前索引|# Skills \(/)
+      assert.ok(out.recallCatalog?.skills.some(s=>s.name==='project-proof' && s.description==='only-for-this-project'))
+    })
+  })
+
+  it('freezes real SOUL drift across spawns and reports the changed slot without rekeying', async () => {
+    const { buildCodexLaunchOverrides } = await import('../codexLaunchOverrides.js')
+    const { readFrozenPrompt } = await import('../promptFreeze.js')
+    const { _peekPendingContextEvalEventsForTests } = await import('../v3ToolFailureReporter.js')
+    const persona = join(dir, 'SOUL.md')
+    const ctx = {
+      agentId: 'freeze-drift', sessionKey: 'agent:freeze-drift:webchat:dm:soul',
+      sessionDir: dir, openclaudeHome: dir, persona, localShell: true,
+      model: 'gpt-6.3-astra', provider: 'codex-native', gatewayPort: 18789, gatewayToken: 'test-token',
+    }
+    const record = () => readFrozenPrompt(dir, ctx.sessionKey)!.record
+    await withEnv({ OC_SELFHOST_ENGINE_LOCAL_TURNS: '1', OC_PROMPT_FREEZE: 'enforce' }, async () => {
+      writeFileSync(persona, 'persona-version-A')
+      const first = await buildCodexLaunchOverrides(ctx)
+      const initial = record()
+      assert.match(first.instructionsContent, /persona-version-A/)
+      writeFileSync(persona, 'persona-version-B')
+      const next = await buildCodexLaunchOverrides({ ...ctx, sessionDir: join(dir, 'respawn') })
+      assert.equal(next.instructionsContent, first.instructionsContent)
+      assert.equal(record().builtAt, initial.builtAt)
+      assert.equal(record().inputsKey, initial.inputsKey)
+      const event = _peekPendingContextEvalEventsForTests().filter(e =>
+        e.sessionKey === ctx.sessionKey && e.eventKind === 'prompt_context_decision').at(-1)
+      assert.equal(event?.decision, 'prompt_freeze_reuse')
+      assert.ok(event?.changedSlots?.includes('SOUL'))
+      const changed = await buildCodexLaunchOverrides({ ...ctx, effortLevel: 'high' })
+      assert.notEqual(record().inputsKey, initial.inputsKey)
+      assert.match(changed.instructionsContent, /persona-version-B/)
+    })
+  })
+
+  it('reuses a disk freeze across spawn directories, invalidates effort, privacy and project config', async () => {
+    const { buildCodexLaunchOverrides } = await import('../codexLaunchOverrides.js')
+    const { readFrozenPrompt, promptFreezePath } = await import('../promptFreeze.js')
+    const ctx = { agentId: 'main', sessionDir: dir, gatewayPort: 18789, gatewayToken: 'private-token',
+      sessionKey: 'agent:main:webchat:dm:freeze-test', sessionId: 'freeze-test', openclaudeHome: dir,
+      model: 'gpt-6.3-astra', localShell: true, provider: 'codex-native', effortLevel: 'high' }
+    const record = () => readFrozenPrompt(dir,ctx.sessionKey)!.record
+    await withEnv({ OC_SELFHOST_ENGINE_LOCAL_TURNS: '1', OC_PROMPT_FREEZE: 'enforce' }, async () => {
+      const first = await buildCodexLaunchOverrides(ctx)
+      const a = record()
+      assert.ok(first.instructionsContent.endsWith(a.content))
+      assert.doesNotMatch(a.content,/private-token|## 当前索引/)
+      const again = await buildCodexLaunchOverrides({...ctx,sessionDir:dir+'-new'})
+      assert.equal(first.instructionsContent,again.instructionsContent)
+      assert.equal(record().builtAt,a.builtAt)
+      const { _peekPendingContextEvalEventsForTests } = await import('../v3ToolFailureReporter.js')
+      const event = _peekPendingContextEvalEventsForTests().find(e => e.sessionKey === ctx.sessionKey &&
+        e.eventKind === 'prompt_context_decision' && e.decision === 'prompt_freeze_reuse')
+      assert.equal(event?.staticPrefixSha256,a.contentSha256)
+      assert.equal(event?.totalBytes,Buffer.byteLength(a.content))
+      for (const patch of [{effortLevel:'medium'}, {projectId:'22222222-2222-4222-8222-222222222222'},
+        {promptPolicy:{schemaVersion:1 as const,profile:{nickname:'alias-test',sessionId:'freeze-test'}}}]) {
+        await buildCodexLaunchOverrides({...ctx,...patch})
+        assert.notEqual(record().inputsKey,a.inputsKey)
+        await buildCodexLaunchOverrides(ctx)
+        assert.equal(record().inputsKey,a.inputsKey)
+        assert.doesNotMatch(record().content,/alias-test/)
+      }
+      await withEnv({OC_PROMPT_FREEZE:'off'},async()=>{
+        await buildCodexLaunchOverrides({...ctx,sessionKey:'off'})
+        assert.ok(!existsSync(promptFreezePath(dir,'off')))
+      })
+    })
+  })
+
+  it('writes a private directory and appends only to the current native input on an eligible runner', async () => {
+    const { CodexAppServerRunner, codexProcessConfigRequiresRestart } = await import('../engine/codexAppServerRunner.js')
+    const change = { prevModel:'gpt-6.2-sol', nextModel:'gpt-6.3-astra', modelChanged:true, effortChanged:false,
+      toolsetsChanged:false, prevEffort:undefined, nextEffort:undefined }
+    await withEnv({OC_SELFHOST_ENGINE_LOCAL_TURNS:'1',OC_PROMPT_FREEZE:'off'},async()=>{
+      assert.ok(codexProcessConfigRequiresRestart(change))
+      assert.ok(!codexProcessConfigRequiresRestart({...change,localShell:false}))
+      const runner = new CodexAppServerRunner({agentId:'main',sessionKey:'agent:main:webchat:dm:test',
+        cwd:dir,model:'gpt-6.3-astra',config:{gateway:{port:18789,accessToken:'private-token'},auth:{}} as any})
+      const native = runner as any
+      try {
+        const release = await runner.bindTurnRecall('云端审计',true,async()=>'- [云端审计](memory/a.md) — 说明')
+        const out = await native.ensureLaunchOverrides(null)
+        assert.equal(statSync(out.collaborationIndex.file).mode & 0o777,0o600)
+        assert.equal(readFileSync(out.collaborationIndex.file,'utf8'),out.collaborationIndex.content)
+        const payload = () => native.buildTurnStartParams('user').input[0].text
+        assert.match(payload(),/^user\n\n<turn-context-recall>[\s\S]*memory\/a.md/)
+        assert.doesNotMatch(out.instructionsContent,/turn-context-recall/)
+        release?.()
+        assert.equal(payload(),'user')
+      } finally {
+        await runner.shutdown()
+      }
+    })
+    await withEnv({OC_SELFHOST_ENGINE_LOCAL_TURNS:'0'},()=>assert.equal(codexProcessConfigRequiresRestart(change),false))
   })
 
   it('argvOverrides starts with model_instructions_file pointing into sessionDir', async () => {
