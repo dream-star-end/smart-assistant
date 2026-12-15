@@ -53,6 +53,22 @@ describe('Plan step (OCV5-591 A2-1a)', () => {
     assert.equal(plan.narration?.voiceId, 'male-qn-jingying')
   })
 
+  it('keeps the script when an optional emotion hint becomes stage directions', () => {
+    const read = (emotion: unknown, voiceId = good.narration.voiceId) =>
+      parsePlan(JSON.stringify({ ...good, narration: { ...good.narration, emotion, voiceId } }), input)
+    const note = '温和知性，自然好奇，问句后稍作停顿，随后以平稳清晰的纪录片口吻连续讲述'
+    const plan = read(note)
+    assert.deepEqual(plan.shots, good.shots)
+    assert.deepEqual(plan.narration, { ...good.narration, emotion: '温和知性' })
+    const second = '沉静温和的科普纪录片语气，开头自然设问，随后清晰讲解，句间适当停顿'
+    assert.equal(read(second).narration?.emotion, '沉静温和的科普纪录片语气')
+    assert.equal(read('平'.repeat(16)).narration?.emotion, '平'.repeat(16))
+    assert.equal(read('平'.repeat(17)).narration?.emotion, undefined)
+    assert.throws(() => read({ style: note }), /schema/)
+    assert.throws(() => read(note, 'not-listed'), /schema/)
+    assert.match(buildPlanPrompt(input), /emotion[^\n]*≤16 字/)
+  })
+
   it('rejects durations outside ±30% of the target, unknown voices and stray fields', () => {
     const tooShort = { ...good, shots: good.shots.slice(0, 2) }
     assert.throws(

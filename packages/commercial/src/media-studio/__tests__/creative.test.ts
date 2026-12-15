@@ -7,6 +7,7 @@ import { join } from 'node:path'
 import { test } from 'node:test'
 import { buildComposeJob } from '../orchestrator/composeJob.js'
 import { creativeJob, creativeRequest, parseTranscript } from '../orchestrator/creativeContract.js'
+import { creativeInputs } from '../orchestrator/creativeStudio.js'
 import {
   GCLI_DRIVER,
   audioOutput,
@@ -53,6 +54,33 @@ function plan(jobs: unknown[], context: InterpretContext = ctx) {
     context,
   )
 }
+test('director: selected timing is factual, shot-scoped and independent of operation permissions', async () => {
+  const clip = randomUUID()
+  const other = randomUUID()
+  const rows = [
+    { id: sourceId, mime: 'audio/wav', observed_ms: 134750, label: '音频' },
+    { id: clip, mime: 'video/mp4', observed_ms: 8100, label: '视频', job: 'flow' },
+    { id: other, mime: 'audio/wav', observed_ms: 9000, label: '其他', shot: randomUUID() },
+  ]
+  const creative = await creativeInputs(
+    { query: async () => ({ rows }) } as unknown as Parameters<typeof creativeInputs>[0],
+    { capabilities: () => ({ audioOnly: true, pooled: true }) } as unknown as Parameters<typeof creativeInputs>[1],
+    randomUUID(), '2506', shotId,
+  )
+  const prompt = (refs: unknown) => buildInterpretPrompt({
+    ...ctx, creative,
+    annotation: { ...ctx.annotation, text: '多长？\n画布引用（仅作为参考数据）：' + JSON.stringify(refs) },
+  }, false)
+  const selected = prompt([{ kind: 'audio', sourceId, durationMs: 999 }])
+  assert.match(selected, /第1项 134\.75 秒/)
+  assert.doesNotMatch(selected, /8\.1 秒|0\.999 秒/)
+  assert.match(prompt([{ kind: 'video', sourceId: clip }]), /第1项 8\.1 秒/)
+  assert.doesNotMatch(prompt([{ kind: 'audio', sourceId: other }]), /画布引用时长/)
+  assert.doesNotMatch(prompt([{ kind: 'video', sourceId }]), /画布引用时长/)
+  assert.doesNotMatch(prompt([null, { sourceId: '__proto__' }]), /画布引用时长/)
+  assert.equal(plan([{ kind: 'captions', sourceId }], { ...ctx, creative }).op, null)
+  assert.equal(plan([{ kind: 'upscale', sourceId: clip, scale: '4k' }], { ...ctx, creative }).op, null)
+})
 test('director: selected shot is bound, named sources are grounded and high confidence never auto-spends', () => {
   const result = plan([rain, dialogue, song])
   assert.ok(result.op === 'create_media')

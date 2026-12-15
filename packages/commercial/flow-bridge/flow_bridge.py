@@ -263,23 +263,32 @@ class Assignment:
         req = dict(job=params, program=program, maxBytes=cap)
         # Binary sources follow the bounded JSON header. No nonce, token, user-selected
         # paths, executable, agent id or URL cross this boundary.
-        data = json.dumps(req).encode() + b"\n" + b"".join(s.read_bytes() for s in sources)
         cmd = ["/usr/bin/docker", "exec", "-i", "--user", "1000", "oc-v5-u3",
                "/usr/bin/python3", "-I", "-B", "-c", runner]
         self.guard()
-        with tempfile.TemporaryFile() as out, subprocess.Popen(
-            cmd, stdin=subprocess.PIPE, stdout=out, stderr=subprocess.DEVNULL,
-        ) as p:
+        # Repeated communicate(None, timeout=...) does not keep a partially
+        # written stdin pipe registered on Linux. Feed one anonymous file to
+        # one process, so cancellation ticks cannot strand a large frame.
+        with tempfile.TemporaryFile() as out, tempfile.TemporaryFile() as body, contextlib.ExitStack() as stack:
+            body.write(json.dumps(req).encode() + b"\n")
+            for src in sources:
+                with src.open("rb") as f:
+                    shutil.copyfileobj(f, body)
+            body.seek(0)
+            self.guard()
+            p = stack.enter_context(subprocess.Popen(
+                cmd, stdin=body, stdout=out, stderr=subprocess.DEVNULL,
+            ))
             try:
                 while True:
                     self.guard()
                     if out.tell() > cap + 4096:
                         raise ValueError()
                     try:
-                        p.communicate(data, timeout=0.5)
+                        p.wait(timeout=0.5)
                         break
                     except subprocess.TimeoutExpired:
-                        data = None  # communicate resumes the original write; never launch again
+                        continue
             finally:
                 if p.poll() is None:
                     p.kill()

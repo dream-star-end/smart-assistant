@@ -27,6 +27,15 @@ export interface PlanInput {
 
 const text = (max: number) => z.string().trim().min(1).max(max)
 
+// A direction can turn into a whole performance note. Keep a complete
+// short label or omit the optional hint; never truncate dialogue.
+const EMOTION_MAX = 16
+const emotionHint = z.preprocess((value) => {
+  if (typeof value !== 'string' || value.trim().length <= EMOTION_MAX) return value
+  const label = value.trim().split(/[，,。；;！!？?\n]/, 1)[0]?.trim()
+  return label && label.length <= EMOTION_MAX ? label : undefined
+}, text(EMOTION_MAX).optional())
+
 export function planSchema(input: Pick<PlanInput, 'targetSec' | 'voices'>) {
   const voiceIds = new Set(input.voices.map((v) => v.voiceId))
   const lo = input.targetSec * 0.7
@@ -65,7 +74,7 @@ export function planSchema(input: Pick<PlanInput, 'targetSec' | 'voices'>) {
           voiceId: z
             .string()
             .refine((id) => voiceIds.has(id), 'voiceId must be one of the listed system voices'),
-          emotion: text(16).optional(),
+          emotion: emotionHint.optional(),
           speed: z.number().min(0.8).max(1.2).optional(),
         })
         .strict()
@@ -103,7 +112,7 @@ export const PLAN_SYSTEM = [
   'JSON 字段：title（≤40 字）；shots（1–40 个，每个 {title ≤12 字, framing 景别 ≤12 字, action 画面动作 ≤120 字, durationSec 2–10, dialogue 旁白或台词 ≤200 字 可省略}），',
   '所有镜头时长之和要接近 targetSec（±30% 内）；bible（≤6 个，{kind: character|scene|style, name, descriptor 固定外观描述 ≤600 字}），',
   '每个镜头都会原样带上 bible 描述，所以 descriptor 要写清颜色、材质、光线等可复现的细节；',
-  'narration（{voiceId 必须从 voices 里选, emotion 可省略, speed 0.8–1.2 可省略}，没有旁白时为 null）；music（{mood ≤60 字} 或 null）。',
+  `narration（{voiceId 必须从 voices 里选, emotion 仅填简短情绪词（如“平静”，≤${EMOTION_MAX} 字，可省略），不要写表演说明, speed 0.8–1.2 可省略}，没有旁白时为 null）；music（{mood ≤60 字} 或 null）。`,
   'title 用简洁片名，不要复制需求或生成参数。旁白按每秒不超过四个汉字来写，留出停顿。开启 autoFinish 时，除非用户要求无音乐或静音，请给出适合的纯音乐 mood，否则 music 为 null。',
   '音乐短片用镜头长短、动作落点与色彩变化形成节奏层次，按开场、发展、高潮与收束安排。没有音源或节拍数据，不要编造歌词或声称精准卡点。',
   'available 里为 false 的能力不要依赖（例如 voice 为 false 时 narration 必须为 null，dialogue 都省略）。',
