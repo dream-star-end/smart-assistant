@@ -5,11 +5,12 @@
  */
 
 import assert from 'node:assert/strict'
-import { createServer } from 'node:http'
+import { createServer, request } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { describe, test } from 'node:test'
 
 import { hashSecret, type ContainerIdentityRepo } from '../auth/containerIdentity.js'
+import { selfhostResponseDrain } from '../egress/responseDrain.js'
 import {
   CODEX_OFFICIAL_UPSTREAM_BASE_URL,
   CODEX_RELAY_PREFIX,
@@ -964,6 +965,95 @@ describe('relayErrorShape (OCV5-365)', () => {
     assert.deepEqual(relayErrorShape('nope'), {})
     assert.deepEqual(relayErrorShape(Object.assign(new Error('x'), { code: 'has spaces and a message' })), { errorName: 'Error' })
   })
+})
+
+describe('selfhost Codex response drain', () => {
+  for (const boundary of ['before headers', 'after first byte', 'normal finish'] as const) {
+    test(boundary, { timeout: 12000 }, async t => {
+      const drain = selfhostResponseDrain({ status: 'ok', flavor: 'selfhost' }, { mode: 'sd_activation', slot: 'B' })!
+      const events: Array<Record<string, unknown>> = []
+      const logger = (await import('../logging/logger.js')).createLogger({
+        out: line => events.push(JSON.parse(line) as Record<string, unknown>),
+      })
+      let started!: () => void, allowHeaders!: () => void, closed!: () => void, first!: () => void
+      const dispatched = new Promise<void>(resolve => { started = resolve })
+      const headers = new Promise<void>(resolve => { allowHeaders = resolve })
+      const disconnected = new Promise<void>(resolve => { closed = resolve })
+      const firstByte = new Promise<void>(resolve => { first = resolve })
+      let receivedAll!: () => void
+      const clientEnd = new Promise<void>(resolve => { receivedAll = resolve })
+      let stream!: ReadableStreamDefaultController<Uint8Array>
+      let cancellations = 0, calls = 0, completed = 0
+      const upstream = new ReadableStream<Uint8Array>({
+        start(controller) { stream = controller },
+        cancel() { cancellations++ },
+      })
+      const handler = makeCodexRelayHandler({
+        identityRepo: makeRepo(), db: makeDb(), upstreamBaseUrl: 'https://example.invalid/v1',
+        logger, settleOnClientClose: true,
+        resolveDispatcher: async accountId => ({ accountId, proxyId: 4n, dispatcher: DISPATCHER }),
+        fetchImpl: (async (_input, init) => {
+          calls++
+          await drainBody(init?.body)
+          started()
+          // A fulfilled fetch is NOT obliged to emit a body error on client close.
+          await headers
+          return new Response(upstream)
+        }) as typeof fetch,
+      })
+      const server = createServer((req, res) => {
+        res.once('close', closed)
+        void drain.track(handler(req, res, CTX).then(() => { completed++ }))
+      })
+      t.after(() => {
+        allowHeaders()
+        if (!cancellations && !completed) stream.close()
+        server.closeAllConnections()
+        server.close()
+      })
+      const port = await listen(server)
+      let received = ''
+      const req = request({
+        host: '127.0.0.1', port, method: 'POST', path: CODEX_RELAY_PREFIX + '/v1/responses', agent: false,
+        headers: { authorization: 'Bearer ' + TOKEN, [CODEX_UPSTREAM_AUTH_HEADER]: 'Bearer test-fixture-only' },
+      }, res => {
+        res.on('data', chunk => { received += chunk.toString(); first() })
+        res.once('end', receivedAll)
+        res.on('error', () => { /* intentional client disconnect */ })
+      })
+      req.on('error', () => { /* intentional client disconnect */ })
+      req.end('{"input":[]}')
+      await dispatched
+      const stopped = close(server)
+      if (boundary !== 'before headers') {
+        allowHeaders()
+        stream.enqueue(new TextEncoder().encode('data: first\n\n'))
+        await firstByte
+        assert.equal(completed, 0, 'stopping the listener must not end an admitted stream')
+      }
+      if (boundary === 'normal finish') {
+        stream.enqueue(new TextEncoder().encode('data: last\n\n'))
+        stream.close()
+        await clientEnd
+      } else req.destroy()
+      await disconnected
+      allowHeaders()
+      await stopped
+      const drained = drain.wait(Promise.resolve(), Promise.resolve())
+      let timer: ReturnType<typeof setTimeout> | undefined
+      try {
+        await Promise.race([drained, new Promise<never>((_, reject) => {
+          timer = setTimeout(() => reject(new Error('transport closed but the tracked relay never settled')), 2500)
+        })])
+      } finally { clearTimeout(timer) }
+      assert.equal(calls, 1)
+      assert.equal(completed, 1)
+      assert.equal(cancellations, boundary === 'normal finish' ? 0 : 1)
+      assert.equal(events.filter(e => e.stage === 'aborted').length, boundary === 'normal finish' ? 0 : 1)
+      assert.equal(events.filter(e => e.stage === 'failed').length, 0)
+      if (boundary === 'normal finish') assert.equal(received, 'data: first\n\ndata: last\n\n')
+    })
+  }
 })
 
 describe('OCV5-496 relay timing integration', () => {

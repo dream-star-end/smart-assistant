@@ -43,11 +43,13 @@ test("drain retains the completed HTTP request's late finalizer after disconnect
   await once(res, "end");
   await new Promise<void>(resolve => server.close(() => resolve()));
   events.push("transport closed");
+  assert.equal(drain.pendingHandlers(), 1);
   const finished = drain.wait(Promise.resolve(), Promise.resolve()).then(() => events.push("flush"));
   await new Promise<void>(resolve => setImmediate(resolve));
   assert.deepEqual(events, ["transport closed"]);
   finalizer.open();
   await finished;
+  assert.equal(drain.pendingHandlers(), 0);
   assert.deepEqual(events, ["transport closed", "request settled", "flush"]);
 });
 
@@ -77,11 +79,13 @@ test("handler failures stay visible and cannot strand the other outstanding requ
   const finished = drain.wait(Promise.resolve(), Promise.resolve());
   failed.open();
   await assert.rejects(rejected, /test refusal/);
+  assert.equal(drain.pendingHandlers(), 1);
   let done = false;
   void finished.then(() => { done = true; });
   await new Promise<void>(resolve => setImmediate(resolve));
   assert.equal(done, false);
   other.open();
   await Promise.all([kept, finished]);
+  assert.equal(drain.pendingHandlers(), 0);
   assert.equal(done, true);
 });

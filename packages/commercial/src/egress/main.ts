@@ -690,8 +690,10 @@ export async function startEgress(): Promise<void> {
       enqueueCodexDisableFanout(accountId, codexFanoutDeps);
     },
   });
+  const responseDrain = selfhostResponseDrain(flavorIdentity, listenPlan);
   const codexRelayHandler = buildCodexRelayHandler({
     identityRepo,
+    settleOnClientClose: !!responseDrain,
     preCheckRedis,
     pgPool: getPool(),
     onImageCharge: (uid, charge) => {
@@ -743,7 +745,6 @@ export async function startEgress(): Promise<void> {
 
   const forward = makeForwarder({ controlBaseUrl });
 
-  const responseDrain = selfhostResponseDrain(flavorIdentity, listenPlan);
   const trackRequest = responseDrain?.track ?? (<T>(work: T) => Promise.resolve(work));
   const server = createHttpServer((req, res) => {
     const path = (req.url ?? "/").split("?")[0];
@@ -1094,6 +1095,12 @@ export async function startEgress(): Promise<void> {
     clearInterval(boxRecoveryTimer);
     clearInterval(boxStopCleanupTimer);
     const desktopClosing = desktopTlsClose().catch(() => {});
+    let phase = "http";
+    let tlsStarting = true, tlsClosing = true;
+    if (responseDrain) {
+      void desktopStarting.then(() => { tlsStarting = false; });
+      void desktopClosing.then(() => { tlsClosing = false; });
+    }
     // eslint-disable-next-line no-console
     console.log(
       `[egress] SIGTERM — draining in-flight streams (max ${EGRESS_DRAIN_MS}ms)${slot ? ` slot ${slot}` : ""}…`,
@@ -1106,17 +1113,29 @@ export async function startEgress(): Promise<void> {
     server.close(() => {
       void (async () => {
         if (responseDrain) {
+          phase = "handlers";
+          log.info("egress_slot_http_drained", {
+            slot, processStartId, pendingHandlers: responseDrain.pendingHandlers(), tlsStarting, tlsClosing,
+          });
           await responseDrain.wait(desktopClosing, desktopStarting);
           log.info("egress_slot_handlers_drained", { slot, processStartId });
         }
+        phase = "flush";
         try { await costSink.flush(); } finally {
+          phase = "catalog";
           try { await shutdownModelCatalogRuntime(); } catch { /* best-effort */ }
+          phase = "metrics";
           try { await shutdownDurableMetricRollups(); } catch { /* best-effort */ }
           process.exit(0);
         }
       })();
     });
     const deadline = setTimeout(() => {
+      if (responseDrain) {
+        log.warn("egress_slot_drain_timeout", {
+          slot, processStartId, phase, pendingHandlers: responseDrain.pendingHandlers(), tlsStarting, tlsClosing,
+        });
+      }
       // eslint-disable-next-line no-console
       console.log("[egress] drain timeout — force exit");
       process.exit(0);

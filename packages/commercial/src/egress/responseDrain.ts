@@ -11,6 +11,7 @@ export function selfhostResponseDrain(
 
   const active = new Set<Promise<unknown>>();
   return {
+    pendingHandlers: () => active.size,
     track<T>(value: T): Promise<Awaited<T>> {
       const work = Promise.resolve(value);
       active.add(work);

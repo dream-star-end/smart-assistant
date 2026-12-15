@@ -133,6 +133,8 @@ export interface CodexRelayDispatcherInfo {
 export interface CodexRelayDeps {
   identityRepo: ContainerIdentityRepo
   db: CodexRelayDb
+  /** Only the verified selfhost egress slot waits on this handler during retirement. */
+  settleOnClientClose?: boolean
   upstreamBaseUrl?: string
   resolveDispatcher?: (accountId: bigint) => Promise<CodexRelayDispatcherInfo>
   resolveRouteContext?: typeof resolveCodexRouteContext
@@ -1162,6 +1164,7 @@ export function makeCodexRelayHandler(deps: CodexRelayDeps): CodexRelayHandler {
 
     const controller = new AbortController()
     const abort = () => controller.abort()
+    let detachBodyAbort: (() => void) | undefined
     req.once('aborted', abort)
     res.once('close', abort)
 
@@ -1719,6 +1722,22 @@ export function makeCodexRelayHandler(deps: CodexRelayDeps): CodexRelayHandler {
         body.on('error', reject)
         res.on('error', reject)
         res.on('finish', resolve)
+        if (deps.settleOnClientClose) {
+          // A client may disappear before fetch returns, or after response
+          // headers without an upstream error. Neither path guarantees finish.
+          // Only the original downstream abort can cancel this response; a
+          // listener shutdown is not a client abort.
+          const signal = controller.signal
+          const stop = () => {
+            if (res.writableFinished) return
+            body.destroy()
+            reject(new DOMException('relay client closed', 'AbortError'))
+          }
+          if (res.destroyed || req.aborted) abort()
+          if (signal.aborted) return stop()
+          signal.addEventListener('abort', stop, { once: true })
+          detachBodyAbort = () => signal.removeEventListener('abort', stop)
+        }
         if (observeResponses) {
           const tap = codexResponseTiming(observeTiming, () => performance.now(), upstreamStartedAt)
           tap.on('error', reject)
@@ -1802,6 +1821,7 @@ export function makeCodexRelayHandler(deps: CodexRelayDeps): CodexRelayHandler {
         sendJsonError(res, 502, 'CODEX_RELAY_UPSTREAM_FAILED', 'codex upstream request failed', requestId)
       }
     } finally {
+      detachBodyAbort?.()
       if (imageHeavySlot) activeImageHeavyWork--
       if (responsesRequestTempDir) await rm(responsesRequestTempDir, { recursive: true, force: true }).catch(() => {})
       if (annotatedTempDir) await rm(annotatedTempDir, { recursive: true, force: true }).catch(() => {})
