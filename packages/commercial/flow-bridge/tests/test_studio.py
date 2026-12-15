@@ -65,6 +65,26 @@ class StudioTest(unittest.TestCase):
             self.run_job()
         self.assertEqual(self.a.studio_action.call_count, 3)
 
+    def test_large_first_frame_survives_slow_reader_without_relaunch(self):
+        # A cold docker exec can take longer than our 500ms cancellation tick.
+        self.client.studio = ("""
+import sys, json, time, hashlib
+time.sleep(0.8)
+req = json.loads(sys.stdin.buffer.readline())
+assert req['job']['step'] == 'prepare'
+data = sys.stdin.buffer.read()
+print(json.dumps(dict(code='READY', digest=hashlib.sha256(data).hexdigest())))
+""", "program")
+        src = self.root / 'first.png'
+        src.write_bytes(bytes(range(256)) * 8192)
+        self.a.deadline = bridge.time.monotonic() + 5
+        popen = subprocess.Popen
+        with patch.object(bridge.subprocess, 'Popen',
+                          side_effect=lambda cmd, **kw: popen(cmd[6:], **kw)) as launch:
+            result = self.a.studio_action(dict(step='prepare'), [src], self.root / 'clip.mp4')
+        launch.assert_called_once()
+        self.assertEqual(result['digest'], bridge.hashlib.sha256(src.read_bytes()).hexdigest())
+
     def test_framing_single_submit_and_chunk_delivery(self):
         # Exercise the real parent wire and bounded media receiver with an isolated
         # fake child instead of docker. This includes one read-only collect retry.

@@ -95,6 +95,7 @@ async function lookup(db: PoolClient | Pool, project: string, uid: string, id?: 
     mime: string
     bytes: number
     duration: number | null
+    observed_ms: unknown
     job: string | null
     type: string
     label: string
@@ -103,14 +104,16 @@ async function lookup(db: PoolClient | Pool, project: string, uid: string, id?: 
     `
  SELECT s.*, b.mime,b.bytes FROM (
   SELECT a.id::text AS id,a.blob_sha AS sha,NULL::integer AS duration, NULL::text AS job,'asset' AS type, a.name AS label,
-    COALESCE(a.meta->'job'->>'shotId',a.meta->'flow'->>'targetShotId') AS shot FROM studio_assets a
+    COALESCE(a.meta->'job'->>'shotId',a.meta->'flow'->>'targetShotId') AS shot,
+    a.meta->'durationMs' AS observed_ms FROM studio_assets a
    WHERE a.project_id=$1 AND a.user_id=$2 AND a.kind<>'voice' AND ($3::uuid IS NULL OR a.id=$3)
   UNION ALL
   SELECT t.id::text,t.blob_sha,(t.meta->>'durationMs')::float8,
    CASE WHEN t.provider='flow-video' AND COALESCE(t.provider_ref,original.provider_ref)->>'table'='flow_media_jobs'
      THEN COALESCE(t.provider_ref,original.provider_ref)->>'id' END,t.owner_kind,
    COALESCE(a.name, '镜头 '||(s.ordinal+1)::text, l.text, t.owner_kind)||' v'||t.version::text,
-   COALESCE(s.id::text,l.shot_id::text,a.meta->'flow'->>'targetShotId',a.meta->'job'->>'shotId')
+   COALESCE(s.id::text,l.shot_id::text,a.meta->'flow'->>'targetShotId',a.meta->'job'->>'shotId'),
+   t.meta->'durationMs'
    FROM studio_takes t JOIN studio_projects p ON p.id=t.project_id
    LEFT JOIN studio_assets a ON t.owner_kind='bible' AND a.project_id=p.id AND a.id=t.owner_id
    LEFT JOIN studio_lines l ON t.owner_kind='line' AND l.project_id=p.id AND l.id=t.owner_id
@@ -139,7 +142,14 @@ export async function creativeInputs(
   const rows = (await lookup(pool, project, uid)).filter(
     (r) => !shotId || !r.shot || r.shot === shotId,
   )
+  const timings: NonNullable<CreativeInputs['timings']> = {}
+  for (const { id, mime, observed_ms: ms } of rows) {
+    if (typeof ms !== 'number' || !Number.isSafeInteger(ms) || ms <= 0) continue
+    const kind = mime.split('/')[0]
+    if (kind === 'audio' || kind === 'video') timings[id] = { kind, durationMs: ms }
+  }
   return {
+    timings,
     labels: Object.fromEntries(rows.map((r) => [r.id, r.label.slice(0, 48)])),
     sfx: cap.sfx,
     audioOnly: cap.audioOnly,

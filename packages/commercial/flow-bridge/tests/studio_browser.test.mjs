@@ -227,3 +227,34 @@ test('pooled editor rechecks stale preflight once and never submits an invalid q
   assert.equal((await run(page, job)).code, 'SETUP')
   assert.equal(await page.evaluate(() => clicks), 0)
 })
+
+test('matches logical paragraphs after fill, but rejects missing blank lines and changed text', async t => {
+  const browser = await chromium.launch({ executablePath: resolveBrowserExecutable() })
+  t.after(() => browser.close())
+  const page = await browser.newPage()
+  const clean = html.replace(/<flow-grid-tile-container .*?<\/flow-grid-tile-container>/, '')
+  await page.route('**/*', route => route.fulfill({ contentType: 'text/html', body: clean }))
+  const job = { slot: 1, project: 'qa_studio_1255', step: 'prepare', model: 'nano3',
+    kind: 'image', cap: 0, aspect: '16:9', marker: 'lines', deadline: Date.now()+60000, inputs: [] }
+  for (const [prompt, lines, expected] of [
+    ['月球\n星空', ['月球', '星空'], 'SENT'],
+    ['月球\n\n星空', ['月球', '', '星空'], 'SENT'],
+    ['月球\n\n星空', ['月球', '星空'], 'SETUP'],
+    ['月球\n星空', ['月球', '地球'], 'SETUP'],
+  ]) {
+    await page.goto(url)
+    const ready = await run(page, job)
+    assert.equal(ready.code, 'READY')
+    await page.getByRole('textbox').evaluate((el, parts) => {
+      el.oninput = () => el.replaceChildren(...parts.map(value => {
+        const p = document.createElement('p')
+        if (value) p.textContent = value
+        else p.append(document.createElement('br'))
+        return p
+      }))
+    }, lines)
+    const result = await run(page, { ...job, ...ready, step: 'submit', prompt })
+    assert.equal(result.code, expected)
+    assert.equal(await page.evaluate(() => clicks), Number(expected === 'SENT'))
+  }
+})

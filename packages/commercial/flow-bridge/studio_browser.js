@@ -260,7 +260,18 @@ async function studioBrowser(page, j) {
     check(await sameDocument() && !await prompt())
     guard()
     await input.fill(j.prompt, { timeout: 3000 })
-    check((await prompt()) === normalize(j.prompt))
+    // Chromium inserts two layout line breaks between adjacent paragraphs.
+    // Compare the editor's logical lines without collapsing intentional blanks.
+    const filled = await input.evaluate(el => {
+      const nodes = [...el.childNodes]
+      if (nodes.length && nodes.every(n => n.nodeName === 'P' &&
+        [...n.childNodes].every(c => c.nodeType === Node.TEXT_NODE ||
+          (c.nodeName === 'BR' && n.childNodes.length === 1)))) {
+        return nodes.map(p => p.textContent).join('\n')
+      }
+      return el.innerText
+    }, undefined, { timeout: 2000 })
+    check(normalize(filled) === normalize(j.prompt))
     const generate = button(/^(开始生成|Start generation|Generate|Create)$/i)
     await generate.waitFor({ state: 'visible', timeout: 2000 })
     guard()
