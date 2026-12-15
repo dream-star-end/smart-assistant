@@ -12,7 +12,7 @@
  *       - `system-prompt.md` -> `PI_PREAMBLE` + concise platform context
  *       - `gateway-token`, `delegate-context` -> mode 0600 auth files for MCP
  */
-import { createHash } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import {
   chmodSync,
   closeSync,
@@ -23,6 +23,7 @@ import {
   readFileSync,
   readSync,
   readdirSync,
+  renameSync,
   rmSync,
   symlinkSync,
   writeFileSync,
@@ -136,6 +137,7 @@ export interface PiPlatformProjection {
   advertisedMcpTools: string[]
   /** True when projected for an assistant orchestrator turn. */
   assistantOrchestrator?: boolean
+  refreshMcpCaller?: (traceId?: string) => void
   /** Removes the isolated `launchAgentDir` without touching persistent `auth.json` or `sessions/`. */
   cleanup: () => void
 }
@@ -365,20 +367,27 @@ export function projectPiPlatform(input: PiPlatformInput): PiPlatformProjection 
 
   const assistantOrchestrator =
     input.assistantOrchestrator ?? isRegisteredAssistantOrchestrator(input.sessionKey)
+  let refreshMcpCaller: PiPlatformProjection['refreshMcpCaller']
   const advertisedMcpTools: string[] = []
   const servers: Record<string, unknown> = {}
   const mcpLaunch = resolveMcpMemoryLaunch(input.claudeCodePath, { fallback: 'node-tsx' })
   if (mcpLaunch && input.gatewayToken) {
     const tokenFile = join(launchAgentDir, 'gateway-token')
     const delegateContextFile = join(launchAgentDir, 'delegate-context')
-    const delegateToken = issueParentCallerToken({
+    const issueCaller = (traceId?: string) => issueParentCallerToken({
       agentId: input.agentId,
       sessionKey: input.sessionKey,
-      traceId: input.traceId,
+      traceId,
       depth: input.delegationDepth,
     })
     writePrivate(tokenFile, input.gatewayToken)
-    writePrivate(delegateContextFile, `${delegateToken}\n`)
+    writePrivate(delegateContextFile, `${issueCaller(input.traceId)}\n`)
+    refreshMcpCaller = traceId => {
+      const tmp = delegateContextFile + '.' + randomUUID()
+      writeFileSync(tmp, `${issueCaller(traceId)}\n`, { mode: 0o600, flag: 'wx' })
+      try { renameSync(tmp, delegateContextFile) }
+      finally { rmSync(tmp, { force: true }) }
+    }
 
     const baselineSkillsDir = process.env.OPENCLAUDE_BASELINE_SKILLS_DIR?.trim() || undefined
     servers[PI_MCP_SERVER] = {
@@ -496,6 +505,7 @@ export function projectPiPlatform(input: PiPlatformInput): PiPlatformProjection 
     authJsonPath,
     hasAuth,
     advertisedMcpTools,
+    refreshMcpCaller,
     ...(assistantOrchestrator ? { assistantOrchestrator: true } : {}),
     cleanup,
   }

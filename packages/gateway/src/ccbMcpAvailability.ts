@@ -49,6 +49,7 @@ export const CCB_SKILL_EVAL_HIDDEN_PLATFORM_TOOLS = [
   'task_get',
   'task_approve',
   'present_task_approval',
+  'system_proposal',
   'ask_user',
   'present_options',
   'project_search',

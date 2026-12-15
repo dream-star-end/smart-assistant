@@ -1,4 +1,4 @@
-import { SYSTEM_HELP_CAPABILITY, SYSTEM_HELP_BOOTSTRAP_FIELD } from '@openclaude/protocol'
+import { SYSTEM_HELP_CAPABILITY, SYSTEM_HELP_CAPABILITY_V2, SYSTEM_HELP_BOOTSTRAP_FIELD } from '@openclaude/protocol'
 /**
  * bridge 侧模型执行权威 —— 签发注入 + per-connection attestation 门
  * (docs/V5_MODEL_AUTHORITY_PLAN.md §2 / §7 步 4 / §8)。
@@ -276,7 +276,7 @@ async function startRig(opts: {
   endpointBundleRev?: string;
   loadAllowedModelChecker?: UserChatBridgeDeps["loadAllowedModelChecker"];
   persistOutboundFrame?: UserChatBridgeDeps["persistOutboundFrame"];
-  systemHelp?: boolean;
+  systemHelp?: boolean | "v2";
   issueSystemHelpBootstrap?: UserChatBridgeDeps['issueSystemHelpBootstrap'];
   /** M7 专用:容器不回 dispatch receipt，让 admitted lease 保持在 bridge drain map。 */
   holdDispatchReceipt?: boolean;
@@ -486,6 +486,7 @@ async function startRig(opts: {
               ...attest.capabilities,
               DURABLE_TURN_DISPATCH_CAPABILITY,
               ...(opts.systemHelp ? [SYSTEM_HELP_CAPABILITY] : []),
+              ...(opts.systemHelp === "v2" ? [SYSTEM_HELP_CAPABILITY_V2] : []),
             ],
           }),
         );
@@ -2933,10 +2934,13 @@ test("OCV5-511 exact replay snapshot commits before ACK and survives shutdown du
 
 
 describe('OCV5-610 independent help sidecar', () => {
-  for (const capable of [false, true]) test(`help capability ${capable} keeps dispatch wire intact and strips browser-forged context`, { timeout: 15000 }, async () => {
+  for (const capable of [false, true, "v2"] as const) test(`help capability ${capable} keeps dispatch wire intact and strips browser-forged context`, { timeout: 15000 }, async () => {
     const scopes: Parameters<NonNullable<UserChatBridgeDeps['issueSystemHelpBootstrap']>>[0][] = []
     let original: TurnDispatchRow | undefined
     const rig = await startRig({ attest: 'yes', durableDispatch: true, verifyDispatchReceipt: true, systemHelp: capable,
+      extraPgQuery: sql => sql.includes("AS user_epoch")
+        ? { rows: [{ role: 'user', user_epoch: '7', session_epoch: '3', generation: 'test-runtime' }], rowCount: 1 }
+        : null,
       issueSystemHelpBootstrap: scope => { scopes.push(scope); return { token: 'synthetic-server-help', expiresAt: Date.now() + 1000 } },
       admitUserTurn: async input => {
         const result = fakeAdmittedDispatch(input)
@@ -2965,6 +2969,14 @@ describe('OCV5-610 independent help sidecar', () => {
         assert.equal(scopes[0]!.dispatchId, original!.dispatchId)
         assert.equal(scopes[0]!.sessionId, original!.sessionId)
         assert.equal(scopes[0]!.agentId, original!.agentId)
+        if (capable === 'v2') {
+          assert.deepEqual(scopes[0]!.admission, {
+            source: 'interactive_main', execMode: 'interactive', actorRoleCap: 'user',
+            allowedKinds: ['catalog', 'read', 'prepare', 'result', 'lookup-by-key'],
+            userAuthzEpoch: '7', sessionAgentEpoch: '3', containerGeneration: 'test-runtime',
+            orgScopeCap: null, orgGlobalEpoch: null, orgMembershipEpoch: null,
+          })
+        } else assert.equal(scopes[0]!.admission, undefined)
       }
     } finally { client?.close(); await stopRig(rig) }
   })

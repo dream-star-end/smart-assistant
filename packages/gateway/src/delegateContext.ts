@@ -8,6 +8,7 @@
  * claims. A model can replay a stolen token (same-uid residual) but cannot mint
  * a new identity.
  */
+import { AsyncLocalStorage } from 'node:async_hooks'
 import { createHash, createHmac, randomBytes, timingSafeEqual } from 'node:crypto'
 import {
   AUTHORITY_TURN_MAX_LIFETIME_MS,
@@ -88,6 +89,33 @@ function signPayload(payload: string): string {
   return createHmac('sha256', getSigningKey()).update(payload).digest('base64url')
 }
 
+/**
+ * Only the gateway's submitTurn chain can enroll a newly issued platform MCP
+ * caller. Never look up the latest attempt at mint time: a delayed refresh
+ * from an old run (even with the same trace) must stay in the old scope.
+ * This store carries no gateway/session/relay objects or System Help secrets.
+ */
+export interface McpCallerScope {
+  readonly sessionKey: string
+  readonly agentId: string
+  readonly traceId?: string
+  readonly callers: Set<string>
+}
+const mcpScope = new AsyncLocalStorage<McpCallerScope | undefined>()
+
+export function withinMcpCallerScope<T>(scope: McpCallerScope | undefined, run: () => T): T {
+  return mcpScope.run(scope, run)
+}
+
+/** A missing/failed refresh disables the proposal RPC for that attempt; it
+ * must not prevent an otherwise ordinary turn from starting. */
+export function refreshScopedMcpCaller(refresh?: (traceId?: string) => void): void {
+  const scope = mcpScope.getStore()
+  if (!scope || !refresh) return
+  try { refresh(scope.traceId) }
+  catch (error) { scope.callers.clear(); void error }
+}
+
 export function issueDelegateContextToken(input: {
   agentId: string
   sessionKey: string
@@ -114,6 +142,18 @@ export function issueDelegateContextToken(input: {
   }
   const payload = Buffer.from(JSON.stringify(claims)).toString('base64url')
   return `${payload}.${signPayload(payload)}`
+}
+
+/** Normal, top-level platform MCP only. Generic delegate tokens and consult
+ * tokens are never registered. Fingerprints are local, not bearer tokens. */
+export function issueMcpCallerToken(input: Parameters<typeof issueDelegateContextToken>[0]): string {
+  const token = issueDelegateContextToken(input)
+  const scope = mcpScope.getStore()
+  if (scope && input.depth === 0 && scope.sessionKey === input.sessionKey &&
+      scope.agentId === input.agentId && scope.traceId === input.traceId) {
+    scope.callers.add(hashConsultTurnToken(token))
+  }
+  return token
 }
 
 /** Immutable per-turn token for advisor-mode parents. Never refreshed onto a later turn's file. */
@@ -181,7 +221,7 @@ export function issueParentCallerToken(input: {
       ...(consult.receipt ? { receipt: consult.receipt } : {}),
     })
   }
-  return issueDelegateContextToken({
+  return issueMcpCallerToken({
     agentId: input.agentId,
     sessionKey: input.sessionKey,
     depth: input.depth,

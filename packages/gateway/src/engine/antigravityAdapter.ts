@@ -811,7 +811,7 @@ registerEngine('antigravity', (opts) => new AntigravityAdapter(opts))
 registerEngineRemoteContext('antigravity', async ({ opts, supportsVision, promptPolicy, promptOnly }) => {
   const runner = new SubprocessRunner({ ...opts, harness: 'official-cc', boxResidentCc: true })
   if (promptPolicy !== undefined) runner.setPromptPrivacy(promptPolicy)
-  const { learning, profile, env, cleanup } = await runner.prepareRemoteToolContext({ supportsVision })
+  const { learning, profile, env, cleanup, refreshMcpCaller } = await runner.prepareRemoteToolContext({ supportsVision })
   const mergedEnv = await applyRemoteSwarmMcpEnvToProfile({
     swarmCtx: lookupRemoteSwarmMcpContext(opts.sessionKey),
     env,
@@ -827,6 +827,7 @@ registerEngineRemoteContext('antigravity', async ({ opts, supportsVision, prompt
     promptCwd: profile.cwd,
     promptPolicyFingerprint: runner.promptPolicyFingerprint,
     promptIntelligentUi: runner.promptIntelligentUi,
+    refreshMcpCaller: promptOnly ? undefined : refreshMcpCaller,
     cleanup: promptOnly ? () => {} : cleanup,
   }
 })

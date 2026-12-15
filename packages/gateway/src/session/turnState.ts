@@ -142,6 +142,7 @@ export interface TurnAttemptState {
   partialPersistencePromise: Promise<void> | null
   terminalRequestPromise: Promise<void> | null
   closeHelpAttempt: (() => void) | undefined
+  mcpCallerScope?: import('../delegateContext.js').McpCallerScope
   idleTimer: NodeJS.Timeout | null
   settle: (fn: () => void) => void
   resolveAttempt: () => void

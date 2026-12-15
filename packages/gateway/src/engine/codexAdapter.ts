@@ -951,6 +951,7 @@ registerEngineRemoteContext('codex', async ({ opts, promptPolicy, promptOnly }) 
   }
   let env: NodeJS.ProcessEnv
   let cleanup: () => void
+  let refreshMcpCaller: ((traceId?: string) => void) | undefined
   if (promptOnly) {
     profile = {
       cwd: opts.agentBaseDir,
@@ -968,6 +969,7 @@ registerEngineRemoteContext('codex', async ({ opts, promptPolicy, promptOnly }) 
     const prepared = await sub.prepareRemoteToolContext()
     profile = prepared.profile
     env = prepared.env
+    refreshMcpCaller = prepared.refreshMcpCaller
     cleanup = prepared.cleanup
   }
   const dir = mkdtempSync(join(tmpdir(), 'oc-codex-rv4-'))
@@ -1006,6 +1008,7 @@ registerEngineRemoteContext('codex', async ({ opts, promptPolicy, promptOnly }) 
     return {
       profile,
       env,
+      refreshMcpCaller,
       platformPrompt: overrides.instructionsContent,
       promptCwd: opts.agentBaseDir,
       promptPolicyFingerprint: overrides.promptPolicyFingerprint,

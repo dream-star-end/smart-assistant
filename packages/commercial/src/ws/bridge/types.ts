@@ -540,6 +540,7 @@ export interface BridgeConnectionCtx {
   attestState: "pending" | "ok" | "failed";
   containerHasDurableDispatch: boolean;
   containerHasSystemHelp: boolean;
+  containerHasSystemHelpV2?: boolean;
   containerHasCodexSpeedTiers: boolean;
   speedTierAttestSeen: boolean;
   containerHasCodexContextTiers: boolean;

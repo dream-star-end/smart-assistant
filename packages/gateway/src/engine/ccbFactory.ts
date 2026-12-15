@@ -24,7 +24,7 @@ registerEngineRemoteContext('ccb', async ({ opts, supportsVision, promptPolicy, 
   if (promptPolicy !== undefined) {
     runner.setPromptPrivacy(promptPolicy)
   }
-  const { learning, profile, env, cleanup } = await runner.prepareRemoteToolContext({
+  const { learning, profile, env, cleanup, refreshMcpCaller } = await runner.prepareRemoteToolContext({
     supportsVision,
   })
   const platformPrompt = learning.extraPromptFile
@@ -49,6 +49,7 @@ registerEngineRemoteContext('ccb', async ({ opts, supportsVision, promptPolicy, 
     promptCwd: profile.cwd,
     promptPolicyFingerprint: runner.promptPolicyFingerprint,
     promptIntelligentUi: runner.promptIntelligentUi,
+    refreshMcpCaller,
     cleanup,
   }
 })

@@ -73,6 +73,7 @@ export type LaneToolHost = Pick<Cc5ToolHost, 'tools' | 'execute' | 'close'> &
 export interface PlatformToolContext {
   profile: Cc5HostProfile
   env: NodeJS.ProcessEnv
+  refreshMcpCaller?: (traceId?: string) => void
   platformPrompt?: string
   promptCwd?: string
   promptPolicyFingerprint?: string
@@ -369,6 +370,7 @@ export async function buildLanePlatformContext(input: {
     promptCwd: fallback.profile.cwd,
     promptPolicyFingerprint: sub.promptPolicyFingerprint,
     promptIntelligentUi: sub.promptIntelligentUi,
+    refreshMcpCaller: fallback.refreshMcpCaller,
     cleanup: fallback.cleanup,
   }
 }

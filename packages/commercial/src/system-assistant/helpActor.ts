@@ -59,7 +59,13 @@ export async function resolveCurrentSystemHelpActor(
        AND td.user_id=$3::bigint AND td.agent_container_id=$4::bigint AND td.runtime_kind='docker'
        AND td.owner_id=$5 AND td.lease_epoch=$6::bigint AND td.session_id=$7 AND td.agent_id=$8
        AND td.status IN ('admitted','accepted') AND td.terminal_at IS NULL AND td.producer_fenced_at IS NULL
-       AND ($9::text IS NULL OR se.epoch::text=$9)`,
+       AND ($9::text IS NULL OR se.epoch::text=$9)
+       AND ($10::text IS NULL OR EXISTS (
+         SELECT 1 FROM agent_containers ac
+          WHERE ac.id=td.agent_container_id AND ac.user_id=td.user_id
+            AND ac.runtime_kind='docker' AND ac.state='active' AND ac.container_internal_id<>''
+            AND encode(sha256(convert_to(ac.container_internal_id, 'UTF8')), 'hex')=$10
+       ))`,
     [
       proof.dispatchId,
       proof.attemptNo,
@@ -70,6 +76,7 @@ export async function resolveCurrentSystemHelpActor(
       proof.sessionId,
       proof.agentId,
       expectedSecurityEpoch ?? null,
+      validatedAdmission?.containerGeneration ?? null,
     ],
   )
   const row = result.rows[0]

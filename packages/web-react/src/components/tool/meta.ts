@@ -313,6 +313,7 @@ const MCP_OP_META: Record<string, ToolMeta> = {
   "openclaude-memory:task_list": { icon: ListChecks, label: "任务单列表" },
   "openclaude-memory:task_get": { icon: FileText, label: "查看任务单" },
   "openclaude-memory:task_approve": { icon: ListChecks, label: "批准任务单" },
+  "openclaude-memory:system_proposal": { icon: AtelierShieldIcon, label: "系统操作申请" },
   "openclaude-memory:present_task_approval": { icon: AtelierShieldIcon, label: "任务审批卡" },
   "openclaude-memory:project_search": { icon: Search, label: "搜索项目文件" },
   "openclaude-memory:media_index": { icon: FilePlus, label: "索引多模态媒体", tone: "success" },

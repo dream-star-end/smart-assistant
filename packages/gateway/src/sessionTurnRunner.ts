@@ -4,6 +4,8 @@
  */
 import { normalizeAssistantOutputUiFences } from './uiFenceNormalize.js'
 import type { GrokExecutionDescriptor } from '@openclaude/protocol'
+import { withinMcpCallerScope } from './delegateContext.js'
+import { isRegisteredAssistantOrchestrator } from './engine/assistantOrchestratorHook.js'
 import { getSystemHelpRelay } from './systemHelpRelay.js'
 import { refreshTurnModelAuthorityLease, RenewTurnLeaseError } from './masterTurnLease.js'
 import { consumeUnusedPreheat } from './speculativePreheat.js'
@@ -361,7 +363,7 @@ function submitEngineTurnAttempt(args: {
   }
   let submittedTurn: EngineTurnRun
   try {
-    submittedTurn = session.runner.submitTurn({
+    submittedTurn = withinMcpCallerScope(state.mcpCallerScope, () => session.runner.submitTurn({
       input: params.userTextOrBlocks,
       readOnly: session._turnReadOnly === true,
       ...(session._turnPermissionMode !== undefined
@@ -406,7 +408,7 @@ function submitEngineTurnAttempt(args: {
       onEvent: events.handleEngineEvent,
       sessionTotals: session,
       toolUseIdToName: session.toolUseIdToName,
-    })
+    }))
   } catch (error) {
     state.detach()
     state.rejectAttempt(error)
@@ -567,25 +569,41 @@ function wireAndRunAttempt(
   if (!runner.isRunning && !runner.hasWarmProcess) events.emitStartupPhase('engine_starting')
   const capturedAbort = session._externalTurnAbort
   try {
-    state.closeHelpAttempt = getSystemHelpRelay(host)?.openAttempt(
-      session,
-      session.sessionKey,
-      () =>
-        host.getByKey(session.sessionKey) === session &&
-        session.runner === runner &&
-        session._currentTurnKey === params.turnKey &&
-        session._currentTurnTraceId === params.traceId &&
-        session._externalTurnAbort === capturedAbort &&
-        capturedAbort !== undefined &&
-        !capturedAbort.signal.aborted &&
-        !session._plannedTeardown &&
-        !session._replacing &&
-        !state.settled &&
-        !state.detached &&
-        state.requestedTerminal === null &&
-        state.turn?.finalized !== true,
-    )
+    const relay = getSystemHelpRelay(host)
+    if (relay && !session._turnReadOnly && !session._turnInternalCompact &&
+        !session.parentSessionKey && session.channel !== 'delegate' &&
+        !isRegisteredAssistantOrchestrator(session.sessionKey)) {
+      state.mcpCallerScope = {
+        sessionKey: session.sessionKey, agentId: session.agentId,
+        traceId: params.traceId, callers: new Set(),
+      }
+      state.closeHelpAttempt = relay.openAttempt(
+        session,
+        session.sessionKey,
+        () =>
+          host.getByKey(session.sessionKey) === session &&
+          session.runner === runner &&
+          session._currentTurnKey === params.turnKey &&
+          session._currentTurnTraceId === params.traceId &&
+          session._externalTurnAbort === capturedAbort &&
+          capturedAbort !== undefined &&
+          !capturedAbort.signal.aborted &&
+          !session._plannedTeardown &&
+          !session._replacing &&
+          !state.settled &&
+          !state.detached &&
+          state.requestedTerminal === null &&
+          state.turn?.finalized !== true,
+        state.mcpCallerScope,
+      )
+      if (!relay.activeAttemptBinding(session.sessionKey)) state.mcpCallerScope = undefined
+    } else {
+      // A read-only or internal attempt must not inherit an eligible CLI
+      // broker binding either: it would carry the same signed prepare cap.
+      relay?.endAttempt(session)
+    }
   } catch {
+    state.mcpCallerScope = undefined
     getSystemHelpRelay(host)?.endAttempt(session)
   }
   const finalize = (result: TurnSummary | null, rejectedBeforeSubmit = false) =>

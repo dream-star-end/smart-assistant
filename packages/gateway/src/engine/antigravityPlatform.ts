@@ -11,7 +11,7 @@ import { isAbsolute, join } from 'node:path'
 import Database from 'better-sqlite3'
 import { ASSISTANT_ORCHESTRATOR_ALLOWED_MCP_TOOLS } from '@openclaude/protocol'
 import { type IdentityCompatRuntimeContext, identityCompatEnvironment, paths } from '@openclaude/storage'
-import { hashConsultTurnToken, issueConsultTurnToken, issueDelegateContextToken, issueParentCallerToken } from '../delegateContext.js'
+import { hashConsultTurnToken, issueConsultTurnToken, issueMcpCallerToken, issueParentCallerToken } from '../delegateContext.js'
 import { resolveMcpMemoryLaunch } from '../mcpMemoryEntry.js'
 import { OPENCLAUDE_REMOTE_MCP_SERVER_ID, OPENCLAUDE_REMOTE_MCP_TOOL_TIMEOUT_SEC, buildRemoteMcpBridgeEnv, hasRemoteMcpBridgeEndpoint, resolveMcpRemoteBridgeLaunch } from '../mcpRemoteBridgeEntry.js'
 import { isRegisteredAssistantOrchestrator } from './assistantOrchestratorHook.js'
@@ -857,7 +857,7 @@ function issueTurnDelegateToken(input: AntigravityPlatformInput, nowMs?: number,
       ...(consultReceipt ? { receipt: consultReceipt } : {}),
     })
   }
-  return issueDelegateContextToken({ ...base, now: nowMs })
+  return issueMcpCallerToken({ ...base, now: nowMs })
 }
 
 export function projectAntigravityPlatform(input: AntigravityPlatformInput): AntigravityPlatformProjection {

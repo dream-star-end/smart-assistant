@@ -85,16 +85,15 @@ export const TOOLS = [
     inputSchema: {
       type: 'object',
       properties: {
-        schedule: { type: 'string', description: '5字段 crontab(本地时区)' },
+        schedule: { type: 'string' },
         message: { type: 'string', description: '提醒内容或任务指令' },
         label: { type: 'string', description: '可选短标题(不填自动生成)' },
-        oneshot: { type: 'boolean', description: '一次性(默认 true)', default: true },
-        kind: { type: 'string', enum: ['reminder', 'task'], description: 'reminder(默认) | task' },
+        oneshot: { type: 'boolean', default: true },
+        kind: { type: 'string', enum: ['reminder', 'task'] },
         deliver: { type: 'string', enum: ['webchat', 'local'], description: 'webchat(默认) | local(静默记录)' },
         resume: {
           type: 'string',
           enum: ['isolated', 'origin-session'],
-          description: 'isolated(默认) | origin-session(勿传 sessionId)',
         },
       },
       required: ['schedule', 'message'],
@@ -111,13 +110,13 @@ export const TOOLS = [
     inputSchema: {
       type: 'object',
       properties: {
-        id: { type: 'string', description: '任务 ID' },
+        id: { type: 'string' },
         schedule: { type: 'string', description: '新 5 字段 crontab' },
         message: { type: 'string', description: '新内容/指令(整体替换)' },
         label: { type: 'string', description: '新标题;空串清空' },
-        enabled: { type: 'boolean', description: '启停' },
-        oneshot: { type: 'boolean', description: '一次性/重复' },
-        deliver: { type: 'string', enum: ['webchat', 'local'], description: '送达方式' },
+        enabled: { type: 'boolean' },
+        oneshot: { type: 'boolean' },
+        deliver: { type: 'string', enum: ['webchat', 'local'] },
       },
       required: ['id'],
     },
@@ -128,7 +127,7 @@ export const TOOLS = [
     inputSchema: {
       type: 'object',
       properties: {
-        id: { type: 'string', description: '任务 ID' },
+        id: { type: 'string' },
       },
       required: ['id'],
     },
@@ -141,8 +140,8 @@ export const TOOLS = [
     inputSchema: {
       type: 'object',
       properties: {
-        agentId: { type: 'string', description: '目标 agent ID' },
-        message: { type: 'string', description: '任务消息' },
+        agentId: { type: 'string' },
+        message: { type: 'string' },
         model: { type: 'string', description: '可选模型覆盖,须为系统提示「委派可用型号」精确 slug' },
       },
       required: ['agentId', 'message'],
@@ -162,8 +161,8 @@ export const TOOLS = [
         agentId: { type: 'string', description: '目标成员 id(非型号;缺省 main,自委派需 allowSelf:true)' },
         model: { type: 'string', description: '可选 catalog 精确 slug(见「委派可用型号」,勿截短)' },
         goal: { type: 'string', description: '任务目标(唯一必填,字段名固定 goal)' },
-        context: { type: 'string', description: '可选上下文' },
-        effort: { type: 'string', enum: ['low', 'medium', 'high'], description: '可选思考量级' },
+        context: { type: 'string' },
+        effort: { type: 'string', enum: ['low', 'medium', 'high'] },
         toolsets: {
           type: 'array',
           items: { type: 'string' },
@@ -199,10 +198,10 @@ export const TOOLS = [
           items: {
             type: 'object',
             properties: {
-              agentId: { type: 'string', description: '成员 id(同 delegate_task)' },
+              agentId: { type: 'string' },
               model: { type: 'string', description: '精确型号 slug' },
-              goal: { type: 'string', description: '任务目标(必填)' },
-              context: { type: 'string', description: '上下文' },
+              goal: { type: 'string' },
+              context: { type: 'string' },
               effort: { type: 'string', enum: ['low', 'medium', 'high'] },
               toolsets: { type: 'array', items: { type: 'string' } },
               resumeSessionKey: { type: 'string' },
@@ -229,7 +228,7 @@ export const TOOLS = [
     inputSchema: {
       type: 'object',
       properties: {
-        jobId: { type: 'string', description: '委派 jobId' },
+        jobId: { type: 'string' },
         waitMs: { type: 'number', description: '最长等待 ms(默认/上限 55000)' },
       },
       required: ['jobId'],
@@ -247,7 +246,7 @@ export const TOOLS = [
       type: 'object',
       properties: {
         draft: { type: 'string', description: '完整答复草稿(全文)' },
-        mode: { type: 'string', enum: ['execution', 'deliberation'], description: 'execution(默认) | deliberation' },
+        mode: { type: 'string', enum: ['execution', 'deliberation'] },
         revisionNote: { type: 'string', description: '二次送审的修订/反驳说明' },
         resumeSessionKey: { type: 'string', description: '续跑上次返回的 sessionKey' },
       },
@@ -285,8 +284,8 @@ export const TOOLS = [
           enum: [...TASKBOARD_TICKET_TYPES],
           description: `${TASKBOARD_TICKET_TYPES.join(' | ')}(别名 task→chore)`,
         },
-        title: { type: 'string', description: '标题' },
-        body: { type: 'string', description: 'Markdown 正文' },
+        title: { type: 'string' },
+        body: { type: 'string' },
         priority: { type: 'string', enum: [...TASKBOARD_TICKET_PRIORITIES], description: '默认 P2' },
         severity: { type: 'string', enum: [...TASKBOARD_TICKET_SEVERITIES], description: '仅 bug' },
         labels: { type: 'array', items: { type: 'string' } },
@@ -325,7 +324,7 @@ export const TOOLS = [
       properties: {
         id: { type: 'string', description: 'identifier 或 uuid' },
         body: { type: 'string', description: 'Markdown 评论' },
-        runId: { type: 'string', description: '可选 runId' },
+        runId: { type: 'string' },
       },
       required: ['id', 'body'],
       additionalProperties: false,
@@ -387,6 +386,26 @@ export const TOOLS = [
         prompt: { type: 'string', description: '可选卡片说明' },
       },
       required: ['id'],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'system_proposal',
+    description: '系统确认卡。先 catalog，后带本轮 turnRef。prepare 仅提议，说明影响并将 reference 原样放入 ui 块。重试沿用 idempotencyKey。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        kind: { type: 'string', enum: ['catalog', 'read', 'prepare', 'result', 'lookup-by-key'] },
+        turnRef: { type: 'string' },
+        limit: { type: 'integer', minimum: 1, maximum: 50 },
+        cursor: { type: 'string' },
+        after: { type: 'string' },
+        operationId: { type: 'string' },
+        args: { type: 'object', additionalProperties: true },
+        idempotencyKey: { type: 'string' },
+        proposalId: { type: 'string' },
+      },
+      required: ['kind'],
       additionalProperties: false,
     },
   },
@@ -563,6 +582,7 @@ export const SUBAGENT_HIDDEN_MCP_TOOLS: ReadonlySet<string> = new Set([
   'update_reminder',
   'delete_reminder',
   'task_approve',
+  'system_proposal',
 ])
 
 /** 商业版或显式设置 OC_TASKBOARD_ENABLED=0 时整体隐藏的任务看板工具族（静态按启动 env 过滤）。 */

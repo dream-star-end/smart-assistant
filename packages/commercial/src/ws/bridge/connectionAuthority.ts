@@ -15,6 +15,7 @@ import {
   PLATFORM_REASONING_EFFORTS,
   projectContextWindowForCursorTier,
   SYSTEM_HELP_CAPABILITY,
+  SYSTEM_HELP_CAPABILITY_V2,
   type AuthorityPoolMigrationGrant,
   type CursorContextTier,
   type ModelAuthorityBundle,
@@ -237,6 +238,7 @@ export function onContainerAttest(
   ctx.containerChallenge = challenge;
   ctx.containerHasDurableDispatch = caps.includes(DURABLE_TURN_DISPATCH_CAPABILITY);
   ctx.containerHasSystemHelp = caps.includes(SYSTEM_HELP_CAPABILITY);
+  ctx.containerHasSystemHelpV2 = ctx.containerHasSystemHelp && caps.includes(SYSTEM_HELP_CAPABILITY_V2);
   ctx.containerHasCodexSpeedTiers = caps.includes(CODEX_SPEED_TIERS_CAPABILITY);
   ctx.codexContextTierAttestSeen = true;
   ctx.containerHasCodexContextTiers = caps.includes(CODEX_CONTEXT_TIER_CAPABILITY);
