@@ -28,33 +28,54 @@ const CHECK = String.raw`async page => {
 // Human takeover locks an entire browser profile, not a tab. Never borrow a
 // picture/video profile, including during a failed login or re-authorization.
 export const MUSIC_LOGIN_CHECK = String.raw`async page => {
-  if (!page.url().startsWith('https://www.flowmusic.app/')) return false
+  const onSite = () => page.url().startsWith('https://www.flowmusic.app/')
+  if (!onSite()) return false
   const visible = async re => page.getByText(re).first().isVisible()
-  if (await visible(/^(?:Log in|Sign in|Sign up|Continue with Google|登录|注册|登入|使用 Google 账号继续)$/i)) return false
-  return (await visible(/^(?:New session|新建会话|新对话|新建对话)$/i)) &&
-    (await visible(/^(?:Songs|歌曲|我的歌曲)$/i)) &&
-    page.url().startsWith('https://www.flowmusic.app/')
+  const guest = () => visible(/^(?:Log in|Sign in|Sign up|Continue with Google|登录|注册|登入|使用 Google 账号继续)$/i)
+  if (await guest()) return false
+  const classic = await visible(/^(?:New session|新建会话|新对话|新建对话)$/i) &&
+    await visible(/^(?:Songs|歌曲|我的歌曲)$/i)
+  // Producer replaces New session. Public song listings and chat alone do not prove login.
+  if (!classic) {
+    const member = page.locator('button[aria-label="Settings menu"]').getByText(/^MEMBER$/i)
+    if (!await member.isVisible() ||
+        !await page.getByRole('textbox',{name:'Chat message',exact:true}).isVisible() ||
+        !await page.getByRole('button',{name:'Producer settings',exact:true}).isVisible()) return false
+  }
+  return !await guest() && onSite()
 }`
 
-export async function verifyMusicLogin(slot: Slot): Promise<boolean> {
+// Observing a signed-in Producer is not permission to send user prompts to a shared chat.
+export const MUSIC_SESSION_CHECK = `async page => {
+  if (!await (${MUSIC_LOGIN_CHECK})(page)) return false
+  const direct = await page.getByRole('button',{name:'Open compose panel',exact:true}).isVisible()
+  return page.url().startsWith('https://www.flowmusic.app/') && { musicLogin: true, direct }
+}`
+
+export async function verifyMusicLogin(slot: Slot): Promise<false | null | { musicLogin: true; direct: boolean }> {
   if (!validSlot(slot)) return false
-  return probeBrowser('flow-music-' + slot, MUSIC_LOGIN_CHECK)
+  const result = await probeBrowser('flow-music-' + slot, MUSIC_SESSION_CHECK)
+  if (result === false) return false
+  if (!result || typeof result !== 'object' || !('musicLogin' in result) || result.musicLogin !== true ||
+      !('direct' in result) || typeof result.direct !== 'boolean') return null
+  return { musicLogin: true, direct: result.direct }
 }
 
 async function verifyLogin(slot: Slot): Promise<boolean> {
-  return probeBrowser('flow-pool-' + slot, CHECK)
+  return (await probeBrowser('flow-pool-' + slot, CHECK)) === true
 }
 
-async function probeBrowser(name: string, check: string): Promise<boolean> {
+async function probeBrowser(name: string, check: string): Promise<unknown> {
   try {
     const { stdout } = await promisify(execFile)('/usr/bin/docker', [
       'exec', '--user', '1000', '-e', 'OPENCLAUDE_AGENT_ID=' + name, '-e', 'OC_AGENT_ID=' + name,
       '-e', 'OPENCLAUDE_LIVE_BROWSER_INTERNAL=0', 'oc-v5-u3', '/usr/local/bin/oc-browser',
       'run-code', check, '--raw',
     ], { timeout: 15000, maxBuffer: 4096 })
-    return stdout.trim() === 'true'
+    return JSON.parse(stdout.trim())
   } catch {
-    return false
+    // A human takeover or browser transport error is not evidence of a logout.
+    return null
   }
 }
 
@@ -124,7 +145,7 @@ export class FlowServicePool {
       const music = enable && await verify(slot)
       if (this.members.get(slot) !== current) throw new FlowError(409, 'FLOW_BUSY', '账号状态已变化')
       this.save({ ...current, music })
-      if (enable && !music) throw new FlowError(409, 'FLOW_MUSIC_LOGIN', '请在服务账号窗口登录 Flow Music 并授权 Google One 权益')
+      if (enable && !music) throw new FlowError(409, 'FLOW_MUSIC_LOGIN', '未能确认会员权益及独立作曲入口。若已进入 Producer 且只有聊天框，无需重复登录；共享配乐暂未启用。')
     } finally {
       this.playing.delete(slot)
     }
