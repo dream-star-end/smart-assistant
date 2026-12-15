@@ -9,8 +9,14 @@ import { ApiError, fetchAuthenticatedJson } from '../../lib/api'
 import type { AuthSession } from '../../lib/types'
 import { Select } from '../ui/Select'
 import { Textarea } from '../ui/Textarea'
+import { AssistantResponsibility } from './AssistantResponsibility'
 
 const control = 'oc-btn-tactile min-h-11 min-w-11 rounded-lg px-2 text-meta font-medium outline-none hover:bg-hover focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50 sm:min-h-8 [@media(hover:none)]:min-h-11'
+const modes = [
+  { value: 'normal', label: '定期复查 · 有变化再汇报' },
+  { value: 'changes', label: '盯项目变化 · 有变化再处理' },
+  { value: 'report', label: '固定简报 · 每次都交付' },
+]
 const frequencies = [
   { value: '24', label: '每天一次' },
   { value: '12', label: '每 12 小时' },
@@ -35,9 +41,13 @@ function DutyRow({ item, busy, send }: ActionProps & { item: AssistantDuty }) {
     <li className="space-y-1 border-t border-border py-2 [overflow-wrap:anywhere]">
       <p className="font-medium">{item.goal}</p>
       <p className="text-caption text-muted">
+        {item.mode === 'changes' ? '盯项目变化 · ' : item.mode === 'report' ? '固定简报 · ' : ''}
         {item.enabled ? `下次 ${time(item.nextAt)}` : '已暂停'}
         {item.status && ` · 上次 ${time(item.checkedAt)} ${statusLabels[item.status]}`}
       </p>
+      {item.checks && <p className="text-caption text-muted">
+        最近 {item.checks.total} 次有效检查中，{item.checks.skipped} 次未调用模型
+      </p>}
       {item.summary && item.status !== 'silent' && <p className="text-muted">{item.summary}</p>}
       <div className="flex flex-wrap items-center justify-end gap-1">
         {confirm ? <>
@@ -58,12 +68,17 @@ function DutyRow({ item, busy, send }: ActionProps & { item: AssistantDuty }) {
   )
 }
 
-function NewDuty({ report, busy, send, close }: ActionProps & { report: AssistantOfficeReport; close: () => void }) {
-  const [goal, setGoal] = useState('')
+function NewDuty({ report, busy, send, close, initial }: ActionProps & {
+  report: AssistantOfficeReport; close: () => void; initial: string
+}) {
+  const [goal, setGoal] = useState(initial)
+  const [mode, setMode] = useState<'normal' | 'changes' | 'report'>('normal')
   const [projectId, setProjectId] = useState('')
   const [hours, setHours] = useState<6 | 12 | 24>(24)
   return (
     <div className="space-y-2 rounded-xl border border-border p-2">
+      {Array.isArray(report.follows) && <Select aria-label="托管方式" inputSize="sm" value={mode} options={modes} disabled={busy}
+        onValueChange={v => setMode(v as typeof mode)} />}
       <Textarea rows={3} aria-label="长期职责" maxLength={1200} value={goal} disabled={busy}
         placeholder="例如：核对本周交付，发现遗漏就补齐资料，只有需要我决定时才汇报。"
         onChange={event => setGoal(event.target.value)} />
@@ -75,13 +90,16 @@ function NewDuty({ report, busy, send, close }: ActionProps & { report: Assistan
           onValueChange={v => setHours(Number(v) as 6 | 12 | 24)} />
       </div>
       <p className="text-caption leading-relaxed text-muted">
-        首次约 2 分钟后，计划每天 {24 / hours} 次，按实际用量计费。使用独立会话，仅交办已授权、可逆的工作。回报只留在助理里。
+        {mode === 'changes' ? '请关联看板项目。仅检查任务变动、评论及到期节点，未变化不调用模型。不监控项目外的信息。'
+          : mode === 'report' ? '即使没有变化，也会按时生成简报。' : '每次复查都可能调用模型，无变化不汇报。'}
+        首次检查约 2 分钟后，每天 {24 / hours} 次，模型按实际用量计费。仅限已授权、可逆工作，回报留在助理里。
       </p>
       <div className="flex justify-end gap-2">
         <button data-product-control type="button" className={control} disabled={busy} onClick={close}>取消</button>
         <button data-product-control type="button" className={`${control} bg-accent-soft text-accent`}
-          disabled={busy || !goal.trim() || report.scheduler !== 'available'}
-          onClick={() => send({ action: 'create', goal: goal.trim(), hours, ...(projectId ? { projectId } : {}) })}>
+          disabled={busy || !goal.trim() || (mode !== 'normal' && !report.follows) || (mode === 'changes' && !projectId) || report.scheduler !== 'available'}
+          onClick={() => send({ ...(mode === 'normal' ? { action: 'create' as const } : { action: 'createSmart' as const, mode }),
+            goal: goal.trim(), hours, ...(projectId ? { projectId } : {}) })}>
           确认开启
         </button>
       </div>
@@ -113,6 +131,10 @@ function Queue({ report, busy, send }: ActionProps & { report: AssistantOfficeRe
               <p className="text-caption text-muted">
                 {reasonLabels[item.reason]}{item.dueAt ? ` ${time(item.dueAt)}` : ''} · {item.next}
               </p>
+              {watching && report.follows && report.follows.length < 20 && !report.follows?.some(t => t.identifier === item.identifier) &&
+                <button data-product-control type="button" disabled={busy} className={`${control} text-accent`}
+                  aria-label={`跟进到结果 ${item.identifier}`}
+                  onClick={() => send({ action: 'follow', identifier: item.identifier })}>跟进到结果</button>}
             </li>
           ))}
         </ul>}
@@ -125,7 +147,8 @@ function Queue({ report, busy, send }: ActionProps & { report: AssistantOfficeRe
 
 export default function AssistantOfficePanel({ auth }: { auth: AuthSession }) {
   const [open, setOpen] = useState(false)
-  const [adding, setAdding] = useState(false)
+  const [draft, setDraft] = useState<string | null>(null)
+  const adding = draft !== null
   const [report, setReport] = useState<AssistantOfficeReport>()
   const [hidden, setHidden] = useState(false)
   const [busy, setBusy] = useState(false)
@@ -146,12 +169,14 @@ export default function AssistantOfficePanel({ auth }: { auth: AuthSession }) {
       if (current.current !== controller || epoch !== auth.snapshot().epoch) return
       if (!Array.isArray(data?.duties) || !data.counts) throw new Error('invalid report')
       setReport(data)
-      if (command?.action === 'create') setAdding(false)
+      if (command?.action === 'create' || command?.action === 'createSmart') setDraft(null)
     } catch (e) {
       if (current.current !== controller || epoch !== auth.snapshot().epoch) return
       if (!command && e instanceof ApiError && e.status === 404) setHidden(true)
       else setError(e instanceof ApiError && e.code === 'DUTY_EXISTS' ? '这项职责已经在托管中。'
         : e instanceof ApiError && e.code === 'DUTY_LIMIT' ? '最多托管 6 项，请先移除不再需要的职责。'
+        : e instanceof ApiError && e.code === 'FOLLOW_UNAVAILABLE' ? '请刷新任务状态，最多同时跟进 20 项。'
+        : e instanceof ApiError && e.code === 'PROJECT_UNAVAILABLE' ? '请选择仍可用的看板项目。'
         : '未能核实最新状态，请刷新后再操作。')
     } finally {
       clearTimeout(timeout)
@@ -191,15 +216,16 @@ export default function AssistantOfficePanel({ auth }: { auth: AuthSession }) {
       </button>
       {open && <div className="space-y-2 py-1">
         {report && <>
+          <AssistantResponsibility report={report} busy={busy} send={load} draft={setDraft} adding={adding} />
           <Queue report={report} busy={busy} send={load} />
           <div className="flex items-center justify-between">
             <span className="font-medium">长期职责</span>
             {!adding && <button data-product-control type="button" className={`${control} text-accent`}
-              disabled={busy || report.scheduler !== 'available'} onClick={() => setAdding(true)}>新增职责</button>}
+              disabled={busy || report.scheduler !== 'available'} onClick={() => setDraft('')}>新增职责</button>}
           </div>
           {report.scheduler === 'unavailable' && <p className="text-warning">未能连接调度器，无法核实执行状态。</p>}
           {!adding && !report.duties.length && <p className="text-muted">设定目标和频率，离开页面后也会继续跟进。有变化再汇报。</p>}
-          {adding && <NewDuty report={report} busy={busy} send={load} close={() => setAdding(false)} />}
+          {adding && <NewDuty initial={draft} report={report} busy={busy} send={load} close={() => setDraft(null)} />}
           <ul>{report.duties.map(item => <DutyRow key={item.id} item={item} busy={busy} send={load} />)}</ul>
           {(active > 0 || report.watching) && <p className="text-caption text-muted">暂停全部只停止后续巡查和职责，不中断在办任务、看板执行或普通提醒。</p>}
         </>}

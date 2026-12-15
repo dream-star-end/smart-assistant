@@ -88,6 +88,70 @@ describe('CronScheduler.runJobNow & HTTP /api/cron/:id/run(s)', () => {
     rmSync(TEST_HOME, { recursive: true, force: true })
   })
 
+  it('change-only projects: real persisted scheduler skips stable states, checks time edges and never hides source failures', async () => {
+    const { AssistantOffice } = await import('../assistant/office.js')
+    const { AssistantCallbackInbox } = await import('../assistant/callbackInbox.js')
+    const { getTaskboardDb, closeTaskboardDb } = await import('../taskboard/db/index.js')
+    const db = getTaskboardDb()
+    const projectId = 'e46dfd5e-56fc-4808-abe6-9765786c54f0'
+    db.prepare("INSERT INTO tb_project(id,key,name,created_at,updated_at) VALUES(?,'FX','监测',1,1)").run(projectId)
+    const inbox = new AssistantCallbackInbox(':memory:')
+    inbox.setPrimarySession({ userId: '3', agentId: 'main', sessionId: 'web-assistant-test', title: '助理' })
+    const impl = { submitText: '待办有变更' }
+    const sessions = makeFakeSessions(impl)
+    const scheduler = new CronScheduler({ defaults: { model: 'glm-5.2' } } as any, sessions as any, async () => assert.fail('external delivery'))
+    scheduler.setProjectPorts({ getBoardProject: async id => ({ id, archivedAt: null }), getSessionBoardProject: async () => null })
+    const office = new AssistantOffice({ uid: '3', inbox, clock: () => scheduler, wake: () => {}, warn: e => assert.fail(String(e)) })
+    const run = async (id: string) => {
+      const result = await scheduler.runJobNow(id)
+      assert.ok(result.ok)
+      return result.run
+    }
+    try {
+      const report = await office.handle('3', { action: 'createSmart', mode: 'changes', goal: '核对项目', hours: 6, projectId })
+      const id = report.duties.find(d => d.mode === 'changes')!.id
+      // Exercise the scheduled path, not just run-now. No model session or
+      // occurrence should be created on a stable baseline.
+      const minute = new Date().getMinutes()
+      await scheduler.updateJob(id, { schedule: `${minute},${(minute + 1) % 60} * * * *` })
+      await (scheduler as unknown as { tick(): Promise<void> }).tick()
+      const scheduled = (await scheduler.listJobRuns(id))!
+      assert.equal(scheduled[0]?.trigger, 'scheduled')
+      assert.equal(scheduled[0]?.officeCheck?.skipped, true)
+      assert.equal(sessions.destroyed.length, 0)
+      db.prepare(`INSERT INTO tb_ticket(id,identifier,project_id,title,status,priority,type,reporter,source,created_at,updated_at)
+          VALUES('t','FX-1',?,'测试','running','P1','task','me','user',1,1)`).run(projectId)
+      const changed = await run(id)
+      assert.equal(changed.status, 'succeeded', changed.error ?? '')
+      assert.equal(changed.officeCheck?.skipped, false)
+      assert.equal((await run(id)).officeCheck?.skipped, true)
+      assert.equal(sessions.destroyed.length, 1)
+      db.exec('UPDATE tb_project SET archived_at=1')
+      assert.equal((await run(id)).code, 'OFFICE_SOURCE_UNAVAILABLE')
+      db.exec("UPDATE tb_project SET archived_at=NULL; UPDATE tb_ticket SET status='blocked'")
+      impl.submitText = ''
+      assert.equal((await run(id)).status, 'failed')
+      impl.submitText = 'HEARTBEAT_OK'
+      assert.equal((await run(id)).officeCheck?.skipped, false, 'failed run cannot commit a new baseline')
+      assert.equal((await run(id)).officeCheck?.skipped, true)
+      const latest = (await office.handle('3')).duties.find(d => d.id === id)
+      assert.deepEqual(latest?.checks, { total: 5, skipped: 3 })
+      const fixed = await office.handle('3', { action: 'createSmart', mode: 'report', goal: '交付简报', hours: 24 })
+      const fixedId = fixed.duties.find(d => d.mode === 'report')!.id
+      assert.equal((await run(fixedId)).code, 'OFFICE_REPORT_MISSING')
+      impl.submitText = '今日无变化'
+      assert.equal((await run(fixedId)).status, 'succeeded')
+      assert.equal((await run(fixedId)).status, 'succeeded')
+      await office.handle('3', { action: 'remove', id })
+      await office.handle('3', { action: 'remove', id: fixedId })
+    } finally {
+      office.stop()
+      scheduler.stop()
+      inbox.close()
+      closeTaskboardDb()
+    }
+  })
+
   it('office → persisted cron → simulated model → local archive → quiet receipt survives restart; generic routes cannot mutate duties', async () => {
     const { AssistantOffice } = await import('../assistant/office.js')
     const { AssistantCallbackInbox } = await import('../assistant/callbackInbox.js')

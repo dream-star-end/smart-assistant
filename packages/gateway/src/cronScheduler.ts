@@ -10,6 +10,7 @@
 import { type AgentDef, type OpenClaudeConfig, readAgentsConfig } from '@openclaude/storage'
 import { isHiddenSystemAgentId } from './agentVisibility.js'
 import { withDutyEvidence } from './cronDutyContext.js'
+import { checkDutyChange, isChangeDuty } from './assistant/changeDuty.js'
 import { isAllowedCronDeliverValue } from './cronChannels.js'
 import {
   addCronJobImpl,
@@ -1023,6 +1024,20 @@ export class CronScheduler {
     capture?: CronRunCapture,
   ): Promise<CronRunOutcome> {
     logger.info(`running job ${job.id}`, { jobId: job.id, heartbeat: !!job.heartbeat })
+    // Rule-only outcomes settle through the same scheduled run history, before
+    // creating a session, reserving an execution or calling a model.
+    if (isChangeDuty(job)) {
+      const check = await checkDutyChange(job).catch(() => null)
+      if (!check || !capture) {
+        if (capture) capture.error = '无法核对项目或检查记录，未调用模型；下次检查将重新核实。'
+        return { kind: 'terminal_failure', code: 'OFFICE_SOURCE_UNAVAILABLE' }
+      }
+      capture.officeCheck = check
+      if (check.skipped) {
+        capture.summary = '项目无新变化，未调用模型'
+        return { kind: 'silent' }
+      }
+    }
     const prompt = await withDutyEvidence(job, id => this.listJobRuns(id)).catch(() => null)
     if (prompt === null) return { kind: 'retryable_failure', code: 'DUTY_HISTORY_UNAVAILABLE' }
     const prepared = await prepareCronRunJobImpl({

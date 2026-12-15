@@ -52,6 +52,46 @@ it('only explicitly confirmed duties run; pause-all does not issue a normal sche
   expect(mutations[1]).toEqual({ action: 'pauseAll' })
 })
 
+it('suggestion only drafts; project monitor requires a project and confirmation; skip count is visible', async () => {
+  const mutations: unknown[] = []
+  const goal = '核对项目进展'
+  vi.stubGlobal('fetch', vi.fn(async (_: string, init: RequestInit) => {
+    if (init.method !== 'PUT') return Response.json({ ...base, follows: [], projects: [{ id: 'a', name: '甲' }],
+      idea: { id: 'idea', goal, count: 3 } })
+    mutations.push(JSON.parse(String(init.body)))
+    return Response.json({ ...base, duties: [{ id: 'd', mode: 'changes', goal, enabled: true,
+      schedule: '0 8 * * *', checks: { total: 4, skipped: 3 } }] })
+  }))
+  render(<AssistantOfficePanel auth={auth()} />)
+  fireEvent.click(screen.getByText('全天候托管'))
+  fireEvent.click(await screen.findByText('预览职责'))
+  expect(screen.getByLabelText('长期职责')).toHaveValue(goal)
+  fireEvent.change(screen.getByLabelText('托管方式'), { target: { value: 'changes' } })
+  expect(screen.getByText('确认开启')).toBeDisabled()
+  fireEvent.change(screen.getByLabelText('关联项目'), { target: { value: 'a' } })
+  expect(mutations).toEqual([])
+  click('确认开启')
+  expect(await screen.findByText(/4 次有效检查中，3 次未调用模型/)).toBeVisible()
+  expect(mutations).toEqual([{ action: 'createSmart', mode: 'changes', projectId: 'a', goal, hours: 24 }])
+})
+
+it('ticket follow shows evidence, offer dismissal never creates a schedule', async () => {
+  const mutations: unknown[] = []
+  const identifier = 'AA-1'
+  vi.stubGlobal('fetch', vi.fn(async (_: string, init: RequestInit) => {
+    if (init.method === 'PUT') mutations.push(JSON.parse(String(init.body)))
+    return Response.json({ ...base, focus: [{ identifier, title: '发版', reason: 'working', next: '核对回执' }],
+      idea: mutations.length < 2 ? { id: 'sample', goal: '核对交付', count: 4 } : undefined,
+      follows: mutations.length ? [{ identifier, title: '发版', next: '已关单', status: 'done', evidence: 'release-1' }] : [] })
+  }))
+  render(<AssistantOfficePanel auth={auth()} />)
+  fireEvent.click(screen.getByText('全天候托管'))
+  fireEvent.click(await screen.findByRole('button', { name: '跟进到结果 AA-1' }))
+  expect(await screen.findByText('验收记录：release-1')).toBeVisible()
+  click('不再建议')
+  expect(mutations).toEqual([{ action: 'follow', identifier }, { action: 'dismissIdea', id: 'sample' }])
+})
+
 it('finds a read report beyond the first page and requests the full text on demand', async () => {
   const full = '原始证据'.repeat(101)
   const fetcher = vi.fn(async (url: string) => {

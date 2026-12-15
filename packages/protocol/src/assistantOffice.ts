@@ -1,6 +1,9 @@
 /** Personal edition: cron owns duties, the board owns tickets. Never a second work queue. */
 export type AssistantOfficeCommand =
   | { action: 'create'; goal: string; hours: 6 | 12 | 24; projectId?: string }
+  | { action: 'createSmart'; goal: string; hours: 6 | 12 | 24; projectId?: string; mode: 'changes' | 'report' }
+  | { action: 'follow' | 'unfollow'; identifier: string }
+  | { action: 'dismissIdea' | 'later'; id: string }
   | { action: 'pause' | 'resume' | 'remove'; id: string }
   | { action: 'pauseAll' }
   | { action: 'watch'; enabled: boolean }
@@ -9,6 +12,8 @@ export interface AssistantDuty {
   id: string
   goal: string
   projectId?: string
+  mode?: 'changes' | 'report'
+  checks?: { total: number; skipped: number }
   schedule: string
   enabled: boolean
   nextAt?: string
@@ -27,7 +32,23 @@ export interface AssistantFocus {
   next: string
 }
 
+export interface AssistantFollow {
+  identifier: string
+  title: string
+  status: 'active' | 'done' | 'canceled' | 'unknown'
+  next: string
+  evidence?: string
+  checkedAt: number | null
+}
+export interface AssistantIdea {
+  id: string
+  count: number
+  goal: string
+}
+
 export interface AssistantOfficeReport {
+  follows?: AssistantFollow[]
+  idea?: AssistantIdea
   ok: true
   watching: boolean
   scheduler: 'available' | 'unavailable'

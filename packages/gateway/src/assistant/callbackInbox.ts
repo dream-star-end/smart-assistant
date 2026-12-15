@@ -13,6 +13,7 @@ import type {
   AssistantRoutingMetrics,
 } from '@openclaude/protocol'
 import Database from 'better-sqlite3'
+import { OfficeRecords } from './officeRecords.js'
 import {
   type AssistantMetricEventType,
   getAssistantLearningSummary,
@@ -162,10 +163,12 @@ function decodeConfirmation(row: RawConfirmationRow): ConfirmationRecord {
 
 export class AssistantCallbackInbox {
   private readonly db: Database.Database
+  readonly officeRecords: OfficeRecords
 
   constructor(path: string) {
     this.db = new Database(path, { timeout: 500 })
     this.db.pragma('journal_mode = WAL')
+    this.officeRecords = new OfficeRecords(this.db)
     this.db.exec(`
       CREATE TABLE IF NOT EXISTS assistant_office_watch (
         user_id TEXT PRIMARY KEY, watching INTEGER NOT NULL, checked_at INTEGER, signals TEXT NOT NULL DEFAULT '[]'

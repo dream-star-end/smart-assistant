@@ -17,6 +17,7 @@ export function cronDeliveryId(jobId: string, dueMinuteKey: number): string {
 
 // Exclusive namespace: duties use the cron executor, but only the owner's office UI may manage them.
 export const ASSISTANT_DUTY_PREFIX = 'oc-assistant-duty-'
+export const REPORT_PREFIX = ASSISTANT_DUTY_PREFIX + 'report-'
 export const MAX_RUN_HISTORY_PER_JOB = 20
 export const MAX_RUN_SUMMARY_CHARS = 240
 export const DEFAULT_CRON_LABEL_MAX_CHARS = 50
@@ -175,6 +176,7 @@ export type CronRunStatus = 'succeeded' | 'silent' | 'failed'
 export type CronRunTrigger = 'scheduled' | 'manual'
 
 export interface CronRunRecord {
+  officeCheck?: { digest: string; skipped: boolean }
   id: string
   jobId: string
   trigger: CronRunTrigger
@@ -190,6 +192,7 @@ export interface CronRunRecord {
 }
 
 export interface CronRunCapture {
+  officeCheck?: CronRunRecord['officeCheck']
   summary?: string | null
   error?: string | null
   outputFile?: string | null
@@ -283,6 +286,8 @@ export interface CronRunDurabilityHooks {
 }
 
 export interface CronJob {
+  /** Snapshot confirmed by the owner, only on opt-in project change duties. */
+  officeBaseline?: string
   id: string
   schedule: string
   agent: string
