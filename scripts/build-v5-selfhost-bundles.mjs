@@ -1062,6 +1062,11 @@ export async function buildSelfhostBundles(rawStageDir = process.cwd(), opts = {
 
   const egressHashInputs = [
     'dist/egress.mjs',
+    // egress/main.ts reads these from cwd at startup, outside the JS bundle.
+    'scripts/ocv5-289/box_keeper.py',
+    'scripts/ocv5-289/box_supervisor.py',
+    'scripts/ocv5-289/box_detached_runner.py',
+    'scripts/ocv5-289/box_virtual_mcp.py',
     'package-lock.json',
     'deploy/v5-selfhost/openclaude-v5-selfhost-egress@.service',
     'deploy/v5-selfhost/openclaude-v5-selfhost-egress@.socket',

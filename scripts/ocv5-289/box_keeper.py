@@ -85,15 +85,27 @@ def publish_terminal(proof_dir: str, epoch: str, cli_pid: int, reason: str,
             raise ValueError("TERMINAL_REASON_INVALID")
         content = (json.dumps(record, sort_keys=True,
             separators=(",", ":")) + "\n").encode("ascii")
-        fd = os.open(name, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW,
+        # Readers may inspect the name as soon as it exists. Stage in the
+        # same private directory, then link once: unlike replace(), a second
+        # publisher cannot overwrite the first keeper's terminal evidence.
+        pending = f".terminal-{os.urandom(12).hex()}.tmp"
+        fd = os.open(pending, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW,
             0o600, dir_fd=directory)
         try:
-            written = 0
-            while written < len(content):
-                written += os.write(fd, content[written:])
-            os.fsync(fd)
+            try:
+                written = 0
+                while written < len(content):
+                    count = os.write(fd, content[written:])
+                    if not count:
+                        raise OSError(errno.EIO, "TERMINAL_WRITE_STALLED")
+                    written += count
+                os.fsync(fd)
+            finally:
+                os.close(fd)
+            os.link(pending, name, src_dir_fd=directory, dst_dir_fd=directory,
+                    follow_symlinks=False)
         finally:
-            os.close(fd)
+            os.unlink(pending, dir_fd=directory)
         os.fsync(directory)
     finally:
         os.close(directory)
