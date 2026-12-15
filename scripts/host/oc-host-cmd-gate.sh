@@ -1625,8 +1625,14 @@ umask 077
 mkdir -p "$SLOTS_DIR"
 chmod 0700 "$SLOTS_DIR"
 
-# OCV5-1242: only the host classifier chooses a fixed family. This is
-# negative admission, never authority to enter test-mutex.sh or run a test.
+# Keep the same nested-batch veto for the queue and the final selector.
+_PLAN_BATCH=0
+case "$_CMD_KIND" in
+  npm:test|npm:run:test*|npm:run-script:test*|npm:run:check:v5*|npm:run-script:check:v5*) _PLAN_BATCH=1 ;;
+esac
+
+# Only the host classifier chooses a fixed family. This is negative
+# admission, never authority to enter test-mutex.sh or run a test.
 _TEST_FAMILY=""
 case "$_CMD_KIND" in
   npm:run:test:web-react|npm:run-script:test:web-react) _TEST_FAMILY=web-react ;;
@@ -2127,6 +2133,34 @@ _defer_family() {
   _wait_reason=test_family
 }
 
+# A planning reservation already leaves one non-batch medium slot. Let
+# the oldest such waiter compete when every older ticket is a batch.
+# FD 8 keeps each ticket stable. A fresh head hint permits a probe ONLY;
+# _try_slot must still prove the plan under FD 7 or restore strict FIFO.
+_residual_turn() {
+  [[ "$_POOL" == medium && "$_PLAN_BATCH" == 0 ]] || return 1
+  local prefix="$SLOTS_DIR/medium.wait." file hint tag rc saw_head=0
+  local LC_ALL=C
+  for file in "$prefix"*; do
+    if [[ "$file" == "$_QUEUE_FILE" ]]; then (( saw_head )); return; fi
+    [[ -f "$file" && "${file#"$prefix"}" =~ ^[0-9]{16}-g-[0-9]+-[0-9]+$ ]] || continue
+    [[ ! -L "$file" ]] || return 1
+    tag=""
+    { read -r hint && read -r _ && read -r tag; } <"$file" || tag=""
+    if [[ "$file" == "$_queue_head" ]]; then
+      [[ "$tag" == plan_batch && "$hint" =~ ^[1-9][0-9]{0,14}$ ]] || return 1
+      (( hint > _now && hint <= _now + 2500 )) || return 1
+      saw_head=1
+    elif [[ "$tag" != batch && "$tag" != plan_batch ]]; then
+      # Older runnable or legacy waiter: pass only a proven abandoned ticket.
+      rc=0
+      flock -n -E 75 "$file" true 2>/dev/null || rc=$?
+      (( rc == 0 )) || return 1
+    fi
+  done
+  return 1
+}
+
 # OCV5-1269: per-pool FIFO. FD 8 serializes ticket assignment and selection,
 # NOT waiting. A waiter owns only its ticket flock between attempts. A killed
 # waiter is collected by the next entrant, without PID/time/TTL guesses.
@@ -2167,7 +2201,7 @@ _queue_turn() {
   _queue_head="${first:-$_QUEUE_FILE}"
   if [[ "$_queue_head" != "$_QUEUE_FILE" ]]; then
     _wait_reason=fifo
-    return 1
+    _residual_turn || return 1
   fi
 }
 
@@ -2305,7 +2339,14 @@ _joint_allows() {
 _publish_ticket() {
   local expiry=$(( _now + 2500 ))
   if (( expiry > _absolute_ms )); then expiry=$_absolute_ms; fi
-  printf '%s\n%s %s %s\n' "$1" "$_queued_ms" "$expiry" "$_POOL_SLOTS" > "$_QUEUE_FILE"
+  # Previous selectors consume only the first two lines. Unmarked or
+  # legacy tickets never consent to being passed while they are live.
+  local tag=ordinary
+  if [[ "$_POOL" == medium && "$_PLAN_BATCH" == 1 ]]; then
+    tag=batch
+    if [[ "$_wait_reason" == plan_turn && "$1" != 0 ]]; then tag=plan_batch; fi
+  fi
+  printf '%s\n%s %s %s\n%s\n' "$1" "$_queued_ms" "$expiry" "$_POOL_SLOTS" "$tag" > "$_QUEUE_FILE"
 }
 
 _older_peer() {
@@ -2412,17 +2453,17 @@ _try_slot() {
   if _plan_turn; then
     # Leave one short lane when pressure permits. Never launch a fresh
     # nested batch: the later test mutex could wait on the same train.
-    local reserve=0
-    if [[ "$_POOL" == heavy ]] || (( active > 0 || _joint_limit < 7 )); then reserve=1; fi
-    case "$_CMD_KIND" in
-      npm:test|npm:run:test*|npm:run-script:test*|npm:run:check:v5*|npm:run-script:check:v5*) reserve=1 ;;
-    esac
-    if (( reserve )); then
+    if [[ "$_POOL" == heavy ]] || (( _PLAN_BATCH || active > 0 || _joint_limit < 7 )); then
       exec 9>&-
       _wait_reason=plan_turn
       return 1
     fi
     _check_peer=0  # the heavy peer cannot use this residual place
+  elif [[ "$_queue_head" != "$_QUEUE_FILE" ]]; then
+    # The heartbeat/ride expired or changed after the head's decision.
+    exec 9>&-
+    _wait_reason=fifo
+    return 1
   fi
   if (( _check_peer )) && _older_peer; then
     exec 9>&-
@@ -2457,9 +2498,9 @@ _shared_select() {
   return 1
 }
 
-# Only the FIFO head probes the ledger. Publish an expiring hint on its
+# Only the FIFO head publishes an expiring reservation hint on its
 # locked ticket, not a persistent reservation or another source of admission.
-# Followers use it for accounting ONLY; selection still runs every fence.
+# A follower may request a residual probe but must recheck every fence.
 _mark_release_wait() {
   [[ -n "$_QUEUE_FILE" && "$_queue_head" == "$_QUEUE_FILE" ]] || return 0
   case "$_wait_reason" in
@@ -2507,6 +2548,9 @@ while true; do
       _now="$(_now_ms)"
       _account_wait
       if (( _first_attempt || _now < _deadline_ms + _release_ms )); then
+        if [[ "$_queue_head" != "$_QUEUE_FILE" ]]; then
+          _log_syslog "action=residual class=$_POOL reason=plan_batch job_id=$_JOB_ID cmd_kind=$_CMD_KIND"
+        fi
         _queue_leave
         exec 8>&-
         break

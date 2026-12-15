@@ -508,6 +508,134 @@ echo "$2" >> runs
         self.assertEqual(run(cmd).returncode, 0)
         self.assertTrue(self.sentinel.exists())
 
+    def test_gate_only_first_runnable_medium_uses_residual_during_plan(self):
+        # A release can overlap one non-batch medium. Two older targeted
+        # suites must keep their tickets but cannot use that last opening.
+        gate = ["bash", str(ROOT / "scripts/host/oc-host-cmd-gate.sh")]
+        self.lease("registered", "ride")
+        slots = self.root / "slots"
+        slots.mkdir()
+        with self.database() as db:
+            seq = db.execute("SELECT seq FROM lease").fetchone()[0]
+        now = int(float(Path("/proc/uptime").read_text().split()[0]))
+        turn = slots / "plan.turn"
+        turn.write_text(f"{seq} {now} {now}\n")
+        npm = self.root / "bin/npm"
+        npm.write_text('#!/bin/bash\necho "$4" >> order\n')
+        npm.chmod(0o755)
+        self.env["PATH"] = str(npm.parent) + ":" + self.env["PATH"]
+
+        def queued(n):
+            tickets = sorted(slots.glob("medium.wait.*"))
+            return len(tickets) == n and tickets[0].read_text().split("\n")[0] not in ("", "0")
+
+        def launch(cmd, tag):
+            return self.start(gate, self.root / tag, self.gate_env(cmd, "40"))
+
+        def independent(tag):
+            file = tag + ".test.mjs"
+            (self.root / file).write_text(
+                'import fs from "node:fs"; fs.appendFileSync("order", "' + tag + '\\n");\n'
+                'for (let i=0; !fs.existsSync("finish-' + tag + '"); ++i) {\n'
+                '  if (i > 400) process.exit(91); await new Promise(r=>setTimeout(r,50));\n}\n')
+            return "node --test " + file
+
+        order = self.root / "order"
+        def lines():
+            return order.read_text().splitlines() if order.exists() else []
+
+        suite = "npm run test:web-react -- src/"
+        first = launch(suite + "a.test.tsx", "a")
+        self.until(lambda: queued(1), "first batch did not observe reservation")
+        second = launch(suite + "b.test.tsx", "b")
+        self.until(lambda: queued(2), "second batch did not queue")
+        original = sorted(slots.glob("medium.wait.*"))
+        front = launch(independent("front"), "front.log")
+        self.until(lambda: lines() == ["front"], "eligible command stranded behind batch FIFO")
+        self.assertEqual(sorted(slots.glob("medium.wait.*")), original)
+        self.assertEqual(len(list(slots.glob("*.meta"))), 1)
+        # With an occupied residual slot, no second medium may start.
+        next_job = launch(independent("next"), "next.log")
+        self.until(lambda: queued(3), "next command did not queue")
+        self.train("planned")
+        (self.root / "finish-front").touch()
+        self.assertEqual(front.wait(timeout=8), 0)
+        # A real train now blocks EVERYONE, including new arrivals.
+        denied = subprocess.run(gate, cwd=self.root, env=self.gate_env(independent("late"), "1"),
+                                text=True, capture_output=True, timeout=8)
+        self.assertEqual(denied.returncode, 75, denied.stderr)
+        self.assertEqual(lines(), ["front"])
+        self.assertIsNone(next_job.poll())
+        with self.database() as db:
+            db.execute("UPDATE train SET status='committed'")
+        self.until(lambda: lines() == ["front", "next"], "oldest eligible did not resume")
+        (self.root / "finish-next").touch()
+        self.assertEqual(next_job.wait(timeout=8), 0)
+        self.assertEqual(sorted(slots.glob("medium.wait.*")), original)
+        self.assertFalse(list(slots.glob("*.meta")))
+        turn.unlink()
+        self.assertEqual(first.wait(timeout=8), 0)
+        self.assertEqual(second.wait(timeout=8), 0)
+        self.assertEqual(lines(), ["front", "next", "src/a.test.tsx", "src/b.test.tsx"])
+        self.assertFalse(list(slots.glob("*.wait.*")))
+
+    def test_gate_residual_hint_cannot_grant_or_pass_an_older_runnable_ticket(self):
+        gate = ["bash", str(ROOT / "scripts/host/oc-host-cmd-gate.sh")]
+        self.lease("registered", "ride")
+        slots = self.root / "slots"
+        slots.mkdir()
+        with self.database() as db:
+            seq = db.execute("SELECT seq FROM lease").fetchone()[0]
+        now = int(float(Path("/proc/uptime").read_text().split()[0]))
+        head = self.lock(slots / "medium.wait.0000000000000001-g-123-456")
+        (self.root / "probe.test.mjs").write_text(
+            'import fs from "node:fs"; fs.writeFileSync("executed", "once");\n')
+
+        def probe(tag="plan_batch\n", age=0, pressure=False):
+            # Model the instant after the head published but before it
+            # can refresh: never rely on scheduler timing for this race.
+            stamp = int(float(Path("/proc/uptime").read_text().split()[0]) * 1000)
+            head.seek(0)
+            head.truncate()
+            head.write(f"{stamp+2300-age}\n{stamp} {stamp+2300} 2\n" + tag)
+            head.flush()
+            env = self.gate_env("node --test probe.test.mjs", "0")
+            if pressure:
+                (self.root / "meminfo").write_text("MemAvailable: 5242880 kB\n")
+            return subprocess.run(gate, cwd=self.root, env=env, text=True,
+                                  capture_output=True, timeout=8)
+
+        def denied(reason="fifo", **kwargs):
+            result = probe(**kwargs)
+            self.assertEqual(result.returncode, 75, result.stderr)
+            self.assertIn("reason=" + reason, result.stderr)
+            self.assertFalse(self.sentinel.exists())
+            self.assertFalse(list(slots.glob("*.meta")))
+
+        denied()  # no actual reservation, despite a fresh hint
+        turn = slots / "plan.turn"
+        turn.write_text(f"{seq} {now} {now}\n")
+        denied(tag="")  # mixed-version head
+        denied(tag="ordinary\n")
+        denied(age=4000)
+        denied("plan_turn", pressure=True)
+        lock = self.lock(self.deploy)
+        denied("deploy_lock")
+        lock.close()
+        older = slots / "medium.wait.0000000000000002-g-123-457"
+        follower = self.lock(older)
+        older.write_text("0\n1 2 2\nordinary\n")
+        denied()
+        follower.close()  # abandoned ticket no longer prevents progress
+        with self.database() as db:
+            db.execute("UPDATE lease SET status='cancelled'")
+        denied()
+        with self.database() as db:
+            db.execute("UPDATE lease SET status='registered'")
+        result = probe()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.sentinel.read_text(), "once")
+
     def npm_fixture(self):
         package = json.loads((ROOT / "package.json").read_text())
         package["workspaces"] = ["packages/web-react"]
