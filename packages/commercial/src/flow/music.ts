@@ -2,6 +2,7 @@
 // The editor lives in a disposable tab. Only a download from this request may cross the boundary.
 import { execFile } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
+import { PRODUCER_BROWSER } from './producer.js'
 import { validSlot, type Slot } from './servicePool.js'
 
 const DRIVER = String.raw`
@@ -50,11 +51,16 @@ try {
     await tab.locator('button[aria-label="Settings menu"]').getByText(/^MEMBER$/i).isVisible() &&
     !(await tab.getByText(/^(?:Log in|Sign in|Sign up|Continue with Google)$/i).first().isVisible())
   await button('Settings menu').getByText(/^MEMBER$/i).waitFor({timeout:22000})
-  await button('Open compose panel').waitFor()
+  const classic = button('Open compose panel')
+  const side = tab.locator('button[aria-label="New side chat"]:visible').last()
+  await classic.or(side).first().waitFor()
   if (!await signedIn()) return false
+  if (!await classic.isVisible()) {
+    ${PRODUCER_BROWSER}
+  }
   if (!job.input) return true
   // Compose directly, never send an untrusted prompt to the account-level Producer chat.
-  await button('Open compose panel').click()
+  await classic.click()
   const sound = textbox('Sound description')
   await sound.waitFor({timeout:35000})
   if (!await signedIn() || await sound.inputValue() || await tab.getByRole('dialog').count()) return false
