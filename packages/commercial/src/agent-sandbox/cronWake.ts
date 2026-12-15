@@ -233,6 +233,16 @@ export function computeMinNextFire(cronYamlText: string, from: Date): MinNextFir
 
 // ─── 兜底 rescan(枚举 v5 用户 + 本机读卷 + 对账 upsert)────────────────
 
+// Selfhost only. An empty regular file's mtime is the last successful scan.
+// No parsing of user input, no symlink traversal, no model or job creation.
+export async function assistantWatchDeadline(cronPath: string, now: number): Promise<Date | null> {
+  try {
+    const stat = await fsp.lstat(join(cronPath, "..", ".assistant-watch"));
+    if (!stat.isFile() || stat.size !== 0 || stat.mtimeMs > now + 60_000) return null;
+    return new Date(stat.mtimeMs + 600_000);
+  } catch { return null; }
+}
+
 export interface RescanDeps {
   runner: CronWakeRunner;
   now?: () => number;
@@ -284,8 +294,16 @@ export async function runCronWakeRescan(deps: RescanDeps): Promise<RescanResult>
           throw e;
         }
       }
-      const { nextFireAt, jobsEnabled } =
+      let { nextFireAt, jobsEnabled } =
         text === null ? { nextFireAt: null, jobsEnabled: 0 } : computeMinNextFire(text, new Date(now()));
+      if (process.env.OC_SELFHOST_ENGINE_LOCAL_TURNS === "1") {
+        const deadline = await assistantWatchDeadline(path, now());
+        if (deadline && (!nextFireAt || deadline < nextFireAt)) {
+          nextFireAt = deadline;
+          jobsEnabled++;
+          if (deadline.getTime() < now()) log.warn("assistant_watch_late", { uid: uid.toString() });
+        }
+      }
       await upsertCronWakeIndex(deps.runner, {
         userId: uid,
         runtimeChannel: channel,

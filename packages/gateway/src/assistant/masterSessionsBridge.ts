@@ -111,6 +111,19 @@ async function callMasterAssistantSessions(
   }
 }
 
+export async function readCoordinationProof(bridge: MasterSessionsBridge, sessionId: string, job: string) {
+  const config = bridge.readConfig()
+  if (!config) return 'unknown' as const
+  const clientMessageId = 'sta-cb-' + job
+  const res = await callMasterAssistantSessions(config, { action: 'receipt', sessionId, clientMessageId }, bridge.fetchImpl, 1500)
+  if (res.ok && res.data.clientMessageId === clientMessageId && res.data.sessionId === sessionId) {
+    const status = res.data.delivery
+    if (status === 'completed' || status === 'failed' || status === 'interrupted' ||
+        status === 'not_accepted' || status === 'pending') return status
+  }
+  return 'unknown' as const
+}
+
 export async function syncMasterChatAppsPrefs(
   cfg: V3WechatOutboundConfig | null | undefined,
   chatAppsSyncEnabled: boolean,

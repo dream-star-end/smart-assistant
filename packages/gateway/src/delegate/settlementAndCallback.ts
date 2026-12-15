@@ -626,6 +626,10 @@ export async function emitAndBuildCompletedDelegateResult(
     verdict: outcome.verdict,
     tokensIn,
     tokensOut,
+    ...(input.beforeSubmit ? {
+      cacheRead: computeTokenDelta(session.totalCacheReadTokens, opts.ownBaseline?.cacheRead),
+      cacheWrite: computeTokenDelta(session.totalCacheCreationTokens, opts.ownBaseline?.cacheCreation),
+    } : {}),
     costUsd,
     costImprecise: priced.costImprecise || opts.ownBaseline?.imprecise,
     ...(input.memberName ? { memberName: input.memberName } : {}),

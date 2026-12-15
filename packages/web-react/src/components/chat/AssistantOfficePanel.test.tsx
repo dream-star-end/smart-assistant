@@ -109,3 +109,31 @@ it('finds a read report beyond the first page and requests the full text on dema
   fireEvent.click(await screen.findByText('旧回报'))
   expect(await screen.findByText(full)).toBeVisible()
 })
+
+it('background check is distinct from opening the panel; acknowledgement and drafted review never dispatch without confirmation',async()=>{
+  const changes: object[]=[]
+  const c={lastSweep:null,recoveredAt:null,gapMs:0,stale:1,overdue:0,waiting:0,unresolved:1,delivered:2,
+    receipts:[{key:'proof',label:'历史操作',detail:'未重发',issue:true,at:Date.now()}],
+    routineModel:'antigravity-gemini-4-neon',routing:[]}
+  vi.stubGlobal('fetch',vi.fn(async(_:string,init:RequestInit)=>{
+    if (init.method==='PUT') changes.push(JSON.parse(String(init.body)))
+    return Response.json({...base,continuity:changes.length ? {...c,receipts:[],unresolved:0}:c,
+      focus:[{identifier:'AA-9',title:'待核对',reason:'blocked',plan:{group:'prepare',signal:'核实网络',score:12}}],
+      follows:[],duties:changes.length>1 ? [{id:'d',goal:'核实',enabled:true,
+        usage:{model:'neon',input:20,output:5,cacheRead:18},allowance:{until:Date.now()+10000,state:'active',daily:1,used:1}}]:[]})
+  }))
+  render(<AssistantOfficePanel auth={auth()}/>)
+  fireEvent.click(screen.getByText('全天候托管'))
+  expect(await screen.findByText('等待首轮后台检查')).toBeVisible()
+  click('已知悉，不重发')
+  await vi.waitFor(()=>expect(screen.queryByText('已知悉，不重发')).toBeNull())
+  click('拟定复查职责')
+  const goal=(screen.getByLabelText('长期职责') as HTMLTextAreaElement).value
+  expect(goal).toContain('AA-9')
+  expect(screen.getByLabelText('授权期限')).toHaveValue('7')
+  expect(changes).toEqual([{action:'reviewed',key:'proof'}])
+  click('确认开启')
+  expect(await screen.findByText(/近 24 小时已用 1\/1 次/)).toBeVisible()
+  expect(screen.getByText(/缓存读取 18/)).toBeVisible()
+  expect(changes[1]).toEqual({action:'createLimited',days:7,daily:1,hours:24,goal,mode:'normal'})
+})

@@ -280,8 +280,9 @@ async function executeAssistantDispatch(
         opts.precomputedDecision ??
         (await io.router.route(routeInput, { userId, userHint: userHint || undefined }))
       const riskOrInjection = Boolean(decision.riskAlert || decision.injectionRisk)
+      const needsClarification = io.coordination && decision.routeAction === 'clarify_first' && !riskOrInjection
       const needsBudgetNotice =
-        !riskOrInjection &&
+        !riskOrInjection && !needsClarification &&
         prefs.budgetNoticeEnabled &&
         !input.confirmed &&
         !input.model &&
@@ -303,6 +304,12 @@ async function executeAssistantDispatch(
           io.warn(err)
         }
       }
+      // An unclear instruction is not consent and is not necessarily dangerous.
+      // Do not turn a clarification request into a high-risk one-click approval.
+      if (needsClarification && !input.confirmed) return { shortCircuit: {
+        ok: true, operationId, jobId: '', agentId: decision.targetAgentId, status: 'needs_user',
+        reused: false, routeDecision: decision, message: '请先补充目标、范围或验收标准，尚未派单。',
+      } }
       if (riskOrInjection && !input.confirmed) {
         return createPendingConfirmationOutcome(io, userId, operationId, parentKey, persisted, decision, 'risk')
       }
@@ -310,6 +317,7 @@ async function executeAssistantDispatch(
         return createPendingConfirmationOutcome(io, userId, operationId, parentKey, persisted, decision, 'budget')
       }
       const shaped = shapeDispatchForExecMode(input.goal, input.context, decision)
+      if (io.coordination) io.inbox.receipts.expectDelegate(userId, operationId, parentKey, decision)
       io.operations.expectDelegate(operationId, parentKey, shaped.goal, decision, shaped.fallbackGoal)
       const receipt = await io.delegate(req, {
         async: true,
@@ -447,7 +455,10 @@ async function handleSessionAction(
       userId,
       operationId,
       ['send', key(parent), id, message, field(body, 'notifyPolicy')],
-      () => io.send(userId, target, message, operationId),
+      () => {
+        if (io.coordination) io.inbox.receipts.expectSend(userId, operationId, target)
+        return io.send(userId, target, message, operationId)
+      },
     )
     // The durable operation tracks injection only. Project after idempotency replay so old
     // receipts are also safe, without leaving synthetic workers in the active operations set.
@@ -701,7 +712,13 @@ async function handle(
     const title = field(body, 'title', 200) ?? '助理工作会话'
     const initial = field(body, 'initialPrompt', 64000)
     await io.create(userId, sessionId, title, agentId)
-    const job = initial ? await io.send(userId, { sessionId, agentId }, initial, randomUUID()) : undefined
+    const op = randomUUID()
+    const job = !initial ? undefined : !io.coordination
+      ? await io.send(userId, {sessionId, agentId}, initial, op)
+      : await io.operations.run(userId,op,['initial',sessionId,initial],async () => {
+          io.inbox.receipts.expectSend(userId,op,{sessionId,agentId})
+          return io.send(userId,{sessionId,agentId},initial,op)
+        })
     return { ok: true, sessionId, agentId, title, archived: false, job }
   }
   return handleSessionAction(action, io, userId, url, id, body, parent)

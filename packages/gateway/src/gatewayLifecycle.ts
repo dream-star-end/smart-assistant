@@ -1,3 +1,5 @@
+import { officeFor } from './assistant/officeControl.js'
+import { rankReady } from './assistant/workPlan.js'
 import { createTaskboardPreflight } from './taskboard/stagePreflight.js'
 import { startLogTimingReporter } from '@openclaude/protocol/nodeLogTiming'
 /**
@@ -114,6 +116,7 @@ export interface GatewayLifecycleHost {
   _remoteSwarmRuntime: Gateway['_remoteSwarmRuntime']
   _retryDelegateNotifies: Gateway['_retryDelegateNotifies']
   _runLog: Gateway['_runLog']
+  _runDelegateTask: Gateway['_runDelegateTask']
   _runTaskboardDelegate: Gateway['_runTaskboardDelegate']
   _runTurnDispatchRecoverySweep: Gateway['_runTurnDispatchRecoverySweep']
   _shutdownPromise: Gateway['_shutdownPromise']
@@ -650,6 +653,8 @@ export async function start(this: GatewayLifecycleHost): Promise<void> {
   this.cron.setProjectPorts(this.cronProjectPorts())
   this.cron.lastActiveChannel = this.lastActiveChannel
   this.cron.getRegisteredDeliverChannels = () => this.channels.keys()
+  const officeBinding = officeFor(this)
+  if (officeBinding) this.cron.setAssistantOffice({ ...officeBinding, run: input => this._runDelegateTask(input) })
   this.cron.start().catch((err) => this.log.error('cron start failed', undefined, err))
   if (isDelegateSmEnabled()) {
     this.cron.delegateJobs = this._ensureDelegateJobStore()
@@ -888,6 +893,7 @@ export async function start(this: GatewayLifecycleHost): Promise<void> {
       },
     })
     this._taskboardPatrol = new PatrolEngine({
+      rankReady: (db, items, now) => officeBinding?.watching() ? rankReady(db, items, now) : undefined,
       preflightStages: (stages) => createTaskboardPreflight({ getAgentsConfig: () => this._getAgentsConfig(), defaultModel: this.deps.config.defaults.model })(stages),
       getDb: () => getTaskboardDb(),
       delegate: (input) => this._runTaskboardDelegate(input),
@@ -910,6 +916,7 @@ export async function start(this: GatewayLifecycleHost): Promise<void> {
         .catch((err) => this.log.error('taskboard patrol job failed', undefined, err))
     })
     this._taskboardTickTimer = setInterval(() => {
+      officeBinding?.react()
       this._taskboardPatrol
         ?.tick()
         .catch((err) => this.log.error('taskboard tick failed', undefined, err))

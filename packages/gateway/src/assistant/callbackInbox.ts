@@ -13,6 +13,8 @@ import type {
   AssistantRoutingMetrics,
 } from '@openclaude/protocol'
 import Database from 'better-sqlite3'
+import { ReceiptLedger } from './receiptLedger.js'
+import { OfficeControl } from './officeControl.js'
 import { OfficeRecords } from './officeRecords.js'
 import {
   type AssistantMetricEventType,
@@ -163,12 +165,16 @@ function decodeConfirmation(row: RawConfirmationRow): ConfirmationRecord {
 
 export class AssistantCallbackInbox {
   private readonly db: Database.Database
+  readonly control: OfficeControl
+  readonly receipts: ReceiptLedger
   readonly officeRecords: OfficeRecords
 
   constructor(path: string) {
     this.db = new Database(path, { timeout: 500 })
     this.db.pragma('journal_mode = WAL')
     this.officeRecords = new OfficeRecords(this.db)
+    this.receipts = new ReceiptLedger(this.db)
+    this.control = new OfficeControl(this.db)
     this.db.exec(`
       CREATE TABLE IF NOT EXISTS assistant_office_watch (
         user_id TEXT PRIMARY KEY, watching INTEGER NOT NULL, checked_at INTEGER, signals TEXT NOT NULL DEFAULT '[]'
@@ -415,8 +421,11 @@ export class AssistantCallbackInbox {
   }
 
   releaseRejected(input: Pick<Operation, 'operationId' | 'userId' | 'requestHash'>) {
-    this.db.prepare(`DELETE FROM assistant_operations WHERE operation_id=? AND user_id=? AND request_hash=? AND job_id=''`)
-      .run(input.operationId, input.userId, input.requestHash)
+    this.db.transaction(() => {
+      const removed = this.db.prepare(`DELETE FROM assistant_operations WHERE operation_id=? AND user_id=? AND request_hash=? AND job_id=''`)
+        .run(input.operationId, input.userId, input.requestHash)
+      if (removed.changes) this.receipts.forget(input.userId, input.operationId)
+    })()
   }
 
   updateOperationStatus(jobId: string, status: AssistantDispatchResponse['status']) {

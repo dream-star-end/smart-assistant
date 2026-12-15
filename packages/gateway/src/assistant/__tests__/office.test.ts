@@ -21,7 +21,7 @@ function setup(t: TestContext) {
   const errors: unknown[] = []
   const counters = { now: Date.UTC(2026, 11, 14, 15, 59), reconciled: 0, healthy: true }
   const create = () => new AssistantOffice({
-    uid, inbox, db: () => db, now: () => counters.now, wake: id => wakes.push(id),
+    routineModel: 'antigravity-gemini-4-neon', uid, inbox, db: () => db, now: () => counters.now, wake: id => wakes.push(id),
     warn: error => errors.push(error), output: async () => '核验完成'.repeat(200),
     reconcile: () => { counters.reconciled++ }, healthy: () => counters.healthy,
     clock: () => ({
@@ -230,4 +230,68 @@ test('explicit duties use the real wake-index contract; no double create, no cro
   await next.handle(uid, { action: 'remove', id: job.id })
   assert.equal(jobs.length, 2)
   assert.equal(inbox.countUnread(uid), 2)
+})
+
+test('background health cannot be forged by loading UI; missed window, ranking and revocation survive restart', async t => {
+  const { db, add, office, uid, counters, create, inbox } = setup(t)
+  const { rankReady } = await import('../workPlan.js')
+  add('AA-1','ready')
+  add('AA-2','blocked','网络超时')
+  add('AA-3','blocked','已暂停')
+  add('AA-4','ready',undefined,counters.now+1000)
+  db.exec("INSERT INTO tb_ticket_relation VALUES('edge','AA-1','AA-2','blocks',1)")
+  const first = await office.handle(uid)
+  assert.equal(first.continuity?.lastSweep,null)
+  const plan = (id: string) => first.focus.find(f=>f.identifier===id)!.plan!
+  assert.equal(plan('AA-1').unlocks,1)
+  assert.deepEqual(plan('AA-2').blockers,['AA-1'])
+  assert.equal(plan('AA-2').group,'await')
+  assert.equal(plan('AA-3').nextReview,null)
+  const weights = rankReady(db,first.focus.map(f => ({identifier:f.identifier,createdAt:1,dueDate:f.dueAt})),counters.now)
+  assert.ok(weights.get('AA-4')! > weights.get('AA-1')! && weights.get('AA-1')! > weights.get('AA-2')!)
+  await office.tick()
+  const last = counters.now
+  assert.equal(inbox.control.wakeAt(uid),last+600000)
+  counters.now += 901000
+  office.stop()
+  const restarted = create()
+  t.after(() => restarted.stop())
+  assert.equal((await restarted.handle(uid)).continuity?.lastSweep,last)
+  await restarted.tick()
+  const recovered = (await restarted.handle(uid)).continuity!
+  assert.equal(recovered.gapMs,901000)
+  assert.equal(recovered.recoveredAt,counters.now)
+  await restarted.handle(uid,{action:'watch',enabled:true})
+  assert.equal(inbox.control.scan(uid).lastSweep,counters.now)
+  await restarted.handle(uid,{action:'watch',enabled:false})
+  await restarted.tick()
+  assert.equal(inbox.control.wakeAt(uid),null)
+})
+
+test('grants are job/owner/content-bound, atomic across delivery IDs and roll off without automatic renewal',async t => {
+  const {uid,inbox,jobs,counters,office} = setup(t)
+  const command = {action:'createLimited',hours:6,days:7,daily:2,goal:'检查交付',mode:'normal'}
+  await assert.rejects(office.handle(uid,{...command,daily:5}),/INVALID_ALLOWANCE/)
+  await assert.rejects(office.handle(uid,{...command,days:90}),/INVALID_ALLOWANCE/)
+  await office.handle(uid,command)
+  const job=jobs[0]
+  const {control}=inbox
+  const now=counters.now
+  assert.equal(control.reserve('4',job,'a',now),false)
+  for (const patch of [{prompt:'new'}, {agent:'other'}, {model:'other'}, {schedule:'* * * * *'}, {boardProjectId:'x'}]) {
+    assert.equal(control.reserve(uid,{...job,...patch},'wrong',now),false)
+  }
+  assert.equal(control.reserve(uid,job,'a',now),true)
+  assert.equal(control.reserve(uid,job,'a',now),false)
+  await office.handle(uid,{action:'pause',id:job.id})
+  assert.equal(control.reserve(uid,{...job,enabled:true},'b',now),false)
+  await office.handle(uid,{action:'resume',id:job.id})
+  assert.equal(control.reserve(uid,job,'b',now),true)
+  assert.equal(control.reserve(uid,job,'c',now+86399999),false)
+  assert.equal(control.reserve(uid,job,'c',now+86400000),true)
+  counters.now+=7*86400000
+  await office.tick()
+  assert.equal(job.enabled,false)
+  assert.equal(control.status(uid,job,counters.now).state,'expired')
+  await assert.rejects(office.handle(uid,{action:'resume',id:job.id}),/GRANT_EXPIRED/)
 })

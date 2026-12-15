@@ -107,6 +107,11 @@ const RequestBodySchema = z.discriminatedUnion("action", [
   ListActionSchema,
   OwnerActionSchema,
   PeekActionSchema,
+  z.object({
+    action: z.literal("receipt"),
+    sessionId: z.string(),
+    clientMessageId: z.string().regex(/^sta-cb-as-[0-9a-f]{32}$/),
+  }).strict(),
   ArchiveActionSchema,
   SyncPrefsActionSchema,
   ChatAppsPushActionSchema,
@@ -337,6 +342,18 @@ async function dispatchAssistantSessionsAction(
     return;
   }
 
+  if (body.action === "receipt") {
+    // Exact, owner-scoped proof. No history, transcript or synthetic new turn.
+    const row = await storage.getClientSessionCollabParent(body.sessionId, userId);
+    const evidence = row && deps.coordinationDb
+      ? await coordinationPeek([{ role: "user", id: body.clientMessageId }], userId, body.sessionId, deps.coordinationDb)
+      : [];
+    sendJson(res, 200, {
+      ok: true, sessionId: body.sessionId, clientMessageId: body.clientMessageId,
+      delivery: evidence[0]?.coordinationDelivery ?? "unknown",
+    });
+    return;
+  }
   if (body.action === "owner") {
     const row = await storage.getClientSessionCollabParent(body.sessionId, userId);
     sendJson(res, 200, {

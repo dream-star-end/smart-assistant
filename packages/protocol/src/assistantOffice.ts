@@ -1,5 +1,7 @@
 /** Personal edition: cron owns duties, the board owns tickets. Never a second work queue. */
 export type AssistantOfficeCommand =
+  | { action: 'createLimited'; goal: string; hours: 6 | 12 | 24; projectId?: string; mode: 'normal' | 'changes' | 'report'; days: 7 | 30; daily: number }
+  | { action: 'reviewed'; key: string }
   | { action: 'create'; goal: string; hours: 6 | 12 | 24; projectId?: string }
   | { action: 'createSmart'; goal: string; hours: 6 | 12 | 24; projectId?: string; mode: 'changes' | 'report' }
   | { action: 'follow' | 'unfollow'; identifier: string }
@@ -14,6 +16,9 @@ export interface AssistantDuty {
   projectId?: string
   mode?: 'changes' | 'report'
   checks?: { total: number; skipped: number }
+  model?: string
+  usage?: { model?: string; input?: number | null; output?: number | null; cacheRead?: number | null; cacheWrite?: number | null }
+  allowance?: { until: number; daily: number; used: number; state: 'active' | 'paused' | 'expired' | 'mismatch' }
   schedule: string
   enabled: boolean
   nextAt?: string
@@ -28,6 +33,16 @@ export interface AssistantFocus {
   status: string
   priority: string
   dueAt: number | null
+  plan?: {
+    group: 'advance' | 'prepare' | 'decide' | 'await' | 'hold'
+    signal: string
+    nextReview: number | null
+    changedAt: number
+    unlocks: number
+    blockers: string[]
+    stale: boolean
+    score: number
+  }
   reason: 'overdue' | 'soon' | 'review' | 'dependency' | 'blocked' | 'held' | 'working' | 'queued'
   next: string
 }
@@ -47,6 +62,19 @@ export interface AssistantIdea {
 }
 
 export interface AssistantOfficeReport {
+  continuity?: {
+    lastSweep: number | null
+    recoveredAt: number | null
+    gapMs: number
+    overdue: number
+    stale: number
+    waiting: number
+    unresolved: number
+    delivered: number
+    receipts: { key: string; label: string; detail: string; at: number; issue: boolean }[]
+    routineModel: string
+    routing: { source: string; tier: string; model: string; mode: string; at: number }[]
+  }
   follows?: AssistantFollow[]
   idea?: AssistantIdea
   ok: true

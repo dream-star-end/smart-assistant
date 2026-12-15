@@ -136,6 +136,8 @@ export type ParentEngineForCollabSessionInput = {
   url: URL
 }
 
+/** `_runDelegateTask` 结果。rejected=闸/校验拒(HTTP 壳映射 4xx/429/503);error=session
+ *  创建等意外(映射 500);completed=真正执行完(ok/output/error/timedOut,review 还带 verdict)。 */
 export type DelegateTaskResult =
   | {
       kind: 'rejected'
@@ -161,9 +163,14 @@ export type DelegateTaskResult =
       /** 从内存 session 抄的用量。taskboard 回写 run;普通 delegate 可忽略。 */
       tokensIn?: number | null
       tokensOut?: number | null
+      cacheRead?: number | null
+      cacheWrite?: number | null
       costUsd?: number | null
       costImprecise?: boolean
       sessionKey?: string
+      memberName?: string
+      workspacePath?: string
+      workspaceBranch?: string
     }
 
 export type ResolveDelegateParentArgs = {

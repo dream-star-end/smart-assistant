@@ -289,6 +289,7 @@ export async function prepareCronRunJobImpl(args: {
   sessions: SessionManager
   projectPorts?: CronProjectPorts
   onDeliver: CronDeliverFn
+  runOffice?: (project: Extract<CronProjectResolution, { ok: true }>) => Promise<CronRunOutcome>
   hasOriginSessionFire: boolean
   runOriginSessionJob: (
     job: CronJob,
@@ -372,6 +373,7 @@ export async function prepareCronRunJobImpl(args: {
     }
     return { kind: 'outcome', outcome: originOutcome }
   }
+  if (args.runOffice) return { kind: 'outcome', outcome: await args.runOffice(project) }
   return prepareIsolatedCronSession({
     config,
     sessions,

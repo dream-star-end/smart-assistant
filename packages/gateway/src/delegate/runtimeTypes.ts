@@ -6,7 +6,6 @@ import { join } from 'node:path'
 import { paths as storagePaths, type AgentDef, type FrozenProjectContext } from '@openclaude/storage'
 import {
   failureClassFromLocalExecutionCode,
-  type DelegateFailureClass,
   type DurableCodexBilling,
   type DurableGoalUsageRecord,
   type DurableRuntimeEvent,
@@ -16,7 +15,7 @@ import {
 } from '@openclaude/protocol'
 import type { IncomingHttpHeaders, IncomingMessage } from 'node:http'
 import { offloadPayloadIfOversized } from '../payloadOffloadGate.js'
-import type { LocalExecutionRejectCode } from '../modelCatalogClient.js'
+import type { DelegateTaskResult } from '../contracts/gatewayHandlerTypes.js'
 import type { LocalExecutionDecision } from '../localExecution.js'
 import type { GatewayHostPort as Gateway } from '../contracts/gatewayHostPort.js'
 import type { DelegateJobHttpResult } from '../delegateJobs.js'
@@ -139,40 +138,7 @@ export type ResolveDelegateParentArgs = {
   sourceAgent?: unknown
 }
 
-/** `_runDelegateTask` 结果。rejected=闸/校验拒(HTTP 壳映射 4xx/429/503);error=session
- *  创建等意外(映射 500);completed=真正执行完(ok/output/error/timedOut,review 还带 verdict)。 */
-export type DelegateTaskResult =
-  | {
-      kind: 'rejected'
-      httpStatus: number
-      message: string
-      code?: LocalExecutionRejectCode
-      failureClass?: DelegateFailureClass
-      cancelled?: boolean
-      /** Capacity reject lost the race to claimQueued; job is already dispatched. */
-      alreadyDispatched?: boolean
-    }
-  | { kind: 'error'; message: string; failureClass?: DelegateFailureClass }
-  | {
-      kind: 'completed'
-      ok: boolean
-      output: string
-      error?: string
-      timedOut: boolean
-      cancelled?: boolean
-      actualModel?: string
-      runId: string
-      verdict?: ReviewVerdict
-      /** 从内存 session 抄的用量。taskboard 回写 run;普通 delegate 可忽略。 */
-      tokensIn?: number | null
-      tokensOut?: number | null
-      costUsd?: number | null
-      costImprecise?: boolean
-      sessionKey?: string
-      memberName?: string
-      workspacePath?: string
-      workspaceBranch?: string
-    }
+export type { DelegateTaskResult } from '../contracts/gatewayHandlerTypes.js'
 
 export interface DelegateRuntimeDeps {
   readonly DELEGATE_CONTEXT_HEADER: string

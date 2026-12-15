@@ -620,6 +620,20 @@ test("coordination peek binds each delivery to the verified owner and exact admi
       },
     },
   });
+  async function proof(sessionId: string, clientMessageId: string) {
+    const res = makeRes();
+    await h(makeReq({ auth: `Bearer ${TOKEN_U42}`, body: { action: "receipt", sessionId, clientMessageId } }), res, CTX);
+    return res;
+  }
+  assert.equal((await proof("web-foreign", first)).body.delivery,"unknown");
+  assert.equal((await proof("web-check","unrelated")).statusCode,400);
+  assert.equal(queries.length,0);
+  assert.deepEqual((await proof("web-check", first)).body, {
+    ok:true,sessionId:"web-check",clientMessageId:first,delivery:"not_accepted",
+  });
+  assert.deepEqual(queries,[["42","web-check",[first]]]);
+  assert.equal(fake.peekCalls.length,0);
+  queries.length=0;
   const peek = async (sessionId: string) => {
     const res = makeRes();
     await h(makeReq({ auth: `Bearer ${TOKEN_U42}`, body: { action: "peek", sessionId } }), res, CTX);
