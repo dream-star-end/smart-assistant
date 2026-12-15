@@ -145,7 +145,7 @@ export class FlowServicePool {
       const music = enable && await verify(slot)
       if (this.members.get(slot) !== current) throw new FlowError(409, 'FLOW_BUSY', '账号状态已变化')
       this.save({ ...current, music })
-      if (enable && !music) throw new FlowError(409, 'FLOW_MUSIC_LOGIN', '未能确认会员权益及独立作曲入口。若已进入 Producer 且只有聊天框，无需重复登录；共享配乐暂未启用。')
+      if (enable && !music) throw new FlowError(409, 'FLOW_MUSIC_LOGIN', '未能确认会员权益或作曲入口。若已登录，请先交还音乐专窗并确认 Producer 可新建侧聊和编辑风格，再点「启用订阅配乐」。图像和视频不受影响。')
     } finally {
       this.playing.delete(slot)
     }

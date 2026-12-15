@@ -100,7 +100,7 @@ export function FlowPoolSection({ view, refresh }: { view: FlowPoolView; refresh
           {verified?.slot === m.slot && !m.music && (
             <output className="text-meta text-fg">
               {verified.direct === false
-                ? "音乐登录已验证，无需重新登录。未检测到独立作曲入口，不会把用户提示词发到共享的 Producer 对话。"
+                ? "音乐登录已验证，无需重新登录。点「启用订阅配乐」检查新版 Producer，每次作曲会新建独立侧聊，不使用主对话。"
                 : "音乐登录已验证。启用订阅配乐时会单独检查作曲入口与会员权益。"}
             </output>
           )}
@@ -108,7 +108,7 @@ export function FlowPoolSection({ view, refresh }: { view: FlowPoolView; refresh
             <>
               <span className="text-meta text-muted">{m.musicBusy ? "音乐处理中" : m.music ? "音乐已启用" : "音乐未启用"}</span>
               <Button size="sm" variant={m.music ? "secondary" : "primary"}
-                title="独立验证订阅，使用服务账号积分。每人每天最多 10 次共享音频请求。"
+                title="验证不扣额度，生成使用服务账号积分。每人每天最多 10 次共享音频请求。"
                 disabled={saving || !!editing || !!musicSlot || m.musicBusy}
                 onClick={() => void setMusic(m.slot, !m.music)}>{m.music ? "暂停音乐" : "启用订阅配乐"}</Button>
             </>

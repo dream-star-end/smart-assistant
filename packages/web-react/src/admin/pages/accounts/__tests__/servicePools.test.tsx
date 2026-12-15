@@ -397,7 +397,7 @@ test("Flow Music authorization during video work never sends a pause or switches
   adminSend.mockResolvedValueOnce({musicLogin:true,direct:false});
   verify();
   expect(await section.findByText(/音乐登录已验证，无需重新登录/)).toBeTruthy();
-  expect(section.getByText(/未检测到独立作曲入口/)).toBeTruthy();
+  expect(section.getByText(/每次作曲会新建独立侧聊/)).toBeTruthy();
   expect(section.queryByTestId("pool-session")).toBeNull();
   expect(adminSend.mock.calls).toEqual([check,check,check]);
   fireEvent.click(section.getByRole("button", {name:"启用订阅配乐"}));
