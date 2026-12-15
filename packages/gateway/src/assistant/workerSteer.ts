@@ -73,7 +73,7 @@ export interface AssistantWorkerLiveSnapshot {
 
 export interface AssistantNativeSteerResult {
   readonly ok: true
-  readonly status?: AssistantDispatchResponse['status']
+  readonly status?: AssistantWorkerSteerResponse['status']
   readonly message?: string
 }
 
@@ -407,6 +407,7 @@ export async function executeWorkerSteer(
     // The amended goal is a new instruction: use normal routing and confirmation,
     // never the original decision or its approval.
     const dispatch = await dispatchFn(worker.parentSessionKey, steerReq, { pushReason: 'worker_steered' })
+    if (dispatch.status === 'direct_reply') throw new AssistantError(409, 'STEER_REPLACEMENT_NOT_ACCEPTED')
     if (dispatch.status === 'needs_user' || dispatch.requiresConfirmation) {
       throw new AssistantError(409, 'STEER_CONFIRMATION_REQUIRED')
     }

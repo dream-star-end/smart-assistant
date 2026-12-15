@@ -1,5 +1,5 @@
 import type { SwarmSnapshot } from "@openclaude/protocol/browser";
-import { ChevronDown, Pencil } from "lucide-react";
+import { ChevronDown, Pencil, Send } from "lucide-react";
 import { type ReactNode, useEffect, useRef, useState } from "react";
 import {
   selectProcessDisclosureTurnState,
@@ -9,6 +9,7 @@ import {
 import { STATUS } from "../../lib/ui/statusTone";
 import type { DisplayTokenUsage } from "./tokenUsage";
 import type { TurnActivityInfo } from "./TurnActivity";
+import { assistantReceiptLabel } from "./assistantReceiptLabel";
 import { useArtifactInspect } from "../tool/context";
 import { ProcessStages } from "./lazyProcessStages";
 import { QUIET_TAIL_MS, RUNNING_META_MS, formatElapsed, swarmGapStatus, isSwarmWaitTool, type ProcessLiveStatus } from "./processWaitStatus";
@@ -59,7 +60,7 @@ function stepLiveStatus(messages: readonly ChatMessage[]): ProcessLiveStatus {
         ? { text: "等待蜂群回复", pending: true, kind: "swarm" }
         : { text: runningToolPhrase(latest), pending: true };
     }
-    return { text: "工具执行完成", pending: false };
+    return { text: assistantReceiptLabel([latest]) ?? "工具执行完成", pending: false };
   }
   return { text: countLabel(latest), pending: false };
 }
@@ -276,7 +277,9 @@ export function ProcessDisclosure<T>({
   const title = active ? "处理过程" : "工作过程";
   const tookMs = turnEndedAt !== null && turnStartedAt !== null ? turnEndedAt - turnStartedAt : -1;
   const meta = active ? elapsed : tookMs > 0 && tookMs <= 24 * 3600_000 ? formatElapsed(tookMs) : "";
-  const said = active ? "" : workSummary(messages);
+  const receipt = !active && outcome === "done" ? assistantReceiptLabel(messages) : null;
+  const said = active || receipt ? "" : workSummary(messages);
+  const summary = receipt ?? (said ? `${STATUS[outcome].label} · ${said}` : STATUS[outcome].label);
   // 历史轮挂载时不播入场动画,只有进行中新冒出来的步骤才轻轻浮入。
   const lastSection = sections.at(-1);
   const lastItem = lastSection?.items.at(-1);
@@ -300,7 +303,9 @@ export function ProcessDisclosure<T>({
         data-testid="process-toggle"
         onClick={() => setOpen(!open)}
       >
-        <ShellGlyph active={active} outcome={outcome} />
+        {receipt ? (
+          <Send aria-hidden className="mx-0.5 size-4 shrink-0 text-muted" />
+        ) : <ShellGlyph active={active} outcome={outcome} />}
         <span className="flex min-w-0 flex-1 items-baseline gap-1.5 overflow-hidden">
           <span className="sr-only">{title}</span>
           {live && !liveInRail ? (
@@ -330,14 +335,14 @@ export function ProcessDisclosure<T>({
               </span>
               <span aria-hidden className="shrink-0 text-meta text-faint/55">·</span>
               <span className="min-w-0 truncate text-meta font-medium text-faint" data-testid="process-title">
-                {said ? `${STATUS[outcome].label} · ${said}` : STATUS[outcome].label}
+                {summary}
               </span>
             </>
           ) : (
             <>
               {/* UI-3 TurnSummary:「完成 · 读了 6 个文件、派出 1 个子任务、写了 1 个文件」+ 用时;进行中只写「处理中」。 */}
               <span className="min-w-0 truncate text-meta font-medium text-faint" data-testid="process-title">
-                {active ? "处理中" : said ? `${STATUS[outcome].label} · ${said}` : STATUS[outcome].label}
+                {active ? "处理中" : summary}
               </span>
               {meta ? (
                 <>

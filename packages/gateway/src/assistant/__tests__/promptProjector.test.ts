@@ -55,3 +55,12 @@ test('assistantPromptProjector activates strictly for registered orchestrator se
   }
   assert.equal(assistantPromptProjector(key), null)
 })
+
+test('personal inline reasoning is distinct from actual execution', () => {
+  const prompt = buildAssistantOrchestratorPrompt(true)
+  assert.match(prompt, /看图识字、翻译、总结/)
+  assert.match(prompt, /修改项目并验证则派发/)
+  assert.match(prompt, /未派单/)
+  assert.doesNotMatch(prompt, /绝不亲手干活|动手任务立刻异步派发/)
+  assert.match(prompt, /不直接读写文件/)
+})

@@ -527,6 +527,15 @@ describe('assistant_* MCP tools (OCV5-1228)', () => {
     })
   })
 
+  it('direct_reply instructs the orchestrator to answer now, not acknowledge a job', async () => {
+    nextResponse = () => ({ status: 200, body: { ok: true, status: 'direct_reply', jobId: '' } })
+    const result = await handleAssistantDispatchAsync(makeSession({ OPENCLAUDE_ASSISTANT_ORCHESTRATOR: '1' }), { goal: '总结这份文档' })
+    const reply = parseTextJson(result)
+    assert.equal(reply.jobId, '')
+    assert.match(String(reply.orchestratorHint), /直接给出答案/)
+    assert.doesNotMatch(String(reply.orchestratorHint), /立即用极简人话回复用户并结束/)
+  })
+
   it('refuses model confirmation on assistant_dispatch_async and returns confirmation guidance when requiresConfirmation=true', async () => {
     recorded.length = 0
     const s = makeSession({ OPENCLAUDE_ASSISTANT_ORCHESTRATOR: '1' })

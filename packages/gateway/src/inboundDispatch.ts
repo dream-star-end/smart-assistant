@@ -51,6 +51,7 @@ import {
 import * as finalizeStage from './inbound/finalizeInbound.js'
 import { runInboundImageEdit } from './inbound/imageEdit.js'
 import { createLeaderStreamController, createLiveWechatChannel } from './inbound/leaderStream.js'
+import { prepareAssistantMedia } from './inbound/assistantMedia.js'
 import { formatSavedMediaPrompt, prepareInboundMedia } from './inbound/mediaPrepare.js'
 import * as precheckStage from './inbound/precheck.js'
 import { resolveLocalExecutionForTurn, startInboundSession } from './inbound/sessionStart.js'
@@ -438,10 +439,11 @@ export async function dispatchInbound(
         return
       }
 
+      const assistantMedia = prepareAssistantMedia(sessionKey, mediaPrep.savedMedia, session.runner, turnAuthority)
       let finalText =
         mediaPrep.savedMedia.length === 0
           ? text
-          : await formatSavedMediaPrompt({ text, savedMedia: mediaPrep.savedMedia, sessionKey, peerId: frame.peer.id })
+          : await formatSavedMediaPrompt({ text, savedMedia: mediaPrep.savedMedia, sessionKey, peerId: frame.peer.id, assistantMedia })
       const swarmCtx = preambleStage.resolveSwarmTurnContext({
         host: this, frame: extFrame, agent, session, sessionKey, safeModelForRouting, turnAuthority,
         isAntigravityAuthority: turnAuthority?.engine === 'antigravity',
@@ -506,7 +508,7 @@ export async function dispatchInbound(
       })
       const swarmPayload = await preambleStage.prepareSwarmAndTurnPayload({
         host: this, frame: extFrame, agent, session, sessionKey, finalText, rawUserText,
-        safeEffortLevel: turnOpts.safeEffortLevel, savedMedia: mediaPrep.savedMedia, turnAuthority, swarmCtx,
+        safeEffortLevel: turnOpts.safeEffortLevel, savedMedia: mediaPrep.savedMedia, turnAuthority, swarmCtx, assistantImages: assistantMedia?.images,
         expertTeam: turnOpts.safeExpertTeam,
       })
       const taskType = preambleStage.stashSessionTurnState({

@@ -212,7 +212,8 @@ export interface AssistantDispatchResponse {
   readonly jobId: string
   readonly agentId: string
   readonly sessionKey?: string
-  readonly status: 'queued' | 'running' | 'completed' | 'failed' | 'cancelled' | 'needs_user'
+  /** direct_reply is a routing result, never a worker state; no jobId is issued. */
+  readonly status: 'queued' | 'running' | 'completed' | 'failed' | 'cancelled' | 'needs_user' | 'direct_reply'
   readonly execMode?: AssistantExecMode
   readonly confirmationId?: string
   readonly confirmationKind?: AssistantConfirmationKind

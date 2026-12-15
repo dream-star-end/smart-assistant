@@ -42,6 +42,7 @@ import {
   pickDeliberationPanel,
   type DeliberationPanelMember,
 } from '../teamMode.js'
+import type { AssistantImage } from './assistantMedia.js'
 import { readFrameUserId } from './precheck.js'
 import type { ExtendedInboundMessage, InboundDispatchHost, SavedMedia } from './types.js'
 
@@ -474,6 +475,7 @@ export async function prepareSwarmAndTurnPayload(opts: {
   rawUserText: string
   safeEffortLevel: string | null | undefined
   savedMedia: readonly SavedMedia[]
+  assistantImages?: readonly AssistantImage[]
   turnAuthority: TurnExecutionDescriptor | undefined
   swarmCtx: SwarmTurnContext
   expertTeam?: ExpertTeamPayload
@@ -540,11 +542,13 @@ export async function prepareSwarmAndTurnPayload(opts: {
       remote: swarmCtx.isRemoteAntigravity,
     })
   }
-  const payload = buildRemoteInboundTurnPayload({
-    finalText,
-    savedMedia: opts.savedMedia,
-    executionBackend: opts.turnAuthority?.executionBackend,
-  })
+  const payload = opts.assistantImages?.length
+    ? [{ type: 'text', text: finalText }, ...opts.assistantImages]
+    : buildRemoteInboundTurnPayload({
+        finalText,
+        savedMedia: opts.savedMedia,
+        executionBackend: opts.turnAuthority?.executionBackend,
+      })
   return { finalText, payload, activeRemoteSwarmRuntime, antigravitySwarmCompactionCtx, remoteCoordinatorReadOnly }
 }
 

@@ -260,8 +260,26 @@ export interface CodexRemoteKernelRuntime {
   stop(): Promise<void>
 }
 
+// Only inline image bytes can become Codex inputs. Never resolve a model-supplied
+// path or URL, even when it looks like one of the gateway's attachment hints.
+function inlineImageUrls(input: string | Array<{ type: string; source?: unknown }>): string[] {
+  if (typeof input === 'string') return []
+  const urls: string[] = []
+  for (const block of input) {
+    if (block.type !== 'image' || !block.source || typeof block.source !== 'object') continue
+    const source = block.source as Record<string, unknown>
+    if (source.type === 'base64' && typeof source.media_type === 'string' &&
+        /^image\/(png|jpeg|gif|webp)$/.test(source.media_type) &&
+        typeof source.data === 'string' && source.data.length > 0) {
+      urls.push(`data:${source.media_type};base64,${source.data}`)
+    }
+  }
+  return urls
+}
+
 interface QueuedTurn {
   prompt: string
+  imageUrls: readonly string[]
   resolve: () => void
   reject: (err: Error) => void
   /** PR2 v1.0.66 — server-owned per-turn id 从 sessionManager.submit() 透传过来。
@@ -990,7 +1008,7 @@ export class CodexAppServerRunner extends EventEmitter {
   }
 
   async submit(
-    textOrBlocks: string | Array<{ type: string; text?: string }>,
+    textOrBlocks: string | Array<{ type: string; text?: string; source?: unknown }>,
     /** PR2 v1.0.66 — 见 QueuedTurn.requestId 注释。 */
     requestId?: string,
     collabAgentPolicy?: CollabAgentPolicy,
@@ -1012,6 +1030,7 @@ export class CodexAppServerRunner extends EventEmitter {
     return new Promise((resolve, reject) => {
       this.queue.push({
         prompt,
+        imageUrls: inlineImageUrls(textOrBlocks),
         resolve,
         reject,
         requestId,
@@ -1051,6 +1070,7 @@ export class CodexAppServerRunner extends EventEmitter {
         turn.traceId ?? null,
         turn.readOnly === true,
         turn.serviceTier ?? null,
+        turn.imageUrls,
       )
       turn.resolve()
     } catch (err) {
@@ -1547,6 +1567,7 @@ export class CodexAppServerRunner extends EventEmitter {
     traceId?: string | null,
     readOnly = false,
     turnServiceTier: ServiceTier | null = this._serviceTier,
+    imageUrls: readonly string[] = [],
   ): Promise<void> {
     return runTurnImpl.call(
       this as unknown as CodexTurnExecutionHost,
@@ -1557,6 +1578,7 @@ export class CodexAppServerRunner extends EventEmitter {
       traceId,
       readOnly,
       turnServiceTier,
+      imageUrls,
     )
   }
 
