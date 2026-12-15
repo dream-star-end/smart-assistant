@@ -154,11 +154,14 @@ function install(ts, data, groups) {
 
 // The web project is NOT referenced by the root solution. It has no outputs
 // consumed by another project and must never be restored as a declaration tree.
+function independentWeb(config) {
+  return config?.compilerOptions?.noEmit === true && config.compilerOptions.incremental === true &&
+    !config.compilerOptions.noCheck && !config.extends && !config.references?.length
+}
 function validateWeb(ts, data) {
   check(data.probes.length && data.files.length === 1 && data.files[0][0] === webInfo, 'unexpected web output')
   const config = ts.readConfigFile(webProject, ts.sys.readFile).config
-  check(config?.compilerOptions?.noEmit === true && config.compilerOptions.incremental === true &&
-    !config.compilerOptions.noCheck && !config.extends && !config.references?.length, 'not an independent noEmit project')
+  check(independentWeb(config), 'not an independent noEmit project')
   const info = JSON.parse(data.files[0][1])
   check(info.version === ts.version && info.fileNames?.length && info.fileInfos?.length === info.fileNames.length &&
     !info.errors && !info.emitDiagnosticsPerFile && !info.checkPending, 'incomplete web build info')
@@ -181,7 +184,7 @@ function installWeb(ts, data) {
   }
 }
 
-function main(mode, web) {
+function main(mode, web, installHere = false) {
   check(mode === 'publish' || mode === 'restore', 'expected publish, publish-web, restore or restore-web')
   if (mode === 'publish') fs.mkdirSync(cache, { recursive: true, mode: 0o700 })
   const stat = fs.lstatSync(cache, { throwIfNoEntry: false })
@@ -201,7 +204,12 @@ function main(mode, web) {
   if (mode === 'publish') {
     const data = build(ts, web)
     const groups = web ? validateWeb(ts, data) : validate(ts, data)
-    replay(ts, data.probes)
+    if (installHere) {
+      check(web, 'automatic installation requires independent noEmit')
+      installWeb(ts, data)
+    } else {
+      replay(ts, data.probes)
+    }
     const payload = gzipSync(JSON.stringify({ identity, ...data }), { level: 1 })
     const tmp = slot + '.' + randomUUID()
     try {
@@ -233,9 +241,45 @@ function main(mode, web) {
   return 'verified private seed: ' + groups.size + ' packages, ' + data.files.length + ' files'
 }
 
+// A tree can be created before a sibling finishes its cold check, then
+// wait for admission for minutes. Re-probe only when npm really needs tsc.
+// No background build or lock wait inside an admitted host slot. The normal
+// npm scripts still run tsc -b (and, on build, Vite) after this hook.
+function warmWeb() {
+  const opt = process.env.OC_V5_WORKTREE_AUTO_WEB
+  if (process.platform !== 'linux' || process.env.CI || process.env.GITHUB_ACTIONS || opt === '0' ||
+      !['prebuild', 'pretypecheck'].includes(process.env.npm_lifecycle_event) ||
+      fs.lstatSync(webInfo, { throwIfNoEntry: false })) return
+  const stampPath = '.v5-worktree-cache.json'
+  const meta = fs.lstatSync(stampPath, { throwIfNoEntry: false })
+  if (!meta?.isFile() || meta.size > 8192 || !fs.lstatSync('.git', { throwIfNoEntry: false })?.isFile()) return
+  try {
+    const stamp = JSON.parse(fs.readFileSync(stampPath, 'utf8'))
+    if (stamp.fresh !== 0 || stamp.method !== 'symlink' ||
+        (opt !== '1' && stamp.donor !== '/opt/openclaude/openclaude-v5-selfhost')) return
+    const web = createRequire(path.resolve(webProject))
+    if (web.resolve('typescript') !== local.resolve('typescript') ||
+        fs.realpathSync(path.dirname(webInfo)) !== path.resolve(path.dirname(webInfo))) return
+    const cfg = local('typescript').readConfigFile(webProject, local('typescript').sys.readFile).config
+    if (!independentWeb(cfg) || cfg.compilerOptions.tsBuildInfoFile !== 'tsconfig.tsbuildinfo') return
+  } catch {
+    return // no eligible private worktree: use the normal CLI
+  }
+  const result = main('restore', true)
+  if (!result.startsWith('cold:')) {
+    console.log('  · web tsc ' + result)
+    return
+  }
+  // A successful cold solution is installed in this tree from memory, not
+  // by reopening a shared slot that a concurrent publisher might replace.
+  console.log('  · web tsc ' + main('publish', true, true))
+}
+
 try {
   const mode = process.argv[2]
-  if (mode === 'restore-web' || mode === 'publish-web') {
+  if (mode === 'warm-web') {
+    warmWeb()
+  } else if (mode === 'restore-web' || mode === 'publish-web') {
     console.log('  · web tsc ' + main(mode.split('-')[0], true))
   } else {
     console.log('  · tsc ' + main(mode, false))

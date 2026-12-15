@@ -35,6 +35,8 @@ Options:
     node --max-old-space-size=4608 scripts/lib/build-v5-worktree-tsc-seed.mjs publish
   独立的 web-react noEmit 项目可单独冷编译并发布，后续同输入建树自动恢复：
     node --max-old-space-size=4608 scripts/lib/build-v5-worktree-tsc-seed.mjs publish-web
+  个人版 symlink 私有树首次 npm run typecheck/build（web-react）会再验快照，
+  未命中时用必要的冷编译同时生成私有快照。OC_V5_WORKTREE_AUTO_WEB=0 可关闭。
   建树后仍须运行原类型检查；快照不构成验证结果。
   --heal PATH           拆整棵 donor 软链、把 @openclaude/* 自指回本树
   --self-check PATH     只跑工作区自指断言(不改树)
@@ -187,7 +189,7 @@ assert_workspace_self_point() {
 
 install_tsc_cache() {
   # Only restore into the worktree we just created. No donor outputs and no
-  # per-HEAD writes. The explicit producer is a full, separately admitted build.
+  # per-HEAD writes. Never trigger a cold build during checkout.
   local wt="$1" seed
   seed="$(realpath "$(dirname "${BASH_SOURCE[0]}")/lib/build-v5-worktree-tsc-seed.mjs")"
   (cd "$wt" && node "$seed" restore) || die "tsc 私有缓存安装异常，拒绝交付不完整的树"
