@@ -91,6 +91,8 @@ describe('rewriteImportMetaUrl lexical rewriter', () => {
   })
 })
 
+const boxScripts = ['box_keeper.py', 'box_supervisor.py', 'box_detached_runner.py', 'box_virtual_mcp.py']
+
 function createMiniStageFixture(prefix: string): string {
   const stage = makeTempDir(prefix)
   mkdirSync(path.join(stage, 'packages/protocol/src'), { recursive: true })
@@ -99,6 +101,10 @@ function createMiniStageFixture(prefix: string): string {
   mkdirSync(path.join(stage, 'packages/commercial/src/remoteRelay'), { recursive: true })
   mkdirSync(path.join(stage, 'deploy/v5-selfhost'), { recursive: true })
   mkdirSync(path.join(stage, 'scripts/agent-remote/core'), { recursive: true })
+  mkdirSync(path.join(stage, 'scripts/ocv5-289'), { recursive: true })
+  for (const name of boxScripts) {
+    writeFileSync(path.join(stage, 'scripts/ocv5-289', name), '# asset v1\n')
+  }
   mkdirSync(path.join(stage, 'node_modules/@openclaude'), { recursive: true })
   mkdirSync(path.join(stage, 'node_modules/fake-native-pkg'), { recursive: true })
 
@@ -303,6 +309,20 @@ describe('build-v5-selfhost-bundles.mjs end-to-end', () => {
     const resB3 = await buildSelfhostBundles(stageB, { quiet: true })
     assert.notEqual(resB3.egressHash, resB2.egressHash)
     assert.equal(resB3.remoteRelayHash, resB2.remoteRelayHash)
+  })
+
+  test('each Box startup asset invalidates egress only; a missing keeper blocks staging', async () => {
+    const stage = createMiniStageFixture('v5-bundle-box-')
+    let previous = await buildSelfhostBundles(stage, { quiet: true })
+    for (const name of boxScripts) {
+      writeFileSync(path.join(stage, 'scripts/ocv5-289', name), '# asset v2\n')
+      const updated = await buildSelfhostBundles(stage, { quiet: true })
+      assert.notEqual(updated.egressHash, previous.egressHash, name)
+      assert.equal(updated.remoteRelayHash, previous.remoteRelayHash, name)
+      previous = updated
+    }
+    rmSync(path.join(stage, 'scripts/ocv5-289/box_keeper.py'))
+    await assert.rejects(buildSelfhostBundles(stage, { quiet: true }), /missing required file .*box_keeper\.py/)
   })
 
   test('computeDeterministicHash fails closed when a required file is missing', () => {

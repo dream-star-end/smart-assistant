@@ -18,6 +18,7 @@ import tempfile
 import termios
 import time
 import unittest
+from unittest.mock import patch
 
 HERE = Path(__file__).parent
 KEEPER = Path(os.environ.get("OCV5_KEEPER_UNDER_TEST", str(HERE / "box_keeper.py")))
@@ -68,6 +69,39 @@ class KeeperTest(unittest.TestCase):
         proof = Path('/tmp') / f'ocv5-289-proof-{nonce}'
         self.proofs.append(proof)
         return ['--proof-dir', str(proof), '--lease-epoch', epoch], proof, epoch
+
+    def test_terminal_is_invisible_until_complete_and_never_overwritten(self) -> None:
+        publish = runpy.run_path(str(KEEPER))["publish_terminal"]
+        _, proof, epoch = self.proof_args()
+        proof.mkdir(mode=0o700)
+        marker = proof / "terminal.json"
+        write = os.write
+        observations = []
+
+        def short_write(fd, data):
+            observations.append(marker.read_bytes() if marker.exists() else None)
+            return write(fd, data[:17])
+
+        with patch.object(os, "write", short_write):
+            publish(str(proof), epoch, 42, "worker_complete")
+        self.assertGreater(len(observations), 1)
+        self.assertEqual([x for x in observations if x is not None], [])
+        first = marker.read_bytes()
+        self.assertTrue(first.endswith(b"\n"))
+        self.assertEqual(json.loads(first)["leaseEpoch"], epoch)
+        with self.assertRaises(FileExistsError):
+            publish(str(proof), epoch, 43, "worker_failed", 9)
+        self.assertEqual(marker.read_bytes(), first)
+        self.assertEqual(list(proof.iterdir()), [marker])
+
+    def test_terminal_io_error_leaves_no_marker_or_staging_file(self) -> None:
+        publish = runpy.run_path(str(KEEPER))["publish_terminal"]
+        _, proof, epoch = self.proof_args()
+        proof.mkdir(mode=0o700)
+        with patch.object(os, "fsync", side_effect=OSError("file sync failed")):
+            with self.assertRaisesRegex(OSError, "file sync failed"):
+                publish(str(proof), epoch, 42, "worker_complete")
+        self.assertEqual(list(proof.iterdir()), [])
 
     def command(self, code: str) -> list[str]:
         return [sys.executable, str(KEEPER), str(self.staged), "--deadline", "8",
