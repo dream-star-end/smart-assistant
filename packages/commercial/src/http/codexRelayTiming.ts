@@ -1,3 +1,5 @@
+import { createHash } from 'node:crypto'
+import type { IncomingHttpHeaders } from 'node:http'
 import { Transform } from 'node:stream'
 import { StringDecoder } from 'node:string_decoder'
 import { estimateModelHistoryTokens } from '@openclaude/protocol'
@@ -7,6 +9,33 @@ export type TimingObserver = (fields: TimingFields) => void
 const REQUEST_LIMIT = 2 * 1024 * 1024
 const EVENT_LIMIT = 256 * 1024
 const OBSERVED_SERVICE_TIERS = new Set(['priority', 'ultrafast', 'default', 'flex', 'auto'])
+
+const threadId = (s: unknown): s is string =>
+  typeof s === 'string' && /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(s)
+
+export function codexThreadFields(headers: IncomingHttpHeaders) {
+  const session = headers.session_id, conversation = headers.conversation_id
+  return { codexSessionId: threadId(session) ? session : null,
+    codexConversationId: threadId(conversation) ? conversation : null }
+}
+
+/** A cancelled fetch may never deliver the server request id to the gateway.
+ * Match the gateway's CodexRelayEvidence digest, never raw CLI metadata. This
+ * is caller-controlled: diagnostic only, not proof of a grant, cost or stop. */
+export function codexChildDispatchHint(headers: IncomingHttpHeaders): TimingFields {
+  const raw = headers['x-codex-turn-metadata']
+  if (typeof raw !== 'string' || raw.length > 8192 || !threadId(headers['x-codex-parent-thread-id'])) return {}
+  try {
+    const p = JSON.parse(raw)
+    if (!threadId(p?.session_id) || !threadId(p.root_turn_id) || !threadId(p.thread_id) || !threadId(p.turn_id) ||
+        p.session_id === p.thread_id || p.root_turn_id === p.turn_id || p.thread_id !== headers['thread-id'] ||
+        p.parent_thread_id !== p.session_id || p.parent_turn_id !== p.root_turn_id ||
+        headers['x-codex-parent-thread-id'] !== p.session_id) return {}
+    const digest = (...ids: string[]) => createHash('sha256').update(JSON.stringify(ids)).digest('hex')
+    const root = digest('root', p.session_id, p.root_turn_id)
+    return { nativeMemberHint: digest(root, p.thread_id, p.turn_id) }
+  } catch { return {} }
+}
 
 function observedServiceTier(value: unknown): string | null {
   return typeof value === 'string' && OBSERVED_SERVICE_TIERS.has(value) ? value : null
