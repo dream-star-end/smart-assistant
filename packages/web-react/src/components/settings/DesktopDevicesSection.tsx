@@ -479,7 +479,7 @@ export function DesktopDevicesSection({ auth }: { auth: AuthSession | null }) {
   });
 
   const {
-    devices, localModeAvailable, killSwitch, loading, switching, loaded, loadFailed,
+    devices, deviceLimit, localModeAvailable, killSwitch, loading, switching, loaded, loadFailed,
     refresh, switchExecutionEnv,
   } = useDesktopExecutionEnv(auth, { manageDevices: true, watchFocus: true });
   const [adding, setAdding] = useState(false);
@@ -490,6 +490,8 @@ export function DesktopDevicesSection({ auth }: { auth: AuthSession | null }) {
   const [prompt, promptEl] = usePrompt();
   const busy = loading || switching || pending !== null;
   const visible = auth && loaded && (localModeAvailable || devices.length > 0);
+  const full = deviceLimit != null && devices.length >= deviceLimit;
+  const showGuide = adding && !killSwitch && !full && localModeAvailable;
   const available = devices.filter(d => d.online && d.routing_mode === "desktop").length;
 
   async function manage(device: DesktopDeviceSummary, action: "rename" | "revoke" | "toggle") {
@@ -567,8 +569,8 @@ export function DesktopDevicesSection({ auth }: { auth: AuthSession | null }) {
                 <RefreshCw size={14} className={cn("mr-1.5", loading && "animate-spin")} aria-hidden="true" />
                 刷新
               </Button>
-              <Button type="button" size="sm" variant="primary" aria-expanded={adding}
-                aria-controls="devices-add-guide" disabled={killSwitch || !localModeAvailable}
+              <Button type="button" size="sm" variant="primary" aria-expanded={showGuide}
+                aria-controls="devices-add-guide" disabled={killSwitch || !localModeAvailable || full}
                 onClick={() => setAdding(!adding)}>
                 <Plus size={15} className="mr-1" aria-hidden="true" />添加电脑
               </Button>
@@ -579,9 +581,11 @@ export function DesktopDevicesSection({ auth }: { auth: AuthSession | null }) {
               本机模式临时维护中。已选择本机的会话不会自动切换至云端。
             </Alert>
           )}
-          {adding && !killSwitch && (
+          {full && <Alert tone="warning">已绑定 {deviceLimit} 台电脑。要添加新电脑，请先解绑不再使用的设备。</Alert>}
+          {showGuide && (
             <div id="devices-add-guide" className="oc-surface-recessed space-y-2 rounded-xl p-4 text-body">
               <h4 className="font-medium text-fg">在要添加的电脑上操作</h4>
+              {deviceLimit && <p className="text-caption text-muted">最多绑定 {deviceLimit} 台，还可添加 {deviceLimit - devices.length} 台。</p>}
               <ol className="list-decimal space-y-1.5 pl-5 text-caption leading-relaxed text-muted">
                 <li>安装并打开 {BRAND.name} 桌面版，登录同一账号。</li>
                 <li>打开「本机工作区」，选择要授权的工作目录，按提示连接。</li>

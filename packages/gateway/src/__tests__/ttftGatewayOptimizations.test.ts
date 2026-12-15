@@ -31,6 +31,7 @@ const {
   writeAgentsConfig,
   resolveRuntimeExecutionAgent,
   insertRejectedTombstoneIfAbsent,
+  insertQueuedTurnDispatch,
 } = await import('@openclaude/storage')
 const { BOX_NATIVE_CONTEXT_OWNER, BOX_API_MODELS } = await import('@openclaude/protocol')
 const {
@@ -170,6 +171,46 @@ describe('2. Async beginMemoryTurnTracking & cancel short-circuit in turnRetryLo
       runner: { executionBackend: undefined },
     } as any
   }
+
+  test('M4 durable dispatch surfaces the first transient failure; standalone and M3 retain local retry', async () => {
+    for (const [id, model, durable] of [
+      ['master', 'MiniMax-M4', true], ['local', 'MiniMax-M4', false], ['other', 'MiniMax-M3', true],
+    ] as const) {
+      const session = makeStubSession('agent:main:webchat:dm:m4-' + id)
+      session.model = model
+      const dispatchContext = durable ? {
+        userId: 'u-m4', sessionId: 'web-m4-' + id, clientMessageId: 'cm-m4-' + id,
+        dispatchId: 'd-m4-' + id, attemptNo: 1,
+      } : undefined
+      if (dispatchContext) await insertQueuedTurnDispatch({ ...dispatchContext, payloadHash: 'h' })
+      const calls: boolean[][] = []
+      const turn = executeTurnWithRetryLoop({
+        session, dispatchContext, userTextOrBlocks: 'go', contextOverflowRetryInputs: [], onEvent: () => {},
+        deps: {
+          cancelHost: {} as any, cancelDeps: {} as any, getResumeMapId: () => undefined,
+          beginMemoryTurnTracking: async () => {},
+          failClosedOnRunningCasMiss: async () => { throw new Error('CAS miss') },
+          notifyDispatchRunningReceipt: () => {},
+          runOneTurn: async ({ retryTransientErrors, retryPhantomErrors }) => {
+            calls.push([retryTransientErrors, retryPhantomErrors])
+            if (calls.length === 1) throw new Error('upstream failed')
+          },
+          isExplicitRemoteOverflowError: () => false, tryUniversalOverflowAutoCompact: async () => null,
+          isUniversalOverflowError: () => false, classifyRunError: () => ({ code: 'upstream_failed' }),
+          advanceTransientBreaker: () => ({ open: false, consecutive: 1 }),
+          resolveTransientBreakerThreshold: () => 3, formatTransientCircuitOpenError: () => 'open',
+          transientRetryDelayMs: () => 0,
+        },
+      })
+      if (id === 'master') {
+        await assert.rejects(turn, /upstream failed/)
+        assert.deepEqual(calls, [[true, false]]) // overflow repair remains available
+      } else {
+        await turn
+        assert.deepEqual(calls, [[true, true], [true, true]])
+      }
+    }
+  })
 
   test('does not block runOneTurn while beginMemoryTurnTracking is pending, and awaits it in finally', async () => {
     let releaseTracking!: () => void

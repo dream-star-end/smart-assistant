@@ -1,5 +1,5 @@
 import "@testing-library/jest-dom/vitest";
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { MAIN_AGENT } from "../../lib/agents";
 import { api } from "../../lib/api";
@@ -1318,9 +1318,12 @@ describe("ExpertsWorkspaceView", () => {
         source: "private",
       },
     ]);
-    const withdrawSpy = vi
-      .spyOn(api, "withdrawMarketplacePublish")
-      .mockResolvedValue({ ok: true });
+    let finishWithdrawal!: () => void;
+    const withdrawSpy = vi.spyOn(api, "withdrawMarketplacePublish").mockImplementation(
+      () => new Promise<{ ok: boolean }>((resolve) => {
+        finishWithdrawal = () => resolve({ ok: true });
+      }),
+    );
     const draftSpy = vi.spyOn(expertLocalApi, "getMyPublishDraft").mockResolvedValue({
       versionId: "ver-rejected-2",
       slug: "sql-coach",
@@ -1385,11 +1388,18 @@ describe("ExpertsWorkspaceView", () => {
       expect(withdrawSpy).toHaveBeenCalledWith(auth, "ver-pending-1");
     });
 
-    // 点击「修改重发」打开内嵌发布面板并拉取草稿回填且递增版本至 1.1.1
-    const resubmitBtn = rejectedRow.querySelector("button")!;
+    // 请求发出并不代表撤回和列表刷新完成：所有行操作仍由 anyBusy 禁用。
+    const resubmit = () =>
+      within(screen.getByTestId("my-publish-row-ver-rejected-2"))
+        .getByRole("button", { name: "修改重发" });
+    expect(resubmit()).toBeDisabled();
+    finishWithdrawal();
+    await waitFor(() => expect(resubmit()).toBeEnabled());
+
+    // 刷新可能替换行节点；从当前行点击后检查草稿回填和版本递增。
+    const resubmitBtn = resubmit();
     expect(resubmitBtn).toHaveTextContent("修改重发");
     fireEvent.click(resubmitBtn);
-
     expect(await screen.findByTestId("community-publish-modal-agent")).toBeInTheDocument();
     await waitFor(() => {
       expect(draftSpy).toHaveBeenCalledWith(auth, "ver-rejected-2");

@@ -39,6 +39,7 @@ export interface DesktopExecutionEnvSnapshot {
   devices: DesktopDeviceSummary[];
   onlineDevice: DesktopDeviceSummary | null;
   localModeAvailable: boolean;
+  deviceLimit?: number;
   killSwitch: boolean;
   loading: boolean;
   switching: boolean;
@@ -97,6 +98,7 @@ function buildSnapshot(partial: {
   routingMode: ExecutionEnv;
   devices: DesktopDeviceSummary[];
   localModeAvailable: boolean;
+  deviceLimit?: number;
   killSwitch: boolean;
   loading: boolean;
   switching: boolean;
@@ -111,6 +113,7 @@ function buildSnapshot(partial: {
     devices: partial.devices,
     onlineDevice,
     localModeAvailable: partial.localModeAvailable,
+    deviceLimit: partial.deviceLimit,
     killSwitch: partial.killSwitch,
     loading: partial.loading,
     switching: partial.switching,
@@ -181,6 +184,7 @@ function fetchDesktopDevices(
   ) {
     return Promise.resolve({
       local_mode_available: storeSnapshot.localModeAvailable,
+      device_limit: storeSnapshot.deviceLimit,
       kill_switch: storeSnapshot.killSwitch,
       active_routing_mode: storeSnapshot.routingMode,
       devices: storeSnapshot.devices,
@@ -209,6 +213,7 @@ function fetchDesktopDevices(
           routingMode: res.active_routing_mode,
           devices: res.devices,
           localModeAvailable: res.local_mode_available,
+          deviceLimit: res.device_limit,
           killSwitch: res.kill_switch,
           loading: false,
           switching: storeSnapshot.switching,

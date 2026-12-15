@@ -5,6 +5,8 @@ import {
   ACTIVE_CURSOR_ENGINE_MODEL_IDS,
   ANTIGRAVITY_ENGINE_MODELS,
   ANTIGRAVITY_ENGINE_MODEL_IDS,
+  CODEX_ASTRA_400K_ID,
+  CODEX_CONTEXT_TIER_CAPABILITY,
   CODEX_ENGINE_MODELS,
   CODEX_ENGINE_MODEL_IDS,
   COLLAPSED_CONTEXT_FAMILY_GROUP_LABEL,
@@ -54,6 +56,7 @@ import {
   projectContextWindowForCursorTier,
   isZcodeEngineModel,
   modelReasoningPolicy,
+  codexModelRequiresRuntimeContextTierCapability,
   codexTransportModelId,
   zcodeTransportModelId,
   GROK_ENGINE_MODELS,
@@ -261,6 +264,40 @@ describe('GPT-5.6 / GPT-6 engine model authority', () => {
     assert.deepEqual(modelReasoningPolicy('glm-5.2').supported, ['high', 'max'])
     assert.deepEqual(modelReasoningPolicy('MiniMax-M3').supported, [])
     assert.deepEqual(modelReasoningPolicy('deepseek-v4-pro').supported, PLATFORM_REASONING_EFFORTS)
+  })
+
+  test('codexModelRequiresRuntimeContextTierCapability guards 400K & future local aliases without breaking base or legacy 1M models', () => {
+    assert.equal(CODEX_CONTEXT_TIER_CAPABILITY, 'codex-context-tiers-v1')
+    assert.equal(codexModelRequiresRuntimeContextTierCapability(CODEX_ASTRA_400K_ID), true)
+    assert.equal(codexModelRequiresRuntimeContextTierCapability(CODEX_ASTRA_400K_ID, 'gpt-6.3-astra'), true)
+    assert.equal(codexModelRequiresRuntimeContextTierCapability(CODEX_ASTRA_400K_ID, CODEX_ASTRA_400K_ID), true)
+    // Future local catalog aliases whose upstream base differs from modelId also require the capability
+    assert.equal(codexModelRequiresRuntimeContextTierCapability('gpt-6.4-astra-400k', 'gpt-6.4-astra'), true)
+    assert.equal(codexModelRequiresRuntimeContextTierCapability('gpt-6.4-sol-512k', 'gpt-6.4-sol'), true)
+    // Base models remain unaffected on older runtimes
+    assert.equal(codexModelRequiresRuntimeContextTierCapability('gpt-6.3-astra'), false)
+    assert.equal(codexModelRequiresRuntimeContextTierCapability('gpt-6.3-astra', 'gpt-6.3-astra'), false)
+    assert.equal(codexModelRequiresRuntimeContextTierCapability('gpt-6.4-astra', 'gpt-6.4-astra'), false)
+    assert.equal(codexModelRequiresRuntimeContextTierCapability('gpt-6.2-sol', null), false)
+    // Legacy -1m models already baked into older container runtimes stay allowed
+    for (const [legacyId, baseId] of [
+      ['gpt-6-astra-1m', 'gpt-6-astra'],
+      ['gpt-6.1-sol-1m', 'gpt-6.1-sol'],
+      ['gpt-6-luna-1m', 'gpt-6-luna'],
+      ['gpt-6.2-astra-1m', 'gpt-6.2-astra'],
+      ['gpt-6.2-sol-1m', 'gpt-6.2-sol'],
+      ['gpt-6.3-astra-1m', 'gpt-6.3-astra'],
+      ['gpt-5.6-sol-1m', 'gpt-5.6-sol'],
+      ['gpt-5.6-terra-1m', 'gpt-5.6-terra'],
+      ['gpt-5.6-luna-1m', 'gpt-5.6-luna'],
+      ['gpt-6-sol-1m', 'gpt-6-sol'],
+    ] as const) {
+      assert.equal(codexModelRequiresRuntimeContextTierCapability(legacyId), false, legacyId)
+      assert.equal(codexModelRequiresRuntimeContextTierCapability(legacyId, baseId), false, `${legacyId} -> ${baseId}`)
+    }
+    assert.equal(codexModelRequiresRuntimeContextTierCapability(null), false)
+    assert.equal(codexModelRequiresRuntimeContextTierCapability(undefined), false)
+    assert.equal(codexModelRequiresRuntimeContextTierCapability('   '), false)
   })
 })
 

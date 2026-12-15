@@ -24,6 +24,7 @@ import { createPgDesktopIdentityRepo } from "../http/desktopEnroll.js";
 import {
   handleDesktopDevicesList,
   handleDesktopRename,
+  handleDesktopRoutingMode,
   handleDesktopEnrollConfirm,
   handleDesktopEnrollFinish,
   handleDesktopEnrollStart,
@@ -190,6 +191,102 @@ describe("desktop enrollment integ", () => {
     }
   });
 
+  test("same-account native fleet: isolated credentials, last-place race, scoped pause and revoke", async t => {
+    if (db.skipIfUnavailable(t)) return;
+    const caDir = await mkdtemp(path.join(os.tmpdir(), "oc-fleet-ca-"));
+    const previous = [ "OPENCLAUDE_DEVICE_CA_DIR", "OC_DESKTOP_VIRTUAL_CONTAINER" ].map(k => [k, process.env[k]] as const);
+    t.after(async () => {
+      for (const [k,v] of previous) {
+        if (v === undefined) delete process.env[k]; else process.env[k] = v;
+      }
+      setDesktopSettingsLoader(null);
+      resetDesktopFlagCache();
+      await rm(caDir, { recursive: true, force: true });
+    });
+    process.env.OPENCLAUDE_DEVICE_CA_DIR = caDir;
+    process.env.OC_DESKTOP_VIRTUAL_CONTAINER = "1";
+    const accounts = await query<{ id: string }>(
+      "INSERT INTO users(email,password_hash,role,status) VALUES ($1,'x','user','active'),($2,'x','user','active') RETURNING id::text",
+      ["fleet-a-" + Date.now() + "@t.local", "fleet-b-" + Date.now() + "@t.local"],
+    );
+    const uid = Number(accounts.rows[0]!.id);
+    const otherUid = Number(accounts.rows[1]!.id);
+    setDesktopSettingsLoader(async () => ({ settingsOn: true, allowlist: [uid, otherUid] }));
+    resetDesktopFlagCache();
+    const headers = { authorization: "Bearer " + await bearer(uid, "user") };
+    const outsider = { authorization: "Bearer " + await bearer(otherUid, "user") };
+    const registry = createMemoryDesktopTunnelRegistry();
+    const deps = { jwtSecret: JWT, mailer: { send: async () => {} }, redis: memRedis(),
+      desktopTunnelRegistry: registry } as CommercialHttpDeps;
+    async function prepare(platform: "macos" | "windows") {
+      const pkce_verifier = generatePkceVerifier();
+      const started = response(), confirmed = response();
+      await handleDesktopEnrollStart(request({ platform, app_id: "chat.claudeai.clarvy",
+        pkce_challenge: await pkceChallengeS256(pkce_verifier) }), started.res, ctx(), deps);
+      const { enrollment_id } = started.body();
+      await handleDesktopEnrollConfirm(request({ enrollment_id }, headers), confirmed.res, ctx(), deps);
+      return async () => {
+        const result = response();
+        await handleDesktopEnrollFinish(request({ enrollment_id, code: confirmed.body().code, pkce_verifier }),
+          result.res, ctx(), deps);
+        return result.body();
+      };
+    }
+    const [startMac, startWin] = await Promise.all([prepare("macos"), prepare("windows")]);
+    const [mac, win] = await Promise.all([startMac(), startWin()]);
+    assert.notEqual(mac.deviceId, win.deviceId);
+    assert.notEqual(mac.containerId, win.containerId);
+    assert.notEqual(mac.device_credential, win.device_credential);
+    async function mint(device: Record<string, unknown>) {
+      const raw = derFromPem(String(device.device_cert));
+      const deviceSpiffe = "spiffe://openclaude/desktop-device/" + device.deviceId;
+      const out = response();
+      deps.desktopPeerCert = () => ({ raw, subjectaltname: "URI:" + deviceSpiffe });
+      await handleDesktopTokenMint(request({ device_credential: device.device_credential }), out.res, ctx(), deps);
+      return { token: String(out.body().token), tls: { tls: true as const,
+        deviceCertFp: createHash("sha256").update(raw).digest(), deviceSpiffe } };
+    }
+    const repo = createPgDesktopIdentityRepo();
+    const a = await mint(mac), b = await mint(win);
+    await assert.rejects(verifyDesktopIdentity(repo, a.tls, b.token), DesktopIdentityError);
+    await assert.rejects(verifyDesktopIdentity(repo, b.tls, a.token), DesktopIdentityError);
+    const renewed = await mint(mac);
+    await verifyDesktopIdentity(repo, renewed.tls, renewed.token);
+    await assert.rejects(verifyDesktopIdentity(repo, a.tls, a.token), DesktopIdentityError);
+    await verifyDesktopIdentity(repo, b.tls, b.token);
+    await (await prepare("windows"))();
+    await (await prepare("macos"))();
+    // A later rate-limit window; no server-side limit or entitlement is overridden.
+    Object.assign(deps, { redis: memRedis() });
+    const attempts = await Promise.all([prepare("macos"), prepare("windows")]);
+    const races = await Promise.allSettled(attempts.map(f => f()));
+    assert.equal(races.filter(r => r.status === "fulfilled").length, 1);
+    assert.equal(races.filter(r => r.status === "rejected" && r.reason.code === "DEVICE_LIMIT").length, 1);
+    await assert.rejects(prepare("macos"), { status: 409, code: "DEVICE_LIMIT" });
+    const mode = (device_id?: unknown, who = headers) => handleDesktopRoutingMode(
+      request({ device_id, mode: "cloud" }, who), response().res, ctx(), deps);
+    const revoke = (device_id?: unknown, who = headers) => handleDesktopRevoke(
+      request({ device_id }, who), response().res, ctx(), deps);
+    await assert.rejects(mode(), { status: 409, code: "DEVICE_REQUIRED" });
+    await assert.rejects(revoke(), { status: 409, code: "DEVICE_REQUIRED" });
+    await assert.rejects(mode(mac.deviceId, outsider), { status: 404 });
+    await assert.rejects(revoke(mac.deviceId, outsider), { status: 404 });
+    await assert.rejects(handleDesktopRename(request({ device_id: win.deviceId, public_name: "wrong" }, outsider),
+      response().res, ctx(), deps), { status: 404 });
+    await mode(mac.deviceId);
+    await revoke(mac.deviceId);
+    await assert.rejects(verifyDesktopIdentity(repo, renewed.tls, renewed.token), DesktopIdentityError);
+    await verifyDesktopIdentity(repo, b.tls, b.token);
+    const list = response();
+    await handleDesktopDevicesList(request({}, headers), list.res, ctx(), deps);
+    assert.equal(list.body().device_limit, 5);
+    const rows = list.body().devices as { id: string }[];
+    assert.equal(rows.length, 4);
+    assert.ok(rows.some(row => row.id === win.deviceId));
+    assert.ok(!rows.some(row => row.id === mac.deviceId));
+    await (await prepare("macos"))();
+  });
+
   test("full enroll, token rotate, revoke, CAS, gates", async (t) => {
     if (db.skipIfUnavailable(t)) return;
     const caDir = await mkdtemp(path.join(os.tmpdir(), "oc-dca-"));
@@ -266,24 +363,6 @@ describe("desktop enrollment integ", () => {
     const deviceId = String(finished.deviceId);
     const containerId = Number(finished.containerId);
     await assert.rejects(finishOnce, (e: unknown) => e instanceof HttpError && e.status === 409 && e.code === "ENROLL_CONSUMED");
-
-    const startDup = response();
-    await handleDesktopEnrollStart(
-      request({ pkce_challenge: challenge, app_id: "chat.claudeai.clarvy", platform: "sim" }),
-      startDup.res,
-      ctx(),
-      deps,
-    );
-    await assert.rejects(
-      () =>
-        handleDesktopEnrollConfirm(
-          request({ enrollment_id: String(startDup.body().enrollment_id) }, { authorization: `Bearer ${tok}` }),
-          response().res,
-          ctx(),
-          deps,
-        ),
-      (e: unknown) => e instanceof HttpError && e.status === 409 && e.code === "DEVICE_LIMIT",
-    );
 
     const der = derFromPem(deviceCert);
     deps.desktopPeerCert = () => ({

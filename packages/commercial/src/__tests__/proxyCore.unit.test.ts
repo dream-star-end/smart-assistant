@@ -39,7 +39,8 @@ import { runUpstreamRoundTrip, type RoundTripCtx } from "../http/proxy/core.js";
 import type { PreparedUpstreamSession } from "../http/proxy/upstream.js";
 import type { ProxyBody, UsageObservation } from "../http/proxy/shared.js";
 import type { FinalizerHandle, FinalizeOutcome } from "../billing/proxyBilling.js";
-import { rootLogger } from "../logging/logger.js";
+import { createLogger, rootLogger } from "../logging/logger.js";
+import { durableMetricSnapshotForTest, resetDurableMetricRollupsForTest } from "../admin/durableMetricRollups.js";
 import { _setProviderQuotaRunnerForTest } from "../admin/providerQuotaCircuit.js";
 import {
   resetClaudeIdentityGuardForTest,
@@ -349,6 +350,62 @@ afterEach(() => {
   _setProviderQuotaRunnerForTest(undefined);
   resetClaudeIdentityGuardForTest();
 });
+
+test("M4 counts incomplete input separately, never averages hit ratios or invents missing usage", async () => {
+  const old = process.env.OC_DURABLE_METRIC_ROLLUPS;
+  process.env.OC_DURABLE_METRIC_ROLLUPS = "1";
+  try {
+    const partial = 'event: message_start\ndata: {"message":{"usage":{"input_tokens":352,"cache_read_input_tokens":426880}}}\n\n';
+    const end = 'event: message_delta\ndata: {"delta":{"stop_reason":"tool_use"},"usage":{"output_tokens":7}}\n\n';
+    for (const [stream, kind, expectedStatus] of [
+      [partial, "partial", "error"], [partial + end, "final", "success"], ["", "none", "error"],
+    ] as const) {
+      const { ctx, finalize } = buildCtx({
+        bodyModel: "MiniMax-M4", sessionOver: { upstreamModel: "MiniMax-M4" },
+        fetchImpl: async () => new Response(stream),
+        finalizerOutcome: { debitedCredits: null },
+      });
+      const logs: Record<string, unknown>[] = [];
+      ctx.userLog = createLogger({ level: "info", out: line => logs.push(JSON.parse(line)) });
+      const outcomes: string[] = [];
+      ctx.pgPool = { query: async (sql: string, params: string[]) => {
+        if (sql.includes("turn_upstream_performance")) outcomes.push(params[5]!);
+        return { rows: [], rowCount: 0 };
+      } } as never;
+      await runUpstreamRoundTrip(ctx);
+      assert.equal(finalize.commitCalls[0]?.kind, kind);
+      assert.deepEqual(outcomes, [expectedStatus]);
+      const usage = logs.find(r => r.msg === "m4_prompt_usage");
+      assert.equal(usage?.read, kind === "none" ? null : 426880);
+      assert.equal(usage?.total, kind === "none" ? null : 427232);
+    }
+    const samples = durableMetricSnapshotForTest().filter(s => s.metric === "m4_prompt_tokens");
+    assert.deepEqual(samples.map(s => s.labels.kind).sort(),
+      ["complete_read", "complete_total", "incomplete_read", "incomplete_total", "unknown"]);
+  } finally {
+    resetDurableMetricRollupsForTest();
+    if (old === undefined) delete process.env.OC_DURABLE_METRIC_ROLLUPS;
+    else process.env.OC_DURABLE_METRIC_ROLLUPS = old;
+  }
+});
+
+test("M4 disconnect under backpressure settles once without waiting for a drain that never comes",
+  { timeout: 3000 }, async () => {
+    const { ctx, req, res, finalize, session } = buildCtx({
+      bodyModel: "MiniMax-M4", sessionOver: { upstreamModel: "MiniMax-M4" },
+      fetchImpl: async () => sseFullResponse(),
+    });
+    res.write = () => {
+      queueMicrotask(() => req.triggerClientClose());
+      return false;
+    };
+    await runUpstreamRoundTrip(ctx);
+    assert.equal(finalize.commitCalls.length, 0);
+    assert.equal(finalize.failClientCalls.length, 1);
+    assert.equal(finalize.failCalls.length, 0);
+    assert.equal(session.zeroizeCount, 1);
+    assert.equal(req.closeListeners.length + res.closeListeners.length, 0);
+  });
 
 describe("runUpstreamRoundTrip — platform model / upstream model 分离", () => {
   test("平台 kimi-k3-ark 只在发往上游的 JSON 改写为 kimi-k3", async () => {

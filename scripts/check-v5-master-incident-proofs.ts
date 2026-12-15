@@ -23,6 +23,19 @@ type Proof = { incident: string; slug: string; file: string; db: boolean; cases:
 
 export const MASTER_INCIDENT_PROOFS: readonly Proof[] = [
   {
+    incident: 'INC-20261214-M4-STREAM-REPLAY', slug: 'inc-20261214-m4-recovery', db: false,
+    file: 'packages/protocol/src/__tests__/turnErrorTaxonomy.test.ts',
+    cases: ['M4 stops only failed automatic continuations with no answer or tool progress'],
+  },
+  {
+    incident: 'INC-20261214-M4-STREAM-REPLAY', slug: 'inc-20261214-m4-stream', db: false,
+    file: 'packages/commercial/src/__tests__/proxyCore.unit.test.ts',
+    cases: [
+      'M4 counts incomplete input separately, never averages hit ratios or invents missing usage',
+      'M4 disconnect under backpressure settles once without waiting for a drain that never comes',
+    ],
+  },
+  {
     incident: 'INC-20261213-RELEASE-NOTICE-BUSY', slug: 'inc-20261213-release-notice-busy', db: false,
     file: 'packages/commercial/src/__tests__/releaseNotices.test.ts',
     cases: [
@@ -301,6 +314,23 @@ export const MASTER_INCIDENT_PROOFS: readonly Proof[] = [
       'OCV5-1332: local RPC snapshots the pre-handoff watermark without calling submit()',
       'OCV5-1332: CCB rejects busy or unconfirmed compaction and omits an unknown pre-compact watermark',
       'OCV5-1149 / OCV5-1332: local slash_compact preserves the pre-submit watermark and reads the native handoff',
+    ],
+  },
+  {
+    incident: 'INC-20261215-CODEX-400K-OUTDATED', slug: 'inc-20261215-codex-context-tier-guard', db: false,
+    file: 'packages/commercial/src/__tests__/codexRuntimeContextTierGuard.test.ts',
+    cases: [
+      'old container without codex-context-tiers-v1 rejects gpt-6.3-astra-400k fail-fast and never forwards',
+      'new container advertising codex-context-tiers-v1 allows gpt-6.3-astra-400k and forwards signed frame',
+      'old container rejects future local Codex catalog alias (gpt-6.4-astra-400k -> gpt-6.4-astra) fail-fast; new container allows it',
+    ],
+  },
+  {
+    incident: 'INC-20261215-CODEX-400K-OUTDATED', slug: 'inc-20261215-codex-model-not-found', db: false,
+    file: 'packages/gateway/src/__tests__/codexModelNotFoundClassify.test.ts',
+    cases: [
+      'real production ChatGPT Codex unsupported model log + codexErrorInfo="modelNotFound"',
+      'localized error message + structured object codexErrorInfo',
     ],
   },
   {

@@ -73,6 +73,23 @@ afterEach(() => {
 });
 
 describe("DesktopDevicesSection", () => {
+  test("设备满额只禁用新增，保留精确到设备的管理入口", async () => {
+    vi.spyOn(api, "getDesktopReleaseLatest").mockResolvedValue(CONFIGURED_RELEASE);
+    vi.spyOn(api, "getDesktopDevices")
+      .mockResolvedValueOnce({ ...ACTIVE_DEVICES, device_limit: 1 })
+      .mockResolvedValue({ ...ACTIVE_DEVICES, devices: [], device_limit: 1 });
+    const revoke = vi.spyOn(api, "revokeDesktopDevice").mockResolvedValue({ revoked: true, device_id: "dev-win-1" });
+    render(<DesktopDevicesSection auth={auth} />);
+    expect(await screen.findByRole("button", { name: "添加电脑" })).toBeDisabled();
+    expect(screen.getByText(/要添加新电脑/)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "解绑设备" }));
+    fireEvent.click(await screen.findByRole("button", { name: "确认解绑" }));
+    await waitFor(() => expect(screen.getByRole("button", { name: "添加电脑" })).toBeEnabled());
+    expect(revoke).toHaveBeenCalledWith(auth, "dev-win-1");
+    fireEvent.click(screen.getByRole("button", { name: "添加电脑" }));
+    expect(screen.getByText(/还可添加 1 台/)).toBeInTheDocument();
+  });
+
   test("网页端展示 Windows/macOS 双平台直连下载、SHA-256 复制、设备在线状态、无运行模式写入口与二次确认解绑", async () => {
     Object.defineProperty(navigator, "userAgent", {
       value: "Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/136.0.0.0",

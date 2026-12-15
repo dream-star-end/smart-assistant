@@ -16,6 +16,7 @@ export interface DesktopDeviceSummary {
 
 export interface DesktopDevicesResponse {
   local_mode_available: boolean;
+  device_limit?: number;
   kill_switch: boolean;
   active_routing_mode: DesktopRoutingMode;
   devices: DesktopDeviceSummary[];
@@ -122,6 +123,8 @@ export const desktopApi = {
       ),
     ).then((b) => ({
       local_mode_available: b.local_mode_available === true,
+      ...(typeof b.device_limit === "number" && Number.isSafeInteger(b.device_limit) && b.device_limit > 0
+        ? { device_limit: b.device_limit } : {}),
       kill_switch: b.kill_switch === true,
       active_routing_mode: normalizeRoutingMode(b.active_routing_mode),
       devices: Array.isArray(b.devices) ? b.devices.map(normalizeDeviceSummary) : [],

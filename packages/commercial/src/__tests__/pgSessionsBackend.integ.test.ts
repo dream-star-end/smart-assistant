@@ -7327,6 +7327,53 @@ describe("durable turn dispatch(RFC §2.1 受理 / §2.4 收敛 / §2.5 状态�
     }]);
   });
 
+  maybe("OCV5-1345: M4 thinking-only failure pauses after one real checkpoint and keeps a single terminal card", async () => {
+    const sessionId = "s-m4-recovery-1345";
+    const root = "cm-m4-1345-source";
+    const message = (id: string, text: string) => ({
+      id, role: "user", text, ts: Date.now(), _routing: { model: "MiniMax-M4", teamMode: false },
+    } as MessageLike & { id: string });
+    const original = await backend.admitUserTurn(admitInput({
+      sessionId, clientMessageId: root, billingRequestId: "brq-" + root, message: message(root, "continue"),
+    }));
+    assert.equal(original.kind, "admitted");
+    const fail = (index: number, id: string) => stageAndFinalize(CUSER, buildTape({
+      sessionId, agentId: "main", turnIndex: index, turnKey: sha256(`m4-${index}`),
+      clientMessageId: id, status: "crashed", text: "Execution error", errorCode: "ENGINE_ERROR",
+      thinkingText: "partial reasoning", createdAt: 1_783_950_300_000 + index,
+      usage: { inputTokens: 352, cacheReadTokens: 426880, outputTokens: 0 },
+      ...(index === 1 ? { tools: [{ blockId: "m4-read", toolName: "Read",
+        inputJson: { file_path: "example" }, output: "ok", completed: true }] } : {}),
+    }));
+    await fail(1, root);
+    await pool.query("UPDATE turn_recovery_jobs SET next_attempt_at=NOW() WHERE session_id=$1 AND user_id=$2", [sessionId, UID]);
+    const job = (await claimDueRecoveryJobs(pool, {
+      userId: UID, ownerId: "master-m4", leaseMs: 120_000, limit: 20,
+    })).find(j => j.sessionId === sessionId);
+    assert.ok(job);
+    const req = job.request as { clientMessageId: string; content: {
+      text: string; recovery: NonNullable<Parameters<typeof backend.admitUserTurn>[0]["recovery"]>;
+    } };
+    assert.equal(req.content.recovery.mode, "checkpoint");
+    const admitted = await backend.admitUserTurn(admitInput({
+      sessionId, clientMessageId: req.clientMessageId, billingRequestId: "brq-" + req.clientMessageId,
+      message: message(req.clientMessageId, req.content.text), recovery: req.content.recovery,
+      recoveryJob: { jobId: job.jobId, leaseOwner: job.leaseOwner, leaseEpoch: job.leaseEpoch },
+    }));
+    assert.ok(admitted.kind === "admitted");
+    assert.equal(await markRecoveryContainerReceipt(pool, {
+      dispatchId: admitted.dispatch.dispatchId, dispatchAttemptNo: admitted.dispatch.attemptNo,
+      expectedDispatchLeaseEpoch: admitted.dispatch.leaseEpoch,
+    }), true);
+    await fail(2, req.clientMessageId);
+    const jobs = await pool.query(
+      "SELECT status,pause_reason FROM turn_recovery_jobs WHERE session_id=$1 AND user_id=$2", [sessionId, UID]);
+    assert.deepEqual(jobs.rows, [{ status: "paused", pause_reason: "automatic_silent_no_progress" }]);
+    const snapshot = await backend.getClientSession(sessionId, CUSER, { view: "timeline" });
+    assert.deepEqual(snapshot?.automaticRecoveries, []);
+    assert.equal((snapshot?.messages as MessageLike[]).filter(m => m.id === "m-recovery-giveup-" + root).length, 1);
+  });
+
   maybe("verified not-accepted source can replay exactly without inventing a tape", async () => {
     const sessionId = "s-dd-recovery-not-accepted";
     const sourceClientMessageId = "cm-dd-recovery-not-accepted-source";

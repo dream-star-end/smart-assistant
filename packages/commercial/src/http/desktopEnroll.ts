@@ -37,6 +37,7 @@ import { enforceRateLimit, type CommercialHttpDeps, type RequestContext } from "
 import type { RateLimitConfig } from "../middleware/rateLimit.js";
 import { getBearerToken } from "./authHelpers.js";
 
+const DEVICE_LIMIT = 5;
 const DESKTOP_PLATFORMS = ["windows", "macos", "sim"] as const;
 type DesktopPlatform = (typeof DESKTOP_PLATFORMS)[number];
 
@@ -273,6 +274,14 @@ async function loadUser(deps: CommercialHttpDeps, req: IncomingMessage): Promise
   return { uid: Number(verified.id), role: verified.role };
 }
 
+async function requireDeviceCapacity(uid: number, runner: Pool | PoolClient = getPool()): Promise<void> {
+  const live = await runner.query<{ n: number }>(
+    "SELECT COUNT(*)::int AS n FROM desktop_devices WHERE user_id = $1 AND revoked_at IS NULL",
+    [uid],
+  );
+  if (live.rows[0]!.n >= DEVICE_LIMIT) throw new HttpError(409, "DEVICE_LIMIT", "desktop device limit reached");
+}
+
 export async function handleDesktopEnrollConfirm(
   req: IncomingMessage,
   res: ServerResponse,
@@ -291,13 +300,7 @@ export async function handleDesktopEnrollConfirm(
   const body = ((await readJsonBody(req)) ?? {}) as Record<string, unknown>;
   const enrollment_id = typeof body.enrollment_id === "string" ? body.enrollment_id : "";
   if (!enrollment_id) throw new HttpError(400, "INVALID_ENROLLMENT", "enrollment_id required");
-  const live = await query<{ n: string }>(
-    `SELECT COUNT(*)::text AS n FROM desktop_devices WHERE user_id = $1 AND revoked_at IS NULL`,
-    [user.uid],
-  );
-  if (Number(live.rows[0]?.n ?? "0") > 0) {
-    throw new HttpError(409, "DEVICE_LIMIT", "user already has a live desktop device");
-  }
+  await requireDeviceCapacity(user.uid);
   const code = randomBytes(32).toString("hex");
   const codeHash = createHash("sha256").update(code, "utf8").digest();
   const upd = await query<{ id: string; platform: DesktopPlatform }>(
@@ -379,11 +382,18 @@ export async function handleDesktopEnrollFinish(
     const codeHash = createHash("sha256").update(code, "utf8").digest();
     if (!compareHash(codeHash, row.code_hash)) throw new HttpError(401, "CODE_MISMATCH", "authorization code mismatch");
     const uid = Number(row.user_id);
-    const live = await client.query(
-      `SELECT 1 FROM desktop_devices WHERE user_id = $1 AND revoked_at IS NULL LIMIT 1`,
-      [uid],
+    // Enrollment locks only serialize callbacks for one code. Distinct machines
+    // can race for the last place; lock the account then take a fresh snapshot.
+    const account = await client.query<{ role: string }>(
+      "SELECT role FROM users WHERE id = $1 AND status = 'active' AND role IN ('admin','user') FOR NO KEY UPDATE", [uid],
     );
-    if ((live.rowCount ?? 0) > 0) throw new HttpError(409, "DEVICE_LIMIT", "user already has a live desktop device");
+    const current = account.rows[0];
+    if (!current || !isDesktopEntitled(uid, current.role, flags.allowlist)) {
+      throw new HttpError(403, "DESKTOP_NOT_ENTITLED", "not entitled");
+    }
+    if (row.expires_at.getTime() <= Date.now()) throw new HttpError(409, "ENROLL_EXPIRED", "enrollment expired");
+    if (!isSimEnrollAllowed(row.platform)) throw new HttpError(400, "INVALID_PLATFORM", "sim enroll disabled");
+    await requireDeviceCapacity(uid, client);
     const deviceId = randomUUID();
     const credentialSecret = randomSecretHex();
     const credentialBytes = Buffer.from(credentialSecret, "hex");
@@ -784,6 +794,7 @@ export async function handleDesktopDevicesList(
 
   sendJson(res, 200, {
     local_mode_available: true,
+    device_limit: DEVICE_LIMIT,
     kill_switch: flags.killSwitch,
     active_routing_mode: activeRoutingMode,
     remote_pool_only: true,

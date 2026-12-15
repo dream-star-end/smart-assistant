@@ -4,6 +4,7 @@ import {
   allowUnsafeAutomaticCheckpoint,
   maxAutomaticTurnRetryAttempt,
   shouldDeclineLiveServiceRestartRecovery,
+  shouldPauseM4Recovery,
   shouldReplayOriginalAfterEmptyExecution,
   supportsAutomaticTurnRecovery,
   turnRecoveryAttemptIdentity,
@@ -263,6 +264,16 @@ async function validateFinalizedTapeRecovery(
   const authoritativeRetryAttempt = recovery.automatic
     ? Math.max(automaticSourceAttempt, maxAutomaticTurnRetryAttempt(records, automaticRoot))
     : automaticSourceAttempt;
+  // A previously queued job can straddle a master upgrade. Enforce the
+  // same stop at admission, but never block a manual continuation.
+  if (recovery.automatic && latestUser._automaticRecovery === true && shouldPauseM4Recovery({
+    model: (latestUser._routing as { model?: unknown } | undefined)?.model,
+    currentAttempt: authoritativeRetryAttempt,
+    errorCode: finalizedErrorCode,
+    records: [...records, ...leftoverRecords],
+  })) {
+    return { ok: false, result: { kind: "recovery_conflict", reason: "automatic_retry_exhausted" } };
+  }
   return { ok: true, authoritativeRetryAttempt };
 }
 
