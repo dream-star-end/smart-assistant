@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
@@ -30,13 +30,29 @@ function gate(args: string[], env: NodeJS.ProcessEnv = {}): { status: number; st
   return { status: result.status ?? 1, stdout: result.stdout, stderr: result.stderr };
 }
 
-test("old pr-1 keeps 180000/3600 and its own max-minutes", () => {
-  const budget = parseShardBudget(manifest("pr-1.txt"), {});
-  assert.equal(budget.fileTimeoutMs, DEFAULT_FILE_TIMEOUT_MS);
-  assert.equal(budget.mutexTimeoutSeconds, DEFAULT_MUTEX_TIMEOUT_SECONDS);
-  assert.equal(budget.maxMinutes, 30);
-  assert.equal(budget.minTests, 442);
-  assert.equal(budget.declaredNewFields, false);
+test("PR 1/3 keep the measured execution floors and original serial budgets", () => {
+  for (const [name, floor, minutes] of [["pr-1.txt", 598, 30], ["pr-3.txt", 366, 20]] as const) {
+    const budget = parseShardBudget(manifest(name), {});
+    assert.equal(budget.fileTimeoutMs, DEFAULT_FILE_TIMEOUT_MS, name);
+    assert.equal(budget.mutexTimeoutSeconds, DEFAULT_MUTEX_TIMEOUT_SECONDS, name);
+    assert.equal(budget.maxMinutes, minutes, name);
+    assert.ok(budget.minTests >= floor, name);
+    assert.equal(budget.declaredNewFields, false, name);
+  }
+});
+
+test("all dedicated operator groups run once on pr-1, separate from the migration replays", () => {
+  const dir = "packages/commercial/src/__tests__";
+  const isGroup = (file: string) => /^modelReleaseOperator(?:\.group[A-Z])?\.integ\.test\.ts$/.test(file);
+  const groups = readdirSync(join(ROOT, dir)).filter(isGroup).map(file => dir + "/" + file).sort();
+  assert.equal(groups.length, 5);
+  const files = (name: string) => parseShardBudget(manifest(name), {}).files;
+  const operatorFiles = (name: string) => files(name).filter(file => groups.includes(file)).sort();
+  assert.deepEqual(operatorFiles("pr-1.txt"), groups);
+  assert.deepEqual(operatorFiles("pr-3.txt"), []);
+  for (const file of ["migrate.integ.test.ts", "migrate_full.integ.test.ts"]) {
+    assert.ok(files("pr-3.txt").includes(dir + "/" + file), file);
+  }
 });
 
 test("pr-4/5/8/9 budgets cover serial files plus cleanup and leave install room", () => {

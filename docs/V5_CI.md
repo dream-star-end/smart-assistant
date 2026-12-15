@@ -59,8 +59,8 @@ check:ci-parity`(挂在 typecheck job 里)机器核对 —— 任一方向差集
 注意:`check:v5` 是 v5 的质量门,**不含** biome lint(`npm run lint`,当前 3657 error
 存量,见「已知风险」)与 `lint:undefined-refs`(仅用于遗留 vanilla 模块检查);v3 / 个人版的全量门仍是 `npm run check`。
 
-integ 分两档:**PR 门第一梯队**(116 文件,7 个分片 `pr-1`…`pr-5`、`pr-8`、`pr-9`,原 `pr-6`/`pr-7` 已随 R31 废弃校准壳退役)已在 `check:v5` 与 CI 里;
-**夜跑梯队**(158 文件,`nightly-1`…`nightly-5`)走 `.github/workflows/v5-integ-nightly.yml`,失败开工单而非阻塞 PR。
+integ 分两档:**PR 门第一梯队**(文件数见 `npm run lint:integ-tiers`,7 个分片 `pr-1`…`pr-5`、`pr-8`、`pr-9`,原 `pr-6`/`pr-7` 已随 R31 废弃校准壳退役)已在 `check:v5` 与 CI 里;
+**夜跑梯队**(5 个分片 `nightly-1`…`nightly-5`)走 `.github/workflows/v5-integ-nightly.yml`,失败开工单而非阻塞 PR。
 梯队清单由 `npm run lint:integ-tiers` 强制:新增 `*.integ.test.ts` 不登记进任一梯队即红
 (近 30 天新增了 59 个 integ 文件,没有这条门一年后又会攒出一堆谁也不跑的用例)。
 
@@ -282,14 +282,19 @@ unit 套件只用到 PG(`TEST_REDIS_URL` 仅 integ 测试使用);测试代码内
 
 单一权威 = `.github/integ-tiers/*.txt`(格式与登记规则见该目录 README):
 
-| 梯队 | 文件数 | 在哪跑 | 红了怎么办 |
-| --- | --- | --- | --- |
-| `pr-1` … `pr-5`、`pr-8`、`pr-9`（7 片） | 116 | `v5-ci.yml` 的 `commercial-integ` matrix,每 PR | 阻塞合并 |
-| `nightly-1` … `nightly-5`（5 片） | 158 | `v5-integ-nightly.yml`,每日 03:00 沪时 | 开工单,不阻塞 PR |
+| 梯队 | 在哪跑 | 判定 |
+| --- | --- | --- |
+| `pr-1` … `pr-5`、`pr-8`、`pr-9`（7 片） | `v5-ci.yml` 的 `commercial-integ` matrix | 失败时完整 CI 为红 |
+| `nightly-1` … `nightly-5`（5 片） | `v5-integ-nightly.yml`,每日 03:00 沪时 | 开工单,不阻塞 PR |
 
 PR 门第一梯队绿 = **能注册、能收到验证信、能登录、refresh 家族被盗会整族吊销、
 下单加积分、同一 request_id 只扣一次钱、会话 tape 能落 PG 也能读回、迁移链能从零
 重放且校验和不漂、每张新表都登记了保留策略**。
+
+模型发布演练 A–E 各用独立测试库，整组放到 `pr-1`，与 `pr-3` 的两组全量迁移重放错开。
+两片仍各在独立 runner 中以 root 执行、片内串行，不共享数据库或放宽超时。
+按 #1764 修复头的实际 TAP，31 个用例从 397 项的分片移到 567 项的分片，
+两片下界分别收紧到 598 和 366。后续以清单和 `npm run lint:integ-tiers` 为准。
 
 分片不是为了好看:PR#131 当初就是 integ job 撞 45min 全局 timeout,把合并卡死
 8 天。每片在清单头声明 `# max-minutes: N` 预算,超预算的正确处置是**拆片**,
