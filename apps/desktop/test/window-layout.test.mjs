@@ -1,26 +1,21 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 
-import { TOOLBAR_HEIGHT, calculateViewBounds } from '../src/window-layout.mjs'
+import { calculateViewBounds } from '../src/window-layout.mjs'
 
-test('toolbar mode reserves a fixed product offset without overlap', () => {
-  assert.equal(TOOLBAR_HEIGHT, 44)
-  assert.deepEqual(calculateViewBounds({ width: 1280, height: 800 }), {
-    shell: { x: 0, y: 0, width: 1280, height: 44 },
-    product: { x: 0, y: 44, width: 1280, height: 756 },
+for (const [width, height] of [[520, 360], [1280, 800], [1366, 768], [480, 37]]) {
+  test('no second header or transparent pointer target at ' + width + 'x' + height, () => {
+    const area = { x: 0, y: 0, width, height }
+    for (const shellMode of ['toolbar', 'unexpected', undefined]) {
+      assert.deepEqual(calculateViewBounds(area, { shellMode }), {
+        product: area, shell: { ...area, height: 0 },
+      })
+    }
+    for (const shellMode of ['settings', 'offline', 'downloads']) {
+      assert.deepEqual(calculateViewBounds(area, { shellMode }), { product: area, shell: area })
+    }
   })
-})
-
-test('desktop target sizes keep the 44px app bar and fill the remaining product area', () => {
-  assert.deepEqual(calculateViewBounds({ width: 520, height: 360 }), {
-    shell: { x: 0, y: 0, width: 520, height: 44 },
-    product: { x: 0, y: 44, width: 520, height: 316 },
-  })
-  assert.deepEqual(calculateViewBounds({ width: 1366, height: 768 }), {
-    shell: { x: 0, y: 0, width: 1366, height: 44 },
-    product: { x: 0, y: 44, width: 1366, height: 724 },
-  })
-})
+}
 
 test('downloads mode covers the full product surface while product bounds stay stable', () => {
   const toolbar = calculateViewBounds({ width: 900, height: 700 })
@@ -35,7 +30,7 @@ test('shell modes clamp to small content areas', () => {
     calculateViewBounds({ width: 500.9, height: 40.7 }, { shellMode: 'downloads' }),
     {
       shell: { x: 0, y: 0, width: 500, height: 40 },
-      product: { x: 0, y: 40, width: 500, height: 0 },
+      product: { x: 0, y: 0, width: 500, height: 40 },
     },
   )
   assert.equal(

@@ -29,10 +29,7 @@ import {
 } from 'electron'
 
 import { attachProductContextMenu } from './context-menu.mjs'
-import {
-  applyCaptionOverlay,
-  createWindowWithCaptionFallback,
-} from './desktop-chrome.mjs'
+import { nativeWindowOptions } from './desktop-chrome.mjs'
 import {
   applyNavigationEnabled,
   buildApplicationMenuTemplate,
@@ -169,7 +166,7 @@ import {
   waitForViewLayout,
   waitForWebContentsEvent,
 } from './smoke-harness.mjs'
-import { TOOLBAR_HEIGHT, calculateViewBounds } from './window-layout.mjs'
+import { calculateViewBounds } from './window-layout.mjs'
 import {
   DEFAULT_WINDOW_STATE,
   MIN_WINDOW_HEIGHT,
@@ -217,7 +214,6 @@ let detachWindowState = null
 let removeWindowListeners = null
 let creatingMainWindow = null
 let smokeMenuOpenCount = 0
-let overlayActive = false
 let applicationMenu = null
 let desktopSettingsStore = null
 let desktopTrayApi = null
@@ -1095,7 +1091,6 @@ function shellStateSnapshot() {
     error: productState.error,
     shellMode,
     zoomFactor,
-    overlayActive,
     platform: process.platform,
     appVersion: typeof app.getVersion === 'function' ? app.getVersion() : '0.5.0',
     activeProfile: activeProfileForShell(),
@@ -1126,6 +1121,7 @@ function layoutViews() {
   const layout = calculateViewBounds(bounds, { shellMode })
   productView.setBounds(layout.product)
   shellView.setBounds(layout.shell)
+  shellView.setVisible(!shouldShowProduct(shellMode))
 }
 
 function setShellMode(nextMode, { focusProductOnToolbar = false } = {}) {
@@ -1178,15 +1174,6 @@ function focusShell() {
   const shellWebContents = shellView?.webContents
   if (!shellWebContents || shellWebContents.isDestroyed()) return false
   shellWebContents.focus()
-  return true
-}
-
-function focusShellAppBar() {
-  const shellWebContents = shellView?.webContents
-  if (!focusShell() || !shellWebContents || shellWebContents.isDestroyed()) return false
-  void shellWebContents
-    .executeJavaScript("document.querySelector('#downloads-button')?.focus()")
-    .catch(() => {})
   return true
 }
 
@@ -1256,6 +1243,17 @@ function adjustProductZoom(delta) {
   return setProductZoom(productWebContents.getZoomFactor() + delta)
 }
 
+function openDownloadsPanel() {
+  if (!isAlive(mainWindow)) {
+    void ensureNormalMainWindow().then(() => {
+      if (isAlive(mainWindow)) openDownloadsPanel()
+    })
+    return
+  }
+  showMainWindow()
+  executeShellCommand({ type: 'downloads-open' })
+}
+
 function openSettingsPanel() {
   if (!isAlive(mainWindow)) {
     void ensureNormalMainWindow().then(() => {
@@ -1319,6 +1317,7 @@ function menuActions() {
     zoomIn: () => adjustProductZoom(ZOOM_STEP),
     zoomOut: () => adjustProductZoom(-ZOOM_STEP),
     zoomReset: () => setProductZoom(1),
+    openDownloads: openDownloadsPanel,
     openDownloadsFolder,
     openLocalSettings: () => openLocalHostWindow(),
     openSettings: () => openSettingsPanel(),
@@ -1359,7 +1358,9 @@ function desktopActions(source = 'product') {
   return {
     back: goBack,
     forward: goForward,
-    focusNextPane: source === 'shell' ? focusProduct : focusShellAppBar,
+    // Never focus the hidden local view. Modal panes retain Escape / Tab ownership.
+    focusNextPane: source === 'shell' ? focusShell : openMoreMenu,
+    ...(source === 'product' ? { openDownloads: openDownloadsPanel, openSettings: openSettingsPanel } : {}),
     reload: reloadProduct,
     zoomIn: () => adjustProductZoom(ZOOM_STEP),
     zoomOut: () => adjustProductZoom(-ZOOM_STEP),
@@ -1559,7 +1560,6 @@ function installWindowLifecycle(window, localShellView, localProductView) {
       transparencyEnabled: !reduceTransparency,
       reduceTransparency,
     })
-    applyCaptionOverlay(window, { overlayActive, nativeTheme })
     pushShellState()
   }
   const onDisplayChanged = () => {
@@ -1641,7 +1641,6 @@ function installWindowLifecycle(window, localShellView, localProductView) {
     downloads.clear()
     liveNotifications.clear()
     shellReady = false
-    overlayActive = false
     if (mainWindow === window) mainWindow = null
     if (shellView === localShellView) shellView = null
     if (productView === activeViewToClose || productView === localProductView) productView = null
@@ -1672,29 +1671,14 @@ async function createMainWindow({ startUrl, appOrigin, isSmoke = false } = {}) {
     initialState = await windowStateStore.load({ workAreas: screen.getAllDisplays() })
   }
 
-  const { window, overlayActive: createdOverlay } = createWindowWithCaptionFallback({
+  const window = new BaseWindow(nativeWindowOptions({
+    bounds: initialState,
+    minWidth: MIN_WINDOW_WIDTH,
+    minHeight: MIN_WINDOW_HEIGHT,
     platform: process.platform,
-    theme: {
-      dark: nativeTheme.shouldUseDarkColors === true,
-      forcedColors:
-        nativeTheme.inForcedColorsMode === true || nativeTheme.shouldUseHighContrastColors === true,
-    },
-    extraOptions: {
-      ...(Number.isFinite(initialState.x) ? { x: initialState.x } : {}),
-      ...(Number.isFinite(initialState.y) ? { y: initialState.y } : {}),
-      width: initialState.width,
-      height: initialState.height,
-      minWidth: MIN_WINDOW_WIDTH,
-      minHeight: MIN_WINDOW_HEIGHT,
-      show: false,
-      autoHideMenuBar: true,
-      title: APP_NAME,
-      backgroundColor: '#202020',
-    },
-    createWindow: (options) => new BaseWindow(options),
-  })
-  overlayActive = createdOverlay
-  window.accessibleTitle = APP_NAME
+    dark: nativeTheme.shouldUseDarkColors,
+  }))
+  window.accessibleTitle = '从简'
   mainWindow = window
 
   const localProductView = createProductView({
@@ -1761,9 +1745,6 @@ const { runSmokeTest, writeSmokeFailureReport } = createSmokeRunner({
     },
     get shellMode() {
       return shellMode
-    },
-    get overlayActive() {
-      return overlayActive
     },
     get smokeMenuOpenCount() {
       return smokeMenuOpenCount
@@ -2724,6 +2705,7 @@ async function installDesktopTray() {
     onOpenLocalSettings: () => {
       openLocalHostWindow()
     },
+    onOpenDownloads: openDownloadsPanel,
     onOpenSettings: () => {
       openSettingsPanel()
     },

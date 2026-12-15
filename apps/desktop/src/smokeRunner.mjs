@@ -20,7 +20,7 @@ import {
   resolveSmokeReportMode,
   shouldWriteSmokeFailureReport,
 } from './smokeReport.mjs'
-import { TOOLBAR_HEIGHT, calculateViewBounds } from './window-layout.mjs'
+import { calculateViewBounds } from './window-layout.mjs'
 
 export function createSmokeRunner({
   SMOKE_TIMEOUT_MS,
@@ -97,186 +97,18 @@ export function createSmokeRunner({
     return path.join(parsed.dir, `${parsed.name}-${suffix}${parsed.ext || '.png'}`)
   }
 
-  async function writeOptionalToolbarScreenshots({
-    window,
-    shell,
-    product,
-    shellContents,
-    productContents,
-  }) {
-    const screenshotPath = process.env.OPENCLAUDE_SMOKE_SCREENSHOT_PATH
-    if (screenshotPath === undefined || screenshotPath === '') return false
-    assert.equal(
-      path.isAbsolute(screenshotPath),
-      true,
-      'OPENCLAUDE_SMOKE_SCREENSHOT_PATH must be an absolute path',
-    )
-    assert.ok(
-      [SMOKE_PRODUCT_URL, SMOKE_PRODUCT_ROUTE_URL].includes(productContents.getURL()),
-      'toolbar capture must use the local product fixture',
-    )
-    assert.equal(state.shellMode, 'toolbar', 'toolbar capture requires the normal workspace surface')
-    assert.equal(product.getVisible(), true, 'toolbar capture requires the visible product view')
-
-    await waitForViewLayout(window, shell, product, 1280, 800, 'toolbar')
-    productContents.setZoomFactor(1)
-    shellContents.setZoomFactor(1)
-    shellContents.send(IPC_CHANNELS.state, {
-      ...shellStateSnapshot(),
-      shellMode: 'toolbar',
-      theme: { mode: 'light', forcedColors: false, reduceTransparency: true },
-    })
-    await Promise.all([
-      shellContents.executeJavaScript(`new Promise((resolve) => {
-        document.documentElement.dataset.visualCapture = 'true'
-        requestAnimationFrame(() => requestAnimationFrame(resolve))
-      })`),
-      productContents.executeJavaScript(`new Promise((resolve) => {
-        document.documentElement.dataset.visualCapture = 'true'
-        requestAnimationFrame(() => requestAnimationFrame(resolve))
-      })`),
-    ])
-
-    try {
-      assert.equal(
-        await shellContents.executeJavaScript(
-          "document.documentElement.dataset.theme === 'light' && document.body.dataset.shellMode === 'toolbar'",
-        ),
-        true,
-        'toolbar capture did not settle into its canonical light state',
-      )
-      const [shellImage, productImage] = await Promise.all([
-        shellContents.capturePage(),
-        productContents.capturePage(),
-      ])
-      assert.deepEqual(shellImage.getSize(), { width: 1280, height: TOOLBAR_HEIGHT })
-      assert.deepEqual(productImage.getSize(), {
-        width: 1280,
-        height: 800 - TOOLBAR_HEIGHT,
-      })
-      const toolbarPath = companionScreenshotPath(screenshotPath, 'toolbar')
-      const productPath = companionScreenshotPath(screenshotPath, 'product')
-      await Promise.all([
-        writeFile(toolbarPath, shellImage.toPNG(), { mode: 0o600 }),
-        writeFile(productPath, productImage.toPNG(), { mode: 0o600 }),
-      ])
-    } finally {
-      await Promise.all([
-        shellContents.executeJavaScript("delete document.documentElement.dataset.visualCapture"),
-        productContents.executeJavaScript("delete document.documentElement.dataset.visualCapture"),
-      ])
-      pushShellState()
+  function assertNativeFrame(window, shell, product) {
+    const content = window.getContentBounds()
+    const outer = window.getBounds()
+    assert.equal(window.getTitle(), '从简')
+    if (process.platform === 'win32' || process.platform === 'darwin') {
+      assert.ok(outer.height > content.height, 'OS title bar must live outside both renderers')
+      if (!window.isMaximized()) assert.ok(content.y > outer.y, 'OS caption has no top inset')
     }
-    return true
-  }
-
-  const SHELL_CHROME_CONTRACT_SCRIPT = `(() => {
-    const overlayActive = document.documentElement.dataset.overlayActive === 'true'
-    const region = (selector) => getComputedStyle(document.querySelector(selector)).webkitAppRegion
-    const hitRect = (selector) => {
-      const bounds = document.querySelector(selector).getBoundingClientRect()
-      return { left: bounds.left, right: bounds.right, top: bounds.top, bottom: bounds.bottom }
-    }
-    function envNumber(name) {
-      const probe = document.createElement('div')
-      probe.style.position = 'absolute'
-      probe.style.width = 'env(' + name + ', -1px)'
-      document.body.append(probe)
-      const value = Number.parseFloat(getComputedStyle(probe).width)
-      probe.remove()
-      return Number.isFinite(value) ? value : -1
-    }
-    return {
-      overlayActive,
-      brandRegion: region('.brand'),
-      spacerRegion: region('.command-spacer'),
-      downloadsRegion: region('#downloads-button'),
-      moreRegion: region('#more-menu-button'),
-      statusRegion: region('#connection-status'),
-      downloads: hitRect('#downloads-button'),
-      more: hitRect('#more-menu-button'),
-      status: hitRect('#connection-status'),
-      brand: hitRect('.brand'),
-      statusVisible: document.querySelector('#connection-status').getBoundingClientRect().width > 0,
-      titlebarAreaX: envNumber('titlebar-area-x'),
-      titlebarAreaWidth: envNumber('titlebar-area-width'),
-      titlebarAreaHeight: envNumber('titlebar-area-height'),
-      wcoReady: document.documentElement.dataset.wcoReady,
-      paddingRight: Number.parseFloat(getComputedStyle(document.querySelector('.command-surface')).paddingRight),
-      moreRight: document.querySelector('#more-menu-button').getBoundingClientRect().right,
-      surfaceRight: document.querySelector('.command-surface').getBoundingClientRect().right,
-    }
-  })()`
-
-  function overlayChromeSettled(chromeContract, overlayIsActive) {
-    if (!chromeContract || chromeContract.overlayActive !== overlayIsActive) return false
-    if (overlayIsActive !== true) return chromeContract.wcoReady === 'false'
-    if (chromeContract.wcoReady === 'true') {
-      return chromeContract.titlebarAreaWidth > 0 && chromeContract.titlebarAreaHeight > 0
-    }
-    return (
-      chromeContract.wcoReady === 'false' &&
-      chromeContract.paddingRight >= 139 &&
-      chromeContract.moreRight <= chromeContract.surfaceRight - 139
-    )
-  }
-
-  function assertShellChromeContract(chromeContract, overlayIsActive) {
-    assert.equal(chromeContract.overlayActive, overlayIsActive)
-    assert.equal(chromeContract.downloadsRegion, 'no-drag')
-    assert.equal(chromeContract.moreRegion, 'no-drag')
-    assert.equal(chromeContract.statusRegion, 'no-drag')
-    if (overlayIsActive !== true) {
-      assert.equal(chromeContract.wcoReady, 'false')
-      assert.notEqual(chromeContract.brandRegion, 'drag')
-      assert.notEqual(chromeContract.spacerRegion, 'drag')
-      return
-    }
-    if (chromeContract.wcoReady === 'true') {
-      assert.ok(chromeContract.titlebarAreaWidth > 0, 'win32 overlay must expose a positive WCO width')
-      assert.ok(
-        chromeContract.titlebarAreaHeight > 0,
-        'win32 overlay must expose a positive WCO height',
-      )
-      assert.equal(chromeContract.brandRegion, 'drag')
-      assert.equal(chromeContract.spacerRegion, 'drag')
-      const safeLeft = chromeContract.titlebarAreaX
-      const safeRight = chromeContract.titlebarAreaX + chromeContract.titlebarAreaWidth
-      const safeTop = 0
-      const safeBottom = chromeContract.titlebarAreaHeight
-      const names = ['downloads', 'more', 'brand']
-      if (chromeContract.statusVisible) names.push('status')
-      for (const name of names) {
-        assert.ok(chromeContract[name].left >= safeLeft - 1, `${name} left escaped WCO safe area`)
-        assert.ok(chromeContract[name].right <= safeRight + 1, `${name} right escaped WCO safe area`)
-        assert.ok(chromeContract[name].top >= safeTop - 1, `${name} top escaped WCO safe area`)
-        assert.ok(chromeContract[name].bottom <= safeBottom + 1, `${name} bottom escaped WCO safe area`)
-      }
-      return
-    }
-    assert.equal(chromeContract.wcoReady, 'false')
-    assert.ok(chromeContract.paddingRight >= 139, 'unready overlay must reserve caption-button space')
-    assert.notEqual(chromeContract.brandRegion, 'drag')
-    assert.notEqual(chromeContract.spacerRegion, 'drag')
-    assert.ok(
-      chromeContract.moreRight <= chromeContract.surfaceRight - 139,
-      'More button entered the unready caption reserve',
-    )
-  }
-
-  async function waitForShellChromeContract(shellContents, overlayIsActive, message) {
-    let chromeContract = null
-    await waitForCondition(
-      async () => {
-        chromeContract = await shellContents.executeJavaScript(SHELL_CHROME_CONTRACT_SCRIPT)
-        return overlayChromeSettled(chromeContract, overlayIsActive)
-      },
-      message,
-    ).catch((error) => {
-      throw new Error(`${error.message}; last state: ${JSON.stringify(chromeContract)}`)
-    })
-    assertShellChromeContract(chromeContract, overlayIsActive)
-    return chromeContract
+    assert.equal(product.getVisible(), true)
+    assert.deepEqual(product.getBounds(), { x: 0, y: 0, width: content.width, height: content.height })
+    assert.equal(shell.getVisible(), false, 'shell cannot intercept pointer input')
+    assert.equal(shell.getBounds().height, 0)
   }
 
   async function runSmokeContract() {
@@ -321,88 +153,15 @@ export function createSmokeRunner({
     ])
     assert.equal(bridgeShape.send, 'function')
     assert.equal(bridgeShape.subscribe, 'function')
-    assert.equal(
-      await shellContents.executeJavaScript(
-        'document.documentElement.dataset.initialTransparencyAllowed',
-      ),
-      'false',
-      'shell enabled transparency before receiving an authoritative native theme',
-    )
     await waitForCondition(
       () => shellContents.executeJavaScript('window.__auroraSmokeStates.length > 0'),
       'trusted shell did not receive an initial state snapshot',
     )
 
-    await waitForShellChromeContract(
-      shellContents,
-      state.overlayActive,
-      'shell did not report caption overlay chrome contract',
-    )
-
-    let unreadyOverlay = null
-    await waitForCondition(
-      async () => {
-        unreadyOverlay = await shellContents.executeJavaScript(`(() => {
-          const root = document.documentElement
-          root.dataset.overlayActive = 'true'
-          root.dataset.wcoReady = 'false'
-          const surface = document.querySelector('.command-surface')
-          const more = document.querySelector('#more-menu-button').getBoundingClientRect()
-          const surfaceBox = surface.getBoundingClientRect()
-          return {
-            brandRegion: getComputedStyle(document.querySelector('.brand')).webkitAppRegion,
-            moreRegion: getComputedStyle(document.querySelector('#more-menu-button')).webkitAppRegion,
-            paddingRight: Number.parseFloat(getComputedStyle(surface).paddingRight),
-            moreRight: more.right,
-            surfaceRight: surfaceBox.right,
-          }
-        })()`)
-        return (
-          unreadyOverlay &&
-          unreadyOverlay.paddingRight >= 139 &&
-          unreadyOverlay.brandRegion !== 'drag' &&
-          unreadyOverlay.moreRegion === 'no-drag'
-        )
-      },
-      'unready overlay did not keep controls out of the caption-button reserve',
-    ).catch((error) => {
-      throw new Error(`${error.message}; last state: ${JSON.stringify(unreadyOverlay)}`)
-    })
-    assert.ok(
-      unreadyOverlay.moreRight <= unreadyOverlay.surfaceRight - 139,
-      'More button entered the unready caption reserve',
-    )
-    pushShellState()
-    await waitForShellChromeContract(
-      shellContents,
-      state.overlayActive,
-      'shell did not restore chrome contract after unready overlay probe',
-    )
-
-    const wcoSyncBefore = Number.parseInt(
-      await shellContents.executeJavaScript('document.documentElement.dataset.wcoSyncCount || "0"'),
-      10,
-    )
-    const overlayApiPresent = await shellContents.executeJavaScript(
-      'Boolean(navigator.windowControlsOverlay && typeof navigator.windowControlsOverlay.addEventListener === "function")',
-    )
-    await shellContents.executeJavaScript(`(() => {
-      window.dispatchEvent(new Event('resize'))
-      const overlay = navigator.windowControlsOverlay
-      if (overlay && typeof overlay.dispatchEvent === 'function') {
-        overlay.dispatchEvent(new Event('geometrychange'))
-      }
-    })()`)
-    await waitForCondition(
-      async () => {
-        const count = Number.parseInt(
-          await shellContents.executeJavaScript('document.documentElement.dataset.wcoSyncCount || "0"'),
-          10,
-        )
-        return count >= wcoSyncBefore + (overlayApiPresent ? 2 : 1)
-      },
-      'WCO geometry listeners did not remeasure after resize/geometrychange',
-    )
+    assertNativeFrame(window, smokeShellView, smokeProductView)
+    assert.equal(await shellContents.executeJavaScript(
+      "document.querySelector('.command-surface, #more-menu-button, #downloads-button') === null",
+    ), true, 'native window must not carry a second web title bar')
 
     shellContents.send(IPC_CHANNELS.state, {
       ...shellStateSnapshot(),
@@ -412,20 +171,16 @@ export function createSmokeRunner({
     await waitForCondition(
       async () => {
         reducedTransparencyStyle = await shellContents.executeJavaScript(`(() => {
-          const surface = document.querySelector('.command-surface')
+          const surface = document.querySelector('.downloads-scrim')
           const style = getComputedStyle(surface)
           return {
             attribute: document.documentElement.dataset.reduceTransparency,
-            allowTransparencyClass: surface.classList.contains('allow-transparency'),
-            modifierClass: surface.classList.contains('reduce-transparency'),
             backdropFilter: style.backdropFilter,
             backgroundColor: style.backgroundColor,
           }
         })()`)
         return (
           reducedTransparencyStyle.attribute === 'true' &&
-          reducedTransparencyStyle.allowTransparencyClass === false &&
-          reducedTransparencyStyle.modifierClass === true &&
           reducedTransparencyStyle.backdropFilter === 'none' &&
           reducedTransparencyStyle.backgroundColor !== 'rgba(0, 0, 0, 0)'
         )
@@ -435,8 +190,6 @@ export function createSmokeRunner({
       throw new Error(`${error.message}; last state: ${JSON.stringify(reducedTransparencyStyle)}`)
     })
     assert.equal(reducedTransparencyStyle.attribute, 'true')
-    assert.equal(reducedTransparencyStyle.allowTransparencyClass, false)
-    assert.equal(reducedTransparencyStyle.modifierClass, true)
     assert.equal(reducedTransparencyStyle.backdropFilter, 'none')
     assert.notEqual(reducedTransparencyStyle.backgroundColor, 'rgba(0, 0, 0, 0)')
     shellContents.send(IPC_CHANNELS.state, {
@@ -447,12 +200,11 @@ export function createSmokeRunner({
     await waitForCondition(
       async () => {
         forcedColorsStyle = await shellContents.executeJavaScript(`(() => {
-          const surface = document.querySelector('.command-surface')
+          const surface = document.querySelector('.downloads-scrim')
           const style = getComputedStyle(surface)
-          const iconStyle = getComputedStyle(document.querySelector('#more-menu-button .fluent-icon'))
+          const iconStyle = getComputedStyle(document.querySelector('#downloads-close .fluent-icon'))
           return {
             attribute: document.documentElement.dataset.forcedColors,
-            allowTransparencyClass: surface.classList.contains('allow-transparency'),
             backdropFilter: style.backdropFilter,
             backgroundColor: style.backgroundColor,
             iconBackgroundColor: iconStyle.backgroundColor,
@@ -461,7 +213,6 @@ export function createSmokeRunner({
         })()`)
         return (
           forcedColorsStyle.attribute === 'true' &&
-          forcedColorsStyle.allowTransparencyClass === false &&
           forcedColorsStyle.backdropFilter === 'none' &&
           forcedColorsStyle.backgroundColor !== 'rgba(0, 0, 0, 0)' &&
           forcedColorsStyle.iconBackgroundColor !== 'rgba(0, 0, 0, 0)' &&
@@ -473,7 +224,6 @@ export function createSmokeRunner({
       throw new Error(`${error.message}; last state: ${JSON.stringify(forcedColorsStyle)}`)
     })
     assert.equal(forcedColorsStyle.attribute, 'true')
-    assert.equal(forcedColorsStyle.allowTransparencyClass, false)
     assert.equal(forcedColorsStyle.backdropFilter, 'none')
     assert.notEqual(forcedColorsStyle.backgroundColor, 'rgba(0, 0, 0, 0)')
     assert.notEqual(forcedColorsStyle.iconBackgroundColor, 'rgba(0, 0, 0, 0)')
@@ -601,6 +351,7 @@ export function createSmokeRunner({
         '放大',
         '缩小',
         '重置缩放',
+        '下载记录',
         '打开下载文件夹',
         '本地模式与工作区设置…',
         '服务器与设置…',
@@ -610,47 +361,47 @@ export function createSmokeRunner({
       ],
     )
     if (process.platform === 'darwin') {
-      assert.equal(menuTemplate.filter((item) => item.accelerator).length, 0)
+      assert.deepEqual(menuTemplate.filter((item) => item.accelerator).map(item => item.accelerator), ['CmdOrCtrl+J', 'CmdOrCtrl+,'])
     } else {
       assert.deepEqual(
         menuTemplate.filter((item) => item.accelerator).map((item) => item.accelerator),
-        ['Alt+Left', 'Alt+Right', 'CmdOrCtrl+R', 'CmdOrCtrl+Plus', 'CmdOrCtrl+-', 'CmdOrCtrl+0'],
+        ['Alt+Left', 'Alt+Right', 'CmdOrCtrl+R', 'CmdOrCtrl+Plus', 'CmdOrCtrl+-', 'CmdOrCtrl+0', 'CmdOrCtrl+J', 'CmdOrCtrl+,'],
       )
       assert.equal(
         menuTemplate.filter((item) => item.accelerator).every((item) => item.registerAccelerator === false),
         true,
       )
     }
-    assert.equal(menuTemplate.filter((item) => typeof item.click === 'function').length, 13)
+    assert.equal(menuTemplate.filter((item) => typeof item.click === 'function').length, 14)
     assert.equal(menuTemplate[0].enabled, navigationSnapshot().canGoBack)
     assert.equal(menuTemplate[1].enabled, navigationSnapshot().canGoForward)
 
     const previousMenuOpenCount = state.smokeMenuOpenCount
-    await clickElementWithInput(window, shellContents, '#more-menu-button')
+    await sendKeyWithInput(window, productContents, 'F6')
     await waitForCondition(
       () => state.smokeMenuOpenCount === previousMenuOpenCount + 1,
-      'More button did not invoke the native-menu command stub',
+      'F6 did not invoke the native-menu command stub',
     )
     assert.equal(state.shellMode, 'toolbar', 'native More menu changed the shell mode')
 
-    await clickElementWithInput(window, shellContents, '#downloads-button')
+    await sendKeyWithInput(window, productContents, 'J', [process.platform === 'darwin' ? 'meta' : 'control'])
     await waitForCondition(
-      () => smokeShellView.getBounds().height > TOOLBAR_HEIGHT,
-      'downloads button did not expand the shell view',
+      () => smokeShellView.getVisible() && smokeShellView.getBounds().height > 0,
+      'downloads shortcut did not expand the shell view',
     )
     let downloadsFocusSnapshot = null
     await waitForCondition(
       async () => {
         downloadsFocusSnapshot = await shellContents.executeJavaScript(`({
           shellMode: document.body.dataset.shellMode,
-          ariaExpanded: document.querySelector('#downloads-button')?.getAttribute('aria-expanded'),
+          dialogVisible: !document.querySelector('#downloads-layer').hidden,
           activeElement: document.activeElement?.id || document.activeElement?.tagName || null,
         })`)
         downloadsFocusSnapshot.shellFocused = shellContents.isFocused()
         return (
           downloadsFocusSnapshot.shellFocused === true &&
           downloadsFocusSnapshot.shellMode === 'downloads' &&
-          downloadsFocusSnapshot.ariaExpanded === 'true' &&
+          downloadsFocusSnapshot.dialogVisible === true &&
           downloadsFocusSnapshot.activeElement === 'downloads-close'
         )
       },
@@ -725,15 +476,13 @@ export function createSmokeRunner({
         return {
           insideViewport:
             bounds.left >= 0 &&
-            bounds.top >= ${TOOLBAR_HEIGHT} &&
+            bounds.top >= 0 &&
             bounds.right <= innerWidth &&
             bounds.bottom <= innerHeight,
           noHorizontalOverflow: document.documentElement.scrollWidth === innerWidth,
           emptyVisible: empty.hidden === false && empty.clientHeight > 0,
           emptyFits: empty.scrollHeight <= empty.clientHeight,
-          statusTextPresent:
-            getComputedStyle(document.querySelector('#connection-label')).display !== 'none' &&
-            document.querySelector('#connection-label').textContent.trim().length > 0,
+          heading: document.querySelector('#downloads-heading').innerText.trim(),
         }
       })()`),
       {
@@ -741,7 +490,7 @@ export function createSmokeRunner({
         noHorizontalOverflow: true,
         emptyVisible: true,
         emptyFits: true,
-        statusTextPresent: true,
+        heading: '下载记录',
       },
       '520x360 downloads surface clipped or overflowed',
     )
@@ -757,17 +506,17 @@ export function createSmokeRunner({
 
     await sendKeyWithInput(window, shellContents, 'Escape')
     await waitForCondition(
-      () => smokeShellView.getBounds().height === TOOLBAR_HEIGHT,
+      () => !smokeShellView.getVisible() && smokeShellView.getBounds().height === 0,
       'Escape did not collapse the downloads view',
     )
     await waitForCondition(
       async () =>
         await shellContents.executeJavaScript(
-          "document.body.dataset.shellMode === 'toolbar' && document.querySelector('#downloads-button')?.getAttribute('aria-expanded') === 'false'",
+          "document.body.dataset.shellMode === 'toolbar' && document.querySelector('#downloads-layer').hidden",
         ),
       'downloads close did not restore toolbar state',
     )
-    await shellContents.executeJavaScript(
+    await productContents.executeJavaScript(
       'new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)))',
     )
     assert.equal(productContents.isFocused(), true, 'downloads close did not keep product focus')
@@ -830,61 +579,41 @@ export function createSmokeRunner({
       'recovered product view did not accept real pointer input',
     )
 
-    await sendKeyWithInput(window, productContents, 'F6')
+    menuTemplate.find(item => item.id === 'open-settings').click()
     await waitForCondition(
-      async () =>
-        shellContents.isFocused() &&
-        (await shellContents.executeJavaScript(
-          "document.activeElement?.id === 'downloads-button'",
-        )),
-      'F6 did not move focus from the product view into the desktop app bar',
+      async () => smokeShellView.getVisible() && shellContents.isFocused() &&
+        (await shellContents.executeJavaScript("document.activeElement?.id === 'settings-close'")),
+      'native settings menu did not focus the trusted settings view',
     )
-    await sendKeyWithInput(window, shellContents, 'F6')
-    await waitForCondition(
-      () => productContents.isFocused(),
-      'F6 did not return focus from the desktop app bar to the product view',
-    )
+    await clickElementWithInput(window, shellContents, '#settings-close')
+    await waitForCondition(() => productContents.isFocused(), 'closing settings lost product focus')
+    assertNativeFrame(window, smokeShellView, smokeProductView)
 
-    await writeOptionalToolbarScreenshots({
-      window,
-      shell: smokeShellView,
-      product: smokeProductView,
-      shellContents,
-      productContents,
-    })
+    const screenshotPath = process.env.OPENCLAUDE_SMOKE_SCREENSHOT_PATH
+    if (screenshotPath) {
+      assert.ok(path.isAbsolute(screenshotPath))
+      assert.ok([SMOKE_PRODUCT_URL, SMOKE_PRODUCT_ROUTE_URL].includes(productContents.getURL()))
+      await waitForViewLayout(window, smokeShellView, smokeProductView, 1280, 800, 'toolbar')
+      const image = await productContents.capturePage()
+      assert.deepEqual(image.getSize(), { width: 1280, height: 800 })
+      await writeFile(companionScreenshotPath(screenshotPath, 'product'), image.toPNG(), { mode: 0o600 })
+    }
 
     window.setMinimumSize(1, 1)
     await waitForViewLayout(window, smokeShellView, smokeProductView, 520, 360, 'toolbar')
     await waitForViewLayout(window, smokeShellView, smokeProductView, 1366, 768, 'toolbar')
-    await shellContents.executeJavaScript('window.dispatchEvent(new Event("resize"))')
-    await waitForShellChromeContract(
-      shellContents,
-      state.overlayActive,
-      'shell chrome contract drifted after resize',
-    )
-    if (state.overlayActive && typeof window.maximize === 'function' && typeof window.unmaximize === 'function') {
+    assertNativeFrame(window, smokeShellView, smokeProductView)
+    if (process.platform === 'win32') {
       window.maximize()
       await waitForCondition(
-        () => window.isMaximized() === true,
-        'window did not enter maximized state',
+        () => window.isMaximized() && smokeProductView.getBounds().width === window.getContentBounds().width,
+        'window did not maximize with its product view',
       )
-      await shellContents.executeJavaScript('window.dispatchEvent(new Event("resize"))')
-      await waitForShellChromeContract(
-        shellContents,
-        state.overlayActive,
-        'shell chrome contract drifted after maximize',
-      )
+      assertNativeFrame(window, smokeShellView, smokeProductView)
       window.unmaximize()
-      await waitForCondition(
-        () => window.isMaximized() === false,
-        'window did not leave maximized state',
-      )
+      await waitForCondition(() => !window.isMaximized(), 'window did not restore')
       await waitForViewLayout(window, smokeShellView, smokeProductView, 1366, 768, 'toolbar')
-      await waitForShellChromeContract(
-        shellContents,
-        state.overlayActive,
-        'shell chrome contract drifted after unmaximize',
-      )
+      assertNativeFrame(window, smokeShellView, smokeProductView)
     }
 
     await shellContents.executeJavaScript('window.__auroraSmokeUnsubscribe()')

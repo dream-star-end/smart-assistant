@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="zh-CN" data-theme="light" data-overlay-active="false" data-wco-ready="false">
+<html lang="zh-CN" data-theme="light">
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
@@ -9,75 +9,7 @@
     <script type="module" src="app://aurora-shell/shell.mjs"></script>
   </head>
   <body data-shell-mode="toolbar">
-    <header class="command-surface" aria-label="从简 桌面应用栏">
-      <div class="brand" aria-label="从简 桌面工作区">
-        <img class="brand-mark" src="app://aurora-shell/icons/aurora.svg" alt="" />
-        <span class="brand-copy">
-          <span class="brand-name">从简</span>
-          <span id="workspace-title" class="workspace-title">桌面工作区</span>
-        </span>
-      </div>
-
-      <div class="command-spacer" aria-hidden="true"></div>
-
-      <button
-        id="update-pill"
-        class="update-pill"
-        type="button"
-        hidden
-        title="查看或下载桌面端更新"
-      >
-        <span id="update-pill-label">发现新版本</span>
-      </button>
-
-      <div id="connection-status" class="connection-status" role="status" aria-live="polite" aria-atomic="true">
-        <span class="status-dot" aria-hidden="true"></span>
-        <span id="connection-label">正在连接</span>
-      </div>
-
-      <button
-        id="settings-button"
-        class="settings-button"
-        type="button"
-        aria-label="桌面设置"
-        aria-expanded="false"
-        aria-controls="settings-dialog"
-        title="切换服务器或更改桌面设置"
-      >
-        <span id="settings-profile-dot" class="profile-dot" aria-hidden="true"></span>
-        <span id="settings-profile-label" class="settings-label">设置</span>
-      </button>
-
-      <button
-        id="downloads-button"
-        class="downloads-button"
-        type="button"
-        aria-label="下载"
-        aria-expanded="false"
-        aria-controls="downloads-dialog"
-        title="查看下载"
-      >
-        <span class="fluent-icon icon-download" aria-hidden="true"></span>
-        <span class="downloads-text">下载</span>
-        <span id="downloads-badge" class="badge" aria-hidden="true" hidden>0</span>
-      </button>
-
-      <button
-        id="more-menu-button"
-        class="icon-button"
-        type="button"
-        aria-label="更多桌面操作"
-        aria-haspopup="menu"
-        title="更多桌面操作"
-      >
-        <span class="fluent-icon icon-more" aria-hidden="true"></span>
-      </button>
-
-      <div id="loading-track" class="loading-track" aria-hidden="true" hidden>
-        <span></span>
-      </div>
-    </header>
-
+    <div id="bridge-failure" role="alert" hidden>桌面连接不可用，请重新启动应用。</div>
     <div id="downloads-layer" class="downloads-layer" hidden>
       <button id="downloads-scrim" class="downloads-scrim" type="button" tabindex="-1" aria-label="关闭下载面板"></button>
       <section
@@ -91,7 +23,7 @@
         <header class="drawer-header">
           <div>
             <p class="eyebrow">本机文件</p>
-            <h1 id="downloads-heading">下载</h1>
+            <h1 id="downloads-heading">下载记录<span id="downloads-badge" hidden></span></h1>
           </div>
           <div class="drawer-actions">
             <button id="open-downloads-folder" class="text-button" type="button">
@@ -128,6 +60,9 @@
             <h1 id="settings-heading">桌面设置</h1>
           </div>
           <div class="drawer-actions">
+            <button id="update-pill" class="update-pill" type="button" hidden title="查看更新与版本" aria-controls="update-section">
+              <span id="update-pill-label">发现新版本</span>
+            </button>
             <button id="app-version-label" class="version-pill" type="button" title="查看更新与版本" aria-controls="update-section">—</button>
             <button id="settings-close" class="icon-button" type="button" aria-label="关闭设置面板" title="关闭 (Esc)">
               <span class="fluent-icon icon-dismiss" aria-hidden="true"></span>

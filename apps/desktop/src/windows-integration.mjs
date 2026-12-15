@@ -127,7 +127,7 @@ function run(actions, name) {
   return true
 }
 
-export function handleDesktopShortcut(input, actions = {}) {
+export function handleDesktopShortcut(input, actions = {}, platform = process.platform) {
   if (!input || input.type !== 'keyDown') return false
   const key = typeof input.key === 'string' ? input.key : ''
   const lowerKey = key.toLowerCase()
@@ -153,7 +153,12 @@ export function handleDesktopShortcut(input, actions = {}) {
     if (lowerKey === 'arrowright') return run(actions, 'forward')
     return false
   }
-  if (!control || alt || meta) return false
+  const primary = platform === 'darwin' ? meta && !control : control && !meta
+  if (!alt && !shift && primary) {
+    if (lowerKey === 'j') return run(actions, 'openDownloads')
+    if (key === ',') return run(actions, 'openSettings')
+  }
+  if (alt || (!primary && !(control && !meta))) return false
   if (lowerKey === 'r' && !shift) return run(actions, 'reload')
   if (key === '+' || key === '=' || lowerKey === 'add') return run(actions, 'zoomIn')
   if (key === '-' || lowerKey === 'subtract') return run(actions, 'zoomOut')

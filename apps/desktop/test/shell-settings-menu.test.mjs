@@ -165,7 +165,7 @@ test('shell-preload.cjs exposes narrow Native OAuth, profiles, settings, update,
   ])
 })
 
-test('shell settings drawer includes recommended browser login button and macOS traffic-light padding', async () => {
+test('shell settings drawer includes recommended browser login button and no simulated title bar or macOS traffic-light padding', async () => {
   const [html, css, shellJs, mainSrc] = await Promise.all([
     readFile(path.join(desktopRoot, 'src/shell/index.html'), 'utf8'),
     readFile(path.join(desktopRoot, 'src/shell/shell.css'), 'utf8'),
@@ -179,7 +179,11 @@ test('shell settings drawer includes recommended browser login button and macOS 
   assert.ok(browserBtnIdx < linuxdoBtnIdx, '#native-oauth-browser must appear first in login section')
   assert.match(html, /在浏览器中登录（推荐）/)
 
-  assert.match(css, /body\[data-platform="darwin"\]\s+\.command-surface[\s\S]*padding-left:\s*76px/)
+  assert.doesNotMatch(html, /command-surface|command-spacer|more-menu-button|downloads-button|settings-button/)
+  assert.doesNotMatch(css, /titlebar-area-|app-region|command-surface|inset:\s*44px/)
+  assert.match(mainSrc, /new BaseWindow\(nativeWindowOptions\(/)
+  assert.match(mainSrc, /shellView\.setVisible\(!shouldShowProduct\(shellMode\)\)/)
+  assert.doesNotMatch(mainSrc, /setTitleBarOverlay|focusShellAppBar/)
   assert.match(shellJs, /document\.body\.dataset\.platform\s*=\s*state\.platform/)
   assert.match(shellJs, /bridge\.beginNativeOAuth\('browser'\)/)
   assert.match(mainSrc, /classifyDesktopShellTrigger/)

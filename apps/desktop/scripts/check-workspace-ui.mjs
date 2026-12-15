@@ -30,7 +30,7 @@ try {
       return asset ? route.fulfill({ contentType: asset.mime, body: asset.body }) : route.abort()
     }
     const file = url.pathname.slice(1)
-    if (!/^(index\.html|shell\.css|shell\.mjs|wco-geometry\.mjs|icons\/[a-z0-9_-]+\.svg)$/.test(file)) return route.abort()
+    if (!/^(index\.html|shell\.css|shell\.mjs|icons\/[a-z0-9_-]+\.svg)$/.test(file)) return route.abort()
     const body = (await readFile(new URL('../src/shell/' + file, import.meta.url), 'utf8')).replaceAll('app://aurora-shell/', '/')
     const mime = { '.html': 'text/html', '.css': 'text/css', '.mjs': 'text/javascript', '.svg': 'image/svg+xml' }
     return route.fulfill({ contentType: mime[path.extname(file)], body })
@@ -108,6 +108,10 @@ try {
   await paint({})
   await page.locator('#settings-dialog').waitFor()
   await capture('settings')
+  assert.equal(await page.locator('.command-surface, #more-menu-button, #downloads-button').count(), 0)
+  assert.equal((await page.locator('#settings-layer').boundingBox()).y, 0)
+  await page.locator('#app-version-label').click()
+  assert.ok(await page.locator('#update-section').evaluate(node => node === document.activeElement))
   assert.ok(icons.some(url => url.includes('dismiss_')), 'settings close icon loaded')
   await page.locator('#setting-auto-launch').click()
   await page.locator('#preferences-feedback').getByText(/未保存/).waitFor()
@@ -133,7 +137,8 @@ try {
   const primary = page.locator('#download-update-btn')
   const browserLink = page.locator('#open-update-download-btn')
   await paint({ update: release })
-  await page.locator('#app-version-label').click()
+  assert.equal(await page.locator('#app-version-label').isVisible(), false)
+  await page.locator('#update-pill').click()
   assert.match(await page.locator('#update-platform').innerText(), /Windows.*98.0 MB/)
   assert.equal(await page.locator('#update-sha-text').isVisible(), false)
   await capture('windows')
@@ -150,7 +155,8 @@ try {
   await page.setViewportSize({ width: 440, height: 540 })
   await paint({ theme: { mode: 'dark' }, update: { ...release, platformKey: 'darwin-arm64' },
     updateDownload: { status: 'ready', verified: true, targetVersion: '0.5.3', downloadedBytes: release.size } })
-  await page.locator('#app-version-label').click()
+  assert.equal(await page.locator('#app-version-label').isVisible(), false)
+  await page.locator('#update-pill').click()
   assert.match(await page.locator('#update-platform').innerText(), /Apple/)
   assert.equal(await primary.innerText(), '打开安装包')
   await capture('mac')
@@ -168,10 +174,22 @@ try {
   })
   const reloads = async () => (await clicks()).filter(type => type === 'reload').length
   await reconnect()
-  await paint({ shellMode: 'toolbar', error: null })
+  for (const [width, height] of [[520, 360], [1280, 800]]) {
+    await page.setViewportSize({ width, height })
+    await paint({ shellMode: 'downloads' })
+    const layer = await page.locator('#downloads-layer').boundingBox()
+    assert.deepEqual(layer, { x: 0, y: 0, width, height })
+    const card = await page.locator('#downloads-dialog').boundingBox()
+    assert.ok(card.x >= 0 && card.y >= 0 && card.x + card.width <= width && card.y + card.height <= height)
+    assert.equal(await page.locator('#downloads-empty').isVisible(), true)
+    await capture('downloads-' + width)
+    await paint({ shellMode: 'toolbar', error: null })
+    assert.equal(await page.locator('body button:visible').count(), 0)
+  }
   await reconnect()
   const offline = { shellMode: 'offline', error: { kind: 'load-failed' }, network: 'unknown' }
   await paint(offline)
+  assert.equal((await page.locator('#offline-workspace').boundingBox()).y, 0)
   assert.equal(await page.locator('#offline-server').innerText(), profile.origin)
   await paint({ ...offline, loading: { active: true } })
   assert.equal(await page.locator('#offline-retry').isDisabled(), true)

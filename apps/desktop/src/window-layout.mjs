@@ -1,33 +1,15 @@
-export const TOOLBAR_HEIGHT = 44
+import { isModalShellMode } from './shell-mode.mjs'
 
-function toPixel(value, fallback = 0) {
-  return Number.isFinite(value) ? Math.max(0, Math.floor(value)) : fallback
+function toPixel(value) {
+  return Number.isFinite(value) ? Math.max(0, Math.floor(value)) : 0
 }
 
-/**
- * Calculate child WebContentsView bounds relative to a BaseWindow's content area.
- *
- * The product view never moves when the shell opens a modal surface. The shell is
- * kept above it and grows only while the downloads modal (or an offline surface)
- * is visible, so the collapsed transparent shell cannot consume product input.
- */
-export function calculateViewBounds({ width, height } = {}, { shellMode = 'toolbar' } = {}) {
-  const contentWidth = toPixel(width)
-  const contentHeight = toPixel(height)
-  const toolbarHeight = Math.min(contentHeight, TOOLBAR_HEIGHT)
-  const productHeight = Math.max(0, contentHeight - toolbarHeight)
-
-  const shellHeight = ['downloads', 'settings', 'offline'].includes(shellMode)
-    ? contentHeight
-    : toolbarHeight
-
+// getContentBounds() already excludes OS chrome. No client-side title row.
+// A hidden shell never owns a hit target, not even at the top of the product.
+export function calculateViewBounds({ width, height } = {}, { shellMode } = {}) {
+  const area = { x: 0, y: 0, width: toPixel(width), height: toPixel(height) }
   return {
-    shell: { x: 0, y: 0, width: contentWidth, height: shellHeight },
-    product: {
-      x: 0,
-      y: toolbarHeight,
-      width: contentWidth,
-      height: productHeight,
-    },
+    product: area,
+    shell: { ...area, height: isModalShellMode(shellMode) ? area.height : 0 },
   }
 }

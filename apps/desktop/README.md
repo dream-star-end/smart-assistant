@@ -39,18 +39,15 @@ BaseWindow
 该脚本使用真实壳层页面和模拟原生 IPC；不能代替 Win/macOS 安装包验证。发包前需用同一账号同时打开浏览器与桌面端，
 核对网页可在电脑离线时独立发送，桌面端切换后下一条消息走所选环境，切换服务器后不出现上一台服务器的目录及审批。
 
-## Windows 适配
+## 原生窗口（Windows / macOS）
 
-- 参考 Codex 桌面版的信息层级，窗口顶部保留 44px 本地 app bar；Windows 上与系统 caption
-  通过 Electron Window Controls Overlay 合并，失败则回退标准标题栏。标题固定为安装包内的
-  “从简 / 桌面工作区”，不读取远端 DOM，也不伪造项目、任务或会话标题。
-- app bar 只承载下载状态和更多操作；后退、前进、刷新、主页、缩放与下载等桌面命令由
-  Electron 原生 `Menu` 和既有键盘快捷键提供，不在远端产品区注入脚本。
+- 系统绘制唯一标题栏“从简”。拖动、双击、Windows 贴靠、macOS 红黄绿按钮与全屏均由系统管理；不覆盖网页首行、不依赖 WebContentsView 的 WCO 几何回调。
+- Windows 按 Alt 显示原生菜单，macOS 使用系统菜单栏。F6 打开桌面快捷菜单；Ctrl/Cmd + J 打开下载记录，Ctrl/Cmd + 逗号进入桌面设置；托盘保留下载、工作区、更新和设置入口。Esc 关闭面板。
 - Segoe UI Variable/system 字体、键盘可达、可见焦点、forced-colors/high-contrast 和 reduced
   motion 支持。
 - 窗口位置/尺寸/maximized 持久化，多屏拔插后按当前 workArea 回收；Windows 11 22H2+ Mica 在不适用
   时安全回退不透明背景。
-- F6 在远端产品区与本地 app bar 间循环焦点；Alt+Left/Right、Ctrl+R、Ctrl+0/+/-、鼠标
+- Alt+Left/Right、Ctrl+R、Ctrl+0/+/-、鼠标
   前进/后退键和固定无隐私 Jump List 任务。
 - 下载与离线状态是本地 modal：进入 modal 时 main 隐藏 product view，shell 扩展为整窗；关闭下载
   modal 或网络恢复后，main 恢复 product view、重新布局并把焦点还给产品区。两块 renderer 不叠层

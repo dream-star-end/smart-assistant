@@ -79,6 +79,7 @@ export function buildTrayMenuTemplate({
   onToggleAutoLaunch,
   onToggleLocalMode,
   onOpenLocalSettings,
+  onOpenDownloads,
   onOpenSettings,
   onCheckUpdates,
   onInstallUpdate,
@@ -127,6 +128,7 @@ export function buildTrayMenuTemplate({
   if (status) {
     items.push({ label: status, enabled: false })
   }
+  if (onOpenDownloads) items.push({ label: '下载记录', click: onOpenDownloads })
   items.push({
     label: '本地模式与工作区设置…',
     click: onOpenLocalSettings,
@@ -176,6 +178,7 @@ export function createDesktopTray({
   onToggleAutoLaunch,
   onToggleLocalMode,
   onOpenLocalSettings,
+  onOpenDownloads,
   onOpenSettings,
   onCheckUpdates,
   onInstallUpdate,
@@ -214,6 +217,7 @@ export function createDesktopTray({
             rebuild()
           },
           onOpenLocalSettings,
+          onOpenDownloads,
           onOpenSettings,
           onCheckUpdates,
           onInstallUpdate,

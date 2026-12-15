@@ -217,3 +217,18 @@ test('handleDesktopShortcut does not interfere with IME, AltGr, modified F6, key
     false,
   )
 })
+
+test('desktop-only native shortcuts respect platform, IME and modal scope', () => {
+  for (const [platform, modifier] of [['win32', 'control'], ['darwin', 'meta']]) {
+    const hits = []
+    const actions = { openSettings: () => hits.push('settings'), openDownloads: () => hits.push('downloads') }
+    const input = { type: 'keyDown', [modifier]: true, key: 'j' }
+    assert.equal(handleDesktopShortcut(input, actions, platform), true)
+    assert.equal(handleDesktopShortcut({ ...input, key: ',' }, actions, platform), true)
+    for (const extras of [{ alt: true }, { shift: true }, { isComposing: true }, { control: true, meta: true }]) {
+      assert.equal(handleDesktopShortcut({ ...input, ...extras }, actions, platform), false)
+    }
+    assert.equal(handleDesktopShortcut(input, {}, platform), false)
+    assert.deepEqual(hits, ['downloads', 'settings'])
+  }
+})
