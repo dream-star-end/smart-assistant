@@ -22,7 +22,7 @@
  *   #18 dispatch/turnDispatchReconciler.ts fence/abort (records dispatch:<dispatchId>)
  */
 import assert from 'node:assert/strict'
-import { randomBytes, randomUUID } from 'node:crypto'
+import { createHash, randomBytes, randomUUID } from 'node:crypto'
 import { mkdtempSync } from 'node:fs'
 import { createServer, type IncomingMessage, request as httpRequest, type ServerResponse } from 'node:http'
 import { tmpdir } from 'node:os'
@@ -932,11 +932,12 @@ describe('PR-2b §2.4 全量 18 处撤权写点与 ABA 证明（真实 PG）', (
     const sessionEpoch = await readAuthzEpochStrict(pool, 'session', sessionId)
     assert.ok(sessionEpoch !== null && sessionEpoch >= 1n)
 
+    const internalId = randomBytes(32).toString('hex')
     const { rows: ctrRows } = await query<{ id: string }>(
-      `INSERT INTO agent_containers (user_id, secret_hash, state, port, image, runtime_channel, runtime_kind)
-       VALUES ($1, $2, 'active', 18790, 'test-image', $3, 'docker')
+      `INSERT INTO agent_containers (user_id, secret_hash, state, port, image, runtime_channel, runtime_kind, container_internal_id)
+       VALUES ($1, $2, 'active', 18790, 'test-image', $3, 'docker', $4)
        RETURNING id::text AS id`,
-      [userId, randomBytes(32), getRuntimeChannel()],
+      [userId, randomBytes(32), getRuntimeChannel(), internalId],
     )
     const containerId = ctrRows[0]!.id
     const dispatchId = randomUUID()
@@ -1099,7 +1100,7 @@ describe('PR-2b §2.4 全量 18 处撤权写点与 ABA 证明（真实 PG）', (
       orgMembershipEpoch: orgMemEpoch.toString(),
       orgGlobalEpoch: orgGlobalEpoch.toString(),
       sessionAgentEpoch: sessionEpoch.toString(),
-      containerGeneration: 'cg-e2e-1',
+      containerGeneration: createHash('sha256').update(internalId).digest('hex'),
     }
     const boot1 = grants.issueBootstrap(makeScope(snap1)).token
 

@@ -2,6 +2,7 @@
 import { DISPATCH_AUTHORITY_FIELD, SYSTEM_HELP_BOOTSTRAP_FIELD } from '@openclaude/protocol'
 import { ensureAuthzEpochRow } from '../auth/revocationEpochs.js'
 import type { QueryRunner } from '../db/queries.js'
+import { readInteractiveProposalActor } from './helpActor.js'
 import { mintDispatchEnvelope } from '../dispatch/dispatchSigner.js'
 import {
   allowedKindsForSource,
@@ -26,6 +27,19 @@ interface AdmittedHelpDispatch {
   leaseEpoch: number
 }
 
+function helpIdentity(record: AdmittedHelpDispatch, uid: string, containerId: string): SystemHelpIdentityScope {
+  return {
+    uid,
+    containerId,
+    sessionId: record.sessionId,
+    agentId: record.agentId,
+    dispatchId: record.dispatchId,
+    attemptNo: record.attemptNo,
+    ownerId: record.leaseOwnerId,
+    dispatchLeaseEpoch: String(record.leaseEpoch),
+  }
+}
+
 // Only the fresh interactive WS admission path populates this sidecar. Never
 // deserialize it from chat content, cron claims, recovery or a forwarded frame.
 const interactiveCaps = new WeakMap<AdmittedHelpDispatch, SystemHelpAdmissionSnapshot>()
@@ -37,44 +51,22 @@ export async function bindInteractiveProposalAdmission(
   containerId: number,
 ): Promise<void> {
   const userId = uid.toString()
-  const read = () => runner.query<{
-    role: 'user' | 'admin'
-    user_epoch: string | null
-    session_epoch: string | null
-    generation: string
-  }>(
-    `SELECT u.role, ue.epoch::text AS user_epoch, se.epoch::text AS session_epoch,
-            encode(sha256(convert_to(ac.container_internal_id, 'UTF8')), 'hex') AS generation
-       FROM turn_dispatches td
-       JOIN users u ON u.id=td.user_id AND u.status='active' AND u.deleted_at IS NULL
-       JOIN client_sessions cs ON cs.id=td.session_id AND cs.user_id=('c:' || td.user_id::text)
-         AND cs.agent_id=td.agent_id AND cs.deleted_at IS NULL
-       JOIN agent_containers ac ON ac.id=td.agent_container_id AND ac.user_id=td.user_id
-         AND ac.runtime_kind='docker' AND ac.state='active' AND ac.container_internal_id<>''
-       LEFT JOIN authz_revocation_epochs ue ON ue.scope_kind='user' AND ue.scope_id=td.user_id::text
-       LEFT JOIN authz_revocation_epochs se ON se.scope_kind='session' AND se.scope_id=td.session_id
-      WHERE td.dispatch_id=$1::uuid AND td.attempt_no=$2 AND td.user_id=$3 AND td.agent_container_id=$4
-        AND td.owner_id=$5 AND td.lease_epoch=$6 AND td.session_id=$7 AND td.agent_id=$8
-        AND td.runtime_kind='docker' AND td.status='admitted'
-        AND td.terminal_at IS NULL AND td.producer_fenced_at IS NULL
-        AND ue.tombstoned_at IS NULL AND se.tombstoned_at IS NULL`,
-    [record.dispatchId, record.attemptNo, userId, containerId, record.leaseOwnerId, record.leaseEpoch,
-      record.sessionId, record.agentId],
-  )
-  let { rows } = await read()
-  const first = rows[0]
-  if (!first || rows.length !== 1) return
+  const scope = helpIdentity(record, userId, String(containerId))
+  const read = () => readInteractiveProposalActor(runner, scope)
+  const first = await read()
+  if (!first) return
+  let row = first
   // Pre-epoch accounts/sessions: initialize only on a new trusted admission.
   // Never restore a tombstone or synthesize a value on refresh / grant use.
   if (first.user_epoch === null || first.session_epoch === null) {
     if (first.user_epoch === null) await ensureAuthzEpochRow(runner, 'user', userId)
     if (first.session_epoch === null) await ensureAuthzEpochRow(runner, 'session', record.sessionId)
-    rows = (await read()).rows
+    const current = await read()
+    if (!current || current.generation !== first.generation || current.role !== first.role ||
+        current.user_epoch !== (first.user_epoch ?? '1') ||
+        current.session_epoch !== (first.session_epoch ?? '1')) return
+    row = current
   }
-  const row = rows[0]
-  if (!row || rows.length !== 1 || row.generation !== first.generation || row.role !== first.role ||
-      (first.user_epoch !== null && first.user_epoch !== row.user_epoch) ||
-      (first.session_epoch !== null && first.session_epoch !== row.session_epoch)) return
   interactiveCaps.set(record, validateAdmissionSnapshot({
     source: 'interactive_main',
     execMode: 'interactive',
@@ -157,14 +149,7 @@ export function systemHelpDispatchFields(input: {
     if (canIssue) {
       try {
         const scope: SystemHelpIdentityScope = {
-          uid: uid.toString(),
-          containerId: containerId.toString(),
-          sessionId: record.sessionId,
-          agentId: record.agentId,
-          dispatchId: record.dispatchId,
-          attemptNo: record.attemptNo,
-          ownerId: record.leaseOwnerId,
-          dispatchLeaseEpoch: String(record.leaseEpoch),
+          ...helpIdentity(record, uid.toString(), containerId.toString()),
           ...(validatedAdmission ? { admission: validatedAdmission } : {}),
         }
         fields[SYSTEM_HELP_BOOTSTRAP_FIELD] = input.issueBootstrap(scope).token
