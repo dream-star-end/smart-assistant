@@ -201,12 +201,14 @@ export function buildCodexTokenRefreshHandler(
 /** `/internal/v3/codex-relay` handler 装配(路由态全在 PG,master/egress 等价)。 */
 export function buildCodexRelayHandler(deps: {
   identityRepo: ContainerIdentityRepo;
+  settleOnClientClose?: boolean;
   preCheckRedis: PreCheckRedis;
   pgPool: Pool;
   onImageCharge?: (userId: bigint, payload: { costCredits: string; balanceAfter: string | null }) => void;
 }): CodexRelayHandler {
   return makeCodexRelayHandler({
     identityRepo: deps.identityRepo,
+    settleOnClientClose: deps.settleOnClientClose === true,
     db: makeDefaultCodexRelayDb(),
     preCheckRedis: deps.preCheckRedis,
     pgPool: deps.pgPool,
