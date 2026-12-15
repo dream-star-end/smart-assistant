@@ -12,6 +12,7 @@ import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
 import { isAbsolute, join } from 'node:path'
 import { createInterface } from 'node:readline'
+import { pathToFileURL } from 'node:url'
 
 const binary = process.argv[2]
 assert.ok(binary && isAbsolute(binary))
@@ -19,16 +20,20 @@ const bounded = (promise, label) => Promise.race([promise, new Promise((_, rejec
   setTimeout(() => reject(new Error('timeout: ' + label)), 15_000).unref()
 })])
 
-async function measure(cwd, model, enabled, resume) {
+export async function measure(cwd, model, enabled, resume, control) {
+  const expected = control?.expected ?? (enabled ? 2 : 0)
   let advertisesSpawn
   const pending = new Map()
   const children = new Map()
+  let cancelTarget, sibling
   const frames = []
   const usage = new Map()
   const bodies = new Map()
   const server = createServer()
   let sequence = 0
   let root
+  let leaf
+  let leafVerified = false
   let parentFollowup
   let failure
   let wake
@@ -61,10 +66,26 @@ async function measure(cwd, model, enabled, resume) {
       const body = JSON.parse(Buffer.concat(chunks).toString())
       assert.equal(body.model, model)
       const thread = req.headers['thread-id']
+      control?.wire(req, res)
       assert.ok(thread)
       if (thread !== root) {
         assert.ok(enabled, 'disabled CLI issued a child request')
         assert.equal(req.headers['x-codex-parent-thread-id'], root)
+        if (leaf && thread === leaf) {
+          assert.equal(leafVerified, false)
+          const output = id => body.input.find(x => x.call_id === id && x.type.endsWith('_output'))?.output
+          assert.match(output('leaf_nested'), /managed-access-denied/)
+          const result = output('leaf_exec')
+          if (control.nativeExec) {
+            assert.ok(Array.isArray(result))
+            assert.match(result[0].text, /^Script completed/)
+            assert.deepEqual(result[1], { type: 'input_text', text: 'offline-native-result' })
+          } else assert.match(result, /code-mode host is disabled/)
+          leafVerified = true
+          send(res, message('sibling'), 200)
+          notify()
+          return
+        }
         assert.ok(!bodies.has(thread) && bodies.size < 2, 'child retry or overflow')
         bodies.set(thread, res)
         res.on('close', notify)
@@ -76,7 +97,7 @@ async function measure(cwd, model, enabled, resume) {
         if (!resume) assert.equal(advertisesSpawn, enabled)
         assert.equal(body.reasoning?.effort, enabled ? 'xhigh' : 'max')
         frames.push('calls')
-        const tools = ['cancelled', 'sibling'].map(name => ({
+        const tools = (control?.tasks ?? ['cancelled', 'sibling']).map(name => ({
           type: 'function_call', namespace: 'collaboration', name: 'spawn_agent',
           id: 'fc_' + name, call_id: 'call_' + name,
           arguments: JSON.stringify({ task_name: name, fork_turns: 'none', message: 'offline-' + name }),
@@ -93,7 +114,7 @@ async function measure(cwd, model, enabled, resume) {
   await once(server, 'listening')
   const base = 'http://127.0.0.1:' + server.address().port + '/v1'
   // A temporary user hook without a trusted deployment must not count as a hard gate.
-  await writeFile(join(cwd, 'hooks.json'), JSON.stringify({ hooks: { PreToolUse: [
+  if (!control) await writeFile(join(cwd, 'hooks.json'), JSON.stringify({ hooks: { PreToolUse: [
     { hooks: [{ type: 'command', command: 'exit 2' }] },
   ] } }))
   const effort = enabled ? 'ultra' : 'max'
@@ -102,9 +123,10 @@ async function measure(cwd, model, enabled, resume) {
     'mcp_servers={}', 'features.apps=false', 'features.plugins=false', 'analytics.enabled=false',
     'check_for_update_on_startup=false', 'agents.max_depth=1', 'agents.max_threads=3',
     'agents.enabled=' + enabled, 'features.multi_agent=' + enabled, 'features.multi_agent_v2=' + enabled,
+    ...(control ? ['features.hooks=true', 'features.code_mode_host=' + control.nativeExec] : []),
   ]
   const proc = spawn(binary, ['app-server', ...cfg.flatMap(flag => ['-c', flag]), '--listen', 'stdio://'],
-    { cwd, env: { PATH: process.env.PATH, HOME: cwd, CODEX_HOME: cwd, OPENAI_API_KEY: 'offline-only' } })
+    { cwd, env: { PATH: process.env.PATH, HOME: cwd, CODEX_HOME: cwd, OPENAI_API_KEY: 'offline-only', ...control?.env } })
   proc.on('error', fail)
   proc.stderr.resume()
   const lines = createInterface({ input: proc.stdout })
@@ -126,6 +148,7 @@ async function measure(cwd, model, enabled, resume) {
         return
       }
       if (!p) return
+      control?.frame(method, p)
       if (method === 'item/started' && p.threadId === root &&
           p.item?.type === 'subAgentActivity' && p.item.kind === 'started') {
         assert.equal(p.item.model, model)
@@ -143,32 +166,67 @@ async function measure(cwd, model, enabled, resume) {
   try {
     const init = await rpc('initialize', { clientInfo: { name: 'native-control', version: '1' }, capabilities: { experimentalApi: true } })
     proc.stdin.write('{"jsonrpc":"2.0","method":"initialized"}\n')
-    const { thread } = await rpc(resume ? 'thread/resume' : 'thread/start', { cwd, model,
-      approvalPolicy: 'never', sandbox: 'read-only', ...(resume ? { threadId: resume.id } : { ephemeral: false }) })
+    const startedThread = await rpc(resume ? 'thread/resume' : 'thread/start', { cwd, model,
+      approvalPolicy: 'never', sandbox: 'read-only', ...(resume ? { threadId: resume.id } : { ephemeral: false }),
+      ...(control && { ephemeral: true }) })
+    const { thread } = startedThread
     if (resume) assert.equal(thread.id, resume.id)
     root = thread.id
     const listing = await rpc('hooks/list', { cwds: [cwd] })
     const hook = listing.data[0].hooks.find(h => h.eventName === 'preToolUse')
-    assert.equal(hook?.trustStatus, 'untrusted')
+    if (control) control.arm(init, root, listing, (await rpc('configRequirements/read', {})).requirements,
+      startedThread)
+    else assert.equal(hook?.trustStatus, 'untrusted')
     await rpc('turn/start', { threadId: root, input: [{ type: 'text', text: 'offline control' }], effort,
       collaborationMode: { mode: 'default', settings: { model, reasoning_effort: effort, developer_instructions: null } },
       sandboxPolicy: { type: 'readOnly', networkAccess: false },
     })
     await wait(() => parentFollowup, 'parent followup')
-    if (enabled) {
+    if (expected === 1) {
+      const [only] = children.values()
+      assert.ok(only)
+      await wait(() => started(only) && bodies.has(only), 'only reserved child')
+      send(bodies.get(only), message('only'), 307)
+      await wait(() => terminal(only), 'only child finished')
+      assert.equal(terminal(only).status, 'completed')
+    } else if (expected === 2) {
       await wait(() => bodies.size === 2 && children.size === 2 &&
         [...children.values()].every(t => started(t) && bodies.has(t)), 'two bound children')
-      const a = children.get('call_cancelled')
-      const b = children.get('call_sibling')
+      // Parallel PreToolUse invocations may reserve in any order. Select
+      // the interrupt target by actual activity, never by request ordinal.
+      const [a, b] = children.values()
       assert.ok(a && b && a !== b)
+      cancelTarget = a
+      sibling = b
+      if (control) {
+        for (const id of [a, b]) {
+          const { thread: child } = await rpc('thread/read', { threadId: id, includeTurns: false })
+          assert.equal(child.parentThreadId, root)
+          assert.equal(child.model, model)
+          assert.equal(child.ephemeral, true)
+          assert.equal(child.source.subAgent.thread_spawn.depth, 1)
+        }
+      }
       const target = { threadId: a, turnId: started(a).turn }
       await rpc('turn/interrupt', target)
       await wait(() => terminal(a) && bodies.get(a).destroyed, 'confirmed interrupt and HTTP disconnect')
       assert.equal(terminal(a).turn, target.turnId)
       assert.equal(terminal(a).status, 'interrupted')
       assert.ok(!terminal(b) && !bodies.get(b).destroyed)
-      send(bodies.get(b), message('sibling'), 307)
+      if (control) {
+        // Tool definitions can survive disablement. Exercise actual invocation,
+        // including the built-in JS runtime, not just the advertised schema.
+        leaf = b
+        send(bodies.get(b), [
+          { type: 'function_call', namespace: 'collaboration', name: 'spawn_agent',
+            call_id: 'leaf_nested', id: 'fc_nested',
+            arguments: JSON.stringify({ task_name: 'nested', message: 'offline leaf', fork_turns: 'none' }) },
+          { type: 'custom_tool_call', namespace: 'functions', name: 'exec',
+            call_id: 'leaf_exec', id: 'fc_exec', input: 'text("offline-native-result")' },
+        ], 107)
+      } else send(bodies.get(b), message('sibling'), 307)
       await wait(() => terminal(b), 'sibling result')
+      if (control) assert.ok(leafVerified)
       assert.equal(terminal(b).turn, started(b).turn)
       assert.equal(terminal(b).status, 'completed')
       assert.equal(usage.get(b), 307)
@@ -179,13 +237,16 @@ async function measure(cwd, model, enabled, resume) {
     assert.equal(terminal(root).status, 'completed')
     const prior = resume?.tokens ?? 0
     assert.equal(usage.get(root), 204 + prior)
-    assert.equal(children.size, enabled ? 2 : 0)
+    assert.equal(children.size, expected)
     assert.equal(bodies.size, children.size)
     assert.equal(frames.filter(f => f.method === 'turn/started').length, 1 + children.size)
     assert.equal(frames.filter(f => f.method === 'turn/completed').length, 1 + children.size)
-    console.log(JSON.stringify({ cli: init.userAgent.split(' ')[0], model, enabled, children: children.size,
-      hook: hook.trustStatus, effort, resumed: !!resume, advertisesSpawn, parentTokens: usage.get(root) - prior, cancelledTokens: usage.get(children.get('call_cancelled')) ?? null,
-      siblingTokens: usage.get(children.get('call_sibling')) ?? null, interruptedAndDisconnected: enabled, billing: 'unknown' }))
+    if (control) await bounded(control.verify(children, cancelTarget, sibling), 'managed evidence')
+    console.log(JSON.stringify({ cli: init.userAgent.split(' ')[0], model, enabled, scenario: control?.scenario,
+      children: children.size, nestedDenied: leaf ? leafVerified : undefined,
+      nativeExec: leaf ? control.nativeExec : undefined,
+      hook: hook.trustStatus, effort, resumed: !!resume, advertisesSpawn, parentTokens: usage.get(root) - prior, cancelledTokens: usage.get(cancelTarget) ?? null,
+      siblingTokens: usage.get(sibling) ?? null, interruptedAndDisconnected: expected === 2, billing: 'unknown' }))
     return { id: root, tokens: usage.get(root) }
   } finally {
     lines.close()
@@ -200,7 +261,7 @@ async function measure(cwd, model, enabled, resume) {
   }
 }
 
-for (const model of ['gpt-6.3-astra', 'gpt-6.2-sol']) {
+if (import.meta.url === pathToFileURL(process.argv[1]).href) for (const model of ['gpt-6.3-astra', 'gpt-6.2-sol']) {
   const cwd = await mkdtemp(join(tmpdir(), 'oc-native-control-'))
   try {
     await measure(cwd, model, false)

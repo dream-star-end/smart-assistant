@@ -163,7 +163,7 @@ describe("desktop TLS split assembly", () => {
     await rm(dir, { recursive: true, force: true });
   });
 
-  test("retryOnBusy recovers EADDRINUSE once prior slot releases the port", async () => {
+  test("retryOnBusy recovers EADDRINUSE once prior slot releases the port", async (t) => {
     const dir = await mkdtemp(path.join(os.tmpdir(), "oc-dca-busy-"));
     const prevCa = process.env.OPENCLAUDE_DEVICE_CA_DIR;
     const prevFlag = process.env.OC_DESKTOP_VIRTUAL_CONTAINER;
@@ -181,6 +181,30 @@ describe("desktop TLS split assembly", () => {
     assert.ok(busyAddr && typeof busyAddr === "object");
     const busyPort = busyAddr.port;
 
+    // Wait for an actual failed bind, not a fixed sleep that can expire
+    // during certificate setup. The listener samples its clock at startup
+    // and on listen errors; the only retryable bind error is EADDRINUSE.
+    let samples = 0;
+    let markBusy!: () => void;
+    const busy = new Promise<void>((resolve) => { markBusy = resolve; });
+    const ac = new AbortController();
+    // The production retry timer is unref'ed. Keep the test alive between
+    // releasing the blocker and the next bind, with a bounded abort.
+    const deadline = setTimeout(() => ac.abort(), 10_000);
+    let listener: Awaited<ReturnType<typeof startDesktopTlsListener>> = null;
+    t.after(async () => {
+      clearTimeout(deadline);
+      ac.abort();
+      if (blocker.listening) blocker.close();
+      await listener?.close();
+      if (prevCa === undefined) Reflect.deleteProperty(process.env, "OPENCLAUDE_DEVICE_CA_DIR");
+      else process.env.OPENCLAUDE_DEVICE_CA_DIR = prevCa;
+      if (prevFlag === undefined) Reflect.deleteProperty(process.env, "OC_DESKTOP_VIRTUAL_CONTAINER");
+      else process.env.OC_DESKTOP_VIRTUAL_CONTAINER = prevFlag;
+      setDesktopSettingsLoader(null);
+      resetDesktopFlagCache();
+      await rm(dir, { recursive: true, force: true });
+    });
     const hits: string[] = [];
     const startPromise = startDesktopTlsListener({
       role: "egress",
@@ -188,16 +212,22 @@ describe("desktop TLS split assembly", () => {
       bind: "127.0.0.1",
       port: busyPort,
       retryOnBusy: true,
+      signal: ac.signal,
+      now: () => {
+        if (++samples === 2) markBusy();
+        return Date.now();
+      },
       retryMs: 20,
       maxRetryMs: 40,
       warnIntervalMs: 1_000,
       handlers: stubHandlers(hits),
     });
 
-    await new Promise((resolve) => setTimeout(resolve, 65));
+    assert.equal(await Promise.race([busy.then(() => "busy"), startPromise.then(() => "ended")]), "busy");
     await new Promise<void>((resolve) => blocker.close(() => resolve()));
 
-    const listener = await startPromise;
+    listener = await startPromise;
+    clearTimeout(deadline);
     assert.ok(listener);
     assert.equal(listener.address.port, busyPort);
 
@@ -218,15 +248,6 @@ describe("desktop TLS split assembly", () => {
     );
     assert.equal(res.status, 204);
     assert.deepEqual(hits, ["messages"]);
-
-    await listener.close();
-    if (prevCa === undefined) Reflect.deleteProperty(process.env, "OPENCLAUDE_DEVICE_CA_DIR");
-    else process.env.OPENCLAUDE_DEVICE_CA_DIR = prevCa;
-    if (prevFlag === undefined) Reflect.deleteProperty(process.env, "OC_DESKTOP_VIRTUAL_CONTAINER");
-    else process.env.OC_DESKTOP_VIRTUAL_CONTAINER = prevFlag;
-    setDesktopSettingsLoader(null);
-    resetDesktopFlagCache();
-    await rm(dir, { recursive: true, force: true });
   });
 
   test("selfhost egress releases its port without truncating an admitted mTLS stream or its finalizer", { timeout: 20_000 }, async (t) => {
