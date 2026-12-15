@@ -7,7 +7,7 @@
  */
 import assert from 'node:assert/strict'
 import { execFileSync, spawn } from 'node:child_process'
-import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import http from 'node:http'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
@@ -151,8 +151,11 @@ done
 mode="$(cat ${q(fakeDeployMode)})"
 sleep 0.2
 if [[ "$mode" == "fail" ]]; then
-  sqlite3 -cmd '.timeout 5000' ${q(db)} "UPDATE train SET status='failed', reason='fake deploy gate failed', finished_at=strftime('%Y-%m-%dT%H:%M:%SZ','now'), updated_at=strftime('%Y-%m-%dT%H:%M:%SZ','now') WHERE id='$train';
-    INSERT INTO event(subject_id,event,actor,detail,created_at) VALUES('$train','train-failed','deploy:$$','fake deploy gate failed',strftime('%Y-%m-%dT%H:%M:%SZ','now'));"
+  sqlite3 -cmd '.timeout 5000' ${q(db)} "BEGIN IMMEDIATE;
+    UPDATE train SET status='failed', reason='fake deploy gate failed', finished_at=strftime('%Y-%m-%dT%H:%M:%SZ','now'), updated_at=strftime('%Y-%m-%dT%H:%M:%SZ','now') WHERE id='$train';
+    INSERT INTO event(subject_id,event,actor,detail,created_at) VALUES('$train','train-failed','deploy:$$','fake deploy gate failed',strftime('%Y-%m-%dT%H:%M:%SZ','now'));
+    COMMIT;"
+  touch ${q(runDir)}/"finished-$target"
   exit 1
 fi
 rel=${q(relDir)}/rel-\${target:0:9}
@@ -162,6 +165,7 @@ ln -sfn "$rel" ${q(liveLink)}
 printf '{"phase":"committed"}\n' > ${q(survivorState)}
 touch ${q(survivorCommitted)}
 sqlite3 -cmd '.timeout 5000' ${q(db)} "UPDATE train SET status='committed', rel_path='$rel', finished_at=strftime('%Y-%m-%dT%H:%M:%SZ','now'), updated_at=strftime('%Y-%m-%dT%H:%M:%SZ','now') WHERE id='$train';"
+touch ${q(runDir)}/"finished-$target"
 `,
   )
   chmodSync(fakeDeploy, 0o755)
@@ -283,7 +287,18 @@ sqlite3 -cmd '.timeout 5000' ${q(db)} "UPDATE train SET status='committed', rel_
       { ...workerEnv, ...extraEnv },
     )
 
+  // Do not race a zero-timeout sqlite3 reader against the detached writer
+  // closing its WAL. Synchronize by SHA, then assert the actual DB state.
+  const waitForWriter = async (sha: string) => {
+    const marker = join(runDir, 'finished-' + sha)
+    for (let i = 0; i < 100 && !existsSync(marker); i++) {
+      await new Promise((resolve) => setTimeout(resolve, 50))
+    }
+    assert.ok(existsSync(marker), 'fake deploy did not finish writing ' + sha)
+  }
+
   return {
+    waitForWriter,
     dir,
     db,
     pushWt,
@@ -586,10 +601,7 @@ describe('OCV5-1159: Lease failure callback scoping, same-session supersede, ded
     writeFileSync(f.fakeDeployMode, 'fail')
     let r = await f.tick()
     assert.equal(r.status, 0, r.stderr)
-    for (let i = 0; i < 100; i++) {
-      if (f.sqlVal('SELECT status FROM train ORDER BY seq DESC LIMIT 1;') === 'failed') break
-      await new Promise((resolve) => setTimeout(resolve, 50))
-    }
+    await f.waitForWriter(c2)
     assert.equal(f.sqlVal('SELECT status FROM train ORDER BY seq DESC LIMIT 1;'), 'failed')
 
     // Tick 1 after failure: ONLY sessCulpritTrain becomes failed & woken; sessInnocentTrain stays registered & quiet
@@ -630,10 +642,7 @@ describe('OCV5-1159: Lease failure callback scoping, same-session supersede, ded
     })
     r = await f.tick()
     assert.equal(r.status, 0, r.stderr)
-    for (let i = 0; i < 100; i++) {
-      if (f.sqlVal('SELECT status FROM train ORDER BY seq DESC LIMIT 1;') === 'committed') break
-      await new Promise((resolve) => setTimeout(resolve, 50))
-    }
+    await f.waitForWriter(c3)
     assert.equal(f.sqlVal('SELECT status FROM train ORDER BY seq DESC LIMIT 1;'), 'committed')
     r = await f.tick()
     assert.equal(r.status, 0, r.stderr)

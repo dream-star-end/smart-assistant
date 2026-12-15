@@ -434,7 +434,12 @@ test('OCV5-775: persistent .tsc-cache survives interrupted train and feeds maste
  assert.equal(existsSync(join(stGw1,'tsconfig.tsbuildinfo')),false,'must refuse 0777 writable donor directory');
 
  if(asRoot){
-  const badCache=join(f.dir,'untrusted-tmp-cache');
+  // A runner's TMPDIR can itself be private (0700). Exercise a real
+  // sticky, world-writable ancestor inside our 0700 fixture in either case.
+  const publicTmp=join(f.dir,'public-tmp');
+  mkdirSync(publicTmp);chmodSync(publicTmp,0o1777);
+  assert.equal(statSync(publicTmp).mode&0o1777,0o1777);
+  const badCache=join(publicTmp,'untrusted-tmp-cache');
   ok(bash(f,webLib,`OC_V5_TSC_CACHE_DIR=${q(badCache)}; master_save_frontend_buildinfo ${q(join(safeDir,'staging1'))}`));
   assert.equal(existsSync(join(badCache,'web-react.tsbuildinfo')),false,'root must refuse /tmp tsc cache');
  }else{
