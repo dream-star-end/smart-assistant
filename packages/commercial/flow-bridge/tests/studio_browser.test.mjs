@@ -258,3 +258,92 @@ test('matches logical paragraphs after fill, but rejects missing blank lines and
     assert.equal(await page.evaluate(() => clicks), Number(expected === 'SENT'))
   }
 })
+
+// Flow now starts in an empty Agent chat. Exercise the actual DOM transitions,
+// including the direct command chip instead of legacy image/video radios.
+const agentHome = 'https://flow.google.com/'
+const agentChat = url+'/chat/new'
+const resumePool = () => ({ step: 'resume', slot: 1, deadline: Date.now()+60000 })
+const chatPage = `<flow-chat-empty-state style="display:block">New chat</flow-chat-empty-state>
+  <flow-creative-agent-prompt-box><div contenteditable="true" role="textbox"></div></flow-creative-agent-prompt-box>
+  <flow-agent-centric-nav-rail><a href="/project/qa_studio_1255">home_storage 所有媒体</a></flow-agent-centric-nav-rail>`
+function mediaPage(command) {
+  const icon = {image:'image 图片',video:'videocam 视频',animate:'motion_blur 生成动画'}[command]
+  const family = command==='image' ? 'Nano Banana 3' : 'Omni 1.2 Flash'
+  return `<flow-prompt-box><flow-creative-agent-prompt-box>
+    <div contenteditable=true role=textbox></div>
+    <button aria-label="Agent settings, Standard">Standard</button>
+    <button id="make">开始生成</button>
+  </flow-creative-agent-prompt-box></flow-prompt-box>
+  <script>
+   let clicks=0, choice=''
+   const box=document.querySelector('flow-creative-agent-prompt-box'), ed=box.querySelector('div')
+   document.getElementById('make').onclick=()=>clicks++
+   ed.oninput=()=>{
+     if(ed.innerText.trim()!=='/') return
+     const item=document.createElement('button')
+     item.setAttribute('role','option')
+     item.innerHTML='<span>/${command}</span><br>Direct command'
+     document.body.append(item)
+     item.onclick=()=>{
+       ed.innerText=''; choice='${command}'; item.remove()
+       box.querySelector('[aria-label^="Agent settings"]').remove()
+       box.insertAdjacentHTML('beforeend','<flow-direct-command-chip>${icon} close</flow-direct-command-chip><button>设置触发器</button>')
+     }
+   }
+  </script>
+  <button aria-label="选择模型系列">${family}</button><button role="radio" aria-checked="true">x1</button>
+  ${command==='image'?'<button>宽高比：16:9</button>':'<button role=radio aria-checked=true>16:9</button><button role=radio aria-checked=true>6 秒</button>'}
+  <a href="#price">${command==='image'?0:18} 个点数</a>`
+}
+test('new pooled chat goes to its own blank media view and binds direct command across submit',async t=>{
+  const browser=await chromium.launch({executablePath:resolveBrowserExecutable()})
+  t.after(()=>browser.close())
+  for(const command of ['image','animate','video']){
+    const page=await browser.newPage()
+    await page.route('**/*',r=>r.fulfill({contentType:'text/html; charset=utf-8',body:{
+      [agentHome]:'<button onclick="location.href=\'/project/qa_studio_1255/chat/new\'">创建项目</button>',
+      [agentChat]:chatPage, [url]:mediaPage(command),
+    }[r.request().url()]||''}))
+    await page.goto(agentHome)
+    const res=await run(page,resumePool())
+    assert.equal(res.code,'PROJECT',command)
+    assert.equal(page.url(),url)
+    const img=command==='image'
+    const job={...resumePool(),step:'prepare',model:img?'nano3':'omni-1.2-flash',kind:img?'image':'video',
+      mode:img?'t2i':command==='animate'?'i2v':'t2v',seconds:6,project:res.project,
+      inputs:[],marker:'agent'+command,aspect:'16:9',cap:img?0:18}
+    const ready=await run(page,job)
+    assert.equal(ready.code,'READY',command)
+    assert.equal(ready.quote,job.cap)
+    assert.equal(await page.evaluate(()=>choice),command)
+    const send={...job,...ready,step:'submit',prompt:'moon\nlight'}
+    const chip=page.locator('flow-direct-command-chip')
+    const label=await chip.innerText()
+    await chip.evaluate(el=>{el.innerText='unknown command'})
+    assert.equal((await run(page,send)).code,'SETUP')
+    assert.equal(await page.evaluate(()=>clicks),0)
+    await chip.evaluate((el,s)=>{el.innerText=s},label)
+    assert.equal((await run(page,send)).code,'SENT')
+    assert.equal(await page.evaluate(()=>clicks),1)
+    await page.close()
+  }
+})
+
+test('new chat refuses an unrelated media link, nonempty composer, dialog or unexpected Flow route',async t=>{
+  const browser=await chromium.launch({executablePath:resolveBrowserExecutable()})
+  t.after(()=>browser.close())
+  const page=await browser.newPage()
+  let body=chatPage
+  await page.route('**/*',r=>r.fulfill({contentType:'text/html; charset=utf-8',
+    body:r.request().url()===agentHome?'<button onclick="location.href=\'/project/qa_studio_1255/chat/new\'">新建项目</button>':body}))
+  for(const variant of [chatPage.replace('/project/qa_studio_1255','/project/unrelated'),chatPage.replace('></div>','>draft</div>'),
+    chatPage+'<div role="dialog">Copyright</div>', chatPage.replace('</flow-creative','<img alt=ref></flow-creative')]){
+    body=variant
+    await page.goto(agentHome)
+    assert.ok(['BUSY','SETUP'].includes((await run(page,resumePool())).code),'reject unsafe editor without claiming logout')
+    assert.equal(page.url(),agentChat)
+  }
+  await page.goto(url+'/chat/unknown')
+  assert.equal((await run(page,resumePool())).code,'SETUP')
+})

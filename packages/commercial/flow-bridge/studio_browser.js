@@ -4,21 +4,35 @@ async function studioBrowser(page, j) {
   let submitted = j.step === 'collect'
   const error = code => ({ code })
   const project = () => /^https:\/\/flow\.google\.com\/project\/([a-zA-Z0-9_-]{8,128})\/?(?:[?#].*)?$/.exec(page.url())?.[1]
+  const chat = () => /^https:\/\/flow\.google\.com\/project\/([a-zA-Z0-9_-]{8,128})\/chat\/new\/?(?:[?#].*)?$/.exec(page.url())?.[1]
+  // A new editor route, timeout or unavailable control is not a sign-out.
+  const missingEditor = () => error(page.url().startsWith('https://flow.google.com/') ? 'SETUP' : 'LOGIN')
   if (j.step === 'resume') {
     // Resume only the dedicated workspace. Never navigate away from an editor,
     // account/verification page or unrelated tab. Credentials remain in Chrome.
     const home = () => /^https:\/\/flow\.google\.com\/(?:projects\/?)?(?:[?#].*)?$/.test(page.url())
     const remaining = () => Math.max(1, Math.min(15000, j.deadline - Date.now()))
     const shared = j.slot != null
-    const original = project()
+    const original = project() || chat()
+    const editor = page.locator('flow-prompt-box [contenteditable=true][role=textbox]')
+    const emptyChat = async id => {
+      const input = page.locator('flow-creative-agent-prompt-box [contenteditable=true][role=textbox]')
+      await input.waitFor({ state: 'visible', timeout: remaining() })
+      return chat() === id && await page.locator('flow-chat-empty-state').isVisible() &&
+        !await page.getByRole('dialog').count() && !(await input.innerText({timeout:2000})).trim() &&
+        !await page.locator('flow-creative-agent-prompt-box :is(img,video),flow-grid-tile-container').count() &&
+        chat() === id
+    }
     try {
       // Pooled jobs never inherit another user's project, refs, drafts or history.
       // Only leave a clean service editor, never a verification screen or dialog.
       if (shared && original) {
-        const editor = page.locator('flow-prompt-box [contenteditable=true][role=textbox]')
-        if (await page.getByRole('dialog').count() ||
+        if (chat()) {
+          if (!await emptyChat(original)) return error('BUSY')
+        } else if (await page.getByRole('dialog').count() ||
             (await editor.innerText({ timeout: 4000 })).trim() ||
-            await page.locator('flow-prompt-box img').count()) return error('BUSY')
+            await page.locator('flow-prompt-box img,flow-prompt-box video').count() ||
+            project() !== original) return error('BUSY')
         await page.goto('https://flow.google.com/', { waitUntil: 'domcontentloaded', timeout: remaining() })
       }
       let created = false
@@ -39,21 +53,35 @@ async function studioBrowser(page, j) {
           }
         }
       }
-      if (!project()) return error('LOGIN')
-      await page.locator('flow-prompt-box [contenteditable=true][role=textbox]').waitFor({
-        state: 'visible', timeout: remaining(),
-      })
+      // A fresh Flow project may land in Agent chat. Only follow its own
+      // "All media" link, never an old conversation, a recent project or a redirect.
+      if (created && (project() || chat())) {
+        await editor.or(page.locator('flow-chat-empty-state')).first().waitFor({ timeout: remaining() })
+      }
+      const fresh = chat()
+      if (fresh) {
+        if (!created || original === fresh) return error('SETUP')
+        if (!await emptyChat(fresh)) return error('BUSY')
+        const media = page.locator('flow-agent-centric-nav-rail a[href="/project/' + fresh + '"]')
+          .filter({ hasText: /(?:所有媒体|All media)\s*$/i })
+        if (await media.count() !== 1 || !await media.isVisible() || !await emptyChat(fresh)) return error('SETUP')
+        await media.click({ timeout: remaining() })
+        await page.waitForURL(new RegExp('^https://flow[.]google[.]com/project/'+fresh+'/?(?:[?#].*)?$'), { timeout: remaining() })
+      }
+      if (!project()) return missingEditor()
+      await editor.waitFor({ state: 'visible', timeout: remaining() })
+      if (fresh && project() !== fresh) return error('SETUP')
       if (shared && (!created || original === project() || await page.locator('flow-grid-tile-container').count())) {
         return error('SETUP')
       }
       if (project()) return { code: 'PROJECT', project: project() }
     } catch {
-      if (project()) return error('SETUP')
+      return missingEditor()
     }
-    return error('LOGIN')
+    return missingEditor()
   }
   const id = project()
-  if (!id) return error(submitted ? 'UNCERTAIN' : 'LOGIN')
+  if (!id) return submitted ? error('UNCERTAIN') : missingEditor()
   const exact = name => ({ name, exact: true })
   const button = name => page.getByRole('button', exact(name))
   const radio = name => page.getByRole('radio', exact(name))
@@ -100,12 +128,51 @@ async function studioBrowser(page, j) {
     check(Number.isSafeInteger(n) && n >= 0 && n <= j.cap)
     return n
   }
+  const chip = box.locator('flow-direct-command-chip')
+  const agentBox = box.locator('flow-creative-agent-prompt-box')
+  const command = !video ? 'image' : j.mode === 'i2v' ? 'animate' : 'video'
+  const commandLabel = {
+    image: /^image\s*(?:图片|Image)\s*close$/i,
+    animate: /^motion_blur\s*(?:生成动画|Animate)\s*close$/i,
+    video: /^videocam\s*(?:视频|Video)\s*close$/i,
+  }[command]
+  const direct = async () => {
+    if (!await chip.count()) return false
+    check(await chip.count() === 1 && await chip.isVisible() &&
+      commandLabel.test((await chip.innerText({ timeout: 2000 })).trim()))
+    return true
+  }
+  // Do not send a user prompt to the Agent. The slash menu is only used
+  // in a new, empty pooled project before uploading or issuing a permit.
+  const selectDirect = async () => {
+    if (await settings.isVisible()) return
+    const agentSettings = agentBox.getByRole('button', { name: /^Agent settings,/i })
+    await settings.or(agentSettings).waitFor({state:'visible', timeout:6000})
+    if (await settings.isVisible()) return
+    guard()
+    check(await agentSettings.isVisible() && !await chip.count() && !await prompt() &&
+      !await box.locator('img,video').count() && !await page.getByRole('dialog').count() &&
+      !await page.locator('flow-grid-tile-container').count())
+    await input.press('/', {timeout:2500})
+    // Icons, the slash token and help text may be adjacent text nodes.
+    // Match the rendered command as a whole line, not the translated help.
+    const item = page.getByRole('option').filter({hasText:'/'+command})
+    await item.waitFor({state:'visible',timeout:3500})
+    check(await item.count() === 1 && (await item.innerText({timeout:2000})).split(/\r?\n/).some(line =>
+      line.trim() === '/'+command) && await prompt() === '/' && !await page.getByRole('dialog').count())
+    await click(item)
+    await chip.waitFor({state:'visible', timeout:3500})
+    check(await direct() && !await prompt())
+  }
   const configure = async verify => {
     // Some editors restore an expanded popover. A blind click would close it.
     if (!(await family.isVisible())) await click(settings)
-    const kind = radio(video ? /^(视频|Video)$/i : /^(图片|Image)$/i)
-    if (!verify) await choose(kind)
-    check(await kind.isChecked({ timeout: 2500 }))
+    const pinned = await direct()
+    if (!pinned) {
+      const kind = radio(video ? /^(视频|Video)$/i : /^(图片|Image)$/i)
+      if (!verify) await choose(kind)
+      check(await kind.isChecked({ timeout: 2500 }))
+    }
     if (!verify && !model.test(await family.innerText({ timeout: 2500 }))) {
       await click(family)
       await click(page.getByRole('menuitem', { name: model }))
@@ -113,7 +180,7 @@ async function studioBrowser(page, j) {
     check(model.test(await family.innerText({ timeout: 2500 })))
     if (video) {
       const mode = radio(j.mode === 'i2v' ? /^(帧|Frames)$/i : /^(素材|Ingredients|References)$/i)
-      if (j.mode !== 't2v') {
+      if (!pinned && j.mode !== 't2v') {
         if (!verify) await choose(mode)
         check(await mode.isChecked({ timeout: 2500 }))
       }
@@ -161,6 +228,7 @@ async function studioBrowser(page, j) {
     if (!verify) await choose(quantity)
     check(await quantity.isChecked({ timeout: 2500 }))
     await page.waitForTimeout(450)
+    check(await direct() === pinned)
     const quote = await credits()
     check(model.test(await family.innerText({ timeout: 2000 })))
     await page.keyboard.press('Escape')
@@ -230,8 +298,13 @@ async function studioBrowser(page, j) {
       return { code: 'OK' }
     }
     if (j.slot != null && j.step === 'prepare') {
-      await settings.waitFor({ state: 'visible', timeout: 6000 })
+      if (!j.project || j.project !== id || !model || await page.locator('flow-grid-tile-container').count())
+        return error('SETUP')
       await input.waitFor({ state: 'visible', timeout: 6000 })
+      if (await prompt() || await box.locator('img,video').count() || await page.getByRole('dialog').count())
+        return error('BUSY')
+      await selectDirect()
+      await settings.waitFor({ state: 'visible', timeout: 6000 })
     }
     if (!(await settings.isVisible()) || !(await input.isVisible())) return error(j.slot != null ? 'SETUP' : 'LOGIN')
     if (j.step === 'prepare') {
@@ -248,13 +321,19 @@ async function studioBrowser(page, j) {
       await attachments.evaluateAll((items, key) => {
         items.forEach((item, i) => { item.dataset.studioInput = key + i })
       }, j.marker)
-      await page.evaluate(key => { document.documentElement.dataset.studioJob = key }, j.marker)
+      const mode = await direct() ? command : ''
+      await page.evaluate(({key,mode}) => {
+        document.documentElement.dataset.studioJob = key
+        document.documentElement.dataset.studioMode = mode
+      }, {key:j.marker,mode})
       return { code: 'READY', project: id, quote }
     }
     check(j.step === 'submit' && id === j.project && await sameDocument())
     check(await page.evaluate(key => document.documentElement.dataset.studioSent !== key, j.marker))
     if (await prompt()) return error('BUSY')
-    check(await configure(true) === j.quote)
+    const sameMode = async () => await page.evaluate(mode =>
+      document.documentElement.dataset.studioMode === mode, await direct() ? command : '')
+    check(await sameMode() && await configure(true) === j.quote)
     check(await sameInputs())
     const before = await mark()
     check(await sameDocument() && !await prompt())
@@ -275,7 +354,7 @@ async function studioBrowser(page, j) {
     const generate = button(/^(开始生成|Start generation|Generate|Create)$/i)
     await generate.waitFor({ state: 'visible', timeout: 2000 })
     guard()
-    check(await sameDocument() && await sameInputs() && await tile.count() === before)
+    check(await sameDocument() && await sameMode() && await sameInputs() && await tile.count() === before)
     // Consume the permit in this document before attempting a click. A lost ACK
     // cannot turn the exact same submit action into another charge.
     check(await page.evaluate(key => {
@@ -289,6 +368,6 @@ async function studioBrowser(page, j) {
     await generate.click({ timeout: 4000 })
     return { code: 'SENT', before }
   } catch {
-    return error(submitted ? 'UNCERTAIN' : project() === id ? 'SETUP' : 'LOGIN')
+    return submitted ? error('UNCERTAIN') : missingEditor()
   }
 }
