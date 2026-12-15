@@ -1,6 +1,6 @@
 import type {AuthorizeSwitch,SwitchAuthorization} from './useModelSwitchCost';
-import { useDesktopExecutionEnv } from "./useDesktopExecutionEnv";
-import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import type { SessionExecution } from "./useSessionExecution";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import type { CollaborationMode, ExpertTeamPayload, MessageReplyQuote, RoundtableHandoffPayload } from "@openclaude/protocol/browser";
 import { ApiError, api } from "../lib/api";
 import { reportClientFriction } from "../lib/clientFriction";
@@ -62,6 +62,10 @@ function persistSignature(s: StoredSession): string {
  * 卸载 / 登出时 stop() 解绑全部 window 事件 + 关闭 ws。
  */
 export type UseChatSocket = {
+  execution?: SessionExecution;
+  canChangeExecution?: (sid: string) => boolean;
+  matchesExecution?: (sid: string) => boolean;
+  localReady?: () => boolean;
   status: ChatSnapshot["status"];
   restoreBannerSessionIds?: ChatSnapshot["restoreBannerSessionIds"];
   transportPendingSessionIds?: ChatSnapshot["transportPendingSessionIds"];
@@ -296,6 +300,7 @@ export function useChatSocket(opts: {
    */
   laneReady: boolean;
   /** 进入工作区且非 demo。*/
+  execution?: SessionExecution;
   enabled: boolean;
   defaultAgentId?: string;
   /** 商业版余额刷新（cost_charged / 4506 / insufficient_credits）。*/
@@ -629,14 +634,12 @@ export function useChatSocket(opts: {
 
   // 订阅 service 快照。
   const snap = useSyncExternalStore(socket.subscribe, socket.getSnapshot);
-  const route = useDesktopExecutionEnv(enabled ? auth : null, { watchFocus: true });
-  const previousRoute = useRef<typeof route.executionEnv | "unknown" | null>(null);
-  useEffect(() => {
-    const next = route.loadFailed ? "unknown" : route.loaded ? route.executionEnv : null;
-    const previous = previousRoute.current;
-    previousRoute.current = next;
-    if (next && next !== "unknown" && previous && previous !== next) socket.reconnectForExecutionEnv();
-  }, [socket, route.loaded, route.loadFailed, route.executionEnv]);
+  const device = enabled ? opts.execution?.deviceId ?? null : null;
+  useLayoutEffect(() => {
+    // Reconsider a deferred route only when transport/session state changes.
+    void snap.version;
+    socket.selectExecution(enabled ? userId ?? undefined : undefined, device);
+  }, [socket, enabled, userId, device, snap.version]);
 
   // 立即落盘句柄（isFinal / resume_failed / syncSession 触发）：推进单调 _writeEpoch、写盘并广播其他标签页。
   const persistSessionSnapshot = useCallback(
@@ -896,7 +899,7 @@ export function useChatSocket(opts: {
     [socket],
   );
   const switchAgent = useCallback((sessId: string, agentId: string) => socket.switchAgent(sessId, agentId), [socket]);
-  const send = useCallback<UseChatSocket["send"]>((p) => socket.sendMessage(p), [socket]);
+  const send = useCallback<UseChatSocket["send"]>((p) => socket.matchesExecution(p.sessId) ? socket.sendMessage(p) : Promise.resolve(false), [socket]);
   const stop = useCallback<UseChatSocket["stop"]>((sessId, expectedClientMessageId) => socket.stopTurn(sessId, expectedClientMessageId), [socket]);
   const retryMessage = useCallback<UseChatSocket["retryMessage"]>((p) => socket.retryMessage(p), [socket]);
   const continueInterruptedTurn = useCallback<UseChatSocket["continueInterruptedTurn"]>(
@@ -1242,6 +1245,10 @@ export function useChatSocket(opts: {
 
   return useMemo(
     () => ({
+      execution: opts.execution,
+      localReady: () => socket.ws?.readyState === 1 && socket.relayReady,
+      canChangeExecution: (id: string) => socket.canChangeExecution(id),
+      matchesExecution: (id: string) => socket.matchesExecution(id),
       status: snap.status,
       restoreBannerSessionIds: snap.restoreBannerSessionIds,
       transportPendingSessionIds: snap.transportPendingSessionIds,
@@ -1290,7 +1297,7 @@ export function useChatSocket(opts: {
       retryConnectNow,
     }),
     [
-      snap,
+      snap, opts.execution,
       getMessages,
       getSession,
       isSending,

@@ -132,7 +132,7 @@ describe("DesktopDevicesSection", () => {
     expect(screen.getByText("DESKTOP-STUDIO")).toBeInTheDocument();
     expect(screen.getByTestId("desktop-device-status-dev-win-1")).toHaveTextContent("在线");
 
-    expect(screen.getByText(/网页始终在云端运行/)).toBeInTheDocument();
+    expect(screen.getByText(/选择云端或已授权的在线电脑/)).toBeInTheDocument();
     expect(screen.queryByRole("radio")).toBeNull();
     expect(setModeSpy).not.toHaveBeenCalled();
 

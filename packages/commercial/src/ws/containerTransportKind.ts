@@ -4,7 +4,7 @@
 
 export type ContainerEndpointKind = "direct" | "node-tunnel" | "desktop-reverse";
 
-export type DesktopEndpointHint = { containerId: number };
+export type DesktopEndpointHint = { containerId: number; deviceId?: string };
 
 export const DESKTOP_REQUIRES_REMOTE_POOL_MODEL = "DESKTOP_REQUIRES_REMOTE_POOL_MODEL";
 export const DESKTOP_REQUIRES_REMOTE_POOL_MODEL_MESSAGE =

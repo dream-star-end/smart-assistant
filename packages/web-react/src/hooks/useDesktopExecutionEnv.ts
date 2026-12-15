@@ -4,6 +4,7 @@ import {
   type SetStateAction,
   useCallback,
   useEffect,
+  useMemo,
   useRef,
   useSyncExternalStore,
 } from "react";
@@ -48,7 +49,7 @@ export interface DesktopExecutionEnvSnapshot {
 export interface UseDesktopExecutionEnvResult extends DesktopExecutionEnvSnapshot {
   awaitingConfirmation: boolean;
   refresh: (opts?: { force?: boolean; silent?: boolean }) => Promise<DesktopDevicesResponse | null>;
-  switchExecutionEnv: (next: ExecutionEnv) => Promise<DesktopRoutingModeResponse | null>;
+  switchExecutionEnv: (next: ExecutionEnv, deviceId?: string) => Promise<DesktopRoutingModeResponse | null>;
 }
 
 const EMPTY_DEVICES: DesktopDeviceSummary[] = [];
@@ -306,7 +307,7 @@ async function performSwitchExecutionEnv(
  */
 export function useDesktopExecutionEnv(
   auth: AuthSession | null,
-  options?: { enabled?: boolean; manageDevices?: boolean; watchFocus?: boolean },
+  options?: { enabled?: boolean; manageDevices?: boolean; watchFocus?: boolean; lazy?: boolean },
 ): UseDesktopExecutionEnvResult {
   const desktop = isRunningInDesktopApp();
   const enabled = options?.enabled !== false && Boolean(auth) && (desktop || options?.manageDevices === true);
@@ -322,11 +323,11 @@ export function useDesktopExecutionEnv(
   );
 
   useEffect(() => {
-    if (!enabled || !auth || !scopeKey) return;
+    if (!enabled || !auth || !scopeKey || options?.lazy) return;
     if (storeScopeKey !== scopeKey || (!storeSnapshot.loaded && !inflightLoad)) {
       void fetchDesktopDevices(auth, { force: false });
     }
-  }, [auth, enabled, scopeKey]);
+  }, [auth, enabled, scopeKey, options?.lazy]);
 
   const refresh = useCallback(
     (opts?: { force?: boolean; silent?: boolean }) => {
@@ -337,7 +338,7 @@ export function useDesktopExecutionEnv(
   );
 
   useEffect(() => {
-    if (!desktop || !options?.watchFocus || !enabled) return;
+    if (!options?.watchFocus || !enabled) return;
     const refreshOnReturn = () => void refresh({ force: true, silent: true });
     window.addEventListener("focus", refreshOnReturn);
     window.addEventListener("online", refreshOnReturn);
@@ -347,7 +348,7 @@ export function useDesktopExecutionEnv(
       window.removeEventListener("online", refreshOnReturn);
       window.removeEventListener("clarvy:devices-changed", refreshOnReturn);
     };
-  }, [desktop, enabled, options?.watchFocus, refresh]);
+  }, [enabled, options?.watchFocus, refresh]);
 
   const switchExecutionEnv = useCallback(
     (next: ExecutionEnv) => {
@@ -357,13 +358,13 @@ export function useDesktopExecutionEnv(
     [auth, desktop, enabled, scopeKey],
   );
 
-  return {
+  return useMemo<UseDesktopExecutionEnvResult>(() => ({
     ...snapshot,
     executionEnv: desktop ? snapshot.executionEnv : "cloud",
     awaitingConfirmation: desktop && enabled && (!snapshot.loaded || snapshot.loadFailed),
     refresh,
     switchExecutionEnv,
-  };
+  }), [snapshot, desktop, enabled, refresh, switchExecutionEnv]);
 }
 
 export interface DesktopModelAutoAdaptInput {

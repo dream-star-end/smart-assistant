@@ -83,6 +83,26 @@ describe("desktop resolver production composition", () => {
       assert.equal(closeInfo.code, CLOSE_BRIDGE.CONTAINER_UNREADY);
       const parsed = JSON.parse(closeInfo.reason) as { reason?: string };
       assert.equal(parsed.reason, "desktop_offline");
+      // Explicit browser choice requires this exact live binding, even when
+      // the account still has an active legacy desktop container.
+      for (const suffix of ["device=" + randomUUID(), "device=", "device=" + randomUUID() + "&surface=desktop"]) {
+        const requested = new WebSocket(
+          `ws://127.0.0.1:${port}/ws/user-chat-bridge?${suffix}`, ["bearer", issued.token],
+        );
+        const frames: string[] = [];
+        requested.on("message", data => frames.push(data.toString()));
+        await new Promise<void>((resolve, reject) => {
+          const timer = setTimeout(() => reject(new Error("pinned ws never closed")), 8000);
+          requested.once("error", reject);
+          requested.once("close", (code, reason) => {
+            clearTimeout(timer);
+            if (code !== CLOSE_BRIDGE.CONTAINER_UNREADY || !reason.toString().includes("desktop_offline")) {
+              reject(new Error("unexpected close: " + code + " " + reason.toString()));
+            } else resolve();
+          });
+        });
+        assert.deepEqual(frames, []);
+      }
       await new Promise<void>((resolve) => httpServer.close(() => resolve()));
     } finally {
       await r.shutdown();
@@ -133,6 +153,21 @@ describe("desktop resolver production composition", () => {
       assert.equal(ep.containerId, desktopId);
       assert.deepEqual(ep.desktop, { containerId: desktopId });
       assert.equal(dockerCalls, 0, "production chat resolver must not fall through to docker on hit");
+
+      const deviceId = "11111111-1111-4111-8111-111111111111";
+      const pinned = (id = deviceId) => resolver(BigInt(uid), "desktop", { deviceId: id, role: "user" });
+      await assert.rejects(pinned(), /desktop_offline/);
+      await query(
+        `INSERT INTO desktop_devices(id, user_id, container_id, credential_hash, public_name,
+          tls_client_fp, cert_serial, cert_expires_at, routing_mode)
+         VALUES ($1, $2, $3, $4, 'Mac', $5, $6, NOW()+interval '1 day', 'desktop')`,
+        [deviceId, uid, desktopId, randomBytes(32), randomBytes(32), randomUUID()],
+      );
+      await assert.rejects(pinned(randomUUID()), /desktop_offline/);
+      assert.equal((await pinned()).desktop?.deviceId, deviceId);
+      await query("UPDATE desktop_devices SET routing_mode='cloud' WHERE id=$1", [deviceId]);
+      await assert.rejects(pinned(), /desktop_offline/);
+      assert.equal(dockerCalls, 0);
 
       const dispatchId = randomUUID();
       const admitted = await admitDispatch(getPool(), {

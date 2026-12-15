@@ -508,7 +508,7 @@ export function DesktopDevicesSection({ auth }: { auth: AuthSession | null }) {
       setActionNotice(
         res.mode === "cloud"
           ? "已切换至云端容器模式（全部模型），已绑定设备仍保留授权。"
-          : "已切换至本机桌面模式（仅远程服务池模型），后续对话将优先连往你的电脑。",
+          : "已切换至本机桌面模式（仅远程服务池模型），请在需要使用这台电脑的会话中选择它。",
       );
     } catch (err) {
       setActionError(apiErrorMessage(err, "切换运行模式失败，请稍后重试"));
@@ -576,7 +576,7 @@ export function DesktopDevicesSection({ auth }: { auth: AuthSession | null }) {
               <div className="min-w-0">
                 <h3 className="text-section font-semibold text-fg">桌面设备与运行模式</h3>
                 <p className="mt-0.5 text-caption text-muted">
-                  {env.isDesktopApp ? "在云端或已授权的电脑上运行工具" : "网页始终在云端运行。请在桌面端切换执行环境。"}
+                  在对话输入框的「＋」或运行环境按钮中，选择云端或已授权的在线电脑。
                 </p>
               </div>
             </div>
@@ -600,7 +600,7 @@ export function DesktopDevicesSection({ auth }: { auth: AuthSession | null }) {
 
           {env.isDesktopApp && killSwitch && (
             <Alert tone="warning" data-testid="desktop-killswitch-alert">
-              本地模式当前处于临时维护熔断状态，对话将自动走云端容器；你仍可在此切回云端模式或解绑设备。
+              本机模式临时维护中。已选择本机的会话不会自动切换至云端。
             </Alert>
           )}
 
@@ -616,7 +616,7 @@ export function DesktopDevicesSection({ auth }: { auth: AuthSession | null }) {
               <div className="flex flex-wrap items-center justify-between gap-3">
                 <div className="flex items-center gap-2 text-body font-medium text-fg">
                   <Cloud size={15} strokeWidth={1.8} className="text-muted" aria-hidden="true" />
-                  <span>默认运行模式</span>
+                  <span>设备连接模式</span>
                 </div>
                 <SegmentedControl<DesktopRoutingMode>
                   aria-label="桌面运行模式"
@@ -635,7 +635,7 @@ export function DesktopDevicesSection({ auth }: { auth: AuthSession | null }) {
                 />
               </div>
               <p className="text-caption leading-relaxed text-muted">
-                云端容器可用全部模型；本机桌面仅支持远程服务池模型。切到「云端容器」不会解绑你的电脑，电脑离线或外出时可随时切回云端继续对话，回到电脑旁可再切回本机桌面。
+                这里控制设备连接。切到云端会断开本机连接，影响所有使用此电脑的会话。仅切换当前会话，请使用输入框中的运行环境按钮。
               </p>
             </div>
           )}
