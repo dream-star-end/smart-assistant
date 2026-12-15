@@ -124,9 +124,9 @@ async function owned(io: AssistantRoutesIo, userId: string, id: string) {
   if (!session) throw new AssistantError(404, 'SESSION_NOT_FOUND')
   return session
 }
-function limit(url: URL, max: number) {
+function limit(url: URL, max: number, fallback = max) {
   const value = Number(url.searchParams.get('limit'))
-  return Number.isInteger(value) && value > 0 ? Math.min(value, max) : max
+  return Number.isInteger(value) && value > 0 ? Math.min(value, max) : fallback
 }
 async function bodyOf(io: AssistantRoutesIo, req: IncomingMessage): Promise<Body> {
   if (req.method !== 'POST' && req.method !== 'PUT' && req.method !== 'PATCH') return {}
@@ -422,7 +422,7 @@ async function handleSessionAction(
 ) {
   const target = await owned(io, userId, id)
   if (action === 'peek') {
-    const n = limit(url, 5)
+    const n = limit(url, personalCoordination ? 10 : 5, 5)
     const messages = (await io.peek(userId, id, n)).slice(-n).map(value => {
       const m = value as { role?: string; text?: string; content?: string; ts?: number; coordinationDelivery?: unknown } | null
       const text = m?.text ?? m?.content
