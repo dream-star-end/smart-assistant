@@ -13,6 +13,7 @@ import {
   type RuntimeInspection,
 } from "../../compute-pool/dockerInspection.js"
 import { getRuntimeChannel } from "../../runtimeChannel.js"
+import { assertLocalVolumeHost } from "./localVolumeContinuity.js"
 import { SupervisorError } from "../types.js"
 import { settleCc5ReleaseAfterDockerCleanup } from "./cc5ReleaseCleanup.js"
 import {
@@ -273,6 +274,7 @@ export async function getV3ContainerStatus(
   )
   if (r.rowCount === 0) return null
   const row = r.rows[0]!
+  assertLocalVolumeHost(deps, uid, row.host_uuid)
   const retiring = row.update_required === true
   if (!row.container_internal_id) {
     const ageMs = Date.now() - new Date(row.created_at).getTime()

@@ -38,7 +38,9 @@ import {
 } from "../agent-sandbox/index.js";
 import { listContainers } from "../admin/containers.js";
 import { userHasRunningContainer } from "../compute-pool/queries.js";
-import { closePool, createPool, resetPool, setPoolOverride } from "../db/index.js";
+import { closePool, createPool, getPool, resetPool, setPoolOverride } from "../db/index.js";
+import { DataHostUnavailableError } from "../compute-pool/types.js";
+import { makeV3EnsureRunning } from "../agent-sandbox/v3ensureRunning.js";
 import { runMigrations } from "../db/migrate.js";
 import { query } from "../db/queries.js";
 
@@ -73,16 +75,28 @@ type IntegDockerOpts = { createDelayMs?: number; createThrows?: boolean; startTh
 function makeIntegFakeDocker(opts: IntegDockerOpts = {}): {
   docker: Docker;
   captured: { created: number; started: number; removed: number };
+  volumes: Map<string, Record<string, string>>;
+  volumeCreates: string[];
+  createdAt: Map<string, string>;
 } {
   const captured = { created: 0, started: 0, removed: 0 };
   const volLabels = new Map<string, Record<string, string>>();
+  const volumeCreates: string[] = [];
+  const createdAt = new Map<string, string>();
   const docker = {
     createVolume: async (o: { Name?: string; Labels?: Record<string, string> }) => {
-      if (o.Name) volLabels.set(o.Name, o.Labels ?? {});
+      if (o.Name) {
+        volumeCreates.push(o.Name);
+        if (!volLabels.has(o.Name)) volLabels.set(o.Name, o.Labels ?? {});
+      }
       return {};
     },
     getVolume: (name: string) => ({
-      inspect: async () => ({ Name: name, Driver: "local", Labels: volLabels.get(name) ?? {}, Options: null }),
+      inspect: async () => {
+        if (!volLabels.has(name)) throw Object.assign(new Error("no such volume"), { statusCode: 404 });
+        return { Name: name, Driver: "local", Scope: "local", Labels: volLabels.get(name),
+          CreatedAt: createdAt.get(name) ?? "2020-01-01T00:00:00Z", Options: null };
+      },
       remove: async () => { /* noop */ },
     }),
     createContainer: async () => {
@@ -114,7 +128,7 @@ function makeIntegFakeDocker(opts: IntegDockerOpts = {}): {
     }),
     getImage: () => ({ inspect: async () => ({ Config: { Labels: { "oc.runtime.features": "v3-sink" } } }) }),
   } as unknown as Docker;
-  return { docker, captured };
+  return { docker, captured, volumes: volLabels, volumeCreates, createdAt };
 }
 
 /** 种一个 users 行(显式 id = uid,满足 agent_containers.user_id FK)。 */
@@ -187,6 +201,88 @@ function skip(t: { skip: (r: string) => void }): boolean {
   }
   return false;
 }
+
+describe("selfhost volume continuity — actual admission transactions", () => {
+  const uid = 4276;
+  async function firstBoot() {
+    const host = await insertSelfHost(10);
+    await seedUser(uid);
+    const machine = makeIntegFakeDocker();
+    const deps = { ...makeDeps(getPool(), machine.docker, host), protectLocalVolumes: true };
+    const first = await provisionV3Container(deps, uid);
+    assert.equal(machine.volumes.size, 5);
+    machine.volumeCreates.length = 0;
+    const retire = () => query("UPDATE agent_containers SET state='vanished' WHERE id=$1", [first.containerId]);
+    return { machine, deps, retire };
+  }
+
+  test("a moved Master must not inspect a foreign active container as local or retire it", async t => {
+    if (skip(t)) return;
+    const { deps } = await firstBoot();
+    const target = makeIntegFakeDocker();
+    const other = { ...deps, docker: target.docker, selfHostId: "22222222-2222-2222-2222-222222222222" };
+    let inspected = 0;
+    target.docker.getContainer = () => { inspected++; throw new Error("wrong host"); };
+    await assert.rejects(getV3ContainerStatus(other, uid), DataHostUnavailableError);
+    await assert.rejects(makeV3EnsureRunning(other)(BigInt(uid)), /data_host_unavailable/);
+    assert.equal(inspected, 0);
+    assert.equal((await getV3ContainerStatus(deps, uid))?.state, "running");
+  });
+
+  test("lost owner: another ready host refuses admission before capacity or Docker writes", async t => {
+    if (skip(t)) return;
+    const { deps, retire } = await firstBoot();
+    await retire();
+    await query("UPDATE compute_hosts SET name='offline', status='broken', host='127.0.0.2'");
+    const target = makeIntegFakeDocker();
+    const other = { ...deps, docker: target.docker, selfHostId: await insertSelfHost(10) };
+    await assert.rejects(provisionV3Container(other, uid), DataHostUnavailableError);
+    assert.deepEqual(target.volumeCreates, []);
+    assert.equal(target.captured.created, 0);
+    assert.equal((await query("SELECT id FROM agent_containers WHERE user_id=$1", [uid])).rowCount, 1);
+  });
+
+  test("selfhost retries a failed initial install on its own host without trusting a different host", async t => {
+    if (skip(t)) return;
+    const host = await insertSelfHost(10);
+    await seedUser(uid);
+    const options = { createThrows: true };
+    const machine = makeIntegFakeDocker(options);
+    const deps = { ...makeDeps(getPool(), machine.docker, host), protectLocalVolumes: true };
+    await assert.rejects(provisionV3Container(deps, uid), /docker create boom/);
+    options.createThrows = false;
+    const other = { ...deps, selfHostId: "22222222-2222-2222-2222-222222222222" };
+    await assert.rejects(provisionV3Container(other, uid), DataHostUnavailableError);
+    const resumed = await provisionV3Container(deps, uid);
+    assert.equal(resumed.dockerContainerId, "dockerid-2");
+    assert.equal(machine.captured.started, 1);
+  });
+
+  test("missing volume, failed attempt and same-name empty replacement cannot reset history", async t => {
+    if (skip(t)) return;
+    const { machine, deps, retire } = await firstBoot();
+    await retire();
+    for (const [name, labels] of [...machine.volumes]) {
+      machine.volumes.delete(name);
+      await assert.rejects(provisionV3Container(deps, uid), DataHostUnavailableError);
+      machine.volumes.set(name, labels);
+    }
+    const data = "oc-v5-data-u" + uid;
+    machine.createdAt.set(data, "2099-01-01T00:00:00Z");
+    await assert.rejects(makeV3EnsureRunning(deps)(BigInt(uid)), /data_host_unavailable/);
+    machine.createdAt.delete(data);
+    const labels = machine.volumes.get(data)!;
+    machine.volumes.set(data, { ...labels, "com.openclaude.runtime_channel": "v3" });
+    await assert.rejects(provisionV3Container(deps, uid), DataHostUnavailableError);
+    assert.equal(machine.captured.created, 1);
+    assert.equal((await query("SELECT id FROM agent_containers WHERE state='active' AND user_id=$1", [uid])).rowCount, 0);
+    machine.volumes.set(data, labels);
+    const resumed = await provisionV3Container(deps, uid);
+    assert.equal(resumed.dockerContainerId, "dockerid-2");
+    assert.equal(machine.captured.started, 2);
+    assert.deepEqual(machine.volumeCreates, []);
+  });
+});
 
 describe("provisionV3Container saga — 真 PG 事务窗口", () => {
   test("随机 IP 首次撞 unique 后回滚到 savepoint，Tx1 可继续用第二个 IP（不触发 25P02）", async (t) => {
