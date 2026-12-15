@@ -32,7 +32,7 @@ async function readBody(req: IncomingMessage) {
   return text
 }
 
-async function fixture(t: TestContext, selfhost = true) {
+async function fixture(t: TestContext, selfhost = true, history?: unknown[]) {
   const dir = mkdtempSync(join(tmpdir(), 'oc-coordination-'))
   t.after(() => rmSync(dir, { force: true, recursive: true }))
   const sent: Record<string, string>[] = []
@@ -50,7 +50,7 @@ async function fixture(t: TestContext, selfhost = true) {
       const sessions = ['web-root', 'web-other'].map(sessionId => ({ sessionId, agentId: 'main' }))
       const session = sessions.find(s => s.sessionId === body.sessionId && (s.sessionId !== 'web-root' || state.ownSource))
       return res.end(JSON.stringify({ ok: true, sessions, session: session ?? null,
-        messages: [
+        messages: history?.slice(-body.limit) ?? [
           { role: 'assistant', text: 'x'.repeat(400), private: 'hidden', coordinationDelivery: 'completed' },
           { role: 'user', text: 'original', coordinationDelivery: 'not_accepted' },
           { role: 'user', text: 'other', coordinationDelivery: 'hidden' },
@@ -141,6 +141,27 @@ test('personal send is submission only, including duplicate and restarted sends;
   assert.equal(peek.body.messages[2].coordinationDelivery, undefined)
   assert.equal(peek.body.messages[1].text, 'original')
   assert.ok(!JSON.stringify(peek.body).includes('hidden'))
+})
+
+test('personal peek can see receipts beyond the default five without exposing older history', async t => {
+  const f = await fixture(t, true, [
+    { role: 'user', text: 'outside requested history' },
+    { role: 'user', text: 'sent', coordinationDelivery: 'completed' },
+    ...Array.from({ length: 9 }, (_, i) => ({ role: 'system', text: String(i) })),
+  ])
+  const peek = async (query: string) => {
+    const response = await f.call('sessions/web-other/peek' + query)
+    assert.equal(response.status, 200)
+    return response.body.messages
+  }
+  const ten = await peek('?limit=10')
+  assert.equal(ten.length, 10)
+  assert.deepEqual(ten[0], { role: 'user', text: 'sent', coordinationDelivery: 'completed' })
+  assert.deepEqual(await peek('?limit=999'), ten)
+  for (const query of ['', '?limit=0', '?limit=bad', '?limit=1.5']) {
+    assert.deepEqual(await peek(query), ten.slice(-5))
+  }
+  assert.deepEqual(await peek('?limit=1'), ten.slice(-1))
 })
 
 test('personal root can coordinate, but never acquires orchestrator management tools', async t => {
