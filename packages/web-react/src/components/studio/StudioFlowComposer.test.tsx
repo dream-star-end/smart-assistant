@@ -338,6 +338,11 @@ describe('StudioFlowComposer', () => {
     expect(slider).toHaveValue('5') // 5 * 30 = 150 <= 200
     expect(submitBtn()).toBeEnabled()
 
+    for (const value of ['3', '15']) {
+      fireEvent.change(slider, { target: { value } })
+      expect(screen.getAllByText(value + ' 秒')).toHaveLength(1)
+    }
+
     // Raise Omni to 8s -> 240 > 200 -> blocked
     fireEvent.change(slider, { target: { value: '8' } })
     expect(screen.getByRole('alert')).toHaveTextContent(/240 积分.*超出项目可用预算 200 积分/)

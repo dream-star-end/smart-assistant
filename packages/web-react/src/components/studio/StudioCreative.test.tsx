@@ -84,6 +84,28 @@ test('QA-01: dialogue and music survive round trips; each confirmed request only
   expect(bodies[2]).toMatchObject({ confirmed: true, job: { kind: 'dialogue', prompt: lines } })
 })
 
+test('provider failure blocks new media before submission without evicting pasted narration', () => {
+  const props = fixture()
+  const submit = vi.fn()
+  vi.stubGlobal('fetch', submit)
+  const project = props.view.project
+  const paused = {
+    ...props.view,
+    project: { ...project, status: 'awaiting_user' as const, settings: { awaitingReason: 'provider_failure' } },
+  }
+  const seed = { seq: 1, kind: 'voice' as const, prompt: '' }
+  const { rerender } = render(<StudioCreative {...props} view={paused} seed={seed} />)
+  expect(screen.getByText(/制作已暂停/)).toBeVisible()
+  change(prompt(), '云层散开，月亮升起来。')
+  expect(button(/确认生成/)).toBeDisabled()
+  open(/确认生成/)
+  expect(submit).not.toHaveBeenCalled()
+  rerender(<StudioCreative {...props} seed={seed} />)
+  expect(prompt()).toHaveValue('云层散开，月亮升起来。')
+  expect(button(/确认生成/)).toBeEnabled()
+  expect(screen.queryByText(/制作已暂停/)).toBeNull()
+})
+
 test('each text, speech and sound tool retains its own inputs', () => {
   render(<StudioCreative {...fixture()} />)
   change(prompt(), '独白')

@@ -199,10 +199,12 @@ export function MediaTile({
           {status}
         </span>
         {!!take?.durationMs && (
-          <span className="sc-time">{formatDuration(take.durationMs / 1000)}</span>
+          <span className="sc-time" title={take.durationMs / 1000 + ' 秒'}>
+            {formatDuration(Math.floor(take.durationMs / 1000))}
+          </span>
         )}
         {kind === 'audio' && url && (
-          <audio data-action="" controls preload="none" src={url} aria-label={label} />
+          <audio data-action="" controls preload="metadata" src={url} aria-label={label} />
         )}
       </div>
       <button

@@ -640,6 +640,9 @@ export function BriefPage(props: {
         <div className="st-divider" />
         <div>
           <div className="st-label">模型安排</div>
+          <div className="st-cap">
+            这里是分镜自动制作的设置。画布上单独生成图片、视频、配音和音乐时，以各自面板的选择为准。
+          </div>
           <div style={{ display: 'flex', flexDirection: 'column', gap: 8, marginTop: 10 }}>
             {PLAN_ROWS.map((r) => (
               <ModelPlanRow
@@ -669,8 +672,10 @@ export function BriefPage(props: {
               {starting ? '正在开拍…' : project.autonomy === 'confirm' ? '先生成分镜方案' : '全自动开始'}
             </button>
             <div className="st-cap" style={{ textAlign: 'center' }}>
-              开拍后导演助手会写分镜并开始生成。超出预算 {formatCredits(project.budgetCredits)}{' '}
-              时会自动暂停并问你。
+              {project.autonomy === 'confirm'
+                ? '先写分镜并估算费用，等你确认后再生成镜头。'
+                : '写好分镜后会自动生成镜头。'}
+              超出预算 {formatCredits(project.budgetCredits)} 时会自动暂停。
             </div>
           </>
         ) : canApprove ? (
