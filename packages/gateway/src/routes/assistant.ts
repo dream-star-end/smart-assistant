@@ -278,7 +278,7 @@ async function executeAssistantDispatch(
         : io.inbox.getLearningSummary(userId).hintSummary
       const decision =
         opts.precomputedDecision ??
-        (await io.router.route(routeInput, userHint ? { userHint } : undefined))
+        (await io.router.route(routeInput, { userId, userHint: userHint || undefined }))
       const riskOrInjection = Boolean(decision.riskAlert || decision.injectionRisk)
       const needsBudgetNotice =
         !riskOrInjection &&

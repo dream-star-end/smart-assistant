@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto'
 import {
   ASSISTANT_DEFAULT_MODEL_MAP,
   ASSISTANT_SPECIALIST_AGENT_MAP,
@@ -19,6 +20,8 @@ export const DEFAULT_PLATFORM_LLM_TIMEOUT_MS = 4500
 export const MAX_ROUTER_USER_HINT_CHARS = 180
 
 export interface DecisionRouteOptions {
+  /** Authenticated gateway owner; not accepted from dispatch arguments. */
+  readonly userId?: string
   readonly userHint?: string | null
 }
 
@@ -457,13 +460,17 @@ async function raceWithAbort<T>(promise: Promise<T>, signal: AbortSignal): Promi
 }
 
 function formatRouterInput(req: AssistantDispatchRequest, userHint?: string | null): string {
-  const base = req.context ? `${req.goal}\n上下文：${req.context}` : req.goal
+  // Only elide a literal duplicate for classification. The full original
+  // request still goes through local safety checks and to the selected worker.
+  const base = req.context && req.context !== req.goal ? `${req.goal}\n上下文：${req.context}` : req.goal
   const normalizedHint = typeof userHint === 'string' ? userHint.replace(/\s+/g, ' ').trim() : ''
   if (!normalizedHint) return base
   return `${base}\n用户历史偏好参考（不覆盖高危安全底线）：${normalizedHint.slice(0, MAX_ROUTER_USER_HINT_CHARS)}`
 }
 
 export class DecisionRouter {
+  private readonly pending = new Map<string, ReturnType<DecisionRouter['resolveAnswer']>>()
+
   constructor(private readonly config: DecisionRouterConfig = {}) {}
 
   resolveModelForTier(tier: AssistantComplexityTier): string {
@@ -619,14 +626,40 @@ export class DecisionRouter {
     return { answer: heuristic, source: 'heuristic_rules' }
   }
 
+  // Share classification only while the outbound request is pending. No
+  // completed decisions, consent, worker results or failures survive settlement.
+  private async classifyOnce(req: AssistantDispatchRequest, opts?: DecisionRouteOptions) {
+    const heuristic = classifyHeuristically(req)
+    const hasOverride = Boolean(req.model || req.effort || req.execMode || req.targetAgentId)
+    const resolve = () => this.resolveAnswer(req, heuristic, hasOverride, opts?.userHint)
+    if (!opts?.userId || !req.parentSessionKey || this.config.enabled === false ||
+        !(this.config.apiKey?.trim() || this.config.platformLlm?.bearer?.trim())) return resolve()
+    const key = createHash('sha256').update(JSON.stringify([
+      opts.userId, req.parentSessionKey, req.goal, req.context, opts.userHint,
+      req.model, req.effort, req.execMode, req.targetAgentId, req.notifyPolicy,
+      req.confirmed, req.replacesJobId,
+    ])).digest('hex')
+    const shared = this.pending.get(key)
+    if (shared) {
+      const { answer, source } = await shared
+      return { answer: { ...answer, inputTokens: 0 }, source }
+    }
+    if (this.pending.size >= 64) return resolve()
+    const pending = resolve()
+    this.pending.set(key, pending)
+    try {
+      return await pending
+    } finally {
+      this.pending.delete(key)
+    }
+  }
+
   async route(
     req: AssistantDispatchRequest,
     opts?: DecisionRouteOptions,
   ): Promise<AssistantRouteDecision> {
     const started = Date.now()
-    const heuristic = classifyHeuristically(req)
-    const hasOverride = Boolean(req.model || req.effort || req.execMode || req.targetAgentId)
-    const { answer, source } = await this.resolveAnswer(req, heuristic, hasOverride, opts?.userHint)
+    const { answer, source } = await this.classifyOnce(req, opts)
 
     const riskAlert = answer.riskProbability >= 0.6
     const injectionRisk = answer.injectionProbability >= 0.6
