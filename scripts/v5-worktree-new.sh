@@ -33,6 +33,8 @@ Options:
   默认仅复用已验证的同级工作树声明快照；未命中按需运行 tsc --build。
   可在独立工作树显式执行完整冷编译并发布快照（不会读写 donor 产物）：
     node --max-old-space-size=4608 scripts/lib/build-v5-worktree-tsc-seed.mjs publish
+  独立的 web-react noEmit 项目可单独冷编译并发布，后续同输入建树自动恢复：
+    node --max-old-space-size=4608 scripts/lib/build-v5-worktree-tsc-seed.mjs publish-web
   建树后仍须运行原类型检查；快照不构成验证结果。
   --heal PATH           拆整棵 donor 软链、把 @openclaude/* 自指回本树
   --self-check PATH     只跑工作区自指断言(不改树)

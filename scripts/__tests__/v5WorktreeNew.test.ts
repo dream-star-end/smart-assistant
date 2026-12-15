@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { execFile, spawnSync } from 'node:child_process'
+import { execFile, execFileSync, spawnSync } from 'node:child_process'
 import {
   chmodSync,
   existsSync,
@@ -277,6 +277,96 @@ test('only a complete verified build seeds parallel siblings, even on the same H
     const real = run(producer, tsc, '--build')
     assert.notEqual(real.status, 0)
     assert.match(real.stdout, /TS2322/)
+  } finally {
+    rmSync(base, { recursive: true, force: true })
+    donor.cleanup()
+  }
+})
+
+test('web-only noEmit seed: verify inputs, isolate siblings and keep real tsc authoritative', async () => {
+  const donor = fakeDonor()
+  const base = mkdtempSync(path.join(tmpdir(), 'v5-wt-web-'))
+  const env = { ...process.env, OC_V5_CANONICAL: donor.dir, OC_V5_WORKTREE_BASE_DIR: base, HOME: path.join(base, 'home') }
+  const tree = (name: string) => path.join(base, 'openclaude-v5-' + name)
+  const info = 'packages/web-react/tsconfig.tsbuildinfo'
+  const src = 'packages/web-react/src/index.ts'
+  const config = 'packages/web-react/tsconfig.json'
+  const run = (cwd: string, ...args: string[]) => spawnSync(process.execPath, args, { cwd, env, encoding: 'utf8' })
+  try {
+    const put = project(donor.dir)
+    put('packages/web-react/package.json', { name: '@openclaude/web-react' })
+    put(config, {
+      compilerOptions: { noEmit: true, incremental: true, tsBuildInfoFile: 'tsconfig.tsbuildinfo',
+        strict: true, moduleResolution: 'node', types: [], lib: ['es5'] },
+      include: ['src'], references: [],
+    })
+    put(src, 'import type { Id } from "fixture-dep"; export const n: Id = 1\n')
+    for (const args of [['add', 'packages/web-react'], ['commit', '-m', 'web']]) {
+      execFileSync('git', args, { cwd: donor.dir })
+    }
+    put(info, 'untrusted donor')
+    const created = sh(['web', 'HEAD'], env)
+    assert.equal(created.status, 0, created.stdout + created.stderr)
+    const publisher = tree('web')
+    assert.equal(existsSync(path.join(publisher, info)), false)
+    const publish = () => run(publisher, seedScript, 'publish-web')
+    const first = publish()
+    assert.equal(first.status, 0, first.stdout + first.stderr)
+    assert.match(first.stdout, /published web:/)
+    assert.equal(existsSync(path.join(publisher, info)), false)
+    const vault = path.join(env.HOME, '.cache/oc-v5-worktree-tsc-v1')
+    const slot = path.join(vault, readdirSync(vault).find(f => f.endsWith('.web.gz'))!)
+    const bytes = readFileSync(slot)
+    const trees = await Promise.all(['web-a', 'web-b'].map(async name => {
+      const result = await promisify(execFile)('bash', [runner, name, 'HEAD'], { env })
+      assert.match(result.stdout, /verified private web seed/)
+      return tree(name)
+    }))
+    const [left, right] = trees as [string, string]
+    const check = (dir: string) => run(dir, tsc, '-b', 'packages/web-react', '--verbose')
+    for (const wt of trees) {
+      const file = path.join(wt, info)
+      assert.equal(lstatSync(file).nlink, 1)
+      assert.equal(existsSync(path.join(wt, 'packages/protocol/dist-types/.tsbuildinfo')), false)
+      const warm = check(wt)
+      assert.equal(warm.status, 0, warm.stdout + warm.stderr)
+      assert.match(warm.stdout, /is up to date/)
+    }
+    assert.notEqual(lstatSync(path.join(left, info)).ino, lstatSync(path.join(right, info)).ino)
+    writeFileSync(path.join(left, info), 'developer output')
+    assert.notEqual(run(left, seedScript, 'restore-web').status, 0)
+    assert.equal(readFileSync(path.join(left, info), 'utf8'), 'developer output')
+    assert.equal(readFileSync(path.join(donor.dir, info), 'utf8'), 'untrusted donor')
+    const cold = () => {
+      const r = run(publisher, seedScript, 'restore')
+      assert.equal(r.status, 0, r.stderr)
+      assert.match(r.stdout, /web tsc cold:/)
+      assert.equal(existsSync(path.join(publisher, info)), false)
+    }
+    writeFileSync(slot, bytes.subarray(0, 100))
+    cold()
+    writeFileSync(slot, bytes)
+    for (const f of [config, src, 'node_modules/fixture-dep/index.d.ts']) {
+      const file = path.join(publisher, f)
+      const old = readFileSync(file)
+      try { writeFileSync(file, old.toString() + '\n'); cold() } finally { writeFileSync(file, old) }
+    }
+    const publisherInfo = path.join(publisher, info)
+    symlinkSync(path.join(donor.dir, info), publisherInfo)
+    assert.notEqual(run(publisher, seedScript, 'restore-web').status, 0)
+    assert.equal(readFileSync(path.join(donor.dir, info), 'utf8'), 'untrusted donor')
+    rmSync(publisherInfo)
+    const bad = 'export const bad: number = "oops"\n'
+    writeFileSync(path.join(publisher, 'packages/web-react/src/new.ts'), bad)
+    cold()
+    const failed = publish()
+    assert.notEqual(failed.status, 0)
+    assert.match(failed.stdout + failed.stderr, /TS2322/)
+    assert.deepEqual(readFileSync(slot), bytes)
+    writeFileSync(path.join(right, src), bad)
+    const real = check(right)
+    assert.notEqual(real.status, 0)
+    assert.match(real.stdout + real.stderr, /TS2322/)
   } finally {
     rmSync(base, { recursive: true, force: true })
     donor.cleanup()

@@ -9,6 +9,8 @@ import path from 'node:path'
 import { gzipSync, gunzipSync } from 'node:zlib'
 
 const root = process.cwd()
+const webProject = 'packages/web-react/tsconfig.json'
+const webInfo = 'packages/web-react/tsconfig.tsbuildinfo'
 const hash = data => createHash('sha256').update(data).digest('hex')
 const check = (ok, message) => { if (!ok) throw new Error(message) }
 const rel = p => path.relative(root, path.resolve(p))
@@ -41,33 +43,36 @@ function stamp(method, result) {
 function replay(ts, probes) {
   for (const [method, args, expected] of probes) {
     check(methods.includes(method), 'unknown probe')
-    const actual = ts.sys[method](...absoluteNames(args))
+    // JSON arrays encode omitted positional arguments as null. TS readDirectory
+    // distinguishes an absent exclude list from null (which has no .length).
+    const actual = ts.sys[method](...absoluteNames(args).map(v => v === null ? undefined : v))
     check(stamp(method, actual) === expected, 'input changed: ' + method + ' ' + args[0])
   }
 }
 
 // Compile into a virtual output tree. This also masks old or half-written
 // declarations in the publisher's checkout. No write is delegated to ts.sys.
-function build(ts) {
+function build(ts, web) {
+  const output = key => web ? key === webInfo : dist.test(key)
   const files = new Map(), dirs = new Set(), probes = new Map()
   const sys = { ...ts.sys }
   const deny = () => { throw new Error('unexpected compiler mutation') }
   sys.deleteFile = sys.setModifiedTime = deny
   sys.createDirectory = p => {
-    check(dist.test(rel(p)), 'unexpected output directory: ' + p)
+    check(!web && dist.test(rel(p)), 'unexpected output directory: ' + p)
     dirs.add(rel(p))
   }
   sys.writeFile = (p, text, bom) => {
     const key = rel(p)
-    check(dist.test(key) && !files.has(key), 'unexpected output: ' + key)
+    check(output(key) && !files.has(key), 'unexpected output: ' + key)
     files.set(key, (bom ? '\uFEFF' : '') + text)
     for (let d = path.dirname(key); dist.test(d); d = path.dirname(d)) dirs.add(d)
   }
-  sys.getModifiedTime = p => dist.test(rel(p)) ? undefined : ts.sys.getModifiedTime(p)
+  sys.getModifiedTime = p => output(rel(p)) ? undefined : ts.sys.getModifiedTime(p)
   for (const method of methods) {
     sys[method] = (p, ...rest) => {
       const key = rel(p)
-      if (dist.test(key)) {
+      if (output(key)) {
         if (method === 'readFile') return files.get(key)
         if (method === 'fileExists') return files.has(key)
         if (method === 'directoryExists') return dirs.has(key)
@@ -75,6 +80,7 @@ function build(ts) {
         throw new Error('unsupported output probe: ' + key)
       }
       const result = ts.sys[method](p, ...rest)
+      check(!rest.includes(null), 'unexpected null compiler argument: ' + method)
       const args = relativeNames([path.resolve(p), ...rest])
       const id = JSON.stringify([method, args])
       const signature = stamp(method, result)
@@ -86,7 +92,7 @@ function build(ts) {
   }
   for (const f of ['package.json', 'package-lock.json', 'node_modules/.package-lock.json']) sys.readFile(f)
   const host = ts.createSolutionBuilderHost(sys)
-  const builder = ts.createSolutionBuilder(host, ['tsconfig.json'], { force: true })
+  const builder = ts.createSolutionBuilder(host, [web ? webProject : 'tsconfig.json'], { force: true })
   check(builder.build() === ts.ExitStatus.Success, 'cold solution build failed')
   return { probes: [...probes.values()], files: [...files] }
 }
@@ -146,8 +152,37 @@ function install(ts, data, groups) {
   }
 }
 
-function main(mode) {
-  check(mode === 'publish' || mode === 'restore', 'expected publish or restore')
+// The web project is NOT referenced by the root solution. It has no outputs
+// consumed by another project and must never be restored as a declaration tree.
+function validateWeb(ts, data) {
+  check(data.probes.length && data.files.length === 1 && data.files[0][0] === webInfo, 'unexpected web output')
+  const config = ts.readConfigFile(webProject, ts.sys.readFile).config
+  check(config?.compilerOptions?.noEmit === true && config.compilerOptions.incremental === true &&
+    !config.compilerOptions.noCheck && !config.extends && !config.references?.length, 'not an independent noEmit project')
+  const info = JSON.parse(data.files[0][1])
+  check(info.version === ts.version && info.fileNames?.length && info.fileInfos?.length === info.fileNames.length &&
+    !info.errors && !info.emitDiagnosticsPerFile && !info.checkPending, 'incomplete web build info')
+}
+
+function installWeb(ts, data) {
+  const parent = path.resolve(path.dirname(webInfo))
+  check(fs.realpathSync(parent) === parent, 'linked web project')
+  const tmp = path.join(parent, '.v5-web-' + randomUUID())
+  // Only this private, newly created inode is linked, never the snapshot or
+  // a donor. link is atomic no-replace even if another writer wins the race.
+  const fd = fs.openSync(tmp, 'wx', 0o600)
+  try {
+    try { fs.writeFileSync(fd, data.files[0][1]) } finally { fs.closeSync(fd) }
+    replay(ts, data.probes)
+    check(fs.realpathSync(parent) === parent, 'linked web project')
+    fs.linkSync(tmp, webInfo)
+  } finally {
+    fs.unlinkSync(tmp)
+  }
+}
+
+function main(mode, web) {
+  check(mode === 'publish' || mode === 'restore', 'expected publish, publish-web, restore or restore-web')
   if (mode === 'publish') fs.mkdirSync(cache, { recursive: true, mode: 0o700 })
   const stat = fs.lstatSync(cache, { throwIfNoEntry: false })
   if (!stat) return 'cold: no snapshot'
@@ -158,13 +193,14 @@ function main(mode) {
     if (mode === 'restore') return 'cold: no compiler'
     throw e
   }
-  const slot = path.join(cache, digest([path.dirname(root), compiler, process.version]) + '.gz')
+  const scope = digest([path.dirname(root), compiler, process.version])
+  const slot = path.join(cache, scope + (web ? '.web.gz' : '.gz'))
   if (mode === 'restore' && !fs.existsSync(slot)) return 'cold: no snapshot'
   const identity = digest([hash(fs.readFileSync(new URL(import.meta.url))), hash(fs.readFileSync(compiler))])
   const ts = local('typescript')
   if (mode === 'publish') {
-    const data = build(ts)
-    const groups = validate(ts, data)
+    const data = build(ts, web)
+    const groups = web ? validateWeb(ts, data) : validate(ts, data)
     replay(ts, data.probes)
     const payload = gzipSync(JSON.stringify({ identity, ...data }), { level: 1 })
     const tmp = slot + '.' + randomUUID()
@@ -174,6 +210,7 @@ function main(mode) {
     } finally {
       fs.rmSync(tmp, { force: true })
     }
+    if (web) return 'published web: ' + data.probes.length + ' probes'
     return 'published: ' + groups.size + ' packages, ' + data.files.length + ' files, ' + data.probes.length + ' probes'
   }
   let groups, data
@@ -183,17 +220,27 @@ function main(mode) {
     check(hash(payload) === bytes.subarray(0, 64).toString(), 'damaged snapshot')
     data = JSON.parse(gunzipSync(payload, { maxOutputLength: 256 * 1024 * 1024 }))
     check(data.identity === identity, 'compiler or helper changed')
-    groups = validate(ts, data)
+    groups = web ? validateWeb(ts, data) : validate(ts, data)
     replay(ts, data.probes)
   } catch (e) {
     return 'cold: ' + e.message
+  }
+  if (web) {
+    installWeb(ts, data)
+    return 'verified private web seed: ' + data.probes.length + ' probes'
   }
   install(ts, data, groups)
   return 'verified private seed: ' + groups.size + ' packages, ' + data.files.length + ' files'
 }
 
 try {
-  console.log('  · tsc ' + main(process.argv[2]))
+  const mode = process.argv[2]
+  if (mode === 'restore-web' || mode === 'publish-web') {
+    console.log('  · web tsc ' + main(mode.split('-')[0], true))
+  } else {
+    console.log('  · tsc ' + main(mode, false))
+    if (mode === 'restore' && fs.existsSync(webProject)) console.log('  · web tsc ' + main('restore', true))
+  }
 } catch (e) {
   console.error('tsc seed: ' + e.message)
   process.exitCode = 1
