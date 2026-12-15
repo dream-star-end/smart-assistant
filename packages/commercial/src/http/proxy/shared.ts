@@ -1275,18 +1275,20 @@ export async function pipeStreamWithUsageCapture(
         if (!wrote) {
           // backpressure;等 drain 或 close。close 会让 signal abort 进而下次循环退出。
           await new Promise<void>((resolve, reject) => {
-            const onDrain = () => {
+            // A closed client never drains. Let the existing client-abort
+            // path settle instead of stranding the inflight journal.
+            const cleanup = () => {
               res.off("drain", onDrain);
               res.off("error", onErr);
-              resolve();
+              signal.removeEventListener("abort", onAbort);
             };
-            const onErr = (e: unknown) => {
-              res.off("drain", onDrain);
-              res.off("error", onErr);
-              reject(e);
-            };
+            const onDrain = () => { cleanup(); resolve(); };
+            const onErr = (e: unknown) => { cleanup(); reject(e); };
+            const onAbort = () => onErr(new ProxyAbortError("aborted waiting for drain"));
+            if (signal.aborted) return onAbort();
             res.on("drain", onDrain);
             res.on("error", onErr);
+            signal.addEventListener("abort", onAbort, { once: true });
           });
         }
         // 2) 旁路 usage 提取(失败/异常都不影响 stream)

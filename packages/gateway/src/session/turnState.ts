@@ -3,6 +3,7 @@
  * helpers for a single turn attempt and its retry wrapper.
  */
 import { createHash } from 'node:crypto'
+import { usesM4StreamRecovery } from '@openclaude/protocol'
 import type {
   CallTokenUsageSnapshot,
   ContextPressure,
@@ -40,6 +41,12 @@ import type { TapePersistResult, TurnUserInput } from './types.js'
 const RECOVERY_READ_ONLY_TOOLS = new Set(['Read', 'Glob', 'Grep'])
 
 export const MASTER_SINK_PERSIST_CHANNELS: ReadonlySet<string> = new Set(['webchat', 'wechat'])
+
+/** Durable M4 chat already has a fenced checkpoint owner. A context
+ * rebuild after an explicit overflow is a repair, not a transport retry. */
+export function masterOwnsM4Recovery(session: AgentSession): boolean {
+  return !!session._currentDispatch && session.providerTag === 'ccb' && usesM4StreamRecovery(session.model)
+}
 
 export const TRANSIENT_RETRY_ERROR_CODES = new Set([
   'rate_limited',
