@@ -18,6 +18,7 @@ import {
 } from '../codexLaunchOverrides.js'
 import type { RepoSnapshot } from '../sessionRepoWorkspace.js'
 import { codexLeafRestrictions } from './nativeAdmission.js'
+import { managedProcessFor } from './codexManagedTurn.js'
 import { buildAdvisorReadOnlyArgs, readAdvisorReadOnlyConfig } from './codexAdvisorReadOnly.js'
 import {
   asRecord,
@@ -77,6 +78,7 @@ export interface CodexRpcTransportHost {
   activeTurnTotal: CodexAppServerRunner['activeTurnTotal']
   currentTurnUsage: CodexAppServerRunner['currentTurnUsage']
   nativeContext: CodexAppServerRunner['nativeContext']
+  nativeDelegation?: CodexAppServerRunner['nativeDelegation']
   advisorReadOnly: CodexAppServerRunner['advisorReadOnly']
   spawnedAdvisorReadOnly: CodexAppServerRunner['spawnedAdvisorReadOnly']
   advisorReadOnlyConfig: CodexAppServerRunner['advisorReadOnlyConfig']
@@ -576,7 +578,12 @@ export async function ensureSpawnedInternal(
   const longContextArgs = buildCodexLongContextArgs(this.opts.model)
   const effortArgs = codexReasoningEffortConfig(this.opts.model, this.effortLevel)
   const reasoningSummaryArgs = buildCodexReasoningSummaryArgs(this.opts.agentProvider, hostEnv)
-  const multiAgentDisableArgs = buildCodexMultiAgentDisableArgs(hostEnv)
+  const managed = managedProcessFor(this)
+  const multiAgentDisableArgs = managed
+    ? ['features.hooks=true', 'agents.enabled=true', 'features.multi_agent=true',
+        'features.multi_agent_v2=true', 'agents.max_depth=1', 'agents.max_threads=3']
+        .flatMap(setting => ['-c', setting])
+    : buildCodexMultiAgentDisableArgs(hostEnv)
   const requestUserInputArgs = this.opts.hermeticNoTools
     ? []
     : ['-c', 'features.default_mode_request_user_input=true']
@@ -609,13 +616,16 @@ export async function ensureSpawnedInternal(
     'stdio://',
   ]
   if (generation !== this._preheatGeneration) throw new Error('CODEX_SPAWN_STALE')
+  const env = this.buildCodexSpawnEnv()
+  if (managed) env.OC_CODEX_ADMISSION_PUBLIC = managed.beforeSpawn()
   const proc = this.getSpawnFn()('codex', args, {
     cwd: effectiveCwd,
     stdio: ['pipe', 'pipe', 'pipe'],
     detached: true,
-    env: this.buildCodexSpawnEnv(),
+    env,
   }) as ChildProcessWithoutNullStreams
   this.proc = proc
+  managed?.attach(proc)
   this.spawnedAdvisorReadOnly = this.advisorReadOnly
   proc.stdin.on('error', (err: NodeJS.ErrnoException) => {
     if (this.proc !== proc) return
@@ -767,6 +777,19 @@ export function writeRaw(this: CodexRpcTransportHost, line: string): boolean {
 }
 
 export function sendRequest(
+  this: CodexRpcTransportHost,
+  method: string,
+  params: unknown,
+  signal?: AbortSignal,
+): Promise<unknown> {
+  const managed = managedProcessFor(this)
+  if (managed && (method === 'thread/start' || method === 'thread/resume' || method === 'turn/start')) {
+    return managed.request(method, params, p => sendRawRequest.call(this, method, p, signal))
+  }
+  return sendRawRequest.call(this, method, params, signal)
+}
+
+function sendRawRequest(
   this: CodexRpcTransportHost,
   method: string,
   params: unknown,

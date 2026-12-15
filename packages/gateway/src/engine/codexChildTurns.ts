@@ -12,6 +12,7 @@ export class CodexChildTurns {
   private readonly settled = new Set<string>()
   private readonly children = new Map<string, Child>()
   private stop?: Interrupt
+  private readonly drains = new Set<() => void>()
 
   constructor(private readonly report: Report) {}
 
@@ -24,12 +25,14 @@ export class CodexChildTurns {
 
   settle(id: string): void {
     this.settled.add(id)
+    for (const check of this.drains) check()
   }
 
   private flush(id: string, child: Child): void {
     if (!this.bound.has(id)) return
     this.report(id, child.status, child.tokens, child.turn)
     if (this.stop) this.interrupt(id, this.stop)
+    if (nativeTerminal(child.status)) for (const check of this.drains) check()
   }
 
   receive(method: string, p: Frame): void {
@@ -73,5 +76,30 @@ export class CodexChildTurns {
   stopAll(send: Interrupt): void {
     this.stop = send
     for (const id of this.bound) this.interrupt(id, send)
+  }
+
+  /** For a dedicated one-shot process only. Parent interrupt can immediately
+   * recycle stdio. Give the already reserved children a bounded chance to
+   * deliver actual terminal frames first. RPC acks and expiry are not evidence. */
+  stopAndDrain(send: Interrupt, expected: number, timeoutMs = 1500): Promise<boolean> {
+    this.stopAll(send)
+    return new Promise(resolve => {
+      const finish = (complete: boolean) => {
+        clearTimeout(timer)
+        this.drains.delete(check)
+        resolve(complete)
+      }
+      const check = () => {
+        if (this.bound.size < expected) return
+        for (const id of this.bound) {
+          const child = this.children.get(id)
+          if (!this.settled.has(id) && !(child && nativeTerminal(child.status))) return
+        }
+        finish(true)
+      }
+      const timer = setTimeout(() => finish(false), timeoutMs)
+      this.drains.add(check)
+      check()
+    })
   }
 }
