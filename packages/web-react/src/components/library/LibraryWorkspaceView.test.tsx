@@ -24,7 +24,10 @@ const AUTH: AuthSession = {
   expire: () => true,
 };
 
-const NOW = Date.now();
+// Reproduce the runner's local 00:09 boundary: ten minutes ago was yesterday.
+const NOW = new Date(2026, 11, 15, 0, 9, 20).getTime();
+const TODAY = new Date(2026, 11, 15, 0, 0).getTime();
+const YESTERDAY = NOW - 10 * 60_000;
 const ONE_DAY = 86_400_000;
 
 const SAMPLE_ASSETS: ProjectAsset[] = [
@@ -40,8 +43,8 @@ const SAMPLE_ASSETS: ProjectAsset[] = [
     sizeBytes: 245_760,
     excerpt: "2026 Q4 核心竞品与增长策略分析",
     pinned: true,
-    createdAt: NOW - 10 * 60_000,
-    updatedAt: NOW - 10 * 60_000,
+    createdAt: TODAY,
+    updatedAt: TODAY,
   },
   {
     id: "asset-img",
@@ -55,8 +58,8 @@ const SAMPLE_ASSETS: ProjectAsset[] = [
     sizeBytes: 120_000,
     excerpt: null,
     pinned: false,
-    createdAt: NOW - ONE_DAY - 60_000,
-    updatedAt: NOW - ONE_DAY - 60_000,
+    createdAt: YESTERDAY,
+    updatedAt: YESTERDAY,
   },
   {
     id: "asset-code",
@@ -100,8 +103,8 @@ const SAMPLE_ASSETS: ProjectAsset[] = [
     sizeBytes: 6_500_000,
     excerpt: null,
     pinned: false,
-    createdAt: NOW - 10 * 60_000,
-    updatedAt: NOW - 10 * 60_000,
+    createdAt: TODAY,
+    updatedAt: TODAY,
   },
 ];
 
@@ -148,6 +151,8 @@ describe("LibraryWorkspaceView", () => {
   let fetchMock: ReturnType<typeof vi.fn>;
 
   beforeEach(() => {
+    // Mock Date only; keep real timers for fetch, waitFor and UI interactions.
+    vi.setSystemTime(NOW);
     window.localStorage.removeItem("oc:library:view-mode");
     let assetsState = SAMPLE_ASSETS.map((a) => ({ ...a }));
     fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
@@ -239,6 +244,7 @@ describe("LibraryWorkspaceView", () => {
 
   afterEach(() => {
     cleanup();
+    vi.useRealTimers();
     vi.unstubAllGlobals();
   });
 
@@ -261,6 +267,10 @@ describe("LibraryWorkspaceView", () => {
     expect(screen.getByTestId("library-list-view")).toBeInTheDocument();
     expect(screen.getByText("今天")).toBeInTheDocument();
     expect(screen.getByText("昨天")).toBeInTheDocument();
+    const today = within(screen.getByRole("region", { name: "今天 (2)" }));
+    const yesterday = within(screen.getByRole("region", { name: "昨天 (1)" }));
+    expect(today.getByText("Q4市场调研报告.pdf")).toBeInTheDocument();
+    expect(yesterday.getByText("architecture-diagram.png")).toBeInTheDocument();
     expect(screen.getByTestId("library-total-badge")).toHaveTextContent("5");
 
     // Category filter: 图片

@@ -17,7 +17,7 @@ Gateway 与 commercial-unit 分别用 5、4 台独立 runner，按文件路径 C
 
 与 v3 CI(`fix/v3-test-gate` 分支的 `.github/workflows/ci.yml`)同源:依赖安装
 (`actions/setup-node@v4` node 20 + `cache: npm` + `npm ci`)与 PG/Redis service
-containers 配置照抄 v3,端口/凭证/健康检查完全一致。
+containers 使用同一套测试端口与凭证，探活及临时存储策略见下文。
 
 ## Job 一览与本地等价命令
 
@@ -246,13 +246,23 @@ attempt 1 为 failed/infra-error 且末 attempt passed → 记 candidate JSONL�
 
 ### 本地 PG/Redis fixture
 
-与 `v5-ci.yml` 一致的一次性 fixture（Docker）：只在回环地址发布，避免与 runner 其他网卡上同号的临时端口冲突。若回环端点本身被占用，初始化必须失败，不复用未知实例，也不放宽测试库身份校验。
+与 `v5-ci.yml` 测试端点一致的一次性 fixture（Docker）：只在回环地址发布，避免与 runner 其他网卡上同号的临时端口冲突。若回环端点本身被占用，初始化必须失败，不复用未知实例，也不放宽测试库身份校验。
 
 ```bash
 docker run -d --name oc-test-pg -e POSTGRES_USER=test -e POSTGRES_PASSWORD=test \
   -e POSTGRES_DB=openclaude_test -p 127.0.0.1:55432:5432 postgres:16
 docker run -d --name oc-test-redis -p 127.0.0.1:56379:6379 redis:7
 ```
+
+浏览器和集成任务的 PG/Redis 每 2 秒探活一次，最多 60 次，单次超时 5 秒。
+PG 探测容器内 127.0.0.1，避免将初始化阶段只监听 Unix socket 的临时进程误判为就绪。
+原有服务等待步骤及任务总超时保留。
+
+只有 `commercial-integ` 的一次性 PostgreSQL 16 在上例 `postgres:16` 前另加
+`--tmpfs /var/lib/postgresql/data:rw,size=2g`。每片独立，从空库重放迁移，不复用上次状态。
+测试前从服务器读取实际数据目录，核对文件系统和 `fsync`、`synchronous_commit`、
+`full_page_writes` 均符合预期，否则失败。容器停止即丢弃数据；这不是掉电恢复证明。
+不得用于需要跨容器重启保留数据的测试或线上数据库。其他任务保持原存储。
 
 unit 套件只用到 PG(`TEST_REDIS_URL` 仅 integ 测试使用);测试代码内置默认
 `postgres://test:test@127.0.0.1:55432/openclaude_test`,端口对上即可零配置。
@@ -334,8 +344,7 @@ PR 门第一梯队绿 = **能注册、能收到验证信、能登录、refresh �
    多轮间出现/消失,已收进基线。web-react 的
    `MessageRenderer … 懒加载 chunk` 用例在机器高负载下会 5s 超时(单独跑
    全绿,未入任何基线);web-react job 若偶发红,先重跑再怀疑回归。
-4. **service containers**:PG/Redis 配置照抄 v3 workflow,但 v3 的 ci.yml
-   在分支 `fix/v3-test-gate` 上、未见实际 Actions 运行记录,等效于首次验证。
+4. **service containers**:PG/Redis 的端点与服务配置以当前工作流及上方本地 fixture 一节为准。
 5. **workflow_dispatch 可见性**:GitHub UI 的手动触发入口要求 workflow 文件
    存在于仓库默认分支;在此之前只有 push/PR 到 feat/v5-aurora-rewrite 会触发
    (对该分支的 push/PR 事件按事件所在 ref 读取 workflow,不受默认分支限制)。

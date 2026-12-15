@@ -894,3 +894,56 @@ test("CI metadata: sparse inputs and real classifier, fetch diagnostics unless d
   run([self], true);
   run([job], true);
 });
+
+test("CI fixtures probe the final TCP server promptly without shortening the readiness budget", () => {
+  const { jobs } = parseYaml(readFileSync(V5_CI_YML, "utf8"));
+  for (const name of ["commercial-integ", "web-react-browser"]) {
+    const { postgres, redis } = jobs[name].services;
+    assert.equal(postgres.image, "postgres:16");
+    assert.equal(redis.image, "redis:7");
+    assert.match(postgres.options, /--health-cmd "pg_isready -h 127\.0\.0\.1 -U test -d openclaude_test"/);
+    assert.match(redis.options, /--health-cmd "redis-cli ping"/);
+    for (const service of [postgres, redis]) {
+      assert.match(service.options, /--health-interval 2s --health-timeout 5s --health-retries 60\b/);
+    }
+  }
+});
+
+test("CI fixtures: only disposable integration PG uses bounded tmpfs; storage drift fails before tests", (t) => {
+  const { jobs } = parseYaml(readFileSync(V5_CI_YML, "utf8"));
+  const integ = jobs["commercial-integ"];
+  assert.match(integ.services.postgres.options, /--tmpfs \/var\/lib\/postgresql\/data:rw,size=2g\b/);
+  for (const name of ["web-react-browser", "commercial-unit", "v5-ops-parts"]) {
+    assert.doesNotMatch(jobs[name].services.postgres.options, /--tmpfs/);
+  }
+
+  const indexOf = (name: string) => integ.steps.findIndex((s: { name: string }) => s.name.startsWith(name));
+  const proof = indexOf("Verify disposable PG storage");
+  assert.ok(proof >= 0 && proof < indexOf("Run integ shard"));
+  const step = integ.steps[proof];
+  for (const key of ["if", "continue-on-error"]) assert.ok(!(key in step));
+  const dir = mkdtempSync(join(tmpdir(), "ci-pg-probe-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  // Exercise the workflow's real decision with faults at the Docker boundary.
+  writeRel(dir, "docker", [
+    "#!/bin/bash",
+    '[[ "$1 $2" == "exec job-pg" ]] || exit 9',
+    'case "$3 ${!#}" in',
+    '  "psql SHOW data_directory") echo /var/lib/postgresql/data ;;',
+    '  "stat /var/lib/postgresql/data") echo "$FS" ;;',
+    '  "psql SHOW fsync"|"psql SHOW synchronous_commit"|"psql SHOW full_page_writes")',
+    '    if [[ "${!#}" == "SHOW $DISABLED" ]]; then echo off; else echo on; fi ;;',
+    '  *) exit 9 ;;',
+    'esac',
+  ].join("\n"));
+  chmodSync(join(dir, "docker"), 0o755);
+  const probe = (fs: string, disabled = "") => spawnSync("bash", ["-c",
+    step.run.replace("${{ job.services.postgres.id }}", "job-pg")], {
+    env: { PATH: dir + ":" + process.env.PATH, FS: fs, DISABLED: disabled },
+  }).status;
+  assert.equal(probe("tmpfs"), 0);
+  assert.notEqual(probe("ext2/ext3"), 0);
+  for (const setting of ["fsync", "synchronous_commit", "full_page_writes"]) {
+    assert.notEqual(probe("tmpfs", setting), 0, setting);
+  }
+});
