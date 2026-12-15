@@ -16,6 +16,7 @@ import { persistCompletedTurnResult } from './turnCompletedPersist.js'
 import {
   SafeCcbContextRebuildRetryError,
   TRANSIENT_RETRY_ERROR_CODES,
+  masterOwnsM4Recovery,
   Upstream429RetryError,
   freezeSegmentsWithCallUsage,
   freezeStructuredBlocksWithCallUsage,
@@ -302,7 +303,7 @@ async function tryRetryableAttemptRejection(args: {
     (await deps.hasCompactableSessionHistory(session))
   const allowStandardRetry =
     params.retryTransientErrors &&
-    (TRANSIENT_RETRY_ERROR_CODES.has(transientErrorClass) || contextOverflowSafe)
+    (contextOverflowSafe || (TRANSIENT_RETRY_ERROR_CODES.has(transientErrorClass) && !masterOwnsM4Recovery(session)))
   if (!allowUniversalOverflowRetry && !allowStandardRetry) return false
   appendAttemptOutputToRetryBuffers(state, params, result)
   session.totalCostUSD = params.prevCostUSD

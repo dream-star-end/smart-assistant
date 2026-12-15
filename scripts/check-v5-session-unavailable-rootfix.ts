@@ -501,19 +501,10 @@ console.log('[grok-pool-cooldown] PASS — INC-20260908-GROK-POOL-NO-COOLDOWN so
 // SET LOCAL back into liveFrameClassification.ts — timeout lives in the helper.
 
 const candidateRoot = resolve(fileURLToPath(new URL('..', import.meta.url)))
-const classifySrc = readFileSync(
-  join(candidateRoot, 'packages/commercial/src/db/liveFrameClassification.ts'),
-  'utf8',
-)
-const helperSrc = readFileSync(
-  join(candidateRoot, 'packages/commercial/src/db/boundedReadOnly.ts'),
-  'utf8',
-)
+const classifySrc = readFileSync(join(candidateRoot, 'packages/commercial/src/db/liveFrameClassification.ts'), 'utf8')
+const helperSrc = readFileSync(join(candidateRoot, 'packages/commercial/src/db/boundedReadOnly.ts'), 'utf8')
 const healthSrc = readFileSync(join(candidateRoot, 'packages/commercial/src/admin/businessHealth.ts'), 'utf8')
-const retentionSrc = readFileSync(
-  join(candidateRoot, 'packages/commercial/src/admin/auditRetention.ts'),
-  'utf8',
-)
+const retentionSrc = readFileSync(join(candidateRoot, 'packages/commercial/src/admin/auditRetention.ts'), 'utf8')
 if (!classifySrc.includes('withBoundedReadOnly')) {
   throw new Error('[live-frame-classify] classification must call withBoundedReadOnly')
 }
@@ -571,6 +562,7 @@ const C_FULL_LEAVES = [
   'model_pricing_0903_cw_backup is a permanent ledger and never a TTL table',
   'live coverage reports unregistered names; timeout/error is unknown not empty-green',
   'business health snapshot has no ok field and preserves unknown',
+  'M4 stops only failed automatic continuations with no answer or tool progress',
   'classifies every frontend-visible retryable code into automatic recovery or an explicit unsafe transport/admission exclusion',
   'includes transient execution failures but excludes user/action and admission failures',
   'normalizes every deployed unexpected runner label to one recovery policy',
@@ -879,17 +871,11 @@ await runTapProof({
   namePattern: 'session_deleted (persist|admit) is SESSION_DELETED',
 })
 
-console.log(
-  '[cursor-audit-settle-gap] PASS — INC-20260908-CURSOR-AUDIT-SETTLE-GAP executed settle-before-close unique-23505 and COMMIT-before-close',
-)
+console.log('[cursor-audit-settle-gap] PASS — INC-20260908-CURSOR-AUDIT-SETTLE-GAP executed settle-before-close unique-23505 and COMMIT-before-close')
 // Retired in OCV5-1082 (ChatGPT proxy completely removed); keep incident anchor in comment:
 // INC-20260908-CHATGPT-CONNECT-CAP executed pending+active reservation transport proof
-console.log(
-  '[session-deleted-wire] PASS — INC-20260908-SESSION-DELETED-WIRE executed admit+persist SESSION_DELETED transport proof',
-)
-console.log(
-  '[live-frame-classify] PASS — INC-20260908-LIVE-FRAME-CLASSIFY executed bounded helper classify/unknown/connect/query proof',
-)
+console.log('[session-deleted-wire] PASS — INC-20260908-SESSION-DELETED-WIRE executed admit+persist SESSION_DELETED transport proof')
+console.log('[live-frame-classify] PASS — INC-20260908-LIVE-FRAME-CLASSIFY executed bounded helper classify/unknown/connect/query proof')
 
 // INC-20260908-LATE-DELEGATE-OWNER: source regression guard, not end-to-end proof.
 // Isolated unit suites cover seal/sink-pending/T2 isolation, validator,
