@@ -11472,6 +11472,9 @@
       "severity": "P1",
       "symptom": "媒体工坊在共享 Flow 提交前未能核对设置，唯一服务账号误转待复核并停用订阅配乐。画布暂停后仍显示排队。预检只在空白项目内有限重读，不重放生成，区分登录、授权与预检失败，暂停保留分镜及用户草稿。",
       "rootFixCommit": "44bbcd04",
+      "coverageCommits": [
+        "7c419e3a"
+      ],
       "regressions": [
         {
           "layer": "unit",
@@ -11497,6 +11500,16 @@
           "layer": "browser",
           "path": "packages/web-react/browser-tests/studio-step-follow.node-test.mjs",
           "assertion": "studio director: recovery is truthful, mobile preserves draft and original music link"
+        },
+        {
+          "layer": "unit",
+          "path": "packages/commercial/src/__tests__/studioPlan.test.ts",
+          "assertion": "keeps the script when an optional emotion hint becomes stage directions"
+        },
+        {
+          "layer": "unit",
+          "path": "packages/commercial/src/media-studio/__tests__/creative.test.ts",
+          "assertion": "director: selected timing is factual, shot-scoped and independent of operation permissions"
         }
       ]
     }
