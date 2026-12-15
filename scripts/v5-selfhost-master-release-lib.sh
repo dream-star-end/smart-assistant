@@ -909,6 +909,7 @@ write_master_version_json() { # <staging> <short-sha>
 #
 # 输入口径(任何一项变 → key 变 → 照常构建):
 #   packages/web-react 整棵 tree(源码、配置、自身 lock、public、vite.config)
+#   packages/client-core 整棵 tree(Vite 别名直接解析到其 src，含浏览器聊天传输)
 #   packages/protocol 整棵 tree(@openclaude/protocol 依赖)
 #   packages/mcp-memory/src(web-react 唯一越包相对 import:mcp-memory/src/toolNames)
 #   根 package-lock.json / package.json(依赖版本)
@@ -922,6 +923,7 @@ WEB_DIST_REUSE_RECORD=".web-dist-reuse.json"
 WEB_DIST_REUSE_SCHEMA="web-dist-reuse-v1"
 WEB_DIST_KEY_PATHS=(
   packages/web-react
+  packages/client-core
   packages/protocol
   packages/mcp-memory/src
   package-lock.json
