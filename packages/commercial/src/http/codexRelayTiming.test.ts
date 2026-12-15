@@ -35,6 +35,33 @@ test('native terminal needs an exact created/id/type/status match, never a close
   assert.deepEqual(passive.map(r => r.stage), ['first_body'])
 })
 
+test('absent MIME needs a complete unambiguous SSE lifecycle; truncation cannot prove a stop', async () => {
+  const data = (type: string, status: string, id = 'resp_PRIVATE') => 'data: ' +
+    JSON.stringify({ type: 'response.' + type, response: { id, status } }) + '\r\n\r\n'
+  const start = data('created', 'in_progress')
+  const end = data('cancelled', 'cancelled')
+  for (const [body, status] of [
+    [start + end, 'cancelled'],
+    [': heartbeat\r\n\r\nevent: response.created\r\n' + start + data('completed', 'completed'), 'completed'],
+    [end, 'unknown'], [start + end.trimEnd(), 'unknown'], [start + start + end, 'unknown'],
+    [start + 'event: response.completed\r\n' + end, 'unknown'],
+    [start + 'data: {\n\n' + end, 'unknown'], [start + 'data: [DONE]\n\n' + end, 'unknown'],
+    [start + 'data: ' + 'x'.repeat(320) + '\n\n' + end, 'unknown'],
+    [start + data('failed', 'completed'), 'unknown'], [start + data('failed', 'failed', 'resp_other'), 'unknown'],
+    [data('created', 'failed') + end, 'unknown'], ['plain text\n\n' + start + end, 'unknown'],
+  ] as const) {
+    const wire = Buffer.from(body)
+    const rows: TimingFields[] = []
+    assert.deepEqual(await through([...wire].map(b => Buffer.from([b])),
+      codexResponseTiming(e => rows.push(e), () => 1, 0, 256, 'framed')), wire)
+    const proof = rows.filter(r => r.nativeResponseStatus)
+    assert.deepEqual(proof.map(p => p.nativeResponseStatus), [status])
+    assert.equal(proof[0].nativeStreamSource, 'framed')
+    assert.equal(!!proof[0].nativeResponseKey, status !== 'unknown')
+    assert.ok(!JSON.stringify(rows).includes('PRIVATE'))
+  }
+})
+
 test('request context observation preserves bytes and logs only fixed numeric summaries', async () => {
   const source = Buffer.from(JSON.stringify({ instructions: 'PRIVATE_SYSTEM', service_tier: 'ultrafast', tools: [{ name: 'PRIVATE_TOOL' }],
     input: [{ role: 'developer', content: 'PRIVATE_SKILL' }, { role: 'user', content: 'PRIVATE_USER' }] }))

@@ -6,7 +6,7 @@ import type {
   ServiceTier,
 } from '@openclaude/protocol/browser'
 import { MessageSquareMore, UserRound, Zap } from 'lucide-react'
-import { useState } from 'react'
+import { useContext, useState } from 'react'
 import {
   ADVISOR_ENABLED_HINT,
   ADVISOR_PARENT_BLOCK_REASON,
@@ -31,6 +31,7 @@ import {
   modelCostLabel,
 } from '../lib/cursorModelPicker'
 import { EFFORT_OPTIONS } from '../lib/effortOptions'
+import { UltraPickerContext } from '../lib/codexUltraTurn'
 import {
   parseModelDisplayMeta,
   type ModelDisplayTag,
@@ -271,6 +272,9 @@ export function ModelSelectorExtras({
   const [effortPreview, setEffortPreview] = useState<string | null>(null)
 
   const compact = layout === 'dock'
+  const ultraPicker = useContext(UltraPickerContext)
+  const once = ultraPicker && selectedId === ultraPicker.model && parentEngine === 'codex' &&
+    (collabMode === 'team' || collabMode === 'swarm') && !effectiveServiceTier ? ultraPicker : undefined
   const cursorStdMember = selectedCursor
     ? cursorMembers.find((m) => {
         const def = cursorPickerDef(m)
@@ -615,12 +619,12 @@ export function ModelSelectorExtras({
               title="思考档位"
               summary={
                 effortPreview ??
-                (effortActive == null
+                (once?.active ? 'Ultra · 仅本次' : effortActive == null
                   ? '跟随模型默认'
                   : (EFFORT_OPTIONS.find((o) => o.value === effortActive)?.label ?? effortActive))
               }
               summaryAccent={
-                effortPreview ? effortPreview !== '跟随模型默认' : effortActive != null
+                effortPreview ? effortPreview !== '跟随模型默认' : !!once?.active || effortActive != null
               }
               compact={compact}
             />
@@ -636,10 +640,24 @@ export function ModelSelectorExtras({
               value={effortActive ?? 'follow'}
               onPreviewChange={(opt) => setEffortPreview(opt?.summaryLabel ?? null)}
               onChange={(next) => {
+                if (once?.active) once.select(false)
                 onSelectEffort(next === 'follow' ? null : next)
               }}
               testId="model-picker-effort-slider"
             />
+            {once && (
+              <div className="mt-2 space-y-1 px-1">
+                <Checkbox
+                  label="Ultra · 仅本次发送"
+                  checked={once.active}
+                  onChange={(e) => once.select(e.target.checked)}
+                  className="items-center text-body"
+                />
+                <p className="text-caption leading-relaxed text-muted">
+                  最高推理，可主动拆分独立任务，可能使用更多额度。
+                </p>
+              </div>
+            )}
           </div>
         )}
 

@@ -6,13 +6,27 @@ import { randomUUID } from 'node:crypto'
 import { once } from 'node:events'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { createServer } from 'node:http'
+import { createInterface } from 'node:readline'
 import Database from 'better-sqlite3'
 
 assert.equal(process.env.OPENCLAUDE_HOME, '/tmp/probe')
 assert.equal(process.env.HOME, '/tmp')
 const { nativeRuns } = await import('../../dist/nativeRuns.js')
 const { CodexAppServerRunner } = await import('../../dist/engine/codexAppServerRunner.js')
-const { submitIsolatedCodexTurn } = await import('../../dist/engine/codexManagedTurn.js')
+const { submitIsolatedCodexTurn, selectIsolatedUltra } = await import('../../dist/engine/codexManagedTurn.js')
+const ultra = process.argv.includes('--ultra')
+// The optional browser bridge has no network or prompt input. Exchange only
+// a display handle and the exact once decision over the launcher's own pipe.
+const bridge = process.argv.includes('--browser') ? createInterface({ input: process.stdin }) : undefined
+const decisions = bridge?.[Symbol.asyncIterator]()
+const onceFor = choice => ({ kind: 'once', id: choice.offer.id })
+async function decide(choice) {
+  if (!decisions) return onceFor(choice)
+  console.log('ULTRA_OFFER', JSON.stringify(choice.offer))
+  const line = await decisions.next()
+  assert.ok(!line.done && line.value.length < 128)
+  return JSON.parse(line.value)
+}
 const { CcbMessageParser } = await import('../../dist/ccbMessageParser.js')
 const { _checkDelegateResourceGate } = await import('../../dist/delegateGuard.js')
 const { delegateConcurrencyCap } = await import('../../dist/delegateCapacity.js')
@@ -34,12 +48,15 @@ function send(res, output, n) {
 const finish = (res, text, n) => send(res, [{ type: 'message', role: 'assistant', id: 'msg_' + text,
   content: [{ type: 'output_text', text }] }], n)
 
-async function run(model, scenario) {
+export async function run(model, scenario, selected = ultra, chain) {
   const cwd = await mkdtemp('/tmp/oc-real-')
   process.env.CODEX_HOME = cwd
+  assert.deepEqual(Object.keys(process.env).sort(),
+    ['CODEX_HOME', 'HOME', 'OC_SELFHOST_ENGINE_LOCAL_TURNS', 'OPENCLAUDE_HOME', 'PATH'])
   const parent = 'agent:main:webchat:dm:' + randomUUID()
   const turnKey = randomUUID(), message = randomUUID(), owner = 'offline'
-  const runner = new CodexAppServerRunner({ sessionKey: parent, agentId: 'main', cwd, model, effortLevel: 'max' })
+  const runner = new CodexAppServerRunner({ sessionKey: parent, agentId: 'main', cwd, model, effortLevel: 'max',
+    ...(chain ? { traceId: chain.trace } : {}) })
   const session = { sessionKey: parent, agentId: 'main', userId: owner, _currentTurnKey: turnKey,
     _runningClientMessageId: message, _collabModeTurn: 'team', runner: { engineId: 'codex', model } }
   const ctx = { session, turnKey, attemptOrdinal: 0, clientMessageId: message }
@@ -91,9 +108,19 @@ async function run(model, scenario) {
     assert.ok(thread)
     if (!root) {
       assert.equal(thread, runner.threadId)
-      assert.equal(body.reasoning.effort, 'max')
+      assert.equal(body.reasoning.effort, selected ? 'xhigh' : 'max')
+      assert.ok(body.service_tier === undefined || body.service_tier === 'default')
+      const input = JSON.stringify([body.input, body.instructions])
+      const mode = input.split('<multi_agent_mode>').at(-1).split('</multi_agent_mode>')[0]
+      assert.equal(/should do so using collaboration tools/i.test(mode), selected)
+      assert.equal(input.includes('At most two direct tasks'), selected)
       assert.notEqual(scenario, 'missing')
       root = thread
+      if (scenario === 'simple') {
+        parentDone = true
+        finish(res, 'simple', 101)
+        return
+      }
       if (scenario === 'revoked') authorized = false
       if (scenario === 'stale') session._currentTurnKey = 'superseded'
       send(res, ['first', 'second', 'overflow'].map(name => ({
@@ -107,7 +134,7 @@ async function run(model, scenario) {
         x.type.endsWith('_output') && JSON.stringify(x.output).includes('managed-access-denied')).length, 3 - expected)
       followup = res
     } else {
-      assert.equal(req.headers['x-codex-parent-thread-id'], root)
+      assert.equal(req.headers['x-codex-parent-thread-id'], chain ? undefined : root)
       assert.ok(!children.has(thread) && children.size < expected, 'retry or unreserved child')
       assert.ok(nativeRuns.capacity(parent).spent > children.size, 'child HTTP before durable hold')
       children.set(thread, res)
@@ -120,6 +147,7 @@ async function run(model, scenario) {
           assert.ok(!sibling.destroyed)
           finish(sibling, 'sibling', 307)
         })
+        await chain?.headers(first)
         assert.ok(runner.nativeDelegation.children.interrupt(id, p => runner.sendRequest('turn/interrupt', p)))
       }
     }
@@ -127,13 +155,37 @@ async function run(model, scenario) {
   })
   server.listen(0, '127.0.0.1')
   await once(server, 'listening')
-  runner.setCodexRoute({ modelProvider: 'probe', baseUrl: 'http://127.0.0.1:' + server.address().port + '/v1' })
+  const local = 'http://127.0.0.1:' + server.address().port + '/v1'
+  runner.setCodexRoute({ modelProvider: 'probe', baseUrl: chain ? chain.open(local) : local })
   const deadline = setTimeout(() => { throw new Error('timeout ' + scenario + ': ' + JSON.stringify({
     root: !!root, children: children.size, followup: !!followup, parentDone, capacity: nativeRuns.capacity(parent),
   })) }, 30000)
   try {
-    const submit = () => submitIsolatedCodexTurn(host, runner, permit, 'offline test')
-    if (scenario === 'unauthorized') await assert.rejects(submit(), /DENIED/)
+    const submit = async () => {
+      if (!selected) return submitIsolatedCodexTurn(host, runner, permit, 'offline test')
+      const choice = await selectIsolatedUltra(host, runner, permit)
+      const decision = await decide(choice)
+      await choice.submit(decision, scenario === 'simple' ? 'Reply OK.' : 'Compare two independent datasets.')
+      await assert.rejects(choice.submit(decision, 'repeat'), /DENIED/)
+    }
+    if (scenario === 'changed') {
+      const choice = await selectIsolatedUltra(host, runner, permit)
+      session._currentTurnKey = 'superseded'
+      await assert.rejects(choice.submit(onceFor(choice), 'stale'), /DENIED/)
+      session._currentTurnKey = turnKey
+      await assert.rejects(choice.submit(onceFor(choice), 'repeat'), /DENIED/)
+      const tier = await selectIsolatedUltra(host, runner, permit)
+      runner.setServiceTier('fast', model)
+      await assert.rejects(tier.submit(onceFor(tier), 'changed tier'), /DENIED/)
+      runner.setServiceTier(null, model)
+      const revoked = await selectIsolatedUltra(host, runner, permit)
+      authorized = false
+      await assert.rejects(revoked.submit(onceFor(revoked), 'revoked'), /DENIED/)
+      assert.ok(!root && !runner.proc)
+    } else if (scenario === 'unauthorized' || (selected && scenario === 'missing')) {
+      await assert.rejects(submit(), /DENIED/)
+      assert.ok(!root && !runner.proc)
+    }
     else {
       await submit()
       assert.ok(result, 'runner must emit a terminal result')
@@ -146,9 +198,12 @@ async function run(model, scenario) {
       // A different process cannot reuse even a previously childless grant.
       const other = new CodexAppServerRunner({ sessionKey: parent, agentId: 'main', cwd, model, effortLevel: 'max' })
       await assert.rejects(submitIsolatedCodexTurn(host, other, permit, 'replay'), /DENIED/)
+      await assert.rejects(submitIsolatedCodexTurn(host, other, { ...permit,
+        signal: new AbortController().signal }, 'fresh-signal replay'), /DENIED/)
       assert.ok(!other.proc)
     }
     assert.ok(!runner.proc)
+    assert.equal(runner.effortLevel, 'max')
     assert.equal(children.size, expected)
     assert.equal(nativeRuns.capacity(parent).spent, expected)
     if (expected) {
@@ -179,7 +234,8 @@ async function run(model, scenario) {
           coverage: 'unknown', total: null })
       } finally { db.close(); index.close() }
     }
-    console.log('MANAGED_RUNNER_OK', model, scenario, children.size)
+    if (chain) await chain.check(model, scenario)
+    console.log('MANAGED_RUNNER_OK', model, scenario, children.size, selected ? 'ultra' : 'max')
   } finally {
     clearTimeout(deadline)
     nativeRuns.finish(parent, turnKey)
@@ -188,7 +244,16 @@ async function run(model, scenario) {
     await rm(cwd, { recursive: true, force: true })
   }
 }
-for (const model of ['gpt-6.3-astra', 'gpt-6.2-sol']) {
+if (bridge) {
+  try {
+    for (const model of ['gpt-6.3-astra', 'gpt-6.2-sol']) await run(model, 'pair', true)
+  } finally { bridge.close() }
+} else if (!process.argv.includes('--chain')) for (const model of ['gpt-6.3-astra', 'gpt-6.2-sol']) {
+  if (ultra && !process.argv.includes('--missing')) {
+    for (const selected of [false, true, false]) await run(model, 'simple', selected)
+    console.log('ULTRA_SWITCH_OK', model)
+    await run(model, 'changed')
+  }
   for (const scenario of process.argv.includes('--missing') ? ['missing'] :
     ['pair', 'last', 'full', 'unauthorized', 'revoked', 'stale', 'stop']) await run(model, scenario)
 }
