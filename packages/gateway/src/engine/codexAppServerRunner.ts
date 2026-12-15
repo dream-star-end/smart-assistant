@@ -46,7 +46,7 @@ import {
 import { V3_CODEX_RELAY_PREFIX } from '../v3CodexRelay.js'
 import { CodexRelayPathDeniedTracker } from './codexRelayPathGuard.js'
 import { writeCodexDelegateContext } from './codexDelegateContext.js'
-import { type ClassifiedErrorCode, classifyRunError } from '../errorClassify.js'
+import { type ClassifiedErrorCode, classifyCodexTurnError, classifyRunError } from '../errorClassify.js'
 import { withCodexTurnTrace } from '../relayTrace.js'
 import type {
   AutomaticRetryState,
@@ -1631,11 +1631,9 @@ export class CodexAppServerRunner extends EventEmitter {
     emitResultImpl.call(this as unknown as CodexNotificationHost, opts)
   }
 
-  /** turn-retry 批 — error 文本结构化分类;'unknown' 归 undefined(不带 errorClass,
-   *  caller 走既有裸 error 展示,UX 不变)。 */
-  private classifyErrorClass(errStr: string | undefined): ClassifiedErrorCode | undefined {
-    const code = classifyRunError(errStr).code
-    return code === 'unknown' ? undefined : code
+  /** turn-retry 批 — error 文本 + codexErrorInfo 结构化分类;'unknown' 归 undefined。 */
+  private classifyErrorClass(errStr: string | undefined, codexErrorInfo?: unknown): ClassifiedErrorCode | undefined {
+    return classifyCodexTurnError(errStr, codexErrorInfo)
   }
 }
 

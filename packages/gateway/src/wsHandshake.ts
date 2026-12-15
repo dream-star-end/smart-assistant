@@ -7,6 +7,7 @@
  */
 import type { IncomingMessage } from 'node:http'
 import {
+  CODEX_CONTEXT_TIER_CAPABILITY,
   CODEX_SPEED_TIERS_CAPABILITY,
   type InboundControlStop,
   type InboundGoalSync,
@@ -323,6 +324,7 @@ export function initializeWsConnection(
       attestFrame.capabilities = [
         ...attestFrame.capabilities,
         CODEX_SPEED_TIERS_CAPABILITY,
+        CODEX_CONTEXT_TIER_CAPABILITY,
         ...durableTurnDispatchCapabilities(
           host._dispatchAuthority.enabled,
           host._durableTurnDispatchReady,

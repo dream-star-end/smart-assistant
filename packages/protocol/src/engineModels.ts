@@ -279,6 +279,43 @@ export function codexTransportModelId(modelId: string | undefined): string | und
   return row && 'cliModel' in row && typeof row.cliModel === 'string' && row.cliModel ? row.cliModel : modelId
 }
 
+/** Hello attestation capability confirming gateway resolves newer Codex context-tier aliases (e.g. 400K). */
+export const CODEX_CONTEXT_TIER_CAPABILITY = 'codex-context-tiers-v1'
+
+/** Legacy Codex `-1m` aliases already baked into older container runtimes before `codex-context-tiers-v1`. */
+const LEGACY_CODEX_LONG_CONTEXT_MODEL_IDS: ReadonlySet<string> = new Set([
+  'gpt-5.6-sol-1m',
+  'gpt-5.6-terra-1m',
+  'gpt-5.6-luna-1m',
+  'gpt-6-sol-1m',
+  'gpt-6-astra-1m',
+  'gpt-6.1-sol-1m',
+  'gpt-6-luna-1m',
+  'gpt-6.2-astra-1m',
+  'gpt-6.2-sol-1m',
+  'gpt-6.3-astra-1m',
+])
+
+/**
+ * Returns `true` when dispatching a local Codex model requires a container runtime
+ * advertising `CODEX_CONTEXT_TIER_CAPABILITY` (so `codexTransportModelId` maps the
+ * tier alias to its upstream base model instead of forwarding the literal alias).
+ */
+export function codexModelRequiresRuntimeContextTierCapability(
+  modelId: string | null | undefined,
+  upstreamModelId?: string | null,
+): boolean {
+  if (typeof modelId !== 'string') return false
+  const normalizedModelId = modelId.trim()
+  if (!normalizedModelId) return false
+  if (normalizedModelId === CODEX_ASTRA_400K_ID) return true
+  if (LEGACY_CODEX_LONG_CONTEXT_MODEL_IDS.has(normalizedModelId)) return false
+  const normalizedUpstream = typeof upstreamModelId === 'string' ? upstreamModelId.trim() : ''
+  if (normalizedUpstream && normalizedUpstream !== normalizedModelId) return true
+  const transport = codexTransportModelId(normalizedModelId)
+  return typeof transport === 'string' && transport !== '' && transport !== normalizedModelId
+}
+
 /** xAI 官方 Grok CLI 的编码产品型号。 */
 export const GROK_ENGINE_MODELS = [
   { id: 'grok-build', displayName: 'Grok 4.7', upstreamModel: 'grok-4.7' },
