@@ -1,11 +1,11 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdtempSync, mkdirSync, readFileSync, writeFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createRequire } from "node:module";
 import { execFileSync } from "node:child_process";
-import { test } from "node:test";
+import { after as afterAssets, test } from "node:test";
 import { createServer } from "node:http";
 import { buildHarnessPage, serveHarnessPage } from "./harness-page.mjs";
 import { resolveBrowserExecutable } from "../../../scripts/lib/resolve-browser.mjs";
@@ -16,6 +16,7 @@ const shots = process.env.OC_UX_EVIDENCE_DIR;
 
 test("OCV5-508 generated Markdown links download authenticated file bytes", { timeout: 180000 }, async () => {
   const dir = mkdtempSync(join(tmpdir(), "oc-artifact-link-"));
+  afterAssets(() => rmSync(dir, { recursive: true, force: true }));
   const plugins = red ? [{ name: "old-artifact-anchor", setup(build) {
     build.onLoad({ filter: /\/MarkdownImpl\.tsx$/ }, () => ({ contents: execFileSync("git", ["show", "98e728220:packages/web-react/src/components/MarkdownImpl.tsx"], { cwd: root, encoding: "utf8" }), loader: "tsx" }));
   } }] : [];

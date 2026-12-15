@@ -91,7 +91,7 @@ test("OCV5-265 motion review: current-turn prefix, desktop and 390", { timeout: 
     logLevel: "silent",
     plugins: [tailwindcss()],
     build: {
-      outDir: cssDir,
+      outDir: cssDir, copyPublicDir: false,
       emptyOutDir: true,
       cssCodeSplit: false,
       rollupOptions: {

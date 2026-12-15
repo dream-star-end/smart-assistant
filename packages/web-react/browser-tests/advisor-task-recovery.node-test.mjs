@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { clickSend, waitUntil } from "../../../scripts/lib/user-contract-browser.mjs";
-import { mkdtempSync, mkdirSync, writeFileSync } from "node:fs";
+import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createHash } from "node:crypto";
@@ -23,13 +23,14 @@ const BYTES = Buffer.from("G512_ATTACHMENT_CONTENT");
 const MEDIA = { kind: "file", url: FILE_URL, mimeType: "text/plain", filename: FILE };
 
 describe("OCV5-512 advisor task recovery", () => {
+  let dir;
   let preview;
   let browser;
   let scenario;
   let sequence = 0;
 
   before(async () => {
-    const dir = mkdtempSync(join(tmpdir(), "oc-advisor-recovery-"));
+    dir = mkdtempSync(join(tmpdir(), "oc-advisor-recovery-"));
     const swaps = { count: 0 };
     await buildHarnessPage({ harness: "goal-start-harness.tsx", assetDir: dir,
       plugins: red ? [exactSwap("disable-advisor-task-recovery", /\/lib\/collaborationSend\.ts$/,
@@ -75,6 +76,7 @@ describe("OCV5-512 advisor task recovery", () => {
       await new Promise((done) => preview.server.close(done));
     }
   });
+  after(() => { if (dir) rmSync(dir, { recursive: true, force: true }); });
 
   async function runMatrixForWidth(width) {
     for (const [variant, saveStatus, navigate = false] of [["catalog-unknown", 200], ["catalog-reread-503", 503], ["empty", 200], ["empty", 503], ["empty", 409], ["fresh-team", 200], ["fresh-advisor", 200], ["restore-original", 200], ["empty", 200, true], ["restore-original", 200, true]]) {

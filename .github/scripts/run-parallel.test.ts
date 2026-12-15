@@ -25,6 +25,8 @@ test('one red group fails the step even when the other is green, and the green o
   assert.equal(r.status, 1, r.stdout + r.stderr)
   assert.match(r.stdout, /::error::并行组 \[1\] 失败\(rc=7\)/)
   assert.match(r.stdout, /^\[2\] slow-green$/m)
+  assert.match(r.stdout, /group=1 seconds=\d+ rc=7/)
+  assert.match(r.stdout, /group=2 seconds=\d+ rc=0/)
 })
 
 test('&& chains inside a group keep short-circuit semantics and propagate failure', () => {

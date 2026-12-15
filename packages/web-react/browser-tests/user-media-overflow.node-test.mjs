@@ -1,9 +1,9 @@
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createRequire } from "node:module";
-import { test } from "node:test";
+import { after as afterAssets, test } from "node:test";
 import { buildHarnessPage, serveHarnessPage } from "./harness-page.mjs";
 import { resolveBrowserExecutable } from "../../../scripts/lib/resolve-browser.mjs";
 
@@ -12,6 +12,7 @@ const shotDir = process.env.OC_SHOT_DIR;
 
 test("long user file attachments stay within mobile viewport without overflowing left or causing horizontal scroll", { timeout: 120000 }, async () => {
   const dir = mkdtempSync(join(tmpdir(), "oc-user-media-overflow-"));
+  afterAssets(() => rmSync(dir, { recursive: true, force: true }));
   await buildHarnessPage({ harness: "user-media-overflow-harness.tsx", assetDir: dir });
   const server = await serveHarnessPage(dir);
   const browser = await chromium.launch({

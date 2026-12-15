@@ -57,7 +57,7 @@ test("OCV5-607 request-size cards keep partial answers and hide the fixed Englis
     assert.equal(transforms, Number(red) + Number(snapshotRed));
     const cssDir = join(assetDir, "css-build"); mkdirSync(cssDir);
     await viteBuild({ root: join(here, ".."), configFile: false, logLevel: "silent",
-      plugins: [tailwindcss()], build: { outDir: cssDir, emptyOutDir: true, cssCodeSplit: false,
+      plugins: [tailwindcss()], build: { outDir: cssDir, copyPublicDir: false, emptyOutDir: true, cssCodeSplit: false,
         rollupOptions: { input: join(here, "preview-styles.ts"),
           output: { assetFileNames: "styles[extname]" } } } });
     writeFileSync(join(assetDir, "styles.css"),

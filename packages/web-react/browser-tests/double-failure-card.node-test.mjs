@@ -60,7 +60,7 @@ test("INC-20261006-DOUBLE-FAILURE-CARD: real App shows one failure card and one 
   });
   assert.equal(transformCount, red ? 1 : 0);
   const cssDir = join(assetDir, "css-build"); mkdirSync(cssDir);
-  await viteBuild({ root: join(here, ".."), configFile: false, logLevel: "silent", plugins: [tailwindcss()], build: { outDir: cssDir, emptyOutDir: true, cssCodeSplit: false, rollupOptions: { input: join(here, "preview-styles.ts"), output: { assetFileNames: "styles[extname]" } } } });
+  await viteBuild({ root: join(here, ".."), configFile: false, logLevel: "silent", plugins: [tailwindcss()], build: { outDir: cssDir, copyPublicDir: false, emptyOutDir: true, cssCodeSplit: false, rollupOptions: { input: join(here, "preview-styles.ts"), output: { assetFileNames: "styles[extname]" } } } });
   writeFileSync(join(assetDir, "styles.css"), readFileSync(join(cssDir, readdirSync(cssDir).find((n) => n.endsWith(".css")))));
   const preview = await startPreviewServer(assetDir);
   preview.wss.removeAllListeners("connection");

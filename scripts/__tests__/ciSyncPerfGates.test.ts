@@ -86,6 +86,25 @@ test("2. v5-ci.yml ci-queue-sentinel waits for changes so first-wave suite requi
   }
 });
 
+test("changes uses the complete commit graph; integration jobs keep full installs and their budgets", () => {
+  const { jobs } = parseYaml(readFileSync(V5_CI_YML, "utf8"));
+  const steps = jobs.changes.steps;
+  const checkout = steps.find((s: { uses?: string }) => s.uses === "actions/checkout@v4");
+  assert.equal(checkout.with["fetch-depth"], 0);
+  assert.equal(checkout.with["sparse-checkout"], ".github/scripts");
+  assert.equal(steps.find((s: { id?: string }) => s.id === "filter").run, "bash .github/scripts/ci-commercial-paths-filter.sh");
+  const job = jobs["commercial-integ"];
+  const matrix = job.strategy.matrix.include;
+  assert.equal(matrix.length, 7);
+  assert.deepEqual(matrix.map((r: { shard: string }) => r.shard).sort(),
+    ["pr-1", "pr-2", "pr-3", "pr-4", "pr-5", "pr-8", "pr-9"]);
+  assert.equal(job.strategy["fail-fast"], false);
+  const install = job.steps.find((s: { name: string }) => s.name === "Install dependencies").run;
+  assert.match(install, /pr-2\|pr-9\)[\s\S]*'npm ci --prefer-offline'/);
+  assert.match(install, /\*\) npm ci ;;/);
+  assert.doesNotMatch(install, /--omit|--ignore-scripts|--workspace(?:s)?\b/);
+});
+
 test("protocol and client-core install only their locked workspaces, never trim the test commands", () => {
   const { jobs } = parseYaml(readFileSync(V5_CI_YML, "utf8"));
   const manifest = JSON.parse(readFileSync(join(ROOT, "package.json"), "utf8"));
@@ -719,17 +738,17 @@ test("5. check-v5-e2e-selectors.ts validates v5-e2e-journey-canary.mjs testids a
   assert.match(badRes.stderr, /scripts\/v5-e2e-journey-canary\.mjs/);
 });
 
-test("v5-ops: exact ordered argv, independent failures and two required receipts", (t) => {
+test("v5-ops: exact ordered argv, independent failures and three required receipts", (t) => {
   const { jobs } = parseYaml(readFileSync(V5_CI_YML, "utf8"));
   const parts = jobs["v5-ops-parts"];
-  assert.deepEqual(parts.strategy, { "fail-fast": false, matrix: { include: [{ part: 1 }, { part: 2 }] } });
-  assert.equal(parts.name, "v5-ops (${{ matrix.part }}/2)");
+  assert.deepEqual(parts.strategy, { "fail-fast": false, matrix: { include: [{ part: 1 }, { part: 2 }, { part: 3 }] } });
+  assert.equal(parts.name, "v5-ops (${{ matrix.part }}/3)");
   assert.equal(parts.services.postgres.image, "postgres:16");
   assert.match(parts.env.TEST_DATABASE_URL, /55432\/openclaude_test$/);
   const ops = parts.steps.find((s: { id?: string }) => s.id === "ops");
   assert.equal(ops.env.PART, "${{ matrix.part }}");
-  assert.match(ops.run, /set -euo pipefail[\s\S]*sudo env[\s\S]*"TEST_DATABASE_URL=\$TEST_DATABASE_URL"[\s\S]*"V5_OPS_SHARD=\$PART\/2"[\s\\]+npm run test:v5:ops\n\s*printf 'part%s=ok\\n' "\$PART" >> "\$GITHUB_OUTPUT"/);
-  assert.deepEqual(parts.outputs, { part1: "${{ steps.ops.outputs.part1 }}", part2: "${{ steps.ops.outputs.part2 }}" });
+  assert.match(ops.run, /set -euo pipefail[\s\S]*sudo env[\s\S]*"TEST_DATABASE_URL=\$TEST_DATABASE_URL"[\s\S]*"V5_OPS_SHARD=\$PART\/3"[\s\\]+npm run test:v5:ops\n\s*printf 'part%s=%s:%s\\n' "\$PART" "\$PART" "\$GITHUB_SHA" >> "\$GITHUB_OUTPUT"/);
+  assert.deepEqual(parts.outputs, { part1: "${{ steps.ops.outputs.part1 }}", part2: "${{ steps.ops.outputs.part2 }}", part3: "${{ steps.ops.outputs.part3 }}" });
   const gate = jobs["v5-ops"];
   assert.deepEqual(gate.needs, ["same-tree", "v5-ops-parts"]);
   for (const key of ["v5-ops", "v5-ops-parts"]) assert.ok(jobs["ci-classify"].needs.includes(key));
@@ -738,13 +757,24 @@ test("v5-ops: exact ordered argv, independent failures and two required receipts
     RESULT: "${{ needs.v5-ops-parts.result }}",
     FIRST: "${{ needs.v5-ops-parts.outputs.part1 }}",
     SECOND: "${{ needs.v5-ops-parts.outputs.part2 }}",
+    THIRD: "${{ needs.v5-ops-parts.outputs.part3 }}",
   });
-  for (const RESULT of ["success", "failure", "cancelled", "skipped", ""]) {
-    for (const FIRST of ["", "ok"]) for (const SECOND of ["", "ok"]) {
-      const r = spawnSync("bash", ["-ec", check.run], { env: { RESULT, FIRST, SECOND } });
-      assert.equal(r.status, RESULT === "success" && FIRST && SECOND ? 0 : 1);
+  const sha = "a".repeat(40);
+  const green = { RESULT: "success", GITHUB_SHA: sha, FIRST: "1:" + sha, SECOND: "2:" + sha, THIRD: "3:" + sha };
+  const accepted = (env: Record<string, string>) =>
+    spawnSync("bash", ["-ec", check.run], { env: { ...green, ...env } }).status === 0;
+  assert.ok(accepted({}));
+  for (const RESULT of ["failure", "cancelled", "skipped", ""]) assert.ok(!accepted({ RESULT }));
+  for (let mask = 0; mask < 7; mask++) {
+    assert.ok(!accepted({ FIRST: mask & 1 ? green.FIRST : "", SECOND: mask & 2 ? green.SECOND : "",
+      THIRD: mask & 4 ? green.THIRD : "" }));
+  }
+  for (const key of ["FIRST", "SECOND", "THIRD"] as const) {
+    for (const bad of ["ok", green[key].replaceAll("a", "b"), key === "FIRST" ? green.SECOND : green.FIRST]) {
+      assert.ok(!accepted({ [key]: bad }), key + " accepted " + bad);
     }
   }
+  assert.ok(!accepted({ GITHUB_SHA: "", FIRST: "1:", SECOND: "2:", THIRD: "3:" }));
 
   // Execute the real npm shell body, recording argv instead of recursing.
   const dir = mkdtempSync(join(tmpdir(), "ops-argv-"));
@@ -758,21 +788,21 @@ test("v5-ops: exact ordered argv, independent failures and two required receipts
   const run = (part?: string, poison = "__no_poison__") =>
     spawnSync("/bin/sh", ["-c", body], { encoding: "utf8", cwd: dir,
       env: { PATH: dir, POISON: poison, ...(part === undefined ? {} : { V5_OPS_SHARD: part }) } });
-  const full = run(), a = run("1/2"), b = run("2/2");
-  for (const result of [full, a, b]) {
+  const full = run(), a = run("1/3"), b = run("2/3"), c = run("3/3");
+  for (const result of [full, a, b, c]) {
     assert.equal(result.status, 0, result.stderr);
     assert.ok(result.stdout.length);
   }
-  assert.equal(a.stdout + b.stdout, full.stdout);
+  assert.equal(a.stdout + b.stdout + c.stdout, full.stdout);
   assert.match(a.stdout, /v5ReleaseSafety\.test\.ts/);
   assert.match(b.stdout, /ci-classify\.test\.mjs/);
-  assert.match(b.stdout, /v5ValidationScopeShell\.test\.mjs/);
-  for (const invalid of ["1", "1/3", "3/2", "x"]) {
+  assert.match(c.stdout, /v5ValidationScopeShell\.test\.mjs/);
+  for (const invalid of ["1", "1/2", "2/2", "3/2", "4/3", "x"]) {
     const r = run(invalid);
     assert.equal(r.status, 2);
     assert.equal(r.stdout, "");
   }
-  for (const [part, file] of [["1/2", "host-chat-pressure.test.sh"], ["2/2", "ci-classify.test.mjs"]] as const) {
+  for (const [part, file] of [["1/3", "host-chat-pressure.test.sh"], ["2/3", "ci-classify.test.mjs"], ["3/3", "v5ValidationReceipt.test.py"]] as const) {
     for (const spec of [part, undefined]) {
       const stopped = run(spec, file);
       assert.equal(stopped.status, 41);

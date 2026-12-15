@@ -34,7 +34,7 @@ test('Antigravity observation failure preserves partial output and offers no ret
       });
       const cssDir = join(assets, 'css-build'); mkdirSync(cssDir);
       await viteBuild({ root: join(here, '..'), configFile: false, logLevel: 'silent',
-        plugins: [tailwindcss()], build: { outDir: cssDir, emptyOutDir: true, cssCodeSplit: false,
+        plugins: [tailwindcss()], build: { outDir: cssDir, copyPublicDir: false, emptyOutDir: true, cssCodeSplit: false,
           rollupOptions: { input: join(here, 'preview-styles.ts'),
             output: { assetFileNames: 'styles[extname]' } } } });
       writeFileSync(join(assets, 'styles.css'),

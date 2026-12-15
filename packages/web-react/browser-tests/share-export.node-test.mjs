@@ -1,11 +1,11 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdtempSync, mkdirSync, readFileSync, writeFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createRequire } from "node:module";
 import { execFileSync } from "node:child_process";
-import { test } from "node:test";
+import { after as afterAssets, test } from "node:test";
 import { buildHarnessPage, serveHarnessPage } from "./harness-page.mjs";
 import { resolveBrowserExecutable } from "../../../scripts/lib/resolve-browser.mjs";
 const { chromium } = createRequire(import.meta.url)("playwright-core");
@@ -15,6 +15,7 @@ const shots = process.env.OC_UX_EVIDENCE_DIR;
 
 test("share preview cleanup aborts the native FileReader when the dialog closes", { timeout: 180000 }, async () => {
   const dir = mkdtempSync(join(tmpdir(), "oc-share-preview-cleanup-"));
+  afterAssets(() => rmSync(dir, { recursive: true, force: true }));
   const plugins = process.env.OC_SHARE_CLEANUP_RED === "1" ? [{ name: "share-preview-before-cleanup", setup(build) {
     build.onLoad({ filter: /\/ShareDialog\.tsx$/ }, () => ({ contents: execFileSync("git", ["show", "c0517e2b77c83a4c7f56b6e5e3197ea555687e1d:packages/web-react/src/components/ShareDialog.tsx"], { cwd: root, encoding: "utf8" }), loader: "tsx" }));
   } }] : [];
@@ -49,6 +50,7 @@ test("share preview cleanup aborts the native FileReader when the dialog closes"
 
 test("OCV5-507 sharing and Markdown downloads contain final answers and portable artifact references", { timeout: 180000 }, async () => {
   const dir = mkdtempSync(join(tmpdir(), "oc-share-export-"));
+  afterAssets(() => rmSync(dir, { recursive: true, force: true }));
   const plugins = red ? [{ name: "old-export-projection", setup(build) {
     build.onLoad({ filter: /\/(exportMarkdown|shareCard)\.ts$/ }, ({ path }) => ({ contents: execFileSync("git", ["show", `98e728220:packages/web-react/src/lib/chat/${path.split("/").pop()}`], { cwd: root, encoding: "utf8" }), loader: "ts" }));
   } }] : [];

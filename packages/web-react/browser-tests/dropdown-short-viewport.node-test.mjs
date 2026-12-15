@@ -76,7 +76,7 @@ async function bundle(assetDir) {
     logLevel: "silent",
     plugins: [tailwindcss()],
     build: {
-      outDir: cssDir,
+      outDir: cssDir, copyPublicDir: false,
       emptyOutDir: true,
       cssCodeSplit: false,
       rollupOptions: { input: entryJs, output: { assetFileNames: "styles[extname]" } },
