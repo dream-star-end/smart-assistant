@@ -1625,6 +1625,33 @@ umask 077
 mkdir -p "$SLOTS_DIR"
 chmod 0700 "$SLOTS_DIR"
 
+# OCV5-1242: only the host classifier chooses a fixed family. This is
+# negative admission, never authority to enter test-mutex.sh or run a test.
+_TEST_FAMILY=""
+case "$_CMD_KIND" in
+  npm:run:test:web-react|npm:run-script:test:web-react) _TEST_FAMILY=web-react ;;
+  npm:run:test:gateway|npm:run-script:test:gateway) _TEST_FAMILY=gateway ;;
+  npm:run:test:commercial|npm:run-script:test:commercial|\
+  npm:run:test:commercial:unit|npm:run-script:test:commercial:unit|\
+  npm:run:test:commercial:integ|npm:run-script:test:commercial:integ|\
+  npm:run:test:commercial:prompt-queue|npm:run-script:test:commercial:prompt-queue) _TEST_FAMILY=commercial ;;
+esac
+_FAMILY_LAUNCH=""
+if [[ -n "$_TEST_FAMILY" ]]; then
+  # Test environments with private slots must not observe live host locks.
+  _TEST_DIR="${OC_TEST_MUTEX_LOCK_DIR:-/var/lock}"
+  if [[ "$SLOTS_DIR" != /run/oc-host-cmd/slots && -z "${OC_TEST_MUTEX_LOCK_DIR:-}" ]]; then
+    _TEST_DIR="$SLOTS_DIR"
+  fi
+  _TEST_LOCK="$_TEST_DIR/oc-test-$_TEST_FAMILY.lock"
+  # Bridge the startup gap for simple direct calls only. In a larger
+  # pipeline we cannot assume the entire shell belongs to a single family.
+  _DIRECT_TEST='^[[:space:]]*(cd[[:space:]]+[[:alnum:]_./-]+[[:space:]]*(&&|;)[[:space:]]*)?npm[[:space:]]+(run|run-script)[[:space:]]+test:[a-z:-]+([[:space:]]+[[:alnum:]_./:=-]+)*[[:space:]]*$'
+  if [[ "$_INNER_CMD" =~ $_DIRECT_TEST ]]; then
+    _FAMILY_LAUNCH="$SLOTS_DIR/family.$_TEST_FAMILY.launch"
+  fi
+fi
+
 _JOB_ID="g-${_GATE_PID}-${RANDOM}"
 _QUEUE_FILE="" _QUEUE_FD=""
 DEPLOY_LOCK_PATH="${OC_HOST_DEPLOY_LOCK_PATH:-/run/openclaude-v5-selfhost/deploy.lock}"
@@ -2071,10 +2098,43 @@ _refresh_budget() {
   fi
 }
 
+# Never create, truncate or inherit the real mutex. A stale unlocked
+# file, missing file or failed observation is not evidence of contention.
+# The original script still checks the train and acquires the real lock.
+_family_busy() {
+  local file rc
+  for file in "$_TEST_LOCK" "$_FAMILY_LAUNCH"; do
+    [[ -f "$file" && ! -L "$file" ]] || continue
+    rc=0
+    { flock -s -n -E 75 6 6<"$file"; } 2>/dev/null || rc=$?
+    if (( rc == 75 )); then return 0; fi
+  done
+  return 1
+}
+
+_reserve_family() {
+  _family_busy && return 1
+  [[ -n "$_FAMILY_LAUNCH" ]] || return 0
+  exec 5>>"$_FAMILY_LAUNCH" || return 1
+  flock -n 5
+}
+
+_defer_family() {
+  # FD 8 is held. Give up even an existing ticket so an unrelated
+  # successor can run. Return at the tail when the family is runnable.
+  _queue_leave
+  _queue_head=""
+  _wait_reason=test_family
+}
+
 # OCV5-1269: per-pool FIFO. FD 8 serializes ticket assignment and selection,
 # NOT waiting. A waiter owns only its ticket flock between attempts. A killed
 # waiter is collected by the next entrant, without PID/time/TTL guesses.
 _queue_turn() {
+  if [[ -n "$_TEST_FAMILY" ]] && _family_busy; then
+    _defer_family
+    return 1
+  fi
   local prefix="$SLOTS_DIR/$_POOL.wait." file suffix first="" seq=0 rc
   local LC_ALL=C
   for file in "$prefix"*; do
@@ -2373,6 +2433,13 @@ _try_slot() {
     exec 9>&-
     return 1
   fi
+  # Recheck after the budget and release probes. FD 7 serializes the two
+  # pools, and only a selected launcher can retain FD 5 (parent gate only).
+  if [[ -n "$_TEST_FAMILY" ]] && ! _reserve_family; then
+    exec 5>&- 9>&-
+    _defer_family
+    return 1
+  fi
   [[ ! -e "$meta" ]] || rm -f "$meta"
   _FD9_OPEN=1
   _ACQUIRED_SLOT=$candidate
@@ -2425,7 +2492,7 @@ _next_wait_interval() {
 }
 
 _budget=0 _mem_full=0 _io_full=0 _swap_hot=0 _reported_reservation=0
-_joint_limit=0 _joint_next=0 _reported_joint=0 _reported_peer=0
+_joint_limit=0 _joint_next=0 _reported_joint=0 _reported_peer=0 _reported_family=0
 _first_attempt=1
 while true; do
   # The execution watchdog starts only after admission. Do not resurrect
@@ -2458,6 +2525,9 @@ while true; do
   if (( ! _reported_reservation )) && [[ "$_wait_reason" =~ ^(deploy_lock|train_active|drive_granted|plan_turn|release_unknown)$ ]]; then
     _reported_reservation=1
     _log_syslog "action=queued class=$_POOL reason=$_wait_reason job_id=$_JOB_ID cmd_kind=$_CMD_KIND"
+  elif (( ! _reported_family )) && [[ "$_wait_reason" == test_family ]]; then
+    _reported_family=1
+    _log_syslog "action=queued class=$_POOL reason=test_family family=$_TEST_FAMILY job_id=$_JOB_ID cmd_kind=$_CMD_KIND"
   elif (( ! _reported_peer )) && [[ "$_wait_reason" == older_peer ]]; then
     _reported_peer=1
     _log_syslog "action=queued class=$_POOL reason=older_peer job_id=$_JOB_ID cmd_kind=$_CMD_KIND joint=$_joint_next/$_joint_limit"
@@ -2486,6 +2556,7 @@ while true; do
       printf '  Not started: Docker full inventory requires an idle host (15 min cooldown). Use df -h / or docker ps without --size.\n' >&2
     fi
     case "$_wait_reason" in
+      test_family) printf '  Not started: %s tests are busy; waiting outside the compute pool.\n' "$_TEST_FAMILY" >&2 ;;
       older_peer) printf '  Not started: last weighted opening yielded to older %s waiter.\n' "$_peer_pool" >&2 ;;
       joint_budget) printf '  Not started: shared heavy/medium budget (%s requested, limit %s).\n' "$_joint_next" "$_joint_limit" >&2 ;;
       artifact_budget) printf "  Not started: artifact preparation occupies the shared host budget.\n" >&2 ;;
@@ -2566,18 +2637,18 @@ if [[ -n "$_systemd_run_bin" ]]; then
     --property=CollectMode=inactive-or-failed \
     --description="oc-host-cmd ${_POOL} (${CALLER_SESSION})" \
     -- /bin/bash -c "$_OOM_EXEC_SH" _ "$HEAVY_OOM_SCORE_ADJ" "$OOM_SCORE_ADJ_FILE" "$_RAW_CMD" "$_READY_FILE" "$_GATE_PID" \
-    <&3 3<&- 9>&- &
+    <&3 3<&- 5>&- 9>&- &
   _CHILD_PID=$!
 else
   if command -v setsid >/dev/null 2>&1; then
     _USED_SETSID_FALLBACK=1
     setsid nice -n 15 /bin/bash -c "$_OOM_EXEC_SH" _ "$HEAVY_OOM_SCORE_ADJ" "$OOM_SCORE_ADJ_FILE" "$_RAW_CMD" "$_READY_FILE" "$_GATE_PID" \
-      <&3 3<&- 9>&- &
+      <&3 3<&- 5>&- 9>&- &
     _CHILD_PID=$!
     _CHILD_PGID="$_CHILD_PID"
   else
     nice -n 15 /bin/bash -c "$_OOM_EXEC_SH" _ "$HEAVY_OOM_SCORE_ADJ" "$OOM_SCORE_ADJ_FILE" "$_RAW_CMD" "$_READY_FILE" "$_GATE_PID" \
-      <&3 3<&- 9>&- &
+      <&3 3<&- 5>&- 9>&- &
     _CHILD_PID=$!
   fi
 fi
@@ -2640,7 +2711,7 @@ if [[ "${OC_HOST_DETACH:-0}" != "1" ]]; then
       fi
       sleep "$_wd_interval"
     done
-  ) 3<&- 9>&- </dev/null >/dev/null 2>&1 &
+  ) 3<&- 5>&- 9>&- </dev/null >/dev/null 2>&1 &
   _WD_PID=$!
 fi
 
