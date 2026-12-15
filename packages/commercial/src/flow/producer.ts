@@ -41,17 +41,37 @@ export const PRODUCER_BROWSER = String.raw`
       await main.locator('button[aria-label^="Remove "]').count()) return false
   await open('Style')
   const style = tab.locator('textarea[placeholder^="Describe the instruments"]')
-  await style.waitFor()
-  if (await style.inputValue() || !await signedIn() || tab.url()!==blank) return false
-  async function cleanEditor() {
-    return tab.url()===blank && await signedIn() && !await message.inputValue()
+  const dialogs = tab.getByRole('dialog')
+  const cleanEditor = async () => tab.url()===blank && await signedIn() &&
+    !await message.inputValue() && await dialogs.count()===1 && tab.url()===blank
+  // Pristine Lyria 3.5 editors show Close until the first edit. Probing must
+  // not dirty a draft. Only Done can commit, in the dialog owning this field.
+  const editor = async (field, name) => {
+    await field.waitFor()
+    const panel = dialogs.filter({has:field})
+    if (!await cleanEditor() || await panel.count()!==1 ||
+        !await field.isEditable() || await field.inputValue()) return null
+    const control = label => panel.getByRole('button',{name:label,exact:true})
+    const done = control('Done')
+    const close = control('Close')
+    const closeCount = await close.count()
+    const pristine = closeCount===1
+    if (closeCount + await done.count()!==1 ||
+        (pristine && !await control('More '+name+' options').isVisible())) return null
+    const action = pristine ? close : done
+    if (!await action.isVisible() || !await action.isEnabled() || !await cleanEditor()) return null
+    return {done,close}
   }
-  if (!job.input) return await button('Done').isVisible() && await cleanEditor()
+  if (!job.input) return !!await editor(style,'style')
   const attach = async (field, name, value) => {
-    if (!await cleanEditor() || await field.inputValue()) return false
+    const controls = await editor(field,name)
+    if (!controls || await field.inputValue()) return false
     await field.fill(value)
-    if (await field.inputValue()!==value || !await cleanEditor()) return false
-    await button('Done').click()
+    const {done,close} = controls
+    await done.waitFor()
+    if (await done.count()!==1 || await close.count() || !await done.isEnabled() ||
+        await field.inputValue()!==value || !await cleanEditor()) return false
+    await done.click()
     await main.locator('button[aria-label="Open '+name+'"]').waitFor()
     return await clean()
   }
