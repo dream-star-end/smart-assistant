@@ -24,6 +24,7 @@ import {
 } from "../syntheticEvalOverlayRuntime.js"
 import { SupervisorError } from "../types.js"
 import { isNameConflict, isNotFound, wrapDockerError } from "./dockerErrorsAndImages.js"
+import { readLocalVolumeOwner, type ExistingLocalVolumes } from "./localVolumeContinuity.js"
 import {
   acquireHostCapLock,
   acquireUserLifecycleLock,
@@ -450,7 +451,7 @@ export async function runProvisionAdmissionTx1(
     image: string,
     fixedBoundIp?: string,
   ) => Promise<{ id: number; boundIp: string }>,
-): Promise<{ row: { id: number; boundIp: string }; secret: string }> {
+): Promise<{ row: { id: number; boundIp: string }; secret: string; existingVolumes?: ExistingLocalVolumes }> {
   const tx1Client = await deps.pool.connect()
   try {
     await tx1Client.query("BEGIN")
@@ -470,6 +471,7 @@ export async function runProvisionAdmissionTx1(
       )
     }
 
+    const existingVolumes = await readLocalVolumeOwner(tx1Client, deps, uid, effectiveHostUuid)
     await acquireHostCapLock(tx1Client, effectiveHostUuid)
 
     const capQ = await tx1Client.query<{ active: string; max_containers: number | null }>(
@@ -521,7 +523,7 @@ export async function runProvisionAdmissionTx1(
       boundIp,
     )
     await tx1Client.query("COMMIT")
-    return { row, secret }
+    return { row, secret, existingVolumes }
   } catch (err) {
     try {
       await tx1Client.query("ROLLBACK")

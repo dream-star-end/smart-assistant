@@ -570,7 +570,7 @@ export async function provisionV3Container(
     readV3ImageGuardMode(),
   );
   const containerName = v3ContainerNameFor(uid);
-  const { row, secret } = await runProvisionAdmissionTx1(
+  const { row, secret, existingVolumes } = await runProvisionAdmissionTx1(
     deps,
     uid,
     effectiveHostUuid,
@@ -593,7 +593,7 @@ export async function provisionV3Container(
 
   try {
     const procEnv = process.env;
-    const volumeNames = await ensureProvisionVolumes(deps, uid, useRemote, hostId);
+    const volumeNames = await ensureProvisionVolumes(deps, uid, useRemote, hostId, existingVolumes);
     const cc5Bind = await prepareCc5ContainerBinding(
       deps,
       uid,

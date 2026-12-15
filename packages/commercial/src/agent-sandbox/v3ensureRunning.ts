@@ -837,7 +837,10 @@ export function makeV3EnsureRunning(
     let status: V3ContainerStatus | null;
     try {
       status = await getV3ContainerStatus(deps, uid);
-    } catch {
+    } catch (err) {
+      if (err instanceof DataHostUnavailableError) {
+        throw new ContainerUnreadyError(RETRY_AFTER_HOST_FULL_SEC, "data_host_unavailable");
+      }
       throw new ContainerUnreadyError(RETRY_AFTER_PROVISIONING_SEC, "supervisor_error");
     }
     if (status && isContainerStopInFlight(status.containerId)) {
@@ -1046,6 +1049,9 @@ export function makeV3EnsureRunning(
         placement?.bridgeCidr,
       );
     } catch (err) {
+      if (err instanceof DataHostUnavailableError) {
+        throw new ContainerUnreadyError(RETRY_AFTER_HOST_FULL_SEC, "data_host_unavailable");
+      }
       // 单 host 达 per-host max_containers:正常调度压力,前端按 10s retryAfter 重试换台。
       if (err instanceof SupervisorError && err.code === "HostFull") {
         throw new ContainerUnreadyError(RETRY_AFTER_HOST_FULL_SEC, "host_full");
