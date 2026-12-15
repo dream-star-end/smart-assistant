@@ -514,19 +514,19 @@ jobs:
           # with ephemeral source ports on unrelated runner interfaces.
           - '127.0.0.1:55432:5432'
         options: >-
-          --health-cmd "pg_isready -U test -d openclaude_test"
-          --health-interval 10s
+          --health-cmd "pg_isready -h 127.0.0.1 -U test -d openclaude_test"
+          --health-interval 2s
           --health-timeout 5s
-          --health-retries 12
+          --health-retries 60
       redis:
         image: redis:7
         ports:
           - '127.0.0.1:56379:6379'
         options: >-
           --health-cmd "redis-cli ping"
-          --health-interval 10s
+          --health-interval 2s
           --health-timeout 5s
-          --health-retries 12
+          --health-retries 60
 
     env:
       CI: 'true'
@@ -964,7 +964,8 @@ jobs:
     # 分片而非一把梭:PR#131 当初 integ job 撞 45min 全局 timeout 卡了 8 天。
     # 每片自带 max-minutes 预算(写在清单头),超了就该拆片,不该调大 timeout。
     #
-    # fixture 与 commercial-unit 同款(postgres:16 + redis:7),整份照抄:
+    # Each integration runner replays migrations in a new PG cluster.
+    # Bound its disposable storage; never share state or disable WAL sync.
     # integ 的 DB/Redis 门控是 CI==='true' || REQUIRE_TEST_DB==='1',缺 fixture 必须红。
     services:
       postgres:
@@ -976,19 +977,20 @@ jobs:
         ports:
           - '127.0.0.1:55432:5432'
         options: >-
-          --health-cmd "pg_isready -U test -d openclaude_test"
-          --health-interval 10s
+          --tmpfs /var/lib/postgresql/data:rw,size=2g
+          --health-cmd "pg_isready -h 127.0.0.1 -U test -d openclaude_test"
+          --health-interval 2s
           --health-timeout 5s
-          --health-retries 12
+          --health-retries 60
       redis:
         image: redis:7
         ports:
           - '127.0.0.1:56379:6379'
         options: >-
           --health-cmd "redis-cli ping"
-          --health-interval 10s
+          --health-interval 2s
           --health-timeout 5s
-          --health-retries 12
+          --health-retries 60
 
     env:
       CI: 'true'
@@ -1079,6 +1081,22 @@ jobs:
               exit 1
             fi
             sleep 2
+          done
+
+      - name: Verify disposable PG storage
+        shell: bash
+        run: |
+          set -euo pipefail
+          pg='${{ job.services.postgres.id }}'
+          sql() { docker exec "$pg" psql -XAt -v ON_ERROR_STOP=1 -U test -d openclaude_test -c "$1"; }
+          data=$(sql "SHOW data_directory")
+          fs=$(docker exec "$pg" stat -f -c %T "$data")
+          echo "PG data directory: $data ($fs)"
+          test "$fs" = tmpfs
+          for setting in fsync synchronous_commit full_page_writes; do
+            value=$(sql "SHOW $setting")
+            echo "$setting=$value"
+            test "$value" = on
           done
 
       - name: Run integ shard ${{ matrix.shard }}
