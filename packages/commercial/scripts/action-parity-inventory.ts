@@ -1322,7 +1322,8 @@ export function instantiateSystemOperations(): readonly SystemOperation[] {
     ...remoteMcpOperations({ authorize, runner }),
     ...accountAndDevApiOperations({ authorize, runner, isSelfhost: true }),
     ...orgReadOperations({ authorize, runner }),
-    ...adminOperations({ authorize, runner }),
+    // Include conditional selfhost controls without creating a browser or live pool.
+    ...adminOperations({ authorize, runner, flow: () => undefined }),
     ...marketplaceReadOperations({ authorize }),
     ...modelReadOperations({ authorize }),
     ...stateReadOperations({ authorize }),

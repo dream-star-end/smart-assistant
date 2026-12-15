@@ -14,15 +14,20 @@ interface Member { slot: Slot; status: Status; checkedAt: number; music?: boolea
 
 export const validSlot = (id: unknown): id is Slot => SLOTS.some(n => n === id)
 
-// No navigation, credentials, project names or generated content in the result.
+// Inspect only controls: no navigation, credentials, project names or generated content in the result.
 // Require a signed-in editor or the real new-project control, not just an open tab.
-const CHECK = String.raw`async page => {
+export const FLOW_WORKSPACE_CHECK = String.raw`async page => {
   const url = page.url()
   if (!/^https:\/\/flow\.google\.com\/(?:projects\/?|project\/[A-Za-z0-9_-]{8,128}\/?)?(?:[?#].*)?$/.test(url)) return false
   if (await page.getByRole('dialog').count()) return false
-  if (/\/project\//.test(url))
-    return await page.locator('flow-prompt-box [contenteditable=true][role=textbox]').isVisible()
-  return await page.getByRole('button', {name:/^(?:\+\s*)?(?:新建项目|创建项目|New project|Create project)$/i}).isVisible()
+  if (/\/project\//.test(url)) {
+    const editor = page.locator('flow-prompt-box [contenteditable=true][role=textbox]')
+    return await editor.isVisible() && !(await editor.innerText({ timeout: 4000 })).trim() &&
+      !await page.locator('flow-prompt-box img').count() && page.url() === url && !await page.getByRole('dialog').count()
+  }
+  const create = page.getByRole('button', {name:/^(?:\+\s*)?(?:新建项目|创建项目|New project|Create project)$/i})
+  await create.waitFor({state:'visible', timeout:9000})
+  return page.url() === url && !await page.getByRole('dialog').count() && await create.isVisible()
 }`
 
 // Human takeover locks an entire browser profile, not a tab. Never borrow a
@@ -61,16 +66,24 @@ export async function verifyMusicLogin(slot: Slot): Promise<false | null | { mus
   return { musicLogin: true, direct: result.direct }
 }
 
-async function verifyLogin(slot: Slot): Promise<boolean> {
-  return (await probeBrowser('flow-pool-' + slot, CHECK)) === true
+async function verifyLogin(slot: Slot, wakeIfIdle = false): Promise<boolean> {
+  return validSlot(slot) && (await probeBrowser('flow-pool-' + slot, FLOW_WORKSPACE_CHECK, wakeIfIdle)) === true
 }
 
-async function probeBrowser(name: string, check: string): Promise<unknown> {
+async function probeBrowser(name: string, check: string, wakeIfIdle = false): Promise<unknown> {
   try {
+    const args = ['exec', '--user', '1000', '-e', 'OPENCLAUDE_AGENT_ID=' + name, '-e', 'OC_AGENT_ID=' + name,
+      '-e', 'OPENCLAUDE_LIVE_BROWSER_INTERNAL=0']
+    const cli = ['oc-v5-u3', '/usr/local/bin/oc-browser']
+    if (wakeIfIdle) {
+      // Same atomic idle-only open as studio_runner.restore: no navigation of a live editor,
+      // project creation, sign-in, forced takeover, fallback profile or generation.
+      await promisify(execFile)('/usr/bin/docker', [
+        ...args, '-e', 'OPENCLAUDE_BROWSER_OPEN_IF_IDLE=1', ...cli, 'open', 'https://flow.google.com/', '--raw',
+      ], { timeout: 45000, maxBuffer: 65536 })
+    }
     const { stdout } = await promisify(execFile)('/usr/bin/docker', [
-      'exec', '--user', '1000', '-e', 'OPENCLAUDE_AGENT_ID=' + name, '-e', 'OC_AGENT_ID=' + name,
-      '-e', 'OPENCLAUDE_LIVE_BROWSER_INTERNAL=0', 'oc-v5-u3', '/usr/local/bin/oc-browser',
-      'run-code', check, '--raw',
+      ...args, ...cli, 'run-code', check, '--raw',
     ], { timeout: 15000, maxBuffer: 4096 })
     return JSON.parse(stdout.trim())
   } catch {
@@ -86,12 +99,16 @@ export class FlowServicePool {
   private musicCursor = 0
   private checking = new Set<Slot>()
   private playing = new Set<Slot>()
+  // Per-process CAS tokens: a restart, pause, quarantine, or replacement invalidates old cards.
+  private revisions = new WeakMap<Member, string>()
+  private snapshot?: string
 
   constructor(root: string, private readonly verify = verifyLogin) {
     this.path = join(root, 'service-pool.json')
     let rows: Member[]
     try {
-      rows = JSON.parse(readFileSync(this.path, 'utf8'))
+      this.snapshot = readFileSync(this.path, 'utf8')
+      rows = JSON.parse(this.snapshot)
     } catch (err) {
       if ((err as NodeJS.ErrnoException).code === 'ENOENT') return
       throw new Error('Invalid Flow pool state')
@@ -158,26 +175,74 @@ export class FlowServicePool {
   }
 
   private save(member: Member) {
+    // All publishers (including worker quarantine) respect a stop committed by another master.
+    // Never replace a newer registry with a stale copy while slots drain across a cutover.
+    let disk: string | undefined
+    try { disk = readFileSync(this.path, 'utf8') }
+    catch (err) { if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err }
+    if (this.snapshot !== disk) throw new FlowError(409, 'FLOW_BUSY', '服务池已变化，请刷新后再试')
     const next = new Map(this.members)
     next.set(member.slot, member)
     const tmp = this.path + '.' + randomUUID()
-    writeFileSync(tmp, JSON.stringify([...next.values()]), { flag: 'wx', mode: 0o600 })
+    const encoded = JSON.stringify([...next.values()])
+    writeFileSync(tmp, encoded, { flag: 'wx', mode: 0o600 })
     renameSync(tmp, this.path)
+    this.snapshot = encoded
     this.members = next
+  }
+
+  /** The master never gives the agent a browser handle, raw profile or arbitrary PATCH. */
+  ownerState(slot: Slot) {
+    const member = this.members.get(slot)
+    if (!member) return null
+    let version = this.revisions.get(member)
+    if (!version) {
+      version = randomUUID()
+      this.revisions.set(member, version)
+    }
+    return { version, status: member.status, music: member.music === true }
+  }
+
+  async enableVerified(
+    slot: Slot, version: string, music: boolean,
+    probeMusic: (slot: Slot) => Promise<boolean>, reauthorize: () => Promise<void>,
+  ) {
+    const state = this.ownerState(slot)
+    if (!state || state.version !== version || !['review', 'active'].includes(state.status) ||
+        this.checking.has(slot) || this.playing.has(slot)) throw new FlowError(409, 'FLOW_BUSY', '账号状态已变化')
+    this.checking.add(slot)
+    this.playing.add(slot)
+    try {
+      if (!await this.verify(slot, true)) throw new FlowError(409, 'FLOW_LOGIN_REQUIRED', '未确认 Flow 登录或工作区仍被占用')
+      const enableMusic = music || state.music
+      if (enableMusic && !await probeMusic(slot)) throw new FlowError(409, 'FLOW_MUSIC_LOGIN', '未确认音乐会员或作曲入口')
+      await reauthorize()
+      // A second master or a manual stop during a slow browser probe must win.
+      if (this.ownerState(slot)?.version !== version) {
+        throw new FlowError(409, 'FLOW_BUSY', '请重新核对服务账号状态')
+      }
+      this.save({ slot, status: 'active', checkedAt: Date.now(), music: enableMusic })
+      return this.ownerState(slot)!
+    } finally {
+      this.checking.delete(slot)
+      this.playing.delete(slot)
+    }
   }
 
   async configure(slot: Slot, active: boolean) {
     if (!validSlot(slot)) throw new FlowError(400, 'INVALID_SLOT', 'Invalid slot')
-    if (this.checking.has(slot)) throw new FlowError(409, 'FLOW_BUSY', '正在验证该账号')
     const current = this.members.get(slot)
     if (!active) {
+      if (!current && this.checking.has(slot)) throw new FlowError(409, 'FLOW_BUSY', '正在登记该账号')
       if (current) this.save({ ...current, status: 'paused', music: false })
       return
     }
+    if (this.checking.has(slot)) throw new FlowError(409, 'FLOW_BUSY', '正在验证该账号')
     if (current?.status === 'active') return
     this.checking.add(slot)
     try {
       if (!await this.verify(slot)) throw new FlowError(409, 'FLOW_LOGIN_REQUIRED', '请打开 Flow 项目并交还控制后重试')
+      if (this.members.get(slot) !== current) throw new FlowError(409, 'FLOW_BUSY', '账号状态已变化')
       this.save({ slot, status: 'active', checkedAt: Date.now() })
     } finally {
       this.checking.delete(slot)

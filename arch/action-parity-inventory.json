@@ -1,30 +1,30 @@
 {
   "schemaVersion": 1,
   "summary": {
-    "totalEntries": 578,
+    "totalEntries": 580,
     "bySurface": {
       "http_commercial": 375,
       "http_org": 40,
-      "system_operation": 53,
+      "system_operation": 55,
       "gateway_bridge": 110
     },
     "byCoverageStatus": {
-      "full": 86,
+      "full": 88,
       "partial": 79,
       "manual_l3": 69,
       "exempt_internal": 12,
       "unresolved": 332
     },
     "byBusinessCapability": {
-      "readable": 83,
+      "readable": 84,
       "direct_writable": 13,
-      "confirm_required": 36,
+      "confirm_required": 37,
       "manual_only": 102,
       "exempt": 12,
       "unverified": 332
     },
-    "criticalDomainCount": 122,
-    "linkedOperationCount": 88
+    "criticalDomainCount": 124,
+    "linkedOperationCount": 90
   },
   "entries": [
     {
@@ -8092,6 +8092,40 @@
       "subAction": null,
       "businessHandler": "oc-system:v1:master:admin-ops:read:read:admin",
       "authoritativePolicyId": "policy.admin.op.admin.ops.overview",
+      "coverageStatus": "full",
+      "businessCapability": "readable",
+      "criticalDomain": true,
+      "owner": "admin-ops",
+      "targetMilestone": "P0"
+    },
+    {
+      "actionKey": "system_operation:admin.pools.flow-enable",
+      "sourceSurface": "system_operation",
+      "method": null,
+      "canonicalPath": null,
+      "operationIds": [
+        "admin.pools.flow-enable"
+      ],
+      "subAction": null,
+      "businessHandler": "oc-system:v1:master:admin-ops:write:high:admin",
+      "authoritativePolicyId": "policy.admin.op.admin.pools.flow-enable",
+      "coverageStatus": "full",
+      "businessCapability": "confirm_required",
+      "criticalDomain": true,
+      "owner": "admin-ops",
+      "targetMilestone": "P0"
+    },
+    {
+      "actionKey": "system_operation:admin.pools.flow-status",
+      "sourceSurface": "system_operation",
+      "method": null,
+      "canonicalPath": null,
+      "operationIds": [
+        "admin.pools.flow-status"
+      ],
+      "subAction": null,
+      "businessHandler": "oc-system:v1:master:admin-ops:read:read:admin",
+      "authoritativePolicyId": "policy.admin.op.admin.pools.flow-status",
       "coverageStatus": "full",
       "businessCapability": "readable",
       "criticalDomain": true,

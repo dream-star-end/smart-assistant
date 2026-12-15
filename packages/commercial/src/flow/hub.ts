@@ -93,6 +93,12 @@ export interface FlowResultBody {
   files?: Array<{ idx: number; mime: string; bytes: number; sha256: string; chunks: number }>
 }
 
+export interface FlowOwnerApproval {
+  reauthorize: () => Promise<void>
+  verifyMusic: (slot: Slot) => Promise<boolean>
+  recovered: () => Promise<void>
+}
+
 export interface FlowBridgeHubOptions {
   personalStudio?: boolean
   servicePool?: FlowServicePool
@@ -191,6 +197,8 @@ export class FlowBridgeHub {
   private readonly queue: string[] = []
   private tickTimer: ReturnType<typeof setInterval> | null = null
   private stopped = false
+  // The owner may delegate one BUSY recovery for this exact verification, never across a restart.
+  private readonly recovery = new Map<Slot, { version: string; expires: number; approval: FlowOwnerApproval }>()
 
   constructor(opts: FlowBridgeHubOptions) {
     this.personalStudio = opts.personalStudio === true
@@ -222,6 +230,7 @@ export class FlowBridgeHub {
 
   async stop(): Promise<void> {
     this.stopped = true
+    this.recovery.clear()
     if (this.tickTimer) {
       clearInterval(this.tickTimer)
       this.tickTimer = null
@@ -265,8 +274,63 @@ export class FlowBridgeHub {
       members: this.pool.list(this.occupiedSlots()), queued: this.queue.length }
   }
 
+  ownerFlowState(slot: Slot) {
+    if (this.stopped || !this.poolWorkerOnline() || this.occupiedSlots().has(slot)) return null
+    const member = this.pool?.ownerState(slot)
+    if (!member || (member.status !== 'active' && member.status !== 'review')) return null
+    return { ...member, allUsers: this.allowedUids === 'all' }
+  }
+
+  async enableOwnerFlow(
+    slot: Slot, version: string, music: boolean, recoverOnce: boolean, approval: FlowOwnerApproval,
+  ) {
+    const check = () => {
+      if (this.ownerFlowState(slot)?.version !== version) throw new FlowError(409, 'FLOW_BUSY', '账号或服务状态已变化')
+    }
+    check()
+    await approval.reauthorize()
+    check()
+    const member = await this.pool!.enableVerified(slot, version, music, approval.verifyMusic, async () => {
+      await approval.reauthorize()
+      check()
+    })
+    if (this.stopped || this.pool!.ownerState(slot)?.version !== member.version) return member
+    this.recovery.delete(slot)
+    if (recoverOnce) this.recovery.set(slot, {
+      version: member.version, expires: Date.now() + 86_400_000, approval,
+    })
+    this.dispatchQueued()
+    return member
+  }
+
+  // Quarantine remains synchronous. Only a pre-submit BUSY may consume the opt-in.
+  // Failed jobs are final; a fresh verification only permits future submissions.
+  private holdSlot(slot: Slot, issue: string) {
+    const grant = this.recovery.get(slot)
+    this.recovery.delete(slot)
+    const before = this.pool?.ownerState(slot)
+    this.pool?.quarantine(slot, issue)
+    if (!grant || !before || grant.version !== before.version || before.status !== 'active' ||
+        this.pool?.list(new Set()).some(s => s.slot === slot && s.musicBusy) ||
+        issue !== 'FLOW_STUDIO_BROWSER_BUSY' || grant.expires <= Date.now()) return
+    const held = this.pool?.ownerState(slot)
+    if (!held || held.status !== 'review') return
+    return async () => {
+      const approval = grant.approval
+      await this.enableOwnerFlow(slot, held.version, before.music, false, {
+        ...approval,
+        reauthorize: async () => {
+          await approval.reauthorize()
+          if (Date.now() >= grant.expires) throw new FlowError(409, 'FLOW_BUSY', '一次性授权已到期')
+        },
+      })
+      await approval.recovered()
+    }
+  }
+
   async configureMusic(slot: Slot, active: boolean, verify: (slot: Slot) => Promise<boolean>) {
     if (!this.pool) throw new FlowError(404, 'FLOW_DISABLED', '服务池未启用')
+    this.recovery.delete(slot)
     await this.pool.configureMusic(slot, active, verify)
     return this.poolView()
   }
@@ -284,6 +348,7 @@ export class FlowBridgeHub {
     if (!this.pool) throw new FlowError(404, 'FLOW_DISABLED', '服务池未启用')
     if (active && !this.poolWorkerOnline()) throw new FlowError(503, 'FLOW_POOL_OFFLINE', '生成服务尚未连接')
     if (active && this.occupiedSlots().has(slot)) throw new FlowError(409, 'FLOW_BUSY', '等待当前任务完成')
+    this.recovery.delete(slot)
     await this.pool.configure(slot, active)
     this.dispatchQueued()
     return this.poolView()
@@ -648,6 +713,7 @@ export class FlowBridgeHub {
     const sess = this.sessions.get(sessionId)
     if (sess) sess.lastSeenAt = Date.now()
 
+    let restore: (() => Promise<void>) | undefined
     if (job.slot) {
       // Never expose service project identifiers or upstream diagnostics to a tenant.
       body = { ...body, flow_project_id: null, flow_media_ids: [], upstream_error_code: undefined }
@@ -655,7 +721,7 @@ export class FlowBridgeHub {
         const issue = body.error_code ?? ''
         if (issue === 'FLOW_STUDIO_BROWSER_LOGIN' || issue === 'FLOW_STUDIO_BROWSER_UNCERTAIN' ||
             issue === 'FLOW_CLI_EXIT_46' || issue === 'FLOW_STUDIO_BROWSER_BUSY') {
-          try { this.pool?.quarantine(job.slot, issue) }
+          try { restore = this.holdSlot(job.slot, issue) }
           catch { this.log.error('flow_pool_state_write_failed', { slot: job.slot }) }
         }
         // Only sanitized categories can reach the canvas. SETUP is a failed
@@ -674,6 +740,7 @@ export class FlowBridgeHub {
       const code = (body.error_code ?? 'FLOW_FAILED').trim() || 'FLOW_FAILED'
       const upstream = body.upstream_error_code?.trim() || null
       await this.terminateJob(job, 'failed', code, upstream)
+      if (restore) void restore().catch(() => this.log.warn('flow_busy_recheck_held', { slot: job.slot }))
       return
     }
 

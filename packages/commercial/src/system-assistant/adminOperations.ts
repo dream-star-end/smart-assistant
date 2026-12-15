@@ -5,13 +5,18 @@
  *  - 每个操作 roles:['admin'],且每次读/写/执行都在服务端**实时查 PG** 校验
  *    users.role='admin' AND status='active' AND deleted_at IS NULL(deps.authorize 之外再独立核验一次);
  *  - 只读操作零敏感字段:绝不返回 password_hash / token / 密文 / nonce / 代理明文密码 / secret 类设置值;
- *  - 全部写操作经 withPgActionReceipt(同一 execution 只执行一次)且业务写、admin_audit 同事务同 runner,
+ *  - PG 写操作经 withPgActionReceipt(同一 execution 只执行一次)且业务写、admin_audit 同事务同 runner,
  *    不走各 admin 模块自带的独立 tx,避免「业务已提交、回执/审计丢失」或重复加扣;
+ *  - 个人版 Flow 是文件资源，使用一次性执行权、版本复核和原子替换；不确定时停止，绝不重放。
  *  - 全部写操作均为中/高风险，只能 prepare → 浏览器确认 → execute，P0 不开放 apply 直通。
  */
 import { z } from 'zod'
 import type { SystemActionPreview, SystemActionResult } from '@openclaude/protocol'
-import { writeAdminAudit } from '../admin/audit.js'
+import { writeAdminAudit, writeAdminAuditBestEffort } from '../admin/audit.js'
+import type { FlowBridgeHub } from '../flow/hub.js'
+import { verifyMusic } from '../flow/music.js'
+import { FlowError } from '../flow/protocol.js'
+import { validSlot, type Slot } from '../flow/servicePool.js'
 import { redactSensitive, SENSITIVE_KEY_RE } from '../admin/auditRedact.js'
 import {
   getConfigWriteGuard, getSettingMeta, getSettingSpec, isAllowedSettingKey, listSystemSettings,
@@ -153,6 +158,10 @@ const settingUpdateInput = z.object({ key: settingKeySchema, value: settingValue
 const settingUpdateFrozen = z.object({ key: settingKeySchema, value: settingValue, version: z.string().max(2000) }).strict()
 
 export interface AdminOperationDeps {
+  /** Only supplied by the personal master. The browser PATCH remains manual-only. */
+  flow?: () => FlowBridgeHub | undefined
+  flowProbe?: typeof verifyMusic
+  flowAudit?: typeof writeAdminAuditBestEffort
   authorize(actor: SystemActor): Promise<void>
   runner?: QueryRunner
   effect?: (
@@ -696,5 +705,101 @@ export function adminOperations(deps: AdminOperationDeps): SystemOperation[] {
     },
   }
 
-  return [...readOps, ackOp, resetOp, adjustOp, settingOp]
+  const ops = [...readOps, ackOp, resetOp, adjustOp, settingOp]
+  if (!deps.flow) return ops
+  const getFlow = deps.flow
+  const visible = async (actor: SystemActor) =>
+    actor.userId === '3' && actor.role === 'admin' && actor.agentId === 'main' && !!getFlow()?.poolView()?.managed
+  const authorize = async (actor: SystemActor) => {
+    if (!await visible(actor)) throw new SystemOperationRejected('FORBIDDEN')
+    await authorizeAdmin(actor)
+  }
+  const slotSchema = z.custom<Slot>(validSlot)
+  const request = z.object({ slot: slotSchema, music: z.boolean(), recoverOnce: z.boolean() }).strict()
+  const frozen = request.extend({ version: z.string().uuid(), allUsers: z.boolean() }).strict()
+  const current = (slot: Slot) => {
+    const hub = getFlow()
+    const state = hub?.ownerFlowState(slot)
+    if (!state || !hub) throw new SystemOperationRejected('CONFLICT')
+    return { hub, state }
+  }
+  const bound = (actor: SystemActor, execution: SystemActionExecutionContext) => {
+    const args = frozen.parse(execution.args)
+    const { hub, state } = current(args.slot)
+    if (actor.userId !== execution.userId || actor.agentId !== execution.agentId ||
+        actor.sessionId !== execution.sessionId || args.version !== execution.expectedVersion ||
+        state.version !== args.version || state.allUsers !== args.allUsers) throw new SystemOperationRejected('CONFLICT')
+    return { args, hub, state }
+  }
+  ops.push({
+    ...common, visible, authorize, id: 'admin.pools.flow-status', title: '查看 Google Flow 共享接单和配乐状态',
+    effect: 'read', schema: emptySchema, input: {},
+    read: async () => {
+      const pool = getFlow()?.poolView()
+      if (!pool) throw new SystemOperationRejected('UNAVAILABLE')
+      return {
+        worker: pool.worker, allUsers: pool.allUsers,
+        members: pool.members.filter(s => s.status !== 'empty').map(({ slot, status, music, busy, musicBusy }) =>
+          ({ slot, status, music, busy, musicBusy })),
+      }
+    },
+  }, {
+    ...common, visible, authorize, id: 'admin.pools.flow-enable', title: '验证并恢复已登记的 Google Flow 服务账号',
+    effect: 'write', riskTier: 'high', schema: request, frozenSchema: frozen,
+    input: { slot: '1–4', music: '同时启用订阅配乐，不关闭已有配乐', recoverOnce: '临时占用后允许自动复核一次' },
+    prepare: async (_actor, raw) => {
+      const input = request.parse(raw)
+      const { hub, state } = current(input.slot)
+      const slot = hub.poolView()?.members.find(s => s.slot === input.slot)
+      if (!slot || slot.busy || slot.musicBusy) throw new SystemOperationRejected('CONFLICT')
+      const music = state.music || input.music
+      const scope = state.allUsers ? '当前实例所有用户' : '现有允许名单内的用户'
+      return {
+        args: { ...input, version: state.version, allUsers: state.allUsers },
+        expectedVersion: state.version, resourceKey: 'flow-pool:' + input.slot,
+        preview: {
+          title: '恢复 Google Flow 服务账号 ' + input.slot,
+          description: '只验证已登录的服务专窗，不替你登录、不生成作品。所有所选渠道验证成功才启用。',
+          scope,
+          before: [{ label: '接单', value: state.status === 'active' ? '已开启' : '待核查' },
+            { label: '订阅配乐', value: state.music ? '已开启' : '未开启' }],
+          after: [{ label: '图像和视频', value: '开启' }, { label: '订阅配乐', value: music ? '开启' : '未开启' },
+            { label: '临时占用后自动复核', value: input.recoverOnce ? '一次，最长 24 小时，服务重启即失效' : '关闭' }],
+          consequences: [
+            scope + '可以使用这份订阅的额度。后续生成按原规则计费，不切换至其他付费渠道。',
+            '不会重试旧订单。手动暂停、登录失效、有草稿、待同意条款或提交结果不明时不会自动恢复。可在服务池暂停接单。',
+          ],
+          price: noPrice, destructive: false,
+        },
+      }
+    },
+    authorizeExecution: async (actor, execution) => { await authorize(actor); bound(actor, execution) },
+    execute: async (actor, execution) => {
+      const { args, hub, state } = bound(actor, execution)
+      const adminId = actor.userId
+      const actionId = execution.id
+      const audit = (via: string) => (deps.flowAudit ?? writeAdminAuditBestEffort)(
+        { adminId }, 'flow_pool.patch', 'flow_pool:' + args.slot,
+        { status: via === 'busy-recheck' ? 'review' : state.status, music: via !== 'busy-recheck' && state.music },
+        { active: true, music: args.music || state.music, recoverOnce: via !== 'busy-recheck' && args.recoverOnce, via, action_id: actionId },
+      )
+      // File-backed pool: single atomic publish after both probes, not a fictitious PG transaction.
+      // Unknown effects are left to the action ledger; never replay an ambiguous write.
+      try {
+        await hub.enableOwnerFlow(args.slot, args.version, args.music, args.recoverOnce, {
+          reauthorize: () => authorize(actor), verifyMusic: deps.flowProbe ?? verifyMusic,
+          recovered: () => audit('busy-recheck'),
+        })
+      } catch (error) {
+        if (error instanceof FlowError) throw new SystemOperationRejected('CONFLICT')
+        throw error
+      }
+      await audit('oc-system')
+      return {
+        completion: 'done', effectReference: 'flow-pool:' + args.slot,
+        summary: '账号 ' + args.slot + ' 已恢复接单' + (state.music || args.music ? '，订阅配乐可用。' : '。'),
+      }
+    },
+  })
+  return ops
 }
