@@ -152,6 +152,71 @@ test('.githooks/pre-push exists and is executable', () => {
   assert.ok((st.mode & 0o111) !== 0, '.githooks/pre-push must have executable permission bits')
 })
 
+test('OCV5-1350: commit-msg rejects a missing or malformed incident before minting the original SHA', (t) => {
+  const { dir, headSha } = createFixture(t)
+  const hook = join(ROOT, '.githooks/commit-msg')
+  assert.ok((statSync(hook).mode & 0o111) !== 0)
+  copyFileSync(hook, join(dir, '.githooks/commit-msg'))
+  git(dir, 'config', 'core.hooksPath', '.githooks')
+  git(dir, 'config', 'user.name', 'test')
+  git(dir, 'config', 'user.email', 'test@example.com')
+  git(dir, 'switch', '-qc', 'fix/producer')
+  const subject =
+    'fix(v5): recognize pristine Producer editors without mutating music drafts (OCV5-1312)'
+  const checker = readFileSync(join(ROOT, 'scripts/check-v5-incident-regressions.ts'), 'utf8')
+  const paths = checker.match(/const TRAILER_GATE_SURFACES = (\[[^\]]+\]);/)![1]!
+  const surfaces: string[] = JSON.parse(paths.replace(/,\s*\]/, ']'))
+  assert.ok(surfaces.includes('packages/commercial/'))
+  for (const surface of surfaces) {
+    mkdirSync(join(dir, surface), { recursive: true })
+    writeFileSync(join(dir, surface, 'producer.ts'), 'export {}\n')
+    git(dir, 'add', surface)
+    for (const suffix of ['', '\n\nIncident: OCV5-1312', '\nIncident: INC-20261215-TEST']) {
+      const r = spawnSync('git', ['commit', '-m', subject + suffix], { cwd: dir, encoding: 'utf8' })
+      assert.equal(r.status, 1, surface + r.stderr)
+      assert.match(r.stderr, /bug\(v5\).*Incident:/s)
+      assert.equal(git(dir, 'rev-parse', 'HEAD'), headSha)
+      assert.equal(git(dir, 'diff', '--cached', '--name-only'), `${surface}producer.ts`)
+    }
+    git(dir, 'reset', '-q', 'HEAD', '--', surface)
+  }
+  git(dir, 'add', 'packages/commercial/')
+  git(dir, 'commit', '-qm', subject, '-m', 'Incident: INC-20261215-TEST')
+  assert.equal(git(dir, 'log', '-1', '--format=%b'), 'Incident: INC-20261215-TEST')
+  const fix = git(dir, 'rev-parse', 'HEAD')
+  const ledger = 'e2e/session-display/incidents.json'
+  mkdirSync(join(dir, 'e2e/session-display'), { recursive: true })
+  writeFileSync(
+    join(dir, ledger),
+    JSON.stringify({ incidents: [{ rootFixCommit: fix.slice(0, 8) }] }),
+  )
+  git(dir, 'add', ledger)
+  git(dir, 'commit', '-qm', 'test: bind regression to original SHA')
+  const proof = git(dir, 'rev-parse', 'HEAD')
+  // Same PR under a neutral title: the ledger alone must prevent SHA loss.
+  const canSquash = (head: string) =>
+    spawnSync(
+      'bash',
+      [
+        '-c',
+        'source "$1"; lease_pr_can_rewrite_history "$2"',
+        '--',
+        join(ROOT, 'scripts/v5-lease-lib.sh'),
+        JSON.stringify({ incidentTitle: false, baseSha: headSha, headSha: head }),
+      ],
+      { env: { ...process.env, OC_V5_LEASE_REPO_ROOT: dir } },
+    ).status
+  assert.equal(canSquash(proof), 1)
+  git(dir, 'switch', '-qc', 'ordinary', headSha)
+  git(dir, 'add', 'packages/web-react/')
+  git(dir, 'commit', '-qm', 'bug(v5): ordinary change')
+  assert.equal(git(dir, 'log', '-1', '--format=%B'), 'bug(v5): ordinary change')
+  assert.equal(canSquash(git(dir, 'rev-parse', 'HEAD')), 0)
+  writeFileSync(join(dir, 'tracked.txt'), 'outside the six packages')
+  git(dir, 'commit', '-qam', 'fix(v5): documentation only')
+  assert.equal(git(dir, 'log', '-1', '--format=%B'), 'fix(v5): documentation only')
+})
+
 test('non-protected feature branch push exits 0 without blocking even when worktree is dirty', (t) => {
   const f = createFixture(t, { trailerExit: 1, ratchetExit: 1, a0Mode: 'fail' })
   writeFileSync(join(f.dir, 'tracked.txt'), 'dirty uncommitted edit\n')
