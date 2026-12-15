@@ -1,4 +1,5 @@
 import type {AuthorizeSwitch} from './useModelSwitchCost';
+import { sessionDevice } from "../lib/sessionExecution";
 import { isModelIdRemotePool } from "../lib/modelExecutionEnv";
 import {mintMsgId} from '../lib/chat/model';
 import { isAssistantPrimarySessionId } from "@openclaude/protocol/browser";
@@ -218,15 +219,19 @@ export function useComposerSend({
       if (canSendInMode && !canSendInMode(target?.sessionId ?? activeId ?? draftSessionId)) return false;
       const route = sockRef.current?.execution;
       const sid = target?.sessionId ?? activeId ?? draftSessionId;
-      if (!demo && sockRef.current?.matchesExecution?.(sid) === false) {
-        toast("另一环境中还有任务，完成后即可发送。", "info");
+      // Capture the environment shown when Send was pressed. A session can
+      // move while collaboration/model authorization is still awaiting HTTP.
+      // Focus changes are fine; a different destination needs a new send.
+      const sameDestination = () => !route || sessionDevice(userRef.current?.id, sid) === route.deviceId;
+      if (!demo && (!sameDestination() || sockRef.current?.matchesExecution?.(sid) === false)) {
+        toast("此会话的运行环境已改变，请等待当前任务结束。", "info");
         return false;
       }
       if (route?.switching) {
         toast("正在切换执行环境，请稍后再发送。", "info");
         return false;
       }
-      if (route?.awaitingConfirmation || (route?.deviceId && !sockRef.current?.localReady?.())) {
+      if (route?.awaitingConfirmation || (route?.deviceId && !sockRef.current?.localReady?.(sid))) {
         toast("执行环境尚未确认。请在输入框旁重新检查，或选择云端容器。", "info");
         return false;
       }
@@ -505,6 +510,10 @@ export function useComposerSend({
         return false;
       }
       if (!recoveryIdentityIsCurrent() || (canSendInMode && !canSendInMode(sessionId))) return false;
+      if (!sameDestination()) {
+        toast("运行环境已更改，消息未发送。请确认目标后重试。", "info");
+        return false;
+      }
       if (sendCollab.swarmFallbackToSolo && !slashSwarm?.matched) {
         toast("当前模型暂不支持蜂群模式，本次已按单人模式发送", "info");
       }

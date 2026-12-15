@@ -218,6 +218,20 @@ describe('cursorModelPicker', () => {
   })
 })
 
+describe('Astra 400K tier selection', () => {
+  it('keeps the current tier on row click and never substitutes 1M for missing or degraded 400K', () => {
+    const spec = CONTEXT_TIER_FAMILIES.find((f) => f.family === 'gpt-6.3-astra')!
+    const id = 'gpt-6.3-astra-400k'
+    const models = [{ id: spec.standardId }, { id }, { id: spec.longId }]
+    expect(resolveContextPickerSelection(models, spec, id)).toBe(id)
+    expect(resolveContextPickerSelection(models, spec, id, 'standard')).toBe(spec.standardId)
+    expect(resolveContextPickerSelection([{ id: spec.longId }], spec, undefined, '400k')).toBeUndefined()
+    expect(resolveContextPickerSelection([...models.slice(2), { id, degraded: true }], spec, undefined, '400k')).toBeUndefined()
+    expect(longContextCostConfirmationRequired(spec.standardId, id)).toBe(false)
+    expect(longContextCostConfirmationRequired(id, spec.longId)).toBe(true)
+  })
+})
+
 describe('longContextCostConfirmationRequired', () => {
   it('warns whenever a non-1M source resolves to a selectable 1M target', () => {
     expect(longContextCostConfirmationRequired('gpt-6.1-sol', 'gpt-6.1-sol-1m')).toBe(true)

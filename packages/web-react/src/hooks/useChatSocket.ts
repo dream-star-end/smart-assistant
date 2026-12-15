@@ -7,7 +7,8 @@ import { reportClientFriction } from "../lib/clientFriction";
 import type { ChatMessage, ChatSession } from "../lib/chat/model";
 import { isLiveUnitsPage } from "../lib/chat/liveUnitsHydrate";
 import { isPermanentJournalError } from "../lib/chat/pure";
-import { ChatSocket, type ChatSnapshot, type DispatchStatus, type QueuedSteerClaimHandle } from "../lib/chat/socket";
+import { ExecutionPool } from "../lib/chat/executionPool";
+import { type ChatSnapshot, type DispatchStatus, type QueuedSteerClaimHandle } from "../lib/chat/socket";
 import { DeferredPayloadQueue } from "../lib/chat/deferredPayloadQueue";
 import type { TapePayloadExpectation } from "../lib/chat/tapePayload";
 import type { InboundMessage, MediaJobWire, RepoBindErrorWire, RepoStatusWire } from "../lib/chat/frames";
@@ -53,9 +54,9 @@ function persistSignature(s: StoredSession): string {
 /**
  * P4 —— 真实 WS 对话引擎的 React 绑定。
  *
- * 架构（spec §0）：ChatSocket 是渲染树之外的单例 service，持有 ws + 全部高频可变
+ * 架构（spec §0）：ExecutionPool 是渲染树之外的单例 service，持有 ws + 全部高频可变
  * 状态；本 hook 只做三件事：
- *  1. 按 auth 身份**惰性创建并复用**一个 ChatSocket（authRef 注入 token/续期回调）；
+ *  1. 按 auth 身份**按运行环境创建并复用** ChatSocket（authRef 注入 token/续期回调）；
  *  2. 用 `useSyncExternalStore` 订阅 service 的缓存快照（不每帧 setState）；
  *  3. 把 `gate.ready`（容器 ready）作为 connect 的**硬前置**喂给 service。
  *
@@ -65,7 +66,7 @@ export type UseChatSocket = {
   execution?: SessionExecution;
   canChangeExecution?: (sid: string) => boolean;
   matchesExecution?: (sid: string) => boolean;
-  localReady?: () => boolean;
+  localReady?: (id: string) => boolean;
   status: ChatSnapshot["status"];
   restoreBannerSessionIds?: ChatSnapshot["restoreBannerSessionIds"];
   transportPendingSessionIds?: ChatSnapshot["transportPendingSessionIds"];
@@ -359,9 +360,9 @@ export function useChatSocket(opts: {
   const [hydrationDone, setHydrationDone] = useState(false);
 
   // 单例 service：整个组件生命周期复用同一实例。
-  const socketRef = useRef<ChatSocket | null>(null);
+  const socketRef = useRef<ExecutionPool | null>(null);
   if (!socketRef.current) {
-    socketRef.current = new ChatSocket({
+    socketRef.current = new ExecutionPool({
       authorizeSwitch:(input,opts)=>authorizeSwitchRef.current?authorizeSwitchRef.current(input,opts):Promise.resolve({requestId:input.requestId,choice:true}),
       getToken: () => authRef.current?.snapshot().token ?? "",
       getAuthEpoch: () => authRef.current?.snapshot().epoch ?? -1,
@@ -400,13 +401,13 @@ export function useChatSocket(opts: {
         if (!a || !sock || requestIds.length === 0) return;
         const authEpoch = a.snapshot().epoch;
         const pending = api.getSession(a, sessId, 0, undefined, requestIds).then((detail) => {
-          if (authRef.current !== a || a.snapshot().epoch !== authEpoch || !sock.sessions.has(sessId)) return;
+          if (authRef.current !== a || a.snapshot().epoch !== authEpoch || !sock.read(sessId).sessions.has(sessId)) return;
           const snap = detail.permissionPrompts;
           if (!snap || snap.completeness === "unavailable") {
             permissionLookupFailRef.current.set(sessId, fails + 1);
             return;
           }
-          sock.applyPermissionPromptSnapshot(sessId, snap);
+          sock.read(sessId).applyPermissionPromptSnapshot(sessId, snap);
           const returned = new Set<string>();
           for (const item of [...(snap.items ?? []), ...(snap.lookups ?? [])]) {
             if (item.requestId) returned.add(item.requestId);
@@ -458,14 +459,15 @@ export function useChatSocket(opts: {
         if (!a) return false;
         const socket = socketRef.current;
         if (!socket) return false;
-        const sess = socket.sessions.get(sessId);
+        const initialLink = socket.read(sessId);
+        const sess = initialLink.sessions.get(sessId);
         if (!sess) return false;
         const authEpoch = a.snapshot().epoch;
         const isCurrent = (): boolean =>
           authRef.current === a &&
           a.snapshot().epoch === authEpoch &&
           socketRef.current === socket &&
-          socket.sessions.get(sessId) === sess &&
+          socket.read(sessId) === initialLink && initialLink.sessions.get(sessId) === sess &&
           (context?.isCurrent?.() ?? true);
         if (!isCurrent()) return false;
         try {
@@ -484,7 +486,7 @@ export function useChatSocket(opts: {
           // 唯一例外是 history revision 改变：即使 full 为空也必须应用，才能传播删除/清掉
           // 过期归档水合缓存；活跃轮仍由 applyServerMessages 的 active-turn guard 保护。
           if (serverMsgs && (serverMsgs.length > 0 || detail.isPartial || historyRepair)) {
-            socket?.applyServerMessages(
+            initialLink.applyServerMessages(
               sessId,
               detail.agentId || sess.agentId,
               serverMsgs,
@@ -507,7 +509,7 @@ export function useChatSocket(opts: {
               },
             );
           } else if (detail.permissionPrompts) {
-            socket.applyPermissionPromptSnapshot(sessId, detail.permissionPrompts);
+            initialLink.applyPermissionPromptSnapshot(sessId, detail.permissionPrompts);
           }
           if (context?.tapeProjectionOnly === true) {
             if (!isCurrent()) return false;
@@ -516,7 +518,7 @@ export function useChatSocket(opts: {
           }
           // The shared ChatSocket checkpoint performs one cold exact rebuild, then
           // every history/reconcile caller appends only records after its cursor.
-          await socket.hydrateDurableLiveFrameJournal(
+          await initialLink.hydrateDurableLiveFrameJournal(
             sessId,
             (after) => api.getSessionLiveFrames(a, sessId, after, 500),
             async () => {
@@ -525,7 +527,7 @@ export function useChatSocket(opts: {
               // detail→journal race without substituting a summary or truncation.
               const tapeDetail = await api.getSession(a, sessId, 0);
               if (!isCurrent()) return;
-              socket.applyServerMessages(
+              initialLink.applyServerMessages(
                 sessId,
                 tapeDetail.agentId || sess.agentId,
                 Array.isArray(tapeDetail.messages) ? tapeDetail.messages as ChatMessage[] : [],
@@ -563,8 +565,8 @@ export function useChatSocket(opts: {
         if (!a) return;
         const authEpoch = a.snapshot().epoch;
         const goal = await api.getSessionGoal(a, sessId);
-        if (authRef.current !== a || a.snapshot().epoch !== authEpoch || !socketRef.current?.sessions.has(sessId)) return;
-        socketRef.current.setGoalState(sessId, goal);
+        if (authRef.current !== a || a.snapshot().epoch !== authEpoch || !socketRef.current?.read(sessId).sessions.has(sessId)) return;
+        socketRef.current.read(sessId).setGoalState(sessId, goal);
       },
       // 首次发消息前在主控建 client_sessions 行（见 socket.ts deps.ensureServerSession 注释）。
       // fire-and-forget：建行是快 REST，远早于容器跑完 turn 后的 authored POST；失败不阻塞发送
@@ -634,22 +636,24 @@ export function useChatSocket(opts: {
 
   // 订阅 service 快照。
   const snap = useSyncExternalStore(socket.subscribe, socket.getSnapshot);
+  const focusId = opts.execution?.sessionId;
   const device = enabled ? opts.execution?.deviceId ?? null : null;
   useLayoutEffect(() => {
-    // Reconsider a deferred route only when transport/session state changes.
+    // Let the persistence effect flush the previous account before resetting
+    // its sessions. Retry an external, busy-session change after settlement.
     void snap.version;
-    socket.selectExecution(enabled ? userId ?? undefined : undefined, device);
-  }, [socket, enabled, userId, device, snap.version]);
+    if (enabled && userId) socket.select(userId, focusId, device);
+  }, [socket, enabled, userId, focusId, device, snap.version]);
 
   // 立即落盘句柄（isFinal / resume_failed / syncSession 触发）：推进单调 _writeEpoch、写盘并广播其他标签页。
   const persistSessionSnapshot = useCallback(
     (store: SessionStorageAdapter, sessId: string, stored: StoredSession) => {
-      const live = socket.sessions.get(sessId);
+      const live = socket.read(sessId).sessions.get(sessId);
       const nextEpoch = nextWriteEpoch(live?._writeEpoch, stored._writeEpoch);
       if (live) live._writeEpoch = nextEpoch;
       const stamped: StoredSession = { ...stored, _writeEpoch: nextEpoch };
       sigRef.current.set(sessId, persistSignature(stamped));
-      socket.markPersisted(sessId);
+      socket.read(sessId).markPersisted(sessId);
       return store.putSessionWithResult(stamped).then((res) => {
         if (storeRef.current !== store) return res;
         if (res.written) {
@@ -659,7 +663,7 @@ export function useChatSocket(opts: {
             stamped.updatedAt ?? stamped.lastAt,
           );
         } else if (res.newerRemote) {
-          socket.applyRemotePersistedSession(res.newerRemote);
+          socket.forSession(res.newerRemote.id).applyRemotePersistedSession(res.newerRemote);
           sigRef.current.set(sessId, persistSignature(res.newerRemote));
         }
         return res;
@@ -671,7 +675,7 @@ export function useChatSocket(opts: {
   persistRef.current = (sessId: string) => {
     const store = storeRef.current;
     if (!store) return;
-    const stored = socket.toStored(sessId);
+    const stored = socket.read(sessId).toStored(sessId);
     if (!stored) return;
     return persistSessionSnapshot(store, sessId, stored);
   };
@@ -717,7 +721,7 @@ export function useChatSocket(opts: {
     const store = createWebSessionStorage(userId, {
       onRemoteNewerSession: (newer) => {
         if (cancelled || storeRef.current !== store) return;
-        if (socket.applyRemotePersistedSession(newer)) {
+        if (socket.forSession(newer.id).applyRemotePersistedSession(newer)) {
           sigRef.current.set(newer.id, persistSignature(newer));
         }
       },
@@ -729,14 +733,14 @@ export function useChatSocket(opts: {
       if (cancelled || storeRef.current !== store) return;
       if (msg.type === "session_deleted") {
         sigRef.current.delete(msg.sessionId);
-        socket.removeSession(msg.sessionId);
+        socket.read(msg.sessionId).removeSession(msg.sessionId);
         return;
       }
-      const localEpoch = socket.sessions.get(msg.sessionId)?._writeEpoch ?? 0;
+      const localEpoch = socket.read(msg.sessionId).sessions.get(msg.sessionId)?._writeEpoch ?? 0;
       if (!shouldApplyRemoteEpoch(localEpoch, msg.writeEpoch)) return;
       void store.getSession(msg.sessionId).then((remote) => {
         if (cancelled || storeRef.current !== store || !remote) return;
-        if (socket.applyRemotePersistedSession(remote)) {
+        if (socket.forSession(remote.id).applyRemotePersistedSession(remote)) {
           sigRef.current.set(remote.id, persistSignature(remote));
         }
       });
@@ -749,9 +753,9 @@ export function useChatSocket(opts: {
       if (!st) return;
       const ids = new Set(socket.consumeDirtyPersistIds());
       const activeSessId = socket.getActiveSessionId();
-      if (activeSessId && socket.sessions.has(activeSessId)) ids.add(activeSessId);
+      if (activeSessId && socket.read(activeSessId).sessions.has(activeSessId)) ids.add(activeSessId);
       for (const id of ids) {
-        const stored = socket.toStored(id);
+        const stored = socket.read(id).toStored(id);
         if (!stored) continue;
         const sig = persistSignature(stored);
         if (sigRef.current.get(id) === sig) continue;
@@ -776,7 +780,7 @@ export function useChatSocket(opts: {
         for (const stored of all) {
           socket.loadStored(stored);
           sigRef.current.set(stored.id, persistSignature(stored));
-          socket.markPersisted(stored.id);
+          socket.read(stored.id).markPersisted(stored.id);
         }
         onHydratedRef.current?.(all);
       })
@@ -835,7 +839,7 @@ export function useChatSocket(opts: {
     const t = setTimeout(() => {
       const dirtyIds = socket.consumeDirtyPersistIds();
       for (const id of dirtyIds) {
-        const stored = socket.toStored(id);
+        const stored = socket.read(id).toStored(id);
         if (!stored) continue;
         const sig = persistSignature(stored);
         if (sigRef.current.get(id) === sig) continue;
@@ -848,88 +852,88 @@ export function useChatSocket(opts: {
   const getMessages = useCallback(
     (sessId: string | undefined) => {
       if (!sessId) return EMPTY_MESSAGES;
-      return (snap.sessions.get(sessId) ?? socket.sessions.get(sessId))?.messages ?? EMPTY_MESSAGES;
+      return (snap.sessions.get(sessId) ?? socket.read(sessId).sessions.get(sessId))?.messages ?? EMPTY_MESSAGES;
     },
     [snap, socket],
   );
   const getSession = useCallback(
     (sessId: string | undefined) =>
-      sessId ? (snap.sessions.get(sessId) ?? socket.sessions.get(sessId)) : undefined,
+      sessId ? (snap.sessions.get(sessId) ?? socket.read(sessId).sessions.get(sessId)) : undefined,
     [snap, socket],
   );
   const isSending = useCallback(
-    (sessId: string | undefined) => !!(sessId && socket.isSessionBusy(sessId)),
+    (sessId: string | undefined) => !!(sessId && socket.read(sessId).isSessionBusy(sessId)),
     [socket],
   );
 
   const dispatchStatus = useCallback(
-    (sessId: string | undefined) => (sessId ? socket.getDispatchStatus(sessId) : null),
+    (sessId: string | undefined) => (sessId ? socket.read(sessId).getDispatchStatus(sessId) : null),
     [socket],
   );
 
   const ensureSession = useCallback((sessId: string, agentId: string, title?: string) => {
-    socket.ensureSession(sessId, agentId, title);
+    socket.forSession(sessId).ensureSession(sessId, agentId, title);
   }, [socket]);
   const ensureServerSession = useCallback<UseChatSocket["ensureServerSession"]>(
-    (sessId, agentId, title) => socket.ensureServerSession(sessId, agentId, title),
+    (sessId, agentId, title) => socket.forSession(sessId).ensureServerSession(sessId, agentId, title),
     [socket],
   );
   const removeSession = useCallback((sessId: string) => {
-    socket.removeSession(sessId);
+    socket.read(sessId).removeSession(sessId);
   }, [socket]);
   const renameSession = useCallback(
-    (sessId: string, title: string) => socket.renameSession(sessId, title),
+    (sessId: string, title: string) => socket.read(sessId).renameSession(sessId, title),
     [socket],
   );
   const setSessionModel = useCallback(
-    (sessId: string, modelId: string, modelSwitchId?: string) => socket.setSessionModel(sessId, modelId, modelSwitchId),
+    (sessId: string, modelId: string, modelSwitchId?: string) => socket.read(sessId).setSessionModel(sessId, modelId, modelSwitchId),
     [socket],
   );
   const prepareModelSwitch = useCallback(
     (sessId: string, sourceModel: string, targetModel: string) =>
-      socket.prepareModelSwitch(sessId, sourceModel, targetModel),
+      socket.read(sessId).prepareModelSwitch(sessId, sourceModel, targetModel),
     [socket],
   );
   const cancelPendingModelSwitches = useCallback(
-    (sessId: string) => socket.cancelPendingModelSwitches(sessId),
+    (sessId: string) => socket.read(sessId).cancelPendingModelSwitches(sessId),
     [socket],
   );
   const compactSession = useCallback(
-    (sessId: string, instructions?: string) => socket.compactSession(sessId, instructions),
+    (sessId: string, instructions?: string) => socket.read(sessId).compactSession(sessId, instructions),
     [socket],
   );
-  const switchAgent = useCallback((sessId: string, agentId: string) => socket.switchAgent(sessId, agentId), [socket]);
-  const send = useCallback<UseChatSocket["send"]>((p) => socket.matchesExecution(p.sessId) ? socket.sendMessage(p) : Promise.resolve(false), [socket]);
-  const stop = useCallback<UseChatSocket["stop"]>((sessId, expectedClientMessageId) => socket.stopTurn(sessId, expectedClientMessageId), [socket]);
-  const retryMessage = useCallback<UseChatSocket["retryMessage"]>((p) => socket.retryMessage(p), [socket]);
+  const switchAgent = useCallback((sessId: string, agentId: string) => socket.read(sessId).switchAgent(sessId, agentId), [socket]);
+  const send = useCallback<UseChatSocket["send"]>((p) => socket.read(p.sessId).matchesExecution(p.sessId) ? socket.forSession(p.sessId).sendMessage(p) : Promise.resolve(false), [socket]);
+  const stop = useCallback<UseChatSocket["stop"]>((sessId, expectedClientMessageId) => socket.read(sessId).stopTurn(sessId, expectedClientMessageId), [socket]);
+  const retryMessage = useCallback<UseChatSocket["retryMessage"]>((p) => socket.read(p.sessId).retryMessage(p), [socket]);
   const continueInterruptedTurn = useCallback<UseChatSocket["continueInterruptedTurn"]>(
-    (p) => socket.continueInterruptedTurn(p),
+    (p) => socket.read(p.sessId).continueInterruptedTurn(p),
     [socket],
   );
-  const editQueuedMessage = useCallback<UseChatSocket["editQueuedMessage"]>((sessId, msgId) => socket.editQueuedMessage(sessId, msgId), [socket]);
-  const discardQueuedMessage = useCallback<UseChatSocket["discardQueuedMessage"]>((sessId, msgId) => socket.discardQueuedMessage(sessId, msgId), [socket]);
-  const claimQueuedSteer = useCallback<UseChatSocket["claimQueuedSteer"]>((sessId, msgId) => socket.claimQueuedSteer(sessId, msgId), [socket]);
-  const sendQueuedNow = useCallback<UseChatSocket["sendQueuedNow"]>((sessId, msgId) => socket.sendQueuedNow(sessId, msgId), [socket]);
+  const editQueuedMessage = useCallback<UseChatSocket["editQueuedMessage"]>((sessId, msgId) => socket.read(sessId).editQueuedMessage(sessId, msgId), [socket]);
+  const discardQueuedMessage = useCallback<UseChatSocket["discardQueuedMessage"]>((sessId, msgId) => socket.read(sessId).discardQueuedMessage(sessId, msgId), [socket]);
+  const claimQueuedSteer = useCallback<UseChatSocket["claimQueuedSteer"]>((sessId, msgId) => socket.read(sessId).claimQueuedSteer(sessId, msgId), [socket]);
+  const sendQueuedNow = useCallback<UseChatSocket["sendQueuedNow"]>((sessId, msgId) => socket.read(sessId).sendQueuedNow(sessId, msgId), [socket]);
   const setActiveSession = useCallback((sessId: string | undefined) => socket.setActiveSession(sessId), [socket]);
   const setGoalState = useCallback<UseChatSocket["setGoalState"]>(
-    (sessId, goal) => socket.setGoalState(sessId, goal),
+    (sessId, goal) => socket.read(sessId).setGoalState(sessId, goal),
     [socket],
   );
   const getTransientNotice = useCallback(
     (sessId: string | undefined) => {
       void snap.version; // 随快照版本触发重算（transient 提示 set/clear 都 scheduleNotify）
-      return sessId ? socket.getTransientNotice(sessId) : null;
+      return sessId ? socket.read(sessId).getTransientNotice(sessId) : null;
     },
     [snap, socket],
   );
   const respondPermission = useCallback<UseChatSocket["respondPermission"]>(
-    (p) => socket.respondPermission(p),
+    (p) => socket.read(p.sessId).respondPermission(p),
     [socket],
   );
 
   const mergeServerHistory = useCallback<UseChatSocket["mergeServerHistory"]>(
     (p) => {
-      socket.applyServerMessages(p.sessId, p.agentId, p.messages, p.full, p.maxSeq, {
+      socket.forSession(p.sessId).applyServerMessages(p.sessId, p.agentId, p.messages, p.full, p.maxSeq, {
         archivedThroughSeq: p.archivedThroughSeq,
         archivedCount: p.archivedCount,
         serverUpdatedAt: p.serverUpdatedAt,
@@ -950,17 +954,17 @@ export function useChatSocket(opts: {
   );
   const applyDurableLiveFrames = useCallback<UseChatSocket["applyDurableLiveFrames"]>(
     (sessId, frames, resetClientMessageIds) => {
-      socket.applyDurableLiveFrames(sessId, frames, resetClientMessageIds);
+      socket.forSession(sessId).applyDurableLiveFrames(sessId, frames, resetClientMessageIds);
     },
     [socket],
   );
   const runDurableLiveFrameHydration = useCallback<UseChatSocket["runDurableLiveFrameHydration"]>(
-    (sessId, hydrate) => socket.runDurableLiveFrameHydration(sessId, hydrate),
+    (sessId, hydrate) => socket.forSession(sessId).runDurableLiveFrameHydration(sessId, hydrate),
     [socket],
   );
   const hydrateDurableLiveFrameJournal = useCallback<UseChatSocket["hydrateDurableLiveFrameJournal"]>(
     (sessId, fetchPage, applyTapeProjection, fetchUnits) =>
-      socket.hydrateDurableLiveFrameJournal(sessId, fetchPage, applyTapeProjection, fetchUnits),
+      socket.forSession(sessId).hydrateDurableLiveFrameJournal(sessId, fetchPage, applyTapeProjection, fetchUnits),
     [socket],
   );
   // 统一时间线点击加载并发闸。同一页只能由显式按钮触发一次；滚动与重渲染
@@ -972,7 +976,7 @@ export function useChatSocket(opts: {
       const a = authRef.current;
       if (!a || !sessId) return { ok: false, loaded: 0, hasMore: false };
       if (olderHistoryFetchingRef.current.has(sessId)) return { ok: false, loaded: 0, hasMore: false };
-      const session = socket.sessions.get(sessId);
+      const session = socket.read(sessId).sessions.get(sessId);
       const cursor = session?._timelineCursor;
       const generation = session?._timelineGeneration;
       if (!session || session._timelineHasMore === false || typeof cursor !== "string" || !cursor) {
@@ -983,7 +987,7 @@ export function useChatSocket(opts: {
         const authEpoch = a.snapshot().epoch;
         const page = await api.getSessionTimelinePage(a, sessId, cursor, 100);
         const msgs = Array.isArray(page.messages) ? (page.messages as ChatMessage[]) : [];
-        const current = socket.sessions.get(sessId);
+        const current = socket.read(sessId).sessions.get(sessId);
         if (
           authRef.current !== a || a.snapshot().epoch !== authEpoch ||
           !current || current._timelineCursor !== cursor ||
@@ -993,10 +997,10 @@ export function useChatSocket(opts: {
           return { ok: false, loaded: 0, hasMore: current?._timelineHasMore !== false };
         }
         if (!Number.isSafeInteger(page.timelineGeneration) || page.timelineGeneration < 1) {
-          socket.syncHistoryNow(sessId);
+          socket.read(sessId).syncHistoryNow(sessId);
           return { ok: false, loaded: 0, hasMore: true, error: true };
         }
-        socket.prependTimelinePage(
+        socket.read(sessId).prependTimelinePage(
           sessId,
           msgs.filter((message) => message._turnTapeProcess !== true),
           cursor,
@@ -1011,7 +1015,7 @@ export function useChatSocket(opts: {
         ).length;
         return { ok: true, loaded: visibleLoaded, hasMore: !!page.hasMore };
       } catch (error) {
-        if (error instanceof ApiError && error.status === 409) socket.syncHistoryNow(sessId);
+        if (error instanceof ApiError && error.status === 409) socket.read(sessId).syncHistoryNow(sessId);
         return { ok: false, loaded: 0, hasMore: true, error: true }; // 失败:保留"可重试",hasMore 不封死
       } finally {
         olderHistoryFetchingRef.current.delete(sessId);
@@ -1023,7 +1027,7 @@ export function useChatSocket(opts: {
     async (sessId) => {
       const a = authRef.current;
       if (!a || !sessId) return { ok: false, loaded: 0, hasMore: false };
-      const session = socket.sessions.get(sessId);
+      const session = socket.read(sessId).sessions.get(sessId);
       const before = session?._liveUnitsBeforeCursor;
       if (!session || session._liveUnitsHasMoreBefore !== true || !before) {
         return { ok: true, loaded: 0, hasMore: false };
@@ -1036,7 +1040,7 @@ export function useChatSocket(opts: {
       liveUnitsFetchingRef.current.add(inflightKey);
       try {
         const raw = await api.getSessionLiveUnits(a, sessId, { n: 20, before });
-        const current = socket.sessions.get(sessId);
+        const current = socket.read(sessId).sessions.get(sessId);
         if (
           authRef.current !== a || a.snapshot().epoch !== authEpoch ||
           !current || current._liveUnitsBeforeCursor !== before
@@ -1047,13 +1051,13 @@ export function useChatSocket(opts: {
           return { ok: false, loaded: 0, hasMore: true, error: true };
         }
         const beforeCount = current.messages.length;
-        socket.prependLiveUnits(sessId, raw.units);
-        const updated = socket.sessions.get(sessId);
+        socket.read(sessId).prependLiveUnits(sessId, raw.units);
+        const updated = socket.read(sessId).sessions.get(sessId);
         if (updated) {
           updated._liveUnitsHasMoreBefore = raw.hasMoreBefore;
           updated._liveUnitsBeforeCursor = raw.beforeCursor;
         }
-        const loaded = Math.max(0, (socket.sessions.get(sessId)?.messages.length ?? beforeCount) - beforeCount);
+        const loaded = Math.max(0, (socket.read(sessId).sessions.get(sessId)?.messages.length ?? beforeCount) - beforeCount);
         return { ok: true, loaded, hasMore: raw.hasMoreBefore };
       } catch {
         return { ok: false, loaded: 0, hasMore: true, error: true };
@@ -1112,12 +1116,12 @@ export function useChatSocket(opts: {
   }, [userId]);
   useEffect(() => {
     const marks = auxiliaryScanMarkRef.current;
-    if (marks.size > socket.sessions.size) {
+    if (marks.size > socket.size) {
       for (const id of marks.keys()) {
-        if (!socket.sessions.has(id)) marks.delete(id);
+        if (!socket.read(id).sessions.has(id)) marks.delete(id);
       }
     }
-    for (const [sessId, session] of socket.sessions) {
+    for (const [sessId, session] of socket.entries()) {
       const prev = marks.get(sessId);
       if (prev && prev.ref === session.messages && prev.len === session.messages.length) {
         continue;
@@ -1147,7 +1151,7 @@ export function useChatSocket(opts: {
               : {}),
           },
         ).then((records) => {
-          if (records) socket.resolveTimelineAuxiliary(sessId, message._timelineUnitKey!, records);
+          if (records) socket.read(sessId).resolveTimelineAuxiliary(sessId, message._timelineUnitKey!, records);
         }).catch(() => {
           // Clear scan mark so next history/sync can retry this deferred locator.
           marks.delete(sessId);
@@ -1205,12 +1209,12 @@ export function useChatSocket(opts: {
     [userId],
   );
   const storedMaxSeq = useCallback(
-    (sessId: string | undefined) => (sessId && socket.sessions.get(sessId)?._maxSeq) || 0,
+    (sessId: string | undefined) => (sessId && socket.read(sessId).sessions.get(sessId)?._maxSeq) || 0,
     [socket],
   );
   const storedHistoryRevision = useCallback(
     (sessId: string | undefined) => {
-      const value = sessId ? socket.sessions.get(sessId)?._historyRevision : undefined;
+      const value = sessId ? socket.read(sessId).sessions.get(sessId)?._historyRevision : undefined;
       return typeof value === "number" && Number.isSafeInteger(value) && value >= 0 ? value : undefined;
     },
     [socket],
@@ -1231,24 +1235,24 @@ export function useChatSocket(opts: {
     if (st) await st.wipe();
   }, []);
   const sendRepoBind = useCallback(
-    (sessId: string, agentId: string, version: number) => socket.sendRepoBind(sessId, agentId, version),
+    (sessId: string, agentId: string, version: number) => socket.read(sessId).sendRepoBind(sessId, agentId, version),
     [socket],
   );
   const sendRepoUnbind = useCallback(
-    (sessId: string, version: number) => socket.sendRepoUnbind(sessId, version),
+    (sessId: string, version: number) => socket.read(sessId).sendRepoUnbind(sessId, version),
     [socket],
   );
   const retryConnectNow = useCallback(
-    (label?: string) => socket.retryConnectNow(label),
+    (label?: string) => socket.current.retryConnectNow(label),
     [socket],
   );
 
   return useMemo(
     () => ({
       execution: opts.execution,
-      localReady: () => socket.ws?.readyState === 1 && socket.relayReady,
-      canChangeExecution: (id: string) => socket.canChangeExecution(id),
-      matchesExecution: (id: string) => socket.matchesExecution(id),
+      localReady: (id: string) => socket.read(id).ws?.readyState === 1 && socket.read(id).relayReady,
+      canChangeExecution: (id: string) => socket.read(id).canChangeExecution(id),
+      matchesExecution: (id: string) => socket.read(id).matchesExecution(id),
       status: snap.status,
       restoreBannerSessionIds: snap.restoreBannerSessionIds,
       transportPendingSessionIds: snap.transportPendingSessionIds,

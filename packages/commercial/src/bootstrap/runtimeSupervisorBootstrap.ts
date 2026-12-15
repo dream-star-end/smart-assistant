@@ -390,6 +390,7 @@ export function assembleV3SupervisorCore(deps: {
   const v3Deps: V3SupervisorDeps = {
     ...(isSelfhostV5 ? {
       protectLocalAdminChat: true,
+      protectLocalVolumes: true,
       localTurnRollout: deps.env.OC_SELFHOST_TURN_ROLLOUT !== "0",
       enableImageHandoff: deps.env.OC_SELFHOST_IMAGE_HANDOFF !== "0",
     } : {}),

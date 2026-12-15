@@ -8,6 +8,13 @@ export type CursorPickerRow = {
   members: PublicModel[]
 }
 
+export type ContextPickerTier = 'standard' | '400k' | '1m'
+
+export function contextPickerTier(spec: ContextTierFamily, id?: string): ContextPickerTier {
+  if ('middleId' in spec && id === spec.middleId) return '400k'
+  return id === spec.longId ? '1m' : 'standard'
+}
+
 export type ContextPickerRow = {
   family: ContextTierFamilyId
   label: string
@@ -200,6 +207,7 @@ export function modelPickerRows(
       if (seenContext.has(context.family)) continue
       seenContext.add(context.family)
       const ids = new Set<string>([context.standardId, context.longId])
+      if ('middleId' in context) ids.add(context.middleId)
       rows.push({
         kind: 'context-family',
         row: {
@@ -428,14 +436,16 @@ export function resolveContextPickerSelection(
   members: readonly PublicModel[],
   spec: ContextTierFamily,
   currentId: string | undefined,
-  next?: { longContext?: boolean },
+  next?: ContextPickerTier,
 ): string | undefined {
   const current = contextFamilyByModelId(currentId)
-  const longContext =
-    next && 'longContext' in next
-      ? Boolean(next.longContext)
-      : current
-        ? current.longId === currentId
-        : contextFamilyDefaultLong(spec.family)
+  if (next === '400k' || (!next && contextPickerTier(spec, currentId) === '400k')) {
+    const middle = 'middleId' in spec && members.find((m) => m.id === spec.middleId && !isModelDegraded(m))
+    if (middle) return middle.id
+    if (next === '400k') return undefined // never substitute a paid tier for an explicit choice
+  }
+  const longContext = next
+    ? next === '1m'
+    : current ? current.longId === currentId : contextFamilyDefaultLong(spec.family)
   return pickContextPublicModel(members, spec, longContext)?.id
 }

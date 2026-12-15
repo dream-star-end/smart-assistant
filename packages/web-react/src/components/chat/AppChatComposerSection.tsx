@@ -541,7 +541,7 @@ export function AppChatComposerSection(
       } : null}>
       {!assistantMode && !demo && chat.execution && chat.matchesExecution?.(chat.execution.sessionId) === false && (
         <div role="status" className="mx-auto mb-1 max-w-3xl px-4 text-caption text-muted">
-          另一环境中的任务还在运行，结束后可在此发送。也可以在新窗口中继续。
+          此会话的运行环境已在其他窗口更改，当前任务结束后才能切换。
         </div>
       )}
       {!assistantMode && !demo && chat.execution?.awaitingConfirmation && (

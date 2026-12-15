@@ -386,6 +386,10 @@ export async function executeWorkerSteer(
   try {
     const native = await io.tryNativeSteer?.(userId, worker, message)
     if (native?.ok) {
+      if (io.coordination?.uid === userId) {
+        try { io.inbox.context.amended(userId,worker.parentSessionKey,jobId,message,Date.now()) }
+        catch (error) { io.warn(error) } // already accepted, never re-steer on bookkeeping failure
+      }
       io.emitInflightPush?.(userId, 'worker_steered', jobId)
       return {
         ok: true,

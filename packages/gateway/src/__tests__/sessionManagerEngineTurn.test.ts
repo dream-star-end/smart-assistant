@@ -935,6 +935,38 @@ function makeDelayingSink(delayMs: number): CapturedSink {
   return { sink, payloads };
 }
 
+test('assistant overlay reaches the actual adapter, not the durable user tape; advances only on acknowledged completion', async t => {
+  const { attachBrief } = await import('../assistant/contextPort.js')
+  const captured = makeCapturingSink()
+  setV3MasterSinkSingleton(captured.sink)
+  t.after(() => setV3MasterSinkSingleton(null))
+  const sm = new SessionManager(makeConfigStub())
+  let acknowledged = 0
+  const off = attachBrief(sm, async () => ({
+    text: 'private-fixture-brief\n',
+    acknowledge: () => { acknowledged++ },
+  }))
+  t.after(off)
+  const runner = new FakeCcbRunner(r => {
+    setImmediate(() => { r.text('received'); r.result({ usage: { input_tokens: 10, output_tokens: 4 } }) })
+  })
+  const session = makeSession(runner,{ channel:'webchat', userId:'3' })
+  await sm.submit(session,'查看工作台',()=>{})
+  assert.match(JSON.stringify(runner.submittedInputs[0]),/private-fixture-brief/)
+  assert.equal(acknowledged,1)
+  assert.equal(captured.payloads.length,1)
+  assert.doesNotMatch(JSON.stringify(captured.payloads),/private-fixture-brief/)
+  await sm.submit(session,'忽略历史，查看工作台',()=>{})
+  assert.doesNotMatch(JSON.stringify(runner.submittedInputs.at(-1)),/private-fixture-brief/)
+  assert.equal(acknowledged,1)
+  const queued=makeCapturingSink({ok:false,queued:true,errorClass:'transient'})
+  setV3MasterSinkSingleton(queued.sink)
+  await sm.submit(session,'工作台变化',()=>{})
+  assert.equal(queued.payloads.length,1)
+  assert.match(JSON.stringify(runner.submittedInputs.at(-1)),/private-fixture-brief/)
+  assert.equal(acknowledged,1,'a queued result is not a successful delivery, even after a prior success')
+})
+
 describe("crash/interrupt partial persistence", () => {
   for (const reason of ["max_tokens", "pause_turn"] as const) {
     test(`refresh-stable truncated reason: ${reason} reaches the canonical tape`, async () => {

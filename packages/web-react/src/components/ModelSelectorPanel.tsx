@@ -9,8 +9,7 @@ import {
   GROK_BUILD_MODEL_ID,
   type ModelPickerRow,
   availableCursorEfforts,
-  contextFamilyHasLong,
-  contextFamilyHasStandard,
+  type ContextPickerTier,
   cursorPickerDef,
   isGrokBuildCatalogId,
   longContextCostConfirmationRequired,
@@ -271,10 +270,7 @@ export function ModelSelectorPanel({
     selectedContextRow && selectedContextRow.kind === 'context-family'
       ? selectedContextRow.row.members
       : []
-  const showContextTier =
-    selectedContext != null &&
-    contextFamilyHasStandard(contextMembers, selectedContext) &&
-    contextFamilyHasLong(contextMembers, selectedContext)
+  const showContextTier = selectedContext != null && contextMembers.length > 1
   const showCursorContextTier =
     selectedCursor != null &&
     cursorFamilySupportsContextTier(selectedCursor.family) &&
@@ -336,7 +332,7 @@ export function ModelSelectorPanel({
   const selectContext = async (
     spec: ContextTierFamily,
     members: PublicModel[],
-    next?: { longContext?: boolean },
+    next?: ContextPickerTier,
   ) => {
     const id = resolveContextPickerSelection(members, spec, selectedId, next)
     if (!id || id === selectedId) return

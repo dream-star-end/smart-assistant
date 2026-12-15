@@ -50,6 +50,7 @@ import {
 } from "../syntheticEvalOverlayRuntime.js"
 import { SupervisorError } from "../types.js"
 import { isNotFound, wrapDockerError } from "./dockerErrorsAndImages.js"
+import { verifyLocalVolumes, type ExistingLocalVolumes } from "./localVolumeContinuity.js"
 import {
   v3CodexVolumeNameFor,
   v3ProjectsVolumeNameFor,
@@ -528,12 +529,18 @@ export async function ensureProvisionVolumes(
   uid: number,
   useRemote: boolean,
   hostId: string | undefined,
+  existingVolumes?: ExistingLocalVolumes,
 ): Promise<V3VolumeBundle> {
   const data = v3VolumeNameFor(uid);
   const projects = v3ProjectsVolumeNameFor(uid);
   const codex = v3CodexVolumeNameFor(uid);
   const userLocal = v3UserLocalVolumeNameFor(uid);
   const userConfig = v3UserConfigVolumeNameFor(uid);
+  if (existingVolumes) {
+    const names = { data, projects, codex, userLocal, userConfig };
+    await verifyLocalVolumes(deps, uid, names, existingVolumes);
+    return names;
+  }
   try {
     if (useRemote) {
       await settleAllVolumesOrThrow([

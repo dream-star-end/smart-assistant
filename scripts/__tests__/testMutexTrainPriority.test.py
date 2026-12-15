@@ -397,6 +397,117 @@ subprocess.Popen([*sys.argv[1:], str(os.getpid())], pass_fds=(8,))
         self.train("building")
         self.assert_refused(self.run_mutex(env=env))
 
+    def gate_env(self, command, timeout="12"):
+        # The gate and the real test-mutex share ONLY our private flock and DB.
+        mem = self.root / "meminfo"
+        mem.write_text("MemAvailable: 16384000 kB\nSwapTotal: 0 kB\nSwapFree: 0 kB\n")
+        return {**self.env, "SSH_ORIGINAL_COMMAND": command,
+                "OC_HOST_DEPLOY_LOCK_PATH": str(self.deploy), "OC_HOST_LEASE_DB_PATH": str(self.db),
+                "OC_HOST_GATE_SLOTS_DIR": str(self.root / "slots"), "OC_HOST_MEMINFO_FILE": str(mem),
+                "OC_HOST_WAIT_TIMEOUT_SEC": timeout, "OC_HOST_POLL_INTERVAL_SEC": "0.05",
+                "OC_HOST_OOM_SCORE_ADJ_FILE": str(self.root / "oom"), "OC_HOST_SYSTEMD_RUN_BIN": "none"}
+
+    def test_gate_busy_web_run_waits_outside_pool_then_runs_real_mutex(self):
+        self.npm_fixture()
+        gate = ["bash", str(ROOT / "scripts/host/oc-host-cmd-gate.sh")]
+        slots = self.root / "slots"
+        held = self.lock(self.root / "locks/oc-test-web-react.lock")
+        cmd = 'npm run test:web-react -- src/demo.test.tsx --reporter=dot'
+        # An explicit zero queue budget makes "not started" deterministic.
+        # Always release the fixture lock even on an unexpected admission.
+        log = self.root / "blocked.log"
+        p = self.start(gate, log, self.gate_env(cmd, "0"))
+        try:
+            self.until(lambda: p.poll() is not None or list(slots.glob("*.meta")), "gate failed to decide")
+            self.assertFalse(list(slots.glob("*.meta")), "took compute before mutex")
+            self.assertEqual(p.wait(timeout=4), 75, log.read_text())
+            self.assertIn("reason=test_family", log.read_text())
+            self.assertFalse(self.sentinel.exists())
+            self.assertFalse(list(slots.glob("*.wait.*")))
+            # The lock can also appear AFTER this request joined a FIFO.
+            fcntl.flock(held, fcntl.LOCK_UN)
+            deploy = self.lock(self.deploy)
+            queued = self.start(gate, self.root / "queued.log", self.gate_env(cmd))
+            self.until(lambda: list(slots.glob("medium.wait.*")), "no medium FIFO")
+            fcntl.flock(held, fcntl.LOCK_EX)
+            self.until(lambda: not list(slots.glob("medium.wait.*")), "blocked family kept its FIFO ticket")
+            deploy.close()
+            # Same class, unrelated work must run even with a family waiter.
+            (self.root / "independent.test.mjs").write_text('import fs from "node:fs"; fs.writeFileSync("other", "ran");\n')
+            other = subprocess.run(gate, cwd=self.root, env=self.gate_env("node --test independent.test.mjs", "2"),
+                                   capture_output=True, text=True, timeout=10)
+            self.assertIsNone(queued.poll())
+            self.assertFalse(list(slots.glob("*.meta")))
+            self.assertFalse(list(slots.glob("*.wait.*")))
+            self.assertEqual(other.returncode, 0, other.stderr)
+            self.assertEqual((self.root / "other").read_text(), "ran")
+            self.assertFalse(self.sentinel.exists())
+        finally:
+            held.close()
+        self.assertEqual(queued.wait(timeout=12), 0, (self.root / "queued.log").read_text())
+        self.assertEqual(json.loads(self.sentinel.read_text()), ["run", "src/demo.test.tsx", "--reporter=dot"])
+
+    def test_gate_web_launch_race_across_pools_and_no_fd_leak(self):
+        # Pause before npm can even open the real mutex. A second entrant
+        # must not consume a medium slot behind the heavy launcher.
+        npm = self.root / "bin/npm"
+        npm.write_text("""#!/bin/bash
+for f in /proc/$$/fd/*; do
+  [[ "$(readlink "$f")" != */family.*.launch ]] || exit 90
+done
+if [[ "$2" == test:web-react && $# == 2 ]]; then
+  touch launched
+  for i in {1..200}; do [[ ! -e finish ]] || exit 23; sleep .05; done
+  exit 91
+fi
+echo "$2" >> runs
+""")
+        npm.chmod(0o755)
+        self.env["PATH"] = str(npm.parent) + ":" + self.env["PATH"]
+        gate = ["bash", str(ROOT / "scripts/host/oc-host-cmd-gate.sh")]
+        p = self.start(gate, self.root / "launch.log", self.gate_env("cd . && npm run test:web-react"))
+        def run(cmd):
+            return subprocess.run(gate, cwd=self.root, env=self.gate_env(cmd, "0"),
+                                  capture_output=True, text=True, timeout=8)
+        try:
+            self.until(lambda: (self.root / "launched").exists(), "first launcher missing")
+            cmd = "npm run-script test:web-react -- src/a.test.tsx"
+            blocked = run(cmd)
+            self.assertEqual(blocked.returncode, 75, blocked.stderr)
+            self.assertIn("reason=test_family", blocked.stderr)
+            self.assertEqual(run("npm run test:gateway").returncode, 0)
+            self.assertEqual((self.root / "runs").read_text(), "test:gateway\n")
+        finally:
+            (self.root / "finish").touch()
+        self.assertEqual(p.wait(timeout=5), 23)
+        self.assertEqual(run(cmd).returncode, 0)
+        self.assertEqual((self.root / "runs").read_text().splitlines(), ["test:gateway", "test:web-react"])
+
+    def test_gate_family_probe_is_negative_only_and_preserves_train_fence(self):
+        gate = ["bash", str(ROOT / "scripts/host/oc-host-cmd-gate.sh")]
+        npm = self.root / "bin/npm"
+        npm.write_text('#!/bin/bash\necho ok > "$TEST_SENTINEL"\n')
+        npm.chmod(0o755)
+        self.env["PATH"] = str(npm.parent) + ":" + self.env["PATH"]
+        def run(cmd):
+            return subprocess.run(gate, cwd=self.root, env=self.gate_env(cmd, "0"),
+                                  capture_output=True, text=True, timeout=8)
+        lock = self.root / "locks/oc-test-commercial.lock"
+        held = self.lock(lock)
+        cmd = 'true; npm run test:commercial:integ; true'
+        self.assertIn("reason=test_family", run(cmd).stderr)
+        held.close()
+        self.assertTrue(lock.exists())
+        self.train("planned")
+        blocked = run(cmd)
+        self.assertEqual(blocked.returncode, 75)
+        self.assertIn("reason=train_active", blocked.stderr)
+        self.assertFalse(self.sentinel.exists())
+        with self.database() as db:
+            db.execute("UPDATE train SET status='committed'")
+        self.assertEqual(run(cmd).returncode, 0)
+        self.assertTrue(self.sentinel.exists())
+
     def npm_fixture(self):
         package = json.loads((ROOT / "package.json").read_text())
         package["workspaces"] = ["packages/web-react"]

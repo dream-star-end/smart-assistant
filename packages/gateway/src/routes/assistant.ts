@@ -36,6 +36,7 @@ import {
 } from '../assistant/confirmations.js'
 import type { DecisionRouter } from '../assistant/decisionRouter.js'
 import { parsePreferencesPatch } from '../assistant/parsePreferences.js'
+import { learnedPractice } from '../assistant/contextBrief.js'
 import type { AssistantOffice } from '../assistant/office.js'
 import { inflight } from '../assistant/inflight.js'
 import { type PersonalCoordination, scopePersonalCoordination } from '../assistant/sessionCoordination.js'
@@ -273,12 +274,21 @@ async function executeAssistantDispatch(
       const routeInput: AssistantDispatchRequest = input.notifyPolicy
         ? input
         : { ...input, notifyPolicy: prefs.defaultNotifyPolicy }
-      const userHint = opts.precomputedDecision
-        ? null
-        : io.inbox.getLearningSummary(userId).hintSummary
+      const now = Date.now()
+      const learning = opts.precomputedDecision ? undefined : io.inbox.getLearningSummary(userId, now)
+      let practice = ''
+      const personal = io.coordination?.uid === userId
+      if (personal && learning?.enabled) {
+        try {
+          practice = learnedPractice(io.inbox, userId, parentKey, input.goal.slice(0, 360), now, learning)
+        } catch (error) {
+          io.warn(error)
+        }
+      }
+      const userHint = [practice, learning?.hintSummary].filter(Boolean).join(' ') || undefined
       const decision =
         opts.precomputedDecision ??
-        (await io.router.route(routeInput, { userId, userHint: userHint || undefined }))
+        (await io.router.route(routeInput, { userId, personal, userHint }))
       const riskOrInjection = Boolean(decision.riskAlert || decision.injectionRisk)
       const needsClarification = io.coordination && decision.routeAction === 'clarify_first' && !riskOrInjection
       const needsBudgetNotice =
@@ -316,7 +326,10 @@ async function executeAssistantDispatch(
       if (needsBudgetNotice) {
         return createPendingConfirmationOutcome(io, userId, operationId, parentKey, persisted, decision, 'budget')
       }
-      const shaped = shapeDispatchForExecMode(input.goal, input.context, decision)
+      // Deduplicate only a byte-identical echo. Do not truncate an explicit
+      // constraint or transfer the assistant's working set to specialists.
+      const context = personal && input.context === input.goal ? undefined : input.context
+      const shaped = shapeDispatchForExecMode(input.goal, context, decision)
       if (io.coordination) io.inbox.receipts.expectDelegate(userId, operationId, parentKey, decision)
       io.operations.expectDelegate(operationId, parentKey, shaped.goal, decision, shaped.fallbackGoal)
       const receipt = await io.delegate(req, {

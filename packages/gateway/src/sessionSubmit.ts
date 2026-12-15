@@ -13,6 +13,7 @@ import {
   type ServiceTier,
   type TurnPromptProof,
 } from '@openclaude/protocol'
+import { readAssistantTail, withAssistantTail } from './assistant/contextPort.js'
 import { isCcbSlashCommandPrompt } from './ccbNativeCompaction.js'
 import { restartRunnerForConfigChange } from './runnerConfigRestart.js'
 import { BOX_IDLE_PRE_EXPIRY_MIN_TOKENS, boxIdlePreExpiryMs, cancelIdlePreExpiry } from './boxContextBudget.js'
@@ -102,6 +103,8 @@ import { log } from './sessionManagerLog.js'
 import type { PreInjectHistoryGuard } from './sessionTurnCancel.js'
 import {
   isSessionCompacting,
+  beginCheckpointTurnOutcome,
+  hasCompletedTurnReceipt,
   type PersistedCheckpointRecord,
 } from './sessionCheckpointStore.js'
 import { prepareSessionAuthorityBeforeCreate } from './sessionAuthorityHook.js'
@@ -732,6 +735,10 @@ export async function submit(
       contextPrepDeps.prepareEfficiencyTurnNote = () => efficiencyNotePromise
     }
     const prep = await prepareSubmitRunnerPayload({ session, userTextOrBlocks, opts, consumingModelSwitch, transition, deps: contextPrepDeps, onHistoryGuard: (g) => { historyGuard = g } })
+    const assistantTail = skipEfficiencyNote || consumingModelSwitch
+      ? undefined
+      : await readAssistantTail(this, session, turnUserText, memoryTurnPolicy.allowed)
+    if (assistantTail?.acknowledge) beginCheckpointTurnOutcome(session)
     pendingCheckpoint = prep.pendingCheckpoint
     assertSessionCurrent()
     closeHelpLogical = getSystemHelpRelay(this)?.begin(session, opts?.systemHelpBootstrap)
@@ -740,13 +747,17 @@ export async function submit(
     beginTurnOverflowContext(session, userTextOrBlocks, pendingCheckpoint?.generation, prep.effectiveMasterHistoricalMessages ?? undefined)
     const effectiveOnEvent = wrapOnEventForHeadlessPermissionAutoDeny({ session, onEvent })
     logicalTurnRun = this.runOneTurnWithRetry(
-      session, prep.runnerPayload, effectiveOnEvent, requestId, traceId, opts?.collabAgentPolicy, opts?.modelAuthority,
+      session, withAssistantTail(prep.runnerPayload, assistantTail), effectiveOnEvent, requestId, traceId, opts?.collabAgentPolicy, opts?.modelAuthority,
       opts?.replayLifecycle?.clientMessageId, opts?.dispatchContext, opts?.queueLifecycle, logicalTurnAbort.signal,
-      consumingModelSwitch ? [] : prep.contextOverflowRetryInputs, opts?.automaticRetryState,
+      consumingModelSwitch ? [] : prep.contextOverflowRetryInputs.map(input => withAssistantTail(input, assistantTail)),
+      opts?.automaticRetryState,
       consumingModelSwitch ? transition : undefined, opts?.grokExecutionDescriptor, historyGuard?.restore,
     )
     try {
       await Promise.race([logicalTurnRun, watchdog.promise])
+      if (assistantTail?.acknowledge && !logicalTurnAbort.signal.aborted && hasCompletedTurnReceipt(session)) {
+        assistantTail.acknowledge()
+      }
       checkpointAcked = ackTurnCheckpointOnSuccess({
         session, activeCkptGen: getTurnActiveCheckpointGeneration(session) ?? pendingCheckpoint?.generation,
         opts, requestId, authorityStateRuntime: this.authorityStateRuntime,

@@ -13,6 +13,7 @@ import type {
   AssistantRoutingMetrics,
 } from '@openclaude/protocol'
 import Database from 'better-sqlite3'
+import { AssistantContextStore } from './contextStore.js'
 import { ReceiptLedger } from './receiptLedger.js'
 import { OfficeControl } from './officeControl.js'
 import { OfficeRecords } from './officeRecords.js'
@@ -165,6 +166,7 @@ function decodeConfirmation(row: RawConfirmationRow): ConfirmationRecord {
 
 export class AssistantCallbackInbox {
   private readonly db: Database.Database
+  readonly context: AssistantContextStore
   readonly control: OfficeControl
   readonly receipts: ReceiptLedger
   readonly officeRecords: OfficeRecords
@@ -274,6 +276,7 @@ export class AssistantCallbackInbox {
       this.db.exec('ALTER TABLE assistant_preferences ADD COLUMN learning_reset_at INTEGER')
     }
     ensureAssistantRoutingMetricsSchema(this.db)
+    this.context = new AssistantContextStore(this.db)
   }
 
   close() { this.db.close() }

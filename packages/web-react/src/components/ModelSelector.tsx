@@ -112,7 +112,11 @@ function triggerLabel(
     const cursor = cursorPickerDef(selected)
     if (cursor) return cursor.familyLabel
     const context = contextFamilyByModelId(selected.id)
-    if (context) return context.familyLabel
+    if (context) {
+      return 'middleId' in context && selected.id === context.middleId
+        ? context.familyLabel + ' 400K'
+        : context.familyLabel
+    }
     if (isGrokBuildCatalogId(selected.id)) {
       const standard = models.find((m) => m.id === GROK_BUILD_MODEL_ID)
       return standard ? modelLabel(standard) : 'Grok 4.7'

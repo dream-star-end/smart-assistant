@@ -23,6 +23,7 @@ export interface DecisionRouteOptions {
   /** Authenticated gateway owner; not accepted from dispatch arguments. */
   readonly userId?: string
   readonly userHint?: string | null
+  readonly personal?: boolean
 }
 
 export interface PlatformLlmRouterConfig {
@@ -630,6 +631,11 @@ export class DecisionRouter {
   // completed decisions, consent, worker results or failures survive settlement.
   private async classifyOnce(req: AssistantDispatchRequest, opts?: DecisionRouteOptions) {
     const heuristic = classifyHeuristically(req)
+    // Protect both the specialist budget and the full-text risk checks.
+    // A partial classifier verdict must never lower the original risk.
+    if (opts?.personal && Buffer.byteLength(formatRouterInput(req, opts.userHint)) > 4096) {
+      return { answer: heuristic, source: 'heuristic_rules' as const }
+    }
     const hasOverride = Boolean(req.model || req.effort || req.execMode || req.targetAgentId)
     const resolve = () => this.resolveAnswer(req, heuristic, hasOverride, opts?.userHint)
     if (!opts?.userId || !req.parentSessionKey || this.config.enabled === false ||

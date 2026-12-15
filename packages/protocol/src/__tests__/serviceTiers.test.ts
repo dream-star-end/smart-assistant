@@ -32,6 +32,7 @@ describe('OCV5-434 / OCV5-798 service tiers', () => {
   it('routes OpenCode Go Fast models and active local Codex GPT-6 models, never remote or retired', () => {
     for (const id of [
       'gpt-6.3-astra',
+      'gpt-6.3-astra-400k',
       'gpt-6.3-astra-1m',
       'gpt-6.2-astra',
       'gpt-6.2-astra-1m',

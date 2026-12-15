@@ -3,7 +3,7 @@ import { classifyHttpOutcome, type PoolOutcome } from "./policy/outcome.js";
 import { healthWeight, rankWRH } from "./policy/select.js";
 import { applyTableMemberOutcome, RELAY_KEY_MEMBERS } from "./policy/tableMembers.js";
 import type { PoolClient } from "pg";
-import { codexTransportModelId, isCodexLongContextModel } from "@openclaude/protocol";
+import { CODEX_ASTRA_400K_ID, codexTransportModelId, isCodexLongContextModel } from "@openclaude/protocol";
 
 import { encrypt, decryptToBuffer } from "../crypto/aead.js";
 import { loadKmsKey, zeroBuffer } from "../crypto/keys.js";
@@ -304,10 +304,15 @@ export async function listEnabledGroupsForModel(args: {
   provider?: AccountGroupProvider;
   runner?: QueryRunner;
 }): Promise<AccountGroupRow[]> {
+  // ChatGPT-signed-in Codex has no long-context multiplier. Never fall through
+  // to API-key pricing above 272K for the same-price Astra 400K tier.
+  const oauthOnly = args.provider === "codex" && args.modelId.trim() === CODEX_ASTRA_400K_ID;
+  if (oauthOnly && args.kind && args.kind !== "official_oauth") return [];
   const params: unknown[] = [groupLookupModelId(args.modelId, args.provider)];
   const where = ["g.enabled = TRUE", "gm.model_id = $1"];
-  if (args.kind !== undefined) {
-    params.push(args.kind);
+  const kind = oauthOnly ? "official_oauth" : args.kind;
+  if (kind !== undefined) {
+    params.push(kind);
     where.push(`g.kind = $${params.length}`);
   }
   if (args.provider !== undefined) {

@@ -85,6 +85,12 @@ describe('codexReasoningEffortConfig', () => {
 })
 
 describe('buildCodexLongContextArgs', () => {
+  it('selects an effective 400K for Astra only on the new tier', () => {
+    assert.deepEqual(buildCodexLongContextArgs('gpt-6.3-astra-400k'), ['-c', 'model_context_window=421053'])
+    assert.deepEqual(buildCodexLongContextArgs('gpt-6.3-astra'), [])
+    assert.deepEqual(buildCodexLongContextArgs('gpt-6.3-astra-1m'), [])
+  })
+
   it('injects 1M window only for GPT 1M twins', () => {
     assert.deepEqual(buildCodexLongContextArgs('gpt-5.6-sol-1m'), [
       '-c',

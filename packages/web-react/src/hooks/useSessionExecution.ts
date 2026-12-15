@@ -29,7 +29,7 @@ export function useSessionExecution(
       awaitingConfirmation: Boolean(deviceId && !usable(paired)),
       async switchExecutionEnv(next, requestedId) {
         if (!auth || !userId || auth.snapshot().epoch !== epoch || !canChange()) return null;
-        const target = requestedId ? devices.devices.find(d => d.id === requestedId) : devices.onlineDevice;
+        const target = requestedId ? devices.devices.find(d => d.id === requestedId) : devices.devices.length === 1 ? devices.onlineDevice : null;
         if (next === "desktop" && (!target?.id || !usable(target))) return null;
         const id = next === "desktop" ? target!.id : null;
         selectSessionDevice(userId, sessionId, id);

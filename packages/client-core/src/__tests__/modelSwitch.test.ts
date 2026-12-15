@@ -18,6 +18,15 @@ const MODELS: PublicModel[] = [
 ];
 
 describe("client-core modelSwitch context watermark guards (ODF-03)", () => {
+  it("offers compaction for a full Astra 400K session returning to the implicit standard window only", () => {
+    const standard = "gpt-6.3-astra";
+    const middle = "gpt-6.3-astra-400k";
+    const models = [{ id: standard, context_window: null }, { id: middle, context_window: 400_000 }];
+    assert.equal(modelSwitchCompactionReason(models, standard, middle, true, 210_000), null);
+    assert.equal(modelSwitchCompactionReason(models, middle, standard, true, 500), null);
+    assert.equal(modelSwitchCompactionReason(models, middle, standard, true, 310_000)?.contextDowngrade, true);
+  });
+
   it("preserves legacy 4-arg compaction behavior when estimatedContextTokens is omitted", () => {
     assert.deepEqual(modelSwitchCompactionReason(MODELS, "vision-long", "text-short", true), {
       visionDowngrade: true,
