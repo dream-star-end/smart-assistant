@@ -86,6 +86,38 @@ test("2. v5-ci.yml ci-queue-sentinel waits for changes so first-wave suite requi
   }
 });
 
+test("protocol and client-core install only their locked workspaces, never trim the test commands", () => {
+  const { jobs } = parseYaml(readFileSync(V5_CI_YML, "utf8"));
+  const manifest = JSON.parse(readFileSync(join(ROOT, "package.json"), "utf8"));
+  const cache = ["package-lock.json", "package.json", "packages/protocol/package.json",
+    "packages/kernel/package.json", "packages/client-core/package.json"];
+  for (const [job, workspaces, run] of [
+    ["protocol", ["packages/protocol", "packages/kernel"], "npm run test:protocol && npm run test:kernel"],
+    ["client-core", ["packages/client-core"], "npm run test:client-core"],
+  ] as const) {
+    const steps = jobs[job].steps;
+    assert.deepEqual(steps.map((s: {name: string}) => s.name),
+      ["Checkout", "Setup Node", "Install dependencies", "Run " + job]);
+    const setup = steps[1];
+    assert.equal(setup.uses, "actions/setup-node@v4");
+    assert.equal(setup.with.cache, "npm");
+    assert.deepEqual(setup.with["cache-dependency-path"].trim().split("\n"), cache);
+    for (const pkg of workspaces) assert.ok(manifest.workspaces.includes(pkg));
+    const install = steps[2];
+    assert.equal(install.if, undefined);
+    assert.equal(install["continue-on-error"], undefined);
+    const expected = ["ci", "--prefer-offline", "--include-workspace-root",
+      ...workspaces.flatMap(w => ["--workspace", w])];
+    assert.equal(install.run, ["npm", ...expected].join(" "));
+    assert.equal(steps[3].run, run);
+    assert.equal(steps[3].if, undefined);
+  }
+  // These jobs exercise code beyond their apparent workspace boundary.
+  assert.equal(jobs.channels.steps[2].run, "npm ci");
+  const suite = jobs.suite.steps.find((s: {name: string}) => s.name === "Install dependencies");
+  assert.match(suite.run, /run-parallel\.sh 'npm ci --prefer-offline' /);
+});
+
 test("required jobs: real parallel installer waits for both sides and cannot hide either failure", (t) => {
   const { jobs } = parseYaml(readFileSync(V5_CI_YML, "utf8"));
   const step = (job: string, name: string): string =>
