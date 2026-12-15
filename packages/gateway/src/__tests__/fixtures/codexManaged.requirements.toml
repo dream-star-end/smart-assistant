@@ -1,0 +1,19 @@
+[hooks]
+[[hooks.PreToolUse]]
+[[hooks.PreToolUse.hooks]]
+type = "command"
+command = "node /opt/gate.mjs"
+onFailure = "block"
+timeout = 3
+[[hooks.PreModelRequest]]
+[[hooks.PreModelRequest.hooks]]
+type = "command"
+command = "node /opt/gate.mjs"
+onFailure = "continue"
+timeout = 3
+[[hooks.PostModelRequest]]
+[[hooks.PostModelRequest.hooks]]
+type = "command"
+command = "node /opt/gate.mjs"
+onFailure = "continue"
+timeout = 3

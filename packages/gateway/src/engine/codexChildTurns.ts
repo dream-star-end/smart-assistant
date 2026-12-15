@@ -3,7 +3,7 @@ import { NATIVE_MEMBER_LIMIT, nativeTerminal, type NativeState } from '@openclau
 type Frame = Record<string, unknown>
 type Child = { turn: string; status: NativeState; tokens?: number; requested?: boolean }
 type Interrupt = (target: { threadId: string; turnId: string }) => Promise<unknown>
-type Report = (id: string, state: NativeState, tokens?: number) => void
+type Report = (id: string, state: NativeState, tokens: number | undefined, turn: string) => void
 
 /** One parent attempt. Observe only identity, terminal status and cumulative
  * thread counts. No child payload ever enters the parent's output/usage. */
@@ -28,7 +28,7 @@ export class CodexChildTurns {
 
   private flush(id: string, child: Child): void {
     if (!this.bound.has(id)) return
-    this.report(id, child.status, child.tokens)
+    this.report(id, child.status, child.tokens, child.turn)
     if (this.stop) this.interrupt(id, this.stop)
   }
 

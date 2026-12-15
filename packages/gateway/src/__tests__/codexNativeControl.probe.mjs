@@ -12,6 +12,7 @@ import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
 import { isAbsolute, join } from 'node:path'
 import { createInterface } from 'node:readline'
+import { pathToFileURL } from 'node:url'
 
 const binary = process.argv[2]
 assert.ok(binary && isAbsolute(binary))
@@ -19,7 +20,8 @@ const bounded = (promise, label) => Promise.race([promise, new Promise((_, rejec
   setTimeout(() => reject(new Error('timeout: ' + label)), 15_000).unref()
 })])
 
-async function measure(cwd, model, enabled, resume) {
+export async function measure(cwd, model, enabled, resume, control) {
+  const expected = control?.expected ?? (enabled ? 2 : 0)
   let advertisesSpawn
   const pending = new Map()
   const children = new Map()
@@ -61,6 +63,7 @@ async function measure(cwd, model, enabled, resume) {
       const body = JSON.parse(Buffer.concat(chunks).toString())
       assert.equal(body.model, model)
       const thread = req.headers['thread-id']
+      control?.wire(req, res)
       assert.ok(thread)
       if (thread !== root) {
         assert.ok(enabled, 'disabled CLI issued a child request')
@@ -76,7 +79,7 @@ async function measure(cwd, model, enabled, resume) {
         if (!resume) assert.equal(advertisesSpawn, enabled)
         assert.equal(body.reasoning?.effort, enabled ? 'xhigh' : 'max')
         frames.push('calls')
-        const tools = ['cancelled', 'sibling'].map(name => ({
+        const tools = (control?.tasks ?? ['cancelled', 'sibling']).map(name => ({
           type: 'function_call', namespace: 'collaboration', name: 'spawn_agent',
           id: 'fc_' + name, call_id: 'call_' + name,
           arguments: JSON.stringify({ task_name: name, fork_turns: 'none', message: 'offline-' + name }),
@@ -93,7 +96,7 @@ async function measure(cwd, model, enabled, resume) {
   await once(server, 'listening')
   const base = 'http://127.0.0.1:' + server.address().port + '/v1'
   // A temporary user hook without a trusted deployment must not count as a hard gate.
-  await writeFile(join(cwd, 'hooks.json'), JSON.stringify({ hooks: { PreToolUse: [
+  if (!control) await writeFile(join(cwd, 'hooks.json'), JSON.stringify({ hooks: { PreToolUse: [
     { hooks: [{ type: 'command', command: 'exit 2' }] },
   ] } }))
   const effort = enabled ? 'ultra' : 'max'
@@ -104,7 +107,7 @@ async function measure(cwd, model, enabled, resume) {
     'agents.enabled=' + enabled, 'features.multi_agent=' + enabled, 'features.multi_agent_v2=' + enabled,
   ]
   const proc = spawn(binary, ['app-server', ...cfg.flatMap(flag => ['-c', flag]), '--listen', 'stdio://'],
-    { cwd, env: { PATH: process.env.PATH, HOME: cwd, CODEX_HOME: cwd, OPENAI_API_KEY: 'offline-only' } })
+    { cwd, env: { PATH: process.env.PATH, HOME: cwd, CODEX_HOME: cwd, OPENAI_API_KEY: 'offline-only', ...control?.env } })
   proc.on('error', fail)
   proc.stderr.resume()
   const lines = createInterface({ input: proc.stdout })
@@ -126,6 +129,7 @@ async function measure(cwd, model, enabled, resume) {
         return
       }
       if (!p) return
+      control?.frame(method, p)
       if (method === 'item/started' && p.threadId === root &&
           p.item?.type === 'subAgentActivity' && p.item.kind === 'started') {
         assert.equal(p.item.model, model)
@@ -149,13 +153,21 @@ async function measure(cwd, model, enabled, resume) {
     root = thread.id
     const listing = await rpc('hooks/list', { cwds: [cwd] })
     const hook = listing.data[0].hooks.find(h => h.eventName === 'preToolUse')
-    assert.equal(hook?.trustStatus, 'untrusted')
+    if (control) control.arm(init, root, listing, (await rpc('configRequirements/read', {})).requirements)
+    else assert.equal(hook?.trustStatus, 'untrusted')
     await rpc('turn/start', { threadId: root, input: [{ type: 'text', text: 'offline control' }], effort,
       collaborationMode: { mode: 'default', settings: { model, reasoning_effort: effort, developer_instructions: null } },
       sandboxPolicy: { type: 'readOnly', networkAccess: false },
     })
     await wait(() => parentFollowup, 'parent followup')
-    if (enabled) {
+    if (expected === 1) {
+      const only = children.get('call_cancelled')
+      assert.ok(only)
+      await wait(() => started(only) && bodies.has(only), 'only reserved child')
+      send(bodies.get(only), message('only'), 307)
+      await wait(() => terminal(only), 'only child finished')
+      assert.equal(terminal(only).status, 'completed')
+    } else if (expected === 2) {
       await wait(() => bodies.size === 2 && children.size === 2 &&
         [...children.values()].every(t => started(t) && bodies.has(t)), 'two bound children')
       const a = children.get('call_cancelled')
@@ -179,13 +191,14 @@ async function measure(cwd, model, enabled, resume) {
     assert.equal(terminal(root).status, 'completed')
     const prior = resume?.tokens ?? 0
     assert.equal(usage.get(root), 204 + prior)
-    assert.equal(children.size, enabled ? 2 : 0)
+    assert.equal(children.size, expected)
     assert.equal(bodies.size, children.size)
     assert.equal(frames.filter(f => f.method === 'turn/started').length, 1 + children.size)
     assert.equal(frames.filter(f => f.method === 'turn/completed').length, 1 + children.size)
-    console.log(JSON.stringify({ cli: init.userAgent.split(' ')[0], model, enabled, children: children.size,
+    if (control) await bounded(control.verify(children), 'managed evidence')
+    console.log(JSON.stringify({ cli: init.userAgent.split(' ')[0], model, enabled, scenario: control?.scenario, children: children.size,
       hook: hook.trustStatus, effort, resumed: !!resume, advertisesSpawn, parentTokens: usage.get(root) - prior, cancelledTokens: usage.get(children.get('call_cancelled')) ?? null,
-      siblingTokens: usage.get(children.get('call_sibling')) ?? null, interruptedAndDisconnected: enabled, billing: 'unknown' }))
+      siblingTokens: usage.get(children.get('call_sibling')) ?? null, interruptedAndDisconnected: expected === 2, billing: 'unknown' }))
     return { id: root, tokens: usage.get(root) }
   } finally {
     lines.close()
@@ -200,7 +213,7 @@ async function measure(cwd, model, enabled, resume) {
   }
 }
 
-for (const model of ['gpt-6.3-astra', 'gpt-6.2-sol']) {
+if (import.meta.url === pathToFileURL(process.argv[1]).href) for (const model of ['gpt-6.3-astra', 'gpt-6.2-sol']) {
   const cwd = await mkdtemp(join(tmpdir(), 'oc-native-control-'))
   try {
     await measure(cwd, model, false)

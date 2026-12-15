@@ -3,6 +3,7 @@ import type { CodexNotificationHost } from './codexAppServerNotifications.js'
 import { collabAgentsStates, collabReceiverThreadIds, type RunnerMessage } from './codexAppServerProtocol.js'
 import { NativeMembers } from './nativeDelegation.js'
 import { CodexChildTurns } from './codexChildTurns.js'
+import { codexRelayEvidence } from './codexRelayEvidence.js'
 
 type Item = Record<string, unknown>
 type Group = { id: string; members: NativeMembers; revision: number; closed: boolean }
@@ -30,9 +31,11 @@ export class CodexNativeDelegation {
   private readonly owners = new Map<string, Group>()
   private readonly early = new Map<string, Observation>()
   private host?: CodexNotificationHost
-  readonly children = new CodexChildTurns((child, state, tokens) => {
+  private root?: { parent: string; turn: string }
+  readonly children = new CodexChildTurns((child, state, tokens, childTurn) => {
     const group = this.owners.get(child)
     if (!group) return
+    if (this.root) codexRelayEvidence.bound(this.root.parent, this.root.turn, child, childTurn, state, tokens)
     const changed = group.members.update(child, state)
     if (changed && this.host && !group.closed) this.publish(this.host, group)
     // Late completion/usage can update the journal, never reopen a tool.
@@ -107,6 +110,7 @@ export class CodexNativeDelegation {
     if (type !== 'collabAgentToolCall' && type !== 'subAgentActivity') return false
     if (typeof item.id !== 'string' || !item.id) return true
     this.host = host
+    if (host.threadId && host.activeTurnId) this.root ??= { parent: host.threadId, turn: host.activeTurnId }
     const touched = new Set<Group>()
     if (type === 'subAgentActivity') {
       const state = normalize(item.kind)

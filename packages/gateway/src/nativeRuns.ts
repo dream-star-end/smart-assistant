@@ -64,7 +64,8 @@ export class NativeRuns {
     } catch { return false } finally {
       if (early) current!.groups.set(key, early)
     }
-    if (!this.safely(() => this.index.hold(owner, nativeKey(parent, message), key, engine, !!early))) return false
+    if (!this.safely(() => this.index.hold(owner, nativeKey(parent, message), key, engine, !!early,
+        current?.holds.size ?? 0))) return false
     this.turn(parent, owner).holds.add(key)
     return true
   }

@@ -132,6 +132,13 @@ export const CODEX_ENGINE_MODELS = [
 ] as const satisfies readonly { id: string; displayName: string; defaultReasoningEffort: PlatformReasoningEffort; cliModel?: string; longContext?: boolean }[]
 
 export const ACTIVE_CODEX_ENGINE_MODEL_IDS = CODEX_ENGINE_MODELS.map((m) => m.id)
+
+/** Exact offline qualification cohort only. Not an effort, catalog, service
+ * tier or deployment grant. New variants must never inherit these results. */
+export function isCodexManagedProbeModel(model: unknown): model is CodexEngineModelId {
+  return (model === 'gpt-6.3-astra' || model === 'gpt-6.2-sol') && ACTIVE_CODEX_ENGINE_MODEL_IDS.includes(model)
+}
+
 export const RETIRED_CODEX_ENGINE_MODEL_IDS = RETIRED_CODEX_COMPAT_MODELS.map((m) => m.id)
 export const CODEX_ENGINE_MODEL_IDS = [...ACTIVE_CODEX_ENGINE_MODEL_IDS, ...RETIRED_CODEX_ENGINE_MODEL_IDS] as const
 export type CodexEngineModelId = (typeof CODEX_ENGINE_MODEL_IDS)[number]

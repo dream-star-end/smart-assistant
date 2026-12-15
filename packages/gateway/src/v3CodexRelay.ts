@@ -15,6 +15,7 @@ import { sendJson } from '@openclaude/kernel'
 import { CODEX_RELAY_PREFIX, TRACE_ID_HEADER } from '@openclaude/protocol'
 
 import { codexRelayTrace } from './relayTrace.js'
+import { codexRelayEvidence } from './engine/codexRelayEvidence.js'
 
 export const V3_CODEX_RELAY_PREFIX = CODEX_RELAY_PREFIX
 export const V3_CODEX_UPSTREAM_AUTH_HEADER = 'x-openclaude-upstream-authorization'
@@ -130,6 +131,8 @@ export async function handleV3CodexRelayLocal(
 
   const fetchImpl = opts.fetchImpl ?? (fetch as FetchLike)
   const target = `${cfg.masterBaseUrl}${parsed.pathname}${parsed.search}`
+  const track = req.method === 'POST' && parsed.pathname.endsWith('/responses')
+  let linked = false
   try {
     const upstream = await fetchImpl(target, {
       method: req.method ?? 'GET',
@@ -139,6 +142,10 @@ export async function handleV3CodexRelayLocal(
       signal: controller.signal,
     })
     res.statusCode = upstream.status
+    if (track) {
+      linked = true
+      codexRelayEvidence.observe(req.headers, upstream.headers.get('x-openclaude-relay-request-id'))
+    }
     copyResponseHeaders(upstream.headers, res)
     if (!upstream.body) {
       res.end()
@@ -161,6 +168,7 @@ export async function handleV3CodexRelayLocal(
       },
     })
   } finally {
+    if (track && !linked) codexRelayEvidence.observe(req.headers, null)
     req.off('aborted', abort)
     res.off('close', abort)
   }
