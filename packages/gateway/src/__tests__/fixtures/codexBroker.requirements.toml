@@ -1,0 +1,9 @@
+# Read-only mount in a dedicated offline container. Not installed globally.
+[hooks]
+[[hooks.PreToolUse]]
+matcher = "^collaboration(spawn_agent|followup_task|send_message)$"
+[[hooks.PreToolUse.hooks]]
+type = "command"
+command = "/usr/local/bin/node /opt/openclaude/packages/gateway/dist/engine/codexManagedHook.js"
+onFailure = "block"
+timeout = 3

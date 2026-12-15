@@ -3,6 +3,7 @@ import { isTopLevelCollabAgent, isTopLevelInteractiveSessionKey } from '../agent
 import { resolveMemberDelegationsPerTurn, type DelegateRuntimeHost } from '../delegateRuntime.js'
 import { nativeRuns } from '../nativeRuns.js'
 import { observeNativeDelegation } from './nativeDelegation.js'
+import { spawnCall } from './codexManagedWire.js'
 
 type Fields = Record<string, unknown>
 export const CODEX_CONTROL_CLI = '0.177.3'
@@ -34,7 +35,7 @@ export function managedSpawnVerified(version: string, command: string, cwd: stri
     h.timeoutSec === 3 && h.handlerType === 'command' && h.command === command
 }
 
-type Scope = {
+export type CodexManagedScope = {
   /** Pin the root identity returned by thread/start, not its permission profile. */
   started: { thread: { id: string; parentThreadId: string | null; cliVersion: string; model: string; cwd: string }
     model: string; cwd: string }
@@ -45,21 +46,9 @@ type Scope = {
   authorized: () => boolean
 }
 
-function spawnCall(p: Fields): p is Fields & { tool_use_id: string } {
-  if (p.hook_event_name !== 'PreToolUse' || p.tool_name !== 'collaborationspawn_agent' ||
-      typeof p.tool_use_id !== 'string' || !/^[A-Za-z0-9_-]{1,128}$/.test(p.tool_use_id) ||
-      'agent_id' in p || 'agent_type' in p) return false
-  const a = p.tool_input as Fields
-  // No role/model, instructions, forked context, execution target or extensions.
-  return !!a && typeof a === 'object' && !Array.isArray(a) && a.fork_turns === 'none' &&
-    typeof a.task_name === 'string' && /^[a-z][a-z0-9_]{0,63}$/.test(a.task_name) &&
-    typeof a.message === 'string' && !!a.message.trim() &&
-    Object.keys(a).every(k => k === 'task_name' || k === 'message' || k === 'fork_turns')
-}
-
 /** Only for a private per-process managed hook channel. No HTTP route or
  * fallback. This is not a capability grant and does not enable Ultra. */
-export function bindCodexManagedAdmission(host: DelegateRuntimeHost, parent: string, scope: Scope) {
+export function bindCodexManagedAdmission(host: DelegateRuntimeHost, parent: string, scope: CodexManagedScope) {
   const { thread, turn, cwd, command, version, requirements, listing, authorized } = scope
   const root = scope.started?.thread
   if (!root || root.id !== thread || root.parentThreadId !== null || root.cliVersion !== version ||

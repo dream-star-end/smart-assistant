@@ -31,6 +31,12 @@ afterEach(() => {
 })
 
 describe('OCV5-1185 P2-1B: ConfigRegistry domain sharding & structured selfhost engine resolution', () => {
+  test('isolated Codex hook public key is process metadata, never writable config or an enabling gate', () => {
+    const key = 'OC_CODEX_ADMISSION_PUBLIC'
+    assert.ok(KNOWN_ENV_KEYS.has(key))
+    assert.ok(!ALL_CONFIG_SPECS.some(spec => spec.envKey === key || spec.l0GateEnvKey === key))
+  })
+
   test('specs.ts aggregator stays <120 lines and preserves all catalog specs and R2/selfhost projections', async () => {
     const aggregatorSrc = await readFile(SPECS_AGGREGATOR_PATH, 'utf8')
     const lineCount = aggregatorSrc.split('\n').length

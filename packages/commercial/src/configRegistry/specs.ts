@@ -76,4 +76,7 @@ export const KNOWN_ENV_KEYS: ReadonlySet<string> = new Set([
   'VITE_TASKBOARD_ENABLED',
   'NODE_TEST_CONTEXT',
   'TEST_DATABASE_URL',
+  // Per-process public verification key for an isolated Codex hook, never
+  // a deploy setting, credential or switch that can grant delegation.
+  'OC_CODEX_ADMISSION_PUBLIC',
 ])
