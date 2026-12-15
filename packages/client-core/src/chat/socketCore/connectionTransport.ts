@@ -39,10 +39,55 @@ function resolveHostSocketUrl(ctx: SocketCoreCtx): string | null {
 // One-shot server offer, scoped to this browser instance and endpoint. Never
 // replace a live socket for an upgrade. Do not persist credentials or cursors.
 const offered = new WeakMap<SocketCoreCtx, string>()
-const negotiated = new WeakMap<WebSocketLike, number>()
+type Ingress = {
+  url: string
+  authEpoch: number
+  sessionEpoch: number
+  attached: number
+  challenged: number
+  proof: WebSocketLike | null
+}
+const negotiated = new WeakMap<WebSocketLike, Ingress>()
+
+function forgetIngress(ws: WebSocketLike | null): void {
+  if (!ws) return
+  const state = negotiated.get(ws)
+  negotiated.delete(ws)
+  try { state?.proof?.close(1000) } catch { /* transport is already gone */ }
+}
+
+function currentIngress(ctx: SocketCoreCtx, ws: WebSocketLike, state: Ingress): boolean {
+  return ctx.ws === ws && ws.readyState === 1 && negotiated.get(ws) === state &&
+    ctx.authEpoch === state.authEpoch && ctx.deps.getAuthEpoch() === state.sessionEpoch &&
+    ctx.host?.runtimeEnv?.clientKind === 'web' && resolveHostSocketUrl(ctx) === state.url
+}
+
+async function renewIngress(
+  ctx: SocketCoreCtx, ws: WebSocketLike, state: Ingress, generation: number, nonce: string,
+): Promise<void> {
+  // Let the normal auth coordinator own cookie rotation and epoch fencing.
+  // Only a same-endpoint Upgrade carries the new bearer, never a chat frame.
+  try {
+    const outcome = await ctx.deps.silentRefresh(state.sessionEpoch)
+    if (!currentIngress(ctx, ws, state) || state.challenged !== generation ||
+        generation <= state.attached || outcome.kind !== 'success' || outcome.epoch !== state.sessionEpoch) return
+    const token = ctx.deps.getToken()
+    if (!token) return
+    const url = state.url.replace(/\/ws\/user-chat-bridge$/, '/ws/user-chat-renew')
+    const proof = instantiateHostSocket(ctx, url, ['bearer', 'r-' + nonce, token])
+    if (!proof) return
+    state.proof = proof
+    proof.onopen = () => proof.close(1000)
+    proof.onerror = () => { /* the original connection owns the bounded deadline */ }
+    proof.onclose = () => { if (state.proof === proof) state.proof = null }
+  } catch {
+    // No retry, alternate URL or session admission here. The ingress deadline
+    // falls back to ordinary socket recovery even if refresh never settles.
+  }
+}
 
 function handleIngress(ctx: SocketCoreCtx, ws: WebSocketLike, raw: unknown): boolean {
-  const msg = raw as { type?: string; version?: number; generation?: number } | null
+  const msg = raw as { type?: string; version?: number; generation?: number; nonce?: unknown } | null
   if (msg?.type === 'sys.chat_offer') {
     if (msg.version === 1 && ctx.host?.runtimeEnv?.clientKind === 'web') {
       const url = resolveHostSocketUrl(ctx)
@@ -50,11 +95,20 @@ function handleIngress(ctx: SocketCoreCtx, ws: WebSocketLike, raw: unknown): boo
     }
     return true
   }
-  if (msg?.type !== 'sys.chat_reattach') return false
-  const last = negotiated.get(ws)
+  if (msg?.type !== 'sys.chat_reattach' && msg?.type !== 'sys.chat_renew') return false
+  const state = negotiated.get(ws)
   const gen = msg.generation
-  if (last === undefined || gen === undefined || !Number.isSafeInteger(gen) || gen <= last) return true
-  negotiated.set(ws, gen)
+  if (!state || !currentIngress(ctx, ws, state) || gen === undefined ||
+      !Number.isSafeInteger(gen) || gen <= state.attached) return true
+  if (msg.type === 'sys.chat_renew') {
+    if (state.challenged > state.attached || typeof msg.nonce !== 'string' ||
+        !/^[a-f0-9]{32}$/.test(msg.nonce)) return true
+    state.challenged = gen
+    void renewIngress(ctx, ws, state, gen, msg.nonce)
+    return true
+  }
+  if (state.challenged > state.attached && state.challenged !== gen) return true
+  state.attached = gen
   // Only re-announce current subscriptions. Do not run onopen, retry the
   // offline queue, fabricate an ACK, or replay a pending client message.
   if (!sendHelloFrameOnSocket(ctx, true, undefined, gen)) {
@@ -69,10 +123,10 @@ function handleIngress(ctx: SocketCoreCtx, ws: WebSocketLike, raw: unknown): boo
 function instantiateHostSocket(
   ctx: SocketCoreCtx,
   url: string,
-  token: string,
+  protocols: string[],
 ): WebSocketLike | null {
-  if (ctx.host?.openWebSocket) return ctx.host.openWebSocket(url, ['bearer', token])
-  if (ctx.host?.runtimeEnv) return ctx.host.runtimeEnv.createWebSocket(url, ['bearer', token])
+  if (ctx.host?.openWebSocket) return ctx.host.openWebSocket(url, protocols)
+  if (ctx.host?.runtimeEnv) return ctx.host.runtimeEnv.createWebSocket(url, protocols)
   return null
 }
 
@@ -412,6 +466,7 @@ function handleSocketClose(
   ws: WebSocketLike,
   e: { code?: number; reason?: string },
 ): void {
+  forgetIngress(ws)
   if (ctx.keepAliveTimer) {
     clearInterval(ctx.keepAliveTimer)
     ctx.keepAliveTimer = null
@@ -483,10 +538,14 @@ export function openSocketConnection(ctx: SocketCoreCtx): void {
   ctx.helloSentAt.clear()
   let ws: WebSocketLike | null
   try {
-    const upgrade = offered.get(ctx) === url
+    const upgrade = offered.get(ctx) === url && ctx.host?.runtimeEnv?.clientKind === 'web'
     offered.delete(ctx)
-    ws = instantiateHostSocket(ctx, upgrade ? url + '?ingress=1' : url, token)
-    if (ws && upgrade) negotiated.set(ws, 0)
+    ws = instantiateHostSocket(ctx, upgrade ? url + '?ingress=1' : url,
+      upgrade ? ['bearer', 'chat-renew-v1', token] : ['bearer', token])
+    if (ws && upgrade) negotiated.set(ws, {
+      url, authEpoch: ctx.authEpoch, sessionEpoch: ctx.deps.getAuthEpoch(),
+      attached: 0, challenged: 0, proof: null,
+    })
   } catch {
     ctx.setStatus('连接失败', 'disconnected')
     return
@@ -509,6 +568,8 @@ export function openSocketConnection(ctx: SocketCoreCtx): void {
 }
 
 export function teardownSocketOnStop(ctx: SocketCoreCtx): void {
+  offered.delete(ctx)
+  forgetIngress(ctx.ws)
   ctx.authEpoch += 1
   ctx.lifecycleEpoch += 1
   cancelWsAuthRecoveryInSocket(ctx)
@@ -570,6 +631,8 @@ export function setGateReadyOnSocket(ctx: SocketCoreCtx, ready: boolean): void {
   ctx.gateReady = ready
   if (ready && !was) ctx.connect()
   if (!ready && was) {
+    offered.delete(ctx)
+    forgetIngress(ctx.ws)
     ctx.resetUnadmittedDispatchesForReplay()
     clearReconnectTimersInSocket(ctx)
     if (ctx.keepAliveTimer) {

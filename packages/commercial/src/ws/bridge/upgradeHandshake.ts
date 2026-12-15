@@ -4,7 +4,7 @@ import type { Duplex } from "node:stream";
 import type { RawData, WebSocket } from "ws";
 import { JwtError, verifyAccess, type AccessClaims } from "../../auth/jwt.js";
 import { getContainerLinkHandle } from "../containerLink.js";
-import { transferChatSocket } from "./selfhostChatIngress.js";
+import { CHAT_RENEW_PATH, transferChatSocket } from "./selfhostChatIngress.js";
 import { attachContainerTransport } from "../containerLinkTransport.js";
 import { parseClientTelemetryFromUserAgent, type ClientTelemetryContext } from "../turnPerformance.js";
 import type { ModelCheckerHandle } from "../userChatBridgeTypes.js";
@@ -335,6 +335,17 @@ export function createHandleUpgrade(
       );
       return true;
     }
+    const ingress = shared.deps.chatIngress;
+    if (url.pathname === CHAT_RENEW_PATH) {
+      // Proof of renewal only. Even malformed, expired or unclaimed requests
+      // must never enter the chat pipeline or replace a session.
+      socket.pause();
+      if (!ingress || shared.shuttingDown) socket.destroy();
+      else void transferChatSocket(ingress, req, socket, head, shared.deps.jwtSecret)
+        .then(transferred => { if (!transferred) socket.destroy(); })
+        .catch(() => socket.destroy());
+      return true;
+    }
     if (url.pathname !== BRIDGE_WS_PATH) return false;
     const direct = () => shared.wss.handleUpgrade(req, socket, head, (ws) => {
       try {
@@ -376,7 +387,6 @@ export function createHandleUpgrade(
         closeWsSafely(ws, CLOSE_BRIDGE.INTERNAL, "internal error");
       });
     });
-    const ingress = shared.deps.chatIngress;
     if (!ingress || req.url !== "/ws/user-chat-bridge?ingress=1") {
       direct();
       return true;
