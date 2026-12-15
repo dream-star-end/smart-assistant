@@ -21,8 +21,15 @@ import {
   type PlatformReasoningEffort,
 } from '@openclaude/protocol'
 import { createLogger } from '../logger.js'
+import { isEngineLocalTurnExempt } from '../modelAuthority.js'
 
 const log = createLogger({ module: 'codexShared' })
+
+export function isPersonalAstra(model: string | undefined): boolean {
+  // Pin the transport of the catalog's Astra family, not a mutable default.
+  return isEngineLocalTurnExempt() &&
+    codexTransportModelId(model) === codexTransportModelId(CODEX_ASTRA_400K_ID)
+}
 
 const QWEN38_CODEX_MODEL_ID = 'qwen3.8-max'
 const QWEN38_CODEX_REASONING_EFFORTS: ReadonlySet<PlatformReasoningEffort> = new Set([

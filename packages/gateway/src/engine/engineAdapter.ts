@@ -486,6 +486,9 @@ export interface EngineTurnRun {
  * M0 保持与 SubprocessRunner 同名同语义,后续底座各自实现或声明不支持。
  */
 export interface EngineAdapter extends EventEmitter, EngineRouteSetters {
+  /** Optional submit-lock scope. Only current user text, never serialized history. */
+  bindTurnRecall?(query: string, allowed: boolean, readIndex: () => Promise<string | null>):
+    Promise<(() => void) | undefined> | undefined
   readonly executionBackend?: RemoteExecutionBackend
   readonly engineId: string // 'ccb' | 'codex' | 'grok' | 'cursor' | 'zcode' | 'antigravity' | 'pi'
   readonly capabilities: EngineCapabilities

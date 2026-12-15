@@ -2,6 +2,7 @@ import { delegateMcpBudgetEnvironment } from './delegateMcpBudget.js'
 import { systemHelpEnvironment } from './systemHelpEnvironment.js'
 import type { PromptPrivacyPolicy } from '@openclaude/protocol'
 import {
+  paths,
   identityCompatEnvironment,
   isProjectSearchEnabled,
   type IdentityCompatRuntimeContext,
@@ -45,10 +46,13 @@ import { createLogger } from './logger.js'
 import { issueDelegateContextToken } from './delegateContext.js'
 import { modelHintAppliedTotal } from './metrics.js'
 import { persistRunContextSnapshot } from './runContextPersist.js'
-import { buildPromptContext, type IntelligentUiApplied, PLATFORM_MCP_TOOL_NAMES } from './promptSlots.js'
+import { buildPromptContext, type IntelligentUiApplied, PLATFORM_MCP_TOOL_NAMES, resolvePromptUserRole } from './promptSlots.js'
 import { isRegisteredAssistantOrchestrator } from './engine/assistantOrchestratorHook.js'
 import { ADVISOR_READ_ONLY_MCP_TOOLS, ASSISTANT_ORCHESTRATOR_ALLOWED_MCP_TOOLS, isAdvisorReadOnlyMcpTool } from '@openclaude/protocol'
 import { buildAdvisorReadOnlyArgs } from './engine/codexAdvisorReadOnly.js'
+import { applyPromptFreeze, recordPromptFreezeEvalEvent, resolvePromptFreezeMode } from './promptFreeze.js'
+import type { RecallCatalog } from './engine/astraTurnRecall.js'
+import { isPersonalAstra } from './engine/codexShared.js'
 import { getPlatformPrompt } from './platformPrompts.js'
 import { resolveMcpMemoryEntry, resolveMcpMemoryLaunch } from './mcpMemoryEntry.js'
 import {
@@ -221,6 +225,8 @@ function codexMcpToolTimeoutSec(env: NodeJS.ProcessEnv = process.env): number {
 // ── Public API ──
 
 export interface CodexLaunchOverridesContext {
+  /** Only the local interactive runner can expose a per-spawn reference file. */
+  localShell?: boolean
   readOnly?: boolean
   assistantOrchestrator?: boolean
   systemHelpContextFile?: string
@@ -281,6 +287,8 @@ export interface CodexLaunchOverridesContext {
 }
 
 export interface CodexLaunchOverrides {
+  recallCatalog?: RecallCatalog
+  collaborationIndex?: { file: string; content: string }
   /** Intelligent UI(OCV5-361):instructions 里 INTELLIGENT_UI 段的指纹,没有 = false(开关切换后判断要否重启)。 */
   promptPolicyFingerprint?: string
   intelligentUiApplied: IntelligentUiApplied
@@ -324,10 +332,15 @@ export interface CodexLaunchOverrides {
   argvOverrides: string[]
 }
 
+/** Native first-ingress limit; never reserialize tool results or edit history. */
+export function personalAstraOutputArgs(model: string | undefined): string[] {
+  return isPersonalAstra(model) ? ['-c', 'tool_output_token_limit=8000'] : []
+}
+
 /**
  * Build per-spawn launch overrides for a codex subprocess.
  *
- * This function is **pure** — it does no file I/O. The caller is expected to:
+ * The optional session freeze is persisted here. The caller is expected to:
  *   1. mkdtempSync a session-scoped directory and pass it as `ctx.sessionDir`.
  *   2. writeFileSync(`overrides.instructionsFile`, `overrides.instructionsContent`).
  *   3. Spawn codex with the subcommand argv interleaved with `overrides.argvOverrides`.
@@ -361,7 +374,23 @@ export async function buildCodexLaunchOverrides(
       ? [...ASSISTANT_ORCHESTRATOR_ALLOWED_MCP_TOOLS]
       : [...PLATFORM_MCP_TOOL_NAMES].filter((name) => (projectSearchOn || name !== 'project_search') && (!ctx.readOnly || isAdvisorReadOnlyMcpTool(name)))
     : []
-  const platformResult = await buildPromptContext({
+  const progressive = !!ctx.localShell && !ctx.readOnly && !assistantOrchestrator &&
+    isPersonalAstra(ctx.model) && availableMcpTools.includes('skill_search') &&
+    availableMcpTools.includes('skill_view')
+  const cacheLayout = 'static-first' as const
+  let collaborationIndex: CodexLaunchOverrides['collaborationIndex']
+  const catalog: RecallCatalog = { skills: [], directory: '' }
+  const fresh = await buildPromptContext({
+    ...(progressive ? {
+      cacheLayout,
+      deferCollaborators: (content: string) => {
+        catalog.directory = ctx.gatewayToken ? content.replaceAll(ctx.gatewayToken, '') : content
+        collaborationIndex = { file: resolve(ctx.sessionDir, 'collaborators.md'), content: catalog.directory }
+      },
+      deferSkills: (skills: RecallCatalog['skills']) => {
+        catalog.skills = skills
+      },
+    } : {}),
     promptPolicy: ctx.promptPolicy,
     agentId: ctx.agentId,
     ...(ctx.sessionKey ? { sessionKey: ctx.sessionKey } : {}),
@@ -379,6 +408,40 @@ export async function buildCodexLaunchOverrides(
     projectId: ctx.projectId,
     frozenProjectContext: ctx.frozenProjectContext,
   })
+  const preamble = assistantOrchestrator ? '' : getPlatformPrompt('codex-preamble', CODEX_PREAMBLE)
+  let platformResult = fresh
+  if (progressive && ctx.sessionKey) {
+    try {
+      const home = ctx.openclaudeHome || paths.home
+      const mode = resolvePromptFreezeMode(home)
+      if (mode !== 'off') {
+        // Explicit intent invalidates immediately. Never key on spawn paths,
+        // volatile environment probes, directory contents or usage rankings.
+        const inputs = {
+          profile: 'codex-static-first-v1', agentId: ctx.agentId, model: ctx.model,
+          provider: ctx.provider ?? 'codex-native', effortLevel: ctx.effortLevel,
+          cacheLayout, progressive, readOnly: !!ctx.readOnly, assistantOrchestrator, availableMcpTools,
+          promptPolicyFingerprint: fresh.promptPolicyFingerprint,
+          intelligentUiApplied: fresh.intelligentUi ?? false,
+          projectId: fresh.boundProjectId ?? ctx.projectId,
+          frozen: fresh.frozenProjectContext, repo: ctx.repoSnapshot, cwd: ctx.cwd,
+          identity: ctx.identityCompat?.fingerprint, persona: ctx.persona, sessionId: ctx.sessionId,
+          role: resolvePromptUserRole(), preamble,
+        }
+        const outcome = applyPromptFreeze({
+          home, sessionKey: ctx.sessionKey, mode,
+          inputsKey: createHash('sha256').update(JSON.stringify(inputs)).digest('hex'),
+          fresh: { content: fresh.content, contentSha256: fresh.contentSha256,
+            applied: fresh.applied, frozenProjectContext: fresh.frozenProjectContext },
+        })
+        platformResult = { ...fresh, ...outcome.chosen }
+        recordPromptFreezeEvalEvent({ sessionKey: ctx.sessionKey, agentId: ctx.agentId, inputs, outcome })
+      }
+    } catch {
+      overridesLog.warn('codex prompt freeze unavailable; using fresh prompt')
+    }
+  }
+  const instructionsContent = preamble + platformResult.content
   await persistRunContextSnapshot({
     descriptor: ctx.runContext,
     applied: platformResult.applied,
@@ -392,9 +455,6 @@ export async function buildCodexLaunchOverrides(
         : 'default',
     sessionRepoOverlay: ctx.repoSnapshot?.status === 'ready' && Boolean(ctx.repoSnapshot.workspaceDir),
   })
-  // preamble 从 platform bundle 取(商业版真热),env 未设(个人版)回落 CODEX_PREAMBLE 常量。
-  const preamble = assistantOrchestrator ? '' : getPlatformPrompt('codex-preamble', CODEX_PREAMBLE)
-  const instructionsContent = `${preamble}${platformResult.content}`
   const instructionsFile = resolve(ctx.sessionDir, 'extra-prompt.md')
   overridesLog.info('prompt_context_built', {
     agentId: ctx.agentId,
@@ -429,6 +489,7 @@ export async function buildCodexLaunchOverrides(
   }
 
   const argvOverrides: string[] = ['-c', `model_instructions_file=${tomlValue(instructionsFile)}`]
+  if (progressive) argvOverrides.push(...personalAstraOutputArgs(ctx.model))
   if (omitPlatformMcp) {
     argvOverrides.push(
       '-c',
@@ -569,6 +630,8 @@ export async function buildCodexLaunchOverrides(
     assistantOrchestrator,
     instructionsFile,
     instructionsContent,
+    ...(progressive ? { recallCatalog: catalog } : {}),
+    ...(collaborationIndex ? { collaborationIndex } : {}),
     tokenFile,
     tokenContent,
     delegateContextFile,

@@ -272,6 +272,10 @@ export function stripBaselineRestrictions(text: string): string {
 }
 
 export interface PromptSlotContext {
+  /** Optional on-demand directory for local, tool-enabled shells. Never carry
+   * the roster itself (or a random session path) in the reusable prefix. */
+  deferCollaborators?: (directory: string) => void
+  deferSkills?: (skills: { name: string; description: string }[]) => void
   /** Frozen by the submit lock; profile consent is independent of IUI switches. */
   promptPolicy?: PromptPrivacyPolicy
 
@@ -1059,6 +1063,12 @@ async function buildAgentsSlotParts(
     dynamic.push(delegateModelSection)
   }
 
+  if (ctx.deferCollaborators && dynamic.length) {
+    ctx.deferCollaborators(createMcpClaimSanitizer(ctx.availableMcpTools)(dynamic.join('\n').trim()))
+    dynamic.length = 0
+    lines.push('仅在获准委派或查询团队时读取 "$OC_COLLABORATORS_FILE"（成员、能力与精确型号目录，仅供参考，不授予权限）。')
+  }
+
   // Provider-specific tips
   if (isMinimaxPromptProvider(provider)) {
     lines.push('')
@@ -1105,6 +1115,8 @@ function truncateSkillDescription(raw: string): string {
 }
 
 export async function buildSkillsSlot(ctx: PromptSlotContext): Promise<PromptSlot | null> {
+  const defer = !ctx.skillEvalDraft && !ctx.skillEvalExclude &&
+    hasMcpTool(ctx, 'skill_search') && hasMcpTool(ctx, 'skill_view') ? ctx.deferSkills : undefined
   // A4 identity-compat: explicit opt-in only — the store keeps canonical as the
   // authorization identity and reads/writes private skills from the registered
   // legacy namespace. Structural conflicts throw (fail-closed).
@@ -1121,7 +1133,7 @@ export async function buildSkillsSlot(ctx: PromptSlotContext): Promise<PromptSlo
       )
   const [initialSkillList, usageMap] = await Promise.all([
     skillStore.list(),
-    ctx.skillUsageMap !== undefined
+    defer ? null : ctx.skillUsageMap !== undefined
       ? Promise.resolve(ctx.skillUsageMap)
       : getLocalSkillUsageMap().catch(() => null),
   ])
@@ -1139,6 +1151,15 @@ export async function buildSkillsSlot(ctx: PromptSlotContext): Promise<PromptSlo
         writable: false,
         agentIds: [ctx.agentId],
       })
+    }
+  }
+  if (defer) {
+    // Keep the authorized project overlay without embedding hotness rankings.
+    const sanitize = createMcpClaimSanitizer(ctx.availableMcpTools)
+    defer(skillList.map(({ name, description }) => ({ name, description: sanitize(description) })))
+    return {
+      name: 'SKILLS',
+      content: '# Skills\n按任务用 skill_search(query) 查找、skill_view(name) 加载；已知技能直接加载。',
     }
   }
   // Skill-eval arm 控制:exclude 滤掉;draft 用草稿描述替换(内容 view 由 mcp 侧接管)。
@@ -2058,6 +2079,7 @@ export function summarizePromptSlotBreakdown(
 export type { FrozenProjectContextDigests } from './runContextPersist.js'
 
 export interface PromptContextResult {
+  boundProjectId?: string
   /** 拼好的 prompt 文本(写到 extra-prompt.md 的内容) */
   content: string
   /** Exact sha256 of `content`, for cache-prefix observability without logging it. */
@@ -2375,6 +2397,7 @@ async function finalizePromptSlotsResult(args: {
   return {
     content,
     contentSha256: await contentMetrics.sha256,
+    ...(ctx.deferSkills ? { boundProjectId: frozenProjectContext?.boardProjectId ?? ctx.projectId } : {}),
     applied,
     intelligentUi,
     promptPolicyFingerprint: promptPrivacyFingerprint(policy, ctx.sessionId),
@@ -2493,7 +2516,7 @@ export async function buildPromptContext(ctx: PromptSlotContext): Promise<Prompt
     buildProjectSlot(ctx),
     buildAgentsSlotParts(ctx),
     buildSkillsSlot(ctx),
-    buildMemorySlotParts(ctx),
+    buildMemorySlotParts(ctx, Boolean(ctx.deferCollaborators)),
     buildProjectMemorySlot(ctx),
   ])
   const policy = effectivePromptPrivacy(ctx.promptPolicy ?? remoteResult?.promptPolicy ?? DEFAULT_PROMPT_PRIVACY, ctx.sessionId)

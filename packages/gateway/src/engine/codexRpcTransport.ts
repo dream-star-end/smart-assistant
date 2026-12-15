@@ -323,6 +323,7 @@ export async function ensureLaunchOverrides(
   const dir = mkdtempSync(join(tmpdir(), 'oc-codex-app-'))
   try {
     const overrides = await buildCodexLaunchOverrides({
+      localShell: !this.opts.remote && !this.opts.hermeticNoTools,
       systemHelpContextFile: this.opts.systemHelpContextFile,
       promptPolicy: this.promptPolicy,
       agentId: this.opts.agentId,
@@ -347,6 +348,9 @@ export async function ensureLaunchOverrides(
     })
     if (privacyGeneration !== this._preheatGeneration) throw new Error('PROMPT_PRIVACY_SPAWN_STALE')
     writeFileSync(overrides.instructionsFile, overrides.instructionsContent, 'utf8')
+    if (overrides.collaborationIndex) {
+      writeFileSync(overrides.collaborationIndex.file, overrides.collaborationIndex.content, { mode: 0o600 })
+    }
     if (overrides.tokenFile && overrides.tokenContent !== null) {
       writeFileSync(overrides.tokenFile, overrides.tokenContent, { mode: 0o600 })
     }
@@ -617,6 +621,9 @@ export async function ensureSpawnedInternal(
   ]
   if (generation !== this._preheatGeneration) throw new Error('CODEX_SPAWN_STALE')
   const env = this.buildCodexSpawnEnv()
+  if (this.cachedOverrides?.collaborationIndex) {
+    env.OC_COLLABORATORS_FILE = this.cachedOverrides.collaborationIndex.file
+  }
   if (managed) env.OC_CODEX_ADMISSION_PUBLIC = managed.beforeSpawn()
   const proc = this.getSpawnFn()('codex', args, {
     cwd: effectiveCwd,
