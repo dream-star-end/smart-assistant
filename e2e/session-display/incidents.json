@@ -11512,6 +11512,60 @@
           "assertion": "director: selected timing is factual, shot-scoped and independent of operation permissions"
         }
       ]
+    },
+    {
+      "id": "INC-20261214-M4-STREAM-REPLAY",
+      "occurredAt": "2026-12-14",
+      "severity": "P1",
+      "symptom": "MiniMax-M4 长会话流中断后，客户端改用 JSON 重提相同上下文。只有思考和输入用量的自动断点续跑又被当成有效进展，重复请求放大未产出回复的输入量，正常完成记录无法解释上游缓存读占比下降。",
+      "rootFixCommit": "96eecacf",
+      "regressions": [
+        {
+          "layer": "unit",
+          "path": "packages/protocol/src/__tests__/turnErrorTaxonomy.test.ts",
+          "assertion": "M4 stops only failed automatic continuations with no answer or tool progress"
+        },
+        {
+          "layer": "unit",
+          "path": "packages/gateway/src/__tests__/ttftGatewayOptimizations.test.ts",
+          "assertion": "M4 durable dispatch surfaces the first transient failure; standalone and M3 retain local retry"
+        },
+        {
+          "layer": "integration",
+          "path": "packages/commercial/src/__tests__/pgSessionsBackend.integ.test.ts",
+          "assertion": "OCV5-1345: M4 thinking-only failure pauses after one real checkpoint and keeps a single terminal card"
+        },
+        {
+          "layer": "integration",
+          "path": "packages/commercial/src/__tests__/anthropicProxy.integ.test.ts",
+          "assertion": "OCV5-1345: old M4 CCB JSON fallback is rejected before reserve, but vision and streaming reach pricing"
+        },
+        {
+          "layer": "unit",
+          "path": "packages/commercial/src/__tests__/proxyCore.unit.test.ts",
+          "assertion": "M4 counts incomplete input separately, never averages hit ratios or invents missing usage"
+        },
+        {
+          "layer": "unit",
+          "path": "packages/commercial/src/__tests__/proxyCore.unit.test.ts",
+          "assertion": "M4 disconnect under backpressure settles once without waiting for a drain that never comes"
+        },
+        {
+          "layer": "deploy-gate",
+          "path": "scripts/check-v5-master-incident-proofs.ts",
+          "assertion": "M4 stops only failed automatic continuations with no answer or tool progress"
+        },
+        {
+          "layer": "deploy-gate",
+          "path": "scripts/check-v5-master-incident-proofs.ts",
+          "assertion": "M4 counts incomplete input separately, never averages hit ratios or invents missing usage"
+        },
+        {
+          "layer": "deploy-gate",
+          "path": "scripts/check-v5-master-incident-proofs.ts",
+          "assertion": "M4 disconnect under backpressure settles once without waiting for a drain that never comes"
+        }
+      ]
     }
   ]
 }

@@ -23,6 +23,19 @@ type Proof = { incident: string; slug: string; file: string; db: boolean; cases:
 
 export const MASTER_INCIDENT_PROOFS: readonly Proof[] = [
   {
+    incident: 'INC-20261214-M4-STREAM-REPLAY', slug: 'inc-20261214-m4-recovery', db: false,
+    file: 'packages/protocol/src/__tests__/turnErrorTaxonomy.test.ts',
+    cases: ['M4 stops only failed automatic continuations with no answer or tool progress'],
+  },
+  {
+    incident: 'INC-20261214-M4-STREAM-REPLAY', slug: 'inc-20261214-m4-stream', db: false,
+    file: 'packages/commercial/src/__tests__/proxyCore.unit.test.ts',
+    cases: [
+      'M4 counts incomplete input separately, never averages hit ratios or invents missing usage',
+      'M4 disconnect under backpressure settles once without waiting for a drain that never comes',
+    ],
+  },
+  {
     incident: 'INC-20261213-RELEASE-NOTICE-BUSY', slug: 'inc-20261213-release-notice-busy', db: false,
     file: 'packages/commercial/src/__tests__/releaseNotices.test.ts',
     cases: [
