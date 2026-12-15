@@ -15,7 +15,7 @@
  *   - Explicit standard turns on any GPT-6 local Codex model still state `"default"` so a
  *     catalog default never applies unexpectedly.
  */
-import { ACTIVE_CODEX_ENGINE_MODEL_IDS } from './engineModels.js'
+import { ACTIVE_CODEX_ENGINE_MODEL_IDS, CODEX_ASTRA_400K_ID } from './engineModels.js'
 import { OPENCODE_GO_RESPONSES_MODELS } from './staticKeyProviders.js'
 
 /** Hello attestation capability confirming gateway enforces per-turn Codex speed tiers safely. */
@@ -39,6 +39,7 @@ export const CODEX_EXPLICIT_STANDARD_MODELS: ReadonlySet<string> = new Set(
 /** Active local Codex GPT-6 ids that support Fast (`priority`, 2×). Excludes remote & retired ids. */
 export const CODEX_FAST_MODELS: ReadonlySet<string> = new Set([
   'gpt-6.3-astra',
+  CODEX_ASTRA_400K_ID,
   'gpt-6.3-astra-1m',
   'gpt-6.2-astra',
   'gpt-6.2-astra-1m',

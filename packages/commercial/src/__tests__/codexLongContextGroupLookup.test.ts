@@ -27,6 +27,18 @@ after(async () => {
 })
 
 describe('codex 1M group lookup', () => {
+  it('routes Astra 400K only to the standard OAuth group, never API-key fallback', async () => {
+    seen.length = 0
+    const modelId = 'gpt-6.3-astra-400k'
+    await listEnabledGroupsForModel({ modelId, provider: 'codex' })
+    await listEnabledGroupsForModel({ modelId, kind: 'official_oauth', provider: 'codex' })
+    assert.deepEqual(await listEnabledGroupsForModel({ modelId, kind: 'api_relay', provider: 'codex' }), [])
+    assert.deepEqual(seen, [
+      ['gpt-6.3-astra', 'official_oauth', 'codex'],
+      ['gpt-6.3-astra', 'official_oauth', 'codex'],
+    ])
+  })
+
   it('maps codex 1M twins to their standard group key', () => {
     assert.equal(groupLookupModelId('gpt-6.1-sol-1m', 'codex'), 'gpt-6.1-sol')
     assert.equal(groupLookupModelId('gpt-6-astra-1m', 'codex'), 'gpt-6-astra')
