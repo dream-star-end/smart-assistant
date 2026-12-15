@@ -32,16 +32,39 @@ async function run(fault = '', input: unknown = { sound: 'TEST_STYLE', lyrics: '
   let reads = 0
   let saved = 0
   let closed = 0
+  let editor = ''
+  let edited = false
+  const commits: string[] = []
+  const actionCount = (name: string) => {
+    if (!editor) return 0
+    if (name === 'More '+editor+' options') return Number(fault !== 'wrong options')
+    if (name === 'Close') return Number(fault === 'both actions' || (fault !== 'legacy' && !edited) || fault === 'no done')
+    if (name === 'Done') return Number(fault === 'legacy' || fault === 'both actions' || (edited && fault !== 'no done'))
+    return 0
+  }
   const fields = new Map<string,string>()
   const item = (s: string): any => ({
     first: () => item(s), last: () => item(s), or: () => item(s), and: () => item(s),
-    filter: () => item(s), locator: (name:string) => item(name),
+    filter: ({has}: {has: {selector:string}}) => {
+      if (s !== 'dialog') return item(s)
+      const expected = editor === 'style' ? 'Describe the instruments' : 'Write your lyrics'
+      return item(has.selector.includes(expected) && fault !== 'wrong dialog' ? 'editor' : 'missing')
+    },
+    selector: s,
+    getByRole: (_role:string,opts:{name:string}) => item(s === 'editor' ? 'local:'+opts.name : 'missing'),
+    locator: (name:string) => item(name),
     getByText: (text:string) => item(text === sent ? 'owned' : 'member'),
-    isVisible: async () => !['Open compose panel','guest'].includes(s),
+    isVisible: async () => {
+      if (s.startsWith('local:')) return actionCount(s.slice(6)) === 1
+      if (s === 'Done') return fault === 'wrong dialog' || actionCount(s) === 1
+      return !['Open compose panel','guest','missing'].includes(s)
+    },
     waitFor: async () => {},
     hover: async () => {},
     count: async () => {
-      if (s.includes('Remove ') || s === 'dialog') return 0
+      if (s.includes('Remove ') || s === 'missing') return 0
+      if (s === 'dialog') return editor ? (fault === 'two dialogs' ? 2 : 1) : 0
+      if (s.startsWith('local:')) return actionCount(s.slice(6))
       if (s.includes('[data-turn-key],')) return Number(fault === 'history')
       if (s.includes('Open lyrics')) return Number(fields.has('lyrics'))
       if (s.includes('producer-after-user-msg')) return fault === 'ambiguous' ? 2 : 1
@@ -52,14 +75,28 @@ async function run(fault = '', input: unknown = { sound: 'TEST_STYLE', lyrics: '
       'data-turn-key':fault==='other session' ? msg+':user-msg-'+id : key,
       id:'song-'+msg, 'aria-label':'More options for Different title', 'aria-expanded':'true',
     } as Record<string,string>)[name],
-    isEnabled: async () => fault==='draft',
-    inputValue: async () => fields.get(s) ?? '',
+    isEnabled: async () => s.startsWith('local:') ? fault !== 'disabled' : fault==='draft',
+    isEditable: async () => fault !== 'read only',
+    inputValue: async () => fault === 'style draft' && s.includes('Describe the instruments') ? 'old' : fields.get(s) ?? '',
     fill: async (v:string) => {
+      if (editor) edited = true
       fields.set(s,v)
       if (s.includes('Chat message')) sent=v
       if (s.includes('Write your lyrics')) fields.set('lyrics',v)
     },
     click: async () => {
+      if (s === 'Style' || s === 'Lyrics') {
+        editor = s.toLowerCase()
+        edited = false
+        if (fault === 'wrong route') url = base+msg
+      }
+      if (s.endsWith('Close')) assert.fail('Close must never commit data')
+      if (s === 'Done' || s === 'local:Done') {
+        assert.equal(actionCount('Done'),1)
+        assert.ok(edited)
+        commits.push(editor)
+        editor = ''
+      }
       if (s.includes('New side chat')) url = base.slice(0,-1)+'?side=1'
       if (s.includes('Send message')) { submissions++; url=route }
       if (s==='MP3' && fault==='redirect') url=base+msg+'?side=1'
@@ -85,7 +122,7 @@ async function run(fault = '', input: unknown = { sound: 'TEST_STYLE', lyrics: '
   const script = runInNewContext('(async (page,job)=>{'+MUSIC_BROWSER+'})')
   const result = await script(page,{input,title:'CJ'+msg.replaceAll('-',''),output:'track.mp3'})
   assert.equal(closed,1)
-  return {result,submissions,saved,sent,fields}
+  return {result,submissions,saved,sent,fields,commits}
 }
 
 it('checks without spending, then sends only one fixed instruction with separate style and lyrics', async()=>{
@@ -113,4 +150,33 @@ it('refuses stale drafts before submit and never resubmits or delivers uncertain
     assert.equal(actual.saved,0,fault)
     assert.equal(actual.submissions,['history','draft'].includes(fault)?0:1,fault)
   }
+})
+
+it('accepts pristine Close or legacy Done only inside the empty Style editor, without writing',async()=>{
+  for (const fault of ['', 'legacy']) {
+    const check = await run(fault,null)
+    assert.ok(check.result,fault)
+    assert.equal(check.fields.size,0)
+    assert.equal(check.submissions,0)
+    assert.deepEqual(check.commits,[])
+    const full = await run(fault)
+    assert.deepEqual(full.commits,['style','lyrics'])
+    assert.equal(full.submissions,1)
+    assert.equal(full.saved,1)
+  }
+})
+
+it('rejects unrelated or ambiguous controls, drafts and changed routes before writing or sending',async()=>{
+  for (const fault of ['wrong dialog','two dialogs','both actions','wrong options','disabled','read only','style draft','wrong route']) {
+    for (const check of [true,false]) {
+      const actual = await run(fault,check ? null : undefined)
+      assert.equal(actual.result,false,fault)
+      assert.equal(actual.fields.size,0,fault)
+      assert.equal(actual.submissions,0,fault)
+    }
+  }
+  const stuck = await run('no done')
+  assert.equal(stuck.result,false)
+  assert.deepEqual(stuck.commits,[])
+  assert.equal(stuck.submissions,0)
 })
