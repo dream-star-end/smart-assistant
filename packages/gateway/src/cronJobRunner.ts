@@ -39,6 +39,7 @@ import {
 } from './cronStore.js'
 import {
   CronExecutionRejectedError,
+  REPORT_PREFIX,
   humanizeCronErrorCode,
   isUserInitiatedCronJob,
   stableCronErrorClass,
@@ -576,6 +577,10 @@ export async function finalizeIsolatedCronRun(args: {
     finalSegment,
   })
   if (silent.silent) {
+    if (job.id.startsWith(REPORT_PREFIX)) {
+      if (capture) capture.error = '固定简报没有取得正文，未当作已交付。'
+      return { kind: 'terminal_failure', code: 'OFFICE_REPORT_MISSING' }
+    }
     if (!archivedOutputFile) return { kind: 'terminal_failure', code: 'OUTPUT_ARCHIVE_FAILED' }
     if (capture) capture.summary = summarizeCronOutput(trimmed)
     await durability.markCompleted?.(archivedOutputFile)

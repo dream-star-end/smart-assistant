@@ -51,6 +51,79 @@ function setup(t: TestContext) {
   return { db, inbox, jobs, runs, wakes, create, office, add, uid, counters }
 }
 
+test('follow persists across restart, proves terminal state, coalesces alerts and respects suspension', async t => {
+  const { office, add, uid, db, inbox, wakes, create, counters } = setup(t)
+  add('AA-1', 'ready')
+  await assert.rejects(office.handle(uid, { action: 'follow', identifier: 'missing' }), /FOLLOW_UNAVAILABLE/)
+  const first = await office.handle(uid, { action: 'follow', identifier: 'AA-1' })
+  assert.equal(first.follows?.[0].status, 'active')
+  db.exec("UPDATE tb_ticket SET status='waiting_human'")
+  await office.tick()
+  assert.equal(wakes.length, 1, 'review and follow do not double-notify')
+  await office.handle(uid, { action: 'watch', enabled: false })
+  db.exec("UPDATE tb_ticket SET status='done', closed_at=3")
+  await office.tick()
+  assert.equal(wakes.length, 1)
+  db.prepare("INSERT INTO tb_ticket_activity(id,ticket_id,actor,actor_id,action,to_value,created_at) VALUES('audit','AA-1','agent','test','close_audit',?,3)")
+    .run(JSON.stringify({ evidence: '验收记录 #42' }))
+  await office.handle(uid, { action: 'watch', enabled: true })
+  assert.equal(wakes.length, 2)
+  assert.match(String(inbox.callbackForJob(uid, wakes[1])?.payload.output), /验收记录 #42/)
+  office.stop()
+  const restarted = create()
+  t.after(() => restarted.stop())
+  counters.now += 300000
+  await restarted.tick()
+  assert.equal(wakes.length, 2)
+  db.exec("UPDATE tb_ticket SET closed_at=4")
+  assert.equal((await restarted.handle(uid)).follows?.[0].evidence, undefined, 'prior closure cannot prove a new closure')
+  db.exec('UPDATE tb_project SET archived_at=4')
+  assert.equal((await restarted.handle(uid)).follows?.[0].status, 'unknown')
+  await restarted.tick()
+  assert.equal(wakes.length, 4)
+  assert.deepEqual((await restarted.handle(uid, { action: 'unfollow', identifier: 'AA-1' })).follows, [])
+  assert.equal(db.prepare('SELECT status FROM tb_ticket').pluck().get(), 'done')
+})
+
+test('ideas use three distinct, recent same-owner successes; no implicit approval, cooldown and opt-out persist', async t => {
+  const { office, inbox, uid, jobs, wakes, counters } = setup(t)
+  const { DecisionRouter } = await import('../decisionRouter.js')
+  const goal = '核对项目进度并汇报'
+  const decision = await new DecisionRouter({ enabled: false }).route({ goal })
+  function add(id: string, userId = uid, risk = false) {
+    inbox.upsertOperation({ operationId: id, requestHash: id, jobId: id, agentId: 'main', userId,
+      request: { goal }, routeDecision: { ...decision, riskAlert: risk }, status: 'completed' })
+    counters.now = Date.now() + 1
+  }
+  add('one'); add('two'); add('foreign', '4'); add('risk', uid, true)
+  assert.equal((await office.handle(uid)).idea, undefined)
+  add('three')
+  const idea = (await office.handle(uid)).idea!
+  assert.equal(idea.count, 3)
+  assert.equal(idea.goal, goal)
+  assert.equal((await office.handle(uid, { action: 'later', id: idea.id })).idea, undefined)
+  counters.now += 8 * 86_400_000
+  assert.equal((await office.handle(uid)).idea?.id, idea.id)
+  assert.equal((await office.handle(uid, { action: 'dismissIdea', id: idea.id })).idea, undefined)
+  assert.deepEqual([jobs.length, wakes.length], [0, 1])
+  assert.equal(inbox.callbackForJob(uid, wakes[0])?.notifyPolicy, 'quiet_pill')
+})
+
+test('deadline crossings trigger a digest change even with no ticket edit; archived data is never unchanged', async t => {
+  const { projectDigest } = await import('../changeDuty.js')
+  const { office, add, uid, db, counters } = setup(t)
+  await assert.rejects(office.handle(uid, { action: 'create', mode: 'changes', goal: '核实', hours: 6 }), /INVALID_DUTY/)
+  await assert.rejects(office.handle(uid, { action: 'createSmart', mode: 'changes', goal: '核实', hours: 6 }), /PROJECT_UNAVAILABLE/)
+  const now = counters.now
+  add('DUE', 'ready', undefined, now + 86_400_001)
+  const sample = (at: number) => projectDigest(db, 'project', at)
+  assert.equal(sample(now), sample(now - 1))
+  assert.notEqual(sample(now), sample(now + 1))
+  assert.notEqual(sample(now + 1), sample(now + 86_400_001))
+  db.exec('UPDATE tb_project SET archived_at=1')
+  assert.equal(sample(now), null)
+})
+
 test('offline inspections batch changes once, preserve held/blocked work and honor board and assistant stops across restart', async t => {
   const { db, inbox, uid, add, office, create, wakes, counters } = setup(t)
   add('A', 'ready')

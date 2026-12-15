@@ -679,8 +679,11 @@ test('OCV5-1252 Personal Assistant Mode Phase 2A+2B: real Chromium acceptance', 
         res.end(JSON.stringify({
           ok: true, scheduler: 'available', board: 'available', watching: !paused, checkedAt: Date.now(),
           nextCheckAt: Date.now() + 300000, projects: [], counts: { ready: 2, running: 1, waiting_human: 3, blocked: 1 },
+          follows: payload.action === 'follow'
+            ? [{ identifier: 'AA-42', title: '交付复核', status: 'active', next: '核对阻塞' }] : [],
+          idea: !payload.action ? { id: 'sample', goal: '核查本周交付', count: 4 } : undefined,
           focus: [{ identifier: 'AA-42', reason: 'dependency', title: '交付复核', next: '核对剩余阻塞后再恢复' }],
-          duties: payload.action ? [{ id: 'duty-test', goal: '核查本周交付', enabled: !paused, nextAt: new Date().toISOString() }] : [],
+          duties: payload.action && payload.action !== 'follow' ? [{ id: 'duty-test', goal: '核查本周交付', enabled: !paused, nextAt: new Date().toISOString() }] : [],
         }))
         return
       }
@@ -1148,7 +1151,13 @@ test('OCV5-1252 Personal Assistant Mode Phase 2A+2B: real Chromium acceptance', 
             await dialog.waitFor()
             const office = dialog.getByTestId('assistant-office')
             await office.getByRole('button', { name: /全天候托管/ }).click()
+            await office.getByText('预览职责').click()
+            assert.equal(await office.getByLabel('长期职责').inputValue(), '核查本周交付')
+            await office.getByText('取消', { exact: true }).click()
+            await office.getByRole('button', { name: '跟进到结果 AA-42' }).click()
+            await office.getByRole('button', { name: '取消跟进 AA-42' }).waitFor()
             await office.getByText('新增职责').click()
+            await office.getByLabel('托管方式').waitFor()
             const goal = office.getByLabel('长期职责')
             await goal.fill('核查本周交付')
             const overflow = await dialog.evaluate(el => el.scrollWidth - el.clientWidth)

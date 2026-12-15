@@ -63,6 +63,7 @@ export type CronJobUpdates = Partial<
 export type CronJobWithMeta = CronJob & {
   nextRunAt?: string
   lastRunAt?: string
+  officeChecks?: { total: number; skipped: number }
   lastRunStatus?: CronRunStatus
   lastRunDurationMs?: number
   lastRunSummary?: string | null
@@ -214,10 +215,12 @@ export async function listCronJobsWithMetaImpl(): Promise<CronJobWithMeta[]> {
     const lastRunAt = lastMinKey ? new Date(lastMinKey * 60_000).toISOString() : undefined
     const nextRunAt = job.enabled !== false ? computeNextRun(job.schedule, now) : undefined
     const latestRun = runHistory[job.id]?.[0]
+    const checks = job.officeBaseline ? (runHistory[job.id] ?? []).filter(r => r.officeCheck) : []
     return {
       ...job,
       nextRunAt,
       lastRunAt,
+      ...(checks.length ? { officeChecks: { total: checks.length, skipped: checks.filter(r => r.officeCheck?.skipped).length } } : {}),
       ...(latestRun
         ? {
             lastRunStatus: latestRun.status,
