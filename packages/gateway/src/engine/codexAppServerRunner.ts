@@ -1,3 +1,4 @@
+import { supportsLocalUltra } from './nativeAdmission.js'
 import {
   readLatestCodexNativeHandoff,
   abortableDelay,
@@ -344,6 +345,8 @@ function sameStringArray(a: readonly string[], b: readonly string[]): boolean {
  *   - `toolsets` has no CLI flag on Codex app-server and never requires restart.
  */
 export function codexProcessConfigRequiresRestart(changes: CodexConfigChangeSet): boolean {
+  // A warm process must not bring a different model's agent flags into Ultra.
+  if (changes.modelChanged && supportsLocalUltra(changes.prevModel) !== supportsLocalUltra(changes.nextModel)) return true
   if (changes.effortChanged && (changes.prevEffort === 'max') !== (changes.nextEffort === 'max')) {
     return true
   }

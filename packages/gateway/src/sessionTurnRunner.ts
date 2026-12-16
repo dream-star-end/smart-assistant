@@ -363,6 +363,11 @@ function submitEngineTurnAttempt(args: {
   }
   let submittedTurn: EngineTurnRun
   try {
+    if (params.collabAgentPolicy === 'codex-ultra-prefer-delegate' &&
+        (session.runner.engineId !== 'codex' || session.runner.executionBackend ||
+          session.parentSessionKey || session._advisorTurn || session._turnReadOnly)) {
+      throw new Error('Ultra 仅支持本地 Codex 主会话，本次未发送。')
+    }
     submittedTurn = withinMcpCallerScope(state.mcpCallerScope, () => session.runner.submitTurn({
       input: params.userTextOrBlocks,
       readOnly: session._turnReadOnly === true,

@@ -1,3 +1,4 @@
+import { isCodexManagedProbeModel } from "@openclaude/protocol/browser";
 import type {AuthorizeSwitch} from './useModelSwitchCost';
 import { sessionDevice } from "../lib/sessionExecution";
 import { isModelIdRemotePool } from "../lib/modelExecutionEnv";
@@ -215,6 +216,7 @@ export function useComposerSend({
       replyTo?: MessageReplyQuote,
       target?: { sessionId: string; projectId?: string | null },
       roundtableHandoff?: RoundtableHandoffPayload,
+      once?: "ultra",
     ) => {
       if (canSendInMode && !canSendInMode(target?.sessionId ?? activeId ?? draftSessionId)) return false;
       const route = sockRef.current?.execution;
@@ -240,7 +242,13 @@ export function useComposerSend({
         return false;
       }
       setChatError(null);
+      if (once && (assistantMode || demo || route?.executionEnv === "desktop" || !text.trim() ||
+          media?.length || imageEdit || replyTo || target || roundtableHandoff)) return false;
       const collabSlash = !assistantMode && !imageEdit ? parseCollabSlashCommand(text) : null;
+      if (once && collabSlash) {
+        toast("请先切换协作模式，再选择 Ultra。", "info");
+        return false;
+      }
       if (collabSlash && !collabSlash.restText && !media?.length) {
         if (!demo) {
           if (persistCollab) void persistCollab(collabSlash.mode);
@@ -438,6 +446,11 @@ export function useComposerSend({
       const effectiveSwarmMode = effectiveCollabMode === "swarm";
       const promptForTurn = formatMessageReplyPrompt(text,replyTo);
       const normalizedTurnTier = normalizeServiceTierForModel(modelId, serviceTier);
+      if (once && (normalizedTurnTier || !isCodexManagedProbeModel(modelId) ||
+          effectiveCollabMode === "advisor")) {
+        toast("当前模型或协作模式不支持 Ultra，本次未发送。", "info");
+        return false;
+      }
       const effectiveTurnTier =
         normalizedTurnTier &&
         isTopLevelCollabAgent(agent.id) &&
@@ -561,7 +574,7 @@ export function useComposerSend({
         text,
         ...(displayText !== undefined && displayText !== text ? { displayText } : {}),
         model: modelId,
-        effortLevel: effortForModel(
+        effortLevel: once ?? effortForModel(
           models,
           effectiveEffortModelId(modelId, teamLeaderTurn),
           sessionEffort !== undefined ? sessionEffort : preferenceEffort,

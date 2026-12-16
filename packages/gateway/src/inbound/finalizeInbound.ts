@@ -185,6 +185,11 @@ function buildOptionalSubmitExtras(opts: {
 }) {
   const { frame, turnOpts } = opts
   const creditBudgetFen = parseCreditBudgetFen(frame._creditBudget)
+  const collabAgentPolicy = frame.effortLevel === 'ultra'
+    ? 'codex-ultra-prefer-delegate' as const
+    : opts.teamMode && !opts.adapter && isTopLevelCollabAgent(opts.agent.id) &&
+      isTopLevelInteractiveSessionKey(opts.sessionKey)
+      ? 'team-mode-prefer-delegate' as const : undefined
   return {
     ...(opts.antigravitySwarmCompactionCtx
       ? { antigravitySwarmCompaction: opts.antigravitySwarmCompactionCtx as never }
@@ -198,12 +203,7 @@ function buildOptionalSubmitExtras(opts: {
     ...(opts.grokExecutionDescriptor
       ? { grokExecutionDescriptor: opts.grokExecutionDescriptor }
       : {}),
-    ...(opts.teamMode &&
-    !opts.adapter &&
-    isTopLevelCollabAgent(opts.agent.id) &&
-    isTopLevelInteractiveSessionKey(opts.sessionKey)
-      ? { collabAgentPolicy: 'team-mode-prefer-delegate' as const }
-      : {}),
+    ...(collabAgentPolicy ? { collabAgentPolicy } : {}),
     ...(turnOpts.effectiveToolsets !== undefined ? { toolsets: turnOpts.effectiveToolsets } : {}),
     ...(creditBudgetFen !== undefined ? { creditBudgetFen } : {}),
     ...(opts.promptQueueLifecycle ? { queueLifecycle: opts.promptQueueLifecycle } : {}),

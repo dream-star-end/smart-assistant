@@ -354,7 +354,8 @@ export interface EngineSessionTotals {
   turns: number
 }
 
-export type CollabAgentPolicy = 'team-mode-prefer-delegate'
+// Both use the existing platform delegation policy. Ultra changes only this turn's reasoning.
+export type CollabAgentPolicy = 'team-mode-prefer-delegate' | 'codex-ultra-prefer-delegate'
 
 /** Mutable turn-scoped counter shared by adapter-internal and orchestrator
  * retries. The browser/master persist only values, never this object. */

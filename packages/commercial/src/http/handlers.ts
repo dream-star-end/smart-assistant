@@ -140,6 +140,7 @@ export async function handleGetPublicConfig(
     feature_community_blog: communityBlogEnabled(),
     feature_community_blog_ai_review: tutorialModerationMode() === "on",
     feature_delegate_inflight: delegateInflightSurfaceAdvertised(),
+    ...(deps.isSelfhostV5 ? { feature_codex_ultra_once: true } : {}),
     feature_developer_api_public: isDeveloperApiPublic({ isSelfhost: deps.isSelfhostV5 }),
     ...(deps.isSelfhostV5 && deps.chatApps ? { feature_chat_apps: true } : {}),
     feature_assistant_mode: assistantModeEnabled({ isSelfhost: deps.isSelfhostV5 }),

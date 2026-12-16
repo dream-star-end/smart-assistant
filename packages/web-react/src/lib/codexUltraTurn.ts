@@ -10,9 +10,9 @@ export type UltraPicker = { model: string; active: boolean; select: (value: bool
 // Never look up a decision in a global store or in another conversation.
 export const UltraPickerContext = createContext<UltraPicker | undefined>(undefined)
 
-export function supportsUltraContext(context: Context) {
+export function supportsUltraContext(context: Context, reasoningOnly = false) {
   return isCodexManagedProbeModel(context.model) && context.engine === 'codex' &&
-    context.standardSpeed && (context.mode === 'team' || context.mode === 'swarm')
+    context.standardSpeed && (context.mode === 'team' || context.mode === 'swarm' || (reasoningOnly && context.mode === 'solo'))
 }
 
 export function useCodexUltraTurn(context: Context, offer?: UltraOffer) {
@@ -71,4 +71,52 @@ export function useCodexUltraTurn(context: Context, offer?: UltraOffer) {
   // The composer clears only after a receipt or explicit user reset, never
   // because React happened to render between two clicks.
   return { picker, stale, take, clear: () => { submitting.current = false; select(false) } }
+}
+
+// Normal chat: the explicit Send carries both effort and prompt on the same
+// inbound.message. No pre-created turn, timeout, or secondary HTTP submission.
+export function useUltraOnce(ctx: Context, enabled: boolean) {
+  const key = enabled && supportsUltraContext(ctx, true) ? JSON.stringify([ctx.session, ctx.model, ctx.mode]) : ''
+  const [selected, setSelected] = useState('')
+  const [notice, setNotice] = useState('')
+  const pending = useRef('')
+  const submitting = useRef(false)
+  const stale = !!selected && selected !== key
+  const select = (active: boolean) => {
+    if (submitting.current) return
+    pending.current = active ? key : ''
+    setSelected(pending.current)
+    setNotice('')
+  }
+  useLayoutEffect(() => {
+    if (stale) {
+      pending.current = ''
+      setSelected('')
+      setNotice('会话或模式已改变，请重新选择档位。')
+    }
+  }, [stale])
+
+  function send(plain: boolean, submit: (once?: 'ultra') => unknown) {
+    if (submitting.current || stale || notice) return false
+    if (!pending.current) return submit()
+    if (!plain || pending.current !== key) {
+      setNotice('Ultra 仅支持本轮纯文本，请退出 Ultra 或调整内容后重新选择。')
+      return false
+    }
+    submitting.current = true
+    const finish = (ok: unknown) => {
+      submitting.current = false
+      if (ok !== false) select(false)
+      return ok
+    }
+    try {
+      return Promise.resolve(submit('ultra')).then(finish, err => { finish(false); throw err })
+    } catch (err) {
+      finish(false)
+      throw err
+    }
+  }
+  const picker: UltraPicker | undefined = key && !stale
+    ? { model: ctx.model, active: selected === key, select } : undefined
+  return { picker, notice, reset: () => select(false), send }
 }

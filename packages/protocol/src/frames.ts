@@ -231,6 +231,8 @@ export const InboundMessage = Type.Object({
     Type.Union([
       Type.Null(),
       ...PLATFORM_REASONING_EFFORTS.map((effort) => Type.Literal(effort)),
+      // Turn-only, never a model preference or an instruction to spawn agents.
+      Type.Literal('ultra'),
     ]),
   ),
   // CCB --model override for this session(2026-04-26 v1.0.4 起加;一般来自

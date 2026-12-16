@@ -232,12 +232,14 @@ export type AppChatViewportProps = {
   updateBannerVisible: boolean;
   bannersExpanded: boolean;
   setBannersExpanded: React.Dispatch<React.SetStateAction<boolean>>;
+  codexUltraOnce?: boolean;
   guardAndSend: (
     text: string,
     media?: MediaRef[],
     replyTo?: MessageReplyQuote,
     target?: { sessionId: string; projectId?: string | null },
     roundtableHandoff?: RoundtableHandoffPayload,
+    once?: "ultra",
   ) => unknown;
   retryErrorSend: (retryText: string) => void;
   uploadMedia: (file: File) => Promise<MediaRef>;

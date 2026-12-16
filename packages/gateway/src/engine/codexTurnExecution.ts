@@ -26,6 +26,8 @@ import {
   type CodexTokenBreakdown,
   type JsonRpcCallError,
 } from './codexAppServerProtocol.js'
+import { supportsLocalUltra } from './nativeAdmission.js'
+import { ultraTurnParams } from './codexManagedUltra.js'
 import { CodexNativeDelegation } from './codexNativeDelegation.js'
 import type { CodexAppServerRunner } from './codexAppServerRunner.js'
 import type { AutomaticRetryState, CollabAgentPolicy } from './engineAdapter.js'
@@ -162,6 +164,11 @@ export function buildTurnStartParams(
   prompt: string,
   serviceTier: ServiceTier | null = this._serviceTier,
 ): Record<string, unknown> {
+  const ultra = this.currentCollabAgentPolicy === 'codex-ultra-prefer-delegate'
+  if (ultra && (!supportsLocalUltra(this.opts.model) || this.opts.remote || this.advisorReadOnly ||
+      serviceTier != null || this.opts.hermeticNoTools || (this.opts.delegationDepth ?? 0) > 0)) {
+    throw new Error('Ultra 当前不适用于此执行环境。')
+  }
   if (this.opts.remote) {
     return {
       threadId: this.threadId,
@@ -169,14 +176,15 @@ export function buildTurnStartParams(
       ...(this.effortLevel ? { effort: this.effortLevel } : {}),
     }
   }
-  return buildCodexTurnPolicyParams(prompt, this.threadId, {
+  const params = buildCodexTurnPolicyParams(prompt, this.threadId, {
     ...this.opts,
-    effortLevel: this.effortLevel,
+    effortLevel: ultra ? 'max' : this.effortLevel,
     serviceTier,
     mode: this.conversationMode,
     readOnly: this.advisorReadOnly,
     assistantOrchestrator: isRegisteredAssistantOrchestrator(this.opts.sessionKey),
   })
+  return ultra ? ultraTurnParams(params) : params
 }
 
 export async function startNewThread(
@@ -465,6 +473,9 @@ export async function runTurn(
     }
     const reusedProcess = Boolean(this.proc && this.initialized && !this.staleProcGeneration)
     await this.ensureSpawned(repoSnap, effectiveCwd)
+    // shutdown/respawn clears the previous policy. Use the queued turn, not
+    // the last turn or a preheated process, as the source of truth.
+    this.currentCollabAgentPolicy = collabAgentPolicy
     spawnedAssistantOrchestratorByHost.set(this, assistantOrchestrator)
     log.info('codex_turn_timing', {
       traceId: turnTraceId,

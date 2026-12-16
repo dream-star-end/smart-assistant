@@ -1396,7 +1396,12 @@ export function AuthenticatedWorkspace({
       canRetryConnect={derivedChat.canRetryConnect} isMdViewport={isMdViewport}
       updateBannerVisible={updateBannerVisible} bannersExpanded={overlays.bannersExpanded}
       setBannersExpanded={overlays.setBannersExpanded}
-      guardAndSend={(text, media, replyTo, target, roundtableHandoff) => { siteAuth.flushActiveReferral(authRef); return backgroundTurn.guardSend(text, media, () => composerSend.send(text, media, undefined, undefined, replyTo, target, roundtableHandoff)); }}
+      codexUltraOnce={effectivePublicCfg?.featureCodexUltraOnce === true}
+      guardAndSend={(text, media, replyTo, target, roundtableHandoff, once) => {
+        siteAuth.flushActiveReferral(authRef);
+        return backgroundTurn.guardSend(text, media, () =>
+          composerSend.send(text, media, undefined, undefined, replyTo, target, roundtableHandoff, once));
+      }}
       retryErrorSend={(t) => {
         if (activeId) void composerSend.send(t, undefined, undefined, undefined, undefined, { sessionId: activeId });
       }}

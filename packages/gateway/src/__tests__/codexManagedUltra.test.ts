@@ -12,7 +12,10 @@ import { selectIsolatedUltra } from '../engine/codexManagedTurn.js'
 import { isolatedOffer, isolatedUltraRoute, isolatedWorkerHome, ultraInCatalogue,
   ultraThreadParams, ultraTurnParams } from '../engine/codexManagedUltra.js'
 import type { CodexRpcTransportHost } from '../engine/codexRpcTransport.js'
-import { unavailableNativeEffort } from '../engine/nativeAdmission.js'
+import { allowsUltraTurn } from '../inbound/precheck.js'
+import { buildLeaderSubmitOptions } from '../inbound/finalizeInbound.js'
+import { buildTurnStartParams, type CodexTurnExecutionHost } from '../engine/codexTurnExecution.js'
+import { codexLeafRestrictions, unavailableNativeEffort } from '../engine/nativeAdmission.js'
 
 function personal(fn: () => Promise<void>) {
   const prior = process.env.OC_SELFHOST_ENGINE_LOCAL_TURNS
@@ -133,4 +136,45 @@ test('neither a public effort field nor a loopback URL turns an ordinary gateway
   await assert.rejects(selectIsolatedUltra({ sessions: { getByKey: () => session } } as never, runner, permit), /DENIED/)
   assert.match(unavailableNativeEffort('ultra')!, /暂未开放/)
   assert.equal(unavailableNativeEffort('max'), undefined)
+}))
+
+test('the personal chat frame scopes Ultra to one eligible local turn only', () => personal(async () => {
+  const parent = 'agent:main:webchat:dm:' + randomUUID()
+  const eligible = (model: string, patch = {}, authority?: unknown) => {
+    const frame = { channel: 'webchat', peer: { kind: 'dm' }, clientMessageId: randomUUID(),
+      collabMode: 'team', model, effortLevel: 'ultra', ...patch }
+    return allowsUltraTurn(frame as never, model, authority as never, 'main', parent)
+  }
+  for (const model of ['gpt-6.3-astra', 'gpt-6.2-sol']) {
+    assert.ok(eligible(model))
+    assert.ok(eligible(model, { collabMode: 'swarm' }, { engine: 'codex' }))
+    assert.ok(eligible(model, { collabMode: 'solo' }))
+    for (const mismatch of [{ channel: 'delegate' }, { clientMessageId: '' }, { model: 'other' },
+      { collabMode: 'advisor' }, { collabMode: undefined }, { serviceTier: 'priority' }, { serviceTier: 'ultrafast' }]) {
+      assert.ok(!eligible(model, mismatch))
+    }
+    assert.ok(!eligible(model, {}, { engine: 'codex', executionBackend: { kind: 'remote' } }))
+    const runner = { opts: { model, sessionKey: parent }, threadId: 't', conversationMode: 'default',
+      effortLevel: 'medium', advisorReadOnly: false, _serviceTier: null } as unknown as CodexTurnExecutionHost
+    for (const effort of ['medium', 'ultra', 'medium']) {
+      const frame = { effortLevel: effort, content: { text: 'fresh' } }
+      runner.currentCollabAgentPolicy = buildLeaderSubmitOptions({
+        frame, turnOpts: {}, agent: { id: 'main' }, sessionKey: parent, teamMode: true,
+      } as never).collabAgentPolicy
+      const params = buildTurnStartParams.call(runner, 'fresh')
+      const collab = params.collaborationMode as { settings: { reasoning_effort: string } }
+      assert.equal(collab.settings.reasoning_effort, effort)
+      assert.equal(params.effort, effort === 'ultra' ? 'ultra' : undefined)
+      assert.equal(params.serviceTierForTurn, 'default')
+      assert.equal(runner.effortLevel, 'medium')
+    }
+  }
+  assert.deepEqual(codexLeafRestrictions(0, true), [
+    '-c', 'agents.enabled=false', '-c', 'features.multi_agent=false', '-c', 'features.multi_agent_v2=false',
+  ])
+  for (const model of ['gpt-6.3-astra-400k','gpt-6.3-astra-1m','gpt-6.2-sol-remote','gpt-6-luna']) {
+    assert.ok(!eligible(model))
+  }
+  delete process.env.OC_SELFHOST_ENGINE_LOCAL_TURNS
+  assert.ok(!eligible('gpt-6.3-astra'))
 }))

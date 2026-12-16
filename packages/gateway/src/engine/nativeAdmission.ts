@@ -1,3 +1,4 @@
+import { isCodexManagedProbeModel } from '@openclaude/protocol'
 import { canDelegateAtDepth } from '../delegate/depth.js'
 import { isEngineLocalTurnExempt } from '../modelAuthority.js'
 
@@ -7,8 +8,15 @@ export function denyNativeAtDepth(depth?: number): boolean {
   return isEngineLocalTurnExempt() && !canDelegateAtDepth(depth === undefined ? 0 : depth)
 }
 
-export function codexLeafRestrictions(depth?: number): string[] {
-  return denyNativeAtDepth(depth) ? [
+// Codex 0.177 still exposes spawn_agent with only multi_agent_v2 disabled.
+// Use all three switches for the ordinary local runner. The managed worker
+// has a separate broker. This does not affect platform delegate_task.
+export function supportsLocalUltra(model: unknown) {
+  return isEngineLocalTurnExempt() && isCodexManagedProbeModel(model)
+}
+
+export function codexLeafRestrictions(depth?: number, platformOnly = false): string[] {
+  return platformOnly || denyNativeAtDepth(depth) ? [
     '-c', 'agents.enabled=false', '-c', 'features.multi_agent=false', '-c', 'features.multi_agent_v2=false',
   ] : []
 }
@@ -18,5 +26,5 @@ export function codexLeafRestrictions(depth?: number): string[] {
  * exist, refuse stale or forged requests. Never downgrade to a paid default. */
 export function unavailableNativeEffort(effort: unknown): string | undefined {
   if (!isEngineLocalTurnExempt() || effort !== 'ultra') return
-  return 'Ultra 暂未开放：还需验证独立运行环境、真实子任务用量和取消结果。请重新选择思考强度。'
+  return 'Ultra 暂未开放给当前会话。请使用标准速度的本地 Astra 或 Sol，退出顾问模式后再发送。'
 }
