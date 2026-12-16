@@ -13,7 +13,7 @@
  * latency and tape/job state. No tape bodies or job payloads; --verbose adds the log
  * message. Everything printed goes through the kernel's redactText.
  */
-import { spawnSync } from 'node:child_process'
+import { spawn, spawnSync } from 'node:child_process'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { redactText } from '../packages/kernel/src/redact.ts'
@@ -31,7 +31,13 @@ import {
   timeline,
 } from './lib/ocTraceLib.ts'
 
-import { type LogLocation, type LogReadResult, readLogEvents } from './lib/ocTraceLogs.ts'
+import {
+  type LogLocation,
+  type LogReadOptions,
+  type LogReadResult,
+  type LogTimeWindow,
+  readLogEvents,
+} from './lib/ocTraceLogs.ts'
 import { TIMING_NOTE, diagnoseTurns, formatTurn } from './lib/ocTraceTurn.ts'
 
 const ROW_CAP = 200
@@ -40,6 +46,10 @@ const DISCOVERY_ROUNDS = 4
 const TRACE_BUDGET_MS = 50_000
 const LOG_LINE_CAP = 5000 // raw matching lines read; the timeline is collapsed and capped after
 const EVENT_CAP = 400
+const PSQL_MAX_BUFFER = 1 << 26
+const LOG_WINDOW_PAD_BEFORE_MS = 15 * 60_000
+const LOG_WINDOW_PAD_AFTER_MS = 30 * 60_000
+const LOG_WINDOW_PAD_AFTER_NO_DISPATCH_MS = 2 * 60 * 60_000
 const DB = process.env.OC_TRACE_DB ?? 'openclaude_v5_selfhost'
 const LOG_DIR = process.env.OC_TRACE_LOG_DIR ?? '/var/log'
 const CONTAINER_LOG_DIR =
@@ -60,11 +70,7 @@ const LOGS: LogLocation[] = [
 ]
 const ID_RE = /^[0-9A-Za-z_-]{8,128}$/
 
-function psql(
-  sql: string,
-  vars: Record<string, string>,
-  timeoutMs = 5000,
-): Record<string, string>[] {
+function buildPsqlArgs(vars: Record<string, string>): string[] {
   const args = [
     '-n',
     '-u',
@@ -80,27 +86,120 @@ function psql(
     'ON_ERROR_STOP=1',
   ]
   for (const [k, v] of Object.entries(vars)) args.push('-v', `${k}=${v}`)
-  const r = spawnSync('sudo', args, {
+  return args
+}
+
+function psqlEnv(timeoutMs: number): NodeJS.ProcessEnv {
+  return {
+    ...process.env,
+    PGOPTIONS: `-c default_transaction_read_only=on -c statement_timeout=${timeoutMs}`,
+  }
+}
+
+function psql(
+  sql: string,
+  vars: Record<string, string>,
+  timeoutMs = 5000,
+): Record<string, string>[] {
+  const r = spawnSync('sudo', buildPsqlArgs(vars), {
     input: sql,
     encoding: 'utf8',
-    env: {
-      ...process.env,
-      PGOPTIONS: `-c default_transaction_read_only=on -c statement_timeout=${timeoutMs}`,
-    },
-    maxBuffer: 1 << 26,
+    env: psqlEnv(timeoutMs),
+    maxBuffer: PSQL_MAX_BUFFER,
     timeout: timeoutMs,
   })
   if (r.status !== 0) throw new Error('database-read-failed')
   return parseCsv(r.stdout)
 }
 
-const asArray = (ids: Iterable<string>) => `{${[...ids].map((s) => `"${s}"`).join(',')}}`
+function psqlAsync(
+  sql: string,
+  vars: Record<string, string>,
+  timeoutMs = 5000,
+): Promise<Record<string, string>[]> {
+  return new Promise((resolve, reject) => {
+    const child = spawn('sudo', buildPsqlArgs(vars), {
+      env: psqlEnv(timeoutMs),
+      stdio: ['pipe', 'pipe', 'ignore'],
+    })
+    const chunks: Buffer[] = []
+    let bytes = 0
+    let settled = false
+    const fail = () => {
+      if (settled) return
+      settled = true
+      clearTimeout(timer)
+      try {
+        child.kill('SIGKILL')
+      } catch {
+        // ignore
+      }
+      reject(new Error('database-read-failed'))
+    }
+    const timer = setTimeout(fail, timeoutMs)
+    child.stdout.on('data', (chunk: Buffer) => {
+      bytes += chunk.length
+      if (bytes > PSQL_MAX_BUFFER) {
+        fail()
+        return
+      }
+      chunks.push(chunk)
+    })
+    child.on('error', fail)
+    child.stdin.on('error', () => {
+      // Child may exit before reading stdin; 'close' handles status reporting.
+    })
+    child.on('close', (code, signal) => {
+      if (settled) return
+      settled = true
+      clearTimeout(timer)
+      if (code !== 0 || signal !== null) {
+        reject(new Error('database-read-failed'))
+        return
+      }
+      resolve(parseCsv(Buffer.concat(chunks).toString('utf8')))
+    })
+    child.stdin.end(sql)
+  })
+}
+
+const asArray = (ids: Iterable<string>) => `{${[...new Set(ids)].map((s) => `"${s}"`).join(',')}}`
 
 interface Found {
   ids: Set<string>
   rows: Partial<Record<Source, Record<string, string>[]>>
   truncated: string[]
   incomplete: string[]
+}
+
+const KEY_COLUMNS: Partial<Record<Source, string[]>> = {
+  turn_traces: ['trace_id'],
+  turn_dispatches: ['dispatch_id'],
+  request_finalize_journal: ['request_id'],
+  usage_records: ['request_id', 'attempt_no', 'created_at'],
+  turn_upstream_performance: ['request_id', 'dispatch_id', 'observed_at'],
+  turn_runtime_observations: ['event_id'],
+  credit_ledger: ['ledger_id'],
+}
+
+function mergeRowsBySource(
+  target: Found['rows'],
+  incomingBySource: Found['rows'],
+): Found['rows'] {
+  const rows: Found['rows'] = { ...target }
+  for (const [source, incoming] of Object.entries(incomingBySource) as [
+    Source,
+    Record<string, string>[],
+  ][]) {
+    if (!incoming) continue
+    const cols = KEY_COLUMNS[source]
+    const key = (row: Record<string, string>) =>
+      cols ? JSON.stringify(cols.map((column) => row[column])) : JSON.stringify(row)
+    const merged = new Map((rows[source] ?? []).map((row) => [key(row), row]))
+    for (const row of incoming) merged.set(key(row), row)
+    rows[source] = [...merged.values()]
+  }
+  return rows
 }
 
 function boundedReader(
@@ -124,55 +223,98 @@ function boundedReader(
   }
 }
 
-/** Collect every id reachable from the input through traces and dispatches (bounded rounds). */
-function collect(seed: Iterable<string>, query: typeof psql, deadline: number): Found {
-  const ids = new Set(seed)
-  const rows: Found['rows'] = {}
-  const truncated: string[] = []
-  const incomplete: string[] = []
-  const read = boundedReader(query, deadline, { incomplete, truncated })
-  const q = (source: Source, sql: string, vars: Record<string, string> = { ids: asArray(ids) }) => {
-    const result = read(source, sql, vars)
-    if (result) rows[source] = result
+function boundedAsyncReader(
+  query: TraceQuery,
+  deadline: number,
+  { incomplete, truncated }: Pick<Found, 'incomplete' | 'truncated'>,
+) {
+  return async (source: string, sql: string, vars: Record<string, string>) => {
+    const remaining = Math.min(5000, deadline - Date.now())
+    if (remaining <= 0) {
+      incomplete.push('trace-deadline')
+      return
+    }
+    try {
+      const r = await query(`${sql} LIMIT ${ROW_CAP + 1}`, vars, remaining)
+      if (r.length > ROW_CAP) truncated.push(source)
+      return r.slice(0, ROW_CAP)
+    } catch {
+      incomplete.push(`${source}:database-read-failed`)
+    }
   }
-  // Every table can contribute ids (an upstream request id may appear only in the finalize journal
-  // or upstream rows, and the egress log lines carry only that id), so all six are queried each
-  // round until the id set stops growing.
-  for (let round = 0; round < 4; round++) {
-    truncated.length = 0
-    const before = ids.size
-    q(
-      'turn_traces',
-      `SELECT trace_id, dispatch_id, request_id, user_id, session_key, runtime_container_id, model, created_at, first_visible_at, first_visible_kind, runtime_observed_at,
+}
+
+const DISCOVERY_QUERIES: ReadonlyArray<{ source: Source; sql: string }> = [
+  {
+    source: 'turn_traces',
+    sql: `SELECT trace_id, dispatch_id, request_id, user_id, session_key, runtime_container_id, model, created_at, first_visible_at, first_visible_kind, runtime_observed_at,
               runtime_source_commit, control_plane_commit
          FROM turn_traces WHERE trace_id = ANY(:'ids'::text[]) OR request_id = ANY(:'ids'::text[]) OR dispatch_id::text = ANY(:'ids'::text[]) ORDER BY created_at, trace_id`,
-    )
-    q(
-      'turn_dispatches',
-      `SELECT trace_id, dispatch_id, user_id, session_id, billing_request_id, attempt_no, status, outcome, failure_code, model, agent_container_id, admitted_at, accepted_at, last_attempt_at, terminal_at
+  },
+  {
+    source: 'turn_dispatches',
+    sql: `SELECT trace_id, dispatch_id, user_id, session_id, billing_request_id, attempt_no, status, outcome, failure_code, model, agent_container_id, admitted_at, accepted_at, last_attempt_at, terminal_at
          FROM turn_dispatches WHERE trace_id = ANY(:'ids'::text[]) OR dispatch_id::text = ANY(:'ids'::text[]) OR billing_request_id = ANY(:'ids'::text[]) ORDER BY admitted_at, dispatch_id`,
-    )
-    q(
-      'request_finalize_journal',
-      `SELECT request_id, dispatch_id, attempt_no, state, failure_code, error_msg IS NOT NULL AS has_error, created_at, updated_at
+  },
+  {
+    source: 'request_finalize_journal',
+    sql: `SELECT request_id, dispatch_id, attempt_no, state, failure_code, error_msg IS NOT NULL AS has_error, created_at, updated_at
          FROM request_finalize_journal WHERE request_id = ANY(:'ids'::text[]) OR dispatch_id::text = ANY(:'ids'::text[]) ORDER BY created_at, request_id`,
-    )
-    q(
-      'usage_records',
-      `SELECT id, request_id, dispatch_id, attempt_no, status, model, cost_credits, error_msg IS NOT NULL AS has_error, created_at
+  },
+  {
+    source: 'usage_records',
+    sql: `SELECT id, request_id, dispatch_id, attempt_no, status, model, cost_credits, error_msg IS NOT NULL AS has_error, created_at
          FROM usage_records WHERE request_id = ANY(:'ids'::text[]) OR dispatch_id::text = ANY(:'ids'::text[]) ORDER BY created_at, request_id`,
-    )
-    q(
-      'turn_upstream_performance',
-      `SELECT request_id, dispatch_id, model, ttft_ms, stream_ms, outcome, observed_at
+  },
+  {
+    source: 'turn_upstream_performance',
+    sql: `SELECT request_id, dispatch_id, model, ttft_ms, stream_ms, outcome, observed_at
          FROM turn_upstream_performance WHERE request_id = ANY(:'ids'::text[]) OR dispatch_id::text = ANY(:'ids'::text[]) ORDER BY observed_at, request_id`,
-    )
-    q(
-      'turn_runtime_observations',
-      `SELECT event_id, trace_id, dispatch_id, session_key, duration_ms, tool_calls, observed_at
+  },
+  {
+    source: 'turn_runtime_observations',
+    sql: `SELECT event_id, trace_id, dispatch_id, session_key, duration_ms, tool_calls, observed_at
          FROM turn_runtime_observations WHERE trace_id = ANY(:'ids'::text[]) OR dispatch_id::text = ANY(:'ids'::text[]) ORDER BY observed_at, event_id`,
+  },
+]
+
+/** Collect every id reachable from the input through traces and dispatches (bounded rounds, deduped + parallel per round). */
+async function collect(
+  seed: Iterable<string>,
+  query: TraceQuery,
+  deadline: number,
+  queriedIds: Set<string>,
+  queriedUsageIds: Set<string>,
+): Promise<Found> {
+  const ids = new Set(seed)
+  let rows: Found['rows'] = {}
+  const truncated: string[] = []
+  const incomplete: string[] = []
+  const read = boundedAsyncReader(query, deadline, { incomplete, truncated })
+
+  // Every table can contribute ids (an upstream request id may appear only in the finalize journal
+  // or upstream rows, and the egress log lines carry only that id), so all six are queried in
+  // parallel per round for newly discovered ids only until the id set stops growing.
+  for (let round = 0; round < 4; round++) {
+    const deltaIds = [...ids].filter((id) => !queriedIds.has(id))
+    if (deltaIds.length === 0) break
+    const before = ids.size
+    const vars = { ids: asArray(deltaIds) }
+    for (const id of deltaIds) queriedIds.add(id)
+
+    const results = await Promise.all(
+      DISCOVERY_QUERIES.map(async ({ source, sql }) => ({
+        source,
+        result: await read(source, sql, vars),
+      })),
     )
-    for (const id of idsFromRows(rows)) {
+    const roundRows: Found['rows'] = {}
+    for (const { source, result } of results) {
+      if (result) roundRows[source] = result
+    }
+    rows = mergeRowsBySource(rows, roundRows)
+
+    for (const id of idsFromRows(roundRows)) {
       if (!ID_RE.test(id) || ids.has(id)) continue
       if (ids.size >= ID_CAP) incomplete.push('id-cap')
       else ids.add(id)
@@ -182,49 +324,83 @@ function collect(seed: Iterable<string>, query: typeof psql, deadline: number): 
   }
   // The chain's billing end (pilot, plan §9.4): ledger rows written for these usage rows. Debits and
   // refunds both reference the usage row id; ledger ids never seed id discovery.
-  const usageIds = (rows.usage_records ?? [])
-    .map((r) => r.id ?? '')
-    .filter((id) => /^\d+$/.test(id))
-  if (usageIds.length)
-    q(
+  const usageIds = [
+    ...new Set(
+      (rows.usage_records ?? [])
+        .map((r) => r.id ?? '')
+        .filter((id) => /^\d+$/.test(id) && !queriedUsageIds.has(id)),
+    ),
+  ]
+  if (usageIds.length) {
+    for (const id of usageIds) queriedUsageIds.add(id)
+    const ledgerRows = await read(
       'credit_ledger',
       `SELECT id AS ledger_id, ref_id AS usage_id, reason, bucket, created_at
          FROM credit_ledger WHERE ref_type = 'usage_record' AND ref_id = ANY(:'uids'::text[]) ORDER BY created_at, id`,
       { uids: asArray(usageIds) },
     )
-  return { ids, rows, truncated, incomplete }
+    if (ledgerRows) rows = mergeRowsBySource(rows, { credit_ledger: ledgerRows })
+  }
+  return {
+    ids,
+    rows,
+    truncated: [...new Set(truncated)],
+    incomplete: [...new Set(incomplete)],
+  }
 }
 
+export type TraceQuery = (
+  sql: string,
+  vars: Record<string, string>,
+  timeoutMs?: number,
+) => Record<string, string>[] | Promise<Record<string, string>[]>
+
 export interface TraceIo {
-  query?: typeof psql
-  readLogs?: (ids: Set<string>, deadline: number, clientInput?: string) => Promise<LogReadResult>
+  query?: TraceQuery
+  readLogs?: (
+    ids: Set<string>,
+    deadline: number,
+    clientInput?: string,
+    options?: LogReadOptions,
+  ) => Promise<LogReadResult>
   timelineOnly?: boolean // --drill consumes no tape/job data
 }
 
+/**
+ * Derive a conservative log-file pruning window from observed PG timestamps.
+ * Returns undefined when PG yielded no timestamps (caller must fall back to full scan).
+ */
+export function derivePgTimeWindow(rows: Found['rows']): LogTimeWindow | undefined {
+  let minMs = Number.POSITIVE_INFINITY
+  let maxMs = Number.NEGATIVE_INFINITY
+  for (const [source, list] of Object.entries(rows) as [Source, Record<string, string>[]][]) {
+    if (!list?.length) continue
+    for (const ev of eventsFromRows(source, list)) {
+      const ms = Date.parse(ev.at)
+      if (!Number.isFinite(ms)) continue
+      if (ms < minMs) minMs = ms
+      if (ms > maxMs) maxMs = ms
+    }
+  }
+  if (!Number.isFinite(minMs) || !Number.isFinite(maxMs)) return undefined
+  const from = new Date(minMs - LOG_WINDOW_PAD_BEFORE_MS).toISOString()
+  const dispatches = rows.turn_dispatches ?? []
+  const hasNonTerminalDispatch = dispatches.some((d) => !d.terminal_at)
+  if (hasNonTerminalDispatch) {
+    // Open upper bound for in-flight or non-terminal dispatches so recent/live logs are never pruned.
+    return { from }
+  }
+  const padAfter = dispatches.length > 0 ? LOG_WINDOW_PAD_AFTER_MS : LOG_WINDOW_PAD_AFTER_NO_DISPATCH_MS
+  return {
+    from,
+    to: new Date(maxMs + padAfter).toISOString(),
+  }
+}
+
 function mergeFound(previous: Found, next: Found): Found {
-  const keyColumns: Partial<Record<Source, string[]>> = {
-    turn_traces: ['trace_id'],
-    turn_dispatches: ['dispatch_id'],
-    request_finalize_journal: ['request_id'],
-    usage_records: ['request_id', 'attempt_no', 'created_at'],
-    turn_upstream_performance: ['request_id', 'dispatch_id', 'observed_at'],
-    turn_runtime_observations: ['event_id'],
-    credit_ledger: ['ledger_id'],
-  }
-  const rows = { ...previous.rows }
-  for (const [source, incoming] of Object.entries(next.rows) as [
-    Source,
-    Record<string, string>[],
-  ][]) {
-    const key = (row: Record<string, string>) =>
-      JSON.stringify(keyColumns[source]?.map((column) => row[column]))
-    const merged = new Map((rows[source] ?? []).map((row) => [key(row), row]))
-    for (const row of incoming) merged.set(key(row), row)
-    rows[source] = [...merged.values()]
-  }
   return {
     ids: new Set([...previous.ids, ...next.ids]),
-    rows,
+    rows: mergeRowsBySource(previous.rows, next.rows),
     truncated: [...new Set([...previous.truncated, ...next.truncated])],
     incomplete: [...new Set([...previous.incomplete, ...next.incomplete])],
   }
@@ -259,6 +435,7 @@ function mergeLogs(previous: LogReadResult, next: LogReadResult): LogReadResult 
       first: bounds[0] ?? null,
       last: bounds.at(-1) ?? null,
       complete: window.complete && (old?.complete ?? true),
+      ...(old?.pruned === false ? { pruned: false } : {}),
     })
   }
   return {
@@ -273,11 +450,17 @@ export async function trace(input: string, io: TraceIo = {}) {
   if (!ID_RE.test(input)) throw new Error(`not an id: ${JSON.stringify(input)}`)
   const t0 = Date.now()
   const deadline = t0 + TRACE_BUDGET_MS
-  const query = io.query ?? psql
+  const queryAsync: TraceQuery = io.query ?? psqlAsync
+  const querySync: typeof psql = io.query
+    ? (sql, vars, timeoutMs) => io.query!(sql, vars, timeoutMs) as Record<string, string>[]
+    : psql
   const readLogs =
     io.readLogs ??
-    ((ids, until, clientInput) => readLogEvents(ids, LOGS, until, LOG_LINE_CAP, clientInput))
-  let found = collect([input], query, deadline)
+    ((ids, until, clientInput, options) =>
+      readLogEvents(ids, LOGS, until, LOG_LINE_CAP, clientInput, options))
+  const queriedIds = new Set<string>()
+  const queriedUsageIds = new Set<string>()
+  let found = await collect([input], queryAsync, deadline, queriedIds, queriedUsageIds)
   let logs: LogReadResult = {
     events: [],
     truncated: false,
@@ -287,12 +470,22 @@ export async function trace(input: string, io: TraceIo = {}) {
   const incomplete = new Set(found.incomplete)
   const clientCandidates = new Set<string>()
   let clientInput = idsFromRows(found.rows).has(input) ? undefined : input
+  let logScanWindow: LogTimeWindow | null = null
+  let logScanMode: 'pg-window-pruned' | 'full-scan-no-pg-window' = 'full-scan-no-pg-window'
   for (let round = 0; round < DISCOVERY_ROUNDS; round++) {
     if (Date.now() >= deadline) {
       incomplete.add('trace-deadline')
       break
     }
-    const latest = await readLogs(found.ids, deadline, clientInput)
+    const pgTimeWindow = derivePgTimeWindow(found.rows)
+    logScanWindow = pgTimeWindow ?? null
+    logScanMode = pgTimeWindow ? 'pg-window-pruned' : 'full-scan-no-pg-window'
+    const latest = await readLogs(
+      found.ids,
+      deadline,
+      clientInput,
+      pgTimeWindow ? { timeWindow: pgTimeWindow } : undefined,
+    )
     const serverRootObserved = latest.events.some((event) =>
       Object.entries(event.ids).some(
         ([key, id]) => key !== 'clientTraceId' && key !== 'sessionKey' && id === input,
@@ -338,7 +531,15 @@ export async function trace(input: string, io: TraceIo = {}) {
       incomplete.add('log-closure-incomplete')
       break
     }
-    found = mergeFound(found, collect(extra, query, deadline))
+    const newIds = [...extra].filter((id) => !queriedIds.has(id))
+    if (newIds.length > 0) {
+      found = mergeFound(
+        found,
+        await collect(newIds, queryAsync, deadline, queriedIds, queriedUsageIds),
+      )
+    } else {
+      found = { ...found, ids: extra }
+    }
     for (const error of found.incomplete) incomplete.add(error)
   }
   if (clientCandidates.size > 1) incomplete.add('ambiguous-client-trace-id')
@@ -347,7 +548,7 @@ export async function trace(input: string, io: TraceIo = {}) {
     ? []
     : (found.rows.turn_dispatches ?? []).filter((d) => found.ids.has(d.dispatch_id!))
   const vars = { dispatch_ids: asArray(dispatches.map((d) => d.dispatch_id!)) }
-  const read = boundedReader(query, deadline, found)
+  const read = boundedReader(querySync, deadline, found)
   const turnDiagnostics = diagnoseTurns(
     dispatches,
     found.rows.turn_traces ?? [],
@@ -363,9 +564,11 @@ export async function trace(input: string, io: TraceIo = {}) {
   const firstUncodedError = timeline(all).find((e) => e.level === 'error' && !e.code)
   const start = events[0]?.at
   const truncated = [
-    ...found.truncated,
-    ...(logs.truncated ? ['logs'] : []),
-    ...(all.length > EVENT_CAP ? ['timeline'] : []),
+    ...new Set([
+      ...found.truncated,
+      ...(logs.truncated ? ['logs'] : []),
+      ...(all.length > EVENT_CAP ? ['timeline'] : []),
+    ]),
   ]
   return {
     input,
@@ -382,6 +585,8 @@ export async function trace(input: string, io: TraceIo = {}) {
     retentionNote: 'nominal policies are not proof of deletion; see observed log windows',
     journalRetention: JOURNAL_RETENTION_POLICY,
     logWindows: logs.windows,
+    logScanWindow,
+    logScanMode,
     incomplete: [...incomplete],
     truncated,
     containerLogs: `${CONTAINER_LOG_DIR} (tail 20000 lines / 8 MiB; pruned at 14 days or 1 GiB; removed before OCV5-568 left nothing)`,
@@ -422,6 +627,11 @@ function print(r: Awaited<ReturnType<typeof trace>>, verbose: boolean) {
     out.push(`ambiguous client id: ${r.clientCandidates.join(' ')}`)
   out.push(`journal GC (by updated_at, not turn age): ${JSON.stringify(r.journalRetention)}`)
   out.push(`observed log windows: ${JSON.stringify(r.logWindows)}`)
+  out.push(
+    r.logScanWindow
+      ? `log scan mode: ${r.logScanMode} (${r.logScanWindow.from ?? '-'} .. ${r.logScanWindow.to ?? 'open'})`
+      : `log scan mode: ${r.logScanMode} (no PG time window; fell back to full log scan)`,
+  )
   if (r.pastRetention.length)
     out.push(`outside nominal retention (not proof of deletion): ${r.pastRetention.join(', ')}`)
   if (r.truncated.length)
