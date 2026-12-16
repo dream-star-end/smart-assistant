@@ -36,7 +36,6 @@ import {
   GOVERNANCE_TIER_META,
   METRIC_STATUS_META,
   type SystemEvalDataHealth,
-  type SystemEvalDirection,
   type SystemEvalGateHealth,
   type SystemEvalLimitHitRow,
   type SystemEvalMetricRow,
@@ -45,69 +44,22 @@ import {
   type SystemEvalSummary,
   type SystemEvalViewProps,
   type SystemEvalWindowDays,
+  deltaToneClass,
+  evaluateHealthMetricTone,
+  formatDeltaPct,
+  formatInteger,
+  formatMetricValue,
+  formatPctValue,
+  limitActionTone,
+  recoveryRateTone,
+  sharePct,
+  shortCommit,
 } from "./types";
 
 const WINDOW_OPTIONS = [
   { value: "7", label: "近 7 天" },
   { value: "30", label: "近 30 天" },
 ] as const;
-
-function formatInteger(value: number): string {
-  return Math.round(value).toLocaleString("en-US");
-}
-
-function formatMetricValue(value: number | null, unit: string): string {
-  if (value === null || !Number.isFinite(value)) return "—";
-  const rounded = Number.isInteger(value)
-    ? value.toLocaleString("en-US")
-    : value.toLocaleString("en-US", { maximumFractionDigits: 2 });
-  if (!unit) return rounded;
-  return unit === "%" ? `${rounded}%` : `${rounded} ${unit}`;
-}
-
-function formatPctValue(value: number | null): string {
-  if (value === null || !Number.isFinite(value)) return "待采集";
-  return `${value.toFixed(1)}%`;
-}
-
-function formatDeltaPct(deltaPct: number | null): string {
-  if (deltaPct === null || !Number.isFinite(deltaPct)) return "—";
-  const sign = deltaPct > 0 ? "+" : "";
-  return `${sign}${deltaPct.toFixed(1)}%`;
-}
-
-function deltaToneClass(deltaPct: number | null, direction: SystemEvalDirection): string {
-  if (deltaPct === null || !Number.isFinite(deltaPct)) return "text-faint";
-  if (Math.abs(deltaPct) < 0.05) return "text-muted";
-  if (direction === "lower_is_better") {
-    return deltaPct < 0 ? "text-success" : "text-danger";
-  }
-  if (direction === "higher_is_better") {
-    return deltaPct > 0 ? "text-success" : "text-danger";
-  }
-  return "text-warning";
-}
-
-function limitActionTone(actionTaken: string): SystemEvalSemanticTone {
-  const key = actionTaken.toLowerCase();
-  if (key.includes("fail") || key.includes("reject") || key.includes("block")) return "danger";
-  if (key.includes("backpressure") || key.includes("throttle") || key.includes("truncate")) {
-    return "warning";
-  }
-  if (key.includes("artifact") || key.includes("paginate") || key.includes("ref")) return "info";
-  return "neutral";
-}
-
-function shortCommit(sha: string): string {
-  const trimmed = sha.trim();
-  if (!trimmed) return "—";
-  return trimmed.length > 10 ? trimmed.slice(0, 10) : trimmed;
-}
-
-function sharePct(part: number, total: number): number {
-  if (total <= 0) return 0;
-  return Math.round((part / total) * 100);
-}
 
 function LoadingView() {
   return (
@@ -196,9 +148,7 @@ function ScorecardSection({
           <div className="min-w-44 space-y-1">
             <div className="flex flex-wrap items-center gap-1.5">
               <span className="font-medium text-fg">{row.name}</span>
-              <Badge tone="neutral" size="sm">
-                {CATEGORY_LABELS[row.category]}
-              </Badge>
+              <Badge tone="neutral" size="sm">{CATEGORY_LABELS[row.category]}</Badge>
             </div>
             <div className="font-mono text-caption text-faint">{row.id}</div>
           </div>
@@ -211,9 +161,7 @@ function ScorecardSection({
           const tier = GOVERNANCE_TIER_META[row.governanceTier];
           return (
             <div className="space-y-0.5">
-              <Badge tone={tier.tone} size="sm" title={tier.desc}>
-                {tier.label}
-              </Badge>
+              <Badge tone={tier.tone} size="sm" title={tier.desc}>{tier.label}</Badge>
               <div className="text-caption text-faint">{tier.shortLabel}</div>
             </div>
           );
@@ -226,9 +174,7 @@ function ScorecardSection({
         cellClassName: "whitespace-nowrap tabular-nums",
         render: (row) =>
           row.baselineStatus === "B0_pending" || row.baselineValue === null ? (
-            <Badge tone="neutral" size="sm">
-              B0 待采
-            </Badge>
+            <Badge tone="neutral" size="sm">B0 待采</Badge>
           ) : (
             <span className="text-muted">{formatMetricValue(row.baselineValue, row.unit)}</span>
           ),
@@ -239,9 +185,7 @@ function ScorecardSection({
         align: "right",
         cellClassName: "whitespace-nowrap tabular-nums",
         render: (row) => (
-          <span className="font-medium text-fg">
-            {formatMetricValue(row.currentValue, row.unit)}
-          </span>
+          <span className="font-medium text-fg">{formatMetricValue(row.currentValue, row.unit)}</span>
         ),
       },
       {
@@ -280,11 +224,7 @@ function ScorecardSection({
         align: "center",
         render: (row) => {
           const st = METRIC_STATUS_META[row.status];
-          return (
-            <Badge tone={st.tone} size="sm">
-              {st.label}
-            </Badge>
-          );
+          return <Badge tone={st.tone} size="sm">{st.label}</Badge>;
         },
       },
       {
@@ -307,21 +247,13 @@ function ScorecardSection({
         iconTone="accent"
         action={
           <div className="flex flex-wrap items-center gap-1.5">
-            <Badge tone="success" size="sm">
-              已测 {summary.measuredCount}
-            </Badge>
-            <Badge tone="neutral" size="sm">
-              B0 待采 {summary.b0PendingCount}
-            </Badge>
+            <Badge tone="success" size="sm">已测 {summary.measuredCount}</Badge>
+            <Badge tone="neutral" size="sm">B0 待采 {summary.b0PendingCount}</Badge>
             {summary.warnCount > 0 && (
-              <Badge tone="warning" size="sm">
-                预警 {summary.warnCount}
-              </Badge>
+              <Badge tone="warning" size="sm">预警 {summary.warnCount}</Badge>
             )}
             {summary.breachCount > 0 && (
-              <Badge tone="danger" size="sm">
-                越线 {summary.breachCount}
-              </Badge>
+              <Badge tone="danger" size="sm">越线 {summary.breachCount}</Badge>
             )}
           </div>
         }
@@ -360,11 +292,7 @@ function GateHealthSection({ gateHealth }: { gateHealth: SystemEvalGateHealth })
         hint="Hard / Trend / Pure 三层门禁分布、硬上限棘轮基线与死门自动淘汰机制"
         icon={ShieldCheck}
         iconTone="success"
-        action={
-          <Badge tone="info" size="sm">
-            规则总数 {formatInteger(gateHealth.gateRulesCount)}
-          </Badge>
-        }
+        action={<Badge tone="info" size="sm">规则总数 {formatInteger(gateHealth.gateRulesCount)}</Badge>}
       >
         <div className="space-y-4">
           <div className="grid gap-3 md:grid-cols-3">
@@ -374,9 +302,7 @@ function GateHealthSection({ gateHealth }: { gateHealth: SystemEvalGateHealth })
               return (
                 <div key={key} className="oc-surface-recessed space-y-2.5 rounded-xl p-3.5">
                   <div className="flex items-center justify-between gap-2">
-                    <Badge tone={meta.tone} size="sm">
-                      {meta.label}
-                    </Badge>
+                    <Badge tone={meta.tone} size="sm">{meta.label}</Badge>
                     <span className="text-caption text-faint tabular-nums">{pct}%</span>
                   </div>
                   <div className="flex items-baseline justify-between gap-2">
@@ -402,14 +328,12 @@ function GateHealthSection({ gateHealth }: { gateHealth: SystemEvalGateHealth })
               <div className="min-w-0">
                 <div className="text-meta font-medium text-muted">硬上限基线数</div>
                 <p className="mt-0.5 text-caption text-faint">
-                  受 `CFG-UNREGISTERED-HARD-LIMIT` 棘轮锁定的存量硬上限总数（只降不升）
+                  受 CFG-UNREGISTERED-HARD-LIMIT 棘轮锁定的存量硬上限总数（只降不升）
                 </p>
               </div>
               <div className="shrink-0 text-right">
                 {gateHealth.totalHardLimitsBaseline === null ? (
-                  <Badge tone="neutral" size="sm">
-                    待建基线
-                  </Badge>
+                  <Badge tone="neutral" size="sm">待建基线</Badge>
                 ) : (
                   <span className="text-lg font-semibold text-fg tabular-nums">
                     {formatInteger(gateHealth.totalHardLimitsBaseline)}
@@ -425,11 +349,9 @@ function GateHealthSection({ gateHealth }: { gateHealth: SystemEvalGateHealth })
                   长期零触发门禁与到期豁免定期清退，防止门禁膨胀拖慢交付
                 </p>
               </div>
-              <div className="shrink-0 text-right">
-                <span className="text-lg font-semibold text-fg tabular-nums">
-                  {formatInteger(gateHealth.sunsetRuleDays)} 天
-                </span>
-              </div>
+              <span className="shrink-0 text-lg font-semibold text-fg tabular-nums">
+                {formatInteger(gateHealth.sunsetRuleDays)} 天
+              </span>
             </div>
           </div>
 
@@ -462,6 +384,34 @@ function LimitHitsSection({
     [limitHitsTop],
   );
 
+  const tiles: Array<{ label: string; value: string; badge: string; tone: SystemEvalSemanticTone }> =
+    [
+      {
+        label: "近窗空白视口数",
+        value: formatInteger(summary.blankViewportCount),
+        badge: summary.blankViewportCount > 0 ? "需排查" : "零发生",
+        tone: summary.blankViewportCount > 0 ? "danger" : "success",
+      },
+      {
+        label: "WS 断连放弃数",
+        value: formatInteger(summary.wsDetachedAbandonedCount),
+        badge: summary.wsDetachedAbandonedCount > 0 ? "关注重连" : "稳定",
+        tone: summary.wsDetachedAbandonedCount > 0 ? "warning" : "success",
+      },
+      {
+        label: "自动恢复率",
+        value: formatPctValue(summary.autoRecoveryRatePct),
+        badge: summary.autoRecoveryRatePct === null ? "待采集" : "近窗",
+        tone: recoveryRateTone(summary.autoRecoveryRatePct),
+      },
+      {
+        label: "未归类原因数",
+        value: formatInteger(summary.otherReasonCount),
+        badge: "other",
+        tone: summary.otherReasonCount > 0 ? "warning" : "neutral",
+      },
+    ];
+
   const columns = useMemo<Column<SystemEvalLimitHitRow>[]>(
     () => [
       {
@@ -483,11 +433,7 @@ function LimitHitsSection({
       {
         key: "category",
         title: "归属域",
-        render: (row) => (
-          <Badge tone="neutral" size="sm">
-            {row.category}
-          </Badge>
-        ),
+        render: (row) => <Badge tone="neutral" size="sm">{row.category}</Badge>,
       },
       {
         key: "hits",
@@ -515,9 +461,7 @@ function LimitHitsSection({
         key: "actionTaken",
         title: "触发处置",
         render: (row) => (
-          <Badge tone={limitActionTone(row.actionTaken)} size="sm">
-            {row.actionTaken}
-          </Badge>
+          <Badge tone={limitActionTone(row.actionTaken)} size="sm">{row.actionTaken}</Badge>
         ),
       },
       {
@@ -551,67 +495,15 @@ function LimitHitsSection({
       >
         <div className="space-y-4">
           <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
-            <div className="oc-surface-recessed rounded-xl px-3.5 py-3">
-              <div className="text-caption font-medium text-muted">近窗空白视口数</div>
-              <div className="mt-1.5 flex items-baseline justify-between gap-2">
-                <span className="text-lg font-semibold text-fg tabular-nums">
-                  {formatInteger(summary.blankViewportCount)}
-                </span>
-                <Badge tone={summary.blankViewportCount > 0 ? "danger" : "success"} size="sm">
-                  {summary.blankViewportCount > 0 ? "需排查" : "零发生"}
-                </Badge>
+            {tiles.map((tile) => (
+              <div key={tile.label} className="oc-surface-recessed rounded-xl px-3.5 py-3">
+                <div className="text-caption font-medium text-muted">{tile.label}</div>
+                <div className="mt-1.5 flex items-baseline justify-between gap-2">
+                  <span className="text-lg font-semibold text-fg tabular-nums">{tile.value}</span>
+                  <Badge tone={tile.tone} size="sm">{tile.badge}</Badge>
+                </div>
               </div>
-            </div>
-
-            <div className="oc-surface-recessed rounded-xl px-3.5 py-3">
-              <div className="text-caption font-medium text-muted">WS 断连放弃数</div>
-              <div className="mt-1.5 flex items-baseline justify-between gap-2">
-                <span className="text-lg font-semibold text-fg tabular-nums">
-                  {formatInteger(summary.wsDetachedAbandonedCount)}
-                </span>
-                <Badge
-                  tone={summary.wsDetachedAbandonedCount > 0 ? "warning" : "success"}
-                  size="sm"
-                >
-                  {summary.wsDetachedAbandonedCount > 0 ? "关注重连" : "稳定"}
-                </Badge>
-              </div>
-            </div>
-
-            <div className="oc-surface-recessed rounded-xl px-3.5 py-3">
-              <div className="text-caption font-medium text-muted">自动恢复率</div>
-              <div className="mt-1.5 flex items-baseline justify-between gap-2">
-                <span className="text-lg font-semibold text-fg tabular-nums">
-                  {formatPctValue(summary.autoRecoveryRatePct)}
-                </span>
-                <Badge
-                  tone={
-                    summary.autoRecoveryRatePct === null
-                      ? "neutral"
-                      : summary.autoRecoveryRatePct >= 95
-                        ? "success"
-                        : summary.autoRecoveryRatePct >= 85
-                          ? "warning"
-                          : "danger"
-                  }
-                  size="sm"
-                >
-                  {summary.autoRecoveryRatePct === null ? "待采集" : "近窗"}
-                </Badge>
-              </div>
-            </div>
-
-            <div className="oc-surface-recessed rounded-xl px-3.5 py-3">
-              <div className="text-caption font-medium text-muted">未归类原因数</div>
-              <div className="mt-1.5 flex items-baseline justify-between gap-2">
-                <span className="text-lg font-semibold text-fg tabular-nums">
-                  {formatInteger(summary.otherReasonCount)}
-                </span>
-                <Badge tone={summary.otherReasonCount > 0 ? "warning" : "neutral"} size="sm">
-                  other
-                </Badge>
-              </div>
-            </div>
+            ))}
           </div>
 
           <DataTable
@@ -637,39 +529,17 @@ function DataHealthCard(props: {
   warnThreshold: number;
 }) {
   const { label, value, targetText, hint, lowerIsBetter, goodThreshold, warnThreshold } = props;
-  let tone: "success" | "warning" | "danger" | "neutral" = "neutral";
-  let statusText = "待采集";
-  if (value !== null && Number.isFinite(value)) {
-    if (lowerIsBetter) {
-      if (value <= goodThreshold) {
-        tone = "success";
-        statusText = "健康";
-      } else if (value <= warnThreshold) {
-        tone = "warning";
-        statusText = "偏高";
-      } else {
-        tone = "danger";
-        statusText = "告警";
-      }
-    } else if (value >= goodThreshold) {
-      tone = "success";
-      statusText = "健康";
-    } else if (value >= warnThreshold) {
-      tone = "warning";
-      statusText = "需关注";
-    } else {
-      tone = "danger";
-      statusText = "不足";
-    }
-  }
+  const { tone, statusText } = evaluateHealthMetricTone(value, {
+    lowerIsBetter,
+    goodThreshold,
+    warnThreshold,
+  });
 
   return (
     <div className="oc-surface-recessed flex flex-col justify-between gap-2.5 rounded-xl p-4">
       <div className="flex items-start justify-between gap-2">
         <span className="text-meta font-medium text-muted">{label}</span>
-        <Badge tone={tone} size="sm">
-          {statusText}
-        </Badge>
+        <Badge tone={tone} size="sm">{statusText}</Badge>
       </div>
       <div className="flex items-baseline justify-between gap-2">
         <span className="text-xl font-semibold tracking-tight text-fg tabular-nums">
@@ -765,11 +635,7 @@ export function SystemEvalView({
         title={pageTitle}
         desc={pageDesc}
         icon={Gauge}
-        badge={
-          <Badge tone="info" size="sm">
-            只读快照 · Schema v{data?.schemaVersion ?? 1}
-          </Badge>
-        }
+        badge={<Badge tone="info" size="sm">只读快照 · Schema v{data?.schemaVersion ?? 1}</Badge>}
         actions={
           <div className="flex flex-wrap items-center gap-2">
             <SegmentedControl
@@ -782,12 +648,7 @@ export function SystemEvalView({
               disabled={loading && !data}
               aria-label="评估统计时间窗"
             />
-            <Button
-              variant="secondary"
-              size="sm"
-              loading={refreshing}
-              onClick={onRefresh}
-            >
+            <Button variant="secondary" size="sm" loading={refreshing} onClick={onRefresh}>
               <RefreshCw size={14} aria-hidden="true" />
               刷新
             </Button>
@@ -808,11 +669,7 @@ export function SystemEvalView({
         <Alert
           tone="danger"
           title="系统量化评估数据加载失败"
-          action={
-            <Button variant="secondary" size="sm" onClick={onRefresh}>
-              重试加载
-            </Button>
-          }
+          action={<Button variant="secondary" size="sm" onClick={onRefresh}>重试加载</Button>}
         >
           {error}
         </Alert>
@@ -867,15 +724,7 @@ export function SystemEvalView({
               value={formatPctValue(data.summary.autoRecoveryRatePct)}
               hint={`空白视口 ${formatInteger(data.summary.blankViewportCount)} · WS 放弃 ${formatInteger(data.summary.wsDetachedAbandonedCount)}`}
               icon={ShieldCheck}
-              tone={
-                data.summary.autoRecoveryRatePct === null
-                  ? "neutral"
-                  : data.summary.autoRecoveryRatePct >= 95
-                    ? "success"
-                    : data.summary.autoRecoveryRatePct >= 85
-                      ? "warning"
-                      : "danger"
-              }
+              tone={recoveryRateTone(data.summary.autoRecoveryRatePct)}
             />
           </StatCardRow>
 
