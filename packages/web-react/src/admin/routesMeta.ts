@@ -7,6 +7,7 @@ import {
   Container,
   CreditCard,
   Database,
+  Gauge,
   History,
   Layers,
   LayoutDashboard,
@@ -482,6 +483,27 @@ export const ADMIN_PAGE_METAS: readonly AdminPageMeta[] = [
     hubLabel: '安全与操作记录',
     keywords: ['审计', '操作记录', '日志', '安全事件', '登录记录'],
   },
+  {
+    key: 'systemEval',
+    title: '系统量化评估',
+    group: '审计与安全',
+    icon: Gauge,
+    desc: '重构前后 12 项黄金指标对照、门禁健康、上限撞墙与埋点质量（只读）',
+    essential: false,
+    simpleGroup: '系统与安全',
+    hubId: 'security-hub',
+    hubLabel: '系统量化评估',
+    keywords: [
+      '量化评估',
+      '黄金指标',
+      '评分卡',
+      'scorecard',
+      '门禁健康',
+      'limit.hit',
+      '埋点健康',
+      'systemEval',
+    ],
+  },
 ]
 
 /** 个人版自托管专属页元数据：不进默认 29 商业通用页列表，仅在服务端探测确认启用后按需注入。 */
@@ -544,7 +566,7 @@ export const ADMIN_HUBS: readonly AdminHubDef[] = [
     id: 'security-hub',
     title: '安全',
     primary: 'audit',
-    keys: ['audit', 'contentReviews', 'governance'],
+    keys: ['audit', 'contentReviews', 'systemEval', 'governance'],
   },
   { id: 'config-hub', title: '配置', primary: 'settings', keys: ['settings', 'literature'] },
 ]
