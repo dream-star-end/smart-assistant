@@ -293,11 +293,11 @@ export function renderAuthenticatedWorkspace(
         {actionsOpen ? (
           <LazyBoundary fallback={<SplashFallback />}>
             <ActionsCenterPage
-              auth={demo ? null : auth} wsConnected={!demo && chat.status.cls === "ok"}
+              auth={demo ? null : auth} wsConnected={!demo && chat.status.cls === "connected"}
               onBackToChat={() => setActionsOpenState(false)}
               onSelectSession={(sid) => { setActionsOpenState(false); selectSession(sid); }}
               onOpenBoard={demo ? undefined : (ref) => { if (ref) setBoardTicketId(ref); setBoardOpen(true); }}
-              onOpenLiveBrowser={demo ? undefined : (opts) => { setActionsOpenState(false); sidebarProps.pendingDecisions?.onOpenLiveBrowser?.(opts); }}
+              onOpenLiveBrowser={demo ? undefined : (opts) => { setActionsOpenState(false); sidebarProps.liveStatus?.onOpenLiveBrowser?.(opts); }}
               onOpenMobileNav={() => overlays.setMobileNavOpen(true)} sidebarCollapsed={overlays.collapsed}
               onExpandSidebar={() => overlays.setCollapsed(false)} sessionUnreadCount={unreadSessions.unreadIds.size}
               onRequireLogin={() => { setActionsOpenState(false); if (demo) { window.location.href = "/"; return; } setAuthMode("login"); setView("app"); }}
