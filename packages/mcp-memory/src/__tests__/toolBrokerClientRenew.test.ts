@@ -15,6 +15,7 @@ import {
   executeViaMcpToolBroker,
   readSpilledBlobViaMcpToolBroker,
   redactBrokerSecrets,
+  resolveMcpToolBrokerConfigState,
   type McpToolBrokerRenewLogEvent,
 } from '../toolBrokerClient.js'
 
@@ -383,6 +384,20 @@ describe('ToolBroker 401 single-flight auto-renewal and REAUTH fail-closed', () 
         assert.equal(permRes?.ocpErrorClass, 'REAUTH')
         assert.equal(permRes?.ocpReasonCode, 'REAUTH_BROKER_TOKEN_FILE_INSECURE')
         assert.equal(srvPerm.requests.length, 1)
+
+        // P1 #10: Subsequent call pointing at the same now-0644 file must fail closed before sending any request
+        const permNextRes = await executeViaMcpToolBroker({
+          toolName: 'oc_bash',
+          args: { command: 'echo perm-next' },
+          env: {
+            OPENCLAUDE_TOOL_BROKER_URL: srvPerm.baseUrl,
+            OPENCLAUDE_TOOL_BROKER_MCP_TOKEN_FILE: permFile,
+          },
+        })
+        assert.equal(permNextRes?.isError, true)
+        assert.equal(permNextRes?.ocpErrorClass, 'REAUTH')
+        assert.equal(permNextRes?.ocpReasonCode, 'REAUTH_BROKER_TOKEN_FILE_INSECURE')
+        assert.equal(srvPerm.requests.length, 1, '0644 file rejected on 401 must never be sent on next call')
       }
 
       const linkRes = await executeViaMcpToolBroker({
@@ -397,6 +412,20 @@ describe('ToolBroker 401 single-flight auto-renewal and REAUTH fail-closed', () 
       assert.equal(linkRes?.ocpErrorClass, 'REAUTH')
       assert.equal(linkRes?.ocpReasonCode, 'REAUTH_BROKER_TOKEN_FILE_UNSAFE')
       assert.equal(srvLink.requests.length, 1)
+
+      // P1 #10: Subsequent call pointing at the same symlink must fail closed with zero broker requests
+      const linkNextRes = await executeViaMcpToolBroker({
+        toolName: 'oc_bash',
+        args: { command: 'echo link-next' },
+        env: {
+          OPENCLAUDE_TOOL_BROKER_URL: srvLink.baseUrl,
+          OPENCLAUDE_TOOL_BROKER_MCP_TOKEN_FILE: linkFile,
+        },
+      })
+      assert.equal(linkNextRes?.isError, true)
+      assert.equal(linkNextRes?.ocpErrorClass, 'REAUTH')
+      assert.equal(linkNextRes?.ocpReasonCode, 'REAUTH_BROKER_TOKEN_FILE_UNSAFE')
+      assert.equal(srvLink.requests.length, 1, 'symlink rejected on 401 must never be sent on next call')
 
       const policyRes = await executeViaMcpToolBroker({
         toolName: 'oc_bash',
@@ -469,6 +498,84 @@ describe('ToolBroker 401 single-flight auto-renewal and REAUTH fail-closed', () 
       assert.equal(failRes.reasonCode, 'REAUTH_BROKER_HTTP_401')
       assert.equal(srv.requests.length, 4)
       assertNoPlaintextTokens(JSON.stringify(failRes), [oldToken, goodToken, badToken])
+    } finally {
+      await srv.close()
+      await rm(dir, { recursive: true, force: true })
+    }
+  })
+
+  test('P1 #10: initial read immediately rejects symlinks and 0644 token files with zero HTTP traffic', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'oc-tb-init-sec-'))
+    const tok = 'octm1.mock_initial_secret_001'
+    const targetFile = join(dir, 'target.token')
+    const symlinkFile = join(dir, 'symlink.token')
+    const widePermFile = join(dir, 'wide.token')
+    await writeAtomic0600(dir, targetFile, `${tok}\n`)
+    await symlink(targetFile, symlinkFile)
+    await writeFile(widePermFile, `${tok}\n`, { mode: 0o644 })
+    await chmod(widePermFile, 0o644)
+
+    const srv = await startMockBrokerServer(() => ({
+      status: 200,
+      body: { ok: true, result: { status: 'ok', output: { text: 'should-never-run' } } },
+    }))
+    try {
+      const linkState = await resolveMcpToolBrokerConfigState({
+        OPENCLAUDE_TOOL_BROKER_URL: srv.baseUrl,
+        OPENCLAUDE_TOOL_BROKER_MCP_TOKEN_FILE: symlinkFile,
+      })
+      assert.equal(linkState.state, 'misconfigured')
+      if (linkState.state === 'misconfigured') {
+        assert.equal(linkState.code, 'REAUTH_BROKER_TOKEN_FILE_UNSAFE')
+      }
+
+      const linkExec = await executeViaMcpToolBroker({
+        toolName: 'oc_bash',
+        args: { command: 'echo hi' },
+        env: {
+          OPENCLAUDE_TOOL_BROKER_URL: srv.baseUrl,
+          OPENCLAUDE_TOOL_BROKER_MCP_TOKEN_FILE: symlinkFile,
+        },
+      })
+      assert.equal(linkExec?.isError, true)
+      assert.equal(linkExec?.ocpErrorClass, 'REAUTH')
+      assert.equal(linkExec?.ocpReasonCode, 'REAUTH_BROKER_TOKEN_FILE_UNSAFE')
+
+      const linkSpill = await readSpilledBlobViaMcpToolBroker({
+        blobId: 'blob-init-1',
+        env: {
+          OPENCLAUDE_TOOL_BROKER_URL: srv.baseUrl,
+          OPENCLAUDE_TOOL_BROKER_MCP_TOKEN_FILE: symlinkFile,
+        },
+      })
+      assert.equal(linkSpill.ok, false)
+      assert.equal(linkSpill.errorClass, 'REAUTH')
+      assert.equal(linkSpill.reasonCode, 'REAUTH_BROKER_TOKEN_FILE_UNSAFE')
+
+      if (process.platform !== 'win32') {
+        const permState = await resolveMcpToolBrokerConfigState({
+          OPENCLAUDE_TOOL_BROKER_URL: srv.baseUrl,
+          OPENCLAUDE_TOOL_BROKER_MCP_TOKEN_FILE: widePermFile,
+        })
+        assert.equal(permState.state, 'misconfigured')
+        if (permState.state === 'misconfigured') {
+          assert.equal(permState.code, 'REAUTH_BROKER_TOKEN_FILE_INSECURE')
+        }
+
+        const permExec = await executeViaMcpToolBroker({
+          toolName: 'oc_bash',
+          args: { command: 'echo hi' },
+          env: {
+            OPENCLAUDE_TOOL_BROKER_URL: srv.baseUrl,
+            OPENCLAUDE_TOOL_BROKER_MCP_TOKEN_FILE: widePermFile,
+          },
+        })
+        assert.equal(permExec?.isError, true)
+        assert.equal(permExec?.ocpErrorClass, 'REAUTH')
+        assert.equal(permExec?.ocpReasonCode, 'REAUTH_BROKER_TOKEN_FILE_INSECURE')
+      }
+
+      assert.equal(srv.requests.length, 0, 'zero HTTP requests may be sent for symlink or 0644 token files')
     } finally {
       await srv.close()
       await rm(dir, { recursive: true, force: true })

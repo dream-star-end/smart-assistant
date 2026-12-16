@@ -367,7 +367,6 @@ export function createBlankDetector(opts: {
         episodeHealAttempts < maxAttemptsPerEpisode && now >= nextAllowedHealAt;
 
       let healTriggeredThisSample = false;
-      let deferConfirmForBlankHeal = false;
 
       if (canAttemptHeal && opts.onSpacerBlankHeal && isHealableSpacerBlank(classification)) {
         lastHealAt = now;
@@ -396,7 +395,6 @@ export function createBlankDetector(opts: {
         totalHealAttempts += 1;
         pendingHeal = { classification, at: now, snapshot };
         healTriggeredThisSample = true;
-        deferConfirmForBlankHeal = true;
         try {
           opts.onBlankHeal({
             classification,
@@ -411,7 +409,7 @@ export function createBlankDetector(opts: {
         }
       }
 
-      if (streak < confirmSamples || deferConfirmForBlankHeal) return null;
+      if (streak < confirmSamples || healTriggeredThisSample) return null;
       markPendingHealFailed();
       const dueToReport = !confirmed || now - lastReportAt >= cooldown;
       confirmed = true;

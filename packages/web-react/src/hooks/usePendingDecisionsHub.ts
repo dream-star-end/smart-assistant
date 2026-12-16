@@ -41,6 +41,7 @@ interface ManagedPendingDecisionsHub {
   readonly consumers: Map<symbol, ConsumerRegistration>;
   lastEpoch: number;
   awaitingTokenAfterEpochBump: boolean;
+  emptySnapshotCache: PendingDecisionsSnapshot | null;
   unbindRuntimeListeners: (() => void) | null;
   recomputeSchedule: () => void;
   registerConsumer: (id: symbol, config: ConsumerRegistration) => () => void;
@@ -53,6 +54,20 @@ const NOOP_SUBSCRIBE = () => () => {};
 const EMPTY_SNAPSHOT: PendingDecisionsSnapshot = Object.freeze(
   createEmptyPendingDecisionsSnapshot(0, { pollIntervalMs: 0 }),
 );
+
+function getStableEmptySnapshotForEpoch(
+  hub: ManagedPendingDecisionsHub,
+  epoch: number,
+): PendingDecisionsSnapshot {
+  if (hub.emptySnapshotCache && hub.emptySnapshotCache.authEpoch === epoch) {
+    return hub.emptySnapshotCache;
+  }
+  const next = Object.freeze(
+    createEmptyPendingDecisionsSnapshot(epoch, { pollIntervalMs: 0 }),
+  );
+  hub.emptySnapshotCache = next;
+  return next;
+}
 
 function isDocumentVisible(): boolean {
   return typeof document === "undefined" || document.visibilityState !== "hidden";
@@ -80,6 +95,7 @@ function createManagedHub(auth: AuthSession): ManagedPendingDecisionsHub {
     consumers,
     lastEpoch: initialEpoch,
     awaitingTokenAfterEpochBump: false,
+    emptySnapshotCache: null,
     unbindRuntimeListeners: null,
     recomputeSchedule: () => {
       let anyWsConnected = false;
@@ -115,21 +131,30 @@ function createManagedHub(auth: AuthSession): ManagedPendingDecisionsHub {
           hub.lastEpoch = snap.epoch;
           hub.awaitingTokenAfterEpochBump = !snap.token;
           controller.syncAuthEpoch(snap.epoch);
+        } else {
+          controller.syncAuthEpoch(snap.epoch);
+          if (!snap.token) hub.awaitingTokenAfterEpochBump = true;
         }
         controller.setVisible(isDocumentVisible());
         hub.recomputeSchedule();
         controller.setActive(true);
-        if (!hub.awaitingTokenAfterEpochBump) {
+        if (!hub.awaitingTokenAfterEpochBump && snap.token) {
           void controller.refresh({ silent: true });
         }
       } else {
+        const snap = auth.snapshot();
+        if (snap.epoch !== hub.lastEpoch) {
+          hub.lastEpoch = snap.epoch;
+          hub.awaitingTokenAfterEpochBump = !snap.token;
+        }
+        controller.syncAuthEpoch(snap.epoch);
         hub.recomputeSchedule();
         const ctrlSnap = controller.getSnapshot();
         const isStale =
           !ctrlSnap.hasLoaded ||
           (ctrlSnap.lastFetchAt !== null &&
             Date.now() - ctrlSnap.lastFetchAt >= DEFAULT_PENDING_DECISIONS_THROTTLE_MS);
-        if (!ctrlSnap.fetching && isStale && !hub.awaitingTokenAfterEpochBump) {
+        if (!ctrlSnap.fetching && isStale && !hub.awaitingTokenAfterEpochBump && snap.token) {
           void controller.refresh({ silent: true });
         }
       }
@@ -245,12 +270,20 @@ export function usePendingDecisionsHub({
     () => (hub ? hub.controller.subscribe : NOOP_SUBSCRIBE),
     [hub],
   );
-  const getSnapshot = useMemo(
-    () => (hub ? hub.controller.getSnapshot : () => EMPTY_SNAPSHOT),
-    [hub],
-  );
+  const getSnapshot = useMemo(() => {
+    if (!hub) return () => EMPTY_SNAPSHOT;
+    return () => {
+      const currentEpoch = hub.auth.snapshot().epoch;
+      const snap = hub.controller.getSnapshot();
+      if (snap.authEpoch !== currentEpoch) {
+        return getStableEmptySnapshotForEpoch(hub, currentEpoch);
+      }
+      return snap;
+    };
+  }, [hub]);
 
   const snapshot = useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
+  const renderedEpoch = snapshot.authEpoch;
 
   const initialConfigRef = useRef<ConsumerRegistration>({ pollIntervalMs, wsConnected });
   initialConfigRef.current = { pollIntervalMs, wsConnected };
@@ -280,9 +313,16 @@ export function usePendingDecisionsHub({
       opts?: PendingDecisionResolveOptions,
     ): Promise<PendingDecisionResolveOutcome> => {
       if (!hub) return Promise.resolve({ ok: false, staleAuth: true });
+      const currentEpoch = hub.auth.snapshot().epoch;
+      if (currentEpoch !== renderedEpoch) {
+        hub.lastEpoch = currentEpoch;
+        hub.awaitingTokenAfterEpochBump = !hub.auth.snapshot().token;
+        hub.controller.syncAuthEpoch(currentEpoch);
+        return Promise.resolve({ ok: false, staleAuth: true });
+      }
       return hub.controller.resolve(id, decision, opts);
     },
-    [hub],
+    [hub, renderedEpoch],
   );
 
   return {

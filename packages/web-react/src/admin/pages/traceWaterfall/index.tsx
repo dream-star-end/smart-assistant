@@ -73,9 +73,13 @@ export function TraceWaterfallPage() {
       return;
     }
     if (!isValidTraceId(id)) {
+      controllerRef.current?.abort();
+      controllerRef.current = null;
+      reqSeqRef.current += 1;
       activeTraceRef.current = id;
       setActiveTraceId(id);
       setData(null);
+      setLoading(false);
       setNotFound(false);
       setError("Trace ID 格式无效：需为 8–128 位字母、数字、下划线或连字符。");
       return;
@@ -114,6 +118,9 @@ export function TraceWaterfallPage() {
         }
       })
       .finally(() => {
+        if (controllerRef.current === controller) {
+          controllerRef.current = null;
+        }
         if (controller.signal.aborted || seq !== reqSeqRef.current) return;
         setLoading(false);
       });
@@ -131,8 +138,17 @@ export function TraceWaterfallPage() {
     window.addEventListener("hashchange", syncFromUrl);
     return () => {
       window.removeEventListener("hashchange", syncFromUrl);
-      controllerRef.current?.abort();
-      if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
+      const inFlight = controllerRef.current;
+      if (inFlight && !inFlight.signal.aborted) {
+        inFlight.abort();
+        controllerRef.current = null;
+        activeTraceRef.current = null;
+        setLoading(false);
+      }
+      if (copyTimerRef.current) {
+        clearTimeout(copyTimerRef.current);
+        copyTimerRef.current = null;
+      }
     };
   }, [runLookup]);
 

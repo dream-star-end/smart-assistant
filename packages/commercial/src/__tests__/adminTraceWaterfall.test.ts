@@ -354,6 +354,83 @@ describe("buildTraceWaterfall — 纯投影与诚实缺省不变量", () => {
     assert.ok(codes.includes("error:MATERIALIZATION_FAILED"));
     assert.ok(codes.includes("recovery:WS_RECONNECT"));
   });
+
+  test("P1 #09: agent_audit 仅采到失败样本（如 10s 成功 + 100ms 失败）时总工具耗时诚实标 missing，不把失败样本画成总时长", () => {
+    const failedSample: TraceToolAuditRow[] = [
+      {
+        tool: "Bash",
+        duration_ms: 100,
+        success: false,
+        error_msg: "exit 1",
+        occurred_at: new Date("2026-12-16T10:00:10.100Z"),
+      },
+    ];
+    const wf = buildTraceWaterfall({
+      base: makeBaseRow(),
+      extended: makeExtendedRow({ runtime_tool_calls: 2, runtime_total_ms: "10200" }),
+      dispatch: makeDispatchRow(),
+      upstreamRows: [],
+      runtimeObs: null,
+      materializationRows: [],
+      toolAuditRows: failedSample,
+      frictionRows: [],
+    });
+
+    const tools = wf.stages.find((s) => s.key === "tools");
+    assert.equal(tools?.durationMs, null, "不得把 100ms 失败样本伪装为 2 次调用的总耗时");
+    assert.equal(tools?.status, "missing");
+    assert.equal(tools?.offsetMs, null);
+    assert.equal(tools?.startedAt, null);
+    assert.equal(tools?.endedAt, null);
+    assert.equal(
+      tools?.detail,
+      "共 2 次调用，仅采到 1 条失败样本（失败样本耗时 100ms），总耗时未采集",
+    );
+    assert.ok(wf.gaps.includes("partial:agent_audit_failure_only"));
+    assert.ok(wf.tags.some((t) => t.kind === "error" && t.code === "TOOL_AUDIT_FAILED"));
+
+    // 即使未知 runtime_tool_calls，仅有失败样本时同样缺少成功调用证据，必须标 missing
+    const wfUnknownTotal = buildTraceWaterfall({
+      base: makeBaseRow(),
+      extended: makeExtendedRow({ runtime_tool_calls: null }),
+      dispatch: makeDispatchRow(),
+      upstreamRows: [],
+      runtimeObs: null,
+      materializationRows: [],
+      toolAuditRows: failedSample,
+      frictionRows: [],
+    });
+    const toolsUnknown = wfUnknownTotal.stages.find((s) => s.key === "tools");
+    assert.equal(toolsUnknown?.durationMs, null);
+    assert.equal(toolsUnknown?.status, "missing");
+    assert.match(toolsUnknown?.detail ?? "", /仅采到 1 条失败样本（失败样本耗时 100ms）/);
+    assert.match(toolsUnknown?.detail ?? "", /总耗时未采集/);
+
+    // 完整成功单样本时，endedAt 必须体现真实 duration_ms，不再把起止设为同一时刻
+    const wfSingleComplete = buildTraceWaterfall({
+      base: makeBaseRow(),
+      extended: makeExtendedRow({ runtime_tool_calls: 1 }),
+      dispatch: makeDispatchRow(),
+      upstreamRows: [],
+      runtimeObs: null,
+      materializationRows: [],
+      toolAuditRows: [
+        {
+          tool: "Read",
+          duration_ms: 140,
+          success: true,
+          error_msg: null,
+          occurred_at: new Date("2026-12-16T10:00:00.900Z"),
+        },
+      ],
+      frictionRows: [],
+    });
+    const toolsSingle = wfSingleComplete.stages.find((s) => s.key === "tools");
+    assert.equal(toolsSingle?.durationMs, 140);
+    assert.equal(toolsSingle?.status, "ok");
+    assert.equal(toolsSingle?.startedAt, "2026-12-16T10:00:00.900Z");
+    assert.equal(toolsSingle?.endedAt, "2026-12-16T10:00:01.040Z");
+  });
 });
 
 describe("loadTraceWaterfall — 参数化查询与可选表缺失降级", () => {
@@ -389,6 +466,54 @@ describe("loadTraceWaterfall — 参数化查询与可选表缺失降级", () =>
       assert.ok(q.sql.includes("$1"), "所有查询必须走 $1 参数化绑定");
       assert.ok(!q.sql.includes(makeBaseRow().trace_id), "禁止将 traceId 拼入 SQL 文本");
     }
+  });
+
+  test("P1 #08: 可选慢表超时走独立短预算降级为 timeout:<source> 且窄化索引条件不拖死主链路", async () => {
+    const queriesSeen: Array<{ sql: string; params: readonly unknown[] }> = [];
+    const runner: QueryRunner = {
+      async query<Row extends QueryResultRow>(sql: string, params: readonly unknown[] = []) {
+        queriesSeen.push({ sql, params });
+        if (sql.includes("FROM turn_traces")) {
+          return makeResult([makeExtendedRow({ dispatch_id: null, request_id: "bill_req_001" }) as unknown as Row]);
+        }
+        if (sql.includes("FROM turn_dispatches")) {
+          return makeResult([makeDispatchRow() as unknown as Row]);
+        }
+        if (sql.includes("FROM product_friction_events")) {
+          // 模拟无索引慢表卡顿，必须被独立短超时切断
+          await new Promise((resolve) => {
+            const t = setTimeout(resolve, 5000);
+            t.unref?.();
+          });
+          return makeResult<Row>([]);
+        }
+        if (sql.includes("FROM turn_tape_materialization_jobs")) {
+          const err = Object.assign(new Error("canceling statement due to statement timeout"), {
+            code: "57014",
+          });
+          throw err;
+        }
+        return makeResult<Row>([]);
+      },
+    };
+
+    const started = Date.now();
+    const wf = await loadTraceWaterfall(makeBaseRow(), runner, { optionalQueryTimeoutMs: 40 });
+    const elapsed = Date.now() - started;
+
+    assert.ok(elapsed < 1000, `可选慢查询必须被短超时截断，实际耗时 ${elapsed}ms`);
+    assert.equal(wf.metadata.dispatchId, DISPATCH_UUID);
+    assert.ok(wf.gaps.includes("timeout:product_friction_events"));
+    assert.ok(wf.gaps.includes("timeout:turn_tape_materialization_jobs"));
+
+    // 验证静态 SQL 利用已有索引窄化扫描范围
+    const dispatchQuery = queriesSeen.find((q) => q.sql.includes("FROM turn_dispatches"));
+    assert.ok(dispatchQuery?.sql.includes("billing_request_id = $1"), "无 dispatch_id 但有 request_id 时优先命中 billing_request_id 唯一索引");
+    const matQuery = queriesSeen.find((q) => q.sql.includes("FROM turn_tape_materialization_jobs"));
+    assert.ok(matQuery?.sql.includes("session_id = $2"), "物化表查询应带 session_id 前导索引条件");
+    const frictionQuery = queriesSeen.find((q) => q.sql.includes("FROM product_friction_events"));
+    assert.ok(frictionQuery?.sql.includes("user_id = $2::bigint"), "摩擦事件查询应带 user_id 索引条件");
+    assert.ok(frictionQuery?.sql.includes("created_at >="), "摩擦事件查询应带 created_at 时间窗");
   });
 });
 

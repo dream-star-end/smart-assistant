@@ -512,15 +512,15 @@ function handleSocketClose(
 ): void {
   clearConnectHandshakeWatchdog(ctx, ws)
   forgetIngress(ws)
-  if (ctx.keepAliveTimer) {
-    clearInterval(ctx.keepAliveTimer)
-    ctx.keepAliveTimer = null
-  }
   if (ctx.pendingPing && ctx.pendingPing.ws === ws) {
     clearTimeout(ctx.pendingPing.timeoutId)
     ctx.pendingPing = null
   }
   if (ctx.ws !== ws) return
+  if (ctx.keepAliveTimer) {
+    clearInterval(ctx.keepAliveTimer)
+    ctx.keepAliveTimer = null
+  }
 
   ctx.relayReady = false
   if (ctx.backoffResetTimer) {
@@ -609,6 +609,10 @@ export function openSocketConnection(ctx: SocketCoreCtx): void {
     return
   }
   clearReconnectTimersInSocket(ctx)
+  if (ctx.pendingPing && ctx.pendingPing.ws !== ws) {
+    clearTimeout(ctx.pendingPing.timeoutId)
+    ctx.pendingPing = null
+  }
   ctx.ws = ws
   ws.onopen = () => handleSocketOpen(ctx, ws)
   if (ctx.keepAliveTimer) clearInterval(ctx.keepAliveTimer)

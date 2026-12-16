@@ -422,4 +422,158 @@ describe("PendingDecisionsController (zero-DOM single-source core)", () => {
 
     ctrl.dispose();
   });
+
+  it("prevents a polling GET started during an in-flight POST from resurrecting a resolved item after POST succeeds", async () => {
+    const clock = createFakeClock();
+    const itemX = makeItem({ id: "connector_write:x", source: "connector_write", sourceId: "x" });
+    const itemY = makeItem({ id: "connector_write:y", source: "connector_write", sourceId: "y" });
+
+    let fetchCalls = 0;
+    const stalePollDuringPost = deferred<{ items: PendingDecisionItem[] }>();
+    const followUpReconcile = deferred<{ items: PendingDecisionItem[] }>();
+    const postX = deferred<ResolvePendingDecisionResponse>();
+
+    const ctrl = createPendingDecisionsController({
+      getAuthEpoch: () => 1,
+      fetchList: () => {
+        fetchCalls += 1;
+        if (fetchCalls === 1) return Promise.resolve({ items: [itemX, itemY] });
+        if (fetchCalls === 2) return stalePollDuringPost.promise;
+        return followUpReconcile.promise;
+      },
+      resolveItem: () => postX.promise,
+      now: clock.now,
+      setTimeout: clock.setTimeout,
+      clearTimeout: clock.clearTimeout,
+      fallbackPollMs: 0,
+    });
+
+    await ctrl.refresh();
+    assert.deepEqual(ctrl.getSnapshot().items.map((i) => i.id), [itemX.id, itemY.id]);
+
+    // 1. POST(X) starts -> X optimistically hidden
+    const resolvePromise = ctrl.resolve(itemX.id, "approve");
+    assert.deepEqual(ctrl.getSnapshot().items.map((i) => i.id), [itemY.id]);
+
+    // 2. Polling GET starts while POST(X) is still in flight (backend has not committed X yet)
+    const pollPromise = ctrl.refresh({ silent: true });
+    assert.equal(fetchCalls, 2);
+
+    // 3. POST(X) succeeds BEFORE the polling GET finishes
+    postX.resolve(makeResolveResponse(itemX, "approve"));
+    const resolveRes = await resolvePromise;
+    assert.equal(resolveRes.ok, true);
+    assert.deepEqual(ctrl.getSnapshot().items.map((i) => i.id), [itemY.id]);
+
+    // 4. Stale GET resolves with [X, Y] -> MUST NOT resurrect X, and triggers one reconciliation GET
+    stalePollDuringPost.resolve({ items: [itemX, itemY] });
+    await pollPromise;
+    await clock.advance(0);
+    assert.deepEqual(ctrl.getSnapshot().items.map((i) => i.id), [itemY.id]);
+    assert.equal(fetchCalls, 3);
+
+    // 5. Reconciliation GET settles with authoritative [Y]
+    followUpReconcile.resolve({ items: [itemY] });
+    await clock.advance(0);
+    assert.deepEqual(ctrl.getSnapshot().items.map((i) => i.id), [itemY.id]);
+
+    ctrl.dispose();
+  });
+
+  it("restores a failed POST item cleanly even when a concurrent GET returns first and refreshOnError is false", async () => {
+    const clock = createFakeClock();
+    const itemX = makeItem({ id: "taskboard:x", source: "taskboard", sourceId: "x" });
+    const itemY = makeItem({ id: "taskboard:y", source: "taskboard", sourceId: "y" });
+
+    let fetchCalls = 0;
+    const pollDuringPost = deferred<{ items: PendingDecisionItem[] }>();
+    const postX = deferred<ResolvePendingDecisionResponse>();
+
+    const ctrl = createPendingDecisionsController({
+      getAuthEpoch: () => 1,
+      fetchList: () => {
+        fetchCalls += 1;
+        if (fetchCalls === 1) return Promise.resolve({ items: [itemX, itemY] });
+        return pollDuringPost.promise;
+      },
+      resolveItem: () => postX.promise,
+      now: clock.now,
+      setTimeout: clock.setTimeout,
+      clearTimeout: clock.clearTimeout,
+      fallbackPollMs: 0,
+    });
+
+    await ctrl.refresh();
+    assert.deepEqual(ctrl.getSnapshot().items.map((i) => i.id), [itemX.id, itemY.id]);
+
+    // 1. POST(X) starts with refreshOnError: false (matches PendingDecisionsDock)
+    const resolvePromise = ctrl.resolve(itemX.id, "approve", { refreshOnError: false });
+    assert.deepEqual(ctrl.getSnapshot().items.map((i) => i.id), [itemY.id]);
+
+    // 2. Concurrent GET starts and returns [X, Y] BEFORE POST(X) fails
+    const pollPromise = ctrl.refresh({ silent: true });
+    pollDuringPost.resolve({ items: [itemX, itemY] });
+    await pollPromise;
+    // While POST(X) is still in flight, X remains hidden in the view layer
+    assert.deepEqual(ctrl.getSnapshot().items.map((i) => i.id), [itemY.id]);
+
+    // 3. POST(X) fails -> lifting X's optimistic hide MUST restore X without needing another GET
+    postX.reject(Object.assign(new Error("upstream 500"), { status: 500 }));
+    const resolveRes = await resolvePromise;
+    assert.equal(resolveRes.ok, false);
+    assert.deepEqual(ctrl.getSnapshot().items.map((i) => i.id), [itemX.id, itemY.id]);
+    assert.equal(fetchCalls, 2);
+
+    ctrl.dispose();
+  });
+
+  it("handles GET started before POST when POST fails before late GET returns and reconciles cleanly", async () => {
+    const clock = createFakeClock();
+    const itemX = makeItem({ id: "turn_permission:x", source: "turn_permission", sourceId: "x" });
+    const itemY = makeItem({ id: "turn_permission:y", source: "turn_permission", sourceId: "y" });
+
+    let fetchCalls = 0;
+    const earlyGet = deferred<{ items: PendingDecisionItem[] }>();
+    const reconcileGet = deferred<{ items: PendingDecisionItem[] }>();
+    const postX = deferred<ResolvePendingDecisionResponse>();
+
+    const ctrl = createPendingDecisionsController({
+      getAuthEpoch: () => 1,
+      fetchList: () => {
+        fetchCalls += 1;
+        if (fetchCalls === 1) return Promise.resolve({ items: [itemX, itemY] });
+        if (fetchCalls === 2) return earlyGet.promise;
+        return reconcileGet.promise;
+      },
+      resolveItem: () => postX.promise,
+      now: clock.now,
+      setTimeout: clock.setTimeout,
+      clearTimeout: clock.clearTimeout,
+      fallbackPollMs: 0,
+    });
+
+    await ctrl.refresh();
+
+    // 1. GET starts before POST
+    const earlyGetPromise = ctrl.refresh({ silent: true });
+    // 2. POST(X) starts then fails with refreshOnError: false -> X restores immediately
+    const postPromise = ctrl.resolve(itemX.id, "approve", { refreshOnError: false });
+    assert.deepEqual(ctrl.getSnapshot().items.map((i) => i.id), [itemY.id]);
+    postX.reject(Object.assign(new Error("network"), { status: 502 }));
+    await postPromise;
+    assert.deepEqual(ctrl.getSnapshot().items.map((i) => i.id), [itemX.id, itemY.id]);
+
+    // 3. Stale early GET resolves after mutation -> ignored and coalesced into one reconciliation GET
+    earlyGet.resolve({ items: [itemY] });
+    await earlyGetPromise;
+    await clock.advance(0);
+    assert.deepEqual(ctrl.getSnapshot().items.map((i) => i.id), [itemX.id, itemY.id]);
+    assert.equal(fetchCalls, 3);
+
+    reconcileGet.resolve({ items: [itemX, itemY] });
+    await clock.advance(0);
+    assert.deepEqual(ctrl.getSnapshot().items.map((i) => i.id), [itemX.id, itemY.id]);
+
+    ctrl.dispose();
+  });
 });

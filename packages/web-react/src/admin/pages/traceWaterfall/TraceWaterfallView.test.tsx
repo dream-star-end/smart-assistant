@@ -1,5 +1,6 @@
 import "@testing-library/jest-dom/vitest";
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { StrictMode } from "react";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { ApiError } from "../../../lib/api/http";
 import {
@@ -430,6 +431,70 @@ describe("TraceWaterfallView 纯展示层", () => {
     expect(screen.getByText("missing:waterfall_payload")).toBeInTheDocument();
   });
 
+  test("P1 #09: 工具阶段仅采到失败样本时诚实标为「未采集」不画假条，同时展示失败样本说明与错误标签", () => {
+    const payload = makeFullLookupResponse();
+    const wf = payload.waterfall!;
+    const failureOnlyPayload: TraceWaterfallLookupResponse = {
+      ...payload,
+      waterfall: {
+        ...wf,
+        measuredStageCount: 5,
+        missingStageCount: 1,
+        gaps: ["partial:agent_audit_failure_only"],
+        tags: [
+          ...wf.tags,
+          {
+            kind: "error",
+            code: "TOOL_AUDIT_FAILED",
+            label: "工具失败 1 次（Bash）",
+            source: "agent_audit.success",
+          },
+        ],
+        stages: wf.stages.map((stage) =>
+          stage.key === "tools"
+            ? {
+                ...stage,
+                offsetMs: null,
+                durationMs: null,
+                status: "missing",
+                startedAt: null,
+                endedAt: null,
+                source: "agent_audit.duration_ms(failure_samples_only)",
+                detail: "共 2 次调用，仅采到 1 条失败样本（失败样本耗时 100ms），总耗时未采集",
+              }
+            : stage,
+        ),
+      },
+    };
+
+    render(
+      <TraceWaterfallView
+        query={payload.trace.trace_id}
+        activeTraceId={payload.trace.trace_id}
+        data={failureOnlyPayload}
+        loading={false}
+        notFound={false}
+        error={null}
+        copiedSummary={false}
+        onQueryChange={vi.fn()}
+        onSubmit={vi.fn()}
+        onClear={vi.fn()}
+        onRefresh={vi.fn()}
+        onCopySummary={vi.fn()}
+      />,
+    );
+
+    const toolsRow = screen.getByTestId("waterfall-stage-tools");
+    expect(toolsRow).toHaveAttribute("data-stage-status", "missing");
+    expect(within(toolsRow).queryByTestId("waterfall-bar-tools")).toBeNull();
+    expect(within(toolsRow).getAllByText("未采集").length).toBeGreaterThanOrEqual(1);
+    expect(
+      within(toolsRow).getByText("共 2 次调用，仅采到 1 条失败样本（失败样本耗时 100ms），总耗时未采集"),
+    ).toBeInTheDocument();
+    expect(screen.getByText("TOOL_AUDIT_FAILED")).toBeInTheDocument();
+    expect(screen.getByText("partial:agent_audit_failure_only")).toBeInTheDocument();
+  });
+
   test("404 告警与服务端报错重试按钮正确展示", () => {
     const onRefresh = vi.fn();
     const { rerender } = render(
@@ -496,6 +561,45 @@ describe("TraceWaterfallPage 容器交互与路由登记", () => {
     fireEvent.click(screen.getByRole("button", { name: /复制诊断摘要/ }));
     await waitFor(() => expect(writeText).toHaveBeenCalledTimes(1));
     expect(writeText.mock.calls[0]?.[0]).toContain("[Trace 诊断摘要] tr_20261216_abcd1234");
+  });
+
+  test("P2 #14: StrictMode 下带 traceId 深链首次挂载在 cleanup abort 后自动重查，不卡死在 loading", async () => {
+    const payload = makeFullLookupResponse();
+    const signals: Array<AbortSignal | undefined> = [];
+    mockFetchAuthenticatedJson.mockImplementation(
+      (_session: unknown, _url: string, init?: { signal?: AbortSignal }) => {
+        signals.push(init?.signal);
+        return new Promise((resolve, reject) => {
+          const signal = init?.signal;
+          const finish = () => {
+            if (signal?.aborted) {
+              reject(new DOMException("Aborted", "AbortError"));
+            } else {
+              resolve(payload);
+            }
+          };
+          if (signal?.aborted) {
+            finish();
+            return;
+          }
+          signal?.addEventListener("abort", finish, { once: true });
+          queueMicrotask(finish);
+        });
+      },
+    );
+
+    window.location.hash = "#tab=traceWaterfall?traceId=tr_20261216_abcd1234";
+    render(
+      <StrictMode>
+        <TraceWaterfallPage />
+      </StrictMode>,
+    );
+
+    await waitFor(() => expect(screen.getByTestId("trace-waterfall-result")).toBeInTheDocument());
+    expect(screen.queryByTestId("trace-waterfall-loading")).toBeNull();
+    expect(mockFetchAuthenticatedJson).toHaveBeenCalledTimes(2);
+    expect(signals[0]?.aborted).toBe(true);
+    expect(signals[1]?.aborted).toBe(false);
   });
 
   test("404 与非法 traceId 输入均给出可读提示，不发无效网络请求", async () => {

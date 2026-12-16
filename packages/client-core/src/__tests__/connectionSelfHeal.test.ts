@@ -9,8 +9,10 @@ import type {
 } from '../adapters'
 import {
   KEEPALIVE_INTERVAL_MS,
+  PROBE_TIMEOUT_KEEPALIVE_MS,
   PROBE_TIMEOUT_VISIBILITY_MS,
   VISIBILITY_PROBE_GRACE_AFTER_OPEN_MS,
+  VISIBILITY_RECONNECT_COOLDOWN_MS,
 } from '../chat/pure'
 import { SNAPSHOT_ACK_TIMEOUT_MS, type SessionSnapshot } from '../chat/sessionSnapshot'
 import { ChatSocketCore } from '../chat/socketCore/chatSocketCore'
@@ -35,7 +37,7 @@ class ControlledSocket implements WebSocketLike {
   constructor(
     public readonly url: string,
     public readonly protocols?: string[],
-    private readonly opts: { ignoreClose?: boolean } = {},
+    private readonly opts: { ignoreClose?: boolean; deferClose?: boolean } = {},
   ) {}
 
   send(data: string): void {
@@ -45,8 +47,21 @@ class ControlledSocket implements WebSocketLike {
   close(code?: number, reason?: string): void {
     this.closedWith = { code, reason }
     if (this.opts.ignoreClose) return
+    if (this.opts.deferClose) {
+      this.readyState = 2
+      return
+    }
     this.readyState = 3
     this.onclose?.({ code, reason, wasClean: true })
+  }
+
+  flushDeferredClose(): void {
+    this.readyState = 3
+    this.onclose?.({
+      code: this.closedWith?.code ?? 1006,
+      reason: this.closedWith?.reason ?? '',
+      wasClean: false,
+    })
   }
 
   open(): void {
@@ -536,6 +551,59 @@ describe('WS connection self-heal (OCP-06 zero-abandonment)', () => {
       t.mock.timers.tick(SNAPSHOT_ACK_TIMEOUT_MS - 6_000)
       await Promise.resolve()
       assert.deepEqual(fetched, ['sess-unacked'])
+    } finally {
+      h.socket.stop()
+    }
+  })
+
+  it('late onclose from a CLOSING prior socket does not cancel the replacement socket keepAliveTimer or pendingPing', (t) => {
+    t.mock.timers.enable({ apis: ['setTimeout', 'setInterval', 'Date'], now: 200_000 })
+    const created: ControlledSocket[] = []
+    const h = createSelfHealHarness({
+      openWebSocket: (url, protocols, attempt) => {
+        const sock = new ControlledSocket(url, protocols, { deferClose: attempt === 1 })
+        created.push(sock)
+        return sock
+      },
+    })
+    try {
+      h.socket.start()
+      h.socket.setGateReady(true)
+      assert.equal(created.length, 1)
+      const wsA = created[0]!
+      wsA.open()
+
+      // Advance past open grace so tab resume triggers visibility ping on wsA
+      t.mock.timers.tick(VISIBILITY_PROBE_GRACE_AFTER_OPEN_MS + 100)
+      h.socket.notifyTabVisible()
+      // wsA fails to pong -> close(4000) puts wsA into CLOSING (readyState=2) without synchronous onclose
+      t.mock.timers.tick(PROBE_TIMEOUT_VISIBILITY_MS)
+      assert.equal(wsA.closedWith?.code, 4000)
+      assert.equal(wsA.readyState, 2)
+
+      // Foreground resume after cooldown creates replacement wsB and installs wsB's keepAliveTimer
+      t.mock.timers.tick(VISIBILITY_RECONNECT_COOLDOWN_MS + 100)
+      h.socket.notifyTabVisible()
+      assert.equal(created.length, 2)
+      const wsB = created[1]!
+      wsB.open()
+
+      // Late asynchronous onclose arrives from old wsA AFTER wsB is active
+      wsA.flushDeferredClose()
+      assert.equal(wsB.closedWith, null)
+      assert.equal(created.length, 2)
+
+      // wsB's periodic keepAliveTimer MUST remain intact and emit a ping after KEEPALIVE_INTERVAL_MS
+      const pingsBefore = wsB.sent.filter((raw) => raw.includes('"type":"ping"')).length
+      t.mock.timers.tick(KEEPALIVE_INTERVAL_MS)
+      const pingsAfter = wsB.sent.filter((raw) => raw.includes('"type":"ping"')).length
+      assert.equal(pingsAfter, pingsBefore + 1)
+
+      // A second late onclose from wsA while wsB has an in-flight pendingPing must not clear wsB's ping timeout
+      wsA.flushDeferredClose()
+      t.mock.timers.tick(PROBE_TIMEOUT_KEEPALIVE_MS)
+      const wsBClosed = wsB.closedWith as { code?: number; reason?: string } | null
+      assert.equal(wsBClosed?.code, 4001)
     } finally {
       h.socket.stop()
     }

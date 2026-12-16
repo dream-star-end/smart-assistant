@@ -248,19 +248,41 @@ export function buildToolsStage(
   runtimeObs: TraceRuntimeObsRow | null,
   toolAuditRows: TraceToolAuditRow[],
   anchorMs: number | null,
+  gaps?: string[],
 ): TraceWaterfallStage {
   const runtimeToolCalls =
     toNonNegInt(extended?.runtime_tool_calls) ?? toNonNegInt(runtimeObs?.tool_calls);
   const measuredAudit = toolAuditRows.filter((r) => toNonNegInt(r.duration_ms) !== null);
-  const failedCount = toolAuditRows.filter((r) => !r.success).length;
+  const failedRows = toolAuditRows.filter((r) => !r.success);
+  const failedMeasured = failedRows.filter((r) => toNonNegInt(r.duration_ms) !== null);
+  const successMeasured = toolAuditRows.filter(
+    (r) => r.success && toNonNegInt(r.duration_ms) !== null,
+  );
+  const failedCount = failedRows.length;
+  const failedDurationMs =
+    failedMeasured.length > 0
+      ? failedMeasured.reduce((sum, r) => sum + (toNonNegInt(r.duration_ms) ?? 0), 0)
+      : null;
 
-  if (measuredAudit.length > 0) {
+  const measuredWithEpoch = measuredAudit
+    .map((r) => ({ epoch: toEpochMs(r.occurred_at), duration: toNonNegInt(r.duration_ms) ?? 0 }))
+    .filter((item): item is { epoch: number; duration: number } => item.epoch !== null);
+
+  // Only plot a total tools duration bar when audit rows include success-call evidence,
+  // carry valid per-row timestamps/durations, and cover all runtime tool calls.
+  // In production `agent_audit` only persists `success=false` failure samples, so
+  // partial/failure-only samples must never masquerade as the whole stage's duration.
+  const hasCompleteCoverage =
+    measuredAudit.length > 0 &&
+    measuredAudit.length === toolAuditRows.length &&
+    successMeasured.length > 0 &&
+    measuredWithEpoch.length === measuredAudit.length &&
+    (runtimeToolCalls === null || measuredAudit.length >= runtimeToolCalls);
+
+  if (hasCompleteCoverage) {
     const durationMs = measuredAudit.reduce((sum, r) => sum + (toNonNegInt(r.duration_ms) ?? 0), 0);
-    const epochs = toolAuditRows
-      .map((r) => toEpochMs(r.occurred_at))
-      .filter((v): v is number => v !== null);
-    const startedMs = epochs.length > 0 ? Math.min(...epochs) : null;
-    const endedMs = epochs.length > 0 ? Math.max(...epochs) : null;
+    const startedMs = Math.min(...measuredWithEpoch.map((item) => item.epoch));
+    const endedMs = Math.max(...measuredWithEpoch.map((item) => item.epoch + item.duration));
     const detailParts = [`审计 ${toolAuditRows.length} 次`];
     if (failedCount > 0) detailParts.push(`失败 ${failedCount} 次`);
     if (runtimeToolCalls !== null) detailParts.push(`运行态总调用 ${runtimeToolCalls} 次`);
@@ -274,6 +296,50 @@ export function buildToolsStage(
       endedAt: toIsoFromMs(endedMs),
       source: "agent_audit.duration_ms",
       detail: detailParts.join(" · "),
+    };
+  }
+
+  if (failedCount > 0) {
+    gaps?.push("partial:agent_audit_failure_only");
+    const failedSampleText =
+      failedDurationMs !== null ? `（失败样本耗时 ${failedDurationMs}ms）` : "";
+    const detail =
+      runtimeToolCalls !== null
+        ? `共 ${runtimeToolCalls} 次调用，仅采到 ${failedCount} 条失败样本${failedSampleText}，总耗时未采集`
+        : `仅采到 ${failedCount} 条失败样本${failedSampleText}，缺少成功调用起止证据，总耗时未采集`;
+    return {
+      key: "tools",
+      label: "工具调用",
+      offsetMs: null,
+      durationMs: null,
+      status: "missing",
+      startedAt: null,
+      endedAt: null,
+      source: "agent_audit.duration_ms(failure_samples_only)",
+      detail,
+    };
+  }
+
+  if (measuredAudit.length > 0) {
+    gaps?.push("partial:agent_audit_incomplete");
+    const sampleDurationMs = measuredAudit.reduce(
+      (sum, r) => sum + (toNonNegInt(r.duration_ms) ?? 0),
+      0,
+    );
+    const detail =
+      runtimeToolCalls !== null
+        ? `共 ${runtimeToolCalls} 次调用，仅采到 ${measuredAudit.length} 条分项样本（样本耗时 ${sampleDurationMs}ms），总耗时未采集`
+        : `仅采到 ${measuredAudit.length} 条不完整样本（样本耗时 ${sampleDurationMs}ms），总耗时未采集`;
+    return {
+      key: "tools",
+      label: "工具调用",
+      offsetMs: null,
+      durationMs: null,
+      status: "missing",
+      startedAt: null,
+      endedAt: null,
+      source: "agent_audit.duration_ms(partial)",
+      detail,
     };
   }
 

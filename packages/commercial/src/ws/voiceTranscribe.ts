@@ -3,18 +3,14 @@ import type { Duplex } from "node:stream";
 import { randomUUID } from "node:crypto";
 import { WebSocketServer, WebSocket, type RawData } from "ws";
 
-import type { LimitHitHandler } from "@openclaude/kernel";
+import type { LimitHitEvent, LimitHitHandler } from "@openclaude/kernel";
 import { verifyAccess, JwtError, type AccessClaims } from "../auth/jwt.js";
 import type { Logger } from "../logging/logger.js";
 import { fetchPlatformFlash } from "../http/proxy/shared.js";
 import { directEgressDispatcher } from "../account-pool/egressDispatcher.js";
+import { recordLimitHitEvent } from "../observability/systemEvalRegistry.js";
 import type { Dispatcher } from "undici";
-import {
-  ActiveVoiceLimiter,
-  VOICE_TRANSCRIBE_LIMIT_IDS as LIM,
-  resolveVoiceTranscribeRuntimeLimits,
-  voiceTranscribeLimits,
-} from "./voiceTranscribeLimits.js";
+import { ActiveVoiceLimiter, VOICE_TRANSCRIBE_LIMIT_IDS as LIM, resolveVoiceTranscribeRuntimeLimits, voiceTranscribeLimits } from "./voiceTranscribeLimits.js";
 
 export const VOICE_WS_PATH = "/ws/voice-transcribe";
 
@@ -622,16 +618,7 @@ async function polishTranscript(input: {
 }
 
 export function createVoiceTranscribeHandler(deps: VoiceTranscribeDeps): VoiceTranscribeHandler {
-  const {
-    maxPerUser,
-    maxGlobal,
-    maxSeconds,
-    maxAudioFrameBytes,
-    openAiTranscribeTimeoutMs,
-    deepgramOpenTimeoutMs,
-    noAudioTimeoutMs,
-    limits,
-  } = resolveVoiceTranscribeRuntimeLimits(deps);
+  const { maxPerUser, maxGlobal, maxSeconds, maxAudioFrameBytes, openAiTranscribeTimeoutMs, deepgramOpenTimeoutMs, noAudioTimeoutMs, limits } = resolveVoiceTranscribeRuntimeLimits(deps);
   const finalWaitMs = clampInt(deps.finalWaitMs, DEFAULT_FINAL_WAIT_MS, 500, 15_000);
   const wss = new WebSocketServer({ noServer: true, maxPayload: maxAudioFrameBytes });
   const sockets = new Set<WebSocket>();
@@ -639,6 +626,16 @@ export function createVoiceTranscribeHandler(deps: VoiceTranscribeDeps): VoiceTr
   const limiter = new ActiveVoiceLimiter(maxPerUser, maxGlobal, limits);
   const fetchImpl = deps.fetchImpl ?? fetch;
   const createDeepgramSocket = deps.createDeepgramSocket ?? ((url, options) => new WebSocket(url, options));
+  const recordWsMaxPayloadHit = (err: unknown): void => {
+    if ((err as { code?: string } | null)?.code !== "WS_ERR_UNSUPPORTED_MESSAGE_LENGTH") return;
+    const ev: LimitHitEvent = {
+      event: "limit.hit", limitId: "voice_transcribe.ws.max_payload_bytes", domain: "voice_transcribe.frame",
+      tier: "L1_protocol", unit: "bytes", actual: Number.NaN, cap: maxAudioFrameBytes,
+      actionTaken: "fail_loud", timestamp: new Date().toISOString(),
+    };
+    recordLimitHitEvent(ev);
+    if (deps.onLimitHit) queueMicrotask(() => { try { void Promise.resolve(deps.onLimitHit?.(ev)).catch(() => {}); } catch { /* noop */ } });
+  };
 
   const shutdown = async (reason = "shutdown"): Promise<void> => {
     for (const ws of [...sockets]) {
@@ -1077,7 +1074,7 @@ export function createVoiceTranscribeHandler(deps: VoiceTranscribeDeps): VoiceTr
       }
       cleanup();
     });
-    ws.on("error", cleanup);
+    ws.on("error", (err) => { recordWsMaxPayloadHit(err); cleanup(); });
 
     startTimer = setTimeout(() => {
       if (started) return;
@@ -1097,10 +1094,9 @@ export function createVoiceTranscribeHandler(deps: VoiceTranscribeDeps): VoiceTr
 
       wss.handleUpgrade(req, socket, head, (ws) => {
         const pendingMessages: Array<{ data: RawData; isBinary: boolean }> = [];
-        const onEarlyMessage = (data: RawData, isBinary: boolean): void => {
-          pendingMessages.push({ data, isBinary });
-        };
+        const onEarlyMessage = (data: RawData, isBinary: boolean): void => { pendingMessages.push({ data, isBinary }); };
         ws.on("message", onEarlyMessage);
+        ws.on("error", recordWsMaxPayloadHit);
 
         void (async () => {
           const token = extractBearerToken(req);
@@ -1125,12 +1121,14 @@ export function createVoiceTranscribeHandler(deps: VoiceTranscribeDeps): VoiceTr
             try { ws.close(CLOSE_VOICE.POLICY, "unauthorized"); } catch { /* noop */ }
             return;
           }
+          if (ws.readyState >= WebSocket.CLOSING) return;
           if (!limiter.tryAcquire(uid)) {
             sendErrorFrame(ws, "VOICE_BUSY", "语音识别连接数过多，请稍后再试");
             try { ws.close(CLOSE_VOICE.TRY_AGAIN_LATER, "voice busy"); } catch { /* noop */ }
             return;
           }
           ws.off("message", onEarlyMessage);
+          ws.off("error", recordWsMaxPayloadHit);
           handleAuthenticated(ws, req, uid, pendingMessages);
         })();
       });

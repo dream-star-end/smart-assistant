@@ -14,6 +14,7 @@ import type { KillProcessTreeOpts, ProcessTreeSnapshot } from '../../processGrou
 import type { TurnParams } from '../engineAdapter.js'
 import { ensureDefaultMaxOldSpaceSize } from '../antigravitySwarmConcurrency.js'
 import type {
+  EngineFinalMeta,
   PartialSnapshot,
   PhantomSignals,
   SegmentRecord,
@@ -450,12 +451,16 @@ export function classifyAntigravityTurnError(
     | 'requestedConversationId'
   >,
 ): OcpEngineErrorClassification | null {
+  // User cancellation / abort takes priority over conversation-id drift checks so
+  // stopping a resumed turn before a result arrives is never misclassified as RESYNC.
+  if (ctx.interrupted && ctx.interruptReason === 'user') {
+    return classifyAntigravityError('Antigravity turn cancelled')
+  }
+  const resultId = ctx.resultConversationId?.trim() || null
   const initMismatch =
-    Boolean(ctx.resultConversationId && ctx.initConversationId) &&
-    ctx.resultConversationId !== ctx.initConversationId
+    Boolean(resultId && ctx.initConversationId) && resultId !== ctx.initConversationId
   const requestedMismatch =
-    Boolean(ctx.requestedConversationId) &&
-    ctx.resultConversationId !== ctx.requestedConversationId
+    Boolean(resultId && ctx.requestedConversationId) && resultId !== ctx.requestedConversationId
   if (initMismatch || requestedMismatch) {
     return classifyEngineError({
       code: 'ANTIGRAVITY_CONVERSATION_MISMATCH',
@@ -467,11 +472,7 @@ export function classifyAntigravityTurnError(
     return classifyAntigravityError(ctx.errorDetail)
   }
   if (ctx.interrupted) {
-    return classifyAntigravityError(
-      ctx.interruptReason === 'user'
-        ? 'Antigravity turn cancelled'
-        : 'Antigravity turn interrupted by system',
-    )
+    return classifyAntigravityError('Antigravity turn interrupted by system')
   }
   if (ctx.exitCode !== null && ctx.exitCode !== 0) {
     const stderrTrimmed = ctx.stderr.trim()
@@ -481,4 +482,57 @@ export function classifyAntigravityTurnError(
     )
   }
   return null
+}
+
+export interface OcpTerminalMetadata {
+  readonly ocpErrorClass?: EngineTerminalErrorClass
+  readonly ocpReasonCode?: string
+  readonly ocpRecommendedAction?: OcpErrorAction
+}
+
+export interface AntigravityErrorEvent extends OcpTerminalMetadata {
+  readonly kind: 'error'
+  readonly error: string
+}
+
+export interface AntigravityFinalMeta extends EngineFinalMeta, OcpTerminalMetadata {}
+
+export interface AntigravityFinalEvent {
+  readonly kind: 'final'
+  readonly meta: AntigravityFinalMeta
+}
+
+export interface AntigravityTerminalSummary extends TurnSummary, OcpTerminalMetadata {}
+
+export function ocpTerminalMetadataOf(
+  ocp: OcpEngineErrorClassification | null,
+): OcpTerminalMetadata {
+  return ocp
+    ? {
+        ocpErrorClass: ocp.errorClass,
+        ocpReasonCode: ocp.reasonCode,
+        ocpRecommendedAction: ocp.recommendedAction,
+      }
+    : {}
+}
+
+export function buildAntigravityErrorEvent(
+  error: string,
+  ocp: OcpEngineErrorClassification | null,
+): AntigravityErrorEvent {
+  return { kind: 'error', error, ...ocpTerminalMetadataOf(ocp) }
+}
+
+export function buildAntigravityFinalEvent(
+  meta: EngineFinalMeta,
+  ocp: OcpEngineErrorClassification | null,
+): AntigravityFinalEvent {
+  return { kind: 'final', meta: { ...meta, ...ocpTerminalMetadataOf(ocp) } }
+}
+
+export function attachAntigravityOcpSummary(
+  summary: TurnSummary,
+  ocp: OcpEngineErrorClassification | null,
+): AntigravityTerminalSummary {
+  return ocp ? { ...summary, ...ocpTerminalMetadataOf(ocp) } : summary
 }

@@ -1,8 +1,13 @@
-import { describe, expect, it, vi } from "vitest";
+import { act, renderHook } from "@testing-library/react";
+import { useRef } from "react";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { useTimelineBlankProbeEffect } from "../../components/chat/messageRenderer/viewportScrollEffects";
+import type { CardCallbacks } from "../../components/chat/cards";
 import {
   BLANK_CONFIRM_SAMPLES,
   BLANK_HEAL_COOLDOWN_MS,
   BLANK_HEAL_MAX_COOLDOWN_MS,
+  BLANK_SAMPLE_INTERVAL_MS,
   buildSnapshot,
   classifyBlank,
   collectProbeInput,
@@ -436,6 +441,60 @@ describe("createBlankDetector", () => {
       outcome: "failed",
     });
   });
+
+  it("defers failure judgment when spacer heal triggers right at cooldown expiry on streak >= confirmSamples", () => {
+    const onSpacerBlankHeal = vi.fn();
+    const recovered: BlankProbeReport[] = [];
+    const detector = createBlankDetector({
+      confirmSamples: 3,
+      healCooldownMs: 15_000,
+      onSpacerBlankHeal,
+      onHealRecovered: (report) => recovered.push(report),
+    });
+
+    const spacerBlank = input({
+      rows: [row({ top: -2000, height: 300 })],
+      spacerBottom: { cssHeight: 4000, top: -1600 },
+    });
+
+    // Episode 1: heals at t=0 and recovers at t=1_000 -> nextAllowedHealAt = 15_000
+    expect(detector.sample(spacerBlank, 0)).toBeNull();
+    expect(onSpacerBlankHeal).toHaveBeenCalledTimes(1);
+    expect(detector.sample(input(), 1_000)).toBeNull();
+    expect(recovered).toHaveLength(1);
+
+    // Episode 2: consecutive blanks at t=13s (streak=1), t=14s (streak=2), t=15s (streak=3, cooldown just expired)
+    expect(detector.sample(spacerBlank, 13_000)).toBeNull();
+    expect(detector.sample(spacerBlank, 14_000)).toBeNull();
+    expect(onSpacerBlankHeal).toHaveBeenCalledTimes(1);
+
+    // At t=15_000, spacer heal fires for the first time in this episode; MUST NOT fail on the same sample
+    expect(detector.sample(spacerBlank, 15_000)).toBeNull();
+    expect(onSpacerBlankHeal).toHaveBeenCalledTimes(2);
+    expect(detector.selfHealState().pending).toBe(true);
+    expect(detector.selfHealState().consecutiveFailures).toBe(0);
+    expect(detector.isConfirmed()).toBe(false);
+
+    // Recovering on the next sample emits recovered without doubling backoff
+    expect(detector.sample(input(), 16_000)).toBeNull();
+    expect(recovered).toHaveLength(2);
+    expect(recovered[1]).toMatchObject({
+      classification: "viewport_in_bottom_spacer",
+      outcome: "recovered",
+      durationMs: 1_000,
+    });
+    expect(detector.selfHealState().consecutiveFailures).toBe(0);
+
+    // Counter-example: if blank persists on the sample AFTER cooldown-expiry heal, it fails and backs off
+    expect(detector.sample(spacerBlank, 28_000)).toBeNull();
+    expect(detector.sample(spacerBlank, 29_000)).toBeNull();
+    expect(detector.sample(spacerBlank, 30_000)).toBeNull(); // heal fires (#3), deferred
+    expect(onSpacerBlankHeal).toHaveBeenCalledTimes(3);
+    const failed = detector.sample(spacerBlank, 31_000);
+    expect(failed?.outcome).toBe("failed");
+    expect(detector.selfHealState().consecutiveFailures).toBe(1);
+    expect(detector.selfHealState().nextAllowedHealAt).toBe(60_000);
+  });
 });
 
 describe("buildSnapshot", () => {
@@ -481,5 +540,218 @@ describe("collectProbeInput", () => {
       messagesLength: 1,
     });
     expect(probe.footer).toEqual({ top: 100, height: 84 });
+  });
+});
+
+describe("useTimelineBlankProbeEffect production onBlankHeal wiring", () => {
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+  });
+
+  function makeRect(top: number, height: number): DOMRect {
+    return {
+      top,
+      bottom: top + height,
+      left: 0,
+      right: 800,
+      width: 800,
+      height,
+      x: 0,
+      y: top,
+      toJSON: () => ({}),
+    } as DOMRect;
+  }
+
+  it("triggers bounded syncPaintRange heal for no_rows_mounted and reports recovered without writing scrollTop", () => {
+    vi.useFakeTimers();
+    const scroller = document.createElement("div");
+    scroller.getBoundingClientRect = () => makeRect(0, 600);
+    Object.defineProperty(scroller, "clientHeight", { value: 600 });
+    Object.defineProperty(scroller, "scrollHeight", { value: 1800 });
+    let scrollTopWrites = 0;
+    let scrollTopVal = 400;
+    Object.defineProperty(scroller, "scrollTop", {
+      get: () => scrollTopVal,
+      set: (v: number) => {
+        scrollTopWrites += 1;
+        scrollTopVal = v;
+      },
+    });
+
+    const root = document.createElement("div");
+    root.setAttribute("data-timeline-window-count", "20");
+    root.setAttribute("data-timeline-paint-count", "0");
+
+    const reports: BlankProbeReport[] = [];
+    const syncPaintRange = vi.fn((_opts?: { force?: boolean }) => {
+      // Simulate paint range resync mounting a visible row on the next frame
+      const rowEl = document.createElement("div");
+      rowEl.setAttribute("data-chat-virtual-key", "tape:healed-1");
+      rowEl.getBoundingClientRect = () => makeRect(20, 320);
+      const inner = document.createElement("div");
+      inner.getBoundingClientRect = () => makeRect(20, 320);
+      rowEl.append(inner);
+      root.append(rowEl);
+      root.setAttribute("data-timeline-paint-count", "1");
+    });
+
+    const cb = {
+      onTimelineBlank: ({ report }: { sessionId?: string; report: BlankProbeReport }) => {
+        reports.push(report);
+      },
+    } as unknown as CardCallbacks;
+
+    const { unmount } = renderHook(() => {
+      const listRootRef = useRef<HTMLDivElement | null>(root);
+      const blankDetectorRef = useRef(createBlankDetector());
+      const blankProbeStateRef = useRef({
+        paintStart: 0,
+        paintEnd: 0,
+        sending: true,
+        messagesLength: 20,
+      });
+      const followBottomRefBox = useRef(undefined);
+      const syncPaintRangeRef = useRef<((opts?: { force?: boolean }) => void) | null>(syncPaintRange);
+      useTimelineBlankProbeEffect({
+        scrollParent: scroller,
+        sessionId: "sess-heal-1",
+        cb,
+        listRootRef,
+        blankDetectorRef,
+        blankProbeStateRef,
+        followBottomRefBox,
+        syncPaintRangeRef,
+      });
+    });
+
+    // Sample 1 debounces; Sample 2 triggers onBlankHeal -> syncPaintRange({ force: true })
+    act(() => {
+      vi.advanceTimersByTime(BLANK_SAMPLE_INTERVAL_MS);
+    });
+    expect(syncPaintRange).not.toHaveBeenCalled();
+
+    act(() => {
+      vi.advanceTimersByTime(BLANK_SAMPLE_INTERVAL_MS);
+    });
+    expect(syncPaintRange).toHaveBeenCalledTimes(1);
+    expect(syncPaintRange).toHaveBeenCalledWith({ force: true });
+    expect(scrollTopWrites).toBe(0);
+
+    // Sample 3 observes the mounted row -> emits recovered report
+    act(() => {
+      vi.advanceTimersByTime(BLANK_SAMPLE_INTERVAL_MS);
+    });
+    expect(reports).toHaveLength(1);
+    expect(reports[0]).toMatchObject({
+      code: "TIMELINE_BLANK_VIEWPORT",
+      classification: "no_rows_mounted",
+      outcome: "recovered",
+    });
+    expect(scrollTopWrites).toBe(0);
+    unmount();
+  });
+
+  it("temporarily reveals content-visibility skipped rows in viewport and restores inline style on rAF / unmount", () => {
+    vi.useFakeTimers();
+    const rafQueue: FrameRequestCallback[] = [];
+    vi.stubGlobal("requestAnimationFrame", (fn: FrameRequestCallback) => {
+      rafQueue.push(fn);
+      return rafQueue.length;
+    });
+    vi.stubGlobal("cancelAnimationFrame", () => {});
+
+    const scroller = document.createElement("div");
+    scroller.getBoundingClientRect = () => makeRect(0, 600);
+    Object.defineProperty(scroller, "clientHeight", { value: 600 });
+    Object.defineProperty(scroller, "scrollHeight", { value: 1800 });
+    Object.defineProperty(scroller, "scrollTop", { value: 200 });
+
+    const root = document.createElement("div");
+    root.setAttribute("data-timeline-window-count", "4");
+    root.setAttribute("data-timeline-paint-count", "1");
+
+    const rowEl = document.createElement("div");
+    rowEl.setAttribute("data-chat-virtual-key", "tape:skipped-1");
+    rowEl.getBoundingClientRect = () => makeRect(10, 420);
+    const inner = document.createElement("div");
+    inner.getBoundingClientRect = () => makeRect(10, 420);
+    rowEl.append(inner);
+    let browserSkipped = true;
+    Object.defineProperty(rowEl, "offsetHeight", {
+      configurable: true,
+      get: () => {
+        if (rowEl.style.contentVisibility === "visible") {
+          browserSkipped = false;
+        }
+        return 420;
+      },
+    });
+    (rowEl as HTMLElement & { checkVisibility: (opts?: unknown) => boolean }).checkVisibility = () => {
+      if (rowEl.style.contentVisibility === "visible") {
+        browserSkipped = false;
+        return true;
+      }
+      return !browserSkipped;
+    };
+    root.append(rowEl);
+
+    const reports: BlankProbeReport[] = [];
+    const syncPaintRange = vi.fn();
+    const cb = {
+      onTimelineBlank: ({ report }: { sessionId?: string; report: BlankProbeReport }) => {
+        reports.push(report);
+      },
+    } as unknown as CardCallbacks;
+
+    const { unmount } = renderHook(() => {
+      const listRootRef = useRef<HTMLDivElement | null>(root);
+      const blankDetectorRef = useRef(createBlankDetector());
+      const blankProbeStateRef = useRef({
+        paintStart: 0,
+        paintEnd: 4,
+        sending: false,
+        messagesLength: 4,
+      });
+      const followBottomRefBox = useRef(undefined);
+      const syncPaintRangeRef = useRef<((opts?: { force?: boolean }) => void) | null>(syncPaintRange);
+      useTimelineBlankProbeEffect({
+        scrollParent: scroller,
+        sessionId: "sess-heal-2",
+        cb,
+        listRootRef,
+        blankDetectorRef,
+        blankProbeStateRef,
+        followBottomRefBox,
+        syncPaintRangeRef,
+      });
+    });
+
+    act(() => {
+      vi.advanceTimersByTime(BLANK_SAMPLE_INTERVAL_MS * 2);
+    });
+    expect(syncPaintRange).toHaveBeenCalledTimes(1);
+    expect(rowEl.style.contentVisibility).toBe("visible");
+    expect(rafQueue.length).toBeGreaterThan(0);
+
+    // Next rAF restores inline content-visibility property cleanly
+    act(() => {
+      for (const fn of rafQueue.splice(0)) fn(16);
+    });
+    expect(rowEl.style.contentVisibility).toBe("");
+
+    // Sample 3 observes un-skipped row -> emits recovered report
+    act(() => {
+      vi.advanceTimersByTime(BLANK_SAMPLE_INTERVAL_MS);
+    });
+    expect(reports).toHaveLength(1);
+    expect(reports[0]).toMatchObject({
+      code: "TIMELINE_BLANK_VIEWPORT",
+      classification: "rows_skipped_in_viewport",
+      outcome: "recovered",
+    });
+
+    unmount();
+    vi.unstubAllGlobals();
   });
 });

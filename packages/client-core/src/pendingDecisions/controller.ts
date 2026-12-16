@@ -226,7 +226,7 @@ export function createPendingDecisionsController(
   let pollIntervalOverrideMs: number | null = null;
 
   let authEpoch = deps.getAuthEpoch();
-  let items: PendingDecisionItem[] = [];
+  let authoritativeItems: PendingDecisionItem[] = [];
   let warnings: PendingDecisionWarning[] = [];
   let generatedAt: string | null = null;
   let hasLoaded = false;
@@ -243,17 +243,26 @@ export function createPendingDecisionsController(
   let pendingAgainSilent = true;
   let pendingAgainImmediate = false;
   let mutationVersion = 0;
-  let authoritativeFetchSeq = 0;
 
   let pollTimer: unknown = undefined;
   let throttleTimer: unknown = undefined;
 
   const resolvingMap = new Map<string, PendingDecisionResolvingEntry>();
   const inFlightResolves = new Map<string, InFlightResolveRecord>();
+  const settledHiddenIds = new Set<string>();
 
   const computeEffectivePollMs = (): number => {
     if (pollIntervalOverrideMs !== null) return Math.max(0, pollIntervalOverrideMs);
     return wsConnected ? wsFallbackPollMs : fallbackPollMs;
+  };
+
+  const deriveVisibleItems = (): PendingDecisionItem[] => {
+    if (inFlightResolves.size === 0 && settledHiddenIds.size === 0) {
+      return [...authoritativeItems];
+    }
+    return authoritativeItems.filter(
+      (item) => !inFlightResolves.has(item.id) && !settledHiddenIds.has(item.id),
+    );
   };
 
   const buildSnapshot = (): PendingDecisionsSnapshot => {
@@ -265,12 +274,13 @@ export function createPendingDecisionsController(
         latestResolve = entry;
       }
     }
+    const visibleItems = deriveVisibleItems();
     const fetching = inFlightFetch !== null;
     const refreshing = inFlightFetch !== null && !inFlightFetch.silent;
     return {
       authEpoch,
-      items: [...items],
-      counts: computePendingDecisionCounts(items),
+      items: visibleItems,
+      counts: computePendingDecisionCounts(visibleItems),
       warnings: [...warnings],
       generatedAt,
       loading: fetching && !hasLoaded,
@@ -342,7 +352,7 @@ export function createPendingDecisionsController(
   const resetForEpochChange = (nextEpoch: number): void => {
     clearAllTimers();
     authEpoch = nextEpoch;
-    items = [];
+    authoritativeItems = [];
     warnings = [];
     generatedAt = null;
     hasLoaded = false;
@@ -354,9 +364,9 @@ export function createPendingDecisionsController(
     pendingAgainSilent = true;
     pendingAgainImmediate = false;
     mutationVersion += 1;
-    authoritativeFetchSeq += 1;
     resolvingMap.clear();
     inFlightResolves.clear();
+    settledHiddenIds.clear();
     emit();
   };
 
@@ -368,7 +378,14 @@ export function createPendingDecisionsController(
       resetForEpochChange(nextEpoch);
       return true;
     }
-    if (!authed && (items.length > 0 || hasLoaded || inFlightFetch !== null || resolvingMap.size > 0)) {
+    if (
+      !authed &&
+      (authoritativeItems.length > 0 ||
+        settledHiddenIds.size > 0 ||
+        hasLoaded ||
+        inFlightFetch !== null ||
+        resolvingMap.size > 0)
+    ) {
       resetForEpochChange(nextEpoch);
       return true;
     }
@@ -412,26 +429,25 @@ export function createPendingDecisionsController(
           return settledResult;
         }
         if (mutationVersion !== versionAtStart) {
-          // A resolve mutation happened while this fetch was in flight; never resurrect
-          // mutated items from a stale snapshot — queue one follow-up fetch instead.
+          // A resolve mutation started or settled while this fetch was in flight; never resurrect
+          // mutated items from a stale snapshot — queue one immediate follow-up fetch instead.
           pendingAgain = true;
+          pendingAgainImmediate = true;
           settledResult = { status: "ok" };
           return settledResult;
         }
         const sanitized = sanitizePendingDecisionItems(
           Array.isArray(rawPayload?.items) ? rawPayload.items : [],
         );
-        // Never resurrect items currently undergoing an optimistic resolve.
-        items =
-          inFlightResolves.size > 0
-            ? sanitized.filter((item) => !inFlightResolves.has(item.id))
-            : sanitized;
+        // Preserve the complete authoritative server list; `deriveVisibleItems()` applies the
+        // optimistic hiding layer for any in-flight resolves so failed resolves restore cleanly.
+        authoritativeItems = sanitized;
+        settledHiddenIds.clear();
         warnings = sanitizePendingDecisionWarnings(rawPayload?.warnings);
         generatedAt = typeof rawPayload?.generatedAt === "string" ? rawPayload.generatedAt : null;
         hasLoaded = true;
         lastFetchAt = now();
         lastError = null;
-        authoritativeFetchSeq += 1;
         settledResult = { status: "ok" };
         return settledResult;
       } catch (err: unknown) {
@@ -443,13 +459,13 @@ export function createPendingDecisionsController(
         }
         // 404 / 503 degrade silently to empty list (feature disabled or service unmounted).
         if (classified.status === 404 || classified.status === 503) {
-          items = [];
+          authoritativeItems = [];
+          settledHiddenIds.clear();
           warnings = [];
           generatedAt = null;
           hasLoaded = true;
           lastFetchAt = now();
           lastError = null;
-          authoritativeFetchSeq += 1;
           settledResult = { status: "ok" };
           return settledResult;
         }
@@ -553,14 +569,8 @@ export function createPendingDecisionsController(
     }
 
     const requestEpoch = authEpoch;
-    const existingIndex = items.findIndex((item) => item.id === trimmedId);
-    const removedItem = existingIndex >= 0 ? items[existingIndex] : undefined;
-    const fetchSeqAtStart = authoritativeFetchSeq;
 
     mutationVersion += 1;
-    if (removedItem) {
-      items = items.filter((item) => item.id !== trimmedId);
-    }
     resolvingMap.set(trimmedId, { id: trimmedId, action: decision, startedAt: now() });
 
     const payload: ResolvePendingDecisionRequest = {
@@ -589,6 +599,8 @@ export function createPendingDecisionsController(
           syncAuthEpoch();
           return { ok: false, staleAuth: true };
         }
+        mutationVersion += 1;
+        settledHiddenIds.add(trimmedId);
         emit();
         deps.onResolved?.({ id: trimmedId, decision, conflict: false, response });
         return { ok: true, response };
@@ -605,25 +617,17 @@ export function createPendingDecisionsController(
           return { ok: false, staleAuth: true };
         }
 
+        mutationVersion += 1;
         if (classified.status === 409) {
+          settledHiddenIds.add(trimmedId);
           emit();
           void refresh({ silent: true, force: true });
           deps.onResolved?.({ id: trimmedId, decision, conflict: true });
           return { ok: false, conflict: true, error: err };
         }
 
-        // Item-level optimistic rollback: restore only this item if no newer authoritative
-        // server list has superseded it and it is not already present.
-        if (
-          removedItem &&
-          authoritativeFetchSeq === fetchSeqAtStart &&
-          !items.some((item) => item.id === trimmedId)
-        ) {
-          const insertAt = Math.min(existingIndex, items.length);
-          const next = [...items];
-          next.splice(insertAt, 0, removedItem);
-          items = next;
-        }
+        // Item-level optimistic rollback: simply lifting `inFlightResolves` unhides only this
+        // item from the latest authoritative server list without losing it to concurrent GETs.
         emit();
         if (opts.refreshOnError !== false) {
           void refresh({ silent: true, force: true });
@@ -690,6 +694,7 @@ export function createPendingDecisionsController(
     listeners.clear();
     resolvingMap.clear();
     inFlightResolves.clear();
+    settledHiddenIds.clear();
     inFlightFetch = null;
   };
 

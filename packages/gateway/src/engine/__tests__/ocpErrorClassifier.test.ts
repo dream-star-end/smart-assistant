@@ -23,7 +23,17 @@ import {
   classifyAntigravityError,
   classifyAntigravityTurnError,
   normalizeAntigravityErrorDetail,
+  type AntigravityErrorEvent,
+  type AntigravityFinalEvent,
+  type AntigravityTerminalSummary,
+  type TurnContext,
 } from '../antigravity/types.js'
+import {
+  finishAntigravityTurn,
+  type AntigravityStreamHost,
+} from '../antigravity/streamProtocol.js'
+import type { EngineEvent, TurnSummary } from '../engineEvents.js'
+import { PassiveStageTiming } from '../../passiveStageTiming.js'
 
 const PROTOCOL_CLASSES = new Set<string>(
   EngineTerminalErrorClassSchema.anyOf.map((branch) => branch.const),
@@ -309,5 +319,274 @@ describe('Antigravity types.ts OCP-03 helpers and backward compatibility', () =>
       normalizeAntigravityErrorDetail('oauth2: token expired'),
       'ANTIGRAVITY_CREDENTIAL_EXPIRED: oauth2: token expired',
     )
+  })
+
+  test('P2 #15: user cancellation and missing resultConversationId never misclassify as RESYNC', () => {
+    const requestedId = '11111111-1111-4111-8111-111111111111'
+    // Resumed turn cancelled by user before any result arrived (resultConversationId === null)
+    const cancelledResumed = classifyAntigravityTurnError({
+      errorDetail: null,
+      stderr: '',
+      exitCode: null,
+      interrupted: true,
+      interruptReason: 'user',
+      initConversationId: requestedId,
+      resultConversationId: null,
+      requestedConversationId: requestedId,
+    })
+    assert.ok(cancelledResumed)
+    assert.equal(cancelledResumed.errorClass, 'PERMANENT')
+    assert.equal(cancelledResumed.reasonCode, 'PERMANENT_CANCELLED')
+
+    // User cancel takes priority even when resultConversationId happened to differ
+    const cancelledOverMismatch = classifyAntigravityTurnError({
+      errorDetail: 'Antigravity turn cancelled',
+      stderr: '',
+      exitCode: null,
+      interrupted: true,
+      interruptReason: 'user',
+      initConversationId: requestedId,
+      resultConversationId: '22222222-2222-4222-8222-222222222222',
+      requestedConversationId: requestedId,
+    })
+    assert.ok(cancelledOverMismatch)
+    assert.equal(cancelledOverMismatch.errorClass, 'PERMANENT')
+    assert.equal(cancelledOverMismatch.reasonCode, 'PERMANENT_CANCELLED')
+
+    // Resumed turn failing with network timeout before result arrives classifies by real error, not RESYNC
+    const timeoutResumed = classifyAntigravityTurnError({
+      errorDetail: 'ETIMEDOUT: upstream socket timed out',
+      stderr: '',
+      exitCode: 1,
+      interrupted: false,
+      interruptReason: null,
+      initConversationId: requestedId,
+      resultConversationId: null,
+      requestedConversationId: requestedId,
+    })
+    assert.ok(timeoutResumed)
+    assert.equal(timeoutResumed.errorClass, 'RETRYABLE')
+    assert.equal(timeoutResumed.reasonCode, 'RETRYABLE_TIMEOUT')
+
+    // Actual non-empty mismatched resultConversationId still classifies as RESYNC
+    const realRequestedMismatch = classifyAntigravityTurnError({
+      errorDetail: null,
+      stderr: '',
+      exitCode: 0,
+      interrupted: false,
+      interruptReason: null,
+      initConversationId: requestedId,
+      resultConversationId: '22222222-2222-4222-8222-222222222222',
+      requestedConversationId: requestedId,
+    })
+    assert.ok(realRequestedMismatch)
+    assert.equal(realRequestedMismatch.errorClass, 'RESYNC')
+    assert.equal(realRequestedMismatch.reasonCode, 'RESYNC_CONVERSATION_MISMATCH')
+  })
+})
+
+function makeFinishTurnFixture(overrides: Partial<TurnContext> = {}) {
+  const events: EngineEvent[] = []
+  let resolvedSummary: AntigravityTerminalSummary | null = null
+  const ctx: TurnContext = {
+    timing: new PassiveStageTiming(),
+    params: {
+      input: [{ type: 'text', text: 'hello' }],
+      traceId: 'tr_ocp_finish_test',
+      sessionTotals: { totalCostUSD: 0, turns: 0 },
+      toolUseIdToName: new Map(),
+      onEvent: (ev: EngineEvent) => {
+        events.push(ev)
+      },
+    } as TurnContext['params'],
+    startedAt: Date.now() - 250,
+    proc: null,
+    projection: null,
+    assistantText: '',
+    answerText: '',
+    assistantSegments: [],
+    lastWasText: false,
+    thinkingText: '',
+    thinkingSegments: [],
+    lastWasThinking: false,
+    streamThinkingByStep: new Map(),
+    thinkingWatcher: null,
+    maxObservedStepIndex: null,
+    persistentTurn: false,
+    persistentRelease: null,
+    persistentRetire: null,
+    tools: new Map(),
+    toolStartedAt: new Map(),
+    boundedFileToolStartedAt: new Map(),
+    pendingToolIds: new Set(),
+    usage: { inputTokens: 10, outputTokens: 20, cacheReadTokens: 0, thinkingTokens: 0 },
+    stderr: '',
+    conversationId: null,
+    initConversationId: null,
+    resultConversationId: null,
+    requestedConversationId: null,
+    settling: false,
+    settlingDone: null,
+    nativeBinding: null,
+    nativeRecovery: null,
+    sawResult: false,
+    pendingResult: null,
+    resultTimer: null,
+    keepalive: null,
+    routeToken: null,
+    routeRenewAt: 0,
+    credRenewAt: 0,
+    routeRenewBusy: false,
+    routeRenewRevokedCount: 0,
+    routeRenewFailureCount: 0,
+    deadlockTerminating: false,
+    interruptSignaled: false,
+    interruptSnapDone: null,
+    deadlockReapDone: null,
+    processTreeSnapshot: null,
+    turnReapTag: 'test-tag',
+    releaseRelayTrace: null,
+    sawOutput: false,
+    terminal: false,
+    deliveredSuccess: false,
+    procClosed: true,
+    abandoned: false,
+    interrupted: false,
+    interruptReason: null,
+    errorDetail: null,
+    firstOwnStepIndex: null,
+    usageSteps: new Set(),
+    inputBytes: 5,
+    stdoutEvents: 1,
+    stepEvents: 1,
+    resultResponseBytes: 0,
+    preludeErrorDetail: null,
+    trailingErrorStep: false,
+    trailingErrorDetail: null,
+    ownErrorStep: false,
+    resumedLaunch: false,
+    elidedPlatformContext: false,
+    promptInputsKey: null,
+    promptSlotHashes: null,
+    exitCode: 0,
+    awaitingExitSince: null,
+    swarmWatcher: null,
+    unregisterSwarmWake: null,
+    swarmBlockId: null,
+    swarmEventOrdinal: undefined,
+    swarmCommitted: false,
+    lastEmittedSwarmSnapshot: null,
+    workerUsageDelta: { inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, thinkingTokens: 0 },
+    releaseSwarmSlot: null,
+    workspaceCwd: null,
+    toolBackfiller: null,
+    resolveSummary: (summary: TurnSummary | null) => {
+      resolvedSummary = summary as AntigravityTerminalSummary | null
+    },
+    resolveDrain: null,
+    ...overrides,
+  }
+  const host: AntigravityStreamHost = {
+    sessionKey: 'agent:main:webchat:dm:ocp03-test',
+    deliveryDeps: {},
+    getTimingHooks: () => null,
+    ensureSwarmWatcher: () => {},
+    stopKeepalive: () => {},
+    commitTerminalSwarmBoard: () => {},
+    reapTurnProcessGroupBounded: async () => true,
+    commitNativeId: () => {},
+    emitAdapterEvent: () => {},
+  }
+  return {
+    ctx,
+    host,
+    events,
+    getSummary: () => resolvedSummary,
+  }
+}
+
+describe('P1 #12 finishAntigravityTurn — OCP-03 structured terminal classification wiring', () => {
+  test('attaches RETRYABLE class and reasonCode on network timeout while preserving legacy errorKind/errorDetail', () => {
+    const { ctx, host, events, getSummary } = makeFinishTurnFixture({
+      errorDetail: 'ETIMEDOUT: upstream socket timed out',
+      exitCode: 1,
+    })
+    finishAntigravityTurn(ctx, 1, host)
+
+    const errEv = events.find((e) => e.kind === 'error') as AntigravityErrorEvent | undefined
+    assert.ok(errEv)
+    assert.equal(errEv.error, 'ETIMEDOUT: upstream socket timed out')
+    assert.equal(errEv.ocpErrorClass, 'RETRYABLE')
+    assert.equal(errEv.ocpReasonCode, 'RETRYABLE_TIMEOUT')
+    assert.equal(errEv.ocpRecommendedAction, 'retry_with_backoff')
+
+    const finalEv = events.find((e) => e.kind === 'final') as AntigravityFinalEvent | undefined
+    assert.ok(finalEv)
+    assert.equal(finalEv.meta.stopReason, 'error')
+    assert.equal(finalEv.meta.ocpErrorClass, 'RETRYABLE')
+    assert.equal(finalEv.meta.ocpReasonCode, 'RETRYABLE_TIMEOUT')
+
+    const summary = getSummary()
+    assert.ok(summary)
+    assert.equal(summary.isError, true)
+    assert.equal(summary.errorKind, 'other')
+    assert.equal(summary.errorDetail, 'ETIMEDOUT: upstream socket timed out')
+    assert.equal(summary.ocpErrorClass, 'RETRYABLE')
+    assert.equal(summary.ocpReasonCode, 'RETRYABLE_TIMEOUT')
+    assert.equal(summary.ocpRecommendedAction, 'retry_with_backoff')
+  })
+
+  test('attaches PERMANENT_CANCELLED (never RESYNC) when resumed turn is cancelled by user before result', () => {
+    const requestedId = '11111111-1111-4111-8111-111111111111'
+    const { ctx, host, events, getSummary } = makeFinishTurnFixture({
+      resumedLaunch: true,
+      requestedConversationId: requestedId,
+      initConversationId: requestedId,
+      resultConversationId: null,
+      interrupted: true,
+      interruptReason: 'user',
+      errorDetail: null,
+    })
+    finishAntigravityTurn(ctx, 0, host)
+
+    const errEv = events.find((e) => e.kind === 'error') as AntigravityErrorEvent | undefined
+    assert.ok(errEv)
+    assert.equal(errEv.ocpErrorClass, 'PERMANENT')
+    assert.equal(errEv.ocpReasonCode, 'PERMANENT_CANCELLED')
+
+    const summary = getSummary()
+    assert.ok(summary)
+    assert.equal(summary.stopReason, 'interrupted')
+    assert.equal(summary.ocpErrorClass, 'PERMANENT')
+    assert.equal(summary.ocpReasonCode, 'PERMANENT_CANCELLED')
+  })
+
+  test('clean successful turn emits zero OCP error metadata', () => {
+    const convId = '11111111-1111-4111-8111-111111111111'
+    const { ctx, host, events, getSummary } = makeFinishTurnFixture({
+      assistantText: 'done',
+      answerText: 'done',
+      conversationId: convId,
+      initConversationId: convId,
+      resultConversationId: convId,
+      requestedConversationId: convId,
+      errorDetail: null,
+      interrupted: false,
+      exitCode: 0,
+    })
+    finishAntigravityTurn(ctx, 1, host)
+
+    assert.equal(events.some((e) => e.kind === 'error'), false)
+    const finalEv = events.find((e) => e.kind === 'final') as AntigravityFinalEvent | undefined
+    assert.ok(finalEv)
+    assert.equal(finalEv.meta.stopReason, 'end_turn')
+    assert.equal(finalEv.meta.ocpErrorClass, undefined)
+    assert.equal(finalEv.meta.ocpReasonCode, undefined)
+
+    const summary = getSummary()
+    assert.ok(summary)
+    assert.equal(summary.isError, false)
+    assert.equal(summary.ocpErrorClass, undefined)
+    assert.equal(summary.ocpReasonCode, undefined)
   })
 })

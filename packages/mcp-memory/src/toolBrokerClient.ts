@@ -18,7 +18,8 @@
  * - Zero `syncIo` (`node:fs/promises` only), zero `emptyCatch`, zero `typeEscape`.
  */
 import { createHash } from 'node:crypto'
-import { lstat, readFile } from 'node:fs/promises'
+import { constants as fsConstants } from 'node:fs'
+import { open } from 'node:fs/promises'
 import { isLoopbackBrokerUrl, scrubToolBrokerEnv } from '@openclaude/protocol/exec-env'
 import type { EngineTerminalErrorClass } from '@openclaude/protocol/ocp'
 import { describeDelegateTransportError, postJsonToGateway } from './gatewayClient.js'
@@ -175,15 +176,12 @@ async function readMcpTokenSource(
   inlineToken: string,
 ): Promise<{ readonly ok: true; readonly token: string } | { readonly ok: false; readonly code: string; readonly reason: string }> {
   if (!tokenFile) return { ok: true, token: inlineToken }
-  try {
-    return { ok: true, token: (await readFile(tokenFile, 'utf8')).trim() }
-  } catch (err) {
-    return {
-      ok: false,
-      code: 'TOOL_BROKER_TOKEN_FILE_UNREADABLE',
-      reason: `Failed to read ToolBroker MCP token file: ${err instanceof Error ? err.message : String(err)}`,
-    }
+  const res = await readSecureTokenFile(tokenFile, [])
+  if (!res.ok) {
+    const code = res.reasonCode === 'REAUTH_BROKER_TOKEN_UNREADABLE' ? 'TOOL_BROKER_TOKEN_FILE_UNREADABLE' : res.reasonCode
+    return { ok: false, code, reason: res.detail }
   }
+  return { ok: true, token: res.token }
 }
 
 function readTrimmedEnv(env: Readonly<Record<string, string | undefined>>, key: string): string {
@@ -396,38 +394,34 @@ function parseBrokerErrorBody(
   }
 }
 
-async function readStrictRenewTokenFile(
+async function readSecureTokenFile(
   tokenFile: string,
   tokensToScrub: readonly string[],
 ): Promise<
   | { readonly ok: true; readonly token: string }
   | { readonly ok: false; readonly reasonCode: string; readonly detail: string }
 > {
+  const flags = fsConstants.O_RDONLY | (fsConstants.O_NOFOLLOW ?? 0) | (fsConstants.O_NONBLOCK ?? 0)
+  let fh: Awaited<ReturnType<typeof open>> | undefined
   try {
-    const st = await lstat(tokenFile)
-    if (st.isSymbolicLink() || !st.isFile()) {
-      return {
-        ok: false,
-        reasonCode: 'REAUTH_BROKER_TOKEN_FILE_UNSAFE',
-        detail: 'ToolBroker MCP token file must be a regular non-symlink file',
-      }
+    fh = await open(tokenFile, flags)
+    const st = await fh.stat()
+    if (!st.isFile()) {
+      return { ok: false, reasonCode: 'REAUTH_BROKER_TOKEN_FILE_UNSAFE', detail: 'ToolBroker MCP token file must be a regular non-symlink file' }
     }
     if (process.platform !== 'win32' && (st.mode & 0o077) !== 0) {
-      return {
-        ok: false,
-        reasonCode: 'REAUTH_BROKER_TOKEN_FILE_INSECURE',
-        detail: 'ToolBroker MCP token file permissions are too open (owner-only 0600/0400 required)',
-      }
+      return { ok: false, reasonCode: 'REAUTH_BROKER_TOKEN_FILE_INSECURE', detail: 'ToolBroker MCP token file permissions are too open (owner-only 0600/0400 required)' }
     }
-    const token = (await readFile(tokenFile, 'utf8')).trim()
-    return { ok: true, token }
+    return { ok: true, token: (await fh.readFile('utf8')).trim() }
   } catch (err) {
-    const msg = redactBrokerSecrets(err instanceof Error ? err.message : String(err), tokensToScrub)
-    return {
-      ok: false,
-      reasonCode: 'REAUTH_BROKER_TOKEN_UNREADABLE',
-      detail: `Failed to reload ToolBroker MCP token file: ${msg}`,
+    const errno = (err as NodeJS.ErrnoException | null)?.code
+    if (errno === 'ELOOP' || errno === 'ENOTSUP') {
+      return { ok: false, reasonCode: 'REAUTH_BROKER_TOKEN_FILE_UNSAFE', detail: 'ToolBroker MCP token file must be a regular non-symlink file' }
     }
+    const msg = redactBrokerSecrets(err instanceof Error ? err.message : String(err), tokensToScrub)
+    return { ok: false, reasonCode: 'REAUTH_BROKER_TOKEN_UNREADABLE', detail: `Failed to read ToolBroker MCP token file: ${msg}` }
+  } finally {
+    if (fh) await fh.close().catch((closeErr: unknown) => { void closeErr })
   }
 }
 
@@ -459,7 +453,7 @@ async function executeTokenRenewal(
   }
 
   if ((!candidateToken || candidateToken === cfg.mcpToken) && cfg.tokenFile) {
-    const fileRead = await readStrictRenewTokenFile(cfg.tokenFile, scrubList)
+    const fileRead = await readSecureTokenFile(cfg.tokenFile, scrubList)
     if (!fileRead.ok) {
       return {
         status: 'failed',
@@ -644,14 +638,11 @@ export async function executeViaMcpToolBroker(input: {
   const resolution = await resolveMcpToolBrokerConfigState(input.env)
   if (resolution.state === 'unconfigured') return null
   if (resolution.state === 'misconfigured') {
+    const isReauth = resolution.code.startsWith('REAUTH_')
     return {
-      content: [
-        {
-          type: 'text',
-          text: `${input.toolName}: [${resolution.code}] ${resolution.reason}`,
-        },
-      ],
+      content: [{ type: 'text', text: `${input.toolName}: [${resolution.code}] ${resolution.reason}` }],
       isError: true,
+      ...(isReauth ? { ocpErrorClass: 'REAUTH' as const, ocpReasonCode: resolution.code } : {}),
     }
   }
   const cfg = resolution.config
@@ -751,7 +742,13 @@ export async function readSpilledBlobViaMcpToolBroker(input: {
   const resolution = await resolveMcpToolBrokerConfigState(input.env)
   if (resolution.state === 'unconfigured') return { ok: false, error: 'ToolBroker not configured' }
   if (resolution.state === 'misconfigured') {
-    return { ok: false, errorCode: resolution.code, error: resolution.reason }
+    const isReauth = resolution.code.startsWith('REAUTH_')
+    return {
+      ok: false,
+      errorCode: resolution.code,
+      ...(isReauth ? { errorClass: 'REAUTH' as const, reasonCode: resolution.code } : {}),
+      error: resolution.reason,
+    }
   }
   const cfg = resolution.config
   const url = `${cfg.brokerUrl}${TOOL_BROKER_LOCAL_PREFIX}/spill-read`

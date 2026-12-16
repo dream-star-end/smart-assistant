@@ -1,9 +1,14 @@
 import { query, type QueryRunner } from "../../db/queries.js";
 import {
+  SQL_DISPATCH_BY_BILLING_REQUEST,
   SQL_DISPATCH_BY_ID,
   SQL_DISPATCH_BY_TRACE,
+  SQL_DISPATCH_BY_USER_AND_TRACE,
   SQL_FRICTION_BY_TRACE,
+  SQL_FRICTION_BY_USER_WINDOW_AND_TRACE,
+  SQL_FRICTION_BY_WINDOW_AND_TRACE,
   SQL_MATERIALIZATION_BY_DISPATCH,
+  SQL_MATERIALIZATION_BY_SESSION_AND_DISPATCH,
   SQL_RUNTIME_OBS_BY_DISPATCH,
   SQL_RUNTIME_OBS_BY_TRACE,
   SQL_TOOL_AUDIT_BY_DISPATCH,
@@ -12,10 +17,12 @@ import {
   SQL_UPSTREAM_BY_DISPATCH,
   SQL_UPSTREAM_BY_REQUEST,
   elapsedMs,
+  isQueryTimeoutError,
   isSchemaMissingError,
   toEpochMs,
   toIsoFromMs,
   toNonNegInt,
+  type LoadTraceWaterfallOptions,
   type TraceBaseRow,
   type TraceDispatchRow,
   type TraceExtendedRow,
@@ -40,6 +47,7 @@ import {
 } from "./traceWaterfallStages.js";
 
 export type {
+  LoadTraceWaterfallOptions,
   TraceBaseRow,
   TraceDispatchRow,
   TraceExtendedRow,
@@ -83,7 +91,7 @@ export function buildTraceWaterfall(input: TraceWaterfallInput): TraceWaterfallP
     buildRoutingStage(dispatch, upstreamRows, anchorMs),
     buildFirstVisibleStage(base, extended, dispatch, anchorMs, gaps),
     buildEngineStage(extended, dispatch, upstreamRows, runtimeObs, anchorMs, gaps),
-    buildToolsStage(extended, runtimeObs, toolAuditRows, anchorMs),
+    buildToolsStage(extended, runtimeObs, toolAuditRows, anchorMs, gaps),
     buildPersistStage(dispatch, materializationRows, anchorMs, gaps),
   ];
 
@@ -170,64 +178,155 @@ export function buildTraceWaterfall(input: TraceWaterfallInput): TraceWaterfallP
   };
 }
 
+const NUMERIC_USER_ID_RE = /^\d+$/;
+
+async function runBounded<T>(
+  task: Promise<T>,
+  timeoutMs: number,
+): Promise<{ timedOut: true } | { timedOut: false; value: T }> {
+  return await new Promise((resolve, reject) => {
+    let settled = false;
+    const timer = setTimeout(() => {
+      if (settled) return;
+      settled = true;
+      resolve({ timedOut: true });
+    }, timeoutMs);
+    timer.unref?.();
+    task.then(
+      (value) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        resolve({ timedOut: false, value });
+      },
+      (err: unknown) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        reject(err);
+      },
+    );
+  });
+}
+
+function resolveOptionalQueryWaitMs(options?: LoadTraceWaterfallOptions): number {
+  const raw = options?.optionalQueryTimeoutMs;
+  if (typeof raw === "number" && Number.isFinite(raw) && raw > 0) {
+    return Math.round(raw);
+  }
+  return 1500;
+}
+
 async function safeOptionalQuery<Row extends Record<string, unknown>>(
   sourceLabel: string,
   sql: string,
   params: readonly unknown[],
   gaps: string[],
+  timeoutMs: number,
   runner?: QueryRunner,
 ): Promise<Row[]> {
   try {
-    const res = runner
-      ? await runner.query<Row>(sql, params)
-      : await query<Row>(sql, params);
-    return res.rows;
+    const task = runner
+      ? runner.query<Row>(sql, params)
+      : query<Row>(sql, params);
+    const outcome = await runBounded(task, timeoutMs);
+    if (outcome.timedOut) {
+      gaps.push(`timeout:${sourceLabel}`);
+      return [];
+    }
+    return outcome.value.rows;
   } catch (err) {
     if (isSchemaMissingError(err)) {
       gaps.push(`schema_unavailable:${sourceLabel}`);
+      return [];
+    }
+    if (isQueryTimeoutError(err)) {
+      gaps.push(`timeout:${sourceLabel}`);
       return [];
     }
     throw err;
   }
 }
 
-/**
- * Loads optional phased timing data for an already-located `turn_traces` row.
- * All SQL statements are static and parameterized; missing optional tables/columns
- * degrade honestly into `gaps` and `status: "missing"`.
- */
-export async function loadTraceWaterfall(
+async function loadDispatchRow(
   base: TraceBaseRow,
+  extended: TraceExtendedRow | null,
+  gaps: string[],
+  timeoutMs: number,
   runner?: QueryRunner,
-): Promise<TraceWaterfallPayload> {
-  const initialGaps: string[] = [];
-  const extendedRows = await safeOptionalQuery<TraceExtendedRow & Record<string, unknown>>(
-    "turn_traces_extended",
-    SQL_TRACE_EXTENDED,
-    [base.trace_id],
-    initialGaps,
-    runner,
-  );
-  const extended = extendedRows[0] ?? null;
-
-  const dispatchRows = extended?.dispatch_id
+): Promise<TraceDispatchRow | null> {
+  if (extended?.dispatch_id) {
+    const byId = await safeOptionalQuery<TraceDispatchRow & Record<string, unknown>>(
+      "turn_dispatches",
+      SQL_DISPATCH_BY_ID,
+      [extended.dispatch_id],
+      gaps,
+      timeoutMs,
+      runner,
+    );
+    if (byId[0]) return byId[0];
+  }
+  if (extended?.request_id) {
+    const byReq = await safeOptionalQuery<TraceDispatchRow & Record<string, unknown>>(
+      "turn_dispatches",
+      SQL_DISPATCH_BY_BILLING_REQUEST,
+      [extended.request_id],
+      gaps,
+      timeoutMs,
+      runner,
+    );
+    if (byReq[0]) return byReq[0];
+  }
+  const hasNumericUser = NUMERIC_USER_ID_RE.test(base.user_id.trim());
+  const byTrace = hasNumericUser
     ? await safeOptionalQuery<TraceDispatchRow & Record<string, unknown>>(
         "turn_dispatches",
-        SQL_DISPATCH_BY_ID,
-        [extended.dispatch_id],
-        initialGaps,
+        SQL_DISPATCH_BY_USER_AND_TRACE,
+        [base.trace_id, base.user_id.trim()],
+        gaps,
+        timeoutMs,
         runner,
       )
     : await safeOptionalQuery<TraceDispatchRow & Record<string, unknown>>(
         "turn_dispatches",
         SQL_DISPATCH_BY_TRACE,
         [base.trace_id],
-        initialGaps,
+        gaps,
+        timeoutMs,
         runner,
       );
-  const dispatch = dispatchRows[0] ?? null;
+  return byTrace[0] ?? null;
+}
+
+/**
+ * Loads optional phased timing data for an already-located `turn_traces` row.
+ * All SQL statements are static and parameterized; missing optional tables/columns
+ * and slow optional queries degrade honestly into `gaps` and `status: "missing"`
+ * without ever blocking legacy `GET /api/admin/trace/:traceId` responses.
+ */
+export async function loadTraceWaterfall(
+  base: TraceBaseRow,
+  runner?: QueryRunner,
+  options?: LoadTraceWaterfallOptions,
+): Promise<TraceWaterfallPayload> {
+  const initialGaps: string[] = [];
+  const timeoutMs = resolveOptionalQueryWaitMs(options);
+  const extendedRows = await safeOptionalQuery<TraceExtendedRow & Record<string, unknown>>(
+    "turn_traces_extended",
+    SQL_TRACE_EXTENDED,
+    [base.trace_id],
+    initialGaps,
+    timeoutMs,
+    runner,
+  );
+  const extended = extendedRows[0] ?? null;
+
+  const dispatch = await loadDispatchRow(base, extended, initialGaps, timeoutMs, runner);
   const resolvedDispatchId = dispatch?.dispatch_id ?? extended?.dispatch_id ?? null;
   const resolvedRequestId = dispatch?.billing_request_id ?? extended?.request_id ?? null;
+  const resolvedSessionId = dispatch?.session_id ?? null;
+  const hasNumericUser = NUMERIC_USER_ID_RE.test(base.user_id.trim());
+  const traceCreatedIso = toIsoFromMs(toEpochMs(base.created_at));
 
   const [upstreamRows, runtimeObsRows, materializationRows, toolAuditRows, frictionRows] =
     await Promise.all([
@@ -237,6 +336,7 @@ export async function loadTraceWaterfall(
             SQL_UPSTREAM_BY_DISPATCH,
             [resolvedDispatchId],
             initialGaps,
+            timeoutMs,
             runner,
           )
         : resolvedRequestId
@@ -245,6 +345,7 @@ export async function loadTraceWaterfall(
               SQL_UPSTREAM_BY_REQUEST,
               [resolvedRequestId],
               initialGaps,
+              timeoutMs,
               runner,
             )
           : Promise.resolve<TraceUpstreamRow[]>([]),
@@ -253,6 +354,7 @@ export async function loadTraceWaterfall(
         SQL_RUNTIME_OBS_BY_TRACE,
         [base.trace_id],
         initialGaps,
+        timeoutMs,
         runner,
       ).then((rows) =>
         rows.length > 0 || !resolvedDispatchId
@@ -262,23 +364,35 @@ export async function loadTraceWaterfall(
               SQL_RUNTIME_OBS_BY_DISPATCH,
               [resolvedDispatchId],
               initialGaps,
+              timeoutMs,
               runner,
             ),
       ),
       resolvedDispatchId
-        ? safeOptionalQuery<TraceMaterializationRow & Record<string, unknown>>(
-            "turn_tape_materialization_jobs",
-            SQL_MATERIALIZATION_BY_DISPATCH,
-            [resolvedDispatchId],
-            initialGaps,
-            runner,
-          )
+        ? resolvedSessionId
+          ? safeOptionalQuery<TraceMaterializationRow & Record<string, unknown>>(
+              "turn_tape_materialization_jobs",
+              SQL_MATERIALIZATION_BY_SESSION_AND_DISPATCH,
+              [resolvedDispatchId, resolvedSessionId],
+              initialGaps,
+              timeoutMs,
+              runner,
+            )
+          : safeOptionalQuery<TraceMaterializationRow & Record<string, unknown>>(
+              "turn_tape_materialization_jobs",
+              SQL_MATERIALIZATION_BY_DISPATCH,
+              [resolvedDispatchId],
+              initialGaps,
+              timeoutMs,
+              runner,
+            )
         : Promise.resolve<TraceMaterializationRow[]>([]),
       safeOptionalQuery<TraceToolAuditRow & Record<string, unknown>>(
         "agent_audit",
         SQL_TOOL_AUDIT_BY_TRACE,
         [base.trace_id],
         initialGaps,
+        timeoutMs,
         runner,
       ).then((rows) =>
         rows.length > 0 || !resolvedDispatchId
@@ -288,16 +402,36 @@ export async function loadTraceWaterfall(
               SQL_TOOL_AUDIT_BY_DISPATCH,
               [resolvedDispatchId],
               initialGaps,
+              timeoutMs,
               runner,
             ),
       ),
-      safeOptionalQuery<TraceFrictionRow & Record<string, unknown>>(
-        "product_friction_events",
-        SQL_FRICTION_BY_TRACE,
-        [base.trace_id],
-        initialGaps,
-        runner,
-      ),
+      traceCreatedIso && hasNumericUser
+        ? safeOptionalQuery<TraceFrictionRow & Record<string, unknown>>(
+            "product_friction_events",
+            SQL_FRICTION_BY_USER_WINDOW_AND_TRACE,
+            [base.trace_id, base.user_id.trim(), traceCreatedIso],
+            initialGaps,
+            timeoutMs,
+            runner,
+          )
+        : traceCreatedIso
+          ? safeOptionalQuery<TraceFrictionRow & Record<string, unknown>>(
+              "product_friction_events",
+              SQL_FRICTION_BY_WINDOW_AND_TRACE,
+              [base.trace_id, traceCreatedIso],
+              initialGaps,
+              timeoutMs,
+              runner,
+            )
+          : safeOptionalQuery<TraceFrictionRow & Record<string, unknown>>(
+              "product_friction_events",
+              SQL_FRICTION_BY_TRACE,
+              [base.trace_id],
+              initialGaps,
+              timeoutMs,
+              runner,
+            ),
     ]);
 
   return buildTraceWaterfall({

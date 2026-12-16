@@ -185,6 +185,11 @@ export interface TraceWaterfallInput {
   initialGaps?: string[];
 }
 
+export interface LoadTraceWaterfallOptions {
+  /** Bounded timeout (ms) for each optional enrichment query so slow tables never block legacy trace lookup. */
+  optionalQueryTimeoutMs?: number;
+}
+
 export const SQL_TRACE_EXTENDED = `
 SELECT dispatch_id::text AS dispatch_id,
        request_id,
@@ -223,6 +228,50 @@ SELECT dispatch_id::text AS dispatch_id,
        shutdown_ctx
   FROM turn_dispatches
  WHERE dispatch_id = $1::uuid
+ LIMIT 1`;
+
+export const SQL_DISPATCH_BY_BILLING_REQUEST = `
+SELECT dispatch_id::text AS dispatch_id,
+       session_id,
+       billing_request_id,
+       attempt_no,
+       status,
+       outcome,
+       failure_code,
+       conflict_reason,
+       resolution,
+       client_notified,
+       admitted_at,
+       accepted_at,
+       last_attempt_at,
+       terminal_at,
+       visible_at,
+       shutdown_ctx
+  FROM turn_dispatches
+ WHERE billing_request_id = $1
+ LIMIT 1`;
+
+export const SQL_DISPATCH_BY_USER_AND_TRACE = `
+SELECT dispatch_id::text AS dispatch_id,
+       session_id,
+       billing_request_id,
+       attempt_no,
+       status,
+       outcome,
+       failure_code,
+       conflict_reason,
+       resolution,
+       client_notified,
+       admitted_at,
+       accepted_at,
+       last_attempt_at,
+       terminal_at,
+       visible_at,
+       shutdown_ctx
+  FROM turn_dispatches
+ WHERE user_id = $2::bigint
+   AND trace_id = $1
+ ORDER BY admitted_at DESC
  LIMIT 1`;
 
 export const SQL_DISPATCH_BY_TRACE = `
@@ -275,6 +324,14 @@ SELECT duration_ms, tool_calls, runtime_release, runtime_source_commit, runtime_
  ORDER BY observed_at DESC
  LIMIT 1`;
 
+export const SQL_MATERIALIZATION_BY_SESSION_AND_DISPATCH = `
+SELECT status, attempt, last_error, created_at, updated_at
+  FROM turn_tape_materialization_jobs
+ WHERE dispatch_id = $1::uuid
+   AND session_id = $2
+ ORDER BY created_at ASC
+ LIMIT 20`;
+
 export const SQL_MATERIALIZATION_BY_DISPATCH = `
 SELECT status, attempt, last_error, created_at, updated_at
   FROM turn_tape_materialization_jobs
@@ -295,6 +352,25 @@ SELECT tool, duration_ms, success, error_msg, occurred_at
  WHERE dispatch_id = $1::uuid
  ORDER BY occurred_at ASC
  LIMIT 50`;
+
+export const SQL_FRICTION_BY_USER_WINDOW_AND_TRACE = `
+SELECT surface, stage, code, outcome, attempts, latency_ms
+  FROM product_friction_events
+ WHERE trace_id = $1
+   AND user_id = $2::bigint
+   AND created_at >= $3::timestamptz - interval '5 minutes'
+   AND created_at <= $3::timestamptz + interval '24 hours'
+ ORDER BY created_at ASC
+ LIMIT 20`;
+
+export const SQL_FRICTION_BY_WINDOW_AND_TRACE = `
+SELECT surface, stage, code, outcome, attempts, latency_ms
+  FROM product_friction_events
+ WHERE trace_id = $1
+   AND created_at >= $2::timestamptz - interval '5 minutes'
+   AND created_at <= $2::timestamptz + interval '24 hours'
+ ORDER BY created_at ASC
+ LIMIT 20`;
 
 export const SQL_FRICTION_BY_TRACE = `
 SELECT surface, stage, code, outcome, attempts, latency_ms
@@ -357,6 +433,11 @@ export function offsetFromAnchor(anchorMs: number | null, pointMs: number | null
 export function isSchemaMissingError(err: unknown): boolean {
   const code = (err as { code?: unknown } | null)?.code;
   return code === "42P01" || code === "42703";
+}
+
+export function isQueryTimeoutError(err: unknown): boolean {
+  const code = (err as { code?: unknown } | null)?.code;
+  return code === "57014";
 }
 
 export function formatStageFailure(outcome: string | null | undefined): boolean {

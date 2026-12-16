@@ -154,25 +154,27 @@ export function teardownStaleConnectingSocket(
 ): void {
   clearConnectHandshakeWatchdog(ctx, ws)
   forgetIngress(ws)
-  if (ctx.keepAliveTimer) {
-    clearInterval(ctx.keepAliveTimer)
-    ctx.keepAliveTimer = null
-  }
   if (ctx.pendingPing && ctx.pendingPing.ws === ws) {
     clearTimeout(ctx.pendingPing.timeoutId)
     ctx.pendingPing = null
   }
-  if (ctx.backoffResetTimer) {
-    clearTimeout(ctx.backoffResetTimer)
-    ctx.backoffResetTimer = null
-  }
   detachSocketHandlers(ws)
-  if (ctx.ws === ws) ctx.ws = null
-  ctx.relayReady = false
-  ctx.masterOwnsAutomaticRecovery = false
-  ctx.helloSentAt.clear()
-  ctx.resetControlsForReplay()
-  ctx.resetUnadmittedDispatchesForReplay()
+  if (ctx.ws === ws) {
+    if (ctx.keepAliveTimer) {
+      clearInterval(ctx.keepAliveTimer)
+      ctx.keepAliveTimer = null
+    }
+    if (ctx.backoffResetTimer) {
+      clearTimeout(ctx.backoffResetTimer)
+      ctx.backoffResetTimer = null
+    }
+    ctx.ws = null
+    ctx.relayReady = false
+    ctx.masterOwnsAutomaticRecovery = false
+    ctx.helloSentAt.clear()
+    ctx.resetControlsForReplay()
+    ctx.resetUnadmittedDispatchesForReplay()
+  }
   try {
     ws.close(WS_CLOSE_CODE_STALLED, closeReason)
   } catch (err) {
