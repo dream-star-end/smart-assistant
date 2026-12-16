@@ -168,7 +168,10 @@ function signClaim(secretBuf: Buffer, claim: CapabilityTokenClaim): string {
   return `${signingInput}.${sigB64}`
 }
 
-const fail = (code: CapabilityTokenFailureCode, reason: string): CapabilityTokenVerifyResult => ({
+const fail = (
+  code: CapabilityTokenFailureCode,
+  reason: string,
+): { readonly ok: false; readonly code: CapabilityTokenFailureCode; readonly reason: string } => ({
   ok: false,
   code,
   reason,
