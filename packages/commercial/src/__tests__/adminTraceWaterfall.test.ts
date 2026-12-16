@@ -526,11 +526,13 @@ describe("handleAdminTraceLookup — 非破坏响应扩展", () => {
     const deps = { jwtSecret: TEST_JWT_SECRET } as unknown as CommercialHttpDeps;
     const ctx = {} as RequestContext;
 
+    const capturedLookupSql: string[] = [];
     const fakePool = {
       async end() {},
       async query<Row extends QueryResultRow>(sql: string, params: unknown[] = []) {
         const id = String(params[0] ?? "");
         if (sql.includes("LEFT JOIN users u")) {
+          capturedLookupSql.push(sql);
           if (id === "tr_missing_9999") return makeResult<Row>([]);
           return makeResult([
             {
@@ -558,6 +560,10 @@ describe("handleAdminTraceLookup — 非破坏响应扩展", () => {
     } as IncomingMessage;
     await handleAdminTraceLookup(okReq, okRes.res, ctx, deps);
     assert.equal(okRes.getStatus(), 200);
+    // users 表无 username 列，防止回退成 u.username 触发线上 500
+    assert.equal(capturedLookupSql.length, 1);
+    assert.doesNotMatch(capturedLookupSql[0], /\bu\.username\b/);
+    assert.match(capturedLookupSql[0], /COALESCE\(NULLIF\(u\.display_name,\s*''\),\s*u\.email\)\s+AS\s+username/i);
     const body = okRes.getJson();
     assert.deepEqual(body.trace, {
       trace_id: "tr_20261216_abcd1234",
