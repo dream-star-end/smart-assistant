@@ -39,3 +39,27 @@ export type {
   ReadBoundedJsonOptions,
   SleepOptions,
 } from './sharedUtils.js'
+export {
+  DEFAULT_KERNEL_LIMITS,
+  LIMIT_ON_HIT_ACTIONS,
+  LIMIT_TIERS,
+  buildBoundedSlice,
+  createDefaultKernelLimitRegistry,
+  createLimitRegistry,
+  isValidIsoDate,
+} from './limits/index.js'
+export type {
+  BoundedSlice,
+  BoundedSliceExtra,
+  CreateLimitRegistryOptions,
+  LimitDeclaration,
+  LimitDeclarationBase,
+  LimitEnforceResult,
+  LimitHitEvent,
+  LimitHitHandler,
+  LimitOnHit,
+  LimitProfile,
+  LimitRegistry,
+  LimitResolveContext,
+  LimitTier,
+} from './limits/index.js'
