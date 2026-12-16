@@ -210,10 +210,10 @@ export function createVoiceTranscribeLimitRegistry(options?: {
 }): LimitRegistry {
   const overrides = options?.overrides
   const customHook = options?.onLimitHit
-  const initial: LimitDeclaration[] = VOICE_TRANSCRIBE_LIMITS.map((decl) => {
+  const initial: LimitDeclaration[] = VOICE_TRANSCRIBE_LIMITS.map((decl): LimitDeclaration => {
     const override = overrides?.[decl.id as VoiceTranscribeLimitId]
     if (override !== undefined && Number.isFinite(override) && override >= 0) {
-      return Object.freeze({ ...decl, value: override })
+      return Object.freeze({ ...decl, derive: undefined, value: override })
     }
     return decl
   })

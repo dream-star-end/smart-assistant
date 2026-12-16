@@ -239,7 +239,7 @@ describe('WS connection self-heal (OCP-06 zero-abandonment)', () => {
       // Once CONNECTING exceeds stale threshold, foreground resume force-rebuilds immediately
       t.mock.timers.tick(1_500)
       h.socket.notifyTabVisible()
-      assert.equal(first.closedWith?.reason, 'visibility stale connecting')
+      assert.equal(h.sockets[0]!.closedWith?.reason, 'visibility stale connecting')
       assert.equal(h.sockets.length, 2)
       h.sockets[1]!.open()
       assert.equal(h.socket.statusCls, 'connected')

@@ -23,6 +23,7 @@ import {
   type PendingDecisionRiskLevel,
   type PendingDecisionSource,
   type PendingDecisionWarning,
+  type ResolvePendingDecisionRequest,
 } from "@openclaude/protocol/browser";
 import type {
   PendingDecisionResolveOptions,
@@ -210,7 +211,8 @@ export function createPendingDecisionsController(
 ): PendingDecisionsController {
   const now = deps.now ?? (() => Date.now());
   const scheduleTimer = deps.setTimeout ?? ((fn: () => void, ms: number) => setTimeout(fn, ms));
-  const cancelTimer = deps.clearTimeout ?? ((handle: unknown) => clearTimeout(handle));
+  const cancelTimer =
+    deps.clearTimeout ?? ((handle: unknown) => clearTimeout(handle as ReturnType<typeof setTimeout>));
   const classifyError = deps.classifyError ?? defaultClassifyError;
   const fallbackPollMs = Math.max(0, deps.fallbackPollMs ?? DEFAULT_PENDING_DECISIONS_POLL_MS);
   const wsFallbackPollMs = Math.max(0, deps.wsFallbackPollMs ?? DEFAULT_PENDING_DECISIONS_WS_POLL_MS);

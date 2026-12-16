@@ -14,6 +14,7 @@ import {
   type TraceToolAuditRow,
   type TraceUpstreamRow,
   type TraceWaterfallStage,
+  type TraceWaterfallStageStatus,
   type TraceWaterfallTag,
 } from "./traceWaterfallTypes.js";
 export function buildQueueStage(
