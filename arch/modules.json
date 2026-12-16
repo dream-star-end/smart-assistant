@@ -1257,6 +1257,8 @@
     "packages/web-react/src/App.tsx",
     "packages/web-react/src/AppShellGate.tsx",
     "packages/web-react/src/AuthenticatedWorkspace.tsx",
+    "packages/web-react/src/AuthenticatedWorkspaceSession.tsx",
+    "packages/web-react/src/AuthenticatedWorkspaceViews.tsx",
     "packages/web-react/src/appLazyViews.tsx",
     "packages/web-react/src/main.tsx",
     "packages/web-react/src/registerSW.ts",
