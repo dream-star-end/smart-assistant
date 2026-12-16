@@ -17,8 +17,9 @@ import {
   ANTIGRAVITY_ERROR_STEP, BOUNDED_FILE_TOOLS, BUDGET_EXHAUSTED_RE, CLI_STDERR_ERROR_RE,
   CONVERSATION_ID_RE, EMPTY_RUN_RE, EMPTY_SIGNALS, QUOTA_RE, REQUEST_ID_RE, RESULT_SETTLE_MS,
   SOFT_DENY_RE, STALE_ERROR_EXIT_WAIT_MS, SWARM_NATIVE_TOOLS,
-  asText, authError, canKeepPersistentProcessOnResult, count, hasAntigravityConversationMismatch,
-  normalizeAntigravityErrorDetail, recordOf, usageSnapshotOf,
+  asText, attachAntigravityOcpSummary, authError, buildAntigravityErrorEvent, buildAntigravityFinalEvent,
+  canKeepPersistentProcessOnResult, classifyAntigravityTurnError, count, hasAntigravityConversationMismatch,
+  normalizeAntigravityErrorDetail, ocpTerminalMetadataOf, recordOf, usageSnapshotOf,
   type AgyLine, type AntigravityDeliveryDependencies, type AntigravityTimingTestHooks, type TurnContext,
 } from './types.js'
 
@@ -725,6 +726,7 @@ export function finishAntigravityTurn(ctx: TurnContext, numTurns: number, host: 
       : 'Antigravity turn interrupted by system'
   }
   if (ctx.errorDetail !== null) ctx.errorDetail = normalizeAntigravityErrorDetail(ctx.errorDetail)
+  const ocpError = classifyAntigravityTurnError(ctx)
   log.info('antigravity turn delivery', {
     sessionKey: host.sessionKey,
     traceId: ctx.params.traceId,
@@ -743,6 +745,7 @@ export function finishAntigravityTurn(ctx: TurnContext, numTurns: number, host: 
     exitCode: ctx.exitCode,
     interrupted: ctx.interrupted,
     failed: ctx.errorDetail !== null,
+    ...ocpTerminalMetadataOf(ocpError),
   })
   ctx.thinkingWatcher?.pollNow()
   ctx.thinkingWatcher?.stop()
@@ -753,11 +756,11 @@ export function finishAntigravityTurn(ctx: TurnContext, numTurns: number, host: 
   const finalSwarmPhase: SwarmPhase = ctx.interrupted ? 'interrupted' : isError ? 'error' : 'completed'
   host.commitTerminalSwarmBoard(ctx, finalSwarmPhase, { emitEvent: true, readDisk: true })
   ctx.params.sessionTotals.turns += 1
-  if (isError) ctx.params.onEvent({ kind: 'error', error: ctx.errorDetail! })
+  if (isError) ctx.params.onEvent(buildAntigravityErrorEvent(ctx.errorDetail!, ocpError))
   const usage = usageSnapshotOf(ctx)
   emitExternalBilling(ctx, isError, usage, host)
-  ctx.params.onEvent({ kind: 'final', meta: { ...usage, stopReason, cost: 0 } })
-  ctx.resolveSummary({
+  ctx.params.onEvent(buildAntigravityFinalEvent({ ...usage, stopReason, cost: 0 }, ocpError))
+  ctx.resolveSummary(attachAntigravityOcpSummary({
     usage: { cost: 0, ...usage },
     lastCallContextTokens: ctx.lastPrompt?.tokens ?? 0,
     assistantText: ctx.assistantText,
@@ -774,7 +777,7 @@ export function finishAntigravityTurn(ctx: TurnContext, numTurns: number, host: 
       : {}),
     staleResumeId: false,
     phantomSignals: { ...EMPTY_SIGNALS },
-  })
+  }, ocpError))
   if (ctx.persistentTurn && ctx.persistentRelease && ctx.deliveredSuccess) {
     const release = ctx.persistentRelease
     ctx.persistentRelease = null

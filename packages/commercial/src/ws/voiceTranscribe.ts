@@ -3,35 +3,29 @@ import type { Duplex } from "node:stream";
 import { randomUUID } from "node:crypto";
 import { WebSocketServer, WebSocket, type RawData } from "ws";
 
+import type { LimitHitEvent, LimitHitHandler } from "@openclaude/kernel";
 import { verifyAccess, JwtError, type AccessClaims } from "../auth/jwt.js";
 import type { Logger } from "../logging/logger.js";
 import { fetchPlatformFlash } from "../http/proxy/shared.js";
 import { directEgressDispatcher } from "../account-pool/egressDispatcher.js";
+import { recordLimitHitEvent } from "../observability/systemEvalRegistry.js";
 import type { Dispatcher } from "undici";
+import { ActiveVoiceLimiter, VOICE_TRANSCRIBE_LIMIT_IDS as LIM, resolveVoiceTranscribeRuntimeLimits, voiceTranscribeLimits } from "./voiceTranscribeLimits.js";
 
 export const VOICE_WS_PATH = "/ws/voice-transcribe";
 
 const DEFAULT_ASR_MODEL = "nova-3";
 const DEFAULT_ASR_LANGUAGE = "zh-CN";
 const DEFAULT_POLISH_MODEL = "deepseek-v4-flash";
-const DEFAULT_MAX_SECONDS = 90;
-const DEFAULT_MAX_AUDIO_FRAME_BYTES = 1024 * 1024;
-const DEFAULT_MAX_CONTEXT_MESSAGES = 12;
-const DEFAULT_MAX_CONTEXT_CHARS = 6_000;
-const DEFAULT_MAX_CONTEXT_ITEM_CHARS = 1_000;
-const DEFAULT_MAX_KEYTERMS = 50;
-const DEFAULT_MAX_KEYTERM_CHARS = 80;
+const DEFAULT_MAX_CONTEXT_MESSAGES = voiceTranscribeLimits.resolve(LIM.contextMaxMessages);
+const DEFAULT_MAX_CONTEXT_CHARS = voiceTranscribeLimits.resolve(LIM.contextMaxChars);
+const DEFAULT_MAX_CONTEXT_ITEM_CHARS = voiceTranscribeLimits.resolve(LIM.contextMaxItemChars);
+const DEFAULT_MAX_KEYTERMS = voiceTranscribeLimits.resolve(LIM.keytermsMaxCount);
+const DEFAULT_MAX_KEYTERM_CHARS = voiceTranscribeLimits.resolve(LIM.keytermsMaxChars);
 const DEFAULT_FINAL_WAIT_MS = 4_000;
-const DEFAULT_DEEPGRAM_OPEN_TIMEOUT_MS = 8_000;
-const DEFAULT_START_TIMEOUT_MS = 10_000;
-const DEFAULT_NO_AUDIO_TIMEOUT_MS = 20_000;
-const DEFAULT_MAX_PER_USER = 1;
-const DEFAULT_MAX_GLOBAL = 50;
+const DEFAULT_START_TIMEOUT_MS = voiceTranscribeLimits.resolve(LIM.startTimeoutMs);
 const DEFAULT_OPENAI_TRANSCRIBE_MODEL = "gpt-transcribe";
 const OPENAI_TRANSCRIBE_URL = "https://api.openai.com/v1/audio/transcriptions";
-const DEFAULT_MAX_BUFFERED_AUDIO_BYTES = 8 * 1024 * 1024;
-// The browser treats "stopping" as the start of a 15s transcribing stage.
-const DEFAULT_OPENAI_TRANSCRIBE_TIMEOUT_MS = 12_000;
 
 const CLOSE_VOICE = {
   NORMAL: 1000,
@@ -89,6 +83,7 @@ export interface VoiceTranscribeDeps {
   logger?: Logger;
   fetchImpl?: FetchLike;
   createDeepgramSocket?: DeepgramSocketFactory;
+  onLimitHit?: LimitHitHandler;
 }
 
 export interface VoiceTranscribeHandler {
@@ -214,11 +209,12 @@ export function joinTranscriptSegments(parts: string[]): string {
   return out.trim();
 }
 
-export function sanitizeVoiceStartPayload(raw: unknown): VoiceStartPayload {
+export function sanitizeVoiceStartPayload(raw: unknown, limits = voiceTranscribeLimits): VoiceStartPayload {
   const src = raw && typeof raw === "object" ? raw as Record<string, unknown> : {};
   const context: VoiceContextMessage[] = [];
   let usedChars = 0;
   const rawContext = Array.isArray(src.context) ? src.context : [];
+  limits.enforce(LIM.contextMaxMessages, rawContext.length);
   for (const item of rawContext.slice(-DEFAULT_MAX_CONTEXT_MESSAGES)) {
     if (!item || typeof item !== "object") continue;
     const msg = item as Record<string, unknown>;
@@ -226,9 +222,11 @@ export function sanitizeVoiceStartPayload(raw: unknown): VoiceStartPayload {
       ? msg.role
       : "user";
     const textRaw = typeof msg.text === "string" ? msg.text : "";
-    const text = trimOneLine(textRaw).slice(0, DEFAULT_MAX_CONTEXT_ITEM_CHARS);
+    const normalized = trimOneLine(textRaw);
+    limits.enforce(LIM.contextMaxItemChars, normalized.length);
+    const text = normalized.slice(0, DEFAULT_MAX_CONTEXT_ITEM_CHARS);
     if (!text) continue;
-    if (usedChars + text.length > DEFAULT_MAX_CONTEXT_CHARS) break;
+    if (limits.enforce(LIM.contextMaxChars, usedChars + text.length).exceeded) break;
     usedChars += text.length;
     context.push({ role, text });
   }
@@ -238,13 +236,18 @@ export function sanitizeVoiceStartPayload(raw: unknown): VoiceStartPayload {
   const rawKeyterms = Array.isArray(src.keyterms) ? src.keyterms : [];
   for (const item of rawKeyterms) {
     if (typeof item !== "string") continue;
-    const term = trimOneLine(item).slice(0, DEFAULT_MAX_KEYTERM_CHARS);
+    const normalized = trimOneLine(item);
+    limits.enforce(LIM.keytermsMaxChars, normalized.length);
+    const term = normalized.slice(0, DEFAULT_MAX_KEYTERM_CHARS);
     if (!term) continue;
     const key = term.toLowerCase();
     if (seen.has(key)) continue;
+    if (keyterms.length >= DEFAULT_MAX_KEYTERMS) {
+      limits.enforce(LIM.keytermsMaxCount, keyterms.length + 1);
+      break;
+    }
     seen.add(key);
     keyterms.push(term);
-    if (keyterms.length >= DEFAULT_MAX_KEYTERMS) break;
   }
 
   return {
@@ -614,62 +617,25 @@ async function polishTranscript(input: {
   return polishTranscriptOnce(input);
 }
 
-class ActiveVoiceLimiter {
-  private total = 0;
-  private perUser = new Map<string, number>();
-
-  constructor(
-    private readonly maxPerUser: number,
-    private readonly maxGlobal: number,
-  ) {}
-
-  tryAcquire(uid: bigint): boolean {
-    const key = uid.toString();
-    if (this.total >= this.maxGlobal) return false;
-    if ((this.perUser.get(key) || 0) >= this.maxPerUser) return false;
-    this.total += 1;
-    this.perUser.set(key, (this.perUser.get(key) || 0) + 1);
-    return true;
-  }
-
-  release(uid: bigint): void {
-    const key = uid.toString();
-    const next = (this.perUser.get(key) || 0) - 1;
-    if (next <= 0) this.perUser.delete(key);
-    else this.perUser.set(key, next);
-    this.total = Math.max(0, this.total - 1);
-  }
-
-  count(): number { return this.total; }
-}
-
 export function createVoiceTranscribeHandler(deps: VoiceTranscribeDeps): VoiceTranscribeHandler {
-  const wss = new WebSocketServer({ noServer: true, maxPayload: deps.maxAudioFrameBytes ?? DEFAULT_MAX_AUDIO_FRAME_BYTES });
+  const { maxPerUser, maxGlobal, maxSeconds, maxAudioFrameBytes, openAiTranscribeTimeoutMs, deepgramOpenTimeoutMs, noAudioTimeoutMs, limits } = resolveVoiceTranscribeRuntimeLimits(deps);
+  const finalWaitMs = clampInt(deps.finalWaitMs, DEFAULT_FINAL_WAIT_MS, 500, 15_000);
+  const wss = new WebSocketServer({ noServer: true, maxPayload: maxAudioFrameBytes });
   const sockets = new Set<WebSocket>();
   const log = deps.logger;
-  const limiter = new ActiveVoiceLimiter(
-    clampInt(deps.maxPerUser, DEFAULT_MAX_PER_USER, 1, 10),
-    clampInt(deps.maxGlobal, DEFAULT_MAX_GLOBAL, 1, 500),
-  );
-  const maxSeconds = clampInt(deps.maxSeconds, DEFAULT_MAX_SECONDS, 10, 300);
-  const maxAudioFrameBytes = deps.maxAudioFrameBytes ?? DEFAULT_MAX_AUDIO_FRAME_BYTES;
-  const maxBufferedAudioBytes = clampInt(
-    deps.maxBufferedAudioBytes,
-    DEFAULT_MAX_BUFFERED_AUDIO_BYTES,
-    1024,
-    16 * 1024 * 1024,
-  );
-  const openAiTranscribeTimeoutMs = clampInt(
-    deps.openAiTranscribeTimeoutMs,
-    DEFAULT_OPENAI_TRANSCRIBE_TIMEOUT_MS,
-    500,
-    20_000,
-  );
-  const finalWaitMs = clampInt(deps.finalWaitMs, DEFAULT_FINAL_WAIT_MS, 500, 15_000);
-  const deepgramOpenTimeoutMs = clampInt(deps.deepgramOpenTimeoutMs, DEFAULT_DEEPGRAM_OPEN_TIMEOUT_MS, 1000, 30_000);
-  const noAudioTimeoutMs = clampInt(deps.noAudioTimeoutMs, DEFAULT_NO_AUDIO_TIMEOUT_MS, 5_000, 60_000);
+  const limiter = new ActiveVoiceLimiter(maxPerUser, maxGlobal, limits);
   const fetchImpl = deps.fetchImpl ?? fetch;
   const createDeepgramSocket = deps.createDeepgramSocket ?? ((url, options) => new WebSocket(url, options));
+  const recordWsMaxPayloadHit = (err: unknown): void => {
+    if ((err as { code?: string } | null)?.code !== "WS_ERR_UNSUPPORTED_MESSAGE_LENGTH") return;
+    const ev: LimitHitEvent = {
+      event: "limit.hit", limitId: "voice_transcribe.ws.max_payload_bytes", domain: "voice_transcribe.frame",
+      tier: "L1_protocol", unit: "bytes", actual: Number.NaN, cap: maxAudioFrameBytes,
+      actionTaken: "fail_loud", timestamp: new Date().toISOString(),
+    };
+    recordLimitHitEvent(ev);
+    if (deps.onLimitHit) queueMicrotask(() => { try { void Promise.resolve(deps.onLimitHit?.(ev)).catch(() => {}); } catch { /* noop */ } });
+  };
 
   const shutdown = async (reason = "shutdown"): Promise<void> => {
     for (const ws of [...sockets]) {
@@ -766,6 +732,7 @@ export function createVoiceTranscribeHandler(deps: VoiceTranscribeDeps): VoiceTr
     const startMaxTimer = (): void => {
       if (maxTimer) return;
       maxTimer = setTimeout(() => {
+        limits.enforce(LIM.sessionMaxSeconds, maxSeconds + 1);
         sendErrorFrame(ws, "VOICE_MAX_DURATION", "单次语音输入时间过长");
         try { ws.close(CLOSE_VOICE.POLICY, "voice max duration"); } catch { /* noop */ }
         if (dg && dg.readyState === WebSocket.OPEN) {
@@ -789,6 +756,7 @@ export function createVoiceTranscribeHandler(deps: VoiceTranscribeDeps): VoiceTr
       noAudioTimer = setTimeout(() => {
         if (receivedAudio || stopping || finalized) return;
         noAudioTimedOut = true;
+        limits.enforce(LIM.noAudioTimeoutMs, noAudioTimeoutMs + 1);
         sendErrorFrame(ws, "VOICE_NO_AUDIO_TIMEOUT", "语音输入待机超时");
         try { ws.close(CLOSE_VOICE.POLICY, "voice no audio timeout"); } catch { /* noop */ }
         if (dg && dg.readyState < WebSocket.CLOSING) {
@@ -818,6 +786,7 @@ export function createVoiceTranscribeHandler(deps: VoiceTranscribeDeps): VoiceTr
       try {
         text = await new Promise<string>((resolve, reject) => {
           const timer = setTimeout(() => {
+            limits.enforce(LIM.openAiTranscribeTimeoutMs, openAiTranscribeTimeoutMs + 1);
             ac.abort();
             reject(new Error("openai_transcribe_timeout"));
           }, openAiTranscribeTimeoutMs);
@@ -905,6 +874,7 @@ export function createVoiceTranscribeHandler(deps: VoiceTranscribeDeps): VoiceTr
         },
       });
       openTimer = setTimeout(() => {
+        limits.enforce(LIM.deepgramOpenTimeoutMs, deepgramOpenTimeoutMs + 1);
         sendErrorFrame(ws, "VOICE_UPSTREAM_TIMEOUT", "语音识别服务连接超时");
         try { ws.close(CLOSE_VOICE.INTERNAL, "voice upstream timeout"); } catch { /* noop */ }
       }, deepgramOpenTimeoutMs);
@@ -1012,13 +982,13 @@ export function createVoiceTranscribeHandler(deps: VoiceTranscribeDeps): VoiceTr
           }
           if (startTimer) clearTimeout(startTimer);
           started = true;
-          startPayload = sanitizeVoiceStartPayload(msg);
+          startPayload = sanitizeVoiceStartPayload(msg, limits);
           openDeepgram();
           return;
         }
         if (startTimer) clearTimeout(startTimer);
         started = true;
-        startPayload = sanitizeVoiceStartPayload(msg);
+        startPayload = sanitizeVoiceStartPayload(msg, limits);
         if (!deps.resolveOpenAiApiKey) {
           chooseEngine(staticOpenAiKey);
           return;
@@ -1058,12 +1028,12 @@ export function createVoiceTranscribeHandler(deps: VoiceTranscribeDeps): VoiceTr
         if (!started || stopping) return;
         if (engine === "openai") {
           const buf = rawDataToBuffer(data);
-          if (buf.length > maxAudioFrameBytes) {
+          if (limits.enforce(LIM.frameMaxBytes, buf.length).exceeded) {
             sendErrorFrame(ws, "VOICE_FRAME_TOO_BIG", "audio frame too large");
             try { ws.close(CLOSE_VOICE.TOO_BIG, "audio frame too large"); } catch { /* noop */ }
             return;
           }
-          if (audioBytes + buf.length > maxBufferedAudioBytes) {
+          if (limits.enforce(LIM.bufferedAudioMaxBytes, audioBytes + buf.length).exceeded) {
             sendErrorFrame(ws, "VOICE_AUDIO_TOO_LARGE", "语音过长");
             try { ws.close(CLOSE_VOICE.POLICY, "voice audio too large"); } catch { /* noop */ }
             return;
@@ -1080,7 +1050,7 @@ export function createVoiceTranscribeHandler(deps: VoiceTranscribeDeps): VoiceTr
         }
         if (!dg || dg.readyState !== WebSocket.OPEN) return;
         const bytes = rawDataLen(data);
-        if (bytes > maxAudioFrameBytes) {
+        if (limits.enforce(LIM.frameMaxBytes, bytes).exceeded) {
           sendErrorFrame(ws, "VOICE_FRAME_TOO_BIG", "audio frame too large");
           try { ws.close(CLOSE_VOICE.TOO_BIG, "audio frame too large"); } catch { /* noop */ }
           return;
@@ -1104,10 +1074,11 @@ export function createVoiceTranscribeHandler(deps: VoiceTranscribeDeps): VoiceTr
       }
       cleanup();
     });
-    ws.on("error", cleanup);
+    ws.on("error", (err) => { recordWsMaxPayloadHit(err); cleanup(); });
 
     startTimer = setTimeout(() => {
       if (started) return;
+      limits.enforce(LIM.startTimeoutMs, DEFAULT_START_TIMEOUT_MS + 1);
       sendErrorFrame(ws, "VOICE_START_TIMEOUT", "语音输入启动超时");
       try { ws.close(CLOSE_VOICE.POLICY, "voice start timeout"); } catch { /* noop */ }
     }, DEFAULT_START_TIMEOUT_MS);
@@ -1123,10 +1094,9 @@ export function createVoiceTranscribeHandler(deps: VoiceTranscribeDeps): VoiceTr
 
       wss.handleUpgrade(req, socket, head, (ws) => {
         const pendingMessages: Array<{ data: RawData; isBinary: boolean }> = [];
-        const onEarlyMessage = (data: RawData, isBinary: boolean): void => {
-          pendingMessages.push({ data, isBinary });
-        };
+        const onEarlyMessage = (data: RawData, isBinary: boolean): void => { pendingMessages.push({ data, isBinary }); };
         ws.on("message", onEarlyMessage);
+        ws.on("error", recordWsMaxPayloadHit);
 
         void (async () => {
           const token = extractBearerToken(req);
@@ -1151,12 +1121,14 @@ export function createVoiceTranscribeHandler(deps: VoiceTranscribeDeps): VoiceTr
             try { ws.close(CLOSE_VOICE.POLICY, "unauthorized"); } catch { /* noop */ }
             return;
           }
+          if (ws.readyState >= WebSocket.CLOSING) return;
           if (!limiter.tryAcquire(uid)) {
             sendErrorFrame(ws, "VOICE_BUSY", "语音识别连接数过多，请稍后再试");
             try { ws.close(CLOSE_VOICE.TRY_AGAIN_LATER, "voice busy"); } catch { /* noop */ }
             return;
           }
           ws.off("message", onEarlyMessage);
+          ws.off("error", recordWsMaxPayloadHit);
           handleAuthenticated(ws, req, uid, pendingMessages);
         })();
       });

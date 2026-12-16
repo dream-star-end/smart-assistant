@@ -11,6 +11,7 @@ import {
   createBlankDetector,
   persistSnapshot,
   readPersistedSnapshot,
+  type BlankIncidentClassification,
 } from "../../../lib/chat/timelineBlankProbe";
 import {
   checkDomPaintCoverage,
@@ -18,6 +19,7 @@ import {
   computeSpacerRecoveryRange,
   createRowGeometryWarmup,
   paintWindowEnabled,
+  restoreWarmupReveal,
   ROW_GAP_PX,
   rowHeightEstimatePx,
   selectPaintRange,
@@ -418,6 +420,39 @@ export type TimelineBlankProbeParams = {
   syncPaintRangeRef: MutableRefObject<SyncPaintRangeFn | null>;
 };
 
+const HEALABLE_NON_SPACER_BLANK_CLASSIFICATIONS: readonly BlankIncidentClassification[] = [
+  "no_rows_mounted",
+  "rows_skipped_in_viewport",
+  "rows_zero_height_in_viewport",
+  "viewport_gap_unknown",
+];
+
+function revealSkippedViewportRows(
+  scroller: HTMLElement,
+  root: HTMLElement | null,
+): HTMLElement[] {
+  if (!root) return [];
+  const sr = scroller.getBoundingClientRect();
+  const revealed: HTMLElement[] = [];
+  for (const row of root.querySelectorAll<HTMLElement>("[data-chat-virtual-key]")) {
+    const r = row.getBoundingClientRect();
+    if (r.bottom <= sr.top || r.top >= sr.bottom) continue;
+    let skipped = false;
+    if (typeof row.checkVisibility === "function") {
+      try {
+        skipped = !row.checkVisibility({ contentVisibilityAuto: true });
+      } catch {
+        skipped = false;
+      }
+    }
+    if (!skipped) continue;
+    row.style.contentVisibility = "visible";
+    void row.offsetHeight;
+    revealed.push(row);
+  }
+  return revealed;
+}
+
 export function useTimelineBlankProbeEffect(params: TimelineBlankProbeParams): void {
   const {
     scrollParent, sessionId, cb, listRootRef,
@@ -426,8 +461,34 @@ export function useTimelineBlankProbeEffect(params: TimelineBlankProbeParams): v
   useEffect(() => {
     const scroller = scrollParent;
     if (!scroller || typeof window === "undefined") return;
+    let revealRaf = 0;
+    let revealedRows: HTMLElement[] = [];
+    const restoreRevealedRows = () => {
+      if (revealRaf) {
+        cancelAnimationFrame(revealRaf);
+        revealRaf = 0;
+      }
+      if (revealedRows.length === 0) return;
+      for (const row of revealedRows) restoreWarmupReveal(row);
+      revealedRows = [];
+    };
     blankDetectorRef.current = createBlankDetector({
+      healClassifications: HEALABLE_NON_SPACER_BLANK_CLASSIFICATIONS,
       onSpacerBlankHeal: () => {
+        syncPaintRangeRef.current?.({ force: true });
+      },
+      onBlankHeal: ({ classification }) => {
+        if (classification === "rows_skipped_in_viewport") {
+          restoreRevealedRows();
+          revealedRows = revealSkippedViewportRows(scroller, listRootRef.current);
+          if (revealedRows.length > 0 && typeof requestAnimationFrame === "function") {
+            revealRaf = requestAnimationFrame(() => {
+              revealRaf = 0;
+              for (const row of revealedRows) restoreWarmupReveal(row);
+              revealedRows = [];
+            });
+          }
+        }
         syncPaintRangeRef.current?.({ force: true });
       },
       onHealRecovered: (report) => {
@@ -479,6 +540,7 @@ export function useTimelineBlankProbeEffect(params: TimelineBlankProbeParams): v
     w.__ocTimelineBlankLast = () => readPersistedSnapshot();
     return () => {
       disposed = true;
+      restoreRevealedRows();
       window.clearInterval(timer);
       scroller.removeEventListener("scroll", onScroll);
       if (w.__ocTimelineDump) Reflect.deleteProperty(w, "__ocTimelineDump");

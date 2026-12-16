@@ -7,6 +7,8 @@ import { afterEach, describe, test } from "node:test";
 import { WebSocket } from "ws";
 
 import { signAccess } from "../auth/jwt.js";
+import type { LimitHitEvent } from "@openclaude/kernel";
+import { getTopLimitHits } from "../observability/systemEvalRegistry.js";
 import {
   VOICE_WS_PATH,
   buildDeepgramListenUrl,
@@ -15,6 +17,11 @@ import {
   parseVoicePolishText,
   sanitizeVoiceStartPayload,
 } from "../ws/voiceTranscribe.js";
+import {
+  VOICE_TRANSCRIBE_LIMIT_IDS,
+  resolveVoiceTranscribeRuntimeLimits,
+  voiceTranscribeLimits,
+} from "../ws/voiceTranscribeLimits.js";
 
 const SECRET = "voice-test-secret-voice-test-secret-32";
 const voiceSource = readFileSync(resolve(import.meta.dirname, "..", "ws", "voiceTranscribe.ts"), "utf-8");
@@ -107,8 +114,21 @@ describe("voiceTranscribe helpers", () => {
   });
 
   test("guards prewarmed Deepgram sessions before first audio", () => {
-    assert.match(voiceSource, /const DEFAULT_NO_AUDIO_TIMEOUT_MS = 20_000/, "prewarmed upstream sessions should have a bounded no-audio lifetime");
-    assert.match(voiceSource, /const noAudioTimeoutMs = clampInt\(deps\.noAudioTimeoutMs, DEFAULT_NO_AUDIO_TIMEOUT_MS, 5_000, 60_000\)/, "no-audio timeout should be configurable but bounded");
+    assert.equal(
+      voiceTranscribeLimits.resolve(VOICE_TRANSCRIBE_LIMIT_IDS.noAudioTimeoutMs),
+      20_000,
+      "prewarmed upstream sessions should have a bounded no-audio lifetime registered in LimitRegistry",
+    );
+    assert.equal(
+      resolveVoiceTranscribeRuntimeLimits({ noAudioTimeoutMs: 1_000 }).noAudioTimeoutMs,
+      5_000,
+      "no-audio timeout lower clamp should be 5_000ms",
+    );
+    assert.equal(
+      resolveVoiceTranscribeRuntimeLimits({ noAudioTimeoutMs: 120_000 }).noAudioTimeoutMs,
+      60_000,
+      "no-audio timeout upper clamp should be 60_000ms",
+    );
     assert.match(voiceSource, /noAudioTimer = setTimeout\(\(\) => \{[\s\S]*VOICE_NO_AUDIO_TIMEOUT/, "Deepgram ready should arm a no-audio timeout");
     assert.match(voiceSource, /if \(!receivedAudio\) \{[\s\S]*startMaxTimer\(\)/, "recording max duration should start on the first audio frame");
   });
@@ -527,6 +547,49 @@ describe("voiceTranscribe websocket", () => {
     assert.equal(frames.at(-1)?.type, "polish");
     assert.equal(frames.at(-1)?.text, "");
     assert.equal(frames.at(-1)?.skipped, true);
+  });
+
+  test("records limit.hit when ws rejects an oversized frame with WS_ERR_UNSUPPORTED_MESSAGE_LENGTH", async () => {
+    const beforeHits =
+      getTopLimitHits(100).find((h) => h.limitId === "voice_transcribe.ws.max_payload_bytes")?.hits ?? 0;
+    const hitEvents: LimitHitEvent[] = [];
+    const h = createVoiceTranscribeHandler({
+      jwtSecret: SECRET,
+      openAiApiKey: "sk-test-not-a-real-key-9876",
+      maxAudioFrameBytes: 512,
+      onLimitHit: (ev) => {
+        hitEvents.push(ev);
+      },
+      fetchImpl: async () => {
+        throw new Error("paid api should not be called");
+      },
+    });
+    const base = await listenWith(h);
+    const ws = new WebSocket(`${base}${VOICE_WS_PATH}`, ["bearer", await makeToken()]);
+    ws.on("open", () => ws.send(JSON.stringify({ type: "start", mimeType: "audio/webm;codecs=opus" })));
+    assert.equal((await recvJson(ws)).type, "ready");
+
+    const closeCodeP = new Promise<number>((resolve) => {
+      ws.once("close", (code) => resolve(code));
+    });
+    // Exceeds ws maxPayload (512 bytes); ws receiver aborts with WS_ERR_UNSUPPORTED_MESSAGE_LENGTH before message handler.
+    ws.send(Buffer.alloc(2048));
+    const closeCode = await closeCodeP;
+    assert.equal(closeCode, 1009);
+
+    // Wait one microtask/tick for async onLimitHit delivery
+    await new Promise((resolve) => setImmediate(resolve));
+
+    const wsHit = hitEvents.find((e) => e.limitId === "voice_transcribe.ws.max_payload_bytes");
+    assert.ok(wsHit, "expected onLimitHit for voice_transcribe.ws.max_payload_bytes");
+    assert.equal(wsHit.cap, 512);
+    assert.equal(wsHit.actionTaken, "fail_loud");
+    assert.equal(wsHit.domain, "voice_transcribe.frame");
+    assert.equal(Number.isNaN(wsHit.actual), true, "must not fabricate unknown frame length");
+
+    const afterHits =
+      getTopLimitHits(100).find((h) => h.limitId === "voice_transcribe.ws.max_payload_bytes")?.hits ?? 0;
+    assert.equal(afterHits, beforeHits + 1);
   });
 });
 

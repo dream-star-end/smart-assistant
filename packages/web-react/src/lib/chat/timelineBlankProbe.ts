@@ -25,9 +25,19 @@ export const BLANK_CONFIRM_SAMPLES = 3;
 export const BLANK_REPORT_COOLDOWN_MS = 5 * 60_000;
 /** Minimum interval between bounded self-heal attempts for spacer blank states. */
 export const BLANK_HEAL_COOLDOWN_MS = 15_000;
+/** Upper bound on exponential backoff cooldown between consecutive failed self-heal attempts. */
+// limit-registered: web.timeline.blank_heal_max_cooldown_ms
+export const BLANK_HEAL_MAX_COOLDOWN_MS = 120_000;
+/** Default consecutive blank samples required before invoking general `onBlankHeal` (filters 1-frame glitches). */
+export const BLANK_HEAL_DEBOUNCE_SAMPLES = 2;
+/** Default controlled one-shot ceiling per uninterrupted blank episode. */
+// limit-registered: web.timeline.blank_heal_max_attempts_per_episode
+export const BLANK_HEAL_MAX_ATTEMPTS_PER_EPISODE = 1;
 /** Tiny viewport ceiling (e.g. mobile/tablet soft keyboard open) where bottom padding can eclipse 75% of height. */
 export const BLANK_TINY_VIEWPORT_PX = 160;
 export const BLANK_STORAGE_KEY = "oc.timelineBlank.last";
+
+export type BlankIncidentClassification = Exclude<BlankClassification, "ok">;
 
 export type HealableSpacerBlankClassification =
   | "viewport_in_top_spacer"
@@ -40,6 +50,18 @@ export function isHealableSpacerBlank(
     classification === "viewport_in_top_spacer" ||
     classification === "viewport_in_bottom_spacer"
   );
+}
+
+/** Deterministic bounded exponential backoff for repeated failed blank self-heal attempts. */
+export function computeBlankHealBackoffMs(
+  baseCooldownMs: number,
+  consecutiveFailures: number,
+  maxCooldownMs = BLANK_HEAL_MAX_COOLDOWN_MS,
+): number {
+  const base = Math.max(0, baseCooldownMs);
+  const ceiling = Math.max(base, maxCooldownMs);
+  const shift = Math.min(Math.max(0, Math.floor(consecutiveFailures)), 6);
+  return Math.min(ceiling, base * 2 ** shift);
 }
 
 export type RowGeometry = {
@@ -209,42 +231,104 @@ export type BlankProbeReport = {
   classification: BlankClassification;
   /** Wall time since the first blank sample in this uninterrupted streak. */
   durationMs: number;
-  /** Defaults to `"failed"` on confirmed blanks; `"recovered"` when bounded spacer heal restored content. */
+  /** Defaults to `"failed"` on confirmed blanks; `"recovered"` when bounded self-heal restored content. */
   outcome?: "failed" | "recovered";
   snapshot: BlankSnapshot;
+};
+
+export type BlankSelfHealContext = {
+  classification: BlankIncidentClassification;
+  snapshot: BlankSnapshot;
+  /** 1-based self-heal attempt index within the current uninterrupted blank episode. */
+  attempt: number;
+  /** Consecutive blank samples observed up to and including this trigger. */
+  streak: number;
+  /** Wall time elapsed since the first blank sample in this episode. */
+  elapsedMs: number;
+  /** Effective cooldown/backoff window (ms) before another self-heal attempt may fire. */
+  nextCooldownMs: number;
+};
+
+export type BlankSelfHealState = {
+  pending: boolean;
+  attemptsInEpisode: number;
+  totalAttempts: number;
+  consecutiveFailures: number;
+  lastHealAt: number | null;
+  nextAllowedHealAt: number;
+  exhausted: boolean;
 };
 
 /**
  * Debounce blank samples into confirmed incidents. Pure state machine; the
  * caller feeds one classification per sample and receives a report only on the
  * transition into a confirmed blank (and again after cooldown if still blank).
- * When `onSpacerBlankHeal` is supplied, spacer-blank detections trigger at most
- * one bounded self-heal per `healCooldownMs` before confirming an incident.
+ *
+ * Bounded self-heal contract (zero DOM / zero `stickToBottom` writes here):
+ *   - `onSpacerBlankHeal`: fast spacer-specific heal (streak >= 1, per cooldown, one-shot per episode);
+ *   - `onBlankHeal`: general `TIMELINE_BLANK_VIEWPORT` controlled one-shot callback with
+ *     sample debouncing (`healDebounceSamples`, default 2), per-episode attempt cap
+ *     (`healMaxAttemptsPerEpisode`, default 1), and exponential backoff after failed heals
+ *     (`healCooldownMs` -> `healMaxCooldownMs`), resetting backoff on recovery to `"ok"`.
  */
 export function createBlankDetector(opts: {
   confirmSamples?: number;
   reportCooldownMs?: number;
   healCooldownMs?: number;
+  healMaxCooldownMs?: number;
+  healDebounceSamples?: number;
+  healMaxAttemptsPerEpisode?: number;
+  healClassifications?: readonly BlankIncidentClassification[];
   onSpacerBlankHeal?: (
     classification: HealableSpacerBlankClassification,
     snapshot: BlankSnapshot,
   ) => void;
+  onBlankHeal?: (context: BlankSelfHealContext) => void;
   onHealRecovered?: (report: BlankProbeReport) => void;
 } = {}) {
-  const confirmSamples = opts.confirmSamples ?? BLANK_CONFIRM_SAMPLES;
+  const confirmSamples = Math.max(1, opts.confirmSamples ?? BLANK_CONFIRM_SAMPLES);
   const cooldown = opts.reportCooldownMs ?? BLANK_REPORT_COOLDOWN_MS;
   const healCooldown = opts.healCooldownMs ?? BLANK_HEAL_COOLDOWN_MS;
+  const maxHealCooldown = opts.healMaxCooldownMs ?? BLANK_HEAL_MAX_COOLDOWN_MS;
+  const healDebounceSamples = Math.max(1, opts.healDebounceSamples ?? BLANK_HEAL_DEBOUNCE_SAMPLES);
+  const maxAttemptsPerEpisode = Math.max(
+    1,
+    opts.healMaxAttemptsPerEpisode ?? BLANK_HEAL_MAX_ATTEMPTS_PER_EPISODE,
+  );
+  const allowedHealClassifications = opts.healClassifications
+    ? new Set<BlankIncidentClassification>(opts.healClassifications)
+    : null;
+
   let streak = 0;
   let streakStartedAt = 0;
   let lastReportAt = -Infinity;
   let lastHealAt = -Infinity;
+  let nextAllowedHealAt = -Infinity;
+  let episodeHealAttempts = 0;
+  let totalHealAttempts = 0;
+  let consecutiveHealFailures = 0;
   let pendingHeal: {
-    classification: HealableSpacerBlankClassification;
+    classification: BlankIncidentClassification;
     at: number;
     snapshot: BlankSnapshot;
   } | null = null;
   let confirmed = false;
   let lastSnapshot: BlankSnapshot | null = null;
+
+  const markPendingHealFailed = (): void => {
+    if (!pendingHeal) return;
+    pendingHeal = null;
+    consecutiveHealFailures += 1;
+    const backedOffMs = computeBlankHealBackoffMs(
+      healCooldown,
+      consecutiveHealFailures,
+      maxHealCooldown,
+    );
+    if (Number.isFinite(lastHealAt)) {
+      nextAllowedHealAt = lastHealAt + backedOffMs;
+    }
+  };
+
   return {
     sample(input: BlankProbeInput, now: number): BlankProbeReport | null {
       const classification = classifyBlank(input);
@@ -252,6 +336,10 @@ export function createBlankDetector(opts: {
         if (pendingHeal) {
           const recovered = pendingHeal;
           pendingHeal = null;
+          consecutiveHealFailures = 0;
+          if (Number.isFinite(lastHealAt)) {
+            nextAllowedHealAt = lastHealAt + healCooldown;
+          }
           opts.onHealRecovered?.({
             code: "TIMELINE_BLANK_VIEWPORT",
             classification: recovered.classification,
@@ -262,36 +350,98 @@ export function createBlankDetector(opts: {
         }
         streak = 0;
         confirmed = false;
+        episodeHealAttempts = 0;
         return null;
       }
       if (streak === 0) streakStartedAt = now;
       streak += 1;
       const snapshot = buildSnapshot(input, classification, now);
       lastSnapshot = snapshot;
-      if (
-        opts.onSpacerBlankHeal &&
-        isHealableSpacerBlank(classification) &&
-        now - lastHealAt >= healCooldown
-      ) {
+
+      const effectiveCooldownMs = computeBlankHealBackoffMs(
+        healCooldown,
+        consecutiveHealFailures,
+        maxHealCooldown,
+      );
+      const canAttemptHeal =
+        episodeHealAttempts < maxAttemptsPerEpisode && now >= nextAllowedHealAt;
+
+      let healTriggeredThisSample = false;
+
+      if (canAttemptHeal && opts.onSpacerBlankHeal && isHealableSpacerBlank(classification)) {
         lastHealAt = now;
+        nextAllowedHealAt = now + effectiveCooldownMs;
+        episodeHealAttempts += 1;
+        totalHealAttempts += 1;
         pendingHeal = { classification, at: now, snapshot };
+        healTriggeredThisSample = true;
         try {
           opts.onSpacerBlankHeal(classification, snapshot);
         } catch {
           /* never let a heal hook break probe sampling */
         }
       }
-      if (streak < confirmSamples) return null;
+
+      if (
+        !healTriggeredThisSample &&
+        canAttemptHeal &&
+        opts.onBlankHeal &&
+        streak >= healDebounceSamples &&
+        (!allowedHealClassifications || allowedHealClassifications.has(classification))
+      ) {
+        lastHealAt = now;
+        nextAllowedHealAt = now + effectiveCooldownMs;
+        episodeHealAttempts += 1;
+        totalHealAttempts += 1;
+        pendingHeal = { classification, at: now, snapshot };
+        healTriggeredThisSample = true;
+        try {
+          opts.onBlankHeal({
+            classification,
+            snapshot,
+            attempt: episodeHealAttempts,
+            streak,
+            elapsedMs: Math.max(0, now - streakStartedAt),
+            nextCooldownMs: effectiveCooldownMs,
+          });
+        } catch {
+          /* never let a heal hook break probe sampling */
+        }
+      }
+
+      if (streak < confirmSamples || healTriggeredThisSample) return null;
+      markPendingHealFailed();
       const dueToReport = !confirmed || now - lastReportAt >= cooldown;
       confirmed = true;
       if (!dueToReport || now - lastReportAt < cooldown) return null;
       lastReportAt = now;
-      pendingHeal = null;
       const durationMs = Math.max(0, now - streakStartedAt);
       return { code: "TIMELINE_BLANK_VIEWPORT", classification, durationMs, outcome: "failed", snapshot };
     },
     lastSnapshot: () => lastSnapshot,
     isConfirmed: () => confirmed,
+    selfHealState: (): BlankSelfHealState => ({
+      pending: pendingHeal !== null,
+      attemptsInEpisode: episodeHealAttempts,
+      totalAttempts: totalHealAttempts,
+      consecutiveFailures: consecutiveHealFailures,
+      lastHealAt: Number.isFinite(lastHealAt) ? lastHealAt : null,
+      nextAllowedHealAt: Number.isFinite(nextAllowedHealAt) ? nextAllowedHealAt : 0,
+      exhausted: episodeHealAttempts >= maxAttemptsPerEpisode,
+    }),
+    reset(): void {
+      streak = 0;
+      streakStartedAt = 0;
+      lastReportAt = -Infinity;
+      lastHealAt = -Infinity;
+      nextAllowedHealAt = -Infinity;
+      episodeHealAttempts = 0;
+      totalHealAttempts = 0;
+      consecutiveHealFailures = 0;
+      pendingHeal = null;
+      confirmed = false;
+      lastSnapshot = null;
+    },
   };
 }
 

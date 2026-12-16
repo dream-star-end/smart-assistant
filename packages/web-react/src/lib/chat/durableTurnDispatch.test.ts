@@ -134,12 +134,23 @@ describe("hello inFlightClientMessageId (RFC §4)", () => {
     }) });
     expect(s._sendingInFlight).toBe(true);
 
+    const waitForReconnectSocket = async (prevCount: number): Promise<FakeWS> => {
+      for (let step = 0; step < 35; step += 1) {
+        await vi.advanceTimersByTimeAsync(1_000);
+        if (FakeWS.instances.length > prevCount) {
+          return FakeWS.instances.at(-1)!;
+        }
+      }
+      throw new Error("expected reconnect WebSocket within 35s");
+    };
+
     // 断连 → 退避重连 → 新 ws onopen 发 hello(includeInFlight)。
+    const countBeforeWs2 = FakeWS.instances.length;
     ws1.readyState = 3;
     ws1.onclose?.({ code: 1006, reason: "drop" });
-    await vi.advanceTimersByTimeAsync(60_000);
-    const ws2 = FakeWS.instances.at(-1)!;
+    const ws2 = await waitForReconnectSocket(countBeforeWs2);
     expect(ws2).not.toBe(ws1);
+    expect(ws2.readyState).toBe(0);
     ws2.open();
     const helloInflight = helloFrames(ws2).at(-1)!;
     expect(helloInflight.automaticRecoveryOwner).toBe("master-v1");
@@ -148,10 +159,12 @@ describe("hello inFlightClientMessageId (RFC §4)", () => {
     // 收尾后再重连 → inFlight=false 且不带 inFlightClientMessageId。
     ws2.onmessage?.({ data: JSON.stringify(msgFrame({ frameSeq: 1, ts: Date.now(), blocks: [], isFinal: true })) });
     expect(s._sendingInFlight).toBe(false);
+    const countBeforeWs3 = FakeWS.instances.length;
     ws2.readyState = 3;
     ws2.onclose?.({ code: 1006, reason: "drop" });
-    await vi.advanceTimersByTimeAsync(60_000);
-    const ws3 = FakeWS.instances.at(-1)!;
+    const ws3 = await waitForReconnectSocket(countBeforeWs3);
+    expect(ws3).not.toBe(ws2);
+    expect(ws3.readyState).toBe(0);
     ws3.open();
     const helloIdle = helloFrames(ws3).at(-1)!;
     expect(helloIdle.peers[0].inFlight).toBe(false);

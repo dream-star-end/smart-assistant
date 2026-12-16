@@ -28,6 +28,12 @@ import {
   recordMemoryUsageEvent,
 } from '@openclaude/storage'
 
+import {
+  AUTO_DREAM_LIMIT_IDS as LIM,
+  autoDreamLimits,
+  renderAutoDreamExcerpt,
+} from './autoDreamLimits.js'
+export { renderAutoDreamExcerpt }
 import { type AutoDreamPolicy, AutoDreamPolicyClient } from './autoDreamPolicy.js'
 import { runSemanticConsolidation } from './autoDreamSemanticConsolidator.js'
 import type { SessionStreamEvent } from './engine/engineEvents.js'
@@ -36,31 +42,24 @@ const USER_CHANNELS = new Set(['webchat', 'wechat', 'telegram'])
 const SCAN_THROTTLE_MS = 10 * 60_000
 const JANITOR_THROTTLE_MS = 6 * 60 * 60_000
 const JANITOR_RETRY_BACKOFF_MS = 5 * 60_000
-const MAX_MEMORY_FILES = 50
-const MAX_MEMORY_CHARS = 30_000
-const MAX_MEMORY_FILE_CHARS = 8_000
-const MAX_EXCERPTS = 8
-const MAX_EXCERPT_CHARS = 5_000
-const MAX_EXCERPTS_CHARS = 30_000
-// Preferences and corrections live in what the user said; long assistant
-// replies are clipped to head + tail so they cannot crowd the user out.
-const MAX_EXCERPT_TURNS = 16
-const MAX_USER_TURN_CHARS = 1_200
-const MAX_ASSISTANT_TURN_HEAD_CHARS = 300
-const MAX_ASSISTANT_TURN_TAIL_CHARS = 200
-// Every memory file is listed (file/type/name/description) even when its body
-// does not fit the snapshot, so duplicate detection covers the whole corpus.
-const MAX_INDEX_ENTRIES = 200
-const MAX_INDEX_CHARS = 16_000
-const MAX_INDEX_FIELD_CHARS = 160
-const MAX_UPSERTS = 12
-const MAX_DELETES = 8
-const MAX_BODY_CHARS = 8_000
-const MAX_TOTAL_BODY_CHARS = 40_000
+const MAX_MEMORY_FILES = autoDreamLimits.resolve(LIM.memoryMaxFiles)
+const MAX_MEMORY_CHARS = autoDreamLimits.resolve(LIM.memoryMaxChars)
+const MAX_MEMORY_FILE_CHARS = autoDreamLimits.resolve(LIM.memoryMaxFileChars)
+const MAX_EXCERPTS = autoDreamLimits.resolve(LIM.excerptsMaxCount)
+const MAX_EXCERPT_CHARS = autoDreamLimits.resolve(LIM.excerptsMaxCharsPerSession)
+const MAX_EXCERPTS_CHARS = autoDreamLimits.resolve(LIM.excerptsMaxTotalChars)
+const MAX_EXCERPT_TURNS = autoDreamLimits.resolve(LIM.excerptsMaxTurns)
+const MAX_INDEX_ENTRIES = autoDreamLimits.resolve(LIM.indexMaxEntries)
+const MAX_INDEX_CHARS = autoDreamLimits.resolve(LIM.indexMaxChars)
+const MAX_INDEX_FIELD_CHARS = autoDreamLimits.resolve(LIM.indexMaxFieldChars)
+const MAX_UPSERTS = autoDreamLimits.resolve(LIM.proposalMaxUpserts)
+const MAX_DELETES = autoDreamLimits.resolve(LIM.proposalMaxDeletes)
+const MAX_BODY_CHARS = autoDreamLimits.resolve(LIM.proposalMaxBodyChars)
+const MAX_TOTAL_BODY_CHARS = autoDreamLimits.resolve(LIM.proposalMaxTotalBodyChars)
 const MEMORY_TYPES: ReadonlySet<MemoryType> = new Set(['user', 'feedback', 'project', 'reference'])
-const MAX_REPORT_SUMMARY_CHARS = 1_000
+const MAX_REPORT_SUMMARY_CHARS = autoDreamLimits.resolve(LIM.reportMaxSummaryChars)
 const MAX_REPORT_CHANGES = MAX_UPSERTS + MAX_DELETES
-export const MAX_AUTO_DREAM_RUN_MS = 2 * 60 * 60_000
+export const MAX_AUTO_DREAM_RUN_MS = autoDreamLimits.resolve(LIM.runMaxDurationMs)
 const REPORT_SUCCESS_CHANGED = '已完成本次长期记忆整理。'
 const REPORT_SUCCESS_NOOP = '已检查近期会话，没有发现需要调整的长期记忆。'
 const REPORT_FAILED_NO_CHANGE = '本次整理未完成，没有改动记忆。'
@@ -423,6 +422,9 @@ export class AutoDreamService {
       const startedAt = parseTime(state.startedAt)
       const now = this.now()
       if (startedAt !== null && now - startedAt < MAX_AUTO_DREAM_RUN_MS) return
+      if (startedAt !== null) {
+        autoDreamLimits.enforce(LIM.runMaxDurationMs, Math.max(MAX_AUTO_DREAM_RUN_MS + 1, now - startedAt))
+      }
       const finishedAt = new Date(now).toISOString()
       const report = failedReport(
         finishedAt,
@@ -1234,6 +1236,8 @@ export function formatAutoDreamReceipt(report: AutoDreamLastReport): {
 async function snapshotMemory(agentId: string, projectId?: string): Promise<MemorySnapshot> {
   const memdir = new MemoryDir(agentId)
   const all = await memdir.list()
+  autoDreamLimits.enforce(LIM.memoryMaxFiles, all.length)
+  autoDreamLimits.enforce(LIM.indexMaxEntries, all.length)
   const files = all.slice(0, MAX_MEMORY_FILES)
   const rendered: MemorySnapshot['rendered'] = []
   const versions = new Map<string, string>()
@@ -1242,6 +1246,9 @@ async function snapshotMemory(agentId: string, projectId?: string): Promise<Memo
   const indexedFiles = new Set<string>()
   let indexUsed = 0
   for (const meta of all.slice(0, MAX_INDEX_ENTRIES)) {
+    if (meta.name.length > MAX_INDEX_FIELD_CHARS) autoDreamLimits.enforce(LIM.indexMaxFieldChars, meta.name.length)
+    if (meta.description.length > MAX_INDEX_FIELD_CHARS)
+      autoDreamLimits.enforce(LIM.indexMaxFieldChars, meta.description.length)
     const entry: MemoryIndexEntry = {
       file: meta.file,
       type: cleanReportText(meta.type, 16),
@@ -1251,7 +1258,7 @@ async function snapshotMemory(agentId: string, projectId?: string): Promise<Memo
     }
     if (!scanMemoryContent(`${entry.name}\n${entry.description}`).ok) continue
     const cost = JSON.stringify(entry).length
-    if (indexUsed + cost > MAX_INDEX_CHARS) break
+    if (autoDreamLimits.enforce(LIM.indexMaxChars, indexUsed + cost).exceeded) break
     index.push(entry)
     indexedFiles.add(meta.file)
     indexUsed += cost
@@ -1260,12 +1267,17 @@ async function snapshotMemory(agentId: string, projectId?: string): Promise<Memo
   for (const meta of files) {
     const row = await memdir.read(meta.file)
     if (!row) continue
-    if (!scanMemoryContent(row.content).ok || used >= MAX_MEMORY_CHARS) continue
+    if (!scanMemoryContent(row.content).ok) continue
+    if (used >= MAX_MEMORY_CHARS) {
+      autoDreamLimits.enforce(LIM.memoryMaxChars, used + row.content.length)
+      continue
+    }
     const remaining = MAX_MEMORY_CHARS - used
-    // A file is mutable only when the model sees it in full. Omitting an
-    // oversized/aggregate-truncated file protects unseen facts: a hallucinated
-    // upsert becomes create-only CAS and a delete fails proposal validation.
-    if (row.content.length > MAX_MEMORY_FILE_CHARS || row.content.length > remaining) continue
+    if (autoDreamLimits.enforce(LIM.memoryMaxFileChars, row.content.length).exceeded) continue
+    if (row.content.length > remaining) {
+      autoDreamLimits.enforce(LIM.memoryMaxChars, used + row.content.length)
+      continue
+    }
     versions.set(meta.file, row.version)
     metadata.set(meta.file, {
       type: MEMORY_TYPES.has(meta.type as MemoryType) ? (meta.type as MemoryType) : 'project',
@@ -1317,40 +1329,6 @@ async function snapshotMemory(agentId: string, projectId?: string): Promise<Memo
   return { rendered, versions, metadata, index }
 }
 
-function clipAssistantTurn(text: string): string {
-  const max = MAX_ASSISTANT_TURN_HEAD_CHARS + MAX_ASSISTANT_TURN_TAIL_CHARS
-  if (text.length <= max) return text
-  return `${text.slice(0, MAX_ASSISTANT_TURN_HEAD_CHARS)} …（中略）… ${text.slice(-MAX_ASSISTANT_TURN_TAIL_CHARS)}`
-}
-
-/**
- * One session as alternating lines. User turns are kept (each capped), the
- * assistant's are clipped to head + tail, and when the session still exceeds
- * the per-session budget the oldest whole turns are dropped first.
- */
-export function renderAutoDreamExcerpt(
-  turns: ReadonlyArray<{ role: string; content: string }>,
-  maxChars: number,
-): string {
-  const lines = turns.slice(-MAX_EXCERPT_TURNS).map((row) => {
-    const text = row.content.trim()
-    return row.role === 'user'
-      ? `User: ${text.slice(0, MAX_USER_TURN_CHARS)}`
-      : `Assistant: ${clipAssistantTurn(text)}`
-  })
-  const kept: string[] = []
-  let used = 0
-  for (let i = lines.length - 1; i >= 0; i--) {
-    const line = lines[i] as string
-    const cost = line.length + (kept.length > 0 ? 2 : 0)
-    if (used + cost > maxChars) break
-    kept.unshift(line)
-    used += cost
-  }
-  if (kept.length === 0 && lines.length > 0) return (lines.at(-1) as string).slice(0, maxChars)
-  return kept.join('\n\n')
-}
-
 async function buildExcerpts(
   trigger: AutoDreamTrigger,
   metas: AutoDreamSuccessfulSession[],
@@ -1362,7 +1340,14 @@ async function buildExcerpts(
     channel: string,
     turns: ReadonlyArray<{ role: string; content: string }>,
   ): void => {
-    if (out.length >= MAX_EXCERPTS || used >= MAX_EXCERPTS_CHARS) return
+    if (out.length >= MAX_EXCERPTS) {
+      autoDreamLimits.enforce(LIM.excerptsMaxCount, out.length + 1)
+      return
+    }
+    if (used >= MAX_EXCERPTS_CHARS) {
+      autoDreamLimits.enforce(LIM.excerptsMaxTotalChars, used + 1)
+      return
+    }
     const text = renderAutoDreamExcerpt(
       turns,
       Math.min(MAX_EXCERPT_CHARS, MAX_EXCERPTS_CHARS - used),
@@ -1442,11 +1427,11 @@ export function validateProposal(output: string, memory: MemorySnapshot): Propos
   if (!isExactObject(raw, ['upserts', 'deletes', 'summary']))
     throw new Error('AUTO_DREAM_INVALID_SHAPE')
   const top = raw as Record<string, unknown>
-  if (!Array.isArray(top.upserts) || top.upserts.length > MAX_UPSERTS)
+  if (!Array.isArray(top.upserts) || autoDreamLimits.enforce(LIM.proposalMaxUpserts, top.upserts.length).exceeded)
     throw new Error('AUTO_DREAM_INVALID_UPSERTS')
-  if (!Array.isArray(top.deletes) || top.deletes.length > MAX_DELETES)
+  if (!Array.isArray(top.deletes) || autoDreamLimits.enforce(LIM.proposalMaxDeletes, top.deletes.length).exceeded)
     throw new Error('AUTO_DREAM_INVALID_DELETES')
-  if (typeof top.summary !== 'string' || top.summary.length > 1_000)
+  if (typeof top.summary !== 'string' || autoDreamLimits.enforce(LIM.reportMaxSummaryChars, top.summary.length).exceeded)
     throw new Error('AUTO_DREAM_INVALID_SUMMARY')
 
   const upserts: ProposalUpsert[] = []
@@ -1475,10 +1460,11 @@ export function validateProposal(output: string, memory: MemorySnapshot): Propos
       throw new Error('AUTO_DREAM_INVALID_DESCRIPTION')
     if (typeof row.type !== 'string' || !MEMORY_TYPES.has(row.type as MemoryType))
       throw new Error('AUTO_DREAM_INVALID_TYPE')
-    if (typeof row.body !== 'string' || row.body.length > MAX_BODY_CHARS)
+    if (typeof row.body !== 'string' || autoDreamLimits.enforce(LIM.proposalMaxBodyChars, row.body.length).exceeded)
       throw new Error('AUTO_DREAM_INVALID_BODY')
     totalBody += row.body.length
-    if (totalBody > MAX_TOTAL_BODY_CHARS) throw new Error('AUTO_DREAM_BODY_BUDGET_EXCEEDED')
+    if (autoDreamLimits.enforce(LIM.proposalMaxTotalBodyChars, totalBody).exceeded)
+      throw new Error('AUTO_DREAM_BODY_BUDGET_EXCEEDED')
     const content = `---\nname: ${row.name.trim()}\ndescription: ${row.description.trim()}\ntype: ${row.type}\n---\n${row.body.trimEnd()}\n`
     if (!scanMemoryContent(content).ok) throw new Error('AUTO_DREAM_UNSAFE_MEMORY_CONTENT')
     upsertFiles.add(row.file)

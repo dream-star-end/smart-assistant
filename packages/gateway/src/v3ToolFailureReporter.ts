@@ -25,34 +25,43 @@ import {
 import { type GatewayEventBus, eventBus } from './eventBus.js'
 import { createLogger } from './logger.js'
 import { runtimeConfigClient } from './runtimeConfigClient.js'
+import {
+  TOOL_FAILURE_REPORTER_LIMIT_IDS as LIM,
+  capFieldString as cap,
+  chunkBoundedEvents,
+  optionalBoundedString,
+  optionalNonNegInt,
+  optionalStringList,
+  safeFieldString as safeString,
+  splitBoundedRollupCounts,
+  toolFailureReporterLimits,
+} from './v3ToolFailureReporterLimits.js'
 
 const log = createLogger({ module: 'v3ToolFailureReporter' })
 
 export { TOOL_FAILURE_AUDIT_PATH, TOOL_CALL_ROLLUP_PATH, TURN_OBSERVATION_PATH }
 export const TOOL_AUDIT_SCHEMA_HEADER = 'x-openclaude-tool-audit-schema'
 
-const MAX_FIELD_CHARS = 512
-const ENTRY_TTL_MS = 24 * 60 * 60 * 1000
+const ENTRY_TTL_MS = toolFailureReporterLimits.resolve(LIM.queueEntryTtlMs)
 const DRAIN_INTERVAL_MS = 30_000
 const ROLLUP_INTERVAL_MS = 5 * 60_000
 const RETRY_BACKOFF_BASE_MS = 5_000
 const RETRY_BACKOFF_MAX_MS = 5 * 60_000
-const ATTEMPT_TIMEOUT_MS = 10_000
+const ATTEMPT_TIMEOUT_MS = toolFailureReporterLimits.resolve(LIM.httpAttemptTimeoutMs)
 const ENQUEUE_DRAIN_DEBOUNCE_MS = 50
-const MAX_ROLLUP_DIMENSIONS = 256
-const MAX_ROLLUP_COUNT = 1_000_000
-/** 磁盘队列条数上限:master 长期不可达时不允许队列无界膨胀(默认 500,测试可注入)。 */
-const MAX_QUEUE_ENTRIES = 500
-/** 队列超限丢弃的 warn 限频窗口:突发失败风暴下防日志刷屏。 */
+const MAX_ROLLUP_DIMENSIONS = toolFailureReporterLimits.resolve(LIM.rollupMaxDimensions)
+const MAX_ROLLUP_COUNT = toolFailureReporterLimits.resolve(LIM.rollupMaxCount)
+const MAX_QUEUE_ENTRIES = toolFailureReporterLimits.resolve(LIM.queueMaxEntries)
 const QUEUE_OVERFLOW_WARN_INTERVAL_MS = 60_000
 const FAILURE_QUEUE_PREFIX = 'failure-'
 const ROLLUP_QUEUE_PREFIX = 'rollup-'
 const TURN_QUEUE_PREFIX = 'turn-'
 const DIAGNOSTIC_RING_SUBDIR = 'diagnostics'
 const DIAGNOSTIC_FILE_PREFIX = 'diag-'
-export const MAX_LOCAL_DIAGNOSTIC_RING_ENTRIES = 50
-/** 孤儿 .tmp-* 临时文件回收阈值(1h,严格按 OS wall clock 判断,绝不误删正在写入的临时文件)。 */
-const ORPHAN_TMP_TTL_MS = 60 * 60_000
+export const MAX_LOCAL_DIAGNOSTIC_RING_ENTRIES = toolFailureReporterLimits.resolve(
+  LIM.diagnosticRingMaxEntries,
+)
+const ORPHAN_TMP_TTL_MS = toolFailureReporterLimits.resolve(LIM.orphanTmpTtlMs)
 const ORPHAN_TMP_NAME_RE = /\.tmp-[A-Za-z0-9._-]+$/
 
 export const TOOL_FAILURE_AUDIT_ENV = 'OC_TOOL_FAILURE_AUDIT'
@@ -185,42 +194,21 @@ export interface TurnObservationPayload {
   contextEvents?: ContextEvalWireEvent[]
 }
 
-const MAX_PENDING_CONTEXT_EVAL_EVENTS = 64
-const MAX_CONTEXT_EVENTS_PER_TURN = 16
-/** Hard UTF-8 serialized byte budget for a single `contextEvents` array (16 KiB) to stay safely under 32/64 KiB body caps. */
-export const MAX_CONTEXT_EVENTS_BATCH_BYTES = 16_384
-const MAX_CONTEXT_SLOTS = 32
-const MAX_CONTEXT_STEPS = 32
+const MAX_PENDING_CONTEXT_EVAL_EVENTS = toolFailureReporterLimits.resolve(
+  LIM.contextEvalMaxPendingEvents,
+)
+const MAX_CONTEXT_EVENTS_PER_TURN = toolFailureReporterLimits.resolve(
+  LIM.contextEvalMaxEventsPerTurn,
+)
+export const MAX_CONTEXT_EVENTS_BATCH_BYTES = toolFailureReporterLimits.resolve(
+  LIM.contextEvalMaxBatchBytes,
+)
+const MAX_CONTEXT_SLOTS = toolFailureReporterLimits.resolve(LIM.contextEvalMaxSlots)
+const MAX_CONTEXT_STEPS = toolFailureReporterLimits.resolve(LIM.contextEvalMaxSteps)
 const CONTEXT_EVAL_ORPHAN_AGE_MS = 15_000
-/** Traced events wait 120s before orphan flush so long-running turns can merge them onto `turn.completed`. */
 export const CONTEXT_EVAL_TRACED_ORPHAN_AGE_MS = 120_000
 
 const pendingContextEvalEvents: ContextEvalWireEvent[] = []
-
-function optionalBoundedString(value: unknown, max: number): string | undefined {
-  if (typeof value !== 'string') return undefined
-  const trimmed = value.trim()
-  if (!trimmed) return undefined
-  return trimmed.length <= max ? trimmed : trimmed.slice(0, max)
-}
-
-function optionalNonNegInt(value: unknown, max = 1_000_000_000): number | undefined {
-  if (typeof value !== 'number' || !Number.isFinite(value)) return undefined
-  const n = Math.trunc(value)
-  if (n < 0) return 0
-  return Math.min(n, max)
-}
-
-function optionalStringList(value: unknown, maxItems: number, maxLen: number): string[] | undefined {
-  if (!Array.isArray(value)) return undefined
-  const out: string[] = []
-  for (const item of value) {
-    if (out.length >= maxItems) break
-    const s = optionalBoundedString(item, maxLen)
-    if (s) out.push(s)
-  }
-  return out
-}
 
 /**
  * Buffer a privacy-safe context compaction or prompt context decision event.
@@ -255,8 +243,8 @@ export function enqueueContextEvalEvent(input: ContextEvalEventInput): ContextEv
   const droppedEntries = optionalNonNegInt(input.droppedEntries, 1_000_000)
   const totalBytes = optionalNonNegInt(input.totalBytes)
   const tokensEstimate = optionalNonNegInt(input.tokensEstimate)
-  const changedSlots = optionalStringList(input.changedSlots, MAX_CONTEXT_SLOTS, 64)
-  const degradedSteps = optionalStringList(input.degradedSteps, MAX_CONTEXT_STEPS, 64)
+  const changedSlots = optionalStringList(input.changedSlots, MAX_CONTEXT_SLOTS, 64, LIM.contextEvalMaxSlots)
+  const degradedSteps = optionalStringList(input.degradedSteps, MAX_CONTEXT_STEPS, 64, LIM.contextEvalMaxSteps)
   const observedAt =
     typeof input.observedAt === 'number' && Number.isSafeInteger(input.observedAt) && input.observedAt > 0
       ? input.observedAt
@@ -291,8 +279,14 @@ export function enqueueContextEvalEvent(input: ContextEvalEventInput): ContextEv
     if (wire.changedSlots && wire.changedSlots.length > 8) wire.changedSlots = wire.changedSlots.slice(0, 8)
     if (wire.degradedSteps && wire.degradedSteps.length > 8) wire.degradedSteps = wire.degradedSteps.slice(0, 8)
   }
-  while (pendingContextEvalEvents.length >= MAX_PENDING_CONTEXT_EVAL_EVENTS) {
-    pendingContextEvalEvents.shift()
+  if (pendingContextEvalEvents.length >= MAX_PENDING_CONTEXT_EVAL_EVENTS) {
+    toolFailureReporterLimits.enforce(
+      LIM.contextEvalMaxPendingEvents,
+      pendingContextEvalEvents.length + 1,
+    )
+    while (pendingContextEvalEvents.length >= MAX_PENDING_CONTEXT_EVAL_EVENTS) {
+      pendingContextEvalEvents.shift()
+    }
   }
   pendingContextEvalEvents.push(wire)
   return wire
@@ -304,28 +298,7 @@ export function chunkContextEvalEvents(
   maxItems = MAX_CONTEXT_EVENTS_PER_TURN,
   maxBytes = MAX_CONTEXT_EVENTS_BATCH_BYTES,
 ): ContextEvalWireEvent[][] {
-  if (events.length === 0) return []
-  const itemLimit = Math.max(1, Math.min(MAX_CONTEXT_EVENTS_PER_TURN, Math.trunc(maxItems)))
-  const byteLimit = Math.max(256, Math.trunc(maxBytes))
-  const chunks: ContextEvalWireEvent[][] = []
-  let current: ContextEvalWireEvent[] = []
-  let currentBytes = 2 // "[]"
-  for (const ev of events) {
-    const evBytes = Buffer.byteLength(JSON.stringify(ev), 'utf8')
-    const sepBytes = current.length > 0 ? 1 : 0
-    if (
-      current.length > 0 &&
-      (current.length >= itemLimit || currentBytes + sepBytes + evBytes > byteLimit)
-    ) {
-      chunks.push(current)
-      current = []
-      currentBytes = 2
-    }
-    current.push(ev)
-    currentBytes += (current.length > 1 ? 1 : 0) + evBytes
-  }
-  if (current.length > 0) chunks.push(current)
-  return chunks
+  return chunkBoundedEvents(events, maxItems, maxBytes)
 }
 
 function buildContextOnlyPayload(
@@ -488,14 +461,6 @@ export function defaultToolFailureQueueDir(): string {
 
 type QueueKind = 'failure' | 'rollup' | 'turn'
 
-function cap(value: string, max: number): string {
-  return value.length <= max ? value : `${value.slice(0, Math.max(0, max - 12))}…[truncated]`
-}
-
-function safeString(value: unknown, fallback: string, max = MAX_FIELD_CHARS): string {
-  return typeof value === 'string' && value.trim().length > 0 ? cap(value.trim(), max) : fallback
-}
-
 function retryBackoffMs(attempts: number): number {
   if (attempts <= 0) return 0
   return Math.min(RETRY_BACKOFF_BASE_MS * 2 ** Math.min(attempts - 1, 20), RETRY_BACKOFF_MAX_MS)
@@ -619,7 +584,11 @@ export async function sendToolFailureReport(
   opts: { fetchImpl?: FetchLike; timeoutMs?: number } = {},
 ): Promise<void> {
   const controller = new AbortController()
-  const timer = setTimeout(() => controller.abort(), opts.timeoutMs ?? ATTEMPT_TIMEOUT_MS)
+  const timeoutMs = opts.timeoutMs ?? ATTEMPT_TIMEOUT_MS
+  const timer = setTimeout(() => {
+    toolFailureReporterLimits.enforce(LIM.httpAttemptTimeoutMs, Math.max(timeoutMs + 1, ATTEMPT_TIMEOUT_MS + 1))
+    controller.abort()
+  }, timeoutMs)
   const fetchImpl = opts.fetchImpl ?? fetch
   try {
     let outgoing = initialFailurePayload(payload)
@@ -657,7 +626,11 @@ export async function sendToolCallRollup(
   opts: { fetchImpl?: FetchLike; timeoutMs?: number } = {},
 ): Promise<void> {
   const controller = new AbortController()
-  const timer = setTimeout(() => controller.abort(), opts.timeoutMs ?? ATTEMPT_TIMEOUT_MS)
+  const timeoutMs = opts.timeoutMs ?? ATTEMPT_TIMEOUT_MS
+  const timer = setTimeout(() => {
+    toolFailureReporterLimits.enforce(LIM.httpAttemptTimeoutMs, Math.max(timeoutMs + 1, ATTEMPT_TIMEOUT_MS + 1))
+    controller.abort()
+  }, timeoutMs)
   const fetchImpl = opts.fetchImpl ?? fetch
   try {
     let res = await postReport(TOOL_CALL_ROLLUP_PATH, payload, cfg, fetchImpl, controller.signal)
@@ -694,7 +667,11 @@ export async function sendTurnObservation(
   opts: { fetchImpl?: FetchLike; timeoutMs?: number } = {},
 ): Promise<void> {
   const controller = new AbortController()
-  const timer = setTimeout(() => controller.abort(), opts.timeoutMs ?? ATTEMPT_TIMEOUT_MS)
+  const timeoutMs = opts.timeoutMs ?? ATTEMPT_TIMEOUT_MS
+  const timer = setTimeout(() => {
+    toolFailureReporterLimits.enforce(LIM.httpAttemptTimeoutMs, Math.max(timeoutMs + 1, ATTEMPT_TIMEOUT_MS + 1))
+    controller.abort()
+  }, timeoutMs)
   const fetchImpl = opts.fetchImpl ?? fetch
   try {
     let res = await postReport(TURN_OBSERVATION_PATH, payload, cfg, fetchImpl, controller.signal)
@@ -810,6 +787,7 @@ async function writeDiagnosticRingEntry(
     .filter((f) => f.startsWith(DIAGNOSTIC_FILE_PREFIX) && f.endsWith('.json'))
     .sort()
   if (existing.length >= maxCap) {
+    toolFailureReporterLimits.enforce(LIM.diagnosticRingMaxEntries, existing.length + 1)
     const stale = existing.slice(0, existing.length - maxCap + 1)
     await Promise.all(stale.map((f) => unlink(join(diagDir, f)).catch(() => {})))
   }
@@ -999,6 +977,7 @@ export function makeToolFailureReporter(deps: MakeToolFailureReporterDeps): Tool
           const st = await lstat(fullPath)
           if (st.isSymbolicLink() || !st.isFile()) continue
           if (wallNow - st.mtimeMs >= ORPHAN_TMP_TTL_MS) {
+            toolFailureReporterLimits.enforce(LIM.orphanTmpTtlMs, Math.max(ORPHAN_TMP_TTL_MS + 1, wallNow - st.mtimeMs))
             await unlink(fullPath).catch(() => {})
           }
         } catch {
@@ -1033,6 +1012,7 @@ export function makeToolFailureReporter(deps: MakeToolFailureReporterDeps): Tool
       .filter((f) => f.endsWith('.json') && fileKind(f) === kind)
       .sort()
     if (existing.length >= cap) {
+      toolFailureReporterLimits.enforce(LIM.queueMaxEntries, existing.length + 1)
       const overflow = existing.slice(0, existing.length - cap + 1)
       await Promise.all(overflow.map((f) => unlink(join(targetDir, f)).catch(() => {})))
       if (now() - lastOverflowWarnAt >= QUEUE_OVERFLOW_WARN_INTERVAL_MS) {
@@ -1075,33 +1055,7 @@ export function makeToolFailureReporter(deps: MakeToolFailureReporterDeps): Tool
   }
 
   function splitRollupCounts(counts: ToolCallRollupCount[]): ToolCallRollupCount[][] {
-    if (counts.length === 0) return [[]]
-    const batches: Array<{ counts: ToolCallRollupCount[]; dimensions: Set<string> }> = []
-    for (const count of counts) {
-      const dimension = JSON.stringify([count.agentId, count.toolName, count.outcome, count.errorClass, count.failureKind])
-      let remaining = count.count
-      while (remaining > 0) {
-        let target = batches.find((b) => b.counts.length < maxRollupDimensions && !b.dimensions.has(dimension))
-        if (!target) {
-          target = { counts: [], dimensions: new Set() }
-          batches.push(target)
-        }
-        const take = Math.min(remaining, maxRollupCount)
-        const allocatedDuration = remaining === take
-          ? count.totalDurationMs
-          : Math.floor((count.totalDurationMs * take) / count.count)
-        target.counts.push({
-          ...count,
-          count: take,
-          totalDurationMs: allocatedDuration,
-        })
-        count.totalDurationMs -= allocatedDuration
-        count.count -= take
-        target.dimensions.add(dimension)
-        remaining -= take
-      }
-    }
-    return batches.map((batch) => batch.counts)
+    return splitBoundedRollupCounts(counts, maxRollupDimensions, maxRollupCount)
   }
 
   function enqueueTurn(payload: TurnObservationPayload): void {
@@ -1264,6 +1218,7 @@ export function makeToolFailureReporter(deps: MakeToolFailureReporterDeps): Tool
       stats.considered += 1
       const age = now() - entry.firstSeenAt
       if (age > ENTRY_TTL_MS) {
+        toolFailureReporterLimits.enforce(LIM.queueEntryTtlMs, age)
         stats.dropped += 1
         await unlink(filepath).catch(() => {})
         log.warn('dropped expired tool report queue entry', { file })

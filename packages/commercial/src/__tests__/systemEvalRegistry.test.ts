@@ -18,6 +18,12 @@ import {
   loadMetricsRegistry,
   recordLimitHit,
 } from '../observability/systemEvalRegistry.js'
+import { sanitizeVoiceStartPayload } from '../ws/voiceTranscribe.js'
+import {
+  ActiveVoiceLimiter,
+  VOICE_TRANSCRIBE_LIMIT_IDS,
+  createVoiceTranscribeLimitRegistry,
+} from '../ws/voiceTranscribeLimits.js'
 
 const opts = {
   repoRoot: fileURLToPath(new URL('../../../../', import.meta.url)),
@@ -232,4 +238,64 @@ test('admin GET emits the v1 wire shape even when PG is offline', async (t) => {
       ])
     } else assert.equal(body.metricCount, 12)
   }
+})
+
+test('voiceTranscribe live limit.hit flows into systemEvalRegistry and overview limitHitsTop', async () => {
+  const before =
+    getTopLimitHits(200).find((h) => h.limitId === VOICE_TRANSCRIBE_LIMIT_IDS.contextMaxMessages)
+      ?.hits ?? 0
+  const beforePerUser =
+    getTopLimitHits(200).find(
+      (h) => h.limitId === VOICE_TRANSCRIBE_LIMIT_IDS.concurrencyMaxPerUser,
+    )?.hits ?? 0
+
+  sanitizeVoiceStartPayload({
+    mimeType: 'audio/webm;codecs=opus',
+    context: Array.from({ length: 15 }, (_, i) => ({ role: 'user', text: `msg-${i}` })),
+    keyterms: Array.from({ length: 55 }, (_, i) => `term-${i}`),
+  })
+
+  const observed: string[] = []
+  const limits = createVoiceTranscribeLimitRegistry({
+    overrides: { [VOICE_TRANSCRIBE_LIMIT_IDS.concurrencyMaxPerUser]: 1 },
+    onLimitHit: (ev) => {
+      observed.push(ev.limitId)
+    },
+  })
+  const limiter = new ActiveVoiceLimiter(1, 50, limits)
+  assert.equal(limiter.tryAcquire(42n), true)
+  assert.equal(limiter.tryAcquire(42n), false)
+  limiter.release(42n)
+
+  // Flush microtask queue used by LimitRegistry.enforce async hook emission
+  await new Promise<void>((resolve) => queueMicrotask(resolve))
+  await new Promise<void>((resolve) => queueMicrotask(resolve))
+
+  assert.deepEqual(observed, [VOICE_TRANSCRIBE_LIMIT_IDS.concurrencyMaxPerUser])
+  const hits = getTopLimitHits(200)
+  const ctxHit = hits.find((h) => h.limitId === VOICE_TRANSCRIBE_LIMIT_IDS.contextMaxMessages)
+  const keytermHit = hits.find((h) => h.limitId === VOICE_TRANSCRIBE_LIMIT_IDS.keytermsMaxCount)
+  const perUserHit = hits.find(
+    (h) => h.limitId === VOICE_TRANSCRIBE_LIMIT_IDS.concurrencyMaxPerUser,
+  )
+  assert.ok(ctxHit && ctxHit.hits === before + 1)
+  assert.equal(ctxHit.category, 'voice_transcribe.context')
+  assert.equal(ctxHit.actionTaken, 'truncate_with_ref')
+  assert.ok(keytermHit && keytermHit.hits >= 1)
+  assert.ok(perUserHit && perUserHit.hits === beforePerUser + 1)
+  assert.equal(perUserHit.actionTaken, 'backpressure')
+
+  const overview = await buildSystemEvalOverview(
+    {
+      async query(sql: string) {
+        return { rows: [samples[/FROM (\w+)/.exec(sql)?.[1] ?? '']] }
+      },
+    },
+    opts,
+  )
+  assert.ok(
+    overview.limitHitsTop.some(
+      (h) => h.limitId === VOICE_TRANSCRIBE_LIMIT_IDS.contextMaxMessages,
+    ),
+  )
 })
