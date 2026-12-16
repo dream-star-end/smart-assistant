@@ -191,7 +191,6 @@ async function runBounded<T>(
       settled = true;
       resolve({ timedOut: true });
     }, timeoutMs);
-    timer.unref?.();
     task.then(
       (value) => {
         if (settled) return;
