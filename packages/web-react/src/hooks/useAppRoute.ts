@@ -69,7 +69,7 @@ export function parseSessionPath(pathname: string): string | null {
   return m ? m[1] : null
 }
 
-/** 工作区视图：对话主区 vs 任务面板全屏主区 vs 项目主页 vs 站点工作区 vs 资料库 vs 专家 vs 插件/技能 vs 自动化 vs 记忆 vs 组织。 */
+/** 工作区视图：对话主区 vs 任务面板全屏主区 vs 项目主页 vs 站点工作区 vs 资料库 vs 专家 vs 插件/技能 vs 自动化 vs 记忆 vs 组织 vs 行动中心。 */
 export type WorkspaceView =
   | 'chat'
   | 'board'
@@ -81,6 +81,7 @@ export type WorkspaceView =
   | 'automations'
   | 'memory'
   | 'org'
+  | 'actions'
 
 export type OrgRoute = { section: OrgSection }
 
@@ -174,6 +175,11 @@ export function parseMemoryPath(pathname: string): boolean {
   return pathname === '/memory'
 }
 
+/** `/actions` → true。只认精确路径，不吃 `/actions/` 或子路径。 */
+export function parseActionsPath(pathname: string): boolean {
+  return pathname === '/actions'
+}
+
 /** 站点工作区位置：null = 列表主页 `/sites`；非空 = 站点详情 `/sites/<slug>`。 */
 export type SitesRoute = { slug: string | null }
 
@@ -248,6 +254,7 @@ export function workspaceWantPath(
   if (workspace === 'automations') return '/automations'
   if (workspace === 'memory') return '/memory'
   if (workspace === 'org') return orgPath(orgSection)
+  if (workspace === 'actions') return '/actions'
   // project 工作区缺位置（不应发生）时按对话处理，不产出无效的 `/p/`。
   if (workspace === 'project' && project) return projectPath(project)
   if (activeId && isAssistantPrimarySessionId(activeId)) return '/'
@@ -677,6 +684,8 @@ export function useAppRoute(opts: UseAppRouteOptions): void {
         cbRef.current.onOpenPluginsSkills?.(poppedPluginsTab)
       } else if (parseAutomationsPath(location.pathname)) {
         cbRef.current.onPopWorkspace?.('automations')
+      } else if (parseActionsPath(location.pathname)) {
+        cbRef.current.onPopWorkspace?.('actions')
       } else if (parseMemoryPath(location.pathname)) {
         cbRef.current.onPopWorkspace?.('memory')
         const normalized = withPanelParams(query, 'settings', null, null, null, {
@@ -913,4 +922,51 @@ export function useAppRoute(opts: UseAppRouteOptions): void {
     if (q === current.toString()) return
     history.replaceState({}, '', location.pathname + (q ? `?${q}` : '') + location.hash)
   }, [enabled, workspace, boardView, boardTicket, boardTicketType])
+}
+
+export function useActionsRoute(opts: {
+  enabled: boolean
+  inWorkspace: boolean
+  actionsOpen: boolean
+  openActions: () => void
+  closeActions: () => void
+  onPopToBoard?: () => void
+  onPopToSites?: (slug: string | null) => void
+  onPopToLibrary?: () => void
+  onPopToExperts?: () => void
+  onPopToPlugins?: (tab: PluginsSkillsRouteTab) => void
+  onPopToOrg?: (section: OrgSection) => void
+  onPopToSession?: (id: string) => void
+  onPopToRoot?: () => void
+}): void {
+  const cbRef = useRef(opts)
+  cbRef.current = opts
+  useEffect(() => {
+    if (!opts.enabled || !opts.actionsOpen || location.pathname === '/actions') return
+    history.pushState({}, '', '/actions' + location.search + location.hash)
+  }, [opts.enabled, opts.actionsOpen])
+  useEffect(() => {
+    if (!opts.enabled) return
+    const onPop = () => {
+      if (!cbRef.current.inWorkspace) return
+      const p = location.pathname
+      if (parseActionsPath(p)) { cbRef.current.openActions(); return }
+      if (!cbRef.current.actionsOpen) return
+      cbRef.current.closeActions()
+      const sites = parseSitesPath(p)
+      const plugins = parsePluginsSkillsPath(p)
+      const org = parseOrgPath(p)
+      const sid = parseSessionPath(p)
+      if (parseBoardPath(p)) cbRef.current.onPopToBoard?.()
+      else if (sites) cbRef.current.onPopToSites?.(sites.slug)
+      else if (parseLibraryPath(p)) cbRef.current.onPopToLibrary?.()
+      else if (parseExpertsPath(p)) cbRef.current.onPopToExperts?.()
+      else if (plugins) cbRef.current.onPopToPlugins?.(plugins)
+      else if (org) cbRef.current.onPopToOrg?.(org.section)
+      else if (sid) cbRef.current.onPopToSession?.(sid)
+      else if (p === '/') cbRef.current.onPopToRoot?.()
+    }
+    window.addEventListener('popstate', onPop)
+    return () => window.removeEventListener('popstate', onPop)
+  }, [opts.enabled])
 }

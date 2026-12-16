@@ -65,6 +65,27 @@ export type {
 } from './scopedCapabilityToken.js'
 
 export {
+  CAPABILITY_TOKEN_LIMIT_IDS,
+  CAPABILITY_TOKEN_LIMITS,
+  CAPABILITY_TOKEN_PREFIX,
+  createCapabilityTokenAuthority,
+  createCapabilityTokenLimitRegistry,
+  mintCapabilityToken,
+  verifyCapabilityToken,
+} from './capabilityToken.js'
+export type {
+  CapabilityTokenAuthority,
+  CapabilityTokenAuthorityOptions,
+  CapabilityTokenClaimInput,
+  CapabilityTokenFailureCode,
+  CapabilityTokenReissueResult,
+  CapabilityTokenVerifyResult,
+  MintCapabilityTokenInput,
+  ReissueCapabilityTokenInput,
+  VerifyCapabilityTokenOptions,
+} from './capabilityToken.js'
+
+export {
   TOOL_BROKER_DEFAULT_DETACHED_FALLBACK_MS,
   TOOL_BROKER_DEFAULT_MAX_CONCURRENCY,
   TOOL_BROKER_DEFAULT_MAX_INLINE_PAYLOAD_BYTES,

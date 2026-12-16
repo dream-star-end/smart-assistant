@@ -7,14 +7,22 @@ import type Database from 'better-sqlite3'
 import { assetsRevision, isUniqueConstraintError, parseBoardProjectId } from './projectContext.js'
 import { getSessionsDb } from './sessions/sqliteHandle.js'
 import { escapeLikePattern } from './sessions/types.js'
+import {
+  SESSIONS_DB_PROJECTS_LIMIT_IDS as LIM,
+  sessionsDbProjectsLimits,
+} from './sessionsDbProjectsLimits.js'
 
-export const CHAT_PROJECT_NAME_MAX = 60
+export const CHAT_PROJECT_NAME_MAX = sessionsDbProjectsLimits.resolve(LIM.chatProjectNameMax)
 
-export const CHAT_PROJECT_INSTRUCTIONS_MAX = 4000
+export const CHAT_PROJECT_INSTRUCTIONS_MAX = sessionsDbProjectsLimits.resolve(
+  LIM.chatProjectInstructionsMax,
+)
 
-export const CHAT_PROJECT_COLOR_MAX = 24
+export const CHAT_PROJECT_COLOR_MAX = sessionsDbProjectsLimits.resolve(LIM.chatProjectColorMax)
 
-export const CHAT_PROJECT_PER_USER_LIMIT = 100
+export const CHAT_PROJECT_PER_USER_LIMIT = sessionsDbProjectsLimits.resolve(
+  LIM.chatProjectPerUserLimit,
+)
 
 export type ChatProject = {
   id: string
@@ -129,21 +137,25 @@ export type ChatProjectUpdateResult =
 
 export type ChatProjectDeleteResult = { ok: true } | { ok: false; error: ChatProjectDeleteError }
 
-export const PROJECT_ASSET_NAME_MAX = 200
+export const PROJECT_ASSET_NAME_MAX = sessionsDbProjectsLimits.resolve(LIM.assetNameMax)
 
-export const PROJECT_ASSET_EXCERPT_MAX = 2000
+export const PROJECT_ASSET_EXCERPT_MAX = sessionsDbProjectsLimits.resolve(LIM.assetExcerptMax)
 
-export const PROJECT_ASSET_MIME_MAX = 128
+export const PROJECT_ASSET_MIME_MAX = sessionsDbProjectsLimits.resolve(LIM.assetMimeMax)
 
-export const PROJECT_ASSET_SESSION_ID_MAX = 128
+export const PROJECT_ASSET_SESSION_ID_MAX = sessionsDbProjectsLimits.resolve(LIM.assetSessionIdMax)
 
-export const PROJECT_ASSET_PER_PROJECT_LIMIT = 500
+export const PROJECT_ASSET_PER_PROJECT_LIMIT = sessionsDbProjectsLimits.resolve(
+  LIM.assetPerProjectLimit,
+)
 
 export const PROJECT_ASSET_LIST_LIMIT_DEFAULT = 200
 
-export const PROJECT_ASSET_LIST_LIMIT_MAX = 500
+export const PROJECT_ASSET_LIST_LIMIT_MAX = sessionsDbProjectsLimits.resolve(LIM.assetListLimitMax)
 
-export const PROJECT_ASSET_PINNED_INJECT_MAX = 20
+export const PROJECT_ASSET_PINNED_INJECT_MAX = sessionsDbProjectsLimits.resolve(
+  LIM.assetPinnedInjectMax,
+)
 
 export const PROJECT_ASSET_URL_RE = /^\/api\/media\/[0-9a-f]{64}\.[A-Za-z0-9]{1,32}$/
 
@@ -231,9 +243,13 @@ export type SearchProjectAssetsOpts = {
 
 export const PROJECT_ASSET_SEARCH_LIMIT_DEFAULT = 20
 
-export const PROJECT_ASSET_SEARCH_LIMIT_MAX = 50
+export const PROJECT_ASSET_SEARCH_LIMIT_MAX = sessionsDbProjectsLimits.resolve(
+  LIM.assetSearchLimitMax,
+)
 
-export const PROJECT_ASSET_SEARCH_QUERY_MAX = 200
+export const PROJECT_ASSET_SEARCH_QUERY_MAX = sessionsDbProjectsLimits.resolve(
+  LIM.assetSearchQueryMax,
+)
 
 export type ProjectAssetCreateInput = {
   projectId?: unknown
@@ -284,7 +300,9 @@ export type ClientSessionMetaPatch = {
   archived?: boolean
 }
 
-export const PROJECT_INSTRUCTIONS_INJECT_MAX = 4000
+export const PROJECT_INSTRUCTIONS_INJECT_MAX = sessionsDbProjectsLimits.resolve(
+  LIM.chatProjectInstructionsInjectMax,
+)
 
 /** 去掉破坏提示结构的控制字符,截断到注入上限。 */
 export function sanitizeProjectInstructions(raw: string): string {
@@ -1610,9 +1628,13 @@ export type SearchChatProjectAssetsOpts = {
 
 export const PROJECT_ASSET_PROJECT_SEARCH_LIMIT_DEFAULT = 8
 
-export const PROJECT_ASSET_PROJECT_SEARCH_LIMIT_MAX = 20
+export const PROJECT_ASSET_PROJECT_SEARCH_LIMIT_MAX = sessionsDbProjectsLimits.resolve(
+  LIM.assetProjectSearchLimitMax,
+)
 
-export const PROJECT_ASSET_PROJECT_SEARCH_QUERY_MAX = 200
+export const PROJECT_ASSET_PROJECT_SEARCH_QUERY_MAX = sessionsDbProjectsLimits.resolve(
+  LIM.assetProjectSearchQueryMax,
+)
 
 /** Shared by both backends: null = nothing to search (empty query). */
 export function normalizeChatProjectAssetSearch(

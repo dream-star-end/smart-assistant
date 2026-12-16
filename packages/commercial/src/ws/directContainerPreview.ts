@@ -49,6 +49,10 @@ import { containerPreviewTargetHash } from '@openclaude/protocol/containerPrevie
 import { type NodeAgentTarget, dialNodeAgentVerifiedTls } from '../compute-pool/nodeAgentClient.js'
 import type { Logger } from '../logging/logger.js'
 import type { AuthoritySigner } from './authoritySigner.js'
+import {
+  DIRECT_CONTAINER_PREVIEW_LIMIT_IDS as LIM,
+  directContainerPreviewLimits,
+} from './directContainerPreviewLimits.js'
 import type { ResolveContainerEndpoint } from './userChatBridge.js'
 
 const TRY_HOST_RE = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.trycloudflare\.com$/
@@ -56,21 +60,29 @@ const SESSION_ID_RE = /^[0-9a-f]{32}$/
 const BOOTSTRAP_TICKET_RE = /^[A-Za-z0-9_-]{32}$/
 const COOKIE_VALUE_RE = /^[A-Za-z0-9_-]{43}$/
 
-const BOOTSTRAP_TTL_MS = 30_000
-const HARD_TTL_MS = 30 * 60_000
-const IDLE_TTL_MS = 10 * 60_000
+const BOOTSTRAP_TTL_MS = directContainerPreviewLimits.resolve(LIM.bootstrapTtlMs)
+const HARD_TTL_MS = directContainerPreviewLimits.resolve(LIM.hardTtlMs)
+const IDLE_TTL_MS = directContainerPreviewLimits.resolve(LIM.idleTtlMs)
 const SWEEP_MS = 15_000
-const CONNECT_TIMEOUT_MS = 5_000
+const CONNECT_TIMEOUT_MS = directContainerPreviewLimits.resolve(LIM.connectTimeoutMs)
 const RESPONSE_IDLE_MS = 60_000
-const MAX_REQUEST_BODY_BYTES = 16 * 1024 * 1024
-const MAX_HTTP_REQUESTS_PER_SESSION = 32
-const DEFAULT_MAX_WS_CONNECTIONS_PER_SESSION = 16
-const DEFAULT_MAX_WS_CONNECTIONS_GLOBAL = 64
-const MAX_TUNNEL_LOG_BYTES = 64 * 1024
-const DEFAULT_GLOBAL_CAP = 4
+const MAX_REQUEST_BODY_BYTES = directContainerPreviewLimits.resolve(LIM.maxRequestBodyBytes)
+const MAX_HTTP_REQUESTS_PER_SESSION = directContainerPreviewLimits.resolve(
+  LIM.maxHttpRequestsPerSession,
+)
+const DEFAULT_MAX_WS_CONNECTIONS_PER_SESSION = directContainerPreviewLimits.resolve(
+  LIM.defaultMaxWsPerSession,
+)
+const DEFAULT_MAX_WS_CONNECTIONS_GLOBAL = directContainerPreviewLimits.resolve(
+  LIM.defaultMaxWsGlobal,
+)
+const MAX_TUNNEL_LOG_BYTES = directContainerPreviewLimits.resolve(LIM.maxTunnelLogBytes)
+const DEFAULT_GLOBAL_CAP = directContainerPreviewLimits.resolve(LIM.defaultGlobalCap)
 const DEFAULT_WARM_COUNT = 2
-const DEFAULT_TUNNEL_ACQUIRE_TIMEOUT_MS = 4_000
-const TUNNEL_START_TIMEOUT_MS = 20_000
+const DEFAULT_TUNNEL_ACQUIRE_TIMEOUT_MS = directContainerPreviewLimits.resolve(
+  LIM.defaultTunnelAcquireTimeoutMs,
+)
+const TUNNEL_START_TIMEOUT_MS = directContainerPreviewLimits.resolve(LIM.tunnelStartTimeoutMs)
 
 const PREVIEW_SECURITY_HEADERS: Record<string, string> = {
   'Cache-Control': 'no-store',

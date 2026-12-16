@@ -10,19 +10,23 @@ import {
   loadMcpBatchServers,
   type BatchMcpServerConfig,
 } from './mcpBatchConfig.js'
+import {
+  MCP_BATCH_RUNNER_LIMIT_IDS as LIM,
+  mcpBatchRunnerLimits,
+} from './mcpBatchRunnerLimits.js'
 
-export const DEFAULT_MAX_CALLS = 25
-export const HARD_MAX_CALLS = 50
-export const DEFAULT_MAX_CONCURRENCY = 3
-export const HARD_MAX_CONCURRENCY = 5
-export const DEFAULT_STEP_TIMEOUT_MS = 30_000
-export const HARD_MAX_STEP_TIMEOUT_MS = 120_000
-export const DEFAULT_TOTAL_TIMEOUT_MS = 60_000
-export const HARD_MAX_TOTAL_TIMEOUT_MS = 300_000
-export const MAX_STEP_RESULT_BYTES = 16 * 1024
-export const MAX_TOTAL_OUTPUT_BYTES = 64 * 1024
-const MAX_TOOL_DESCRIPTION_CHARS = 512
-const MAX_STDERR_TAIL_BYTES = 4096
+export const DEFAULT_MAX_CALLS = mcpBatchRunnerLimits.resolve(LIM.defaultMaxCalls)
+export const HARD_MAX_CALLS = mcpBatchRunnerLimits.resolve(LIM.hardMaxCalls)
+export const DEFAULT_MAX_CONCURRENCY = mcpBatchRunnerLimits.resolve(LIM.defaultMaxConcurrency)
+export const HARD_MAX_CONCURRENCY = mcpBatchRunnerLimits.resolve(LIM.hardMaxConcurrency)
+export const DEFAULT_STEP_TIMEOUT_MS = mcpBatchRunnerLimits.resolve(LIM.defaultStepTimeoutMs)
+export const HARD_MAX_STEP_TIMEOUT_MS = mcpBatchRunnerLimits.resolve(LIM.hardMaxStepTimeoutMs)
+export const DEFAULT_TOTAL_TIMEOUT_MS = mcpBatchRunnerLimits.resolve(LIM.defaultTotalTimeoutMs)
+export const HARD_MAX_TOTAL_TIMEOUT_MS = mcpBatchRunnerLimits.resolve(LIM.hardMaxTotalTimeoutMs)
+export const MAX_STEP_RESULT_BYTES = mcpBatchRunnerLimits.resolve(LIM.maxStepResultBytes)
+export const MAX_TOTAL_OUTPUT_BYTES = mcpBatchRunnerLimits.resolve(LIM.maxTotalOutputBytes)
+const MAX_TOOL_DESCRIPTION_CHARS = mcpBatchRunnerLimits.resolve(LIM.maxToolDescriptionChars)
+const MAX_STDERR_TAIL_BYTES = mcpBatchRunnerLimits.resolve(LIM.maxStderrTailBytes)
 
 export const MCP_BATCH_USAGE = [
   'usage:',

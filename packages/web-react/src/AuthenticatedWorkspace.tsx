@@ -8,37 +8,12 @@ import {
 import { clearAssistantReturnTarget, mergeSyncedSidebarSessions } from "./lib/assistantMode";
 import { appUpdate } from "./lib/appUpdate";
 import {
-  AccountSwitchNotice,
-  AgentGate,
-  AppDialogs,
-  AuthGate,
-  AutomationsWorkspaceView,
-  ContainerWebPreview,
-  DesktopEnrollPage,
-  ErrorBanner,
-  ExpertsWorkspaceView,
-  IdentityRecoveryNotice,
-  ImageAnnotationEditor,
-  InspectorPanel,
-  InspectorPanelContent,
-  Landing,
-  LibraryWorkspaceView,
-  MemoryWorkspaceView,
-  OrgWorkspaceView,
-  PinnedHudStack,
-  PluginsWorkspaceView,
-  ProjectHome,
-  QuickAskWindow,
-  RepoStatusBanner,
-  SitesWorkspaceView,
-  SkillsWorkspaceView,
-  SplashFallback,
-  StudioApp,
-  TaskboardView,
-  TurnCostReminder,
-  TutorialCenter,
-  UpdateBanner,
-  prefetchLazyCentersOnIdle,
+  AccountSwitchNotice, ActionsCenterPage, AgentGate, AppDialogs, AuthGate, AutomationsWorkspaceView,
+  ContainerWebPreview, DesktopEnrollPage, ErrorBanner, ExpertsWorkspaceView, IdentityRecoveryNotice,
+  ImageAnnotationEditor, InspectorPanel, InspectorPanelContent, Landing, LibraryWorkspaceView,
+  MemoryWorkspaceView, OrgWorkspaceView, PinnedHudStack, PluginsWorkspaceView, ProjectHome,
+  QuickAskWindow, RepoStatusBanner, SitesWorkspaceView, SkillsWorkspaceView, SplashFallback,
+  StudioApp, TaskboardView, TurnCostReminder, TutorialCenter, UpdateBanner, prefetchLazyCentersOnIdle,
 } from "./appLazyViews";
 import { BootSplash } from "./components/BootSplash";
 import { resetComposerAttachmentCache } from "./components/Composer";
@@ -94,6 +69,7 @@ import {
   useSessionNeedsYou,
 } from "./hooks/useAppSessionEffects";
 import { buildAppSidebarProps } from "./hooks/useAppSidebarProps";
+import { useActionsRoute } from "./hooks/useAppRoute";
 import { useAppWorkspaceState } from "./hooks/useAppWorkspaceState";
 import { useArchiveScrollPagination } from "./hooks/useArchiveScrollPagination";
 import type { AuthenticatedWorkspaceProps } from "./AppShellGate";
@@ -248,6 +224,7 @@ export function AuthenticatedWorkspace({
     automationsOpen, setAutomationsOpenState, openAutomations,
     memoryOpen, setMemoryOpenState,
     orgWorkspaceOpen, setOrgWorkspaceOpenState, orgWorkspaceSection, setOrgWorkspaceSection, openOrgWorkspace,
+    actionsOpen, setActionsOpenState, openActions,
     projectHome, setProjectHome, pendingRouteProject, setPendingRouteProject, boardView, setBoardView,
     boardTicketId, setBoardTicketId, boardTicketType, setBoardTicketType,
   } = useAppWorkspaceState();
@@ -506,10 +483,9 @@ export function AuthenticatedWorkspace({
     setExpertsOpenState(false);
     setPluginsSkillsOpenState(false);
     setAutomationsOpenState(false);
-    setMemoryOpenState(false);
-    setOrgWorkspaceOpenState(false);
+    setMemoryOpenState(false); setOrgWorkspaceOpenState(false); setActionsOpenState(false);
     setProjectHome({ projectId, tab: "overview" });
-  }, [setPendingRouteProject, setBoardOpenState, setSitesOpenState, setActiveSiteSlug, setLibraryOpenState, setExpertsOpenState, setPluginsSkillsOpenState, setAutomationsOpenState, setMemoryOpenState, setOrgWorkspaceOpenState, setProjectHome]);
+  }, [setPendingRouteProject, setBoardOpenState, setSitesOpenState, setActiveSiteSlug, setLibraryOpenState, setExpertsOpenState, setPluginsSkillsOpenState, setAutomationsOpenState, setMemoryOpenState, setOrgWorkspaceOpenState, setActionsOpenState, setProjectHome]);
 
   const chatProjects = useChatProjects({
     demo, auth, authSession: authRef.current, userId: user?.id, promptText, confirmDialog,
@@ -550,7 +526,7 @@ export function AuthenticatedWorkspace({
     if (projectHome && projectsLoaded && !homeProject) setProjectHome(null);
   }, [projectHome, projectsLoaded, homeProject, setProjectHome]);
 
-  const chatOpen = !boardOpen && !sitesOpen && !libraryOpen && !expertsOpen && !pluginsSkillsOpen && !automationsOpen && !memoryOpen && !orgWorkspaceOpen && !projectHome;
+  const chatOpen = !boardOpen && !sitesOpen && !libraryOpen && !expertsOpen && !pluginsSkillsOpen && !automationsOpen && !memoryOpen && !orgWorkspaceOpen && !actionsOpen && !projectHome;
   const chatViewActiveId = chatOpen ? activeId : undefined;
   const palette = usePaletteRecentsAndSearch({
     demo, auth, authRef, userId: user?.id, homeProjectId: homeProject?.id ?? null,
@@ -643,7 +619,7 @@ export function AuthenticatedWorkspace({
     auth, userId: user?.id ?? null, activeId, agentId: agent.id, modelId: catalog.modelId,
     effortLevel: effortForModel(models, effectiveEffortModelId(catalog.modelId, false),
       sessionEffort !== undefined ? sessionEffort : catalog.preferenceEffort),
-    enabled: !desktopExecEnv.deviceId && !assistantPreferred && isDraftPreparationEnabled({
+    enabled: !desktopExecEnv.deviceId && !assistantPreferred && !actionsOpen && isDraftPreparationEnabled({
       demo, laneReady, view, serverListSettled: sessionList.serverListSettled, activeId, draftProjectId,
       projectHome, boardOpen, sitesOpen, libraryOpen, expertsOpen, pluginsSkillsOpen, automationsOpen, memoryOpen, orgOpen: orgWorkspaceOpen, collabMode: modelCollab.collabMode, modelId: catalog.modelId,
       serviceTier, models,
@@ -675,7 +651,7 @@ export function AuthenticatedWorkspace({
   const composerSend = useComposerSend({
     swarmAllowCrossFamily, assistantMode, canSendInMode: assistant.canSend,
     activeExpertTeam, activeId, authorizeSwitch, agent, applyCollabDoc: modelCollab.applyCollabDoc, auth, authRef,
-    boardOpen: boardOpen || sitesOpen || libraryOpen || expertsOpen || pluginsSkillsOpen || automationsOpen || memoryOpen || orgWorkspaceOpen, collabAsDefault: modelCollab.collabAsDefault,
+    boardOpen: boardOpen || sitesOpen || libraryOpen || expertsOpen || pluginsSkillsOpen || automationsOpen || memoryOpen || orgWorkspaceOpen || actionsOpen, collabAsDefault: modelCollab.collabAsDefault,
     collabEpochRef: modelCollab.collabEpochRef, collabUi: modelCollab.collabUi,
     promoteDraftCollab: modelCollab.promoteDraftCollab, contextTier, demo, draftProjectId,
     draftProjectRef, draftSessionId, modelId: catalog.modelId, models, newSessionInProject,
@@ -989,7 +965,7 @@ export function AuthenticatedWorkspace({
   }, [pane.closePaneSheet]);
 
   const paneSync = useDetailPaneSync({
-    activeId, boardOpen, sitesOpen, libraryOpen, expertsOpen, pluginsSkillsOpen, automationsOpen, memoryOpen, orgOpen: orgWorkspaceOpen, projectHome, demo, auth, agentId: agent.id,
+    activeId, boardOpen: boardOpen || actionsOpen, sitesOpen, libraryOpen, expertsOpen, pluginsSkillsOpen, automationsOpen, memoryOpen, orgOpen: orgWorkspaceOpen, projectHome, demo, auth, agentId: agent.id,
     wsMessageCount: wsMessages.length, viewportClass, isWideViewport,
     paneOpen: assistantMode ? assistantPaneOpen : pane.paneOpen,
     paneSheetOpen: assistantMode ? assistantPaneOpen : pane.paneSheetOpen,
@@ -1088,21 +1064,7 @@ export function AuthenticatedWorkspace({
     modelId: catalog.modelId,
     effortLevel: effortActive === "ultra" ? null : effortActive,
     sending,
-    enabled:
-      !demo &&
-      authed &&
-      laneReady &&
-      !gated &&
-      navActions.inWorkspace &&
-      !projectHome &&
-      !boardOpen &&
-      !sitesOpen &&
-      !libraryOpen &&
-      !expertsOpen &&
-      !pluginsSkillsOpen &&
-      !automationsOpen &&
-      !memoryOpen &&
-      !orgWorkspaceOpen,
+    enabled: !demo && authed && laneReady && !gated && navActions.inWorkspace && chatOpen,
   });
   const { loadingHistory, historySurface, slowHistory } = useHistorySkeleton({
     demo, activeId, sessions, gated, wsMessageCount: countSubstantiveHistoryMessages(wsMessages),
@@ -1288,7 +1250,7 @@ export function AuthenticatedWorkspace({
   });
 
   useAppRouteSync({
-    routingEnabled, inWorkspace: navActions.inWorkspace, activeId, sessions,
+    routingEnabled: routingEnabled && !actionsOpen, inWorkspace: navActions.inWorkspace, activeId, sessions,
     serverListSettled: sessionList.serverListSettled, pendingRouteSession, setPendingRouteSession,
     selectSession, onPopToRoot: () => { setActiveId(undefined); setMessages([]); setChatError(null); setActiveExpertTeam(null); },
     overlays, boardOpen, setBoardOpenState, sitesOpen, setSitesOpenState, activeSiteSlug,
@@ -1302,6 +1264,14 @@ export function AuthenticatedWorkspace({
     projectHome, setProjectHome, pendingRouteProject,
     setPendingRouteProject, boardView, setBoardView, boardTicketId, setBoardTicketId,
     boardTicketType, setBoardTicketType, projects, projectsLoaded,
+  });
+  useActionsRoute({
+    enabled: routingEnabled, inWorkspace: navActions.inWorkspace, actionsOpen, openActions,
+    closeActions: () => setActionsOpenState(false),
+    onPopToBoard: () => setBoardOpen(true), onPopToSites: openSites, onPopToLibrary: openLibrary,
+    onPopToExperts: openExperts, onPopToPlugins: openPluginsSkills, onPopToOrg: openOrgWorkspace,
+    onPopToSession: (id) => { if (sessions.some((s) => s.id === id)) selectSession(id); },
+    onPopToRoot: () => { setActiveId(undefined); setMessages([]); setChatError(null); setActiveExpertTeam(null); },
   });
 
   const tutorialProps = {
@@ -1462,6 +1432,20 @@ export function AuthenticatedWorkspace({
         <Sidebar {...sidebarProps} layout={{ mobile: true, onCollapse: () => overlays.setMobileNavOpen(false), collapseLabel: "关闭导航" }} />
       </Sheet>
       <main className="@container flex min-h-0 min-w-0 flex-1 flex-col">
+        {actionsOpen ? (
+          <LazyBoundary fallback={<SplashFallback />}>
+            <ActionsCenterPage
+              auth={demo ? null : auth} wsConnected={!demo && chat.status.cls === "ok"}
+              onBackToChat={() => setActionsOpenState(false)}
+              onSelectSession={(sid) => { setActionsOpenState(false); selectSession(sid); }}
+              onOpenBoard={demo ? undefined : (ref) => { if (ref) setBoardTicketId(ref); setBoardOpen(true); }}
+              onOpenLiveBrowser={demo ? undefined : (opts) => { setActionsOpenState(false); sidebarProps.pendingDecisions?.onOpenLiveBrowser?.(opts); }}
+              onOpenMobileNav={() => overlays.setMobileNavOpen(true)} sidebarCollapsed={overlays.collapsed}
+              onExpandSidebar={() => overlays.setCollapsed(false)} sessionUnreadCount={unreadSessions.unreadIds.size}
+              onRequireLogin={() => { setActionsOpenState(false); if (demo) { window.location.href = "/"; return; } setAuthMode("login"); setView("app"); }}
+            />
+          </LazyBoundary>
+        ) : (
         <AppWorkspaceMainBranch
           views={ROUTER_VIEWS} demo={demo} auth={auth} authRef={authRef} boardOpen={boardOpen}
           boardView={boardView} boardTicketId={boardTicketId} boardTicketType={boardTicketType}
@@ -1519,6 +1503,7 @@ export function AuthenticatedWorkspace({
           recipeSchedule={featureProbes.serverFeatures.recipeSchedule} serverFeatures={featureProbes.serverFeatures} openManage={navActions.openManage}
           chatMain={chatMain}
         />
+        )}
       </main>
       {(!assistantMode || assistantPaneOpen || Boolean(overlays.containerPreviewUrl)) && <AppDetailInspectorPane
         views={ROUTER_VIEWS} activeId={activeId} activeSess={activeSess} demo={demo} auth={auth} agentId={agent.id}
