@@ -1,6 +1,6 @@
 import { nativeTerminal, type NativeState } from '@openclaude/protocol/teamCards'
 import type { CodexNotificationHost } from './codexAppServerNotifications.js'
-import { collabAgentsStates, collabReceiverThreadIds, type RunnerMessage } from './codexAppServerProtocol.js'
+import { collabAgentsStates, collabReceiverThreadIds, usesTeamFallback, type RunnerMessage } from './codexAppServerProtocol.js'
 import { NativeMembers } from './nativeDelegation.js'
 import { CodexChildTurns } from './codexChildTurns.js'
 import { codexRelayEvidence } from './codexRelayEvidence.js'
@@ -71,7 +71,7 @@ export class CodexNativeDelegation {
     const snapshot = group.members.snapshot()
     const input = {
       openclaudeOrigin: 'codex-collab', codexTool: 'spawnAgent', description: 'Codex 子任务',
-      ...(host.currentCollabAgentPolicy === 'team-mode-prefer-delegate' ? { openclaudeTeamFallback: true } : {}),
+      ...(usesTeamFallback(host.currentCollabAgentPolicy) ? { openclaudeTeamFallback: true } : {}),
       nativeDelegation: snapshot,
     }
     if (!group.revision) {

@@ -354,7 +354,12 @@ export interface EngineSessionTotals {
   turns: number
 }
 
-export type CollabAgentPolicy = 'team-mode-prefer-delegate'
+// Queued turns carry their own reasoning override and original delegation mode.
+export type CollabAgentPolicy = 'team-mode-prefer-delegate' | Readonly<{ effort: 'ultra'; team: boolean }>
+
+export function isUltraTurn(policy?: CollabAgentPolicy): boolean {
+  return typeof policy === 'object' && policy.effort === 'ultra'
+}
 
 /** Mutable turn-scoped counter shared by adapter-internal and orchestrator
  * retries. The browser/master persist only values, never this object. */

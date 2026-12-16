@@ -912,6 +912,10 @@
               {
                 "const": "max",
                 "type": "string"
+              },
+              {
+                "const": "ultra",
+                "type": "string"
               }
             ]
           },

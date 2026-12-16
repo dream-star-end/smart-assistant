@@ -12,10 +12,11 @@ import { consumeUnusedPreheat } from './speculativePreheat.js'
 import { readdirSync, statSync } from 'node:fs'
 import { join } from 'node:path'
 import { paths } from '@openclaude/storage'
-import type {
-  AutomaticRetryState,
-  CollabAgentPolicy,
-  EngineTurnRun,
+import {
+  isUltraTurn,
+  type AutomaticRetryState,
+  type CollabAgentPolicy,
+  type EngineTurnRun,
 } from './engine/engineAdapter.js'
 import type {
   DurableRuntimeEvent,
@@ -363,6 +364,11 @@ function submitEngineTurnAttempt(args: {
   }
   let submittedTurn: EngineTurnRun
   try {
+    if (isUltraTurn(params.collabAgentPolicy) &&
+        (session.runner.engineId !== 'codex' || session.runner.executionBackend ||
+          session.parentSessionKey || session._advisorTurn || session._turnReadOnly)) {
+      throw new Error('Ultra 仅支持本地 Codex 主会话，本次未发送。')
+    }
     submittedTurn = withinMcpCallerScope(state.mcpCallerScope, () => session.runner.submitTurn({
       input: params.userTextOrBlocks,
       readOnly: session._turnReadOnly === true,

@@ -21,9 +21,8 @@ import {
 /**
  * v5 对外承诺的统一思考深度枚举。
  *
- * Codex 0.144 的 Sol/Terra 还声明了 `ultra`,但该档会触发 Codex 原生自动委派；
- * v5 的委派权威是 OpenClaude `delegate_task`(含计费/并发/进度),因此平台不暴露
- * `ultra`。Luna 本身也不支持该档。
+ * Ultra is only a one-turn inbound choice on eligible personal Codex sessions.
+ * Do not expose it as a preference, preheat default or delegated effort.
  */
 export const PLATFORM_REASONING_EFFORTS = [
   'low',

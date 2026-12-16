@@ -185,6 +185,12 @@ function buildOptionalSubmitExtras(opts: {
 }) {
   const { frame, turnOpts } = opts
   const creditBudgetFen = parseCreditBudgetFen(frame._creditBudget)
+  const team = opts.teamMode && !opts.adapter && isTopLevelCollabAgent(opts.agent.id) &&
+    isTopLevelInteractiveSessionKey(opts.sessionKey)
+  // Ultra changes reasoning, not whether this turn is a team leader.
+  const policy = frame.effortLevel === 'ultra'
+    ? { collabAgentPolicy: { effort: 'ultra', team } as const }
+    : team ? { collabAgentPolicy: 'team-mode-prefer-delegate' as const } : {}
   return {
     ...(opts.antigravitySwarmCompactionCtx
       ? { antigravitySwarmCompaction: opts.antigravitySwarmCompactionCtx as never }
@@ -198,12 +204,7 @@ function buildOptionalSubmitExtras(opts: {
     ...(opts.grokExecutionDescriptor
       ? { grokExecutionDescriptor: opts.grokExecutionDescriptor }
       : {}),
-    ...(opts.teamMode &&
-    !opts.adapter &&
-    isTopLevelCollabAgent(opts.agent.id) &&
-    isTopLevelInteractiveSessionKey(opts.sessionKey)
-      ? { collabAgentPolicy: 'team-mode-prefer-delegate' as const }
-      : {}),
+    ...policy,
     ...(turnOpts.effectiveToolsets !== undefined ? { toolsets: turnOpts.effectiveToolsets } : {}),
     ...(creditBudgetFen !== undefined ? { creditBudgetFen } : {}),
     ...(opts.promptQueueLifecycle ? { queueLifecycle: opts.promptQueueLifecycle } : {}),

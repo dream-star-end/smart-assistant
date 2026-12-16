@@ -17,7 +17,7 @@ import {
   shouldOmitPlatformMcp,
 } from '../codexLaunchOverrides.js'
 import type { RepoSnapshot } from '../sessionRepoWorkspace.js'
-import { codexLeafRestrictions } from './nativeAdmission.js'
+import { codexLeafRestrictions, supportsLocalUltra } from './nativeAdmission.js'
 import { managedProcessFor } from './codexManagedTurn.js'
 import { buildAdvisorReadOnlyArgs, readAdvisorReadOnlyConfig } from './codexAdvisorReadOnly.js'
 import {
@@ -583,11 +583,12 @@ export async function ensureSpawnedInternal(
   const effortArgs = codexReasoningEffortConfig(this.opts.model, this.effortLevel)
   const reasoningSummaryArgs = buildCodexReasoningSummaryArgs(this.opts.agentProvider, hostEnv)
   const managed = managedProcessFor(this)
+  const platformOnly = !managed && !this.opts.remote && supportsLocalUltra(this.opts.model)
   const multiAgentDisableArgs = managed
     ? ['features.hooks=true', 'agents.enabled=true', 'features.multi_agent=true',
         'features.multi_agent_v2=true', 'agents.max_depth=1', 'agents.max_threads=3']
         .flatMap(setting => ['-c', setting])
-    : buildCodexMultiAgentDisableArgs(hostEnv)
+    : platformOnly ? [] : buildCodexMultiAgentDisableArgs(hostEnv)
   const requestUserInputArgs = this.opts.hermeticNoTools
     ? []
     : ['-c', 'features.default_mode_request_user_input=true']
@@ -610,7 +611,7 @@ export async function ensureSpawnedInternal(
     ...effortArgs,
     ...reasoningSummaryArgs,
     ...multiAgentDisableArgs,
-    ...codexLeafRestrictions(this.opts.delegationDepth),
+    ...codexLeafRestrictions(this.opts.delegationDepth, platformOnly),
     ...requestUserInputArgs,
     ...applyPatchStreamingArgs,
     ...telemetryArgs,

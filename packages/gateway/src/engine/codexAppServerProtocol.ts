@@ -100,6 +100,10 @@ export function shortThreadId(threadId: string): string {
   return threadId.length > 12 ? `${threadId.slice(0, 6)}…${threadId.slice(-4)}` : threadId
 }
 
+export function usesTeamFallback(policy?: CollabAgentPolicy): boolean {
+  return typeof policy === 'object' ? policy.team : policy === 'team-mode-prefer-delegate'
+}
+
 export function collabAgentInput(
   item: Record<string, unknown>,
   description: string,
@@ -109,7 +113,7 @@ export function collabAgentInput(
   const receivers = collabReceiverThreadIds(item)
   const input: Record<string, unknown> = {
     openclaudeOrigin: 'codex-collab',
-    ...(policy === 'team-mode-prefer-delegate' ? { openclaudeTeamFallback: true } : {}),
+    ...(usesTeamFallback(policy) ? { openclaudeTeamFallback: true } : {}),
     description: description || prompt || 'Codex 子 Agent',
     codexTool: collabTool(item),
   }

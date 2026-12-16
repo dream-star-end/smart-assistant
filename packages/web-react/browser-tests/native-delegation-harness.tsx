@@ -4,7 +4,7 @@ import { UltraAvailabilityContext, useUltraConsent } from "../src/lib/useUltraCo
 import type { AuthSession } from "../src/lib/types";
 import { ModelSelectorExtras } from "../src/components/ModelSelectorExtras";
 import { ModelSelector } from "../src/components/ModelSelector";
-import { UltraPickerContext, useCodexUltraTurn, type UltraOffer } from "../src/lib/codexUltraTurn";
+import { UltraPickerContext, useUltraOnce, useCodexUltraTurn, type UltraOffer } from "../src/lib/codexUltraTurn";
 import { AgentGroupCard } from "../src/components/chat/AgentGroupCard";
 import { createSession, type ChatMessage } from "../src/lib/chat/model";
 import { coalesceProcessIdentities } from "@openclaude/client-core/persist";
@@ -37,6 +37,32 @@ function Consent() {
       void Promise.resolve(first).then(v => setStatus(String(v) + "/" + String(second)));
     }}>本次发送</button>
     <output>{status} · 写入偏好 {writes}</output>
+  </main>;
+}
+function Direct() {
+  const model = innerWidth < 640 ? "gpt-6.2-sol" : "gpt-6.3-astra";
+  const [open, setOpen] = useState(false);
+  const [text, setText] = useState("");
+  const [sent, setSent] = useState<string[]>([]);
+  const [writes, setWrites] = useState(0);
+  const mode = innerWidth < 640 ? "team" : "solo";
+  const turn = useUltraOnce({ model, mode, session: "draft", engine: "codex", standardSpeed: true }, true);
+  return <main>
+    <UltraPickerContext.Provider value={turn.picker}>
+      <ModelSelector open={open} onOpenChange={setOpen} placement="composer" models={[{ id: model, display_name: model }]}
+        selectedId={model} onSelect={() => {}} parentEngine="codex" collabMode={mode}
+        effortSupported={["high", "max"]} effortActive="max" onSelectEffort={() => setWrites(n => n + 1)} />
+    </UltraPickerContext.Provider>
+    <textarea aria-label="新草稿" value={text} onChange={e => setText(e.target.value)} />
+    <button onClick={() => {
+      const send = () => turn.send(true, async once => {
+        setSent(rows => [...rows, (once ?? "ordinary") + ":" + text]);
+        return true;
+      });
+      void send();
+      if (turn.picker?.active) void send();
+    }}>发送草稿</button>
+    <output>{sent.join("|")} · {writes}</output>
   </main>;
 }
 function Pilot() {
@@ -90,7 +116,9 @@ function paint(rows: ChatMessage[]) {
   </main>);
 }
 const saved = sessionStorage.getItem("native-test");
-if (location.search === "?consent") {
+if (location.search === "?direct") {
+  root.render(<Direct />);
+} else if (location.search === "?consent") {
   root.render(<Consent />);
 } else if (location.search === "?pilot") {
   root.render(<Pilot />);

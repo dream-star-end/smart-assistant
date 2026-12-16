@@ -275,7 +275,7 @@ export function ModelSelectorExtras({
   const compact = layout === 'dock'
   const ultraPicker = useContext(UltraPickerContext)
   const availability = useContext(UltraAvailabilityContext)
-  const localUltra = parentEngine === 'codex' && (collabMode === 'team' || collabMode === 'swarm') && !effectiveServiceTier
+  const localUltra = parentEngine === 'codex' && collabMode !== 'advisor' && !effectiveServiceTier
   const once = localUltra && ultraPicker?.model === selectedId ? ultraPicker : undefined
   const cursorStdMember = selectedCursor
     ? cursorMembers.find((m) => {
@@ -501,7 +501,7 @@ export function ModelSelectorExtras({
   // The extra step is deliberately not a PreferenceEffort or a speed tier.
   if (once) platformEffortOptions.push({
     value: 'ultra-once', label: 'Ultra', summaryLabel: 'Ultra · 仅本次',
-    title: '仅本次发送，可由 Codex 拆分任务，可能使用更多额度。',
+    title: '本次使用 Codex 原生 Ultra，不改变默认档位。',
     dataAttrs: { 'data-effort': 'ultra-once' },
   })
 
@@ -659,7 +659,7 @@ export function ModelSelectorExtras({
             />
             {once ? (
               <p className="mt-2 px-1 text-caption leading-relaxed text-muted">
-                Ultra 仅本次生效，Codex 可自行拆分任务，可能使用更多额度。
+                Ultra 仅本次生效，不改变协作模式，可能使用更多额度。
               </p>
             ) : localUltra && availability?.model === selectedId && availability?.detail ? (
               <p role="status" className="mt-2 px-1 text-caption leading-relaxed text-muted">

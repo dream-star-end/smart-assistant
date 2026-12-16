@@ -127,6 +127,27 @@ function createHarness(clientKind: RuntimeEnvAdapter['clientKind'] = 'mobile') {
 }
 
 describe('ChatSocketCore zero-DOM transport & lifecycle hooks (P1-3B)', () => {
+  it('carries an explicit Ultra only with its own fresh prompt on the regular chat transport', async () => {
+    const h = createHarness()
+    h.socket.start()
+    try {
+      const normal = { sessId: 'ultra-one', agentId: 'main', model: 'gpt-6.3-astra', collabMode: 'team' as const }
+      await h.socket.sendMessage({ ...normal, text: 'fresh', effortLevel: 'ultra' })
+      await h.socket.sendMessage({ ...normal, text: 'next', effortLevel: 'medium' })
+      const [first, second] = h.socket.offlineQueue.map(item => item.payload)
+      assert.equal(first!.type, 'inbound.message')
+      assert.equal(first!.content.text, 'fresh')
+      assert.equal(first!.effortLevel, 'ultra')
+      assert.equal(first!.model, normal.model)
+      assert.equal(first!.serviceTier, undefined)
+      assert.equal(first!.collabMode, 'team')
+      assert.equal(second!.effortLevel, 'medium')
+      assert.notEqual(first!.clientMessageId, second!.clientMessageId)
+    } finally {
+      h.socket.stop()
+    }
+  })
+
   it('only forwards an explicit cross-family opt-in on a swarm message', async () => {
     const h = createHarness()
     h.socket.start()

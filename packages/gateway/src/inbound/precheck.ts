@@ -25,8 +25,8 @@ import {
   type AgentDef,
   type AgentsConfig,
 } from '@openclaude/storage'
-import { isHiddenSystemAgentId } from '../agentVisibility.js'
-import { unavailableNativeEffort } from '../engine/nativeAdmission.js'
+import { isHiddenSystemAgentId, isTopLevelCollabAgent, isTopLevelInteractiveSessionKey } from '../agentVisibility.js'
+import { supportsLocalUltra, unavailableNativeEffort } from '../engine/nativeAdmission.js'
 import { inferAgentForModel } from '../inferAgentForModel.js'
 import type { TurnExecutionDescriptor } from '../modelAuthority.js'
 import type { CodexProviderConfigOverride } from '../engine/codexShared.js'
@@ -135,6 +135,17 @@ async function resolveInitialAgentAndSessionKey(
   return { agent, sessionKey }
 }
 
+// Same resolved model and owner as an ordinary message. Nothing from the
+// picker grants permission to spawn children or changes the stored effort.
+export function allowsUltraTurn(frame: ExtendedInboundMessage, model: string | undefined,
+    authority: TurnExecutionDescriptor | undefined, agentId: string, sessionKey: string): boolean {
+  return supportsLocalUltra(model) && frame.model === model &&
+    (!authority || (authority.engine === 'codex' && !authority.executionBackend)) &&
+    frame.channel === 'webchat' && frame.peer.kind === 'dm' && isClientMessageId(frame.clientMessageId) &&
+    isTopLevelInteractiveSessionKey(sessionKey) && isTopLevelCollabAgent(agentId) &&
+    frame.serviceTier == null && (frame.collabMode === 'solo' || frame.collabMode === 'team' || frame.collabMode === 'swarm')
+}
+
 export async function resolveAgentAndModelRoute(
   host: InboundDispatchHost,
   frame: ExtendedInboundMessage,
@@ -150,20 +161,18 @@ export async function resolveAgentAndModelRoute(
   const initial = await resolveInitialAgentAndSessionKey(host, frame, cfg, deps)
   if (!initial) return null
   let { agent, sessionKey } = initial
-  const unavailable = unavailableNativeEffort(frame.effortLevel)
-  if (unavailable) {
-    deps.deliverEarlyReject({
-      sessionKey, userId: readFrameUserId(frame), code: 'upstream_failed',
-      message: unavailable, legacyErrorText: '[error] ' + unavailable,
-    })
-    return null
-  }
   const safeModelForRouting: string | undefined =
     turnAuthority !== undefined
       ? turnAuthority.canonicalModel
       : typeof frame.model === 'string' && deps.allowedInboundModels.has(frame.model)
         ? frame.model
         : undefined
+  if (frame.effortLevel === 'ultra' && !allowsUltraTurn(frame, safeModelForRouting, turnAuthority, agent.id, sessionKey)) {
+    const message = unavailableNativeEffort('ultra') ?? 'Ultra 仅支持个人版的本地 Codex。'
+    deps.deliverEarlyReject({ sessionKey, userId: readFrameUserId(frame), code: 'upstream_failed',
+      message, legacyErrorText: '[error] ' + message })
+    return null
+  }
   if (!safeModelForRouting) {
     return { agent, sessionKey, safeModelForRouting }
   }

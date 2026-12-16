@@ -121,6 +121,21 @@ test("native task replay at 390 and 1280: two slots, no duplicate controls or in
         assert.equal(confirmations, change === "unknown" ? 1 : 0);
       }
       assert.equal(checks, 4);
+      await page.goto(preview.url + "?direct");
+      await page.getByRole("button", { name: "选择对话模型", exact: true }).click();
+      await ultra.click();
+      await page.keyboard.press("Escape");
+      // Select before composing, then wait longer than a retired 30s worker offer.
+      await page.clock.fastForward(60000);
+      const text = await page.evaluate(() => crypto.randomUUID());
+      await page.getByLabel("新草稿").fill(text);
+      await page.getByText("发送草稿", { exact: true }).click();
+      await page.getByText("ultra:" + text + " · 0", { exact: true }).waitFor({ timeout: 5000 });
+      await page.getByLabel("新草稿").fill("next");
+      await page.getByText("发送草稿", { exact: true }).click();
+      await page.getByText("ultra:" + text + "|ordinary:next · 0", { exact: true }).waitFor({ timeout: 5000 });
+      assert.equal(checks, 4);
+      assert.equal(confirmations, 1);
       await page.close();
     }
   } finally {
