@@ -2,26 +2,12 @@
 /**
  * OCP-01 Hard-Limit Governance Gate (`CFG-UNREGISTERED-HARD-LIMIT`).
  *
- * Fast single-pass zero-allocation top-level lexical scanner (<3s repo-wide)
- * that detects module-level hardcoded numeric limit constants:
- *   `const MAX_* / DEFAULT_MAX_* / *_MAX / *_LIMIT / *_CAP / *_TIMEOUT_MS / *_TTL_MS / *_BUDGET / *_DEPTH / *_ROWS = <number>`
+ * Fast single-pass lexical top-level scanner (<3s repo-wide) detecting module-level
+ * hardcoded numeric limit constants (`const MAX_* / DEFAULT_MAX_* / *_MAX / *_LIMIT /
+ * *_CAP / *_TIMEOUT_MS / *_TTL_MS / *_BUDGET / *_DEPTH / *_ROWS = <number>`).
  *
- * Exemptions:
- *   1. Resolving dynamically through `LimitRegistry` (e.g. `registry.resolve('<id>')`) —
- *      non-literal initializers are automatically recognized as dynamic.
- *   2. Explicit inline registration marker: `// limit-registered: <id>` on the same line or
- *      immediately preceding comment line.
- *   3. Frozen legacy inventory in `arch/hard-limits-baseline.json` (1-to-1 `file|name` ratchet;
- *      shrink-only, zero new unregistered hard limits allowed).
- *
- * Usage:
- *   npx tsx scripts/check-hard-limits.ts [--enforce] [--write-baseline] [--report-only]
- *     [--changed-only] [--base <git-ref>] [--root <dir>] [--baseline <relPath>] [--json]
- *
- * Exit codes:
- *   0 - pass (or --write-baseline / --report-only completed)
- *   1 - new unregistered hard limit outside baseline, or baseline raised vs --base
- *   2 - fail-closed usage / missing baseline / coverage error
+ * Exemptions: dynamic `LimitRegistry` resolution, inline `// limit-registered: <id>`,
+ * and frozen shrink-only legacy entries in `arch/hard-limits-baseline.json` (`file|name`).
  */
 import { spawnSync } from 'node:child_process'
 import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs'
@@ -36,62 +22,38 @@ import {
 
 export const RULE_ID = 'CFG-UNREGISTERED-HARD-LIMIT' as const
 export const BASELINE_REL_PATH = 'arch/hard-limits-baseline.json'
-
 export const HARD_LIMIT_NAME_RE =
   /^(?:(?:DEFAULT_)?MAX_[A-Z0-9_]+|[A-Z][A-Z0-9_]*_(?:MAX|LIMIT|CAP|TIMEOUT_MS|TTL_MS|BUDGET|DEPTH|ROWS))$/
 
 const QUICK_PRECHECK_RE =
   /(?:MAX_|_MAX\b|_LIMIT\b|_CAP\b|_TIMEOUT_MS\b|_TTL_MS\b|_BUDGET\b|_DEPTH\b|_ROWS\b)/
-
 const CANDIDATE_DECL_RE =
   /(?:\bconst\s+|,\s*)([A-Z][A-Z0-9_]*)\s*(?:=(?!=)|:[^=;\n]*=(?!=)|:\s*\n)/g
 const CONST_COMMENT_RE = /\bconst\s*\/\*/
-
 const INLINE_REGISTERED_RE = /(?:\/\/|\/\*)\s*limit-registered:\s*([a-z][a-z0-9_.-]{1,120})\b/i
-
 const NUMERIC_LITERAL_RE =
   /^(?:0[xX][0-9a-fA-F][0-9a-fA-F_]*|0[bB][01][01_]*|0[oO][0-7][0-7_]*|(?:[0-9][0-9_]*(?:\.[0-9_]+)?|\.[0-9][0-9_]*)(?:[eE][+-]?[0-9][0-9_]*)?)$/
+const NUMERIC_BIN_OP_RE = /^(?:\*\*|>>>|<<|>>|[*/+\-|&])$/
+const EXPR_TOKEN_RE =
+  /^(?:0[xX][0-9a-fA-F_]+|0[bB][01_]+|0[oO][0-7_]+|(?:[0-9][0-9_]*(?:\.[0-9_]+)?|\.[0-9][0-9_]*)(?:[eE][+-]?[0-9_]+)?|\*\*|>>>|<<|>>|&&|\|\||\?\?|<=|>=|==|!=|\?\.|[()+\-*/|&!]|(?:as|satisfies|const|number)\b)/
+const WS_COMMENT_RE = /(?:\s+|\/\/[^\n]*|\/\*[\s\S]*?\*\/)*/y
+const QUOTED_RE = /'(?:\\[\s\S]|[^'\\\n])*'?|"(?:\\[\s\S]|[^"\\\n])*"?/y
+const REGEX_LIT_RE = /\/(?:\\[^\r\n]|\[(?:\\[^\r\n]|[^\]\r\n])*\]|[^/\\\r\n[])+\/[a-zA-Z]*/y
+const TPL_CHUNK_RE = /(?:\\[\s\S]|[^\\`$]|\$(?!\{))*/y
 
-const SKIP_DIRS = new Set([
-  'node_modules',
-  'dist',
-  'dist-types',
-  'build',
-  'coverage',
-  '.git',
-  '.vite',
-  '.cache',
-  'generated',
-  '__tests__',
-  '__smoke__',
-  'test',
-  'tests',
-  'browser-tests',
-  'evals',
-  'fixtures',
-  '__fixtures__',
-  '__snapshots__',
-  'vendor',
-])
-
-const REGEX_PRECEDING_KEYWORDS = new Set([
-  'return',
-  'case',
-  'throw',
-  'in',
-  'of',
-  'typeof',
-  'void',
-  'delete',
-  'await',
-  'yield',
-  'else',
-  'do',
-  'new',
-  'instanceof',
-])
-
-const NUMERIC_BINARY_OPS = new Set(['*', '/', '+', '-', '**', '<<', '>>', '>>>', '|', '&'])
+const DISALLOWED_OPS = new Set(['&&', '||', '??', '<=', '>=', '==', '!=', '?.'])
+const SKIP_DIRS = new Set(
+  'node_modules dist dist-types build coverage .git .vite .cache generated __tests__ __smoke__ test tests browser-tests evals fixtures __fixtures__ __snapshots__ vendor'.split(
+    ' ',
+  ),
+)
+const REGEX_PRECEDING_KW = new Set(
+  'return case throw in of typeof void delete await yield else do new instanceof'.split(' '),
+)
+const STMT_BREAK_KW = new Set(
+  'import interface function class type let var return async'.split(' '),
+)
+const ALLOWS_REGEX_CODES = new Set(':=!&|?+-*/%^~<>'.split('').map((c) => c.charCodeAt(0)))
 
 export interface HardLimitFinding {
   ruleId: typeof RULE_ID
@@ -105,10 +67,7 @@ export interface HardLimitsBaseline {
   schemaVersion: 1
   ruleId: typeof RULE_ID
   generatedFrom?: string
-  summary: {
-    totalEntries: number
-    totalFiles: number
-  }
+  summary: { totalEntries: number; totalFiles: number }
   entries: Record<string, number>
 }
 
@@ -123,513 +82,227 @@ export interface HardLimitViolation {
   fixHint: string
 }
 
-interface ExprToken {
-  kind: 'ident' | 'number' | 'punct'
-  text: string
-  start: number
-  end: number
-  lineIdx: number
-  hadNewlineBefore: boolean
+const relPosix = (p: string) => p.replace(/\\/g, '/').replace(/^\.\//, '')
+const isIdentStart = (ch: number) =>
+  (ch >= 65 && ch <= 90) || (ch >= 97 && ch <= 122) || ch === 95 || ch === 36 || ch > 127
+const isIdentPart = (ch: number) => isIdentStart(ch) || (ch >= 48 && ch <= 57)
+const isDigit = (ch: number) => ch >= 48 && ch <= 57
+
+function countNewlines(s: string): number {
+  let n = 0
+  for (let i = s.indexOf('\n'); i >= 0; i = s.indexOf('\n', i + 1)) n++
+  return n
 }
 
-export function isProductionHardLimitSource(relPosix: string): boolean {
-  const norm = relPosix.replace(/\\/g, '/').replace(/^\.\//, '')
+const EXCLUDE_PATH_RE =
+  /(?:(^|\/)(?:node_modules|dist|dist-types|build|coverage|generated|__tests__|__smoke__|test|tests|browser-tests|evals|fixtures|__fixtures__|__snapshots__|vendor)\/|^(?:claude-code-best|packages\/kernel\/src\/limits|packages\/protocol\/src\/ocp|packages\/[^/]+\/agent-sandbox)\/|(^|\/)agent-sandbox\/(?:platform-runtime|ccb-baseline|runtime|templates|skills)\/)/
+
+export function isProductionHardLimitSource(rel: string): boolean {
+  const norm = relPosix(rel)
   if (!/\.(?:ts|tsx|mts|cts|js|mjs|cjs)$/.test(norm) || /\.d\.ts$/.test(norm)) return false
   if (/\.(?:test|spec|integ\.test|node-test)\.[cm]?[jt]sx?$/.test(norm)) return false
-  if (
-    /(^|\/)(?:node_modules|dist|dist-types|build|coverage|generated|__tests__|__smoke__|test|tests|browser-tests|evals|fixtures|__fixtures__|__snapshots__|vendor)\//.test(
-      norm,
-    )
-  ) {
-    return false
-  }
-  if (/^claude-code-best\//.test(norm)) return false
-  if (/^packages\/kernel\/src\/limits\//.test(norm)) return false
-  if (/^packages\/protocol\/src\/ocp\//.test(norm)) return false
-  if (/^packages\/[^/]+\/agent-sandbox\//.test(norm)) return false
-  return !/(^|\/)agent-sandbox\/(?:platform-runtime|ccb-baseline|runtime|templates|skills)\//.test(
-    norm,
-  )
+  return !EXCLUDE_PATH_RE.test(norm)
 }
 
 export function discoverProductionFiles(root: string): string[] {
-  const pkgFiles = discoverPackagesProdFiles({
-    root,
-    skipDirs: SKIP_DIRS,
-    includeFile: isProductionHardLimitSource,
-    fallbackRootSrc: true,
-  })
-  const out = new Set<string>(pkgFiles)
-  const visitedDirs = new Set<string>()
+  const opts = { root, skipDirs: SKIP_DIRS, includeFile: isProductionHardLimitSource }
+  const out = new Set<string>(discoverPackagesProdFiles({ ...opts, fallbackRootSrc: true }))
   const appsRoot = path.join(root, 'apps')
   if (statFollowSafe(appsRoot)?.isDirectory()) {
+    const visitedDirs = new Set<string>()
     const appFiles: string[] = []
     for (const app of readdirSync(appsRoot, { withFileTypes: true })) {
-      const appAbs = path.join(appsRoot, app.name)
-      const isDir =
+      if (
         app.isDirectory() ||
-        (app.isSymbolicLink() && Boolean(statFollowSafe(appAbs)?.isDirectory()))
-      if (!isDir) continue
-      walkDirectorySymlinkSafe({
-        root,
-        relDir: `apps/${app.name}/src`,
-        skipDirs: SKIP_DIRS,
-        includeFile: isProductionHardLimitSource,
-        out: appFiles,
-        visitedDirs,
-      })
+        (app.isSymbolicLink() && statFollowSafe(path.join(appsRoot, app.name))?.isDirectory())
+      ) {
+        walkDirectorySymlinkSafe({
+          ...opts,
+          relDir: `apps/${app.name}/src`,
+          out: appFiles,
+          visitedDirs,
+        })
+      }
     }
     for (const f of appFiles) out.add(f)
   }
   return [...out].sort()
 }
 
-function isIdentStart(ch: number): boolean {
-  return (ch >= 65 && ch <= 90) || (ch >= 97 && ch <= 122) || ch === 95 || ch === 36 || ch > 127
+function skipWsAndComments(text: string, pos: number, lineIdx: number) {
+  WS_COMMENT_RE.lastIndex = pos
+  const matched = WS_COMMENT_RE.exec(text)?.[0] ?? ''
+  const nl = matched.includes('\n') ? countNewlines(matched) : 0
+  return { pos: pos + matched.length, lineIdx: lineIdx + nl, sawNewline: nl > 0 }
 }
 
-function isIdentPart(ch: number): boolean {
-  return isIdentStart(ch) || (ch >= 48 && ch <= 57)
+function skipQuoted(text: string, pos: number, lineIdx: number) {
+  QUOTED_RE.lastIndex = pos
+  const s = QUOTED_RE.exec(text)?.[0]
+  if (!s) return { pos: pos + 1, lineIdx }
+  return { pos: pos + s.length, lineIdx: lineIdx + (s.includes('\n') ? countNewlines(s) : 0) }
 }
 
-function isDigit(ch: number): boolean {
-  return ch >= 48 && ch <= 57
-}
-
-function skipWsAndComments(
-  text: string,
-  pos: number,
-  lineIdx: number,
-): { pos: number; lineIdx: number; sawNewline: boolean } {
-  const n = text.length
-  let i = pos
-  let line = lineIdx
-  let sawNewline = false
-  while (i < n) {
-    const ch = text.charCodeAt(i)
-    if (ch === 10) {
-      line++
-      sawNewline = true
-      i++
-      continue
-    }
-    if (ch === 32 || ch === 9 || ch === 13 || ch === 12 || ch === 11 || ch === 0xfeff) {
-      i++
-      continue
-    }
-    if (ch === 47 && i + 1 < n) {
-      const next = text.charCodeAt(i + 1)
-      if (next === 47) {
-        i += 2
-        while (i < n && text.charCodeAt(i) !== 10) i++
-        continue
-      }
-      if (next === 42) {
-        i += 2
-        while (i < n) {
-          const c = text.charCodeAt(i)
-          if (c === 10) {
-            line++
-            sawNewline = true
-          }
-          if (c === 42 && i + 1 < n && text.charCodeAt(i + 1) === 47) {
-            i += 2
-            break
-          }
-          i++
-        }
-        continue
-      }
-    }
-    break
-  }
-  return { pos: i, lineIdx: line, sawNewline }
-}
-
-function isPureNumericTokenSlice(slice: readonly ExprToken[]): boolean {
-  let end = slice.length
+function isPureNumericTokens(tokens: readonly string[]): boolean {
+  let end = tokens.length
   while (end > 0) {
+    const prev = tokens[end - 2]
+    const last = tokens[end - 1]!
     if (
       end >= 2 &&
-      slice[end - 2]!.kind === 'ident' &&
-      (slice[end - 2]!.text === 'as' || slice[end - 2]!.text === 'satisfies') &&
-      slice[end - 1]!.kind === 'ident' &&
-      (slice[end - 1]!.text === 'const' || slice[end - 1]!.text === 'number')
+      (prev === 'as' || prev === 'satisfies') &&
+      (last === 'const' || last === 'number')
     ) {
       end -= 2
-      continue
-    }
-    if (slice[end - 1]!.kind === 'punct' && slice[end - 1]!.text === '!') {
-      end -= 1
-      continue
-    }
-    break
+    } else if (last === '!') end -= 1
+    else break
   }
   if (end === 0) return false
-
   let pos = 0
   const parseUnary = (): boolean => {
-    while (
-      pos < end &&
-      slice[pos]!.kind === 'punct' &&
-      (slice[pos]!.text === '+' || slice[pos]!.text === '-')
-    ) {
-      pos++
-    }
+    while (pos < end && (tokens[pos] === '+' || tokens[pos] === '-')) pos++
     if (pos >= end) return false
-    const tok = slice[pos]!
-    if (tok.kind === 'number' && NUMERIC_LITERAL_RE.test(tok.text)) {
-      pos++
-      return true
-    }
-    if (tok.kind === 'punct' && tok.text === '(') {
-      pos++
-      if (!parseExpr()) return false
-      if (pos >= end || slice[pos]!.kind !== 'punct' || slice[pos]!.text !== ')') return false
-      pos++
-      return true
-    }
-    return false
+    if (NUMERIC_LITERAL_RE.test(tokens[pos]!)) return Boolean(++pos)
+    if (tokens[pos] !== '(') return false
+    pos++
+    if (!parseExpr() || pos >= end || tokens[pos] !== ')') return false
+    pos++
+    return true
   }
-
   const parseExpr = (): boolean => {
     if (!parseUnary()) return false
-    while (pos < end && slice[pos]!.kind === 'punct' && NUMERIC_BINARY_OPS.has(slice[pos]!.text)) {
+    while (pos < end && NUMERIC_BIN_OP_RE.test(tokens[pos]!)) {
       pos++
       if (!parseUnary()) return false
     }
     return true
   }
-
   return parseExpr() && pos === end
 }
 
-/**
- * Try reading a pure numeric constant initializer starting right after `=`.
- * Returns `null` immediately if the initializer contains non-numeric syntax (calls, objects,
- * strings, identifiers other than trailing `as const` / `as number` / `satisfies number`).
- */
-function readPureNumericInitializer(
-  text: string,
-  startPos: number,
-  startLineIdx: number,
-): { tokens: ExprToken[]; endPos: number; endLineIdx: number } | null {
+function readPureNumericInit(text: string, startPos: number, startLine: number) {
   const n = text.length
-  const tokens: ExprToken[] = []
+  const tokens: string[] = []
   let i = startPos
-  let line = startLineIdx
+  let line = startLine
   let paren = 0
+  let firstStart = -1
+  let lastEnd = -1
+  let lastLine = startLine
 
   while (i < n) {
     const ws = skipWsAndComments(text, i, line)
     i = ws.pos
     line = ws.lineIdx
     if (i >= n) break
-
     const ch = text.charCodeAt(i)
     if (paren === 0) {
-      if (ch === 59 || ch === 44) break // ';' or ','
+      if (ch === 59 || ch === 44) break
       if (tokens.length > 0 && ws.sawNewline) {
         const prev = tokens[tokens.length - 1]!
-        const prevIsOp = prev.kind === 'punct' && NUMERIC_BINARY_OPS.has(prev.text)
-        const nextStartsOp =
-          ch === 42 ||
-          ch === 47 ||
-          ch === 43 ||
-          ch === 45 ||
-          ch === 60 ||
-          ch === 62 ||
-          ch === 124 ||
-          ch === 38
-        const nextStartsCast =
+        const nextCast =
           (ch === 97 && text.startsWith('as', i) && !isIdentPart(text.charCodeAt(i + 2))) ||
           (ch === 115 && text.startsWith('satisfies', i) && !isIdentPart(text.charCodeAt(i + 9)))
-        if (!prevIsOp && !nextStartsOp && !nextStartsCast) break
-      }
-    }
-
-    const tokStart = i
-    const tokLine = line
-
-    // Number literal
-    if (isDigit(ch) || (ch === 46 && i + 1 < n && isDigit(text.charCodeAt(i + 1)))) {
-      i++
-      while (i < n) {
-        const c = text.charCodeAt(i)
-        if (isIdentPart(c) || c === 46) {
-          i++
-        } else if (
-          (c === 43 || c === 45) &&
-          i > tokStart &&
-          (text.charCodeAt(i - 1) === 101 || text.charCodeAt(i - 1) === 69)
-        ) {
-          i++
-        } else {
+        if (!NUMERIC_BIN_OP_RE.test(prev) && !'*/+-<>|&'.includes(text.charAt(i)) && !nextCast) {
           break
         }
       }
-      tokens.push({
-        kind: 'number',
-        text: text.slice(tokStart, i),
-        start: tokStart,
-        end: i,
-        lineIdx: tokLine,
-        hadNewlineBefore: ws.sawNewline,
-      })
-      continue
     }
-
-    // Only allow `as`, `satisfies`, `const`, `number` as identifiers in pure numeric expressions
-    if (isIdentStart(ch)) {
-      i++
-      while (i < n && isIdentPart(text.charCodeAt(i))) i++
-      const word = text.slice(tokStart, i)
-      if (word !== 'as' && word !== 'satisfies' && word !== 'const' && word !== 'number') {
-        return null
-      }
-      tokens.push({
-        kind: 'ident',
-        text: word,
-        start: tokStart,
-        end: i,
-        lineIdx: tokLine,
-        hadNewlineBefore: ws.sawNewline,
-      })
-      continue
-    }
-
-    // Punctuators allowed in numeric expressions
-    if (ch === 40) {
-      paren++
-      i++
-      tokens.push({
-        kind: 'punct',
-        text: '(',
-        start: tokStart,
-        end: i,
-        lineIdx: tokLine,
-        hadNewlineBefore: ws.sawNewline,
-      })
-      continue
-    }
-    if (ch === 41) {
+    const m = EXPR_TOKEN_RE.exec(text.slice(i, i + 64))
+    if (!m || DISALLOWED_OPS.has(m[0]!)) return null
+    const tok = m[0]!
+    if (tok === '(') paren++
+    else if (tok === ')') {
       if (paren === 0) return null
       paren--
-      i++
-      tokens.push({
-        kind: 'punct',
-        text: ')',
-        start: tokStart,
-        end: i,
-        lineIdx: tokLine,
-        hadNewlineBefore: ws.sawNewline,
-      })
-      continue
     }
-
-    const three = text.slice(i, i + 3)
-    if (three === '>>>') {
-      i += 3
-      tokens.push({
-        kind: 'punct',
-        text: three,
-        start: tokStart,
-        end: i,
-        lineIdx: tokLine,
-        hadNewlineBefore: ws.sawNewline,
-      })
-      continue
-    }
-    const two = text.slice(i, i + 2)
-    if (two === '**' || two === '<<' || two === '>>') {
-      i += 2
-      tokens.push({
-        kind: 'punct',
-        text: two,
-        start: tokStart,
-        end: i,
-        lineIdx: tokLine,
-        hadNewlineBefore: ws.sawNewline,
-      })
-      continue
-    }
-    // Reject `&&`, `||`, `??`, `<=`, `>=`, `==`, `!=`, `?.` — not pure numeric
-    if (
-      two === '&&' ||
-      two === '||' ||
-      two === '??' ||
-      two === '<=' ||
-      two === '>=' ||
-      two === '==' ||
-      two === '!=' ||
-      two === '?.'
-    ) {
-      return null
-    }
-    if (ch === 42 || ch === 47 || ch === 43 || ch === 45 || ch === 124 || ch === 38 || ch === 33) {
-      i++
-      tokens.push({
-        kind: 'punct',
-        text: text.charAt(tokStart),
-        start: tokStart,
-        end: i,
-        lineIdx: tokLine,
-        hadNewlineBefore: ws.sawNewline,
-      })
-      continue
-    }
-
-    // Any other char (quotes, template, `{`, `[`, `?`, `.`, etc.) => not a pure numeric constant
-    return null
+    if (firstStart < 0) firstStart = i
+    i += tok.length
+    lastEnd = i
+    lastLine = line
+    tokens.push(tok)
   }
 
-  if (paren !== 0 || tokens.length === 0 || !isPureNumericTokenSlice(tokens)) return null
-  // Also reject when immediately followed by `.` or `(` or `?` on the same line (e.g. `(100).toString()` or `1 ? 2 : 3`)
+  if (paren !== 0 || tokens.length === 0 || !isPureNumericTokens(tokens)) return null
   const after = skipWsAndComments(text, i, line)
-  if (after.pos < n && !after.sawNewline) {
-    const nextCh = text.charCodeAt(after.pos)
-    if (nextCh === 46 || nextCh === 63 || nextCh === 40 || nextCh === 91) return null
-  }
-  return { tokens, endPos: i, endLineIdx: tokens[tokens.length - 1]!.lineIdx }
+  if (after.pos < n && !after.sawNewline && '.?(['.includes(text.charAt(after.pos))) return null
+  return { firstStart, lastEnd, endPos: i, endLineIdx: lastLine }
 }
 
 /** Public helper for validating whether an initializer expression is a pure numeric constant. */
 export function isPureNumericConstantExpr(exprText: string): boolean {
-  const res = readPureNumericInitializer(exprText, 0, 0)
-  if (!res) return false
-  const tail = skipWsAndComments(exprText, res.endPos, res.endLineIdx)
-  return tail.pos === exprText.length
+  const res = readPureNumericInit(exprText, 0, 0)
+  return (
+    res !== null && skipWsAndComments(exprText, res.endPos, res.endLineIdx).pos === exprText.length
+  )
 }
 
-function hasInlineRegisteredMarker(
-  lines: readonly string[],
-  startLineIdx: number,
-  endLineIdx: number,
-): boolean {
-  const from = Math.max(0, startLineIdx - 1)
-  const to = Math.min(lines.length - 1, endLineIdx)
-  for (let i = from; i <= to; i++) {
-    if (INLINE_REGISTERED_RE.test(lines[i] ?? '')) return true
-  }
-  return false
-}
-
-/**
- * Skip optional TypeScript type annotation `: <type>` after a declarator name, stopping at `=`.
- * Handles nested generics including `>>` and `>>>`.
- */
-function skipTypeAnnotationToEquals(
-  text: string,
-  pos: number,
-  lineIdx: number,
-): { pos: number; lineIdx: number } | null {
+function skipTypeToEquals(text: string, pos: number, lineIdx: number) {
   const n = text.length
+  const d = [0, 0, 0, 0] // {}, (), [], <>
   let i = pos
   let line = lineIdx
-  let brace = 0
-  let paren = 0
-  let bracket = 0
-  let angle = 0
-
   while (i < n) {
-    const ws = skipWsAndComments(text, i, line)
-    i = ws.pos
-    line = ws.lineIdx
+    ;({ pos: i, lineIdx: line } = skipWsAndComments(text, i, line))
     if (i >= n) return null
-
     const ch = text.charCodeAt(i)
     if (ch === 39 || ch === 34) {
-      i++
-      while (i < n) {
-        const c = text.charCodeAt(i)
-        if (c === 92) {
-          if (i + 1 < n && text.charCodeAt(i + 1) === 10) line++
-          i += 2
-          continue
-        }
-        if (c === 10) line++
-        i++
-        if (c === ch) break
-      }
+      ;({ pos: i, lineIdx: line } = skipQuoted(text, i, line))
       continue
     }
-    if (ch === 61) {
-      // `=>` inside function type annotation is not initializer `=`
-      if (i + 1 < n && text.charCodeAt(i + 1) === 62) {
-        i += 2
-        continue
-      }
-      if (brace === 0 && paren === 0 && bracket === 0 && angle === 0) {
-        return { pos: i, lineIdx: line }
-      }
-      i++
+    if (ch === 61 && text.charCodeAt(i + 1) === 62) {
+      i += 2
       continue
     }
-    if (ch === 59 && brace === 0 && paren === 0 && bracket === 0 && angle === 0) {
-      return null
-    }
-    if (ch === 123) brace++
-    else if (ch === 125) brace = Math.max(0, brace - 1)
-    else if (ch === 40) paren++
-    else if (ch === 41) paren = Math.max(0, paren - 1)
-    else if (ch === 91) bracket++
-    else if (ch === 93) bracket = Math.max(0, bracket - 1)
-    else if (ch === 60) angle++
-    else if (ch === 62) angle = Math.max(0, angle - 1)
+    const flat = (d[0]! | d[1]! | d[2]! | d[3]!) === 0
+    if (flat && ch === 61) return { pos: i, lineIdx: line }
+    if (flat && ch === 59) return null
+    const open = '{([<'.indexOf(text.charAt(i))
+    const close = '})]>'.indexOf(text.charAt(i))
+    if (open >= 0) d[open] = d[open]! + 1
+    else if (close >= 0) d[close] = Math.max(0, d[close]! - 1)
     i++
   }
   return null
 }
 
-function inspectCandidateDeclarator(
+function inspectCandidate(
   text: string,
   getLines: () => readonly string[],
   normFile: string,
   pos: number,
   lineIdx: number,
-  stmtStartLineIdx: number,
+  stmtStartLine: number,
   findings: HardLimitFinding[],
 ): void {
   const n = text.length
-  const ws1 = skipWsAndComments(text, pos, lineIdx)
-  let i = ws1.pos
-  let line = ws1.lineIdx
+  let { pos: i, lineIdx: line } = skipWsAndComments(text, pos, lineIdx)
   if (i >= n || !isIdentStart(text.charCodeAt(i))) return
-
   const nameStart = i
   const nameLine = line
-  i++
   while (i < n && isIdentPart(text.charCodeAt(i))) i++
   const name = text.slice(nameStart, i)
   if (!HARD_LIMIT_NAME_RE.test(name)) return
-
-  const ws2 = skipWsAndComments(text, i, line)
-  i = ws2.pos
-  line = ws2.lineIdx
-  if (i >= n) return
-
-  // Optional type annotation `: ...`
-  if (text.charCodeAt(i) === 58) {
-    const eq = skipTypeAnnotationToEquals(text, i + 1, line)
+  ;({ pos: i, lineIdx: line } = skipWsAndComments(text, i, line))
+  if (i < n && text.charCodeAt(i) === 58) {
+    const eq = skipTypeToEquals(text, i + 1, line)
     if (!eq) return
-    i = eq.pos
-    line = eq.lineIdx
+    ;({ pos: i, lineIdx: line } = eq)
   }
-
   if (i >= n || text.charCodeAt(i) !== 61 || text.charCodeAt(i + 1) === 61) return
-  const init = readPureNumericInitializer(text, i + 1, line)
+  const init = readPureNumericInit(text, i + 1, line)
   if (!init) return
 
-  if (
-    hasInlineRegisteredMarker(getLines(), Math.min(stmtStartLineIdx, nameLine), init.endLineIdx)
+  const lines = getLines()
+  for (
+    let idx = Math.max(0, Math.min(stmtStartLine, nameLine) - 1);
+    idx <= Math.min(lines.length - 1, init.endLineIdx);
+    idx++
   ) {
-    return
+    if (INLINE_REGISTERED_RE.test(lines[idx] ?? '')) return
   }
 
-  const rawExpr = text
-    .slice(init.tokens[0]!.start, init.tokens[init.tokens.length - 1]!.end)
-    .replace(/\s+/g, ' ')
-    .trim()
+  const rawExpr = text.slice(init.firstStart, init.lastEnd).replace(/\s+/g, ' ').trim()
   findings.push({
     ruleId: RULE_ID,
     file: normFile,
@@ -643,402 +316,209 @@ export function scanFileHardLimits(relFile: string, text: string): HardLimitFind
   const normFile = relPosix(relFile)
   if (!text.includes('const') || !QUICK_PRECHECK_RE.test(text)) return []
 
-  // Find the latest position where a `const <LIMIT_NAME>` (or comma-separated declarator)
-  // could possibly appear so we skip lexing the rest of large files after their limit constants.
-  let scanLimit = 0
-  if (CONST_COMMENT_RE.test(text)) {
-    scanLimit = text.length
-  } else {
+  let scanLimit = CONST_COMMENT_RE.test(text) ? text.length : 0
+  if (scanLimit === 0) {
     CANDIDATE_DECL_RE.lastIndex = 0
-    let match: RegExpExecArray | null
-    while ((match = CANDIDATE_DECL_RE.exec(text)) !== null) {
-      if (HARD_LIMIT_NAME_RE.test(match[1]!)) {
-        scanLimit = match.index + match[0].length
-      }
+    let m: RegExpExecArray | null
+    while ((m = CANDIDATE_DECL_RE.exec(text)) !== null) {
+      if (HARD_LIMIT_NAME_RE.test(m[1]!)) scanLimit = m.index + m[0].length
     }
   }
   if (scanLimit === 0) return []
 
   const n = text.length
   let cachedLines: string[] | null = null
-  const getLines = (): readonly string[] => {
-    if (!cachedLines) cachedLines = text.split(/\r?\n/)
-    return cachedLines
-  }
+  const getLines = (): readonly string[] => (cachedLines ??= text.split(/\r?\n/))
   const findings: HardLimitFinding[] = []
+  const tplStack: number[] = []
+  const st = {
+    i: 0,
+    lineIdx: 0,
+    brace: 0,
+    paren: 0,
+    bracket: 0,
+    prevRe: true,
+    idStart: -1,
+    idEnd: -1,
+    dotColon: false,
+    exp: false,
+    expLine: 0,
+    boundary: true,
+    nl: true,
+    inConst: false,
+    constLine: 0,
+  }
 
-  let i = 0
-  let lineIdx = 0
-  let braceDepth = 0
-  let parenDepth = 0
-  let bracketDepth = 0
-  const templateBraceStack: number[] = []
+  const setNonIdent = (re: boolean, boundary = false, dotColon = false) => {
+    st.prevRe = re
+    st.idStart = -1
+    st.dotColon = dotColon
+    st.exp = false
+    st.boundary = boundary
+  }
 
-  // Minimal previous-token state for regex disambiguation and statement-start detection
-  let prevAllowsRegex = true
-  let prevIdentStart = -1
-  let prevIdentEnd = -1
-  let prevIsDotOrColon = false
-  let prevIsExport = false
-  let prevExportLineIdx = 0
-  let prevIsStmtBoundary = true
-  let hadNewline = true
-
-  // Track active top-level `const` statement so comma-separated declarators (`const A = 1, MAX_B = 2`) are also checked
-  let inTopLevelConst = false
-  let topLevelConstLineIdx = 0
-
-  const scanTemplateRemainder = () => {
-    while (i < n) {
-      const ch = text.charCodeAt(i)
-      if (ch === 92) {
-        if (i + 1 < n && text.charCodeAt(i + 1) === 10) lineIdx++
-        i += 2
-        continue
-      }
-      if (ch === 10) {
-        lineIdx++
-        i++
-        continue
-      }
-      if (ch === 96) {
-        i++
-        prevAllowsRegex = false
-        prevIdentStart = -1
-        prevIsDotOrColon = false
-        prevIsExport = false
-        prevIsStmtBoundary = false
-        return
-      }
-      if (ch === 36 && i + 1 < n && text.charCodeAt(i + 1) === 123) {
-        i += 2
-        templateBraceStack.push(0)
-        prevAllowsRegex = true
-        prevIdentStart = -1
-        prevIsDotOrColon = false
-        prevIsExport = false
-        prevIsStmtBoundary = false
-        return
-      }
-      i++
+  const scanTemplateRest = () => {
+    TPL_CHUNK_RE.lastIndex = st.i
+    const chunk = TPL_CHUNK_RE.exec(text)?.[0] ?? ''
+    if (chunk.includes('\n')) st.lineIdx += countNewlines(chunk)
+    st.i += chunk.length
+    if (text.charCodeAt(st.i) === 96) {
+      st.i++
+      setNonIdent(false)
+    } else if (text.charCodeAt(st.i) === 36 && text.charCodeAt(st.i + 1) === 123) {
+      st.i += 2
+      tplStack.push(0)
+      setNonIdent(true)
     }
   }
 
-  while (i < scanLimit) {
-    const ch = text.charCodeAt(i)
-
-    if (ch === 10) {
-      lineIdx++
-      hadNewline = true
-      i++
+  while (st.i < scanLimit) {
+    const ch = text.charCodeAt(st.i)
+    if (
+      ch <= 32 ||
+      ch === 0xfeff ||
+      (ch === 47 && (text.charCodeAt(st.i + 1) === 47 || text.charCodeAt(st.i + 1) === 42))
+    ) {
+      const ws = skipWsAndComments(text, st.i, st.lineIdx)
+      st.i = ws.pos
+      st.lineIdx = ws.lineIdx
+      if (ws.sawNewline) st.nl = true
       continue
     }
-    if (ch === 32 || ch === 9 || ch === 13 || ch === 12 || ch === 11 || ch === 0xfeff) {
-      i++
-      continue
-    }
 
-    // Comments
-    if (ch === 47 && i + 1 < n) {
-      const next = text.charCodeAt(i + 1)
-      if (next === 47) {
-        i += 2
-        while (i < n && text.charCodeAt(i) !== 10) i++
-        continue
+    const nlBefore = st.nl
+    st.nl = false
+
+    if (tplStack.length > 0 && (ch === 125 || ch === 123)) {
+      const top = tplStack[tplStack.length - 1]!
+      if (ch === 125 && top === 0) {
+        tplStack.pop()
+        st.i++
+        scanTemplateRest()
+      } else {
+        tplStack[tplStack.length - 1] = ch === 123 ? top + 1 : top - 1
+        st.i++
+        setNonIdent(ch === 123)
       }
-      if (next === 42) {
-        i += 2
-        while (i < n) {
-          const c = text.charCodeAt(i)
-          if (c === 10) {
-            lineIdx++
-            hadNewline = true
-          }
-          if (c === 42 && i + 1 < n && text.charCodeAt(i + 1) === 47) {
-            i += 2
-            break
-          }
-          i++
-        }
-        continue
-      }
-    }
-
-    const nlBefore = hadNewline
-    hadNewline = false
-
-    // Resume template literal when closing `${...}`
-    if (ch === 125 && templateBraceStack.length > 0) {
-      const top = templateBraceStack[templateBraceStack.length - 1]!
-      if (top === 0) {
-        templateBraceStack.pop()
-        i++
-        scanTemplateRemainder()
-        continue
-      }
-      templateBraceStack[templateBraceStack.length - 1] = top - 1
-      i++
-      prevAllowsRegex = false
-      prevIdentStart = -1
-      prevIsDotOrColon = false
-      prevIsExport = false
-      prevIsStmtBoundary = false
       continue
     }
-
-    if (ch === 123 && templateBraceStack.length > 0) {
-      templateBraceStack[templateBraceStack.length - 1] =
-        templateBraceStack[templateBraceStack.length - 1]! + 1
-      i++
-      prevAllowsRegex = true
-      prevIdentStart = -1
-      prevIsDotOrColon = false
-      prevIsExport = false
-      prevIsStmtBoundary = false
-      continue
-    }
-
-    // String literals
     if (ch === 39 || ch === 34) {
-      i++
-      while (i < n) {
-        const c = text.charCodeAt(i)
-        if (c === 92) {
-          if (i + 1 < n && text.charCodeAt(i + 1) === 10) lineIdx++
-          i += 2
-          continue
-        }
-        if (c === 10) {
-          lineIdx++
-          i++
-          break
-        }
-        i++
-        if (c === ch) break
-      }
-      prevAllowsRegex = false
-      prevIdentStart = -1
-      prevIsDotOrColon = false
-      prevIsExport = false
-      prevIsStmtBoundary = false
+      const q = skipQuoted(text, st.i, st.lineIdx)
+      st.i = q.pos
+      st.lineIdx = q.lineIdx
+      setNonIdent(false)
       continue
     }
-
-    // Template literals
     if (ch === 96) {
-      i++
-      scanTemplateRemainder()
+      st.i++
+      scanTemplateRest()
       continue
     }
-
-    // Regex literals (defer identifier slice until `/` is actually seen)
     if (ch === 47) {
-      const canRegex =
-        prevAllowsRegex ||
-        (prevIdentStart >= 0 &&
-          prevIdentEnd - prevIdentStart <= 10 &&
-          REGEX_PRECEDING_KEYWORDS.has(text.slice(prevIdentStart, prevIdentEnd)))
-      if (canRegex) {
-        let j = i + 1
-        let inClass = false
-        let closed = false
-        while (j < n) {
-          const c = text.charCodeAt(j)
-          if (c === 10 || c === 13) break
-          if (c === 92) {
-            j += 2
-            continue
-          }
-          if (c === 91) inClass = true
-          else if (c === 93) inClass = false
-          else if (c === 47 && !inClass) {
-            j++
-            while (j < n && isIdentPart(text.charCodeAt(j))) j++
-            closed = true
-            break
-          }
-          j++
-        }
-        if (closed) {
-          i = j
-          prevAllowsRegex = false
-          prevIdentStart = -1
-          prevIsDotOrColon = false
-          prevIsExport = false
-          prevIsStmtBoundary = false
+      const canRe =
+        st.prevRe ||
+        (st.idStart >= 0 &&
+          st.idEnd - st.idStart <= 10 &&
+          REGEX_PRECEDING_KW.has(text.slice(st.idStart, st.idEnd)))
+      if (canRe) {
+        REGEX_LIT_RE.lastIndex = st.i
+        const rm = REGEX_LIT_RE.exec(text)
+        if (rm) {
+          st.i += rm[0]!.length
+          setNonIdent(false)
           continue
         }
       }
     }
 
-    // Identifiers / keywords
     if (isIdentStart(ch)) {
-      const start = i
-      const startLine = lineIdx
-      i++
-      while (i < n && isIdentPart(text.charCodeAt(i))) i++
-      const len = i - start
-
-      if (braceDepth === 0 && parenDepth === 0 && bracketDepth === 0) {
+      const start = st.i
+      const startLine = st.lineIdx
+      while (st.i < n && isIdentPart(text.charCodeAt(st.i))) st.i++
+      const len = st.i - start
+      let nextExport = false
+      if ((st.brace | st.paren | st.bracket) === 0) {
         if (ch === 99 && len === 5 && text.startsWith('const', start)) {
           const prevIsAs =
-            prevIdentStart >= 0 &&
-            prevIdentEnd - prevIdentStart === 2 &&
-            text.charCodeAt(prevIdentStart) === 97 &&
-            text.charCodeAt(prevIdentStart + 1) === 115
-          const isTopLevelStmtStart =
-            prevIsExport || prevIsStmtBoundary || (nlBefore && !prevIsDotOrColon && !prevIsAs)
-          if (isTopLevelStmtStart) {
-            inTopLevelConst = true
-            topLevelConstLineIdx = prevIsExport ? prevExportLineIdx : startLine
-            inspectCandidateDeclarator(
-              text,
-              getLines,
-              normFile,
-              i,
-              lineIdx,
-              topLevelConstLineIdx,
-              findings,
-            )
+            st.idStart >= 0 &&
+            st.idEnd - st.idStart === 2 &&
+            text.charCodeAt(st.idStart) === 97 &&
+            text.charCodeAt(st.idStart + 1) === 115
+          if (st.exp || st.boundary || (nlBefore && !st.dotColon && !prevIsAs)) {
+            st.inConst = true
+            st.constLine = st.exp ? st.expLine : startLine
+            inspectCandidate(text, getLines, normFile, st.i, st.lineIdx, st.constLine, findings)
           }
-          prevAllowsRegex = false
-          prevIdentStart = start
-          prevIdentEnd = i
-          prevIsDotOrColon = false
-          prevIsExport = false
-          prevIsStmtBoundary = false
-          continue
-        }
-        if (ch === 101 && len === 6 && text.startsWith('export', start)) {
-          inTopLevelConst = false
-          prevIsExport = true
-          prevExportLineIdx = startLine
-          prevAllowsRegex = false
-          prevIdentStart = start
-          prevIdentEnd = i
-          prevIsDotOrColon = false
-          prevIsStmtBoundary = false
-          continue
-        }
-        if (
+        } else if (ch === 101 && len === 6 && text.startsWith('export', start)) {
+          st.inConst = false
+          nextExport = true
+          st.expLine = startLine
+        } else if (
           nlBefore &&
-          inTopLevelConst &&
-          ((ch === 105 &&
-            (text.startsWith('import', start) || text.startsWith('interface', start))) ||
-            (ch === 102 && text.startsWith('function', start)) ||
-            (ch === 99 && text.startsWith('class', start)) ||
-            (ch === 116 && text.startsWith('type', start)) ||
-            (ch === 108 && text.startsWith('let', start)) ||
-            (ch === 118 && text.startsWith('var', start)) ||
-            (ch === 114 && text.startsWith('return', start)) ||
-            (ch === 97 && text.startsWith('async', start)))
+          st.inConst &&
+          len <= 9 &&
+          STMT_BREAK_KW.has(text.slice(start, st.i))
         ) {
-          inTopLevelConst = false
+          st.inConst = false
         }
       }
-
-      prevAllowsRegex = false
-      prevIdentStart = start
-      prevIdentEnd = i
-      prevIsDotOrColon = false
-      prevIsExport = false
-      prevIsStmtBoundary = false
+      st.prevRe = false
+      st.idStart = start
+      st.idEnd = st.i
+      st.dotColon = false
+      st.exp = nextExport
+      st.boundary = false
       continue
     }
 
-    // Numbers
     if (isDigit(ch)) {
-      i++
-      while (i < n) {
-        const c = text.charCodeAt(i)
-        if (isIdentPart(c) || c === 46) i++
-        else break
-      }
-      prevAllowsRegex = false
-      prevIdentStart = -1
-      prevIsDotOrColon = false
-      prevIsExport = false
-      prevIsStmtBoundary = false
+      while (st.i < n && (isIdentPart(text.charCodeAt(st.i)) || text.charCodeAt(st.i) === 46))
+        st.i++
+      setNonIdent(false)
       continue
     }
 
-    // Punctuators & nesting
-    prevIdentStart = -1
     if (ch === 123) {
-      braceDepth++
-      prevAllowsRegex = true
-      prevIsStmtBoundary = false
+      st.brace++
+      setNonIdent(true)
     } else if (ch === 125) {
-      braceDepth = Math.max(0, braceDepth - 1)
-      prevAllowsRegex = true
-      prevIsStmtBoundary = braceDepth === 0
-    } else if (ch === 40) {
-      parenDepth++
-      prevAllowsRegex = true
-      prevIsStmtBoundary = false
-    } else if (ch === 41) {
-      parenDepth = Math.max(0, parenDepth - 1)
-      prevAllowsRegex = false
-      prevIsStmtBoundary = false
-    } else if (ch === 91) {
-      bracketDepth++
-      prevAllowsRegex = true
-      prevIsStmtBoundary = false
-    } else if (ch === 93) {
-      bracketDepth = Math.max(0, bracketDepth - 1)
-      prevAllowsRegex = false
-      prevIsStmtBoundary = false
+      st.brace = Math.max(0, st.brace - 1)
+      setNonIdent(true, st.brace === 0)
+    } else if (ch === 40 || ch === 91) {
+      if (ch === 40) st.paren++
+      else st.bracket++
+      setNonIdent(true)
+    } else if (ch === 41 || ch === 93) {
+      if (ch === 41) st.paren = Math.max(0, st.paren - 1)
+      else st.bracket = Math.max(0, st.bracket - 1)
+      setNonIdent(false)
     } else if (ch === 59) {
-      if (braceDepth === 0 && parenDepth === 0 && bracketDepth === 0) {
-        inTopLevelConst = false
-      }
-      prevAllowsRegex = true
-      prevIsStmtBoundary = true
+      if ((st.brace | st.paren | st.bracket) === 0) st.inConst = false
+      setNonIdent(true, true)
     } else if (ch === 44) {
-      if (inTopLevelConst && braceDepth === 0 && parenDepth === 0 && bracketDepth === 0) {
-        inspectCandidateDeclarator(
-          text,
-          getLines,
-          normFile,
-          i + 1,
-          lineIdx,
-          topLevelConstLineIdx,
-          findings,
-        )
+      if (st.inConst && (st.brace | st.paren | st.bracket) === 0) {
+        inspectCandidate(text, getLines, normFile, st.i + 1, st.lineIdx, st.constLine, findings)
       }
-      prevAllowsRegex = true
-      prevIsStmtBoundary = false
+      setNonIdent(true)
     } else {
-      prevAllowsRegex =
-        ch === 58 ||
-        ch === 61 ||
-        ch === 33 ||
-        ch === 38 ||
-        ch === 124 ||
-        ch === 63 ||
-        ch === 43 ||
-        ch === 45 ||
-        ch === 42 ||
-        ch === 47 ||
-        ch === 37 ||
-        ch === 94 ||
-        ch === 126 ||
-        ch === 60 ||
-        ch === 62
-      prevIsStmtBoundary = false
+      setNonIdent(ALLOWS_REGEX_CODES.has(ch), false, ch === 46 || ch === 58)
     }
-
-    prevIsDotOrColon = ch === 46 || ch === 58
-    prevIsExport = false
-    i++
+    st.i++
   }
-
   return findings
 }
 
-function relPosix(p: string): string {
-  return p.replace(/\\/g, '/').replace(/^\.\//, '')
-}
+const makeBaseline = (
+  entries: Record<string, number>,
+  filesCount: number,
+  generatedFrom?: string,
+): HardLimitsBaseline => ({
+  schemaVersion: 1,
+  ruleId: RULE_ID,
+  ...(generatedFrom ? { generatedFrom } : {}),
+  summary: { totalEntries: Object.keys(entries).length, totalFiles: filesCount },
+  entries,
+})
 
 export function buildHardLimitsBaseline(
   findings: readonly HardLimitFinding[],
@@ -1047,34 +527,23 @@ export function buildHardLimitsBaseline(
   const entries: Record<string, number> = {}
   const files = new Set<string>()
   for (const f of findings) {
-    const key = `${f.file}|${f.name}`
-    entries[key] = (entries[key] ?? 0) + 1
+    entries[`${f.file}|${f.name}`] = (entries[`${f.file}|${f.name}`] ?? 0) + 1
     files.add(f.file)
   }
-  const sortedEntries = Object.fromEntries(
-    Object.entries(entries).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)),
-  )
-  return {
-    schemaVersion: 1,
-    ruleId: RULE_ID,
-    ...(generatedFrom ? { generatedFrom } : {}),
-    summary: {
-      totalEntries: Object.keys(sortedEntries).length,
-      totalFiles: files.size,
-    },
-    entries: sortedEntries,
-  }
+  const sorted = Object.fromEntries(Object.entries(entries).sort(([a], [b]) => (a < b ? -1 : 1)))
+  return makeBaseline(sorted, files.size, generatedFrom)
 }
 
 export function parseHardLimitsBaseline(raw: unknown): HardLimitsBaseline {
-  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
-    throw new Error('hard-limits baseline must be a JSON object')
-  }
-  const obj = raw as Partial<HardLimitsBaseline>
+  const obj =
+    raw && typeof raw === 'object' && !Array.isArray(raw)
+      ? (raw as Partial<HardLimitsBaseline>)
+      : null
+  if (!obj) throw new Error('hard-limits baseline must be a JSON object')
   if (
     obj.schemaVersion !== 1 ||
+    !obj.entries ||
     typeof obj.entries !== 'object' ||
-    obj.entries === null ||
     Array.isArray(obj.entries)
   ) {
     throw new Error('hard-limits baseline requires schemaVersion=1 and entries map')
@@ -1082,39 +551,35 @@ export function parseHardLimitsBaseline(raw: unknown): HardLimitsBaseline {
   const files = new Set<string>()
   for (const [k, v] of Object.entries(obj.entries)) {
     const pipe = k.lastIndexOf('|')
-    if (pipe <= 0 || pipe === k.length - 1) {
+    if (pipe <= 0 || pipe === k.length - 1)
       throw new Error(`invalid baseline key "${k}" (expected "<file>|<CONST_NAME>")`)
-    }
-    if (typeof v !== 'number' || !Number.isInteger(v) || v < 1) {
+    if (typeof v !== 'number' || !Number.isInteger(v) || v < 1)
       throw new Error(`invalid baseline count for "${k}": ${String(v)}`)
-    }
     files.add(k.slice(0, pipe))
   }
-  return {
-    schemaVersion: 1,
-    ruleId: RULE_ID,
-    ...(typeof obj.generatedFrom === 'string' ? { generatedFrom: obj.generatedFrom } : {}),
-    summary: {
-      totalEntries: Object.keys(obj.entries).length,
-      totalFiles: files.size,
-    },
-    entries: obj.entries,
-  }
+  return makeBaseline(
+    obj.entries,
+    files.size,
+    typeof obj.generatedFrom === 'string' ? obj.generatedFrom : undefined,
+  )
 }
+
+const FIX_UNREGISTERED =
+  'Register via LimitRegistry (@openclaude/kernel) using registry.resolve("<id>") or annotate with "// limit-registered: <id>"'
+const FIX_BASELINE_RAISED =
+  'arch/hard-limits-baseline.json is shrink-only; register new limits via LimitRegistry instead of adding baseline entries'
 
 export function evaluateHardLimits(
   findings: readonly HardLimitFinding[],
   baseline: HardLimitsBaseline,
 ): HardLimitViolation[] {
   const violations: HardLimitViolation[] = []
-  const seenCount = new Map<string, number>()
-
+  const seen = new Map<string, number>()
   for (const f of findings) {
     const key = `${f.file}|${f.name}`
-    const count = (seenCount.get(key) ?? 0) + 1
-    seenCount.set(key, count)
-    const allowed = baseline.entries[key] ?? 0
-    if (count > allowed) {
+    const count = (seen.get(key) ?? 0) + 1
+    seen.set(key, count)
+    if (count > (baseline.entries[key] ?? 0)) {
       violations.push({
         kind: 'unregistered-hard-limit',
         ruleId: RULE_ID,
@@ -1123,12 +588,10 @@ export function evaluateHardLimits(
         name: f.name,
         key,
         detail: `${f.file}:${f.line} [${RULE_ID}] unregistered hardcoded limit "${f.name} = ${f.expression}" not in ${BASELINE_REL_PATH}`,
-        fixHint:
-          'Register via LimitRegistry (@openclaude/kernel) using registry.resolve("<id>") or annotate with "// limit-registered: <id>"',
+        fixHint: FIX_UNREGISTERED,
       })
     }
   }
-
   return violations
 }
 
@@ -1139,135 +602,85 @@ export function compareHardLimitsBaselines(
   const violations: HardLimitViolation[] = []
   for (const [key, headVal] of Object.entries(head.entries)) {
     const baseVal = base.entries[key] ?? 0
-    if (headVal > baseVal) {
-      const pipe = key.lastIndexOf('|')
-      const file = pipe > 0 ? key.slice(0, pipe) : BASELINE_REL_PATH
-      const name = pipe > 0 ? key.slice(pipe + 1) : key
-      violations.push({
-        kind: 'baseline-raised',
-        ruleId: RULE_ID,
-        file,
-        name,
-        key,
-        detail: `${BASELINE_REL_PATH} raised for "${key}" (${baseVal} -> ${headVal})`,
-        fixHint:
-          'arch/hard-limits-baseline.json is shrink-only; register new limits via LimitRegistry instead of adding baseline entries',
-      })
-    }
+    if (headVal <= baseVal) continue
+    const pipe = key.lastIndexOf('|')
+    violations.push({
+      kind: 'baseline-raised',
+      ruleId: RULE_ID,
+      file: pipe > 0 ? key.slice(0, pipe) : BASELINE_REL_PATH,
+      name: pipe > 0 ? key.slice(pipe + 1) : key,
+      key,
+      detail: `${BASELINE_REL_PATH} raised for "${key}" (${baseVal} -> ${headVal})`,
+      fixHint: FIX_BASELINE_RAISED,
+    })
   }
   return violations
 }
 
-function runGit(root: string, args: readonly string[]): { ok: boolean; stdout: string } {
-  const res = spawnSync('git', ['-C', root, ...args], {
+function runGit(root: string, args: readonly string[]) {
+  const r = spawnSync('git', ['-C', root, ...args], {
     encoding: 'utf8',
     maxBuffer: 10 * 1024 * 1024,
   })
-  return { ok: res.status === 0, stdout: res.stdout ?? '' }
-}
-
-function readGitHeadShort(root: string): string | undefined {
-  const r = runGit(root, ['rev-parse', '--short', 'HEAD'])
-  const sha = r.stdout.trim()
-  return r.ok && sha.length >= 7 ? sha : undefined
-}
-
-function readGitFile(root: string, ref: string, relPath: string): string | null {
-  const r = runGit(root, ['show', `${ref}:${relPath}`])
-  return r.ok ? r.stdout : null
+  return { ok: r.status === 0, stdout: r.stdout ?? '' }
 }
 
 export function discoverChangedProductionFiles(root: string, baseRef?: string): string[] {
   const files = new Set<string>()
-  const addLines = (stdout: string) => {
-    for (const rawLine of stdout.split(/\r?\n/)) {
-      const norm = relPosix(rawLine.trim())
-      if (!norm) continue
-      if (isProductionHardLimitSource(norm) && existsSync(path.join(root, norm))) {
+  const add = (out: string) => {
+    for (const line of out.split(/\r?\n/)) {
+      const norm = relPosix(line.trim())
+      if (norm && isProductionHardLimitSource(norm) && existsSync(path.join(root, norm)))
         files.add(norm)
-      }
     }
   }
-
   if (baseRef) {
-    const threeDot = runGit(root, [
-      'diff',
-      '--name-only',
-      '--diff-filter=ACMR',
-      `${baseRef}...HEAD`,
-    ])
-    if (threeDot.ok) {
-      addLines(threeDot.stdout)
-    } else {
-      const twoDot = runGit(root, ['diff', '--name-only', '--diff-filter=ACMR', baseRef])
-      if (twoDot.ok) addLines(twoDot.stdout)
-    }
-    const wtVsHead = runGit(root, ['diff', '--name-only', '--diff-filter=ACMR', 'HEAD'])
-    if (wtVsHead.ok) addLines(wtVsHead.stdout)
-  } else {
-    const wt = runGit(root, ['diff', '--name-only', '--diff-filter=ACMR', 'HEAD'])
-    if (wt.ok) addLines(wt.stdout)
+    const d3 = runGit(root, ['diff', '--name-only', '--diff-filter=ACMR', `${baseRef}...HEAD`])
+    add(
+      d3.ok
+        ? d3.stdout
+        : runGit(root, ['diff', '--name-only', '--diff-filter=ACMR', baseRef]).stdout,
+    )
   }
-
-  const untracked = runGit(root, ['ls-files', '--others', '--exclude-standard'])
-  if (untracked.ok) addLines(untracked.stdout)
-
+  add(runGit(root, ['diff', '--name-only', '--diff-filter=ACMR', 'HEAD']).stdout)
+  add(runGit(root, ['ls-files', '--others', '--exclude-standard']).stdout)
   return [...files].sort()
 }
 
 function parseArgs(argv: readonly string[]) {
-  const defaultRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
-  let root = defaultRoot
-  let baselineRel = BASELINE_REL_PATH
-  let writeBaseline = false
-  let enforce = true
-  let reportOnly = false
-  let changedOnly = false
-  let baseRef: string | undefined
-  let json = false
-
+  const opts = {
+    help: false,
+    root: path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..'),
+    baselineRel: BASELINE_REL_PATH,
+    writeBaseline: false,
+    reportOnly: false,
+    changedOnly: false,
+    baseRef: undefined as string | undefined,
+    json: false,
+  }
   for (let i = 0; i < argv.length; i++) {
-    const arg = argv[i]!
-    if (arg === '--write-baseline') {
-      writeBaseline = true
-      enforce = false
-    } else if (arg === '--enforce') {
-      enforce = true
-      reportOnly = false
-    } else if (arg === '--report-only') {
-      reportOnly = true
-      enforce = false
-    } else if (arg === '--changed-only') {
-      changedOnly = true
-    } else if (arg === '--json') {
-      json = true
-    } else if (arg === '--root' && argv[i + 1]) {
-      root = path.resolve(argv[++i]!)
-    } else if (arg === '--baseline' && argv[i + 1]) {
-      baselineRel = argv[++i]!
-    } else if (arg === '--base' && argv[i + 1]) {
-      baseRef = argv[++i]!
-    } else if (arg === '--help' || arg === '-h') {
-      console.log(
-        'Usage: tsx scripts/check-hard-limits.ts [--enforce] [--write-baseline] [--report-only] [--changed-only] [--base <ref>] [--root <dir>] [--baseline <rel>] [--json]',
-      )
-      return { help: true as const }
-    } else {
-      throw new Error(`Unknown or incomplete argument: ${arg}`)
-    }
+    const a = argv[i]!
+    if (a === '--write-baseline') opts.writeBaseline = true
+    else if (a === '--enforce') opts.reportOnly = false
+    else if (a === '--report-only') opts.reportOnly = true
+    else if (a === '--changed-only') opts.changedOnly = true
+    else if (a === '--json') opts.json = true
+    else if (a === '--root' && argv[i + 1]) opts.root = path.resolve(argv[++i]!)
+    else if (a === '--baseline' && argv[i + 1]) opts.baselineRel = argv[++i]!
+    else if (a === '--base' && argv[i + 1]) opts.baseRef = argv[++i]!
+    else if (a === '--help' || a === '-h') opts.help = true
+    else throw new Error(`Unknown or incomplete argument: ${a}`)
   }
+  return opts
+}
 
-  return {
-    help: false as const,
-    root,
-    baselineRel,
-    writeBaseline,
-    enforce,
-    reportOnly,
-    changedOnly,
-    baseRef,
-    json,
-  }
+function failErr(msg: string): number {
+  console.error(`[${RULE_ID}] ERROR: ${msg}`)
+  return 2
+}
+
+function emitResult(json: boolean, payload: Record<string, unknown>, text: string, isErr = false) {
+  ;(isErr ? console.error : console.log)(json ? JSON.stringify(payload) : text)
 }
 
 export function main(argv: readonly string[] = process.argv.slice(2)): number {
@@ -1276,146 +689,117 @@ export function main(argv: readonly string[] = process.argv.slice(2)): number {
   try {
     opts = parseArgs(argv)
   } catch (err) {
-    console.error(`[${RULE_ID}] ERROR: ${err instanceof Error ? err.message : String(err)}`)
-    return 2
+    return failErr(err instanceof Error ? err.message : String(err))
   }
-  if (opts.help) return 0
+  if (opts.help) {
+    console.log(
+      'Usage: tsx scripts/check-hard-limits.ts [--enforce] [--write-baseline] [--report-only] [--changed-only] [--base <ref>] [--root <dir>] [--baseline <rel>] [--json]',
+    )
+    return 0
+  }
 
   const files =
     opts.changedOnly && !opts.writeBaseline
       ? discoverChangedProductionFiles(opts.root, opts.baseRef)
       : discoverProductionFiles(opts.root)
-
   if (!opts.changedOnly) {
-    const coverageErr = checkGatewayCoverage(opts.root, files)
-    if (coverageErr) {
-      console.error(`[${RULE_ID}] ERROR: ${coverageErr}`)
-      return 2
-    }
+    const covErr = checkGatewayCoverage(opts.root, files)
+    if (covErr) return failErr(covErr)
   }
 
   const findings: HardLimitFinding[] = []
   for (const rel of files) {
-    let text: string
     try {
-      text = readFileSync(path.join(opts.root, rel), 'utf8')
+      for (const h of scanFileHardLimits(rel, readFileSync(path.join(opts.root, rel), 'utf8')))
+        findings.push(h)
     } catch {
-      continue
+      // Ignore concurrently deleted file
     }
-    const hits = scanFileHardLimits(rel, text)
-    for (const h of hits) findings.push(h)
   }
 
   const baselineAbs = path.join(opts.root, opts.baselineRel)
   const durationMs = Math.round(performance.now() - t0)
 
+  const baseMeta = { ruleId: RULE_ID, scannedFiles: files.length, durationMs }
   if (opts.writeBaseline) {
-    const baseline = buildHardLimitsBaseline(findings, readGitHeadShort(opts.root))
+    const shaRes = runGit(opts.root, ['rev-parse', '--short', 'HEAD'])
+    const sha = shaRes.ok && shaRes.stdout.trim().length >= 7 ? shaRes.stdout.trim() : undefined
+    const baseline = buildHardLimitsBaseline(findings, sha)
     mkdirSync(path.dirname(baselineAbs), { recursive: true })
     writeFileSync(baselineAbs, `${JSON.stringify(baseline, null, 2)}\n`, 'utf8')
-    if (opts.json) {
-      console.log(
-        JSON.stringify({
-          mode: 'write-baseline',
-          ruleId: RULE_ID,
-          scannedFiles: files.length,
-          totalEntries: baseline.summary.totalEntries,
-          totalFiles: baseline.summary.totalFiles,
-          baselinePath: opts.baselineRel,
-          durationMs,
-        }),
-      )
-    } else {
-      console.log(
-        `[${RULE_ID}] wrote ${opts.baselineRel}: ${baseline.summary.totalEntries} hard limits across ${baseline.summary.totalFiles} files (scanned ${files.length} files in ${durationMs}ms)`,
-      )
-    }
+    emitResult(
+      opts.json,
+      { mode: 'write-baseline', ...baseMeta, ...baseline.summary, baselinePath: opts.baselineRel },
+      `[${RULE_ID}] wrote ${opts.baselineRel}: ${baseline.summary.totalEntries} hard limits across ${baseline.summary.totalFiles} files (scanned ${files.length} files in ${durationMs}ms)`,
+    )
     return 0
   }
 
   if (opts.reportOnly) {
-    if (opts.json) {
-      console.log(
-        JSON.stringify({
-          mode: 'report-only',
-          ruleId: RULE_ID,
-          scannedFiles: files.length,
-          findingsCount: findings.length,
-          durationMs,
-          findings,
-        }),
-      )
-    } else {
-      console.log(
-        `[${RULE_ID}] REPORT: ${findings.length} hard limits across ${files.length} scanned files (${durationMs}ms)`,
-      )
-      for (const f of findings) {
-        console.log(`  ${f.file}:${f.line} ${f.name} = ${f.expression}`)
-      }
-    }
+    const lines = findings.map((f) => `  ${f.file}:${f.line} ${f.name} = ${f.expression}`)
+    emitResult(
+      opts.json,
+      { mode: 'report-only', ...baseMeta, findingsCount: findings.length, findings },
+      [
+        `[${RULE_ID}] REPORT: ${findings.length} hard limits across ${files.length} files (${durationMs}ms)`,
+        ...lines,
+      ].join('\n'),
+    )
     return 0
   }
 
   if (!existsSync(baselineAbs)) {
-    console.error(
-      `[${RULE_ID}] ERROR: missing baseline file ${opts.baselineRel}. Run with --write-baseline first.`,
-    )
-    return 2
+    return failErr(`missing baseline file ${opts.baselineRel}. Run with --write-baseline first.`)
   }
-
   let baseline: HardLimitsBaseline
   try {
     baseline = parseHardLimitsBaseline(JSON.parse(readFileSync(baselineAbs, 'utf8')))
   } catch (err) {
-    console.error(
-      `[${RULE_ID}] ERROR: invalid baseline ${opts.baselineRel}: ${err instanceof Error ? err.message : String(err)}`,
+    return failErr(
+      `invalid baseline ${opts.baselineRel}: ${err instanceof Error ? err.message : String(err)}`,
     )
-    return 2
   }
 
   const violations = evaluateHardLimits(findings, baseline)
-
   if (opts.baseRef) {
-    const baseText = readGitFile(opts.root, opts.baseRef, relPosix(opts.baselineRel))
-    if (baseText !== null) {
+    const baseRes = runGit(opts.root, ['show', `${opts.baseRef}:${relPosix(opts.baselineRel)}`])
+    if (baseRes.ok) {
       try {
-        const baseBaseline = parseHardLimitsBaseline(JSON.parse(baseText))
-        violations.push(...compareHardLimitsBaselines(baseBaseline, baseline))
+        violations.push(
+          ...compareHardLimitsBaselines(
+            parseHardLimitsBaseline(JSON.parse(baseRes.stdout)),
+            baseline,
+          ),
+        )
       } catch {
-        // Ignore unparseable historical baseline before schema v1
+        // Ignore pre-schema historical baseline
       }
     }
   }
 
-  if (opts.json) {
-    console.log(
-      JSON.stringify({
-        mode: opts.changedOnly ? 'enforce-changed-only' : 'enforce',
-        ruleId: RULE_ID,
-        ok: violations.length === 0,
-        scannedFiles: files.length,
-        findingsCount: findings.length,
-        baselineEntries: baseline.summary.totalEntries,
-        violationsCount: violations.length,
-        durationMs,
-        violations,
-      }),
-    )
-  } else if (violations.length > 0) {
-    console.error(
-      `[${RULE_ID}] FAIL: ${violations.length} unregistered hard-limit violation(s) (scanned ${files.length} files in ${durationMs}ms):`,
-    )
-    for (const v of violations) {
-      console.error(`  - ${v.detail}`)
-      console.error(`    fix: ${v.fixHint}`)
-    }
-  } else {
-    console.log(
-      `[${RULE_ID}] PASS: 0 new unregistered hard limits (checked ${files.length} files, ${findings.length} legacy baseline hits / ${baseline.summary.totalEntries} baseline cap, ${durationMs}ms)`,
-    )
-  }
-
-  return violations.length === 0 ? 0 : 1
+  const ok = violations.length === 0
+  const mode = opts.changedOnly ? 'enforce-changed-only' : 'enforce'
+  const text = ok
+    ? `[${RULE_ID}] PASS: 0 new unregistered hard limits (checked ${files.length} files, ${findings.length} legacy baseline hits / ${baseline.summary.totalEntries} baseline cap, ${durationMs}ms)`
+    : [
+        `[${RULE_ID}] FAIL: ${violations.length} unregistered hard-limit violation(s) (scanned ${files.length} files in ${durationMs}ms):`,
+        ...violations.map((v) => `  - ${v.detail}\n    fix: ${v.fixHint}`),
+      ].join('\n')
+  emitResult(
+    opts.json,
+    {
+      mode,
+      ...baseMeta,
+      ok,
+      findingsCount: findings.length,
+      baselineEntries: baseline.summary.totalEntries,
+      violationsCount: violations.length,
+      violations,
+    },
+    text,
+    !ok,
+  )
+  return ok ? 0 : 1
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href) {
