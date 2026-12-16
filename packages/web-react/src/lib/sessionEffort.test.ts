@@ -40,8 +40,18 @@ describe("sessionEffort 会话级持久化", () => {
     expect(readSessionEffort("B")).toBeNull();
   });
 
+  test("Ultra 使用普通会话档位键，可手动切换或恢复默认", () => {
+    writeSessionEffort("s1", "ultra");
+    expect(readSessionEffort("s1")).toBe("ultra");
+    expect(readSessionEffort("s2")).toBeUndefined();
+    writeSessionEffort("s1", "max");
+    expect(readSessionEffort("s1")).toBe("max");
+    writeSessionEffort("s1", null);
+    expect(readSessionEffort("s1")).toBeNull();
+  });
+
   test("非法落盘值保守回退 undefined;sessionId 为空不写键", () => {
-    localStorage.setItem(effortSessionKey("s1"), "ultra");
+    localStorage.setItem(effortSessionKey("s1"), "ultra-invalid");
     expect(readSessionEffort("s1")).toBeUndefined();
     writeSessionEffort(undefined, "high");
     expect(localStorage.getItem(effortSessionKey("undefined"))).toBeNull();

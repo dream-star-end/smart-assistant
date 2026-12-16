@@ -3,7 +3,7 @@ import { normalizeServiceTierForModel, type ServiceTier } from "@openclaude/prot
 import type { CursorContextTier } from "@openclaude/protocol/engineModels";
 import type { Session } from '../lib/types'
 import type { UseChatSocket } from './useChatSocket'
-import type { PreferenceEffort } from '../lib/modelPreferences'
+import type { SessionEffort } from '../lib/modelPreferences'
 import { accountDraftKey, moveDraft, NEW_COMPOSER_DRAFT_KEY } from '../lib/composerDraft'
 import { moveComposerAttachments } from '../lib/composerAttachments'
 import { writeSessionEffort } from '../lib/sessionEffort'
@@ -20,7 +20,7 @@ export function useDraftSessionMaterialization(args: {
   agentId: string
   modelId: string | undefined
   promoteDraftCollab?: (sessionId: string) => void
-  sessionEffort: PreferenceEffort | null | undefined
+  sessionEffort: SessionEffort | null | undefined
   contextTier: CursorContextTier
   serviceTier: ServiceTier | null
   sockRef: RefObject<Pick<UseChatSocket, 'ensureSession' | 'setSessionModel'> | null>

@@ -13,12 +13,12 @@ import {
 } from '../lib/cursorModelPicker'
 import { isDegraded, modelLabel, type LockedSelectInfo } from './modelSelectorMeta'
 import { type ExecutionEnv, filterModelsForExecutionEnv } from '../lib/modelExecutionEnv'
-import type { PreferenceEffort } from '../lib/modelPreferences'
+import type { SessionEffort } from '../lib/modelPreferences'
 import { PRODUCT_CAPABILITIES } from '../lib/productCapabilities'
 import type { LockedPublicModel, PublicModel } from '../lib/types'
 import { cn } from '../lib/utils'
 import { LazyModelSelectorPanel, preloadModelSelectorPanel } from './lazyModelSelectorPanel'
-import { EFFORT_OPTIONS } from '../lib/effortOptions'
+import { EFFORT_OPTIONS, SESSION_EFFORT_OPTIONS } from '../lib/effortOptions'
 import { Badge, DropdownMenu, DropdownMenuTrigger } from './ui'
 import { AtelierIcon } from './ui/AtelierIcons'
 import { SolarIcon } from './ui/SolarIcons'
@@ -228,8 +228,8 @@ export function ModelSelector({
   /** @deprecated OCV5-1053: 团队模式不再强制覆盖为固定队长模型。 */
   teamLeaderModelId?: string
   effortSupported?: readonly string[]
-  effortActive?: PreferenceEffort | null
-  onSelectEffort?: (value: PreferenceEffort | null) => void
+  effortActive?: SessionEffort | null
+  onSelectEffort?: (value: SessionEffort | null) => void
   /**
    * Cursor Opus/Fable 上下文档位(300k 默认 / 1M)。
    */
@@ -301,7 +301,7 @@ export function ModelSelector({
       if (selectedCursor.fast) parts.push('Fast')
     } else {
       if (effortSupported && effortSupported.length > 0 && effortActive) {
-        const effort = EFFORT_OPTIONS.find((o) => o.value === effortActive)?.label
+        const effort = SESSION_EFFORT_OPTIONS.find((o) => o.value === effortActive)?.label
         if (effort) parts.push(effort)
       }
       if (grokBuildFastSelected(effectiveSelectedId)) parts.push('Fast')
