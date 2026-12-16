@@ -45,7 +45,13 @@ import {
 import { type RawData, WebSocket, WebSocketServer } from 'ws'
 import {
   CONTAINER_PREVIEW_LIMIT_IDS as LIM,
+  bounded,
+  clampCoordinate,
+  clampDelta,
   containerPreviewLimits,
+  finite,
+  isRecord,
+  parsePositiveSafeInteger,
 } from './containerPreviewLimits.js'
 
 const MAX_CONTROL_BYTES = containerPreviewLimits.resolve(LIM.maxControlBytes)
@@ -1736,32 +1742,6 @@ function rejectUpgrade(socket: Duplex, status: number, message: string): void {
   try {
     socket.destroy()
   } catch {}
-}
-
-function parsePositiveSafeInteger(value: string | undefined): number | null {
-  if (!value || !/^[1-9][0-9]{0,15}$/.test(value)) return null
-  const parsed = Number(value)
-  return Number.isSafeInteger(parsed) ? parsed : null
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return !!value && typeof value === 'object' && !Array.isArray(value)
-}
-
-function finite(value: unknown): value is number {
-  return typeof value === 'number' && Number.isFinite(value)
-}
-
-function clampCoordinate(value: number, limit: number): number {
-  return Math.min(limit, Math.max(0, value))
-}
-
-function clampDelta(value: number): number {
-  return Math.min(4_000, Math.max(-4_000, value))
-}
-
-function bounded(value: string, max: number): string {
-  return value.length <= max ? value : value.slice(0, max)
 }
 
 function userSafeOpenError(err: unknown): string {

@@ -257,7 +257,8 @@
     "20261214183003_desktop_platform_switch",
     "20261215053000_selfhost_astra_400k",
     "20261215070000_desktop_fleet_expand",
-    "20261215095530_desktop_fleet_contract"
+    "20261215095530_desktop_fleet_contract",
+    "20261216143000_ocp02_agent_process_journal"
   ],
   "capabilities": [
     "sessions-store-pg-v1",

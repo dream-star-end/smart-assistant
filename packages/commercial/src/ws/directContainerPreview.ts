@@ -51,7 +51,12 @@ import type { Logger } from '../logging/logger.js'
 import type { AuthoritySigner } from './authoritySigner.js'
 import {
   DIRECT_CONTAINER_PREVIEW_LIMIT_IDS as LIM,
+  clampInt,
   directContainerPreviewLimits,
+  finiteOr,
+  previewRequestHeaders,
+  sanitizeAppSetCookie,
+  sanitizeUpgradeResponseHeaders,
 } from './directContainerPreviewLimits.js'
 import type { ResolveContainerEndpoint } from './userChatBridge.js'
 
@@ -1223,56 +1228,6 @@ function targetUrlFor(record: DirectSession, rawPath: string | undefined): strin
   return normalizeContainerPreviewUrl(target.toString()).url
 }
 
-function previewRequestHeaders(
-  incoming: IncomingHttpHeaders,
-  websocket = false,
-): Record<string, string | string[]> {
-  const out: Record<string, string | string[]> = {}
-  const hop = new Set([
-    'connection',
-    'keep-alive',
-    'proxy-authenticate',
-    'proxy-authorization',
-    'te',
-    'trailer',
-    'transfer-encoding',
-    'upgrade',
-  ])
-  for (const [name, value] of Object.entries(incoming)) {
-    if (value === undefined) continue
-    const lower = name.toLowerCase()
-    if (lower === 'host' || lower === 'authorization' || lower === 'proxy-authorization') continue
-    if (lower.startsWith('cf-') || lower.startsWith('x-forwarded-')) continue
-    if (lower.startsWith('x-openclaude-') || lower.startsWith('x-oc-')) continue
-    if (hop.has(lower) && !websocket) continue
-    if (lower === 'cookie') {
-      const sanitized = stripReservedCookie(Array.isArray(value) ? value.join('; ') : value)
-      if (sanitized) out.cookie = sanitized
-      continue
-    }
-    if (Array.isArray(value)) {
-      const safe = value.filter((entry) => !/[\r\n]/.test(entry))
-      if (safe.length > 0) out[name] = safe
-    } else if (!/[\r\n]/.test(value)) {
-      out[name] = value
-    }
-  }
-  out['accept-encoding'] = 'identity'
-  if (websocket) {
-    out.connection = 'Upgrade'
-    out.upgrade = 'websocket'
-  }
-  return out
-}
-
-function stripReservedCookie(raw: string): string {
-  return raw
-    .split(';')
-    .map((part) => part.trim())
-    .filter((part) => part && part.split('=', 1)[0] !== CONTAINER_PREVIEW_DIRECT_COOKIE)
-    .join('; ')
-}
-
 function sanitizePreviewResponseHeaders(
   incoming: IncomingHttpHeaders,
   targetUrl: string,
@@ -1327,42 +1282,6 @@ function sanitizePreviewResponseHeaders(
   Object.assign(out, PREVIEW_SECURITY_HEADERS)
   out['Content-Security-Policy'] = `frame-ancestors ${parentOrigin}`
   return out
-}
-
-function sanitizeAppSetCookie(raw: string): string | null {
-  if (/[\r\n]/.test(raw)) return null
-  const first = raw.split(';', 1)[0] ?? ''
-  if (first.slice(0, first.indexOf('=')).trim() === CONTAINER_PREVIEW_DIRECT_COOKIE) return null
-  const parts = raw
-    .split(';')
-    .map((part) => part.trim())
-    .filter(
-      (part, index) =>
-        index === 0 || !/^(?:domain\s*=|samesite\s*=|secure$|partitioned$)/i.test(part),
-    )
-  if (!parts[0]?.includes('=')) return null
-  // The app is rendered in a cross-site iframe. Re-scope its cookies to the
-  // one-off preview partition so ordinary local auth/session flows still work
-  // without ever becoming unpartitioned third-party state.
-  return `${parts.join('; ')}; Secure; SameSite=None; Partitioned`
-}
-
-function sanitizeUpgradeResponseHeaders(rawHeaders: string[]): string | null {
-  const lines: string[] = []
-  for (let index = 0; index + 1 < rawHeaders.length; index += 2) {
-    const name = rawHeaders[index]!
-    const value = rawHeaders[index + 1]!
-    if (/[\r\n]/.test(name) || /[\r\n]/.test(value)) return null
-    const lower = name.toLowerCase()
-    if (lower.startsWith('x-openclaude-') || lower.startsWith('x-oc-')) continue
-    if (lower === 'set-cookie') {
-      const cookie = sanitizeAppSetCookie(value)
-      if (cookie) lines.push(`${name}: ${cookie}`)
-      continue
-    }
-    lines.push(`${name}: ${value}`)
-  }
-  return `${lines.join('\r\n')}\r\n`
 }
 
 function isServiceWorkerRequest(req: IncomingMessage): boolean {
@@ -1437,12 +1356,4 @@ function rejectUpgrade(socket: Duplex, status: number, message: string): void {
   } finally {
     socket.destroy()
   }
-}
-
-function clampInt(value: number, min: number, max: number): number {
-  return Math.max(min, Math.min(max, Math.trunc(value)))
-}
-
-function finiteOr(value: number | undefined, fallback: number): number {
-  return typeof value === 'number' && Number.isFinite(value) ? value : fallback
 }

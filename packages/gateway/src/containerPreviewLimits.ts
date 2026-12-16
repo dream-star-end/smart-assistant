@@ -186,3 +186,29 @@ export function createContainerPreviewLimitRegistry(
 }
 
 export const containerPreviewLimits: LimitRegistry = createContainerPreviewLimitRegistry()
+
+export function parsePositiveSafeInteger(value: string | undefined): number | null {
+  if (!value || !/^[1-9][0-9]{0,15}$/.test(value)) return null
+  const parsed = Number(value)
+  return Number.isSafeInteger(parsed) ? parsed : null
+}
+
+export function isRecord(value: unknown): value is Record<string, unknown> {
+  return !!value && typeof value === 'object' && !Array.isArray(value)
+}
+
+export function finite(value: unknown): value is number {
+  return typeof value === 'number' && Number.isFinite(value)
+}
+
+export function clampCoordinate(value: number, limit: number): number {
+  return Math.min(limit, Math.max(0, value))
+}
+
+export function clampDelta(value: number): number {
+  return Math.min(4_000, Math.max(-4_000, value))
+}
+
+export function bounded(value: string, max: number): string {
+  return value.length <= max ? value : value.slice(0, max)
+}
