@@ -136,7 +136,6 @@ function setupShellDom() {
     'update-install-hint',
   ]
   for (const id of ids) elements.set(id, createFakeElement(id))
-  const commandSurface = createFakeElement('command-surface')
 
   const docListeners = new Map()
   const docElement = createFakeElement('html')
@@ -148,7 +147,7 @@ function setupShellDom() {
     body,
     activeElement: null,
     getElementById: (id) => elements.get(id) || null,
-    querySelector: (sel) => (sel === '.command-surface' ? commandSurface : null),
+    querySelector: () => null,
     createElement: (tag) => createFakeElement(tag),
     createDocumentFragment: () => createFakeElement('fragment'),
     addEventListener: (type, fn) => {
@@ -441,8 +440,12 @@ test('initializeShell renders state pushes and invokes clarvyShell.updateAction 
   assert.equal(elements.get('open-update-download-btn').hidden, false)
   assert.equal(elements.get('open-update-download-btn').textContent, '浏览器下载')
 
+  assert.equal(elements.get('app-version-label').hidden, true)
+  let scrolled = false
+  elements.get('update-section').scrollIntoView = () => { scrolled = true }
   await elements.get('update-pill').click()
-  assert.equal(sentCommands.at(-1).type, 'settings-open')
+  assert.equal(scrolled, true)
+  assert.deepEqual(sentCommands, [{ type: 'ready' }])
 
   await elements.get('download-update-btn').click()
   assert.deepEqual(updateActions.at(-1), { action: 'download' })

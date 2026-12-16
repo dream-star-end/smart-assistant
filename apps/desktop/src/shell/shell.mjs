@@ -1,4 +1,3 @@
-import { attachWcoGeometryListeners, isPositiveTitlebarGeometry } from './wco-geometry.mjs'
 
 const UPDATE_DOWNLOAD_STATUSES = new Set([
   'idle',
@@ -375,19 +374,13 @@ function initializeSmokeProduct() {
 export function initializeShell() {
   const bridge = globalThis.auroraDesktop
   const elements = {
-    commandSurface: document.querySelector('.command-surface'),
-    connectionLabel: document.getElementById('connection-label'),
-    connectionStatus: document.getElementById('connection-status'),
     downloadsBadge: document.getElementById('downloads-badge'),
-    downloadsButton: document.getElementById('downloads-button'),
     downloadsClose: document.getElementById('downloads-close'),
     downloadsDialog: document.getElementById('downloads-dialog'),
     downloadsEmpty: document.getElementById('downloads-empty'),
     downloadsLayer: document.getElementById('downloads-layer'),
     downloadsList: document.getElementById('downloads-list'),
     downloadsScrim: document.getElementById('downloads-scrim'),
-    loadingTrack: document.getElementById('loading-track'),
-    moreMenuButton: document.getElementById('more-menu-button'),
     offlineMessage: document.getElementById('offline-message'),
     offlineNetwork: document.getElementById('offline-network'),
     offlineRetry: document.getElementById('offline-retry'),
@@ -395,12 +388,8 @@ export function initializeShell() {
     offlineTitle: document.getElementById('offline-title'),
     offlineWorkspace: document.getElementById('offline-workspace'),
     openDownloadsFolder: document.getElementById('open-downloads-folder'),
-    workspaceTitle: document.getElementById('workspace-title'),
     updatePill: document.getElementById('update-pill'),
     updatePillLabel: document.getElementById('update-pill-label'),
-    settingsButton: document.getElementById('settings-button'),
-    settingsProfileDot: document.getElementById('settings-profile-dot'),
-    settingsProfileLabel: document.getElementById('settings-profile-label'),
     settingsLayer: document.getElementById('settings-layer'),
     settingsScrim: document.getElementById('settings-scrim'),
     settingsDialog: document.getElementById('settings-dialog'),
@@ -450,7 +439,6 @@ export function initializeShell() {
     error: null,
     shellMode: 'toolbar',
     zoomFactor: 1,
-    overlayActive: false,
     platform: '',
     appVersion: '0.5.0',
     activeProfile: { id: 'prod', name: '生产版', origin: 'https://claudeai.chat', deployEnv: 'prod' },
@@ -462,30 +450,9 @@ export function initializeShell() {
   let state = initialState
   let previousMode = initialState.shellMode
   let isCheckingUpdate = false
-  let scrollToUpdatePending = false
   let pendingUpdateActionError = null
   let profileGeneration = 0
   let wasOffline = navigator.onLine === false
-
-  function measureWcoReady(overlayIsActive) {
-    if (overlayIsActive !== true) return false
-    const probe = document.createElement('div')
-    probe.style.position = 'absolute'
-    probe.style.width = 'env(titlebar-area-width, -1px)'
-    probe.style.height = 'env(titlebar-area-height, -1px)'
-    document.body.append(probe)
-    const style = getComputedStyle(probe)
-    const width = Number.parseFloat(style.width)
-    const height = Number.parseFloat(style.height)
-    probe.remove()
-    return isPositiveTitlebarGeometry(width, height)
-  }
-
-  function syncWcoReady() {
-    document.documentElement.dataset.wcoReady = String(measureWcoReady(state.overlayActive === true))
-    const next = Number.parseInt(document.documentElement.dataset.wcoSyncCount || '0', 10) + 1
-    document.documentElement.dataset.wcoSyncCount = String(Number.isFinite(next) ? next : 1)
-  }
 
   function send(type, details = null) {
     try {
@@ -498,8 +465,8 @@ export function initializeShell() {
   }
 
   function renderBridgeFailure() {
-    elements.connectionStatus.dataset.state = 'offline'
-    elements.connectionLabel.textContent = '桌面连接不可用'
+    const failure = document.getElementById('bridge-failure')
+    if (failure) failure.hidden = false
   }
 
   function normalizedState(value) {
@@ -564,7 +531,6 @@ export function initializeShell() {
         typeof value.zoomFactor === 'number' && Number.isFinite(value.zoomFactor)
           ? value.zoomFactor
           : 1,
-      overlayActive: value.overlayActive === true,
       platform: typeof value.platform === 'string' && value.platform ? value.platform : state.platform,
       appVersion: typeof value.appVersion === 'string' && value.appVersion ? value.appVersion : '0.5.0',
       activeProfile,
@@ -606,27 +572,6 @@ export function initializeShell() {
     return { ok: false, error: 'bridge-unavailable' }
   }
 
-  function renderConnection() {
-    let label = '正在连接'
-    let status = 'unknown'
-    if (state.loading.active) {
-      label = state.error ? '正在重新连接' : '正在载入'
-      status = 'loading'
-    } else if (state.network === 'offline' || state.error?.kind === 'offline') {
-      label = '网络已断开'
-      status = 'offline'
-    } else if (state.error?.kind === 'load-failed') {
-      label = '载入失败'
-      status = 'offline'
-    } else if (state.network === 'online') {
-      label = '已连接'
-      status = 'online'
-    }
-    elements.connectionStatus.dataset.state = status
-    elements.connectionLabel.textContent = label
-    elements.loadingTrack.hidden = !state.loading.active
-  }
-
   function renderUpdateSurface() {
     const model = computeUpdateUiModel({
       appVersion: state.appVersion,
@@ -645,6 +590,7 @@ export function initializeShell() {
     }
 
     if (elements.appVersionLabel) {
+      elements.appVersionLabel.hidden = model.pill.visible
       elements.appVersionLabel.textContent = `v${state.appVersion}`
     }
 
@@ -746,16 +692,6 @@ export function initializeShell() {
       ? '本机已连接 · 查看授权目录和待审批操作'
       : state.settings.localModeEnabled ? '本机尚未连接 · 检查连接状态' : '连接这台电脑，管理授权目录'
     const active = state.activeProfile
-    if (elements.settingsProfileLabel) {
-      elements.settingsProfileLabel.textContent = '设置'
-    }
-    if (elements.settingsProfileDot) {
-      elements.settingsProfileDot.dataset.env = active.deployEnv || 'prod'
-    }
-    if (elements.workspaceTitle) {
-      elements.workspaceTitle.textContent =
-        active.id === 'prod' ? '桌面工作区' : active.name
-    }
     if (elements.activeEnvBadge) {
       elements.activeEnvBadge.hidden = state.profiles.length < 2
       elements.activeEnvBadge.textContent = state.profiles.length + ' 个服务器'
@@ -964,11 +900,7 @@ export function initializeShell() {
     elements.downloadsList.replaceChildren(fragment)
     elements.downloadsEmpty.hidden = renderedCount !== 0
     elements.downloadsBadge.hidden = renderedCount === 0
-    elements.downloadsBadge.textContent = renderedCount > 99 ? '99+' : String(renderedCount)
-    elements.downloadsButton.setAttribute(
-      'aria-label',
-      renderedCount === 0 ? '下载，没有记录' : `下载，${renderedCount} 项记录`,
-    )
+    elements.downloadsBadge.textContent = ' · ' + renderedCount
 
     if (state.shellMode !== 'downloads' || !focusWasInDialog) return
     if (restoreDownloadAction && focusedDownloadId) {
@@ -992,12 +924,6 @@ export function initializeShell() {
     const offlineOpen = mode === 'offline'
     elements.downloadsLayer.hidden = !downloadsOpen
     if (elements.settingsLayer) elements.settingsLayer.hidden = !settingsOpen
-    elements.downloadsButton.setAttribute('aria-expanded', String(downloadsOpen))
-    elements.downloadsButton.disabled = offlineOpen
-    if (elements.settingsButton) {
-      elements.settingsButton.setAttribute('aria-expanded', String(settingsOpen))
-    }
-    elements.moreMenuButton.disabled = mode !== 'toolbar'
     elements.offlineWorkspace.hidden = !offlineOpen
 
     if (offlineOpen) {
@@ -1031,14 +957,7 @@ export function initializeShell() {
         if (state.shellMode === mode && modalFocusTarget && document.activeElement !== modalFocusTarget) {
           modalFocusTarget.focus({ preventScroll: true })
         }
-        if (settingsOpen && scrollToUpdatePending) {
-          scrollToUpdatePending = false
-          elements.updateSection?.scrollIntoView?.({ block: 'nearest' })
-        }
       })
-    } else if (settingsOpen && scrollToUpdatePending) {
-      scrollToUpdatePending = false
-      elements.updateSection?.scrollIntoView?.({ block: 'nearest' })
     }
   }
 
@@ -1057,15 +976,9 @@ export function initializeShell() {
     document.documentElement.dataset.theme = state.theme.mode
     document.documentElement.dataset.forcedColors = String(state.theme.forcedColors)
     document.documentElement.dataset.reduceTransparency = String(state.theme.reduceTransparency)
-    document.documentElement.dataset.overlayActive = String(state.overlayActive === true)
     if (state.platform) {
       document.body.dataset.platform = state.platform
     }
-    syncWcoReady()
-    const transparencyAllowed = !state.theme.forcedColors && !state.theme.reduceTransparency
-    elements.commandSurface.classList.toggle('allow-transparency', transparencyAllowed)
-    elements.commandSurface.classList.toggle('reduce-transparency', !transparencyAllowed)
-    renderConnection()
     renderDownloads()
     renderProfilesAndSettings()
     renderUpdateSurface()
@@ -1080,25 +993,14 @@ export function initializeShell() {
     if (state.shellMode === 'settings') send('settings-close')
   }
 
-  elements.downloadsButton.addEventListener('click', () => {
-    send(state.shellMode === 'downloads' ? 'downloads-close' : 'downloads-open')
-  })
-  elements.settingsButton?.addEventListener('click', () => {
-    send(state.shellMode === 'settings' ? 'settings-close' : 'settings-open')
-  })
   elements.appVersionLabel?.addEventListener('click', () => {
     elements.updateSection?.scrollIntoView?.({ block: 'nearest' })
     elements.updateSection?.focus?.({ preventScroll: true })
   })
   elements.updatePill?.addEventListener('click', () => {
-    if (state.shellMode === 'settings') {
-      elements.updateSection?.scrollIntoView?.({ block: 'nearest' })
-      return
-    }
-    scrollToUpdatePending = true
-    send('settings-open')
+    elements.updateSection?.scrollIntoView?.({ block: 'nearest' })
+    elements.updateSection?.focus?.({ preventScroll: true })
   })
-  elements.moreMenuButton.addEventListener('click', () => send('open-more-menu'))
   elements.downloadsClose.addEventListener('click', closeDownloads)
   elements.downloadsScrim.addEventListener('click', closeDownloads)
   elements.settingsClose?.addEventListener('click', closeSettings)
@@ -1302,16 +1204,8 @@ export function initializeShell() {
     render({ ...state, network: 'online' })
     if (shouldReconnect) reconnect()
   })
-  attachWcoGeometryListeners({
-    window,
-    overlay: globalThis.navigator?.windowControlsOverlay,
-    onChange: syncWcoReady,
-  })
 
   render(initialState)
-  document.documentElement.dataset.initialTransparencyAllowed = String(
-    elements.commandSurface.classList.contains('allow-transparency'),
-  )
   if (!bridge || typeof bridge.send !== 'function' || typeof bridge.subscribe !== 'function') {
     renderBridgeFailure()
     return

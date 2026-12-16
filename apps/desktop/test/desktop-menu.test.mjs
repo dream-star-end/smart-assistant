@@ -26,7 +26,7 @@ function actionsSpy() {
 test('command descriptors are closed and contain no URL or path fields', () => {
   assert.deepEqual(
     DESKTOP_COMMANDS.map((command) => command.id),
-    ['back', 'forward', 'reload', 'home', 'zoom-in', 'zoom-out', 'zoom-reset', 'open-downloads-folder'],
+    ['back', 'forward', 'reload', 'home', 'zoom-in', 'zoom-out', 'zoom-reset', 'open-downloads', 'open-downloads-folder'],
   )
   for (const command of DESKTOP_COMMANDS) {
     assert.equal('url' in command, false)
@@ -48,7 +48,7 @@ test('Windows menu items show accelerators but do not register them', () => {
   assert.deepEqual(calls, ['reload'])
 })
 
-test('macOS menu items omit accelerators entirely', () => {
+test('macOS only declares native desktop accelerators, never registers web navigation', () => {
   const item = buildCommandMenuItem(DESKTOP_COMMANDS[2], { platform: 'darwin', actions: {} })
   assert.equal('accelerator' in item, false)
   assert.equal('registerAccelerator' in item, false)
@@ -64,7 +64,8 @@ test('macOS menu items omit accelerators entirely', () => {
     ...application.flatMap((group) => group.submenu),
   ]
   for (const entry of darwinItems) {
-    assert.equal('accelerator' in entry, false, entry.id)
+    if (entry.id === 'open-downloads') assert.equal(entry.accelerator, 'CmdOrCtrl+J')
+    else assert.equal('accelerator' in entry, false, entry.id)
   }
 })
 
@@ -94,6 +95,7 @@ test('More and application menus share descriptors and update enabled state by i
     '放大',
     '缩小',
     '重置缩放',
+    '下载记录',
     '打开下载文件夹',
   ])
   assert.equal(more[0].enabled, false)
@@ -144,18 +146,18 @@ test('macOS application menu includes App and standard Edit role groups without 
   ])
   for (const group of application) {
     for (const item of group.submenu) {
-      assert.equal('accelerator' in item, false)
+      if (item.id !== 'open-downloads') assert.equal('accelerator' in item, false)
     }
   }
 
-  // More menu remains strictly 8 base / 13 extended items across all platforms
+  // More menu remains strictly 9 base / 14 extended items across all platforms
   const more = buildMoreMenuTemplate({
     platform: 'darwin',
     includeDesktopExtras: true,
     actions: {},
     navigation: {},
   })
-  assert.equal(more.filter((item) => typeof item.click === 'function').length, 13)
+  assert.equal(more.filter((item) => typeof item.click === 'function').length, 14)
 })
 
 test('desktop menu dynamically updates check-updates label and click action from updateDownload state', () => {

@@ -87,6 +87,7 @@ test('buildTrayMenuTemplate exposes show/hide, tray toggle, local mode, dedicate
     onToggleAutoLaunch: (value) => calls.push(['autoLaunch', value]),
     onToggleLocalMode: (value) => calls.push(['local', value]),
     onOpenLocalSettings: () => calls.push('openLocalSettings'),
+    onOpenDownloads: () => calls.push('openDownloads'),
     onOpenSettings: () => calls.push('openSettings'),
     onCheckUpdates: () => calls.push('checkUpdates'),
     onShowAbout: () => calls.push('showAbout'),
@@ -114,6 +115,7 @@ test('buildTrayMenuTemplate exposes show/hide, tray toggle, local mode, dedicate
   assert.equal(autoLaunch.checked, false)
 
   openLocal.click()
+  hidden.find(item => item.label === '下载记录').click()
   openSettings.click()
   autoLaunch.click({ checked: true })
   checkUpdates.click()
@@ -125,6 +127,7 @@ test('buildTrayMenuTemplate exposes show/hide, tray toggle, local mode, dedicate
     ['toggle', true],
     ['local', true],
     'openLocalSettings',
+    'openDownloads',
     'openSettings',
     ['autoLaunch', true],
     'checkUpdates',

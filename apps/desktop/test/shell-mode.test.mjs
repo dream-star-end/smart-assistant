@@ -51,10 +51,10 @@ test('settings modal can open even from offline state and restores prior surface
 
   const bounds = calculateViewBounds({ width: 1000, height: 700 }, { shellMode: 'settings' })
   assert.deepEqual(bounds.shell, { x: 0, y: 0, width: 1000, height: 700 })
-  assert.deepEqual(bounds.product, { x: 0, y: 44, width: 1000, height: 656 })
+  assert.deepEqual(bounds.product, { x: 0, y: 0, width: 1000, height: 700 })
 })
 
-test('downloads return to the toolbar only for a healthy product state', () => {
+test('downloads return to the product only for a healthy product state', () => {
   const healthy = { network: 'online', error: null }
   assert.equal(hasProductRecoveryState(healthy), false)
   assert.equal(canOpenDownloads(healthy), true)

@@ -7,8 +7,6 @@
   --accent-pressed: #762d11;
   --accent-soft: #f6ebe6;
   --canvas: #faf9f6;
-  --appbar: rgba(250, 249, 246, 0.96);
-  --appbar-solid: #faf9f6;
   --sidebar-tint: #f3f2ed;
   --surface: #ffffff;
   --surface-subtle: #f3f2ed;
@@ -34,8 +32,6 @@
   --accent-pressed: #f1a78a;
   --accent-soft: rgba(223, 126, 89, 0.14);
   --canvas: #141416;
-  --appbar: rgba(20, 20, 22, 0.96);
-  --appbar-solid: #141416;
   --sidebar-tint: #1b1b1f;
   --surface: #1b1b1f;
   --surface-subtle: #222227;
@@ -141,95 +137,6 @@ button:focus-visible,
   mask-image: url("app://aurora-shell/icons/document_20_regular.svg");
 }
 
-.command-surface {
-  position: relative;
-  z-index: 20;
-  display: flex;
-  align-items: center;
-  width: 100%;
-  height: 44px;
-  gap: 4px;
-  padding: 0 8px 0 10px;
-  border-bottom: 1px solid var(--border);
-  background: var(--appbar-solid);
-  -webkit-backdrop-filter: none;
-  backdrop-filter: none;
-  -webkit-app-region: no-drag;
-  app-region: no-drag;
-}
-
-:root[data-overlay-active="true"][data-wco-ready="true"] .command-surface {
-  left: env(titlebar-area-x, 0px);
-  width: env(titlebar-area-width);
-}
-
-:root[data-overlay-active="true"][data-wco-ready="false"] .command-surface {
-  padding-right: 140px;
-}
-
-body[data-platform="darwin"] .command-surface {
-  padding-left: 76px;
-}
-
-:root[data-overlay-active="true"][data-wco-ready="true"] .brand,
-:root[data-overlay-active="true"][data-wco-ready="true"] .command-spacer {
-  -webkit-app-region: drag;
-  app-region: drag;
-}
-
-.command-surface.allow-transparency {
-  background: var(--appbar);
-  -webkit-backdrop-filter: blur(20px) saturate(115%);
-  backdrop-filter: blur(20px) saturate(115%);
-}
-
-:root[data-reduce-transparency="true"] .command-surface,
-.command-surface.reduce-transparency {
-  background: var(--appbar-solid);
-  -webkit-backdrop-filter: none !important;
-  backdrop-filter: none !important;
-}
-
-.brand {
-  display: flex;
-  min-width: 0;
-  align-items: center;
-  gap: 8px;
-  padding: 0 6px 0 2px;
-}
-
-.brand-mark {
-  display: block;
-  width: 22px;
-  height: 22px;
-  flex: 0 0 auto;
-  border-radius: 5px;
-}
-
-.brand-copy {
-  display: flex;
-  min-width: 0;
-  align-items: baseline;
-  gap: 8px;
-  white-space: nowrap;
-}
-
-.brand-name {
-  font-family: "Segoe UI Variable Display", "Segoe UI", system-ui, sans-serif;
-  font-size: 14px;
-  font-weight: 650;
-  letter-spacing: -0.01em;
-}
-
-.workspace-title {
-  color: var(--text-muted);
-  font-size: 12px;
-}
-
-.command-spacer {
-  flex: 1;
-}
-
 .drawer-actions {
   display: flex;
   align-items: center;
@@ -237,7 +144,6 @@ body[data-platform="darwin"] .command-surface {
 }
 
 .icon-button,
-.downloads-button,
 .text-button,
 .primary-button,
 .show-download-button {
@@ -253,8 +159,6 @@ body[data-platform="darwin"] .command-surface {
     border-color 140ms ease,
     color 140ms ease,
     box-shadow 160ms ease;
-  -webkit-app-region: no-drag;
-  app-region: no-drag;
 }
 
 .icon-button {
@@ -264,7 +168,6 @@ body[data-platform="darwin"] .command-surface {
 }
 
 .icon-button:not(:disabled):hover,
-.downloads-button:not(:disabled):hover,
 .text-button:hover,
 .show-download-button:hover {
   border-color: var(--border);
@@ -273,118 +176,22 @@ body[data-platform="darwin"] .command-surface {
 }
 
 .icon-button:not(:disabled):active,
-.downloads-button:not(:disabled):active,
 .text-button:active,
 .show-download-button:active {
   background: var(--surface-pressed);
   transform: scale(0.96);
 }
 
-.icon-button:disabled,
-.downloads-button:disabled {
+.icon-button:disabled {
   color: var(--text-faint);
   cursor: default;
-}
-
-.downloads-button {
-  position: relative;
-  min-height: 32px;
-  gap: 6px;
-  padding: 0 9px;
-}
-
-.downloads-button[aria-expanded="true"] {
-  border-color: var(--border-strong);
-  background: var(--surface-hover);
-}
-
-.downloads-text {
-  font-size: 12px;
-  font-weight: 550;
-}
-
-.badge {
-  min-width: 17px;
-  height: 17px;
-  padding: 0 5px;
-  border-radius: 999px;
-  color: var(--accent-fg);
-  background: var(--accent);
-  font-size: 10px;
-  font-weight: 700;
-  line-height: 17px;
-  text-align: center;
-}
-
-.connection-status {
-  display: flex;
-  max-width: 170px;
-  min-height: 28px;
-  align-items: center;
-  gap: 6px;
-  padding: 0 7px;
-  color: var(--text-muted);
-  overflow: hidden;
-  white-space: nowrap;
-  -webkit-app-region: no-drag;
-  app-region: no-drag;
-}
-
-.connection-status[data-state="online"] {
-  display: none;
-}
-
-.connection-status span:last-child {
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-.status-dot {
-  width: 6px;
-  height: 6px;
-  flex: 0 0 auto;
-  border-radius: 50%;
-  background: var(--text-faint);
-}
-
-.connection-status[data-state="offline"] {
-  color: var(--danger);
-}
-
-.connection-status[data-state="offline"] .status-dot {
-  background: var(--danger);
-}
-
-.connection-status[data-state="loading"] .status-dot {
-  background: var(--accent);
-  animation: status-pulse 1.35s ease-in-out infinite;
-}
-
-.loading-track {
-  position: absolute;
-  right: 0;
-  bottom: -1px;
-  left: 0;
-  height: 2px;
-  overflow: hidden;
-}
-
-.loading-track span {
-  display: block;
-  width: 28%;
-  height: 100%;
-  border-radius: 2px;
-  background: var(--accent);
-  animation: loading-sweep 1.15s ease-in-out infinite;
 }
 
 .downloads-layer {
   position: absolute;
   z-index: 10;
-  inset: 44px 0 0;
+  inset: 0;
   background: var(--canvas);
-  -webkit-app-region: no-drag;
-  app-region: no-drag;
 }
 
 .downloads-scrim {
@@ -400,11 +207,11 @@ body[data-platform="darwin"] .command-surface {
 
 .downloads-dialog {
   position: absolute;
-  top: 12px;
-  right: 12px;
-  bottom: 12px;
+  inset: 12px;
+  margin: auto;
+  max-height: 640px;
   display: flex;
-  width: min(372px, calc(100% - 24px));
+  width: min(480px, calc(100% - 24px));
   min-width: 300px;
   flex-direction: column;
   overflow: hidden;
@@ -583,10 +390,8 @@ body[data-platform="darwin"] .command-surface {
 .offline-workspace {
   position: absolute;
   z-index: 8;
-  inset: 44px 0 0;
+  inset: 0;
   background: var(--canvas);
-  -webkit-app-region: no-drag;
-  app-region: no-drag;
 }
 
 .offline-card {
@@ -674,12 +479,6 @@ body[data-platform="darwin"] .command-surface {
   font-size: 11px;
 }
 
-body[data-shell-mode="offline"] .command-surface,
-body[data-shell-mode="downloads"] .command-surface,
-body[data-shell-mode="settings"] .command-surface {
-  background: var(--appbar-solid);
-}
-
 body[data-shell-mode="downloads"] .downloads-layer,
 body[data-shell-mode="settings"] .settings-layer {
   animation: layer-in 120ms ease-out;
@@ -689,7 +488,7 @@ body[data-shell-mode="settings"] .settings-layer {
   display: inline-flex;
   align-items: center;
   height: 26px;
-  max-width: 240px;
+  max-width: min(42vw, 260px);
   padding: 0 10px;
   border: 1px solid color-mix(in srgb, var(--accent) 36%, transparent);
   border-radius: 999px;
@@ -700,8 +499,6 @@ body[data-shell-mode="settings"] .settings-layer {
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
-  -webkit-app-region: no-drag;
-  app-region: no-drag;
   transition: background-color 140ms ease, border-color 140ms ease, color 140ms ease;
 }
 
@@ -729,55 +526,10 @@ body[data-shell-mode="settings"] .settings-layer {
   background: color-mix(in srgb, var(--success) 20%, transparent);
 }
 
-.settings-button {
-  position: relative;
-  display: inline-flex;
-  height: 30px;
-  align-items: center;
-  gap: 6px;
-  padding: 0 9px;
-  border: 1px solid transparent;
-  border-radius: 7px;
-  background: transparent;
-  color: var(--text-muted);
-  font-size: 12px;
-  font-weight: 550;
-  white-space: nowrap;
-  -webkit-app-region: no-drag;
-  app-region: no-drag;
-  transition: background-color 140ms ease, color 140ms ease, border-color 140ms ease;
-}
-
-.settings-button:hover:not(:disabled) {
-  background: var(--surface-hover);
-  color: var(--text);
-}
-
-.settings-button[aria-expanded="true"] {
-  border-color: var(--border-strong);
-  background: var(--surface-subtle);
-  color: var(--text);
-}
-
-.profile-dot {
-  width: 7px;
-  height: 7px;
-  border-radius: 50%;
-  background: var(--success);
-  flex: 0 0 auto;
-}
-
-.profile-dot[data-env="dogfood"],
-.profile-dot[data-env="custom"] {
-  background: var(--accent);
-}
-
 .settings-layer {
   position: absolute;
   z-index: 15;
-  inset: 44px 0 0;
-  -webkit-app-region: no-drag;
-  app-region: no-drag;
+  inset: 0;
 }
 
 .settings-dialog {
@@ -1219,25 +971,6 @@ body[data-shell-mode="settings"] .settings-layer {
   gap: 8px;
 }
 
-@keyframes loading-sweep {
-  from {
-    transform: translateX(-100%);
-  }
-  to {
-    transform: translateX(360%);
-  }
-}
-
-@keyframes status-pulse {
-  0%,
-  100% {
-    opacity: 0.52;
-  }
-  50% {
-    opacity: 1;
-  }
-}
-
 @keyframes layer-in {
   from {
     opacity: 0;
@@ -1257,26 +990,6 @@ body[data-shell-mode="settings"] .settings-layer {
 }
 
 @media (max-width: 700px) {
-  .workspace-title,
-  .downloads-text {
-    display: none;
-  }
-
-  .downloads-button {
-    width: 32px;
-    padding: 0;
-  }
-
-  .badge {
-    position: absolute;
-    top: -2px;
-    right: -4px;
-    min-width: 15px;
-    height: 15px;
-    padding: 0 3px;
-    line-height: 15px;
-  }
-
   .offline-workspace {
     background: var(--canvas);
   }
@@ -1287,25 +1000,6 @@ body[data-shell-mode="settings"] .settings-layer {
 }
 
 @media (max-width: 520px) {
-  .brand-name {
-    display: none;
-  }
-
-  .connection-status span:last-child {
-    position: absolute;
-    width: 1px;
-    height: 1px;
-    padding: 0;
-    margin: -1px;
-    overflow: hidden;
-    clip: rect(0, 0, 0, 0);
-    white-space: nowrap;
-    border: 0;
-  }
-
-  .connection-status {
-    padding: 0 3px;
-  }
 
   .downloads-dialog {
     top: 8px;
@@ -1337,7 +1031,6 @@ body[data-shell-mode="settings"] .settings-layer {
   }
 
   .icon-button:not(:disabled):active,
-  .downloads-button:not(:disabled):active,
   .text-button:active,
   .show-download-button:active,
   .primary-button:active {
@@ -1367,8 +1060,6 @@ body[data-shell-mode="settings"] .settings-layer {
     --accent-pressed: Highlight;
     --accent-soft: Canvas;
     --canvas: Canvas;
-    --appbar: Canvas;
-    --appbar-solid: Canvas;
     --sidebar-tint: Canvas;
     --surface: Canvas;
     --surface-subtle: Canvas;
@@ -1384,20 +1075,15 @@ body[data-shell-mode="settings"] .settings-layer {
     --focus: Highlight;
   }
 
-  .command-surface,
   .downloads-dialog,
   .offline-card,
   .icon-button,
-  .downloads-button,
   .text-button,
   .show-download-button,
   .primary-button {
     forced-color-adjust: auto;
   }
 
-  .status-dot,
-  .badge,
-  .loading-track span,
   .update-progress-fill {
     background: Highlight;
   }
@@ -1407,9 +1093,6 @@ body[data-shell-mode="settings"] .settings-layer {
     background: currentColor;
   }
 
-  .badge {
-    color: HighlightText;
-  }
 
   .downloads-scrim {
     background: Canvas;
@@ -1491,4 +1174,22 @@ body.smoke-product {
   .probe-grid {
     grid-template-columns: 1fr;
   }
+}
+
+#bridge-failure {
+  position: fixed;
+  inset: 0;
+  z-index: 100;
+  background: var(--canvas);
+  color: var(--text);
+  padding: 32px;
+}
+
+#downloads-badge { color: var(--text-muted); font-weight: 400; }
+#update-pill-label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+:root[data-reduce-transparency="true"] .downloads-scrim,
+:root[data-forced-colors="true"] .downloads-scrim {
+  background: var(--canvas);
+  backdrop-filter: none;
 }

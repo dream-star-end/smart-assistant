@@ -50,6 +50,13 @@ export const DESKTOP_COMMANDS = Object.freeze([
     group: 'view',
   }),
   Object.freeze({
+    id: 'open-downloads',
+    label: '下载记录',
+    accelerator: 'CmdOrCtrl+J',
+    actionName: 'openDownloads',
+    group: 'file',
+  }),
+  Object.freeze({
     id: 'open-downloads-folder',
     label: '打开下载文件夹',
     actionName: 'openDownloadsFolder',
@@ -131,6 +138,8 @@ function buildDesktopExtraMenuItems({
     {
       id: 'open-settings',
       label: '服务器与设置…',
+      accelerator: 'CmdOrCtrl+,',
+      registerAccelerator: false,
       click: () => {
         if (typeof actions.openSettings === 'function') actions.openSettings()
       },
@@ -193,7 +202,7 @@ export function buildCommandMenuItem(
   }
 
   if (command.enableKey) item.enabled = navigation[command.enableKey] === true
-  if (!omitAccelerators(platform) && command.accelerator) {
+  if ((!omitAccelerators(platform) || command.id === 'open-downloads') && command.accelerator) {
     item.accelerator = command.accelerator
     item.registerAccelerator = false
   }
