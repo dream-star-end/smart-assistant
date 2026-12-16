@@ -438,17 +438,28 @@ describe('layering', () => {
       if (seen.has(file)) return
       seen.add(file)
       const text = readFileSync(path.join(SRC, file), 'utf8')
+      const dir = path.posix.dirname(file)
       for (const m of text.matchAll(/^\s*(?:import|export)[^'"]*from\s+['"]([^'"]+)['"]/gm)) {
         const spec = m[1]!
         assert.ok(!spec.startsWith('node:'), `${file} imports ${spec}`)
         assert.ok(spec.startsWith('./'), `${file} imports ${spec}: kernel core has no dependencies`)
-        visit(spec.replace(/^\.\//, '').replace(/\.js$/, '.ts'))
+        const resolved = path.posix.join(dir === '.' ? '' : dir, spec).replace(/\.js$/, '.ts')
+        visit(resolved)
       }
     }
     visit('index.ts')
     assert.deepEqual(
       [...seen].sort(),
-      ['errors.ts', 'index.ts', 'log.ts', 'redact.ts', 'sharedUtils.ts', 'trace.ts'],
+      [
+        'errors.ts',
+        'index.ts',
+        'limits/index.ts',
+        'limits/registry.ts',
+        'log.ts',
+        'redact.ts',
+        'sharedUtils.ts',
+        'trace.ts',
+      ],
     )
     assert.deepEqual(
       readdirSync(SRC)
@@ -456,6 +467,13 @@ describe('layering', () => {
         .sort(),
       ['errors.ts', 'index.ts', 'log.ts', 'node.ts', 'redact.ts', 'sharedUtils.ts', 'trace.ts'],
       'a new kernel file must be reachable from index.ts or node.ts and checked here',
+    )
+    assert.deepEqual(
+      readdirSync(path.join(SRC, 'limits'))
+        .filter((f) => f.endsWith('.ts'))
+        .sort(),
+      ['index.ts', 'registry.ts'],
+      'a new kernel/limits file must be reachable from limits/index.ts and checked here',
     )
   })
 })

@@ -1234,5 +1234,17 @@
     "pathKind": "pathPrefix",
     "pathValue": "/api/admin/site-pay/refunds/",
     "handler": "handleAdminSitePayRefundAction"
+  },
+  {
+    "method": "GET",
+    "pathKind": "path",
+    "pathValue": "/api/admin/system-eval/overview",
+    "handler": "handleAdminSystemEvalOverview"
+  },
+  {
+    "method": "GET",
+    "pathKind": "path",
+    "pathValue": "/api/admin/system-eval/baseline",
+    "handler": "handleAdminSystemEvalBaseline"
   }
 ]

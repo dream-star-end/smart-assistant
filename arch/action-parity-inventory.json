@@ -1,9 +1,9 @@
 {
   "schemaVersion": 1,
   "summary": {
-    "totalEntries": 580,
+    "totalEntries": 582,
     "bySurface": {
-      "http_commercial": 375,
+      "http_commercial": 377,
       "http_org": 40,
       "system_operation": 55,
       "gateway_bridge": 110
@@ -13,7 +13,7 @@
       "partial": 79,
       "manual_l3": 69,
       "exempt_internal": 12,
-      "unresolved": 332
+      "unresolved": 334
     },
     "byBusinessCapability": {
       "readable": 84,
@@ -21,7 +21,7 @@
       "confirm_required": 37,
       "manual_only": 102,
       "exempt": 12,
-      "unverified": 332
+      "unverified": 334
     },
     "criticalDomainCount": 124,
     "linkedOperationCount": 90
@@ -3639,6 +3639,36 @@
       "operationIds": [],
       "subAction": null,
       "businessHandler": "handleAdminStatsSignupsByDay",
+      "authoritativePolicyId": "",
+      "coverageStatus": "unresolved",
+      "businessCapability": "unverified",
+      "criticalDomain": false,
+      "owner": "admin-ops",
+      "targetMilestone": "P3"
+    },
+    {
+      "actionKey": "http_commercial:GET:/api/admin/system-eval/baseline",
+      "sourceSurface": "http_commercial",
+      "method": "GET",
+      "canonicalPath": "/api/admin/system-eval/baseline",
+      "operationIds": [],
+      "subAction": null,
+      "businessHandler": "handleAdminSystemEvalBaseline",
+      "authoritativePolicyId": "",
+      "coverageStatus": "unresolved",
+      "businessCapability": "unverified",
+      "criticalDomain": false,
+      "owner": "admin-ops",
+      "targetMilestone": "P3"
+    },
+    {
+      "actionKey": "http_commercial:GET:/api/admin/system-eval/overview",
+      "sourceSurface": "http_commercial",
+      "method": "GET",
+      "canonicalPath": "/api/admin/system-eval/overview",
+      "operationIds": [],
+      "subAction": null,
+      "businessHandler": "handleAdminSystemEvalOverview",
       "authoritativePolicyId": "",
       "coverageStatus": "unresolved",
       "businessCapability": "unverified",
