@@ -190,14 +190,28 @@ export async function buildSystemEvalOverview(
   if (windowDays !== 7 && windowDays !== 30) throw new RangeError('windowDays')
   const generatedAt = new Date().toISOString()
   const notes: string[] = []
-  // Identical half-open window on every source; never return raw user rows.
-  async function aggregate(table: string, time: string, columns: string) {
+  // Identical half-open window on every source; static parameterized SQL only (SEC-SAST clean).
+  const SQL_TURN_DISPATCHES =
+    "SELECT count(*) AS n, count(*) filter(where outcome in ('crashed','executed_error','not_accepted')) as errors, " +
+    "count(*) filter(where outcome in ('crashed','executed_error','not_accepted') and coalesce(lower(trim(failure_code)),'') in ('','unknown','other')) as unknown_errors " +
+    "FROM turn_dispatches WHERE admitted_at >= $1::timestamptz - $2::int * interval '24 hours' AND admitted_at < $1::timestamptz"
+  const SQL_TURN_TRACES =
+    "SELECT count(*) AS n, count(dispatch_id) as linked FROM turn_traces " +
+    "WHERE created_at >= $1::timestamptz - $2::int * interval '24 hours' AND created_at < $1::timestamptz"
+  const SQL_FRICTION_EVENTS =
+    "SELECT count(*) AS n, count(*) filter(where stage='recovery_job' and outcome in ('recovered','failed')) as jobs, " +
+    "count(*) filter(where stage='recovery_job' and outcome='recovered') as recovered, " +
+    "count(*) filter(where reason='other') as other_reason, " +
+    "count(*) filter(where code ~ '^TIMELINE_BLANK_VIEWPORT(_|$)') as blank, " +
+    "count(*) filter(where code='USER_WS_DETACHED' and outcome='abandoned') as abandoned " +
+    "FROM product_friction_events WHERE created_at >= $1::timestamptz - $2::int * interval '24 hours' AND created_at < $1::timestamptz"
+  const SQL_RESPONSE_RATING =
+    "SELECT count(*) AS n, count(*) filter(where rating='up') as positive FROM response_rating " +
+    "WHERE created_at >= $1::timestamptz - $2::int * interval '24 hours' AND created_at < $1::timestamptz"
+
+  async function runStaticAggregate(table: string, sql: string) {
     try {
-      const { rows } = await pool.query(
-        `SELECT count(*) AS n, ${columns} FROM ${table}
- WHERE ${time} >= $1::timestamptz - $2::int * interval '24 hours' AND ${time} < $1::timestamptz`,
-        [generatedAt, windowDays],
-      )
+      const { rows } = await pool.query(sql, [generatedAt, windowDays])
       if (rows[0]?.n == null) throw new Error('Missing count')
       const result: Record<string, number> = {}
       for (const [key, value] of Object.entries(rows[0])) {
@@ -215,26 +229,10 @@ export async function buildSystemEvalOverview(
   const [registry, totalHardLimitsBaseline, d, t, f, r] = await Promise.all([
     loadMetricsRegistry(repoRoot),
     hardLimits(repoRoot),
-    aggregate(
-      'turn_dispatches',
-      'admitted_at',
-      `
- count(*) filter(where outcome in ('crashed','executed_error','not_accepted')) as errors,
- count(*) filter(where outcome in ('crashed','executed_error','not_accepted')
- and coalesce(lower(trim(failure_code)),'') in ('','unknown','other')) as unknown_errors`,
-    ),
-    aggregate('turn_traces', 'created_at', 'count(dispatch_id) as linked'),
-    aggregate(
-      'product_friction_events',
-      'created_at',
-      `
- count(*) filter(where stage='recovery_job' and outcome in ('recovered','failed')) as jobs,
- count(*) filter(where stage='recovery_job' and outcome='recovered') as recovered,
- count(*) filter(where reason='other') as other_reason,
- count(*) filter(where code ~ '^TIMELINE_BLANK_VIEWPORT(_|$)') as blank,
- count(*) filter(where code='USER_WS_DETACHED' and outcome='abandoned') as abandoned`,
-    ),
-    aggregate('response_rating', 'created_at', "count(*) filter(where rating='up') as positive"),
+    runStaticAggregate('turn_dispatches', SQL_TURN_DISPATCHES),
+    runStaticAggregate('turn_traces', SQL_TURN_TRACES),
+    runStaticAggregate('product_friction_events', SQL_FRICTION_EVENTS),
+    runStaticAggregate('response_rating', SQL_RESPONSE_RATING),
   ])
   const autoRecoveryRatePct = pct(f.recovered, f.jobs)
   const traceLinkedPct = pct(t.linked, t.n)
