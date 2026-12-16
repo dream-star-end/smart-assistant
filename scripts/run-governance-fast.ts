@@ -39,6 +39,8 @@ const RAW_CORE_GATES: readonly RawGateSpec[] = [
   ['context-static', 'scripts/check-context-static.ts', ['--skip-sub-evals']],
   ['incremental-hygiene', 'scripts/check-incremental-hygiene.ts', [], true],
   ['config-registry', 'scripts/check-config-registry.ts', ['--enforce']],
+  ['hard-limits', 'scripts/check-hard-limits.ts', ['--enforce'], true],
+  ['ocp-protocol', 'scripts/check-ocp-protocol.ts', ['--strict']],
 ]
 
 // Legacy heavy/advisory governance gates (excluded from default fast gate; opt-in via `--legacy-all`).

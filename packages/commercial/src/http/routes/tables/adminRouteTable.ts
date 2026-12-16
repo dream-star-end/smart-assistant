@@ -7,6 +7,10 @@
  * the router-level `requireAdminVerifyDb` gate in `http/router.ts`.
  */
 import {
+  handleAdminSystemEvalBaseline,
+  handleAdminSystemEvalOverview,
+} from '../../admin/systemEval.js'
+import {
   handleAdminCreateAccountGroup,
   handleAdminCreateRelayCredential,
   handleAdminDeleteAccountGroup,
@@ -777,55 +781,18 @@ export function buildAdminRoutes(): Route[] {
     { method: 'HEAD', pathPrefix: '/api/admin/sessions/', handler: handleAdminGetSession },
     { method: 'POST', pathPrefix: '/api/admin/sessions/', handler: handleAdminSignSessionMedia },
     // Site Pay Plan B approvals, payouts & patrol alerts
-    {
-      method: 'GET',
-      path: '/api/admin/site-pay/applications',
-      handler: handleAdminSitePayListApplications,
-    },
-    {
-      method: 'POST',
-      pathPrefix: '/api/admin/site-pay/applications/',
-      handler: handleAdminSitePayApplicationAction,
-    },
-    {
-      method: 'POST',
-      pathPrefix: '/api/admin/site-pay/sites/',
-      handler: handleAdminSitePaySiteAction,
-    },
-    {
-      method: 'GET',
-      path: '/api/admin/site-pay/payouts',
-      handler: handleAdminSitePayListPayouts,
-    },
-    {
-      method: 'POST',
-      pathPrefix: '/api/admin/site-pay/payouts/',
-      handler: handleAdminSitePayPayoutAction,
-    },
-    {
-      method: 'GET',
-      path: '/api/admin/site-pay/alerts',
-      handler: handleAdminSitePayListAlerts,
-    },
-    {
-      method: 'POST',
-      pathPrefix: '/api/admin/site-pay/alerts/',
-      handler: handleAdminSitePayAlertAction,
-    },
-    {
-      method: 'POST',
-      pathPrefix: '/api/admin/site-pay/orders/',
-      handler: handleAdminSitePayOrderAction,
-    },
-    {
-      method: 'GET',
-      path: '/api/admin/site-pay/refunds',
-      handler: handleAdminSitePayListRefunds,
-    },
-    {
-      method: 'POST',
-      pathPrefix: '/api/admin/site-pay/refunds/',
-      handler: handleAdminSitePayRefundAction,
-    },
+    { method: 'GET', path: '/api/admin/site-pay/applications', handler: handleAdminSitePayListApplications },
+    { method: 'POST', pathPrefix: '/api/admin/site-pay/applications/', handler: handleAdminSitePayApplicationAction },
+    { method: 'POST', pathPrefix: '/api/admin/site-pay/sites/', handler: handleAdminSitePaySiteAction },
+    { method: 'GET', path: '/api/admin/site-pay/payouts', handler: handleAdminSitePayListPayouts },
+    { method: 'POST', pathPrefix: '/api/admin/site-pay/payouts/', handler: handleAdminSitePayPayoutAction },
+    { method: 'GET', path: '/api/admin/site-pay/alerts', handler: handleAdminSitePayListAlerts },
+    { method: 'POST', pathPrefix: '/api/admin/site-pay/alerts/', handler: handleAdminSitePayAlertAction },
+    { method: 'POST', pathPrefix: '/api/admin/site-pay/orders/', handler: handleAdminSitePayOrderAction },
+    { method: 'GET', path: '/api/admin/site-pay/refunds', handler: handleAdminSitePayListRefunds },
+    { method: 'POST', pathPrefix: '/api/admin/site-pay/refunds/', handler: handleAdminSitePayRefundAction },
+    // V6.2 System Quantitative Evaluation & Baseline Snapshots (read-only)
+    { method: 'GET', path: '/api/admin/system-eval/overview', handler: handleAdminSystemEvalOverview },
+    { method: 'GET', path: '/api/admin/system-eval/baseline', handler: handleAdminSystemEvalBaseline },
   ]
 }

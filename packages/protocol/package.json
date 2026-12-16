@@ -11,6 +11,11 @@
       "openclaude-precompiled": "./dist/index.js",
       "default": "./src/index.ts"
     },
+    "./ocp": {
+      "types": "./src/ocp/index.ts",
+      "openclaude-precompiled": "./dist/ocp/index.js",
+      "default": "./src/ocp/index.ts"
+    },
     "./browser": {
       "types": "./src/browser.ts",
       "openclaude-precompiled": "./dist/browser.js",

@@ -1,0 +1,235 @@
+import assert from 'node:assert/strict'
+import type { IncomingMessage, ServerResponse } from 'node:http'
+import test from 'node:test'
+import { fileURLToPath } from 'node:url'
+import type { Pool } from 'pg'
+import { signAccess } from '../auth/jwt.js'
+import { resetPool, setPoolOverride } from '../db/index.js'
+import {
+  handleAdminSystemEvalBaseline,
+  handleAdminSystemEvalOverview,
+} from '../http/admin/systemEval.js'
+import type { CommercialHttpDeps, RequestContext } from '../http/handlers.js'
+import { buildAdminRoutes } from '../http/routes/tables/adminRouteTable.js'
+import {
+  buildBaselineManifest,
+  buildSystemEvalOverview,
+  getTopLimitHits,
+  loadMetricsRegistry,
+  recordLimitHit,
+} from '../observability/systemEvalRegistry.js'
+
+const opts = {
+  repoRoot: fileURLToPath(new URL('../../../../', import.meta.url)),
+  commitSha: 'cc111a8e2',
+  windowDays: 30 as const,
+}
+const samples: Record<string, Record<string, string>> = {
+  turn_dispatches: { n: '15', errors: '4', unknown_errors: '1' },
+  turn_traces: { n: '12', linked: '10' },
+  response_rating: { n: '5', positive: '3' },
+  product_friction_events: {
+    n: '700',
+    jobs: '6',
+    recovered: '4',
+    other_reason: '2',
+    blank: '486',
+    abandoned: '13',
+  },
+}
+test('v1: twelve unique definitions; no invented B0', async () => {
+  const registry = await loadMetricsRegistry(opts.repoRoot)
+  assert.equal(registry.metrics.length, 12)
+  assert.deepEqual(
+    registry.metrics.map((m) => m.id),
+    [
+      'cold_start_p95',
+      'idle_pss',
+      'core_touch_median',
+      'unauthorized_effects',
+      'auto_recovery_pct',
+      'blank_viewport',
+      'ws_detached_abandoned',
+      'trace_linked_pct',
+      'rating_up_pct',
+      'gate_wall_time',
+      'train_p95',
+      'incident_to_eval_pct',
+    ],
+  )
+  for (const m of registry.metrics) {
+    assert.ok(m.name && m.remediation && m.denominator_spec && m.target_label && m.unit)
+    if (m.baseline_status === 'B0_pending') assert.equal(m.baseline_value, null)
+    else assert.ok(Number.isFinite(m.baseline_value))
+  }
+})
+
+test('one time-bounded SELECT per source; common cutoff and independent denominators', async () => {
+  const calls: { sql: string; args: unknown[] }[] = []
+  const pool = {
+    async query(sql: string, args: unknown[]) {
+      calls.push({ sql, args })
+      return { rows: [samples[/FROM (\w+)/.exec(sql)?.[1] ?? '']] }
+    },
+  }
+  const result = await buildSystemEvalOverview(pool, opts)
+  assert.equal(calls.length, 4)
+  for (const { sql, args } of calls) {
+    assert.match(sql, /^SELECT count\(\*\)/)
+    assert.doesNotMatch(sql, /\b(join|insert|delete|update)\b/i)
+    assert.match(sql, /WHERE (created_at|admitted_at) >=/)
+    assert.deepEqual(args, [result.generatedAt, 30])
+  }
+  assert.deepEqual(result.summary, {
+    turnCountWindow: 15,
+    measuredCount: 5,
+    b0PendingCount: 7,
+    warnCount: 1,
+    breachCount: 0,
+    autoRecoveryRatePct: 66.67,
+    otherReasonCount: 2,
+    blankViewportCount: 486,
+    wsDetachedAbandonedCount: 13,
+  })
+  assert.equal(result.dataHealth.traceLinkedPct, 83.33)
+  assert.equal(result.dataHealth.unknownErrorPct, 25)
+  assert.equal(result.dataHealth.explicitModelVerifiedPct, null)
+  const metric = (id: string) => result.metrics.find((m) => m.id === id)!
+  assert.equal(metric('rating_up_pct').currentValue, 60)
+  assert.equal(metric('rating_up_pct').sampleCount, 5)
+  assert.equal(metric('blank_viewport').deltaPct, 20)
+  assert.equal(metric('auto_recovery_pct').status, 'pending')
+  assert.equal(metric('cold_start_p95').currentValue, null)
+  const manifest = await buildBaselineManifest(pool, { ...opts, windowDays: 7 })
+  assert.equal(manifest.commitSha, opts.commitSha)
+  assert.equal(manifest.metricCount, 12)
+  assert.equal(manifest.metrics.find((m) => m.id === 'blank_viewport')?.deltaPct, null)
+})
+test('unavailable source and empty denominators do not synthesize observations', async () => {
+  const out = await buildSystemEvalOverview(
+    {
+      async query(sql) {
+        if (sql.includes('product_friction_events')) throw new Error('secret')
+        return { rows: [{ n: 0, errors: 0, unknown_errors: 0, linked: 0, positive: 0 }] }
+      },
+    },
+    opts,
+  )
+  assert.ok(out.dataHealth.notes.some((note) => note.includes('product_friction_events')))
+  assert.doesNotMatch(JSON.stringify(out), /secret/)
+  assert.equal(out.summary.autoRecoveryRatePct, null)
+  assert.equal(out.dataHealth.traceLinkedPct, null)
+  assert.equal(out.dataHealth.unknownErrorPct, null)
+  assert.ok(out.metrics.every((m) => m.currentValue === null && m.status === 'pending'))
+})
+test('limit.hit evicts old events and never exposes mutable buckets', () => {
+  const hit = { category: 'size', actionTaken: 'reject', limitId: 'old' }
+  recordLimitHit(hit)
+  for (let i = 0; i < 1024; i++) recordLimitHit({ ...hit, limitId: i === 0 ? 'rare' : 'top' })
+  const top = getTopLimitHits(1)
+  assert.equal(top.length, 1)
+  assert.equal(top[0].hits, 1023)
+  top[0].hits = 0
+  assert.deepEqual(
+    getTopLimitHits(5).map((x) => x.hits),
+    [1023, 1],
+  )
+  assert.deepEqual(getTopLimitHits(-1), [])
+})
+test('GET routes enforce admin before validation and reject ambiguous windows', async () => {
+  const jwtSecret = 'system-evaluation-test-secret-only-000'
+  const deps = { jwtSecret } as CommercialHttpDeps
+  const token = async (role: 'user' | 'admin') =>
+    `Bearer ${(await signAccess({ sub: '3', role }, jwtSecret)).token}`
+  const admin = await token('admin')
+  const user = await token('user')
+  const routes = buildAdminRoutes()
+  for (const handler of [handleAdminSystemEvalOverview, handleAdminSystemEvalBaseline]) {
+    const path = `/api/admin/system-eval/${handler === handleAdminSystemEvalOverview ? 'overview' : 'baseline'}`
+    const matching = routes.filter((r) => 'path' in r && r.path === path)
+    assert.equal(matching.length, 1)
+    assert.equal(matching[0].handler, handler)
+    assert.equal(matching[0].method, 'GET')
+    const invoke = (authorization: string, query = '', method = 'GET') =>
+      handler(
+        { method, url: path + query, headers: { authorization } } as IncomingMessage,
+        {} as ServerResponse,
+        {} as RequestContext,
+        deps,
+      )
+    await assert.rejects(invoke(''), { status: 401 })
+    await assert.rejects(invoke(user), { status: 403 })
+    await assert.rejects(invoke(admin, '', 'POST'), { status: 405 })
+    for (const query of ['?windowDays=8', '?windowDays=07', '?windowDays=7&windowDays=30'])
+      await assert.rejects(invoke(admin, query), { status: 400 })
+  }
+})
+
+test('admin GET emits the v1 wire shape even when PG is offline', async (t) => {
+  const jwtSecret = 'system-evaluation-test-secret-only-000'
+  const { token } = await signAccess({ sub: '3', role: 'admin' }, jwtSecret)
+  setPoolOverride({
+    async query() {
+      throw new Error('offline')
+    },
+    async end() {},
+  } as unknown as Pool)
+  t.after(resetPool)
+  for (const handler of [handleAdminSystemEvalOverview, handleAdminSystemEvalBaseline]) {
+    let payload = ''
+    const response = {
+      setHeader() {},
+      end(data: string) {
+        payload = data
+      },
+    } as unknown as ServerResponse
+    await handler(
+      {
+        method: 'GET',
+        url: '/?windowDays=30',
+        headers: { authorization: `Bearer ${token}` },
+      } as IncomingMessage,
+      response,
+      {} as RequestContext,
+      { jwtSecret } as CommercialHttpDeps,
+    )
+    assert.equal(response.statusCode, 200)
+    const body = JSON.parse(payload)
+    assert.equal(body.schemaVersion, 1)
+    assert.equal(body.windowDays, 30)
+    assert.equal(body.metrics.length, 12)
+    assert.equal(
+      body.dataHealth.notes.filter((note: string) => note.includes('aggregate unavailable')).length,
+      4,
+    )
+    if (handler === handleAdminSystemEvalOverview) {
+      assert.deepEqual(Object.keys(body), [
+        'schemaVersion',
+        'generatedAt',
+        'windowDays',
+        'baselineManifest',
+        'summary',
+        'metrics',
+        'gateHealth',
+        'limitHitsTop',
+        'dataHealth',
+      ])
+      assert.deepEqual(Object.keys(body.metrics[0]), [
+        'id',
+        'category',
+        'name',
+        'unit',
+        'governanceTier',
+        'direction',
+        'baselineStatus',
+        'baselineValue',
+        'currentValue',
+        'deltaPct',
+        'sampleCount',
+        'targetLabel',
+        'remediation',
+        'status',
+      ])
+    } else assert.equal(body.metricCount, 12)
+  }
+})
