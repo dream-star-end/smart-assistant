@@ -185,11 +185,12 @@ function buildOptionalSubmitExtras(opts: {
 }) {
   const { frame, turnOpts } = opts
   const creditBudgetFen = parseCreditBudgetFen(frame._creditBudget)
-  const collabAgentPolicy = frame.effortLevel === 'ultra'
-    ? 'codex-ultra-prefer-delegate' as const
-    : opts.teamMode && !opts.adapter && isTopLevelCollabAgent(opts.agent.id) &&
-      isTopLevelInteractiveSessionKey(opts.sessionKey)
-      ? 'team-mode-prefer-delegate' as const : undefined
+  const team = opts.teamMode && !opts.adapter && isTopLevelCollabAgent(opts.agent.id) &&
+    isTopLevelInteractiveSessionKey(opts.sessionKey)
+  // Ultra changes reasoning, not whether this turn is a team leader.
+  const policy = frame.effortLevel === 'ultra'
+    ? { collabAgentPolicy: { effort: 'ultra', team } as const }
+    : team ? { collabAgentPolicy: 'team-mode-prefer-delegate' as const } : {}
   return {
     ...(opts.antigravitySwarmCompactionCtx
       ? { antigravitySwarmCompaction: opts.antigravitySwarmCompactionCtx as never }
@@ -203,7 +204,7 @@ function buildOptionalSubmitExtras(opts: {
     ...(opts.grokExecutionDescriptor
       ? { grokExecutionDescriptor: opts.grokExecutionDescriptor }
       : {}),
-    ...(collabAgentPolicy ? { collabAgentPolicy } : {}),
+    ...policy,
     ...(turnOpts.effectiveToolsets !== undefined ? { toolsets: turnOpts.effectiveToolsets } : {}),
     ...(creditBudgetFen !== undefined ? { creditBudgetFen } : {}),
     ...(opts.promptQueueLifecycle ? { queueLifecycle: opts.promptQueueLifecycle } : {}),

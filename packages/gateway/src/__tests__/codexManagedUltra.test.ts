@@ -8,6 +8,7 @@ import { NativeRuns } from '../nativeRuns.js'
 import { isCodexManagedProbeModel, modelReasoningPolicy } from '@openclaude/protocol'
 import { buildCodexTurnPolicyParams } from '../engine/codexAdvisorReadOnly.js'
 import { CodexAppServerRunner } from '../engine/codexAppServerRunner.js'
+import { collabAgentInput } from '../engine/codexAppServerProtocol.js'
 import { selectIsolatedUltra } from '../engine/codexManagedTurn.js'
 import { isolatedOffer, isolatedUltraRoute, isolatedWorkerHome, ultraInCatalogue,
   ultraThreadParams, ultraTurnParams } from '../engine/codexManagedUltra.js'
@@ -156,17 +157,21 @@ test('the personal chat frame scopes Ultra to one eligible local turn only', () 
     assert.ok(!eligible(model, {}, { engine: 'codex', executionBackend: { kind: 'remote' } }))
     const runner = { opts: { model, sessionKey: parent }, threadId: 't', conversationMode: 'default',
       effortLevel: 'medium', advisorReadOnly: false, _serviceTier: null } as unknown as CodexTurnExecutionHost
-    for (const effort of ['medium', 'ultra', 'medium']) {
-      const frame = { effortLevel: effort, content: { text: 'fresh' } }
-      runner.currentCollabAgentPolicy = buildLeaderSubmitOptions({
-        frame, turnOpts: {}, agent: { id: 'main' }, sessionKey: parent, teamMode: true,
-      } as never).collabAgentPolicy
-      const params = buildTurnStartParams.call(runner, 'fresh')
-      const collab = params.collaborationMode as { settings: { reasoning_effort: string } }
-      assert.equal(collab.settings.reasoning_effort, effort)
-      assert.equal(params.effort, effort === 'ultra' ? 'ultra' : undefined)
-      assert.equal(params.serviceTierForTurn, 'default')
-      assert.equal(runner.effortLevel, 'medium')
+    for (const teamMode of [true, false]) {
+      for (const effort of ['medium', 'ultra', 'medium']) {
+        const frame = { effortLevel: effort, content: { text: 'fresh' } }
+        runner.currentCollabAgentPolicy = buildLeaderSubmitOptions({
+          frame, turnOpts: {}, agent: { id: 'main' }, sessionKey: parent, teamMode,
+        } as never).collabAgentPolicy
+        const input = collabAgentInput({ tool: 'spawnAgent' }, 'task', runner.currentCollabAgentPolicy)
+        assert.equal(input.openclaudeTeamFallback, teamMode ? true : undefined, `${model} ${teamMode} ${effort}`)
+        const params = buildTurnStartParams.call(runner, 'fresh')
+        const collab = params.collaborationMode as { settings: { reasoning_effort: string } }
+        assert.equal(collab.settings.reasoning_effort, effort)
+        assert.equal(params.effort, effort === 'ultra' ? 'ultra' : undefined)
+        assert.equal(params.serviceTierForTurn, 'default')
+        assert.equal(runner.effortLevel, 'medium')
+      }
     }
   }
   assert.deepEqual(codexLeafRestrictions(0, true), [

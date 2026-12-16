@@ -30,7 +30,7 @@ import { supportsLocalUltra } from './nativeAdmission.js'
 import { ultraTurnParams } from './codexManagedUltra.js'
 import { CodexNativeDelegation } from './codexNativeDelegation.js'
 import type { CodexAppServerRunner } from './codexAppServerRunner.js'
-import type { AutomaticRetryState, CollabAgentPolicy } from './engineAdapter.js'
+import { isUltraTurn, type AutomaticRetryState, type CollabAgentPolicy } from './engineAdapter.js'
 import { rememberImageStderr } from './imageGenerationFailure.js'
 import { isRegisteredAssistantOrchestrator } from './assistantOrchestratorHook.js'
 
@@ -164,7 +164,7 @@ export function buildTurnStartParams(
   prompt: string,
   serviceTier: ServiceTier | null = this._serviceTier,
 ): Record<string, unknown> {
-  const ultra = this.currentCollabAgentPolicy === 'codex-ultra-prefer-delegate'
+  const ultra = isUltraTurn(this.currentCollabAgentPolicy)
   if (ultra && (!supportsLocalUltra(this.opts.model) || this.opts.remote || this.advisorReadOnly ||
       serviceTier != null || this.opts.hermeticNoTools || (this.opts.delegationDepth ?? 0) > 0)) {
     throw new Error('Ultra 当前不适用于此执行环境。')
