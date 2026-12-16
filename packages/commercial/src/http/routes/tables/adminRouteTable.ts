@@ -7,6 +7,10 @@
  * the router-level `requireAdminVerifyDb` gate in `http/router.ts`.
  */
 import {
+  handleAdminSystemEvalBaseline,
+  handleAdminSystemEvalOverview,
+} from '../../admin/systemEval.js'
+import {
   handleAdminCreateAccountGroup,
   handleAdminCreateRelayCredential,
   handleAdminDeleteAccountGroup,
@@ -826,6 +830,16 @@ export function buildAdminRoutes(): Route[] {
       method: 'POST',
       pathPrefix: '/api/admin/site-pay/refunds/',
       handler: handleAdminSitePayRefundAction,
+    },
+    {
+      method: 'GET',
+      path: '/api/admin/system-eval/overview',
+      handler: handleAdminSystemEvalOverview,
+    },
+    {
+      method: 'GET',
+      path: '/api/admin/system-eval/baseline',
+      handler: handleAdminSystemEvalBaseline,
     },
   ]
 }
