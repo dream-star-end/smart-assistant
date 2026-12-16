@@ -11,6 +11,7 @@ import {
   History,
   Layers,
   LayoutDashboard,
+  ListTree,
   type LucideIcon,
   Mail,
   MessageSquare,
@@ -504,6 +505,29 @@ export const ADMIN_PAGE_METAS: readonly AdminPageMeta[] = [
       'systemEval',
     ],
   },
+  {
+    key: 'traceWaterfall',
+    title: 'Trace 分阶段瀑布',
+    group: '审计与安全',
+    icon: ListTree,
+    desc: '按请求 ID 只读反查排队、路由、首字、引擎、工具与落盘耗时瀑布及诊断元数据',
+    essential: false,
+    simpleGroup: '系统与安全',
+    hubId: 'security-hub',
+    hubLabel: 'Trace 瀑布',
+    keywords: [
+      'trace',
+      'traceId',
+      '请求ID',
+      '瀑布',
+      'waterfall',
+      '耗时',
+      '首字',
+      'TTFT',
+      '排障',
+      'traceWaterfall',
+    ],
+  },
 ]
 
 /** 个人版自托管专属页元数据：不进默认 29 商业通用页列表，仅在服务端探测确认启用后按需注入。 */
@@ -566,7 +590,7 @@ export const ADMIN_HUBS: readonly AdminHubDef[] = [
     id: 'security-hub',
     title: '安全',
     primary: 'audit',
-    keys: ['audit', 'contentReviews', 'systemEval', 'governance'],
+    keys: ['audit', 'contentReviews', 'systemEval', 'traceWaterfall', 'governance'],
   },
   { id: 'config-hub', title: '配置', primary: 'settings', keys: ['settings', 'literature'] },
 ]

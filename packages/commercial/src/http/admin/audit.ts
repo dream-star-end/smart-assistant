@@ -27,6 +27,7 @@ import { getPool } from "../../db/index.js";
 import { query, type QueryRunner } from "../../db/queries.js";
 import type { CommercialHttpDeps, RequestContext } from "../handlers.js";
 import { parsePositiveInt, translateRangeError } from "./_shared.js";
+import { loadTraceWaterfall } from "./traceWaterfallTiming.js";
 
 function serializeAudit(r: AdminAuditRowView): Record<string, unknown> {
   return {
@@ -189,6 +190,7 @@ export async function handleAdminTraceLookup(
     throw new HttpError(404, "NOT_FOUND", "trace not found");
   }
   const row = r.rows[0];
+  const waterfall = await loadTraceWaterfall(row);
   sendJson(res, 200, {
     trace: {
       trace_id: row.trace_id,
@@ -199,6 +201,7 @@ export async function handleAdminTraceLookup(
       model: row.model,
       created_at: row.created_at.toISOString(),
     },
+    waterfall,
   });
 }
 
