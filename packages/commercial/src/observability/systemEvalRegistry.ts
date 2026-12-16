@@ -1,5 +1,6 @@
 import { readFile } from 'node:fs/promises'
 import { join } from 'node:path'
+import type { LimitHitEvent } from '@openclaude/kernel'
 
 const categories = [
   'os_perf',
@@ -90,6 +91,13 @@ export function recordLimitHit({ limitId, category, actionTaken }: LimitHit) {
     lastHitAt: new Date().toISOString(),
   }
   cursor = (cursor + 1) % ring.length
+}
+export function recordLimitHitEvent(event: LimitHitEvent): void {
+  recordLimitHit({
+    limitId: event.limitId,
+    category: event.domain,
+    actionTaken: event.actionTaken,
+  })
 }
 export function getTopLimitHits(
   limit = 10,

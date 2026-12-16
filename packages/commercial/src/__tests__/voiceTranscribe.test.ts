@@ -15,6 +15,11 @@ import {
   parseVoicePolishText,
   sanitizeVoiceStartPayload,
 } from "../ws/voiceTranscribe.js";
+import {
+  VOICE_TRANSCRIBE_LIMIT_IDS,
+  resolveVoiceTranscribeRuntimeLimits,
+  voiceTranscribeLimits,
+} from "../ws/voiceTranscribeLimits.js";
 
 const SECRET = "voice-test-secret-voice-test-secret-32";
 const voiceSource = readFileSync(resolve(import.meta.dirname, "..", "ws", "voiceTranscribe.ts"), "utf-8");
@@ -107,8 +112,21 @@ describe("voiceTranscribe helpers", () => {
   });
 
   test("guards prewarmed Deepgram sessions before first audio", () => {
-    assert.match(voiceSource, /const DEFAULT_NO_AUDIO_TIMEOUT_MS = 20_000/, "prewarmed upstream sessions should have a bounded no-audio lifetime");
-    assert.match(voiceSource, /const noAudioTimeoutMs = clampInt\(deps\.noAudioTimeoutMs, DEFAULT_NO_AUDIO_TIMEOUT_MS, 5_000, 60_000\)/, "no-audio timeout should be configurable but bounded");
+    assert.equal(
+      voiceTranscribeLimits.resolve(VOICE_TRANSCRIBE_LIMIT_IDS.noAudioTimeoutMs),
+      20_000,
+      "prewarmed upstream sessions should have a bounded no-audio lifetime registered in LimitRegistry",
+    );
+    assert.equal(
+      resolveVoiceTranscribeRuntimeLimits({ noAudioTimeoutMs: 1_000 }).noAudioTimeoutMs,
+      5_000,
+      "no-audio timeout lower clamp should be 5_000ms",
+    );
+    assert.equal(
+      resolveVoiceTranscribeRuntimeLimits({ noAudioTimeoutMs: 120_000 }).noAudioTimeoutMs,
+      60_000,
+      "no-audio timeout upper clamp should be 60_000ms",
+    );
     assert.match(voiceSource, /noAudioTimer = setTimeout\(\(\) => \{[\s\S]*VOICE_NO_AUDIO_TIMEOUT/, "Deepgram ready should arm a no-audio timeout");
     assert.match(voiceSource, /if \(!receivedAudio\) \{[\s\S]*startMaxTimer\(\)/, "recording max duration should start on the first audio frame");
   });
