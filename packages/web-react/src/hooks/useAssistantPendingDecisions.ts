@@ -1,21 +1,16 @@
 import type { AssistantInflightItem } from '@openclaude/protocol/browser'
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { ApiError } from '../lib/api'
-import {
-  type AssistantPendingDecisionAction,
-  type AssistantPendingDecisionItem,
-  fetchAssistantPendingDecisions,
-  resolveAssistantPendingDecision,
+import { useCallback, useEffect, useRef } from 'react'
+import type {
+  AssistantPendingDecisionAction,
+  AssistantPendingDecisionItem,
 } from '../lib/assistantMode'
 import { onAssistantInflightPush } from '../lib/assistantPush'
 import type { AuthSession } from '../lib/types'
+import { usePendingDecisionsHub } from './usePendingDecisionsHub'
 
 const FALLBACK_POLL_MS = 15_000
 const WS_FALLBACK_POLL_MS = 60_000
 const THROTTLE_MS = 2_000
-
-const isPageVisible = () =>
-  typeof document === 'undefined' || document.visibilityState !== 'hidden'
 
 /**
  * Filter platform pending decisions eligible for the unified Assistant Mode banner and
@@ -79,223 +74,67 @@ export function useAssistantPendingDecisions({
   wsConnected?: boolean
   onResolved?: () => void
 }) {
-  const epoch = auth?.snapshot().epoch
-  const owner = useMemo(() => (enabled && auth ? { auth, epoch } : null), [auth, enabled, epoch])
-  const wsConnectedRef = useRef(Boolean(wsConnected))
   const onResolvedRef = useRef(onResolved)
   onResolvedRef.current = onResolved
 
-  const [snapshot, setSnapshot] = useState<{
-    owner: typeof owner
-    items: AssistantPendingDecisionItem[]
-  }>()
-  const latestItemsRef = useRef<{ owner: typeof owner; items: AssistantPendingDecisionItem[] }>({
-    owner: null,
-    items: [],
+  const isActive = Boolean(enabled && auth)
+  const pollIntervalMs = wsConnected ? WS_FALLBACK_POLL_MS : FALLBACK_POLL_MS
+  const hub = usePendingDecisionsHub({
+    auth,
+    enabled: isActive,
+    pollIntervalMs,
+    wsConnected: Boolean(wsConnected),
   })
-  const controller = useRef<{
-    owner: typeof owner
-    refresh: (throttle?: boolean) => void
-    reschedulePoll: () => void
-    bumpMutation: () => number
-    getMutationVersion: () => number
-  } | null>(null)
 
   useEffect(() => {
-    if (!owner) {
-      latestItemsRef.current = { owner: null, items: [] }
-      setSnapshot(undefined)
-      return
-    }
-    latestItemsRef.current = { owner, items: [] }
-    let disposed = false
-    let busy = false
-    let again = false
-    let lastStart = 0
-    let mutationVersion = 0
-    let throttleTimer: number | undefined
-    let pollTimer: number | undefined
-    let wasHidden = !isPageVisible()
-
-    const current = () => !disposed && owner.auth.snapshot().epoch === owner.epoch
-    const clearTimers = () => {
-      window.clearTimeout(throttleTimer)
-      throttleTimer = undefined
-      window.clearTimeout(pollTimer)
-      pollTimer = undefined
-    }
-    const scheduleNextPoll = () => {
-      window.clearTimeout(pollTimer)
-      pollTimer = undefined
-      if (!current()) return
-      const delay = wsConnectedRef.current ? WS_FALLBACK_POLL_MS : FALLBACK_POLL_MS
-      pollTimer = window.setTimeout(() => {
-        pollTimer = undefined
-        void pull()
-      }, delay)
-    }
-
-    const pull = async () => {
-      if (!current()) return
-      if (busy) {
-        again = true
-        return
-      }
-      clearTimers()
-      busy = true
-      lastStart = Date.now()
-      const versionAtStart = mutationVersion
-      try {
-        const items = await fetchAssistantPendingDecisions(owner.auth)
-        if (!current()) return
-        if (mutationVersion !== versionAtStart) {
-          again = true
-          return
-        }
-        latestItemsRef.current = { owner, items }
-        setSnapshot({ owner, items })
-      } catch {
-        // Degrade silently so platform pending-decisions errors never disrupt Assistant Mode.
-      } finally {
-        busy = false
-        if (current()) {
-          if (again) {
-            again = false
-            refresh(true)
-          } else {
-            scheduleNextPoll()
-          }
-        }
-      }
-    }
-
-    function refresh(throttle = false) {
-      if (!current()) return
-      clearTimers()
-      const wait = throttle ? lastStart + THROTTLE_MS - Date.now() : 0
-      if (wait > 0) {
-        throttleTimer = window.setTimeout(() => {
-          throttleTimer = undefined
-          void pull()
-        }, wait)
-      } else {
-        void pull()
-      }
-    }
-
-    const onVisibilityChange = () => {
-      if (!current()) return
-      if (isPageVisible()) {
-        if (wasHidden) {
-          wasHidden = false
-          refresh(false)
-        }
-      } else {
-        wasHidden = true
-      }
-    }
-
-    controller.current = {
-      owner,
-      refresh,
-      reschedulePoll: () => {
-        if (!busy && throttleTimer === undefined && current()) {
-          scheduleNextPoll()
-        }
-      },
-      bumpMutation: () => {
-        mutationVersion += 1
-        return mutationVersion
-      },
-      getMutationVersion: () => mutationVersion,
-    }
-    if (typeof document !== 'undefined') {
-      document.addEventListener('visibilitychange', onVisibilityChange)
-    }
-    const offPush = onAssistantInflightPush((detail) => {
+    if (!isActive) return
+    return onAssistantInflightPush((detail) => {
       const reason = detail.frame?.reason
       if (reason === 'milestone' || reason === 'mark_read') return
-      if (current()) refresh(false)
+      void hub.refresh({ silent: true, force: true })
     })
-    refresh()
-    return () => {
-      disposed = true
-      controller.current = null
-      clearTimers()
-      offPush()
-      if (typeof document !== 'undefined') {
-        document.removeEventListener('visibilitychange', onVisibilityChange)
-      }
-    }
-  }, [owner])
-
-  const prevWsConnected = useRef(Boolean(wsConnected))
-  useEffect(() => {
-    const next = Boolean(wsConnected)
-    wsConnectedRef.current = next
-    if (prevWsConnected.current !== next) {
-      prevWsConnected.current = next
-      controller.current?.reschedulePoll()
-    }
-  }, [wsConnected])
+  }, [isActive, hub.refresh])
 
   const lastTrigger = useRef(refreshTrigger)
   useEffect(() => {
-    if (refreshTrigger !== undefined && refreshTrigger !== lastTrigger.current) {
-      controller.current?.refresh(true)
+    if (isActive && refreshTrigger !== undefined && refreshTrigger !== lastTrigger.current) {
+      void hub.refresh({ silent: true, throttle: true, throttleMs: THROTTLE_MS, trailing: true })
     }
     lastTrigger.current = refreshTrigger
-  }, [refreshTrigger])
+  }, [isActive, refreshTrigger, hub.refresh])
 
   const refresh = useCallback(() => {
-    if (controller.current?.owner === owner) controller.current.refresh()
-  }, [owner])
+    if (!isActive) return
+    void hub.refresh({ silent: true, force: true })
+  }, [isActive, hub.refresh])
 
   const resolvePendingDecision = useCallback(
     async (
       id: string,
       decision: AssistantPendingDecisionAction,
     ): Promise<ResolveAssistantPendingDecisionResult> => {
-      const request = controller.current
-      if (!owner || !id || request?.owner !== owner || owner.auth.snapshot().epoch !== owner.epoch) {
-        return { ok: false }
-      }
-      const prevItems = latestItemsRef.current.owner === owner ? latestItemsRef.current.items : []
-      const version = request.bumpMutation()
-      const nextItems = prevItems.filter((item) => item.id !== id)
-      latestItemsRef.current = { owner, items: nextItems }
-      setSnapshot({ owner, items: nextItems })
-
-      try {
-        await resolveAssistantPendingDecision(owner.auth, id, decision)
-        if (controller.current !== request || owner.auth.snapshot().epoch !== owner.epoch) {
-          return { ok: false }
-        }
+      if (!isActive || !id) return { ok: false }
+      const outcome = await hub.resolve(id, decision, {
+        idempotencyKey: `web-assistant-${id}-${decision}`,
+        originChannel: 'web',
+        refreshOnError: true,
+      })
+      if (outcome.staleAuth) return { ok: false }
+      if (outcome.ok) {
         onResolvedRef.current?.()
         return { ok: true }
-      } catch (err: unknown) {
-        if (controller.current !== request || owner.auth.snapshot().epoch !== owner.epoch) {
-          return { ok: false }
-        }
-        if (err instanceof ApiError && err.status === 409) {
-          request.refresh(false)
-          onResolvedRef.current?.()
-          return { ok: false, conflict: true }
-        }
-        if (request.getMutationVersion() === version) {
-          latestItemsRef.current = { owner, items: prevItems }
-          setSnapshot({ owner, items: prevItems })
-        }
-        request.refresh(false)
-        return { ok: false }
       }
+      if (outcome.conflict) {
+        onResolvedRef.current?.()
+        return { ok: false, conflict: true }
+      }
+      return { ok: false }
     },
-    [owner],
+    [isActive, hub.resolve],
   )
 
-  const items = owner && snapshot?.owner === owner ? snapshot.items : []
   return {
-    items,
+    items: (isActive ? hub.items : []) as AssistantPendingDecisionItem[],
     resolvePendingDecision,
     refresh,
   }

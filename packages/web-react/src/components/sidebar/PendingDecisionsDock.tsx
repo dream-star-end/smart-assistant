@@ -8,6 +8,15 @@
  *   - `requiresInteractiveAnswer`（ask_user）与 `browser_handoff` 严禁提供误导性二元批准按钮，
  *     改为展示「直达处理」直接跳至目标会话或云浏览器接管视口。
  */
+import {
+  PENDING_DECISION_SOURCE_LABELS,
+  isInteractiveOnlyPendingDecision,
+} from "@openclaude/client-core/pendingDecisions/index";
+import type {
+  PendingDecisionAction,
+  PendingDecisionItem,
+  PendingDecisionSource,
+} from "@openclaude/protocol/browser";
 import { type BrowserHandoffResumeWhen, normalizeBrowserHandoffResumeWhen } from "@openclaude/protocol/liveBrowser";
 import {
   ArrowUpRight,
@@ -18,18 +27,9 @@ import {
   X,
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { usePendingDecisionsHub } from "../../hooks/usePendingDecisionsHub";
 import { useOptionalAuth } from "../../hooks/useProjectScope";
 import { apiErrorMessage } from "../../lib/api";
-import { ApiError } from "../../lib/api/http";
-import {
-  PENDING_DECISION_SOURCE_LABELS,
-  type PendingDecisionAction,
-  type PendingDecisionItem,
-  type PendingDecisionSource,
-  isInteractiveOnlyDecision,
-  listPendingDecisions,
-  resolvePendingDecision,
-} from "../../lib/api/wave4Api";
 import type { AuthSession } from "../../lib/types";
 import { Alert, Badge, Button, IconButton, Spinner, useToast } from "../ui";
 import { AtelierIcon } from "../ui/AtelierIcons";
@@ -135,18 +135,24 @@ export function PendingDecisionsDock({
   const auth = authProp !== undefined ? authProp : ctxAuth;
   const toast = useToast();
 
-  const [items, setItems] = useState<PendingDecisionItem[]>([]);
+  const hub = usePendingDecisionsHub({
+    auth,
+    enabled: Boolean(auth),
+    pollIntervalMs,
+  });
+  const items = hub.items;
+  const refreshing = hub.snapshot.refreshing;
+  const resolving = hub.snapshot.activeResolve;
+
   const [collapsed, setCollapsed] = useState<boolean>(() => {
     const stored = readStoredCollapsed();
     return stored !== null ? stored : defaultCollapsed;
   });
   const [sourceFilter, setSourceFilter] = useState<PendingDecisionSource | "all">("all");
   const [showAll, setShowAll] = useState(false);
-  const [refreshing, setRefreshing] = useState(false);
-  const [resolving, setResolving] = useState<{ id: string; action: PendingDecisionAction } | null>(null);
   const [conflictNotice, setConflictNotice] = useState<string | null>(null);
   const mountedRef = useRef(true);
-  const lastFetchAtRef = useRef(0);
+  const prevSocketVersionRef = useRef(socketVersion);
 
   const handleToggleCollapsed = useCallback(() => {
     setCollapsed((prev) => {
@@ -163,56 +169,17 @@ export function PendingDecisionsDock({
     };
   }, []);
 
-  const fetchItems = useCallback(
-    async (opts?: { silent?: boolean; signal?: AbortSignal }) => {
-      if (!auth) {
-        setItems([]);
-        return;
-      }
-      lastFetchAtRef.current = Date.now();
-      if (!opts?.silent) setRefreshing(true);
-      try {
-        const res = await listPendingDecisions(auth, { limit: 50, signal: opts?.signal });
-        if (!mountedRef.current || opts?.signal?.aborted) return;
-        setItems(res.items ?? []);
-      } catch {
-        // 侧栏静默容错：后端未挂载或瞬时断网时不制造噪音
-      } finally {
-        if (mountedRef.current && !opts?.signal?.aborted && !opts?.silent) {
-          setRefreshing(false);
-        }
-      }
-    },
-    [auth],
-  );
-
-  useEffect(() => {
-    if (!auth) {
-      setItems([]);
-      return;
-    }
-    const controller = new AbortController();
-    void fetchItems({ silent: true, signal: controller.signal });
-    return () => controller.abort();
-  }, [auth, fetchItems]);
-
   // 流式回合里 socketVersion 高频前进，节流避免频繁打接口（至少间隔 3s）。
   useEffect(() => {
-    if (!auth || socketVersion === undefined) return;
-    if (Date.now() - lastFetchAtRef.current < 3_000) return;
-    const controller = new AbortController();
-    void fetchItems({ silent: true, signal: controller.signal });
-    return () => controller.abort();
-  }, [auth, socketVersion, fetchItems]);
-
-  useEffect(() => {
-    if (!auth || pollIntervalMs <= 0) return;
-    const id = window.setInterval(() => {
-      if (typeof document !== "undefined" && document.visibilityState === "hidden") return;
-      void fetchItems({ silent: true });
-    }, pollIntervalMs);
-    return () => window.clearInterval(id);
-  }, [auth, pollIntervalMs, fetchItems]);
+    if (!auth || socketVersion === undefined) {
+      prevSocketVersionRef.current = socketVersion;
+      return;
+    }
+    if (prevSocketVersionRef.current !== socketVersion) {
+      prevSocketVersionRef.current = socketVersion;
+      void hub.refresh({ silent: true, throttle: true, throttleMs: 3_000, trailing: false });
+    }
+  }, [auth, socketVersion, hub.refresh]);
 
   // 合并服务端聚合待拍板与本地实时态待回复/待审批会话（按 sessionId 去重），确保侧栏仅有唯一「待拍板」总入口
   const mergedItems = useMemo(() => {
@@ -281,33 +248,29 @@ export function PendingDecisionsDock({
 
   const handleResolve = async (item: PendingDecisionItem, decision: PendingDecisionAction) => {
     if (!auth || resolving) return;
-    setResolving({ id: item.id, action: decision });
     setConflictNotice(null);
-    try {
-      const res = await resolvePendingDecision(auth, item.id, {
-        decision,
-        idempotencyKey: `web-${item.id}-${decision}`,
-        originChannel: "web",
-      });
-      if (!mountedRef.current) return;
-      setItems((prev) => prev.filter((x) => x.id !== item.id));
+    const outcome = await hub.resolve(item.id, decision, {
+      idempotencyKey: `web-${item.id}-${decision}`,
+      originChannel: "web",
+      refreshOnError: false,
+    });
+    if (!mountedRef.current || outcome.staleAuth) return;
+    if (outcome.ok && outcome.response) {
       const verb = decision === "approve" ? "已批准" : "已拒绝";
       toast(
-        res.idempotentReplay ? `${verb}（此前已同步处理）` : `${verb}：${item.title}`,
+        outcome.response.idempotentReplay ? `${verb}（此前已同步处理）` : `${verb}：${item.title}`,
         "success",
       );
-    } catch (err: unknown) {
-      if (!mountedRef.current) return;
-      if (err instanceof ApiError && err.status === 409) {
-        const msg = "该项决策已被其他终端处理或状态已变化，已自动刷新最新列表。";
-        setConflictNotice(msg);
-        toast(msg, "info");
-        void fetchItems({ silent: false });
-      } else {
-        toast(apiErrorMessage(err, "提交决策失败，请稍后重试"), "error");
-      }
-    } finally {
-      if (mountedRef.current) setResolving(null);
+      return;
+    }
+    if (outcome.conflict) {
+      const msg = "该项决策已被其他终端处理或状态已变化，已自动刷新最新列表。";
+      setConflictNotice(msg);
+      toast(msg, "info");
+      return;
+    }
+    if (!outcome.inFlight) {
+      toast(apiErrorMessage(outcome.error, "提交决策失败，请稍后重试"), "error");
     }
   };
 
@@ -403,7 +366,7 @@ export function PendingDecisionsDock({
             aria-label="刷新待拍板列表"
             title="刷新待拍板"
             disabled={refreshing}
-            onClick={() => void fetchItems()}
+            onClick={() => void hub.refresh({ silent: false, force: true })}
             className="oc-spring-press size-7 shrink-0 [@media(hover:none)]:size-11"
           >
             <RefreshCw size={12} className={refreshing ? "animate-spin" : undefined} />
@@ -448,7 +411,7 @@ export function PendingDecisionsDock({
           <div className="oc-pd-list" data-testid="pending-decisions-list">
             {visibleItems.map((item) => {
               const interactiveOnly =
-                isInteractiveOnlyDecision(item) || !item.allowedActions.includes("approve");
+                isInteractiveOnlyPendingDecision(item) || !item.allowedActions.includes("approve");
               const busy = resolving?.id === item.id;
               const approving = busy && resolving?.action === "approve";
               const denying = busy && resolving?.action === "deny";
