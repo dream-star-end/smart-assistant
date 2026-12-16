@@ -1071,6 +1071,11 @@ export function AuthenticatedWorkspace({
   const { effortSupported, effortActive } = resolveEffortState({
     models, modelId: catalog.modelId, teamLeaderActive, teamLeaderModelId,
     sessionEffort, preferenceEffort: catalog.preferenceEffort,
+    ultra: {
+      enabled: effectivePublicCfg?.featureCodexUltraOnce === true && !demo && !assistantMode &&
+        effectiveExecutionEnv === "cloud",
+      mode: modelCollab.collabMode, serviceTier,
+    },
   });
 
   const gated = !demo && !gate.access;
@@ -1081,7 +1086,7 @@ export function AuthenticatedWorkspace({
     draftSessionId,
     agentId: agent.id,
     modelId: catalog.modelId,
-    effortLevel: effortActive,
+    effortLevel: effortActive === "ultra" ? null : effortActive,
     sending,
     enabled:
       !demo &&
@@ -1396,11 +1401,10 @@ export function AuthenticatedWorkspace({
       canRetryConnect={derivedChat.canRetryConnect} isMdViewport={isMdViewport}
       updateBannerVisible={updateBannerVisible} bannersExpanded={overlays.bannersExpanded}
       setBannersExpanded={overlays.setBannersExpanded}
-      codexUltraOnce={effectivePublicCfg?.featureCodexUltraOnce === true}
-      guardAndSend={(text, media, replyTo, target, roundtableHandoff, once) => {
+      guardAndSend={(text, media, replyTo, target, roundtableHandoff) => {
         siteAuth.flushActiveReferral(authRef);
         return backgroundTurn.guardSend(text, media, () =>
-          composerSend.send(text, media, undefined, undefined, replyTo, target, roundtableHandoff, once));
+          composerSend.send(text, media, undefined, undefined, replyTo, target, roundtableHandoff));
       }}
       retryErrorSend={(t) => {
         if (activeId) void composerSend.send(t, undefined, undefined, undefined, undefined, { sessionId: activeId });

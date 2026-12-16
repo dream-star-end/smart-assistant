@@ -1,4 +1,3 @@
-import { isCodexManagedProbeModel } from "@openclaude/protocol/browser";
 import type {AuthorizeSwitch} from './useModelSwitchCost';
 import { sessionDevice } from "../lib/sessionExecution";
 import { isModelIdRemotePool } from "../lib/modelExecutionEnv";
@@ -44,7 +43,7 @@ function runPersistRecoveredAdvisor(
 ): void {
   void import("../lib/collaborationSend").then((m) => m.persistRecoveredAdvisor(input), () => {});
 }
-import { writeSessionEffort } from "../lib/sessionEffort";
+import { readSessionEffort, writeSessionEffort } from "../lib/sessionEffort";
 import { writeContextTier } from "../lib/sessionContextTier";
 import { writeSessionServiceTier } from "../lib/sessionServiceTier";
 import {
@@ -71,7 +70,7 @@ import type { ImageEditSubmit, ImageCommentSubmit, ImageEditActions } from "../c
 import type { Agent } from "../lib/agents";
 import type { CollabMode, CollabUiState, CollaborationConfigDoc } from "../lib/collaborationConfig";
 import type { AuthSession, PublicConfig, PublicModel, User } from "../lib/types";
-import type { PreferenceEffort } from "../lib/modelPreferences";
+import type { PreferenceEffort, SessionEffort } from "../lib/modelPreferences";
 import type { ProjectRoute } from "./useAppRoute";
 import type { ImplicitTarget } from "../lib/implicitFeedback";
 import type { ImplicitReason } from "./useResponseRatings";
@@ -112,7 +111,7 @@ export type ComposerSendInput = {
   sendImplicitRatingRef: React.RefObject<((target: ImplicitTarget, opts: { reason: ImplicitReason; }) => void) | null>;
   sendScrollRef?: React.RefObject<(() => void) | null>;
   serviceTier: ServiceTier | null;
-  sessionEffort: PreferenceEffort | null | undefined;
+  sessionEffort: SessionEffort | null | undefined;
   sessions: Session[];
   setActiveId: React.Dispatch<React.SetStateAction<string | undefined>>;
   setBoardOpen: (open: boolean) => void;
@@ -216,7 +215,6 @@ export function useComposerSend({
       replyTo?: MessageReplyQuote,
       target?: { sessionId: string; projectId?: string | null },
       roundtableHandoff?: RoundtableHandoffPayload,
-      once?: "ultra",
     ) => {
       if (canSendInMode && !canSendInMode(target?.sessionId ?? activeId ?? draftSessionId)) return false;
       const route = sockRef.current?.execution;
@@ -242,13 +240,7 @@ export function useComposerSend({
         return false;
       }
       setChatError(null);
-      if (once && (assistantMode || demo || route?.executionEnv === "desktop" || !text.trim() ||
-          media?.length || imageEdit || replyTo || target || roundtableHandoff)) return false;
       const collabSlash = !assistantMode && !imageEdit ? parseCollabSlashCommand(text) : null;
-      if (once && collabSlash) {
-        toast("请先切换协作模式，再选择 Ultra。", "info");
-        return false;
-      }
       if (collabSlash && !collabSlash.restText && !media?.length) {
         if (!demo) {
           if (persistCollab) void persistCollab(collabSlash.mode);
@@ -446,11 +438,6 @@ export function useComposerSend({
       const effectiveSwarmMode = effectiveCollabMode === "swarm";
       const promptForTurn = formatMessageReplyPrompt(text,replyTo);
       const normalizedTurnTier = normalizeServiceTierForModel(modelId, serviceTier);
-      if (once && (normalizedTurnTier || !isCodexManagedProbeModel(modelId) ||
-          effectiveCollabMode === "advisor")) {
-        toast("当前模型或协作模式不支持 Ultra，本次未发送。", "info");
-        return false;
-      }
       const effectiveTurnTier =
         normalizedTurnTier &&
         isTopLevelCollabAgent(agent.id) &&
@@ -567,6 +554,8 @@ export function useComposerSend({
       if (!target || target.sessionId === selectedSessionIdRef.current) {
         sendScrollRef?.current?.();
       }
+      const selectedEffort = target && target.sessionId !== (activeId ?? draftSessionId)
+        ? readSessionEffort(target.sessionId) : sessionEffort;
       const sent=await sockRef.current?.send({
         ...(authorization?{switchAuthorization:authorization}:{}),
         sessId: sessionId,
@@ -574,10 +563,15 @@ export function useComposerSend({
         text,
         ...(displayText !== undefined && displayText !== text ? { displayText } : {}),
         model: modelId,
-        effortLevel: once ?? effortForModel(
+        effortLevel: effortForModel(
           models,
           effectiveEffortModelId(modelId, teamLeaderTurn),
-          sessionEffort !== undefined ? sessionEffort : preferenceEffort,
+          selectedEffort !== undefined ? selectedEffort : preferenceEffort,
+          {
+            enabled: publicCfg?.featureCodexUltraOnce === true && !demo && !assistantMode &&
+              !imageEdit && route?.executionEnv !== "desktop",
+            serviceTier: effectiveTurnTier, mode: effectiveCollabMode,
+          },
         ),
         media,
         imageEdit,
@@ -658,7 +652,7 @@ export function useComposerSend({
     [
       assistantMode, canSendInMode, activeExpertTeam, activeId, authorizeSwitch, draftSessionId, stopPreparing, auth, demo,
       agent, modelId, swarmMode, swarmAllowCrossFamily, models, preferenceEffort, persistCollab, sessionEffort,
-      contextTier, serviceTier, collabUi, collabAsDefault, setSessions, setActiveId,
+      contextTier, serviceTier, publicCfg?.featureCodexUltraOnce, collabUi, collabAsDefault, setSessions, setActiveId,
       applyCollabDoc, promoteDraftCollab, queueModelPatch, toast, setDraftProject,
     ],
   );

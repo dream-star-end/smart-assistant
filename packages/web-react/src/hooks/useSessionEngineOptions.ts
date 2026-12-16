@@ -8,11 +8,11 @@ import type { CursorContextTier, ServiceTier } from "@openclaude/protocol/browse
 import { readContextTierForSession, writeContextTier } from "../lib/sessionContextTier";
 import { readSessionEffort, writeSessionEffort } from "../lib/sessionEffort";
 import { readSessionServiceTier, writeSessionServiceTier } from "../lib/sessionServiceTier";
-import type { PreferenceEffort } from "../lib/modelPreferences";
+import type { SessionEffort } from "../lib/modelPreferences";
 
 export function useSessionEngineOptions(activeId: string | undefined): {
-  sessionEffort: PreferenceEffort | null | undefined;
-  setSessionEffort: (value: PreferenceEffort | null) => void;
+  sessionEffort: SessionEffort | null | undefined;
+  setSessionEffort: (value: SessionEffort | null) => void;
   contextTier: CursorContextTier;
   setContextTier: (tier: CursorContextTier) => void;
   serviceTier: ServiceTier | null;
@@ -21,11 +21,11 @@ export function useSessionEngineOptions(activeId: string | undefined): {
   // 思考档位的会话级记忆(语义见 lib/sessionEffort):undefined = 未选择(继承
   // preferences.default_effort);null = 显式跟随模型默认;档位 = 显式选择。
   // 与 teamMode 同款 per-session 键;首条消息创建会话后同样落地当前 intent。
-  const [sessionEffort, setSessionEffortState] = useState<PreferenceEffort | null | undefined>(() =>
+  const [sessionEffort, setSessionEffortState] = useState<SessionEffort | null | undefined>(() =>
     readSessionEffort(activeId),
   );
   const setSessionEffort = useCallback(
-    (value: PreferenceEffort | null) => {
+    (value: SessionEffort | null) => {
       setSessionEffortState(value);
       writeSessionEffort(activeId, value);
     },

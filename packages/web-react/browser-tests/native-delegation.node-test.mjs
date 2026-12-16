@@ -101,7 +101,7 @@ test("native task replay at 390 and 1280: two slots, no duplicate controls or in
           // The desktop dropdown keeps its exiting panel mounted briefly.
           // A trigger click during exit dismisses it instead of opening a new panel.
           await page.getByRole("button", { name: "完成", exact: true }).click();
-          await page.locator('[data-effort="ultra-once"]').waitFor({ state: "detached", timeout: 5000 });
+          await page.locator('[data-effort="ultra"]').waitFor({ state: "detached", timeout: 5000 });
         } else {
           await page.keyboard.press("Escape");
         }
@@ -125,15 +125,28 @@ test("native task replay at 390 and 1280: two slots, no duplicate controls or in
       await page.getByRole("button", { name: "选择对话模型", exact: true }).click();
       await ultra.click();
       await page.keyboard.press("Escape");
-      // Select before composing, then wait longer than a retired 30s worker offer.
+      assert.equal(await page.locator("output").innerText(), "");
+      assert.equal(await page.evaluate(() => localStorage.getItem("oc_v5_effort:chat")), "ultra");
       await page.clock.fastForward(60000);
       const text = await page.evaluate(() => crypto.randomUUID());
       await page.getByLabel("新草稿").fill(text);
       await page.getByText("发送草稿", { exact: true }).click();
-      await page.getByText("ultra:" + text + " · 0", { exact: true }).waitFor({ timeout: 5000 });
+      await page.getByText("ultra:" + text, { exact: true }).waitFor({ timeout: 5000 });
       await page.getByLabel("新草稿").fill("next");
       await page.getByText("发送草稿", { exact: true }).click();
-      await page.getByText("ultra:" + text + "|ordinary:next · 0", { exact: true }).waitFor({ timeout: 5000 });
+      await page.getByText("ultra:" + text + "|ultra:next", { exact: true }).waitFor({ timeout: 5000 });
+      await page.reload();
+      await page.getByRole("button", { name: "选择对话模型", exact: true }).click();
+      const selected = page.locator('[data-effort="ultra"]');
+      await selected.waitFor({ timeout: 5000 });
+      assert.equal(await selected.getAttribute("aria-pressed"), "true");
+      assert.equal(await page.getByText(/仅本次|退出 Ultra/).count(), 0);
+      await page.locator('[data-effort="max"]').click();
+      await page.keyboard.press("Escape");
+      await page.getByLabel("新草稿").fill("manual");
+      await page.getByText("发送草稿", { exact: true }).click();
+      await page.getByText("max:manual", { exact: true }).waitFor({ timeout: 5000 });
+      assert.equal(await page.evaluate(() => localStorage.getItem("oc_v5_effort:chat")), "max");
       assert.equal(checks, 4);
       assert.equal(confirmations, 1);
       await page.close();

@@ -19,7 +19,7 @@ import {
   resolveCursorPickerSelection,
 } from '../lib/cursorModelPicker'
 import { type ExecutionEnv, filterModelsForExecutionEnv } from '../lib/modelExecutionEnv'
-import type { PreferenceEffort } from '../lib/modelPreferences'
+import type { SessionEffort } from '../lib/modelPreferences'
 import { readRecentModels, writeRecentModel } from '../lib/recentModels'
 import type { LockedPublicModel, PublicModel } from '../lib/types'
 import { cn } from '../lib/utils'
@@ -81,8 +81,8 @@ export type ModelSelectorPanelProps = {
   /** @deprecated OCV5-1053: 团队模式不再锁死模型选择器；保留可选类型避免外部调用方破坏。 */
   teamEngineActive?: boolean
   effortSupported?: readonly string[]
-  effortActive?: PreferenceEffort | null
-  onSelectEffort?: (value: PreferenceEffort | null) => void
+  effortActive?: SessionEffort | null
+  onSelectEffort?: (value: SessionEffort | null) => void
   contextTier?: CursorContextTier | null
   onSelectContextTier?: (tier: CursorContextTier) => void
   serviceTier?: ServiceTier | null

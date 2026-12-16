@@ -1,7 +1,20 @@
 import { DEFAULT_CODEX_ENGINE_MODEL } from "@openclaude/protocol/engineModels";
+import { isCodexManagedProbeModel } from "@openclaude/protocol/browser";
 import type { PublicModel } from "./types";
 
 export type PreferenceEffort = "low" | "medium" | "high" | "xhigh" | "max";
+
+// The extra chat effort is not an account preference or a preheat parameter.
+export type SessionEffort = PreferenceEffort | "ultra";
+export type UltraContext = { enabled: boolean; mode: string; serviceTier?: string | null };
+
+export function sessionEffortsFor(model?: PublicModel, ultra?: UltraContext): SessionEffort[] {
+  const supported = model?.supported_efforts ?? [];
+  return ultra?.enabled && !ultra.serviceTier && ultra.mode !== "advisor" &&
+    model?.engine === "codex" && isCodexManagedProbeModel(model.id)
+    ? [...supported, "ultra"]
+    : supported;
+}
 
 /** 思考深度档位（preferences.default_effort 枚举；具体模型支持集由 API 决定）。 */
 export const EFFORT_OPTIONS: {
@@ -187,13 +200,14 @@ export function effortForModel(
   modelId: string | undefined,
   // null(会话显式「跟随模型默认」)与 undefined(未设置)在函数内同路径:都落到
   // 返回 null = 发送显式清除,让 runner 回模型自身默认。
-  preferred: PreferenceEffort | null | undefined,
-): PreferenceEffort | null | undefined {
+  preferred: SessionEffort | null | undefined,
+  ultra?: UltraContext,
+): SessionEffort | null | undefined {
   if (!modelId) return undefined;
   const model = models.find((m) => m.id === modelId);
   if (!model) return undefined;
   if (!preferred) return null;
-  return model.supported_efforts?.includes(preferred) ? preferred : null;
+  return sessionEffortsFor(model, ultra).includes(preferred) ? preferred : null;
 }
 
 /** Team mode keeps the user's selected model as leader; only falls back when no model is chosen. */

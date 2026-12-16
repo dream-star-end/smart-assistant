@@ -6,7 +6,7 @@ import type {
   ServiceTier,
 } from '@openclaude/protocol/browser'
 import { MessageSquareMore, UserRound, Zap } from 'lucide-react'
-import { useContext, useState } from 'react'
+import { useState } from 'react'
 import {
   ADVISOR_ENABLED_HINT,
   ADVISOR_PARENT_BLOCK_REASON,
@@ -30,15 +30,13 @@ import {
   grokBuildFastSelected,
   modelCostLabel,
 } from '../lib/cursorModelPicker'
-import { EFFORT_OPTIONS } from '../lib/effortOptions'
-import { UltraAvailabilityContext } from '../lib/useUltraConsent'
-import { UltraPickerContext } from '../lib/codexUltraTurn'
+import { EFFORT_OPTIONS, SESSION_EFFORT_OPTIONS } from '../lib/effortOptions'
 import {
   parseModelDisplayMeta,
   type ModelDisplayTag,
   type ParsedModelDisplay,
 } from '../lib/modelDisplayMeta'
-import type { PreferenceEffort } from '../lib/modelPreferences'
+import type { SessionEffort } from '../lib/modelPreferences'
 import { PRODUCT_CAPABILITIES } from '../lib/productCapabilities'
 import type { PublicModel } from '../lib/types'
 import { cn } from '../lib/utils'
@@ -154,7 +152,7 @@ export type ModelSelectorExtrasProps = {
   contextMembers: PublicModel[]
   showPlatformEffort: boolean
   effortSupported?: readonly string[]
-  effortActive?: PreferenceEffort | null
+  effortActive?: SessionEffort | null
   showCollabMode?: boolean
   collabMode?: CollabMode
   advisorModels?: readonly AdvisorModelOption[]
@@ -182,7 +180,7 @@ export type ModelSelectorExtrasProps = {
     members: PublicModel[],
     next?: ContextPickerTier,
   ) => Promise<void>
-  onSelectEffort?: (value: PreferenceEffort | null) => void
+  onSelectEffort?: (value: SessionEffort | null) => void
   onSelectContextTier?: (tier: CursorContextTier) => void
   onSelectServiceTier?: (tier: ServiceTier | null) => void
   onSelectCollabMode?: (mode: CollabMode) => void
@@ -273,10 +271,6 @@ export function ModelSelectorExtras({
   const [effortPreview, setEffortPreview] = useState<string | null>(null)
 
   const compact = layout === 'dock'
-  const ultraPicker = useContext(UltraPickerContext)
-  const availability = useContext(UltraAvailabilityContext)
-  const localUltra = parentEngine === 'codex' && collabMode !== 'advisor' && !effectiveServiceTier
-  const once = localUltra && ultraPicker?.model === selectedId ? ultraPicker : undefined
   const cursorStdMember = selectedCursor
     ? cursorMembers.find((m) => {
         const def = cursorPickerDef(m)
@@ -481,7 +475,7 @@ export function ModelSelectorExtras({
         }))
       : []
 
-  const platformEffortOptions: SteppedLevelOption<'follow' | PreferenceEffort | 'ultra-once'>[] =
+  const platformEffortOptions: SteppedLevelOption<'follow' | SessionEffort>[] =
     showPlatformEffort && effortSupported && onSelectEffort
       ? [
           {
@@ -490,7 +484,7 @@ export function ModelSelectorExtras({
             summaryLabel: '跟随模型默认',
             dataAttrs: { 'data-effort': 'follow' },
           },
-          ...EFFORT_OPTIONS.filter((o) => effortSupported.includes(o.value)).map((o) => ({
+          ...SESSION_EFFORT_OPTIONS.filter((o) => effortSupported.includes(o.value)).map((o) => ({
             value: o.value,
             label: o.label,
             summaryLabel: o.label,
@@ -498,12 +492,6 @@ export function ModelSelectorExtras({
           })),
         ]
       : []
-  // The extra step is deliberately not a PreferenceEffort or a speed tier.
-  if (once) platformEffortOptions.push({
-    value: 'ultra-once', label: 'Ultra', summaryLabel: 'Ultra · 仅本次',
-    title: '本次使用 Codex 原生 Ultra，不改变默认档位。',
-    dataAttrs: { 'data-effort': 'ultra-once' },
-  })
 
   return (
     <div className="flex min-h-0 flex-1 flex-col">
@@ -627,12 +615,12 @@ export function ModelSelectorExtras({
               title="思考档位"
               summary={
                 effortPreview ??
-                (once?.active ? 'Ultra · 仅本次' : effortActive == null
+                (effortActive == null
                   ? '跟随模型默认'
-                  : (EFFORT_OPTIONS.find((o) => o.value === effortActive)?.label ?? effortActive))
+                  : (SESSION_EFFORT_OPTIONS.find((o) => o.value === effortActive)?.label ?? effortActive))
               }
               summaryAccent={
-                effortPreview ? effortPreview !== '跟随模型默认' : !!once?.active || effortActive != null
+                effortPreview ? effortPreview !== '跟随模型默认' : effortActive != null
               }
               compact={compact}
             />
@@ -645,27 +633,11 @@ export function ModelSelectorExtras({
               ariaLabel="思考档位"
               compact={compact}
               options={platformEffortOptions}
-              value={once?.active ? 'ultra-once' : (effortActive ?? 'follow')}
+              value={effortActive ?? 'follow'}
               onPreviewChange={(opt) => setEffortPreview(opt?.summaryLabel ?? null)}
-              onChange={(next) => {
-                if (next === 'ultra-once') {
-                  once?.select(true)
-                  return
-                }
-                if (once?.active) once.select(false)
-                onSelectEffort(next === 'follow' ? null : next)
-              }}
+              onChange={(next) => onSelectEffort(next === 'follow' ? null : next)}
               testId="model-picker-effort-slider"
             />
-            {once ? (
-              <p className="mt-2 px-1 text-caption leading-relaxed text-muted">
-                Ultra 仅本次生效，不改变协作模式，可能使用更多额度。
-              </p>
-            ) : localUltra && availability?.model === selectedId && availability?.detail ? (
-              <p role="status" className="mt-2 px-1 text-caption leading-relaxed text-muted">
-                {availability.detail}
-              </p>
-            ) : null}
           </div>
         )}
 

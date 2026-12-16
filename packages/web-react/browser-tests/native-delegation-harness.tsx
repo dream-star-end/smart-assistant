@@ -1,10 +1,12 @@
 import { createRoot } from "react-dom/client";
 import { useState } from "react";
-import { UltraAvailabilityContext, useUltraConsent } from "../src/lib/useUltraConsent";
+import { useUltraConsent } from "../src/lib/useUltraConsent";
 import type { AuthSession } from "../src/lib/types";
 import { ModelSelectorExtras } from "../src/components/ModelSelectorExtras";
 import { ModelSelector } from "../src/components/ModelSelector";
-import { UltraPickerContext, useUltraOnce, useCodexUltraTurn, type UltraOffer } from "../src/lib/codexUltraTurn";
+import { type UltraPicker, useCodexUltraTurn, type UltraOffer } from "../src/lib/codexUltraTurn";
+import { useSessionEngineOptions } from "../src/hooks/useSessionEngineOptions";
+import { effortForModel, sessionEffortsFor } from "../src/lib/modelPreferences";
 import { AgentGroupCard } from "../src/components/chat/AgentGroupCard";
 import { createSession, type ChatMessage } from "../src/lib/chat/model";
 import { coalesceProcessIdentities } from "@openclaude/client-core/persist";
@@ -12,6 +14,19 @@ import { applyOutboundContentBlocks, type OutboundBlockContext } from "@openclau
 
 const root = createRoot(document.getElementById("root")!);
 const auth = { snapshot: () => ({ epoch: 1, token: "offline" }) } as unknown as AuthSession;
+// Only the isolated worker tests consume an expiring offer. Regular chat
+// exercises the standard session selector below, without this adapter.
+function isolatedOptions(picker: UltraPicker | undefined, write: () => void) {
+  return {
+    effortSupported: picker ? ["high", "max", "ultra"] : ["high", "max"],
+    effortActive: picker?.active ? "ultra" as const : "max" as const,
+    onSelectEffort(value: string | null) {
+      if (value === "ultra" && picker) return picker.select(true);
+      picker?.select(false);
+      write();
+    },
+  };
+}
 function Consent() {
   const seed = (window as Window & { isolatedOffer: UltraOffer }).isolatedOffer;
   const [model, setModel] = useState(seed.model);
@@ -21,13 +36,10 @@ function Consent() {
   const turn = useUltraConsent({ pickerOpen: open, auth, model, engine: "codex", mode: "team", effort: "max",
     agentId: "main", session: seed.session.split(":").at(-1)!, standardSpeed: true, enabled: true });
   return <main>
-    <UltraAvailabilityContext.Provider value={turn.availability}>
-      <UltraPickerContext.Provider value={turn.picker}>
-        <ModelSelector open={open} onOpenChange={setOpen} placement="composer" models={[{ id: model, display_name: model }]} selectedId={model}
-          onSelect={setModel} parentEngine="codex" collabMode="team"
-          effortSupported={["high", "max"]} effortActive="max" onSelectEffort={() => setWrites(n => n + 1)} />
-      </UltraPickerContext.Provider>
-    </UltraAvailabilityContext.Provider>
+    <ModelSelector open={open} onOpenChange={setOpen} placement="composer" models={[{ id: model, display_name: model }]} selectedId={model}
+      onSelect={setModel} parentEngine="codex" collabMode="team"
+      {...isolatedOptions(turn.picker, () => setWrites(n => n + 1))} />
+    {turn.availability?.detail && <p role="status">{turn.availability.detail}</p>}
     {turn.picker?.active && <strong>Ultra 仅本次</strong>}
     {turn.notice && <p role="alert">{turn.notice}</p>}
     <button onClick={() => setModel(model + "-400k")}>换模型</button>
@@ -44,25 +56,18 @@ function Direct() {
   const [open, setOpen] = useState(false);
   const [text, setText] = useState("");
   const [sent, setSent] = useState<string[]>([]);
-  const [writes, setWrites] = useState(0);
   const mode = innerWidth < 640 ? "team" : "solo";
-  const turn = useUltraOnce({ model, mode, session: "draft", engine: "codex", standardSpeed: true }, true);
+  const { sessionEffort, setSessionEffort } = useSessionEngineOptions("chat");
+  const models = [{ id: model, display_name: model, engine: "codex" as const, supported_efforts: ["high" as const, "max" as const] }];
+  const ctx = { enabled: true, mode };
+  const effort = effortForModel(models, model, sessionEffort, ctx);
   return <main>
-    <UltraPickerContext.Provider value={turn.picker}>
-      <ModelSelector open={open} onOpenChange={setOpen} placement="composer" models={[{ id: model, display_name: model }]}
-        selectedId={model} onSelect={() => {}} parentEngine="codex" collabMode={mode}
-        effortSupported={["high", "max"]} effortActive="max" onSelectEffort={() => setWrites(n => n + 1)} />
-    </UltraPickerContext.Provider>
+    <ModelSelector open={open} onOpenChange={setOpen} placement="composer" models={models}
+      selectedId={model} onSelect={() => {}} parentEngine="codex" collabMode={mode}
+      effortSupported={sessionEffortsFor(models[0], ctx)} effortActive={effort} onSelectEffort={setSessionEffort} />
     <textarea aria-label="新草稿" value={text} onChange={e => setText(e.target.value)} />
-    <button onClick={() => {
-      const send = () => turn.send(true, async once => {
-        setSent(rows => [...rows, (once ?? "ordinary") + ":" + text]);
-        return true;
-      });
-      void send();
-      if (turn.picker?.active) void send();
-    }}>发送草稿</button>
-    <output>{sent.join("|")} · {writes}</output>
+    <button onClick={() => setSent(rows => [...rows, effort + ":" + text])}>发送草稿</button>
+    <output>{sent.join("|")}</output>
   </main>;
 }
 function Pilot() {
@@ -78,11 +83,12 @@ function Pilot() {
   const mode = hash === "#advisor" ? "advisor" : "team";
   const controller = useCodexUltraTurn({ model, session: offer.session, mode, engine: "codex",
     standardSpeed: hash !== "#fast" }, hash === "#absent" ? undefined : offer);
-  return <main><UltraPickerContext.Provider value={controller.picker}>
+  const options = isolatedOptions(controller.picker, () => setWrites(n => n + 1));
+  return <main>
     {bridge ? <ModelSelector
       placement="composer" models={[{ id: model, display_name: model }]} selectedId={model}
       onSelect={setModel} parentEngine="codex" collabMode={mode}
-      effortSupported={["high", "max"]} effortActive="max" onSelectEffort={() => setWrites(n => n + 1)}
+      {...options}
     /> : <ModelSelectorExtras
       layout={innerWidth < 640 ? "dock" : "column"} label={model}
       models={[]} selectedId={model} tierLabel={null} effectiveMultiplier={1}
@@ -91,13 +97,11 @@ function Pilot() {
       showServiceTiers={false} availableServiceTiers={[]} effectiveServiceTier={null}
       fastTierMult={2} ultraTierMult={6} showCursorContextTier={false} activeCursorContextTier="standard"
       showContextTier={false} selectedContext={null} contextMembers={[]}
-      showPlatformEffort effortSupported={["high","max"]} effortActive="max"
+      showPlatformEffort {...options}
       parentEngine="codex" collabMode={mode}
-      onSelectEffort={() => setWrites(n => n + 1)}
       onOpenChange={() => {}} onRememberAndSelect={() => {}} onSelectCursor={() => {}} onSelectContext={async () => {}}
     />}
-    </UltraPickerContext.Provider>
-    {controller.picker?.active && <strong>Ultra 仅本次</strong>}
+    {controller.picker?.active && <strong>Ultra · 仅本次</strong>}
     {controller.stale && <p role="alert">Ultra 已失效，请重新选择</p>}
     <button onClick={() => setModel(v => v === offer.model ? v + "-400k" : offer.model)}>换模型</button>
     <button onClick={() => {

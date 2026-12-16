@@ -19,7 +19,10 @@ import { createGoalStarter } from "../lib/goalStart";
 import { isDialogLayerOpen, resolveGlobalHotkey } from "../lib/hotkeys";
 import {
   effectiveEffortModelId,
+  sessionEffortsFor,
   type PreferenceEffort,
+  type SessionEffort,
+  type UltraContext,
   type PrefsView,
 } from "../lib/modelPreferences";
 import { pushPaletteRecent } from "../lib/paletteRecents";
@@ -691,13 +694,14 @@ export function resolveEffortState(input: {
   modelId: string | undefined;
   teamLeaderActive: boolean;
   teamLeaderModelId: string | undefined;
-  sessionEffort: PreferenceEffort | null | undefined;
+  sessionEffort: SessionEffort | null | undefined;
+  ultra?: UltraContext;
   preferenceEffort: PreferenceEffort | undefined;
 }) {
   const effortModel = input.models.find(
     (m) => m.id === effectiveEffortModelId(input.modelId, input.teamLeaderActive, input.teamLeaderModelId),
   );
-  const effortSupported = effortModel?.supported_efforts ?? [];
+  const effortSupported = sessionEffortsFor(effortModel, input.ultra);
   const candidate = input.sessionEffort !== undefined ? input.sessionEffort : input.preferenceEffort;
   const effortActive = candidate != null && effortSupported.includes(candidate) ? candidate : null;
   return { effortSupported, effortActive };

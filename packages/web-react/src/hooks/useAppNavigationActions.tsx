@@ -23,7 +23,7 @@ import type { TutorialCase } from "../lib/tutorialCaseCatalog";
 import type { Agent } from "../lib/agents";
 import type { AuthSession, Message, Session, User } from "../lib/types";
 import type { ConfirmChoice, ConfirmOpts } from "../components/ui/ConfirmDialog";
-import type { PreferenceEffort } from "../lib/modelPreferences";
+import type { PreferenceEffort, SessionEffort } from "../lib/modelPreferences";
 import type { AuthMode } from "../components/AuthGate";
 import type { SettingsDestinationSection } from "../lib/productCapabilities";
 import type { PluginsSkillsRouteTab, TutorialTab } from "./useAppRoute";
@@ -71,7 +71,7 @@ export type AppNavigationActionsInput = {
   refreshMe: () => Promise<void>;
   send: (text: string, media?: { url?: string | undefined; base64?: string | undefined; mimeType?: string | undefined; filename?: string | undefined; hidden?: boolean | undefined; localSrc?: string | undefined; kind: "image" | "audio" | "video" | "file"; }[] | undefined, imageEdit?: { mode?: "annotated" | "outpaint" | undefined; maskIndex?: number | undefined; targetAspect?: "16:9" | "4:3" | "9:16" | "3:4" | "1:1" | undefined; clientJobId: string; sourceIndex: number; guideIndex: number; width: number; height: number; } | undefined, displayText?: string | undefined, replyTo?: { text: string; messageId: string; role: "user" | "assistant"; } | undefined, target?: { sessionId: string; projectId?: string | null | undefined; } | undefined) => Promise<unknown>;
   serviceTier: ServiceTier | null;
-  sessionEffort: PreferenceEffort | null | undefined;
+  sessionEffort: SessionEffort | null | undefined;
   setActiveId: React.Dispatch<React.SetStateAction<string | undefined>>;
   setAuthMode: React.Dispatch<React.SetStateAction<AuthMode>>;
   setBoardOpen: (open: boolean) => void;

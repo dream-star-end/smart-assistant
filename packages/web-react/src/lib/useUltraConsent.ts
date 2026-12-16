@@ -1,5 +1,5 @@
 import { parseUltraConsentResult, type UltraConsentRequest } from '@openclaude/protocol/browser'
-import { createContext, useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { bearerHeaders, callWithRefresh, fetchWithExecutionGuard } from './api/http'
 import type { AuthSession } from './types'
 import { supportsUltraContext, useCodexUltraTurn, type UltraOffer } from './codexUltraTurn'
@@ -9,7 +9,6 @@ type Input = {
   pickerOpen: boolean; standardSpeed: boolean; enabled: boolean; auth: AuthSession | null; effort: string | null
 }
 type Availability = { model: string; detail: string }
-export const UltraAvailabilityContext = createContext<Availability | undefined>(undefined)
 const reasons = {
   container: '当前容器暂不支持 Ultra。',
   session: '当前会话、模型或协作模式不支持 Ultra。',

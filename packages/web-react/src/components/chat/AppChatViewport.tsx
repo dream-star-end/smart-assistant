@@ -50,7 +50,7 @@ import type { ChatMessage, ChatSession } from "../../lib/chat/model";
 import type { ConnBanner } from "../../lib/chat/pure";
 import type { CollabMode, CollabUiState } from "../../lib/collaborationConfig";
 import type { GoalSaveResult, GoalSetInput } from "../../lib/goalPresentation";
-import type { PreferenceEffort } from "../../lib/modelPreferences";
+import type { SessionEffort } from "../../lib/modelPreferences";
 import type { SettingsDestinationSection } from "../../lib/productCapabilities";
 import type {
   AuthSession,
@@ -152,9 +152,9 @@ export type AppChatViewportProps = {
     mode: CollabMode,
     opts?: { advisorModel?: string | null; asDefault?: boolean },
   ) => Promise<void>;
-  effortSupported: PreferenceEffort[];
-  effortActive: PreferenceEffort | null;
-  setSessionEffort: (e: PreferenceEffort | null) => void;
+  effortSupported: SessionEffort[];
+  effortActive: SessionEffort | null;
+  setSessionEffort: (e: SessionEffort | null) => void;
   contextTier: CursorContextTier;
   setContextTier: (t: CursorContextTier) => void;
   serviceTier: ServiceTier | null;
@@ -232,14 +232,12 @@ export type AppChatViewportProps = {
   updateBannerVisible: boolean;
   bannersExpanded: boolean;
   setBannersExpanded: React.Dispatch<React.SetStateAction<boolean>>;
-  codexUltraOnce?: boolean;
   guardAndSend: (
     text: string,
     media?: MediaRef[],
     replyTo?: MessageReplyQuote,
     target?: { sessionId: string; projectId?: string | null },
     roundtableHandoff?: RoundtableHandoffPayload,
-    once?: "ultra",
   ) => unknown;
   retryErrorSend: (retryText: string) => void;
   uploadMedia: (file: File) => Promise<MediaRef>;
