@@ -69,6 +69,15 @@ describe('Mobile PendingDecisionsRuntime (@openclaude/client-core)', () => {
     const runtimeEnv = createMobileRuntimeEnvAdapter({
       clientVersion: '0.2.0',
       fetchImpl: async (url, init) => {
+        if (url.endsWith('/api/auth/refresh')) {
+          assert.equal(init.headers.get('x-openclaude-client-mode'), 'native')
+          assert.equal(init.headers.get('x-openclaude-refresh-token'), 'rt-mob-u1')
+          return {
+            ok: true,
+            status: 200,
+            json: async () => ({ access_token: 'jwt-mob-u1', refresh_token: 'rt-mob-u1-rotated' }),
+          }
+        }
         requests.push({ url, method: init.method, headers: init.headers, body: init.body })
         if (init.method === 'GET') return gate.promise
         return {
@@ -96,12 +105,14 @@ describe('Mobile PendingDecisionsRuntime (@openclaude/client-core)', () => {
 
     const p1 = rt.refresh()
     const p2 = rt.refresh()
-    // Single-flight: only 1 GET issued for 2 concurrent refresh calls
+    // Single-flight: only 1 GET issued for 2 concurrent refresh calls, carrying exchanged access JWT (never refresh token)
+    await new Promise((r) => setImmediate(r))
     await new Promise((r) => setImmediate(r))
     assert.equal(requests.length, 1)
     assert.equal(requests[0].url, 'https://claudeai.chat/api/me/pending-decisions?status=pending')
-    assert.equal(requests[0].headers.get('authorization'), 'Bearer rt-mob-u1')
+    assert.equal(requests[0].headers.get('authorization'), 'Bearer jwt-mob-u1')
     assert.equal(requests[0].headers.get('x-openclaude-client-kind'), 'mobile')
+    assert.equal(await authCredential.getRefreshToken(scope), 'rt-mob-u1-rotated')
 
     gate.resolve({
       ok: true,
@@ -165,6 +176,11 @@ describe('Mobile PendingDecisionsRuntime (@openclaude/client-core)', () => {
     const seenAuth = []
     const runtimeEnv = createMobileRuntimeEnvAdapter({
       fetchImpl: async (url, init) => {
+        if (url.endsWith('/api/auth/refresh')) {
+          const rtTok = init.headers.get('x-openclaude-refresh-token')
+          const jwt = rtTok === 'rt-a' ? 'jwt-a' : 'jwt-b'
+          return { ok: true, status: 200, json: async () => ({ access_token: jwt, refresh_token: `${rtTok}-2` }) }
+        }
         seenAuth.push({ url, auth: init.headers.get('authorization') })
         if (url.startsWith('https://claudeai.chat')) return slowA.promise
         return {
@@ -179,7 +195,9 @@ describe('Mobile PendingDecisionsRuntime (@openclaude/client-core)', () => {
     const epochA = rt.getAuthEpoch()
     const refreshA = rt.refresh()
     await new Promise((r) => setImmediate(r))
+    await new Promise((r) => setImmediate(r))
     assert.equal(seenAuth.length, 1)
+    assert.equal(seenAuth[0].auth, 'Bearer jwt-a')
 
     // Switch account while A's GET is still in flight
     const epochB = rt.switchScope(scopeB)
@@ -196,10 +214,10 @@ describe('Mobile PendingDecisionsRuntime (@openclaude/client-core)', () => {
     assert.equal(resA.staleAuth, true)
     assert.equal(rt.getSnapshot().items.length, 0)
 
-    // Refresh under B loads only B's items with B's token
+    // Refresh under B loads only B's items with B's exchanged JWT (never raw refresh token)
     const resB = await rt.refresh()
     assert.equal(resB.status, 'ok')
-    assert.equal(seenAuth[1].auth, 'Bearer rt-b')
+    assert.equal(seenAuth[1].auth, 'Bearer jwt-b')
     assert.deepEqual(rt.getSnapshot().items.map((i) => i.id), ['taskboard:b-1'])
 
     // Signing out (null scope) clears immediately
@@ -249,16 +267,21 @@ describe('Mobile PendingDecisionsRuntime (@openclaude/client-core)', () => {
     await authCredential.setRefreshToken(scope, 'rt-1', Date.now() + 60_000)
     const runtimeEnv = createMobileRuntimeEnvAdapter({
       appPlugin,
-      fetchImpl: async () => ({
-        ok: true,
-        status: 200,
-        json: async () => ({
-          items: [
-            makeDecision({ id, source: 'connector_write', sourceId: 'cw-9' }),
-            makeDecision({ id: 'browser_handoff:bh-2', source: 'browser_handoff', sourceId: 'bh-2', allowedActions: ['open_browser'] }),
-          ],
-        }),
-      }),
+      fetchImpl: async (url) => {
+        if (url.endsWith('/api/auth/refresh')) {
+          return { ok: true, status: 200, json: async () => ({ access_token: 'jwt-1', refresh_token: 'rt-2' }) }
+        }
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            items: [
+              makeDecision({ id, source: 'connector_write', sourceId: 'cw-9' }),
+              makeDecision({ id: 'browser_handoff:bh-2', source: 'browser_handoff', sourceId: 'bh-2', allowedActions: ['open_browser'] }),
+            ],
+          }),
+        }
+      },
     })
 
     const rt = createMobilePendingDecisionsRuntime({ authCredential, runtimeEnv, scope, fallbackPollMs: 0 })

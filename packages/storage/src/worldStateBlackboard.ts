@@ -76,44 +76,58 @@ export function createWorldStateBlackboard(
       key TEXT NOT NULL,
       valueJson TEXT NOT NULL,
       version INTEGER NOT NULL CHECK (version > 0),
+      deleted INTEGER NOT NULL DEFAULT 0 CHECK (deleted IN (0, 1)),
       updatedAt INTEGER NOT NULL,
       updatedBy TEXT NOT NULL,
       leaseEpoch TEXT,
       PRIMARY KEY (namespace, projectId, key)
     ) STRICT
   `)
+  const cols = db.prepare(`PRAGMA table_info(ocp_world_state_entries)`).all() as Array<{ name: string }>
+  if (!cols.some((c) => c.name === 'deleted')) {
+    db.exec(`ALTER TABLE ocp_world_state_entries ADD COLUMN deleted INTEGER NOT NULL DEFAULT 0 CHECK (deleted IN (0, 1))`)
+  }
 
   const read = db.prepare<unknown[], StoredEntry>(`
     SELECT key, valueJson, version, updatedAt, updatedBy, leaseEpoch
     FROM ocp_world_state_entries
-    WHERE namespace = ? AND projectId = ? AND key = ?
+    WHERE namespace = ? AND projectId = ? AND key = ? AND deleted = 0
   `)
   // Seek into the primary key, then match literal, case-sensitive prefixes (including % and _).
   const scan = db.prepare<unknown[], StoredEntry>(`
     SELECT key, valueJson, version, updatedAt, updatedBy, leaseEpoch
     FROM ocp_world_state_entries
-    WHERE namespace = @namespace AND projectId = @projectId
+    WHERE namespace = @namespace AND projectId = @projectId AND deleted = 0
       AND key >= @prefix AND instr(key, @prefix) = 1
     ORDER BY key LIMIT @limit
   `)
   const create = db.prepare(`
     INSERT INTO ocp_world_state_entries (
-      namespace, projectId, key, valueJson, version, updatedAt, updatedBy, leaseEpoch
+      namespace, projectId, key, valueJson, version, deleted, updatedAt, updatedBy, leaseEpoch
     ) VALUES (
-      @namespace, @projectId, @key, @valueJson, 1, @updatedAt, @updatedBy, @leaseEpoch
+      @namespace, @projectId, @key, @valueJson, 1, 0, @updatedAt, @updatedBy, @leaseEpoch
     ) ON CONFLICT (namespace, projectId, key) DO NOTHING
+  `)
+  // Reviving a deleted tombstone bumps version monotonically so stale pre-delete writers cannot ABA-overwrite.
+  const revive = db.prepare(`
+    UPDATE ocp_world_state_entries
+    SET valueJson = @valueJson, version = version + 1, deleted = 0,
+        updatedAt = @updatedAt, updatedBy = @updatedBy, leaseEpoch = @leaseEpoch
+    WHERE namespace = @namespace AND projectId = @projectId AND key = @key
+      AND deleted = 1
   `)
   const update = db.prepare(`
     UPDATE ocp_world_state_entries
     SET valueJson = @valueJson, version = version + 1,
         updatedAt = @updatedAt, updatedBy = @updatedBy, leaseEpoch = @leaseEpoch
     WHERE namespace = @namespace AND projectId = @projectId AND key = @key
-      AND version = @expectedVersion
+      AND version = @expectedVersion AND deleted = 0
   `)
   const remove = db.prepare(`
-    DELETE FROM ocp_world_state_entries
+    UPDATE ocp_world_state_entries
+    SET deleted = 1, valueJson = 'null', version = version + 1, updatedAt = @updatedAt
     WHERE namespace = @namespace AND projectId = @projectId AND key = @key
-      AND version = @expectedVersion
+      AND version = @expectedVersion AND deleted = 0
   `)
 
   function conflict(row: StoredEntry | undefined): VersionConflict {
@@ -123,8 +137,7 @@ export function createWorldStateBlackboard(
   // Keep the winning row (or the conflicting version) in the same transaction as the CAS.
   const write = db.transaction((input: WorldStateCasInput, valueJson: string): WorldStateCasResult => {
     const { namespace, projectId, key, expectedVersion, updatedBy, leaseEpoch } = input
-    const statement = expectedVersion === 0 ? create : update
-    const { changes } = statement.run({
+    const params = {
       namespace,
       projectId,
       key,
@@ -133,14 +146,17 @@ export function createWorldStateBlackboard(
       updatedAt: Date.now(),
       updatedBy,
       leaseEpoch: leaseEpoch == null ? null : LeaseEpoch(leaseEpoch),
-    })
+    }
+    const changes = expectedVersion === 0
+      ? (create.run(params).changes || revive.run(params).changes)
+      : update.run(params).changes
     const row = read.get(namespace, projectId, key)
     if (!changes || !row) return conflict(row)
     return { ok: true, entry: decode(row) }
   })
 
   const deleteIfVersion = db.transaction((input: WorldStateDeleteInput): WorldStateDeleteResult => {
-    if (remove.run(input).changes) return { ok: true }
+    if (remove.run({ ...input, updatedAt: Date.now() }).changes) return { ok: true }
     return conflict(read.get(input.namespace, input.projectId, input.key))
   })
 

@@ -11,6 +11,7 @@ import { MOBILE_DEEP_LINK_SCHEME } from './adapters/mobileRuntimeEnv.mjs'
 
 export const MOBILE_DECISION_ROUTE_PREFIX = '/m/decision/'
 const API_PATH = '/api/me/pending-decisions'
+const REFRESH_PATH = '/api/auth/refresh'
 const ALLOWED_SOURCES = new Set(PENDING_DECISION_SOURCES)
 // biome-ignore lint/suspicious/noControlCharactersInRegex: reject ASCII control chars in deep links.
 const CONTROL_CHARS = /[\u0000-\u001f\u007f]/
@@ -88,7 +89,7 @@ const makeHttpError = (status, message, staleAuth = false) =>
   Object.assign(new Error(message), { status, ...(staleAuth ? { staleAuth: true } : {}) })
 
 export function createMobilePendingDecisionsRuntime({
-  authCredential, runtimeEnv, scope = null, getAccessToken,
+  authCredential, runtimeEnv, scope = null, getAccessToken, authSession,
   fallbackPollMs = DEFAULT_PENDING_DECISIONS_POLL_MS,
   wsFallbackPollMs = DEFAULT_PENDING_DECISIONS_WS_POLL_MS,
   throttleMs = DEFAULT_PENDING_DECISIONS_THROTTLE_MS,
@@ -103,18 +104,60 @@ export function createMobilePendingDecisionsRuntime({
 
   let activeScope = normalizeScope(scope)
   let authEpoch = activeScope ? 1 : 0
+  let cachedAccess = null // { epoch, token }
+  let inFlightRefresh = null // { epoch, promise }
   const scopeKey = (s) => (s ? `${s.profileId}|${s.origin}|${s.userId}` : '')
+  const invalidateAccessCache = () => {
+    cachedAccess = null
+    inFlightRefresh = null
+  }
+
+  async function exchangeRefreshForAccessToken(reqScope, reqEpoch) {
+    if (cachedAccess && cachedAccess.epoch === reqEpoch) return cachedAccess.token
+    if (inFlightRefresh && inFlightRefresh.epoch === reqEpoch) return inFlightRefresh.promise
+    const promise = (async () => {
+      const refreshToken = await authCredential.getRefreshToken(reqScope)
+      if (typeof refreshToken !== 'string' || !refreshToken || authEpoch !== reqEpoch) return null
+      const res = await runtimeEnv.fetch(`${reqScope.origin}${REFRESH_PATH}`, {
+        method: 'POST',
+        redirect: 'error',
+        headers: {
+          accept: 'application/json',
+          'x-openclaude-client-mode': 'native',
+          'x-openclaude-refresh-token': refreshToken,
+        },
+      })
+      if (!res.ok) return null
+      let body
+      try { body = await res.json() } catch { return null }
+      if (typeof body?.access_token !== 'string' || !body.access_token || authEpoch !== reqEpoch) return null
+      if (typeof body.refresh_token === 'string' && body.refresh_token && typeof authCredential.setRefreshToken === 'function') {
+        await authCredential.setRefreshToken(reqScope, body.refresh_token, typeof body.refresh_exp === 'number' ? body.refresh_exp : undefined)
+      }
+      cachedAccess = { epoch: reqEpoch, token: body.access_token }
+      return body.access_token
+    })().finally(() => {
+      if (inFlightRefresh?.epoch === reqEpoch) inFlightRefresh = null
+    })
+    inFlightRefresh = { epoch: reqEpoch, promise }
+    return promise
+  }
+
+  async function resolveAccessJwt(reqScope, reqEpoch) {
+    if (typeof getAccessToken === 'function') return getAccessToken(reqScope)
+    if (authSession && typeof authSession.getAccessToken === 'function') return authSession.getAccessToken()
+    return exchangeRefreshForAccessToken(reqScope, reqEpoch)
+  }
 
   async function requestJson(reqScope, reqEpoch, path, init) {
     if (!reqScope || authEpoch !== reqEpoch) throw makeHttpError(401, 'mobile auth scope changed', true)
-    const token = typeof getAccessToken === 'function'
-      ? await getAccessToken(reqScope)
-      : await authCredential.getRefreshToken(reqScope)
-    if (!token || authEpoch !== reqEpoch) throw makeHttpError(401, 'mobile credential unavailable or stale', true)
+    const token = await resolveAccessJwt(reqScope, reqEpoch)
+    if (!token || authEpoch !== reqEpoch) throw makeHttpError(401, 'mobile access token unavailable or stale', true)
     const res = await runtimeEnv.fetch(`${reqScope.origin}${path}`, {
       ...init,
       headers: { accept: 'application/json', authorization: `Bearer ${token}`, ...(init.headers ?? {}) },
     })
+    if (res.status === 401 && cachedAccess?.epoch === reqEpoch) invalidateAccessCache()
     if (!res.ok) throw makeHttpError(res.status, `http-${res.status}`, res.status === 401)
     return res.json()
   }
@@ -156,6 +199,7 @@ export function createMobilePendingDecisionsRuntime({
       if (scopeKey(normalized) === scopeKey(activeScope)) return authEpoch
       activeScope = normalized
       authEpoch += 1
+      invalidateAccessCache()
       controller.syncAuthEpoch(authEpoch)
       return authEpoch
     },
@@ -171,6 +215,6 @@ export function createMobilePendingDecisionsRuntime({
         interactiveOnly: item ? isInteractiveOnlyPendingDecision(item) : parsed.source === 'browser_handoff',
       }
     },
-    dispose() { offBg(); offNet(); controller.dispose() },
+    dispose() { invalidateAccessCache(); offBg(); offNet(); controller.dispose() },
   }
 }

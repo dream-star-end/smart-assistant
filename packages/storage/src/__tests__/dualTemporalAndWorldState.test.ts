@@ -148,13 +148,33 @@ test('CAS create/update and stale writers observe the winning version across reo
   assert.deepEqual(peer.deleteIfVersion({ ...target, expectedVersion: 2 }), conflict(0))
 })
 
+test('world state tombstone prevents ABA overwrite across delete and recreate', t => {
+  const { db, board, limits } = fixture(t)
+  const peer = createWorldStateBlackboard(db, limits)
+  const v1 = board.compareAndSet(initial)
+  assert.ok(v1.ok)
+  assert.equal(v1.entry.version, 1)
+  // Peer deletes v1 (tombstone bumps version to 2) and recreates key (revives at version 3).
+  assert.deepEqual(peer.deleteIfVersion({ ...target, expectedVersion: 1 }), { ok: true })
+  assert.equal(board.get('A', 'p', target.key), null)
+  const recreated = peer.compareAndSet({ ...initial, value: { phase: 'recreated' }, updatedBy: 'peer' })
+  assert.ok(recreated.ok)
+  assert.equal(recreated.entry.version, 3)
+  // Stale writer holding expectedVersion=1 must be rejected rather than silently overwriting.
+  assert.deepEqual(
+    board.compareAndSet({ ...initial, expectedVersion: 1, value: { phase: 'stale' } }),
+    conflict(3),
+  )
+  assert.deepEqual(board.get('A', 'p', target.key)?.value, { phase: 'recreated' })
+})
+
 test('serialized UTF-8 byte limit includes JSON quotes and rejects overflow without mutating', async t => {
   const { board, limits, hits } = fixture(t)
   const cap = limits.resolve(WORLD_STATE_PAYLOAD_LIMIT_ID)
   const value = 'x'.repeat(cap - Buffer.byteLength('""'))
   const created = board.compareAndSet({ ...initial, value })
   assert.ok(created.ok)
-  const overflow = value.slice(1) + '界'
+  const overflow = `${value.slice(1)}界`
   const rejected = { ok: false, reason: 'payload_too_large' }
   assert.deepEqual(board.compareAndSet({ ...initial, expectedVersion: 1, value: overflow }), rejected)
   assert.deepEqual(board.compareAndSet({ ...initial, key: 'new', value: overflow }), rejected)

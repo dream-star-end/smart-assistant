@@ -70,8 +70,7 @@ describe('Desktop PendingDecisionsBridge (@openclaude/client-core)', () => {
 
     const p1 = bridge.refresh()
     const p2 = bridge.refresh()
-    await Promise.resolve()
-    await Promise.resolve()
+    await new Promise((r) => setImmediate(r))
     assert.equal(calls.length, 1)
     assert.equal(calls[0].url, 'https://claudeai.chat/api/me/pending-decisions?status=pending')
     assert.equal(calls[0].headers['x-openclaude-client-kind'], 'desktop')
@@ -143,8 +142,7 @@ describe('Desktop PendingDecisionsBridge (@openclaude/client-core)', () => {
 
     assert.equal(bridge.getScope().isolationKey, 'prod:1')
     const prodRefresh = bridge.refresh()
-    await Promise.resolve()
-    await Promise.resolve()
+    await new Promise((r) => setImmediate(r))
     assert.equal(seen.length, 1)
 
     // Switch to dogfood with the SAME numeric authEpoch=1 -> compositeEpoch MUST still advance!
@@ -187,12 +185,25 @@ describe('Desktop PendingDecisionsBridge (@openclaude/client-core)', () => {
     bridge.dispose()
   })
 
-  it('integrates with createDesktopHostAdapters (authCredential + runtimeEnv) and rolls back failed resolve', async () => {
+  it('integrates with createDesktopHostAdapters (exchanges refresh token via /api/auth/refresh, never sends refresh token as Bearer) and rolls back failed resolve', async () => {
+    const requests = []
     const adapters = createDesktopHostAdapters({
       clientVersion: '0.5.3',
       profileId: 'prod',
       userId: 'u-desk',
-      fetchImpl: async (_url, init) => {
+      fetchImpl: async (url, init) => {
+        const auth = init.headers?.get ? init.headers.get('authorization') : init.headers?.authorization
+        const refreshHdr = init.headers?.get ? init.headers.get('x-openclaude-refresh-token') : init.headers?.['x-openclaude-refresh-token']
+        requests.push({ url, method: init.method, auth, refreshHdr })
+        if (url.endsWith('/api/auth/refresh')) {
+          assert.equal(refreshHdr, 'rt-desk-1')
+          return {
+            ok: true,
+            status: 200,
+            json: async () => ({ access_token: 'jwt-desk-exchanged', refresh_token: 'rt-desk-2' }),
+          }
+        }
+        assert.equal(auth, 'Bearer jwt-desk-exchanged')
         if (init.method === 'GET') {
           return {
             ok: true,
@@ -215,6 +226,8 @@ describe('Desktop PendingDecisionsBridge (@openclaude/client-core)', () => {
 
     await bridge.refresh()
     assert.deepEqual(bridge.getSnapshot().items.map((i) => i.id), ['turn_permission:d-1'])
+    assert.equal(await adapters.authCredential.getRefreshToken('prod'), 'rt-desk-2')
+    assert.equal(requests.some((r) => r.auth === 'Bearer rt-desk-1'), false)
 
     // Background toggle propagates into client-core controller visibility
     adapters.runtimeEnv.setBackgroundState(true)

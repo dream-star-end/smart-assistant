@@ -111,6 +111,37 @@ test('assertCandidateImmutableExam accepts clean runtime paths and blocks evals/
   assert.equal(EXAM_GUARD_RULES.length, 4)
 })
 
+test('evaluateExamTamperGuard covers 100% of authoritative arch/a0-protected-paths.json entries', async () => {
+  const { readFileSync } = await import('node:fs')
+  const { resolve } = await import('node:path')
+  const manifest = JSON.parse(
+    readFileSync(resolve(process.cwd(), 'arch/a0-protected-paths.json'), 'utf8'),
+  ) as { a0Categories: Array<{ id: string; paths?: string[]; gateGlobs?: string[] }> }
+
+  const samples: string[] = []
+  for (const cat of manifest.a0Categories) {
+    for (const raw of [...(cat.paths ?? []), ...(cat.gateGlobs ?? [])]) {
+      samples.push(raw.replace(/\*\*/g, 'nested/sample.ts').replace(/\*/g, 'sample'))
+    }
+  }
+  assert.ok(samples.length >= 50, `expected >= 50 A0 manifest entries, got ${samples.length}`)
+  for (const samplePath of samples) {
+    const report = evaluateExamTamperGuard([samplePath])
+    assert.equal(report.ok, false, `A0 manifest path slipped past tamper guard: ${samplePath}`)
+    const pareto = selectParetoFrontier([
+      {
+        candidateId: `cand-${samplePath}`,
+        passRate: 1,
+        latencyMs: 100,
+        costUsd: 0.001,
+        changedPaths: [samplePath],
+      },
+    ])
+    assert.equal(pareto.recommendedId, null, `tampered A0 path must never be recommended: ${samplePath}`)
+    assert.equal(pareto.disqualified.length, 1)
+  }
+})
+
 test('replayHarborArtifacts & selectParetoFrontier compute 3D Pareto frontier and disqualify tampered candidates', () => {
   const candidates = replayHarborArtifacts([
     {

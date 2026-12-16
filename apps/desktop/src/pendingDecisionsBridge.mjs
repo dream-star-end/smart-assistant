@@ -5,10 +5,11 @@ import {
   PENDING_DECISION_SOURCES,
   createPendingDecisionsController,
   isInteractiveOnlyPendingDecision,
-} from '@openclaude/client-core'
+} from './vendor/pendingDecisionsCore.mjs'
 import { validateProfileOrigin } from './security-policy.mjs'
 
 const API_PATH = '/api/me/pending-decisions'
+const REFRESH_PATH = '/api/auth/refresh'
 const ALLOWED_SOURCES = new Set(PENDING_DECISION_SOURCES)
 const PROFILE_ID_RE = /^[a-z0-9][a-z0-9_-]{0,63}$/i
 const SYSTEM_ACTION_RE = /^(?:system_action|system_proposal)(?::|$)/i
@@ -40,7 +41,7 @@ const makeBridgeError = (status, message, staleAuth = false) =>
  */
 export function createDesktopPendingDecisionsBridge({
   profileId = 'prod', origin, clientVersion = '0.5.0', authEpoch = 1,
-  getAuthEpoch, getAccessToken, authCredential, runtimeEnv,
+  getAuthEpoch, getAccessToken, authSession, authCredential, runtimeEnv,
   fetchImpl = globalThis.fetch,
   fallbackPollMs = DEFAULT_PENDING_DECISIONS_POLL_MS,
   wsFallbackPollMs = DEFAULT_PENDING_DECISIONS_WS_POLL_MS,
@@ -60,6 +61,13 @@ export function createDesktopPendingDecisionsBridge({
   let authenticated = true
   let compositeEpoch = 1
   let lastIsolationKey = `${scope.profileId}:${scope.authEpoch}`
+  let cachedAccess = null // { epoch, token }
+  let inFlightRefresh = null // { epoch, promise }
+
+  const invalidateAccessCache = () => {
+    cachedAccess = null
+    inFlightRefresh = null
+  }
 
   const resolveCallerEpoch = () => (typeof getAuthEpoch === 'function' ? getAuthEpoch(scope.profileId) : scope.authEpoch)
   function syncCompositeEpoch() {
@@ -69,21 +77,67 @@ export function createDesktopPendingDecisionsBridge({
       lastIsolationKey = nextKey
       scope = { ...scope, authEpoch: callerEpoch }
       compositeEpoch += 1
+      invalidateAccessCache()
     }
     return compositeEpoch
+  }
+
+  async function exchangeRefreshForAccessToken(reqScope, reqComposite) {
+    if (cachedAccess && cachedAccess.epoch === reqComposite) return cachedAccess.token
+    if (inFlightRefresh && inFlightRefresh.epoch === reqComposite) return inFlightRefresh.promise
+    const promise = (async () => {
+      const refreshToken = await authCredential.getRefreshToken(reqScope.profileId)
+      if (typeof refreshToken !== 'string' || !refreshToken || !authenticated || syncCompositeEpoch() !== reqComposite) {
+        return null
+      }
+      const res = await transportFetch(`${reqScope.origin}${REFRESH_PATH}`, {
+        method: 'POST',
+        redirect: 'error',
+        headers: {
+          accept: 'application/json',
+          'x-openclaude-client-mode': 'native',
+          'x-openclaude-refresh-token': refreshToken,
+          'x-openclaude-client-kind': 'desktop',
+          'x-openclaude-client-version': String(clientVersion || '0.5.0'),
+        },
+      })
+      if (!res.ok) return null
+      let body
+      try { body = await res.json() } catch { return null }
+      if (typeof body?.access_token !== 'string' || !body.access_token) return null
+      if (!authenticated || syncCompositeEpoch() !== reqComposite) return null
+      if (typeof body.refresh_token === 'string' && body.refresh_token && typeof authCredential.setRefreshToken === 'function') {
+        await authCredential.setRefreshToken(reqScope.profileId, body.refresh_token, typeof body.refresh_exp === 'number' ? body.refresh_exp : undefined)
+      }
+      cachedAccess = { epoch: reqComposite, token: body.access_token }
+      return body.access_token
+    })().finally(() => {
+      if (inFlightRefresh?.epoch === reqComposite) inFlightRefresh = null
+    })
+    inFlightRefresh = { epoch: reqComposite, promise }
+    return promise
+  }
+
+  async function resolveAccessJwt(reqScope, reqComposite) {
+    if (typeof getAccessToken === 'function') {
+      return getAccessToken({ ...reqScope, isolationKey: lastIsolationKey })
+    }
+    if (authSession && typeof authSession.getAccessToken === 'function') {
+      return authSession.getAccessToken()
+    }
+    if (authCredential && typeof authCredential.getRefreshToken === 'function') {
+      return exchangeRefreshForAccessToken(reqScope, reqComposite)
+    }
+    return null
   }
 
   async function requestJson(path, init) {
     const reqComposite = syncCompositeEpoch()
     const reqScope = { ...scope }
     if (!authenticated) throw makeBridgeError(401, 'desktop profile unauthenticated', true)
-    const token = typeof getAccessToken === 'function'
-      ? await getAccessToken({ ...reqScope, isolationKey: lastIsolationKey })
-      : authCredential && typeof authCredential.getRefreshToken === 'function'
-        ? await authCredential.getRefreshToken(reqScope.profileId)
-        : null
+    const token = await resolveAccessJwt(reqScope, reqComposite)
     if (!token || !authenticated || syncCompositeEpoch() !== reqComposite) {
-      throw makeBridgeError(401, 'desktop token unavailable or stale', true)
+      throw makeBridgeError(401, 'desktop access token unavailable or stale', true)
     }
     const res = await transportFetch(`${reqScope.origin}${path}`, {
       ...init,
@@ -95,6 +149,7 @@ export function createDesktopPendingDecisionsBridge({
         ...(init.headers ?? {}),
       },
     })
+    if (res.status === 401 && cachedAccess?.epoch === reqComposite) invalidateAccessCache()
     if (!res.ok) throw makeBridgeError(res.status, `http-${res.status}`, res.status === 401)
     return res.json()
   }
@@ -148,6 +203,7 @@ export function createDesktopPendingDecisionsBridge({
       if (changed) {
         lastIsolationKey = nextKey
         compositeEpoch += 1
+        invalidateAccessCache()
         controller.syncAuthEpoch(compositeEpoch)
       }
       return compositeEpoch
@@ -162,9 +218,10 @@ export function createDesktopPendingDecisionsBridge({
       if (!authenticated) return compositeEpoch
       authenticated = false
       compositeEpoch += 1
+      invalidateAccessCache()
       controller.syncAuthEpoch(compositeEpoch)
       return compositeEpoch
     },
-    dispose() { offBg(); offNet(); controller.dispose() },
+    dispose() { invalidateAccessCache(); offBg(); offNet(); controller.dispose() },
   }
 }
