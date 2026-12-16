@@ -737,68 +737,34 @@ export function main(argv: readonly string[] = process.argv.slice(2)): number {
 
   if (opts.reportOnly) {
     const lines = findings.map((f) => `  ${f.file}:${f.line} ${f.name} = ${f.expression}`)
-    emitResult(
-      opts.json,
-      { mode: 'report-only', ...baseMeta, findingsCount: findings.length, findings },
-      [
-        `[${RULE_ID}] REPORT: ${findings.length} hard limits across ${files.length} files (${durationMs}ms)`,
-        ...lines,
-      ].join('\n'),
-    )
+    const summary = `[${RULE_ID}] REPORT: ${findings.length} hard limits across ${files.length} files (${durationMs}ms)`
+    emitResult(opts.json, { mode: 'report-only', ...baseMeta, findingsCount: findings.length, findings }, [summary, ...lines].join('\n'))
     return 0
   }
-
-  if (!existsSync(baselineAbs)) {
-    return failErr(`missing baseline file ${opts.baselineRel}. Run with --write-baseline first.`)
-  }
+  if (!existsSync(baselineAbs)) return failErr(`missing baseline file ${opts.baselineRel}. Run with --write-baseline first.`)
   let baseline: HardLimitsBaseline
   try {
     baseline = parseHardLimitsBaseline(JSON.parse(readFileSync(baselineAbs, 'utf8')))
   } catch (err) {
-    return failErr(
-      `invalid baseline ${opts.baselineRel}: ${err instanceof Error ? err.message : String(err)}`,
-    )
+    return failErr(`invalid baseline ${opts.baselineRel}: ${err instanceof Error ? err.message : String(err)}`)
   }
-
   const violations = evaluateHardLimits(findings, baseline)
   if (opts.baseRef) {
     const baseRes = runGit(opts.root, ['show', `${opts.baseRef}:${relPosix(opts.baselineRel)}`])
     if (baseRes.ok) {
       try {
-        violations.push(
-          ...compareHardLimitsBaselines(
-            parseHardLimitsBaseline(JSON.parse(baseRes.stdout)),
-            baseline,
-          ),
-        )
+        violations.push(...compareHardLimitsBaselines(parseHardLimitsBaseline(JSON.parse(baseRes.stdout)), baseline))
       } catch {
         // Ignore pre-schema historical baseline
       }
     }
   }
-
   const ok = violations.length === 0
   const mode = opts.changedOnly ? 'enforce-changed-only' : 'enforce'
   const text = ok
     ? `[${RULE_ID}] PASS: 0 new unregistered hard limits (checked ${files.length} files, ${findings.length} legacy baseline hits / ${baseline.summary.totalEntries} baseline cap, ${durationMs}ms)`
-    : [
-        `[${RULE_ID}] FAIL: ${violations.length} unregistered hard-limit violation(s) (scanned ${files.length} files in ${durationMs}ms):`,
-        ...violations.map((v) => `  - ${v.detail}\n    fix: ${v.fixHint}`),
-      ].join('\n')
-  emitResult(
-    opts.json,
-    {
-      mode,
-      ...baseMeta,
-      ok,
-      findingsCount: findings.length,
-      baselineEntries: baseline.summary.totalEntries,
-      violationsCount: violations.length,
-      violations,
-    },
-    text,
-    !ok,
-  )
+    : [`[${RULE_ID}] FAIL: ${violations.length} unregistered hard-limit violation(s) (scanned ${files.length} files in ${durationMs}ms):`, ...violations.map((v) => `  - ${v.detail}\n    fix: ${v.fixHint}`)].join('\n')
+  emitResult(opts.json, { mode, ...baseMeta, ok, findingsCount: findings.length, baselineEntries: baseline.summary.totalEntries, violationsCount: violations.length, violations }, text, !ok)
   return ok ? 0 : 1
 }
 

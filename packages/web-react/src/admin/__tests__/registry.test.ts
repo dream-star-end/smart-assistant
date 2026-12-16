@@ -25,15 +25,15 @@ const EXPECTED: Record<string, string[]> = {
   内容运营: ['marketplace', 'blog', 'tutorials'],
   系统配置: ['literature', 'settings'],
   运行与事故: ['health', 'alerts', 'selfheal'],
-  审计与安全: ['contentReviews', 'audit'],
+  审计与安全: ['contentReviews', 'audit', 'systemEval'],
 }
 
 describe('registry 完整性', () => {
-  test('恰好 30 个页面，key 无重复', () => {
-    expect(adminPages).toHaveLength(30)
+  test('恰好 31 个页面，key 无重复', () => {
+    expect(adminPages).toHaveLength(31)
     const keys = adminPages.map((p) => p.key)
-    expect(new Set(keys).size).toBe(30)
-    expect(adminTabKeys.size).toBe(30)
+    expect(new Set(keys).size).toBe(31)
+    expect(adminTabKeys.size).toBe(31)
   })
 
   test('每个 key 都存在且分组正确', () => {
@@ -51,8 +51,8 @@ describe('registry 完整性', () => {
     expect(adminGroups.map((g) => g.group)).toEqual(ADMIN_GROUP_ORDER)
     const flat = adminGroups.flatMap((g) => g.pages.map((p) => p.key))
     expect(flat).toEqual(Object.values(EXPECTED).flat())
-    expect(flat).toHaveLength(30)
-    expect(new Set(flat).size).toBe(30)
+    expect(flat).toHaveLength(31)
+    expect(new Set(flat).size).toBe(31)
   })
 
   test('每页有标题/描述/图标/懒组件', () => {
@@ -113,7 +113,7 @@ describe('简洁导航与聚合组（信息架构降噪）', () => {
       'audit',
     ])
     expect(essentialKeys.length).toBeLessThanOrEqual(14)
-    expect(countAdvancedAdminPages()).toBe(16)
+    expect(countAdvancedAdminPages()).toBe(17)
 
     for (const p of adminPages) {
       expect(p.simpleGroup).toBeDefined()
@@ -181,10 +181,12 @@ describe('简洁导航与聚合组（信息架构降噪）', () => {
     expect(getAdminHubPeers('audit', { selfhostGovernance: false }).map((p) => p.key)).toEqual([
       'audit',
       'contentReviews',
+      'systemEval',
     ])
     expect(getAdminHubPeers('audit', { selfhostGovernance: true }).map((p) => p.key)).toEqual([
       'audit',
       'contentReviews',
+      'systemEval',
       'governance',
     ])
     expect(getAdminHubPeers('dashboard')).toEqual([])
