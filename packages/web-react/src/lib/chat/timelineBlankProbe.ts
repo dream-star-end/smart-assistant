@@ -337,6 +337,9 @@ export function createBlankDetector(opts: {
           const recovered = pendingHeal;
           pendingHeal = null;
           consecutiveHealFailures = 0;
+          if (Number.isFinite(lastHealAt)) {
+            nextAllowedHealAt = lastHealAt + healCooldown;
+          }
           opts.onHealRecovered?.({
             code: "TIMELINE_BLANK_VIEWPORT",
             classification: recovered.classification,
