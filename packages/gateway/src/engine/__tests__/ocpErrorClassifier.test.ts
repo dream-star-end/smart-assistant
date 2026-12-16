@@ -389,7 +389,7 @@ function makeFinishTurnFixture(overrides: Partial<TurnContext> = {}) {
   const events: EngineEvent[] = []
   let resolvedSummary: AntigravityTerminalSummary | null = null
   const ctx: TurnContext = {
-    timing: new PassiveStageTiming(),
+    timing: new PassiveStageTiming({ engine: 'antigravity', traceId: 'tr_ocp_finish_test' }, () => {}),
     params: {
       input: [{ type: 'text', text: 'hello' }],
       traceId: 'tr_ocp_finish_test',
