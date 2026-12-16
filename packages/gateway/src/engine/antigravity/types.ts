@@ -36,6 +36,18 @@ import type {
   prepareAntigravityNativeTrajectory,
   recoverAntigravityNativeTrajectory,
 } from '../antigravityNativeTrajectory.js'
+import {
+  classifyEngineError,
+  type EngineTerminalErrorClass,
+  type OcpEngineErrorClassification,
+  type OcpErrorAction,
+} from '../ocpErrorClassifier.js'
+
+export type {
+  EngineTerminalErrorClass,
+  OcpEngineErrorClassification,
+  OcpErrorAction,
+} from '../ocpErrorClassifier.js'
 
 export interface AntigravityDeliveryDependencies {
   nativeTrajectory?: {
@@ -375,4 +387,98 @@ export function usageSnapshotOf(ctx: TurnContext) {
     cacheReadTokens,
     cacheCreationTokens: 0,
   }
+}
+
+/**
+ * OCP-03 structured classification helper for Antigravity errors.
+ * Applies `normalizeAntigravityErrorDetail` before delegating to `classifyEngineError`,
+ * guaranteeing an exhaustive `PERMANENT | RETRYABLE | REAUTH | RESYNC` class and
+ * deterministic non-`'other'` reason code.
+ */
+export function classifyAntigravityError(
+  detail: string | Error | null | undefined,
+  opts?: { readonly code?: string | null; readonly statusCode?: number | null },
+): OcpEngineErrorClassification {
+  if (typeof detail === 'string') {
+    const normalized = detail.trim() ? normalizeAntigravityErrorDetail(detail) : ''
+    return classifyEngineError({
+      message: normalized,
+      code: opts?.code,
+      statusCode: opts?.statusCode,
+      engine: 'antigravity',
+    })
+  }
+  if (detail instanceof Error) {
+    const normalizedMessage = detail.message.trim()
+      ? normalizeAntigravityErrorDetail(detail.message)
+      : ''
+    const errnoCode =
+      opts?.code ??
+      (typeof (detail as NodeJS.ErrnoException).code === 'string'
+        ? (detail as NodeJS.ErrnoException).code
+        : undefined)
+    return classifyEngineError({
+      message: normalizedMessage,
+      code: errnoCode,
+      statusCode: opts?.statusCode,
+      engine: 'antigravity',
+      cause: (detail as Error & { cause?: unknown }).cause,
+    })
+  }
+  return classifyEngineError({
+    message: null,
+    code: opts?.code,
+    statusCode: opts?.statusCode,
+    engine: 'antigravity',
+  })
+}
+
+/**
+ * OCP-03 structured classification derived directly from a TurnContext snapshot.
+ * Returns `null` when the turn context has no error or conversation mismatch.
+ */
+export function classifyAntigravityTurnError(
+  ctx: Pick<
+    TurnContext,
+    | 'errorDetail'
+    | 'stderr'
+    | 'exitCode'
+    | 'interrupted'
+    | 'interruptReason'
+    | 'initConversationId'
+    | 'resultConversationId'
+    | 'requestedConversationId'
+  >,
+): OcpEngineErrorClassification | null {
+  const initMismatch =
+    Boolean(ctx.resultConversationId && ctx.initConversationId) &&
+    ctx.resultConversationId !== ctx.initConversationId
+  const requestedMismatch =
+    Boolean(ctx.requestedConversationId) &&
+    ctx.resultConversationId !== ctx.requestedConversationId
+  if (initMismatch || requestedMismatch) {
+    return classifyEngineError({
+      code: 'ANTIGRAVITY_CONVERSATION_MISMATCH',
+      message: ctx.errorDetail ?? 'ANTIGRAVITY_CONVERSATION_MISMATCH: conversation id mismatch',
+      engine: 'antigravity',
+    })
+  }
+  if (ctx.errorDetail !== null) {
+    return classifyAntigravityError(ctx.errorDetail)
+  }
+  if (ctx.interrupted) {
+    return classifyAntigravityError(
+      ctx.interruptReason === 'user'
+        ? 'Antigravity turn cancelled'
+        : 'Antigravity turn interrupted by system',
+    )
+  }
+  if (ctx.exitCode !== null && ctx.exitCode !== 0) {
+    const stderrTrimmed = ctx.stderr.trim()
+    return classifyAntigravityError(
+      stderrTrimmed ||
+        `ANTIGRAVITY_EXIT_${String(ctx.exitCode)}: antigravity exited with code ${String(ctx.exitCode)}`,
+    )
+  }
+  return null
 }

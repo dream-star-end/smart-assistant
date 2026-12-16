@@ -17,8 +17,10 @@
  * - Zero `node:http` / `fetch` (reuses `postJsonToGateway` from `./gatewayClient.js`)
  * - Zero `syncIo` (`node:fs/promises` only), zero `emptyCatch`, zero `typeEscape`.
  */
-import { readFile } from 'node:fs/promises'
+import { createHash } from 'node:crypto'
+import { lstat, readFile } from 'node:fs/promises'
 import { isLoopbackBrokerUrl, scrubToolBrokerEnv } from '@openclaude/protocol/exec-env'
+import type { EngineTerminalErrorClass } from '@openclaude/protocol/ocp'
 import { describeDelegateTransportError, postJsonToGateway } from './gatewayClient.js'
 
 export { scrubToolBrokerEnv }
@@ -52,13 +54,43 @@ const TURN_ID_META_KEYS = ['openclaude/turnId', 'turnId', 'turn_id'] as const
 export interface McpToolTextResult {
   content: Array<{ type: 'text'; text: string }>
   isError?: boolean
+  readonly ocpErrorClass?: EngineTerminalErrorClass
+  readonly ocpReasonCode?: string
 }
 
 export interface McpToolBrokerConfig {
   readonly brokerUrl: string
   readonly mcpToken: string
+  readonly tokenFile?: string
   readonly leaseId?: string
   readonly turnId?: string
+}
+
+export interface McpToolBrokerRefreshContext {
+  readonly brokerUrl: string
+  readonly tokenFile?: string
+  readonly leaseId?: string
+  readonly turnId?: string
+  readonly statusCode: 401
+  readonly errorCode?: string
+}
+
+export type McpToolBrokerRefreshHook = (
+  ctx: McpToolBrokerRefreshContext,
+) => Promise<string | null | undefined | void> | string | null | undefined | void
+
+export interface McpToolBrokerRenewLogEvent {
+  readonly event:
+    | 'broker_401_renew_start'
+    | 'broker_401_renew_succeeded'
+    | 'broker_401_reauth_failed'
+  readonly brokerUrl: string
+  readonly endpoint: 'mcp-execute' | 'spill-read'
+  readonly statusCode: 401
+  readonly errorClass: Extract<EngineTerminalErrorClass, 'REAUTH'>
+  readonly reasonCode: string
+  readonly joinedInFlight?: boolean
+  readonly detail?: string
 }
 
 export type McpToolBrokerConfigResolution =
@@ -207,6 +239,7 @@ export async function resolveMcpToolBrokerConfigState(
     config: {
       brokerUrl: brokerUrlRaw.replace(/\/+$/, ''),
       mcpToken: tokenRead.token,
+      ...(tokenFile ? { tokenFile } : {}),
       ...(leaseId ? { leaseId } : {}),
       ...(turnId ? { turnId } : {}),
     },
@@ -270,6 +303,333 @@ export function formatMcpBrokerExecutePayload(
   return { content: [{ type: 'text', text: output === undefined ? '' : JSON.stringify(output) }] }
 }
 
+type TokenRenewOutcome =
+  | { readonly status: 'renewed'; readonly token: string }
+  | { readonly status: 'unchanged'; readonly reasonCode: string; readonly detail: string }
+  | { readonly status: 'failed'; readonly reasonCode: string; readonly detail: string }
+
+type BrokerPostOutcome =
+  | {
+      readonly kind: 'response'
+      readonly res: { readonly statusCode: number; readonly body: string }
+      readonly tokensUsed: readonly string[]
+    }
+  | {
+      readonly kind: 'reauth_failed'
+      readonly errorClass: Extract<EngineTerminalErrorClass, 'REAUTH'>
+      readonly reasonCode: string
+      readonly brokerErrorCode: string
+      readonly detail: string
+    }
+
+const inFlightTokenRenews = new Map<string, Promise<TokenRenewOutcome>>()
+
+export function redactBrokerSecrets(
+  text: string,
+  explicitSecrets: readonly (string | undefined)[] = [],
+): string {
+  let out = text
+  for (const secret of explicitSecrets) {
+    if (typeof secret === 'string' && secret.length > 0) {
+      out = out.split(secret).join('[REDACTED_TOKEN]')
+    }
+  }
+  return out
+    .replace(/\boct[mhk]1\.[^\s"'`,;)}\]]+/g, '[REDACTED_TOKEN]')
+    .replace(/\b(Bearer\s+)\S+/gi, '$1[REDACTED_TOKEN]')
+    .replace(/(x-openclaude-broker-[a-z-]+\s*:\s*)\S+/gi, '$1[REDACTED_TOKEN]')
+}
+
+function tokenFingerprint(token: string): string {
+  return createHash('sha256').update(token).digest('hex').slice(0, 16)
+}
+
+function buildRenewFlightKey(cfg: McpToolBrokerConfig): string {
+  return `${cfg.brokerUrl}\u0000${cfg.tokenFile ?? '<inline>'}\u0000${tokenFingerprint(cfg.mcpToken)}`
+}
+
+function emitRenewLog(
+  onLog: ((event: McpToolBrokerRenewLogEvent) => void) | undefined,
+  event: McpToolBrokerRenewLogEvent,
+): void {
+  if (!onLog) return
+  try {
+    onLog(event)
+  } catch (err) {
+    // Best-effort diagnostic observer must never interfere with broker auth flow.
+    void err
+  }
+}
+
+function parseBrokerErrorBody(
+  body: string,
+  tokensToScrub: readonly string[],
+): { readonly errorCode?: string; readonly errorMessage?: string } {
+  try {
+    const parsed: unknown = JSON.parse(body)
+    if (!isPlainRecord(parsed)) return {}
+    const nested = isPlainRecord(parsed.result) ? parsed.result : null
+    const rawCode =
+      typeof parsed.errorCode === 'string'
+        ? parsed.errorCode
+        : typeof parsed.code === 'string'
+          ? parsed.code
+          : nested && typeof nested.errorCode === 'string'
+            ? nested.errorCode
+            : undefined
+    const rawMsg =
+      typeof parsed.errorMessage === 'string'
+        ? parsed.errorMessage
+        : typeof parsed.reason === 'string'
+          ? parsed.reason
+          : nested && typeof nested.errorMessage === 'string'
+            ? nested.errorMessage
+            : undefined
+    return {
+      ...(rawCode ? { errorCode: redactBrokerSecrets(rawCode, tokensToScrub) } : {}),
+      ...(rawMsg ? { errorMessage: redactBrokerSecrets(rawMsg, tokensToScrub) } : {}),
+    }
+  } catch (err) {
+    // Non-JSON 401 response body; fall back to HTTP status semantics.
+    void err
+    return {}
+  }
+}
+
+async function readStrictRenewTokenFile(
+  tokenFile: string,
+  tokensToScrub: readonly string[],
+): Promise<
+  | { readonly ok: true; readonly token: string }
+  | { readonly ok: false; readonly reasonCode: string; readonly detail: string }
+> {
+  try {
+    const st = await lstat(tokenFile)
+    if (st.isSymbolicLink() || !st.isFile()) {
+      return {
+        ok: false,
+        reasonCode: 'REAUTH_BROKER_TOKEN_FILE_UNSAFE',
+        detail: 'ToolBroker MCP token file must be a regular non-symlink file',
+      }
+    }
+    if (process.platform !== 'win32' && (st.mode & 0o077) !== 0) {
+      return {
+        ok: false,
+        reasonCode: 'REAUTH_BROKER_TOKEN_FILE_INSECURE',
+        detail: 'ToolBroker MCP token file permissions are too open (owner-only 0600/0400 required)',
+      }
+    }
+    const token = (await readFile(tokenFile, 'utf8')).trim()
+    return { ok: true, token }
+  } catch (err) {
+    const msg = redactBrokerSecrets(err instanceof Error ? err.message : String(err), tokensToScrub)
+    return {
+      ok: false,
+      reasonCode: 'REAUTH_BROKER_TOKEN_UNREADABLE',
+      detail: `Failed to reload ToolBroker MCP token file: ${msg}`,
+    }
+  }
+}
+
+async function executeTokenRenewal(
+  cfg: McpToolBrokerConfig,
+  brokerErrorCode: string | undefined,
+  onRefreshToken: McpToolBrokerRefreshHook | undefined,
+): Promise<TokenRenewOutcome> {
+  const scrubList = [cfg.mcpToken]
+  let candidateToken: string | undefined
+  let hookErrorDetail: string | undefined
+
+  if (onRefreshToken) {
+    try {
+      const hookResult = await onRefreshToken({
+        brokerUrl: cfg.brokerUrl,
+        ...(cfg.tokenFile ? { tokenFile: cfg.tokenFile } : {}),
+        ...(cfg.leaseId ? { leaseId: cfg.leaseId } : {}),
+        ...(cfg.turnId ? { turnId: cfg.turnId } : {}),
+        statusCode: 401,
+        ...(brokerErrorCode ? { errorCode: brokerErrorCode } : {}),
+      })
+      if (typeof hookResult === 'string' && hookResult.trim().length > 0) {
+        candidateToken = hookResult.trim()
+      }
+    } catch (err) {
+      hookErrorDetail = redactBrokerSecrets(err instanceof Error ? err.message : String(err), scrubList)
+    }
+  }
+
+  if ((!candidateToken || candidateToken === cfg.mcpToken) && cfg.tokenFile) {
+    const fileRead = await readStrictRenewTokenFile(cfg.tokenFile, scrubList)
+    if (!fileRead.ok) {
+      return {
+        status: 'failed',
+        reasonCode: hookErrorDetail ? 'REAUTH_BROKER_TOKEN_REFRESH_FAILED' : fileRead.reasonCode,
+        detail: hookErrorDetail ? `${fileRead.detail}; refresh hook failed: ${hookErrorDetail}` : fileRead.detail,
+      }
+    }
+    candidateToken = fileRead.token
+  }
+
+  if (!candidateToken) {
+    return hookErrorDetail
+      ? {
+          status: 'failed',
+          reasonCode: 'REAUTH_BROKER_TOKEN_REFRESH_FAILED',
+          detail: `ToolBroker MCP token refresh failed: ${hookErrorDetail}`,
+        }
+      : {
+          status: 'unchanged',
+          reasonCode: 'REAUTH_BROKER_TOKEN_UNCHANGED',
+          detail: 'ToolBroker MCP token could not be refreshed (no token file or refresh result)',
+        }
+  }
+  if (!candidateToken.startsWith('octm1.')) {
+    return {
+      status: 'failed',
+      reasonCode: 'REAUTH_BROKER_TOKEN_INVALID',
+      detail: 'Refreshed ToolBroker MCP credential is invalid (expected octm1.*)',
+    }
+  }
+  if (candidateToken === cfg.mcpToken) {
+    return {
+      status: 'unchanged',
+      reasonCode: 'REAUTH_BROKER_TOKEN_UNCHANGED',
+      detail: hookErrorDetail
+        ? `ToolBroker MCP credential unchanged after failed refresh: ${hookErrorDetail}`
+        : 'ToolBroker MCP credential unchanged after reload',
+    }
+  }
+  return { status: 'renewed', token: candidateToken }
+}
+
+async function renewTokenSingleFlight(
+  cfg: McpToolBrokerConfig,
+  brokerErrorCode: string | undefined,
+  onRefreshToken: McpToolBrokerRefreshHook | undefined,
+): Promise<{ readonly outcome: TokenRenewOutcome; readonly joinedInFlight: boolean }> {
+  const flightKey = buildRenewFlightKey(cfg)
+  const existing = inFlightTokenRenews.get(flightKey)
+  if (existing) {
+    return { outcome: await existing, joinedInFlight: true }
+  }
+  const pending = executeTokenRenewal(cfg, brokerErrorCode, onRefreshToken).finally(() => {
+    if (inFlightTokenRenews.get(flightKey) === pending) {
+      inFlightTokenRenews.delete(flightKey)
+    }
+  })
+  inFlightTokenRenews.set(flightKey, pending)
+  return { outcome: await pending, joinedInFlight: false }
+}
+
+async function postBrokerJsonWith401Renew(opts: {
+  readonly cfg: McpToolBrokerConfig
+  readonly endpoint: 'mcp-execute' | 'spill-read'
+  readonly url: string
+  readonly body: string
+  readonly timeoutMs: number
+  readonly onRefreshToken?: McpToolBrokerRefreshHook
+  readonly onLog?: (event: McpToolBrokerRenewLogEvent) => void
+}): Promise<BrokerPostOutcome> {
+  const sendWithToken = (token: string) =>
+    postJsonToGateway(opts.url, {
+      headers: {
+        'Content-Type': 'application/json',
+        [MCP_TOKEN_HEADER]: token,
+      },
+      body: opts.body,
+      timeoutMs: opts.timeoutMs,
+    })
+
+  const firstRes = await sendWithToken(opts.cfg.mcpToken)
+  if (firstRes.statusCode !== 401) {
+    return { kind: 'response', res: firstRes, tokensUsed: [opts.cfg.mcpToken] }
+  }
+
+  const firstErr = parseBrokerErrorBody(firstRes.body, [opts.cfg.mcpToken])
+  const initialCode = firstErr.errorCode ?? 'broker_http_401'
+  emitRenewLog(opts.onLog, {
+    event: 'broker_401_renew_start',
+    brokerUrl: opts.cfg.brokerUrl,
+    endpoint: opts.endpoint,
+    statusCode: 401,
+    errorClass: 'REAUTH',
+    reasonCode: 'REAUTH_BROKER_HTTP_401',
+    detail: firstErr.errorMessage ?? 'broker_http_401',
+  })
+
+  const { outcome, joinedInFlight } = await renewTokenSingleFlight(
+    opts.cfg,
+    firstErr.errorCode,
+    opts.onRefreshToken,
+  )
+  if (outcome.status !== 'renewed') {
+    const safeDetail = redactBrokerSecrets(
+      firstErr.errorMessage ? `${outcome.detail} (${firstErr.errorMessage})` : outcome.detail,
+      [opts.cfg.mcpToken],
+    )
+    emitRenewLog(opts.onLog, {
+      event: 'broker_401_reauth_failed',
+      brokerUrl: opts.cfg.brokerUrl,
+      endpoint: opts.endpoint,
+      statusCode: 401,
+      errorClass: 'REAUTH',
+      reasonCode: outcome.reasonCode,
+      joinedInFlight,
+      detail: safeDetail,
+    })
+    return {
+      kind: 'reauth_failed',
+      errorClass: 'REAUTH',
+      reasonCode: outcome.reasonCode,
+      brokerErrorCode: initialCode,
+      detail: safeDetail,
+    }
+  }
+
+  emitRenewLog(opts.onLog, {
+    event: 'broker_401_renew_succeeded',
+    brokerUrl: opts.cfg.brokerUrl,
+    endpoint: opts.endpoint,
+    statusCode: 401,
+    errorClass: 'REAUTH',
+    reasonCode: 'REAUTH_BROKER_TOKEN_RENEWED',
+    joinedInFlight,
+  })
+
+  // Strictly at most 1 automatic retry using the newly rotated token.
+  const retryRes = await sendWithToken(outcome.token)
+  const usedTokens = [opts.cfg.mcpToken, outcome.token]
+  if (retryRes.statusCode !== 401) {
+    return { kind: 'response', res: retryRes, tokensUsed: usedTokens }
+  }
+
+  const retryErr = parseBrokerErrorBody(retryRes.body, usedTokens)
+  const retryCode = retryErr.errorCode ?? initialCode
+  const safeDetail = redactBrokerSecrets(
+    retryErr.errorMessage
+      ? `ToolBroker authentication failed (broker_http_401) after token renewal retry: ${retryErr.errorMessage}`
+      : 'ToolBroker authentication failed (broker_http_401) after token renewal retry',
+    usedTokens,
+  )
+  emitRenewLog(opts.onLog, {
+    event: 'broker_401_reauth_failed',
+    brokerUrl: opts.cfg.brokerUrl,
+    endpoint: opts.endpoint,
+    statusCode: 401,
+    errorClass: 'REAUTH',
+    reasonCode: 'REAUTH_BROKER_HTTP_401',
+    joinedInFlight,
+    detail: safeDetail,
+  })
+  return {
+    kind: 'reauth_failed',
+    errorClass: 'REAUTH',
+    reasonCode: 'REAUTH_BROKER_HTTP_401',
+    brokerErrorCode: retryCode,
+    detail: safeDetail,
+  }
+}
+
 export async function executeViaMcpToolBroker(input: {
   readonly toolName: string
   readonly args: unknown
@@ -277,6 +637,8 @@ export async function executeViaMcpToolBroker(input: {
   readonly timeoutMs?: number
   readonly callId?: string
   readonly turnId?: string
+  readonly onRefreshToken?: McpToolBrokerRefreshHook
+  readonly onLog?: (event: McpToolBrokerRenewLogEvent) => void
 }): Promise<McpToolTextResult | null> {
   if (!isMcpBrokerRoutedTool(input.toolName)) return null
   const resolution = await resolveMcpToolBrokerConfigState(input.env)
@@ -318,14 +680,29 @@ export async function executeViaMcpToolBroker(input: {
   })
 
   try {
-    const res = await postJsonToGateway(url, {
-      headers: {
-        'Content-Type': 'application/json',
-        [MCP_TOKEN_HEADER]: cfg.mcpToken,
-      },
+    const postOutcome = await postBrokerJsonWith401Renew({
+      cfg,
+      endpoint: 'mcp-execute',
+      url,
       body,
       timeoutMs: httpTimeoutMs,
+      onRefreshToken: input.onRefreshToken,
+      onLog: input.onLog,
     })
+    if (postOutcome.kind === 'reauth_failed') {
+      return {
+        content: [
+          {
+            type: 'text',
+            text: `${input.toolName}: [${postOutcome.brokerErrorCode}] [REAUTH:${postOutcome.reasonCode}] ${postOutcome.detail}`,
+          },
+        ],
+        isError: true,
+        ocpErrorClass: postOutcome.errorClass,
+        ocpReasonCode: postOutcome.reasonCode,
+      }
+    }
+    const res = postOutcome.res
     let parsed: unknown
     try {
       parsed = JSON.parse(res.body)
@@ -347,7 +724,7 @@ export async function executeViaMcpToolBroker(input: {
       content: [
         {
           type: 'text',
-          text: `${input.toolName}: ToolBroker transport failed: ${describeDelegateTransportError(err)}`,
+          text: `${input.toolName}: ToolBroker transport failed: ${redactBrokerSecrets(describeDelegateTransportError(err), [cfg.mcpToken])}`,
         },
       ],
       isError: true,
@@ -361,7 +738,16 @@ export async function readSpilledBlobViaMcpToolBroker(input: {
   readonly offset?: number
   readonly limit?: number
   readonly env: Readonly<Record<string, string | undefined>>
-}): Promise<{ readonly ok: boolean; readonly data?: Record<string, unknown>; readonly error?: string; readonly errorCode?: string }> {
+  readonly onRefreshToken?: McpToolBrokerRefreshHook
+  readonly onLog?: (event: McpToolBrokerRenewLogEvent) => void
+}): Promise<{
+  readonly ok: boolean
+  readonly data?: Record<string, unknown>
+  readonly error?: string
+  readonly errorCode?: string
+  readonly errorClass?: EngineTerminalErrorClass
+  readonly reasonCode?: string
+}> {
   const resolution = await resolveMcpToolBrokerConfigState(input.env)
   if (resolution.state === 'unconfigured') return { ok: false, error: 'ToolBroker not configured' }
   if (resolution.state === 'misconfigured') {
@@ -369,20 +755,32 @@ export async function readSpilledBlobViaMcpToolBroker(input: {
   }
   const cfg = resolution.config
   const url = `${cfg.brokerUrl}${TOOL_BROKER_LOCAL_PREFIX}/spill-read`
+  const body = JSON.stringify({
+    blobId: input.blobId,
+    ...(input.sha256 ? { sha256: input.sha256 } : {}),
+    ...(input.offset !== undefined ? { offset: input.offset } : {}),
+    ...(input.limit !== undefined ? { limit: input.limit } : {}),
+  })
   try {
-    const res = await postJsonToGateway(url, {
-      headers: {
-        'Content-Type': 'application/json',
-        [MCP_TOKEN_HEADER]: cfg.mcpToken,
-      },
-      body: JSON.stringify({
-        blobId: input.blobId,
-        ...(input.sha256 ? { sha256: input.sha256 } : {}),
-        ...(input.offset !== undefined ? { offset: input.offset } : {}),
-        ...(input.limit !== undefined ? { limit: input.limit } : {}),
-      }),
+    const postOutcome = await postBrokerJsonWith401Renew({
+      cfg,
+      endpoint: 'spill-read',
+      url,
+      body,
       timeoutMs: 30_000,
+      onRefreshToken: input.onRefreshToken,
+      onLog: input.onLog,
     })
+    if (postOutcome.kind === 'reauth_failed') {
+      return {
+        ok: false,
+        errorCode: postOutcome.brokerErrorCode,
+        errorClass: postOutcome.errorClass,
+        reasonCode: postOutcome.reasonCode,
+        error: `[REAUTH:${postOutcome.reasonCode}] ${postOutcome.detail}`,
+      }
+    }
+    const res = postOutcome.res
     const parsed: unknown = JSON.parse(res.body)
     if (res.statusCode === 200 && isPlainRecord(parsed) && parsed.ok === true) {
       return { ok: true, data: parsed }
@@ -390,10 +788,10 @@ export async function readSpilledBlobViaMcpToolBroker(input: {
     const errCode = isPlainRecord(parsed) && typeof parsed.errorCode === 'string' ? parsed.errorCode : undefined
     const errMsg =
       isPlainRecord(parsed) && typeof parsed.errorMessage === 'string'
-        ? parsed.errorMessage
+        ? redactBrokerSecrets(parsed.errorMessage, postOutcome.tokensUsed)
         : `HTTP ${res.statusCode}`
     return { ok: false, ...(errCode ? { errorCode: errCode } : {}), error: errMsg }
   } catch (err) {
-    return { ok: false, error: describeDelegateTransportError(err) }
+    return { ok: false, error: redactBrokerSecrets(describeDelegateTransportError(err), [cfg.mcpToken]) }
   }
 }
