@@ -84,6 +84,7 @@ const ADMIN_PAGE_COMPONENTS: Record<string, RetryableLazyComponent<ComponentType
   audit: lz(() => import('./pages/audit')),
   systemEval: lz(() => import('./pages/systemEval')),
   traceWaterfall: lz(() => import('./pages/traceWaterfall')),
+  rsiCockpit: lz(() => import('./pages/rsiCockpit')),
 }
 
 export const adminPages: AdminPage[] = ADMIN_PAGE_METAS.map((meta) => ({

@@ -20,6 +20,7 @@ import {
 } from './webContextSafety.js'
 import { checkWebContextBrowserHealth, renderWebContextUrlWithBrowser } from './webContextBrowser.js'
 import { isFileBlocked } from './gatewayFilePolicy.js'
+import { MCP_WEB_CONTEXT_LIMIT_IDS, mcpWebContextLimits } from './mcpWebContextLimits.js'
 import { offloadPayloadIfOversized } from './payloadOffloadGate.js'
 
 export const OPENCLAUDE_WEB_CONTEXT_MCP_ID = 'web-context'
@@ -33,17 +34,15 @@ export const OPENCLAUDE_WEB_CONTEXT_TOOLS = [
 ]
 
 const DEFAULT_BIN = '/usr/local/bin/oc-web-context'
-const DEFAULT_TIMEOUT_MS = 90_000
-const MIN_TIMEOUT_MS = 3_000
-const MAX_TIMEOUT_MS = 300_000
-export const DEFAULT_MAX_OUTPUT_CHARS = 24_000
-export const MAX_OUTPUT_CHARS = 64_000
+export const DEFAULT_MAX_OUTPUT_CHARS = mcpWebContextLimits.resolve(
+  MCP_WEB_CONTEXT_LIMIT_IDS.defaultMaxOutputChars,
+)
+export const MAX_OUTPUT_CHARS = mcpWebContextLimits.resolve(
+  MCP_WEB_CONTEXT_LIMIT_IDS.maxOutputChars,
+)
 /** B9: Decouple bounded child extraction limit from inline preview cap so Node receives full text to offload. */
 export const EXTRACTOR_HARD_MAX_CHARS = 200_000
-const DEFAULT_MAX_FILE_BYTES = 25 * 1024 * 1024
 const HARD_MAX_FILE_BYTES = 100 * 1024 * 1024
-const CHILD_STDOUT_CAP = 4 * 1024 * 1024
-const CHILD_STDERR_CAP = 64 * 1024
 export const DEFAULT_SAFE_ROOTS = [
   '/home/agent/.openclaude/uploads',
   '/home/agent/.openclaude/generated',
@@ -148,7 +147,7 @@ export function resolveSafeParseFile(args: WebContextParseFileArgs): {
   if (st.size <= 0) throw new Error('file is empty')
   const maxFileBytes = boundedNumber(
     args.max_file_bytes,
-    DEFAULT_MAX_FILE_BYTES,
+    mcpWebContextLimits.resolve(MCP_WEB_CONTEXT_LIMIT_IDS.defaultMaxFileBytes),
     1,
     HARD_MAX_FILE_BYTES,
   )
@@ -158,8 +157,18 @@ export function resolveSafeParseFile(args: WebContextParseFileArgs): {
     throw new Error(`unsupported file extension: ${ext || '(none)'}`)
   return {
     filePath: real,
-    maxChars: boundedNumber(args.max_chars, DEFAULT_MAX_OUTPUT_CHARS, 1_000, MAX_OUTPUT_CHARS),
-    timeoutMs: boundedNumber(args.timeout_ms, DEFAULT_TIMEOUT_MS, MIN_TIMEOUT_MS, MAX_TIMEOUT_MS),
+    maxChars: boundedNumber(
+      args.max_chars,
+      mcpWebContextLimits.resolve(MCP_WEB_CONTEXT_LIMIT_IDS.defaultMaxOutputChars),
+      1_000,
+      mcpWebContextLimits.resolve(MCP_WEB_CONTEXT_LIMIT_IDS.maxOutputChars),
+    ),
+    timeoutMs: boundedNumber(
+      args.timeout_ms,
+      mcpWebContextLimits.resolve(MCP_WEB_CONTEXT_LIMIT_IDS.defaultTimeoutMs),
+      mcpWebContextLimits.resolve(MCP_WEB_CONTEXT_LIMIT_IDS.minTimeoutMs),
+      mcpWebContextLimits.resolve(MCP_WEB_CONTEXT_LIMIT_IDS.maxTimeoutMs),
+    ),
   }
 }
 
@@ -198,15 +207,22 @@ function runChild(payload: Record<string, unknown>, timeoutMs: number): Promise<
         ),
       )
     }, timeoutMs)
+    const childStdoutCap = mcpWebContextLimits.resolve(MCP_WEB_CONTEXT_LIMIT_IDS.childStdoutCap)
+    const childStderrCap = mcpWebContextLimits.resolve(MCP_WEB_CONTEXT_LIMIT_IDS.childStderrCap)
     proc.stdout.on('data', (chunk: Buffer) => {
       stdout = Buffer.concat([stdout, chunk])
-      if (stdout.length > CHILD_STDOUT_CAP) {
+      if (stdout.length > childStdoutCap) {
+        mcpWebContextLimits.enforce(MCP_WEB_CONTEXT_LIMIT_IDS.childStdoutCap, stdout.length)
         proc.kill('SIGKILL')
         reject(new Error('web-context parser stdout exceeded limit'))
       }
     })
     proc.stderr.on('data', (chunk: Buffer) => {
-      stderr = Buffer.concat([stderr, chunk]).subarray(0, CHILD_STDERR_CAP)
+      const combined = Buffer.concat([stderr, chunk])
+      if (combined.length > childStderrCap) {
+        mcpWebContextLimits.enforce(MCP_WEB_CONTEXT_LIMIT_IDS.childStderrCap, combined.length)
+      }
+      stderr = combined.subarray(0, childStderrCap)
     })
     proc.on('error', (err) => {
       clearTimeout(timer)
@@ -441,12 +457,17 @@ export async function extractUrl(args: WebContextExtractUrlArgs): Promise<Record
   if (mode !== 'auto' && mode !== 'static' && mode !== 'browser') {
     throw new Error('invalid mode: expected auto, static, or browser')
   }
-  const maxChars = boundedNumber(args.max_chars, DEFAULT_MAX_OUTPUT_CHARS, 1_000, MAX_OUTPUT_CHARS)
+  const maxChars = boundedNumber(
+    args.max_chars,
+    mcpWebContextLimits.resolve(MCP_WEB_CONTEXT_LIMIT_IDS.defaultMaxOutputChars),
+    1_000,
+    mcpWebContextLimits.resolve(MCP_WEB_CONTEXT_LIMIT_IDS.maxOutputChars),
+  )
   const timeoutMs = boundedNumber(
     args.timeout_ms,
-    DEFAULT_TIMEOUT_MS,
-    MIN_TIMEOUT_MS,
-    MAX_TIMEOUT_MS,
+    mcpWebContextLimits.resolve(MCP_WEB_CONTEXT_LIMIT_IDS.defaultTimeoutMs),
+    mcpWebContextLimits.resolve(MCP_WEB_CONTEXT_LIMIT_IDS.minTimeoutMs),
+    mcpWebContextLimits.resolve(MCP_WEB_CONTEXT_LIMIT_IDS.maxTimeoutMs),
   )
   const deadlineMs = Date.now() + timeoutMs
   const maxEncodedBytes = boundedNumber(
@@ -630,7 +651,10 @@ const TOOLS = [
         url: { type: 'string' },
         mode: { type: 'string', enum: ['auto', 'static', 'browser'], default: 'auto' },
         max_chars: { type: 'number', default: DEFAULT_MAX_OUTPUT_CHARS },
-        timeout_ms: { type: 'number', default: DEFAULT_TIMEOUT_MS },
+        timeout_ms: {
+          type: 'number',
+          default: mcpWebContextLimits.resolve(MCP_WEB_CONTEXT_LIMIT_IDS.defaultTimeoutMs),
+        },
       },
       required: ['url'],
     },
@@ -646,8 +670,14 @@ const TOOLS = [
       properties: {
         file_path: { type: 'string' },
         max_chars: { type: 'number', default: DEFAULT_MAX_OUTPUT_CHARS },
-        timeout_ms: { type: 'number', default: DEFAULT_TIMEOUT_MS },
-        max_file_bytes: { type: 'number', default: DEFAULT_MAX_FILE_BYTES },
+        timeout_ms: {
+          type: 'number',
+          default: mcpWebContextLimits.resolve(MCP_WEB_CONTEXT_LIMIT_IDS.defaultTimeoutMs),
+        },
+        max_file_bytes: {
+          type: 'number',
+          default: mcpWebContextLimits.resolve(MCP_WEB_CONTEXT_LIMIT_IDS.defaultMaxFileBytes),
+        },
       },
       required: ['file_path'],
     },

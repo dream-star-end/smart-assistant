@@ -43,24 +43,34 @@ import {
   verifyContainerPreviewAssertion,
 } from '@openclaude/protocol/containerPreviewAuth'
 import { type RawData, WebSocket, WebSocketServer } from 'ws'
+import {
+  CONTAINER_PREVIEW_LIMIT_IDS as LIM,
+  bounded,
+  clampCoordinate,
+  clampDelta,
+  containerPreviewLimits,
+  finite,
+  isRecord,
+  parsePositiveSafeInteger,
+} from './containerPreviewLimits.js'
 
-const MAX_CONTROL_BYTES = 64 * 1024
-const MAX_BUFFERED_BYTES = 2 * 1024 * 1024
-const OPEN_TIMEOUT_MS = 5_000
-const INITIALIZATION_TIMEOUT_MS = 30_000
-const HARD_TIMEOUT_MS = 15 * 60_000
-const IDLE_TIMEOUT_MS = 3 * 60_000
-const PROBE_TIMEOUT_MS = 8_000
+const MAX_CONTROL_BYTES = containerPreviewLimits.resolve(LIM.maxControlBytes)
+const MAX_BUFFERED_BYTES = containerPreviewLimits.resolve(LIM.maxBufferedBytes)
+const OPEN_TIMEOUT_MS = containerPreviewLimits.resolve(LIM.openTimeoutMs)
+const INITIALIZATION_TIMEOUT_MS = containerPreviewLimits.resolve(LIM.initializationTimeoutMs)
+const HARD_TIMEOUT_MS = containerPreviewLimits.resolve(LIM.hardTimeoutMs)
+const IDLE_TIMEOUT_MS = containerPreviewLimits.resolve(LIM.idleTimeoutMs)
+const PROBE_TIMEOUT_MS = containerPreviewLimits.resolve(LIM.probeTimeoutMs)
 const PROBE_MAX_REDIRECTS = 5
 const PROBE_SNIFF_BYTES = 64 * 1024
 const MOTION_FRAME_INTERVAL_MS = 84
 const SETTLED_SCREENSHOT_MS = 190
-const CLEANUP_TIMEOUT_MS = 2_000
+const CLEANUP_TIMEOUT_MS = containerPreviewLimits.resolve(LIM.cleanupTimeoutMs)
 const DIRECT_MAX_HTML_BYTES = 4 * 1024 * 1024
 const DIRECT_MAX_REQUEST_BYTES = 16 * 1024 * 1024
-const DIRECT_CONNECT_TIMEOUT_MS = 5_000
-const DIRECT_IDLE_TIMEOUT_MS = 60_000
-const DIRECT_ASSERTION_CACHE_CAP = 4_096
+const DIRECT_CONNECT_TIMEOUT_MS = containerPreviewLimits.resolve(LIM.directConnectTimeoutMs)
+const DIRECT_IDLE_TIMEOUT_MS = containerPreviewLimits.resolve(LIM.directIdleTimeoutMs)
+const DIRECT_ASSERTION_CACHE_CAP = containerPreviewLimits.resolve(LIM.directAssertionCacheCap)
 
 export interface ContainerPreviewLog {
   info(message: string, fields?: Record<string, unknown>): void
@@ -1732,32 +1742,6 @@ function rejectUpgrade(socket: Duplex, status: number, message: string): void {
   try {
     socket.destroy()
   } catch {}
-}
-
-function parsePositiveSafeInteger(value: string | undefined): number | null {
-  if (!value || !/^[1-9][0-9]{0,15}$/.test(value)) return null
-  const parsed = Number(value)
-  return Number.isSafeInteger(parsed) ? parsed : null
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return !!value && typeof value === 'object' && !Array.isArray(value)
-}
-
-function finite(value: unknown): value is number {
-  return typeof value === 'number' && Number.isFinite(value)
-}
-
-function clampCoordinate(value: number, limit: number): number {
-  return Math.min(limit, Math.max(0, value))
-}
-
-function clampDelta(value: number): number {
-  return Math.min(4_000, Math.max(-4_000, value))
-}
-
-function bounded(value: string, max: number): string {
-  return value.length <= max ? value : value.slice(0, max)
 }
 
 function userSafeOpenError(err: unknown): string {

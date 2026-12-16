@@ -1,5 +1,9 @@
 import type { CodexProviderConfigOverride } from './engine/codexShared.js'
 import type { AgentSession } from './sessionTypes.js'
+import {
+  SPECULATIVE_PREHEAT_LIMIT_IDS,
+  speculativePreheatLimits,
+} from './speculativePreheatLimits.js'
 
 export type PreheatPreparation = {
   effortLevel?: string
@@ -17,17 +21,15 @@ type Reservation = { session: AgentSession; runner: AgentSession['runner']; time
 const owners = new WeakMap<object, Map<string, Reservation>>()
 const debounceStamps = new WeakMap<object, Map<string, number>>()
 
-export const DEFAULT_MAX_UNUSED_PREHEATS = 2
-export const UNUSED_PREHEAT_TTL_MS = 180_000
-export const DEFAULT_PREHEAT_DEBOUNCE_MS = 45_000
-
-const MIN_UNUSED_PREHEAT_CAP = 1
-const MAX_UNUSED_PREHEAT_CAP = 8
-const MIN_UNUSED_PREHEAT_TTL_MS = 10_000
-const MAX_UNUSED_PREHEAT_TTL_MS = 600_000
-const MIN_PREHEAT_DEBOUNCE_MS = 1_000
-const MAX_PREHEAT_DEBOUNCE_MS = 300_000
-const MAX_DEBOUNCE_ENTRIES = 256
+export const DEFAULT_MAX_UNUSED_PREHEATS = speculativePreheatLimits.resolve(
+  SPECULATIVE_PREHEAT_LIMIT_IDS.defaultMaxUnused,
+)
+export const UNUSED_PREHEAT_TTL_MS = speculativePreheatLimits.resolve(
+  SPECULATIVE_PREHEAT_LIMIT_IDS.unusedTtlMs,
+)
+export const DEFAULT_PREHEAT_DEBOUNCE_MS = speculativePreheatLimits.resolve(
+  SPECULATIVE_PREHEAT_LIMIT_IDS.defaultDebounceMs,
+)
 
 function parseBoundedInt(raw: string | undefined, fallback: number, min: number, max: number): number {
   if (!raw) return fallback
@@ -39,27 +41,27 @@ function parseBoundedInt(raw: string | undefined, fallback: number, min: number,
 export function resolveMaxUnusedPreheats(env: NodeJS.ProcessEnv = process.env): number {
   return parseBoundedInt(
     env.OC_PREHEAT_MAX_CONCURRENT,
-    DEFAULT_MAX_UNUSED_PREHEATS,
-    MIN_UNUSED_PREHEAT_CAP,
-    MAX_UNUSED_PREHEAT_CAP,
+    speculativePreheatLimits.resolve(SPECULATIVE_PREHEAT_LIMIT_IDS.defaultMaxUnused),
+    speculativePreheatLimits.resolve(SPECULATIVE_PREHEAT_LIMIT_IDS.minUnusedCap),
+    speculativePreheatLimits.resolve(SPECULATIVE_PREHEAT_LIMIT_IDS.maxUnusedCap),
   )
 }
 
 export function resolveUnusedPreheatTtlMs(env: NodeJS.ProcessEnv = process.env): number {
   return parseBoundedInt(
     env.OC_PREHEAT_TTL_MS,
-    UNUSED_PREHEAT_TTL_MS,
-    MIN_UNUSED_PREHEAT_TTL_MS,
-    MAX_UNUSED_PREHEAT_TTL_MS,
+    speculativePreheatLimits.resolve(SPECULATIVE_PREHEAT_LIMIT_IDS.unusedTtlMs),
+    speculativePreheatLimits.resolve(SPECULATIVE_PREHEAT_LIMIT_IDS.minUnusedTtlMs),
+    speculativePreheatLimits.resolve(SPECULATIVE_PREHEAT_LIMIT_IDS.maxUnusedTtlMs),
   )
 }
 
 export function resolvePreheatDebounceMs(env: NodeJS.ProcessEnv = process.env): number {
   return parseBoundedInt(
     env.OC_PREHEAT_DEBOUNCE_MS,
-    DEFAULT_PREHEAT_DEBOUNCE_MS,
-    MIN_PREHEAT_DEBOUNCE_MS,
-    MAX_PREHEAT_DEBOUNCE_MS,
+    speculativePreheatLimits.resolve(SPECULATIVE_PREHEAT_LIMIT_IDS.defaultDebounceMs),
+    speculativePreheatLimits.resolve(SPECULATIVE_PREHEAT_LIMIT_IDS.minDebounceMs),
+    speculativePreheatLimits.resolve(SPECULATIVE_PREHEAT_LIMIT_IDS.maxDebounceMs),
   )
 }
 
@@ -109,7 +111,7 @@ export function recordPreheatAttempt(
     debounceStamps.set(host, stamps)
   }
   stamps.set(`${sessionKey}:${modelKey}`, nowMs)
-  if (stamps.size > MAX_DEBOUNCE_ENTRIES) {
+  if (speculativePreheatLimits.enforce(SPECULATIVE_PREHEAT_LIMIT_IDS.maxDebounceEntries, stamps.size).exceeded) {
     for (const [k, ts] of stamps) {
       if (nowMs - ts >= debounceMs) stamps.delete(k)
     }

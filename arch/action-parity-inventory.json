@@ -1,9 +1,9 @@
 {
   "schemaVersion": 1,
   "summary": {
-    "totalEntries": 582,
+    "totalEntries": 583,
     "bySurface": {
-      "http_commercial": 377,
+      "http_commercial": 378,
       "http_org": 40,
       "system_operation": 55,
       "gateway_bridge": 110
@@ -13,7 +13,7 @@
       "partial": 79,
       "manual_l3": 69,
       "exempt_internal": 12,
-      "unresolved": 334
+      "unresolved": 335
     },
     "byBusinessCapability": {
       "readable": 84,
@@ -21,7 +21,7 @@
       "confirm_required": 37,
       "manual_only": 102,
       "exempt": 12,
-      "unverified": 334
+      "unverified": 335
     },
     "criticalDomainCount": 124,
     "linkedOperationCount": 90
@@ -3277,6 +3277,21 @@
       "operationIds": [],
       "subAction": null,
       "businessHandler": "handleAdminResponseRatings",
+      "authoritativePolicyId": "",
+      "coverageStatus": "unresolved",
+      "businessCapability": "unverified",
+      "criticalDomain": false,
+      "owner": "admin-ops",
+      "targetMilestone": "P3"
+    },
+    {
+      "actionKey": "http_commercial:GET:/api/admin/rsi-cockpit/overview",
+      "sourceSurface": "http_commercial",
+      "method": "GET",
+      "canonicalPath": "/api/admin/rsi-cockpit/overview",
+      "operationIds": [],
+      "subAction": null,
+      "businessHandler": "handleAdminRsiCockpitOverview",
       "authoritativePolicyId": "",
       "coverageStatus": "unresolved",
       "businessCapability": "unverified",

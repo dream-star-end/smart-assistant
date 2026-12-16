@@ -32,38 +32,40 @@ import {
   upsertResponseRating,
   upsertResponseRatingNudge,
 } from "../responseRatings.js";
+import { RESPONSE_RATING_LIMIT_IDS, responseRatingLimits } from "./responseRatingsLimits.js";
 
 const RATING_VALUES = new Set(["up", "down"]);
-const MAX_MESSAGE_ID = 256;
-const MAX_SESSION_ID = 128;
-const MAX_TRACE_ID = 128;
-const MAX_MODEL = 128;
-const MAX_TAGS = 8;
-const MAX_TAG_LEN = 32;
-const MAX_COMMENT = 500;
 
 /** 截断而不抛错:超长语义无损,截断后照常入库。空串 / 非字符串 → null。 */
-function clampStr(v: unknown, max: number): string | null {
+function clampStr(v: unknown, max: number, limitId?: string): string | null {
   if (typeof v !== "string") return null;
   const t = v.trim();
   if (!t) return null;
-  return t.length <= max ? t : t.slice(0, max);
+  if (t.length <= max) return t;
+  if (limitId) responseRatingLimits.enforce(limitId, t.length);
+  return t.slice(0, max);
 }
 
 /** 归一化 tags:去空、去重、逐个截断 ≤32 字符、最多 8 个。非数组 → 空数组。 */
 function normalizeTags(v: unknown): string[] {
   if (!Array.isArray(v)) return [];
+  const maxTags = responseRatingLimits.resolve(RESPONSE_RATING_LIMIT_IDS.maxTags);
+  const maxTagLen = responseRatingLimits.resolve(RESPONSE_RATING_LIMIT_IDS.maxTagLen);
   const out: string[] = [];
   const seen = new Set<string>();
   for (const raw of v) {
     if (typeof raw !== "string") continue;
     const t = raw.trim();
     if (!t) continue;
-    const clamped = t.length <= MAX_TAG_LEN ? t : t.slice(0, MAX_TAG_LEN);
+    if (t.length > maxTagLen) responseRatingLimits.enforce(RESPONSE_RATING_LIMIT_IDS.maxTagLen, t.length);
+    const clamped = t.length <= maxTagLen ? t : t.slice(0, maxTagLen);
     if (seen.has(clamped)) continue;
     seen.add(clamped);
     out.push(clamped);
-    if (out.length >= MAX_TAGS) break;
+    if (out.length >= maxTags) {
+      if (v.length > maxTags) responseRatingLimits.enforce(RESPONSE_RATING_LIMIT_IDS.maxTags, v.length);
+      break;
+    }
   }
   return out;
 }
@@ -74,7 +76,11 @@ export function normalizeResponseRatingReason(
   rawComment: unknown,
 ): { tags: string[]; comment: string | null } {
   const tags = normalizeTags(rawTags);
-  const comment = clampStr(rawComment, MAX_COMMENT);
+  const comment = clampStr(
+    rawComment,
+    responseRatingLimits.resolve(RESPONSE_RATING_LIMIT_IDS.maxComment),
+    RESPONSE_RATING_LIMIT_IDS.maxComment,
+  );
   if (rating === "down" && tags.length === 0 && comment === null) tags.push("未说明原因");
   return { tags, comment };
 }
@@ -98,9 +104,14 @@ export async function handlePostResponseRating(
     throw new HttpError(400, "VALIDATION", "invalid body");
   }
 
+  const maxMessageId = responseRatingLimits.resolve(RESPONSE_RATING_LIMIT_IDS.maxMessageId);
+  const maxSessionId = responseRatingLimits.resolve(RESPONSE_RATING_LIMIT_IDS.maxSessionId);
+  const maxTraceId = responseRatingLimits.resolve(RESPONSE_RATING_LIMIT_IDS.maxTraceId);
+  const maxModel = responseRatingLimits.resolve(RESPONSE_RATING_LIMIT_IDS.maxModel);
+
   const nudgeAction = body.nudgeAction;
   if (nudgeAction === "expose" || nudgeAction === "dismiss") {
-    const messageId = clampStr(body.messageId, MAX_MESSAGE_ID);
+    const messageId = clampStr(body.messageId, maxMessageId, RESPONSE_RATING_LIMIT_IDS.maxMessageId);
     const sampleBucket = Number(body.sampleBucket);
     if (!messageId || !Number.isInteger(sampleBucket) || sampleBucket < 0 || sampleBucket > 9) {
       throw new HttpError(400, "VALIDATION", "invalid rating nudge body");
@@ -108,8 +119,8 @@ export async function handlePostResponseRating(
     const nudge = await upsertResponseRatingNudge({
       userId: user.id,
       messageId,
-      sessionId: clampStr(body.sessionId, MAX_SESSION_ID),
-      traceId: clampStr(body.traceId, MAX_TRACE_ID),
+      sessionId: clampStr(body.sessionId, maxSessionId, RESPONSE_RATING_LIMIT_IDS.maxSessionId),
+      traceId: clampStr(body.traceId, maxTraceId, RESPONSE_RATING_LIMIT_IDS.maxTraceId),
       clientBuild: clampStr(body.clientBuild, 64),
       sampleBucket,
       action: nudgeAction,
@@ -131,7 +142,10 @@ export async function handlePostResponseRating(
       issues: [{ path: "messageId", message: "empty" }],
     });
   }
-  const messageId = messageIdRaw.slice(0, MAX_MESSAGE_ID);
+  if (messageIdRaw.length > maxMessageId) {
+    responseRatingLimits.enforce(RESPONSE_RATING_LIMIT_IDS.maxMessageId, messageIdRaw.length);
+  }
+  const messageId = messageIdRaw.slice(0, maxMessageId);
 
   const { tags, comment } = normalizeResponseRatingReason(
     rating as "up" | "down", body.tags, body.comment,
@@ -144,12 +158,13 @@ export async function handlePostResponseRating(
     });
   }
 
+  const safeModel = clampStr(body.model, maxModel, RESPONSE_RATING_LIMIT_IDS.maxModel);
   await upsertResponseRating({
     userId: user.id,
-    sessionId: clampStr(body.sessionId, MAX_SESSION_ID),
+    sessionId: clampStr(body.sessionId, maxSessionId, RESPONSE_RATING_LIMIT_IDS.maxSessionId),
     messageId,
-    traceId: clampStr(body.traceId, MAX_TRACE_ID),
-    model: clampStr(body.model, MAX_MODEL),
+    traceId: clampStr(body.traceId, maxTraceId, RESPONSE_RATING_LIMIT_IDS.maxTraceId),
+    model: safeModel,
     rating: rating as "up" | "down",
     tags,
     comment,
@@ -159,7 +174,7 @@ export async function handlePostResponseRating(
   ctx.log.info("response_rating_submitted", {
     user_id: user.id,
     rating,
-    model: clampStr(body.model, MAX_MODEL),
+    model: safeModel,
   });
   sendJson(res, 200, { ok: true });
 }
@@ -183,7 +198,11 @@ export async function handleGetResponseRatings(
     return;
   }
 
-  const safeSessionId = sessionId.slice(0, MAX_SESSION_ID);
+  const maxSessionId = responseRatingLimits.resolve(RESPONSE_RATING_LIMIT_IDS.maxSessionId);
+  if (sessionId.length > maxSessionId) {
+    responseRatingLimits.enforce(RESPONSE_RATING_LIMIT_IDS.maxSessionId, sessionId.length);
+  }
+  const safeSessionId = sessionId.slice(0, maxSessionId);
   const [ratings, nudges] = await Promise.all([
     listSessionRatings(user.id, safeSessionId),
     listSessionRatingNudges(user.id, safeSessionId),

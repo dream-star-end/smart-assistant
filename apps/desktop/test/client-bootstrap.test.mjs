@@ -3,6 +3,7 @@ import test from 'node:test'
 
 import {
   CLIENT_BOOTSTRAP_PROTOCOL_VERSION,
+  createBootstrapPendingDecisionsBridge,
   fetchClientBootstrap,
   normalizeClientBootstrap,
 } from '../src/clientBootstrap.mjs'
@@ -99,4 +100,46 @@ test('normalizeClientBootstrap sanitizes unknown upgradePolicy and malformed fie
   assert.equal(normalized.upgradePolicy, 'none')
   assert.equal(normalized.deployEnv, 'prod')
   assert.deepEqual(normalized.capabilities.oauthProviders, ['linuxdo'])
+})
+
+test('createBootstrapPendingDecisionsBridge loads and runs under plain native Node without tsx', async () => {
+  const seen = []
+  const bridge = await createBootstrapPendingDecisionsBridge({
+    profileId: 'prod',
+    origin: 'https://claudeai.chat/',
+    clientVersion: '0.5.3',
+    getAccessToken: async () => 'jwt-native-node',
+    fallbackPollMs: 0,
+    fetchImpl: async (url, init) => {
+      seen.push({ url, auth: init.headers.authorization })
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({
+          items: [
+            {
+              id: 'taskboard:t-native',
+              source: 'taskboard',
+              sourceId: 't-native',
+              userId: 'u-1',
+              sessionId: 's-1',
+              title: '原生 Node 加载验证',
+              summary: '零 tsx 依赖',
+              riskLevel: 'low',
+              status: 'pending',
+              metadata: {},
+              createdAt: '2026-12-16T08:00:00Z',
+              expiresAt: null,
+              allowedActions: ['approve', 'deny'],
+            },
+          ],
+        }),
+      }
+    },
+  })
+  const result = await bridge.refresh()
+  assert.equal(result.status, 'ok')
+  assert.equal(seen[0].auth, 'Bearer jwt-native-node')
+  assert.deepEqual(bridge.getSnapshot().items.map((i) => i.id), ['taskboard:t-native'])
+  bridge.dispose()
 })
