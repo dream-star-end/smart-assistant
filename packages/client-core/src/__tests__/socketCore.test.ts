@@ -373,4 +373,25 @@ describe('ChatSocketCore zero-DOM transport & lifecycle hooks (P1-3B)', () => {
 
     h.socket.stop()
   })
+
+  it('recovers from a latched offline state when returning to foreground while host is online', () => {
+    const h = createHarness()
+    try {
+      h.socket.start()
+      h.socket.setGateReady(true)
+      const first = h.sockets[0]!
+      first.open()
+      first.readyState = 3
+      h.setOnline(false)
+      assert.equal(h.socket.statusLabel, '离线')
+
+      // Simulate host network restored without firing `online` event before foreground resume
+      h.host.isOnline = () => true
+      h.setBackground(false)
+      assert.equal(h.socket.isBrowserOnline, true)
+      assert.equal(h.sockets.length, 2)
+    } finally {
+      h.socket.stop()
+    }
+  })
 })

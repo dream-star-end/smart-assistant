@@ -520,18 +520,58 @@ export function applySessionSnapshotToSocket(
   });
 }
 
-export function armSnapshotWatchdogTimer(ctx: SocketCtx): void {
-  if (!ctx.deps.readSessionSnapshot) return;
-  const triggeredAt = Date.now();
+const pendingSnapshotWatch = new WeakMap<
+  SocketCtx,
+  { earliestTriggeredAt: number; latestTriggeredAt: number; deadlineAt: number }
+>();
+
+function scheduleSnapshotWatch(
+  ctx: SocketCtx,
+  triggeredAt: number,
+  delayMs: number,
+): void {
+  const deadlineAt = Date.now() + delayMs;
+  const entry = { earliestTriggeredAt: triggeredAt, latestTriggeredAt: triggeredAt, deadlineAt };
   if (ctx.snapshotWatchTimer) clearTimeout(ctx.snapshotWatchTimer);
+  pendingSnapshotWatch.set(ctx, entry);
   ctx.snapshotWatchTimer = setTimeout(() => {
     ctx.snapshotWatchTimer = null;
-    for (const sessId of snapshotWatchTargets(ctx.sessions, ctx.activeSessionId)) {
-      if ((ctx.snapshotAckAt.get(sessId) ?? 0) < triggeredAt) {
+    pendingSnapshotWatch.delete(ctx);
+    const targets = snapshotWatchTargets(ctx.sessions, ctx.activeSessionId);
+    for (const sessId of targets) {
+      if ((ctx.snapshotAckAt.get(sessId) ?? -1) < entry.earliestTriggeredAt) {
         void fetchSessionSnapshotHttp(ctx, sessId, { retry: true });
       }
     }
-  }, SNAPSHOT_ACK_TIMEOUT_MS);
+    if (entry.latestTriggeredAt > entry.earliestTriggeredAt) {
+      const needsFollowUp = targets.some(
+        (sessId) =>
+          !ctx.snapshotHttpInFlight.has(sessId) &&
+          (ctx.snapshotAckAt.get(sessId) ?? -1) < entry.latestTriggeredAt,
+      );
+      if (needsFollowUp) {
+        const remaining = Math.max(0, entry.latestTriggeredAt + SNAPSHOT_ACK_TIMEOUT_MS - Date.now());
+        scheduleSnapshotWatch(ctx, entry.latestTriggeredAt, remaining);
+      }
+    }
+  }, delayMs);
+}
+
+export function armSnapshotWatchdogTimer(ctx: SocketCtx): void {
+  if (!ctx.deps.readSessionSnapshot) return;
+  const now = Date.now();
+  const existing = ctx.snapshotWatchTimer ? pendingSnapshotWatch.get(ctx) : undefined;
+  if (existing && existing.deadlineAt > now) {
+    const targets = snapshotWatchTargets(ctx.sessions, ctx.activeSessionId);
+    const hasUnackedFromPrior = targets.some(
+      (sessId) => (ctx.snapshotAckAt.get(sessId) ?? -1) < existing.earliestTriggeredAt,
+    );
+    if (hasUnackedFromPrior) {
+      existing.latestTriggeredAt = Math.max(existing.latestTriggeredAt, now);
+      return;
+    }
+  }
+  scheduleSnapshotWatch(ctx, now, SNAPSHOT_ACK_TIMEOUT_MS);
 }
 
 export function fetchSessionSnapshotHttp(

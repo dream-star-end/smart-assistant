@@ -5,10 +5,7 @@ import {
   KEEPALIVE_INTERVAL_MS,
   OFFLINE_LATCH_GRACE_MS,
   PROBE_TIMEOUT_KEEPALIVE_MS,
-  PROBE_TIMEOUT_VISIBILITY_MS,
   SAFE_WS_BUFFER_BYTES,
-  VISIBILITY_PROBE_GRACE_AFTER_OPEN_MS,
-  VISIBILITY_RECONNECT_COOLDOWN_MS,
   WS_CLOSE_CODE_STALLED,
   backoffDelay,
   classifyClose,
@@ -22,14 +19,22 @@ import {
   createTextReplayProbe,
   prepareFirstTextPaint,
 } from '../socket/pureHelpers'
+import {
+  type TransportSelfHealHooks,
+  armConnectHandshakeWatchdog,
+  canAttemptMissingTokenAuthRecovery,
+  clearConnectHandshakeWatchdog,
+  forceCloseTimedOutHandshake,
+  hasReconnectChainPending,
+  isHostExplicitlyOffline,
+  runNotifyNetworkOfflineFlow,
+  runNotifyNetworkOnlineFlow,
+  runNotifyTabVisibleFlow,
+  runProbeWsAliveOnSocket,
+  runRetryConnectNowFlow,
+} from './connectionSelfHeal'
 import { bufferStampedFrameDuringDurableHydration } from './outboundFramePump'
 import type { SocketCoreCtx } from './types'
-
-function isHostExplicitlyOffline(ctx: SocketCoreCtx): boolean {
-  if (ctx.host?.isOnline) return ctx.host.isOnline() === false
-  if (ctx.host?.runtimeEnv) return ctx.host.runtimeEnv.isOnline() === false
-  return false
-}
 
 function resolveHostSocketUrl(ctx: SocketCoreCtx): string | null {
   if (ctx.host?.resolveWsUrl) return ctx.host.resolveWsUrl()
@@ -115,6 +120,10 @@ function handleIngress(ctx: SocketCoreCtx, ws: WebSocketLike, raw: unknown): boo
     ws.close(4509, 'server_restart')
     return true
   }
+  if (ctx.snapshotWatchTimer) {
+    clearTimeout(ctx.snapshotWatchTimer)
+    ctx.snapshotWatchTimer = null
+  }
   ctx.armSnapshotWatchdog()
   if (ctx.activeSessionId) ctx.reconcileSession(ctx.activeSessionId)
   return true
@@ -162,22 +171,7 @@ export function probeWsAliveOnSocket(
   timeoutMs: number,
   label: string,
 ): void {
-  if (!ws || ws.readyState !== 1 || ctx.ws !== ws || ctx.pendingPing) return
-  ctx.pingNonce += 1
-  const id = ctx.pingNonce
-  if (!ctx.safeWsSend(JSON.stringify({ type: 'ping', id }))) return
-  const timeoutId = setTimeout(() => {
-    if (!ctx.pendingPing || ctx.pendingPing.id !== id) return
-    ctx.pendingPing = null
-    if (ctx.ws !== ws || ws.readyState !== 1) return
-    const code = label === 'keepalive' ? 4001 : 4000
-    try {
-      ws.close(code, `${label} ping timeout`)
-    } catch (err) {
-      void err
-    }
-  }, timeoutMs)
-  ctx.pendingPing = { id, ws, timeoutId, label }
+  runProbeWsAliveOnSocket(ctx, ws, timeoutMs, label)
 }
 
 export function clearReconnectTimersInSocket(ctx: SocketCoreCtx): void {
@@ -209,6 +203,21 @@ function tearDownAuthInSocket(ctx: SocketCoreCtx, expectedEpoch: number): void {
   ctx.setStatus('未连接', 'disconnected')
 }
 
+function scheduleDeferredReconnectAfterAuthStale(ctx: SocketCoreCtx): void {
+  if (!ctx.gateReady || !ctx.laneReady || !ctx.isBrowserOnline || ctx.deps.getAuthEpoch() < 0) {
+    return
+  }
+  clearReconnectTimersInSocket(ctx)
+  const { delay, nextAttempts } = nextReconnectDelay({ serverHintedDelay: 0 }, ctx.reconnectAttempts)
+  ctx.reconnectAttempts = nextAttempts
+  ctx.setStatus('会话续期中…', 'connecting')
+  ctx.reconnectTimer = setTimeout(() => {
+    ctx.reconnectTimer = null
+    ctx.connect()
+  }, delay)
+  ctx.scheduleNotify()
+}
+
 export function startWsAuthRecoveryInSocket(ctx: SocketCoreCtx): void {
   if (ctx.wsAuthRefreshInFlight) return
   ctx.wsAuthRefreshInFlight = true
@@ -223,10 +232,28 @@ export function startWsAuthRecoveryInSocket(ctx: SocketCoreCtx): void {
     } catch {
       outcome = { kind: 'transient', epoch: sessionEpoch, retryAfterMs: 1_000 }
     }
-    if (ctx.authEpoch !== socketEpoch || ctx.deps.getAuthEpoch() !== sessionEpoch) return
+    if (ctx.authEpoch !== socketEpoch) return
+    if (ctx.deps.getAuthEpoch() !== sessionEpoch) {
+      ctx.wsAuthRefreshInFlight = false
+      if (ctx.gateReady && ctx.laneReady && ctx.isBrowserOnline && ctx.deps.getAuthEpoch() >= 0) {
+        if (ctx.deps.getToken()) {
+          ctx.connect()
+          if (!hasReconnectChainPending(ctx) && resolveHostSocketUrl(ctx) !== null) {
+            scheduleDeferredReconnectAfterAuthStale(ctx)
+          }
+        } else {
+          scheduleDeferredReconnectAfterAuthStale(ctx)
+        }
+      }
+      return
+    }
     if (outcome.kind === 'success') {
       ctx.wsAuthRefreshInFlight = false
-      if (ctx.deps.getToken()) ctx.connect()
+      if (ctx.deps.getToken()) {
+        ctx.connect()
+      } else {
+        scheduleDeferredReconnectAfterAuthStale(ctx)
+      }
       return
     }
     if (outcome.kind === 'invalid') {
@@ -236,6 +263,7 @@ export function startWsAuthRecoveryInSocket(ctx: SocketCoreCtx): void {
     }
     if (outcome.kind === 'stale') {
       ctx.wsAuthRefreshInFlight = false
+      scheduleDeferredReconnectAfterAuthStale(ctx)
       return
     }
     ctx.setStatus('会话续期中…', 'connecting')
@@ -248,7 +276,10 @@ export function startWsAuthRecoveryInSocket(ctx: SocketCoreCtx): void {
 }
 
 function schedulePolicyReconnectInSocket(ctx: SocketCoreCtx, status: string): void {
-  if (!ctx.deps.getToken()) return
+  if (!ctx.deps.getToken()) {
+    if (canAttemptMissingTokenAuthRecovery(ctx)) startWsAuthRecoveryInSocket(ctx)
+    return
+  }
   clearReconnectTimersInSocket(ctx)
   const delay = backoffDelay(ctx.reconnectAttempts)
   ctx.reconnectAttempts += 1
@@ -265,6 +296,7 @@ function schedulePolicyReconnectInSocket(ctx: SocketCoreCtx, status: string): vo
     }
   }, 1000)
   ctx.reconnectTimer = setTimeout(() => {
+    ctx.reconnectTimer = null
     ctx.policyReconnectUntilMs = 0
     ctx.connect()
   }, delay)
@@ -328,7 +360,9 @@ function refreshOpenGoalsAndStudio(ctx: SocketCoreCtx): void {
   }
 }
 
-function handleSocketOpen(ctx: SocketCoreCtx): void {
+function handleSocketOpen(ctx: SocketCoreCtx, ws: WebSocketLike): void {
+  if (ctx.ws !== ws) return
+  clearConnectHandshakeWatchdog(ctx, ws)
   const reconnected = ctx.everOpened
   ctx.isBrowserOnline = true
   ctx.pendingBrowserOfflineAt = 0
@@ -347,6 +381,10 @@ function handleSocketOpen(ctx: SocketCoreCtx): void {
     ctx.sendHelloFrame()
   } catch (err) {
     void err
+  }
+  if (ctx.snapshotWatchTimer) {
+    clearTimeout(ctx.snapshotWatchTimer)
+    ctx.snapshotWatchTimer = null
   }
   ctx.armSnapshotWatchdog()
   ctx.contextCompact.flushAbandonedModelSwitches()
@@ -417,7 +455,6 @@ function scheduleStandardReconnectOnClose(
   decision: ReturnType<typeof classifyClose>,
 ): void {
   clearReconnectTimersInSocket(ctx)
-  if (!ctx.deps.getToken()) return
   if (ctx.pendingBrowserOfflineAt > 0) {
     const elapsed = Date.now() - ctx.pendingBrowserOfflineAt
     const stillOffline = isHostExplicitlyOffline(ctx)
@@ -426,6 +463,10 @@ function scheduleStandardReconnectOnClose(
   }
   if (!ctx.isBrowserOnline) {
     ctx.setStatus('离线', 'disconnected')
+    return
+  }
+  if (!ctx.deps.getToken()) {
+    if (canAttemptMissingTokenAuthRecovery(ctx)) startWsAuthRecoveryInSocket(ctx)
     return
   }
   ctx.setProvisioningBanner(decision.provisioning)
@@ -457,7 +498,10 @@ function scheduleStandardReconnectOnClose(
   } else if (!ctx.everOpened) {
     ctx.setStatus('连接中…', 'connecting')
   }
-  ctx.reconnectTimer = setTimeout(() => ctx.connect(), delay)
+  ctx.reconnectTimer = setTimeout(() => {
+    ctx.reconnectTimer = null
+    ctx.connect()
+  }, delay)
   ctx.scheduleNotify()
 }
 
@@ -466,6 +510,7 @@ function handleSocketClose(
   ws: WebSocketLike,
   e: { code?: number; reason?: string },
 ): void {
+  clearConnectHandshakeWatchdog(ctx, ws)
   forgetIngress(ws)
   if (ctx.keepAliveTimer) {
     clearInterval(ctx.keepAliveTimer)
@@ -509,21 +554,28 @@ function handleSocketClose(
     return
   }
   if (decision.action === 'auth_1008') {
-    if (ctx.deps.getToken()) startWsAuthRecoveryInSocket(ctx)
-    else tearDownAuthInSocket(ctx, ctx.deps.getAuthEpoch())
+    if (ctx.deps.getToken() || canAttemptMissingTokenAuthRecovery(ctx)) {
+      startWsAuthRecoveryInSocket(ctx)
+    } else {
+      tearDownAuthInSocket(ctx, ctx.deps.getAuthEpoch())
+    }
     return
   }
   scheduleStandardReconnectOnClose(ctx, decision)
 }
 
 export function openSocketConnection(ctx: SocketCoreCtx): void {
-  const token = ctx.deps.getToken()
-  if (!token || !ctx.gateReady || !ctx.laneReady || ctx.wsAuthRefreshInFlight) {
+  if (!ctx.gateReady || !ctx.laneReady || ctx.wsAuthRefreshInFlight) {
     return
   }
   if (ctx.ws && ctx.ws.readyState < 2) return
   if (!ctx.isBrowserOnline) {
     ctx.setStatus('离线', 'disconnected')
+    return
+  }
+  const token = ctx.deps.getToken()
+  if (!token) {
+    if (canAttemptMissingTokenAuthRecovery(ctx)) startWsAuthRecoveryInSocket(ctx)
     return
   }
   const url = resolveHostSocketUrl(ctx)
@@ -548,14 +600,17 @@ export function openSocketConnection(ctx: SocketCoreCtx): void {
     })
   } catch {
     ctx.setStatus('连接失败', 'disconnected')
+    scheduleStandardReconnectOnClose(ctx, classifyClose(1006, 'connect_error'))
     return
   }
   if (!ws) {
     ctx.setStatus('未连接', 'disconnected')
+    scheduleStandardReconnectOnClose(ctx, classifyClose(1006, 'connect_null'))
     return
   }
+  clearReconnectTimersInSocket(ctx)
   ctx.ws = ws
-  ws.onopen = () => handleSocketOpen(ctx)
+  ws.onopen = () => handleSocketOpen(ctx, ws)
   if (ctx.keepAliveTimer) clearInterval(ctx.keepAliveTimer)
   ctx.keepAliveTimer = setInterval(() => {
     probeWsAliveOnSocket(ctx, ws, PROBE_TIMEOUT_KEEPALIVE_MS, 'keepalive')
@@ -565,9 +620,13 @@ export function openSocketConnection(ctx: SocketCoreCtx): void {
     /* close event provides code & reason */
   }
   ws.onclose = (e) => handleSocketClose(ctx, ws, e)
+  armConnectHandshakeWatchdog(ctx, ws, (timedOutWs) =>
+    forceCloseTimedOutHandshake(ctx, timedOutWs, handleSocketClose),
+  )
 }
 
 export function teardownSocketOnStop(ctx: SocketCoreCtx): void {
+  clearConnectHandshakeWatchdog(ctx)
   offered.delete(ctx)
   forgetIngress(ctx.ws)
   ctx.authEpoch += 1
@@ -631,6 +690,7 @@ export function setGateReadyOnSocket(ctx: SocketCoreCtx, ready: boolean): void {
   ctx.gateReady = ready
   if (ready && !was) ctx.connect()
   if (!ready && was) {
+    clearConnectHandshakeWatchdog(ctx)
     offered.delete(ctx)
     forgetIngress(ctx.ws)
     ctx.resetUnadmittedDispatchesForReplay()
@@ -654,66 +714,26 @@ export function setGateReadyOnSocket(ctx: SocketCoreCtx, ready: boolean): void {
   }
 }
 
+const selfHealHooks: TransportSelfHealHooks = {
+  resolveUrl: resolveHostSocketUrl,
+  clearReconnectTimers: clearReconnectTimersInSocket,
+  forgetIngress,
+  startAuthRecovery: startWsAuthRecoveryInSocket,
+  scheduleStandardReconnect: scheduleStandardReconnectOnClose,
+}
+
 export function retryConnectNowFlow(ctx: SocketCoreCtx, label = '重新连接中…'): boolean {
-  if (!ctx.deps.getToken() || ctx.wsAuthRefreshInFlight) return false
-  if (ctx.ws && ctx.ws.readyState < 2) return false
-  if (isHostExplicitlyOffline(ctx)) {
-    ctx.isBrowserOnline = false
-    ctx.setStatus('离线', 'disconnected')
-    return false
-  }
-  ctx.isBrowserOnline = true
-  ctx.pendingBrowserOfflineAt = 0
-  ctx.reconnectAttempts = 0
-  ctx.policyReconnectUntilMs = 0
-  clearReconnectTimersInSocket(ctx)
-  ctx.setStatus(label, 'connecting')
-  ctx.connect()
-  return true
+  return runRetryConnectNowFlow(ctx, label, selfHealHooks)
 }
 
 export function notifyNetworkOfflineFlow(ctx: SocketCoreCtx): void {
-  if (!ctx.isBrowserOnline) return
-  if (ctx.ws && ctx.ws.readyState === 1) {
-    ctx.pendingBrowserOfflineAt = Date.now()
-    return
-  }
-  ctx.isBrowserOnline = false
-  clearReconnectTimersInSocket(ctx)
-  ctx.setProvisioningBanner(false)
-  ctx.setStatus('离线', 'disconnected')
+  runNotifyNetworkOfflineFlow(ctx, clearReconnectTimersInSocket)
 }
 
 export function notifyNetworkOnlineFlow(ctx: SocketCoreCtx): void {
-  ctx.pendingBrowserOfflineAt = 0
-  ctx.isBrowserOnline = true
-  if (!ctx.deps.getToken() || ctx.wsAuthRefreshInFlight) return
-  ctx.reconnectAttempts = 0
-  ctx.policyReconnectUntilMs = 0
-  clearReconnectTimersInSocket(ctx)
-  ctx.armSnapshotWatchdog()
-  if (ctx.ws && ctx.ws.readyState < 2) return
-  ctx.connect()
+  runNotifyNetworkOnlineFlow(ctx, selfHealHooks)
 }
 
 export function notifyTabVisibleFlow(ctx: SocketCoreCtx): void {
-  if (!ctx.deps.getToken() || !ctx.isBrowserOnline || ctx.wsAuthRefreshInFlight) return
-  ctx.armSnapshotWatchdog()
-  if (!ctx.ws || ctx.ws.readyState >= 2) {
-    const now = Date.now()
-    if (ctx.policyReconnectUntilMs > now) return
-    if (now - ctx.lastVisibilityReconnectAt < VISIBILITY_RECONNECT_COOLDOWN_MS) return
-    ctx.lastVisibilityReconnectAt = now
-    clearReconnectTimersInSocket(ctx)
-    ctx.connect()
-    return
-  }
-  const openedAgo =
-    ctx.lastOpenAtMs > 0 ? Date.now() - ctx.lastOpenAtMs : Number.POSITIVE_INFINITY
-  if (
-    openedAgo >= VISIBILITY_PROBE_GRACE_AFTER_OPEN_MS &&
-    !ctx.contextCompact.hasPendingModelSwitches()
-  ) {
-    probeWsAliveOnSocket(ctx, ctx.ws, PROBE_TIMEOUT_VISIBILITY_MS, 'visibility')
-  }
+  runNotifyTabVisibleFlow(ctx, selfHealHooks)
 }
