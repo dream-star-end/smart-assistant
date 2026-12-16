@@ -6,6 +6,7 @@
  * All `/api/admin/*` routes (except `GET /api/admin/metrics`) are guarded by
  * the router-level `requireAdminVerifyDb` gate in `http/router.ts`.
  */
+import { handleAdminRsiCockpitOverview } from '../../admin/rsiCockpit.js'
 import {
   handleAdminSystemEvalBaseline,
   handleAdminSystemEvalOverview,
@@ -770,11 +771,7 @@ export function buildAdminRoutes(): Route[] {
     { method: 'GET', path: '/api/admin/messages', handler: handleAdminListInbox },
     { method: 'POST', path: '/api/admin/messages/preview', handler: handleAdminPreviewInbox },
     { method: 'GET', path: '/api/admin/messages/stats', handler: handleAdminInboxStats },
-    {
-      method: 'GET',
-      path: '/api/admin/messages/email-config',
-      handler: handleAdminGetInboxEmailConfig,
-    },
+    { method: 'GET', path: '/api/admin/messages/email-config', handler: handleAdminGetInboxEmailConfig },
     { method: 'POST', path: '/api/admin/messages', handler: handleAdminCreateInbox },
     { method: 'DELETE', pathPrefix: '/api/admin/messages/', handler: handleAdminDeleteInbox },
     { method: 'GET', pathPrefix: '/api/admin/sessions/', handler: handleAdminGetSession },
@@ -794,5 +791,6 @@ export function buildAdminRoutes(): Route[] {
     // V6.2 System Quantitative Evaluation & Baseline Snapshots (read-only)
     { method: 'GET', path: '/api/admin/system-eval/overview', handler: handleAdminSystemEvalOverview },
     { method: 'GET', path: '/api/admin/system-eval/baseline', handler: handleAdminSystemEvalBaseline },
+    { method: 'GET', path: '/api/admin/rsi-cockpit/overview', handler: handleAdminRsiCockpitOverview },
   ]
 }

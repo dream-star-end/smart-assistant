@@ -155,3 +155,27 @@ export async function fetchClientBootstrap({
     if (timer) clearTimeout(timer)
   }
 }
+
+/**
+ * Lightweight lazy constructor binding a validated bootstrap profile origin to the
+ * `@openclaude/client-core`-backed Desktop Pending Decisions bridge.
+ */
+export async function createBootstrapPendingDecisionsBridge({
+  profileId = 'prod',
+  origin,
+  clientVersion = '0.5.0',
+  ...rest
+} = {}) {
+  const canonical = validateProfileOrigin(origin)
+  if (!canonical) {
+    throw new TypeError('invalid profile origin')
+  }
+  const { createDesktopPendingDecisionsBridge } = await import('./pendingDecisionsBridge.mjs')
+  return createDesktopPendingDecisionsBridge({
+    profileId,
+    origin: canonical,
+    clientVersion,
+    ...rest,
+  })
+}
+

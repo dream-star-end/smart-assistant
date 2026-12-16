@@ -1,5 +1,8 @@
 import assert from 'node:assert/strict'
+import { cp, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import type { IncomingMessage, ServerResponse } from 'node:http'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import test from 'node:test'
 import { fileURLToPath } from 'node:url'
 import type { Pool } from 'pg'
@@ -12,6 +15,7 @@ import {
 import type { CommercialHttpDeps, RequestContext } from '../http/handlers.js'
 import { buildAdminRoutes } from '../http/routes/tables/adminRouteTable.js'
 import {
+  WAVE0_HARD_LIMITS_BASELINE,
   buildBaselineManifest,
   buildSystemEvalOverview,
   getTopLimitHits,
@@ -219,6 +223,8 @@ test('admin GET emits the v1 wire shape even when PG is offline', async (t) => {
         'gateHealth',
         'limitHitsTop',
         'dataHealth',
+        'hardLimitsDelta',
+        'waveProgress',
       ])
       assert.deepEqual(Object.keys(body.metrics[0]), [
         'id',
@@ -299,3 +305,62 @@ test('voiceTranscribe live limit.hit flows into systemEvalRegistry and overview 
     ),
   )
 })
+
+test('hardLimitsDelta and waveProgress compute exact reduction against Wave 0 cc111a8e2 baseline', async (t) => {
+  const pool = {
+    async query(sql: string) {
+      return { rows: [samples[/FROM (\w+)/.exec(sql)?.[1] ?? '']] }
+    },
+  }
+
+  // 1. Live repo baseline verification
+  const live = await buildSystemEvalOverview(pool, opts)
+  assert.equal(live.hardLimitsDelta.baselineCommit, 'cc111a8e2')
+  assert.equal(live.hardLimitsDelta.wave0Baseline, WAVE0_HARD_LIMITS_BASELINE)
+  assert.equal(live.hardLimitsDelta.wave0Baseline, 1641)
+  assert.ok(
+    live.hardLimitsDelta.currentCount !== null && live.hardLimitsDelta.currentCount <= 1521,
+  )
+  assert.equal(
+    live.hardLimitsDelta.netReduction,
+    WAVE0_HARD_LIMITS_BASELINE - live.hardLimitsDelta.currentCount,
+  )
+  assert.equal(
+    live.hardLimitsDelta.reductionPct,
+    Number(((100 * live.hardLimitsDelta.netReduction!) / WAVE0_HARD_LIMITS_BASELINE).toFixed(2)),
+  )
+  assert.equal(live.waveProgress.readyProtocolCount, 4)
+  assert.equal(live.waveProgress.totalTrackedProtocols, 4)
+  assert.equal(live.waveProgress.protocols.ocp01HardLimits.status, 'active')
+  assert.equal(
+    live.waveProgress.protocols.ocp01HardLimits.netReduction,
+    live.hardLimitsDelta.netReduction,
+  )
+  assert.equal(live.waveProgress.protocols.ocp04CapabilityToken.status, 'wired')
+  assert.equal(live.waveProgress.protocols.ocp05ArtifactSpill.status, 'wired')
+  assert.equal(live.waveProgress.protocols.ocp08SystemEval.measuredMetrics, 5)
+
+  // 2. Deterministic temp fixture + missing baseline graceful fallback
+  const tmpRoot = await mkdtemp(join(tmpdir(), 'sys-eval-delta-'))
+  t.after(() => rm(tmpRoot, { recursive: true, force: true }))
+  await cp(join(opts.repoRoot, 'arch/metrics-registry.yaml'), join(tmpRoot, 'arch/metrics-registry.yaml'))
+
+  const missing = await buildSystemEvalOverview(pool, { ...opts, repoRoot: tmpRoot })
+  assert.equal(missing.hardLimitsDelta.currentCount, null)
+  assert.equal(missing.hardLimitsDelta.netReduction, null)
+  assert.equal(missing.hardLimitsDelta.reductionPct, null)
+  assert.equal(missing.waveProgress.protocols.ocp01HardLimits.status, 'unknown')
+  assert.equal(missing.waveProgress.readyProtocolCount, 3)
+
+  await writeFile(
+    join(tmpRoot, 'arch/hard-limits-baseline.json'),
+    JSON.stringify({ summary: { totalEntries: 1500, totalFiles: 700 }, entries: {} }),
+    'utf8',
+  )
+  const synthetic = await buildSystemEvalOverview(pool, { ...opts, repoRoot: tmpRoot })
+  assert.equal(synthetic.hardLimitsDelta.currentCount, 1500)
+  assert.equal(synthetic.hardLimitsDelta.netReduction, 141)
+  assert.equal(synthetic.hardLimitsDelta.reductionPct, 8.59)
+  assert.equal(synthetic.waveProgress.readyProtocolCount, 4)
+})
+

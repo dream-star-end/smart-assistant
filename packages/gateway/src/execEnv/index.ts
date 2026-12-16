@@ -149,3 +149,19 @@ export {
   resolveDesktopExecutionRoot,
   type DesktopNodeToolHostOptions,
 } from './desktopNodeToolHost.js'
+
+export {
+  TOOL_BROKER_OCP_BRIDGE_LIMIT_IDS,
+  TOOL_BROKER_OCP_BRIDGE_LIMITS,
+  createToolBrokerOcpBridge,
+  createToolBrokerOcpBridgeLimitRegistry,
+} from './toolBrokerOcpBridge.js'
+export type {
+  ToolBrokerOcpAuthorizeAndExecuteInput,
+  ToolBrokerOcpBoundedOutput,
+  ToolBrokerOcpBoundedReceipt,
+  ToolBrokerOcpBridge,
+  ToolBrokerOcpBridgeOptions,
+  ToolBrokerOcpExecutionResult,
+  ToolBrokerOcpFormatOutputFn,
+} from './toolBrokerOcpBridge.js'

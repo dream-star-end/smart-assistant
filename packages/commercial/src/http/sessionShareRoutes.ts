@@ -19,6 +19,7 @@ import {
   enforceRateLimit,
 } from './routes/shared.js'
 import { HttpError, readJsonBody, sendJson } from './util.js'
+import { SESSION_SHARE_LIMIT_IDS, sessionShareLimits } from './sessionShareLimits.js'
 
 const SESSION_SHARES_RE = /^\/api\/me\/sessions\/([^/]+)\/shares\/?$/
 const SESSION_SHARE_ITEM_RE = /^\/api\/me\/sessions\/([^/]+)\/shares\/([^/]+)\/?$/
@@ -26,14 +27,7 @@ const PUBLIC_SHARE_RE = /^\/api\/public\/shares\/([^/]+)\/?$/
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 const PUBLIC_TOKEN_RE = /^[A-Za-z0-9_-]{32,128}$/
 
-const MAX_ACTIVE_SHARES_PER_SESSION = 50
-const MAX_SNAPSHOT_MESSAGES = 200
-const MAX_MESSAGE_TEXT_CHARS = 50_000
-const MAX_TITLE_CHARS = 200
-const MAX_AGENT_NAME_CHARS = 80
-const MAX_BODY_BYTES = 512 * 1024
 const DEFAULT_EXPIRES_DAYS = 30
-const MAX_EXPIRES_DAYS = 365
 
 const PUBLIC_SHARE_RATE_LIMIT = {
   scope: 'public_session_share',
@@ -97,7 +91,9 @@ export function sanitizeShareMessages(
   opts?: { maxMessages?: number },
 ): SanitizedShareMessage[] {
   if (!Array.isArray(raw)) return []
-  const maxMessages = opts?.maxMessages ?? MAX_SNAPSHOT_MESSAGES
+  const defaultMaxMessages = sessionShareLimits.resolve(SESSION_SHARE_LIMIT_IDS.maxSnapshotMessages)
+  const maxMessageTextChars = sessionShareLimits.resolve(SESSION_SHARE_LIMIT_IDS.maxMessageTextChars)
+  const maxMessages = opts?.maxMessages ?? defaultMaxMessages
   const out: SanitizedShareMessage[] = []
   for (const item of raw) {
     if (!item || typeof item !== 'object' || Array.isArray(item)) continue
@@ -108,12 +104,21 @@ export function sanitizeShareMessages(
     if (rec.synthetic === true || rec.hidden === true || rec.kind === 'tool' || rec.kind === 'thinking') {
       continue
     }
-    const text = sanitizeText(rec.text ?? rec.content, MAX_MESSAGE_TEXT_CHARS).trim()
+    const rawText = rec.text ?? rec.content
+    if (typeof rawText === 'string' && rawText.length > maxMessageTextChars) {
+      sessionShareLimits.enforce(SESSION_SHARE_LIMIT_IDS.maxMessageTextChars, rawText.length)
+    }
+    const text = sanitizeText(rawText, maxMessageTextChars).trim()
     if (!text) continue
     const ts =
       typeof rec.ts === 'number' && Number.isFinite(rec.ts) && rec.ts > 0 ? Math.trunc(rec.ts) : undefined
     out.push(ts !== undefined ? { role, text, ts } : { role, text })
-    if (out.length >= maxMessages) break
+    if (out.length >= maxMessages) {
+      if (raw.length > maxMessages && Number.isFinite(maxMessages)) {
+        sessionShareLimits.enforce(SESSION_SHARE_LIMIT_IDS.maxSnapshotMessages, raw.length)
+      }
+      break
+    }
   }
   return out
 }
@@ -143,8 +148,10 @@ function sanitizeStoredSnapshot(
   fallbackTitle: string,
 ): { title: string; agentName: string; messages: SanitizedShareMessage[] } {
   const rec = raw && typeof raw === 'object' && !Array.isArray(raw) ? (raw as Record<string, unknown>) : {}
-  const title = sanitizeText(rec.title, MAX_TITLE_CHARS).trim() || fallbackTitle || '分享对话'
-  const agentName = sanitizeText(rec.agentName, MAX_AGENT_NAME_CHARS).trim() || 'OpenClaude'
+  const maxTitleChars = sessionShareLimits.resolve(SESSION_SHARE_LIMIT_IDS.maxTitleChars)
+  const maxAgentNameChars = sessionShareLimits.resolve(SESSION_SHARE_LIMIT_IDS.maxAgentNameChars)
+  const title = sanitizeText(rec.title, maxTitleChars).trim() || fallbackTitle || '分享对话'
+  const agentName = sanitizeText(rec.agentName, maxAgentNameChars).trim() || 'OpenClaude'
   const messages = sanitizeShareMessages(rec.messages)
   return { title, agentName, messages }
 }
@@ -182,7 +189,14 @@ export async function handleCreateSessionShare(
   const session = await loadOwnedSessionForShare(user.id, sessionId, overrides?.runner)
   if (!session) throw new HttpError(404, 'NOT_FOUND', 'session not found')
 
-  const rawBody = await readJsonBody(req, MAX_BODY_BYTES)
+  const maxBodyBytes = sessionShareLimits.resolve(SESSION_SHARE_LIMIT_IDS.maxBodyBytes)
+  const maxExpiresDays = sessionShareLimits.resolve(SESSION_SHARE_LIMIT_IDS.maxExpiresDays)
+  const maxSnapshotMessages = sessionShareLimits.resolve(SESSION_SHARE_LIMIT_IDS.maxSnapshotMessages)
+  const maxActiveShares = sessionShareLimits.resolve(SESSION_SHARE_LIMIT_IDS.maxActiveSharesPerSession)
+  const maxTitleChars = sessionShareLimits.resolve(SESSION_SHARE_LIMIT_IDS.maxTitleChars)
+  const maxAgentNameChars = sessionShareLimits.resolve(SESSION_SHARE_LIMIT_IDS.maxAgentNameChars)
+
+  const rawBody = await readJsonBody(req, maxBodyBytes)
   if (!rawBody || typeof rawBody !== 'object' || Array.isArray(rawBody)) {
     throw new HttpError(400, 'BAD_REQUEST', 'expected a JSON object')
   }
@@ -196,8 +210,11 @@ export async function handleCreateSessionShare(
     expiresInDays = null
   } else if (body.expiresInDays !== undefined) {
     const n = Number(body.expiresInDays)
-    if (!Number.isInteger(n) || n < 1 || n > MAX_EXPIRES_DAYS) {
-      throw new HttpError(400, 'BAD_REQUEST', `expiresInDays must be null or integer 1..${MAX_EXPIRES_DAYS}`)
+    if (!Number.isInteger(n) || n < 1 || n > maxExpiresDays) {
+      if (Number.isInteger(n) && n > maxExpiresDays) {
+        sessionShareLimits.enforce(SESSION_SHARE_LIMIT_IDS.maxExpiresDays, n)
+      }
+      throw new HttpError(400, 'BAD_REQUEST', `expiresInDays must be null or integer 1..${maxExpiresDays}`)
     }
     expiresInDays = n
   }
@@ -214,7 +231,10 @@ export async function handleCreateSessionShare(
     }
     const allSanitized = sanitizeShareMessages(parsed, { maxMessages: Number.POSITIVE_INFINITY })
     const ranged = selectRangeMessages(allSanitized, range)
-    messages = ranged.length > MAX_SNAPSHOT_MESSAGES ? ranged.slice(-MAX_SNAPSHOT_MESSAGES) : ranged
+    if (ranged.length > maxSnapshotMessages) {
+      sessionShareLimits.enforce(SESSION_SHARE_LIMIT_IDS.maxSnapshotMessages, ranged.length)
+    }
+    messages = ranged.length > maxSnapshotMessages ? ranged.slice(-maxSnapshotMessages) : ranged
   }
   if (messages.length === 0) {
     throw new HttpError(400, 'EMPTY_SNAPSHOT', 'no shareable messages in this session')
@@ -225,15 +245,17 @@ export async function handleCreateSessionShare(
     [user.id, sessionId],
     overrides?.runner,
   )
-  if (Number(activeCount.rows[0]?.n ?? 0) >= MAX_ACTIVE_SHARES_PER_SESSION) {
+  const currentActive = Number(activeCount.rows[0]?.n ?? 0)
+  if (currentActive >= maxActiveShares) {
+    sessionShareLimits.enforce(SESSION_SHARE_LIMIT_IDS.maxActiveSharesPerSession, currentActive + 1)
     throw new HttpError(409, 'SHARE_LIMIT', 'too many active shares on this session')
   }
 
   const title =
-    sanitizeText(body.title, MAX_TITLE_CHARS).trim() ||
-    sanitizeText(session.title, MAX_TITLE_CHARS).trim() ||
+    sanitizeText(body.title, maxTitleChars).trim() ||
+    sanitizeText(session.title, maxTitleChars).trim() ||
     '分享对话'
-  const agentName = sanitizeText(body.agentName, MAX_AGENT_NAME_CHARS).trim() || 'OpenClaude'
+  const agentName = sanitizeText(body.agentName, maxAgentNameChars).trim() || 'OpenClaude'
 
   const snapshot: SanitizedShareSnapshot = {
     version: 1,
@@ -313,7 +335,11 @@ export async function handleListSessionShares(
       WHERE user_id = $1::bigint AND session_id = $2 AND revoked_at IS NULL
       ORDER BY created_at DESC
       LIMIT $3`,
-    [user.id, sessionId, MAX_ACTIVE_SHARES_PER_SESSION],
+    [
+      user.id,
+      sessionId,
+      sessionShareLimits.resolve(SESSION_SHARE_LIMIT_IDS.maxActiveSharesPerSession),
+    ],
     overrides?.runner,
   )
 

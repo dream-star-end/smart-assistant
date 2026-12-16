@@ -175,3 +175,7 @@ export { BoundedDeltaStreamBuffer, EXEC_ENV_JOB_DEFAULT_CLOSE_DRAIN_MS, EXEC_ENV
 export type { BoundedDeltaReadResult, BoundedDeltaStreamBufferOptions, ExecEnvJobClosedEvent, ExecEnvJobErrorCode, ExecEnvJobRegistryOptions, ExecEnvJobStartResult, ExecEnvJobStartedEvent, ExecEnvJobTerminationCause, ExecEnvMigrationTombstoneResult, ExecEnvReapStopProof, ExecEnvShutdownResult, ExecEnvStartJobSpec, ExecEnvWaitJobAction, ExecEnvWaitJobResult, ParsedProcStat, VerifyProcessGroupOps, WaitJobOptions } from './execEnvJobRegistry.js'
 export { createArtifactStore } from './artifactStore.js'
 export type { ArtifactMeta, ArtifactPutResult, ArtifactStat, ArtifactStore, ArtifactStoreOptions } from './artifactStore.js'
+export { createDualTemporalMemoryStore } from './dualTemporalMemory.js'
+export type { AssertFactInput, DualTemporalFact, DualTemporalMemoryStore, QueryAsOfInput } from './dualTemporalMemory.js'
+export { WORLD_STATE_PAYLOAD_LIMIT_ID, createWorldStateBlackboard } from './worldStateBlackboard.js'
+export type { WorldStateBlackboard, WorldStateCasInput, WorldStateCasResult, WorldStateDeleteInput, WorldStateDeleteResult, WorldStateEntry } from './worldStateBlackboard.js'

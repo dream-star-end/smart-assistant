@@ -14,6 +14,9 @@ const categories = [
 const tiers = ['hard_gate', 'trend_guardrail', 'pure_telemetry'] as const
 const directions = ['lower_is_better', 'higher_is_better', 'exact_target'] as const
 
+/** Wave 0 frozen hard-limit baseline count at commit `cc111a8e2`. */
+export const WAVE0_HARD_LIMITS_BASELINE = 1641
+
 interface Definition {
   id: string
   category: (typeof categories)[number]
@@ -257,6 +260,40 @@ export async function buildSystemEvalOverview(
   const countTier = (tier: Definition['governance_tier']) =>
     metrics.filter((m) => m.governanceTier === tier).length
   const measuredCount = metrics.filter((m) => m.baselineStatus === 'measured').length
+  const hardLimitsNetReduction =
+    totalHardLimitsBaseline === null ? null : WAVE0_HARD_LIMITS_BASELINE - totalHardLimitsBaseline
+  const hardLimitsDelta = {
+    baselineCommit: registry.baseline_commit,
+    wave0Baseline: WAVE0_HARD_LIMITS_BASELINE,
+    currentCount: totalHardLimitsBaseline,
+    netReduction: hardLimitsNetReduction,
+    reductionPct:
+      hardLimitsNetReduction === null
+        ? null
+        : pct(hardLimitsNetReduction, WAVE0_HARD_LIMITS_BASELINE),
+  }
+  const ocp01Status = totalHardLimitsBaseline !== null ? ('active' as const) : ('unknown' as const)
+  const waveProgress = {
+    baselineCommit: registry.baseline_commit,
+    registryVersion: registry.version,
+    protocols: {
+      ocp01HardLimits: {
+        status: ocp01Status,
+        currentCount: totalHardLimitsBaseline,
+        wave0Baseline: WAVE0_HARD_LIMITS_BASELINE,
+        netReduction: hardLimitsNetReduction,
+      },
+      ocp04CapabilityToken: { status: 'wired' as const },
+      ocp05ArtifactSpill: { status: 'wired' as const },
+      ocp08SystemEval: {
+        status: 'active' as const,
+        measuredMetrics: measuredCount,
+        totalMetrics: metrics.length,
+      },
+    },
+    readyProtocolCount: (ocp01Status === 'active' ? 1 : 0) + 3,
+    totalTrackedProtocols: 4,
+  }
   notes.push('explicitModelVerifiedPct: requested model is not proof of execution')
   if (windowDays !== 30) notes.push('30-day event baselines not comparable to 7-day counts')
   return {
@@ -296,6 +333,8 @@ export async function buildSystemEvalOverview(
       explicitModelVerifiedPct: null as number | null,
       notes,
     },
+    hardLimitsDelta,
+    waveProgress,
   }
 }
 export type SystemEvalOverviewResponse = Awaited<ReturnType<typeof buildSystemEvalOverview>>

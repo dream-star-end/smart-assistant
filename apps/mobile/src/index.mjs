@@ -141,3 +141,19 @@ export function createMobileHostAdapters({
     },
   }
 }
+
+/**
+ * Lazy entry to `@openclaude/client-core`-backed Mobile Pending Decisions runtime.
+ * Kept dynamic so pure-Node adapter checks stay zero-TS while tsx/Capacitor runtimes load directly.
+ */
+export async function loadMobilePendingDecisionsModule() {
+  return import('./pendingDecisionsRuntime.mjs')
+}
+
+export async function createMobilePendingDecisionsRuntime(options) {
+  const { createMobilePendingDecisionsRuntime: createRuntime } = await import(
+    './pendingDecisionsRuntime.mjs'
+  )
+  return createRuntime(options)
+}
+

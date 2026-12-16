@@ -528,6 +528,27 @@ export const ADMIN_PAGE_METAS: readonly AdminPageMeta[] = [
       'traceWaterfall',
     ],
   },
+  {
+    key: 'rsiCockpit',
+    title: 'RSI 评测闭环',
+    group: '审计与安全',
+    icon: WandSparkles,
+    desc: '外置事故→Eval 转化队列、防改考卷守卫、Harbor Pareto 前沿与可调旋钮（只读）',
+    essential: false,
+    simpleGroup: '系统与安全',
+    hubId: 'security-hub',
+    hubLabel: 'RSI 评测闭环',
+    keywords: [
+      'RSI',
+      '自进化',
+      '评测闭环',
+      '防改考卷',
+      'Pareto',
+      'Harbor',
+      'LimitRegistry',
+      'rsiCockpit',
+    ],
+  },
 ]
 
 /** 个人版自托管专属页元数据：不进默认 29 商业通用页列表，仅在服务端探测确认启用后按需注入。 */
@@ -590,7 +611,7 @@ export const ADMIN_HUBS: readonly AdminHubDef[] = [
     id: 'security-hub',
     title: '安全',
     primary: 'audit',
-    keys: ['audit', 'contentReviews', 'systemEval', 'traceWaterfall', 'governance'],
+    keys: ['audit', 'contentReviews', 'systemEval', 'traceWaterfall', 'rsiCockpit', 'governance'],
   },
   { id: 'config-hub', title: '配置', primary: 'settings', keys: ['settings', 'literature'] },
 ]

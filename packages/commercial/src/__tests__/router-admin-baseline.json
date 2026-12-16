@@ -1246,5 +1246,11 @@
     "pathKind": "path",
     "pathValue": "/api/admin/system-eval/baseline",
     "handler": "handleAdminSystemEvalBaseline"
+  },
+  {
+    "method": "GET",
+    "pathKind": "path",
+    "pathValue": "/api/admin/rsi-cockpit/overview",
+    "handler": "handleAdminRsiCockpitOverview"
   }
 ]

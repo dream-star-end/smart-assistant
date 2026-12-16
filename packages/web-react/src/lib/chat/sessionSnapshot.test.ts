@@ -114,6 +114,16 @@ function assistantText(messages: ChatMessage[], cmid = CMID) {
     .map((m) => m.text).join("");
 }
 
+async function waitForReconnectSocket(prevCount: number): Promise<FakeWS> {
+  for (let step = 0; step < 35; step += 1) {
+    await vi.advanceTimersByTimeAsync(1_000);
+    if (FakeWS.instances.length > prevCount) {
+      return FakeWS.instances.at(-1)!;
+    }
+  }
+  throw new Error("expected reconnect WebSocket within 35s");
+}
+
 function boot(deps: Partial<ChatSocketDeps> = {}, open = true) {
   vi.useFakeTimers();
   vi.stubGlobal("WebSocket", FakeWS as unknown as typeof WebSocket);
@@ -156,9 +166,9 @@ describe("hello = 订阅；快照对齐状态", () => {
     expect(sock.toStored("s1")?._snapshotStream).toEqual({ streamKey: STREAM, agentId: "main" });
 
     // Reconnect: the hello reports the stream and the cursor of the same sessionKey.
+    const before = FakeWS.instances.length;
     ws.close(1006, "");
-    await vi.advanceTimersByTimeAsync(60_000);
-    const next = FakeWS.instances.at(-1)!;
+    const next = await waitForReconnectSocket(before);
     next.open();
     expect(hellos(next)[0]!.peers[0]).toEqual({
       peerId: "s1", agentId: "main", inFlight: true, lastFrameSeq: 2,
@@ -439,11 +449,11 @@ describe("B3：hello 没完成时 8s 内走 HTTP 快照", () => {
     const other = sock.ensureSession("s2", "main");
     other._sendingInFlight = true;
     other._activeClientMessageId = "m-run-2";
+    const before = FakeWS.instances.length;
     ws.close(1006, "");
-    await vi.advanceTimersByTimeAsync(3_000);
+    const reconnect = await waitForReconnectSocket(before);
     await flush();
     readSessionSnapshot.mockClear();
-    const reconnect = FakeWS.instances.at(-1)!;
     expect(reconnect).not.toBe(ws);
     reconnect.open();
     pushSnapshot(reconnect, snapshot());
@@ -871,9 +881,9 @@ describe("没有本地猜测：在飞回合只由快照裁定", () => {
     await flush();
     expect(s._sendingInFlight).toBe(true);
     // Reconnect with the turn in flight; the snapshot answers with no dispatch for it.
+    const before = FakeWS.instances.length;
     FakeWS.instances.at(-1)!.close(1006, "");
-    await vi.advanceTimersByTimeAsync(60_000);
-    const ws = FakeWS.instances.at(-1)!;
+    const ws = await waitForReconnectSocket(before);
     ws.open();
     expect(hellos(ws)[0]!.peers[0]).toMatchObject({ inFlightClientMessageId: CMID });
     syncSession.mockClear();
@@ -1094,9 +1104,9 @@ describe("INC-20261115-CONTAINER-SWAP-FRAMESEQ: 跨容器游标归零与租约�
     // Reconnect on the same container 7247 preserves cursors.
     sock.sessions.get("s1")!._lastFrameSeqByKey!["agent:main:webchat:dm:s1"] = 12;
     persistSession.mockClear();
+    const before = FakeWS.instances.length;
     ws.close(1006, "");
-    await vi.advanceTimersByTimeAsync(60_000);
-    const next = FakeWS.instances.at(-1)!;
+    const next = await waitForReconnectSocket(before);
     next.readyState = 1;
     next.onopen?.();
     next.push({ type: "sys.relay_ready", automaticRecoveryOwner: "master-v1", containerId: 7247 });
