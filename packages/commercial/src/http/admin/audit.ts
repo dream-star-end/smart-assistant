@@ -180,7 +180,8 @@ export async function handleAdminTraceLookup(
             t.agent_id,
             t.model,
             t.created_at,
-            u.username
+            -- users 表无 username 列;display_name 可空,用 email 兜底
+            COALESCE(NULLIF(u.display_name, ''), u.email) AS username
        FROM turn_traces t
        LEFT JOIN users u ON u.id = t.user_id
       WHERE t.trace_id = $1`,
