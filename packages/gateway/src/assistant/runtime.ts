@@ -68,35 +68,24 @@ import { isSteeredReplacedJob } from './workerSteer.js'
 import { enableAssistantOrchestratorSession, isAssistantOrchestratorSession } from './orchestratorGuard.js'
 import { createAssistantInspectWorkerFn, createAssistantNativeSteerFn } from './workerSteer.js'
 
+import {
+  mapTerminalState,
+  notifyAssistantDelegateTerminal,
+  registerAssistantTerminalHook,
+} from './runtimeHooks.js'
+
 const failureLog = createLogger({ module: 'runtime' })
 
-export { assistantUserIdCandidates, broadcastAssistantInflightToWsClients, sameAssistantUserId }
+export {
+  assistantUserIdCandidates,
+  broadcastAssistantInflightToWsClients,
+  notifyAssistantDelegateTerminal,
+  registerAssistantTerminalHook,
+  sameAssistantUserId,
+}
 export { loadDecisionRouter, type LoadDecisionRouterOptions } from './routerLoader.js'
 
 export const ORPHAN_OPERATION_TIMEOUT_MS = 2 * 60_000
-
-const terminalHooks = new WeakMap<object, (job: DelegateJobSnapshot) => void>()
-
-export function registerAssistantTerminalHook(
-  host: object,
-  handler: (job: DelegateJobSnapshot) => void,
-) {
-  terminalHooks.set(host, handler)
-}
-
-export function notifyAssistantDelegateTerminal(host: object, job: DelegateJobSnapshot) {
-  try {
-    terminalHooks.get(host)?.(job)
-  } catch (err) {
-    failureLog.warn('assistant_terminal_hook_failed', { errorType: err instanceof Error ? err.name : typeof err })
-  }
-}
-
-function mapTerminalState(state: DelegateJobSnapshot['state']): AssistantDispatchResponse['status'] {
-  if (state === 'completed') return 'completed'
-  if (state === 'cancelled') return 'cancelled'
-  return 'failed'
-}
 
 export function buildModelFallbackDelegatePayload<
   T extends { model?: string; goal: string; execMode?: AssistantRouteDecision['execMode'] },
