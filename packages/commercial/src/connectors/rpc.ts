@@ -25,21 +25,13 @@ import { assertPluginAvailable, isPluginAvailable } from '../plugins/catalogPoli
 
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import type { Pool } from 'pg'
-import { readBoundedJson, sendJson } from '@openclaude/kernel'
-import {
-  ContainerIdentityError,
-  type ContainerIdentityRepo,
-  verifyContainerIdentity,
-} from '../auth/containerIdentity.js'
+import { createLimitRegistry, readBoundedJson, sendJson, type LimitOnHit, type LimitTier } from '@openclaude/kernel'
+const _lim = createLimitRegistry(), reg = (id: string, value: number, unit: string, rationale: string, tier: LimitTier = 'L2_budget', onHit: LimitOnHit = 'fail_loud') => (_lim.register({ id, domain: 'commercial.connectors_rpc', tier, unit, rationale, onHit, owner: 'commercial-connectors', value }), _lim.resolve(id))
+import { ContainerIdentityError, type ContainerIdentityRepo, verifyContainerIdentity } from '../auth/containerIdentity.js'
 import { getPool } from '../db/index.js'
 import { getGithubLinkPublic } from '../github/tokenStore.js'
 import type { PluginEnablement } from '../plugins/enablement.js'
-import {
-  connectorRpcErrorEnvelope,
-  connectorRpcReplayEnvelope,
-  isPluginPassthroughErrorCode,
-  resolvePluginErrorGuidance,
-} from '../plugins/pluginErrorGuidance.js'
+import { connectorRpcErrorEnvelope, connectorRpcReplayEnvelope, isPluginPassthroughErrorCode, resolvePluginErrorGuidance } from '../plugins/pluginErrorGuidance.js'
 import type {
   PluginRuntimeFacade,
   RuntimePluginCatalogEntry,
@@ -100,13 +92,13 @@ const PLUGIN_CATALOG_PATH = '/v3/plugins/catalog'
 const PLUGIN_DESCRIBE_PATH = '/v3/plugins/describe'
 
 /** call body 上限:put_file contentBase64 ≤6MB + JSON 包装余量。 */
-const MAX_CALL_BODY_BYTES = 8 * 1024 * 1024
-const MAX_LIST_BODY_BYTES = 4 * 1024
+const MAX_CALL_BODY_BYTES = reg('commercial.connectors_rpc.max_call_body_bytes', 8 * 1024 * 1024, 'bytes', 'Cap connector RPC call body (6MB base64 put_file + JSON overhead)', 'L0_physical')
+const MAX_LIST_BODY_BYTES = reg('commercial.connectors_rpc.max_list_body_bytes', 4 * 1024, 'bytes', 'Cap connector RPC list/describe request JSON body', 'L0_physical')
 
 // ─── per-container 内存限流(60/5min;照 literatureProxy 纪律,进程内辅助闸) ──
 
 const PC_WINDOW_MS = 5 * 60 * 1000
-const PC_MAX = 60
+const PC_MAX = reg('commercial.connectors_rpc.pc_max', 60, 'requests', 'Per-container in-memory read rate cap per 5-minute window', 'L2_budget', 'backpressure')
 const PC_LRU = 10_000
 
 interface Bucket {
@@ -182,9 +174,9 @@ if n == 1 then redis.call('EXPIRE', KEYS[1], tonumber(ARGV[2])) end
 return n
 `
 
-export const READ_HOURLY_CAP = 600
-export const PROPOSE_PER_MIN_CAP = 10
-export const SEND_DAILY_CAP = 50
+export const READ_HOURLY_CAP = reg('commercial.connectors_rpc.read_hourly_cap', 600, 'requests', 'Per-user hourly read rate limit in Redis', 'L2_budget', 'backpressure')
+export const PROPOSE_PER_MIN_CAP = reg('commercial.connectors_rpc.propose_per_min_cap', 10, 'requests', 'Per-user per-minute connector write proposal limit', 'L2_budget', 'backpressure')
+export const SEND_DAILY_CAP = reg('commercial.connectors_rpc.send_daily_cap', 50, 'requests', 'Per-user daily outbound send action cap', 'L2_budget', 'backpressure')
 
 function utcDay(now: number): string {
   const d = new Date(now)
@@ -615,7 +607,7 @@ async function handleCatalog(
 
 // ─── describe ────────────────────────────────────────────────────────────
 
-const ACTION_SUMMARY_MAX = 80
+const ACTION_SUMMARY_MAX = reg('commercial.connectors_rpc.action_summary_max', 80, 'chars', 'Truncate single-line declarative action description in list output', 'L1_protocol', 'truncate_with_ref')
 
 /**
  * list 里每个声明式动作只给说明的第一行(动作多时不把整份说明塞进上下文)。说明是插件作者写的:

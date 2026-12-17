@@ -6,27 +6,15 @@
  * in OCV5-547; this module no longer exposes an MCP tool.
  */
 import { type ChildProcessByStdio, spawn } from 'node:child_process'
-import {
-  chmodSync,
-  copyFileSync,
-  existsSync,
-  mkdirSync,
-  readFileSync,
-  realpathSync,
-  rmSync,
-  statSync,
-  writeFileSync,
-} from 'node:fs'
+import { chmodSync, copyFileSync, existsSync, mkdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { homedir, tmpdir } from 'node:os'
 import { basename, join, resolve } from 'node:path'
 import type { Readable } from 'node:stream'
 import { fileURLToPath } from 'node:url'
-import {
-  CODEX_TOKEN_REFRESH_PATH,
-  DEFAULT_CODEX_ENGINE_MODEL,
-  GROK_VISION_PATH,
-} from '@openclaude/protocol'
+import { createLimitRegistry, type LimitOnHit, type LimitTier } from '@openclaude/kernel'
+import { CODEX_TOKEN_REFRESH_PATH, DEFAULT_CODEX_ENGINE_MODEL, GROK_VISION_PATH } from '@openclaude/protocol'
 import { paths } from '@openclaude/storage'
+const _lim = createLimitRegistry(), reg = (id: string, value: number, unit: string, rationale: string, tier: LimitTier = 'L2_budget', onHit: LimitOnHit = 'fail_loud') => (_lim.register({ id, domain: 'gateway.mcp_vision', tier, unit, rationale, onHit, owner: 'gateway-vision', value }), _lim.resolve(id))
 import { classifyRunError } from './errorClassify.js'
 import {
   LOCAL_CATALOG_HEADER,
@@ -37,17 +25,17 @@ import {
 import { resolveConnectorEndpoint } from './ocConnectorsClient.js'
 
 const DEFAULT_MODEL = DEFAULT_CODEX_ENGINE_MODEL
-const DEFAULT_TIMEOUT_MS = 120_000
-const DEFAULT_MAX_IMAGE_BYTES = 20 * 1024 * 1024
-const MAX_CONFIGURED_IMAGE_BYTES = 50 * 1024 * 1024
+const DEFAULT_TIMEOUT_MS = reg('gateway.mcp_vision.default_timeout_ms', 120_000, 'ms', 'Default vision request timeout before aborting upstream inference')
+const DEFAULT_MAX_IMAGE_BYTES = reg('gateway.mcp_vision.default_max_image_bytes', 20 * 1024 * 1024, 'bytes', 'Default maximum input image payload accepted by vision backend', 'L0_physical')
+const MAX_CONFIGURED_IMAGE_BYTES = reg('gateway.mcp_vision.max_configured_image_bytes', 50 * 1024 * 1024, 'bytes', 'Hard upper bound for configurable vision image payload limit', 'L0_physical')
 const MIN_CONFIGURED_IMAGE_BYTES = 1024
 const STDERR_CAP_BYTES = 16 * 1024
 const STDOUT_CAP_BYTES = 32 * 1024
 const LOCK_STALE_EXTRA_MS = 60_000
 const DEFAULT_PATH = '/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin'
-const DEFAULT_REFRESH_TIMEOUT_MS = 3_000
-const MIN_REFRESH_TIMEOUT_MS = 500
-const MAX_REFRESH_TIMEOUT_MS = 8_000
+const DEFAULT_REFRESH_TIMEOUT_MS = reg('gateway.mcp_vision.default_refresh_timeout_ms', 3_000, 'ms', 'Default timeout for refreshing local vision model catalog/token')
+const MIN_REFRESH_TIMEOUT_MS = reg('gateway.mcp_vision.min_refresh_timeout_ms', 500, 'ms', 'Lower floor for catalog refresh timeout to avoid premature aborts', 'L1_protocol')
+const MAX_REFRESH_TIMEOUT_MS = reg('gateway.mcp_vision.max_refresh_timeout_ms', 8_000, 'ms', 'Upper bound for synchronous catalog refresh before vision request')
 
 // ── Grok vision backend(默认 backend,OCV5-327)──────────────────────────────────────
 // understand_image 默认用 **Grok 4.7**(产品型号 grok-build)。Grok 引擎本身只收文本 prompt,
@@ -56,7 +44,7 @@ const MAX_REFRESH_TIMEOUT_MS = 8_000
 // (预扣 → journal → 按上游返回的用量结算)。订阅 token 留 master,容器只用身份 bearer。
 // 2026-10-06 个人版实测同一上游调用读出图中随机数字。
 export const GROK_VISION_MODEL = 'grok-build'
-const DEFAULT_GROK_TIMEOUT_MS = 120_000
+const DEFAULT_GROK_TIMEOUT_MS = reg('gateway.mcp_vision.default_grok_timeout_ms', 120_000, 'ms', 'Default timeout for master /internal/v3/grok-vision inference')
 
 // ── 静态模型 vision backend(OPENCLAUDE_VISION_BACKEND=minimax 或 selfhost Grok 退役后默认)──
 // OCV5-1090: MiniMax-M4(1M 原生多模态)首位，Kimi K3 系列备选。
@@ -72,10 +60,10 @@ export const FLAGSHIP_STATIC_VISION_MODELS = ['MiniMax-M4', 'k3.1-pro', 'kimi-k3
 // max_tokens; give ample headroom alongside low effort (master proxy strips output_config
 // for providers that do not support it).
 const MINIMAX_VISION_MAX_TOKENS = 6_144
-const DEFAULT_MINIMAX_TIMEOUT_MS = 60_000
+const DEFAULT_MINIMAX_TIMEOUT_MS = reg('gateway.mcp_vision.default_minimax_timeout_ms', 60_000, 'ms', 'Default timeout for static flagship vision model inference via proxy')
 // master proxy messages body budget = 8MB(shared.ts);base64 膨胀 ~1.33x → raw cap 5MB → base64 ~6.7MB < 8MB。
 const DEFAULT_MINIMAX_MAX_IMAGE_BYTES = 5 * 1024 * 1024
-const MINIMAX_MAX_IMAGE_HARD_CAP = 6 * 1024 * 1024
+const MINIMAX_MAX_IMAGE_HARD_CAP = reg('gateway.mcp_vision.minimax_max_image_hard_cap', 6 * 1024 * 1024, 'bytes', 'Hard raw image cap so base64 expansion stays within 8MB proxy body limit', 'L1_protocol')
 
 export type VisionBackend = 'grok' | 'minimax' | 'codex'
 

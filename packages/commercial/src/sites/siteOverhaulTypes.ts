@@ -1,5 +1,7 @@
+import { createLimitRegistry, type LimitOnHit, type LimitTier } from '@openclaude/kernel'
 import type { SitesEdgeClient } from './edgeClient.js'
 import { SitesError, type SitesErrorCode, type SiteVisibility } from './types.js'
+const _lim = createLimitRegistry(), reg = (id: string, value: number, unit: string, rationale: string, tier: LimitTier = 'L2_budget', onHit: LimitOnHit = 'fail_loud') => (_lim.register({ id, domain: 'commercial.sites_overhaul', tier, unit, rationale, onHit, owner: 'commercial-sites', value }), _lim.resolve(id))
 
 export type SiteOverhaulErrorCode = SitesErrorCode | 'CONSENT_REQUIRED' | 'VISITOR_AI_SCOPE_REQUIRED'
 
@@ -16,10 +18,10 @@ export const SITE_MAX_CRON_JOBS_PER_SITE = 20
 export const SITE_SSO_CODE_TTL_SEC = 60
 export const SITE_VISITOR_TOKEN_TTL_SEC = 24 * 3600
 export const SITE_VISITOR_TOKEN_PREFIX = 'ocsv1.'
-export const SITE_DB_READONLY_MAX_LIMIT = 500
-export const SITE_DB_READONLY_DEFAULT_LIMIT = 200
-export const SITE_LOGS_MAX_LIMIT = 200
-export const SITE_LOGS_DEFAULT_LIMIT = 100
+export const SITE_DB_READONLY_MAX_LIMIT = reg('commercial.sites_overhaul.db_readonly_max_limit', 500, 'rows', 'Maximum row limit permitted on read-only site SQL query endpoint', 'L2_budget', 'paginate')
+export const SITE_DB_READONLY_DEFAULT_LIMIT = reg('commercial.sites_overhaul.db_readonly_default_limit', 200, 'rows', 'Default row limit on read-only site SQL query endpoint', 'L2_budget', 'paginate')
+export const SITE_LOGS_MAX_LIMIT = reg('commercial.sites_overhaul.logs_max_limit', 200, 'entries', 'Maximum log entries returned per site runtime log query', 'L2_budget', 'paginate')
+export const SITE_LOGS_DEFAULT_LIMIT = reg('commercial.sites_overhaul.logs_default_limit', 100, 'entries', 'Default log entries returned per site runtime log query', 'L2_budget', 'paginate')
 
 export type SiteLogsLevelFilter = 'all' | 'error'
 
@@ -220,7 +222,7 @@ export interface SitesEdgeClientExtended extends SitesEdgeClient {
 const READONLY_ALLOWED_LEAD_RE = /^(?:SELECT|WITH|EXPLAIN)\b/i
 const READONLY_FORBIDDEN_KW_RE =
   /\b(?:INSERT|UPDATE|DELETE|REPLACE|CREATE|ALTER|DROP|ATTACH|DETACH|PRAGMA|VACUUM|REINDEX|BEGIN|COMMIT|ROLLBACK|SAVEPOINT|RELEASE|ANALYZE|LOAD_EXTENSION)\b/i
-const MAX_READONLY_SQL_BYTES = 8 * 1024
+const MAX_READONLY_SQL_BYTES = reg('commercial.sites_overhaul.max_readonly_sql_bytes', 8 * 1024, 'bytes', 'Cap read-only SQL query string length before validation', 'L0_physical')
 
 function skipQuotedSqlLiteral(sql: string, start: number, quote: string): number {
   let i = start + 1
@@ -672,8 +674,8 @@ export function parseReferralEventType(raw: unknown): SiteReferralEventType {
   throw new SitesError('INVALID_INPUT', 'eventType 仅支持 click / signup / active', 400)
 }
 
-const MAX_AI_MESSAGES = 32
-const MAX_AI_TOTAL_CHARS = 32_768
+const MAX_AI_MESSAGES = reg('commercial.sites_overhaul.max_ai_messages', 32, 'messages', 'Cap conversation turns accepted by visitor AI proxy input', 'L2_budget')
+const MAX_AI_TOTAL_CHARS = reg('commercial.sites_overhaul.max_ai_total_chars', 32_768, 'chars', 'Cap aggregate prompt character count across visitor AI messages', 'L2_budget')
 const MODEL_NAME_RE = /^[A-Za-z0-9._:/-]{1,80}$/
 
 export function parseVisitorAiMessages(raw: unknown): SiteVisitorAiMessage[] {

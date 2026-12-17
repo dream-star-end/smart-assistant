@@ -17,6 +17,7 @@ import {
   type ExamTamperRule,
   type HarborArtifactRecord,
   type RsiEvalCase,
+  type RsiIncidentInput,
   type RsiParetoResult,
   type RsiTunableKnob,
   buildEvalCaseFromIncident,
@@ -24,6 +25,12 @@ import {
   selectParetoFrontier,
   summarizeTunableKnobs,
 } from '../../observability/rsiLoopEngine.js'
+import {
+  type RsiHarborRunSummary,
+  getLatestRsiHarborSummary,
+  getRecentRsiHarborRuns,
+  runRsiHarborTick,
+} from '../../observability/rsiHarborRunner.js'
 import {
   type RuntimeEventBusSnapshot,
   emitRuntimeRsiEvaluated,
@@ -53,6 +60,12 @@ export interface RsiCockpitHealthSummary {
   notes: string[]
 }
 
+export interface RsiHarborHistorySnapshot {
+  latest: RsiHarborRunSummary | null
+  recentRuns: readonly RsiHarborRunSummary[]
+  totalRecorded: number
+}
+
 export interface RsiCockpitOverviewResponse {
   schemaVersion: 1
   generatedAt: string
@@ -71,6 +84,7 @@ export interface RsiCockpitOverviewResponse {
   pareto: RsiParetoResult & { source: 'harbor_artifacts' | 'no_harbor_runs' }
   tunableKnobs: readonly RsiTunableKnob[]
   eventBus?: RuntimeEventBusSnapshot
+  harborHistory?: RsiHarborHistorySnapshot
 }
 
 const SQL_FRICTION_WINDOW_SUMMARY =
@@ -131,6 +145,7 @@ export async function buildRsiCockpitOverview(
   let failedOrAbandonedCount = 0
   let autoRecoveryRatePct: number | null = null
   let evalQueue: RsiEvalCase[] = []
+  let incidentInputs: RsiIncidentInput[] = []
 
   try {
     const [summaryRes, patternsRes] = await Promise.all([
@@ -145,27 +160,49 @@ export async function buildRsiCockpitOverview(
     autoRecoveryRatePct =
       recoveryJobs > 0 ? Number(((100 * recoveredJobs) / recoveryJobs).toFixed(2)) : null
 
-    evalQueue = patternsRes.rows.map((row) =>
-      buildEvalCaseFromIncident({
-        surface: typeof row.surface === 'string' ? row.surface : 'unknown_surface',
-        stage: typeof row.stage === 'string' ? row.stage : 'unknown_stage',
-        code: typeof row.code === 'string' ? row.code : 'UNKNOWN_CODE',
-        outcome: typeof row.outcome === 'string' ? row.outcome : 'failed',
-        reason: typeof row.reason === 'string' ? row.reason : null,
-        occurrences: toNonNegInt(row.occurrences) || 1,
-        avgLatencyMs: toNullableMs(row.avg_latency_ms),
-        lastSeenAt: toIsoStringOrNull(row.last_seen_at),
-      }),
-    )
+    incidentInputs = patternsRes.rows.map((row) => ({
+      surface: typeof row.surface === 'string' ? row.surface : 'unknown_surface',
+      stage: typeof row.stage === 'string' ? row.stage : 'unknown_stage',
+      code: typeof row.code === 'string' ? row.code : 'UNKNOWN_CODE',
+      outcome: typeof row.outcome === 'string' ? row.outcome : 'failed',
+      reason: typeof row.reason === 'string' ? row.reason : null,
+      occurrences: toNonNegInt(row.occurrences) || 1,
+      avgLatencyMs: toNullableMs(row.avg_latency_ms),
+      lastSeenAt: toIsoStringOrNull(row.last_seen_at),
+    }))
+    evalQueue = incidentInputs.map((inc) => buildEvalCaseFromIncident(inc))
   } catch {
     degraded = true
     evalQueue = []
+    incidentInputs = []
     notes.push('product_friction_events: unavailable (degraded empty queue)')
   }
 
   const artifacts = opts.harborArtifacts ?? []
   const paretoResult = selectParetoFrontier(replayHarborArtifacts(artifacts))
   const tunableKnobs = summarizeTunableKnobs(opts.limitRegistry)
+
+  // Seed one deterministic read-only dry-run Harbor replay snapshot on cold start
+  // so Admin Cockpit immediately shows live artifact digest & examGuard telemetry.
+  if (getLatestRsiHarborSummary() === null) {
+    try {
+      await runRsiHarborTick(
+        {
+          incidentProvider: () => incidentInputs,
+          ...(opts.limitRegistry ? { limitRegistry: opts.limitRegistry } : {}),
+        },
+        { dryRun: true, candidates: artifacts },
+      )
+    } catch {
+      // Fail-safe: overview stays available even if dry-run seed degrades.
+    }
+  }
+  const allHarborRuns = getRecentRsiHarborRuns()
+  const harborHistory: RsiHarborHistorySnapshot = {
+    latest: getLatestRsiHarborSummary(),
+    recentRuns: allHarborRuns.slice(0, 5),
+    totalRecorded: allHarborRuns.length,
+  }
 
   const hasCritical = evalQueue.some((item) => item.severity === 'critical')
   const status: RsiCockpitHealthSummary['status'] = degraded
@@ -211,6 +248,7 @@ export async function buildRsiCockpitOverview(
     },
     tunableKnobs,
     eventBus: getRuntimeEventBusSnapshot(),
+    harborHistory,
   }
 }
 

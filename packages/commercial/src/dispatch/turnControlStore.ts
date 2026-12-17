@@ -1,8 +1,8 @@
 import type { Pool, PoolClient } from 'pg'
-
+import { createLimitRegistry, type LimitOnHit, type LimitTier } from '@openclaude/kernel'
 import { isClientMessageId } from '@openclaude/protocol'
-
 import { canonicalDigestHex } from '../connectors/canonicalJson.js'
+const _lim = createLimitRegistry(), reg = (id: string, value: number, unit: string, rationale: string, tier: LimitTier = 'L1_protocol', onHit: LimitOnHit = 'fail_loud') => (_lim.register({ id, domain: 'commercial.turn_control', tier, unit, rationale, onHit, owner: 'commercial-dispatch', value }), _lim.resolve(id))
 
 export type TurnControlKind = 'stop' | 'permission'
 export type TurnControlStatus = 'pending' | 'leased' | 'applied' | 'terminal' | 'cancelled'
@@ -43,9 +43,9 @@ export interface ClaimedTurnControl {
 }
 
 /** Legacy CCB/Codex permission window when the frame omits expiresAt. */
-export const DEFAULT_PERMISSION_TTL_MS = 30 * 60_000
+export const DEFAULT_PERMISSION_TTL_MS = reg('commercial.turn_control.default_permission_ttl_ms', 30 * 60_000, 'ms', 'Default permission prompt expiry window when frame omits expiresAt')
 /** Cap so a bogus/future-skewed frame cannot keep a prompt pending forever. */
-export const MAX_PERMISSION_TTL_MS = 24 * 60 * 60_000
+export const MAX_PERMISSION_TTL_MS = reg('commercial.turn_control.max_permission_ttl_ms', 24 * 60 * 60_000, 'ms', 'Maximum permission prompt expiry cap against future-skewed frames', 'L2_budget')
 
 /** Prefer the frame-carried expiry (detached ask_user: 24h). Fall back to
  *  the historical 30-minute window for old gateways that omit expiresAt. */
@@ -569,7 +569,7 @@ export async function markTurnControlReceipt(
 // ---------------------------------------------------------------------------
 
 /** Bound per hello peer; a session realistically has 0-1 open prompts. */
-export const HELLO_PENDING_PERMISSION_MAX_ROWS = 8
+export const HELLO_PENDING_PERMISSION_MAX_ROWS = reg('commercial.turn_control.hello_pending_max_rows', 8, 'rows', 'Per-session open permission prompt rows replayed on WS hello', 'L2_budget', 'paginate')
 
 /** Distinct sessions a single hello may scan for pending prompts.
  *  Hello carries every visible session (users have 250+); this cap keeps one
@@ -580,10 +580,10 @@ export const HELLO_PENDING_PERMISSION_MAX_SESSIONS = 32
 const HELLO_PENDING_PERMISSION_DEFAULT_PER_SESSION = 8
 
 /** Hard ceiling on the total row LIMIT of the batched hello scan. */
-export const HELLO_PENDING_PERMISSION_MAX_TOTAL_ROWS = 64
+export const HELLO_PENDING_PERMISSION_MAX_TOTAL_ROWS = reg('commercial.turn_control.hello_pending_max_total_rows', 64, 'rows', 'Aggregate row LIMIT across batched hello permission prompt scan', 'L2_budget', 'paginate')
 
 /** Snapshot read depth for the session GET permission-prompt payload. */
-export const PERMISSION_PROMPT_SNAPSHOT_LIMIT = 16
+export const PERMISSION_PROMPT_SNAPSHOT_LIMIT = reg('commercial.turn_control.permission_prompt_snapshot_limit', 16, 'rows', 'Snapshot read depth for session GET permission-prompt payload', 'L2_budget', 'paginate')
 
 /** Exact PK lookups for cards that fell out of the recent snapshot window. */
 export const PERMISSION_PROMPT_LOOKUP_MAX_IDS = 16
@@ -592,7 +592,7 @@ export const PERMISSION_PROMPT_LOOKUP_MAX_IDS = 16
 export const PERMISSION_PROMPT_MAX_INPUT_BYTES = 8192
 
 /** Statement timeout for snapshot/hello permission reads. */
-export const PERMISSION_PROMPT_READ_TIMEOUT_MS = 250
+export const PERMISSION_PROMPT_READ_TIMEOUT_MS = reg('commercial.turn_control.permission_prompt_read_timeout_ms', 250, 'ms', 'PostgreSQL statement timeout for permission snapshot/hello reads', 'L0_physical')
 
 type PermissionReadPool = {
   query: (sql: string, params?: unknown[]) => Promise<{ rows: object[]; rowCount: number | null }>
