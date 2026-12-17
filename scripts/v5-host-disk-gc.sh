@@ -441,3 +441,31 @@ printf 'summary mode=%s protected_images=%d delete_images=%d delete_var_entries=
   "${#delete_orphan_paths[@]}" \
   "$reclaim_bytes" \
   "$(format_bytes "$reclaim_bytes")"
+
+# ── Controlled Auto-GC stage (oc-auto-gc.ts) ─────────────────────────────────
+if [[ "${SKIP_OC_AUTO_GC:-0}" != "1" ]]; then
+  SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+  AUTO_GC_SCRIPT="$SCRIPT_DIR/oc-auto-gc.ts"
+  if [[ -f "$AUTO_GC_SCRIPT" ]]; then
+    auto_gc_cmd=()
+    if command -v tsx >/dev/null 2>&1; then
+      auto_gc_cmd=(tsx "$AUTO_GC_SCRIPT")
+    elif [[ -f "$SCRIPT_DIR/../node_modules/tsx/dist/cli.mjs" ]] && command -v node >/dev/null 2>&1; then
+      auto_gc_cmd=(node "$SCRIPT_DIR/../node_modules/tsx/dist/cli.mjs" "$AUTO_GC_SCRIPT")
+    elif command -v npx >/dev/null 2>&1; then
+      auto_gc_cmd=(npx --no-install tsx "$AUTO_GC_SCRIPT")
+    fi
+
+    if (( ${#auto_gc_cmd[@]} > 0 )); then
+      auto_gc_args=("--$MODE" --root "$OPT_DIR")
+      [[ -e "$OPT_DIR/openclaude-v5-selfhost-live" ]] && auto_gc_args+=(--live-dir "$OPT_DIR/openclaude-v5-selfhost-live")
+      [[ -e "$OPT_DIR/openclaude-v5-selfhost" ]] && auto_gc_args+=(--donor-dir "$OPT_DIR/openclaude-v5-selfhost")
+      [[ -e "$OPT_DIR/openclaude-v5-aurora" ]] && auto_gc_args+=(--donor-dir "$OPT_DIR/openclaude-v5-aurora")
+      if ! "${auto_gc_cmd[@]}" "${auto_gc_args[@]}"; then
+        printf '[WARN] v5-host-disk-gc: oc-auto-gc.ts exited non-zero (non-blocking)\n' >&2
+      fi
+    else
+      printf '[WARN] v5-host-disk-gc: skipping oc-auto-gc.ts (tsx/npx unavailable)\n' >&2
+    fi
+  fi
+fi

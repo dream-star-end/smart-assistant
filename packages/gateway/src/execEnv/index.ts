@@ -176,3 +176,23 @@ export type {
   ToolBrokerOcpExecutionResult,
   ToolBrokerOcpFormatOutputFn,
 } from './toolBrokerOcpBridge.js'
+
+export {
+  buildCleanSandboxEnv,
+  buildCowSandboxBwrapArgs,
+  captureDiffToArtifactStore,
+  detectBwrapInfo,
+  runInCowSandbox,
+} from './cowSandbox.js'
+export type {
+  CowDiffManifest,
+  CowFile,
+  CowSandboxLimits,
+  CowSandboxOptions,
+} from './cowSandbox.js'
+
+export { createCredentialProxy } from './credentialProxy.js'
+export type {
+  CredentialProxyOptions,
+  CredentialRegistration,
+} from './credentialProxy.js'
