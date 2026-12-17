@@ -379,3 +379,114 @@ export async function takeoverExpiredDispatchRow(
   }
   return { kind: 'admitted', dispatch: mapRow(taken.rows[0]!), takeover: true }
 }
+
+/** jsonb keys — same names as request_finalize_journal.ctx so operators grep one string. */
+export const DISPATCH_SHUTDOWN_EXITED_AT_KEY = 'gatewayExitedAt'
+export const DISPATCH_SHUTDOWN_EXIT_REASON_KEY = 'gatewayExitReason'
+
+export function dispatchHasShutdownEvidence(row: Pick<TurnDispatchRow, 'shutdownCtx'>): boolean {
+  const ctx = row.shutdownCtx
+  if (!ctx || typeof ctx !== 'object') return false
+  const v = (ctx as Record<string, unknown>)[DISPATCH_SHUTDOWN_EXITED_AT_KEY]
+  return typeof v === 'string' && v.length > 0
+}
+
+/** 容器证明 turn 仍在飞时清掉停机证据,避免下一 tick 误收口。 */
+export async function clearDispatchShutdownEvidence(q: Queryable, dispatchId: string): Promise<number> {
+  if (!dispatchId) return 0
+  const res = await q.query(
+    `UPDATE turn_dispatches
+        SET shutdown_ctx = CASE WHEN shutdown_ctx IS NULL THEN NULL ELSE shutdown_ctx - $2::text - $3::text END
+      WHERE dispatch_id = $1::uuid AND shutdown_ctx IS NOT NULL AND (shutdown_ctx ? $2 OR shutdown_ctx ? $3)`,
+    [dispatchId, DISPATCH_SHUTDOWN_EXITED_AT_KEY, DISPATCH_SHUTDOWN_EXIT_REASON_KEY],
+  )
+  return res.rowCount ?? 0
+}
+
+export async function backfillDispatchTraceId(q: Queryable, input: { dispatchId: string; traceId: string }): Promise<boolean> {
+  const res = await q.query(`UPDATE turn_dispatches SET trace_id = $2 WHERE dispatch_id = $1 AND trace_id IS NULL`, [input.dispatchId, input.traceId])
+  return (res.rowCount ?? 0) === 1
+}
+
+export async function getDispatchByBillingRequestId(
+  q: Queryable,
+  billingRequestId: string,
+): Promise<(Pick<TurnDispatchRow, 'dispatchId' | 'attemptNo' | 'sessionId'> & { traceId: string | null }) | null> {
+  const res = await q.query<{ dispatch_id: string; attempt_no: number; session_id: string; trace_id: string | null }>(
+    `SELECT dispatch_id, attempt_no, session_id, trace_id FROM turn_dispatches WHERE billing_request_id = $1`,
+    [billingRequestId],
+  )
+  const r = res.rows[0]
+  return r ? { dispatchId: r.dispatch_id, attemptNo: r.attempt_no, sessionId: r.session_id, traceId: r.trace_id } : null
+}
+
+export async function markClientNotified(q: Queryable, dispatchId: string): Promise<boolean> {
+  const res = await q.query(`UPDATE turn_dispatches SET client_notified = TRUE WHERE dispatch_id = $1`, [dispatchId])
+  return (res.rowCount ?? 0) === 1
+}
+
+/** reconciler 扫描:rejecting(向容器求证中,可能容器不可达需重试)。 */
+export async function scanRejecting(
+  q: Queryable,
+  input: { limit: number },
+): Promise<TurnDispatchRow[]> {
+  const res = await q.query<RawDispatchRow>(
+    `SELECT dispatch_id, user_id, session_id, client_message_id, agent_id, model,
+            request_hash, billing_request_id, attempt_no, status, outcome, failure_code,
+            conflict_reason, resolution, resolved_at, client_notified, owner_id,
+            lease_epoch, lease_until, anchor_seq, admitted_at, accepted_at, terminal_at,
+            last_attempt_at, visible_head, visible_at, producer_fenced_at, shutdown_ctx,
+            agent_container_id, runtime_kind, trace_id
+       FROM turn_dispatches
+      WHERE status = 'rejecting'
+      ORDER BY admitted_at ASC
+      LIMIT $1`,
+    [String(Math.max(1, input.limit))],
+  )
+  return res.rows.map(mapRow)
+}
+
+/** reconciler 扫描:terminal(not_accepted/executed_error)∧未通知用户面 → fail-visible。 */
+export async function scanTerminalUnnotified(
+  q: Queryable,
+  input: { limit: number },
+): Promise<TurnDispatchRow[]> {
+  const res = await q.query<RawDispatchRow>(
+    `SELECT dispatch_id, user_id, session_id, client_message_id, agent_id, model,
+            request_hash, billing_request_id, attempt_no, status, outcome, failure_code,
+            conflict_reason, resolution, resolved_at, client_notified, owner_id,
+            lease_epoch, lease_until, anchor_seq, admitted_at, accepted_at, terminal_at,
+            last_attempt_at, visible_head, visible_at, producer_fenced_at, shutdown_ctx,
+            agent_container_id, runtime_kind, trace_id
+       FROM turn_dispatches
+      WHERE status = 'terminal' AND client_notified = FALSE
+        AND outcome IN ('not_accepted', 'executed_error')
+      ORDER BY terminal_at ASC NULLS FIRST
+      LIMIT $1`,
+    [String(Math.max(1, input.limit))],
+  )
+  return res.rows.map(mapRow)
+}
+
+/** reconciler 只读扫描:open 三态超龄(>7d 告警,永不 GC)。 */
+export async function scanOpenAged(
+  q: Queryable,
+  input: { ageMs: number; limit: number; now?: number },
+): Promise<TurnDispatchRow[]> {
+  const now = input.now ?? Date.now()
+  const res = await q.query<RawDispatchRow>(
+    `SELECT dispatch_id, user_id, session_id, client_message_id, agent_id, model,
+            request_hash, billing_request_id, attempt_no, status, outcome, failure_code,
+            conflict_reason, resolution, resolved_at, client_notified, owner_id,
+            lease_epoch, lease_until, anchor_seq, admitted_at, accepted_at, terminal_at,
+            last_attempt_at, visible_head, visible_at, producer_fenced_at, shutdown_ctx,
+            agent_container_id, runtime_kind, trace_id
+       FROM turn_dispatches
+      WHERE status IN ('admitted', 'accepted', 'rejecting')
+        AND admitted_at <= $1
+      ORDER BY admitted_at ASC
+      LIMIT $2`,
+    [new Date(now - Math.max(0, input.ageMs)), String(Math.max(1, input.limit))],
+  )
+  return res.rows.map(mapRow)
+}

@@ -46,6 +46,8 @@ const samples: Record<string, Record<string, string>> = {
     blank: '486',
     abandoned: '13',
   },
+  ocp_agent_processes: { n: '9' },
+  ocp_step_journal: { n: '42' },
 }
 test('v1: twelve unique definitions; no invented B0', async () => {
   const registry = await loadMetricsRegistry(opts.repoRoot)
@@ -83,13 +85,24 @@ test('one time-bounded SELECT per source; common cutoff and independent denomina
     },
   }
   const result = await buildSystemEvalOverview(pool, opts)
-  assert.equal(calls.length, 4)
-  for (const { sql, args } of calls) {
+  assert.equal(calls.length, 6)
+  const windowCalls = calls.filter(({ sql }) => !sql.includes('FROM ocp_'))
+  const ocpCalls = calls.filter(({ sql }) => sql.includes('FROM ocp_'))
+  assert.equal(windowCalls.length, 4)
+  assert.equal(ocpCalls.length, 2)
+  for (const { sql, args } of windowCalls) {
     assert.match(sql, /^SELECT count\(\*\)/)
     assert.doesNotMatch(sql, /\b(join|insert|delete|update)\b/i)
     assert.match(sql, /WHERE (created_at|admitted_at) >=/)
     assert.deepEqual(args, [result.generatedAt, 30])
   }
+  for (const { sql, args } of ocpCalls) {
+    assert.match(sql, /^SELECT count\(\*\) AS n FROM ocp_(agent_processes|step_journal)$/)
+    assert.deepEqual(args, [])
+  }
+  assert.equal(result.hotPathCutover.ocpAgentProcessesCount, 9)
+  assert.equal(result.hotPathCutover.ocpStepJournalCount, 42)
+  assert.equal(typeof result.hotPathCutover.eventBus.publishedCount, 'number')
   assert.deepEqual(result.summary, {
     turnCountWindow: 15,
     measuredCount: 5,
@@ -225,7 +238,11 @@ test('admin GET emits the v1 wire shape even when PG is offline', async (t) => {
         'dataHealth',
         'hardLimitsDelta',
         'waveProgress',
+        'hotPathCutover',
       ])
+      assert.equal(body.hotPathCutover.ocpAgentProcessesCount, null)
+      assert.equal(body.hotPathCutover.ocpStepJournalCount, null)
+      assert.equal(typeof body.hotPathCutover.eventBus.publishedCount, 'number')
       assert.deepEqual(Object.keys(body.metrics[0]), [
         'id',
         'category',

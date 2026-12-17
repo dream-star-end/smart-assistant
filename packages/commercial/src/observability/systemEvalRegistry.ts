@@ -1,6 +1,7 @@
 import { readFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import type { LimitHitEvent } from '@openclaude/kernel'
+import { emitRuntimeLimitHit, getRuntimeEventBus } from './runtimeEventBus.js'
 
 const categories = [
   'os_perf',
@@ -100,6 +101,12 @@ export function recordLimitHitEvent(event: LimitHitEvent): void {
     limitId: event.limitId,
     category: event.domain,
     actionTaken: event.actionTaken,
+  })
+  emitRuntimeLimitHit({
+    limitId: event.limitId,
+    actual: event.actual,
+    ceiling: event.cap,
+    scope: event.domain,
   })
 }
 export function getTopLimitHits(
@@ -219,6 +226,8 @@ export async function buildSystemEvalOverview(
   const SQL_RESPONSE_RATING =
     "SELECT count(*) AS n, count(*) filter(where rating='up') as positive FROM response_rating " +
     "WHERE created_at >= $1::timestamptz - $2::int * interval '24 hours' AND created_at < $1::timestamptz"
+  const SQL_OCP_AGENT_PROCESSES = 'SELECT count(*) AS n FROM ocp_agent_processes'
+  const SQL_OCP_STEP_JOURNAL = 'SELECT count(*) AS n FROM ocp_step_journal'
 
   async function runStaticAggregate(table: string, sql: string) {
     try {
@@ -237,13 +246,34 @@ export async function buildSystemEvalOverview(
       return {} as Record<string, number>
     }
   }
-  const [registry, totalHardLimitsBaseline, d, t, f, r] = await Promise.all([
+  async function runOptionalTableCount(sql: string): Promise<number | null> {
+    try {
+      const { rows } = await pool.query(sql, [])
+      const raw = rows[0]?.n
+      const count = Number(raw)
+      return raw != null && Number.isSafeInteger(count) && count >= 0 ? count : null
+    } catch {
+      return null
+    }
+  }
+  const [
+    registry,
+    totalHardLimitsBaseline,
+    d,
+    t,
+    f,
+    r,
+    ocpAgentProcessesCount,
+    ocpStepJournalCount,
+  ] = await Promise.all([
     loadMetricsRegistry(repoRoot),
     hardLimits(repoRoot),
     runStaticAggregate('turn_dispatches', SQL_TURN_DISPATCHES),
     runStaticAggregate('turn_traces', SQL_TURN_TRACES),
     runStaticAggregate('product_friction_events', SQL_FRICTION_EVENTS),
     runStaticAggregate('response_rating', SQL_RESPONSE_RATING),
+    runOptionalTableCount(SQL_OCP_AGENT_PROCESSES),
+    runOptionalTableCount(SQL_OCP_STEP_JOURNAL),
   ])
   const autoRecoveryRatePct = pct(f.recovered, f.jobs)
   const traceLinkedPct = pct(t.linked, t.n)
@@ -335,6 +365,11 @@ export async function buildSystemEvalOverview(
     },
     hardLimitsDelta,
     waveProgress,
+    hotPathCutover: {
+      ocpAgentProcessesCount,
+      ocpStepJournalCount,
+      eventBus: getRuntimeEventBus().getStats(),
+    },
   }
 }
 export type SystemEvalOverviewResponse = Awaited<ReturnType<typeof buildSystemEvalOverview>>

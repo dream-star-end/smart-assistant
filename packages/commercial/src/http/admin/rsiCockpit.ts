@@ -24,6 +24,11 @@ import {
   selectParetoFrontier,
   summarizeTunableKnobs,
 } from '../../observability/rsiLoopEngine.js'
+import {
+  type RuntimeEventBusSnapshot,
+  emitRuntimeRsiEvaluated,
+  getRuntimeEventBusSnapshot,
+} from '../../observability/runtimeEventBus.js'
 import type { CommercialHttpDeps, RequestContext } from '../handlers.js'
 import { HttpError, sendJson } from '../util.js'
 
@@ -65,6 +70,7 @@ export interface RsiCockpitOverviewResponse {
   evalQueue: readonly RsiEvalCase[]
   pareto: RsiParetoResult & { source: 'harbor_artifacts' | 'no_harbor_runs' }
   tunableKnobs: readonly RsiTunableKnob[]
+  eventBus?: RuntimeEventBusSnapshot
 }
 
 const SQL_FRICTION_WINDOW_SUMMARY =
@@ -168,6 +174,14 @@ export async function buildRsiCockpitOverview(
       ? 'attention'
       : 'healthy'
 
+  const topFrontier = paretoResult.frontier[0]
+  emitRuntimeRsiEvaluated({
+    candidateId: paretoResult.recommendedId ?? evalQueue[0]?.caseId ?? `rsi-overview-${commitSha}`,
+    benchmarkId: artifacts.length > 0 ? 'harbor_pareto' : `friction_window_${windowDays}d`,
+    passed: artifacts.length > 0 ? paretoResult.frontier.length > 0 : !degraded && !hasCritical,
+    scoreDelta: topFrontier ? Number(topFrontier.passRate.toFixed(4)) : (autoRecoveryRatePct ?? 0),
+  })
+
   return {
     schemaVersion: 1,
     generatedAt,
@@ -196,6 +210,7 @@ export async function buildRsiCockpitOverview(
       ...paretoResult,
     },
     tunableKnobs,
+    eventBus: getRuntimeEventBusSnapshot(),
   }
 }
 

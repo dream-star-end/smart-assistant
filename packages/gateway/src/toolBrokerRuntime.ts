@@ -10,29 +10,28 @@
  */
 import { assistantInvokeDenial, assistantToolDenial } from './assistant/orchestratorGuard.js'
 import { randomBytes, randomUUID } from 'node:crypto'
-import { join, relative, resolve } from 'node:path'
+import { join } from 'node:path'
 import {
   computeSchemaFilteredArgsSha256, computeToolIdempotencyKey,
   type ExecEnvHostKind, type ExecutionPolicyEnvelope, type ExecutionPolicyMode, type ToolCallEnvelope,
 } from '@openclaude/protocol'
 import type { ToolBrokerWireFrame } from '@openclaude/protocol/exec-env'
-import { paths } from '@openclaude/storage'
+import { paths, type ArtifactStore } from '@openclaude/storage'
 import { loadActionPolicy, type AiReviewHook, type LoadedActionPolicy } from './actionPolicyEngine.js'
 import { resolveGuardMode, type GuardMode } from './agentEfficiencyGuard.js'
-import { registerEfficiencyBrokerHookProvider, type EfficiencyBrokerHookBinding } from './efficiencyHookConfig.js'
-import { registerAntigravityBrokerHookProvider, type AntigravityBrokerHookBinding } from './engine/antigravityBrokerHook.js'
-import { createDefaultLaneBroker, isAllowedInReadOnlyTurn, isEffectiveSwarmReadOnlyTurn, registerSelfhostRemoteLaneBrokerProvider } from './remotePool/containerLaneBroker.js'
+import { isAllowedInReadOnlyTurn, isEffectiveSwarmReadOnlyTurn } from './remotePool/containerLaneBroker.js'
 import {
-  ExecEnvLeaseError, ExecEnvLeaseManager, SCOPED_CAPABILITY_TOKEN_PREFIX, ScopedCapabilityTokenAuthority,
+  ExecEnvLeaseManager, ScopedCapabilityTokenAuthority,
   TOOL_BROKER_DEFAULT_DETACHED_FALLBACK_MS, TOOL_BROKER_DEFAULT_MAX_CONCURRENCY,
   TOOL_BROKER_DEFAULT_MAX_INLINE_PAYLOAD_BYTES, ToolBrokerPolicyError, ToolBrokerServer,
-  type ExecEnvLeaseRecord, type RegisteredToolDefinition, type ToolBrokerResultEnvelope,
+  type CapabilityTokenAuthority, type ExecEnvLeaseRecord, type RegisteredToolDefinition,
+  type ToolBrokerResultEnvelope,
 } from './execEnv/index.js'
 import { ToolBrokerDiskSpillStore } from './execEnv/toolBrokerDiskSpill.js'
 import {
   PendingHookEvaluationTracker, ToolBrokerApprovalCoordinator, ToolBrokerBridgeRegistry,
   checkHookSessionPolicyList, computeMcpEffectiveTimeout, denyHookResponse, evaluateHookShellAndPolicy,
-  isSpilledBlobRefOutput, mapMcpResultHttpStatus, readAuthorizedSpillSlice,
+  mapMcpResultHttpStatus, readAuthorizedSpillSlice,
   type GatewayToolBrokerRuntimeOptions as BaseGatewayToolBrokerRuntimeOptions, type HookEvaluateInput,
   type HookEvaluateResult, type McpExecuteInput, type McpExecuteResult, type SpillReadInput, type SpillReadResult,
   type ToolBrokerApprovalBridge, type ToolBrokerApprovalCardContext, type ToolBrokerPermissionResponseInput,
@@ -44,10 +43,15 @@ import {
   type BoundSystemHelpAttempt, type GatewayPortAuthority,
 } from './toolBrokerLocalTools.js'
 import {
+  createGatewayToolBrokerOcpWiring, executeRuntimeInvokeRequest, recordRuntimeMcpSpillPreview,
+  registerRuntimeAntigravityHookProvider, registerRuntimeEfficiencyHookProvider,
+  registerRuntimeRemoteLaneBrokerProvider, type GatewayToolBrokerOcpWiring,
+} from './toolBrokerOcpWiring.js'
+import {
   SessionLeaseStore, SpillOwnershipStore, TOOL_BROKER_APPROVAL_REQUEST_PREFIX,
   TOOL_BROKER_HOOK_TOKEN_PREFIX, TOOL_BROKER_MCP_TOKEN_PREFIX, TurnScopedTokenStore,
   isPlainRecord, parseToolBrokerApprovalDecision, scrubToolBrokerEnv, stricterPolicyMode,
-  validateAndUnwrapToolWrapper, writePrivateFileAtomic0600,
+  validateAndUnwrapToolWrapper,
   type TurnScopedBrokerTokenClaims, type TurnTokenRevokedEvent,
 } from './toolBrokerSessionStore.js'
 
@@ -65,6 +69,10 @@ export interface GatewayToolBrokerRuntimeOptions extends BaseGatewayToolBrokerRu
   readonly resolveGatewayPortAuthority?: () => GatewayPortAuthority
   /** PR-1 B2: Authoritative per-session immutable System Help attempt resolver (captured once at issuance). */
   readonly resolveSystemHelpAttempt?: (sessionKey: string) => BoundSystemHelpAttempt | undefined
+  /** OCP-05: Override root directory for content-addressed ArtifactStore spills. */
+  readonly artifactDir?: string
+  /** OCP-04: Expected audience for `occap1.*` capability tokens (default `exec-env/tool-broker`). */
+  readonly ocpCapabilityAud?: string
 }
 
 export {
@@ -80,7 +88,6 @@ export type {
 }
 
 const DEFAULT_SINGLE_USE_TTL_MS = 30_000
-const SPILL_PREVIEW_BYTES = 4096
 
 type VerifiedTurnContext =
   | { readonly ok: true; readonly claims: TurnScopedBrokerTokenClaims; readonly lease: ExecEnvLeaseRecord }
@@ -106,10 +113,13 @@ export class GatewayToolBrokerRuntime {
   readonly credDir: string
   readonly leaseManager: ExecEnvLeaseManager
   readonly capabilityAuthority: ScopedCapabilityTokenAuthority
+  readonly ocpCapabilityAuthority: CapabilityTokenAuthority
+  readonly artifactStore: ArtifactStore
   readonly spillStore: ToolBrokerDiskSpillStore
   readonly bashJobs: BrokerBashJobManager
   readonly server: ToolBrokerServer
 
+  private readonly ocpWiring: GatewayToolBrokerOcpWiring
   private readonly clock: () => number
   private readonly explicitLoadedActionPolicy?: LoadedActionPolicy
   private readonly actionPolicyPath?: string
@@ -172,6 +182,14 @@ export class GatewayToolBrokerRuntime {
       maxConsumedNonces: opts.maxConsumedNonces ?? 10_000,
       clock: this.clock,
     })
+    this.ocpWiring = createGatewayToolBrokerOcpWiring({
+      walDir: this.walDir,
+      artifactDir: opts.artifactDir,
+      ocpCapabilityAud: opts.ocpCapabilityAud,
+      clock: this.clock,
+    })
+    this.ocpCapabilityAuthority = this.ocpWiring.ocpCapabilityAuthority
+    this.artifactStore = this.ocpWiring.artifactStore
     this.spillStore = new ToolBrokerDiskSpillStore(this.walDir)
     this.spillOwners = new SpillOwnershipStore(this.walDir, this.clock)
     this.bashJobs = new BrokerBashJobManager(this.clock, { survivableStdioDir: join(this.walDir, 'bash-job-logs'), envId: this.execEnvId })
@@ -187,6 +205,9 @@ export class GatewayToolBrokerRuntime {
       leaseManager: this.leaseManager,
       requireFencingToken: true,
       capabilityAuthority: this.capabilityAuthority,
+      ocpCapabilityAuthority: this.ocpCapabilityAuthority,
+      ocpCapabilityAud: this.ocpWiring.ocpCapabilityAud,
+      ocpArtifactSpill: this.ocpWiring.ocpArtifactSpill,
       requireCapabilityToken: true,
       authorizeBeforeExecute: (req) => this.authorizeMcpBeforeExecute(req),
       ...(this.explicitLoadedActionPolicy
@@ -212,6 +233,8 @@ export class GatewayToolBrokerRuntime {
       clock: this.clock,
       onPolicyApplied: (leaseId, policy) => this.server.setPolicy(leaseId, policy),
       onLeaseReplaced: (oldLeaseId) => {
+        const oldLease = this.leaseManager.getLease(oldLeaseId)
+        if (oldLease) this.ocpWiring.revokeOcpCapabilityLease(oldLeaseId, oldLease.brainGen)
         this.server.markLeaseDisconnected(oldLeaseId, 'lease_expired_replaced')
         this.bashJobs.reapLease(oldLeaseId)
       },
@@ -246,84 +269,36 @@ export class GatewayToolBrokerRuntime {
 
   registerAsAntigravityHookProvider(): () => void {
     this.unregisterAntigravityHook?.()
-    this.unregisterAntigravityHook = registerAntigravityBrokerHookProvider(
-      (req): AntigravityBrokerHookBinding => {
-        const scope = this.turnTokens.allocateTurnScope(req.sessionKey)
-        const base: IssueTurnTokenInput = {
-          sessionKey: req.sessionKey, mode: req.mode, turnEpoch: scope.turnEpoch,
-          turnId: scope.turnId, workspaceCwd: req.workspaceCwd,
-          systemHelpContextFile: req.systemHelpContextFile, gatewayPort: req.gatewayPort, gatewayPortMode: 'hint',
-        }
-        const hook = this.issueTurnHookToken(base)
-        let mcp: ReturnType<GatewayToolBrokerRuntime['issueTurnMcpToken']> | null = null
-        if (req.mode !== 'hermetic_no_tools') {
-          try { mcp = this.issueTurnMcpToken(base) } catch (err) { hook.revoke(); throw err }
-        }
-        const effectiveGatewayPort = this.turnRuntimeEnv.getBoundGatewayPort(hook.claims.tokenId) ?? req.gatewayPort
-        const renew = () =>
-          this.renewActiveTurnToken(hook.claims.tokenId) !== null &&
-          (!mcp || this.turnRuntimeEnv.verifyBoundRuntimeActive(mcp.claims.tokenId).ok)
-        const stopKeepalive = this.turnKeepalives.start(req.sessionKey, scope.turnId, renew)
-        return {
-          brokerUrl: `http://127.0.0.1:${effectiveGatewayPort}`, hookToken: hook.token,
-          ...(mcp ? { mcpToken: mcp.token } : {}),
-          leaseId: hook.lease.leaseId, turnId: scope.turnId, credDir: this.credDir, mode: hook.claims.mode,
-          trackCredFile: (p: string) => { hook.trackCredFile(p); mcp?.trackCredFile(p) },
-          renew,
-          revoke: () => { stopKeepalive(); hook.revoke(); mcp?.revoke() },
-        }
-      },
-    )
+    this.unregisterAntigravityHook = registerRuntimeAntigravityHookProvider({
+      turnTokens: this.turnTokens,
+      turnRuntimeEnv: this.turnRuntimeEnv,
+      turnKeepalives: this.turnKeepalives,
+      credDir: this.credDir,
+      issueTurnHookToken: (input) => this.issueTurnHookToken(input),
+      issueTurnMcpToken: (input) => this.issueTurnMcpToken(input),
+      renewActiveTurnToken: (tokenId) => this.renewActiveTurnToken(tokenId),
+    })
     return () => { this.unregisterAntigravityHook?.(); this.unregisterAntigravityHook = null }
   }
 
   registerAsEfficiencyHookProvider(): () => void {
     this.unregisterEfficiencyHook?.()
-    const resolvedCredRoot = resolve(this.credDir)
-    this.unregisterEfficiencyHook = registerEfficiencyBrokerHookProvider(
-      async (req): Promise<EfficiencyBrokerHookBinding> => {
-        const mode: ExecutionPolicyMode = req.hermeticNoTools ? 'hermetic_no_tools' : req.readOnly ? 'read_only' : 'normal'
-        const issued = this.issueTurnHookToken({
-          sessionKey: req.sessionKey, mode, workspaceCwd: req.workspaceCwd,
-          gatewayPort: req.gatewayPort, gatewayPortMode: 'hint',
-        })
-        const effectiveGatewayPort = this.turnRuntimeEnv.getBoundGatewayPort(issued.claims.tokenId) ?? req.gatewayPort
-        let hookTokenFile = join(this.credDir, `${issued.claims.tokenId}.tok`)
-        if (req.tokenFilePath) {
-          const candidate = resolve(req.tokenFilePath)
-          const rel = relative(resolvedCredRoot, candidate)
-          if (rel && !rel.startsWith('..') && !rel.includes('/')) hookTokenFile = candidate
-        }
-        try {
-          await writePrivateFileAtomic0600(hookTokenFile, `${issued.token}\n`)
-        } catch (err) {
-          issued.revoke()
-          throw err
-        }
-        issued.trackCredFile(hookTokenFile)
-        const stopKeepalive = this.turnKeepalives.start(
-          req.sessionKey, issued.claims.turnId, () => this.renewActiveTurnToken(issued.claims.tokenId) !== null,
-        )
-        return {
-          brokerUrl: `http://127.0.0.1:${effectiveGatewayPort}`, hookTokenFile,
-          revoke: () => { stopKeepalive(); issued.revoke() },
-        }
-      },
-    )
+    this.unregisterEfficiencyHook = registerRuntimeEfficiencyHookProvider({
+      credDir: this.credDir,
+      turnRuntimeEnv: this.turnRuntimeEnv,
+      turnKeepalives: this.turnKeepalives,
+      issueTurnHookToken: (input) => this.issueTurnHookToken(input),
+      renewActiveTurnToken: (tokenId) => this.renewActiveTurnToken(tokenId),
+    })
     return () => { this.unregisterEfficiencyHook?.(); this.unregisterEfficiencyHook = null }
   }
 
   registerAsRemoteLaneBrokerProvider(): () => void {
     this.unregisterRemoteLaneBroker?.()
-    this.unregisterRemoteLaneBroker = registerSelfhostRemoteLaneBrokerProvider((req) => ({
-      broker: createDefaultLaneBroker(req),
-      fencingTokenProvider: () => {
-        const lease = this.ensureSessionLease(req.sessionKey, req.leaseId ? { leaseId: req.leaseId } : undefined)
-        return { fencingToken: lease.fencingToken, brainGen: lease.brainGen }
-      },
-      issueCapabilityToken: ({ callId, toolName, sessionKey }) =>
-        this.issueSingleUseCapabilityToken({ sessionKey: sessionKey || req.sessionKey, callId, toolName }).token,
-    }))
+    this.unregisterRemoteLaneBroker = registerRuntimeRemoteLaneBrokerProvider({
+      ensureSessionLease: (sessionKey, opts) => this.ensureSessionLease(sessionKey, opts),
+      issueSingleUseCapabilityToken: (input) => this.issueSingleUseCapabilityToken(input),
+    })
     return () => { this.unregisterRemoteLaneBroker?.(); this.unregisterRemoteLaneBroker = null }
   }
 
@@ -385,6 +360,31 @@ export class GatewayToolBrokerRuntime {
     return { token: issued.token, lease }
   }
 
+  issueOcpCapabilityToken(input: {
+    readonly sessionKey: string
+    readonly toolName: string
+    readonly ttlSec?: number
+    readonly capabilityVersion?: string
+    readonly aud?: string
+  }): { readonly token: string; readonly lease: ExecEnvLeaseRecord; readonly leaseEpoch: string; readonly capabilityRef: string } {
+    const lease = this.ensureSessionLease(input.sessionKey)
+    const minted = this.ocpWiring.issueOcpCapabilityToken({
+      sessionKey: input.sessionKey, toolName: input.toolName, lease,
+      ttlSec: input.ttlSec, capabilityVersion: input.capabilityVersion, aud: input.aud,
+    })
+    return { ...minted, lease }
+  }
+
+  revokeOcpCapabilityLease(sessionKeyOrLeaseId: string, maxEpoch?: number | string): boolean {
+    const lease = this.sessionLeases.getSessionLease(sessionKeyOrLeaseId) ?? this.leaseManager.getLease(sessionKeyOrLeaseId)
+    if (!lease) return false
+    this.ocpWiring.revokeOcpCapabilityLease(lease.leaseId, maxEpoch ?? lease.brainGen)
+    return true
+  }
+
+  async readArtifact(artifactRef: string): Promise<Buffer> { return await this.ocpWiring.readArtifact(artifactRef) }
+  async readArtifactText(artifactRef: string): Promise<string> { return await this.ocpWiring.readArtifactText(artifactRef) }
+
   issueTurnHookToken(input: IssueTurnTokenInput) {
     return this.issueTurnScopedToken('hook', input)
   }
@@ -421,22 +421,11 @@ export class GatewayToolBrokerRuntime {
     return { ...issued, lease }
   }
 
-  verifyTurnScopedToken(token: string, expectedKind: 'hook' | 'mcp'): TurnScopedBrokerTokenClaims {
-    return this.turnTokens.verify(token, expectedKind, this.leaseManager)
-  }
-  renewActiveTurnToken(tokenId: string): number | null {
-    if (!this.turnRuntimeEnv.verifyBoundRuntimeActive(tokenId).ok) return null
-    return this.turnTokens.renewActiveTurn(tokenId, this.leaseManager)
-  }
-  handleGatewayPortRebound(nextPort: number | undefined, generation?: number): void {
-    this.turnRuntimeEnv.handleGatewayPortRebound(nextPort, generation)
-  }
-  revokeTurnToken(tokenId: string): void {
-    this.turnTokens.revokeToken(tokenId)
-  }
-  revokeTurnScope(sessionKey: string, turnId: string): number {
-    return this.turnTokens.revokeTurn(sessionKey, turnId)
-  }
+  verifyTurnScopedToken(token: string, expectedKind: 'hook' | 'mcp'): TurnScopedBrokerTokenClaims { return this.turnTokens.verify(token, expectedKind, this.leaseManager) }
+  renewActiveTurnToken(tokenId: string): number | null { return this.turnRuntimeEnv.verifyBoundRuntimeActive(tokenId).ok ? this.turnTokens.renewActiveTurn(tokenId, this.leaseManager) : null }
+  handleGatewayPortRebound(nextPort: number | undefined, generation?: number): void { this.turnRuntimeEnv.handleGatewayPortRebound(nextPort, generation) }
+  revokeTurnToken(tokenId: string): void { this.turnTokens.revokeToken(tokenId) }
+  revokeTurnScope(sessionKey: string, turnId: string): number { return this.turnTokens.revokeTurn(sessionKey, turnId) }
 
   async handleInvokeRequest(input: {
     readonly capabilityToken?: string
@@ -447,48 +436,9 @@ export class GatewayToolBrokerRuntime {
     readonly call: ToolCallEnvelope
     readonly mainModel?: string
   }): Promise<{ readonly status: number; readonly body: Record<string, unknown> }> {
-    const capToken = input.capabilityToken?.trim() ?? ''
-    if (!capToken.startsWith(`${SCOPED_CAPABILITY_TOKEN_PREFIX}.`)) {
-      return {
-        status: 401,
-        body: { ok: false, errorCode: 'CAPABILITY_TOKEN_MALFORMED', errorMessage: 'Single-use octk1.* required' },
-      }
-    }
-    try {
-      const leaseId = input.leaseId ?? input.call.leaseId
-      const denial = assistantInvokeDenial(this.leaseManager.getLease(leaseId)?.sessionKey ?? input.sessionKey ?? '', input.call.canonicalName)
-      if (denial) return denial
-      const result = await this.server.invoke({
-        ...input.call,
-        leaseId,
-        fencingToken: input.fencingToken,
-        brainGen: input.brainGen,
-        sessionKey: input.sessionKey,
-        capabilityToken: capToken,
-        ...(input.mainModel ? { mainModel: input.mainModel } : {}),
-      })
-      const ownerSessionKey = input.sessionKey ?? this.leaseManager.getLease(leaseId)?.sessionKey ?? ''
-      if (result.status === 'ok' && ownerSessionKey) {
-        const blobId = result.spilledBlobId ?? (isSpilledBlobRefOutput(result.output) ? result.output.blobId : undefined)
-        if (blobId) await this.spillOwners.recordOwnership(blobId, ownerSessionKey, leaseId)
-      }
-      return {
-        status: result.status === 'ok' ? 200 : result.status === 'denied' ? 403 : 500,
-        body: {
-          ok: result.status === 'ok',
-          result,
-          ...(result.errorCode ? { errorCode: result.errorCode } : {}),
-          ...(result.errorMessage ? { errorMessage: result.errorMessage } : {}),
-        },
-      }
-    } catch (err) {
-      const code =
-        err instanceof ToolBrokerPolicyError || err instanceof ExecEnvLeaseError ? err.code : 'TOOL_BROKER_INVOKE_ERROR'
-      return {
-        status: 403,
-        body: { ok: false, errorCode: code, errorMessage: err instanceof Error ? err.message : String(err) },
-      }
-    }
+    return await executeRuntimeInvokeRequest({
+      leaseManager: this.leaseManager, server: this.server, spillOwners: this.spillOwners, input,
+    })
   }
 
   private verifyTurnContext(token: string, expectedKind: 'hook' | 'mcp'): VerifiedTurnContext {
@@ -616,15 +566,9 @@ export class GatewayToolBrokerRuntime {
     sessionKey: string,
     leaseId: string,
   ): Promise<string | undefined> {
-    if (result.status !== 'ok' || !isSpilledBlobRefOutput(result.output)) return undefined
-    await this.spillOwners.recordOwnership(result.output.blobId, sessionKey, leaseId)
-    try {
-      const verified = this.server.readSpilledBlobVerified(result.output)
-      return Buffer.from(verified.bytes.subarray(0, SPILL_PREVIEW_BYTES)).toString('utf8')
-    } catch (err) {
-      void err
-      return undefined
-    }
+    return await recordRuntimeMcpSpillPreview({
+      result, sessionKey, leaseId, spillOwners: this.spillOwners, server: this.server,
+    })
   }
 
   async handleMcpExecute(
@@ -759,53 +703,21 @@ export class GatewayToolBrokerRuntime {
     return { ok: true }
   }
 
-  async handleSpillRead(
-    authToken: string,
-    input: SpillReadInput,
-  ): Promise<{ readonly status: number; readonly body: SpillReadResult }> {
+  async handleSpillRead(authToken: string, input: SpillReadInput): Promise<{ readonly status: number; readonly body: SpillReadResult }> {
     let claims: TurnScopedBrokerTokenClaims
     try {
-      claims = this.verifyTurnScopedToken(
-        authToken,
-        authToken.startsWith(`${TOOL_BROKER_HOOK_TOKEN_PREFIX}.`) ? 'hook' : 'mcp',
-      )
+      claims = this.verifyTurnScopedToken(authToken, authToken.startsWith(`${TOOL_BROKER_HOOK_TOKEN_PREFIX}.`) ? 'hook' : 'mcp')
     } catch (err) {
-      return {
-        status: 401,
-        body: {
-          ok: false,
-          errorCode: err instanceof ToolBrokerPolicyError ? err.code : 'TOOL_BROKER_TURN_TOKEN_INVALID',
-          errorMessage: err instanceof Error ? err.message : String(err),
-        },
-      }
+      return { status: 401, body: { ok: false, errorCode: err instanceof ToolBrokerPolicyError ? err.code : 'TOOL_BROKER_TURN_TOKEN_INVALID', errorMessage: err instanceof Error ? err.message : String(err) } }
     }
-    return await readAuthorizedSpillSlice({
-      sessionKey: claims.sessionKey,
-      input,
-      spillOwners: this.spillOwners,
-      server: this.server,
-    })
+    return await readAuthorizedSpillSlice({ sessionKey: claims.sessionKey, input, spillOwners: this.spillOwners, server: this.server })
   }
 
-  attachBridgeSocket(socketKey: object, sendRaw: (frame: string) => void): void {
-    this.bridgeRegistry.attach(socketKey, sendRaw)
-  }
-
-  handleBridgeWireFrame(socketKey: object, frame: ToolBrokerWireFrame, sendRaw: (raw: string) => void): void {
-    this.bridgeRegistry.handleWireFrame(socketKey, frame, sendRaw)
-  }
-
-  detachBridgeSocket(socketKey: object, reason = 'bridge_ws_disconnected'): void {
-    this.bridgeRegistry.detach(socketKey, reason)
-  }
-
-  handlePermissionResponse(input: ToolBrokerPermissionResponseInput): boolean {
-    return this.approvals.handlePermissionResponse(input)
-  }
-
-  isToolBrokerApprovalRequestId(requestId: string): boolean {
-    return requestId.startsWith(TOOL_BROKER_APPROVAL_REQUEST_PREFIX)
-  }
+  attachBridgeSocket(socketKey: object, sendRaw: (frame: string) => void): void { this.bridgeRegistry.attach(socketKey, sendRaw) }
+  handleBridgeWireFrame(socketKey: object, frame: ToolBrokerWireFrame, sendRaw: (raw: string) => void): void { this.bridgeRegistry.handleWireFrame(socketKey, frame, sendRaw) }
+  detachBridgeSocket(socketKey: object, reason = 'bridge_ws_disconnected'): void { this.bridgeRegistry.detach(socketKey, reason) }
+  handlePermissionResponse(input: ToolBrokerPermissionResponseInput): boolean { return this.approvals.handlePermissionResponse(input) }
+  isToolBrokerApprovalRequestId(requestId: string): boolean { return requestId.startsWith(TOOL_BROKER_APPROVAL_REQUEST_PREFIX) }
 
   captureActiveTurnIds(sessionKey: string): string[] {
     const turnIds = new Set<string>([
@@ -840,7 +752,12 @@ export class GatewayToolBrokerRuntime {
   cancelSessionCalls(sessionKey: string, reason = 'session_stopped'): void {
     this.pendingHooks.cancelSession(sessionKey, reason)
     const lease = this.sessionLeases.getSessionLease(sessionKey)
-    if (lease) this.server.markLeaseDisconnected(lease.leaseId, reason)
+    if (lease) {
+      this.server.markLeaseDisconnected(lease.leaseId, reason)
+      if (reason === 'session_destroyed' || reason === 'broker_runtime_disposed') {
+        this.ocpWiring.revokeOcpCapabilityLease(lease.leaseId, lease.brainGen)
+      }
+    }
     this.turnTokens.revokeSession(sessionKey)
     this.turnRuntimeEnv.revokeSession(sessionKey)
     this.bashJobs.reapSession(sessionKey, {

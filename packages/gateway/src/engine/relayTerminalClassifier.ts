@@ -8,6 +8,14 @@
 import { randomBytes } from 'node:crypto'
 import Ajv2020 from 'ajv/dist/2020.js'
 import { createLogger } from '../logger.js'
+import {
+  classifyEngineError,
+  type EngineTerminalErrorClass,
+  type OcpEngineErrorClassification,
+  type OcpErrorAction,
+} from './ocpErrorClassifier.js'
+
+export type { EngineTerminalErrorClass, OcpEngineErrorClassification, OcpErrorAction }
 
 const log = createLogger({ module: 'cursorSandRelay' })
 const toolSchemaValidator = new Ajv2020({ strict: false, allErrors: false, validateFormats: false })
@@ -50,6 +58,10 @@ export type TerminalEvidence = {
   outcome: 'completed' | 'failed'
   /** Normalised error classification only — no prompt, frames, tools, or credentials. */
   terminalCode?: string
+  /** OCP-03 deterministic 4-class terminal classification (`PERMANENT | RETRYABLE | REAUTH | RESYNC`). */
+  ocpErrorClass?: EngineTerminalErrorClass
+  ocpReasonCode?: string
+  ocpRecommendedAction?: OcpErrorAction
 }
 
 export type CursorSandServeResult =
@@ -322,6 +334,67 @@ export function classifyRelayTerminalCode(error: unknown): string {
   return 'CURSOR_SAND_UPSTREAM_ERROR'
 }
 
+/**
+ * OCP-03 deterministic 4-class error classifier for Claude / Cursor Sand relay failures.
+ * Maps normalized relay codes and raw errors into `PERMANENT | RETRYABLE | REAUTH | RESYNC`
+ * without altering legacy `classifyRelayTerminalCode` contracts.
+ */
+export function classifyRelayOcpError(
+  error: unknown,
+  opts?: { readonly terminalCode?: string; readonly statusCode?: number | null },
+): OcpEngineErrorClassification {
+  const code = opts?.terminalCode ?? classifyRelayTerminalCode(error)
+  const msg =
+    typeof error === 'string'
+      ? error
+      : error instanceof Error
+        ? error.message
+        : error != null
+          ? String(error)
+          : ''
+  const cause = error instanceof Error ? (error as Error & { cause?: unknown }).cause : undefined
+  if (code === 'USER_CANCELLED' || code === 'CURSOR_SAND_ABORTED') {
+    return classifyEngineError({ code: 'USER_CANCELLED', message: msg || code, engine: 'cursor-sand-relay', cause })
+  }
+  if (code === 'CURSOR_SAND_PROMPT_TOO_LONG') {
+    return classifyEngineError({ code: 'PROMPT_TOO_LONG', message: msg || code, engine: 'cursor-sand-relay', cause })
+  }
+  if (code === 'CURSOR_SAND_AUTH_HTTP_ERROR' || code.startsWith('CURSOR_SAND_AUTH_HTTP_')) {
+    const authHttp = /^CURSOR_SAND_AUTH_HTTP_(\d{3})$/.exec(code)?.[1]
+    return classifyEngineError({
+      code: 'AUTH_ERROR',
+      statusCode: opts?.statusCode ?? (authHttp ? Number(authHttp) : 401),
+      message: msg || code,
+      engine: 'cursor-sand-relay',
+      cause,
+    })
+  }
+  if (code === 'CURSOR_SAND_UPSTREAM_STALLED') {
+    return classifyEngineError({ code: 'UPSTREAM_TIMEOUT', message: msg || code, engine: 'cursor-sand-relay', cause })
+  }
+  if (code === 'CURSOR_SAND_UPSTREAM_TERMINATED' || code === 'CURSOR_SAND_TRUNCATED_FRAME') {
+    return classifyEngineError({ code: 'NETWORK_ERROR', message: msg || code, engine: 'cursor-sand-relay', cause })
+  }
+  if (code === 'CURSOR_SAND_RETRY_HTTP_ERROR' || code.startsWith('CURSOR_SAND_RETRY_HTTP_')) {
+    const retryHttp = /^CURSOR_SAND_RETRY_HTTP_(\d{3})$/.exec(code)?.[1]
+    return classifyEngineError({
+      code: 'UPSTREAM_FAILED',
+      statusCode: opts?.statusCode ?? (retryHttp ? Number(retryHttp) : 503),
+      message: msg || code,
+      engine: 'cursor-sand-relay',
+      cause,
+    })
+  }
+  const httpMatch = /^CURSOR_SAND_HTTP_(\d{3})$/.exec(code)?.[1]
+  return classifyEngineError({
+    message: msg || code,
+    code: code === 'CURSOR_SAND_UPSTREAM_ERROR' ? undefined : code,
+    statusCode: opts?.statusCode ?? (httpMatch ? Number(httpMatch) : null),
+    engine: 'cursor-sand-relay',
+    cause,
+  })
+}
+
 export class TerminalSession {
   notified = false
   hookFailed = false
@@ -337,15 +410,28 @@ export class TerminalSession {
     state: UsageAccountingState,
     outcome: 'completed' | 'failed',
     terminalCode?: string,
+    rawError?: unknown,
   ): Promise<void> {
     if (this.notified) return
     this.notified = true
     if (!this.onTerminal) return
+    const normalizedCode = terminalCode ? classifyRelayTerminalCode(terminalCode) : undefined
+    const ocp =
+      outcome === 'failed'
+        ? classifyRelayOcpError(rawError ?? terminalCode, normalizedCode ? { terminalCode: normalizedCode } : undefined)
+        : null
     try {
       await this.onTerminal({
         evidence: this.evidence(state),
         outcome,
-        ...(terminalCode ? { terminalCode: classifyRelayTerminalCode(terminalCode) } : {}),
+        ...(normalizedCode ? { terminalCode: normalizedCode } : {}),
+        ...(ocp
+          ? {
+              ocpErrorClass: ocp.errorClass,
+              ocpReasonCode: ocp.reasonCode,
+              ocpRecommendedAction: ocp.recommendedAction,
+            }
+          : {}),
       })
     } catch (err) {
       this.hookFailed = true
@@ -358,7 +444,7 @@ export class TerminalSession {
     if (this.notified) return
     const code = classifyRelayTerminalCode(error)
     try {
-      await this.notify(state, 'failed', code)
+      await this.notify(state, 'failed', code, error)
     } catch (hookErr) {
       void hookErr
     }
