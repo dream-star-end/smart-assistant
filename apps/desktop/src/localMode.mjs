@@ -1,7 +1,6 @@
 /**
- * Cloud / local / kill-switch fallback (§6, E6).
- * Kill switch 503 and Host/tunnel loss fall back to the cloud shell once,
- * then refuse to re-enter local until the cooldown elapses (no tight-loop).
+ * Kill switch 503 and Host loss suspend the local process until cooldown.
+ * This controller never changes the chat destination or resends a message.
  */
 
 export const LocalMode = Object.freeze({
@@ -14,7 +13,7 @@ export const DEFAULT_KILL_SWITCH_COOLDOWN_MS = 30_000
 
 export function localModeTrayLabel(mode, { desired } = {}) {
   if (mode === LocalMode.LOCAL) return '本地模式:开'
-  if (mode === LocalMode.FALLBACK) return '本地模式:回落云端'
+  if (mode === LocalMode.FALLBACK) return '本地模式:连接中断'
   if (desired === true) return '本地模式:连接中'
   return '本地模式:关'
 }

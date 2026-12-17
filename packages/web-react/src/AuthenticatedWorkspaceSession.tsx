@@ -478,7 +478,7 @@ export function useWorkspaceSession({
     auth, userId: user?.id ?? null, activeId, agentId: agent.id, modelId: catalog.modelId,
     effortLevel: effortForModel(models, effectiveEffortModelId(catalog.modelId, false),
       sessionEffort !== undefined ? sessionEffort : catalog.preferenceEffort),
-    enabled: !desktopExecEnv.deviceId && !assistantPreferred && !actionsOpen && isDraftPreparationEnabled({
+    enabled: !desktopExecEnv.awaitingConfirmation && !desktopExecEnv.deviceId && !assistantPreferred && !actionsOpen && isDraftPreparationEnabled({
       demo, laneReady, view, serverListSettled: sessionList.serverListSettled, activeId, draftProjectId,
       projectHome, boardOpen, sitesOpen, libraryOpen, expertsOpen, pluginsSkillsOpen, automationsOpen, memoryOpen, orgOpen: orgWorkspaceOpen, collabMode: modelCollab.collabMode, modelId: catalog.modelId,
       serviceTier, models,

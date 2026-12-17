@@ -9,6 +9,7 @@ import {
   buildMoreMenuTemplate,
   resolveUpdateMenuPresentation,
 } from '../src/desktop-menu.mjs'
+import { assertDesktopMenuContract } from '../src/smoke-harness.mjs'
 
 function actionsSpy() {
   const calls = []
@@ -150,7 +151,7 @@ test('macOS application menu includes App and standard Edit role groups without 
     }
   }
 
-  // More menu remains strictly 9 base / 14 extended items across all platforms
+  // Without local-first actions, keep the 9 base / 14 extended items.
   const more = buildMoreMenuTemplate({
     platform: 'darwin',
     includeDesktopExtras: true,
@@ -158,6 +159,29 @@ test('macOS application menu includes App and standard Edit role groups without 
     navigation: {},
   })
   assert.equal(more.filter((item) => typeof item.click === 'function').length, 14)
+})
+
+test('native File opens a project without triggering the separate cross-device action', () => {
+  for (const platform of ['win32', 'darwin', 'linux']) {
+    const calls = []
+    const actions = {
+      openProject: () => calls.push('project'),
+      remoteAccess: () => calls.push('remote'),
+    }
+    const more = buildMoreMenuTemplate({ platform, actions })
+    assertDesktopMenuContract(more, platform)
+    assert.throws(() => assertDesktopMenuContract(more.filter(item => item.id !== 'remote-access'), platform))
+    const groups = buildApplicationMenuTemplate({ platform, actions })
+    const project = groups.find(g => g.label === '文件').submenu.find(item => item.id === 'open-project')
+    assert.equal(project?.accelerator, 'CmdOrCtrl+O')
+    assert.equal(project.registerAccelerator, false)
+    project.click()
+    assert.deepEqual(calls, ['project'])
+    const remote = groups.find(g => g.label === '设置').submenu.find(item => item.id === 'remote-access')
+    assert.equal(remote.accelerator, undefined)
+    remote.click()
+    assert.deepEqual(calls, ['project', 'remote'])
+  }
 })
 
 test('desktop menu dynamically updates check-updates label and click action from updateDownload state', () => {

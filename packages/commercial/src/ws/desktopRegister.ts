@@ -139,6 +139,12 @@ export function handleDesktopRegisterUpgrade(
             ws.close(1008, "container_mismatch");
             return;
           }
+          const localProofHash = msg.localProofHash;
+          if (localProofHash !== undefined &&
+              (typeof localProofHash !== "string" || !/^[a-f0-9]{64}$/.test(localProofHash))) {
+            ws.close(1008, "invalid_local_scope");
+            return;
+          }
           const expected = deps.expectedKeyringFp?.() ?? null;
           const got = typeof msg.keyringFp === "string" ? msg.keyringFp : "";
           if (expected && got && expected !== got) {
@@ -217,6 +223,7 @@ export function handleDesktopRegisterUpgrade(
           });
           try {
             await registry.attach(ident.containerId, handle, {
+              ...(localProofHash ? { localProofHash } : {}),
               deviceId,
               uid: ident.userId,
               expiresAt: exp,
@@ -238,6 +245,7 @@ export function handleDesktopRegisterUpgrade(
           await markV3ContainerActivity(activity, ident.containerId);
           ws.send(JSON.stringify({
             type: "register_ok",
+            ...(localProofHash ? { localOnly: true } : {}),
             v: 1,
             containerId: ident.containerId,
             muxVersion: MUX_VERSION,

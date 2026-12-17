@@ -46,7 +46,7 @@ export function createProductView(options = {}) {
       platform: options.platform,
       arch: options.arch,
     })
-    view.webContents.setUserAgent(enhancedUserAgent)
+    view.webContents.setUserAgent(enhancedUserAgent + ' ClarvyLocal/1')
   }
   return view
 }

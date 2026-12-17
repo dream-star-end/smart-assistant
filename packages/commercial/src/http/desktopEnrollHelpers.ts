@@ -213,6 +213,12 @@ export async function handleDesktopDevicesListImpl(
     (deps as CommercialHttpDeps & { desktopTunnelRegistry?: DesktopTunnelRegistry }).desktopTunnelRegistry ??
     getDesktopTunnelRegistry();
   const nowMs = Date.now();
+  // This is an untrusted UI hint, not an authorization credential. The
+  // transport independently verifies the native capability on every attach.
+  const view = req.headers?.["x-clarvy-local-view"];
+  const native = typeof view === "string" && /^(starting|ready|failed|paused|folder|revoked|limit|unavailable)\.(?:[a-f0-9-]{36}|-)$/.test(view)
+    ? view.split(".") : null;
+  const currentId = native ? rows.rows.find(row => row.id === native[1])?.id ?? null : null;
 
   const devices = await Promise.all(
     rows.rows.map(async (row) => {
@@ -236,7 +242,8 @@ export async function handleDesktopDevicesListImpl(
         id: row.id,
         public_name: row.public_name,
         platform: row.platform,
-        online,
+        online: online && (!slot?.localProofHash || currentId === row.id),
+        ...(slot?.localProofHash && currentId !== row.id ? { local_only: true } : {}),
         routing_mode: routingMode,
         cert_expires_at: toIsoOrNull(row.cert_expires_at),
         last_enrolled_at: toIsoOrNull(row.last_enrolled_at),
@@ -250,6 +257,7 @@ export async function handleDesktopDevicesListImpl(
 
   sendJson(res, 200, {
     local_mode_available: true,
+    ...(native ? { native_local: { version: 1, account: String(user.uid), state: native[0], device_id: currentId } } : {}),
     device_limit: deviceLimit,
     kill_switch: flags.killSwitch,
     active_routing_mode: activeRoutingMode,

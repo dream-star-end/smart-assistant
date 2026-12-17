@@ -8,13 +8,22 @@ export interface DesktopDeviceSummary {
   public_name: string;
   platform: string;
   online: boolean;
+  local_only?: boolean;
   routing_mode: DesktopRoutingMode;
   cert_expires_at: string | null;
   last_enrolled_at: string | null;
   last_seen_at: string | null;
 }
 
+export interface NativeLocalView {
+  version: 1;
+  account: string;
+  state: "starting" | "ready" | "failed" | "paused" | "folder" | "revoked" | "limit" | "unavailable";
+  device_id: string | null;
+}
+
 export interface DesktopDevicesResponse {
+  native_local?: NativeLocalView;
   local_mode_available: boolean;
   device_limit?: number;
   kill_switch: boolean;
@@ -105,6 +114,7 @@ function normalizeDeviceSummary(raw: Partial<DesktopDeviceSummary>): DesktopDevi
     public_name: typeof raw.public_name === "string" ? raw.public_name : "",
     platform: typeof raw.platform === "string" ? raw.platform : "windows",
     online: raw.online === true,
+    ...(raw.local_only === true ? { local_only: true } : {}),
     routing_mode: normalizeRoutingMode(raw.routing_mode),
     cert_expires_at: typeof raw.cert_expires_at === "string" ? raw.cert_expires_at : null,
     last_enrolled_at: typeof raw.last_enrolled_at === "string" ? raw.last_enrolled_at : null,
@@ -122,6 +132,7 @@ export const desktopApi = {
         }),
       ),
     ).then((b) => ({
+      ...(b.native_local?.version === 1 ? { native_local: b.native_local } : {}),
       local_mode_available: b.local_mode_available === true,
       ...(typeof b.device_limit === "number" && Number.isSafeInteger(b.device_limit) && b.device_limit > 0
         ? { device_limit: b.device_limit } : {}),

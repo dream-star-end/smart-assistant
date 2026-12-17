@@ -227,7 +227,7 @@ interface Harness {
   gw: Awaited<ReturnType<typeof startFakeGateway>>;
   caDir: string;
   deps: CommercialHttpDeps;
-  registerWs: (token: string, identity?: Awaited<ReturnType<typeof enrollAndMint>>, localOrigin?: string | null) => Promise<{ ws: WebSocket; close: () => void }>;
+  registerWs: (token: string, identity?: Awaited<ReturnType<typeof enrollAndMint>>, localOrigin?: string | null, privateScope?: string) => Promise<{ ws: WebSocket; close: () => void }>;
 }
 
 async function enrollAndMint(caDir: string, uid: number, deps: CommercialHttpDeps): Promise<{
@@ -342,7 +342,7 @@ async function boot(t: { skip: (m?: string) => void }, greeting?: string): Promi
     key: enrolled.deviceKey,
     minVersion: "TLSv1.3",
   };
-  const registerWs = (token: string, identity = enrolled, localOrigin: string | null = gw.origin) => new Promise<{ ws: WebSocket; close: () => void }>((resolve, reject) => {
+  const registerWs = (token: string, identity = enrolled, localOrigin: string | null = gw.origin, privateScope?: string) => new Promise<{ ws: WebSocket; close: () => void }>((resolve, reject) => {
     const ws = new WebSocket(`wss://127.0.0.1:${listener.address.port}/ws/desktop-container-register`, {
       rejectUnauthorized: true,
       ca: origin.caCertPem,
@@ -360,6 +360,7 @@ async function boot(t: { skip: (m?: string) => void }, greeting?: string): Promi
           containerId: identity.containerId,
           muxVersion: MUX_VERSION,
           keyringFp: "",
+          ...(privateScope ? { localProofHash: privateScope } : {}),
         }));
       }, 20);
     });
@@ -367,8 +368,9 @@ async function boot(t: { skip: (m?: string) => void }, greeting?: string): Promi
       const text = Buffer.isBuffer(raw) ? raw.toString("utf8") : String(raw);
       if (!text.startsWith("{")) return;
       try {
-        const msg = JSON.parse(text) as { type?: string };
+        const msg = JSON.parse(text) as { type?: string; localOnly?: boolean };
         if (msg.type === "register_ok") {
+          if (privateScope && msg.localOnly !== true) return reject(new Error("private scope not acknowledged"));
           clearTimeout(timer);
           if (localOrigin !== null) attachDesktopMuxResponder({ localOrigin, transport: wsToMux(ws) });
           resolve({
@@ -506,7 +508,8 @@ describe("desktop E2E live TLS", () => {
       const before = await activity();
       assert.equal(before.fresh, false);
       // Suppress the automatic responder so a heartbeat cannot mask a broken register.
-      const { ws } = await h.registerWs(h.token, undefined, null);
+      const { ws } = await h.registerWs(h.token, undefined, null, "b".repeat(64));
+      assert.equal(getDesktopTunnelRegistry().get(h.containerId)?.localProofHash, "b".repeat(64));
       assert.deepEqual(await activity(), { fresh: true, expires: before.expires }, "registration refresh");
       await age();
       const ack = once(ws, "message", { signal: AbortSignal.timeout(5_000) });
