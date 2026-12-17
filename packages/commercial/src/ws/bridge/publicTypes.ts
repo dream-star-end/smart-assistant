@@ -241,6 +241,15 @@ export interface UserChatBridgeDeps {
     frameSeq: number;
     payload: string;
   }) => Promise<void>;
+  persistOutboundFrameBatch?: (inputs: readonly {
+    uid: bigint;
+    sessionId: string;
+    clientMessageId: string | null;
+    agentContainerId: number;
+    sessionKey: string;
+    frameSeq: number;
+    payload: string;
+  }[]) => Promise<void>;
   /** Optional hook: register user-sent document/file chat attachments in `project_assets`. */
   createProjectAsset?: typeof import("@openclaude/storage").createProjectAsset;
   /** Optional hook: resolve local host uploads dir for a user (used to stat size / plain excerpt). */

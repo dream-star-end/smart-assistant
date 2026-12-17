@@ -72,6 +72,7 @@ import {
   type PgTransactionPool,
 } from "../db/threeLayerStateStore.js";
 import { persistGatewayLiveFrame } from "../db/liveTurnFrames.js";
+import { persistGatewayLiveFrameBatch } from "../db/liveTurnFrameBatchWriter.js";
 import type {
   AutomaticRecoveryDecision,
   DispatchAdmissionBackend,
@@ -597,6 +598,7 @@ export function createCommercialUserChatBridge(deps: {
       return buildUserMediaHostDir(Number(uid), "uploads");
     },
     persistOutboundFrame: (input) => persistGatewayLiveFrame(getPool(), input),
+    persistOutboundFrameBatch: (inputs) => persistGatewayLiveFrameBatch(getPool(), inputs),
     admitUserTurn: deps.dispatchAdmissionBackend
       ? (input) => deps.dispatchAdmissionBackend!.admitUserTurn(input)
       : undefined,

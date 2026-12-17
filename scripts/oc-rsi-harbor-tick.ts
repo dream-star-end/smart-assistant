@@ -1,0 +1,178 @@
+#!/usr/bin/env tsx
+/**
+ * Read-only CLI for zero-LLM RSI Harbor deterministic replay (OCP-08 / Track D).
+ *
+ * Defaults to `--dry-run`. Never modifies repository source files; reads optional
+ * `--input <json>` incidents/candidates, runs fail-closed Exam Tamper Guard + 3D Pareto
+ * evaluation, optionally writes sanitized reports to `--artifact-dir <dir>`, and prints
+ * summary + SHA-256 `artifactDigest`.
+ */
+import { readFileSync } from 'node:fs'
+import path from 'node:path'
+import { pathToFileURL } from 'node:url'
+import type { LimitProfile } from '../packages/kernel/src/index.js'
+import {
+  type RsiHarborTickResult,
+  runRsiHarborTick,
+} from '../packages/commercial/src/observability/rsiHarborRunner.js'
+import type {
+  HarborArtifactRecord,
+  RsiIncidentInput,
+} from '../packages/commercial/src/observability/rsiLoopEngine.js'
+
+export interface HarborTickCliOptions {
+  dryRun: boolean
+  explicitDryRun: boolean
+  artifactDir?: string
+  inputPath?: string
+  json: boolean
+  help: boolean
+}
+
+export interface HarborTickInputFile {
+  incidents?: readonly RsiIncidentInput[]
+  candidates?: readonly HarborArtifactRecord[]
+  profile?: LimitProfile
+  runId?: string
+}
+
+export function parseArgs(argv: readonly string[]): HarborTickCliOptions {
+  const opts: HarborTickCliOptions = {
+    dryRun: true,
+    explicitDryRun: false,
+    json: false,
+    help: false,
+  }
+  for (let i = 0; i < argv.length; i++) {
+    const arg = argv[i]!
+    if (arg === '--dry-run') {
+      opts.dryRun = true
+      opts.explicitDryRun = true
+    } else if (arg === '--artifact-dir' && argv[i + 1]) {
+      opts.artifactDir = path.resolve(argv[++i]!)
+    } else if (arg === '--input' && argv[i + 1]) {
+      opts.inputPath = path.resolve(argv[++i]!)
+    } else if (arg === '--json') {
+      opts.json = true
+    } else if (arg === '--help' || arg === '-h') {
+      opts.help = true
+    } else {
+      throw new Error(`Unknown or incomplete argument: ${arg}`)
+    }
+  }
+  if (opts.artifactDir && !opts.explicitDryRun) {
+    opts.dryRun = false
+  }
+  return opts
+}
+
+function loadInputFile(inputPath: string): HarborTickInputFile {
+  const parsed = JSON.parse(readFileSync(inputPath, 'utf8')) as unknown
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    throw new Error('Input JSON must be an object with optional incidents/candidates arrays')
+  }
+  const obj = parsed as Record<string, unknown>
+  if (obj.incidents !== undefined && !Array.isArray(obj.incidents)) {
+    throw new Error('Input JSON field "incidents" must be an array')
+  }
+  if (obj.candidates !== undefined && !Array.isArray(obj.candidates)) {
+    throw new Error('Input JSON field "candidates" must be an array')
+  }
+  if (
+    obj.profile !== undefined &&
+    obj.profile !== 'personal_admin' &&
+    obj.profile !== 'commercial_tenant'
+  ) {
+    throw new Error('Input JSON field "profile" must be personal_admin or commercial_tenant')
+  }
+  return {
+    incidents: obj.incidents as readonly RsiIncidentInput[] | undefined,
+    candidates: obj.candidates as readonly HarborArtifactRecord[] | undefined,
+    profile: obj.profile as LimitProfile | undefined,
+    runId: typeof obj.runId === 'string' ? obj.runId : undefined,
+  }
+}
+
+export async function runHarborTickCli(
+  argv: readonly string[] = process.argv.slice(2),
+): Promise<{ exitCode: number; output: string; result?: RsiHarborTickResult }> {
+  let opts: HarborTickCliOptions
+  try {
+    opts = parseArgs(argv)
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err)
+    return { exitCode: 2, output: JSON.stringify({ ok: false, error: msg }) }
+  }
+
+  if (opts.help) {
+    return {
+      exitCode: 0,
+      output: [
+        'Usage: tsx scripts/oc-rsi-harbor-tick.ts [--dry-run] [--artifact-dir <dir>] [--input <json>] [--json]',
+        '  --dry-run             Run deterministic Harbor replay without writing to ArtifactStore (default)',
+        '  --artifact-dir <dir>  Persist sanitized RsiHarborReplayReport to ArtifactStore (unless --dry-run)',
+        '  --input <json>        JSON file containing { incidents?, candidates?, profile?, runId? }',
+        '  --json                Emit structured JSON summary including artifactDigest',
+      ].join('\n'),
+    }
+  }
+
+  let input: HarborTickInputFile = {}
+  if (opts.inputPath) {
+    try {
+      input = loadInputFile(opts.inputPath)
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err)
+      return {
+        exitCode: 2,
+        output: opts.json ? JSON.stringify({ ok: false, error: msg }) : `[oc-rsi-harbor-tick] ERROR: ${msg}`,
+      }
+    }
+  }
+
+  const result = await runRsiHarborTick(
+    {
+      incidentProvider: () => input.incidents ?? [],
+      ...(opts.artifactDir ? { artifactDir: opts.artifactDir } : {}),
+    },
+    {
+      candidates: input.candidates ?? [],
+      dryRun: opts.dryRun,
+      profile: input.profile,
+      runId: input.runId,
+    },
+  )
+
+  const payload = {
+    ok: !result.summary.degraded,
+    dryRun: result.summary.dryRun,
+    persisted: result.persisted,
+    deduplicated: result.deduplicated,
+    artifactDigest: result.artifactDigest,
+    artifactBytes: result.artifactBytes,
+    recommendedId: result.summary.recommendedId,
+    summary: result.summary,
+    examGuard: {
+      enforced: result.report.examGuard.enforced,
+      checkedCandidates: result.report.examGuard.checkedCandidates,
+      rejectedCount: result.report.examGuard.rejectedCount,
+    },
+    notes: result.report.notes,
+  }
+
+  const output = opts.json
+    ? JSON.stringify(payload)
+    : [
+        `[oc-rsi-harbor-tick] runId=${result.summary.runId} dryRun=${result.summary.dryRun} persisted=${result.persisted}`,
+        `  artifactDigest=${result.artifactDigest} bytes=${result.artifactBytes}`,
+        `  evalCases=${result.summary.evalCaseCount} candidates=${result.summary.candidateCount} frontier=${result.summary.frontierCount} disqualified=${result.summary.disqualifiedCount} recommended=${result.summary.recommendedId ?? 'none'}`,
+      ].join('\n')
+
+  return { exitCode: 0, output, result }
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href) {
+  const { exitCode, output } = await runHarborTickCli()
+  console.log(output)
+  process.exit(exitCode)
+}

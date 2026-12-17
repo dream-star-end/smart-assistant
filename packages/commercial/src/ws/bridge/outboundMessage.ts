@@ -510,30 +510,74 @@ function enqueueDurableOutboundFrame(args: {
     ctx.checkDrainComplete();
   };
   const dispatchId = resolveOutboundDispatchId(ctx, durableStampedFrame, parsedMasterFrameCandidate);
+  const persistInput = {
+    uid: ctx.uid,
+    sessionId: durableSessionId,
+    clientMessageId: durableStampedFrame.clientMessageId,
+    agentContainerId: ctx.containerId!,
+    sessionKey: durableStampedFrame.sessionKey,
+    frameSeq: durableStampedFrame.frameSeq,
+    payload: durableStampedFrame.payload,
+  };
+  const commitOutboundFrame = async (): Promise<void> => {
+    try {
+      if (durableStampedFrame.isFinal && ctx.userDetached && !ctx.cleaned && !ctx.shared.shuttingDown) {
+        await ctx.shared.drainDurableRecoveryForUser(ctx.uid);
+      }
+      ctx.linkHandle?.persisted(
+        durableSessionId,
+        durableStampedFrame.clientMessageId,
+        durableStampedFrame.isFinal,
+      );
+      forwardCommittedFrame(ctx, data, isBinary, len, durableStampedFrame);
+    } finally {
+      releasePersistHold();
+    }
+  };
+  const isErrorFrame =
+    isPlainRecord(parsedMasterFrameCandidate) && parsedMasterFrameCandidate.type === "outbound.error";
+  const hasBatchHandler = ctx.shared.deps.persistOutboundFrameBatch !== undefined;
+  const batchable =
+    hasBatchHandler &&
+    !durableStampedFrame.isFinal &&
+    !isErrorFrame &&
+    permissionAuthorityCommit === null &&
+    durableStampedFrame.clientMessageId !== null;
+  const enqueueMeta = hasBatchHandler
+    ? batchable
+      ? {
+          dispatchId,
+          clientMessageId: durableStampedFrame.clientMessageId,
+          batchable: true,
+          batchPayload: persistInput,
+          batchGroup: JSON.stringify([
+            ctx.uid.toString(),
+            durableSessionId,
+            durableStampedFrame.clientMessageId,
+            ctx.containerId!,
+            durableStampedFrame.sessionKey,
+            dispatchId ?? "",
+          ]),
+          onBatchCommitted: commitOutboundFrame,
+        }
+      : {
+          dispatchId,
+          clientMessageId: durableStampedFrame.clientMessageId,
+          flushImmediately: true,
+          batchable: false,
+        }
+    : {
+        dispatchId,
+        clientMessageId: durableStampedFrame.clientMessageId,
+      };
   ctx.shared.outboundPersistQueues.enqueue(
     durableStampedFrame.storeKey,
     durableStampedFrame.frameSeq,
     async () => {
       try {
         if (permissionAuthorityCommit !== null) await permissionAuthorityCommit();
-        await ctx.shared.deps.persistOutboundFrame!({
-          uid: ctx.uid,
-          sessionId: durableSessionId,
-          clientMessageId: durableStampedFrame.clientMessageId,
-          agentContainerId: ctx.containerId!,
-          sessionKey: durableStampedFrame.sessionKey,
-          frameSeq: durableStampedFrame.frameSeq,
-          payload: durableStampedFrame.payload,
-        });
-        if (durableStampedFrame.isFinal && ctx.userDetached && !ctx.cleaned && !ctx.shared.shuttingDown) {
-          await ctx.shared.drainDurableRecoveryForUser(ctx.uid);
-        }
-        ctx.linkHandle?.persisted(
-          durableSessionId,
-          durableStampedFrame.clientMessageId,
-          durableStampedFrame.isFinal,
-        );
-        forwardCommittedFrame(ctx, data, isBinary, len, durableStampedFrame);
+        await ctx.shared.deps.persistOutboundFrame!(persistInput);
+        await commitOutboundFrame();
       } finally {
         releasePersistHold();
       }
@@ -564,10 +608,7 @@ function enqueueDurableOutboundFrame(args: {
         },
       );
     },
-    {
-      dispatchId,
-      clientMessageId: durableStampedFrame.clientMessageId,
-    },
+    enqueueMeta,
   );
 }
 

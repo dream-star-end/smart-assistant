@@ -282,8 +282,22 @@ export function createBridgeSharedState(
   codexBillingEnabled: boolean,
   config: BridgeConfig,
 ): BridgeSharedState {
+  const persistOutboundFrameBatch = deps.persistOutboundFrameBatch;
   const outboundPersistQueues = new _OutboundPersistQueueCoordinator(
     adapters.isPermanentLiveFrameConflict,
+    persistOutboundFrameBatch
+      ? {
+          persistBatch: (entries) =>
+            persistOutboundFrameBatch(
+              entries.map(
+                (entry) =>
+                  entry.payload as Parameters<
+                    NonNullable<UserChatBridgeDeps["persistOutboundFrameBatch"]>
+                  >[0][number],
+              ),
+            ),
+        }
+      : undefined,
   );
   probeUnregisterByCoordinator.set(
     outboundPersistQueues,
