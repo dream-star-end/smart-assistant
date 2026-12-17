@@ -1,5 +1,5 @@
 import { DEFAULT_CODEX_ENGINE_MODEL } from "@openclaude/protocol/engineModels";
-import { isCodexManagedProbeModel } from "@openclaude/protocol/browser";
+import { isCodexLocalUltraModel } from "@openclaude/protocol/browser";
 import type { PublicModel } from "./types";
 
 export type PreferenceEffort = "low" | "medium" | "high" | "xhigh" | "max";
@@ -11,7 +11,7 @@ export type UltraContext = { enabled: boolean; mode: string; serviceTier?: strin
 export function sessionEffortsFor(model?: PublicModel, ultra?: UltraContext): SessionEffort[] {
   const supported = model?.supported_efforts ?? [];
   return ultra?.enabled && !ultra.serviceTier && ultra.mode !== "advisor" &&
-    model?.engine === "codex" && isCodexManagedProbeModel(model.id)
+    model?.engine === "codex" && isCodexLocalUltraModel(model.id)
     ? [...supported, "ultra"]
     : supported;
 }

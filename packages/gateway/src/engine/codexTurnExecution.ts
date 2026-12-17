@@ -711,6 +711,12 @@ export async function runTurn(
       if (this.inflightItemHandlers.size > 0) {
         await Promise.allSettled([...this.inflightItemHandlers])
       }
+      // Keep the parent identity and the current parser until the last
+      // bound child can report. finish() still marks an unresolved child
+      // as unconfirmed, and the next turn cannot inherit its late cards.
+      if (wantNativeMultiAgent && turn?.status === 'completed' && this.nativeDelegation) {
+        await this.nativeDelegation.children.waitForTerminals()
+      }
 
       this.activeTurnId = null
 

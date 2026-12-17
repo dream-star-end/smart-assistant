@@ -190,7 +190,25 @@ async function checkExclusiveSessionLock(
       [input.uid.toString(), input.sessionId, input.clientMessageId],
     )
   ).rows[0];
-  return busy ? { kind: "session_busy" } : null;
+  if (busy) return { kind: "session_busy" };
+  // Lease verification may wake on the terminal dispatch before the remote
+  // journal has settled. Defer *before* appending or consuming the outbox id:
+  // a rejected placement would otherwise terminalize this callback forever.
+  // Preserve normal receipt lookup on an ACK retry of the same callback.
+  if (input.clientMessageId.startsWith("lsc-")) {
+    const pending = await client.query(
+      `SELECT 1
+         FROM request_finalize_journal j
+         JOIN turn_dispatches d ON d.dispatch_id=j.dispatch_id AND d.user_id=j.user_id
+        WHERE j.user_id=$1::bigint AND d.session_id=$2 AND d.client_message_id <> $3
+          AND j.state IN ('inflight','finalizing')
+          AND j.ctx ? 'remoteNativeBillingRecovery'
+        LIMIT 1`,
+      [input.uid.toString(), input.sessionId, input.clientMessageId],
+    );
+    if (pending.rows.length) return { kind: "session_busy" };
+  }
+  return null;
 }
 
 async function ensureInitialSessionRow(

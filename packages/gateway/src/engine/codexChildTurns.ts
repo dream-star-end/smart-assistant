@@ -83,6 +83,12 @@ export class CodexChildTurns {
    * deliver actual terminal frames first. RPC acks and expiry are not evidence. */
   stopAndDrain(send: Interrupt, expected: number, timeoutMs = 1500): Promise<boolean> {
     this.stopAll(send)
+    return this.waitForTerminals(expected, timeoutMs)
+  }
+
+  /** A successful parent can finish just before a child's terminal event.
+   * Observe only: no interrupt and no assumption of success on timeout. */
+  waitForTerminals(expected = this.bound.size, timeoutMs = 1500): Promise<boolean> {
     return new Promise(resolve => {
       const finish = (complete: boolean) => {
         clearTimeout(timer)

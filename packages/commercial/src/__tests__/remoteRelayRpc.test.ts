@@ -435,6 +435,12 @@ describe('remoteRelay AF_UNIX RPC end-to-end (node:test)', () => {
       return true
     })
 
+    nextError = new Error('REMOTE_LANE_UNAVAILABLE', { cause: new Error('REMOTE_OPERATION_BILLING_PENDING') })
+    await assert.rejects(client.ensureLane(req), {
+      code: 'REMOTE_OPERATION_BILLING_PENDING',
+      message: 'REMOTE_OPERATION_BILLING_PENDING',
+    })
+
     nextError = new Error('REMOTE_DRIVER_REVERIFY_REQUIRED')
     await assert.rejects(client.ensureLane(req), (err: unknown) => {
       assert.ok(err instanceof Error)

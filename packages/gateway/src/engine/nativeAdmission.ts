@@ -1,4 +1,4 @@
-import { isCodexManagedProbeModel } from '@openclaude/protocol'
+import { isCodexLocalUltraModel } from '@openclaude/protocol'
 import { canDelegateAtDepth } from '../delegate/depth.js'
 import { isEngineLocalTurnExempt } from '../modelAuthority.js'
 
@@ -13,7 +13,7 @@ export function denyNativeAtDepth(depth?: number): boolean {
 // personal Ultra turns opt into Codex's native multi-agent v2 runtime with
 // depth=1 and bounded concurrency; commercial runs stay unaffected.
 export function supportsLocalUltra(model: unknown) {
-  return isEngineLocalTurnExempt() && isCodexManagedProbeModel(model)
+  return isEngineLocalTurnExempt() && isCodexLocalUltraModel(model)
 }
 
 export interface LocalUltraNativeMultiAgentContext {

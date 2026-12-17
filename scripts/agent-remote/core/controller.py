@@ -66,7 +66,7 @@ from core.contract import (  # noqa: E402
 # Unified TS/Python single-source contract revision pinned into controller bundle SHA256.
 _CONTRACT_SCHEMA_VERSION = CONTRACT_SCHEMA_VERSION
 # Bump when core/* sibling modules change so nodes install a side-by-side controller bundle dir.
-_CORE_BUNDLE_REV = 4
+_CORE_BUNDLE_REV = 5
 
 
 def sha(data: bytes) -> str:
@@ -128,6 +128,14 @@ def atomic_write(path: Path, value: Any, mode: int = 0o600) -> None:
     finally:
         if os.path.exists(tmp):
             os.unlink(tmp)
+
+
+def publish_observation(path: Path, document: Dict[str, Any]) -> None:
+    # launch_role holds APP-WRITER.lock for this generation. Keep the first
+    # observation on repeated starts. The independent socket reader treats
+    # existence as readiness: O_EXCL on the final name exposed an empty file.
+    if not os.path.lexists(path):
+        atomic_write(path, document)
 
 
 def ensure_private_dir(path: Path, create: bool = False, mode: int = 0o700) -> None:
@@ -1110,8 +1118,7 @@ def launch_role(root: Path, m: Dict[str, Any]) -> None:
                                     if native_state.get("activeTurnId"):
                                         obs_doc["nativeTurnId"] = native_state["activeTurnId"]
                                     obs_file = root / "observations" / (sha(ev["callId"].encode("utf-8")) + ".json")
-                                    if not obs_file.exists():
-                                        record_exclusive(obs_file, obs_doc)
+                                    publish_observation(obs_file, obs_doc)
 
                             with open(root / "native.jsonl", "ab", buffering=0) as journal:
                                 journal.write(raw_with_nl)

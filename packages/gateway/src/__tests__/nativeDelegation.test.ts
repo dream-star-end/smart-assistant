@@ -64,6 +64,48 @@ test('Codex: split/reordered member updates -> one durable result, one tool brid
   assert.equal(events.filter(e => e.block?.kind === 'tool_result').length, 1)
 })
 
+test('Codex: a late child result cannot adopt the next parent turn before its start ACK', () => {
+  const { feed, host, uses, events } = harness()
+  const item = { type: 'subAgentActivity', id: 'spawn', agentThreadId: 'child', kind: 'started' }
+  const done = { ...item, id: 'old-completed', kind: 'completed' }
+  const notify = (method: string, params: object) => host.handleLine(JSON.stringify({
+    jsonrpc: '2.0', method, params: { threadId: 'parent', ...params },
+  }))
+  host.currentTurnCompleter = { resolve() {} }
+  feed(item, 'started')
+  feed(done)
+  notify('turn/completed', { turn: { id: 'turn', status: 'completed' } })
+  host.resetAttemptState()
+  let resolved = false
+  host.currentTurnCompleter = { resolve() { resolved = true } }
+  feed(done, 'started')
+  feed(done)
+  notify('turn/completed', { turn: { id: 'turn', status: 'completed' } })
+  assert.equal(host.activeTurnId, null)
+  assert.equal(resolved, false)
+  assert.deepEqual(uses, ['spawn'])
+  assert.equal(events.filter(e => e.block?.kind === 'tool_result').length, 1)
+  notify('item/started', { turnId: 'fresh', item: { ...item, id: 'spawn2', agentThreadId: 'new-child' } })
+  assert.equal(host.activeTurnId, 'fresh')
+  assert.deepEqual(uses, ['spawn', 'spawn2'])
+  notify('turn/completed', { turn: { id: 'fresh', status: 'completed' } })
+  assert.equal(resolved, true)
+})
+
+test('Codex: parent drain observes child completion without issuing an interrupt or assuming success', async () => {
+  const { feed, host, parser } = harness()
+  const children = host.nativeDelegation.children
+  const child = { type: 'subAgentActivity', id: 'spawn', agentThreadId: 'x', kind: 'started' }
+  feed(child, 'started')
+  assert.equal(await children.waitForTerminals(1, 1), false)
+  assert.equal(parser.completedTools.length, 0)
+  const waiting = children.waitForTerminals()
+  feed({ ...child, id: 'done', kind: 'completed' })
+  assert.equal(await waiting, true)
+  assert.equal(parser.completedTools.length, 1)
+  assert.equal(parser.completedTools[0]?.isError, false)
+})
+
 test('Codex: states-only completion, split wait frames, same title but independent calls', () => {
   const { feed, parser, uses } = harness()
   const call = { type: 'collabAgentToolCall', tool: 'spawnAgent', prompt: 'same task' }

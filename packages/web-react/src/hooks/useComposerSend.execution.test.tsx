@@ -43,6 +43,7 @@ test("a destination changed during send preparation needs a fresh send", async (
 
 for (const [model, mode] of [
   ["gpt-6.3-astra", "team"], ["gpt-6.2-sol", "team"],
+  ["gpt-6.3-astra-400k", "solo"], ["gpt-6.3-astra-1m", "swarm"],
   ["gpt-6.3-astra", "solo"], ["gpt-6.3-astra", "swarm"],
 ] as const) {
   test("chat keeps the selected Ultra across turns and a remount until changed: " + model + "/" + mode, async () => {
@@ -109,7 +110,10 @@ test("Ultra selection stays local to eligible chat, never expands preheat, accou
     expect(sessionEffortsFor(astra, other)).toEqual(["max"]);
     expect(effortForModel([astra], astra.id, "ultra", other)).toBeNull();
   }
-  for (const id of ["gpt-6.3-astra-1m", "gpt-6.2-sol-remote", "other"]) {
+  for (const id of ["gpt-6.3-astra", "gpt-6.3-astra-400k", "gpt-6.3-astra-1m", "gpt-6.2-sol"]) {
+    expect(sessionEffortsFor({ ...astra, id }, ctx)).toEqual(["max", "ultra"]);
+  }
+  for (const id of ["gpt-6.2-sol-1m", "gpt-6.2-sol-remote", "gpt-6-luna", "other"]) {
     expect(sessionEffortsFor({ ...astra, id }, ctx)).toEqual(["max"]);
   }
   expect(astra.supported_efforts).toEqual(["max"]);

@@ -68,6 +68,7 @@ import {
 import type { CodexAppServerRunner } from './codexAppServerRunner.js'
 
 export interface CodexNotificationHost {
+  proc?: CodexAppServerRunner['proc']
   advisorReadOnly: CodexAppServerRunner['advisorReadOnly']
   nativeContext: CodexAppServerRunner['nativeContext']
   _handleChatgptAuthTokensRefresh: CodexAppServerRunner['_handleChatgptAuthTokensRefresh']
@@ -457,6 +458,12 @@ export function emitGoalBlock(this: CodexNotificationHost, goal: CodexGoalBlock)
   } as unknown as RunnerMessage)
 }
 
+// The attempt tracker is reset before turn/start. Keep just the closed
+// parent ids, scoped to this process/thread, across that reset. A late
+// subAgentActivity can otherwise win early adoption and become another
+// successful Agent card on the next turn.
+const closedNativeParents = new WeakMap<object, { thread: string; ids: string[] }>()
+
 export function handleNotification(
   this: CodexNotificationHost,
   method: string,
@@ -507,6 +514,12 @@ export function handleNotification(
     this.nativeContext.automaticItem(method, p, this.threadId)
     this.handleContextCompactionItem(method, p.item)
     return
+  }
+
+  if (this.nativeDelegation && this.threadId && this.activeTurnId === null && this.currentTurnCompleter) {
+    const closed = closedNativeParents.get(this.proc ?? this)
+    const id = method === 'turn/completed' ? asRecord(p.turn).id ?? turnId : turnId
+    if (closed?.thread === this.threadId && typeof id === 'string' && closed.ids.includes(id)) return
   }
 
   // Filter turn-scoped notifications. codex may emit notifications for
@@ -793,6 +806,14 @@ export function handleNotification(
     // remove both pending indexes before the next turn can start.
     const completedTurnId = tid ?? this.activeTurnId
     if (completedTurnId) {
+      if (this.nativeDelegation && this.threadId && this.currentTurnCompleter) {
+        const owner = this.proc ?? this
+        const prior = closedNativeParents.get(owner)
+        const ids = prior?.thread === this.threadId ? prior.ids : []
+        ids.push(completedTurnId)
+        if (ids.length > 16) ids.shift()
+        closedNativeParents.set(owner, { thread: this.threadId, ids })
+      }
       this.settlePendingUserInputsForTurn(completedTurnId, 'turn completed')
     }
     this.emit('model_progress', 'thinking_stop')

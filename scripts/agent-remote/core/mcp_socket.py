@@ -15,6 +15,7 @@ from http.server import BaseHTTPRequestHandler
 import json
 import os
 from pathlib import Path
+import re
 import select
 import socket
 import stat
@@ -103,6 +104,34 @@ def emit_frame(sink: BinaryIO, value: Dict[str, Any]) -> None:
     sink.flush()
 
 
+def remote_cause(exc: Exception) -> Optional[str]:
+    # Only local protocol codes, never arbitrary exception text or tool data.
+    if isinstance(exc, (ValueError, RuntimeError)) and len(exc.args) == 1:
+        code = exc.args[0]
+        if isinstance(code, str) and re.fullmatch(r"REMOTE_(?:SOCKET|MCP|STRICT_JSON|CANONICAL)_[A-Z0-9_]{1,72}", code):
+            return code
+    return None
+
+
+def failure_evidence(code: str, stage: str, exc: Optional[Exception], call_key: Optional[str]) -> Dict[str, Any]:
+    info: Dict[str, Any] = {"code": code, "stage": stage, "timestampMs": time.time_ns() // 1_000_000}
+    if call_key:
+        info["callSha256"] = call_key
+    if exc is not None:
+        info["exception"] = type(exc).__name__
+        info["cause"] = remote_cause(exc)
+        if isinstance(exc, OSError):
+            info["errno"] = exc.errno
+        frames = []
+        tb = exc.__traceback__
+        while tb is not None:
+            frame = tb.tb_frame.f_code
+            frames.append([Path(frame.co_filename).name, frame.co_name, tb.tb_lineno])
+            tb = tb.tb_next
+        info["frames"] = frames[-8:]
+    return info
+
+
 def _sanitize_reason(raw: Any, default: str = "client_cancelled") -> str:
     if isinstance(raw, str):
         cleaned = raw.replace("\x00", "").strip()
@@ -143,7 +172,8 @@ def run_socket_bridge(root: Path, source: BinaryIO, sink: BinaryIO) -> int:
         with sink_lock:
             emit_frame(sink, value)
 
-    def fail_bridge(err_code: str) -> None:
+    def fail_bridge(err_code: str, stage: str = "socket", exc: Optional[Exception] = None,
+                    call_key: Optional[str] = None) -> None:
         nonlocal failed, error_emitted
         emit_now = False
         waiters: List[_InflightRequest] = []
@@ -160,6 +190,17 @@ def run_socket_bridge(root: Path, source: BinaryIO, sink: BinaryIO) -> int:
                     w.error_code = err_code
                 w.event.set()
         if emit_now:
+            # First cause survives even if the relay pipe is closed by a fence.
+            # Diagnostic I/O must never mask the original error.
+            try:
+                evidence = failure_evidence(err_code, stage, exc, call_key)
+                evidence.update({k: config[k] for k in ("operationId", "generation", "runId")})
+                durable_record(root / "SOCKET-ERROR.json", remote_canonical_bytes(evidence))
+            except Exception as write_error:  # noqa: BLE001
+                try:
+                    sys.stderr.write(f"{err_code} evidence unavailable: {type(write_error).__name__}\n")
+                except (OSError, ValueError):
+                    pass
             try:
                 safe_emit_frame(
                     {
@@ -214,8 +255,12 @@ def run_socket_bridge(root: Path, source: BinaryIO, sink: BinaryIO) -> int:
                         return
                     try:
                         resp = strict_json(line)
-                    except Exception:  # noqa: BLE001
-                        fail_bridge("REMOTE_SOCKET_REPLY_INVALID")
+                        # The reader can idle for the rest of the turn. Drop
+                        # both encoded copies before the handler reserializes
+                        # a potentially wide-Unicode result for validation.
+                        del line
+                    except Exception as exc:  # noqa: BLE001
+                        fail_bridge("REMOTE_SOCKET_REPLY_INVALID", "decode_reply", exc)
                         return
                     if not (
                         isinstance(resp, dict)
@@ -236,10 +281,12 @@ def run_socket_bridge(root: Path, source: BinaryIO, sink: BinaryIO) -> int:
                         fail_bridge("REMOTE_SOCKET_REPLY_MISMATCH")
                         return
                     entry.response_frame = resp
+                    del resp
                     entry.event.set()
-        except Exception:  # noqa: BLE001
+                    del entry
+        except Exception as exc:  # noqa: BLE001
             if not shutdown_event.is_set():
-                fail_bridge("REMOTE_SOCKET_REPLY_INVALID")
+                fail_bridge("REMOTE_SOCKET_REPLY_INVALID", "read_reply", exc)
 
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, *args: Any) -> None:
@@ -326,6 +373,8 @@ def run_socket_bridge(root: Path, source: BinaryIO, sink: BinaryIO) -> int:
             nonlocal sequence, roundtrip_count
             entry: Optional[_InflightRequest] = None
             acquired_slot = False
+            call_key: Optional[str] = None
+            stage = "read_request"
             try:
                 need(self.headers.get("Transfer-Encoding") is None, "REMOTE_SOCKET_HTTP_INVALID")
                 lengths = self.headers.get_all("Content-Length") or []
@@ -339,6 +388,7 @@ def run_socket_bridge(root: Path, source: BinaryIO, sink: BinaryIO) -> int:
                 del data
                 need(isinstance(body, dict) and body.get("version") == 4, "REMOTE_SOCKET_BODY_INVALID")
 
+                stage = "validate_binding"
                 cur_cfg = read_config(root)
                 catalog = read_catalog(root, cur_cfg)
                 tools_by_name = {t["name"]: t for t in catalog["tools"]}
@@ -355,6 +405,7 @@ def run_socket_bridge(root: Path, source: BinaryIO, sink: BinaryIO) -> int:
                 call_id = body["callId"]
                 call_key = hashlib.sha256(call_id.encode("utf-8")).hexdigest()
                 if cur_cfg.get("requireNodeObservation", False):
+                    stage = "read_observation"
                     obs_path = root / "observations" / (call_key + ".json")
                     deadline = time.monotonic() + 2.0
                     while not obs_path.exists() and time.monotonic() < deadline:
@@ -363,6 +414,7 @@ def run_socket_bridge(root: Path, source: BinaryIO, sink: BinaryIO) -> int:
                         time.sleep(0.01)
                     need(obs_path.exists(), "REMOTE_SOCKET_OBSERVATION_MISSING")
                     obs = strict_json(read_private(obs_path.parent, obs_path.name, 65536))
+                    stage = "validate_observation"
                     need(
                         type(body.get("arguments")) is dict
                         and remote_canonical_sha256(body["arguments"]) == body.get("argsHash"),
@@ -411,6 +463,7 @@ def run_socket_bridge(root: Path, source: BinaryIO, sink: BinaryIO) -> int:
                             "REMOTE_SOCKET_OBSERVATION_MISMATCH",
                         )
 
+                stage = "admit_attempt"
                 attempt_file = attempts / (call_key + ".attempt.json")
                 result_file = attempts / (call_key + ".result.json")
                 disable_wal = cur_cfg.get("testFaultDisableAttemptWal") is True
@@ -424,12 +477,14 @@ def run_socket_bridge(root: Path, source: BinaryIO, sink: BinaryIO) -> int:
 
                 with state_lock:
                     need(not failed and not shutdown_event.is_set() and not (root / "STOPPING.json").exists(), "REMOTE_SOCKET_FENCED")
-                    if not disable_wal and result_file.exists():
-                        saved_reply = read_private(attempts, result_file.name, MAX_REPLY)
-                    elif not disable_wal and call_key in inflight_by_call_key:
+                    # Result files too can be visible before flush. Coalesce
+                    # with the owner before considering replay from disk.
+                    if not disable_wal and call_key in inflight_by_call_key:
                         existing = inflight_by_call_key[call_key]
                         need(existing.body_bytes == body_bytes, "REMOTE_SOCKET_ATTEMPT_EXISTS")
                         coalesced_target = existing
+                    elif not disable_wal and result_file.exists():
+                        saved_reply = read_private(attempts, result_file.name, MAX_REPLY)
                     elif roundtrip_count >= MAX_CONCURRENT_ROUNDTRIPS:
                         concurrency_rejected = True
                     else:
@@ -455,6 +510,7 @@ def run_socket_bridge(root: Path, source: BinaryIO, sink: BinaryIO) -> int:
                         pending_by_seq[my_seq] = entry
                         inflight_by_call_key[call_key] = entry
                         inflight_by_call_id[call_id] = entry
+                        stage = "dispatch"
                         early_reason = early_cancelled_calls.pop(call_id, None)
                         body_b64_req = base64.b64encode(body_bytes).decode("ascii")
                         # Emit under state_lock+sink_lock to guarantee strict monotonic seq ordering (1, 2, 3...)
@@ -491,25 +547,27 @@ def run_socket_bridge(root: Path, source: BinaryIO, sink: BinaryIO) -> int:
                     self._write_json_reply(429, b'{"ok":false,"error":"REMOTE_SOCKET_CONCURRENCY_LIMIT"}')
                     return
 
+                stage = "replay_result"
                 if saved_reply is not None:
                     validate_wire_response(strict_json(saved_reply), body)
                     self._write_json_reply(200, saved_reply)
                     return
 
                 if coalesced_target is not None:
-                    coalesced_target.done_event.wait(timeout=TOOL_TIMEOUT)
-                    need(not failed and result_file.exists(), "REMOTE_SOCKET_ATTEMPT_EXISTS")
+                    finished = coalesced_target.done_event.wait(timeout=TOOL_TIMEOUT)
+                    need(finished and not failed and result_file.exists(), "REMOTE_SOCKET_ATTEMPT_EXISTS")
                     saved = read_private(attempts, result_file.name, MAX_REPLY)
                     validate_wire_response(strict_json(saved), body)
                     self._write_json_reply(200, saved)
                     return
 
                 assert entry is not None
+                stage = "wait_reply"
                 gc.collect()
                 signaled = entry.event.wait(timeout=TOOL_TIMEOUT)
                 need(signaled and entry.error_code is None and entry.response_frame is not None, entry.error_code or "REMOTE_SOCKET_REPLY_INVALID")
-                resp = entry.response_frame
-                body_b64_resp = resp["body"]
+                stage = "validate_reply"
+                body_b64_resp = entry.response_frame["body"]
                 entry.response_frame = None
                 receipt_bytes = base64.b64decode(body_b64_resp, validate=True)
                 del body_b64_resp
@@ -518,6 +576,7 @@ def run_socket_bridge(root: Path, source: BinaryIO, sink: BinaryIO) -> int:
                 del body
                 gc.collect()
                 if not disable_wal:
+                    stage = "persist_result"
                     durable_record(result_file, receipt_bytes)
 
                 with state_lock:
@@ -535,11 +594,15 @@ def run_socket_bridge(root: Path, source: BinaryIO, sink: BinaryIO) -> int:
                 # WAL is already durably closed, so BrokenPipe/ConnectionReset is non-fatal.
                 self._write_json_reply(200, receipt_bytes)
             except Exception as exc:  # noqa: BLE001
-                err_code = (
-                    str(exc)
-                    if isinstance(exc, (RuntimeError, ValueError)) and str(exc).startswith("REMOTE_SOCKET_")
-                    else "REMOTE_SOCKET_REJECTED"
-                )
+                cause = remote_cause(exc)
+                if cause:
+                    err_code = cause if cause.startswith("REMOTE_SOCKET_") else "REMOTE_SOCKET_" + cause.removeprefix("REMOTE_")
+                else:
+                    # The durable turn tape also keeps a bounded cause even
+                    # after the per-generation diagnostic directory is GC'd.
+                    err_code = "REMOTE_SOCKET_REJECTED_" + stage.upper()
+                    if isinstance(exc, OSError) and exc.errno is not None:
+                        err_code += f"_ERRNO_{abs(exc.errno)}"
                 with state_lock:
                     if entry is not None:
                         pending_by_seq.pop(entry.seq, None)
@@ -553,7 +616,7 @@ def run_socket_bridge(root: Path, source: BinaryIO, sink: BinaryIO) -> int:
                         roundtrip_count = max(0, roundtrip_count - 1)
                         acquired_slot = False
                 if err_code != "REMOTE_SOCKET_EOF":
-                    fail_bridge(err_code)
+                    fail_bridge(err_code, stage, exc, call_key)
                 self.send_error()
 
         def do_POST(self) -> None:  # noqa: N802

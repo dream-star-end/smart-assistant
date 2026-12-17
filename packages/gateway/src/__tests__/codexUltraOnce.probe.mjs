@@ -14,8 +14,9 @@ const { CodexAppServerRunner } = await import('../../dist/engine/codexAppServerR
 const { CcbMessageParser } = await import('../../dist/ccbMessageParser.js')
 const { allowsUltraTurn } = await import('../../dist/inbound/precheck.js')
 const { buildLeaderSubmitOptions } = await import('../../dist/inbound/finalizeInbound.js')
-const { isClientMessageId } = await import('@openclaude/protocol')
-for (const model of ['gpt-6.3-astra', 'gpt-6.2-sol']) {
+const { codexTransportModelId, isClientMessageId } = await import('@openclaude/protocol')
+for (const model of ['gpt-6.3-astra', 'gpt-6.3-astra-400k', 'gpt-6.3-astra-1m', 'gpt-6.2-sol']) {
+  const transportModel = codexTransportModelId(model) ?? model
   const cwd = await mkdtemp('/tmp/oc-real-')
   process.env.CODEX_HOME = cwd
   const sid = randomUUID()
@@ -66,7 +67,7 @@ for (const model of ['gpt-6.3-astra', 'gpt-6.2-sol']) {
     const chunks = []
     for await (const b of req) chunks.push(b)
     const body = JSON.parse(Buffer.concat(chunks))
-    assert.equal(body.model, model)
+    assert.equal(body.model, transportModel)
     assert.ok(!body.service_tier || body.service_tier === 'default')
     const wireJson = JSON.stringify(body)
     const modeChunk = wireJson.includes('<multi_agent_mode>')
@@ -156,18 +157,24 @@ for (const model of ['gpt-6.3-astra', 'gpt-6.2-sol']) {
         assert.equal(last.usage.total_tokens, 18, 'parent usage must not absorb child thread tokens')
       }
       assert.equal(runner.effortLevel, 'max')
+      const argv = runner.proc.spawnargs
+      assert.deepEqual(argv.filter(arg => arg.startsWith('model_context_window=')),
+        model === 'gpt-6.3-astra-400k' ? ['model_context_window=421053'] : [],
+        'Ultra must preserve the selected context tier on every app-server spawn')
+      assert.deepEqual(argv.filter(arg => arg.startsWith('features.multi_agent_v2=')),
+        [`features.multi_agent_v2=${effortLevel === 'ultra'}`])
       pids.push(runner.proc?.pid ?? null)
     }
     assert.deepEqual(turns.map(t => t[1]), ['max', 'ultra', 'ultra', 'max'])
     assert.equal(turns[1][0], 'ultra')
     assert.equal(turns[2][0], 'ultra')
-    assert.ok(turns.every(t => t[2] === model && t[3] === 'default'))
+    assert.ok(turns.every(t => t[2] === transportModel && t[3] === 'default'))
     assert.deepEqual(parentWire, ['max', 'xhigh', 'xhigh', 'max'])
     assert.notEqual(pids[0], pids[1], 'max -> ultra must respawn with multi-agent v2')
     assert.equal(pids[1], pids[2], 'consecutive ultra must reuse warm multi-agent process')
     assert.notEqual(pids[2], pids[3], 'ultra -> max must respawn without multi-agent')
     assert.equal(childThreads.size, 2, 'Ultra turn must execute 2 native child threads')
-    assert.ok(nativeCards.some(c => c.engine === 'codex' && c.members.some(m => m.actualModel === model && m.state === 'completed')),
+    assert.ok(nativeCards.some(c => c.engine === 'codex' && c.members.some(m => m.actualModel === transportModel && m.state === 'completed')),
       'native Agent card snapshot must surface actualModel and completed state')
     assert.equal(nativeResults.filter(r => r.output === '子任务完成 1/1' && !r.isError).length, 2,
       'both native Agent cards must complete cleanly')
