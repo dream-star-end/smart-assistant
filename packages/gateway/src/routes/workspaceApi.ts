@@ -19,6 +19,7 @@ import { type AgentsConfig, type TaskStore, paths } from '@openclaude/storage'
 import { filterUserVisibleByAgentField, isHiddenSystemAgentId } from '../agentVisibility.js'
 import type { GatewayDeps } from '../gatewayTypes.js'
 import type { Logger } from '../logger.js'
+import { officeFor } from '../assistant/officeControl.js'
 import { handleTaskboardApi, resolveTaskboardActor, type TaskboardHttpContext } from '../taskboard/http.js'
 import { type WebhookRouter, redactWebhookSecret } from '../webhooks.js'
 import { type HttpRoute, predicateRoute, regexRoute } from './routeTable.js'
@@ -239,6 +240,7 @@ export const WORKSPACE_API_ROUTES: readonly HttpRoute<WorkspaceApiRoutesIo>[] = 
       handleTaskboardApi(req, res, {
         preflightStages: io.preflightStages,
         getRunSnapshots: (runs) => io.getRunSnapshots(runs),
+        onTicketDecisionChanged: () => officeFor(io)?.notifyDecisionChange?.(),
         resolveActor: (r) =>
           resolveTaskboardActor(r, {
             jwtSecret: io.deps.config.gateway.accessToken,

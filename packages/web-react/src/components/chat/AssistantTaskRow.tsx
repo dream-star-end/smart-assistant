@@ -7,7 +7,7 @@ import {
 } from '@openclaude/protocol/browser'
 import {
   AlertTriangle, Check, ChevronRight, CircleCheck, CircleStop, Clock3,
-  Ellipsis, FileText, MessageCircleQuestion, PenLine, Radar, Sparkles,
+  Ellipsis, FileText, MessageCircleQuestion, PenLine, Radar,
 } from 'lucide-react'
 import { type ButtonHTMLAttributes, useState } from 'react'
 import type { AuthSession } from '../../lib/types'
@@ -96,7 +96,6 @@ function TaskRowActions({
           : null
 
   const confirmBusy = confirmState === 'confirm' || confirmState === 'confirm_light' || confirmState === 'cancel'
-  const isBudgetConfirm = item.confirmationKind === 'budget'
   const retryBusy = retryState === 'normal' || retryState === 'escalate'
 
   const handleConfirm = async (action: AssistantConfirmationResolveRequest['action']) => {
@@ -149,16 +148,6 @@ function TaskRowActions({
           >
             {confirmState === 'cancel' ? '取消中…' : '取消'}
           </RowBtn>
-          {isBudgetConfirm && (
-            <RowBtn
-              data-testid={`assistant-confirm-light-${item.id}`}
-              className="bg-accent-soft text-accent"
-              disabled={confirmBusy}
-              onClick={() => void handleConfirm('confirm_light')}
-            >
-              {confirmState === 'confirm_light' ? '切换中…' : '轻量快速执行'}
-            </RowBtn>
-          )}
           <RowBtn
             data-testid={`assistant-confirm-approve-${item.id}`}
             className="bg-primary text-primary-fg hover:bg-primary/90"
@@ -228,7 +217,6 @@ export function AssistantTaskRow({
   const drilldownTarget = resolveDrilldownTarget(item)
   const readKey = item.jobId || item.id
   const hasInlineConfirm = Boolean(item.state === 'needs_user' && item.confirmationId && resolveConfirmation)
-  const isBudgetConfirm = item.state === 'needs_user' && item.confirmationKind === 'budget'
   const canSteer = Boolean(item.kind === 'worker' && isRunningTask(item) && item.jobId && steerWorker)
   const hasArtifacts = Boolean(item.artifacts && item.artifacts.length > 0)
   const terminal = isTerminalTask(item)
@@ -262,8 +250,7 @@ export function AssistantTaskRow({
       data-testid={`assistant-task-row-${item.id}`}
       className={cn(
         'min-w-0 space-y-1.5 py-1',
-        needsUser && 'rounded-2xl border p-2.5',
-        needsUser && (isBudgetConfirm ? 'border-accent/35 bg-accent-soft/45' : 'border-warning/20 bg-warning-soft/60'),
+        needsUser && 'rounded-2xl border p-2.5 border-warning/20 bg-warning-soft/60',
       )}
     >
       <div className="flex min-w-0 items-center gap-0.5 rounded-xl hover:bg-hover/60">
@@ -280,8 +267,7 @@ export function AssistantTaskRow({
           {completed ? (
             <CircleCheck aria-hidden size={18} className="shrink-0 text-success" />
           ) : needsUser ? (
-            isBudgetConfirm ? <Sparkles aria-hidden size={20} className="shrink-0 text-accent" />
-              : <MessageCircleQuestion aria-hidden size={20} className="shrink-0 text-warning" />
+            <MessageCircleQuestion aria-hidden size={20} className="shrink-0 text-warning" />
           ) : (
             <span className={cn(
               'grid size-8 shrink-0 place-items-center rounded-xl min-[381px]:size-9',
@@ -357,9 +343,7 @@ export function AssistantTaskRow({
       {needsUser && (
         <div className="space-y-1">
           {!expanded && <p className="whitespace-pre-wrap text-body text-fg [overflow-wrap:anywhere]">{reason}</p>}
-          {isBudgetConfirm ? (
-            <p className="text-meta font-medium text-accent">预计耗时或资源消耗较高</p>
-          ) : item.riskAlert ? (
+          {item.riskAlert ? (
             <p className="flex items-center gap-1 text-meta font-medium text-warning">
               <AlertTriangle aria-hidden size={13} />涉及重要操作，请先确认
             </p>

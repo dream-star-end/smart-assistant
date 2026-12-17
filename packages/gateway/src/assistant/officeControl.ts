@@ -12,7 +12,13 @@ const WINDOW = 10 * 60_000
 type Grant = { fingerprint: string; until: number; daily: number; paused: number }
 type Scan = { lastSweep: number; recoveredAt: number | null; gapMs: number; digest: string; sentAt: number }
 
-export type OfficeBinding = { uid: string; control: OfficeControl; watching: () => boolean; react: () => void }
+export type OfficeBinding = {
+  uid: string
+  control: OfficeControl
+  watching: () => boolean
+  react: () => void
+  notifyDecisionChange?: () => void
+}
 const bindings = new WeakMap<object, OfficeBinding>()
 export function attachOffice(host: object, binding: OfficeBinding) { bindings.set(host, binding) }
 export function officeFor(host: object) { return bindings.get(host) }

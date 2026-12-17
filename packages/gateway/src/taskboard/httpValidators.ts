@@ -284,6 +284,10 @@ export function applyHumanAckAdvance(
   expectedVersion: number,
   actor: Actor,
   actorId: string,
+  opts?: {
+    allowAgentVerbalApprove?: boolean
+    audit?: { reason?: string | null; evidence?: string | null }
+  },
 ): Ticket {
   const stage = currentStage(db, ticket)
   const nxt = stage ? nextStage(db, stage) : null
@@ -292,6 +296,8 @@ export function applyHumanAckAdvance(
     to: 'ready',
     actor,
     autoClose: stage?.autoClose,
+    allowAgentVerbalApprove: opts?.allowAgentVerbalApprove,
+    audit: opts?.audit,
   })
   const nextStageId = nxt?.id ?? ticket.stageId
   const stageLoopCount = stageLoopCountOnProgress(
@@ -369,8 +375,8 @@ export function recordAudit(
   ticket: Ticket,
   actor: Actor,
   who: AuditIdentity,
-  action: 'close_audit' | 'block_audit' | 'cancel_audit',
-  to: 'done' | 'blocked' | 'canceled',
+  action: 'close_audit' | 'block_audit' | 'cancel_audit' | 'verbal_approve_audit',
+  to: 'done' | 'blocked' | 'canceled' | 'ready',
   reason: string | null,
   evidence: string | null,
 ): void {
@@ -393,7 +399,14 @@ export function recordAudit(
     fromValue: ticket.status,
     toValue: JSON.stringify(payload),
   })
-  const title = to === 'done' ? '关单' : to === 'canceled' ? '取消单据' : '标记受阻'
+  const title =
+    to === 'done'
+      ? '关单'
+      : to === 'canceled'
+        ? '取消单据'
+        : to === 'ready'
+          ? '落实口头审批'
+          : '标记受阻'
   createComment(db, {
     ticketId: ticket.id,
     authorKind: actor,

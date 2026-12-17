@@ -29,7 +29,7 @@ export const DEFAULT_ASSISTANT_PREFERENCES: Omit<AssistantPreferences, 'updatedA
   quietHoursStart: '22:00',
   quietHoursEnd: '08:00',
   timezoneOffsetMinutes: 480,
-  budgetNoticeEnabled: true,
+  budgetNoticeEnabled: false,
   chatAppsSyncEnabled: false,
   adaptiveRoutingEnabled: true,
   desktopNotificationsEnabled: false,
@@ -163,19 +163,11 @@ export function recordAssistantMetric(
 
 export function buildLearningHintSummary(
   enabled: boolean,
-  lightPreferenceCount: number,
+  _lightPreferenceCount: number,
   escalateRetryCount: number,
 ): string | null {
   if (!enabled) return null
-  const prefersLight = lightPreferenceCount >= 2
-  const prefersEscalate = escalateRetryCount >= 2
-  if (prefersLight && prefersEscalate) {
-    return '用户近期日常倾向轻量快速、复杂任务多次换强模重试；常规非高危任务从轻，高难专业任务一步匹配高档专家。'
-  }
-  if (prefersLight) {
-    return '用户近期多次选择轻量快速执行，同类非高危任务可优先偏向轻量/标准方案减少高耗打扰。'
-  }
-  if (prefersEscalate) {
+  if (escalateRetryCount >= 2) {
     return '用户近期多次要求换强模重试，复杂专业任务可优先一步到位匹配高档专家。'
   }
   return null

@@ -396,6 +396,36 @@ describe('assertTransition / listAllowedTransitions / 表完整性', () => {
     }
   })
 
+  it('OCV5-1361: 个人版 allowAgentVerbalApprove=true 时 agent 可带完整审计推进 waiting_human → ready，缺审/默认仍拒绝', () => {
+    const deniedDefault = canTransition({
+      from: 'waiting_human',
+      to: 'ready',
+      actor: 'agent',
+      audit: { reason: '用户口头同意推进', evidence: 'session:web-assistant-1' },
+    })
+    assert.equal(deniedDefault.ok, false)
+    if (!deniedDefault.ok) assert.equal(deniedDefault.code, 'actor_denied')
+
+    const missingAudit = canTransition({
+      from: 'waiting_human',
+      to: 'ready',
+      actor: 'agent',
+      allowAgentVerbalApprove: true,
+      audit: { reason: '用户口头同意推进' },
+    })
+    assert.equal(missingAudit.ok, false)
+    if (!missingAudit.ok) assert.equal(missingAudit.code, 'audit_required')
+
+    const allowed = canTransition({
+      from: 'waiting_human',
+      to: 'ready',
+      actor: 'agent',
+      allowAgentVerbalApprove: true,
+      audit: { reason: '用户口头同意推进', evidence: 'session:web-assistant-1' },
+    })
+    assert.equal(allowed.ok, true)
+  })
+
   it('TRANSITION_TABLE 无自转、无重复边', () => {
     const seen = new Set<string>()
     for (const rule of TRANSITION_TABLE) {

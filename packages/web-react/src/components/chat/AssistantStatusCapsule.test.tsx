@@ -771,7 +771,7 @@ describe('个人助理微状态胶囊与欢迎态', () => {
     expect(within(runRow).queryByTestId('assistant-steer-box-job-1')).toBeNull()
   })
 
-  it('Phase 3A P0-4: confirmationKind=budget 在横幅与抽屉均呈现 accent 语义三按钮并支持 confirm_light', async () => {
+  it('OCV5-1361: 退役预算确认卡不在横幅展示，且不提供轻量快速执行降级按钮', async () => {
     const resolveConfirmation = vi.fn().mockResolvedValue(true)
     const budgetItem: AssistantInflightItem = {
       ...task,
@@ -781,7 +781,7 @@ describe('个人助理微状态胶囊与欢迎态', () => {
       confirmationKind: 'budget',
       title: '全网深度行业分析',
       state: 'needs_user',
-      needsUserReason: '预计耗时约 6 分钟，可改用轻量快速执行',
+      needsUserReason: '预计耗时约 6 分钟',
       riskAlert: false,
     }
 
@@ -791,23 +791,13 @@ describe('个人助理微状态胶囊与欢迎态', () => {
         resolveConfirmation={resolveConfirmation}
       />,
     )
-    const banner = screen.getByTestId('assistant-confirmation-banner')
-    expect(banner).toHaveAttribute('data-confirmation-kind', 'budget')
-    expect(banner.innerHTML).toContain('border-accent/35')
-    expect(banner.innerHTML).toContain('bg-accent-soft/45')
-    expect(screen.getByTestId('assistant-confirm-banner-cancel')).toHaveAttribute('data-product-control')
-    expect(screen.getByTestId('assistant-confirm-banner-light')).toHaveAttribute('data-product-control')
-    expect(screen.getByTestId('assistant-confirm-banner-confirm')).toHaveAttribute('data-product-control')
-
-    await act(async () => {
-      fireEvent.click(screen.getByTestId('assistant-confirm-banner-light'))
-    })
-    expect(resolveConfirmation).toHaveBeenCalledWith('conf-budget-1', 'confirm_light')
+    expect(screen.queryByTestId('assistant-confirmation-banner')).toBeNull()
+    expect(screen.queryByTestId('assistant-confirm-banner-light')).toBeNull()
 
     cleanup()
     resolveConfirmation.mockClear()
 
-    // 抽屉内同步呈现三按钮与 accent 语义
+    // 即使抽屉渲染旧记录也不再提供轻量快速执行降级按钮
     render(
       <AssistantStatusCapsule
         {...props()}
@@ -820,15 +810,8 @@ describe('个人助理微状态胶囊与欢迎态', () => {
     fireEvent.click(screen.getByTestId('assistant-status-capsule'))
     const dialog = await screen.findByRole('dialog', { name: '后台任务' })
     const row = within(dialog).getByTestId('assistant-task-row-budget-row-1')
-    expect(row.className).toContain('border-accent/35')
-    expect(row.className).toContain('bg-accent-soft/45')
-    for (const button of screen.getAllByRole('button')) {
-      expect(button).toHaveAttribute('data-product-control')
-    }
-    await act(async () => {
-      fireEvent.click(within(row).getByTestId('assistant-confirm-light-budget-row-1'))
-    })
-    expect(resolveConfirmation).toHaveBeenCalledWith('conf-budget-1', 'confirm_light')
+    expect(within(row).queryByTestId('assistant-confirm-light-budget-row-1')).toBeNull()
+    expect(within(row).getByTestId('assistant-confirm-approve-budget-row-1')).toBeVisible()
   })
 
   it('Phase 3A P0-3: 统一横幅聚合平台二元决策与 browser_handoff（不展示误导性批准），内联弹窗交还后关闭且刷新', async () => {

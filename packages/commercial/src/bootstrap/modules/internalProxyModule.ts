@@ -90,6 +90,7 @@ export function createInternalProxyModule(args: {
         getModelAuthoritySigner: () => ctx.modelAuthoritySigner,
         getArtifactBlobStore: () => ctx.artifactBlobStore,
         getCronOriginBridge: () => ctx.cronOriginBridgeRef,
+        getPendingDecisionsService: () => ctx.pendingDecisionsRuntime?.service,
         getSystemActions: () => ctx.systemActions,
         getRuntimeTuple: () => ctx.v3Deps?.runtimeTuple,
         setDesktopTlsClose: (fn) => {

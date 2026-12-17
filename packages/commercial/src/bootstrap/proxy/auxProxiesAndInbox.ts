@@ -19,6 +19,7 @@ import {
 import { directEgressDispatcher } from "../../account-pool/egressDispatcher.js";
 import { getProviderRoutingAvailability } from "../../admin/providerHealthGate.js";
 import { listAgentCostOverrides } from "../../billing/agentMultiplier.js";
+import { checkUserQuotaAnomaly } from "../../billing/quotaAnomaly.js";
 import { applyTurnWaiver } from "../../billing/refund.js";
 import { makeContainerRequestVerifier } from "../../auth/containerIdentity.js";
 import {
@@ -286,6 +287,8 @@ export function assembleAuxAndInboxHandlers(
     coordinationDb: deps.runtimeChannel === "v5" && deps.flavorIdentity.status === "ok" && deps.flavorIdentity.flavor === "selfhost"
       ? getPool() : undefined,
     verify: containerRequestVerifier,
+    getPendingDecisionsService: deps.getPendingDecisionsService,
+    checkQuotaAnomaly: (uid) => checkUserQuotaAnomaly(getPool(), uid),
     onSyncPrefs: (uid, chatAppsSyncEnabled) =>
       deps.chatAppsAssistantRef?.current?.syncPrefs(uid, chatAppsSyncEnabled),
     sendAssistantPush: async (uid, outboundId, text) =>

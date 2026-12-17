@@ -103,6 +103,15 @@ export interface AssistantRoutesIo extends GatewayHttpIo {
     message: string,
   ): Promise<AssistantNativeSteerResult | null>
   emitInflightPush?(userId: string, reason: AssistantInflightPushReason, jobId?: string): void
+  resolvePlatformDecision?(
+    userId: string,
+    input: {
+      decisionId: string
+      decision: 'approve' | 'deny'
+      reason: string
+      idempotencyKey?: string
+    },
+  ): Promise<{ ok: true; source: string; status: 'approved' | 'denied' }>
   syncChatAppsPrefs?(userId: string, chatAppsSyncEnabled: boolean): void
   pushChatAppsNotification?(userId: string, input: MasterChatAppsPushInput): void
   schedules?: AssistantSchedulesPort
@@ -112,7 +121,6 @@ const primarySessionInFlight = new WeakMap<AssistantRoutesIo, Map<string, Promis
 const USER_ONLY_ACTIONS = new Set([
   'office',
   'mode',
-  'resolveConfirmation',
   'updatePreferences',
   'resetLearning',
 ])
@@ -302,9 +310,6 @@ async function executeAssistantDispatch(
       const eligible = !direct && !riskOrInjection && !needsClarification && !input.confirmed
       const policy = personal && eligible && !opts.precomputedDecision
         ? autonomyDispatch(io.inbox,userId,parentKey,operationId,input,decision,Date.now()) : undefined
-      const needsBudgetNotice = eligible && !policy?.reason && (policy?.budget ?? (
-        prefs.budgetNoticeEnabled && !input.model && !input.execMode &&
-        (decision.complexityTier === 'heavy' || decision.execMode !== 'single_worker')))
       if (!opts.precomputedDecision) {
         try {
           io.inbox.recordRoutingMetric({
@@ -315,7 +320,7 @@ async function executeAssistantDispatch(
             latencyMs: decision.latencyMs,
             escalated: decision.escalatedByConfidence,
             riskAlert: riskOrInjection,
-            budgetAlert: needsBudgetNotice,
+            budgetAlert: false,
           })
         } catch (err) {
           io.warn(err)
@@ -333,9 +338,6 @@ async function executeAssistantDispatch(
       } }
       if ((riskOrInjection || policy?.reason) && !input.confirmed) {
         return createPendingConfirmationOutcome(io, userId, operationId, parentKey, persisted, decision, 'risk',policy?.reason)
-      }
-      if (needsBudgetNotice) {
-        return createPendingConfirmationOutcome(io, userId, operationId, parentKey, persisted, decision, 'budget')
       }
       // Deduplicate only a byte-identical echo. Do not truncate an explicit
       // constraint or transfer the assistant's working set to specialists.
@@ -521,6 +523,7 @@ async function handleSimpleAction(
   id: string,
   body: Body,
   parent: OwnedSession | null,
+  signed: ReturnType<typeof verifyDelegateContextToken>,
 ) {
   if (action === 'primarySession') return resolvePrimarySession(io, userId)
   if (action === 'markRead') return handleMarkRead(io, userId, body)
@@ -537,13 +540,60 @@ async function handleSimpleAction(
     )
   }
   if (action === 'resolveConfirmation') {
+    const decodedId = (() => {
+      try {
+        return decodeURIComponent(id)
+      } catch {
+        throw new AssistantError(400, 'INVALID_CONFIRMATION_ID')
+      }
+    })()
+    if (!/^[a-zA-Z0-9_:@.-]{1,256}$/.test(decodedId)) {
+      throw new AssistantError(400, 'INVALID_CONFIRMATION_ID')
+    }
+    const quote = field(body, 'userApprovalQuote', 300)
+    const verbalApproval = signed
+      ? (() => {
+          if (!quote) throw new AssistantError(400, 'USER_APPROVAL_QUOTE_REQUIRED')
+          return { quote, sessionKey: signed.sessionKey }
+        })()
+      : undefined
+    if (
+      decodedId.startsWith('turn_permission:') ||
+      decodedId.startsWith('connector_write:') ||
+      decodedId.startsWith('browser_handoff:')
+    ) {
+      if (decodedId.startsWith('browser_handoff:')) {
+        throw new AssistantError(422, 'INTERACTIVE_BROWSER_HANDOFF_REQUIRED')
+      }
+      if (body.action !== 'confirm' && body.action !== 'cancel') {
+        throw new AssistantError(400, 'INVALID_action')
+      }
+      if (!io.resolvePlatformDecision) {
+        throw new AssistantError(503, 'PENDING_DECISIONS_UNAVAILABLE')
+      }
+      const platform = await io.resolvePlatformDecision(userId, {
+        decisionId: decodedId,
+        decision: body.action === 'confirm' ? 'approve' : 'deny',
+        reason: quote || (body.action === 'confirm' ? '用户确认继续' : '用户取消'),
+        idempotencyKey: `assistant-verbal-${decodedId}-${body.action}`,
+      })
+      io.emitInflightPush?.(userId, 'confirmation', decodedId)
+      return {
+        ok: true as const,
+        confirmationId: decodedId,
+        action: body.action,
+        resolvedVia: verbalApproval ? ('verbal_approval' as const) : ('ui' as const),
+        platformDecision: { source: platform.source, status: platform.status },
+      }
+    }
     return resolvePendingConfirmation(
       io,
       userId,
-      id,
+      decodedId,
       body,
       (uid, sid) => owned(io, uid, sid),
       (parentKey, input, opts) => executeAssistantDispatch(io, req, userId, parentKey, input, opts),
+      verbalApproval,
     )
   }
   if (action === 'listArtifacts') {
@@ -720,7 +770,7 @@ async function handle(
   }
   const parent = await authorizeAndResolveParent(action, io, signed, userId, body, id)
 
-  const simpleResult = await handleSimpleAction(action, io, req, userId, url, id, body, parent)
+  const simpleResult = await handleSimpleAction(action, io, req, userId, url, id, body, parent, signed)
   if (simpleResult !== undefined) return simpleResult
 
   if (action === 'dispatch') {
@@ -792,7 +842,7 @@ export const ASSISTANT_ROUTES = [
   route(
     'POST /api/assistant/confirmations/:id/resolve',
     'resolveConfirmation',
-    url => url.pathname.match(/^\/api\/assistant\/confirmations\/([a-zA-Z0-9_-]+)\/resolve$/),
+    url => url.pathname.match(/^\/api\/assistant\/confirmations\/([^/]+)\/resolve$/),
   ),
   route(
     'POST /api/assistant/workers/:jobId/cancel',

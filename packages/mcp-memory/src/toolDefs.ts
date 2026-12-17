@@ -362,12 +362,15 @@ export const TOOLS = [
   },
   {
     name: 'task_approve',
-    description: '将 backlog 单据批准为 ready(逐单批准,禁批量;expectedVersion 409 重读重试一次)。',
+    description: '批准 backlog 或口头审批 waiting_human。',
     inputSchema: {
       type: 'object',
       properties: {
-        id: { type: 'string', description: 'identifier 或 uuid' },
-        expectedVersion: { type: 'number', description: '乐观锁版本' },
+        id: { type: 'string' },
+        expectedVersion: { type: 'number' },
+        close: { type: 'boolean', description: 'true=关单' },
+        reason: { type: 'string' },
+        evidence: { type: 'string' },
       },
       required: ['id', 'expectedVersion'],
       additionalProperties: false,

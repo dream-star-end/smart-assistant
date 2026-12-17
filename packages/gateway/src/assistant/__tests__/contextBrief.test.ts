@@ -304,3 +304,108 @@ test('personal system prefix is stable across index churn, other assistant modes
   registerAssistantPromptProjector((key) => assistantPromptProjector(key, false))
   assert.match((await build()).content, /乙项不可泛发/)
 })
+
+test('OCV5-1361: visible UI surface projects capsule unread, bottom waiting_human banner, empty dispatch confirmations, Master decisions, and anomaly-only quota alert', async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'assistant-surface-'))
+  const db = openTaskboardDb(':memory:')
+  db.exec("INSERT INTO tb_project(id,key,name,created_at,updated_at) VALUES('p','OCV5','平台',1,1)")
+  db.prepare(
+    'INSERT INTO tb_ticket(id,identifier,project_id,title,status,priority,type,reporter,source,created_at,updated_at) ' +
+      "VALUES('t1','OCV5-1145','p','会话体验基线回归','waiting_human','P1','task','me','user',1,1)," +
+      "('t2','OCV5-1360','p','普通待确认项','waiting_human','P2','task','me','user',1,1)," +
+      "('t3','OCV5-1361','p','待立项任务','backlog','P1','task','me','user',1,1)",
+  ).run()
+
+  const inbox = new AssistantCallbackInbox(join(dir, 'inbox.db'))
+  inbox.context.initialize()
+  inbox.setPrimarySession({ userId: uid, sessionId: peerId, agentId: 'main', title: '总管' })
+  inbox.setMode(uid, parent, true)
+  enableAssistantOrchestratorSession(parent)
+
+  // Add an unread inbox callback for top capsule ("事务更新 (1)")
+  inbox.enqueueCallback({
+    userId: uid,
+    originSessionKey: parent,
+    jobId: 'duty-watch-1',
+    terminalVersion: 1,
+    notifyPolicy: 'quiet_pill',
+    payload: { goal: '托管复查', agentId: 'main', office: true, output: '发现 2 条待复查项目变化' },
+  })
+
+  let quotaAnomaly: {
+    severity: 'warning'
+    reason: 'hourly_spike' | 'daily_spike'
+    windowLabel: string
+    credits: number
+    baselineCredits: number | null
+    ratio: number | null
+    topModel?: string
+    detectedAt: number
+    fingerprint: string
+  } | null = null
+
+  const host = {}
+  const off = installAssistantContext(host, {
+    uid,
+    inbox,
+    board: () => db,
+    warn: (e) => assert.fail(String(e)),
+    visibleSurface: async () => ({
+      pendingDecisions: [
+        {
+          id: 'connector_write:cw-1',
+          source: 'connector_write',
+          title: '发送日历邀请',
+          summary: '向 3 位参会人发送会议更新',
+          riskLevel: 'medium',
+          createdAt: new Date().toISOString(),
+        },
+      ],
+      quotaAnomaly,
+    }),
+  })
+  t.after(() => {
+    off()
+    disableAssistantOrchestratorSession(parent)
+    inbox.close()
+    db.close()
+    rmSync(dir, { recursive: true, force: true })
+  })
+
+  const readSurface = (q: string) =>
+    readAssistantTail(host, session, q, classifyMemoryTurnPolicy(q).allowed)
+
+  // Short user replies from the screenshot ("什么额度确认", "无上限使用", "你接手推进") must receive live visible UI facts
+  for (const query of ['什么额度确认', '无上限使用', '你接手推进']) {
+    const brief = await readSurface(query)
+    assert.ok(brief, `expected live surface brief for "${query}"`)
+    assert.match(brief.text, /用户当前屏幕可见状态/)
+    assert.match(brief.text, /未读事务更新数":1/)
+    assert.match(brief.text, /托管复查/)
+    assert.match(brief.text, /当前无待确认的后台派发确认卡/)
+    assert.match(brief.text, /OCV5-1145/)
+    assert.match(brief.text, /OCV5-1360/)
+    assert.match(brief.text, /OCV5-1361/)
+    assert.match(brief.text, /connector_write:cw-1/)
+    assert.doesNotMatch(brief.text, /额度异常提醒/)
+    assert.doesNotMatch(brief.text, /高耗每日上限/)
+  }
+
+  // When an actual quota anomaly is detected, it is projected proactively into visibleUi
+  quotaAnomaly = {
+    severity: 'warning',
+    reason: 'hourly_spike',
+    windowLabel: '过去 1 小时',
+    credits: 8400,
+    baselineCredits: 400,
+    ratio: 21,
+    topModel: 'gpt-6.3-astra',
+    detectedAt: Date.now(),
+    fingerprint: '1h:2026-12-17T15:8400',
+  }
+  const withAnomaly = await readSurface('帮我看下现在情况')
+  assert.ok(withAnomaly)
+  assert.match(withAnomaly.text, /额度异常提醒/)
+  assert.match(withAnomaly.text, /8400/)
+})
+

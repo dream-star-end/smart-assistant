@@ -619,6 +619,111 @@ describe('状态机越权 403', () => {
 
     db.close()
   })
+
+  it('OCV5-1361: 个人版 allowAgentVerbalApprove=true 时 agent 可带完整审计口头批准 waiting_human 推进或验收关单，商业版默认 403', async () => {
+    const db = freshDb()
+    let ticketId = ''
+    let version = 0
+    let decisionNotifyCount = 0
+    await withServer(humanCtx(db), async (base) => {
+      const seeded = await seedProject(base)
+      ticketId = seeded.ticket.id as string
+      version = seeded.ticket.version as number
+      // Put ticket into waiting_human directly via DB (PATCH ignores status, /move resets to backlog when toStageId is omitted)
+      const ready = await call(base, 'POST', `/api/board/tickets/${ticketId}/ready`, {
+        expectedVersion: version,
+      })
+      assert.equal(ready.status, 200)
+      version = (ready.body.ticket as { version: number }).version
+      db.prepare("UPDATE tb_ticket SET status = 'waiting_human' WHERE id = ?").run(ticketId)
+    })
+
+    // Commercial/default allowAgentVerbalApprove=false: close=false waiting_human -> ready is 403 forbidden
+    const prevEnv = process.env.OC_SELFHOST_ENGINE_LOCAL_TURNS
+    Reflect.deleteProperty(process.env, 'OC_SELFHOST_ENGINE_LOCAL_TURNS')
+    try {
+      await withServer(agentCtx(db, { allowAgentVerbalApprove: false }), async (base) => {
+        const denied = await call(base, 'POST', `/api/board/tickets/${ticketId}/approve`, {
+          expectedVersion: version,
+          owner: 'agent:main',
+          close: false,
+          reason: '用户口头同意继续推进',
+          evidence: 'session:web-assistant-1',
+        })
+        assert.equal(denied.status, 403, JSON.stringify(denied.body))
+      })
+
+      // Personal edition allowAgentVerbalApprove=true: missing reason/evidence -> 400 validation error
+      await withServer(
+        agentCtx(db, {
+          allowAgentVerbalApprove: true,
+          onTicketDecisionChanged: () => {
+            decisionNotifyCount++
+          },
+        }),
+        async (base) => {
+          const missingAudit = await call(base, 'POST', `/api/board/tickets/${ticketId}/approve`, {
+            expectedVersion: version,
+            owner: 'agent:main',
+            close: false,
+            reason: '只有理由缺证据',
+          })
+          assert.equal(missingAudit.status, 400, JSON.stringify(missingAudit.body))
+          assert.equal(decisionNotifyCount, 0)
+
+          // Valid verbal approve (close: false -> ready + verbal_approve_audit + onTicketDecisionChanged)
+          const advanced = await call(base, 'POST', `/api/board/tickets/${ticketId}/approve`, {
+            expectedVersion: version,
+            owner: 'agent:main',
+            close: false,
+            reason: '用户口头指示「你接手推进」',
+            evidence: 'session:agent:main:webchat:dm:web-assistant-1',
+          })
+          assert.equal(advanced.status, 200, JSON.stringify(advanced.body))
+          const tReady = advanced.body.ticket as { status: string; version: number }
+          assert.equal(tReady.status, 'ready')
+          assert.equal(decisionNotifyCount, 1)
+          version = tReady.version
+          const verbalAudit = listActivities(db, ticketId, { limit: 50, offset: 0 }).find(
+            (a) => a.action === 'verbal_approve_audit',
+          )
+          assert.ok(verbalAudit)
+          assert.equal(JSON.parse(verbalAudit.toValue ?? '{}').to, 'ready')
+        },
+      )
+
+      // Move back to waiting_human and test close: true -> done + close_audit
+      db.prepare("UPDATE tb_ticket SET status = 'waiting_human' WHERE id = ?").run(ticketId)
+      await withServer(
+        agentCtx(db, {
+          allowAgentVerbalApprove: true,
+          onTicketDecisionChanged: () => {
+            decisionNotifyCount++
+          },
+        }),
+        async (base) => {
+          const closed = await call(base, 'POST', `/api/board/tickets/${ticketId}/approve`, {
+            expectedVersion: version,
+            owner: 'agent:main',
+            close: true,
+            reason: '用户口头验收通过',
+            evidence: 'session:agent:main:webchat:dm:web-assistant-1',
+          })
+          assert.equal(closed.status, 200, JSON.stringify(closed.body))
+          assert.equal((closed.body.ticket as { status: string }).status, 'done')
+          assert.equal(decisionNotifyCount, 2)
+          const closeAudit = listActivities(db, ticketId, { limit: 50, offset: 0 }).find(
+            (a) => a.action === 'close_audit',
+          )
+          assert.ok(closeAudit)
+        },
+      )
+    } finally {
+      if (prevEnv !== undefined) process.env.OC_SELFHOST_ENGINE_LOCAL_TURNS = prevEnv
+      else Reflect.deleteProperty(process.env, 'OC_SELFHOST_ENGINE_LOCAL_TURNS')
+      db.close()
+    }
+  })
 })
 
 describe('乐观锁 409', () => {

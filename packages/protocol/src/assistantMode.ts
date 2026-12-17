@@ -11,6 +11,7 @@ export const ASSISTANT_ORCHESTRATOR_MCP_TOOL_NAMES = [
   'assistant_worker_status',
   'assistant_worker_cancel',
   'assistant_worker_steer',
+  'assistant_confirmation_resolve',
   'assistant_session_list',
   'assistant_session_peek',
   'assistant_session_create',
@@ -24,12 +25,13 @@ export type AssistantOrchestratorMcpToolName =
 /**
  * Memory/platform MCP tools allowed inside an `assistant_orchestrator` turn.
  *
- * Hard boundary (OCV5-1228 P0-1/P0-2):
+ * Hard boundary (OCV5-1228 / OCV5-1361):
  * - Excludes ALL synchronous execution & blocking delegation tools:
  *   `oc_bash`, `oc_grep`, `oc_glob`, `delegate_task`, `delegate_tasks`,
- *   `task_approve` (no self-approval), `skill_save`, `skill_delete`.
- * - Allows instant (<2s) orchestration, personal reminders, lightweight task
- *   intake, and read-only skill/project discovery.
+ *   `skill_save`, `skill_delete`.
+ * - Allows instant (<2s) orchestration, verbal approval resolution (`assistant_confirmation_resolve`,
+ *   `task_approve` with audit trail at root orchestrator depth only), personal reminders,
+ *   lightweight task intake, and read-only skill/project discovery.
  */
 export const ASSISTANT_ORCHESTRATOR_ALLOWED_MCP_TOOLS = [
   ...ASSISTANT_ORCHESTRATOR_MCP_TOOL_NAMES,
@@ -41,6 +43,7 @@ export const ASSISTANT_ORCHESTRATOR_ALLOWED_MCP_TOOLS = [
   'task_list',
   'task_get',
   'task_update',
+  'task_approve',
   'present_task_approval',
   'skill_search',
   'skill_view',
@@ -225,13 +228,48 @@ export interface AssistantDispatchResponse {
 
 export interface AssistantConfirmationResolveRequest {
   readonly action: 'confirm' | 'confirm_light' | 'cancel'
+  /** Optional explicit user verbal approval quote/summary when resolved from chat. */
+  readonly userApprovalQuote?: string
 }
 
 export interface AssistantConfirmationResolveResponse {
   readonly ok: true
   readonly confirmationId: string
   readonly action: 'confirm' | 'confirm_light' | 'cancel'
+  readonly resolvedVia?: 'ui' | 'verbal_approval'
   readonly dispatch?: AssistantDispatchResponse
+  readonly platformDecision?: {
+    readonly source: string
+    readonly status: 'approved' | 'denied'
+  }
+}
+
+export interface AssistantQuotaAnomaly {
+  readonly severity: 'warning'
+  readonly reason: 'hourly_spike' | 'daily_spike'
+  readonly windowLabel: string
+  readonly credits: number
+  readonly baselineCredits: number | null
+  readonly ratio: number | null
+  readonly topModel?: string
+  readonly topSessionId?: string
+  readonly detectedAt: number
+  readonly fingerprint: string
+}
+
+export interface AssistantVisiblePendingDecision {
+  readonly id: string
+  readonly source: 'turn_permission' | 'connector_write' | 'browser_handoff' | 'taskboard'
+  readonly title: string
+  readonly summary: string
+  readonly riskLevel: 'low' | 'medium' | 'high' | 'critical'
+  readonly createdAt: string
+  readonly requiresInteractiveAnswer?: boolean
+}
+
+export interface AssistantVisibleSurfaceSnapshot {
+  readonly pendingDecisions: readonly AssistantVisiblePendingDecision[]
+  readonly quotaAnomaly: AssistantQuotaAnomaly | null
 }
 
 export interface AssistantWorkerSteerRequest {

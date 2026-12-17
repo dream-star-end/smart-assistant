@@ -588,6 +588,121 @@ describe("POST /internal/v3/assistant-sessions", () => {
     assert.equal(res.statusCode, 200);
     assert.deepEqual(res.body, { ok: true, delivered: 0 });
   });
+
+  test("visible_surface returns platform pending decisions + quotaAnomaly, and resolve_pending_decision enforces source boundaries", async () => {
+    const resolvedCalls: Array<{ uid: string; id: string; decision: string; reason?: string }> = [];
+    const fakeService = {
+      async list(uid: string) {
+        assert.equal(uid, "42");
+        return {
+          items: [
+            {
+              id: "turn_permission:req-1",
+              source: "turn_permission" as const,
+              sourceId: "req-1",
+              userId: "42",
+              sessionId: "web-1",
+              title: "工具授权: bash",
+              summary: "rm -rf /tmp/x",
+              riskLevel: "high" as const,
+              status: "pending" as const,
+              metadata: {},
+              createdAt: "2026-12-17T14:00:00.000Z",
+              expiresAt: null,
+              allowedActions: ["approve", "deny"] as const,
+            },
+          ],
+          counts: { total: 1, bySource: { turn_permission: 1, connector_write: 0, taskboard: 0, browser_handoff: 0 } },
+          generatedAt: "2026-12-17T14:00:00.000Z",
+        };
+      },
+      async resolve(uid: string, decisionId: string, req: { decision: "approve" | "deny"; reason?: string }) {
+        resolvedCalls.push({ uid, id: decisionId, decision: req.decision, reason: req.reason });
+        return {
+          id: decisionId,
+          source: "turn_permission" as const,
+          sourceId: "req-1",
+          decision: req.decision,
+          status: req.decision === "approve" ? ("approved" as const) : ("denied" as const),
+          idempotentReplay: false,
+          resolvedAt: "2026-12-17T14:01:00.000Z",
+        };
+      },
+      async notifyCreated() {},
+      onCreated() { return () => {}; },
+      onResolved() { return () => {}; },
+    };
+
+    const anomaly = {
+      severity: "warning" as const,
+      reason: "hourly_spike" as const,
+      windowLabel: "近 1 小时",
+      credits: 5400,
+      baselineCredits: 120,
+      ratio: 45,
+      topModel: "gpt-6.3-astra",
+      detectedAt: 1797517000000,
+      fingerprint: "hourly_spike:83218",
+    };
+
+    const h = makeInternalAssistantSessionsHandler({
+      identityRepo: repoFor(42),
+      storage: makeFakeStorage([]).storage,
+      getPendingDecisionsService: () => fakeService,
+      checkQuotaAnomaly: async (uid) => {
+        assert.equal(uid, "42");
+        return anomaly;
+      },
+    });
+
+    let res = makeRes();
+    await h(makeReq({ auth: `Bearer ${TOKEN_U42}`, body: { action: "visible_surface" } }), res, CTX);
+    assert.equal(res.statusCode, 200);
+    assert.equal(res.body.ok, true);
+    assert.equal(res.body.pendingDecisions.length, 1);
+    assert.equal(res.body.pendingDecisions[0].id, "turn_permission:req-1");
+    assert.deepEqual(res.body.quotaAnomaly, anomaly);
+
+    // browser_handoff must NOT be resolved verbally
+    res = makeRes();
+    await h(
+      makeReq({
+        auth: `Bearer ${TOKEN_U42}`,
+        body: {
+          action: "resolve_pending_decision",
+          decisionId: "browser_handoff:bh-1",
+          decision: "approve",
+          reason: "同意",
+        },
+      }),
+      res,
+      CTX,
+    );
+    assert.equal(res.statusCode, 422);
+    assert.equal(resolvedCalls.length, 0);
+
+    // turn_permission resolves cleanly under verified uid with verbal approval audit reason
+    res = makeRes();
+    await h(
+      makeReq({
+        auth: `Bearer ${TOKEN_U42}`,
+        body: {
+          action: "resolve_pending_decision",
+          decisionId: "turn_permission:req-1",
+          decision: "approve",
+          reason: "用户说：同意执行",
+        },
+      }),
+      res,
+      CTX,
+    );
+    assert.equal(res.statusCode, 200);
+    assert.equal(res.body.ok, true);
+    assert.equal(res.body.result.status, "approved");
+    assert.equal(resolvedCalls.length, 1);
+    assert.equal(resolvedCalls[0]?.uid, "42");
+    assert.match(resolvedCalls[0]?.reason ?? "", /个人助理落实用户口头决定：用户说：同意执行/);
+  });
 });
 
 test("coordination peek binds each delivery to the verified owner and exact admitted message", async () => {

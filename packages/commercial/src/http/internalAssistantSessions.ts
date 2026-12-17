@@ -21,6 +21,8 @@ import {
   isCanonicalSessionId,
   normalizeAssistantCanonicalUid,
   type AssistantManagedSessionSummary,
+  type AssistantQuotaAnomaly,
+  type AssistantVisiblePendingDecision,
 } from "@openclaude/protocol";
 import {
   getClientSessionCollabParent,
@@ -36,6 +38,10 @@ import {
   type ContainerIdentityRepo,
 } from "../auth/containerIdentity.js";
 import { rootLogger, type Logger } from "../logging/logger.js";
+import {
+  PendingDecisionError,
+  type PendingDecisionsService,
+} from "../pendingDecisions/index.js";
 import {
   HttpError,
   MAX_BODY_BYTES,
@@ -103,6 +109,22 @@ const ChatAppsPushActionSchema = z
   })
   .strict();
 
+const VisibleSurfaceActionSchema = z
+  .object({
+    action: z.literal("visible_surface"),
+  })
+  .strict();
+
+const ResolvePendingDecisionActionSchema = z
+  .object({
+    action: z.literal("resolve_pending_decision"),
+    decisionId: z.string().min(1).max(256),
+    decision: z.enum(["approve", "deny"]),
+    reason: z.string().min(1).max(500),
+    idempotencyKey: z.string().min(1).max(160).optional(),
+  })
+  .strict();
+
 const RequestBodySchema = z.discriminatedUnion("action", [
   ListActionSchema,
   OwnerActionSchema,
@@ -115,6 +137,8 @@ const RequestBodySchema = z.discriminatedUnion("action", [
   ArchiveActionSchema,
   SyncPrefsActionSchema,
   ChatAppsPushActionSchema,
+  VisibleSurfaceActionSchema,
+  ResolvePendingDecisionActionSchema,
 ]);
 
 type AssistantSessionsBody = z.infer<typeof RequestBodySchema>;
@@ -189,6 +213,8 @@ export interface InternalAssistantSessionsDeps {
   readonly identityRepo?: ContainerIdentityRepo;
   readonly verify?: ContainerVerifyFn;
   readonly storage?: AssistantSessionsStorage;
+  readonly getPendingDecisionsService?: () => PendingDecisionsService | undefined;
+  readonly checkQuotaAnomaly?: (uid: string) => Promise<AssistantQuotaAnomaly | null>;
   readonly onSyncPrefs?: (uid: string, chatAppsSyncEnabled: boolean) => void | Promise<void>;
   readonly sendAssistantPush?: (
     uid: string,
@@ -291,10 +317,92 @@ async function dispatchAssistantSessionsAction(
   body: AssistantSessionsBody,
   userId: string,
   storage: AssistantSessionsStorage,
-  deps: Pick<InternalAssistantSessionsDeps, "onSyncPrefs" | "sendAssistantPush" | "coordinationDb">,
+  deps: Pick<
+    InternalAssistantSessionsDeps,
+    | "onSyncPrefs"
+    | "sendAssistantPush"
+    | "coordinationDb"
+    | "getPendingDecisionsService"
+    | "checkQuotaAnomaly"
+  >,
   res: ServerResponse,
   requestId: string,
 ): Promise<void> {
+  if (body.action === "visible_surface") {
+    const canonicalUid = normalizeAssistantCanonicalUid(userId);
+    const service = deps.getPendingDecisionsService?.();
+    const [pendingDecisions, quotaAnomaly] = await Promise.all([
+      service
+        ? service
+            .list(canonicalUid, {
+              sources: ["turn_permission", "connector_write", "browser_handoff"],
+              limit: 12,
+            })
+            .then((listed): AssistantVisiblePendingDecision[] =>
+              listed.items.map((item) => ({
+                id: item.id,
+                source: item.source,
+                title: item.title.slice(0, 140),
+                summary: item.summary.slice(0, 200),
+                riskLevel: item.riskLevel,
+                createdAt: item.createdAt,
+                ...(item.metadata?.requiresInteractiveAnswer === true
+                  ? { requiresInteractiveAnswer: true }
+                  : {}),
+              })),
+            )
+            .catch(() => [] as AssistantVisiblePendingDecision[])
+        : Promise.resolve([] as AssistantVisiblePendingDecision[]),
+      deps.checkQuotaAnomaly
+        ? deps.checkQuotaAnomaly(canonicalUid).catch(() => null)
+        : Promise.resolve(null),
+    ]);
+    sendJson(res, 200, { ok: true, pendingDecisions, quotaAnomaly });
+    return;
+  }
+
+  if (body.action === "resolve_pending_decision") {
+    const canonicalUid = normalizeAssistantCanonicalUid(userId);
+    const service = deps.getPendingDecisionsService?.();
+    if (!service) {
+      sendError(res, 503, "PENDING_DECISIONS_UNAVAILABLE", "pending decisions service unavailable", requestId);
+      return;
+    }
+    if (body.decisionId.startsWith("browser_handoff:")) {
+      sendError(
+        res,
+        422,
+        "INTERACTIVE_BROWSER_HANDOFF_REQUIRED",
+        "browser handoff requires direct interactive takeover in the browser UI",
+        requestId,
+      );
+      return;
+    }
+    if (
+      !body.decisionId.startsWith("turn_permission:") &&
+      !body.decisionId.startsWith("connector_write:")
+    ) {
+      sendError(res, 400, "UNSUPPORTED_DECISION_SOURCE", "unsupported platform decision id", requestId);
+      return;
+    }
+    try {
+      const result = await service.resolve(canonicalUid, body.decisionId, {
+        decision: body.decision,
+        reason: `个人助理落实用户口头决定：${body.reason.trim().slice(0, 300)}`,
+        originChannel: "web",
+        idempotencyKey: body.idempotencyKey,
+      });
+      sendJson(res, 200, { ok: true, result });
+    } catch (err) {
+      if (err instanceof PendingDecisionError) {
+        sendError(res, err.httpStatus, err.code, err.message, requestId);
+        return;
+      }
+      throw err;
+    }
+    return;
+  }
+
   if (body.action === "sync_prefs") {
     const canonicalUid = normalizeAssistantCanonicalUid(userId);
     await deps.onSyncPrefs?.(canonicalUid, body.chatAppsSyncEnabled);

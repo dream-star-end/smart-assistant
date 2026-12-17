@@ -16,7 +16,7 @@ import {
 const key = 'agent:main:webchat:dm:web-test'
 const forbidden = 'ASSISTANT_ORCHESTRATOR_TOOL_FORBIDDEN'
 const blocked = [
-  'run_command','oc_bash','delegate_task','task_approve','invoke_subagent','read_file','write_file',
+  'run_command','oc_bash','delegate_task','invoke_subagent','read_file','write_file',
   'edit_file','search_web','define_subagent','swarm','oc_grep','oc_glob','delegate_tasks','unknown',
 ]
 

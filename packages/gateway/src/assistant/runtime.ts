@@ -49,6 +49,8 @@ import {
   ownerWithMasterBridge,
   peekWithMasterBridge,
   pushMasterChatAppsNotification,
+  readVisibleSurfaceWithMasterBridge,
+  resolvePlatformDecisionWithMasterBridge,
   syncMasterChatAppsPrefs,
   type MasterChatAppsPushInput,
   type MasterSessionsBridge, readCoordinationProof,
@@ -666,6 +668,17 @@ export function buildAssistantRoutesIo(gw: Gateway, ports: RuntimePorts): Assist
       read: (session, job) => readCoordinationProof(strictBridge, session, job),
       lookup: op => gw._ensureDelegateJobStore().findByIdempotencyKey(op),
     }),
+    checkQuotaAnomaly: async () => (await readVisibleSurfaceWithMasterBridge(masterBridge))?.quotaAnomaly ?? null,
+    onImmediateAlert: (id, title, text, originSessionKey) => {
+      delivery.nudge(coordination.uid, originSessionKey, 'immediate')
+      if (inbox.getPreferences(coordination.uid).chatAppsSyncEnabled) {
+        pushChatAppsNotification(coordination.uid, {
+          outboundId: `alert-${id}`,
+          kind: 'callback',
+          text: `⚠️ ${title}\n${text}`,
+        })
+      }
+    },
     uid: coordination.uid, inbox, clock: () => gw.cron, now: ports.now, warn,
     wake: id => emitInflightPush(coordination.uid, 'callback', id),
     healthy: () => gw.cron?.isScanHealthy() ?? false,
@@ -708,9 +721,14 @@ export function buildAssistantRoutesIo(gw: Gateway, ports: RuntimePorts): Assist
     uid: coordination.uid, control: inbox.control,
     watching: () => Boolean(inbox.getPrimarySession(coordination.uid) && inbox.officeState(coordination.uid).watching),
     react: () => office.react(),
+    notifyDecisionChange: () => {
+      office.react()
+      emitInflightPush(coordination.uid, 'confirmation')
+    },
   })
   const removeContext = coordination && gw.sessions ? installAssistantContext(gw.sessions,{
     uid:coordination.uid, inbox, warn, now:ports.now,
+    visibleSurface: () => readVisibleSurfaceWithMasterBridge(masterBridge),
     report: stats => gw.log.debug?.('assistant_context_budget', stats),
   }) : undefined
   office?.start()
@@ -725,6 +743,10 @@ export function buildAssistantRoutesIo(gw: Gateway, ports: RuntimePorts): Assist
     warn,
     onDelegateTerminal,
     emitInflightPush,
+    resolvePlatformDecision: (userId, input) => {
+      if (!isContainerOwner(userId)) throw new AssistantError(403, 'FORBIDDEN')
+      return resolvePlatformDecisionWithMasterBridge(masterBridge, input)
+    },
     syncChatAppsPrefs,
     pushChatAppsNotification,
     office,

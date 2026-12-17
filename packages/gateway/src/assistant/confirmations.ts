@@ -120,17 +120,50 @@ export async function resolvePendingConfirmation(
   body: Body,
   verifyOwnedSession: (userId: string, sessionId: string) => Promise<unknown>,
   executeDispatch: ConfirmationDispatchFn,
+  verbalApproval?: { quote: string; sessionKey: string },
 ): Promise<AssistantConfirmationResolveResponse> {
   const action = body.action
   if (action !== 'confirm' && action !== 'confirm_light' && action !== 'cancel') {
     throw new AssistantError(400, 'INVALID_action')
   }
+  if (verbalApproval && action === 'confirm_light') {
+    throw new AssistantError(400, 'INVALID_action')
+  }
+  if (verbalApproval) {
+    const existing = io.inbox.getConfirmation(confirmationId)
+    if (!existing || existing.userId !== userId) {
+      throw new AssistantError(404, 'CONFIRMATION_NOT_FOUND')
+    }
+    if (existing.parentSessionKey !== verbalApproval.sessionKey) {
+      throw new AssistantError(403, 'PARENT_MISMATCH')
+    }
+    // Keep prompt-injection boundary: suspected external injection must still be clicked in UI.
+    if (action === 'confirm' && existing.injectionRisk) {
+      throw new AssistantError(403, 'INJECTION_CONFIRMATION_REQUIRES_UI')
+    }
+  }
   if (action === 'cancel') {
     const cancelled = io.inbox.cancelConfirmation(confirmationId, userId)
     if (!cancelled.ok) throw new AssistantError(cancelled.status, cancelled.code)
     io.inbox.recordMetric({ userId, event: 'confirmations_cancelled', jobId: confirmationId })
+    if (verbalApproval) {
+      try {
+        io.inbox.autonomy.record(
+          userId,
+          `落实口头取消 · ${confirmationId.slice(0, 16)} · ${verbalApproval.quote.slice(0, 80)}`,
+          Date.now(),
+        )
+      } catch (error) {
+        io.warn(error)
+      }
+    }
     io.emitInflightPush?.(userId, 'confirmation', confirmationId)
-    return { ok: true, confirmationId, action: 'cancel' }
+    return {
+      ok: true,
+      confirmationId,
+      action: 'cancel',
+      ...(verbalApproval ? { resolvedVia: 'verbal_approval' as const } : {}),
+    }
   }
   if (action === 'confirm_light') {
     const existing = io.inbox.getConfirmation(confirmationId)
@@ -201,8 +234,25 @@ export async function resolvePendingConfirmation(
     if (action === 'confirm_light') {
       io.inbox.recordMetric({ userId, event: 'confirm_light', jobId: metricJobId })
     }
+    if (verbalApproval) {
+      try {
+        io.inbox.autonomy.record(
+          userId,
+          `落实口头确认 · ${confirmationId.slice(0, 16)} · ${verbalApproval.quote.slice(0, 80)}`,
+          Date.now(),
+        )
+      } catch (error) {
+        io.warn(error)
+      }
+    }
     io.emitInflightPush?.(userId, 'confirmation', confirmationId)
-    return { ok: true, confirmationId, action, dispatch }
+    return {
+      ok: true,
+      confirmationId,
+      action,
+      ...(verbalApproval ? { resolvedVia: 'verbal_approval' as const } : {}),
+      dispatch,
+    }
   } catch (error) {
     // Never create a fresh id for an unknown receipt. An accepted turn may still be running.
     if (!io.inbox.getOperation(record.operationId)) io.inbox.revertConfirmationToPending(confirmationId, userId)

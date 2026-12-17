@@ -40,6 +40,7 @@ import type { wrapIoredis } from "../../middleware/rateLimit.js";
 import type { createMuseFromConfig } from "../../muse/assemble.js";
 import type { createFlowFromConfig } from "../../flow/assemble.js";
 import type { PluginRuntimeFacade } from "../../plugins/runtime.js";
+import type { PendingDecisionsService } from "../../pendingDecisions/index.js";
 import type { makeQqOutboundReceiver, makeQqProactiveReceiver } from "../../qqbot/receiver.js";
 import type { createSitesFromConfig } from "../../sites/assemble.js";
 import type { SiteDbPoolService } from "../../sites/db-pool/service.js";
@@ -128,6 +129,7 @@ export interface InternalProxyBootstrapDeps {
   getModelAuthoritySigner: () => AuthoritySigner | undefined;
   getArtifactBlobStore?: () => LocalCasArtifactBlobStore | undefined;
   getCronOriginBridge: () => UserChatBridgeHandler | null;
+  getPendingDecisionsService?: () => PendingDecisionsService | undefined;
   getSystemActions: () => ReturnType<typeof assembleSystemActions> | undefined;
   getRuntimeTuple?: () => V3RuntimeTuple | undefined;
   setDesktopTlsClose: (fn: () => Promise<void>) => void;

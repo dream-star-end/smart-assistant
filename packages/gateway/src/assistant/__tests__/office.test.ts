@@ -318,3 +318,83 @@ test('edge release is a single quiet signal for an already enabled stage; it doe
   assert.equal(inbox.listActiveOperations(uid).length,0)
   assert.deepEqual(db.prepare("SELECT status FROM tb_ticket WHERE id='UP-2'").get(),{status:'ready'})
 })
+
+test('OCV5-1361: proactive quota anomaly alert fires once per fingerprint only when abnormal, never when normal', async t => {
+  const { db, inbox, uid, counters } = setup(t)
+  const wakes: string[] = []
+  const immediateAlerts: Array<{ id: string; title: string; text: string; originSessionKey: string }> = []
+  let anomaly: {
+    severity: 'warning'
+    reason: 'hourly_spike' | 'daily_spike'
+    windowLabel: string
+    credits: number
+    baselineCredits: number | null
+    ratio: number | null
+    topModel?: string
+    detectedAt: number
+    fingerprint: string
+  } | null = null
+
+  const office = new AssistantOffice({
+    uid,
+    inbox,
+    db: () => db,
+    now: () => counters.now,
+    wake: (id) => wakes.push(id),
+    warn: (err) => assert.fail(String(err)),
+    clock: () => ({
+      async listJobsWithMeta() { return [] },
+      async listJobRuns() { return [] },
+      async addJob() {},
+      async updateJob() { return false },
+      async removeJob() { return false },
+    }),
+    checkQuotaAnomaly: async () => anomaly,
+    onImmediateAlert: (id, title, text, originSessionKey) => {
+      immediateAlerts.push({ id, title, text, originSessionKey })
+    },
+  })
+  t.after(() => office.stop())
+
+  // Normal usage: zero alerts, zero inbox notifications
+  await office.tick()
+  assert.equal(wakes.length, 0)
+  assert.equal(immediateAlerts.length, 0)
+
+  // Abnormal usage: posts single non-blocking immediate alert and triggers onImmediateAlert
+  anomaly = {
+    severity: 'warning',
+    reason: 'hourly_spike',
+    windowLabel: '过去 1 小时',
+    credits: 3200,
+    baselineCredits: 250,
+    ratio: 12.8,
+    topModel: 'gpt-6.3-astra',
+    detectedAt: counters.now,
+    fingerprint: '1h:2026-12-17T15:3200',
+  }
+  counters.now += 60_000
+  await office.tick()
+  assert.equal(wakes.length, 1)
+  assert.equal(immediateAlerts.length, 1)
+  assert.equal(immediateAlerts[0]!.title, '额度异常消耗提醒')
+  assert.match(immediateAlerts[0]!.text, /3200/)
+  const cb = inbox.callbackForJob(uid, wakes[0]!)
+  assert.equal(cb?.notifyPolicy, 'immediate')
+  assert.equal(cb?.payload.goal, '额度异常消耗提醒')
+  assert.equal(inbox.listPendingConfirmations(uid).length, 0)
+
+  // Same fingerprint on next tick: deduped (no spam)
+  counters.now += 60_000
+  await office.tick()
+  assert.equal(wakes.length, 1)
+  assert.equal(immediateAlerts.length, 1)
+
+  // New anomaly window fingerprint: alerts again
+  anomaly = { ...anomaly, credits: 6400, fingerprint: '1h:2026-12-17T16:6400' }
+  counters.now += 3_600_000
+  await office.tick()
+  assert.equal(wakes.length, 2)
+  assert.equal(immediateAlerts.length, 2)
+})
+

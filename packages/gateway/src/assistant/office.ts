@@ -1,6 +1,6 @@
 import { instructions } from './dutySpec.js'
 import { createHash, randomUUID } from 'node:crypto'
-import type { AssistantDuty, AssistantOfficeReport } from '@openclaude/protocol'
+import type { AssistantDuty, AssistantNotifyPolicy, AssistantOfficeReport, AssistantQuotaAnomaly } from '@openclaude/protocol'
 import { limitedDuty } from './officeControl.js'
 import { ASSISTANT_DUTY_PREFIX, type CronJob } from '../cronTypes.js'
 import type { CronJobWithMeta } from '../cronCrud.js'
@@ -18,6 +18,8 @@ interface Ports {
   uid: string
   routineModel?: string
   reconcileProofs?: (now: number, stop: () => boolean) => Promise<void>
+  checkQuotaAnomaly?: () => Promise<AssistantQuotaAnomaly | null>
+  onImmediateAlert?: (id: string, title: string, text: string, originSessionKey: string) => void
   heartbeat?: (enabled: boolean) => void
   inbox: AssistantCallbackInbox
   clock: () => Clock | null
@@ -256,17 +258,34 @@ export class AssistantOffice {
     } else throw new AssistantError(400, 'INVALID_ACTION')
   }
 
-  private post(id: string, goal: string, output: string, failed = false, createdAt?: number) {
+  private post(
+    id: string,
+    goal: string,
+    output: string,
+    failed = false,
+    createdAt?: number,
+    notifyPolicy: AssistantNotifyPolicy = 'quiet_pill',
+  ) {
     if (this.stopped) return
     const { inbox, uid } = this.ports
     const primary = inbox.getPrimarySession(uid)
     if (!primary) return
+    const originSessionKey = `agent:${primary.agentId}:webchat:dm:${primary.sessionId}`
     const { reused } = inbox.enqueueCallback({
-      userId: uid, originSessionKey: `agent:${primary.agentId}:webchat:dm:${primary.sessionId}`,
-      jobId: id, terminalVersion: 1, notifyPolicy: 'quiet_pill', createdAt,
+      userId: uid,
+      originSessionKey,
+      jobId: id,
+      terminalVersion: 1,
+      notifyPolicy,
+      createdAt,
       payload: { goal, agentId: 'main', office: true, ...(failed ? { error: output } : { output }) },
     })
-    if (!reused) this.ports.wake(id)
+    if (!reused) {
+      this.ports.wake(id)
+      if (notifyPolicy === 'immediate') {
+        this.ports.onImmediateAlert?.(id, goal, output, originSessionKey)
+      }
+    }
   }
 
   private observe(queue: OfficeQueue, now: number) {
@@ -383,6 +402,26 @@ export class AssistantOffice {
         this.post(`review-${hash(key)}`,'托管复查',summary.filter(Boolean).join('\n'),false,now)
       })
       this.ports.heartbeat?.(true)
+    }
+    if (background && !this.stopped && this.ports.checkQuotaAnomaly && inbox.getPrimarySession(uid)) {
+      try {
+        const anomaly = await this.ports.checkQuotaAnomaly()
+        if (anomaly && !this.stopped) {
+          const alertKey = `quota-anomaly-${hash(anomaly.fingerprint)}`
+          if (!inbox.hasCallbackForJob(uid, alertKey)) {
+            const parts = [
+              `检测到${anomaly.windowLabel}额度消耗明显偏高（累计 ${anomaly.credits} 积分${
+                anomaly.ratio != null ? `，约为平时均值的 ${anomaly.ratio} 倍` : ''
+              }）。`,
+              anomaly.topModel ? `主要消耗模型：${anomaly.topModel}。` : '',
+              '当前未自动中断任何任务；如非预期批处理，建议核查正在运行的后台任务或告诉我需要停止哪一项。',
+            ].filter(Boolean)
+            this.post(alertKey, '额度异常消耗提醒', parts.join(' '), false, now, 'immediate')
+          }
+        }
+      } catch (error) {
+        this.ports.warn(error)
+      }
     }
     const { lastSweep, gapMs, recoveredAt } = inbox.control.scan(uid)
     return {

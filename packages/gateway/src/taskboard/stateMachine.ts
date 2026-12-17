@@ -68,10 +68,12 @@ export interface TransitionInput {
   hasLease?: boolean
   /** 当前 stage 是否显式配置了自动关单。缺省视为 false。 */
   autoClose?: boolean
-  /** agent 关单 / 受阻 / 个人版取消时的审计材料(OCV5-414 / OCV5-1024)。只看是否非空,落库由 HTTP 层负责。 */
+  /** agent 关单 / 受阻 / 个人版取消或口头审批推进时的审计材料(OCV5-414 / OCV5-1024 / OCV5-1361)。只看是否非空,落库由 HTTP 层负责。 */
   audit?: { reason?: string | null; evidence?: string | null }
   /** 是否允许 agent 带审计取消单据(OCV5-1024 个人版)。缺省 false,保证商业版零行为变化。 */
   allowAgentCancelWithAudit?: boolean
+  /** 是否允许 agent 带审计落实用户口头审批推进待确认单据(OCV5-1361 个人版)。缺省 false,保证商业版零行为变化。 */
+  allowAgentVerbalApprove?: boolean
 }
 
 export interface TransitionRule {
@@ -90,6 +92,8 @@ export interface TransitionRule {
   agentMayCloseWithAudit?: boolean
   /** 个人版显式开启 allowAgentCancelWithAudit 时 agent 仍可走,但必须给理由 + 证据(audit)。system 不适用。 */
   agentMayCancelWithAudit?: boolean
+  /** 个人版显式开启 allowAgentVerbalApprove 时 agent 落实用户口头审批推进待确认单据,必须给理由 + 证据(audit)。 */
+  agentMayApproveWaitingHumanWithAudit?: boolean
   /** agent 走这条必须给理由(audit.reason)。 */
   requireReasonForAgent?: boolean
 }
@@ -171,8 +175,14 @@ export const TRANSITION_TABLE: readonly TransitionRule[] = [
   closeRule('running'),
   cancelRule('running'),
 
-  // waiting_human:等人拍板
-  { from: 'waiting_human', to: 'ready', actors: ['human'], label: '打回重做' },
+  // waiting_human:等人拍板(个人版显式开启 allowAgentVerbalApprove 时允许 agent 落实口头审批并带审计推进)
+  {
+    from: 'waiting_human',
+    to: 'ready',
+    actors: ['human', 'agent'],
+    label: '打回重做',
+    agentMayApproveWaitingHumanWithAudit: true,
+  },
   { from: 'waiting_human', to: 'running', actors: ['human'], label: '确认并继续' },
   {
     from: 'waiting_human',
@@ -308,6 +318,18 @@ export function canTransition(input: TransitionInput): TransitionVerdict {
       return deny(
         'audit_required',
         'agent 取消单据必须同时给出取消理由（reason）与证据链接（evidence），会写入审计记录。',
+      )
+    }
+  }
+
+  if (rule.agentMayApproveWaitingHumanWithAudit && actor === 'agent') {
+    if (!input.allowAgentVerbalApprove) {
+      return deny('actor_denied', actorDeniedReason(from, to, actor))
+    }
+    if (!hasText(input.audit?.reason) || !hasText(input.audit?.evidence)) {
+      return deny(
+        'audit_required',
+        'agent 落实用户口头审批推进待确认单据必须同时提供理由（reason）与会话证据（evidence），会写入审计记录。',
       )
     }
   }

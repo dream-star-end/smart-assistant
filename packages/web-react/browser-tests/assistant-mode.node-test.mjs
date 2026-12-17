@@ -293,7 +293,7 @@ test('OCV5-1252 Personal Assistant Mode Phase 2A+2B: real Chromium acceptance', 
     quietHoursStart: '23:00',
     quietHoursEnd: '08:00',
     timezoneOffsetMinutes: 480,
-    budgetNoticeEnabled: true,
+    budgetNoticeEnabled: false,
     updatedAt: Date.now(),
   }
 
@@ -460,18 +460,18 @@ test('OCV5-1252 Personal Assistant Mode Phase 2A+2B: real Chromium acceptance', 
     items: [
       { ...baseRunningItem },
       {
-        id: 'budget-row-1',
+        id: 'risk-row-1',
         kind: 'worker',
-        jobId: 'job-budget-1',
-        confirmationId: 'conf-budget-1',
-        confirmationKind: 'budget',
+        jobId: 'job-risk-1',
+        confirmationId: 'conf-risk-1',
+        confirmationKind: 'risk',
         parentSessionId: 'web-assistant-u3',
         agentId: 'research-assistant',
-        title: '全网深度行业对比与定价测算',
+        title: '向外部联系人批量发送核对邮件',
         state: 'needs_user',
-        liveHint: '预计消耗较高',
-        needsUserReason: '预计耗时约 6 分钟且消耗较高，可改用轻量快速执行或确认继续',
-        riskAlert: false,
+        liveHint: '涉及外部副作用',
+        needsUserReason: '涉及外部发送副作用，请确认是否继续执行',
+        riskAlert: true,
         startedAt: Date.now() - 15_000,
         updatedAt: Date.now() - 2_000,
       },
@@ -932,7 +932,7 @@ test('OCV5-1252 Personal Assistant Mode Phase 2A+2B: real Chromium acceptance', 
       }
     })
 
-    await t.test('Phase 3A: WS 推帧即刷 + 执行中插话 + 统一待确认与浏览器内联接管不退助理模式 + 预算预警 confirm_light', async () => {
+    await t.test('Phase 3A: WS 推帧即刷 + 执行中插话 + 统一待确认与浏览器内联接管不退助理模式 + 风险确认横幅', async () => {
       inflightState = {
         ok: true,
         health: 'ok',
@@ -1004,19 +1004,20 @@ test('OCV5-1252 Personal Assistant Mode Phase 2A+2B: real Chromium acceptance', 
         ]
         await page.evaluate(() => window.__assistantHarness.emitInflightPush('confirmation'))
 
-        // 2. P0-4 预算预警三按钮 + confirm_light
+        // 2. OCV5-1361: 仅高风险副作用保留两按钮确认横幅（已移除预算/轻量确认）
         const banner = page.getByTestId('assistant-confirmation-banner')
         await banner.waitFor()
-        assert.equal(await banner.getAttribute('data-confirmation-kind'), 'budget')
+        assert.equal(await banner.getAttribute('data-confirmation-kind'), 'risk')
+        assert.equal(await page.getByTestId('assistant-confirm-banner-light').count(), 0)
         assert.match(await page.getByTestId('assistant-confirm-banner-count').textContent(), /共 3 项待确认/)
-        await page.getByTestId('assistant-confirm-banner-light').click()
+        await page.getByTestId('assistant-confirm-banner-confirm').click()
         assert.ok(
           apiLog.some(
             (c) =>
-              c.path === '/api/assistant/confirmations/conf-budget-1/resolve' &&
-              c.body === '{"action":"confirm_light"}',
+              c.path === '/api/assistant/confirmations/conf-risk-1/resolve' &&
+              c.body === '{"action":"confirm"}',
           ),
-          '点击轻量快速执行应发送 confirm_light',
+          '点击确认继续应发送 confirm',
         )
 
         // 3. P0-3 统一待确认横幅：先批准 connector_write，再点击 browser_handoff「接管浏览器」内联弹窗不退出助理模式
@@ -1080,7 +1081,7 @@ test('OCV5-1252 Personal Assistant Mode Phase 2A+2B: real Chromium acceptance', 
 
     for (const width of [320, 375, 390, 1280]) {
       for (const theme of ['light', 'dark']) {
-        await t.test(`响应式与主题 ${width}px (${theme}): 胶囊/确认横幅/预算三按钮/插话框/抽屉偏好/预览弹窗零溢出`, async () => {
+        await t.test(`响应式与主题 ${width}px (${theme}): 胶囊/确认横幅/两按钮/插话框/抽屉偏好/预览弹窗零溢出`, async () => {
           pendingDecisionsState = []
           // 1) 纯进行中态验证顶栏胶囊、耗时与副标题截断
           inflightState = {
@@ -1230,28 +1231,25 @@ test('OCV5-1252 Personal Assistant Mode Phase 2A+2B: real Chromium acceptance', 
             await page.keyboard.press('Escape')
             await page.waitForFunction(() => !document.querySelector('[data-testid="assistant-artifact-modal-body"]'))
 
-            // 3) Phase 3A 预算三按钮横幅 + 执行中插话框在 320/375/390/1280px light/dark 零溢出
+            // 3) Phase 3A 风险确认横幅 + 执行中插话框在 320/375/390/1280px light/dark 零溢出
             inflightState = buildPhase3AState()
             await page.evaluate(() => window.__assistantHarness.emitInflightPush('confirmation'))
-            await page.getByTestId('assistant-confirm-banner-light').waitFor()
-            const budgetMetrics = await page.evaluate(() => {
+            await page.getByTestId('assistant-confirm-banner-confirm').waitFor()
+            const confirmMetrics = await page.evaluate(() => {
               const banner = document.querySelector('[data-testid="assistant-confirmation-banner"]')
               const cancelBtn = document.querySelector('[data-testid="assistant-confirm-banner-cancel"]')
-              const lightBtn = document.querySelector('[data-testid="assistant-confirm-banner-light"]')
               const confirmBtn = document.querySelector('[data-testid="assistant-confirm-banner-confirm"]')
               return {
                 scrollWidth: document.documentElement.scrollWidth,
                 bannerRight: banner?.getBoundingClientRect().right ?? 0,
                 cancelH: cancelBtn?.getBoundingClientRect().height ?? 0,
-                lightH: lightBtn?.getBoundingClientRect().height ?? 0,
                 confirmH: confirmBtn?.getBoundingClientRect().height ?? 0,
               }
             })
-            assert.ok(budgetMetrics.scrollWidth <= width + 1, `budget banner overflow at ${width}px (${theme})`)
-            assert.ok(budgetMetrics.bannerRight <= width + 1)
-            assert.ok(budgetMetrics.cancelH >= minHeight)
-            assert.ok(budgetMetrics.lightH >= minHeight)
-            assert.ok(budgetMetrics.confirmH >= minHeight)
+            assert.ok(confirmMetrics.scrollWidth <= width + 1, `confirm banner overflow at ${width}px (${theme})`)
+            assert.ok(confirmMetrics.bannerRight <= width + 1)
+            assert.ok(confirmMetrics.cancelH >= minHeight)
+            assert.ok(confirmMetrics.confirmH >= minHeight)
 
             // 抽屉内展开插话框（补充要求），核查 264px 净宽零溢出
             if (!(await dialog.isVisible())) {

@@ -53,6 +53,13 @@ export interface TaskboardHttpContext {
    * 测试注入;生产省略则由 isEngineLocalTurnExempt() / OC_SELFHOST_ENGINE_LOCAL_TURNS=1 判定个人版。
    */
   allowAgentCancelWithAudit?: boolean
+  /**
+   * 是否允许 agent 带审计落实用户口头审批推进待确认单据(OCV5-1361)。
+   * 测试注入;生产省略则由 isEngineLocalTurnExempt() / OC_SELFHOST_ENGINE_LOCAL_TURNS=1 判定个人版。
+   */
+  allowAgentVerbalApprove?: boolean
+  /** 当单据涉及 waiting_human / backlog 状态变更时回调，用于即时刷新个人助理待确认横幅。 */
+  onTicketDecisionChanged?: () => void
 }
 
 export function sendJson(res: ServerResponse, code: number, body: unknown): void {

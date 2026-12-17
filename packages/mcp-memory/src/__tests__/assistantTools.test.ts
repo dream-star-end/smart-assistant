@@ -467,6 +467,8 @@ describe('assistant_* MCP tools (OCV5-1228)', () => {
           assert.equal(isAssistantOrchestratorMcpTool(t.name), true, `unexpected tool listed: ${t.name}`)
         }
         assert.equal(names.has('assistant_dispatch_async'), true)
+        assert.equal(names.has('assistant_confirmation_resolve'), true)
+        assert.equal(names.has('task_approve'), true)
         assert.equal(names.has('memory_core_search'), true)
         assert.equal(names.has('memory_session_search'), true)
         assert.equal(names.has('memory_archival_search'), true)
@@ -474,7 +476,6 @@ describe('assistant_* MCP tools (OCV5-1228)', () => {
         assert.equal(names.has('media_index'), false)
         assert.equal(names.has('oc_bash'), false)
         assert.equal(names.has('delegate_task'), false)
-        assert.equal(names.has('task_approve'), false)
         assert.equal(names.has('skill_save'), false)
         assert.equal(names.has('skill_delete'), false)
         assert.equal(names.has('swarm'), false)
@@ -484,7 +485,6 @@ describe('assistant_* MCP tools (OCV5-1228)', () => {
           'oc_grep',
           'delegate_task',
           'delegate_tasks',
-          'task_approve',
           'skill_save',
           'skill_delete',
           'media_index',
@@ -674,14 +674,44 @@ describe('assistant_* MCP tools (OCV5-1228)', () => {
     assert.equal('isError' in hopBlocked && hopBlocked.isError, true)
     assert.match(JSON.stringify(hopBlocked), /ASSISTANT_ORCHESTRATOR_SINGLE_HOP_ONLY/)
 
-    // Budget confirmationKind emits budget-specific hint rather than risk alarm
-    const budgetRes = await handleAssistantDispatchAsync(rootSession, {
+    // OCV5-1361: confirmation hint guides verbal resolution via assistant_confirmation_resolve (no budget/light copy)
+    const cfmRes = await handleAssistantDispatchAsync(rootSession, {
       goal: '深度多维竞品研报',
       operationId: 'op-budget-mcp-1',
     })
-    const budgetJson = parseTextJson(budgetRes as any)
-    assert.equal(budgetJson.confirmationKind, 'budget')
-    assert.match(String(budgetJson.orchestratorHint), /高耗任务预算/)
-    assert.match(String(budgetJson.orchestratorHint), /轻量快速执行/)
+    const cfmJson = parseTextJson(cfmRes as any)
+    assert.match(String(cfmJson.orchestratorHint), /assistant_confirmation_resolve/)
+    assert.doesNotMatch(String(cfmJson.orchestratorHint), /高耗任务预算|轻量快速执行/)
+
+    // assistant_confirmation_resolve dispatches POST /api/assistant/confirmations/:id/resolve with userApprovalQuote
+    recorded.length = 0
+    nextResponse = () => ({ status: 200, body: { ok: true, confirmationId: 'cfm-1', action: 'confirm', resolvedVia: 'verbal_approval' } })
+    const { handleAssistantConfirmationResolve } = await import('../memoryServerAssistant.js')
+    const resolved = await handleAssistantConfirmationResolve(rootSession, {
+      confirmationId: 'turn_permission:req-1',
+      action: 'confirm',
+      userApprovalQuote: '用户说同意继续执行',
+    })
+    assert.equal('isError' in resolved && resolved.isError, false)
+    assert.equal(recorded.length, 1)
+    assert.equal(recorded[0]?.method, 'POST')
+    assert.equal(recorded[0]?.url, '/api/assistant/confirmations/turn_permission%3Areq-1/resolve')
+    assert.equal(recorded[0]?.body?.action, 'confirm')
+    assert.equal(recorded[0]?.body?.userApprovalQuote, '用户说同意继续执行')
+
+    const missingQuote = await handleAssistantConfirmationResolve(rootSession, {
+      confirmationId: 'cfm-1',
+      action: 'confirm',
+      userApprovalQuote: '   ',
+    })
+    assert.equal('isError' in missingQuote && missingQuote.isError, true)
+
+    const workerResolveBlocked = await handleAssistantConfirmationResolve(workerSession, {
+      confirmationId: 'cfm-1',
+      action: 'confirm',
+      userApprovalQuote: '同意',
+    })
+    assert.equal('isError' in workerResolveBlocked && workerResolveBlocked.isError, true)
+    assert.match(JSON.stringify(workerResolveBlocked), /ASSISTANT_ORCHESTRATOR_SINGLE_HOP_ONLY/)
   })
 })

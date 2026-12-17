@@ -212,6 +212,7 @@ const MCP_OP_META: Record<string, ToolMeta> = {
   "openclaude-memory:assistant_worker_status": { icon: Clock, label: "查看任务进展" },
   "openclaude-memory:assistant_worker_cancel": { icon: XCircle, label: "停止后台任务" },
   "openclaude-memory:assistant_worker_steer": { icon: Send, label: "补充任务要求" },
+  "openclaude-memory:assistant_confirmation_resolve": { icon: AtelierShieldIcon, label: "处理确认项" },
   "openclaude-memory:assistant_session_list": { icon: ListChecks, label: "查找对话" },
   "openclaude-memory:assistant_session_peek": { icon: Eye, label: "查看对话内容" },
   "openclaude-memory:assistant_session_create": { icon: FilePlus, label: "新建对话" },

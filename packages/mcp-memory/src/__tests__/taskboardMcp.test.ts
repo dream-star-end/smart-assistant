@@ -203,6 +203,25 @@ describe('每个 task_* 工具正常路径', () => {
     assert.equal(calls[0]!.body?.owner, 'agent:main')
   })
 
+  it('OCV5-1361: task_approve 支持 close/reason 并自动回填当前会话 evidence', async () => {
+    const { fetchImpl, calls } = jsonFetch(() => ({
+      status: 200,
+      body: {
+        ok: true,
+        ticket: { ...SAMPLE_TICKET, status: 'ready', version: 4, approvedBy: 'agent:main' },
+      },
+    }))
+    const result = await handleTaskApprove(
+      { id: 'OCV5-42', expectedVersion: 3, close: false, reason: '用户口头确认「你接手推进」' },
+      MCP_ENV,
+      fetchImpl,
+    )
+    assert.equal(result.isError, undefined)
+    assert.equal(calls[0]!.body?.close, false)
+    assert.equal(calls[0]!.body?.reason, '用户口头确认「你接手推进」')
+    assert.equal(calls[0]!.body?.evidence, 'session:agent:main:webchat:sess-9')
+  })
+
   it('task_get 成功拼 ticket + comments', async () => {
     const { fetchImpl } = jsonFetch((req) => {
       if (req.url.includes('/comments')) {
