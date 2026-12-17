@@ -174,6 +174,12 @@ async function runInOcpTx<T>(q: Queryable, work: (store: AgentProcessStore) => P
   }
 }
 
+function isRetryableOcpConflict(err: unknown): boolean {
+  if (!err || typeof err !== 'object') return false
+  const e = err as { name?: string; code?: string }
+  return e.name === 'AgentProcessError' || e.code === '23505' || e.code === '40001'
+}
+
 async function runHook(
   op: string,
   dispatchId: string,
@@ -181,7 +187,14 @@ async function runHook(
 ): Promise<boolean> {
   hookStats.attempted += 1
   try {
-    const events = await fn()
+    let events: OcpProcessTransitionEvent[]
+    try {
+      events = await fn()
+    } catch (firstErr) {
+      if (!isRetryableOcpConflict(firstErr)) throw firstErr
+      // Re-read committed state once so concurrent accepted/terminal hooks never drop terminal state.
+      events = await fn()
+    }
     hookStats.succeeded += 1
     notifyTransitionListeners(events)
     return true

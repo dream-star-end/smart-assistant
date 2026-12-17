@@ -1,4 +1,5 @@
 import type { UpstreamRetryHint } from '@openclaude/protocol'
+import type { EngineTerminalErrorClass } from '@openclaude/protocol/ocp'
 /**
  * engineEvents — Engine 适配层的中立事件/汇总类型(权威源)。
  *
@@ -217,6 +218,8 @@ export type EngineContentEvent =
       kind: 'error'
       error: string
       errorClass?: ClassifiedErrorCode
+      /** OCP-03 canonical 4-class terminal classification (`PERMANENT | RETRYABLE | REAUTH | RESYNC`). */
+      ocpErrorClass?: EngineTerminalErrorClass
       /** Gateway-owned expected terminal code; never inferred from provider text.
        *  联合取值与 protocol TurnErrorCode / ccbMessageParser.GatewayTerminalErrorCode 对齐。 */
       errorCode?: TurnErrorCode
@@ -375,6 +378,8 @@ export interface TurnSummary {
    *  errorDetail 偶然兜住。现正式贯通:各 adapter 的 buildTurnSummary 从 TurnResult
    *  逐字段复制,sessionManager 直读本字段派生 outbound.error.code。 */
   errorClass?: ClassifiedErrorCode
+  /** OCP-03 canonical 4-class terminal error classification (PERMANENT / RETRYABLE / REAUTH / RESYNC). */
+  ocpErrorClass?: EngineTerminalErrorClass
   /** Complete engine-reported error object/string, never truncated. */
   errorDetail?: string
   /** 底座报告 --resume/thread id 已失效(CCB: "No conversation found with

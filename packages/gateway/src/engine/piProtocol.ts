@@ -14,11 +14,17 @@ import {
   type PiTurnSettlementHost,
   type PiUsageTotals,
   addUsage,
+  appendText,
+  appendThinking,
   asText,
+  beginAssistantMessage,
+  classifyPiTurnError,
   classifyPiUnavailable,
   clearPiAbortTimer,
   clearPiStreamStallTimer,
+  discardUnexecutedCurrentMessageTools,
   emptyUsage,
+  ensureAssistantMessageStarted,
   isPiStaleResumeError,
   parsePiUsage,
   recordOf,
@@ -29,106 +35,6 @@ import {
 } from './piHelpers.js'
 
 const REQUEST_ID_RE = /^[0-9a-f]{32}$/
-
-function beginAssistantMessage(ctx: PiTurnContext): void {
-  ctx.messageSeq += 1
-  ctx.errorDetail = null
-  ctx.inAutoRetryBackoff = false
-  ctx.awaitingModelStream = true
-  ctx.streamChunkSeenInMessage = false
-  ctx.currentMessageToolIds.clear()
-  ctx.streamedTextByIndex.clear()
-  ctx.streamedThinkingByIndex.clear()
-  ctx.toolIdByContentIndex.clear()
-  ctx.currentCallTargetIds.clear()
-  ctx.currentMessageUsage = emptyUsage()
-  ctx.lastEmittedCallUsageKey = ''
-}
-
-const UNEXECUTED_TOOL_DISCARDED_NOTICE = '流式输出中断，未执行该工具调用'
-
-function discardUnexecutedCurrentMessageTools(
-  ctx: PiTurnContext,
-  reason = UNEXECUTED_TOOL_DISCARDED_NOTICE,
-): void {
-  for (const id of ctx.currentMessageToolIds) {
-    if (ctx.executingToolIds.has(id)) continue
-    ctx.pendingToolIds.delete(id)
-    const rec = ctx.tools.get(id)
-    if (rec && !rec.entry.completed) {
-      ctx.tools.delete(id)
-      // Close already-streamed live tool_use cards on connected clients and
-      // liveUnits projection so they stop spinning during auto-retry or abort,
-      // while removing the unexecuted draft from the final durable tape.
-      ctx.params.onEvent({
-        kind: 'block',
-        block: {
-          kind: 'tool_result',
-          toolUseBlockId: id,
-          toolName: rec.entry.toolName,
-          isError: true,
-          output: reason,
-          preview: reason,
-        },
-      })
-    }
-  }
-  ctx.currentMessageToolIds.clear()
-}
-
-function ensureAssistantMessageStarted(ctx: PiTurnContext): void {
-  if (ctx.messageSeq === 0) beginAssistantMessage(ctx)
-}
-
-function appendText(ctx: PiTurnContext, text: string): void {
-  if (!text) return
-  ctx.modelProgress.markContentOrTool()
-  ctx.lastWasThinking = false
-  if (!ctx.lastWasText) {
-    ctx.assistantSegments.push({
-      index: ctx.assistantSegments.length,
-      text: '',
-      ts: Date.now(),
-      eventOrdinal: ctx.params.nextDurableEventOrdinal?.(),
-    })
-  }
-  ctx.lastWasText = true
-  ctx.assistantText += text
-  const segment = ctx.assistantSegments.at(-1)!
-  segment.text += text
-  const messageIdBase = ctx.params.assistantMessageId
-  const messageId = messageIdBase ? `${messageIdBase}-s${segment.index}` : undefined
-  if (messageId) ctx.currentCallTargetIds.add(messageId)
-  ctx.params.onEvent({
-    kind: 'block',
-    block: { kind: 'text', text, ...(messageId ? { messageId } : {}) },
-  })
-}
-
-function appendThinking(ctx: PiTurnContext, text: string): void {
-  if (!text) return
-  ctx.modelProgress.markThinkingStart()
-  ctx.lastWasText = false
-  if (!ctx.lastWasThinking) {
-    ctx.thinkingSegments.push({
-      index: ctx.thinkingSegments.length,
-      text: '',
-      ts: Date.now(),
-      eventOrdinal: ctx.params.nextDurableEventOrdinal?.(),
-    })
-  }
-  ctx.lastWasThinking = true
-  ctx.thinkingText += text
-  const segment = ctx.thinkingSegments.at(-1)!
-  segment.text += text
-  const messageIdBase = ctx.params.thinkingMessageId
-  const messageId = messageIdBase ? `${messageIdBase}-s${segment.index}` : undefined
-  if (messageId) ctx.currentCallTargetIds.add(messageId)
-  ctx.params.onEvent({
-    kind: 'block',
-    block: { kind: 'thinking', text, ...(messageId ? { messageId } : {}) },
-  })
-}
 
 function emitUsageUpdates(ctx: PiTurnContext): void {
   const turnUsage = addUsage(ctx.completedUsage, ctx.currentMessageUsage)
@@ -675,6 +581,7 @@ export function finishPiTurnError(
   ctx.params.sessionTotals.turns += 1
   ctx.params.sessionTotals.totalCostUSD += usage.cost
   const unavail = ctx.interrupted ? null : classifyPiUnavailable(detail)
+  const ocpClassification = classifyPiTurnError(ctx)
   const errorClass: ClassifiedErrorCode =
     ctx.errorClassOverride ??
     (unavail === 'auth'
@@ -683,13 +590,14 @@ export function finishPiTurnError(
         ? 'rate_limited'
         : classifyRunError(detail).code)
   const errorKind: 'auth' | 'model_authority' | 'other' =
-    ctx.errorKindOverride ?? (unavail === 'auth' ? 'auth' : 'other')
+    ctx.errorKindOverride ?? (unavail === 'auth' || ocpClassification?.errorClass === 'REAUTH' ? 'auth' : 'other')
 
   emitExternalBillingForTurn(ctx, true, unavail, usage, host)
   ctx.params.onEvent({
     kind: 'error',
     error: detail,
     ...(errorClass !== 'unknown' ? { errorClass } : {}),
+    ...(ocpClassification ? { ocpErrorClass: ocpClassification.errorClass } : {}),
   })
   ctx.resolveSummary({
     usage: {
@@ -711,6 +619,7 @@ export function finishPiTurnError(
     isError: true,
     errorKind,
     ...(errorClass !== 'unknown' ? { errorClass } : {}),
+    ...(ocpClassification ? { ocpErrorClass: ocpClassification.errorClass } : {}),
     errorDetail: detail,
     staleResumeId: Boolean(!ctx.interrupted && isPiStaleResumeError(detail)),
     phantomSignals: { ...EMPTY_PI_SIGNALS },

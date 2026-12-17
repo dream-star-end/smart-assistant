@@ -99,6 +99,7 @@ describe('OCP-07 commercial runtime event bus live cutover', () => {
       actual: 12,
       cap: 5,
       actionTaken: 'backpressure',
+      timestamp: '2026-12-17T00:00:00.000Z',
     })
 
     const snapshot = getRuntimeEventBusSnapshot()

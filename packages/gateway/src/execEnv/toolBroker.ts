@@ -1252,6 +1252,10 @@ export class ToolBrokerServer implements ToolBrokerTransport {
         }
       }
 
+      if (this.ocpCapabilityAuthority && call.capabilityToken && isOcpCapabilityToken(call.capabilityToken)) {
+        const recheck = verifyOcpCapabilityForBrokerCall({ authority: this.ocpCapabilityAuthority, token: call.capabilityToken, toolName: call.canonicalName, leaseId: call.leaseId, sessionKey: activeSessionKey, brainGen: activeBrainGen, expectedAud: this.ocpCapabilityAud, nowMs: this.clock() })
+        if (!recheck.ok) return makeResult({ idempotencyKey, status: 'denied', isError: true, errorCode: recheck.errorCode, errorMessage: recheck.errorMessage, replayStatus: 'executed', approvalStatus })
+      }
       walEntry = {
         idempotencyKey,
         leaseId: call.leaseId,
@@ -1326,17 +1330,10 @@ export class ToolBrokerServer implements ToolBrokerTransport {
         }
         spilledBlobId = ref.blobId
         if (this.ocpArtifactSpill) {
-          const artifact = await this.ocpArtifactSpill({
-            bytes: serialized.bytes, mimeType: ref.mimeType, maxInlineBytes: this.maxInlinePayloadBytes,
-            blobId: ref.blobId, sha256: ref.sha256,
-            call: { leaseId: call.leaseId, turnId: call.turnId, callId: call.callId, canonicalName: call.canonicalName },
-          })
-          ref = {
-            ...ref,
-            artifactRef: artifact.artifactRef,
-            ...(artifact.preview !== undefined ? { preview: artifact.preview } : {}),
-            ...(artifact.receipt ? { truncationReceipt: artifact.receipt } : {}),
-          }
+          try {
+            const artifact = await this.ocpArtifactSpill({ bytes: serialized.bytes, mimeType: ref.mimeType, maxInlineBytes: this.maxInlinePayloadBytes, blobId: ref.blobId, sha256: ref.sha256, call: { leaseId: call.leaseId, turnId: call.turnId, callId: call.callId, canonicalName: call.canonicalName } })
+            ref = { ...ref, artifactRef: artifact.artifactRef, ...(artifact.preview !== undefined ? { preview: artifact.preview } : {}), ...(artifact.receipt ? { truncationReceipt: artifact.receipt } : {}) }
+          } catch (spillErr) { void spillErr }
         }
         finalOutput = ref
       }

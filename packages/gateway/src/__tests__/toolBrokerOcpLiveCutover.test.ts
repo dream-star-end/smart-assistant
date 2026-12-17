@@ -233,7 +233,8 @@ describe('OCP-04/05 ToolBroker live cutover', () => {
     assert.equal(spillSlice.status, 200)
     assert.equal(spillSlice.body.ok, true)
     if (spillSlice.body.ok) {
-      assert.equal(Buffer.from(spillSlice.body.contentBase64, 'base64').toString('utf8'), fullUtf8Output)
+      assert.equal(typeof spillSlice.body.contentBase64, 'string')
+      assert.equal(Buffer.from(spillSlice.body.contentBase64!, 'base64').toString('utf8'), fullUtf8Output)
     }
   })
 })

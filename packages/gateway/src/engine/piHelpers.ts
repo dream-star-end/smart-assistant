@@ -466,3 +466,100 @@ export function envMs(name: string, fallback: number): number {
   const n = Number(raw)
   return Number.isFinite(n) && n > 0 ? Math.floor(n) : fallback
 }
+
+const UNEXECUTED_TOOL_DISCARDED_NOTICE = '流式输出中断，未执行该工具调用'
+
+export function beginAssistantMessage(ctx: PiTurnContext): void {
+  ctx.messageSeq += 1
+  ctx.errorDetail = null
+  ctx.inAutoRetryBackoff = false
+  ctx.awaitingModelStream = true
+  ctx.streamChunkSeenInMessage = false
+  ctx.currentMessageToolIds.clear()
+  ctx.streamedTextByIndex.clear()
+  ctx.streamedThinkingByIndex.clear()
+  ctx.toolIdByContentIndex.clear()
+  ctx.currentCallTargetIds.clear()
+  ctx.currentMessageUsage = emptyUsage()
+  ctx.lastEmittedCallUsageKey = ''
+}
+
+export function discardUnexecutedCurrentMessageTools(
+  ctx: PiTurnContext,
+  reason = UNEXECUTED_TOOL_DISCARDED_NOTICE,
+): void {
+  for (const id of ctx.currentMessageToolIds) {
+    if (ctx.executingToolIds.has(id)) continue
+    ctx.pendingToolIds.delete(id)
+    const rec = ctx.tools.get(id)
+    if (rec && !rec.entry.completed) {
+      ctx.tools.delete(id)
+      ctx.params.onEvent({
+        kind: 'block',
+        block: {
+          kind: 'tool_result',
+          toolUseBlockId: id,
+          toolName: rec.entry.toolName,
+          isError: true,
+          output: reason,
+          preview: reason,
+        },
+      })
+    }
+  }
+  ctx.currentMessageToolIds.clear()
+}
+
+export function ensureAssistantMessageStarted(ctx: PiTurnContext): void {
+  if (ctx.messageSeq === 0) beginAssistantMessage(ctx)
+}
+
+export function appendText(ctx: PiTurnContext, text: string): void {
+  if (!text) return
+  ctx.modelProgress.markContentOrTool()
+  ctx.lastWasThinking = false
+  if (!ctx.lastWasText) {
+    ctx.assistantSegments.push({
+      index: ctx.assistantSegments.length,
+      text: '',
+      ts: Date.now(),
+      eventOrdinal: ctx.params.nextDurableEventOrdinal?.(),
+    })
+  }
+  ctx.lastWasText = true
+  ctx.assistantText += text
+  const segment = ctx.assistantSegments.at(-1)!
+  segment.text += text
+  const messageIdBase = ctx.params.assistantMessageId
+  const messageId = messageIdBase ? `${messageIdBase}-s${segment.index}` : undefined
+  if (messageId) ctx.currentCallTargetIds.add(messageId)
+  ctx.params.onEvent({
+    kind: 'block',
+    block: { kind: 'text', text, ...(messageId ? { messageId } : {}) },
+  })
+}
+
+export function appendThinking(ctx: PiTurnContext, text: string): void {
+  if (!text) return
+  ctx.modelProgress.markThinkingStart()
+  ctx.lastWasText = false
+  if (!ctx.lastWasThinking) {
+    ctx.thinkingSegments.push({
+      index: ctx.thinkingSegments.length,
+      text: '',
+      ts: Date.now(),
+      eventOrdinal: ctx.params.nextDurableEventOrdinal?.(),
+    })
+  }
+  ctx.lastWasThinking = true
+  ctx.thinkingText += text
+  const segment = ctx.thinkingSegments.at(-1)!
+  segment.text += text
+  const messageIdBase = ctx.params.thinkingMessageId
+  const messageId = messageIdBase ? `${messageIdBase}-s${segment.index}` : undefined
+  if (messageId) ctx.currentCallTargetIds.add(messageId)
+  ctx.params.onEvent({
+    kind: 'block',
+    block: { kind: 'thinking', text, ...(messageId ? { messageId } : {}) },
+  })
+}

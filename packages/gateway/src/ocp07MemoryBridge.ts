@@ -101,10 +101,15 @@ function getLedger(overrideDb?: Database.Database, limits: LimitRegistry = activ
   const dbPath = join(paths.home, 'ocp07-memory.db')
   mkdirSync(dirname(dbPath), { recursive: true })
   const db = new Database(dbPath)
-  db.pragma('journal_mode = WAL')
-  db.pragma('busy_timeout = 3000')
-  ledger = { db, owned: true, memoryStore: createDualTemporalMemoryStore(db, limits), blackboard: createWorldStateBlackboard(db, limits) }
-  return ledger
+  try {
+    db.pragma('journal_mode = WAL')
+    db.pragma('busy_timeout = 0')
+    ledger = { db, owned: true, memoryStore: createDualTemporalMemoryStore(db, limits), blackboard: createWorldStateBlackboard(db, limits) }
+    return ledger
+  } catch (err) {
+    try { db.close() } catch { /* ignore close error */ }
+    throw err
+  }
 }
 
 export function configureOcp07MemoryBridgeForTests(opts: { db?: Database.Database; limits?: LimitRegistry }): void {
@@ -184,8 +189,7 @@ export function runOcp07IdleConsolidationCycle(options: Ocp07IdleConsolidationOp
   const maxDurationMs = boundLimit(limits, OCP07_MEMORY_BRIDGE_LIMIT_IDS.maxDurationMs, options.budget?.maxDurationMs)
   const maxCandidates = boundLimit(limits, OCP07_MEMORY_BRIDGE_LIMIT_IDS.maxCandidates, options.budget?.maxCandidates)
   const deadline = startedAt + maxDurationMs
-  const groups = new Map<string, ClusterGroup>()
-  const consumed = new Set<number>()
+  const groups = new Map<string, ClusterGroup & { indices: number[] }>()
   let scannedItems = 0
   let accepted = 0
   let stopReason: Ocp07StopReason = 'completed'
@@ -200,9 +204,9 @@ export function runOcp07IdleConsolidationCycle(options: Ocp07IdleConsolidationOp
     const existing = groups.get(groupKey)
     if (!existing && groups.size >= maxCandidates) { stopReason = 'budget_candidates'; break }
     scannedItems++
-    consumed.add(idx)
-    if (existing?.sources.has(item.id)) continue
-    const group: ClusterGroup = existing ?? { namespace: item.namespace, entityKey: item.entityKey, sources: new Map(), oldestValue: item.summary, oldestAt: item.occurredAt, conflict: false }
+    const group = existing ?? { namespace: item.namespace, entityKey: item.entityKey, sources: new Map(), oldestValue: item.summary, oldestAt: item.occurredAt, conflict: false, indices: [] }
+    group.indices.push(idx)
+    if (existing?.sources.has(item.id)) { groups.set(groupKey, group); continue }
     group.sources.set(item.id, item.sourceRef)
     group.conflict ||= item.summary !== group.oldestValue
     if (item.tags?.includes('stale')) group.staleValue ??= item.summary
@@ -211,17 +215,41 @@ export function runOcp07IdleConsolidationCycle(options: Ocp07IdleConsolidationOp
     accepted++
   }
 
-  if (consumed.size > 0) {
-    const remaining = pendingQueue.filter((_, idx) => !consumed.has(idx))
-    pendingQueue.length = 0
-    pendingQueue.push(...remaining)
-  }
-
   const candidates: Ocp07CandidateProposal[] = []
+  const committedIndices = new Set<number>()
   let blackboardWrites = 0
   let factsAsserted = 0
   const projectId = options.projectId?.trim() || DEFAULT_PROJECT_ID
-  const handle = groups.size > 0 ? getLedger(options.db, limits) : null
+  let handle: LedgerHandle | null = null
+  if (groups.size > 0) {
+    try {
+      handle = getLedger(options.db, limits)
+    } catch {
+      // Leave observations queued on init/lock failure so nothing is silently lost.
+      stats.cyclesRun++
+      stats.lastCycleAt = now()
+      stats.lastStopReason = 'budget_time'
+      return { cycleId, candidates: [], blackboardWrites: 0, factsAsserted: 0, scannedItems: 0, skippedItems: matching.length, stopReason: 'budget_time', durationMs: Math.max(0, now() - startedAt) }
+    }
+  }
+
+  const persistGroup = handle
+    ? handle.db.transaction((candidate: Ocp07CandidateProposal, ts: number): number | null => {
+        const version = writeCandidateCas(handle!.blackboard, projectId, candidate)
+        handle!.memoryStore.assertFact({
+          namespace: candidate.namespace,
+          entityKey: candidate.entityKey,
+          predicate: CONSOLIDATION_PREDICATE,
+          value: { status: candidate.status, kind: candidate.kind, proposedValue: candidate.proposedValue, blackboardKey: `candidate:${candidate.entityKey}`, blackboardVersion: version, sourceIds: candidate.provenance.sourceIds, cycleId },
+          confidence: candidate.confidence,
+          sourceRef: candidate.provenance.sourceRefs[0] ?? CONSOLIDATOR_ACTOR,
+          validFrom: startedAt,
+          recordedAt: ts,
+          supersedeExisting: true,
+        })
+        return version
+      })
+    : null
 
   for (const group of groups.values()) {
     const ts = now()
@@ -238,23 +266,25 @@ export function runOcp07IdleConsolidationCycle(options: Ocp07IdleConsolidationOp
       confidence: (review ? 1 : group.sources.size) / (group.sources.size + 1),
       provenance: Object.freeze({ sourceIds: [firstId, ...restIds] as readonly [string, ...string[]], sourceRefs: [...group.sources.values()], generatedAt: new Date(ts).toISOString() }),
     })
-    candidates.push(candidate)
-    if (handle) {
-      const version = writeCandidateCas(handle.blackboard, projectId, candidate)
-      if (version !== null) blackboardWrites++
-      handle.memoryStore.assertFact({
-        namespace: candidate.namespace,
-        entityKey: candidate.entityKey,
-        predicate: CONSOLIDATION_PREDICATE,
-        value: { status: candidate.status, kind: candidate.kind, proposedValue: candidate.proposedValue, blackboardKey: `candidate:${candidate.entityKey}`, blackboardVersion: version, sourceIds: candidate.provenance.sourceIds, cycleId },
-        confidence: candidate.confidence,
-        sourceRef: candidate.provenance.sourceRefs[0] ?? CONSOLIDATOR_ACTOR,
-        validFrom: startedAt,
-        recordedAt: ts,
-        supersedeExisting: true,
-      })
-      factsAsserted++
+    if (persistGroup) {
+      try {
+        const version = persistGroup(candidate, ts)
+        if (version !== null) blackboardWrites++
+        factsAsserted++
+      } catch {
+        // Yield immediately on SQLITE_BUSY / write error; keep uncommitted group queued for next cycle.
+        stopReason = 'budget_time'
+        break
+      }
     }
+    candidates.push(candidate)
+    for (const idx of group.indices) committedIndices.add(idx)
+  }
+
+  if (committedIndices.size > 0) {
+    const remaining = pendingQueue.filter((_, idx) => !committedIndices.has(idx))
+    pendingQueue.length = 0
+    pendingQueue.push(...remaining)
   }
 
   const finishedAt = now()

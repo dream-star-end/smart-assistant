@@ -127,11 +127,11 @@ interface ToolBrokerRouteCtx {
 async function handleInvokeAction({ req, res, parsed, sendJson, runtime }: ToolBrokerRouteCtx): Promise<void> {
   const capHeader = readHeader(req, TOOL_BROKER_CAPABILITY_HEADER)
   const capToken = capHeader || (typeof parsed.capabilityToken === 'string' ? parsed.capabilityToken.trim() : '')
-  if (!capToken.startsWith('octk1.')) {
+  if (!capToken.startsWith('octk1.') && !capToken.startsWith('occap1.')) {
     sendJson(res, 401, {
       ok: false,
       errorCode: 'CAPABILITY_TOKEN_MALFORMED',
-      errorMessage: 'Single-use octk1.* capability token required',
+      errorMessage: 'Capability token (octk1.* or occap1.*) required',
     })
     return
   }

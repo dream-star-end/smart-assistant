@@ -125,8 +125,12 @@ export function createGatewayToolBrokerOcpWiring(
     }
     if (isUtf8TextMimeType(input.mimeType)) {
       const fullText = Buffer.from(input.bytes).toString('utf8')
+      const previewBudget = Math.min(
+        input.maxInlineBytes,
+        ocpWiringLimits.resolve(OCP_WIRING_LIMIT_IDS.mcpSpillPreviewBytes),
+      )
       const bounded = await formatBoundedOutputWithArtifact({
-        text: fullText, maxInlineBytes: input.maxInlineBytes, store: artifactStore, meta,
+        text: fullText, maxInlineBytes: previewBudget, store: artifactStore, meta,
       })
       assertBoundedTruncationReceipt(bounded.receipt)
       if (bounded.receipt.truncated) {
