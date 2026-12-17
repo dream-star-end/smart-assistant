@@ -1,7 +1,7 @@
 import { isModelAvailable } from "../billing/modelAvailability.js";
 import type { Logger } from '../logging/logger.js'
 import { egressTraceFields } from './egressTrace.js'
-import { createPassiveRelayTiming } from './passiveRelayTiming.js'
+import { createPassiveRelayTiming } from '../middleware/passiveRelayTiming.js'
 /** Master-side relay for official Grok CLI subscription traffic. */
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { pipeline } from 'node:stream/promises'

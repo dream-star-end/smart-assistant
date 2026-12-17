@@ -14,7 +14,7 @@ import {
 import { cn } from "../../lib/utils";
 import { Badge } from "../ui";
 import { ModelFamilyIcon } from "../ui/ModelFamilyIcons";
-import { InlineActivityWave, InlineBoardHeader, inlineSeat, timelineMarker, timelineRow } from "./InlineBoardParts";
+import { InlineActivityWave, InlineBoardHeader, inlineSeat, timelineMarker, timelineRow } from "../ui/InlineBoardParts";
 import { RoundtableHandoffBar } from "./RoundtableHandoffBar";
 import {
   formatRoundtableCostUsd,

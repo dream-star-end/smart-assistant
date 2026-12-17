@@ -10,7 +10,7 @@
 //   - Re-entry after success is a no-op (schema column + oc_schema_kv).
 //   - Never writes the live path unless the caller opened that file.
 
-import Database from 'better-sqlite3'
+import type Database from 'better-sqlite3'
 import { cjkFtsColumn, tokenizeCjkForFts } from './ftsQuery.js'
 
 export const FTS_CJK_KV_TABLE = 'oc_schema_kv'
@@ -49,7 +49,7 @@ export function tableExists(db: Database.Database, name: string): boolean {
 
 export function ftsColumnNames(db: Database.Database, table: string): string[] {
   try {
-    const rows = db.pragma(`table_xinfo(${table})`) as Array<{ name: string }>
+    const rows = db.prepare('SELECT name FROM pragma_table_xinfo(?)').all(table) as Array<{ name: string }>
     return rows.map((row) => row.name)
   } catch {
     return []
@@ -62,7 +62,7 @@ export function sessionsFtsHasContentFts(db: Database.Database): boolean {
 
 export function ensureSchemaKv(db: Database.Database): void {
   db.exec(`
-    CREATE TABLE IF NOT EXISTS ${FTS_CJK_KV_TABLE} (
+    CREATE TABLE IF NOT EXISTS oc_schema_kv (
       key TEXT PRIMARY KEY,
       value TEXT NOT NULL
     )
@@ -71,7 +71,7 @@ export function ensureSchemaKv(db: Database.Database): void {
 
 export function getSchemaKv(db: Database.Database, key: string): string | undefined {
   if (!tableExists(db, FTS_CJK_KV_TABLE)) return undefined
-  const row = db.prepare(`SELECT value FROM ${FTS_CJK_KV_TABLE} WHERE key = ?`).get(key) as
+  const row = db.prepare('SELECT value FROM oc_schema_kv WHERE key = ?').get(key) as
     | { value: string }
     | undefined
   return row?.value
@@ -80,7 +80,7 @@ export function getSchemaKv(db: Database.Database, key: string): string | undefi
 export function setSchemaKv(db: Database.Database, key: string, value: string): void {
   ensureSchemaKv(db)
   db.prepare(
-    `INSERT INTO ${FTS_CJK_KV_TABLE}(key, value) VALUES (?, ?)
+    `INSERT INTO oc_schema_kv(key, value) VALUES (?, ?)
      ON CONFLICT(key) DO UPDATE SET value = excluded.value`,
   ).run(key, value)
 }
@@ -98,21 +98,26 @@ export function registerFtsCjkFunctions(db: Database.Database): void {
   registeredHandles.add(db)
 }
 
-function countRows(db: Database.Database, table: string): number {
-  const row = db.prepare(`SELECT COUNT(*) AS n FROM ${table}`).get() as { n: number }
+const COUNT_ROWS = {
+  sessions_fts: 'SELECT COUNT(*) AS n FROM sessions_fts',
+  sessions_fts_cjk_stage: 'SELECT COUNT(*) AS n FROM sessions_fts_cjk_stage',
+  archival: 'SELECT COUNT(*) AS n FROM archival',
+  archival_fts: 'SELECT COUNT(*) AS n FROM archival_fts',
+}
+
+function countRows(db: Database.Database, table: keyof typeof COUNT_ROWS): number {
+  const row = db.prepare(COUNT_ROWS[table]).get() as { n: number }
   return Number(row.n) || 0
 }
 
 function dropLeftoverRebuildTables(db: Database.Database): void {
-  for (const name of [
-    'sessions_fts_rebuild',
-    'sessions_fts_new',
-    'sessions_fts_cjk_rebuild',
-    'archival_fts_rebuild',
-    'archival_fts_new',
-  ]) {
-    db.exec(`DROP TABLE IF EXISTS ${name}`)
-  }
+  db.exec(`
+    DROP TABLE IF EXISTS sessions_fts_rebuild;
+    DROP TABLE IF EXISTS sessions_fts_new;
+    DROP TABLE IF EXISTS sessions_fts_cjk_rebuild;
+    DROP TABLE IF EXISTS archival_fts_rebuild;
+    DROP TABLE IF EXISTS archival_fts_new;
+  `)
 }
 
 function createSessionsFtsCjk(db: Database.Database): void {
@@ -126,13 +131,13 @@ function rebuildSessionsFtsFromStage(db: Database.Database): number {
   db.exec(`
     INSERT INTO sessions_fts(session_id, turn_idx, role, content, content_fts)
     SELECT session_id, turn_idx, role, content, oc_fts_cjk_column(content)
-      FROM ${FTS_CJK_STAGE_TABLE}
+      FROM sessions_fts_cjk_stage
   `)
   const copied = countRows(db, 'sessions_fts')
   if (copied !== staged) {
     throw new Error(`sessions_fts CJK rebuild count mismatch: staged=${staged} copied=${copied}`)
   }
-  db.exec(`DROP TABLE ${FTS_CJK_STAGE_TABLE}`)
+  db.exec('DROP TABLE sessions_fts_cjk_stage')
   setSchemaKv(db, FTS_CJK_SESSIONS_KEY, FTS_CJK_VERSION)
   return copied
 }
@@ -161,7 +166,7 @@ export function migrateSessionsFtsCjk(db: Database.Database): FtsCjkMigrateResul
   }
 
   if (already) {
-    if (hasStage) db.exec(`DROP TABLE IF EXISTS ${FTS_CJK_STAGE_TABLE}`)
+    if (hasStage) db.exec('DROP TABLE IF EXISTS sessions_fts_cjk_stage')
     setSchemaKv(db, FTS_CJK_SESSIONS_KEY, FTS_CJK_VERSION)
     return {
       action: marked ? 'skipped' : 'marked',
@@ -178,9 +183,9 @@ export function migrateSessionsFtsCjk(db: Database.Database): FtsCjkMigrateResul
   }
 
   const rows = db.transaction(() => {
-    db.exec(`DROP TABLE IF EXISTS ${FTS_CJK_STAGE_TABLE}`)
+    db.exec('DROP TABLE IF EXISTS sessions_fts_cjk_stage')
     db.exec(`
-      CREATE TABLE ${FTS_CJK_STAGE_TABLE} AS
+      CREATE TABLE sessions_fts_cjk_stage AS
       SELECT session_id, turn_idx, role, content FROM sessions_fts
     `)
     return rebuildSessionsFtsFromStage(db)

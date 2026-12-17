@@ -3,7 +3,7 @@ import type { IncomingMessage, ServerResponse } from 'node:http'
 import { z } from 'zod'
 import { SystemActionError } from '@openclaude/storage'
 import type { QueryRunner } from '../db/queries.js'
-import { requireAuth } from '../http/auth.js'
+import { requireAuth } from '../middleware/auth.js'
 import { HttpError, sendJson } from '../http/util.js'
 import {
   authenticateNativeConfirmationCaller, requireBrowserConfirmationPrincipal, requireNativeConfirmationPrincipal,

@@ -82,28 +82,34 @@ export async function reportAutoDreamPlatformFindings(
   const client = await pool.connect()
   try {
     await client.query('BEGIN')
-    for (const finding of rawFindings) {
+    if (rawFindings.length) {
       await client.query(
         `INSERT INTO auto_dream_platform_raw_signals
            (subject_hash,run_id,agent_hash,evidence_hash,taxonomy,capability_id,severity,
             signal_count,model,traffic_class)
-         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)
+         SELECT $1, $2, $3, r.evidence_hash, r.taxonomy, r.capability_id, r.severity,
+                r.signal_count, $9, $10
+           FROM unnest($4::char(64)[], $5::text[], $6::text[], $7::text[], $8::integer[])
+             WITH ORDINALITY AS r(evidence_hash, taxonomy, capability_id, severity, signal_count, ord)
+          ORDER BY r.ord
          ON CONFLICT (subject_hash,run_id,agent_hash,evidence_hash) DO NOTHING`,
         [
           input.subjectHash,
           input.runId,
           hash(input.agentId),
-          finding.evidenceHash,
-          finding.taxonomy,
-          finding.capabilityId,
-          finding.severity,
-          finding.signalCount,
+          rawFindings.map((finding) => finding.evidenceHash),
+          rawFindings.map((finding) => finding.taxonomy),
+          rawFindings.map((finding) => finding.capabilityId),
+          rawFindings.map((finding) => finding.severity),
+          rawFindings.map((finding) => finding.signalCount),
           input.model,
           trafficClass!,
         ],
       )
     }
-    for (const finding of findings) {
+    // The validated envelope caps this pass at 128. Duplicate fingerprints
+    // must see earlier upserts and occurrence recounts in this transaction.
+    const persistFinding = async (finding: PlatformFindingInput) => {
       const fingerprint = hash(
         `${finding.taxonomy}\0${finding.capabilityId}\0${finding.title}\0${finding.problem}\0${finding.impact}\0${finding.recommendation}`,
       )
@@ -190,6 +196,7 @@ export async function reportAutoDreamPlatformFindings(
         [findingId],
       )
     }
+    for (const finding of findings) await persistFinding(finding)
     await client.query('COMMIT')
     return { accepted: findings.length, rawAccepted: rawFindings.length }
   } catch (err) {
@@ -288,6 +295,43 @@ export async function applyAutoDreamPreferenceAction(
   }
 }
 
+const EVIDENCE_CTE = `
+  WITH evidence AS (
+    SELECT o.finding_id,
+           SUM(o.signal_count)::text AS occurrence_count,
+           COUNT(DISTINCT o.subject_hash)::text AS affected_user_count,
+           COUNT(DISTINCT o.run_id)::text AS run_count,
+           MAX(o.created_at) AS filtered_last_seen_at,
+           MAX(o.model) AS filtered_last_model
+      FROM auto_dream_platform_finding_occurrences o
+     WHERE ($2::text IS NULL OR o.traffic_class=$2)
+       AND ($3::text IS NULL OR o.model=$3)
+       AND ($4::timestamptz IS NULL OR o.created_at >= $4)
+     GROUP BY o.finding_id
+  )
+`
+const EVIDENCE_FILTER = ` FROM auto_dream_platform_findings f
+ JOIN evidence e ON e.finding_id=f.id
+WHERE ($1::text IS NULL OR f.status=$1)
+  AND e.affected_user_count::bigint >= $5::bigint
+  AND ($6::text IS NULL OR f.owner=$6)`
+const EVIDENCE_PAGE = `${EVIDENCE_CTE}
+ SELECT f.id::text,f.fingerprint,f.taxonomy,f.capability_id,f.severity,f.title,f.problem,
+        f.impact,f.recommendation,f.status,e.occurrence_count,e.affected_user_count,
+        e.run_count,f.first_seen_at,e.filtered_last_seen_at AS last_seen_at,
+        e.filtered_last_model AS last_model,f.last_run_id::text,f.updated_at,f.owner,
+        CASE
+          WHEN e.affected_user_count::bigint >= 2 AND e.run_count::bigint >= 2
+            THEN 'corroborated'
+          ELSE 'single_source'
+        END AS evidence_confidence
+ ${EVIDENCE_FILTER}
+  ORDER BY e.affected_user_count::bigint DESC,
+           CASE f.severity WHEN 'high' THEN 0 WHEN 'medium' THEN 1 ELSE 2 END,
+           e.filtered_last_seen_at DESC
+  LIMIT $7 OFFSET $8`
+const EVIDENCE_COUNT = `${EVIDENCE_CTE} SELECT COUNT(*)::text AS count ${EVIDENCE_FILTER}`
+
 export async function listAutoDreamPlatformFindings(
   pool: Pool,
   input: {
@@ -324,54 +368,9 @@ export async function listAutoDreamPlatformFindings(
     input.limit,
     input.offset,
   ]
-  const evidenceCte = `
-    WITH evidence AS (
-      SELECT o.finding_id,
-             SUM(o.signal_count)::text AS occurrence_count,
-             COUNT(DISTINCT o.subject_hash)::text AS affected_user_count,
-             COUNT(DISTINCT o.run_id)::text AS run_count,
-             MAX(o.created_at) AS filtered_last_seen_at,
-             MAX(o.model) AS filtered_last_model
-        FROM auto_dream_platform_finding_occurrences o
-       WHERE ($2::text IS NULL OR o.traffic_class=$2)
-         AND ($3::text IS NULL OR o.model=$3)
-         AND ($4::timestamptz IS NULL OR o.created_at >= $4)
-       GROUP BY o.finding_id
-    )
-  `
   const [rows, count] = await Promise.all([
-    pool.query(
-      `${evidenceCte}
-       SELECT f.id::text,f.fingerprint,f.taxonomy,f.capability_id,f.severity,f.title,f.problem,
-              f.impact,f.recommendation,f.status,e.occurrence_count,e.affected_user_count,
-              e.run_count,f.first_seen_at,e.filtered_last_seen_at AS last_seen_at,
-              e.filtered_last_model AS last_model,f.last_run_id::text,f.updated_at,f.owner,
-              CASE
-                WHEN e.affected_user_count::bigint >= 2 AND e.run_count::bigint >= 2
-                  THEN 'corroborated'
-                ELSE 'single_source'
-              END AS evidence_confidence
-         FROM auto_dream_platform_findings f
-         JOIN evidence e ON e.finding_id=f.id
-        WHERE ($1::text IS NULL OR f.status=$1)
-          AND e.affected_user_count::bigint >= $5::bigint
-          AND ($6::text IS NULL OR f.owner=$6)
-        ORDER BY e.affected_user_count::bigint DESC,
-                 CASE f.severity WHEN 'high' THEN 0 WHEN 'medium' THEN 1 ELSE 2 END,
-                 e.filtered_last_seen_at DESC
-        LIMIT $7 OFFSET $8`,
-      params,
-    ),
-    pool.query<{ count: string }>(
-      `${evidenceCte}
-       SELECT COUNT(*)::text AS count
-         FROM auto_dream_platform_findings f
-         JOIN evidence e ON e.finding_id=f.id
-        WHERE ($1::text IS NULL OR f.status=$1)
-          AND e.affected_user_count::bigint >= $5::bigint
-          AND ($6::text IS NULL OR f.owner=$6)`,
-      params.slice(0, 6),
-    ),
+    pool.query(EVIDENCE_PAGE, params),
+    pool.query<{ count: string }>(EVIDENCE_COUNT, params.slice(0, 6)),
   ])
   return {
     rows: rows.rows,

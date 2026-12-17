@@ -89,8 +89,8 @@ export async function runWithHardCleanupBudget<T>(
   })
   try {
     return await Promise.race([
-      work().catch((err) => {
-        void err
+      work().catch(() => {
+        // best-effort: cleanup deadline wrapper falls back to fallbackValue when async probe fails
         return fallbackValue
       }),
       timeoutPromise,
@@ -109,8 +109,8 @@ export async function tryLstatAsync(
   try {
     const st = await fn(targetPath)
     return ctx && isCleanupExpired(ctx) ? null : st
-  } catch (err) {
-    void err
+  } catch {
+    // best-effort: stat probe returns null on ENOENT/permission error or expired deadline
     return null
   }
 }
@@ -124,8 +124,8 @@ export async function tryRealpathAsync(
   try {
     const rp = await fn(targetPath)
     return ctx && isCleanupExpired(ctx) ? null : rp
-  } catch (err) {
-    void err
+  } catch {
+    // best-effort: realpath probe returns null when target does not exist or cannot be resolved
     return null
   }
 }
@@ -183,8 +183,8 @@ export function runGitAsyncWithDeadline(
     let child: ReturnType<typeof spawn>
     try {
       child = spawn(gitBin, ['-C', cwd, ...args], { stdio: ['ignore', 'pipe', 'ignore'] })
-    } catch (err) {
-      void err
+    } catch {
+      // best-effort: treat git spawn failure as non-ok result so caller falls back safely
       resolveGit({ ok: false, stdout: '', timedOut: false })
       return
     }
@@ -198,7 +198,11 @@ export function runGitAsyncWithDeadline(
     }
     const abortOrTimeout = () => {
       timedOut = true
-      try { child.kill('SIGKILL') } catch (err) { void err }
+      try {
+        child.kill('SIGKILL')
+      } catch {
+        // best-effort: git subprocess may have already exited before deadline kill
+      }
       finish({ ok: false, stdout: '', timedOut: true })
     }
     const timer = setTimeout(abortOrTimeout, timeoutMs)
@@ -264,8 +268,8 @@ export async function acquireWorktreeHeadLockAsync(
       return null
     }
     return { fh, headLockPath, wtGitDir }
-  } catch (err) {
-    void err
+  } catch {
+    // best-effort: return null if HEAD.lock already exists or cannot be opened exclusively
     return null
   }
 }
@@ -281,11 +285,13 @@ export async function releaseWorktreeHeadLockAsync(
       ctx.fsOps.lstat(lock.headLockPath).catch(() => null),
     ])
     sameInode = Boolean(pathSt && fdSt.dev === pathSt.dev && fdSt.ino === pathSt.ino)
-  } catch (err) {
-    void err
+  } catch {
+    // best-effort: skip inode check if HEAD.lock vanished before release
   }
-  await lock.fh.close().catch((e) => { void e })
+  // best-effort: close HEAD.lock handle during lock release
+  await lock.fh.close().catch(() => {})
   if (sameInode) {
-    await ctx.fsOps.unlink(lock.headLockPath).catch((e) => { void e })
+    // best-effort: HEAD.lock may already be unlinked concurrently during release
+    await ctx.fsOps.unlink(lock.headLockPath).catch(() => {})
   }
 }

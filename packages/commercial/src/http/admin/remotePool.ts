@@ -44,7 +44,7 @@ import {
 import { makeEnginePreheatPreparation } from '../../dispatch/enginePreheatPreparation.js'
 import { getRuntimeChannel } from '../../runtimeChannel.js'
 import { makeNodeHttpContainerTransport } from '../../wechat/nodeHttpContainerTransport.js'
-import { requireAuth } from '../auth.js'
+import { requireAuth } from '../../middleware/auth.js'
 import type { CommercialHttpDeps, RequestContext } from '../handlers.js'
 import { HttpError, readJsonBody, sendJson } from '../util.js'
 

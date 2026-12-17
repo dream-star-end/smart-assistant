@@ -19,11 +19,10 @@
 
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { HttpError, sendJson, readJsonBody } from "../util.js";
-import {
-  DEFAULT_RATE_LIMITS,
-  enforceRateLimit,
-  type CommercialHttpDeps,
-  type RequestContext,
+import { DEFAULT_RATE_LIMITS, enforceRateLimit } from "../../middleware/httpRateLimit.js";
+import type {
+  CommercialHttpDeps,
+  RequestContext,
 } from "../handlers.js";
 import {
   createOrgProvisionOrder,

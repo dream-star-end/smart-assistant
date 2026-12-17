@@ -439,14 +439,13 @@ export async function foldSyntheticServiceRestartTape(
     )
   ).rows[0];
   if (!header?.dispatch_id || header.attempt_no === null) return raw;
-  const streamFilter = `s.dispatch_id=$1::uuid AND s.attempt_no=$2
-            AND s.session_id=$3 AND s.user_id=$4 AND s.source='gateway'`;
   const params = [header.dispatch_id, header.attempt_no, tape.sessionId, tape.userId];
   const size = await q.query<{ bytes: string }>(
     `SELECT COALESCE(SUM(octet_length(f.payload)),0)::text AS bytes
        FROM client_session_live_streams s
        JOIN client_session_live_frames f ON f.stream_key=s.stream_key
-      WHERE ${streamFilter}`,
+      WHERE s.dispatch_id=$1::uuid AND s.attempt_no=$2
+        AND s.session_id=$3 AND s.user_id=$4 AND s.source='gateway'`,
     params,
   );
   if (Number(size.rows[0]?.bytes ?? 0) > SERVICE_RESTART_FOLD_MAX_FRAME_BYTES) return raw;
@@ -455,7 +454,8 @@ export async function foldSyntheticServiceRestartTape(
       `SELECT f.payload, f.created_at
          FROM client_session_live_streams s
          JOIN client_session_live_frames f ON f.stream_key=s.stream_key
-        WHERE ${streamFilter}
+        WHERE s.dispatch_id=$1::uuid AND s.attempt_no=$2
+          AND s.session_id=$3 AND s.user_id=$4 AND s.source='gateway'
         ORDER BY f.record_id`,
       params,
     )

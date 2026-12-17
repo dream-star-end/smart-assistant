@@ -18,7 +18,7 @@ import { updateClaimResumeOwner, updateLinkResumeChild, updateReclaimResumeOwner
   updateRetireUnsentResumeChild } from "../../billing/boxBillingStore.js";
 import type { ProxyBody } from "./shared.js";
 import { claimToolRollover, BoxToolRolloverRequired } from "./boxToolRollover.js";
-import { resumingParentWithUnsentChildSql, unsentResumeChildClaimSql } from "./boxOrphanRecovery.js";
+import { unsentResumeChildClaimSql } from "./boxOrphanRecovery.js";
 const UUID_V4 = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 export interface BoxToolResumeInput { requestId: string; uid: bigint; canonicalModel: string;
   canonicalBody: ProxyBody; trustedAuthority?: AuthorityProjection; prepared?: PreparedContinuation }
@@ -72,7 +72,15 @@ export async function claimBoundBoxToolResume(pool: Pick<Pool,"connect"|"query">
              OR dup.ctx->>'boxFallbackAlias'=$2)
             AND NOT (dup.state='aborted' AND NOT (dup.ctx ? 'boxReplayMessage')
               AND COALESCE(dup.ctx->>'boxState','') IN ('failed_stopped','prestart_stopped'))
-            AND NOT (${unsentResumeChildClaimSql("dup")}
+            AND NOT (dup.state='inflight'
+              AND dup.ctx->>'boxState'='unknown'
+              AND dup.ctx->>'boxUnknownPhase'='resume_publish_unsent'
+              AND NOT (dup.ctx ? 'boxToolHandoff')
+              AND NOT (dup.ctx ? 'boxReplayMessage')
+              AND NOT (dup.ctx ? 'boxTerminalProof')
+              AND NOT (dup.ctx ? 'boxResumeRequestId')
+              AND NOT (dup.ctx ? 'boxCancelIntent')
+              AND NOT (dup.ctx ? 'boxStaleResumeStop')
               AND EXISTS (SELECT 1 FROM request_finalize_journal handoff_row
                 WHERE handoff_row.request_id=dup.ctx->>'boxOwnerRequestId'
                   AND handoff_row.user_id=dup.user_id
@@ -96,7 +104,21 @@ export async function claimBoundBoxToolResume(pool: Pick<Pool,"connect"|"query">
           WHERE handoff_row.user_id=$1 AND handoff_row.ctx->>'boxSessionId'=$2
             AND handoff_row.ctx->>'boxTurnKey'=$3
             AND (handoff_row.ctx->>'boxState'='handoff'
-              OR ${resumingParentWithUnsentChildSql("handoff_row", unsentResumeChildClaimSql("resume_child"))})
+              OR (handoff_row.ctx->>'boxState'='resuming'
+                AND EXISTS (SELECT 1 FROM request_finalize_journal resume_child
+                  WHERE resume_child.request_id=handoff_row.ctx->>'boxResumeRequestId'
+                    AND resume_child.user_id=handoff_row.user_id
+                    AND resume_child.ctx->>'boxOwnerRequestId'=handoff_row.request_id
+                    AND resume_child.ctx->>'boxParentResumeRevision'=handoff_row.ctx->>'boxResumeRevision'
+                    AND resume_child.state='inflight'
+                    AND resume_child.ctx->>'boxState'='unknown'
+                    AND resume_child.ctx->>'boxUnknownPhase'='resume_publish_unsent'
+                    AND NOT (resume_child.ctx ? 'boxToolHandoff')
+                    AND NOT (resume_child.ctx ? 'boxReplayMessage')
+                    AND NOT (resume_child.ctx ? 'boxTerminalProof')
+                    AND NOT (resume_child.ctx ? 'boxResumeRequestId')
+                    AND NOT (resume_child.ctx ? 'boxCancelIntent')
+                    AND NOT (resume_child.ctx ? 'boxStaleResumeStop'))))
             AND NOT (handoff_row.ctx ? 'boxCancelIntent')
             AND NOT (handoff_row.ctx ? 'boxRecoveredBy')
             AND handoff_row.state IN ('inflight','finalizing','committed') FOR UPDATE`,

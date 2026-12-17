@@ -22,7 +22,7 @@ import {
 } from "lucide-react";
 import { createContext, type KeyboardEvent as ReactKeyboardEvent, type ReactNode, useContext, useEffect, useRef, useState } from "react";
 import { cn } from "../../lib/utils";
-import { modKeyLabel } from "../ChatHeader";
+import { modKeyLabel } from "../../lib/ui/modifierKeys";
 import {
   Button,
   DropdownMenu,
@@ -39,7 +39,7 @@ import {
   buildAnnotationPrompt,
   formatAnchorLabel,
 } from "./deliverablePreview";
-import { useFreshSignedUrl, useSignedDownload } from "./media";
+import { useFreshSignedUrl, useSignedDownload } from "../../hooks/useSignedMedia";
 
 /** 标识当前 Workbench 是否运行在移动端/平板端底部 Sheet 模式。 */
 export const WorkbenchSheetContext = createContext(false);

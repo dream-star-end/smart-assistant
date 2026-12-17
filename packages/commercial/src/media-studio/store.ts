@@ -55,6 +55,30 @@ const PROJECT_COLUMNS = `id::text AS id, title, brief, status, autonomy, aspect,
   spent_credits::text AS "spentCredits", reserved_credits::text AS "reservedCredits", settings, rev,
   created_at AS "createdAt", updated_at AS "updatedAt"`
 
+const PROJECT_SQL = {
+  create: `INSERT INTO studio_projects(id, user_id, title, brief, aspect, target_sec, budget_credits, autonomy, settings)
+   VALUES ($1, $2, $3, $4, COALESCE($5, '16:9'), COALESCE($6, 30), COALESCE($7, 2000), COALESCE($8, 'max'),
+           $9::jsonb)
+   RETURNING ${PROJECT_COLUMNS}`,
+  list: `SELECT ${PROJECT_COLUMNS},
+          to_char(updated_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') || '_' || id::text
+            AS cursor
+   FROM studio_projects
+   WHERE user_id=$1 AND deleted_at IS NULL
+     AND ($2::timestamptz IS NULL OR (updated_at, id) < ($2::timestamptz, $3::uuid))
+   ORDER BY updated_at DESC, id DESC LIMIT $4`,
+  get: `SELECT ${PROJECT_COLUMNS} FROM studio_projects WHERE id=$1 AND user_id=$2 AND deleted_at IS NULL`,
+  update: `UPDATE studio_projects SET
+     title=COALESCE($3, title), brief=COALESCE($4, brief), aspect=COALESCE($5, aspect),
+     target_sec=COALESCE($6, target_sec), budget_credits=COALESCE($7, budget_credits),
+     autonomy=COALESCE($8, autonomy),
+     settings = (settings - $9::text[]) || $10::jsonb,
+     rev=rev+1, updated_at=NOW()
+   WHERE id=$1 AND user_id=$2 RETURNING ${PROJECT_COLUMNS}`,
+  transition: `UPDATE studio_projects SET status=$3, settings=$4::jsonb, rev=rev+1, updated_at=NOW()
+   WHERE id=$1 AND user_id=$2 RETURNING ${PROJECT_COLUMNS}`,
+} as const
+
 const CURSOR_RE =
   /^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{6}Z)_([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/
 
@@ -226,10 +250,7 @@ export class StudioStore {
         throw new HttpError(409, 'STUDIO_PROJECT_LIMIT', 'too many studio projects')
       const id = randomUUID()
       const row = await client.query<ProjectRow>(
-        `INSERT INTO studio_projects(id, user_id, title, brief, aspect, target_sec, budget_credits, autonomy, settings)
-         VALUES ($1, $2, $3, $4, COALESCE($5, '16:9'), COALESCE($6, 30), COALESCE($7, 2000), COALESCE($8, 'max'),
-                 $9::jsonb)
-         RETURNING ${PROJECT_COLUMNS}`,
+        PROJECT_SQL.create,
         [
           id,
           userId,
@@ -257,13 +278,7 @@ export class StudioStore {
     const m = opts.before ? CURSOR_RE.exec(opts.before) : null
     if (opts.before && !m) throw new HttpError(400, 'BAD_REQUEST', 'invalid cursor')
     const rows = await this.pool.query<ProjectRow & { cursor: string }>(
-      `SELECT ${PROJECT_COLUMNS},
-              to_char(updated_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') || '_' || id::text
-                AS cursor
-       FROM studio_projects
-       WHERE user_id=$1 AND deleted_at IS NULL
-         AND ($2::timestamptz IS NULL OR (updated_at, id) < ($2::timestamptz, $3::uuid))
-       ORDER BY updated_at DESC, id DESC LIMIT $4`,
+      PROJECT_SQL.list,
       [userId, m?.[1] ?? null, m?.[2] ?? null, limit + 1],
     )
     const page = rows.rows.slice(0, limit)
@@ -274,7 +289,7 @@ export class StudioStore {
 
   async getProject(userId: string, id: string): Promise<ProjectRow | null> {
     const r = await this.pool.query<ProjectRow>(
-      `SELECT ${PROJECT_COLUMNS} FROM studio_projects WHERE id=$1 AND user_id=$2 AND deleted_at IS NULL`,
+      PROJECT_SQL.get,
       [id, userId],
     )
     return r.rows[0] ?? null
@@ -405,13 +420,7 @@ export class StudioStore {
           'budget is below what is already spent or reserved',
         )
       const updated = await client.query<ProjectRow>(
-        `UPDATE studio_projects SET
-           title=COALESCE($3, title), brief=COALESCE($4, brief), aspect=COALESCE($5, aspect),
-           target_sec=COALESCE($6, target_sec), budget_credits=COALESCE($7, budget_credits),
-           autonomy=COALESCE($8, autonomy),
-           settings = (settings - $9::text[]) || $10::jsonb,
-           rev=rev+1, updated_at=NOW()
-         WHERE id=$1 AND user_id=$2 RETURNING ${PROJECT_COLUMNS}`,
+        PROJECT_SQL.update,
         [
           id,
           userId,
@@ -473,8 +482,7 @@ export class StudioStore {
         await cancelQueuedStudioTasks(client, id)
       }
       const updated = await client.query<ProjectRow>(
-        `UPDATE studio_projects SET status=$3, settings=$4::jsonb, rev=rev+1, updated_at=NOW()
-         WHERE id=$1 AND user_id=$2 RETURNING ${PROJECT_COLUMNS}`,
+        PROJECT_SQL.transition,
         [id, userId, next, JSON.stringify(settings)],
       )
       const eventType = {

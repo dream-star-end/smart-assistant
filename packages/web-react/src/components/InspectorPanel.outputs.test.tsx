@@ -19,8 +19,8 @@ loadBeforeAll(prefetchMarkdownImpl);
 
 // 读容器文件的那条回落:测试里没有签名通道,直接替换受限读取(其余导出照旧)。
 const fetchSignedCapped = vi.hoisted(() => vi.fn());
-vi.mock("./project/outputPreview", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("./project/outputPreview")>()),
+vi.mock("../lib/chat/outputPreview", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../lib/chat/outputPreview")>()),
   fetchSignedCapped,
 }));
 const bytes = (text: string) => ({ kind: "ok" as const, bytes: new TextEncoder().encode(text), type: "text/plain", truncated: false });

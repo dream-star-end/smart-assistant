@@ -16,7 +16,7 @@ import { RoundtableHandoffBar } from "./RoundtableHandoffBar";
 import { RoundtableHeaderBar } from "./RoundtableHeaderBar";
 import { RoundtableSeatStrip } from "./RoundtableSeatStrip";
 import { RoundtableWhiteboard } from "./RoundtableWhiteboard";
-import "./swarmInlineStudio.css";
+import "../ui/swarmInlineStudio.css";
 import { roundtableStageMeta } from "./roundtableUtils";
 import { RoundtableCommandBar } from "./SwarmCommandBar";
 

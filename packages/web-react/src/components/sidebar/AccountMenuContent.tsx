@@ -1,10 +1,10 @@
 import { ArrowUpRight, BookOpen, ChevronRight, MessagesSquare, Monitor, Moon, Sparkles, Sun } from "lucide-react";
-import type { CSSProperties } from "react";
+import { type CSSProperties, useId } from "react";
 import type { Theme } from "../../hooks/useTheme";
 import { PRODUCT_CAPABILITIES } from "../../lib/productCapabilities";
 import type { OrgRole } from "../../lib/types";
 import { cn, formatCredits } from "../../lib/utils";
-import { orgRoleLabel } from "../org/orgShared";
+import { orgRoleLabel } from "../../lib/orgShared";
 import {
   Avatar,
   Badge,
@@ -86,6 +86,7 @@ export function AccountMenuContent({
   changelogHasUnread,
   onLogout,
 }: AccountMenuContentProps) {
+  const themeGroupName = useId();
   const showThemeControl = Boolean(theme && (onSetTheme || onCycleTheme));
   const settingsAction = onOpenPreferences ?? onOpenAccount;
   const hasPersonalGroup = Boolean(
@@ -201,23 +202,28 @@ export function AccountMenuContent({
               const Icon = opt.icon;
               const active = theme === opt.value;
               return (
-                <button
+                <label
                   key={opt.value}
-                  type="button"
-                  role="radio"
-                  aria-checked={active}
                   data-product-feature={PRODUCT_CAPABILITIES.preferences.id}
-                  onClick={() => handleSelectTheme(opt.value)}
                   className={cn(
-                    "oc-spring-press flex h-7 items-center justify-center gap-1 rounded-md text-caption font-medium outline-none transition-[background-color,color,box-shadow] duration-150 focus-visible:ring-2 focus-visible:ring-ring [@media(hover:none)]:h-11 [@media(hover:none)]:min-h-11",
+                    "oc-spring-press flex h-7 cursor-pointer items-center focus-within:ring-2 focus-within:ring-ring justify-center gap-1 rounded-md text-caption font-medium outline-none transition-[background-color,color,box-shadow] duration-150 focus-visible:ring-2 focus-visible:ring-ring [@media(hover:none)]:h-11 [@media(hover:none)]:min-h-11",
                     active
                       ? "bg-surface text-fg shadow-xs ring-1 ring-inset ring-border/70"
                       : "text-faint hover:text-fg",
                   )}
                 >
+                  <input
+                    type="radio"
+                    className="sr-only"
+                    name={themeGroupName}
+                    value={opt.value}
+                    checked={active}
+                    aria-checked={active}
+                    onChange={() => handleSelectTheme(opt.value)}
+                  />
                   <Icon size={13} strokeWidth={1.65} aria-hidden className="shrink-0" />
                   <span>{opt.label}</span>
-                </button>
+                </label>
               );
             })}
           </div>
@@ -229,6 +235,7 @@ export function AccountMenuContent({
       {settingsAction && (
         <DropdownMenuItem
           data-product-feature={PRODUCT_CAPABILITIES.preferences.id}
+          aria-label="设置"
           onSelect={settingsAction}
           style={nextStagger()}
           className="oc-spring-press oc-stagger-in h-9 gap-2.5 rounded-lg px-2.5"
@@ -238,7 +245,6 @@ export function AccountMenuContent({
           </span>
           <span className="flex-1 text-body font-medium text-fg">设置</span>
           <kbd
-            aria-hidden="true"
             data-testid="account-menu-settings-shortcut"
             className="ml-auto shrink-0 font-mono text-micro font-normal tracking-tight text-faint [@media(hover:none)]:hidden"
           >

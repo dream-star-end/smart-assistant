@@ -132,11 +132,12 @@ async function hashRegularFileBounded(
     budget.remainingBytes -= st.size
     const buf = await fh.readFile()
     return `${st.size}:${createHash('sha256').update(buf).digest('hex')}`
-  } catch (err) {
-    void err
+  } catch {
+    // best-effort: return null if file vanished, changed inode, or exceeded snapshot budget
     return null
   } finally {
-    if (fh !== null) await fh.close().catch((e) => { void e })
+    // best-effort: close file handle in finally block after snapshot read
+    if (fh !== null) await fh.close().catch(() => {})
   }
 }
 
@@ -153,8 +154,8 @@ async function appendEntryFingerprint(
   let st: Awaited<ReturnType<typeof lstat>>
   try {
     st = await lstat(fullPath)
-  } catch (err) {
-    void err
+  } catch {
+    // best-effort: return unknown snapshot if entry cannot be stat'd
     return false
   }
   if (st.isSymbolicLink()) {
@@ -162,8 +163,8 @@ async function appendEntryFingerprint(
       const target = await readlink(fullPath)
       out.push(`l:${relPath}:${createHash('sha256').update(target, 'utf8').digest('hex')}`)
       return true
-    } catch (err) {
-      void err
+    } catch {
+      // best-effort: return unknown snapshot if symlink target cannot be read
       return false
     }
   }
@@ -178,8 +179,8 @@ async function appendEntryFingerprint(
     let children: string[]
     try {
       children = (await readdir(fullPath)).sort()
-    } catch (err) {
-      void err
+    } catch {
+      // best-effort: return unknown snapshot if directory cannot be listed
       return false
     }
     for (const child of children) {
@@ -306,8 +307,8 @@ export function readSafeBoardHeadSeq(
 ): number {
   try {
     return Math.max(fallbackSeq, host.boardCache.sync(swarmDir).headSeq)
-  } catch (err) {
-    void err
+  } catch {
+    // best-effort: fall back to prior seq if board log cannot be synced
     return fallbackSeq
   }
 }
@@ -361,7 +362,7 @@ export async function drainWorkerPendingReleases(
         allConfirmed = false
       }
     } catch (err) {
-      void err
+      console.warn('[remoteSwarm] releaseWorkerSession failed; keeping key for retry:', key, err)
       allConfirmed = false
     }
   }

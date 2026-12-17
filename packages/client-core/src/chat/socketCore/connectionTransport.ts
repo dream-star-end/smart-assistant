@@ -147,6 +147,7 @@ export function safeWsSendOnSocket(ctx: SocketCoreCtx, data: string): boolean {
     try {
       ws.close(WS_CLOSE_CODE_STALLED, 'bufferedAmount exceeded')
     } catch (err) {
+      // best-effort: socket may already be closed when backpressure check triggers close
       void err
     }
     return false
@@ -155,10 +156,11 @@ export function safeWsSendOnSocket(ctx: SocketCoreCtx, data: string): boolean {
     ws.send(data)
     return true
   } catch (err) {
-    void err
+    console.warn('[socketCore] ws.send failed; closing stalled socket:', err)
     try {
       ws.close(WS_CLOSE_CODE_STALLED, 'send failed')
     } catch (closeErr) {
+      // best-effort: socket may already be closed/broken after ws.send failure
       void closeErr
     }
     return false
@@ -341,22 +343,21 @@ function refreshOpenGoalsAndStudio(ctx: SocketCoreCtx): void {
   for (const sessId of ctx.reconnectInFlightSet ?? []) goalRefreshSessions.add(sessId)
   for (const sessId of goalRefreshSessions) {
     try {
-      void Promise.resolve(ctx.deps.syncGoalState?.(sessId)).catch((err) => {
-        void err
-      })
-    } catch (err) {
-      void err
+      // best-effort: goal state resync on socket open is advisory and retried on next reconnect
+      void Promise.resolve(ctx.deps.syncGoalState?.(sessId)).catch(() => {})
+    } catch {
+      // best-effort: ignore synchronous throw from optional goal state resync hook
     }
   }
   try {
     ctx.host?.onStudioPush?.(null)
-  } catch (err) {
-    void err
+  } catch {
+    // best-effort: studio push refresh on reconnect is advisory
   }
   try {
     ctx.host?.onAssistantInflightPush?.(null)
-  } catch (err) {
-    void err
+  } catch {
+    // best-effort: assistant inflight refresh on reconnect is advisory
   }
 }
 
@@ -379,8 +380,8 @@ function handleSocketOpen(ctx: SocketCoreCtx, ws: WebSocketLike): void {
   armReconnectInFlightSafetyNet(ctx)
   try {
     ctx.sendHelloFrame()
-  } catch (err) {
-    void err
+  } catch {
+    // best-effort: hello frame send can fail if socket closes mid-open; close handler triggers reconnect
   }
   if (ctx.snapshotWatchTimer) {
     clearTimeout(ctx.snapshotWatchTimer)
@@ -439,7 +440,7 @@ function handleSocketMessage(ctx: SocketCoreCtx, ws: WebSocketLike, ev: { data: 
     ctx.dispatch(f)
     dispatched = true
   } catch (err) {
-    void err
+    console.warn('[socketCore] dispatch frame failed:', err)
   }
   const immediateNotify = dispatched && ctx.pendingImmediateNotify
   ctx.pendingImmediateNotify = false
@@ -684,8 +685,8 @@ export function teardownSocketOnStop(ctx: SocketCoreCtx): void {
   ctx.ws = null
   try {
     ws?.close(1000, 'client stop')
-  } catch (err) {
-    void err
+  } catch {
+    // best-effort: ignore close error during client teardown when socket is already closed
   }
 }
 
@@ -711,8 +712,8 @@ export function setGateReadyOnSocket(ctx: SocketCoreCtx, ready: boolean): void {
     ctx.ws = null
     try {
       ws?.close(1000, 'gate closed')
-    } catch (err) {
-      void err
+    } catch {
+      // best-effort: ignore close error when gate closes an already-closed socket
     }
     ctx.setStatus('未连接', 'disconnected')
   }

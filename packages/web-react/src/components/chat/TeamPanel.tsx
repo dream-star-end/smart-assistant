@@ -20,13 +20,13 @@ import { type ChatMessage, isServerAuthoredRow } from "../../lib/chat/model";
 import { agentTerminalStatus, reviewVerdictBadge } from "../../lib/chat/render";
 import { cn, groupDigits } from "../../lib/utils";
 import { Badge, Spinner } from "../ui";
-import { CrewAvatar, CrewStack, deskPalette } from "./ClarvyCrew";
-import { resolveStudioRoleMeta } from "./clarvyCrewIdentity";
+import { CrewAvatar, CrewStack, deskPalette } from "../ui/ClarvyCrew";
+import { resolveStudioRoleMeta } from "../ui/clarvyCrewIdentity";
 import { ProgressivePlainText } from "./delegateViews";
 import { DelegateProcessList } from "./delegateProcessList";
-import { NativeMembers, nativeTaskTitle } from "./NativeMembers";
-import { agentDisplayName } from "./agentNames";
-import { TokenUsageBadge, addTokenUsage, delegateTokenUsage } from "./tokenUsage";
+import { NativeMembers, nativeTaskTitle } from "../../lib/chat/NativeMembers";
+import { agentDisplayName } from "../../lib/chat/agentNames";
+import { TokenUsageBadge, addTokenUsage, delegateTokenUsage } from "../ui/tokenUsage";
 
 /** 队员是否运行中:server-authored 骨架行是终态快照,永不"运行中"。 */
 function memberRunning(msg: ChatMessage): boolean {
@@ -193,7 +193,7 @@ export const TeamPanel = memo(
     const collapsed = userCollapsed ?? (allDone && !everActive);
 
     return (
-      <div className="@container oc-surface-card overflow-hidden rounded-2xl animate-in" data-testid="team-panel" role="group" aria-label="从简小队">
+      <fieldset className="@container min-w-0 oc-surface-card overflow-hidden rounded-2xl animate-in" data-testid="team-panel" aria-label="从简小队">
         <button
           type="button"
           aria-expanded={!collapsed}
@@ -228,7 +228,7 @@ export const TeamPanel = memo(
             ))}
           </div>
         )}
-      </div>
+      </fieldset>
     );
   },
   (a, b) => a.sig === b.sig,

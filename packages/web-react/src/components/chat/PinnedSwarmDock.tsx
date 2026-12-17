@@ -6,12 +6,12 @@
 import type { SwarmSnapshot } from "@openclaude/protocol/browser";
 import { ArrowUpRight, MessageSquare } from "lucide-react";
 import { cn } from "../../lib/utils";
-import { altKeyLabel } from "../ChatHeader";
+import { altKeyLabel } from "../../lib/ui/modifierKeys";
 import { Badge, StatusPill } from "../ui";
 import { SolarIcon } from "../ui/SolarIcons";
-import "./swarmInlineStudio.css";
-import { CrewAvatar, CrewStack } from "./ClarvyCrew";
-import { liveCrew } from "./clarvyCrewIdentity";
+import "../ui/swarmInlineStudio.css";
+import { CrewAvatar, CrewStack } from "../ui/ClarvyCrew";
+import { liveCrew } from "../ui/clarvyCrewIdentity";
 import { SwarmElapsedTicker } from "./SwarmElapsedTicker";
 import {
   isRoundtableSnapshot,

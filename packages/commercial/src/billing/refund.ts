@@ -87,6 +87,18 @@ interface OrgLock {
   } | null
 }
 
+// Money-row operations must not overlap, even across batches: each phase finishes
+// for every sorted org before the next phase can acquire a different class of lock.
+async function forEachOrgInLockOrder(ids: readonly string[], visit: (id: string) => Promise<void>) {
+  for (let start = 0; start < ids.length; start += 8) {
+    for (let offset = 0; offset < 8; offset++) {
+      const id = ids[start + offset]
+      if (id === undefined) return
+      await visit(id)
+    }
+  }
+}
+
 const REASON_COPY: Record<TurnWaiveReason, string> = {
   idle_timeout: '任务长时间没有新输出',
   no_response: '任务未能产生有效回复',
@@ -310,7 +322,7 @@ export async function applyTurnWaiver(
     ].sort((a, b) => (BigInt(a) < BigInt(b) ? -1 : BigInt(a) > BigInt(b) ? 1 : 0))
 
     const orgLocks = new Map<string, OrgLock>()
-    for (const oid of orgIds) {
+    await forEachOrgInLockOrder(orgIds, async (oid) => {
       // Historical debit ledger has ON DELETE RESTRICT ownership. Suspended /
       // deleting orgs are still the rightful recipient and must be restored.
       const org = await client.query<{ credits: string }>(
@@ -320,8 +332,8 @@ export async function applyTurnWaiver(
       if (!org.rowCount) throw new Error(`refund invariant: referenced org ${oid} is missing`)
       const credits = BigInt(org.rows[0]!.credits)
       orgLocks.set(oid, { credits, credits0: credits, sub: null })
-    }
-    for (const oid of orgIds) {
+    })
+    await forEachOrgInLockOrder(orgIds, async (oid) => {
       const sub = await client.query<{
         id: string
         period_credits: string
@@ -347,7 +359,7 @@ export async function applyTurnWaiver(
           periodEndUs: BigInt(sub.rows[0]!.period_end_us),
         }
       }
-    }
+    })
 
     const user = await client.query<{ credits: string }>(
       'SELECT credits::text AS credits FROM users WHERE id=$1 FOR UPDATE',
@@ -453,7 +465,8 @@ export async function applyTurnWaiver(
         [period.toString(), activeSub.id],
       )
     }
-    for (const [oid, lock] of orgLocks) {
+    await forEachOrgInLockOrder(orgIds, async (oid) => {
+      const lock = orgLocks.get(oid)!
       if (lock.credits !== lock.credits0) {
         await client.query('UPDATE orgs SET credits=$1, updated_at=NOW() WHERE id=$2::bigint', [
           lock.credits.toString(),
@@ -466,7 +479,7 @@ export async function applyTurnWaiver(
           [lock.sub.period.toString(), lock.sub.id],
         )
       }
-    }
+    })
 
     let priorRefunded = 0n
     let waiverCount = 1

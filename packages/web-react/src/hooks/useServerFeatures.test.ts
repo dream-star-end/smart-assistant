@@ -8,7 +8,7 @@ import {
   isOrgFeatureEnabled,
   isSitesFeatureEnabled,
   isTaskboardEnabled,
-  TASKBOARD_ENABLED,
+  getTaskboardBuildDefault,
 } from "../lib/taskboardFeature";
 import {
   SERVER_FEATURES_OFF,
@@ -322,7 +322,7 @@ describe("useServerFeatures", () => {
     expect(h.result.current).toEqual(SERVER_FEATURES_OFF);
     expect(getServerFeaturesSnapshot()).toBeNull();
     // Unhydrated fallback returns build-time VITE_* defaults.
-    expect(isTaskboardEnabled()).toBe(TASKBOARD_ENABLED);
+    expect(isTaskboardEnabled()).toBe(getTaskboardBuildDefault());
     expect(fileCardSniffEnabled()).toBe(false);
 
     // No fetches should happen while logged out.

@@ -191,18 +191,19 @@ async function resolveCanonicalQueueKey(swarmDir: string, lockFileName: string):
   try {
     const canonDir = await realpath(swarmDir)
     return join(canonDir, lockFileName)
-  } catch (err: unknown) {
-    void err
+  } catch {
+    // best-effort: fall back to raw swarmDir path if realpath fails on missing dir
     return join(swarmDir, lockFileName)
   }
 }
 
 function enqueueMutexTask<T>(queueKey: string, task: () => Promise<T>): Promise<T> {
   const prev = asyncLockQueues.get(queueKey) ?? Promise.resolve()
-  const run = prev.catch((err) => { void err }).then(task)
+  // best-effort: isolate prior queued task rejection so subsequent queued tasks still execute
+  const run = prev.catch(() => {}).then(task)
   const tail = run.then(
     () => undefined,
-    (err) => { void err },
+    () => undefined,
   )
   asyncLockQueues.set(queueKey, tail)
   void tail.finally(() => {
@@ -246,10 +247,12 @@ async function acquireFallbackCliFlock(
     }
     const heldFh = fh
     return async () => {
-      await heldFh.close().catch((err) => { void err })
+      // best-effort: close flock file handle on mutex release
+      await heldFh.close().catch(() => {})
     }
   } catch (err: unknown) {
-    if (fh !== null) await fh.close().catch((closeErr) => { void closeErr })
+    // best-effort: close flock file handle on acquire error cleanup
+    if (fh !== null) await fh.close().catch(() => {})
     if (getErrorCode(err) === 'ELOOP') throw new Error(symlinkCode)
     throw err
   }
@@ -301,7 +304,8 @@ async function tryCreateCompatLock(
     if (!fst.isFile()) throw new Error(symlinkCode)
     return { fh, dev: fst.dev, ino: fst.ino }
   } catch (err: unknown) {
-    if (fh !== null) await fh.close().catch((closeErr) => { void closeErr })
+    // best-effort: close compat lock handle after EEXIST/error before retry
+    if (fh !== null) await fh.close().catch(() => {})
     const code = getErrorCode(err)
     if (code === 'ELOOP') throw new Error(symlinkCode)
     if (code === 'EEXIST') return null
@@ -362,10 +366,11 @@ async function releaseCompatLock(lockPath: string, held: HeldCompatLock): Promis
     if (!cur.isSymbolicLink() && cur.dev === held.dev && cur.ino === held.ino) {
       await unlink(lockPath)
     }
-  } catch (err: unknown) {
-    void err
+  } catch {
+    // best-effort: compat lock file may already be unlinked or replaced before release
   }
-  await held.fh.close().catch((err) => { void err })
+  // best-effort: close compat lock file handle after release
+  await held.fh.close().catch(() => {})
 }
 
 export interface VerifiedSwarmFileMutexOptions {

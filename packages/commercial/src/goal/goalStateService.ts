@@ -178,11 +178,17 @@ async function assertOwnedSession(
   lock: boolean,
 ): Promise<string> {
   const userId = storageUserId(uid)
-  const r = await client.query(
-    `SELECT id FROM client_sessions
-      WHERE id=$1 AND user_id=$2 AND deleted_at IS NULL${lock ? ' FOR UPDATE' : ''}`,
-    [sessionId, userId],
-  )
+  const r = lock
+    ? await client.query(
+        `SELECT id FROM client_sessions
+          WHERE id=$1 AND user_id=$2 AND deleted_at IS NULL FOR UPDATE`,
+        [sessionId, userId],
+      )
+    : await client.query(
+        `SELECT id FROM client_sessions
+          WHERE id=$1 AND user_id=$2 AND deleted_at IS NULL`,
+        [sessionId, userId],
+      )
   if (r.rowCount !== 1) throw new GoalStateError('NOT_FOUND', 'session not found')
   return userId
 }
@@ -216,12 +222,6 @@ function assertExpected(row: GoalRow | null, expected: number): void {
   }
   const actual = row ? safeDbNumber(row.state_revision, 'state_revision') : 0
   if (actual !== expected) throw new GoalStateError('CONFLICT', `stale goal revision: expected ${expected}, got ${actual}`)
-}
-
-function settledElapsedSql(): string {
-  return `active_elapsed_ms + CASE WHEN status='active'
-    THEN GREATEST(0, FLOOR(EXTRACT(EPOCH FROM (clock_timestamp()-active_started_at))*1000))::bigint
-    ELSE 0 END`
 }
 
 export function resolveGoalTransition(
@@ -327,7 +327,10 @@ export class GoalStateService {
       if (row.status === 'cleared') return false
       await client.query(
         `UPDATE session_goals SET status='cleared',
-            active_elapsed_ms=${settledElapsedSql()},active_started_at=NULL,
+            active_elapsed_ms=active_elapsed_ms + CASE WHEN status='active'
+              THEN GREATEST(0, FLOOR(EXTRACT(EPOCH FROM (clock_timestamp()-active_started_at))*1000))::bigint
+              ELSE 0 END,
+            active_started_at=NULL,
             state_revision=state_revision+1,snapshot_revision=snapshot_revision+1,
             status_changed_at=clock_timestamp(),updated_at=clock_timestamp()
           WHERE session_id=$1`,
@@ -412,7 +415,9 @@ export class GoalStateService {
       if (idempotent) return false
       await client.query(
         `UPDATE session_goals SET status=$2,
-            active_elapsed_ms=${settledElapsedSql()},
+            active_elapsed_ms=active_elapsed_ms + CASE WHEN status='active'
+              THEN GREATEST(0, FLOOR(EXTRACT(EPOCH FROM (clock_timestamp()-active_started_at))*1000))::bigint
+              ELSE 0 END,
             active_started_at=CASE WHEN $2='active' THEN clock_timestamp() ELSE NULL END,
             state_revision=state_revision+1,snapshot_revision=snapshot_revision+1,
             status_changed_at=clock_timestamp(),updated_at=clock_timestamp()

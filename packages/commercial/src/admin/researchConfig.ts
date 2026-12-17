@@ -165,6 +165,14 @@ interface ConfigDbRow {
 
 const COLS =
   "id, enabled, config_version, config_json, secret_ct, secret_nonce, updated_at, updated_by";
+const READ_RESEARCH = `SELECT ${COLS} FROM research_config WHERE id = 1`;
+const LOCK_RESEARCH = `${READ_RESEARCH} FOR UPDATE`;
+const UPDATE_RESEARCH = {
+  both: "UPDATE research_config SET enabled = $1, config_json = $2::jsonb, updated_at = NOW(), updated_by = $3 WHERE id = 1",
+  enabled: "UPDATE research_config SET enabled = $1, updated_at = NOW(), updated_by = $2 WHERE id = 1",
+  config: "UPDATE research_config SET config_json = $1::jsonb, updated_at = NOW(), updated_by = $2 WHERE id = 1",
+  touch: "UPDATE research_config SET updated_at = NOW(), updated_by = $1 WHERE id = 1",
+} as const;
 
 /** 把 DB 的 config_json 归一成强类型(缺字段用默认填补,容旧版本)。 */
 function coerceConfigJson(raw: unknown): ResearchConfigJson {
@@ -209,7 +217,7 @@ function disabledDefaultRow(): ConfigDbRow {
 
 async function readRow(runner?: QueryRunner): Promise<ConfigDbRow> {
   try {
-    const r = await query<ConfigDbRow>(`SELECT ${COLS} FROM research_config WHERE id = 1`, undefined, runner);
+    const r = await query<ConfigDbRow>(READ_RESEARCH, undefined, runner);
     if (r.rows.length > 0) return r.rows[0];
   } catch (err) {
     // 迁移(0095)未应用 → research_config 表不存在(PG SQLSTATE 42P01 undefined_table)。
@@ -344,32 +352,23 @@ export async function patchResearchConfig(
 
   return tx(async (client: PoolClient) => {
     const before = await client.query<ConfigDbRow>(
-      `SELECT ${COLS} FROM research_config WHERE id = 1 FOR UPDATE`,
+      LOCK_RESEARCH,
     );
     if (before.rows.length === 0) {
       await client.query(
         "INSERT INTO research_config (id) VALUES (1) ON CONFLICT (id) DO NOTHING",
       );
     }
-    const sets: string[] = [];
-    const params: unknown[] = [];
-    const push = (col: string, val: unknown): void => {
-      params.push(val);
-      sets.push(`${col} = $${params.length}`);
-    };
-    if (patch.enabled !== undefined) push("enabled", patch.enabled);
+    const adminId = String(ctx.adminId);
     if (normalizedConfig !== undefined) {
-      params.push(JSON.stringify(normalizedConfig));
-      sets.push(`config_json = $${params.length}::jsonb`);
+      const json = JSON.stringify(normalizedConfig);
+      if (patch.enabled !== undefined) await client.query(UPDATE_RESEARCH.both, [patch.enabled, json, adminId]);
+      else await client.query(UPDATE_RESEARCH.config, [json, adminId]);
+    } else if (patch.enabled !== undefined) {
+      await client.query(UPDATE_RESEARCH.enabled, [patch.enabled, adminId]);
+    } else {
+      await client.query(UPDATE_RESEARCH.touch, [adminId]);
     }
-    sets.push("updated_at = NOW()");
-    params.push(String(ctx.adminId));
-    sets.push(`updated_by = $${params.length}`);
-
-    await client.query(
-      `UPDATE research_config SET ${sets.join(", ")} WHERE id = 1`,
-      params,
-    );
 
     const b = before.rows[0];
     await writeAdminAudit(client, {
@@ -438,7 +437,7 @@ async function mutateSecrets(
 ): Promise<ResearchConfigView> {
   return tx(async (client: PoolClient) => {
     const before = await client.query<ConfigDbRow>(
-      `SELECT ${COLS} FROM research_config WHERE id = 1 FOR UPDATE`,
+      LOCK_RESEARCH,
     );
     if (before.rows.length === 0) {
       await client.query("INSERT INTO research_config (id) VALUES (1) ON CONFLICT (id) DO NOTHING");
@@ -498,7 +497,7 @@ async function mutateSecrets(
 
 /** 事务内重读视图(供 patch/secret 返回最新)。 */
 async function getResearchConfigViewTx(client: PoolClient): Promise<ResearchConfigView> {
-  const r = await client.query<ConfigDbRow>(`SELECT ${COLS} FROM research_config WHERE id = 1`);
+  const r = await client.query<ConfigDbRow>(READ_RESEARCH);
   const row = r.rows[0];
   let secretsSet: ResearchSecretName[] = [];
   try {

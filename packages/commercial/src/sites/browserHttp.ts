@@ -1,14 +1,14 @@
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import type { Pool } from 'pg'
-import { requireAuth } from '../http/auth.js'
+import { requireAuth } from '../middleware/auth.js'
 import type { RequestContext } from '../http/handlers.js'
 import {
   authenticateSitesWriteUser,
   parseSitesBrowserPatchBody,
   tryDispatchSitesOverhaulBrowserRoute,
   tryDispatchSitesPublicAndOauthRoute,
-} from '../http/sitesPublicAndOauthRoutes.js'
-import { enforceRequestContract } from '../http/contractValidator.js'
+} from '../middleware/sitesPublicAndOauthRoutes.js'
+import { enforceRequestContract } from '../middleware/contractValidator.js'
 import { HttpError, readJsonBody, sendJson } from '../http/util.js'
 import { readBodyLimited } from './edgeHealthAndDbBackup.js'
 import {

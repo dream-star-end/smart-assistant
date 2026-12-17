@@ -73,7 +73,8 @@ export async function interruptSessionWorkersOp(
     if (rt.runPromise) {
       activeWaits.push(
         Promise.race([
-          rt.runPromise.catch((err) => { void err }),
+          // best-effort: aborted worker runPromise rejection is expected during interrupt
+          rt.runPromise.catch(() => {}),
           new Promise<void>((r) => setTimeout(r, waitMs).unref?.()),
         ]),
       )
@@ -103,7 +104,7 @@ export async function interruptSessionWorkersOp(
         }
       })
     } catch (err) {
-      void err
+      console.warn('[remoteSwarm] failed to mark interrupted members STOPPED in roster:', err)
     }
   }
   return {
@@ -295,7 +296,8 @@ async function stopSingleKilledMember(
   if (rt.runPromise) {
     let settled = false
     await Promise.race([
-      rt.runPromise.catch((err) => { void err }).then(() => { settled = true }),
+      // best-effort: killed worker runPromise rejection is expected after abort
+      rt.runPromise.catch(() => {}).then(() => { settled = true }),
       new Promise<void>((r) => setTimeout(r, waitMs).unref?.()),
     ])
     if (!settled) stopConfirmed = false
@@ -381,7 +383,8 @@ async function handleModelSwitchAction(
   const preRt = preTarget !== 'coordinator' ? state.workers.get(preTarget) : undefined
   if (preRt?.running && !preRt.inExecutorTurn && preRt.runPromise) {
     await Promise.race([
-      preRt.runPromise.catch((err) => { void err }),
+      // best-effort: pre-model-switch drain ignores prior turn error before model change
+      preRt.runPromise.catch(() => {}),
       new Promise<void>((r) => setTimeout(r, 250).unref?.()),
     ])
   }
@@ -565,7 +568,8 @@ async function stopAllWorkersForShutdown(
       activeWaits.push((async () => {
         let settled = false
         await Promise.race([
-          rt.runPromise!.catch((err) => { void err }).then(() => { settled = true }),
+          // best-effort: worker runPromise rejection is expected during session shutdown abort
+          rt.runPromise!.catch(() => {}).then(() => { settled = true }),
           new Promise<void>((r) => setTimeout(r, 5_000).unref?.()),
         ])
         if (!settled || rt.running) unconfirmed.add(rt.name)
@@ -620,7 +624,7 @@ export async function shutdownSessionOp(
       if (wtRes.preservedDirtyPath) preservedDirtyWorktrees.push(wtRes.preservedDirtyPath)
     }
   } catch (err) {
-    void err
+    console.warn('[remoteSwarm] shutdown worktree cleanup failed:', err)
   }
   host.rosterCache.invalidate(state.location.swarmDir)
   host.boardCache.invalidate(state.location.swarmDir)

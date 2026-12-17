@@ -26,20 +26,34 @@ export async function runStudioGc(deps: {
      ORDER BY deleted_at LIMIT $1`,
     [batch],
   )
-  for (const p of expired.rows) {
-    const userId = BigInt(p.user_id)
-    const owners = await deps.pool.query<{ kind: BlobRefKind; id: string }>(
-      `SELECT CASE WHEN owner_kind='final' THEN 'final' ELSE 'take' END AS kind, id::text AS id
-         FROM studio_takes WHERE project_id=$1
-       UNION ALL SELECT CASE WHEN kind='upload' THEN 'upload' ELSE 'asset' END, id::text
-         FROM studio_assets WHERE project_id=$1
-       UNION ALL SELECT 'annotation', id::text FROM studio_annotations WHERE project_id=$1`,
-      [p.id],
+  if (expired.rows.length > 0) {
+    const projectIds = expired.rows.map((p) => p.id)
+    const owners = await deps.pool.query<{ project_id: string; kind: BlobRefKind; id: string }>(
+      `SELECT project_id::text AS project_id,
+              CASE WHEN owner_kind='final' THEN 'final' ELSE 'take' END AS kind, id::text AS id
+         FROM studio_takes WHERE project_id = ANY($1::uuid[])
+       UNION ALL SELECT project_id::text AS project_id,
+              CASE WHEN kind='upload' THEN 'upload' ELSE 'asset' END, id::text
+         FROM studio_assets WHERE project_id = ANY($1::uuid[])
+       UNION ALL SELECT project_id::text AS project_id, 'annotation', id::text
+         FROM studio_annotations WHERE project_id = ANY($1::uuid[])`,
+      [projectIds],
     )
-    for (const ref of owners.rows) await deps.blobs.dropRefs(userId, ref)
+    const refsByProject = new Map<string, Array<{ kind: BlobRefKind; id: string }>>()
+    for (const ref of owners.rows) {
+      const list = refsByProject.get(ref.project_id) ?? []
+      list.push({ kind: ref.kind, id: ref.id })
+      refsByProject.set(ref.project_id, list)
+    }
+    for (const p of expired.rows) {
+      const userId = BigInt(p.user_id)
+      for (const ref of refsByProject.get(p.id) ?? []) {
+        await deps.blobs.dropRefs(userId, ref)
+      }
+    }
     const del = await deps.pool.query(
-      `DELETE FROM studio_projects WHERE id=$1 AND deleted_at < NOW() - INTERVAL '7 days'`,
-      [p.id],
+      `DELETE FROM studio_projects WHERE id = ANY($1::uuid[]) AND deleted_at < NOW() - INTERVAL '7 days'`,
+      [projectIds],
     )
     projects += del.rowCount ?? 0
   }

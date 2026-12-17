@@ -35,7 +35,7 @@ import {
   useConfirm,
   useToast,
 } from "../ui";
-import { StatTile } from "../settings/StatTile";
+import { StatTile } from "../ui/StatTile";
 import { orgColorBadgeStyle, TeamBadgeChip } from "./module-orgUi";
 import { TeamEditorModal, TeamMembersModal } from "./module-TeamModals";
 import { orgErrText, orgRoleLabel } from "./orgShared";

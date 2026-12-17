@@ -48,6 +48,12 @@ export const KIMI31_PRICE_COLUMNS = `model_id,display_name,input_per_mtok::text,
   output_per_mtok::text,cache_read_per_mtok::text,cache_write_per_mtok::text,
   multiplier::text,enabled,visibility,sort_order,default_effort,extra_system_prompt,min_plan_code`
 
+const KIMI31_SQL = {
+  catalog: `SELECT ${KIMI31_CATALOG_COLUMNS} FROM model_catalog
+   WHERE model_id=$1 AND state IN ('staged','active','disabled')`,
+  lockPrice: `SELECT ${KIMI31_PRICE_COLUMNS} FROM model_pricing WHERE model_id=$1 FOR UPDATE`,
+} as const
+
 export function exactKimi31Catalog(row: Kimi31CatalogRow): boolean {
   return row.model_id === KIMI31_MODEL_ID && row.engine === 'ccb'
     && row.provider_id === 'moonshot' && row.upstream_model_id === KIMI31_MODEL_ID
@@ -69,8 +75,7 @@ export function exactKimi31Price(row: Kimi31PriceRow, active = false): boolean {
  * an audit failure or drift must roll back the same transaction. */
 export async function ensureKimi31Pricing(client: PoolClient, adminId: bigint): Promise<boolean> {
   const catalog = await client.query<Kimi31CatalogRow>(
-    `SELECT ${KIMI31_CATALOG_COLUMNS} FROM model_catalog
-     WHERE model_id=$1 AND state IN ('staged','active','disabled')`,
+    KIMI31_SQL.catalog,
     [KIMI31_MODEL_ID],
   )
   if (catalog.rows.length !== 1 || !exactKimi31Catalog(catalog.rows[0]!)
@@ -86,7 +91,7 @@ export async function ensureKimi31Pricing(client: PoolClient, adminId: bigint): 
       KIMI31_PRICE.cache_write_per_mtok, KIMI31_PRICE.multiplier, adminId.toString()],
   )
   const price = await client.query<Kimi31PriceRow>(
-    `SELECT ${KIMI31_PRICE_COLUMNS} FROM model_pricing WHERE model_id=$1 FOR UPDATE`,
+    KIMI31_SQL.lockPrice,
     [KIMI31_MODEL_ID],
   )
   if (price.rows.length !== 1 || !exactKimi31Price(price.rows[0]!))
@@ -95,8 +100,7 @@ export async function ensureKimi31Pricing(client: PoolClient, adminId: bigint): 
   // SECURITY DEFINER trigger owns its row lock; recheck before committing so
   // a concurrent activation cannot be accidentally committed as disabled.
   const finalCatalog = await client.query<Kimi31CatalogRow>(
-    `SELECT ${KIMI31_CATALOG_COLUMNS} FROM model_catalog
-     WHERE model_id=$1 AND state IN ('staged','active','disabled')`, [KIMI31_MODEL_ID],
+    KIMI31_SQL.catalog, [KIMI31_MODEL_ID],
   )
   if (finalCatalog.rows.length !== 1 || !exactKimi31Catalog(finalCatalog.rows[0]!)
     || finalCatalog.rows[0]!.state !== 'staged') throw new Error('KIMI31_STAGE_CHANGED')

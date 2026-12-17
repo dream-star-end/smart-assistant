@@ -19,7 +19,7 @@ import {
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { cn } from "../../lib/utils";
-import { useSignedSrc } from "../chat/media";
+import { useSignedSrc } from "../../hooks/useSignedMedia";
 import { useToast } from "../ui";
 import { iconFor, kindIcon } from "./icons";
 import { useIuiMarkdownRenderer } from "./markdownContext";

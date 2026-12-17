@@ -9,9 +9,9 @@ import type {
 } from "@openclaude/protocol/browser";
 import { AlertTriangle, ArrowRight, GitBranch } from "lucide-react";
 import { cn } from "../../lib/utils";
-import { timelineMarker, timelineRow } from "./InlineBoardParts";
-import { CrewAvatar } from "./ClarvyCrew";
-import { crewPostAuthor, resolveStudioRoleMeta } from "./clarvyCrewIdentity";
+import { timelineMarker, timelineRow } from "../ui/InlineBoardParts";
+import { CrewAvatar } from "../ui/ClarvyCrew";
+import { crewPostAuthor, resolveStudioRoleMeta } from "../ui/clarvyCrewIdentity";
 import { cleanProtocolPrefix, type OpenBoardExtra } from "./SwarmInlineStudioParts";
 import {
   classifySwarmPost,

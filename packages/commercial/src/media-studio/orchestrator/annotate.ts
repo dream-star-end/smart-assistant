@@ -392,6 +392,40 @@ export async function settleAnnotations(c: PoolClient, projectId: string): Promi
       WHERE a.project_id = $1 AND a.status = 'sent' AND a.interpretation->'execution'->>'state' = 'running'`,
     [projectId],
   )
+  if (running.rows.length === 0) return
+
+  const shotIds = new Set<string>()
+  const lineIds = new Set<string>()
+  for (const a of running.rows) {
+    for (const t of a.targets ?? []) {
+      if (t.kind === 'shot') shotIds.add(t.id)
+      else lineIds.add(t.id)
+    }
+  }
+
+  type TargetState = { status: string; take: string | null; owner_kind: string | null; version: number | null }
+  const shotsById = new Map<string, TargetState>()
+  if (shotIds.size > 0) {
+    const r = await c.query<TargetState & { id: string }>(
+      `SELECT s.id::text AS id, s.status, s.active_take_id::text AS take, v.owner_kind, v.version
+         FROM studio_shots s LEFT JOIN studio_takes v ON v.id = s.active_take_id
+        WHERE s.id = ANY($1::uuid[])`,
+      [[...shotIds]],
+    )
+    for (const row of r.rows) shotsById.set(row.id, row)
+  }
+  const linesById = new Map<string, TargetState>()
+  if (lineIds.size > 0) {
+    const r = await c.query<TargetState & { id: string }>(
+      `SELECT l.id::text AS id, l.status, l.active_take_id::text AS take, v.owner_kind, v.version
+         FROM studio_lines l LEFT JOIN studio_takes v ON v.id = l.active_take_id
+        WHERE l.id = ANY($1::uuid[])`,
+      [[...lineIds]],
+    )
+    for (const row of r.rows) linesById.set(row.id, row)
+  }
+
+  const applied: Array<{ id: string; last: string | null }> = []
   for (const a of running.rows) {
     const stopped = ['awaiting_user', 'failed', 'canceled'].includes(a.pstatus)
     let pending = false
@@ -399,22 +433,13 @@ export async function settleAnnotations(c: PoolClient, projectId: string): Promi
     let chose = false
     let last: string | null = null
     for (const t of a.targets ?? []) {
-      const r =
-        t.kind === 'shot'
-          ? await c.query<{ status: string; take: string | null; ok: boolean }>(
-              `SELECT s.status, s.active_take_id::text AS take,
-                      COALESCE(v.owner_kind = 'shot_video' AND v.version >= $2, FALSE) AS ok
-                 FROM studio_shots s LEFT JOIN studio_takes v ON v.id = s.active_take_id WHERE s.id = $1`,
-              [t.id, t.minVideo],
-            )
-          : await c.query<{ status: string; take: string | null; ok: boolean }>(
-              `SELECT l.status, l.active_take_id::text AS take, COALESCE(v.version >= $2, FALSE) AS ok
-                 FROM studio_lines l LEFT JOIN studio_takes v ON v.id = l.active_take_id WHERE l.id = $1`,
-              [t.id, t.minVersion],
-            )
-      const s = r.rows[0]
+      const s = t.kind === 'shot' ? shotsById.get(t.id) : linesById.get(t.id)
+      const ok =
+        s !== undefined &&
+        s.version !== null &&
+        (t.kind === 'shot' ? s.owner_kind === 'shot_video' && s.version >= t.minVideo : s.version >= t.minVersion)
       if (!s || s.status === 'needs_user' || s.status === 'failed') failed = true
-      else if (s.status === 'ready' && s.ok) last = s.take
+      else if (s.status === 'ready' && ok) last = s.take
       else if (s.status === 'ready')
         chose = true // the user picked an older version meanwhile
       else if (stopped) failed = true
@@ -424,15 +449,22 @@ export async function settleAnnotations(c: PoolClient, projectId: string): Promi
     if (failed || chose) {
       await failExecution(c, projectId, a.id, failed ? 'needs_user' : 'user_chose')
     } else {
-      await c.query(
-        `UPDATE studio_annotations
-            SET status = 'applied', applied_take_id = $2::uuid,
-                interpretation = jsonb_set(interpretation, '{execution,state}', '"done"')
-          WHERE id = $1`,
-        [a.id, last],
-      )
+      applied.push({ id: a.id, last })
+    }
+  }
+  if (applied.length > 0) {
+    await c.query(
+      `UPDATE studio_annotations a
+          SET status = 'applied',
+              applied_take_id = u.take_id,
+              interpretation = jsonb_set(a.interpretation, '{execution,state}', '"done"')
+         FROM unnest($1::uuid[], $2::uuid[]) AS u(id, take_id)
+        WHERE a.id = u.id`,
+      [applied.map((item) => item.id), applied.map((item) => item.last)],
+    )
+    for (const item of applied) {
       await appendStudioEvent(c, projectId, 'annotation.applied', {
-        annotationId: a.id,
+        annotationId: item.id,
         message: '已按批注改好了。',
       })
     }

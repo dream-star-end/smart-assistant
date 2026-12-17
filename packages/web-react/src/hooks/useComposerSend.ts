@@ -17,7 +17,7 @@ import type { RoundtableHandoffPayload } from "@openclaude/protocol/roundtableTy
 import { type ServiceTier, normalizeServiceTierForModel } from "@openclaude/protocol/serviceTiers";
 import { cursorModelSupportsContextTier, isCodexEngineModel } from "@openclaude/protocol/engineModels";
 import { parseSwarmSlashCommand } from "@openclaude/protocol/swarmTypes";
-import { parseCollabSlashCommand } from "../components/chat/composerSteeringHelper";
+import { parseCollabSlashCommand } from "../lib/collabSlashCommand";
 import { canBypassSameModelSwitchAuthorization } from "../lib/chat/socket/pureHelpers";
 import { isAntigravityModelForUi } from "../lib/chat/swarmDetect";
 import { sessionTitleFromText } from "../lib/sessionTitle";
@@ -63,10 +63,10 @@ import {
 } from "../lib/collaborationConfig";
 import type { ExpertTeamPreset } from "../lib/expertCatalog";
 import { apiErrorMessage, api } from "../lib/api";
-import { authScopedImageIdentity, byteCacheKey, detachBlobToMemory, imageByteCache, isBrowserRenderableImageMime } from "../lib/chat/imageBytes";
-import { needsSignedSrc } from "../lib/chat/media";
+import { useComposerMediaUpload } from "./useComposerMediaUpload";
 import { effortForModel, effectiveEffortModelId } from "../lib/modelPreferences";
-import type { ImageEditSubmit, ImageCommentSubmit, ImageEditActions } from "../components/chat/imageEditActions";
+import type { ImageEditActions } from "./useImageEditActions";
+import type { ImageEditSubmit, ImageCommentSubmit } from "../lib/imageViewerUtils";
 import type { Agent } from "../lib/agents";
 import type { CollabMode, CollabUiState, CollaborationConfigDoc } from "../lib/collaborationConfig";
 import type { AuthSession, PublicConfig, PublicModel, User } from "../lib/types";
@@ -193,19 +193,7 @@ export function useComposerSend({
   userRef.current = user;
   const sessionsRef = useRef(sessions);
   sessionsRef.current = sessions;
-  const blobUrlsRef = useRef<Set<string>>(new Set());
-  const revokeAllBlobUrls = useCallback(() => {
-    for (const url of blobUrlsRef.current) {
-      try {
-        URL.revokeObjectURL(url);
-      } catch {
-        // ignore invalid/already-revoked object URL
-      }
-    }
-    blobUrlsRef.current.clear();
-  }, []);
-  const userId = user?.id ?? null;
-  useEffect(() => revokeAllBlobUrls, [userId, revokeAllBlobUrls]);
+  const uploadMedia = useComposerMediaUpload(authRef, userRef, user?.id ?? null);
 
   // biome-ignore lint/correctness/useExhaustiveDependencies: deps verbatim from App() (OCV5-472); authRef, collabEpochRef, draftProjectRef, selectedSessionIdRef, sendImplicitRatingRef, setBusy, setChatError, setCollabSaveError, setCollabUi, setMessages, setStreamText, sockRef, stopRef, userRef, sessionsRef are stable refs/setters
   const send = useCallback(
@@ -706,57 +694,6 @@ export function useComposerSend({
     setPendingProjectStart(null);
     void send(p.text);
   }, [pendingProjectStart, activeId, boardOpen, projectHome, draftProjectId, send, demo, setSessions]);
-
-  // 上传单文件 → MediaRef（kind 以服务端 mimeType 为准，退回 file.type）。供 Composer 附件。
-  // biome-ignore lint/correctness/useExhaustiveDependencies: deps verbatim from App() (OCV5-472); authRef/userRef are App useRef passed in, stable
-  const uploadMedia = useCallback(async (file: File, onProgress?: (sent: number, total: number) => void): Promise<MediaRef> => {
-    const cacheEpoch = imageByteCache.captureEpoch();
-    const uploadAuthKey = userRef.current?.id ?? "anon";
-    const r = await api.uploadFile(authRef.current, file, { onProgress });
-    const mime = r.mimeType || file.type || "";
-    const kind: MediaRef["kind"] = mime.startsWith("image/")
-      ? "image"
-      : mime.startsWith("audio/")
-        ? "audio"
-        : mime.startsWith("video/")
-          ? "video"
-          : "file";
-    // 刚上传的浏览器可渲染图片写入共享字节缓存(orig)并复用同一 objectURL:
-    // 服务端回显/切换会话剥离 localSrc 后,气泡与查看器零请求命中同一 blob URL,
-    // 不再回落 /api/media-sign + /api/media-signed 重下刚刚上传的图片。
-    let cachedLocalSrc: string | undefined;
-    if (kind === "image" && r.url && needsSignedSrc(r.url) && isBrowserRenderableImageMime(mime)) {
-      const cacheKey = byteCacheKey(authScopedImageIdentity(uploadAuthKey, r.url), null);
-      // 脱离 iOS Safari/WebKit 相册 File 临时文件句柄：拷贝为独立纯字节 Blob 再写入内存与 IndexedDB，
-      // 防止页面挂后台或重载后 blob URL 底层句柄失效触发裂图。
-      const detachedBlob = cacheKey ? await detachBlobToMemory(file, mime) : null;
-      if (cacheKey && detachedBlob && imageByteCache.setIfCurrentEpoch(cacheKey, detachedBlob, cacheEpoch)) {
-        cachedLocalSrc = imageByteCache.getWithObjectUrl(cacheKey)?.objectUrl;
-      }
-    }
-    // 乐观本地渲染:上传时 File 字节在手,建 blob URL 让气泡先渲(消除服务端回显/签名前的裂图
-    // 窗口)。仅可预览媒体(image/video/audio)需要;file 走下载卡无预览。localSrc 仅本机 UI:
-    // socket.sendMessage 出站帧 + 跨设备持久化 + toStored(IndexedDB)都显式剥离,刷新即回落签名管线。
-    const localSrc =
-      cachedLocalSrc ?? (kind !== "file" ? URL.createObjectURL(file) : undefined);
-    if (localSrc && !cachedLocalSrc) {
-      blobUrlsRef.current.add(localSrc);
-      if (blobUrlsRef.current.size > 48) {
-        const oldest = blobUrlsRef.current.values().next().value;
-        if (oldest) {
-          blobUrlsRef.current.delete(oldest);
-          try { URL.revokeObjectURL(oldest); } catch { /* ignore */ }
-        }
-      }
-    }
-    return {
-      kind,
-      url: r.url,
-      mimeType: mime || undefined,
-      filename: file.name,
-      ...(localSrc ? { localSrc } : {}),
-    };
-  }, []);
 
   // 统一图片编辑提交 handler（需求 B/§5）：编辑/评论/调整大小三态联合 → 进主对话生成。
   // 复用 send()→乐观 user 行 + 生成占位卡（socket 注入）。持久化天然满足（guide 非 hidden、

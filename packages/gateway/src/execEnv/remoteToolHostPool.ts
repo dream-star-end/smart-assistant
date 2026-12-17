@@ -144,12 +144,14 @@ async function stopUnclaimedSlot(slot: StandbySlot): Promise<void> {
       if (timer) clearTimeout(timer)
     })
     if (status.code === 0 && !status.signal) {
-      await verifyStoppedProofFileAsync(slot.root, slot.lifecycleId, child.pid).catch((err) => void err)
+      // best-effort: stopped-proof verification on cleanup is advisory before rm
+      await verifyStoppedProofFileAsync(slot.root, slot.lifecycleId, child.pid).catch(() => {})
     } else if (child.exitCode === null && child.signalCode === null) {
       child.kill('SIGKILL')
     }
   }
-  await rm(slot.root, { recursive: true, force: true }).catch((err) => void err)
+  // best-effort: standby slot directory may already be removed during cleanup
+  await rm(slot.root, { recursive: true, force: true }).catch(() => {})
 }
 
 export class StandbyRemoteToolHostPool {
@@ -315,7 +317,7 @@ export class StandbyRemoteToolHostPool {
       }
       return true
     } catch (err) {
-      void err
+      console.warn('[remoteToolHostPool] standby slot boot failed:', err)
       slot.state = 'failed'
       if (this.slot === slot) this.slot = undefined
       await stopUnclaimedSlot(slot)
@@ -359,8 +361,8 @@ export class StandbyRemoteToolHostPool {
           const parsed = JSON.parse(line) as Record<string, unknown>
           const valid = parsed.jsonrpc === '2.0' && parsed.method === STANDBY_READY_METHOD
           finish(valid)
-        } catch (err) {
-          void err
+        } catch {
+          // best-effort: malformed standby ready line aborts standby slot cleanly
           finish(false)
         }
       }
@@ -440,7 +442,8 @@ export class StandbyRemoteToolHostPool {
     const trigger = () => {
       this.replenishTimer = undefined
       if (this.disabled || this.disposed) return
-      void this.prewarm(executionRoot, baseEnv, options).catch((err) => void err)
+      // best-effort: background standby replenish failure falls back to cold spawn on next claim
+      void this.prewarm(executionRoot, baseEnv, options).catch(() => {})
     }
     if (this.replenishDelayMs <= 0) {
       queueMicrotask(trigger)
@@ -502,10 +505,11 @@ export class StandbyRemoteToolHostPool {
             fromStandby: true,
           }
         } catch (err) {
-          void err
+          console.warn('[remoteToolHostPool] standby claim waitReady failed, falling back to cold spawn:', err)
           // Cold fallback is allowed only after the bound tree is proven stopped.
           await host.close()
-          await rm(standbySlot.root, { recursive: true, force: true }).catch((rmErr) => void rmErr)
+          // best-effort: clean up failed standby directory before cold fallback
+          await rm(standbySlot.root, { recursive: true, force: true }).catch(() => {})
         }
       } else {
         await stopUnclaimedSlot(standbySlot)

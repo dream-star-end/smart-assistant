@@ -1,4 +1,3 @@
-import { communityBlogBusinessActions, type CommunityBlogBusinessActions } from '../tool/context';
 /**
  * 对话写博客（经验分享，OCV5-577 跟进）的三个智能 UI 组件。
  *
@@ -12,10 +11,10 @@ import { Fragment, useCallback, useEffect, useMemo, useRef, useState, useSyncExt
 // 不从 lib/tutorialStudio 取文案：它会把路由模块（连带任务面板）拉进智能 UI 的依赖里。
 import { ApiError, apiErrorMessage } from "../../lib/api";
 import type { CommunityTutorialMine } from "../../lib/types";
-import { type CommunityBlogDraftPayload, chatInteractionUnavailableText, useChatInteraction, useToolCardActions } from "../tool/context";
+import { communityBlogBusinessActions, type CommunityBlogBusinessActions, type CommunityBlogDraftPayload, chatInteractionUnavailableText, useChatInteraction, useToolCardActions } from "../../lib/chat/tool/context";
 import { BlogChips, BlogCover } from "../tutorials/blog/blogPrimitives";
 import { useIuiMarkdownRenderer } from "./markdownContext";
-import { blogCategoryLabel, blogMineStage, blogReadMinutes, compressBlogImage } from "../tutorials/blog/blogLib";
+import { blogCategoryLabel, blogMineStage, blogReadMinutes, compressBlogImage } from "../../lib/blogLib";
 import { Button, Modal } from "../ui";
 import {
   type BlogIssue,

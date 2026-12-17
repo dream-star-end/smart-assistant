@@ -14,7 +14,7 @@ import {
   listPendingContentAppeals,
   sendContentViolationNotice,
 } from '../../inbox/contentReviewStrikes.js'
-import { requireAuth } from '../auth.js'
+import { requireAuth } from '../../middleware/auth.js'
 import type { CommercialHttpDeps, RequestContext } from '../handlers.js'
 import { HttpError, sendJson } from '../util.js'
 

@@ -158,8 +158,8 @@ async function ensurePrivateRegularDirAsync(dirPath: string): Promise<boolean> {
     await mkdir(dirPath, { recursive: true, mode: 0o700 })
     const st = await lstat(dirPath)
     return !st.isSymbolicLink() && st.isDirectory()
-  } catch (err) {
-    void err
+  } catch {
+    // best-effort: return false so caller skips ledger caching when dir is inaccessible
     return false
   }
 }
@@ -213,8 +213,8 @@ function parseLedgerRecordJson(rawText: string): PersistedSteerLedgerRecord | nu
       return receipt ? { state: 'committed', conversationId: convId, swarmDir, receipt } : null
     }
     return null
-  } catch (err) {
-    void err
+  } catch {
+    // best-effort: treat malformed JSON in receipt.json as corrupt/unusable record
     return null
   }
 }
@@ -227,8 +227,8 @@ async function readLedgerRecordAsync(recordPath: string): Promise<PersistedSteer
     }
     const text = await readFile(recordPath, 'utf8')
     return parseLedgerRecordJson(text)
-  } catch (err) {
-    void err
+  } catch {
+    // best-effort: missing or unreadable receipt.json falls back to board log scan
     return null
   }
 }
@@ -244,14 +244,16 @@ async function writeLedgerRecordSlotAsync(
     await writeFile(tmpPath, `${JSON.stringify(record)}\n`, { encoding: 'utf8', mode: 0o600 })
     await rename(tmpPath, slot.recordPath)
   } catch (err) {
-    void err
-    await unlink(tmpPath).catch((e) => { void e })
+    console.warn('[swarmSteerIdempotency] failed to persist steer ledger record:', err)
+    // best-effort: remove orphaned temp receipt file after failed atomic write
+    await unlink(tmpPath).catch(() => {})
   }
 }
 
 async function unlinkLedgerRecordSlotAsync(slot: LedgerSlotPaths | null): Promise<void> {
   if (!slot) return
-  await unlink(slot.recordPath).catch((err) => { void err })
+  // best-effort: pending ledger file may already be absent during cleanup
+  await unlink(slot.recordPath).catch(() => {})
 }
 
 function buildDeduplicatedReceiptFromPost(
@@ -322,8 +324,8 @@ function parseMatchingRequestIdLine(
     const agent = typeof obj.agent === 'string' && obj.agent.trim() ? obj.agent.trim() : ''
     if (agent && agent !== sender) return null
     return toStoredSteerBoardPost(obj, fallbackSeq, requestId, agent, sender)
-  } catch (err) {
-    void err
+  } catch {
+    // best-effort: skip malformed or partial JSONL line while scanning board log
     return null
   }
 }
@@ -338,7 +340,8 @@ async function openVerifiedRegularBoardHandle(
   const fh = await open(boardPath, flags)
   const fst = await fh.stat()
   if (!fst.isFile() || fst.dev !== lst.dev || fst.ino !== lst.ino) {
-    await fh.close().catch((err) => { void err })
+    // best-effort: close board file handle after inode mismatch check
+    await fh.close().catch(() => {})
     return null
   }
   return { fh, size: fst.size }
@@ -384,7 +387,8 @@ export async function findExistingSteerPostByRequestId(
     if (code === 'ENOENT') return null
     throw err
   } finally {
-    if (fh !== null) await fh.close().catch((err) => { void err })
+    // best-effort: close board file handle in finally block
+    if (fh !== null) await fh.close().catch(() => {})
   }
 }
 

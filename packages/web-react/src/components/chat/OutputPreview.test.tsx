@@ -5,8 +5,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 const fetchSignedCappedMock = vi.fn();
 const startDownloadMock = vi.fn();
 
-vi.mock("../project/outputPreview", async (orig) => {
-  const actual = await orig<typeof import("../project/outputPreview")>();
+vi.mock("../../lib/chat/outputPreview", async (orig) => {
+  const actual = await orig<typeof import("../../lib/chat/outputPreview")>();
   return {
     ...actual,
     fetchSignedCapped: (...args: unknown[]) => fetchSignedCappedMock(...args),
@@ -30,7 +30,7 @@ vi.mock("./media", () => ({
   SignedVideo: () => null,
 }));
 
-import { TEXT_PREVIEW_CHUNK_BYTES, TEXT_PREVIEW_CLIENT_MAX_BYTES } from "../project/outputPreview";
+import { TEXT_PREVIEW_CHUNK_BYTES, TEXT_PREVIEW_CLIENT_MAX_BYTES } from "../../lib/chat/outputPreview";
 import { FilePreview } from "./OutputPreview";
 
 const enc = (s: string) => new TextEncoder().encode(s);

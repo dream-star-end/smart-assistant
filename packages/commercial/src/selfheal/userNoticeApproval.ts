@@ -129,7 +129,10 @@ async function createProposal(deps: UserNoticeApprovalDeps): Promise<number> {
     [CANDIDATE_MAX_AGE_MS],
   );
   let created = 0;
-  for (const row of candidates.rows) {
+  // This and the delivery passes each mirror their SQL LIMIT 10, in claim order.
+  for (let i = 0; i < 10; i++) {
+    const row = candidates.rows[i];
+    if (!row) break;
     const att = parseTrustedRepairAttestation(row.done_detail, {
       repairId: row.repair_id, incidentId: row.incident_id, conditionKey: row.condition_key,
     });
@@ -177,12 +180,12 @@ async function createProposal(deps: UserNoticeApprovalDeps): Promise<number> {
       );
       const id = n.rows[0]?.id;
       if (!id) return false;
-      for (const uid of frozen) {
-        await client.query(
-          `INSERT INTO selfheal_user_notice_recipients(proposal_id,user_id,evidence_id)
-           VALUES($1::bigint,$2::bigint,$3::bigint)`, [id,uid,byUser.get(uid)],
-        );
-      }
+      await client.query(
+        `INSERT INTO selfheal_user_notice_recipients(proposal_id,user_id,evidence_id)
+         SELECT $1::bigint, r.uid, r.evidence
+           FROM unnest($2::bigint[], $3::bigint[]) AS r(uid, evidence)`,
+        [id, frozen, frozen.map((uid) => byUser.get(uid))],
+      );
       return true;
     });
     if (inserted) created++;
@@ -201,14 +204,16 @@ async function notifyPending(deps: UserNoticeApprovalDeps): Promise<void> {
       RETURNING id::text,incident_id::text,incident_rev::text,repair_id::text,short_code,recipients_hash,
                 recipient_count,title,message,condition_key,target,channel_id::text,approver_binding_id::text`,
   );
-  for (const row of rows.rows) {
+  for (let i = 0; i < 10; i++) {
+    const row = rows.rows[i];
+    if (!row) break;
     const binding = await deps.query<{ chat_id: string; chat_type: "single" | "group" }>(
       `SELECT chat_id,chat_type FROM selfheal_notice_approver_bindings
         WHERE id=$1::bigint AND active=TRUE`, [row.approver_binding_id],
     );
     if (!binding.rows[0]) continue;
     const users = await deps.query<{ user_id: string }>(
-      `SELECT user_id::text FROM selfheal_user_notice_recipients WHERE proposal_id=$1 ORDER BY user_id`, [row.id],
+      "SELECT user_id::text FROM selfheal_user_notice_recipients WHERE proposal_id=$1 ORDER BY user_id", [row.id],
     );
     const masked = users.rows.map((x) => maskUid(x.user_id)).join("、");
     const markdown = [
@@ -219,7 +224,7 @@ async function notifyPending(deps: UserNoticeApprovalDeps): Promise<void> {
       `> 收件人:${row.recipient_count} 人（${masked}）`,
       `> 冻结人群哈希:\`${row.recipients_hash}\``,
       `> 5 分钟内回复 **同意 ${row.short_code}** 或 **拒绝 ${row.short_code}**`,
-      `> 只会发送给上述冻结人群中发送瞬间仍在线者，不会扩群。`,
+      "> 只会发送给上述冻结人群中发送瞬间仍在线者，不会扩群。",
     ].join("\n");
     try {
       await deps.sendWecom(
@@ -271,7 +276,9 @@ async function sendApproved(deps: UserNoticeApprovalDeps): Promise<void> {
       RETURNING id::text,incident_id::text,incident_rev::text,repair_id::text,short_code,recipients_hash,
                 recipient_count,title,message,condition_key,target,channel_id::text,approver_binding_id::text`,
   );
-  for (const row of claims.rows) {
+  for (let i = 0; i < 10; i++) {
+    const row = claims.rows[i];
+    if (!row) break;
     const impactFence=captureUserImpactFence(row.condition_key,row.target);
     if(impactFence===null){
       await deps.query(`UPDATE selfheal_user_notice_proposals SET status='approved',updated_at=NOW()
@@ -354,9 +361,11 @@ async function notifyReceipts(deps: UserNoticeApprovalDeps): Promise<void> {
       RETURNING id::text,incident_id::text,incident_rev::text,repair_id::text,short_code,recipients_hash,
                 recipient_count,title,message,target,channel_id::text,approver_binding_id::text,status,decision_reason`,
   );
-  for (const row of rows.rows) {
+  for (let i = 0; i < 10; i++) {
+    const row = rows.rows[i];
+    if (!row) break;
     const binding = await deps.query<{ chat_id: string; chat_type: "single" | "group" }>(
-      `SELECT chat_id,chat_type FROM selfheal_notice_approver_bindings WHERE id=$1::bigint`, [row.approver_binding_id],
+      "SELECT chat_id,chat_type FROM selfheal_notice_approver_bindings WHERE id=$1::bigint", [row.approver_binding_id],
     );
     const sent = await deps.query<{ user_id: string }>(
       `SELECT user_id::text FROM selfheal_user_notice_recipients
@@ -364,7 +373,7 @@ async function notifyReceipts(deps: UserNoticeApprovalDeps): Promise<void> {
     );
     const ids=sent.rows.map((x)=>x.user_id);
     if (!binding.rows[0]) {
-      await deps.query(`UPDATE selfheal_user_notice_proposals SET receipt_claimed_at=NULL,updated_at=NOW() WHERE id=$1`,[row.id]);
+      await deps.query("UPDATE selfheal_user_notice_proposals SET receipt_claimed_at=NULL,updated_at=NOW() WHERE id=$1",[row.id]);
       continue;
     }
     try {
@@ -379,7 +388,7 @@ async function notifyReceipts(deps: UserNoticeApprovalDeps): Promise<void> {
       await deps.query(`UPDATE selfheal_user_notice_proposals
         SET receipt_notified_at=NOW(),receipt_claimed_at=NULL,updated_at=NOW() WHERE id=$1`,[row.id]);
     } catch(err) {
-      await deps.query(`UPDATE selfheal_user_notice_proposals SET receipt_claimed_at=NULL,updated_at=NOW() WHERE id=$1`,[row.id]);
+      await deps.query("UPDATE selfheal_user_notice_proposals SET receipt_claimed_at=NULL,updated_at=NOW() WHERE id=$1",[row.id]);
       deps.logger.warn("selfheal_notice_receipt_failed",{proposalId:row.id,err:String(err)});
     }
   }
@@ -423,7 +432,7 @@ export async function handleNoticeApprovalCommand(
         WHERE short_code=$1 AND status='pending' FOR UPDATE`, [code],
     );
     if (!p.rows[0]) return "审批单不存在或已处理。";
-    const now = await client.query<{ now: Date }>(`SELECT NOW() AS now`);
+    const now = await client.query<{ now: Date }>("SELECT NOW() AS now");
     if (p.rows[0].expires_at <= now.rows[0].now) {
       await client.query(`UPDATE selfheal_user_notice_proposals SET status='expired',decision_req_id=$2,updated_at=NOW() WHERE id=$1`, [p.rows[0].id,msg.reqId]);
       return "审批已过期，已跳过用户通知并继续后续流程。";
@@ -451,7 +460,8 @@ export function startUserNoticeApproval(
     sendWecom: partial.sendWecom ?? ((id,chatId,chatType,md) => manager.sendTo(id,chatId,chatType,md)),
     logger: partial.logger ?? rootLogger.child({subsys:"selfheal",module:"userNoticeApproval"}),
   };
-  let stopped=false, inflight: Promise<void>|null=null;
+  let stopped = false;
+  let inflight: Promise<void> | null = null;
   manager.setInboundHandler((msg) => handleNoticeApprovalCommand(msg,{tx:deps.tx}));
   const runNow = () => {
     if (inflight) return inflight;

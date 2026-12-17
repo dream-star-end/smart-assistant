@@ -1,5 +1,5 @@
 import { ApiError, AuthEpochStaleError } from './api'
-import { boardGet, taskboardApi, type TimelineItem } from './taskboard'
+import { boardGet, listTimeline, ticketActionPath, type TimelineItem } from './taskboardHttp'
 import type { AuthSession } from './types'
 
 export type TimelinePage = {
@@ -16,6 +16,7 @@ export async function loadTimelinePage(
   auth: AuthSession,
   id: string,
   options: { before?: string; ifHead?: string } = {},
+  loadLegacy = listTimeline,
 ): Promise<TimelinePage> {
   const query = new URLSearchParams({ window: 'latest', limit: '100' })
   if (options.before) query.set('before', options.before)
@@ -23,7 +24,7 @@ export async function loadTimelinePage(
   try {
     const page = await boardGet<TimelinePage>(
       auth,
-      `/api/board/tickets/${encodeURIComponent(id)}/timeline?${query}`,
+      `${ticketActionPath(id, 'timeline')}?${query}`,
     )
     if (
       page.window === 'latest-v1' &&
@@ -49,7 +50,7 @@ export async function loadTimelinePage(
   if (options.before) throw new Error('暂时无法继续加载历史，请稍后重试')
   return {
     window: 'legacy',
-    items: await taskboardApi.listTimeline(auth, id),
+    items: await loadLegacy(auth, id),
     hasMore: false,
     nextBefore: null,
     head: null,

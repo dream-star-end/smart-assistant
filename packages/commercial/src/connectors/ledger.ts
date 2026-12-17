@@ -105,6 +105,26 @@ const ROW_COLS = `id::text AS id, user_id::int AS user_id, connection_id::text A
   created_at, approved_at, started_at, finished_at, expires_at, dispatch_fence_required,
   dispatch_armed_at`
 
+const LEDGER_SQL = {
+  get: `SELECT ${ROW_COLS} FROM connector_write_ledger
+    WHERE id = $1::uuid AND user_id = $2 LIMIT 1`,
+  lock: `SELECT ${ROW_COLS} FROM connector_write_ledger
+    WHERE id = $1::uuid AND user_id = $2
+    FOR UPDATE`,
+  beginExecution: `UPDATE connector_write_ledger
+      SET status = 'executing', started_at = now()
+    WHERE id = $1::uuid AND status = 'approved' AND expires_at > now()
+    RETURNING ${ROW_COLS}`,
+  lockForDispatch: `SELECT ${ROW_COLS} FROM connector_write_ledger
+    WHERE id = $1::uuid AND user_id = $2 AND connection_id = $3::bigint
+    FOR UPDATE`,
+  armDispatch: `UPDATE connector_write_ledger
+      SET dispatch_armed_at = now()
+    WHERE id = $1::uuid AND user_id = $2 AND connection_id = $3::bigint
+      AND status = 'executing' AND dispatch_armed_at IS NULL
+    RETURNING ${ROW_COLS}`,
+} as const
+
 // ─── 纯逻辑:执行入口分类(单测友好,beginExecute 复用) ─────────────────────
 
 export type ExecuteClassification =
@@ -321,8 +341,7 @@ export async function getLedgerRow(
   pool: Pool = getPool(),
 ): Promise<LedgerRow | null> {
   const r = await pool.query<LedgerRow>(
-    `SELECT ${ROW_COLS} FROM connector_write_ledger
-      WHERE id = $1::uuid AND user_id = $2 LIMIT 1`,
+    LEDGER_SQL.get,
     [id, userId],
   )
   return r.rows[0] ?? null
@@ -549,9 +568,7 @@ export async function beginExecute(
     | { kind: 'throw_after_commit'; code: ConnectorErrorCodeForExecute }
   const out = await tx<TxOutcome>(async (client) => {
     const r = await client.query<LedgerRow>(
-      `SELECT ${ROW_COLS} FROM connector_write_ledger
-        WHERE id = $1::uuid AND user_id = $2
-        FOR UPDATE`,
+      LEDGER_SQL.lock,
       [opts.id, opts.userId],
     )
     const row = r.rows[0]
@@ -635,10 +652,7 @@ export async function beginExecute(
     // 解密(含 hash 复核)必须在销毁前、置 executing 前完成
     const params = decryptLedgerParams(row)
     const upd = await client.query<LedgerRow>(
-      `UPDATE connector_write_ledger
-          SET status = 'executing', started_at = now()
-        WHERE id = $1::uuid AND status = 'approved' AND expires_at > now()
-        RETURNING ${ROW_COLS}`,
+      LEDGER_SQL.beginExecution,
       [opts.id],
     )
     if ((upd.rowCount ?? 0) === 0) {
@@ -692,9 +706,7 @@ export async function armPluginWriteDispatch(
       throw new ConnectorError('CONNECTION_REVOKED', 'Plugin account is revoked')
 
     const ledgerResult = await client.query<LedgerRow>(
-      `SELECT ${ROW_COLS} FROM connector_write_ledger
-        WHERE id = $1::uuid AND user_id = $2 AND connection_id = $3::bigint
-        FOR UPDATE`,
+      LEDGER_SQL.lockForDispatch,
       [opts.id, opts.userId, opts.connectionId],
     )
     const row = ledgerResult.rows[0]
@@ -740,11 +752,7 @@ export async function armPluginWriteDispatch(
       throw new ConnectorError('CONNECTION_ERROR', 'Plugin account preapproval is disabled')
 
     const armed = await client.query<LedgerRow>(
-      `UPDATE connector_write_ledger
-          SET dispatch_armed_at = now()
-        WHERE id = $1::uuid AND user_id = $2 AND connection_id = $3::bigint
-          AND status = 'executing' AND dispatch_armed_at IS NULL
-        RETURNING ${ROW_COLS}`,
+      LEDGER_SQL.armDispatch,
       [opts.id, opts.userId, opts.connectionId],
     )
     if ((armed.rowCount ?? 0) !== 1)

@@ -6,7 +6,7 @@ import type { ProjectAsset } from "../../lib/types";
 import { cn } from "../../lib/utils";
 import { LazyBoundary } from "../ChunkErrorBoundary";
 import { Markdown } from "../Markdown";
-import { useFreshSignedUrl, useSignedDownload, useSignedSrc } from "../chat/media";
+import { useFreshSignedUrl, useSignedDownload, useSignedSrc } from "../../hooks/useSignedMedia";
 import { Button, DescriptionList, DescriptionRow, MetaLine, Modal, Spinner, TimeAgo, useToast } from "../ui";
 import {
   CODE_HIGHLIGHT_MAX_CHARS,
@@ -28,7 +28,7 @@ import {
   looksLikePdf,
   previewKindOf,
   snippetOf,
-} from "./outputPreview";
+} from "../../lib/chat/outputPreview";
 import { OUTPUT_KIND_LABELS, outputKind } from "./projectHomeModel";
 
 // 全屏图片查看器（缩放 / 下载）只在点开大图时才需要，和聊天里的缩略图同一个懒块。

@@ -150,6 +150,19 @@ export async function claimStudioTasks(
 
 const OWNED = "id=$1 AND lease_owner=$2 AND lease_epoch=$3 AND status='leased'"
 
+const LEASE_SQL = {
+  renew: `UPDATE studio_tasks SET lease_until=NOW() + make_interval(secs => $4), updated_at=NOW()
+   WHERE ${OWNED}`,
+  setJobRef: `UPDATE studio_tasks SET provider_job_ref=$4::jsonb, updated_at=NOW() WHERE ${OWNED}`,
+  finish: `UPDATE studio_tasks
+      SET status=$4, last_error=$5, lease_owner=NULL, lease_until=NULL, updated_at=NOW()
+    WHERE ${OWNED}`,
+  retry: `UPDATE studio_tasks
+      SET status='queued', run_after=NOW() + make_interval(secs => $4), last_error=$5,
+          lease_owner=NULL, lease_until=NULL, updated_at=NOW()
+    WHERE ${OWNED}`,
+} as const
+
 function leaseArgs(lease: StudioTaskLease): [string, string, number] {
   return [lease.id, lease.owner, lease.epoch]
 }
@@ -161,8 +174,7 @@ export async function renewStudioTask(
   leaseSeconds = STUDIO_LEASE_SECONDS,
 ): Promise<boolean> {
   const r = await db.query(
-    `UPDATE studio_tasks SET lease_until=NOW() + make_interval(secs => $4), updated_at=NOW()
-     WHERE ${OWNED}`,
+    LEASE_SQL.renew,
     [...leaseArgs(lease), leaseSeconds],
   )
   return r.rowCount === 1
@@ -175,7 +187,7 @@ export async function setStudioTaskJobRef(
   ref: Record<string, unknown>,
 ): Promise<boolean> {
   const r = await db.query(
-    `UPDATE studio_tasks SET provider_job_ref=$4::jsonb, updated_at=NOW() WHERE ${OWNED}`,
+    LEASE_SQL.setJobRef,
     [...leaseArgs(lease), JSON.stringify(ref)],
   )
   return r.rowCount === 1
@@ -187,9 +199,7 @@ export async function finishStudioTask(
   outcome: { status: 'done' | 'failed' | 'canceled'; error?: string },
 ): Promise<boolean> {
   const r = await db.query(
-    `UPDATE studio_tasks
-        SET status=$4, last_error=$5, lease_owner=NULL, lease_until=NULL, updated_at=NOW()
-      WHERE ${OWNED}`,
+    LEASE_SQL.finish,
     [...leaseArgs(lease), outcome.status, outcome.error?.slice(0, 500) ?? null],
   )
   return r.rowCount === 1
@@ -202,10 +212,7 @@ export async function retryStudioTask(
   input: { delaySeconds: number; error: string },
 ): Promise<boolean> {
   const r = await db.query(
-    `UPDATE studio_tasks
-        SET status='queued', run_after=NOW() + make_interval(secs => $4), last_error=$5,
-            lease_owner=NULL, lease_until=NULL, updated_at=NOW()
-      WHERE ${OWNED}`,
+    LEASE_SQL.retry,
     [...leaseArgs(lease), Math.max(0, input.delaySeconds), input.error.slice(0, 500)],
   )
   return r.rowCount === 1

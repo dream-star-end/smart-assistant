@@ -1,19 +1,26 @@
-import { useProjectScope } from "../../hooks/useProjectScope";
 import { Select } from "./Select";
 
 export function ProjectScopeSelect({
+  scope,
   id,
   className,
   disabled,
   variant = "full",
 }: {
+  scope: {
+    token: string;
+    setToken: (value: string) => void;
+    selectOptions: { value: string; label: string; disabled?: boolean }[];
+    workProjects: readonly { id: string }[];
+    loading: boolean;
+  };
   id?: string;
   className?: string;
   disabled?: boolean;
   /** Taskboard/Cost/Weekly: work/all/none only — never unbound chat ids. */
   variant?: "full" | "work";
 }) {
-  const { token, setToken, selectOptions, workProjects, loading } = useProjectScope();
+  const { token, setToken, selectOptions, workProjects, loading } = scope;
   const options =
     variant === "work"
       ? selectOptions.filter(
@@ -29,7 +36,7 @@ export function ProjectScopeSelect({
       data-testid={variant === "work" ? "project-scope-select-work" : "project-scope-select"}
       value={value}
       title={selectedLabel}
-      onValueChange={(v) => setToken(v as typeof token)}
+      onValueChange={setToken}
       options={options}
       inputSize="sm"
       disabled={disabled || loading}

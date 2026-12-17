@@ -7,12 +7,12 @@ import {
   Music,
   Presentation,
 } from "lucide-react";
-import { type ReactElement, useEffect, useState } from "react";
+import { type ReactElement, useEffect, useRef, useState } from "react";
 import { appendThumbnailWidth } from "../../lib/chat/imageBytes";
 import { needsSignedSrc } from "../../lib/chat/media";
 import type { ProjectAsset } from "../../lib/types";
 import { cn } from "../../lib/utils";
-import { useSignedSrc } from "../chat/media";
+import { useSignedSrc } from "../../hooks/useSignedMedia";
 
 export type AssetVisualCategory =
   | "document"
@@ -150,7 +150,11 @@ export function useAssetThumbnailUrl(
   const [resignedFallback, setResignedFallback] = useState(false);
   const [failed, setFailed] = useState(false);
 
+  const sources = useRef({ primary, fallback, enabled });
   useEffect(() => {
+    const last = sources.current;
+    if (last.primary === primary && last.fallback === fallback && last.enabled === enabled) return;
+    sources.current = { primary, fallback, enabled };
     setUseFallback(false);
     setResignedPrimary(false);
     setResignedFallback(false);
@@ -160,8 +164,10 @@ export function useAssetThumbnailUrl(
   const activeSrc = enabled ? (useFallback ? fallback : primary) : null;
   const { url: signedUrl, onError: resign } = useSignedSrc(activeSrc);
 
+  const previousUrl = useRef(signedUrl);
   useEffect(() => {
-    setFailed(false);
+    if (previousUrl.current !== signedUrl) setFailed(false);
+    previousUrl.current = signedUrl;
   }, [signedUrl]);
 
   const handleImgError = () => {

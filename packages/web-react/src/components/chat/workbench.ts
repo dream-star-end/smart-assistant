@@ -9,12 +9,12 @@
  *    回放不出来(中间有 shell 改写、Edit 对不上、只有 update diff)→ null,界面改读容器里的当前文件。
  */
 import { isContainerPreviewUrl } from "@openclaude/protocol/containerPreview";
-import { browserStepOf, isDeliverableShot } from "../tool/browserSteps";
+import { browserStepOf, isDeliverableShot } from "../../lib/chat/tool/browserSteps";
 import type { ChatMessage } from "../../lib/chat/model";
-import { asArr, asStr, normalizeToolForDisplay } from "../tool/format";
-import { parseWebSearchSources } from "../tool/webSearchHits";
-import { resolveToolStatus } from "../tool/status";
-import { type FileChange, collectFileChanges } from "./workPane";
+import { asArr, asStr, normalizeToolForDisplay } from "../../lib/chat/tool/format";
+import { parseWebSearchSources } from "../../lib/chat/tool/webSearchHits";
+import { resolveToolStatus } from "../../lib/chat/tool/status";
+import { type FileChange, collectFileChanges } from "../../lib/chat/workPane";
 import type { WorkTurn } from "./workTurns";
 import {
   DELIVERABLE_CATEGORY_LABEL,

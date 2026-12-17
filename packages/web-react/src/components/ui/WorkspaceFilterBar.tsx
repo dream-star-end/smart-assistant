@@ -1,6 +1,6 @@
 import { Search, X } from "lucide-react";
 import { type ReactNode, type Ref, useEffect, useRef } from "react";
-import { useHorizontalScrollFade } from "../../hooks/useHorizontalScrollFade";
+import { useHorizontalScrollFade } from "../../lib/ui/useHorizontalScrollFade";
 import { cn } from "../../lib/utils";
 
 export interface WorkspaceSearchBoxProps {

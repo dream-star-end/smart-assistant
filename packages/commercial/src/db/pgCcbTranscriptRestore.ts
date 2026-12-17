@@ -93,30 +93,65 @@ export async function readCcbNativeRestoreArchiveFromDb(
     linked.add(source.tape_id); linked.add(recovery.tape_id);
     replaced.add(source.tape_id); originalInputs.set(recovery.tape_id, source.client_message_id);
   }
+  const activeHeaders = headers.rows.filter(
+    (header) => !replaced.has(header.tape_id) && header.materialization_status === 'complete',
+  );
+  const recordsByTape = new Map<string, HydratedTapeRow[]>();
+  const deferredByMsgId = new Map<string, { payload: Buffer; content_sha256: string; payload_bytes: string }>();
+  if (activeHeaders.length > 0) {
+    const tapeIds = activeHeaders.map((header) => header.tape_id);
+    const allRows = await pool.query<HydratedTapeRow>(
+      `SELECT r.tape_id,t.tape_sha256,r.msg_id,r.ordinal,r.role,r.content_sha256,r.payload,r.payload_encoding,r.cold_blob_ref,
+              NULL::text AS waive_reason,false AS waiver_applied,'0'::text AS cost_credits,NULL::jsonb AS delegate_costs
+         FROM client_session_turn_tape_records r JOIN client_session_turn_tapes t
+           ON t.tape_id=r.tape_id AND t.session_id=r.session_id AND t.user_id=r.user_id
+        WHERE r.session_id=$1 AND r.user_id=$2 AND r.tape_id = ANY($3::text[])
+        ORDER BY r.tape_id, r.ordinal`,
+      [binding.peerId, owner, tapeIds],
+    );
+    for (const row of allRows.rows) {
+      let bucket = recordsByTape.get(row.tape_id);
+      if (!bucket) {
+        bucket = [];
+        recordsByTape.set(row.tape_id, bucket);
+      }
+      bucket.push(row);
+    }
+    const deferredIds = [...new Set(
+      activeHeaders
+        .map((header) => originalInputs.get(header.tape_id) ?? header.client_message_id)
+        .filter((id): id is string => typeof id === 'string' && inputs.get(id)?._userPayloadDeferred === true),
+    )];
+    if (deferredIds.length > 0) {
+      const deferred = await pool.query<{ msg_id: string; payload: Buffer; content_sha256: string; payload_bytes: string }>(
+        `SELECT p.msg_id,p.payload,p.content_sha256,p.payload_bytes::text FROM client_session_user_payloads p
+          JOIN client_sessions s ON s.id=p.session_id AND s.user_id=p.user_id AND s.deleted_at IS NULL
+         WHERE p.session_id=$1 AND p.user_id=$2 AND p.msg_id = ANY($3::text[])`,
+        [binding.peerId, owner, deferredIds],
+      );
+      for (const row of deferred.rows) {
+        if (deferredByMsgId.has(row.msg_id)) return fail();
+        deferredByMsgId.set(row.msg_id, row);
+      }
+    }
+  }
   const tapes: CcbNativeRestoreTape[] = [];
   let sawInit = false;
-  for (const header of headers.rows) {
-    if (replaced.has(header.tape_id) || header.materialization_status !== 'complete') continue;
-    // Small SELECT per turn bounds the raw expansion to a single tape.
-    const rows = await pool.query<HydratedTapeRow>(
-      "SELECT r.tape_id,t.tape_sha256,r.msg_id,r.ordinal,r.role,r.content_sha256,r.payload,r.payload_encoding,r.cold_blob_ref, "
-      + "NULL::text AS waive_reason,false AS waiver_applied,'0'::text AS cost_credits,NULL::jsonb AS delegate_costs "
-      + "FROM client_session_turn_tape_records r JOIN client_session_turn_tapes t "
-      + "ON t.tape_id=r.tape_id AND t.session_id=r.session_id AND t.user_id=r.user_id "
-      + "WHERE r.session_id=$1 AND r.user_id=$2 AND r.tape_id=$3 ORDER BY r.ordinal", [binding.peerId, owner, header.tape_id]);
-    for (const row of rows.rows) {
+  for (const header of activeHeaders) {
+    const tapeRows = recordsByTape.get(header.tape_id) ?? [];
+    for (const row of tapeRows) {
       row.payload = await decodeTapePayloadAsync(row.payload, row.payload_encoding, {
         coldBlobRef: row.cold_blob_ref,
         field: "payload",
       });
       row.payload_encoding = "raw";
     }
-    if (rows.rows.length !== header.physical_count || header.physical_count < 1
-      || rows.rows.reduce((n, row) => n + row.payload.length, 0) !== Number(header.payload_bytes)) return fail();
+    if (tapeRows.length !== header.physical_count || header.physical_count < 1
+      || tapeRows.reduce((n, row) => n + row.payload.length, 0) !== Number(header.payload_bytes)) return fail();
     const anchor = anchors.get(header.tape_id);
     const expanded: MessageLike[] = [];
     const descriptors: HydratedRuntimeBatchDescriptor[] = [];
-    for (const row of rows.rows) {
+    for (const row of tapeRows) {
       const result = hydrate(row);
       expanded.push(...result.messages);
       if (result.descriptor) descriptors.push(result.descriptor);
@@ -141,13 +176,8 @@ export async function readCcbNativeRestoreArchiveFromDb(
     let input = inputs.get(inputId);
     if (!input) return fail();
     if (input._userPayloadDeferred === true) {
-      const deferred = await pool.query<{ payload: Buffer; content_sha256: string; payload_bytes: string }>(
-        `SELECT p.payload,p.content_sha256,p.payload_bytes::text FROM client_session_user_payloads p
-          JOIN client_sessions s ON s.id=p.session_id AND s.user_id=p.user_id AND s.deleted_at IS NULL
-         WHERE p.session_id=$1 AND p.user_id=$2 AND p.msg_id=$3`,
-        [binding.peerId, owner, inputId]);
-      const row = deferred.rows[0];
-      if (!row || deferred.rows.length !== 1 || row.payload.length !== Number(row.payload_bytes)
+      const row = deferredByMsgId.get(inputId);
+      if (!row || row.payload.length !== Number(row.payload_bytes)
         || sha256Bytes(row.payload) !== row.content_sha256) return fail();
       input = JSON.parse(row.payload.toString('utf8')) as MessageLike;
       if (input.id !== inputId || input.role !== 'user') return fail();

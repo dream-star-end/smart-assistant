@@ -56,12 +56,14 @@ export async function fetchImageProgressiveStream(opts: {
 
   for (let attempt = 0; ; attempt++) {
     let target = appendThumbnailWidth(base, width)
+    // sast-ignore: SEC-SAST-UNBOUNDED-LOOP-AWAIT -- retry/re-sign loop bounded by MAX_RETRY with exponential backoff
     let res = await fetch(target, { signal, credentials: 'include' })
     if ((res.status === 403 || res.status === 410) && resolveSrc) {
       const resigned = await resolveSrc({ forceResign: true })
       if (resigned) {
         base = resigned
         target = appendThumbnailWidth(base, width)
+        // sast-ignore: SEC-SAST-UNBOUNDED-LOOP-AWAIT -- single re-fetch after 403/410 forced URL re-sign inside MAX_RETRY loop
         res = await fetch(target, { signal, credentials: 'include' })
       }
     }

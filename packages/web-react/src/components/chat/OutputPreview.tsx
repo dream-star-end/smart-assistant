@@ -24,7 +24,7 @@ import {
   decodeUtf8Chunk,
   fenceCode,
   fetchSignedCapped,
-} from "../project/outputPreview";
+} from "../../lib/chat/outputPreview";
 import { Skeleton } from "../ui";
 import { createRetryableLazy } from "../ui/retryableLazy";
 import { classifyDeliverable } from "./deliverablePreview";

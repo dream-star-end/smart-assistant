@@ -1,7 +1,6 @@
 import { useMemo } from 'react'
 import type { AuthSession } from '../../lib/types'
 import { LiveBrowserStage } from '../chat/LiveBrowserStage'
-import '../chat/liveBrowser.css'
 
 /** The browser stays alive when the panel unmounts. Never mark the user logged in on handback. */
 export default function StudioFlowSession({ auth, compact }: { auth: AuthSession; compact: boolean }) {

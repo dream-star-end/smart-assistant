@@ -26,11 +26,6 @@ import {
 import type { TicketStatus } from "../../lib/taskboard";
 import { Button } from "../ui";
 import { type ChatInteraction, useChatInteraction, useToolCardActions } from "./context";
-export {
-  coalesceTaskApprovalGroups,
-  extractTaskApprovalTicketId,
-  isTaskApprovalToolMessage,
-} from "./taskApprovalCoalesce";
 
 type SummarySendStatus = "idle" | "sending" | "sent" | "failed";
 

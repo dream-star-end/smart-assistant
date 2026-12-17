@@ -27,6 +27,7 @@ export async function lockTurnBillingKeys(
   const keys = [...new Set(turnKeys.filter((v): v is string => typeof v === 'string'))].sort()
   for (const turnKey of keys) {
     assertCanonicalTurnKey(turnKey)
+    // sast-ignore: SEC-SAST-UNBOUNDED-LOOP-AWAIT -- sorted turnKeys (typically 1-2) require sequential pg_advisory_xact_lock in lexical order to prevent deadlocks
     await client.query('SELECT pg_advisory_xact_lock(hashtextextended($1, 0))', [
       `turn-billing-v1:${userId.toString()}:${turnKey}`,
     ])
@@ -43,6 +44,7 @@ export async function lockTurnPersistenceKeys(
   const keys = [...new Set(turnKeys.filter((v): v is string => typeof v === 'string'))].sort()
   for (const turnKey of keys) {
     assertCanonicalTurnKey(turnKey)
+    // sast-ignore: SEC-SAST-UNBOUNDED-LOOP-AWAIT -- sorted turnKeys (typically 1-2) require sequential pg_advisory_xact_lock in lexical order to prevent deadlocks
     await client.query('SELECT pg_advisory_xact_lock(hashtextextended($1, 0))', [
       `oc_sarm:${userKey}:turn:${turnKey}`,
     ])

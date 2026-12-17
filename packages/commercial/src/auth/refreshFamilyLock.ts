@@ -41,6 +41,7 @@ export async function lockRefreshUsers(
     return left < right ? -1 : left > right ? 1 : 0;
   });
   for (const id of ids) {
+    // sast-ignore: SEC-SAST-UNBOUNDED-LOOP-AWAIT -- acquires pg_advisory_xact_lock sequentially in sorted numeric userId order (1-2 users) to prevent deadlocks
     await client.query(
       "SELECT pg_advisory_xact_lock(hashtextextended($1, 0))",
       [`oc_refresh_user:${id}`],

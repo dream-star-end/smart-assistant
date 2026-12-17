@@ -13,8 +13,8 @@ import {
   requestLiveBrowserHandback,
   subscribeLiveBrowserHandback,
 } from "../../lib/chat/inspectorState";
-import { useMediaSigner } from "../chat/media";
-import { chatInteractionUnavailableText, useArtifactInspect, useChatInteraction } from "../tool/context";
+import { useMediaSigner } from "../../hooks/useSignedMedia";
+import { chatInteractionUnavailableText, useArtifactInspect, useChatInteraction } from "../../lib/chat/tool/context";
 import { useToast } from "../ui";
 import { createRetryableLazy } from "../ui/retryableLazy";
 import { BodyMarkdown, Frame, Inline, Skeleton, useCopiedFlag } from "./shell";
@@ -528,15 +528,15 @@ export function BrowserHandoffBlock({ spec, notes, streaming, readOnly, nested }
           </button>
         </div>
         {handedBack ? (
-          <p className="oc-iui-bh-note" role="status">
+          <output className="oc-iui-bh-note block">
             {effectiveSent
               ? "已完成接管并已通知助手继续任务。"
               : "已完成接管并交还浏览器控制权；如需继续任务请点击上方按钮。"}
-          </p>
+          </output>
         ) : matchedHandback?.completed === false && !effectiveSent ? (
-          <p className="oc-iui-bh-note" role="status">已交还浏览器，未通知助手继续。</p>
+          <output className="oc-iui-bh-note block">已交还浏览器，未通知助手继续。</output>
         ) : activePhase && !effectiveSent ? (
-          <p className="oc-iui-bh-note" role="status" data-phase={activePhase}>
+          <output className="oc-iui-bh-note block" data-phase={activePhase}>
             {activePhase === "active"
               ? "实时浏览器已就绪，完成操作后可在此处或浏览器顶栏点击「交还并继续」。"
               : activePhase === "blocked"
@@ -544,7 +544,7 @@ export function BrowserHandoffBlock({ spec, notes, streaming, readOnly, nested }
                 : activePhase === "error"
                   ? `${matchedPhase?.reason ? `${matchedPhase.reason}，` : "打开实时浏览器失败，"}请在浏览器中核对状态后重试。`
                   : "正在为你打开实时浏览器…"}
-          </p>
+          </output>
         ) : null}
         {!readOnly && !streaming && !openLiveBrowser && (
           <p className="oc-iui-bh-note">{chatInteractionUnavailableText(reason)}</p>

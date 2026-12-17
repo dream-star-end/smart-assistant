@@ -11,7 +11,7 @@ import {
   CoreMemoryRankQueue,
   type CoreMemoryRankDocument,
   type CoreMemoryRankedDocument,
-} from './coreMemoryLocalRanker.js'
+} from './internalCoreMemoryRanker.js'
 import { REQUEST_ID_HEADER, ensureRequestId, setSecurityHeaders } from './util.js'
 
 export const CORE_MEMORY_RANK_PATH = '/internal/v3/core-memory-rank'

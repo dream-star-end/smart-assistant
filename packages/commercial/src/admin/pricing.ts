@@ -317,7 +317,16 @@ export async function patchPricing(
 
   return tx(async (client: PoolClient) => {
     const before = await client.query<ModelPricingRowView>(
-      `SELECT ${PRICING_COLS} FROM model_pricing WHERE model_id = $1 FOR UPDATE`,
+      `SELECT model_id, display_name,
+              input_per_mtok::text       AS input_per_mtok,
+              output_per_mtok::text      AS output_per_mtok,
+              cache_read_per_mtok::text  AS cache_read_per_mtok,
+              cache_write_per_mtok::text AS cache_write_per_mtok,
+              multiplier::text           AS multiplier,
+              enabled, sort_order, updated_at,
+              updated_by::text           AS updated_by,
+              visibility, extra_system_prompt, default_effort, lock_version
+         FROM model_pricing WHERE model_id = $1 FOR UPDATE`,
       [modelId],
     );
     if (before.rows.length === 0) throw new PricingNotFoundError(modelId);
@@ -331,30 +340,55 @@ export async function patchPricing(
       throw new PricingStaleError(modelId);
     }
 
-    const sets: string[] = [];
-    const params: unknown[] = [];
-    const push = (col: string, val: unknown): void => {
-      params.push(val); sets.push(`${col} = $${params.length}`);
-    };
-    if (multiplierNorm !== null) push("multiplier", multiplierNorm);
-    if (patch.enabled !== undefined) push("enabled", patch.enabled);
-    if (extraNorm !== EXTRA_UNSET) push("extra_system_prompt", extraNorm);
-    if (displayNameNorm !== undefined) push("display_name", displayNameNorm);
-    if (visibilityNorm !== undefined) push("visibility", visibilityNorm);
-    if (effortNorm !== EFFORT_UNSET) push("default_effort", effortNorm);
-    for (const f of PRICE_FIELDS) {
-      if (priceNorm[f] !== undefined) push(f, priceNorm[f]);
-    }
-    sets.push("lock_version = lock_version + 1");
-    sets.push("updated_at = NOW()");
-    params.push(String(ctx.adminId));
-    sets.push(`updated_by = $${params.length}::bigint`);
-
-    params.push(modelId);
     const after = await client.query<ModelPricingRowView>(
-      `UPDATE model_pricing SET ${sets.join(", ")} WHERE model_id = $${params.length}
-       RETURNING ${PRICING_COLS}`,
-      params,
+      `UPDATE model_pricing
+          SET multiplier           = CASE WHEN $2::boolean  THEN $3::numeric ELSE multiplier END,
+              enabled              = CASE WHEN $4::boolean  THEN $5::boolean ELSE enabled END,
+              extra_system_prompt  = CASE WHEN $6::boolean  THEN $7::text    ELSE extra_system_prompt END,
+              display_name         = CASE WHEN $8::boolean  THEN $9::text    ELSE display_name END,
+              visibility           = CASE WHEN $10::boolean THEN $11::text   ELSE visibility END,
+              default_effort       = CASE WHEN $12::boolean THEN $13::text   ELSE default_effort END,
+              input_per_mtok       = CASE WHEN $14::boolean THEN $15::bigint ELSE input_per_mtok END,
+              output_per_mtok      = CASE WHEN $16::boolean THEN $17::bigint ELSE output_per_mtok END,
+              cache_read_per_mtok  = CASE WHEN $18::boolean THEN $19::bigint ELSE cache_read_per_mtok END,
+              cache_write_per_mtok = CASE WHEN $20::boolean THEN $21::bigint ELSE cache_write_per_mtok END,
+              lock_version         = lock_version + 1,
+              updated_at           = NOW(),
+              updated_by           = $22::bigint
+        WHERE model_id = $1
+        RETURNING model_id, display_name,
+                  input_per_mtok::text       AS input_per_mtok,
+                  output_per_mtok::text      AS output_per_mtok,
+                  cache_read_per_mtok::text  AS cache_read_per_mtok,
+                  cache_write_per_mtok::text AS cache_write_per_mtok,
+                  multiplier::text           AS multiplier,
+                  enabled, sort_order, updated_at,
+                  updated_by::text           AS updated_by,
+                  visibility, extra_system_prompt, default_effort, lock_version`,
+      [
+        modelId,
+        multiplierNorm !== null,
+        multiplierNorm,
+        patch.enabled !== undefined,
+        patch.enabled ?? null,
+        extraNorm !== EXTRA_UNSET,
+        extraNorm === EXTRA_UNSET ? null : extraNorm,
+        displayNameNorm !== undefined,
+        displayNameNorm ?? null,
+        visibilityNorm !== undefined,
+        visibilityNorm ?? null,
+        effortNorm !== EFFORT_UNSET,
+        effortNorm === EFFORT_UNSET ? null : effortNorm,
+        priceNorm.input_per_mtok !== undefined,
+        priceNorm.input_per_mtok ?? null,
+        priceNorm.output_per_mtok !== undefined,
+        priceNorm.output_per_mtok ?? null,
+        priceNorm.cache_read_per_mtok !== undefined,
+        priceNorm.cache_read_per_mtok ?? null,
+        priceNorm.cache_write_per_mtok !== undefined,
+        priceNorm.cache_write_per_mtok ?? null,
+        String(ctx.adminId),
+      ],
     );
 
     const b = before.rows[0], a = after.rows[0];

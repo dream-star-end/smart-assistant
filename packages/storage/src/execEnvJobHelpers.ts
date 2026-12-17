@@ -247,8 +247,8 @@ export function unrefPreservedChild(job: InternalManagedJob): void {
     job.sinkProcess?.removeAllListeners('error')
     job.child.unref()
     job.sinkProcess?.unref()
-  } catch (err) {
-    void err
+  } catch {
+    // best-effort: child/sink streams may already be closed when detaching preserved job
   }
 }
 
@@ -258,8 +258,8 @@ export function destroyChildStreamsAndUnref(job: InternalManagedJob): void {
     job.child.stderr?.destroy()
     job.child.unref()
     job.sinkProcess?.unref()
-  } catch (err) {
-    void err
+  } catch {
+    // best-effort: child stdio streams may already be destroyed before unref
   }
 }
 
@@ -453,8 +453,8 @@ export function createManagedJobRecord(opts: {
       .then((ticks) => {
         job.startTimeTicks = ticks
       })
-      .catch((err) => {
-        void err
+      .catch(() => {
+        // best-effort: /proc startTimeTicks unavailable on non-Linux or exited process; falls back to null
       })
   }
   return job
@@ -539,14 +539,14 @@ function forceKillUnreapedChild(child: ChildProcess): boolean {
     try {
       process.kill(-pgid, 'SIGKILL')
       signaled = true
-    } catch (err) {
-      void err
+    } catch {
+      // best-effort: process group may already have exited before SIGKILL
     }
   }
   try {
     if (child.kill('SIGKILL')) signaled = true
-  } catch (err) {
-    void err
+  } catch {
+    // best-effort: direct child process may already be exited/reaped before SIGKILL
   }
   return signaled
 }
@@ -556,8 +556,8 @@ function destroyRawChildStreams(child: ChildProcess): void {
     child.stdout?.destroy()
     child.stderr?.destroy()
     child.unref()
-  } catch (err) {
-    void err
+  } catch {
+    // best-effort: raw child streams may already be destroyed during abort cleanup
   }
 }
 
@@ -604,8 +604,8 @@ export function cleanupPendingStartSync(
     destroySinkParentPipes(slot.sink.sinkProcess)
     try {
       slot.sink.sinkProcess.kill('SIGKILL')
-    } catch (err) {
-      void err
+    } catch {
+      // best-effort: sink process may already have exited during sync cleanup
     }
     scheduleUnlinkRotatingLogPair(slot.sink.stdoutLogPath)
     scheduleUnlinkRotatingLogPair(slot.sink.stderrLogPath)
@@ -647,8 +647,8 @@ export async function cleanupAbortedStartAsync(opts: {
     destroySinkParentPipes(opts.sink.sinkProcess)
     try {
       opts.sink.sinkProcess.kill('SIGKILL')
-    } catch (err) {
-      void err
+    } catch {
+      // best-effort: sink process may already have exited during async abort cleanup
     }
     await unlinkRotatingLogPairAsync(opts.sink.stdoutLogPath)
     await unlinkRotatingLogPairAsync(opts.sink.stderrLogPath)

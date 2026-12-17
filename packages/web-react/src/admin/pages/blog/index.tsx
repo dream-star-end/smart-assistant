@@ -1,7 +1,7 @@
 import { Check, Eye, EyeOff, Image as ImageIcon, PenLine, Sparkles, SquarePen, X } from 'lucide-react'
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { BlogProse, type BlogImageSource } from '../../../components/tutorials/blog/BlogArticle'
-import { blogCategoryLabel } from '../../../components/tutorials/blog/blogLib'
+import { blogCategoryLabel } from '../../../lib/blogLib'
 import { Alert, Button, ListSkeleton, Textarea, useToast } from '../../../components/ui'
 import { apiErrorMessage } from '../../../lib/api'
 import { adminApi } from '../../../lib/api/admin'

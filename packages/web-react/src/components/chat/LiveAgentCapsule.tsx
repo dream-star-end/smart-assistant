@@ -35,15 +35,15 @@ import {
   PinnedBackgroundTasksPanel,
   summarizeBgCommand,
 } from "./PinnedBackgroundTasksPanel";
-import { SwarmElapsedTicker } from "./SwarmElapsedTicker";
+import { SwarmElapsedTicker } from "../ui/SwarmElapsedTicker";
 import type { SwarmOpenRequest } from "../../lib/chat/swarmDetect";
 import {
   detectSwarmAlerts,
   formatSwarmCapsuleDetail,
   isSwarmActive,
   summarizeSwarmCounts,
-} from "./swarmUtils";
-import type { TodoItem } from "./todoExtract";
+} from "../../lib/chat/swarmUtils";
+import type { TodoItem } from "../../lib/chat/todoExtract";
 import "./liveActivity.css";
 
 export type HudKind = "swarm" | "delegate" | "media" | "bg_cmd" | "schedule" | "task";
@@ -378,17 +378,18 @@ export default function LiveAgentCapsule({
     return () => window.clearInterval(id);
   }, [fastTimerRunning]);
 
-  const slowCountdownRunning = !fastTimerRunning && enabledCrons.length > 0;
+  const countdownCrons = fastTimerRunning ? null : enabledCrons;
   useEffect(() => {
-    if (!slowCountdownRunning) return;
+    if (!countdownCrons?.length) return;
     setNow(Date.now());
     const id = window.setInterval(() => setNow(Date.now()), 30_000);
     return () => window.clearInterval(id);
-  }, [slowCountdownRunning, visibleSessionCrons]);
+  }, [countdownCrons]);
 
+  const empty = activeOrder.length === 0;
   useEffect(() => {
-    if (activeOrder.length === 0 && expanded) setExpanded(false);
-  }, [activeOrder.length, expanded]);
+    if (empty && expanded) setExpanded(false);
+  }, [empty, expanded]);
 
   if (activeOrder.length === 0) return null;
 

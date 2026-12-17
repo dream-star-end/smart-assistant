@@ -97,14 +97,25 @@ export async function importCatalogEntries(input: {
     if (!real.startsWith(base + sep)) throw new Error('file is outside the manifest dir')
     return readFile(real)
   }
+  const existingKeys = new Set<string>()
+  if (input.entries.length > 0) {
+    const existingRes = await input.pool.query<{ source: string; source_track_id: string }>(
+      `SELECT source, source_track_id
+         FROM studio_music_catalog
+        WHERE (source, source_track_id) IN (
+          SELECT u.source, u.source_track_id
+            FROM unnest($1::text[], $2::text[]) AS u(source, source_track_id)
+        )`,
+      [input.entries.map((e) => e.source), input.entries.map((e) => e.sourceTrackId)],
+    )
+    for (const row of existingRes.rows) {
+      existingKeys.add(`${row.source}:${row.source_track_id}`)
+    }
+  }
   for (const e of input.entries) {
     const key = `${e.source}:${e.sourceTrackId}`
     try {
-      const exists = await input.pool.query(
-        'SELECT 1 FROM studio_music_catalog WHERE source = $1 AND source_track_id = $2',
-        [e.source, e.sourceTrackId],
-      )
-      if (exists.rowCount) {
+      if (existingKeys.has(key)) {
         out.skipped.push(key)
         continue
       }
@@ -119,6 +130,7 @@ export async function importCatalogEntries(input: {
       }
       const audioSha = await input.blobs.putSite(audio, e.mime)
       const evidenceSha = await input.blobs.putSite(shot, 'image/png')
+      // sast-ignore: SEC-SAST-UNBOUNDED-LOOP-AWAIT -- CLI catalog importer needs per-entry INSERT error isolation into out.failed
       const ins = await input.pool.query(
         `INSERT INTO studio_music_catalog(id, title, artist, source, source_track_id, landing_url, license,
            license_url, attribution_required, attribution_text, duration_ms, bpm, moods, genres, vocals,

@@ -191,7 +191,29 @@ export async function evaluateLegacyRetirementReadiness(
       `SELECT COUNT(*)::text AS cnt
          FROM request_finalize_journal
         WHERE state IN ('inflight', 'finalizing')
-          AND ${buildLegacyJournalMatchPredicate('$1', '$2')}`,
+          AND (
+            ctx->>'remoteNativeBillingRecovery' = ANY($1::text[])
+            OR ctx->'remoteNativeBillingRecovery'->>'version' = ANY($1::text[])
+            OR ctx->>'recoveryVersion' = ANY($1::text[])
+            OR (
+              ctx ? 'remoteNativeBillingRecovery'
+              AND COALESCE(
+                ctx->'remoteNativeBillingRecovery'->>'version',
+                ctx->>'remoteNativeBillingRecovery',
+                ''
+              ) <> 'remote-native-v4'
+            )
+            OR (
+              ctx ? 'remoteNative'
+              AND COALESCE(
+                ctx->'remoteNativeBillingRecovery'->>'version',
+                ctx->>'remoteNativeBillingRecovery',
+                ''
+              ) <> 'remote-native-v4'
+            )
+            OR ctx#>>'{executionBackend,kind}' = ANY($2::text[])
+            OR ctx#>>'{remoteNative,scope,backendKind}' = ANY($2::text[])
+          )`,
       [recoveryVersions, backendKinds],
     ),
   ])
@@ -339,7 +361,29 @@ export function createLegacyBillingReadOnlyShell(
         `SELECT COUNT(*)::text AS cnt
            FROM request_finalize_journal
           WHERE state IN ('inflight', 'finalizing')
-            AND ${buildLegacyJournalMatchPredicate('$1', '$2')}`,
+            AND (
+              ctx->>'remoteNativeBillingRecovery' = ANY($1::text[])
+              OR ctx->'remoteNativeBillingRecovery'->>'version' = ANY($1::text[])
+              OR ctx->>'recoveryVersion' = ANY($1::text[])
+              OR (
+                ctx ? 'remoteNativeBillingRecovery'
+                AND COALESCE(
+                  ctx->'remoteNativeBillingRecovery'->>'version',
+                  ctx->>'remoteNativeBillingRecovery',
+                  ''
+                ) <> 'remote-native-v4'
+              )
+              OR (
+                ctx ? 'remoteNative'
+                AND COALESCE(
+                  ctx->'remoteNativeBillingRecovery'->>'version',
+                  ctx->>'remoteNativeBillingRecovery',
+                  ''
+                ) <> 'remote-native-v4'
+              )
+              OR ctx#>>'{executionBackend,kind}' = ANY($2::text[])
+              OR ctx#>>'{remoteNative,scope,backendKind}' = ANY($2::text[])
+            )`,
         [recoveryVersions, backendKinds],
       )
       return parseNonNegativeCount(res.rows[0]?.cnt)

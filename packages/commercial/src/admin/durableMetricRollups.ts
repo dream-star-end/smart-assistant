@@ -255,15 +255,29 @@ export async function flushDurableMetricRollups(): Promise<void> {
   const component = process.env.OC_EGRESS_PROCESS === "1" ? "egress" : "master";
 
   flushInFlight = tx(async (client) => {
-    for (const row of snapshots) {
+    if (snapshots.length > 0) {
       await client.query(
         `INSERT INTO telemetry_metric_rollups
            (process_run_id,bucket_start,instance_id,slot,component,
             control_plane_release,control_plane_commit,metric,labels_hash,labels,
             histogram_bounds,histogram_counts,sample_count,sample_sum,sample_min,sample_max,
             counter_value,updated_at)
-         VALUES ($1,to_timestamp($2/1000.0),$3,$4,$5,$6,$7,$8,$9,$10::jsonb,
-                 $11::double precision[],$12::bigint[],$13,$14,$15,$16,0,NOW())
+         SELECT $1,to_timestamp(u.bucket_start_ms/1000.0),$2,$3,$4,$5,$6,u.metric,u.labels_hash,u.labels,
+                ARRAY(SELECT jsonb_array_elements_text(u.bounds)::double precision),
+                ARRAY(SELECT jsonb_array_elements_text(u.counts)::bigint),
+                u.sample_count,u.sample_sum,u.sample_min,u.sample_max,0,NOW()
+           FROM jsonb_to_recordset($7::jsonb) AS u(
+             bucket_start_ms double precision,
+             metric text,
+             labels_hash char(64),
+             labels jsonb,
+             bounds jsonb,
+             counts jsonb,
+             sample_count bigint,
+             sample_sum double precision,
+             sample_min double precision,
+             sample_max double precision
+           )
          ON CONFLICT (process_run_id,bucket_start,metric,labels_hash) DO UPDATE SET
            instance_id=EXCLUDED.instance_id, slot=EXCLUDED.slot,
            component=EXCLUDED.component,
@@ -275,9 +289,28 @@ export async function flushDurableMetricRollups(): Promise<void> {
            sample_count=EXCLUDED.sample_count, sample_sum=EXCLUDED.sample_sum,
            sample_min=EXCLUDED.sample_min, sample_max=EXCLUDED.sample_max,
            updated_at=NOW()`,
-        [processRunId, row.bucketStartMs, instanceId, slot, component, release, commit,
-          row.metric, row.labelsHash, JSON.stringify(row.labels), row.bounds, row.counts,
-          row.sampleCount, row.sampleSum, row.sampleMin, row.sampleMax],
+        [
+          processRunId,
+          instanceId,
+          slot,
+          component,
+          release,
+          commit,
+          JSON.stringify(
+            snapshots.map((row) => ({
+              bucket_start_ms: row.bucketStartMs,
+              metric: row.metric,
+              labels_hash: row.labelsHash,
+              labels: row.labels,
+              bounds: row.bounds,
+              counts: row.counts,
+              sample_count: row.sampleCount,
+              sample_sum: row.sampleSum,
+              sample_min: row.sampleMin,
+              sample_max: row.sampleMax,
+            })),
+          ),
+        ],
       );
     }
     if (persistDroppedCounter) {

@@ -14,10 +14,10 @@ import type { ConfirmChoice, ConfirmOpts } from "../components/ui/ConfirmDialog"
 import { accountDraftKey, NEW_COMPOSER_DRAFT_KEY, readDraft } from "../lib/composerDraft";
 import { composerAttachmentCache } from "../lib/composerAttachments";
 import { isTaskboardEnabled } from "../lib/taskboardFeature";
-import type { ToolCardActions, SystemActionCardActions, ChatInteraction, ArtifactInspectTarget } from "../components/tool/context";
-import { isBrowserStepMessage } from "../components/tool/browserDetect";
-import type { LiveBrowserHandoffRequest, PaneTab } from "../components/InspectorPanel";
-import type { ToolLike } from "../components/tool/format";
+import type { ToolCardActions, SystemActionCardActions, ChatInteraction, ArtifactInspectTarget } from "../lib/chat/tool/context";
+import { isBrowserStepMessage } from "../lib/chat/tool/browserDetect";
+import type { LiveBrowserHandoffRequest, PaneTab } from "../lib/chat/inspectorState";
+import type { ToolLike } from "../lib/chat/tool/format";
 import type { ChatMessage, ChatSession } from "../lib/chat/model";
 import { preciseRetryEligible } from "../lib/chat/socket";
 import { manualTaskContinuationSource } from "../lib/chat/manualTaskContinuation";
@@ -34,7 +34,7 @@ import type { ImplicitReason } from "./useResponseRatings";
 import type { ChatError } from "../components/ErrorBanner";
 import type { SaveToProjectRequest } from "../components/project/SaveToProjectDialog";
 import type { ToastFn } from "../components/ui/Toast";
-import type { BlogDraft } from "../components/tutorials/blog/blogLib";
+import type { BlogDraft } from "../lib/blogLib";
 import {
   retryModelSwitchConfirmationAction,
   type RetryModelSwitchConfirmationTarget,
@@ -448,7 +448,7 @@ export function useChatCardActions({
         toast("原消息包含附件，文字已填入输入框，如需带附件发送请重新添加", "info");
       }
     },
-    [activeId, confirmDialog, identity?.userId, loadExactUserMessage, loadExactOrToast, setComposerPrefill, setMessageReplyTarget, toast],
+    [activeId, confirmDialog, identity?.userId, loadExactOrToast, setComposerPrefill, setMessageReplyTarget, toast],
   );
 
   // Editing resolves the exact failed user row. Error-card execution uses

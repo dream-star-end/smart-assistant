@@ -23,7 +23,7 @@ import {
   resolveGuardMode,
   type GuardMode,
   type HookDecision,
-} from './agentEfficiencyGuard.js'
+} from './execEnv/efficiencyShellGuard.js'
 import {
   evaluateActionPolicy,
   isActionPolicyEnabled,

@@ -17,8 +17,7 @@ import type { WechatPayV3Client } from "../../payment/wechat/client.js";
 import type { V3SupervisorDeps } from "../../agent-sandbox/v3supervisor.js";
 import type { RemoteHostTester } from "../../remoteHosts/service.js";
 import type { AccountHealthTracker } from "../../account-pool/health.js";
-import type { AnthropicProxyHandler, FallbackRateLimiter as _FallbackType } from "../proxy/shared.js";
-import { FallbackRateLimiter } from "../proxy/shared.js";
+import type { AnthropicProxyHandler } from "../proxy/shared.js";
 import type { ExternalModelsHandler } from "../proxy/externalModels.js";
 import type { ExternalUsageHandler } from "../proxy/externalUsage.js";
 import type { ExternalDeveloperApiHandler } from "../proxy/externalGateway/handler.js";
@@ -45,13 +44,11 @@ import type { StudioHttpDeps } from "../../media-studio/http.js";
 import type { PendingDecisionsService } from "../../pendingDecisions/index.js";
 import type { ResearchLibraryRouteDeps } from "../../research/libraryRoutes.js";
 import type { ThumbnailDiskCache } from "../mediaThumbnail.js";
-import {
-  checkRateLimit,
-  recordRateLimitEvent,
-  type RateLimitConfig,
-  type RateLimitDecision,
-  type RateLimitRedis,
+import type {
+  RateLimitConfig,
+  RateLimitRedis,
 } from "../../middleware/rateLimit.js";
+import { DEFAULT_RATE_LIMITS, enforceRateLimit } from "../../middleware/httpRateLimit.js";
 import { resolveConfigWithLegacy } from "../../configRegistry/index.js";
 import { UID_RE } from "../../configRegistry/specs/helpers.js";
 import { HttpError, refreshClientIpFromRequest } from "../util.js";
@@ -203,81 +200,13 @@ export interface CommercialHttpDeps {
   externalDeveloperApi?: ExternalDeveloperApiHandler;
 }
 
-export const DEFAULT_RATE_LIMITS = {
-  register: { scope: "register", windowSeconds: 60, max: 5 } satisfies RateLimitConfig,
-  login: { scope: "login", windowSeconds: 60, max: 30 } satisfies RateLimitConfig,
-  loginIpAccount: { scope: "login_ip_account", windowSeconds: 60, max: 5 } satisfies RateLimitConfig,
-  loginEmail: { scope: "login_email", windowSeconds: 1800, max: 20 } satisfies RateLimitConfig,
-  requestReset: { scope: "request_reset", windowSeconds: 60, max: 3 } satisfies RateLimitConfig,
-  resendVerify: { scope: "resend_verify", windowSeconds: 60, max: 3 } satisfies RateLimitConfig,
-  verifyEmail: { scope: "verify_email", windowSeconds: 60, max: 10 } satisfies RateLimitConfig,
-  verifyEmailEmail: { scope: "verify_email_email", windowSeconds: 1800, max: 10 } satisfies RateLimitConfig,
-  hupiCreate: { scope: "hupi_create", windowSeconds: 3600, max: 10 } satisfies RateLimitConfig,
-  refresh: { scope: "refresh", windowSeconds: 60, max: 30 } satisfies RateLimitConfig,
-  logout: { scope: "logout", windowSeconds: 60, max: 30 } satisfies RateLimitConfig,
-  feedback: { scope: "feedback", windowSeconds: 60, max: 5 } satisfies RateLimitConfig,
-  clientErrors: { scope: "client_errors", windowSeconds: 60, max: 30 } satisfies RateLimitConfig,
-  responseRating: { scope: "response_rating", windowSeconds: 60, max: 60 } satisfies RateLimitConfig,
-};
+export { DEFAULT_RATE_LIMITS, enforceRateLimit };
 
 export function hashEmailForRateLimit(email: string): string {
   const normalized = email.trim().toLowerCase();
   return createHash("sha256").update(normalized).digest("hex").slice(0, 16);
 }
 
-const _rlFallbacks = new Map<string, _FallbackType>();
-let _lastRlFallbackWarnAt = 0;
-
-function fallbackLimiterFor(cfg: RateLimitConfig): FallbackRateLimiter {
-  const key = `${cfg.scope}:${cfg.windowSeconds}:${cfg.max}:${cfg.keyPrefix ?? ""}`;
-  let limiter = _rlFallbacks.get(key);
-  if (!limiter) {
-    const cap = Math.max(1, Math.ceil(cfg.max / 3));
-    limiter = new FallbackRateLimiter(cfg.windowSeconds, cap);
-    _rlFallbacks.set(key, limiter);
-  }
-  return limiter;
-}
-
-export async function enforceRateLimit(
-  deps: CommercialHttpDeps,
-  cfg: RateLimitConfig,
-  identifier: string,
-): Promise<void> {
-  if (typeof identifier !== "string" || identifier.length === 0 || identifier.length > 256) {
-    throw new Error(
-      `enforceRateLimit: invalid identifier (length=${typeof identifier === "string" ? identifier.length : "non-string"})`,
-    );
-  }
-  let decision: RateLimitDecision;
-  try {
-    decision = await checkRateLimit(deps.redis, cfg, identifier);
-  } catch (err) {
-    const limiter = fallbackLimiterFor(cfg);
-    const allowed = limiter.tryAcquire(identifier);
-    decision = {
-      allowed,
-      count: 0,
-      limit: limiter.maxPerKey,
-      retryAfterSeconds: cfg.windowSeconds,
-      key: `fallback:${cfg.scope}`,
-    };
-    const now = Date.now();
-    if (now - _lastRlFallbackWarnAt > 30_000) {
-      _lastRlFallbackWarnAt = now;
-      rootLogger.warn("rate-limit Redis unavailable; using per-process fallback (degraded, blue-green not aggregated)", {
-        scope: cfg.scope,
-        err: err instanceof Error ? err.message : String(err),
-      });
-    }
-  }
-  if (!decision.allowed) {
-    void recordRateLimitEvent(cfg.scope, identifier, true);
-    throw new HttpError(429, "RATE_LIMITED", "too many requests, slow down", {
-      extraHeaders: { "Retry-After": decision.retryAfterSeconds },
-    });
-  }
-}
 
 export async function resolveLaneAndApply(
   req: IncomingMessage,

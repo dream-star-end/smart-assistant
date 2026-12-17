@@ -37,8 +37,11 @@ async function adminContainer(q: Pick<Pool,'query'> | PoolClient, adminId: strin
   return c
 }
 async function profile(q: Pick<Pool,'query'> | PoolClient, id: string, lock=false) {
-  const r=(await q.query(`SELECT p.*,n.ssh_host,n.ssh_port,n.ssh_user,n.key_id,n.host_key_fp,n.status AS node_status,n.disabled_by AS node_disabled
-    FROM remote_agent_profiles p JOIN remote_agent_nodes n ON n.id=p.node_id WHERE p.id=$1 ${lock?'FOR UPDATE OF p,n':''}`,[id])).rows[0]
+  const r=(await (lock
+    ? q.query(`SELECT p.*,n.ssh_host,n.ssh_port,n.ssh_user,n.key_id,n.host_key_fp,n.status AS node_status,n.disabled_by AS node_disabled
+      FROM remote_agent_profiles p JOIN remote_agent_nodes n ON n.id=p.node_id WHERE p.id=$1 FOR UPDATE OF p,n`,[id])
+    : q.query(`SELECT p.*,n.ssh_host,n.ssh_port,n.ssh_user,n.key_id,n.host_key_fp,n.status AS node_status,n.disabled_by AS node_disabled
+      FROM remote_agent_profiles p JOIN remote_agent_nodes n ON n.id=p.node_id WHERE p.id=$1`,[id]))).rows[0]
   requireCommission(r && r.engine==='codex' && r.runner_mode==='app-server' && r.profile_name==='default' &&
     ['active','degraded'].includes(r.status) && r.disabled_by!=='admin' && ['active','degraded'].includes(r.node_status) && r.node_disabled!=='admin','PROFILE_UNAVAILABLE')
   return r
