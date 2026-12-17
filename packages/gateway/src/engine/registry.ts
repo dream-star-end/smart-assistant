@@ -17,6 +17,7 @@ import {
   type PromptPrivacyPolicy,
   type RemoteExecutionBackend,
   isRemoteDriverExecutionBackend,
+  REMOTE_DRIVER_BACKEND,
   parseRemoteDriverExecutionBackend,
   CODEX_ENGINE_MODEL_IDS,
   CURSOR_ENGINE_MODEL_IDS,
@@ -28,6 +29,7 @@ import {
 import type { AgentDef } from '@openclaude/storage'
 import type { IntelligentUiApplied } from '../promptSlots.js'
 import type { SubprocessRunnerOpts } from '../subprocessRunner.js'
+import { createFailureRecorder } from './failureEvidence.js'
 import type { EngineAdapter } from './engineAdapter.js'
 
 /**
@@ -384,6 +386,23 @@ export interface CreateEngineRuntimeOpts {
 
 /** 构造 engine adapter。未注册 engine → fail-closed 抛错(v5 硬闸的升级形态)。 */
 export function createEngine(
+  engineId: string,
+  opts: EngineCreateOpts,
+  runtimeOpts?: CreateEngineRuntimeOpts,
+): EngineAdapter {
+  try {
+    return constructEngine(engineId, opts, runtimeOpts)
+  } catch (error) {
+    createFailureRecorder({
+      engineId, sessionKey: opts.sessionKey, remote: Boolean(opts.executionBackend),
+      operationId: opts.executionBackend?.operationId,
+      generation: opts.executionBackend?.kind === REMOTE_DRIVER_BACKEND ? opts.executionBackend.generation : undefined,
+    })({ stage: 'create', error })
+    throw error
+  }
+}
+
+function constructEngine(
   engineId: string,
   opts: EngineCreateOpts,
   runtimeOpts?: CreateEngineRuntimeOpts,

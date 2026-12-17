@@ -15,6 +15,7 @@ import {
   skillOverlayManifestSha256,
   type IdentityCompatRuntimeContext,
 } from '@openclaude/storage'
+import { runnerFailureRecorder } from '../engine/failureEvidence.js'
 import { parseCc5ResumeId } from '../engine/cc5ResumeId.js'
 import type { EngineAdapter } from '../engine/engineAdapter.js'
 import { probeResumeArtifact } from '../engine/resumeArtifacts.js'
@@ -422,14 +423,32 @@ export function attachSessionRunnerListeners(
       deps.onCcbTaskNotificationDelivered?.(session, payload)
     },
   )
+  // A persistent CLI can fail between turns (including preheat). During a
+  // turn its own listener has richer correlation and owns the same events.
+  const outsideTurn = () => session.runner === runner && !session._plannedTeardown &&
+    !session._replacing && !session._persistActiveTurn && !session._idleInternalTurns
+  let background = runnerFailureRecorder(runner, deps.sessionKey)
+  runner.on('error', (error) => {
+    if (outsideTurn()) background({ stage: 'runner', error })
+  })
+  runner.on('parse_error', (payload) => {
+    if (outsideTurn()) background({ stage: 'parse', error: payload?.err ?? payload?.error })
+  })
+  runner.on('overflow', (info) => {
+    if (outsideTurn()) background({ stage: 'overflow', bytes: info?.size })
+  })
   runner.on('session_id', (id: string) => handleRunnerSessionId(session, runner, id, deps))
   runner.on('spawn', (info: { resumed: boolean }) => {
     if (session.runner !== runner) return
+    background = runnerFailureRecorder(runner, deps.sessionKey)
     if (!info.resumed) session._lastCcbCumulativeCost = 0
   })
-  runner.on('exit', (info: { code: number | null; signal: string | null; crashed: boolean }) =>
-    handleRunnerExit(session, runner, info, deps),
-  )
+  runner.on('exit', (info: { code: number | null; signal: string | null; crashed: boolean }) => {
+    if (outsideTurn() && info.crashed && info.signal !== 'SIGTERM') {
+      background({ stage: 'exit', exitCode: info.code, signal: info.signal })
+    }
+    handleRunnerExit(session, runner, info, deps)
+  })
 }
 
 export function needsSessionReplacement(args: {

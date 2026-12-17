@@ -20,6 +20,7 @@ import type { GrokExecutionDescriptor, ServiceTier } from '@openclaude/protocol'
  * 硬约束:底座原生消息形状(CCB stream-json SdkMessage、codex fake-SDK
  * RunnerMessage)只允许存在于各 adapter 内部,不得跨出 engine/ 模块。
  */
+import type { RecordEngineFailure } from './failureEvidence.js'
 import type { EngineRouteSetters } from './routeOverrides.js'
 import type { EventEmitter } from 'node:events'
 import type { OpenClaudeConfig } from '@openclaude/storage'
@@ -376,6 +377,8 @@ export interface AutomaticRetryState {
 /** 一次 turn 的入参。spec 契约字段之外,M0 为保 CCB 成本 delta 基线逐字节不变,
  *  额外携带 sessionTotals ref / toolUseIdToName(spec 明示允许 totals ref 方案)。 */
 export interface TurnParams {
+  /** In-process diagnostics only. Capture causes before pool/driver projection. */
+  onEngineFailure?: RecordEngineFailure
   /** Frozen user no-write restriction for this advisor turn, including retries. */
   readOnly?: boolean
   /** Explicit per-turn permissionMode override (subject to non-bridged policy; forced-unattended engines surface degradation). */

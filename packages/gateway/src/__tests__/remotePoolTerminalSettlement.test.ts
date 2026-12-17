@@ -15,6 +15,7 @@
 import assert from 'node:assert/strict'
 import { createHash, generateKeyPairSync, randomUUID, sign } from 'node:crypto'
 import { mkdtempSync, rmSync } from 'node:fs'
+import { readFile } from 'node:fs/promises'
 import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -46,6 +47,19 @@ const {
   insertQueuedTurnDispatch,
 } = await import('@openclaude/storage')
 const { SessionManager } = await import('../sessionManager.js')
+const { engineFailureJournal } = await import('../engine/failureJournal.js')
+
+async function failuresFor(dispatchId: string) {
+  await engineFailureJournal.drain()
+  const file = join(testHome, 'logs', 'engine-failures', 'failures.0.jsonl')
+  const records = await readFile(file, 'utf8').catch((err) => {
+    if (err.code === 'ENOENT') return ''
+    throw err
+  })
+  return records.split('\n').filter(Boolean).map(line => JSON.parse(line) as Record<string, unknown>)
+    .filter(record => record.dispatchId === dispatchId)
+}
+
 const { registerRemoteDriverAdapter } = await import('../engine/registry.js')
 const {
   __resetIntelligentUiDesiredCacheForTests,
@@ -100,7 +114,7 @@ interface HarnessCallbackContext {
   readonly session: Awaited<ReturnType<InstanceType<typeof SessionManager>['getOrCreate']>>
   readonly pushPollFrame: (frame: RemoteRelayedFrame) => void
   readonly enqueueTool: (callId: string, remoteAlias: string, args: Record<string, unknown>) => void
-  readonly enqueueTerminal: (status?: 'success' | 'error' | 'interrupted', terminalId?: string) => void
+  readonly enqueueTerminal: (status?: 'success' | 'error' | 'interrupted', terminalId?: string, errorCode?: string) => void
   readonly askPermission: (raw: Record<string, unknown>) => Promise<Record<string, unknown>>
   readonly nativeSessionId: string
   readonly admitCount: () => number
@@ -235,7 +249,7 @@ async function createScriptedSettlementHarness(t: TestContext, options: Scripted
     })
   }
 
-  const enqueueTerminal = (status: 'success' | 'error' | 'interrupted' = 'success', terminalId = `term-${pollSeq + 1}`): void => {
+  const enqueueTerminal = (status: 'success' | 'error' | 'interrupted' = 'success', terminalId = `term-${pollSeq + 1}`, errorCode?: string): void => {
     const usageSeq = pollSeq + 1
     pushPollFrame({
       kind: 'security',
@@ -275,7 +289,7 @@ async function createScriptedSettlementHarness(t: TestContext, options: Scripted
         rawFrameRef: { channel: 'native', frameSeq: termSeq, sha256: 'c'.repeat(64) },
         driverId,
         driverVersion: '4.0.0',
-        payload: { kind: 'turnTerminal', terminalId, status },
+        payload: { kind: 'turnTerminal', terminalId, status, ...(errorCode ? { errorCode } : {}) },
       },
     })
     pushPollFrame({
@@ -705,6 +719,26 @@ async function createScriptedSettlementHarness(t: TestContext, options: Scripted
   }
 }
 
+test('native error code is retained before driver classification without replaying a tool or creating an extra tape',
+  { timeout: 15_000 }, async (t) => {
+    const h = await createScriptedSettlementHarness(t, {
+      onNewTurn: async ({ enqueueTerminal }) => {
+        enqueueTerminal('error', 'terminal-evidence', 'REMOTE_SOCKET_REJECTED_OBSERVE_ERRNO_5')
+      },
+      executeTool: async () => { throw new Error('unexpected tool') },
+    })
+    const res = await h.submitDurableTurn('private-turn-do-not-log')
+    const rows = await failuresFor(res.dispatchId)
+    assert.equal(rows[0]?.stage, 'remote_terminal')
+    assert.equal(rows[0]?.location, 'remote')
+    assert.equal(rows[0]?.code, 'REMOTE_SOCKET_REJECTED_OBSERVE_ERRNO_5')
+    assert.equal(rows[0]?.operationId, h.session.runner.executionBackend?.operationId)
+    assert.equal(rows[0]?.generation, '1')
+    assert.ok(rows.some(row => row.stage === 'summary'))
+    assert.doesNotMatch(JSON.stringify(rows), /private-turn-do-not-log/)
+    assert.equal(h.sentPayloads.length, 1)
+  })
+
 test(
   'mid-turn CC5_TOOLHOST_EXECUTION_UNKNOWN after completed tool persists crashed tape and terminal inbox once (INC-20261116-REMOTE-V4-FENCE-ORPHAN)',
   { timeout: 15_000 },
@@ -730,6 +764,10 @@ test(
     assert.equal(tape.status, 'crashed')
     assert.equal(tape.errorCode, 'RUNNER_CRASHED')
     assert.match(String(tape.errorDetail ?? ''), /CC5_TOOLHOST_EXECUTION_UNKNOWN/)
+    const failures = await failuresFor(res.dispatchId)
+    assert.match(JSON.stringify(failures), /CC5_TOOLHOST_EXECUTION_UNKNOWN/)
+    assert.equal(failures[0]?.engine, 'ccb')
+    assert.equal(failures[0]?.location, 'remote')
     assert.equal(tape.tools?.length, 2, 'completed and in-flight tool entries must both be preserved on crash tape')
     assert.equal(tape.tools?.[0]?.toolName, 'ReadImage')
     assert.equal(tape.tools?.[0]?.completed, true)
@@ -786,6 +824,7 @@ test(
     const tape = h.sentPayloads[0]!
     assert.equal(tape.status, 'interrupted')
     assert.equal(tape.errorCode, 'USER_CANCELLED')
+    assert.deepEqual(await failuresFor(res.dispatchId), [])
     assert.equal(res.inboxRow?.state, 'terminal')
     assert.equal(res.inboxRow?.outcome, 'interrupted')
 
@@ -837,6 +876,7 @@ test(
     const tape = h.sentPayloads[0]!
     assert.equal(tape.status, 'interrupted')
     assert.equal(tape.errorCode, 'SERVICE_RESTART')
+    assert.deepEqual(await failuresFor(res.dispatchId), [])
     assert.equal(tape.waiveReason, 'no_response')
     assert.equal(res.inboxRow?.state, 'terminal')
     assert.equal(res.inboxRow?.outcome, 'interrupted')

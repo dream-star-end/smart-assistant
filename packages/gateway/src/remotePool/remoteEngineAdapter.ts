@@ -312,6 +312,11 @@ export class RemoteEngineAdapter extends EventEmitter implements EngineAdapter {
         typeof payload.errorCode === 'string' &&
         payload.errorCode.length > 0
       ) {
+        if (payload.status === 'error' && !userCancelled && !interruptReason) {
+          params.onEngineFailure?.({
+            stage: 'remote_terminal', code: payload.errorCode, secondaryCode: state.presentationErrorCode,
+          })
+        }
         state.terminalErrorCode = payload.errorCode
       }
       if (payload.kind === 'usage') {

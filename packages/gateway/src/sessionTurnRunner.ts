@@ -2,6 +2,7 @@
  * Session turn execution facade (one turn attempt + retry wrapper).
  * Delegates state/events/terminal/finalization/retry mechanics to `src/session/turn*.ts`.
  */
+import { runnerFailureRecorder } from './engine/failureEvidence.js'
 import { normalizeAssistantOutputUiFences } from './uiFenceNormalize.js'
 import type { GrokExecutionDescriptor } from '@openclaude/protocol'
 import { withinMcpCallerScope } from './delegateContext.js'
@@ -371,6 +372,7 @@ function submitEngineTurnAttempt(args: {
     }
     submittedTurn = withinMcpCallerScope(state.mcpCallerScope, () => session.runner.submitTurn({
       input: params.userTextOrBlocks,
+      onEngineFailure: state.recordFailure,
       readOnly: session._turnReadOnly === true,
       ...(session._turnPermissionMode !== undefined
         ? { permissionMode: session._turnPermissionMode }
@@ -416,6 +418,7 @@ function submitEngineTurnAttempt(args: {
       toolUseIdToName: session.toolUseIdToName,
     }))
   } catch (error) {
+    state.recordFailure?.({ stage: 'submit', error })
     state.detach()
     state.rejectAttempt(error)
     return
@@ -434,6 +437,7 @@ function submitEngineTurnAttempt(args: {
     const planned = host.shouldClassifyExitAsServiceRestart(session, state.runnerExitInfo)
     const reason = err instanceof Error ? err.message : String(err)
     const admissionCode = planned ? undefined : extractRemoteAdmissionErrorCode(err)
+    if (!planned) state.recordFailure?.({ stage: 'submitted', error: err, code: admissionCode })
     const persistence = state.requestTerminalPersistence(
       planned ? 'interrupted' : 'crashed',
       reason,
@@ -442,7 +446,13 @@ function submitEngineTurnAttempt(args: {
     )
     host._trackPersistence(persistence)
   })
-  state.finalizationDone = submittedTurn.summary.then(finalize).catch((err) => {
+  let receivedSummary = false
+  state.finalizationDone = submittedTurn.summary.then((summary) => {
+    receivedSummary = true
+    return finalize(summary)
+  }).catch((err) => {
+    state.recordFailure?.({ stage: receivedSummary ? 'finalize' : 'summary_rejected', error: err })
+    if (!receivedSummary) state.detach()
     params.onEvent({ kind: 'error', error: String(err) })
     state.resolveAttempt()
   })
@@ -472,6 +482,7 @@ function dispatchOrRenewEngineTurn(args: {
           state.rejectAttempt(error)
           return
         }
+        state.recordFailure?.({ stage: 'renew', error })
         if (error instanceof RenewTurnLeaseError && !error.retryable) {
           state.finalizationDone = finalize(
             {
@@ -508,6 +519,15 @@ function wireAndRunAttempt(
   const { session } = params
   const { runner } = session
   const deps = buildTurnRunnerDeps(host, state, params)
+  state.recordFailure = runnerFailureRecorder(runner, session.sessionKey, {
+    traceId: params.traceId, requestId: params.requestId, turnKey: params.turnKey,
+    timingDispatch: session._currentDispatch, engineAttempt: params.attemptOrdinal + 1,
+    expectedStop: () => Boolean(
+      session._plannedTeardown || state.pendingAttemptError?.errorCode === 'user_cancelled' ||
+      ['USER_CANCELLED', 'SYSTEM_INTERRUPT', 'SERVICE_RESTART'].includes(state.requestedTerminal?.errorCode ?? '') ||
+      host.shouldClassifyExitAsServiceRestart(session),
+    ),
+  })
   const events = createTurnEventHandlers(state, params, deps)
   const idleTimeoutMs = pickTurnSilentBackstopMs(session.providerTag, session.model)
   state.idleTimer = setTimeout(() => {
@@ -528,6 +548,8 @@ function wireAndRunAttempt(
       state.requestTerminalPersistence('interrupted', reason, 'IDLE_TIMEOUT', 'idle_timeout'),
     )
   }, idleTimeoutMs)
+  const handleOverflow = (info?: { size?: number }) =>
+    state.recordFailure?.({ stage: 'overflow', bytes: info?.size })
   const handleError = (err: Error) => handleRunnerErrorEvent(state, params, deps, err)
   const handleExit = (info: { code: number | null; signal: string | null; crashed: boolean }) =>
     handleRunnerExitEvent(state, params, deps, info)
@@ -545,6 +567,7 @@ function wireAndRunAttempt(
     runner.off('external_billing', events.handleExternalBilling)
     runner.off('error', handleError)
     runner.off('exit', handleExit)
+    runner.off('overflow', handleOverflow)
     runner.off('parse_error', events.handleParseError)
     runner.off('spawn', events.handleSpawn)
     runner.off('model_progress', events.handleModelProgress)
@@ -569,6 +592,7 @@ function wireAndRunAttempt(
   runner.on('external_billing', events.handleExternalBilling)
   runner.on('error', handleError)
   runner.on('exit', handleExit)
+  runner.on('overflow', handleOverflow)
   runner.on('parse_error', events.handleParseError)
   runner.on('spawn', events.handleSpawn)
   runner.on('model_progress', events.handleModelProgress)

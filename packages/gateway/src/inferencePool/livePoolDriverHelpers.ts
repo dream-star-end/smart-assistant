@@ -604,6 +604,7 @@ export async function executeUnifiedTurnLifecycle(args: {
     turnCtx.resolveSubmitted()
     turnCtx.resolveSummary(turnCtx.observedSummary)
   } catch (err) {
+    if (!turnCtx.cancelReason) turnCtx.fullParams.onEngineFailure?.({ stage: 'pool', error: err })
     turnCtx.finalized = true
     turnCtx.rejectSubmitted(err instanceof Error ? err : new Error(String(err)))
     turnCtx.resolveSummary(turnCtx.observedSummary)

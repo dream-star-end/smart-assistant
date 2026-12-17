@@ -107,6 +107,7 @@ export interface TurnAttemptParams {
 }
 
 export interface TurnAttemptState {
+  recordFailure?: import('../engine/failureEvidence.js').RecordEngineFailure
   settled: boolean
   detached: boolean
   turn: EngineTurnRun | null
