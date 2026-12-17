@@ -1086,20 +1086,19 @@ test('Phase 3B-4/5: migrates legacy assistant_preferences for adaptive/desktop/r
       assert.equal(below.hintSummary, null)
       assert.equal(below.resetAt, null)
 
-      // 2nd confirm_light -> light hint generated (<= 100 chars)
+      // OCV5-1361: confirm_light no longer triggers quota-saving light downgrade hints
       inbox.recordMetric({ userId: 'u-learn', event: 'confirm_light', createdAt: nowMs - 10_000 })
       const lightSummary = inbox.getLearningSummary('u-learn', nowMs)
       assert.equal(lightSummary.lightPreferenceCount, 2)
-      assert.ok(lightSummary.hintSummary && lightSummary.hintSummary.length <= 100)
-      assert.match(lightSummary.hintSummary, /轻量/)
+      assert.equal(lightSummary.hintSummary, null)
 
-      // 2nd escalate_retry -> combined hint generated (<= 100 chars)
+      // 2nd escalate_retry -> quality escalation hint generated (<= 100 chars)
       inbox.recordMetric({ userId: 'u-learn', event: 'escalate_retry', createdAt: nowMs - 5_000 })
       const combined = inbox.getLearningSummary('u-learn', nowMs)
       assert.equal(combined.escalateRetryCount, 2)
       assert.ok(combined.hintSummary && combined.hintSummary.length <= 100)
-      assert.match(combined.hintSummary, /轻量/)
       assert.match(combined.hintSummary, /强模|高档/)
+      assert.doesNotMatch(combined.hintSummary, /轻量/)
 
       // getMetrics includes learning summary
       const metrics = inbox.getMetrics('u-learn', 168, nowMs)

@@ -64,7 +64,8 @@ it('grants only after owner acknowledgement, preserves revision and never grants
   expect(await screen.findByRole('alert')).toHaveTextContent('未保存')
   expect(onPrefsChange).not.toHaveBeenCalled()
   expect(writes[0]).toEqual({autonomyChange:{action:'save',version:1,grant:{
-    mode:'high',days:7,projectId:'p',daily:3,verify:true,research:true,changes:true}}})
+    mode:'high',days:7,projectId:'p',daily:0,verify:true,research:true,changes:true}}})
+  expect(screen.queryByTestId('assistant-pref-budget-switch')).toBeNull()
   fireEvent.click(button)
   await waitFor(()=>expect(onPrefsChange).toHaveBeenCalledWith(
     expect.objectContaining({autonomy:expect.objectContaining({mode:'high',version:2})})))

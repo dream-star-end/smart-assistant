@@ -151,7 +151,7 @@ export class AutonomyStore {
           const name = { careful: '谨慎', balanced: '均衡', high: '高度自主' }[grant.mode]
           this.record(
             uid,
-            `设置${name} · ${grant.days} 天 · 高耗 ${grant.daily} 次/24h · 自动验收${grant.verify ? '开' : '关'}`,
+            `设置${name} · ${grant.days} 天 · 自动验收${grant.verify ? '开' : '关'}`,
             now,
           )
         } else {

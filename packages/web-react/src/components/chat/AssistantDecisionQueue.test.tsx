@@ -98,35 +98,43 @@ describe('个人助理项目待确认', () => {
       expect(screen.queryByTestId('assistant-confirm-banner-count')).toBeNull()
     }
     expect(screen.getByRole('button', { name: '接管浏览器' })).toBeInTheDocument()
-    for (const confirmationKind of ['budget', 'risk'] as const) {
-      const confirmation: AssistantInflightItem = {
-        id: 'x',
-        agentId: 'main',
-        kind: 'worker',
-        title: '操作确认',
-        state: 'needs_user',
-        liveHint: '',
-        confirmationId: 'confirmation',
-        confirmationKind,
-        startedAt: 1,
-        updatedAt: 1,
-      }
-      view.rerender(
-        <AssistantConfirmationBanner
-          {...props}
-          items={[confirmation]}
-          decisionQueueAvailable
-          pendingDecisions={[a, handoff]}
-        />,
-      )
-      expect(screen.getByTestId('assistant-confirmation-banner')).toHaveAttribute(
-        'data-confirmation-kind',
-        confirmationKind,
-      )
-      expect(screen.getByTestId('assistant-confirm-banner-count')).toHaveTextContent(
-        '共 2 项待确认',
-      )
+    const riskConfirmation: AssistantInflightItem = {
+      id: 'x',
+      agentId: 'main',
+      kind: 'worker',
+      title: '操作确认',
+      state: 'needs_user',
+      liveHint: '',
+      confirmationId: 'confirmation',
+      confirmationKind: 'risk',
+      startedAt: 1,
+      updatedAt: 1,
     }
+    view.rerender(
+      <AssistantConfirmationBanner
+        {...props}
+        items={[riskConfirmation]}
+        decisionQueueAvailable
+        pendingDecisions={[a, handoff]}
+      />,
+    )
+    expect(screen.getByTestId('assistant-confirmation-banner')).toHaveAttribute(
+      'data-confirmation-kind',
+      'risk',
+    )
+    expect(screen.getByTestId('assistant-confirm-banner-count')).toHaveTextContent(
+      '共 2 项待确认',
+    )
+    // Legacy budget confirmations are retired and must not render as an approval card
+    view.rerender(
+      <AssistantConfirmationBanner
+        {...props}
+        items={[{ ...riskConfirmation, confirmationKind: 'budget' }]}
+        decisionQueueAvailable
+        pendingDecisions={[]}
+      />,
+    )
+    expect(screen.queryByTestId('assistant-confirmation-banner')).toBeNull()
   })
 
   it('与助理共享一次列表请求，逐项展开、核对完整任务及阶段，再按原版号逐个批准或退回', async () => {

@@ -306,7 +306,10 @@ export async function handleTicketAction(
     ((actor === 'human' && !['comment', 'patrol', 'stop', 'move'].includes(action)) ||
       (actor === 'agent' &&
         action === 'cancel' &&
-        (ctx.allowAgentCancelWithAudit ?? isEngineLocalTurnExempt()))) &&
+        (ctx.allowAgentCancelWithAudit ?? isEngineLocalTurnExempt())) ||
+      (actor === 'agent' &&
+        (action === 'approve' || action === 'reject') &&
+        (ctx.allowAgentVerbalApprove ?? isEngineLocalTurnExempt()))) &&
     hasPendingTaskboardExecution(db, ticket.id)
   ) {
     return sendError(res, 409, '请先停止本次执行，收尾完成后再操作', { code: 'active_execution' })
@@ -318,9 +321,9 @@ export async function handleTicketAction(
   else if (action === 'ready') handleReady(res, body, db, actor, ticket)
   else if (action === 'advance') handleAdvance(res, body, db, actor, ticket)
   else if (action === 'block') handleBlock(res, body, db, actor, ticket)
-  else if (action === 'approve') handleApprove(res, body, db, actor, ticket)
-  else if (action === 'reject') handleReject(res, body, db, actor, ticket)
-  else if (action === 'done') handleDone(res, body, db, actor, ticket)
+  else if (action === 'approve') handleApprove(res, body, db, actor, ticket, ctx)
+  else if (action === 'reject') handleReject(res, body, db, actor, ticket, ctx)
+  else if (action === 'done') handleDone(res, body, db, actor, ticket, ctx)
   else if (action === 'move') handleMove(res, body, db, actor, ticket)
   else handleCancel(res, body, db, actor, ticket, ctx)
 }
@@ -515,46 +518,83 @@ function handleApprove(
   db: TaskboardDb,
   actor: Actor,
   ticket: Ticket,
+  ctx: TaskboardHttpContext,
 ): void {
   const expectedVersion = requireExpectedVersion(body)
-  const actorId = actorIdOf(
-    actor,
-    asString(body.owner) ?? asString(body.author),
-    currentStage(db, ticket)?.agentId,
-  )
+  const stage = currentStage(db, ticket)
+  const who = auditIdentity(actor, body, stage?.agentId)
+  const actorId = who.actorId
   if (ticket.status === 'backlog') {
     const updated = applyBacklogApproval(db, ticket, expectedVersion, actor, actorId)
+    ctx.onTicketDecisionChanged?.()
     sendJson(res, 200, { ok: true, ticket: updated })
     return
   }
   const close = asBoolean(body.close)
-  const stage = currentStage(db, ticket)
+  const reason = auditText(body.reason, 'reason', AUDIT_REASON_MAX)
+  const evidence = auditText(body.evidence, 'evidence', AUDIT_EVIDENCE_MAX)
+  const allowAgentVerbalApprove = ctx.allowAgentVerbalApprove ?? isEngineLocalTurnExempt()
   const nxt = stage ? nextStage(db, stage) : null
   const isLast = !nxt
   const shouldClose =
-    isLast && (close === true || (close !== false && ticket.status === 'waiting_human'))
+    close === true || (isLast && close !== false && ticket.status === 'waiting_human')
   if (shouldClose) {
+    if (actor === 'agent' && !stage?.autoClose && (!reason || !evidence)) {
+      throw new TaskboardValidationError(
+        'agent 落实口头验收关单必须同时提供 reason（口头批准原话/理由）与 evidence（会话/证据链接），会写入审计记录',
+      )
+    }
     assertTransition({
       from: ticket.status,
       to: 'done',
       actor,
       autoClose: stage?.autoClose,
+      audit: { reason, evidence },
     })
-    const updated = updateTicket(db, ticket.id, expectedVersion, {
-      status: 'done',
-      closedAt: Date.now(),
-    })
-    recordActivity(db, ticket.id, actor, actorId, 'status_changed', 'status', ticket.status, 'done')
+    const updated = db.transaction(() => {
+      const next = updateTicket(db, ticket.id, expectedVersion, {
+        status: 'done',
+        closedAt: Date.now(),
+      })
+      recordActivity(db, ticket.id, actor, actorId, 'status_changed', 'status', ticket.status, 'done')
+      if (actor !== 'human' || reason || evidence) {
+        recordAudit(db, ticket, actor, who, 'close_audit', 'done', reason, evidence)
+      }
+      return next
+    })()
+    ctx.onTicketDecisionChanged?.()
     sendJson(res, 200, { ok: true, ticket: updated })
     return
+  }
+  if (
+    actor === 'agent' &&
+    allowAgentVerbalApprove &&
+    ticket.status === 'waiting_human' &&
+    (!reason || !evidence)
+  ) {
+    throw new TaskboardValidationError(
+      'agent 落实口头审批推进待确认单据必须同时提供 reason（口头审批原话/理由）与 evidence（会话/证据链接），会写入审计记录',
+    )
   }
   assertTransition({
     from: ticket.status,
     to: 'ready',
     actor,
     autoClose: stage?.autoClose,
+    allowAgentVerbalApprove,
+    audit: { reason, evidence },
   })
-  const updated = applyHumanAckAdvance(db, ticket, expectedVersion, actor, actorId)
+  const updated = db.transaction(() => {
+    const next = applyHumanAckAdvance(db, ticket, expectedVersion, actor, actorId, {
+      allowAgentVerbalApprove,
+      audit: { reason, evidence },
+    })
+    if (actor === 'agent') {
+      recordAudit(db, ticket, actor, who, 'verbal_approve_audit', 'ready', reason, evidence)
+    }
+    return next
+  })()
+  ctx.onTicketDecisionChanged?.()
   sendJson(res, 200, { ok: true, ticket: updated })
 }
 
@@ -564,16 +604,21 @@ function handleReject(
   db: TaskboardDb,
   actor: Actor,
   ticket: Ticket,
+  ctx: TaskboardHttpContext,
 ): void {
   const expectedVersion = requireExpectedVersion(body)
-  const reason = asString(body.reason)
-  if (!reason || !reason.trim()) throw new TaskboardValidationError('reason is required')
+  const reason = auditText(body.reason, 'reason', AUDIT_REASON_MAX)
+  if (!reason) throw new TaskboardValidationError('reason is required')
+  const evidence = auditText(body.evidence, 'evidence', AUDIT_EVIDENCE_MAX)
+  const allowAgentVerbalApprove = ctx.allowAgentVerbalApprove ?? isEngineLocalTurnExempt()
   const stage = currentStage(db, ticket)
   assertTransition({
     from: ticket.status,
     to: 'ready',
     actor,
     autoClose: stage?.autoClose,
+    allowAgentVerbalApprove,
+    audit: { reason, evidence },
   })
   let targetStageId = asNullableString(body.targetStageId) ?? null
   if (!targetStageId && stage) {
@@ -586,27 +631,35 @@ function handleReject(
       throw new TaskboardValidationError('targetStageId is not on the current pipeline')
     }
   }
-  const updated = updateTicket(db, ticket.id, expectedVersion, {
-    status: 'ready',
-    stageId: targetStageId,
-    blockedReason: null,
-  })
-  createComment(db, {
-    ticketId: ticket.id,
-    authorKind: actor,
-    author: actorIdOf(actor),
-    body: reason,
-  })
-  recordActivity(
-    db,
-    ticket.id,
-    actor,
-    actorIdOf(actor),
-    'status_changed',
-    'status',
-    ticket.status,
-    'ready',
-  )
+  const who = auditIdentity(actor, body, stage?.agentId)
+  const updated = db.transaction(() => {
+    const next = updateTicket(db, ticket.id, expectedVersion, {
+      status: 'ready',
+      stageId: targetStageId,
+      blockedReason: null,
+    })
+    createComment(db, {
+      ticketId: ticket.id,
+      authorKind: actor,
+      author: who.actorId,
+      body: reason,
+    })
+    recordActivity(
+      db,
+      ticket.id,
+      actor,
+      who.actorId,
+      'status_changed',
+      'status',
+      ticket.status,
+      'ready',
+    )
+    if (actor === 'agent') {
+      recordAudit(db, ticket, actor, who, 'verbal_approve_audit', 'ready', reason, evidence)
+    }
+    return next
+  })()
+  ctx.onTicketDecisionChanged?.()
   sendJson(res, 200, { ok: true, ticket: updated })
 }
 
@@ -616,6 +669,7 @@ function handleDone(
   db: TaskboardDb,
   actor: Actor,
   ticket: Ticket,
+  ctx: TaskboardHttpContext,
 ): void {
   const expectedVersion = requireExpectedVersion(body)
   const stage = currentStage(db, ticket)
@@ -646,6 +700,9 @@ function handleDone(
     }
     return next
   })()
+  if (ticket.status === 'waiting_human' || ticket.status === 'backlog') {
+    ctx.onTicketDecisionChanged?.()
+  }
   sendJson(res, 200, { ok: true, ticket: updated })
 }
 
@@ -705,6 +762,9 @@ function handleCancel(
       recordAudit(db, ticket, actor, who, 'cancel_audit', 'canceled', reason, evidence)
       return next
     })()
+    if (ticket.status === 'waiting_human' || ticket.status === 'backlog') {
+      ctx.onTicketDecisionChanged?.()
+    }
     sendJson(res, 200, { ok: true, ticket: updated })
     return
   }
@@ -742,5 +802,8 @@ function handleCancel(
     }
     return next
   })()
+  if (ticket.status === 'waiting_human' || ticket.status === 'backlog') {
+    ctx.onTicketDecisionChanged?.()
+  }
   sendJson(res, 200, { ok: true, ticket: updated })
 }

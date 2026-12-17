@@ -656,6 +656,9 @@ export async function handleTaskGet(
 export interface TaskApproveArgs {
   id: string
   expectedVersion: number
+  close?: boolean
+  reason?: string
+  evidence?: string
 }
 
 export async function handleTaskApprove(
@@ -686,6 +689,11 @@ export async function handleTaskApprove(
     })
   }
   const { base, headers } = gatewayBoardBase(env)
+  const reason = typeof safeArgs.reason === 'string' && safeArgs.reason.trim() ? safeArgs.reason.trim() : undefined
+  const explicitEvidence =
+    typeof safeArgs.evidence === 'string' && safeArgs.evidence.trim() ? safeArgs.evidence.trim() : undefined
+  const sessionKey = currentSessionKey(env)
+  const evidence = explicitEvidence ?? (reason && sessionKey ? `session:${sessionKey}` : undefined)
   try {
     const res = await fetchImpl(`${base}/tickets/${encodeURIComponent(safeArgs.id)}/approve`, {
       method: 'POST',
@@ -693,6 +701,9 @@ export async function handleTaskApprove(
       body: JSON.stringify({
         expectedVersion: safeArgs.expectedVersion,
         owner: currentAgentRef(env),
+        ...(typeof safeArgs.close === 'boolean' ? { close: safeArgs.close } : {}),
+        ...(reason ? { reason } : {}),
+        ...(evidence ? { evidence } : {}),
       }),
     })
     const data = await readJson(res)

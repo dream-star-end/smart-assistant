@@ -85,6 +85,30 @@ export const ASSISTANT_MCP_TOOLS = [
     },
   },
   {
+    name: 'assistant_confirmation_resolve',
+    description:
+      '在用户于当前对话中明确口头同意、批准或取消后，直接落实待确认项（派发风险确认卡或平台工具/连接器确认），免去用户再去点击按钮；防注入拦截或浏览器登录接管仍由用户在页面处理。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        confirmationId: {
+          type: 'string',
+          description: '待确认项 ID（如 cfm-...、turn_permission:... 或 connector_write:...）。',
+        },
+        action: {
+          type: 'string',
+          enum: ['confirm', 'cancel'],
+          description: 'confirm=确认继续执行，cancel=取消该待确认项。',
+        },
+        userApprovalQuote: {
+          type: 'string',
+          description: '用户在当前对话中明确口头确认/取消的原话或要点摘要（1-300 字，写入审计日志）。',
+        },
+      },
+      required: ['confirmationId', 'action', 'userApprovalQuote'],
+    },
+  },
+  {
     name: 'assistant_session_list',
     description: '列出用户后台工作会话摘要（调 GET /api/assistant/sessions）。',
     inputSchema: {

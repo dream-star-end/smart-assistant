@@ -40,7 +40,7 @@ function classify(t: Row, now: number, paused: boolean): AssistantFocus {
     : status === 'running' ? '跟进执行回执，不重复派单'
     : t.openDependencies ? '等待前置任务完成'
     : status === 'blocked' ? '核对阻塞原因，不自动解锁'
-    : paused ? '任务巡检已暂停' : t.automatic ? '由任务巡检按授权和额度接续' : '阶段未启用自动执行'
+    : paused ? '任务巡检已暂停' : t.automatic ? '由任务巡检按授权接续' : '阶段未启用自动执行'
   if (dueAt != null && dueAt <= now) return item('overdue', next)
   if (dueAt != null && dueAt <= now + 86_400_000) return item('soon', next)
   if (status === 'waiting_human') return item('review', next)

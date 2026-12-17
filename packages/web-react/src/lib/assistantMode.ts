@@ -302,7 +302,7 @@ export const DEFAULT_ASSISTANT_PREFERENCES: AssistantPreferences = {
   quietHoursStart: '23:00',
   quietHoursEnd: '08:00',
   timezoneOffsetMinutes: 0,
-  budgetNoticeEnabled: true,
+  budgetNoticeEnabled: false,
   chatAppsSyncEnabled: false,
   adaptiveRoutingEnabled: true,
   desktopNotificationsEnabled: false,

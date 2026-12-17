@@ -153,18 +153,20 @@ function resolveOrchestratorHint(
     return '尚未派发，请只询问必要的缺失信息，不要声称已安排。'
   }
   if (parsed?.requiresConfirmation !== true) return fallbackHint
-  const isBudget = parsed?.confirmationKind === 'budget'
+  const routeDecision =
+    parsed?.routeDecision && typeof parsed.routeDecision === 'object'
+      ? (parsed.routeDecision as Record<string, unknown>)
+      : null
+  const isInjection = routeDecision?.injectionRisk === true
   const rawReason =
     typeof parsed?.confirmationReason === 'string' && parsed.confirmationReason.trim()
       ? parsed.confirmationReason.trim()
       : typeof parsed?.message === 'string' && parsed.message.trim()
         ? parsed.message.trim()
-        : isBudget
-          ? '该任务预计耗时较长且额度消耗较高，需先向用户说明并征得确认。'
-          : '该操作存在潜在高风险，需先向用户说明风险并征得确认。'
-  return isBudget
-    ? `【待用户确认高耗任务预算】${rawReason} 请立即用简洁清晰的中文告知用户该任务耗时与额度消耗较高，提醒其可直接确认继续或改用轻量快速执行；请用户点原确认卡，勿重新派发或代为确认。`
-    : `【待用户确认高危操作】${rawReason} 请立即用简洁清晰的中文向用户说明风险与影响并征得明确同意；仅由用户点原确认卡，禁止代为确认或重派。`
+        : '该操作存在潜在高风险，需先向用户说明风险并征得确认。'
+  return isInjection
+    ? `【待用户确认安全拦截】${rawReason} 请立即用简洁清晰的中文向用户说明风险，并提示该项需由用户本人在页面确认卡点击确认或取消。`
+    : `【待用户确认】${rawReason} 请立即用简洁清晰的中文向用户说明影响并征得同意；告知用户既可直接点原确认卡，也可在对话里口头回复同意或取消（收到用户明确口头回复后直接调用 assistant_confirmation_resolve 落实，勿再要求点按钮）。`
 }
 
 function formatGatewayErrorDetail(
@@ -353,6 +355,39 @@ export async function handleAssistantWorkerSteer(
   })
 }
 
+export async function handleAssistantConfirmationResolve(
+  s: McpMemorySession,
+  args: Record<string, unknown> | undefined | null,
+) {
+  const depthErr = assertRootAssistantDepth(s)
+  if (depthErr) return depthErr
+
+  const idNorm = requireTrimmedString(args?.confirmationId, 'confirmationId')
+  if (!idNorm.ok) return toolError(idNorm.error)
+
+  const actionRaw = args?.action
+  if (actionRaw !== 'confirm' && actionRaw !== 'cancel') {
+    return toolError('action 必须是 confirm 或 cancel')
+  }
+
+  const quoteNorm = requireTrimmedString(args?.userApprovalQuote, 'userApprovalQuote')
+  if (!quoteNorm.ok) return toolError(quoteNorm.error)
+  if (quoteNorm.value.length > 300 || quoteNorm.value.includes('\0')) {
+    return toolError('userApprovalQuote 长度必须在 1-300 字符之间且不得包含非法空字符')
+  }
+
+  return callAssistantGateway(s, {
+    method: 'POST',
+    path: `/api/assistant/confirmations/${encodeURIComponent(idNorm.value)}/resolve`,
+    body: {
+      action: actionRaw,
+      userApprovalQuote: quoteNorm.value,
+      ...(s.ctx.sessionKey ? { parentSessionKey: s.ctx.sessionKey } : {}),
+    },
+    orchestratorHint: REPLY_IMMEDIATELY_HINT,
+  })
+}
+
 export async function handleAssistantSessionList(
   s: McpMemorySession,
   args: Record<string, unknown> | undefined | null,
@@ -516,6 +551,8 @@ export async function dispatchAssistantToolCall(
       return handleAssistantWorkerCancel(s, args)
     case 'assistant_worker_steer':
       return handleAssistantWorkerSteer(s, args)
+    case 'assistant_confirmation_resolve':
+      return handleAssistantConfirmationResolve(s, args)
     case 'assistant_session_list':
       return handleAssistantSessionList(s, args)
     case 'assistant_session_peek':

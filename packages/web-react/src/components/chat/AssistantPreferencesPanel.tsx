@@ -412,20 +412,6 @@ export function AssistantPreferencesPanel({
           )}
           <div className="flex items-center justify-between gap-3">
             <div className="min-w-0">
-              <p className="text-meta font-medium text-fg">高耗任务提醒</p>
-              <p className="text-caption text-muted">{prefs.autonomy && !prefs.autonomy.paused && prefs.autonomy.expiresAt > Date.now() ? '授权期内按自主权限上限执行，此项用于授权结束后' : '复杂任务预计耗时较长时提前提示'}</p>
-            </div>
-            <Switch
-              data-product-control
-              data-testid="assistant-pref-budget-switch"
-              aria-label="高耗任务提醒"
-              checked={prefs.budgetNoticeEnabled}
-              disabled={saving}
-              onCheckedChange={(checked) => void handlePatch({ budgetNoticeEnabled: checked })}
-            />
-          </div>
-          <div className="flex items-center justify-between gap-3">
-            <div className="min-w-0">
               <p className="text-meta font-medium text-fg">根据习惯自动调整派发节奏</p>
               <p className="text-caption text-muted">参考你的确认与重试习惯，减少不必要打扰</p>
             </div>

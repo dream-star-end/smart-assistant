@@ -12,6 +12,9 @@ import {
   normalizeAssistantCanonicalUid,
   type AssistantConfirmationKind,
   type AssistantManagedSessionSummary,
+  type AssistantQuotaAnomaly,
+  type AssistantVisiblePendingDecision,
+  type AssistantVisibleSurfaceSnapshot,
 } from '@openclaude/protocol'
 import type { GatewayRouteBuilderHost as Gateway } from '../contracts/gatewayHostPort.js'
 import { parseOriginWebchatSessionKey } from '../cronOriginSession.js'
@@ -53,11 +56,8 @@ export function formatAssistantConfirmationChatAppsText(input: {
 }): string {
   const code = deriveAssistantConfirmationShortCode(input.userId, input.confirmationId)
   const goalPreview = (input.goal || '后台操作').replace(/\s+/g, ' ').trim().slice(0, 120)
-  const heading = input.confirmationKind === 'budget' ? '⏳ 任务执行确认' : '⚠️ 高风险操作确认'
-  const actionLine =
-    input.confirmationKind === 'budget'
-      ? `请回复「确认 ${code}」、「轻量 ${code}」或「取消 ${code}」。`
-      : `请回复「确认 ${code}」或「取消 ${code}」。`
+  const heading = '⚠️ 高风险操作确认'
+  const actionLine = `请回复「确认 ${code}」或「取消 ${code}」。`
   return `${heading}（确认码 ${code}）\n事项：${goalPreview}\n说明：${input.reason}\n${actionLine}`.slice(
     0,
     MAX_CHAT_APPS_TEXT_LEN,
@@ -125,6 +125,84 @@ export async function readCoordinationProof(bridge: MasterSessionsBridge, sessio
         status === 'not_accepted' || status === 'pending') return status
   }
   return 'unknown' as const
+}
+
+export async function readVisibleSurfaceWithMasterBridge(
+  bridge: MasterSessionsBridge,
+): Promise<AssistantVisibleSurfaceSnapshot | null> {
+  const config = bridge.readConfig()
+  if (!config) return null
+  const res = await callMasterAssistantSessions(
+    config,
+    { action: 'visible_surface' },
+    bridge.fetchImpl,
+    1_500,
+  )
+  if (!res.ok || res.data.ok !== true) return null
+  const pendingDecisions = Array.isArray(res.data.pendingDecisions)
+    ? (res.data.pendingDecisions as AssistantVisiblePendingDecision[])
+    : []
+  const rawAnomaly = res.data.quotaAnomaly
+  const quotaAnomaly =
+    rawAnomaly && typeof rawAnomaly === 'object' && !Array.isArray(rawAnomaly)
+      ? (rawAnomaly as AssistantQuotaAnomaly)
+      : null
+  return { pendingDecisions, quotaAnomaly }
+}
+
+export async function resolvePlatformDecisionWithMasterBridge(
+  bridge: MasterSessionsBridge,
+  input: {
+    decisionId: string
+    decision: 'approve' | 'deny'
+    reason: string
+    idempotencyKey?: string
+  },
+): Promise<{
+  ok: true
+  source: string
+  status: 'approved' | 'denied'
+}> {
+  const config = bridge.readConfig()
+  if (!config) throw new AssistantError(503, 'PENDING_DECISIONS_UNAVAILABLE')
+  try {
+    const res = await bridge.fetchImpl(`${config.baseUrl}${ASSISTANT_SESSIONS_INTERNAL_PATH}`, {
+      method: 'POST',
+      redirect: 'error',
+      signal: AbortSignal.timeout(MASTER_SESSIONS_TIMEOUT_MS),
+      headers: {
+        'content-type': 'application/json; charset=utf-8',
+        authorization: `Bearer ${config.bearer}`,
+      },
+      body: JSON.stringify({
+        action: 'resolve_pending_decision',
+        decisionId: input.decisionId,
+        decision: input.decision,
+        reason: input.reason,
+        ...(input.idempotencyKey ? { idempotencyKey: input.idempotencyKey } : {}),
+      }),
+    })
+    const data = (await res.json().catch(() => null)) as Record<string, unknown> | null
+    if (!res.ok || data?.ok !== true) {
+      const errObj =
+        data?.error && typeof data.error === 'object' ? (data.error as Record<string, unknown>) : null
+      const code =
+        (typeof errObj?.code === 'string' && errObj.code) ||
+        (typeof data?.code === 'string' && data.code) ||
+        'PENDING_DECISION_RESOLVE_FAILED'
+      throw new AssistantError(res.status >= 400 ? res.status : 503, code)
+    }
+    const result = data.result as { source?: string; status?: 'approved' | 'denied' } | undefined
+    return {
+      ok: true,
+      source: result?.source ?? input.decisionId.split(':')[0] ?? 'platform',
+      status: result?.status ?? (input.decision === 'approve' ? 'approved' : 'denied'),
+    }
+  } catch (err) {
+    if (err instanceof AssistantError) throw err
+    bridge.warn(err)
+    throw new AssistantError(503, 'PENDING_DECISIONS_UNAVAILABLE')
+  }
 }
 
 export async function syncMasterChatAppsPrefs(

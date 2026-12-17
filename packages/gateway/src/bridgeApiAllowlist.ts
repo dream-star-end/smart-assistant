@@ -98,7 +98,7 @@ export const BRIDGE_API_ALLOWLIST: readonly BridgeApiAllowRule[] = [
   },
   {
     label: '/api/assistant/confirmations/:id/resolve',
-    re: /^\/api\/assistant\/confirmations\/[a-zA-Z0-9_-]+\/resolve$/,
+    re: /^\/api\/assistant\/confirmations\/(?!.*\.\.)(?:[a-zA-Z0-9_:@.-]|%3[aA]|%40)+\/resolve$/,
     methods: M('POST'),
     proxyFromCommercial: true,
   },

@@ -81,9 +81,8 @@ function formatPendingListPrompt(
   action: QuickConfirmationAction,
 ): string {
   const lines = pending.slice(0, 5).map(({ item, code }) => {
-    const tag = item.confirmationKind === 'budget' ? '预算/轻量可选' : '高风险'
     const title = (item.title || '待确认操作').trim()
-    return `• [${code}] ${title}（${tag}）`
+    return `• [${code}] ${title}（待确认）`
   })
   const exampleCode = pending[0]!.code
   const hint = action === 'cancel' ? `取消 ${exampleCode}` : `确认 ${exampleCode}`

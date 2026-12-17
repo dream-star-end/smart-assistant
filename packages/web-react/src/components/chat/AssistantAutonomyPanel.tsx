@@ -20,9 +20,9 @@ import { Switch } from '../ui/Switch'
 import { cn } from '../../lib/utils'
 
 const modes = [
-  ['careful', '谨慎', '只读查询可直接处理。修改和高耗任务先问你。'],
-  ['balanced', '均衡', '常规任务直接完成，高耗任务和验收先问你。'],
-  ['high', '高度自主', '日常任务先做后报，遇到例外再提醒你。'],
+  ['careful', '谨慎', '只读查询可直接处理，修改类任务先问你。'],
+  ['balanced', '均衡', '常规任务直接完成，重要修改和验收先问你。'],
+  ['high', '高度自主', '日常任务先做后报，遇到高风险或例外再提醒你。'],
 ] as const
 const permissions = [
   ['research', BookOpen, '检索资料、整理文档和起草邮件'],
@@ -48,10 +48,10 @@ export function AssistantAutonomyPanel({
   saving: boolean
   submit: (change: AssistantAutonomyChange) => Promise<boolean>
 }) {
-  const { version, paused, expiresAt, used, projects, history } = state
+  const { version, paused, expiresAt, projects, history } = state
   const [draft, set] = useState<AssistantAutonomyGrant>(() => {
-    const { mode, research, changes, verify, projectId, days, daily } = state
-    return { mode, research, changes, verify, projectId, days, daily }
+    const { mode, research, changes, verify, projectId, days } = state
+    return { mode, research, changes, verify, projectId, days, daily: 0 }
   })
   const [log, showLog] = useState(false)
   const [edit, showEdit] = useState(false)
@@ -114,7 +114,7 @@ export function AssistantAutonomyPanel({
                     research: true,
                     changes: mode !== 'careful',
                     verify: mode === 'high' && !!project,
-                    daily: mode === 'high' ? 3 : 0,
+                    daily: 0,
                   })
                 }
               >
@@ -196,38 +196,22 @@ export function AssistantAutonomyPanel({
                     set({ ...draft, projectId: v || null, verify: !!v && high && draft.research })
                   }
                 />
-                <div className="grid grid-cols-2 gap-2">
-                  <Select
-                    inputSize="sm"
-                    aria-label="自主授权期限"
-                    disabled={saving}
-                    value={String(draft.days)}
-                    options={[7, 30].map((n) => ({ value: String(n), label: `${n} 天` }))}
-                    onValueChange={(v) => set({ ...draft, days: Number(v) as 7 | 30 })}
-                  />
-                  <Select
-                    inputSize="sm"
-                    aria-label="高耗任务自动执行上限"
-                    disabled={saving || !high}
-                    value={String(draft.daily)}
-                    options={[0, 1, 3, 5].map((n) => ({
-                      value: String(n),
-                      label: n ? `高耗 ${n} 次/天` : '高耗先确认',
-                    }))}
-                    onValueChange={(v) =>
-                      set({ ...draft, daily: Number(v) as AssistantAutonomyGrant['daily'] })
-                    }
-                  />
-                </div>
+                <Select
+                  inputSize="sm"
+                  aria-label="自主授权期限"
+                  disabled={saving}
+                  value={String(draft.days)}
+                  options={[7, 30].map((n) => ({ value: String(n), label: `${n} 天` }))}
+                  onValueChange={(v) => set({ ...draft, days: Number(v) as 7 | 30 })}
+                />
               </div>
             ) : (
               <p className="text-meta text-muted">
-                {project?.name ?? '未选验收项目'} · {draft.days} 天 ·{' '}
-                {draft.daily ? `高耗 ${used}/${draft.daily} 次（近 24h）` : '高耗先确认'}
+                {project?.name ?? '未选验收项目'} · {draft.days} 天
               </p>
             )}
             <p className="mt-1 text-caption text-muted">
-              仅主助理新任务，沿用现有额度。暂停不影响已开工的任务及独立日程。
+              仅作用于主助理新任务，默认不设额度审批；暂停不影响已开工的任务及独立日程。
             </p>
           </div>
           <p className="flex items-start gap-1.5 text-caption leading-relaxed text-muted">

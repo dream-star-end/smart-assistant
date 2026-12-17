@@ -69,7 +69,7 @@ export function planStep(item: AssistantFocus, changedAt: number, now: number,
     else if (/授权|登录|权限|凭证|验证|审批/.test(reason ?? '')) signal = '先备齐申请范围和替代方案，待本人授权'
     else if (/超时|网络|失败|异常|错误|中断/.test(reason ?? '')) signal = '先核对最近失败回执和已产生的结果，再决定是否重试'
     else signal = '核对原阻塞条件及替代路径，仅本人可解锁'
-  } else if (lane === 'advance') signal = '交由已启用的看板巡检按原权限和额度推进'
+  } else if (lane === 'advance') signal = '交由已启用的看板巡检按原权限推进'
   else if (item.status === 'ready' && stale && !paused) signal = '核对负责人和推进条件；未开启自动执行'
   const next = [changedAt+threshold,changedAt+7*DAY,item.dueAt == null ? 0 : item.dueAt-DAY,item.dueAt ?? 0]
     .filter(t => t>now)

@@ -521,9 +521,10 @@ export class AssistantCallbackInbox {
   }
 
   listPendingConfirmations(userId: string, now = Date.now()): ConfirmationRecord[] {
+    // Budget confirmation cards are retired (OCV5-1361); exclude any legacy rows cleanly.
     const rows = this.db.prepare<[string, number], RawConfirmationRow>(
       `SELECT ${CONFIRMATION_COLUMNS} FROM assistant_confirmations
-       WHERE user_id=? AND status='pending' AND expires_at > ?
+       WHERE user_id=? AND status='pending' AND confirmation_kind!='budget' AND expires_at > ?
        ORDER BY created_at DESC`,
     ).all(userId, now)
     return rows.map(decodeConfirmation)

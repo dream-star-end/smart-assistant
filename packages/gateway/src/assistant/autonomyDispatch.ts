@@ -42,18 +42,14 @@ export function autonomyDispatch(
   inbox: AssistantCallbackInbox,
   uid: string,
   parent: string,
-  op: string,
+  _op: string,
   input: AssistantDispatchRequest,
   route: AssistantRouteDecision,
   now: number,
 ) {
   if (primaryKey(inbox, uid) !== parent) return
   const grant = inbox.autonomy.active(uid, parent, now)
-  if (!grant) {
-    const previous = inbox.autonomy.get(uid)
-    if (!previous) return
-    return { budget: route.complexityTier === 'heavy' || route.execMode !== 'single_worker' }
-  }
+  if (!grant) return
   const write =
     ['coding', 'frontend_site', 'ops_admin'].includes(route.specialistKey) ||
     /修改|写入|替换|重构|修复|提交|部署|删除|安装|配置|上线|迁移|\b(?:edit|write|replace|install|deploy|commit|delete|remove|fix)\b/i.test(
@@ -64,16 +60,7 @@ export function autonomyDispatch(
     (grant.mode === 'careful' &&
       !['research', 'office_writer', 'business_bi'].includes(route.specialistKey))
   if (ask) return { reason: '超出当前自主范围，本次操作需要你确认。不会修改长期授权。' }
-  const costly = route.complexityTier === 'heavy' || route.execMode !== 'single_worker'
-  if (grant.mode !== 'high') return { budget: costly }
-  if (
-    costly &&
-    (input.model ||
-      route.specialistKey === 'ops_admin' ||
-      !inbox.autonomy.reserve(uid, parent, grant.version, op, now))
-  )
-    return { budget: true }
-  return { budget: false, version: grant.version }
+  return { version: grant.version }
 }
 
 // A known pre-acceptance rate rejection is retryable. Never replay a

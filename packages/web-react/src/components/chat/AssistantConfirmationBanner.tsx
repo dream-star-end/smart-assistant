@@ -3,7 +3,7 @@ import type {
   AssistantInflightItem,
   BrowserHandoffResumeWhen,
 } from '@openclaude/protocol/browser'
-import { AlertTriangle, Globe, Sparkles } from 'lucide-react'
+import { AlertTriangle, Globe } from 'lucide-react'
 import { useMemo, useRef, useState } from 'react'
 import {
   type ResolveAssistantPendingDecisionResult,
@@ -120,12 +120,12 @@ export function AssistantConfirmationBanner({
   const entries = useMemo<BannerEntry[]>(() => {
     const list: BannerEntry[] = []
     for (const item of items) {
-      if (item.state === 'needs_user' && item.confirmationId) {
+      if (item.state === 'needs_user' && item.confirmationId && item.confirmationKind !== 'budget') {
         list.push({
           kind: 'assistant_confirmation',
           id: item.confirmationId,
           item,
-          confirmationKind: item.confirmationKind === 'budget' ? 'budget' : 'risk',
+          confirmationKind: 'risk',
         })
       }
     }
@@ -154,13 +154,12 @@ export function AssistantConfirmationBanner({
   const busyAction = submitting && submitting.id === lead.id ? submitting.action : null
   const isBusy = busyAction !== null
   const hasError = failedId === lead.id
-  const isBudget = lead.kind === 'assistant_confirmation' && lead.confirmationKind === 'budget'
   const isBrowserHandoff = lead.kind === 'browser_handoff'
-  const useAccentSurface = isBudget || isBrowserHandoff
+  const useAccentSurface = isBrowserHandoff
 
   const title =
     lead.kind === 'assistant_confirmation'
-      ? firstCleanLine(lead.item.title) || (isBudget ? '高耗任务预算提醒' : '需要你的确认')
+      ? firstCleanLine(lead.item.title) || '需要你的确认'
       : firstCleanLine(lead.decision.title) ||
         (isBrowserHandoff ? '需要人工接管浏览器' : '需要你的确认')
 
@@ -168,9 +167,7 @@ export function AssistantConfirmationBanner({
     lead.kind === 'assistant_confirmation'
       ? firstCleanLine(lead.item.needsUserReason) ||
         firstCleanLine(lead.item.liveHint) ||
-        (isBudget
-          ? '此任务预计耗时或资源消耗较高，可改用轻量快速执行或确认继续。'
-          : '此操作涉及重要变更，请确认后再继续。')
+        '此操作涉及重要变更，请确认后再继续。'
       : firstCleanLine(lead.decision.summary) ||
         (isBrowserHandoff
           ? '当前网页需要你完成登录或验证，完成后可交还助理继续执行。'
@@ -244,8 +241,6 @@ export function AssistantConfirmationBanner({
           <div className="flex flex-wrap items-center gap-1.5">
             {isBrowserHandoff ? (
               <Globe aria-hidden size={14} className="shrink-0 text-accent" />
-            ) : isBudget ? (
-              <Sparkles aria-hidden size={14} className="shrink-0 text-accent" />
             ) : (
               <AlertTriangle aria-hidden size={14} className="shrink-0 text-warning" />
             )}
@@ -285,19 +280,6 @@ export function AssistantConfirmationBanner({
               >
                 取消
               </Button>
-              {isBudget && (
-                <Button
-                  data-product-control
-                  data-testid="assistant-confirm-banner-light"
-                  variant="secondary"
-                  size="sm"
-                  disabled={isBusy}
-                  loading={busyAction === 'confirm_light'}
-                  onClick={() => void handleResolveConfirmation('confirm_light')}
-                >
-                  轻量快速执行
-                </Button>
-              )}
               <Button
                 data-product-control
                 data-testid="assistant-confirm-banner-confirm"
