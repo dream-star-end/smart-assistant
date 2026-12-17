@@ -103,13 +103,18 @@ async function seed(options: { request?: Record<string, unknown>; snapshot?: boo
 
 async function jobs() { return (await getPool().query('SELECT * FROM turn_recovery_jobs')).rows }
 
-test('lease callback waits for the prior remote journal before appending, then admits the original id once', async t => {
-  if (fixture.skipIfUnavailable(t)) return
+for (const clientMessageId of ['lsc-remote-settlement', 'dlgcb-dlgjob-remote-settlement-1', 'cron-origin-settlement']) {
+  test(`exclusive callback ${clientMessageId} waits for remote settlement before appending, then admits the same id once`, async t => {
+    if (fixture.skipIfUnavailable(t)) return
+    await checkSettlementBarrier(clientMessageId)
+  })
+}
+
+async function checkSettlementBarrier(clientMessageId: string) {
   const { d } = await seed({ journal: 'inflight', terminal: false })
   const pool = getPool()
   await casToTerminal(pool, { dispatchId: d.dispatchId, outcome: 'crashed', failureCode: 'RUNNER_CRASHED',
     clientNotified: true, expectedEpoch: d.leaseEpoch })
-  const clientMessageId = 'lsc-remote-settlement'
   const text = 'verify release'
   const inject = () => backend.admitUserTurn({
     uid, sessionUserId: `c:${uid}`, sessionId, clientMessageId, agentId: 'main',
@@ -130,6 +135,20 @@ test('lease callback waits for the prior remote journal before appending, then a
     assert.deepEqual(await counts(), before)
   }
   await pool.query("UPDATE request_finalize_journal SET state='aborted' WHERE dispatch_id=$1", [d.dispatchId])
+  const detached = randomUUID().replaceAll('-', '')
+  await pool.query(`INSERT INTO request_finalize_journal
+    (request_id,user_id,ctx,precheck_credits,state)
+    VALUES ($1,$2,$3::jsonb,50,'finalizing')`,
+  [detached, uid.toString(), JSON.stringify({
+    remoteNativeBillingRecovery: 'remote-native-v4',
+    remoteDriverV4: { scope: { sessionKey: `agent:main:webchat:dm:${sessionId}` } },
+  })])
+  assert.equal((await inject()).kind, 'session_busy')
+  assert.deepEqual(await counts(), before)
+  // A pending journal belonging to another session must not block this one.
+  await pool.query(`UPDATE request_finalize_journal
+    SET ctx=jsonb_set(ctx,'{remoteDriverV4,scope,sessionKey}','"agent:main:webchat:dm:another-session"')
+    WHERE request_id=$1`, [detached])
   const result = await inject()
   assert.equal(result.kind, 'admitted')
   const after = await counts()
@@ -143,7 +162,7 @@ test('lease callback waits for the prior remote journal before appending, then a
   [result.dispatch.billingRequestId, uid.toString(), result.dispatch.dispatchId])
   assert.notEqual((await inject()).kind, 'session_busy')
   assert.deepEqual(await counts(), after)
-})
+}
 
 async function completeTask(dispatchId: string, clientMessageId: string) {
   const turnKey = createHash('sha256').update(dispatchId).digest('hex')

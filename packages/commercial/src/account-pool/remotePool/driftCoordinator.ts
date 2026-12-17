@@ -218,6 +218,8 @@ export interface RecordDriverProbeInput {
 export interface RecordDriverProbeResult {
   readonly profileId: string
   readonly drifted: boolean
+  /** A trusted code rollout awaiting verification, not a model/policy change. */
+  readonly bundleReverification?: true
   readonly executionReady: boolean
   readonly fingerprint: string
   readonly readyGeneration: string
@@ -486,6 +488,26 @@ async function recordDriverProbeSnapshotInternal(
       }
     }
 
+    // Compare against the row locked above, not the scheduler's earlier view.
+    // Reproject today's live probe with only the previously verified bundle
+    // digests. A CLI, model, capabilities, driver version or policy change
+    // must still take the normal fail-closed catalog path.
+    const oldCore = prevManifest.coreDigest
+    const oldDriver = prevManifest.driverDigest
+    const bundleOnly =
+      options.requireExistingCutover === true && !input.forceManualRetry &&
+      healthyProbe && snapshot.freshness === 'cli-observed' &&
+      row.execution_ready === true && row.status === 'active' && !row.disabled_by &&
+      !effectiveAuthChanged && !!prevAuthEpoch && effectiveAuthEpoch === prevAuthEpoch &&
+      prevManifest.policySha256 === input.policySha256 &&
+      typeof oldCore === 'string' && SHA256_RE.test(oldCore) &&
+      typeof oldDriver === 'string' && SHA256_RE.test(oldDriver) &&
+      (oldCore !== reg.coreDigest || oldDriver !== reg.driverDigest) &&
+      prevObservedFp === row.verified_fingerprint &&
+      computeProbeFingerprintTs(snapshot, {
+        driverDigest: oldDriver, coreDigest: oldCore, policySha256: input.policySha256,
+      }) === row.verified_fingerprint
+
     // Case 3: Genuine fingerprint drift, initial unverified observation, unhealthy transition, auth change, or manual retry.
     const nextGeneration = BigInt(row.ready_generation) + 1n
     await client.query(
@@ -576,6 +598,7 @@ async function recordDriverProbeSnapshotInternal(
     return {
       profileId: input.profileId,
       drifted: true,
+      ...(bundleOnly && verificationRunId ? { bundleReverification: true as const } : {}),
       executionReady: false,
       fingerprint,
       readyGeneration: nextGeneration.toString(),

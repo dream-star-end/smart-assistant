@@ -864,6 +864,62 @@ test('driftScheduler ignores persistent synthetic antigravity fallback when prof
   assert.ok(warnings.includes('remoteDriverDrift ignored synthetic antigravity fallback probe'))
 })
 
+function pinPreviousBundle(db: MockEpochDb, previous: RemoteProbeSnapshot) {
+  const manifest = db.profile.execution_manifest
+  manifest.coreDigest = '0'.repeat(64)
+  const verified = computeProbeFingerprintTs(previous, manifest)
+  db.profile.verified_fingerprint = verified
+  manifest.latestFingerprint = verified
+  manifest.verifiedFingerprint = verified
+}
+
+test('healthy registered bundle revalidation gates new lanes without expiring active turns', async () => {
+  const db = createMockEpochDb({ initialProfileReady: true })
+  const snapshot = makeRealAntigravitySnapshot()
+  pinPreviousBundle(db, snapshot)
+  const scheduler = startRemoteDriverDriftScheduler({
+    pool: db.pool, initialDelayMs: 600_000, suiteDigest: SUITE_DIGEST,
+    probeExecutor: async () => makeProbeResult(db, snapshot),
+  })
+  try { await scheduler.runOnce() } finally { await scheduler.stop() }
+  assert.equal(db.profile.execution_ready, false, 'do not place new work on an unverified generation')
+  assert.equal(db.verificationRuns.length, 1)
+  assert.equal(db.verificationRuns[0].state, 'pending')
+  assert.equal(db.epoch, 522, 'previously signed turns must still renew')
+  assert.equal(db.catalogUpdateSqls.length, 0)
+  for (const row of db.bindings.values()) assert.equal(row.enabled, true)
+  // Mirror the verified-fingerprint CAS, not merely the readiness bit.
+  const target = db.verificationRuns[0].target_fingerprint
+  assert.equal(target, makeProbeResult(db, snapshot).probeFingerprint)
+  db.profile.verified_fingerprint = target
+  db.profile.execution_manifest.verifiedFingerprint = target
+  db.profile.execution_ready = true
+  await syncProfileOffersCatalogState(db.pool, PROFILE_ID)
+  assert.equal(db.epoch, 522)
+})
+
+test('bundle change cannot hide simultaneous CLI, capability, policy or identity drift', async () => {
+  for (const mismatch of ['cli', 'capability', 'policy', 'identity', 'unhealthy', 'unverified']) {
+    const db = createMockEpochDb({ initialProfileReady: true })
+    const snapshot = makeRealAntigravitySnapshot()
+    pinPreviousBundle(db, snapshot)
+    const next = structuredClone(snapshot)
+    if (mismatch === 'cli') Object.assign(next, { cliSha256: CLI_SHA_UPGRADED })
+    if (mismatch === 'capability') Object.assign(next.models[0], { supportsVision: !next.models[0].supportsVision })
+    if (mismatch === 'policy') db.profile.execution_manifest.policySha256 = 'f'.repeat(64)
+    if (mismatch === 'identity') db.profile.execution_manifest.unverifiedAuthChangeWhileUnhealthy = true
+    if (mismatch === 'unhealthy') Object.assign(next, { authPresent: false })
+    if (mismatch === 'unverified') db.profile.verified_fingerprint = null
+    const scheduler = startRemoteDriverDriftScheduler({
+      pool: db.pool, initialDelayMs: 600_000, suiteDigest: SUITE_DIGEST,
+      probeExecutor: async () => makeProbeResult(db, next),
+    })
+    try { await scheduler.runOnce() } finally { await scheduler.stop() }
+    assert.equal(db.profile.execution_ready, false, mismatch)
+    assert.equal(db.epoch, 523, mismatch)
+  }
+})
+
 test('driftScheduler still triggers fail-closed drift and single-tx catalog disable on genuine confirmed CLI upgrade', async () => {
   const db = createMockEpochDb({ initialProfileReady: true })
   const upgradedSnap = makeRealAntigravitySnapshot({

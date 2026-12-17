@@ -44,7 +44,7 @@ const id = (s?: string) => s && /^(?:[a-f\d]{32}|[a-f\d]{8}(?:-[a-f\d]{4}){3}-[a
 function codeOf(raw: unknown): string | undefined {
   if (typeof raw !== 'string' || !raw || raw.length > 96) return undefined
   if (Object.hasOwn(constants.errno, raw) || isKnownTurnErrorCode(raw.toLowerCase())) return raw
-  if (/^(?:auth|other|model_authority|remote_native_unavailable|unknown|PREHEAT_DEADLINE|ENGINE_NOT_ENABLED|IDLE_TURN_TIMEOUT|IDLE_TURN_NO_RESULT|NO_RESPONSE|IDLE_TIMEOUT|MODEL_AUTHORITY_EXPIRED|STALE_RESUME_ID|MODEL_SWITCH_NATIVE_COMPACTION_(?:UNAVAILABLE|TOO_LARGE))$/.test(raw)) return raw
+  if (/^(?:auth|other|model_authority|remote_native_unavailable|unknown|PREHEAT_DEADLINE|ENGINE_NOT_ENABLED|IDLE_TURN_TIMEOUT|IDLE_TURN_NO_RESULT|NO_RESPONSE|IDLE_TIMEOUT|MODEL_AUTHORITY_EXPIRED|MODEL_CONFIG_CHANGED|STALE_RESUME_ID|MODEL_SWITCH_NATIVE_COMPACTION_(?:UNAVAILABLE|TOO_LARGE))$/.test(raw)) return raw
   if (/^(?:REMOTE|ERR|RUNNER|CC5?|AG|CODEX|PI|ZCODE|GROK|ANTIGRAVITY|ENGINE|TURN|MCP|UND_ERR)_[A-Z0-9_]+$/.test(raw) &&
       !/(?:SECRET|PASSWORD|BEARER|API_KEY|PRIVATE_KEY|COOKIE|CREDENTIALS?_[A-Z0-9]{12})/.test(raw)) return raw
   return undefined

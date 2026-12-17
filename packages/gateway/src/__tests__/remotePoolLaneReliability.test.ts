@@ -476,13 +476,22 @@ describe('OCV5-1002 P0-1: remote lease renewal MODEL_CONFIG_CHANGED handling', (
     )
 
     try {
-      const run1 = adapter.submitTurn(makeTurnParams(privateKey, binding, 'long-turn-1'))
+      const renewalErrors: unknown[] = []
+      const run1 = adapter.submitTurn({
+        ...makeTurnParams(privateKey, binding, 'long-turn-1'),
+        onEngineFailure: issue => { if (issue.stage === 'renew') renewalErrors.push(issue.error) },
+      })
       await turn1StartedP
       await turn1RenewFiredP
       // Wait past another renewal interval to prove no retry loop or fence occurs.
       await new Promise((r) => setTimeout(r, 80))
 
       assert.equal(renewAttempts, 1, 'MODEL_CONFIG_CHANGED must stop rescheduling renewals on Turn 1')
+      assert.equal(renewalErrors.length, 1)
+      const first = renewalErrors[0]
+      assert.ok(first instanceof RenewTurnLeaseError)
+      assert.equal(first.code, 'MODEL_CONFIG_CHANGED')
+      assert.equal(first.status, 409)
       assert.equal(adapter.fenceReason, undefined, 'MODEL_CONFIG_CHANGED must NOT fence active remote lane')
       assert.equal(relay.stopCalls, 0, 'MODEL_CONFIG_CHANGED must NOT call /stop on relay.sock')
 

@@ -451,6 +451,11 @@ export class RemoteEngineAdapter extends EventEmitter implements EngineAdapter {
               resolveSubmitted()
               modelProgress.markCallStart()
             },
+            onRenewalFailure: (error) => {
+              if (!finalized && !userCancelled && !interruptReason) {
+                params.onEngineFailure?.({ stage: 'renew', error })
+              }
+            },
             onSecurityEvent: handleSecurityEvent,
             onPermissionRequest: (request: PermissionRequest) => {
               touchActivity()

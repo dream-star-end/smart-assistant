@@ -280,6 +280,7 @@ export interface StartTurnLeaseRenewalOptions {
   readonly isActive: () => boolean
   readonly renewOnRelay: (lease: string) => Promise<void>
   readonly onRenewed: (nextLease: string) => void
+  readonly onRenewalFailure?: (error: unknown) => void
   readonly onFence: (code: string) => void
 }
 
@@ -316,6 +317,7 @@ export function startTurnLeaseRenewal(opts: StartTurnLeaseRenewalOptions): () =>
         ...(opts.renewLease ? { renew: opts.renewLease } : {}),
         signal: controller.signal,
         onRetry: (err, failures) => {
+          if (failures === 1 && !stopped && opts.isActive()) opts.onRenewalFailure?.(err)
           if (failures === 1 || failures % 10 === 0) {
             log.warn('remote-driver-v4 lease renewal retry', {
               sessionKey: opts.sessionKey,
@@ -333,6 +335,9 @@ export function startTurnLeaseRenewal(opts: StartTurnLeaseRenewalOptions): () =>
       schedule(opts.leaseRenewAfterMs ?? TURN_LEASE_RENEW_AFTER_MS)
     } catch (err) {
       if (stopped || !opts.isActive()) return
+      // Retain the rejection now: a valid old lease may expire much later,
+      // by which time the relay only knows REMOTE_LEASE_EXPIRED.
+      opts.onRenewalFailure?.(err)
       if (err instanceof RenewTurnLeaseError && !err.retryable) {
         if (FENCED_TURN_LEASE_CODES.has(err.code)) {
           opts.onFence(err.code)

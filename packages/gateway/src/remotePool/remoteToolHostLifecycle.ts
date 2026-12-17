@@ -128,6 +128,7 @@ export interface RemoteContainerLaneOptions {
 }
 
 export interface RemoteTurnHandlers {
+  readonly onRenewalFailure?: (error: unknown) => void
   readonly onNativeSession: (nativeSessionId: string) => void
   readonly onAdmittedBaseline?: (countersBaseline: Readonly<Record<string, number>>) => void
   readonly onSubmitted: () => void
