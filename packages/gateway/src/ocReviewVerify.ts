@@ -15,30 +15,12 @@
  */
 import { execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import {
-  chmodSync,
-  closeSync,
-  constants as fsConstants,
-  fstatSync,
-  lstatSync,
-  mkdtempSync,
-  openSync,
-  readFileSync,
-  readSync,
-  readdirSync,
-  realpathSync,
-  rmSync,
-  statSync,
-  writeFileSync,
-} from 'node:fs'
+import { chmodSync, closeSync, constants as fsConstants, fstatSync, lstatSync, mkdtempSync, openSync, readFileSync, readSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { extname, isAbsolute, join, relative, resolve, sep } from 'node:path'
-import {
-  SCIENTIFIC_AUDIT_STRONG_POOL_LABEL,
-  evaluateScientificAuditReviewer,
-  resolveCanonicalModelFamily,
-  type ScientificAuditRejectReason,
-} from '@openclaude/protocol'
+import { createLimitRegistry, type LimitOnHit, type LimitTier } from '@openclaude/kernel'
+import { SCIENTIFIC_AUDIT_STRONG_POOL_LABEL, evaluateScientificAuditReviewer, resolveCanonicalModelFamily, type ScientificAuditRejectReason } from '@openclaude/protocol'
+const _lim = createLimitRegistry(), reg = (id: string, value: number, unit: string, rationale: string, tier: LimitTier = 'L2_budget', onHit: LimitOnHit = 'fail_loud') => (_lim.register({ id, domain: 'gateway.oc_review_verify', tier, unit, rationale, onHit, owner: 'gateway-review', value }), _lim.resolve(id))
 
 export const VERIFICATION_STATUSES = ['confirmed', 'refuted', 'unverified'] as const
 export type MachineVerificationStatus = (typeof VERIFICATION_STATUSES)[number]
@@ -60,17 +42,17 @@ export const SCIENTIFIC_RISK_CATEGORIES: ReadonlySet<string> = new Set([
   'consistency',
 ])
 
-export const DEFAULT_VERIFY_TIMEOUT_MS = 30_000
-export const MIN_VERIFY_TIMEOUT_MS = 1_000
-export const MAX_VERIFY_TIMEOUT_MS = 120_000
-export const DEFAULT_BATCH_TIMEOUT_MS = 180_000
-export const MIN_BATCH_TIMEOUT_MS = 5_000
-export const MAX_BATCH_TIMEOUT_MS = 600_000
-export const MAX_WITNESS_SCRIPT_BYTES = 512 * 1024
-export const MAX_MANUSCRIPT_HASH_BYTES = 64 * 1024 * 1024
-export const MAX_VERDICT_FILE_BYTES = 64 * 1024
+export const DEFAULT_VERIFY_TIMEOUT_MS = reg('gateway.oc_review_verify.default_verify_timeout_ms', 30_000, 'ms', 'Default single-witness verification timeout to bound review CLI latency')
+export const MIN_VERIFY_TIMEOUT_MS = reg('gateway.oc_review_verify.min_verify_timeout_ms', 1_000, 'ms', 'Lower floor for single-witness timeout so interpreters have startup budget', 'L1_protocol')
+export const MAX_VERIFY_TIMEOUT_MS = reg('gateway.oc_review_verify.max_verify_timeout_ms', 120_000, 'ms', 'Upper bound on single-witness verification runtime to prevent hung scripts')
+export const DEFAULT_BATCH_TIMEOUT_MS = reg('gateway.oc_review_verify.default_batch_timeout_ms', 180_000, 'ms', 'Default aggregate timeout across a witness verification batch')
+export const MIN_BATCH_TIMEOUT_MS = reg('gateway.oc_review_verify.min_batch_timeout_ms', 5_000, 'ms', 'Lower floor for witness batch timeout configuration', 'L1_protocol')
+export const MAX_BATCH_TIMEOUT_MS = reg('gateway.oc_review_verify.max_batch_timeout_ms', 600_000, 'ms', 'Upper bound on aggregate witness batch runtime')
+export const MAX_WITNESS_SCRIPT_BYTES = reg('gateway.oc_review_verify.max_witness_script_bytes', 512 * 1024, 'bytes', 'Cap witness script file size before SHA-256 hashing and execution', 'L0_physical')
+export const MAX_MANUSCRIPT_HASH_BYTES = reg('gateway.oc_review_verify.max_manuscript_hash_bytes', 64 * 1024 * 1024, 'bytes', 'Cap manuscript input size hashed in memory during witness verification', 'L0_physical')
+export const MAX_VERDICT_FILE_BYTES = reg('gateway.oc_review_verify.max_verdict_file_bytes', 64 * 1024, 'bytes', 'Cap serialized witness verdict artifact size parsed by verifier', 'L0_physical')
 export const VERIFY_MAX_BUFFER = 256 * 1024
-export const MAX_OUTPUT_PREVIEW_CHARS = 500
+export const MAX_OUTPUT_PREVIEW_CHARS = reg('gateway.oc_review_verify.max_output_preview_chars', 500, 'chars', 'Bound stdout/stderr preview string embedded in witness verdict records', 'L1_protocol', 'truncate_with_ref')
 export const WITNESS_VERDICT_PREFIX = 'OC_WITNESS_VERDICT:'
 const ALLOWED_SCRIPT_EXTENSIONS: ReadonlySet<string> = new Set(['.py', '.m'])
 const SHA256_HEX_RE = /^[0-9a-f]{64}$/

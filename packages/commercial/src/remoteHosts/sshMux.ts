@@ -34,14 +34,11 @@ import * as path from "node:path";
 import { randomUUID } from "node:crypto";
 import type { Writable } from "node:stream";
 
+import { createLimitRegistry, type LimitOnHit, type LimitTier } from "@openclaude/kernel";
 import { rootLogger } from "../logging/logger.js";
 import { V3_AGENT_GID } from "../agent-sandbox/constants.js";
-import {
-  loadDecryptedCredential,
-  RemoteHostError,
-  type RemoteHostTester,
-  type RemoteHostTestResult,
-} from "./service.js";
+import { loadDecryptedCredential, RemoteHostError, type RemoteHostTester, type RemoteHostTestResult } from "./service.js";
+const _lim = createLimitRegistry(), reg = (id: string, value: number, unit: string, rationale: string, tier: LimitTier = "L1_protocol", onHit: LimitOnHit = "fail_loud") => (_lim.register({ id, domain: "commercial.remote_hosts_ssh", tier, unit, rationale, onHit, owner: "commercial-remote-hosts", value }), _lim.resolve(id));
 import type { DecryptedCredential } from "./types.js";
 import type { NodeAgentTarget } from "../compute-pool/nodeAgentClient.js";
 
@@ -52,26 +49,26 @@ const log = rootLogger.child({ subsys: "remote-ssh" });
 const RUN_ROOT = "/run/ccb-ssh";
 
 /** ControlMaster "就绪"轮询上限 —— 5s 内 `-O check` 不通就判定失败。 */
-const MUX_READY_TIMEOUT_MS = 5_000;
+const MUX_READY_TIMEOUT_MS = reg("commercial.remote_hosts_ssh.mux_ready_timeout_ms", 5_000, "ms", "Cap wait for SSH ControlMaster socket readiness check");
 const MUX_READY_POLL_INTERVAL_MS = 500;
 
 /** 单次 `-O check` 辅助子进程的最大存活时间。防止 helper 本身泄漏。 */
-const OCHECK_ATTEMPT_TIMEOUT_MS = 2_000;
+const OCHECK_ATTEMPT_TIMEOUT_MS = reg("commercial.remote_hosts_ssh.ocheck_attempt_timeout_ms", 2_000, "ms", "Bound individual ssh -O check probe subprocess lifetime");
 
 /** Test 按钮 authprobe 总超时(含密码交互)。 */
-const AUTH_PROBE_TIMEOUT_MS = 15_000;
+const AUTH_PROBE_TIMEOUT_MS = reg("commercial.remote_hosts_ssh.auth_probe_timeout_ms", 15_000, "ms", "Bound SSH auth probe including password prompt interaction");
 
 /** ssh-keyscan 超时 —— 本身 -T 10 后再留 5s 兜底。 */
-const KEYSCAN_TIMEOUT_MS = 15_000;
+const KEYSCAN_TIMEOUT_MS = reg("commercial.remote_hosts_ssh.keyscan_timeout_ms", 15_000, "ms", "Bound ssh-keyscan (-T 10 + 5s margin) subprocess lifetime");
 
 /** ssh-keygen -lf - 超时。本地纯计算,5s 足够。 */
-const KEYGEN_TIMEOUT_MS = 5_000;
+const KEYGEN_TIMEOUT_MS = reg("commercial.remote_hosts_ssh.keygen_timeout_ms", 5_000, "ms", "Bound local ssh-keygen fingerprint calculation subprocess");
 
 /** kill -TERM 后等待自然退出的宽限期,超时再 -KILL。 */
 const KILL_GRACE_MS = 3_000;
 
 /** stderr 缓冲上限,防恶意 server 狂喷日志。 */
-const STDERR_BUF_CAP = 64 * 1024;
+const STDERR_BUF_CAP = reg("commercial.remote_hosts_ssh.stderr_buf_cap", 64 * 1024, "bytes", "Cap SSH stderr buffer to protect gateway memory from chatty servers", "L0_physical", "truncate_with_ref");
 
 // ─── 内部状态 ─────────────────────────────────────────────────────────────
 

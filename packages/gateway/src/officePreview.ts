@@ -18,40 +18,24 @@
 
 import { execFile as execFileCb } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
-import {
-  chmodSync,
-  closeSync,
-  constants as fsConstants,
-  existsSync,
-  fstatSync,
-  lstatSync,
-  mkdirSync,
-  openSync,
-  readdirSync,
-  readFileSync,
-  readSync,
-  realpathSync,
-  renameSync,
-  rmSync,
-  writeFileSync,
-  writeSync,
-  type Stats,
-} from "node:fs";
+import { chmodSync, closeSync, constants as fsConstants, existsSync, fstatSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, realpathSync, renameSync, rmSync, writeFileSync, writeSync, type Stats } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
+import { createLimitRegistry, type LimitOnHit, type LimitTier } from "@openclaude/kernel";
 import { isPathWithinRoot } from "./pathAcl.js";
+const _lim = createLimitRegistry(), reg = (id: string, value: number, unit: string, rationale: string, tier: LimitTier = "L2_budget", onHit: LimitOnHit = "fail_loud") => (_lim.register({ id, domain: "gateway.office_preview", tier, unit, rationale, onHit, owner: "gateway-office", value }), _lim.resolve(id));
 
 const execFileAsync = promisify(execFileCb);
 
-export const MAX_OFFICE_PREVIEW_BYTES = 50 * 1024 * 1024; // 50 MiB
-export const MAX_XLSX_ROWS_PER_SHEET = 500;
-export const MAX_XLSX_COLS_PER_SHEET = 100;
-export const MAX_XLSX_SHEETS = 32;
-export const MAX_XLSX_TOTAL_CELLS = 50_000;
-export const DEFAULT_RENDER_TIMEOUT_MS = 120_000;
-const DEFAULT_MEM_CACHE_MAX = 64;
-const DEFAULT_DISK_CACHE_MAX = 128;
+export const MAX_OFFICE_PREVIEW_BYTES = reg("gateway.office_preview.max_bytes", 50 * 1024 * 1024, "bytes", "Cap source office file size before snapshot copy and rendering", "L0_physical"); // 50 MiB
+export const MAX_XLSX_ROWS_PER_SHEET = reg("gateway.office_preview.max_xlsx_rows_per_sheet", 500, "rows", "Cap parsed rows per worksheet to bound memory and render latency", "L2_budget", "truncate_with_ref");
+export const MAX_XLSX_COLS_PER_SHEET = reg("gateway.office_preview.max_xlsx_cols_per_sheet", 100, "cols", "Cap parsed columns per worksheet to bound table serialization", "L2_budget", "truncate_with_ref");
+export const MAX_XLSX_SHEETS = reg("gateway.office_preview.max_xlsx_sheets", 32, "sheets", "Cap worksheets parsed per workbook to bound preview generation", "L2_budget", "truncate_with_ref");
+export const MAX_XLSX_TOTAL_CELLS = reg("gateway.office_preview.max_xlsx_total_cells", 50_000, "cells", "Cap total cells rendered across all sheets to protect heap", "L0_physical", "truncate_with_ref");
+export const DEFAULT_RENDER_TIMEOUT_MS = reg("gateway.office_preview.default_render_timeout_ms", 120_000, "ms", "Default timeout for office preview subprocess rendering");
+const DEFAULT_MEM_CACHE_MAX = reg("gateway.office_preview.default_mem_cache_max", 64, "entries", "Bound in-memory LRU cache entries for rendered office previews", "L0_physical", "backpressure");
+const DEFAULT_DISK_CACHE_MAX = reg("gateway.office_preview.default_disk_cache_max", 128, "entries", "Bound on-disk immutable office preview cache directories", "L0_physical", "backpressure");
 
 export const EXCEL_ERROR_TOKENS = new Set([
   "#DIV/0!",

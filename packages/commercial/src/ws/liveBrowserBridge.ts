@@ -13,6 +13,8 @@
 import { randomBytes, randomUUID } from 'node:crypto'
 import type { IncomingMessage } from 'node:http'
 import type { Duplex } from 'node:stream'
+import { createLimitRegistry, type LimitOnHit, type LimitTier } from '@openclaude/kernel'
+const _lim = createLimitRegistry(), reg = (id: string, value: number, unit: string, rationale: string, tier: LimitTier = 'L0_physical', onHit: LimitOnHit = 'fail_loud') => (_lim.register({ id, domain: 'commercial.live_browser_bridge', tier, unit, rationale, onHit, owner: 'commercial-ws', value }), _lim.resolve(id))
 
 import {
   LIVE_BROWSER_ASSERTION_HEADER,
@@ -33,14 +35,14 @@ import {
 } from './liveBrowserTickets.js'
 import { ContainerUnreadyError, type ResolveContainerEndpoint } from './userChatBridge.js'
 
-const MAX_CONTROL_BYTES = 64 * 1024
+const MAX_CONTROL_BYTES = reg('commercial.live_browser_bridge.max_control_bytes', 64 * 1024, 'bytes', 'Cap JSON control message size on live-browser WebSocket', 'L1_protocol')
 export const LIVE_BROWSER_MAX_FRAME_BYTES = LIVE_BROWSER_MAX_BINARY_FRAME_BYTES
-const MAX_EARLY_BYTES = 128 * 1024
-const MAX_EARLY_MESSAGES = 64
-const MAX_BUFFERED_BYTES = 2 * 1024 * 1024
-const DEFAULT_GLOBAL_CAP = 8
-const CONNECT_TIMEOUT_MS = 30_000
-const UPGRADE_PENDING_TIMEOUT_MS = 5_000
+const MAX_EARLY_BYTES = reg('commercial.live_browser_bridge.max_early_bytes', 128 * 1024, 'bytes', 'Bound pre-ready buffered client bytes during container WS handshake', 'L0_physical', 'backpressure')
+const MAX_EARLY_MESSAGES = reg('commercial.live_browser_bridge.max_early_messages', 64, 'messages', 'Bound pre-ready queued control messages before container socket opens', 'L0_physical', 'backpressure')
+const MAX_BUFFERED_BYTES = reg('commercial.live_browser_bridge.max_buffered_bytes', 2 * 1024 * 1024, 'bytes', 'Backpressure ceiling for WebSocket send buffer before dropping frames', 'L0_physical', 'backpressure')
+const DEFAULT_GLOBAL_CAP = reg('commercial.live_browser_bridge.default_global_cap', 8, 'sessions', 'Default concurrent live-browser WebSocket sessions per gateway', 'L2_budget', 'backpressure')
+const CONNECT_TIMEOUT_MS = reg('commercial.live_browser_bridge.connect_timeout_ms', 30_000, 'ms', 'Upstream container WebSocket connect timeout for live-browser', 'L1_protocol')
+const UPGRADE_PENDING_TIMEOUT_MS = reg('commercial.live_browser_bridge.upgrade_pending_timeout_ms', 5_000, 'ms', 'Timeout waiting for WebSocket upgrade handshake completion', 'L1_protocol')
 
 const ALLOWED_CLIENT_CONTROL_TYPES: ReadonlySet<string> = new Set([
   'takeover',

@@ -247,6 +247,68 @@ describe("RsiCockpitView 展示与交互", () => {
     fireEvent.click(screen.getByRole("button", { name: "重试加载" }));
     expect(onRefresh).toHaveBeenCalledTimes(1);
   });
+
+  test("展示 Harbor 后台回放历史与 OCP-07 RuntimeEventBus 实时遥测", () => {
+    render(
+      <RsiCockpitView
+        data={makeOverviewResponse({
+          harborHistory: {
+            totalRecorded: 2,
+            latest: {
+              runId: "harbor-live-99",
+              executedAt: "2026-12-17T04:00:00.000Z",
+              dryRun: true,
+              artifactDigest: "sha256:abcdef1234567890",
+              persisted: false,
+              deduplicated: false,
+              artifactBytes: 2048,
+              evalCaseCount: 3,
+              evalSuiteHash: "1122334455667788",
+              candidateCount: 1,
+              frontierCount: 1,
+              dominatedCount: 0,
+              disqualifiedCount: 0,
+              recommendedId: "cand-high-acc",
+              tamperViolationCount: 0,
+              tunableKnobCount: 10,
+              degraded: false,
+            },
+            recentRuns: [],
+          },
+          eventBus: {
+            stats: {
+              publishedCount: 7,
+              deliveredCount: 12,
+              deadLetterCount: 0,
+              subscriberCount: 2,
+              historySize: 7,
+            },
+            recentActionTriggers: [
+              {
+                seq: 7,
+                occurredAt: 1797480000000,
+                action: "alert",
+                trigger: "limit.hit",
+                subjectId: "kernel.output.inline_max_chars",
+              },
+            ],
+          },
+        })}
+        windowDays={7}
+        loading={false}
+        refreshing={false}
+        error={null}
+        onWindowDaysChange={vi.fn()}
+        onRefresh={vi.fn()}
+      />,
+    );
+
+    const runtime = screen.getByTestId("rsi-harbor-runtime");
+    expect(within(runtime).getByText("harbor-live-99")).toBeInTheDocument();
+    expect(within(runtime).getByText("已记录 2 次回放")).toBeInTheDocument();
+    expect(within(runtime).getByText("总线发布 7 次")).toBeInTheDocument();
+    expect(within(runtime).getByText("Dry-Run 种子")).toBeInTheDocument();
+  });
 });
 
 describe("RsiCockpitPage 容器与路由登记", () => {

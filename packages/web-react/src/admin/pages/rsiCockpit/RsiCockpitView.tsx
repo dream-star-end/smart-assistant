@@ -10,8 +10,10 @@ import {
   type RsiCockpitViewProps,
   type RsiEvalCaseView,
   type RsiExamGuardStatusView,
+  type RsiHarborHistoryView,
   type RsiParetoPointView,
   type RsiParetoSummaryView,
+  type RsiRuntimeEventBusView,
   type RsiTunableKnobView,
   type RsiWindowDays,
   SEVERITY_META,
@@ -305,6 +307,99 @@ function ParetoAndKnobsSection({ pareto, knobs }: { pareto: RsiParetoSummaryView
   );
 }
 
+function HarborRuntimeSection({
+  harborHistory,
+  eventBus,
+}: {
+  harborHistory?: RsiHarborHistoryView;
+  eventBus?: RsiRuntimeEventBusView;
+}) {
+  if (!harborHistory && !eventBus) return null;
+  const latest = harborHistory?.latest ?? null;
+  return (
+    <section data-testid="rsi-harbor-runtime">
+      <SectionCard
+        title="Harbor 后台回放与 RuntimeEventBus 遥测"
+        hint="零 LLM 确定性回放产物摘要（SHA-256 寻址）与进程级 OCP-07 事件总线实时计数"
+        icon={Activity}
+        iconTone="info"
+        action={
+          <div className="flex flex-wrap items-center gap-1.5">
+            {harborHistory && (
+              <Badge tone="neutral" size="sm">
+                已记录 {formatInteger(harborHistory.totalRecorded)} 次回放
+              </Badge>
+            )}
+            {eventBus && (
+              <Badge tone="accent" size="sm">
+                总线发布 {formatInteger(eventBus.stats.publishedCount)} 次
+              </Badge>
+            )}
+          </div>
+        }
+      >
+        <div className="grid gap-3 md:grid-cols-2">
+          <div className="oc-surface-recessed space-y-2 rounded-lg p-3" data-testid="rsi-harbor-latest">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="text-body font-medium text-fg">最新 Harbor 回放</span>
+              {latest ? (
+                <Badge tone={latest.degraded ? "warning" : "success"} size="sm">
+                  {latest.dryRun ? "Dry-Run 种子" : latest.persisted ? "已落盘 ArtifactStore" : "仅内存"}
+                </Badge>
+              ) : (
+                <Badge tone="neutral" size="sm">待触发</Badge>
+              )}
+            </div>
+            {latest ? (
+              <div className="space-y-1 text-caption text-muted">
+                <div>
+                  运行 ID：<code className="font-mono text-fg">{latest.runId}</code> · 考例{" "}
+                  <span className="font-medium text-fg tabular-nums">{formatInteger(latest.evalCaseCount)}</span> · 拦截{" "}
+                  <span className="font-medium text-fg tabular-nums">{formatInteger(latest.tamperViolationCount)}</span>
+                </div>
+                <div className="truncate">
+                  产物摘要：<code className="font-mono text-fg">{shortSha(latest.artifactDigest)}</code>
+                  {" · "}套件哈希：<code className="font-mono text-fg">{shortSha(latest.evalSuiteHash)}</code>
+                </div>
+              </div>
+            ) : (
+              <div className="text-caption text-faint">尚无回放摘要记录</div>
+            )}
+          </div>
+
+          <div className="oc-surface-recessed space-y-2 rounded-lg p-3" data-testid="rsi-eventbus-stats">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="text-body font-medium text-fg">OCP-07 运行时事件总线</span>
+              <Badge tone="info" size="sm">
+                订阅者 {formatInteger(eventBus?.stats.subscriberCount ?? 0)}
+              </Badge>
+            </div>
+            {eventBus ? (
+              <div className="space-y-1 text-caption text-muted">
+                <div>
+                  累计发布：<span className="font-medium text-fg tabular-nums">{formatInteger(eventBus.stats.publishedCount)}</span>
+                  {" · "}投递：<span className="font-medium text-fg tabular-nums">{formatInteger(eventBus.stats.deliveredCount)}</span>
+                  {" · "}死信：<span className="font-medium text-fg tabular-nums">{formatInteger(eventBus.stats.deadLetterCount)}</span>
+                </div>
+                <div className="truncate font-mono text-faint">
+                  {eventBus.recentActionTriggers.length > 0
+                    ? eventBus.recentActionTriggers
+                        .slice(-3)
+                        .map((t) => `${t.trigger}:${t.subjectId}`)
+                        .join(" · ")
+                    : "暂无高优动作路由触发"}
+                </div>
+              </div>
+            ) : (
+              <div className="text-caption text-faint">当前快照未附带事件总线指标</div>
+            )}
+          </div>
+        </div>
+      </SectionCard>
+    </section>
+  );
+}
+
 export function RsiCockpitView({
   data,
   windowDays,
@@ -376,6 +471,7 @@ export function RsiCockpitView({
             />
           </StatCardRow>
           <ExamGuardSection examGuard={data.examGuard} />
+          <HarborRuntimeSection harborHistory={data.harborHistory} eventBus={data.eventBus} />
           <EvalQueueSection queue={data.evalQueue} />
           <ParetoAndKnobsSection pareto={data.pareto} knobs={data.tunableKnobs} />
         </div>

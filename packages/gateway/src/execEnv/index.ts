@@ -196,3 +196,23 @@ export type {
   CredentialProxyOptions,
   CredentialRegistration,
 } from './credentialProxy.js'
+
+export {
+  COW_SANDBOX_RUNNER_LIMIT_IDS,
+  COW_SANDBOX_RUNNER_LIMITS,
+  createCowSandboxRunnerLimitRegistry,
+  createCowSandboxToolRunner,
+  executeSandboxedToolCall,
+} from './cowSandboxToolRunner.js'
+export type {
+  CowSandboxAuthFailureCode,
+  CowSandboxExecutionOverrides,
+  CowSandboxRunnerHooks,
+  CowSandboxToolRunner,
+  CowSandboxToolRunnerOptions,
+  ExecuteSandboxedToolCallInput,
+  ExecuteSandboxedToolCallResult,
+  SandboxArgsInput,
+  SandboxCredentialRegistration,
+  StandaloneExecuteSandboxedToolCallInput,
+} from './cowSandboxToolRunner.js'

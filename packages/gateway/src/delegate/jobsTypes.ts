@@ -2,7 +2,8 @@
  * Shared types, constants, pure mappers, and small predicates for DelegateJobStore.
  */
 import { randomBytes } from 'node:crypto'
-import { sleep as kernelSleep } from '@openclaude/kernel'
+import { createLimitRegistry, sleep as kernelSleep, type LimitOnHit, type LimitTier } from '@openclaude/kernel'
+const _lim = createLimitRegistry(), reg = (id: string, value: number, unit: string, rationale: string, tier: LimitTier = 'L2_budget', onHit: LimitOnHit = 'fail_loud') => (_lim.register({ id, domain: 'gateway.delegate_jobs', tier, unit, rationale, onHit, owner: 'gateway-delegate', value }), _lim.resolve(id))
 import {
   isDelegateTerminalState,
   type DelegateCallback,
@@ -14,23 +15,23 @@ import {
 } from '@openclaude/protocol'
 import type { DelegateDurableDb, DurableJobRecord } from '../delegateDurable.js'
 
-export const DEFAULT_DELEGATE_JOB_TTL_MS = 2 * 60 * 60_000
-export const MIN_DELEGATE_JOB_TTL_MS = 60_000
-export const MAX_DELEGATE_JOB_TTL_MS = 2 * 60 * 60_000
+export const DEFAULT_DELEGATE_JOB_TTL_MS = reg('gateway.delegate_jobs.default_job_ttl_ms', 2 * 60 * 60_000, 'ms', 'Default retention window for delegate job records in store')
+export const MIN_DELEGATE_JOB_TTL_MS = reg('gateway.delegate_jobs.min_job_ttl_ms', 60_000, 'ms', 'Minimum allowed delegate job TTL so callers can poll result', 'L1_protocol')
+export const MAX_DELEGATE_JOB_TTL_MS = reg('gateway.delegate_jobs.max_job_ttl_ms', 2 * 60 * 60_000, 'ms', 'Maximum delegate job TTL to bound durable/in-memory retention')
 
 export const DEFAULT_DELEGATE_WAIT_MS = 30_000
 export const MIN_DELEGATE_WAIT_MS = 250
-export const MAX_DELEGATE_WAIT_MS = 55_000
+export const MAX_DELEGATE_WAIT_MS = reg('gateway.delegate_jobs.max_wait_ms', 55_000, 'ms', 'Cap long-poll wait under standard 60s HTTP gateway timeouts', 'L1_protocol')
 
-export const DEFAULT_MAX_DELEGATE_JOBS = 256
+export const DEFAULT_MAX_DELEGATE_JOBS = reg('gateway.delegate_jobs.default_max_jobs', 256, 'jobs', 'Bound concurrent/retained delegate jobs in memory', 'L0_physical', 'backpressure')
 
 /** B1 lease heartbeat. 480 * 15s = 2h idle beat cap; 2880 * 15s = 12h absolute cap (TURN_MAX_MS). */
 export const DELEGATE_LEASE_HEARTBEAT_MS = 15_000
 export const DELEGATE_LEASE_HEARTBEAT_MAX_BEATS = 480
 export const DELEGATE_LEASE_HEARTBEAT_ABSOLUTE_MAX_BEATS = 2880
 
-export const MIN_DELEGATE_HEARTBEAT_TIMEOUT_MS = 5 * 60_000
-export const MAX_DELEGATE_HEARTBEAT_TIMEOUT_MS = 6 * 60 * 60_000
+export const MIN_DELEGATE_HEARTBEAT_TIMEOUT_MS = reg('gateway.delegate_jobs.min_heartbeat_timeout_ms', 5 * 60_000, 'ms', 'Minimum lease heartbeat timeout before declaring worker stale', 'L1_protocol')
+export const MAX_DELEGATE_HEARTBEAT_TIMEOUT_MS = reg('gateway.delegate_jobs.max_heartbeat_timeout_ms', 6 * 60 * 60_000, 'ms', 'Maximum lease heartbeat timeout for long delegate executions')
 /** Reaper cadence when the caller does not supply one. */
 export const DELEGATE_REAP_INTERVAL_MS = 60_000
 

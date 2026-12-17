@@ -1,5 +1,7 @@
+import { createLimitRegistry, type LimitOnHit, type LimitTier } from "@openclaude/kernel";
 import { DEFAULT_CODEX_ENGINE_MODEL } from "@openclaude/protocol";
 import { DEFAULT_BRIDGE_MAX_FRAME_BYTES } from "../bridgeFrameBudget.js";
+const _lim = createLimitRegistry(), reg = (id: string, value: number, unit: string, rationale: string, tier: LimitTier = "L1_protocol", onHit: LimitOnHit = "fail_loud") => (_lim.register({ id, domain: "commercial.ws_bridge", tier, unit, rationale, onHit, owner: "commercial-ws", value }), _lim.resolve(id));
 
 /** 桥接路径(只此一个,gateway upgrade 路由按 url.pathname 匹配)。 */
 export const BRIDGE_WS_PATH = "/ws/user-chat-bridge";
@@ -44,10 +46,10 @@ export const HELLO_LIVE_CATCHUP_MAX_SESSIONS = 8;
 export const HELLO_LIVE_CATCHUP_MAX_FRAMES = 500;
 
 /** 单方向 buffer 上限。超出 = 慢消费者 / 死循环 → close。 */
-export const DEFAULT_MAX_BUFFERED_BYTES = 4 * 1024 * 1024;
+export const DEFAULT_MAX_BUFFERED_BYTES = reg("commercial.ws_bridge.default_max_buffered_bytes", 4 * 1024 * 1024, "bytes", "Per-direction WebSocket buffer cap before closing slow consumers", "L0_physical", "backpressure");
 
 /** 连接到容器的超时 ms。 */
-export const DEFAULT_CONTAINER_CONNECT_TIMEOUT_MS = 5_000;
+export const DEFAULT_CONTAINER_CONNECT_TIMEOUT_MS = reg("commercial.ws_bridge.default_container_connect_timeout_ms", 5_000, "ms", "Timeout for gateway WebSocket connection to user container");
 
 /** HTTP origin-session injection receipt wait budget. */
 export const CRON_ORIGIN_RECEIPT_WAIT_MS = 5_000;
@@ -56,12 +58,12 @@ export const CRON_ORIGIN_RECEIPT_WAIT_MS = 5_000;
 export { DEFAULT_MAX_PER_USER } from "../connections.js";
 
 export const DEFAULT_HEARTBEAT_INTERVAL_MS = 30_000;
-export const DEFAULT_HEARTBEAT_TIMEOUT_MS = 60_000;
-export const MAX_TURN_GRACE_MS = 10 * 60_000;
+export const DEFAULT_HEARTBEAT_TIMEOUT_MS = reg("commercial.ws_bridge.default_heartbeat_timeout_ms", 60_000, "ms", "WebSocket bridge heartbeat silence threshold before disconnect");
+export const MAX_TURN_GRACE_MS = reg("commercial.ws_bridge.max_turn_grace_ms", 10 * 60_000, "ms", "Maximum grace window for active turn completion before bridge teardown", "L2_budget");
 export const POST_FINAL_GRACE_MS = 90_000;
 
 /** 等待容器 attestation 的默认上限。 */
-export const DEFAULT_ATTEST_TIMEOUT_MS = 10_000;
+export const DEFAULT_ATTEST_TIMEOUT_MS = reg("commercial.ws_bridge.default_attest_timeout_ms", 10_000, "ms", "Default wait cap for container attestation handshake");
 
 export const ACTIVITY_REFRESH_INTERVAL_MS = 60_000;
 export const ACTIVITY_KEEPALIVE_INTERVAL_MS = 5 * 60_000;
@@ -76,7 +78,7 @@ export const HIDDEN_REVIEWER_AGENT_ID = "hidden-reviewer";
 export const CODEX_PRECHECK_TOKEN_ESTIMATE = 64_000;
 export const DEFAULT_DRAIN_BILLING_MS = 5_000;
 export const DEFAULT_DISPATCH_DRAIN_MS = 60_000;
-export const MAX_DISPATCH_DRAIN_MS = 120_000;
+export const MAX_DISPATCH_DRAIN_MS = reg("commercial.ws_bridge.max_dispatch_drain_ms", 120_000, "ms", "Maximum dispatch drain wait during bridge shutdown", "L2_budget");
 export const RECOVERY_LEASE_MS = 120_000;
 
 export const SESSION_DELETED_WIRE_MESSAGE =

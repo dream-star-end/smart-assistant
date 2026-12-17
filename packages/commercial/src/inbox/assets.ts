@@ -1,14 +1,16 @@
 import { createHash, randomUUID } from 'node:crypto'
+import { createLimitRegistry, type LimitOnHit, type LimitTier } from '@openclaude/kernel'
 import sharp, { type Metadata } from 'sharp'
 import { query } from '../db/queries.js'
+const _lim = createLimitRegistry(), reg = (id: string, value: number, unit: string, rationale: string, tier: LimitTier = 'L0_physical', onHit: LimitOnHit = 'fail_loud') => (_lim.register({ id, domain: 'commercial.inbox_assets', tier, unit, rationale, onHit, owner: 'commercial-inbox', value }), _lim.resolve(id))
 
-export const MAX_INBOX_ASSETS = 8
-export const MAX_INBOX_ASSET_INPUT_BYTES = 5 * 1024 * 1024
-export const MAX_INBOX_ASSET_TOTAL_INPUT_BYTES = 15 * 1024 * 1024
-export const MAX_INBOX_ASSET_OUTPUT_BYTES = 5 * 1024 * 1024
-export const MAX_INBOX_ASSET_INPUT_SIDE = 16_384
-export const MAX_INBOX_ASSET_INPUT_PIXELS = 24_000_000
-export const MAX_INBOX_ASSET_OUTPUT_SIDE = 8_192
+export const MAX_INBOX_ASSETS = reg('commercial.inbox_assets.max_assets', 8, 'items', 'Cap image attachments allowed per inbox message', 'L2_budget')
+export const MAX_INBOX_ASSET_INPUT_BYTES = reg('commercial.inbox_assets.max_input_bytes', 5 * 1024 * 1024, 'bytes', 'Cap single decoded inbox image upload payload before transcode')
+export const MAX_INBOX_ASSET_TOTAL_INPUT_BYTES = reg('commercial.inbox_assets.max_total_input_bytes', 15 * 1024 * 1024, 'bytes', 'Cap aggregate input image bytes across a single inbox submission')
+export const MAX_INBOX_ASSET_OUTPUT_BYTES = reg('commercial.inbox_assets.max_output_bytes', 5 * 1024 * 1024, 'bytes', 'Cap WebP output size stored per inbox asset')
+export const MAX_INBOX_ASSET_INPUT_SIDE = reg('commercial.inbox_assets.max_input_side', 16_384, 'px', 'Reject pathological input image dimensions before sharp decode')
+export const MAX_INBOX_ASSET_INPUT_PIXELS = reg('commercial.inbox_assets.max_input_pixels', 24_000_000, 'pixels', 'Reject decompression-bomb pixel counts before sharp decode')
+export const MAX_INBOX_ASSET_OUTPUT_SIDE = reg('commercial.inbox_assets.max_output_side', 8_192, 'px', 'Cap longest edge of transcoded inbox WebP image', 'L1_protocol')
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i
 const PLACEHOLDER_RE =

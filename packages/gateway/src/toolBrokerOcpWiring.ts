@@ -23,7 +23,8 @@ import { registerAntigravityBrokerHookProvider, type AntigravityBrokerHookBindin
 import {
   CAPABILITY_TOKEN_PREFIX, DEFAULT_OCP_CAPABILITY_AUD, ExecEnvLeaseError,
   SCOPED_CAPABILITY_TOKEN_PREFIX, ToolBrokerPolicyError, createCapabilityTokenAuthority,
-  formatOcpCapabilityRef, type CapabilityTokenAuthority, type ExecEnvLeaseManager,
+  createCowSandboxToolRunner, formatOcpCapabilityRef, type CapabilityTokenAuthority,
+  type CowSandboxToolRunner, type CowSandboxToolRunnerOptions, type ExecEnvLeaseManager,
   type ExecEnvLeaseRecord, type ToolBrokerOcpArtifactSpillHook, type ToolBrokerOcpArtifactSpillResult,
   type ToolBrokerResultEnvelope, type ToolBrokerServer,
 } from './execEnv/index.js'
@@ -55,15 +56,23 @@ const ocpWiringLimits = createLimitRegistry({
   ]),
 })
 
+export type GatewayCowSandboxRunnerConfig =
+  | CowSandboxToolRunner
+  | (Omit<CowSandboxToolRunnerOptions, 'tokenAuthority' | 'artifactStore' | 'formatOutput' | 'clock'> & {
+      readonly enabled?: boolean
+    })
+
 export interface GatewayToolBrokerOcpWiringOptions {
   readonly walDir: string
   readonly artifactDir?: string
   readonly ocpCapabilityAud?: string
   readonly clock: () => number
+  /** OCP-05: Optional CoW bwrap + CredentialProxy runner (or `{ enabled: false }` to omit). */
+  readonly cowSandboxRunner?: GatewayCowSandboxRunnerConfig
 }
 
 export interface IssueOcpCapabilityTokenInput {
-  readonly sessionKey: string; readonly toolName: string
+  readonly sessionKey: string; readonly toolName: string; readonly action?: string
   readonly lease: Pick<ExecEnvLeaseRecord, 'leaseId' | 'brainGen'>
   readonly ttlSec?: number; readonly capabilityVersion?: string; readonly aud?: string
 }
@@ -74,6 +83,7 @@ export interface GatewayToolBrokerOcpWiring {
   readonly artifactStore: ArtifactStore
   readonly artifactDir: string
   readonly ocpArtifactSpill: ToolBrokerOcpArtifactSpillHook
+  readonly cowSandboxRunner?: CowSandboxToolRunner
   issueOcpCapabilityToken(input: IssueOcpCapabilityTokenInput): { readonly token: string; readonly leaseEpoch: string; readonly capabilityRef: string }
   revokeOcpCapabilityLease(leaseId: string, maxEpoch: number | string): void
   readArtifact(artifactRef: string): Promise<Buffer>
@@ -100,6 +110,10 @@ export function isSupportedBrokerCapabilityToken(token: string): boolean {
   return token.startsWith(`${SCOPED_CAPABILITY_TOKEN_PREFIX}.`) || token.startsWith(`${CAPABILITY_TOKEN_PREFIX}.`)
 }
 
+function isPrebuiltCowSandboxRunner(value: GatewayCowSandboxRunnerConfig): value is CowSandboxToolRunner {
+  return typeof (value as CowSandboxToolRunner).executeSandboxedToolCall === 'function'
+}
+
 export function createGatewayToolBrokerOcpWiring(
   opts: GatewayToolBrokerOcpWiringOptions,
 ): GatewayToolBrokerOcpWiring {
@@ -110,6 +124,20 @@ export function createGatewayToolBrokerOcpWiring(
     now: opts.clock,
   })
   const artifactStore = createArtifactStore({ rootDir: artifactDir })
+  const cowSandboxRunner: CowSandboxToolRunner | undefined = (() => {
+    const cfg = opts.cowSandboxRunner
+    if (cfg && isPrebuiltCowSandboxRunner(cfg)) return cfg
+    if (cfg && cfg.enabled === false) return undefined
+    const { enabled: _enabled, ...runnerOpts } = cfg ?? {}
+    return createCowSandboxToolRunner({
+      ...runnerOpts,
+      tokenAuthority: ocpCapabilityAuthority,
+      expectedAud: runnerOpts.expectedAud ?? ocpCapabilityAud,
+      artifactStore,
+      clock: opts.clock,
+      formatOutput: formatBoundedOutputWithArtifact,
+    })
+  })()
 
   const ocpArtifactSpill: ToolBrokerOcpArtifactSpillHook = async (
     input,
@@ -156,9 +184,11 @@ export function createGatewayToolBrokerOcpWiring(
     artifactStore,
     artifactDir,
     ocpArtifactSpill,
+    ...(cowSandboxRunner ? { cowSandboxRunner } : {}),
     issueOcpCapabilityToken(input) {
       const leaseEpoch = String(Math.max(1, Math.floor(input.lease.brainGen)))
-      const capabilityRef = formatOcpCapabilityRef(input.toolName, input.capabilityVersion)
+      const scope = input.action ? `${input.toolName}:${input.action}` : input.toolName
+      const capabilityRef = formatOcpCapabilityRef(scope, input.capabilityVersion)
       const minted = ocpCapabilityAuthority.mint({
         process_id: input.lease.leaseId,
         lease_epoch: leaseEpoch,

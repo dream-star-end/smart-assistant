@@ -7,6 +7,8 @@
 import { type ChildProcess, spawn } from 'node:child_process'
 import { lstat, mkdir, readFile, realpath, writeFile } from 'node:fs/promises'
 import { dirname, relative, resolve } from 'node:path'
+import { createLimitRegistry, type LimitOnHit, type LimitTier } from '@openclaude/kernel'
+const _lim = createLimitRegistry(), reg = (id: string, value: number, unit: string, rationale: string, tier: LimitTier = 'L2_budget', onHit: LimitOnHit = 'truncate_with_ref') => (_lim.register({ id, domain: 'gateway.desktop_node_tool_host', tier, unit, rationale, onHit, owner: 'gateway-exec-env', value }), _lim.resolve(id))
 import {
   DEFAULT_MAX_GLOB_VISITED,
   DESKTOP_EXEC_ENV_FLAG,
@@ -43,14 +45,14 @@ export {
 }
 
 const DEFAULT_READ_LIMIT_LINES = 2_000
-const DEFAULT_MAX_READ_BYTES = 512 * 1024
-const DEFAULT_MAX_GLOB_RESULTS = 1_000
-const DEFAULT_MAX_GREP_MATCHES = 500
-const DEFAULT_MAX_GREP_FILES = 2_000
-const DEFAULT_MAX_GREP_FILE_BYTES = 1024 * 1024
-const DEFAULT_BASH_TIMEOUT_MS = 120_000
-const DEFAULT_MAX_BASH_TIMEOUT_MS = 600_000
-const DEFAULT_MAX_BASH_OUTPUT_BYTES = 1024 * 1024
+const DEFAULT_MAX_READ_BYTES = reg('gateway.desktop_node_tool_host.default_max_read_bytes', 512 * 1024, 'bytes', 'Bound file read bytes returned by desktop Node tool host', 'L0_physical')
+const DEFAULT_MAX_GLOB_RESULTS = reg('gateway.desktop_node_tool_host.default_max_glob_results', 1_000, 'entries', 'Bound glob matches collected per workspace traversal')
+const DEFAULT_MAX_GREP_MATCHES = reg('gateway.desktop_node_tool_host.default_max_grep_matches', 500, 'entries', 'Bound grep match lines returned per search')
+const DEFAULT_MAX_GREP_FILES = reg('gateway.desktop_node_tool_host.default_max_grep_files', 2_000, 'files', 'Bound workspace files scanned by desktop grep')
+const DEFAULT_MAX_GREP_FILE_BYTES = reg('gateway.desktop_node_tool_host.default_max_grep_file_bytes', 1024 * 1024, 'bytes', 'Skip reading oversized files during desktop grep', 'L0_physical')
+const DEFAULT_BASH_TIMEOUT_MS = reg('gateway.desktop_node_tool_host.default_bash_timeout_ms', 120_000, 'ms', 'Default desktop shell command execution timeout', 'L2_budget', 'fail_loud')
+const DEFAULT_MAX_BASH_TIMEOUT_MS = reg('gateway.desktop_node_tool_host.default_max_bash_timeout_ms', 600_000, 'ms', 'Hard ceiling on desktop shell command timeout', 'L1_protocol', 'fail_loud')
+const DEFAULT_MAX_BASH_OUTPUT_BYTES = reg('gateway.desktop_node_tool_host.default_max_bash_output_bytes', 1024 * 1024, 'bytes', 'Bound captured stdout/stderr bytes from desktop shell subprocess', 'L0_physical')
 
 export interface DesktopNodeToolHostOptions {
   readonly maxResultBytes?: number

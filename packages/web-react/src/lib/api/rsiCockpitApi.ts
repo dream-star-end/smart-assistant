@@ -102,6 +102,49 @@ export interface RsiCockpitHealthView {
   notes: string[];
 }
 
+export interface RsiRuntimeEventBusView {
+  stats: {
+    publishedCount: number
+    deliveredCount: number
+    deadLetterCount: number
+    subscriberCount: number
+    historySize: number
+  }
+  recentActionTriggers: Array<{
+    seq: number
+    occurredAt: number
+    action: string
+    trigger: string
+    subjectId: string
+  }>
+}
+
+export interface RsiHarborRunSummaryView {
+  runId: string
+  executedAt: string
+  dryRun: boolean
+  artifactDigest: string
+  persisted: boolean
+  deduplicated: boolean
+  artifactBytes: number
+  evalCaseCount: number
+  evalSuiteHash: string
+  candidateCount: number
+  frontierCount: number
+  dominatedCount: number
+  disqualifiedCount: number
+  recommendedId: string | null
+  tamperViolationCount: number
+  tunableKnobCount: number
+  degraded: boolean
+}
+
+export interface RsiHarborHistoryView {
+  latest: RsiHarborRunSummaryView | null
+  recentRuns: RsiHarborRunSummaryView[]
+  totalRecorded: number
+}
+
 export interface RsiCockpitOverviewResponse {
   schemaVersion: 1;
   generatedAt: string;
@@ -112,6 +155,8 @@ export interface RsiCockpitOverviewResponse {
   evalQueue: RsiEvalCaseView[];
   pareto: RsiParetoSummaryView;
   tunableKnobs: RsiTunableKnobView[];
+  eventBus?: RsiRuntimeEventBusView;
+  harborHistory?: RsiHarborHistoryView;
 }
 
 export const RSI_COCKPIT_OVERVIEW_PATH = "/api/admin/rsi-cockpit/overview";
