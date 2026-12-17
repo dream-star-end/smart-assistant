@@ -4,6 +4,7 @@
  */
 import { isAbsolute, resolve } from 'node:path'
 import { scrubToolBrokerEnv } from '@openclaude/protocol/exec-env'
+import { ToolBrokerPolicyError, type ToolExecutionContext } from './execEnv/index.js'
 
 export const PLATFORM_CURRENT_BIN = '/run/oc/platform/current/bin'
 export const SAFE_HOST_PATH_DIR_RE = /^\/[A-Za-z0-9._/-]+$/
