@@ -23,6 +23,7 @@ import {
   identityAgentAliasSchema,
   identityAgentAliasesSchema,
 } from './specs/runtimeKnobs.js'
+import { OCP_RUNTIME_KNOB_SPECS } from './specs/ocpRuntimeKnobs.js'
 import { SITE_DB_AGENT_SPECS } from './specs/siteDbAgent.js'
 import { SITE_PAY_SPECS } from './specs/sitePay.js'
 import {
@@ -57,6 +58,7 @@ export const ALL_CONFIG_SPECS: readonly ConfigKeySpec<any>[] = Object.freeze([
   ...SYSTEM_SETTING_SPECS_LIST,
   ...RUNTIME_KNOB_L1_SPECS,
   ...RUNTIME_KNOB_L2_SPECS,
+  ...OCP_RUNTIME_KNOB_SPECS,
   ...POOL_AND_SCHEDULER_SPECS,
   ...SITE_DB_AGENT_SPECS,
   ...SITE_PAY_SPECS,
