@@ -136,6 +136,11 @@ export function swarmFamilyKey(userId: string | undefined, sessionId: string): s
   return userId && sessionId ? `oc_v5_swarm_family:${JSON.stringify([userId, sessionId])}` : null;
 }
 
+// Only a manual toggle sets this preference. Old session flags have no reliable ordering.
+export function swarmFamilyDefaultKey(userId: string | undefined): string | null {
+  return userId ? `oc_v5_swarm_family_default:${userId}` : null;
+}
+
 export function readSwarmFamily(key: string | null): boolean {
   return !!key && readStorageFlag(key) === true;
 }

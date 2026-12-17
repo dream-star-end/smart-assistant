@@ -13,6 +13,7 @@ import {
   readSwarmFamily,
   subscribeSessionSwarmMode,
   subscribeSwarmFamily,
+  swarmFamilyDefaultKey,
   swarmFamilyKey,
   writeSessionSwarmMode,
   writeSwarmFamily,
@@ -32,35 +33,41 @@ export function useSwarmFamily(
   toast: (message: string, type: "error") => void,
 ) {
   const key = swarmFamilyKey(userId, activeId ?? draftId);
-  const storedKey = activeId ? key : null;
+  const defaultKey = swarmFamilyDefaultKey(userId);
+  // Only new drafts follow the account preference. An absent session flag means off.
+  const storedKey = activeId ? key : defaultKey;
   const stored = useSyncExternalStore(
     useCallback((notify) => subscribeSwarmFamily(storedKey, notify), [storedKey]),
     () => readSwarmFamily(storedKey), () => false,
   );
-  // Drafts are private to the composer until first send or explicit materialization.
-  const [draft, setDraft] = useState<string | null>(null);
   const [unsaved, setUnsaved] = useState<{ key: string; allowed: boolean } | null>(null);
-  const setAllowed = useCallback((allowed: boolean) => {
-    if (!key) return;
-    if (!activeId) {
-      setDraft(allowed ? key : null);
-    } else if (writeSwarmFamily(key, allowed)) {
+  useEffect(() => {
+    if (unsaved && unsaved.key !== key) setUnsaved(null);
+  }, [key, unsaved]);
+  const allowed = !!key && (unsaved?.key === key ? unsaved.allowed : stored);
+
+  const setAllowed = useCallback((enabled: boolean) => {
+    if (!key || !defaultKey) return;
+    if (writeSwarmFamily(storedKey, enabled)) {
       setUnsaved(null);
+      if (activeId && !writeSwarmFamily(defaultKey, enabled)) {
+        toast("当前对话已保存，但新对话的跨家族调用设置未能保存", "error");
+      }
     } else {
+      setUnsaved({ key, allowed: enabled });
+      toast("跨家族调用设置未能保存，仅本次有效", "error");
+    }
+  }, [activeId, defaultKey, key, storedKey, toast]);
+
+  // Freeze the choice used by this draft, never rewrite a newer default on async completion.
+  const promoteDraft = useCallback((sessionId: string) => {
+    if (activeId || sessionId !== draftId || !key || !allowed) return;
+    if (!writeSwarmFamily(key, true)) {
       setUnsaved({ key, allowed });
       toast("跨家族调用设置未能保存，仅本次有效", "error");
     }
-  }, [activeId, key, toast]);
-
-  useEffect(() => {
-    if (unsaved && unsaved.key !== key) setUnsaved(null);
-    if (!draft || (draft === key && !activeId)) return;
-    if (draft === storedKey) setAllowed(true);
-    setDraft(null);
-  }, [activeId, draft, key, setAllowed, storedKey, unsaved]);
-
-  const allowed = !!key && (unsaved?.key === key ? unsaved.allowed : draft === key || stored);
-  return { allowed, setAllowed };
+  }, [activeId, allowed, draftId, key, toast]);
+  return { allowed, setAllowed, promoteDraft };
 }
 
 export type SetSwarmModeOptions = {

@@ -11,6 +11,7 @@ import {
   clearSessionSwarmMode,
   readDefaultSwarmMode,
   readSessionSwarmMode,
+  swarmFamilyDefaultKey,
   swarmFamilyKey,
   swarmModeDefaultKey,
   swarmModeSessionKey,
@@ -81,25 +82,81 @@ describe("OCV5-1356: cross-family opt-in", () => {
     unmount();
   });
 
-  test("promotes the matching draft only; no unscoped writes or default for the next draft", () => {
+  test("OCV5-1357: a new chat follows the last toggle, not the last session visited", () => {
+    writeDefaultSwarmMode("a", true);
+    const { result, rerender, unmount } = mount("a");
+    expect(result.current.allowed).toBe(false);
+    rerender({ uid: "a", id: "one" });
+    act(() => result.current.setAllowed(true));
+    rerender({ uid: "a", id: "two" });
+    expect(result.current.allowed).toBe(false);
+    rerender({ uid: "a", id: undefined });
+    expect(result.current.allowed).toBe(true);
+    rerender({ uid: "b", id: undefined });
+    expect(result.current.allowed).toBe(false);
+    rerender({ uid: undefined, id: undefined });
+    act(() => result.current.setAllowed(true));
+    expect(result.current.allowed).toBe(false);
+    unmount();
+
+    const next = mount("a");
+    expect(next.result.current.allowed).toBe(true);
+    act(() => next.result.current.setAllowed(false));
+    next.rerender({ uid: "a", id: "one" });
+    expect(next.result.current.allowed).toBe(true);
+    next.unmount();
+    const afterOff = mount("a");
+    expect(afterOff.result.current.allowed).toBe(false);
+    afterOff.unmount();
+  });
+
+  test("a draft toggle survives reload without creating a session key; only promote the matching draft", () => {
     const { result, rerender, unmount } = mount("a");
     act(() => result.current.setAllowed(true));
     expect(result.current.allowed).toBe(true);
-    expect(localStorage.length).toBe(0);
+    expect(localStorage.getItem(swarmFamilyKey("a", "draft1")!)).toBeNull();
     rerender({ uid: "a", id: "other" });
     expect(result.current.allowed).toBe(false);
-    expect(localStorage.length).toBe(0);
-    rerender({ uid: "a", id: undefined });
-    expect(result.current.allowed).toBe(false);
-    act(() => result.current.setAllowed(true));
-    rerender({ uid: "a", id: "draft1" });
-    expect(result.current.allowed).toBe(true);
-    rerender({ uid: "a", id: undefined });
-    expect(result.current.allowed).toBe(false);
     unmount();
+
+    const next = mount("a");
+    expect(next.result.current.allowed).toBe(true);
+    act(() => next.result.current.promoteDraft("other"));
+    expect(localStorage.getItem(swarmFamilyKey("a", "other")!)).toBeNull();
+    act(() => next.result.current.promoteDraft("draft1"));
+    next.rerender({ uid: "a", id: "draft1" });
+    expect(next.result.current.allowed).toBe(true);
+    next.rerender({ uid: "a", id: "other" });
+    act(() => next.result.current.setAllowed(true));
+    act(() => next.result.current.setAllowed(false));
+    next.rerender({ uid: "a", id: undefined });
+    expect(next.result.current.allowed).toBe(false);
+    next.unmount();
+
     const restored = mount("a", "draft1");
     expect(restored.result.current.allowed).toBe(true);
     restored.unmount();
+  });
+
+  test("other tabs update drafts, but neither late promotion nor deletion rewrites the default", () => {
+    const draft = mount("a");
+    const session = mount("a", "one");
+    act(() => session.result.current.setAllowed(true));
+    expect(draft.result.current.allowed).toBe(true);
+    const promote = draft.result.current.promoteDraft;
+    act(() => { writeSwarmFamily(swarmFamilyKey("a", "one"), false); });
+    expect(draft.result.current.allowed).toBe(true);
+    const key = swarmFamilyDefaultKey("a")!;
+    act(() => {
+      localStorage.removeItem(key);
+      window.dispatchEvent(new StorageEvent("storage", { key, newValue: null }));
+    });
+    expect(draft.result.current.allowed).toBe(false);
+    act(() => promote("draft1"));
+    expect(draft.result.current.allowed).toBe(false);
+    expect(localStorage.getItem(swarmFamilyKey("a", "draft1")!)).toBe("1");
+    draft.unmount();
+    session.unmount();
   });
 
   test("invalid values stay off; storage changes and deletion revoke a live opt-in", () => {
@@ -133,10 +190,21 @@ describe("OCV5-1356: cross-family opt-in", () => {
       expect(result.current.allowed).toBe(false);
       rerender({ uid: "a", id: "one" });
       expect(result.current.allowed).toBe(false);
+      rerender({ uid: "a", id: undefined });
+      expect(result.current.allowed).toBe(false);
     } finally {
       blocked.mockRestore();
       unmount();
     }
+  });
+
+  test("legacy sessions, malformed defaults and the collaboration mode cannot authorize new chats", () => {
+    writeSwarmFamily(swarmFamilyKey("a", "one"), true);
+    writeDefaultSwarmMode("a", true);
+    localStorage.setItem(swarmFamilyDefaultKey("a")!, "true");
+    const draft = mount("a");
+    expect(draft.result.current.allowed).toBe(false);
+    draft.unmount();
   });
 });
 
