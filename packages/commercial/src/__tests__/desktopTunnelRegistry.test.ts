@@ -32,6 +32,19 @@ describe("DesktopTunnelRegistry", () => {
     registry.dropAll();
   });
 
+  test("idle cleanup checks the current heartbeat and reports only one real drop", async () => {
+    const reg = createMemoryDesktopTunnelRegistry();
+    const reasons: (string | undefined)[] = [];
+    await reg.attach(1, { close: (_code, reason) => reasons.push(reason) }, {
+      deviceId: "d1", uid: 1, expiresAt: new Date(Date.now() + 60_000),
+    });
+    const heartbeat = reg.get(1)!.lastHeartbeatAt.getTime();
+    assert.equal(reg.dropIfIdle(1, heartbeat), false);
+    assert.equal(reg.dropIfIdle(1, heartbeat + 1), true);
+    assert.equal(reg.dropIfIdle(1, heartbeat + 1), false);
+    assert.deepEqual(reasons, ["desktop_offline"]);
+  });
+
   test("expiry timer drops the slot", async () => {
     const reg = createMemoryDesktopTunnelRegistry();
     let closed = 0;

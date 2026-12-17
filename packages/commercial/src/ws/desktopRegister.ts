@@ -6,6 +6,7 @@ import type { IncomingMessage } from "node:http";
 import type { Duplex } from "node:stream";
 import { hashEmptyKeyring } from "../desktop/keyringFp.js";
 import WebSocket, { WebSocketServer } from "ws";
+import { getPool } from "../db/index.js";
 import { query } from "../db/queries.js";
 import { getRuntimeChannel } from "../runtimeChannel.js";
 import {
@@ -183,6 +184,9 @@ export function handleDesktopRegisterUpgrade(
             },
           };
           const registry = getDesktopTunnelRegistry();
+          // The master TLS listener can start independently of the Docker supervisor.
+          // Use the same pool as identity validation even when v3Deps is absent.
+          const activity = deps.v3Deps ?? { pool: getPool() };
           handle.mux = new DesktopMuxSession(wsToMux(ws), {
             onHeartbeat: async () => {
               const flagsNow = await getDesktopFlagSnapshot();
@@ -203,11 +207,8 @@ export function handleDesktopRegisterUpgrade(
               if (r.session_secret_generation !== upgradeGeneration) return false;
               if (r.session_secret_expires_at && r.session_secret_expires_at.getTime() <= Date.now()) return false;
               registry.markHeartbeat(ident.containerId, handle);
-              if (deps.v3Deps) void markV3ContainerActivity(deps.v3Deps, ident.containerId);
+              await markV3ContainerActivity(activity, ident.containerId);
               return true;
-            },
-            onActivity: () => {
-              if (deps.v3Deps) void markV3ContainerActivity(deps.v3Deps, ident.containerId);
             },
             onClose: () => {
               registry.drop(ident.containerId, "ws_close", undefined, handle);
@@ -234,7 +235,7 @@ export function handleDesktopRegisterUpgrade(
             "UPDATE desktop_devices SET last_seen_at = NOW() WHERE id = $1::uuid AND user_id = $2 AND container_id = $3 AND revoked_at IS NULL",
             [deviceId, ident.userId, ident.containerId],
           );
-          if (deps.v3Deps) void markV3ContainerActivity(deps.v3Deps, ident.containerId);
+          await markV3ContainerActivity(activity, ident.containerId);
           ws.send(JSON.stringify({
             type: "register_ok",
             v: 1,

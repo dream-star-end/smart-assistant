@@ -56,6 +56,7 @@ export interface DesktopTunnelRegistry {
   attach(containerId: number, handle: DesktopTunnelHandle | null, meta: DesktopTunnelMeta): Promise<void>;
   get(containerId: number): DesktopTunnelSlot | undefined;
   drop(containerId: number, reason?: string, fenceGeneration?: number, expected?: DesktopTunnelHandle): boolean;
+  dropIfIdle(containerId: number, beforeMs: number): boolean;
   dropAll(reason?: string): number;
   markHeartbeat(containerId: number, expected?: DesktopTunnelHandle): void;
   size(): number;
@@ -248,6 +249,13 @@ class MemoryDesktopTunnelRegistry implements DesktopTunnelRegistry {
     } catch { /* ignore */ }
     this.enqueueDelete(containerId, s.generation, s.ownerEpoch, reason);
     return true;
+  }
+
+  dropIfIdle(containerId: number, beforeMs: number): boolean {
+    // An old SQL snapshot must not evict a fresh heartbeat or a replacement tunnel.
+    const slot = this.slots.get(containerId);
+    if (!slot || slot.lastHeartbeatAt.getTime() >= beforeMs) return false;
+    return this.drop(containerId, "desktop_offline");
   }
 
   dropAll(reason = "killswitch"): number {

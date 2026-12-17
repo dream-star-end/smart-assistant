@@ -21,6 +21,7 @@ import { chmodSync, mkdirSync, mkdtempSync, renameSync, rmSync, statSync, writeF
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
+import { bindDesktopSeedBundle } from "../bootstrap/chatBridgeBootstrap.js";
 import { bootHashOf, manifestDigestOf, type ManifestFileEntry } from "../agent-sandbox/platformBundle.js";
 import {
   SeedDeclarationError,
@@ -120,6 +121,24 @@ async function rejectsWithCode(code: string, fn: () => Promise<unknown>): Promis
 }
 
 describe("seedDeclarationLoader", { skip: !IS_ROOT ? "requires root (uid=0)" : false }, () => {
+  test("desktop handshake and recovery use only the validated master seed; Docker keeps its own revision", async () => {
+    const b = buildBundle(SEED_YAML_V2);
+    try {
+      const cloud = { host: "cloud", port: 1, bundleRev: "123456abcdef" };
+      assert.equal(bindDesktopSeedBundle(cloud, b.rev), cloud);
+      for (const desktop of [{ containerId: 9 }, { containerId: 9, deviceId: "this-pc" }]) {
+        const raw = { host: "desktop-reverse", port: 0, desktop };
+        const ep = bindDesktopSeedBundle(raw, b.rev);
+        assert.equal(ep.desktop, desktop);
+        assert.equal((await seedAgentModels(ep.bundleRev, b.platformRoot)).get("main")?.model, "glm-5.2");
+        const untrusted = bindDesktopSeedBundle({ ...raw, bundleRev: b.rev }, undefined);
+        await rejectsWithCode("SeedRevInvalid", () => seedAgentModels(untrusted.bundleRev, b.platformRoot));
+      }
+    } finally {
+      rmSync(b.platformRoot, { recursive: true, force: true });
+    }
+  });
+
   test("rev 有效:返回该 rev 声明的 agentId → 执行三元组", async () => {
     __resetSeedDeclarationCacheForTests();
     const b = buildBundle(SEED_YAML_V2);
