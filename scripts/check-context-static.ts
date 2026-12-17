@@ -1065,25 +1065,16 @@ export async function runContextStaticGate(opts: {
   const baselinePath = opts.baselinePath ?? DEFAULT_BASELINE_PATH
   const baseline = opts.baselineOverride ?? readBaselineFile(baselinePath)
   const nowMs = opts.nowMs ?? Date.now()
+  ensureSandboxHome()
+  const subEvalsPromise = opts.skipSubEvals ? null : runSubEvalsGuard(baseline.subEvals)
   const { promptSlots } = await loadGatewayModules()
-
   const measured = await buildSyntheticFixtures()
-  const slotLedgerRatchet = evaluateSlotLedgerRatchet(
-    measured,
-    baseline,
-    nowMs,
-    promptSlots.PROMPT_TOTAL_MAX_BYTES,
-  )
+  const slotLedgerRatchet = evaluateSlotLedgerRatchet(measured, baseline, nowMs, promptSlots.PROMPT_TOTAL_MAX_BYTES)
   const staticPrefixStability = await runStaticPrefixStabilityGuard()
-  const residentContractGuard = evaluateResidentContracts(
-    measured,
-    baseline,
-    nowMs,
-    opts.repoRoot ?? REPO_ROOT,
-  )
-  const subEvals: SubEvalsResult = opts.skipSubEvals
-    ? { status: 'skipped', pass: true, issues: [], coreMemory: null, skillShadow: null }
-    : await runSubEvalsGuard(baseline.subEvals)
+  const residentContractGuard = evaluateResidentContracts(measured, baseline, nowMs, opts.repoRoot ?? REPO_ROOT)
+  const subEvals: SubEvalsResult = subEvalsPromise
+    ? await subEvalsPromise
+    : { status: 'skipped', pass: true, issues: [], coreMemory: null, skillShadow: null }
 
   const issues = [
     ...slotLedgerRatchet.issues,

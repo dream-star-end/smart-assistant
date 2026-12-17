@@ -155,6 +155,7 @@ export const L0_NON_SECRET_SPECS: readonly ConfigKeySpec<string | undefined>[] =
   l0AnchorSpec('OPENCLAUDE_REMOTE_RELAY_URL', 'Container/Sandbox/RemotePool', 'interface-http', 'Master HTTPS remote-relay proxy base URL for desktop remote-pool lanes', 'T2'),
   l0AnchorSpec('OPENCLAUDE_GIT_BASH', 'Container/Sandbox/RemotePool', 'app-container', 'Optional explicit Windows Git Bash executable path for desktop Node toolhost', 'T1'),
   l0AnchorSpec('OC_REMOTE_RELAY_BASE_ROOT', 'Container/Sandbox/RemotePool', 'app-container', 'Host base root directory for remote-relay per-lane sockets and bindings', 'T2'),
+  l0AnchorSpec('OC_REMOTE_V4_DRAIN_SOCKET', 'Container/Sandbox/RemotePool', 'accounts', 'Per-slot Unix socket path for remote V4 release drain gate', 'T2'),
   l0AnchorSpec('OC_INSTANCE_ADDR', 'Infra/Boot', 'identity', 'W-05 desktop owner directory advertised instance address (anti-SSRF L0)', 'T2'),
   l0AnchorSpec('OC_SELFHEAL_DISPATCH_URL', 'Infra/Boot', 'admin-ops', 'Selfheal outbound dispatch trust anchor URL (anti-SSRF L0)', 'T2'),
   l0AnchorSpec('OC_SITES_EDGE_BIND', 'Connector/Site/Literature', 'sites', 'Sites edge HTTP server bind address', 'T2'),
