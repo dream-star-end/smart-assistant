@@ -490,21 +490,3 @@ export async function scanOpenAged(
   )
   return res.rows.map(mapRow)
 }
-
-/** 优雅停机:给所有 open dispatch 打一条 dispatch 级证据(不改 status / lease)。 */
-export async function markOpenDispatchShutdownEvidence(
-  q: Queryable,
-  input: { now?: Date | number; reason?: string } = {},
-): Promise<number> {
-  const at =
-    input.now === undefined ? new Date() : input.now instanceof Date ? input.now : new Date(input.now)
-  const res = await q.query(
-    `UPDATE turn_dispatches
-        SET shutdown_ctx = COALESCE(shutdown_ctx, '{}'::jsonb)
-          || jsonb_build_object($1::text, $2::text, $3::text, $4::text)
-      WHERE status IN ('admitted','accepted','rejecting')
-        AND COALESCE(shutdown_ctx->>$1, '') = ''`,
-    [DISPATCH_SHUTDOWN_EXITED_AT_KEY, at.toISOString(), DISPATCH_SHUTDOWN_EXIT_REASON_KEY, input.reason ?? 'process_shutdown'],
-  )
-  return res.rowCount ?? 0
-}
