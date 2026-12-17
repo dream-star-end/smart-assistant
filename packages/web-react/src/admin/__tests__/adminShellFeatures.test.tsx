@@ -77,7 +77,7 @@ afterEach(cleanup);
 
 describe("AdminShell 简洁/完整双态侧栏", () => {
   test("默认开启简洁模式（5 个清爽分组），可一键切换完整高级菜单并持久化到 localStorage", () => {
-    expect(ADMIN_PAGE_METAS).toHaveLength(33);
+    expect(ADMIN_PAGE_METAS).toHaveLength(34);
     render(<AdminShell user={null} onLogout={() => {}} />);
 
     const nav = screen.getByRole("navigation", { name: "管理导航" });

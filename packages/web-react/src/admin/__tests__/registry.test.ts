@@ -16,7 +16,7 @@ import { countAdvancedAdminPages } from '../routesMeta'
 
 // 分组 → 期望 key 列表（权威源 = React registry 的运营信息架构）。
 const EXPECTED: Record<string, string[]> = {
-  经营驾驶舱: ['dashboard', 'users'],
+  经营驾驶舱: ['dashboard', 'statusWall', 'users'],
   账号与调度: ['pools', 'remotePools', 'accountGroups', 'egressProxies'],
   运行资源: ['containers', 'hosts', 'siteDbHosts'],
   财务与商业: ['ledger', 'orders', 'pricing', 'plans', 'org', 'modelGrants', 'sitePay'],
@@ -29,11 +29,11 @@ const EXPECTED: Record<string, string[]> = {
 }
 
 describe('registry 完整性', () => {
-  test('恰好 33 个页面，key 无重复', () => {
-    expect(adminPages).toHaveLength(33)
+  test('恰好 34 个页面，key 无重复', () => {
+    expect(adminPages).toHaveLength(34)
     const keys = adminPages.map((p) => p.key)
-    expect(new Set(keys).size).toBe(33)
-    expect(adminTabKeys.size).toBe(33)
+    expect(new Set(keys).size).toBe(34)
+    expect(adminTabKeys.size).toBe(34)
   })
 
   test('每个 key 都存在且分组正确', () => {
@@ -51,8 +51,8 @@ describe('registry 完整性', () => {
     expect(adminGroups.map((g) => g.group)).toEqual(ADMIN_GROUP_ORDER)
     const flat = adminGroups.flatMap((g) => g.pages.map((p) => p.key))
     expect(flat).toEqual(Object.values(EXPECTED).flat())
-    expect(flat).toHaveLength(33)
-    expect(new Set(flat).size).toBe(33)
+    expect(flat).toHaveLength(34)
+    expect(new Set(flat).size).toBe(34)
   })
 
   test('每页有标题/描述/图标/懒组件', () => {
@@ -94,10 +94,11 @@ describe('registry 完整性', () => {
 })
 
 describe('简洁导航与聚合组（信息架构降噪）', () => {
-  test('14 个高频核心页分属 5 个简洁分组，其余 15 个低频页收进高级菜单且均配白话关键词', () => {
+  test('15 个高频核心页分属 5 个简洁分组，其余 19 个低频页收进高级菜单且均配白话关键词', () => {
     const essentialKeys = adminPages.filter((p) => p.essential === true).map((p) => p.key)
     expect(essentialKeys).toEqual([
       'dashboard',
+      'statusWall',
       'users',
       'pools',
       'orders',
@@ -112,7 +113,7 @@ describe('简洁导航与聚合组（信息架构降噪）', () => {
       'alerts',
       'audit',
     ])
-    expect(essentialKeys.length).toBeLessThanOrEqual(14)
+    expect(essentialKeys.length).toBeLessThanOrEqual(15)
     expect(countAdvancedAdminPages()).toBe(19)
 
     for (const p of adminPages) {

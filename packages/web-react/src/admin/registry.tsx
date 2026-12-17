@@ -51,6 +51,7 @@ const lz = (loader: () => Promise<{ default: ComponentType }>) => createRetryabl
 
 const ADMIN_PAGE_COMPONENTS: Record<string, RetryableLazyComponent<ComponentType>> = {
   dashboard: lz(() => import('./pages/dashboard')),
+  statusWall: lz(() => import('./pages/statusWall')),
   users: lz(() => import('./pages/users')),
   pools: lz(() => import('./pages/accounts')),
   remotePools: lz(() => import('./pages/remotePools')),
