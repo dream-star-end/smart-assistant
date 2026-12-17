@@ -182,7 +182,7 @@ export function AssistantStatusCapsule(props: CapsuleProps) {
       <PopoverContent
         aria-label="后台任务"
         collisionPadding={12}
-        className="oc-surface-popover z-[var(--z-popover-portal)] flex max-h-[min(42rem,85dvh,var(--radix-popover-content-available-height))] w-[min(24rem,calc(100vw-24px))] flex-col overflow-hidden rounded-[1.25rem] p-0"
+        className="oc-surface-popover z-[var(--z-popover-portal)] flex max-h-[min(42rem,85dvh,var(--radix-popover-content-available-height))] w-[min(24rem,calc(100vw-24px))] flex-col overflow-hidden rounded-2xl p-0"
       >
         <LazyBoundary fallback={<p className="p-4 text-meta text-muted">正在打开个人助理…</p>}>
           <Desk {...props} items={sortedItems} now={now} hasUnread={hasUnread} onClose={() => setOpen(false)} />

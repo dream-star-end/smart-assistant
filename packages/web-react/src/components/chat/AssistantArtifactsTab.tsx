@@ -10,6 +10,7 @@ import { fetchAssistantArtifacts } from '../../lib/assistantMode'
 import type { AuthSession } from '../../lib/types'
 import { cn } from '../../lib/utils'
 import { BrandMark } from '../BrandMark'
+import { StatusPill } from '../ui/StatusPill'
 import { preview } from './assistantTaskPresentation'
 
 export type AssistantDrawerTab = 'tasks' | 'artifacts' | 'schedules'
@@ -139,7 +140,7 @@ export function AssistantDrawerHeader({
           >
             {text}
             {key === 'artifacts' && hasUnreadArtifacts && (
-              <span aria-hidden className="absolute right-0 top-2.5 size-1.5 rounded-full bg-accent" />
+              <StatusPill status="unread" label="有未读成果" className="absolute right-0 top-2.5" />
             )}
             {tab === key && <span aria-hidden className="absolute inset-x-2 -bottom-px h-0.5 rounded-full bg-accent" />}
           </button>

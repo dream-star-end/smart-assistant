@@ -12,6 +12,8 @@ import {
 import { type ButtonHTMLAttributes, useState } from 'react'
 import type { AuthSession } from '../../lib/types'
 import { cn } from '../../lib/utils'
+import { Button } from '../ui/Button'
+import { StatusPill } from '../ui/StatusPill'
 import { cleanDetailText, formatElapsed, isRunningTask, isTerminalTask, preview, taskProgress, taskTitle } from './assistantTaskPresentation'
 import { FullReport } from './AssistantHistory'
 import { AssistantWorkerSteerBox } from './AssistantWorkerSteerBox'
@@ -118,8 +120,11 @@ function TaskRowActions({
           <p className="text-meta text-fg">确定停止这项任务？其他任务不受影响。</p>
           <div className="mt-1 flex flex-wrap justify-end gap-1">
             <RowBtn disabled={stop === 'pending'} onClick={() => setStop(null)}>继续处理</RowBtn>
-            <RowBtn
-              className="bg-danger-soft text-danger"
+            <Button
+              type="button"
+              data-product-control
+              variant="danger"
+              size="sm"
               disabled={stop === 'pending'}
               onClick={async () => {
                 setStop('pending')
@@ -128,7 +133,7 @@ function TaskRowActions({
               }}
             >
               {stop === 'pending' ? '正在停止…' : '确认停止'}
-            </RowBtn>
+            </Button>
           </div>
         </div>
       ) : (
@@ -280,8 +285,8 @@ export function AssistantTaskRow({
           ) : (
             <span className={cn(
               'grid size-8 shrink-0 place-items-center rounded-xl min-[381px]:size-9',
-              item.state === 'failed' ? 'bg-danger-soft text-danger' :
-                item.state === 'running' ? 'bg-info-soft text-info' : 'bg-hover text-muted',
+              item.state === 'failed' ? 'oc-icon-badge oc-icon-badge-danger' :
+                item.state === 'running' ? 'oc-icon-badge oc-icon-badge-info' : 'bg-hover text-muted',
             )}>
               {item.state === 'running' ? <Radar aria-hidden size={19} /> :
                 item.state === 'queued' ? <Clock3 aria-hidden size={18} /> :
@@ -290,7 +295,7 @@ export function AssistantTaskRow({
           )}
           <span className="min-w-0 flex-1">
             <span className="flex min-w-0 items-center gap-1.5">
-              {unread && <span aria-label="未读进展" className="size-1.5 shrink-0 rounded-full bg-accent" />}
+              {unread && <StatusPill status="unread" label="未读进展" />}
               <span className={cn('min-w-0 text-section text-fg', completed ? 'font-medium' : 'font-semibold',
                 expanded || needsUser ? '[overflow-wrap:anywhere]' : 'truncate')}>
                 {title}
