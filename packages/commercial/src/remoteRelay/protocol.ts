@@ -230,14 +230,15 @@ export function serializeRpcError(err: unknown): SerializedRpcError {
             : undefined
       if (
         causeCode === 'REMOTE_LANE_CAPACITY_EXHAUSTED' ||
-        causeCode === 'REMOTE_NODE_PROFILE_CAPACITY_EXHAUSTED'
+        causeCode === 'REMOTE_NODE_PROFILE_CAPACITY_EXHAUSTED' ||
+        causeCode === 'REMOTE_OPERATION_BILLING_PENDING'
       ) {
         code = causeCode
       }
     }
   }
 
-  const message = (rawMessage || code).slice(0, 512)
+  const message = code === 'REMOTE_OPERATION_BILLING_PENDING' ? code : (rawMessage || code).slice(0, 512)
   return {
     code,
     message,
@@ -314,6 +315,7 @@ export function deserializeRpcError(payload: unknown): DeserializedRpcError {
 
 const HTTP_503_ERROR_CODES: ReadonlySet<string> = new Set([
   'REMOTE_POOL_DRAINING_RETRY_LATER',
+  'REMOTE_OPERATION_BILLING_PENDING',
   'REMOTE_LANE_UNAVAILABLE',
   'REMOTE_DRIVER_REVERIFY_REQUIRED',
   'REMOTE_NODE_MEMORY_EXHAUSTED',

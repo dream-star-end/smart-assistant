@@ -408,6 +408,18 @@ after(async () => {
   await closePool()
 })
 
+test('v4 placement ranks by live bindings while a released profile still reports full', async () => {
+  // Between the binding release and slot reconciliation, both cached
+  // watermarks can still be full. There are no live bindings in the fixture.
+  await pool.query('UPDATE remote_agent_profiles SET active_slots=max_concurrent_lanes WHERE id=$1', [ccProfileId])
+  const lane = await placeRemoteDriverLane({
+    uid, containerDbId: '7', dockerId: 'a'.repeat(64), driverId: 'cc',
+    canonicalModel: CC_CANONICAL, sessionKey: 'agent:main:webchat:dm:after_release',
+  }, { pool, localSandboxDir: '/tmp/oc-drvtest-integ' })
+  assert.equal(lane.profileUuid, ccProfileId)
+  await recordRemoteDriverLaneState(lane.binding.operationId, lane.generation, 'released', pool)
+})
+
 // These are recovery/PG contract tests, not the eight-item live commissioning suite.
 for (const driverId of ['cc', 'codex'] as const) {
   test(`v4 stop-only recovery: ${driverId} needs both proofs, fences restart and preserves pending finance`, async () => {

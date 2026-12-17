@@ -103,6 +103,48 @@ async function seed(options: { request?: Record<string, unknown>; snapshot?: boo
 
 async function jobs() { return (await getPool().query('SELECT * FROM turn_recovery_jobs')).rows }
 
+test('lease callback waits for the prior remote journal before appending, then admits the original id once', async t => {
+  if (fixture.skipIfUnavailable(t)) return
+  const { d } = await seed({ journal: 'inflight', terminal: false })
+  const pool = getPool()
+  await casToTerminal(pool, { dispatchId: d.dispatchId, outcome: 'crashed', failureCode: 'RUNNER_CRASHED',
+    clientNotified: true, expectedEpoch: d.leaseEpoch })
+  const clientMessageId = 'lsc-remote-settlement'
+  const text = 'verify release'
+  const inject = () => backend.admitUserTurn({
+    uid, sessionUserId: `c:${uid}`, sessionId, clientMessageId, agentId: 'main',
+    model: 'antigravity-gemini-4-neon-remote', exclusiveSession: true,
+    requestHash: computeDispatchRequestHash({ text }), billingRequestId: randomUUID().replaceAll('-', ''),
+    dispatchId: randomUUID(), ownerId: `cron-origin:${clientMessageId}`, agentContainerId: 511,
+    runtimeKind: 'docker', message: { id: clientMessageId, role: 'user', text, ts: Date.now() },
+  })
+  const counts = async () => (await pool.query(
+    'SELECT message_count, (SELECT count(*)::int FROM turn_dispatches WHERE session_id=$1) AS dispatches FROM client_sessions WHERE id=$1',
+    [sessionId],
+  )).rows[0]
+  const before = await counts()
+  for (const state of ['inflight', 'finalizing']) {
+    await pool.query(`UPDATE request_finalize_journal SET ctx='{"remoteNativeBillingRecovery":"remote-native-v4"}',
+      state=$2 WHERE dispatch_id=$1`, [d.dispatchId, state])
+    assert.equal((await inject()).kind, 'session_busy')
+    assert.deepEqual(await counts(), before)
+  }
+  await pool.query("UPDATE request_finalize_journal SET state='aborted' WHERE dispatch_id=$1", [d.dispatchId])
+  const result = await inject()
+  assert.equal(result.kind, 'admitted')
+  const after = await counts()
+  assert.equal(after.dispatches, before.dispatches + 1)
+  assert.equal(Number(after.message_count), Number(before.message_count) + 1)
+  // Simulate lost ACK. A callback's own in-progress journal must not
+  // suppress its ordinary idempotency / receipt lookup.
+  await pool.query(`INSERT INTO request_finalize_journal
+    (request_id,user_id,ctx,precheck_credits,state,dispatch_id)
+    VALUES ($1,$2,'{"remoteNativeBillingRecovery":"remote-native-v4"}',50,'inflight',$3)`,
+  [result.dispatch.billingRequestId, uid.toString(), result.dispatch.dispatchId])
+  assert.notEqual((await inject()).kind, 'session_busy')
+  assert.deepEqual(await counts(), after)
+})
+
 async function completeTask(dispatchId: string, clientMessageId: string) {
   const turnKey = createHash('sha256').update(dispatchId).digest('hex')
   const createdAt = Date.now()

@@ -147,14 +147,16 @@ export async function collectEligibleV4Candidates(params: {
     ? `SELECT COUNT(*)::int AS profile_used FROM remote_agent_bindings WHERE node_id = $1 AND state <> 'released'`
     : useSlotGroupSharing
       ? `SELECT COUNT(DISTINCT COALESCE(recovery_spec->'spec'->'manifest'->>'slotGroupId', session_key))::int AS profile_used,
-                COUNT(*) FILTER (WHERE COALESCE(recovery_spec->'spec'->'manifest'->>'slotGroupId', session_key) = $2)::int AS group_lanes
+                COUNT(*) FILTER (WHERE COALESCE(recovery_spec->'spec'->'manifest'->>'slotGroupId', session_key) = $2)::int AS group_lanes,
+                COUNT(*) FILTER (WHERE state = 'running')::int AS hot_lanes
            FROM remote_agent_bindings
           WHERE profile_id = $1 AND state <> 'released'`
-      : `SELECT COUNT(*)::int AS profile_used FROM remote_agent_bindings WHERE profile_id = $1 AND state <> 'released'`
+      : `SELECT COUNT(*)::int AS profile_used, COUNT(*) FILTER (WHERE state = 'running')::int AS hot_lanes
+           FROM remote_agent_bindings WHERE profile_id = $1 AND state <> 'released'`
   const usageRows = await Promise.all(
     readyCandidates.map(({ row }) =>
       params.client
-        .query<{ profile_used: number; group_lanes?: number }>(
+        .query<{ profile_used: number; group_lanes?: number; hot_lanes?: number }>(
           countSql,
           isSharedCap
             ? [row.node_id]
@@ -165,6 +167,7 @@ export async function collectEligibleV4Candidates(params: {
         .then((res) => ({
           profileUsed: Number(res.rows[0]?.profile_used ?? 0),
           groupLanes: Number(res.rows[0]?.group_lanes ?? 0),
+          hotLanes: res.rows[0]?.hot_lanes,
         })),
     ),
   )
@@ -173,7 +176,17 @@ export async function collectEligibleV4Candidates(params: {
     const { row, pid, check } = readyCandidates[i]!
     const cap = effectiveProfileCap(row, params.reg, params.testFaultSandboxMode)
     const usage = usageRows[i]!
-    if (useSlotGroupSharing && usage.groupLanes > 0) {
+    // Release commits the binding before the cached profile counters catch
+    // up. Reuse the admission count: a worker joining its own group needs
+    // no additional slot. The per-group lane cap and hot limit still apply.
+    // A node-wide count is not a profile count.
+    const reusesSlot = useSlotGroupSharing && usage.groupLanes > 0
+    const candidate = isSharedCap ? row : {
+      ...row,
+      active_slots: reusesSlot ? Math.max(0, usage.profileUsed - 1) : usage.profileUsed,
+      hot_slots: usage.hotLanes ?? row.hot_slots,
+    }
+    if (reusesSlot) {
       const groupCap = Math.max(cap, configuredGroupCap)
       if (usage.groupLanes >= groupCap) {
         fullProfiles.add(pid)
@@ -181,7 +194,7 @@ export async function collectEligibleV4Candidates(params: {
       }
       sameGroupProfiles.add(pid)
       readyMap.set(pid, { snapshot: check.snapshot, fingerprint: check.fingerprint, effectiveCap: cap })
-      eligible.push(row)
+      eligible.push(candidate)
       continue
     }
     if (usage.profileUsed >= cap) {
@@ -189,7 +202,7 @@ export async function collectEligibleV4Candidates(params: {
       continue
     }
     readyMap.set(pid, { snapshot: check.snapshot, fingerprint: check.fingerprint, effectiveCap: cap })
-    eligible.push(row)
+    eligible.push(candidate)
   }
   return {
     eligible,

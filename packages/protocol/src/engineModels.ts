@@ -141,6 +141,16 @@ export function isCodexManagedProbeModel(model: unknown): model is CodexEngineMo
   return (model === 'gpt-6.3-astra' || model === 'gpt-6.2-sol') && ACTIVE_CODEX_ENGINE_MODEL_IDS.includes(model)
 }
 
+/** Personal local Codex Ultra cohort (standard Astra/Sol plus Astra 400K/1M tiers). */
+export function isCodexLocalUltraModel(model: unknown): model is CodexEngineModelId {
+  return (
+    model === 'gpt-6.3-astra' ||
+    model === CODEX_ASTRA_400K_ID ||
+    model === 'gpt-6.3-astra-1m' ||
+    model === 'gpt-6.2-sol'
+  ) && ACTIVE_CODEX_ENGINE_MODEL_IDS.includes(model)
+}
+
 export const RETIRED_CODEX_ENGINE_MODEL_IDS = RETIRED_CODEX_COMPAT_MODELS.map((m) => m.id)
 export const CODEX_ENGINE_MODEL_IDS = [...ACTIVE_CODEX_ENGINE_MODEL_IDS, ...RETIRED_CODEX_ENGINE_MODEL_IDS] as const
 export type CodexEngineModelId = (typeof CODEX_ENGINE_MODEL_IDS)[number]

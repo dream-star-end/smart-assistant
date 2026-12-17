@@ -676,6 +676,51 @@ class RemoteDriverCoreTests(unittest.TestCase):
                 with self.assertRaises(PermissionError):
                     resources.settings()
 
+    def test_observation_published_whole_and_first_writer_wins(self) -> None:
+        from core import controller, mcp_client
+
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "obs.json"
+            opened = threading.Event()
+            release = threading.Event()
+            fdopen = os.fdopen
+
+            def hold_first_write(fd, *args, **kwargs):
+                opened.set()
+                if not release.wait(3):
+                    raise TimeoutError("observer did not inspect file")
+                return fdopen(fd, *args, **kwargs)
+
+            doc = {"callId": "first", "argsHash": "f" * 64}
+            with unittest.mock.patch.object(os, "fdopen", side_effect=hold_first_write):
+                writer = threading.Thread(target=controller.publish_observation, args=(path, doc))
+                writer.start()
+                try:
+                    self.assertTrue(opened.wait(2))
+                    if path.exists():
+                        # Exercise the exact private-file check used by the socket.
+                        mcp_client.read_private(path.parent, path.name, 65536)
+                        self.fail("uncommitted observation visible")
+                finally:
+                    release.set()
+                    writer.join(3)
+            controller.publish_observation(path, {"callId": "replacement"})
+            self.assertEqual(strict_json(mcp_client.read_private(path.parent, path.name, 65536)), doc)
+            self.assertEqual(list(path.parent.iterdir()), [path])
+
+    def test_socket_evidence_excludes_arbitrary_messages(self) -> None:
+        from core.mcp_socket import failure_evidence
+
+        try:
+            raise PermissionError(13, "secret token in args", "/private/credentials")
+        except PermissionError as exc:
+            evidence = failure_evidence("REMOTE_SOCKET_REJECTED", "persist_result", exc, None)
+        self.assertEqual(evidence["errno"], 13)
+        self.assertEqual(evidence["exception"], "PermissionError")
+        self.assertTrue(evidence["frames"])
+        self.assertNotIn("secret", str(evidence))
+        self.assertNotIn("credentials", str(evidence))
+
     def test_05_mcp_socket_wal_disconnect_replay_and_unknown_fail_closed(self) -> None:
         with tempfile.TemporaryDirectory(dir="/tmp", prefix="oc-drvtest-sock-") as tmp:
             root = Path(tmp)
@@ -854,6 +899,15 @@ class RemoteDriverCoreTests(unittest.TestCase):
                 self.assertEqual(len(dispatched_requests), 1)
                 t.join(timeout=3)
                 self.assertEqual(bridge_rc, [1])
+                failure = root / "SOCKET-ERROR.json"
+                self.assertEqual(stat.S_IMODE(failure.stat().st_mode), 0o600)
+                record = strict_json(failure.read_bytes())
+                self.assertEqual(record["cause"], "REMOTE_SOCKET_ATTEMPT_EXISTS")
+                self.assertEqual(record["stage"], "admit_attempt")
+                self.assertEqual(record["callSha256"], unk_key)
+                self.assertEqual(record["operationId"], cfg["operationId"])
+                self.assertTrue(record["frames"])
+                self.assertNotIn("hello", str(record))
             finally:
                 master_in.close()
                 t.join(timeout=3)
@@ -899,12 +953,48 @@ class RemoteDriverCoreTests(unittest.TestCase):
                 self.assertIn(b"error", r_unobs.stdout)
                 t2.join(timeout=3)
                 self.assertEqual(bridge2_rc, [1])
+                self.assertEqual(strict_json(failure.read_bytes()), record)
             finally:
                 master2_in.close()
                 t2.join(timeout=3)
                 src2.close()
                 snk2.close()
                 master2_out.close()
+
+            # Recreate the old zero-length exposure through real MCP stdio +
+            # AF_UNIX. It must remain fail-closed, with its actual exception
+            # on disk and a specific, safe code on the wire.
+            (root / "MCP-SOCKET.json").unlink(missing_ok=True)
+            failure.unlink()
+            key = hashlib.sha256(b"call_unobs").hexdigest()
+            (root / "observations" / (key + ".json")).touch(mode=0o600)
+            r, w = os.pipe()
+            with os.fdopen(r, "rb", buffering=0) as src3, os.fdopen(w, "wb", buffering=0):
+                ready3 = threading.Event()
+
+                class Capture(io.BytesIO):
+                    def flush(self):
+                        ready3.set()
+
+                frames = Capture()
+                t3 = threading.Thread(target=run_socket_bridge, args=(root, src3, frames), daemon=True)
+                t3.start()
+                self.assertTrue(ready3.wait(3))
+                rejected = subprocess.run(
+                    ["/usr/bin/python3", "-I", "-B", str(mcp_script), str(root)],
+                    input=(json.dumps(unobserved_req) + "\n").encode(), capture_output=True, timeout=5,
+                )
+                self.assertNotEqual(rejected.returncode, 0)
+                t3.join(3)
+                self.assertFalse(t3.is_alive())
+                received = [strict_json(line) for line in frames.getvalue().splitlines()]
+                self.assertEqual([row["kind"] for row in received], ["socket-ready", "socket-error"])
+                self.assertEqual(received[-1]["code"], "REMOTE_SOCKET_MCP_FILE_MODE_INVALID")
+                record = strict_json(failure.read_bytes())
+                self.assertEqual(record["stage"], "read_observation")
+                self.assertEqual(record["cause"], "REMOTE_MCP_FILE_MODE_INVALID")
+                self.assertEqual(record["exception"], "ValueError")
+                self.assertFalse((root / "tool-attempts" / (key + ".attempt.json")).exists())
 
     def test_06_ssh_guard_drain_role_enforcement(self) -> None:
         # Test guard command structure & drain role restriction against small root-owned files (`<= 262144` bytes).
@@ -2836,9 +2926,35 @@ class RemoteDriverCoreTests(unittest.TestCase):
                     target=lambda: dup_res.append(post_unix("/roundtrip", coal_body)),
                     daemon=True,
                 )
-                dup_thread.start()
-                time.sleep(0.05)
-                send_master_response(f3, "coal-ok")
+                # Overlap the duplicate with the result writer's create -> flush
+                # gap. Signal only after it has joined the in-flight owner.
+                from core import mcp_socket
+
+                started = threading.Event()
+                joined = threading.Event()
+                durable = mcp_socket.durable_record
+                actual_wait = threading.Event.wait
+
+                def slow_result(path, data):
+                    if path.name.endswith(".result.json"):
+                        path.touch(mode=0o600)
+                        started.set()
+                        if not joined.wait(3):
+                            raise TimeoutError("duplicate did not join")
+                        path.unlink()
+                    durable(path, data)
+
+                def observe_wait(event, timeout=None):
+                    if started.is_set() and timeout == mcp_socket.TOOL_TIMEOUT:
+                        joined.set()
+                    return actual_wait(event, timeout)
+
+                with unittest.mock.patch.object(mcp_socket, "durable_record", slow_result), \
+                        unittest.mock.patch.object(threading.Event, "wait", observe_wait):
+                    send_master_response(f3, "coal-ok")
+                    self.assertTrue(started.wait(3))
+                    dup_thread.start()
+                    self.assertTrue(joined.wait(3))
                 coal_reply = strict_json(mcp_proc.stdout.readline())
                 self.assertEqual(coal_reply["id"], 20)
                 self.assertEqual(coal_reply["result"]["content"][0]["text"], "coal-ok")

@@ -153,7 +153,7 @@ test('the personal chat frame scopes Ultra to one eligible local turn only', () 
       collabMode: 'team', model, effortLevel: 'ultra', ...patch }
     return allowsUltraTurn(frame as never, model, authority as never, 'main', parent)
   }
-  for (const model of ['gpt-6.3-astra', 'gpt-6.2-sol']) {
+  for (const model of ['gpt-6.3-astra', 'gpt-6.3-astra-400k', 'gpt-6.3-astra-1m', 'gpt-6.2-sol']) {
     assert.ok(eligible(model))
     assert.ok(eligible(model, { collabMode: 'swarm' }, { engine: 'codex' }))
     assert.ok(eligible(model, { collabMode: 'solo' }))
@@ -184,7 +184,7 @@ test('the personal chat frame scopes Ultra to one eligible local turn only', () 
   assert.deepEqual(codexLeafRestrictions(0, true), [
     '-c', 'agents.enabled=false', '-c', 'features.multi_agent=false', '-c', 'features.multi_agent_v2=false',
   ])
-  for (const model of ['gpt-6.3-astra-400k','gpt-6.3-astra-1m','gpt-6.2-sol-remote','gpt-6-luna']) {
+  for (const model of ['gpt-6.2-sol-1m', 'gpt-6.2-sol-remote', 'gpt-6-luna']) {
     assert.ok(!eligible(model))
   }
   delete process.env.OC_SELFHOST_ENGINE_LOCAL_TURNS
@@ -192,7 +192,7 @@ test('the personal chat frame scopes Ultra to one eligible local turn only', () 
 }))
 
 test('personal local Ultra opts into native multi-agent v2 only on eligible Ultra turns and recycles across transitions', () => personal(async () => {
-  for (const model of ['gpt-6.3-astra', 'gpt-6.2-sol']) {
+  for (const model of ['gpt-6.3-astra', 'gpt-6.3-astra-400k', 'gpt-6.3-astra-1m', 'gpt-6.2-sol']) {
     assert.equal(allowsLocalUltraNativeMultiAgent({ model, ultra: true }), true)
     assert.equal(allowsLocalUltraNativeMultiAgent({ model, ultra: false }), false)
     assert.equal(allowsLocalUltraNativeMultiAgent({ model, ultra: true, remote: true }), false)
@@ -201,7 +201,7 @@ test('personal local Ultra opts into native multi-agent v2 only on eligible Ultr
     assert.equal(allowsLocalUltraNativeMultiAgent({ model, ultra: true, assistantOrchestrator: true }), false)
     assert.equal(allowsLocalUltraNativeMultiAgent({ model, ultra: true, delegationDepth: 1 }), false)
   }
-  for (const model of ['gpt-6.3-astra-400k', 'gpt-6.3-astra-1m', 'gpt-6.2-sol-remote', 'gpt-6-luna']) {
+  for (const model of ['gpt-6.2-sol-1m', 'gpt-6.2-sol-remote', 'gpt-6-luna']) {
     assert.equal(allowsLocalUltraNativeMultiAgent({ model, ultra: true }), false)
   }
 
