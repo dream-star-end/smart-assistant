@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import type { IncomingMessage } from "node:http";
 import type { Duplex } from "node:stream";
 import type { RawData, WebSocket } from "ws";
@@ -212,13 +212,18 @@ async function runUpgradePipeline(
     closeWsSafely(ws, CLOSE_BRIDGE.CONTAINER_UNREADY, encode4503Reason(5, "desktop_offline"));
     return;
   }
+  // The native main process adds this ephemeral capability only on the pinned
+  // product socket. Never put it in URLs, telemetry, frames or retained claims.
+  const localProof = req.headers["x-clarvy-local-proof"];
+  const proofHash = typeof localProof === "string" && /^[a-f0-9]{64}$/.test(localProof)
+    ? createHash("sha256").update(localProof).digest("hex") : undefined;
   const desktop = surfaces?.length === 1 && surfaces[0] === "desktop";
   return attachAuthenticatedPeer(ws, shared, auth.uid, auth.claims, pendingMessages, earlyState,
     detachEarlyHandlers, connId, clientTelemetry, desktop || deviceId ? "desktop" : "browser",
     auth.uid === 3n && auth.claims.role === "admin" && shared.deps.chatIngress
       ? req.url === "/ws/user-chat-bridge?via=chat-v1" ? shared.deps.chatIngress.slot
         : req.url === "/ws/user-chat-bridge" ? "offer" : undefined
-      : undefined, deviceId);
+      : undefined, deviceId, proofHash);
 }
 
 function browserReattach(
@@ -245,6 +250,7 @@ export async function attachAuthenticatedPeer(
   source?: "browser" | "desktop" | { previousContainerId: number },
   ingressSlot?: "A" | "B" | "offer",
   deviceId?: string,
+  proofHash?: string,
 ): Promise<void> {
   const handoff = typeof source === "object";
   if (handoff && (shared.shuttingDown || ws.readyState !== 1)) {
@@ -270,6 +276,7 @@ export async function attachAuthenticatedPeer(
   let containerWs: WebSocket;
   try {
     containerWs = await attachContainerTransport({
+      proofHash,
       uid,
       endpoint,
       links: shared.links,

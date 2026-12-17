@@ -33,6 +33,7 @@ export interface ExecutionEnvChangedDetail {
 }
 
 export interface DesktopExecutionEnvSnapshot {
+  nativeLocal?: DesktopDevicesResponse["native_local"];
   routingMode: ExecutionEnv;
   /** 生效中的执行环境（killSwitch 熔断时强制回落为 cloud）。 */
   executionEnv: ExecutionEnv;
@@ -95,6 +96,7 @@ function emit(): void {
 }
 
 function buildSnapshot(partial: {
+  nativeLocal?: DesktopDevicesResponse["native_local"];
   routingMode: ExecutionEnv;
   devices: DesktopDeviceSummary[];
   localModeAvailable: boolean;
@@ -108,6 +110,7 @@ function buildSnapshot(partial: {
   const onlineDevice = partial.devices.find((device) => device.online) ?? null;
   const executionEnv: ExecutionEnv = partial.killSwitch ? "cloud" : partial.routingMode;
   return {
+    ...(partial.nativeLocal ? { nativeLocal: partial.nativeLocal } : {}),
     routingMode: partial.routingMode,
     executionEnv,
     devices: partial.devices,
@@ -186,6 +189,7 @@ function fetchDesktopDevices(
       local_mode_available: storeSnapshot.localModeAvailable,
       device_limit: storeSnapshot.deviceLimit,
       kill_switch: storeSnapshot.killSwitch,
+      native_local: storeSnapshot.nativeLocal,
       active_routing_mode: storeSnapshot.routingMode,
       devices: storeSnapshot.devices,
     });
@@ -210,6 +214,7 @@ function fetchDesktopDevices(
       lastFetchedAt = Date.now();
       updateStore(
         buildSnapshot({
+          nativeLocal: res.native_local,
           routingMode: res.active_routing_mode,
           devices: res.devices,
           localModeAvailable: res.local_mode_available,

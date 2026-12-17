@@ -668,6 +668,7 @@ export function classifyTopLevelNavigation({
 const DESKTOP_TRIGGER_SIMPLE_ACTIONS = Object.freeze({
   '/__desktop/auth/browser-login': 'browser-login',
   '/__desktop/settings': 'open-settings',
+  '/__desktop/open-project': 'open-project',
   '/__desktop/local-host': 'open-local-host',
   '/__desktop/check-update': 'check-update',
 })

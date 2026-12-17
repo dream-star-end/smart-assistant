@@ -36,6 +36,7 @@ export type DesktopShellAction =
   | "browser-login"
   | "settings"
   | "local-host"
+  | "open-project"
   | "check-update"
   | { type: "open-in-browser"; path: string };
 
@@ -127,6 +128,7 @@ export function getClientEnvironment(userAgent?: string): ClientEnvironment {
 export function resolveDesktopShellActionPath(action: DesktopShellAction): string {
   if (action === "browser-login") return "/__desktop/auth/browser-login";
   if (action === "settings") return "/__desktop/settings";
+  if (action === "open-project") return "/__desktop/open-project";
   if (action === "local-host") return "/__desktop/local-host";
   if (action === "check-update") return "/__desktop/check-update";
   const safePath = normalizeSafeRelativePath(action.path) ?? "/";

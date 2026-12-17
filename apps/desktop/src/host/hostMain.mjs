@@ -240,6 +240,7 @@ async function main() {
           egressOrigin: config.egressOrigin,
           spkiPin: config.spkiPin,
           deviceCaPem: config.deviceCaPem,
+          localProofHash: config.localProofHash,
           keyringFp: config.keyringFp || '',
           gatewayCommand: config.gatewayCommand,
           gatewayArgs: config.gatewayArgs || [],

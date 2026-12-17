@@ -128,6 +128,12 @@ function buildDesktopExtraMenuItems({
 } = {}) {
   const updateItem = resolveUpdateMenuPresentation({ update, updateDownload })
   return [
+    ...(actions.openProject ? [{
+      id: 'open-project', label: '打开项目文件夹…', accelerator: 'CmdOrCtrl+O', click: actions.openProject,
+    }] : []),
+    ...(actions.remoteAccess ? [{
+      id: 'remote-access', label: '跨设备访问…', click: actions.remoteAccess,
+    }] : []),
     {
       id: 'open-local-settings',
       label: '本地模式与工作区设置…',
