@@ -17,6 +17,7 @@ import type { AuthSession } from '../../lib/types'
 import { cn } from '../../lib/utils'
 import { Input } from '../ui/Input'
 import { Switch } from '../ui/Switch'
+import { AssistantAutonomyPanel } from './AssistantAutonomyPanel'
 import { useToast } from '../ui/Toast'
 
 const controlBtn =
@@ -341,6 +342,24 @@ export function AssistantPreferencesPanel({
         </div>
       ) : prefs ? (
         <>
+          {prefs.autonomy && <AssistantAutonomyPanel key={prefs.autonomy.version} state={prefs.autonomy}
+            saving={saving} submit={async autonomyChange => {
+              if (saving || auth.snapshot().epoch !== epoch) return false
+              setSaving(true)
+              try {
+                const res = await updateAssistantPreferences(auth, {autonomyChange})
+                if (auth.snapshot().epoch !== epoch || !res?.ok ||
+                    res.preferences?.autonomy?.version !== autonomyChange.version+1) return false
+                setPrefs(res.preferences)
+                onPrefsChange(res.preferences)
+                toast('自主权限已更新','success')
+                return true
+              } catch {
+                return false
+              } finally {
+                if (auth.snapshot().epoch === epoch) setSaving(false)
+              }
+            }} />}
           <div className="flex items-center justify-between gap-3">
             <div className="min-w-0">
               <p className="text-meta font-medium text-fg">夜间免打扰</p>
@@ -394,7 +413,7 @@ export function AssistantPreferencesPanel({
           <div className="flex items-center justify-between gap-3">
             <div className="min-w-0">
               <p className="text-meta font-medium text-fg">高耗任务提醒</p>
-              <p className="text-caption text-muted">复杂任务预计耗时较长时提前提示</p>
+              <p className="text-caption text-muted">{prefs.autonomy && !prefs.autonomy.paused && prefs.autonomy.expiresAt > Date.now() ? '授权期内按自主权限上限执行，此项用于授权结束后' : '复杂任务预计耗时较长时提前提示'}</p>
             </div>
             <Switch
               data-product-control

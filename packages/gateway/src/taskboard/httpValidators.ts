@@ -328,6 +328,7 @@ export function auditText(v: unknown, field: string, max: number): string | null
 export type AuditIdentitySource =
   | 'server_human'
   | 'client_owner'
+  | 'assistant_grant'
   | 'stage_agent'
   | 'process_env'
   | 'unidentified'

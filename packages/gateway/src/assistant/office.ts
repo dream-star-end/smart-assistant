@@ -119,7 +119,17 @@ export class AssistantOffice {
         if (inbox.officeState(uid).watching) {
           try { this.ports.reconcile?.() } catch (error) { this.ports.warn(error) }
         }
-        await this.refresh(true)
+        if (inbox.officeState(uid).watching && inbox.autonomy.get(uid)?.verify) {
+          try {
+            const board = (this.ports.db ?? personalBoard)()
+            if (board) {
+              const { acceptDeliveries } = await import('./autonomyAcceptance.js')
+              const closed = await acceptDeliveries(inbox,uid,board,()=>this.stopped,this.ports.now)
+              if (closed.length) this.post(`accepted-${hash(closed.join(','))}`,'报告交付已验收',`${closed.join('、')} · 证据已附在任务记录中`)
+            }
+          } catch (error) { this.ports.warn(error) }
+        }
+        if (!this.stopped) await this.refresh(true)
       })
     } catch (error) { this.ports.warn(error) }
     finally { this.ticking = false }
@@ -340,7 +350,7 @@ export class AssistantOffice {
       if (item.enabled && item.allowance && item.allowance.state !== 'active') {
         if (await clock.updateJob(item.id, { enabled: false })) {
           item.enabled = false
-          this.post('scope-' + hash(item.id), '职责已停止', item.allowance.state === 'expired'
+          this.post(`scope-${hash(item.id)}`, '职责已停止', item.allowance.state === 'expired'
             ? '授权期满；未自动续期。' : '授权状态或内容变化；请核实后再开启。', false, now)
         }
       }
@@ -349,13 +359,13 @@ export class AssistantOffice {
       ? inbox.getLearningSummary(uid, now) : null
     const idea = learning?.enabled && duties.length < 6
       ? inbox.officeRecords.idea(uid, now, duties.map(d => d.goal), learning.resetAt) : undefined
-    if (idea && !inbox.hasCallbackForJob(uid, 'idea-' + idea.id) && inbox.officeRecords.canSuggest(uid, now)) {
-      this.post('idea-' + idea.id, '有一项重复工作可以交给我',
+    if (idea && !inbox.hasCallbackForJob(uid, `idea-${idea.id}`) && inbox.officeRecords.canSuggest(uid, now)) {
+      this.post(`idea-${idea.id}`, '有一项重复工作可以交给我',
         `近 14 天同一目标已完成 ${idea.count} 次。在「全天候托管」可以预览或忽略建议，未开启任何新任务。`, false, now)
     }
     const follows = inbox.officeRecords.inspect(uid, queue.board === 'unavailable' ? null : (this.ports.db ?? personalBoard)(),
       queue, now, state.watching && !!inbox.getPrimarySession(uid),
-      (key, title, output) => this.post('follow-' + hash(key), title, output, false, now))
+      (key, title, output) => this.post(`follow-${hash(key)}`, title, output, false, now))
     if (this.stopped) throw new AssistantError(503,'OFFICE_STOPPED')
     const proofs = inbox.receipts.snapshot(uid,now)
     const stale = queue.focus.filter(t => t.plan?.stale)
@@ -363,14 +373,14 @@ export class AssistantOffice {
     const waiting = queue.focus.filter(t => t.plan?.group === 'await').length
     if (background && state.watching && queue.board !== 'unavailable' && !this.stopped) {
       const issues = [...proofs.receipts.filter(r => r.issue).map(r => r.key),
-        ...stale.filter(t => !signalFor(t) && !follows.some(f => f.identifier === t.identifier)).map(t => t.identifier + ':' + t.status)].sort()
+        ...stale.filter(t => !signalFor(t) && !follows.some(f => f.identifier === t.identifier)).map(t => `${t.identifier}:${t.status}`)].sort()
       const initial = !inbox.control.scan(uid).lastSweep
       inbox.control.commit(uid,now,issues.length ? hash(JSON.stringify(issues)) : '',key => {
         if (initial && !proofs.unresolved) return
         const summary = [proofs.unresolved ? `${proofs.unresolved} 项回执待核对，未重发` : '',
           stale.length ? `${stale.length} 项进展待核实` : '',
           ...stale.slice(0,3).map(t => `${t.identifier} · ${t.plan?.signal}`)]
-        this.post('review-' + hash(key),'托管复查',summary.filter(Boolean).join('\n'),false,now)
+        this.post(`review-${hash(key)}`,'托管复查',summary.filter(Boolean).join('\n'),false,now)
       })
       this.ports.heartbeat?.(true)
     }

@@ -40,3 +40,32 @@ it('only shows coordination on capable gateways, persists revocation and rolls b
   await waitFor(() => expect(control).toHaveAttribute('aria-checked', 'false'))
   expect(changes).toEqual([false, true])
 })
+
+it('grants only after owner acknowledgement, preserves revision and never grants on failed save',async()=>{
+  const auth=createMemoryAuthSession(()=>{},'test')
+  const prefs=normalizeAssistantPreferences({autonomy:{mode:'balanced',version:1,days:7,daily:0,
+    projectId:'p',projects:[{name:'项目',id:'p'}],paused:false,research:true,changes:true,verify:false,
+    used:0,history:[],startsAt:Date.now(),expiresAt:Date.now()+86400000}})
+  const onPrefsChange=vi.fn()
+  const writes:unknown[]=[]
+  vi.stubGlobal('fetch',async (_url:unknown,init?:RequestInit)=>{
+    if(init?.method!=='PUT')return Response.json({ok:true})
+    const body=JSON.parse(String(init.body))
+    writes.push(body)
+    if(writes.length===1)return Response.json({ok:false},{status:409})
+    return Response.json({ok:true,preferences:{...prefs,autonomy:{...prefs.autonomy,
+      ...body.autonomyChange.grant,version:2}}})
+  })
+  render(<AssistantPreferencesPanel auth={auth} cachedPrefs={prefs} onPrefsChange={onPrefsChange}/>)
+  fireEvent.click(screen.getByRole('button',{name:'高度自主'}))
+  expect(writes).toEqual([])
+  const button=screen.getByRole('button',{name:/保存并续期/})
+  fireEvent.click(button)
+  expect(await screen.findByRole('alert')).toHaveTextContent('未保存')
+  expect(onPrefsChange).not.toHaveBeenCalled()
+  expect(writes[0]).toEqual({autonomyChange:{action:'save',version:1,grant:{
+    mode:'high',days:7,projectId:'p',daily:3,verify:true,research:true,changes:true}}})
+  fireEvent.click(button)
+  await waitFor(()=>expect(onPrefsChange).toHaveBeenCalledWith(
+    expect.objectContaining({autonomy:expect.objectContaining({mode:'high',version:2})})))
+})

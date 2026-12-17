@@ -1,3 +1,4 @@
+import { availableProjects, autonomyDispatch, personalRisk, primaryKey, retryRejected } from '../assistant/autonomyDispatch.js'
 import { randomUUID } from 'node:crypto'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import {
@@ -287,21 +288,23 @@ async function executeAssistantDispatch(
         }
       }
       const userHint = [practice, learning?.hintSummary].filter(Boolean).join(' ') || undefined
-      const decision =
+      const routed =
         opts.precomputedDecision ??
         (await io.router.route(routeInput, { userId, personal, userHint }))
+      const decision = personal && !opts.precomputedDecision && personalRisk(input)
+        ? { ...routed, riskAlert:true, notifyPolicy:'immediate' as const }
+        : routed
       const riskOrInjection = Boolean(decision.riskAlert || decision.injectionRisk)
       const needsClarification = io.coordination && decision.routeAction === 'clarify_first' && !riskOrInjection
       const direct = personal && decision.routeAction === 'direct_reply' && !riskOrInjection &&
         !opts.retryWorker && !opts.pushReason && !opts.precomputedDecision && !hasExplicitWorker(input) &&
         decision.execMode === 'single_worker' && decision.complexityTier !== 'heavy'
-      const needsBudgetNotice =
-        !direct && !riskOrInjection && !needsClarification &&
-        prefs.budgetNoticeEnabled &&
-        !input.confirmed &&
-        !input.model &&
-        !input.execMode &&
-        (decision.complexityTier === 'heavy' || decision.execMode !== 'single_worker')
+      const eligible = !direct && !riskOrInjection && !needsClarification && !input.confirmed
+      const policy = personal && eligible && !opts.precomputedDecision
+        ? autonomyDispatch(io.inbox,userId,parentKey,operationId,input,decision,Date.now()) : undefined
+      const needsBudgetNotice = eligible && !policy?.reason && (policy?.budget ?? (
+        prefs.budgetNoticeEnabled && !input.model && !input.execMode &&
+        (decision.complexityTier === 'heavy' || decision.execMode !== 'single_worker')))
       if (!opts.precomputedDecision) {
         try {
           io.inbox.recordRoutingMetric({
@@ -328,8 +331,8 @@ async function executeAssistantDispatch(
         ok: true, operationId, jobId: '', agentId: decision.targetAgentId, status: 'needs_user',
         reused: false, routeDecision: decision, message: '请先补充目标、范围或验收标准，尚未派单。',
       } }
-      if (riskOrInjection && !input.confirmed) {
-        return createPendingConfirmationOutcome(io, userId, operationId, parentKey, persisted, decision, 'risk')
+      if ((riskOrInjection || policy?.reason) && !input.confirmed) {
+        return createPendingConfirmationOutcome(io, userId, operationId, parentKey, persisted, decision, 'risk',policy?.reason)
       }
       if (needsBudgetNotice) {
         return createPendingConfirmationOutcome(io, userId, operationId, parentKey, persisted, decision, 'budget')
@@ -340,7 +343,7 @@ async function executeAssistantDispatch(
       const shaped = shapeDispatchForExecMode(input.goal, context, decision)
       if (io.coordination) io.inbox.receipts.expectDelegate(userId, operationId, parentKey, decision)
       io.operations.expectDelegate(operationId, parentKey, shaped.goal, decision, shaped.fallbackGoal)
-      const receipt = await io.delegate(req, {
+      const receipt = await retryRejected(io.inbox,userId,parentKey,operationId,policy?.version,() => io.delegate(req, {
         async: true,
         goal: shaped.goal,
         context: shaped.context,
@@ -352,7 +355,11 @@ async function executeAssistantDispatch(
         execMode: decision.execMode,
         callbackOnComplete: 'origin-inject',
         idempotencyKey: operationId,
-      })
+      }))
+      if (policy?.version) {
+        try { io.inbox.autonomy.record(userId, `已自主派发 · ${receipt.jobId.slice(0,16)}`, Date.now()) }
+        catch (error) { io.warn(error) }
+      }
       return { ...receipt, routeDecision: decision }
     },
     persisted,
@@ -583,6 +590,12 @@ async function handleSimpleAction(
     return preferenceResponse(io, userId, io.inbox.getPreferences(userId))
   }
   if (action === 'updatePreferences') {
+    if (body.autonomyChange !== undefined) {
+      if (io.coordination?.uid !== userId) throw new AssistantError(403,'AUTONOMY_UNAVAILABLE')
+      if (Object.keys(body).length !== 1) throw new AssistantError(400,'INVALID_AUTONOMY')
+      io.inbox.autonomy.change(userId,primaryKey(io.inbox,userId),body.autonomyChange,availableProjects(),Date.now())
+      return preferenceResponse(io,userId,io.inbox.getPreferences(userId))
+    }
     const patch = parsePreferencesPatch(body)
     if (patch.sessionCoordinationEnabled !== undefined && io.coordination?.uid !== userId) {
       throw new AssistantError(403, 'SESSION_COORDINATION_UNAVAILABLE')
@@ -634,7 +647,9 @@ function preferenceResponse(
 ): AssistantPreferencesResponse {
   if (io.coordination?.uid !== userId) return { ok: true, preferences }
   const sessionCoordinationEnabled = io.inbox.sessionCoordinationEnabled(userId)
-  return { ok: true, preferences: { ...preferences, sessionCoordinationEnabled } }
+  const primary = primaryKey(io.inbox,userId)
+  const autonomy = primary ? io.inbox.autonomy.view(userId,primary,availableProjects(),Date.now()) : undefined
+  return { ok: true, preferences: { ...preferences, sessionCoordinationEnabled, ...(autonomy ? {autonomy} : {}) } }
 }
 
 function verifyCallerHeaders(action: string, req: IncomingMessage) {

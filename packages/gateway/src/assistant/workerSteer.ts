@@ -1,3 +1,4 @@
+import { personalRisk } from './autonomyDispatch.js'
 import { sha256Hex } from '@openclaude/kernel'
 import {
   isDelegateTerminalState,
@@ -384,7 +385,10 @@ export async function executeWorkerSteer(
   activeSteers.set(io.inbox, active)
   active.add(jobId)
   try {
-    const native = await io.tryNativeSteer?.(userId, worker, message)
+    // A new outward or destructive instruction is never covered by the
+    // original task. Go through the same confirmation path as a fresh request.
+    const mustReview = io.coordination?.uid === userId && personalRisk({goal:message})
+    const native = mustReview ? undefined : await io.tryNativeSteer?.(userId, worker, message)
     if (native?.ok) {
       if (io.coordination?.uid === userId) {
         try { io.inbox.context.amended(userId,worker.parentSessionKey,jobId,message,Date.now()) }

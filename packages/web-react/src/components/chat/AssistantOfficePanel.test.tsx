@@ -16,14 +16,19 @@ const base = {
 }
 
 it('idle authenticated assistant keeps its controls reachable without opening a new session', async () => {
-  const fetcher = vi.fn(async () => Response.json(base))
+  const fetcher = vi.fn(async (url: string) => url === '/api/assistant/office'
+    ? Response.json(base) : Response.json({ ok: true, items: [] }))
   vi.stubGlobal('fetch', fetcher)
   render(<AssistantStatusCapsule auth={auth()} items={[]} runningCount={0} needsUserCount={0}
     health="ok" unreadCompletedCount={0} onView={vi.fn()} cancelWorker={vi.fn()} refresh={vi.fn()} />)
   fireEvent.click(screen.getByText('助理事务'))
-  fireEvent.click(await screen.findByText('全天候托管'))
+  const office = await screen.findByText('全天候托管')
+  const requests = () => fetcher.mock.calls.filter(([url]) => url === '/api/assistant/office')
+  expect(requests()).toHaveLength(0)
+  fireEvent.click(office)
   expect(await screen.findByText(/3 待验收/)).toBeVisible()
-  expect(fetcher).toHaveBeenCalledTimes(1)
+  expect(requests()).toHaveLength(1)
+  expect(fetcher.mock.calls.every(([url]) => !url.includes("/sessions"))).toBe(true)
 })
 
 it('only explicitly confirmed duties run; pause-all does not issue a normal schedule mutation', async () => {

@@ -17,6 +17,7 @@ import { cn } from '../../lib/utils'
 import { looksLikeRawShellNoise } from '../tool/shellSummary'
 import { Button } from '../ui/Button'
 import type { AssistantBrowserTakeoverTarget } from './AssistantBrowserTakeoverModal'
+import { isRoutineProjectDecision } from './assistantDecisionRouting'
 
 export type AssistantConfirmationBannerProps = {
   items: readonly AssistantInflightItem[]
@@ -25,6 +26,8 @@ export type AssistantConfirmationBannerProps = {
     action: AssistantConfirmationResolveRequest['action'],
   ) => Promise<boolean>
   pendingDecisions?: readonly AssistantPendingDecisionItem[]
+  /** Opt in only when the assistant task tab exposes the queue for this account. */
+  decisionQueueAvailable?: boolean
   resolvePendingDecision?: (
     id: string,
     decision: AssistantPendingDecisionAction,
@@ -110,6 +113,7 @@ export function AssistantConfirmationBanner({
   items,
   resolveConfirmation,
   pendingDecisions,
+  decisionQueueAvailable = false,
   resolvePendingDecision,
   onOpenBrowserTakeover,
 }: AssistantConfirmationBannerProps) {
@@ -127,6 +131,7 @@ export function AssistantConfirmationBanner({
     }
     const dedupedDecisions = filterAndDedupeAssistantPendingDecisions(pendingDecisions ?? [], items)
     for (const decision of dedupedDecisions) {
+      if (decisionQueueAvailable && isRoutineProjectDecision(decision)) continue
       if (decision.source === 'browser_handoff') {
         list.push({ kind: 'browser_handoff', id: decision.id, decision })
       } else if (resolvePendingDecision) {
@@ -134,13 +139,16 @@ export function AssistantConfirmationBanner({
       }
     }
     return list
-  }, [items, pendingDecisions, resolvePendingDecision])
+  }, [items, pendingDecisions, decisionQueueAvailable, resolvePendingDecision])
 
   const [submitting, setSubmitting] = useState<{ id: string; action: string } | null>(null)
   const [failedId, setFailedId] = useState<string | null>(null)
   const nonceRef = useRef(0)
 
-  const lead = entries[0]
+  const [opened,setOpened] = useState<string | null>(null)
+  // An unrelated project review must never mask an interactive turn.
+  const lead = decisionQueueAvailable ? (entries.find(e =>
+    e.kind !== 'platform_decision' || e.decision.source !== 'taskboard') ?? entries[0]) : entries[0]
   if (!lead) return null
 
   const busyAction = submitting && submitting.id === lead.id ? submitting.action : null
@@ -201,6 +209,19 @@ export function AssistantConfirmationBanner({
     onOpenBrowserTakeover(buildBrowserTakeoverTarget(lead.decision, nextNonce))
   }
 
+  if (decisionQueueAvailable && lead.kind==='platform_decision' &&
+      lead.decision.source==='taskboard' && opened!==lead.id) {
+    return <div className="mx-auto mb-1 max-w-3xl px-3 sm:px-4" data-testid="assistant-confirmation-banner">
+      <button type="button" data-product-control aria-expanded={false}
+        onClick={()=>setOpened(lead.id)}
+        className="flex min-h-11 w-full min-w-0 items-center gap-2 rounded-xl bg-warning-soft/50 px-3 text-meta text-warning focus-visible:ring-2 focus-visible:ring-ring sm:min-h-9">
+        <AlertTriangle aria-hidden size={15} className="shrink-0" />
+        <span className="shrink-0">{entries.length} 项重要确认</span>
+        <span className="min-w-0 flex-1 truncate text-left text-muted">{title}</span>
+        <span className="shrink-0">查看</span>
+      </button>
+    </div>
+  }
   const kindAttr =
     lead.kind === 'assistant_confirmation' ? lead.confirmationKind : lead.kind
 
@@ -292,6 +313,8 @@ export function AssistantConfirmationBanner({
           )}
           {lead.kind === 'platform_decision' && (
             <>
+              {decisionQueueAvailable && lead.decision.source==='taskboard' && <Button
+                data-product-control variant="ghost" size="sm" disabled={isBusy} onClick={()=>setOpened(null)}>收起</Button>}
               <Button
                 data-product-control
                 data-testid="assistant-decision-banner-deny"

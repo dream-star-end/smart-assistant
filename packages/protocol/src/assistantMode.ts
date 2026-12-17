@@ -281,7 +281,33 @@ export interface AssistantArtifactListResponse {
   readonly total: number
 }
 
+export interface AssistantAutonomyGrant {
+  readonly mode: 'careful' | 'balanced' | 'high'
+  /** Empty scopes never extend to the entire board. */
+  readonly projectId: string | null
+  readonly days: 7 | 30
+  readonly daily: 0 | 1 | 3 | 5
+  readonly research: boolean
+  readonly changes: boolean
+  readonly verify: boolean
+}
+
+export type AssistantAutonomyChange =
+  | { readonly version: number; readonly action: 'save'; readonly grant: AssistantAutonomyGrant }
+  | { readonly version: number; readonly action: 'pause' | 'resume' }
+
+export interface AssistantAutonomyState extends AssistantAutonomyGrant {
+  readonly version: number
+  readonly startsAt: number
+  readonly expiresAt: number
+  readonly paused: boolean
+  readonly used: number
+  readonly projects: ReadonlyArray<{ id: string; name: string }>
+  readonly history: ReadonlyArray<{ id: number; at: number; event: string }>
+}
+
 export interface AssistantPreferences {
+  readonly autonomy?: AssistantAutonomyState
   readonly defaultNotifyPolicy: AssistantNotifyPolicy
   readonly quietHoursEnabled: boolean
   readonly quietHoursStart: string
@@ -297,6 +323,7 @@ export interface AssistantPreferences {
 }
 
 export interface AssistantPreferencesPatch {
+  readonly autonomyChange?: AssistantAutonomyChange
   readonly defaultNotifyPolicy?: AssistantNotifyPolicy
   readonly quietHoursEnabled?: boolean
   readonly quietHoursStart?: string

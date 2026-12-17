@@ -61,6 +61,16 @@ export function inferWorkerPhase(
   return matched ? matched.phase : '处理中'
 }
 
+// Extract a real goal before truncation; a worktree preamble alone can be
+// longer than the entire title budget. Leave the execution contract untouched.
+export function workerTitle(goal: string): string {
+  const prefix = goal.slice(0,4096).trim()
+  if (!/^(?:work only\b|you are working in\b|(?:working directory|worktree|cwd|工作目录|工作路径)\s*[:：])/i.test(prefix)) return prefix.slice(0,100)
+  const objective = /(?:^|[\n；;。]\s*|\.\s+)(?:目标|任务|goal|task)\s*[:：]\s*([^\r\n]+)/im.exec(prefix)?.[1]
+  const next = prefix.split(/\r?\n/).slice(1).find(line=>/^[\u4e00-\u9fff]/.test(line.trim()) && !/^(?:仅在|路径|目录|不得|禁止)/.test(line.trim()))
+  return (objective || next || '后台任务').trim().slice(0,100)
+}
+
 export function fromSurface(row: InflightDelegateSurface): AssistantInflightItem {
   const state: AssistantInflightItemState =
     row.state === 'killed_by_cutover' ? 'failed' : row.state === 'paused_for_cutover' ? 'queued' : row.state
@@ -72,7 +82,7 @@ export function fromSurface(row: InflightDelegateSurface): AssistantInflightItem
     agentId: row.agentId,
     parentSessionId: parseOriginWebchatSessionKey(row.parentSessionKey)?.peerId,
     state,
-    title: row.goal.slice(0, 100),
+    title: workerTitle(row.goal),
     liveHint,
     phase: inferWorkerPhase(row.agentId, liveHint, state),
     startedAt: row.updatedAt,
@@ -122,7 +132,7 @@ function resolveInboxItemDetails(
     riskAlert,
     modelUsed,
     artifacts: normalizeStoredArtifacts(p.artifacts),
-    title: String(p.goal ?? current?.title ?? '后台任务').slice(0, 100),
+    title: workerTitle(String(p.goal ?? current?.title ?? '后台任务')),
   }
 }
 

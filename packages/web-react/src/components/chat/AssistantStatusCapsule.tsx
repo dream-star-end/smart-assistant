@@ -1,10 +1,9 @@
 import {
   isAssistantPrimarySessionId,
   type AssistantArtifactRef,
-  type AssistantPreferences,
 } from '@openclaude/protocol/browser'
 import { ChevronDown, PanelsTopLeft } from 'lucide-react'
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { useAssistantInflight, type AssistantInflightState } from '../../hooks/useAssistantInflight'
 import type { AssistantSession } from '../../hooks/useAssistantSession'
 import type { AuthSession } from '../../lib/types'
@@ -13,26 +12,10 @@ import { LazyBoundary } from '../ChunkErrorBoundary'
 import { createRetryableLazy } from '../ui/retryableLazy'
 import { Popover, PopoverContent, PopoverTrigger } from '../ui/Popover'
 import { WorkspaceShellHeader } from '../ui/WorkspaceShellHeader'
-import {
-  AssistantArtifactsTab,
-  AssistantDrawerHeader,
-  type AssistantDrawerTab,
-} from './AssistantArtifactsTab'
-import { AssistantHistory } from './AssistantHistory'
-import { AssistantPreferencesPanel } from './AssistantPreferencesPanel'
-import { AssistantSchedulesSection } from './AssistantSchedulesSection'
-import {
-  AssistantTaskRow,
-  type AssistantTaskRowCallbacks,
-  formatElapsed,
-  isRunningTask,
-  isUnreadTerminal,
-  preview,
-  TASK_ROW_CONTROL_CLASS,
-  taskPriority,
-} from './AssistantTaskRow'
+import type { AssistantTaskRowCallbacks } from './AssistantTaskRow'
+import { formatElapsed, isRunningTask, isUnreadTerminal, taskPriority, taskProgress, taskTitle } from './assistantTaskPresentation'
 
-const Office = createRetryableLazy(() => import('./AssistantOfficePanel'))
+const Desk = createRetryableLazy(() => import('./AssistantDeskPanel'))
 
 export { formatElapsed }
 
@@ -84,48 +67,12 @@ function useLiveNow(active: boolean): number {
   return now
 }
 
-export function AssistantStatusCapsule({
-  health,
-  items,
-  runningCount,
-  needsUserCount,
-  unreadCompletedCount,
-  onView,
-  onPreviewArtifact,
-  auth,
-  cancelWorker,
-  resolveConfirmation,
-  retryWorker,
-  steerWorker,
-  markRead,
-  markAllRead,
-  refresh,
-}: CapsuleProps) {
+export function AssistantStatusCapsule(props: CapsuleProps) {
+  const { health, items, runningCount, needsUserCount, unreadCompletedCount, auth } = props
   const [open, setOpen] = useState(false)
-  const [drawerTab, setDrawerTab] = useState<AssistantDrawerTab>('tasks')
-  const [prefsOpen, setPrefsOpen] = useState(false)
-  const [prefsCache, setPrefsCache] = useState<{
-    epoch: number
-    prefs: AssistantPreferences
-  } | null>(null)
-  const epoch = auth?.snapshot().epoch ?? null
   const syncing = health === 'degraded'
   const hasActive = runningCount > 0 || items.some(isRunningTask)
   const now = useLiveNow(hasActive)
-
-  useEffect(() => {
-    void epoch
-    setDrawerTab('tasks')
-    setPrefsOpen(false)
-  }, [epoch])
-
-  const cachedPrefs = epoch !== null && prefsCache?.epoch === epoch ? prefsCache.prefs : null
-  const handlePrefsChange = useCallback(
-    (next: AssistantPreferences) => {
-      if (epoch !== null) setPrefsCache({ epoch, prefs: next })
-    },
-    [epoch],
-  )
 
   const sortedItems = useMemo(
     () =>
@@ -138,7 +85,7 @@ export function AssistantStatusCapsule({
 
   const hasIndicator = syncing || runningCount > 0 || needsUserCount > 0 || unreadCompletedCount > 0
 
-  if (!auth && !hasIndicator && !(open && (sortedItems.length > 0 || drawerTab === 'artifacts'))) return null
+  if (!auth && !hasIndicator && !(open && sortedItems.length > 0)) return null
 
   const lead = sortedItems[0]
   const unreadTerminals = items.filter((item) => isUnreadTerminal(item, unreadCompletedCount))
@@ -162,14 +109,14 @@ export function AssistantStatusCapsule({
           ? unreadLabel
           : '助理事务'
 
-  const subtitle = syncing
+  const subtitle = syncing || !lead
     ? ''
     : needsUserCount
-      ? preview(lead?.title)
+      ? taskTitle(lead)
       : runningCount
-        ? preview(lead?.phase) || preview(lead?.liveHint) || preview(lead?.title)
+        ? taskProgress(lead) || taskTitle(lead)
         : unreadCompletedCount
-          ? preview(lead?.title) || preview(lead?.resultSummary)
+          ? taskTitle(lead)
           : ''
 
   const leadElapsed =
@@ -235,64 +182,11 @@ export function AssistantStatusCapsule({
       <PopoverContent
         aria-label="后台任务"
         collisionPadding={12}
-        className="oc-surface-popover z-[var(--z-popover-portal)] max-h-[min(65dvh,var(--radix-popover-content-available-height))] w-[min(24rem,calc(100vw-24px))] overflow-y-auto overscroll-contain rounded-2xl p-4"
+        className="oc-surface-popover z-[var(--z-popover-portal)] flex max-h-[min(42rem,85dvh,var(--radix-popover-content-available-height))] w-[min(24rem,calc(100vw-24px))] flex-col overflow-hidden rounded-2xl p-0"
       >
-        <AssistantDrawerHeader
-          tab={drawerTab}
-          onTabChange={setDrawerTab}
-          hasUnread={hasUnread}
-          markAllRead={markAllRead}
-          hasAuth={Boolean(auth)}
-          prefsOpen={prefsOpen}
-          onTogglePrefs={() => setPrefsOpen((v) => !v)}
-        />
-        {prefsOpen && auth && (
-          <AssistantPreferencesPanel
-            auth={auth}
-            cachedPrefs={cachedPrefs}
-            onPrefsChange={handlePrefsChange}
-          />
-        )}
-        {drawerTab === 'artifacts' ? (
-          <AssistantArtifactsTab auth={auth ?? null} onPreviewArtifact={onPreviewArtifact} />
-        ) : (
-          <>
-            {auth && <LazyBoundary fallback={null}><Office auth={auth} key={epoch} /></LazyBoundary>}
-            {auth && <AssistantSchedulesSection auth={auth} />}
-            {syncing && (
-              <div className="mb-2 flex items-center justify-between gap-2 rounded-xl bg-hover/60 px-2.5 py-1.5 text-meta text-muted">
-                <span>正在同步任务进展</span>
-                <button
-                  type="button"
-                  data-product-control
-                  className={TASK_ROW_CONTROL_CLASS}
-                  onClick={refresh}
-                >
-                  刷新
-                </button>
-              </div>
-            )}
-            <ul className="divide-y divide-border">
-              {sortedItems.map((item) => (
-                <AssistantTaskRow
-                  key={item.id}
-                  auth={auth}
-                  item={item}
-                  now={now}
-                  unread={isUnreadTerminal(item, unreadCompletedCount)}
-                  onView={onView}
-                  onPreviewArtifact={onPreviewArtifact}
-                  cancelWorker={cancelWorker}
-                  resolveConfirmation={resolveConfirmation}
-                  retryWorker={retryWorker}
-                  steerWorker={steerWorker}
-                  markRead={markRead}
-                />
-              ))}
-            </ul>
-            {auth && <AssistantHistory auth={auth} key={epoch} />}
-          </>
-        )}
+        <LazyBoundary fallback={<p className="p-4 text-meta text-muted">正在打开个人助理…</p>}>
+          <Desk {...props} items={sortedItems} now={now} hasUnread={hasUnread} onClose={() => setOpen(false)} />
+        </LazyBoundary>
       </PopoverContent>
     </Popover>
   )

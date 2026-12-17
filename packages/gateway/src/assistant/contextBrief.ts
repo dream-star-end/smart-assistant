@@ -79,11 +79,14 @@ export function installAssistantContext(host: object, sources: Sources) {
       const now = sources.now?.() ?? Date.now()
       const prefs = inbox.getPreferences(uid)
       const watch = inbox.officeState(uid).watching
+      const grant = inbox.autonomy.active(uid,parent,now)
       const facts: Fact[] = [
         {
           id: 'settings',
           data: {
             明确设置: {
+              ...(grant ? { 自主设置: { 模式:grant.mode, 文档:grant.research, 修改:grant.changes,
+                自动核验:grant.verify, 高耗每日上限:grant.daily, 到期:grant.expiresAt } } : {}),
               通知: prefs.defaultNotifyPolicy,
               免打扰: prefs.quietHoursEnabled
                 ? `${prefs.quietHoursStart}–${prefs.quietHoursEnd}`
@@ -132,7 +135,7 @@ export function installAssistantContext(host: object, sources: Sources) {
         facts.push(...work.slice(0, 3), ...tasks.slice(0, 3), ...work.slice(3), ...tasks.slice(3))
       } else {
         if (tasks.length) facts.push(...tasks.slice(0, 2))
-        if (need.work && !need.recall && facts.length === 1) return
+        if (!grant && need.work && !need.recall && facts.length === 1) return
       }
       if (pointers.length) facts.push({ id: 'recall', data: { 相关记忆标题_按需查原件: pointers } })
       const cursor = comparable ? inbox.context.baseline(uid, parent, now) : undefined

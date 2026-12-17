@@ -2,25 +2,26 @@ import type {
   AssistantArtifactKind,
   AssistantArtifactRef,
   AssistantArtifactShelfItem,
+  AssistantPreferences,
 } from '@openclaude/protocol/browser'
-import { CheckCheck, FileText, Settings2 } from 'lucide-react'
+import { CheckCheck, ChevronRight, FileCode, FileImage, FileText, Pause, ShieldCheck, Table2, X } from 'lucide-react'
 import { useEffect, useMemo, useState } from 'react'
 import { fetchAssistantArtifacts } from '../../lib/assistantMode'
 import type { AuthSession } from '../../lib/types'
 import { cn } from '../../lib/utils'
+import { BrandMark } from '../BrandMark'
+import { StatusPill } from '../ui/StatusPill'
+import { preview } from './assistantTaskPresentation'
 
-export type AssistantDrawerTab = 'tasks' | 'artifacts'
+export type AssistantDrawerTab = 'tasks' | 'artifacts' | 'schedules'
 
 type ArtifactFilterKey = 'all' | 'doc' | 'image' | 'data' | 'code'
 
 const controlBtn =
   'oc-btn-tactile inline-flex min-h-11 min-w-11 items-center justify-center rounded-lg px-2.5 text-meta font-medium outline-none hover:bg-hover focus-visible:ring-2 focus-visible:ring-ring sm:min-h-8 [@media(hover:none)]:min-h-11'
 
-const tabBtn =
-  'oc-btn-tactile inline-flex min-h-11 items-center justify-center rounded-lg px-2.5 text-meta font-medium outline-none focus-visible:ring-2 focus-visible:ring-ring sm:min-h-7 [@media(hover:none)]:min-h-11'
-
 const filterBtn =
-  'oc-btn-tactile inline-flex min-h-11 items-center justify-center rounded-full px-2.5 py-0.5 text-caption font-medium outline-none focus-visible:ring-2 focus-visible:ring-ring sm:min-h-7 [@media(hover:none)]:min-h-11'
+  'oc-btn-tactile inline-flex min-h-11 min-w-11 items-center justify-center rounded-full px-1 py-0.5 text-caption font-medium outline-none focus-visible:ring-2 focus-visible:ring-ring sm:min-h-7 [@media(hover:none)]:min-h-11'
 
 const ARTIFACT_FILTERS: ReadonlyArray<{ key: ArtifactFilterKey; label: string }> = [
   { key: 'all', label: '全部' },
@@ -67,75 +68,98 @@ export type AssistantDrawerHeaderProps = {
   hasAuth: boolean
   prefsOpen: boolean
   onTogglePrefs: () => void
+  onClose: () => void
+  hasUnreadArtifacts: boolean
+  autonomy?: AssistantPreferences['autonomy']
+}
+
+const tabs = [['tasks', '任务'], ['artifacts', '成果'], ['schedules', '日程']] as const
+const modes = { careful: '谨慎', balanced: '均衡', high: '高度自主' } as const
+
+function useExpired(expiresAt?: number) {
+  const [now, setNow] = useState(Date.now)
+  useEffect(() => {
+    if (!expiresAt || expiresAt <= now) return
+    // A 30-day grant can outlive the browser's signed 32-bit timeout.
+    const timer = window.setTimeout(() => setNow(Date.now()), Math.min(2_147_483_647, expiresAt - Date.now()))
+    return () => window.clearTimeout(timer)
+  }, [expiresAt, now])
+  return Boolean(expiresAt && expiresAt <= now)
 }
 
 export function AssistantDrawerHeader({
-  tab,
-  onTabChange,
-  hasUnread,
-  markAllRead,
-  hasAuth,
-  prefsOpen,
-  onTogglePrefs,
+  tab, onTabChange, hasUnread, hasUnreadArtifacts, markAllRead, hasAuth, prefsOpen,
+  onTogglePrefs, onClose, autonomy,
 }: AssistantDrawerHeaderProps) {
+  const expired = useExpired(autonomy?.expiresAt)
+  const label = !autonomy ? '助理设置' : autonomy.version === 0 ? '自主权限'
+    : expired ? '授权已到期' : autonomy.paused ? '托管已暂停' : modes[autonomy.mode]
+  const ModeIcon = autonomy?.paused || expired ? Pause : ShieldCheck
   return (
-    <div className="mb-2.5 flex items-center justify-between gap-2 border-b border-border/60 pb-2">
-      <div className="inline-flex items-center gap-1 rounded-lg bg-hover/60 p-0.5">
-        <button
-          type="button"
-          data-product-control
-          data-testid="assistant-drawer-tab-tasks"
-          aria-pressed={tab === 'tasks'}
-          className={cn(tabBtn, tab === 'tasks' ? 'bg-surface text-fg' : 'text-muted hover:text-fg')}
-          onClick={() => onTabChange('tasks')}
-        >
-          任务
-        </button>
-        <button
-          type="button"
-          data-product-control
-          data-testid="assistant-drawer-tab-artifacts"
-          aria-pressed={tab === 'artifacts'}
-          className={cn(
-            tabBtn,
-            tab === 'artifacts' ? 'bg-surface text-fg' : 'text-muted hover:text-fg',
-          )}
-          onClick={() => onTabChange('artifacts')}
-        >
-          产出
-        </button>
-      </div>
-      <div className="flex items-center gap-1">
-        {tab === 'tasks' && hasUnread && markAllRead && (
-          <button
-            type="button"
-            data-product-control
-            data-testid="assistant-mark-all-read"
-            className={cn(controlBtn, 'gap-1 text-accent')}
-            onClick={() => void markAllRead()}
-          >
-            <CheckCheck aria-hidden size={14} />
-            全部已读
-          </button>
-        )}
+    <div className="shrink-0 px-3 min-[381px]:px-4">
+      <div className="flex min-h-15 items-center gap-2 pt-1">
+        <BrandMark className="size-7 min-[381px]:size-8" flat />
+        <h2 className="min-w-0 flex-1 text-title font-semibold tracking-tight text-fg">个人助理</h2>
         {hasAuth && (
           <button
             type="button"
             data-product-control
             data-testid="assistant-prefs-toggle"
-            aria-label="助理提醒设置"
+            aria-label={autonomy ? `自主权限：${label}` : '助理提醒设置'}
             aria-expanded={prefsOpen}
-            className={cn(
-              controlBtn,
-              'px-2 text-muted hover:text-fg',
-              prefsOpen && 'bg-hover text-fg',
-            )}
+            className="oc-btn-tactile group inline-flex min-h-11 shrink-0 items-center rounded-full outline-none focus-visible:ring-2 focus-visible:ring-ring"
             onClick={onTogglePrefs}
           >
-            <Settings2 aria-hidden size={14} />
+            <span className={cn(
+              'inline-flex items-center gap-1 rounded-full px-2.5 py-1.5 text-meta font-medium group-hover:bg-accent-soft group-hover:text-accent',
+              autonomy && autonomy.version !== 0 && !expired && !autonomy.paused ? 'bg-success-soft text-success' : 'bg-hover text-muted',
+            )}>
+              <ModeIcon aria-hidden size={15} />{label}
+              <ChevronRight aria-hidden size={13} className={prefsOpen ? 'rotate-90' : ''} />
+            </span>
           </button>
         )}
+        <button type="button" data-product-control aria-label="收起面板" onClick={onClose}
+          className={cn(controlBtn, '-mr-2 px-0 text-muted hover:text-fg sm:min-w-8')}>
+          <X aria-hidden size={18} />
+        </button>
       </div>
+      <nav aria-label="个人助理" className="flex items-center gap-2 border-b border-border min-[381px]:gap-4">
+        {tabs.map(([key, text]) => key === 'schedules' && !hasAuth ? null : (
+          <button
+            key={key}
+            type="button"
+            data-product-control
+            data-testid={`assistant-drawer-tab-${key}`}
+            aria-pressed={tab === key}
+            className={cn(
+              'relative inline-flex min-h-11 min-w-11 items-center justify-center rounded-md text-section outline-none hover:text-accent focus-visible:ring-2 focus-visible:ring-ring',
+              tab === key ? 'font-semibold text-accent' : 'font-medium text-muted',
+            )}
+            onClick={() => onTabChange(key)}
+          >
+            {text}
+            {key === 'artifacts' && hasUnreadArtifacts && (
+              <StatusPill status="unread" label="有未读成果" className="absolute right-0 top-2.5" />
+            )}
+            {tab === key && <span aria-hidden className="absolute inset-x-2 -bottom-px h-0.5 rounded-full bg-accent" />}
+          </button>
+        ))}
+        {tab === 'tasks' && hasUnread && markAllRead && (
+          <button
+            type="button"
+            data-product-control
+            data-testid="assistant-mark-all-read"
+            aria-label="全部已读"
+            title="全部已读"
+            className={cn(controlBtn, 'ml-auto gap-1 px-1.5 text-muted hover:text-accent')}
+            onClick={() => void markAllRead()}
+          >
+            <CheckCheck aria-hidden size={17} />
+            <span className="hidden min-[360px]:inline">全部已读</span>
+          </button>
+        )}
+      </nav>
     </div>
   )
 }
@@ -200,7 +224,7 @@ export function AssistantArtifactsTab({ auth, onPreviewArtifact }: AssistantArti
     <div data-testid="assistant-artifacts-tab" className="space-y-2.5">
       <div
         data-testid="assistant-artifacts-filters"
-        className="flex flex-wrap items-center gap-1.5"
+        className="grid grid-cols-5 gap-1"
       >
         {ARTIFACT_FILTERS.map(({ key, label }) => {
           const active = filter === key
@@ -249,46 +273,52 @@ export function AssistantArtifactsTab({ auth, onPreviewArtifact }: AssistantArti
           这一类暂时还没有产出
         </p>
       ) : (
-        <ul data-testid="assistant-artifacts-list" className="divide-y divide-border">
-          {filteredItems.map((item) => {
-            const relTime = formatArtifactRelativeTime(item.createdAt)
-            return (
-              <li key={item.path} className="py-2 first:pt-0 last:pb-0">
-                <button
-                  type="button"
-                  data-product-control
-                  data-testid="assistant-artifact-shelf-item"
-                  className="oc-btn-tactile flex w-full items-start gap-2 rounded-xl px-2 py-1.5 text-left outline-none hover:bg-hover focus-visible:ring-2 focus-visible:ring-ring"
-                  onClick={() =>
-                    onPreviewArtifact?.({
-                      path: item.path,
-                      name: item.name,
-                      kind: item.kind,
-                    })
-                  }
-                >
-                  <FileText aria-hidden size={14} className="mt-0.5 shrink-0 text-accent" />
-                  <span className="min-w-0 flex-1 space-y-1">
-                    <span className="flex items-center justify-between gap-2">
-                      <span className="min-w-0 truncate text-meta font-medium text-fg">
-                        {item.name}
-                      </span>
-                      <span className="shrink-0 rounded-full bg-hover px-2 py-0.5 text-caption font-medium text-muted">
-                        {KIND_LABELS[item.kind]}
+        <div>
+          <h3 className="pt-1 text-body font-medium text-muted">最近交付</h3>
+          <ul data-testid="assistant-artifacts-list" className="divide-y divide-border/60">
+            {filteredItems.map((item) => {
+              const relTime = formatArtifactRelativeTime(item.createdAt)
+              const Icon = item.kind === 'image' ? FileImage : item.kind === 'data' ? Table2 : item.kind === 'code' ? FileCode : FileText
+              const title = preview(item.taskTitle)
+              return (
+                <li key={item.path}>
+                  <button
+                    type="button"
+                    data-product-control
+                    data-testid="assistant-artifact-shelf-item"
+                    className="oc-btn-tactile flex min-h-11 w-full items-center gap-2.5 rounded-xl px-1 py-3 text-left outline-none hover:bg-hover focus-visible:ring-2 focus-visible:ring-ring"
+                    onClick={() =>
+                      onPreviewArtifact?.({
+                        path: item.path,
+                        name: item.name,
+                        kind: item.kind,
+                      })
+                    }
+                  >
+                    <span className={cn(
+                      'grid size-9 shrink-0 place-items-center rounded-xl',
+                      item.kind === 'data' ? 'bg-success-soft text-success' :
+                        item.kind === 'image' ? 'bg-accent-soft text-accent' : 'bg-info-soft text-info',
+                    )}>
+                      <Icon aria-hidden size={18} />
+                    </span>
+                    <span className="min-w-0 flex-1 space-y-0.5">
+                      <span className="block truncate text-section font-medium text-fg">{item.name}</span>
+                      <span className="block truncate text-meta text-muted">
+                        {KIND_LABELS[item.kind]}{title && ` · ${title}`}
                       </span>
                     </span>
-                    <span className="flex items-center justify-between gap-2 text-caption text-muted">
-                      <span className="min-w-0 truncate">
-                        {item.taskTitle.trim() || '后台任务'}
-                      </span>
-                      {relTime && <span className="shrink-0 tabular-nums">{relTime}</span>}
-                    </span>
-                  </span>
-                </button>
-              </li>
-            )
-          })}
-        </ul>
+                    {relTime && <span className="shrink-0 text-caption tabular-nums text-muted">{relTime}</span>}
+                    <ChevronRight aria-hidden size={15} className="shrink-0 text-muted" />
+                  </button>
+                </li>
+              )
+            })}
+          </ul>
+          <p className="mt-2 rounded-xl bg-hover/60 p-3 text-meta text-muted">
+            查看成果或标为已读，不代表通过验收。
+          </p>
+        </div>
       )}
     </div>
   )
