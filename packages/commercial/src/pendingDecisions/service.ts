@@ -18,6 +18,7 @@ import {
   type ResolvePendingDecisionResponse,
 } from '@openclaude/protocol'
 import { rootLogger } from '../logging/logger.js'
+import { emitRuntimeDecisionResolved } from '../observability/runtimeEventBus.js'
 import {
   PendingDecisionError,
   type PendingDecisionLifecycleHooks,
@@ -166,6 +167,11 @@ export function createPendingDecisionsService(
       const result = await adapter.resolve(uid, parsed.sourceId, req, now())
       // Side-effect listeners run at most once per decision: never fire on idempotent replays.
       if (!result.idempotentReplay) {
+        emitRuntimeDecisionResolved({
+          decisionId: result.id,
+          resolution: result.status,
+          actorId: uid,
+        })
         for (const listener of resolvedListeners) {
           try {
             await listener(result, uid)

@@ -13,6 +13,7 @@ import {
 
 import { type GatewayEventBus, eventBus } from './eventBus.js'
 import { createLogger } from './logger.js'
+import { observeMemoryTurnForConsolidation } from './ocp07MemoryBridge.js'
 
 const log = createLogger({ module: 'memoryTurnObserver' })
 
@@ -205,6 +206,20 @@ export function startMemoryTurnObserver(bus: Pick<GatewayEventBus, 'on'> = event
     )
   })
   bus.on('turn.completed', (event) => {
+    try {
+      observeMemoryTurnForConsolidation({
+        agentId: event.agentId,
+        sessionKey: event.sessionKey,
+        turnIndex: event.turnIndex,
+        entityKey: `session:${event.sessionKey}`,
+        summary: `turn=${event.turnIndex} status=${event.terminalStatus ?? 'completed'} tools=${event.toolCalls} durationMs=${event.durationMs}`,
+        tags: event.terminalStatus && event.terminalStatus !== 'completed' ? ['stale'] : undefined,
+        occurredAt: event.timestamp,
+        sourceRef: `turn:${event.sessionKey}#${event.turnIndex}`,
+      })
+    } catch (err) {
+      log.warn('failed to buffer ocp07 turn observation', { sessionKey: event.sessionKey }, err)
+    }
     void (async () => {
       await recordSnapshotDiff(event)
       await completeMemoryTurnObservation(event.sessionKey, event.turnIndex, event.timestamp)

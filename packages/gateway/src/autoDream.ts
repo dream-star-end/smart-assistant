@@ -37,6 +37,7 @@ export { renderAutoDreamExcerpt }
 import { type AutoDreamPolicy, AutoDreamPolicyClient } from './autoDreamPolicy.js'
 import { runSemanticConsolidation } from './autoDreamSemanticConsolidator.js'
 import type { SessionStreamEvent } from './engine/engineEvents.js'
+import { runOcp07IdleConsolidationCycle } from './ocp07MemoryBridge.js'
 
 const USER_CHANNELS = new Set(['webchat', 'wechat', 'telegram'])
 const SCAN_THROTTLE_MS = 10 * 60_000
@@ -395,6 +396,11 @@ export class AutoDreamService {
   async maybeRunL1Hygiene(agentId: string): Promise<void> {
     await this.maybeRunJanitor(agentId)
     await this.maybeRunRuntimeGc(agentId)
+    try {
+      runOcp07IdleConsolidationCycle({ agentId, now: this.now })
+    } catch (err) {
+      this.log('auto_dream_ocp07_consolidation_failed', { agentId, error: safeError(err) })
+    }
   }
 
   /** Identity-bound container API projection; stale paid attempts converge to a visible failure. */

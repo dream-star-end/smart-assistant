@@ -151,17 +151,28 @@ export {
 } from './desktopNodeToolHost.js'
 
 export {
+  DEFAULT_OCP_CAPABILITY_AUD,
   TOOL_BROKER_OCP_BRIDGE_LIMIT_IDS,
   TOOL_BROKER_OCP_BRIDGE_LIMITS,
   createToolBrokerOcpBridge,
   createToolBrokerOcpBridgeLimitRegistry,
+  extractToolNameFromCapabilityRef,
+  formatOcpCapabilityRef,
+  isOcpCapabilityToken,
+  mapOcpCapabilityFailureCode,
+  verifyOcpCapabilityForBrokerCall,
 } from './toolBrokerOcpBridge.js'
 export type {
+  ToolBrokerOcpArtifactSpillHook,
+  ToolBrokerOcpArtifactSpillInput,
+  ToolBrokerOcpArtifactSpillResult,
   ToolBrokerOcpAuthorizeAndExecuteInput,
   ToolBrokerOcpBoundedOutput,
   ToolBrokerOcpBoundedReceipt,
   ToolBrokerOcpBridge,
   ToolBrokerOcpBridgeOptions,
+  ToolBrokerOcpCapabilityVerifyInput,
+  ToolBrokerOcpCapabilityVerifyResult,
   ToolBrokerOcpExecutionResult,
   ToolBrokerOcpFormatOutputFn,
 } from './toolBrokerOcpBridge.js'

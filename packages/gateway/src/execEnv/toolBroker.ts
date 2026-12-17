@@ -55,17 +55,10 @@ import {
 } from '../agentEfficiencyGuard.js'
 import { ExecEnvLeaseError, type ExecEnvLeaseManager } from './execEnvLease.js'
 import { BrokerWalIo, walSafeKey } from './toolBrokerWalIo.js'
-import {
-  ScopedCapabilityTokenError,
-  type ScopedCapabilityTokenAuthority,
-} from './scopedCapabilityToken.js'
-import {
-  ToolBrokerDiskSpillStore,
-  cooperativeYield,
-  sha256HexYielding,
-  type DiskSpillReadResult,
-  type VerifiedSpillBlobPayload,
-} from './toolBrokerDiskSpill.js'
+import type { CapabilityTokenAuthority } from './capabilityToken.js'
+import { ScopedCapabilityTokenError, type ScopedCapabilityTokenAuthority } from './scopedCapabilityToken.js'
+import { isOcpCapabilityToken, verifyOcpCapabilityForBrokerCall, type ToolBrokerOcpArtifactSpillHook, type ToolBrokerOcpBoundedReceipt } from './toolBrokerOcpBridge.js'
+import { ToolBrokerDiskSpillStore, cooperativeYield, sha256HexYielding, type DiskSpillReadResult, type VerifiedSpillBlobPayload } from './toolBrokerDiskSpill.js'
 
 export const TOOL_BROKER_DEFAULT_MAX_CONCURRENCY = 8
 export const TOOL_BROKER_DEFAULT_MAX_INLINE_PAYLOAD_BYTES = 256 * 1024
@@ -103,6 +96,9 @@ export interface SpilledBlobRefOutput {
   readonly mimeType: string
   readonly bytes: number
   readonly byteLength?: number
+  readonly artifactRef?: string
+  readonly preview?: string
+  readonly truncationReceipt?: ToolBrokerOcpBoundedReceipt
 }
 
 export interface DetachedApprovalCard {
@@ -232,6 +228,8 @@ export interface ToolBrokerServerOptions {
   readonly leaseManager?: ExecEnvLeaseManager
   readonly requireFencingToken?: boolean
   readonly capabilityAuthority?: ScopedCapabilityTokenAuthority
+  readonly ocpCapabilityAuthority?: CapabilityTokenAuthority
+  readonly ocpCapabilityAud?: string
   readonly requireCapabilityToken?: boolean
   readonly authorizeBeforeExecute?: PreExecuteAuthorizer
   readonly isReadOnlyLeaseToolAllowed?: ReadOnlyLeaseToolAuthorizer
@@ -249,6 +247,7 @@ export interface ToolBrokerServerOptions {
   readonly maxInlinePayloadBytes?: number
   readonly spillBlob?: ToolSpillBlobFn
   readonly readSpilledBlob?: ToolReadSpilledBlobFn
+  readonly ocpArtifactSpill?: ToolBrokerOcpArtifactSpillHook
   readonly walDir?: string
   readonly durableWalAdapter?: ToolBrokerDurableWalAdapter
   /**
@@ -446,6 +445,8 @@ export class ToolBrokerServer implements ToolBrokerTransport {
   private readonly leaseManager?: ExecEnvLeaseManager
   private readonly requireFencingToken: boolean
   private readonly capabilityAuthority?: ScopedCapabilityTokenAuthority
+  private readonly ocpCapabilityAuthority?: CapabilityTokenAuthority
+  private readonly ocpCapabilityAud?: string
   private readonly requireCapabilityToken: boolean
   private readonly authorizeBeforeExecute?: PreExecuteAuthorizer
   private readonly isReadOnlyLeaseToolAllowed?: ReadOnlyLeaseToolAuthorizer
@@ -460,6 +461,7 @@ export class ToolBrokerServer implements ToolBrokerTransport {
   private readonly onDetachedApprovalCard?: (card: DetachedApprovalCard) => void
   private readonly spillBlob?: ToolSpillBlobFn
   private readonly readSpilledBlob?: ToolReadSpilledBlobFn
+  private readonly ocpArtifactSpill?: ToolBrokerOcpArtifactSpillHook
   private readonly walDir?: string
   private readonly durableWalAdapter?: ToolBrokerDurableWalAdapter
   private readonly diskSpillStore?: ToolBrokerDiskSpillStore
@@ -482,7 +484,9 @@ export class ToolBrokerServer implements ToolBrokerTransport {
     this.leaseManager = opts.leaseManager
     this.requireFencingToken = opts.requireFencingToken ?? Boolean(opts.leaseManager)
     this.capabilityAuthority = opts.capabilityAuthority
-    this.requireCapabilityToken = opts.requireCapabilityToken ?? Boolean(opts.capabilityAuthority)
+    this.ocpCapabilityAuthority = opts.ocpCapabilityAuthority
+    this.ocpCapabilityAud = opts.ocpCapabilityAud
+    this.requireCapabilityToken = opts.requireCapabilityToken ?? Boolean(opts.capabilityAuthority || opts.ocpCapabilityAuthority)
     this.authorizeBeforeExecute = opts.authorizeBeforeExecute
     this.isReadOnlyLeaseToolAllowed = opts.isReadOnlyLeaseToolAllowed
     this.defaultPolicy = opts.defaultPolicy
@@ -510,6 +514,7 @@ export class ToolBrokerServer implements ToolBrokerTransport {
     )
     this.spillBlob = opts.spillBlob
     this.readSpilledBlob = opts.readSpilledBlob
+    this.ocpArtifactSpill = opts.ocpArtifactSpill
     if (typeof opts.walDir === 'string' && opts.walDir.trim().length > 0) {
       const resolvedWalDir = resolve(opts.walDir)
       mkdirSync(resolvedWalDir, { recursive: true, mode: 0o700 })
@@ -949,17 +954,29 @@ export class ToolBrokerServer implements ToolBrokerTransport {
         return { ok: false, errorCode: err instanceof ExecEnvLeaseError ? err.code : 'EXEC_FENCING_TOKEN_STALE', errorMessage: err instanceof Error ? err.message : String(err) }
       }
     }
-    if (this.capabilityAuthority && (this.requireCapabilityToken || call.capabilityToken !== undefined)) {
+    if ((this.capabilityAuthority || this.ocpCapabilityAuthority) && (this.requireCapabilityToken || call.capabilityToken !== undefined)) {
       if (!call.capabilityToken) {
         return { ok: false, errorCode: 'CAPABILITY_TOKEN_MALFORMED', errorMessage: 'Missing R8 scoped capability token' }
       }
-      try {
-        this.capabilityAuthority.verifyAndConsumeToken(call.capabilityToken, {
-          toolName: call.canonicalName, sessionKey: activeSessionKey, leaseId: call.leaseId,
-          callId: call.callId, minBrainGen: activeBrainGen, nowMs: this.clock(),
+      if (isOcpCapabilityToken(call.capabilityToken) || !this.capabilityAuthority) {
+        if (!this.ocpCapabilityAuthority) {
+          return { ok: false, errorCode: 'CAPABILITY_TOKEN_MALFORMED', errorMessage: 'OCP capability authority is not configured' }
+        }
+        const ocpAuth = verifyOcpCapabilityForBrokerCall({
+          authority: this.ocpCapabilityAuthority, token: call.capabilityToken, toolName: call.canonicalName,
+          leaseId: call.leaseId, sessionKey: activeSessionKey, brainGen: activeBrainGen,
+          expectedAud: this.ocpCapabilityAud, nowMs: this.clock(),
         })
-      } catch (err) {
-        return { ok: false, errorCode: err instanceof ScopedCapabilityTokenError ? err.code : 'CAPABILITY_TOKEN_SIGNATURE_INVALID', errorMessage: err instanceof Error ? err.message : String(err) }
+        if (!ocpAuth.ok) return ocpAuth
+      } else {
+        try {
+          this.capabilityAuthority.verifyAndConsumeToken(call.capabilityToken, {
+            toolName: call.canonicalName, sessionKey: activeSessionKey, leaseId: call.leaseId,
+            callId: call.callId, minBrainGen: activeBrainGen, nowMs: this.clock(),
+          })
+        } catch (err) {
+          return { ok: false, errorCode: err instanceof ScopedCapabilityTokenError ? err.code : 'CAPABILITY_TOKEN_SIGNATURE_INVALID', errorMessage: err instanceof Error ? err.message : String(err) }
+        }
       }
     }
     return { ok: true, activeSessionKey, activeBrainGen }
@@ -1288,68 +1305,40 @@ export class ToolBrokerServer implements ToolBrokerTransport {
         const computedSha256 = this.syncWal
           ? createHash('sha256').update(serialized.bytes).digest('hex')
           : await sha256HexYielding(serialized.bytes)
+        let ref: SpilledBlobRefOutput
         if (this.spillBlob) {
           const spilled = await this.spillBlob(serialized.bytes, serialized.mimeType)
-          spilledBlobId = spilled.blobId
           const byteLength = spilled.bytes ?? serialized.bytes.byteLength
-          const ref: SpilledBlobRefOutput = {
-            type: 'blob_ref',
-            blobId: spilled.blobId,
-            sha256: spilled.sha256 ?? computedSha256,
-            mimeType: spilled.mimeType ?? serialized.mimeType,
-            bytes: byteLength,
-            byteLength,
-          }
-          finalOutput = ref
+          ref = { type: 'blob_ref', blobId: spilled.blobId, sha256: spilled.sha256 ?? computedSha256, mimeType: spilled.mimeType ?? serialized.mimeType, bytes: byteLength, byteLength }
         } else if (this.diskSpillStore !== undefined) {
           const persisted = await this.persistDiskSpill(this.diskSpillStore, serialized.bytes, serialized.mimeType)
-          spilledBlobId = persisted.blobId
-          const ref: SpilledBlobRefOutput = {
-            type: 'blob_ref',
-            blobId: persisted.blobId,
-            sha256: persisted.sha256,
-            mimeType: persisted.mimeType,
-            bytes: persisted.bytes,
-            byteLength: persisted.byteLength,
-          }
-          finalOutput = ref
+          ref = { type: 'blob_ref', blobId: persisted.blobId, sha256: persisted.sha256, mimeType: persisted.mimeType, bytes: persisted.bytes, byteLength: persisted.byteLength }
         } else if (typeof this.durableWalAdapter?.writeSpilledBlob === 'function') {
           const blobId = `blob_${computedSha256}`
           const byteLength = serialized.bytes.byteLength
-          await this.durableWalAdapter.writeSpilledBlob(blobId, serialized.bytes, {
-            sha256: computedSha256,
-            mimeType: serialized.mimeType,
-            byteLength,
-          })
-          spilledBlobId = blobId
-          const ref: SpilledBlobRefOutput = {
-            type: 'blob_ref',
-            blobId,
-            sha256: computedSha256,
-            mimeType: serialized.mimeType,
-            bytes: byteLength,
-            byteLength,
-          }
-          finalOutput = ref
+          await this.durableWalAdapter.writeSpilledBlob(blobId, serialized.bytes, { sha256: computedSha256, mimeType: serialized.mimeType, byteLength })
+          ref = { type: 'blob_ref', blobId, sha256: computedSha256, mimeType: serialized.mimeType, bytes: byteLength, byteLength }
         } else {
           const blobId = `blob_${computedSha256}`
-          this.fallbackSpillStore.set(blobId, {
-            bytes: serialized.bytes,
-            mimeType: serialized.mimeType,
-            sha256: computedSha256,
-            byteLength: serialized.bytes.byteLength,
-          })
-          spilledBlobId = blobId
-          const ref: SpilledBlobRefOutput = {
-            type: 'blob_ref',
-            blobId,
-            sha256: computedSha256,
-            mimeType: serialized.mimeType,
-            bytes: serialized.bytes.byteLength,
-            byteLength: serialized.bytes.byteLength,
-          }
-          finalOutput = ref
+          const byteLength = serialized.bytes.byteLength
+          this.fallbackSpillStore.set(blobId, { bytes: serialized.bytes, mimeType: serialized.mimeType, sha256: computedSha256, byteLength })
+          ref = { type: 'blob_ref', blobId, sha256: computedSha256, mimeType: serialized.mimeType, bytes: byteLength, byteLength }
         }
+        spilledBlobId = ref.blobId
+        if (this.ocpArtifactSpill) {
+          const artifact = await this.ocpArtifactSpill({
+            bytes: serialized.bytes, mimeType: ref.mimeType, maxInlineBytes: this.maxInlinePayloadBytes,
+            blobId: ref.blobId, sha256: ref.sha256,
+            call: { leaseId: call.leaseId, turnId: call.turnId, callId: call.callId, canonicalName: call.canonicalName },
+          })
+          ref = {
+            ...ref,
+            artifactRef: artifact.artifactRef,
+            ...(artifact.preview !== undefined ? { preview: artifact.preview } : {}),
+            ...(artifact.receipt ? { truncationReceipt: artifact.receipt } : {}),
+          }
+        }
+        finalOutput = ref
       }
 
       const receipt = makeResult({

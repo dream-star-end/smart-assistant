@@ -12,7 +12,14 @@ import {
 import type { CapabilityTokenClaim } from '@openclaude/protocol'
 import { type ArtifactDigest, assertBoundedTruncationReceipt } from '@openclaude/protocol/ocp'
 import type { ArtifactMeta, ArtifactStore } from '@openclaude/storage'
-import type { CapabilityTokenAuthority, CapabilityTokenFailureCode } from './capabilityToken.js'
+import {
+  CAPABILITY_TOKEN_PREFIX,
+  type CapabilityTokenAuthority,
+  type CapabilityTokenFailureCode,
+} from './capabilityToken.js'
+
+export const DEFAULT_OCP_CAPABILITY_AUD = 'exec-env/tool-broker'
+const CAPABILITY_REF_VERSION_RE = /@[0-9]+(?:\.[0-9]+){0,2}$/
 
 export const TOOL_BROKER_OCP_BRIDGE_LIMIT_IDS = {
   defaultMaxInlineBytes: 'tool_broker_ocp_bridge.output.default_max_inline_bytes',
@@ -219,3 +226,128 @@ export function createToolBrokerOcpBridge(
     limits,
   }
 }
+
+export function isOcpCapabilityToken(token: string | undefined): token is string {
+  return typeof token === 'string' && token.startsWith(`${CAPABILITY_TOKEN_PREFIX}.`)
+}
+
+export function formatOcpCapabilityRef(toolName: string, version = '1.0.0'): string {
+  return CAPABILITY_REF_VERSION_RE.test(toolName) ? toolName : `${toolName}@${version}`
+}
+
+export function extractToolNameFromCapabilityRef(capabilityRef: string): string {
+  const at = capabilityRef.lastIndexOf('@')
+  return at > 0 ? capabilityRef.slice(0, at) : capabilityRef
+}
+
+export function mapOcpCapabilityFailureCode(code: CapabilityTokenFailureCode): string {
+  switch (code) {
+    case 'EXPIRED':
+    case 'EXPIRED_INACTIVE':
+      return 'CAPABILITY_TOKEN_EXPIRED'
+    case 'INVALID_SIGNATURE':
+      return 'CAPABILITY_TOKEN_SIGNATURE_INVALID'
+    case 'REVOKED':
+      return 'CAPABILITY_TOKEN_REVOKED'
+    case 'EPOCH_FENCED':
+      return 'CAPABILITY_TOKEN_EPOCH_FENCED'
+    case 'AUDIENCE_MISMATCH':
+      return 'CAPABILITY_TOKEN_AUDIENCE_MISMATCH'
+    case 'POLICY_DENIED':
+      return 'CAPABILITY_TOKEN_POLICY_DENIED'
+    case 'MALFORMED_TOKEN':
+    case 'INVALID_CLAIM':
+      return 'CAPABILITY_TOKEN_MALFORMED'
+  }
+}
+
+export interface ToolBrokerOcpCapabilityVerifyInput {
+  readonly authority: CapabilityTokenAuthority
+  readonly token: string
+  readonly toolName: string
+  readonly leaseId: string
+  readonly sessionKey?: string
+  readonly brainGen?: number
+  readonly expectedAud?: string
+  readonly nowMs?: number
+}
+
+export type ToolBrokerOcpCapabilityVerifyResult =
+  | { readonly ok: true; readonly claim: CapabilityTokenClaim }
+  | { readonly ok: false; readonly errorCode: string; readonly errorMessage: string }
+
+/**
+ * Fail-closed OCP-04 `occap1.*` verification helper for `ToolBrokerServer` Gate 1.
+ * Enforces HMAC signature, revocation, `lease_epoch >= brainGen` fencing,
+ * `process_id` (`leaseId`), `sub` (`sessionKey`), `aud`, `exp`, and `toolName` binding.
+ */
+export function verifyOcpCapabilityForBrokerCall(
+  input: ToolBrokerOcpCapabilityVerifyInput,
+): ToolBrokerOcpCapabilityVerifyResult {
+  if (!isOcpCapabilityToken(input.token)) {
+    return {
+      ok: false,
+      errorCode: 'CAPABILITY_TOKEN_MALFORMED',
+      errorMessage: `Expected ${CAPABILITY_TOKEN_PREFIX}.* capability token`,
+    }
+  }
+  let minLeaseEpoch: string | undefined
+  if (input.brainGen !== undefined) {
+    if (!Number.isSafeInteger(input.brainGen) || input.brainGen < 1) {
+      return {
+        ok: false,
+        errorCode: 'CAPABILITY_TOKEN_EPOCH_FENCED',
+        errorMessage: 'Invalid active brainGen for OCP lease_epoch fence',
+      }
+    }
+    minLeaseEpoch = String(input.brainGen)
+  }
+  const nowSec = Math.floor((input.nowMs ?? Date.now()) / 1000)
+  const verified = input.authority.verify(input.token, {
+    expectedAud: input.expectedAud ?? DEFAULT_OCP_CAPABILITY_AUD,
+    ...(input.leaseId ? { expectedProcessId: input.leaseId } : {}),
+    ...(input.sessionKey ? { expectedSub: input.sessionKey } : {}),
+    ...(minLeaseEpoch !== undefined ? { minLeaseEpoch } : {}),
+    nowSec,
+  })
+  if (!verified.ok) {
+    return {
+      ok: false,
+      errorCode: mapOcpCapabilityFailureCode(verified.code),
+      errorMessage: verified.reason,
+    }
+  }
+  const boundTool = extractToolNameFromCapabilityRef(verified.claim.capability_ref)
+  if (boundTool !== input.toolName) {
+    return {
+      ok: false,
+      errorCode: 'CAPABILITY_TOKEN_TOOL_MISMATCH',
+      errorMessage: `OCP capability token bound to "${verified.claim.capability_ref}", not "${input.toolName}"`,
+    }
+  }
+  return { ok: true, claim: verified.claim }
+}
+
+export interface ToolBrokerOcpArtifactSpillInput {
+  readonly bytes: Uint8Array
+  readonly mimeType: string
+  readonly maxInlineBytes: number
+  readonly blobId: string
+  readonly sha256: string
+  readonly call: {
+    readonly leaseId: string
+    readonly turnId: string
+    readonly callId: string
+    readonly canonicalName: string
+  }
+}
+
+export interface ToolBrokerOcpArtifactSpillResult {
+  readonly artifactRef: ArtifactDigest
+  readonly preview?: string
+  readonly receipt?: ToolBrokerOcpBoundedReceipt
+}
+
+export type ToolBrokerOcpArtifactSpillHook = (
+  input: ToolBrokerOcpArtifactSpillInput,
+) => Promise<ToolBrokerOcpArtifactSpillResult>

@@ -15,7 +15,15 @@ import type {
   TurnToolEntry,
 } from './engineEvents.js'
 import type { ModelProgressEmitter } from './modelProgressEmitter.js'
+import {
+  classifyEngineError,
+  type EngineTerminalErrorClass,
+  type OcpEngineErrorClassification,
+  type OcpErrorAction,
+} from './ocpErrorClassifier.js'
 import { BINARY_BLOCK_OMITTED_NOTICE, isBinaryInputBlock } from './promptInput.js'
+
+export type { EngineTerminalErrorClass, OcpEngineErrorClassification, OcpErrorAction }
 
 const PI_VALID_THINKING_LEVELS = new Set([
   'off',
@@ -313,6 +321,108 @@ export function isPiDifferentProjectResumeError(detail: string): boolean {
   return /session\s+found\s+in\s+different\s+project|fork\s+this\s+session\s+into\s+current\s+directory/i.test(
     detail,
   )
+}
+
+/**
+ * OCP-03 structured 4-class error classifier for Pi engine failures.
+ * Converges Pi-specific auth/quota/stale-resume diagnostics and generic `'other'`/`'unknown'`
+ * errors deterministically into `PERMANENT | RETRYABLE | REAUTH | RESYNC`.
+ */
+export function classifyPiOcpError(
+  detail: string | Error | null | undefined,
+  opts?: { readonly code?: string | null; readonly statusCode?: number | null },
+): OcpEngineErrorClassification {
+  const rawMessage =
+    typeof detail === 'string'
+      ? detail
+      : detail instanceof Error
+        ? detail.message
+        : ''
+  const errnoCode =
+    opts?.code ??
+    (detail instanceof Error && typeof (detail as NodeJS.ErrnoException).code === 'string'
+      ? (detail as NodeJS.ErrnoException).code
+      : undefined)
+  const cause = detail instanceof Error ? (detail as Error & { cause?: unknown }).cause : undefined
+
+  if (isPiStaleResumeError(rawMessage) || isPiDifferentProjectResumeError(rawMessage)) {
+    return classifyEngineError({
+      message: rawMessage,
+      code: errnoCode ?? 'STALE_RESUME_ID',
+      statusCode: opts?.statusCode,
+      engine: 'pi',
+      cause,
+    })
+  }
+  const unavail = rawMessage ? classifyPiUnavailable(rawMessage) : null
+  if (unavail === 'quota') {
+    return classifyEngineError({
+      message: rawMessage,
+      code: errnoCode ?? 'RATE_LIMITED',
+      statusCode: opts?.statusCode ?? 429,
+      engine: 'pi',
+      cause,
+    })
+  }
+  if (unavail === 'auth') {
+    return classifyEngineError({
+      message: rawMessage,
+      code: errnoCode ?? 'AUTH_ERROR',
+      statusCode: opts?.statusCode,
+      engine: 'pi',
+      cause,
+    })
+  }
+  return classifyEngineError({
+    message: rawMessage || null,
+    code: errnoCode,
+    statusCode: opts?.statusCode,
+    engine: 'pi',
+    cause,
+  })
+}
+
+export function classifyPiTurnError(
+  ctx: Pick<
+    PiTurnContext,
+    'errorDetail' | 'interrupted' | 'interruptReason' | 'errorKindOverride' | 'errorClassOverride'
+  >,
+): OcpEngineErrorClassification | null {
+  if (ctx.interrupted && ctx.interruptReason === 'user') {
+    return classifyEngineError({
+      code: 'USER_CANCELLED',
+      message: ctx.errorDetail ?? 'USER_CANCELLED: Pi turn cancelled',
+      engine: 'pi',
+    })
+  }
+  if (ctx.interrupted) {
+    return classifyEngineError({
+      code: 'UPSTREAM_FAILED',
+      message: ctx.errorDetail ?? 'Pi turn interrupted by system',
+      engine: 'pi',
+    })
+  }
+  if (ctx.errorKindOverride === 'model_authority') {
+    return classifyEngineError({
+      message: ctx.errorDetail ?? 'model authority mismatch',
+      engine: 'pi',
+    })
+  }
+  if (ctx.errorKindOverride === 'auth' || ctx.errorClassOverride === 'auth_error') {
+    return classifyEngineError({
+      code: 'AUTH_ERROR',
+      message: ctx.errorDetail ?? 'Pi auth error',
+      engine: 'pi',
+    })
+  }
+  if (ctx.errorClassOverride === 'upstream_timeout') {
+    return classifyEngineError({
+      code: 'UPSTREAM_TIMEOUT',
+      message: ctx.errorDetail ?? 'Pi stream stalled',
+      engine: 'pi',
+    })
+  }
+  return ctx.errorDetail !== null ? classifyPiOcpError(ctx.errorDetail) : null
 }
 
 export function snapshotPiTurn(ctx: PiTurnContext | null): PartialSnapshot {
