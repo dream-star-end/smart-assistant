@@ -790,6 +790,7 @@ function bindAdmittedSessionAndStartLease(
     leaseRenewAfterMs: ctx.laneOptions.leaseRenewAfterMs,
     isActive: () => ctx.isActiveTurn() && !ctx.isStopping(),
     renewOnRelay: (nextLease) => ctx.client.renew(nextLease),
+    onRenewalFailure: handlers.onRenewalFailure,
     onRenewed: (nextLease) => {
       const admitted = ctx.getAdmitted()
       if (!ctx.isActiveTurn() || admitted?.turnKey !== turn.turnKey) return

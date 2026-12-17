@@ -191,24 +191,25 @@ async function checkExclusiveSessionLock(
     )
   ).rows[0];
   if (busy) return { kind: "session_busy" };
-  // Lease verification may wake on the terminal dispatch before the remote
-  // journal has settled. Defer *before* appending or consuming the outbox id:
-  // a rejected placement would otherwise terminalize this callback forever.
-  // Preserve normal receipt lookup on an ACK retry of the same callback.
-  if (input.clientMessageId.startsWith("lsc-")) {
-    const pending = await client.query(
-      `SELECT 1
-         FROM request_finalize_journal j
-         JOIN turn_dispatches d ON d.dispatch_id=j.dispatch_id AND d.user_id=j.user_id
-        WHERE j.user_id=$1::bigint AND d.session_id=$2 AND d.client_message_id <> $3
-          AND j.state IN ('inflight','finalizing')
-          AND j.ctx ? 'remoteNativeBillingRecovery'
-        LIMIT 1`,
-      [input.uid.toString(), input.sessionId, input.clientMessageId],
-    );
-    if (pending.rows.length) return { kind: "session_busy" };
-  }
-  return null;
+  // All exclusive callbacks share this barrier (delegate, release, cron).
+  // The dispatch may already be terminal while its remote charge is still
+  // open. Return busy BEFORE append/id consumption so the original outbox
+  // can retry the same id. A callback's own ACK retry is not a new turn.
+  const pending = await client.query(
+    `SELECT 1
+       FROM request_finalize_journal j
+       LEFT JOIN turn_dispatches d ON d.dispatch_id=j.dispatch_id AND d.user_id=j.user_id
+      WHERE j.user_id=$1::bigint AND j.state IN ('inflight','finalizing')
+        AND j.ctx ? 'remoteNativeBillingRecovery'
+        AND ( (d.session_id=$2 AND d.client_message_id <> $3)
+          OR (d.dispatch_id IS NULL AND (
+            j.ctx#>>'{remoteDriverV4,scope,sessionKey}'=$4 OR
+            j.ctx#>>'{remoteNative,scope,sessionKey}'=$4
+          )))
+      LIMIT 1`,
+    [input.uid.toString(), input.sessionId, input.clientMessageId, `agent:${input.agentId}:webchat:dm:${input.sessionId}`],
+  );
+  return pending.rows.length ? { kind: "session_busy" } : null;
 }
 
 async function ensureInitialSessionRow(

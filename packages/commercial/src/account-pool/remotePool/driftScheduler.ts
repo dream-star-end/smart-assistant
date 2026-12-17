@@ -447,7 +447,19 @@ export function startRemoteDriverDriftScheduler(
         if (shouldSyncSlotCounts) {
           await reconcileRemoteProfileSlotCounts(deps.pool, p.id).catch(() => {})
         }
-        if (!deps.skipCatalogSync && recorded.executionReady !== p.execution_ready) {
+        // Placement already requires execution_ready AND an exact verified
+        // fingerprint. Do not turn a healthy code-only recheck into a global
+        // revocation: catalog disable would invalidate every in-flight lease.
+        // Real drift (including a second drift during verification), failed
+        // or reaped runs and recovery still reconcile the catalog as usual.
+        if (!deps.skipCatalogSync && recorded.bundleReverification) {
+          deps.log?.info?.('remoteDriverDrift bundle recheck: holding catalog until verification', {
+            profileId: p.id, generation: recorded.readyGeneration, runId: recorded.verificationRunId,
+          })
+        } else if (!deps.skipCatalogSync && (
+          recorded.executionReady !== p.execution_ready || recorded.drifted ||
+          (!recorded.executionReady && !recorded.verificationRunId)
+        )) {
           await syncProfileOffersCatalogState(deps.pool, p.id)
         }
       } catch (err) {
@@ -480,7 +492,7 @@ export function startRemoteDriverDriftScheduler(
             markNotReady: digestMismatch,
             alertDedupeSuffix,
           })
-          if (failureRecorded.executionReadyChanged && !deps.skipCatalogSync) {
+          if ((failureRecorded.executionReadyChanged || digestMismatch) && !deps.skipCatalogSync) {
             await syncProfileOffersCatalogState(deps.pool, p.id)
           }
         } catch (recordErr) {

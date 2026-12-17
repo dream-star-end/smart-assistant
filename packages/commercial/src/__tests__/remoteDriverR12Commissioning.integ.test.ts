@@ -1260,3 +1260,79 @@ test('assertRemoteStopProof enforces strict dual-scope proofs by default and all
     /REMOTE_STOP_PROOF_POPULATED_NONZERO/,
   )
 })
+
+test('OCV5-1364: registry rollover gates placement, preserves the signed epoch and reconciles a failed verification', async () => {
+  const { nodeId } = await seedUserNode('rollover')
+  const model = 'claude-haiku-5-5-remote'
+  const reg = loadRemoteDriverRegistry().get('cc')!
+  const snapshot = makeCcProbe(writeFakeCcCli(makeTmp('/tmp/oc-drvtest-roll-')), [{
+    upstreamModelId: 'haiku', displayName: 'Haiku', supportedEfforts: ['low'],
+    defaultEffort: 'low', supportsAdaptiveThinking: true, supportsVision: false,
+  }])
+  const policySha256 = 'a'.repeat(64)
+  const identity = { driverDigest: reg.driverDigest, policySha256 }
+  const old = { ...identity, coreDigest: 'b'.repeat(64) }
+  const verified = computeProbeFingerprintTs(snapshot, old)
+  const current = computeProbeFingerprintTs(snapshot, { ...identity, coreDigest: reg.coreDigest })
+  const epoch = async () => BigInt((await pool.query('SELECT epoch FROM model_security_epoch WHERE id')).rows[0].epoch)
+  const catalog = async () => (await pool.query(
+    "SELECT state FROM model_catalog WHERE model_id=$1 AND state <> 'retired'", [model],
+  )).rows[0].state
+  const profileId = (await pool.query(
+    `INSERT INTO remote_agent_profiles
+       (node_id, engine, driver_id, engine_id, profile_name, account_fingerprint, status,
+        execution_ready, ready_generation, verified_fingerprint, last_probe_ok_at, auth_epoch,
+        probe_snapshot, execution_manifest)
+     VALUES ($1, 'cc', 'cc', $2, 'rollover', $3, 'active', TRUE, 1, $4, NOW(), 'ae-1', $5, $6)
+     RETURNING id`,
+    [nodeId, reg.engineId, randomUUID(), verified, snapshot,
+      { ...old, driverId: reg.driverId, engineId: reg.engineId, driverVersion: reg.driverVersion,
+        latestFingerprint: verified, verifiedFingerprint: verified }],
+  )).rows[0].id
+  await pool.query(
+    `INSERT INTO remote_model_offers (profile_id, canonical_model_id, upstream_model_id, base_display_name, enabled)
+     VALUES ($1, $2, 'haiku', 'Haiku 5.5', TRUE)`, [profileId, model],
+  )
+  const paused = (await pool.query(
+    `UPDATE remote_agent_profiles SET disabled_by='admin'
+      WHERE id<>$1 AND disabled_by IS NULL RETURNING id`, [profileId],
+  )).rows.map(row => row.id)
+  const scheduler = startRemoteDriverDriftScheduler({
+    pool, initialDelayMs: 600_000,
+    probeExecutor: async () => ({
+      profileRow: (await pool.query('SELECT * FROM remote_agent_profiles WHERE id=$1', [profileId])).rows[0],
+      profileId, nodeId, driverId: reg.driverId, engineId: reg.engineId,
+      probeFingerprint: current, ...identity, coreDigest: reg.coreDigest, snapshot,
+      matchedVerifiedFingerprint: false, nonBlobDriverContext: {},
+    }),
+  })
+  try {
+    assert.equal(await catalog(), 'active')
+    const signedEpoch = await epoch()
+    await scheduler.runOnce()
+    await scheduler.runOnce()
+    const check = await pool.query(
+      `SELECT p.execution_ready, r.state, r.target_fingerprint, r.id
+         FROM remote_agent_profiles p JOIN remote_driver_verification_runs r
+           ON p.id=r.profile_id AND p.ready_generation=r.ready_generation WHERE p.id=$1`, [profileId],
+    )
+    assert.equal(check.rowCount, 1)
+    assert.equal(check.rows[0].state, 'pending')
+    assert.equal(check.rows[0].target_fingerprint, current)
+    assert.equal(check.rows[0].execution_ready, false)
+    assert.equal(await countEligibleEnabledRemoteOffers(model, pool), 0)
+    assert.equal(await catalog(), 'active')
+    assert.equal(await epoch(), signedEpoch)
+    // An actual failure (or reaper after a process restart) must still disable the offer.
+    await pool.query(
+      "UPDATE remote_driver_verification_runs SET state='failed', completed_at=NOW(), error_code='G1_TURN_FAILED' WHERE id=$1",
+      [check.rows[0].id],
+    )
+    await scheduler.runOnce()
+    assert.equal(await catalog(), 'disabled')
+    assert.equal(await epoch(), signedEpoch + 1n)
+  } finally {
+    await scheduler.stop()
+    await pool.query('UPDATE remote_agent_profiles SET disabled_by=NULL WHERE id=ANY($1::uuid[])', [paused])
+  }
+})
