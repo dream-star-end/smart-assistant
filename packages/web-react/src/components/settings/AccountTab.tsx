@@ -24,7 +24,8 @@ import type {
 import { cn, formatCredits } from "../../lib/utils";
 import { Alert, Badge, Button, Progress, SegmentedControl, Skeleton, Spinner } from "../ui";
 import { insufficientCreditsCopy } from "../../lib/chat/pure";
-import { CreateOrgDialog } from "../org/CreateOrgWizard";
+import { domainViews, viewSlot } from "../../hooks/domainViews";
+const CreateOrgDialog = viewSlot(async () => (await domainViews().org()).CreateOrgDialog);
 import { rememberSubscriptionPaid, requestSubscribeIntent } from "./SubscriptionDialog";
 import {
   formatReportBucket,

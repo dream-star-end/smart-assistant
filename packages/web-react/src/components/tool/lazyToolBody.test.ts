@@ -15,6 +15,8 @@ describe("preloadToolBody", () => {
       if (attempts === 1) throw new Error("chunk gone");
       return { ToolBody: () => null };
     });
+    const { registerDomainViews } = await import("../../hooks/domainViews");
+    registerDomainViews({ bodies: () => import("./bodies") } as never);
     const { preloadToolBody } = await import("./lazyToolBody");
 
     await expect(preloadToolBody()).rejects.toThrow();
@@ -29,6 +31,8 @@ describe("preloadToolBody", () => {
     vi.doMock("./bodies", () => {
       throw new Error("offline");
     });
+    const { registerDomainViews } = await import("../../hooks/domainViews");
+    registerDomainViews({ bodies: () => import("./bodies") } as never);
     const unhandled = vi.fn();
     process.on("unhandledRejection", unhandled);
     try {

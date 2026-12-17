@@ -3,7 +3,7 @@ import { useEffect, useState } from "react";
 import { api } from "../../lib/api";
 import type { AuthSession, OrgPayResult } from "../../lib/types";
 import { formatCentsYuan } from "../../lib/utils";
-import { HupijiaoPaymentEntry } from "../payment/HupijiaoPaymentEntry";
+import { HupijiaoPaymentEntry } from "../../lib/payment/HupijiaoPaymentEntry";
 import { Alert, Button } from "../ui";
 
 const POLL_INTERVAL_MS = 3000;

@@ -3,6 +3,7 @@ import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/re
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { ChatMessage } from '../../lib/chat/model'
 import type { CommunityTutorialDetail } from '../../lib/types'
+import { MessageList } from '../../hooks/sharedRenderers'
 import { SnapshotTutorialDetail } from './SnapshotTutorialDetail'
 import { prefetchMarkdownImpl } from '../Markdown'
 import { loadBeforeAll } from '../../test/moduleLoad'
@@ -13,6 +14,7 @@ loadBeforeAll(preloadToolBody)
 
 // 断言渲染后的 Markdown 正文要等懒加载的 MarkdownImpl;先在用例窗口外取好(src/test/moduleLoad.ts)。
 loadBeforeAll(prefetchMarkdownImpl)
+loadBeforeAll(MessageList.preload)
 
 vi.mock('../MessageRenderer', () => ({
   MessageList: ({

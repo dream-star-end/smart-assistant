@@ -2,7 +2,6 @@ import {
   REMOTE_DRIVER_BACKEND,
   REMOTE_DRIVER_PROTOCOL_VERSION,
   type RemoteProbeSnapshot,
-  remoteCanonicalSha256,
   validateRemoteProbeSnapshot,
 } from '@openclaude/protocol'
 /**
@@ -30,76 +29,34 @@ import {
 import type { Pool, PoolClient } from 'pg'
 import { EVENTS } from '../../admin/alertEvents.js'
 import { legacyProfileEngineForAuthority, loadRemoteDriverRegistry } from './registry.js'
-
-const SHA256_RE = /^[a-f0-9]{64}$/
-const UUID_RE = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i
+import {
+  SHA256_RE,
+  computeProbeFingerprintTs,
+  need,
+  UUID_RE,
+  verificationSessionKeyForRun,
+  REMOTE_DRIVER_VERIFICATION_REQUEST_PREFIX,
+  CASE_LANE_SET,
+  formatProbeFailureLastError,
+} from './driftVerification.js'
+export {
+  REMOTE_DRIVER_VERIFICATION_SESSION_PREFIX,
+  REMOTE_DRIVER_VERIFICATION_REQUEST_PREFIX,
+  REMOTE_DRIVER_VERIFICATION_CASE_LANES,
+  type RemoteDriverVerificationCaseLane,
+  verificationSessionKeyForRun,
+  verificationSessionKeyForCaseLane,
+  verificationTurnRequestId,
+  isReservedVerificationSessionKey,
+  computeProbeFingerprintTs,
+  type VerificationRunView,
+  claimDriverVerificationRun,
+  renewDriverVerificationLease,
+  extractRemoteProbeErrorCode,
+  isRemoteProbeDigestMismatchError,
+} from './driftVerification.js'
 
 export const DEFAULT_MAX_PROBE_AGE_MS = 10 * 60_000
-export const REMOTE_DRIVER_VERIFICATION_SESSION_PREFIX = 'agent:v4verify:webchat:dm:rv_'
-export const REMOTE_DRIVER_VERIFICATION_REQUEST_PREFIX = 'rdv-'
-export const REMOTE_DRIVER_VERIFICATION_CASE_LANES = [
-  'g1',
-  'g2',
-  'g3',
-  'g4pre',
-  'g4mid',
-  'g4disc',
-  'g4stop',
-  'g5',
-  'g6a',
-  'g6b',
-  'g7old',
-  'g7new',
-  's1',
-  's2',
-  's3',
-  's4',
-] as const
-export type RemoteDriverVerificationCaseLane =
-  (typeof REMOTE_DRIVER_VERIFICATION_CASE_LANES)[number]
-const CASE_LANE_SET = new Set<string>(REMOTE_DRIVER_VERIFICATION_CASE_LANES)
-
-function need(condition: unknown, code = 'REMOTE_DRIFT_COORDINATOR_INVALID'): asserts condition {
-  if (!condition) throw new Error(code)
-}
-
-export function verificationSessionKeyForRun(runId: string): string {
-  need(UUID_RE.test(runId), 'REMOTE_VERIFICATION_RUN_ID_INVALID')
-  return `${REMOTE_DRIVER_VERIFICATION_SESSION_PREFIX}${runId.toLowerCase().replaceAll('-', '')}`
-}
-
-export function verificationSessionKeyForCaseLane(runId: string, caseLane: string): string {
-  need(UUID_RE.test(runId), 'REMOTE_VERIFICATION_RUN_ID_INVALID')
-  need(
-    typeof caseLane === 'string' && CASE_LANE_SET.has(caseLane),
-    'REMOTE_VERIFICATION_CASE_LANE_INVALID',
-  )
-  return `${REMOTE_DRIVER_VERIFICATION_SESSION_PREFIX}${runId.toLowerCase().replaceAll('-', '')}_${caseLane}`
-}
-
-export function verificationTurnRequestId(
-  runId: string,
-  caseLane: string,
-  turnIndex: number | string,
-): string {
-  need(UUID_RE.test(runId), 'REMOTE_VERIFICATION_RUN_ID_INVALID')
-  need(
-    typeof caseLane === 'string' && CASE_LANE_SET.has(caseLane),
-    'REMOTE_VERIFICATION_CASE_LANE_INVALID',
-  )
-  const turnStr = typeof turnIndex === 'number' ? String(turnIndex) : turnIndex
-  need(/^[1-9][0-9]{0,5}$/.test(turnStr), 'REMOTE_VERIFICATION_TURN_INDEX_INVALID')
-  return `${REMOTE_DRIVER_VERIFICATION_REQUEST_PREFIX}${runId}-${caseLane}-${turnStr}`
-}
-
-export function isReservedVerificationSessionKey(sessionKey: string): boolean {
-  return (
-    typeof sessionKey === 'string' &&
-    (sessionKey.startsWith(REMOTE_DRIVER_VERIFICATION_SESSION_PREFIX) ||
-      sessionKey.startsWith('remote-driver-verify:'))
-  )
-}
-
 /**
  * Shared fail-closed v4 readiness verification used by both lane placement and offer gating.
  */
@@ -158,49 +115,6 @@ export function verifyProfileReadyForV4(
     }
   }
   return { ready: true, snapshot, fingerprint: computedFp }
-}
-
-export function computeProbeFingerprintTs(
-  rawSnapshot: RemoteProbeSnapshot,
-  digests: {
-    readonly driverDigest: string
-    readonly coreDigest: string
-    readonly policySha256: string
-  },
-): string {
-  const snapshot = validateRemoteProbeSnapshot(rawSnapshot)
-  need(
-    SHA256_RE.test(digests.driverDigest) &&
-      SHA256_RE.test(digests.coreDigest) &&
-      SHA256_RE.test(digests.policySha256),
-    'REMOTE_PROBE_DIGEST_INVALID',
-  )
-  const modelsSem = [...snapshot.models]
-    .sort((a, b) =>
-      a.upstreamModelId < b.upstreamModelId ? -1 : a.upstreamModelId > b.upstreamModelId ? 1 : 0,
-    )
-    .map((m) => ({
-      upstreamModelId: m.upstreamModelId,
-      supportedEfforts: [...m.supportedEfforts],
-      defaultEffort: m.defaultEffort ?? null,
-      supportsAdaptiveThinking: m.supportsAdaptiveThinking,
-      supportsVision: m.supportsVision,
-    }))
-
-  return remoteCanonicalSha256({
-    version: REMOTE_DRIVER_PROTOCOL_VERSION,
-    engineId: snapshot.engineId,
-    driverId: snapshot.driverId,
-    driverVersion: snapshot.driverVersion,
-    driverDigest: digests.driverDigest,
-    coreDigest: digests.coreDigest,
-    policySha256: digests.policySha256,
-    cliVersion: snapshot.cliVersion,
-    cliSha256: snapshot.cliSha256,
-    nativeSha256: snapshot.nativeSha256 ?? null,
-    bridgeSha256: snapshot.bridgeSha256 ?? null,
-    models: modelsSem,
-  })
 }
 
 export interface RecordDriverProbeInput {
@@ -606,112 +520,16 @@ async function recordDriverProbeSnapshotInternal(
       autoEligible,
     }
   } catch (err) {
-    await client.query('ROLLBACK').catch(() => {})
+    await client.query('ROLLBACK').catch(() => { /* preserve the transaction error */ })
     throw err
   } finally {
     client.release()
   }
 }
 
-export interface VerificationRunView {
-  readonly id: string
-  readonly nodeId: string
-  readonly profileId: string
-  readonly engineId: string
-  readonly driverId: string
-  readonly targetFingerprint: string
-  readonly driverDigest: string
-  readonly coreDigest: string
-  readonly suiteDigest: string | null
-  readonly readyGeneration: string
-  readonly authEpoch: string | null
-  readonly autoEligible: boolean
-  readonly state: 'pending' | 'running' | 'passed' | 'failed' | 'superseded' | 'aborted'
-  readonly leaseOwner: string | null
-  readonly attemptCount: number
-  readonly alertEmitted: boolean
-}
-
-function mapRunRow(r: Record<string, any>): VerificationRunView {
-  return {
-    id: String(r.id),
-    nodeId: String(r.node_id),
-    profileId: String(r.profile_id),
-    engineId: String(r.engine_id),
-    driverId: String(r.driver_id),
-    targetFingerprint: String(r.target_fingerprint),
-    driverDigest: String(r.driver_digest),
-    coreDigest: String(r.core_digest),
-    suiteDigest: r.suite_digest ? String(r.suite_digest) : null,
-    readyGeneration: String(r.ready_generation),
-    authEpoch: r.auth_epoch ? String(r.auth_epoch) : null,
-    autoEligible: Boolean(r.auto_eligible),
-    state: r.state,
-    leaseOwner: r.lease_owner ? String(r.lease_owner) : null,
-    attemptCount: Number(r.attempt_count ?? 0),
-    alertEmitted: Boolean(r.alert_emitted),
-  }
-}
-
-export async function claimDriverVerificationRun(
-  pool: Pool,
-  input: {
-    readonly leaseOwner: string
-    readonly leaseMs?: number
-    readonly profileId?: string
-    readonly allowManual?: boolean
-    readonly maxAttempts?: number
-  },
-): Promise<VerificationRunView | null> {
-  need(
-    typeof input.leaseOwner === 'string' && input.leaseOwner.trim().length > 0,
-    'REMOTE_VERIFICATION_OWNER_INVALID',
-  )
-  const leaseMs = Math.min(15 * 60_000, Math.max(5_000, Math.floor(input.leaseMs ?? 5 * 60_000)))
-  const maxAttempts = Math.max(1, Math.floor(input.maxAttempts ?? 1))
-  const res = await pool.query(
-    `WITH candidate AS (
-       SELECT r.id
-         FROM remote_driver_verification_runs r
-         JOIN remote_agent_profiles p ON p.id = r.profile_id
-         JOIN remote_agent_nodes n ON n.id = r.node_id
-        WHERE ($3::uuid IS NULL OR r.profile_id = $3::uuid)
-          AND (r.auto_eligible = TRUE OR $4::boolean = TRUE)
-          AND r.attempt_count < $5
-          AND (p.disabled_by IS NULL OR p.disabled_by <> 'admin')
-          AND (n.disabled_by IS NULL OR n.disabled_by <> 'admin')
-          AND (
-            r.state = 'pending'
-            OR (r.state = 'running' AND r.lease_until IS NOT NULL AND r.lease_until <= NOW())
-          )
-        ORDER BY r.created_at ASC
-        FOR UPDATE OF r SKIP LOCKED
-        LIMIT 1
-     )
-     UPDATE remote_driver_verification_runs r
-        SET state = 'running',
-            lease_owner = $1,
-            lease_until = NOW() + ($2::bigint * INTERVAL '1 millisecond'),
-            attempt_count = r.attempt_count + 1,
-            updated_at = NOW()
-       FROM candidate c
-      WHERE r.id = c.id
-      RETURNING r.*`,
-    [
-      input.leaseOwner.trim(),
-      leaseMs,
-      input.profileId ?? null,
-      Boolean(input.allowManual),
-      maxAttempts,
-    ],
-  )
-  if (res.rows.length === 0) return null
-  return mapRunRow(res.rows[0]!)
-}
-
-async function emitDeduplicatedVerificationFailureAlert(
+async function emitDeduplicatedVerificationFailureAlerts(
   client: PoolClient,
-  info: {
+  failures: readonly {
     readonly runId: string
     readonly profileId: string
     readonly nodeId: string
@@ -720,22 +538,17 @@ async function emitDeduplicatedVerificationFailureAlert(
     readonly targetFingerprint: string
     readonly errorCode: string
     readonly errorDetail: string | null
-  },
+  }[],
 ): Promise<void> {
-  const dedupeKey = `${EVENTS.OPS_REMOTE_DRIVER_VERIFICATION_FAILED}:${info.profileId}:${info.targetFingerprint}`
-  const title = `远端驱动漂移自动复验失败 (${info.driverId})`
-  const body =
-    `profile=${info.profileId} driver=${info.driverId} fingerprint=${info.targetFingerprint.slice(0, 16)} ` +
-    `error=${info.errorCode}${info.errorDetail ? ` detail=${info.errorDetail}` : ''}`
-  const payload = {
-    runId: info.runId,
-    profileId: info.profileId,
-    nodeId: info.nodeId,
-    driverId: info.driverId,
-    engineId: info.engineId,
-    targetFingerprint: info.targetFingerprint,
-    errorCode: info.errorCode,
-  }
+  if (failures.length === 0) return
+  const alerts = failures.map(({ errorDetail, ...info }) => ({
+    dedupe_key: `${EVENTS.OPS_REMOTE_DRIVER_VERIFICATION_FAILED}:${info.profileId}:${info.targetFingerprint}`,
+    title: `远端驱动漂移自动复验失败 (${info.driverId})`,
+    body:
+      `profile=${info.profileId} driver=${info.driverId} fingerprint=${info.targetFingerprint.slice(0, 16)} ` +
+      `error=${info.errorCode}${errorDetail ? ` detail=${errorDetail}` : ''}`,
+    payload: info,
+  }))
 
   const channels = (
     await client.query<{ id: string; event_types: unknown }>(
@@ -750,40 +563,19 @@ async function emitDeduplicatedVerificationFailureAlert(
         ch.event_types.includes(EVENTS.OPS_REMOTE_DRIVER_VERIFICATION_FAILED)),
   )
 
-  if (channels.length === 0) {
-    await client.query(
-      `INSERT INTO admin_alert_outbox
-         (event_type, severity, dedupe_key, title, body, payload, channel_id, status, attempts)
-       VALUES ($1, 'warning', $2, $3, $4, $5::jsonb, NULL, 'skipped', 0)`,
-      [
-        EVENTS.OPS_REMOTE_DRIVER_VERIFICATION_FAILED,
-        dedupeKey,
-        title,
-        body,
-        JSON.stringify(payload),
-      ],
-    )
-    return
-  }
-
-  for (const ch of channels) {
-    await client.query(
-      `INSERT INTO admin_alert_outbox
-         (event_type, severity, dedupe_key, title, body, payload, channel_id, status, attempts)
-       VALUES ($1, 'warning', $2, $3, $4, $5::jsonb, $6::bigint, 'pending', 0)
-       ON CONFLICT (channel_id, dedupe_key)
-         WHERE dedupe_key IS NOT NULL AND status IN ('pending', 'failed')
-       DO NOTHING`,
-      [
-        EVENTS.OPS_REMOTE_DRIVER_VERIFICATION_FAILED,
-        dedupeKey,
-        title,
-        body,
-        JSON.stringify(payload),
-        ch.id,
-      ],
-    )
-  }
+  // A channel-less event must still emit exactly one skipped outbox row.
+  await client.query(
+    `INSERT INTO admin_alert_outbox
+       (event_type, severity, dedupe_key, title, body, payload, channel_id, status, attempts)
+     SELECT $1, 'warning', a.dedupe_key, a.title, a.body, a.payload, ch.id,
+            CASE WHEN ch.id IS NULL THEN 'skipped' ELSE 'pending' END, 0
+       FROM jsonb_to_recordset($2::jsonb) AS a(dedupe_key text, title text, body text, payload jsonb)
+       LEFT JOIN unnest($3::bigint[]) AS ch(id) ON TRUE
+     ON CONFLICT (channel_id, dedupe_key)
+       WHERE dedupe_key IS NOT NULL AND status IN ('pending', 'failed')
+     DO NOTHING`,
+    [EVENTS.OPS_REMOTE_DRIVER_VERIFICATION_FAILED, JSON.stringify(alerts), channels.map((ch) => ch.id)],
+  )
 }
 
 export interface VerificationEvidenceMetadata {
@@ -981,7 +773,7 @@ export async function completeDriverVerificationRun(
         [run.profile_id, errorCode],
       )
       if (shouldAlert) {
-        await emitDeduplicatedVerificationFailureAlert(client, {
+        await emitDeduplicatedVerificationFailureAlerts(client, [{
           runId: String(run.id),
           profileId: String(run.profile_id),
           nodeId: String(run.node_id),
@@ -990,7 +782,7 @@ export async function completeDriverVerificationRun(
           targetFingerprint: String(run.target_fingerprint),
           errorCode,
           errorDetail,
-        })
+        }])
       }
       await client.query('COMMIT')
       return {
@@ -1192,7 +984,7 @@ export async function completeDriverVerificationRun(
       alertEmitted: false,
     }
   } catch (err) {
-    await client.query('ROLLBACK').catch(() => {})
+    await client.query('ROLLBACK').catch(() => { /* preserve the transaction error */ })
     throw err
   } finally {
     client.release()
@@ -1279,52 +1071,6 @@ async function validateEvidenceMetadata(
 }
 
 /**
- * Renews a running verification lease only if owned by `leaseOwner`, not yet expired
- * under DB `NOW()`, and still within the hard `maxTotalDurationMs` ceiling since `created_at`.
- */
-export async function renewDriverVerificationLease(
-  pool: Pool,
-  input: {
-    readonly runId: string
-    readonly leaseOwner: string
-    readonly leaseMs?: number
-    readonly maxTotalDurationMs?: number
-  },
-): Promise<{ renewed: boolean; leaseUntil: string | null }> {
-  need(UUID_RE.test(input.runId), 'REMOTE_VERIFICATION_RUN_ID_INVALID')
-  need(
-    typeof input.leaseOwner === 'string' && input.leaseOwner.trim().length > 0,
-    'REMOTE_VERIFICATION_OWNER_INVALID',
-  )
-  const rawMaxTotal = input.maxTotalDurationMs ?? 45 * 60_000
-  need(
-    typeof rawMaxTotal === 'number' &&
-      Number.isSafeInteger(rawMaxTotal) &&
-      rawMaxTotal > 0 &&
-      rawMaxTotal <= 4 * 3600_000,
-    'REMOTE_VERIFICATION_MAX_DURATION_INVALID',
-  )
-  const leaseMs = Math.min(15 * 60_000, Math.max(5_000, Math.floor(input.leaseMs ?? 5 * 60_000)))
-  const res = await pool.query<{ lease_until: string }>(
-    `UPDATE remote_driver_verification_runs
-        SET lease_until = NOW() + ($3::bigint * INTERVAL '1 millisecond'),
-            updated_at = NOW()
-      WHERE id = $1
-        AND state = 'running'
-        AND lease_owner = $2
-        AND lease_until IS NOT NULL
-        AND lease_until > NOW()
-        AND created_at + ($4::bigint * INTERVAL '1 millisecond') > NOW()
-      RETURNING lease_until::text AS lease_until`,
-    [input.runId, input.leaseOwner.trim(), leaseMs, rawMaxTotal],
-  )
-  if (res.rows.length === 0) {
-    return { renewed: false, leaseUntil: null }
-  }
-  return { renewed: true, leaseUntil: res.rows[0]!.lease_until }
-}
-
-/**
  * Reaps expired `running` verification runs (`lease_until <= NOW()`).
  * An expired running verification represents an unknown side-effect boundary, so it NEVER
  * requeues to `pending`: every expired run transitions directly to `failed` with
@@ -1348,39 +1094,38 @@ export async function reapExpiredDriverVerificationRuns(pool: Pool): Promise<{
         ORDER BY created_at ASC
         FOR UPDATE SKIP LOCKED`,
     )
-    for (const run of expired.rows) {
-      const priorAlert = await client.query(
-        `SELECT 1 FROM remote_driver_verification_runs
-          WHERE profile_id = $1
-            AND target_fingerprint = $2
-            AND alert_emitted = TRUE
-          LIMIT 1`,
-        [run.profile_id, run.target_fingerprint],
-      )
-      const shouldAlert = priorAlert.rows.length === 0 && run.alert_emitted !== true
+    if (expired.rows.length > 0) {
+      // The partial unique index permits only one running row per (profile, fingerprint).
+      // Preserve the original lock order for failedIds and alert delivery, not UPDATE order.
       const errorCode = 'VERIFICATION_LEASE_EXPIRED_UNKNOWN'
-      await client.query(
-        `UPDATE remote_driver_verification_runs
-            SET state = 'failed',
-                lease_owner = NULL,
-                lease_until = NULL,
-                alert_emitted = ($2 OR alert_emitted),
-                error_code = $3,
-                completed_at = COALESCE(completed_at, NOW()),
-                updated_at = NOW()
-          WHERE id = $1`,
-        [run.id, shouldAlert, errorCode],
+      for (const run of expired.rows) failedIds.push(String(run.id))
+      const failed = await client.query<{ id: string; should_alert: boolean }>(
+        `WITH decisions AS (
+           SELECT r.id, NOT r.alert_emitted AND NOT EXISTS (
+             SELECT 1 FROM remote_driver_verification_runs prior
+              WHERE prior.profile_id = r.profile_id AND prior.target_fingerprint = r.target_fingerprint
+                AND prior.alert_emitted
+           ) AS should_alert
+             FROM remote_driver_verification_runs r WHERE r.id = ANY($1::uuid[])
+         )
+         UPDATE remote_driver_verification_runs r
+            SET state = 'failed', lease_owner = NULL, lease_until = NULL,
+                alert_emitted = d.should_alert OR r.alert_emitted,
+                error_code = $2, completed_at = COALESCE(r.completed_at, NOW()), updated_at = NOW()
+           FROM decisions d WHERE r.id = d.id
+         RETURNING r.id, d.should_alert`,
+        [failedIds, errorCode],
       )
       await client.query(
         `UPDATE remote_agent_profiles
-            SET execution_ready = FALSE,
-                last_error = $2,
-                updated_at = NOW()
-          WHERE id = $1`,
-        [run.profile_id, errorCode],
+            SET execution_ready = FALSE, last_error = $2, updated_at = NOW()
+          WHERE id = ANY($1::uuid[])`,
+        [expired.rows.map((run) => run.profile_id), errorCode],
       )
-      if (shouldAlert) {
-        await emitDeduplicatedVerificationFailureAlert(client, {
+      const alertIds = new Set(failed.rows.filter((row) => row.should_alert).map((row) => row.id))
+      await emitDeduplicatedVerificationFailureAlerts(
+        client,
+        expired.rows.filter((run) => alertIds.has(run.id)).map((run) => ({
           runId: String(run.id),
           profileId: String(run.profile_id),
           nodeId: String(run.node_id),
@@ -1390,66 +1135,17 @@ export async function reapExpiredDriverVerificationRuns(pool: Pool): Promise<{
           errorCode,
           errorDetail:
             'Verification lease expired before completion (unknown side-effect boundary)',
-        })
-      }
-      failedIds.push(String(run.id))
+        })),
+      )
     }
     await client.query('COMMIT')
     return { failedIds }
   } catch (err) {
-    await client.query('ROLLBACK').catch(() => {})
+    await client.query('ROLLBACK').catch(() => { /* preserve the transaction error */ })
     throw err
   } finally {
     client.release()
   }
-}
-
-const REMOTE_PROBE_DIGEST_MISMATCH_CODES = new Set([
-  'REMOTE_PROBE_CORE_DIGEST_MISMATCH',
-  'REMOTE_PROBE_DRIVER_DIGEST_MISMATCH',
-])
-
-const UPPER_SNAKE_CODE_RE = /^[A-Z][A-Z0-9_]{2,80}$/
-const EMBEDDED_REMOTE_CODE_RE = /\b(REMOTE_[A-Z0-9_]{2,80})\b/
-const LEADING_UPPER_CODE_RE = /^\s*([A-Z][A-Z0-9_]{2,80})\b/
-
-export function extractRemoteProbeErrorCode(err: unknown): string {
-  if (err && typeof err === 'object' && 'code' in err) {
-    const rawCode = (err as { code?: unknown }).code
-    if (typeof rawCode === 'string') {
-      const trimmed = rawCode.trim()
-      if (UPPER_SNAKE_CODE_RE.test(trimmed)) return trimmed
-    }
-  }
-  const message =
-    err instanceof Error ? err.message : typeof err === 'string' ? err : String(err ?? '')
-  const trimmed = message.trim()
-  if (UPPER_SNAKE_CODE_RE.test(trimmed)) return trimmed
-  const remoteMatch = EMBEDDED_REMOTE_CODE_RE.exec(trimmed)
-  if (remoteMatch?.[1]) return remoteMatch[1]
-  const leadingMatch = LEADING_UPPER_CODE_RE.exec(trimmed)
-  if (leadingMatch?.[1]) return leadingMatch[1]
-  return 'REMOTE_PROBE_FAILED'
-}
-
-export function isRemoteProbeDigestMismatchError(err: unknown): boolean {
-  return REMOTE_PROBE_DIGEST_MISMATCH_CODES.has(extractRemoteProbeErrorCode(err))
-}
-
-function formatProbeFailureLastError(errorCode: string, errorDetail?: string | null): string {
-  const code = errorCode.trim() || 'REMOTE_PROBE_FAILED'
-  const detail = typeof errorDetail === 'string' ? errorDetail.trim() : ''
-  let raw: string
-  if (detail) {
-    raw = detail.includes(code) ? detail : `${code}: ${detail}`
-  } else if (code === 'REMOTE_PROBE_CORE_DIGEST_MISMATCH') {
-    raw = `${code}: 远端驱动核心包摘要与服务端不一致`
-  } else if (code === 'REMOTE_PROBE_DRIVER_DIGEST_MISMATCH') {
-    raw = `${code}: 远端驱动包摘要与服务端不一致`
-  } else {
-    raw = code
-  }
-  return raw.length > 500 ? `${raw.slice(0, 497)}...` : raw
 }
 
 async function emitDeduplicatedProbeFailureAlert(
@@ -1611,7 +1307,7 @@ export async function recordProductionDriverProbeFailure(
     )
     await client.query('COMMIT')
   } catch (err) {
-    await client.query('ROLLBACK').catch(() => {})
+    await client.query('ROLLBACK').catch(() => { /* preserve the transaction error */ })
     client.release()
     throw err
   }

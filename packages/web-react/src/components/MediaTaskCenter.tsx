@@ -20,7 +20,7 @@ import { assertAuthResponseCurrent, fetchAuthenticated } from '../lib/api'
 import type { AuthSession } from '../lib/types'
 import { cn } from '../lib/utils'
 import { Alert, Badge, Button, IconButton, Progress as ProgressBar, Sheet, useConfirm } from './ui'
-import { claimInlineVideoSlot, releaseInlineVideoSlot, teardownVideoElement } from './chat/inlineVideoSlot'
+import { claimInlineVideoSlot, releaseInlineVideoSlot, teardownVideoElement } from '../lib/chat/inlineVideoSlot'
 
 type JobsPage = { jobs: MediaGenerationJob[]; nextCursor: string | null }
 type ProjectsPage = { projects: VideoProject[]; nextCursor: string | null }

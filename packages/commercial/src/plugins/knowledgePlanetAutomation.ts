@@ -595,33 +595,21 @@ export class KnowledgePlanetAutomationService {
           'Only one automation rule is allowed per group',
         )
 
-      const created: RuleRow[] = []
       try {
-        for (const groupId of groupIds) {
-          const result = await client.query<RuleRow>(
-            `INSERT INTO plugin_automation_rules
-               (connection_id, user_id, group_id, name, instructions, trigger_kind,
-                enabled, cursor_topic_id, cursor_created_at, next_run_at,
-                daily_limit, cooldown_minutes, max_reply_chars)
-             VALUES ($1::bigint, $2, $3, $4, $5, $6,
-                     TRUE, NULL, now(), now(), $7, $8, $9)
-             RETURNING id::text AS id, group_id, name, instructions, trigger_kind, enabled,
-                       cursor_created_at, next_run_at, daily_limit, cooldown_minutes,
-                       max_reply_chars, consecutive_failures, paused_reason, created_at, updated_at`,
-            [
-              input.targetId,
-              input.userId,
-              groupId,
-              name,
-              instructions,
-              triggerKind,
-              dailyLimit,
-              cooldownMinutes,
-              maxReplyChars,
-            ],
-          )
-          created.push(result.rows[0]!)
-        }
+        if (groupIds.length === 0) return []
+        const result = await client.query<RuleRow>(
+          `INSERT INTO plugin_automation_rules
+             (connection_id, user_id, group_id, name, instructions, trigger_kind,
+              enabled, cursor_topic_id, cursor_created_at, next_run_at,
+              daily_limit, cooldown_minutes, max_reply_chars)
+           SELECT $1::bigint, $2, g, $4, $5, $6, TRUE, NULL, now(), now(), $7, $8, $9
+             FROM unnest($3::text[]) AS g
+           RETURNING id::text AS id, group_id, name, instructions, trigger_kind, enabled,
+                     cursor_created_at, next_run_at, daily_limit, cooldown_minutes,
+                     max_reply_chars, consecutive_failures, paused_reason, created_at, updated_at`,
+          [input.targetId, input.userId, groupIds, name, instructions, triggerKind, dailyLimit, cooldownMinutes, maxReplyChars],
+        )
+        return result.rows
       } catch (error) {
         if ((error as { code?: unknown })?.code === '23505')
           throw new KnowledgePlanetAutomationError(
@@ -630,7 +618,6 @@ export class KnowledgePlanetAutomationService {
           )
         throw error
       }
-      return created
     }, this.pool)
     return rows.map(mapRule)
   }

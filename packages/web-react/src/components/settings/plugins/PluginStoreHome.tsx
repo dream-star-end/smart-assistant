@@ -1,15 +1,12 @@
 import "../../../styles/plugin-store.css";
 import { ChevronLeft, ChevronRight, Plug, Puzzle, SearchX, Sparkles } from "lucide-react";
-import { useMemo } from "react";
+import { useEffect, useMemo } from "react";
 import { PLUGIN_STORE_SECTIONS, type PluginStoreSectionId } from "../../../lib/pluginStoreCatalog";
 import type { MarketplaceMyPublish } from "../../../lib/types";
 import { cn } from "../../../lib/utils";
-import {
-  MyPublishesSection,
-  PublishStatusBadge,
-  buildPublishGroupMap,
-  type ScopedPublishesState,
-} from "../../publish";
+import { domainViews, viewSlot } from "../../../hooks/domainViews";
+import type { ScopedPublishesState } from "../../../hooks/useScopedPublishes";
+import { buildPublishGroupMap } from "../../../lib/publishHelpers";
 import { Button, EmptyState, StatusDot } from "../../ui";
 import { WorkspaceCatalogGrid } from "../../ui/WorkspaceCatalogGrid";
 import {
@@ -26,6 +23,9 @@ import {
   type StoreHomeItem,
   StorePluginCard,
 } from "./PluginStoreCards";
+
+const MyPublishesSection = viewSlot(async () => (await domainViews().publish()).MyPublishesSection);
+const PublishStatusBadge = viewSlot(async () => (await domainViews().publish()).PublishStatusBadge);
 
 export type { MyPluginsFilterId, PluginSourceKind, StoreHomeItem };
 
@@ -93,6 +93,11 @@ export function PluginStoreHome({
   onPublishNew,
   onEditAndResubmit,
 }: PluginStoreHomeProps) {
+  useEffect(() => {
+    void MyPublishesSection.preload();
+    void PublishStatusBadge.preload();
+  }, []);
+
   const sectionCounts = useMemo(() => {
     const counts = new Map<PluginStoreSectionId, number>();
     for (const sec of PLUGIN_STORE_SECTIONS) counts.set(sec.id, 0);

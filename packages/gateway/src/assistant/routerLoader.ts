@@ -1,3 +1,4 @@
+import { createLogger } from '../logger.js'
 import { readFile } from 'node:fs/promises'
 import { paths } from '@openclaude/storage'
 import {
@@ -14,6 +15,9 @@ import { DecisionRouter, type PlatformLlmRouterConfig } from './decisionRouter.j
 
 // Personal execution policy is separate from the lightweight classifier.
 import { ROUTINE_MODEL } from './officeControl.js'
+
+const failureLog = createLogger({ module: 'routerLoader' })
+
 export { ROUTINE_MODEL }
 export const PERSONAL_MODELS = Object.freeze({
   ...ASSISTANT_DEFAULT_MODEL_MAP, standard: ROUTINE_MODEL, light: ROUTINE_MODEL,
@@ -138,7 +142,7 @@ export async function loadDecisionRouter(
       return new DecisionRouter({ apiKey: api_key, baseUrl, modelMap, fetchImpl: opts.fetchImpl })
     }
   } catch (err) {
-    void err
+    failureLog.warn('decision_router_configuration_failed', { errorType: err instanceof Error ? err.name : typeof err })
   }
   const platformLlm = await resolvePlatformLlmConfig(opts)
   if (platformLlm) {

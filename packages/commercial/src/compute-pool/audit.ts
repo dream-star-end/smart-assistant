@@ -97,26 +97,17 @@ export async function listAuditEvents(
   let limit = opts.limit ?? 50;
   if (!Number.isInteger(limit) || limit <= 0) limit = 50;
   if (limit > 200) limit = 200;
-  const where: string[] = [];
-  const params: unknown[] = [];
-  if (opts.hostId) {
-    params.push(opts.hostId);
-    where.push(`host_id = $${params.length}`);
+  if (opts.before && !/^[1-9][0-9]{0,19}$/.test(opts.before)) {
+    throw new RangeError("invalid_before");
   }
-  if (opts.before) {
-    if (!/^[1-9][0-9]{0,19}$/.test(opts.before)) throw new RangeError("invalid_before");
-    params.push(opts.before);
-    where.push(`id < $${params.length}`);
-  }
-  const whereClause = where.length > 0 ? `WHERE ${where.join(" AND ")}` : "";
-  params.push(limit);
   const r = (await pool.query(
     `SELECT id, host_id, operation, operation_id, reason_code, detail, actor, ts
        FROM compute_host_audit
-       ${whereClause}
+      WHERE ($1::text IS NULL OR host_id = $1)
+        AND ($2::bigint IS NULL OR id < $2)
       ORDER BY id DESC
-      LIMIT $${params.length}`,
-    params,
+      LIMIT $3`,
+    [opts.hostId || null, opts.before || null, limit],
   )) as { rows: Array<{
     id: string;
     host_id: string | null;

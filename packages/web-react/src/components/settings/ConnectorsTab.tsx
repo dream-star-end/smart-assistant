@@ -8,7 +8,7 @@ import type {
 import type { RemoteMcpServerView } from "../../lib/remoteMcpApi";
 import type { RemoteMcpPreset } from "../../lib/remoteMcpPresets";
 import type { MarketplaceCard, MarketplaceMyPublish } from "../../lib/types";
-import { useScopedPublishes } from "../publish";
+import { useScopedPublishes } from "../../hooks/useScopedPublishes";
 import { Alert, Button } from "../ui";
 import { ConnectorCardView } from "./connectors/ConnectorCardRenderer";
 import { ConnectorCredentialDialogs } from "./connectors/ConnectorCredentialDialogs";

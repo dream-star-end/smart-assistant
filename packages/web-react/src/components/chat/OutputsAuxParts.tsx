@@ -14,7 +14,7 @@ import { useSignedDownload, useSignedSrc } from "../../hooks/useSignedMedia";
 import type { DeliverableCategory } from "./workbench";
 
 const ResearchEvidenceModule = createRetryableLazy(() =>
-  import("./researchEvidence").then((m) => ({
+  import("../../hooks/research/researchEvidence").then((m) => ({
     default: function WorkbenchResearchEvidenceInner({ manifest }: { manifest: EvidenceManifest }) {
       const [evTab, setEvTab] = useState<"evidence" | "library">("evidence");
       return (

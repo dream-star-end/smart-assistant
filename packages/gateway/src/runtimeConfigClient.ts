@@ -627,6 +627,15 @@ export class RuntimeConfigClient {
     return fallback
   }
 
+  /** Non-secret launch facts are local, never overridden by a master snapshot. */
+  getLaunchSetting(key:
+    | 'OPENCLAUDE_HOME' | 'OPENCLAUDE_ACTION_POLICY_PATH' | 'OPENCLAUDE_PLATFORM_PROMPTS_DIR'
+    | 'OC_USER_ID' | 'OC_CONTAINER_ID' | 'CLAUDE_CONFIG_DIR' | 'OC_SELFHOST_ENGINE_LOCAL_TURNS'
+    | 'OC_USER_TZ'
+  ): string | undefined {
+    return this.env[key]
+  }
+
   getEpoch(): string {
     this.ensureLkgLoadedIfEligible()
     return this.snapshot?.config_epoch ?? '0'

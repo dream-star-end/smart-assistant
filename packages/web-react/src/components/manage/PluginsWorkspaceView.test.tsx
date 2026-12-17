@@ -388,7 +388,7 @@ describe("PluginsWorkspaceView", () => {
 
     fireEvent.click(screen.getByTestId("my-plugins-published-filter-pill"));
     const myPublishesBox = await screen.findByTestId("my-plugins-publishes-section");
-    expect(within(myPublishesBox).getByText("Linear 同步插件")).toBeInTheDocument();
+    expect(await within(myPublishesBox).findByText("Linear 同步插件")).toBeInTheDocument();
     expect(within(myPublishesBox).getByText("Jira 助手插件")).toBeInTheDocument();
     expect(
       within(myPublishesBox).getByText(/请补充只读探针接口并收紧域名白名单/),
@@ -405,7 +405,7 @@ describe("PluginsWorkspaceView", () => {
     openAddMenu();
     fireEvent.click(await screen.findByTestId("plugins-menu-advanced-manage"));
     const drawer = await screen.findByTestId("plugin-developer-drawer");
-    const drawerPublishes = within(drawer).getByTestId("my-publishes-section-connector");
+    const drawerPublishes = await within(drawer).findByTestId("my-publishes-section-connector");
     const rejectedRow = within(drawerPublishes).getByTestId("my-publish-row-ver-rejected-2");
     expect(
       within(rejectedRow).getByText(/请补充只读探针接口并收紧域名白名单/),
@@ -560,7 +560,9 @@ describe("PluginsWorkspaceView", () => {
 
     fireEvent.click(within(filterGroup).getByTestId("my-plugins-published-filter-pill"));
     expect(screen.queryByTestId("plugins-workspace-grid")).not.toBeInTheDocument();
-    expect(within(screen.getByTestId("my-plugins-publishes-section")).getByText("专业天气插件")).toBeInTheDocument();
+    expect(
+      await within(screen.getByTestId("my-plugins-publishes-section")).findByText("专业天气插件"),
+    ).toBeInTheDocument();
 
     // 5. 从「我的插件」进入详情后点返回，仍回到「我的插件」；点返回全部插件才回首页
     fireEvent.click(within(filterGroup).getByRole("button", { name: "全部" }));

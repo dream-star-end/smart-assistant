@@ -1,3 +1,4 @@
+import { createLogger } from '../logger.js'
 import { sendJobId } from './receiptLedger.js'
 import { attachOffice, markOfficeHeartbeat } from './officeControl.js'
 import { mkdirSync } from 'node:fs'
@@ -67,33 +68,24 @@ import { isSteeredReplacedJob } from './workerSteer.js'
 import { enableAssistantOrchestratorSession, isAssistantOrchestratorSession } from './orchestratorGuard.js'
 import { createAssistantInspectWorkerFn, createAssistantNativeSteerFn } from './workerSteer.js'
 
-export { assistantUserIdCandidates, broadcastAssistantInflightToWsClients, sameAssistantUserId }
+import {
+  mapTerminalState,
+  notifyAssistantDelegateTerminal,
+  registerAssistantTerminalHook,
+} from './runtimeHooks.js'
+
+const failureLog = createLogger({ module: 'runtime' })
+
+export {
+  assistantUserIdCandidates,
+  broadcastAssistantInflightToWsClients,
+  notifyAssistantDelegateTerminal,
+  registerAssistantTerminalHook,
+  sameAssistantUserId,
+}
 export { loadDecisionRouter, type LoadDecisionRouterOptions } from './routerLoader.js'
 
 export const ORPHAN_OPERATION_TIMEOUT_MS = 2 * 60_000
-
-const terminalHooks = new WeakMap<object, (job: DelegateJobSnapshot) => void>()
-
-export function registerAssistantTerminalHook(
-  host: object,
-  handler: (job: DelegateJobSnapshot) => void,
-) {
-  terminalHooks.set(host, handler)
-}
-
-export function notifyAssistantDelegateTerminal(host: object, job: DelegateJobSnapshot) {
-  try {
-    terminalHooks.get(host)?.(job)
-  } catch (err) {
-    void err
-  }
-}
-
-function mapTerminalState(state: DelegateJobSnapshot['state']): AssistantDispatchResponse['status'] {
-  if (state === 'completed') return 'completed'
-  if (state === 'cancelled') return 'cancelled'
-  return 'failed'
-}
 
 export function buildModelFallbackDelegatePayload<
   T extends { model?: string; goal: string; execMode?: AssistantRouteDecision['execMode'] },
@@ -203,7 +195,7 @@ function enqueueReconciledCallback(
           text: formatAssistantCallbackChatAppsText({ goal, output: extracted.output, error }),
         })
       } catch (err) {
-        void err
+        failureLog.warn('reconciled_chat_notification_failed', { errorType: err instanceof Error ? err.name : typeof err })
       }
     }
   }
@@ -214,7 +206,7 @@ function enqueueReconciledCallback(
         if (artifacts.length > 0) inbox.patchCallbackArtifacts(item.id, artifacts)
       })
       .catch(err => {
-        void err
+        failureLog.warn('reconciled_artifact_patch_failed', { errorType: err instanceof Error ? err.name : typeof err })
       })
   }
   if (item.state === 'pending') {
@@ -734,7 +726,7 @@ export function buildAssistantRoutesIo(gw: Gateway, ports: RuntimePorts): Assist
   office?.start()
 
   let resolvedRouter: DecisionRouter | undefined
-  void ports.router.then(r => { resolvedRouter = r }).catch(err => { void err })
+  void ports.router.then(r => { resolvedRouter = r }).catch(warn)
 
   return {
     inbox,

@@ -20,140 +20,49 @@
  * zero billing SQL.
  */
 import {
-  AUTHORITY_ENGINE_KINDS,
-  INFERENCE_SERVICE_TIERS,
-  PLATFORM_REASONING_EFFORTS,
   resolveLogicalModelId,
-  type AuthorityEngineKind,
-  type InferenceEngineFamily,
   type InferencePoolKind,
-  type InferenceServiceTier,
-  type LogicalModelCapability,
   type LogicalModelPoolBinding,
-  type PlatformReasoningEffort,
 } from '@openclaude/protocol'
 import {
   parseCapabilityProfile,
   type ModelCapabilityProfile,
-  type ModelCatalogState,
   type ModelExecutionDescriptor,
   type ModelPlacement,
 } from '../../billing/modelCatalog.js'
 import type { BindingDiagnosticEntry } from '../../db/threeLayer/logicalModelBindingStore.js'
 import type { PgLogicalModelBindingStore, PgQueryable } from '../../db/threeLayerStateStore.js'
-
-export const DEFAULT_LOCAL_POOL_PRIORITY = 50
-export const DEFAULT_REMOTE_POOL_PRIORITY = 100
-
-export type ExecutableInferencePoolKind = 'local_pool' | 'remote_pool'
-
-export type BindingTupleValidationFailureCode =
-  | 'MODEL_POOL_KIND_UNSUPPORTED'
-  | 'MODEL_POOL_ENGINE_UNSUPPORTED'
-  | 'MODEL_POOL_PLACEMENT_MISMATCH'
-  | 'MODEL_POOL_DRIVER_MISMATCH'
-
-export interface ValidateExecutableBindingTupleInput {
-  readonly poolKind: InferencePoolKind
-  readonly driverId: string
-  readonly catalogEntry: {
-    readonly engine: string
-    readonly placement?: string | null
-  }
-}
-
-export type ValidateExecutableBindingTupleResult =
-  | {
-      readonly ok: true
-      readonly poolKind: ExecutableInferencePoolKind
-      readonly authEngine: AuthorityEngineKind
-      readonly expectedDriverId: string
-    }
-  | {
-      readonly ok: false
-      readonly code: BindingTupleValidationFailureCode
-      readonly message: string
-    }
-
-export interface PoolTransitionRequirement {
-  readonly fromPoolKind: ExecutableInferencePoolKind
-  readonly toPoolKind: ExecutableInferencePoolKind
-}
-
-const AUTHORITY_ENGINE_SET: ReadonlySet<string> = new Set<string>(AUTHORITY_ENGINE_KINDS)
-const VALID_SERVICE_TIER_SET: ReadonlySet<string> = new Set<string>(INFERENCE_SERVICE_TIERS)
-const VALID_EFFORT_SET: ReadonlySet<string> = new Set<string>(PLATFORM_REASONING_EFFORTS)
-
-/**
- * Authoritative mapping from `AuthorityEngineKind` to `InferenceEngineFamily`.
- * Matches `selfhostCrossPoolSelector.ts` (`cc`/`local-cc`, `codex`/`local-codex`, etc.).
- */
-export const ENGINE_FAMILY_BY_AUTHORITY: Readonly<
-  Record<AuthorityEngineKind, InferenceEngineFamily>
-> = Object.freeze({
-  ccb: 'cc',
-  codex: 'codex',
-  antigravity: 'antigravity',
-  grok: 'grok',
-  cursor: 'cursor',
-  zcode: 'zcode',
-  pi: 'pi',
-})
-
-const READ_ONLY_SUPPORT_BY_ENGINE: Readonly<Record<AuthorityEngineKind, boolean>> = Object.freeze({
-  ccb: true,
-  codex: true,
-  antigravity: true,
-  grok: false,
-  cursor: false,
-  zcode: false,
-  pi: false,
-})
-
-const SWARM_SUPPORT_BY_ENGINE: Readonly<Record<AuthorityEngineKind, boolean>> = Object.freeze({
-  ccb: true,
-  codex: false,
-  antigravity: true,
-  grok: false,
-  cursor: false,
-  zcode: false,
-  pi: false,
-})
-
-export interface CatalogBindingSourceEntry {
-  readonly modelId: string
-  readonly engine: string
-  readonly upstreamModelId?: string | null
-  readonly contextWindow?: number | null
-  readonly capabilityProfile: ModelCapabilityProfile
-  readonly state: ModelCatalogState | string
-  readonly placement?: ModelPlacement | null
-  readonly defaultEffort?: PlatformReasoningEffort | string | null
-}
-
-export interface DeriveLogicalModelBindingsOptions {
-  readonly defaultRemotePriority?: number
-  readonly defaultLocalPriority?: number
-}
-
-export interface SyncLogicalModelBindingsOptions extends DeriveLogicalModelBindingsOptions {
-  readonly overwriteAdminOverrides?: boolean
-}
-
-export interface SyncLogicalModelBindingsResult {
-  readonly synced: number
-  readonly enabled: number
-  readonly disabled: number
-  readonly skipped: number
-}
-
-export type CatalogBindingSourceInput =
-  | readonly CatalogBindingSourceEntry[]
-  | { readonly entries: readonly CatalogBindingSourceEntry[] }
-  | (() => Promise<
-      | readonly CatalogBindingSourceEntry[]
-      | { readonly entries: readonly CatalogBindingSourceEntry[] }
-    >)
+import {
+  type PoolTransitionRequirement,
+  type ExecutableInferencePoolKind,
+  type CatalogBindingSourceEntry,
+  type CatalogBindingSourceInput,
+  validateExecutableBindingTuple,
+  deriveLogicalModelCapabilityFromCatalogEntry,
+  type SyncLogicalModelBindingsOptions,
+  type SyncLogicalModelBindingsResult,
+  deriveLogicalModelBindingsFromCatalog,
+} from './logicalModelBindingDerivation.js'
+export {
+  DEFAULT_LOCAL_POOL_PRIORITY,
+  DEFAULT_REMOTE_POOL_PRIORITY,
+  type ExecutableInferencePoolKind,
+  type BindingTupleValidationFailureCode,
+  type ValidateExecutableBindingTupleInput,
+  type ValidateExecutableBindingTupleResult,
+  type PoolTransitionRequirement,
+  ENGINE_FAMILY_BY_AUTHORITY,
+  type CatalogBindingSourceEntry,
+  type DeriveLogicalModelBindingsOptions,
+  type SyncLogicalModelBindingsOptions,
+  type SyncLogicalModelBindingsResult,
+  type CatalogBindingSourceInput,
+  deriveLogicalModelCapabilityFromCatalogEntry,
+  resolveBindingDriverIdForEngine,
+  validateExecutableBindingTuple,
+  deriveLogicalModelBindingsFromCatalog,
+} from './logicalModelBindingDerivation.js'
+import { applyBindingWrites, bindingTupleKey, type BindingWrite } from './logicalModelBindingWrites.js'
 
 export type SelfhostLogicalModelResolutionFailureCode =
   | 'MODEL_POOL_BINDING_DISABLED'
@@ -225,201 +134,6 @@ export interface SelectPeekBindingCandidateInput {
   } | null
   readonly isModelAllowed?: (canonicalModel: string) => boolean
   readonly activeSessionPoolKind?: ExecutableInferencePoolKind | null
-}
-
-function isAuthorityEngine(value: string): value is AuthorityEngineKind {
-  return AUTHORITY_ENGINE_SET.has(value)
-}
-
-function resolvePriority(value: number | undefined, fallback: number): number {
-  if (typeof value === 'number' && Number.isSafeInteger(value)) {
-    return value
-  }
-  return fallback
-}
-
-function normalizeEffort(value: unknown): PlatformReasoningEffort | null {
-  if (typeof value === 'string' && VALID_EFFORT_SET.has(value)) {
-    return value as PlatformReasoningEffort
-  }
-  return null
-}
-
-function extractSupportedServiceTiers(profile: ModelCapabilityProfile): InferenceServiceTier[] {
-  const tiers = new Set<InferenceServiceTier>(['standard'])
-  const remoteCap = profile.remote
-  if (remoteCap?.supports_fast === true) {
-    tiers.add('fast')
-  }
-  for (const rawTier of remoteCap?.service_tiers ?? []) {
-    if (VALID_SERVICE_TIER_SET.has(rawTier)) {
-      tiers.add(rawTier as InferenceServiceTier)
-    }
-  }
-  return [...tiers]
-}
-
-export function deriveLogicalModelCapabilityFromCatalogEntry(
-  logicalModel: string,
-  entry: CatalogBindingSourceEntry,
-  authEngine: AuthorityEngineKind,
-): LogicalModelCapability {
-  const supportedEfforts = entry.capabilityProfile.reasoning.supported.filter((e) =>
-    VALID_EFFORT_SET.has(e),
-  )
-  const defaultEffort =
-    normalizeEffort(entry.defaultEffort) ??
-    normalizeEffort(entry.capabilityProfile.reasoning.codexModelDefault)
-  const readOnly = READ_ONLY_SUPPORT_BY_ENGINE[authEngine]
-  const supportsVision =
-    entry.capabilityProfile.supportsVision === true ||
-    (entry.placement === 'remote_pool' &&
-      entry.capabilityProfile.remote?.observed_vision === true)
-  return Object.freeze({
-    logicalModel,
-    upstreamModelId: entry.upstreamModelId ?? entry.modelId,
-    supportsVision,
-    supportedEfforts: Object.freeze([...supportedEfforts]),
-    defaultEffort,
-    supportedServiceTiers: Object.freeze(extractSupportedServiceTiers(entry.capabilityProfile)),
-    supportsReadOnly: readOnly,
-    supportsConsultTurn: readOnly,
-    supportsHermeticNoTools: readOnly,
-    supportsSwarm: SWARM_SUPPORT_BY_ENGINE[authEngine],
-    supportsAdaptiveThinking: entry.capabilityProfile.ccb.supportsThinking === true,
-    contextWindow: entry.contextWindow ?? null,
-  })
-}
-
-export function resolveBindingDriverIdForEngine(
-  authEngine: AuthorityEngineKind,
-  poolKind: 'remote_pool' | 'local_pool',
-): string {
-  const family = ENGINE_FAMILY_BY_AUTHORITY[authEngine]
-  return poolKind === 'remote_pool' ? family : `local-${family}`
-}
-
-/**
- * Single authoritative physical tuple validator for `(pool_kind, driver_id, canonical_model_id)`.
- *
- * Enforces Wave 1 executability invariants on both control-plane PUT and data-plane resolution:
- * - Rejects unsupported pools (including `box_pool`) with `MODEL_POOL_KIND_UNSUPPORTED`.
- * - Rejects non-authority engines with `MODEL_POOL_ENGINE_UNSUPPORTED`.
- * - Enforces exact placement match (`remote_pool` <-> `placement === 'remote_pool'`,
- *   `local_pool` <-> `placement !== 'remote_pool'`) with `MODEL_POOL_PLACEMENT_MISMATCH`.
- * - Enforces exact driver id (`resolveBindingDriverIdForEngine`) with `MODEL_POOL_DRIVER_MISMATCH`.
- */
-export function validateExecutableBindingTuple(
-  input: ValidateExecutableBindingTupleInput,
-): ValidateExecutableBindingTupleResult {
-  if (input.poolKind !== 'local_pool' && input.poolKind !== 'remote_pool') {
-    return Object.freeze({
-      ok: false as const,
-      code: 'MODEL_POOL_KIND_UNSUPPORTED' as const,
-      message: `pool_kind '${String(input.poolKind)}' is not supported in Wave 1`,
-    })
-  }
-  const engine = input.catalogEntry.engine
-  if (!isAuthorityEngine(engine)) {
-    return Object.freeze({
-      ok: false as const,
-      code: 'MODEL_POOL_ENGINE_UNSUPPORTED' as const,
-      message: `catalog engine '${String(engine)}' is not supported for pool bindings`,
-    })
-  }
-  const isRemotePlacement = input.catalogEntry.placement === 'remote_pool'
-  if (
-    (input.poolKind === 'remote_pool' && !isRemotePlacement) ||
-    (input.poolKind === 'local_pool' && isRemotePlacement)
-  ) {
-    return Object.freeze({
-      ok: false as const,
-      code: 'MODEL_POOL_PLACEMENT_MISMATCH' as const,
-      message: `pool_kind '${input.poolKind}' does not match catalog placement '${input.catalogEntry.placement ?? 'local'}'`,
-    })
-  }
-  const expectedDriverId = resolveBindingDriverIdForEngine(engine, input.poolKind)
-  if (input.driverId !== expectedDriverId) {
-    return Object.freeze({
-      ok: false as const,
-      code: 'MODEL_POOL_DRIVER_MISMATCH' as const,
-      message: `driver_id '${input.driverId}' does not match expected driver '${expectedDriverId}' for engine '${engine}' and pool_kind '${input.poolKind}'`,
-    })
-  }
-  return Object.freeze({
-    ok: true as const,
-    poolKind: input.poolKind,
-    authEngine: engine,
-    expectedDriverId,
-  })
-}
-
-/**
- * Pure derivation of `LogicalModelPoolBinding` rows from `model_catalog` entries.
- *
- * - Processes ONLY `state === 'active' || state === 'disabled'` with `engine` in `AUTHORITY_ENGINE_KINDS`.
- * - Skips `staged`, `retired`, unknown engines, and malformed model ids.
- * - Deduplicates on `(logicalModelId, poolKind, driverId)` preferring `active` over `disabled`.
- */
-export function deriveLogicalModelBindingsFromCatalog(
-  entries: readonly CatalogBindingSourceEntry[],
-  opts?: DeriveLogicalModelBindingsOptions,
-): readonly LogicalModelPoolBinding[] {
-  const remotePriority = resolvePriority(opts?.defaultRemotePriority, DEFAULT_REMOTE_POOL_PRIORITY)
-  const localPriority = resolvePriority(opts?.defaultLocalPriority, DEFAULT_LOCAL_POOL_PRIORITY)
-  const deduped = new Map<string, LogicalModelPoolBinding>()
-
-  for (const entry of entries) {
-    if (entry.state !== 'active' && entry.state !== 'disabled') {
-      continue
-    }
-    if (!isAuthorityEngine(entry.engine)) {
-      continue
-    }
-    let logicalModelId: string
-    try {
-      logicalModelId = resolveLogicalModelId(entry.modelId).logicalModel
-    } catch {
-      continue
-    }
-    const poolKind: 'remote_pool' | 'local_pool' =
-      entry.placement === 'remote_pool' ? 'remote_pool' : 'local_pool'
-    const driverId = resolveBindingDriverIdForEngine(entry.engine, poolKind)
-    const priority = poolKind === 'remote_pool' ? remotePriority : localPriority
-    const enabled = entry.state === 'active'
-    const capabilities = deriveLogicalModelCapabilityFromCatalogEntry(
-      logicalModelId,
-      entry,
-      entry.engine,
-    )
-    const candidate: LogicalModelPoolBinding = Object.freeze({
-      logicalModelId,
-      poolKind,
-      driverId,
-      canonicalModelId: entry.modelId.trim(),
-      priority,
-      capabilities,
-      enabled,
-    })
-
-    const key = `${logicalModelId}\u0000${poolKind}\u0000${driverId}`
-    const existing = deduped.get(key)
-    if (!existing) {
-      deduped.set(key, candidate)
-    } else if (!existing.enabled && candidate.enabled) {
-      // Active entry always supersedes disabled entry for the same binding key.
-      deduped.set(key, candidate)
-    }
-  }
-
-  return Object.freeze(
-    [...deduped.values()].sort(
-      (a, b) =>
-        a.logicalModelId.localeCompare(b.logicalModelId) ||
-        a.priority - b.priority ||
-        a.driverId.localeCompare(b.driverId),
-    ),
-  )
 }
 
 interface CatalogDbRow extends Record<string, unknown> {
@@ -507,63 +221,12 @@ SELECT logical_model_id,
        admin_disabled
   FROM model_logical_pool_bindings`
 
-const UPSERT_PRESERVE_ADMIN_OVERRIDES_SQL = `
-INSERT INTO model_logical_pool_bindings (
-  logical_model_id, pool_kind, driver_id, canonical_model_id,
-  priority, capabilities_json, enabled, admin_disabled
-) VALUES ($1, $2, $3, $4, $5, $6::jsonb, $7, FALSE)
-ON CONFLICT (logical_model_id, pool_kind, driver_id) DO UPDATE SET
-  capabilities_json = CASE
-    WHEN model_logical_pool_bindings.canonical_model_id = EXCLUDED.canonical_model_id
-    THEN EXCLUDED.capabilities_json
-    ELSE model_logical_pool_bindings.capabilities_json
-  END,
-  enabled = CASE
-    WHEN model_logical_pool_bindings.canonical_model_id = EXCLUDED.canonical_model_id
-    THEN CASE
-      WHEN EXCLUDED.enabled = FALSE THEN FALSE
-      ELSE NOT model_logical_pool_bindings.admin_disabled
-    END
-    ELSE model_logical_pool_bindings.enabled
-  END,
-  updated_at = NOW()
-RETURNING enabled`
-
-const UPDATE_EXISTING_PRESERVE_TARGET_SQL = `
-UPDATE model_logical_pool_bindings
-   SET capabilities_json = $4::jsonb,
-       enabled = CASE WHEN $5 = FALSE THEN FALSE ELSE NOT admin_disabled END,
-       updated_at = NOW()
- WHERE logical_model_id = $1
-   AND pool_kind = $2
-   AND driver_id = $3
-   AND canonical_model_id = $6
-RETURNING enabled`
-
-const UPSERT_OVERWRITE_ADMIN_OVERRIDES_SQL = `
-INSERT INTO model_logical_pool_bindings (
-  logical_model_id, pool_kind, driver_id, canonical_model_id,
-  priority, capabilities_json, enabled, admin_disabled
-) VALUES ($1, $2, $3, $4, $5, $6::jsonb, $7, FALSE)
-ON CONFLICT (logical_model_id, pool_kind, driver_id) DO UPDATE SET
-  canonical_model_id = EXCLUDED.canonical_model_id,
-  priority = EXCLUDED.priority,
-  capabilities_json = EXCLUDED.capabilities_json,
-  enabled = EXCLUDED.enabled,
-  admin_disabled = FALSE,
-  updated_at = NOW()
-RETURNING enabled`
-
 const SYNC_ENABLED_FOR_CANONICAL_MODEL_SQL = `
 UPDATE model_logical_pool_bindings
    SET enabled = CASE WHEN $2 = FALSE THEN FALSE ELSE NOT admin_disabled END,
        updated_at = NOW()
  WHERE canonical_model_id = $1
    AND enabled IS DISTINCT FROM (CASE WHEN $2 = FALSE THEN FALSE ELSE NOT admin_disabled END)`
-
-function bindingTupleKey(logicalModelId: string, poolKind: string, driverId: string): string {
-  return `${logicalModelId}\u0000${poolKind}\u0000${driverId}`
-}
 
 function serializeCapabilitiesJson(raw: unknown): string {
   if (typeof raw === 'string') {
@@ -669,99 +332,47 @@ export async function syncLogicalModelPoolBindingsFromCatalog(
     )
   }
 
-  let synced = 0
-  let enabled = 0
-  let disabled = 0
-  const processedKeys = new Set<string>()
-
+  const writes: BindingWrite[] = []
+  const defaults = new Map<string, boolean>()
   for (const binding of derived) {
     const key = bindingTupleKey(binding.logicalModelId, binding.poolKind, binding.driverId)
-    processedKeys.add(key)
-
-    let res: { readonly rows: ReadonlyArray<{ enabled?: boolean }> }
-    let fallbackEnabled = binding.enabled
-
-    if (overwrite) {
-      res = await pool.query<{ enabled?: boolean }>(UPSERT_OVERWRITE_ADMIN_OVERRIDES_SQL, [
-        binding.logicalModelId,
-        binding.poolKind,
-        binding.driverId,
-        binding.canonicalModelId,
-        binding.priority,
-        JSON.stringify(binding.capabilities),
-        binding.enabled,
-      ])
-    } else {
-      const existing = existingByKey.get(key)
-      if (!existing) {
-        res = await pool.query<{ enabled?: boolean }>(UPSERT_PRESERVE_ADMIN_OVERRIDES_SQL, [
-          binding.logicalModelId,
-          binding.poolKind,
-          binding.driverId,
-          binding.canonicalModelId,
-          binding.priority,
-          JSON.stringify(binding.capabilities),
-          binding.enabled,
-        ])
-      } else if (String(existing.canonical_model_id) !== binding.canonicalModelId) {
-        // Admin overrode canonical_model_id via PUT: keep canonical_model_id & priority,
-        // re-validate active status + tuple + capabilities against the actual target with CAS.
-        const evaluated = evaluateExistingBindingAgainstCatalog(existing, catalogByModelId)
-        fallbackEnabled = evaluated.nextEnabled
-        res = await pool.query<{ enabled?: boolean }>(UPDATE_EXISTING_PRESERVE_TARGET_SQL, [
-          binding.logicalModelId,
-          binding.poolKind,
-          binding.driverId,
-          evaluated.nextCapabilitiesJson,
-          evaluated.isActiveAndValid,
-          String(existing.canonical_model_id),
-        ])
-      } else {
-        // Same canonical_model_id: refresh capabilities with canonical CAS, preserve priority,
-        // force enabled=FALSE if catalog is disabled, and restore enabled=TRUE on catalog
-        // recovery unless explicitly disabled by an admin PUT (`admin_disabled = TRUE`).
-        fallbackEnabled = binding.enabled ? !Boolean(existing.admin_disabled) : false
-        res = await pool.query<{ enabled?: boolean }>(UPDATE_EXISTING_PRESERVE_TARGET_SQL, [
-          binding.logicalModelId,
-          binding.poolKind,
-          binding.driverId,
-          JSON.stringify(binding.capabilities),
-          binding.enabled,
-          binding.canonicalModelId,
-        ])
-      }
-    }
-
-    synced += 1
-    const effectiveEnabled =
-      typeof res.rows[0]?.enabled === 'boolean' ? res.rows[0].enabled : fallbackEnabled
-    if (effectiveEnabled) {
-      enabled += 1
-    } else {
-      disabled += 1
-    }
+    const existing = overwrite ? undefined : existingByKey.get(key)
+    const target = existing ? String(existing.canonical_model_id) : binding.canonicalModelId
+    const override = existing && target !== binding.canonicalModelId
+      ? evaluateExistingBindingAgainstCatalog(existing, catalogByModelId)
+      : null
+    defaults.set(key, override?.nextEnabled ?? (binding.enabled && !existing?.admin_disabled))
+    writes.push({
+      logical_model_id: binding.logicalModelId,
+      pool_kind: binding.poolKind,
+      driver_id: binding.driverId,
+      canonical_model_id: target,
+      capabilities: override?.nextCapabilitiesJson ?? JSON.stringify(binding.capabilities),
+      active: override?.isActiveAndValid ?? binding.enabled,
+      priority: existing ? undefined : binding.priority,
+    })
   }
-
-  // Re-validate admin-created custom logical model rows not present in derived defaults:
-  // refresh capabilities when active & valid; force enabled = FALSE when disabled/missing/invalid.
+  // Refresh custom targets with canonical CAS but exclude them from the derived statistics.
   for (const [key, existing] of existingByKey) {
-    if (processedKeys.has(key)) {
-      continue
-    }
+    if (defaults.has(key)) continue
     const evaluated = evaluateExistingBindingAgainstCatalog(existing, catalogByModelId)
-    if (evaluated.isActiveAndValid || Boolean(existing.enabled)) {
-      await pool.query<{ enabled?: boolean }>(UPDATE_EXISTING_PRESERVE_TARGET_SQL, [
-        String(existing.logical_model_id),
-        String(existing.pool_kind),
-        String(existing.driver_id),
-        evaluated.nextCapabilitiesJson,
-        evaluated.isActiveAndValid,
-        String(existing.canonical_model_id),
-      ])
-    }
+    if (!evaluated.isActiveAndValid && !existing.enabled) continue
+    writes.push({
+      logical_model_id: String(existing.logical_model_id),
+      pool_kind: String(existing.pool_kind),
+      driver_id: String(existing.driver_id),
+      canonical_model_id: String(existing.canonical_model_id),
+      capabilities: evaluated.nextCapabilitiesJson,
+      active: evaluated.isActiveAndValid,
+    })
   }
 
-  return Object.freeze({ synced, enabled, disabled, skipped })
+  const results = await applyBindingWrites(pool, writes, overwrite)
+  let enabled = 0
+  for (const [key, fallback] of defaults) {
+    if (results.get(key) ?? fallback) enabled++
+  }
+  return Object.freeze({ synced: derived.length, enabled, disabled: derived.length - enabled, skipped })
 }
 
 /**
@@ -888,7 +499,7 @@ function resolveNormalizedLogicalLookup(
     }
   }
   const desc = safeResolveCatalogDescriptor(catalogSnapshot, trimmedRaw)
-  if (desc && desc.canonicalModel && desc.canonicalModel !== trimmedRaw) {
+  if (desc?.canonicalModel && desc.canonicalModel !== trimmedRaw) {
     try {
       const normalized = resolveLogicalModelId(desc.canonicalModel)
       return {

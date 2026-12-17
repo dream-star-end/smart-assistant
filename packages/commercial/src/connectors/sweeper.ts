@@ -81,13 +81,14 @@ async function sweepOnce(
            WHERE status = 'executing'
              AND (
                (dispatch_fence_required
-                 AND started_at < now() - interval '${PLUGIN_STALE_EXECUTING_AFTER}')
+                 AND started_at < now() - $1::interval)
                OR
                (NOT dispatch_fence_required
-                 AND started_at < now() - interval '${LEGACY_STALE_EXECUTING_AFTER}')
+                 AND started_at < now() - $2::interval)
              )
            FOR UPDATE SKIP LOCKED
         )`,
+      [PLUGIN_STALE_EXECUTING_AFTER, LEGACY_STALE_EXECUTING_AFTER],
     )
     result.staleExecuting = r.rowCount ?? 0
   } catch (err) {

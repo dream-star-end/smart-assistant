@@ -12,8 +12,8 @@ import {
   activeSystemHelpAttemptContextFile,
   getSystemHelpRelay,
   installSystemHelpRelay,
-  type GatewayPortAuthority,
 } from './systemHelpRelay.js'
+import { GatewayRuntimeState } from './gatewayRuntimeState.js'
 import { resolveGatewayListen } from './gatewayBind.js'
 import { handleSystemHelpLocal } from './systemHelpHttp.js'
 import { createGatewayRemoteSwarmRuntime, createGatewayToolBrokerRuntime, handleGatewayRemoteSwarmHttp, interruptGatewayRemoteSwarmSession, isGatewayToolBrokerSelfhostEnabled, reconcileGatewayRemoteSwarmOnBoot, setDefaultRemoteSwarmRuntimeFactory, type GatewayToolBrokerRuntime, type RemoteSwarmRuntime, type ToolBrokerApprovalBridge } from './remoteSwarmLocal.js'
@@ -52,19 +52,19 @@ export { collectAvailableMcpToolNames }
 import { randomBytes } from 'node:crypto'
 import { stat } from 'node:fs/promises'
 import { join } from 'node:path'
-import type { IncomingMessage, ServerResponse, createServer } from 'node:http'
+import type { IncomingMessage, ServerResponse } from 'node:http'
 import { disposeStandbyCc5ToolHostPool, prewarmStandbyCc5ToolHost } from './cc5ToolHost.js'
 import { CC5_AUTHORITY_KEYRING_FILE } from './execEnv/remoteToolPrimitives.js'
 import type { ChannelAdapter } from '@openclaude/plugin-sdk'
 import { type InboundFrame, type OutboundMessage, shouldServeInline, type JobTerminal } from '@openclaude/protocol'
 import { getDelegateMaxConcurrent, getDelegateReviewReservedSlots } from './delegateCapacity.js'
 import { ContainerPreviewHandler } from './containerPreview.js'
-import { PromptQueueCoordinator, type PromptQueueDispatchRequest, type PromptQueueSessionContext, type PromptQueueTurnLifecycle } from './promptQueueCoordinator.js'
-import type { AgentSession, PromptQueueExecutionFence } from './sessionManager.js'
+import { PromptQueueCoordinator, type PromptQueueDispatchRequest, type PromptQueueSessionContext } from './promptQueueCoordinator.js'
+import type { AgentSession } from './sessionManager.js'
 import { HttpPromptQueueClient, readPromptQueueClientConfig } from './promptQueueClient.js'
 import { type AgentDef, type AgentsConfig, type OpenClaudeConfig, SkillDraftStore, TaskStore, paths, readAgentsConfig, readConfig, runRuntimeHygieneGc } from '@openclaude/storage'
 import { DETACHED_ASK_USER_TTL_MS, buildDetachedAskUserAnswerMessageId, type pendingFromDetachedAskUserMessage } from './detachedAskUser.js'
-import type { AskUserWaiter, AskUserWaiterAnswer } from './askUserWaiter.js'
+import type { AskUserWaiterAnswer } from './askUserWaiter.js'
 import { filterUserVisibleAgentsForManagement, filterUserVisibleRoutesForManagement, userVisibleDefaultAgentId } from './agentVisibility.js'
 import type { AdvisorConsultStore } from './advisorConsultStore.js'
 import type { AdvisorConfigStore } from './advisorConfigStore.js'
@@ -80,35 +80,26 @@ import type { CronProjectPorts } from './cronProject.js'
 import type { CronOriginFireResult } from './cronOriginSession.js'
 import { clearCcbLocalAgentPendingForSession, type CcbLocalAgentNotification } from './ccbLocalAgentCallback.js'
 import type { SendToAgentIntent } from './sendToAgentIntentStore.js'
-import type { PatrolEngine } from './taskboard/patrol.js'
 import { projectTaskboardRunSnapshots } from './taskboard/runSnapshots.js'
 import { postInboxMessage } from './v3InboxPost.js'
 import type { DelegateProgressRouting } from './delegateProgress.js'
-import type { DelegateTimeoutConfig } from './delegateTimeout.js'
 import type { DelegateJobStore, DelegateJobHttpResult, DelegateJobSnapshot } from './delegateJobs.js'
-import type { DelegateResumeRegistry } from './delegateResume.js'
 import type { DelegateInflightSurfaceStore } from './delegateInflightSurface.js'
 import type { DefaultEngineNotifier } from './engineNotifier.js'
 import type { parseParentEngine } from './jobTerminal.js'
-import type { acquireDelegateGrokRoute } from './delegateGrokRoute.js'
-import type { acquireDelegateAntigravityRoute } from './delegateAntigravityRoute.js'
-import type { defaultDelegateEngineBilling, DelegateEngineBillingClient } from './delegateEngineBilling.js'
+import type { defaultDelegateEngineBilling } from './delegateEngineBilling.js'
 import type { AdvisorAdmitRouteOk } from './advisorCodexRoute.js'
-import type { DelegateOwnerTurnLocator } from './delegateLateCompletion.js'
 import { createLogger } from './logger.js'
 import { outboundRingEvictedTotal, outboundRingSizeBytes } from './metrics.js'
 import { RateLimiter } from './rateLimit.js'
-import { DEFAULT_RING_CONFIG, OutboundRingBuffer, type EvictionStats } from './outboundRing.js'
+import type { EvictionStats } from './outboundRing.js'
 import { Router } from './router.js'
 import { RunLog } from './runLog.js'
 import { SessionRepoWorkspaceManager, type SessionRepoBindFrame, type SessionRepoStatusOut } from './sessionRepoWorkspace.js'
 import { SessionManager, persistInterruptedPromptQueueTurn } from './sessionManager.js'
 import type { WebhookRouter } from './webhooks.js'
-import type { ToolFailureReporter } from './v3ToolFailureReporter.js'
-import type { SkillShadowReporter } from './skillShadowReporter.js'
-import { ModelAuthorityConsumer, isEngineLocalTurnExempt, type ConnectionAuthorityContext } from './modelAuthority.js'
+import { ModelAuthorityConsumer, isEngineLocalTurnExempt } from './modelAuthority.js'
 import { DispatchAuthorityConsumer, type DispatchTurnContext, type admitTurnDispatch } from './turnDispatchInbox.js'
-import type { RuntimeRecycleDrainCoordinator } from './runtimeRecycleDrain.js'
 import { localExecutionRejectCode, type LocalExecutionRejectCode } from './modelCatalogClient.js'
 import { runtimeConfigClient, type RuntimeConfigClient } from './runtimeConfigClient.js'
 import { AutoDreamService, formatAutoDreamReceipt, type AutoDreamModelRun } from './autoDream.js'
@@ -170,7 +161,7 @@ export {
 import { type GatewayLifecycleHost, start as startImpl, _doShutdown as _doShutdownImpl, shutdown as shutdownImpl, bootAutoResume as bootAutoResumeImpl, _recoverTurnDispatchInbox as _recoverTurnDispatchInboxImpl, _startTurnDispatchRecoveryLoop as _startTurnDispatchRecoveryLoopImpl, _runTurnDispatchRecoverySweep as _runTurnDispatchRecoverySweepImpl, _ensureEngineNotifier as _ensureEngineNotifierImpl, _armNotifyRetryScheduler as _armNotifyRetrySchedulerImpl, _tickScheduledTasks as _tickScheduledTasksImpl } from './gatewayLifecycle.js'
 import { type GatewayHttpHost, handleHttp as handleHttpImpl, _handleHttpAfterCommercial as _handleHttpAfterCommercialImpl, _serveStaticCached as _serveStaticCachedImpl, _staticCacheFreshOnDisk as _staticCacheFreshOnDiskImpl, openFileHardened as openFileHardenedImpl, setSessionCookie as setSessionCookieImpl, _refreshToken as _refreshTokenImpl, verifyCommercialJwt as verifyCommercialJwtImpl, checkHttpAuth as checkHttpAuthImpl, extractToken as extractTokenImpl, isHttps as isHttpsImpl, getUserId as getUserIdImpl, readBody as readBodyImpl } from './gatewayHttp.js'
 import { type SessionRepoBindingHost, _handleSessionRepoBind as _handleSessionRepoBindImpl, _handleSessionRepoUnbind as _handleSessionRepoUnbindImpl, _checkRepoBindSession as _checkRepoBindSessionImpl, _flushPendingRepoBinds as _flushPendingRepoBindsImpl } from './sessionRepoBinding.js'
-import { type AdmittedClientTurnMeta, type TurnDispatchHost, _notifyDispatchHooks as _notifyDispatchHooksImpl, _acquireSyntheticTurnBarrier as _acquireSyntheticTurnBarrierImpl, _rejectAuthority as _rejectAuthorityImpl, _sendTurnDispatchReceipt as _sendTurnDispatchReceiptImpl, _consumeDispatchAuthority as _consumeDispatchAuthorityImpl, _buildStatusCallback as _buildStatusCallbackImpl, _dispatchAdmittedClientTurn as _dispatchAdmittedClientTurnImpl, _recordSettlement as _recordSettlementImpl, _lookupSettlement as _lookupSettlementImpl } from './turnDispatch.js'
+import { type TurnDispatchHost, _notifyDispatchHooks as _notifyDispatchHooksImpl, _acquireSyntheticTurnBarrier as _acquireSyntheticTurnBarrierImpl, _rejectAuthority as _rejectAuthorityImpl, _sendTurnDispatchReceipt as _sendTurnDispatchReceiptImpl, _consumeDispatchAuthority as _consumeDispatchAuthorityImpl, _buildStatusCallback as _buildStatusCallbackImpl, _dispatchAdmittedClientTurn as _dispatchAdmittedClientTurnImpl, _recordSettlement as _recordSettlementImpl, _lookupSettlement as _lookupSettlementImpl } from './turnDispatch.js'
 import { type PromptQueueDispatchHost, _promptQueueContext as _promptQueueContextImpl, _registerPromptQueueClient as _registerPromptQueueClientImpl, _sendPromptQueueGrantCancellation as _sendPromptQueueGrantCancellationImpl, _broadcastPromptQueueSnapshot as _broadcastPromptQueueSnapshotImpl, _sendPromptQueueSnapshotToClient as _sendPromptQueueSnapshotToClientImpl, _sendPromptQueueDispatch as _sendPromptQueueDispatchImpl } from './promptQueueDispatch.js'
 import { type SkillTrainRunsHost, _collectGenSessionExcerpts as _collectGenSessionExcerptsImpl, _trainingAgent as _trainingAgentImpl, _ownedTrainRun as _ownedTrainRunImpl, _onTrainEvent as _onTrainEventImpl, _maybeAutoEvalTrainRun as _maybeAutoEvalTrainRunImpl } from './skillTrainRuns.js'
 import { type AgentMessageHost, handleAgentMessage as handleAgentMessageImpl, _sendAdapterOutboundMessage as _sendAdapterOutboundMessageImpl, checkBridgeBypass as checkBridgeBypassImpl, _preheatSessionOnOpen as _preheatSessionOnOpenImpl } from './agentMessage.js'
@@ -231,7 +222,7 @@ registerGatewayPort('claudeOauthUserAgent', CLAUDE_OAUTH_USER_AGENT)
 registerGatewayPort('hasContainerCatalogEnv', hasContainerCatalogEnv)
 registerGatewayPort('buildTurnStatusFrame', _buildTurnStatusFrame)
 
-export class Gateway {
+export class Gateway extends GatewayRuntimeState {
   /** @internal */ get _localExecution(): LocalExecutionPort { return DEFAULT_GATEWAY_LOCAL_EXECUTION_PORT }
   /** @internal */ get _preheatPort(): SessionPreheatPort { return DEFAULT_GATEWAY_PREHEAT_PORT }
   /** @internal */ get _filePolicy(): GatewayFilePolicyPort { return DEFAULT_GATEWAY_FILE_POLICY_PORT }
@@ -244,7 +235,6 @@ export class Gateway {
     readBody: (req, maxBytes) => this.readBody(req, maxBytes),
     getUserId: (req) => this.getUserId(req),
   }
-  private httpServer!: ReturnType<typeof createServer>
   private router: Router
   /** @internal */ sessions: SessionManager
   readonly capsuleRuntime: EngineCapsuleRuntime | undefined
@@ -263,27 +253,7 @@ export class Gateway {
   private _containerPreview: ContainerPreviewHandler
   private readonly liveBrowser = new LiveBrowserController()
   /** @internal */ rateLimiter = new RateLimiter()
-  private _wsKeepaliveTimer: ReturnType<typeof setInterval> | null = null
-  private _taskSchedulerTimer: ReturnType<typeof setInterval> | null = null
-  private _taskboardTickTimer: ReturnType<typeof setInterval> | null = null
-  private _taskboardPatrol: PatrolEngine | null = null
-  private _oauthRefreshTimer: ReturnType<typeof setInterval> | null = null
-  private _pendingPermissionSweepTimer: ReturnType<typeof setInterval> | null = null
-  private _stopEviction: (() => void) | null = null
-  private _stopV3RetryDrainer: (() => void) | null = null
-  private _kickV3RetryDrainer: (() => void) | null = null
-  private _turnDispatchQueue: import('./v3MasterRetryQueue.js').V3MasterRetryQueue | null = null
-  /** @internal */ _durableTurnDispatchReady = false
-  private _turnDispatchRecoveryTimer: NodeJS.Timeout | null = null
-  private _turnDispatchRecoveryInFlight = false
-  private _toolFailureReporter: ToolFailureReporter | null = null
-  private _skillShadowReporter: SkillShadowReporter | null = null
   /** @internal */ _runtimeConfigClient: RuntimeConfigClient = runtimeConfigClient
-  private _shuttingDown = false
-  private _shutdownPromise: Promise<void> | null = null
-  /** @internal */ _runtimeRecycleDrainUntil = 0
-  /** @internal */ _runtimeRecycleIngressActive = 0
-  /** @internal */ _runtimeRecycleDrainCoordinator: RuntimeRecycleDrainCoordinator | null = null
 
   private _seenIdempotencyKeys = new Map<string, GatewayIdempotencyEntry>()
   private static readonly IDEMPOTENCY_MAX_KEYS = 1000
@@ -350,73 +320,15 @@ export class Gateway {
     return view
   }
 
-  private _staticFileCache = new Map<
-    string,
-    { content: Buffer; mime: string; etag: string; mtimeMs: number; ino?: number; size?: number }
-  >()
-  private clientsByPeer = new Map<string, Set<WebSocket>>()
-  private _bridgeConnections = new WeakSet<WebSocket>()
-  private _promptQueueCoordinator: PromptQueueCoordinator | null = null
-  private _remoteSwarmRuntime: RemoteSwarmRuntime | null = null
-  private _toolBrokerRuntime: GatewayToolBrokerRuntime | null = null
-  private _gatewayPortGeneration = 0
-  private _lastObservedGatewayPort: number | undefined = undefined
-  private _hasObservedGatewayPortBind = false
-  private _observedHttpServers = new WeakSet<object>()
-  private _promptQueueLifecycleByFrame = new WeakMap<object, PromptQueueTurnLifecycle>()
-  private _promptQueueExecutionFenceByFrame = new WeakMap<object, PromptQueueExecutionFence>()
-  private _promptQueueClientSessions = new WeakMap<WebSocket, Set<string>>()
-  /** @internal */ _pendingPermissions = new Map<
-    string,
-    {
-      sessionKey: string
-      toolName: string
-      input: Record<string, unknown>
-      toolUseId?: string
-      clientMessageId?: string
-      peerKey: string
-      userId: string
-      channel: string
-      peer: { id: string; kind: 'dm' | 'group' }
-      expiresAt: number
-      detachedAskUser?: boolean
-      blockingUserInput?: boolean
-    }
-  >()
   private readonly assistantRoutesIo: ReturnType<typeof buildAssistantRoutesIo>
   private readonly clientSessionsIo: ClientSessionsHttpIo = buildClientSessionsIo(this)
-  private _askUserWaiters = new Map<string, AskUserWaiter>()
   private static readonly PENDING_PERMISSION_TTL_MS = GATEWAY_PENDING_PERMISSION_TTL_MS
   private static readonly DETACHED_ASK_USER_TTL_MS = DETACHED_ASK_USER_TTL_MS
   private static readonly PENDING_PERMISSION_SWEEP_MS = PENDING_PERMISSION_SWEEP_MS
-  private _recentSettlements = new Map<
-    string,
-    {
-      behavior: 'allow' | 'deny'
-      channel: string
-      peer: { id: string; kind: 'dm' | 'group' }
-      sessionKey: string
-      userId: string
-      answers?: Record<string, string>
-      ts: number
-    }
-  >()
-  private lastActiveChannel = new Map<
-    string,
-    { channel: string; peerId: string; sessionKey: string; at: number; userId: string }
-  >()
-  private _outboundRing!: OutboundRingBuffer
-  private readonly _activeTurnReplaysServed = new WeakMap<object, Set<string>>()
   private _modelAuthority = ModelAuthorityConsumer.fromEnv(process.env, (event, fields) =>
     this.log.error(event, fields),
   )
   /** @internal */ _dispatchAuthority = DispatchAuthorityConsumer.fromEnv(process.env)
-  private _authorityConns = new WeakMap<WebSocket, ConnectionAuthorityContext>()
-  private _recentHelloPeers = new WeakMap<WebSocket, Map<string, number>>()
-  private _pendingRepoBinds = new Map<
-    string,
-    { ws: WebSocket; frame: SessionRepoBindFrame; timer: ReturnType<typeof setTimeout> }
-  >()
   private static readonly REPO_BIND_HELLO_GRACE_MS = REPO_BIND_HELLO_GRACE_MS
   private static readonly REPO_BIND_PENDING_TIMEOUT_MS = REPO_BIND_PENDING_TIMEOUT_MS
   private _repoWorkspace = new SessionRepoWorkspaceManager({
@@ -429,6 +341,7 @@ export class Gateway {
   private containerOwnerId(): string | undefined { return process.env.OC_USER_ID }
 
   constructor(/** @internal */ readonly deps: GatewayDeps) {
+    super(deps.config.gateway.outboundRing ?? {})
     this.router = new Router(deps.agentsConfig)
     this.sessions = new SessionManager(deps.config)
     this.assistantRoutesIo = buildAssistantRoutesIo(this, {
@@ -466,12 +379,6 @@ export class Gateway {
     this._startSkillAutoRegression()
     this.sessions.onAuthError = () => this.refreshClaudeOAuthIfNeeded(true)
     this.sessions.setRepoSnapshotProvider(this._repoWorkspace.getRepoSnapshot.bind(this._repoWorkspace))
-    const ringCfg = deps.config.gateway.outboundRing ?? {}
-    this._outboundRing = new OutboundRingBuffer({
-      maxEntries: ringCfg.maxEntries ?? DEFAULT_RING_CONFIG.maxEntries,
-      maxAgeMs: ringCfg.maxAgeMs ?? DEFAULT_RING_CONFIG.maxAgeMs,
-      maxBytes: ringCfg.maxBytes ?? DEFAULT_RING_CONFIG.maxBytes,
-    })
     this._initPromptQueueCoordinator()
     this.sessions.onSessionDestroyed = (sessionKey) => {
       cancelDisconnectedAskUserForSession(this, sessionKey)
@@ -479,11 +386,11 @@ export class Gateway {
         this._outboundRing.clear(sessionKey)
         outboundRingSizeBytes.value = this._outboundRing.totalBytes()
       } catch (err) {
-        void err
+        this.log.warn('outbound_ring_clear_failed', { errorType: err instanceof Error ? err.name : typeof err })
       }
       clearCcbLocalAgentPendingForSession(sessionKey)
       void this._remoteSwarmRuntime?.shutdownSession(sessionKey).catch((err) => {
-        void err
+        this.log.warn('remote_swarm_session_shutdown_failed', { errorType: err instanceof Error ? err.name : typeof err })
       })
       this._toolBrokerRuntime?.cancelSessionCalls(sessionKey, 'session_destroyed')
     }
@@ -573,62 +480,6 @@ export class Gateway {
 
   private _isToolBrokerEnabled(): boolean {
     return isGatewayToolBrokerSelfhostEnabled(this.deps.toolBrokerSelfhostEnabled)
-  }
-  private _readLiveHttpListeningPort(): number | undefined {
-    const server = this.httpServer
-    if (!server) return undefined
-    if ('listening' in server && server.listening === false) return undefined
-    let addr: ReturnType<typeof server.address>
-    try {
-      addr = server.address()
-    } catch (err) {
-      void err
-      return undefined
-    }
-    if (
-      addr &&
-      typeof addr === 'object' &&
-      typeof addr.port === 'number' &&
-      Number.isInteger(addr.port) &&
-      addr.port >= 1 &&
-      addr.port <= 65535
-    ) {
-      return addr.port
-    }
-    return undefined
-  }
-  private _attachHttpServerPortListeners(): void {
-    const server = this.httpServer
-    if (!server || this._observedHttpServers.has(server)) return
-    this._observedHttpServers.add(server)
-    if (typeof server.on === 'function') {
-      server.on('listening', () => {
-        this._resolveToolBrokerGatewayPortAuthority()
-      })
-      server.on('close', () => {
-        this._resolveToolBrokerGatewayPortAuthority()
-      })
-    }
-  }
-  private _resolveToolBrokerGatewayPortAuthority(): GatewayPortAuthority {
-    this._attachHttpServerPortListeners()
-    const livePort = this._readLiveHttpListeningPort()
-    if (livePort !== this._lastObservedGatewayPort) {
-      const wasBoundBefore = this._hasObservedGatewayPortBind
-      this._lastObservedGatewayPort = livePort
-      this._gatewayPortGeneration += 1
-      if (livePort !== undefined) this._hasObservedGatewayPortBind = true
-      if (wasBoundBefore) {
-        this._toolBrokerRuntime?.handleGatewayPortRebound?.(livePort, this._gatewayPortGeneration)
-      }
-    }
-    return livePort !== undefined
-      ? { ready: true, port: livePort, generation: this._gatewayPortGeneration }
-      : { ready: false, port: undefined, generation: this._gatewayPortGeneration }
-  }
-  private _resolveToolBrokerGatewayPort(): number | undefined {
-    const authority = this._resolveToolBrokerGatewayPortAuthority()
-    return authority.ready ? authority.port : undefined
   }
   private _ensureToolBrokerRuntime(): GatewayToolBrokerRuntime {
     const baselineSkillsDir = process.env.OPENCLAUDE_BASELINE_SKILLS_DIR?.trim() || undefined
@@ -880,7 +731,6 @@ export class Gateway {
   private _applyAutoDreamOptimizerProposal(input: { agentId: string; proposal: AutoDreamOptimizerProposal }, client: AutoDreamOptimizerClient): Promise<{ ok: true; result?: string } | { ok: false; conflict: string }> { return _applyAutoDreamOptimizerProposalImpl.call(this as unknown as AgentHandlersHost, input, client) }
   private _runAutoDreamModel(input: AutoDreamModelRun): Promise<string> { return _runAutoDreamModelImpl.call(this as unknown as AgentHandlersHost, input) }
   private _runSkillEval(run: SkillEvalRun, opts: { draftDir?: string }): Promise<void> { return _runSkillEvalImpl.call(this as unknown as SkillHandlersHost, run, opts) }
-  private _skillRegressionTimer: ReturnType<typeof setInterval> | null = null
   private _startSkillAutoRegression(): void { _startSkillAutoRegressionImpl.call(this as unknown as SkillHandlersHost) }
   private _skillAutoRegressionTick(minGapMs: number): Promise<void> { return _skillAutoRegressionTickImpl.call(this as unknown as SkillHandlersHost, minGapMs) }
   private _trainingAgent() { return _trainingAgentImpl.call(this as unknown as SkillTrainRunsHost) }
@@ -897,39 +747,9 @@ export class Gateway {
   /** @internal */ _handleSkillTrainMerge(req: IncomingMessage, res: ServerResponse, runId: string): Promise<void> { return _handleSkillTrainMergeImpl.call(this as unknown as SkillHandlersHost, req, res, runId) }
   /** @internal */ handleAgentMessage(req: IncomingMessage, res: ServerResponse, targetAgentId: string): Promise<void> { return handleAgentMessageImpl.call(this as unknown as AgentMessageHost, req, res, targetAgentId) }
 
-  private _activeDelegations = 0
   private static get MAX_CONCURRENT_DELEGATIONS(): number { return getDelegateMaxConcurrent() }
   private static get DELEGATE_REVIEW_RESERVED_SLOTS(): number { return getDelegateReviewReservedSlots() }
-  private _activeDelegationsByParent = new Map<string, Set<string>>()
-  private _runningDelegationsByParent: Map<string, number> | undefined
-  private _turnDelegatedNonHiddenByParent: Set<string> | undefined
-  private _delegateModelByRunId: Map<string, string> | undefined
-  private _delegateOwnerByRunId: Map<string, DelegateOwnerTurnLocator> | undefined
   private _hiddenDelegateGuard = new PerTurnDelegationGuard()
-  private _memberDelegateGuard: PerTurnDelegationGuard | undefined
-  private _delegateQueueWaiters: Map<string, () => void> | undefined
-  private _advisorConsultAborts: Map<string, AbortController> | undefined
-  private _delegateQueuePollMs: number | undefined
-  private _delegateMonotonicMs: (() => number) | undefined
-  /** @internal */ _delegateJobs: DelegateJobStore | undefined
-  private _advisorConsults: AdvisorConsultStore | undefined
-  private _consultBillingHookBound: boolean | undefined
-  private _consultBillingProjecting: boolean | undefined
-  private _consultBillingRetryTimer: ReturnType<typeof setTimeout> | undefined
-  private _consultBillingRetryMs: number | undefined
-  private _advisorConsultWaitMs: number | undefined
-  private _advisorConfig: AdvisorConfigStore | undefined
-  private _delegateEngineBilling: DelegateEngineBillingClient | undefined
-  private _acquireDelegateGrokRoute: typeof acquireDelegateGrokRoute | undefined
-  private _acquireDelegateAntigravityRoute: typeof acquireDelegateAntigravityRoute | undefined
-  private _delegateTimeoutConfig: DelegateTimeoutConfig | undefined
-  private _delegateReconcileReady = false
-  private _delegateDurablePath: string | undefined
-  private _delegateReconcileTimer: ReturnType<typeof setTimeout> | undefined
-  private _delegateReapTimer: ReturnType<typeof setInterval> | undefined
-  private _notifyRetryTimer: ReturnType<typeof setTimeout> | undefined
-  private _engineNotifier: DefaultEngineNotifier | undefined
-  private _delegateInflightSurface: DelegateInflightSurfaceStore | undefined
 
   /** @internal */ _ensureDelegateJobStore(): DelegateJobStore { return _ensureDelegateJobStoreImpl.call(this as unknown as DelegateRuntimeHost) }
   /** @internal */ _ensureDelegateInflightSurface(): DelegateInflightSurfaceStore { return _ensureDelegateInflightSurfaceImpl.call(this as unknown as DelegateSupervisionHost) }
@@ -950,11 +770,6 @@ export class Gateway {
   private _drainFlagOffCronOriginNotifies(opts: { dueOnly?: boolean } = {}): Promise<void> { return _drainFlagOffCronOriginNotifiesImpl.call(this as unknown as CronTaskWebhookHost, opts) }
   private _armNotifyRetryScheduler(): void { _armNotifyRetrySchedulerImpl.call(this as unknown as GatewayLifecycleHost) }
 
-  private readonly _activeSendToAgentCallbacks = new Map<string, { originSessionKey: string; userId?: string; agentId: string; goal: string }>()
-  private _syntheticTurnBarriers: Map<string, { owner: string; done: Promise<void>; release: () => void }> | undefined
-  private _admittedClientTurns: Map<string, number> | undefined
-  private _admittedClientTurnMeta: Map<string, AdmittedClientTurnMeta> | undefined
-  private _delegateResume: DelegateResumeRegistry | undefined
 
   private _readDelegateMemoryPressure(): { current: number; max: number; ratio: number } | null { return _readDelegateMemoryPressureImpl.call(this as unknown as DelegateRuntimeHost) }
   private _checkDelegateResourceGate(opts?: CheckDelegateResourceGateOpts): DelegateGateBlock | null { return _checkDelegateResourceGateImpl.call(this as unknown as DelegateGuardHost, opts) }
@@ -968,7 +783,6 @@ export class Gateway {
   private _resolveDelegateProgressTarget(args: ResolveDelegateProgressTargetArgs): DelegateProgressRouting | null { return _resolveDelegateProgressTargetImpl.call(this as unknown as DelegateRuntimeHost, args) }
   private _resolveDelegateParent(args: ResolveDelegateParentArgs): ResolveDelegateParentResult { return _resolveDelegateParentImpl.call(this as unknown as DelegateRuntimeHost, args) }
   private _registerActiveDelegation(parentSessionKey: string | undefined, childSessionKey: string): (() => void) | null { return _registerActiveDelegationImpl.call(this as unknown as DelegateGuardHost, parentSessionKey, childSessionKey) }
-  private _markingDelegateAncestorActivity = false
   private _markDelegateAncestorActivity(parentSessionKey: string | undefined): void { _markDelegateAncestorActivityImpl.call(this as unknown as DelegateRuntimeHost, parentSessionKey) }
   private _interruptDelegationsForParent(parentSessionKey: string, visited = new Set<string>()): boolean { return _interruptDelegationsForParentImpl.call(this as unknown as DelegateGuardHost, parentSessionKey, visited) }
 
@@ -1060,8 +874,6 @@ export class Gateway {
   private _refreshToken(providerKey: string, oauth: { refreshToken: string; scope: string; expiresAt: number }): Promise<void> { return _refreshTokenImpl.call(this as unknown as GatewayHttpHost, providerKey, oauth) }
   /** @internal */ readBody(req: IncomingMessage, maxBytes = 10 * 1024 * 1024): Promise<string> { return readBodyImpl.call(this as unknown as GatewayHttpHost, req, maxBytes) }
 
-  private wsClients = new Set<WebSocket>()
-  private trustedGoalFrames = new WeakSet<object>()
   private _consumeFrameAuthority(ws: WebSocket, frame: Record<string, unknown>, isFromBridge: boolean): boolean { return _consumeFrameAuthorityImpl.call(this as unknown as WsConnectionHost, ws, frame, isFromBridge) }
   private _rejectAuthority(ws: WebSocket, code: string, detail: string, frame?: Record<string, unknown>): void { _rejectAuthorityImpl.call(this as unknown as TurnDispatchHost, ws, code, detail, frame) }
   private _recoverTurnDispatchInbox(queue: import('./v3MasterRetryQueue.js').V3MasterRetryQueue): Promise<void> { return _recoverTurnDispatchInboxImpl.call(this as unknown as GatewayLifecycleHost, queue) }
@@ -1109,7 +921,6 @@ export class Gateway {
   private _handlePeerBrowserPresence(ws: object, peerKey: string | null, browserConnected: boolean): void { _handlePeerBrowserPresenceImpl.call(this as unknown as AskUserPermissionsHost, ws, peerKey, browserConnected) }
   private _sweepStalePendingPermissions(): void { _sweepStalePendingPermissionsImpl.call(this as unknown as AskUserPermissionsHost) }
   private bootAutoResume(): Promise<void> { return bootAutoResumeImpl.call(this as unknown as GatewayLifecycleHost) }
-  private _sessionOpenPreheatAt = new Map<string, number>()
   /** @internal */ _preheatSessionOnOpen(sessId: string, userId: string, row: { agentId?: string; modelId?: string }): void { _preheatSessionOnOpenImpl.call(this as unknown as AgentMessageHost, sessId, userId, row) }
   /** @internal */ handleEnginePreheat(req: IncomingMessage, res: ServerResponse): Promise<void> { return handleEnginePreheatImpl.call(this as unknown as ChannelHandlersHost, req, res) }
   private autoResumeFromHello(peers: AutoResumeFromHelloPeers, ws: WebSocket): Promise<void> { return autoResumeFromHelloImpl.call(this as unknown as WsConnectionHost, peers, ws) }

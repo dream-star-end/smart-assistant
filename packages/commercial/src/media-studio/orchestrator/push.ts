@@ -93,6 +93,7 @@ export function startStudioEventPump(input: {
         return
       }
       for (;;) {
+        // sast-ignore: SEC-SAST-UNBOUNDED-LOOP-AWAIT -- bounded keyset-paginated event drain (exits when batch < BATCH; cursor advances per page)
         const r: QueryResult<Row> = await input.pool.query<Row>(
           `${SELECT} WHERE e.id > $1::bigint ORDER BY e.id LIMIT $2`,
           [cursor.toString(), BATCH],

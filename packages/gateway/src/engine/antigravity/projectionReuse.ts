@@ -2,6 +2,7 @@
  * Persistent projection fingerprinting and in-place per-turn credential refresh
  * for AntigravityAdapter (OCV5-1133 Wave 2 + Wave 3).
  */
+import { createLogger } from '../../logger.js'
 import { createHash, randomBytes } from 'node:crypto'
 import { chmodSync, existsSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
@@ -20,6 +21,8 @@ import {
   createAntigravityTurnCredentialRefresher,
   formatAntigravityOauthTokenPayload,
 } from '../antigravityTurnCredentials.js'
+
+const failureLog = createLogger({ module: 'projectionReuse' })
 
 export type ProjectionLifecycleEventKind =
   | 'acquire'
@@ -133,15 +136,15 @@ function emitLifecycleEvent(
   if (opts.tracker) {
     try {
       opts.tracker.onLifecycleEvent(event)
-    } catch (err) {
-      void err /* lifecycle observer must never break teardown */
+    } catch {
+      // best-effort: tracker failure must not interrupt teardown
     }
   }
   if (opts.onLifecycleEvent && opts.onLifecycleEvent !== opts.tracker?.onLifecycleEvent) {
     try {
       opts.onLifecycleEvent(event)
-    } catch (err) {
-      void err /* lifecycle observer must never break teardown */
+    } catch {
+      // best-effort: the optional lifecycle observer cannot block teardown
     }
   }
 }
@@ -169,32 +172,32 @@ export function destroyAntigravityProjection(
     try {
       revoke()
     } catch (err) {
-      void err /* teardown continues even if revoke throws */
+      failureLog.warn('projection_revoke_failed', { errorType: err instanceof Error ? err.name : typeof err })
     }
   }
   if (cleanup) {
     try {
       cleanup({ persistSummaryCache: false })
     } catch (err) {
-      void err /* teardown is idempotent and must never throw */
+      failureLog.warn('projection_cleanup_failed', { errorType: err instanceof Error ? err.name : typeof err })
     }
   } else {
     try {
       cleanupAntigravityLaunch(projection, { persistSummaryCache: false })
     } catch (err) {
-      void err /* teardown is idempotent and must never throw */
+      failureLog.warn('projection_launch_cleanup_failed', { errorType: err instanceof Error ? err.name : typeof err })
     }
     // Always unlink per-turn credential files written by projectionReuse even for synthetic projections outside <root>/launch/.
     try {
       rmSync(join(projection.launchHome, '.gemini', 'antigravity-cli', 'antigravity-oauth-token'), { force: true })
     } catch (err) {
-      void err
+      failureLog.warn('projection_oauth_unlink_failed', { errorType: err instanceof Error ? err.name : typeof err })
     }
     if (projection.delegateContextFile) {
       try {
         rmSync(projection.delegateContextFile, { force: true })
       } catch (err) {
-        void err
+        failureLog.warn('projection_delegate_context_unlink_failed', { errorType: err instanceof Error ? err.name : typeof err })
       }
     }
   }

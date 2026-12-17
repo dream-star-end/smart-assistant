@@ -60,6 +60,9 @@ import {
   shutdownSessionOp,
 } from './remoteSwarm/operatorControl.js'
 
+import { activeMcpContexts } from './remotePool/swarmMcpContext.js'
+export { lookupRemoteSwarmMcpContext } from './remotePool/swarmMcpContext.js'
+
 export type {
   BoardPostRecord,
   RemoteSwarmLocation,
@@ -89,9 +92,6 @@ export {
   resolveRemoteSwarmMemberModel,
 }
 
-/** Process-local registry binding active coordinator & worker sessions to their
- *  HMAC-signed RemoteSwarm caller tokens for MCP subprocess env injection. */
-const activeMcpContexts = new Map<string, RemoteSwarmMcpContext>()
 const activeRuntimeBySession = new Map<string, RemoteSwarmRuntime>()
 let defaultRuntimeFactory: (() => RemoteSwarmRuntime) | null = null
 
@@ -103,10 +103,6 @@ export function setDefaultRemoteSwarmRuntimeFactory(
 
 export function resolveDefaultRemoteSwarmRuntime(): RemoteSwarmRuntime | null {
   return defaultRuntimeFactory ? defaultRuntimeFactory() : null
-}
-
-export function lookupRemoteSwarmMcpContext(sessionKey: string): RemoteSwarmMcpContext | undefined {
-  return activeMcpContexts.get(sessionKey.trim())
 }
 
 /**

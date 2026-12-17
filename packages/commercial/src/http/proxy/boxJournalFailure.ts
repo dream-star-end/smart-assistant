@@ -1,4 +1,3 @@
-import { unsentResumeChildClaimSql } from "./boxOrphanRecovery.js";
 /** Journal failure persistence and candidate selection. This module has no
  * runtime dependency on BoxDurableJournal. The caller retains the single
  * transaction/session lock and the complete prepared/owner-chain binder. */
@@ -118,21 +117,8 @@ export async function readBoxFallbackOutcome(input: BoxFailureLookupInput,
   return { kind: "identity", identity };
 }
 
-const STOPPED_FAILURE_CANDIDATE = `state='aborted' AND failure_code IS DISTINCT FROM 'USER_CANCELLED'
-            AND ctx->>'boxState'='failed_stopped'
-            AND ctx ? 'boxFirstFailure'
-            AND NOT (ctx ? 'boxReplayMessage') AND NOT (ctx ? 'boxToolHandoff')
-            AND NOT (ctx ? 'boxUsage')
-            AND NOT EXISTS (SELECT 1 FROM usage_records u
-              WHERE u.request_id=request_finalize_journal.request_id AND u.user_id=$1)
-            AND ($7::boolean IS FALSE OR CASE
-              WHEN jsonb_typeof(ctx->'boxFirstFailure'->'observedAtMs')='number'
-                AND (ctx->'boxFirstFailure'->>'observedAtMs') ~ '^[1-9][0-9]{0,15}$'
-              THEN (ctx->'boxFirstFailure'->>'observedAtMs')::bigint
-                BETWEEN FLOOR(EXTRACT(EPOCH FROM NOW()-INTERVAL '10 minutes')*1000)::bigint
-                AND FLOOR(EXTRACT(EPOCH FROM NOW()+INTERVAL '5 seconds')*1000)::bigint
-              ELSE FALSE END)`;
 type CandidateRow = { request_id: string; ctx: Record<string, unknown> };
+
 /** The caller already holds its transaction's exact session advisory lock.
  * Recheck normal candidates and only then failures on this SAME client. */
 export async function selectBoxReadOnlyCandidate(client: Pick<PoolClient, "query">,
@@ -142,18 +128,57 @@ export async function selectBoxReadOnlyCandidate(client: Pick<PoolClient, "query
   const column = input.stream === false ? "boxFallbackAlias" : "boxReplayFingerprint";
   const params = [input.uid.toString(), input.fingerprint.sessionId,
     input.fingerprint.turnKey, input.canonicalModel, column, input.key];
-  const query = (predicate: string, values: unknown[]) => client.query<CandidateRow>(
+  const normal = await client.query<CandidateRow>(
     `SELECT request_id,ctx FROM request_finalize_journal
       WHERE user_id=$1 AND ctx->>'boxSessionId'=$2
         AND ctx->>'boxTurnKey'=$3 AND ctx->>'model'=$4 AND ctx->>$5=$6
-        AND (${unsentResumeChildClaimSql("request_finalize_journal")}) IS NOT TRUE
-        AND (${predicate}) LIMIT 2`, values);
-  const normal = await query(`NOT (state='aborted' AND NOT (ctx ? 'boxReplayMessage')
-    AND COALESCE(ctx->>'boxState','') IN ('failed_stopped','prestart_stopped'))`, params);
+        AND (request_finalize_journal.state='inflight'
+          AND request_finalize_journal.ctx->>'boxInvocationRecovery'='v1'
+          AND request_finalize_journal.ctx->>'boxState'='unknown'
+          AND request_finalize_journal.ctx->>'boxUnknownPhase'='resume_publish_unsent'
+          AND NOT (request_finalize_journal.ctx ? 'boxToolHandoff')
+          AND NOT (request_finalize_journal.ctx ? 'boxReplayMessage')
+          AND NOT (request_finalize_journal.ctx ? 'boxTerminalProof')
+          AND NOT (request_finalize_journal.ctx ? 'boxResumeRequestId')
+          AND NOT (request_finalize_journal.ctx ? 'boxCancelIntent')
+          AND NOT (request_finalize_journal.ctx ? 'boxStaleResumeStop')) IS NOT TRUE
+        AND (NOT (state='aborted' AND NOT (ctx ? 'boxReplayMessage')
+          AND COALESCE(ctx->>'boxState','') IN ('failed_stopped','prestart_stopped'))) LIMIT 2`,
+    params,
+  );
   if (normal.rows.length > 1) throw new ErrorType("BOX_CALL_AMBIGUOUS");
   if (normal.rows[0]) return { row: normal.rows[0], failureOnly: false };
   if (!input.includeFailure) return null;
-  const failed = await query(STOPPED_FAILURE_CANDIDATE, [...params, input.legacyUnsigned]);
+  const failed = await client.query<CandidateRow>(
+    `SELECT request_id,ctx FROM request_finalize_journal
+      WHERE user_id=$1 AND ctx->>'boxSessionId'=$2
+        AND ctx->>'boxTurnKey'=$3 AND ctx->>'model'=$4 AND ctx->>$5=$6
+        AND (request_finalize_journal.state='inflight'
+          AND request_finalize_journal.ctx->>'boxInvocationRecovery'='v1'
+          AND request_finalize_journal.ctx->>'boxState'='unknown'
+          AND request_finalize_journal.ctx->>'boxUnknownPhase'='resume_publish_unsent'
+          AND NOT (request_finalize_journal.ctx ? 'boxToolHandoff')
+          AND NOT (request_finalize_journal.ctx ? 'boxReplayMessage')
+          AND NOT (request_finalize_journal.ctx ? 'boxTerminalProof')
+          AND NOT (request_finalize_journal.ctx ? 'boxResumeRequestId')
+          AND NOT (request_finalize_journal.ctx ? 'boxCancelIntent')
+          AND NOT (request_finalize_journal.ctx ? 'boxStaleResumeStop')) IS NOT TRUE
+        AND (state='aborted' AND failure_code IS DISTINCT FROM 'USER_CANCELLED'
+          AND ctx->>'boxState'='failed_stopped'
+          AND ctx ? 'boxFirstFailure'
+          AND NOT (ctx ? 'boxReplayMessage') AND NOT (ctx ? 'boxToolHandoff')
+          AND NOT (ctx ? 'boxUsage')
+          AND NOT EXISTS (SELECT 1 FROM usage_records u
+            WHERE u.request_id=request_finalize_journal.request_id AND u.user_id=$1)
+          AND ($7::boolean IS FALSE OR CASE
+            WHEN jsonb_typeof(ctx->'boxFirstFailure'->'observedAtMs')='number'
+              AND (ctx->'boxFirstFailure'->>'observedAtMs') ~ '^[1-9][0-9]{0,15}$'
+            THEN (ctx->'boxFirstFailure'->>'observedAtMs')::bigint
+              BETWEEN FLOOR(EXTRACT(EPOCH FROM NOW()-INTERVAL '10 minutes')*1000)::bigint
+              AND FLOOR(EXTRACT(EPOCH FROM NOW()+INTERVAL '5 seconds')*1000)::bigint
+            ELSE FALSE END)) LIMIT 2`,
+    [...params, input.legacyUnsigned],
+  );
   if (failed.rows.length > 1) throw new ErrorType("BOX_CALL_AMBIGUOUS");
   return failed.rows[0] ? { row: failed.rows[0], failureOnly: true } : null;
 }

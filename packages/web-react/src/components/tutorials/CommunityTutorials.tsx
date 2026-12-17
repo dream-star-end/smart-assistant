@@ -33,7 +33,7 @@ import type {
   CommunityTutorialSummary,
   TutorialLeakReport,
 } from '../../lib/types'
-import { Markdown } from '../Markdown'
+import { Markdown } from '../../hooks/sharedRenderers'
 import { Alert, Badge, Button, Field, Input, ListSkeleton, Select, Textarea, useConfirm, useToast } from '../ui'
 import { PublishFromSessionDialog } from './PublishFromSessionDialog'
 import { SnapshotTutorialDetail } from './SnapshotTutorialDetail'

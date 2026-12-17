@@ -6,7 +6,10 @@ import { createMemoryAuthSession } from '../../lib/authSession'
 import { shotCard } from '../../lib/studio/model'
 import type { StudioProjectView } from '../../lib/studio/types'
 import { prefetchMarkdownImpl } from '../Markdown'
-import { StudioDirector, type StudioDirectorProps } from './StudioDirector'
+import { loadBeforeAll } from '../../test/moduleLoad'
+import { preloadDirectorCards, StudioDirector, type StudioDirectorProps } from './StudioDirector'
+
+loadBeforeAll(preloadDirectorCards)
 
 afterEach(() => {
   cleanup()

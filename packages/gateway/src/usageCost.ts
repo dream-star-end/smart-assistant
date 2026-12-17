@@ -12,6 +12,9 @@
  * 优先按平台真实 model_pricing + 实际 token 回算，查无定价时再回退并标 costImprecise。
  */
 
+import { lookupPlatformPricing, type PlatformPricing } from './execEnv/catalogPricing.js'
+export { lookupPlatformPricing, _setPlatformPricingLookupForTests, type PlatformPricing } from './execEnv/catalogPricing.js'
+
 import {
   composeMultiplier,
   computeCostFen,
@@ -26,9 +29,10 @@ import {
 import {
   getModelCatalogClient,
   lookupCatalogAgentMultiplier,
-  type LocalCatalogPricing,
   type LocalCatalogView,
 } from './modelCatalogClient.js'
+
+let testCatalogView: LocalCatalogView | null = null
 
 export interface UsageCostTokens {
   cost?: number
@@ -43,23 +47,6 @@ export interface UsageCostTokens {
   costImprecise?: boolean
   /** fail-closed 原因,仅内部排查;不作为对外协议字段。 */
   costImpreciseReason?: string
-}
-
-export interface PlatformPricing {
-  inputPerMtok: string | number | bigint
-  outputPerMtok: string | number | bigint
-  cacheReadPerMtok: string | number | bigint
-  cacheWritePerMtok: string | number | bigint
-  multiplier: string
-}
-
-type PricingLookup = (modelId: string) => Promise<PlatformPricing | null>
-
-let testLookup: PricingLookup | null = null
-let testCatalogView: LocalCatalogView | null = null
-
-export function _setPlatformPricingLookupForTests(fn: PricingLookup | null): void {
-  testLookup = fn
 }
 
 /** 测试注入一份已 parse 的 catalog 投影,用来验倍率字段在/不在的区分。 */
@@ -87,31 +74,6 @@ export function estimatePlatformCostUsd(
     },
   )
   return fenToUsd(fen)
-}
-
-function catalogPricingToPlatform(p: LocalCatalogPricing): PlatformPricing {
-  return {
-    inputPerMtok: p.inputPerMtok,
-    outputPerMtok: p.outputPerMtok,
-    cacheReadPerMtok: p.cacheReadPerMtok,
-    cacheWritePerMtok: p.cacheWritePerMtok,
-    multiplier: p.multiplier,
-  }
-}
-
-export async function lookupPlatformPricing(modelId: string): Promise<PlatformPricing | null> {
-  if (testLookup) return testLookup(modelId)
-  if (!modelId) return null
-  const client = getModelCatalogClient()
-  if (!client.configured) return null
-  try {
-    const view = await client.getView()
-    const canonical = view.canonicalize(modelId)
-    const row = view.resolve(canonical)
-    return row?.pricing ? catalogPricingToPlatform(row.pricing) : null
-  } catch {
-    return null
-  }
 }
 
 function markImprecise(usage: UsageCostTokens, reason: string): void {

@@ -6,26 +6,6 @@ export interface FailedStartSource {
   dispatchId: string
 }
 
-const zeroCounter = (alias: string, key: string) =>
-  `jsonb_typeof(${alias}.usage->'${key}')='number' AND (${alias}.usage->>'${key}')='0'`
-
-const zeroUsage = (alias: string) =>
-  `${alias}.usage->>'model' IS NOT NULL AND ${zeroCounter(alias, 'inputTokens')} AND ${zeroCounter(alias, 'outputTokens')} AND ${zeroCounter(alias, 'cacheReadTokens')} AND ${zeroCounter(alias, 'cacheCreationTokens')}`
-
-const emptyUsage = (alias: string) => `${alias}.usage='{}'::jsonb`
-
-const sameModelPair = (a: string, b: string) =>
-  `(${a}=${b} OR ${a}=(${b}) || '-remote' OR ${b}=(${a}) || '-remote')`
-
-const sameDispatchRoute = (alias: string) =>
-  `((${alias}.model=f.model AND ${alias}.agent_id=f.agent_id) OR ($6::text IS NOT NULL AND $7::text IS NOT NULL AND f.model IN ($6::text,$7::text) AND ${alias}.model IN (f.model,$6::text,$7::text) AND ${alias}.agent_id=f.agent_id))`
-
-const verifiedEmptyUsageTape = (tapeAlias: string, dispatchAlias: string) =>
-  `${emptyUsage(tapeAlias)} AND ${tapeAlias}.dispatch_id IS NOT NULL AND ${tapeAlias}.attempt_no IS NOT NULL AND ${tapeAlias}.client_message_id IS NOT NULL AND ${tapeAlias}.agent_id=f.agent_id AND EXISTS (SELECT 1 FROM turn_dispatches ${dispatchAlias} WHERE ${dispatchAlias}.dispatch_id=${tapeAlias}.dispatch_id AND ${dispatchAlias}.attempt_no=${tapeAlias}.attempt_no AND ${dispatchAlias}.client_message_id=${tapeAlias}.client_message_id AND ${dispatchAlias}.user_id=$4::bigint AND ${dispatchAlias}.session_id=$1 AND ${dispatchAlias}.status='terminal' AND ${dispatchAlias}.outcome IN ('crashed','interrupted') AND ${dispatchAlias}.accepted_at IS NOT NULL AND ${sameDispatchRoute(dispatchAlias)})`
-
-const eligiblePriorUnfinishedTape = (tapeAlias: string, dispatchAlias: string) =>
-  `${tapeAlias}.status IN ('crashed','interrupted') AND ${tapeAlias}.finalized_at IS NOT NULL AND (((${zeroUsage(tapeAlias)}) AND ${sameModelPair('f.model', `${tapeAlias}.usage->>'model'`)}) OR (${verifiedEmptyUsageTape(tapeAlias, dispatchAlias)}))`
-
 /**
  * A first turn that ended as crashed or interrupted with zero-token usage OR an
  * empty `{}` usage object (e.g. a synthetic `SERVICE_RESTART` tape finalized
@@ -80,7 +60,12 @@ export async function readFailedStartSource(
           WHERE status IN ('crashed','interrupted') AND finalized_at IS NOT NULL
             AND client_message_id IS NOT NULL
             AND dispatch_id IS NOT NULL AND attempt_no IS NOT NULL
-            AND ((${zeroUsage('root')}) OR ${emptyUsage('root')})
+            AND ((root.usage->>'model' IS NOT NULL
+                  AND jsonb_typeof(root.usage->'inputTokens')='number' AND (root.usage->>'inputTokens')='0'
+                  AND jsonb_typeof(root.usage->'outputTokens')='number' AND (root.usage->>'outputTokens')='0'
+                  AND jsonb_typeof(root.usage->'cacheReadTokens')='number' AND (root.usage->>'cacheReadTokens')='0'
+                  AND jsonb_typeof(root.usage->'cacheCreationTokens')='number' AND (root.usage->>'cacheCreationTokens')='0')
+                 OR root.usage='{}'::jsonb)
        ), failed AS (
          SELECT d.dispatch_id AS dispatch_id,d.model::text AS model,d.agent_id::text AS agent_id
            FROM turn_dispatches d JOIN candidate z ON z.dispatch_id=d.dispatch_id
@@ -89,7 +74,7 @@ export async function readFailedStartSource(
             AND d.status='terminal' AND d.outcome IN ('crashed','interrupted') AND d.accepted_at IS NOT NULL
             AND d.agent_id=z.agent_id
             AND d.model IS NOT NULL AND d.model<>'gpt-image-2'
-            AND (${emptyUsage('z')} OR ${sameModelPair('d.model', "z.usage->>'model'")})
+            AND (z.usage='{}'::jsonb OR (d.model=z.usage->>'model' OR d.model=(z.usage->>'model') || '-remote' OR z.usage->>'model'=(d.model) || '-remote'))
           ORDER BY d.attempt_no DESC,d.admitted_at DESC LIMIT 1
        )
        SELECT z.tape_id,z.tape_sha256,f.dispatch_id,f.model,f.agent_id,
@@ -101,14 +86,23 @@ export async function readFailedStartSource(
                    AND d3.dispatch_id<>f.dispatch_id
                    AND d3.status='terminal'
                    AND d3.outcome IN ('crashed','interrupted','executed_error','not_accepted')
-                   AND ${sameDispatchRoute('d3')}
+                   AND ((d3.model=f.model AND d3.agent_id=f.agent_id) OR ($6::text IS NOT NULL AND $7::text IS NOT NULL AND f.model IN ($6::text,$7::text) AND d3.model IN (f.model,$6::text,$7::text) AND d3.agent_id=f.agent_id))
               ), ARRAY[]::text[]) AS prior_failed_client_message_ids,
               COALESCE((
                 SELECT jsonb_agg(jsonb_build_object('tapeId', t5.tape_id, 'tapeSha256', t5.tape_sha256))
                   FROM client_session_turn_tapes t5
                  WHERE t5.session_id=$1 AND t5.user_id=$2
                    AND t5.tape_id<>z.tape_id
-                   AND ${eligiblePriorUnfinishedTape('t5', 'd_t5')}
+                   AND t5.status IN ('crashed','interrupted') AND t5.finalized_at IS NOT NULL
+                   AND (((t5.usage->>'model' IS NOT NULL
+                          AND jsonb_typeof(t5.usage->'inputTokens')='number' AND (t5.usage->>'inputTokens')='0'
+                          AND jsonb_typeof(t5.usage->'outputTokens')='number' AND (t5.usage->>'outputTokens')='0'
+                          AND jsonb_typeof(t5.usage->'cacheReadTokens')='number' AND (t5.usage->>'cacheReadTokens')='0'
+                          AND jsonb_typeof(t5.usage->'cacheCreationTokens')='number' AND (t5.usage->>'cacheCreationTokens')='0')
+                         AND (f.model=t5.usage->>'model' OR f.model=(t5.usage->>'model') || '-remote' OR t5.usage->>'model'=(f.model) || '-remote'))
+                        OR (t5.usage='{}'::jsonb AND t5.dispatch_id IS NOT NULL AND t5.attempt_no IS NOT NULL AND t5.client_message_id IS NOT NULL AND t5.agent_id=f.agent_id
+                            AND EXISTS (SELECT 1 FROM turn_dispatches d_t5 WHERE d_t5.dispatch_id=t5.dispatch_id AND d_t5.attempt_no=t5.attempt_no AND d_t5.client_message_id=t5.client_message_id AND d_t5.user_id=$4::bigint AND d_t5.session_id=$1 AND d_t5.status='terminal' AND d_t5.outcome IN ('crashed','interrupted') AND d_t5.accepted_at IS NOT NULL
+                                        AND ((d_t5.model=f.model AND d_t5.agent_id=f.agent_id) OR ($6::text IS NOT NULL AND $7::text IS NOT NULL AND f.model IN ($6::text,$7::text) AND d_t5.model IN (f.model,$6::text,$7::text) AND d_t5.agent_id=f.agent_id)))))
               ), '[]'::jsonb) AS prior_zero_crashed_tapes
          FROM candidate z
          JOIN failed f ON TRUE
@@ -125,7 +119,16 @@ export async function readFailedStartSource(
           -- Every other tape must itself be a finalized same-route zero-token or dispatch-verified empty-usage crash/interrupt.
           AND NOT EXISTS (SELECT 1 FROM client_session_turn_tapes t2
              WHERE t2.session_id=$1 AND t2.user_id=$2 AND t2.tape_id<>z.tape_id
-               AND (${eligiblePriorUnfinishedTape('t2', 'd_t2')}) IS NOT TRUE)
+               AND (t2.status IN ('crashed','interrupted') AND t2.finalized_at IS NOT NULL
+                    AND (((t2.usage->>'model' IS NOT NULL
+                           AND jsonb_typeof(t2.usage->'inputTokens')='number' AND (t2.usage->>'inputTokens')='0'
+                           AND jsonb_typeof(t2.usage->'outputTokens')='number' AND (t2.usage->>'outputTokens')='0'
+                           AND jsonb_typeof(t2.usage->'cacheReadTokens')='number' AND (t2.usage->>'cacheReadTokens')='0'
+                           AND jsonb_typeof(t2.usage->'cacheCreationTokens')='number' AND (t2.usage->>'cacheCreationTokens')='0')
+                          AND (f.model=t2.usage->>'model' OR f.model=(t2.usage->>'model') || '-remote' OR t2.usage->>'model'=(f.model) || '-remote'))
+                         OR (t2.usage='{}'::jsonb AND t2.dispatch_id IS NOT NULL AND t2.attempt_no IS NOT NULL AND t2.client_message_id IS NOT NULL AND t2.agent_id=f.agent_id
+                             AND EXISTS (SELECT 1 FROM turn_dispatches d_t2 WHERE d_t2.dispatch_id=t2.dispatch_id AND d_t2.attempt_no=t2.attempt_no AND d_t2.client_message_id=t2.client_message_id AND d_t2.user_id=$4::bigint AND d_t2.session_id=$1 AND d_t2.status='terminal' AND d_t2.outcome IN ('crashed','interrupted') AND d_t2.accepted_at IS NOT NULL
+                                         AND ((d_t2.model=f.model AND d_t2.agent_id=f.agent_id) OR ($6::text IS NOT NULL AND $7::text IS NOT NULL AND f.model IN ($6::text,$7::text) AND d_t2.model IN (f.model,$6::text,$7::text) AND d_t2.agent_id=f.agent_id)))))) IS NOT TRUE)
           -- Archived hot rows are real user-visible history.
           AND NOT EXISTS (SELECT 1 FROM client_session_archive_chunks a
              WHERE a.session_id=$1 AND a.user_id=$2)
@@ -139,7 +142,7 @@ export async function readFailedStartSource(
                  OR (
                    u.dispatch_id IS NOT NULL
                    AND u.model IS NOT NULL AND u.model<>'gpt-image-2'
-                   AND ${sameModelPair('f.model', 'u.model')}
+                   AND (f.model=u.model OR f.model=(u.model) || '-remote' OR u.model=(f.model) || '-remote')
                    AND EXISTS (
                      SELECT 1 FROM turn_dispatches d_u
                       WHERE d_u.dispatch_id=u.dispatch_id
@@ -147,7 +150,7 @@ export async function readFailedStartSource(
                         AND d_u.status='terminal'
                         AND d_u.outcome IN ('crashed','interrupted','executed_error')
                         AND d_u.accepted_at IS NOT NULL
-                        AND ${sameDispatchRoute('d_u')}
+                        AND ((d_u.model=f.model AND d_u.agent_id=f.agent_id) OR ($6::text IS NOT NULL AND $7::text IS NOT NULL AND f.model IN ($6::text,$7::text) AND d_u.model IN (f.model,$6::text,$7::text) AND d_u.agent_id=f.agent_id))
                    )
                  )
                ) IS NOT TRUE)
@@ -160,7 +163,7 @@ export async function readFailedStartSource(
                  OR (d2.client_message_id=$5 AND d2.status='admitted' AND d2.accepted_at IS NULL)
                  OR (d2.status='terminal'
                      AND d2.outcome IN ('crashed','interrupted','executed_error','not_accepted')
-                     AND ${sameDispatchRoute('d2')})) IS NOT TRUE)`,
+                     AND ((d2.model=f.model AND d2.agent_id=f.agent_id) OR ($6::text IS NOT NULL AND $7::text IS NOT NULL AND f.model IN ($6::text,$7::text) AND d2.model IN (f.model,$6::text,$7::text) AND d2.agent_id=f.agent_id)))) IS NOT TRUE)`,
       [
         sessionId,
         `c:${uid}`,

@@ -21,7 +21,7 @@ import {
   expireGrokRouteContextByLease,
 } from "../account-pool/groups.js";
 import { renewCodexRouteContext } from "../account-pool/codexRouteRenewal.js";
-import { activePoolWhere } from "../account-pool/poolCandidates.js";
+import { accountPoolChannelFor } from "../account-pool/poolCandidates.js";
 import {
   ContainerStaleBindingError,
   pickCodexAccountForBindingInTx,
@@ -316,13 +316,16 @@ export function createCodexBindingHandle(deps: {
         const row = lookup.rows[0];
         if (row.state !== "active") return null;
         if (row.account_id === null) {
-          const poolPredicate = activePoolWhere({ provider: "codex", groupId: desiredGroupId });
-          const poolCount = await client.query<{ cnt: string }>(
-            `SELECT count(*)::text AS cnt
-               FROM claude_accounts
-              WHERE ${poolPredicate.clauses.join(" AND ")}`,
-            poolPredicate.params,
-          );
+          const channel = accountPoolChannelFor("codex");
+          const hasGroup = desiredGroupId !== undefined && desiredGroupId !== null;
+          const [poolSql, poolParams] = channel !== null
+            ? hasGroup
+              ? [`SELECT count(*)::text AS cnt FROM claude_accounts WHERE status = 'active' AND provider = $1 AND runtime_channel = $2 AND group_id = $3`, ["codex", channel, String(desiredGroupId)]]
+              : [`SELECT count(*)::text AS cnt FROM claude_accounts WHERE status = 'active' AND provider = $1 AND runtime_channel = $2`, ["codex", channel]]
+            : hasGroup
+              ? [`SELECT count(*)::text AS cnt FROM claude_accounts WHERE status = 'active' AND provider = $1 AND group_id = $2`, ["codex", String(desiredGroupId)]]
+              : [`SELECT count(*)::text AS cnt FROM claude_accounts WHERE status = 'active' AND provider = $1`, ["codex"]];
+          const poolCount = await client.query<{ cnt: string }>(poolSql, poolParams);
           if (Number(poolCount.rows[0]?.cnt ?? "0") === 0) return null;
           const ageSec = Number(row.age_seconds ?? "0");
           if (Number.isFinite(ageSec) && ageSec < 60) {

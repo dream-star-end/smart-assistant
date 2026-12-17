@@ -131,35 +131,66 @@ async function findActiveRun(
   input: { userId: bigint; model: VerificationModel; sessionId: string },
   lock: "update" | "share",
 ): Promise<AdmissionRow | null> {
+  const sql =
+    lock === "update"
+      ? `SELECT vr.id::text AS run_id,
+                CASE
+                  WHEN ds.phase IN ('canary','finalizing') AND ds.candidate_release=vr.expected_release
+                    THEN ds.candidate_release
+                  WHEN ds.active_release=vr.expected_release THEN ds.active_release
+                  ELSE NULL
+                END AS release_id,
+                ds.generation::text AS generation,
+                vr.session_prefix
+           FROM verification_runs vr
+           CROSS JOIN deploy_state ds
+          WHERE ds.singleton=true
+            AND vr.status='active'
+            AND vr.expires_at > NOW()
+            AND vr.user_id=$1
+            AND $2 = ANY(vr.allowed_models)
+            AND $3 LIKE vr.session_prefix || '%'
+            AND vr.token_hash=encode(public.digest(convert_to(vr.session_prefix,'UTF8'),'sha256'),'hex')
+            AND vr.expected_generation=ds.generation
+            AND vr.expected_release = CASE
+                  WHEN ds.phase IN ('canary','finalizing') AND ds.candidate_release=vr.expected_release
+                    THEN ds.candidate_release
+                  WHEN ds.active_release=vr.expected_release THEN ds.active_release
+                  ELSE NULL
+                END
+          ORDER BY vr.expires_at DESC
+          LIMIT 1
+          FOR UPDATE OF vr`
+      : `SELECT vr.id::text AS run_id,
+                CASE
+                  WHEN ds.phase IN ('canary','finalizing') AND ds.candidate_release=vr.expected_release
+                    THEN ds.candidate_release
+                  WHEN ds.active_release=vr.expected_release THEN ds.active_release
+                  ELSE NULL
+                END AS release_id,
+                ds.generation::text AS generation,
+                vr.session_prefix
+           FROM verification_runs vr
+           CROSS JOIN deploy_state ds
+          WHERE ds.singleton=true
+            AND vr.status='active'
+            AND vr.expires_at > NOW()
+            AND vr.user_id=$1
+            AND $2 = ANY(vr.allowed_models)
+            AND $3 LIKE vr.session_prefix || '%'
+            AND vr.token_hash=encode(public.digest(convert_to(vr.session_prefix,'UTF8'),'sha256'),'hex')
+            AND vr.expected_generation=ds.generation
+            AND vr.expected_release = CASE
+                  WHEN ds.phase IN ('canary','finalizing') AND ds.candidate_release=vr.expected_release
+                    THEN ds.candidate_release
+                  WHEN ds.active_release=vr.expected_release THEN ds.active_release
+                  ELSE NULL
+                END
+          ORDER BY vr.expires_at DESC
+          LIMIT 1
+          FOR SHARE OF vr`;
   const found = await client.query<AdmissionRow>(
-    `SELECT vr.id::text AS run_id,
-            CASE
-              WHEN ds.phase IN ('canary','finalizing') AND ds.candidate_release=vr.expected_release
-                THEN ds.candidate_release
-              WHEN ds.active_release=vr.expected_release THEN ds.active_release
-              ELSE NULL
-            END AS release_id,
-            ds.generation::text AS generation,
-            vr.session_prefix
-       FROM verification_runs vr
-       CROSS JOIN deploy_state ds
-      WHERE ds.singleton=true
-        AND vr.status='active'
-        AND vr.expires_at > NOW()
-        AND vr.user_id=$1
-        AND $2 = ANY(vr.allowed_models)
-        AND $3 LIKE vr.session_prefix || '%'
-        AND vr.token_hash=encode(public.digest(convert_to(vr.session_prefix,'UTF8'),'sha256'),'hex')
-        AND vr.expected_generation=ds.generation
-        AND vr.expected_release = CASE
-              WHEN ds.phase IN ('canary','finalizing') AND ds.candidate_release=vr.expected_release
-                THEN ds.candidate_release
-              WHEN ds.active_release=vr.expected_release THEN ds.active_release
-              ELSE NULL
-            END
-      ORDER BY vr.expires_at DESC
-      LIMIT 1
-      FOR ${lock === "update" ? "UPDATE" : "SHARE"} OF vr`,
+    sql,
     [input.userId.toString(), input.model, input.sessionId],
   );
   const row = found.rows[0];

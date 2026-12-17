@@ -1,3 +1,4 @@
+import { createLogger } from '../logger.js'
 import type {
   AssistantInflightPushReason,
   AssistantScheduleItem,
@@ -24,6 +25,8 @@ import type { AssistantCallbackInbox } from './callbackInbox.js'
 import type { MasterChatAppsPushInput } from './masterSessionsBridge.js'
 import { AssistantError, type Body, field, sameAssistantUserId } from './operations.js'
 import { isAssistantOrchestratorSession } from './orchestratorGuard.js'
+
+const failureLog = createLogger({ module: 'schedules' })
 
 const SYSTEM_SCHEDULE_ID_PREFIXES = [
   'system:',
@@ -269,7 +272,7 @@ export async function deliverAssistantCronOrigin(
     try {
       if (!reused) opts.emitInflightPush?.(uid, 'callback', cronCallbackJobId)
     } catch (err) {
-      void err
+      failureLog.warn('cron_inflight_push_failed', { errorType: err instanceof Error ? err.name : typeof err })
     }
     return { kind: 'injected' }
   }
@@ -283,7 +286,7 @@ export async function deliverAssistantCronOrigin(
         text: formatAssistantCronChatAppsText(job),
       })
     } catch (err) {
-      void err
+      failureLog.warn('cron_chat_notification_failed', { errorType: err instanceof Error ? err.name : typeof err })
     }
   }
   return result

@@ -35,7 +35,7 @@ import { loadKmsKey } from '../crypto/keys.js'
 import { getPool } from '../db/index.js'
 import { query } from '../db/queries.js'
 import type { AccountHealthTracker } from './health.js'
-import { activePoolWhere } from './poolCandidates.js'
+import { accountPoolChannelFor, activePoolWhere } from './poolCandidates.js'
 import type { PoolOutcome } from './policy/outcome.js'
 import { defaultHash, wrhScore } from './policy/select.js'
 import { affinitySettings, noteAdmission, resolveAffinity, underRateCap } from './policy/affinity.js'
@@ -1902,22 +1902,18 @@ export async function pickOfficialOAuthAccountForBindingInTx(
   // 规则(codex → OC_CODEX_ACCOUNT_RUNTIME_CHANNEL,grok → 本 runtime channel)
   // 由 poolCandidates.accountPoolChannelFor 单点决定,与 scheduler.pick /
   // hasActiveOfficialOAuthAccountInGroup / codexBinding.acquire 探针同源。
-  const { clauses: where, params } = activePoolWhere({ provider, groupId: deps.groupId })
-
-  const res = await client.query<{ id: string; plan: AccountPlan; health_score: number }>(
-    `SELECT id::text AS id, plan, health_score
-     FROM claude_accounts
-     WHERE ${where.join(' AND ')}
-     ORDER BY id`,
-    params,
-  )
+  const channel = accountPoolChannelFor(provider)
+  const hasGroup = deps.groupId !== undefined && deps.groupId !== null
+  const [sql, params] = channel !== null
+    ? hasGroup
+      ? [`SELECT id::text AS id, plan, health_score FROM claude_accounts WHERE status = 'active' AND provider = $1 AND runtime_channel = $2 AND group_id = $3 ORDER BY id`, [provider, channel, String(deps.groupId)]]
+      : [`SELECT id::text AS id, plan, health_score FROM claude_accounts WHERE status = 'active' AND provider = $1 AND runtime_channel = $2 ORDER BY id`, [provider, channel]]
+    : hasGroup
+      ? [`SELECT id::text AS id, plan, health_score FROM claude_accounts WHERE status = 'active' AND provider = $1 AND group_id = $2 ORDER BY id`, [provider, String(deps.groupId)]]
+      : [`SELECT id::text AS id, plan, health_score FROM claude_accounts WHERE status = 'active' AND provider = $1 ORDER BY id`, [provider]]
+  const res = await client.query<{ id: string; plan: AccountPlan; health_score: number }>(sql, params)
   if (res.rows.length === 0) return null
-
-  // rendezvous-hash sticky:对每个候选计算 hash(`sessionId:id`),取最大。
-  // 故意不带 weight 因子 — codex 容器与账号绑定是 provision-once 的物理关系,
-  // 应该稳定;weight(health/quota/subscription)的"软"波动不该把已绑定容器迁
-  // 到别处。容器侧只在账号被显式 disable 时通过独立 codexDisableFanout 路径
-  // 触发重新绑定。这里不进 inflight、不解密 token、不调 health。
+  // rendezvous-hash sticky:对每个候选计算 hash(`sessionId:id`),取最大;不带 weight 因子保持绑定稳定。
   let bestIdx = 0
   let bestScore = hash(`${sessionId}:${res.rows[0].id}`)
   for (let i = 1; i < res.rows.length; i += 1) {

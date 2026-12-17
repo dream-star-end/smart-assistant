@@ -7,7 +7,7 @@ import {
 } from "lucide-react";
 import { useId, useMemo, useRef, useState, type DragEvent, type ReactElement } from "react";
 import { useSignedDownload } from "../hooks/useSignedMedia";
-import { LibraryFileTile } from "./library/LibraryFileVisual";
+import { LibraryFileTile } from "../hooks/assets/LibraryFileVisual";
 import { formatBytes } from "../lib/chat/download";
 import type { AuthSession, ProjectAsset, Session } from "../lib/types";
 import { cn } from "../lib/utils";

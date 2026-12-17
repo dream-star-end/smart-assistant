@@ -3811,7 +3811,13 @@ await check("T42 设置壳 390 单列可切各分区（含内嵌记忆）、1440
       await openDialog.waitFor({ state: "hidden", timeout: 2000 }).catch(() => {});
     }
     if (DEFAULT_VIEWPORT) await page.setViewportSize(DEFAULT_VIEWPORT);
-    await page.evaluate(() => document.documentElement.classList.remove("dark"));
+    await page.evaluate(
+      () =>
+        new Promise((resolve) => {
+          document.documentElement.classList.remove("dark");
+          requestAnimationFrame(() => resolve(undefined));
+        }),
+    );
   }
 });
 

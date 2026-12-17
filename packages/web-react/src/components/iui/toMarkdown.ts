@@ -6,7 +6,7 @@
  */
 import { parseSystemActionReference } from "@openclaude/protocol/systemActions";
 import { isNextBlockCode } from "../../lib/nextBlock";
-import { normalizeInlineUiFences } from "../../lib/uiFence";
+import { neutralizeUiFenceLanguagesForRender, normalizeInlineUiFences } from "../../lib/uiFence";
 import { biliToMarkdown } from "./biliMarkdown";
 import { blogToMarkdown } from "./blogMarkdown";
 import { computeOutputs } from "./formula";
@@ -423,14 +423,6 @@ const FENCE_OPEN = /^( {0,3})(`{3,}|~{3,})[ \t]*([^\s`]*)[^\n`]*$/;
  * `streaming` = 最后一个未闭合的 ui 围栏按半截处理(能转多少转多少);否则未闭合的也按完整处理。
  */
 type UiFencesToMarkdownOptions = { systemActionReferences?: "preserve" | "plain" };
-/** Render-only: downgraded user text must not manufacture a new native UI fence. */
-function neutralizeUiFenceLanguagesForRender(text: string): string {
-  // Markdown decodes character references/backslash escapes in info strings. Encoded
-  // languages are deliberately plain here; no downgraded text may manufacture native UI.
-  return text.replace(/(`{3,}|~{3,})([^\r\n]*)/g, (whole, fence: string, info: string) =>
-    /^[ \t]*ui(?=\s|$)/i.test(info) || /[&\\]/.test(info) ? `${fence}json` : whole,
-  );
-}
 export function uiFencesToMarkdown(text: string, streaming = false, options: UiFencesToMarkdownOptions = {}): string {
   const rendering = options.systemActionReferences !== undefined;
   if (rendering ? !/`{3,}|~{3,}/.test(text) : !text.includes("```ui") && !text.includes("~~~ui")) return text;

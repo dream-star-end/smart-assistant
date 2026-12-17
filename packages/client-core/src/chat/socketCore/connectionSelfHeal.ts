@@ -177,8 +177,8 @@ export function teardownStaleConnectingSocket(
   }
   try {
     ws.close(WS_CLOSE_CODE_STALLED, closeReason)
-  } catch (err) {
-    void err
+  } catch {
+    // best-effort: socket state is already detached and queued for replay
   }
 }
 
@@ -195,8 +195,8 @@ export function forceCloseTimedOutHandshake(
   detachSocketHandlers(ws)
   try {
     ws.close(WS_CLOSE_CODE_CONNECT_TIMEOUT, 'connect handshake timeout')
-  } catch (err) {
-    void err
+  } catch {
+    // best-effort: synthetic close drives recovery even if the transport is gone
   }
   onSyntheticClose(ctx, ws, {
     code: WS_CLOSE_CODE_CONNECT_TIMEOUT,
@@ -217,8 +217,8 @@ function closeOnPingTimeout(
   const code = label === 'keepalive' ? 4001 : 4000
   try {
     ws.close(code, `${label} ping timeout`)
-  } catch (err) {
-    void err
+  } catch {
+    // best-effort: the socket may close between the state check and the ping timeout
   }
 }
 

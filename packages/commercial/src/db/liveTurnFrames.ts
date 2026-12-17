@@ -27,6 +27,13 @@ import {
   upsertLiveUnitCheckpoint,
 } from "./liveUnitCheckpoints.js";
 import { decodeTapePayloadAsync } from "./tapePayloadCodec.js";
+import { withTx } from "./liveFrameTransaction.js";
+import {
+  type PruneRetiredLiveFramesResult,
+  pruneRetiredBatches,
+  pruneLegacyRetiredBatches,
+} from "./liveFrameRetirement.js";
+export { parseStrictRetiredAtMs, type PruneRetiredLiveFramesResult } from "./liveFrameRetirement.js";
 
 export const LIVE_UNITS_READ_MAX_ROWS = 4_000;
 export const LIVE_UNITS_READ_MAX_BYTES = 8 * 1024 * 1024;
@@ -305,25 +312,6 @@ export class LiveFramePermanentConflictError extends Error {
   constructor(message: string) {
     super(message);
     this.name = "LiveFramePermanentConflictError";
-  }
-}
-
-async function withTx<T>(
-  pool: Pool,
-  fn: (client: PoolClient) => Promise<T>,
-  beginSql = "BEGIN",
-): Promise<T> {
-  const client = await pool.connect();
-  try {
-    await client.query(beginSql);
-    const result = await fn(client);
-    await client.query("COMMIT");
-    return result;
-  } catch (error) {
-    try { await client.query("ROLLBACK"); } catch { /* preserve original error */ }
-    throw error;
-  } finally {
-    client.release();
   }
 }
 
@@ -918,6 +906,7 @@ export async function readClientSessionLiveFrames(
       hasMore = rows.length > pageSize;
       page = hasMore ? rows.slice(0, pageSize) : rows;
       if (cursor > 0) {
+        // sast-ignore: SEC-SAST-SQL-INTERPOLATION -- Only OPEN_DISPATCH_STREAM_SQL, the invariant dispatch filter shared with both cursor directions.
         const older = await client.query(
           `SELECT 1
              FROM client_session_live_streams s
@@ -1144,6 +1133,7 @@ export async function readClientSessionLiveUnits(
     const safeRowBudget = Math.max(0, rowBudget);
     const safeByteBudget = Math.max(0, byteBudget);
     return (
+      // sast-ignore: SEC-SAST-SQL-INTERPOLATION -- Only OPEN_DISPATCH_STREAM_SQL, the invariant dispatch filter shared with both cursor directions.
       await client.query<BoundedFrameRow>(
         `WITH candidates AS (
            SELECT f.record_id, f.stream_key, s.client_message_id, f.payload_sha256,
@@ -1583,38 +1573,51 @@ export async function importRolloutLiveFrames(
 
     let inserted = 0;
     let idempotent = 0;
-    for (let index = 0; index < input.payloads.length; index++) {
-      const payload = Buffer.from(input.payloads[index]!, "utf8");
-      const digest = sha256(payload);
-      const ordinal = index + 1;
-      const write = await client.query(
+    // Bound each request by both bytes and rows; a single oversize payload still makes progress.
+    for (let start = 0; start < input.payloads.length;) {
+      const payloads: Buffer[] = [];
+      let bytes = 0;
+      while (start + payloads.length < input.payloads.length && payloads.length < LIVE_UNITS_READ_MAX_ROWS) {
+        const raw = input.payloads[start + payloads.length]!;
+        const size = Buffer.byteLength(raw);
+        if (payloads.length && bytes + size > LIVE_UNITS_READ_MAX_BYTES) break;
+        payloads.push(Buffer.from(raw, "utf8"));
+        bytes += size;
+      }
+      const digests = payloads.map(sha256);
+      // sast-ignore: SEC-SAST-UNBOUNDED-LOOP-AWAIT -- Ordered byte/row-bounded batches preserve record_id ordering under the stream lock.
+      const write = await client.query<{ ordinal: number }>(
         `INSERT INTO client_session_live_frames
            (stream_key,source,session_key,import_ordinal,payload,payload_sha256)
-         VALUES ($1,'rollout_import',$2,$3,$4,$5)
-         ON CONFLICT (stream_key,import_ordinal)
-           WHERE source='rollout_import' DO NOTHING
-         RETURNING record_id`,
-        [streamKey, `rollout:${input.rolloutSha256}`, ordinal, payload, digest],
+         SELECT $1,'rollout_import',$2,$3::bigint+ord,payload,digest
+           FROM unnest($4::bytea[], $5::text[]) WITH ORDINALITY AS src(payload,digest,ord)
+          ORDER BY ord
+         ON CONFLICT (stream_key,import_ordinal) WHERE source='rollout_import' DO NOTHING
+         RETURNING import_ordinal::int AS ordinal`,
+        [streamKey, `rollout:${input.rolloutSha256}`, start, payloads, digests],
       );
-      if ((write.rowCount ?? 0) === 1) {
-        inserted += 1;
-        continue;
+      inserted += write.rows.length;
+      if (write.rows.length < payloads.length) {
+        const fresh = new Set(write.rows.map((row) => row.ordinal));
+        const conflicts = payloads.map((_, i) => start + i + 1).filter((n) => !fresh.has(n));
+        // sast-ignore: SEC-SAST-UNBOUNDED-LOOP-AWAIT -- Lock the batch's conflicting ordinals in one read after ON CONFLICT resolves.
+        const existing = await client.query<{ ordinal: number; payload: Buffer; payload_sha256: string }>(
+          `SELECT import_ordinal::int AS ordinal,payload,payload_sha256 FROM client_session_live_frames
+            WHERE stream_key=$1 AND source='rollout_import' AND import_ordinal=ANY($2::bigint[])
+            ORDER BY import_ordinal FOR UPDATE`,
+          [streamKey, conflicts],
+        );
+        for (const [i, ordinal] of conflicts.entries()) {
+          const row = existing.rows[i];
+          const offset = ordinal - start - 1;
+          if (row?.ordinal !== ordinal || row.payload_sha256 !== digests[offset]
+            || !Buffer.from(row.payload).equals(payloads[offset]!)) {
+            throw new Error(`rollout import immutable payload conflict at ordinal ${ordinal}`);
+          }
+        }
+        idempotent += conflicts.length;
       }
-      const existing = (
-        await client.query<{ payload: Buffer; payload_sha256: string }>(
-          `SELECT payload,payload_sha256 FROM client_session_live_frames
-            WHERE stream_key=$1 AND source='rollout_import' AND import_ordinal=$2
-            FOR UPDATE`,
-          [streamKey, ordinal],
-        )
-      ).rows[0];
-      if (
-        !existing || existing.payload_sha256 !== digest ||
-        !Buffer.from(existing.payload).equals(payload)
-      ) {
-        throw new Error(`rollout import immutable payload conflict at ordinal ${ordinal}`);
-      }
-      idempotent += 1;
+      start += payloads.length;
     }
     const count = await client.query<{ count: string }>(
       "SELECT COUNT(*)::text AS count FROM client_session_live_frames WHERE stream_key=$1",
@@ -1671,6 +1674,7 @@ export async function pruneProjectedLiveFrames(
   const touched = new Set<string>();
   let deletedFrames = 0;
   for (let batch = 0; batch < maxBatches; batch += 1) {
+    // sast-ignore: SEC-SAST-UNBOUNDED-LOOP-AWAIT -- Each delete is LIMIT-batched to release locks; the affected count controls termination.
     const result = await pool.query<{ stream_key: string }>(
       `DELETE FROM client_session_live_frames
         WHERE record_id IN (
@@ -1859,132 +1863,6 @@ export const DEFAULT_RETIRED_PRUNE_OLDER_THAN_DAYS = 7;
 export const MIN_RETIRED_PRUNE_OLDER_THAN_DAYS = 1;
 export const MAX_RETIRED_PRUNE_OLDER_THAN_DAYS = 365;
 
-const STRICT_RETIRED_AT_RE =
-  /^(\d{4})-(\d{2})-(\d{2})[T ](\d{2}):(\d{2}):(\d{2})(?:\.(\d{1,9}))?(Z|[+-]\d{2}(?::?\d{2})?)?$/;
-
-/**
- * Strictly parse `provenance.retired_at` timestamps (ISO-8601 or PG `NOW()::text`)
- * with calendar validation (rejects invalid months/days like Feb 30 or trailing
- * garbage). Returns null for unparseable values — never guesses from updated_at
- * (OCV5-824 N1).
- */
-export function parseStrictRetiredAtMs(raw: unknown): number | null {
-  if (typeof raw !== "string") return null;
-  const trimmed = raw.trim();
-  const match = STRICT_RETIRED_AT_RE.exec(trimmed);
-  if (!match) return null;
-  const year = Number(match[1]);
-  const month = Number(match[2]);
-  const day = Number(match[3]);
-  const hour = Number(match[4]);
-  const minute = Number(match[5]);
-  const second = Number(match[6]);
-  if (
-    month < 1 || month > 12 ||
-    day < 1 || day > 31 ||
-    hour > 23 || minute > 59 || second > 59
-  ) {
-    return null;
-  }
-  const check = new Date(Date.UTC(year, month - 1, day, hour, minute, second));
-  if (
-    check.getUTCFullYear() !== year ||
-    check.getUTCMonth() !== month - 1 ||
-    check.getUTCDate() !== day
-  ) {
-    return null;
-  }
-  const tzRaw = match[8];
-  let offsetMinutes = 0;
-  if (tzRaw && tzRaw !== "Z") {
-    const sign = tzRaw[0] === "-" ? -1 : 1;
-    const digits = tzRaw.slice(1).replace(":", "");
-    const tzH = Number(digits.slice(0, 2));
-    const tzM = digits.length === 4 ? Number(digits.slice(2, 4)) : 0;
-    if (tzH > 23 || tzM > 59) return null;
-    offsetMinutes = sign * (tzH * 60 + tzM);
-  }
-  const fracMs = match[7] ? Number(match[7].slice(0, 3).padEnd(3, "0")) : 0;
-  return check.getTime() + fracMs - offsetMinutes * 60_000;
-}
-
-export interface PruneRetiredLiveFramesResult {
-  deletedFrames: number;
-  prunedStreams: number;
-  deletedStreams: number;
-  retainedStreams: number;
-  skippedInvalidRetiredAt: number;
-}
-
-const RETIRED_PRUNE_TAPE_RECOVERABLE_SQL = `(
-  s.dispatch_id IS NOT NULL
-  AND s.attempt_no IS NOT NULL
-  AND s.stream_key = ('dispatch:' || s.dispatch_id::text || ':' || s.attempt_no::text)
-  AND EXISTS (
-    SELECT 1 FROM turn_dispatches d
-     WHERE d.dispatch_id=s.dispatch_id
-       AND ('c:' || d.user_id::text)=s.user_id
-       AND d.session_id=s.session_id
-       AND d.status='terminal'
-  )
-  AND NOT EXISTS (
-    SELECT 1 FROM turn_recovery_jobs rj
-     WHERE ('c:' || rj.user_id::text)=s.user_id
-       AND rj.session_id=s.session_id
-       AND rj.status IN ('queued','leased','sent','forwarded')
-       AND (
-         s.client_message_id IS NULL
-         OR rj.source_client_message_id=s.client_message_id
-         OR rj.root_client_message_id=s.client_message_id
-         OR rj.dispatch_id=s.dispatch_id
-       )
-  )
-  AND (
-    (
-      s.tape_id IS NOT NULL
-      AND EXISTS (
-        SELECT 1 FROM client_session_turn_tapes t
-         WHERE t.session_id=s.session_id
-           AND t.user_id=s.user_id
-           AND t.tape_id=s.tape_id
-           AND t.finalized_at IS NOT NULL
-           AND EXISTS (
-             SELECT 1 FROM client_session_turn_tape_records r
-              WHERE r.session_id=t.session_id
-                AND r.user_id=t.user_id
-                AND r.tape_id=t.tape_id
-                AND COALESCE(r.payload_bytes, octet_length(r.payload)) > 0
-           )
-           AND NOT EXISTS (
-             SELECT 1 FROM client_session_live_frames fr
-              WHERE fr.stream_key=s.stream_key
-                AND floor(EXTRACT(EPOCH FROM fr.created_at)*1000)::bigint > t.finalized_at
-           )
-      )
-    )
-    OR EXISTS (
-      SELECT 1 FROM client_session_turn_tapes t
-       WHERE t.session_id=s.session_id
-         AND t.user_id=s.user_id
-         AND t.dispatch_id=s.dispatch_id
-         AND t.attempt_no=s.attempt_no
-         AND t.finalized_at IS NOT NULL
-         AND EXISTS (
-           SELECT 1 FROM client_session_turn_tape_records r
-            WHERE r.session_id=t.session_id
-              AND r.user_id=t.user_id
-              AND r.tape_id=t.tape_id
-              AND COALESCE(r.payload_bytes, octet_length(r.payload)) > 0
-         )
-         AND NOT EXISTS (
-           SELECT 1 FROM client_session_live_frames fr
-            WHERE fr.stream_key=s.stream_key
-              AND floor(EXTRACT(EPOCH FROM fr.created_at)*1000)::bigint > t.finalized_at
-         )
-    )
-  )
-)`;
-
 /**
  * Safely prune retired gateway live streams and their frames ONLY when:
  *   1. The stream has immutable single-turn dispatch identity
@@ -2014,330 +1892,7 @@ export async function pruneRetiredLiveFrames(
     : asPositiveInt(options.maxBatches, 1, 1_000_000);
   const cutoffMs = (options?.nowMs ?? Date.now()) - olderThanDays * 24 * 60 * 60 * 1000;
   const streamScanLimit = Math.min(batchSize, 2000);
-
-  const touched = new Set<string>();
-  let deletedFrames = 0;
-  let deletedStreams = 0;
-  let retainedStreams = 0;
-  let skippedInvalidRetiredAt = 0;
-  let afterStreamKey: string | null = null;
-  let frameBatchesUsed = 0;
-
-  for (let scanPage = 0; scanPage < maxBatches; scanPage += 1) {
-    const candidates: Array<{
-      stream_key: string;
-      user_id: string;
-      session_id: string;
-      retired_at_raw: string | null;
-      tape_recoverable: boolean;
-    }> = (
-      await pool.query<{
-        stream_key: string;
-        user_id: string;
-        session_id: string;
-        retired_at_raw: string | null;
-        tape_recoverable: boolean;
-      }>(
-        `SELECT s.stream_key,
-                s.user_id,
-                s.session_id,
-                s.provenance->>'retired_at' AS retired_at_raw,
-                ${RETIRED_PRUNE_TAPE_RECOVERABLE_SQL} AS tape_recoverable
-           FROM client_session_live_streams s
-          WHERE s.source='gateway'
-            AND s.provenance ? 'retired_at'
-            AND s.updated_at < NOW() - ($2::integer * INTERVAL '1 day')
-            AND ($3::text IS NULL OR s.stream_key > $3)
-          ORDER BY s.stream_key ASC
-          LIMIT $1`,
-        [streamScanLimit, olderThanDays, afterStreamKey],
-      )
-    ).rows;
-    if (candidates.length === 0) break;
-    afterStreamKey = candidates[candidates.length - 1]!.stream_key;
-
-    const groupsBySession = new Map<string, { numericUid: string; sessionId: string; streamKeys: string[] }>();
-    for (const row of candidates) {
-      const retiredAtMs = parseStrictRetiredAtMs(row.retired_at_raw);
-      if (retiredAtMs === null) {
-        skippedInvalidRetiredAt += 1;
-        continue;
-      }
-      if (retiredAtMs >= cutoffMs) continue;
-      if (row.tape_recoverable !== true) {
-        retainedStreams += 1;
-        continue;
-      }
-      const uidMatch = /^c:([1-9][0-9]*)$/.exec(row.user_id);
-      if (!uidMatch) {
-        retainedStreams += 1;
-        continue;
-      }
-      const groupKey = `${uidMatch[1]}:${row.session_id}`;
-      let group = groupsBySession.get(groupKey);
-      if (!group) {
-        group = { numericUid: uidMatch[1]!, sessionId: row.session_id, streamKeys: [] };
-        groupsBySession.set(groupKey, group);
-      }
-      group.streamKeys.push(row.stream_key);
-    }
-
-    for (const group of groupsBySession.values()) {
-      if (frameBatchesUsed >= maxBatches) break;
-      await withTx(pool, async (client) => {
-        // Coordinate strictly with turnRecoveryStore.lockRecoveryRoot / turnControlStore
-        // on the exact same session-level advisory xact lock before re-verifying & deleting.
-        await client.query(
-          `SELECT pg_advisory_xact_lock(hashtextextended(
-             'oc_recovery_session:' || $1::text || ':' || $2, 0
-           ))`,
-          [group.numericUid, group.sessionId],
-        );
-
-        const locked = (
-          await client.query<{
-            stream_key: string;
-            retired_at_raw: string | null;
-            tape_recoverable: boolean;
-          }>(
-            `SELECT s.stream_key,
-                    s.provenance->>'retired_at' AS retired_at_raw,
-                    ${RETIRED_PRUNE_TAPE_RECOVERABLE_SQL} AS tape_recoverable
-               FROM client_session_live_streams s
-              WHERE s.stream_key = ANY($1::text[])
-                AND s.source='gateway'
-                AND s.provenance ? 'retired_at'
-                AND s.updated_at < NOW() - ($2::integer * INTERVAL '1 day')
-              ORDER BY s.stream_key ASC
-              FOR UPDATE`,
-            [group.streamKeys, olderThanDays],
-          )
-        ).rows;
-
-        const verifiedKeys: string[] = [];
-        for (const row of locked) {
-          const retiredAtMs = parseStrictRetiredAtMs(row.retired_at_raw);
-          if (retiredAtMs === null) {
-            skippedInvalidRetiredAt += 1;
-            continue;
-          }
-          if (retiredAtMs >= cutoffMs) continue;
-          if (row.tape_recoverable !== true) {
-            retainedStreams += 1;
-            continue;
-          }
-          verifiedKeys.push(row.stream_key);
-        }
-        if (verifiedKeys.length === 0) return;
-
-        const txTouched = new Set<string>();
-        while (frameBatchesUsed < maxBatches) {
-          const res = await client.query<{ stream_key: string }>(
-            `DELETE FROM client_session_live_frames
-              WHERE record_id IN (
-                SELECT f.record_id
-                  FROM client_session_live_frames f
-                 WHERE f.stream_key = ANY($1::text[])
-                 LIMIT $2
-              )
-              RETURNING stream_key`,
-            [verifiedKeys, batchSize],
-          );
-          const count = res.rowCount ?? 0;
-          if (count === 0) break;
-          frameBatchesUsed += 1;
-          deletedFrames += count;
-          for (const r of res.rows) {
-            touched.add(r.stream_key);
-            txTouched.add(r.stream_key);
-          }
-          if (count < batchSize) break;
-        }
-        if (txTouched.size > 0) {
-          await deleteLiveUnitCheckpoints(client, [...txTouched]);
-        }
-        const delStreams = await client.query<{ stream_key: string }>(
-          `DELETE FROM client_session_live_streams s
-            WHERE s.stream_key = ANY($1::text[])
-              AND s.source='gateway'
-              AND s.projection_source='live'
-              AND s.provenance ? 'retired_at'
-              AND NOT EXISTS (
-                SELECT 1 FROM client_session_live_frames f
-                 WHERE f.stream_key=s.stream_key
-              )
-            RETURNING s.stream_key`,
-          [verifiedKeys],
-        );
-        deletedStreams += delStreams.rowCount ?? 0;
-      });
-    }
-
-    if (frameBatchesUsed >= maxBatches || candidates.length < streamScanLimit) break;
-  }
-
-  return {
-    deletedFrames,
-    prunedStreams: touched.size,
-    deletedStreams,
-    retainedStreams,
-    skippedInvalidRetiredAt,
-  };
-}
-
-interface LegacyRetiredCandidateRow {
-  stream_key: string;
-  user_id: string;
-  session_id: string;
-  retired_at_raw: string | null;
-  legacy_eligible: boolean;
-}
-
-interface LegacyRetiredLockedRow {
-  stream_key: string;
-  retired_at_raw: string | null;
-  legacy_eligible: boolean;
-}
-
-async function scanLegacyRetiredCandidates(
-  pool: Pool,
-  streamScanLimit: number,
-  afterStreamKey: string | null,
-  deadStreamFallbackDays: number,
-  sessionInactiveDays: number,
-): Promise<LegacyRetiredCandidateRow[]> {
-  return (
-    await pool.query<LegacyRetiredCandidateRow>(
-      `SELECT s.stream_key,
-              s.user_id,
-              s.session_id,
-              s.provenance->>'retired_at' AS retired_at_raw,
-              (
-                s.source='gateway'
-                AND s.projection_source='live'
-                AND s.dispatch_id IS NULL
-                AND s.provenance ? 'retired_at'
-                AND NOT EXISTS (
-                  SELECT 1 FROM turn_dispatches d
-                   WHERE d.session_id=s.session_id
-                     AND ('c:' || d.user_id::text)=s.user_id
-                     AND d.status IN ('accepted','admitted','rejecting')
-                )
-                AND NOT EXISTS (
-                  SELECT 1 FROM turn_recovery_jobs rj
-                   WHERE ('c:' || rj.user_id::text)=s.user_id
-                     AND rj.session_id=s.session_id
-                     AND rj.status IN ('queued','leased','sent','forwarded')
-                )
-                AND (
-                  EXISTS (
-                    SELECT 1 FROM client_session_turn_tapes t
-                     WHERE t.session_id=s.session_id
-                       AND t.user_id=s.user_id
-                       AND t.finalized_at IS NOT NULL
-                       AND EXISTS (
-                         SELECT 1 FROM client_session_turn_tape_records r
-                          WHERE r.session_id=t.session_id
-                            AND r.user_id=t.user_id
-                            AND r.tape_id=t.tape_id
-                            AND COALESCE(r.payload_bytes, octet_length(r.payload)) > 0
-                       )
-                  )
-                  OR (
-                    COALESCE(
-                      (SELECT MAX(fr.created_at) FROM client_session_live_frames fr WHERE fr.stream_key=s.stream_key),
-                      s.updated_at
-                    ) < NOW() - ($3::integer * INTERVAL '1 day')
-                    AND NOT EXISTS (
-                      SELECT 1 FROM client_sessions cs
-                       WHERE cs.id=s.session_id
-                         AND cs.user_id=s.user_id
-                         AND GREATEST(cs.last_at, cs.updated_at) >=
-                             floor(EXTRACT(EPOCH FROM (NOW() - ($4::integer * INTERVAL '1 day'))) * 1000)::bigint
-                    )
-                  )
-                )
-              ) AS legacy_eligible
-         FROM client_session_live_streams s
-        WHERE s.source='gateway'
-          AND s.projection_source='live'
-          AND s.dispatch_id IS NULL
-          AND s.provenance ? 'retired_at'
-          AND ($2::text IS NULL OR s.stream_key > $2)
-        ORDER BY s.stream_key ASC
-        LIMIT $1`,
-      [streamScanLimit, afterStreamKey, deadStreamFallbackDays, sessionInactiveDays],
-    )
-  ).rows;
-}
-
-async function lockLegacyRetiredStreamsInTx(
-  client: PoolClient,
-  streamKeys: string[],
-  deadStreamFallbackDays: number,
-  sessionInactiveDays: number,
-): Promise<LegacyRetiredLockedRow[]> {
-  return (
-    await client.query<LegacyRetiredLockedRow>(
-      `SELECT s.stream_key,
-              s.provenance->>'retired_at' AS retired_at_raw,
-              (
-                s.source='gateway'
-                AND s.projection_source='live'
-                AND s.dispatch_id IS NULL
-                AND s.provenance ? 'retired_at'
-                AND NOT EXISTS (
-                  SELECT 1 FROM turn_dispatches d
-                   WHERE d.session_id=s.session_id
-                     AND ('c:' || d.user_id::text)=s.user_id
-                     AND d.status IN ('accepted','admitted','rejecting')
-                )
-                AND NOT EXISTS (
-                  SELECT 1 FROM turn_recovery_jobs rj
-                   WHERE ('c:' || rj.user_id::text)=s.user_id
-                     AND rj.session_id=s.session_id
-                     AND rj.status IN ('queued','leased','sent','forwarded')
-                )
-                AND (
-                  EXISTS (
-                    SELECT 1 FROM client_session_turn_tapes t
-                     WHERE t.session_id=s.session_id
-                       AND t.user_id=s.user_id
-                       AND t.finalized_at IS NOT NULL
-                       AND EXISTS (
-                         SELECT 1 FROM client_session_turn_tape_records r
-                          WHERE r.session_id=t.session_id
-                            AND r.user_id=t.user_id
-                            AND r.tape_id=t.tape_id
-                            AND COALESCE(r.payload_bytes, octet_length(r.payload)) > 0
-                       )
-                  )
-                  OR (
-                    COALESCE(
-                      (SELECT MAX(fr.created_at) FROM client_session_live_frames fr WHERE fr.stream_key=s.stream_key),
-                      s.updated_at
-                    ) < NOW() - ($2::integer * INTERVAL '1 day')
-                    AND NOT EXISTS (
-                      SELECT 1 FROM client_sessions cs
-                       WHERE cs.id=s.session_id
-                         AND cs.user_id=s.user_id
-                         AND GREATEST(cs.last_at, cs.updated_at) >=
-                             floor(EXTRACT(EPOCH FROM (NOW() - ($3::integer * INTERVAL '1 day'))) * 1000)::bigint
-                    )
-                  )
-                )
-              ) AS legacy_eligible
-         FROM client_session_live_streams s
-        WHERE s.stream_key = ANY($1::text[])
-          AND s.source='gateway'
-          AND s.projection_source='live'
-          AND s.dispatch_id IS NULL
-          AND s.provenance ? 'retired_at'
-        ORDER BY s.stream_key ASC
-        FOR UPDATE`,
-      [streamKeys, deadStreamFallbackDays, sessionInactiveDays],
-    )
-  ).rows;
+  return pruneRetiredBatches(pool, { olderThanDays, batchSize, maxBatches, cutoffMs, streamScanLimit });
 }
 
 /**
@@ -2389,149 +1944,7 @@ export async function pruneLegacyRetiredLiveFrames(
     : asPositiveInt(options.maxBatches, 1, 1_000_000);
   const cutoffMs = (options?.nowMs ?? Date.now()) - olderThanDays * 24 * 60 * 60 * 1000;
   const streamScanLimit = Math.min(batchSize, 2000);
-
-  const touched = new Set<string>();
-  let deletedFrames = 0;
-  let deletedStreams = 0;
-  let retainedStreams = 0;
-  let skippedInvalidRetiredAt = 0;
-  let afterStreamKey: string | null = null;
-  let frameBatchesUsed = 0;
-
-  for (let scanPage = 0; scanPage < maxBatches; scanPage += 1) {
-    const candidates = await scanLegacyRetiredCandidates(
-      pool,
-      streamScanLimit,
-      afterStreamKey,
-      deadStreamFallbackDays,
-      sessionInactiveDays,
-    );
-    if (candidates.length === 0) break;
-    afterStreamKey = candidates[candidates.length - 1]!.stream_key;
-
-    const groupsBySession = new Map<string, { numericUid: string; sessionId: string; streamKeys: string[] }>();
-    for (const row of candidates) {
-      const retiredAtMs = parseStrictRetiredAtMs(row.retired_at_raw);
-      if (retiredAtMs === null) {
-        skippedInvalidRetiredAt += 1;
-        continue;
-      }
-      if (retiredAtMs >= cutoffMs) continue;
-      if (row.legacy_eligible !== true) {
-        retainedStreams += 1;
-        continue;
-      }
-      const uidMatch = /^c:([1-9][0-9]*)$/.exec(row.user_id);
-      if (!uidMatch) {
-        retainedStreams += 1;
-        continue;
-      }
-      const groupKey = `${uidMatch[1]}:${row.session_id}`;
-      let group = groupsBySession.get(groupKey);
-      if (!group) {
-        group = { numericUid: uidMatch[1]!, sessionId: row.session_id, streamKeys: [] };
-        groupsBySession.set(groupKey, group);
-      }
-      group.streamKeys.push(row.stream_key);
-    }
-
-    for (const group of groupsBySession.values()) {
-      if (frameBatchesUsed >= maxBatches) break;
-      let keepDrainingGroup = true;
-      while (keepDrainingGroup && frameBatchesUsed < maxBatches) {
-        keepDrainingGroup = false;
-        await withTx(pool, async (client) => {
-          await client.query(
-            `SELECT pg_advisory_xact_lock(hashtextextended(
-               'oc_recovery_session:' || $1::text || ':' || $2, 0
-             ))`,
-            [group.numericUid, group.sessionId],
-          );
-
-          const locked = await lockLegacyRetiredStreamsInTx(
-            client,
-            group.streamKeys,
-            deadStreamFallbackDays,
-            sessionInactiveDays,
-          );
-
-          const verifiedKeys: string[] = [];
-          for (const row of locked) {
-            const retiredAtMs = parseStrictRetiredAtMs(row.retired_at_raw);
-            if (retiredAtMs === null) {
-              skippedInvalidRetiredAt += 1;
-              continue;
-            }
-            if (retiredAtMs >= cutoffMs) continue;
-            if (row.legacy_eligible !== true) {
-              retainedStreams += 1;
-              continue;
-            }
-            verifiedKeys.push(row.stream_key);
-          }
-          if (verifiedKeys.length === 0) return;
-
-          const res = await client.query<{ stream_key: string }>(
-            `DELETE FROM client_session_live_frames
-              WHERE record_id IN (
-                SELECT f.record_id
-                  FROM client_session_live_frames f
-                 WHERE f.stream_key = ANY($1::text[])
-                 LIMIT $2
-              )
-              RETURNING stream_key`,
-            [verifiedKeys, batchSize],
-          );
-          const count = res.rowCount ?? 0;
-          if (count > 0) {
-            frameBatchesUsed += 1;
-            deletedFrames += count;
-            const txTouched = new Set<string>();
-            for (const r of res.rows) {
-              touched.add(r.stream_key);
-              txTouched.add(r.stream_key);
-            }
-            if (count < batchSize && txTouched.size > 0) {
-              await deleteLiveUnitCheckpoints(client, [...txTouched]);
-            }
-          }
-
-          if (count === batchSize) {
-            // Release advisory xact lock after each 5000-row batch; continue in a fresh tx.
-            keepDrainingGroup = true;
-            return;
-          }
-
-          if (count === 0) {
-            await deleteLiveUnitCheckpoints(client, verifiedKeys);
-          }
-          const delStreams = await client.query<{ stream_key: string }>(
-            `DELETE FROM client_session_live_streams s
-              WHERE s.stream_key = ANY($1::text[])
-                AND s.source='gateway'
-                AND s.projection_source='live'
-                AND s.dispatch_id IS NULL
-                AND s.provenance ? 'retired_at'
-                AND NOT EXISTS (
-                  SELECT 1 FROM client_session_live_frames f
-                   WHERE f.stream_key=s.stream_key
-                )
-              RETURNING s.stream_key`,
-            [verifiedKeys],
-          );
-          deletedStreams += delStreams.rowCount ?? 0;
-        });
-      }
-    }
-
-    if (frameBatchesUsed >= maxBatches || candidates.length < streamScanLimit) break;
-  }
-
-  return {
-    deletedFrames,
-    prunedStreams: touched.size,
-    deletedStreams,
-    retainedStreams,
-    skippedInvalidRetiredAt,
-  };
+  return pruneLegacyRetiredBatches(pool, {
+    olderThanDays, batchSize, maxBatches, cutoffMs, streamScanLimit, deadStreamFallbackDays, sessionInactiveDays,
+  });
 }

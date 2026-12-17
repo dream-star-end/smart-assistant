@@ -8,6 +8,7 @@
  * 所有调用方（Message / chat/cards / chat/AgentGroupCard）无需改动。
  */
 import { Component, memo, Suspense, type ReactNode, useState } from "react";
+import { preloadUiToMarkdown } from "../lib/iuiPlainText";
 import { wrapWithCspOnly } from "./embedCsp";
 import { createRetryableLazy } from "./ui/retryableLazy";
 
@@ -63,8 +64,8 @@ export const MARKDOWN_IDLE_FALLBACK_MS = 200;
 
 function loadMarkdownImpl(): Promise<MarkdownImplModule> {
   if (!markdownImplPending) {
-    markdownImplPending = import("./MarkdownImpl").then(
-      (mod) => {
+    markdownImplPending = Promise.all([import("./MarkdownImpl"), preloadUiToMarkdown()]).then(
+      ([mod]) => {
         markdownImplModule = mod;
         return mod;
       },

@@ -10,15 +10,15 @@ import { lazy, useEffect, useState } from "react";
 import type { AuthSession } from "../../lib/types";
 import { cn } from "../../lib/utils";
 import { LazyBoundary } from "../ChunkErrorBoundary";
-import { ActionTrail, AddressBar, PlainSignedImg, ShotThumb } from "../tool/BrowserStepCard";
+import { ActionTrail, AddressBar, PlainSignedImg, ShotThumb } from "../../hooks/browser/BrowserStepCard";
 import { type BrowserTurnStep, collectBrowserSteps, displayAddress } from "../../lib/chat/tool/browserSteps";
 import type { ToolLike } from "../../lib/chat/tool/format";
 import { Spinner } from "../ui";
 import type { LiveBrowserHandoffRequest } from "../../lib/chat/inspectorState";
-import { SignedImg } from "./media";
+import { SignedImg } from "../../hooks/assets/media";
 import { TurnBar } from "./OutputsView";
 import type { WorkTurn } from "./workTurns";
-import "./liveBrowser.css";
+import "../ui/liveBrowser.css";
 
 const LiveBrowserStage = lazy(() =>
   import("./LiveBrowserStage").then((m) => ({ default: m.LiveBrowserStage })),

@@ -43,8 +43,8 @@ export function createInflightPushEmitter(opts: {
     }
     try {
       broadcast(uid, frame)
-    } catch (err) {
-      void err
+    } catch {
+      // best-effort: the durable inbox remains available on the next refresh
     }
   }
 
@@ -135,8 +135,8 @@ export function broadcastAssistantInflightToWsClients<T extends WsSendTarget>(
     try {
       ws.send(payload)
       delivered++
-    } catch (err) {
-      void err
+    } catch {
+      // best-effort: a disconnected peer must not block delivery to other peers
     }
   }
   return delivered

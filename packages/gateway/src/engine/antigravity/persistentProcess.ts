@@ -449,8 +449,8 @@ export class AntigravityPersistentProcess {
   private safeCleanupProjection(persistSummaryCache: boolean): void {
     try {
       cleanupAntigravityLaunch(this.projection, { persistSummaryCache })
-    } catch (err) {
-      void err /* idempotent teardown after projection_refresh_failed or process close */
+    } catch {
+      // best-effort: the projection may already have been removed on process close
     }
   }
 
@@ -460,9 +460,9 @@ export class AntigravityPersistentProcess {
     livePersistentProcesses.delete(this)
     try {
       if (!this.closed && !this.proc.killed && this.proc.exitCode === null) {
-        try { this.proc.stdin.end() } catch (err) { void err /* ignore */ }
+        try { this.proc.stdin.end() } catch { /* best-effort: stdin may already be closed during retirement */ }
       }
-    } catch (err) { void err /* ignore */ }
+    } catch { /* best-effort: a reaped child may no longer expose its streams */ }
     if (this.closed) {
       this.safeCleanupProjection(this.lastCleanSuccess)
     }
@@ -545,7 +545,7 @@ export class AntigravityPersistentProcess {
       const updated = updateAntigravityProjectionForTurn(this.projection, opts.platformInput)
       if (!updated) {
         this.detachFromPool('projection_refresh_failed')
-        void this.retireAndShutdown('projection_refresh_failed').catch((err) => { void err })
+        void this.retireAndShutdown('projection_refresh_failed').catch(() => log.warn('antigravity_retirement_failed', { reason: 'projection_refresh_failed' }))
         return { dispatched: false, reason: 'projection_refresh_failed' }
       }
     }
@@ -665,8 +665,8 @@ export class AntigravityPersistentProcess {
     )
     try {
       this.proc.stdin.end()
-    } catch (err) {
-      void err /* ignore */
+    } catch {
+      // best-effort: continue to the bounded shutdown sequence if stdin is closed
     }
     if (await waitForCloseWithin(this.closePromise, Math.min(grace, 500))) {
       return
@@ -694,7 +694,7 @@ export class AntigravityPersistentProcess {
     this.routeProxy.close()
     this.safeCleanupProjection(reason === 'projection_refresh_failed' ? false : this.lastCleanSuccess)
     livePersistentProcesses.delete(this)
-    try { this.proc.unref() } catch (err) { void err /* ignore */ }
+    try { this.proc.unref() } catch { /* best-effort: stdio is already detached and the process may be reaped */ }
   }
 
   emergencyKillSync(): void {
@@ -702,9 +702,9 @@ export class AntigravityPersistentProcess {
     this.routeProxy.close()
     const pid = this.proc.pid
     if (!this.closed && pid && pid > 0) {
-      try { process.kill(-pid, 'SIGKILL') } catch (err) {
-        void err
-        try { process.kill(pid, 'SIGKILL') } catch (err2) { void err2 /* ignore */ }
+      try { process.kill(-pid, 'SIGKILL') } catch {
+        // best-effort: fall back to the child PID when the process group is gone
+        try { process.kill(pid, 'SIGKILL') } catch { /* best-effort: the child may have exited during the group kill */ }
       }
     }
     this.safeCleanupProjection(false)

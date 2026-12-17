@@ -4,7 +4,7 @@ import type {
   AssistantAutonomyState,
   AssistantAutonomyChange,
 } from '@openclaude/protocol'
-import { AssistantError } from './operations.js'
+import { AssistantError } from './assistantError.js'
 
 const day = 86_400_000
 const defaults: AssistantAutonomyGrant = {

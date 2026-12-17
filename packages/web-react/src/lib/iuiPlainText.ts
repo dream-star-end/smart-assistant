@@ -3,12 +3,13 @@
  *
  * 入口里用到它的地方(消息动作条的复制 / 朗读、会话导出、分享长图)只引这个小模块,不静态引
  * `components/iui/toMarkdown`(它带着 schema 和公式解析器,会进首屏预算)。不含 ```ui / ~~~ui
- * 的文本原样返回、不触发加载;含的时候通过应用入口(F5 `App.tsx` / `admin/AdminApp.tsx`)注入的
+ * 的文本原样返回、不触发加载;含的时候通过应用入口(F5 `appLazyViews.tsx`)注入的
  * 懒加载器按需载入转换器,彻底斩断 F1/F2 → F4 `web-domain-iui` 向上依赖。
  */
 import { useEffect, useState } from "react";
+import { neutralizeUiFenceLanguagesForRender } from "./uiFence";
 
-export type UiToMarkdown = (text: string) => string;
+export type UiToMarkdown = (text: string, streaming?: boolean, options?: { systemActionReferences?: "preserve" | "plain" }) => string;
 export type UiToMarkdownLoader = () => Promise<UiToMarkdown>;
 
 let registeredLoader: UiToMarkdownLoader | null = null;
@@ -43,6 +44,22 @@ export function loadUiToMarkdown(): Promise<UiToMarkdown> {
     },
   );
   return loading;
+}
+
+/** A standalone Markdown import can be preloaded without the application shell. */
+export function preloadUiToMarkdown() {
+  return registeredLoader ? loadUiToMarkdown() : undefined;
+}
+
+/** Markdown rendering needs the full conversion contract, including read-only
+ * system action handling. Suspend rather than expose raw interactive fences. */
+export function renderUiFences(...args: Parameters<UiToMarkdown>): string {
+  // Markdown decodes entity-encoded info strings; the copy/export fast path is unsafe here.
+  if (!/`{3,}|~{3,}/.test(args[0])) return args[0];
+  // Standalone embeds may have no F5 shell. Preserve ordinary code and keep UI inert.
+  if (!registeredLoader) return neutralizeUiFenceLanguagesForRender(args[0]);
+  if (!loaded) throw loadUiToMarkdown();
+  return loaded(...args);
 }
 
 /** 同步取值:转换器还没加载到时返回原文。 */

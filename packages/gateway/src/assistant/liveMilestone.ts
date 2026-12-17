@@ -119,8 +119,8 @@ export function recordAssistantWorkerMilestone(
   if (milestoneListener) {
     try {
       milestoneListener(key, recorded)
-    } catch (err) {
-      void err
+    } catch {
+      // best-effort: the milestone was recorded before notifying the optional listener
     }
   }
 }

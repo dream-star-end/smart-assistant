@@ -430,15 +430,6 @@ export interface PluginAccountRow {
   revoked_at: Date | null
 }
 
-const ACCOUNT_COLS = `id::text AS id, user_id::int AS user_id, provider, display_name,
-  account_key, aad_seed::text AS aad_seed, secret_enc, secret_nonce, revision,
-  secret_generation::text AS secret_generation,
-  connector_version_id::text AS connector_version_id, spec_hash, exec_contract_hash,
-  auth_contract_version, plugin_write_enabled, plugin_write_disclaimer_version,
-  plugin_write_disclaimer_accepted_at, plugin_write_preapproval_enabled,
-  plugin_write_preapproval_disclaimer_version, plugin_write_preapproval_accepted_at,
-  status, meta, revoked_at`
-
 function encryptEnvelope(
   envelope: StoredPluginAccountEnvelope,
   userId: number,
@@ -636,7 +627,7 @@ export async function migrateManagedBrowserPluginAccountVersionFenced(input: {
         AND connector_version_id = $4 AND revision = $5 AND secret_generation = $6
         AND spec_hash = $7 AND exec_contract_hash = $8 AND auth_contract_version = $9
         AND status IN ('active','error') AND revoked_at IS NULL
-      RETURNING ${ACCOUNT_COLS}`,
+      RETURNING id::text AS id, user_id::int AS user_id, provider, display_name, account_key, aad_seed::text AS aad_seed, secret_enc, secret_nonce, revision, secret_generation::text AS secret_generation, connector_version_id::text AS connector_version_id, spec_hash, exec_contract_hash, auth_contract_version, plugin_write_enabled, plugin_write_disclaimer_version, plugin_write_disclaimer_accepted_at, plugin_write_preapproval_enabled, plugin_write_preapproval_disclaimer_version, plugin_write_preapproval_accepted_at, status, meta, revoked_at`,
     [
       input.row.id,
       input.row.user_id,
@@ -792,7 +783,7 @@ export async function bindManagedBrowserPluginAccount(
           : parseLiteratureSession(input.literatureSession)
       const storageState = validateAccountStorageState(input.storageState, verified.contract)
       const existing = await client.query<PluginAccountRow>(
-        `SELECT ${ACCOUNT_COLS} FROM connections
+        `SELECT id::text AS id, user_id::int AS user_id, provider, display_name, account_key, aad_seed::text AS aad_seed, secret_enc, secret_nonce, revision, secret_generation::text AS secret_generation, connector_version_id::text AS connector_version_id, spec_hash, exec_contract_hash, auth_contract_version, plugin_write_enabled, plugin_write_disclaimer_version, plugin_write_disclaimer_accepted_at, plugin_write_preapproval_enabled, plugin_write_preapproval_disclaimer_version, plugin_write_preapproval_accepted_at, status, meta, revoked_at FROM connections
           WHERE user_id = $1 AND provider = $2 AND revoked_at IS NULL
           LIMIT 1 FOR UPDATE`,
         [input.userId, verified.slug],
@@ -1129,7 +1120,7 @@ export async function fencePluginAccountInvocation(input: {
         AND connector_version_id = $4 AND revision = $5
         AND spec_hash = $6 AND exec_contract_hash = $7 AND auth_contract_version = $8
         AND status = 'active' AND revoked_at IS NULL
-      RETURNING ${ACCOUNT_COLS}`,
+      RETURNING id::text AS id, user_id::int AS user_id, provider, display_name, account_key, aad_seed::text AS aad_seed, secret_enc, secret_nonce, revision, secret_generation::text AS secret_generation, connector_version_id::text AS connector_version_id, spec_hash, exec_contract_hash, auth_contract_version, plugin_write_enabled, plugin_write_disclaimer_version, plugin_write_disclaimer_accepted_at, plugin_write_preapproval_enabled, plugin_write_preapproval_disclaimer_version, plugin_write_preapproval_accepted_at, status, meta, revoked_at`,
     [
       input.connectionId,
       input.userId,

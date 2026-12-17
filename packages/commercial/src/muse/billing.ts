@@ -90,7 +90,7 @@ export function createMuseBilling(
                   muse_artifact_ids = $4, muse_snapshot_id = $5, finished_at = NOW(),
                   cost_credits = $6, price_snapshot = $7
             WHERE id = $1 AND user_id = $2 AND status = 'running'
-            ${input.fence ? "AND lease_owner=$8 AND durable->>'nonce'=$9 AND lease_until>NOW()" : ''}
+              AND (NOT $8::boolean OR (lease_owner = $9 AND durable->>'nonce' = $10 AND lease_until > NOW()))
             RETURNING id`,
           [
             input.jobId,
@@ -100,7 +100,9 @@ export function createMuseBilling(
             input.snapshotId,
             input.price.toString(),
             JSON.stringify(snapshot),
-            ...(input.fence ? [input.fence.owner, input.fence.nonce] : []),
+            Boolean(input.fence),
+            input.fence?.owner ?? null,
+            input.fence?.nonce ?? null,
           ],
         )
         if (done.rowCount !== 1) throw new Error('MUSE_JOB_NOT_RUNNING')

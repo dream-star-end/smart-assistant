@@ -1,10 +1,10 @@
 {
   "schemaVersion": 1,
   "ruleId": "CFG-UNREGISTERED-HARD-LIMIT",
-  "generatedFrom": "6aba8256c",
+  "generatedFrom": "3900b8c51",
   "summary": {
-    "totalEntries": 1175,
-    "totalFiles": 700
+    "totalEntries": 1167,
+    "totalFiles": 695
   },
   "entries": {
     "apps/desktop/src/clientBootstrap.mjs|CLIENT_BOOTSTRAP_TIMEOUT_MS": 1,
@@ -321,11 +321,6 @@
     "packages/commercial/src/http/capabilityCache.ts|CACHE_TTL_MS": 1,
     "packages/commercial/src/http/capabilityCache.ts|HEALTHZ_TIMEOUT_MS": 1,
     "packages/commercial/src/http/changelog.ts|MAX_CACHE_ENTRIES": 1,
-    "packages/commercial/src/http/codexModelsFallbackCache.ts|CODEX_MODELS_CACHE_TTL_MS": 1,
-    "packages/commercial/src/http/codexModelsFallbackCache.ts|MAX_CODEX_MODELS_CACHE_BYTES": 1,
-    "packages/commercial/src/http/codexModelsFallbackCache.ts|MAX_CODEX_MODELS_CACHE_ENTRIES": 1,
-    "packages/commercial/src/http/codexRelayTiming.ts|EVENT_LIMIT": 1,
-    "packages/commercial/src/http/codexRelayTiming.ts|REQUEST_LIMIT": 1,
     "packages/commercial/src/http/containerApiProxy.ts|MAX_HEADER_BYTES": 1,
     "packages/commercial/src/http/containerApiProxy.ts|MAX_REQUEST_BODY_BYTES": 1,
     "packages/commercial/src/http/containerApiProxy.ts|MAX_RESPONSE_BODY_BYTES": 1,
@@ -689,7 +684,6 @@
     "packages/commercial/src/ws/userChatBridge.ts|DEFAULT_PROMPT_QUEUE_PREPARATION_TIMEOUT_MS": 1,
     "packages/commercial/src/ws/userChatBridgeRemotePoolSeal.ts|LEGACY_COLD_NEGATIVE_CACHE_TTL_MS": 1,
     "packages/commercial/src/ws/userErrorFrames.ts|MAX_REMOTE_NATIVE_DEBOUNCE_ENTRIES": 1,
-    "packages/gateway/src/actionPolicyEngine.ts|DEFAULT_AI_REVIEW_TIMEOUT_MS": 1,
     "packages/gateway/src/advisorMode.ts|ARTIFACT_FILE_CAP": 1,
     "packages/gateway/src/advisorMode.ts|ARTIFACT_TOTAL_CAP": 1,
     "packages/gateway/src/advisorMode.ts|CONSTRAINT_CAP": 1,
@@ -850,7 +844,6 @@
     "packages/gateway/src/originInjectBackoff.ts|ORIGIN_INJECT_RETRY_BUDGET": 1,
     "packages/gateway/src/outboundRing.ts|FENCED_TURN_CAP": 1,
     "packages/gateway/src/pendingPermissionSnapshot.ts|GATEWAY_PENDING_PERMISSION_TTL_MS": 1,
-    "packages/gateway/src/platformPrompts.ts|MAX_PROMPT_BYTES": 1,
     "packages/gateway/src/presAesth.ts|MAX_BULLETS": 1,
     "packages/gateway/src/presAesth.ts|MAX_BULLET_CHARS": 1,
     "packages/gateway/src/projectAssetCollector.ts|EXCERPT_PARSE_TIMEOUT_MS": 1,
@@ -1082,7 +1075,6 @@
     "packages/web-react/src/components/chat/QuickAskWindow.tsx|MAX_CONTEXT_PREFIX_CHARS": 1,
     "packages/web-react/src/components/chat/QuickAskWindow.tsx|MAX_STORED_LANES": 1,
     "packages/web-react/src/components/chat/deliverablePreview.ts|DEFAULT_TABLE_MAX_ROWS": 1,
-    "packages/web-react/src/components/chat/liveBrowserAutoResume.ts|MAX_HANDOFF_CONTINUE_PROMPT_LEN": 1,
     "packages/web-react/src/components/chat/messageRenderer/types.ts|LIVE_UNITS_AUTO_PAGE_CAP": 1,
     "packages/web-react/src/components/chat/messageRenderer/types.ts|ROW_HEIGHT_BUCKETS_MAX": 1,
     "packages/web-react/src/components/chat/permissionPromptState.ts|DETACHED_ASK_USER_TTL_MS": 1,

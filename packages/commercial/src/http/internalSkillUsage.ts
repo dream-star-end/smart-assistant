@@ -173,6 +173,7 @@ export async function insertSkillUsageEvents(
     )
     params.push(userId, e.slug, e.agentId, e.sessionKey, e.traceId, e.eventId, e.layer)
   })
+  // sast-ignore: SEC-SAST-SQL-INTERPOLATION -- integer-indexed ($1..$N) placeholders only, bounded <=100 events; flat-param contract asserted by tests
   const r = await runner.query(
     `INSERT INTO marketplace_skill_usage_events
        (user_id, slug, agent_id, session_key, trace_id, event_id, layer)

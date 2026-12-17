@@ -3,7 +3,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { api } from "../../lib/api";
 import type { AuthSession, OrgTopupResult } from "../../lib/types";
 import { cn, formatCentsYuan, formatCredits } from "../../lib/utils";
-import { HupijiaoPaymentEntry } from "../payment/HupijiaoPaymentEntry";
+import { HupijiaoPaymentEntry } from "../../lib/payment/HupijiaoPaymentEntry";
 import { Alert, Button, Modal, Spinner } from "../ui";
 import { orgErrText } from "./orgShared";
 

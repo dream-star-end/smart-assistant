@@ -13,9 +13,9 @@ import {
   getSharedStandbyToolHostPool,
 } from './execEnv/remoteToolHostPool.js'
 import {
-  REMOTE_V4_TOOL_INPUT_MAX_BYTES,
-  REMOTE_V4_TOOL_RESULT_MAX_BYTES,
-} from './execEnv/remoteToolPrimitives.js'
+  isStandbyCc5ToolHostEnabled as standbyEnabled,
+  prewarmStandbyCc5ToolHost as prewarmStandby,
+} from './execEnv/standbyPrewarm.js'
 
 const DEFAULT_SUPERVISOR_PATH = fileURLToPath(
   new URL('../../../scripts/agent-remote/cc5-toolhost-supervisor.py', import.meta.url),
@@ -26,12 +26,7 @@ export function cc5ToolHostChildEnv(source: NodeJS.ProcessEnv = process.env): No
 }
 
 export function isStandbyCc5ToolHostEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
-  const raw = env.OC_CC5_TOOLHOST_STANDBY?.trim().toLowerCase()
-  return raw !== '0' && raw !== 'false' && raw !== 'off'
-}
-
-export function getStandbyCc5ToolHostPool(): StandbyRemoteToolHostPool {
-  return getSharedStandbyToolHostPool()
+  return standbyEnabled(env)
 }
 
 export function prewarmStandbyCc5ToolHost(
@@ -39,12 +34,11 @@ export function prewarmStandbyCc5ToolHost(
   env: NodeJS.ProcessEnv = process.env,
   options?: StandbyPrewarmOptions,
 ): Promise<boolean> {
-  if (!isStandbyCc5ToolHostEnabled(env)) return Promise.resolve(false)
-  return getSharedStandbyToolHostPool().prewarm(executionRoot, env, {
-    maxInputBytes: options?.maxInputBytes ?? REMOTE_V4_TOOL_INPUT_MAX_BYTES,
-    maxResultBytes: options?.maxResultBytes ?? REMOTE_V4_TOOL_RESULT_MAX_BYTES,
-    supervisorPath: options?.supervisorPath ?? DEFAULT_SUPERVISOR_PATH,
-  })
+  return prewarmStandby(executionRoot, env, { supervisorPath: DEFAULT_SUPERVISOR_PATH, ...options })
+}
+
+export function getStandbyCc5ToolHostPool(): StandbyRemoteToolHostPool {
+  return getSharedStandbyToolHostPool()
 }
 
 export function disposeStandbyCc5ToolHostPool(): Promise<void> {

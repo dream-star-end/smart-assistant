@@ -1,7 +1,7 @@
 /**
  * Naked `void err` Silent Error-Swallowing Zero-Net-Increase Ratchet (ODF-14).
  *
- * Uses the TypeScript Compiler AST & Scanner (zero regex-on-raw-text false positives
+ * Uses the TypeScript Compiler AST (zero regex-on-raw-text false positives
  * inside string literals) to scan production `.ts` / `.tsx` files across `packages/`
  * (excluding tests, `.d.ts`, `generated`, `fixtures`, and `agent-sandbox` skill templates).
  *
@@ -113,29 +113,31 @@ interface CommentSpan {
   text: string
 }
 
-function collectComments(sourceText: string, isTsx: boolean): CommentSpan[] {
-  const comments: CommentSpan[] = []
-  const scanner = ts.createScanner(
-    ts.ScriptTarget.Latest,
-    false,
-    isTsx ? ts.LanguageVariant.JSX : ts.LanguageVariant.Standard,
-    sourceText,
-  )
-  let token = scanner.scan()
-  while (token !== ts.SyntaxKind.EndOfFileToken) {
-    if (
-      token === ts.SyntaxKind.SingleLineCommentTrivia ||
-      token === ts.SyntaxKind.MultiLineCommentTrivia
-    ) {
-      comments.push({
-        pos: scanner.getTokenPos(),
-        end: scanner.getTextPos(),
-        text: scanner.getTokenText(),
-      })
+function collectComments(sf: ts.SourceFile): CommentSpan[] {
+  const comments = new Map<number, CommentSpan>()
+  const visit = (node: ts.Node): void => {
+    // The parser already resolved regexes, template continuations and JSX.
+    // Only scan trivia at real token boundaries, including punctuation (e.g.
+    // a comment just before a closing brace). JSDoc is itself trivia.
+    if (ts.isJSDoc(node) || ts.isJsxText(node)) return
+    if (!ts.isToken(node)) {
+      for (const child of node.getChildren(sf)) visit(child)
+      return
     }
-    token = scanner.scan()
+    const start = node.getFullStart()
+    if (start < 0) return
+    for (const ranges of [
+      ts.getTrailingCommentRanges(sf.text, start),
+      ts.getLeadingCommentRanges(sf.text, start),
+    ]) {
+      for (const { pos, end } of ranges ?? []) {
+        // A comment starting at a given offset has a unique end.
+        comments.set(pos, { pos, end, text: sf.text.slice(pos, end) })
+      }
+    }
   }
-  return comments
+  visit(sf)
+  return [...comments.values()].sort((a, b) => a.pos - b.pos)
 }
 
 function hasBestEffortCommentInRange(
@@ -237,7 +239,7 @@ function enclosingStatementFullStart(node: ts.Node): number | null {
 }
 
 /**
- * AST + TS Scanner analysis of a single TS/TSX file for naked `void err` silent-swallowing.
+ * AST analysis of a single TS/TSX file for naked `void err` silent-swallowing.
  * Zero false positives inside string literals or template strings.
  */
 export function scanSourceForVoidErr(
@@ -250,7 +252,8 @@ export function scanSourceForVoidErr(
   const isTsx = /\.tsx$/i.test(filePath)
   const scriptKind = isTsx ? ts.ScriptKind.TSX : ts.ScriptKind.TS
   const sf = ts.createSourceFile(filePath, sourceText, ts.ScriptTarget.Latest, true, scriptKind)
-  const comments = collectComments(sourceText, isTsx)
+  let comments: CommentSpan[] | undefined
+  const getComments = () => (comments ??= collectComments(sf))
   const hits: VoidErrHit[] = []
 
   const lineOf = (pos: number): number => sf.getLineAndCharacterOfPosition(pos).line + 1
@@ -264,7 +267,7 @@ export function scanSourceForVoidErr(
       const param = node.variableDeclaration.name.text
       const voidNode = containsVoidOfParam(node.block, param)
       if (voidNode) {
-        const hasReason = hasBestEffortCommentInRange(comments, node.getFullStart(), node.getEnd())
+        const hasReason = hasBestEffortCommentInRange(getComments(), node.getFullStart(), node.getEnd())
         const hasAction = containsThrowOrLogging(node.block)
         if (!hasReason && !hasAction) {
           hits.push({
@@ -294,7 +297,7 @@ export function scanSourceForVoidErr(
           const stmtFullStart = enclosingStatementFullStart(node)
           const rangeStart =
             stmtFullStart !== null ? Math.min(stmtFullStart, fn.getFullStart()) : fn.getFullStart()
-          const hasReason = hasBestEffortCommentInRange(comments, rangeStart, fn.getEnd())
+          const hasReason = hasBestEffortCommentInRange(getComments(), rangeStart, fn.getEnd())
           const hasAction = ts.isBlock(fn.body) ? containsThrowOrLogging(fn.body) : false
           if (!hasReason && !hasAction) {
             hits.push({

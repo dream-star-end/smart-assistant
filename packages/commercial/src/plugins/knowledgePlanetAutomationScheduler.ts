@@ -571,48 +571,34 @@ async function scanRule(
     )
     let accountCount = Number(quota.rows[0]?.account_count ?? 0)
     let ruleCount = Number(quota.rows[0]?.rule_count ?? 0)
-    let inserted = 0
+    const existingTopicsRes = collected.length > 0
+      ? await client.query<{ source_topic_id: string }>(
+          'SELECT source_topic_id FROM plugin_automation_runs WHERE rule_id = $1::uuid AND source_topic_id = ANY($2::text[])',
+          [claim.id, collected.map((t) => t.id)],
+        )
+      : { rows: [] }
+    const existingTopics = new Set(existingTopicsRes.rows.map((r) => r.source_topic_id))
+    const toInsert: Array<{ runId: string; topicId: string; createdAt: Date; hash: Buffer; status: 'reserved' | 'skipped'; reason: string | null }> = []
     for (const topic of [...collected].reverse()) {
+      if (existingTopics.has(topic.id)) continue
+      existingTopics.add(topic.id)
       let status: 'reserved' | 'skipped' = 'reserved'
-      let reason: string | null = classifyKnowledgePlanetAutomationTopicForTest(
-        topic,
-        selfId,
-        claim.triggerKind,
-      )
-      if (reason) {
-        status = 'skipped'
-      } else if (accountCount >= control.account_daily_limit || ruleCount >= current.daily_limit) {
-        status = 'skipped'
-        reason = 'DAILY_LIMIT'
-      }
-      const runId = randomUUID()
-      const createdAt = new Date(topic.createdAt)
-      const result = await client.query(
-        `INSERT INTO plugin_automation_runs
-           (id, rule_id, connection_id, user_id, source_topic_id, source_created_at,
-            source_hash, status, reason_code, billing_request_id, finished_at)
-         VALUES ($1::uuid, $2::uuid, $3::bigint, $4, $5, $6, $7,
-                 $8, $9, $10, CASE WHEN $8 = 'skipped' THEN now() ELSE NULL END)
+      let reason: string | null = classifyKnowledgePlanetAutomationTopicForTest(topic, selfId, claim.triggerKind)
+      if (reason) status = 'skipped'
+      else if (accountCount >= control.account_daily_limit || ruleCount >= current.daily_limit) { status = 'skipped'; reason = 'DAILY_LIMIT' }
+      toInsert.push({ runId: randomUUID(), topicId: topic.id, createdAt: new Date(topic.createdAt), hash: digest(topic), status, reason })
+      if (status === 'reserved') { accountCount++; ruleCount++ }
+    }
+    let inserted = 0
+    if (toInsert.length > 0) {
+      const res = await client.query(
+        `INSERT INTO plugin_automation_runs (id, rule_id, connection_id, user_id, source_topic_id, source_created_at, source_hash, status, reason_code, billing_request_id, finished_at)
+         SELECT u.id, $1::uuid, $2::bigint, $3, u.topic_id, u.created_at, u.hash, u.status, u.reason, 'kp-auto-' || u.id::text, CASE WHEN u.status = 'skipped' THEN now() ELSE NULL END
+           FROM unnest($4::uuid[], $5::text[], $6::timestamptz[], $7::bytea[], $8::text[], $9::text[]) AS u(id, topic_id, created_at, hash, status, reason)
          ON CONFLICT (rule_id, source_topic_id) DO NOTHING`,
-        [
-          runId,
-          claim.id,
-          claim.connectionId,
-          claim.userId,
-          topic.id,
-          createdAt,
-          digest(topic),
-          status,
-          reason,
-          `kp-auto-${runId}`,
-        ],
+        [claim.id, claim.connectionId, claim.userId, toInsert.map((r) => r.runId), toInsert.map((r) => r.topicId), toInsert.map((r) => r.createdAt), toInsert.map((r) => r.hash), toInsert.map((r) => r.status), toInsert.map((r) => r.reason)],
       )
-      if ((result.rowCount ?? 0) !== 1) continue
-      inserted++
-      if (status === 'reserved') {
-        accountCount++
-        ruleCount++
-      }
+      inserted = res.rowCount ?? 0
     }
     await client.query(
       `UPDATE plugin_automation_rules

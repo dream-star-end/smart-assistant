@@ -1,3 +1,4 @@
+import { createLogger } from '../logger.js'
 import { createHash } from 'node:crypto'
 import {
   ASSISTANT_DEFAULT_MODEL_MAP,
@@ -14,6 +15,8 @@ import {
   LOCAL_CATALOG_HEADER,
   triggerLocalCatalogRefreshOnConfigChanged,
 } from '../modelCatalogClient.js'
+
+const failureLog = createLogger({ module: 'decisionRouter' })
 
 export const DEFAULT_DECISION_API_TIMEOUT_MS = 800
 export const DEFAULT_PLATFORM_LLM_TIMEOUT_MS = 4500
@@ -619,7 +622,7 @@ export class DecisionRouter {
           source: hasOverride ? 'explicit_override' : 'decision_api',
         }
       } catch (err) {
-        void err
+        failureLog.warn('decision_api_heuristic_fallback', { errorType: err instanceof Error ? err.name : typeof err })
         return { answer: heuristic, source: 'heuristic_rules' }
       }
     }
@@ -630,7 +633,7 @@ export class DecisionRouter {
           source: hasOverride ? 'explicit_override' : 'platform_llm',
         }
       } catch (err) {
-        void err
+        failureLog.warn('platform_llm_heuristic_fallback', { errorType: err instanceof Error ? err.name : typeof err })
         return { answer: heuristic, source: 'heuristic_rules' }
       }
     }

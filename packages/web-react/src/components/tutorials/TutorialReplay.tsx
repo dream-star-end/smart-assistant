@@ -8,7 +8,7 @@ import type {
   TutorialCaseId,
 } from "../../lib/tutorialCaseCatalog";
 import { hasPrivatePublicReplayField } from "../../lib/tutorialReplayContract";
-import { MessageList } from "../MessageRenderer";
+import { MessageList } from "../../hooks/sharedRenderers";
 import { Button } from "../ui";
 
 type ReplayPageDescriptor = {

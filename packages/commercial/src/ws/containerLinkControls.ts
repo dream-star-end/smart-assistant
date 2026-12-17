@@ -71,6 +71,7 @@ export class ContainerLinkControls {
     }
     let after: string | null = null
     while (this.isCurrent(epoch)) {
+      // sast-ignore: SEC-SAST-UNBOUNDED-LOOP-AWAIT -- bounded keyset-paginated user scan (LIMIT 100 per page, exits on <100 or epoch change)
       const page: QueryResult<{ user_id: string }> = await this.options.pool.query<{ user_id: string }>(
         `SELECT DISTINCT user_id FROM turn_control_requests
           WHERE status IN ('pending','leased') AND next_attempt_at<=NOW()

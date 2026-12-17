@@ -1,7 +1,7 @@
 import { ArrowRight, Check, ExternalLink, Sparkles, Timer } from 'lucide-react'
 import { useState } from 'react'
 import { cn } from '../../lib/utils'
-import { Markdown } from '../Markdown'
+import { Markdown } from '../../hooks/sharedRenderers'
 import { StatusPill } from '../ui/StatusPill'
 import { ArtifactPreview } from './ArtifactPreview'
 import { DEMO_SCENARIOS, type DemoScenario, type DemoTranscriptBlock } from './demoScripts'

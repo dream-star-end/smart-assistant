@@ -1,6 +1,6 @@
 import { BookOpen, Check, Clock3, X } from 'lucide-react'
 import { useCallback, useEffect, useState } from 'react'
-import { Markdown } from '../../../components/Markdown'
+import { Markdown } from '../../../hooks/sharedRenderers'
 import { Alert, Badge, Button, Textarea } from '../../../components/ui'
 import { apiErrorMessage } from '../../../lib/api'
 import { adminApi } from '../../../lib/api/admin'

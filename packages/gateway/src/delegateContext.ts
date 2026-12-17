@@ -113,7 +113,10 @@ export function refreshScopedMcpCaller(refresh?: (traceId?: string) => void): vo
   const scope = mcpScope.getStore()
   if (!scope || !refresh) return
   try { refresh(scope.traceId) }
-  catch (error) { scope.callers.clear(); void error }
+  catch {
+    // A failed refresh must invalidate every previously scoped caller.
+    scope.callers.clear()
+  }
 }
 
 export function issueDelegateContextToken(input: {

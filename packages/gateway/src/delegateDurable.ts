@@ -540,9 +540,8 @@ export class DelegateDurableDb {
       if (current < 4) this.addRetiredAtColumn()
       if (current < 5) {
         const columns = new Set((this.db.prepare('PRAGMA table_info(delegate_jobs)').all() as Array<{ name: string }>).map(row => row.name))
-        for (const name of ['trace_id', 'parent_trace_id']) {
-          if (!columns.has(name)) this.db.exec(`ALTER TABLE delegate_jobs ADD COLUMN ${name} TEXT`)
-        }
+        if (!columns.has('trace_id')) this.db.exec('ALTER TABLE delegate_jobs ADD COLUMN trace_id TEXT')
+        if (!columns.has('parent_trace_id')) this.db.exec('ALTER TABLE delegate_jobs ADD COLUMN parent_trace_id TEXT')
       }
       if (current < 6) this.db.exec(DDL_V6)
       this.db.pragma(`user_version = ${DELEGATE_DURABLE_SCHEMA_VERSION}`)
@@ -557,17 +556,17 @@ export class DelegateDurableDb {
       ),
     )
     const columns: Array<[string, string]> = [
-      ['callback_origin_session_key', 'TEXT'],
-      ['callback_origin_user_id', 'TEXT'],
-      ['notify_retry_at', 'INTEGER'],
-      ['notify_attempt', 'INTEGER NOT NULL DEFAULT 0'],
-      ['notify_delivery_token', 'TEXT'],
-      ['notify_claimed_until', 'INTEGER'],
-      ['terminal_committed_at', 'INTEGER'],
+      ['callback_origin_session_key', 'ALTER TABLE delegate_jobs ADD COLUMN callback_origin_session_key TEXT'],
+      ['callback_origin_user_id', 'ALTER TABLE delegate_jobs ADD COLUMN callback_origin_user_id TEXT'],
+      ['notify_retry_at', 'ALTER TABLE delegate_jobs ADD COLUMN notify_retry_at INTEGER'],
+      ['notify_attempt', 'ALTER TABLE delegate_jobs ADD COLUMN notify_attempt INTEGER NOT NULL DEFAULT 0'],
+      ['notify_delivery_token', 'ALTER TABLE delegate_jobs ADD COLUMN notify_delivery_token TEXT'],
+      ['notify_claimed_until', 'ALTER TABLE delegate_jobs ADD COLUMN notify_claimed_until INTEGER'],
+      ['terminal_committed_at', 'ALTER TABLE delegate_jobs ADD COLUMN terminal_committed_at INTEGER'],
     ]
-    for (const [name, type] of columns) {
+    for (const [name, ddl] of columns) {
       if (existing.has(name)) continue
-      this.db.exec(`ALTER TABLE delegate_jobs ADD COLUMN ${name} ${type}`)
+      this.db.exec(ddl)
     }
   }
 

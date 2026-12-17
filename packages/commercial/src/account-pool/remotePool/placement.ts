@@ -19,7 +19,7 @@ import {
   remoteCanonicalSha256,
   validateRemoteProbeSnapshot,
 } from '@openclaude/protocol'
-import type { Pool, PoolClient } from 'pg'
+import type { Pool } from 'pg'
 
 export type RemotePoolSshTarget = RemoteCcTarget
 import {
@@ -29,11 +29,7 @@ import {
 } from '../../billing/remoteNativeBillingIdentity.js'
 import { configRegistry } from '../../configRegistry/index.js'
 import { getPool } from '../../db/index.js'
-import {
-  type RemoteBrainEngine,
-  rankRemotePoolCandidates,
-  remoteNodeExecKeyDir,
-} from '../remoteBrainPool.js'
+import { remoteNodeExecKeyDir } from '../remoteBrainPool.js'
 import type { RemoteReleaseDrainCoordinator } from './drainGate.js'
 import {
   DEFAULT_MAX_PROBE_AGE_MS,
@@ -43,10 +39,8 @@ import {
   isReservedVerificationSessionKey,
   verificationSessionKeyForCaseLane,
   verificationSessionKeyForRun,
-  verifyProfileReadyForV4,
 } from './driftCoordinator.js'
 import { buildDefaultDriverContextForNode, resolveProbedUpstreamModel } from './modelResolution.js'
-import { reconcileRemoteProfileSlotCounts } from './nodeRttProbe.js'
 import {
   collectEligibleV4Candidates,
   selectEligibleV4ProfileOrThrow,
@@ -56,6 +50,12 @@ import {
   legacyProfileEngineForAuthority,
   loadRemoteDriverRegistry,
 } from './registry.js'
+import { syncRemoteProfileSlotCountsInTx } from './placementLifecycle.js'
+export {
+  recordRemoteDriverLaneState,
+  recordRemoteDriverStartAttempt,
+  recordRemoteDriverNativeSession,
+} from './placementLifecycle.js'
 
 const DEFAULT_BINDING_TTL_MS = 24 * 60 * 60_000
 const SHA256_RE = /^[a-f0-9]{64}$/
@@ -257,19 +257,6 @@ export async function assertNoPendingRemoteBillingForSession(
   await assertNoPendingBillingJournal(client, uidStr, operationId ?? null, sessionKey)
 }
 
-async function syncRemoteProfileSlotCountsInTx(client: PoolClient, profileId: string): Promise<void> {
-  // Keep denormalized `hot_slots` / `active_slots` on `remote_agent_profiles` in sync
-  // inside a savepoint so strict mock pools remain unaffected while real PG stays exact.
-  await client.query('SAVEPOINT oc_slot_sync')
-  try {
-    await reconcileRemoteProfileSlotCounts(client, profileId)
-    await client.query('RELEASE SAVEPOINT oc_slot_sync')
-  } catch {
-    await client.query('ROLLBACK TO SAVEPOINT oc_slot_sync').catch(() => {})
-    await client.query('RELEASE SAVEPOINT oc_slot_sync').catch(() => {})
-  }
-}
-
 export async function placeRemoteDriverLane(
   input: PlaceRemoteDriverLaneInput,
   options: PlaceRemoteDriverLaneOptions = {},
@@ -354,11 +341,14 @@ export async function placeRemoteDriverLane(
     let retryAccountMutex = false
     const client = await pool.connect()
     try {
+      // sast-ignore: SEC-SAST-UNBOUNDED-LOOP-AWAIT -- One transaction per attempt; only the account-mutex fault test retries, for at most 15s.
       await client.query('BEGIN')
+      // sast-ignore: SEC-SAST-UNBOUNDED-LOOP-AWAIT -- Acquire the session lock in the fresh transaction before reading any bindings.
       await client.query('SELECT pg_advisory_xact_lock(hashtextextended($1, 0))', [
         `remote-chat:${uidStr}:${effectiveSessionKey}`,
       ])
 
+      // sast-ignore: SEC-SAST-UNBOUNDED-LOOP-AWAIT -- Recheck busy state under the session lock after each capacity retry.
       const busy = await client.query(
         `SELECT operation_id FROM remote_agent_bindings
         WHERE uid = $1 AND session_key = $2 AND state <> 'released'
@@ -376,6 +366,7 @@ export async function placeRemoteDriverLane(
 
       if (input.verificationRun) {
         const vRun = (
+          // sast-ignore: SEC-SAST-UNBOUNDED-LOOP-AWAIT -- Lock and validate the current verification lease before choosing its profile.
           await client.query(
             `SELECT * FROM remote_driver_verification_runs
             WHERE id = $1
@@ -390,6 +381,7 @@ export async function placeRemoteDriverLane(
         need(String(vRun.driver_id) === reg.driverId, 'REMOTE_VERIFICATION_ENGINE_MISMATCH')
 
         const cand = (
+          // sast-ignore: SEC-SAST-UNBOUNDED-LOOP-AWAIT -- Lock only the profile authorized by the verified lease.
           await client.query(
             `SELECT p.*, p.id AS profile_id, p.node_id,
                   o.id AS offer_id, o.upstream_model_id, o.canonical_model_id,
@@ -416,6 +408,7 @@ export async function placeRemoteDriverLane(
 
         const used = Number(
           (
+            // sast-ignore: SEC-SAST-UNBOUNDED-LOOP-AWAIT -- Count occupied groups after taking the profile lock, not from a stale pre-lock snapshot.
             await client.query<{ profile_used: number }>(
               `SELECT COUNT(DISTINCT COALESCE(recovery_spec->'spec'->'manifest'->>'slotGroupId', session_key))::int AS profile_used
                FROM remote_agent_bindings
@@ -440,6 +433,7 @@ export async function placeRemoteDriverLane(
         need(fp === String(vRun.target_fingerprint), 'REMOTE_VERIFICATION_FINGERPRINT_DRIFTED')
         if (input.verificationRun.caseLane) {
           const stickyVerif = (
+            // sast-ignore: SEC-SAST-UNBOUNDED-LOOP-AWAIT -- Read case-lane stickiness only after fingerprint validation on the locked profile.
             await client.query<{
               operation_id: string
               run_id: string
@@ -470,6 +464,7 @@ export async function placeRemoteDriverLane(
         activeFingerprint = fp
       } else {
         const candidates: Array<Record<string, any>> = (
+          // sast-ignore: SEC-SAST-UNBOUNDED-LOOP-AWAIT -- Lock all candidates in stable order once per placement attempt.
           await client.query<Record<string, any>>(
             `SELECT p.*, p.id AS profile_id, p.node_id,
                   o.id AS offer_id, o.upstream_model_id, o.canonical_model_id,
@@ -495,6 +490,7 @@ export async function placeRemoteDriverLane(
         ).rows
 
         const sticky = (
+          // sast-ignore: SEC-SAST-UNBOUNDED-LOOP-AWAIT -- Resolve stickiness after candidate locks; a retry must see newly released bindings.
           await client.query<{
             operation_id: string
             run_id: string
@@ -742,6 +738,7 @@ export async function placeRemoteDriverLane(
           : {}),
       }
 
+      // sast-ignore: SEC-SAST-UNBOUNDED-LOOP-AWAIT -- CAS one chosen operation only after all placement and billing guards pass.
       const upserted = await client.query(
         `INSERT INTO remote_agent_bindings
          (operation_id, run_id, uid, container_db_id, docker_id, session_key,
@@ -806,7 +803,7 @@ export async function placeRemoteDriverLane(
       need(upserted.rowCount === 1, 'REMOTE_BINDING_INSERT_CONFLICT')
 
       await syncRemoteProfileSlotCountsInTx(client, String(selectedRow.profile_id))
-
+      // sast-ignore: SEC-SAST-UNBOUNDED-LOOP-AWAIT -- Commit the binding and slot counters together before returning the lane.
       await client.query('COMMIT')
       return {
         binding,
@@ -819,7 +816,7 @@ export async function placeRemoteDriverLane(
         ...(migratedFromProfileId ? { migratedFromProfileId } : {}),
       }
     } catch (err) {
-      await client.query('ROLLBACK').catch(() => {})
+      await client.query('ROLLBACK').catch(() => { /* preserve the original failure */ })
       if (
         options.testFaultSandboxMode === 'account_mutex' &&
         err instanceof Error &&
@@ -838,73 +835,5 @@ export async function placeRemoteDriverLane(
     if (retryAccountMutex) {
       await new Promise((r) => setTimeout(r, 20))
     }
-  }
-}
-
-export async function recordRemoteDriverLaneState(
-  operationId: string,
-  generation: string,
-  state: 'running' | 'released' | 'unknown',
-  pool: Pool = getPool(),
-): Promise<void> {
-  const saved = await pool.query<{ profile_id: string }>(
-    `UPDATE remote_agent_bindings
-        SET state = $3,
-            updated_at = NOW()
-      WHERE operation_id = $1
-        AND generation = $2
-        AND remote_protocol_version = 4
-        AND ($3 <> 'running' OR state IN ('preparing', 'running'))
-      RETURNING profile_id::text AS profile_id`,
-    [operationId, generation, state],
-  )
-  if (state === 'running' && saved.rowCount !== 1) {
-    throw new Error('REMOTE_LANE_GENERATION_FENCED')
-  }
-  const profileId = saved.rows[0]?.profile_id
-  if (profileId) {
-    await reconcileRemoteProfileSlotCounts(pool, profileId).catch(() => {})
-  }
-}
-
-export async function recordRemoteDriverStartAttempt(
-  operationId: string,
-  generation: string,
-  pool: Pool = getPool(),
-): Promise<void> {
-  const saved = await pool.query(
-    `UPDATE remote_agent_bindings
-        SET remote_start_attempted = TRUE,
-            updated_at = NOW()
-      WHERE operation_id = $1
-        AND generation = $2
-        AND remote_protocol_version = 4
-        AND state = 'running'`,
-    [operationId, generation],
-  )
-  if (saved.rowCount !== 1) {
-    throw new Error('REMOTE_DRIVER_START_FENCED')
-  }
-}
-
-export async function recordRemoteDriverNativeSession(
-  operationId: string,
-  generation: string,
-  nativeSessionId: string,
-  pool: Pool = getPool(),
-): Promise<void> {
-  const saved = await pool.query(
-    `UPDATE remote_agent_bindings
-        SET native_session_id = $3,
-            updated_at = NOW()
-      WHERE operation_id = $1
-        AND generation = $2
-        AND remote_protocol_version = 4
-        AND state = 'running'
-        AND (native_session_id IS NULL OR native_session_id = $3)`,
-    [operationId, generation, nativeSessionId],
-  )
-  if (saved.rowCount !== 1) {
-    throw new Error('REMOTE_DRIVER_NATIVE_SESSION_FENCED')
   }
 }

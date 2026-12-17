@@ -22,8 +22,8 @@ export function parseJsonObject(raw: string): JsonRecord | null {
   try {
     const parsed: unknown = JSON.parse(raw);
     return typeof parsed === "object" && parsed !== null && !Array.isArray(parsed) ? (parsed as JsonRecord) : null;
-  } catch (err) {
-    void err;
+  } catch {
+    // best-effort: malformed optional metadata is treated as absent
     return null;
   }
 }

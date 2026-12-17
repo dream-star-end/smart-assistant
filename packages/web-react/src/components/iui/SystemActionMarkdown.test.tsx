@@ -2,12 +2,16 @@ import { captureIdentityAttempt, resolveIdentity } from '../../lib/resolvedIdent
 import '@testing-library/jest-dom/vitest'
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import { loadBeforeAll } from '../../test/moduleLoad'
 import Markdown from '../MarkdownImpl'
 import { ToolCardActionsContext } from '../tool/context'
 import { createMemoryAuthSession } from '../../lib/authSession'
 import { __resetIntelligentUiForTests } from '../../lib/intelligentUi'
 import { useSystemActionCardActions } from '../../hooks/useSystemActionCardActions'
 import { uiFencesToMarkdown } from './toMarkdown'
+// Warm the actual lazy renderer and client, not the approval or its network calls.
+loadBeforeAll(() => Promise.all([import('./IuiBlock'), import('../../lib/api/systemActionsApi')]))
+
 const id = 'b5be0795-e604-45ee-bd8b-a519324b5cf4'
 const ref = JSON.stringify({ type: 'system_action', proposalId: id })
 const fence = (code: string, language = 'ui') => `\`\`\`${language}\n${code}\n\`\`\``

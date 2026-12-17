@@ -271,6 +271,7 @@ export interface CreateMediaJobInput {
 
 async function insertJob(client: PoolClient, input: CreateMediaJobInput): Promise<MediaJobRow> {
   const id = randomUUID()
+  // sast-ignore: SEC-SAST-SQL-INTERPOLATION -- JOB_COLUMNS is the fixed JobDb projection including user_id::text; all values are bound.
   const result = await client.query<JobDb>(
     `INSERT INTO media_generation_jobs
        (id,request_id,user_id,runtime_channel,session_id,kind,resource_class,prompt,options,
@@ -293,6 +294,7 @@ async function insertJob(client: PoolClient, input: CreateMediaJobInput): Promis
     ],
   )
   if (!result.rows[0]) {
+    // sast-ignore: SEC-SAST-SQL-INTERPOLATION -- JOB_COLUMNS is the fixed JobDb projection including user_id::text; all values are bound.
     const existing = await client.query<JobDb>(
       `SELECT ${JOB_COLUMNS} FROM media_generation_jobs
         WHERE user_id=$1 AND request_id=$2 AND kind='h3_generate'
@@ -328,13 +330,18 @@ async function insertJob(client: PoolClient, input: CreateMediaJobInput): Promis
     }
     return mapJob(existing.rows[0])
   }
-  for (const [ordinal, inputId] of (input.inputIds ?? []).entries()) {
-    const linked = await client.query(
+  if (input.inputIds?.length) {
+    const linked = await client.query<{ ordinal: number }>(
       `INSERT INTO media_generation_job_inputs (job_id,input_id,user_id,ordinal)
-       SELECT $1,id,user_id,$4 FROM media_generation_inputs WHERE user_id=$2 AND id=$3`,
-      [id, input.userId, inputId, ordinal],
+       SELECT $1,i.id,i.user_id,src.ord-1
+         FROM unnest($3::text[]) WITH ORDINALITY AS src(id,ord)
+         JOIN media_generation_inputs i ON i.user_id=$2 AND i.id=src.id
+        ORDER BY src.ord RETURNING ordinal`,
+      [id, input.userId, input.inputIds],
     )
-    if ((linked.rowCount ?? 0) !== 1) throw new Error(`media input not found: ${inputId}`)
+    const ordinals = new Set(linked.rows.map((row) => row.ordinal))
+    const missing = input.inputIds.findIndex((_, i) => !ordinals.has(i))
+    if (missing >= 0) throw new Error(`media input not found: ${input.inputIds[missing]}`)
   }
   return mapJob(result.rows[0])
 }
@@ -448,6 +455,7 @@ export async function claimNextJob(resourceClass: MediaResourceClass): Promise<M
     const id = selected.rows[0]?.id
     if (!id) return null
     const attemptId = randomUUID()
+    // sast-ignore: SEC-SAST-SQL-INTERPOLATION -- JOB_COLUMNS is the fixed JobDb projection including user_id::text; all values are bound.
     const updated = await client.query<JobDb>(
       `UPDATE media_generation_jobs
           SET status='dispatching',phase='transferring_inputs',attempt_id=$2,
@@ -523,22 +531,19 @@ export async function updateActiveJob(
     Pick<MediaJobRow, 'status' | 'phase' | 'requestDigest' | 'currentStep' | 'totalSteps'>
   >,
 ): Promise<MediaJobRow | null> {
-  const values: unknown[] = [jobId, attemptId]
-  const sets: string[] = []
-  const add = (column: string, value: unknown): void => {
-    sets.push(`${column}=$${values.push(value)}`)
-  }
-  if (fields.status !== undefined) add('status', fields.status)
-  if (fields.phase !== undefined) add('phase', fields.phase)
-  if (fields.requestDigest !== undefined) add('request_digest', fields.requestDigest)
-  if (fields.currentStep !== undefined) add('current_step', fields.currentStep)
-  if (fields.totalSteps !== undefined) add('total_steps', fields.totalSteps)
-  if (sets.length === 0) return null
+  const { status, phase, requestDigest, currentStep, totalSteps } = fields
+  if ([status, phase, requestDigest, currentStep, totalSteps].every((value) => value === undefined)) return null
   const result = await query<JobDb>(
-    `UPDATE media_generation_jobs SET ${sets.join(',')},updated_at=NOW()
+    `UPDATE media_generation_jobs SET
+       status=CASE WHEN $3 THEN $4 ELSE status END, phase=CASE WHEN $5 THEN $6 ELSE phase END,
+       request_digest=CASE WHEN $7 THEN $8 ELSE request_digest END,
+       current_step=CASE WHEN $9 THEN $10 ELSE current_step END,
+       total_steps=CASE WHEN $11 THEN $12 ELSE total_steps END, updated_at=NOW()
       WHERE id=$1 AND attempt_id=$2 AND status IN ('dispatching','running','reconnecting')
       RETURNING ${JOB_COLUMNS}`,
-    values,
+    [jobId, attemptId, status !== undefined, status, phase !== undefined, phase,
+      requestDigest !== undefined, requestDigest, currentStep !== undefined, currentStep,
+      totalSteps !== undefined, totalSteps],
   )
   return result.rows[0] ? mapJob(result.rows[0]) : null
 }
@@ -572,6 +577,7 @@ export async function completeJob(
   result: { path: string; sha256: string; size: number },
 ): Promise<MediaJobRow | null> {
   return tx(async (client) => {
+    // sast-ignore: SEC-SAST-SQL-INTERPOLATION -- JOB_COLUMNS is the fixed JobDb projection including user_id::text; all values are bound.
     const updated = await client.query<JobDb>(
       `UPDATE media_generation_jobs
           SET status='completed',phase='completed',result_path=$3,result_sha256=$4,
@@ -676,6 +682,23 @@ export interface CreateProjectInput {
   shots: Array<{ prompt: string; durationSeconds: 5 | 10 | 15; options?: Record<string, unknown> }>
 }
 
+async function insertProjectShots(
+  client: PoolClient, projectId: string, input: Pick<CreateProjectInput, 'shots' | 'options' | 'userId'>,
+): Promise<void> {
+  if (!input.shots.length) return
+  const ids = input.shots.map(() => randomUUID())
+  await client.query(
+    `INSERT INTO video_project_shots
+       (id,project_id,user_id,ordinal,prompt,duration_seconds,options,predecessor_shot_id)
+     SELECT id,$1,$2,ord-1,prompt,duration,options::jsonb,lag(id) OVER (ORDER BY ord)
+       FROM unnest($3::text[], $4::text[], $5::int[], $6::text[])
+         WITH ORDINALITY AS shots(id,prompt,duration,options,ord)
+      ORDER BY ord`,
+    [projectId, input.userId, ids, input.shots.map((s) => s.prompt), input.shots.map((s) => s.durationSeconds),
+      input.shots.map((s) => JSON.stringify({ ...input.options, ...s.options }))],
+  )
+}
+
 export async function createProject(input: CreateProjectInput): Promise<string> {
   return tx(async (client) => {
     const projectId = randomUUID()
@@ -725,26 +748,7 @@ export async function createProject(input: CreateProjectInput): Promise<string> 
       : { rows: [] }
     if (sourceInputs.rows.length !== (input.inputIds ?? []).length)
       throw new Error('media_input_not_found')
-    let predecessorShotId: string | undefined
-    for (const [ordinal, shot] of input.shots.entries()) {
-      const shotId = randomUUID()
-      await client.query(
-        `INSERT INTO video_project_shots
-          (id,project_id,user_id,ordinal,prompt,duration_seconds,options,predecessor_shot_id)
-         VALUES ($1,$2,$3,$4,$5,$6,$7::jsonb,$8)`,
-        [
-          shotId,
-          projectId,
-          input.userId,
-          ordinal,
-          shot.prompt,
-          shot.durationSeconds,
-          JSON.stringify({ ...(input.options ?? {}), ...(shot.options ?? {}) }),
-          predecessorShotId ?? null,
-        ],
-      )
-      predecessorShotId = shotId
-    }
+    await insertProjectShots(client, projectId, input)
     return projectId
   })
 }
@@ -795,26 +799,7 @@ export async function updateDraftProject(input: UpdateDraftProjectInput): Promis
       input.userId,
       input.projectId,
     ])
-    let predecessorShotId: string | undefined
-    for (const [ordinal, shot] of input.shots.entries()) {
-      const shotId = randomUUID()
-      await client.query(
-        `INSERT INTO video_project_shots
-          (id,project_id,user_id,ordinal,prompt,duration_seconds,options,predecessor_shot_id)
-         VALUES ($1,$2,$3,$4,$5,$6,$7::jsonb,$8)`,
-        [
-          shotId,
-          input.projectId,
-          input.userId,
-          ordinal,
-          shot.prompt,
-          shot.durationSeconds,
-          JSON.stringify({ ...(input.options ?? {}), ...(shot.options ?? {}) }),
-          predecessorShotId ?? null,
-        ],
-      )
-      predecessorShotId = shotId
-    }
+    await insertProjectShots(client, input.projectId, input)
     const updated = await client.query(
       `UPDATE video_projects SET title=COALESCE($3,title),input_ids=$4::text[],rev=rev+1,
               updated_at=NOW() WHERE user_id=$1 AND id=$2 AND rev=$5`,
@@ -858,6 +843,7 @@ export async function startProject(
     )
     const nextRev = expectedRev + 1
     if (project.rev === nextRev && shots.rows.every((shot) => shot.active_media_job_id)) {
+      // sast-ignore: SEC-SAST-SQL-INTERPOLATION -- JOB_COLUMNS is the fixed JobDb projection including user_id::text; all values are bound.
       const existing = await client.query<JobDb>(
         `SELECT ${JOB_COLUMNS} FROM media_generation_jobs
           WHERE user_id=$1 AND project_id=$2 AND project_rev_at_submit=$3
@@ -893,6 +879,7 @@ export async function startProject(
       .map((input) => input.id)
     let predecessorJobId: string | undefined
     const jobs: MediaJobRow[] = []
+    // Idempotent insertion can return an existing ID; each successor needs that exact predecessor.
     for (const shot of shots.rows) {
       const job = await insertJob(client, {
         userId,
@@ -910,12 +897,15 @@ export async function startProject(
         predecessorJobId,
         projectRevAtSubmit: nextRev,
       })
-      await client.query(
-        'UPDATE video_project_shots SET active_media_job_id=$2,updated_at=NOW() WHERE id=$1',
-        [shot.id, job.id],
-      )
       jobs.push(job)
       predecessorJobId = job.id
+    }
+    if (jobs.length) {
+      await client.query(
+        `UPDATE video_project_shots s SET active_media_job_id=j.job_id,updated_at=NOW()
+           FROM unnest($1::text[], $2::text[]) AS j(shot_id,job_id) WHERE s.id=j.shot_id`,
+        [shots.rows.map((shot) => shot.id), jobs.map((job) => job.id)],
+      )
     }
     const updated = await client.query(
       `UPDATE video_projects SET rev=$3,updated_at=NOW()
@@ -1020,6 +1010,7 @@ export async function createComposeJob(
     const project = projectResult.rows[0]
     if (!project) throw new Error('project_not_found')
     if (project.canceled_at) throw new Error('project_canceled')
+    // sast-ignore: SEC-SAST-SQL-INTERPOLATION -- JOB_COLUMNS is the fixed JobDb projection including user_id::text; all values are bound.
     const existingResult = await client.query<JobDb>(
       `SELECT ${JOB_COLUMNS} FROM media_generation_jobs WHERE user_id=$1 AND request_id=$2`,
       [userId, requestId],
@@ -1076,6 +1067,7 @@ export async function createComposeJob(
     }))
     const nextRev = project.rev + 1
     const id = randomUUID()
+    // sast-ignore: SEC-SAST-SQL-INTERPOLATION -- JOB_COLUMNS is the fixed JobDb projection including user_id::text; all values are bound.
     const inserted = await client.query<JobDb>(
       `INSERT INTO media_generation_jobs
         (id,request_id,user_id,runtime_channel,kind,resource_class,status,phase,options,
@@ -1150,6 +1142,7 @@ export async function regenerateShot(
     )
     if (!project.rows[0]) throw new Error('project_not_found')
     if (project.rows[0].canceled_at) throw new Error('project_canceled')
+    // sast-ignore: SEC-SAST-SQL-INTERPOLATION -- JOB_COLUMNS is the fixed JobDb projection including user_id::text; all values are bound.
     const retry = await client.query<JobDb>(
       `SELECT ${JOB_COLUMNS} FROM media_generation_jobs WHERE user_id=$1 AND request_id=$2`,
       [userId, requestId],

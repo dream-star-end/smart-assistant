@@ -1,14 +1,12 @@
 import { Eye, MessageSquareText, RefreshCw } from 'lucide-react'
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
-import { MessageList, type MessageListArchive } from '../../../components/MessageRenderer'
+import { MessageList } from '../../../hooks/sharedRenderers'
 import { MessageListSkeleton } from '../../../components/ui/HistorySkeleton'
-import type { PermissionRespond } from '../../../components/chat/PermissionCard'
 import {
   captureVisibleVirtualRowAnchor,
   restoreVisibleVirtualRowAnchor,
   type VisibleVirtualRowAnchor,
 } from '../../../lib/chat/archivePaging'
-import type { CardCallbacks } from '../../../components/chat/cards'
 import { MediaSignProvider } from '../../../hooks/useSignedMedia'
 import { Alert, Badge, Button, EmptyState, Modal } from '../../../components/ui'
 import type { ChatMessage } from '../../../lib/chat/model'
@@ -19,6 +17,11 @@ import { ApiError, adminGet, adminGetExactPayload, adminSend, apiErrorMessage } 
 import { TurnDiagnostics } from './TurnDiagnostics'
 import { fmtInt } from './format'
 import type { UserSessionSummary } from './types'
+
+type ListProps = React.ComponentProps<typeof MessageList>
+type CardCallbacks = NonNullable<ListProps['cb']>
+type MessageListArchive = NonNullable<ListProps['archive']>
+type PermissionRespond = NonNullable<ListProps['onRespondPermission']>
 
 const HISTORY_PAGE_SIZE = 100
 const READ_ONLY_PERMISSION: PermissionRespond = () => {}
@@ -137,11 +140,16 @@ export function SessionViewerModal({
     }
 
     setLoading(true)
-    void adminGet<ChatSessionPayload>(`/sessions/${encodeURIComponent(sessionId)}`, {
-      user_id: userId,
-      view: 'timeline',
-    })
-      .then((result) => {
+    // The initial scroll measures the rendered list, not a Suspense fallback.
+    // Fetch the chunk alongside the snapshot and apply the same generation fence to both.
+    void Promise.all([
+      adminGet<ChatSessionPayload>(`/sessions/${encodeURIComponent(sessionId)}`, {
+        user_id: userId,
+        view: 'timeline',
+      }),
+      MessageList.preload(),
+    ])
+      .then(([result]) => {
         if (generation !== loadGenerationRef.current) return
         const next = result.session
         const nextMessages = Array.isArray(next.messages) ? next.messages : []

@@ -196,8 +196,8 @@ export class TurnRuntimeEnvRegistry {
     if (!this.liveGatewayPortResolver) return undefined
     try {
       return normalizeValidGatewayPort(this.liveGatewayPortResolver())
-    } catch (err) {
-      void err
+    } catch {
+      // best-effort: an unbound gateway has no usable port
       return undefined
     }
   }
@@ -212,8 +212,8 @@ export class TurnRuntimeEnvRegistry {
           ? auth.generation
           : this.portGeneration
       return { ready: auth?.ready === true && port !== undefined, port, generation }
-    } catch (err) {
-      void err
+    } catch {
+      // best-effort: deny readiness when live port authority cannot be read
       return { ready: false, port: undefined, generation: this.portGeneration }
     }
   }
@@ -403,8 +403,8 @@ export class TurnRuntimeEnvRegistry {
       let active = false
       try {
         active = rec.systemHelpAttempt.isActive() === true
-      } catch (err) {
-        void err
+      } catch {
+        // best-effort: a removed help attempt grants no authority
         active = false
       }
       if (!active) {

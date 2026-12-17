@@ -26,6 +26,7 @@ import {
   type ReactNode,
 } from "react";
 import { isContainerPreviewUrl } from "@openclaude/protocol/containerPreview";
+import { domainViews } from "../hooks/domainViews";
 import { artifactDownloadPath } from "../lib/chat/artifactDownloadPath";
 import { PRODUCT_CAPABILITIES } from "../lib/productCapabilities";
 import { cn } from "../lib/utils";
@@ -36,7 +37,7 @@ import { OptionsBlock, ChartBlock, HtmlPreview, MermaidBlock } from "./RichBlock
 import { LazyBoundary } from "./ChunkErrorBoundary";
 import { createRetryableLazy } from "./ui/retryableLazy";
 import { IuiMarkdownRendererContext } from "../lib/iuiMarkdownContext";
-import { uiFencesToMarkdown } from "./iui/toMarkdown";
+import { renderUiFences as uiFencesToMarkdown } from "../lib/iuiPlainText";
 import { isNextBlockCode } from "../lib/nextBlock";
 import { normalizeInlineUiFences } from "../lib/uiFence";
 import { useIntelligentUiEnabled } from "../lib/intelligentUi";
@@ -52,7 +53,7 @@ import {
 
 /** Intelligent UI 渲染器（含 50+ 组件与 121 KB iui.css）按需懒加载，普通文本/代码回复零下载。 */
 const LazyIuiBlock = createRetryableLazy(() =>
-  import("./iui/IuiBlock").then((m) => ({ default: m.IuiBlock })),
+  domainViews().iui().then((m) => ({ default: m.IuiBlock })),
 );
 
 const IUI_LAZY_FALLBACK = (

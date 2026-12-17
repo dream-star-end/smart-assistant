@@ -90,6 +90,9 @@ const WHITELIST = new Set<string>([
   // 事务内校验 client_sessions 租户归属并读写新的 live stream/frame 表，不能经另一个
   // backend 调用拆开 ownership snapshot。
   "packages/commercial/src/db/liveTurnFrames.ts",
+  // liveTurnFrames.ts 的 retire/clear 拆分模块：与 liveTurnFrames.ts 同属 PG sessions backend
+  // 权威，在同一事务内只读校验 client_sessions 租户归属后再清理 live frame，不写六表。
+  "packages/commercial/src/db/liveFrameRetirement.ts",
   "packages/commercial/src/db/sessionsStoreAuthority.ts",
   "packages/commercial/src/goal/goalStateService.ts",
   // Exact-turn waiver 必须在同一 PG 事务内完成退款、定向站内信、pending→applied，

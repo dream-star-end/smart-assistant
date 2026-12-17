@@ -1,4 +1,7 @@
 // Isolated real components; no backend or real account data.
+import { registerDomainViews } from '../src/hooks/domainViews'
+import { Markdown } from '../src/components/Markdown'
+registerDomainViews({ Markdown } as never)
 import { useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import { TicketListView } from '../src/components/taskboard/TicketListView'

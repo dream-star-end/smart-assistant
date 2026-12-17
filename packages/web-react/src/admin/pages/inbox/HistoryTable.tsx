@@ -9,7 +9,7 @@ import {
   Users,
 } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
-import { Markdown } from "../../../components/Markdown";
+import { Markdown } from "../../../hooks/sharedRenderers";
 import {
   Badge,
   Button,

@@ -10,6 +10,47 @@ import {
   isTaskboardEnabled,
 } from "./lib/taskboardFeature";
 
+import { registerDomainViews } from "./hooks/domainViews";
+import { registerUiToMarkdownLoader } from "./lib/iuiPlainText";
+import { Markdown } from "./components/Markdown";
+
+// Both app shells share this wiring. Only the lightweight Markdown facade is
+// synchronous; loading the actual renderer or a feature remains demand-driven.
+const featureViews = {
+  Markdown,
+  media: () => import("./components/chat/media"),
+  messages: () => import("./components/MessageRenderer"),
+  cards: () => import("./components/chat/cards"),
+  toolCard: () => import("./components/chat/toolCardSlot"),
+  bodies: () => import("./components/tool/bodies"),
+  imageViewer: () => import("./components/ImageViewer"),
+  deliverable: () => import("./components/chat/DeliverableRichPreview"),
+  liveBrowser: () => import("./components/chat/LiveBrowserStage"),
+  iui: () => import("./components/iui/IuiBlock"),
+  swarm: () => import("./components/chat/SwarmViews"),
+  agentGroup: () => import("./components/chat/AgentGroupCard"),
+  processList: () => import("./components/chat/delegateProcessList"),
+  team: () => import("./components/chat/TeamPanel"),
+  delegates: () => import("./components/chat/PinnedDelegateTracker"),
+  tasks: () => import("./components/chat/PinnedTaskTracker"),
+  org: () => import("./components/org/CreateOrgWizard"),
+  memory: () => import("./components/manage/MemoryWorkspaceView"),
+  projectSkills: () => import("./components/manage/ProjectSkillOverlay"),
+  projectMemory: () => import("./components/manage/MemoryProjectTab"),
+  publish: () => import("./components/publish"),
+  automation: () => import("./components/settings/KnowledgePlanetAutomationPanel"),
+};
+type AppViewLoaders = Omit<typeof featureViews, "liveBrowser">;
+
+declare module "./hooks/domainViews" {
+  interface DomainViewLoaders extends AppViewLoaders {}
+}
+
+registerDomainViews(featureViews);
+registerUiToMarkdownLoader(() =>
+  import("./components/iui/toMarkdown").then((m) => m.uiFencesToMarkdown),
+);
+
 // 首屏瘦身:营销首页 + 设置/管理/市场/组织/教程中心按需异步加载,移出 entry chunk。
 // 命名导出 → default 适配。渲染点各自套 LazyBoundary（= chunk 加载失败兜底 + Suspense：
 // 对话框仅在 open 时挂载 → 首屏零下载,首次打开拉块时短暂显 loading；解析后模块常驻,

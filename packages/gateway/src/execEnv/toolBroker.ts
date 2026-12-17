@@ -14,6 +14,7 @@
  * - R3-env / R3-crypto / R3-net / R3-special-case: zero violations.
  * - R2-same-layer: only imports L0 `@openclaude/protocol` and same-module `gateway-runtime` helpers.
  */
+import { createLogger } from '../logger.js'
 import { createHash, randomUUID } from 'node:crypto'
 import { lstatSync, mkdirSync } from 'node:fs'
 import { join, resolve } from 'node:path'
@@ -34,11 +35,22 @@ import {
   type ToolStreamFrame,
 } from '@openclaude/protocol'
 import {
-  evaluateActionPolicy,
-  loadActionPolicy,
-  type AiReviewHook,
-  type LoadedActionPolicy,
-} from '../actionPolicyEngine.js'
+  evaluateActionPolicy, loadActionPolicy,
+  type AiReviewHook, type LoadedActionPolicy,
+} from './actionPolicyEngine.js'
+import {
+  evaluateShellForHook,
+  resolveGuardMode,
+  resolveShellHookLintOptions,
+  type GuardMode,
+} from './efficiencyShellGuard.js'
+import { ExecEnvLeaseError, type ExecEnvLeaseManager } from './execEnvLease.js'
+import { BrokerWalIo, walSafeKey } from './toolBrokerWalIo.js'
+import type { CapabilityTokenAuthority } from './capabilityToken.js'
+import { ScopedCapabilityTokenError, type ScopedCapabilityTokenAuthority } from './scopedCapabilityToken.js'
+import { isOcpCapabilityToken, verifyOcpCapabilityForBrokerCall, type ToolBrokerOcpArtifactSpillHook, type ToolBrokerOcpBoundedReceipt } from './toolBrokerOcpBridge.js'
+import { ToolBrokerDiskSpillStore, cooperativeYield, sha256HexYielding, type DiskSpillReadResult, type VerifiedSpillBlobPayload } from './toolBrokerDiskSpill.js'
+const failureLog = createLogger({ module: 'toolBroker' })
 
 export function loadAuthoritativeBrokerActionPolicy(): LoadedActionPolicy {
   return loadActionPolicy()
@@ -47,18 +59,6 @@ export function loadAuthoritativeBrokerActionPolicy(): LoadedActionPolicy {
 export function resolveAuthoritativeShellHookGuardMode(): GuardMode {
   return resolveGuardMode()
 }
-import {
-  evaluateShellForHook,
-  resolveGuardMode,
-  resolveShellHookLintOptions,
-  type GuardMode,
-} from '../agentEfficiencyGuard.js'
-import { ExecEnvLeaseError, type ExecEnvLeaseManager } from './execEnvLease.js'
-import { BrokerWalIo, walSafeKey } from './toolBrokerWalIo.js'
-import type { CapabilityTokenAuthority } from './capabilityToken.js'
-import { ScopedCapabilityTokenError, type ScopedCapabilityTokenAuthority } from './scopedCapabilityToken.js'
-import { isOcpCapabilityToken, verifyOcpCapabilityForBrokerCall, type ToolBrokerOcpArtifactSpillHook, type ToolBrokerOcpBoundedReceipt } from './toolBrokerOcpBridge.js'
-import { ToolBrokerDiskSpillStore, cooperativeYield, sha256HexYielding, type DiskSpillReadResult, type VerifiedSpillBlobPayload } from './toolBrokerDiskSpill.js'
 
 export const TOOL_BROKER_DEFAULT_MAX_CONCURRENCY = 8
 export const TOOL_BROKER_DEFAULT_MAX_INLINE_PAYLOAD_BYTES = 256 * 1024
@@ -1333,7 +1333,7 @@ export class ToolBrokerServer implements ToolBrokerTransport {
           try {
             const artifact = await this.ocpArtifactSpill({ bytes: serialized.bytes, mimeType: ref.mimeType, maxInlineBytes: this.maxInlinePayloadBytes, blobId: ref.blobId, sha256: ref.sha256, call: { leaseId: call.leaseId, turnId: call.turnId, callId: call.callId, canonicalName: call.canonicalName } })
             ref = { ...ref, artifactRef: artifact.artifactRef, ...(artifact.preview !== undefined ? { preview: artifact.preview } : {}), ...(artifact.receipt ? { truncationReceipt: artifact.receipt } : {}) }
-          } catch (spillErr) { void spillErr }
+          } catch (spillErr) { failureLog.warn('ocp_artifact_spill_failed', { errorType: spillErr instanceof Error ? spillErr.name : typeof spillErr }) }
         }
         finalOutput = ref
       }

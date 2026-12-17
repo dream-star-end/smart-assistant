@@ -181,7 +181,8 @@ export async function claimNextJob(batchSize: number): Promise<ResearchJobRow[]>
               attempts = attempts + 1,
               updated_at = NOW()
         WHERE id = ANY($1::bigint[])
-        RETURNING ${JOB_COLS}`,
+        RETURNING id::text, request_id, user_id::text, runtime_channel, kind, status,
+                  phase, payload, result, error, attempts, created_at, updated_at`,
       [ids],
     );
     return upd.rows.map(mapJob);

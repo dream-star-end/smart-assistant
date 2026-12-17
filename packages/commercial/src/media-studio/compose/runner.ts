@@ -63,6 +63,7 @@ export function pgHostLock(pool: Pool, key = 'oc-studio-compose-disk'): HostLock
     try {
       const deadline = Date.now() + LOCK_WAIT_MS
       for (;;) {
+        // sast-ignore: SEC-SAST-UNBOUNDED-LOOP-AWAIT -- bounded advisory-lock retry poll (LOCK_WAIT_MS deadline, 50ms backoff)
         const r = await client.query<{ ok: boolean }>(
           'SELECT pg_try_advisory_lock(hashtext($1)) AS ok',
           [key],

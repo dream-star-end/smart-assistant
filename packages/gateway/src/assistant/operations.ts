@@ -1,11 +1,9 @@
 import { createHash, randomUUID } from 'node:crypto'
 import type { AssistantDispatchRequest, AssistantDispatchResponse, AssistantRouteDecision } from '@openclaude/protocol'
 import { isPlatformAgentId, parseDelegateModel } from '../delegateModel.js'
+import { AssistantError } from './assistantError.js'
 import { type AssistantCallbackInbox, type Operation, OperationConflict } from './callbackInbox.js'
-
-export class AssistantError extends Error {
-  constructor(readonly status: number, readonly code: string) { super(code) }
-}
+export { AssistantError }
 
 function canonicalNumericUid(id: string | undefined): string | null {
   if (!id) return null

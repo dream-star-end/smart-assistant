@@ -287,6 +287,7 @@ export async function buildSessionSnapshot(
         min_frame_seq: string | null
         min_record_id: string | null
       }
+      // sast-ignore: SEC-SAST-UNBOUNDED-LOOP-AWAIT -- bounded keyset-paginated backward scan (max SESSION_SNAPSHOT_FACTS_MAX_PAGES pages, exits early when found)
       const facts: { rows: BoundedFactRow[] } = await q.query<BoundedFactRow>(
         `/* session-snapshot-facts */
          WITH win_plus AS MATERIALIZED (

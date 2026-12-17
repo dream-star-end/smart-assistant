@@ -10,8 +10,7 @@ import { pkceChallengeS256 } from "../connectors/pkce.js";
 import { compareHash, hashSecret, parseContainerToken } from "../auth/containerIdentity.js";
 import { verifyDesktopIdentity, type DesktopIdentityRepo, type DesktopIdentityTlsCtx } from "../auth/desktopIdentity.js";
 import { bumpAuthzEpoch, recordRevokedActionScope } from "../auth/revocationEpochs.js";
-import { verifyCommercialJwtSync } from "../auth/jwtSync.js";
-import { query, tx, type QueryRunner } from "../db/queries.js";
+import { query, tx } from "../db/queries.js";
 import { getPool } from "../db/index.js";
 import { getRuntimeChannel } from "../runtimeChannel.js";
 import { issueDeviceCertificate } from "../desktop/deviceCa.js";
@@ -24,31 +23,44 @@ import {
   getDesktopFlagSnapshot,
   isDesktopEntitled,
   isSimEnrollAllowed,
-  type DesktopFlagSnapshot,
 } from "../desktop/flags.js";
 import { extractDesktopTlsContext } from "../desktop/tlsContext.js";
 import { getDesktopTunnelRegistry, type DesktopTunnelRegistry } from "../ws/desktopTunnelRegistry.js";
-import { ownerHeartbeatIsFresh } from "../ws/desktopTunnelOwnerStore.js";
 import { invalidateDesktopRowMiss } from "../desktop/desktopRowCache.js";
 import { OPENCLAUDE_CONTAINER_GATEWAY_PORT } from "@openclaude/protocol";
-import { requireActiveAccountVerifyDb } from "./requireUser.js";
 import { HttpError, readJsonBody, sendJson } from "./util.js";
 import { enforceRateLimit, type CommercialHttpDeps, type RequestContext } from "./handlers.js";
-import type { RateLimitConfig } from "../middleware/rateLimit.js";
-import { getBearerToken } from "./authHelpers.js";
+import {
+  DESKTOP_PLATFORMS,
+  DESKTOP_RATE_LIMITS,
+  type DesktopEnrollHandlerOverrides,
+  type DesktopPlatform,
+  buildPgDesktopIdentityRepo,
+  handleDesktopDevicesListImpl,
+  isAllZero,
+  loadDesktopUser,
+  parseDeviceCredential,
+  requestedDevice,
+  requireAssembled,
+  requireNotKilled,
+} from "./desktopEnrollHelpers.js";
 
 const DEVICE_LIMIT = 5;
-const DESKTOP_PLATFORMS = ["windows", "macos", "sim"] as const;
-type DesktopPlatform = (typeof DESKTOP_PLATFORMS)[number];
 
-export const DESKTOP_RATE_LIMITS = {
-  enrollStartIp: { scope: "desktop_enroll_start", windowSeconds: 600, max: 20 } satisfies RateLimitConfig,
-  enrollConfirmIp: { scope: "desktop_enroll_confirm", windowSeconds: 600, max: 10 } satisfies RateLimitConfig,
-  enrollConfirmUid: { scope: "desktop_enroll_confirm_uid", windowSeconds: 600, max: 5 } satisfies RateLimitConfig,
-  enrollFinishIp: { scope: "desktop_enroll_finish", windowSeconds: 600, max: 10 } satisfies RateLimitConfig,
-  tokenIp: { scope: "desktop_token", windowSeconds: 600, max: 30 } satisfies RateLimitConfig,
-  tokenUid: { scope: "desktop_token_uid", windowSeconds: 600, max: 20 } satisfies RateLimitConfig,
-  tokenDevice: { scope: "desktop_token_device", windowSeconds: 600, max: 10 } satisfies RateLimitConfig,
+export function handleDesktopDevicesList(
+  req: IncomingMessage,
+  res: ServerResponse,
+  ctx: RequestContext,
+  deps: CommercialHttpDeps,
+  overrides: DesktopEnrollHandlerOverrides = {},
+): Promise<void> {
+  return handleDesktopDevicesListImpl(req, res, ctx, deps, DEVICE_LIMIT, overrides);
+}
+
+export {
+  DESKTOP_RATE_LIMITS,
+  type DesktopEnrollHandlerOverrides,
+  parseDeviceCredential,
 };
 
 export function desktopTokenRequestContext(req: IncomingMessage): RequestContext {
@@ -60,20 +72,6 @@ export function desktopTokenRequestContext(req: IncomingMessage): RequestContext
     userAgent: typeof req.headers["user-agent"] === "string" ? req.headers["user-agent"] : null,
     log: rootLogger.child({ subsys: "desktop-token" }),
   };
-}
-
-export function parseDeviceCredential(raw: string | undefined): { deviceId: string; secret: string } {
-  if (typeof raw !== "string" || raw.length === 0) {
-    throw new HttpError(401, "BAD_TOKEN_FORMAT", "missing device credential");
-  }
-  const trimmed = raw.startsWith("Bearer ") ? raw.slice(7).trim() : raw.trim();
-  const m = /^oc-dv\.([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\.([0-9a-f]{64})$/i.exec(trimmed);
-  if (!m) throw new HttpError(401, "BAD_TOKEN_FORMAT", "device credential does not match oc-dv.<uuid>.<secret>");
-  return { deviceId: m[1]!.toLowerCase(), secret: m[2]!.toLowerCase() };
-}
-
-function isAllZero(buf: Buffer): boolean {
-  return buf.every((b) => b === 0);
 }
 
 function randomSecretHex(): string {
@@ -113,88 +111,7 @@ async function audit(
 }
 
 export function createPgDesktopIdentityRepo(): DesktopIdentityRepo {
-  return {
-    async findActiveDesktopById(id, channel) {
-      const r = await query<{
-        id: string;
-        user_id: string;
-        secret_hash: Buffer | null;
-        session_secret_expires_at: Date | null;
-        session_secret_generation: number;
-        issued_by_host_uuid: string | null;
-        update_required: boolean;
-        runtime_kind: string;
-        state: string;
-      }>(
-        `SELECT id::text AS id, user_id::text AS user_id, secret_hash, session_secret_expires_at,
-                COALESCE(session_secret_generation, 0)::int AS session_secret_generation,
-                issued_by_host_uuid::text AS issued_by_host_uuid, update_required, runtime_kind, state
-           FROM agent_containers
-          WHERE id = $1 AND state = 'active' AND runtime_kind = 'desktop' AND runtime_channel = $2
-          LIMIT 1`,
-        [id, channel],
-      );
-      const row = r.rows[0];
-      if (!row) return null;
-      return {
-        id: Number(row.id),
-        user_id: Number(row.user_id),
-        secret_hash: row.secret_hash,
-        session_secret_expires_at: row.session_secret_expires_at,
-        session_secret_generation: Number(row.session_secret_generation ?? 0),
-        issued_by_host_uuid: row.issued_by_host_uuid,
-        update_required: row.update_required,
-        runtime_kind: row.runtime_kind,
-        state: row.state,
-      };
-    },
-    async findLiveDeviceByContainerId(containerId) {
-      const r = await query<{
-        id: string;
-        user_id: string;
-        container_id: string;
-        tls_client_fp: Buffer;
-        revoked_at: Date | null;
-      }>(
-        `SELECT id::text AS id, user_id::text AS user_id, container_id::text AS container_id,
-                tls_client_fp, revoked_at
-           FROM desktop_devices
-          WHERE container_id = $1 AND revoked_at IS NULL
-          LIMIT 1`,
-        [containerId],
-      );
-      const row = r.rows[0];
-      if (!row) return null;
-      return {
-        id: row.id,
-        user_id: Number(row.user_id),
-        container_id: Number(row.container_id),
-        tls_client_fp: row.tls_client_fp,
-        revoked_at: row.revoked_at,
-      };
-    },
-    async recordDeviceAudit(event, args) {
-      await audit(query, {
-        event,
-        userId: args.userId,
-        deviceId: args.deviceId,
-        containerId: args.containerId,
-        extra: args.extra,
-      });
-    },
-  };
-}
-
-async function requireAssembled(flags: DesktopFlagSnapshot): Promise<void> {
-  if (!flags.assembled) {
-    throw new HttpError(404, "NOT_FOUND", "not found");
-  }
-}
-
-async function requireNotKilled(flags: DesktopFlagSnapshot): Promise<void> {
-  if (flags.killSwitch) {
-    throw new HttpError(503, "DESKTOP_KILLSWITCH", "desktop runtime temporarily unavailable");
-  }
+  return buildPgDesktopIdentityRepo((args) => audit(query, args));
 }
 
 function publicOrigin(deps: CommercialHttpDeps): string {
@@ -203,11 +120,6 @@ function publicOrigin(deps: CommercialHttpDeps): string {
     if (base) return new URL(base).origin;
   } catch { /* ignore */ }
   return "https://claudeai.chat";
-}
-
-export interface DesktopEnrollHandlerOverrides {
-  runner?: QueryRunner;
-  loadUser?: (deps: CommercialHttpDeps, req: IncomingMessage) => Promise<{ uid: number; role: string }>;
 }
 
 export async function handleDesktopEnrollStart(
@@ -264,16 +176,6 @@ export async function handleDesktopEnrollStart(
   sendJson(res, 200, { enrollment_id: id, auth_url, expires_at: expires.toISOString() });
 }
 
-async function loadUser(deps: CommercialHttpDeps, req: IncomingMessage): Promise<{ uid: number; role: string }> {
-  const token = getBearerToken(req);
-  const claims = token ? verifyCommercialJwtSync(token, deps.jwtSecret) : null;
-  if (!claims) throw new HttpError(401, "UNAUTHORIZED", "login required");
-  const pool = getPool();
-  const verified = await requireActiveAccountVerifyDb(claims.sub, ["user", "admin"], pool);
-  if (!verified) throw new HttpError(403, "DESKTOP_NOT_ENTITLED", "not entitled");
-  return { uid: Number(verified.id), role: verified.role };
-}
-
 async function requireDeviceCapacity(uid: number, runner: Pool | PoolClient = getPool()): Promise<void> {
   const live = await runner.query<{ n: number }>(
     "SELECT COUNT(*)::int AS n FROM desktop_devices WHERE user_id = $1 AND revoked_at IS NULL",
@@ -291,7 +193,7 @@ export async function handleDesktopEnrollConfirm(
   const flags = await getDesktopFlagSnapshot();
   await requireAssembled(flags);
   await requireNotKilled(flags);
-  const user = await loadUser(deps, req);
+  const user = await loadDesktopUser(deps, req);
   await enforceRateLimit(deps, DESKTOP_RATE_LIMITS.enrollConfirmIp, ctx.clientIp);
   await enforceRateLimit(deps, DESKTOP_RATE_LIMITS.enrollConfirmUid, `u:${user.uid}`);
   if (!isDesktopEntitled(user.uid, user.role, flags.allowlist)) {
@@ -648,7 +550,7 @@ export async function handleDesktopRevoke(
 ): Promise<void> {
   const flags = await getDesktopFlagSnapshot();
   await requireAssembled(flags);
-  const user = await loadUser(deps, req);
+  const user = await loadDesktopUser(deps, req);
   const body = ((await readJsonBody(req)) ?? {}) as Record<string, unknown>;
   const deviceId = requestedDevice(body);
   const row = await query<{
@@ -701,124 +603,6 @@ export async function handleDesktopRevoke(
   sendJson(res, 200, { revoked: true, device_id: d.id });
 }
 
-function toIsoOrNull(val: Date | string | null | undefined): string | null {
-  if (val == null) return null;
-  if (val instanceof Date) return Number.isNaN(val.getTime()) ? null : val.toISOString();
-  const parsed = new Date(val);
-  return Number.isNaN(parsed.getTime()) ? String(val) : parsed.toISOString();
-}
-
-export async function handleDesktopDevicesList(
-  req: IncomingMessage,
-  res: ServerResponse,
-  _ctx: RequestContext,
-  deps: CommercialHttpDeps,
-  overrides: DesktopEnrollHandlerOverrides = {},
-): Promise<void> {
-  const user = await (overrides.loadUser ?? loadUser)(deps, req);
-  const flags = await getDesktopFlagSnapshot();
-  if (!flags.assembled) {
-    sendJson(res, 200, {
-      local_mode_available: false,
-      kill_switch: false,
-      active_routing_mode: "cloud",
-      remote_pool_only: true,
-      devices: [],
-    });
-    return;
-  }
-
-  const rows = await query<{
-    id: string;
-    container_id: string;
-    public_name: string;
-    platform: DesktopPlatform;
-    routing_mode: string | null;
-    cert_expires_at: Date | string | null;
-    last_enrolled_at: Date | string | null;
-    last_seen_at: Date | string | null;
-    generation: number | null;
-  }>(
-    `SELECT d.id::text AS id, d.container_id::text AS container_id,
-            d.public_name, d.platform, COALESCE(d.routing_mode, 'desktop') AS routing_mode,
-            d.cert_expires_at, d.last_enrolled_at, d.last_seen_at,
-            ac.session_secret_generation::int AS generation
-       FROM desktop_devices d
-       LEFT JOIN agent_containers ac ON ac.id = d.container_id AND ac.user_id = d.user_id
-         AND ac.state = 'active' AND ac.runtime_kind = 'desktop'
-         AND ac.session_secret_expires_at > NOW() AND d.cert_expires_at > NOW()
-      WHERE d.user_id = $1 AND d.revoked_at IS NULL
-      ORDER BY d.last_enrolled_at DESC, d.id`,
-    [user.uid],
-    overrides.runner,
-  );
-
-  const registry: DesktopTunnelRegistry =
-    (deps as CommercialHttpDeps & { desktopTunnelRegistry?: DesktopTunnelRegistry }).desktopTunnelRegistry ??
-    getDesktopTunnelRegistry();
-  const nowMs = Date.now();
-  // This is an untrusted UI hint, not an authorization credential. The
-  // transport independently verifies the native capability on every attach.
-  const view = req.headers?.["x-clarvy-local-view"];
-  const native = typeof view === "string" && /^(starting|ready|failed|paused|folder|revoked|limit|unavailable)\.(?:[a-f0-9-]{36}|-)$/.test(view)
-    ? view.split(".") : null;
-  const currentId = native ? rows.rows.find(row => row.id === native[1])?.id ?? null : null;
-
-  const devices = await Promise.all(
-    rows.rows.map(async (row) => {
-      const cid = Number(row.container_id);
-      const valid = Number.isSafeInteger(cid) && cid > 0 && row.generation != null;
-      const slot = valid ? registry.get(cid) : undefined;
-      let online = !!slot && slot.uid === user.uid && slot.deviceId === row.id &&
-        slot.expiresAt.getTime() > nowMs && slot.generation === row.generation;
-      if (valid && !slot) {
-        try {
-          const owner = await registry.lookupOwner(cid);
-          online = owner !== null && owner.agentContainerId === cid &&
-            owner.instanceId !== registry.instanceId && owner.generation === row.generation &&
-            ownerHeartbeatIsFresh(owner, nowMs);
-        } catch {
-          online = false;
-        }
-      }
-      const routingMode: "desktop" | "cloud" = row.routing_mode === "cloud" ? "cloud" : "desktop";
-      return {
-        id: row.id,
-        public_name: row.public_name,
-        platform: row.platform,
-        online: online && (!slot?.localProofHash || currentId === row.id),
-        ...(slot?.localProofHash && currentId !== row.id ? { local_only: true } : {}),
-        routing_mode: routingMode,
-        cert_expires_at: toIsoOrNull(row.cert_expires_at),
-        last_enrolled_at: toIsoOrNull(row.last_enrolled_at),
-        last_seen_at: toIsoOrNull(row.last_seen_at),
-      };
-    }),
-  );
-
-  const activeRoutingMode: "desktop" | "cloud" =
-    !flags.killSwitch && devices.some((d) => d.routing_mode === "desktop") ? "desktop" : "cloud";
-
-  sendJson(res, 200, {
-    local_mode_available: true,
-    ...(native ? { native_local: { version: 1, account: String(user.uid), state: native[0], device_id: currentId } } : {}),
-    device_limit: DEVICE_LIMIT,
-    kill_switch: flags.killSwitch,
-    active_routing_mode: activeRoutingMode,
-    remote_pool_only: true,
-    devices,
-  });
-}
-
-function requestedDevice(body: Record<string, unknown>): string | null {
-  if (!Object.hasOwn(body, "device_id")) return null;
-  if (typeof body.device_id !== "string" ||
-      !/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(body.device_id)) {
-    throw new HttpError(400, "VALIDATION", "invalid device_id");
-  }
-  return body.device_id.toLowerCase();
-}
-
 export async function handleDesktopRename(
   req: IncomingMessage,
   res: ServerResponse,
@@ -828,7 +612,7 @@ export async function handleDesktopRename(
 ): Promise<void> {
   const flags = await getDesktopFlagSnapshot();
   await requireAssembled(flags);
-  const user = await (overrides.loadUser ?? loadUser)(deps, req);
+  const user = await (overrides.loadUser ?? loadDesktopUser)(deps, req);
   const body = ((await readJsonBody(req)) ?? {}) as Record<string, unknown>;
   const deviceId = requestedDevice(body);
   const name = typeof body.public_name === "string" ? body.public_name.trim() : "";
@@ -854,7 +638,7 @@ export async function handleDesktopRoutingMode(
 ): Promise<void> {
   const flags = await getDesktopFlagSnapshot();
   await requireAssembled(flags);
-  const user = await (overrides.loadUser ?? loadUser)(deps, req);
+  const user = await (overrides.loadUser ?? loadDesktopUser)(deps, req);
   const body = ((await readJsonBody(req)) ?? {}) as Record<string, unknown>;
   const mode = body.mode;
   if (mode !== "desktop" && mode !== "cloud") {
@@ -912,10 +696,14 @@ export async function sweepExpiredEnrollments(pool: Pool = getPool()): Promise<n
   const flags = await getDesktopFlagSnapshot();
   if (!flags.envEnabled) return 0;
   const expired = await pool.query<{ id: string; user_id: string | null }>(
-    `SELECT id::text AS id, user_id::text AS user_id
-       FROM desktop_enrollments
-      WHERE consumed_at IS NULL AND expires_at < NOW()
-      LIMIT 500`,
+    `DELETE FROM desktop_enrollments
+      WHERE id IN (
+        SELECT id FROM desktop_enrollments
+         WHERE consumed_at IS NULL AND expires_at < NOW()
+         LIMIT 500
+      )
+      AND consumed_at IS NULL
+     RETURNING id::text AS id, user_id::text AS user_id`,
   );
   for (const row of expired.rows) {
     if (row.user_id) {
@@ -923,7 +711,6 @@ export async function sweepExpiredEnrollments(pool: Pool = getPool()): Promise<n
         await audit(query, { event: "enroll_expire", userId: Number(row.user_id), enrollmentId: row.id });
       } catch { /* best-effort */ }
     }
-    await pool.query(`DELETE FROM desktop_enrollments WHERE id = $1 AND consumed_at IS NULL`, [row.id]);
   }
   return expired.rows.length;
 }

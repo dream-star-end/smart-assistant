@@ -20,8 +20,8 @@ import {
   type RemoteSecurityEvent,
 } from '@openclaude/protocol'
 import type { OpenClaudeConfig } from '@openclaude/storage'
-import { isStandbyCc5ToolHostEnabled, prewarmStandbyCc5ToolHost } from '../cc5ToolHost.js'
-import { CreditBudgetGuard } from '../creditExhaustion.js'
+import { isStandbyCc5ToolHostEnabled, prewarmStandbyCc5ToolHost } from '../execEnv/standbyPrewarm.js'
+import { CreditBudgetGuard } from '../execEnv/creditBudget.js'
 import type {
   EngineAdapter,
   EngineCapabilities,
@@ -45,6 +45,7 @@ import {
   settleTurnWithReceipt, type ParsedOrthogonalResumeToken, type RawUsageCounters,
 } from './remoteAdapterHelpers.js'
 import { createRemoteSwarmBoardBridge, resolveActiveRemoteSwarmTarget } from './remoteSwarmBridge.js'
+import { createRemoteTurnSignals, observeRemoteModelProgress } from './remoteTurnSignals.js'
 import { remoteV4ResumeId } from './resumeId.js'
 import { remotePoolNeed } from './types.js'
 
@@ -187,16 +188,10 @@ export class RemoteEngineAdapter extends EventEmitter implements EngineAdapter {
     this.lastActivityAt = Date.now()
 
     const state = createAdapterTurnStreamState(this._threadCumulativeBaseline)
-    const pendingPermissions = new Map<
-      string,
-      { resolve: (response: Record<string, unknown>) => void; reject: (err: Error) => void }
-    >()
-    const rejectPendingPermissions = (reason: string): void => {
-      for (const waiter of pendingPermissions.values()) {
-        waiter.reject(new Error(reason))
-      }
-      pendingPermissions.clear()
-    }
+    const {
+      pendingPermissions, rejectPendingPermissions,
+      submitted, resolveSubmitted, rejectSubmitted, summary, resolveSummary,
+    } = createRemoteTurnSignals()
     let finalized = false
     let userCancelled = false
     let interruptReason: 'user' | 'system' | null = null
@@ -204,29 +199,6 @@ export class RemoteEngineAdapter extends EventEmitter implements EngineAdapter {
     let localOrdinal = 0
     const nextOrdinal = () =>
       params.nextDurableEventOrdinal ? params.nextDurableEventOrdinal() : ++localOrdinal
-
-    let resolveSubmitted!: () => void
-    let rejectSubmitted!: (err: Error) => void
-    let submittedSettled = false
-    const submitted = new Promise<void>((res, rej) => {
-      resolveSubmitted = () => {
-        if (!submittedSettled) {
-          submittedSettled = true
-          res()
-        }
-      }
-      rejectSubmitted = (err: Error) => {
-        if (!submittedSettled) {
-          submittedSettled = true
-          rej(err)
-        }
-      }
-    })
-
-    let resolveSummary!: (value: TurnSummary | null) => void
-    const summary = new Promise<TurnSummary | null>((res) => {
-      resolveSummary = res
-    })
 
     const touchActivity = (): void => {
       this.lastActivityAt = Date.now()
@@ -238,17 +210,7 @@ export class RemoteEngineAdapter extends EventEmitter implements EngineAdapter {
       { isFinalized: () => finalized || this._activeRun !== activeHandle },
     )
     const emitEvent = (event: EngineEvent): void => {
-      if (event.kind === 'block') {
-        if (event.block.kind === 'thinking') {
-          modelProgress.markThinkingStart()
-        } else if (event.block.kind === 'text' || event.block.kind === 'tool_use') {
-          modelProgress.markContentOrTool()
-        }
-      } else if (event.kind === 'tool_use_detected') {
-        modelProgress.markContentOrTool()
-      } else if (event.kind === 'final' || event.kind === 'error') {
-        modelProgress.finalize()
-      }
+      observeRemoteModelProgress(modelProgress, event)
       params.onEvent(event)
     }
     const turnParams: TurnParams = { ...params, onEvent: emitEvent }
@@ -584,8 +546,8 @@ export class RemoteEngineAdapter extends EventEmitter implements EngineAdapter {
 
   beginPlannedShutdown(): void {
     this._shuttingDown = true
-    void this.lane.stopLane().catch((err) => {
-      void err
+    void this.lane.stopLane().catch(() => {
+      // best-effort: shutdown() awaits the authoritative lane stop
     })
   }
 
@@ -617,8 +579,8 @@ export class RemoteEngineAdapter extends EventEmitter implements EngineAdapter {
   }
 
   async waitForOutputDrain(): Promise<void> {
-    await this._activeRun?.drainPromise.catch((err) => {
-      void err
+    await this._activeRun?.drainPromise.catch(() => {
+      // best-effort: submission already reports failures; drain only waits for settlement
     })
   }
 

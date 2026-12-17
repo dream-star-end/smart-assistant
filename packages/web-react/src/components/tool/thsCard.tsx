@@ -1,3 +1,4 @@
+import { domainViews } from "../../hooks/domainViews";
 /**
  * 同花顺插件（ths）的过程区工具卡（OCV5-383）：Agent 用 `ths … --ui` 时，CLI 输出本身就是 ```ui 块，
  * 这里把它们直接渲染成行情卡 / K 线 / 分时 / 股票列表（只读）—— 过程区看到的就是 CLI 的真实输出，
@@ -10,7 +11,7 @@ import { Skeleton } from "../ui";
 import { createRetryableLazy } from "../ui/retryableLazy";
 import type { ToolLike } from "./format";
 
-const IuiBlock = createRetryableLazy(() => import("../iui/IuiBlock").then((m) => ({ default: m.IuiBlock })));
+const IuiBlock = createRetryableLazy(() => domainViews().iui().then((m) => ({ default: m.IuiBlock })));
 
 const FENCE_RE = /```ui\n([\s\S]*?)\n```/g;
 

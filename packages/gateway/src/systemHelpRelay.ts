@@ -1,4 +1,5 @@
 /** Logical-turn help relay: opaque bootstrap only, never a master signing key or browser approval. */
+import { createLogger } from './logger.js'
 import { randomUUID, timingSafeEqual } from 'node:crypto'
 import { mkdtempSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -16,6 +17,9 @@ import {
 } from '@openclaude/protocol'
 import { z } from 'zod'
 import { type McpCallerScope, hashConsultTurnToken, verifyDelegateContextToken } from './delegateContext.js'
+
+const failureLog = createLogger({ module: 'systemHelpRelay' })
+
 export const SYSTEM_HELP_LOCAL_PATH = '/api/internal/system-help'
 export {
   SYSTEM_HELP_CAPABILITY,
@@ -267,7 +271,7 @@ export class SystemHelpRelay {
     const logical = this.#logical.get(session)
     const existingLegacyFile = this.#files.get(sessionKey)
     if (existingLegacyFile) {
-      try { this.#write(existingLegacyFile, { version: 1, available: false }) } catch (err) { void err }
+      try { this.#write(existingLegacyFile, { version: 1, available: false }) } catch (err) { failureLog.warn('legacy_system_help_invalidation_failed', { errorType: err instanceof Error ? err.name : typeof err }) }
     }
     if (!logical || logical.closed) return () => {}
     const dir = this.#ensureDirectory()
@@ -293,7 +297,7 @@ export class SystemHelpRelay {
       return false
     }
     let current = false
-    try { current = binding.current() } catch (err) { void err /* a removed session is never authority */ }
+    try { current = binding.current() } catch { /* best-effort: a removed session is never authority */ }
     return current
   }
   activeAttemptBinding(sessionKey: string): BoundSystemHelpAttempt | undefined {
@@ -318,7 +322,7 @@ export class SystemHelpRelay {
     if (this.#active.get(binding.nonce) === binding) this.#active.delete(binding.nonce)
     if (this.#bySession.get(binding.session) === binding) this.#bySession.delete(binding.session)
     if (this.#bySessionKey.get(binding.sessionKey) === binding) this.#bySessionKey.delete(binding.sessionKey)
-    try { rmSync(binding.attemptFile, { force: true }) } catch (err) { void err /* ignore cleanup failure */ }
+    try { rmSync(binding.attemptFile, { force: true }) } catch { /* best-effort: the attempt was revoked in memory before unlinking */ }
   }
   #assertCurrent(binding: Binding): void {
     if (!this.#isBindingActive(binding)) throw new SystemHelpRelayError('INVALID_CONTEXT')
@@ -461,10 +465,10 @@ export function systemHelpContextFile(owner: object, sessionKey: string): string
   try { return relays.get(owner)?.contextFile(sessionKey) } catch { return undefined }
 }
 export function activeSystemHelpAttemptBinding(owner: object, sessionKey: string): BoundSystemHelpAttempt | undefined {
-  try { return relays.get(owner)?.activeAttemptBinding(sessionKey) } catch (err) { void err; return undefined }
+  try { return relays.get(owner)?.activeAttemptBinding(sessionKey) } catch { /* best-effort: no binding is granted if the session was removed */ return undefined }
 }
 export function activeSystemHelpAttemptContextFile(owner: object, sessionKey: string): string | undefined {
-  try { return relays.get(owner)?.activeAttemptContextFile(sessionKey) } catch (err) { void err; return undefined }
+  try { return relays.get(owner)?.activeAttemptContextFile(sessionKey) } catch { /* best-effort: never expose the context path of a removed session */ return undefined }
 }
 /** Testable fixed-endpoint transport. No caller URL, approval command, bearer forwarding or automatic retry. */
 export function makeSystemHelpMasterClient(env: NodeJS.ProcessEnv = process.env, fetcher: typeof fetch = fetch): ((command: unknown) => Promise<unknown>) | undefined {

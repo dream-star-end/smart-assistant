@@ -538,20 +538,19 @@ export function createRemoteNativeTurnFinance(
     let hostAttempted = false
     let inputAttempted = false
     let finish: Promise<Cc5FinanceTerminalOutcome> | undefined
-    const scopedUpdate = async (tag: string, path: string, value: unknown, extra: string) => deps.pool.query(
-      `/* remote-native:${tag} */ UPDATE request_finalize_journal
-         SET ctx=jsonb_set(ctx,'{remoteNative,${path}}',$5::jsonb),updated_at=NOW()
-       WHERE request_id=$1 AND user_id=$2 AND ctx->>'remoteNativeBillingRecovery'=$3
-         AND ctx#>>'{remoteNative,scope,operationId}'=$4 AND state='inflight' ${extra}`,
-      [c.requestId, scope.uid, marker(c), scope.operationId, JSON.stringify(value)])
+    const markHostStart = () => deps.pool.query(
+      `/* remote-native:host-start */ UPDATE request_finalize_journal SET ctx=jsonb_set(ctx,'{remoteNative,hostStartAttempted}',$5::jsonb),updated_at=NOW() WHERE request_id=$1 AND user_id=$2 AND ctx->>'remoteNativeBillingRecovery'=$3 AND ctx#>>'{remoteNative,scope,operationId}'=$4 AND state='inflight' AND ctx#>>'{remoteNative,hostStartAttempted}'='false' AND ctx#>>'{remoteNative,reserved}'='true'`, [c.requestId, scope.uid, marker(c), scope.operationId, 'true'])
+    const markDispatchInput = (v: unknown) => deps.pool.query(
+      `/* remote-native:dispatch-input */ UPDATE request_finalize_journal SET ctx=jsonb_set(ctx,'{remoteNative,input}',$5::jsonb),updated_at=NOW() WHERE request_id=$1 AND user_id=$2 AND ctx->>'remoteNativeBillingRecovery'=$3 AND ctx#>>'{remoteNative,scope,operationId}'=$4 AND state='inflight' AND ctx#>>'{remoteNative,hostStartAttempted}'='true' AND ctx#>'{remoteNative,input}'='null'::jsonb`, [c.requestId, scope.uid, marker(c), scope.operationId, JSON.stringify(v)])
+    const markReceipt = (r: unknown) => deps.pool.query(
+      `/* remote-native:receipt */ UPDATE request_finalize_journal SET ctx=jsonb_set(ctx,'{remoteNative,receipt}',$5::jsonb),updated_at=NOW() WHERE request_id=$1 AND user_id=$2 AND ctx->>'remoteNativeBillingRecovery'=$3 AND ctx#>>'{remoteNative,scope,operationId}'=$4 AND state='inflight' AND ctx#>>'{remoteNative,hostStartAttempted}'='true' AND ctx#>'{remoteNative,input}'<>'null'::jsonb AND (ctx#>'{remoteNative,receipt}'='null'::jsonb OR ctx#>'{remoteNative,receipt}'=$5::jsonb)`, [c.requestId, scope.uid, marker(c), scope.operationId, JSON.stringify(r)])
     const turn: RemoteFinanceTurn = {
       ...(c.v === 2 ? { bindNativeThread: (id: string, fresh: boolean) => bindNativeBoundary(deps.pool, c, id, fresh) } : {}),
       async beforeHostStart() {
         need(!hostAttempted && scope.expiresAt > now())
         hostAttempted = true // a failed CAS acknowledgement never permits a second start
         await fence()
-        const row = await scopedUpdate('host-start', 'hostStartAttempted', true,
-          "AND ctx#>>'{remoteNative,hostStartAttempted}'='false' AND ctx#>>'{remoteNative,reserved}'='true'")
+        const row = await markHostStart()
         need(row.rowCount === 1)
         c.hostStartAttempted = true
       },
@@ -561,8 +560,7 @@ export function createRemoteNativeTurnFinance(
           && !inputAttempted && Number.isSafeInteger(value.sequence) && value.sequence > 0 && HASH.test(value.inputSha256))
         inputAttempted = true
         await fence()
-        const row = await scopedUpdate('dispatch-input', 'input', value,
-          "AND ctx#>>'{remoteNative,hostStartAttempted}'='true' AND ctx#>'{remoteNative,input}'='null'::jsonb")
+        const row = await markDispatchInput(value)
         need(row.rowCount === 1)
         c.input = structuredClone(value)
       },
@@ -579,8 +577,7 @@ export function createRemoteNativeTurnFinance(
           try {
             if (receipt.version === 3) await persistCodexReceipt(deps.pool, c, receipt)
             else {
-              const row = await scopedUpdate('receipt', 'receipt', receipt,
-                "AND ctx#>>'{remoteNative,hostStartAttempted}'='true' AND ctx#>'{remoteNative,input}'<>'null'::jsonb AND (ctx#>'{remoteNative,receipt}'='null'::jsonb OR ctx#>'{remoteNative,receipt}'=$5::jsonb)")
+              const row = await markReceipt(receipt)
               need(row.rowCount === 1)
             }
             if (await settleReceipt(deps.pool, c, settle)) {
@@ -798,6 +795,7 @@ export async function recoverRemoteNativeTurnBilling(
   const v4Rows = allRows.filter((r) => r.ctx?.remoteNativeBillingRecovery === REMOTE_DRIVER_V4_BILLING_RECOVERY_VERSION)
   let proven = 0
   let pending = 0
+  const rotateTargets: Array<{ requestId: string; uid: string; ctxJson: string }> = []
   for (const row of allRows.filter((r) => r.ctx?.remoteNativeBillingRecovery !== REMOTE_DRIVER_V4_BILLING_RECOVERY_VERSION)) {
     try {
       const c = parseContext(row.ctx.remoteNative)
@@ -808,8 +806,7 @@ export async function recoverRemoteNativeTurnBilling(
         proven++; continue
       }
       if (!c.receipt && c.v === 2 && !c.input && !c.native) {
-        // No current native/input marker means no turn effect could be dispatched. An older
-        // resident app/scope is irrelevant; require its exact generation independently released.
+        // sast-ignore: SEC-SAST-UNBOUNDED-LOOP-AWAIT -- per-row prehost binding release check after spool import
         const aborted = await deps.pool.query(`UPDATE request_finalize_journal j SET state='aborted',final_credits=0,
           failure_code='INTERNAL_ERROR',error_msg='remote_native_prehost_stopped',updated_at=NOW()
           WHERE request_id=$1 AND user_id=$2 AND state='inflight' AND ctx->'remoteNative'=$3::jsonb
@@ -819,18 +816,14 @@ export async function recoverRemoteNativeTurnBilling(
         if (aborted.rowCount === 1) { await releaseSoftReservation(deps.preCheckRedis,c,deps.log); proven++; continue }
       }
       if (!c.receipt) {
-        // Rotate still-unknown spools; an old batch must not starve a later recoverable terminal.
-        await deps.pool.query(`/* remote-native:rotate-null */ UPDATE request_finalize_journal SET updated_at=NOW()
-          WHERE request_id=$1 AND user_id=$2 AND state='inflight' AND ctx->'remoteNative'=$3::jsonb
-            AND ctx#>'{remoteNative,receipt}'='null'::jsonb`,[c.requestId,c.scope.uid,JSON.stringify(c)])
+        rotateTargets.push({ requestId: c.requestId, uid: c.scope.uid, ctxJson: JSON.stringify(c) })
         pending++; continue
       }
       if (await proveAndRepair(deps.pool, c)) {
         await releaseSoftReservation(deps.preCheckRedis, c, deps.log); proven++; continue
       }
       if (row.state === 'finalizing') {
-        // Existing unique usage key makes settlement retry safe, but only a
-        // stale journal claim can be reclaimed. Re-execution is never an option.
+        // sast-ignore: SEC-SAST-UNBOUNDED-LOOP-AWAIT -- per-row CAS reclaim precedes sequential ledger settlement to avoid per-user lock contention
         const reset = await deps.pool.query(`/* remote-native:reclaim */
           UPDATE request_finalize_journal SET state='inflight',ctx=ctx-'settlementClaimId',updated_at=NOW()
           WHERE request_id=$1 AND user_id=$2 AND ctx->>'remoteNativeBillingRecovery'=$3
@@ -847,6 +840,11 @@ export async function recoverRemoteNativeTurnBilling(
       pending++
       deps.log.warn('remote_native_billing_recovery_pending', {})
     }
+  }
+  if (rotateTargets.length > 0) {
+    try {
+      await deps.pool.query(`/* remote-native:rotate-null */ UPDATE request_finalize_journal j SET updated_at=NOW() FROM unnest($1::text[],$2::bigint[],$3::jsonb[]) AS u(request_id,user_id,remote_ctx) WHERE j.request_id=u.request_id AND j.user_id=u.user_id AND j.state='inflight' AND j.ctx->'remoteNative'=u.remote_ctx AND j.ctx#>'{remoteNative,receipt}'='null'::jsonb`, [rotateTargets.map((t) => t.requestId), rotateTargets.map((t) => t.uid), rotateTargets.map((t) => t.ctxJson)])
+    } catch { deps.log.warn('remote_native_billing_recovery_pending', {}) }
   }
   const v4 = v4Rows.length ? await recoverRemoteDriverTurnBilling(deps, { ...options, preloadedRows: v4Rows }) : { proven: 0, pending: 0 }
   return { proven: proven + v4.proven, pending: pending + v4.pending }
