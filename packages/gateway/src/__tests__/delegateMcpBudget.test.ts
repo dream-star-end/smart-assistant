@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import { describe, it } from 'node:test'
 import {
   ccbDelegateMcpBudgetEnvironment,
+  DELEGATE_MCP_REPLY_MARGIN_MS,
   delegateMcpBudgetEnvironment,
   GROK_MCP_TOOL_TIMEOUT_SEC,
 } from '../delegateMcpBudget.js'
@@ -29,5 +30,17 @@ describe('delegate MCP foreground budget', () => {
     assert.equal(budget(ccbDelegateMcpBudgetEnvironment({})), 12 * 60 * 60_000 - 15_000)
     assert.equal(budget(ccbDelegateMcpBudgetEnvironment({ MCP_TOOL_TIMEOUT: 'invalid' })),
       budget(ccbDelegateMcpBudgetEnvironment({})))
+  })
+
+  it('hands remote delegates back before ToolHost cancels the outer tools/call', () => {
+    const remote = (env: NodeJS.ProcessEnv) =>
+      budget(ccbDelegateMcpBudgetEnvironment(env, { toolOnly: true }))
+    const deadline = 11 * 60_000
+    for (const configured of [undefined, 'invalid', '100000000', String(deadline)]) {
+      assert.equal(remote({ MCP_TOOL_TIMEOUT: configured }), deadline - DELEGATE_MCP_REPLY_MARGIN_MS)
+    }
+    assert.equal(remote({ MCP_TOOL_TIMEOUT: '90000' }), 75_000)
+    assert.equal(remote({ MCP_TOOL_TIMEOUT: '10000' }), 1)
+    assert.equal(budget(ccbDelegateMcpBudgetEnvironment({}, { toolOnly: false })), 43_185_000)
   })
 })

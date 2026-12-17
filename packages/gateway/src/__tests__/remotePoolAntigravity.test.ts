@@ -467,6 +467,9 @@ test('OCV5-842: warm remote Antigravity lane syncs tool catalog, host credential
         mcpServers?: Record<string, { env?: Record<string, string> }>
       }
       const memEnv = parsed.mcpServers?.['openclaude-memory']?.env
+      // OCV5-1355: rebuilding the swarm profile must not restore CCB's 12h delegate wait.
+      const budgetMs = Number(memEnv?.OPENCLAUDE_DELEGATE_MCP_BUDGET_MS)
+      assert.ok(budgetMs > 0 && budgetMs <= 645_000, `unsafe remote delegate budget: ${budgetMs}`)
       mcpCfgEnabled = memEnv?.OPENCLAUDE_REMOTE_SWARM_ENABLED
       mcpCfgToken = memEnv?.OPENCLAUDE_REMOTE_SWARM_TOKEN
     }

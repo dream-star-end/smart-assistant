@@ -15,6 +15,7 @@ import {
 } from './desktopNodeToolHost.js'
 import type { Cc5HostProfile, Cc5HostTool } from './remoteToolCatalog.js'
 import {
+  CC5_TOOLHOST_CALL_TIMEOUT_MS,
   CC5_TOOL_RESULT_MAX_BYTES,
   type Cc5ToolResult,
   assertCc5ToolResult,
@@ -29,7 +30,6 @@ const INIT_TIMEOUT_MS = 90000
 const STOP_PROOF_TIMEOUT_MS = 12_000
 /** tools/list and large image/file tool results can exceed 2 MiB; match v4 line bound. */
 const MAX_LINE_BYTES = 24 * 1024 * 1024
-const CALL_TIMEOUT_MS = 11 * 60 * 1000
 const MAX_INFLIGHT_REQUESTS = 16
 const MAX_CANCELLED_IDS = 512
 
@@ -54,6 +54,8 @@ export function buildToolHostChildEnv(source: NodeJS.ProcessEnv = {}): NodeJS.Pr
   const explicitBashDefault = env.BASH_DEFAULT_TIMEOUT_MS?.trim()
   return {
     ...env,
+    // Native Bash can be asked to resume a delegated job after its MCP wait.
+    OC_CC5_TOOL_CALL_TIMEOUT_MS: String(CC5_TOOLHOST_CALL_TIMEOUT_MS),
     BASH_DEFAULT_TIMEOUT_MS:
       explicitBashDefault && explicitBashDefault.length > 0 ? explicitBashDefault : '600000',
     CLAUDE_CODE_DISABLE_BACKGROUND_TASKS: '1',
@@ -571,7 +573,7 @@ export class RemoteToolHost {
           'openclaude/turnKey': identity.turnKey,
         },
       },
-      CALL_TIMEOUT_MS,
+      CC5_TOOLHOST_CALL_TIMEOUT_MS,
       { toolUseId: identity.toolUseId, signal: options?.signal },
     )
     const result = boundCc5ToolResult(

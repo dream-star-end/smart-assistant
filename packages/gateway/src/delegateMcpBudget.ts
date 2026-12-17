@@ -1,3 +1,5 @@
+import { CC5_TOOLHOST_CALL_TIMEOUT_MS } from './execEnv/remoteToolPrimitives.js'
+
 /** Keep delegate polling inside the engine's tools/call window. The budget
  * includes job start and HTTP polling; leave time to hand off and return. */
 export const DELEGATE_MCP_REPLY_MARGIN_MS = 15_000
@@ -21,8 +23,11 @@ export function ccbDelegateMcpBudgetEnvironment(
   opts?: { readonly toolOnly?: boolean },
 ): Record<string, string> {
   const toolTimeoutMs = Number.parseInt(env.MCP_TOOL_TIMEOUT || '', 10) || 100_000_000
+  // A remote tools/call wraps CCB's own MCP call. Hand the durable jobId back
+  // before the first deadline; the outer timer cannot see per-poll progress.
+  const deadlineMs = opts?.toolOnly ? Math.min(toolTimeoutMs, CC5_TOOLHOST_CALL_TIMEOUT_MS) : toolTimeoutMs
   return {
-    ...delegateMcpBudgetEnvironment(toolTimeoutMs),
+    ...delegateMcpBudgetEnvironment(deadlineMs),
     ...(opts?.toolOnly ? { OPENCLAUDE_ENGINE: 'antigravity' } : {}),
   }
 }
