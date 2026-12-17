@@ -48,7 +48,7 @@ import { startInflightJournal } from "../billing/proxyBilling.js";
 import { verifyDesktopIdentity } from "../auth/desktopIdentity.js";
 import { extractDesktopTlsContext } from "../desktop/tlsContext.js";
 import { rootLogger } from "../logging/logger.js";
-import { MUX_VERSION, type MuxTransport } from "../ws/desktopMux.js";
+import { decodeFrames, encodeJsonFrame, MuxType, MUX_VERSION, type MuxTransport } from "../ws/desktopMux.js";
 import { attachDesktopMuxResponder } from "../ws/desktopMuxResponder.js";
 import {
   getDesktopTunnelRegistry,
@@ -58,7 +58,7 @@ import { makeDesktopContainerTransport } from "../wechat/desktopContainerTranspo
 import { findActiveByHostAndBoundIp } from "../compute-pool/queries.js";
 import { TURN_DISPATCH_STATE_PATH, TURN_REJECT_IF_ABSENT_PATH } from "@openclaude/protocol";
 import { useDedicatedTestDatabase } from "./helpers/db.js";
-import type { V3SupervisorDeps } from "../agent-sandbox/v3supervisor.js";
+import { runDesktopOfflineTick } from "../agent-sandbox/v3idleSweep.js";
 
 const db = useDedicatedTestDatabase("desktop_e2e_p1d_test");
 const JWT = "desktop-e2e-integ-secret-must-be-32bytes";
@@ -227,7 +227,7 @@ interface Harness {
   gw: Awaited<ReturnType<typeof startFakeGateway>>;
   caDir: string;
   deps: CommercialHttpDeps;
-  registerWs: (token: string, identity?: Awaited<ReturnType<typeof enrollAndMint>>, localOrigin?: string) => Promise<{ ws: WebSocket; close: () => void }>;
+  registerWs: (token: string, identity?: Awaited<ReturnType<typeof enrollAndMint>>, localOrigin?: string | null) => Promise<{ ws: WebSocket; close: () => void }>;
 }
 
 async function enrollAndMint(caDir: string, uid: number, deps: CommercialHttpDeps): Promise<{
@@ -302,7 +302,7 @@ async function boot(t: { skip: (m?: string) => void }, greeting?: string): Promi
     bind: "127.0.0.1",
     port: 0,
     identityRepo: createPgDesktopIdentityRepo(),
-    v3Deps: { pool: getPool() } as V3SupervisorDeps,
+    // Production master does not pass a Docker supervisor to the TLS listener.
     handlers: {
       messages: async (req, res) => {
         const tlsCtx = extractDesktopTlsContext(req);
@@ -342,7 +342,7 @@ async function boot(t: { skip: (m?: string) => void }, greeting?: string): Promi
     key: enrolled.deviceKey,
     minVersion: "TLSv1.3",
   };
-  const registerWs = (token: string, identity = enrolled, localOrigin = gw.origin) => new Promise<{ ws: WebSocket; close: () => void }>((resolve, reject) => {
+  const registerWs = (token: string, identity = enrolled, localOrigin: string | null = gw.origin) => new Promise<{ ws: WebSocket; close: () => void }>((resolve, reject) => {
     const ws = new WebSocket(`wss://127.0.0.1:${listener.address.port}/ws/desktop-container-register`, {
       rejectUnauthorized: true,
       ca: origin.caCertPem,
@@ -370,7 +370,7 @@ async function boot(t: { skip: (m?: string) => void }, greeting?: string): Promi
         const msg = JSON.parse(text) as { type?: string };
         if (msg.type === "register_ok") {
           clearTimeout(timer);
-          attachDesktopMuxResponder({ localOrigin, transport: wsToMux(ws) });
+          if (localOrigin !== null) attachDesktopMuxResponder({ localOrigin, transport: wsToMux(ws) });
           resolve({
             ws,
             close: () => { try { ws.close(); } catch { /* */ } },
@@ -490,26 +490,41 @@ describe("desktop E2E live TLS", () => {
     }
   });
 
-  test("3 HEARTBEAT updates last_ws_activity without extending token expiry", async (t) => {
+  test("3 register + authenticated heartbeat refresh idle time without extending the token; no false offline", async (t) => {
     const h = await boot(t);
     if (!h) return;
+    const activity = async () => (await query<{ fresh: boolean; expires: Date }>(
+      `SELECT last_ws_activity > NOW() - interval '1 minute' AS fresh, session_secret_expires_at AS expires
+         FROM agent_containers WHERE id=$1 AND runtime_kind='desktop'`, [h.containerId],
+    )).rows[0]!;
+    const age = () => query(
+      `UPDATE agent_containers SET last_ws_activity = NOW() - interval '2 hours'
+        WHERE id=$1 AND runtime_kind='desktop'`, [h.containerId],
+    );
     try {
-      const before = await query<{ last_ws_activity: Date | null; session_secret_expires_at: Date | null }>(
-        `SELECT last_ws_activity, session_secret_expires_at FROM agent_containers WHERE id = $1`,
-        [h.containerId],
-      );
-      await h.registerWs(h.token);
-      await new Promise((r) => setTimeout(r, 200));
-      const after = await query<{ last_ws_activity: Date | null; session_secret_expires_at: Date | null }>(
-        `SELECT last_ws_activity, session_secret_expires_at FROM agent_containers WHERE id = $1`,
-        [h.containerId],
-      );
-      const b = before.rows[0]!;
-      const a = after.rows[0]!;
-      assert.deepEqual(a.session_secret_expires_at, b.session_secret_expires_at);
-      if (b.last_ws_activity && a.last_ws_activity) {
-        assert.ok(new Date(a.last_ws_activity).getTime() >= new Date(b.last_ws_activity).getTime());
+      await age();
+      const before = await activity();
+      assert.equal(before.fresh, false);
+      // Suppress the automatic responder so a heartbeat cannot mask a broken register.
+      const { ws } = await h.registerWs(h.token, undefined, null);
+      assert.deepEqual(await activity(), { fresh: true, expires: before.expires }, "registration refresh");
+      await age();
+      const ack = once(ws, "message", { signal: AbortSignal.timeout(5_000) });
+      ws.send(encodeJsonFrame(MuxType.HEARTBEAT, 0, { ts: Date.now() }));
+      assert.equal(decodeFrames((await ack)[0]).frames[0]?.type, MuxType.HEARTBEAT_ACK);
+      assert.deepEqual(await activity(), { fresh: true, expires: before.expires }, "heartbeat refresh");
+
+      // A stale scan / delayed persistence must not evict the current connection.
+      await age();
+      for (let i = 0; i < 2; i++) {
+        assert.equal(await runDesktopOfflineTick(getPool()), 0);
+        assert.equal(getDesktopTunnelRegistry().get(h.containerId)?.deviceId, h.deviceId);
       }
+      const audit = await query(
+        "SELECT 1 FROM desktop_device_audit WHERE container_id=$1 AND event='desktop_offline'", [h.containerId],
+      );
+      assert.equal(audit.rows.length, 0);
+      ws.close();
     } finally {
       await teardown(h);
     }

@@ -166,8 +166,8 @@ export async function cleanupV3ContainerDockerWithCodexDir(
   if (dockerFailed) throw dockerError
 }
 
-export async function markV3ContainerActivity(
-  deps: V3SupervisorDeps,
+export async function markV3ContainerActivity<T extends Pick<V3SupervisorDeps, "pool">>(
+  deps: T,
   agentContainerId: number,
 ): Promise<void> {
   if (!Number.isInteger(agentContainerId) || agentContainerId <= 0) return

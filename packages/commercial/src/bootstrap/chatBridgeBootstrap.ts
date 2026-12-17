@@ -439,6 +439,16 @@ function bindSelfhostToolBrokerOpener(
   if (brokerOpener) v3Deps.containerService.bindBrokerFrameLinkOpener?.(brokerOpener);
 }
 
+// Desktop has no Docker label. Its model policy is the master's validated
+// platform bundle, never a revision asserted by the remote device. If validation
+// failed, leave the revision missing so seed authority still fails closed.
+export function bindDesktopSeedBundle(
+  endpoint: Awaited<ReturnType<ResolveContainerEndpoint>>,
+  validatedBundleRev: string | undefined,
+): Awaited<ReturnType<ResolveContainerEndpoint>> {
+  return endpoint.desktop ? { ...endpoint, bundleRev: validatedBundleRev } : endpoint;
+}
+
 export function createCommercialUserChatBridge(deps: {
   onTaskFinal?: UserChatBridgeDeps["onTaskFinal"];
   env: NodeJS.ProcessEnv;
@@ -504,7 +514,9 @@ export function createCommercialUserChatBridge(deps: {
     containerLinkToolBrokerEnabled: isSelfhostV5,
     resolveContainerLinkEndpoint: async (uid, cid) => {
       const ep = await resolveContainerLinkEndpoint(getPool(), deps.runtimeChannel, uid, cid);
-      if (!ep || ep === "pending" || ep.desktop || !deps.v3Deps) return ep;
+      if (!ep || ep === "pending") return ep;
+      if (ep.desktop) return bindDesktopSeedBundle(ep, deps.v3Deps?.runtimeTuple?.bundleRev);
+      if (!deps.v3Deps) return ep;
       if (ep.bundleRev && ep.runtimeRelease) return ep;
       const status = await getV3ContainerStatus(deps.v3Deps, Number(uid)).catch(() => null);
       if (status?.containerId !== cid) return ep;
@@ -527,7 +539,11 @@ export function createCommercialUserChatBridge(deps: {
       ? (scope) => deps.systemActions!.runtime.issueBootstrap(scope)
       : undefined,
     promptQueueEnabled: isPromptQueueV1Enabled(),
-    resolveContainerEndpoint: deps.resolveContainerEndpoint,
+    resolveContainerEndpoint: async (uid, surface, target) =>
+      bindDesktopSeedBundle(
+        await deps.resolveContainerEndpoint(uid, surface, target),
+        deps.v3Deps?.runtimeTuple?.bundleRev,
+      ),
     ...(deps.modelAuthoritySigner && deps.modelCatalogCache
       ? {
           modelAuthority: {

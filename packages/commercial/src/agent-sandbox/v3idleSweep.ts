@@ -621,9 +621,12 @@ export async function runDesktopOfflineTick(
   const { getDesktopTunnelRegistry } = await import("../ws/desktopTunnelRegistry.js");
   const { query } = await import("../db/queries.js");
   const registry = getDesktopTunnelRegistry();
+  const idleBefore = Date.now() - cutoff * 60_000;
+  let dropped = 0;
   for (const row of r.rows) {
     const id = Number(row.id);
-    registry.drop(id, "desktop_offline");
+    if (!registry.dropIfIdle(id, idleBefore)) continue;
+    dropped++;
     try {
       await query(
         `INSERT INTO desktop_device_audit(user_id, event, container_id, extra)
@@ -633,7 +636,7 @@ export async function runDesktopOfflineTick(
     } catch { /* best-effort */ }
     options.logger?.info?.("[v3/idleSweep] desktop offline", { containerId: id });
   }
-  return r.rows.length;
+  return dropped;
 }
 
 // ───────────────────────────────────────────────────────────────────────
