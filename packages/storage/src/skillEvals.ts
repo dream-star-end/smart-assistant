@@ -10,11 +10,15 @@
  *    积分的行为都必须用户显式开启(boss 红线:不静默扣费)。
  */
 
-export const MAX_EVAL_CASES = 8
-export const MAX_EVAL_ASSERTIONS = 8
-export const MAX_EVAL_PROMPT_CHARS = 4000
-export const MAX_EVAL_ASSERTION_CHARS = 500
-export const MAX_EVAL_EXPECTED_CHARS = 4000
+import { createLimitRegistry, type LimitOnHit, type LimitTier } from '@openclaude/kernel'
+
+const _lim = createLimitRegistry()
+const reg = (id: string, value: number, unit: string, rationale: string, tier: LimitTier = 'L1_protocol', onHit: LimitOnHit = 'fail_loud') => { _lim.register({ id, domain: 'storage.skill_evals', tier, unit, rationale, onHit, owner: 'storage', value }); return _lim.resolve(id) }
+export const MAX_EVAL_CASES = reg('storage.skill_evals.max_eval_cases', 8, 'cases', 'Max eval cases per skill to bound real-model credit spend', 'L2_budget')
+export const MAX_EVAL_ASSERTIONS = reg('storage.skill_evals.max_eval_assertions', 8, 'assertions', 'Max assertions per eval case to bound grader token budget', 'L2_budget')
+export const MAX_EVAL_PROMPT_CHARS = reg('storage.skill_evals.max_eval_prompt_chars', 4000, 'chars', 'Maximum character length of an eval case prompt', 'L1_protocol')
+export const MAX_EVAL_ASSERTION_CHARS = reg('storage.skill_evals.max_eval_assertion_chars', 500, 'chars', 'Maximum character length of a single eval assertion', 'L1_protocol')
+export const MAX_EVAL_EXPECTED_CHARS = reg('storage.skill_evals.max_eval_expected_chars', 4000, 'chars', 'Maximum character length of an eval expectedOutput reference', 'L1_protocol')
 
 export interface SkillEvalCase {
   /** 稳定 id(小写字母数字连字符),结果与历史按它对齐。 */

@@ -12,6 +12,7 @@
  */
 import { open, realpath, stat } from 'node:fs/promises'
 import { basename, extname, isAbsolute, join, relative, resolve, sep } from 'node:path'
+import { createLimitRegistry, type LimitOnHit, type LimitTier } from '@openclaude/kernel'
 import {
   type AssistantArtifactKind,
   type AssistantArtifactListResponse,
@@ -24,11 +25,13 @@ import { paths } from '@openclaude/storage'
 import type { AssistantCallbackInbox } from './callbackInbox.js'
 import { AssistantError } from './operations.js'
 
-export const MAX_ASSISTANT_ARTIFACTS = 8
-export const MAX_ARTIFACT_PREVIEW_BYTES = 256 * 1024
-export const DEFAULT_ARTIFACT_SHELF_LIMIT = 30
-export const MAX_ARTIFACT_SHELF_LIMIT = 100
-export const ARTIFACT_SHELF_SCAN_LIMIT = 200
+const _lim = createLimitRegistry()
+const reg = (id: string, value: number, unit: string, rationale: string, tier: LimitTier = 'L1_protocol', onHit: LimitOnHit = 'fail_loud') => { _lim.register({ id, domain: 'gateway.assistant_artifacts', tier, unit, rationale, onHit, owner: 'gateway', value }); return _lim.resolve(id) }
+export const MAX_ASSISTANT_ARTIFACTS = reg('gateway.assistant_artifacts.max_assistant_artifacts', 8, 'items', 'Maximum artifact refs extracted per assistant response payload', 'L1_protocol', 'truncate_with_ref')
+export const MAX_ARTIFACT_PREVIEW_BYTES = reg('gateway.assistant_artifacts.max_artifact_preview_bytes', 256 * 1024, 'bytes', 'Sandboxed preview read cap in bytes to prevent large file memory pressure', 'L0_physical', 'truncate_with_ref')
+export const DEFAULT_ARTIFACT_SHELF_LIMIT = reg('gateway.assistant_artifacts.default_artifact_shelf_limit', 30, 'items', 'Default page size for assistant artifact shelf listing', 'L2_budget', 'paginate')
+export const MAX_ARTIFACT_SHELF_LIMIT = reg('gateway.assistant_artifacts.max_artifact_shelf_limit', 100, 'items', 'Maximum page size accepted by assistant artifact shelf listing', 'L1_protocol', 'paginate')
+export const ARTIFACT_SHELF_SCAN_LIMIT = reg('gateway.assistant_artifacts.artifact_shelf_scan_limit', 200, 'items', 'Upper bound on sessions scanned when assembling artifact shelf', 'L2_budget', 'paginate')
 
 export const VALID_ARTIFACT_KINDS: ReadonlySet<AssistantArtifactKind> = new Set([
   'markdown',

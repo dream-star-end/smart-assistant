@@ -18,6 +18,7 @@
  */
 
 import type { Pool } from "pg";
+import { createLimitRegistry, type LimitOnHit, type LimitTier } from "@openclaude/kernel";
 import { configRegistry } from "../configRegistry/index.js";
 import {
   DEFAULT_LEGACY_RETIRED_PRUNE_OLDER_THAN_DAYS,
@@ -32,6 +33,9 @@ import {
   retireDeadLiveStreams,
 } from "./liveTurnFrames.js";
 
+const _lim = createLimitRegistry();
+const reg = (id: string, value: number, unit: string, rationale: string, tier: LimitTier = "L2_budget", onHit: LimitOnHit = "fail_loud") => { _lim.register({ id, domain: "commercial.db_live_frame_maintenance", tier, unit, rationale, onHit, owner: "commercial-db", value }); return _lim.resolve(id) };
+
 /** 默认 1h:帧持续增长但不是秒级爆发;小时级足够把表钉在清理后的体量。 */
 export const DEFAULT_INTERVAL_MS = 3_600_000;
 /** 下限 1min:允许运维加速排空积压,但挡住 0/NaN 把 DELETE 打成忙等。 */
@@ -41,12 +45,12 @@ export const MIN_INTERVAL_MS = 60_000;
  * 避免一轮吃满整张表把 DB 拖住。
  */
 export const DEFAULT_PRUNE_MAX_BATCHES = 20;
-export const MAX_PRUNE_MAX_BATCHES = 200;
+export const MAX_PRUNE_MAX_BATCHES = reg("commercial.db_live_frame_maintenance.max_prune_max_batches", 200, "batches", "Maximum configurable prune batches per maintenance tick to bound DB write load");
 /** 与 pruneProjectedLiveFrames 默认一致;调度器显式传入,避免函数默认 Infinity。 */
 export const DEFAULT_PRUNE_BATCH_SIZE = 5000;
 /** 与 retireDeadLiveStreams 默认一致(2h);env 只允许更保守。 */
 export const DEFAULT_RETIRE_MIN_AGE_MS = 2 * 60 * 60 * 1000;
-export const MAX_RETIRE_MIN_AGE_MS = 365 * 24 * 60 * 60 * 1000;
+export const MAX_RETIRE_MIN_AGE_MS = reg("commercial.db_live_frame_maintenance.max_retire_min_age_ms", 365 * 24 * 60 * 60 * 1000, "ms", "Maximum configurable minimum stream age before retiring dead live streams");
 /** 与 pruneRetiredLiveFrames 默认一致(7d);清理已退役超过保留期的死流与帧。 */
 export const DEFAULT_RETIRED_RETENTION_DAYS = DEFAULT_RETIRED_PRUNE_OLDER_THAN_DAYS;
 export const MIN_RETIRED_RETENTION_DAYS = MIN_RETIRED_PRUNE_OLDER_THAN_DAYS;
@@ -56,8 +60,8 @@ export const DEFAULT_LEGACY_RETIRED_RETENTION_DAYS = DEFAULT_LEGACY_RETIRED_PRUN
 export const MIN_LEGACY_RETIRED_RETENTION_DAYS = MIN_LEGACY_RETIRED_PRUNE_OLDER_THAN_DAYS;
 export const MAX_LEGACY_RETIRED_RETENTION_DAYS = MAX_LEGACY_RETIRED_PRUNE_OLDER_THAN_DAYS;
 /** 累计删除行数跨越水位线时触发事务外 `VACUUM (ANALYZE)`(0 表示关闭)。 */
-export const DEFAULT_LIVE_FRAME_VACUUM_WATERMARK_ROWS = 50_000;
-export const MAX_LIVE_FRAME_VACUUM_WATERMARK_ROWS = 50_000_000;
+export const DEFAULT_LIVE_FRAME_VACUUM_WATERMARK_ROWS = reg("commercial.db_live_frame_maintenance.default_vacuum_watermark_rows", 50_000, "rows", "Default deleted-row watermark triggering out-of-transaction VACUUM ANALYZE", "L2_budget", "backpressure");
+export const MAX_LIVE_FRAME_VACUUM_WATERMARK_ROWS = reg("commercial.db_live_frame_maintenance.max_vacuum_watermark_rows", 50_000_000, "rows", "Maximum configurable deleted-row watermark before VACUUM ANALYZE");
 
 export interface LiveFrameVacuumWatermarkInfo {
   readonly prunedRowsSinceLastVacuum: number;

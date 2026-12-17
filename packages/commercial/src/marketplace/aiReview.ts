@@ -25,6 +25,7 @@
  * 故 v3 保持纯人审、零行为变更。env 开关 OC_MARKETPLACE_AI_REVIEW_DISABLED=1 关停。
  */
 
+import { createLimitRegistry, type LimitOnHit, type LimitTier } from '@openclaude/kernel'
 import { marketplaceCategoryLabel } from '@openclaude/protocol'
 import type { Dispatcher } from 'undici'
 import { directEgressDispatcher } from '../account-pool/egressDispatcher.js'
@@ -51,6 +52,9 @@ import {
 } from './seedPlatformAgents.js'
 import type { RiskFlag } from './skillScanner.js'
 
+const _lim = createLimitRegistry()
+const reg = (id: string, value: number, unit: string, rationale: string, tier: LimitTier = 'L2_budget', onHit: LimitOnHit = 'fail_loud') => { _lim.register({ id, domain: 'commercial.marketplace_ai_review', tier, unit, rationale, onHit, owner: 'commercial-marketplace', value }); return _lim.resolve(id) }
+
 // ─── 常量 ────────────────────────────────────────────────────────────
 export const AI_REVIEW_MODEL = 'deepseek-v4-flash'
 export const DEFAULT_INTERVAL_MS = 15_000
@@ -60,13 +64,13 @@ export const DEFAULT_BATCH_SIZE = 3
 /** 僵尸阈值:running 且 ai_locked_at 超此值即回收(worker 崩在半路)。 */
 export const STALE_RUNNING_MS = 10 * 60_000
 /** 僵尸回收上限:attempts≥此值 → skipped(转人工),否则重新 queued。 */
-export const MAX_ATTEMPTS = 2
+export const MAX_ATTEMPTS = reg('commercial.marketplace_ai_review.max_attempts', 2, 'attempts', 'Maximum stale AI review recovery retries before escalating to human queue')
 /** LLM 单次调用超时。 */
-export const CALL_TIMEOUT_MS = 60_000
+export const CALL_TIMEOUT_MS = reg('commercial.marketplace_ai_review.call_timeout_ms', 60_000, 'ms', 'HTTP timeout per AI review LLM call', 'L1_protocol')
 /** 每文件截断上限(SKILL.md/persona/scripts)。 */
-const PER_FILE_CAP = 20_000
+const PER_FILE_CAP = reg('commercial.marketplace_ai_review.per_file_cap', 20_000, 'chars', 'Per-file character truncation cap in AI review prompt', 'L2_budget', 'truncate_with_ref')
 /** prompt 内容总上限(粗控 token)。 */
-const TOTAL_CONTENT_CAP = 80_000
+const TOTAL_CONTENT_CAP = reg('commercial.marketplace_ai_review.total_content_cap', 80_000, 'chars', 'Total prompt content character budget for AI review', 'L2_budget', 'truncate_with_ref')
 /** connector 不允许截断；完整 user prompt 超过该字节数直接转人工且不调用模型。 */
 export const CONNECTOR_REVIEW_PROMPT_MAX_BYTES = 96 * 1024
 const CONNECTOR_SPEC_START = '<<<CONNECTOR-SPEC-UNTRUSTED-START>>>'

@@ -7,6 +7,7 @@ import { randomUUID } from 'node:crypto'
 import { rm } from 'node:fs/promises'
 import { join } from 'node:path'
 import { StringDecoder } from 'node:string_decoder'
+import { createLimitRegistry, type LimitOnHit, type LimitTier } from '@openclaude/kernel'
 import { isDesktopExecEnvEnabled } from './desktopNodeToolHost.js'
 import type { Cc5HostProfile } from './remoteToolCatalog.js'
 import {
@@ -21,12 +22,14 @@ import {
 } from './remoteToolHost.js'
 import { privateDirAsync, syncDirAsync } from './remoteToolPrimitives.js'
 
+const _lim = createLimitRegistry()
+const reg = (id: string, value: number, unit: string, rationale: string, tier: LimitTier = 'L1_protocol', onHit: LimitOnHit = 'fail_loud') => { _lim.register({ id, domain: 'gateway.remote_tool_host_pool', tier, unit, rationale, onHit, owner: 'gateway', value }); return _lim.resolve(id) }
 export const STANDBY_READY_METHOD = 'openclaude/standby_ready'
-const DEFAULT_READY_TIMEOUT_MS = 60_000
+const DEFAULT_READY_TIMEOUT_MS = reg('gateway.remote_tool_host_pool.default_ready_timeout_ms', 60_000, 'ms', 'Standby tool host prewarm readiness wait timeout')
 const DEFAULT_CLAIM_WAIT_MS = 15_000
-const DEFAULT_STOP_TIMEOUT_MS = 4_000
-const MAX_READY_LINE_BYTES = 64 * 1024
-const MAX_STANDBY_ENV_OVERRIDE_KEYS = 128
+const DEFAULT_STOP_TIMEOUT_MS = reg('gateway.remote_tool_host_pool.default_stop_timeout_ms', 4_000, 'ms', 'Graceful stop wait timeout before SIGKILL on standby tool host')
+const MAX_READY_LINE_BYTES = reg('gateway.remote_tool_host_pool.max_ready_line_bytes', 64 * 1024, 'bytes', 'Maximum standby_ready NDJSON handshake line size', 'L0_physical')
+const MAX_STANDBY_ENV_OVERRIDE_KEYS = reg('gateway.remote_tool_host_pool.max_standby_env_override_keys', 128, 'keys', 'Maximum sanitized env override keys accepted on standby claim', 'L1_protocol')
 
 const STANDBY_CREDENTIAL_ENV_RE =
   /(?:^|_)(?:API_KEY|AUTH_TOKEN|ACCESS_TOKEN|SECRET|PASSWORD|PRIVATE_KEY|COOKIE|SESSION_TOKEN|BEARER|CREDENTIAL)(?:$|_)|^(?:ANTHROPIC|CLAUDE_CODE_OAUTH|OPENAI|GEMINI|GOOGLE|GROK|XAI|DEEPSEEK|OPENCLAUDE_V3_CONTAINER_TOKEN|OPENCLAUDE_TOOL_BROKER_|OC_TOOL_BROKER_)/i

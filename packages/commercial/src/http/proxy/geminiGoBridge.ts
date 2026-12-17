@@ -2,12 +2,16 @@
  * No process-local signature cache: opaque tool IDs carry replay metadata.
  */
 import { randomUUID } from 'node:crypto'
+import { createLimitRegistry, type LimitOnHit, type LimitTier } from '@openclaude/kernel'
+
+const _lim = createLimitRegistry()
+const reg = (id: string, value: number, unit: string, rationale: string, tier: LimitTier = 'L0_physical', onHit: LimitOnHit = 'fail_loud') => { _lim.register({ id, domain: 'commercial.gemini_go_bridge', tier, unit, rationale, onHit, owner: 'commercial-proxy', value }); return _lim.resolve(id) }
 
 export const GEMINI_GO_MODEL = 'gemini-4-argon-contributor'
 export const GEMINI_GO_ENDPOINT = `https://opencode.ai/inference/go/v1/models/${GEMINI_GO_MODEL}:streamGenerateContent?alt=sse`
 const TOOL_PREFIX = 'toolu_g4_'
-const MAX_ENVELOPE = 128 * 1024
-const MAX_EVENT = 2 * 1024 * 1024
+const MAX_ENVELOPE = reg('commercial.gemini_go_bridge.max_envelope', 128 * 1024, 'bytes', 'Maximum Anthropic-to-Gemini request envelope JSON size')
+const MAX_EVENT = reg('commercial.gemini_go_bridge.max_event', 2 * 1024 * 1024, 'bytes', 'Maximum SSE event payload size buffered in Gemini Go bridge')
 type Obj = Record<string, unknown>
 function obj(v: unknown): Obj {
   if (!v || typeof v !== 'object' || Array.isArray(v))
@@ -235,8 +239,8 @@ export function webSearchSpec(body: Obj): GeminiWebSearchSpec | null {
   }
 }
 const GROUNDING_REDIRECT = 'https://vertexaisearch.cloud.google.com/grounding-api-redirect/'
-const REDIRECT_TIMEOUT_MS = 3000
-const MAX_SEARCH_RESULTS = 20
+const REDIRECT_TIMEOUT_MS = reg('commercial.gemini_go_bridge.redirect_timeout_ms', 3000, 'ms', 'Short timeout for resolving Google grounding redirect URLs', 'L1_protocol')
+const MAX_SEARCH_RESULTS = reg('commercial.gemini_go_bridge.max_search_results', 20, 'results', 'Maximum grounding search result entries emitted per response', 'L2_budget', 'truncate_with_ref')
 function hostMatches(host: string, domain: string): boolean {
   return host === domain || host.endsWith(`.${domain}`)
 }

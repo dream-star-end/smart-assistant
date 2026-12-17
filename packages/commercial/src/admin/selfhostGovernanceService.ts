@@ -8,8 +8,17 @@
  * systemd unit status reconciliation, exact HEAD SHA check before resume, and
  * independent idempotent `resumeApproval` without re-issuing vouchers.
  */
-import { lstat, open, readdir, readFile, realpath } from "node:fs/promises";
+import { lstat, readdir } from "node:fs/promises";
 import path from "node:path";
+import { createLimitRegistry, type LimitOnHit, type LimitTier } from "@openclaude/kernel";
+import {
+  isErrnoCode,
+  parseJsonObject,
+  readOptionalJsonChecked,
+  readRegularFileWithinDir,
+  readTailWithinDir,
+  resolveRegularDir,
+} from "./selfhostGovernanceHelpers.js";
 import {
   createDefaultCheckDeployBusy,
   createDefaultProbeUnitStatus,
@@ -33,34 +42,27 @@ import {
   type SelfhostGovernanceService, type SpawnDetachedDeployFn,
 } from "./selfhostGovernanceTypes.js";
 
+const _lim = createLimitRegistry();
+const reg = (id: string, value: number, unit: string, rationale: string, tier: LimitTier = "L1_protocol", onHit: LimitOnHit = "fail_loud") => { _lim.register({ id, domain: "commercial.selfhost_governance", tier, unit, rationale, onHit, owner: "commercial-admin", value }); return _lim.resolve(id) };
+
 const DEFAULT_COCKPIT_DIR = "/opt/openclaude/var/selfevolve-report";
 const DEFAULT_DEPLOY_LOCK_PATH = "/run/openclaude-v5-selfhost/deploy.lock";
 const DEFAULT_SYSTEMD_RUN_BIN = "/usr/bin/systemd-run";
 const DEFAULT_SYSTEMCTL_BIN = "/usr/bin/systemctl";
 const DEFAULT_SAFE_PATH = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin";
 const DEFAULT_AUDIT_MODEL = "gpt-6.3-astra";
-const MAX_COMMAND_TIMEOUT_MS = 15_000;
-const DEFAULT_AUDIT_TIMEOUT_MS = 150_000;
-const MAX_AUDIT_TIMEOUT_MS = 300_000;
-const MAX_APPROVAL_FILE_BYTES = 256 * 1024;
-const MAX_AUX_FILE_BYTES = 2 * 1024 * 1024;
+const MAX_COMMAND_TIMEOUT_MS = reg("commercial.selfhost_governance.max_command_timeout_ms", 15_000, "ms", "Hard ceiling for synchronous oc-governor CLI invocations");
+const DEFAULT_AUDIT_TIMEOUT_MS = reg("commercial.selfhost_governance.default_audit_timeout_ms", 150_000, "ms", "Default wait budget for governance auto-audit CLI subprocess");
+const MAX_AUDIT_TIMEOUT_MS = reg("commercial.selfhost_governance.max_audit_timeout_ms", 300_000, "ms", "Maximum configurable timeout for governance auto-audit CLI subprocess", "L2_budget");
+const MAX_APPROVAL_FILE_BYTES = reg("commercial.selfhost_governance.max_approval_file_bytes", 256 * 1024, "bytes", "Maximum size of governance approval JSON or mode file before rejecting read", "L0_physical");
+const MAX_AUX_FILE_BYTES = reg("commercial.selfhost_governance.max_aux_file_bytes", 2 * 1024 * 1024, "bytes", "Maximum size of auxiliary governance state files (breaker, cockpit)", "L0_physical");
 const AUDIT_TAIL_BYTES = 256 * 1024;
-const MAX_APPROVAL_SCAN_FILES = 200;
-const MAX_PENDING_ITEMS = 50;
-const MAX_RECENT_DECISIONS = 20;
-const MAX_AUDIT_ITEMS = 30;
+const MAX_APPROVAL_SCAN_FILES = reg("commercial.selfhost_governance.max_approval_scan_files", 200, "files", "Maximum pending approval JSON files scanned per governance overview request", "L2_budget", "truncate_with_ref");
+const MAX_PENDING_ITEMS = reg("commercial.selfhost_governance.max_pending_items", 50, "items", "Maximum pending approval entries returned in governance overview", "L2_budget", "truncate_with_ref");
+const MAX_RECENT_DECISIONS = reg("commercial.selfhost_governance.max_recent_decisions", 20, "items", "Maximum recent governance decisions returned in overview", "L2_budget", "truncate_with_ref");
+const MAX_AUDIT_ITEMS = reg("commercial.selfhost_governance.max_audit_items", 30, "items", "Maximum trailing audit entries parsed from audit.jsonl", "L2_budget", "truncate_with_ref");
 const SEVEN_DAYS_MS = 7 * 24 * 60 * 60 * 1000;
 const SHA40_RE = /^[0-9a-f]{40}$/;
-
-type JsonRecord = Record<string, unknown>;
-type SafeReadOutcome =
-  | { status: "ok"; text: string; realPath: string }
-  | { status: "missing" }
-  | { status: "invalid"; reason: string };
-type JsonReadChecked =
-  | { status: "ok"; doc: JsonRecord }
-  | { status: "missing" }
-  | { status: "error"; reason: string };
 
 interface GovernanceRuntime {
   governorRoot: string;
@@ -85,91 +87,6 @@ interface GovernanceRuntime {
   nowFn: () => Date;
   inFlightApprovals: Set<string>;
   resumeAttemptSeq: number;
-}
-
-function isErrnoCode(err: unknown, code: string): boolean {
-  return typeof err === "object" && err !== null && "code" in err && (err as { code?: unknown }).code === code;
-}
-
-function parseJsonObject(raw: string): JsonRecord | null {
-  try {
-    const parsed: unknown = JSON.parse(raw);
-    return typeof parsed === "object" && parsed !== null && !Array.isArray(parsed) ? (parsed as JsonRecord) : null;
-  } catch (err) {
-    void err;
-    return null;
-  }
-}
-
-async function resolveRegularDir(
-  dirPath: string,
-): Promise<{ status: "ok"; realDir: string } | { status: "missing" } | { status: "invalid"; reason: string }> {
-  try {
-    const dirStat = await lstat(dirPath);
-    if (dirStat.isSymbolicLink() || !dirStat.isDirectory()) return { status: "invalid", reason: "base directory is not a regular directory" };
-    return { status: "ok", realDir: await realpath(dirPath) };
-  } catch (err) {
-    if (isErrnoCode(err, "ENOENT")) return { status: "missing" };
-    return { status: "invalid", reason: err instanceof Error ? err.message : "stat dir failed" };
-  }
-}
-
-async function resolveRegularFileInDir(
-  dirPath: string,
-  fileName: string,
-): Promise<{ status: "ok"; realPath: string; size: number } | { status: "missing" } | { status: "invalid"; reason: string }> {
-  if (/[/\\\0]|\.\./.test(fileName)) return { status: "invalid", reason: "illegal filename" };
-  const dirRes = await resolveRegularDir(dirPath);
-  if (dirRes.status !== "ok") return dirRes;
-  const candidate = path.join(dirRes.realDir, fileName);
-  try {
-    const st = await lstat(candidate);
-    if (st.isSymbolicLink() || !st.isFile()) return { status: "invalid", reason: "symlink or non-regular file" };
-    const realCandidate = await realpath(candidate);
-    if (!realCandidate.startsWith(`${dirRes.realDir}${path.sep}`)) return { status: "invalid", reason: "resolved path escapes base directory" };
-    return { status: "ok", realPath: realCandidate, size: st.size };
-  } catch (err) {
-    if (isErrnoCode(err, "ENOENT")) return { status: "missing" };
-    return { status: "invalid", reason: err instanceof Error ? err.message : "stat failed" };
-  }
-}
-
-async function readRegularFileWithinDir(dirPath: string, fileName: string, maxBytes: number): Promise<SafeReadOutcome> {
-  const res = await resolveRegularFileInDir(dirPath, fileName);
-  if (res.status !== "ok") return res;
-  if (res.size > maxBytes) return { status: "invalid", reason: `file exceeds ${maxBytes} bytes limit` };
-  try {
-    return { status: "ok", text: await readFile(res.realPath, "utf8"), realPath: res.realPath };
-  } catch (err) {
-    return { status: "invalid", reason: err instanceof Error ? err.message : "read failed" };
-  }
-}
-
-async function readOptionalJsonChecked(dirPath: string, fileName: string, maxBytes: number): Promise<JsonReadChecked> {
-  const res = await readRegularFileWithinDir(dirPath, fileName, maxBytes);
-  if (res.status === "missing") return { status: "missing" };
-  if (res.status === "invalid") return { status: "error", reason: `${fileName}: ${res.reason}` };
-  const doc = parseJsonObject(res.text);
-  if (!doc) return { status: "error", reason: `${fileName}: JSON 格式损坏` };
-  return { status: "ok", doc };
-}
-
-async function readTailWithinDir(dirPath: string, fileName: string, tailBytes: number): Promise<string | null> {
-  const res = await resolveRegularFileInDir(dirPath, fileName);
-  if (res.status !== "ok" || res.size === 0) return null;
-  const start = Math.max(0, res.size - tailBytes);
-  const length = res.size - start;
-  const fh = await open(res.realPath, "r");
-  try {
-    const buf = Buffer.alloc(length);
-    const { bytesRead } = await fh.read(buf, 0, length, start);
-    const chunk = buf.subarray(0, bytesRead).toString("utf8");
-    if (start === 0) return chunk;
-    const firstNl = chunk.indexOf("\n");
-    return firstNl >= 0 ? chunk.slice(firstNl + 1) : "";
-  } finally {
-    await fh.close();
-  }
 }
 
 async function execGovernor(rt: GovernanceRuntime, args: readonly string[], customTimeoutMs?: number): Promise<ExecFileResult> {

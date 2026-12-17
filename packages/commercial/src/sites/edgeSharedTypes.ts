@@ -1,4 +1,5 @@
 import { extname } from 'node:path'
+import { createLimitRegistry, type LimitOnHit, type LimitTier } from '@openclaude/kernel'
 import {
   type EdgeMetaEnvelope,
   type SiteAnalyticsPoint,
@@ -8,11 +9,14 @@ import {
   validateSiteSlug,
 } from './types.js'
 
+const _lim = createLimitRegistry()
+const reg = (id: string, value: number, unit: string, rationale: string, tier: LimitTier = 'L1_protocol', onHit: LimitOnHit = 'fail_loud') => { _lim.register({ id, domain: 'commercial.sites_edge_shared', tier, unit, rationale, onHit, owner: 'commercial-sites', value }); return _lim.resolve(id) }
+
 export const SANDBOX_MAX_OUTPUT_BYTES = 4 * 1024 * 1024
-export const SANDBOX_DEFAULT_API_TIMEOUT_MS = 8_000
-export const SANDBOX_MAX_API_TIMEOUT_MS = 60_000
-export const SANDBOX_MIN_API_TIMEOUT_MS = 1_000
-export const SANDBOX_DEFAULT_DB_TIMEOUT_MS = 5_000
+export const SANDBOX_DEFAULT_API_TIMEOUT_MS = reg('commercial.sites_edge_shared.sandbox_default_api_timeout_ms', 8_000, 'ms', 'Default execution timeout for user-site /api/* worker invocations')
+export const SANDBOX_MAX_API_TIMEOUT_MS = reg('commercial.sites_edge_shared.sandbox_max_api_timeout_ms', 60_000, 'ms', 'Maximum configurable timeout for user-site /api/* worker invocations', 'L2_budget')
+export const SANDBOX_MIN_API_TIMEOUT_MS = reg('commercial.sites_edge_shared.sandbox_min_api_timeout_ms', 1_000, 'ms', 'Minimum allowed timeout floor for user-site /api/* worker invocations')
+export const SANDBOX_DEFAULT_DB_TIMEOUT_MS = reg('commercial.sites_edge_shared.sandbox_default_db_timeout_ms', 5_000, 'ms', 'Default SQL execution timeout inside user-site SQLite sandbox')
 /** Single-site SQLite capacity cap: 51,200 pages × 4 KiB default page_size = 200 MiB. */
 export const SITE_DB_MAX_PAGE_COUNT = 51_200
 /** Effective single-site SQLite byte cap regardless of non-default page_size (200 MiB). */
@@ -21,7 +25,7 @@ export const SITE_DB_MAX_DATA_BYTES = SITE_DB_MAX_PAGE_COUNT * 4096
 export const SITE_DB_MAX_BACKUP_BYTES = 256 * 1024 * 1024
 /** Max concurrent large SQLite restore uploads buffered per process (prevents memory exhaustion). */
 export const SITE_DB_MAX_CONCURRENT_RESTORES = 2
-export const SITE_DB_BACKUP_TIMEOUT_MS = 60_000
+export const SITE_DB_BACKUP_TIMEOUT_MS = reg('commercial.sites_edge_shared.site_db_backup_timeout_ms', 60_000, 'ms', 'Timeout for online SQLite .backup() export on edge node', 'L2_budget')
 /** Standard 16-byte SQLite 3 file header magic (`SQLite format 3\0`). */
 export const SQLITE_HEADER_MAGIC = Buffer.from('SQLite format 3\0', 'ascii')
 /** Minimum valid SQLite 3 database header length in bytes. */

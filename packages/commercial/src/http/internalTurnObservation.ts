@@ -1,4 +1,5 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
+import { createLimitRegistry, type LimitOnHit, type LimitTier } from "@openclaude/kernel";
 
 import {
   ContainerIdentityError,
@@ -9,11 +10,13 @@ import { type Logger, rootLogger } from "../logging/logger.js";
 import { REQUEST_ID_HEADER, ensureRequestId, setSecurityHeaders } from "./util.js";
 
 export { TURN_OBSERVATION_PATH } from "@openclaude/protocol";
-const MAX_BODY_BYTES = 64 * 1024;
-const MAX_AGE_MS = 25 * 60 * 60 * 1000;
-const MAX_CONTEXT_EVENTS = 16;
-const MAX_CONTEXT_SLOTS = 32;
-const MAX_CONTEXT_STEPS = 32;
+const _lim = createLimitRegistry();
+const reg = (id: string, value: number, unit: string, rationale: string, tier: LimitTier = "L1_protocol", onHit: LimitOnHit = "fail_loud") => { _lim.register({ id, domain: "commercial.internal_turn_observation", tier, unit, rationale, onHit, owner: "commercial-http", value }); return _lim.resolve(id) };
+const MAX_BODY_BYTES = reg("commercial.internal_turn_observation.max_body_bytes", 64 * 1024, "bytes", "Maximum HTTP JSON body size for container turn observation events", "L0_physical");
+const MAX_AGE_MS = reg("commercial.internal_turn_observation.max_age_ms", 25 * 60 * 60 * 1000, "ms", "Maximum age window for turn observation retention/acceptance", "L2_budget");
+const MAX_CONTEXT_EVENTS = reg("commercial.internal_turn_observation.max_context_events", 16, "events", "Maximum context-eval wire events accepted per turn observation batch", "L2_budget");
+const MAX_CONTEXT_SLOTS = reg("commercial.internal_turn_observation.max_context_slots", 32, "slots", "Maximum changed context slots recorded per context-eval event", "L2_budget");
+const MAX_CONTEXT_STEPS = reg("commercial.internal_turn_observation.max_context_steps", 32, "steps", "Maximum context step entries recorded per turn observation", "L2_budget");
 
 export type ContextEvalEventKind = "context_compacted" | "prompt_context_decision";
 

@@ -35,8 +35,11 @@
 
 import type { IncomingMessage, ServerResponse } from "node:http";
 import {
+  createLimitRegistry,
   readBoundedJson as kernelReadBoundedJson,
   sendJson as kernelSendJson,
+  type LimitOnHit,
+  type LimitTier,
 } from "@openclaude/kernel";
 import {
   ContainerIdentityError,
@@ -44,6 +47,9 @@ import {
   verifyContainerIdentity,
 } from "./auth/containerIdentity.js";
 import { getLiteratureConfig, type LiteratureDeepxivConfigRow } from "./admin/literatureConfig.js";
+
+const _lim = createLimitRegistry();
+const reg = (id: string, value: number, unit: string, rationale: string, tier: LimitTier = "L1_protocol", onHit: LimitOnHit = "fail_loud") => { _lim.register({ id, domain: "commercial.literature_proxy", tier, unit, rationale, onHit, owner: "commercial-literature", value }); return _lim.resolve(id) };
 
 /**
  * 最小 redis 接口 — 只用到 EVAL。
@@ -66,7 +72,7 @@ export const LITERATURE_SEARCH_PATH = "/v3/literature/search";
  * 重启即清 0 — 接受这一缺点,反正只是辅助闸,daily_cap 才是真正硬上限。
  */
 const PER_CONTAINER_WINDOW_MS = 5 * 60 * 1000;
-const PER_CONTAINER_MAX = 60;
+const PER_CONTAINER_MAX = reg("commercial.literature_proxy.per_container_max", 60, "requests", "Per-container 5-minute sliding-window search quota to guard shared DeepXiv cap", "L2_budget", "backpressure");
 const PER_CONTAINER_LRU_SIZE = 10_000;
 
 interface ContainerBucket {
@@ -285,14 +291,14 @@ export type LiteratureProxyHandler = (
   ctx: LiteratureProxyHandlerCtx,
 ) => Promise<void>;
 
-const MAX_BODY_BYTES = 4 * 1024;
-const MAX_QUERY_LEN = 512;
+const MAX_BODY_BYTES = reg("commercial.literature_proxy.max_body_bytes", 4 * 1024, "bytes", "Maximum HTTP JSON body size for /v3/literature/search requests", "L0_physical");
+const MAX_QUERY_LEN = reg("commercial.literature_proxy.max_query_len", 512, "chars", "Maximum DeepXiv literature search query length");
 /**
  * 上游响应封顶 2 MiB。DeepXiv `?type=retrieve&size≤100` 单次返回理论上是几十 KB 量级
  * (每篇 metadata + abstract),2 MiB 给充足的 headroom 但能拦截"上游异常往死打"。
  * 超限 → 直接断开 stream + 502,绝不把超量数据 buffer 到内存里。
  */
-const MAX_UPSTREAM_BYTES = 2 * 1024 * 1024;
+const MAX_UPSTREAM_BYTES = reg("commercial.literature_proxy.max_upstream_bytes", 2 * 1024 * 1024, "bytes", "Maximum upstream DeepXiv response payload buffered before aborting stream", "L0_physical");
 
 interface SearchRequestBody {
   query: string;

@@ -9,20 +9,23 @@
  * therefore has to cover everything a *correct* entry depends on, and stay stable across starts.
  */
 import { createHash } from 'node:crypto'
+import { createLimitRegistry, type LimitOnHit, type LimitTier } from '@openclaude/kernel'
 import { closeSync, constants, fstatSync, fsyncSync, lstatSync, mkdirSync, openSync, readdirSync,
   readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import type { Cc5HostProfile, Cc5ToolCatalog } from './cc5ToolCatalog.js'
 
+const _lim = createLimitRegistry()
+const reg = (id: string, value: number, unit: string, rationale: string, tier: LimitTier = 'L1_protocol', onHit: LimitOnHit = 'fail_loud') => { _lim.register({ id, domain: 'gateway.cc5_tool_catalog_cache', tier, unit, rationale, onHit, owner: 'gateway', value }); return _lim.resolve(id) }
 /** Bumped when the cache layout, the key inputs or catalog compilation change meaning. */
 export const CC5_TOOL_CATALOG_CACHE_VERSION = 2
 const CACHE_DIR = 'catalog-cache'
 const CATALOG_MAX_BYTES = 1048576
 const ENTRY_MAX_BYTES = CATALOG_MAX_BYTES + 262144
 const CONFIG_MAX_BYTES = 1048576
-const MAX_ENTRIES = 8
-const MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000
+const MAX_ENTRIES = reg('gateway.cc5_tool_catalog_cache.max_entries', 8, 'entries', 'Maximum cached CC5 tool catalog files retained on disk', 'L0_physical', 'truncate_with_ref')
+const MAX_AGE_MS = reg('gateway.cc5_tool_catalog_cache.max_age_ms', 7 * 24 * 60 * 60 * 1000, 'ms', 'Maximum age of cached CC5 tool catalog entries before eviction', 'L2_budget')
 const REMOTE_PREFIX = 'mcp__ocbridge__'
 const TOOL_NAME = /^[A-Za-z][A-Za-z0-9_.:-]{0,127}$/
 /** Environment a start can read that selects which plugin/hook/tool sources the host loads. */
@@ -75,8 +78,8 @@ function mcpShape(bytes: Buffer): string | undefined {
 }
 const CWD_FILES = [join('.claude', 'settings.json'), join('.claude', 'settings.local.json'), '.mcp.json'] as const
 const ANCESTOR_DIRS = [join('.claude', 'skills'), join('.claude', 'commands'), join('.claude', 'agents')] as const
-const MAX_ANCESTORS = 64
-const MAX_DIR_ENTRIES = 1024
+const MAX_ANCESTORS = reg('gateway.cc5_tool_catalog_cache.max_ancestors', 64, 'levels', 'Maximum parent directory hops walked when hashing ancestor skill/command/agent folders', 'L0_physical', 'truncate_with_ref')
+const MAX_DIR_ENTRIES = reg('gateway.cc5_tool_catalog_cache.max_dir_entries', 1024, 'entries', 'Maximum entries read per ancestor folder when fingerprinting catalog sources', 'L0_physical', 'truncate_with_ref')
 /**
  * What the working directory contributes to the tool set: the project/local settings and project
  * MCP file in the cwd itself, and the skill/command/agent folders the cwd and its ancestors carry.

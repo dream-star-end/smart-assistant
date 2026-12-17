@@ -12,6 +12,7 @@ import { randomBytes } from 'node:crypto'
 import { access, constants } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { createLimitRegistry, type LimitOnHit, type LimitTier } from '@openclaude/kernel'
 import type { JobLifecycleClass } from '@openclaude/protocol'
 import { scrubToolBrokerEnv } from '@openclaude/protocol/exec-env'
 import {
@@ -23,12 +24,14 @@ import {
   type ExecEnvWaitJobResult,
 } from './execEnv/jobRegistry.js'
 
-export const MAX_BASH_ACTIVE_JOBS = 16
-export const MAX_FINISHED_JOBS = 64
-export const FINISHED_JOB_TTL_MS = 10 * 60_000
-export const EPHEMERAL_IDLE_TTL_MS = 10 * 60_000
+const _lim = createLimitRegistry()
+const reg = (id: string, value: number, unit: string, rationale: string, tier: LimitTier = 'L1_protocol', onHit: LimitOnHit = 'fail_loud') => { _lim.register({ id, domain: 'gateway.tool_broker_bash_jobs', tier, unit, rationale, onHit, owner: 'gateway', value }); return _lim.resolve(id) }
+export const MAX_BASH_ACTIVE_JOBS = reg('gateway.tool_broker_bash_jobs.max_bash_active_jobs', 16, 'jobs', 'Maximum concurrent active bash jobs per broker instance', 'L0_physical', 'backpressure')
+export const MAX_FINISHED_JOBS = reg('gateway.tool_broker_bash_jobs.max_finished_jobs', 64, 'jobs', 'Maximum finished bash job metadata entries retained in memory', 'L0_physical', 'truncate_with_ref')
+export const FINISHED_JOB_TTL_MS = reg('gateway.tool_broker_bash_jobs.finished_job_ttl_ms', 10 * 60_000, 'ms', 'Retention window for finished bash job records before eviction', 'L2_budget')
+export const EPHEMERAL_IDLE_TTL_MS = reg('gateway.tool_broker_bash_jobs.ephemeral_idle_ttl_ms', 10 * 60_000, 'ms', 'Idle timeout before reaping ephemeral bash jobs', 'L2_budget')
 export const EPHEMERAL_MAX_LIFETIME_MS = 30 * 60_000
-const MAX_BASH_OUTPUT_BYTES = 1024 * 1024
+const MAX_BASH_OUTPUT_BYTES = reg('gateway.tool_broker_bash_jobs.max_bash_output_bytes', 1024 * 1024, 'bytes', 'Per-job stdout/stderr buffer cap to bound broker memory', 'L0_physical', 'truncate_with_ref')
 const KILL_GRACE_MS = 1500
 const SHELL_SENSITIVE_ENV_KEYS: readonly string[] = [
   'BASH_ENV',

@@ -6,7 +6,11 @@
 // /internal/v3/muse-media (oc-muse). Design: docs/ocv5-561-muse-media-design.md,
 // plan: docs/ocv5-561-muse-media-plan.md.
 
+import { createLimitRegistry, type LimitOnHit, type LimitTier } from '@openclaude/kernel'
 import { z } from 'zod'
+
+const _lim = createLimitRegistry()
+const reg = (id: string, value: number, unit: string, rationale: string, tier: LimitTier = 'L1_protocol', onHit: LimitOnHit = 'fail_loud') => { _lim.register({ id, domain: 'commercial.muse_protocol', tier, unit, rationale, onHit, owner: 'commercial-muse', value }); return _lim.resolve(id) }
 
 export const MUSE_BRIDGE_PREFIX = '/api/muse-bridge/'
 export const MUSE_BRIDGE_API = '/api/muse-bridge/v1'
@@ -40,9 +44,9 @@ export const JOB_DEADLINE_MS = Object.freeze({ image: 180_000, video: 390_000 })
 /** Extra deadline when source images must be uploaded first (--upload-only step). */
 export const SOURCE_UPLOAD_EXTRA_MS = 120_000
 /** A dispatched job not acked within this window was never started: requeue it. */
-export const ACK_TIMEOUT_MS = 20_000
+export const ACK_TIMEOUT_MS = reg('commercial.muse_protocol.ack_timeout_ms', 20_000, 'ms', 'Bridge ack timeout after dispatching a Muse media job before requeuing')
 /** One initial attempt plus three server retries, with a fixed delay after each failure. */
-export const MUSE_RETRY_MAX = 3
+export const MUSE_RETRY_MAX = reg('commercial.muse_protocol.retry_max', 3, 'retries', 'Maximum automatic server retries for transient Muse bridge/upstream failures', 'L2_budget')
 export const MUSE_RETRY_INTERVAL_MS = 40_000
 export const MAX_DISPATCH_ATTEMPTS = 1 + MUSE_RETRY_MAX
 /** Retry only errors that can recover on a replacement bridge or a later upstream request. */
@@ -69,10 +73,10 @@ export const INLINE_SOURCE_MAX_BYTES = 512 * 1024
 export const HEARTBEAT_LOST_MS = 120_000
 export const BRIDGE_ONLINE_MS = 60_000
 /** Defaults for the personal edition (one bridge slot); commercial overrides them through config. */
-export const QUEUE_MAX = 3
+export const QUEUE_MAX = reg('commercial.muse_protocol.queue_max', 3, 'jobs', 'Default queued Muse job limit for personal edition bridge slot', 'L2_budget', 'backpressure')
 export const QUEUE_WAIT_MS = 240_000
 /** Hard ceiling for OC_MUSE_CONCURRENCY; the bridge clamps to its own --max-concurrency too. */
-export const MAX_CONCURRENCY = 32
+export const MAX_CONCURRENCY = reg('commercial.muse_protocol.max_concurrency', 32, 'workers', 'Hard ceiling for OC_MUSE_CONCURRENCY bridge worker parallelism', 'L0_physical')
 /** Finished jobs (and their files) stay fetchable this long. */
 export const DONE_RETAIN_MS = 60 * 60_000
 

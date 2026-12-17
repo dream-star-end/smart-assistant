@@ -7,19 +7,23 @@
 
 import { EventEmitter } from "node:events";
 import WebSocket from "ws";
+import { createLimitRegistry, type LimitOnHit, type LimitTier } from "@openclaude/kernel";
 import { rootLogger } from "../logging/logger.js";
+
+const _lim = createLimitRegistry();
+const reg = (id: string, value: number, unit: string, rationale: string, tier: LimitTier = "L1_protocol", onHit: LimitOnHit = "fail_loud") => { _lim.register({ id, domain: "commercial.ws_desktop_mux", tier, unit, rationale, onHit, owner: "commercial-ws", value }); return _lim.resolve(id) };
 
 export const MUX_VERSION = 1;
 export const MUX_PROTOCOL_NAME = "oc-desktop-mux/1";
 export const FRAME_HEADER_SIZE = 10;
-export const MAX_FRAME_PAYLOAD = 64 * 1024;
-export const MAX_HTTP_BODY = 64 * 1024;
-export const MAX_STREAMS_PER_TUNNEL = 32;
+export const MAX_FRAME_PAYLOAD = reg("commercial.ws_desktop_mux.max_frame_payload", 64 * 1024, "bytes", "Maximum payload size per oc-desktop-mux/1 binary frame", "L0_physical");
+export const MAX_HTTP_BODY = reg("commercial.ws_desktop_mux.max_http_body", 64 * 1024, "bytes", "Maximum HTTP request/response body chunk buffered in desktop mux stream", "L0_physical");
+export const MAX_STREAMS_PER_TUNNEL = reg("commercial.ws_desktop_mux.max_streams_per_tunnel", 32, "streams", "Maximum concurrent multiplexed streams per desktop tunnel", "L2_budget", "backpressure");
 export const FLAG_FIN = 0x01;
 export const HEARTBEAT_INTERVAL_MS = 15_000;
-export const HEARTBEAT_TIMEOUT_MS = 45_000;
+export const HEARTBEAT_TIMEOUT_MS = reg("commercial.ws_desktop_mux.heartbeat_timeout_ms", 45_000, "ms", "Desktop mux heartbeat silence threshold before closing tunnel");
 export const HEARTBEAT_MIN_INTERVAL_MS = 5_000;
-export const HEARTBEAT_OVERSPEED_LIMIT = 8;
+export const HEARTBEAT_OVERSPEED_LIMIT = reg("commercial.ws_desktop_mux.heartbeat_overspeed_limit", 8, "count", "Consecutive overspeed heartbeats tolerated before closing abusive tunnel", "L1_protocol", "backpressure");
 
 export const MuxType = {
   OPEN_HTTP: 0x01,

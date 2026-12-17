@@ -15,8 +15,12 @@
  * a wildcard credential policy (OC_V5_CURSOR_CREDENTIAL_UIDS=all / *): the Box exec endpoint is
  * handed only to explicitly listed uids. */
 import type { IncomingMessage, ServerResponse } from "node:http";
+import { createLimitRegistry, type LimitOnHit, type LimitTier } from "@openclaude/kernel";
 import { IdentityError, type IdentityStrategy } from "../../auth/proxyIdentity.js";
 import type { BoxInteractiveLogins } from "./boxInteractiveLogins.js";
+
+const _lim = createLimitRegistry();
+const reg = (id: string, value: number, unit: string, rationale: string, tier: LimitTier = "L1_protocol", onHit: LimitOnHit = "fail_loud") => { _lim.register({ id, domain: "commercial.box_login_handler", tier, unit, rationale, onHit, owner: "commercial-proxy", value }); return _lim.resolve(id) };
 
 export const BOX_LOGIN_PATH = "/internal/box/login";
 export const BOX_LOGIN_SIGNALS_PATH = "/internal/box/login-signals";
@@ -24,7 +28,7 @@ export const BOX_EXEC_TARGET_PATH = "/internal/box/exec-target";
 export const BOX_INTERACTIVE_MASTER_ENV = "OC_BOX_INTERACTIVE_MASTER";
 const BOX_INTERACTIVE_MASTER_PATHS: ReadonlySet<string> =
   new Set([BOX_LOGIN_PATH, BOX_LOGIN_SIGNALS_PATH, BOX_EXEC_TARGET_PATH]);
-const MAX_EXEC_TARGETS_IN_FLIGHT_PER_UID = 2;
+const MAX_EXEC_TARGETS_IN_FLIGHT_PER_UID = reg("commercial.box_login_handler.max_exec_targets_in_flight_per_uid", 2, "requests", "Per-uid in-flight concurrency limit on /internal/box/exec-target", "L2_budget", "backpressure");
 
 export type BoxExecTargetAnswer =
   | { kind: "target"; accountId: bigint; execUrl: string; execToken: string; networkToken: string }
@@ -34,9 +38,9 @@ export type BoxExecTargetAnswer =
 const ACCOUNT = /^[1-9][0-9]{0,18}$/;
 const PROFILE = /^(default|[a-z0-9][a-z0-9-]{0,31})$/;
 const SESSION = /^[a-f0-9]{16}$/;
-const MAX_LINES = 16;
-const MAX_LINE_BYTES = 65_536;
-const MAX_BODY_BYTES = 300 * 1024;
+const MAX_LINES = reg("commercial.box_login_handler.max_lines", 16, "lines", "Maximum login signal lines accepted per /internal/box/login-signals request");
+const MAX_LINE_BYTES = reg("commercial.box_login_handler.max_line_bytes", 65_536, "bytes", "Maximum byte length per login signal line", "L0_physical");
+const MAX_BODY_BYTES = reg("commercial.box_login_handler.max_body_bytes", 300 * 1024, "bytes", "Maximum HTTP JSON body size for internal box login endpoints", "L0_physical");
 
 function reply(res: ServerResponse, code: number, body: Record<string, unknown>): void {
   if (res.headersSent || res.destroyed) return;

@@ -16,19 +16,23 @@
 import { lstat, readFile, readdir } from 'node:fs/promises'
 import { type IncomingMessage, type ServerResponse, request as httpRequest } from 'node:http'
 import { join } from 'node:path'
+import { createLimitRegistry, type LimitOnHit, type LimitTier } from '@openclaude/kernel'
 import {
   DESKTOP_REMOTE_RELAY_ALLOWED_POST_PATHS,
   type DesktopRemoteRelayPostPath,
 } from './desktopInternalDispatch.js'
 import { HttpError, sendJson } from './util.js'
 
+const _lim = createLimitRegistry()
+const reg = (id: string, value: number, unit: string, rationale: string, tier: LimitTier = 'L0_physical', onHit: LimitOnHit = 'fail_loud') => { _lim.register({ id, domain: 'commercial.desktop_remote_relay_proxy', tier, unit, rationale, onHit, owner: 'commercial-http', value }); return _lim.resolve(id) }
+
 const LANE_UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 const CONTAINER_ROOT_HEX_RE = /^[a-f0-9]{24}$/
 const ALLOWED_POST_SET: ReadonlySet<string> = new Set(DESKTOP_REMOTE_RELAY_ALLOWED_POST_PATHS)
-const MAX_BINDING_BYTES = 16 * 1024
-const MAX_KEYRING_BYTES = 32 * 1024
-const MAX_RPC_BODY_BYTES = 16 * 1024 * 1024
-const DEFAULT_CONTROL_TIMEOUT_MS = 120_000
+const MAX_BINDING_BYTES = reg('commercial.desktop_remote_relay_proxy.max_binding_bytes', 16 * 1024, 'bytes', 'Maximum size of per-lane binding.json metadata read from disk')
+const MAX_KEYRING_BYTES = reg('commercial.desktop_remote_relay_proxy.max_keyring_bytes', 32 * 1024, 'bytes', 'Maximum size of public authorityKeyring payload read from disk')
+const MAX_RPC_BODY_BYTES = reg('commercial.desktop_remote_relay_proxy.max_rpc_body_bytes', 16 * 1024 * 1024, 'bytes', 'Maximum HTTP RPC request body proxied to per-lane remote-relay socket')
+const DEFAULT_CONTROL_TIMEOUT_MS = reg('commercial.desktop_remote_relay_proxy.default_control_timeout_ms', 120_000, 'ms', 'Default control-plane HTTP RPC timeout to per-lane remote-relay socket', 'L1_protocol')
 
 export interface DesktopRemoteRelayPublicKeyring {
   readonly version: 1

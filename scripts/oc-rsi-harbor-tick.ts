@@ -1,24 +1,26 @@
 #!/usr/bin/env tsx
 /**
- * Read-only CLI for zero-LLM RSI Harbor deterministic replay (OCP-08 / Track D).
+ * Zero-LLM RSI Harbor deterministic replay CLI (OCP-08 / Track D).
  *
- * Defaults to `--dry-run`. Never modifies repository source files; reads optional
- * `--input <json>` incidents/candidates, runs fail-closed Exam Tamper Guard + 3D Pareto
- * evaluation, optionally writes sanitized reports to `--artifact-dir <dir>`, and prints
+ * Never modifies repository source files; reads optional `--input <json>`
+ * incidents/candidates, runs fail-closed Exam Tamper Guard + 3D Pareto evaluation,
+ * persists sanitized reports + bounded `harbor-runs-index.json` to `--artifact-dir`
+ * (defaulting to `resolveDefaultHarborArtifactDir()` unless `--dry-run`), and prints
  * summary + SHA-256 `artifactDigest`.
  */
 import { readFileSync } from 'node:fs'
 import path from 'node:path'
 import { pathToFileURL } from 'node:url'
-import type { LimitProfile } from '../packages/kernel/src/index.js'
 import {
   type RsiHarborTickResult,
+  resolveDefaultHarborArtifactDir,
   runRsiHarborTick,
 } from '../packages/commercial/src/observability/rsiHarborRunner.js'
 import type {
   HarborArtifactRecord,
   RsiIncidentInput,
 } from '../packages/commercial/src/observability/rsiLoopEngine.js'
+import type { LimitProfile } from '../packages/kernel/src/index.js'
 
 export interface HarborTickCliOptions {
   dryRun: boolean
@@ -36,9 +38,12 @@ export interface HarborTickInputFile {
   runId?: string
 }
 
-export function parseArgs(argv: readonly string[]): HarborTickCliOptions {
+export function parseArgs(
+  argv: readonly string[],
+  env: Readonly<Record<string, string | undefined>> = process.env,
+): HarborTickCliOptions {
   const opts: HarborTickCliOptions = {
-    dryRun: true,
+    dryRun: false,
     explicitDryRun: false,
     json: false,
     help: false,
@@ -60,8 +65,8 @@ export function parseArgs(argv: readonly string[]): HarborTickCliOptions {
       throw new Error(`Unknown or incomplete argument: ${arg}`)
     }
   }
-  if (opts.artifactDir && !opts.explicitDryRun) {
-    opts.dryRun = false
+  if (!opts.artifactDir) {
+    opts.artifactDir = path.resolve(resolveDefaultHarborArtifactDir(env))
   }
   return opts
 }
@@ -109,8 +114,8 @@ export async function runHarborTickCli(
       exitCode: 0,
       output: [
         'Usage: tsx scripts/oc-rsi-harbor-tick.ts [--dry-run] [--artifact-dir <dir>] [--input <json>] [--json]',
-        '  --dry-run             Run deterministic Harbor replay without writing to ArtifactStore (default)',
-        '  --artifact-dir <dir>  Persist sanitized RsiHarborReplayReport to ArtifactStore (unless --dry-run)',
+        '  --dry-run             Run deterministic Harbor replay without writing to ArtifactStore',
+        '  --artifact-dir <dir>  Persist report + harbor-runs-index.json (defaults to OC_RSI_HARBOR_ARTIFACT_DIR or /opt/openclaude/var/rsi-harbor)',
         '  --input <json>        JSON file containing { incidents?, candidates?, profile?, runId? }',
         '  --json                Emit structured JSON summary including artifactDigest',
       ].join('\n'),
@@ -148,6 +153,7 @@ export async function runHarborTickCli(
     dryRun: result.summary.dryRun,
     persisted: result.persisted,
     deduplicated: result.deduplicated,
+    artifactDir: opts.artifactDir,
     artifactDigest: result.artifactDigest,
     artifactBytes: result.artifactBytes,
     recommendedId: result.summary.recommendedId,

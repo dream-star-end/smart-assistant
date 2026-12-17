@@ -40,12 +40,13 @@ import { BrokerBashJobManager } from './toolBrokerBashJobs.js'
 import {
   ALLOWED_BROKER_TOOL_ENV_KEYS, ActiveTurnKeepaliveRegistry, CallScopedOwnerMap, DEFAULT_TURN_KEEPALIVE_INTERVAL_MS,
   TurnRuntimeEnvRegistry, buildDefaultBrokerToolEnv, buildScrubbedSessionToolEnv, registerDefaultBrokerLocalTools,
-  type BoundSystemHelpAttempt, type GatewayPortAuthority,
+  parseCowSandboxHotpathMode,
+  type BoundSystemHelpAttempt, type CowSandboxHotpathMode, type CowSandboxHotpathStats, type GatewayPortAuthority, type TurnCowSandboxBinding,
 } from './toolBrokerLocalTools.js'
 import {
   createGatewayToolBrokerOcpWiring, executeRuntimeInvokeRequest, recordRuntimeMcpSpillPreview,
   registerRuntimeAntigravityHookProvider, registerRuntimeEfficiencyHookProvider,
-  registerRuntimeRemoteLaneBrokerProvider, type GatewayToolBrokerOcpWiring,
+  registerRuntimeRemoteLaneBrokerProvider, type GatewayCowSandboxRunnerConfig, type GatewayToolBrokerOcpWiring,
 } from './toolBrokerOcpWiring.js'
 import {
   SessionLeaseStore, SpillOwnershipStore, TOOL_BROKER_APPROVAL_REQUEST_PREFIX,
@@ -73,6 +74,8 @@ export interface GatewayToolBrokerRuntimeOptions extends BaseGatewayToolBrokerRu
   readonly artifactDir?: string
   /** OCP-04: Expected audience for `occap1.*` capability tokens (default `exec-env/tool-broker`). */
   readonly ocpCapabilityAud?: string
+  readonly cowSandboxMode?: CowSandboxHotpathMode
+  readonly cowSandboxRunner?: GatewayCowSandboxRunnerConfig
 }
 
 export {
@@ -120,6 +123,8 @@ export class GatewayToolBrokerRuntime {
   readonly server: ToolBrokerServer
 
   private readonly ocpWiring: GatewayToolBrokerOcpWiring
+  private readonly cowSandboxMode: CowSandboxHotpathMode
+  private readonly cowSandboxStats = { attempted: 0, sandboxExecuted: 0, shadowVerified: 0, fallbackToHost: 0, errors: 0 }
   private readonly clock: () => number
   private readonly explicitLoadedActionPolicy?: LoadedActionPolicy
   private readonly actionPolicyPath?: string
@@ -182,11 +187,10 @@ export class GatewayToolBrokerRuntime {
       maxConsumedNonces: opts.maxConsumedNonces ?? 10_000,
       clock: this.clock,
     })
+    this.cowSandboxMode = opts.cowSandboxMode ?? parseCowSandboxHotpathMode(this.baseToolEnv.OC_OCP_COW_SANDBOX_MODE) ?? 'off'
     this.ocpWiring = createGatewayToolBrokerOcpWiring({
-      walDir: this.walDir,
-      artifactDir: opts.artifactDir,
-      ocpCapabilityAud: opts.ocpCapabilityAud,
-      clock: this.clock,
+      walDir: this.walDir, artifactDir: opts.artifactDir, ocpCapabilityAud: opts.ocpCapabilityAud, clock: this.clock,
+      ...(opts.cowSandboxRunner ? { cowSandboxRunner: opts.cowSandboxRunner } : {}),
     })
     this.ocpCapabilityAuthority = this.ocpWiring.ocpCapabilityAuthority
     this.artifactStore = this.ocpWiring.artifactStore
@@ -242,16 +246,15 @@ export class GatewayToolBrokerRuntime {
     this.bridgeRegistry = new ToolBrokerBridgeRegistry({ server: this.server, leaseManager: this.leaseManager, rebindAuthority: this.capabilityAuthority })
     if (opts.registerDefaultMcpTools !== false) {
       registerDefaultBrokerLocalTools({
-        registerTool: (def) => this.registerTool(def),
-        bashJobs: this.bashJobs,
-        baseToolEnv: this.baseToolEnv,
-        homeDir,
-        hostBin: opts.hostBin,
+        registerTool: (def) => this.registerTool(def), bashJobs: this.bashJobs,
+        baseToolEnv: this.baseToolEnv, homeDir, hostBin: opts.hostBin,
         resolveWorkspaceCwd: (ctx) =>
-          this.activeCallWorkspaceCwd.get(ctx.leaseId, ctx.callId) ??
-          this.sessionLeases.getWorkspaceCwd(ctx.sessionKey),
+          this.activeCallWorkspaceCwd.get(ctx.leaseId, ctx.callId) ?? this.sessionLeases.getWorkspaceCwd(ctx.sessionKey),
         resolveTurnEnv: (ctx) => this.turnRuntimeEnv.resolveForExecution(ctx),
         resolveGatewayPort: () => this.turnRuntimeEnv.resolveGatewayPort(),
+        cowSandboxMode: () => this.cowSandboxMode,
+        resolveCowSandboxRunner: (ctx) => this.resolveCowSandboxForTurn(ctx),
+        recordCowSandboxStat: (k) => { this.cowSandboxStats[k] += 1 },
       })
     }
     if (opts.registerAntigravityHook === true) this.registerAsAntigravityHookProvider()
@@ -265,6 +268,20 @@ export class GatewayToolBrokerRuntime {
   }
 
   get activeTurnKeepaliveCount(): number { return this.turnKeepalives.activeCount }
+  getCowSandboxHotpathStats(): CowSandboxHotpathStats { return { mode: this.cowSandboxMode, ...this.cowSandboxStats } }
+  private resolveCowSandboxForTurn(ctx: { readonly sessionKey: string; readonly leaseId: string }): TurnCowSandboxBinding {
+    const lease = this.leaseManager.getLease(ctx.leaseId) ?? this.ensureSessionLease(ctx.sessionKey, { leaseId: ctx.leaseId })
+    return {
+      runner: this.ocpWiring.cowSandboxRunner,
+      issueCapabilityToken: (toolName, action) => {
+        const issued = this.ocpWiring.issueOcpCapabilityToken({ sessionKey: ctx.sessionKey, toolName, ...(action ? { action } : {}), lease })
+        return { token: issued.token, leaseEpoch: issued.leaseEpoch, leaseId: lease.leaseId, capabilityRef: issued.capabilityRef }
+      },
+      verifyShadowToken: (token, leaseEpoch, leaseId) => this.ocpWiring.ocpCapabilityAuthority.verify(token, {
+        expectedAud: this.ocpWiring.ocpCapabilityAud, minLeaseEpoch: leaseEpoch, expectedSub: ctx.sessionKey, expectedProcessId: leaseId,
+      }).ok,
+    }
+  }
   get activeTurnEnvBindingCount(): number { return this.turnRuntimeEnv.activeBindingCount }
 
   registerAsAntigravityHookProvider(): () => void {
@@ -769,13 +786,10 @@ export class GatewayToolBrokerRuntime {
   dispose(): void {
     this.turnKeepalives.disposeAll(); this.turnRuntimeEnv.disposeAll(); this.activeCallWorkspaceCwd.clear()
     this.unregisterAntigravityHook?.(); this.unregisterAntigravityHook = null
-    this.nativeGrants.clear()
-    this.unregisterEfficiencyHook?.(); this.unregisterEfficiencyHook = null
+    this.nativeGrants.clear(); this.unregisterEfficiencyHook?.(); this.unregisterEfficiencyHook = null
     this.unregisterRemoteLaneBroker?.(); this.unregisterRemoteLaneBroker = null
     this.bridgeRegistry.disposeAll('broker_runtime_disposed')
-    for (const sessionKey of this.sessionLeases.listSessionKeys()) {
-      this.cancelSessionCalls(sessionKey, 'broker_runtime_disposed')
-    }
+    for (const sessionKey of this.sessionLeases.listSessionKeys()) this.cancelSessionCalls(sessionKey, 'broker_runtime_disposed')
     this.bashJobs.disposeAll()
     // Drain in-flight async WAL/Spill writes so a graceful exit never leaves a half-written
     // attempt/result (OCV5-1153). Fire-and-forget: dispose() stays synchronous for callers.

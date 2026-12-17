@@ -4,6 +4,8 @@
  * 不同包与不同信任域,不共享依赖,修改时必须同步。
  */
 
+import { createLimitRegistry, type LimitOnHit, type LimitTier } from '@openclaude/kernel'
+
 export type PresentOption = { label: string; desc?: string }
 export type PresentOptionsPayload = {
   question?: string
@@ -11,11 +13,13 @@ export type PresentOptionsPayload = {
   options: PresentOption[]
 }
 
-const MAX_QUESTION = 2000
-const MAX_LABEL = 300
-const MAX_DESC = 1000
+const _lim = createLimitRegistry()
+const reg = (id: string, value: number, unit: string, rationale: string, tier: LimitTier = 'L1_protocol', onHit: LimitOnHit = 'fail_loud') => { _lim.register({ id, domain: 'gateway.present_options', tier, unit, rationale, onHit, owner: 'gateway', value }); return _lim.resolve(id) }
+const MAX_QUESTION = reg('gateway.present_options.max_question', 2000, 'chars', 'Maximum question prompt length accepted by present_options wire schema')
+const MAX_LABEL = reg('gateway.present_options.max_label', 300, 'chars', 'Maximum option label length accepted by present_options wire schema')
+const MAX_DESC = reg('gateway.present_options.max_desc', 1000, 'chars', 'Maximum option description length accepted by present_options wire schema')
 const MIN_OPTIONS = 1
-const MAX_OPTIONS = 12
+const MAX_OPTIONS = reg('gateway.present_options.max_options', 12, 'options', 'Maximum number of choices accepted in a single present_options payload')
 
 function asRecord(value: unknown): Record<string, unknown> | null {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return null

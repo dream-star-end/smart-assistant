@@ -16,12 +16,15 @@ export type ScheduledTask = {
   args: readonly string[]
   needsBase?: boolean
 }
+export type GovernanceRunner = 'auto' | 'bun' | 'tsx'
+
 export interface GovernanceFastOptions {
   cwd: string
   concurrency: number
   keepGoing: boolean
   legacyAll?: boolean
   base?: string
+  runner?: GovernanceRunner
   help?: boolean
 }
 
@@ -82,13 +85,22 @@ export function selectGovernanceGates(opts: Pick<GovernanceFastOptions, 'legacyA
 }
 
 export function parseGovernanceFastArgs(argv: readonly string[], env = process.env) {
-  const cpuCap = Math.max(2, Math.min(os.availableParallelism?.() ?? 4, 8))
+  const cpuCap = Math.max(2, Math.min(os.availableParallelism?.() ?? 4, 10))
   const concurrency = Number.parseInt(env.OC_GOV_FAST_CONCURRENCY ?? '', 10) || cpuCap
+  const rawEnvRunner = env.OC_GOV_RUNNER?.trim()
+  let runner: GovernanceRunner = 'auto'
+  if (rawEnvRunner) {
+    if (rawEnvRunner !== 'auto' && rawEnvRunner !== 'bun' && rawEnvRunner !== 'tsx') {
+      throw new Error(`invalid OC_GOV_RUNNER: ${rawEnvRunner}`)
+    }
+    runner = rawEnvRunner
+  }
   const opts: GovernanceFastOptions = {
     cwd: REPO_ROOT,
     concurrency,
     keepGoing: false,
     legacyAll: false,
+    runner,
   }
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i]!
@@ -104,6 +116,12 @@ export function parseGovernanceFastArgs(argv: readonly string[], env = process.e
       const n = Number.parseInt(argv[++i] ?? '', 10)
       if (!Number.isInteger(n) || n <= 0) throw new Error(`invalid --concurrency: ${argv[i]}`)
       opts.concurrency = n
+    } else if (a === '--runner') {
+      const v = argv[++i]?.trim()
+      if (v !== 'auto' && v !== 'bun' && v !== 'tsx') {
+        throw new Error(`invalid --runner: ${argv[i] ?? ''}`)
+      }
+      opts.runner = v
     } else if (a === '--keep-going') opts.keepGoing = true
     else if (a === '--legacy-all') opts.legacyAll = true
     else if (a === '--help' || a === '-h') opts.help = true
@@ -192,9 +210,31 @@ function childGateEnv(realCwd: string): NodeJS.ProcessEnv {
   throw new Error(`GIT_INDEX_FILE does not belong to target worktree: ${rawIdx}`)
 }
 
+const TSX_ONLY_GATES: ReadonlySet<string> = new Set([])
+
+export function probeBunAvailable(env: NodeJS.ProcessEnv = process.env): boolean {
+  const res = spawnSync('bun', ['--version'], { env, stdio: 'ignore', timeout: 3000 })
+  return res.status === 0
+}
+
+export function resolveGovernanceRunner(
+  requested: GovernanceRunner = 'auto',
+  env: NodeJS.ProcessEnv = process.env,
+): 'bun' | 'tsx' {
+  if (requested === 'tsx') return 'tsx'
+  if (requested === 'bun') {
+    if (!probeBunAvailable(env)) {
+      throw new Error('bun runner requested, but `bun` is not available in PATH')
+    }
+    return 'bun'
+  }
+  return probeBunAvailable(env) ? 'bun' : 'tsx'
+}
+
 export async function runTasksParallel(tasks: readonly ScheduledTask[], o: GovernanceFastOptions) {
   const realCwd = realpathSync(o.cwd)
   const gateEnv = childGateEnv(realCwd)
+  const resolvedRunner = resolveGovernanceRunner(o.runner ?? 'auto', gateEnv)
   const cliRel = 'node_modules/tsx/dist/cli.mjs'
   const tsx = [realCwd, REPO_ROOT].map((r) => path.join(r, cliRel)).find(existsSync)
   const active = new Set<ChildProcess>()
@@ -206,10 +246,13 @@ export async function runTasksParallel(tasks: readonly ScheduledTask[], o: Gover
       const task = tasks[cursor++]!
       const t0 = Date.now()
       const isShell = task.script.endsWith('.sh')
-      const cmd = isShell ? 'bash' : tsx ? process.execPath : 'tsx'
+      const useBun = !isShell && resolvedRunner === 'bun' && !TSX_ONLY_GATES.has(task.id)
+      const cmd = isShell ? 'bash' : useBun ? 'bun' : tsx ? process.execPath : 'tsx'
       const cArgs = isShell
         ? [path.join(realCwd, task.script), ...task.args]
-        : [...(tsx ? [tsx] : []), path.join(realCwd, task.script), ...task.args]
+        : useBun
+          ? [path.join(realCwd, task.script), ...task.args]
+          : [...(tsx ? [tsx] : []), path.join(realCwd, task.script), ...task.args]
       const child = spawn(cmd, cArgs, {
         cwd: realCwd,
         env: gateEnv,
@@ -253,7 +296,7 @@ export async function runTasksParallel(tasks: readonly ScheduledTask[], o: Gover
 export async function runGovernanceFast(opts: GovernanceFastOptions): Promise<number> {
   if (opts.help) {
     console.log(
-      'Usage: tsx scripts/run-governance-fast.ts [--concurrency <n>] [--keep-going] [--base <ref>] [--legacy-all]',
+      'Usage: tsx scripts/run-governance-fast.ts [--concurrency <n>] [--keep-going] [--base <ref>] [--runner <auto|bun|tsx>] [--legacy-all]',
     )
     return 0
   }

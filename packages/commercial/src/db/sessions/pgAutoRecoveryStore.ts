@@ -1,4 +1,5 @@
 import type { Pool, PoolClient } from "pg";
+import { createLimitRegistry, type LimitOnHit, type LimitTier } from "@openclaude/kernel";
 import {
   automaticRetryStatus,
   isClientMessageId,
@@ -31,13 +32,15 @@ export {
 };
 
 const log = rootLogger.child({ subsys: "pgAutoRecoveryStore" });
+const _lim = createLimitRegistry();
+const reg = (id: string, value: number, unit: string, rationale: string, tier: LimitTier = "L2_budget", onHit: LimitOnHit = "truncate_with_ref") => { _lim.register({ id, domain: "commercial.pg_auto_recovery", tier, unit, rationale, onHit, owner: "commercial-db", value }); return _lim.resolve(id) };
 
 // ── Reconcile negative-verdict skip cache (OCV5-94) ──────────────────────────
 
-const AUTOMATIC_RECOVERY_RECONCILE_SKIP_MAX = 8192;
-const AUTOMATIC_RECOVERY_RECONCILE_SKIP_TERMINAL_TTL_MS = 6 * 60 * 60 * 1000;
-const AUTOMATIC_RECOVERY_RECONCILE_SKIP_TRANSIENT_TTL_MS = 10 * 60 * 1000;
-const AUTOMATIC_RECOVERY_RECONCILE_SKIP_REBUILD_WAIT_TTL_MS = 15 * 1000;
+const AUTOMATIC_RECOVERY_RECONCILE_SKIP_MAX = reg("commercial.pg_auto_recovery.reconcile_skip_max", 8192, "entries", "Maximum bounded size of negative-verdict auto-recovery skip cache");
+const AUTOMATIC_RECOVERY_RECONCILE_SKIP_TERMINAL_TTL_MS = reg("commercial.pg_auto_recovery.reconcile_skip_terminal_ttl_ms", 6 * 60 * 60 * 1000, "ms", "Negative-verdict skip TTL for terminal non-recoverable turns");
+const AUTOMATIC_RECOVERY_RECONCILE_SKIP_TRANSIENT_TTL_MS = reg("commercial.pg_auto_recovery.reconcile_skip_transient_ttl_ms", 10 * 60 * 1000, "ms", "Negative-verdict skip TTL for transient auto-recovery deferrals");
+const AUTOMATIC_RECOVERY_RECONCILE_SKIP_REBUILD_WAIT_TTL_MS = reg("commercial.pg_auto_recovery.reconcile_skip_rebuild_wait_ttl_ms", 15 * 1000, "ms", "Short negative-verdict skip TTL while waiting for container rebuild");
 const automaticRecoveryReconcileSkips = new Map<string, number>();
 
 function automaticRecoveryReconcileSkipKey(

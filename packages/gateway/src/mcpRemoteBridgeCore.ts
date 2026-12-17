@@ -25,6 +25,7 @@
  */
 
 import { createHash } from 'node:crypto'
+import { createLimitRegistry, type LimitOnHit, type LimitTier } from '@openclaude/kernel'
 import { Server } from '@modelcontextprotocol/sdk/server/index.js'
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js'
 import {
@@ -52,16 +53,18 @@ export const OPENCLAUDE_REMOTE_MCP_SERVER_ID = 'openclaude-remote-mcp'
 export const OPENCLAUDE_REMOTE_MCP_CODEX_ID = 'openclaude_remote_mcp'
 export const OPENCLAUDE_REMOTE_MCP_VERSION = '1.0.0'
 
-const MAX_EXPOSED_TOOL_NAME_LEN = 48
-const MAX_DESCRIPTION_CHARS = 4096
-const DEFAULT_LIST_TTL_MS = 15_000
+const _lim = createLimitRegistry()
+const reg = (id: string, value: number, unit: string, rationale: string, tier: LimitTier = 'L1_protocol', onHit: LimitOnHit = 'fail_loud') => { _lim.register({ id, domain: 'gateway.mcp_remote_bridge', tier, unit, rationale, onHit, owner: 'gateway', value }); return _lim.resolve(id) }
+const MAX_EXPOSED_TOOL_NAME_LEN = reg('gateway.mcp_remote_bridge.max_exposed_tool_name_len', 48, 'chars', 'Exposed MCP tool name cap compatible with Anthropic/OpenAI/Gemini/CC5 limits', 'L1_protocol', 'truncate_with_ref')
+const MAX_DESCRIPTION_CHARS = reg('gateway.mcp_remote_bridge.max_description_chars', 4096, 'chars', 'Remote MCP tool description truncation cap to bound catalog frame size', 'L1_protocol', 'truncate_with_ref')
+const DEFAULT_LIST_TTL_MS = reg('gateway.mcp_remote_bridge.default_list_ttl_ms', 15_000, 'ms', 'Fresh cache TTL for Remote MCP tools/list discovery per container bridge', 'L2_budget')
 const DEFAULT_STALE_LKG_MAX_MS = 5 * 60_000
-const DEFAULT_LIST_TIMEOUT_MS = 10_000
-const DEFAULT_CALL_TIMEOUT_MS = 60_000
+const DEFAULT_LIST_TIMEOUT_MS = reg('gateway.mcp_remote_bridge.default_list_timeout_ms', 10_000, 'ms', 'RPC timeout for Master /v3/mcp/servers list discovery')
+const DEFAULT_CALL_TIMEOUT_MS = reg('gateway.mcp_remote_bridge.default_call_timeout_ms', 60_000, 'ms', 'RPC timeout for Master /v3/mcp/servers/:slug/call execution')
 const DEFAULT_CIRCUIT_FAILURE_THRESHOLD = 3
 const DEFAULT_CIRCUIT_FAILURE_WINDOW_MS = 60_000
 const DEFAULT_CIRCUIT_COOLDOWN_MS = 30_000
-const MAX_TOTAL_BRIDGED_TOOLS = 250
+const MAX_TOTAL_BRIDGED_TOOLS = reg('gateway.mcp_remote_bridge.max_total_bridged_tools', 250, 'tools', 'Upper bound on bridged Remote MCP tools exposed per container session', 'L2_budget', 'truncate_with_ref')
 
 export interface ExposedRemoteMcpRoute {
   readonly exposedName: string

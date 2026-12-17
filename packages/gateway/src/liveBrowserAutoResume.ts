@@ -17,6 +17,7 @@
  *  authorize/consent/captcha/verify URL blocker, or is still loading, `handoff_ready` is
  *  STRICTLY vetoed so multi-step SSO flows are never interrupted mid-flight.
  */
+import { createLimitRegistry, type LimitOnHit, type LimitTier } from '@openclaude/kernel'
 import type {
   BrowserHandoffResumeWhen,
   LiveBrowserHandoffReadyMessage,
@@ -25,11 +26,13 @@ import type {
 
 import type { LiveBrowserCdpTransport } from './liveBrowserCdpHelpers.js'
 
+const _lim = createLimitRegistry()
+const reg = (id: string, value: number, unit: string, rationale: string, tier: LimitTier = 'L1_protocol', onHit: LimitOnHit = 'fail_loud') => { _lim.register({ id, domain: 'gateway.live_browser_auto_resume', tier, unit, rationale, onHit, owner: 'gateway', value }); return _lim.resolve(id) }
 export const AUTO_RESUME_DEFAULT_POLL_MS = 1_000
-const MAX_TRACKED_DOWNLOADS = 32
-const MAX_URL_LEN = 2_048
-const MAX_TITLE_LEN = 240
-const MAX_FILENAME_LEN = 240
+const MAX_TRACKED_DOWNLOADS = reg('gateway.live_browser_auto_resume.max_tracked_downloads', 32, 'downloads', 'Maximum in-flight browser downloads tracked per takeover watcher', 'L0_physical', 'truncate_with_ref')
+const MAX_URL_LEN = reg('gateway.live_browser_auto_resume.max_url_len', 2_048, 'chars', 'Maximum page URL length retained in handoff probe snapshots', 'L1_protocol', 'truncate_with_ref')
+const MAX_TITLE_LEN = reg('gateway.live_browser_auto_resume.max_title_len', 240, 'chars', 'Maximum page title length retained in handoff probe snapshots', 'L1_protocol', 'truncate_with_ref')
+const MAX_FILENAME_LEN = reg('gateway.live_browser_auto_resume.max_filename_len', 240, 'chars', 'Maximum download filename length retained in handoff events', 'L1_protocol', 'truncate_with_ref')
 
 export type LiveBrowserAutoResumeEvent =
   | LiveBrowserHandoffReadyMessage
