@@ -17,7 +17,7 @@ import {
 import { cn } from "../../lib/utils";
 import { Button } from "../ui";
 import { AtelierIcon } from "../ui/AtelierIcons";
-import { agentDisplayName } from "./agentNames";
+import { agentDisplayName } from "../../lib/chat/agentNames";
 import { HUD_LIST_CLS, HUD_TOGGLE_CLS, useHudListOverflow } from "./PinnedTaskTracker";
 
 const AUTO_COLLAPSE_MS = 3000;
@@ -126,7 +126,7 @@ function DelegateRow({
 }: {
   item: InflightDelegateItem;
   onDismiss: (jobId: string) => void;
-  onCancel?: (jobId: string) => Promise<boolean> | void;
+  onCancel?: ((jobId: string) => Promise<boolean>) | ((jobId: string) => void);
 }) {
   const [cancelling, setCancelling] = useState(false);
   const [cancelFailed, setCancelFailed] = useState(false);
@@ -225,7 +225,7 @@ export function PinnedDelegateTracker({
   /** 为 false 时由外层容器（如 LiveAgentCapsule）统一管理成功终态自动收起，避免重复计时。 */
   autoDismissSucceeded?: boolean;
   onDismiss: (jobId: string) => void;
-  onCancel?: (jobId: string) => Promise<boolean> | void;
+  onCancel?: ((jobId: string) => Promise<boolean>) | ((jobId: string) => void);
   onStop?: () => void;
 }) {
   const [autoHiddenIds, setAutoHiddenIds] = useState<ReadonlySet<string>>(() => new Set());

@@ -24,6 +24,11 @@ import {
   identityAgentAliasesSchema,
 } from './specs/runtimeKnobs.js'
 import { OCP_RUNTIME_KNOB_SPECS } from './specs/ocpRuntimeKnobs.js'
+import { LEGACY_COMMERCIAL_ENV_SPECS } from './specs/legacyCommercialEnvs.js'
+import { LEGACY_COMMERCIAL_OPS_ENV_SPECS } from './specs/legacyCommercialOpsEnvs.js'
+import { LEGACY_GATEWAY_DELEGATE_ENV_SPECS } from './specs/legacyGatewayDelegateEnvs.js'
+import { LEGACY_GATEWAY_ENV_SPECS } from './specs/legacyGatewayEnvs.js'
+import { LEGACY_L0_ANCHOR_SPECS, LEGACY_L0_SECRET_SPECS } from './specs/legacyL0Envs.js'
 import { SITE_DB_AGENT_SPECS } from './specs/siteDbAgent.js'
 import { SITE_PAY_SPECS } from './specs/sitePay.js'
 import {
@@ -62,6 +67,12 @@ export const ALL_CONFIG_SPECS: readonly ConfigKeySpec<any>[] = Object.freeze([
   ...POOL_AND_SCHEDULER_SPECS,
   ...SITE_DB_AGENT_SPECS,
   ...SITE_PAY_SPECS,
+  ...LEGACY_L0_SECRET_SPECS,
+  ...LEGACY_L0_ANCHOR_SPECS,
+  ...LEGACY_COMMERCIAL_ENV_SPECS,
+  ...LEGACY_COMMERCIAL_OPS_ENV_SPECS,
+  ...LEGACY_GATEWAY_ENV_SPECS,
+  ...LEGACY_GATEWAY_DELEGATE_ENV_SPECS,
 ])
 
 /**

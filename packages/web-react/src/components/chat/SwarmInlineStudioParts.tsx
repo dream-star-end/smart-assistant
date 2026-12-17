@@ -9,10 +9,10 @@ import type {
 import { CircleCheck, Clock3, GitBranch } from "lucide-react";
 import { useState, type ReactNode } from "react";
 import { cn } from "../../lib/utils";
-import { InlineActivityWave } from "./InlineBoardParts";
+import { InlineActivityWave } from "../ui/InlineBoardParts";
 import { SwarmDeskBot } from "./SwarmDeskBot";
-import { deskPalette } from "./ClarvyCrew";
-import { resolveStudioRoleMeta } from "./clarvyCrewIdentity";
+import { deskPalette } from "../ui/ClarvyCrew";
+import { resolveStudioRoleMeta } from "../ui/clarvyCrewIdentity";
 import { SwarmElapsedTicker } from "./SwarmElapsedTicker";
 import {
   humanizeSwarmModel,

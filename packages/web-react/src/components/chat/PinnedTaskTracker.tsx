@@ -69,7 +69,7 @@ export function useHudListOverflow(
   return { fadeCls: overflowing ? HUD_LIST_FADE_CLS : "", onScroll: measure };
 }
 
-import { extractLatestTodos, type TodoItem } from "./todoExtract";
+import { extractLatestTodos, type TodoItem } from "../../lib/chat/todoExtract";
 export { extractLatestTodos, type TodoItem };
 
 const AUTO_COLLAPSE_MS = 3000;

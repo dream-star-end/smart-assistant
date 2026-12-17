@@ -127,6 +127,7 @@ export class RemoteReleaseDrainCoordinator {
       while (true) {
         const allRelaysIdle = [...this.relays.values()].every((r) => r.idle)
         if (allRelaysIdle) {
+          // sast-ignore: SEC-SAST-UNBOUNDED-LOOP-AWAIT -- release drain polling loop bounded by timeoutMs with pollIntervalMs sleep
           const res = await pool.query<{ cnt: string }>(
             `SELECT COUNT(*)::text AS cnt
                FROM request_finalize_journal

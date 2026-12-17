@@ -4,13 +4,13 @@
  */
 import { Check, Copy } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
-import { type DisplayTool, type ToolLike, asStr, normalizeToolForDisplay } from "../tool/format";
-import { ToolBodyFullContext, ToolHeaderLabelContext } from "../tool/context";
+import { type DisplayTool, type ToolLike, asStr, normalizeToolForDisplay } from "../../lib/chat/tool/format";
+import { ToolBodyFullContext, ToolHeaderLabelContext } from "../../lib/chat/tool/context";
 import { ToolBody } from "../tool/lazyToolBody";
-import { resolveToolMeta } from "../tool/meta";
-import { resolveToolStatus } from "../tool/status";
+import { resolveToolMeta } from "../../lib/chat/tool/meta";
+import { resolveToolStatus } from "../../lib/chat/tool/status";
 import { Badge, IconButton, Spinner, useToast } from "../ui";
-import type { FileChangeEntry } from "./workPane";
+import type { FileChangeEntry } from "../../lib/chat/workPane";
 
 export function CopyIconButton({
   getText,

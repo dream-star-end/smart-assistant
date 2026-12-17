@@ -14,7 +14,7 @@
 
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { HttpError } from "../util.js";
-import { requireAuth } from "../auth.js";
+import { requireAuth } from "../../middleware/auth.js";
 import { getPool } from "../../db/index.js";
 import { requireOrgRole } from "../../org/requireOrgRole.js";
 import type { CommercialHttpDeps, RequestContext } from "../handlers.js";

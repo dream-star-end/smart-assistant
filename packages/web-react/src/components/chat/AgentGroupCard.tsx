@@ -14,9 +14,9 @@ import { cn, groupDigits } from "../../lib/utils";
 import { Badge, Spinner } from "../ui";
 import { DelegateProcessList } from "./delegateProcessList";
 import { ChildBlockView, ProgressivePlainText } from "./delegateViews";
-import { delegateTokenUsage, TokenUsageBadge } from "./tokenUsage";
-import { NativeMembers, nativeTaskTitle } from "./NativeMembers";
-import { agentDisplayName } from "./agentNames";
+import { delegateTokenUsage, TokenUsageBadge } from "../ui/tokenUsage";
+import { NativeMembers, nativeTaskTitle } from "../../lib/chat/NativeMembers";
+import { agentDisplayName } from "../../lib/chat/agentNames";
 
 export { ChildBlockView, ProgressivePlainText };
 

@@ -595,12 +595,12 @@ export function propagateLaneToolCancel(input: {
 }): void {
   if (input.externalTransport) {
     void input.externalTransport.cancel(input.callId, input.reason).catch((err) => {
-      void err
+      console.warn('[remoteToolHostLifecycle] externalTransport.cancel failed:', err)
     })
   }
   if (input.defaultBroker) {
     void input.defaultBroker.cancelCall(input.callId, input.reason).catch((err) => {
-      void err
+      console.warn('[remoteToolHostLifecycle] defaultBroker.cancelCall failed:', err)
     })
   }
   if (input.host && typeof input.host.cancel === 'function') {
@@ -618,7 +618,7 @@ export function cancelLaneInflightTools(input: {
   for (const callId of [...input.activeBrokerCallIds]) {
     if (input.externalTransport) {
       void input.externalTransport.cancel(callId, input.reason).catch((err) => {
-        void err
+        console.warn('[remoteToolHostLifecycle] cancelLaneInflightTools externalTransport.cancel failed:', err)
       })
     }
     if (input.host && typeof input.host.cancel === 'function') {
@@ -627,7 +627,7 @@ export function cancelLaneInflightTools(input: {
   }
   if (input.defaultBroker) {
     void input.defaultBroker.cancelActive(input.reason).catch((err) => {
-      void err
+      console.warn('[remoteToolHostLifecycle] defaultBroker.cancelActive failed:', err)
     })
   }
 }
@@ -667,8 +667,8 @@ export async function initializeLaneToolHostAndCatalog(input: {
         maxInputBytes: REMOTE_V4_TOOL_INPUT_MAX_BYTES,
         maxResultBytes: REMOTE_V4_TOOL_RESULT_MAX_BYTES,
       })
-      .catch((err) => {
-        void err
+      .catch(() => {
+        // best-effort: speculative standby prewarm failure falls back to cold spawn
       })
   }
   const context = await buildLanePlatformContext({

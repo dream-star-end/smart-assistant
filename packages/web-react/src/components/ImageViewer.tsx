@@ -8,7 +8,7 @@
  *   resize  → ImageResizeMode(五比例 outpaint)
  *
  * 与 App 的接线:submitImageEdit 经 ImageEditActionsContext 从 App 下传(单一权威 =
- * chat/imageEditActions.tsx,其存在即"可否编辑"的唯一判定)。签名逻辑不在此复制,由
+ * hooks/useImageEditActions.ts,其存在即"可否编辑"的唯一判定)。签名逻辑不在此复制,由
  * ZoomableImage(media.tsx)下传 src/alt/signPath/get/peek —— 「点击时签名权威」铁律
  * (下载/分享/进编辑前都用 get() 现签,禁冻结挂载态 URL;编辑器取图再有 403/410 重签兜底)。
  */
@@ -24,21 +24,18 @@ import {
   Share2,
   X,
 } from 'lucide-react'
-import { useCallback, useContext, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { nativeDownload, openInNewTab, saveBlob } from '../lib/chat/download'
 import { PRODUCT_CAPABILITIES, type ProductFeatureId } from '../lib/productCapabilities'
 import { byteCacheKey, isMediaSignedUrl } from '../lib/chat/imageBytes'
-import { type ResolveSignedSrc, fetchImageBlobWithResign } from '../lib/chat/media'
+import { useImageViewerZoom } from '../hooks/useImageViewer'
+import { useImageEditActions } from '../hooks/useImageEditActions'
+import { deriveDownloadName, type ImageCommentSubmit, type ImageEditSubmit } from '../lib/imageViewerUtils'
 import { useProgressiveImage } from '../lib/chat/useProgressiveImage'
 import { cn } from '../lib/utils'
 import { ImageAnnotationEditor, type ImageAnnotationSource } from './ImageAnnotationEditor'
 import { ImageCommentMode } from './ImageCommentMode'
 import { ImageResizeMode } from './ImageResizeMode'
-import {
-  type ImageCommentSubmit,
-  ImageEditActionsContext,
-  type ImageEditSubmit,
-} from './chat/imageEditActions'
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from './ui'
 
 /**
@@ -47,97 +44,7 @@ import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigge
  */
 const TEMP_LINK_COPIED_NOTICE = '已复制临时链接，链接稍后会失效'
 
-// ImageEditSubmit 单一权威在 chat/imageEditActions.tsx(P/V 共用);此处再导出给 comment/resize 复用。
-export type { ImageEditSubmit } from './chat/imageEditActions'
-
-/** 调整大小的五枚举(comment/resize 内部用;提交时以 string 落 targetAspect,与 P 契约对齐)。 */
-export type ImageAspectRatio = '16:9' | '4:3' | '9:16' | '3:4' | '1:1'
-
-// ── 共享图片合成基建(comment/resize 复用,与 ImageAnnotationEditor 同口径的降采样上限)。 ──
-export const IMAGE_DISPLAY_MAX_SIDE = 1600
-const MAX_PIXELS = 16_777_216 // 4096²,与编辑器一致
-
-/**
- * 取签名 URL 的图片字节并解码。返回原始 blob(source 上传用)+ 已解码 image + 自然尺寸 +
- * revoke(调用方用完 image 后释放 objectURL —— 释放前 image 必须已 drawImage/normalize 完毕)。
- */
-export async function loadImageBytes(
-  url: string,
-  resolveSrc?: ResolveSignedSrc,
-  opts?: { cacheIdentity?: string | null; onProgress?: (loaded: number, total: number | null) => void },
-): Promise<{
-  blob: Blob
-  image: HTMLImageElement
-  naturalWidth: number
-  naturalHeight: number
-  revoke: () => void
-}> {
-  // 取字节收口到共享 helper:字节缓存命中零请求复用(查看器已载原图 → 评论/调整大小直接用);
-  // 403/410(签名过期)强制重签一次;miss 流式 + onProgress 汇报百分比。
-  const blob = await fetchImageBlobWithResign(url, resolveSrc, {
-    cacheIdentity: opts?.cacheIdentity ?? null,
-    onProgress: opts?.onProgress,
-  })
-  const objUrl = URL.createObjectURL(blob)
-  const image = new Image()
-  try {
-    await new Promise<void>((resolve, reject) => {
-      image.onload = () => resolve()
-      image.onerror = () => reject(new Error('图片解码失败'))
-      image.src = objUrl
-    })
-  } catch (err) {
-    URL.revokeObjectURL(objUrl)
-    throw err
-  }
-  const naturalWidth = image.naturalWidth
-  const naturalHeight = image.naturalHeight
-  if (naturalWidth * naturalHeight > MAX_PIXELS) {
-    URL.revokeObjectURL(objUrl)
-    throw new Error('图片超过 1670 万像素，请先缩小后再处理')
-  }
-  return { blob, image, naturalWidth, naturalHeight, revoke: () => URL.revokeObjectURL(objUrl) }
-}
-
-/** 把解码后的 image 画到 DISPLAY_MAX_SIDE 内的展示画布(guide/mask 的基准尺寸)。 */
-export function drawDisplayCanvas(
-  image: CanvasImageSource,
-  naturalWidth: number,
-  naturalHeight: number,
-): { canvas: HTMLCanvasElement; width: number; height: number } {
-  const ratio = Math.min(1, IMAGE_DISPLAY_MAX_SIDE / Math.max(naturalWidth, naturalHeight))
-  const width = Math.max(1, Math.round(naturalWidth * ratio))
-  const height = Math.max(1, Math.round(naturalHeight * ratio))
-  const canvas = document.createElement('canvas')
-  canvas.width = width
-  canvas.height = height
-  const ctx = canvas.getContext('2d')
-  if (!ctx) throw new Error('浏览器不支持图片处理')
-  ctx.drawImage(image, 0, 0, width, height)
-  return { canvas, width, height }
-}
-
-/** canvas → PNG File(guide/mask 上传件)。 */
-export function canvasToPngFile(canvas: HTMLCanvasElement, name: string): Promise<File> {
-  return new Promise((resolve, reject) => {
-    canvas.toBlob(
-      (blob) => (blob ? resolve(new File([blob], name, { type: 'image/png' })) : reject(new Error('图片快照创建失败'))),
-      'image/png',
-    )
-  })
-}
-
-/** 与编辑器同款:clientJobId = 32 位无连字符 hex(帧校验 ^[0-9a-f]{32}$)。 */
-export function newImageJobId(): string {
-  return crypto.randomUUID().replaceAll('-', '')
-}
-
-function deriveDownloadName(alt: string, signPath?: string | null): string {
-  const fromPath = signPath ? signPath.split('/').pop() ?? '' : ''
-  if (fromPath && fromPath.includes('.')) return fromPath
-  const base = (alt || '图片').trim() || '图片'
-  return `${base}.png`
-}
+export type { ImageEditSubmit, ImageAspectRatio } from '../lib/imageViewerUtils'
 
 type ViewerMode = 'view' | 'edit' | 'comment' | 'resize'
 
@@ -232,7 +139,7 @@ export function ImageViewer({
   /** 外链只读图片沿用缩略态的 referrer policy。 */
   referrerPolicy?: React.HTMLAttributeReferrerPolicy
 }) {
-  const ctx = useContext(ImageEditActionsContext)
+  const ctx = useImageEditActions()
   const submitImageEdit = readOnly ? undefined : submitProp ?? ctx.submitImageEdit
   // 评论 = 普通模型 turn(原图 media + 百分比坐标文本),不走 submitImageEdit 帧链路。
   // 与 submitImageEdit 同门控(image2/GPT),存在即评论动作可用。
@@ -242,15 +149,10 @@ export function ImageViewer({
   const [editSource, setEditSource] = useState<ImageAnnotationSource | null>(null)
   const [moreOpen, setMoreOpen] = useState(false)
   const [notice, setNotice] = useState<string | null>(null)
-  const [zoom, setZoom] = useState({ scale: 1, x: 0, y: 0 })
-  const [dragging, setDragging] = useState(false)
-  const dragRef = useRef<{
-    pointerId: number
-    startX: number
-    startY: number
-    originX: number
-    originY: number
-  } | null>(null)
+  const {
+    zoom, dragging, resetZoom, zoomIn, toggleDoubleClickZoom, handleStageWheel,
+    handleStagePointerDown, handleStagePointerMove, handleStagePointerEnd,
+  } = useImageViewerZoom(src, mode, open)
   // 下载 pending 必须绑定逻辑图片身份,不能是裸 boolean。否则 A 原图迟到可能被保存成 B。
   const [pendingDownloadKey, setPendingDownloadKey] = useState<string | null>(null)
   const [nativeFallbackKey, setNativeFallbackKey] = useState<string | null>(null)
@@ -294,12 +196,12 @@ export function ImageViewer({
   // view 后又被重新拉回 edit。
   const autoEditRef = useRef(false)
 
-  const enterEdit = async () => {
+  const enterEdit = useCallback(async () => {
     // 进编辑前现签,避免编辑器 fetch 到过期 URL(编辑器内再有 403/410 重签兜底)。
     const url = (await get()) ?? src
     setEditSource({ url, name: alt || '图片' })
     setMode('edit')
-  }
+  }, [get, src, alt])
 
   // 关闭时复位:回浏览态,清 edit source / 浮层 —— 下次开图是干净初始态。
   useEffect(() => {
@@ -308,9 +210,6 @@ export function ImageViewer({
       setEditSource(null)
       setMoreOpen(false)
       setNotice(null)
-      setZoom({ scale: 1, x: 0, y: 0 })
-      setDragging(false)
-      dragRef.current = null
       setPendingDownloadKey(null)
       setNativeFallbackKey(null)
       autoEditRef.current = false
@@ -321,83 +220,7 @@ export function ImageViewer({
       autoEditRef.current = true
       void enterEdit()
     }
-    // enterEdit 故意不入 deps:它每渲染重建但捕获当帧 get/src,ref 守卫保证每次开图只跑一次。
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [open, initialMode])
-
-  // 切图或退出浏览态时重置缩放与平移。
-  useEffect(() => {
-    setZoom({ scale: 1, x: 0, y: 0 })
-    setDragging(false)
-    dragRef.current = null
-  }, [src, mode])
-
-  const resetZoom = useCallback(() => {
-    setZoom({ scale: 1, x: 0, y: 0 })
-    setDragging(false)
-    dragRef.current = null
-  }, [])
-
-  const toggleDoubleClickZoom = useCallback((e: React.MouseEvent<HTMLElement>) => {
-    setZoom((cur) => {
-      if (cur.scale > 1.05) return { scale: 1, x: 0, y: 0 }
-      const rect = e.currentTarget.getBoundingClientRect()
-      if (rect.width > 0 && rect.height > 0 && (e.clientX !== 0 || e.clientY !== 0)) {
-        const dx = Math.max(-rect.width * 0.5, Math.min(rect.width * 0.5, rect.left + rect.width / 2 - e.clientX))
-        const dy = Math.max(-rect.height * 0.5, Math.min(rect.height * 0.5, rect.top + rect.height / 2 - e.clientY))
-        return { scale: 2, x: dx, y: dy }
-      }
-      return { scale: 2, x: 0, y: 0 }
-    })
-  }, [])
-
-  const handleStageWheel = useCallback((e: React.WheelEvent<HTMLDivElement>) => {
-    e.preventDefault()
-    const factor = e.deltaY < 0 ? 1.15 : 1 / 1.15
-    setZoom((cur) => {
-      const nextScale = Math.max(1, Math.min(4, cur.scale * factor))
-      if (nextScale <= 1.02) return { scale: 1, x: 0, y: 0 }
-      const ratio = nextScale / cur.scale
-      return { scale: nextScale, x: cur.x * ratio, y: cur.y * ratio }
-    })
-  }, [])
-
-  const handleStagePointerDown = useCallback(
-    (e: React.PointerEvent<HTMLDivElement>) => {
-      if (zoom.scale <= 1.02) return
-      if (e.pointerType === 'mouse' && e.button !== 0) return
-      dragRef.current = {
-        pointerId: e.pointerId,
-        startX: e.clientX,
-        startY: e.clientY,
-        originX: zoom.x,
-        originY: zoom.y,
-      }
-      setDragging(true)
-      try {
-        e.currentTarget.setPointerCapture(e.pointerId)
-      } catch {}
-    },
-    [zoom.scale, zoom.x, zoom.y],
-  )
-
-  const handleStagePointerMove = useCallback((e: React.PointerEvent<HTMLDivElement>) => {
-    const drag = dragRef.current
-    if (!drag || drag.pointerId !== e.pointerId) return
-    const dx = e.clientX - drag.startX
-    const dy = e.clientY - drag.startY
-    setZoom((cur) => ({ ...cur, x: drag.originX + dx, y: drag.originY + dy }))
-  }, [])
-
-  const handleStagePointerEnd = useCallback((e: React.PointerEvent<HTMLDivElement>) => {
-    const drag = dragRef.current
-    if (!drag || drag.pointerId !== e.pointerId) return
-    dragRef.current = null
-    setDragging(false)
-    try {
-      e.currentTarget.releasePointerCapture(e.pointerId)
-    } catch {}
-  }, [])
+  }, [open, initialMode, enterEdit, submitImageEdit])
 
   // 提示定时器只留一个:新提示作废旧的,卸载时清掉。漏清的定时器会在组件(测试里是整个
   // jsdom)拆除后回写 state(OCV5-373)。
@@ -748,13 +571,12 @@ export function ImageViewer({
                     <span aria-hidden className="oc-img-skeleton absolute inset-6 rounded-xl" />
                   )}
                   {viewerStatus === 'loading' && (
-                    <div
-                      role="status"
+                    <output
                       aria-live="polite"
                       className="pointer-events-none absolute left-1/2 top-4 -translate-x-1/2 rounded-full border border-white/10 bg-elevated/85 px-3 py-1 text-xs font-medium tabular-nums text-fg/90 backdrop-blur"
                     >
                       {viewerPercent != null ? `加载原图 ${viewerPercent}%` : '加载原图…'}
-                    </div>
+                    </output>
                   )}
                   {viewerUrl && (
                     <button
@@ -765,7 +587,7 @@ export function ImageViewer({
                       onClick={(e) => {
                         e.stopPropagation()
                         if (zoom.scale > 1.02) resetZoom()
-                        else setZoom({ scale: 2, x: 0, y: 0 })
+                        else zoomIn()
                       }}
                       className={cn(
                         'oc-spring-press absolute bottom-3 left-1/2 z-20 inline-flex -translate-x-1/2 items-center gap-1.5 rounded-full border px-3 py-1 text-caption font-medium tabular-nums outline-none backdrop-blur transition-colors focus-visible:ring-2 focus-visible:ring-ring [@media(hover:none)]:min-h-10',
@@ -820,13 +642,12 @@ export function ImageViewer({
 
             {/* 复制/分享轻提示 */}
             {notice && (
-              <div
-                role="status"
+              <output
                 aria-live="polite"
                 className="pointer-events-none absolute left-1/2 top-16 z-40 -translate-x-1/2 rounded-full border border-white/15 bg-elevated/90 px-3 py-1.5 text-xs font-medium text-fg shadow-pop backdrop-blur"
               >
                 {notice}
-              </div>
+              </output>
             )}
 
           </Dialog.Content>

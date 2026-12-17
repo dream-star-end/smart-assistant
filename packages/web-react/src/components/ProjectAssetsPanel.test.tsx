@@ -82,8 +82,9 @@ function renderPanel(opts?: {
 
 function fileInput(): HTMLInputElement {
   const zone = screen.getByRole("button", { name: "上传参考资料" });
-  const input = zone.querySelector("input[type='file']");
-  expect(input).toBeTruthy();
+  const input = document.getElementById(zone.getAttribute("aria-controls") ?? "");
+  expect(input).toBeInstanceOf(HTMLInputElement);
+  expect(input).toHaveAttribute("type", "file");
   return input as HTMLInputElement;
 }
 

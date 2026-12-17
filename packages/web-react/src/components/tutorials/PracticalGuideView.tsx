@@ -11,7 +11,7 @@ import {
   capabilityById,
   type ProductFeatureId,
 } from "../../lib/productCapabilities";
-import { TASKBOARD_ENABLED } from "../../lib/taskboardFeature";
+import { isTaskboardEnabled } from "../../lib/taskboardFeature";
 import { cn } from "../../lib/utils";
 import { SolarIcon } from "../ui/SolarIcons";
 import { Badge, Button } from "../ui";
@@ -71,7 +71,7 @@ async function copyTextSafe(text: string): Promise<boolean> {
 export function PracticalGuideView({
   authenticated,
   actionLabel,
-  taskboardEnabled = TASKBOARD_ENABLED,
+  taskboardEnabled = isTaskboardEnabled(),
   onTryScenario,
   onOpenTopic,
   onOpenQuickLookup,
@@ -213,8 +213,7 @@ export function PracticalGuideView({
               挑一个贴近手头工作的场景，点按钮带入输入框即可修改发送，不会自动替你发出。
             </p>
           </div>
-          <div
-            role="group"
+          <fieldset
             aria-label="场景分类筛选"
             className="flex flex-wrap items-center gap-1.5"
           >
@@ -237,7 +236,7 @@ export function PracticalGuideView({
                 </button>
               );
             })}
-          </div>
+          </fieldset>
         </div>
 
         {/* 8 张高频真实场景卡 */}

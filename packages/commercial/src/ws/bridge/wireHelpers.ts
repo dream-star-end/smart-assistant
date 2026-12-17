@@ -104,8 +104,8 @@ export function parseLeftoverHotWsPayload(data: string): boolean {
       blocks?: unknown;
     };
     return isLeftoverHotWsFrame(parsed);
-  } catch (err) {
-    void err;
+  } catch {
+    // best-effort: malformed WS payload string cannot be a leftover hot frame
     return false;
   }
 }
@@ -433,8 +433,8 @@ export function parseWsUrl(req: IncomingMessage): URL | null {
   const raw = req.url ?? "/";
   try {
     return new URL(raw, "http://placeholder");
-  } catch (err) {
-    void err;
+  } catch {
+    // best-effort: reject malformed HTTP request URL by returning null
     return null;
   }
 }
@@ -450,12 +450,12 @@ export function rejectHttp(socket: Duplex, status: number, body: string): void {
   ];
   try {
     socket.end(`${headers.join("\r\n")}\r\n\r\n${body}`);
-  } catch (err) {
-    void err;
+  } catch {
+    // best-effort: socket may already be closed before HTTP rejection could be written
     try {
       socket.destroy();
-    } catch (destroyErr) {
-      void destroyErr;
+    } catch {
+      // best-effort: socket already destroyed after failed end()
     }
   }
 }
@@ -588,16 +588,16 @@ export function safeTokenBigInt(v: unknown): bigint {
 export function closeWsSafely(ws: WebSocket, code: number, reason: string): void {
   try {
     ws.close(code, reason);
-  } catch (err) {
-    void err;
+  } catch {
+    // best-effort: WebSocket may already be closed or closing
   }
 }
 
 export function terminateWsSafely(ws: WebSocket): void {
   try {
     ws.terminate();
-  } catch (err) {
-    void err;
+  } catch {
+    // best-effort: WebSocket may already be terminated
   }
 }
 
@@ -605,8 +605,8 @@ export function sendJsonSafely(ws: WebSocket, payload: unknown): boolean {
   try {
     ws.send(JSON.stringify(payload));
     return true;
-  } catch (err) {
-    void err;
+  } catch {
+    // best-effort: WebSocket send failure is reported via boolean false return
     return false;
   }
 }

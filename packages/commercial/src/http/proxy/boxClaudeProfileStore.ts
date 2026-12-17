@@ -110,19 +110,36 @@ export async function recordBoxDiscovery(accountId: bigint,
     const existing = await client.query<{ n: string }>(
       "SELECT count(*)::text AS n FROM box_claude_profiles WHERE account_id = $1::bigint", [id]);
     const first = existing.rows[0]?.n === "0";
+    const deduped = new Map<string, BoxDiscoveredProfile>();
     for (const item of found) {
-      if (!isBoxProfileName(item.profile)) continue;
-      const seed = first && item.profile === BOX_DEFAULT_PROFILE && item.loginState === "logged_in";
+      if (isBoxProfileName(item.profile)) deduped.set(item.profile, item);
+    }
+    const items = [...deduped.values()];
+    if (items.length > 0) {
       await client.query(
         `INSERT INTO box_claude_profiles (account_id, profile, enabled, is_default, login_state,
            projects_mode, email_hint, account_fingerprint, org_type, discovered_at, last_seen_at)
-         VALUES ($1::bigint, $2, $3, $3, $4, $5, $6, $7, $8, NOW(), NOW())
+         SELECT $1::bigint, u.profile, u.seed, u.seed, u.login_state, u.projects_mode,
+                u.email_hint, u.account_fingerprint, u.org_type, NOW(), NOW()
+           FROM unnest(
+             $2::text[], $3::boolean[], $4::text[], $5::text[],
+             $6::text[], $7::text[], $8::text[]
+           ) AS u(profile, seed, login_state, projects_mode, email_hint, account_fingerprint, org_type)
          ON CONFLICT (account_id, profile) DO UPDATE SET login_state = EXCLUDED.login_state,
            projects_mode = EXCLUDED.projects_mode, email_hint = EXCLUDED.email_hint,
            account_fingerprint = EXCLUDED.account_fingerprint, org_type = EXCLUDED.org_type,
            last_seen_at = NOW(), updated_at = NOW()`,
-        [id, item.profile, seed, item.loginState, item.projectsMode, item.emailHint,
-          item.accountFingerprint, item.orgType]);
+        [
+          id,
+          items.map((item) => item.profile),
+          items.map((item) => first && item.profile === BOX_DEFAULT_PROFILE && item.loginState === "logged_in"),
+          items.map((item) => item.loginState),
+          items.map((item) => item.projectsMode),
+          items.map((item) => item.emailHint),
+          items.map((item) => item.accountFingerprint),
+          items.map((item) => item.orgType),
+        ],
+      );
     }
     await client.query(
       `UPDATE box_claude_profiles SET login_state = 'logged_out', updated_at = NOW()
@@ -152,7 +169,12 @@ export async function setBoxProfileSelection(accountId: bigint, input: {
     await client.query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))",
       [`box_claude_profiles:${id}`]);
     const found = await client.query<RawRow>(
-      `SELECT ${COLUMNS} FROM box_claude_profiles WHERE account_id = $1::bigint`, [id]);
+      `SELECT account_id::text AS account_id, profile, enabled, is_default, login_state,
+              projects_mode, email_hint, account_fingerprint, org_type, last_seen_at,
+              utilization::float8 AS utilization, cooldown_until, last_reason, health_updated_at
+         FROM box_claude_profiles WHERE account_id = $1::bigint`,
+      [id],
+    );
     const rows = found.rows.map(map);
     for (const name of enabled) {
       const row = rows.find((candidate) => candidate.profile === name);

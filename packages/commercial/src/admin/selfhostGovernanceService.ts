@@ -183,8 +183,8 @@ async function reconcileApprovingIfNeeded(
     return await loadApprovalByIdRaw(rt, item.id);
   } catch (err) {
     if (opts.strict) throw err;
-    return await loadApprovalByIdRaw(rt, item.id).catch((readErr) => {
-      void readErr;
+    return await loadApprovalByIdRaw(rt, item.id).catch(() => {
+      // best-effort: fall back to in-memory approval snapshot if post-reconcile reload fails
       return item;
     });
   }
@@ -214,11 +214,11 @@ async function reconcileUnitStatusIfActive(
       "--claim-from", claimFrom, "--expected-unit", unit,
       ...(probed.detail ? ["--detail", probed.detail] : []),
     ]);
-  } catch (err) {
-    void err;
+  } catch {
+    // best-effort: resume failure update may race with another reader; reload below reconciles state
   }
-  return await loadApprovalByIdRaw(rt, item.id).catch((err) => {
-    void err;
+  return await loadApprovalByIdRaw(rt, item.id).catch(() => {
+    // best-effort: return prior approval item if reloading after resume-status update fails
     return item;
   });
 }
@@ -234,8 +234,8 @@ async function selectBoundedApprovalFileNames(realDir: string): Promise<string[]
       try {
         const st = await lstat(path.join(realDir, name));
         return { name, mtimeMs: st.mtimeMs };
-      } catch (err) {
-        void err;
+      } catch {
+        // best-effort: treat unstatable or concurrently removed approval file as mtime=0
         return { name, mtimeMs: 0 };
       }
     }),
@@ -292,7 +292,7 @@ async function readLatestCockpit(
       if (parsed) return parsed;
     }
   } catch (err) {
-    void err;
+    console.warn("[selfhost-governance] readLatestCockpit failed; using fallback summary:", err);
   }
   return buildFallbackCockpit(fallbackInput);
 }
@@ -349,7 +349,8 @@ async function claimResumeSlot(rt: GovernanceRuntime, id: string, unitName: stri
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
     if (msg.includes("RESUME_ALREADY_CLAIMED")) {
-      const latest = await loadApprovalById(rt, id).catch((e) => { void e; return undefined; });
+      // best-effort: enrich 409 conflict error with latest approval snapshot if readable
+      const latest = await loadApprovalById(rt, id).catch(() => undefined);
       throw new GovernanceServiceError(409, "RESUME_ALREADY_CLAIMED", "该审批单的发版续跑已被其他请求认领或正在执行中", { approval: latest });
     }
     throw err;
@@ -399,7 +400,8 @@ async function spawnAndRecordBlastResume(
     const msg = err instanceof Error ? err.message : String(err);
     return await recordFencedResumeResult(rt, approval.id, "failed", unitName, {
       unit: unitName, detail: `审批已生效，但自动发版启动失败（${msg.slice(0, 100)}），请点击重试`,
-    }).catch((recErr) => { void recErr; return loadApprovalByIdRaw(rt, approval.id); });
+      // best-effort: fall back to raw approval state on disk if recording failure status fails
+    }).catch(() => loadApprovalByIdRaw(rt, approval.id));
   }
 }
 
@@ -443,7 +445,8 @@ async function runSafeBlastResume(rt: GovernanceRuntime, approval: PendingGovern
     const msg = err instanceof Error ? err.message : String(err);
     return await recordFencedResumeResult(rt, approval.id, "failed", unitName, {
       unit: unitName, detail: `自动发版前检查失败（${msg.slice(0, 100)}），请稍后点击重试`,
-    }).catch((recErr) => { void recErr; return loadApprovalByIdRaw(rt, approval.id); });
+      // best-effort: fall back to raw approval state on disk if recording failure status fails
+    }).catch(() => loadApprovalByIdRaw(rt, approval.id));
   }
 }
 
@@ -454,11 +457,13 @@ async function mapGovernorDecideError(rt: GovernanceRuntime, id: string, err: un
     throw new GovernanceServiceError(403, "COMMERCIAL_BRANCH_FORBIDDEN", msg);
   }
   if (/RESUME_ALREADY_CLAIMED/.test(msg)) {
-    const latest = await loadApprovalById(rt, id).catch((e) => { void e; return undefined; });
+    // best-effort: attach latest approval snapshot to 409 conflict response if readable
+    const latest = await loadApprovalById(rt, id).catch(() => undefined);
     throw new GovernanceServiceError(409, "RESUME_ALREADY_CLAIMED", msg, { approval: latest });
   }
   if (/CONFLICT_VERSION_MISMATCH|CONFLICT_SHA256_MISMATCH|ALREADY_RESOLVED|VERSION_CONFLICT|SHA256_CONFLICT|APPROVAL_EXPIRED|IN_PROGRESS|LOCK_TIMEOUT/.test(msg)) {
-    const latest = await loadApprovalById(rt, id).catch((e) => { void e; return undefined; });
+    // best-effort: attach latest approval snapshot to 409 conflict response if readable
+    const latest = await loadApprovalById(rt, id).catch(() => undefined);
     throw new GovernanceServiceError(409, "CONFLICT_ALREADY_RESOLVED", msg, { approval: latest });
   }
   if (/APPROVAL_TAMPERED|INVALID_SCHEMA|INVALID_JSON|INVALID_APPROVAL_FILE/.test(msg)) {
@@ -475,7 +480,8 @@ async function withInFlightApproval<T>(
   rt: GovernanceRuntime, id: string, conflictCode: GovernanceErrorCode, busyMessage: string, fn: () => Promise<T>,
 ): Promise<T> {
   if (rt.inFlightApprovals.has(id)) {
-    const latest = await loadApprovalById(rt, id).catch((e) => { void e; return undefined; });
+    // best-effort: attach latest approval snapshot to 409 in-flight conflict response if readable
+    const latest = await loadApprovalById(rt, id).catch(() => undefined);
     throw new GovernanceServiceError(409, conflictCode, busyMessage, { approval: latest });
   }
   rt.inFlightApprovals.add(id);

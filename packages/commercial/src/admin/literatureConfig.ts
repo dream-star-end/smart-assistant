@@ -109,6 +109,8 @@ const CONFIG_COLS = `
   updated_at,
   updated_by
 `;
+const READ_CONFIG = `SELECT ${CONFIG_COLS} FROM literature_deepxiv_config WHERE id = 1`;
+const LOCK_CONFIG = `${READ_CONFIG} FOR UPDATE`;
 
 /**
  * 解密 token 列;失败/为空返 null。**调用方负责持有/用完明文 string** —— 我们这里
@@ -215,7 +217,7 @@ export async function getLiteratureConfig(
   forApi: boolean,
 ): Promise<LiteratureDeepxivConfigView | LiteratureDeepxivConfigRow> {
   const r = await query<LiteratureDeepxivConfigDbRow>(
-    `SELECT ${CONFIG_COLS} FROM literature_deepxiv_config WHERE id = 1`,
+    READ_CONFIG,
   );
   let dbRow: LiteratureDeepxivConfigDbRow;
   if (r.rows.length === 0) {
@@ -334,6 +336,46 @@ export function normalizeIntInRange(v: unknown, min: number, max: number, errcod
   return v;
 }
 
+type NormalizedPatch = Omit<PatchLiteratureConfigInput, "token"> & {
+  token?: Exclude<TokenPatch, { action: "keep" }>;
+};
+type PatchColumn = Exclude<keyof NormalizedPatch, "token"> | "token_ct" | "token_nonce";
+
+function buildLiteratureUpdate(normalized: NormalizedPatch, adminId: PatchLiteratureConfigCtx["adminId"]) {
+  const sets: string[] = [];
+  const params: unknown[] = [];
+  const push = (col: PatchColumn, val: unknown): void => {
+    params.push(val);
+    sets.push(`${col} = $${params.length}`);
+  };
+  if (normalized.enabled !== undefined) push("enabled", normalized.enabled);
+  if (normalized.base_url !== undefined) push("base_url", normalized.base_url);
+  // token AEAD 写入:set 时加密一次,token_ct/token_nonce 同位 push;clear 时双 NULL
+  if (normalized.token !== undefined) {
+    if (normalized.token.action === "set") {
+      const key = loadKmsKey();
+      try {
+        const { ciphertext, nonce } = encrypt(normalized.token.value, key);
+        push("token_ct", ciphertext);
+        push("token_nonce", nonce);
+      } finally {
+        zeroBuffer(key);
+      }
+    } else {
+      push("token_ct", null);
+      push("token_nonce", null);
+    }
+  }
+  if (normalized.daily_cap !== undefined) push("daily_cap", normalized.daily_cap);
+  if (normalized.default_size !== undefined) push("default_size", normalized.default_size);
+  if (normalized.timeout_sec !== undefined) push("timeout_sec", normalized.timeout_sec);
+  sets.push("updated_at = NOW()");
+  params.push(String(adminId));
+  sets.push(`updated_by = $${params.length}`);
+  const sql = `UPDATE literature_deepxiv_config SET ${sets.join(", ")} WHERE id = 1 RETURNING ${CONFIG_COLS}`;
+  return { sql, params };
+}
+
 /**
  * 修改配置。同事务写 admin_audit。空 patch → 直接返当前视图,不写 audit。
  *
@@ -344,14 +386,7 @@ export async function patchLiteratureConfig(
   ctx: PatchLiteratureConfigCtx,
 ): Promise<LiteratureDeepxivConfigView> {
   // 归一化(同步抛错优先,避免开 tx 才发现 input 烂)
-  const normalized: {
-    enabled?: boolean;
-    base_url?: string;
-    token?: { action: "set"; value: string } | { action: "clear" };
-    daily_cap?: number;
-    default_size?: number;
-    timeout_sec?: number;
-  } = {};
+  const normalized: NormalizedPatch = {};
   if (patch.enabled !== undefined) {
     if (typeof patch.enabled !== "boolean") throw new RangeError("invalid_enabled");
     normalized.enabled = patch.enabled;
@@ -394,55 +429,22 @@ export async function patchLiteratureConfig(
 
   return tx(async (client: PoolClient) => {
     const before = await client.query<LiteratureDeepxivConfigDbRow>(
-      `SELECT ${CONFIG_COLS} FROM literature_deepxiv_config WHERE id = 1 FOR UPDATE`,
+      LOCK_CONFIG,
     );
     if (before.rows.length === 0) {
       // 防御性 INSERT:0069 应已 seed,但若被人 TRUNCATE 也要能恢复
       await client.query(
-        `INSERT INTO literature_deepxiv_config (id) VALUES (1) ON CONFLICT (id) DO NOTHING`,
+        "INSERT INTO literature_deepxiv_config (id) VALUES (1) ON CONFLICT (id) DO NOTHING",
       );
       const reread = await client.query<LiteratureDeepxivConfigDbRow>(
-        `SELECT ${CONFIG_COLS} FROM literature_deepxiv_config WHERE id = 1 FOR UPDATE`,
+        LOCK_CONFIG,
       );
       if (reread.rows.length === 0) throw new Error("literature_deepxiv_config row missing");
       before.rows = reread.rows;
     }
 
-    const sets: string[] = [];
-    const params: unknown[] = [];
-    const push = (col: string, val: unknown): void => {
-      params.push(val);
-      sets.push(`${col} = $${params.length}`);
-    };
-    if (normalized.enabled !== undefined) push("enabled", normalized.enabled);
-    if (normalized.base_url !== undefined) push("base_url", normalized.base_url);
-    // token AEAD 写入:set 时加密一次,token_ct/token_nonce 同位 push;clear 时双 NULL
-    if (normalized.token !== undefined) {
-      if (normalized.token.action === "set") {
-        const key = loadKmsKey();
-        try {
-          const { ciphertext, nonce } = encrypt(normalized.token.value, key);
-          push("token_ct", ciphertext);
-          push("token_nonce", nonce);
-        } finally {
-          zeroBuffer(key);
-        }
-      } else {
-        push("token_ct", null);
-        push("token_nonce", null);
-      }
-    }
-    if (normalized.daily_cap !== undefined) push("daily_cap", normalized.daily_cap);
-    if (normalized.default_size !== undefined) push("default_size", normalized.default_size);
-    if (normalized.timeout_sec !== undefined) push("timeout_sec", normalized.timeout_sec);
-    sets.push("updated_at = NOW()");
-    params.push(String(ctx.adminId));
-    sets.push(`updated_by = $${params.length}`);
-
-    const after = await client.query<LiteratureDeepxivConfigDbRow>(
-      `UPDATE literature_deepxiv_config SET ${sets.join(", ")} WHERE id = 1 RETURNING ${CONFIG_COLS}`,
-      params,
-    );
+    const { sql, params } = buildLiteratureUpdate(normalized, ctx.adminId);
+    const after = await client.query<LiteratureDeepxivConfigDbRow>(sql, params);
 
     const b = before.rows[0];
     const a = after.rows[0];

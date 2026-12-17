@@ -102,6 +102,108 @@ const DISPATCH_COLUMNS_QUALIFIED = DISPATCH_COLUMNS.split(',')
   .map((c) => `d.${c.trim()}`)
   .join(', ')
 
+const TERMINAL_UPDATE = `UPDATE turn_dispatches
+    SET status = 'terminal', outcome = $2, failure_code = $3,
+        client_notified = client_notified OR $4,
+        terminal_at = COALESCE(terminal_at, $5), last_attempt_at = $5,
+        lease_until = NULL
+  WHERE dispatch_id = $1 AND status = ANY($6::text[])`
+
+const DISPATCH_SQL = {
+  lockLogicalKey: `SELECT ${DISPATCH_COLUMNS} FROM turn_dispatches
+    WHERE user_id = $1 AND session_id = $2 AND client_message_id = $3
+    FOR UPDATE`,
+  rejectExpired: `UPDATE turn_dispatches
+      SET status = 'rejecting', owner_id = $2, lease_epoch = lease_epoch + 1,
+          lease_until = NULL, last_attempt_at = $3
+    WHERE dispatch_id = $1 AND status = 'admitted' AND lease_epoch = $4
+    RETURNING ${DISPATCH_COLUMNS}`,
+  accept: `UPDATE turn_dispatches
+      SET status = 'accepted',
+          accepted_at = COALESCE(accepted_at, $3),
+          last_attempt_at = $3,
+          agent_container_id = COALESCE(agent_container_id, $4),
+          runtime_kind = COALESCE(runtime_kind, $5)
+    WHERE dispatch_id = $1 AND status = 'admitted' AND lease_epoch = $2
+    RETURNING ${DISPATCH_COLUMNS}`,
+  acceptRejecting: `WITH accepted AS (
+     UPDATE turn_dispatches
+        SET status = 'accepted', accepted_at = COALESCE(accepted_at, $2), last_attempt_at = $2
+      WHERE dispatch_id = $1 AND status = 'rejecting'
+      RETURNING ${DISPATCH_COLUMNS}
+   ), receipt AS (
+     UPDATE turn_recovery_jobs j
+        SET status='forwarded',container_receipt_at=COALESCE(container_receipt_at,$2),
+            lease_owner=NULL,lease_until=NULL,updated_at=$2
+       FROM accepted a
+      WHERE j.dispatch_id=a.dispatch_id AND j.dispatch_attempt_no=a.attempt_no
+        AND j.status IN ('queued','leased','sent')
+      RETURNING j.job_id
+   ) SELECT * FROM accepted`,
+  manualReconcile: `UPDATE turn_dispatches
+      SET status = 'manual_reconcile', conflict_reason = $2, last_attempt_at = $3,
+          lease_until = NULL
+    WHERE dispatch_id = $1 AND status = ANY($4::text[]) AND status <> 'manual_reconcile'
+    RETURNING ${DISPATCH_COLUMNS}`,
+  get: `SELECT ${DISPATCH_COLUMNS} FROM turn_dispatches WHERE dispatch_id = $1`,
+  lock: `SELECT ${DISPATCH_COLUMNS} FROM turn_dispatches WHERE dispatch_id = $1 FOR UPDATE`,
+  getLogicalKey: `SELECT ${DISPATCH_COLUMNS} FROM turn_dispatches
+    WHERE user_id = $1 AND session_id = $2 AND client_message_id = $3`,
+  expiredLeases: `SELECT ${DISPATCH_COLUMNS} FROM turn_dispatches
+    WHERE status = 'admitted'
+      AND (lease_until IS NULL OR lease_until <= $1)
+      AND admitted_at <= $2
+    ORDER BY admitted_at ASC
+    LIMIT $3`,
+  stuckAccepted: `SELECT ${DISPATCH_COLUMNS} FROM turn_dispatches
+    WHERE status = 'accepted'
+      AND COALESCE(accepted_at, admitted_at) <= $1
+    ORDER BY accepted_at ASC NULLS FIRST
+    LIMIT $2`,
+  openSessionGone: `SELECT ${DISPATCH_COLUMNS_QUALIFIED} FROM turn_dispatches d
+    LEFT JOIN client_sessions s
+      ON s.id = d.session_id AND s.user_id = 'c:' || d.user_id::text
+    WHERE d.status IN ('admitted', 'accepted', 'rejecting')
+      AND (d.lease_until IS NULL OR d.lease_until <= $1)
+      AND d.admitted_at <= $2
+      AND (s.id IS NULL OR s.deleted_at IS NOT NULL)
+      AND NOT (
+        d.anchor_seq IS NULL
+        AND (
+          d.owner_id LIKE 'delegate-remote:%'
+          OR d.owner_id LIKE 'commission-%'
+          OR d.session_id LIKE 'agent:v4verify:%'
+          OR d.session_id LIKE 'remote-driver-verify:%'
+          OR d.session_id LIKE 'agent:main:webchat:dm:commission_%'
+          OR (
+            d.client_message_id LIKE 'drl-%'
+            AND (
+              d.session_id LIKE '%:delegate:%'
+              OR d.session_id LIKE '%:swarm:%'
+              OR d.session_id LIKE '%:cron:%'
+              OR d.session_id LIKE '%:task:%'
+              OR d.session_id LIKE '%:taskboard:%'
+            )
+          )
+          OR (
+            d.client_message_id LIKE 'rdv-%'
+            AND (
+              d.session_id LIKE 'agent:main:v4v:%'
+              OR d.session_id LIKE '%:delegate:%'
+              OR d.session_id LIKE '%:swarm:%'
+              OR d.session_id LIKE '%:cron:%'
+              OR d.session_id LIKE '%:task:%'
+              OR d.session_id LIKE '%:taskboard:%'
+            )
+          )
+        )
+      )
+    ORDER BY d.admitted_at ASC
+    LIMIT $3`,
+  terminal: `${TERMINAL_UPDATE} RETURNING ${DISPATCH_COLUMNS}`,
+  terminalAtEpoch: `${TERMINAL_UPDATE} AND lease_epoch = $7 RETURNING ${DISPATCH_COLUMNS}`,
+} as const
+
 // ─── 受理冲突表(RFC §2.1)──────────────────────────────────────────────────
 
 /**
@@ -136,9 +238,7 @@ async function admitDispatchInTx(
   )
 
   const existing = await client.query<RawDispatchRow>(
-    `SELECT ${DISPATCH_COLUMNS} FROM turn_dispatches
-      WHERE user_id = $1 AND session_id = $2 AND client_message_id = $3
-      FOR UPDATE`,
+    DISPATCH_SQL.lockLogicalKey,
     [input.userId.toString(), input.sessionId, input.clientMessageId],
   )
 
@@ -344,11 +444,7 @@ export async function casAdmittedToRejecting(
 ): Promise<TurnDispatchRow | null> {
   const now = input.now ?? Date.now()
   const res = await q.query<RawDispatchRow>(
-    `UPDATE turn_dispatches
-        SET status = 'rejecting', owner_id = $2, lease_epoch = lease_epoch + 1,
-            lease_until = NULL, last_attempt_at = $3
-      WHERE dispatch_id = $1 AND status = 'admitted' AND lease_epoch = $4
-      RETURNING ${DISPATCH_COLUMNS}`,
+    DISPATCH_SQL.rejectExpired,
     [input.dispatchId, input.ownerId, new Date(now), String(input.expectedEpoch)],
   )
   return res.rows.length === 0 ? null : mapRow(res.rows[0]!)
@@ -372,14 +468,7 @@ export async function casAdmittedToAccepted(
   const runtimeKind = assertValidDispatchRuntimeKind(input.runtimeKind)
   const now = input.now ?? Date.now()
   const res = await q.query<RawDispatchRow>(
-    `UPDATE turn_dispatches
-        SET status = 'accepted',
-            accepted_at = COALESCE(accepted_at, $3),
-            last_attempt_at = $3,
-            agent_container_id = COALESCE(agent_container_id, $4),
-            runtime_kind = COALESCE(runtime_kind, $5)
-      WHERE dispatch_id = $1 AND status = 'admitted' AND lease_epoch = $2
-      RETURNING ${DISPATCH_COLUMNS}`,
+    DISPATCH_SQL.accept,
     [
       input.dispatchId,
       input.expectedEpoch,
@@ -407,20 +496,7 @@ export async function casRejectingToAccepted(
 ): Promise<TurnDispatchRow | null> {
   const now = input.now ?? Date.now()
   const res = await q.query<RawDispatchRow>(
-    `WITH accepted AS (
-       UPDATE turn_dispatches
-          SET status = 'accepted', accepted_at = COALESCE(accepted_at, $2), last_attempt_at = $2
-        WHERE dispatch_id = $1 AND status = 'rejecting'
-        RETURNING ${DISPATCH_COLUMNS}
-     ), receipt AS (
-       UPDATE turn_recovery_jobs j
-          SET status='forwarded',container_receipt_at=COALESCE(container_receipt_at,$2),
-              lease_owner=NULL,lease_until=NULL,updated_at=$2
-         FROM accepted a
-        WHERE j.dispatch_id=a.dispatch_id AND j.dispatch_attempt_no=a.attempt_no
-          AND j.status IN ('queued','leased','sent')
-        RETURNING j.job_id
-     ) SELECT * FROM accepted`,
+    DISPATCH_SQL.acceptRejecting,
     [input.dispatchId, new Date(now)],
   )
   const row = res.rows.length === 0 ? null : mapRow(res.rows[0]!)
@@ -467,19 +543,10 @@ export async function casToTerminal(
     new Date(now),
     from,
   ]
-  let epochClause = ''
-  if (input.expectedEpoch !== undefined) {
-    params.push(String(input.expectedEpoch))
-    epochClause = ` AND lease_epoch = $${params.length}`
-  }
+  const fenced = input.expectedEpoch !== undefined
+  if (fenced) params.push(String(input.expectedEpoch))
   const res = await q.query<RawDispatchRow>(
-    `UPDATE turn_dispatches
-        SET status = 'terminal', outcome = $2, failure_code = $3,
-            client_notified = client_notified OR $4,
-            terminal_at = COALESCE(terminal_at, $5), last_attempt_at = $5,
-            lease_until = NULL
-      WHERE dispatch_id = $1 AND status = ANY($6::text[])${epochClause}
-      RETURNING ${DISPATCH_COLUMNS}`,
+    fenced ? DISPATCH_SQL.terminalAtEpoch : DISPATCH_SQL.terminal,
     params,
   )
   const row = res.rows.length === 0 ? null : mapRow(res.rows[0]!)
@@ -515,11 +582,7 @@ export async function casToManualReconcile(
   const now = input.now ?? Date.now()
   const from = input.fromStatuses ?? ['admitted', 'accepted', 'rejecting', 'terminal']
   const res = await q.query<RawDispatchRow>(
-    `UPDATE turn_dispatches
-        SET status = 'manual_reconcile', conflict_reason = $2, last_attempt_at = $3,
-            lease_until = NULL
-      WHERE dispatch_id = $1 AND status = ANY($4::text[]) AND status <> 'manual_reconcile'
-      RETURNING ${DISPATCH_COLUMNS}`,
+    DISPATCH_SQL.manualReconcile,
     [input.dispatchId, input.conflictReason, new Date(now), from],
   )
   const row = res.rows.length === 0 ? null : mapRow(res.rows[0]!)
@@ -553,7 +616,7 @@ export async function resolveManualReconcile(
 
 export async function getDispatch(q: Queryable, dispatchId: string): Promise<TurnDispatchRow | null> {
   const res = await q.query<RawDispatchRow>(
-    `SELECT ${DISPATCH_COLUMNS} FROM turn_dispatches WHERE dispatch_id = $1`,
+    DISPATCH_SQL.get,
     [dispatchId],
   )
   return res.rows.length === 0 ? null : mapRow(res.rows[0]!)
@@ -570,7 +633,7 @@ export async function getDispatchForUpdate(
   dispatchId: string,
 ): Promise<TurnDispatchRow | null> {
   const res = await client.query<RawDispatchRow>(
-    `SELECT ${DISPATCH_COLUMNS} FROM turn_dispatches WHERE dispatch_id = $1 FOR UPDATE`,
+    DISPATCH_SQL.lock,
     [dispatchId],
   )
   return res.rows.length === 0 ? null : mapRow(res.rows[0]!)
@@ -581,8 +644,7 @@ export async function getDispatchByLogicalKey(
   key: { userId: bigint; sessionId: string; clientMessageId: string },
 ): Promise<TurnDispatchRow | null> {
   const res = await q.query<RawDispatchRow>(
-    `SELECT ${DISPATCH_COLUMNS} FROM turn_dispatches
-      WHERE user_id = $1 AND session_id = $2 AND client_message_id = $3`,
+    DISPATCH_SQL.getLogicalKey,
     [key.userId.toString(), key.sessionId, key.clientMessageId],
   )
   return res.rows.length === 0 ? null : mapRow(res.rows[0]!)
@@ -598,12 +660,7 @@ export async function scanAdmittedLeaseExpired(
 ): Promise<TurnDispatchRow[]> {
   const now = input.now ?? Date.now()
   const res = await q.query<RawDispatchRow>(
-    `SELECT ${DISPATCH_COLUMNS} FROM turn_dispatches
-      WHERE status = 'admitted'
-        AND (lease_until IS NULL OR lease_until <= $1)
-        AND admitted_at <= $2
-      ORDER BY admitted_at ASC
-      LIMIT $3`,
+    DISPATCH_SQL.expiredLeases,
     [new Date(now), new Date(now - Math.max(0, input.minAgeMs)), String(Math.max(1, input.limit))],
   )
   return res.rows.map(mapRow)
@@ -616,11 +673,7 @@ export async function scanAcceptedStuck(
 ): Promise<TurnDispatchRow[]> {
   const now = input.now ?? Date.now()
   const res = await q.query<RawDispatchRow>(
-    `SELECT ${DISPATCH_COLUMNS} FROM turn_dispatches
-      WHERE status = 'accepted'
-        AND COALESCE(accepted_at, admitted_at) <= $1
-      ORDER BY accepted_at ASC NULLS FIRST
-      LIMIT $2`,
+    DISPATCH_SQL.stuckAccepted,
     [new Date(now - Math.max(0, input.stuckMs)), String(Math.max(1, input.limit))],
   )
   return res.rows.map(mapRow)
@@ -637,46 +690,7 @@ export async function scanOpenSessionGone(
 ): Promise<TurnDispatchRow[]> {
   const now = input.now ?? Date.now()
   const res = await q.query<RawDispatchRow>(
-    `SELECT ${DISPATCH_COLUMNS_QUALIFIED} FROM turn_dispatches d
-      LEFT JOIN client_sessions s
-        ON s.id = d.session_id AND s.user_id = 'c:' || d.user_id::text
-      WHERE d.status IN ('admitted', 'accepted', 'rejecting')
-        AND (d.lease_until IS NULL OR d.lease_until <= $1)
-        AND d.admitted_at <= $2
-        AND (s.id IS NULL OR s.deleted_at IS NOT NULL)
-        AND NOT (
-          d.anchor_seq IS NULL
-          AND (
-            d.owner_id LIKE 'delegate-remote:%'
-            OR d.owner_id LIKE 'commission-%'
-            OR d.session_id LIKE 'agent:v4verify:%'
-            OR d.session_id LIKE 'remote-driver-verify:%'
-            OR d.session_id LIKE 'agent:main:webchat:dm:commission_%'
-            OR (
-              d.client_message_id LIKE 'drl-%'
-              AND (
-                d.session_id LIKE '%:delegate:%'
-                OR d.session_id LIKE '%:swarm:%'
-                OR d.session_id LIKE '%:cron:%'
-                OR d.session_id LIKE '%:task:%'
-                OR d.session_id LIKE '%:taskboard:%'
-              )
-            )
-            OR (
-              d.client_message_id LIKE 'rdv-%'
-              AND (
-                d.session_id LIKE 'agent:main:v4v:%'
-                OR d.session_id LIKE '%:delegate:%'
-                OR d.session_id LIKE '%:swarm:%'
-                OR d.session_id LIKE '%:cron:%'
-                OR d.session_id LIKE '%:task:%'
-                OR d.session_id LIKE '%:taskboard:%'
-              )
-            )
-          )
-        )
-      ORDER BY d.admitted_at ASC
-      LIMIT $3`,
+    DISPATCH_SQL.openSessionGone,
     [new Date(now), new Date(now - Math.max(0, input.minAgeMs)), String(Math.max(1, input.limit))],
   )
   return res.rows.map(mapRow)

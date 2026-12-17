@@ -10,7 +10,7 @@ import { LazyBoundary } from "../ChunkErrorBoundary";
 import { Button, IconButton, Skeleton, Spinner, useToast } from "../ui";
 import { createRetryableLazy } from "../ui/retryableLazy";
 import { buildAnnotationPrompt } from "./deliverablePreview";
-import { useSignedDownload, useSignedSrc } from "./media";
+import { useSignedDownload, useSignedSrc } from "../../hooks/useSignedMedia";
 import type { DeliverableCategory } from "./workbench";
 
 const ResearchEvidenceModule = createRetryableLazy(() =>

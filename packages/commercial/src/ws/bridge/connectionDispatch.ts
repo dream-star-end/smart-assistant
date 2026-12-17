@@ -170,8 +170,8 @@ export function broadcastRecoveryJobRefused(
       peer: { id: job.sessionId, kind: "dm" },
       clientMessageId: cmid,
     });
-  } catch (err) {
-    void err;
+  } catch {
+    // best-effort: client WS may have closed before recovery-skipped notice was sent
   }
 }
 
@@ -245,8 +245,8 @@ export async function settlePreForwardDispatch(
     if (txClient !== null) {
       try {
         await txClient.query("ROLLBACK");
-      } catch (rollbackErr) {
-        void rollbackErr;
+      } catch {
+        // best-effort: rollback failure on aborted tx still releases client and logs original error
       }
     }
     ctx.bridgeLog?.warn("user-chat-bridge: pre-forward terminalize failed", {
@@ -262,7 +262,7 @@ export async function settlePreForwardDispatch(
   if (redis !== undefined) {
     for (const ref of aborted) {
       await releasePreCheck(redis, ref).catch((err) => {
-        void err;
+        ctx.bridgeLog?.warn("user-chat-bridge: releasePreCheck failed", { err });
       });
     }
   }
@@ -445,7 +445,10 @@ export function ensureDispatchHeartbeat(ctx: BridgeConnectionCtx): void {
           if (!held) dropAdmittedDispatch(ctx, rec.clientMessageId);
         })
         .catch((err) => {
-          void err;
+          ctx.bridgeLog?.warn("user-chat-bridge: dispatch heartbeatLease failed", {
+            dispatchId: rec.dispatchId,
+            err,
+          });
         });
     }
   }, ctx.shared.config.dispatchLeaseHeartbeatMs);
@@ -489,7 +492,10 @@ export function failDispatchPreForward(
           opts?.onTerminal?.();
         })
         .catch((err) => {
-          void err;
+          ctx.bridgeLog?.warn("user-chat-bridge: pauseRecoveryPreReceipt failed", {
+            dispatchId: record.dispatchId,
+            err,
+          });
         });
     } else {
       ctx.shared.trackRecoveryPromise(
@@ -509,7 +515,10 @@ export function failDispatchPreForward(
       if (settled) onTerminal?.();
     })
     .catch((err) => {
-      void err;
+      ctx.bridgeLog?.warn("user-chat-bridge: settlePreForwardDispatch failed", {
+        dispatchId: record.dispatchId,
+        err,
+      });
     });
 }
 
@@ -568,8 +577,8 @@ export function recordBillingRecovery(
       traceId: snap?.traceId ?? null,
     },
     ctx.shared.deps.pgPool,
-  ).catch((err) => {
-    void err;
+  ).catch(() => {
+    // best-effort: friction telemetry write must not disrupt billing recovery path
   });
 }
 

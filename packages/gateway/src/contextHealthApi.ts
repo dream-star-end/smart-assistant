@@ -15,7 +15,7 @@
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { basename } from 'node:path'
 import { isRecord, readBoundedJson, sendJson as kernelSendJson } from '@openclaude/kernel'
-import { withUserError } from '@openclaude/protocol'
+import { isHiddenSystemAgentId, withUserError } from '@openclaude/protocol'
 import {
   archiveMemoryFiles,
   archiveUserSkill,
@@ -33,7 +33,6 @@ import {
   runContextJanitor,
   type SkillUsageDbLike,
 } from '@openclaude/storage'
-import { isHiddenSystemAgentId } from './agentVisibility.js'
 
 const MAX_JSON_BODY_BYTES = 256 * 1024
 

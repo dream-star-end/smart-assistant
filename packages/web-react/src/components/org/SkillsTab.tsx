@@ -13,7 +13,7 @@ import {
   useConfirm,
   useToast,
 } from "../ui";
-import { shortTime } from "../settings/labels";
+import { shortTime } from "../../lib/billingLabels";
 import { orgErrText } from "./orgShared";
 
 type SkillFilter = "all" | "installed" | "available";
@@ -55,12 +55,13 @@ export function SkillsTab({
 
   const canManageSkills = callerRole === "owner" || callerRole === "admin";
 
+  const request = useMemo(() => ({ auth, reloadTick }), [auth, reloadTick]);
   useEffect(() => {
     let alive = true;
     setLoading(true);
     setErr(null);
     api
-      .getOrgSkills(auth)
+      .getOrgSkills(request.auth)
       .then((d) => {
         if (alive) setData(d);
       })
@@ -73,7 +74,7 @@ export function SkillsTab({
     return () => {
       alive = false;
     };
-  }, [auth, reloadTick]);
+  }, [request]);
 
   const installed = data?.installed ?? [];
   const available = data?.available ?? [];

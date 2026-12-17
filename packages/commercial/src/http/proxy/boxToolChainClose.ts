@@ -100,6 +100,7 @@ export async function completeBoxToolChain(
         throw new BoxDurableJournalError("BOX_TOOL_CHAIN_INVALID");
       }
       seen.add(cursor);
+      // sast-ignore: SEC-SAST-UNBOUNDED-LOOP-AWAIT -- bounded by BOX_TOOL_MAX_ROUNDS; PG forbids FOR UPDATE in WITH RECURSIVE and parent pointers must lock in child-to-root order
       const found: { rows: Row[]; rowCount: number | null } = await client.query<Row>(
         `SELECT request_id,state,ctx FROM request_finalize_journal
           WHERE request_id=$1 AND user_id=$2 FOR UPDATE`,
@@ -217,6 +218,7 @@ export async function markBoxToolChainStoppedFailure(
         throw new BoxDurableJournalError("BOX_FAILED_STOP_CHAIN_INVALID");
       }
       seen.add(cursor);
+      // sast-ignore: SEC-SAST-UNBOUNDED-LOOP-AWAIT -- bounded by BOX_TOOL_MAX_ROUNDS; PG forbids FOR UPDATE in WITH RECURSIVE and parent pointers must lock in child-to-root order
       const found: { rows: Row[]; rowCount: number | null } = await client.query<Row>(
         `SELECT request_id,state,ctx FROM request_finalize_journal
           WHERE request_id=$1 AND user_id=$2 FOR UPDATE`,
@@ -366,6 +368,7 @@ export async function markBoxRunExpiredUnproven(
     while (cursor !== null) {
       if (rows.length >= BOX_TOOL_MAX_ROUNDS || seen.has(cursor)) invalid();
       seen.add(cursor);
+      // sast-ignore: SEC-SAST-UNBOUNDED-LOOP-AWAIT -- bounded by BOX_TOOL_MAX_ROUNDS; PG forbids FOR UPDATE in WITH RECURSIVE and parent pointers must lock in child-to-root order
       const found: { rows: Row[]; rowCount: number | null } = await client.query<Row>(
         `SELECT request_id,state,final_credits::text AS final_credits,failure_code,ctx,
             created_at <= NOW() - make_interval(secs => $3::double precision) AS expired,

@@ -12,7 +12,7 @@ import type {
   OrgUsageWindow,
 } from "../../lib/types";
 import { cn, formatCompactCount, formatCredits, groupDigits, ratioPct } from "../../lib/utils";
-import { StatTile } from "../settings/StatTile";
+import { StatTile } from "../ui/StatTile";
 import { Alert, Button, Progress, SegmentedControl, Spinner, useToast } from "../ui";
 import { orgColorVars } from "./module-orgUi";
 import { orgErrText } from "./orgShared";

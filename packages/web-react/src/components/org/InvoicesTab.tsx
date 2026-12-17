@@ -1,5 +1,5 @@
 import { Crown, FileText, Plus, ReceiptText, Users, Wallet } from "lucide-react";
-import { type FormEvent, type ReactNode, useEffect, useMemo, useState } from "react";
+import { type FormEvent, type ComponentProps, useId, useEffect, useMemo, useState } from "react";
 import { api } from "../../lib/api";
 import type {
   AuthSession,
@@ -12,7 +12,7 @@ import type {
 } from "../../lib/types";
 import { cn, formatCentsYuan, formatCredits } from "../../lib/utils";
 import { Alert, Badge, Button, Input, SegmentedControl, Spinner, useToast } from "../ui";
-import { shortTime } from "../settings/labels";
+import { shortTime } from "../../lib/billingLabels";
 import {
   ModuleLedgerPanel,
   ModuleOrdersPanel,
@@ -326,36 +326,28 @@ export function InvoicesTab({
                 )}
               </div>
               <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
-                <FieldBlock label="发票抬头" required>
-                  <Input
-                    value={title}
-                    onChange={(e) => setTitle(e.target.value)}
-                    placeholder="公司全称"
-                    required
-                  />
-                </FieldBlock>
-                <FieldBlock label="税号">
-                  <Input
-                    value={taxId}
-                    onChange={(e) => setTaxId(e.target.value)}
-                    placeholder="统一社会信用代码"
-                  />
-                </FieldBlock>
-                <FieldBlock label="地址">
-                  <Input
-                    value={address}
-                    onChange={(e) => setAddress(e.target.value)}
-                    placeholder="开票地址（选填）"
-                  />
-                </FieldBlock>
-                <FieldBlock label="接收邮箱">
-                  <Input
-                    type="email"
-                    value={email}
-                    onChange={(e) => setEmail(e.target.value)}
-                    placeholder="电子发票接收邮箱（选填）"
-                  />
-                </FieldBlock>
+                <InvoiceInput label="发票抬头"
+                  value={title}
+                  onChange={(e) => setTitle(e.target.value)}
+                  placeholder="公司全称"
+                  required
+                />
+                <InvoiceInput label="税号"
+                  value={taxId}
+                  onChange={(e) => setTaxId(e.target.value)}
+                  placeholder="统一社会信用代码"
+                />
+                <InvoiceInput label="地址"
+                  value={address}
+                  onChange={(e) => setAddress(e.target.value)}
+                  placeholder="开票地址（选填）"
+                />
+                <InvoiceInput label="接收邮箱"
+                  type="email"
+                  value={email}
+                  onChange={(e) => setEmail(e.target.value)}
+                  placeholder="电子发票接收邮箱（选填）"
+                />
               </div>
               <div className="mt-3.5 flex items-center justify-end gap-2">
                 <Button
@@ -518,22 +510,15 @@ export function InvoicesTab({
   );
 }
 
-function FieldBlock({
-  label,
-  required,
-  children,
-}: {
-  label: string;
-  required?: boolean;
-  children: ReactNode;
-}) {
+function InvoiceInput({ label, ...props }: ComponentProps<typeof Input> & { label: string }) {
+  const id = useId();
   return (
-    <label className="block">
+    <label htmlFor={id} className="block">
       <span className="mb-1 block text-meta text-muted">
         {label}
-        {required && <span className="ml-0.5 text-danger">*</span>}
+        {props.required && <span className="ml-0.5 text-danger">*</span>}
       </span>
-      {children}
+      <Input {...props} id={id} />
     </label>
   );
 }

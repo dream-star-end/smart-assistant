@@ -5,8 +5,8 @@ import {
   Pin,
   Upload,
 } from "lucide-react";
-import { useMemo, useRef, useState, type DragEvent, type ReactElement } from "react";
-import { useSignedDownload } from "./chat/media";
+import { useId, useMemo, useRef, useState, type DragEvent, type ReactElement } from "react";
+import { useSignedDownload } from "../hooks/useSignedMedia";
 import { LibraryFileTile } from "./library/LibraryFileVisual";
 import { formatBytes } from "../lib/chat/download";
 import type { AuthSession, ProjectAsset, Session } from "../lib/types";
@@ -159,6 +159,7 @@ function UploadDropzone({
   progress: UploadProgress | null;
   onFiles: (files: File[]) => void;
 }) {
+  const inputId = useId();
   const inputRef = useRef<HTMLInputElement>(null);
   const [dragOver, setDragOver] = useState(false);
 
@@ -174,41 +175,38 @@ function UploadDropzone({
   };
 
   return (
-    <div
-      role="button"
-      tabIndex={0}
-      aria-label="上传参考资料"
-      aria-busy={uploading}
-      onClick={() => inputRef.current?.click()}
-      onKeyDown={(e) => {
-        if (e.key === "Enter" || e.key === " ") {
+    <>
+      <button
+        type="button"
+        aria-controls={inputId}
+        aria-label="上传参考资料"
+        aria-busy={uploading}
+        onClick={() => inputRef.current?.click()}
+        onDragOver={onDragOver}
+        onDragEnter={onDragOver}
+        onDragLeave={() => setDragOver(false)}
+        onDrop={(e) => {
           e.preventDefault();
-          inputRef.current?.click();
-        }
-      }}
-      onDragOver={onDragOver}
-      onDragEnter={onDragOver}
-      onDragLeave={() => setDragOver(false)}
-      onDrop={(e) => {
-        e.preventDefault();
-        setDragOver(false);
-        takeFiles(e.dataTransfer.files);
-      }}
-      className={cn(
-        "oc-surface-recessed flex min-h-11 cursor-pointer flex-col items-center justify-center gap-2 rounded-xl border border-dashed px-4 py-6 text-center outline-none transition-colors focus-visible:ring-2 focus-visible:ring-ring",
-        dragOver ? "border-accent bg-accent-soft text-accent" : "border-border-control text-muted hover:border-accent hover:text-fg",
-        uploading && "pointer-events-none opacity-70",
-      )}
-    >
-      <span className="oc-icon-badge oc-icon-badge-accent size-9 rounded-xl" aria-hidden>
-        {uploading ? <Spinner size={16} className="shrink-0" /> : <Upload size={16} strokeWidth={1.75} className="shrink-0" />}
-      </span>
-      {/* 上传期间拖放区不可再投：进度文案用 status 播报，读屏也知道走到第几个（PA-03）。 */}
-      <span className="text-body font-medium text-fg" role={uploading ? "status" : undefined} aria-live={uploading ? "polite" : undefined}>
-        {uploading ? uploadingLabel(progress) : "点击或拖拽文件到此处上传"}
-      </span>
-      <span className="text-caption text-faint">可一次选择多个文件，单个失败不影响其它</span>
+          setDragOver(false);
+          takeFiles(e.dataTransfer.files);
+        }}
+        className={cn(
+          "oc-surface-recessed flex w-full min-h-11 cursor-pointer flex-col items-center justify-center gap-2 rounded-xl border border-dashed px-4 py-6 text-center outline-none transition-colors focus-visible:ring-2 focus-visible:ring-ring",
+          dragOver ? "border-accent bg-accent-soft text-accent" : "border-border-control text-muted hover:border-accent hover:text-fg",
+          uploading && "pointer-events-none opacity-70",
+        )}
+      >
+        <span className="oc-icon-badge oc-icon-badge-accent size-9 rounded-xl" aria-hidden>
+          {uploading ? <Spinner size={16} className="shrink-0" /> : <Upload size={16} strokeWidth={1.75} className="shrink-0" />}
+        </span>
+        {/* 上传期间拖放区不可再投：进度文案用 status 播报，读屏也知道走到第几个（PA-03）。 */}
+        <span className="text-body font-medium text-fg" role={uploading ? "status" : undefined} aria-live={uploading ? "polite" : undefined}>
+          {uploading ? uploadingLabel(progress) : "点击或拖拽文件到此处上传"}
+        </span>
+        <span className="text-caption text-faint">可一次选择多个文件，单个失败不影响其它</span>
+      </button>
       <input
+        id={inputId}
         ref={inputRef}
         type="file"
         multiple
@@ -220,7 +218,7 @@ function UploadDropzone({
           e.target.value = "";
         }}
       />
-    </div>
+    </>
   );
 }
 
@@ -242,6 +240,7 @@ function AssetRow({
   // 产出物优先下载这一版自己的不可变副本（url）；源路径上的文件可能已被覆盖或删除。
   const src = asset.source === "output" ? asset.url || asset.containerPath : asset.containerPath || asset.url;
   const { state, start, cancel } = useSignedDownload(src, asset.name);
+  const pinId = useId();
   const pinLabel = asset.pinned ? "取消常用" : "设为常用";
 
   return (
@@ -289,9 +288,10 @@ function AssetRow({
       </div>
 
       <div className="flex shrink-0 items-center justify-end gap-1 sm:gap-2">
-        <label className="flex min-h-11 cursor-pointer items-center gap-2 pr-1 sm:min-h-0">
+        <label htmlFor={pinId} className="flex min-h-11 cursor-pointer items-center gap-2 pr-1 sm:min-h-0">
           <span className="text-caption text-muted sm:sr-only">{pinLabel}</span>
           <Switch
+            id={pinId}
             checked={asset.pinned}
             onCheckedChange={onPin}
             aria-label={pinLabel}

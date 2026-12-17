@@ -22,7 +22,7 @@ import {
 } from "../../lib/api/wave4Api";
 import type { AuthSession } from "../../lib/types";
 import { cn } from "../../lib/utils";
-import "./swarmInlineStudio.css";
+import "../ui/swarmInlineStudio.css";
 import {
   Badge,
   Button,

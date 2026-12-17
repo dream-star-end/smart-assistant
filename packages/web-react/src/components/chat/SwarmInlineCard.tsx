@@ -10,13 +10,13 @@ import { memo, useEffect, useMemo, useRef, useState } from "react";
 import { cn } from "../../lib/utils";
 import { Spinner } from "../ui";
 import { StatusPill } from "../ui/StatusPill";
-import { InlineBoardHeader } from "./InlineBoardParts";
-import "./liveActivity.css";
+import { InlineBoardHeader } from "../ui/InlineBoardParts";
+import "../ui/liveActivity.css";
 import { RoundtableInlineCard } from "./RoundtableInlineCard";
 import { isRoundtableSnapshot } from "./roundtableUtils";
 import { SwarmElapsedTicker } from "./SwarmElapsedTicker";
 import { StudioActivityFeed, StudioQuietFooter } from "./SwarmInlineStudioFeed";
-import { liveCrew, resolveStudioRoleMeta } from "./clarvyCrewIdentity";
+import { liveCrew, resolveStudioRoleMeta } from "../ui/clarvyCrewIdentity";
 import {
   StudioArchivedOrStandbyBar,
   StudioMemberSeatCard,

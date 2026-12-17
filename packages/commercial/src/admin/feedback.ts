@@ -68,6 +68,10 @@ const FEEDBACK_COLS = `
   f.priority,
   f.resolution
 `;
+const FEEDBACK_BY_ID = `SELECT ${FEEDBACK_COLS}
+  FROM feedback f LEFT JOIN users u ON u.id = f.user_id
+  WHERE f.id = $1::bigint`;
+const LOCK_FEEDBACK = `${FEEDBACK_BY_ID} FOR UPDATE OF f`;
 
 // ─── List ──────────────────────────────────────────────────────────
 
@@ -225,11 +229,7 @@ export async function ackFeedback(id: string, ctx: AckFeedbackCtx): Promise<Feed
   return tx(async (client) => {
     // 先锁住目标行,避免并发双 ack
     const cur = await client.query<FeedbackRowView>(
-      `SELECT ${FEEDBACK_COLS}
-         FROM feedback f
-         LEFT JOIN users u ON u.id = f.user_id
-        WHERE f.id = $1::bigint
-        FOR UPDATE OF f`,
+      LOCK_FEEDBACK,
       [id],
     );
     if (cur.rows.length === 0) {
@@ -249,9 +249,7 @@ export async function ackFeedback(id: string, ctx: AckFeedbackCtx): Promise<Feed
       [id, ctx.adminId],
     );
     const after = await client.query<FeedbackRowView>(
-      `SELECT ${FEEDBACK_COLS}
-         FROM feedback f LEFT JOIN users u ON u.id = f.user_id
-        WHERE f.id = $1::bigint`,
+      FEEDBACK_BY_ID,
       [id],
     );
     await writeAdminAudit(client, {
@@ -282,9 +280,7 @@ export async function updateFeedbackWorkflow(
 ): Promise<FeedbackRowView> {
   return tx(async (client) => {
     const current = await client.query<FeedbackRowView>(
-      `SELECT ${FEEDBACK_COLS} FROM feedback f
-       LEFT JOIN users u ON u.id=f.user_id
-       WHERE f.id=$1::bigint FOR UPDATE OF f`,
+      LOCK_FEEDBACK,
       [id],
     );
     const before = current.rows[0];
@@ -328,8 +324,7 @@ export async function updateFeedbackWorkflow(
     }
     await client.query(sql, action.kind === "reopen" ? [id] : [id, value]);
     const after = await client.query<FeedbackRowView>(
-      `SELECT ${FEEDBACK_COLS} FROM feedback f
-       LEFT JOIN users u ON u.id=f.user_id WHERE f.id=$1::bigint`,
+      FEEDBACK_BY_ID,
       [id],
     );
     await writeAdminAudit(client, {

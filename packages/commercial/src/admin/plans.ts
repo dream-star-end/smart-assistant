@@ -138,28 +138,37 @@ export async function patchPlan(
 
   return tx(async (client: PoolClient) => {
     const before = await client.query<TopupPlanRowView>(
-      `SELECT ${PLAN_COLS} FROM topup_plans WHERE code = $1 FOR UPDATE`,
+      `SELECT id::text AS id, code, label, amount_cents::text AS amount_cents,
+              credits::text AS credits, sort_order, enabled, created_at, updated_at
+         FROM topup_plans WHERE code = $1 FOR UPDATE`,
       [code],
     );
     if (before.rows.length === 0) throw new PlanNotFoundError(code);
 
-    const sets: string[] = [];
-    const params: unknown[] = [];
-    const push = (col: string, val: unknown): void => {
-      params.push(val); sets.push(`${col} = $${params.length}`);
-    };
-    if (labelNorm !== undefined) push("label", labelNorm);
-    if (amountNorm !== undefined) push("amount_cents", amountNorm);
-    if (creditsNorm !== undefined) push("credits", creditsNorm);
-    if (patch.sort_order !== undefined) push("sort_order", patch.sort_order);
-    if (patch.enabled !== undefined) push("enabled", patch.enabled);
-    sets.push("updated_at = NOW()");
-
-    params.push(code);
     const after = await client.query<TopupPlanRowView>(
-      `UPDATE topup_plans SET ${sets.join(", ")} WHERE code = $${params.length}
-       RETURNING ${PLAN_COLS}`,
-      params,
+      `UPDATE topup_plans
+          SET label        = CASE WHEN $2::boolean THEN $3 ELSE label END,
+              amount_cents = CASE WHEN $4::boolean THEN $5::bigint ELSE amount_cents END,
+              credits      = CASE WHEN $6::boolean THEN $7::bigint ELSE credits END,
+              sort_order   = CASE WHEN $8::boolean THEN $9::integer ELSE sort_order END,
+              enabled      = CASE WHEN $10::boolean THEN $11::boolean ELSE enabled END,
+              updated_at   = NOW()
+        WHERE code = $1
+        RETURNING id::text AS id, code, label, amount_cents::text AS amount_cents,
+                  credits::text AS credits, sort_order, enabled, created_at, updated_at`,
+      [
+        code,
+        labelNorm !== undefined,
+        labelNorm ?? null,
+        amountNorm !== undefined,
+        amountNorm ?? null,
+        creditsNorm !== undefined,
+        creditsNorm ?? null,
+        patch.sort_order !== undefined,
+        patch.sort_order ?? null,
+        patch.enabled !== undefined,
+        patch.enabled ?? null,
+      ],
     );
 
     const b = before.rows[0], a = after.rows[0];

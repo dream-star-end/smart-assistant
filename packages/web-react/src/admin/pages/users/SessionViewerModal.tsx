@@ -1,7 +1,7 @@
 import { Eye, MessageSquareText, RefreshCw } from 'lucide-react'
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { MessageList, type MessageListArchive } from '../../../components/MessageRenderer'
-import { MessageListSkeleton } from '../../../components/chat/HistorySkeleton'
+import { MessageListSkeleton } from '../../../components/ui/HistorySkeleton'
 import type { PermissionRespond } from '../../../components/chat/PermissionCard'
 import {
   captureVisibleVirtualRowAnchor,
@@ -9,7 +9,7 @@ import {
   type VisibleVirtualRowAnchor,
 } from '../../../lib/chat/archivePaging'
 import type { CardCallbacks } from '../../../components/chat/cards'
-import { MediaSignProvider } from '../../../components/chat/media'
+import { MediaSignProvider } from '../../../hooks/useSignedMedia'
 import { Alert, Badge, Button, EmptyState, Modal } from '../../../components/ui'
 import type { ChatMessage } from '../../../lib/chat/model'
 import { DeferredPayloadQueue } from '../../../lib/chat/deferredPayloadQueue'
@@ -201,7 +201,7 @@ export function SessionViewerModal({
       undefined,
       (node, top) => { node.scrollTop = top },
     ).finally(() => settleArchiveAnchor(anchor.token))
-  }, [archiveLoading, messages, settleArchiveAnchor, timelineGeneration])
+  })
 
   const onScroll = useCallback(() => {
     const el = scrollRef.current

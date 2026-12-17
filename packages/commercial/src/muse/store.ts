@@ -164,33 +164,48 @@ export function createPgMuseStore(pool: Pool): MuseStore {
       )
     },
     async markRunning(id, credentialId, fence) {
-      const r = await pool.query(
-        `UPDATE muse_media_jobs
-            SET status = 'running', started_at = NOW(), bridge_credential_id = $2
-          WHERE id = $1 AND status IN ('queued','running')
-          ${fence ? "AND lease_owner=$3 AND durable->>'nonce'=$4 AND lease_until>NOW()" : ''}`,
-        fence ? [id, credentialId, fence.owner, fence.nonce] : [id, credentialId],
-      )
+      const r = fence
+        ? await pool.query(
+            `UPDATE muse_media_jobs
+                SET status = 'running', started_at = NOW(), bridge_credential_id = $2
+              WHERE id = $1 AND status IN ('queued','running')
+                AND lease_owner=$3 AND durable->>'nonce'=$4 AND lease_until>NOW()`,
+            [id, credentialId, fence.owner, fence.nonce],
+          )
+        : await pool.query(
+            `UPDATE muse_media_jobs
+                SET status = 'running', started_at = NOW(), bridge_credential_id = $2
+              WHERE id = $1 AND status IN ('queued','running')`,
+            [id, credentialId],
+          )
       if (fence && r.rowCount !== 1) throw new MuseFenceLost()
     },
     async finishJob(id, fin, fence) {
-      const r = await pool.query(
-        `UPDATE muse_media_jobs
-            SET status = $2, error_code = $3, upstream_error_code = $4, files = $5,
-                muse_artifact_ids = $6, muse_snapshot_id = $7, finished_at = NOW()
-          WHERE id = $1 AND status IN ('queued', 'running')
-          ${fence ? "AND lease_owner=$8 AND durable->>'nonce'=$9 AND lease_until>NOW()" : ''}`,
-        [
-          id,
-          fin.status,
-          fin.errorCode,
-          fin.upstreamErrorCode,
-          fin.files ? JSON.stringify(fin.files) : null,
-          fin.artifactIds,
-          fin.snapshotId,
-          ...(fence ? [fence.owner, fence.nonce] : []),
-        ],
-      )
+      const baseParams = [
+        id,
+        fin.status,
+        fin.errorCode,
+        fin.upstreamErrorCode,
+        fin.files ? JSON.stringify(fin.files) : null,
+        fin.artifactIds,
+        fin.snapshotId,
+      ]
+      const r = fence
+        ? await pool.query(
+            `UPDATE muse_media_jobs
+                SET status = $2, error_code = $3, upstream_error_code = $4, files = $5,
+                    muse_artifact_ids = $6, muse_snapshot_id = $7, finished_at = NOW()
+              WHERE id = $1 AND status IN ('queued', 'running')
+                AND lease_owner=$8 AND durable->>'nonce'=$9 AND lease_until>NOW()`,
+            [...baseParams, fence.owner, fence.nonce],
+          )
+        : await pool.query(
+            `UPDATE muse_media_jobs
+                SET status = $2, error_code = $3, upstream_error_code = $4, files = $5,
+                    muse_artifact_ids = $6, muse_snapshot_id = $7, finished_at = NOW()
+              WHERE id = $1 AND status IN ('queued', 'running')`,
+            baseParams,
+          )
       if (fence && r.rowCount !== 1) {
         // Billing may already have committed success on this very attempt. A different winner
         // (or an expired unbilled writer) must never be reported as this callback's success.

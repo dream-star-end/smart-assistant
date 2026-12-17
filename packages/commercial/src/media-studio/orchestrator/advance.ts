@@ -297,13 +297,13 @@ function buildRequest(
   }
 }
 
-const OWNER_TABLE: Record<string, string> = {
+const OWNER_LOCK_SQL: Partial<Record<Dispatch['ownerKind'], string>> = {
   // A project's music take is owned by the project itself (OCV5-591 M1).
-  music: 'studio_projects',
-  bible: 'studio_assets',
-  shot_frame: 'studio_shots',
-  shot_video: 'studio_shots',
-  line: 'studio_lines',
+  music: 'SELECT 1 FROM studio_projects WHERE id = $1 FOR UPDATE',
+  bible: 'SELECT 1 FROM studio_assets WHERE id = $1 FOR UPDATE',
+  shot_frame: 'SELECT 1 FROM studio_shots WHERE id = $1 FOR UPDATE',
+  shot_video: 'SELECT 1 FROM studio_shots WHERE id = $1 FOR UPDATE',
+  line: 'SELECT 1 FROM studio_lines WHERE id = $1 FOR UPDATE',
 }
 
 /** Dispatch one generation: reserve budget, create the take, enqueue the task bound to it. */
@@ -353,9 +353,9 @@ export async function dispatchRequest(
   const est = provider.estimateMaxCost(req)
   if (!(await reserveBudget(client, ctx.project.id, est))) return 'budget'
   // Lock the owner so two dispatches can never compute the same next version (plan r1 P1-2).
-  await client.query(`SELECT 1 FROM ${OWNER_TABLE[d.ownerKind]} WHERE id = $1 FOR UPDATE`, [
-    d.ownerId,
-  ])
+  const lockSql = OWNER_LOCK_SQL[d.ownerKind]
+  if (!lockSql || typeof lockSql !== 'string') throw new Error('Invalid studio dispatch owner')
+  await client.query(lockSql, [d.ownerId])
   const v = await client.query<{ next: number }>(
     'SELECT COALESCE(MAX(version), 0) + 1 AS next FROM studio_takes WHERE owner_kind = $1 AND owner_id = $2',
     [d.ownerKind, d.ownerId],
@@ -457,8 +457,23 @@ async function apply(
   ctx: NonNullable<Awaited<ReturnType<typeof loadState>>>,
   actions: Action[],
 ): Promise<void> {
+  // Reservations and events are ordered. A pause must stop even the next batch.
+  for (let start = 0; start < actions.length; start += 8) {
+    if (await applyBatch(client, deps, ctx, actions, start)) return
+  }
+}
+
+async function applyBatch(
+  client: PoolClient,
+  deps: AdvanceDeps,
+  ctx: NonNullable<Awaited<ReturnType<typeof loadState>>>,
+  actions: Action[],
+  start: number,
+): Promise<boolean> {
   const id = ctx.project.id
-  for (const a of actions) {
+  for (let i = 0; i < 8; i++) {
+    const a = actions[start + i]
+    if (!a) break
     if (a.type === 'enqueue_plan') {
       const held = await reserveDirectorStep(client, deps.qa, id)
       if (held === 'unpriced') {
@@ -492,7 +507,7 @@ async function apply(
             message: '预算不够下一步了，已暂停。调高预算后点“继续”。',
           })
         }
-        return
+        return true
       }
       const rev = await client.query<{ rev: number }>(
         'SELECT rev FROM studio_projects WHERE id = $1',
@@ -522,7 +537,7 @@ async function apply(
         await appendStudioEvent(client, id, 'budget.exhausted', {
           message: '预算不够下一步了，已暂停。调高预算后点“继续”。',
         })
-        return
+        return true
       }
       if (r === 'no_provider') {
         const d = a.dispatch
@@ -562,7 +577,7 @@ async function apply(
               WHERE id = $1 AND status = 'running'`,
             [id],
           )
-          return
+          return true
         }
       }
     } else if (a.type === 'dispatch_qa') {
@@ -575,7 +590,7 @@ async function apply(
         await appendStudioEvent(client, id, 'budget.exhausted', {
           message: '预算不够做质检了，已暂停。调高预算后点“继续”。',
         })
-        return
+        return true
       }
     } else if (a.type === 'lock_bible') {
       await client.query(
@@ -651,6 +666,7 @@ async function apply(
       })
     }
   }
+  return false
 }
 
 /** Advance once. Returns false when another process holds the project's advance lock. */

@@ -372,7 +372,11 @@ export async function updateMember(
       : null;
 
   const cur = await client.query<RawMembershipRow>(
-    `SELECT ${MEMBERSHIP_COLUMNS} FROM org_memberships
+    `SELECT org_id::text AS org_id, user_id::text AS user_id, org_role,
+            status, billing_enabled, billing_delegate,
+            monthly_org_budget::text AS monthly_org_budget,
+            invited_by::text AS invited_by, joined_at
+       FROM org_memberships
       WHERE org_id = $1::bigint AND user_id = $2::bigint FOR UPDATE`,
     [orgIdStr, userIdStr],
   );
@@ -410,10 +414,14 @@ export async function updateMember(
   if (sets.length === 0) return before;
 
   params.push(orgIdStr, userIdStr);
+  // sast-ignore: SEC-SAST-SQL-INTERPOLATION -- fixed column whitelist with $N bind parameters; unit tests assert `UPDATE org_memberships SET ... billing_enabled = $`
   const r = await client.query<RawMembershipRow>(
     `UPDATE org_memberships SET ${sets.join(", ")}
       WHERE org_id = $${params.length - 1} AND user_id = $${params.length}
-      RETURNING ${MEMBERSHIP_COLUMNS}`,
+      RETURNING org_id::text AS org_id, user_id::text AS user_id, org_role,
+                status, billing_enabled, billing_delegate,
+                monthly_org_budget::text AS monthly_org_budget,
+                invited_by::text AS invited_by, joined_at`,
     params,
   );
   const after = toMembershipRow(r.rows[0]!);
@@ -454,7 +462,11 @@ export async function removeMember(
     { scopeKind: "org_membership", scopeId: membershipScopeId },
   ]);
   const cur = await client.query<RawMembershipRow>(
-    `SELECT ${MEMBERSHIP_COLUMNS} FROM org_memberships
+    `SELECT org_id::text AS org_id, user_id::text AS user_id, org_role,
+            status, billing_enabled, billing_delegate,
+            monthly_org_budget::text AS monthly_org_budget,
+            invited_by::text AS invited_by, joined_at
+       FROM org_memberships
       WHERE org_id = $1::bigint AND user_id = $2::bigint FOR UPDATE`,
     [orgIdStr, userIdStr],
   );

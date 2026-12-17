@@ -79,6 +79,23 @@ const TRANSITION_ACCOUNT_COLUMNS = `c.id::text AS id, c.user_id::int AS user_id,
   c.plugin_write_preapproval_disclaimer_version,
   c.plugin_write_preapproval_accepted_at, c.status, c.meta, c.revoked_at`
 
+const INSTALLS = `SELECT i.id::text, i.user_id::int, i.version_id::text,
+        i.artifact_hash, i.agent_ids
+   FROM marketplace_installs i
+  WHERE i.slug = $1 AND i.uninstalled_at IS NULL
+  ORDER BY i.user_id, i.id`
+const ACCOUNTS = `SELECT ${TRANSITION_ACCOUNT_COLUMNS}
+   FROM connections c
+   JOIN marketplace_installs i
+     ON i.user_id = c.user_id AND i.slug = c.provider
+    AND i.uninstalled_at IS NULL
+  WHERE c.provider = $1 AND c.revoked_at IS NULL
+  ORDER BY c.user_id, c.id`
+const CENSUS_SQL = {
+  read: { installs: INSTALLS, accounts: ACCOUNTS },
+  lock: { installs: `${INSTALLS} FOR UPDATE OF i`, accounts: `${ACCOUNTS} FOR UPDATE OF c` },
+} as const
+
 async function readCensus(
   runner: Pool | PoolClient,
   slug: string,
@@ -89,28 +106,11 @@ async function readCensus(
        FROM marketplace_skill_listings WHERE slug = $1`,
     [slug],
   )
-  const suffix = lockRows ? ' FOR UPDATE OF i' : ''
-  const installs = await runner.query<InstallCensusRow>(
-    `SELECT i.id::text, i.user_id::int, i.version_id::text,
-            i.artifact_hash, i.agent_ids
-       FROM marketplace_installs i
-      WHERE i.slug = $1 AND i.uninstalled_at IS NULL
-      ORDER BY i.user_id, i.id${suffix}`,
-    [slug],
-  )
-  const accountSuffix = lockRows ? ' FOR UPDATE OF c' : ''
+  const statements = lockRows ? CENSUS_SQL.lock : CENSUS_SQL.read
+  const installs = await runner.query<InstallCensusRow>(statements.installs, [slug])
   // Orphan accounts deliberately remain untouched and visible for unlink. Only
   // an account backed by an active install participates in the version cutover.
-  const accounts = await runner.query<PluginAccountRow>(
-    `SELECT ${TRANSITION_ACCOUNT_COLUMNS}
-       FROM connections c
-       JOIN marketplace_installs i
-         ON i.user_id = c.user_id AND i.slug = c.provider
-        AND i.uninstalled_at IS NULL
-      WHERE c.provider = $1 AND c.revoked_at IS NULL
-      ORDER BY c.user_id, c.id${accountSuffix}`,
-    [slug],
-  )
+  const accounts = await runner.query<PluginAccountRow>(statements.accounts, [slug])
   return {
     currentVersionId: listing.rows[0]?.current_version_id ?? null,
     installs: installs.rows,
@@ -345,7 +345,15 @@ export async function transitionOfficialManagedBrowserPluginVersion(input: {
     ? scopeFingerprint(input.expectedScope)
     : null
   const deadline = Date.now() + TRANSITION_DEADLINE_MS
-  for (;;) {
+  // Every retry sleeps RETRY_DELAY_MS. Bound attempts even if the wall clock rolls back.
+  const attempts = Math.ceil(TRANSITION_DEADLINE_MS / RETRY_DELAY_MS)
+  for (let i = 0; i < attempts; i++) {
+    const result = await tryTransition(i + 1 < attempts)
+    if (result) return result
+  }
+  throw new Error('official managed-browser transition deadline exceeded')
+
+  async function tryTransition(canRetry: boolean): Promise<OfficialManagedBrowserTransitionResult | null> {
     const discovered = await readCensus(pool, input.slug, false)
     if (expectedScopeFingerprint) assertExpectedScope(discovered, expectedScopeFingerprint)
     let leases: PluginAccountLease[] = []
@@ -358,10 +366,10 @@ export async function transitionOfficialManagedBrowserPluginVersion(input: {
       if (
         error instanceof PluginAccountLeaseError &&
         error.code === 'LEASE_BUSY' &&
-        Date.now() + RETRY_DELAY_MS < deadline
+        canRetry && Date.now() + RETRY_DELAY_MS < deadline
       ) {
         await sleep(RETRY_DELAY_MS)
-        continue
+        return null
       }
       throw error
     }
@@ -538,11 +546,11 @@ export async function transitionOfficialManagedBrowserPluginVersion(input: {
       }
     } catch (error) {
       if (began && client) await client.query('ROLLBACK').catch(() => {})
-      if (error instanceof CensusChangedError && Date.now() + RETRY_DELAY_MS < deadline) {
+      if (error instanceof CensusChangedError && canRetry && Date.now() + RETRY_DELAY_MS < deadline) {
         await releaseAll(leases)
         leases = []
         await sleep(RETRY_DELAY_MS)
-        continue
+        return null
       }
       throw error
     } finally {

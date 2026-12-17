@@ -78,6 +78,7 @@ async function defaultIsSocketReady(socketPath: string): Promise<boolean> {
     const st = await lstat(socketPath)
     return st.isSocket() && !st.isSymbolicLink()
   } catch (err) {
+    // best-effort: socket path does not exist yet while ControlMaster is starting
     void err
     return false
   }
@@ -186,7 +187,7 @@ export class RemotePoolSshMuxPool implements RemotePoolSshMuxPort {
         }
         return true
       } catch (err) {
-        void err
+        console.warn('[sshMuxPool] ensureMuxRootAsync failed:', err)
         return false
       }
     })()
@@ -276,8 +277,8 @@ export class RemotePoolSshMuxPool implements RemotePoolSshMuxPort {
       if (this.closed || slot.closed) return false
       try {
         await rm(slot.socketPath, { force: true })
-      } catch (err) {
-        void err
+      } catch {
+        // best-effort: stale socket path may already be absent before ControlMaster spawn
       }
       if (this.closed || slot.closed) return false
 
@@ -285,7 +286,7 @@ export class RemotePoolSshMuxPool implements RemotePoolSshMuxPort {
       try {
         child = this.spawnMaster(buildPinnedSshMasterArgs(slot.target, slot.socketPath))
       } catch (err) {
-        void err
+        console.warn('[sshMuxPool] failed to spawn SSH ControlMaster:', err)
         slot.closed = true
         return false
       }
@@ -301,9 +302,8 @@ export class RemotePoolSshMuxPool implements RemotePoolSshMuxPort {
         slot.alive = false
         slot.ready = false
         slot.closed = true
-        void rm(slot.socketPath, { force: true }).catch((err) => {
-          void err
-        })
+        // best-effort: unlink ControlMaster socket on process exit; file may already be gone
+        void rm(slot.socketPath, { force: true }).catch(() => {})
         this.pruneDeadSlots(slot.key)
       }
       child.once('error', markDead)
@@ -324,16 +324,15 @@ export class RemotePoolSshMuxPool implements RemotePoolSshMuxPort {
       if (!exited) {
         try {
           child.kill('SIGTERM')
-        } catch (err) {
-          void err
+        } catch {
+          // best-effort: ControlMaster process may have exited between timeout check and SIGTERM
         }
       }
       slot.alive = false
       slot.ready = false
       slot.closed = true
-      await rm(slot.socketPath, { force: true }).catch((err) => {
-        void err
-      })
+      // best-effort: clean up ControlMaster socket after failed or timed-out startup
+      await rm(slot.socketPath, { force: true }).catch(() => {})
       this.pruneDeadSlots(slot.key)
       return false
     })().finally(() => {
@@ -401,8 +400,8 @@ export class RemotePoolSshMuxPool implements RemotePoolSshMuxPort {
     if (child && child.exitCode === null && !child.killed) {
       try {
         child.kill('SIGTERM')
-      } catch (err) {
-        void err
+      } catch {
+        // best-effort: ControlMaster child may have already exited before teardown SIGTERM
       }
       await new Promise<void>((resolve) => {
         let done = false
@@ -415,17 +414,16 @@ export class RemotePoolSshMuxPool implements RemotePoolSshMuxPort {
         const timer = setTimeout(() => {
           try {
             child.kill('SIGKILL')
-          } catch (err) {
-            void err
+          } catch {
+            // best-effort: ControlMaster child may have exited just before SIGKILL escalation
           }
           finish()
         }, 1_000)
         child.once('exit', finish)
       })
     }
-    await rm(slot.socketPath, { force: true }).catch((err) => {
-      void err
-    })
+    // best-effort: remove ControlMaster socket on slot teardown; may already be unlinked
+    await rm(slot.socketPath, { force: true }).catch(() => {})
     this.pruneDeadSlots(slot.key)
   }
 

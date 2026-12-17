@@ -2,7 +2,7 @@ import type { SwarmSnapshot } from "@openclaude/protocol/browser";
 import { Activity, AlertTriangle, OctagonX, ShieldAlert } from "lucide-react";
 import { cn } from "../../lib/utils";
 import { Button } from "../ui";
-import "./swarmInlineStudio.css";
+import "../ui/swarmInlineStudio.css";
 import { SwarmElapsedTicker } from "./SwarmElapsedTicker";
 import type { detectSwarmAlerts, summarizeSwarmCounts } from "./swarmUtils";
 

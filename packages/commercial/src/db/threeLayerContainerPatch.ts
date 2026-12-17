@@ -31,7 +31,62 @@ const RESERVED_PROMPT_META_KEYS = new Set<string>([
   '_capsuleMeta',
 ])
 
-const POINTER_SELECT_COLUMNS = `user_id, session_key, placement_epoch, pool_kind, engine, native_session_id, operation_id, profile_id, capsule_id, history_json, rejected_ids_json, prompt_cache_meta_json, usage_baseline_json, history_context_version, promoted_from_history, migration_state, active_migration_id, updated_at, created_at`
+const POINTER_SELECT_COLUMNS = 'user_id, session_key, placement_epoch, pool_kind, engine, native_session_id, operation_id, profile_id, capsule_id, history_json, rejected_ids_json, prompt_cache_meta_json, usage_baseline_json, history_context_version, promoted_from_history, migration_state, active_migration_id, updated_at, created_at'
+
+const POINTER_SQL = {
+  lock: `SELECT ${POINTER_SELECT_COLUMNS}
+     FROM session_engine_pointers
+    WHERE user_id = $1 AND session_key = $2
+    FOR UPDATE`,
+  insertResume: `INSERT INTO session_engine_pointers (
+     user_id, session_key, placement_epoch, pool_kind, engine,
+     native_session_id, history_json, rejected_ids_json,
+     usage_baseline_json, history_context_version, promoted_from_history
+   ) VALUES ($1, $2, 1, 'local_container', $3, $4, $5::jsonb, $6::jsonb, $7::jsonb, $8, $9)
+   RETURNING ${POINTER_SELECT_COLUMNS}`,
+  updateResume: `UPDATE session_engine_pointers
+      SET engine = $3,
+          native_session_id = $4,
+          history_json = $5::jsonb,
+          rejected_ids_json = $6::jsonb,
+          usage_baseline_json = $7::jsonb,
+          history_context_version = $8,
+          promoted_from_history = $9,
+          updated_at = NOW()
+    WHERE user_id = $1
+      AND session_key = $2
+      AND placement_epoch = $10
+      AND migration_state = 'active'
+    RETURNING ${POINTER_SELECT_COLUMNS}`,
+  insertPrompt: `INSERT INTO session_engine_pointers (
+     user_id, session_key, placement_epoch, pool_kind, engine,
+     native_session_id, prompt_cache_meta_json
+   ) VALUES ($1, $2, 1, 'local_container', $3, $4, $5::jsonb)
+   RETURNING ${POINTER_SELECT_COLUMNS}`,
+  updatePrompt: `UPDATE session_engine_pointers
+      SET prompt_cache_meta_json = $3::jsonb,
+          updated_at = NOW()
+    WHERE user_id = $1
+      AND session_key = $2
+      AND placement_epoch = $4
+      AND migration_state = 'active'
+    RETURNING ${POINTER_SELECT_COLUMNS}`,
+  insertCapsule: `INSERT INTO session_engine_pointers (
+     user_id, session_key, placement_epoch, pool_kind, engine,
+     native_session_id, capsule_id, prompt_cache_meta_json, usage_baseline_json
+   ) VALUES ($1, $2, 1, 'local_container', $3, $4, $5, $6::jsonb, $7::jsonb)
+   RETURNING ${POINTER_SELECT_COLUMNS}`,
+  updateCapsule: `UPDATE session_engine_pointers
+      SET capsule_id = $3,
+          prompt_cache_meta_json = $4::jsonb,
+          usage_baseline_json = $5::jsonb,
+          updated_at = NOW()
+    WHERE user_id = $1
+      AND session_key = $2
+      AND placement_epoch = $6
+      AND migration_state = 'active'
+    RETURNING ${POINTER_SELECT_COLUMNS}`,
+} as const
 
 interface PointerRow extends Record<string, unknown> {
   user_id: string | number
@@ -199,10 +254,7 @@ export async function patchContainerResumePointer(
       `session-migrate:${uid}:${input.sessionKey}`,
     ])
     const existingRes = await client.query<PointerRow>(
-      `SELECT ${POINTER_SELECT_COLUMNS}
-         FROM session_engine_pointers
-        WHERE user_id = $1 AND session_key = $2
-        FOR UPDATE`,
+      POINTER_SQL.lock,
       [uid, input.sessionKey],
     )
     const existing = existingRes.rows[0] ? mapRow(existingRes.rows[0]) : null
@@ -263,12 +315,7 @@ export async function patchContainerResumePointer(
 
     if (!existing) {
       const inserted = await client.query<PointerRow>(
-        `INSERT INTO session_engine_pointers (
-           user_id, session_key, placement_epoch, pool_kind, engine,
-           native_session_id, history_json, rejected_ids_json,
-           usage_baseline_json, history_context_version, promoted_from_history
-         ) VALUES ($1, $2, 1, 'local_container', $3, $4, $5::jsonb, $6::jsonb, $7::jsonb, $8, $9)
-         RETURNING ${POINTER_SELECT_COLUMNS}`,
+        POINTER_SQL.insertResume,
         [
           uid,
           input.sessionKey,
@@ -288,20 +335,7 @@ export async function patchContainerResumePointer(
     // capsule_id, prompt_cache_meta_json (preserving pendingInstallMigration /
     // _capsuleMeta / promptState), migration_state, or active_migration_id.
     const updated = await client.query<PointerRow>(
-      `UPDATE session_engine_pointers
-          SET engine = $3,
-              native_session_id = $4,
-              history_json = $5::jsonb,
-              rejected_ids_json = $6::jsonb,
-              usage_baseline_json = $7::jsonb,
-              history_context_version = $8,
-              promoted_from_history = $9,
-              updated_at = NOW()
-        WHERE user_id = $1
-          AND session_key = $2
-          AND placement_epoch = $10
-          AND migration_state = 'active'
-        RETURNING ${POINTER_SELECT_COLUMNS}`,
+      POINTER_SQL.updateResume,
       [
         uid,
         input.sessionKey,
@@ -354,10 +388,7 @@ export async function patchContainerPromptState(
       `session-migrate:${uid}:${input.sessionKey}`,
     ])
     const existingRes = await client.query<PointerRow>(
-      `SELECT ${POINTER_SELECT_COLUMNS}
-         FROM session_engine_pointers
-        WHERE user_id = $1 AND session_key = $2
-        FOR UPDATE`,
+      POINTER_SQL.lock,
       [uid, input.sessionKey],
     )
     const existing = existingRes.rows[0] ? mapRow(existingRes.rows[0]) : null
@@ -395,25 +426,14 @@ export async function patchContainerPromptState(
 
     if (!existing) {
       const inserted = await client.query<PointerRow>(
-        `INSERT INTO session_engine_pointers (
-           user_id, session_key, placement_epoch, pool_kind, engine,
-           native_session_id, prompt_cache_meta_json
-         ) VALUES ($1, $2, 1, 'local_container', $3, $4, $5::jsonb)
-         RETURNING ${POINTER_SELECT_COLUMNS}`,
+        POINTER_SQL.insertPrompt,
         [uid, input.sessionKey, input.engine, stamped.conversationId, JSON.stringify(mergedMeta)],
       )
       return mapRow(inserted.rows[0]!)
     }
 
     const updated = await client.query<PointerRow>(
-      `UPDATE session_engine_pointers
-          SET prompt_cache_meta_json = $3::jsonb,
-              updated_at = NOW()
-        WHERE user_id = $1
-          AND session_key = $2
-          AND placement_epoch = $4
-          AND migration_state = 'active'
-        RETURNING ${POINTER_SELECT_COLUMNS}`,
+      POINTER_SQL.updatePrompt,
       [uid, input.sessionKey, JSON.stringify(mergedMeta), existing.placementEpoch],
     )
     if (updated.rows.length === 0) {
@@ -462,10 +482,7 @@ export async function patchContainerCapsuleRef(
       `session-migrate:${uid}:${input.sessionKey}`,
     ])
     const existingRes = await client.query<PointerRow>(
-      `SELECT ${POINTER_SELECT_COLUMNS}
-         FROM session_engine_pointers
-        WHERE user_id = $1 AND session_key = $2
-        FOR UPDATE`,
+      POINTER_SQL.lock,
       [uid, input.sessionKey],
     )
     const existing = existingRes.rows[0] ? mapRow(existingRes.rows[0]) : null
@@ -497,11 +514,7 @@ export async function patchContainerCapsuleRef(
 
     if (!existing) {
       const inserted = await client.query<PointerRow>(
-        `INSERT INTO session_engine_pointers (
-           user_id, session_key, placement_epoch, pool_kind, engine,
-           native_session_id, capsule_id, prompt_cache_meta_json, usage_baseline_json
-         ) VALUES ($1, $2, 1, 'local_container', $3, $4, $5, $6::jsonb, $7::jsonb)
-         RETURNING ${POINTER_SELECT_COLUMNS}`,
+        POINTER_SQL.insertCapsule,
         [
           uid,
           input.sessionKey,
@@ -516,16 +529,7 @@ export async function patchContainerCapsuleRef(
     }
 
     const updated = await client.query<PointerRow>(
-      `UPDATE session_engine_pointers
-          SET capsule_id = $3,
-              prompt_cache_meta_json = $4::jsonb,
-              usage_baseline_json = $5::jsonb,
-              updated_at = NOW()
-        WHERE user_id = $1
-          AND session_key = $2
-          AND placement_epoch = $6
-          AND migration_state = 'active'
-        RETURNING ${POINTER_SELECT_COLUMNS}`,
+      POINTER_SQL.updateCapsule,
       [
         uid,
         input.sessionKey,

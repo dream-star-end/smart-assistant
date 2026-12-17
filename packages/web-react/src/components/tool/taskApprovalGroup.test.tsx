@@ -22,11 +22,10 @@ import {
   type ToolCardActions,
 } from "./context";
 import { TaskApprovalCard } from "./taskApprovalCard";
-import { preloadTaskApprovalGroup } from "./taskApprovalCoalesce";
+import { coalesceTaskApprovalGroups, preloadTaskApprovalGroup } from "./taskApprovalCoalesce";
 import {
   TaskApprovalGroupFooter,
   TaskApprovalGroupProvider,
-  coalesceTaskApprovalGroups,
   formatTaskApprovalSummary,
 } from "./taskApprovalGroup";
 

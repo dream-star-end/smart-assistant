@@ -224,7 +224,11 @@ export async function createInvoiceRequest(
       `INSERT INTO org_invoice_requests
          (org_id, order_ids, amount_cents, profile_snapshot, status, requested_by)
        VALUES ($1::bigint, $2::bigint[], $3::bigint, $4::jsonb, 'pending', $5::bigint)
-       RETURNING ${REQUEST_COLUMNS}`,
+       RETURNING id::text AS id, org_id::text AS org_id,
+         ARRAY(SELECT unnest(order_ids)::text) AS order_ids,
+         amount_cents::text AS amount_cents, profile_snapshot, status,
+         requested_by::text AS requested_by, admin_note,
+         processed_by::text AS processed_by, processed_at, created_at`,
       [orgId, orderIds, amountCents, JSON.stringify(snapshot), requestedBy],
     );
     return r.rows[0];
@@ -307,7 +311,11 @@ export async function processInvoiceRequest(
       `UPDATE org_invoice_requests
           SET status = $2, admin_note = $3, processed_by = $4::bigint, processed_at = NOW()
         WHERE id = $1::bigint
-        RETURNING ${REQUEST_COLUMNS}`,
+        RETURNING id::text AS id, org_id::text AS org_id,
+          ARRAY(SELECT unnest(order_ids)::text) AS order_ids,
+          amount_cents::text AS amount_cents, profile_snapshot, status,
+          requested_by::text AS requested_by, admin_note,
+          processed_by::text AS processed_by, processed_at, created_at`,
       [id, status, adminNote, ctx.adminId],
     );
     await writeAdminAudit(client, {

@@ -1,4 +1,4 @@
-import { ReadOnlySystemActionsBoundary } from "./iui/ReadOnlySystemActionsBoundary";
+import { ReadOnlySystemActionsBoundary } from "../lib/chat/ReadOnlySystemActionsBoundary";
 /**
  * P5 会话渲染入口（门面）。
  *

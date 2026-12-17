@@ -18,7 +18,7 @@ import {
 import { type ReactNode, useId, useMemo, useState } from "react";
 import { cn } from "../../lib/utils";
 import { OptionsBlock } from "../RichBlocks";
-import { chatInteractionUnavailableText, useChatInteraction } from "../tool/context";
+import { chatInteractionUnavailableText, useChatInteraction } from "../../lib/chat/tool/context";
 import type {
   CalloutSpec,
   ChoiceSpec,

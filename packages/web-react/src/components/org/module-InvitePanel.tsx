@@ -21,7 +21,7 @@ import {
   type SelectOption,
   useToast,
 } from "../ui";
-import { shortTime } from "../settings/labels";
+import { shortTime } from "../../lib/billingLabels";
 import { formatDateCompact, MAX_BATCH_INVITE_EMAILS, parseBatchEmails } from "./module-orgUi";
 import { orgErrText, orgRoleLabel } from "./orgShared";
 

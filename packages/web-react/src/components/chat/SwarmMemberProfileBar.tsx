@@ -18,9 +18,9 @@ import { memo, useState } from "react";
 import { cn } from "../../lib/utils";
 import { Badge } from "../ui";
 import { ModelFamilyIcon } from "../ui/ModelFamilyIcons";
-import "./swarmInlineStudio.css";
-import { CrewAvatar, deskPalette } from "./ClarvyCrew";
-import { crewNames, resolveStudioRoleMeta } from "./clarvyCrewIdentity";
+import "../ui/swarmInlineStudio.css";
+import { CrewAvatar, deskPalette } from "../ui/ClarvyCrew";
+import { crewNames, resolveStudioRoleMeta } from "../ui/clarvyCrewIdentity";
 import {
   formatCompactTokenCount,
   formatTelemetryDuration,

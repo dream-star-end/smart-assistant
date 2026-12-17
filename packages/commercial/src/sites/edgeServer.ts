@@ -5,9 +5,9 @@ import { join, sep } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { recordDeploymentAndPruneReleases } from './edgeDeployments.js'
 import {
-  DEFAULT_SITE_MAX_TOTAL_BYTES, SITE_AUTH_COOKIE_NAME, SITE_EDGE_PREFIX, SITE_EDGE_V2_PREFIX,
-  SITE_EDGE_SIGNATURE_WINDOW_SEC, SITE_PREVIEW_COOKIE_NAME, SITE_PREVIEW_TTL_SEC, SITE_SERVER_API_PATH,
-  type SitePreviewTokenPayload, SitesError, decodeSiteBundle, signSitePreviewToken, validateSiteSlug,
+  DEFAULT_SITE_MAX_TOTAL_BYTES, SITE_EDGE_PREFIX, SITE_EDGE_V2_PREFIX,
+  SITE_EDGE_SIGNATURE_WINDOW_SEC, SITE_PREVIEW_COOKIE_NAME, SITE_SERVER_API_PATH,
+  type SitePreviewTokenPayload, SitesError, decodeSiteBundle, validateSiteSlug,
   verifyEdgeHeaderSignature, verifySitePreviewToken,
 } from './types.js'
 import { EdgeAnalyticsStore } from './edgeAnalytics.js'
@@ -21,7 +21,6 @@ import {
   resolveControlPlaneOriginForSlug,
   sendJsonResponse,
   sendSiteHtml,
-  setPublicSiteSecurityHeaders,
   writeFileAtomic,
 } from './edgeHealthAndDbBackup.js'
 import { EdgeLogsRing } from './edgeLogsRing.js'
@@ -42,11 +41,11 @@ import {
   matchControlApiRoute,
   tryHandleControlReadOrOps,
 } from './edgeServerHandlers.js'
+import { enforcePasswordGate, tryHandlePreviewRoute } from './edgePublicAuth.js'
 import {
   type EdgeMetaEnvelopeExt, SITE_DB_MAX_BACKUP_BYTES, SITE_DB_MAX_CONCURRENT_RESTORES,
   SQLITE_HEADER_MAGIC, extractAllowIndexingFromHeader, extractSubdomainSlug,
-  isSiteIndexingAllowed, parseCookies, renderStatusHtml, renderUnlockHtml, sanitizeRedirectTarget,
-  sitePreviewBridgeScript,
+  isSiteIndexingAllowed, parseCookies, renderStatusHtml,
 } from './edgeSharedTypes.js'
 import { computeEnvMapDigest, sealEdgeEnvMap, unsealEdgeEnvMap } from './envCrypto.js'
 
@@ -1076,80 +1075,14 @@ export function createSitesEdgeServer(opts: SitesEdgeServerOptions): {
       req.headers['x-forwarded-proto'] === 'https' ||
       (req.socket as { encrypted?: boolean }).encrypted === true
 
-    if (method === 'GET' && url.pathname === '/__oc_site_preview_bootstrap') {
-      const rawCode = url.searchParams.get('code') ?? undefined
-      const previewFiles = await resolveSiteFiles(slug, true)
-      const payload = previewFiles
-        ? verifySitePreviewToken({
-            secret: opts.secret,
-            token: rawCode,
-            expectedSlug: slug,
-            expectedKind: 'boot',
-          })
-        : null
-      const minAcl = previewFiles?.meta.previewAclVersion ?? 1
-      if (
-        !previewFiles ||
-        !payload ||
-        !payload.nonce ||
-        (previewFiles.meta.siteId && payload.siteId !== previewFiles.meta.siteId) ||
-        payload.aclVersion < minAcl ||
-        !consumePreviewBootNonce(payload.nonce, payload.expSec)
-      ) {
-        sendSiteHtml(
-          res,
-          401,
-          renderStatusHtml('预览授权无效', '预览令牌已失效或已使用，请回到站点页面重新打开实时编辑。'),
-          true,
-          true,
-        )
-        return
-      }
-      const sessExpSec = Math.floor(Date.now() / 1000) + SITE_PREVIEW_TTL_SEC
-      const sessionCookieToken = signSitePreviewToken({
+    if (
+      await tryHandlePreviewRoute(req, res, url, slug, method, isHttps, {
         secret: opts.secret,
-        kind: 'sess',
-        siteId: payload.siteId,
-        slug,
-        parentOrigin: payload.parentOrigin,
-        aclVersion: payload.aclVersion,
-        expSec: sessExpSec,
+        resolveSiteFiles,
+        resolvePreviewSession,
+        consumePreviewBootNonce,
       })
-      const cookieParts = [
-        `${SITE_PREVIEW_COOKIE_NAME}=${sessionCookieToken}`,
-        'Path=/',
-        'HttpOnly',
-        `Max-Age=${SITE_PREVIEW_TTL_SEC}`,
-        ...(isHttps ? ['Secure', 'SameSite=None', 'Partitioned'] : ['SameSite=Lax']),
-      ]
-      res.statusCode = 302
-      res.setHeader('Set-Cookie', cookieParts.join('; '))
-      res.setHeader('Location', sanitizeRedirectTarget(url.searchParams.get('path')))
-      res.setHeader('Cache-Control', 'no-store')
-      res.setHeader('Referrer-Policy', 'no-referrer')
-      res.setHeader('Content-Security-Policy', `frame-ancestors ${payload.parentOrigin}`)
-      res.end()
-      return
-    }
-
-    if (method === 'GET' && url.pathname === '/__oc_site_preview_bridge.js') {
-      const previewFiles = await resolveSiteFiles(slug, true)
-      const session = previewFiles ? resolvePreviewSession(req, slug, previewFiles.meta) : null
-      if (!session) {
-        res.statusCode = 404
-        res.setHeader('Cache-Control', 'no-store')
-        res.end('not found')
-        return
-      }
-      const script = Buffer.from(sitePreviewBridgeScript(session.parentOrigin), 'utf8')
-      res.statusCode = 200
-      res.setHeader('Content-Type', 'application/javascript; charset=utf-8')
-      res.setHeader('Cache-Control', 'no-store')
-      res.setHeader('Referrer-Policy', 'no-referrer')
-      res.setHeader('X-Content-Type-Options', 'nosniff')
-      res.setHeader('Content-Security-Policy', `frame-ancestors ${session.parentOrigin}`)
-      res.setHeader('Content-Length', String(script.length))
-      res.end(script)
+    ) {
       return
     }
 
@@ -1182,130 +1115,25 @@ export function createSitesEdgeServer(opts: SitesEdgeServerOptions): {
     }
 
     if (meta.visibility === 'password' && !previewSession) {
-      if (method === 'POST' && url.pathname === '/__oc_site_unlock') {
-        const limitKey = `${visitorIp}:${slug}`
-        const nowMs = Date.now()
-        let rec = unlockFailures.get(limitKey)
-        if (!rec || rec.resetAt <= nowMs) {
-          rec = { count: 0, inflight: 0, resetAt: nowMs + UNLOCK_WINDOW_MS }
-          if (unlockFailures.size >= MAX_UNLOCK_FAIL_CACHE) {
-            for (const [k, v] of unlockFailures) {
-              if (
-                (v.resetAt <= nowMs && v.inflight <= 0) ||
-                (v.inflight <= 0 && unlockFailures.size >= MAX_UNLOCK_FAIL_CACHE)
-              ) {
-                unlockFailures.delete(k)
-              }
-              if (unlockFailures.size < MAX_UNLOCK_FAIL_CACHE * 0.8) break
-            }
-          }
-          unlockFailures.set(limitKey, rec)
-        }
-        if (rec.count >= UNLOCK_MAX_FAILS) {
-          sendSiteHtml(
-            res,
-            429,
-            renderUnlockHtml({ title: meta.title, redirectPath: '/', errorMsg: '尝试次数过多，请 5 分钟后再试' }),
-            true,
-            true,
-          )
-          return
-        }
-
-        rec.inflight += 1
-        let rateLimited = false
-        let redirectPath = '/'
-        try {
-          const form = new URLSearchParams((await readBodyLimited(req, MAX_UNLOCK_BODY_BYTES)).toString('utf8'))
-          const password = form.get('password') ?? ''
-          redirectPath = sanitizeRedirectTarget(form.get('redirect'))
-          const curBeforeVerify = unlockFailures.get(limitKey)
-          if (curBeforeVerify && curBeforeVerify.resetAt > Date.now() && curBeforeVerify.count >= UNLOCK_MAX_FAILS) {
-            rateLimited = true
-          } else if (
-            meta.passwordSalt &&
-            meta.passwordHash &&
-            (await verifySitePasswordAsync(password, meta.passwordSalt, meta.passwordHash))
-          ) {
-            unlockFailures.delete(limitKey)
-            const expSec = Math.floor(Date.now() / 1000) + cookieTtlSec
-            const cookieParts = [
-              `${SITE_AUTH_COOKIE_NAME}=${signSiteCookie(slug, meta.passwordHash, expSec)}`,
-              'Path=/',
-              'HttpOnly',
-              'SameSite=Lax',
-              `Max-Age=${cookieTtlSec}`,
-              ...(isHttps ? ['Secure'] : []),
-            ]
-            res.statusCode = 303
-            res.setHeader('Set-Cookie', cookieParts.join('; '))
-            res.setHeader('Location', redirectPath)
-            res.setHeader('Cache-Control', 'no-store')
-            res.setHeader('Vary', 'Cookie')
-            res.setHeader('X-Robots-Tag', 'noindex, nofollow')
-            res.end()
-            return
-          } else {
-            let cur = unlockFailures.get(limitKey)
-            const nowAfter = Date.now()
-            if (!cur || cur.resetAt <= nowAfter) {
-              rec.count = 0
-              rec.resetAt = nowAfter + UNLOCK_WINDOW_MS
-              cur = rec
-              unlockFailures.set(limitKey, cur)
-            }
-            if (cur.count >= UNLOCK_MAX_FAILS) {
-              rateLimited = true
-            } else {
-              cur.count += 1
-            }
-          }
-        } finally {
-          rec.inflight = Math.max(0, rec.inflight - 1)
-        }
-        if (rateLimited) {
-          sendSiteHtml(
-            res,
-            429,
-            renderUnlockHtml({ title: meta.title, redirectPath: '/', errorMsg: '尝试次数过多，请 5 分钟后再试' }),
-            true,
-            true,
-          )
-          return
-        }
-        sendSiteHtml(
-          res,
-          401,
-          renderUnlockHtml({ title: meta.title, redirectPath, errorMsg: '口令不正确，请重试' }),
-          true,
-          true,
-        )
-        return
-      }
-
-      const authed =
-        meta.passwordHash !== null &&
-        verifySiteCookie(slug, meta.passwordHash, parseCookies(req.headers.cookie)[SITE_AUTH_COOKIE_NAME])
-      if (!authed) {
-        if (isApiRequest) {
-          res.statusCode = 401
-          res.setHeader('Content-Type', 'application/json; charset=utf-8')
-          res.setHeader('Cache-Control', 'private, no-store')
-          res.setHeader('Vary', 'Cookie')
-          setPublicSiteSecurityHeaders(res, true)
-          res.end(JSON.stringify({ error: { code: 'UNAUTHORIZED', message: '该站点受口令保护' } }))
-          return
-        }
-        sendSiteHtml(
-          res,
-          401,
-          renderUnlockHtml({
-            title: meta.title,
-            redirectPath: sanitizeRedirectTarget(url.pathname + url.search),
-          }),
-          true,
-          true,
-        )
+      if (
+        await enforcePasswordGate(req, res, url, {
+          slug,
+          meta,
+          method,
+          isHttps,
+          isApiRequest,
+          visitorIp,
+          cookieTtlSec,
+          unlockWindowMs: UNLOCK_WINDOW_MS,
+          unlockMaxFails: UNLOCK_MAX_FAILS,
+          maxUnlockFailCache: MAX_UNLOCK_FAIL_CACHE,
+          maxUnlockBodyBytes: MAX_UNLOCK_BODY_BYTES,
+          unlockFailures,
+          verifyPassword: verifySitePasswordAsync,
+          signSiteCookie,
+          verifySiteCookie,
+        })
+      ) {
         return
       }
     }
@@ -1426,7 +1254,7 @@ if (typeof process.argv[1] === 'string') {
   }
 }
 
-if (isEntrypoint) {
+async function runEdgeServerFromEnv(): Promise<void> {
   const edgeEnv = process.env
   const secret = (edgeEnv.OC_SITES_EDGE_SECRET ?? '').trim()
   if (secret.length < 32) {
@@ -1437,12 +1265,8 @@ if (isEntrypoint) {
   const port = Number.parseInt(process.env.OC_SITES_EDGE_PORT?.trim() || '18980', 10)
   const dataRoot = process.env.OC_SITES_EDGE_DATA_ROOT?.trim() || '/var/lib/openclaude-sites'
   const baseDomain = process.env.OC_SITES_BASE_DOMAIN?.trim() || 'congjianai.com'
-  const maxSiteBytes = Number.parseInt(
-    process.env.OC_SITES_MAX_SITE_BYTES?.trim() || String(DEFAULT_SITE_MAX_TOTAL_BYTES),
-    10,
-  )
+  const maxSiteBytes = Number.parseInt(process.env.OC_SITES_MAX_SITE_BYTES?.trim() || String(DEFAULT_SITE_MAX_TOTAL_BYTES), 10)
   const controlPlaneOrigin = edgeEnv.OC_SITES_CONTROL_ORIGIN?.trim() || undefined
-
   const edge = createSitesEdgeServer({ bind, port, dataRoot, baseDomain, secret, maxSiteBytes, controlPlaneOrigin })
   const addr = await edge.listen()
   console.log(`[sites-edge] listening on http://${addr.address}:${addr.port} baseDomain=${baseDomain} dataRoot=${dataRoot}`)
@@ -1452,3 +1276,5 @@ if (isEntrypoint) {
   process.on('SIGINT', shutdown)
   process.on('SIGTERM', shutdown)
 }
+
+if (isEntrypoint) await runEdgeServerFromEnv()

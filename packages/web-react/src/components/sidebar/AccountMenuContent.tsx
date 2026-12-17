@@ -4,7 +4,7 @@ import type { Theme } from "../../hooks/useTheme";
 import { PRODUCT_CAPABILITIES } from "../../lib/productCapabilities";
 import type { OrgRole } from "../../lib/types";
 import { cn, formatCredits } from "../../lib/utils";
-import { orgRoleLabel } from "../org/orgShared";
+import { orgRoleLabel } from "../../lib/orgShared";
 import {
   Avatar,
   Badge,

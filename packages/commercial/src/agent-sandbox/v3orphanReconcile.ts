@@ -256,25 +256,32 @@ async function listMidMigrationCids(
   pool: Pool,
   selfHostId: string | undefined,
 ): Promise<Set<string>> {
-  const params: unknown[] = [];
-  let hostFilterSql = "";
-  if (typeof selfHostId === "string" && selfHostId !== "") {
-    params.push(selfHostId);
-    hostFilterSql = `
-        AND ( (old_container_internal_id IS NOT NULL AND old_host_id = $1)
-           OR (new_container_internal_id IS NOT NULL AND new_host_id = $1) )`;
-  }
-  const r = await pool.query<{
-    old_container_internal_id: string | null;
-    new_container_internal_id: string | null;
-    old_host_id: string;
-    new_host_id: string;
-  }>(
-    `SELECT old_container_internal_id, new_container_internal_id, old_host_id, new_host_id
-       FROM agent_migrations
-      WHERE phase NOT IN ('committed', 'rolled_back')${hostFilterSql}`,
-    params,
-  );
+  const hasHost = typeof selfHostId === "string" && selfHostId !== "";
+  const r = hasHost
+    ? await pool.query<{
+        old_container_internal_id: string | null;
+        new_container_internal_id: string | null;
+        old_host_id: string;
+        new_host_id: string;
+      }>(
+        `SELECT old_container_internal_id, new_container_internal_id, old_host_id, new_host_id
+           FROM agent_migrations
+          WHERE phase NOT IN ('committed', 'rolled_back')
+            AND ( (old_container_internal_id IS NOT NULL AND old_host_id = $1)
+               OR (new_container_internal_id IS NOT NULL AND new_host_id = $1) )`,
+        [selfHostId],
+      )
+    : await pool.query<{
+        old_container_internal_id: string | null;
+        new_container_internal_id: string | null;
+        old_host_id: string;
+        new_host_id: string;
+      }>(
+        `SELECT old_container_internal_id, new_container_internal_id, old_host_id, new_host_id
+           FROM agent_migrations
+          WHERE phase NOT IN ('committed', 'rolled_back')`,
+        [],
+      );
   const out = new Set<string>();
   const selfId = typeof selfHostId === "string" && selfHostId !== "" ? selfHostId : null;
   for (const row of r.rows) {

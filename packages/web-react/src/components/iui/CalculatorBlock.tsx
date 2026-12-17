@@ -6,7 +6,7 @@ import { ChevronDown, Minus, Plus, Send, TrendingDown, TrendingUp } from "lucide
 import { type CSSProperties, useId, useMemo, useState } from "react";
 import { cn } from "../../lib/utils";
 import { Select } from "../ui/Select";
-import { useChatInteraction } from "../tool/context";
+import { useChatInteraction } from "../../lib/chat/tool/context";
 import { CartesianChart, useWidth } from "./ChartBlock";
 import { computeOutputs, substitute } from "./formula";
 import type { CalcInput, CalcOutput, CalculatorSpec, ChartSpec } from "./schema";

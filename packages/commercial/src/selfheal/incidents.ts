@@ -54,14 +54,14 @@ async function materializeRecipients(
     return;
   }
   const ids = extractUserIds(snapshot);
-  for (const uid of ids) {
-    await client.query(
-      `INSERT INTO incident_recipients (incident_id, user_id)
-       VALUES ($1::bigint, $2::bigint)
-       ON CONFLICT (incident_id, user_id) DO NOTHING`,
-      [incidentId, uid],
-    );
-  }
+  if (ids.length === 0) return;
+  await client.query(
+    `INSERT INTO incident_recipients (incident_id, user_id)
+     SELECT $1::bigint, uid
+       FROM unnest($2::bigint[]) AS uid
+     ON CONFLICT (incident_id, user_id) DO NOTHING`,
+    [incidentId, ids],
+  );
 }
 
 function extractUserIds(snapshot: Record<string, unknown> | null | undefined): string[] {
@@ -290,11 +290,12 @@ async function resolveIncidentGuarded(
       RETURNING id::text AS id`,
     [incidentId],
   );
-  for (const row of cancelled.rows) {
+  if (cancelled.rows.length > 0) {
     await client.query(
       `INSERT INTO codex_repair_events (repair_id, kind, message, detail)
-       VALUES ($1::bigint, 'cancel', $2, '{}'::jsonb)`,
-      [row.id, "incident resolved — cancel requested"],
+       SELECT rid, 'cancel', $2, '{}'::jsonb
+         FROM unnest($1::bigint[]) AS rid`,
+      [cancelled.rows.map((row) => row.id), "incident resolved — cancel requested"],
     );
   }
   // 批1b F2:只对**个人版从未收到**的 queued 请求(delivered_at IS NULL)直接 CAS cancelled

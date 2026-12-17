@@ -6,7 +6,7 @@ import { ArrowLeft, ArrowRight, Check, Minus, Plus, RotateCcw, Send, X } from "l
 import { useId, useMemo, useState } from "react";
 import { cn } from "../../lib/utils";
 import { Select } from "../ui/Select";
-import { chatInteractionUnavailableText, useChatInteraction } from "../tool/context";
+import { chatInteractionUnavailableText, useChatInteraction } from "../../lib/chat/tool/context";
 import type { FormField, FormSpec, QuizSpec, RecipeSpec } from "./schema";
 import { Frame, Inline } from "./shell";
 import { formatNumber, kitchenRound, specToMarkdown } from "./toMarkdown";

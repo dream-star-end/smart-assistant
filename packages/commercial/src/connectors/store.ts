@@ -184,6 +184,47 @@ const ROW_COLS = `id::text AS id, user_id::int AS user_id, provider, display_nam
   secret_generation::text AS secret_generation, meta, status, last_verified_at,
   last_error_code, created_at, updated_at, revoked_at`
 
+const REFRESH_SECRET = `UPDATE connections SET
+    secret_enc = $1, secret_nonce = $2, aad_seed = $3::uuid,
+    secret_generation = secret_generation + 1,
+    last_verified_at = now(), updated_at = now()`
+const REFRESH_FENCE = `WHERE id = $4 AND user_id = $5 AND provider = $6
+  AND revision = $7 AND secret_generation = $8
+  AND revoked_at IS NULL AND status = 'active'`
+
+const CONNECTION_SQL = {
+  insert: `INSERT INTO connections
+     (user_id, provider, display_name, account_key, aad_seed, secret_enc, secret_nonce,
+      meta, status, last_verified_at, last_error_code)
+   VALUES ($1,$2,$3,$4,$5::uuid,$6,$7,$8,'active',now(),NULL)
+   RETURNING ${ROW_COLS}`,
+  rebind: `UPDATE connections SET
+      secret_enc = $1, secret_nonce = $2, aad_seed = $3::uuid,
+      revision = revision + 1, secret_generation = secret_generation + 1,
+      display_name = CASE WHEN $4 <> '' THEN $4 ELSE display_name END,
+      meta = $5, status = 'active', last_error_code = NULL,
+      last_verified_at = now(), updated_at = now()
+    WHERE user_id = $6 AND provider = $7 AND account_key = $8 AND revoked_at IS NULL
+      AND revision = $9 AND secret_generation = $10
+    RETURNING ${ROW_COLS}`,
+  active: `SELECT ${ROW_COLS} FROM connections
+    WHERE id = $1 AND user_id = $2 AND revoked_at IS NULL AND status = 'active'
+    LIMIT 1`,
+  get: `SELECT ${ROW_COLS} FROM connections
+    WHERE id = $1 AND user_id = $2 AND revoked_at IS NULL
+    LIMIT 1`,
+  list: `SELECT ${ROW_COLS} FROM connections
+    WHERE user_id = $1 AND revoked_at IS NULL AND connector_version_id IS NULL
+    ORDER BY created_at ASC`,
+  revoke: `UPDATE connections SET
+      secret_enc = NULL, secret_nonce = NULL,
+      revoked_at = now(), updated_at = now()
+    WHERE id = $1 AND user_id = $2 AND revoked_at IS NULL
+    RETURNING ${ROW_COLS}`,
+  refresh: `${REFRESH_SECRET} ${REFRESH_FENCE}`,
+  refreshWithMeta: `${REFRESH_SECRET}, meta = $9 ${REFRESH_FENCE}`,
+} as const
+
 // ─── CRUD ────────────────────────────────────────────────────────────────
 
 export interface UpsertConnectionInput {
@@ -232,11 +273,7 @@ export async function upsertConnection(
   const meta = input.meta ?? {}
   try {
     const r = await pool.query<ConnectionRow>(
-      `INSERT INTO connections
-         (user_id, provider, display_name, account_key, aad_seed, secret_enc, secret_nonce,
-          meta, status, last_verified_at, last_error_code)
-       VALUES ($1,$2,$3,$4,$5::uuid,$6,$7,$8,'active',now(),NULL)
-       RETURNING ${ROW_COLS}`,
+      CONNECTION_SQL.insert,
       [
         input.userId,
         input.provider,
@@ -271,15 +308,7 @@ export async function upsertConnection(
     const cur = sel.rows[0]
     if (!cur) return null // 并发解绑窗口:既有行已撤销
     const upd = await client.query<ConnectionRow>(
-      `UPDATE connections SET
-          secret_enc = $1, secret_nonce = $2, aad_seed = $3::uuid,
-          revision = revision + 1, secret_generation = secret_generation + 1,
-          display_name = CASE WHEN $4 <> '' THEN $4 ELSE display_name END,
-          meta = $5, status = 'active', last_error_code = NULL,
-          last_verified_at = now(), updated_at = now()
-        WHERE user_id = $6 AND provider = $7 AND account_key = $8 AND revoked_at IS NULL
-          AND revision = $9 AND secret_generation = $10
-        RETURNING ${ROW_COLS}`,
+      CONNECTION_SQL.rebind,
       [
         enc2.ciphertext,
         enc2.nonce,
@@ -309,9 +338,7 @@ export async function getActiveConnection(
   pool: Pool = getPool(),
 ): Promise<ConnectionRow | null> {
   const r = await pool.query<ConnectionRow>(
-    `SELECT ${ROW_COLS} FROM connections
-      WHERE id = $1 AND user_id = $2 AND revoked_at IS NULL AND status = 'active'
-      LIMIT 1`,
+    CONNECTION_SQL.active,
     [id, userId],
   )
   return r.rows[0] ?? null
@@ -324,9 +351,7 @@ export async function getConnectionAnyStatus(
   pool: Pool = getPool(),
 ): Promise<ConnectionRow | null> {
   const r = await pool.query<ConnectionRow>(
-    `SELECT ${ROW_COLS} FROM connections
-      WHERE id = $1 AND user_id = $2 AND revoked_at IS NULL
-      LIMIT 1`,
+    CONNECTION_SQL.get,
     [id, userId],
   )
   return r.rows[0] ?? null
@@ -338,9 +363,7 @@ export async function listConnections(
   pool: Pool = getPool(),
 ): Promise<ConnectionRow[]> {
   const r = await pool.query<ConnectionRow>(
-    `SELECT ${ROW_COLS} FROM connections
-      WHERE user_id = $1 AND revoked_at IS NULL AND connector_version_id IS NULL
-      ORDER BY created_at ASC`,
+    CONNECTION_SQL.list,
     [userId],
   )
   return r.rows
@@ -396,7 +419,6 @@ export async function updateConnectionSecret(
 ): Promise<boolean> {
   const aadSeed = randomUUID()
   const enc = encryptPayload(opts.payload, opts.provider, opts.userId, aadSeed)
-  const metaSql = opts.meta !== undefined ? ', meta = $9' : ''
   const params: unknown[] = [
     enc.ciphertext,
     enc.nonce,
@@ -409,13 +431,7 @@ export async function updateConnectionSecret(
   ]
   if (opts.meta !== undefined) params.push(JSON.stringify(opts.meta))
   const r = await pool.query(
-    `UPDATE connections SET
-        secret_enc = $1, secret_nonce = $2, aad_seed = $3::uuid,
-        secret_generation = secret_generation + 1,
-        last_verified_at = now(), updated_at = now()${metaSql}
-      WHERE id = $4 AND user_id = $5 AND provider = $6
-        AND revision = $7 AND secret_generation = $8
-        AND revoked_at IS NULL AND status = 'active'`,
+    opts.meta === undefined ? CONNECTION_SQL.refresh : CONNECTION_SQL.refreshWithMeta,
     params,
   )
   return (r.rowCount ?? 0) > 0
@@ -466,11 +482,7 @@ export async function revokeConnection(
   pool: Pool = getPool(),
 ): Promise<ConnectionRow | null> {
   const r = await pool.query<ConnectionRow>(
-    `UPDATE connections SET
-        secret_enc = NULL, secret_nonce = NULL,
-        revoked_at = now(), updated_at = now()
-      WHERE id = $1 AND user_id = $2 AND revoked_at IS NULL
-      RETURNING ${ROW_COLS}`,
+    CONNECTION_SQL.revoke,
     [id, userId],
   )
   return r.rows[0] ?? null

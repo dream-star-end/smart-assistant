@@ -95,11 +95,6 @@ export interface DeclarativeConnectionRow {
   created_at: Date
 }
 
-const DECL_COLS = `id::text AS id, user_id::int AS user_id, provider, display_name, revision,
-  aad_seed::text AS aad_seed, secret_enc, secret_nonce,
-  connector_version_id::text AS connector_version_id, spec_hash, exec_contract_hash,
-  auth_contract_version, status, last_error_code, last_verified_at, meta, created_at`
-
 export interface InsertDeclarativeConnectionInput {
   userId: number
   /** listing slug。 */
@@ -345,7 +340,11 @@ export async function getDeclarativeConnection(
   pool: Pool = getPool(),
 ): Promise<DeclarativeConnectionRow | null> {
   const r = await pool.query<DeclarativeConnectionRow>(
-    `SELECT ${DECL_COLS} FROM connections
+    `SELECT id::text AS id, user_id::int AS user_id, provider, display_name, revision,
+            aad_seed::text AS aad_seed, secret_enc, secret_nonce,
+            connector_version_id::text AS connector_version_id, spec_hash, exec_contract_hash,
+            auth_contract_version, status, last_error_code, last_verified_at, meta, created_at
+       FROM connections
       WHERE id = $1::bigint AND user_id = $2 AND revoked_at IS NULL
         AND status = 'active' AND connector_version_id IS NOT NULL`,
     [id, userId],
@@ -366,14 +365,29 @@ export async function lockDeclarativeConnectionForUpdate(
   client: PoolClient,
   opts?: { allowErrorStatus?: boolean },
 ): Promise<DeclarativeConnectionRow | null> {
-  const statusClause = opts?.allowErrorStatus ? '' : `AND status = 'active' `
-  const r = await client.query<DeclarativeConnectionRow>(
-    `SELECT ${DECL_COLS} FROM connections
-      WHERE id = $1::bigint AND user_id = $2 AND revoked_at IS NULL
-        ${statusClause}AND connector_version_id IS NOT NULL
-      FOR UPDATE`,
-    [id, userId],
-  )
+  const r = opts?.allowErrorStatus
+    ? await client.query<DeclarativeConnectionRow>(
+        `SELECT id::text AS id, user_id::int AS user_id, provider, display_name, revision,
+                aad_seed::text AS aad_seed, secret_enc, secret_nonce,
+                connector_version_id::text AS connector_version_id, spec_hash, exec_contract_hash,
+                auth_contract_version, status, last_error_code, last_verified_at, meta, created_at
+           FROM connections
+          WHERE id = $1::bigint AND user_id = $2 AND revoked_at IS NULL
+            AND connector_version_id IS NOT NULL
+          FOR UPDATE`,
+        [id, userId],
+      )
+    : await client.query<DeclarativeConnectionRow>(
+        `SELECT id::text AS id, user_id::int AS user_id, provider, display_name, revision,
+                aad_seed::text AS aad_seed, secret_enc, secret_nonce,
+                connector_version_id::text AS connector_version_id, spec_hash, exec_contract_hash,
+                auth_contract_version, status, last_error_code, last_verified_at, meta, created_at
+           FROM connections
+          WHERE id = $1::bigint AND user_id = $2 AND revoked_at IS NULL
+            AND status = 'active' AND connector_version_id IS NOT NULL
+          FOR UPDATE`,
+        [id, userId],
+      )
   return r.rows[0] ?? null
 }
 

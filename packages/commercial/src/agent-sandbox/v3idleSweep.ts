@@ -255,7 +255,15 @@ export async function selectStaleRows(
                WHERE m.agent_container_id = c.id
                  AND m.phase NOT IN ('committed', 'rolled_back')
             )
-        AND ${recentTurnPredicate("c.id", "$1")}
+        AND NOT EXISTS (
+              SELECT 1 FROM turn_dispatches td
+               WHERE td.agent_container_id = c.id
+                 AND (
+                   td.status IN ('admitted', 'accepted', 'rejecting')
+                   OR COALESCE(td.terminal_at, td.last_attempt_at, td.admitted_at)
+                        >= NOW() - ($1::int * interval '1 minute')
+                 )
+            )
       ORDER BY last_ws_activity ASC
       LIMIT $2::int`,
     [idleCutoffMin, batchLimit, getRuntimeChannel()],
@@ -294,7 +302,15 @@ async function stillIdleLocked(
         AND update_required = false
         AND last_ws_activity IS NOT NULL
         AND last_ws_activity < NOW() - ($3::int * interval '1 minute')
-        AND ${recentTurnPredicate("agent_containers.id", "$3")}
+        AND NOT EXISTS (
+              SELECT 1 FROM turn_dispatches td
+               WHERE td.agent_container_id = agent_containers.id
+                 AND (
+                   td.status IN ('admitted', 'accepted', 'rejecting')
+                   OR COALESCE(td.terminal_at, td.last_attempt_at, td.admitted_at)
+                        >= NOW() - ($3::int * interval '1 minute')
+                 )
+            )
       FOR UPDATE`,
     [String(row.id), getRuntimeChannel(), idleCutoffMin],
   );

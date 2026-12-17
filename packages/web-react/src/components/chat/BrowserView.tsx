@@ -11,8 +11,8 @@ import type { AuthSession } from "../../lib/types";
 import { cn } from "../../lib/utils";
 import { LazyBoundary } from "../ChunkErrorBoundary";
 import { ActionTrail, AddressBar, PlainSignedImg, ShotThumb } from "../tool/BrowserStepCard";
-import { type BrowserTurnStep, collectBrowserSteps, displayAddress } from "../tool/browserSteps";
-import type { ToolLike } from "../tool/format";
+import { type BrowserTurnStep, collectBrowserSteps, displayAddress } from "../../lib/chat/tool/browserSteps";
+import type { ToolLike } from "../../lib/chat/tool/format";
 import { Spinner } from "../ui";
 import type { LiveBrowserHandoffRequest } from "../../lib/chat/inspectorState";
 import { SignedImg } from "./media";
@@ -342,7 +342,7 @@ export function BrowserView({
 
   // 从 `browser_handoff` 卡片一键接管时，强制切回「实时视口」。
   useEffect(() => {
-    if (liveEnabled && liveHandoff) setMode("live");
+    if (liveEnabled && liveHandoff?.nonce != null) setMode("live");
   }, [liveEnabled, liveHandoff?.nonce]);
 
   // B-P1-2: 只要会话任意历史轮次存在浏览器步骤（或待水合的历史大记录），不再因当前轮 0 步而强制锁死 live 模式。

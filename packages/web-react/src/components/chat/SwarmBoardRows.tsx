@@ -31,9 +31,9 @@ import { cn } from "../../lib/utils";
 import { Markdown } from "../Markdown";
 import { Badge, useToast } from "../ui";
 import { ModelFamilyIcon } from "../ui/ModelFamilyIcons";
-import "./swarmInlineStudio.css";
-import { CrewAvatar, deskPalette } from "./ClarvyCrew";
-import { crewPostAuthor, resolveStudioRoleMeta } from "./clarvyCrewIdentity";
+import "../ui/swarmInlineStudio.css";
+import { CrewAvatar, deskPalette } from "../ui/ClarvyCrew";
+import { crewPostAuthor, resolveStudioRoleMeta } from "../ui/clarvyCrewIdentity";
 import { SwarmElapsedTicker } from "./SwarmElapsedTicker";
 import { SwarmPostQuoteAction } from "./SwarmPostQuoteAction";
 import {
@@ -124,6 +124,13 @@ export const InteractivePostBody = memo(function InteractivePostBody({
           "[&_a[href^='#swarm-channel:']]:mx-0.5 [&_a[href^='#swarm-channel:']]:inline-flex [&_a[href^='#swarm-channel:']]:items-center [&_a[href^='#swarm-channel:']]:rounded-md [&_a[href^='#swarm-channel:']]:border-0 [&_a[href^='#swarm-channel:']]:bg-info-soft [&_a[href^='#swarm-channel:']]:px-1.5 [&_a[href^='#swarm-channel:']]:py-0.5 [&_a[href^='#swarm-channel:']]:text-caption [&_a[href^='#swarm-channel:']]:font-medium [&_a[href^='#swarm-channel:']]:text-info",
           "[&_a[href^='#swarm-seq:']]:mx-0.5 [&_a[href^='#swarm-seq:']]:inline-flex [&_a[href^='#swarm-seq:']]:items-center [&_a[href^='#swarm-seq:']]:rounded [&_a[href^='#swarm-seq:']]:border-0 [&_a[href^='#swarm-seq:']]:bg-hover [&_a[href^='#swarm-seq:']]:px-1.5 [&_a[href^='#swarm-seq:']]:py-0.5 [&_a[href^='#swarm-seq:']]:font-mono [&_a[href^='#swarm-seq:']]:text-caption [&_a[href^='#swarm-seq:']]:font-medium [&_a[href^='#swarm-seq:']]:text-muted",
         )}
+        onKeyDown={(e) => {
+          // Enter already generates a native click. Let Space activate internal chips too.
+          if (e.key !== " " || !(e.target instanceof HTMLAnchorElement)) return;
+          if (!e.target.getAttribute("href")?.startsWith("#swarm-")) return;
+          e.preventDefault();
+          e.target.click();
+        }}
         onClick={(e) => {
           const anchor = (e.target as HTMLElement | null)?.closest("a");
           const href = anchor?.getAttribute("href");
@@ -148,14 +155,17 @@ export const InteractivePostBody = memo(function InteractivePostBody({
   }
 
   const tokens = tokenizeSwarmInlineText(text);
+  let offset = 0;
   return (
     <p className="whitespace-pre-wrap break-words text-body leading-relaxed text-fg">
-      {tokens.map((tok, idx) => {
+      {tokens.map((tok) => {
+        const tokenKey = `${tok.kind}:${offset}`;
+        offset += tok.value.length;
         if (tok.kind === "mention") {
           if (tok.target === "all") {
             return (
               <span
-                key={idx}
+                key={tokenKey}
                 data-swarm-mention="all"
                 className="mx-0.5 inline-flex items-center rounded-md bg-warning-soft px-1.5 py-0.5 text-caption font-medium text-warning"
               >
@@ -165,7 +175,7 @@ export const InteractivePostBody = memo(function InteractivePostBody({
           }
           return (
             <button
-              key={idx}
+              key={tokenKey}
               type="button"
               onClick={() => onMention(tok.target)}
               className="mx-0.5 inline-flex items-center rounded-md bg-accent-soft px-1.5 py-0.5 text-caption font-medium text-accent transition-colors hover:bg-accent/20"
@@ -177,7 +187,7 @@ export const InteractivePostBody = memo(function InteractivePostBody({
         if (tok.kind === "channel_mention") {
           return (
             <button
-              key={idx}
+              key={tokenKey}
               type="button"
               onClick={() => onChannel(tok.channel)}
               className="mx-0.5 inline-flex items-center rounded-md bg-info-soft px-1.5 py-0.5 text-caption font-medium text-info transition-colors hover:bg-info/20"
@@ -189,7 +199,7 @@ export const InteractivePostBody = memo(function InteractivePostBody({
         if (tok.kind === "seq") {
           return (
             <button
-              key={idx}
+              key={tokenKey}
               type="button"
               onClick={() => onJumpSeq(tok.seq)}
               className="mx-0.5 inline-flex items-center rounded bg-hover px-1.5 py-0.5 font-mono text-caption font-medium text-muted transition-colors hover:bg-active hover:text-fg"
@@ -198,7 +208,7 @@ export const InteractivePostBody = memo(function InteractivePostBody({
             </button>
           );
         }
-        return <span key={idx}>{tok.value}</span>;
+        return <span key={tokenKey}>{tok.value}</span>;
       })}
     </p>
   );

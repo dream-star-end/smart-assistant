@@ -158,3 +158,43 @@ export function wrapIoredis(client: Redis): RateLimitRedis {
     async expire(key, seconds) { return await client.expire(key, seconds); },
   };
 }
+
+/**
+ * 内存降级限流器:Redis 不可用时保证进程内仍有固定窗口兜底。
+ */
+export class FallbackRateLimiter {
+  private entries = new Map<string, { windowStart: number; count: number }>();
+  private lastGc = 0;
+  constructor(
+    readonly windowSeconds: number,
+    readonly maxPerKey: number,
+    private readonly now: () => number = () => Math.floor(Date.now() / 1000),
+  ) {
+    if (windowSeconds <= 0) throw new TypeError("windowSeconds must be > 0");
+    if (maxPerKey <= 0) throw new TypeError("maxPerKey must be > 0");
+  }
+  /** true = 放行,false = 拒绝。 */
+  tryAcquire(key: string): boolean {
+    const nowSec = this.now();
+    const windowStart = Math.floor(nowSec / this.windowSeconds) * this.windowSeconds;
+    if (nowSec - this.lastGc >= 60) {
+      this.lastGc = nowSec;
+      const cutoff = windowStart - this.windowSeconds;
+      for (const [k, v] of this.entries) {
+        if (v.windowStart < cutoff) this.entries.delete(k);
+      }
+    }
+    const e = this.entries.get(key);
+    if (!e || e.windowStart !== windowStart) {
+      this.entries.set(key, { windowStart, count: 1 });
+      return true;
+    }
+    if (e.count >= this.maxPerKey) return false;
+    e.count += 1;
+    return true;
+  }
+  /** 测试观察用 */
+  count(key: string): number {
+    return this.entries.get(key)?.count ?? 0;
+  }
+}

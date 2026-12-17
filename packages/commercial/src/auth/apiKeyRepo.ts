@@ -346,6 +346,81 @@ function mapFullRow(r: DbRowFull): ApiKeyRow {
 const SUMMARY_COLUMNS =
   "id, label, key_prefix, created_at, last_used_at, disabled_at, credit_limit, spent_credits, expires_at, allowed_models, rpm_limit";
 
+const API_KEY_SQL = {
+  findByPrefix: `SELECT ${SUMMARY_COLUMNS}, user_id, key_hash
+   FROM user_api_keys
+   WHERE key_prefix = $1 AND revoked_at IS NULL
+   LIMIT 1`,
+  list: `SELECT ${SUMMARY_COLUMNS}
+   FROM user_api_keys
+   WHERE user_id = $1 AND revoked_at IS NULL
+   ORDER BY created_at DESC`,
+  get: `SELECT ${SUMMARY_COLUMNS} FROM user_api_keys
+   WHERE user_id = $1 AND id = $2 AND revoked_at IS NULL`,
+} as const;
+
+// Only fixed assignments can enter the SET list. Null clears and no-op reads
+// intentionally differ from omitting an update field.
+function buildKeyUpdate(userId: bigint, id: bigint, patch: ApiKeyPatch) {
+  const sets: string[] = [];
+  const params: unknown[] = [userId.toString(), id.toString()];
+  if (patch.label !== undefined) {
+    const trimmed = typeof patch.label === "string" ? patch.label.trim() : "";
+    if (trimmed.length < 1 || trimmed.length > 80) {
+      throw new ApiKeyRepoError("LABEL_INVALID", "label must be 1..80 chars after trim");
+    }
+    params.push(trimmed);
+    sets.push(`label = $${params.length}`);
+  }
+  if (patch.disabled !== undefined) {
+    // 已禁用再禁用保持原 disabled_at(审计上"首次禁用时间"稳定)。
+    sets.push(patch.disabled ? "disabled_at = COALESCE(disabled_at, now())" : "disabled_at = NULL");
+  }
+  if (patch.creditLimit !== undefined) {
+    if (patch.creditLimit === null) {
+      sets.push("credit_limit = NULL");
+    } else {
+      if (patch.creditLimit <= 0n) {
+        throw new ApiKeyRepoError("LIMIT_INVALID", "credit_limit must be a positive integer");
+      }
+      params.push(patch.creditLimit.toString());
+      sets.push(`credit_limit = $${params.length}`);
+    }
+  }
+  if (patch.expiresAt !== undefined) {
+    const exp = validateExpiresAt(patch.expiresAt);
+    if (exp === null) {
+      sets.push("expires_at = NULL");
+    } else {
+      params.push(exp);
+      sets.push(`expires_at = $${params.length}`);
+    }
+  }
+  if (patch.allowedModels !== undefined) {
+    const allowed = normalizeAllowedModels(patch.allowedModels);
+    if (allowed === null) {
+      sets.push("allowed_models = NULL");
+    } else {
+      params.push(allowed);
+      sets.push(`allowed_models = $${params.length}`);
+    }
+  }
+  if (patch.rpmLimit !== undefined) {
+    const rpm = validateRpmLimit(patch.rpmLimit);
+    if (rpm === null) {
+      sets.push("rpm_limit = NULL");
+    } else {
+      params.push(rpm);
+      sets.push(`rpm_limit = $${params.length}`);
+    }
+  }
+  const sql = sets.length === 0 ? API_KEY_SQL.get :
+    `UPDATE user_api_keys SET ${sets.join(", ")}
+     WHERE user_id = $1 AND id = $2 AND revoked_at IS NULL
+     RETURNING ${SUMMARY_COLUMNS}`;
+  return { sql, params };
+}
+
 /**
  * Postgres 实现。注入 Pool 让单测能用 mock pool(同 Phase 0 baseline 风格)。
  */
@@ -424,10 +499,7 @@ export function makePgApiKeyRepo(pool: Pool): ApiKeyRepo {
       // 严格 [0-9a-z]{8} 格式校验;不符合直接返 null,不查 DB(节省查询)。
       if (!/^[0-9a-z]{8}$/.test(keyPrefix)) return null;
       const r = await pool.query<DbRowFull>(
-        `SELECT ${SUMMARY_COLUMNS}, user_id, key_hash
-         FROM user_api_keys
-         WHERE key_prefix = $1 AND revoked_at IS NULL
-         LIMIT 1`,
+        API_KEY_SQL.findByPrefix,
         [keyPrefix],
       );
       if (r.rows.length === 0) return null;
@@ -437,82 +509,15 @@ export function makePgApiKeyRepo(pool: Pool): ApiKeyRepo {
     async list(userId) {
       // 严格 SELECT 列白名单,**不** SELECT key_hash — invariant #1 SQL 层钉子。
       const r = await pool.query<DbRowSummary>(
-        `SELECT ${SUMMARY_COLUMNS}
-         FROM user_api_keys
-         WHERE user_id = $1 AND revoked_at IS NULL
-         ORDER BY created_at DESC`,
+        API_KEY_SQL.list,
         [userId.toString()],
       );
       return r.rows.map(mapSummaryRow);
     },
 
     async update(userId, id, patch) {
-      const sets: string[] = [];
-      const params: unknown[] = [userId.toString(), id.toString()];
-      if (patch.label !== undefined) {
-        const trimmed = typeof patch.label === "string" ? patch.label.trim() : "";
-        if (trimmed.length < 1 || trimmed.length > 80) {
-          throw new ApiKeyRepoError("LABEL_INVALID", "label must be 1..80 chars after trim");
-        }
-        params.push(trimmed);
-        sets.push(`label = $${params.length}`);
-      }
-      if (patch.disabled !== undefined) {
-        // 已禁用再禁用保持原 disabled_at(审计上"首次禁用时间"稳定)。
-        sets.push(patch.disabled ? "disabled_at = COALESCE(disabled_at, now())" : "disabled_at = NULL");
-      }
-      if (patch.creditLimit !== undefined) {
-        if (patch.creditLimit === null) {
-          sets.push("credit_limit = NULL");
-        } else {
-          if (patch.creditLimit <= 0n) {
-            throw new ApiKeyRepoError("LIMIT_INVALID", "credit_limit must be a positive integer");
-          }
-          params.push(patch.creditLimit.toString());
-          sets.push(`credit_limit = $${params.length}`);
-        }
-      }
-      if (patch.expiresAt !== undefined) {
-        const exp = validateExpiresAt(patch.expiresAt);
-        if (exp === null) {
-          sets.push("expires_at = NULL");
-        } else {
-          params.push(exp);
-          sets.push(`expires_at = $${params.length}`);
-        }
-      }
-      if (patch.allowedModels !== undefined) {
-        const allowed = normalizeAllowedModels(patch.allowedModels);
-        if (allowed === null) {
-          sets.push("allowed_models = NULL");
-        } else {
-          params.push(allowed);
-          sets.push(`allowed_models = $${params.length}`);
-        }
-      }
-      if (patch.rpmLimit !== undefined) {
-        const rpm = validateRpmLimit(patch.rpmLimit);
-        if (rpm === null) {
-          sets.push("rpm_limit = NULL");
-        } else {
-          params.push(rpm);
-          sets.push(`rpm_limit = $${params.length}`);
-        }
-      }
-      if (sets.length === 0) {
-        const cur = await pool.query<DbRowSummary>(
-          `SELECT ${SUMMARY_COLUMNS} FROM user_api_keys
-           WHERE user_id = $1 AND id = $2 AND revoked_at IS NULL`,
-          [userId.toString(), id.toString()],
-        );
-        return cur.rows.length === 0 ? null : mapSummaryRow(cur.rows[0]!);
-      }
-      const r = await pool.query<DbRowSummary>(
-        `UPDATE user_api_keys SET ${sets.join(", ")}
-         WHERE user_id = $1 AND id = $2 AND revoked_at IS NULL
-         RETURNING ${SUMMARY_COLUMNS}`,
-        params,
-      );
+      const { sql, params } = buildKeyUpdate(userId, id, patch);
+      const r = await pool.query<DbRowSummary>(sql, params);
       return r.rows.length === 0 ? null : mapSummaryRow(r.rows[0]!);
     },
 
@@ -528,7 +533,7 @@ export function makePgApiKeyRepo(pool: Pool): ApiKeyRepo {
 
     async touchLastUsed(id) {
       await pool.query(
-        `UPDATE user_api_keys SET last_used_at = now() WHERE id = $1`,
+        "UPDATE user_api_keys SET last_used_at = now() WHERE id = $1",
         [id.toString()],
       );
     },

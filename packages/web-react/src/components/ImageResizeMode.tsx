@@ -16,9 +16,10 @@ import {
   drawDisplayCanvas,
   type ImageAspectRatio,
   type ImageEditSubmit,
-  loadImageBytes,
+  decodeImageBlob,
   newImageJobId,
-} from './ImageViewer'
+} from '../lib/imageViewerUtils'
+import { fetchImageBlobWithResign } from '../lib/chat/media'
 
 type RatioOption = {
   value: ImageAspectRatio
@@ -128,12 +129,13 @@ export function ImageResizeMode({
     let revoke: (() => void) | null = null
     try {
       const url = (await resolveSrc()) ?? src
-      // 取原图字节收口到 loadImageBytes:cacheIdentity 命中共享 LRU 即**零请求复用**查看器/
+      // 取原图字节收口到 fetchImageBlobWithResign:cacheIdentity 命中共享 LRU 即**零请求复用**查看器/
       // 气泡已下载的原图;miss 走流式 + onProgress 汇报百分比;403/410 强制重签自愈。
-      const loaded = await loadImageBytes(url, resolveSrc, {
+      const bytes = await fetchImageBlobWithResign(url, resolveSrc, {
         cacheIdentity,
         onProgress: (l, t) => setLoadPercent(downloadPercent(l, t)),
       })
+      const loaded = await decodeImageBlob(bytes)
       revoke = loaded.revoke
       const { blob, image, naturalWidth, naturalHeight } = loaded
       const { canvas } = drawDisplayCanvas(image, naturalWidth, naturalHeight)

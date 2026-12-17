@@ -20,6 +20,8 @@ describe("taskboard commercial build flag", () => {
 function bundledTaskboardFlag(define?: Record<string, string>): unknown {
   const result = buildSync({
     entryPoints: [fileURLToPath(new URL("./taskboardFeature.ts", import.meta.url))],
+    // Bundle the workspace source just like the Vite client-core alias, not a prebuilt package.
+    alias: { "@openclaude/client-core": fileURLToPath(new URL("../../../client-core/src", import.meta.url)) },
     bundle: true,
     format: "iife",
     globalName: "Taskboard",
@@ -27,9 +29,9 @@ function bundledTaskboardFlag(define?: Record<string, string>): unknown {
     logLevel: "silent",
     define,
   });
-  const context: { Taskboard?: { TASKBOARD_ENABLED: boolean } } = {};
+  const context: { Taskboard?: { isTaskboardEnabled: () => boolean } } = {};
   runInNewContext(result.outputFiles[0].text, context);
-  return context.Taskboard?.TASKBOARD_ENABLED;
+  return context.Taskboard?.isTaskboardEnabled();
 }
 
 describe("taskboard module initialization outside Vite", () => {

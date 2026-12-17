@@ -59,6 +59,9 @@ async function reconcileBatch(
         FOR UPDATE OF t SKIP LOCKED`,
       [RECONCILE_LOOKBACK_DAYS, after, BATCH],
     )
+    const genUpdates: Array<{ id: string; cost: string }> = []
+    const qaUpdates: Array<{ id: string; cost: string }> = []
+    const overBudgetProjects = new Set<string>()
     for (const r of rows.rows) {
       // A2-1b-1: a QA task's charge is its Grok call; a generation's is its provider's ledger.
       const provider = r.kind === 'gen' ? deps.providers.get(r.provider) : undefined
@@ -71,33 +74,55 @@ async function reconcileBatch(
       await bookTaskCharge(client, { id: r.id, projectId: r.project_id }, charged, {
         release: false,
       })
+      const costStr = charged.toString()
       if (r.kind === 'gen') {
-        await client.query('UPDATE studio_takes SET cost_credits = $2 WHERE id = $1', [
-          r.take_id,
-          charged.toString(),
-        ])
+        genUpdates.push({ id: r.take_id, cost: costStr })
       } else if (r.kind === 'qa') {
-        await client.query(
-          `UPDATE studio_takes SET qa = jsonb_set(qa, '{costCredits}', to_jsonb($2::text)) WHERE id = $1 AND qa IS NOT NULL`,
-          [r.take_id, charged.toString()],
-        )
+        qaUpdates.push({ id: r.take_id, cost: costStr })
       }
       await appendStudioEvent(client, r.project_id, 'charge.reconciled', {
         ...(r.kind === 'gen' || r.kind === 'qa' ? { takeId: r.take_id } : { taskId: r.id }),
-        costCredits: charged.toString(),
+        costCredits: costStr,
         message: '按服务账单更新了一笔费用。',
       })
       if (await overBudget(client, r.project_id)) {
-        await client.query(
-          `UPDATE studio_projects SET status = 'paused', settings = settings || '{"pausedReason":"budget"}'::jsonb,
-                  rev = rev + 1 WHERE id = $1 AND status = 'running'`,
-          [r.project_id],
-        )
-        await appendStudioEvent(client, r.project_id, 'budget.exceeded_late', {
+        overBudgetProjects.add(r.project_id)
+      }
+      booked += 1
+    }
+    if (genUpdates.length > 0) {
+      await client.query(
+        `UPDATE studio_takes t
+            SET cost_credits = u.cost
+           FROM unnest($1::uuid[], $2::bigint[]) AS u(id, cost)
+          WHERE t.id = u.id`,
+        [genUpdates.map((u) => u.id), genUpdates.map((u) => u.cost)],
+      )
+    }
+    if (qaUpdates.length > 0) {
+      await client.query(
+        `UPDATE studio_takes t
+            SET qa = jsonb_set(t.qa, '{costCredits}', to_jsonb(u.cost))
+           FROM unnest($1::uuid[], $2::text[]) AS u(id, cost)
+          WHERE t.id = u.id AND t.qa IS NOT NULL`,
+        [qaUpdates.map((u) => u.id), qaUpdates.map((u) => u.cost)],
+      )
+    }
+    if (overBudgetProjects.size > 0) {
+      const paused = await client.query<{ id: string }>(
+        `UPDATE studio_projects
+            SET status = 'paused',
+                settings = settings || '{"pausedReason":"budget"}'::jsonb,
+                rev = rev + 1
+          WHERE id = ANY($1::uuid[]) AND status = 'running'
+          RETURNING id::text AS id`,
+        [[...overBudgetProjects]],
+      )
+      for (const p of paused.rows) {
+        await appendStudioEvent(client, p.id, 'budget.exceeded_late', {
           message: '补记费用后超出预算，已暂停。',
         })
       }
-      booked += 1
     }
     await client.query('COMMIT')
     return { n: rows.rows.length, last: rows.rows.at(-1)?.id ?? null, booked }

@@ -124,8 +124,8 @@ async function findWindowsGitBashAsync(env: Record<string, string>): Promise<str
     try {
       await access(candidate, constants.F_OK)
       return candidate
-    } catch (err) {
-      void err
+    } catch {
+      // best-effort: probe next candidate Git Bash path when current path is absent
     }
   }
   return null
@@ -244,14 +244,14 @@ export function killJobGroup(child: ChildProcess, sig: NodeJS.Signals): void {
     try {
       process.kill(-child.pid, sig)
       return
-    } catch (err) {
-      void err
+    } catch {
+      // best-effort: process group may not exist or already exited; fall back to direct child.kill
     }
   }
   try {
     child.kill(sig)
-  } catch (err) {
-    void err
+  } catch {
+    // best-effort: child process may already have exited before signal delivery
   }
 }
 
@@ -394,8 +394,8 @@ export class BrokerBashJobManager {
       .then(() => {
         this.registry.pruneJob(id)
       })
-      .catch((err) => {
-        void err
+      .catch(() => {
+        // best-effort: process may already be reaped or exited during force reap
       })
   }
 
@@ -527,15 +527,15 @@ export class BrokerBashJobManager {
         if (delta.stream === 'stdout') onStdout?.(delta.chunk)
         else onStderr?.(delta.chunk)
       }
-    } catch (err) {
-      void err
+    } catch {
+      // best-effort: output stream ends when job is reaped or closed
     }
   }
 
   private async finishAndPrune(meta: BrokerJobMeta): Promise<void> {
     if (meta.streamDone) {
-      await meta.streamDone.catch((err) => {
-        void err
+      await meta.streamDone.catch(() => {
+        // best-effort: stream pump teardown already handles closed streams before prune
       })
     }
     this.jobs.delete(meta.jobId)
@@ -599,7 +599,7 @@ export class BrokerBashJobManager {
         stderrCursor: 0,
       })
     } catch (err) {
-      void err
+      console.warn('[toolBrokerBashJobs] readRegistrySnapshot failed:', meta.jobId, err)
       return null
     }
   }

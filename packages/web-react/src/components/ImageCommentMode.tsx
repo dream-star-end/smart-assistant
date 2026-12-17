@@ -12,7 +12,7 @@ import { apiErrorMessage } from '../lib/api'
 import { fetchImageBlobWithResign } from '../lib/chat/media'
 import { useProgressiveImage } from '../lib/chat/useProgressiveImage'
 import { cn } from '../lib/utils'
-import type { ImageCommentSubmit } from './chat/imageEditActions'
+import type { ImageCommentSubmit } from '../lib/imageViewerUtils'
 import { Alert } from './ui'
 
 type Anchor = { id: string; x: number; y: number; text: string }
@@ -154,7 +154,7 @@ export function ImageCommentMode({
   }
 
   // 稳定的 ref 回调:只在确认层挂上那一刻聚焦一次,不随重渲反复抢焦点。
-  const focusOnMount = useCallback((el: HTMLButtonElement | null) => el?.focus(), [])
+  const focusOnMount = useCallback((el: HTMLButtonElement | HTMLInputElement | null) => el?.focus(), [])
 
   // 脏状态 = 有已落锚点,或输入条里有没确认的文字。返回请求先过这一关。
   const dirty = anchors.length > 0 || inputText.trim().length > 0
@@ -348,7 +348,7 @@ export function ImageCommentMode({
             )}
             <input
               type="text"
-              autoFocus
+              ref={focusOnMount}
               aria-label="描述编辑"
               value={inputText}
               onChange={(e) => setInputText(e.target.value)}

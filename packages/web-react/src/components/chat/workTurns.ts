@@ -10,7 +10,7 @@ import {
   describeOcBashJobAction,
   extractCleanShellCommandLine,
   looksLikeRawShellNoise,
-} from "../tool/shellSummary";
+} from "../../lib/chat/tool/shellSummary";
 
 export type WorkTurn = {
   /** 本轮 user 消息 id;会话开头没有 user 消息的那段为 "start"。 */
@@ -25,7 +25,7 @@ export type WorkTurn = {
 
 const SYSTEM_ENVELOPE_RE =
   /^\[(?:Message|swarm|quota)\]\s*(?:timestamp=\S+\s*)?(?:sender=\S+\s*)?(?:priority=\S+\s*)?(?:content=)?/i;
-const LEADING_NOISE_EMOJI_RE = /^(?:[🎫🚨⚠️✅❌🔔📣🤖🚀📌🔴🟢🟡⚡🛠️🧪📦]+\uFE0F?\s*)+/u;
+const LEADING_NOISE_EMOJI_RE = /^(?:[🎫🚨⚠✅❌🔔📣🤖🚀📌🔴🟢🟡⚡🛠🧪📦]+\uFE0F?\s*)+/u;
 const LEASE_ID_RE = /\blease\s+ls-[A-Za-z0-9-]+\b|\bls-\d{8}T\d{6}Z-[0-9a-f]{6,}\b/gi;
 const UUID_RE = /\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b/gi;
 const LONG_HEX_RE = /\b(?:origin\s+tip\s+)?[0-9a-f]{10,64}\b/gi;

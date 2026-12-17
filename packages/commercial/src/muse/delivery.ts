@@ -39,12 +39,14 @@ export function createMuseDelivery(
     ) UPDATE muse_media_jobs j SET delivery_next_at=NOW()+INTERVAL '40 seconds',
         delivery_attempts=delivery_attempts+1 FROM due WHERE j.id=due.id
       RETURNING j.id,j.user_id::text,j.status,j.error_code,j.durable,j.finished_at,j.files`)
+    const deliveredIds: string[] = []
+    const broadcasts: Array<{ userId: bigint; frame: Record<string, unknown> }> = []
     for (const row of r.rows) {
       try {
         const owner = `c:${row.user_id}`
         if (!(await deps.originActive(row.durable.sessionId, owner))) {
           // Never redirect a deleted origin to another conversation.
-          await pool.query('UPDATE muse_media_jobs SET delivered_at=NOW() WHERE id=$1', [row.id])
+          deliveredIds.push(row.id)
           continue
         }
         let text: string
@@ -137,19 +139,30 @@ export function createMuseDelivery(
         ) {
           throw new Error('MUSE_MESSAGE_APPEND_PENDING')
         }
-        await pool.query('UPDATE muse_media_jobs SET delivered_at=NOW() WHERE id=$1', [row.id])
+        deliveredIds.push(row.id)
         // The durable message is authoritative on reconnect; this is only the live projection.
         if (appended.applied || appended.reason === 'already_exists') {
-          deps.broadcast?.(BigInt(row.user_id), {
-            type: 'sys.muse_result',
-            sessionId: row.durable.sessionId,
-            jobId: row.id,
-            ts: Date.now(),
+          broadcasts.push({
+            userId: BigInt(row.user_id),
+            frame: {
+              type: 'sys.muse_result',
+              sessionId: row.durable.sessionId,
+              jobId: row.id,
+              ts: Date.now(),
+            },
           })
         }
       } catch {
         // Leave outbox pending. Execution/settlement are never repeated for a delivery failure.
       }
+    }
+    if (deliveredIds.length > 0) {
+      await pool.query('UPDATE muse_media_jobs SET delivered_at=NOW() WHERE id = ANY($1::text[])', [
+        deliveredIds,
+      ])
+    }
+    for (const b of broadcasts) {
+      deps.broadcast?.(b.userId, b.frame)
     }
   }
 }

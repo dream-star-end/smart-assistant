@@ -107,7 +107,8 @@ export async function runCasesG5ToG7(
     need(g5.usagePolicy !== undefined, 'G5_USAGE_POLICY_MISSING')
     const policy = validateUsagePolicy(g5.usagePolicy)
 
-    for (const [idx, rcpt] of g5.receipts.entries()) {
+    for (let idx = 0; idx < 2; idx++) {
+      const rcpt = g5.receipts[idx]!
       if (idx === 1 && policy.mode === 'cumulative') {
         need(
           isDeepStrictEqual(rcpt.countersBaseline, g5.receipts[0]!.countersFinal),

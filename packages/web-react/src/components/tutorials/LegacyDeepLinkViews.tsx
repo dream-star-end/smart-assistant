@@ -11,7 +11,7 @@ import {
 import { useEffect, useRef, useState } from "react";
 import type { ChatMessage } from "../../lib/chat/model";
 import { capabilityById } from "../../lib/productCapabilities";
-import { TASKBOARD_ENABLED } from "../../lib/taskboardFeature";
+import { isTaskboardEnabled } from "../../lib/taskboardFeature";
 import {
   TUTORIAL_CASE_BY_ID,
   type TutorialCase,
@@ -345,7 +345,7 @@ function LegacyCaseDetail({
               <h3 className="text-meta font-semibold text-fg">涉及能力</h3>
               <div className="mt-2.5 flex flex-wrap gap-1.5">
                 {item.capabilityIds
-                  .filter((id) => TASKBOARD_ENABLED || id !== "taskboard")
+                  .filter((id) => isTaskboardEnabled() || id !== "taskboard")
                   .map((id) => (
                   <span
                     key={id}

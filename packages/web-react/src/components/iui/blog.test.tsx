@@ -26,8 +26,8 @@ import { bodyForPrecheck, draftImages, placeholderSha, replaceDraftImages } from
 import { validateSpec } from "./schema";
 import { specToMarkdown } from "./toMarkdown";
 
-vi.mock("../tutorials/blog/blogLib", async (importOriginal) => {
-  const mod = await importOriginal<typeof import("../tutorials/blog/blogLib")>();
+vi.mock("../../lib/blogLib", async (importOriginal) => {
+  const mod = await importOriginal<typeof import("../../lib/blogLib")>();
   // jsdom 没有 canvas：压缩直接透传。
   return { ...mod, compressBlogImage: vi.fn(async (blob: Blob) => blob) };
 });

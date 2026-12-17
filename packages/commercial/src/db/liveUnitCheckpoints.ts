@@ -260,14 +260,10 @@ export async function flushLiveUnitCheckpoint(input: {
   let totalRows = 0;
   let state: LiveUnitState | null = null;
   let hasMoreAfterBatches = false;
-
-  for (let batchIdx = 0; batchIdx < maxBatches; batchIdx += 1) {
-    const remainingBytes = Math.max(0, maxBytes - totalBytes);
-    if (remainingBytes === 0) {
-      markLiveUnitCheckpointDegraded(input.streamKey, "budget");
-      return;
-    }
-    let rows: Array<{
+  // One read-only snapshot per bounded page. The next cursor depends on the
+  // previous reduction; pages cannot run concurrently.
+  async function readPage(batchIdx: number, remainingBytes: number, existing: LiveUnitState | null) {
+    type PageRow = {
       record_id: string;
       stream_key: string;
       client_message_id: string | null;
@@ -275,12 +271,12 @@ export async function flushLiveUnitCheckpoint(input: {
       payload_sha256: string | null;
       nbytes?: string | number | null;
       rn?: string | number | null;
-    }> = [];
-    let existing: LiveUnitState | null = state;
+    };
+
     const client = await input.pool.connect();
     try {
       await client.query("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY");
-      await client.query(`SET LOCAL statement_timeout = '${statementTimeoutMs}'`);
+      await client.query("SELECT set_config('statement_timeout', $1, true)", [String(statementTimeoutMs)]);
       if (batchIdx === 0) {
         existing = await loadLiveUnitCheckpointForStream(client, input.streamKey);
       }
@@ -289,16 +285,8 @@ export async function flushLiveUnitCheckpoint(input: {
       // rows within [1..batchLimit] whose cumulative bytes <= remainingBytes. Lookahead
       // and first overflowing rows return payload=NULL sentinels so oversize bytea never
       // leaves PostgreSQL (OCV5-819 B2).
-      rows = (
-        await client.query<{
-          record_id: string;
-          stream_key: string;
-          client_message_id: string | null;
-          payload: Buffer | null;
-          payload_sha256: string | null;
-          nbytes?: string | number | null;
-          rn?: string | number | null;
-        }>(
+      const rows = (
+        await client.query<PageRow>(
           `WITH candidates AS (
              SELECT f.record_id, f.stream_key, s.client_message_id, f.payload_sha256,
                     octet_length(f.payload) AS nbytes,
@@ -332,6 +320,7 @@ export async function flushLiveUnitCheckpoint(input: {
         )
       ).rows;
       await client.query("COMMIT");
+      return { rows, existing };
     } catch (err) {
       try { await client.query("ROLLBACK"); } catch { /* swallow */ }
       liveUnitCheckpointEvents.inc({ outcome: "error" });
@@ -344,6 +333,17 @@ export async function flushLiveUnitCheckpoint(input: {
     } finally {
       client.release();
     }
+  }
+
+  for (let batchIdx = 0; batchIdx < maxBatches; batchIdx += 1) {
+    const remainingBytes = Math.max(0, maxBytes - totalBytes);
+    if (remainingBytes === 0) {
+      markLiveUnitCheckpointDegraded(input.streamKey, "budget");
+      return;
+    }
+    const page = await readPage(batchIdx, remainingBytes, state);
+    if (!page) return;
+    const { rows, existing } = page;
 
     const lookaheadIndex = rows.findIndex((r, idx) =>
       r.rn != null ? Number(r.rn) > batchLimit : idx >= batchLimit,
@@ -473,12 +473,31 @@ export async function loadLiveUnitCheckpointForStream(
   return parseCheckpointRow(row);
 }
 
+// Keep the predicate in sync with liveTurnFrames. Never execute caller-supplied SQL.
+const OPEN_STREAM_PREDICATE = `s.projection_source='live'
+            AND EXISTS (
+              SELECT 1
+                FROM turn_dispatches d
+               WHERE d.session_id=s.session_id
+                 AND d.status IN ('accepted','admitted','rejecting')
+                 AND s.stream_key LIKE 'dispatch:' || d.dispatch_id::text || ':%'
+            )`;
+const READ_OPEN_CHECKPOINT = `SELECT c.stream_key,c.reducer_epoch,c.through_frame_seq::text,c.through_record_id::text,
+        c.units_jsonb,c.session_key
+   FROM client_session_live_unit_checkpoints c
+   JOIN client_session_live_streams s ON s.stream_key=c.stream_key
+  WHERE s.user_id=$2 AND s.session_id=$1
+    AND ${OPEN_STREAM_PREDICATE}
+  ORDER BY c.through_record_id DESC
+  LIMIT 1`;
+
 export async function loadOpenDispatchLiveUnitCheckpoint(
   client: PoolClient,
   sessionId: string,
   userId: string,
   openDispatchSql: string,
 ): Promise<LiveUnitCheckpointRow | null> {
+  if (openDispatchSql !== OPEN_STREAM_PREDICATE) throw new Error("Unexpected open dispatch predicate");
   const row = (
     await client.query<{
       stream_key: string;
@@ -488,14 +507,7 @@ export async function loadOpenDispatchLiveUnitCheckpoint(
       units_jsonb: unknown;
       session_key: string | null;
     }>(
-      `SELECT c.stream_key,c.reducer_epoch,c.through_frame_seq::text,c.through_record_id::text,
-              c.units_jsonb,c.session_key
-         FROM client_session_live_unit_checkpoints c
-         JOIN client_session_live_streams s ON s.stream_key=c.stream_key
-        WHERE s.user_id=$2 AND s.session_id=$1
-          AND ${openDispatchSql}
-        ORDER BY c.through_record_id DESC
-        LIMIT 1`,
+      READ_OPEN_CHECKPOINT,
       [sessionId, userId],
     )
   ).rows[0];

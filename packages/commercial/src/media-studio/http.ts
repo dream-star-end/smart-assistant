@@ -24,7 +24,7 @@
  */
 import { randomUUID } from 'node:crypto'
 import type { IncomingMessage, ServerResponse } from 'node:http'
-import { requireAuth } from '../http/auth.js'
+import { requireAuth } from '../middleware/auth.js'
 import type { RequestContext } from '../http/routes/routeContext.js'
 import { HttpError, readJsonBody, sendJson } from '../http/util.js'
 import {

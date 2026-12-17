@@ -1,6 +1,5 @@
 import { useMemo, type Ref } from "react";
 import { LiveBrowserStage } from "../../../components/chat/LiveBrowserStage";
-import "../../../components/chat/liveBrowser.css";
 import { adminSession } from "../../auth";
 
 export default function FlowPoolBrowser({ slot, music = false, releaseOnlyRef }: { slot: number; music?: boolean; releaseOnlyRef?: Ref<() => Promise<boolean>> }) {

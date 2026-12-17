@@ -100,10 +100,6 @@ export interface OcrJobStore {
   deleteExpired(userId: number, id: string): Promise<void>
 }
 
-const JOB_COLUMNS = `id, user_id::text, provider_task_id, status, phase, filename,
-  content_type, size_bytes::text, pages_total, markdown_path, jsonl_path,
-  error_code, error_message, cancel_requested_at, expires_at, created_at, updated_at`
-
 function mapJob(row: OcrJobRow): OcrJob {
   return {
     id: row.id,
@@ -133,7 +129,9 @@ export class PgOcrJobStore implements OcrJobStore {
     const result = await this.db.query<OcrJobRow>(
       `INSERT INTO ocr_jobs (id,user_id,filename,content_type,size_bytes)
        VALUES ($1,$2,$3,$4,$5)
-       RETURNING ${JOB_COLUMNS}`,
+       RETURNING id, user_id::text, provider_task_id, status, phase, filename,
+         content_type, size_bytes::text, pages_total, markdown_path, jsonl_path,
+         error_code, error_message, cancel_requested_at, expires_at, created_at, updated_at`,
       [input.id, input.userId, input.filename, input.contentType, input.sizeBytes],
     )
     return mapJob(result.rows[0]!)
@@ -141,7 +139,10 @@ export class PgOcrJobStore implements OcrJobStore {
 
   async get(userId: number, id: string): Promise<OcrJob | null> {
     const result = await this.db.query<OcrJobRow>(
-      `SELECT ${JOB_COLUMNS} FROM ocr_jobs WHERE user_id=$1 AND id=$2`,
+      `SELECT id, user_id::text, provider_task_id, status, phase, filename,
+         content_type, size_bytes::text, pages_total, markdown_path, jsonl_path,
+         error_code, error_message, cancel_requested_at, expires_at, created_at, updated_at
+       FROM ocr_jobs WHERE user_id=$1 AND id=$2`,
       [userId, id],
     )
     return result.rows[0] ? mapJob(result.rows[0]) : null
@@ -210,7 +211,9 @@ export class PgOcrJobStore implements OcrJobStore {
                 ELSE COALESCE(expires_at,NOW()+INTERVAL '7 days') END,
               updated_at=NOW()
         WHERE user_id=$1 AND id=$2
-        RETURNING ${JOB_COLUMNS}`,
+        RETURNING id, user_id::text, provider_task_id, status, phase, filename,
+          content_type, size_bytes::text, pages_total, markdown_path, jsonl_path,
+          error_code, error_message, cancel_requested_at, expires_at, created_at, updated_at`,
       [userId, id],
     )
     return result.rows[0] ? mapJob(result.rows[0]) : null

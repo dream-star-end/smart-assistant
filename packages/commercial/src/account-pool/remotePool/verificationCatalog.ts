@@ -230,9 +230,17 @@ export async function syncProfileOffersCatalogState(
   if (offers.length === 0) return []
 
   const results: Array<{ canonicalModelId: string; catalogState: string }> = []
+  // Lock in canonical order; a staged entry must pass through active before
+  // disabling it and synchronizing its binding on the same transaction.
+  async function inCatalogOrder<T>(items: readonly T[], visit: (item: T) => Promise<void>) {
+    for (let start = 0; start < items.length; start += 8) {
+      const batch = items.slice(start, start + 8)
+      for (const item of batch) await visit(item)
+    }
+  }
   const runSync = async (runner: Pool | PoolClient, inTransaction: boolean): Promise<void> => {
     const planned: PlannedCatalogOfferSync[] = []
-    for (const row of offers) {
+    await inCatalogOrder(offers, async (row) => {
       const canonicalModelId = String(row.canonical_model_id)
       const nextActive = await countEligibleEnabledRemoteOffers(canonicalModelId, runner)
       const catRes = await runner.query<{
@@ -250,7 +258,7 @@ export async function syncProfileOffersCatalogState(
           FOR UPDATE`,
         [canonicalModelId],
       )
-      if (catRes.rows.length === 0) continue
+      if (catRes.rows.length === 0) return
       const cat = catRes.rows[0]!
       const agg = computeAggregatedRemoteCatalogState({
         prevActiveOfferCount: cat.state === 'active' ? 1 : 0,
@@ -261,7 +269,7 @@ export async function syncProfileOffersCatalogState(
       })
       if (agg.globalAdminDisabled) {
         results.push({ canonicalModelId, catalogState: 'disabled' })
-        continue
+        return
       }
       if (cat.state !== agg.catalogState) {
         planned.push({
@@ -277,7 +285,7 @@ export async function syncProfileOffersCatalogState(
         })
       }
       results.push({ canonicalModelId, catalogState: agg.catalogState })
-    }
+    })
 
     if (planned.length === 0) return
 
@@ -292,7 +300,7 @@ export async function syncProfileOffersCatalogState(
       await runner.query("SELECT set_config('openclaude.epoch_bumped', '1', true)")
     }
 
-    for (const item of planned) {
+    await inCatalogOrder(planned, async (item) => {
       if (item.prevState === 'staged' && item.nextState === 'disabled') {
         await runner.query(
           `UPDATE model_catalog
@@ -326,7 +334,7 @@ export async function syncProfileOffersCatalogState(
           item.nextState === 'active',
         )
       }
-    }
+    })
 
     if (suppressGlobalEpochBump) {
       await runner.query("SELECT pg_notify('model_catalog_changed', ''), pg_notify('pricing_changed', '')")

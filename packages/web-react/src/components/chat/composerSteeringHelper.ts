@@ -88,16 +88,7 @@ export function isImeComposing(
   return composing || Boolean(e.nativeEvent.isComposing) || e.keyCode === 229;
 }
 
-export type CollabSlashMode = "advisor" | "team" | "solo";
-
-export function parseCollabSlashCommand(
-  rawText: string,
-): { mode: CollabSlashMode; restText: string } | null {
-  const match = /^\/(advisor|team|solo)(?:\s+([\s\S]*))?$/i.exec(rawText.trim());
-  if (!match) return null;
-  const mode = match[1]!.toLowerCase() as CollabSlashMode;
-  return { mode, restText: (match[2] ?? "").trim() };
-}
+export { type CollabSlashMode, parseCollabSlashCommand } from "../../lib/collabSlashCommand";
 
 export function availableSlashCommands(opts: {
   hasQuickAsk: boolean;

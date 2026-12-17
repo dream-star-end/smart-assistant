@@ -123,8 +123,6 @@ async function exists(path: string): Promise<boolean> {
  * Site-owned content with no user ref (OCV5-591 M1, 0329): the curated music catalog's audio and
  * the snapshots that prove its licences. The GC never collects it while a catalog row points at it.
  */
-const CATALOG_HOLDS =
-  'SELECT 1 FROM studio_music_catalog c WHERE c.blob_sha=b.sha256 OR c.evidence_sha=b.sha256'
 
 export class StudioBlobStore {
   private readonly userLimit: bigint
@@ -498,7 +496,7 @@ export class StudioBlobStore {
       `SELECT b.sha256 FROM studio_blobs b
        WHERE b.created_at < NOW() - make_interval(secs => $1)
          AND NOT EXISTS (SELECT 1 FROM studio_blob_refs r WHERE r.sha256=b.sha256)
-         AND NOT EXISTS (${CATALOG_HOLDS})
+         AND NOT EXISTS (SELECT 1 FROM studio_music_catalog c WHERE c.blob_sha=b.sha256 OR c.evidence_sha=b.sha256)
        LIMIT $2`,
       [UNREFERENCED_GRACE_SECONDS, Math.max(1, Math.min(5000, Math.trunc(batch)))],
     )
@@ -510,7 +508,7 @@ export class StudioBlobStore {
           `DELETE FROM studio_blobs b WHERE b.sha256=$1
              AND b.created_at < NOW() - make_interval(secs => $2)
              AND NOT EXISTS (SELECT 1 FROM studio_blob_refs r WHERE r.sha256=b.sha256)
-             AND NOT EXISTS (${CATALOG_HOLDS})
+             AND NOT EXISTS (SELECT 1 FROM studio_music_catalog c WHERE c.blob_sha=b.sha256 OR c.evidence_sha=b.sha256)
            RETURNING bytes::text AS bytes`,
           [sha, UNREFERENCED_GRACE_SECONDS],
         )

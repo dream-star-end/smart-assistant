@@ -1,15 +1,19 @@
 /** OCV5-1167: pure ticket-approval state machine moved to @openclaude/client-core; Web layers runtime /api/features gating over build-time fallback. */
 import { getServerFeaturesSnapshot } from "@openclaude/client-core/serverFeaturesSnapshot";
-import {
-  setDefaultTaskboardEnabled,
-  taskboardEnabledFromBuildEnv,
-} from "@openclaude/client-core/taskboardFeature";
+import { taskboardEnabledFromBuildEnv } from "@openclaude/client-core/taskboardFeature";
 
-/** Selfhost/default stays enabled; official commercial deploy sets the build fallback flag to 0. */
-export const TASKBOARD_ENABLED = taskboardEnabledFromBuildEnv(
-  import.meta.env?.VITE_TASKBOARD_ENABLED,
-);
-setDefaultTaskboardEnabled(TASKBOARD_ENABLED);
+/** Selfhost defaults on; the commercial build may override the fallback only. */
+export function getTaskboardBuildDefault(): boolean {
+  return taskboardEnabledFromBuildEnv(import.meta.env?.VITE_TASKBOARD_ENABLED);
+}
+
+/** Explicit and hydrated flags take precedence, including an explicit false. */
+export function isTaskboardEnabled(features?: RuntimeCapabilityFlags | null): boolean {
+  if (typeof features?.taskboard === "boolean") return features.taskboard;
+  const snap = readRuntimeSnapshotFlags();
+  if (typeof snap?.taskboard === "boolean") return snap.taskboard;
+  return getTaskboardBuildDefault();
+}
 
 export type RuntimeCapabilityFlags = {
   readonly taskboard?: boolean;

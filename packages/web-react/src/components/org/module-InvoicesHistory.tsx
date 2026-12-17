@@ -3,8 +3,8 @@ import { useMemo, useState } from "react";
 import type { OrgLedgerRow, OrgOrder } from "../../lib/types";
 import { cn, formatCentsYuan, formatCredits } from "../../lib/utils";
 import { Alert, Badge, CopyChip } from "../ui";
-import { ledgerReasonView, shortTime } from "../settings/labels";
-import { TablePager, useTablePage } from "../settings/TablePager";
+import { ledgerReasonView, shortTime } from "../../lib/billingLabels";
+import { TablePager, useTablePage } from "../ui/TablePager";
 
 type OrderFilter = "all" | "paid" | "other";
 type LedgerFilter = "all" | "in" | "out";

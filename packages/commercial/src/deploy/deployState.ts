@@ -98,11 +98,12 @@ function mapRow(r: RawDeployRow): DeployStateRow {
 const SELECT_COLS = `generation, phase, active_slot, candidate_slot, active_release, candidate_release, previous_active_release,
   desired_leader_slot, desired_control_slot, cohort_percent, cohort_salt, cohort_allowlist,
   lock_version, transition_step, operation_id, updated_at`;
+const READ_STATE = `SELECT ${SELECT_COLS} FROM deploy_state WHERE singleton = true`;
 
 /** 读单行 deploy_state。行不存在(迁移未 seed)→ 抛错(fail-closed:状态机权威缺失绝不静默默认)。 */
 export async function readDeployState(pool: Pool): Promise<DeployStateRow> {
   const r = await pool.query<RawDeployRow>(
-    `SELECT ${SELECT_COLS} FROM deploy_state WHERE singleton = true`,
+    READ_STATE,
   );
   if (r.rowCount === 0 || !r.rows[0]) {
     throw new Error("[deployState] deploy_state 单行缺失(0135 seed 未 apply?),拒绝默认化");
@@ -147,6 +148,24 @@ const PATCH_COLUMN: Record<keyof DeployStatePatch, string> = {
   operationId: "operation_id",
 };
 
+function buildStateCas(patch: DeployStatePatch, expectedLockVersion: number) {
+  const assignments: string[] = [];
+  const values: unknown[] = [];
+  for (const key of Object.keys(patch) as Array<keyof DeployStatePatch>) {
+    const value = patch[key];
+    if (value === undefined) continue;
+    if (!Object.hasOwn(PATCH_COLUMN, key)) throw new Error("Invalid deploy_state patch field");
+    values.push(value);
+    assignments.push(`${PATCH_COLUMN[key]} = $${values.length}`);
+  }
+  assignments.push("lock_version = lock_version + 1", "updated_at = now()");
+  values.push(expectedLockVersion);
+  const sql = `UPDATE deploy_state SET ${assignments.join(", ")}
+    WHERE singleton = true AND lock_version = $${values.length}
+    RETURNING ${SELECT_COLS}`;
+  return { sql, values };
+}
+
 export interface JournalEntry {
   operationId: string;
   step: number;
@@ -170,30 +189,13 @@ export async function casDeployState(
   pool: Pool,
   opts: { expectedLockVersion: number; patch: DeployStatePatch; journal?: JournalEntry | JournalEntry[] },
 ): Promise<CasResult> {
-  const keys = (Object.keys(opts.patch) as Array<keyof DeployStatePatch>).filter(
-    (k) => opts.patch[k] !== undefined,
-  );
+  const { sql, values } = buildStateCas(opts.patch, opts.expectedLockVersion);
   return withDeployTx(pool, async (client) => {
-    const setFrags: string[] = [];
-    const values: unknown[] = [];
-    let i = 1;
-    for (const k of keys) {
-      setFrags.push(`${PATCH_COLUMN[k]} = $${i++}`);
-      values.push(opts.patch[k]);
-    }
-    setFrags.push("lock_version = lock_version + 1");
-    setFrags.push("updated_at = now()");
-    values.push(opts.expectedLockVersion); // $i = expected lock_version
-    const r = await client.query<RawDeployRow>(
-      `UPDATE deploy_state SET ${setFrags.join(", ")}
-         WHERE singleton = true AND lock_version = $${i}
-       RETURNING ${SELECT_COLS}`,
-      values,
-    );
+    const r = await client.query<RawDeployRow>(sql, values);
     if (r.rowCount === 0 || !r.rows[0]) {
       // CAS 落空:读当前行(同事务快照)返回,让调用方按恢复矩阵重算,而非盲重试。
       const cur = await client.query<RawDeployRow>(
-        `SELECT ${SELECT_COLS} FROM deploy_state WHERE singleton = true`,
+        READ_STATE,
       );
       if (!cur.rows[0]) throw new Error("[deployState] CAS 落空且单行缺失,状态机损坏");
       return { ok: false, row: mapRow(cur.rows[0]) };
@@ -203,10 +205,14 @@ export async function casDeployState(
         ? opts.journal
         : [opts.journal]
       : [];
-    for (const j of journals) {
+    if (journals.length) {
       await client.query(
-        `INSERT INTO deploy_state_journal (operation_id, step, action) VALUES ($1, $2, $3)`,
-        [j.operationId, j.step, j.action],
+        `INSERT INTO deploy_state_journal (operation_id, step, action)
+         SELECT j.op, j.step, j.action
+           FROM unnest($1::text[], $2::smallint[], $3::text[])
+             WITH ORDINALITY AS j(op, step, action, ord)
+          ORDER BY j.ord`,
+        [journals.map((j) => j.operationId), journals.map((j) => j.step), journals.map((j) => j.action)],
       );
     }
     return { ok: true, row: mapRow(r.rows[0]) };

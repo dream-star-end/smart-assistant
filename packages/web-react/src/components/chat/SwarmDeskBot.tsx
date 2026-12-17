@@ -1,6 +1,6 @@
 import { memo } from "react";
-import { CrewFace } from "./ClarvyCrew";
-import type { DeskKind } from "./clarvyCrewIdentity";
+import { CrewFace } from "../ui/ClarvyCrew";
+import type { DeskKind } from "../ui/clarvyCrewIdentity";
 
 const shell = "var(--bot-shell)";
 const ink = "var(--bot-ink)";

@@ -1,7 +1,7 @@
 import { Check, ChevronLeft, ChevronRight, Copy, RotateCcw, Send, Sparkles } from "lucide-react";
 import { Fragment, useMemo, useRef, useState } from "react";
 import { cn } from "../../lib/utils";
-import { useChatInteraction } from "../tool/context";
+import { useChatInteraction } from "../../lib/chat/tool/context";
 import { countWords } from "./diff";
 import { Frame, Inline, Media, Segmented, useCopiedFlag } from "./shell";
 import { interpolatePromptTemplate, v2ToMarkdown } from "./v2Markdown";

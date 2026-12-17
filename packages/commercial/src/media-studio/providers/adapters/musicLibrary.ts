@@ -85,6 +85,28 @@ interface CatalogRow {
 const CATALOG_COLUMNS = `id::text AS id, title, artist, source, landing_url, license, license_url,
   attribution_required, attribution_text, duration_ms, bpm::text AS bpm, moods, genres, vocals,
   blob_sha, mime, evidence, verified_at`
+const TRACK_COLUMNS =
+  'id::text AS id, title, blob_sha, mime, duration_ms, bpm::text AS bpm, rights_statement'
+const CATALOG_BY_ID = `SELECT ${CATALOG_COLUMNS} FROM studio_music_catalog WHERE id = $1 AND active`
+const TRACK_BY_ID = `SELECT ${TRACK_COLUMNS} FROM studio_user_tracks WHERE id = $1 AND user_id = $2 AND deleted_at IS NULL`
+
+// Only the two library scopes and filters() supply SQL fragments. User input
+// (including the literal LIKE pattern) always travels separately in args.
+function searchPage(q: MusicQuery, scope: { catalog: true } | { catalog: false; userId: string }) {
+  const limit = Math.max(1, Math.min(PAGE_MAX, Math.trunc(q.limit ?? 20)))
+  const offset = cursorOffset(q.cursor)
+  const f: Filters = scope.catalog
+    ? { where: ['active'], args: [] }
+    : { where: ['user_id = $1', 'deleted_at IS NULL'], args: [scope.userId] }
+  filters(q, f, scope.catalog)
+  f.args.push(limit + 1, offset)
+  const page = `LIMIT $${f.args.length - 1} OFFSET $${f.args.length}`
+  const where = f.where.join(' AND ')
+  const sql = scope.catalog
+    ? `SELECT ${CATALOG_COLUMNS} FROM studio_music_catalog WHERE ${where} ORDER BY title, id ${page}`
+    : `SELECT ${TRACK_COLUMNS} FROM studio_user_tracks WHERE ${where} ORDER BY created_at DESC, id ${page}`
+  return { sql, args: f.args, limit, offset }
+}
 
 function catalogTrack(r: CatalogRow): MusicTrack {
   const conf = r.evidence?.metadataConfidence ?? {}
@@ -152,16 +174,8 @@ export const curatedCatalogAdapter: AdapterFactory<BuiltinAdapterDeps> = {
       estimateMaxCost: () => 0n,
       chargedFor: async () => 0n,
       async search(_user, q): Promise<MusicSearchResult> {
-        const limit = Math.max(1, Math.min(PAGE_MAX, Math.trunc(q.limit ?? 20)))
-        const offset = cursorOffset(q.cursor)
-        const f: Filters = { where: ['active'], args: [] }
-        filters(q, f, true)
-        f.args.push(limit + 1, offset)
-        const r = await pool().query<CatalogRow>(
-          `SELECT ${CATALOG_COLUMNS} FROM studio_music_catalog WHERE ${f.where.join(' AND ')}
-            ORDER BY title, id LIMIT $${f.args.length - 1} OFFSET $${f.args.length}`,
-          f.args,
-        )
+        const { sql, args, limit, offset } = searchPage(q, { catalog: true })
+        const r = await pool().query<CatalogRow>(sql, args)
         return {
           tracks: r.rows.slice(0, limit).map(catalogTrack),
           next: nextCursor(offset, r.rows.length, limit),
@@ -171,7 +185,7 @@ export const curatedCatalogAdapter: AdapterFactory<BuiltinAdapterDeps> = {
         if (!req.trackId || !UUID_RE.test(req.trackId))
           throw new MediaProviderError('BAD_REQUEST', false, 'trackId is required')
         const r = await pool().query<CatalogRow>(
-          `SELECT ${CATALOG_COLUMNS} FROM studio_music_catalog WHERE id = $1 AND active`,
+          CATALOG_BY_ID,
           [req.trackId],
         )
         const row = r.rows[0]
@@ -237,23 +251,14 @@ export const userLibraryAdapter: AdapterFactory<BuiltinAdapterDeps> = {
         throw new MediaProviderError('PROVIDER_UNAVAILABLE', false, 'music library is off')
       return music.pool
     }
-    const COLS =
-      'id::text AS id, title, blob_sha, mime, duration_ms, bpm::text AS bpm, rights_statement'
+
     return {
       status: () => (music ? null : { state: 'disabled', reason: 'FEATURE_OFF' }),
       estimateMaxCost: () => 0n,
       chargedFor: async () => 0n,
       async search(user, q): Promise<MusicSearchResult> {
-        const limit = Math.max(1, Math.min(PAGE_MAX, Math.trunc(q.limit ?? 20)))
-        const offset = cursorOffset(q.cursor)
-        const f: Filters = { where: ['user_id = $1', 'deleted_at IS NULL'], args: [user.id] }
-        filters(q, f, false)
-        f.args.push(limit + 1, offset)
-        const r = await pool().query<TrackRow>(
-          `SELECT ${COLS} FROM studio_user_tracks WHERE ${f.where.join(' AND ')}
-            ORDER BY created_at DESC, id LIMIT $${f.args.length - 1} OFFSET $${f.args.length}`,
-          f.args,
-        )
+        const { sql, args, limit, offset } = searchPage(q, { catalog: false, userId: user.id })
+        const r = await pool().query<TrackRow>(sql, args)
         return {
           tracks: r.rows.slice(0, limit).map(userTrack),
           next: nextCursor(offset, r.rows.length, limit),
@@ -263,7 +268,7 @@ export const userLibraryAdapter: AdapterFactory<BuiltinAdapterDeps> = {
         if (!req.trackId || !UUID_RE.test(req.trackId))
           throw new MediaProviderError('BAD_REQUEST', false, 'trackId is required')
         const r = await pool().query<TrackRow>(
-          `SELECT ${COLS} FROM studio_user_tracks WHERE id = $1 AND user_id = $2 AND deleted_at IS NULL`,
+          TRACK_BY_ID,
           [req.trackId, ctx.userId.toString()],
         )
         const row = r.rows[0]

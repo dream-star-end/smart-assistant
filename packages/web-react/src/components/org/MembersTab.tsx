@@ -26,8 +26,8 @@ import {
   useConfirm,
   useToast,
 } from "../ui";
-import { shortTime } from "../settings/labels";
-import { TablePager, useTablePage } from "../settings/TablePager";
+import { shortTime } from "../../lib/billingLabels";
+import { TablePager, useTablePage } from "../ui/TablePager";
 import { ModuleInvitePanel } from "./module-InvitePanel";
 import { TeamBadgeChip } from "./module-orgUi";
 import { orgErrText, orgRoleLabel } from "./orgShared";
@@ -553,10 +553,12 @@ export function MembersTab({
 
                 <div className="mt-3 flex flex-wrap items-center gap-x-4 gap-y-2 border-t border-border/60 pt-2.5">
                   <label
+                    htmlFor={`org-billing-${m.user_id}`}
                     className="flex items-center gap-2 text-meta text-muted"
                     title={isOwner ? undefined : "仅组织拥有者可更改组织结算"}
                   >
                     <Switch
+                      id={`org-billing-${m.user_id}`}
                       checked={m.billing_enabled}
                       onCheckedChange={(v) => toggleBilling(m, v)}
                       disabled={busy || !isOwner}
@@ -572,8 +574,9 @@ export function MembersTab({
                   </label>
 
                   {isOwner && !ownerRow && (
-                    <label className="flex items-center gap-2 text-meta text-muted">
+                    <label htmlFor={`org-delegate-${m.user_id}`} className="flex items-center gap-2 text-meta text-muted">
                       <Switch
+                        id={`org-delegate-${m.user_id}`}
                         checked={m.billing_delegate}
                         onCheckedChange={(v) => toggleDelegate(m, v)}
                         disabled={busy}

@@ -7,7 +7,7 @@ import {
   type ProductFeatureId,
   capabilityById,
 } from "../lib/productCapabilities";
-import { TASKBOARD_ENABLED } from "../lib/taskboardFeature";
+import { isTaskboardEnabled } from "../lib/taskboardFeature";
 import type { TutorialActionState } from "../lib/tutorialActions";
 import {
   TUTORIAL_CASES,
@@ -151,7 +151,7 @@ export function TutorialCenter({
   onSignatureWorkChange,
   stepIndex = null,
   blogEnabled = true,
-  taskboardEnabled = TASKBOARD_ENABLED,
+  taskboardEnabled = isTaskboardEnabled(),
   blogRequest = null,
 }: TutorialCenterProps) {
   const [browseViewState, setBrowseViewState] = useState<TutorialBrowseView>("showcase");
@@ -202,8 +202,10 @@ export function TutorialCenter({
               ? "blog"
               : "guide";
 
+  const previousTopic = useRef(topicId);
   useEffect(() => {
-    setDismissedTopicId(null);
+    if (previousTopic.current !== topicId) setDismissedTopicId(null);
+    previousTopic.current = topicId;
   }, [topicId]);
 
   useEffect(() => {
@@ -234,24 +236,29 @@ export function TutorialCenter({
     return () => window.clearTimeout(timer);
   }, [open, effectiveTopicId]);
 
+  const detailKey = JSON.stringify([mode, caseId, effectiveTopicId, communityId, signatureWorkId, stepIndex]);
+  const scrolledDetail = useRef<string | null>(null);
   // 切视图 / 切篇回到顶部；带 `?step=` 深链打开功能速查时把目标步骤滚入视口并落焦点。
   useEffect(() => {
     const container = detailRef.current;
     if (!container) return;
+    if (scrolledDetail.current === detailKey) return;
     const target =
       mode === "lookup" && effectiveTopicId && stepIndex
         ? container.querySelector<HTMLElement>(`[data-tutorial-step="${stepIndex}"]`)
         : null;
     if (!target) {
+      scrolledDetail.current = detailKey;
       container.scrollTop = 0;
       return;
     }
     const timer = window.setTimeout(() => {
+      scrolledDetail.current = detailKey;
       target.scrollIntoView({ block: "start" });
       target.focus({ preventScroll: true });
     }, 0);
     return () => window.clearTimeout(timer);
-  }, [mode, caseId, effectiveTopicId, communityId, signatureWorkId, stepIndex]);
+  }, [mode, detailKey, effectiveTopicId, stepIndex]);
 
   const showBlog = () => {
     setLookupOpen(false);
