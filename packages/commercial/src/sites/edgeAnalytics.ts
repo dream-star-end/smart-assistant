@@ -10,7 +10,8 @@ import type {
   EnhancedSiteAnalyticsResponse,
 } from './edgeSharedTypes.js'
 
-const _lim = createLimitRegistry(), reg = (id: string, value: number, unit: string, rationale: string, tier: LimitTier = 'L2_budget', onHit: LimitOnHit = 'truncate_with_ref') => (_lim.register({ id, domain: 'commercial.sites_edge_analytics', tier, unit, rationale, onHit, owner: 'commercial-sites', value }), _lim.resolve(id))
+const _lim = createLimitRegistry()
+const reg = (id: string, value: number, unit: string, rationale: string, tier: LimitTier = 'L2_budget', onHit: LimitOnHit = 'truncate_with_ref') => { _lim.register({ id, domain: 'commercial.sites_edge_analytics', tier, unit, rationale, onHit, owner: 'commercial-sites', value }); return _lim.resolve(id) }
 
 const MAX_RETAINED_DAYS = reg('commercial.sites_edge_analytics.max_retained_days', 90, 'days', 'Maximum days retained in per-site edge analytics store')
 const MAX_VISITOR_HASHES_PER_DAY = reg('commercial.sites_edge_analytics.max_visitor_hashes_per_day', 5_000, 'visitors', 'Daily unique visitor hash cap per site to bound memory')

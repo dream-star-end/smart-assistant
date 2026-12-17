@@ -10,7 +10,8 @@ import {
 } from '../tapePayloadCodec.js'
 import { sha256Bytes, withTx } from './sqlHelpers.js'
 
-const _lim = createLimitRegistry(), reg = (id: string, value: number, unit: string, rationale: string, tier: LimitTier = 'L2_budget', onHit: LimitOnHit = 'fail_loud') => (_lim.register({ id, domain: 'commercial.tape_cold_archiver', tier, unit, rationale, onHit, owner: 'commercial-db', value }), _lim.resolve(id))
+const _lim = createLimitRegistry()
+const reg = (id: string, value: number, unit: string, rationale: string, tier: LimitTier = 'L2_budget', onHit: LimitOnHit = 'fail_loud') => { _lim.register({ id, domain: 'commercial.tape_cold_archiver', tier, unit, rationale, onHit, owner: 'commercial-db', value }); return _lim.resolve(id) }
 
 export const DEFAULT_TAPE_COLD_ARCHIVE_INTERVAL_MS = 6 * 60 * 60 * 1000
 export const MIN_TAPE_COLD_ARCHIVE_INTERVAL_MS = 60_000

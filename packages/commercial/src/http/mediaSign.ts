@@ -40,7 +40,8 @@
 import { createCipheriv, createDecipheriv, createHmac, hkdfSync, randomBytes, timingSafeEqual } from 'node:crypto'
 import { createLimitRegistry, type LimitOnHit, type LimitTier } from '@openclaude/kernel'
 
-const _lim = createLimitRegistry(), reg = (id: string, value: number, unit: string, rationale: string, tier: LimitTier = 'L1_protocol', onHit: LimitOnHit = 'fail_loud') => (_lim.register({ id, domain: 'commercial.media_sign', tier, unit, rationale, onHit, owner: 'commercial-http', value }), _lim.resolve(id))
+const _lim = createLimitRegistry()
+const reg = (id: string, value: number, unit: string, rationale: string, tier: LimitTier = 'L1_protocol', onHit: LimitOnHit = 'fail_loud') => { _lim.register({ id, domain: 'commercial.media_sign', tier, unit, rationale, onHit, owner: 'commercial-http', value }); return _lim.resolve(id) }
 
 /** info bytes for HKDF — 改值即 rotate key,旧 URL 全部失效 */
 const HKDF_INFO = Buffer.from('oc-media-sign-v1')

@@ -12,7 +12,8 @@ import { createLimitRegistry, type LimitOnHit, type LimitTier } from '@openclaud
 import { truncateUtf8Safe } from './payloadOffloadGate.js'
 import { type BoardPostRecord, parseSingleBoardLine } from './remoteSwarmLocks.js'
 
-const _lim = createLimitRegistry(), reg = (id: string, value: number, unit: string, rationale: string, tier: LimitTier = 'L1_protocol', onHit: LimitOnHit = 'fail_loud') => (_lim.register({ id, domain: 'gateway.remote_swarm_seq_index', tier, unit, rationale, onHit, owner: 'gateway', value }), _lim.resolve(id))
+const _lim = createLimitRegistry()
+const reg = (id: string, value: number, unit: string, rationale: string, tier: LimitTier = 'L1_protocol', onHit: LimitOnHit = 'fail_loud') => { _lim.register({ id, domain: 'gateway.remote_swarm_seq_index', tier, unit, rationale, onHit, owner: 'gateway', value }); return _lim.resolve(id) }
 export const MAX_READ_BOARD_SEQS = reg('gateway.remote_swarm_seq_index.max_read_board_seqs', 50, 'seqs', 'Maximum board sequence IDs requested in one read_board call', 'L1_protocol', 'truncate_with_ref')
 export const DEFAULT_READ_BOARD_MAX_BYTES = 32 * 1024
 export const MAX_READ_BOARD_MAX_BYTES = reg('gateway.remote_swarm_seq_index.max_read_board_max_bytes', 128 * 1024, 'bytes', 'Maximum serialized JSON byte budget for read_board responses', 'L1_protocol', 'truncate_with_ref')

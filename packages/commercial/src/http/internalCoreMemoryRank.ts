@@ -34,7 +34,8 @@ export type CoreMemoryRankHandler = (
   ctx: CoreMemoryRankCtx,
 ) => Promise<void>
 
-const _lim = createLimitRegistry(), reg = (id: string, value: number, unit: string, rationale: string, tier: LimitTier = 'L1_protocol', onHit: LimitOnHit = 'fail_loud') => (_lim.register({ id, domain: 'commercial.internal_core_memory_rank', tier, unit, rationale, onHit, owner: 'commercial-http', value }), _lim.resolve(id))
+const _lim = createLimitRegistry()
+const reg = (id: string, value: number, unit: string, rationale: string, tier: LimitTier = 'L1_protocol', onHit: LimitOnHit = 'fail_loud') => { _lim.register({ id, domain: 'commercial.internal_core_memory_rank', tier, unit, rationale, onHit, owner: 'commercial-http', value }); return _lim.resolve(id) }
 
 const MAX_BODY_BYTES = reg('commercial.internal_core_memory_rank.max_body_bytes', 512 * 1024, 'bytes', 'Maximum HTTP JSON body size for local core-memory ranking requests', 'L0_physical')
 const MAX_QUERY_LENGTH = reg('commercial.internal_core_memory_rank.max_query_length', 8_000, 'chars', 'Maximum query string length accepted for core-memory ranking')

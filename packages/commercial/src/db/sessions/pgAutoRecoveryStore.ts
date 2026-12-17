@@ -32,7 +32,8 @@ export {
 };
 
 const log = rootLogger.child({ subsys: "pgAutoRecoveryStore" });
-const _lim = createLimitRegistry(), reg = (id: string, value: number, unit: string, rationale: string, tier: LimitTier = "L2_budget", onHit: LimitOnHit = "truncate_with_ref") => (_lim.register({ id, domain: "commercial.pg_auto_recovery", tier, unit, rationale, onHit, owner: "commercial-db", value }), _lim.resolve(id));
+const _lim = createLimitRegistry();
+const reg = (id: string, value: number, unit: string, rationale: string, tier: LimitTier = "L2_budget", onHit: LimitOnHit = "truncate_with_ref") => { _lim.register({ id, domain: "commercial.pg_auto_recovery", tier, unit, rationale, onHit, owner: "commercial-db", value }); return _lim.resolve(id) };
 
 // ── Reconcile negative-verdict skip cache (OCV5-94) ──────────────────────────
 

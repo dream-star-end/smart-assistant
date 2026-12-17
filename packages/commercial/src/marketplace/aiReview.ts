@@ -52,7 +52,8 @@ import {
 } from './seedPlatformAgents.js'
 import type { RiskFlag } from './skillScanner.js'
 
-const _lim = createLimitRegistry(), reg = (id: string, value: number, unit: string, rationale: string, tier: LimitTier = 'L2_budget', onHit: LimitOnHit = 'fail_loud') => (_lim.register({ id, domain: 'commercial.marketplace_ai_review', tier, unit, rationale, onHit, owner: 'commercial-marketplace', value }), _lim.resolve(id))
+const _lim = createLimitRegistry()
+const reg = (id: string, value: number, unit: string, rationale: string, tier: LimitTier = 'L2_budget', onHit: LimitOnHit = 'fail_loud') => { _lim.register({ id, domain: 'commercial.marketplace_ai_review', tier, unit, rationale, onHit, owner: 'commercial-marketplace', value }); return _lim.resolve(id) }
 
 // ─── 常量 ────────────────────────────────────────────────────────────
 export const AI_REVIEW_MODEL = 'deepseek-v4-flash'

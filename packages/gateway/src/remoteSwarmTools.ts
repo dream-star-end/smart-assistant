@@ -42,7 +42,8 @@ import { isReadOnlySwarmRole, isSwarmMemberEffectiveReadOnly } from './remoteSwa
 
 export { DEFAULT_READ_BOARD_MAX_BYTES, MAX_READ_BOARD_MAX_BYTES, MAX_READ_BOARD_SEQS }
 
-const _lim = createLimitRegistry(), reg = (id: string, value: number, unit: string, rationale: string, tier: LimitTier = 'L1_protocol', onHit: LimitOnHit = 'fail_loud') => (_lim.register({ id, domain: 'gateway.remote_swarm_tools', tier, unit, rationale, onHit, owner: 'gateway', value }), _lim.resolve(id))
+const _lim = createLimitRegistry()
+const reg = (id: string, value: number, unit: string, rationale: string, tier: LimitTier = 'L1_protocol', onHit: LimitOnHit = 'fail_loud') => { _lim.register({ id, domain: 'gateway.remote_swarm_tools', tier, unit, rationale, onHit, owner: 'gateway', value }); return _lim.resolve(id) }
 export const MEMBER_NAME_RE = /^[a-z0-9][a-z0-9_-]{0,31}$/
 export const CHANNEL_NAME_RE = /^[a-z0-9][a-z0-9_-]{0,31}$/
 export const RESERVED_MEMBER_NAMES = new Set(['all', 'coordinator'])

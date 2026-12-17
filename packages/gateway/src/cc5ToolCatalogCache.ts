@@ -16,7 +16,8 @@ import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import type { Cc5HostProfile, Cc5ToolCatalog } from './cc5ToolCatalog.js'
 
-const _lim = createLimitRegistry(), reg = (id: string, value: number, unit: string, rationale: string, tier: LimitTier = 'L1_protocol', onHit: LimitOnHit = 'fail_loud') => (_lim.register({ id, domain: 'gateway.cc5_tool_catalog_cache', tier, unit, rationale, onHit, owner: 'gateway', value }), _lim.resolve(id))
+const _lim = createLimitRegistry()
+const reg = (id: string, value: number, unit: string, rationale: string, tier: LimitTier = 'L1_protocol', onHit: LimitOnHit = 'fail_loud') => { _lim.register({ id, domain: 'gateway.cc5_tool_catalog_cache', tier, unit, rationale, onHit, owner: 'gateway', value }); return _lim.resolve(id) }
 /** Bumped when the cache layout, the key inputs or catalog compilation change meaning. */
 export const CC5_TOOL_CATALOG_CACHE_VERSION = 2
 const CACHE_DIR = 'catalog-cache'

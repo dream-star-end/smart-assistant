@@ -13,7 +13,8 @@ export type PresentOptionsPayload = {
   options: PresentOption[]
 }
 
-const _lim = createLimitRegistry(), reg = (id: string, value: number, unit: string, rationale: string, tier: LimitTier = 'L1_protocol', onHit: LimitOnHit = 'fail_loud') => (_lim.register({ id, domain: 'gateway.present_options', tier, unit, rationale, onHit, owner: 'gateway', value }), _lim.resolve(id))
+const _lim = createLimitRegistry()
+const reg = (id: string, value: number, unit: string, rationale: string, tier: LimitTier = 'L1_protocol', onHit: LimitOnHit = 'fail_loud') => { _lim.register({ id, domain: 'gateway.present_options', tier, unit, rationale, onHit, owner: 'gateway', value }); return _lim.resolve(id) }
 const MAX_QUESTION = reg('gateway.present_options.max_question', 2000, 'chars', 'Maximum question prompt length accepted by present_options wire schema')
 const MAX_LABEL = reg('gateway.present_options.max_label', 300, 'chars', 'Maximum option label length accepted by present_options wire schema')
 const MAX_DESC = reg('gateway.present_options.max_desc', 1000, 'chars', 'Maximum option description length accepted by present_options wire schema')

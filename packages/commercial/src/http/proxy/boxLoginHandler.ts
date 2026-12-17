@@ -19,7 +19,8 @@ import { createLimitRegistry, type LimitOnHit, type LimitTier } from "@openclaud
 import { IdentityError, type IdentityStrategy } from "../../auth/proxyIdentity.js";
 import type { BoxInteractiveLogins } from "./boxInteractiveLogins.js";
 
-const _lim = createLimitRegistry(), reg = (id: string, value: number, unit: string, rationale: string, tier: LimitTier = "L1_protocol", onHit: LimitOnHit = "fail_loud") => (_lim.register({ id, domain: "commercial.box_login_handler", tier, unit, rationale, onHit, owner: "commercial-proxy", value }), _lim.resolve(id));
+const _lim = createLimitRegistry();
+const reg = (id: string, value: number, unit: string, rationale: string, tier: LimitTier = "L1_protocol", onHit: LimitOnHit = "fail_loud") => { _lim.register({ id, domain: "commercial.box_login_handler", tier, unit, rationale, onHit, owner: "commercial-proxy", value }); return _lim.resolve(id) };
 
 export const BOX_LOGIN_PATH = "/internal/box/login";
 export const BOX_LOGIN_SIGNALS_PATH = "/internal/box/login-signals";

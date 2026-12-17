@@ -23,7 +23,8 @@ import {
   boundCc5ToolResult,
 } from './remoteToolPrimitives.js'
 
-const _lim = createLimitRegistry(), reg = (id: string, value: number, unit: string, rationale: string, tier: LimitTier = 'L1_protocol', onHit: LimitOnHit = 'fail_loud') => (_lim.register({ id, domain: 'gateway.remote_tool_host', tier, unit, rationale, onHit, owner: 'gateway', value }), _lim.resolve(id))
+const _lim = createLimitRegistry()
+const reg = (id: string, value: number, unit: string, rationale: string, tier: LimitTier = 'L1_protocol', onHit: LimitOnHit = 'fail_loud') => { _lim.register({ id, domain: 'gateway.remote_tool_host', tier, unit, rationale, onHit, owner: 'gateway', value }); return _lim.resolve(id) }
 const TOOL_NAME = /^[A-Za-z][A-Za-z0-9_.:-]{0,127}$/
 const INIT_TIMEOUT_MS = reg('gateway.remote_tool_host.init_timeout_ms', 90000, 'ms', 'Startup tools/list handshake timeout for UID-local RemoteToolHost')
 // The supervisor first reaps the leader and adopted descendants, then fsyncs

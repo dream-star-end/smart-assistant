@@ -34,7 +34,8 @@ import {
   setSecurityHeaders,
 } from "../http/util.js";
 
-const _lim = createLimitRegistry(), reg = (id: string, value: number, unit: string, rationale: string, tier: LimitTier = "L2_budget", onHit: LimitOnHit = "truncate_with_ref") => (_lim.register({ id, domain: "commercial.minimax_web_search", tier, unit, rationale, onHit, owner: "commercial-minimax", value }), _lim.resolve(id));
+const _lim = createLimitRegistry();
+const reg = (id: string, value: number, unit: string, rationale: string, tier: LimitTier = "L2_budget", onHit: LimitOnHit = "truncate_with_ref") => { _lim.register({ id, domain: "commercial.minimax_web_search", tier, unit, rationale, onHit, owner: "commercial-minimax", value }); return _lim.resolve(id) };
 
 export const MINIMAX_WEB_SEARCH_PATH = "/internal/v3/minimax-search";
 

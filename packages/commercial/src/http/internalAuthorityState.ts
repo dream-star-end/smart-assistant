@@ -53,7 +53,8 @@ import { ensureRequestId, sendError, sendJson, setSecurityHeaders } from './util
 
 export { AUTHORITY_STATE_INTERNAL_PREFIX }
 
-const _lim = createLimitRegistry(), reg = (id: string, value: number, unit: string, rationale: string, tier: LimitTier = 'L1_protocol', onHit: LimitOnHit = 'fail_loud') => (_lim.register({ id, domain: 'commercial.internal_authority_state', tier, unit, rationale, onHit, owner: 'commercial-http', value }), _lim.resolve(id))
+const _lim = createLimitRegistry()
+const reg = (id: string, value: number, unit: string, rationale: string, tier: LimitTier = 'L1_protocol', onHit: LimitOnHit = 'fail_loud') => { _lim.register({ id, domain: 'commercial.internal_authority_state', tier, unit, rationale, onHit, owner: 'commercial-http', value }); return _lim.resolve(id) }
 
 const MAX_POINTER_BODY_BYTES = reg('commercial.internal_authority_state.max_pointer_body_bytes', 128 * 1024, 'bytes', 'Maximum HTTP JSON body size for container authority pointer updates', 'L0_physical')
 const MAX_CHECKPOINT_BODY_BYTES = reg('commercial.internal_authority_state.max_checkpoint_body_bytes', 512 * 1024, 'bytes', 'Maximum HTTP JSON body size for container rolling checkpoint payloads', 'L0_physical')

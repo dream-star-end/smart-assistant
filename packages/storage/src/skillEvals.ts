@@ -12,7 +12,8 @@
 
 import { createLimitRegistry, type LimitOnHit, type LimitTier } from '@openclaude/kernel'
 
-const _lim = createLimitRegistry(), reg = (id: string, value: number, unit: string, rationale: string, tier: LimitTier = 'L1_protocol', onHit: LimitOnHit = 'fail_loud') => (_lim.register({ id, domain: 'storage.skill_evals', tier, unit, rationale, onHit, owner: 'storage', value }), _lim.resolve(id))
+const _lim = createLimitRegistry()
+const reg = (id: string, value: number, unit: string, rationale: string, tier: LimitTier = 'L1_protocol', onHit: LimitOnHit = 'fail_loud') => { _lim.register({ id, domain: 'storage.skill_evals', tier, unit, rationale, onHit, owner: 'storage', value }); return _lim.resolve(id) }
 export const MAX_EVAL_CASES = reg('storage.skill_evals.max_eval_cases', 8, 'cases', 'Max eval cases per skill to bound real-model credit spend', 'L2_budget')
 export const MAX_EVAL_ASSERTIONS = reg('storage.skill_evals.max_eval_assertions', 8, 'assertions', 'Max assertions per eval case to bound grader token budget', 'L2_budget')
 export const MAX_EVAL_PROMPT_CHARS = reg('storage.skill_evals.max_eval_prompt_chars', 4000, 'chars', 'Maximum character length of an eval case prompt', 'L1_protocol')

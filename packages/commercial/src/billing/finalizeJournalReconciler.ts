@@ -55,7 +55,8 @@ export {
 } from './finalizeTerminalNoBilling.js'
 export { abortNeverExecutedJournalForDispatchInTx } from './requestFinalizeJournal.js'
 
-const _lim = createLimitRegistry(), reg = (id: string, value: number, unit: string, rationale: string, tier: LimitTier = 'L2_budget', onHit: LimitOnHit = 'fail_loud') => (_lim.register({ id, domain: 'commercial.billing_finalize_reconciler', tier, unit, rationale, onHit, owner: 'commercial-billing', value }), _lim.resolve(id))
+const _lim = createLimitRegistry()
+const reg = (id: string, value: number, unit: string, rationale: string, tier: LimitTier = 'L2_budget', onHit: LimitOnHit = 'fail_loud') => { _lim.register({ id, domain: 'commercial.billing_finalize_reconciler', tier, unit, rationale, onHit, owner: 'commercial-billing', value }); return _lim.resolve(id) }
 
 export const DEFAULT_RECONCILE_INTERVAL_MS = 60_000
 export const MIN_INTERVAL_MS = 5_000

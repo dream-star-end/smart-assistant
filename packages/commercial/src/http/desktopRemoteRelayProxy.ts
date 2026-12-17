@@ -23,7 +23,8 @@ import {
 } from './desktopInternalDispatch.js'
 import { HttpError, sendJson } from './util.js'
 
-const _lim = createLimitRegistry(), reg = (id: string, value: number, unit: string, rationale: string, tier: LimitTier = 'L0_physical', onHit: LimitOnHit = 'fail_loud') => (_lim.register({ id, domain: 'commercial.desktop_remote_relay_proxy', tier, unit, rationale, onHit, owner: 'commercial-http', value }), _lim.resolve(id))
+const _lim = createLimitRegistry()
+const reg = (id: string, value: number, unit: string, rationale: string, tier: LimitTier = 'L0_physical', onHit: LimitOnHit = 'fail_loud') => { _lim.register({ id, domain: 'commercial.desktop_remote_relay_proxy', tier, unit, rationale, onHit, owner: 'commercial-http', value }); return _lim.resolve(id) }
 
 const LANE_UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 const CONTAINER_ROOT_HEX_RE = /^[a-f0-9]{24}$/

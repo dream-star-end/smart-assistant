@@ -39,7 +39,8 @@ export {
   type RemoteRelaySlot,
 }
 
-const _lim = createLimitRegistry(), reg = (id: string, value: number, unit: string, rationale: string, tier: LimitTier = 'L1_protocol', onHit: LimitOnHit = 'fail_loud') => (_lim.register({ id, domain: 'commercial.remote_relay_client', tier, unit, rationale, onHit, owner: 'commercial-sandbox', value }), _lim.resolve(id))
+const _lim = createLimitRegistry()
+const reg = (id: string, value: number, unit: string, rationale: string, tier: LimitTier = 'L1_protocol', onHit: LimitOnHit = 'fail_loud') => { _lim.register({ id, domain: 'commercial.remote_relay_client', tier, unit, rationale, onHit, owner: 'commercial-sandbox', value }); return _lim.resolve(id) }
 
 const DEFAULT_REQUEST_TIMEOUT_MS = reg('commercial.remote_relay_client.default_request_timeout_ms', 120_000, 'ms', 'Default AF_UNIX RPC timeout for remote-relay operations')
 const DEFAULT_HEALTH_TIMEOUT_MS = reg('commercial.remote_relay_client.default_health_timeout_ms', 2_000, 'ms', 'Fast health probe timeout for remote-relay active socket')

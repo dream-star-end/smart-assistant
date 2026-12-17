@@ -13,7 +13,8 @@ import { validatePendingToolRequest, type RemotePendingToolRequest } from '@open
 import type { Cc5ToolResult } from './toolCatalog.js'
 import { remotePoolNeed, type RemotePoolBinding, type RemoteRelayedFrame } from './types.js'
 
-const _lim = createLimitRegistry(), reg = (id: string, value: number, unit: string, rationale: string, tier: LimitTier = 'L1_protocol', onHit: LimitOnHit = 'fail_loud') => (_lim.register({ id, domain: 'gateway.relay_tool_cancel', tier, unit, rationale, onHit, owner: 'gateway', value }), _lim.resolve(id))
+const _lim = createLimitRegistry()
+const reg = (id: string, value: number, unit: string, rationale: string, tier: LimitTier = 'L1_protocol', onHit: LimitOnHit = 'fail_loud') => { _lim.register({ id, domain: 'gateway.relay_tool_cancel', tier, unit, rationale, onHit, owner: 'gateway', value }); return _lim.resolve(id) }
 export const MAX_RELAY_INFLIGHT_TOOLS = reg('gateway.relay_tool_cancel.max_relay_inflight_tools', 32, 'tools', 'Maximum concurrent in-flight tool calls per relay turn', 'L2_budget', 'backpressure')
 export const DEFAULT_RELAY_TOOL_ACK_TIMEOUT_MS = reg('gateway.relay_tool_cancel.default_relay_tool_ack_timeout_ms', 10_000, 'ms', 'Default ack wait timeout for relayed tool execution')
 const TOOL_CANCEL_CALL_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/

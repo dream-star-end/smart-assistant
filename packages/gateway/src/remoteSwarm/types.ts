@@ -22,7 +22,8 @@ import type {
   RosterPlaybookPolicyRecord,
 } from '../remoteSwarmLocks.js'
 
-const _lim = createLimitRegistry(), reg = (id: string, value: number, unit: string, rationale: string, tier: LimitTier = 'L1_protocol', onHit: LimitOnHit = 'fail_loud') => (_lim.register({ id, domain: 'gateway.remote_swarm_types', tier, unit, rationale, onHit, owner: 'gateway', value }), _lim.resolve(id))
+const _lim = createLimitRegistry()
+const reg = (id: string, value: number, unit: string, rationale: string, tier: LimitTier = 'L1_protocol', onHit: LimitOnHit = 'fail_loud') => { _lim.register({ id, domain: 'gateway.remote_swarm_types', tier, unit, rationale, onHit, owner: 'gateway', value }); return _lim.resolve(id) }
 export const DEFAULT_MAX_PARALLEL_WORKERS = reg('gateway.remote_swarm_types.default_max_parallel_workers', 0, 'workers', 'Default swarm parallel worker cap (0 = unbounded unless caller sets cap)', 'L2_budget')
 /** Staggered away from SwarmStallMonitor's 180s quiet threshold (P1-4). */
 export const DEFAULT_WAIT_TIMEOUT_MS = reg('gateway.remote_swarm_types.default_wait_timeout_ms', 240_000, 'ms', 'Default swarm wait_for_workers timeout staggered past 180s quiet threshold', 'L2_budget')

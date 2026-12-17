@@ -5,7 +5,8 @@ import type {
 } from '@openclaude/protocol'
 import type { MessageUsageDelegate } from '@openclaude/protocol/teamCards'
 
-const _lim = createLimitRegistry(), reg = (id: string, value: number, unit: string, rationale: string, tier: LimitTier = 'L1_protocol', onHit: LimitOnHit = 'fail_loud') => (_lim.register({ id, domain: 'storage.sessions_types', tier, unit, rationale, onHit, owner: 'storage', value }), _lim.resolve(id))
+const _lim = createLimitRegistry()
+const reg = (id: string, value: number, unit: string, rationale: string, tier: LimitTier = 'L1_protocol', onHit: LimitOnHit = 'fail_loud') => { _lim.register({ id, domain: 'storage.sessions_types', tier, unit, rationale, onHit, owner: 'storage', value }); return _lim.resolve(id) }
 
 export interface SessionMeta {
   id: string

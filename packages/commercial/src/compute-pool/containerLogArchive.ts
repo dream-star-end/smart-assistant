@@ -18,7 +18,8 @@ import path from 'node:path'
 import { createLimitRegistry, type LimitOnHit, type LimitTier } from '@openclaude/kernel'
 import { type Logger, rootLogger } from '../logging/logger.js'
 
-const _lim = createLimitRegistry(), reg = (id: string, value: number, unit: string, rationale: string, tier: LimitTier = 'L0_physical', onHit: LimitOnHit = 'truncate_with_ref') => (_lim.register({ id, domain: 'commercial.container_log_archive', tier, unit, rationale, onHit, owner: 'commercial-compute-pool', value }), _lim.resolve(id))
+const _lim = createLimitRegistry()
+const reg = (id: string, value: number, unit: string, rationale: string, tier: LimitTier = 'L0_physical', onHit: LimitOnHit = 'truncate_with_ref') => { _lim.register({ id, domain: 'commercial.container_log_archive', tier, unit, rationale, onHit, owner: 'commercial-compute-pool', value }); return _lim.resolve(id) }
 
 export const CONTAINER_LOG_DIR = '/var/log/openclaude-v5-containers'
 const TAIL_LINES = 20_000

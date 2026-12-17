@@ -31,7 +31,8 @@ import {
   type SettleResult,
 } from "./proxyBilling.js";
 
-const _lim = createLimitRegistry(), reg = (id: string, value: number, unit: string, rationale: string, tier: LimitTier = "L2_budget", onHit: LimitOnHit = "backpressure") => (_lim.register({ id, domain: "commercial.billing_cursor_outbox", tier, unit, rationale, onHit, owner: "commercial-billing", value }), _lim.resolve(id));
+const _lim = createLimitRegistry();
+const reg = (id: string, value: number, unit: string, rationale: string, tier: LimitTier = "L2_budget", onHit: LimitOnHit = "backpressure") => { _lim.register({ id, domain: "commercial.billing_cursor_outbox", tier, unit, rationale, onHit, owner: "commercial-billing", value }); return _lim.resolve(id) };
 
 export const SELFHOST_CURSOR_EXTERNAL_API_OUTBOX_DIR =
   instanceStatePath("cursor-external-api-outbox");

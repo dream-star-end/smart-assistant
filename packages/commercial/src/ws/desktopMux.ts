@@ -10,7 +10,8 @@ import WebSocket from "ws";
 import { createLimitRegistry, type LimitOnHit, type LimitTier } from "@openclaude/kernel";
 import { rootLogger } from "../logging/logger.js";
 
-const _lim = createLimitRegistry(), reg = (id: string, value: number, unit: string, rationale: string, tier: LimitTier = "L1_protocol", onHit: LimitOnHit = "fail_loud") => (_lim.register({ id, domain: "commercial.ws_desktop_mux", tier, unit, rationale, onHit, owner: "commercial-ws", value }), _lim.resolve(id));
+const _lim = createLimitRegistry();
+const reg = (id: string, value: number, unit: string, rationale: string, tier: LimitTier = "L1_protocol", onHit: LimitOnHit = "fail_loud") => { _lim.register({ id, domain: "commercial.ws_desktop_mux", tier, unit, rationale, onHit, owner: "commercial-ws", value }); return _lim.resolve(id) };
 
 export const MUX_VERSION = 1;
 export const MUX_PROTOCOL_NAME = "oc-desktop-mux/1";

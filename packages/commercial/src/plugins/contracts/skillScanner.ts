@@ -19,7 +19,8 @@
 
 import { createLimitRegistry, type LimitOnHit, type LimitTier } from '@openclaude/kernel'
 
-const _lim = createLimitRegistry(), reg = (id: string, value: number, unit: string, rationale: string, tier: LimitTier = 'L1_protocol', onHit: LimitOnHit = 'fail_loud') => (_lim.register({ id, domain: 'commercial.skill_scanner', tier, unit, rationale, onHit, owner: 'commercial-plugins', value }), _lim.resolve(id))
+const _lim = createLimitRegistry()
+const reg = (id: string, value: number, unit: string, rationale: string, tier: LimitTier = 'L1_protocol', onHit: LimitOnHit = 'fail_loud') => { _lim.register({ id, domain: 'commercial.skill_scanner', tier, unit, rationale, onHit, owner: 'commercial-plugins', value }); return _lim.resolve(id) }
 
 export const SKILL_SCAN_POLICY_VERSION = 1
 

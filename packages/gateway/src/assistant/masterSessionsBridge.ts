@@ -20,7 +20,8 @@ import type { V3WechatOutboundConfig } from '../v3WechatOutbound.js'
 import type { AssistantCallbackInbox } from './callbackInbox.js'
 import { AssistantError, sameAssistantUserId } from './operations.js'
 
-const _lim = createLimitRegistry(), reg = (id: string, value: number, unit: string, rationale: string, tier: LimitTier = 'L1_protocol', onHit: LimitOnHit = 'fail_loud') => (_lim.register({ id, domain: 'gateway.master_sessions_bridge', tier, unit, rationale, onHit, owner: 'gateway', value }), _lim.resolve(id))
+const _lim = createLimitRegistry()
+const reg = (id: string, value: number, unit: string, rationale: string, tier: LimitTier = 'L1_protocol', onHit: LimitOnHit = 'fail_loud') => { _lim.register({ id, domain: 'gateway.master_sessions_bridge', tier, unit, rationale, onHit, owner: 'gateway', value }); return _lim.resolve(id) }
 const MASTER_SESSIONS_TIMEOUT_MS = reg('gateway.master_sessions_bridge.master_sessions_timeout_ms', 5_000, 'ms', 'HTTP timeout for Master internal assistant sessions RPC')
 const MASTER_CHAT_APPS_TIMEOUT_MS = reg('gateway.master_sessions_bridge.master_chat_apps_timeout_ms', 3_000, 'ms', 'HTTP timeout for Master chat-apps outbound push RPC')
 const MAX_CHAT_APPS_OUTBOUND_ID_LEN = reg('gateway.master_sessions_bridge.max_chat_apps_outbound_id_len', 128, 'chars', 'Maximum outbound identifier length accepted for chat-apps push')

@@ -2,7 +2,8 @@ import { createLimitRegistry, type LimitOnHit, type LimitTier } from '@openclaud
 import type { IdentityCompatProfile } from '@openclaude/protocol'
 import type { AuthorityPaths } from '../authorityPaths.js'
 
-const _lim = createLimitRegistry(), reg = (id: string, value: number, unit: string, rationale: string, tier: LimitTier = 'L1_protocol', onHit: LimitOnHit = 'fail_loud') => (_lim.register({ id, domain: 'storage.skill_store_types', tier, unit, rationale, onHit, owner: 'storage', value }), _lim.resolve(id))
+const _lim = createLimitRegistry()
+const reg = (id: string, value: number, unit: string, rationale: string, tier: LimitTier = 'L1_protocol', onHit: LimitOnHit = 'fail_loud') => { _lim.register({ id, domain: 'storage.skill_store_types', tier, unit, rationale, onHit, owner: 'storage', value }); return _lim.resolve(id) }
 export const MAX_SKILL_NAME_LENGTH = reg('storage.skill_store_types.max_skill_name_length', 64, 'chars', 'Maximum skill slug name length accepted by SkillStore')
 export const MAX_SKILL_DESCRIPTION_LENGTH = reg('storage.skill_store_types.max_skill_description_length', 1024, 'chars', 'Maximum skill description length stored in SkillStore metadata')
 export const MAX_SKILL_HISTORY_VERSIONS = reg('storage.skill_store_types.max_skill_history_versions', 5, 'versions', 'Maximum historical skill revisions retained per skill on disk', 'L0_physical', 'truncate_with_ref')

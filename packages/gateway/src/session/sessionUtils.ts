@@ -42,7 +42,8 @@ export function _wireTerminalCodeForTape(
   const normalized = normalizeTurnErrorCode(trimmed)
   return isKnownTurnErrorCode(normalized) ? normalized : undefined
 }
-const _lim = createLimitRegistry(), reg = (id: string, value: number, unit: string, rationale: string, tier: LimitTier = 'L1_protocol', onHit: LimitOnHit = 'fail_loud') => (_lim.register({ id, domain: 'gateway.session_utils', tier, unit, rationale, onHit, owner: 'gateway', value }), _lim.resolve(id))
+const _lim = createLimitRegistry()
+const reg = (id: string, value: number, unit: string, rationale: string, tier: LimitTier = 'L1_protocol', onHit: LimitOnHit = 'fail_loud') => { _lim.register({ id, domain: 'gateway.session_utils', tier, unit, rationale, onHit, owner: 'gateway', value }); return _lim.resolve(id) }
 export const RESUME_MAP_INACTIVE_TTL_MS = reg('gateway.session_utils.resume_map_inactive_ttl_ms', 90 * 24 * 60 * 60 * 1000, 'ms', 'Inactive resume-map retention window before pruning stale session entries', 'L2_budget')
 
 export const PRE_START_STOP_TTL_MS = reg('gateway.session_utils.pre_start_stop_ttl_ms', 10 * 60_000, 'ms', 'Pre-start stop tombstone TTL covering slow engine startup', 'L2_budget')

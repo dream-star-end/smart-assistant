@@ -4,7 +4,8 @@
 import { randomUUID } from 'node:crypto'
 import { createLimitRegistry, type LimitOnHit, type LimitTier } from '@openclaude/kernel'
 
-const _lim = createLimitRegistry(), reg = (id: string, value: number, unit: string, rationale: string, tier: LimitTier = 'L0_physical', onHit: LimitOnHit = 'fail_loud') => (_lim.register({ id, domain: 'commercial.gemini_go_bridge', tier, unit, rationale, onHit, owner: 'commercial-proxy', value }), _lim.resolve(id))
+const _lim = createLimitRegistry()
+const reg = (id: string, value: number, unit: string, rationale: string, tier: LimitTier = 'L0_physical', onHit: LimitOnHit = 'fail_loud') => { _lim.register({ id, domain: 'commercial.gemini_go_bridge', tier, unit, rationale, onHit, owner: 'commercial-proxy', value }); return _lim.resolve(id) }
 
 export const GEMINI_GO_MODEL = 'gemini-4-argon-contributor'
 export const GEMINI_GO_ENDPOINT = `https://opencode.ai/inference/go/v1/models/${GEMINI_GO_MODEL}:streamGenerateContent?alt=sse`

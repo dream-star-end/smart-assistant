@@ -12,7 +12,8 @@ import {
 } from '../connectors/outboundPolicy.js'
 import { ConnectorError } from '../connectors/errors.js'
 
-const _lim = createLimitRegistry(), reg = (id: string, value: number, unit: string, rationale: string, tier: LimitTier = 'L1_protocol', onHit: LimitOnHit = 'fail_loud') => (_lim.register({ id, domain: 'commercial.remote_mcp', tier, unit, rationale, onHit, owner: 'commercial-mcp', value }), _lim.resolve(id))
+const _lim = createLimitRegistry()
+const reg = (id: string, value: number, unit: string, rationale: string, tier: LimitTier = 'L1_protocol', onHit: LimitOnHit = 'fail_loud') => { _lim.register({ id, domain: 'commercial.remote_mcp', tier, unit, rationale, onHit, owner: 'commercial-mcp', value }); return _lim.resolve(id) }
 
 export type RemoteMcpTransport = 'streamable-http' | 'sse'
 export type RemoteMcpAuthType = 'none' | 'bearer' | 'headers'

@@ -33,7 +33,8 @@ import {
   retireDeadLiveStreams,
 } from "./liveTurnFrames.js";
 
-const _lim = createLimitRegistry(), reg = (id: string, value: number, unit: string, rationale: string, tier: LimitTier = "L2_budget", onHit: LimitOnHit = "fail_loud") => (_lim.register({ id, domain: "commercial.db_live_frame_maintenance", tier, unit, rationale, onHit, owner: "commercial-db", value }), _lim.resolve(id));
+const _lim = createLimitRegistry();
+const reg = (id: string, value: number, unit: string, rationale: string, tier: LimitTier = "L2_budget", onHit: LimitOnHit = "fail_loud") => { _lim.register({ id, domain: "commercial.db_live_frame_maintenance", tier, unit, rationale, onHit, owner: "commercial-db", value }); return _lim.resolve(id) };
 
 /** 默认 1h:帧持续增长但不是秒级爆发;小时级足够把表钉在清理后的体量。 */
 export const DEFAULT_INTERVAL_MS = 3_600_000;

@@ -33,7 +33,8 @@ import type { Pool } from 'pg'
 
 import { BASENAME_RE, type ComposeOp, SANDBOX_IN, SANDBOX_OUT, buildCommand } from './spec.js'
 
-const _lim = createLimitRegistry(), reg = (id: string, value: number, unit: string, rationale: string, tier: LimitTier = 'L0_physical', onHit: LimitOnHit = 'fail_loud') => (_lim.register({ id, domain: 'commercial.media_studio_compose', tier, unit, rationale, onHit, owner: 'commercial-media-studio', value }), _lim.resolve(id))
+const _lim = createLimitRegistry()
+const reg = (id: string, value: number, unit: string, rationale: string, tier: LimitTier = 'L0_physical', onHit: LimitOnHit = 'fail_loud') => { _lim.register({ id, domain: 'commercial.media_studio_compose', tier, unit, rationale, onHit, owner: 'commercial-media-studio', value }); return _lim.resolve(id) }
 
 export const COMPOSE_LABEL = 'com.openclaude.studio.compose'
 export const OWNER_LABEL = 'com.openclaude.studio.owner'

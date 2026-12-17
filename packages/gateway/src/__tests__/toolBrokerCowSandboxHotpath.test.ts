@@ -10,7 +10,7 @@ import {
   type ToolCallEnvelope,
 } from '@openclaude/protocol'
 import { assertBoundedTruncationReceipt } from '@openclaude/protocol/ocp'
-import { createCowSandboxToolRunner, runInCowSandbox } from '../execEnv/index.js'
+import { createCowSandboxToolRunner, type runInCowSandbox } from '../execEnv/index.js'
 import { GatewayToolBrokerRuntime } from '../toolBrokerRuntime.js'
 
 function makeCallEnvelope(
@@ -273,10 +273,10 @@ describe('OCP-05 CoW Sandbox Hot-Path Cutover', () => {
           assert.equal(opts.networkMode, 'none')
           assert.equal(opts.command, '/bin/bash')
           return {
-            stdout: 'SANDBOX_OUT_' + '数据'.repeat(16),
+            stdout: `SANDBOX_OUT_${'数据'.repeat(16)}`,
             stderr: '',
             exitCode: 0,
-            manifest: { created: [{ path: 'cow-only.txt', digest: 'sha256:' + 'a'.repeat(64), bytes: 4, executable: false }], modified: [], deleted: [] },
+            manifest: { created: [{ path: 'cow-only.txt', digest: `sha256:${'a'.repeat(64)}`, bytes: 4, executable: false }], modified: [], deleted: [] },
           }
         }) as typeof runInCowSandbox,
       },
@@ -298,7 +298,7 @@ describe('OCP-05 CoW Sandbox Hot-Path Cutover', () => {
     assertBoundedTruncationReceipt(output.stdoutReceipt as Parameters<typeof assertBoundedTruncationReceipt>[0])
     assert.ok(output.text.includes('[ocp05:artifact_ref] stdout=sha256:'))
     const spilled = (await runtime.artifactStore.get(output.stdoutReceipt.artifactRef!)).toString('utf8')
-    assert.equal(spilled, 'SANDBOX_OUT_' + '数据'.repeat(16))
+    assert.equal(spilled, `SANDBOX_OUT_${'数据'.repeat(16)}`)
     assert.deepEqual(runtime.getCowSandboxHotpathStats(), {
       mode: 'enforce',
       attempted: 1,

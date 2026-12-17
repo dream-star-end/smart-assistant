@@ -27,7 +27,8 @@ import {
   type WorkerRuntimeState,
 } from './types.js'
 
-const _lim = createLimitRegistry(), reg = (id: string, value: number, unit: string, rationale: string, tier: LimitTier = 'L1_protocol', onHit: LimitOnHit = 'fail_loud') => (_lim.register({ id, domain: 'gateway.worker_policy_recovery', tier, unit, rationale, onHit, owner: 'gateway', value }), _lim.resolve(id))
+const _lim = createLimitRegistry()
+const reg = (id: string, value: number, unit: string, rationale: string, tier: LimitTier = 'L1_protocol', onHit: LimitOnHit = 'fail_loud') => { _lim.register({ id, domain: 'gateway.worker_policy_recovery', tier, unit, rationale, onHit, owner: 'gateway', value }); return _lim.resolve(id) }
 export const POLICY_TIGHTENED_READ_ONLY_ABORT = 'SWARM_POLICY_TIGHTENED:read_only'
 const DEFAULT_WORKTREE_DIRTY_PROBE_TIMEOUT_MS = reg('gateway.worker_policy_recovery.default_worktree_dirty_probe_timeout_ms', 2_500, 'ms', 'Git status/diff probe timeout when checking worker worktree dirty delta')
 const MAX_SNAPSHOT_FILE_BYTES = reg('gateway.worker_policy_recovery.max_snapshot_file_bytes', 2 * 1024 * 1024, 'bytes', 'Per-file byte cap when fingerprinting dirty worktree entries before turn', 'L0_physical', 'truncate_with_ref')

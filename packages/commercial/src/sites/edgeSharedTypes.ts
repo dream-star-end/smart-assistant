@@ -9,7 +9,8 @@ import {
   validateSiteSlug,
 } from './types.js'
 
-const _lim = createLimitRegistry(), reg = (id: string, value: number, unit: string, rationale: string, tier: LimitTier = 'L1_protocol', onHit: LimitOnHit = 'fail_loud') => (_lim.register({ id, domain: 'commercial.sites_edge_shared', tier, unit, rationale, onHit, owner: 'commercial-sites', value }), _lim.resolve(id))
+const _lim = createLimitRegistry()
+const reg = (id: string, value: number, unit: string, rationale: string, tier: LimitTier = 'L1_protocol', onHit: LimitOnHit = 'fail_loud') => { _lim.register({ id, domain: 'commercial.sites_edge_shared', tier, unit, rationale, onHit, owner: 'commercial-sites', value }); return _lim.resolve(id) }
 
 export const SANDBOX_MAX_OUTPUT_BYTES = 4 * 1024 * 1024
 export const SANDBOX_DEFAULT_API_TIMEOUT_MS = reg('commercial.sites_edge_shared.sandbox_default_api_timeout_ms', 8_000, 'ms', 'Default execution timeout for user-site /api/* worker invocations')

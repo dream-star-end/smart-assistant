@@ -219,10 +219,8 @@ export const KNOWN_ENV_KEYS = new Set<string>(['REGISTERED_A'])
       )
       assert.equal(warm.status, 0)
       assert.equal(noCache.status, 0)
-      const warmJson = JSON.parse(warm.stdout)
-      const noCacheJson = JSON.parse(noCache.stdout)
-      delete warmJson.durationMs
-      delete noCacheJson.durationMs
+      const { durationMs: _wMs, ...warmJson } = JSON.parse(warm.stdout)
+      const { durationMs: _nMs, ...noCacheJson } = JSON.parse(noCache.stdout)
       assert.deepEqual(warmJson, noCacheJson)
 
       // 2. Edit source file with preserved mtime -> invalidates file entry
@@ -241,10 +239,8 @@ export const KNOWN_ENV_KEYS = new Set<string>(['REGISTERED_A'])
       )
       assert.equal(cachedRed.status, 1)
       assert.equal(uncachedRed.status, 1)
-      const cachedRedJson = JSON.parse(cachedRed.stdout)
-      const uncachedRedJson = JSON.parse(uncachedRed.stdout)
-      delete cachedRedJson.durationMs
-      delete uncachedRedJson.durationMs
+      const { durationMs: _cMs, ...cachedRedJson } = JSON.parse(cachedRed.stdout)
+      const { durationMs: _uMs, ...uncachedRedJson } = JSON.parse(uncachedRed.stdout)
       assert.deepEqual(cachedRedJson, uncachedRedJson)
 
       // 3. Revert mod.ts and register LEGACY_UNREG in specs.ts -> ruleHash changes -> 0 stale hits!

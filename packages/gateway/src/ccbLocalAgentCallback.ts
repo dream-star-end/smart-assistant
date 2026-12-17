@@ -17,7 +17,8 @@ import { parseOriginWebchatSessionKey } from './cronOriginSession.js'
 
 export { parseOriginWebchatSessionKey }
 
-const _lim = createLimitRegistry(), reg = (id: string, value: number, unit: string, rationale: string, tier: LimitTier = 'L1_protocol', onHit: LimitOnHit = 'fail_loud') => (_lim.register({ id, domain: 'gateway.ccb_local_agent_callback', tier, unit, rationale, onHit, owner: 'gateway', value }), _lim.resolve(id))
+const _lim = createLimitRegistry()
+const reg = (id: string, value: number, unit: string, rationale: string, tier: LimitTier = 'L1_protocol', onHit: LimitOnHit = 'fail_loud') => { _lim.register({ id, domain: 'gateway.ccb_local_agent_callback', tier, unit, rationale, onHit, owner: 'gateway', value }); return _lim.resolve(id) }
 const SUMMARY_MAX = reg('gateway.ccb_local_agent_callback.summary_max', 800, 'chars', 'Maximum characters retained in CCB LocalAgentTask completion summary', 'L1_protocol', 'truncate_with_ref')
 const PENDING_MAX = reg('gateway.ccb_local_agent_callback.pending_max', 1024, 'entries', 'Maximum pending CCB local-agent callback entries retained in memory', 'L0_physical', 'backpressure')
 /** Same status+summary inside one session is one notice, not a second turn. */

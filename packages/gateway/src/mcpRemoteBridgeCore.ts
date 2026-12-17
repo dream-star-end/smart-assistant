@@ -53,7 +53,8 @@ export const OPENCLAUDE_REMOTE_MCP_SERVER_ID = 'openclaude-remote-mcp'
 export const OPENCLAUDE_REMOTE_MCP_CODEX_ID = 'openclaude_remote_mcp'
 export const OPENCLAUDE_REMOTE_MCP_VERSION = '1.0.0'
 
-const _lim = createLimitRegistry(), reg = (id: string, value: number, unit: string, rationale: string, tier: LimitTier = 'L1_protocol', onHit: LimitOnHit = 'fail_loud') => (_lim.register({ id, domain: 'gateway.mcp_remote_bridge', tier, unit, rationale, onHit, owner: 'gateway', value }), _lim.resolve(id))
+const _lim = createLimitRegistry()
+const reg = (id: string, value: number, unit: string, rationale: string, tier: LimitTier = 'L1_protocol', onHit: LimitOnHit = 'fail_loud') => { _lim.register({ id, domain: 'gateway.mcp_remote_bridge', tier, unit, rationale, onHit, owner: 'gateway', value }); return _lim.resolve(id) }
 const MAX_EXPOSED_TOOL_NAME_LEN = reg('gateway.mcp_remote_bridge.max_exposed_tool_name_len', 48, 'chars', 'Exposed MCP tool name cap compatible with Anthropic/OpenAI/Gemini/CC5 limits', 'L1_protocol', 'truncate_with_ref')
 const MAX_DESCRIPTION_CHARS = reg('gateway.mcp_remote_bridge.max_description_chars', 4096, 'chars', 'Remote MCP tool description truncation cap to bound catalog frame size', 'L1_protocol', 'truncate_with_ref')
 const DEFAULT_LIST_TTL_MS = reg('gateway.mcp_remote_bridge.default_list_ttl_ms', 15_000, 'ms', 'Fresh cache TTL for Remote MCP tools/list discovery per container bridge', 'L2_budget')

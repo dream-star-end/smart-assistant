@@ -24,7 +24,8 @@ import {
   type ExecEnvWaitJobResult,
 } from './execEnv/jobRegistry.js'
 
-const _lim = createLimitRegistry(), reg = (id: string, value: number, unit: string, rationale: string, tier: LimitTier = 'L1_protocol', onHit: LimitOnHit = 'fail_loud') => (_lim.register({ id, domain: 'gateway.tool_broker_bash_jobs', tier, unit, rationale, onHit, owner: 'gateway', value }), _lim.resolve(id))
+const _lim = createLimitRegistry()
+const reg = (id: string, value: number, unit: string, rationale: string, tier: LimitTier = 'L1_protocol', onHit: LimitOnHit = 'fail_loud') => { _lim.register({ id, domain: 'gateway.tool_broker_bash_jobs', tier, unit, rationale, onHit, owner: 'gateway', value }); return _lim.resolve(id) }
 export const MAX_BASH_ACTIVE_JOBS = reg('gateway.tool_broker_bash_jobs.max_bash_active_jobs', 16, 'jobs', 'Maximum concurrent active bash jobs per broker instance', 'L0_physical', 'backpressure')
 export const MAX_FINISHED_JOBS = reg('gateway.tool_broker_bash_jobs.max_finished_jobs', 64, 'jobs', 'Maximum finished bash job metadata entries retained in memory', 'L0_physical', 'truncate_with_ref')
 export const FINISHED_JOB_TTL_MS = reg('gateway.tool_broker_bash_jobs.finished_job_ttl_ms', 10 * 60_000, 'ms', 'Retention window for finished bash job records before eviction', 'L2_budget')

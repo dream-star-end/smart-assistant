@@ -144,7 +144,8 @@ export interface SitesEdgeClient {
   }): Promise<Buffer>
 }
 
-const _lim = createLimitRegistry(), reg = (id: string, value: number, unit: string, rationale: string, tier: LimitTier = 'L1_protocol', onHit: LimitOnHit = 'fail_loud') => (_lim.register({ id, domain: 'commercial.sites_edge_client', tier, unit, rationale, onHit, owner: 'commercial-sites', value }), _lim.resolve(id))
+const _lim = createLimitRegistry()
+const reg = (id: string, value: number, unit: string, rationale: string, tier: LimitTier = 'L1_protocol', onHit: LimitOnHit = 'fail_loud') => { _lim.register({ id, domain: 'commercial.sites_edge_client', tier, unit, rationale, onHit, owner: 'commercial-sites', value }); return _lim.resolve(id) }
 
 const EDGE_REQUEST_TIMEOUT_MS = reg('commercial.sites_edge_client.edge_request_timeout_ms', 30_000, 'ms', 'Default HTTP request timeout to site edge node')
 const EDGE_CRON_REQUEST_TIMEOUT_MS = reg('commercial.sites_edge_client.edge_cron_request_timeout_ms', 65_000, 'ms', 'HTTP request timeout for invoking site cron endpoint on edge node')

@@ -116,7 +116,8 @@ export type SkillEmbedHandler = (
   ctx: SkillEmbedCtx,
 ) => Promise<void>
 
-const _lim = createLimitRegistry(), reg = (id: string, value: number, unit: string, rationale: string, tier: LimitTier = 'L1_protocol', onHit: LimitOnHit = 'fail_loud') => (_lim.register({ id, domain: 'commercial.internal_skill_embed', tier, unit, rationale, onHit, owner: 'commercial-http', value }), _lim.resolve(id))
+const _lim = createLimitRegistry()
+const reg = (id: string, value: number, unit: string, rationale: string, tier: LimitTier = 'L1_protocol', onHit: LimitOnHit = 'fail_loud') => { _lim.register({ id, domain: 'commercial.internal_skill_embed', tier, unit, rationale, onHit, owner: 'commercial-http', value }); return _lim.resolve(id) }
 
 const MAX_BODY_BYTES = reg('commercial.internal_skill_embed.max_body_bytes', 256 * 1024, 'bytes', 'Maximum JSON request body size on internal skill-embed endpoint', 'L0_physical')
 // Real v3 catalogs are ~10–50 skills. Bound the cold-cache embedding fan-out

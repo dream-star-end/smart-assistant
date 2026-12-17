@@ -25,7 +25,8 @@ import { paths } from '@openclaude/storage'
 import type { AssistantCallbackInbox } from './callbackInbox.js'
 import { AssistantError } from './operations.js'
 
-const _lim = createLimitRegistry(), reg = (id: string, value: number, unit: string, rationale: string, tier: LimitTier = 'L1_protocol', onHit: LimitOnHit = 'fail_loud') => (_lim.register({ id, domain: 'gateway.assistant_artifacts', tier, unit, rationale, onHit, owner: 'gateway', value }), _lim.resolve(id))
+const _lim = createLimitRegistry()
+const reg = (id: string, value: number, unit: string, rationale: string, tier: LimitTier = 'L1_protocol', onHit: LimitOnHit = 'fail_loud') => { _lim.register({ id, domain: 'gateway.assistant_artifacts', tier, unit, rationale, onHit, owner: 'gateway', value }); return _lim.resolve(id) }
 export const MAX_ASSISTANT_ARTIFACTS = reg('gateway.assistant_artifacts.max_assistant_artifacts', 8, 'items', 'Maximum artifact refs extracted per assistant response payload', 'L1_protocol', 'truncate_with_ref')
 export const MAX_ARTIFACT_PREVIEW_BYTES = reg('gateway.assistant_artifacts.max_artifact_preview_bytes', 256 * 1024, 'bytes', 'Sandboxed preview read cap in bytes to prevent large file memory pressure', 'L0_physical', 'truncate_with_ref')
 export const DEFAULT_ARTIFACT_SHELF_LIMIT = reg('gateway.assistant_artifacts.default_artifact_shelf_limit', 30, 'items', 'Default page size for assistant artifact shelf listing', 'L2_budget', 'paginate')

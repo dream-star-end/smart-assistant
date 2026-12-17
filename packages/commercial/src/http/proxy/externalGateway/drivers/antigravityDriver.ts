@@ -54,7 +54,8 @@ import {
 } from '../../canonicalIr/index.js'
 import type { DriverExecutionContext, DriverResult } from './types.js'
 
-const _lim = createLimitRegistry(), reg = (id: string, value: number, unit: string, rationale: string, tier: LimitTier = 'L1_protocol', onHit: LimitOnHit = 'fail_loud') => (_lim.register({ id, domain: 'commercial.antigravity_driver', tier, unit, rationale, onHit, owner: 'commercial-proxy', value }), _lim.resolve(id))
+const _lim = createLimitRegistry()
+const reg = (id: string, value: number, unit: string, rationale: string, tier: LimitTier = 'L1_protocol', onHit: LimitOnHit = 'fail_loud') => { _lim.register({ id, domain: 'commercial.antigravity_driver', tier, unit, rationale, onHit, owner: 'commercial-proxy', value }); return _lim.resolve(id) }
 
 const GEMINI_OFFICIAL_BASE_URL = 'https://generativelanguage.googleapis.com/v1beta/models'
 const PROJECT_CACHE_TTL_MS = reg('commercial.antigravity_driver.project_cache_ttl_ms', 10 * 60 * 1000, 'ms', 'In-memory TTL for Antigravity loadCodeAssist project ID cache', 'L2_budget')

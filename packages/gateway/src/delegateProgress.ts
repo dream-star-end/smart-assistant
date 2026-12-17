@@ -1,7 +1,8 @@
 import { createLimitRegistry, type LimitOnHit, type LimitTier } from '@openclaude/kernel'
 import type { TurnTokenUsageSnapshot } from '@openclaude/protocol'
 
-const _lim = createLimitRegistry(), reg = (id: string, value: number, unit: string, rationale: string, tier: LimitTier = 'L1_protocol', onHit: LimitOnHit = 'fail_loud') => (_lim.register({ id, domain: 'gateway.delegate_progress', tier, unit, rationale, onHit, owner: 'gateway', value }), _lim.resolve(id))
+const _lim = createLimitRegistry()
+const reg = (id: string, value: number, unit: string, rationale: string, tier: LimitTier = 'L1_protocol', onHit: LimitOnHit = 'fail_loud') => { _lim.register({ id, domain: 'gateway.delegate_progress', tier, unit, rationale, onHit, owner: 'gateway', value }); return _lim.resolve(id) }
 const DEFAULT_TEXT_LIMIT = reg('gateway.delegate_progress.default_text_limit', 800, 'chars', 'Default maximum text length for delegate_progress stream frames', 'L1_protocol', 'truncate_with_ref')
 const TOOL_PREVIEW_LIMIT = reg('gateway.delegate_progress.tool_preview_limit', 180, 'chars', 'Maximum tool input preview length in delegate_progress frames', 'L1_protocol', 'truncate_with_ref')
 

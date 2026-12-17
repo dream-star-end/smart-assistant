@@ -23,7 +23,8 @@ import { closeSync, constants as fsConstants, fstatSync, lstatSync, openSync, re
 import { join } from 'node:path'
 import { createLimitRegistry, type LimitOnHit, type LimitTier } from '@openclaude/kernel'
 
-const _lim = createLimitRegistry(), reg = (id: string, value: number, unit: string, rationale: string, tier: LimitTier = 'L1_protocol', onHit: LimitOnHit = 'fail_loud') => (_lim.register({ id, domain: 'gateway.antigravity_tool_backfill', tier, unit, rationale, onHit, owner: 'gateway', value }), _lim.resolve(id))
+const _lim = createLimitRegistry()
+const reg = (id: string, value: number, unit: string, rationale: string, tier: LimitTier = 'L1_protocol', onHit: LimitOnHit = 'fail_loud') => { _lim.register({ id, domain: 'gateway.antigravity_tool_backfill', tier, unit, rationale, onHit, owner: 'gateway', value }); return _lim.resolve(id) }
 const CONVERSATION_ID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 
 /** Max bytes read per incremental refresh to keep the adapter event loop responsive. */

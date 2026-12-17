@@ -47,7 +47,8 @@ export type SkillUsageLayer = 'hub' | 'user'
 /** hub 技能被此工具查看即计一次使用(与 openclaude-memory MCP 的 skill_view 对齐)。 */
 export const SKILL_VIEW_TOOL = 'mcp__openclaude-memory__skill_view'
 
-const _lim = createLimitRegistry(), reg = (id: string, value: number, unit: string, rationale: string, tier: LimitTier = 'L1_protocol', onHit: LimitOnHit = 'fail_loud') => (_lim.register({ id, domain: 'gateway.skill_usage_reporter', tier, unit, rationale, onHit, owner: 'gateway', value }), _lim.resolve(id))
+const _lim = createLimitRegistry()
+const reg = (id: string, value: number, unit: string, rationale: string, tier: LimitTier = 'L1_protocol', onHit: LimitOnHit = 'fail_loud') => { _lim.register({ id, domain: 'gateway.skill_usage_reporter', tier, unit, rationale, onHit, owner: 'gateway', value }); return _lim.resolve(id) }
 /** 单批上报事件上限(与 master 侧批量 INSERT 契约一致:body.events ≤ 100)。 */
 const BATCH_MAX_EVENTS = 100
 /** 字段长度上限**与 master 侧 internalSkillUsage 校验一致**:超限那侧会整批 400,

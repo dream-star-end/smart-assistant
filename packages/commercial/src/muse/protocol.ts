@@ -9,7 +9,8 @@
 import { createLimitRegistry, type LimitOnHit, type LimitTier } from '@openclaude/kernel'
 import { z } from 'zod'
 
-const _lim = createLimitRegistry(), reg = (id: string, value: number, unit: string, rationale: string, tier: LimitTier = 'L1_protocol', onHit: LimitOnHit = 'fail_loud') => (_lim.register({ id, domain: 'commercial.muse_protocol', tier, unit, rationale, onHit, owner: 'commercial-muse', value }), _lim.resolve(id))
+const _lim = createLimitRegistry()
+const reg = (id: string, value: number, unit: string, rationale: string, tier: LimitTier = 'L1_protocol', onHit: LimitOnHit = 'fail_loud') => { _lim.register({ id, domain: 'commercial.muse_protocol', tier, unit, rationale, onHit, owner: 'commercial-muse', value }); return _lim.resolve(id) }
 
 export const MUSE_BRIDGE_PREFIX = '/api/muse-bridge/'
 export const MUSE_BRIDGE_API = '/api/muse-bridge/v1'

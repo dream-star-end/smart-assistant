@@ -42,7 +42,8 @@ import {
   type SelfhostGovernanceService, type SpawnDetachedDeployFn,
 } from "./selfhostGovernanceTypes.js";
 
-const _lim = createLimitRegistry(), reg = (id: string, value: number, unit: string, rationale: string, tier: LimitTier = "L1_protocol", onHit: LimitOnHit = "fail_loud") => (_lim.register({ id, domain: "commercial.selfhost_governance", tier, unit, rationale, onHit, owner: "commercial-admin", value }), _lim.resolve(id));
+const _lim = createLimitRegistry();
+const reg = (id: string, value: number, unit: string, rationale: string, tier: LimitTier = "L1_protocol", onHit: LimitOnHit = "fail_loud") => { _lim.register({ id, domain: "commercial.selfhost_governance", tier, unit, rationale, onHit, owner: "commercial-admin", value }); return _lim.resolve(id) };
 
 const DEFAULT_COCKPIT_DIR = "/opt/openclaude/var/selfevolve-report";
 const DEFAULT_DEPLOY_LOCK_PATH = "/run/openclaude-v5-selfhost/deploy.lock";

@@ -22,7 +22,8 @@ import {
 } from './remoteToolHost.js'
 import { privateDirAsync, syncDirAsync } from './remoteToolPrimitives.js'
 
-const _lim = createLimitRegistry(), reg = (id: string, value: number, unit: string, rationale: string, tier: LimitTier = 'L1_protocol', onHit: LimitOnHit = 'fail_loud') => (_lim.register({ id, domain: 'gateway.remote_tool_host_pool', tier, unit, rationale, onHit, owner: 'gateway', value }), _lim.resolve(id))
+const _lim = createLimitRegistry()
+const reg = (id: string, value: number, unit: string, rationale: string, tier: LimitTier = 'L1_protocol', onHit: LimitOnHit = 'fail_loud') => { _lim.register({ id, domain: 'gateway.remote_tool_host_pool', tier, unit, rationale, onHit, owner: 'gateway', value }); return _lim.resolve(id) }
 export const STANDBY_READY_METHOD = 'openclaude/standby_ready'
 const DEFAULT_READY_TIMEOUT_MS = reg('gateway.remote_tool_host_pool.default_ready_timeout_ms', 60_000, 'ms', 'Standby tool host prewarm readiness wait timeout')
 const DEFAULT_CLAIM_WAIT_MS = 15_000
