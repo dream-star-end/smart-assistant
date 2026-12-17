@@ -11,14 +11,16 @@ import {
   clearSessionSwarmMode,
   readDefaultSwarmMode,
   readSessionSwarmMode,
+  swarmFamilyKey,
   swarmModeDefaultKey,
   swarmModeSessionKey,
   writeDefaultSwarmMode,
+  writeSwarmFamily,
   writeSessionSwarmMode,
 } from "../lib/sessionSwarmMode";
 import type { AuthSession, Session, User } from "../lib/types";
 import { useComposerSend } from "./useComposerSend";
-import { usePersistDefaultSwarmMode, useSwarmMode } from "./useSwarmUi";
+import { usePersistDefaultSwarmMode, useSwarmFamily, useSwarmMode } from "./useSwarmUi";
 
 const MODELS = [
   { id: "antigravity-gemini-4-neon", engine: "antigravity", name: "Gemini 4 Neon" },
@@ -46,6 +48,97 @@ function makeSwarmMsg(phase: SwarmSnapshot["phase"] = "running"): ChatMessage {
     _swarmSnapshot: snapshot,
   };
 }
+
+describe("OCV5-1356: cross-family opt-in", () => {
+  beforeEach(() => localStorage.clear());
+
+  function mount(uid?: string, id?: string) {
+    const toast = vi.fn();
+    const hook = renderHook(
+      ({ uid, id }) => useSwarmFamily(uid, id, "draft1", toast),
+      { initialProps: { uid, id } },
+    );
+    return { ...hook, toast };
+  }
+
+  test("only the exact account and session inherit the choice; switching another session cannot erase it", () => {
+    writeDefaultSwarmMode("a", true);
+    const { result, rerender, unmount } = mount("a", "one");
+    expect(result.current.allowed).toBe(false);
+    act(() => result.current.setAllowed(true));
+    rerender({ uid: "b", id: "one" });
+    expect(result.current.allowed).toBe(false);
+    rerender({ uid: "a", id: "two" });
+    expect(result.current.allowed).toBe(false);
+    act(() => result.current.setAllowed(true));
+    rerender({ uid: "a", id: "one" });
+    expect(result.current.allowed).toBe(true);
+    act(() => result.current.setAllowed(false));
+    rerender({ uid: "a", id: "two" });
+    expect(result.current.allowed).toBe(true);
+    rerender({ uid: undefined, id: "two" });
+    expect(result.current.allowed).toBe(false);
+    unmount();
+  });
+
+  test("promotes the matching draft only; no unscoped writes or default for the next draft", () => {
+    const { result, rerender, unmount } = mount("a");
+    act(() => result.current.setAllowed(true));
+    expect(result.current.allowed).toBe(true);
+    expect(localStorage.length).toBe(0);
+    rerender({ uid: "a", id: "other" });
+    expect(result.current.allowed).toBe(false);
+    expect(localStorage.length).toBe(0);
+    rerender({ uid: "a", id: undefined });
+    expect(result.current.allowed).toBe(false);
+    act(() => result.current.setAllowed(true));
+    rerender({ uid: "a", id: "draft1" });
+    expect(result.current.allowed).toBe(true);
+    rerender({ uid: "a", id: undefined });
+    expect(result.current.allowed).toBe(false);
+    unmount();
+    const restored = mount("a", "draft1");
+    expect(restored.result.current.allowed).toBe(true);
+    restored.unmount();
+  });
+
+  test("invalid values stay off; storage changes and deletion revoke a live opt-in", () => {
+    const key = swarmFamilyKey("a", "one")!;
+    localStorage.setItem(key, "true");
+    const { result, unmount } = mount("a", "one");
+    expect(result.current.allowed).toBe(false);
+    act(() => result.current.setAllowed(true));
+    act(() => {
+      localStorage.removeItem(key);
+      window.dispatchEvent(new StorageEvent("storage", { key, newValue: null }));
+    });
+    expect(result.current.allowed).toBe(false);
+    act(() => result.current.setAllowed(true));
+    act(() => { writeSwarmFamily(key, false); });
+    expect(result.current.allowed).toBe(false);
+    expect(localStorage.getItem(key)).toBeNull();
+    unmount();
+  });
+
+  test("if storage rejects a write, notify the user and keep only the current selection", () => {
+    const { result, rerender, unmount, toast } = mount("a", "one");
+    const blocked = vi.spyOn(Storage.prototype, "setItem").mockImplementationOnce(() => {
+      throw new Error("unavailable");
+    });
+    try {
+      act(() => result.current.setAllowed(true));
+      expect(result.current.allowed).toBe(true);
+      expect(toast).toHaveBeenCalledWith(expect.stringContaining("未能保存"), "error");
+      rerender({ uid: "a", id: "two" });
+      expect(result.current.allowed).toBe(false);
+      rerender({ uid: "a", id: "one" });
+      expect(result.current.allowed).toBe(false);
+    } finally {
+      blocked.mockRestore();
+      unmount();
+    }
+  });
+});
 
 describe("OCV5-837: sessionSwarmMode persistence & useSwarmMode", () => {
   beforeEach(() => {

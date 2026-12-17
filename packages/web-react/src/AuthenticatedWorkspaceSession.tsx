@@ -42,6 +42,7 @@ import { useSessionExecution } from "./hooks/useSessionExecution";
 import { genWsSessionId, useSessionList } from "./hooks/useSessionList";
 import { useSessionModelAndCollab } from "./hooks/useSessionModelAndCollab";
 import { useSidebarWidth } from "./hooks/useSidebarWidth";
+import { useSwarmFamily } from "./hooks/useSwarmUi";
 import { useWorkbenchBridge } from "./hooks/useWorkbenchBridge";
 import { DEFAULT_AGENT, type Agent } from "./lib/agents";
 import type { ExpertTeamPreset } from "./lib/expertCatalog";
@@ -55,7 +56,7 @@ import { projectChipsBoardId } from "./lib/projectChips";
 import { clearContextTierForSession } from "./lib/sessionContextTier";
 import { clearSessionEffort } from "./lib/sessionEffort";
 import { writeSessionServiceTier } from "./lib/sessionServiceTier";
-import { clearSessionSwarmMode } from "./lib/sessionSwarmMode";
+import { clearSessionSwarmMode, swarmFamilyKey, writeSwarmFamily } from "./lib/sessionSwarmMode";
 import { isTaskboardEnabled } from "./lib/taskboardFeature";
 import { clearTeamModeForSession } from "./lib/teamMode";
 import type { ChatProject, Message, ToolCard } from "./lib/types";
@@ -276,6 +277,7 @@ export function useWorkspaceSession({
       clearContextTierForSession(id);
       writeSessionServiceTier(id, null);
       clearSessionSwarmMode(id);
+      if (!demo) writeSwarmFamily(swarmFamilyKey(user?.id, id), false);
     },
     onActiveSessionDeleted: () => { setMessages([]); setChatError(null); setActiveExpertTeam(null); },
     holdAutoSelect:
@@ -485,10 +487,7 @@ export function useWorkspaceSession({
   const selectedSessionIdRef = useRef(activeId);
   selectedSessionIdRef.current = activeId;
 
-  // Expensive opt-in stays with this account and draft/session, never a new-chat default.
-  const swarmScope = JSON.stringify([user?.id, activeId ?? draftSessionId]);
-  const [crossFamilyScope, setCrossFamilyScope] = useState<string | null>(null);
-  const swarmAllowCrossFamily = crossFamilyScope === swarmScope;
+  const swarmFamily = useSwarmFamily(demo ? undefined : user?.id, activeId, draftSessionId, toast);
   const assistant = useAssistantSession({
     enabled: assistantMode,
     preferred: assistantPreferred,
@@ -506,7 +505,7 @@ export function useWorkspaceSession({
     ensureAllowed: !routeSessionIsNormal,
   });
   const composerSend = useComposerSend({
-    swarmAllowCrossFamily, assistantMode, canSendInMode: assistant.canSend,
+    swarmAllowCrossFamily: swarmFamily.allowed, assistantMode, canSendInMode: assistant.canSend,
     activeExpertTeam, activeId, authorizeSwitch, agent, applyCollabDoc: modelCollab.applyCollabDoc, auth, authRef,
     boardOpen: boardOpen || sitesOpen || libraryOpen || expertsOpen || pluginsSkillsOpen || automationsOpen || memoryOpen || orgWorkspaceOpen || actionsOpen, collabAsDefault: modelCollab.collabAsDefault,
     collabEpochRef: modelCollab.collabEpochRef, collabUi: modelCollab.collabUi,
@@ -569,7 +568,7 @@ export function useWorkspaceSession({
     contextTier, setContextTier, serviceTier, setServiceTier, assistantArtifact,
     setAssistantArtifact, assistantBrowserTakeover, setAssistantBrowserTakeover, assistantModeRef,
     draftSessionId, desktopExecEnv, effectiveExecutionEnv, swarmStateRef, modelCollab, assistantMode,
-    swarmScope, setCrossFamilyScope, swarmAllowCrossFamily, assistant, composerSend, navActions,
+    swarmFamily, assistant, composerSend, navActions,
     inbox, refreshMyAgents, teamLeaderModelId,
   };
 }
