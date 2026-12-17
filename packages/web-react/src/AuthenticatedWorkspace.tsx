@@ -32,7 +32,6 @@ import { useStopShortcut } from "./hooks/useStopShortcut";
 import { useSubscriptionSummary } from "./hooks/useSubscriptionSummary";
 import { useSwarmBoard } from "./hooks/useSwarmUi";
 import { isAntigravityModelForUi } from "./lib/chat/swarmDetect";
-import { registerUiToMarkdownLoader } from "./lib/iuiPlainText";
 import { useSystemActionCardActions } from "./hooks/useSystemActionCardActions";
 import { useUnreadSessions } from "./hooks/useUnreadSessions";
 import { DEFAULT_AGENT, type Agent } from "./lib/agents";
@@ -51,9 +50,6 @@ import { renderAuthenticatedWorkspace } from "./AuthenticatedWorkspaceViews";
 
 export { prefetchLazyCentersOnIdle } from "./appLazyViews";
 
-registerUiToMarkdownLoader(() =>
-  import("./components/iui/toMarkdown").then((m) => (text) => m.uiFencesToMarkdown(text)),
-);
 
 const EMPTY_WS_MESSAGES: ChatMessage[] = [];
 

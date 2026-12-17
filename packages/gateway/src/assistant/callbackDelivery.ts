@@ -1,3 +1,4 @@
+import { createLogger } from '../logger.js'
 import type {
   AssistantArtifactRef,
   AssistantNotifyPolicy,
@@ -12,6 +13,8 @@ import {
 } from './masterSessionsBridge.js'
 import { isAssistantOrchestratorSession } from './orchestratorGuard.js'
 import { isSteeredReplacedJob } from './workerSteer.js'
+
+const failureLog = createLogger({ module: 'callbackDelivery' })
 
 export interface ParentActivity {
   _activeTurnCount?: number
@@ -335,7 +338,7 @@ export class AssistantCallbackDelivery {
       try {
         artifacts = await this.extractArtifacts(userId, key, args.output)
       } catch (err) {
-        void err
+        failureLog.warn('callback_artifact_extraction_failed', { errorType: err instanceof Error ? err.name : typeof err })
       }
     }
     const { item, reused } = this.inbox.enqueueCallback({
@@ -370,14 +373,14 @@ export class AssistantCallbackDelivery {
             }),
           })
         } catch (err) {
-          void err
+          failureLog.warn('callback_chat_notification_failed', { errorType: err instanceof Error ? err.name : typeof err })
         }
       }
     }
     try {
       this.onCallbackEnqueued?.(userId, args.jobId)
     } catch (err) {
-      void err
+      failureLog.warn('callback_enqueue_observer_failed', { errorType: err instanceof Error ? err.name : typeof err })
     }
     return { userId, item }
   }

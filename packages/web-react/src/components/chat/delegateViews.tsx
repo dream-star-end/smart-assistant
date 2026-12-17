@@ -2,8 +2,7 @@ import type { TurnTokenUsageSnapshot } from "@openclaude/protocol/frames";
 import { memo, useState } from "react";
 import type { ChildBlock } from "../../lib/chat/model";
 import { cn } from "../../lib/utils";
-import { Markdown } from "../Markdown";
-import { ToolCardSlot } from "./toolCardSlot";
+import { Markdown, ToolCardSlot } from "../../hooks/sharedRenderers";
 
 const RAW_CHILD_STEP = 64 * 1024;
 

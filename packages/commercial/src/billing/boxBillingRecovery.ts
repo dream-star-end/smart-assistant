@@ -201,6 +201,7 @@ async function releaseStoppedPrechecks(pool: Pool, redis: PreCheckRedis, limit: 
             WHERE ur.request_id=rfj.request_id AND ur.user_id=rfj.user_id)
         ORDER BY rfj.updated_at,rfj.request_id LIMIT $1 FOR UPDATE OF rfj SKIP LOCKED`,
       [limit]);
+    const releasedRows: Array<{ requestId: string; userId: string }> = [];
     for (const row of rows.rows) {
       const ctx = row.ctx;
       if (typeof ctx.boxRunNonce !== "string" || !/^[a-f0-9]{24}$/.test(ctx.boxRunNonce)
@@ -211,11 +212,18 @@ async function releaseStoppedPrechecks(pool: Pool, redis: PreCheckRedis, limit: 
         if (proof.reason === "worker_complete") continue;
       } catch { continue; }
       await releasePreCheck(redis, { userId: row.user_id, requestId: row.request_id });
+      releasedRows.push({ requestId: row.request_id, userId: row.user_id });
+    }
+    if (releasedRows.length > 0) {
       // Missing Redis keys are also success (expiry or a prior release followed
       // by a lost COMMIT). Preserve the journal's business timestamp.
-      await client.query(`UPDATE request_finalize_journal
-        SET ctx=jsonb_set(ctx,'{boxPrecheckReleased}','true') WHERE request_id=$1 AND user_id=$2`,
-      [row.request_id, row.user_id]);
+      await client.query(
+        `UPDATE request_finalize_journal j
+            SET ctx=jsonb_set(j.ctx,'{boxPrecheckReleased}','true')
+           FROM unnest($1::text[],$2::bigint[]) AS u(request_id,user_id)
+          WHERE j.request_id=u.request_id AND j.user_id=u.user_id`,
+        [releasedRows.map((r) => r.requestId), releasedRows.map((r) => r.userId)],
+      );
     }
     await client.query("COMMIT");
   } catch {

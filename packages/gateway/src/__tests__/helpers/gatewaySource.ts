@@ -12,6 +12,7 @@ const gatewaySrc = join(dirname(fileURLToPath(import.meta.url)), '..', '..')
 
 const BASE_GATEWAY_SOURCE_FILES: readonly string[] = [
   'server.ts',
+  'gatewayRuntimeState.ts',
   'routes/preAuth.ts',
   'routes/platform.ts',
   'routes/system.ts',

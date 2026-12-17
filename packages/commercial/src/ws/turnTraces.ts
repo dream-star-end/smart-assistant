@@ -159,19 +159,24 @@ export function updateTurnTraceDispatch(
 ): void {
   if (!pool) return;
   const identity = input.identity;
-  const identityColumns = identity ? ", agent_id = $4, session_key = $5" : "";
-  const params = [input.traceId, input.dispatchId, input.requestId];
-  if (identity) params.push(identity.agentId, identity.sessionKey);
+  const sql = identity
+    ? `UPDATE turn_traces
+          SET dispatch_id = COALESCE(dispatch_id, $2),
+              request_id  = COALESCE(request_id, $3),
+              agent_id = $4,
+              session_key = $5
+        WHERE trace_id = $1`
+    : `UPDATE turn_traces
+          SET dispatch_id = COALESCE(dispatch_id, $2),
+              request_id  = COALESCE(request_id, $3)
+        WHERE trace_id = $1`;
+  const params = identity
+    ? [input.traceId, input.dispatchId, input.requestId, identity.agentId, identity.sessionKey]
+    : [input.traceId, input.dispatchId, input.requestId];
   retryPoolWrite({
     delays: TURN_TRACE_DISPATCH_BACKFILL_DELAYS_MS,
     retryOnEmpty: true,
-    run: () => pool.query(
-      `UPDATE turn_traces
-          SET dispatch_id = COALESCE(dispatch_id, $2),
-              request_id  = COALESCE(request_id, $3)${identityColumns}
-        WHERE trace_id = $1`,
-      params,
-    ),
+    run: () => pool.query(sql, params),
     onDone: (ok, err, attempts) => {
       if (ok) return;
       warn?.(

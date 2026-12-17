@@ -19,8 +19,6 @@ import {
   verifyAuthority,
   verifyTurnLease,
   zeroCountersForUsagePolicy,
-  type AuthorityKeyring,
-  type RemoteDriverUsagePolicy,
   type RemoteReceiptV4,
   type TurnReceiptV5,
 } from '@openclaude/protocol'
@@ -28,32 +26,20 @@ import { shouldAutoPromoteHeadlessDispatch } from '@openclaude/protocol/collabor
 import {
   assertRemotePoolBinding,
   remotePoolBackendOf,
-  type RemotePoolBinding,
   type RemotePoolFinancePort,
   type RemotePoolFinanceTurn,
 } from '@openclaude/gateway/remote-pool'
 import type { Cc5FinanceTerminalOutcome } from '@openclaude/gateway/cc5-finance'
-import type { UserModelAuthzLoader } from '../auth/userModelAuthz.js'
 import { loadSettledUsageAttribution } from '../db/pgSessionsBackend.js'
 import {
   AUTHORITY_HEADER,
   TURN_LEASE_HEADER,
   enforceRemoteNativeModelAuthority,
-  type CatalogSource,
 } from '../http/proxy/modelAuthorityGate.js'
 import type { Logger } from '../logging/logger.js'
-import { computeCost, type TokenUsage } from './calculator.js'
-import {
-  parseBillingPricing,
-  serializeBillingPricing,
-  type PersistedBillingPricingV1,
-} from './persistedBillingPricing.js'
-import {
-  preCheckWithCost,
-  releasePreCheck,
-  type PreCheckRedis,
-  type ReservationHandle,
-} from './preCheck.js'
+import { computeCost } from './calculator.js'
+import { parseBillingPricing, serializeBillingPricing } from './persistedBillingPricing.js'
+import { preCheckWithCost, releasePreCheck, type PreCheckRedis } from './preCheck.js'
 import {
   claimInflightJournalForSettlement,
   finalizeInflightJournal,
@@ -64,250 +50,42 @@ import {
 import {
   buildRemoteDriverTurnReceiptV5,
   driverReceiptStamp,
-  isOptionalRemoteDriverServiceTier,
   matchesDriverSnapshotStamps,
   persistJournalReceiptV4AndV5,
   prepareRemoteDriverDispatchInput,
-  resolveRemoteDriverServiceTier,
   scopeFromBinding,
-  validateContextV4Input,
-  validateContextV4TurnReceiptV5,
   validateDriverReceiptForScope,
-  type RemoteDriverScopeV4,
 } from './remoteDriverReceiptV5.js'
 import {
   CODEX_REMOTE_BILLING_RECOVERY_VERSION,
   REMOTE_DRIVER_V4_BILLING_RECOVERY_VERSION,
   REMOTE_NATIVE_BILLING_RECOVERY_VERSION,
 } from './remoteNativeBillingIdentity.js'
+import {
+  HASH_RE,
+  IDENT_RE,
+  NULL_RECEIPT_TERMINAL_GRACE_MS,
+  NULL_RECEIPT_VANISHED_GRACE_MS,
+  REMOTE_DRIVER_RESERVATION_CREDITS,
+  STALE_SETTLEMENT_MS,
+  UUID_RE,
+  asObject,
+  durableServiceTierOf,
+  need,
+  parseContextV4,
+  releaseSoftReservation,
+  reservationHandle,
+  usageOf,
+  type JournalRow,
+  type ProofRow,
+  type RemoteDriverFinanceFixtures,
+  type RemoteDriverJournalContextV4,
+  type RemoteDriverTurnFinanceDeps,
+} from './remoteDriverTurnBillingHelpers.js'
 
 export { REMOTE_DRIVER_V4_BILLING_RECOVERY_VERSION } from './remoteNativeBillingIdentity.js'
 export type { RemoteDriverScopeV4 } from './remoteDriverReceiptV5.js'
-
-const REMOTE_DRIVER_RESERVATION_CREDITS = 100n
-const UUID_RE = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/
-const HASH_RE = /^[a-f0-9]{64}$/
-const IDENT_RE = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/
-const STALE_SETTLEMENT_MS = 5 * 60_000
-const NULL_RECEIPT_TERMINAL_GRACE_MS = 60_000
-const NULL_RECEIPT_VANISHED_GRACE_MS = 5 * 60_000
-
-function need(condition: unknown, code = 'REMOTE_DRIVER_BILLING_REJECTED'): asserts condition {
-  if (!condition) throw new Error(code)
-}
-
-function asObject(value: unknown, code = 'REMOTE_DRIVER_BILLING_REJECTED'): Record<string, unknown> {
-  need(value && typeof value === 'object' && !Array.isArray(value), code)
-  return value as Record<string, unknown>
-}
-
-interface RemoteDriverJournalContextV4 {
-  v: 4
-  scope: RemoteDriverScopeV4
-  requestId: string
-  turnKey: string
-  authorityTurnId: string
-  dispatchId: string
-  attemptNo: number
-  sessionId: string
-  mode?: 'chat' | 'delegate'
-  parentTurnKey?: string | null
-  parentSessionId?: string | null
-  delegateAgentId?: string | null
-  pricing: PersistedBillingPricingV1
-  billingRevision: string
-  authority: {
-    kind: 'bridge_signed'
-    executionRevision: string
-    projectionRevision: null
-    securityEpoch: string
-  }
-  usagePolicy: RemoteDriverUsagePolicy
-  serviceTier?: 'standard' | 'fast' | 'ultrafast'
-  hostStartAttempted: boolean
-  input: { sequence: number; inputSha256: string; serviceTier?: 'standard' | 'fast' | 'ultrafast' } | null
-  native?: {
-    sessionId: string
-    baseline: Record<string, number> | null
-  }
-  receipt: RemoteReceiptV4 | null
-  turnReceiptV5?: TurnReceiptV5
-  reserved: boolean
-  reservedCredits: string
-}
-
-export interface RemoteDriverTurnFinanceDeps {
-  pool: Pool
-  preCheckRedis: PreCheckRedis
-  catalog: CatalogSource
-  keyring: AuthorityKeyring | (() => AuthorityKeyring)
-  loadUserModelAuthz: UserModelAuthzLoader
-  log: Logger
-  registryPath?: string
-  now?: () => number
-}
-
-export interface RemoteDriverFinanceFixtures {
-  reserve?: typeof preCheckWithCost
-  release?: typeof releasePreCheck
-  settle?: typeof settleUsageAndLedger
-}
-
-function parseContextV4(raw: unknown): RemoteDriverJournalContextV4 {
-  const c = asObject(raw)
-  need(
-    c.v === 4 &&
-      typeof c.requestId === 'string' &&
-      /^[A-Za-z0-9_-]{1,64}$/.test(c.requestId) &&
-      typeof c.turnKey === 'string' &&
-      HASH_RE.test(c.turnKey) &&
-      typeof c.authorityTurnId === 'string' &&
-      /^[a-f0-9]{32}$/.test(c.authorityTurnId) &&
-      typeof c.dispatchId === 'string' &&
-      UUID_RE.test(c.dispatchId) &&
-      typeof c.attemptNo === 'number' &&
-      Number.isSafeInteger(c.attemptNo) &&
-      c.attemptNo > 0 &&
-      typeof c.sessionId === 'string' &&
-      c.sessionId.length > 0 &&
-      c.sessionId.length <= 256 &&
-      (c.mode === undefined || c.mode === 'chat' || c.mode === 'delegate') &&
-      (c.parentTurnKey === undefined ||
-        c.parentTurnKey === null ||
-        (typeof c.parentTurnKey === 'string' && HASH_RE.test(c.parentTurnKey))) &&
-      (c.parentSessionId === undefined ||
-        c.parentSessionId === null ||
-        (typeof c.parentSessionId === 'string' && c.parentSessionId.length <= 256)) &&
-      (c.delegateAgentId === undefined ||
-        c.delegateAgentId === null ||
-        (typeof c.delegateAgentId === 'string' && c.delegateAgentId.length <= 128)) &&
-      typeof c.billingRevision === 'string' &&
-      c.billingRevision.length > 0 &&
-      isOptionalRemoteDriverServiceTier(c.serviceTier) &&
-      typeof c.hostStartAttempted === 'boolean' &&
-      typeof c.reserved === 'boolean' &&
-      typeof c.reservedCredits === 'string' &&
-      /^\d+$/.test(c.reservedCredits) &&
-      BigInt(c.reservedCredits) <= REMOTE_DRIVER_RESERVATION_CREDITS,
-  )
-  const s = asObject(c.scope)
-  const bindingCandidate = { ...(s as unknown as RemotePoolBinding), capability: '0'.repeat(64) }
-  assertRemotePoolBinding(bindingCandidate)
-  const scope = scopeFromBinding(bindingCandidate, undefined, false)
-  const usagePolicy = validateUsagePolicy(c.usagePolicy)
-  need(parseBillingPricing(c.pricing, scope.canonicalModel))
-  const a = asObject(c.authority)
-  need(
-    a.kind === 'bridge_signed' &&
-      typeof a.executionRevision === 'string' &&
-      a.executionRevision.length > 0 &&
-      a.projectionRevision === null &&
-      typeof a.securityEpoch === 'string' &&
-      /^\d+$/.test(a.securityEpoch),
-  )
-  if (c.input !== null) validateContextV4Input(c.input)
-  if (c.native !== undefined) {
-    const n = asObject(c.native)
-    need(typeof n.sessionId === 'string' && IDENT_RE.test(n.sessionId))
-    if (usagePolicy.mode === 'cumulative') {
-      need(n.baseline !== null && typeof n.baseline === 'object' && !Array.isArray(n.baseline))
-      normalizeUsageWithPolicy(
-        usagePolicy,
-        n.baseline as Record<string, number>,
-        n.baseline as Record<string, number>,
-      )
-    } else {
-      need(n.baseline === null)
-    }
-  }
-  let validatedReceipt: RemoteReceiptV4 | null = null
-  if (c.receipt !== null) {
-    validatedReceipt = validateDriverReceiptForScope(c.receipt, scope, usagePolicy)
-    need(
-      validatedReceipt.authorityTurnId === c.authorityTurnId &&
-        validatedReceipt.turnKey === c.turnKey &&
-        validatedReceipt.requestId === c.requestId &&
-        c.native !== undefined &&
-        validatedReceipt.nativeSessionId === (c.native as RemoteDriverJournalContextV4['native'])!.sessionId &&
-        isDeepStrictEqual(
-          validatedReceipt.countersBaseline,
-          (c.native as RemoteDriverJournalContextV4['native'])!.baseline,
-        ),
-    )
-  }
-  validateContextV4TurnReceiptV5(c.turnReceiptV5, scope, validatedReceipt)
-  return structuredClone(raw) as RemoteDriverJournalContextV4
-}
-
-function durableServiceTierOf(
-  c: RemoteDriverJournalContextV4,
-  receipt?: RemoteReceiptV4 | null,
-): 'standard' | 'fast' | 'ultrafast' {
-  return resolveRemoteDriverServiceTier({
-    inputTier: c.input?.serviceTier,
-    contextTier: c.serviceTier,
-    pricingTier: Reflect.get(c.pricing, 'serviceTier'),
-    scopeTier: Reflect.get(c.scope, 'serviceTier'),
-    receiptTier: receipt ? Reflect.get(receipt, 'serviceTier') : undefined,
-  })
-}
-
-function reservationHandle(c: RemoteDriverJournalContextV4): ReservationHandle {
-  return { userId: c.scope.uid, requestId: c.requestId }
-}
-
-async function releaseSoftReservation(
-  redis: PreCheckRedis,
-  c: RemoteDriverJournalContextV4,
-  log: Logger,
-  release = releasePreCheck,
-): Promise<void> {
-  try {
-    await release(redis, reservationHandle(c))
-  } catch {
-    try {
-      log.warn('remote_driver_v4_precheck_release_failed', { requestId: c.requestId })
-    } catch {}
-  }
-}
-
-function usageOf(c: RemoteDriverJournalContextV4): TokenUsage {
-  const u = c.receipt!.usage
-  return {
-    input_tokens: u.inputTokens,
-    output_tokens: u.outputTokens,
-    cache_read_tokens: u.cacheReadTokens,
-    cache_write_tokens: u.cacheWriteTokens,
-  }
-}
-
-interface JournalRow {
-  state: string
-  ctx: Record<string, unknown>
-  updated_at?: Date
-}
-
-interface ProofRow extends JournalRow {
-  usage_id: string
-  ledger_id: string | null
-  cost_credits: string
-  account_id: string | null
-  model: string
-  container_id: string
-  session_id: string
-  turn_key: string
-  dispatch_id: string
-  attempt_no: number
-  status: string
-  input_tokens: string
-  output_tokens: string
-  cache_read_tokens: string
-  cache_write_tokens: string
-  price_snapshot: Record<string, unknown>
-  execution_revision: string
-  security_epoch: string
-  authority_kind: string
-}
+export type { RemoteDriverFinanceFixtures, RemoteDriverTurnFinanceDeps }
 
 async function readProofV4(pool: Pool, c: RemoteDriverJournalContextV4): Promise<ProofRow | null> {
   const row = (
@@ -1150,23 +928,41 @@ export function createRemoteDriverTurnFinance(
         let inputAttempted = false
         let finish: Promise<Cc5FinanceTerminalOutcome> | undefined
 
-        const scopedUpdate = async (tag: string, path: string, value: unknown, extra: string) =>
+        const markHostStart = async () =>
           deps.pool.query(
-            `/* remote-driver-v4:${tag} */
+            `/* remote-driver-v4:host-start */
              UPDATE request_finalize_journal
-                SET ctx = jsonb_set(ctx, '{remoteDriverV4,${path}}', $5::jsonb),
+                SET ctx = jsonb_set(ctx, '{remoteDriverV4,hostStartAttempted}', $5::jsonb),
                     updated_at = NOW()
               WHERE request_id = $1
                 AND user_id = $2
                 AND ctx->>'remoteNativeBillingRecovery' = $3
                 AND ctx#>>'{remoteDriverV4,scope,operationId}' = $4
-                AND state = 'inflight' ${extra}`,
+                AND state = 'inflight'
+                AND ctx#>>'{remoteDriverV4,hostStartAttempted}' = 'false'
+                AND ctx#>>'{remoteDriverV4,reserved}' = 'true'`,
+            [c.requestId, scope.uid, REMOTE_DRIVER_V4_BILLING_RECOVERY_VERSION, scope.operationId, 'true'],
+          )
+
+        const markDispatchInput = async (persistedInput: unknown) =>
+          deps.pool.query(
+            `/* remote-driver-v4:dispatch-input */
+             UPDATE request_finalize_journal
+                SET ctx = jsonb_set(ctx, '{remoteDriverV4,input}', $5::jsonb),
+                    updated_at = NOW()
+              WHERE request_id = $1
+                AND user_id = $2
+                AND ctx->>'remoteNativeBillingRecovery' = $3
+                AND ctx#>>'{remoteDriverV4,scope,operationId}' = $4
+                AND state = 'inflight'
+                AND ctx#>>'{remoteDriverV4,hostStartAttempted}' = 'true'
+                AND ctx#>'{remoteDriverV4,input}' = 'null'::jsonb`,
             [
               c.requestId,
               scope.uid,
               REMOTE_DRIVER_V4_BILLING_RECOVERY_VERSION,
               scope.operationId,
-              JSON.stringify(value),
+              JSON.stringify(persistedInput),
             ],
           )
 
@@ -1176,12 +972,7 @@ export function createRemoteDriverTurnFinance(
             need(!hostAttempted && scope.expiresAt > now())
             hostAttempted = true
             await fence()
-            const row = await scopedUpdate(
-              'host-start',
-              'hostStartAttempted',
-              true,
-              "AND ctx#>>'{remoteDriverV4,hostStartAttempted}' = 'false' AND ctx#>>'{remoteDriverV4,reserved}' = 'true'",
-            )
+            const row = await markHostStart()
             need(row.rowCount === 1)
             c.hostStartAttempted = true
           },
@@ -1199,12 +990,7 @@ export function createRemoteDriverTurnFinance(
             const persistedInput = prepareRemoteDriverDispatchInput(value)
             inputAttempted = true
             await fence()
-            const row = await scopedUpdate(
-              'dispatch-input',
-              'input',
-              persistedInput,
-              "AND ctx#>>'{remoteDriverV4,hostStartAttempted}' = 'true' AND ctx#>'{remoteDriverV4,input}' = 'null'::jsonb",
-            )
+            const row = await markDispatchInput(persistedInput)
             need(row.rowCount === 1)
             c.input = structuredClone(persistedInput)
           },
@@ -1657,6 +1443,7 @@ export async function recoverRemoteDriverTurnBilling(
 
   let proven = 0
   let pending = 0
+  const touchTargets: Array<{ requestId: string; uid: string; ctxJson: string }> = []
   for (const row of rows) {
     try {
       const c = parseContextV4(row.ctx.remoteDriverV4)
@@ -1676,16 +1463,7 @@ export async function recoverRemoteDriverTurnBilling(
         continue
       }
       if (!c.receipt) {
-        await deps.pool.query(
-          `UPDATE request_finalize_journal
-              SET updated_at = NOW()
-            WHERE request_id = $1
-              AND user_id = $2
-              AND state = 'inflight'
-              AND ctx->'remoteDriverV4' = $3::jsonb
-              AND ctx#>'{remoteDriverV4,receipt}' = 'null'::jsonb`,
-          [c.requestId, c.scope.uid, JSON.stringify(c)],
-        )
+        touchTargets.push({ requestId: c.requestId, uid: c.scope.uid, ctxJson: JSON.stringify(c) })
         pending++
         continue
       }
@@ -1695,6 +1473,7 @@ export async function recoverRemoteDriverTurnBilling(
         continue
       }
       if (row.state === 'finalizing') {
+        // sast-ignore: SEC-SAST-UNBOUNDED-LOOP-AWAIT -- per-row CAS reclaim precedes sequential ledger settlement to avoid per-user lock contention
         const reset = await deps.pool.query(
           `/* remote-driver-v4:reclaim */
            UPDATE request_finalize_journal
@@ -1731,6 +1510,27 @@ export async function recoverRemoteDriverTurnBilling(
       }
     } catch {
       pending++
+      deps.log.warn('remote_driver_v4_billing_recovery_pending', {})
+    }
+  }
+  if (touchTargets.length > 0) {
+    try {
+      await deps.pool.query(
+        `UPDATE request_finalize_journal j
+            SET updated_at = NOW()
+           FROM unnest($1::text[], $2::bigint[], $3::jsonb[]) AS u(request_id, user_id, remote_ctx)
+          WHERE j.request_id = u.request_id
+            AND j.user_id = u.user_id
+            AND j.state = 'inflight'
+            AND j.ctx->'remoteDriverV4' = u.remote_ctx
+            AND j.ctx#>'{remoteDriverV4,receipt}' = 'null'::jsonb`,
+        [
+          touchTargets.map((t) => t.requestId),
+          touchTargets.map((t) => t.uid),
+          touchTargets.map((t) => t.ctxJson),
+        ],
+      )
+    } catch {
       deps.log.warn('remote_driver_v4_billing_recovery_pending', {})
     }
   }

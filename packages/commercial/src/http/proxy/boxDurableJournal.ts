@@ -863,7 +863,7 @@ export class BoxDurableJournal implements BoxJournalPort {
         seen.add(row.request_id);
         const owner = row.ctx.boxOwnerRequestId;
         if (owner === undefined) {
-          await client.query("COMMIT"); committed = true;
+          await client.query("COMMIT"); committed = true; // sast-ignore: SEC-SAST-UNBOUNDED-LOOP-AWAIT -- terminal commit returns immediately out of parent-chain loop
           const nativeSessionId = projectRootCliSession(
             row.ctx.boxNativeSessionId, descendantSessions);
           return { requestId: matched.request_id, rootRequestId: row.request_id,
@@ -887,7 +887,7 @@ export class BoxDurableJournal implements BoxJournalPort {
         if (typeof owner !== "string" || !/^[A-Za-z0-9_-]{1,64}$/.test(owner)) {
           throw new BoxDurableJournalError("BOX_REPLAY_EVIDENCE_INVALID");
         }
-        const parent = await client.query<Row>(
+        const parent = await client.query<Row>( // sast-ignore: SEC-SAST-UNBOUNDED-LOOP-AWAIT -- sequential parent-chain walk (next owner id comes from child ctx)
           "SELECT request_id,ctx FROM request_finalize_journal WHERE request_id=$1 AND user_id=$2",
           [owner, input.uid.toString()]);
         if (parent.rowCount !== 1 || !parent.rows[0]) {
@@ -1028,7 +1028,7 @@ export class BoxDurableJournal implements BoxJournalPort {
         const owner: unknown = ctx.boxOwnerRequestId;
         if (owner === undefined) break;
         if (typeof owner !== "string" || !/^[A-Za-z0-9_-]{1,64}$/.test(owner)) invalid();
-        const parent = await client.query<Row>(
+        const parent = await client.query<Row>( // sast-ignore: SEC-SAST-UNBOUNDED-LOOP-AWAIT -- sequential parent-chain walk (next owner id comes from child ctx)
           "SELECT request_id,state,ctx FROM request_finalize_journal WHERE request_id=$1 AND user_id=$2",
           [owner, input.uid.toString()]);
         if (parent.rowCount !== 1) invalid();

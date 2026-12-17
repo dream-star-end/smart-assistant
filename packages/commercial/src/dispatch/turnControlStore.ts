@@ -280,14 +280,10 @@ export async function admitDurableControl(
       const preSendDispatches = cancellable.rows.filter(
         (row) => row.status !== 'sent' && row.dispatch_id !== null,
       )
-      for (const row of preSendDispatches) {
-        await client.query(
-          `UPDATE turn_dispatches
-              SET status='terminal',outcome='not_accepted',failure_code='USER_CANCELLED',
-                  owner_id=NULL,lease_until=NULL,terminal_at=NOW(),last_attempt_at=NOW()
-            WHERE dispatch_id=$1 AND attempt_no=$2 AND status='admitted'`,
-          [row.dispatch_id, row.dispatch_attempt_no],
-        )
+      if (preSendDispatches.length === 1) {
+        await client.query(`UPDATE turn_dispatches SET status='terminal',outcome='not_accepted',failure_code='USER_CANCELLED',owner_id=NULL,lease_until=NULL,terminal_at=NOW(),last_attempt_at=NOW() WHERE dispatch_id=$1 AND attempt_no=$2 AND status='admitted'`, [preSendDispatches[0]!.dispatch_id, preSendDispatches[0]!.dispatch_attempt_no])
+      } else if (preSendDispatches.length > 1) {
+        await client.query(`UPDATE turn_dispatches d SET status='terminal',outcome='not_accepted',failure_code='USER_CANCELLED',owner_id=NULL,lease_until=NULL,terminal_at=NOW(),last_attempt_at=NOW() FROM unnest($1::uuid[],$2::int[]) AS u(dispatch_id,attempt_no) WHERE d.dispatch_id=u.dispatch_id AND d.attempt_no=u.attempt_no AND d.status='admitted'`, [preSendDispatches.map((r) => r.dispatch_id), preSendDispatches.map((r) => r.dispatch_attempt_no)])
       }
     } else {
       const permission = await client.query<{ status: string }>(
@@ -363,7 +359,6 @@ export type PermissionPromptCancelReason =
 /** Detached ask_user prompts (`ask-user:` requestIds) are not bound to a turn:
  * they stay answerable for 24h after Stop / turn end / session eviction and
  * must never be closed by turn-scoped settlement. */
-const NOT_DETACHED_ASK_USER_SQL = `request_id NOT LIKE 'ask-user:%'`
 
 /** Close every still-pending prompt that belongs to a turn lineage. With a
  * null clientMessageId (legacy peer-wide Stop) every non-detached prompt of the
@@ -387,7 +382,7 @@ export async function cancelPendingPermissionPromptsForTurn(
             response_json=COALESCE(p.response_json,$5::jsonb),
             updated_at=NOW()
       WHERE p.user_id=$1 AND p.session_id=$2 AND p.status='pending'
-        AND ${NOT_DETACHED_ASK_USER_SQL}
+        AND request_id NOT LIKE 'ask-user:%'
         AND (
           $3::text IS NULL
           OR p.client_message_id=$3

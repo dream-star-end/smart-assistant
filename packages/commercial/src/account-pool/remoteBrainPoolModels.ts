@@ -1,0 +1,340 @@
+import type { RemoteCcTarget, CodexLaneSpec } from '@openclaude/gateway/cc5-container-runtime'
+import { REMOTE_BRAIN_ENGINES, REMOTE_BRAIN_ENGINE_GROK_BUILD } from '../platformDefaults.js'
+import { rankWRH, healthWeight } from './policy/select.js'
+
+export { REMOTE_BRAIN_ENGINES }
+export type RemoteBrainEngine = (typeof REMOTE_BRAIN_ENGINES)[number]
+
+export type RemoteNodeStatus = 'pending_verify' | 'active' | 'cooldown' | 'degraded' | 'disabled'
+export type RemoteProfileStatus = 'active' | 'cooldown' | 'degraded' | 'disabled' | 'needs_relogin'
+
+export interface RemoteDiscoveredModel {
+  upstream_model_id: string
+  display_name: string
+  native?: Record<string, unknown>
+  supported_reasoning_efforts?: unknown
+  default_reasoning_effort?: unknown
+  input_modalities?: unknown
+  service_tiers?: unknown
+  hidden?: unknown
+  recommended_remote_slug?: string
+}
+
+export interface RemoteQuotaWindow {
+  label: string
+  usedPct: number | null
+  resetsAt: string | null
+}
+
+export interface RemoteAgentNodeView {
+  id: string
+  label: string
+  ssh_host: string
+  ssh_port: number
+  ssh_user: string
+  host_key_fp: string
+  key_id: string
+  controller_sha256: string
+  mux_cap_slots: number
+  max_hot_slots: number
+  /** Legacy node-wide ceiling; new lane placement uses profile.max_concurrent_lanes. */
+  max_active_slots: number
+  status: RemoteNodeStatus
+  disabled_by: string | null
+  health_score: number
+  rtt_ms_p50: number | null
+  rtt_ms_p95: number | null
+  last_probe_at: string | null
+  last_error: string | null
+  install_command: string
+  created_at: string
+  updated_at: string
+}
+
+export interface RemoteAgentProfileView {
+  id: string
+  node_id: string
+  node_label?: string
+  engine: RemoteBrainEngine
+  profile_name: string
+  account_fingerprint: string
+  account_hint: string | null
+  plan_type: string | null
+  cli_version: string | null
+  runner_mode: 'interactive' | 'app-server'
+  probe_snapshot?: Record<string, unknown> | null
+  execution_ready?: boolean
+  mod_digest: string | null
+  discovered_models: RemoteDiscoveredModel[]
+  quota_windows: RemoteQuotaWindow[]
+  quota_updated_at: string | null
+  status: RemoteProfileStatus
+  disabled_by: string | null
+  cooldown_reason: string | null
+  cooldown_until: string | null
+  next_probe_at: string | null
+  probe_failures: number
+  health_score: number
+  weight: number
+  hot_slots: number
+  active_slots: number
+  max_hot_slots: number
+  max_active_slots: number
+  last_used_at: string | null
+  last_error: string | null
+}
+
+export interface RemoteModelOfferView {
+  id: string
+  profile_id: string
+  node_id?: string
+  node_label?: string
+  engine?: RemoteBrainEngine
+  profile_name?: string
+  upstream_model_id: string
+  canonical_model_id: string
+  base_display_name: string
+  remote_display_name: string
+  enabled: boolean
+  catalog_state: string | null
+  placement: 'remote_pool'
+  created_at: string
+  updated_at: string
+}
+
+export interface RemoteAgentBindingView {
+  operation_id: string
+  run_id: string
+  uid: string
+  container_db_id: string
+  docker_id: string
+  session_key: string
+  node_id: string
+  node_label?: string
+  profile_id: string
+  profile_name?: string
+  engine?: string
+  canonical_model_id: string
+  native_session_id: string | null
+  generation: number
+  state: string
+  last_acked_seq: number
+  expires_at: string
+  created_at: string
+  updated_at: string
+}
+
+export const HOST_KEY_FP_RE = /^SHA256:[A-Za-z0-9+/=]{43,44}$/
+export const SSH_USER_RE = /^[a-z_][a-z0-9_-]{0,31}$/
+export const SSH_HOST_RE = /^[A-Za-z0-9._:-]{1,253}$/
+
+export function isRemoteBrainEngine(v: unknown): v is RemoteBrainEngine {
+  return typeof v === 'string' && (REMOTE_BRAIN_ENGINES as readonly string[]).includes(v)
+}
+
+/** Map remote CLI engine to `model_catalog.engine`. */
+export function catalogEngineForRemoteEngine(
+  engine: RemoteBrainEngine,
+): 'ccb' | 'codex' | 'antigravity' | 'grok' {
+  switch (engine) {
+    case 'cc':
+      return 'ccb'
+    case 'codex':
+      return 'codex'
+    case 'antigravity':
+      return 'antigravity'
+    case REMOTE_BRAIN_ENGINE_GROK_BUILD:
+      return 'grok'
+  }
+}
+
+/** Canonical remote pool model slug (`<base>-remote`). */
+export function toRemotePoolModelId(upstreamOrBaseId: string): string {
+  const clean = upstreamOrBaseId
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9._-]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+  if (!clean) throw new Error('REMOTE_MODEL_SLUG_INVALID')
+  return clean.endsWith('-remote') ? clean : `${clean}-remote`
+}
+
+export interface RemoteNodeProbePayload {
+  rttMsP50?: number
+  rttMsP95?: number
+  controllerSha256?: string
+  gateG?: {
+    ok?: boolean
+    cc_print_mode_blocked?: boolean
+    credential_paths_isolated?: boolean
+  }
+  profiles: Array<{
+    engine: RemoteBrainEngine
+    profile_name: string
+    account_fingerprint: string
+    account_hint?: string | null
+    plan_type?: string | null
+    cli_version?: string | null
+    tmux_version?: string | null
+    runner_mode?: string
+    mod_digest?: string | null
+    logged_in?: boolean
+    probe_schema_version?: number
+    source?: string
+    freshness?: string
+    auth_present?: boolean
+    account_observed?: boolean
+    models_observed?: boolean
+    execution_ready?: boolean
+    observed_at?: string
+    snapshot_sha256?: string
+    error_code?: string | null
+    execution_snapshot?: unknown
+    execution_snapshot_error?: string | null
+    discovered_models: RemoteDiscoveredModel[]
+    quota_windows?: RemoteQuotaWindow[]
+  }>
+}
+
+export interface RemoteLanePlacementResult {
+  target: RemoteCcTarget
+  taskRoot: string
+  operationId: string
+  runId: string
+  provisionPacket: Buffer
+  nodeId: string
+  profileId: string
+  generation: string
+  codex?: CodexLaneSpec
+}
+
+/**
+ * Choose where one chat runs and record it in `remote_agent_bindings` (the placement evidence).
+ *
+ * A chat is sticky: once placed it keeps its profile and task root (its native transcript lives
+ * there), so the same operation/run ids come back and its resume ids stay valid. A first turn
+ * ranks the eligible cc interactive profiles offering the model.
+ */
+export interface RemoteLaneCapacityExhaustedError extends Error {
+  readonly code: 'REMOTE_LANE_CAPACITY_EXHAUSTED'
+  readonly profiles: string[]
+  readonly stickyProfileId: string | null
+  readonly eligibleAlternativeProfileIds: string[]
+  readonly reason: 'sticky_profile_full' | 'pool_profiles_full'
+  readonly retryable: true
+}
+
+export function createRemoteLaneCapacityExhaustedError(input: {
+  readonly profiles: readonly string[]
+  readonly stickyProfileId?: string | null
+  readonly eligibleAlternativeProfileIds?: readonly string[]
+}): RemoteLaneCapacityExhaustedError {
+  const stickyProfileId =
+    typeof input.stickyProfileId === 'string' && input.stickyProfileId.length > 0
+      ? input.stickyProfileId
+      : null
+  return Object.assign(new Error('REMOTE_LANE_CAPACITY_EXHAUSTED'), {
+    code: 'REMOTE_LANE_CAPACITY_EXHAUSTED' as const,
+    profiles: [...input.profiles],
+    stickyProfileId,
+    eligibleAlternativeProfileIds: [...(input.eligibleAlternativeProfileIds ?? [])],
+    reason: stickyProfileId ? ('sticky_profile_full' as const) : ('pool_profiles_full' as const),
+    retryable: true as const,
+  })
+}
+
+export function isRemoteLaneCapacityExhaustedError(
+  error: unknown,
+): error is RemoteLaneCapacityExhaustedError {
+  if (!(error instanceof Error)) return false
+  const code = (error as { code?: unknown }).code
+  return code === 'REMOTE_LANE_CAPACITY_EXHAUSTED' || error.message === 'REMOTE_LANE_CAPACITY_EXHAUSTED'
+}
+
+export interface RemoteCandidateMember {
+  profileId: string
+  nodeId: string
+  engine: RemoteBrainEngine
+  profileName: string
+  weight: number
+  healthScore: number
+  hotSlots: number
+  activeSlots: number
+  maxHotSlots: number
+  maxActiveSlots: number
+  nodeRttMsP50: number | null
+}
+
+/**
+ * Rank eligible remote brain pool profiles for a `(uid, sessionKey, canonicalModelId)` using WRH
+ * (`rankWRH`), respecting two-level slot watermarks (`hotSlots < maxHotSlots` and `activeSlots < maxActiveSlots`)
+ * and RTT latency factor.
+ */
+export function rankRemotePoolCandidates(
+  candidates: ReadonlyArray<RemoteCandidateMember>,
+  key: string,
+): RemoteCandidateMember[] {
+  const eligible = candidates.filter(
+    (c) => c.hotSlots < c.maxHotSlots && c.activeSlots < c.maxActiveSlots && c.healthScore > 0,
+  )
+  return rankWRH(eligible, {
+    key,
+    id: (c) => c.profileId,
+    weight: (c) => {
+      const base = healthWeight(c.healthScore, c.weight)
+      const slotLoadPenalty = 1 - (c.activeSlots / Math.max(1, c.maxActiveSlots)) * 0.4
+      const rttFactor =
+        c.nodeRttMsP50 && c.nodeRttMsP50 > 100
+          ? Math.max(0.3, 100 / c.nodeRttMsP50)
+          : 1
+      return Math.max(0.05, base * slotLoadPenalty * rttFactor)
+    },
+  })
+}
+
+export interface RemotePoolPreheatTransportRequest {
+  readonly uid: string
+  readonly sessionKey: string
+  readonly canonicalModelId: string
+  readonly engine: RemoteBrainEngine
+  readonly driverId?: string | null
+  readonly selectedProfileId: string
+  readonly selectedNodeId: string
+  readonly containerId?: string | number
+}
+
+export interface RemotePoolPreheatTransportResult {
+  readonly preheated: boolean
+  readonly reason?: string
+  readonly operationId?: string
+  readonly generation?: string
+}
+
+export type RemotePoolPreheatTransport = (
+  req: RemotePoolPreheatTransportRequest,
+) => Promise<RemotePoolPreheatTransportResult>
+
+export interface PreheatRemotePoolSessionOptions {
+  readonly transport?: RemotePoolPreheatTransport
+  readonly timeoutMs?: number
+}
+
+const NO_DEFAULT_VISION_CATALOG_ENGINES = new Set(['grok', 'ccb', 'antigravity'])
+const NO_DEFAULT_THINKING_CATALOG_ENGINES = new Set(['ccb', 'antigravity'])
+export function computeRemoteCapabilityProfileFromProbe(input: {
+  readonly catalogEngine: string; readonly baseCapabilityProfile?: Record<string, any> | null; readonly probedModel?: Record<string, any> | null
+}) {
+  const { catalogEngine, baseCapabilityProfile, probedModel } = input
+  const baseEfforts = Array.isArray(baseCapabilityProfile?.reasoning?.supported) ? (baseCapabilityProfile!.reasoning.supported as string[]) : null
+  const probedEfforts = Array.isArray(probedModel?.supportedEfforts) ? (probedModel!.supportedEfforts as string[]) : null
+  const resolvedEfforts = baseEfforts && probedEfforts ? baseEfforts.filter((e) => probedEfforts.includes(e)) : (baseEfforts ?? probedEfforts)
+  const isCcb = catalogEngine === 'ccb'
+  const isCodex = catalogEngine === 'codex'
+  const supportsVision = probedModel?.supportsVision === true ? baseCapabilityProfile?.supports_vision !== false : !NO_DEFAULT_VISION_CATALOG_ENGINES.has(catalogEngine)
+  const supportsThinking = probedModel?.supportsAdaptiveThinking === true ? baseCapabilityProfile?.ccb?.supports_thinking !== false : !NO_DEFAULT_THINKING_CATALOG_ENGINES.has(catalogEngine)
+  return {
+    supports_vision: supportsVision,
+    reasoning: { supported: isCodex ? ['low', 'medium', 'high'] : catalogEngine === 'antigravity' ? (resolvedEfforts ?? ['low', 'medium', 'high']) : (resolvedEfforts ?? []), codex_model_default: isCodex ? 'medium' : null },
+    ccb: { capability_zero: isCcb, supports_thinking: supportsThinking, ...(isCcb ? { context_owner: 'box-native-v1' } : {}) },
+  }
+}

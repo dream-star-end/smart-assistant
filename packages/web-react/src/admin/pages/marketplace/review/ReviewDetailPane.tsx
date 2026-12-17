@@ -14,7 +14,7 @@ import { useEffect, useMemo, useState } from "react";
 import { benchmarkSuspect, bundleHasEvals } from "../../../../lib/marketplace";
 import type { MarketplacePending } from "../../../../lib/types";
 import { cn } from "../../../../lib/utils";
-import { Markdown } from "../../../../components/Markdown";
+import { Markdown } from "../../../../hooks/sharedRenderers";
 import {
   Alert,
   Badge,

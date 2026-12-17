@@ -244,7 +244,7 @@ function reportProjectedDelegateStreamEvent(
 }
 
 export function recordAssistantMilestoneFromStreamEvent(
-  host: Pick<DelegateRuntimeHost, '_touchDelegateInflightSurface'>,
+  host: Pick<DelegateRuntimeHost, '_touchDelegateInflightSurface'> & Partial<Pick<DelegateRuntimeHost, 'log'>>,
   input: Pick<RunDelegateInput, 'backgroundJobId' | 'parentSessionKey' | 'targetAgentId'>,
   e: StreamEvent,
 ): void {
@@ -284,7 +284,7 @@ export function recordAssistantMilestoneFromStreamEvent(
         updateOnly: true,
       })
     } catch (err) {
-      void err
+      host.log?.warn('delegate_milestone_projection_failed', { errorType: err instanceof Error ? err.name : typeof err })
     }
   }
 }
@@ -341,7 +341,7 @@ async function settleTimedOutSubmit(
   try {
     session.runner.interrupt()
   } catch (err) {
-    void err
+    host.log.warn('delegate_interrupt_failed', { errorType: err instanceof Error ? err.name : typeof err })
   }
   const drainMs = deps.parseNonNegativeMs('OPENCLAUDE_DELEGATE_INTERRUPT_DRAIN_MS', DELEGATE_INTERRUPT_DRAIN_DEFAULT_MS)
   let settlement = await waitForDelegateSettlement(submitPromise, drainMs)

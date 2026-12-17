@@ -113,9 +113,22 @@ export async function readTurnWaiverPolicy(
   }
   const records: Record<string, unknown>[] = []
   let complete = tapes.length > 0
-  for (const tape of tapes) {
-    if (tape.finalized_at === null || tape.materialization_status !== 'complete') { complete = false; continue }
-    const rows = (await client.query<{
+  const completeTapes = tapes.filter((t) => {
+    if (t.finalized_at === null || t.materialization_status !== 'complete') { complete = false; return false }
+    return true
+  })
+  const rowsByTape = new Map<string, Array<{
+    msg_id: string
+    ordinal: number
+    payload: Buffer
+    payload_encoding?: string | null
+    cold_blob_ref?: string | null
+    content_sha256: string
+  }>>()
+  if (completeTapes.length > 0) {
+    const allRows = (await client.query<{
+      session_id: string
+      tape_id: string
       msg_id: string
       ordinal: number
       payload: Buffer
@@ -123,10 +136,23 @@ export async function readTurnWaiverPolicy(
       cold_blob_ref?: string | null
       content_sha256: string
     }>(
-      `SELECT msg_id,ordinal,payload,payload_encoding,cold_blob_ref,content_sha256 FROM client_session_turn_tape_records
-        WHERE session_id=$1 AND user_id=$2 AND tape_id=$3 ORDER BY ordinal`,
-      [tape.session_id, `c:${input.userId.toString()}`, tape.tape_id],
+      `SELECT r.session_id,r.tape_id,r.msg_id,r.ordinal,r.payload,r.payload_encoding,r.cold_blob_ref,r.content_sha256
+         FROM client_session_turn_tape_records r
+         JOIN unnest($2::text[],$3::text[]) AS u(session_id,tape_id)
+           ON r.session_id=u.session_id AND r.tape_id=u.tape_id
+        WHERE r.user_id=$1
+        ORDER BY r.session_id,r.tape_id,r.ordinal`,
+      [`c:${input.userId.toString()}`, completeTapes.map((t) => t.session_id), completeTapes.map((t) => t.tape_id)],
     )).rows
+    for (const r of allRows) {
+      const key = `${r.session_id}:${r.tape_id}`
+      const list = rowsByTape.get(key)
+      if (list) list.push(r)
+      else rowsByTape.set(key, [r])
+    }
+  }
+  for (const tape of completeTapes) {
+    const rows = rowsByTape.get(`${tape.session_id}:${tape.tape_id}`) ?? []
     if (rows.length === 0 || (tape.physical_record_count !== null && rows.length !== tape.physical_record_count)) {
       complete = false; continue
     }

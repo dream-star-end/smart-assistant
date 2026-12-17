@@ -16,196 +16,36 @@ import {
 } from '@openclaude/protocol'
 import type { Pool, PoolClient } from 'pg'
 import { appendPromptQueueUserMessageInTransaction } from '../db/pgSessionsBackend.js'
+import {
+  CLAIM_TTL_SECONDS,
+  ITEM_ID_RE,
+  MEDIA_KINDS,
+  MEDIA_URL_RE,
+  PG_BIGINT_MAX,
+  PromptQueueStoreError,
+  type Db,
+  type HeadRow,
+  type ItemRow,
+  type MutationProjection,
+  type MutationRow,
+  type PreparedContent,
+  type PromptQueueClaimRequest,
+  type PromptQueueClaimResult,
+  type PromptQueueDetail,
+  type PromptQueueMutationResult,
+  type PromptQueueOwner,
+} from './pgPromptQueueStoreHelpers.js'
 
 const MAX_QUEUE_ITEMS = 50
-const CLAIM_TTL_SECONDS = 30
-const PG_BIGINT_MAX = 9_223_372_036_854_775_807n
-const ITEM_ID_RE = /^[A-Za-z0-9_-]{1,128}$/
-const MEDIA_URL_RE = /^\/api\/media\/[0-9a-f]{64}\.[A-Za-z0-9]{1,32}$/
-const MEDIA_KINDS = new Set(['image', 'audio', 'video', 'file'])
 
-export interface PromptQueueOwner {
-  userId: bigint
-  sessionKey: string
-  clientSessionId: string
-  agentId: string
-  peer: { id: string; kind: 'dm' }
+export {
+  PromptQueueStoreError,
+  type PromptQueueClaimRequest,
+  type PromptQueueClaimResult,
+  type PromptQueueDetail,
+  type PromptQueueMutationResult,
+  type PromptQueueOwner,
 }
-
-export interface PromptQueueMutationResult {
-  snapshot: PromptQueueSnapshot
-  /** Server-only native/fork delivery dedupe token; never browser-authored. */
-  deliveryToken?: string
-}
-
-export interface PromptQueueDetail {
-  owner: PromptQueueSnapshot['owner']
-  /** Queue version read atomically with the detail projection. */
-  snapshotVersion: string
-  itemId: string
-  clientMessageId: string
-  state: string
-  content: Record<string, unknown>
-  contentHash: string
-  contentBytes: string
-  attachments: Array<{
-    ordinal: number
-    kind: string
-    url: string
-    mimeType?: string
-    filename?: string
-    hidden?: boolean
-    contentSha256?: string
-    sizeBytes?: string
-  }>
-  requestedExecution: Record<string, unknown>
-  deliveryIntent?: {
-    mode?: string
-    expectedTurnId?: string
-    idempotencyKey?: string
-  }
-  /** Server-only recovery fields. They are never projected into browser snapshots. */
-  deliveryToken?: string
-  engineReceipt?: Record<string, unknown>
-  blockedReasonCode?: string
-  createdAt: number
-  updatedAt: number
-}
-
-export type PromptQueueClaimRequest =
-  | { action: 'acquire'; expectedVersion: string }
-  | {
-      action: 'release'
-      epoch: string
-      claimToken: string
-      disposition: 'retryable' | 'user_action_required'
-      reasonCode?: string
-    }
-  | {
-      action: 'activate'
-      epoch: string
-      claimToken: string
-      turnId: string
-      /** Actual durable reservation made by SessionManager; never guessed by the coordinator. */
-      turnIndex: number
-      traceId?: string
-      steerDelivery: 'native' | 'fork-native' | 'turn-boundary'
-    }
-  | {
-      action: 'complete'
-      turnId: string
-      turnIndex: number
-    }
-  | {
-      action: 'interrupt_ack'
-      turnId: string
-    }
-
-export interface PromptQueueClaimResult {
-  snapshot: PromptQueueSnapshot
-  claim?: {
-    itemId: string
-    epoch: string
-    claimToken: string
-    leaseUntil: number
-    renewed: boolean
-  }
-  outcome:
-    | 'acquired'
-    | 'renewed'
-    | 'released'
-    | 'activated'
-    | 'completed'
-    | 'interrupt_acknowledged'
-    | 'empty'
-    | 'rejected'
-  code?: string
-}
-
-export class PromptQueueStoreError extends Error {
-  constructor(
-    readonly code:
-      | 'INVALID_OWNER'
-      | 'INVALID_REQUEST'
-      | 'IDEMPOTENCY_CONFLICT'
-      | 'ITEM_NOT_FOUND'
-      | 'QUEUE_LIMIT'
-      | 'CONTENT_LIMIT'
-      | 'CLAIM_CAS_MISMATCH'
-      | 'EPOCH_EXHAUSTED'
-      | 'VERSION_EXHAUSTED',
-    message: string,
-  ) {
-    super(message)
-    this.name = 'PromptQueueStoreError'
-  }
-}
-
-interface HeadRow {
-  owner_user_id: string
-  session_key: string
-  client_session_id: string
-  agent_id: string
-  version: string
-  active_turn_id: string | null
-  active_item_id: string | null
-  active_trace_id: string | null
-  active_started_at: Date | null
-  steer_delivery: 'native' | 'fork-native' | 'turn-boundary' | null
-  coordinator_epoch: string
-  lease_owner: string | null
-  lease_until: Date | null
-  current_claim_token: string | null
-}
-
-interface ItemRow {
-  item_id: string
-  client_message_id: string
-  position: number | null
-  state: 'queued' | 'dispatch_claimed' | 'active' | 'steer_pending' | 'delivery_unknown' | 'blocked'
-  display_text: string
-  content_json: Record<string, unknown>
-  content_sha256: string
-  content_bytes: string
-  requested_execution: Record<string, unknown>
-  delivery_mode: string | null
-  expected_turn_id: string | null
-  delivery_idempotency_key: string | null
-  delivery_token: string | null
-  engine_receipt: Record<string, unknown> | null
-  blocked_reason_code: string | null
-  created_at: Date
-  updated_at: Date
-}
-
-interface MutationRow {
-  idempotency_key: string
-  operation: PromptQueueMutationOperation
-  request_sha256: string
-  outcome: Exclude<PromptQueueMutationOutcome, 'duplicate'>
-  applied_version: string | null
-  result_code: string | null
-  delivery_token: string | null
-}
-
-interface MutationProjection {
-  idempotencyKey: string
-  operation: PromptQueueMutationOperation
-  outcome: PromptQueueMutationOutcome
-  appliedVersion?: string
-  code?: string
-}
-
-interface PreparedContent {
-  content: Record<string, unknown>
-  canonical: string
-  hash: string
-  bytes: bigint
-  displayText: string
-  attachments: PromptQueueAttachmentRef[]
-}
-
-type Db = Pick<PoolClient, 'query'>
 
 export class PgPromptQueueStore {
   constructor(private readonly pool: Pool) {}
@@ -497,11 +337,18 @@ export class PgPromptQueueStore {
               code = 'REORDER_SET_MISMATCH'
               break
             }
-            for (const [index, itemId] of frame.orderedItemIds.entries()) {
+            if (frame.orderedItemIds.length > 0) {
               await client.query(
-                `UPDATE prompt_queue_items SET position=$4,updated_at=NOW()
-                  WHERE owner_user_id=$1 AND session_key=$2 AND item_id=$3`,
-                [owner.userId, owner.sessionKey, itemId, index + 1],
+                `UPDATE prompt_queue_items AS p
+                    SET position=u.position,updated_at=NOW()
+                   FROM unnest($3::text[],$4::int[]) AS u(item_id,position)
+                  WHERE p.owner_user_id=$1 AND p.session_key=$2 AND p.item_id=u.item_id`,
+                [
+                  owner.userId,
+                  owner.sessionKey,
+                  frame.orderedItemIds,
+                  frame.orderedItemIds.map((_, index) => index + 1),
+                ],
               )
             }
             changed = true
@@ -1244,22 +1091,24 @@ async function replaceAttachments(
       WHERE owner_user_id=$1 AND session_key=$2 AND item_id=$3`,
     [owner.userId, owner.sessionKey, itemId],
   )
-  for (const ref of attachments) {
+  if (attachments.length > 0) {
     await client.query(
       `INSERT INTO prompt_queue_item_attachments
          (owner_user_id,session_key,item_id,ordinal,kind,url,mime_type,filename,hidden,content_sha256)
-       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)`,
+       SELECT $1,$2,$3,u.ordinal,u.kind,u.url,u.mime_type,u.filename,u.hidden,u.content_sha256
+         FROM unnest($4::smallint[],$5::text[],$6::text[],$7::text[],$8::text[],$9::boolean[],$10::text[])
+           AS u(ordinal,kind,url,mime_type,filename,hidden,content_sha256)`,
       [
         owner.userId,
         owner.sessionKey,
         itemId,
-        ref.ordinal,
-        ref.kind,
-        ref.url,
-        ref.mimeType ?? null,
-        ref.filename ?? null,
-        ref.hidden ?? false,
-        /^\/api\/media\/([0-9a-f]{64})\./.exec(ref.url)?.[1] ?? null,
+        attachments.map((r) => r.ordinal),
+        attachments.map((r) => r.kind),
+        attachments.map((r) => r.url),
+        attachments.map((r) => r.mimeType ?? null),
+        attachments.map((r) => r.filename ?? null),
+        attachments.map((r) => r.hidden ?? false),
+        attachments.map((r) => /^\/api\/media\/([0-9a-f]{64})\./.exec(r.url)?.[1] ?? null),
       ],
     )
   }

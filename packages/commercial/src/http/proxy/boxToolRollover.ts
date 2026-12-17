@@ -205,7 +205,24 @@ export async function assertToolRolloverLaunch(client: PoolClient, uid: bigint,
   await activeDispatch(client,uid,ctx);
   const proof = await client.query<{ ctx: Record<string,unknown> }>(
     `SELECT old.ctx FROM request_finalize_journal old WHERE old.user_id=$1 AND old.request_id=$2
-      AND ${retiredToolRolloverSql("old")}`,[uid.toString(),receipt.ownerRequestId]);
+      AND COALESCE((old.ctx->>'boxState'='failed_stopped' AND jsonb_typeof(old.ctx->'boxRolloverRetired')='object'
+        AND old.ctx#>>'{boxRolloverRetired,v}'='1'
+        AND old.ctx#>>'{boxRolloverRetired,runNonce}'=old.ctx->>'boxRunNonce'
+        AND old.ctx#>>'{boxRolloverRetired,leaseEpoch}'=old.ctx->>'boxLeaseEpoch'
+        AND old.ctx#>>'{boxRolloverRetired,accountId}'=old.ctx->>'boxAccountId'
+        AND EXISTS (SELECT 1 FROM request_finalize_journal retired_leaf
+          JOIN request_finalize_journal successor ON successor.request_id=retired_leaf.ctx#>>'{boxRolloverTo,requestId}'
+            AND successor.user_id=retired_leaf.user_id
+          WHERE retired_leaf.user_id=old.user_id
+            AND retired_leaf.request_id=old.ctx#>>'{boxRolloverRetired,ownerRequestId}'
+            AND retired_leaf.ctx->'boxRolloverTo'=old.ctx->'boxRolloverRetired'
+            AND successor.ctx->'boxRolloverFrom'=retired_leaf.ctx->'boxRolloverTo'
+            AND successor.ctx->>'boxRolloverReady'=successor.ctx#>>'{boxRolloverFrom,durableRevision}'
+            AND retired_leaf.ctx->>'boxState'='failed_stopped'
+            AND retired_leaf.ctx#>>'{boxTerminalProof,runNonce}'=old.ctx->>'boxRunNonce'
+            AND retired_leaf.ctx#>>'{boxTerminalProof,leaseEpoch}'=old.ctx->>'boxLeaseEpoch'
+            AND retired_leaf.ctx#>>'{boxTerminalProof,reason}' IN ('keeper_stopped','worker_failed'))),false)`,
+    [uid.toString(),receipt.ownerRequestId]);
   if (proof.rowCount !== 1 || !isDeepStrictEqual(proof.rows[0]!.ctx.boxRolloverRetired,receipt)) fail();
 }
 

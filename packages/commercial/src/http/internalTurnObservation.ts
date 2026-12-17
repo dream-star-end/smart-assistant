@@ -324,6 +324,7 @@ export async function insertTurnObservation(
   if (body.contextEvents && body.contextEvents.length > 0) {
     for (const ev of body.contextEvents) {
       const evTraceId = ev.traceId ?? body.traceId ?? null;
+      // sast-ignore: SEC-SAST-UNBOUNDED-LOOP-AWAIT -- bounded <=16 contextEvents with TEXT[] columns (cannot unnest 2D arrays) and tested per-event contract
       await deps.queryRunner.query(
         `WITH attribution AS (
            SELECT dispatch_id

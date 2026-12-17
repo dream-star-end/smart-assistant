@@ -15,18 +15,7 @@
  * 数据:消息对象由 ChatSocket 就地 mutate,App 随 version 重渲时面板自然读到最新流式内容。
  * 状态徽标与卡片共用 {@link resolveToolStatus}(T-05):卡片「受阻/未成功」面板就不会是「完成/已结束」。
  */
-import {
-  ArrowDownToLine,
-  Check,
-  ChevronDown,
-  ChevronLeft,
-  ChevronUp,
-  Circle,
-  LoaderCircle,
-  Maximize2,
-  Minimize2,
-  X,
-} from "lucide-react";
+import { ArrowDownToLine, ChevronDown, ChevronLeft, ChevronUp, Maximize2, Minimize2, X } from "lucide-react";
 import {
   type KeyboardEvent as ReactKeyboardEvent,
   type PointerEvent as ReactPointerEvent,
@@ -72,28 +61,21 @@ import type { ChatMessage, ChatSession } from "../lib/chat/model";
 import { selectTurnActivitySnapshot } from "../lib/chat/turnLifecycle";
 import type { AuthSession } from "../lib/types";
 import { cn } from "../lib/utils";
-import { extractLatestTodos, type TodoItem } from "./chat/todoExtract";
-import { CopyIconButton, FullToolBody } from "./chat/paneParts";
-import { collectWorkTurns, formatStepSummary, turnIndexOf } from "./chat/workTurns";
-import { findTurnIndexForPath } from "./chat/workbench";
-import { isBrowserStepMessage } from "./tool/browserDetect";
-import { useChatInteraction } from "./tool/context";
-import { latestBrowserLink } from "./chat/browserIntent";
-import { collectPaneSteps } from "./chat/workPane";
+import { extractLatestTodos } from "../lib/chat/todoExtract";
 import {
-  type DisplayTool,
-  type ToolLike,
-  asArr,
-  asStr,
-  normalizeToolForDisplay,
-  stripShellWrapperForDisplay,
-} from "./tool/format";
-import { diffLines } from "./tool/lineDiff";
-import { resolveToolMeta, toolSummary } from "./tool/meta";
-import { parseShellEnvelope } from "./tool/shellEnvelope";
-import { resolveToolStatus } from "./tool/status";
-import { toneTileClass } from "./tool/tone";
-import { Badge, IconButton, Skeleton, Spinner, StatusPill, Tabs } from "./ui";
+  FullToolBody, OutputsFallback, PlanView, StepHeader, idOf, isEditableTarget, primaryTabLabel,
+  readStoredTab, readStoredTabPreference, sameMessage, targetOutputFromRequest, toPrimaryTab, writeStoredTab,
+} from "./chat/paneParts";
+export { inspectorCopyText } from "./chat/paneParts";
+import { collectWorkTurns, turnIndexOf } from "./chat/workTurns";
+import { findTurnIndexForPath } from "./chat/workbench";
+import { isBrowserStepMessage } from "../lib/chat/tool/browserDetect";
+import { useChatInteraction } from "../lib/chat/tool/context";
+import { latestBrowserLink } from "../lib/chat/browserIntent";
+import { collectPaneSteps } from "./chat/workPane";
+import { type ToolLike, normalizeToolForDisplay } from "../lib/chat/tool/format";
+import { resolveToolStatus } from "../lib/chat/tool/status";
+import { IconButton, Spinner, StatusPill, Tabs } from "./ui";
 import { LazyBoundary } from "./ChunkErrorBoundary";
 import { SolarIcon } from "./ui/SolarIcons";
 import { AtelierLazyIcon } from "./ui/AtelierLazyIcons";
@@ -102,85 +84,6 @@ import { WorkbenchSheetContext } from "./chat/WorkbenchBottomBar";
 // 产出页(含主产物渲染)只在面板打开且停在产出时才需要:懒加载,不进首屏(first-screen-budget)。
 const OutputsView = lazy(() => import("./chat/OutputsView").then((m) => ({ default: m.OutputsView })));
 const BrowserView = lazy(() => import("./chat/BrowserView").then((m) => ({ default: m.BrowserView })));
-
-function codexChangesText(input: Record<string, unknown> | null): string {
-  return asArr(input?.changes)
-    .map((c) => (c && typeof c === "object" ? asStr((c as Record<string, unknown>).diff) : ""))
-    .filter(Boolean)
-    .join("\n");
-}
-
-function formattedInput(input: Record<string, unknown> | null): string {
-  if (!input) return "";
-  try {
-    return JSON.stringify(input, null, 2);
-  } catch {
-    return "";
-  }
-}
-
-/**
- * 「复制全文」按工具类型取**面板里实际展示的正文**(T-04):
- *   - Edit → 行级 diff 文本(与面板 DiffView 同源 diffLines);codex apply_patch 形状取 changes[].diff;
- *   - Write → 文件内容;
- *   - Bash → `$ 命令` + 输出(Cursor 信封先解成 stdout/stderr,不复制 JSON 外壳);
- *   - 其余 → output,没有 output 才回退格式化的 input。
- * 之前一律优先复制 output:Edit/Write 完成后 output 是 "The file has been updated." 这类状态串,
- * 面板展示的是 diff,复制到的却是一句废话。
- */
-export function inspectorCopyText(display: DisplayTool): string {
-  const { name, input, tool } = display;
-  const output = typeof tool.output === "string" ? tool.output : "";
-  switch (name) {
-    case "Edit": {
-      const oldStr = asStr(input?.old_string);
-      const newStr = asStr(input?.new_string);
-      if (oldStr || newStr) {
-        return diffLines(oldStr, newStr)
-          .map((row) => `${row.sign}${row.text}`)
-          .join("\n");
-      }
-      return codexChangesText(input) || output || formattedInput(input);
-    }
-    case "Write":
-      return asStr(input?.content) || codexChangesText(input) || output || formattedInput(input);
-    case "Bash": {
-      const command = stripShellWrapperForDisplay(asStr(input?.command));
-      const env = parseShellEnvelope(output);
-      const streams = env
-        ? [env.stdout, env.stderr].filter(Boolean).join(env.stdout && !env.stdout.endsWith("\n") ? "\n" : "")
-        : output || asStr(tool.bashTail?.tail);
-      return [command ? `$ ${command}` : "", streams].filter(Boolean).join("\n");
-    }
-    default:
-      return output.trim() ? output : formattedInput(input);
-  }
-}
-
-function isEditableTarget(node: EventTarget | null): boolean {
-  if (!(node instanceof HTMLElement)) return false;
-  const tag = node.tagName;
-  return (
-    tag === "INPUT" ||
-    tag === "TEXTAREA" ||
-    tag === "SELECT" ||
-    node.isContentEditable ||
-    node.getAttribute("role") === "combobox" ||
-    node.hasAttribute("data-oc-select-trigger")
-  );
-}
-
-function idOf(message: ToolLike | null | undefined): string | undefined {
-  const id = (message as { id?: unknown } | null | undefined)?.id;
-  return typeof id === "string" && id ? id : undefined;
-}
-
-function sameMessage(a: ToolLike | null | undefined, b: ToolLike | null | undefined): boolean {
-  if (!a || !b) return false;
-  if (a === b) return true;
-  const ia = idOf(a);
-  return ia !== undefined && ia === idOf(b);
-}
 
 type Hydrated = { message: ToolLike; state: "ready" | "loading" | "failed"; retry: () => void };
 
@@ -268,88 +171,9 @@ function DeferredNotice({ hydrated }: { hydrated: Hydrated }) {
   );
 }
 
-function toPrimaryTab(tab: PaneTab | "changes"): PrimaryPaneTab {
-  if (tab === "plan" || tab === "browser") return tab;
-  return "outputs";
-}
-
-function primaryTabLabel(tab: PrimaryPaneTab): string {
-  switch (tab) {
-    case "browser":
-      return "浏览器";
-    case "plan":
-      return "计划";
-    default:
-      return "产出";
-  }
-}
-
-function readStoredTabPreference(): PrimaryPaneTab | null {
-  try {
-    const v = localStorage.getItem(PANE_TAB_STORAGE_KEY);
-    if (v === "plan" || v === "outputs" || v === "browser") return v;
-    if (v === "steps") {
-      // OCV5-844: 旧缓存「过程」Tab 静默迁回「产出」
-      localStorage.setItem(PANE_TAB_STORAGE_KEY, "outputs");
-      return "outputs";
-    }
-  } catch {
-    /* private mode */
-  }
-  return null;
-}
-
-function readStoredTab(): PrimaryPaneTab {
-  // 没记过 / 旧版「改动」缓存:产出页。
-  return readStoredTabPreference() ?? "outputs";
-}
-
-function writeStoredTab(tab: PrimaryPaneTab): void {
-  try {
-    localStorage.setItem(PANE_TAB_STORAGE_KEY, tab);
-  } catch {
-    /* private mode / quota */
-  }
-}
-
 const navButtonClass =
   "oc-btn-tactile oc-spring-press inline-flex min-h-8 items-center gap-1 rounded-md px-2 text-meta font-medium text-muted outline-none transition-colors hover:bg-hover hover:text-fg focus-visible:ring-2 focus-visible:ring-ring [@media(hover:none)]:min-h-11";
 
-/** 一步的头部:类型图标 + 标签 + 状态 + 摘要 + 复制全文。 */
-function StepHeader({ message }: { message: ToolLike }) {
-  const display = normalizeToolForDisplay(message);
-  const meta = resolveToolMeta(display.name, display.input);
-  const Icon = meta.icon;
-  const rawSummary = toolSummary(display.name, display.input);
-  const summary = formatStepSummary(display.name, display.input, rawSummary);
-  const status = resolveToolStatus(display);
-  return (
-    <div className="flex shrink-0 items-center gap-3 border-b border-border bg-bg/50 px-4 py-3">
-      <span className={cn("oc-icon-badge size-8 shrink-0 rounded-lg", toneTileClass(meta.tone))}>
-        <Icon size={15} strokeWidth={1.65} />
-      </span>
-      <div className="min-w-0 flex-1">
-        <div className="flex items-center gap-2">
-          <h3 className="min-w-0 truncate text-body font-semibold text-fg">{meta.label}</h3>
-          {status.isRunning ? (
-            <>
-              <span className="sr-only">{status.label}</span>
-              <Spinner size={13} className="text-accent" />
-            </>
-          ) : (
-            <Badge tone={status.tone}>{status.label}</Badge>
-          )}
-        </div>
-        {summary && (
-          <div className="mt-1 truncate text-caption text-muted" title={rawSummary || summary}>
-            {summary}
-          </div>
-        )}
-      </div>
-      <CopyIconButton getText={() => inspectorCopyText(normalizeToolForDisplay(message))} />
-    </div>
-  );
-}
 
 function StepDetail({
   message: rawMessage,
@@ -448,101 +272,6 @@ function StepDetail({
       </div>
     </>
   );
-}
-
-function OutputsFallback() {
-  return (
-    <div className="space-y-3 px-4 py-4" data-testid="outputs-loading">
-      <Skeleton className="h-3 w-24" />
-      <Skeleton className="h-4 w-2/3" />
-      <Skeleton className="h-48 w-full rounded-xl" />
-    </div>
-  );
-}
-
-function PlanView({ todos }: { todos: TodoItem[] }) {
-  const done = todos.filter((t) => t.status === "completed").length;
-  const pct = todos.length > 0 ? Math.round((done / todos.length) * 100) : 0;
-  return (
-    <div className="min-h-0 flex-1 space-y-3 overflow-y-auto px-4 py-3.5" data-testid="pane-plan">
-      <div className="rounded-2xl border border-border bg-surface p-3.5">
-        <div className="mb-2 flex items-center justify-between gap-2 text-meta">
-          <span className="font-medium text-fg">已完成 {done} / {todos.length}</span>
-          <span className="font-mono text-caption font-semibold tabular-nums text-accent">{pct}%</span>
-        </div>
-        <div className="oc-surface-recessed h-1.5 overflow-hidden rounded-full">
-          <div
-            className="h-full rounded-full bg-accent transition-[width] duration-300"
-            style={{ width: `${pct}%` }}
-          />
-        </div>
-      </div>
-      <ol className="divide-y divide-border/60 overflow-hidden rounded-2xl border border-border bg-surface">
-        {todos.map((t, i) => {
-          const isDone = t.status === "completed";
-          const active = t.status === "in_progress";
-          return (
-            // biome-ignore lint/suspicious/noArrayIndexKey: 计划条目没有稳定 id,同一份列表按位置替换
-            <li
-              key={i}
-              className={cn(
-                "flex items-start gap-2.5 px-3.5 py-2.5 text-body transition-colors",
-                active && "bg-accent-soft/45",
-              )}
-            >
-              <span
-                className={cn(
-                  "mt-0.5 flex size-5 shrink-0 items-center justify-center rounded-sm",
-                  isDone
-                    ? "oc-icon-badge-success"
-                    : active
-                      ? "oc-icon-badge-accent"
-                      : "oc-icon-badge",
-                )}
-              >
-                {isDone ? (
-                  <Check className="size-3" strokeWidth={2.5} />
-                ) : active ? (
-                  <LoaderCircle className="size-3 animate-spin" />
-                ) : (
-                  <Circle className="size-3 text-faint" />
-                )}
-              </span>
-              <span className={cn("min-w-0 break-words leading-relaxed", isDone ? "text-faint line-through" : active ? "font-medium text-fg" : "text-muted")}>
-                {active && t.activeForm ? t.activeForm : t.content}
-                <span className="sr-only">{isDone ? "(已完成)" : active ? "(进行中)" : "(待办)"}</span>
-              </span>
-            </li>
-          );
-        })}
-      </ol>
-    </div>
-  );
-}
-
-function filePathFromToolMessage(message: ToolLike | null | undefined): string | undefined {
-  if (!message) return undefined;
-  const { name, input } = normalizeToolForDisplay(message);
-  if (name !== "Write" && name !== "Edit" && name !== "MultiEdit") return undefined;
-  const direct = asStr(input?.file_path) || asStr(input?.path);
-  if (direct) return direct;
-  const firstPatch = asArr(input?.changes).find(
-    (c): c is Record<string, unknown> => !!c && typeof c === "object" && !Array.isArray(c),
-  );
-  return firstPatch ? asStr(firstPatch.path) || undefined : undefined;
-}
-
-function targetOutputFromRequest(req: PaneRequest | null | undefined): TargetOutputRequest | null {
-  if (!req) return null;
-  const path = req.targetPath || (req.tab === "outputs" || req.tab === "changes" ? filePathFromToolMessage(req.message) : undefined);
-  if (!path && !req.manifestSrc && !req.previewUrl) return null;
-  return {
-    path,
-    title: req.targetTitle,
-    manifestSrc: req.manifestSrc,
-    previewUrl: req.previewUrl,
-    nonce: req.nonce,
-  };
 }
 
 /** 面板内容(分区 + 当前视图)。桌面 aside 与窄屏 Sheet 共用。`titleId` 供外层容器 aria-labelledby。 */

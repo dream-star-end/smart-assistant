@@ -278,7 +278,7 @@ export async function recordRuntimeMcpSpillPreview(deps: {
     ? result.output.preview
     : (() => {
         try { return Buffer.from(server.readSpilledBlobVerified(result.output).bytes).toString('utf8') }
-        catch (err) { void err; return undefined }
+        catch { /* best-effort: omit the optional preview if the verified spill has expired */ return undefined }
       })()
   if (sourceText === undefined) return undefined
   const buf = Buffer.alloc(previewBudget)

@@ -7,23 +7,26 @@ import { failCreative, runCreative } from './creativeStudio.js'
 import { readFile } from 'node:fs/promises'
 import type { Pool, PoolClient } from 'pg'
 
-import type { GrokRunner, GrokVisionUsage } from '../../grok/visionProxy.js'
-import type { StudioBlobStore } from '../blobs.js'
 import { MUSE_SOURCE_FAILED_TEXT, isMuseSourceFailure } from '../providers/museFailures.js'
 import type { ProviderRegistry } from '../providers/registry.js'
 import { MediaProviderError, type MediaRequest, type MediaResult } from '../providers/types.js'
 import { type StudioTask, finishStudioTask, retryStudioTask } from '../queue.js'
 import { appendStudioEvent } from '../store.js'
 import { bookTaskCharge, overBudget } from './budget.js'
-import { type ComposeRunnerLike, composePayload, failCompose, runCompose } from './compose.js'
+import { composePayload, failCompose, runCompose } from './compose.js'
 import { bookDirectorCharge, resettleStored } from './directorCharge.js'
 import { directorModelOf } from './directorModel.js'
+import {
+  type ExecuteDeps,
+  type GenPayload,
+  estimatePlan,
+  genPayload,
+  projectOf,
+} from './executeHelpers.js'
 import { LeaseLostError, withLease } from './lease.js'
-import { selectProjectMedia } from './mediaSelection.js'
 import { buildModerationPrompt, moderationOutcome, parseModeration } from './moderation.js'
 import {
   PlanParseError,
-  type PlanVoice,
   type StudioPlan,
   buildPlanPrompt,
   parsePlan,
@@ -34,86 +37,17 @@ import {
   providerPauseMessage,
   waitsForProvider,
 } from './providerFailure.js'
-import { type StudioQaDeps, qaGates } from './qa.js'
+import { qaGates } from './qa.js'
 import { failInterpret, runInterpret } from './runInterpret.js'
 import { failQa, runQa } from './runQa.js'
 
-export { LeaseLostError }
-
 export const MAX_PROVIDER_ATTEMPTS = 3
-/** Claims (including lease expiries after a crash or timeout) before a task is given up. */
 export const MAX_TASK_CLAIMS = 6
-/** Longest raw Muse clip a shot can stretch to when its line runs long (plan §2). */
 export const MAX_SHOT_SEC = 10
 
-export interface ExecuteDeps {
-  creative?: import('./creativeRunner.js').CreativeRunner
-  pool: Pool
-  blobs: StudioBlobStore
-  providers: ProviderRegistry
-  grok?: GrokRunner
-  systemVoices: () => Promise<PlanVoice[]>
-  /** OCV5-588 sandbox (OC_STUDIO_FFMPEG_IMAGE_ID); absent → compose waits (compose_pending). */
-  compose?: ComposeRunnerLike
-  /** OCV5-591 A2-1b-1: visual QA (absent → takes are used as they come). */
-  qa?: StudioQaDeps
-  /** Settle a stored user-billed Grok answer again (idempotent; resettleGrokRun). */
-  grokResettle?: (input: {
-    userId: bigint
-    requestId: string
-    usage: GrokVisionUsage
-  }) => Promise<void>
-}
-
-async function projectOf(pool: Pool, projectId: string) {
-  const r = await pool.query<{
-    user_id: string
-    brief: string
-    aspect: '16:9' | '9:16' | '1:1'
-    target_sec: number
-    autonomy: 'max' | 'confirm'
-    budget_credits: string
-    title: string
-    settings: Record<string, unknown>
-  }>(
-    `SELECT user_id::text AS user_id, brief, aspect, target_sec, autonomy, budget_credits::text AS budget_credits, title, settings
-       FROM studio_projects WHERE id = $1`,
-    [projectId],
-  )
-  return r.rows[0] ?? null
-}
+export { LeaseLostError, estimatePlan, type ExecuteDeps }
 
 // ── plan ────────────────────────────────────────────────────────────────────────────────────────
-
-/** Rough cost of the whole plan from the registry's own estimates (the model never prices). */
-export function estimatePlan(
-  plan: StudioPlan,
-  providers: ProviderRegistry,
-  user: { id: string },
-  aspect: MediaRequest['aspect'],
-  settings?: Record<string, unknown>,
-): bigint {
-  const img = selectProjectMedia(providers, user, 'image.generate', settings)
-  const vid = selectProjectMedia(providers, user, 'video.from_image', settings)
-  const tts = selectProjectMedia(providers, user, 'voice.tts')?.provider
-  let total = 0n
-  if (img)
-    total +=
-      img.provider.estimateMaxCost({ op: 'image.generate', aspect, model: img.model }) *
-      BigInt(plan.bible.length + plan.shots.length)
-  if (vid)
-    for (const shot of plan.shots)
-      total += vid.provider.estimateMaxCost({
-        op: 'video.from_image',
-        aspect,
-        model: vid.model,
-        durationSec: shot.durationSec,
-      })
-  if (tts)
-    for (const s of plan.shots)
-      if (s.dialogue) total += tts.estimateMaxCost({ op: 'voice.tts', text: s.dialogue })
-  return total
-}
 
 /**
  * Brief moderation (plan §1.6, platform-paid, stored per request id so a re-claim never re-asks).
@@ -334,38 +268,57 @@ async function runPlan(deps: ExecuteDeps, task: StudioTask, signal: AbortSignal)
       `DELETE FROM studio_assets WHERE project_id = $1 AND kind IN ('character','scene','style')`,
       [task.projectId],
     )
-    for (const [i, s] of plan.shots.entries()) {
-      const shot = await c.query<{ id: string }>(
-        'INSERT INTO studio_shots(id, project_id, ordinal, spec) VALUES (gen_random_uuid(), $1, $2, $3::jsonb) RETURNING id::text AS id',
+    if (plan.shots.length > 0) {
+      const insertedShots = await c.query<{ ordinal: number; id: string }>(
+        `INSERT INTO studio_shots(id, project_id, ordinal, spec)
+         SELECT gen_random_uuid(), $1, u.ordinal, u.spec
+           FROM unnest($2::int[], $3::jsonb[]) AS u(ordinal, spec)
+         RETURNING ordinal, id::text AS id`,
         [
           task.projectId,
-          i,
-          JSON.stringify({
-            title: s.title,
-            framing: s.framing,
-            action: s.action,
-            durationSec: s.durationSec,
-          }),
+          plan.shots.map((_, i) => i),
+          plan.shots.map((s) =>
+            JSON.stringify({
+              title: s.title,
+              framing: s.framing,
+              action: s.action,
+              durationSec: s.durationSec,
+            }),
+          ),
         ],
       )
-      if (s.dialogue) {
+      const shotIdByOrdinal = new Map(insertedShots.rows.map((r) => [r.ordinal, r.id]))
+      const dialogueRows = plan.shots.flatMap((s, i) =>
+        s.dialogue ? [{ shotId: shotIdByOrdinal.get(i)!, text: s.dialogue }] : [],
+      )
+      if (dialogueRows.length > 0) {
         await c.query(
           `INSERT INTO studio_lines(id, project_id, shot_id, ordinal, text, emotion, speed)
-           VALUES (gen_random_uuid(), $1, $2, (SELECT COUNT(*) FROM studio_lines WHERE project_id = $1), $3, $4, $5)`,
+           SELECT gen_random_uuid(), $1, u.shot_id, u.ordinal, u.text, $2, $3
+             FROM unnest($4::uuid[], $5::int[], $6::text[]) AS u(shot_id, ordinal, text)`,
           [
             task.projectId,
-            shot.rows[0]!.id,
-            s.dialogue,
             plan.narration?.emotion ?? null,
             plan.narration?.speed ?? null,
+            dialogueRows.map((d) => d.shotId),
+            dialogueRows.map((_, idx) => idx),
+            dialogueRows.map((d) => d.text),
           ],
         )
       }
     }
-    for (const b of plan.bible) {
+    if (plan.bible.length > 0) {
       await c.query(
-        'INSERT INTO studio_assets(id, project_id, user_id, kind, name, descriptor) VALUES (gen_random_uuid(), $1, $2, $3, $4, $5)',
-        [task.projectId, p.user_id, b.kind, b.name, b.descriptor],
+        `INSERT INTO studio_assets(id, project_id, user_id, kind, name, descriptor)
+         SELECT gen_random_uuid(), $1, $2, u.kind, u.name, u.descriptor
+           FROM unnest($3::text[], $4::text[], $5::text[]) AS u(kind, name, descriptor)`,
+        [
+          task.projectId,
+          p.user_id,
+          plan.bible.map((b) => b.kind),
+          plan.bible.map((b) => b.name),
+          plan.bible.map((b) => b.descriptor),
+        ],
       )
     }
     const fits = estimate <= BigInt(p.budget_credits)
@@ -399,28 +352,6 @@ async function runPlan(deps: ExecuteDeps, task: StudioTask, signal: AbortSignal)
 }
 
 // ── generation ──────────────────────────────────────────────────────────────────────────────────
-
-interface GenPayload {
-  takeId: string
-  providerId: string
-  ownerKind: 'bible' | 'shot_frame' | 'shot_video' | 'line' | 'music'
-  ownerId: string
-  request: MediaRequest
-}
-
-function genPayload(task: StudioTask): GenPayload {
-  const p = task.payload as Partial<GenPayload>
-  if (
-    typeof p.takeId !== 'string' ||
-    typeof p.providerId !== 'string' ||
-    !p.request ||
-    typeof p.ownerId !== 'string' ||
-    !p.ownerKind
-  ) {
-    throw new MediaProviderError('INVALID_TASK', false, 'gen task payload is incomplete')
-  }
-  return p as GenPayload
-}
 
 /** Owner side effects of a succeeded take (bible locks, video adopts, line ready, long lines stretch). */
 async function adopt(

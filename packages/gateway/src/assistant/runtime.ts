@@ -1,3 +1,4 @@
+import { createLogger } from '../logger.js'
 import { sendJobId } from './receiptLedger.js'
 import { attachOffice, markOfficeHeartbeat } from './officeControl.js'
 import { mkdirSync } from 'node:fs'
@@ -67,6 +68,8 @@ import { isSteeredReplacedJob } from './workerSteer.js'
 import { enableAssistantOrchestratorSession, isAssistantOrchestratorSession } from './orchestratorGuard.js'
 import { createAssistantInspectWorkerFn, createAssistantNativeSteerFn } from './workerSteer.js'
 
+const failureLog = createLogger({ module: 'runtime' })
+
 export { assistantUserIdCandidates, broadcastAssistantInflightToWsClients, sameAssistantUserId }
 export { loadDecisionRouter, type LoadDecisionRouterOptions } from './routerLoader.js'
 
@@ -85,7 +88,7 @@ export function notifyAssistantDelegateTerminal(host: object, job: DelegateJobSn
   try {
     terminalHooks.get(host)?.(job)
   } catch (err) {
-    void err
+    failureLog.warn('assistant_terminal_hook_failed', { errorType: err instanceof Error ? err.name : typeof err })
   }
 }
 
@@ -203,7 +206,7 @@ function enqueueReconciledCallback(
           text: formatAssistantCallbackChatAppsText({ goal, output: extracted.output, error }),
         })
       } catch (err) {
-        void err
+        failureLog.warn('reconciled_chat_notification_failed', { errorType: err instanceof Error ? err.name : typeof err })
       }
     }
   }
@@ -214,7 +217,7 @@ function enqueueReconciledCallback(
         if (artifacts.length > 0) inbox.patchCallbackArtifacts(item.id, artifacts)
       })
       .catch(err => {
-        void err
+        failureLog.warn('reconciled_artifact_patch_failed', { errorType: err instanceof Error ? err.name : typeof err })
       })
   }
   if (item.state === 'pending') {
@@ -734,7 +737,7 @@ export function buildAssistantRoutesIo(gw: Gateway, ports: RuntimePorts): Assist
   office?.start()
 
   let resolvedRouter: DecisionRouter | undefined
-  void ports.router.then(r => { resolvedRouter = r }).catch(err => { void err })
+  void ports.router.then(r => { resolvedRouter = r }).catch(warn)
 
   return {
     inbox,

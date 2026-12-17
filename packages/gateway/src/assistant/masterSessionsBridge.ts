@@ -1,3 +1,4 @@
+import { createLogger } from '../logger.js'
 import { createHash } from 'node:crypto'
 import { createLimitRegistry, type LimitOnHit, type LimitTier } from '@openclaude/kernel'
 import {
@@ -22,6 +23,8 @@ import type { OwnedSession } from '../routes/assistant.js'
 import type { V3WechatOutboundConfig } from '../v3WechatOutbound.js'
 import type { AssistantCallbackInbox } from './callbackInbox.js'
 import { AssistantError, sameAssistantUserId } from './operations.js'
+
+const failureLog = createLogger({ module: 'masterSessionsBridge' })
 
 const _lim = createLimitRegistry()
 const reg = (id: string, value: number, unit: string, rationale: string, tier: LimitTier = 'L1_protocol', onHit: LimitOnHit = 'fail_loud') => { _lim.register({ id, domain: 'gateway.master_sessions_bridge', tier, unit, rationale, onHit, owner: 'gateway', value }); return _lim.resolve(id) }
@@ -109,7 +112,7 @@ async function callMasterAssistantSessions(
     if (!data || typeof data !== 'object' || Array.isArray(data)) return { ok: false, status: res.status }
     return { ok: true, status: res.status, data: data as Record<string, unknown> }
   } catch (err) {
-    void err
+    failureLog.warn('master_sessions_request_failed', { errorType: err instanceof Error ? err.name : typeof err })
     return { ok: false }
   }
 }

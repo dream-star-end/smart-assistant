@@ -471,17 +471,13 @@ async function allocateBoundIpAndInsertRow(
        ($1::bigint, $2::uuid, $3::inet, $4::bytea, 'active', $5::int, $6::text, $7::text, 'docker', NOW(), NOW(), NOW())
      RETURNING id`;
 
+  const insertIp = async (ip: string) => client.query<{ id: string }>(insertSql, [
+    String(uid), hostUuid, ip, secretHash, V3_CONTAINER_PORT, image, getRuntimeChannel(),
+  ]);
+
   if (fixedBoundIp !== undefined) {
     try {
-      const r = await client.query<{ id: string }>(insertSql, [
-        String(uid),
-        hostUuid,
-        fixedBoundIp,
-        secretHash,
-        V3_CONTAINER_PORT,
-        image,
-        getRuntimeChannel(),
-      ]);
+      const r = await insertIp(fixedBoundIp);
       return { id: Number.parseInt(r.rows[0]!.id, 10), boundIp: fixedBoundIp };
     } catch (err) {
       if ((err as { code?: string }).code === "23505") {
@@ -496,21 +492,16 @@ async function allocateBoundIpAndInsertRow(
 
   for (let attempt = 0; attempt < V3_IP_ALLOC_MAX_ATTEMPTS; attempt++) {
     const candidate = pickIp();
+    // sast-ignore: SEC-SAST-UNBOUNDED-LOOP-AWAIT -- Up to V3_IP_ALLOC_MAX_ATTEMPTS; each candidate requires a fresh savepoint.
     await client.query("SAVEPOINT oc_v3_ip_alloc_attempt");
     try {
-      const r = await client.query<{ id: string }>(insertSql, [
-        String(uid),
-        hostUuid,
-        candidate,
-        secretHash,
-        V3_CONTAINER_PORT,
-        image,
-        getRuntimeChannel(),
-      ]);
+      const r = await insertIp(candidate);
+      // sast-ignore: SEC-SAST-UNBOUNDED-LOOP-AWAIT -- Release only after the candidate INSERT succeeds; stop at the first free IP.
       await client.query("RELEASE SAVEPOINT oc_v3_ip_alloc_attempt");
       return { id: Number.parseInt(r.rows[0]!.id, 10), boundIp: candidate };
     } catch (err) {
       if (isIpUniqueConflictError(err)) {
+        // sast-ignore: SEC-SAST-UNBOUNDED-LOOP-AWAIT -- Clear the unique violation before the next bounded allocation attempt.
         await client.query("ROLLBACK TO SAVEPOINT oc_v3_ip_alloc_attempt");
         await client.query("RELEASE SAVEPOINT oc_v3_ip_alloc_attempt");
         continue;
@@ -724,35 +715,37 @@ export async function markV3ContainerVanished(
   containerRow: { id: number; container_internal_id?: string | null; host_uuid?: string | null },
   options?: { requireNoOpenMigration?: boolean; requireIdleCutoffMin?: number },
 ): Promise<{ hit: boolean; hostUuid: string | null }> {
-  const guardSql =
-    options?.requireNoOpenMigration === true
-      ? ` AND NOT EXISTS (
-          SELECT 1 FROM agent_migrations m
-           WHERE m.agent_container_id = agent_containers.id
-             AND m.phase NOT IN ('committed', 'rolled_back')
-        )`
-      : "";
-  const idleCutoffMin = options?.requireIdleCutoffMin;
-  const updateParams: unknown[] = [
-    String(containerRow.id),
-    getRuntimeChannel(),
-    containerRow.container_internal_id ?? null,
-  ];
-  let idleSql = "";
-  if (typeof idleCutoffMin === "number" && Number.isFinite(idleCutoffMin)) {
-    updateParams.push(idleCutoffMin);
-    idleSql = ` AND last_ws_activity IS NOT NULL
-        AND last_ws_activity < NOW() - ($${updateParams.length}::int * interval '1 minute')`;
-  }
-  const updateResult = await client.query<{ host_uuid: string | null }>(
-    `UPDATE agent_containers
-        SET state='vanished',
-            updated_at=NOW()
-      WHERE id = $1 AND runtime_channel = $2 AND runtime_kind = 'docker'
-        AND container_internal_id IS NOT DISTINCT FROM $3${guardSql}${idleSql}
-      RETURNING host_uuid`,
-    updateParams,
-  );
+  const cutoff = options?.requireIdleCutoffMin;
+  const idle = typeof cutoff === "number" && Number.isFinite(cutoff);
+  const guard = options?.requireNoOpenMigration === true;
+  const params: unknown[] = [String(containerRow.id), getRuntimeChannel(), containerRow.container_internal_id ?? null];
+  if (idle) params.push(cutoff);
+  // Keep the unguarded path independent of agent_migrations and only bind an actual cutoff.
+  const sql = guard
+    ? idle
+      ? `UPDATE agent_containers SET state='vanished', updated_at=NOW()
+           WHERE id = $1 AND runtime_channel = $2 AND runtime_kind = 'docker'
+             AND container_internal_id IS NOT DISTINCT FROM $3
+             AND NOT EXISTS (SELECT 1 FROM agent_migrations m WHERE m.agent_container_id = agent_containers.id
+                              AND m.phase NOT IN ('committed', 'rolled_back'))
+             AND last_ws_activity IS NOT NULL AND last_ws_activity < NOW() - ($4::int * interval '1 minute')
+           RETURNING host_uuid`
+      : `UPDATE agent_containers SET state='vanished', updated_at=NOW()
+           WHERE id = $1 AND runtime_channel = $2 AND runtime_kind = 'docker'
+             AND container_internal_id IS NOT DISTINCT FROM $3
+             AND NOT EXISTS (SELECT 1 FROM agent_migrations m WHERE m.agent_container_id = agent_containers.id
+                              AND m.phase NOT IN ('committed', 'rolled_back'))
+           RETURNING host_uuid`
+    : idle
+      ? `UPDATE agent_containers SET state='vanished', updated_at=NOW()
+           WHERE id = $1 AND runtime_channel = $2 AND runtime_kind = 'docker'
+             AND container_internal_id IS NOT DISTINCT FROM $3
+             AND last_ws_activity IS NOT NULL AND last_ws_activity < NOW() - ($4::int * interval '1 minute')
+           RETURNING host_uuid`
+      : `UPDATE agent_containers SET state='vanished', updated_at=NOW()
+           WHERE id = $1 AND runtime_channel = $2 AND runtime_kind = 'docker'
+             AND container_internal_id IS NOT DISTINCT FROM $3 RETURNING host_uuid`;
+  const updateResult = await client.query<{ host_uuid: string | null }>(sql, params);
   const hit = (updateResult.rowCount ?? 0) > 0;
   return { hit, hostUuid: hit ? (updateResult.rows[0]?.host_uuid ?? null) : null };
 }
@@ -785,9 +778,7 @@ export async function stopAndRemoveV3Container(
       Number.isFinite(options.requireIdleCutoffMin);
     if (options?.requireNoOpenMigration !== true && !hasIdleGuard) {
       console.warn(
-        `[v3supervisor.stopAndRemove] rowCount=0 for container ${containerRow.id} ` +
-          `(channel=${getRuntimeChannel()}): row gone or wrong channel ` +
-          `— skipping docker cleanup, deferring to orphanReconcile`,
+        `[v3supervisor.stopAndRemove] rowCount=0 for container ${containerRow.id} (channel=${getRuntimeChannel()}): row gone or wrong channel — skipping docker cleanup, deferring to orphanReconcile`,
       );
     }
     return false;

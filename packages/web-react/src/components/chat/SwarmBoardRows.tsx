@@ -28,7 +28,7 @@ import {
 import { memo, useEffect, useMemo, useRef, useState } from "react";
 import type { SwarmWakeDelivery } from "../../lib/api/wave4Api";
 import { cn } from "../../lib/utils";
-import { Markdown } from "../Markdown";
+import { Markdown } from "../../hooks/sharedRenderers";
 import { Badge, useToast } from "../ui";
 import { ModelFamilyIcon } from "../ui/ModelFamilyIcons";
 import "../ui/swarmInlineStudio.css";

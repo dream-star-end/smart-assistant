@@ -15,8 +15,7 @@ import {
   snapshotPageBlobUrls,
 } from "../../lib/tutorialStudio";
 import type { CommunityTutorialDetail, TutorialArtifact } from "../../lib/types";
-import { Markdown } from "../Markdown";
-import { MessageList } from "../MessageRenderer";
+import { Markdown, MessageList } from "../../hooks/sharedRenderers";
 import { Alert, Badge, Button, useToast } from "../ui";
 
 function snapshotChatMessages(item: CommunityTutorialDetail): ChatMessage[] {

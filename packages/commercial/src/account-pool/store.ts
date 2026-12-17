@@ -1319,30 +1319,15 @@ export async function updateCodexTokenSnapshotInTx(
       }
     }
 
-    const sets = [
-      "oauth_token_enc = $2",
-      "oauth_nonce = $3",
-      "oauth_expires_at = $4",
-      "last_error = $5",
-      "updated_at = NOW()",
-    ];
-    const params: unknown[] = [
-      String(id),
-      tok.ciphertext,
-      tok.nonce,
-      patch.expires_at,
-      patch.last_error ?? null,
-    ];
-    if (patch.refresh !== undefined) {
-      params.push(refEnc ?? null, refNonce ?? null);
-      sets.push(`oauth_refresh_enc = $${params.length - 1}`);
-      sets.push(`oauth_refresh_nonce = $${params.length}`);
-    }
     const res = await client.query(
       `UPDATE claude_accounts
-          SET ${sets.join(", ")}
+          SET oauth_token_enc = $2, oauth_nonce = $3, oauth_expires_at = $4, last_error = $5,
+              oauth_refresh_enc = CASE WHEN $6::boolean THEN $7::bytea ELSE oauth_refresh_enc END,
+              oauth_refresh_nonce = CASE WHEN $6::boolean THEN $8::bytea ELSE oauth_refresh_nonce END,
+              updated_at = NOW()
         WHERE id = $1 AND provider = 'codex'`,
-      params,
+      [String(id), tok.ciphertext, tok.nonce, patch.expires_at, patch.last_error ?? null,
+       patch.refresh !== undefined, refEnc ?? null, refNonce ?? null],
     );
     return (res.rowCount ?? 0) > 0;
   } finally {
@@ -1360,23 +1345,23 @@ export async function updateGrokTokenSnapshotInTx(
   const key = keyFn();
   try {
     const tok = encrypt(patch.token, key);
-    const params: unknown[] = [String(id), tok.ciphertext, tok.nonce, patch.expires_at, patch.last_error ?? null];
-    const sets = ["oauth_token_enc = $2", "oauth_nonce = $3", "oauth_expires_at = $4", "last_error = $5", "updated_at = NOW()"];
-    if (patch.refresh !== undefined) {
-      let enc: Buffer | null = null;
-      let nonce: Buffer | null = null;
-      if (patch.refresh !== null) {
-        if (!patch.refresh) throw new TypeError("refresh must be non-empty string or null");
-        const ref = encrypt(patch.refresh, key);
-        enc = ref.ciphertext;
-        nonce = ref.nonce;
-      }
-      params.push(enc, nonce);
-      sets.push(`oauth_refresh_enc = $${params.length - 1}`, `oauth_refresh_nonce = $${params.length}`);
+    let enc: Buffer | null = null;
+    let nonce: Buffer | null = null;
+    if (patch.refresh !== undefined && patch.refresh !== null) {
+      if (!patch.refresh) throw new TypeError("refresh must be non-empty string or null");
+      const ref = encrypt(patch.refresh, key);
+      enc = ref.ciphertext;
+      nonce = ref.nonce;
     }
     const res = await client.query(
-      `UPDATE claude_accounts SET ${sets.join(", ")} WHERE id = $1 AND provider = 'grok'`,
-      params,
+      `UPDATE claude_accounts
+          SET oauth_token_enc = $2, oauth_nonce = $3, oauth_expires_at = $4, last_error = $5,
+              oauth_refresh_enc = CASE WHEN $6::boolean THEN $7::bytea ELSE oauth_refresh_enc END,
+              oauth_refresh_nonce = CASE WHEN $6::boolean THEN $8::bytea ELSE oauth_refresh_nonce END,
+              updated_at = NOW()
+        WHERE id = $1 AND provider = 'grok'`,
+      [String(id), tok.ciphertext, tok.nonce, patch.expires_at, patch.last_error ?? null,
+       patch.refresh !== undefined, enc, nonce],
     );
     return (res.rowCount ?? 0) > 0;
   } finally {
@@ -1511,24 +1496,23 @@ export async function updateCursorTokenSnapshotInTx(
   const key = keyFn();
   try {
     const tok = encrypt(patch.token, key);
-    const params: unknown[] = [String(id), tok.ciphertext, tok.nonce, patch.expires_at, patch.last_error ?? null];
-    const sets = ["oauth_token_enc = $2", "oauth_nonce = $3", "oauth_expires_at = $4", "last_error = $5", "updated_at = NOW()"];
-    if (patch.refresh !== undefined) {
-      let enc: Buffer | null = null;
-      let nonce: Buffer | null = null;
-      if (patch.refresh !== null) {
-        if (!patch.refresh) throw new TypeError("refresh must be non-empty string or null");
-        const ref = encrypt(patch.refresh, key);
-        enc = ref.ciphertext;
-        nonce = ref.nonce;
-      }
-      params.push(enc, nonce);
-      sets.push(`oauth_refresh_enc = $${params.length - 1}`, `oauth_refresh_nonce = $${params.length}`);
+    let enc: Buffer | null = null;
+    let nonce: Buffer | null = null;
+    if (patch.refresh !== undefined && patch.refresh !== null) {
+      if (!patch.refresh) throw new TypeError("refresh must be non-empty string or null");
+      const ref = encrypt(patch.refresh, key);
+      enc = ref.ciphertext;
+      nonce = ref.nonce;
     }
     const res = await client.query(
-      `UPDATE claude_accounts SET ${sets.join(", ")}
+      `UPDATE claude_accounts
+          SET oauth_token_enc = $2, oauth_nonce = $3, oauth_expires_at = $4, last_error = $5,
+              oauth_refresh_enc = CASE WHEN $6::boolean THEN $7::bytea ELSE oauth_refresh_enc END,
+              oauth_refresh_nonce = CASE WHEN $6::boolean THEN $8::bytea ELSE oauth_refresh_nonce END,
+              updated_at = NOW()
         WHERE id = $1 AND provider = 'cursor' AND cursor_credential_kind = 'session'`,
-      params,
+      [String(id), tok.ciphertext, tok.nonce, patch.expires_at, patch.last_error ?? null,
+       patch.refresh !== undefined, enc, nonce],
     );
     return (res.rowCount ?? 0) > 0;
   } finally {

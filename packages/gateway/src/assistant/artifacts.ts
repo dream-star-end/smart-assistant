@@ -147,8 +147,8 @@ export function classifyArtifactExtension(filePath: string): ArtifactTypeInfo {
 async function safeRealpath(dir: string): Promise<string> {
   try {
     return await realpath(dir)
-  } catch (err) {
-    void err
+  } catch {
+    // best-effort: a not-yet-created root has only its lexical path
     return resolve(dir)
   }
 }
@@ -329,8 +329,8 @@ function cleanCandidatePath(raw: string): string {
   let pathStr = raw.replace(/#.*$/, '').replace(/\?.*$/, '').replace(/[.,;:!?)}\]]+$/, '')
   try {
     pathStr = decodeURIComponent(pathStr)
-  } catch (err) {
-    void err
+  } catch {
+    // best-effort: a literal percent in a filename is not necessarily an escape
   }
   return pathStr.trim()
 }
@@ -402,8 +402,8 @@ export async function extractAssistantArtifacts(
         name: candidate.label || resolved.name,
         kind: resolved.kind,
       })
-    } catch (err) {
-      void err
+    } catch {
+      // best-effort: skip missing or inaccessible candidates without disclosing paths
     }
   }
   return results

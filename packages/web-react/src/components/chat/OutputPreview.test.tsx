@@ -17,7 +17,7 @@ const stableGet = async () => "/api/media-signed?p=big.log";
 const stableCancel = vi.fn();
 const stableDirect = vi.fn();
 
-vi.mock("./media", () => ({
+vi.mock("../../hooks/assets/media", () => ({
   useFreshSignedUrl: () => ({ get: stableGet }),
   useSignedDownload: () => ({
     state: { phase: "idle" },

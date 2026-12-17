@@ -2,10 +2,13 @@ import { Sparkles } from "lucide-react";
 import { buildPluginAiPrompt } from "../../../lib/chatCreateTemplates";
 import type { RemoteMcpServerView } from "../../../lib/remoteMcpApi";
 import type { AuthSession, MarketplaceMyPublish } from "../../../lib/types";
-import { MyPublishesSection, type ScopedPublishesState } from "../../publish";
+import { domainViews, viewSlot } from "../../../hooks/domainViews";
+import type { ScopedPublishesState } from "../../../hooks/useScopedPublishes";
 import { Button, Sheet } from "../../ui";
 import { PluginBrandIcon } from "./PluginBrandIcon";
 import { RemoteMcpSection } from "./RemoteMcpSection";
+
+const MyPublishesSection = viewSlot(async () => (await domainViews().publish()).MyPublishesSection);
 
 export interface PluginDeveloperDrawerProps {
   auth: AuthSession;

@@ -9,14 +9,16 @@
  * - 需要同步断言的测试文件通过 loadBeforeAll(preloadTimelineCards) 预热。
  */
 import { Component, lazy, Suspense, type ComponentProps, type ReactNode } from 'react'
+import { ToolCardSlot } from '../../hooks/sharedRenderers'
+import { domainViews, domainViewsRegistered, type DomainViewLoaders } from '../../hooks/domainViews'
 import { createRetryableLazy } from '../ui/retryableLazy'
 import { readNetworkInformation, shouldPrefetchCenters } from '../../lib/prefetchPolicy'
 
-type AgentGroupModule = typeof import('./AgentGroupCard')
+type AgentGroupModule = Awaited<ReturnType<DomainViewLoaders["agentGroup"]>>
 type AgentGroupCardProps = ComponentProps<AgentGroupModule['AgentGroupCard']>
-type DelegateProcessListModule = typeof import('./delegateProcessList')
+type DelegateProcessListModule = Awaited<ReturnType<DomainViewLoaders["processList"]>>
 type DelegateProcessListProps = ComponentProps<DelegateProcessListModule['DelegateProcessList']>
-type TeamPanelModule = typeof import('./TeamPanel')
+type TeamPanelModule = Awaited<ReturnType<DomainViewLoaders["team"]>>
 type TeamPanelProps = ComponentProps<TeamPanelModule['TeamPanel']>
 type GeneratingPlaceholderModule = typeof import('./GeneratingPlaceholderCard')
 type GeneratingPlaceholderProps = ComponentProps<
@@ -25,9 +27,9 @@ type GeneratingPlaceholderProps = ComponentProps<
 type PermissionCardModule = typeof import('./PermissionCard')
 type PermissionCardProps = ComponentProps<PermissionCardModule['PermissionCard']>
 type PermissionPromptHostProps = ComponentProps<PermissionCardModule['PermissionPromptHost']>
-type PinnedDelegateModule = typeof import('./PinnedDelegateTracker')
+type PinnedDelegateModule = Awaited<ReturnType<DomainViewLoaders["delegates"]>>
 type PinnedDelegateProps = ComponentProps<PinnedDelegateModule['PinnedDelegateTracker']>
-type PinnedTaskModule = typeof import('./PinnedTaskTracker')
+type PinnedTaskModule = Awaited<ReturnType<DomainViewLoaders["tasks"]>>
 type PinnedTaskProps = ComponentProps<PinnedTaskModule['PinnedTaskTracker']>
 type PinnedGoalModule = typeof import('./PinnedGoalBar')
 type PinnedGoalProps = ComponentProps<PinnedGoalModule['PinnedGoalBar']>
@@ -111,7 +113,7 @@ export function _setPermissionCardLoaderForTest(loader?: PermissionCardLoader | 
 
 export function preloadAgentGroupCard(): Promise<AgentGroupModule> {
   if (!pendingAgentGroup) {
-    pendingAgentGroup = import('./AgentGroupCard').then(
+    pendingAgentGroup = domainViews().agentGroup().then(
       (module) => {
         loadedAgentGroup = module
         return module
@@ -127,7 +129,7 @@ export function preloadAgentGroupCard(): Promise<AgentGroupModule> {
 
 export function preloadDelegateProcessList(): Promise<DelegateProcessListModule> {
   if (!pendingDelegateProcessList) {
-    pendingDelegateProcessList = import('./delegateProcessList').then(
+    pendingDelegateProcessList = domainViews().processList().then(
       (module) => {
         loadedDelegateProcessList = module
         return module
@@ -143,7 +145,7 @@ export function preloadDelegateProcessList(): Promise<DelegateProcessListModule>
 
 export function preloadTeamPanel(): Promise<TeamPanelModule> {
   if (!pendingTeam) {
-    pendingTeam = import('./TeamPanel').then(
+    pendingTeam = domainViews().team().then(
       (module) => {
         loadedTeam = module
         return module
@@ -195,6 +197,7 @@ export function preloadTimelineCards(): Promise<unknown> {
   return Promise.all([
     preloadAgentGroupCard(),
     preloadDelegateProcessList(),
+    ToolCardSlot.preload(),
     preloadTeamPanel(),
     preloadGeneratingPlaceholderCard(),
     preloadPermissionCard(),
@@ -376,6 +379,7 @@ class PermissionLazyErrorBoundary extends Component<
 }
 
 function prefetchWhenIdle(): void {
+  if (!domainViewsRegistered()) return;
   if (!shouldPrefetchCenters(readNetworkInformation())) return
   preloadTimelineCards().catch(() => {})
 }
@@ -477,14 +481,14 @@ export {
   SwarmBoardDrawer,
   SwarmInlineCard,
   SwarmPlaybookPopoverLazy,
-} from './lazySwarmViews'
+} from '../../hooks/lazySwarmViews'
 
 // ── PinnedDelegateTracker & TapeRecordCards: single shared lazy chunks ──
 const LazyPinnedDelegateTracker = createRetryableLazy(() =>
-  import('./PinnedDelegateTracker').then((m) => ({ default: m.PinnedDelegateTracker })),
+  domainViews().delegates().then((m) => ({ default: m.PinnedDelegateTracker })),
 )
 const LazyPinnedTaskTracker = createRetryableLazy(() =>
-  import('./PinnedTaskTracker').then((m) => ({ default: m.PinnedTaskTracker })),
+  domainViews().tasks().then((m) => ({ default: m.PinnedTaskTracker })),
 )
 const LazyPinnedGoalBar = createRetryableLazy(() =>
   import('./PinnedGoalBar').then((m) => ({ default: m.PinnedGoalBar })),

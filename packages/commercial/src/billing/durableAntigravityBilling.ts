@@ -29,7 +29,6 @@ import {
   expireAntigravityRelayRouteForRequest,
   hasActiveAntigravityRelayRouteForRequest,
 } from './antigravityRouteContext.js'
-import { antigravityOwnerProtectedSql } from './antigravityRouteAuthority.js'
 import {
   resolveDelegateAntigravityEngineStatus,
   settleAntigravityTurnRecord,
@@ -614,36 +613,33 @@ export async function runAntigravityTurnReconcileTick(
   const minAgeMs = Math.max(5_000, opts.minAgeMs ?? 15 * 60_000)
   const batchSize = Math.max(1, Math.min(100, opts.batchSize ?? 25))
   const staleBefore = new Date(now - minAgeMs)
-  const due = await opts.pgPool.query<{
-    request_id: string
-    user_id: string
-    has_durable_owner: boolean
-  }>(
-    `SELECT request_id,
-            user_id::text AS user_id,
-            (EXISTS (
-               SELECT 1 FROM turn_dispatches d
-                WHERE d.billing_request_id = antigravity_turns.request_id
-                  AND d.user_id = antigravity_turns.user_id
-             ) OR EXISTS (
-               SELECT 1 FROM request_finalize_journal j
-                WHERE j.request_id = antigravity_turns.request_id
-                  AND j.user_id = antigravity_turns.user_id
-             )) AS has_durable_owner
+  const due = await opts.pgPool.query<{ request_id: string; user_id: string; has_durable_owner: boolean }>(
+    `SELECT request_id, user_id::text AS user_id,
+            (EXISTS (SELECT 1 FROM turn_dispatches d WHERE d.billing_request_id = antigravity_turns.request_id AND d.user_id = antigravity_turns.user_id)
+             OR EXISTS (SELECT 1 FROM request_finalize_journal j WHERE j.request_id = antigravity_turns.request_id AND j.user_id = antigravity_turns.user_id)) AS has_durable_owner
        FROM antigravity_turns
-      WHERE status IN ('pending', 'settling')
-        AND updated_at < $1
-        AND NOT ${antigravityOwnerProtectedSql('antigravity_turns')}
-        AND NOT EXISTS (
-          SELECT 1 FROM turn_dispatches d
-           WHERE d.billing_request_id = antigravity_turns.request_id
-             AND d.user_id = antigravity_turns.user_id
-             AND d.status <> 'terminal'
-        )
-      ORDER BY created_at ASC
-      LIMIT $2`,
+      WHERE status IN ('pending', 'settling') AND updated_at < $1
+        AND NOT EXISTS (SELECT 1 FROM turn_dispatches d WHERE d.billing_request_id = antigravity_turns.request_id AND d.user_id = antigravity_turns.user_id
+          AND (d.status IN ('admitted','accepted','rejecting') OR (d.status = 'manual_reconcile' AND d.resolved_at IS NULL) OR d.terminal_at >= NOW() - INTERVAL '10 minutes'))
+        AND NOT EXISTS (SELECT 1 FROM request_finalize_journal j WHERE j.request_id = antigravity_turns.request_id AND j.user_id = antigravity_turns.user_id
+          AND j.ctx->>'source' = 'delegate_antigravity' AND j.state IN ('inflight','finalizing') AND j.updated_at >= NOW() - INTERVAL '24 hours')
+        AND NOT EXISTS (SELECT 1 FROM turn_dispatches d WHERE d.billing_request_id = antigravity_turns.request_id AND d.user_id = antigravity_turns.user_id AND d.status <> 'terminal')
+      ORDER BY created_at ASC LIMIT $2`,
     [staleBefore, batchSize],
   )
+  const ownerRows = due.rows.filter((r) => r.has_durable_owner)
+  const journalMap = new Map<string, { state: string; ctx: Record<string, unknown> | null }>()
+  if (ownerRows.length > 0) {
+    const jRows = await opts.pgPool.query<{ request_id: string; user_id: string; state: string; ctx: Record<string, unknown> | null }>(
+      `SELECT j.request_id, j.user_id::text AS user_id, j.state, j.ctx FROM request_finalize_journal j
+         JOIN unnest($1::text[], $2::bigint[]) AS u(request_id, user_id) ON j.request_id = u.request_id AND j.user_id = u.user_id`,
+      [ownerRows.map((r) => r.request_id), ownerRows.map((r) => r.user_id)],
+    )
+    for (const jr of jRows.rows) {
+      const k = `${jr.request_id}:${jr.user_id}`
+      if (!journalMap.has(k)) journalMap.set(k, { state: jr.state, ctx: jr.ctx })
+    }
+  }
   let settledCount = 0
   let lateSettled = 0
   let errors = 0
@@ -672,14 +668,7 @@ export async function runAntigravityTurnReconcileTick(
         | undefined
       let isOrphanDelegate = false
       if (row.has_durable_owner) {
-        const jRes = await opts.pgPool.query<{
-          state: string
-          ctx: Record<string, unknown> | null
-        }>(
-          'SELECT state, ctx FROM request_finalize_journal WHERE request_id = $1 AND user_id = $2',
-          [row.request_id, row.user_id],
-        )
-        const jRow = jRes.rows[0]
+        const jRow = journalMap.get(`${row.request_id}:${row.user_id}`)
         if (jRow?.ctx?.source === 'delegate_antigravity') {
           isOrphanDelegate = true
           const routeAlive = await Promise.resolve(hasLiveRoute(row.request_id, uid, now))

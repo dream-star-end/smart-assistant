@@ -430,11 +430,13 @@ export async function rolloverExpiredOrgSubscriptions(limit = 200): Promise<bigi
           console.warn(`[rolloverExpiredOrgSubscriptions] org ${row.org_id} has no ledger actor; clearing pool without audit row`);
         }
       }
-      await client.query(
-        "UPDATE org_subscriptions SET period_credits = 0, status = 'expired', updated_at = NOW() WHERE id = $1",
-        [row.id],
-      );
       out.push(BigInt(row.org_id));
+    }
+    if (claimed.rows.length > 0) {
+      await client.query(
+        "UPDATE org_subscriptions SET period_credits = 0, status = 'expired', updated_at = NOW() WHERE id = ANY($1::bigint[])",
+        [claimed.rows.map((r) => r.id)],
+      );
     }
     return out;
   });

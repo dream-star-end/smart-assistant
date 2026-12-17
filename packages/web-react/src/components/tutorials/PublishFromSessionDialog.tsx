@@ -21,7 +21,7 @@ import type {
   ProjectAsset,
   TutorialLeakReport,
 } from "../../lib/types";
-import { MessageList } from "../MessageRenderer";
+import { MessageList } from "../../hooks/sharedRenderers";
 import { Alert, Button, Field, Input, Modal, Select, Textarea } from "../ui";
 
 const CATEGORY_OPTIONS = [

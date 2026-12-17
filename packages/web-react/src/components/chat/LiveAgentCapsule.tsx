@@ -34,7 +34,7 @@ import {
   AUTO_DISMISS_SUCCEEDED_MS,
   PinnedBackgroundTasksPanel,
   summarizeBgCommand,
-} from "./PinnedBackgroundTasksPanel";
+} from "../../lib/chat/PinnedBackgroundTasksPanel";
 import { SwarmElapsedTicker } from "../ui/SwarmElapsedTicker";
 import type { SwarmOpenRequest } from "../../lib/chat/swarmDetect";
 import {

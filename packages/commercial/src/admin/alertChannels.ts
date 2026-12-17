@@ -222,6 +222,7 @@ export async function createIlinkChannel(input: CreateIlinkChannelInput): Promis
     // 场景下会并发走到这里,同一 (admin, bot account, wechat user) 被多插几份
     // 通道。依靠 idx_aac_ilink_identity partial unique 去重,拿到 0 行说明已
     // 存在 → 回读返回(不额外再写 audit,避免每次重复扫码都刷一条 audit)。
+    // sast-ignore: SEC-SAST-SQL-INTERPOLATION -- Only the fixed SELECT_COLUMNS allowlist is returned, never credential columns.
     const ins = await client.query<Record<string, unknown>>(
       `INSERT INTO admin_alert_channels(
          admin_id, channel_type, label, enabled, severity_min, event_types,
@@ -257,6 +258,7 @@ export async function createIlinkChannel(input: CreateIlinkChannelInput): Promis
 
     if (ins.rows.length === 0) {
       // 并发重复扫码 → 返回已存在的那条
+      // sast-ignore: SEC-SAST-SQL-INTERPOLATION -- SELECT_COLUMNS is a fixed redacted projection shared by all channel reads.
       const existing = await client.query<Record<string, unknown>>(
         `SELECT ${SELECT_COLUMNS} FROM admin_alert_channels
           WHERE admin_id = $1::bigint
@@ -353,6 +355,7 @@ export async function createTelegramChannel(
   kmsKey.fill(0)
 
   return tx(async (client: PoolClient) => {
+    // sast-ignore: SEC-SAST-SQL-INTERPOLATION -- Only the fixed SELECT_COLUMNS allowlist is returned, never credential columns.
     const ins = await client.query<Record<string, unknown>>(
       `INSERT INTO admin_alert_channels(
          admin_id, channel_type, label, enabled, severity_min, event_types,
@@ -384,6 +387,7 @@ export async function createTelegramChannel(
     )
 
     if (ins.rows.length === 0) {
+      // sast-ignore: SEC-SAST-SQL-INTERPOLATION -- SELECT_COLUMNS is a fixed redacted projection shared by all channel reads.
       const existing = await client.query<Record<string, unknown>>(
         `SELECT ${SELECT_COLUMNS} FROM admin_alert_channels
           WHERE admin_id = $1::bigint
@@ -489,6 +493,7 @@ export async function createWecomChannel(
   kmsKey.fill(0)
 
   return tx(async (client: PoolClient) => {
+    // sast-ignore: SEC-SAST-SQL-INTERPOLATION -- Only the fixed SELECT_COLUMNS allowlist is returned, never credential columns.
     const ins = await client.query<Record<string, unknown>>(
       `INSERT INTO admin_alert_channels(
          admin_id, channel_type, label, enabled, severity_min, event_types,
@@ -519,6 +524,7 @@ export async function createWecomChannel(
     )
 
     if (ins.rows.length === 0) {
+      // sast-ignore: SEC-SAST-SQL-INTERPOLATION -- SELECT_COLUMNS is a fixed redacted projection shared by all channel reads.
       const existing = await client.query<Record<string, unknown>>(
         `SELECT ${SELECT_COLUMNS} FROM admin_alert_channels
           WHERE admin_id = $1::bigint
@@ -614,6 +620,7 @@ export async function createWecomAibotChannel(
   kmsKey.fill(0)
 
   return tx(async (client: PoolClient) => {
+    // sast-ignore: SEC-SAST-SQL-INTERPOLATION -- Only the fixed SELECT_COLUMNS allowlist is returned, never credential columns.
     const ins = await client.query<Record<string, unknown>>(
       `INSERT INTO admin_alert_channels(
          admin_id, channel_type, label, enabled, severity_min, event_types,
@@ -644,6 +651,7 @@ export async function createWecomAibotChannel(
     )
 
     if (ins.rows.length === 0) {
+      // sast-ignore: SEC-SAST-SQL-INTERPOLATION -- SELECT_COLUMNS is a fixed redacted projection shared by all channel reads.
       const existing = await client.query<Record<string, unknown>>(
         `SELECT ${SELECT_COLUMNS} FROM admin_alert_channels
           WHERE channel_type = 'wecom_aibot'
@@ -702,6 +710,14 @@ export async function updateAibotBinding(
   return r.rowCount ?? 0
 }
 
+async function lockChannel(client: PoolClient, id: string | bigint | number) {
+  // sast-ignore: SEC-SAST-SQL-INTERPOLATION -- SELECT_COLUMNS is the fixed public projection; the token stays in PG.
+  return client.query<Record<string, unknown>>(
+    `SELECT ${SELECT_COLUMNS} FROM admin_alert_channels WHERE id = $1::bigint FOR UPDATE`,
+    [String(id)],
+  )
+}
+
 export interface PatchAlertChannelInput {
   adminId: bigint | number | string
   id: string | number | bigint
@@ -715,56 +731,34 @@ export interface PatchAlertChannelInput {
 
 /** PATCH 可改字段:label / enabled / severity_min / event_types。不能改 iLink 身份字段。 */
 export async function patchAlertChannel(input: PatchAlertChannelInput): Promise<AlertChannelRow> {
-  const sets: string[] = []
-  const params: unknown[] = []
   const after: Record<string, unknown> = {}
-
-  if (input.label !== undefined) {
-    const v = validateLabel(input.label)
-    params.push(v)
-    sets.push(`label = $${params.length}`)
-    after.label = v
-  }
+  if (input.label !== undefined) after.label = validateLabel(input.label)
   if (input.enabled !== undefined) {
     if (typeof input.enabled !== 'boolean') throw new RangeError('enabled must be boolean')
-    params.push(input.enabled)
-    sets.push(`enabled = $${params.length}`)
     after.enabled = input.enabled
   }
-  if (input.severityMin !== undefined) {
-    const v = validateSeverity(input.severityMin)
-    params.push(v)
-    sets.push(`severity_min = $${params.length}`)
-    after.severity_min = v
-  }
-  if (input.eventTypes !== undefined) {
-    const v = normalizeEventTypes(input.eventTypes)
-    params.push(JSON.stringify(v))
-    sets.push(`event_types = $${params.length}::jsonb`)
-    after.event_types = v
-  }
-  if (sets.length === 0) {
+  if (input.severityMin !== undefined) after.severity_min = validateSeverity(input.severityMin)
+  if (input.eventTypes !== undefined) after.event_types = normalizeEventTypes(input.eventTypes)
+  if (Object.keys(after).length === 0) {
     const existing = await getAlertChannel(input.id)
     if (!existing) throw new ChannelNotFoundError(input.id)
     return existing
   }
 
   return tx(async (client: PoolClient) => {
-    const before = await client.query<Record<string, unknown>>(
-      `SELECT ${SELECT_COLUMNS} FROM admin_alert_channels WHERE id = $1 FOR UPDATE`,
-      [String(input.id)],
-    )
+    const before = await lockChannel(client, input.id)
     if (before.rows.length === 0) throw new ChannelNotFoundError(input.id)
     const beforeView = rowToView(before.rows[0])
 
-    params.push(String(input.adminId))
-    sets.push(`updated_by = $${params.length}::bigint`)
-    sets.push(`updated_at = NOW()`)
-    params.push(String(input.id))
+    // sast-ignore: SEC-SAST-SQL-INTERPOLATION -- Fixed redacted RETURNING list; all patch values and IDs are bound.
     const upd = await client.query<Record<string, unknown>>(
-      `UPDATE admin_alert_channels SET ${sets.join(', ')} WHERE id = $${params.length}
-       RETURNING ${SELECT_COLUMNS}`,
-      params,
+      `UPDATE admin_alert_channels SET
+         label = COALESCE($1, label), enabled = COALESCE($2, enabled),
+         severity_min = COALESCE($3, severity_min), event_types = COALESCE($4::jsonb, event_types),
+         updated_by = $5::bigint, updated_at = NOW()
+       WHERE id = $6::bigint RETURNING ${SELECT_COLUMNS}`,
+      [after.label, after.enabled, after.severity_min, JSON.stringify(after.event_types),
+        String(input.adminId), String(input.id)],
     )
     const row = rowToView(upd.rows[0])
 
@@ -793,13 +787,10 @@ export async function deleteAlertChannel(
   userAgent?: string | null,
 ): Promise<void> {
   await tx(async (client: PoolClient) => {
-    const before = await client.query<Record<string, unknown>>(
-      `SELECT ${SELECT_COLUMNS} FROM admin_alert_channels WHERE id = $1 FOR UPDATE`,
-      [String(id)],
-    )
+    const before = await lockChannel(client, id)
     if (before.rows.length === 0) throw new ChannelNotFoundError(id)
     const beforeView = rowToView(before.rows[0])
-    await client.query(`DELETE FROM admin_alert_channels WHERE id = $1`, [String(id)])
+    await client.query('DELETE FROM admin_alert_channels WHERE id = $1', [String(id)])
     await writeAdminAudit(client, {
       adminId,
       action: 'alert_channel.delete',
@@ -898,7 +889,7 @@ export async function updateChannelBuf(
   getUpdatesBuf: string,
 ): Promise<void> {
   await query(
-    `UPDATE admin_alert_channels SET get_updates_buf = $2, updated_at = NOW() WHERE id = $1`,
+    'UPDATE admin_alert_channels SET get_updates_buf = $2, updated_at = NOW() WHERE id = $1',
     [String(id), getUpdatesBuf],
   )
 }
@@ -1011,11 +1002,7 @@ export async function reactivateChannel(
   input: ReactivateChannelInput,
 ): Promise<ReactivateChannelResult> {
   return tx(async (client: PoolClient) => {
-    const sel = await client.query<Record<string, unknown>>(
-      `SELECT ${SELECT_COLUMNS} FROM admin_alert_channels
-        WHERE id = $1::bigint FOR UPDATE`,
-      [String(input.id)],
-    )
+    const sel = await lockChannel(client, input.id)
     if (sel.rows.length === 0) {
       return { outcome: 'not_found', channel: null }
     }
@@ -1030,6 +1017,7 @@ export async function reactivateChannel(
       return { outcome: 'already_pending', channel: cur }
     }
     // 到这只剩 'error'(schema check 保证集合)
+    // sast-ignore: SEC-SAST-SQL-INTERPOLATION -- Only the fixed SELECT_COLUMNS allowlist is returned, never credential columns.
     const upd = await client.query<Record<string, unknown>>(
       `UPDATE admin_alert_channels SET
          activation_status = 'pending',
@@ -1043,6 +1031,7 @@ export async function reactivateChannel(
     )
     if (upd.rows.length === 0) {
       // 并发窗口:另一 tx 已改走;重读返回当前状态
+      // sast-ignore: SEC-SAST-SQL-INTERPOLATION -- SELECT_COLUMNS is a fixed redacted projection shared by all channel reads.
       const re = await client.query<Record<string, unknown>>(
         `SELECT ${SELECT_COLUMNS} FROM admin_alert_channels WHERE id = $1::bigint`,
         [String(input.id)],

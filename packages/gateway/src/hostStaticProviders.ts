@@ -26,6 +26,7 @@
  *     CLAUDE_CONFIG_DIR),不发明第三套 —— 单一权威收口在本文件 isV3ContainerRuntime。
  *   - key 缺失 → **throw fail-closed**(明确报错,不静默 spawn 一个必 401 的 CCB)。
  */
+import { hasContainerIdentity } from './execEnv/containerIdentity.js'
 import { findRouteProviderForModel, type StaticProviderKeys } from '@openclaude/protocol'
 
 /**
@@ -36,7 +37,7 @@ import { findRouteProviderForModel, type StaticProviderKeys } from '@openclaude/
  * 个人版 master / dev 都不会出现这两条之一,信号空间不重叠。
  */
 export function isV3ContainerRuntime(env: NodeJS.ProcessEnv = process.env): boolean {
-  return !!env.OC_CONTAINER_ID || env.CLAUDE_CONFIG_DIR === '/run/oc/claude-config'
+  return hasContainerIdentity(env)
 }
 
 // ── 平台静态 key seam(commercial 启动注入;个人版恒 null)────────────────────

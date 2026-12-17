@@ -236,12 +236,15 @@ export async function reconcileAdmissionRestarts(pool: Pool, userId: bigint, lim
             AND j.source_client_message_id=d.client_message_id)
       ORDER BY terminal_at DESC LIMIT $2`, [userId.toString(), limit],
   )
-  let scheduled = 0
+  const recoveredKeys: string[] = []
   for (const row of candidates.rows) {
     if (!await recoverAdmissionAfterRestart(pool, row.dispatch_id, deps)) continue
-    const job = await pool.query('SELECT 1 FROM turn_recovery_jobs WHERE source_turn_key=$1',
-      [`dispatch:${row.dispatch_id}:${row.attempt_no}`])
-    if (job.rowCount) scheduled++
+    recoveredKeys.push(`dispatch:${row.dispatch_id}:${row.attempt_no}`)
   }
-  return scheduled
+  if (recoveredKeys.length === 0) return 0
+  const jobs = await pool.query<{ cnt: number }>(
+    'SELECT COUNT(DISTINCT source_turn_key)::int AS cnt FROM turn_recovery_jobs WHERE source_turn_key = ANY($1::text[])',
+    [recoveredKeys],
+  )
+  return jobs.rows[0]?.cnt ?? 0
 }

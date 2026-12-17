@@ -29,3 +29,52 @@ export const STUDIO_GOOGLE_AUDIO_MODELS = {
   music: "lyria-3.5",
   speech: "gemini-3.8-flash-tts",
 } as const;
+
+export const REMOTE_BRAIN_ENGINE_GROK_BUILD = "grok-build" as const;
+export const REMOTE_BRAIN_ENGINES = [
+  "cc",
+  "codex",
+  "antigravity",
+  REMOTE_BRAIN_ENGINE_GROK_BUILD,
+] as const;
+
+export const ANTIGRAVITY_AUX_PRICING_KEYS = [
+  "antigravity-gemini-3.5-flash-lite",
+  "gemini-3.5-flash-lite",
+] as const;
+
+export const ANTIGRAVITY_ORCHESTRATOR_AUX_UPSTREAM_MODELS = [
+  "gemini-3.5-flash-lite",
+  "gemini-3.5-flash-extra-low",
+  "gemini-3.1-flash-lite",
+  "gemini-2.5-flash-lite",
+  "gemini-flash-lite-latest",
+] as const;
+
+export const ANTIGRAVITY_ORCHESTRATOR_CANONICAL_AUX_MODEL = "gemini-3.5-flash-lite" as const;
+
+export const ANTIGRAVITY_ORCHESTRATOR_EXTRA_AUX_ALIASES = [
+  "gemini-3.5-flash-extra-low",
+  "gemini-3.1-flash-lite",
+  "gemini-2.5-flash-lite",
+  "gemini-flash-lite-latest",
+] as const;
+
+export const ANTIGRAVITY_ORCHESTRATOR_CLAUDE_LEGACY_ALIAS = "claude-sonnet-4-6" as const;
+export const ANTIGRAVITY_ORCHESTRATOR_CLAUDE_CANONICAL = "claude-sonnet-5-5-medium" as const;
+
+export const ANTIGRAVITY_ORCHESTRATOR_SUBCALL_UPSTREAM_MODELS: readonly string[] = [
+  "gemini-flash-worker-agy",
+  "gemini-4-hydrogen-low",
+  "gemini-4-hydrogen-medium",
+  "gemini-4-hydrogen-high",
+  "gemini-4-hydrogen-xhigh",
+  "gemini-3.8-flash-low",
+  "gemini-3.8-flash-medium",
+  "gemini-3.8-flash-high",
+  "claude-sonnet-5-5-low",
+  "claude-sonnet-5-5-medium",
+  "claude-sonnet-5-5-high",
+  ANTIGRAVITY_ORCHESTRATOR_CLAUDE_LEGACY_ALIAS,
+  ...ANTIGRAVITY_ORCHESTRATOR_AUX_UPSTREAM_MODELS,
+];

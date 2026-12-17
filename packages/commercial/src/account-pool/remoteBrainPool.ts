@@ -34,12 +34,51 @@ import {
   type PoolMemberView,
   type ProbeResult,
 } from './policy/registry.js'
-import { healthWeight, rankWRH } from './policy/select.js'
 import { DEFAULT_MAX_PROBE_AGE_MS, verifyProfileReadyForV4 } from './remotePool/driftCoordinator.js'
 import { syncPoolBindingEnabledForCanonicalModel } from './remotePool/logicalModelBindingsSync.js'
 import { resolveProbedUpstreamModel } from './remotePool/modelResolution.js'
 import { measureNodeTransportRtt } from './remotePool/nodeRttProbe.js'
 import { loadRemoteDriverRegistry, type RemoteDriverRegistryEntry } from './remotePool/registry.js'
+import {
+  type RemoteBrainEngine,
+  toRemotePoolModelId,
+  type RemoteAgentNodeView,
+  type RemoteNodeStatus,
+  type RemoteAgentProfileView,
+  type RemoteDiscoveredModel,
+  type RemoteQuotaWindow,
+  type RemoteProfileStatus,
+  type RemoteModelOfferView,
+  type RemoteAgentBindingView,
+  HOST_KEY_FP_RE,
+  SSH_HOST_RE,
+  SSH_USER_RE,
+  type RemoteLanePlacementResult,
+  createRemoteLaneCapacityExhaustedError,
+  rankRemotePoolCandidates,
+  type RemoteNodeProbePayload,
+  isRemoteBrainEngine,
+  catalogEngineForRemoteEngine,
+  computeRemoteCapabilityProfileFromProbe,
+  type RemotePoolPreheatTransport,
+  type PreheatRemotePoolSessionOptions,
+  type RemoteCandidateMember,
+  type RemotePoolPreheatTransportResult,
+} from './remoteBrainPoolModels.js'
+export * from './remoteBrainPoolModels.js'
+import {
+  evaluateV4ProfileReadiness,
+  safeLoadRemoteDriverRegistry,
+  countEligibleEnabledRemoteOffers,
+  computeAggregatedRemoteCatalogState,
+  isPureRemoteAutoRecoveryTransition,
+} from './remoteBrainPoolAvailability.js'
+export {
+  countEligibleEnabledRemoteOffers,
+  computeAggregatedRemoteCatalogState,
+  isPureRemoteAutoRecoveryTransition,
+} from './remoteBrainPoolAvailability.js'
+export * from './remoteBrainPoolBindings.js'
 
 const execFileAsync = promisify(execFile)
 
@@ -77,163 +116,6 @@ const CODEX_CONTROLLER_PATH = fileURLToPath(new URL('../../../../scripts/agent-r
  * still capped at 10s per attempt, and every probe path clears this timer on close/error).
  */
 export const REMOTE_SSH_PROBE_TIMEOUT_MS = 45_000
-
-export const REMOTE_BRAIN_ENGINES = ['cc', 'codex', 'antigravity', 'grok-build'] as const
-export type RemoteBrainEngine = (typeof REMOTE_BRAIN_ENGINES)[number]
-
-export type RemoteNodeStatus = 'pending_verify' | 'active' | 'cooldown' | 'degraded' | 'disabled'
-export type RemoteProfileStatus = 'active' | 'cooldown' | 'degraded' | 'disabled' | 'needs_relogin'
-
-export interface RemoteDiscoveredModel {
-  upstream_model_id: string
-  display_name: string
-  native?: Record<string, unknown>
-  supported_reasoning_efforts?: unknown
-  default_reasoning_effort?: unknown
-  input_modalities?: unknown
-  service_tiers?: unknown
-  hidden?: unknown
-  recommended_remote_slug?: string
-}
-
-export interface RemoteQuotaWindow {
-  label: string
-  usedPct: number | null
-  resetsAt: string | null
-}
-
-export interface RemoteAgentNodeView {
-  id: string
-  label: string
-  ssh_host: string
-  ssh_port: number
-  ssh_user: string
-  host_key_fp: string
-  key_id: string
-  controller_sha256: string
-  mux_cap_slots: number
-  max_hot_slots: number
-  /** Legacy node-wide ceiling; new lane placement uses profile.max_concurrent_lanes. */
-  max_active_slots: number
-  status: RemoteNodeStatus
-  disabled_by: string | null
-  health_score: number
-  rtt_ms_p50: number | null
-  rtt_ms_p95: number | null
-  last_probe_at: string | null
-  last_error: string | null
-  install_command: string
-  created_at: string
-  updated_at: string
-}
-
-export interface RemoteAgentProfileView {
-  id: string
-  node_id: string
-  node_label?: string
-  engine: RemoteBrainEngine
-  profile_name: string
-  account_fingerprint: string
-  account_hint: string | null
-  plan_type: string | null
-  cli_version: string | null
-  runner_mode: 'interactive' | 'app-server'
-  probe_snapshot?: Record<string, unknown> | null
-  execution_ready?: boolean
-  mod_digest: string | null
-  discovered_models: RemoteDiscoveredModel[]
-  quota_windows: RemoteQuotaWindow[]
-  quota_updated_at: string | null
-  status: RemoteProfileStatus
-  disabled_by: string | null
-  cooldown_reason: string | null
-  cooldown_until: string | null
-  next_probe_at: string | null
-  probe_failures: number
-  health_score: number
-  weight: number
-  hot_slots: number
-  active_slots: number
-  max_hot_slots: number
-  max_active_slots: number
-  last_used_at: string | null
-  last_error: string | null
-}
-
-export interface RemoteModelOfferView {
-  id: string
-  profile_id: string
-  node_id?: string
-  node_label?: string
-  engine?: RemoteBrainEngine
-  profile_name?: string
-  upstream_model_id: string
-  canonical_model_id: string
-  base_display_name: string
-  remote_display_name: string
-  enabled: boolean
-  catalog_state: string | null
-  placement: 'remote_pool'
-  created_at: string
-  updated_at: string
-}
-
-export interface RemoteAgentBindingView {
-  operation_id: string
-  run_id: string
-  uid: string
-  container_db_id: string
-  docker_id: string
-  session_key: string
-  node_id: string
-  node_label?: string
-  profile_id: string
-  profile_name?: string
-  engine?: string
-  canonical_model_id: string
-  native_session_id: string | null
-  generation: number
-  state: string
-  last_acked_seq: number
-  expires_at: string
-  created_at: string
-  updated_at: string
-}
-
-export const HOST_KEY_FP_RE = /^SHA256:[A-Za-z0-9+/=]{43,44}$/
-export const SSH_USER_RE = /^[a-z_][a-z0-9_-]{0,31}$/
-export const SSH_HOST_RE = /^[A-Za-z0-9._:-]{1,253}$/
-
-export function isRemoteBrainEngine(v: unknown): v is RemoteBrainEngine {
-  return typeof v === 'string' && (REMOTE_BRAIN_ENGINES as readonly string[]).includes(v)
-}
-
-/** Map remote CLI engine to `model_catalog.engine`. */
-export function catalogEngineForRemoteEngine(
-  engine: RemoteBrainEngine,
-): 'ccb' | 'codex' | 'antigravity' | 'grok' {
-  switch (engine) {
-    case 'cc':
-      return 'ccb'
-    case 'codex':
-      return 'codex'
-    case 'antigravity':
-      return 'antigravity'
-    case 'grok-build':
-      return 'grok'
-  }
-}
-
-/** Canonical remote pool model slug (`<base>-remote`). */
-export function toRemotePoolModelId(upstreamOrBaseId: string): string {
-  const clean = upstreamOrBaseId
-    .trim()
-    .toLowerCase()
-    .replace(/[^a-z0-9._-]+/g, '-')
-    .replace(/^-+|-+$/g, '')
-  if (!clean) throw new Error('REMOTE_MODEL_SLUG_INVALID')
-  return clean.endsWith('-remote') ? clean : `${clean}-remote`
-}
 
 export function defaultRemoteCanonicalModelId(
   engine: RemoteBrainEngine,
@@ -306,7 +188,7 @@ function readExistingNodePublicKey(keyId: string): string | null {
       const pub = readFileSync(pubPath, 'utf8').trim()
       if (pub) return pub
     }
-  } catch {}
+  } catch { /* Missing public key: the install command uses the configured fallback. */ }
   return null
 }
 
@@ -326,11 +208,11 @@ export function buildRemoteNodeInstallCommand(input: {
   const expectedSha = getRemoteHostdSha256()
   const entry = `command="${binPath} --serve-mux",no-pty,no-agent-forwarding,no-X11-forwarding,no-user-rc ${pubKey}`
   return [
-    `mkdir -p ~/.openclaude/bin ~/.ssh && chmod 700 ~/.openclaude ~/.openclaude/bin ~/.ssh`,
+    'mkdir -p ~/.openclaude/bin ~/.ssh && chmod 700 ~/.openclaude ~/.openclaude/bin ~/.ssh',
     `test -f ${binPath} && echo "${expectedSha}  ${binPath}" | sha256sum -c -`,
     `chmod 700 ${binPath}`,
     `grep -qxF '${entry}' ~/.ssh/authorized_keys 2>/dev/null || printf '%s\\n' '${entry}' >> ~/.ssh/authorized_keys`,
-    `chmod 600 ~/.ssh/authorized_keys`,
+    'chmod 600 ~/.ssh/authorized_keys',
   ].join(' && ')
 }
 
@@ -361,44 +243,6 @@ function mapNodeRow(r: Record<string, any>): RemoteAgentNodeView {
     created_at: new Date(r.created_at ?? Date.now()).toISOString(),
     updated_at: new Date(r.updated_at ?? Date.now()).toISOString(),
   }
-}
-
-function safeLoadRemoteDriverRegistry(): ReadonlyMap<string, RemoteDriverRegistryEntry> | null {
-  try {
-    return loadRemoteDriverRegistry()
-  } catch {
-    return null
-  }
-}
-
-function evaluateV4ProfileReadiness(
-  r: Record<string, any>,
-  regMap?: ReadonlyMap<string, RemoteDriverRegistryEntry> | null,
-  nowMs?: number,
-):
-  | { isV4: false }
-  | { isV4: true; ready: true }
-  | { isV4: true; ready: false; reason: 'reverify' | 'stale' } {
-  const driverId = typeof r.driver_id === 'string' ? r.driver_id.trim() : ''
-  if (!driverId) return { isV4: false }
-  const resolvedRegMap = regMap instanceof Map ? regMap : safeLoadRemoteDriverRegistry()
-  const reg = resolvedRegMap?.get(driverId)
-  if (!reg) {
-    return r.execution_ready === true
-      ? { isV4: true, ready: true }
-      : { isV4: true, ready: false, reason: 'reverify' }
-  }
-  const check = verifyProfileReadyForV4(
-    r,
-    reg.driverDigest,
-    reg.coreDigest,
-    nowMs ?? Date.now(),
-    DEFAULT_MAX_PROBE_AGE_MS,
-  )
-  if (check.ready) {
-    return { isV4: true, ready: true }
-  }
-  return { isV4: true, ready: false, reason: check.reason }
 }
 
 function mapProfileRow(
@@ -467,7 +311,7 @@ export async function listRemotePoolOverview(runner?: QueryRunner): Promise<{
   bindings: RemoteAgentBindingView[]
 }> {
   const nodesRes = await query(
-    `SELECT * FROM remote_agent_nodes ORDER BY created_at DESC`,
+    'SELECT * FROM remote_agent_nodes ORDER BY created_at DESC',
     [],
     runner,
   )
@@ -646,7 +490,7 @@ async function bootstrapRemoteNodeWithPassword(input: {
       const timer = setTimeout(() => {
         try {
           child.kill('SIGKILL')
-        } catch {}
+        } catch { /* The timed-out SSH child may have already exited. */ }
         rejectErr(new Error('REMOTE_SSH_PASSWORD_BOOTSTRAP_TIMEOUT'))
       }, 15_000)
       child.stderr.on('data', (chunk) => {
@@ -756,43 +600,6 @@ export async function createRemoteAgentNode(
   return created
 }
 
-export interface RemoteNodeProbePayload {
-  rttMsP50?: number
-  rttMsP95?: number
-  controllerSha256?: string
-  gateG?: {
-    ok?: boolean
-    cc_print_mode_blocked?: boolean
-    credential_paths_isolated?: boolean
-  }
-  profiles: Array<{
-    engine: RemoteBrainEngine
-    profile_name: string
-    account_fingerprint: string
-    account_hint?: string | null
-    plan_type?: string | null
-    cli_version?: string | null
-    tmux_version?: string | null
-    runner_mode?: string
-    mod_digest?: string | null
-    logged_in?: boolean
-    probe_schema_version?: number
-    source?: string
-    freshness?: string
-    auth_present?: boolean
-    account_observed?: boolean
-    models_observed?: boolean
-    execution_ready?: boolean
-    observed_at?: string
-    snapshot_sha256?: string
-    error_code?: string | null
-    execution_snapshot?: unknown
-    execution_snapshot_error?: string | null
-    discovered_models: RemoteDiscoveredModel[]
-    quota_windows?: RemoteQuotaWindow[]
-  }>
-}
-
 function normalizeSha256Fp(fp: string): string {
   return fp.trim().replace(/=+$/, '')
 }
@@ -827,7 +634,7 @@ export async function verifyAndMaterializePinnedKnownHosts(input: {
     if (khPath && existsSync(khPath)) {
       try {
         candidateLines.push(...readFileSync(khPath, 'utf8').split(/\r?\n/))
-      } catch {}
+      } catch { /* Ignore unreadable candidate files; the fingerprint must still match. */ }
     }
   }
   const hostPattern = input.sshPort === 22 ? input.sshHost : `[${input.sshHost}]:${input.sshPort}`
@@ -878,7 +685,7 @@ export async function verifyAndMaterializePinnedKnownHosts(input: {
     cleanup: () => {
       try {
         rmSync(tempDir, { recursive: true, force: true })
-      } catch {}
+      } catch { /* Best-effort cleanup of the temporary known-hosts directory. */ }
     },
   }
 }
@@ -947,59 +754,29 @@ export function remoteCcTargetFromPool(
   })
 }
 
-export interface RemoteLanePlacementResult {
-  target: RemoteCcTarget
-  taskRoot: string
-  operationId: string
-  runId: string
-  provisionPacket: Buffer
-  nodeId: string
-  profileId: string
-  generation: string
-  codex?: CodexLaneSpec
-}
-
-/**
- * Choose where one chat runs and record it in `remote_agent_bindings` (the placement evidence).
- *
- * A chat is sticky: once placed it keeps its profile and task root (its native transcript lives
- * there), so the same operation/run ids come back and its resume ids stay valid. A first turn
- * ranks the eligible cc interactive profiles offering the model.
- */
-export interface RemoteLaneCapacityExhaustedError extends Error {
-  readonly code: 'REMOTE_LANE_CAPACITY_EXHAUSTED'
-  readonly profiles: string[]
-  readonly stickyProfileId: string | null
-  readonly eligibleAlternativeProfileIds: string[]
-  readonly reason: 'sticky_profile_full' | 'pool_profiles_full'
-  readonly retryable: true
-}
-
-export function createRemoteLaneCapacityExhaustedError(input: {
-  readonly profiles: readonly string[]
-  readonly stickyProfileId?: string | null
-  readonly eligibleAlternativeProfileIds?: readonly string[]
-}): RemoteLaneCapacityExhaustedError {
-  const stickyProfileId =
-    typeof input.stickyProfileId === 'string' && input.stickyProfileId.length > 0
-      ? input.stickyProfileId
-      : null
-  return Object.assign(new Error('REMOTE_LANE_CAPACITY_EXHAUSTED'), {
-    code: 'REMOTE_LANE_CAPACITY_EXHAUSTED' as const,
-    profiles: [...input.profiles],
-    stickyProfileId,
-    eligibleAlternativeProfileIds: [...(input.eligibleAlternativeProfileIds ?? [])],
-    reason: stickyProfileId ? ('sticky_profile_full' as const) : ('pool_profiles_full' as const),
-    retryable: true as const,
-  })
-}
-
-export function isRemoteLaneCapacityExhaustedError(
-  error: unknown,
-): error is RemoteLaneCapacityExhaustedError {
-  if (!(error instanceof Error)) return false
-  const code = (error as { code?: unknown }).code
-  return code === 'REMOTE_LANE_CAPACITY_EXHAUSTED' || error.message === 'REMOTE_LANE_CAPACITY_EXHAUSTED'
+// Count every unproven stop, including 'unknown', only after locking the candidate profiles.
+async function readRemoteProfileUsage(
+  client: import('pg').PoolClient,
+  ids: string[],
+): Promise<Map<string, number>> {
+  const counts = new Map<string, number>()
+  if (ids.length <= 2) {
+    for (const id of ids) {
+      // sast-ignore: SEC-SAST-UNBOUNDED-LOOP-AWAIT -- At most two scalar lookups for a single profile or pair; larger pools are grouped.
+      const used = await client.query<{ profile_used: number }>(
+        `SELECT COUNT(*)::int AS profile_used FROM remote_agent_bindings
+          WHERE profile_id=$1 AND state<>'released'`, [id],
+      )
+      counts.set(id, Number(used.rows[0]!.profile_used))
+    }
+  } else {
+    const used = await client.query<{ profile_id: string; profile_used: number }>(
+      `SELECT profile_id, COUNT(*)::int AS profile_used FROM remote_agent_bindings
+        WHERE profile_id = ANY($1::uuid[]) AND state<>'released' GROUP BY profile_id`, [ids],
+    )
+    for (const row of used.rows) counts.set(row.profile_id, Number(row.profile_used))
+  }
+  return counts
 }
 
 export async function placeRemoteLane(
@@ -1012,7 +789,7 @@ export async function placeRemoteLane(
   const client = await pool.connect()
   try {
     await client.query('BEGIN'); await assertLegacyTrackNotRetiredTx(client, 'placement')
-    await client.query(`SELECT pg_advisory_xact_lock(hashtextextended($1,0))`, [`remote-chat:${input.uid}:${input.sessionKey}`])
+    await client.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))', [`remote-chat:${input.uid}:${input.sessionKey}`])
     const busy = await client.query(`SELECT operation_id FROM remote_agent_bindings
       WHERE uid=$1 AND session_key=$2 AND state<>'released' LIMIT 1`, [input.uid,input.sessionKey])
     if (busy.rows.length) throw new Error('REMOTE_LANE_STOP_UNPROVEN')
@@ -1031,13 +808,11 @@ export async function placeRemoteLane(
     [input.uid,input.sessionKey,engine])).rows[0]
     const eligible: typeof candidates = []
     const full = new Set<string>()
-    for (const row of candidates) {
-      if (engine === 'codex' && !codexExecutionReady(row)) continue
-      // `unknown` and every other un-released state still occupies a slot of its own pool:
-      // a stop that cannot be proven must not free capacity for a new lane.
-      const used = (await client.query(`SELECT COUNT(*)::int AS profile_used
-        FROM remote_agent_bindings WHERE profile_id=$1 AND state<>'released'`, [row.profile_id])).rows[0]
-      if (Number(used.profile_used) >= Number(row.max_concurrent_lanes)) full.add(String(row.profile_id))
+    const ready = candidates.filter((row) => engine !== 'codex' || codexExecutionReady(row))
+    const usage = await readRemoteProfileUsage(client, ready.map((row) => String(row.profile_id)))
+    for (const row of ready) {
+      const used = usage.get(String(row.profile_id)) ?? 0
+      if (used >= Number(row.max_concurrent_lanes)) full.add(String(row.profile_id))
       else eligible.push(row)
     }
     // A full pool names the profiles whose freed slot would place this chat, preserving structured
@@ -1064,7 +839,8 @@ export async function placeRemoteLane(
       row = eligible.find(r => String(r.profile_id) === ranked[0]?.profileId)
       if (!row) throw full.size ? createRemoteLaneCapacityExhaustedError({ profiles: [...full] }) : Object.assign(new Error('NO_ELIGIBLE_REMOTE_PROFILE'), { code: 'NO_ELIGIBLE_REMOTE_PROFILE' as const })
     }
-    const operationId = sticky?.operation_id ?? randomUUID(), runId = sticky?.run_id ?? randomUUID()
+    const operationId = sticky?.operation_id ?? randomUUID()
+    const runId = sticky?.run_id ?? randomUUID()
     if (engine === 'codex' && sticky) {
       const pending = await client.query(`SELECT 1 FROM request_finalize_journal
         WHERE user_id=$1 AND ctx->>'remoteNativeBillingRecovery'='remote-native-v2'
@@ -1072,9 +848,13 @@ export async function placeRemoteLane(
       if (pending.rows.length) throw new Error('CODEX_BILLING_BOUNDARY_PENDING')
     }
     const generation = sticky ? String(BigInt(sticky.generation) + 1n) : '1'
-    const home = `/home/${row.ssh_user}`, suffix = `c${operationId.replace(/-/g,'').slice(0,23)}`
+    const home = `/home/${row.ssh_user}`
+    const suffix = `c${operationId.replace(/-/g,'').slice(0,23)}`
     const execDir = remoteNodeExecKeyDir(String(row.key_id))
-    let target: RemoteCcTarget, taskRoot: string, provisionPacket: Buffer, codex: CodexLaneSpec | undefined
+    let target: RemoteCcTarget
+    let taskRoot: string
+    let provisionPacket: Buffer
+    let codex: CodexLaneSpec | undefined
     if (engine === 'cc') {
       target = remoteCcTargetFromPool({ id:String(row.node_id),label:String(row.label),ssh_host:row.ssh_host,ssh_port:row.ssh_port,
         ssh_user:row.ssh_user,host_key_fp:row.host_key_fp,key_id:row.key_id } as RemoteAgentNodeView,
@@ -1115,7 +895,7 @@ export async function placeRemoteLane(
         controllerPath:options.controllerPath ?? CC5_CONTROLLER_PATH,...(codex ? {codex} : {}) }),engine !== 'codex'])
     await client.query('COMMIT')
     return { target,taskRoot,operationId,runId,provisionPacket,nodeId:String(row.node_id),profileId:String(row.profile_id),generation,codex }
-  } catch (error) { await client.query('ROLLBACK').catch(() => {}); throw error }
+  } catch (error) { await client.query('ROLLBACK').catch(() => { /* preserve placement error */ }); throw error }
   finally { client.release() }
 }
 
@@ -1127,38 +907,6 @@ export async function buildProvisionPacket(input: {
     ['-I', '-B', input.controllerPath, 'package-provision', input.suffix, input.home, input.operationId, input.runId],
     { timeout: 15_000, maxBuffer: 4 * 1024 * 1024, encoding: 'buffer' })
   return stdout as Buffer
-}
-
-/** Lane lifecycle evidence on the binding row (running / released / unknown exit). */
-export async function recordRemoteLaneState(
-  operationId: string,
-  state: 'running' | 'released' | 'unknown',
-  pool: ReturnType<typeof getPool> = getPool(),
-  generation?: string,
-): Promise<void> {
-  if (!generation) throw new Error('REMOTE_LANE_GENERATION_REQUIRED')
-  const saved = await pool.query(
-    `UPDATE remote_agent_bindings SET state = $2, updated_at = NOW() WHERE operation_id = $1 AND generation=$3
-      AND ($2<>'running' OR state='preparing')`,
-    [operationId, state, generation],
-  )
-  if (state === 'running' && saved.rowCount !== 1) throw new Error('REMOTE_LANE_GENERATION_FENCED')
-}
-
-/** Persistent no-effect fence: recovery can release only before this CAS wins. */
-export async function recordRemoteStartAttempt(operationId: string, generation: string,
-  pool: ReturnType<typeof getPool> = getPool()): Promise<void> {
-  const saved = await pool.query(`UPDATE remote_agent_bindings SET remote_start_attempted=TRUE,updated_at=NOW()
-    WHERE operation_id=$1 AND generation=$2 AND engine='codex' AND state='running'`, [operationId,generation])
-  if (saved.rowCount !== 1) throw new Error('CODEX_REMOTE_START_FENCED')
-}
-
-export async function recordRemoteNativeThread(operationId: string, generation: string, nativeThreadId: string,
-  pool: ReturnType<typeof getPool> = getPool()): Promise<void> {
-  const saved = await pool.query(`UPDATE remote_agent_bindings SET native_session_id=$3,updated_at=NOW()
-    WHERE operation_id=$1 AND generation=$2 AND engine='codex' AND state='running'
-      AND (native_session_id IS NULL OR native_session_id=$3)`, [operationId,generation,nativeThreadId])
-  if (saved.rowCount !== 1) throw new Error('CODEX_NATIVE_THREAD_FENCED')
 }
 
 async function runSshMuxProbeOnce(input: {
@@ -1211,7 +959,7 @@ async function runSshMuxProbeOnce(input: {
     const timer = setTimeout(() => {
       try {
         child.kill('SIGKILL')
-      } catch {}
+      } catch { /* The timed-out probe may have already exited. */ }
       rejectOut(new Error('REMOTE_SSH_PROBE_TIMEOUT'))
     }, REMOTE_SSH_PROBE_TIMEOUT_MS)
     child.stdout.on('data', (c: Buffer) => outChunks.push(Buffer.from(c)))
@@ -1262,7 +1010,7 @@ async function runCc5LegacyReadonlyProbeOnce(input: {
       if (typeof dep.taskRoot === 'string' && dep.taskRoot.startsWith('/home/')) {
         taskRoot = dep.taskRoot
       }
-    } catch {}
+    } catch { /* An unreadable deployment descriptor leaves the default task root intact. */ }
   }
   const quote = (v: string) => `'${v.replaceAll("'", "'\\''")}'`
   const pyExec = `exec(compile(__import__('base64').b64decode('${b64}'),'cc5-task-controller','exec'))`
@@ -1312,7 +1060,7 @@ async function runCc5LegacyReadonlyProbeOnce(input: {
     const timer = setTimeout(() => {
       try {
         child.kill('SIGKILL')
-      } catch {}
+      } catch { /* The timed-out probe may have already exited. */ }
       rejectOut(new Error('REMOTE_SSH_PROBE_TIMEOUT'))
     }, REMOTE_SSH_PROBE_TIMEOUT_MS)
     child.stdout.on('data', (c: Buffer) => outChunks.push(Buffer.from(c)))
@@ -1352,7 +1100,7 @@ export async function probeRemoteAgentNodeLive(
   overridePayload?: RemoteNodeProbePayload,
   runner?: QueryRunner,
 ): Promise<{ node: RemoteAgentNodeView; profiles: RemoteAgentProfileView[] }> {
-  const nodeRes = await query(`SELECT * FROM remote_agent_nodes WHERE id = $1`, [nodeId], runner)
+  const nodeRes = await query('SELECT * FROM remote_agent_nodes WHERE id = $1', [nodeId], runner)
   if (nodeRes.rows.length === 0) throw new Error('REMOTE_NODE_NOT_FOUND')
   const nodeRow = nodeRes.rows[0]!
 
@@ -1488,7 +1236,7 @@ export async function probeRemoteAgentNodeLive(
           WHERE id = $1`,
         [nodeId, errMsg],
         runner,
-      ).catch(() => {})
+      ).catch(() => { /* keep the primary probe error */ })
       throw probeErr
     } finally {
       pinnedKh?.cleanup()
@@ -1686,7 +1434,7 @@ export async function applyRemoteNodeProbeResult(
         [primaryTarget.id, stale.id],
         runner,
       )
-      await query(`DELETE FROM remote_model_offers WHERE profile_id = $1`, [stale.id], runner)
+      await query('DELETE FROM remote_model_offers WHERE profile_id = $1', [stale.id], runner)
       await query(
         `DELETE FROM remote_agent_profiles p
           WHERE p.id = $1
@@ -1720,151 +1468,6 @@ export async function applyRemoteNodeProbeResult(
   return { node: mapNodeRow(nodeRes.rows[0]!), profiles: upserted }
 }
 
-export async function countEligibleEnabledRemoteOffers(
-  canonicalModelId: string,
-  runner?: QueryRunner,
-): Promise<number> {
-  const legacyRes = await query<{ cnt: string }>(
-    `SELECT COUNT(*)::text AS cnt
-       FROM remote_model_offers o
-       JOIN remote_agent_profiles p ON p.id = o.profile_id
-       JOIN remote_agent_nodes n ON n.id = p.node_id
-      WHERE o.canonical_model_id = $1
-        AND o.enabled = TRUE
-        AND p.driver_id IS NULL
-        AND (p.engine NOT IN ('codex', 'antigravity') OR (p.engine = 'codex' AND p.execution_ready=TRUE AND p.runner_mode='app-server'
-          AND p.execution_manifest->>'backendKind'='codex-app-server-v1'
-          AND p.execution_manifest->>'authEpoch'=p.auth_epoch
-          AND p.execution_manifest->>'snapshotSha256'=p.probe_snapshot->>'snapshot_sha256'
-          AND p.execution_manifest->>'controllerSha256'=p.probe_snapshot#>>'{execution_snapshot,controllerSha256}'
-          AND p.execution_manifest->>'gatewayRevision'='codex-remote-adapter-v1'
-          AND p.execution_manifest->>'installed'='true' AND p.execution_manifest->>'text'='true'
-          AND p.execution_manifest->>'e2eReceiptSha256' ~ '^[a-f0-9]{64}$'
-          AND p.probe_snapshot->>'auth_present'='true' AND p.probe_snapshot->>'account_observed'='true'
-          AND p.probe_snapshot->>'models_observed'='true' AND p.probe_snapshot->>'error_code' IS NULL))
-        AND p.status IN ('active', 'degraded')
-        AND (p.disabled_by IS NULL OR p.disabled_by <> 'admin')
-        AND n.status IN ('active', 'degraded')
-        AND (n.disabled_by IS NULL OR n.disabled_by <> 'admin')`,
-    [canonicalModelId],
-    runner,
-  )
-  let total = Number(legacyRes.rows[0]?.cnt ?? 0)
-
-  const v4Rows = (
-    await query<Record<string, any>>(
-      `SELECT p.*, o.upstream_model_id
-         FROM remote_model_offers o
-         JOIN remote_agent_profiles p ON p.id = o.profile_id
-         JOIN remote_agent_nodes n ON n.id = p.node_id
-        WHERE o.canonical_model_id = $1
-          AND o.enabled = TRUE
-          AND p.driver_id IS NOT NULL
-          AND p.status IN ('active', 'degraded')
-          AND (p.disabled_by IS NULL OR p.disabled_by <> 'admin')
-          AND n.status IN ('active', 'degraded')
-          AND (n.disabled_by IS NULL OR n.disabled_by <> 'admin')`,
-      [canonicalModelId],
-      runner,
-    )
-  ).rows
-  if (v4Rows.length > 0) {
-    const regMap = loadRemoteDriverRegistry()
-    const nowMs = Date.now()
-    for (const row of v4Rows) {
-      const reg = regMap.get(String(row.driver_id))
-      if (!reg) continue
-      if (row.engine_id && String(row.engine_id) !== reg.engineId) continue
-      const check = verifyProfileReadyForV4(
-        row,
-        reg.driverDigest,
-        reg.coreDigest,
-        nowMs,
-        DEFAULT_MAX_PROBE_AGE_MS,
-      )
-      if (!check.ready) continue
-      if (resolveProbedUpstreamModel(String(row.driver_id), String(row.upstream_model_id), check.snapshot) !== null) {
-        total += 1
-      }
-    }
-  }
-  return total
-}
-
-/**
- * Pure aggregation rule for a shared `<base>-remote` catalog entry across multiple nodes/profiles (B7 & B9):
- * - Member offers are profile-scoped; the catalog entry stays available as long as `nextActiveOfferCount > 0`.
- * - If a global catalog admin disabled the model while active pool offers already existed (`existingCatalogState === 'disabled' && prevActiveOfferCount > 0`),
- *   a profile-level offer update never overrides that global admin disable.
- * - Unless the multi-node remote execution backend is enabled (`executionEnabled === true`), new remote pool models
- *   stay `staged` (and `pricingEnabled = false`) so unrouted models are never falsely advertised as active/public.
- */
-export function computeAggregatedRemoteCatalogState(input: {
-  prevActiveOfferCount: number
-  nextActiveOfferCount: number
-  existingCatalogState: 'staged' | 'active' | 'disabled' | null
-  executionEnabled: boolean
-  poolAutoDisabled?: boolean
-}): {
-  catalogState: 'staged' | 'active' | 'disabled'
-  pricingEnabled: boolean
-  globalAdminDisabled: boolean
-} {
-  const globalAdminDisabled =
-    input.existingCatalogState === 'disabled' && input.poolAutoDisabled !== true
-  if (globalAdminDisabled) {
-    return {
-      catalogState: 'disabled',
-      pricingEnabled: false,
-      globalAdminDisabled: true,
-    }
-  }
-  const hasPoolAvailability = input.nextActiveOfferCount > 0
-  if (hasPoolAvailability && input.executionEnabled) {
-    return {
-      catalogState: 'active',
-      pricingEnabled: true,
-      globalAdminDisabled: false,
-    }
-  }
-  if (
-    input.existingCatalogState === 'active' ||
-    input.existingCatalogState === 'disabled'
-  ) {
-    return {
-      catalogState: 'disabled',
-      pricingEnabled: false,
-      globalAdminDisabled: false,
-    }
-  }
-  return {
-    catalogState: 'staged',
-    pricingEnabled: false,
-    globalAdminDisabled: false,
-  }
-}
-
-/**
- * OCV5-961: Pure remote-pool auto-recovery (`disabled` with `pool_auto_disabled = true`
- * transitioning back to `active` without execution-field drift) is a non-tightening
- * availability restoration that must NOT bump global `model_security_epoch`.
- */
-export function isPureRemoteAutoRecoveryTransition(input: {
-  readonly prevState: 'staged' | 'active' | 'disabled' | null
-  readonly nextState: 'staged' | 'active' | 'disabled'
-  readonly poolAutoDisabled: boolean
-  readonly executionDrift?: boolean
-  readonly needsFreshCatalogEntry?: boolean
-}): boolean {
-  return (
-    input.prevState === 'disabled' &&
-    input.poolAutoDisabled === true &&
-    input.nextState === 'active' &&
-    input.executionDrift !== true &&
-    input.needsFreshCatalogEntry !== true
-  )
-}
-
 interface PlannedPublishCatalogMutation {
   readonly canonicalModelId: string
   readonly catalogEngine: 'ccb' | 'codex' | 'antigravity' | 'grok'
@@ -1893,16 +1496,35 @@ async function applyPublishedOfferCatalogMutations(
   if (suppressGlobalEpochBump) {
     await client.query("SELECT set_config('openclaude.epoch_bumped', '1', true)")
   }
+  // The catalog trigger checks each state edge. Both new and existing staged entries
+  // must pass through active before they can be disabled.
+  async function finishStaging(m: PlannedPublishCatalogMutation, entryId: unknown): Promise<void> {
+    if (m.aggregatedCatalogState === 'active') {
+      await client.query(
+        `UPDATE model_catalog SET state = 'active', pool_auto_disabled = FALSE WHERE entry_id = $1`,
+        [entryId],
+      )
+    } else if (m.aggregatedCatalogState === 'disabled') {
+      await client.query(`UPDATE model_catalog SET state = 'active' WHERE entry_id = $1`, [entryId])
+      await client.query(
+        `UPDATE model_catalog SET state = 'disabled', pool_auto_disabled = $2 WHERE entry_id = $1`,
+        [entryId, m.nextPoolAutoDisabled],
+      )
+    }
+  }
   for (const m of mutations) {
     let needsFresh = m.needsFreshCatalogEntry
     if (m.existingState !== null) {
       if (m.executionDrift) {
         if (m.existingState === 'active') {
+          // sast-ignore: SEC-SAST-UNBOUNDED-LOOP-AWAIT -- Catalog state machine requires disable before retire on execution drift.
           await client.query(`UPDATE model_catalog SET state = 'disabled' WHERE entry_id = $1`, [m.existingEntryId])
         }
+        // sast-ignore: SEC-SAST-UNBOUNDED-LOOP-AWAIT -- Retire the old entry before inserting a replacement for the same canonical ID.
         await client.query(`UPDATE model_catalog SET state = 'retired' WHERE entry_id = $1`, [m.existingEntryId])
         needsFresh = true
       } else if (m.existingState === 'staged') {
+        // sast-ignore: SEC-SAST-UNBOUNDED-LOOP-AWAIT -- Refresh staged metadata before activating this specific entry.
         await client.query(
           `UPDATE model_catalog
               SET engine = $2,
@@ -1921,19 +1543,9 @@ async function applyPublishedOfferCatalogMutations(
             m.contextWindow,
           ],
         )
-        if (m.aggregatedCatalogState === 'active') {
-          await client.query(
-            `UPDATE model_catalog SET state = 'active', pool_auto_disabled = FALSE WHERE entry_id = $1`,
-            [m.existingEntryId],
-          )
-        } else if (m.aggregatedCatalogState === 'disabled') {
-          await client.query(`UPDATE model_catalog SET state = 'active' WHERE entry_id = $1`, [m.existingEntryId])
-          await client.query(
-            `UPDATE model_catalog SET state = 'disabled', pool_auto_disabled = $2 WHERE entry_id = $1`,
-            [m.existingEntryId, m.nextPoolAutoDisabled],
-          )
-        }
+        await finishStaging(m, m.existingEntryId)
       } else if (m.existingState !== m.aggregatedCatalogState && m.aggregatedCatalogState !== 'staged') {
+        // sast-ignore: SEC-SAST-UNBOUNDED-LOOP-AWAIT -- Apply ordered state changes and synchronize logical bindings before the next offer.
         await client.query(
           `UPDATE model_catalog
               SET state = $2,
@@ -1945,6 +1557,7 @@ async function applyPublishedOfferCatalogMutations(
       }
     }
     if (needsFresh && (m.enabled || m.aggregatedCatalogState !== 'staged')) {
+      // sast-ignore: SEC-SAST-UNBOUNDED-LOOP-AWAIT -- Each replacement needs its generated entry_id for the subsequent guarded transition.
       const insCat = await client.query(
         `INSERT INTO model_catalog
            (model_id, engine, provider_id, upstream_model_id, context_window,
@@ -1960,19 +1573,7 @@ async function applyPublishedOfferCatalogMutations(
           m.contextWindow,
         ],
       )
-      const entryId = insCat.rows[0]!.entry_id
-      if (m.aggregatedCatalogState === 'active') {
-        await client.query(
-          `UPDATE model_catalog SET state = 'active', pool_auto_disabled = FALSE WHERE entry_id = $1`,
-          [entryId],
-        )
-      } else if (m.aggregatedCatalogState === 'disabled') {
-        await client.query(`UPDATE model_catalog SET state = 'active' WHERE entry_id = $1`, [entryId])
-        await client.query(
-          `UPDATE model_catalog SET state = 'disabled', pool_auto_disabled = $2 WHERE entry_id = $1`,
-          [entryId, m.nextPoolAutoDisabled],
-        )
-      }
+      await finishStaging(m, insCat.rows[0]!.entry_id)
     }
     if (m.aggregatedCatalogState === 'active' || m.aggregatedCatalogState === 'disabled') {
       await syncPoolBindingEnabledForCanonicalModel(
@@ -2060,6 +1661,7 @@ export async function publishRemoteModelOffers(
         canonicalModelId,
         client as unknown as QueryRunner,
       )
+      // sast-ignore: SEC-SAST-UNBOUNDED-LOOP-AWAIT -- Offer aliases may share a canonical ID; read current state between ordered upserts.
       const existingCat = await client.query(
         `SELECT entry_id, state, engine, provider_id, upstream_model_id, capability_profile, pool_auto_disabled, updated_by FROM model_catalog WHERE model_id = $1 AND state IN ('active', 'disabled', 'staged') ORDER BY entry_id DESC LIMIT 1`,
         [canonicalModelId],
@@ -2074,6 +1676,7 @@ export async function publishRemoteModelOffers(
             (enabled && existingCat.rows[0]!.updated_by == null)
           : false
 
+      // sast-ignore: SEC-SAST-UNBOUNDED-LOOP-AWAIT -- Each upsert is bracketed by eligibility counts; repeated offer keys must be applied in order.
       const offerRes = await client.query(
         `INSERT INTO remote_model_offers
            (profile_id, upstream_model_id, canonical_model_id, base_display_name, enabled, created_by_uid, updated_at)
@@ -2109,6 +1712,7 @@ export async function publishRemoteModelOffers(
         aggregated.catalogState === 'disabled' && !aggregated.globalAdminDisabled
 
       const baseSlug = canonicalModelId.replace(/-remote$/, '')
+      // sast-ignore: SEC-SAST-UNBOUNDED-LOOP-AWAIT -- A preceding offer can create the pricing row used as this offer's fallback.
       const basePricing = await client.query(
         `SELECT input_per_mtok, output_per_mtok, cache_read_per_mtok, cache_write_per_mtok,
                 multiplier, visibility, sort_order, default_effort, min_plan_code, promo_label
@@ -2132,6 +1736,7 @@ export async function publishRemoteModelOffers(
         promo_label: null,
       }
 
+      // sast-ignore: SEC-SAST-UNBOUNDED-LOOP-AWAIT -- Read the execution descriptor after the offer write and before pricing its capabilities.
       const baseCatalog = await client.query<{
         context_window: number | null
         capability_profile: Record<string, any> | null
@@ -2160,8 +1765,9 @@ export async function publishRemoteModelOffers(
       const capabilityProfile = engine === 'codex'
         ? projectCodexRemoteCapabilities(profile, upstreamModelId)
         : computeRemoteCapabilityProfileFromProbe({ catalogEngine, baseCapabilityProfile: baseCatRow?.capability_profile, probedModel })
-
+      // sast-ignore: SEC-SAST-UNBOUNDED-LOOP-AWAIT -- Enable the transaction-local trigger guard for this pricing upsert only.
       await client.query(`SELECT set_config('openclaude.catalog_sync', '1', true)`)
+      // sast-ignore: SEC-SAST-UNBOUNDED-LOOP-AWAIT -- Price each offer under its own trigger guard after recomputing eligibility.
       await client.query(
         `INSERT INTO model_pricing
            (model_id, display_name, input_per_mtok, output_per_mtok, cache_read_per_mtok,
@@ -2188,6 +1794,7 @@ export async function publishRemoteModelOffers(
           bp.promo_label ?? null,
         ],
       )
+      // sast-ignore: SEC-SAST-UNBOUNDED-LOOP-AWAIT -- Restore the trigger guard before the next offer mutates eligibility.
       await client.query(`SELECT set_config('openclaude.catalog_sync', '0', true)`)
 
       const prevRow = existingCat.rows[0]
@@ -2263,52 +1870,11 @@ export async function publishRemoteModelOffers(
   } catch (err) {
     try {
       await client.query('ROLLBACK')
-    } catch {}
+    } catch { /* Preserve the original publication error. */ }
     throw err
   } finally {
     client.release()
   }
-}
-
-export interface RemoteCandidateMember {
-  profileId: string
-  nodeId: string
-  engine: RemoteBrainEngine
-  profileName: string
-  weight: number
-  healthScore: number
-  hotSlots: number
-  activeSlots: number
-  maxHotSlots: number
-  maxActiveSlots: number
-  nodeRttMsP50: number | null
-}
-
-/**
- * Rank eligible remote brain pool profiles for a `(uid, sessionKey, canonicalModelId)` using WRH
- * (`rankWRH`), respecting two-level slot watermarks (`hotSlots < maxHotSlots` and `activeSlots < maxActiveSlots`)
- * and RTT latency factor.
- */
-export function rankRemotePoolCandidates(
-  candidates: ReadonlyArray<RemoteCandidateMember>,
-  key: string,
-): RemoteCandidateMember[] {
-  const eligible = candidates.filter(
-    (c) => c.hotSlots < c.maxHotSlots && c.activeSlots < c.maxActiveSlots && c.healthScore > 0,
-  )
-  return rankWRH(eligible, {
-    key,
-    id: (c) => c.profileId,
-    weight: (c) => {
-      const base = healthWeight(c.healthScore, c.weight)
-      const slotLoadPenalty = 1 - (c.activeSlots / Math.max(1, c.maxActiveSlots)) * 0.4
-      const rttFactor =
-        c.nodeRttMsP50 && c.nodeRttMsP50 > 100
-          ? Math.max(0.3, 100 / c.nodeRttMsP50)
-          : 1
-      return Math.max(0.05, base * slotLoadPenalty * rttFactor)
-    },
-  })
 }
 
 export async function updateRemoteProfileAdminState(
@@ -2341,33 +1907,6 @@ export async function updateRemoteProfileAdminState(
   )
   if (res.rows.length === 0) throw new Error('REMOTE_PROFILE_NOT_FOUND')
   return mapProfileRow(res.rows[0]!)
-}
-
-export interface RemotePoolPreheatTransportRequest {
-  readonly uid: string
-  readonly sessionKey: string
-  readonly canonicalModelId: string
-  readonly engine: RemoteBrainEngine
-  readonly driverId?: string | null
-  readonly selectedProfileId: string
-  readonly selectedNodeId: string
-  readonly containerId?: string | number
-}
-
-export interface RemotePoolPreheatTransportResult {
-  readonly preheated: boolean
-  readonly reason?: string
-  readonly operationId?: string
-  readonly generation?: string
-}
-
-export type RemotePoolPreheatTransport = (
-  req: RemotePoolPreheatTransportRequest,
-) => Promise<RemotePoolPreheatTransportResult>
-
-export interface PreheatRemotePoolSessionOptions {
-  readonly transport?: RemotePoolPreheatTransport
-  readonly timeoutMs?: number
 }
 
 const DEFAULT_REMOTE_PREHEAT_TIMEOUT_MS = 8_000
@@ -2646,56 +2185,6 @@ export async function preheatRemotePoolSession(
   }
 }
 
-export async function revokeRemoteAgentBinding(
-  operationId: string,
-  options: { remoteStoppedProven?: boolean; pool?: ReturnType<typeof getPool> } = {},
-): Promise<{
-  revoked: boolean
-  operation_id: string
-  state: 'released' | 'unknown' | 'unchanged'
-  remoteStoppedProven: boolean
-}> {
-  const pool = options.pool ?? getPool()
-  const remoteStoppedProven = options.remoteStoppedProven === true
-  const targetState = remoteStoppedProven ? 'released' : 'unknown'
-  const client = await pool.connect()
-  try {
-    await client.query('BEGIN')
-    const res = await client.query(
-      `UPDATE remote_agent_bindings
-          SET state = $2,
-              updated_at = NOW()
-        WHERE operation_id = $1 AND state NOT IN ('released', 'unknown')
-        RETURNING profile_id, state`,
-      [operationId, targetState],
-    )
-    if (res.rows.length > 0 && remoteStoppedProven) {
-      await client.query(
-        `UPDATE remote_agent_profiles
-            SET hot_slots = GREATEST(0, hot_slots - 1),
-                active_slots = GREATEST(0, active_slots - 1),
-                updated_at = NOW()
-          WHERE id = $1`,
-        [res.rows[0]!.profile_id],
-      )
-    }
-    await client.query('COMMIT')
-    return {
-      revoked: res.rows.length > 0,
-      operation_id: operationId,
-      state: res.rows.length > 0 ? targetState : 'unchanged',
-      remoteStoppedProven,
-    }
-  } catch (err) {
-    try {
-      await client.query('ROLLBACK')
-    } catch {}
-    throw err
-  } finally {
-    client.release()
-  }
-}
-
 /** OCV5-424 `PoolAdapter` implementation for `remote_agent_profiles`. */
 export function createRemoteBrainPoolAdapter(runner?: QueryRunner): PoolAdapter {
   return {
@@ -2746,7 +2235,7 @@ export function createRemoteBrainPoolAdapter(runner?: QueryRunner): PoolAdapter 
     async probe(member: DueProbe): Promise<ProbeResult> {
       try {
         const res = await query<{ node_id: string; profile_name: string; engine: string }>(
-          `SELECT node_id, profile_name, engine FROM remote_agent_profiles WHERE id = $1`,
+          'SELECT node_id, profile_name, engine FROM remote_agent_profiles WHERE id = $1',
           [member.id],
           runner,
         )
@@ -2874,23 +2363,4 @@ export function createRemoteBrainPoolAdapter(runner?: QueryRunner): PoolAdapter 
 
 export function registerRemoteBrainPoolAdapter(): void {
   registerPoolAdapter(createRemoteBrainPoolAdapter())
-}
-
-const NO_DEFAULT_VISION_CATALOG_ENGINES = new Set(['grok', 'ccb', 'antigravity'])
-const NO_DEFAULT_THINKING_CATALOG_ENGINES = new Set(['ccb', 'antigravity'])
-export function computeRemoteCapabilityProfileFromProbe(input: {
-  readonly catalogEngine: string; readonly baseCapabilityProfile?: Record<string, any> | null; readonly probedModel?: Record<string, any> | null
-}) {
-  const { catalogEngine, baseCapabilityProfile, probedModel } = input
-  const baseEfforts = Array.isArray(baseCapabilityProfile?.reasoning?.supported) ? (baseCapabilityProfile!.reasoning.supported as string[]) : null
-  const probedEfforts = Array.isArray(probedModel?.supportedEfforts) ? (probedModel!.supportedEfforts as string[]) : null
-  const resolvedEfforts = baseEfforts && probedEfforts ? baseEfforts.filter((e) => probedEfforts.includes(e)) : (baseEfforts ?? probedEfforts)
-  const isCcb = catalogEngine === 'ccb', isCodex = catalogEngine === 'codex'
-  const supportsVision = probedModel?.supportsVision === true ? baseCapabilityProfile?.supports_vision !== false : !NO_DEFAULT_VISION_CATALOG_ENGINES.has(catalogEngine)
-  const supportsThinking = probedModel?.supportsAdaptiveThinking === true ? baseCapabilityProfile?.ccb?.supports_thinking !== false : !NO_DEFAULT_THINKING_CATALOG_ENGINES.has(catalogEngine)
-  return {
-    supports_vision: supportsVision,
-    reasoning: { supported: isCodex ? ['low', 'medium', 'high'] : catalogEngine === 'antigravity' ? (resolvedEfforts ?? ['low', 'medium', 'high']) : (resolvedEfforts ?? []), codex_model_default: isCodex ? 'medium' : null },
-    ccb: { capability_zero: isCcb, supports_thinking: supportsThinking, ...(isCcb ? { context_owner: 'box-native-v1' } : {}) },
-  }
 }

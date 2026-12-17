@@ -48,7 +48,7 @@ import { AtelierIcon } from "../ui/AtelierIcons";
 
 function createLazyCitationSpanDrawer() {
   return lazy(() =>
-    import("../research/CitationSpanDrawer").catch((err) => {
+    import("../../hooks/research/CitationSpanDrawer").catch((err) => {
       LazyCitationSpanDrawer = createLazyCitationSpanDrawer();
       throw err;
     }),

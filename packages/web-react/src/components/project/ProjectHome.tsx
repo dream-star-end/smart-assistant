@@ -38,7 +38,7 @@ import { PROJECT_COLORS } from "../../lib/projectColors";
 import type { AuthSession, ChatProject, ProjectAsset, Session } from "../../lib/types";
 import { cn } from "../../lib/utils";
 import { ProjectAssetsPanel } from "../ProjectAssetsPanel";
-import { useSignedDownload } from "../chat/media";
+import { useSignedDownload } from "../../hooks/useSignedMedia";
 import {
   Alert,
   Badge,

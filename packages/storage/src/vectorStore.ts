@@ -77,17 +77,7 @@ export async function initVectorStore(
   // Check if vec tables already exist with potentially different dimensions.
   // vec0 tables are opaque — if they exist with wrong dimensions, inserts/queries
   // will fail at that point. We create if not exists and trust the schema.
-  db.exec(`
-    CREATE VIRTUAL TABLE IF NOT EXISTS archival_vec USING vec0(
-      id TEXT PRIMARY KEY,
-      embedding FLOAT[${dimensions}]
-    );
-
-    CREATE VIRTUAL TABLE IF NOT EXISTS sessions_vec USING vec0(
-      id TEXT PRIMARY KEY,
-      embedding FLOAT[${dimensions}]
-    );
-  `)
+  createVecTables(db, dimensions)
 
   // Verify existing tables have compatible dimensions by probing both tables.
   // A mismatch is fatal only when we have no provider to rebuild from source text.
@@ -271,20 +261,18 @@ function vecTablesMatchDimensions(db: Database.Database, dimensions: number): bo
   return true
 }
 
+// vec0 takes a dimension in the DDL, not a bind parameter. Reject anything
+// other than a positive integer before issuing any destructive rebuild DDL.
+function createVecTables(db: Database.Database, dimensions: number, rebuild = false): void {
+  if (!Number.isSafeInteger(dimensions) || dimensions <= 0) throw new RangeError('Invalid vector dimensions')
+  if (rebuild) db.exec('DROP TABLE IF EXISTS archival_vec; DROP TABLE IF EXISTS sessions_vec; DROP TABLE IF EXISTS media_vec;')
+  for (const table of VEC_TABLES) {
+    db.prepare(`CREATE VIRTUAL TABLE IF NOT EXISTS ${table} USING vec0(id TEXT PRIMARY KEY, embedding FLOAT[${dimensions}])`).run()
+  }
+}
+
 function recreateVecTables(db: Database.Database, dimensions: number): void {
-  db.exec(`
-    DROP TABLE IF EXISTS archival_vec;
-    DROP TABLE IF EXISTS sessions_vec;
-    DROP TABLE IF EXISTS media_vec;
-    CREATE VIRTUAL TABLE archival_vec USING vec0(
-      id TEXT PRIMARY KEY,
-      embedding FLOAT[${dimensions}]
-    );
-    CREATE VIRTUAL TABLE sessions_vec USING vec0(
-      id TEXT PRIMARY KEY,
-      embedding FLOAT[${dimensions}]
-    );
-  `)
+  createVecTables(db, dimensions, true)
   if (tableExists(db, 'media_embeddings')) {
     db.exec('DELETE FROM media_embeddings')
   }

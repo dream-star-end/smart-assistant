@@ -22,26 +22,17 @@ import { writeAuditInTx } from "./audit.js";
 // ─── SELECT ────────────────────────────────────────────────────────────
 
 const COMPUTE_HOST_COLS = `
-  id, name, host, ssh_port, ssh_user, agent_port,
-  ssh_password_nonce, ssh_password_ct, ssh_fingerprint,
-  agent_psk_nonce, agent_psk_ct,
-  agent_cert_pem, agent_cert_fingerprint_sha256,
-  agent_cert_not_before, agent_cert_not_after,
-  status, last_bootstrap_at, last_bootstrap_err,
-  last_health_at, last_health_ok, last_health_err,
-  consecutive_health_fail, consecutive_health_ok,
-  max_containers, bridge_cidr, egress_proxy_endpoint,
-  expires_at,
-  loaded_image_id, loaded_image_at,
-  quarantine_reason_code, quarantine_reason_detail, quarantine_at,
-  last_health_endpoint_ok, last_health_poll_at,
-  last_uplink_ok, last_uplink_at,
-  last_egress_probe_ok, last_egress_probe_at,
-  disk_pct, mem_pct, load1, cpu_count, metrics_at,
-  created_at, updated_at
+  id, name, host, ssh_port, ssh_user, agent_port, ssh_password_nonce, ssh_password_ct, ssh_fingerprint,
+  agent_psk_nonce, agent_psk_ct, agent_cert_pem, agent_cert_fingerprint_sha256, agent_cert_not_before, agent_cert_not_after,
+  status, last_bootstrap_at, last_bootstrap_err, last_health_at, last_health_ok, last_health_err,
+  consecutive_health_fail, consecutive_health_ok, max_containers, bridge_cidr, egress_proxy_endpoint,
+  expires_at, loaded_image_id, loaded_image_at, quarantine_reason_code, quarantine_reason_detail, quarantine_at,
+  last_health_endpoint_ok, last_health_poll_at, last_uplink_ok, last_uplink_at, last_egress_probe_ok, last_egress_probe_at,
+  disk_pct, mem_pct, load1, cpu_count, metrics_at, created_at, updated_at
 `;
 
 export async function listAllHosts(): Promise<ComputeHostRow[]> {
+  // sast-ignore: SEC-SAST-SQL-INTERPOLATION -- COMPUTE_HOST_COLS is the fixed ComputeHostRow allowlist shared by reads and RETURNING.
   const r = await getPool().query<ComputeHostRow>(
     `SELECT ${COMPUTE_HOST_COLS} FROM compute_hosts ORDER BY created_at ASC`,
   );
@@ -49,6 +40,7 @@ export async function listAllHosts(): Promise<ComputeHostRow[]> {
 }
 
 export async function getHostById(id: string): Promise<ComputeHostRow | null> {
+  // sast-ignore: SEC-SAST-SQL-INTERPOLATION -- COMPUTE_HOST_COLS is the fixed ComputeHostRow allowlist shared by reads and RETURNING.
   const r = await getPool().query<ComputeHostRow>(
     `SELECT ${COMPUTE_HOST_COLS} FROM compute_hosts WHERE id = $1 LIMIT 1`,
     [id],
@@ -57,6 +49,7 @@ export async function getHostById(id: string): Promise<ComputeHostRow | null> {
 }
 
 export async function getHostByName(name: string): Promise<ComputeHostRow | null> {
+  // sast-ignore: SEC-SAST-SQL-INTERPOLATION -- COMPUTE_HOST_COLS is the fixed ComputeHostRow allowlist shared by reads and RETURNING.
   const r = await getPool().query<ComputeHostRow>(
     `SELECT ${COMPUTE_HOST_COLS} FROM compute_hosts WHERE name = $1 LIMIT 1`,
     [name],
@@ -110,13 +103,13 @@ const PLACEMENT_GATE_PREDICATE = `
     OR (
       last_health_endpoint_ok = TRUE
       AND last_health_poll_at IS NOT NULL
-      AND last_health_poll_at > NOW() - INTERVAL '${PLACEMENT_FRESH_WINDOW_SECONDS} seconds'
+      AND last_health_poll_at > NOW() - desired.fresh_window
       AND last_uplink_ok = TRUE
       AND last_uplink_at IS NOT NULL
-      AND last_uplink_at > NOW() - INTERVAL '${PLACEMENT_FRESH_WINDOW_SECONDS} seconds'
+      AND last_uplink_at > NOW() - desired.fresh_window
       AND last_egress_probe_ok = TRUE
       AND last_egress_probe_at IS NOT NULL
-      AND last_egress_probe_at > NOW() - INTERVAL '${PLACEMENT_FRESH_WINDOW_SECONDS} seconds'
+      AND last_egress_probe_at > NOW() - desired.fresh_window
     )
   )
 `;
@@ -138,9 +131,10 @@ const PLACEMENT_GATE_PREDICATE = `
  * master 启动顺序保证 setDesiredImage 早于 HTTP listen,故业务感知不到。
  */
 export async function listSchedulableHosts(): Promise<SchedulableHost[]> {
+  // sast-ignore: SEC-SAST-SQL-INTERPOLATION -- Only the fixed host projection and shared placement gate; even the freshness window is bound.
   const r = await getPool().query<ComputeHostRow & { active_containers: string }>(
     `WITH desired AS (
-        SELECT desired_image_id FROM compute_pool_state WHERE singleton='singleton'
+        SELECT desired_image_id, $2::int * interval '1 second' AS fresh_window FROM compute_pool_state WHERE singleton='singleton'
      )
      SELECT ${COMPUTE_HOST_COLS},
             COALESCE(
@@ -155,7 +149,7 @@ export async function listSchedulableHosts(): Promise<SchedulableHost[]> {
       WHERE ${PLACEMENT_GATE_PREDICATE}
       ORDER BY created_at ASC`,
     // P1d:容量计数按 channel —— v3 调度只算 v3 容器(恢复 pre-v5 行为,不被 v5 行膨胀)。
-    [getRuntimeChannel()],
+    [getRuntimeChannel(), PLACEMENT_FRESH_WINDOW_SECONDS],
   );
   return r.rows
     .map((row) => ({
@@ -181,9 +175,10 @@ export async function listSchedulableHosts(): Promise<SchedulableHost[]> {
 export async function getSchedulableHostById(
   id: string,
 ): Promise<SchedulableHost | null> {
+  // sast-ignore: SEC-SAST-SQL-INTERPOLATION -- Only the fixed host projection and shared placement gate; even the freshness window is bound.
   const r = await getPool().query<ComputeHostRow & { active_containers: string }>(
     `WITH desired AS (
-        SELECT desired_image_id FROM compute_pool_state WHERE singleton='singleton'
+        SELECT desired_image_id, $3::int * interval '1 second' AS fresh_window FROM compute_pool_state WHERE singleton='singleton'
      )
      SELECT ${COMPUTE_HOST_COLS},
             COALESCE(
@@ -199,7 +194,7 @@ export async function getSchedulableHostById(
         AND ${PLACEMENT_GATE_PREDICATE}
       LIMIT 1`,
     // P1d:容量计数按 channel(同 listSchedulableHosts)。
-    [id, getRuntimeChannel()],
+    [id, getRuntimeChannel(), PLACEMENT_FRESH_WINDOW_SECONDS],
   );
   if (r.rowCount === 0) return null;
   const row = r.rows[0]!;
@@ -215,6 +210,7 @@ export async function getSchedulableHostById(
  * 的列表时使用。**业务调度路径必须用 listSchedulableHosts**。
  */
 export async function listReadyOrQuarantinedForImagePromote(): Promise<ComputeHostRow[]> {
+  // sast-ignore: SEC-SAST-SQL-INTERPOLATION -- COMPUTE_HOST_COLS is the fixed ComputeHostRow allowlist shared by reads and RETURNING.
   const r = await getPool().query<ComputeHostRow>(
     `SELECT ${COMPUTE_HOST_COLS} FROM compute_hosts
        WHERE status IN ('ready','quarantined')
@@ -225,6 +221,7 @@ export async function listReadyOrQuarantinedForImagePromote(): Promise<ComputeHo
 
 /** admin 列表:所有 host + 即时容器计数(含非 ready)。 */
 export async function listAllHostsWithCounts(): Promise<SchedulableHost[]> {
+  // sast-ignore: SEC-SAST-SQL-INTERPOLATION -- COMPUTE_HOST_COLS is the fixed ComputeHostRow allowlist shared by reads and RETURNING.
   const r = await getPool().query<ComputeHostRow & { active_containers: string }>(
     `SELECT ${COMPUTE_HOST_COLS},
             COALESCE(
@@ -268,6 +265,7 @@ export async function listAllHostsForAdmin(
   client?: PoolClient,
 ): Promise<AdminHostWithGate[]> {
   const q = client ?? getPool();
+  // sast-ignore: SEC-SAST-SQL-INTERPOLATION -- Only the fixed host projection and shared placement gate; even the freshness window is bound.
   const r = await q.query<
     ComputeHostRow & {
       active_containers: string;
@@ -276,7 +274,7 @@ export async function listAllHostsForAdmin(
     }
   >(
     `WITH desired AS (
-        SELECT desired_image_id FROM compute_pool_state WHERE singleton='singleton'
+        SELECT desired_image_id, $1::int * interval '1 second' AS fresh_window FROM compute_pool_state WHERE singleton='singleton'
      )
      SELECT ${COMPUTE_HOST_COLS},
             desired.desired_image_id AS desired_image_id_global,
@@ -290,6 +288,7 @@ export async function listAllHostsForAdmin(
             COALESCE((${PLACEMENT_GATE_PREDICATE}), FALSE) AS placement_gate_open
        FROM compute_hosts, desired
       ORDER BY created_at ASC`,
+    [PLACEMENT_FRESH_WINDOW_SECONDS],
   );
   return r.rows.map((row) => ({
     row,
@@ -387,7 +386,22 @@ export interface CreateHostInput {
 }
 
 export async function createHost(input: CreateHostInput): Promise<ComputeHostRow> {
+  const values = [
+    input.name,
+    input.host,
+    input.sshPort,
+    input.sshUser,
+    input.agentPort,
+    input.sshPasswordNonce,
+    input.sshPasswordCt,
+    input.agentPskNonce,
+    input.agentPskCt,
+    input.maxContainers,
+    input.bridgeCidr,
+    input.expiresAt ?? null,
+  ];
   if (input.id !== undefined) {
+    // sast-ignore: SEC-SAST-SQL-INTERPOLATION -- COMPUTE_HOST_COLS is the fixed ComputeHostRow allowlist shared by reads and RETURNING.
     const r = await getPool().query<ComputeHostRow>(
       `INSERT INTO compute_hosts(
          id, name, host, ssh_port, ssh_user, agent_port,
@@ -397,24 +411,11 @@ export async function createHost(input: CreateHostInput): Promise<ComputeHostRow
        )
        VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,'bootstrapping')
        RETURNING ${COMPUTE_HOST_COLS}`,
-      [
-        input.id,
-        input.name,
-        input.host,
-        input.sshPort,
-        input.sshUser,
-        input.agentPort,
-        input.sshPasswordNonce,
-        input.sshPasswordCt,
-        input.agentPskNonce,
-        input.agentPskCt,
-        input.maxContainers,
-        input.bridgeCidr,
-        input.expiresAt ?? null,
-      ],
+      [input.id, ...values],
     );
     return r.rows[0]!;
   }
+  // sast-ignore: SEC-SAST-SQL-INTERPOLATION -- COMPUTE_HOST_COLS is the fixed ComputeHostRow allowlist shared by reads and RETURNING.
   const r = await getPool().query<ComputeHostRow>(
     `INSERT INTO compute_hosts(
        name, host, ssh_port, ssh_user, agent_port,
@@ -424,20 +425,7 @@ export async function createHost(input: CreateHostInput): Promise<ComputeHostRow
      )
      VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,'bootstrapping')
      RETURNING ${COMPUTE_HOST_COLS}`,
-    [
-      input.name,
-      input.host,
-      input.sshPort,
-      input.sshUser,
-      input.agentPort,
-      input.sshPasswordNonce,
-      input.sshPasswordCt,
-      input.agentPskNonce,
-      input.agentPskCt,
-      input.maxContainers,
-      input.bridgeCidr,
-      input.expiresAt ?? null,
-    ],
+    values,
   );
   return r.rows[0]!;
 }
@@ -512,7 +500,7 @@ export async function markBootstrapResult(
     // 只在该已 gated 流程内被调;此处 FOR UPDATE 预检是防"未来有人绕过入口直接调"的
     // 无声 un-revoke(与 setQuarantined/setDraining/updateStatus 终态守卫对齐)。
     const curBoot = await client.query<{ status: ComputeHostStatus }>(
-      `SELECT status FROM compute_hosts WHERE id = $1 FOR UPDATE`,
+      'SELECT status FROM compute_hosts WHERE id = $1 FOR UPDATE',
       [id],
     );
     if (curBoot.rows[0]?.status === "revoked") {
@@ -995,7 +983,7 @@ export async function setDraining(
   try {
     await client.query("BEGIN");
     const cur = await client.query<{ status: ComputeHostStatus }>(
-      `SELECT status FROM compute_hosts WHERE id = $1 FOR UPDATE`,
+      'SELECT status FROM compute_hosts WHERE id = $1 FOR UPDATE',
       [id],
     );
     if (cur.rowCount === 0) {
@@ -1051,7 +1039,7 @@ export async function setRevoked(
   try {
     await client.query("BEGIN");
     const cur = await client.query<{ status: ComputeHostStatus; name: string }>(
-      `SELECT status, name FROM compute_hosts WHERE id = $1 FOR UPDATE`,
+      'SELECT status, name FROM compute_hosts WHERE id = $1 FOR UPDATE',
       [id],
     );
     if (cur.rowCount === 0) {
@@ -1433,6 +1421,7 @@ export async function deleteHost(id: string): Promise<DeletedHostAuditSnapshot |
   const client = await getPool().connect();
   try {
     await client.query("BEGIN");
+    // sast-ignore: SEC-SAST-SQL-INTERPOLATION -- COMPUTE_HOST_COLS is the fixed ComputeHostRow allowlist shared by reads and RETURNING.
     const head = await client.query<ComputeHostRow>(
       `SELECT ${COMPUTE_HOST_COLS}
          FROM compute_hosts
@@ -1502,7 +1491,7 @@ export async function deleteHost(id: string): Promise<DeletedHostAuditSnapshot |
  */
 export async function getUserPinnedHost(userId: number): Promise<string | null> {
   const r = await getPool().query<{ pinned_host_uuid: string | null }>(
-    `SELECT pinned_host_uuid FROM users WHERE id = $1`,
+    'SELECT pinned_host_uuid FROM users WHERE id = $1',
     [userId],
   );
   return r.rows[0]?.pinned_host_uuid ?? null;

@@ -112,6 +112,7 @@ export async function enqueueQqDelivery(
     for (const [index, part] of media.entries()) {
       const deliveryId = qqMediaDeliveryId(args.deliveryId, index)
       deliveryIds.push(deliveryId)
+      // sast-ignore: SEC-SAST-UNBOUNDED-LOOP-AWAIT -- preserves sequential BIGSERIAL id order per attachment and matches qqBotOutbox mock contract
       await client.query(
         `INSERT INTO qq_outbox
            (delivery_id, user_id, binding_version, target_openid, session_id,

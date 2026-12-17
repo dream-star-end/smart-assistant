@@ -12,7 +12,8 @@ import {
   taskboardErrorMessage,
 } from '../../lib/taskboard'
 import type { AuthSession } from '../../lib/types'
-import { ProjectMemorySection } from '../manage/MemoryProjectTab'
+import { domainViews, viewSlot } from "../../hooks/domainViews";
+const ProjectMemorySection = viewSlot(async () => (await domainViews().projectMemory()).ProjectMemorySection);
 import { Badge, Button, Field, IconButton, Input, Textarea, useConfirm, useToast } from '../ui'
 import { PanelSheet } from './PanelSheet'
 import { StageAgentSelect } from './StageAgentSelect'

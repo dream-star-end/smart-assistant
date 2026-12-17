@@ -8,7 +8,8 @@ import type {
 } from "../../../lib/connectors";
 import type { RemoteMcpServerView } from "../../../lib/remoteMcpApi";
 import type { AuthSession, MarketplaceMyPublish } from "../../../lib/types";
-import { CommunityPublishModal, type ScopedPublishesState } from "../../publish";
+import { domainViews, viewSlot } from "../../../hooks/domainViews";
+import type { ScopedPublishesState } from "../../../hooks/useScopedPublishes";
 import { AiPluginAssistModal } from "../plugins/AiPluginAssistModal";
 import { BindDialog, DeclarativeBindDialog } from "../plugins/BindDialogs";
 import { LiteratureSetupDialog } from "../plugins/LiteratureSetupDialog";
@@ -18,6 +19,8 @@ import { RemoteMcpModal } from "../plugins/RemoteMcpModal";
 import { SimplePresetConnectModal } from "../plugins/SimplePresetConnectModal";
 import type { CardNotice } from "../plugins/shared";
 import type { PresetConnectTarget } from "./types";
+
+const CommunityPublishModal = viewSlot(async () => (await domainViews().publish()).CommunityPublishModal);
 
 export interface ConnectorCredentialDialogsProps {
   auth: AuthSession;

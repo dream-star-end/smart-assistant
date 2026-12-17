@@ -26,7 +26,7 @@ import {
 } from "lucide-react";
 import { memo, useEffect, useMemo, useRef, useState } from "react";
 import { cn } from "../../lib/utils";
-import { Markdown } from "../Markdown";
+import { Markdown } from "../../hooks/sharedRenderers";
 import { Badge } from "../ui";
 import { ModelFamilyIcon } from "../ui/ModelFamilyIcons";
 import { SolarIcon } from "../ui/SolarIcons";

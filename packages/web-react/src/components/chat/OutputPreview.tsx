@@ -12,7 +12,7 @@ import { AlertCircle, ChevronLeft, Download, Loader2, RotateCw } from "lucide-re
 import { useCallback, useEffect, useRef, useState } from "react";
 import { formatBytes } from "../../lib/chat/download";
 import { LazyBoundary } from "../ChunkErrorBoundary";
-import { Markdown } from "../Markdown";
+import { Markdown } from "../../hooks/sharedRenderers";
 import { wrapWithCspOnly } from "../embedCsp";
 import {
   CODE_HIGHLIGHT_MAX_CHARS,
@@ -28,7 +28,7 @@ import {
 import { Skeleton } from "../ui";
 import { createRetryableLazy } from "../ui/retryableLazy";
 import { classifyDeliverable } from "./deliverablePreview";
-import { SignedAudio, SignedImg, SignedVideo, useFreshSignedUrl, useSignedDownload } from "./media";
+import { SignedAudio, SignedImg, SignedVideo, useFreshSignedUrl, useSignedDownload } from "../../hooks/assets/media";
 import type { OutputKind } from "./workbench";
 
 const DeliverableRichPreview = createRetryableLazy(() =>

@@ -24,17 +24,22 @@ export async function searchWeb(query: string, timeoutMs: number, env: NodeJS.Pr
   try { endpoint = resolveConnectorEndpoint(env) } catch {
     return { ok: false, error: 'Search is unavailable: container identity is not configured.' }
   }
-  for (const path of [TAVILY_SEARCH_PATH, MINIMAX_SEARCH_PATH, GROK_SEARCH_PATH]) {
+  // Preserve failover order without sending a query to multiple providers on success.
+  const searchProvider = async (path: string): Promise<WebSearchHit[] | undefined> => {
     try {
       const response = await fetch(`${endpoint.masterBaseUrl}${path}`, {
         method: 'POST', redirect: 'error', signal: AbortSignal.timeout(timeoutMs),
         headers: { Authorization: `Bearer ${endpoint.containerToken}`, 'Content-Type': 'application/json' },
         body: JSON.stringify({ q: query }),
       })
-      if (!response.ok) { await response.body?.cancel(); continue }
+      if (!response.ok) { await response.body?.cancel(); return undefined }
       const results = hitsFrom(await response.json())
-      if (results.length) return { ok: true, results }
+      return results.length ? results : undefined
     } catch { /* Try the next existing search source; never echo credentials or raw upstream errors. */ }
   }
+  const results = (await searchProvider(TAVILY_SEARCH_PATH))
+    ?? (await searchProvider(MINIMAX_SEARCH_PATH))
+    ?? (await searchProvider(GROK_SEARCH_PATH))
+  if (results) return { ok: true, results }
   return { ok: false, error: 'Search returned no usable results. Try another query or retry later.' }
 }

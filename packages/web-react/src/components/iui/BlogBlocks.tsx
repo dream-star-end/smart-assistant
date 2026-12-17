@@ -12,7 +12,7 @@ import { Fragment, useCallback, useEffect, useMemo, useRef, useState, useSyncExt
 import { ApiError, apiErrorMessage } from "../../lib/api";
 import type { CommunityTutorialMine } from "../../lib/types";
 import { communityBlogBusinessActions, type CommunityBlogBusinessActions, type CommunityBlogDraftPayload, chatInteractionUnavailableText, useChatInteraction, useToolCardActions } from "../../lib/chat/tool/context";
-import { BlogChips, BlogCover } from "../tutorials/blog/blogPrimitives";
+import { BlogChips, BlogCover } from "../../lib/blog/blogPrimitives";
 import { useIuiMarkdownRenderer } from "./markdownContext";
 import { blogCategoryLabel, blogMineStage, blogReadMinutes, compressBlogImage } from "../../lib/blogLib";
 import { Button, Modal } from "../ui";

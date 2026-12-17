@@ -6,12 +6,8 @@
  */
 import { refreshScopedMcpCaller } from '../delegateContext.js'
 import { randomUUID } from 'node:crypto'
-import { closeSync, constants, fstatSync, lstatSync, openSync, readFileSync } from 'node:fs'
-import { dirname } from 'node:path'
 import {
   parseRemoteDriverExecutionBackend,
-  sameRemoteExecutionBackend,
-  type AuthorityKeyring,
   type ModelAuthorityPayload,
   type PromptPrivacyPolicy,
   type RemoteDriverExecutionBackend,
@@ -22,21 +18,15 @@ import type { OpenClaudeConfig } from '@openclaude/storage'
 import type { TurnParams } from '../engine/engineAdapter.js'
 import type { EngineCreateOpts } from '../engine/registry.js'
 import { createLogger } from '../logger.js'
-import { promptPrivacyFingerprint } from '../promptPrivacyPolicy.js'
+import { promptPrivacyFingerprint } from '../execEnv/promptPrivacyFingerprint.js'
 import type { IntelligentUiApplied } from '../promptSlots.js'
-import { lookupRemoteSwarmMcpContext } from '../remoteSwarmRuntime.js'
+import { lookupRemoteSwarmMcpContext } from './swarmMcpContext.js'
 import type { RemoteLaneToolBroker, SelfhostRemoteLaneBrokerBinding } from './containerLaneBroker.js'
 import { RemoteObservationGate, type RemoteObservationFenceDetail } from './observationGate.js'
 import {
   assertGenerationAdvanceDetachScope, assertSameBackendReplacementDetachScope,
-  readRemotePoolAuthorityKeyring, readRemotePoolBinding, refreshRemotePoolBinding,
-  registerDefaultSupervisorRootJsonReader, remotePoolLanePaths, type RemoteAdmittedIdentity,
+  type RemoteAdmittedIdentity,
 } from './remoteLeaseManager.js'
-import {
-  RemotePoolRelayClient, buildRemoteRelayHttpTarget, createRemotePoolHttpRelayClient,
-  fetchRemotePoolBindingAndKeyringHttp, proveLocalToolStop, remotePoolControlRequest,
-  remotePoolStreamRequest, resolveRemoteRelayHttpConfig, type RemotePoolHttpTarget,
-} from './remotePoolTransport.js'
 import {
   buildLanePlatformContext, cancelLaneInflightTools, extractCatalogSchemas,
   handleLaneHostPermission, initializeLaneToolHostAndCatalog, isDesktopExecEnvEnabled,
@@ -50,7 +40,9 @@ import {
   type LaneWirePromptCache, type ValidatedLaneTurnSubmission,
 } from './remoteTurnExecutor.js'
 import type { Cc5ToolCatalog } from './toolCatalog.js'
-import { remotePoolBackendOf, remotePoolNeed, type RemotePoolBinding } from './types.js'
+import { RemoteLaneConnection } from './remoteLaneConnection.js'
+import { proveLocalToolStop, type RemotePoolRelayClient } from './remotePoolTransport.js'
+import { remotePoolNeed, type RemotePoolBinding } from './types.js'
 
 export { toHostSessionUuid } from './toolCatalog.js'
 export { readRemotePoolBinding, refreshRemotePoolBinding, remotePoolLanePaths, remotePoolMount, type RemoteAdmittedIdentity } from './remoteLeaseManager.js'
@@ -61,37 +53,12 @@ export type { LaneToolHost, RemoteContainerLaneOptions, RemoteContainerTurnOutco
 const log = createLogger({ module: 'remoteContainerLane' })
 const DEFAULT_EXECUTION_ROOT = '/home/agent/.openclaude/.cc5-native-tools'
 
-function readSupervisorRootJson(path: string, maxSize: number, errCode: string): unknown {
-  const dir = lstatSync(dirname(path))
-  remotePoolNeed(dir.isDirectory() && dir.uid === 0 && (dir.mode & 0o027) === 0, errCode)
-  const fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK)
-  try {
-    const meta = fstatSync(fd)
-    const link = lstatSync(path)
-    remotePoolNeed(
-      meta.isFile() && !link.isSymbolicLink() && meta.ino === link.ino && meta.dev === link.dev &&
-        meta.uid === 0 && meta.nlink === 1 && (meta.mode & 0o027) === 0 && meta.size > 0 && meta.size <= maxSize,
-      errCode,
-    )
-    return JSON.parse(readFileSync(fd, 'utf8'))
-  } finally {
-    closeSync(fd)
-  }
-}
-
-registerDefaultSupervisorRootJsonReader(readSupervisorRootJson)
-
 export class RemoteContainerLane {
-  private _binding?: Readonly<RemotePoolBinding>
+  private readonly connection: RemoteLaneConnection
   readonly backend: RemoteDriverExecutionBackend
   private readonly opts: EngineCreateOpts
   private readonly laneOptions: RemoteContainerLaneOptions
-  private _keyring?: AuthorityKeyring
   private readonly executionRoot: string
-  private readonly socketPath?: string
-  private readonly httpRelayTarget?: RemotePoolHttpTarget
-  private _client?: RemotePoolRelayClient
-  private bindingInitPromise?: Promise<Readonly<RemotePoolBinding>>
   private readonly allowedAliases = new Set<string>()
   private readonly toolInputSchemas = new Map<string, Record<string, unknown>>()
   private readonly observation: RemoteObservationGate
@@ -145,24 +112,7 @@ export class RemoteContainerLane {
     this.executionRoot =
       laneOptions.executionRoot ??
       (isDesktopExecEnvEnabled(process.env) ? resolveDesktopExecutionRoot(process.env) : DEFAULT_EXECUTION_ROOT)
-    const httpCfg =
-      !laneOptions.socketPath && !laneOptions.call ? resolveRemoteRelayHttpConfig(process.env) : null
-    this.httpRelayTarget =
-      laneOptions.httpRelayTarget ??
-      (httpCfg ? buildRemoteRelayHttpTarget(httpCfg, scope.operationId) : undefined)
-    if (this.httpRelayTarget) {
-      if (laneOptions.binding && laneOptions.keyring) {
-        this.attachVerifiedBinding(laneOptions.binding, laneOptions.keyring)
-      }
-    } else {
-      const binding =
-        laneOptions.binding ?? readRemotePoolBinding(remotePoolLanePaths(scope.operationId).binding)
-      const keyring = laneOptions.keyring ?? readRemotePoolAuthorityKeyring()
-      this.socketPath =
-        laneOptions.socketPath ??
-        (laneOptions.call ? undefined : remotePoolLanePaths(binding.operationId).socket)
-      this.attachVerifiedBinding(binding, keyring)
-    }
+    this.connection = new RemoteLaneConnection(opts, scope, laneOptions, process.env)
     if (laneOptions.observationOptions?.toolInputSchemas) {
       for (const [alias, schema] of laneOptions.observationOptions.toolInputSchemas) {
         this.toolInputSchemas.set(alias, schema)
@@ -176,45 +126,10 @@ export class RemoteContainerLane {
     )
   }
 
-  private attachVerifiedBinding(binding: Readonly<RemotePoolBinding>, keyring: AuthorityKeyring): void {
-    remotePoolNeed(
-      binding.sessionKey === this.opts.sessionKey &&
-        binding.sessionKey === this.backend.sessionKey &&
-        sameRemoteExecutionBackend(remotePoolBackendOf(binding), this.backend),
-      'REMOTE_BINDING_SCOPE_MISMATCH',
-    )
-    this._binding = binding
-    this._keyring = keyring
-    this._client = this.httpRelayTarget
-      ? createRemotePoolHttpRelayClient(binding, this.httpRelayTarget, this.laneOptions)
-      : new RemotePoolRelayClient(
-          binding,
-          this.laneOptions.call ?? ((path, body) => remotePoolControlRequest(path, body, this.socketPath!)),
-          this.socketPath && !this.laneOptions.binding
-            ? () => refreshRemotePoolBinding(this.binding, this.socketPath!)
-            : () => this.binding,
-          this.laneOptions.openStream ??
-            (this.socketPath ? (path, body, streamOpts) => remotePoolStreamRequest(path, body, this.socketPath!, streamOpts) : undefined),
-        )
-  }
-
-  get isBindingLoaded(): boolean { return this._binding !== undefined && this._keyring !== undefined && this._client !== undefined }
-  get binding(): Readonly<RemotePoolBinding> { remotePoolNeed(this._binding !== undefined, 'REMOTE_BINDING_NOT_LOADED'); return this._binding }
-  private get keyring(): AuthorityKeyring { remotePoolNeed(this._keyring !== undefined, 'REMOTE_BINDING_NOT_LOADED'); return this._keyring }
-  private get client(): RemotePoolRelayClient { remotePoolNeed(this._client !== undefined, 'REMOTE_BINDING_NOT_LOADED'); return this._client }
-
-  async ensureBindingLoaded(): Promise<Readonly<RemotePoolBinding>> {
-    if (this._binding && this._keyring && this._client) return this._binding
-    remotePoolNeed(this.httpRelayTarget !== undefined, 'REMOTE_BINDING_NOT_LOADED')
-    return (this.bindingInitPromise ??= (async () => {
-      const { binding, keyring } = await fetchRemotePoolBindingAndKeyringHttp(this.httpRelayTarget!)
-      this.attachVerifiedBinding(binding, keyring)
-      return binding
-    })().catch((err) => {
-      this.bindingInitPromise = undefined
-      throw err
-    }))
-  }
+  get isBindingLoaded(): boolean { return this.connection.isBindingLoaded }
+  get binding(): Readonly<RemotePoolBinding> { return this.connection.binding }
+  private get client(): RemotePoolRelayClient { return this.connection.client }
+  ensureBindingLoaded(): Promise<Readonly<RemotePoolBinding>> { return this.connection.ensureBindingLoaded() }
 
   get stopped(): boolean {
     return this.retiring
@@ -366,7 +281,7 @@ export class RemoteContainerLane {
       detail ?? (this.observation.fenceCode === err.message ? this.observation.fenceDetail : undefined)
     log.warn('remote-driver-v4 container lane fenced', {
       sessionKey: this.opts.sessionKey,
-      driverId: this._binding?.driverId ?? this.backend.driverId,
+      driverId: this.connection.driverId,
       reason: err.message,
       ...(effectiveDetail?.itemType ? { disallowedItemType: effectiveDetail.itemType } : {}),
       ...(effectiveDetail?.itemReason ? { disallowedItemReason: effectiveDetail.itemReason } : {}),
@@ -374,7 +289,7 @@ export class RemoteContainerLane {
     this.failure = err
     this.activeTurn?.abort.abort(this.failure)
     void this.stopLane().catch((stopErr) => {
-      void stopErr
+      log.warn('remote_fenced_lane_stop_failed', { errorType: stopErr instanceof Error ? stopErr.name : typeof stopErr })
     })
   }
 
@@ -449,7 +364,7 @@ export class RemoteContainerLane {
   }
 
   private async releaseTools(): Promise<void> {
-    await this.toolsInit?.catch((err) => { void err })
+    await this.toolsInit?.catch(() => { /* best-effort: initialization reports its own failure */ })
     // Do not reuse the old catalog, or forget its host before proof arrives.
     this.appliedToolCatalogFingerprint = undefined
     this.defaultBroker?.dispose('tools_reset')
@@ -538,7 +453,7 @@ export class RemoteContainerLane {
       hermeticNoTools: this.opts.hermeticNoTools,
       failure: this.failure,
       isStopping: this.retiring,
-      keyring: this.keyring,
+      keyring: this.connection.keyring,
       binding: this.binding,
       backend: this.backend,
       seenAuthorityTurnIds: this.seenAuthorityTurnIds,
@@ -594,7 +509,7 @@ export class RemoteContainerLane {
         binding: this.binding,
         opts: this.opts,
         laneOptions: this.laneOptions,
-        keyring: this.keyring,
+        keyring: this.connection.keyring,
         client: this.client,
         observation: this.observation,
         activeBrokerCallIds: this.activeBrokerCallIds,
@@ -807,19 +722,20 @@ export class RemoteContainerLane {
   stopLane(): Promise<void> {
     this.cancelLocalActivity('REMOTE_LANE_STOPPING')
     return (this.stopRun ??= (async () => {
-      if (!this._client) {
+      const client = this.connection.attachedClient
+      if (!client) {
         const localErr = await this.closeLocalToolResources()
         if (localErr) throw localErr
         this.markLaneTeardownComplete()
         return
       }
-      const stopping = this._client.stop()
-      stopping.catch((err) => { void err })
+      const stopping = client.stop()
+      stopping.catch(() => { /* observed below after local stop proof */ })
       const localErr = await this.closeLocalToolResources()
       const toolStoppedAcked = !localErr
-        ? await proveLocalToolStop(this._client, this.admitted ?? { authorityTurnId: '', turnKey: '' }, stopping)
+        ? await proveLocalToolStop(client, this.admitted ?? { authorityTurnId: '', turnKey: '' }, stopping)
         : false
-      await (toolStoppedAcked ? stopping.catch(() => this._client!.stop()) : stopping)
+      await (toolStoppedAcked ? stopping.catch(() => client.stop()) : stopping)
       if (localErr) throw localErr
       this.markLaneTeardownComplete()
     })().catch((err) => {
@@ -830,7 +746,7 @@ export class RemoteContainerLane {
 
   private detachLocalOnly(reason: string): Promise<void> {
     this.cancelLocalActivity(reason)
-    this._client?.markClosed()
+    this.connection.attachedClient?.markClosed()
     return (this.stopRun ??= (async () => {
       const localErr = await this.closeLocalToolResources()
       if (localErr) throw localErr

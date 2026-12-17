@@ -24,7 +24,7 @@ import {
   useRef,
   useState,
 } from 'react'
-import { Markdown } from '../../../components/Markdown'
+import { Markdown } from '../../../hooks/sharedRenderers'
 import {
   Alert,
   Badge,

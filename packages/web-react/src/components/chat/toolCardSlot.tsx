@@ -14,7 +14,7 @@ import type { ChatMessage, ChildBlock } from "../../lib/chat/model";
 import { ToolCard } from "../ToolCard";
 import { useToolCardActions } from "../tool/context";
 import type { DisplayTokenUsage } from "./tokenUsage";
-import { SwarmInlineCard } from "./lazySwarmViews";
+import { SwarmInlineCard } from "../../hooks/lazySwarmViews";
 import { extractSwarmSnapshotFromMessage } from "../../lib/chat/swarmDetect";
 
 /** tool 卡入参：一条 role==='tool' 的 ChatMessage，或 agent-group 的同形子块。 */

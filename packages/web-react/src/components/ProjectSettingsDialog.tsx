@@ -5,7 +5,8 @@ import { isVersionConflict, taskboardApi, type Project as BoardProject } from ".
 import type { AuthSession, ChatProject, Session } from "../lib/types";
 import { cn } from "../lib/utils";
 import { ProjectAssetsPanel } from "./ProjectAssetsPanel";
-import { ProjectSkillOverlay } from "./manage/ProjectSkillOverlay";
+import { domainViews, viewSlot } from "../hooks/domainViews";
+const ProjectSkillOverlay = viewSlot(async () => (await domainViews().projectSkills()).ProjectSkillOverlay);
 import { Alert, Button, Field, Input, Modal, Select, Tabs, Textarea, useConfirm } from "./ui";
 
 // 色板定义已下沉到 lib/projectColors(侧栏首屏同步渲染要用,不能反向把本对话框拖进入口闭包);

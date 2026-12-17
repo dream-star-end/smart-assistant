@@ -25,7 +25,7 @@ import {
   timelineAuthorLabel,
   timelineSourcesFromItems,
 } from '../../lib/ticketTimeline'
-import { Markdown } from '../Markdown'
+import { Markdown } from '../../hooks/sharedRenderers'
 import { Badge, Button, ListSkeleton } from '../ui'
 import { humanizeActivityText } from './fourColumnModel'
 

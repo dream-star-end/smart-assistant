@@ -17,7 +17,7 @@ import {
 } from "lucide-react";
 import { type ReactNode, useId, useMemo, useState } from "react";
 import { cn } from "../../lib/utils";
-import { OptionsBlock } from "../RichBlocks";
+import { OptionsBlock } from "../../lib/chat/OptionsBlock";
 import { chatInteractionUnavailableText, useChatInteraction } from "../../lib/chat/tool/context";
 import type {
   CalloutSpec,

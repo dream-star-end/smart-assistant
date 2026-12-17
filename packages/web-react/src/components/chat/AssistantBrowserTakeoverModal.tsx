@@ -1,3 +1,4 @@
+import { domainViews } from "../../hooks/domainViews";
 import { useEffect, useMemo, useRef } from 'react'
 import {
   type LiveBrowserHandoffRequest,
@@ -12,7 +13,7 @@ import { Spinner } from '../ui/Spinner'
 import { createRetryableLazy } from '../ui/retryableLazy'
 
 const LiveBrowserStageLazy = createRetryableLazy(() =>
-  import('./LiveBrowserStage').then((m) => ({ default: m.LiveBrowserStage })),
+  domainViews().liveBrowser().then((m) => ({ default: m.LiveBrowserStage })),
 )
 
 export type AssistantBrowserTakeoverTarget = {

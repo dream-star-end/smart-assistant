@@ -284,8 +284,8 @@ async function casRepairToVerifying(
 ): Promise<number> {
   // 源状态集为受控字面量常量(无用户输入拼接),按调用方分叉:release deployed 收口额外纳入 cancel 中间态。
   const sourceStates = opts.allowCancelStates
-    ? "('acked','running','verifying','cancel_requested','cancelling')"
-    : "('acked','running','verifying')";
+    ? ["acked", "running", "verifying", "cancel_requested", "cancelling"]
+    : ["acked", "running", "verifying"];
   const cas = await client.query(
     `UPDATE codex_repairs
         SET status='verifying',
@@ -293,8 +293,8 @@ async function casRepairToVerifying(
             verify_after=COALESCE(verify_after, NOW()),
             verify_deadline=COALESCE(verify_deadline, NOW() + ($2::bigint * INTERVAL '1 millisecond')),
             updated_at=NOW()
-      WHERE id=$1::bigint AND status IN ${sourceStates}`,
-    [repairId, budgetMs, summary],
+      WHERE id=$1::bigint AND status = ANY($4::text[])`,
+    [repairId, budgetMs, summary, sourceStates],
   );
   return cas.rowCount ?? 0;
 }

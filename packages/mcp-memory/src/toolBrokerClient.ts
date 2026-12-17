@@ -353,9 +353,8 @@ function emitRenewLog(
   if (!onLog) return
   try {
     onLog(event)
-  } catch (err) {
-    // Best-effort diagnostic observer must never interfere with broker auth flow.
-    void err
+  } catch {
+    // best-effort: a diagnostic observer must not interrupt broker authentication
   }
 }
 
@@ -387,9 +386,8 @@ function parseBrokerErrorBody(
       ...(rawCode ? { errorCode: redactBrokerSecrets(rawCode, tokensToScrub) } : {}),
       ...(rawMsg ? { errorMessage: redactBrokerSecrets(rawMsg, tokensToScrub) } : {}),
     }
-  } catch (err) {
-    // Non-JSON 401 response body; fall back to HTTP status semantics.
-    void err
+  } catch {
+    // best-effort: use HTTP status semantics for non-JSON authentication failures
     return {}
   }
 }
@@ -421,7 +419,7 @@ async function readSecureTokenFile(
     const msg = redactBrokerSecrets(err instanceof Error ? err.message : String(err), tokensToScrub)
     return { ok: false, reasonCode: 'REAUTH_BROKER_TOKEN_UNREADABLE', detail: `Failed to read ToolBroker MCP token file: ${msg}` }
   } finally {
-    if (fh) await fh.close().catch((closeErr: unknown) => { void closeErr })
+    if (fh) await fh.close().catch(() => { /* best-effort: preserve the token read result */ })
   }
 }
 
@@ -697,8 +695,8 @@ export async function executeViaMcpToolBroker(input: {
     let parsed: unknown
     try {
       parsed = JSON.parse(res.body)
-    } catch (err) {
-      void err
+    } catch {
+      // best-effort: return a sanitized protocol error instead of exposing the raw body
       return {
         content: [
           {

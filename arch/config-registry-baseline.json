@@ -1,10 +1,10 @@
 {
   "schemaVersion": 1,
   "summary": {
-    "totalEntries": 103,
-    "totalCount": 316,
+    "totalEntries": 101,
+    "totalCount": 301,
     "byRule": {
-      "CFG-NEW-HARDCODED-MODEL": 316
+      "CFG-NEW-HARDCODED-MODEL": 301
     },
     "directProcessEnvNonEntrypoint": 377
   },
@@ -14,7 +14,7 @@
     "packages/commercial/src/account-pool/codexCommissioning.ts|CFG-NEW-HARDCODED-MODEL": 1,
     "packages/commercial/src/account-pool/codexCommissioningStore.ts|CFG-NEW-HARDCODED-MODEL": 2,
     "packages/commercial/src/account-pool/geminiPoolAdapter.ts|CFG-NEW-HARDCODED-MODEL": 1,
-    "packages/commercial/src/account-pool/remoteBrainPool.ts|CFG-NEW-HARDCODED-MODEL": 5,
+    "packages/commercial/src/account-pool/remoteBrainPool.ts|CFG-NEW-HARDCODED-MODEL": 3,
     "packages/commercial/src/account-pool/remotePool/driftScheduler.ts|CFG-NEW-HARDCODED-MODEL": 9,
     "packages/commercial/src/account-pool/remotePool/dualPoolParityGate.ts|CFG-NEW-HARDCODED-MODEL": 1,
     "packages/commercial/src/account-pool/remotePool/liveProbe.ts|CFG-NEW-HARDCODED-MODEL": 3,
@@ -26,7 +26,6 @@
     "packages/commercial/src/admin/zcodeCanonicalSwitch.ts|CFG-NEW-HARDCODED-MODEL": 4,
     "packages/commercial/src/agent-sandbox/v3supervisor.ts|CFG-NEW-HARDCODED-MODEL": 1,
     "packages/commercial/src/auth/userModelAuthz.ts|CFG-NEW-HARDCODED-MODEL": 1,
-    "packages/commercial/src/billing/antigravitySettle.ts|CFG-NEW-HARDCODED-MODEL": 1,
     "packages/commercial/src/billing/autoDreamModels.ts|CFG-NEW-HARDCODED-MODEL": 3,
     "packages/commercial/src/billing/imageModels.ts|CFG-NEW-HARDCODED-MODEL": 1,
     "packages/commercial/src/billing/modelAvailability.ts|CFG-NEW-HARDCODED-MODEL": 2,
@@ -41,7 +40,6 @@
     "packages/commercial/src/http/admin/accounts.ts|CFG-NEW-HARDCODED-MODEL": 1,
     "packages/commercial/src/http/admin/modelCatalog.ts|CFG-NEW-HARDCODED-MODEL": 1,
     "packages/commercial/src/http/admin/remotePool.ts|CFG-NEW-HARDCODED-MODEL": 1,
-    "packages/commercial/src/http/antigravityOrchestratorAllowlist.ts|CFG-NEW-HARDCODED-MODEL": 12,
     "packages/commercial/src/http/egressTrace.ts|CFG-NEW-HARDCODED-MODEL": 1,
     "packages/commercial/src/http/internalGrokRelay.ts|CFG-NEW-HARDCODED-MODEL": 2,
     "packages/commercial/src/http/proxy/core.ts|CFG-NEW-HARDCODED-MODEL": 1,

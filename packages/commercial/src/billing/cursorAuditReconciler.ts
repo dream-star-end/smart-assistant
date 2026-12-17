@@ -170,6 +170,13 @@ export async function runCursorAuditReconcileTick(
     )
   ).rows;
   counts.scanned = rows.length;
+  const closeTargets: Array<{
+    requestId: string;
+    userId: string;
+    dispatchStatus: string | null;
+    dispatchOutcome: string | null;
+    rowLog: typeof log;
+  }> = [];
 
   for (const row of rows) {
     const uid = BigInt(row.user_id);
@@ -204,22 +211,13 @@ export async function runCursorAuditReconcileTick(
           counts.skippedInFlight++;
           continue;
         }
-        const closed = await deps.pool.query(
-          `UPDATE cursor_external_usage_audit
-              SET status='unavailable', completed_at=NOW(),
-                  reported_usage=jsonb_build_object(
-                    'reconciler', 'no_usage_evidence',
-                    'dispatch_status', $3::text, 'dispatch_outcome', $4::text)
-            WHERE request_id=$1 AND user_id=$2 AND status='pending'`,
-          [row.request_id, row.user_id, row.dispatch_status, row.dispatch_outcome],
-        );
-        if ((closed.rowCount ?? 0) === 1) {
-          counts.closedNoEvidence++;
-          rowLog?.warn("cursor audit reconciler: closed pending audit without usage evidence", {
-            dispatchStatus: row.dispatch_status,
-            dispatchOutcome: row.dispatch_outcome,
-          });
-        }
+        closeTargets.push({
+          requestId: row.request_id,
+          userId: row.user_id,
+          dispatchStatus: row.dispatch_status,
+          dispatchOutcome: row.dispatch_outcome,
+          rowLog,
+        });
         continue;
       }
 
@@ -243,6 +241,41 @@ export async function runCursorAuditReconcileTick(
     } catch (err) {
       counts.errors++;
       rowLog?.warn("cursor audit reconciler: settle failed, will retry next tick", {
+        err: (err as Error)?.message,
+      });
+    }
+  }
+  if (closeTargets.length > 0) {
+    try {
+      const closed = await deps.pool.query<{ request_id: string; user_id: string }>(
+        `UPDATE cursor_external_usage_audit a
+            SET status='unavailable', completed_at=NOW(),
+                reported_usage=jsonb_build_object(
+                  'reconciler', 'no_usage_evidence',
+                  'dispatch_status', u.dispatch_status, 'dispatch_outcome', u.dispatch_outcome)
+           FROM unnest($1::text[], $2::bigint[], $3::text[], $4::text[])
+             AS u(request_id, user_id, dispatch_status, dispatch_outcome)
+          WHERE a.request_id=u.request_id AND a.user_id=u.user_id AND a.status='pending'
+         RETURNING a.request_id, a.user_id::text AS user_id`,
+        [
+          closeTargets.map((t) => t.requestId),
+          closeTargets.map((t) => t.userId),
+          closeTargets.map((t) => t.dispatchStatus),
+          closeTargets.map((t) => t.dispatchOutcome),
+        ],
+      );
+      const closedKeys = new Set(closed.rows.map((r) => `${r.request_id}:${r.user_id}`));
+      for (const target of closeTargets) {
+        if (!closedKeys.has(`${target.requestId}:${target.userId}`)) continue;
+        counts.closedNoEvidence++;
+        target.rowLog?.warn("cursor audit reconciler: closed pending audit without usage evidence", {
+          dispatchStatus: target.dispatchStatus,
+          dispatchOutcome: target.dispatchOutcome,
+        });
+      }
+    } catch (err) {
+      counts.errors += closeTargets.length;
+      log?.warn("cursor audit reconciler: batch close failed, will retry next tick", {
         err: (err as Error)?.message,
       });
     }

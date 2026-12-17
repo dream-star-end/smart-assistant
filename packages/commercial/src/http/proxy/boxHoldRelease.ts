@@ -4,9 +4,10 @@
  * The close itself stays in BoxDurableJournal (markRunExpiredUnproven and the
  * proof-based closers); kept apart from it under the file-size ratchet. */
 import type { Pool } from "pg";
+import { BOX_API_MODELS } from "@openclaude/protocol";
 import { updateClearRunAbsence, updateRecordAbandonedHandoffStop,
   updateRecordRunAbsence } from "../../billing/boxBillingStore.js";
-import { BOX_MODEL_IDS_SQL, BoxDurableJournalError, STOP_MODE_FENCE, STOP_PROBE_STATE_FENCE,
+import { BoxDurableJournalError,
   type BoxJournalAdmission, type BoxStoppedFailureProbeCandidate } from "./boxDurableJournal.js";
 import { isBoxBootId, parseBoxRunAbsent, type BoxRunAbsent } from "./boxExpiredClose.js";
 
@@ -71,19 +72,31 @@ export class BoxHoldRelease {
       || !/^[a-f0-9]{64}$/.test(input.turnKey)) {
       throw new BoxDurableJournalError("BOX_CANCEL_IDENTITY_INVALID");
     }
+    const modelIds = BOX_API_MODELS.map((m) => m.id);
+    const upstreamModels = BOX_API_MODELS.map((m) => m.upstreamModel);
     const found = await this.pool.query<{ request_id: string; ctx: Record<string, unknown> }>(
       `SELECT request_id,ctx FROM request_finalize_journal
         WHERE user_id=$1 AND container_id=$2
           AND ctx->>'boxSessionId'=$3 AND ctx->>'boxTurnKey'=$4
-          AND ctx->>'model' IN (${BOX_MODEL_IDS_SQL})
+          AND ctx->>'model' = ANY($5::text[])
           AND ctx->>'boxInvocationRecovery'='v1'
-          AND ${STOP_MODE_FENCE}
-          AND ${STOP_PROBE_STATE_FENCE}
+          AND (ctx->>'boxInvocationMode'='detached_tool'
+            OR (ctx->>'boxInvocationMode'='text'
+              AND ctx->>'boxLaunchPermit'='true'
+              AND EXISTS (SELECT 1 FROM unnest($5::text[],$6::text[]) AS bm(id,up)
+                WHERE ctx->>'model'=bm.id AND ctx->>'boxUpstreamModel'=bm.up)
+              AND (ctx->>'boxDetachedRunnerHash') ~ '^[a-f0-9]{64}$'))
+          AND ((state='inflight'
+            AND ctx->>'boxState' IN ('running','unknown','linked')
+            AND NOT (ctx ? 'boxToolHandoff'))
+            OR (state IN ('inflight','finalizing','committed')
+              AND ctx->>'boxState' IN ('handoff','unknown')
+              AND ctx ? 'boxToolHandoff'))
           AND ctx->>'boxState'='handoff' AND ctx ? 'boxToolHandoff'
           AND NOT (ctx ? 'boxResumeRequestId')
           AND NOT (ctx ? 'boxTerminalProof')`,
       [input.uid.toString(), input.containerId.toString(),
-        input.sessionId, input.turnKey]);
+        input.sessionId, input.turnKey, modelIds, upstreamModels]);
     const row = found.rows[0];
     const ctx = row?.ctx;
     if (found.rowCount !== 1 || !row || !ctx

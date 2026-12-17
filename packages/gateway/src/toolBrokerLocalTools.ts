@@ -261,8 +261,8 @@ export async function ensureBrokerHostPathDir(
   if (!SAFE_HOST_PATH_DIR_RE.test(dir) || !SAFE_HOST_PATH_DIR_RE.test(trimmedBin)) return null
   try {
     await access(trimmedBin, fsConstants.X_OK)
-  } catch (err) {
-    void err
+  } catch {
+    // best-effort: a missing or non-executable host bridge is optional
     return null
   }
   try {
@@ -270,20 +270,20 @@ export async function ensureBrokerHostPathDir(
     const linkPath = join(dir, 'host')
     try {
       if ((await readlink(linkPath)) === trimmedBin) return dir
-    } catch (err) {
-      void err
+    } catch {
+      // best-effort: a first launch has no previous link to reuse
     }
     const tmpLink = join(dir, `.host.tmp.${randomBytes(6).toString('hex')}`)
     await symlink(trimmedBin, tmpLink)
     try {
       await rename(tmpLink, linkPath)
     } catch (err) {
-      await unlink(tmpLink).catch((cleanupErr) => { void cleanupErr })
+      await unlink(tmpLink).catch(() => { /* best-effort: preserve the original rename failure */ })
       throw err
     }
     return dir
-  } catch (err) {
-    void err
+  } catch {
+    // best-effort: omit the optional host path when projection is unavailable
     return null
   }
 }
@@ -350,8 +350,8 @@ function runCowSandboxShadowProbe(
     deps.onCowSandboxShadowProbe?.({
       sessionKey: ctx.sessionKey, turnId: ctx.turnId, callId: ctx.callId, verified, capabilityRef: issued.capabilityRef,
     })
-  } catch (err) {
-    void err
+  } catch {
+    // best-effort: shadow probes are diagnostic; count the failure below
     deps.recordCowSandboxStat?.('errors')
   }
   return null
