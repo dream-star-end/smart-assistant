@@ -1,3 +1,9 @@
+import { registerDomainViews } from '../src/hooks/domainViews'
+import { Markdown } from '../src/components/Markdown'
+registerDomainViews({
+  Markdown,
+  cards: () => import('../src/components/chat/cards'),
+} as never)
 import { createRoot } from 'react-dom/client'
 import { StudioApp } from '../src/components/studio/StudioApp'
 import { ToastProvider, TooltipProvider } from '../src/components/ui'

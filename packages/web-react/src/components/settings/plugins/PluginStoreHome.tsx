@@ -1,6 +1,6 @@
 import "../../../styles/plugin-store.css";
 import { ChevronLeft, ChevronRight, Plug, Puzzle, SearchX, Sparkles } from "lucide-react";
-import { useMemo } from "react";
+import { useEffect, useMemo } from "react";
 import { PLUGIN_STORE_SECTIONS, type PluginStoreSectionId } from "../../../lib/pluginStoreCatalog";
 import type { MarketplaceMyPublish } from "../../../lib/types";
 import { cn } from "../../../lib/utils";
@@ -93,6 +93,11 @@ export function PluginStoreHome({
   onPublishNew,
   onEditAndResubmit,
 }: PluginStoreHomeProps) {
+  useEffect(() => {
+    void MyPublishesSection.preload();
+    void PublishStatusBadge.preload();
+  }, []);
+
   const sectionCounts = useMemo(() => {
     const counts = new Map<PluginStoreSectionId, number>();
     for (const sec of PLUGIN_STORE_SECTIONS) counts.set(sec.id, 0);

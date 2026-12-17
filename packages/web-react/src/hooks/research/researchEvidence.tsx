@@ -60,16 +60,10 @@ export function GatesRow({ manifest }: { manifest: EvidenceManifest }) {
   return (
     <div className="flex flex-wrap gap-1.5">
       {items.map((it) => (
-        <span
-          key={it.label}
-          className={cn(
-            'inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-caption',
-            it.passed ? 'bg-success-soft text-success' : 'bg-danger-soft text-danger',
-          )}
-        >
+        <Badge key={it.label} tone={it.passed ? 'success' : 'danger'} size="sm">
           {it.passed ? <Check size={11} /> : <TriangleAlert size={11} />}
           {it.label}
-        </span>
+        </Badge>
       ))}
     </div>
   )

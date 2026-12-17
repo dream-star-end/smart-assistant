@@ -1,3 +1,14 @@
+import { registerDomainViews } from "../src/hooks/domainViews";
+import { Markdown } from "../src/components/Markdown";
+registerDomainViews({
+  Markdown,
+  bodies: () => import("../src/components/tool/bodies"),
+  agentGroup: () => import("../src/components/chat/AgentGroupCard"),
+  processList: () => import("../src/components/chat/delegateProcessList"),
+  team: () => import("../src/components/chat/TeamPanel"),
+  delegates: () => import("../src/components/chat/PinnedDelegateTracker"),
+  tasks: () => import("../src/components/chat/PinnedTaskTracker"),
+} as never);
 import { useMemo, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { MessageList } from "../src/components/MessageRenderer";

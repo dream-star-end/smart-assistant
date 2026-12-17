@@ -1,3 +1,5 @@
+import { registerDomainViews } from "../src/hooks/domainViews";
+import { registerUiToMarkdownLoader } from "../src/lib/iuiPlainText";
 import { ToolCardPolishProbe } from "./tool-card-polish-probe";
 // browser-tests 挂载壳:在真浏览器里 mount **真实 Composer**(非复刻结构),
 // 由 run.mjs 用受信点击驱动断言。背景(2026-07-18 附件事故):jsdom 的 label
@@ -80,6 +82,31 @@ import {
   legacyRetryStatusFrame,
   replayTurnFrames,
 } from "./fixtures/turnReplay";
+
+registerDomainViews({
+  Markdown,
+  media: () => import("../src/components/chat/media"),
+  messages: () => Promise.resolve({ MessageList, MessageRenderer }),
+  cards: () => import("../src/components/chat/cards"),
+  toolCard: () => import("../src/components/chat/toolCardSlot"),
+  bodies: () => import("../src/components/tool/bodies"),
+  imageViewer: () => import("../src/components/ImageViewer"),
+  deliverable: () => import("../src/components/chat/DeliverableRichPreview"),
+  liveBrowser: () => import("../src/components/chat/LiveBrowserStage"),
+  iui: () => import("../src/components/iui/IuiBlock"),
+  swarm: () => import("../src/components/chat/SwarmViews"),
+  agentGroup: () => import("../src/components/chat/AgentGroupCard"),
+  processList: () => import("../src/components/chat/delegateProcessList"),
+  team: () => Promise.resolve({ TeamPanel }),
+  delegates: () => import("../src/components/chat/PinnedDelegateTracker"),
+  tasks: () => Promise.resolve({ PinnedTaskTracker }),
+  org: () => import("../src/components/org/CreateOrgWizard"),
+  memory: () => Promise.resolve({ MemoryWorkspaceView }),
+  publish: () => import("../src/components/publish"),
+} as never);
+registerUiToMarkdownLoader(() =>
+  import("../src/components/iui/toMarkdown").then((m) => m.uiFencesToMarkdown),
+);
 
 declare global {
   interface Window {
