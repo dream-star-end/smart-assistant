@@ -129,6 +129,7 @@ export type ComposerSendInput = {
   stopRef: React.RefObject<boolean>;
   swarmMode?: boolean;
   swarmAllowCrossFamily?: boolean;
+  promoteDraftSwarmFamily?: (sessionId: string) => void;
   /** Optional ref reader so callers can compute `useSwarmMode` after `useChatSocket` without first-frame lag. */
   getSwarmMode?: () => boolean;
   toast: ToastFn;
@@ -183,6 +184,7 @@ export function useComposerSend({
   stopRef,
   swarmMode = false,
   swarmAllowCrossFamily = false,
+  promoteDraftSwarmFamily,
   getSwarmMode,
   toast,
   user,
@@ -596,6 +598,7 @@ export function useComposerSend({
         ...(effectiveTurnTier ? { serviceTier: effectiveTurnTier } : {}),
       });
       if(sent===false || !recoveryIdentityIsCurrent())return false;
+      if (createdSession) promoteDraftSwarmFamily?.(sessionId);
       // Fee confirmation keeps ownership of the draft until the send is accepted.
       if (createdSession && recoveryIsCurrent()) {
         promoteDraftCollab(sessionId, latestCollab, false);
@@ -651,7 +654,7 @@ export function useComposerSend({
     // 不读 teamMode 本身(OCV5-376)。user / sessions 经 ref 读取以稳定 send 与下游 cardCallbacks 引用。
     [
       assistantMode, canSendInMode, activeExpertTeam, activeId, authorizeSwitch, draftSessionId, stopPreparing, auth, demo,
-      agent, modelId, swarmMode, swarmAllowCrossFamily, models, preferenceEffort, persistCollab, sessionEffort,
+      agent, modelId, swarmMode, swarmAllowCrossFamily, promoteDraftSwarmFamily, models, preferenceEffort, persistCollab, sessionEffort,
       contextTier, serviceTier, publicCfg?.featureCodexUltraOnce, collabUi, collabAsDefault, setSessions, setActiveId,
       applyCollabDoc, promoteDraftCollab, queueModelPatch, toast, setDraftProject,
     ],

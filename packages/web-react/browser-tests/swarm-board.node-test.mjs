@@ -134,9 +134,10 @@ test("swarm: the picker restores cross-family opt-in per session and sends the r
       }
       await route.fulfill({ json: data });
     });
-    await page.route(`**/api/collaboration-config?sessionId=${BOARD_SESSION}`, route => route.fulfill({ json: {
-      rev: 1, defaultMode: "solo", defaultAdvisorModel: null, advisorModels: [],
-      session: { mode: "swarm", advisorModel: null, configVersion: "v1:swarm:", source: "session" },
+    await page.route(url => url.pathname === "/api/collaboration-config", route => route.fulfill({ json: {
+      rev: 1, defaultMode: "swarm", defaultAdvisorModel: null, advisorModels: [],
+      session: { mode: "swarm", advisorModel: null, configVersion: "v1:swarm:",
+        source: route.request().url().includes("sessionId=") ? "session" : "default" },
     } }));
     await page.route("**/api/me/sessions/*/model-switch-estimate", route => route.fulfill({
       json: fixtureSwitchQuote(route.request().postDataJSON(), { sourceModel: model }),
@@ -171,6 +172,30 @@ test("swarm: the picker restores cross-family opt-in per session and sends the r
     assert.equal(frame.content.text, "验证蜂群设置");
     assert.equal(frame.collabMode, "swarm");
     assert.equal(frame.swarmAllowCrossFamily, true);
+
+    const sendNewChat = async (expected, text) => {
+      await page.getByRole("button", { name: "新建会话", exact: true }).click();
+      await open(expected);
+      await close();
+      await page.getByLabel("消息输入框", { exact: true }).fill(text);
+      await clickSend(page);
+      const sent = await waitUntil(() => preview.stats.inboundMessages.find(m => m.content.text === text),
+        10_000, "Missing first message of new chat");
+      assert.notEqual(sent.peer.id, BOARD_SESSION);
+      assert.equal(sent.collabMode, "swarm");
+      assert.equal(sent.swarmAllowCrossFamily, expected ? true : undefined);
+      await page.waitForURL(`**/s/${sent.peer.id}`);
+      await open(expected);
+      return sent.peer.id;
+    };
+    const second = await sendNewChat(true, "继承开启");
+    await toggle.click();
+    await close();
+    const third = await sendNewChat(false, "继承关闭");
+    assert.notEqual(second, third);
+    await close();
+    // The two new chats must not rewrite the original session's opt-in.
+    await page.goto(preview.url);
     await open(true);
     await toggle.click();
     await close();

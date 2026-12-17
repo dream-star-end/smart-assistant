@@ -281,7 +281,7 @@ function SwarmFamilySetting() {
         onCheckedChange={policy.setAllowed}
       />
       <p id={descriptionId} className="col-span-2 text-caption leading-snug text-muted">
-        {policy.allowed ? '开启时，可使用其他家族的模型。' : '关闭时，仅使用同家族模型。'}
+        {policy.allowed ? '可使用其他家族的模型，费用可能更高。' : '仅使用同家族模型。'}新对话会记住上次选择。
       </p>
     </div>
   )

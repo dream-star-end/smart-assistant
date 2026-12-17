@@ -505,7 +505,8 @@ export function useWorkspaceSession({
     ensureAllowed: !routeSessionIsNormal,
   });
   const composerSend = useComposerSend({
-    swarmAllowCrossFamily: swarmFamily.allowed, assistantMode, canSendInMode: assistant.canSend,
+    swarmAllowCrossFamily: swarmFamily.allowed, promoteDraftSwarmFamily: swarmFamily.promoteDraft,
+    assistantMode, canSendInMode: assistant.canSend,
     activeExpertTeam, activeId, authorizeSwitch, agent, applyCollabDoc: modelCollab.applyCollabDoc, auth, authRef,
     boardOpen: boardOpen || sitesOpen || libraryOpen || expertsOpen || pluginsSkillsOpen || automationsOpen || memoryOpen || orgWorkspaceOpen || actionsOpen, collabAsDefault: modelCollab.collabAsDefault,
     collabEpochRef: modelCollab.collabEpochRef, collabUi: modelCollab.collabUi,
@@ -522,6 +523,7 @@ export function useWorkspaceSession({
 
   const navActions = useAppNavigationActions({
     activeId, agent, auth, promoteDraftCollab: modelCollab.promoteDraftCollab, confirmDialog,
+    promoteDraftSwarmFamily: swarmFamily.promoteDraft,
     contextTier, demo, draftSessionId, handleNew, image2Available: composerSend.image2Available,
     messages, modelId: catalog.modelId, refreshMe, send: composerSend.send, serviceTier, sessionEffort,
     setActiveId, setAuthMode, setBoardOpen, setCollapsed: overlays.setCollapsed,

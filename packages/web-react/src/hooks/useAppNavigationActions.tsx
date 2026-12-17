@@ -60,6 +60,7 @@ export type AppNavigationActionsInput = {
   agent: Agent;
   auth: AuthSession | null;
   promoteDraftCollab: (sessionId: string) => void;
+  promoteDraftSwarmFamily: (sessionId: string) => void;
   confirmDialog: (opts: ConfirmOpts) => Promise<ConfirmChoice>;
   contextTier: "300k" | "1m";
   demo: boolean;
@@ -115,6 +116,7 @@ export function useAppNavigationActions({
   agent,
   auth,
   promoteDraftCollab,
+  promoteDraftSwarmFamily,
   confirmDialog,
   contextTier,
   demo,
@@ -166,7 +168,7 @@ export function useAppNavigationActions({
 }: AppNavigationActionsInput) {
   const ensureActiveSession = useDraftSessionMaterialization({
     demo, userId: user?.id, activeId, draftSessionId, stopPreparing, agentId: agent.id, modelId,
-    promoteDraftCollab, sessionEffort, contextTier, serviceTier,
+    promoteDraftCollab, promoteDraftSwarmFamily, sessionEffort, contextTier, serviceTier,
     sockRef, setSessions, setActiveId,
   });
 
