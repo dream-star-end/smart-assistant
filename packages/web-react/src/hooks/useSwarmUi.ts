@@ -1,5 +1,5 @@
 import type { SwarmSnapshot } from "@openclaude/protocol/browser";
-import { createContext, useCallback, useEffect, useMemo, useState } from "react";
+import { createContext, useCallback, useEffect, useMemo, useState, useSyncExternalStore } from "react";
 import {
   findSwarmCardByIdentity,
   isAntigravityModelForUi,
@@ -10,8 +10,12 @@ import type { ChatMessage } from "../lib/chat/model";
 import { isDialogLayerOpen } from "../lib/hotkeys";
 import {
   readSessionSwarmMode,
+  readSwarmFamily,
   subscribeSessionSwarmMode,
+  subscribeSwarmFamily,
+  swarmFamilyKey,
   writeSessionSwarmMode,
+  writeSwarmFamily,
 } from "../lib/sessionSwarmMode";
 import type { PublicModel } from "../lib/types";
 import { useAccountDefaultSwarmSync, usePersistDefaultSwarmMode } from "./useSwarmDefaultSync";
@@ -22,6 +26,42 @@ export const SwarmFamilyContext = createContext<{
   allowed: boolean;
   setAllowed: (enabled: boolean) => void;
 } | null>(null);
+
+export function useSwarmFamily(
+  userId: string | undefined, activeId: string | undefined, draftId: string,
+  toast: (message: string, type: "error") => void,
+) {
+  const key = swarmFamilyKey(userId, activeId ?? draftId);
+  const storedKey = activeId ? key : null;
+  const stored = useSyncExternalStore(
+    useCallback((notify) => subscribeSwarmFamily(storedKey, notify), [storedKey]),
+    () => readSwarmFamily(storedKey), () => false,
+  );
+  // Drafts are private to the composer until first send or explicit materialization.
+  const [draft, setDraft] = useState<string | null>(null);
+  const [unsaved, setUnsaved] = useState<{ key: string; allowed: boolean } | null>(null);
+  const setAllowed = useCallback((allowed: boolean) => {
+    if (!key) return;
+    if (!activeId) {
+      setDraft(allowed ? key : null);
+    } else if (writeSwarmFamily(key, allowed)) {
+      setUnsaved(null);
+    } else {
+      setUnsaved({ key, allowed });
+      toast("跨家族调用设置未能保存，仅本次有效", "error");
+    }
+  }, [activeId, key, toast]);
+
+  useEffect(() => {
+    if (unsaved && unsaved.key !== key) setUnsaved(null);
+    if (!draft || (draft === key && !activeId)) return;
+    if (draft === storedKey) setAllowed(true);
+    setDraft(null);
+  }, [activeId, draft, key, setAllowed, storedKey, unsaved]);
+
+  const allowed = !!key && (unsaved?.key === key ? unsaved.allowed : draft === key || stored);
+  return { allowed, setAllowed };
+}
 
 export type SetSwarmModeOptions = {
   /** Persist as the account's default collaboration mode for future sessions/reloads (default: true). Pass false for automatic non-Antigravity fallback. */

@@ -111,8 +111,8 @@ export function renderAuthenticatedWorkspace(
     openProject, chatProjects, homeProject, prepareProjectBoard, chatViewActiveId, palette,
     sidebarWidth, authorizeSwitch, setSessionEffort, contextTier, setContextTier, serviceTier,
     setServiceTier, assistantArtifact, setAssistantArtifact, assistantBrowserTakeover,
-    setAssistantBrowserTakeover, modelCollab, assistantMode, swarmScope, setCrossFamilyScope,
-    swarmAllowCrossFamily, assistant, composerSend, navActions, inbox, refreshMyAgents,
+    setAssistantBrowserTakeover, modelCollab, assistantMode, swarmFamily,
+    assistant, composerSend, navActions, inbox, refreshMyAgents,
     teamLeaderModelId,
   } = session;
   const { sessions, setSessions, activeId, setActiveId, newSession } = sessionList;
@@ -252,10 +252,7 @@ export function renderAuthenticatedWorkspace(
   );
 
   return (
-    <SwarmFamilyContext.Provider value={{
-      allowed: swarmAllowCrossFamily,
-      setAllowed: (enabled) => setCrossFamilyScope(enabled ? swarmScope : null),
-    }}>
+    <SwarmFamilyContext.Provider value={swarmFamily}>
     <TooltipProvider>
     <MediaSignProvider sign={demo ? null : cardActions.signMedia} authKey={user?.id ?? "anon"}>
     <ToolCardActionsContext.Provider value={cardActions.toolActions}>

@@ -44,7 +44,7 @@ import { useLiveTerminals } from "./lib/liveTerminals";
 import { clearContextTierForSession } from "./lib/sessionContextTier";
 import { clearSessionEffort } from "./lib/sessionEffort";
 import { writeSessionServiceTier } from "./lib/sessionServiceTier";
-import { clearSessionSwarmMode } from "./lib/sessionSwarmMode";
+import { clearSessionSwarmMode, swarmFamilyKey, writeSwarmFamily } from "./lib/sessionSwarmMode";
 import { clearTeamModeForSession } from "./lib/teamMode";
 import { useWorkspaceSession, type WorkspaceSession } from "./AuthenticatedWorkspaceSession";
 import { renderAuthenticatedWorkspace } from "./AuthenticatedWorkspaceViews";
@@ -89,7 +89,7 @@ function useWorkspaceInteractions(props: AuthenticatedWorkspaceProps, session: W
     projectOverlays, chatProjects, chipsBoardProjectId, chipsProjectName, chatOpen, authorizeSwitch,
     sessionEffort, serviceTier, setAssistantArtifact, setAssistantBrowserTakeover, assistantModeRef,
     draftSessionId, desktopExecEnv, effectiveExecutionEnv, swarmStateRef, modelCollab, assistantMode,
-    swarmAllowCrossFamily, composerSend, navActions, inbox, refreshMyAgents, teamLeaderModelId,
+    swarmFamily, composerSend, navActions, inbox, refreshMyAgents, teamLeaderModelId,
   } = session;
   const { sessions, setSessions, activeId, setActiveId, newSession } = sessionList;
   const { projects, projectsLoaded } = chatProjects;
@@ -485,6 +485,7 @@ function useWorkspaceInteractions(props: AuthenticatedWorkspaceProps, session: W
         clearContextTierForSession(deletedId);
         writeSessionServiceTier(deletedId, null);
         clearSessionSwarmMode(deletedId);
+        writeSwarmFamily(swarmFamilyKey(user?.id, deletedId), false);
         setSessions((cur) => cur.filter((s) => s.id !== deletedId));
         if (pane.activeIdRef.current === deletedId) {
           setActiveId(undefined);
@@ -597,7 +598,7 @@ function useWorkspaceInteractions(props: AuthenticatedWorkspaceProps, session: W
     loadExactUserMessage: navActions.loadExactUserMessage,
     messageFeedbackTriggerRef: overlays.messageFeedbackTriggerRef, newSession, openBlog,
     openManage: navActions.openManage, openPane: openPaneFromChat, openSettings: navActions.openSettings,
-    onOpenSwarmBoard: swarmUi.openBoard, swarmMode, swarmAllowCrossFamily, onExitSwarmMode: demo ? undefined : exitSwarmMode,
+    onOpenSwarmBoard: swarmUi.openBoard, swarmMode, swarmAllowCrossFamily: swarmFamily.allowed, onExitSwarmMode: demo ? undefined : exitSwarmMode,
     onRoundtableHandoff: demo ? undefined : handleRoundtableHandoff,
     onSaveRoundtableTicket: demo ? undefined : handleSaveRoundtableTicket,
     regenerate: navActions.regenerate, send: composerSend.send,

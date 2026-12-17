@@ -129,3 +129,26 @@ export function subscribeDefaultSwarmMode(
   if (!userId) return () => {};
   return subscribeStorageFlag(DEFAULT_PREFIX + userId, DEFAULT_EVT, userId, "userId", onChange);
 }
+
+// Higher-cost opt-in: never inherit from the collaboration default or the legacy swarm-mode mirror.
+const FAMILY_EVENT = "oc:swarm-family";
+export function swarmFamilyKey(userId: string | undefined, sessionId: string): string | null {
+  return userId && sessionId ? `oc_v5_swarm_family:${JSON.stringify([userId, sessionId])}` : null;
+}
+
+export function readSwarmFamily(key: string | null): boolean {
+  return !!key && readStorageFlag(key) === true;
+}
+
+export function writeSwarmFamily(key: string | null, enabled: boolean): boolean {
+  if (!key) return false;
+  const saved = writeStorageFlag(key, enabled ? true : undefined);
+  if (typeof window !== "undefined") {
+    window.dispatchEvent(new CustomEvent(FAMILY_EVENT, { detail: { sessionId: key, enabled } }));
+  }
+  return saved;
+}
+
+export function subscribeSwarmFamily(key: string | null, notify: () => void): () => void {
+  return key ? subscribeStorageFlag(key, FAMILY_EVENT, key, "sessionId", notify) : () => {};
+}

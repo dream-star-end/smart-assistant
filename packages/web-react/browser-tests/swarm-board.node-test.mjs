@@ -5,7 +5,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { resolveBrowserExecutable } from "../../../scripts/lib/resolve-browser.mjs";
-import { clickSend } from "../../../scripts/lib/user-contract-browser.mjs";
+import { fixtureSwitchQuote } from "./model-switch-cost-fixture.mjs";
+import { clickSend, waitUntil } from "../../../scripts/lib/user-contract-browser.mjs";
 import { BOARD_SESSION } from "./process-disclosure-story.mjs";
 import { buildHarnessPage } from "./harness-page.mjs";
 import { startPreviewServer } from "./process-disclosure-app-server.mjs";
@@ -95,6 +96,86 @@ test("swarm: live member states, ordered board posts and roster filtering", { ti
     await drawer.getByRole("button", { name: "重置筛选" }).click();
     await checkPosts([1, 2, 3]);
     assert.deepEqual(errors, []);
+  } finally {
+    await browser?.close();
+    if (preview) {
+      for (const ws of preview.wss.clients) ws.terminate();
+      await new Promise((done) => preview.wss.close(done));
+      await new Promise((done) => preview.server.close(done));
+    }
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("swarm: the picker restores cross-family opt-in per session and sends the restored choice", { timeout: 90_000 }, async () => {
+  const dir = mkdtempSync(join(tmpdir(), "oc-swarm-family-"));
+  let preview;
+  let browser;
+  try {
+    await buildHarnessPage({ harness: "goal-start-harness.tsx", assetDir: dir });
+    preview = await startPreviewServer(dir, { async playTurn() {} });
+    preview.store.older = [];
+    browser = await chromium.launch({ executablePath: resolveBrowserExecutable(), headless: true, args: ["--no-sandbox"] });
+    const page = await browser.newPage({ viewport: { width: 1440, height: 960 } });
+    page.setDefaultTimeout(10_000);
+    const model = "antigravity-gemini-4-neon";
+    await page.route("**/api/public/models", route => route.fulfill({ json: {
+      models: [{ id: model, display_name: "Gemini 4 Neon", engine: "antigravity" }],
+    } }));
+    await page.route("**/api/me/preferences", route => route.fulfill({ json: { prefs: { default_model: model } } }));
+    // Keep the server's real session history and change only the fixture's model.
+    await page.route(url => ["/api/sessions/list", `/api/sessions/${BOARD_SESSION}`].includes(url.pathname), async route => {
+      const response = await route.fetch();
+      const data = await response.json();
+      if (data.sessions) {
+        for (const item of data.sessions) item.modelId = model;
+      } else if (data.modelId) {
+        data.modelId = model;
+      }
+      await route.fulfill({ json: data });
+    });
+    await page.route(`**/api/collaboration-config?sessionId=${BOARD_SESSION}`, route => route.fulfill({ json: {
+      rev: 1, defaultMode: "solo", defaultAdvisorModel: null, advisorModels: [],
+      session: { mode: "swarm", advisorModel: null, configVersion: "v1:swarm:", source: "session" },
+    } }));
+    await page.route("**/api/me/sessions/*/model-switch-estimate", route => route.fulfill({
+      json: fixtureSwitchQuote(route.request().postDataJSON(), { sourceModel: model }),
+    }));
+    const toggle = page.getByRole("switch", { name: "允许跨家族调用" });
+    const open = async (expected) => {
+      await page.getByRole("button", { name: "选择对话模型" }).click();
+      await toggle.waitFor();
+      assert.equal(await toggle.isChecked(), expected);
+    };
+    const close = async () => {
+      await page.getByTestId("model-picker-done").click();
+      await toggle.waitFor({ state: "hidden" });
+    };
+    await page.goto(preview.url);
+    await open(false);
+    await toggle.click();
+    await close();
+    await open(true);
+    await close();
+    await page.reload();
+    await open(true);
+    await close();
+    await page.getByLabel("消息输入框", { exact: true }).fill("验证蜂群设置");
+    await clickSend(page);
+    const frame = await waitUntil(() => preview.stats.inboundMessages.at(-1), 10_000, "No swarm frame")
+      .catch(async error => {
+        console.error("send failed:", (await page.locator("body").innerText()).slice(-750));
+        throw error;
+      });
+    assert.equal(frame.peer.id, BOARD_SESSION);
+    assert.equal(frame.content.text, "验证蜂群设置");
+    assert.equal(frame.collabMode, "swarm");
+    assert.equal(frame.swarmAllowCrossFamily, true);
+    await open(true);
+    await toggle.click();
+    await close();
+    await page.reload();
+    await open(false);
   } finally {
     await browser?.close();
     if (preview) {
