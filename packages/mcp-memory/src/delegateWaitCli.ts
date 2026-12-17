@@ -67,13 +67,20 @@ export function resolveDelegateCliForegroundBudgetMs(
         : Math.max(MIN_DELEGATE_WAIT_POLL_MS, Math.floor(ocBashTimeoutMs * 0.8))
     return Math.min(baseMs, safeOcBashMs)
   }
-  if (
-    env.OPENCLAUDE_ENGINE === 'antigravity' &&
+  const defaultAntigravity = env.OPENCLAUDE_ENGINE === 'antigravity' &&
     !String(env.OPENCLAUDE_DELEGATE_CLI_FOREGROUND_BUDGET_MS ?? '').trim()
-  ) {
-    return Math.min(baseMs, ANTIGRAVITY_DEFAULT_OC_BASH_BUDGET_MS)
+  const budgetMs = defaultAntigravity ? Math.min(baseMs, ANTIGRAVITY_DEFAULT_OC_BASH_BUDGET_MS) : baseMs
+  // Native remote Bash (unlike oc_bash above) has no resumable shell job.
+  // Return pending delegate IDs before either the shell or its ToolHost expires.
+  const hostMs = Number.parseInt(env.OC_CC5_TOOL_CALL_TIMEOUT_MS ?? '', 10)
+  if (Number.isFinite(hostMs) && hostMs > 0) {
+    const bashMs = Number.parseInt(env.BASH_DEFAULT_TIMEOUT_MS ?? '', 10)
+    const windowMs = Number.isFinite(bashMs) && bashMs > 0 ? Math.min(hostMs, bashMs) : hostMs
+    // CLI HTTP waits allow 60s transport slack. Leave another 15s for startup/reply.
+    const reserveMs = Math.min(75_000, Math.ceil(windowMs / 2))
+    return Math.min(budgetMs, Math.max(1, windowMs - reserveMs))
   }
-  return baseMs
+  return budgetMs
 }
 
 export type DelegateWaitOnce = (
@@ -203,7 +210,7 @@ function formatForegroundBudgetElapsed(
   const pendingIds = jobIds.filter((id) => pending.has(id))
   const lines = [
     `前台安全等待窗口已到: ${completed.length} 已完成 / ${pendingIds.length} 仍在运行。`,
-    '已主动退出本次 Bash,避免 Cursor 把长命令改挂到无法感知 delegate 终态的 TaskOutput。',
+    '本次等待已在工具超时前主动返回，未完成的子任务仍在运行。',
   ]
   if (completed.length > 0) {
     lines.push('', '### 已完成')

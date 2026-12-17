@@ -7,6 +7,7 @@
 import assert from 'node:assert/strict'
 import { describe, it } from 'node:test'
 
+import { runCursorDelegateFastPath } from '../delegateCursorFastPath.js'
 import {
   ANTIGRAVITY_DEFAULT_OC_BASH_BUDGET_MS,
   delegateWaitExitCode,
@@ -26,6 +27,32 @@ function doneBody(jobId: string, output: string): string {
 }
 
 describe('runDelegateWaitLoop', () => {
+  it('OCV5-1355: a 15-minute remote delegate crosses the host deadline without a second start', async () => {
+    let now = 0
+    let starts = 0
+    const jobId = 'dlgjob-long'
+    const running = { statusCode: 200, body: JSON.stringify({ status: 'running', jobId }) }
+    const wait = async (id: string, ms: number) => {
+      assert.equal(id, jobId)
+      now = Math.min(now + ms, 911_000)
+      return now < 911_000 ? running : { statusCode: 200, body: doneBody(jobId, 'original result') }
+    }
+    const first = await runCursorDelegateFastPath({
+      label: 'main', now: () => now, fastWaitMs: 45_000, deadlineAtMs: 645_000,
+      transport: { start: async () => { starts++; return running }, wait },
+    })
+    assert.equal(first.kind, 'running')
+    assert.ok(now < 660_000)
+    assert.match(first.text, /oc-memory delegate-wait dlgjob-long/)
+    const resumed = await runDelegateWaitLoop({
+      now: () => now, jobIds: [jobId], pollWaitMs: 30_000, waitOnce: wait,
+      foregroundBudgetMs: resolveDelegateCliForegroundBudgetMs({ OC_BASH_TIMEOUT_MS: '600000' }),
+    })
+    assert.equal(starts, 1)
+    assert.equal(resumed.exitCode, 0)
+    assert.match(resumed.stdout, /original result/)
+  })
+
   it('waits through a running poll then prints the final result', async () => {
     const calls: string[] = []
     let n = 0
@@ -209,6 +236,18 @@ describe('runDelegateWaitLoop', () => {
       resolveDelegateCliForegroundBudgetMs({ OPENCLAUDE_ENGINE: 'antigravity' }),
       ANTIGRAVITY_DEFAULT_OC_BASH_BUDGET_MS,
     )
+  })
+
+  it('caps native ToolHost Bash waits without widening shorter shell or operator budgets', () => {
+    const remote = { OC_CC5_TOOL_CALL_TIMEOUT_MS: '660000', BASH_DEFAULT_TIMEOUT_MS: '600000' }
+    const budget = (env: NodeJS.ProcessEnv) => resolveDelegateCliForegroundBudgetMs({ ...remote, ...env })
+    assert.equal(budget({}), 525_000)
+    assert.equal(budget({ BASH_DEFAULT_TIMEOUT_MS: '900000' }), 585_000)
+    assert.equal(budget({ BASH_DEFAULT_TIMEOUT_MS: '45000' }), 22_500)
+    assert.equal(budget({ OPENCLAUDE_DELEGATE_CLI_FOREGROUND_BUDGET_MS: '90000' }), 90_000)
+    assert.equal(budget({ OPENCLAUDE_ENGINE: 'antigravity' }), 55_000)
+    assert.equal(budget({ OC_BASH_TIMEOUT_MS: '60000' }), 55_000)
+    assert.equal(resolveDelegateCliForegroundBudgetMs({ BASH_DEFAULT_TIMEOUT_MS: '600000' }), 50 * 60_000)
   })
 
   it('exit != 0 only when no job is still running', () => {

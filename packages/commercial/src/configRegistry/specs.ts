@@ -79,4 +79,8 @@ export const KNOWN_ENV_KEYS: ReadonlySet<string> = new Set([
   // Per-process public verification key for an isolated Codex hook, never
   // a deploy setting, credential or switch that can grant delegation.
   'OC_CODEX_ADMISSION_PUBLIC',
+  // RemoteToolHost → native Bash → oc-memory delegate-wait. Process-local
+  // deadlines, not hot settings; the CLI uses them only to shorten a wait.
+  'OC_CC5_TOOL_CALL_TIMEOUT_MS',
+  'BASH_DEFAULT_TIMEOUT_MS',
 ])

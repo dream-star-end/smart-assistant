@@ -113,6 +113,14 @@ test(
       // The MCP tool is deferred: discoverable, not directly listed.
       assert.ok(!names.includes('mcp__fixture__echo'))
 
+      const limits = await host.execute(
+        'Bash',
+        { command: 'printf "%s:%s" "$OC_CC5_TOOL_CALL_TIMEOUT_MS" "$BASH_DEFAULT_TIMEOUT_MS"' },
+        identity('delegate-wait-limits'),
+      )
+      assert.equal(limits.isError, false, text(limits))
+      assert.match(text(limits), /660000:600000/)
+
       const probe = join(cwd, 'probe.txt')
       const write = await host.execute(
         'Write',

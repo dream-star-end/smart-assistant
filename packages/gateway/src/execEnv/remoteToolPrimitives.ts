@@ -5,9 +5,25 @@
 import { createHash } from 'node:crypto'
 import { constants } from 'node:fs'
 import { lstat, mkdir, open } from 'node:fs/promises'
+import { createLimitRegistry } from '@openclaude/kernel'
 
 export const CC5_MOUNT = '/run/oc/cc5-remote-t1555u'
 export const CC5_AUTHORITY_KEYRING_FILE = `${CC5_MOUNT}/authority-public.json`
+
+const callDeadline = 'remote_tool_host.call_timeout_ms'
+const limits = createLimitRegistry({
+  initial: [{
+    id: callDeadline,
+    domain: 'gateway.remote_tool_host',
+    tier: 'L2_budget',
+    unit: 'ms',
+    rationale: 'Bound each tools/call, allowing a ten-minute shell command plus one minute for transport and cleanup.',
+    owner: 'gateway-runtime',
+    onHit: 'fail_loud',
+    value: 11 * 60_000,
+  }],
+})
+export const CC5_TOOLHOST_CALL_TIMEOUT_MS = limits.resolve(callDeadline)
 
 /** Every remote tool is an alias in the lane's catalog; membership is the relay's check. */
 export const CC5_NATIVE_TOOL_NAME = /^mcp__ocbridge__(?:t[0-9]{1,3}|[A-Za-z0-9_-]{1,48})$/
