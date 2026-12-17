@@ -13,7 +13,9 @@ export const ExecutionMenuContext = createContext<{
 } | null>(null);
 
 export function executionLabel(route: SessionExecution) {
+  if (route.startingLocal) return route.nativeLocal?.state === "folder" ? "本机 · 打开项目" : "本机";
   if (!route.deviceId) return "云端";
+  if (route.deviceId === route.nativeLocal?.device_id) return "本机";
   if (!route.loaded || route.loadFailed) return "本机待确认";
   if (route.awaitingConfirmation) return "本机不可用";
   return route.devices.find(d => d.id === route.deviceId)?.public_name.trim() || "本机";
@@ -38,7 +40,7 @@ export function ExecutionChoices({ close }: { close: () => void }) {
   const locked = disabled || route.switching || !route.canChange();
   const select = async (id: string | null) => {
     if (locked) return;
-    if (id === deviceId) return close();
+    if (id === deviceId && !route.startingLocal) return close();
     try {
       const result = await route.switchExecutionEnv(id ? "desktop" : "cloud", id ?? undefined);
       if (!result) return toast("当前无法切换，请检查设备和任务状态。", "info");
@@ -59,27 +61,28 @@ export function ExecutionChoices({ close }: { close: () => void }) {
           const i = list.indexOf(document.activeElement as HTMLButtonElement);
           list[(i + (e.key === "ArrowDown" ? 1 : -1) + list.length) % list.length]?.focus();
         }}>
-        <button type="button" role="radio" aria-checked={!deviceId} data-testid="execution-env-option-cloud"
+        <button type="button" role="radio" aria-checked={!deviceId && !route.startingLocal} data-testid="execution-env-option-cloud"
           className={row} disabled={locked} onClick={() => void select(null)}>
           <Cloud size={16} aria-hidden className="shrink-0 text-muted" />
           <span className="flex-1 font-medium">云端环境
             <span className="block text-caption font-normal text-muted">在云端隔离容器执行 · 可用全部模型</span>
           </span>
-          {!deviceId && <Check size={15} aria-hidden className="text-accent" />}
+          {!deviceId && !route.startingLocal && <Check size={15} aria-hidden className="text-accent" />}
         </button>
         {devices.map(d => {
           const selected = deviceId === d.id;
-          const available = d.online && d.routing_mode === "desktop" && localModeAvailable && !killSwitch && !loadFailed;
+          const here = d.id === route.nativeLocal?.device_id;
+          const available = (!here || route.nativeLocal?.state === "ready") && d.online && d.routing_mode === "desktop" && localModeAvailable && !killSwitch && !loadFailed;
           return (
             <button key={d.id} type="button" role="radio" aria-checked={selected}
               data-testid="execution-env-option-desktop" disabled={locked || !available}
               className={row} onClick={() => void select(d.id)}>
               <Monitor size={16} aria-hidden className="shrink-0 text-muted" />
               <span className="min-w-0 flex-1">
-                <span className="block truncate font-medium">{d.public_name.trim() || d.platform}</span>
+                <span className="block truncate font-medium">{here ? "本机" : d.public_name.trim() || d.platform}</span>
                 <span className="block text-caption text-muted">
                   {devices.length > 1 && <span className="block">{d.platform === "macos" ? "macOS" : d.platform === "windows" ? "Windows" : d.platform} · {d.id.slice(0, 8)}</span>}
-                  {available ? "本机工作区 · 仅限远程模型" : "请在桌面端检查本机工作区"}
+                  {d.local_only ? "仅限该电脑使用，需在该电脑允许跨设备访问" : available ? "本机工作区 · 仅限远程模型" : "请在桌面端检查本机工作区"}
                 </span>
               </span>
               <Badge tone={available ? "success" : "warning"} size="sm">
@@ -96,6 +99,7 @@ export function ExecutionChoices({ close }: { close: () => void }) {
           killSwitch ? "本机模式临时维护中，不会自动切至云端。" :
           deviceId && !devices.some(d => d.id === deviceId) ? "原设备已不可用，请重新选择。" :
           !localModeAvailable ? "当前服务未开放本机执行" :
+          route.startingLocal ? route.localMessage :
           !devices.length ? "还没有绑定电脑，请在桌面端启用本机工作区。" :
           "只影响此客户端的当前会话。"}
         {loadFailed && <Button size="sm" variant="ghost" onClick={() => void refresh?.()}>重新检查</Button>}
@@ -103,6 +107,9 @@ export function ExecutionChoices({ close }: { close: () => void }) {
       <div className="flex flex-wrap items-center justify-between border-t border-border/60 pt-1">
         <Button type="button" variant="ghost" size="sm" className="gap-2 max-sm:min-h-11"
           onClick={() => { close(); manage(); }}><Settings2 size={14} aria-hidden />管理设备</Button>
+        {route.nativeLocal && <Button type="button" variant="ghost" size="sm" onClick={() => {
+          close(); triggerDesktopShellAction("open-project");
+        }}>打开项目文件夹</Button>}
         {isDesktopApp && localModeAvailable && !killSwitch && !loadFailed && !devices.some(d => d.online && d.routing_mode === "desktop") && (
           <Button type="button" variant="ghost" size="sm" data-testid="execution-env-enable-local-host"
             onClick={() => { close(); triggerDesktopShellAction("local-host"); }}>
@@ -120,7 +127,7 @@ export function ExecutionEnvSwitch() {
   if (!menu) return null;
   const { route } = menu;
   const label = executionLabel(route);
-  const Icon = route.deviceId ? Monitor : Cloud;
+  const Icon = route.executionEnv === "desktop" ? Monitor : Cloud;
   return (
     <Popover open={open} onOpenChange={setOpen}>
       <PopoverTrigger asChild>

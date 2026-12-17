@@ -7,23 +7,35 @@ export async function attachContainerTransport(input: {
   uid: bigint;
   endpoint: Awaited<ReturnType<ResolveContainerEndpoint>>;
   links: ContainerLinkRegistry | null;
+  proofHash?: string;
   deps: UserChatBridgeDeps;
   maxFrameBytes: number;
   signal: AbortSignal;
   connId: string;
 }): Promise<WebSocket> {
   const { uid, endpoint, links, deps, maxFrameBytes, signal, connId } = input;
-  const dial = async (dialSignal: AbortSignal): Promise<WebSocket> => {
-    if (endpoint.desktop) {
-      const { getDesktopTunnelRegistry } = await import("./desktopTunnelRegistry.js");
-      const registry = getDesktopTunnelRegistry();
-      if (endpoint.desktop.deviceId) {
-        const slot = registry.get(endpoint.desktop.containerId);
-        if (!slot || slot.deviceId !== endpoint.desktop.deviceId || slot.uid !== Number(uid) ||
-            slot.expiresAt.getTime() <= Date.now()) throw new Error("desktop_offline");
+  // Check before links.attach as well as at dial: a reused shared socket
+  // must not let another device on the same account inherit local access.
+  if (endpoint.desktop) {
+    const { getDesktopTunnelRegistry } = await import("./desktopTunnelRegistry.js");
+    const registry = getDesktopTunnelRegistry();
+    const id = endpoint.desktop.containerId;
+    const check = () => {
+      const slot = registry.get(id);
+      if (!slot || slot.uid !== Number(uid) || slot.expiresAt.getTime() <= Date.now() ||
+          (endpoint.desktop?.deviceId && slot.deviceId !== endpoint.desktop.deviceId) ||
+          (slot.localProofHash && (!endpoint.desktop?.deviceId || input.proofHash !== slot.localProofHash))) {
+        throw new Error("desktop_offline");
       }
-      return registry.openWs(endpoint.desktop.containerId, "/ws") as unknown as WebSocket;
-    }
+    };
+    check();
+    const open = async () => {
+      check();
+      return registry.openWs(id, "/ws") as unknown as WebSocket;
+    };
+    return links ? links.attach(uid, id, open) : open();
+  }
+  const dial = async (dialSignal: AbortSignal): Promise<WebSocket> => {
     if (endpoint.tunnel) {
       if (!deps.createTunnelContainerSocket) throw new Error("tunnel not configured");
       return deps.createTunnelContainerSocket(endpoint.tunnel, endpoint.port, dialSignal, connId);

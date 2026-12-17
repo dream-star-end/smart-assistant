@@ -3,7 +3,7 @@
 const key = (uid: string, sid: string) => JSON.stringify(["clarvy.execution.v1", uid, sid]);
 const changed = "clarvy:session-execution";
 
-export function sessionDevice(uid: string | null | undefined, sid: string): string | null {
+export function sessionPreference(uid: string | null | undefined, sid: string): string | null {
   if (!uid || !sid) return null;
   try {
     return localStorage.getItem(key(uid, sid)) || null;
@@ -12,10 +12,15 @@ export function sessionDevice(uid: string | null | undefined, sid: string): stri
   }
 }
 
+// A deliberate cloud choice is distinct from a new, unassigned draft.
+export function sessionDevice(uid: string | null | undefined, sid: string): string | null {
+  const pref = sessionPreference(uid, sid);
+  return pref === "cloud" ? null : pref;
+}
+
 export function selectSessionDevice(uid: string, sid: string, deviceId: string | null) {
   if (!uid || !sid) throw new Error("会话尚未就绪");
-  if (deviceId) localStorage.setItem(key(uid, sid), deviceId);
-  else localStorage.removeItem(key(uid, sid));
+  localStorage.setItem(key(uid, sid), deviceId ?? "cloud");
   window.dispatchEvent(new Event(changed));
 }
 

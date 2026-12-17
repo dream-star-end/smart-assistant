@@ -12,7 +12,7 @@ import {
 test('localModeTrayLabel covers off / on / fallback', () => {
   assert.equal(localModeTrayLabel(LocalMode.CLOUD), '本地模式:关')
   assert.equal(localModeTrayLabel(LocalMode.LOCAL), '本地模式:开')
-  assert.equal(localModeTrayLabel(LocalMode.FALLBACK), '本地模式:回落云端')
+  assert.equal(localModeTrayLabel(LocalMode.FALLBACK), '本地模式:连接中断')
 })
 
 test('E6 kill switch falls back to cloud and refuses tight-loop re-enable during cooldown', () => {

@@ -219,16 +219,25 @@ test('handleDesktopShortcut does not interfere with IME, AltGr, modified F6, key
 })
 
 test('desktop-only native shortcuts respect platform, IME and modal scope', () => {
-  for (const [platform, modifier] of [['win32', 'control'], ['darwin', 'meta']]) {
+  for (const [platform, modifier] of [['win32', 'control'], ['darwin', 'meta'], ['linux', 'control']]) {
     const hits = []
-    const actions = { openSettings: () => hits.push('settings'), openDownloads: () => hits.push('downloads') }
+    const actions = {
+      openSettings: () => hits.push('settings'),
+      openDownloads: () => hits.push('downloads'),
+      openProject: () => hits.push('project'),
+    }
     const input = { type: 'keyDown', [modifier]: true, key: 'j' }
     assert.equal(handleDesktopShortcut(input, actions, platform), true)
     assert.equal(handleDesktopShortcut({ ...input, key: ',' }, actions, platform), true)
+    const project = { ...input, key: 'o' }
+    assert.equal(handleDesktopShortcut(project, actions, platform), true)
+    assert.equal(handleDesktopShortcut({ ...project, isAutoRepeat: true }, actions, platform), false)
+    assert.equal(handleDesktopShortcut(project, {}, platform), false)
     for (const extras of [{ alt: true }, { shift: true }, { isComposing: true }, { control: true, meta: true }]) {
       assert.equal(handleDesktopShortcut({ ...input, ...extras }, actions, platform), false)
+      assert.equal(handleDesktopShortcut({ ...project, ...extras }, actions, platform), false)
     }
     assert.equal(handleDesktopShortcut(input, {}, platform), false)
-    assert.deepEqual(hits, ['downloads', 'settings'])
+    assert.deepEqual(hits, ['downloads', 'settings', 'project'])
   }
 })

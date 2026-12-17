@@ -100,6 +100,23 @@ try {
 
   await page.setViewportSize({ width: 960, height: 740 })
   await page.emulateMedia({ colorScheme: 'light' })
+  await status({ nativeState: 'folder', signedIn: true, hasIdentity: true, hostError: null,
+    bootstrapDisabled: false, workspaces: [], tunnelState: 'offline' })
+  assert.equal(await title(), '打开项目开始工作')
+  assert.equal(await page.locator('#start-enroll').isVisible(), false)
+  assert.equal(await page.locator('#choose-workspace').isEnabled(), true)
+  assert.equal(await page.locator('#status').innerText(), '')
+  assert.equal(await page.locator('#fallback-cloud').isVisible(), false)
+  await capture('native-open-project')
+  await status({ nativeState: 'ready', tunnelState: 'registered', gatewayState: { running: true },
+    workspaces: ['C:/Projects/clarvy'] })
+  assert.equal(await title(), '本机就绪')
+  assert.match(await page.locator('#mode-status').innerText(), /仅限这台电脑/)
+  assert.equal(await page.locator('#status').innerText(), '')
+  await capture('native-ready')
+  await status({ nativeState: 'failed', tunnelState: 'offline' })
+  assert.match(await title(), /未连接/)
+  assert.equal(await page.locator('#start-enroll').isEnabled(), true)
   await page.goto('https://ui.invalid/index.html')
   const profile = { id: 'work', name: '个人工作区', origin: 'https://team.example.com', active: true }
   const state = { appVersion: '0.5.2', activeProfile: profile, profiles: [profile], shellMode: 'settings',

@@ -690,7 +690,7 @@ export function initializeShell() {
     const localSummary = document.getElementById('local-summary')
     if (localSummary) localSummary.textContent = state.settings.localConnected
       ? '本机已连接 · 查看授权目录和待审批操作'
-      : state.settings.localModeEnabled ? '本机尚未连接 · 检查连接状态' : '连接这台电脑，管理授权目录'
+      : state.settings.localModeEnabled ? '本机尚未连接 · 检查连接状态' : '打开项目，管理本机访问权限'
     const active = state.activeProfile
     if (elements.activeEnvBadge) {
       elements.activeEnvBadge.hidden = state.profiles.length < 2

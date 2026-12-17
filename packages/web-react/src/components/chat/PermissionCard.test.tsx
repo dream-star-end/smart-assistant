@@ -13,6 +13,7 @@ import "@testing-library/jest-dom/vitest";
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
+import { useLayoutEffect } from "react";
 import { afterEach, describe, expect, test, vi } from "vitest";
 import type { ChatMessage } from "../../lib/chat/model";
 import {
@@ -431,6 +432,32 @@ describe("PermissionCard 工具展示(F5/M7)", () => {
     expect(screen.queryByRole("dialog")).toBeNull();
     act(() => setDocumentHidden(false));
     await waitFor(() => expect(screen.getByRole("dialog")).toBeInTheDocument());
+  });
+
+  test("T3 Host 在后台渲染与订阅之间回到前台，不漏掉唯一一次可见事件", async () => {
+    setDocumentHidden(true);
+    const onRespond = vi.fn();
+    function RestoreDuringCommit() {
+      useLayoutEffect(() => {
+        expect(screen.queryByRole("dialog")).toBeNull();
+        expect(activeModalRequest()).toBeNull();
+        setDocumentHidden(false);
+      }, []);
+      return null;
+    }
+    render(
+      <>
+        <PermissionPromptHost
+          messages={[bashPermMsg({ requestId: "req-restore", id: "p-restore" })]}
+          onRespond={onRespond}
+          sending
+        />
+        <RestoreDuringCommit />
+      </>,
+    );
+    expect(await screen.findByRole("dialog")).toBeInTheDocument();
+    expect(activeModalRequest()).toBe("req-restore");
+    expect(onRespond).not.toHaveBeenCalled();
   });
 
   test("T3 card-only 回前台不 mark displayed、不占 singleton slot", async () => {

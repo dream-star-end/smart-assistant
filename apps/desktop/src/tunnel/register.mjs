@@ -20,6 +20,7 @@ export class RegisterError extends Error {
 export function buildRegisterMessage({
   containerId,
   muxVersion = MUX_VERSION,
+  localProofHash,
   keyringFp,
 }) {
   if (!Number.isInteger(containerId) || containerId <= 0) {
@@ -30,6 +31,7 @@ export function buildRegisterMessage({
   }
   return {
     type: 'register',
+    ...(localProofHash ? { localProofHash } : {}),
     v: 1,
     containerId,
     muxVersion,
@@ -61,6 +63,7 @@ export async function registerDesktopTunnel({
   identity,
   containerId,
   keyringFp,
+  localProofHash,
   muxVersion = MUX_VERSION,
   timeoutMs = REGISTER_TIMEOUT_MS,
   connectTimeoutMs = 15_000,
@@ -94,7 +97,7 @@ export async function registerDesktopTunnel({
     throw err
   }
 
-  const msg = buildRegisterMessage({ containerId, muxVersion, keyringFp })
+  const msg = buildRegisterMessage({ containerId, muxVersion, keyringFp, localProofHash })
   return await waitRegisterAck(ws, msg, timeoutMs)
 }
 
@@ -127,6 +130,11 @@ export function waitRegisterAck(ws, registerMessage, timeoutMs = REGISTER_TIMEOU
         return
       }
       if (ack.type === 'register_ok' && ack.v === 1) {
+        if (registerMessage.localProofHash && ack.localOnly !== true) {
+          finish(new RegisterError('UPDATE_REQUIRED', '服务器不支持仅本机访问'))
+          try { ws.close(1008, 'unsupported_scope') } catch { /* closed */ }
+          return
+        }
         finish(null, { ws, ack })
         return
       }

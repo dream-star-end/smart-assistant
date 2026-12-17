@@ -11,7 +11,7 @@
  *  - 全部经 props.onRespond（= useChatSocket.respondPermission，已绑 sessId）。
  */
 import { AlertTriangle, Check, Clock, HelpCircle, LoaderCircle, X } from "lucide-react";
-import { type KeyboardEvent as ReactKeyboardEvent, useEffect, useMemo, useRef, useState } from "react";
+import { type KeyboardEvent as ReactKeyboardEvent, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { createPortal } from "react-dom";
 import type { ChatMessage } from "../../lib/chat/model";
 import { isRecoveryTurnClientMessageId } from "../../lib/chat/pure";
@@ -646,6 +646,11 @@ function isInlinePermissionCardVisible(
   return rect.bottom > view.top + 4 && rect.top < view.bottom - 4;
 }
 
+function subscribeVisibility(onChange: () => void) {
+  document.addEventListener("visibilitychange", onChange);
+  return () => document.removeEventListener("visibilitychange", onChange);
+}
+
 export function PermissionPromptHost({
   messages,
   onRespond,
@@ -665,11 +670,9 @@ export function PermissionPromptHost({
   useEffect(() => subscribePermissionCoordinator(() => {
     setTick((n) => n + 1);
   }), []);
-  useEffect(() => {
-    const onVis = () => setTick((n) => n + 1);
-    document.addEventListener("visibilitychange", onVis);
-    return () => document.removeEventListener("visibilitychange", onVis);
-  }, []);
+  // A pending request mounts the Host lazily. Recheck visibility on subscription
+  // so a foreground transition between render and commit cannot be missed.
+  const foreground = useSyncExternalStore(subscribeVisibility, isDocumentForeground, isDocumentForeground);
   // One deadline, not polling; use exactly the card's expiry boundary.
   useEffect(() => {
     if (readOnly) return;
@@ -678,7 +681,7 @@ export function PermissionPromptHost({
     if (!Number.isFinite(next)) return;
     const timer = setTimeout(() => setTick((n) => n + 1), Math.min(next - now, 2_147_483_647));
     return () => clearTimeout(timer);
-  }, [messages, readOnly, tick]);
+  }, [messages, readOnly, tick, foreground]);
   const pending = readOnly
     ? []
     : messages.filter(
@@ -693,7 +696,7 @@ export function PermissionPromptHost({
   const isLive = (message: ChatMessage) =>
     sending || isRecoveryTurnClientMessageId(message._turnOwnerId);
   const autoMsg = pending.find((message) =>
-    isLive(message) && shouldAutoOpenPermission({ requestId: message.requestId!, livePrompt: true }),
+    foreground && isLive(message) && shouldAutoOpenPermission({ requestId: message.requestId!, livePrompt: true }),
   );
   const msg = activeMsg ?? autoMsg;
   const minimizedCandidate = !msg
@@ -720,7 +723,7 @@ export function PermissionPromptHost({
       scrollParent.removeEventListener("scroll", sync);
       window.removeEventListener("resize", sync);
     };
-  }, [scrollParent, minimizedId, messages.length, tick]);
+  }, [scrollParent, minimizedId, messages.length, tick, foreground]);
   if (readOnly) return null;
   const minimized = minimizedCandidate && !inlineVisible ? minimizedCandidate : undefined;
   return (

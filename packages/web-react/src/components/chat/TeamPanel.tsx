@@ -169,7 +169,10 @@ export const TeamPanel = memo(
     delegateCosts?: Record<string, string>;
   }) {
     const total = members.length;
-    const portraits = members.slice(0, 3).map((m) => ({ name: m._delegateAgentId || m.id, role: "worker" as const }));
+    // One agent may take multiple assignments in the same batch.
+    const portraits = members.slice(0, 3).map((m) => ({
+      portraitKey: m.id, name: m._delegateAgentId || m.id, role: "worker" as const,
+    }));
     const running = members.filter((m) => memberRunning(m)).length;
     // 终态成员按三态分桶(server 行区分超时);运行中不计。
     const terminal = members.filter((m) => !memberRunning(m));

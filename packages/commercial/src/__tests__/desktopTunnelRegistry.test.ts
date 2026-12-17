@@ -4,6 +4,36 @@ import { createMemoryDesktopTunnelRegistry } from "../ws/desktopTunnelRegistry.j
 import { createMemoryDesktopTunnelOwnerStore } from "../ws/desktopTunnelOwnerStore.js";
 
 describe("DesktopTunnelRegistry", () => {
+  test("local-only scopes are enforced even for shared links; same account is not enough", async () => {
+    const { getDesktopTunnelRegistry, resetDesktopTunnelRegistryForTest } = await import("../ws/desktopTunnelRegistry.js");
+    const { attachContainerTransport } = await import("../ws/containerLinkTransport.js");
+    resetDesktopTunnelRegistryForTest();
+    const reg = getDesktopTunnelRegistry();
+    const meta = { deviceId: "local", uid: 9, expiresAt: new Date(Date.now() + 60_000) };
+    let count = 0;
+    const open = (proofHash?: string, deviceId?: string) => attachContainerTransport({
+      uid: 9n, connId: "test", proofHash, maxFrameBytes: 4096, signal: AbortSignal.timeout(5000),
+      endpoint: { host: "desktop-reverse", port: 0, containerId: 1, desktop: { containerId: 1, deviceId } },
+      deps: {} as never,
+      links: { attach() { count++; return {}; } } as never,
+    });
+    try {
+      await reg.attach(1, null, { ...meta, localProofHash: "a".repeat(64) });
+      await assert.rejects(open(undefined, "local"), /desktop_offline/);
+      await assert.rejects(open("a".repeat(64)), /desktop_offline/);
+      await assert.rejects(open("b".repeat(64), "local"), /desktop_offline/);
+      await assert.rejects(open("a".repeat(64), "other"), /desktop_offline/);
+      assert.equal(count, 0);
+      await open("a".repeat(64), "local");
+      await reg.attach(1, null, meta); // trusted native user enabled remote access
+      await open(undefined, "local");
+      assert.equal(count, 2);
+    } finally {
+      reg.dropAll();
+      resetDesktopTunnelRegistryForTest();
+    }
+  });
+
   test("single slot kicks previous handle", async () => {
     const reg = createMemoryDesktopTunnelRegistry();
     let closed = 0;

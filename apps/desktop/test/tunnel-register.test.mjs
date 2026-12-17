@@ -56,6 +56,16 @@ async function withServer(opts, fn) {
   }
 }
 
+test('private login refuses a server that ignores local-only scope', async () => {
+  await withServer({ mode: 'ok' }, async (_srv, port) => {
+    await assert.rejects(registerDesktopTunnel({
+      registerUrl: `wss://127.0.0.1:${port}/ws/desktop-container-register`,
+      tls: tlsOpts(), identity: identity(), containerId: 42, keyringFp: 'abc',
+      localProofHash: 'a'.repeat(64),
+    }), error => error.code === 'UPDATE_REQUIRED')
+  })
+})
+
 test('register_ok then OPEN_HTTP 200 round-trip over mTLS WSS', async () => {
   await withServer({ mode: 'ok' }, async (srv, port) => {
     const { ws, ack } = await registerDesktopTunnel({

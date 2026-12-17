@@ -33,8 +33,8 @@ const PAIRED_DESKTOP_DEVICES: DesktopDevicesResponse = {
 };
 
 const manage = vi.fn();
-function SessionComposer({ sid = "draft", busy = false, uid = "42" }) {
-  const route = useSessionExecution(auth, uid, sid, () => !busy);
+function SessionComposer({ sid = "draft", busy = false, uid = "42", canChange = () => !busy }) {
+  const route = useSessionExecution(auth, uid, sid, canChange);
   const [open, setOpen] = useState(false);
   return (
     <ToastProvider>
@@ -61,6 +61,52 @@ afterEach(() => {
 const trigger = () => screen.getByTestId("execution-env-trigger");
 const local = () => screen.findByTestId("execution-env-option-desktop");
 describe("会话运行环境", () => {
+  it("native default pins only this computer, then remembers an explicit cloud choice across reloads", async () => {
+    Object.defineProperty(navigator, "userAgent", { value: "ClarvyDesktop/0.5.3 (win32; x64) ClarvyLocal/1", configurable: true });
+    const pc = { ...PAIRED_DESKTOP_DEVICES.devices[0]!, id: "pc", public_name: "my-pc" };
+    vi.mocked(api.getDesktopDevices).mockResolvedValue({
+      ...PAIRED_DESKTOP_DEVICES, devices: [...PAIRED_DESKTOP_DEVICES.devices, pc],
+      native_local: { account: "42", version: 1, state: "ready", device_id: "pc" },
+    });
+    const app = render(<SessionComposer />);
+    await waitFor(() => expect(sessionDevice("42", "draft")).toBe("pc"));
+    expect(trigger()).toHaveTextContent("本机");
+    fireEvent.click(trigger());
+    fireEvent.click(await screen.findByTestId("execution-env-option-cloud"));
+    await waitFor(() => expect(trigger()).toHaveTextContent("云端"));
+    app.unmount();
+    const next = render(<SessionComposer />);
+    expect(trigger()).toHaveTextContent("云端");
+    next.rerender(<SessionComposer sid="new" />);
+    await waitFor(() => expect(sessionDevice("42", "new")).toBe("pc"));
+  });
+
+  it("native startup blocks cloud until explicit choice; never guesses a sibling PC or steals a busy session", async () => {
+    Object.defineProperty(navigator, "userAgent", { value: "ClarvyDesktop/0.5.3 (win32; x64) ClarvyLocal/1", configurable: true });
+    vi.mocked(api.getDesktopDevices).mockResolvedValue({
+      ...PAIRED_DESKTOP_DEVICES, native_local: { account: "42", version: 1, state: "folder", device_id: null },
+    });
+    const app = render(<SessionComposer />);
+    expect(trigger()).toHaveAttribute("data-execution-env", "desktop");
+    await waitFor(() => expect(trigger()).toHaveTextContent("打开项目"));
+    expect(sessionDevice("42", "draft")).toBeNull();
+    fireEvent.click(trigger());
+    fireEvent.click(await screen.findByTestId("execution-env-option-cloud"));
+    await waitFor(() => expect(trigger()).toHaveTextContent("云端"));
+    vi.mocked(api.getDesktopDevices).mockResolvedValue({
+      ...PAIRED_DESKTOP_DEVICES, native_local: { account: "42", version: 1, state: "ready", device_id: "dev-1" },
+    });
+    let busy = true;
+    const canChange = () => !busy;
+    app.rerender(<SessionComposer sid="next" canChange={canChange} />);
+    window.dispatchEvent(new Event("clarvy:devices-changed"));
+    await waitFor(() => expect(api.getDesktopDevices).toHaveBeenCalledTimes(3));
+    expect(sessionDevice("42", "next")).toBeNull();
+    busy = false;
+    app.rerender(<SessionComposer sid="next" canChange={canChange} />);
+    await waitFor(() => expect(sessionDevice("42", "next")).toBe("dev-1"));
+  });
+
   it.each(["Chrome/136", "Electron/43 ClarvyDesktop/0.5.3 (darwin; arm64)"])("%s: ＋菜单和常驻按钮共用选择，不改变账号级设备连接", async ua => {
     Object.defineProperty(navigator, "userAgent", { value: ua, configurable: true });
     const globalWrite = vi.spyOn(api, "setDesktopRoutingMode");

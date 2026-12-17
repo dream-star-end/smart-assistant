@@ -156,6 +156,7 @@ export function handleDesktopShortcut(input, actions = {}, platform = process.pl
   const primary = platform === 'darwin' ? meta && !control : control && !meta
   if (!alt && !shift && primary) {
     if (lowerKey === 'j') return run(actions, 'openDownloads')
+    if (lowerKey === 'o' && !input.isAutoRepeat) return run(actions, 'openProject')
     if (key === ',') return run(actions, 'openSettings')
   }
   if (alt || (!primary && !(control && !meta))) return false

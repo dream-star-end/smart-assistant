@@ -162,6 +162,24 @@ describe("GET /api/desktop/devices (OCV5-1274)", () => {
     assert.equal(devices[0]!.online, true);
     assert.equal(devices[0]!.public_name, "DESKTOP-WIN11");
     assert.equal(devices[0]!.routing_mode, "desktop");
+    const here = "11111111-1111-4111-8111-111111111111";
+    await registry.attach(42, { close() {} }, {
+      deviceId: here, uid: 7, generation: 1, expiresAt: new Date(Date.now() + 60_000),
+      localProofHash: "a".repeat(64),
+    });
+    for (const sameMachine of [true, false]) {
+      const request = makeReq("GET", "/api/desktop/devices");
+      if (sameMachine) request.headers["x-clarvy-local-view"] = "ready." + here;
+      const result = makeRes();
+      await handleDesktopDevicesList(request, result.res, makeCtx(), makeDeps(registry), {
+        loadUser: async () => ({ uid: 7, role: "user" }), runner,
+      });
+      const data = result.json();
+      assert.deepEqual(data.native_local, sameMachine
+        ? { version: 1, account: "7", state: "ready", device_id: here } : undefined);
+      assert.equal((data.devices as Array<{online: boolean}>)[0]!.online, sameMachine);
+      assert.ok(!JSON.stringify(data).includes("a".repeat(64)));
+    }
     for (const mismatch of [{ uid: 8 }, { generation: 2 }, { deviceId: "different" }]) {
       await registry.attach(42, { close() {} }, {
         deviceId: "11111111-1111-4111-8111-111111111111", uid: 7,

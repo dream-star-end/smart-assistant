@@ -158,14 +158,14 @@ details.card { background: transparent; border: 0; padding: 4px; }
         <p id="mode-status" class="muted-line"></p>
       </div>
     </div>
-    <ol class="steps" aria-label="完整设置">
+    <ol class="steps" aria-label="状态" hidden style="display:none">
       <li id="step-pair" data-index="1">确认设备</li>
       <li id="step-connect" data-index="2">连接本机</li>
       <li id="step-folder" data-index="3">授权目录</li>
     </ol>
     <div class="actions">
-      <button id="start-enroll" class="btn-primary" type="button" disabled>连接这台电脑</button>
-      <button id="fallback-cloud" type="button" hidden>切回云端</button>
+      <button id="start-enroll" class="btn-primary" type="button" disabled>重试</button>
+      <button id="fallback-cloud" type="button" hidden>暂停本机</button>
       <button id="refresh-local" type="button">刷新状态</button>
     </div>
     <p id="status" class="status-line" role="status"></p>
@@ -191,8 +191,8 @@ details.card { background: transparent; border: 0; padding: 4px; }
 
   <section class="card" aria-label="已授权工作区">
     <div class="folder-head">
-      <h2>授权目录</h2>
-      <button id="choose-workspace" type="button">添加目录</button>
+      <h2>项目文件夹</h2>
+      <button id="choose-workspace" type="button">打开项目文件夹</button>
     </div>
     <p id="workspace-empty" class="empty-hint">选择一个项目文件夹。只授权需要处理的目录，不要选择整块磁盘。</p>
     <ul id="workspace-list" class="workspace-list"></ul>
@@ -210,8 +210,8 @@ details.card { background: transparent; border: 0; padding: 4px; }
     <div id="host-error-banner" hidden><p id="host-error-message" class="status-line"></p></div>
     <p class="muted-line">本机作为执行环境，工具在这台电脑上运行，模型请求仍发往云端远程服务池。切回云端容器可使用全部模型。</p>
     <p class="muted-line">本机零模型凭证：无需在电脑上保存模型密钥，也无需下载引擎 CLI。</p>
-    <p class="muted-line">已在账号设置中解绑，或设备证书失效？请重新配对。普通断线只需重新连接。</p>
-    <div class="actions"><button id="repair-device" type="button" hidden>重新配对设备</button></div>
+    <p class="muted-line">默认仅限本机。在桌面菜单中选择「跨设备访问」才允许其他设备使用。</p>
+    <div class="actions"><button id="repair-device" type="button" hidden>重新授权</button></div>
   </details>
 </main>
 <script src="./local.mjs"></script>
@@ -405,6 +405,7 @@ function tunnelBadgeText(tunnel) {
 }
 
 let lastStatus = null
+let lastNativeState = null
 let busy = false
 let generation = 0
 const cloudButton = document.getElementById('fallback-cloud')
@@ -450,6 +451,19 @@ function showConnection(st) {
     title = '设备已配对，尚未连接'
     detail = '可以直接重新连接，无需再次授权设备。'
   }
+  if (st.nativeState) {
+    const state = st.nativeState
+    title = !st.signedIn ? '登录后即可使用本机' : ({
+      starting: '正在准备本机…', ready: '本机就绪', folder: '打开项目开始工作', paused: '本机已暂停',
+      failed: '本机暂未连接', limit: '设备已达上限', revoked: '设备授权已撤销', unavailable: '本机暂不可用',
+    })[state] || '暂时无法连接'
+    detail = !st.signedIn ? '请先登录桌面端，已登录可点重试。' : state === 'ready'
+      ? (st.remoteEnabled ? '本次登录已允许同账号跨设备访问。' : '仅限这台电脑访问已选项目。')
+      : state === 'folder' ? '选择项目文件夹，即表示允许从简在该目录内工作。'
+      : state === 'starting' ? '本机正在启动，不会将消息切到云端。'
+      : state === 'paused' ? '重新启用后可继续在这台电脑工作。' : '请检查登录和网络后重试。'
+    tone = state === 'ready' ? 'ok' : ['folder','starting','paused'].includes(state) ? '' : 'warn'
+  }
   document.getElementById('server-name').textContent = '从简桌面版' + (st.activeProfileName ? ' · ' + st.activeProfileName : '')
   document.getElementById('connection-card').dataset.tone = tone
   document.getElementById('connection-title').textContent = title
@@ -466,7 +480,16 @@ function showConnection(st) {
   cloudButton.disabled = busy
   repairButton.hidden = !paired || st.bootstrapDisabled || online
   repairButton.disabled = busy
-  document.getElementById('choose-workspace').classList.toggle('btn-primary', online && !folder)
+  if (st.nativeState) {
+    const state = st.nativeState
+    startEnrollButton.hidden = ['ready', 'folder', 'revoked', 'limit'].includes(state)
+    startEnrollButton.disabled = busy || (state === 'starting' && st.signedIn)
+    startEnrollButton.textContent = state === 'paused' ? '启用本机' : '重试'
+    cloudButton.hidden = !paired || state === 'paused' || state === 'folder'
+    repairButton.hidden = state !== 'revoked'
+    document.getElementById('choose-workspace').disabled = !paired || state === 'starting'
+  }
+  document.getElementById('choose-workspace').classList.toggle('btn-primary', st.nativeState === 'folder' || (online && !folder))
 }
 
 function applyStatus(st) {
@@ -476,7 +499,9 @@ function applyStatus(st) {
   const profileOrigin = st.activeOrigin ? (' · ' + st.activeOrigin) : ''
   setBadge(badgeProfile, '实例：' + profileLabel + profileOrigin, 'accent')
 
-  if (lastStatus && (lastStatus.tunnelState !== st.tunnelState || lastStatus.phase !== st.phase)) status.textContent = ''
+  if (lastNativeState !== st.nativeState || lastStatus &&
+      (lastStatus.tunnelState !== st.tunnelState || lastStatus.phase !== st.phase)) status.textContent = ''
+  lastNativeState = st.nativeState
   lastStatus = st
   setBadge(badgeBootstrap, st.bootstrapDisabled ? '服务：未开放' : st.bootstrapReady ? '服务：可用' : '服务：待确认', st.bootstrapReady ? 'ok' : 'warn')
   setBadge(badgePairing, st.hasIdentity ? '设备：已配对' : '设备：未配对', st.hasIdentity ? 'ok' : '')
@@ -555,8 +580,8 @@ async function deviceAction(type) {
       status.textContent = result?.reason === 'cooldown' ? '请稍等 ' + Math.ceil(result.retryAfterMs / 1000) + ' 秒再连接。'
         : result?.error === 'routing-failed' ? '本机服务已停止，请在聊天页确认是否切回云端。'
         : result?.message || '操作未完成，请稍后重试。'
-    } else if (type === 'fallback-cloud') {
-      status.textContent = '已切回云端，设备配对和目录授权保留。'
+    } else if (type === 'fallback-cloud' && (!lastStatus?.nativeState || lastStatus.nativeState === 'paused')) {
+      status.textContent = '已暂停本机服务，目录授权保留。请在对话中选择云端。'
     }
   } catch {
     status.textContent = '操作未完成，请重试。'

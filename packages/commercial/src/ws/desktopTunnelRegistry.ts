@@ -22,6 +22,8 @@ import {
 import { rootLogger } from "../logging/logger.js";
 
 export interface DesktopTunnelMeta {
+  /** Present for native local-only hosts. Never returned in the devices API. */
+  localProofHash?: string;
   deviceId: string;
   uid: number;
   expiresAt: Date;
@@ -190,6 +192,7 @@ class MemoryDesktopTunnelRegistry implements DesktopTunnelRegistry {
     const ownerEpoch = this.nextOwnerEpoch();
     this.slots.set(containerId, {
       containerId,
+      ...(meta.localProofHash ? { localProofHash: meta.localProofHash } : {}),
       deviceId: meta.deviceId,
       uid: meta.uid,
       expiresAt: meta.expiresAt,

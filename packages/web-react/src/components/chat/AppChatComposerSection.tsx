@@ -1,3 +1,4 @@
+import { triggerDesktopShellAction } from "../../lib/desktopClientEnv";
 import { AlertCircle } from "lucide-react";
 import { type ReactNode, useCallback, useMemo, useState } from "react";
 import { apiErrorMessage } from "../../lib/api";
@@ -547,7 +548,11 @@ export function AppChatComposerSection(
       )}
       {!assistantMode && !demo && chat.execution?.awaitingConfirmation && (
         <output className="mx-auto block mb-1 max-w-3xl px-4 text-caption text-warning-fg">
-          本机连接尚未确认，消息不会转到云端。请检查连接或手动切换环境。
+          {chat.execution?.localMessage ?? "本机连接尚未确认，消息不会转到云端。请检查连接或手动切换环境。"}
+          {chat.execution?.localMessage && <button type="button" className="ml-2 font-medium text-accent hover:underline"
+            onClick={() => triggerDesktopShellAction(chat.execution?.nativeLocal?.state === "folder" ? "open-project" : "local-host")}>
+            {chat.execution?.nativeLocal?.state === "folder" ? "打开项目" : "查看本机"}
+          </button>}
         </output>
       )}
       <Composer
