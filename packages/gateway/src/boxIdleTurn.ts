@@ -1,4 +1,5 @@
 import type { EngineAdapter, EngineTurnRun, TurnParams } from './engine/engineAdapter.js'
+import { runnerFailureRecorder } from './engine/failureEvidence.js'
 import type { TurnSummary } from './engine/engineEvents.js'
 
 /** Default wall-clock budget for one internal idle compact turn. */
@@ -44,8 +45,13 @@ export async function runBoxIdleTurn(runner: EngineAdapter, params: TurnParams,
   limits: IdleTurnLimits = {}): Promise<TurnSummary> {
   const timeoutMs = limits.timeoutMs ?? boxIdleTurnTimeoutMs()
   const killGraceMs = limits.killGraceMs ?? BOX_IDLE_TURN_KILL_GRACE_MS
+  const record = params.onEngineFailure ?? runnerFailureRecorder(runner, undefined, {
+    traceId: params.traceId, turnKey: params.turnKey, requestId: params.requestId,
+    timingDispatch: params.timingDispatch, engineAttempt: params.engineAttempt,
+  })
   let run: EngineTurnRun | undefined
   let closed = false
+  let plannedExit = false
   let failure: Error | undefined
   let earlyFailure: Error | undefined
   const fail = (error: unknown): void => {
@@ -59,12 +65,21 @@ export async function runBoxIdleTurn(runner: EngineAdapter, params: TurnParams,
   const onExit = (info: { code: number | null; signal: string | null; crashed: boolean }): void => {
     // Model/route lifecycle replacement can precede submission to a new child.
     if (!info.crashed && info.code === 0 && info.signal == null) return
+    plannedExit = !info.crashed || info.signal === 'SIGTERM'
+    if (!closed && !run?.finalized && !plannedExit) {
+      record({ stage: 'exit', exitCode: info.code, signal: info.signal })
+    }
     fail(new Error(`IDLE_TURN_EXIT: ${info.signal ?? info.code ?? 'unknown'}`))
   }
+  const onParse = (p: { err?: unknown; error?: unknown }) =>
+    record({ stage: 'parse', error: p.err ?? p.error })
+  const onOverflow = (p: { size?: number }) => record({ stage: 'overflow', bytes: p.size })
+  runner.on('parse_error', onParse)
+  runner.on('overflow', onOverflow)
   runner.on('error', fail)
   runner.on('exit', onExit)
   try {
-    run = runner.submitTurn(params)
+    run = runner.submitTurn({ ...params, onEngineFailure: record })
     // Always consume rejection, including a late rejection after completion.
     void run.submitted.catch(fail)
     // A real result finalized synchronously wins over a following exit, but
@@ -72,6 +87,7 @@ export async function runBoxIdleTurn(runner: EngineAdapter, params: TurnParams,
     if (earlyFailure) fail(earlyFailure)
     const first = await withinIdleBudget(run.summary, timeoutMs)
     if (first === TIMEOUT) {
+      record({ stage: 'idle_timeout' })
       runner.interrupt('system')
       await withinIdleBudget(run.summary, killGraceMs)
       // A turn that stopped on interrupt is not proof the child stopped
@@ -84,9 +100,17 @@ export async function runBoxIdleTurn(runner: EngineAdapter, params: TurnParams,
     const summary = first
     if (failure) throw failure
     if (!summary) throw new Error('IDLE_TURN_NO_RESULT')
+    if (summary.isError && summary.stopReason !== 'interrupted') {
+      record({ stage: 'summary', code: summary.errorClass, error: summary.errorDetail })
+    }
     return summary
+  } catch (error) {
+    if (!plannedExit) record({ stage: 'idle_failure', error })
+    throw error
   } finally {
     closed = true
+    runner.off('parse_error', onParse)
+    runner.off('overflow', onOverflow)
     runner.off('error', fail)
     runner.off('exit', onExit)
     run?.end()

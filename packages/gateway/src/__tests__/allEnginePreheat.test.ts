@@ -1,4 +1,9 @@
+import './fixtures/isolatedGatewayHome.js'
 import assert from 'node:assert/strict'
+import { readFile } from 'node:fs/promises'
+import { join } from 'node:path'
+import { paths } from '@openclaude/storage'
+import { engineFailureJournal } from '../engine/failureJournal.js'
 import { createServer } from 'node:http'
 import { randomUUID } from 'node:crypto'
 import test from 'node:test'
@@ -309,6 +314,11 @@ test('RemoteEngineAdapter.preheat warms lane.preheatTools non-destructively and 
       reason: 'resume',
     })
     assert.equal(failOutcome, 'failed')
+    await engineFailureJournal.drain()
+    const raw = await readFile(join(paths.logsDir, 'engine-failures', 'failures.0.jsonl'), 'utf8')
+    assert.match(raw, /"stage":"preheat"/)
+    assert.match(raw, /"location":"remote"/)
+    assert.doesNotMatch(raw, /toolhost transient error/)
     assert.equal(stopLaneCalls, 0, 'failed remote preheat must NEVER kill the remote lane')
 
     // 3) Active turn running -> idempotently skips without calling preheatTools

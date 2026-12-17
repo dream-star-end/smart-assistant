@@ -333,7 +333,7 @@ export class LiveRemoteV5LaneBridge implements RemoteV5LaneBridge {
             ...(payload.creditBudgetFen === undefined ? {} : { creditBudgetFen: payload.creditBudgetFen }),
             onEvent, sessionTotals: { totalCostUSD: 0, turns: 0 }, toolUseIdToName: new Map<string, string>(),
           }
-          const baseRun = baseAdapter.submitTurn(turnParams)
+          const baseRun = submitPoolBase(baseAdapter, turnParams)
           if (turnCtx) turnCtx.baseRun = baseRun
           let submitErr: Error | null = null
           try { await baseRun.submitted; turnCtx?.resolveSubmitted() } catch (err) {
@@ -385,6 +385,19 @@ export class LiveRemoteV5LaneBridge implements RemoteV5LaneBridge {
   }
 }
 
+// The pool deliberately normalizes a throw/rejection to a driver code or
+// null summary. Observe the original object first, without replacing the run.
+function submitPoolBase(adapter: EngineAdapter, params: TurnParams): EngineTurnRun {
+  try {
+    const run = adapter.submitTurn(params)
+    void run.summary.catch((error) => params.onEngineFailure?.({ stage: 'summary_rejected', error }))
+    return run
+  } catch (error) {
+    params.onEngineFailure?.({ stage: 'submit', error })
+    throw error
+  }
+}
+
 function createLocalDriverBridgeAdapter(
   baseAdapter: EngineAdapter, pendingByReqId: Map<string, LiveTurnContext>, state: { lastInterruptResult: boolean },
 ): EngineAdapter {
@@ -393,7 +406,7 @@ function createLocalDriverBridgeAdapter(
     const turnCtx = pendingByReqId.get(reqKey)
     if (!turnCtx) return baseAdapter.submitTurn(driverParams)
     pendingByReqId.delete(reqKey)
-    const baseRun = baseAdapter.submitTurn({
+    const baseRun = submitPoolBase(baseAdapter, {
       ...turnCtx.fullParams,
       onEvent: (e: EngineEvent) => {
         if (e.kind === 'call_usage') turnCtx.catalogGuard.observeCallUsage(e.call.callId, toNormalizedUsage(e.call.usage))
@@ -403,7 +416,10 @@ function createLocalDriverBridgeAdapter(
     })
     turnCtx.baseRun = baseRun
     void baseRun.submitted.then(() => turnCtx.resolveSubmitted(), (err: unknown) => turnCtx.rejectSubmitted(err instanceof Error ? err : new Error(String(err))))
-    void baseRun.summary.then((s) => { turnCtx.observedSummary = s })
+    void baseRun.summary.then(
+      (s) => { turnCtx.observedSummary = s },
+      () => { turnCtx.observedSummary = null },
+    )
     return baseRun
   }
   return new Proxy<EngineAdapter>(baseAdapter, {

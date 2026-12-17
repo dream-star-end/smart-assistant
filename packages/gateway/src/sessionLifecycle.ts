@@ -2,6 +2,8 @@ import {
   getEngineCapabilities,
   resolveNativeCompactMode,
 } from './engine/engineAdapter.js'
+import { runnerFailureRecorder } from './engine/failureEvidence.js'
+import { engineFailureJournal } from './engine/failureJournal.js'
 import { withFreshPromptPrivacy } from './promptPrivacyRuntime.js'
 import {
   type PreheatPreparation,
@@ -241,6 +243,9 @@ export async function preheatRunner(
   this._preheatActive += 1
   let preserveUnused = false
   const startedAt = Date.now()
+  const recordFailure = runnerFailureRecorder(runner, session.sessionKey, {
+    expectedStop: () => Boolean(session._plannedTeardown || session._replacing || session.runner !== runner),
+  })
   // `run` never rejects: concurrent callers share this promise via the map,
   // and a rejected shared promise would escape the first caller's handling.
   const run = (async (): Promise<PreheatOutcome> => {
@@ -310,6 +315,7 @@ export async function preheatRunner(
         )
       } catch (err) {
         if (!isPreheatDeadline(err)) throw err
+        recordFailure({ stage: 'preheat', error: err })
         log.warn('engine_preheat', {
           sessionKey: session.sessionKey,
           engine: runner.engineId,
@@ -322,6 +328,7 @@ export async function preheatRunner(
           try {
             await session.runner.shutdown()
           } catch (shutdownErr) {
+            recordFailure({ stage: 'shutdown', error: shutdownErr })
             preserveUnused = true
             log.warn(
               'engine_preheat shutdown after deadline failed',
@@ -358,6 +365,7 @@ export async function preheatRunner(
       })
       return 'started'
     } catch (err) {
+      recordFailure({ stage: 'preheat', error: err })
       log.warn('engine_preheat', {
         sessionKey: session.sessionKey,
         engine: runner.engineId,
@@ -367,7 +375,10 @@ export async function preheatRunner(
       })
       if (!isRemoteLane) {
         if ((session._activeTurnCount ?? 0) === 0) {
-          await session.runner.shutdown().catch(() => { preserveUnused = true })
+          await session.runner.shutdown().catch((error) => {
+            recordFailure({ stage: 'shutdown', error })
+            preserveUnused = true
+          })
         } else preserveUnused = true
       }
       return 'failed'
@@ -778,6 +789,7 @@ export async function shutdownAll(this: SessionLifecycleHost): Promise<void> {
   // clears the v3 sink singleton, otherwise late writes fall through
   // to the legacy local SQLite path that's permanently empty in v3.
   await this.awaitPendingPersistence()
+  await engineFailureJournal.drain()
   this.sessions.clear()
   // Phase 5:整体清空时同步清反查索引。
   this._sessionIdToKey.clear()
@@ -1247,7 +1259,12 @@ export async function prepareModelSwitch(
     transition.state = 'prepared'
     return { sourceModel, targetModel }
   } catch (error) {
-    if (session._modelSwitchTransition === transition) session._modelSwitchTransition = undefined
+    if (session._modelSwitchTransition === transition) {
+      if (!session._plannedTeardown) {
+        runnerFailureRecorder(session.runner, session.sessionKey)({ stage: 'handoff', error })
+      }
+      session._modelSwitchTransition = undefined
+    }
     throw error
   }
 }
@@ -1639,6 +1656,11 @@ export async function compactSession(
       releaseLock()
     }
   } catch (err) {
+    if (!session._plannedTeardown) {
+      runnerFailureRecorder(session.runner, session.sessionKey, { requestId: opts.requestId })({
+        stage: 'compact', error: err,
+      })
+    }
     contextCompactionsTotal.inc({ engine, strategy: 'failed', outcome: 'error' })
     throw err
   } finally {

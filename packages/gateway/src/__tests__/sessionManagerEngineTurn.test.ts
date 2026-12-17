@@ -1,4 +1,8 @@
 import './fixtures/isolatedGatewayHome.js'
+import { readFile } from 'node:fs/promises'
+import { join } from 'node:path'
+import { paths } from '@openclaude/storage'
+import { engineFailureJournal } from '../engine/failureJournal.js'
 import { MinimalPrivacyRunner } from './fixtures/minimalPrivacyRunner.js'
 import { promptPrivacyFingerprint } from '../promptPrivacyPolicy.js'
 import { encodeUpstreamRetryHint, TURN_LEASE_RENEW_PATH, PLATFORM_PROMPT_SLOTS_PATH } from '@openclaude/protocol';
@@ -616,6 +620,40 @@ function submitWithReplayLifecycle(
     { replayLifecycle: { clientMessageId, ...hooks } },
   );
 }
+
+test('engine error before exit survives partial settlement; malformed stdout stays out of both stores', async () => {
+  const captured = makeCapturingSink()
+  setV3MasterSinkSingleton(captured.sink)
+  try {
+    const sm = new SessionManager(makeConfigStub())
+    const trace = 'ab'.repeat(16)
+    const secret = 'model-output-do-not-copy'
+    const runner = new FakeCcbRunner((r) => setImmediate(() => {
+      r.emit('error', Object.assign(new Error('write failed'), { code: 'EPIPE', errno: -32 }))
+      for (let i = 0; i < 20; i++) {
+        r.emit('parse_error', { line: secret, err: new SyntaxError(`invalid JSON: ${secret}`) })
+      }
+      r.emitExit({ code: 137, signal: 'SIGKILL', crashed: true })
+    }))
+    const session = makeSession(runner, { channel: 'webchat', userId: 'user-1' })
+    await runOneTurnAttempt.call(sm as unknown as TurnRunnerHost, session, 'probe', () => {}, 'req', trace)
+    await sm.awaitPendingPersistence()
+    await engineFailureJournal.drain()
+    const raw = await readFile(join(paths.logsDir, 'engine-failures', 'failures.0.jsonl'), 'utf8')
+    const rows = raw.trim().split('\n').map(s => JSON.parse(s)).filter(row => row.traceId === trace)
+    assert.equal(rows[0].stage, 'runner')
+    assert.equal(rows[0].causes[0].code, 'EPIPE')
+    assert.equal(rows.filter(row => row.stage === 'parse').length, 1)
+    assert.equal(rows.find(row => row.stage === 'exit')?.signal, 'SIGKILL')
+    assert.equal(new Set(rows.map(row => row.attemptId)).size, 1)
+    assert.equal(captured.payloads.length, 1)
+    assert.equal(captured.payloads[0].runtimeEvents?.filter(e =>
+      (e.payload as { type?: string }).type === 'parse_error').length, 1)
+    assert.ok(!JSON.stringify(captured.payloads).includes(secret) && !raw.includes(secret))
+  } finally {
+    setV3MasterSinkSingleton(null)
+  }
+})
 
 test("logical-turn cancellation fences the gateway retry loop above one EngineTurnRun", async () => {
   const sm = new SessionManager(makeConfigStub());

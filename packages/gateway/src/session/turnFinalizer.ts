@@ -609,6 +609,13 @@ export async function finalizeTurnAttempt(
     return
   }
   state.detach()
+  if (result && (result.isError || result.staleResumeId || result.errorDetail !== undefined) &&
+      result.stopReason !== 'interrupted' && !isCcbUserCancellationDiagnostic(result.errorDetail, result.stopReason)) {
+    state.recordFailure?.({
+      stage: 'summary', error: result.errorDetail,
+      code: result.staleResumeId ? 'STALE_RESUME_ID' : result.errorClass, secondaryCode: result.errorKind,
+    })
+  }
   settleModelSwitchTransition(params, result)
   if (result?.staleResumeId) {
     await handleStaleResumeResult(state, params, deps, result)
@@ -625,6 +632,7 @@ export async function finalizeTurnAttempt(
   const isSlashCommand = isStringInput && userInputStr.trimStart().startsWith('/')
   const signals = state.turn ? state.turn.getPhantomSignals() : result!.phantomSignals
   if (!native && !terminalOverride && detectPhantomTurn(state, params, result, signals, isStringInput, isSlashCommand)) {
+    state.recordFailure?.({ stage: 'phantom' })
     await handlePhantomTurnOutcome(state, params, result)
     return
   }

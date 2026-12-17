@@ -62,6 +62,7 @@ export function retainTerminalError(
   const identity = `${status}\0${errorCode}\0${reason}`
   if (state.retainedTerminalErrors.has(identity)) return
   state.retainedTerminalErrors.add(identity)
+  state.recordFailure?.({ stage: 'terminal', code: errorCode, error: reason })
   params.retryRuntimeEvents.push({
     ordinal: takeDurableEventOrdinal(params.session),
     observedAt: Date.now(),
@@ -352,6 +353,7 @@ export function requestTerminalPersistenceFlow(args: {
         status === 'interrupted' && errorCode === 'USER_CANCELLED' ? 'user' : 'system',
       )
     } catch (interruptErr) {
+      state.recordFailure?.({ stage: 'interrupt', error: interruptErr })
       log.debug('cooperative runner.interrupt failed', {
         sessionKey: params.session.sessionKey,
         err: String(interruptErr),
@@ -379,6 +381,7 @@ export function requestTerminalPersistenceFlow(args: {
     try {
       await runner.shutdown()
     } catch (err) {
+      state.recordFailure?.({ stage: 'shutdown', error: err })
       retainTerminalError(state, params, 'crashed', `runner shutdown failed: ${String(err)}`, 'RUNNER_SHUTDOWN_FAILED')
     }
     await deps.awaitBoundedOutputDrain(runner, params.session)
@@ -401,6 +404,7 @@ export function handleRunnerErrorEvent(
 ): void {
   const plannedAtError = deps.shouldClassifyExitAsServiceRestart(params.session, state.runnerExitInfo)
   const admissionCodeAtError = plannedAtError ? undefined : extractRemoteAdmissionErrorCode(err)
+  if (!plannedAtError) state.recordFailure?.({ stage: 'runner', error: err, code: admissionCodeAtError })
   retainTerminalError(
     state,
     params,
@@ -440,6 +444,9 @@ export function handleRunnerExitEvent(
 ): void {
   state.runnerExitInfo = { signal: info.signal, crashed: info.crashed }
   if (!info.crashed && info.code === 0 && info.signal == null) return
+  if (!deps.shouldClassifyExitAsServiceRestart(params.session, info)) {
+    state.recordFailure?.({ stage: 'exit', exitCode: info.code, signal: info.signal })
+  }
   const flushP = new Promise<void>((resolveFlush) => {
     setTimeout(() => {
       if (state.turn?.finalized || state.terminalPersistenceClaim !== 'none') {

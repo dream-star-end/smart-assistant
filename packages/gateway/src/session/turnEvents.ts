@@ -259,6 +259,7 @@ function dispatchEngineEvent(
   const { session, onEvent } = params
   updatePhaseTrackingForEngineEvent(state, params, e, clearStartupPhase, stopThinkingStatus)
   if (e.kind === 'turn_status' && e.status && typeof e.status === 'object' && e.status.status === 'retrying') {
+    state.recordFailure?.({ stage: 'retry', retry: e.status.retry.attempt })
     handleRetryingTurnStatus(params, e.status.retry)
     return
   }
@@ -312,6 +313,7 @@ function dispatchEngineEvent(
     return
   }
   if (e.kind === 'error') {
+    state.recordFailure?.({ stage: 'stream', error: e.error, code: e.errorCode, secondaryCode: e.errorClass })
     state.pendingAttemptError = e
     return
   }
@@ -324,6 +326,7 @@ export function createTurnEventHandlers(
   deps: TurnRunnerDeps,
 ): TurnEventHandlers {
   const { session, onEvent, traceId, retryRuntimeEvents } = params
+  let retainedParseError = false
   const emitStartupPhase = (status: 'engine_starting' | 'engine_resuming'): void => {
     state.startupPhaseActive = true
     onEvent({ kind: 'turn_status', status })
@@ -376,22 +379,26 @@ export function createTurnEventHandlers(
       if (!state.detached) emitStartupPhase(info?.resumed ? 'engine_resuming' : 'engine_starting')
     },
     handleParseError: (payload) => {
+      // Malformed stdout can loop at line speed. Retain the first observation
+      // per attempt, never a copy of the actual model/tool response.
+      if (retainedParseError) return
+      retainedParseError = true
       const rawError = payload.err ?? payload.error
-      const err = rawError instanceof Error ? rawError : undefined
+      const bytes = typeof payload.line === 'string' ? Buffer.byteLength(payload.line) : undefined
+      state.recordFailure?.({ stage: 'parse', error: rawError, bytes })
       retryRuntimeEvents.push({
         ordinal: takeDurableEventOrdinal(session),
         observedAt: Date.now(),
         source: 'gateway',
         payload: {
           type: 'parse_error',
-          line: payload.line,
-          error: err?.message ?? String(rawError ?? 'unknown parse error'),
+          bytes,
+          error: 'ENGINE_PARSE_ERROR',
         },
       })
-      log.warn('ccb stdout parse_error', {
+      log.warn('engine stdout parse_error', {
         sessionKey: session.sessionKey,
-        msg: err?.message,
-        sample: payload.line?.slice(0, 200),
+        engine: session.runner.engineId, bytes,
         ...(traceId ? { traceId } : {}),
       })
     },

@@ -357,6 +357,28 @@ function makeCreateOpts(overrides: Partial<EngineCreateOpts> = {}): EngineCreate
 }
 
 describe('OCV5-915 P3-1: Dual-Pool Live Wiring, ES Proxy Facade & CreditBudgetGuard', () => {
+  for (const poolKind of ['local_pool', 'remote_pool'] as const) {
+    it(`retains the original rejected summary exactly once before ${poolKind} turns it into null`, async () => {
+      const error = Object.assign(new Error('upstream rejected'), { code: 'ECONNRESET' })
+      const base = new DuckTypedLiveAdapter(
+        { engineId: 'codex', model: 'gpt-6-luna' }, async () => { throw error },
+      )
+      const wrapped = wrapEngineWithUnifiedPoolDriver(base, {
+        engineId: 'codex', poolKind, opts: makeCreateOpts({ model: 'gpt-6-luna' }),
+      })
+      const causes: unknown[] = []
+      const run = wrapped.submitTurn({
+        input: 'probe', requestId: `req_evidence_${poolKind}`, turnKey: FIXED_TURN_KEY,
+        onEvent: () => {}, sessionTotals: { totalCostUSD: 0, turns: 0 }, toolUseIdToName: new Map(),
+        onEngineFailure: issue => { if (issue.stage === 'summary_rejected') causes.push(issue.error) },
+      })
+      await run.submitted
+      assert.equal(await run.summary, null)
+      assert.equal(causes.length, 1)
+      assert.equal(causes[0], error)
+    })
+  }
+
   it('createEngine wraps local & remote adapters via L2 hook preserving instanceof, duck-typed methods, TurnParams, and emitting TurnReceiptV5', async () => {
     const baseLocal = new DuckTypedLiveAdapter(
       { engineId: 'antigravity', model: 'gemini-3-pro' },
