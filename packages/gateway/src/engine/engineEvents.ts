@@ -379,7 +379,7 @@ export interface TurnSummary {
    *  逐字段复制,sessionManager 直读本字段派生 outbound.error.code。 */
   errorClass?: ClassifiedErrorCode
   /** OCP-03 canonical 4-class terminal error classification (PERMANENT / RETRYABLE / REAUTH / RESYNC). */
-  ocpErrorClass?: EngineTerminalErrorClass
+  readonly ocpErrorClass?: EngineTerminalErrorClass
   /** Complete engine-reported error object/string, never truncated. */
   errorDetail?: string
   /** 底座报告 --resume/thread id 已失效(CCB: "No conversation found with

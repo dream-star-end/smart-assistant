@@ -204,7 +204,7 @@ export function runOcp07IdleConsolidationCycle(options: Ocp07IdleConsolidationOp
     const existing = groups.get(groupKey)
     if (!existing && groups.size >= maxCandidates) { stopReason = 'budget_candidates'; break }
     scannedItems++
-    const group = existing ?? { namespace: item.namespace, entityKey: item.entityKey, sources: new Map(), oldestValue: item.summary, oldestAt: item.occurredAt, conflict: false, indices: [] }
+    const group: ClusterGroup & { indices: number[] } = existing ?? { namespace: item.namespace, entityKey: item.entityKey, sources: new Map(), oldestValue: item.summary, oldestAt: item.occurredAt, conflict: false, indices: [] }
     group.indices.push(idx)
     if (existing?.sources.has(item.id)) { groups.set(groupKey, group); continue }
     group.sources.set(item.id, item.sourceRef)
