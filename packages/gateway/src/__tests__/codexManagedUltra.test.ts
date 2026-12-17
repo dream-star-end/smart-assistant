@@ -16,7 +16,14 @@ import type { CodexRpcTransportHost } from '../engine/codexRpcTransport.js'
 import { allowsUltraTurn } from '../inbound/precheck.js'
 import { buildLeaderSubmitOptions } from '../inbound/finalizeInbound.js'
 import { buildTurnStartParams, type CodexTurnExecutionHost } from '../engine/codexTurnExecution.js'
-import { codexLeafRestrictions, unavailableNativeEffort } from '../engine/nativeAdmission.js'
+import {
+  CODEX_ULTRA_NATIVE_MULTI_AGENT_ARGS,
+  allowsLocalUltraNativeMultiAgent,
+  codexLeafRestrictions,
+  unavailableNativeEffort,
+} from '../engine/nativeAdmission.js'
+import { EventEmitter } from 'node:events'
+import { PassThrough } from 'node:stream'
 
 function personal(fn: () => Promise<void>) {
   const prior = process.env.OC_SELFHOST_ENGINE_LOCAL_TURNS
@@ -182,4 +189,125 @@ test('the personal chat frame scopes Ultra to one eligible local turn only', () 
   }
   delete process.env.OC_SELFHOST_ENGINE_LOCAL_TURNS
   assert.ok(!eligible('gpt-6.3-astra'))
+}))
+
+test('personal local Ultra opts into native multi-agent v2 only on eligible Ultra turns and recycles across transitions', () => personal(async () => {
+  for (const model of ['gpt-6.3-astra', 'gpt-6.2-sol']) {
+    assert.equal(allowsLocalUltraNativeMultiAgent({ model, ultra: true }), true)
+    assert.equal(allowsLocalUltraNativeMultiAgent({ model, ultra: false }), false)
+    assert.equal(allowsLocalUltraNativeMultiAgent({ model, ultra: true, remote: true }), false)
+    assert.equal(allowsLocalUltraNativeMultiAgent({ model, ultra: true, readOnly: true }), false)
+    assert.equal(allowsLocalUltraNativeMultiAgent({ model, ultra: true, hermeticNoTools: true }), false)
+    assert.equal(allowsLocalUltraNativeMultiAgent({ model, ultra: true, assistantOrchestrator: true }), false)
+    assert.equal(allowsLocalUltraNativeMultiAgent({ model, ultra: true, delegationDepth: 1 }), false)
+  }
+  for (const model of ['gpt-6.3-astra-400k', 'gpt-6.3-astra-1m', 'gpt-6.2-sol-remote', 'gpt-6-luna']) {
+    assert.equal(allowsLocalUltraNativeMultiAgent({ model, ultra: true }), false)
+  }
+
+  const spawns: string[][] = []
+  const methods: string[] = []
+  let fakePid = 50_000
+  const runner = new CodexAppServerRunner({
+    sessionKey: `agent:main:webchat:dm:${randomUUID()}`,
+    agentId: 'main',
+    cwd: '/tmp',
+    model: 'gpt-6.3-astra',
+    effortLevel: 'max',
+  })
+  const r = runner as unknown as {
+    getSpawnFn: () => unknown
+  }
+  r.getSpawnFn = () => (_bin: string, args: string[]) => {
+    spawns.push([...args])
+    const proc = Object.assign(new EventEmitter(), {
+      pid: ++fakePid,
+      killed: false,
+      exitCode: null as number | null,
+      signalCode: null as NodeJS.Signals | null,
+      stdin: new PassThrough(),
+      stdout: new PassThrough(),
+      stderr: new PassThrough(),
+      kill(signal?: NodeJS.Signals) {
+        if (proc.exitCode !== null || proc.signalCode !== null) return true
+        proc.killed = true
+        proc.signalCode = signal ?? 'SIGTERM'
+        queueMicrotask(() => proc.emit('close', null, proc.signalCode))
+        return true
+      },
+    })
+    let buf = ''
+    let activeThread = 'thr-1'
+    let turnSeq = 0
+    proc.stdin.on('data', (chunk: Buffer) => {
+      buf += chunk.toString('utf8')
+      let nl = buf.indexOf('\n')
+      while (nl >= 0) {
+        const line = buf.slice(0, nl).trim()
+        buf = buf.slice(nl + 1)
+        if (line) {
+          const msg = JSON.parse(line) as { id?: number; method?: string; params?: Record<string, unknown> }
+          if (msg.method) methods.push(msg.method)
+          if (msg.id !== undefined) {
+            if (msg.method === 'initialize') {
+              proc.stdout.write(`${JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { userAgent: 'codex/0.177.3' } })}\n`)
+            } else if (msg.method === 'thread/start') {
+              proc.stdout.write(`${JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { thread: { id: activeThread } } })}\n`)
+            } else if (msg.method === 'thread/resume') {
+              activeThread = String(msg.params?.threadId ?? activeThread)
+              proc.stdout.write(`${JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { thread: { id: activeThread } } })}\n`)
+            } else if (msg.method === 'turn/start') {
+              const turnId = `turn-${++turnSeq}`
+              proc.stdout.write(`${JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { turn: { id: turnId } } })}\n`)
+              queueMicrotask(() => {
+                proc.stdout.write(`${JSON.stringify({
+                  jsonrpc: '2.0',
+                  method: 'turn/completed',
+                  params: { threadId: activeThread, turnId, turn: { id: turnId, status: 'completed' } },
+                })}\n`)
+              })
+            }
+          }
+        }
+        nl = buf.indexOf('\n')
+      }
+    })
+    return proc
+  }
+
+  try {
+    // Turn 1: ordinary max -> all native multi-agent switches disabled
+    await runner.submit('ordinary max', randomUUID())
+    assert.equal(spawns.length, 1)
+    assert.ok(spawns[0]!.includes('agents.enabled=false'))
+    assert.ok(spawns[0]!.includes('features.multi_agent=false'))
+    assert.ok(spawns[0]!.includes('features.multi_agent_v2=false'))
+    assert.ok(!spawns[0]!.includes('agents.enabled=true'))
+
+    // Turn 2: Ultra -> respawns with native multi-agent v2 enabled & resumes thread
+    await runner.submit('first ultra', randomUUID(), { effort: 'ultra', team: false })
+    assert.equal(spawns.length, 2)
+    for (const flag of CODEX_ULTRA_NATIVE_MULTI_AGENT_ARGS.filter((v) => v !== '-c')) {
+      assert.ok(spawns[1]!.includes(flag), `missing ${flag}`)
+    }
+    assert.ok(!spawns[1]!.includes('agents.enabled=false'))
+    assert.ok(methods.includes('thread/resume'))
+
+    // Turn 3: consecutive Ultra -> reuses warm multi-agent process without respawn
+    await runner.submit('second ultra', randomUUID(), { effort: 'ultra', team: true })
+    assert.equal(spawns.length, 2)
+
+    // Turn 4: back to max -> respawns with native multi-agent switches disabled
+    await runner.submit('back to max', randomUUID())
+    assert.equal(spawns.length, 3)
+    assert.ok(spawns[2]!.includes('agents.enabled=false'))
+    assert.ok(spawns[2]!.includes('features.multi_agent=false'))
+    assert.ok(spawns[2]!.includes('features.multi_agent_v2=false'))
+    assert.ok(!spawns[2]!.includes('agents.enabled=true'))
+  } finally {
+    await runner.shutdown()
+  }
+
+  Reflect.deleteProperty(process.env, 'OC_SELFHOST_ENGINE_LOCAL_TURNS')
+  assert.equal(allowsLocalUltraNativeMultiAgent({ model: 'gpt-6.3-astra', ultra: true }), false)
 }))

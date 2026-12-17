@@ -17,8 +17,15 @@ import {
   shouldOmitPlatformMcp,
 } from '../codexLaunchOverrides.js'
 import type { RepoSnapshot } from '../sessionRepoWorkspace.js'
-import { codexLeafRestrictions, supportsLocalUltra } from './nativeAdmission.js'
+import { isRegisteredAssistantOrchestrator } from './assistantOrchestratorHook.js'
+import {
+  CODEX_ULTRA_NATIVE_MULTI_AGENT_ARGS,
+  allowsLocalUltraNativeMultiAgent,
+  codexLeafRestrictions,
+  supportsLocalUltra,
+} from './nativeAdmission.js'
 import { managedProcessFor } from './codexManagedTurn.js'
+import { isUltraTurn } from './engineAdapter.js'
 import { buildAdvisorReadOnlyArgs, readAdvisorReadOnlyConfig } from './codexAdvisorReadOnly.js'
 import {
   asRecord,
@@ -81,6 +88,7 @@ export interface CodexRpcTransportHost {
   nativeDelegation?: CodexAppServerRunner['nativeDelegation']
   advisorReadOnly: CodexAppServerRunner['advisorReadOnly']
   spawnedAdvisorReadOnly: CodexAppServerRunner['spawnedAdvisorReadOnly']
+  spawnedNativeMultiAgent: CodexAppServerRunner['spawnedNativeMultiAgent']
   advisorReadOnlyConfig: CodexAppServerRunner['advisorReadOnlyConfig']
   platformGoal: CodexAppServerRunner['platformGoal']
   platformGoalInitialized: CodexAppServerRunner['platformGoalInitialized']
@@ -497,6 +505,7 @@ export async function shutdown(
   this.syncedPlatformGoal = null
   if (this.proc === proc) this.proc = null
   this.spawnedProviderSignature = null
+  this.spawnedNativeMultiAgent = null
   this.stdoutBuf = ''
   this.emittedToolUseIds.clear()
   if (!preserveNativeUsage) {
@@ -515,6 +524,7 @@ export async function ensureSpawnedInternal(
   effectiveCwd: string,
 ): Promise<void> {
   let generation = this._preheatGeneration
+  const turnCollabPolicy = this.currentCollabAgentPolicy
   if (this.proc && !this.proc.killed && this.initialized) return
   if (this.proc && !this.proc.killed && !this.initialized) {
     log.warn('codex app-server alive but uninitialized — replacing process', {
@@ -583,12 +593,23 @@ export async function ensureSpawnedInternal(
   const effortArgs = codexReasoningEffortConfig(this.opts.model, this.effortLevel)
   const reasoningSummaryArgs = buildCodexReasoningSummaryArgs(this.opts.agentProvider, hostEnv)
   const managed = managedProcessFor(this)
-  const platformOnly = !managed && !this.opts.remote && supportsLocalUltra(this.opts.model)
+  const nativeMultiAgent = !managed && allowsLocalUltraNativeMultiAgent({
+    model: this.opts.model,
+    ultra: isUltraTurn(turnCollabPolicy),
+    remote: Boolean(this.opts.remote),
+    readOnly: this.advisorReadOnly,
+    hermeticNoTools: this.opts.hermeticNoTools,
+    assistantOrchestrator: isRegisteredAssistantOrchestrator(this.opts.sessionKey),
+    delegationDepth: this.opts.delegationDepth,
+  })
+  const platformOnly = !managed && !nativeMultiAgent && !this.opts.remote && supportsLocalUltra(this.opts.model)
   const multiAgentDisableArgs = managed
     ? ['features.hooks=true', 'agents.enabled=true', 'features.multi_agent=true',
         'features.multi_agent_v2=true', 'agents.max_depth=1', 'agents.max_threads=3']
         .flatMap(setting => ['-c', setting])
-    : platformOnly ? [] : buildCodexMultiAgentDisableArgs(hostEnv)
+    : nativeMultiAgent
+      ? [...CODEX_ULTRA_NATIVE_MULTI_AGENT_ARGS]
+      : platformOnly ? [] : buildCodexMultiAgentDisableArgs(hostEnv)
   const requestUserInputArgs = this.opts.hermeticNoTools
     ? []
     : ['-c', 'features.default_mode_request_user_input=true']
@@ -635,6 +656,7 @@ export async function ensureSpawnedInternal(
   this.proc = proc
   managed?.attach(proc)
   this.spawnedAdvisorReadOnly = this.advisorReadOnly
+  this.spawnedNativeMultiAgent = nativeMultiAgent
   proc.stdin.on('error', (err: NodeJS.ErrnoException) => {
     if (this.proc !== proc) return
     log.warn('codex app-server stdin error', {

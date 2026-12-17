@@ -26,7 +26,8 @@ import {
   type CodexTokenBreakdown,
   type JsonRpcCallError,
 } from './codexAppServerProtocol.js'
-import { supportsLocalUltra } from './nativeAdmission.js'
+import { allowsLocalUltraNativeMultiAgent, supportsLocalUltra } from './nativeAdmission.js'
+import { managedProcessFor } from './codexManagedTurn.js'
 import { ultraTurnParams } from './codexManagedUltra.js'
 import { CodexNativeDelegation } from './codexNativeDelegation.js'
 import type { CodexAppServerRunner } from './codexAppServerRunner.js'
@@ -83,6 +84,7 @@ export interface CodexTurnExecutionHost {
   _serviceTier: CodexAppServerRunner['_serviceTier']
   advisorReadOnly: CodexAppServerRunner['advisorReadOnly']
   spawnedAdvisorReadOnly: CodexAppServerRunner['spawnedAdvisorReadOnly']
+  spawnedNativeMultiAgent: CodexAppServerRunner['spawnedNativeMultiAgent']
   advisorReadOnlyConfig: CodexAppServerRunner['advisorReadOnlyConfig']
   nativeContext: CodexAppServerRunner['nativeContext']
   outputDrainPromise: CodexAppServerRunner['outputDrainPromise']
@@ -439,6 +441,16 @@ export async function runTurn(
   }
   try {
     const assistantOrchestrator = isRegisteredAssistantOrchestrator(this.opts.sessionKey)
+    const managed = Boolean(managedProcessFor(this))
+    const wantNativeMultiAgent = !managed && allowsLocalUltraNativeMultiAgent({
+      model: this.opts.model,
+      ultra: isUltraTurn(collabAgentPolicy),
+      remote: Boolean(this.opts.remote),
+      readOnly,
+      hermeticNoTools: this.opts.hermeticNoTools,
+      assistantOrchestrator,
+      delegationDepth: this.opts.delegationDepth,
+    })
     const prevAssistantOrchestrator =
       this.cachedOverrides !== null
         ? Boolean(this.cachedOverrides.assistantOrchestrator)
@@ -447,6 +459,9 @@ export async function runTurn(
       this.proc &&
       !this.proc.killed &&
       ((this.spawnedAdvisorReadOnly !== null && this.spawnedAdvisorReadOnly !== readOnly) ||
+        (!managed &&
+          this.spawnedNativeMultiAgent !== null &&
+          this.spawnedNativeMultiAgent !== wantNativeMultiAgent) ||
         (prevAssistantOrchestrator !== undefined &&
           prevAssistantOrchestrator !== assistantOrchestrator) ||
         (this.spawnedProviderSignature !== null &&
@@ -465,12 +480,12 @@ export async function runTurn(
         }
       }
     }
-    this.currentCollabAgentPolicy = collabAgentPolicy
     if (this.pendingConsultRespawn) {
       this.pendingConsultRespawn = false
       await this.shutdown()
       this.shuttingDown = false
     }
+    this.currentCollabAgentPolicy = collabAgentPolicy
     const reusedProcess = Boolean(this.proc && this.initialized && !this.staleProcGeneration)
     await this.ensureSpawned(repoSnap, effectiveCwd)
     // shutdown/respawn clears the previous policy. Use the queued turn, not

@@ -398,6 +398,8 @@ export class CodexAppServerRunner extends EventEmitter {
   private advisorReadOnly = false
   /** Tool/MCP schemas are process-scoped, so both policy transitions recycle. */
   private spawnedAdvisorReadOnly: boolean | null = null
+  /** Native multi-agent v2 switches are process-scoped; Ultra <-> non-Ultra recycles cleanly. */
+  private spawnedNativeMultiAgent: boolean | null = null
   private advisorReadOnlyConfig: Record<string, unknown> | undefined
   /**
    * USER_CANCELLED 只发 turn/interrupt、不杀进程。合作式 summary 到达后
@@ -1256,6 +1258,7 @@ export class CodexAppServerRunner extends EventEmitter {
     this.wakeRetryBackoffOnProcGone()
     this.proc = null
     this.spawnedProviderSignature = null
+    this.spawnedNativeMultiAgent = null
     this.resetInitializedState()
     this.attached = false
     if (!remote) {

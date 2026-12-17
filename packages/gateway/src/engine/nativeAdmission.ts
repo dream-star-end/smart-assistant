@@ -9,10 +9,39 @@ export function denyNativeAtDepth(depth?: number): boolean {
 }
 
 // Codex 0.177 still exposes spawn_agent with only multi_agent_v2 disabled.
-// Use all three switches for the ordinary local runner. The managed worker
-// has a separate broker. This does not affect platform delegate_task.
+// Keep all three switches disabled for non-Ultra/leaf local runners. Eligible
+// personal Ultra turns opt into Codex's native multi-agent v2 runtime with
+// depth=1 and bounded concurrency; commercial runs stay unaffected.
 export function supportsLocalUltra(model: unknown) {
   return isEngineLocalTurnExempt() && isCodexManagedProbeModel(model)
+}
+
+export interface LocalUltraNativeMultiAgentContext {
+  model: unknown
+  ultra: boolean
+  remote?: boolean
+  readOnly?: boolean
+  hermeticNoTools?: boolean
+  assistantOrchestrator?: boolean
+  delegationDepth?: number
+}
+
+export const CODEX_ULTRA_NATIVE_MULTI_AGENT_ARGS: readonly string[] = Object.freeze([
+  'agents.enabled=true',
+  'features.multi_agent=true',
+  'features.multi_agent_v2=true',
+  'agents.max_depth=1',
+  'agents.max_threads=6',
+].flatMap((setting) => ['-c', setting]))
+
+export function allowsLocalUltraNativeMultiAgent(ctx: LocalUltraNativeMultiAgentContext): boolean {
+  return ctx.ultra &&
+    supportsLocalUltra(ctx.model) &&
+    !ctx.remote &&
+    !ctx.readOnly &&
+    !ctx.hermeticNoTools &&
+    !ctx.assistantOrchestrator &&
+    (ctx.delegationDepth ?? 0) === 0
 }
 
 export function codexLeafRestrictions(depth?: number, platformOnly = false): string[] {
