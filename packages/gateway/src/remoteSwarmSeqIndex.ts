@@ -8,15 +8,17 @@ import { constants as fsConstants } from 'node:fs'
 import { type FileHandle, lstat, open } from 'node:fs/promises'
 import { join } from 'node:path'
 import { StringDecoder } from 'node:string_decoder'
+import { createLimitRegistry, type LimitOnHit, type LimitTier } from '@openclaude/kernel'
 import { truncateUtf8Safe } from './payloadOffloadGate.js'
 import { type BoardPostRecord, parseSingleBoardLine } from './remoteSwarmLocks.js'
 
-export const MAX_READ_BOARD_SEQS = 50
+const _lim = createLimitRegistry(), reg = (id: string, value: number, unit: string, rationale: string, tier: LimitTier = 'L1_protocol', onHit: LimitOnHit = 'fail_loud') => (_lim.register({ id, domain: 'gateway.remote_swarm_seq_index', tier, unit, rationale, onHit, owner: 'gateway', value }), _lim.resolve(id))
+export const MAX_READ_BOARD_SEQS = reg('gateway.remote_swarm_seq_index.max_read_board_seqs', 50, 'seqs', 'Maximum board sequence IDs requested in one read_board call', 'L1_protocol', 'truncate_with_ref')
 export const DEFAULT_READ_BOARD_MAX_BYTES = 32 * 1024
-export const MAX_READ_BOARD_MAX_BYTES = 128 * 1024
-const MAX_INDEXED_BOARD_POSTS = 20_000
+export const MAX_READ_BOARD_MAX_BYTES = reg('gateway.remote_swarm_seq_index.max_read_board_max_bytes', 128 * 1024, 'bytes', 'Maximum serialized JSON byte budget for read_board responses', 'L1_protocol', 'truncate_with_ref')
+const MAX_INDEXED_BOARD_POSTS = reg('gateway.remote_swarm_seq_index.max_indexed_board_posts', 20_000, 'posts', 'In-memory board seq-to-offset index capacity before evicting oldest entries', 'L0_physical', 'truncate_with_ref')
 const SCAN_CHUNK_BYTES = 256 * 1024
-const MAX_SINGLE_LINE_BYTES = 4 * 1024 * 1024
+const MAX_SINGLE_LINE_BYTES = reg('gateway.remote_swarm_seq_index.max_single_line_bytes', 4 * 1024 * 1024, 'bytes', 'Maximum single JSONL board line size read into memory', 'L0_physical')
 
 interface BoardSeqIndexCache {
   dev: number

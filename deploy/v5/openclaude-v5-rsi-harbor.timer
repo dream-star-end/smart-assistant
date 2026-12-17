@@ -1,0 +1,13 @@
+# RSI Harbor periodic replay timer (every 6 hours at :15 past 00/06/12/18).
+[Unit]
+Description=Run OpenClaude v5 RSI Harbor deterministic replay every 6 hours
+
+[Timer]
+OnCalendar=*-*-* 00/6:15:00
+AccuracySec=5min
+RandomizedDelaySec=120
+Persistent=true
+Unit=openclaude-v5-rsi-harbor.service
+
+[Install]
+WantedBy=timers.target

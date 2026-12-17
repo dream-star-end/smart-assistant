@@ -1,6 +1,7 @@
 import { createHmac, randomBytes } from 'node:crypto'
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
+import { createLimitRegistry, type LimitOnHit, type LimitTier } from '@openclaude/kernel'
 import type {
   EdgeAnalyticsEventStat,
   EdgeAnalyticsTopPath,
@@ -9,11 +10,13 @@ import type {
   EnhancedSiteAnalyticsResponse,
 } from './edgeSharedTypes.js'
 
-const MAX_RETAINED_DAYS = 90
-const MAX_VISITOR_HASHES_PER_DAY = 5_000
-const MAX_PATHS_PER_DAY = 200
-const MAX_REFERERS_PER_DAY = 100
-const MAX_EVENTS_PER_DAY = 200
+const _lim = createLimitRegistry(), reg = (id: string, value: number, unit: string, rationale: string, tier: LimitTier = 'L2_budget', onHit: LimitOnHit = 'truncate_with_ref') => (_lim.register({ id, domain: 'commercial.sites_edge_analytics', tier, unit, rationale, onHit, owner: 'commercial-sites', value }), _lim.resolve(id))
+
+const MAX_RETAINED_DAYS = reg('commercial.sites_edge_analytics.max_retained_days', 90, 'days', 'Maximum days retained in per-site edge analytics store')
+const MAX_VISITOR_HASHES_PER_DAY = reg('commercial.sites_edge_analytics.max_visitor_hashes_per_day', 5_000, 'visitors', 'Daily unique visitor hash cap per site to bound memory')
+const MAX_PATHS_PER_DAY = reg('commercial.sites_edge_analytics.max_paths_per_day', 200, 'paths', 'Daily distinct URL paths tracked per site')
+const MAX_REFERERS_PER_DAY = reg('commercial.sites_edge_analytics.max_referers_per_day', 100, 'referers', 'Daily distinct external referers tracked per site')
+const MAX_EVENTS_PER_DAY = reg('commercial.sites_edge_analytics.max_events_per_day', 200, 'events', 'Daily distinct custom event names tracked per site')
 const FLUSH_INTERVAL_MS = 5_000
 
 const BOT_UA_RE =

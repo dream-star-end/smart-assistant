@@ -1,5 +1,12 @@
 import { type IncomingMessage, type ServerResponse, request as httpRequest } from 'node:http'
 import { request as httpsRequest } from 'node:https'
+import { createLimitRegistry, type LimitOnHit, type LimitTier } from '@openclaude/kernel'
+import {
+  DEFAULT_STREAMING_PROXY_MAX_WALL_MS,
+  createStreamingProxyTimers,
+  handleProxyUpstreamError,
+  pipeProxyUpstreamResponse,
+} from './edgeClientHelpers.js'
 import {
   type EdgeMetaEnvelope,
   SITE_EDGE_PREFIX,
@@ -137,13 +144,15 @@ export interface SitesEdgeClient {
   }): Promise<Buffer>
 }
 
-const EDGE_REQUEST_TIMEOUT_MS = 30_000
-const EDGE_CRON_REQUEST_TIMEOUT_MS = 65_000
-export const EDGE_BUNDLE_PUSH_MIN_TIMEOUT_MS = 120_000
-export const EDGE_BUNDLE_PUSH_MAX_TIMEOUT_MS = 210_000
-export const EDGE_TRANSFER_REQUEST_TIMEOUT_MS = 120_000
-const MAX_RESPONSE_BODY_BYTES = 1024 * 1024
-export const MAX_BUNDLE_RESPONSE_BYTES = 128 * 1024 * 1024
+const _lim = createLimitRegistry(), reg = (id: string, value: number, unit: string, rationale: string, tier: LimitTier = 'L1_protocol', onHit: LimitOnHit = 'fail_loud') => (_lim.register({ id, domain: 'commercial.sites_edge_client', tier, unit, rationale, onHit, owner: 'commercial-sites', value }), _lim.resolve(id))
+
+const EDGE_REQUEST_TIMEOUT_MS = reg('commercial.sites_edge_client.edge_request_timeout_ms', 30_000, 'ms', 'Default HTTP request timeout to site edge node')
+const EDGE_CRON_REQUEST_TIMEOUT_MS = reg('commercial.sites_edge_client.edge_cron_request_timeout_ms', 65_000, 'ms', 'HTTP request timeout for invoking site cron endpoint on edge node')
+export const EDGE_BUNDLE_PUSH_MIN_TIMEOUT_MS = reg('commercial.sites_edge_client.edge_bundle_push_min_timeout_ms', 120_000, 'ms', 'Minimum HTTP upload timeout floor for site bundle pushes', 'L2_budget')
+export const EDGE_BUNDLE_PUSH_MAX_TIMEOUT_MS = reg('commercial.sites_edge_client.edge_bundle_push_max_timeout_ms', 210_000, 'ms', 'Maximum HTTP upload timeout ceiling for site bundle pushes', 'L2_budget')
+export const EDGE_TRANSFER_REQUEST_TIMEOUT_MS = reg('commercial.sites_edge_client.edge_transfer_request_timeout_ms', 120_000, 'ms', 'HTTP transfer timeout for bundle pull and DB backup/restore', 'L2_budget')
+const MAX_RESPONSE_BODY_BYTES = reg('commercial.sites_edge_client.max_response_body_bytes', 1024 * 1024, 'bytes', 'Maximum buffered JSON/text response body from edge control-plane API', 'L0_physical')
+export const MAX_BUNDLE_RESPONSE_BYTES = reg('commercial.sites_edge_client.max_bundle_response_bytes', 128 * 1024 * 1024, 'bytes', 'Maximum buffered site bundle download payload from edge node', 'L0_physical')
 const MAX_DB_BACKUP_RESPONSE_BYTES = SITE_DB_MAX_BACKUP_BYTES
 
 export function computeEdgeBundlePushTimeoutMs(bundleBytes: number): number {
@@ -230,129 +239,6 @@ function throwEdgeHttpError(status: number, rawBuf: Buffer): never {
     throw new SitesError(mappedCode, parsedMsg || `边缘节点拒绝请求 (HTTP ${status})`, status, false)
   }
   throw new SitesError('EDGE_UNAVAILABLE', parsedMsg || `站点边缘节点异常 (HTTP ${status})`, 502, true)
-}
-
-function writeProxyResponseHeaders(
-  res: ServerResponse,
-  upRes: IncomingMessage,
-  noIndex?: boolean,
-): number {
-  const status = upRes.statusCode ?? 502
-  const ct = String(upRes.headers['content-type'] ?? 'application/json; charset=utf-8')
-  const isSse = ct.toLowerCase().includes('text/event-stream')
-  res.statusCode = status
-  res.setHeader('Content-Type', ct)
-  res.setHeader('X-Content-Type-Options', 'nosniff')
-  res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin')
-  if (noIndex) res.setHeader('X-Robots-Tag', 'noindex, nofollow')
-  if (isSse) {
-    res.setHeader('Cache-Control', 'no-cache, no-transform')
-    res.setHeader('Connection', 'keep-alive')
-    res.setHeader('X-Accel-Buffering', 'no')
-    res.flushHeaders?.()
-  } else {
-    res.setHeader('Cache-Control', 'no-store')
-  }
-  return status
-}
-
-function pipeProxyUpstreamResponse(
-  upRes: IncomingMessage,
-  res: ServerResponse,
-  noIndex: boolean | undefined,
-  finish: (status: number) => void,
-  onActivity?: () => void,
-): void {
-  const status = writeProxyResponseHeaders(res, upRes, noIndex)
-  if (res.writableEnded || res.destroyed) {
-    upRes.destroy()
-    finish(499)
-    return
-  }
-
-  let waitingDrain = false
-  const onDrain = () => {
-    waitingDrain = false
-    if (!upRes.destroyed) upRes.resume()
-  }
-  const cleanup = () => {
-    res.removeListener('drain', onDrain)
-    res.removeListener('close', onDownstreamClose)
-    res.removeListener('error', onDownstreamClose)
-  }
-  const onDownstreamClose = () => {
-    cleanup()
-    if (!res.writableEnded) {
-      upRes.destroy()
-      finish(499)
-    }
-  }
-  res.once('close', onDownstreamClose)
-  res.once('error', onDownstreamClose)
-
-  upRes.on('data', (chunk: Buffer) => {
-    onActivity?.()
-    if (res.writableEnded || res.destroyed) {
-      upRes.destroy()
-      return
-    }
-    if (!res.write(chunk) && !waitingDrain && !res.writableEnded && !res.destroyed) {
-      waitingDrain = true
-      upRes.pause()
-      res.once('drain', onDrain)
-    }
-  })
-  upRes.once('end', () => {
-    cleanup()
-    if (!res.writableEnded && !res.destroyed) res.end()
-    finish(status)
-  })
-  upRes.once('error', () => {
-    cleanup()
-    if (!res.writableEnded && !res.destroyed) res.destroy()
-    finish(502)
-  })
-}
-
-function handleProxyUpstreamError(res: ServerResponse, err: Error): void {
-  if (!res.headersSent && !res.writableEnded) {
-    res.statusCode = 502
-    res.setHeader('Content-Type', 'application/json; charset=utf-8')
-    res.setHeader('Cache-Control', 'no-store')
-    res.end(
-      JSON.stringify({
-        error: { code: 'EDGE_UNAVAILABLE', message: `AI 代理请求失败: ${err.message}` },
-      }),
-    )
-  } else if (!res.writableEnded) {
-    res.end()
-  }
-}
-
-const DEFAULT_STREAMING_PROXY_MAX_WALL_MS = 270_000
-
-function createStreamingProxyTimers(
-  idleTimeoutMs: number,
-  maxWallMs: number,
-  onTimeout: (reason: string) => void,
-): { resetIdle: () => void; clearAll: () => void } {
-  let cleared = false
-  let idleTimer: ReturnType<typeof setTimeout> | null = null
-  const wallTimer = setTimeout(() => onTimeout('upstream AI max duration exceeded'), maxWallMs)
-  wallTimer.unref()
-  const resetIdle = () => {
-    if (cleared) return
-    if (idleTimer) clearTimeout(idleTimer)
-    idleTimer = setTimeout(() => onTimeout('upstream AI timeout'), idleTimeoutMs)
-    idleTimer.unref()
-  }
-  const clearAll = () => {
-    cleared = true
-    if (idleTimer) { clearTimeout(idleTimer); idleTimer = null }
-    clearTimeout(wallTimer)
-  }
-  resetIdle()
-  return { resetIdle, clearAll }
 }
 
 export function proxyControlPlaneStreamingPost(args: {

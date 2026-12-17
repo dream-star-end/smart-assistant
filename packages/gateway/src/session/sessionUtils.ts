@@ -4,6 +4,7 @@
  * prompt-queue admission assertions, and output asset collection scheduling.
  */
 import { randomUUID } from 'node:crypto'
+import { createLimitRegistry, type LimitOnHit, type LimitTier } from '@openclaude/kernel'
 import {
   type GoalStateSnapshot,
   isKnownTurnErrorCode,
@@ -41,18 +42,19 @@ export function _wireTerminalCodeForTape(
   const normalized = normalizeTurnErrorCode(trimmed)
   return isKnownTurnErrorCode(normalized) ? normalized : undefined
 }
-export const RESUME_MAP_INACTIVE_TTL_MS = 90 * 24 * 60 * 60 * 1000
+const _lim = createLimitRegistry(), reg = (id: string, value: number, unit: string, rationale: string, tier: LimitTier = 'L1_protocol', onHit: LimitOnHit = 'fail_loud') => (_lim.register({ id, domain: 'gateway.session_utils', tier, unit, rationale, onHit, owner: 'gateway', value }), _lim.resolve(id))
+export const RESUME_MAP_INACTIVE_TTL_MS = reg('gateway.session_utils.resume_map_inactive_ttl_ms', 90 * 24 * 60 * 60 * 1000, 'ms', 'Inactive resume-map retention window before pruning stale session entries', 'L2_budget')
 
-export const PRE_START_STOP_TTL_MS = 10 * 60_000
-export const PRE_ADMISSION_STOP_TTL_MS = 30_000
+export const PRE_START_STOP_TTL_MS = reg('gateway.session_utils.pre_start_stop_ttl_ms', 10 * 60_000, 'ms', 'Pre-start stop tombstone TTL covering slow engine startup', 'L2_budget')
+export const PRE_ADMISSION_STOP_TTL_MS = reg('gateway.session_utils.pre_admission_stop_ttl_ms', 30_000, 'ms', 'Pre-admission stop marker TTL before queue admission expires', 'L2_budget')
 
 export const TRANSIENT_RETRY_INPUT = '上一条消息因上游瞬时错误中断，请继续完成该任务。'
 export const MODEL_THINKING_WORKING_DETAIL = 'thinking'
 export const MODEL_THINKING_KEEPALIVE_MS = 10_000
 export const ENGINE_PREHEAT_DEADLINE_DEFAULT_MS = 45_000
 
-const RECENT_TERMINAL_RING_CAP = 8
-const USER_GOAL_OBJECTIVE_MAX = 4000
+const RECENT_TERMINAL_RING_CAP = reg('gateway.session_utils.recent_terminal_ring_cap', 8, 'items', 'Fixed ring buffer capacity for recent terminal turn records', 'L0_physical', 'truncate_with_ref')
+const USER_GOAL_OBJECTIVE_MAX = reg('gateway.session_utils.user_goal_objective_max', 4000, 'chars', 'Maximum character length retained for normalized user goal objective', 'L1_protocol', 'truncate_with_ref')
 const VERDICT_RE = /^VERDICT:\s*(PASS|FAIL|PARTIAL|NEEDS_FIX)\s*$/m
 
 export function assertPromptQueueExecutionAdmission(

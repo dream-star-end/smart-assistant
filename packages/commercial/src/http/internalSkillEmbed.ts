@@ -17,7 +17,7 @@
  */
 import type { IncomingMessage, ServerResponse } from 'node:http'
 
-import { sendJson as kernelSendJson } from '@openclaude/kernel'
+import { createLimitRegistry, sendJson as kernelSendJson, type LimitOnHit, type LimitTier } from '@openclaude/kernel'
 import {
   type RankedSkill,
   applyExactNameGuard,
@@ -116,14 +116,16 @@ export type SkillEmbedHandler = (
   ctx: SkillEmbedCtx,
 ) => Promise<void>
 
-const MAX_BODY_BYTES = 256 * 1024
+const _lim = createLimitRegistry(), reg = (id: string, value: number, unit: string, rationale: string, tier: LimitTier = 'L1_protocol', onHit: LimitOnHit = 'fail_loud') => (_lim.register({ id, domain: 'commercial.internal_skill_embed', tier, unit, rationale, onHit, owner: 'commercial-http', value }), _lim.resolve(id))
+
+const MAX_BODY_BYTES = reg('commercial.internal_skill_embed.max_body_bytes', 256 * 1024, 'bytes', 'Maximum JSON request body size on internal skill-embed endpoint', 'L0_physical')
 // Real v3 catalogs are ~10–50 skills. Bound the cold-cache embedding fan-out
 // (serial DashScope batches) so a pathological request can't run away on cost.
-const MAX_SKILLS = 64
-const MAX_NAME_LEN = 128
-const MAX_DESC_LEN = 2048
-const MAX_QUERY_LEN = 8000
-const DEFAULT_LIMIT = 15
+const MAX_SKILLS = reg('commercial.internal_skill_embed.max_skills', 64, 'skills', 'Maximum candidate skills accepted per skill-embed ranking request', 'L2_budget')
+const MAX_NAME_LEN = reg('commercial.internal_skill_embed.max_name_len', 128, 'chars', 'Maximum skill name length accepted in skill-embed payload')
+const MAX_DESC_LEN = reg('commercial.internal_skill_embed.max_desc_len', 2048, 'chars', 'Maximum skill description length accepted in skill-embed payload')
+const MAX_QUERY_LEN = reg('commercial.internal_skill_embed.max_query_len', 8000, 'chars', 'Maximum query length accepted on internal skill-embed endpoint')
+const DEFAULT_LIMIT = reg('commercial.internal_skill_embed.default_limit', 15, 'items', 'Default top-K skill results returned when limit is omitted', 'L2_budget', 'truncate_with_ref')
 
 function asStringArray(v: unknown): string[] | undefined {
   if (v === undefined) return undefined

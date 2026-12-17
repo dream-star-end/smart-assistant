@@ -34,6 +34,7 @@
  * ('inflight','finalizing')` 保证幂等(蓝绿重叠 / 与真实 finalize 并发时二次执行 no-op)。
  */
 
+import { createLimitRegistry, type LimitOnHit, type LimitTier } from '@openclaude/kernel'
 import { query } from '../db/queries.js'
 import {
   DURABLE_CODEX_RECOVERY_VERSION,
@@ -54,6 +55,8 @@ export {
 } from './finalizeTerminalNoBilling.js'
 export { abortNeverExecutedJournalForDispatchInTx } from './requestFinalizeJournal.js'
 
+const _lim = createLimitRegistry(), reg = (id: string, value: number, unit: string, rationale: string, tier: LimitTier = 'L2_budget', onHit: LimitOnHit = 'fail_loud') => (_lim.register({ id, domain: 'commercial.billing_finalize_reconciler', tier, unit, rationale, onHit, owner: 'commercial-billing', value }), _lim.resolve(id))
+
 export const DEFAULT_RECONCILE_INTERVAL_MS = 60_000
 export const MIN_INTERVAL_MS = 5_000
 /** stuck 判定:行 updated_at 早于 now-threshold 才动。默认 30min。 */
@@ -62,7 +65,7 @@ export const DEFAULT_CODEX_SESSION_MAX_MS = 600_000
 /** Durable Codex evidence can retry for one full day before a no-evidence inflight row is waived. */
 export const DEFAULT_DURABLE_WAIVER_AGE_MS = 24 * 3_600_000
 /** Avoid unsafe/accidental multi-year interval values while keeping a generous operator ceiling. */
-export const MAX_DURABLE_WAIVER_AGE_MS = 365 * 24 * 3_600_000
+export const MAX_DURABLE_WAIVER_AGE_MS = reg('commercial.billing_finalize_reconciler.max_durable_waiver_age_ms', 365 * 24 * 3_600_000, 'ms', 'Maximum configurable waiver age ceiling to avoid multi-year overflow')
 /** GC:非 durable Codex 的 committed/aborted 老于该时长才删。 */
 export const DEFAULT_GC_AGE_MS = 7 * 24 * 3_600_000
 /**
@@ -78,9 +81,9 @@ export const DURABLE_COMMITTED_GC_AGE_MS = 30 * 24 * 3_600_000
 export const DURABLE_ABORTED_GC_AGE_MS = 90 * 24 * 3_600_000
 export const MIN_GC_AGE_MS = 3_600_000 // 永不删 1h 内的终态行(防误删)
 export const DEFAULT_GC_INTERVAL_MS = 3_600_000 // GC 比 reconcile 稀疏
-export const DEFAULT_GC_LIMIT = 5_000 // 单次 GC 批量上限,避免一刀大删
+export const DEFAULT_GC_LIMIT = reg('commercial.billing_finalize_reconciler.default_gc_limit', 5_000, 'rows', 'Batch deletion cap per finalize journal GC tick to bound lock duration', 'L2_budget', 'truncate_with_ref') // 单次 GC 批量上限,避免一刀大删
 /** stuck 阈值上限 24h:防 env 写 1e100 之类(指数记法 / 丢精度会把 $1::bigint 打挂)。 */
-export const MAX_STUCK_THRESHOLD_MS = 86_400_000
+export const MAX_STUCK_THRESHOLD_MS = reg('commercial.billing_finalize_reconciler.max_stuck_threshold_ms', 86_400_000, 'ms', 'Maximum stuck threshold ceiling safe for Postgres bigint query parameters')
 /**
  * journal.ctx 键:承载该行的 gateway 进程在该时刻退出(优雅停机或即将被杀)。
  * 这不是「turn 已死」——引擎可能仍在容器里跑。重启后的对账用它走秒~分钟级快路径,
@@ -109,7 +112,7 @@ export const DEFAULT_DURABLE_FINALIZING_ALERT_AGE_MS = 48 * 3_600_000
 /** durable finalizing 告警龄上限(复用 waiver 的一年硬顶,拒 1e100/非安全整数)。 */
 export const MAX_DURABLE_FINALIZING_ALERT_AGE_MS = MAX_DURABLE_WAIVER_AGE_MS
 /** 单轮告警扫描行数上限(dedupe 已按行 id+天收敛,这里再加一道硬顶防一次性刷屏)。 */
-export const DEFAULT_FINALIZING_ALERT_LIMIT = 100
+export const DEFAULT_FINALIZING_ALERT_LIMIT = reg('commercial.billing_finalize_reconciler.default_finalizing_alert_limit', 100, 'rows', 'Maximum stuck durable finalizing rows scanned for alerting per tick', 'L2_budget', 'truncate_with_ref')
 
 export interface ReconcileCounts {
   committed: number

@@ -14,6 +14,7 @@
  */
 
 import { createHash } from 'node:crypto'
+import { createLimitRegistry, type LimitOnHit, type LimitTier } from '@openclaude/kernel'
 import { antigravityCliModelId } from '@openclaude/protocol'
 import { type Dispatcher, request } from 'undici'
 import {
@@ -53,11 +54,13 @@ import {
 } from '../../canonicalIr/index.js'
 import type { DriverExecutionContext, DriverResult } from './types.js'
 
+const _lim = createLimitRegistry(), reg = (id: string, value: number, unit: string, rationale: string, tier: LimitTier = 'L1_protocol', onHit: LimitOnHit = 'fail_loud') => (_lim.register({ id, domain: 'commercial.antigravity_driver', tier, unit, rationale, onHit, owner: 'commercial-proxy', value }), _lim.resolve(id))
+
 const GEMINI_OFFICIAL_BASE_URL = 'https://generativelanguage.googleapis.com/v1beta/models'
-const PROJECT_CACHE_TTL_MS = 10 * 60 * 1000
-const LOAD_CODE_ASSIST_TIMEOUT_MS = 10_000
-const UPSTREAM_HEADERS_TIMEOUT_MS = 120_000
-const UPSTREAM_BODY_TIMEOUT_MS = 300_000
+const PROJECT_CACHE_TTL_MS = reg('commercial.antigravity_driver.project_cache_ttl_ms', 10 * 60 * 1000, 'ms', 'In-memory TTL for Antigravity loadCodeAssist project ID cache', 'L2_budget')
+const LOAD_CODE_ASSIST_TIMEOUT_MS = reg('commercial.antigravity_driver.load_code_assist_timeout_ms', 10_000, 'ms', 'HTTP timeout for Antigravity loadCodeAssist project discovery call')
+const UPSTREAM_HEADERS_TIMEOUT_MS = reg('commercial.antigravity_driver.upstream_headers_timeout_ms', 120_000, 'ms', 'Upstream response headers timeout for Antigravity/Gemini requests')
+const UPSTREAM_BODY_TIMEOUT_MS = reg('commercial.antigravity_driver.upstream_body_timeout_ms', 300_000, 'ms', 'Upstream streaming body idle timeout for Antigravity/Gemini requests', 'L2_budget')
 
 export interface AntigravityDriverDeps {
   clientSecret: () => string

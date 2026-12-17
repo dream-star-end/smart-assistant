@@ -1,4 +1,5 @@
 import type { Pool } from 'pg'
+import { createLimitRegistry, type LimitOnHit, type LimitTier } from '@openclaude/kernel'
 import { configRegistry } from '../../configRegistry/index.js'
 import {
   type TapeColdBlobStore,
@@ -9,15 +10,17 @@ import {
 } from '../tapePayloadCodec.js'
 import { sha256Bytes, withTx } from './sqlHelpers.js'
 
+const _lim = createLimitRegistry(), reg = (id: string, value: number, unit: string, rationale: string, tier: LimitTier = 'L2_budget', onHit: LimitOnHit = 'fail_loud') => (_lim.register({ id, domain: 'commercial.tape_cold_archiver', tier, unit, rationale, onHit, owner: 'commercial-db', value }), _lim.resolve(id))
+
 export const DEFAULT_TAPE_COLD_ARCHIVE_INTERVAL_MS = 6 * 60 * 60 * 1000
 export const MIN_TAPE_COLD_ARCHIVE_INTERVAL_MS = 60_000
 export const DEFAULT_TAPE_COLD_ARCHIVE_OLDER_THAN_DAYS = 30
 export const MIN_TAPE_COLD_ARCHIVE_OLDER_THAN_DAYS = 1
-export const MAX_TAPE_COLD_ARCHIVE_OLDER_THAN_DAYS = 3650
+export const MAX_TAPE_COLD_ARCHIVE_OLDER_THAN_DAYS = reg('commercial.tape_cold_archiver.max_older_than_days', 3650, 'days', 'Maximum configurable cold-archive retention age ceiling (10 years)')
 export const DEFAULT_TAPE_COLD_ARCHIVE_BATCH_TAPES = 50
-export const MAX_TAPE_COLD_ARCHIVE_BATCH_TAPES = 500
-export const DEFAULT_TAPE_COLD_VACUUM_WATERMARK_ROWS = 10_000
-export const MAX_TAPE_COLD_VACUUM_WATERMARK_ROWS = 10_000_000
+export const MAX_TAPE_COLD_ARCHIVE_BATCH_TAPES = reg('commercial.tape_cold_archiver.max_batch_tapes', 500, 'tapes', 'Maximum turn tapes archived per cold-archive batch to bound DB transactions')
+export const DEFAULT_TAPE_COLD_VACUUM_WATERMARK_ROWS = reg('commercial.tape_cold_archiver.default_vacuum_watermark_rows', 10_000, 'rows', 'Default archived-row watermark triggering out-of-transaction VACUUM ANALYZE', 'L2_budget', 'backpressure')
+export const MAX_TAPE_COLD_VACUUM_WATERMARK_ROWS = reg('commercial.tape_cold_archiver.max_vacuum_watermark_rows', 10_000_000, 'rows', 'Maximum configurable archived-row watermark before VACUUM ANALYZE')
 
 export interface TapeColdVacuumWatermarkInfo {
   readonly archivedRecordsSinceLastVacuum: number

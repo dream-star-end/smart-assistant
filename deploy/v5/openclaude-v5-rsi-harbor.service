@@ -1,0 +1,17 @@
+# Zero-LLM RSI Harbor deterministic replay oneshot unit (OCP-08).
+# Triggered every 6h by openclaude-v5-rsi-harbor.timer; writes sanitized
+# ArtifactStore reports and bounded harbor-runs-index.json to /opt/openclaude/var/rsi-harbor.
+[Unit]
+Description=OpenClaude v5 RSI Harbor deterministic replay (zero-LLM)
+After=network.target
+
+[Service]
+Type=oneshot
+User=root
+WorkingDirectory=/opt/openclaude/openclaude-v5-selfhost-live
+Environment="PATH=/root/.bun/bin:/home/agent/.local/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+ExecStart=/usr/bin/bash -c 'if command -v bun >/dev/null 2>&1; then exec bun scripts/oc-rsi-harbor-tick.ts --artifact-dir /opt/openclaude/var/rsi-harbor --json; else exec npx tsx scripts/oc-rsi-harbor-tick.ts --artifact-dir /opt/openclaude/var/rsi-harbor --json; fi'
+TimeoutStartSec=120
+Nice=15
+IOSchedulingClass=idle
+MemoryMax=512M

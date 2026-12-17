@@ -1,6 +1,7 @@
 import { readFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import type { LimitHitEvent } from '@openclaude/kernel'
+import { getLegacyDispatchSunsetStatus } from '../dispatch/ocpProcessLifecycleHook.js'
 import { emitRuntimeLimitHit, getRuntimeEventBus } from './runtimeEventBus.js'
 
 const categories = [
@@ -369,6 +370,7 @@ export async function buildSystemEvalOverview(
       ocpAgentProcessesCount,
       ocpStepJournalCount,
       eventBus: getRuntimeEventBus().getStats(),
+      legacyDispatchSunset: getLegacyDispatchSunsetStatus(generatedAt),
     },
   }
 }

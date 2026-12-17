@@ -15,6 +15,7 @@ import { createHash } from 'node:crypto'
 import { constants as fsConstants } from 'node:fs'
 import { lstat, open, readdir, readlink, type FileHandle } from 'node:fs/promises'
 import { join } from 'node:path'
+import { createLimitRegistry, type LimitOnHit, type LimitTier } from '@openclaude/kernel'
 import { isReadOnlyAllowedCanonicalTool } from '@openclaude/protocol'
 import { isTransientNativeWorktreePorcelain } from '../engine/antigravitySwarmCleanup.js'
 import { runGitAsyncWithDeadline } from '../engine/antigravitySwarmAsyncGit.js'
@@ -26,11 +27,12 @@ import {
   type WorkerRuntimeState,
 } from './types.js'
 
+const _lim = createLimitRegistry(), reg = (id: string, value: number, unit: string, rationale: string, tier: LimitTier = 'L1_protocol', onHit: LimitOnHit = 'fail_loud') => (_lim.register({ id, domain: 'gateway.worker_policy_recovery', tier, unit, rationale, onHit, owner: 'gateway', value }), _lim.resolve(id))
 export const POLICY_TIGHTENED_READ_ONLY_ABORT = 'SWARM_POLICY_TIGHTENED:read_only'
-const DEFAULT_WORKTREE_DIRTY_PROBE_TIMEOUT_MS = 2_500
-const MAX_SNAPSHOT_FILE_BYTES = 2 * 1024 * 1024
-const MAX_SNAPSHOT_TOTAL_BYTES = 16 * 1024 * 1024
-const MAX_SNAPSHOT_ENTRIES = 256
+const DEFAULT_WORKTREE_DIRTY_PROBE_TIMEOUT_MS = reg('gateway.worker_policy_recovery.default_worktree_dirty_probe_timeout_ms', 2_500, 'ms', 'Git status/diff probe timeout when checking worker worktree dirty delta')
+const MAX_SNAPSHOT_FILE_BYTES = reg('gateway.worker_policy_recovery.max_snapshot_file_bytes', 2 * 1024 * 1024, 'bytes', 'Per-file byte cap when fingerprinting dirty worktree entries before turn', 'L0_physical', 'truncate_with_ref')
+const MAX_SNAPSHOT_TOTAL_BYTES = reg('gateway.worker_policy_recovery.max_snapshot_total_bytes', 16 * 1024 * 1024, 'bytes', 'Total byte budget for pre-turn dirty worktree snapshot hashing', 'L0_physical', 'truncate_with_ref')
+const MAX_SNAPSHOT_ENTRIES = reg('gateway.worker_policy_recovery.max_snapshot_entries', 256, 'entries', 'Maximum dirty worktree paths fingerprinted before falling back to unknown', 'L0_physical', 'truncate_with_ref')
 
 export type WorktreeDeltaProbeOutcome = 'no_new_changes' | 'new_changes' | 'unknown'
 

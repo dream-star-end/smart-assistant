@@ -27,10 +27,13 @@ import { hostname } from 'node:os'
 import { join } from 'node:path'
 import { type Duplex, Writable } from 'node:stream'
 
+import { createLimitRegistry, type LimitOnHit, type LimitTier } from '@openclaude/kernel'
 import type Docker from 'dockerode'
 import type { Pool } from 'pg'
 
 import { BASENAME_RE, type ComposeOp, SANDBOX_IN, SANDBOX_OUT, buildCommand } from './spec.js'
+
+const _lim = createLimitRegistry(), reg = (id: string, value: number, unit: string, rationale: string, tier: LimitTier = 'L0_physical', onHit: LimitOnHit = 'fail_loud') => (_lim.register({ id, domain: 'commercial.media_studio_compose', tier, unit, rationale, onHit, owner: 'commercial-media-studio', value }), _lim.resolve(id))
 
 export const COMPOSE_LABEL = 'com.openclaude.studio.compose'
 export const OWNER_LABEL = 'com.openclaude.studio.owner'
@@ -39,7 +42,7 @@ const DISK_HEADROOM_BYTES = 1024 * 1024 * 1024
 const LOCK_WAIT_MS = 5_000
 const KILL_GRACE_MS = 10_000
 /** Bound on each create / attach / start call: docker-modem has no request deadline of its own. */
-const SETUP_TIMEOUT_MS = 60_000
+const SETUP_TIMEOUT_MS = reg('commercial.media_studio_compose.setup_timeout_ms', 60_000, 'ms', 'Request deadline for docker-modem create/attach/start container calls', 'L1_protocol')
 /** Process-wide: every runner in one process shares the owner token, so they share this set too. */
 const ACTIVE_CONTAINERS = new Set<string>()
 const STREAM_DRAIN_MS = 5_000
@@ -138,9 +141,9 @@ export function isOwnerDead(
 }
 const IMAGE_ID_RE = /^sha256:[0-9a-f]{64}$/
 const JOB_ID_RE = /^[a-z0-9][a-z0-9-]{7,63}$/
-const MAX_OUTPUT_BYTES = 512 * 1024 * 1024
-const MAX_STDOUT_BYTES = 4 * 1024 * 1024
-const MAX_STDERR_BYTES = 64 * 1024
+const MAX_OUTPUT_BYTES = reg('commercial.media_studio_compose.max_output_bytes', 512 * 1024 * 1024, 'bytes', 'Maximum compose sandbox output file size before aborting job', 'L0_physical')
+const MAX_STDOUT_BYTES = reg('commercial.media_studio_compose.max_stdout_bytes', 4 * 1024 * 1024, 'bytes', 'Maximum buffered stdout bytes from compose ffmpeg/ffprobe container', 'L0_physical', 'truncate_with_ref')
+const MAX_STDERR_BYTES = reg('commercial.media_studio_compose.max_stderr_bytes', 64 * 1024, 'bytes', 'Maximum buffered stderr bytes from compose ffmpeg/ffprobe container', 'L0_physical', 'truncate_with_ref')
 const SANDBOX_UID = 1000
 
 export class ComposeRunnerError extends Error {

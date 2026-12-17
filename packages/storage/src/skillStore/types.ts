@@ -1,10 +1,12 @@
+import { createLimitRegistry, type LimitOnHit, type LimitTier } from '@openclaude/kernel'
 import type { IdentityCompatProfile } from '@openclaude/protocol'
 import type { AuthorityPaths } from '../authorityPaths.js'
 
-export const MAX_SKILL_NAME_LENGTH = 64
-export const MAX_SKILL_DESCRIPTION_LENGTH = 1024
-export const MAX_SKILL_HISTORY_VERSIONS = 5
-export const MAX_SKILL_FILE_READ_BYTES = 512 * 1024
+const _lim = createLimitRegistry(), reg = (id: string, value: number, unit: string, rationale: string, tier: LimitTier = 'L1_protocol', onHit: LimitOnHit = 'fail_loud') => (_lim.register({ id, domain: 'storage.skill_store_types', tier, unit, rationale, onHit, owner: 'storage', value }), _lim.resolve(id))
+export const MAX_SKILL_NAME_LENGTH = reg('storage.skill_store_types.max_skill_name_length', 64, 'chars', 'Maximum skill slug name length accepted by SkillStore')
+export const MAX_SKILL_DESCRIPTION_LENGTH = reg('storage.skill_store_types.max_skill_description_length', 1024, 'chars', 'Maximum skill description length stored in SkillStore metadata')
+export const MAX_SKILL_HISTORY_VERSIONS = reg('storage.skill_store_types.max_skill_history_versions', 5, 'versions', 'Maximum historical skill revisions retained per skill on disk', 'L0_physical', 'truncate_with_ref')
+export const MAX_SKILL_FILE_READ_BYTES = reg('storage.skill_store_types.max_skill_file_read_bytes', 512 * 1024, 'bytes', 'Maximum file size read when loading skill files into memory', 'L0_physical', 'truncate_with_ref')
 export const SKILL_BINARY_SNIFF_BYTES = 8 * 1024
 export const SKILL_BINARY_EXTENSIONS = new Set([
   '.png',
@@ -23,7 +25,7 @@ export const SKILL_BINARY_EXTENSIONS = new Set([
 ])
 
 export const SKILL_PRIORITY_MIN = -100
-export const SKILL_PRIORITY_MAX = 100
+export const SKILL_PRIORITY_MAX = reg('storage.skill_store_types.skill_priority_max', 100, 'priority', 'Upper bound of normalized SkillStore prompt-injection priority')
 
 export const VALID_SKILL_NAME_RE = /^[a-z0-9][a-z0-9-]*$/
 export const VALID_VERSION_RE = /^\d+\.\d+\.\d+$/

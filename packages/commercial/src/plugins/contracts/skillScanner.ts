@@ -17,6 +17,10 @@
  *   - otherwise flags are stored on the version + surfaced to the human reviewer.
  */
 
+import { createLimitRegistry, type LimitOnHit, type LimitTier } from '@openclaude/kernel'
+
+const _lim = createLimitRegistry(), reg = (id: string, value: number, unit: string, rationale: string, tier: LimitTier = 'L1_protocol', onHit: LimitOnHit = 'fail_loud') => (_lim.register({ id, domain: 'commercial.skill_scanner', tier, unit, rationale, onHit, owner: 'commercial-plugins', value }), _lim.resolve(id))
+
 export const SKILL_SCAN_POLICY_VERSION = 1
 
 export type RiskSeverity = 'high' | 'medium' | 'low'
@@ -54,10 +58,10 @@ export interface SkillScanResult {
   blocked: boolean
 }
 
-const MAX_BODY_BYTES = 64 * 1024
-const MAX_DESCRIPTION_LEN = 1024
-const MAX_NAME_LEN = 64
-const MAX_TAGS = 16
+const MAX_BODY_BYTES = reg('commercial.skill_scanner.max_body_bytes', 64 * 1024, 'bytes', 'Maximum SKILL.md markdown body size accepted by marketplace scanner', 'L0_physical')
+const MAX_DESCRIPTION_LEN = reg('commercial.skill_scanner.max_description_len', 1024, 'chars', 'Maximum skill description length accepted by marketplace scanner')
+const MAX_NAME_LEN = reg('commercial.skill_scanner.max_name_len', 64, 'chars', 'Maximum skill name length accepted by marketplace scanner')
+const MAX_TAGS = reg('commercial.skill_scanner.max_tags', 16, 'tags', 'Maximum tags count accepted per published skill', 'L2_budget')
 
 interface Rule {
   category: RiskCategory

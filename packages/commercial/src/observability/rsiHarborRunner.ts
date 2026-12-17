@@ -5,6 +5,8 @@
  * fail-closed Exam Tamper Guard & LimitRegistry knob check -> 3D Pareto frontier ->
  * double-redacted ArtifactStore persistence -> LimitRegistry-bounded run history.
  */
+import { mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs'
+import path from 'node:path'
 import {
   type LimitDeclaration, type LimitHitHandler, type LimitProfile, type LimitRegistry, type LimitResolveContext,
   buildBoundedSlice, createDefaultKernelLimitRegistry, createLimitRegistry, redactText, sha256Hex,
@@ -123,7 +125,107 @@ export interface RsiHarborTickResult {
   readonly artifactBytes: number
 }
 
+const HARBOR_RUNS_INDEX_FILENAME = 'harbor-runs-index.json'
 const historyRing: RsiHarborRunSummary[] = []
+
+/** Lazily resolve default Harbor artifact & index directory from env or fallback. */
+export function resolveDefaultHarborArtifactDir(
+  env: Readonly<Record<string, string | undefined>> = process.env,
+): string {
+  return env.OC_RSI_HARBOR_ARTIFACT_DIR?.trim() || '/opt/openclaude/var/rsi-harbor'
+}
+
+function isValidHarborRunSummary(raw: unknown): raw is RsiHarborRunSummary {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return false
+  const r = raw as Record<string, unknown>
+  return (
+    typeof r.runId === 'string' &&
+    r.runId.length > 0 &&
+    typeof r.executedAt === 'string' &&
+    r.executedAt.length > 0 &&
+    typeof r.dryRun === 'boolean' &&
+    typeof r.persisted === 'boolean' &&
+    typeof r.artifactDigest === 'string' &&
+    typeof r.evalCaseCount === 'number'
+  )
+}
+
+function compareHarborRunsDesc(a: RsiHarborRunSummary, b: RsiHarborRunSummary): number {
+  const ta = Date.parse(a.executedAt)
+  const tb = Date.parse(b.executedAt)
+  if (Number.isFinite(ta) && Number.isFinite(tb) && tb !== ta) return tb - ta
+  return b.executedAt.localeCompare(a.executedAt)
+}
+
+function sliceHarborLimit<T>(items: readonly T[], limit?: number): T[] {
+  if (limit === undefined) return [...items]
+  return items.slice(0, Number.isFinite(limit) ? Math.max(0, Math.floor(limit)) : 0)
+}
+
+function mergeHarborRunHistories(
+  persisted: readonly RsiHarborRunSummary[],
+  inMemory: readonly RsiHarborRunSummary[],
+  limit?: number,
+): RsiHarborRunSummary[] {
+  const byRunId = new Map<string, RsiHarborRunSummary>()
+  for (const run of persisted) {
+    if (!byRunId.has(run.runId)) byRunId.set(run.runId, run)
+  }
+  for (const run of inMemory) {
+    if (!byRunId.has(run.runId)) byRunId.set(run.runId, run)
+  }
+  return sliceHarborLimit([...byRunId.values()].sort(compareHarborRunsDesc), limit)
+}
+
+/** Fail-safe read of persisted Harbor run summaries from `harbor-runs-index.json`. */
+export function readPersistedRsiHarborHistory(artifactDir: string, limit?: number): RsiHarborRunSummary[] {
+  const trimmedDir = artifactDir.trim()
+  if (!trimmedDir) return []
+  try {
+    const raw = readFileSync(path.join(trimmedDir, HARBOR_RUNS_INDEX_FILENAME), 'utf8')
+    const parsed = JSON.parse(raw) as unknown
+    const rawList = Array.isArray(parsed)
+      ? parsed
+      : parsed && typeof parsed === 'object' && Array.isArray((parsed as { runs?: unknown }).runs)
+        ? (parsed as { runs: unknown[] }).runs
+        : null
+    if (!rawList) return []
+    return mergeHarborRunHistories(rawList.filter(isValidHarborRunSummary), [], limit)
+  } catch {
+    return []
+  }
+}
+
+function persistRunSummaryToDiskIndex(
+  summary: RsiHarborRunSummary,
+  artifactDir: string,
+  registry: LimitRegistry,
+  profile: LimitProfile | undefined,
+): void {
+  mkdirSync(artifactDir, { recursive: true })
+  const existing = readPersistedRsiHarborHistory(artifactDir)
+  const merged = mergeHarborRunHistories([summary, ...existing], [])
+  const decision = registry.enforce(RSI_HARBOR_LIMIT_IDS.historyMaxRuns, merged.length, { profile })
+  const cap = Math.max(1, Math.floor(decision.cap))
+  const bounded = merged.slice(0, cap)
+  const indexPath = path.join(artifactDir, HARBOR_RUNS_INDEX_FILENAME)
+  const tmpPath = path.join(
+    artifactDir,
+    `.${HARBOR_RUNS_INDEX_FILENAME}.${process.pid}.${Date.now()}.${Math.random().toString(16).slice(2, 8)}.tmp`,
+  )
+  try {
+    writeFileSync(tmpPath, `${JSON.stringify({ schemaVersion: 1, runs: bounded }, null, 2)}
+`, 'utf8')
+    renameSync(tmpPath, indexPath)
+  } catch (err) {
+    try {
+      unlinkSync(tmpPath)
+    } catch {
+      // ignore temp file cleanup error
+    }
+    throw err
+  }
+}
 
 function createDefaultHarborRegistry(onLimitHit?: LimitHitHandler): LimitRegistry {
   return createLimitRegistry({ initial: [...createDefaultKernelLimitRegistry().list(), ...RSI_HARBOR_LIMITS], onLimitHit })
@@ -414,19 +516,43 @@ export async function runRsiHarborTick(
     tunableKnobCount: report.tunableKnobs.length, degraded,
   })
 
-  recordRunInBoundedHistory(
-    summary, resolveAuthority(RSI_HARBOR_LIMIT_IDS.historyMaxRuns, deps.limitRegistry, fallbackRegistry), options.profile,
+  const historyAuthority = resolveAuthority(
+    RSI_HARBOR_LIMIT_IDS.historyMaxRuns,
+    deps.limitRegistry,
+    fallbackRegistry,
   )
+  if (deps.artifactDir && storageRes.persisted) {
+    persistRunSummaryToDiskIndex(summary, deps.artifactDir, historyAuthority, options.profile)
+  }
+  recordRunInBoundedHistory(summary, historyAuthority, options.profile)
   return Object.freeze({ summary, report, ...storageRes })
 }
 
-export function getRecentRsiHarborRuns(limit?: number): readonly RsiHarborRunSummary[] {
-  const ordered = [...historyRing].reverse()
-  if (limit === undefined) return Object.freeze(ordered)
-  return Object.freeze(ordered.slice(0, Number.isFinite(limit) ? Math.max(0, Math.floor(limit)) : 0))
+/** Merge on-disk persisted runs + in-memory ring, deduplicated by runId (preferring persisted). */
+export function getRsiHarborHistory(
+  limit?: number,
+  opts?: { artifactDir?: string },
+): RsiHarborRunSummary[] {
+  const resolvedDir = opts?.artifactDir !== undefined ? opts.artifactDir : resolveDefaultHarborArtifactDir()
+  const persisted = resolvedDir.trim() ? readPersistedRsiHarborHistory(resolvedDir) : []
+  const inMemory = [...historyRing].reverse()
+  return mergeHarborRunHistories(persisted, inMemory, limit)
 }
 
-export function getLatestRsiHarborSummary(): RsiHarborRunSummary | null {
+export function getRecentRsiHarborRuns(
+  limit?: number,
+  opts?: { artifactDir?: string },
+): readonly RsiHarborRunSummary[] {
+  if (opts?.artifactDir !== undefined) {
+    return Object.freeze(getRsiHarborHistory(limit, opts))
+  }
+  return Object.freeze(sliceHarborLimit([...historyRing].reverse(), limit))
+}
+
+export function getLatestRsiHarborSummary(opts?: { artifactDir?: string }): RsiHarborRunSummary | null {
+  if (opts?.artifactDir !== undefined) {
+    return getRsiHarborHistory(1, opts)[0] ?? null
+  }
   return historyRing.at(-1) ?? null
 }
 

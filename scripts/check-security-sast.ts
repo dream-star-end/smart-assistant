@@ -15,10 +15,13 @@
  */
 import { execFileSync, spawnSync } from 'node:child_process'
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
-import os from 'node:os'
+import { createRequire } from 'node:module'
 import path from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
-import ts from 'typescript'
+import type * as ts from 'typescript'
+let tsRt!: typeof ts
+const ensureTs = () => (tsRt ??= createRequire(import.meta.url)('typescript') as typeof ts)
+import type * as GovCacheMod from './lib/governanceFileCache.js'
 import { checkGatewayCoverage, discoverPackagesProdFiles } from './lib/prodFileDiscovery.js'
 
 export const BASELINE_REL_PATH = 'arch/security-sast-baseline.json'
@@ -296,39 +299,39 @@ function anySqlCallHasDynamicSqlArg(text: string): boolean {
 
 function isSmallConstantBoundForLoop(node: ts.ForStatement): boolean {
   const cond = node.condition
-  if (!cond || !ts.isBinaryExpression(cond)) return false
+  if (!cond || !tsRt.isBinaryExpression(cond)) return false
   const op = cond.operatorToken.kind
-  if (op !== ts.SyntaxKind.LessThanToken && op !== ts.SyntaxKind.LessThanEqualsToken) return false
-  return ts.isNumericLiteral(cond.right) && Number(cond.right.text) <= 10
+  if (op !== tsRt.SyntaxKind.LessThanToken && op !== tsRt.SyntaxKind.LessThanEqualsToken) return false
+  return tsRt.isNumericLiteral(cond.right) && Number(cond.right.text) <= 10
 }
 
 function isNestedFn(node: ts.Node): boolean {
-  return ts.isFunctionDeclaration(node) || ts.isFunctionExpression(node) || ts.isArrowFunction(node) ||
-    ts.isMethodDeclaration(node) || ts.isConstructorDeclaration(node) ||
-    ts.isGetAccessorDeclaration(node) || ts.isSetAccessorDeclaration(node)
+  return tsRt.isFunctionDeclaration(node) || tsRt.isFunctionExpression(node) || tsRt.isArrowFunction(node) ||
+    tsRt.isMethodDeclaration(node) || tsRt.isConstructorDeclaration(node) ||
+    tsRt.isGetAccessorDeclaration(node) || tsRt.isSetAccessorDeclaration(node)
 }
 
 function exprIsSafeShellPiece(expr: ts.Expression): boolean {
-  if (ts.isStringLiteral(expr) || ts.isNoSubstitutionTemplateLiteral(expr) || ts.isNumericLiteral(expr)) return true
-  if (ts.isCallExpression(expr)) {
+  if (tsRt.isStringLiteral(expr) || tsRt.isNoSubstitutionTemplateLiteral(expr) || tsRt.isNumericLiteral(expr)) return true
+  if (tsRt.isCallExpression(expr)) {
     const c = expr.expression
-    const name = ts.isIdentifier(c) ? c.text : ts.isPropertyAccessExpression(c) ? c.name.text : ''
+    const name = tsRt.isIdentifier(c) ? c.text : tsRt.isPropertyAccessExpression(c) ? c.name.text : ''
     return SANITIZER_CALL_RE.test(name)
   }
   return false
 }
 
 function extractSqlDynamicText(expr: ts.Expression): { dynamic: boolean; staticSql: string } {
-  if (ts.isTemplateExpression(expr)) {
+  if (tsRt.isTemplateExpression(expr)) {
     const staticSql =
       expr.head.text + expr.templateSpans.map((s) => ` $EXPR ${s.literal.text}`).join('')
     return { dynamic: expr.templateSpans.length > 0, staticSql }
   }
-  if (ts.isBinaryExpression(expr) && expr.operatorToken.kind === ts.SyntaxKind.PlusToken) {
+  if (tsRt.isBinaryExpression(expr) && expr.operatorToken.kind === tsRt.SyntaxKind.PlusToken) {
     const left = extractSqlDynamicText(expr.left)
     const right = extractSqlDynamicText(expr.right)
-    const ls = ts.isStringLiteral(expr.left) || ts.isNoSubstitutionTemplateLiteral(expr.left)
-    const rs = ts.isStringLiteral(expr.right) || ts.isNoSubstitutionTemplateLiteral(expr.right)
+    const ls = tsRt.isStringLiteral(expr.left) || tsRt.isNoSubstitutionTemplateLiteral(expr.left)
+    const rs = tsRt.isStringLiteral(expr.right) || tsRt.isNoSubstitutionTemplateLiteral(expr.right)
     return {
       dynamic: left.dynamic || right.dynamic || !ls || !rs,
       staticSql: `${ls ? expr.left.text : left.staticSql} ${rs ? expr.right.text : right.staticSql}`,
@@ -373,6 +376,7 @@ export function scanAstSecurityAntipatterns(
       AWAIT_KW_RE.test(text) &&
       (hasAwaitFetch(text) || hasAwaitSql(text)))
   if (!maySqlInterpolation && !mayShellInjection && !mayLoopAwait) return []
+  ensureTs()
 
   const normFile = file.replace(/\\/g, '/')
   let cachedLines: string[] | null = null
@@ -381,12 +385,12 @@ export function scanAstSecurityAntipatterns(
   const lineOf = (n: ts.Node) =>
     lineAtOffset((cachedStarts ??= buildLineStarts(text)), Math.min(text.length, n.pos + 1))
 
-  const sf = ts.createSourceFile(
+  const sf = tsRt.createSourceFile(
     normFile,
     text,
-    ts.ScriptTarget.Latest,
+    tsRt.ScriptTarget.Latest,
     false,
-    normFile.endsWith('.tsx') ? ts.ScriptKind.TSX : ts.ScriptKind.TS,
+    normFile.endsWith('.tsx') ? tsRt.ScriptKind.TSX : tsRt.ScriptKind.TS,
   )
 
   const cpExecIds = new Set<string>()
@@ -396,16 +400,16 @@ export function scanAstSecurityAntipatterns(
     if (regexIds) return regexIds
     const ids = new Set<string>()
     const collectRegexBindings = (node: ts.Node): void => {
-      if (ts.isVariableDeclaration(node) && ts.isIdentifier(node.name) && node.initializer) {
+      if (tsRt.isVariableDeclaration(node) && tsRt.isIdentifier(node.name) && node.initializer) {
         const init = node.initializer
         if (
-          ts.isRegularExpressionLiteral(init) ||
-          (ts.isNewExpression(init) && ts.isIdentifier(init.expression) && init.expression.text === 'RegExp')
+          tsRt.isRegularExpressionLiteral(init) ||
+          (tsRt.isNewExpression(init) && tsRt.isIdentifier(init.expression) && init.expression.text === 'RegExp')
         ) {
           ids.add(node.name.text)
         }
       }
-      ts.forEachChild(node, collectRegexBindings)
+      tsRt.forEachChild(node, collectRegexBindings)
     }
     collectRegexBindings(sf)
     regexIds = ids
@@ -414,13 +418,13 @@ export function scanAstSecurityAntipatterns(
 
   if (mayShellInjection) {
     for (const stmt of sf.statements) {
-      if (ts.isImportDeclaration(stmt) && ts.isStringLiteral(stmt.moduleSpecifier)) {
+      if (tsRt.isImportDeclaration(stmt) && tsRt.isStringLiteral(stmt.moduleSpecifier)) {
         if (!CHILD_PROCESS_MODS.has(stmt.moduleSpecifier.text)) continue
         const c = stmt.importClause
         if (c?.name) cpNsIds.add(c.name.text)
         if (c?.namedBindings) {
-          if (ts.isNamespaceImport(c.namedBindings)) cpNsIds.add(c.namedBindings.name.text)
-          else if (ts.isNamedImports(c.namedBindings)) {
+          if (tsRt.isNamespaceImport(c.namedBindings)) cpNsIds.add(c.namedBindings.name.text)
+          else if (tsRt.isNamedImports(c.namedBindings)) {
             for (const el of c.namedBindings.elements) {
               const orig = (el.propertyName ?? el.name).text
               if (orig === 'exec' || orig === 'execSync') cpExecIds.add(el.name.text)
@@ -440,10 +444,10 @@ export function scanAstSecurityAntipatterns(
 
   const isShellExecCall = (call: ts.CallExpression): boolean => {
     const callee = call.expression
-    if (ts.isIdentifier(callee)) return callee.text === 'execSync' || cpExecIds.has(callee.text)
-    if (ts.isPropertyAccessExpression(callee)) {
+    if (tsRt.isIdentifier(callee)) return callee.text === 'execSync' || cpExecIds.has(callee.text)
+    if (tsRt.isPropertyAccessExpression(callee)) {
       if (callee.name.text === 'execSync') return true
-      return callee.name.text === 'exec' && ts.isIdentifier(callee.expression) && cpNsIds.has(callee.expression.text)
+      return callee.name.text === 'exec' && tsRt.isIdentifier(callee.expression) && cpNsIds.has(callee.expression.text)
     }
     return false
   }
@@ -451,18 +455,18 @@ export function scanAstSecurityAntipatterns(
   const isNetOrSqlCall = (expr: ts.Expression): 'fetch' | 'sql' | null => {
     let target = expr
     if (
-      ts.isCallExpression(target) &&
-      ts.isPropertyAccessExpression(target.expression) &&
+      tsRt.isCallExpression(target) &&
+      tsRt.isPropertyAccessExpression(target.expression) &&
       (target.expression.name.text === 'json' || target.expression.name.text === 'text')
     ) {
       target = target.expression.expression
     }
-    if (!ts.isCallExpression(target)) return null
+    if (!tsRt.isCallExpression(target)) return null
     const callee = target.expression
-    if (ts.isIdentifier(callee) && callee.text === 'fetch') return 'fetch'
-    if (ts.isPropertyAccessExpression(callee)) {
+    if (tsRt.isIdentifier(callee) && callee.text === 'fetch') return 'fetch'
+    if (tsRt.isPropertyAccessExpression(callee)) {
       const mName = callee.name.text
-      if (mName === 'fetch' && ts.isIdentifier(callee.expression) && ['globalThis', 'window', 'undici'].includes(callee.expression.text)) {
+      if (mName === 'fetch' && tsRt.isIdentifier(callee.expression) && ['globalThis', 'window', 'undici'].includes(callee.expression.text)) {
         return 'fetch'
       }
       if (SQL_METHODS.has(mName)) {
@@ -478,38 +482,38 @@ export function scanAstSecurityAntipatterns(
   let curInLoop = false
   const visit = (node: ts.Node): void => {
     const k = node.kind
-    if (k === ts.SyntaxKind.InterfaceDeclaration || k === ts.SyntaxKind.TypeAliasDeclaration || k === ts.SyntaxKind.ImportDeclaration || k === ts.SyntaxKind.ExportDeclaration || ts.isTypeNode(node)) {
+    if (k === tsRt.SyntaxKind.InterfaceDeclaration || k === tsRt.SyntaxKind.TypeAliasDeclaration || k === tsRt.SyntaxKind.ImportDeclaration || k === tsRt.SyntaxKind.ExportDeclaration || tsRt.isTypeNode(node)) {
       return
     }
-    if (k === ts.SyntaxKind.CallExpression) {
+    if (k === tsRt.SyntaxKind.CallExpression) {
       const call = node as ts.CallExpression
       if (call.arguments.length > 0) {
         const arg0 = call.arguments[0]!
-        if (maySqlInterpolation && ts.isPropertyAccessExpression(call.expression) && SQL_METHODS.has(call.expression.name.text)) {
+        if (maySqlInterpolation && tsRt.isPropertyAccessExpression(call.expression) && SQL_METHODS.has(call.expression.name.text)) {
           const mName = call.expression.name.text
           const recv = call.expression.expression
           const { dynamic, staticSql } = extractSqlDynamicText(arg0)
           if (dynamic && isSqlText(staticSql)) {
             const isRegExpExec =
               mName === 'exec' &&
-              (ts.isRegularExpressionLiteral(recv) ||
-                (ts.isNewExpression(recv) && ts.isIdentifier(recv.expression) && recv.expression.text === 'RegExp') ||
-                (ts.isIdentifier(recv) && (REGEX_IDENT_RE.test(recv.text) || getRegexIds().has(recv.text))))
+              (tsRt.isRegularExpressionLiteral(recv) ||
+                (tsRt.isNewExpression(recv) && tsRt.isIdentifier(recv.expression) && recv.expression.text === 'RegExp') ||
+                (tsRt.isIdentifier(recv) && (REGEX_IDENT_RE.test(recv.text) || getRegexIds().has(recv.text))))
             if (!isRegExpExec) {
               pushSast('SEC-SAST-SQL-INTERPOLATION', call, `Interpolated SQL string passed to .${mName}(); use parameterized placeholders ($1, ?)`)
             }
           }
         }
         if (mayShellInjection && isShellExecCall(call)) {
-          const unsafeShell = ts.isTemplateExpression(arg0)
+          const unsafeShell = tsRt.isTemplateExpression(arg0)
             ? arg0.templateSpans.some((s) => !exprIsSafeShellPiece(s.expression))
-            : ts.isBinaryExpression(arg0) && arg0.operatorToken.kind === ts.SyntaxKind.PlusToken && !(exprIsSafeShellPiece(arg0.left) && exprIsSafeShellPiece(arg0.right))
+            : tsRt.isBinaryExpression(arg0) && arg0.operatorToken.kind === tsRt.SyntaxKind.PlusToken && !(exprIsSafeShellPiece(arg0.left) && exprIsSafeShellPiece(arg0.right))
           if (unsafeShell) {
             pushSast('SEC-SAST-SHELL-INJECTION', call, 'Dynamic string interpolated into shell exec/execSync; use execFile/execFileSync with argument array')
           }
         }
       }
-    } else if (mayLoopAwait && curInLoop && k === ts.SyntaxKind.AwaitExpression) {
+    } else if (mayLoopAwait && curInLoop && k === tsRt.SyntaxKind.AwaitExpression) {
       const awaitKind = isNetOrSqlCall((node as ts.AwaitExpression).expression)
       if (awaitKind) {
         pushSast('SEC-SAST-UNBOUNDED-LOOP-AWAIT', node, `Unbounded loop awaits ${awaitKind === 'fetch' ? 'network fetch()' : 'SQL query'} sequentially (N+1 / stall risk)`)
@@ -519,25 +523,25 @@ export function scanAstSecurityAntipatterns(
     if (isNestedFn(node)) {
       const prev = curInLoop
       curInLoop = false
-      ts.forEachChild(node, visit)
+      tsRt.forEachChild(node, visit)
       curInLoop = prev
       return
     }
     if (
       mayLoopAwait &&
-      ((k === ts.SyntaxKind.ForStatement && !isSmallConstantBoundForLoop(node as ts.ForStatement)) ||
-        k === ts.SyntaxKind.ForOfStatement || k === ts.SyntaxKind.ForInStatement || k === ts.SyntaxKind.WhileStatement || k === ts.SyntaxKind.DoStatement)
+      ((k === tsRt.SyntaxKind.ForStatement && !isSmallConstantBoundForLoop(node as ts.ForStatement)) ||
+        k === tsRt.SyntaxKind.ForOfStatement || k === tsRt.SyntaxKind.ForInStatement || k === tsRt.SyntaxKind.WhileStatement || k === tsRt.SyntaxKind.DoStatement)
     ) {
       const iter = node as ts.IterationStatement
       const prev = curInLoop
-      ts.forEachChild(node, (child) => {
+      tsRt.forEachChild(node, (child) => {
         curInLoop = child === iter.statement ? true : prev
         visit(child)
       })
       curInLoop = prev
       return
     }
-    ts.forEachChild(node, visit)
+    tsRt.forEachChild(node, visit)
   }
 
   visit(sf)
@@ -548,12 +552,12 @@ export function scanFileSecurity(file: string, text: string, options?: SastScanO
   return [...scanSecretsInText(file, text, options), ...scanAstSecurityAntipatterns(file, text, options)]
 }
 
+export function scanFilesPerFileBatch(root: string, files: readonly string[], options?: SastScanOptions): SastFinding[][] {
+  return files.map((rel) => scanFileSecurity(rel, readFileSync(path.join(root, rel), 'utf8'), options))
+}
+
 export function scanFilesBatch(root: string, files: readonly string[], options?: SastScanOptions): SastFinding[] {
-  const out: SastFinding[] = []
-  for (const rel of files) {
-    out.push(...scanFileSecurity(rel, readFileSync(path.join(root, rel), 'utf8'), options))
-  }
-  return out
+  return scanFilesPerFileBatch(root, files, options).flat()
 }
 
 export function buildSecurityBaseline(findings: SastFinding[]): SecurityBaseline {
@@ -674,14 +678,14 @@ function gitRenamesSince(root: string, base: string): Map<string, string> {
 
 interface SastCliOptions {
   root: string; baselineRel: string; writeBaseline: boolean; updateBaseline: boolean
-  enforce: boolean; baseRef: string; jsonOut: string | boolean; prefilter: boolean
+  enforce: boolean; baseRef: string; jsonOut: string | boolean; prefilter: boolean; noCache: boolean
 }
 
 function parseSastArgs(argv: readonly string[]): SastCliOptions | number {
   const o: SastCliOptions = {
     root: path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..'),
     baselineRel: BASELINE_REL_PATH, writeBaseline: false, updateBaseline: false,
-    enforce: false, baseRef: '', jsonOut: false, prefilter: true,
+    enforce: false, baseRef: '', jsonOut: false, prefilter: true, noCache: false,
   }
   const argErr = (msg: string): number => { console.error(`[security-sast] ${msg}`); return 2 }
   for (let i = 0; i < argv.length; i++) {
@@ -692,6 +696,7 @@ function parseSastArgs(argv: readonly string[]): SastCliOptions | number {
     else if (arg === '--update-baseline') o.updateBaseline = true
     else if (arg === '--enforce') o.enforce = true
     else if (arg === '--no-prefilter') o.prefilter = false
+    else if (arg === '--no-cache') o.noCache = true
     else if (arg === '--base') { if (!argv[i + 1]) return argErr('--base requires a git ref'); o.baseRef = argv[++i]! }
     else if (arg === '--json') o.jsonOut = i + 1 < argv.length && !argv[i + 1]!.startsWith('--') ? argv[++i]! : true
     else return argErr(`unknown argument: ${arg}`)
@@ -744,21 +749,14 @@ function finalizeSastRun(o: SastCliOptions, prodFiles: readonly string[], findin
   return o.enforce && violations.length > 0 ? 1 : 0
 }
 
-async function scanFilesParallel(root: string, prodFiles: readonly string[], options: SastScanOptions): Promise<SastFinding[]> {
-  const { Worker } = await import('node:worker_threads')
-  const esbuild = (await import('esbuild')).default
-  const selfPath = fileURLToPath(import.meta.url)
-  const out = esbuild.buildSync({ entryPoints: [selfPath], bundle: true, write: false, platform: 'node', format: 'cjs', packages: 'external', define: { 'import.meta.url': JSON.stringify(import.meta.url) } })
-  const code = out.outputFiles[0]!.text
-  const workers = Math.min(2, Math.max(1, os.availableParallelism?.() ?? 2), prodFiles.length)
-  const buckets: string[][] = Array.from({ length: workers }, () => [])
-  const fileRank = new Map<string, number>()
-  for (let i = 0; i < prodFiles.length; i++) { const rel = prodFiles[i]!; fileRank.set(rel.replace(/\\/g, '/'), i); buckets[i % workers]!.push(rel) }
-  const bootstrap = "const { parentPort, workerData } = require('node:worker_threads'); const { createRequire } = require('node:module'); const m = { exports: {} }; new Function('exports', 'require', 'module', '__filename', '__dirname', workerData.code)(m.exports, createRequire(workerData.selfPath), m, workerData.selfPath, workerData.selfDir); parentPort.postMessage(m.exports.scanFilesBatch(workerData.root, workerData.files, workerData.options));"
-  const batches = await Promise.all(buckets.map((files) => files.length === 0 ? Promise.resolve([] as SastFinding[]) : new Promise<SastFinding[]>((res, rej) => {
-    const w = new Worker(bootstrap, { eval: true, workerData: { code, selfPath, selfDir: path.dirname(selfPath), root, files, options } }); w.once('message', res); w.once('error', rej)
-  })))
-  return batches.flat().sort((a, b) => (fileRank.get(a.file) ?? 0) - (fileRank.get(b.file) ?? 0) || a.line - b.line)
+function loadSastCache(o: SastCliOptions) {
+  try {
+    const dir = path.dirname(fileURLToPath(import.meta.url))
+    if (!existsSync(path.join(dir, 'lib/governanceFileCache.ts'))) return null
+    const mod = createRequire(import.meta.url)('./lib/governanceFileCache.ts') as typeof GovCacheMod
+    const ruleHash = mod.computeGovernanceRuleHash([path.join(dir, 'check-security-sast.ts'), path.join(dir, 'lib/governanceFileCache.ts')], [`prefilter=${o.prefilter}`])
+    return { mod, cache: mod.loadGovernanceFileCache<SastFinding[]>({ root: o.root, scannerName: 'security-sast', ruleHash, noCache: o.noCache }) }
+  } catch { return null }
 }
 
 function discoverChecked(p: SastCliOptions): string[] | null {
@@ -773,7 +771,11 @@ export function main(argv = process.argv.slice(2)): number {
   const p = parseSastArgs(argv); if (typeof p === 'number') return p
   try {
     const files = discoverChecked(p); if (!files) return 1
-    return finalizeSastRun(p, files, scanFilesBatch(p.root, files, { prefilter: p.prefilter }))
+    const c = loadSastCache(p)
+    const findings = c
+      ? c.mod.executeCachedPerFileScan({ root: p.root, files, cache: c.cache, scanOne: (rel, text) => scanFileSecurity(rel, text, { prefilter: p.prefilter }) }).flat()
+      : scanFilesBatch(p.root, files, { prefilter: p.prefilter })
+    return finalizeSastRun(p, files, findings)
   } catch (err) { console.error(`[security-sast] FAIL-CLOSED: ${(err as Error).message}`); return 2 }
 }
 
@@ -781,9 +783,13 @@ export async function mainAsync(argv = process.argv.slice(2)): Promise<number> {
   const p = parseSastArgs(argv); if (typeof p === 'number') return p
   try {
     const files = discoverChecked(p); if (!files) return 1
-    const findings = files.length >= 200 && process.env.OC_SAST_SINGLE_THREAD !== '1'
-      ? await scanFilesParallel(p.root, files, { prefilter: p.prefilter })
-      : scanFilesBatch(p.root, files, { prefilter: p.prefilter })
+    const opts: SastScanOptions = { prefilter: p.prefilter }; const c = loadSastCache(p)
+    const findings = c
+      ? (await c.mod.executeCachedPerFileScanAsync({
+          root: p.root, files, cache: c.cache, scanOne: (rel, text) => scanFileSecurity(rel, text, opts),
+          scanParallel: process.env.OC_SAST_SINGLE_THREAD === '1' ? undefined : (miss) => c.mod.runGovernanceCjsWorkers<SastFinding[]>({ entryUrl: import.meta.url, exportName: 'scanFilesPerFileBatch', root: p.root, files: miss, extraArgs: [opts] }),
+        })).flat()
+      : scanFilesBatch(p.root, files, opts)
     return finalizeSastRun(p, files, findings)
   } catch (err) { console.error(`[security-sast] FAIL-CLOSED: ${(err as Error).message}`); return 2 }
 }

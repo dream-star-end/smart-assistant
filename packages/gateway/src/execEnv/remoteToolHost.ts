@@ -8,6 +8,7 @@ import { open, rename } from 'node:fs/promises'
 import { join } from 'node:path'
 import { StringDecoder } from 'node:string_decoder'
 import { fileURLToPath } from 'node:url'
+import { createLimitRegistry, type LimitOnHit, type LimitTier } from '@openclaude/kernel'
 import {
   DesktopNodeToolHost,
   isDesktopExecEnvEnabled,
@@ -22,16 +23,17 @@ import {
   boundCc5ToolResult,
 } from './remoteToolPrimitives.js'
 
+const _lim = createLimitRegistry(), reg = (id: string, value: number, unit: string, rationale: string, tier: LimitTier = 'L1_protocol', onHit: LimitOnHit = 'fail_loud') => (_lim.register({ id, domain: 'gateway.remote_tool_host', tier, unit, rationale, onHit, owner: 'gateway', value }), _lim.resolve(id))
 const TOOL_NAME = /^[A-Za-z][A-Za-z0-9_.:-]{0,127}$/
-const INIT_TIMEOUT_MS = 90000
+const INIT_TIMEOUT_MS = reg('gateway.remote_tool_host.init_timeout_ms', 90000, 'ms', 'Startup tools/list handshake timeout for UID-local RemoteToolHost')
 // The supervisor first reaps the leader and adopted descendants, then fsyncs
 // the proof AND its parent. Under cutover load this outlives the old 4s race.
 // Bound the caller, not the supervisor: a late exit can still prove this stop.
-const STOP_PROOF_TIMEOUT_MS = 12_000
+const STOP_PROOF_TIMEOUT_MS = reg('gateway.remote_tool_host.stop_proof_timeout_ms', 12_000, 'ms', 'Caller wait cap for supervisor stop-proof fsync under cutover load')
 /** tools/list and large image/file tool results can exceed 2 MiB; match v4 line bound. */
-const MAX_LINE_BYTES = 24 * 1024 * 1024
-const MAX_INFLIGHT_REQUESTS = 16
-const MAX_CANCELLED_IDS = 512
+const MAX_LINE_BYTES = reg('gateway.remote_tool_host.max_line_bytes', 24 * 1024 * 1024, 'bytes', 'NDJSON stdio frame line cap matching v4 large image/file tool results', 'L0_physical')
+const MAX_INFLIGHT_REQUESTS = reg('gateway.remote_tool_host.max_inflight_requests', 16, 'requests', 'Max concurrent pending RPC requests to UID-local tool host', 'L2_budget', 'backpressure')
+const MAX_CANCELLED_IDS = reg('gateway.remote_tool_host.max_cancelled_ids', 512, 'ids', 'Bounded set size for tracked cancelled toolUseIds per tool host instance', 'L0_physical')
 
 interface PendingRpcRequest {
   readonly id: number

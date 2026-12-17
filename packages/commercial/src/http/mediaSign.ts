@@ -38,6 +38,9 @@
  */
 
 import { createCipheriv, createDecipheriv, createHmac, hkdfSync, randomBytes, timingSafeEqual } from 'node:crypto'
+import { createLimitRegistry, type LimitOnHit, type LimitTier } from '@openclaude/kernel'
+
+const _lim = createLimitRegistry(), reg = (id: string, value: number, unit: string, rationale: string, tier: LimitTier = 'L1_protocol', onHit: LimitOnHit = 'fail_loud') => (_lim.register({ id, domain: 'commercial.media_sign', tier, unit, rationale, onHit, owner: 'commercial-http', value }), _lim.resolve(id))
 
 /** info bytes for HKDF — 改值即 rotate key,旧 URL 全部失效 */
 const HKDF_INFO = Buffer.from('oc-media-sign-v1')
@@ -55,22 +58,22 @@ const OPAQUE_TOKEN_RE = /^[A-Za-z0-9_-]+$/
 const USER_ID_RE = /^c:[1-9]\d{0,18}$/
 
 /** 单条 path 长度上限(防 DoS / URL 过长) */
-const MAX_PATH_LEN = 4096
+const MAX_PATH_LEN = reg('commercial.media_sign.max_path_len', 4096, 'chars', 'Maximum signed media container path length to bound URL size')
 
 /** 单个 `/api/media/<file>` 文件名段长度上限(内容寻址 digest.ext / 工具生成名) */
-export const MAX_MEDIA_FILENAME_LEN = 256
+export const MAX_MEDIA_FILENAME_LEN = reg('commercial.media_sign.max_media_filename_len', 256, 'chars', 'Maximum filename segment length in signed media URLs')
 
 /** Sign endpoint 单批 paths 数量上限(对齐 frontend mediaSign.js cap) */
-export const MEDIA_SIGN_BATCH_MAX = 32
+export const MEDIA_SIGN_BATCH_MAX = reg('commercial.media_sign.batch_max', 32, 'paths', 'Maximum paths per media-sign batch request matching frontend cap', 'L2_budget')
 
 /** 默认 signed URL TTL(ms) */
-export const DEFAULT_SIGN_TTL_MS = 5 * 60 * 1000
+export const DEFAULT_SIGN_TTL_MS = reg('commercial.media_sign.default_sign_ttl_ms', 5 * 60 * 1000, 'ms', 'Default signed media URL validity window', 'L2_budget')
 
 /**
  * 流式音视频 signed URL TTL(ms):移动端原生播放器(如鸿蒙 ArkWeb)按 2MB Range 分段
  * 边播边拉且暂停/拖动后继续复用原 URL,5min 会中途 410 且不触发 DOM onError。
  */
-export const STREAM_MEDIA_SIGN_TTL_MS = 2 * 60 * 60 * 1000
+export const STREAM_MEDIA_SIGN_TTL_MS = reg('commercial.media_sign.stream_media_sign_ttl_ms', 2 * 60 * 60 * 1000, 'ms', 'Extended signed URL TTL for range-fetched streaming audio/video players', 'L2_budget')
 
 const STREAM_MEDIA_EXT_RE = /\.(?:mp4|webm|mov|mkv|m4v|ogv|mp3|wav|ogg|m4a|flac|aac)(?:[?#].*)?$/i
 

@@ -9,12 +9,12 @@
 import { spawn, type ChildProcess } from 'node:child_process'
 import { randomBytes } from 'node:crypto'
 import { constants as fsConstants } from 'node:fs'
-import { access, lstat, mkdir, readdir, readFile, readlink, rename, symlink, unlink } from 'node:fs/promises'
+import { access, lstat, mkdir, readdir, readFile, readlink, realpath, rename, symlink, unlink } from 'node:fs/promises'
 import { isAbsolute, join, relative, resolve } from 'node:path'
 import type { JobLifecycleClass } from '@openclaude/protocol'
 import { scrubToolBrokerEnv } from '@openclaude/protocol/exec-env'
-import { ToolBrokerPolicyError, type RegisteredToolDefinition, type ToolExecutionContext } from './execEnv/index.js'
-import { killJobGroup, type BrokerBashJobManager } from './toolBrokerBashJobs.js'
+import { ToolBrokerPolicyError, type CowDiffManifest, type CowSandboxToolRunner, type ExecuteSandboxedToolCallResult, type RegisteredToolDefinition, type ToolBrokerOcpBoundedReceipt, type ToolExecutionContext } from './execEnv/index.js'
+import { killJobGroup, type BrokerBashJobManager, type BrokerBashResult } from './toolBrokerBashJobs.js'
 
 const MAX_LOCAL_TOOL_OUTPUT_BYTES = 1024 * 1024
 const PLATFORM_CURRENT_BIN = '/run/oc/platform/current/bin'
@@ -780,6 +780,38 @@ async function walkDirectoryEntries(
   return out
 }
 
+export type CowSandboxHotpathMode = 'off' | 'shadow' | 'auto' | 'enforce'
+export type CowSandboxHotpathStatKey = 'attempted' | 'sandboxExecuted' | 'shadowVerified' | 'fallbackToHost' | 'errors'
+export interface CowSandboxHotpathStats {
+  readonly mode: CowSandboxHotpathMode
+  readonly attempted: number
+  readonly sandboxExecuted: number
+  readonly shadowVerified: number
+  readonly fallbackToHost: number
+  readonly errors: number
+}
+export interface TurnCowSandboxBinding {
+  readonly runner?: CowSandboxToolRunner
+  readonly issueCapabilityToken: (toolName: string, action?: string) => {
+    readonly token: string
+    readonly leaseEpoch: string
+    readonly leaseId: string
+    readonly capabilityRef: string
+  }
+  readonly verifyShadowToken: (token: string, leaseEpoch: string, leaseId: string) => boolean
+}
+export type CowSandboxBashResult = BrokerBashResult & {
+  readonly sandboxed?: boolean
+  readonly stdoutReceipt?: ToolBrokerOcpBoundedReceipt
+  readonly stderrReceipt?: ToolBrokerOcpBoundedReceipt
+  readonly manifest?: CowDiffManifest
+}
+const HOST_BRIDGE_CMD_RE = /(?:^|[\s;|&(`/])host(?:\s|$)/
+export function parseCowSandboxHotpathMode(raw: unknown): CowSandboxHotpathMode | undefined {
+  if (typeof raw !== 'string') return undefined
+  const v = raw.trim().toLowerCase()
+  return v === 'off' || v === 'shadow' || v === 'auto' || v === 'enforce' ? v : undefined
+}
 export interface BrokerLocalToolsDeps {
   readonly registerTool: (def: RegisteredToolDefinition) => void
   readonly bashJobs: BrokerBashJobManager
@@ -789,6 +821,13 @@ export interface BrokerLocalToolsDeps {
   readonly resolveWorkspaceCwd: (ctx: ToolExecutionContext) => string | undefined
   readonly resolveTurnEnv?: (ctx: ToolExecutionContext) => TurnBrokerRuntimeEnv | undefined
   readonly resolveGatewayPort?: () => number | undefined
+  readonly cowSandboxMode?: CowSandboxHotpathMode | (() => CowSandboxHotpathMode)
+  readonly resolveCowSandboxRunner?: (ctx: ToolExecutionContext) => TurnCowSandboxBinding | undefined
+  readonly recordCowSandboxStat?: (event: CowSandboxHotpathStatKey) => void
+  readonly onCowSandboxShadowProbe?: (telemetry: {
+    readonly sessionKey: string; readonly turnId: string; readonly callId: string
+    readonly verified: boolean; readonly capabilityRef?: string
+  }) => void
 }
 
 /**
@@ -852,6 +891,141 @@ function clampBrokerInt(val: unknown, fallback: number, min: number, max: number
   return Math.max(min, Math.min(max, Math.floor(val)))
 }
 
+function formatCowSandboxBashResult(
+  sandboxRes: Extract<ExecuteSandboxedToolCallResult, { readonly ok: true }>,
+  cwd: string,
+  lifecycleClass: JobLifecycleClass,
+  elapsedMs: number,
+): CowSandboxBashResult {
+  const truncated = sandboxRes.stdoutReceipt.truncated || sandboxRes.stderrReceipt.truncated
+  const header = `exit=${sandboxRes.exitCode}${truncated ? ' truncated' : ''}`
+  const out = sandboxRes.stdout.trimEnd()
+  const errText = sandboxRes.stderr.trimEnd()
+  const refs: string[] = []
+  if (sandboxRes.stdoutReceipt.truncated) refs.push(`stdout=${sandboxRes.stdoutReceipt.artifactRef}`)
+  if (sandboxRes.stderrReceipt.truncated) refs.push(`stderr=${sandboxRes.stderrReceipt.artifactRef}`)
+  const footer = refs.length > 0 ? `[ocp05:artifact_ref] ${refs.join(' ')}` : undefined
+  return {
+    kind: 'finished',
+    exitCode: sandboxRes.exitCode,
+    signal: null,
+    elapsedMs,
+    cwd,
+    lifecycleClass,
+    truncated,
+    isError: sandboxRes.exitCode !== 0,
+    text: `${header}${out ? `\n${out}` : ''}${errText ? `\n--- stderr ---\n${errText}` : ''}${footer ? `\n---\n${footer}` : ''}`,
+    sandboxed: true,
+    stdoutReceipt: sandboxRes.stdoutReceipt,
+    stderrReceipt: sandboxRes.stderrReceipt,
+    manifest: sandboxRes.manifest,
+  }
+}
+
+function runCowSandboxShadowProbe(
+  deps: BrokerLocalToolsDeps,
+  ctx: ToolExecutionContext,
+  binding: TurnCowSandboxBinding | undefined,
+): null {
+  try {
+    if (!binding) { deps.recordCowSandboxStat?.('errors'); return null }
+    const issued = binding.issueCapabilityToken('oc_bash', 'exec')
+    const verified = binding.verifyShadowToken(issued.token, issued.leaseEpoch, issued.leaseId)
+    deps.recordCowSandboxStat?.(verified ? 'shadowVerified' : 'errors')
+    deps.onCowSandboxShadowProbe?.({
+      sessionKey: ctx.sessionKey, turnId: ctx.turnId, callId: ctx.callId, verified, capabilityRef: issued.capabilityRef,
+    })
+  } catch (err) {
+    void err
+    deps.recordCowSandboxStat?.('errors')
+  }
+  return null
+}
+
+async function resolveCowSandboxWorkspace(
+  mode: 'auto' | 'enforce',
+  cwd: string | undefined,
+  deps: BrokerLocalToolsDeps,
+): Promise<string | null> {
+  if (!cwd) {
+    if (mode === 'auto') { deps.recordCowSandboxStat?.('fallbackToHost'); return null }
+    deps.recordCowSandboxStat?.('errors')
+    throw new ToolBrokerPolicyError('COW_SANDBOX_WORKSPACE_REQUIRED', 'oc_bash in enforce mode requires a resolved workspace directory')
+  }
+  try {
+    return await realpath(cwd)
+  } catch (err) {
+    if (mode === 'auto') { deps.recordCowSandboxStat?.('fallbackToHost'); return null }
+    deps.recordCowSandboxStat?.('errors')
+    throw err
+  }
+}
+
+async function invokeCowSandboxBash(
+  deps: BrokerLocalToolsDeps,
+  ctx: ToolExecutionContext,
+  mode: 'auto' | 'enforce',
+  binding: TurnCowSandboxBinding,
+  workspaceDir: string,
+  input: { readonly command: string; readonly timeoutMs: number; readonly lifecycleClass: JobLifecycleClass },
+): Promise<CowSandboxBashResult | null> {
+  const issued = binding.issueCapabilityToken('oc_bash', 'exec')
+  const startedAtMs = Date.now()
+  let sandboxRes: ExecuteSandboxedToolCallResult
+  try {
+    sandboxRes = await binding.runner!.executeSandboxedToolCall({
+      token: issued.token, leaseEpoch: issued.leaseEpoch, expectedTool: 'oc_bash', expectedAction: 'exec',
+      expectedSub: ctx.sessionKey, expectedProcessId: issued.leaseId, workspaceDir,
+      command: '/bin/bash', args: ['--noprofile', '--norc', '-c', input.command],
+      sandboxLimits: { timeoutMs: input.timeoutMs },
+      artifactMeta: { sessionKey: ctx.sessionKey, turnId: ctx.turnId, callId: ctx.callId },
+    })
+  } catch (err) {
+    if (!ctx.signal.aborted && mode === 'auto') { deps.recordCowSandboxStat?.('fallbackToHost'); return null }
+    deps.recordCowSandboxStat?.('errors')
+    throw err
+  }
+  if (!sandboxRes.ok) {
+    deps.recordCowSandboxStat?.('errors')
+    throw new ToolBrokerPolicyError(sandboxRes.errorCode, sandboxRes.reason)
+  }
+  deps.recordCowSandboxStat?.('sandboxExecuted')
+  if (sandboxRes.stdout) ctx.emitStdout?.(sandboxRes.stdout)
+  if (sandboxRes.stderr) ctx.emitStderr?.(sandboxRes.stderr)
+  return formatCowSandboxBashResult(sandboxRes, workspaceDir, input.lifecycleClass, Math.max(0, Date.now() - startedAtMs))
+}
+
+async function maybeExecuteBashInCowSandbox(
+  deps: BrokerLocalToolsDeps,
+  ctx: ToolExecutionContext,
+  input: {
+    readonly command: string
+    readonly jobId: string
+    readonly cwd: string | undefined
+    readonly timeoutMs: number
+    readonly lifecycleClass: JobLifecycleClass
+  },
+): Promise<CowSandboxBashResult | null> {
+  const mode = typeof deps.cowSandboxMode === 'function' ? deps.cowSandboxMode() : (deps.cowSandboxMode ?? 'off')
+  if (mode === 'off' || !input.command || input.jobId) return null
+  deps.recordCowSandboxStat?.('attempted')
+  const binding = deps.resolveCowSandboxRunner?.(ctx)
+  if (mode === 'shadow') return runCowSandboxShadowProbe(deps, ctx, binding)
+  if (ctx.signal.aborted) throw new Error(String(ctx.signal.reason ?? 'TOOL_CALL_CANCELLED'))
+  if (mode === 'auto' && (input.lifecycleClass !== 'ephemeral_turn' || (deps.hostBin && HOST_BRIDGE_CMD_RE.test(input.command)))) {
+    deps.recordCowSandboxStat?.('fallbackToHost')
+    return null
+  }
+  const canonicalWorkspaceDir = await resolveCowSandboxWorkspace(mode, input.cwd, deps)
+  if (!canonicalWorkspaceDir) return null
+  if (!binding?.runner) {
+    if (mode === 'auto') { deps.recordCowSandboxStat?.('fallbackToHost'); return null }
+    deps.recordCowSandboxStat?.('errors')
+    throw new ToolBrokerPolicyError('COW_SANDBOX_RUNNER_UNAVAILABLE', 'CoW sandbox runner is not configured')
+  }
+  return await invokeCowSandboxBash(deps, ctx, mode, binding, canonicalWorkspaceDir, input)
+}
+
 function buildOcBashTool(deps: BrokerLocalToolsDeps): RegisteredToolDefinition {
   return {
     canonicalName: 'oc_bash',
@@ -888,6 +1062,10 @@ function buildOcBashTool(deps: BrokerLocalToolsDeps): RegisteredToolDefinition {
         const nextPath = injectHostPathDir(env.PATH, hostPathDir)
         if (nextPath) env.PATH = nextPath
       }
+      const sandboxed = await maybeExecuteBashInCowSandbox(deps, ctx, {
+        command, jobId, cwd, timeoutMs, lifecycleClass,
+      })
+      if (sandboxed) return sandboxed
       return await deps.bashJobs.execute({
         sessionKey: ctx.sessionKey,
         turnId: ctx.turnId,

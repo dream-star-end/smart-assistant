@@ -21,17 +21,19 @@
  */
 import { closeSync, constants as fsConstants, fstatSync, lstatSync, openSync, readSync } from 'node:fs'
 import { join } from 'node:path'
+import { createLimitRegistry, type LimitOnHit, type LimitTier } from '@openclaude/kernel'
 
+const _lim = createLimitRegistry(), reg = (id: string, value: number, unit: string, rationale: string, tier: LimitTier = 'L1_protocol', onHit: LimitOnHit = 'fail_loud') => (_lim.register({ id, domain: 'gateway.antigravity_tool_backfill', tier, unit, rationale, onHit, owner: 'gateway', value }), _lim.resolve(id))
 const CONVERSATION_ID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 
 /** Max bytes read per incremental refresh to keep the adapter event loop responsive. */
-export const MAX_BACKFILL_READ_CHUNK_BYTES = 4 * 1024 * 1024
+export const MAX_BACKFILL_READ_CHUNK_BYTES = reg('gateway.antigravity_tool_backfill.max_backfill_read_chunk_bytes', 4 * 1024 * 1024, 'bytes', 'Incremental transcript read chunk cap to keep adapter event loop responsive', 'L0_physical', 'truncate_with_ref')
 /** Max characters allowed for a single backfilled text field (old_string / new_string / content). */
-export const MAX_BACKFILL_FIELD_CHARS = 128 * 1024
+export const MAX_BACKFILL_FIELD_CHARS = reg('gateway.antigravity_tool_backfill.max_backfill_field_chars', 128 * 1024, 'chars', 'Per-field character cap for backfilled edit/write payloads', 'L1_protocol', 'truncate_with_ref')
 /** Max combined characters allowed across one backfilled tool invocation. */
-export const MAX_BACKFILL_TOTAL_CHARS = 256 * 1024
+export const MAX_BACKFILL_TOTAL_CHARS = reg('gateway.antigravity_tool_backfill.max_backfill_total_chars', 256 * 1024, 'chars', 'Total character cap across one backfilled tool invocation to bound WS/DB frames', 'L1_protocol', 'truncate_with_ref')
 /** Upper bound on recorded planner slots per turn to prevent unbounded memory growth. */
-const MAX_RECORDED_SLOTS = 512
+const MAX_RECORDED_SLOTS = reg('gateway.antigravity_tool_backfill.max_recorded_slots', 512, 'slots', 'Maximum planner file slots tracked per turn to bound memory growth', 'L0_physical', 'truncate_with_ref')
 
 type FileBackfillKind = 'edit' | 'write'
 

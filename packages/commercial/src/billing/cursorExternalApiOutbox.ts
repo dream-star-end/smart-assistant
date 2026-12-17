@@ -12,6 +12,7 @@
  * to the selfhost path.
  */
 import { instanceStatePath } from "../configRegistry/instancePaths.js";
+import { createLimitRegistry, type LimitOnHit, type LimitTier } from "@openclaude/kernel";
 import { randomBytes } from "node:crypto";
 import { closeSync, fsyncSync, openSync, renameSync, unlinkSync, writeSync } from "node:fs";
 import { mkdir, opendir, readFile, stat } from "node:fs/promises";
@@ -30,16 +31,18 @@ import {
   type SettleResult,
 } from "./proxyBilling.js";
 
+const _lim = createLimitRegistry(), reg = (id: string, value: number, unit: string, rationale: string, tier: LimitTier = "L2_budget", onHit: LimitOnHit = "backpressure") => (_lim.register({ id, domain: "commercial.billing_cursor_outbox", tier, unit, rationale, onHit, owner: "commercial-billing", value }), _lim.resolve(id));
+
 export const SELFHOST_CURSOR_EXTERNAL_API_OUTBOX_DIR =
   instanceStatePath("cursor-external-api-outbox");
 
 export const CURSOR_EXTERNAL_OUTBOX_SCHEMA = 1 as const;
-export const MAX_OUTBOX_FILES_PER_BATCH = 32;
-export const MAX_OUTBOX_FILE_BYTES = 64 * 1024;
-export const MAX_OUTBOX_BATCH_MS = 5_000;
+export const MAX_OUTBOX_FILES_PER_BATCH = reg("commercial.billing_cursor_outbox.max_files_per_batch", 32, "files", "Maximum outbox files replayed per worker drain tick");
+export const MAX_OUTBOX_FILE_BYTES = reg("commercial.billing_cursor_outbox.max_file_bytes", 64 * 1024, "bytes", "Maximum size of a single serialized outbox intent/ready record", "L0_physical", "fail_loud");
+export const MAX_OUTBOX_BATCH_MS = reg("commercial.billing_cursor_outbox.max_batch_ms", 5_000, "ms", "Maximum wall-clock budget for one outbox drain batch");
 /** 空扫描(什么都没看到)的 scan 日志最多每 10 分钟打一条心跳(OCV5-365:原先每 5s 一条,占主日志 ~70%)。 */
 export const IDLE_OUTBOX_SCAN_LOG_INTERVAL_MS = 10 * 60_000;
-export const MAX_OUTBOX_SCAN_DIR_MS = 2_000;
+export const MAX_OUTBOX_SCAN_DIR_MS = reg("commercial.billing_cursor_outbox.max_scan_dir_ms", 2_000, "ms", "Maximum directory scan budget per outbox drain cycle");
 
 const BILLING_ID_RE = /^[0-9a-f]{32}$/;
 const DECIMAL_RE = /^-?\d+$/;

@@ -26,6 +26,7 @@
  * zero direct `R3-handler-auth`.
  */
 import type { IncomingMessage, ServerResponse } from 'node:http'
+import { createLimitRegistry, type LimitOnHit, type LimitTier } from '@openclaude/kernel'
 import {
   AUTHORITY_ENGINE_KINDS,
   AUTHORITY_STATE_INTERNAL_PREFIX,
@@ -52,11 +53,13 @@ import { ensureRequestId, sendError, sendJson, setSecurityHeaders } from './util
 
 export { AUTHORITY_STATE_INTERNAL_PREFIX }
 
-const MAX_POINTER_BODY_BYTES = 128 * 1024
-const MAX_CHECKPOINT_BODY_BYTES = 512 * 1024
-const MAX_SESSION_KEY_LENGTH = 512
-const MAX_STRING_ARRAY_LEN = 32
-const MAX_STRING_ITEM_LEN = 256
+const _lim = createLimitRegistry(), reg = (id: string, value: number, unit: string, rationale: string, tier: LimitTier = 'L1_protocol', onHit: LimitOnHit = 'fail_loud') => (_lim.register({ id, domain: 'commercial.internal_authority_state', tier, unit, rationale, onHit, owner: 'commercial-http', value }), _lim.resolve(id))
+
+const MAX_POINTER_BODY_BYTES = reg('commercial.internal_authority_state.max_pointer_body_bytes', 128 * 1024, 'bytes', 'Maximum HTTP JSON body size for container authority pointer updates', 'L0_physical')
+const MAX_CHECKPOINT_BODY_BYTES = reg('commercial.internal_authority_state.max_checkpoint_body_bytes', 512 * 1024, 'bytes', 'Maximum HTTP JSON body size for container rolling checkpoint payloads', 'L0_physical')
+const MAX_SESSION_KEY_LENGTH = reg('commercial.internal_authority_state.max_session_key_length', 512, 'chars', 'Maximum sessionKey identifier length accepted on authority state routes')
+const MAX_STRING_ARRAY_LEN = reg('commercial.internal_authority_state.max_string_array_len', 32, 'items', 'Maximum array elements for bounded string-array fields in authority state', 'L2_budget')
+const MAX_STRING_ITEM_LEN = reg('commercial.internal_authority_state.max_string_item_len', 256, 'chars', 'Maximum per-item string length in authority state string arrays')
 
 const ENGINE_SET: ReadonlySet<string> = new Set<string>(AUTHORITY_ENGINE_KINDS)
 const CHECKPOINT_MODE_SET: ReadonlySet<string> = new Set<string>(ROLLING_CHECKPOINT_MODES)

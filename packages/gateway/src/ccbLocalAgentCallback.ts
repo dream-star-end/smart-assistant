@@ -12,19 +12,21 @@
  * An in-round retry budget exhaust is not terminal — fail back to pending
  * so a later finalize can retry.
  */
+import { createLimitRegistry, type LimitOnHit, type LimitTier } from '@openclaude/kernel'
 import { parseOriginWebchatSessionKey } from './cronOriginSession.js'
 
 export { parseOriginWebchatSessionKey }
 
-const SUMMARY_MAX = 800
-const PENDING_MAX = 1024
+const _lim = createLimitRegistry(), reg = (id: string, value: number, unit: string, rationale: string, tier: LimitTier = 'L1_protocol', onHit: LimitOnHit = 'fail_loud') => (_lim.register({ id, domain: 'gateway.ccb_local_agent_callback', tier, unit, rationale, onHit, owner: 'gateway', value }), _lim.resolve(id))
+const SUMMARY_MAX = reg('gateway.ccb_local_agent_callback.summary_max', 800, 'chars', 'Maximum characters retained in CCB LocalAgentTask completion summary', 'L1_protocol', 'truncate_with_ref')
+const PENDING_MAX = reg('gateway.ccb_local_agent_callback.pending_max', 1024, 'entries', 'Maximum pending CCB local-agent callback entries retained in memory', 'L0_physical', 'backpressure')
 /** Same status+summary inside one session is one notice, not a second turn. */
 const DUPLICATE_NOTICE_WINDOW_MS = 2 * 60_000
 
 /** Max finalize-time 12-retry windows before a pending inject is abandoned. */
 export const CCB_LOCAL_AGENT_INJECT_MAX_FINALIZE_ROUNDS = 5
 /** Max age of a pending inject before it is abandoned. */
-export const CCB_LOCAL_AGENT_INJECT_PENDING_TTL_MS = 30 * 60_000
+export const CCB_LOCAL_AGENT_INJECT_PENDING_TTL_MS = reg('gateway.ccb_local_agent_callback.ccb_local_agent_inject_pending_ttl_ms', 30 * 60_000, 'ms', 'Maximum age of a pending local-agent callback inject before abandonment', 'L2_budget')
 
 export type CcbLocalAgentNotification = {
   taskId: string
@@ -55,7 +57,7 @@ const store = new Map<string, PendingEntry>()
 
 /** tool_use_ids whose Bash tool_result was already delivered in the foreground. */
 const foregroundBashToolUses = new Map<string, Set<string>>()
-const FOREGROUND_BASH_IDS_MAX = 512
+const FOREGROUND_BASH_IDS_MAX = reg('gateway.ccb_local_agent_callback.foreground_bash_ids_max', 512, 'ids', 'Maximum tracked foreground bash tool_use_ids per session to bound memory', 'L0_physical', 'truncate_with_ref')
 
 /**
  * Not a foreground delivery. CLI 2.1.280: "Command did not complete within its

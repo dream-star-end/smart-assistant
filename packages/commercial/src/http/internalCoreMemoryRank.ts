@@ -1,6 +1,6 @@
 import type { IncomingMessage, ServerResponse } from 'node:http'
 
-import { sendJson as kernelSendJson } from '@openclaude/kernel'
+import { createLimitRegistry, sendJson as kernelSendJson, type LimitOnHit, type LimitTier } from '@openclaude/kernel'
 import {
   ContainerIdentityError,
   type ContainerIdentityRepo,
@@ -34,11 +34,13 @@ export type CoreMemoryRankHandler = (
   ctx: CoreMemoryRankCtx,
 ) => Promise<void>
 
-const MAX_BODY_BYTES = 512 * 1024
-const MAX_QUERY_LENGTH = 8_000
-const MAX_DOCUMENTS = 48
-const MAX_DOCUMENT_ID_LENGTH = 128
-const MAX_DOCUMENT_TEXT_LENGTH = 12_000
+const _lim = createLimitRegistry(), reg = (id: string, value: number, unit: string, rationale: string, tier: LimitTier = 'L1_protocol', onHit: LimitOnHit = 'fail_loud') => (_lim.register({ id, domain: 'commercial.internal_core_memory_rank', tier, unit, rationale, onHit, owner: 'commercial-http', value }), _lim.resolve(id))
+
+const MAX_BODY_BYTES = reg('commercial.internal_core_memory_rank.max_body_bytes', 512 * 1024, 'bytes', 'Maximum HTTP JSON body size for local core-memory ranking requests', 'L0_physical')
+const MAX_QUERY_LENGTH = reg('commercial.internal_core_memory_rank.max_query_length', 8_000, 'chars', 'Maximum query string length accepted for core-memory ranking')
+const MAX_DOCUMENTS = reg('commercial.internal_core_memory_rank.max_documents', 48, 'docs', 'Maximum candidate documents ranked per core-memory request', 'L2_budget')
+const MAX_DOCUMENT_ID_LENGTH = reg('commercial.internal_core_memory_rank.max_document_id_length', 128, 'chars', 'Maximum document ID length in core-memory rank payload')
+const MAX_DOCUMENT_TEXT_LENGTH = reg('commercial.internal_core_memory_rank.max_document_text_length', 12_000, 'chars', 'Maximum per-document text length in core-memory rank payload', 'L2_budget')
 
 function sendJson(res: ServerResponse, status: number, body: unknown, requestId: string): void {
   kernelSendJson(res, status, { ...(body as object), requestId })

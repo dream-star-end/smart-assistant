@@ -1,8 +1,11 @@
+import { createLimitRegistry, type LimitOnHit, type LimitTier } from '@openclaude/kernel'
 import type {
   AutomaticTurnRecoverySnapshot,
   SessionSnapshot,
 } from '@openclaude/protocol'
 import type { MessageUsageDelegate } from '@openclaude/protocol/teamCards'
+
+const _lim = createLimitRegistry(), reg = (id: string, value: number, unit: string, rationale: string, tier: LimitTier = 'L1_protocol', onHit: LimitOnHit = 'fail_loud') => (_lim.register({ id, domain: 'storage.sessions_types', tier, unit, rationale, onHit, owner: 'storage', value }), _lim.resolve(id))
 
 export interface SessionMeta {
   id: string
@@ -282,8 +285,8 @@ export function parseChatProjectCronJobIds(value: unknown): string[] | null {
   return out
 }
 
-export const SESSION_SEARCH_Q_MAX = 200
-export const SESSION_LIST_LIMIT_MAX = 200
+export const SESSION_SEARCH_Q_MAX = reg('storage.sessions_types.session_search_q_max', 200, 'chars', 'Maximum search query string length accepted for session search', 'L1_protocol', 'truncate_with_ref')
+export const SESSION_LIST_LIMIT_MAX = reg('storage.sessions_types.session_list_limit_max', 200, 'sessions', 'Maximum page size accepted when listing client sessions', 'L1_protocol', 'paginate')
 
 export const CLIENT_SESSION_UNREAD_OUTCOMES = [
   'completed',
@@ -302,8 +305,8 @@ export function lastReadAtWatermarkMsSql(col = 'cs.last_read_at'): string {
 
 export const LAST_READ_AT_MS_SQL = lastReadAtWatermarkMsSql('cs.last_read_at')
 export const LAST_D_TERMINAL_MS_SQL = lastReadAtWatermarkMsSql('last_d.terminal_at')
-export const LAST_MESSAGE_PREVIEW_MAX = 80
-export const LAST_MESSAGE_PREVIEW_TAIL_MAX = 20
+export const LAST_MESSAGE_PREVIEW_MAX = reg('storage.sessions_types.last_message_preview_max', 80, 'chars', 'Maximum character length for sidebar last-message preview snippet', 'L1_protocol', 'truncate_with_ref')
+export const LAST_MESSAGE_PREVIEW_TAIL_MAX = reg('storage.sessions_types.last_message_preview_tail_max', 20, 'messages', 'Maximum trailing messages inspected to extract last-message preview', 'L2_budget', 'truncate_with_ref')
 export const SESSION_SEARCH_JSON_EXPAND_MAX_BYTES = 2 * 1024 * 1024
 
 export type ListClientSessionsOpts = {
@@ -408,7 +411,7 @@ export type ClientSessionReadOptions = {
   permissionLookupIds?: string[]
 }
 
-export const MAX_SESSION_BYTES = 4 * 1024 * 1024
+export const MAX_SESSION_BYTES = reg('storage.sessions_types.max_session_bytes', 4 * 1024 * 1024, 'bytes', 'Maximum serialized session JSON payload size before archival spill', 'L0_physical', 'truncate_with_ref')
 export const SESSION_SOFT_TRIM_BYTES = Math.floor(2.5 * 1024 * 1024)
 export const SESSION_TAIL_TARGET_BYTES = 2 * 1024 * 1024
 export const SESSION_TAIL_MIN_MSGS = 64

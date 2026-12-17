@@ -1,7 +1,9 @@
+import { createLimitRegistry, type LimitOnHit, type LimitTier } from '@openclaude/kernel'
 import type { TurnTokenUsageSnapshot } from '@openclaude/protocol'
 
-const DEFAULT_TEXT_LIMIT = 800
-const TOOL_PREVIEW_LIMIT = 180
+const _lim = createLimitRegistry(), reg = (id: string, value: number, unit: string, rationale: string, tier: LimitTier = 'L1_protocol', onHit: LimitOnHit = 'fail_loud') => (_lim.register({ id, domain: 'gateway.delegate_progress', tier, unit, rationale, onHit, owner: 'gateway', value }), _lim.resolve(id))
+const DEFAULT_TEXT_LIMIT = reg('gateway.delegate_progress.default_text_limit', 800, 'chars', 'Default maximum text length for delegate_progress stream frames', 'L1_protocol', 'truncate_with_ref')
+const TOOL_PREVIEW_LIMIT = reg('gateway.delegate_progress.tool_preview_limit', 180, 'chars', 'Maximum tool input preview length in delegate_progress frames', 'L1_protocol', 'truncate_with_ref')
 
 export type DelegateProgressPhase =
   | 'start'
@@ -77,7 +79,7 @@ export function sanitizeDelegateProgressText(
 /** Goal-as-correlation-key max length. Goals are short task descriptions; this
  *  is just a wire-size guard. The frontend slices `input.goal` to the same cap
  *  before comparing, so equality still holds after truncation. */
-const DELEGATE_GOAL_KEY_CAP = 1024
+const DELEGATE_GOAL_KEY_CAP = reg('gateway.delegate_progress.delegate_goal_key_cap', 1024, 'chars', 'Wire-size correlation key cap matching frontend input.goal slice length', 'L1_protocol', 'truncate_with_ref')
 
 /** Normalize a goal for use as a (agentId, goal) correlation key. Normalizes
  *  newlines and trims, but deliberately does NOT fold internal whitespace
@@ -130,7 +132,7 @@ export function makeDelegateProgressBlock(args: {
   return block
 }
 
-const LIVE_WORKING_DETAIL_MAX = 120
+const LIVE_WORKING_DETAIL_MAX = reg('gateway.delegate_progress.live_working_detail_max', 120, 'chars', 'Maximum parent live-row working-detail string length', 'L1_protocol', 'truncate_with_ref')
 
 /** Parent live-row working-detail for a child tool/start frame. Truncates; never dumps --goal. */
 export function formatDelegateLiveWorkingDetail(args: {

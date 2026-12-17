@@ -28,7 +28,7 @@ import { mkdir, open, readdir, readFile, rename, unlink } from 'node:fs/promises
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 
-import { atomicWriteJson } from '@openclaude/kernel'
+import { atomicWriteJson, createLimitRegistry, type LimitOnHit, type LimitTier } from '@openclaude/kernel'
 import { SKILL_FEEDBACK_PATH, SKILL_USAGE_PATH, type ToolCalledEvent } from '@openclaude/protocol'
 
 import { eventBus, type GatewayEventBus } from './eventBus.js'
@@ -47,24 +47,25 @@ export type SkillUsageLayer = 'hub' | 'user'
 /** hub 技能被此工具查看即计一次使用(与 openclaude-memory MCP 的 skill_view 对齐)。 */
 export const SKILL_VIEW_TOOL = 'mcp__openclaude-memory__skill_view'
 
+const _lim = createLimitRegistry(), reg = (id: string, value: number, unit: string, rationale: string, tier: LimitTier = 'L1_protocol', onHit: LimitOnHit = 'fail_loud') => (_lim.register({ id, domain: 'gateway.skill_usage_reporter', tier, unit, rationale, onHit, owner: 'gateway', value }), _lim.resolve(id))
 /** 单批上报事件上限(与 master 侧批量 INSERT 契约一致:body.events ≤ 100)。 */
 const BATCH_MAX_EVENTS = 100
 /** 字段长度上限**与 master 侧 internalSkillUsage 校验一致**:超限那侧会整批 400,
  *  reporter 会当作 fatal 丢整批。实际 agentId/sessionKey 都很短,这里纯防御对齐。 */
-const MAX_AGENT_ID_CHARS = 128
-const MAX_SESSION_KEY_CHARS = 512
-const ENTRY_TTL_MS = 24 * 60 * 60 * 1000
+const MAX_AGENT_ID_CHARS = reg('gateway.skill_usage_reporter.max_agent_id_chars', 128, 'chars', 'Agent ID length cap aligned with master internalSkillUsage validation', 'L1_protocol', 'truncate_with_ref')
+const MAX_SESSION_KEY_CHARS = reg('gateway.skill_usage_reporter.max_session_key_chars', 512, 'chars', 'Session key length cap aligned with master internalSkillUsage validation', 'L1_protocol', 'truncate_with_ref')
+const ENTRY_TTL_MS = reg('gateway.skill_usage_reporter.entry_ttl_ms', 24 * 60 * 60 * 1000, 'ms', 'Disk queue entry retention window before dropping stale telemetry', 'L2_budget')
 const DRAIN_INTERVAL_MS = 30_000
 const RETRY_BACKOFF_BASE_MS = 5_000
 const RETRY_BACKOFF_MAX_MS = 5 * 60_000
-const ATTEMPT_TIMEOUT_MS = 10_000
+const ATTEMPT_TIMEOUT_MS = reg('gateway.skill_usage_reporter.attempt_timeout_ms', 10_000, 'ms', 'HTTP POST timeout per drain batch to master skill-usage endpoint')
 /** 磁盘队列条数上限:master 长期不可达时不允许队列无界膨胀(默认 500,测试可注入)。 */
-const MAX_QUEUE_ENTRIES = 500
+const MAX_QUEUE_ENTRIES = reg('gateway.skill_usage_reporter.max_queue_entries', 500, 'entries', 'On-disk queue entry cap to bound container storage during master outage', 'L0_physical', 'backpressure')
 /** 队列超限丢弃的 warn 限频窗口:突发上报下防日志刷屏。 */
 const QUEUE_OVERFLOW_WARN_INTERVAL_MS = 60_000
 /** 技能目录名集缓存 TTL:60s(hub 与 user 各一份)。skill_view 事件不密集,60s 内的
  *  新装/新建技能漏计属可接受弱信号。 */
-const SKILL_DIR_SLUGS_TTL_MS = 60_000
+const SKILL_DIR_SLUGS_TTL_MS = reg('gateway.skill_usage_reporter.skill_dir_slugs_ttl_ms', 60_000, 'ms', 'Cache TTL for hub and user skill directory slug sets', 'L2_budget')
 /** master-owned per-turn canonical traceId 的形状(32 hex)。只透传合法值,防止把
  *  畸形/自造值当归因键(单一铸造权威在 master,reporter 绝不铸造)。 */
 const TRACE_ID_RE = /^[0-9a-f]{32}$/

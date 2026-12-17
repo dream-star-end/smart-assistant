@@ -13,6 +13,12 @@ import { controlPlaneIdentity } from '../../admin/observabilityIdentity.js'
 import { requireAdmin } from '../../admin/requireAdmin.js'
 import { getPool } from '../../db/index.js'
 import {
+  type RsiHarborRunSummary,
+  getRsiHarborHistory,
+  resolveDefaultHarborArtifactDir,
+  runRsiHarborTick,
+} from '../../observability/rsiHarborRunner.js'
+import {
   EXAM_GUARD_RULES,
   type ExamTamperRule,
   type HarborArtifactRecord,
@@ -25,12 +31,6 @@ import {
   selectParetoFrontier,
   summarizeTunableKnobs,
 } from '../../observability/rsiLoopEngine.js'
-import {
-  type RsiHarborRunSummary,
-  getLatestRsiHarborSummary,
-  getRecentRsiHarborRuns,
-  runRsiHarborTick,
-} from '../../observability/rsiHarborRunner.js'
 import {
   type RuntimeEventBusSnapshot,
   emitRuntimeRsiEvaluated,
@@ -47,6 +47,7 @@ export interface RsiCockpitOverviewOptions {
   windowDays?: 7 | 30
   commitSha?: string
   harborArtifacts?: readonly HarborArtifactRecord[]
+  harborArtifactDir?: string
   limitRegistry?: LimitRegistry
 }
 
@@ -64,6 +65,8 @@ export interface RsiHarborHistorySnapshot {
   latest: RsiHarborRunSummary | null
   recentRuns: readonly RsiHarborRunSummary[]
   totalRecorded: number
+  artifactDir?: string
+  timerBacked?: boolean
 }
 
 export interface RsiCockpitOverviewResponse {
@@ -182,9 +185,12 @@ export async function buildRsiCockpitOverview(
   const paretoResult = selectParetoFrontier(replayHarborArtifacts(artifacts))
   const tunableKnobs = summarizeTunableKnobs(opts.limitRegistry)
 
+  const artifactDir = opts.harborArtifactDir ?? resolveDefaultHarborArtifactDir()
+  const existingHistory = getRsiHarborHistory(10, { artifactDir })
+
   // Seed one deterministic read-only dry-run Harbor replay snapshot on cold start
-  // so Admin Cockpit immediately shows live artifact digest & examGuard telemetry.
-  if (getLatestRsiHarborSummary() === null) {
+  // only when neither on-disk index nor in-memory ring contains any Harbor runs.
+  if (existingHistory.length === 0) {
     try {
       await runRsiHarborTick(
         {
@@ -197,11 +203,15 @@ export async function buildRsiCockpitOverview(
       // Fail-safe: overview stays available even if dry-run seed degrades.
     }
   }
-  const allHarborRuns = getRecentRsiHarborRuns()
+  const allHarborRuns =
+    existingHistory.length > 0 ? existingHistory : getRsiHarborHistory(10, { artifactDir })
+  const recentRuns = allHarborRuns.slice(0, 5)
   const harborHistory: RsiHarborHistorySnapshot = {
-    latest: getLatestRsiHarborSummary(),
-    recentRuns: allHarborRuns.slice(0, 5),
+    latest: allHarborRuns[0] ?? null,
+    recentRuns,
     totalRecorded: allHarborRuns.length,
+    artifactDir,
+    timerBacked: recentRuns.some((r) => !r.dryRun && r.persisted),
   }
 
   const hasCritical = evalQueue.some((item) => item.severity === 'critical')

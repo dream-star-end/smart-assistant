@@ -30,10 +30,10 @@
  */
 import { execFileSync, spawnSync } from 'node:child_process'
 import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
-import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import ts from 'typescript'
+import { computeGovernanceRuleHash, executeCachedPerFileScan, executeCachedPerFileScanAsync, loadGovernanceFileCache, runGovernanceCjsWorkers } from './lib/governanceFileCache.js'
 import { checkGatewayCoverage } from './lib/prodFileDiscovery.js'
 import {
   BASELINE_REL_PATH,
@@ -650,13 +650,13 @@ function readGitFile(root: string, ref: string, relPath: string): string | null 
 
 interface ConfigCliOptions {
   root: string; baselineRel: string; writeBaseline: boolean; enforce: boolean
-  baseRef: string; jsonOut: string | boolean; prefilter: boolean
+  baseRef: string; jsonOut: string | boolean; prefilter: boolean; noCache: boolean
 }
 
 function parseConfigCliArgs(argv: readonly string[]): ConfigCliOptions | number {
   const o: ConfigCliOptions = {
     root: path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..'),
-    baselineRel: BASELINE_REL_PATH, writeBaseline: false, enforce: false, baseRef: '', jsonOut: false, prefilter: true,
+    baselineRel: BASELINE_REL_PATH, writeBaseline: false, enforce: false, baseRef: '', jsonOut: false, prefilter: true, noCache: false,
   }
   const argErr = (msg: string): number => { console.error(`[config-registry] ${msg}`); return 2 }
   for (let i = 0; i < argv.length; i++) {
@@ -666,6 +666,7 @@ function parseConfigCliArgs(argv: readonly string[]): ConfigCliOptions | number 
     else if (arg === '--write-baseline') o.writeBaseline = true
     else if (arg === '--enforce') o.enforce = true
     else if (arg === '--no-prefilter') o.prefilter = false
+    else if (arg === '--no-cache') o.noCache = true
     else if (arg === '--base') { if (!argv[i + 1]) return argErr('--base requires a git ref'); o.baseRef = argv[++i]! }
     else if (arg === '--json') o.jsonOut = i + 1 < argv.length && !argv[i + 1]!.startsWith('--') ? argv[++i]! : true
     else return argErr(`unknown argument: ${arg}`)
@@ -716,26 +717,24 @@ function finalizeConfigRun(
   return o.enforce && violations.length > 0 ? 1 : 0
 }
 
-async function scanConfigParallel(
-  root: string, prodFiles: readonly string[], ctx: Pick<ExtractedRegistryContext, 'knownEnvKeys' | 'hotkeyEnvKeys'>, options: ConfigRegistryScanOptions,
-): Promise<{ findings: ConfigRegistryFinding[]; directProcessEnvHits: DirectProcessEnvHit[] }> {
-  const { Worker } = await import('node:worker_threads')
-  const esbuild = (await import('esbuild')).default
-  const selfPath = fileURLToPath(import.meta.url)
-  const out = esbuild.buildSync({ entryPoints: [selfPath], bundle: true, write: false, platform: 'node', format: 'cjs', packages: 'external', define: { 'import.meta.url': JSON.stringify(import.meta.url) } })
-  const code = out.outputFiles[0]!.text.replace(/^#![^\n]*\n/, '')
-  const workers = Math.min(2, Math.max(1, os.availableParallelism?.() ?? 2), prodFiles.length)
-  const buckets: string[][] = Array.from({ length: workers }, () => [])
-  const fileRank = new Map<string, number>()
-  for (let i = 0; i < prodFiles.length; i++) { const rel = prodFiles[i]!; fileRank.set(rel.replace(/\\/g, '/'), i); buckets[i % workers]!.push(rel) }
-  const bootstrap = "const { parentPort, workerData } = require('node:worker_threads'); const { createRequire } = require('node:module'); const m = { exports: {} }; new Function('exports', 'require', 'module', '__filename', '__dirname', workerData.code)(m.exports, createRequire(workerData.selfPath), m, workerData.selfPath, workerData.selfDir); parentPort.postMessage(m.exports.scanFilesBatch(workerData.root, workerData.files, workerData.ctx, workerData.options));"
-  const batches = await Promise.all(buckets.map((files) => files.length === 0
-    ? Promise.resolve({ findings: [] as ConfigRegistryFinding[], directProcessEnvHits: [] as DirectProcessEnvHit[] })
-    : new Promise<{ findings: ConfigRegistryFinding[]; directProcessEnvHits: DirectProcessEnvHit[] }>((res, rej) => {
-        const w = new Worker(bootstrap, { eval: true, workerData: { code, selfPath, selfDir: path.dirname(selfPath), root, files, ctx, options } }); w.once('message', res); w.once('error', rej)
-      })))
-  const byFile = <T extends { file: string; line: number }>(a: T, b: T) => (fileRank.get(a.file) ?? 0) - (fileRank.get(b.file) ?? 0) || a.line - b.line
-  return { findings: batches.flatMap((b) => b.findings).sort(byFile), directProcessEnvHits: batches.flatMap((b) => b.directProcessEnvHits).sort(byFile) }
+export interface CachedConfigFileResult {
+  findings: ConfigRegistryFinding[]
+  directProcessEnvHits: DirectProcessEnvHit[]
+}
+
+export function scanConfigPerFileBatch(
+  root: string, files: readonly string[], ctx: Pick<ExtractedRegistryContext, 'knownEnvKeys' | 'hotkeyEnvKeys'>, options?: ConfigRegistryScanOptions,
+): CachedConfigFileResult[] {
+  return files.map((rel) => scanFileConfigRegistryWithDirectEnv(rel, readFileSync(path.join(root, rel), 'utf8'), ctx, options))
+}
+
+function configCacheHandle(o: ConfigCliOptions, ctx: Pick<ExtractedRegistryContext, 'knownEnvKeys' | 'hotkeyEnvKeys'>) {
+  const dir = path.dirname(fileURLToPath(import.meta.url))
+  const ruleHash = computeGovernanceRuleHash(
+    [path.join(dir, 'check-config-registry.ts'), path.join(dir, 'lib/configRegistryScanHelpers.ts'), path.join(dir, 'lib/governanceFileCache.ts')],
+    [`prefilter=${o.prefilter}`, `known:${[...ctx.knownEnvKeys].sort().join(',')}`, `hot:${[...ctx.hotkeyEnvKeys].sort().join(',')}`],
+  )
+  return loadGovernanceFileCache<CachedConfigFileResult>({ root: o.root, scannerName: 'config-registry', ruleHash, noCache: o.noCache })
 }
 
 export function main(argv = process.argv.slice(2)): number {
@@ -743,8 +742,12 @@ export function main(argv = process.argv.slice(2)): number {
   try {
     const t0 = Date.now(); const ctx = extractSpecsFromRoot(o.root); const prodFiles = discoverProductionFiles(o.root)
     if (o.enforce) { const err = checkGatewayCoverage(o.root, prodFiles); if (err) { console.error(`[GATE-ERROR] CONFIG-REGISTRY (coverage-zero): ${err}`); return 1 } }
-    const scanned = scanFilesBatch(o.root, prodFiles, ctx, { prefilter: o.prefilter })
-    return finalizeConfigRun(o, t0, ctx, prodFiles, [...ctx.specFindings, ...scanned.findings], scanned.directProcessEnvHits)
+    const workerCtx = { knownEnvKeys: ctx.knownEnvKeys, hotkeyEnvKeys: ctx.hotkeyEnvKeys }
+    const perFile = executeCachedPerFileScan({
+      root: o.root, files: prodFiles, cache: configCacheHandle(o, workerCtx),
+      scanOne: (rel, text) => scanFileConfigRegistryWithDirectEnv(rel, text, workerCtx, { prefilter: o.prefilter }),
+    })
+    return finalizeConfigRun(o, t0, ctx, prodFiles, [...ctx.specFindings, ...perFile.flatMap((r) => r.findings)], perFile.flatMap((r) => r.directProcessEnvHits))
   } catch (err) { console.error(`[config-registry] FAIL-CLOSED: ${(err as Error).message}`); return 2 }
 }
 
@@ -754,10 +757,15 @@ export async function mainAsync(argv = process.argv.slice(2)): Promise<number> {
     const t0 = Date.now(); const ctx = extractSpecsFromRoot(o.root); const prodFiles = discoverProductionFiles(o.root)
     if (o.enforce) { const err = checkGatewayCoverage(o.root, prodFiles); if (err) { console.error(`[GATE-ERROR] CONFIG-REGISTRY (coverage-zero): ${err}`); return 1 } }
     const workerCtx = { knownEnvKeys: ctx.knownEnvKeys, hotkeyEnvKeys: ctx.hotkeyEnvKeys }
-    const scanned = prodFiles.length >= 200 && process.env.OC_CONFIG_SINGLE_THREAD !== '1'
-      ? await scanConfigParallel(o.root, prodFiles, workerCtx, { prefilter: o.prefilter })
-      : scanFilesBatch(o.root, prodFiles, workerCtx, { prefilter: o.prefilter })
-    return finalizeConfigRun(o, t0, ctx, prodFiles, [...ctx.specFindings, ...scanned.findings], scanned.directProcessEnvHits)
+    const opts: ConfigRegistryScanOptions = { prefilter: o.prefilter }
+    const perFile = await executeCachedPerFileScanAsync({
+      root: o.root, files: prodFiles, cache: configCacheHandle(o, workerCtx),
+      scanOne: (rel, text) => scanFileConfigRegistryWithDirectEnv(rel, text, workerCtx, opts),
+      scanParallel: process.env.OC_CONFIG_SINGLE_THREAD === '1'
+        ? undefined
+        : (missFiles) => runGovernanceCjsWorkers<CachedConfigFileResult>({ entryUrl: import.meta.url, exportName: 'scanConfigPerFileBatch', root: o.root, files: missFiles, extraArgs: [workerCtx, opts] }),
+    })
+    return finalizeConfigRun(o, t0, ctx, prodFiles, [...ctx.specFindings, ...perFile.flatMap((r) => r.findings)], perFile.flatMap((r) => r.directProcessEnvHits))
   } catch (err) { console.error(`[config-registry] FAIL-CLOSED: ${(err as Error).message}`); return 2 }
 }
 

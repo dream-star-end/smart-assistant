@@ -15,14 +15,17 @@
  */
 import { mkdir, readdir, rm, stat, writeFile } from 'node:fs/promises'
 import path from 'node:path'
+import { createLimitRegistry, type LimitOnHit, type LimitTier } from '@openclaude/kernel'
 import { type Logger, rootLogger } from '../logging/logger.js'
+
+const _lim = createLimitRegistry(), reg = (id: string, value: number, unit: string, rationale: string, tier: LimitTier = 'L0_physical', onHit: LimitOnHit = 'truncate_with_ref') => (_lim.register({ id, domain: 'commercial.container_log_archive', tier, unit, rationale, onHit, owner: 'commercial-compute-pool', value }), _lim.resolve(id))
 
 export const CONTAINER_LOG_DIR = '/var/log/openclaude-v5-containers'
 const TAIL_LINES = 20_000
-const MAX_BYTES = 8 * 1024 * 1024
-const SAVE_TIMEOUT_MS = 5_000
-const MAX_AGE_DAYS = 14
-const MAX_TOTAL_BYTES = 1024 * 1024 * 1024
+const MAX_BYTES = reg('commercial.container_log_archive.max_bytes', 8 * 1024 * 1024, 'bytes', 'Maximum tail log bytes retained in memory per removed container')
+const SAVE_TIMEOUT_MS = reg('commercial.container_log_archive.save_timeout_ms', 5_000, 'ms', 'Hard deadline to drain container logs before forcing container removal', 'L1_protocol', 'fail_loud')
+const MAX_AGE_DAYS = reg('commercial.container_log_archive.max_age_days', 14, 'days', 'Maximum retention age for archived container logs before pruning', 'L2_budget')
+const MAX_TOTAL_BYTES = reg('commercial.container_log_archive.max_total_bytes', 1024 * 1024 * 1024, 'bytes', 'Total disk space budget for archived container log directory', 'L2_budget')
 
 export interface LogQuery {
   stdout: true

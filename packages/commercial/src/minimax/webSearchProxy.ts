@@ -13,6 +13,7 @@
 // 但去掉媒体的 billing/download 复杂度。
 
 import type { IncomingMessage, ServerResponse } from "node:http";
+import { createLimitRegistry, type LimitOnHit, type LimitTier } from "@openclaude/kernel";
 import type { Dispatcher } from "undici";
 import { z } from "zod";
 
@@ -33,17 +34,19 @@ import {
   setSecurityHeaders,
 } from "../http/util.js";
 
+const _lim = createLimitRegistry(), reg = (id: string, value: number, unit: string, rationale: string, tier: LimitTier = "L2_budget", onHit: LimitOnHit = "truncate_with_ref") => (_lim.register({ id, domain: "commercial.minimax_web_search", tier, unit, rationale, onHit, owner: "commercial-minimax", value }), _lim.resolve(id));
+
 export const MINIMAX_WEB_SEARCH_PATH = "/internal/v3/minimax-search";
 
 const API_BASE = "https://api.minimaxi.com";
 const SEARCH_PATH = "/v1/coding_plan/search";
-const UPSTREAM_TIMEOUT_MS = 30_000;
+const UPSTREAM_TIMEOUT_MS = reg("commercial.minimax_web_search.upstream_timeout_ms", 30_000, "ms", "HTTP request timeout for MiniMax coding_plan/search upstream API", "L1_protocol", "fail_loud");
 /** MiniMax coding_plan/search 单次最多返 10 条;上限 organic 结果数防止巨包。 */
-const MAX_RESULTS = 10;
+const MAX_RESULTS = reg("commercial.minimax_web_search.max_results", 10, "results", "Maximum organic search results returned per MiniMax query");
 /** 同 host 最多保留几条(超出折叠丢弃):提升来源多样性,防单站刷屏。 */
-const MAX_PER_HOST = 3;
+const MAX_PER_HOST = reg("commercial.minimax_web_search.max_per_host", 3, "results", "Per-host result diversity cap in MiniMax search responses");
 /** 解析上游 organic 的原始条数上界(上游本就 ≤10;防御性防巨包)。 */
-const RAW_PARSE_CAP = 50;
+const RAW_PARSE_CAP = reg("commercial.minimax_web_search.raw_parse_cap", 50, "results", "Defensive upper bound on raw upstream organic items parsed");
 
 // 每容器固定窗口限流:身份校验能保证"活跃容器",但挡不住某容器循环打本路由耗尽共享
 // MINIMAX_TOKEN_PLAN_KEY 的搜索额度(media 走计费、literature 有 cap;本路由无按次计费,

@@ -4,6 +4,7 @@
  */
 import { randomUUID } from 'node:crypto'
 import { existsSync } from 'node:fs'
+import { createLimitRegistry, type LimitOnHit, type LimitTier } from '@openclaude/kernel'
 import { SWARM_MAX_CHANNELS, SWARM_MAX_MEMBERS } from '@openclaude/protocol'
 import type { TrustedSwarmPlaybookPolicy } from './engine/swarmPlaybookExpand.js'
 import { isSwarmMonitorAgentName } from './engine/swarmStallMonitor.js'
@@ -41,13 +42,14 @@ import { isReadOnlySwarmRole, isSwarmMemberEffectiveReadOnly } from './remoteSwa
 
 export { DEFAULT_READ_BOARD_MAX_BYTES, MAX_READ_BOARD_MAX_BYTES, MAX_READ_BOARD_SEQS }
 
+const _lim = createLimitRegistry(), reg = (id: string, value: number, unit: string, rationale: string, tier: LimitTier = 'L1_protocol', onHit: LimitOnHit = 'fail_loud') => (_lim.register({ id, domain: 'gateway.remote_swarm_tools', tier, unit, rationale, onHit, owner: 'gateway', value }), _lim.resolve(id))
 export const MEMBER_NAME_RE = /^[a-z0-9][a-z0-9_-]{0,31}$/
 export const CHANNEL_NAME_RE = /^[a-z0-9][a-z0-9_-]{0,31}$/
 export const RESERVED_MEMBER_NAMES = new Set(['all', 'coordinator'])
-export const DEFAULT_READ_BOARD_LIMIT = 50
-export const MAX_READ_BOARD_LIMIT = 200
-export const MAX_SWARM_POST_CHARS = 24_000
-const MAX_SHARD_ADD = 8
+export const DEFAULT_READ_BOARD_LIMIT = reg('gateway.remote_swarm_tools.default_read_board_limit', 50, 'posts', 'Default post count returned by swarm read_board tool', 'L2_budget', 'paginate')
+export const MAX_READ_BOARD_LIMIT = reg('gateway.remote_swarm_tools.max_read_board_limit', 200, 'posts', 'Maximum post count accepted by swarm read_board tool', 'L1_protocol', 'paginate')
+export const MAX_SWARM_POST_CHARS = reg('gateway.remote_swarm_tools.max_swarm_post_chars', 24_000, 'chars', 'Maximum character length of a single swarm board post before offload', 'L1_protocol', 'truncate_with_ref')
+const MAX_SHARD_ADD = reg('gateway.remote_swarm_tools.max_shard_add', 8, 'workers', 'Maximum sharded workers spawned by a single swarm add call', 'L2_budget')
 
 export interface RemoteSwarmToolHost {
   readonly location: RemoteSwarmLocation

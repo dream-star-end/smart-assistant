@@ -8,15 +8,17 @@
  * - Zero `process.env`, zero `syncIo`, zero `emptyCatch`, zero `any` escapes.
  */
 import type { EventEmitter } from 'node:events'
+import { createLimitRegistry, type LimitOnHit, type LimitTier } from '@openclaude/kernel'
 import { validatePendingToolRequest, type RemotePendingToolRequest } from '@openclaude/protocol'
 import type { Cc5ToolResult } from './toolCatalog.js'
 import { remotePoolNeed, type RemotePoolBinding, type RemoteRelayedFrame } from './types.js'
 
-export const MAX_RELAY_INFLIGHT_TOOLS = 32
-export const DEFAULT_RELAY_TOOL_ACK_TIMEOUT_MS = 10_000
+const _lim = createLimitRegistry(), reg = (id: string, value: number, unit: string, rationale: string, tier: LimitTier = 'L1_protocol', onHit: LimitOnHit = 'fail_loud') => (_lim.register({ id, domain: 'gateway.relay_tool_cancel', tier, unit, rationale, onHit, owner: 'gateway', value }), _lim.resolve(id))
+export const MAX_RELAY_INFLIGHT_TOOLS = reg('gateway.relay_tool_cancel.max_relay_inflight_tools', 32, 'tools', 'Maximum concurrent in-flight tool calls per relay turn', 'L2_budget', 'backpressure')
+export const DEFAULT_RELAY_TOOL_ACK_TIMEOUT_MS = reg('gateway.relay_tool_cancel.default_relay_tool_ack_timeout_ms', 10_000, 'ms', 'Default ack wait timeout for relayed tool execution')
 const TOOL_CANCEL_CALL_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/
-const MAX_PENDING_CANCELS = 256
-const MAX_JOURNALED_UNSUBMITTED_CALL_IDS = 128
+const MAX_PENDING_CANCELS = reg('gateway.relay_tool_cancel.max_pending_cancels', 256, 'cancels', 'Maximum buffered pending tool-cancel frames per relay session', 'L0_physical')
+const MAX_JOURNALED_UNSUBMITTED_CALL_IDS = reg('gateway.relay_tool_cancel.max_journaled_unsubmitted_call_ids', 128, 'ids', 'Maximum journaled unsubmitted call IDs tracked across relay reconnects', 'L0_physical', 'truncate_with_ref')
 
 export interface PendingToolState {
   readonly seq: number
