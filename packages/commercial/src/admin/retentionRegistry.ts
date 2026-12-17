@@ -238,6 +238,12 @@ export const DURABLE_TABLES: readonly string[] = [
   // Durable execution/status evidence. Direct history reads depend on it and
   // financial/audit attribution must not silently expire with wall-clock age.
   "turn_dispatches",
+  // V6.2 OCP-02 (20261216143000): durable AgentProcess state, idempotent external-effect intents,
+  // and append-only step journal mirroring turn_dispatches lifecycle; retained durably like
+  // turn_dispatches / system_action_receipts (never silently age-swept).
+  "ocp_agent_processes",
+  "ocp_effect_intents",
+  "ocp_step_journal",
   "turn_tape_cost_components",
   "usage_records",
   "user_api_keys",

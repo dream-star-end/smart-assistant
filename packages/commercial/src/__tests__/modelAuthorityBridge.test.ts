@@ -442,6 +442,10 @@ async function startRig(opts: {
               ]);
               return { rows: [authorityBinding] };
             }
+            // OCP-02 live process journal hook mirrors turn_dispatches transitions on pool calls.
+            // This WS authority rig mocks only turn_dispatches + authority_turn_dispatches, so
+            // return empty rows for process lookups (allowing the hook to no-op cleanly).
+            if (/FROM ocp_agent_processes\b/.test(sql)) return { rows: [], rowCount: 0 };
             const extraClientResult = opts.extraPgQuery?.(sql, params) ?? null;
             if (extraClientResult !== null) return extraClientResult;
             const err = new Error(`unexpected authority binding client query: ${sql}`);
