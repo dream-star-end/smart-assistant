@@ -9,6 +9,7 @@ import { IPC_CHANNELS } from './ipc-contract.mjs'
 import { PINNED_APP_ORIGIN } from './security-policy.mjs'
 import { SMOKE_PRODUCT_ROUTE_URL, SMOKE_PRODUCT_URL } from './shell-protocol.mjs'
 import {
+  assertDesktopMenuContract,
   clickElementWithInput,
   sendKeyWithInput,
   waitForCondition,
@@ -341,38 +342,7 @@ export function createSmokeRunner({
     })
     assert.equal(buildMoreMenuTemplate.length, 0)
     assert.equal(openMoreMenu.length, 0)
-    assert.deepEqual(
-      menuTemplate.filter((item) => item.type !== 'separator').map((item) => item.label),
-      [
-        '后退',
-        '前进',
-        '重新加载',
-        '主页',
-        '放大',
-        '缩小',
-        '重置缩放',
-        '下载记录',
-        '打开下载文件夹',
-        '本地模式与工作区设置…',
-        '服务器与设置…',
-        '开机自启',
-        '检查更新',
-        '关于从简',
-      ],
-    )
-    if (process.platform === 'darwin') {
-      assert.deepEqual(menuTemplate.filter((item) => item.accelerator).map(item => item.accelerator), ['CmdOrCtrl+J', 'CmdOrCtrl+,'])
-    } else {
-      assert.deepEqual(
-        menuTemplate.filter((item) => item.accelerator).map((item) => item.accelerator),
-        ['Alt+Left', 'Alt+Right', 'CmdOrCtrl+R', 'CmdOrCtrl+Plus', 'CmdOrCtrl+-', 'CmdOrCtrl+0', 'CmdOrCtrl+J', 'CmdOrCtrl+,'],
-      )
-      assert.equal(
-        menuTemplate.filter((item) => item.accelerator).every((item) => item.registerAccelerator === false),
-        true,
-      )
-    }
-    assert.equal(menuTemplate.filter((item) => typeof item.click === 'function').length, 14)
+    assertDesktopMenuContract(menuTemplate, process.platform)
     assert.equal(menuTemplate[0].enabled, navigationSnapshot().canGoBack)
     assert.equal(menuTemplate[1].enabled, navigationSnapshot().canGoForward)
 

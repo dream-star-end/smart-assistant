@@ -2,6 +2,41 @@ import assert from 'node:assert/strict'
 
 import { calculateViewBounds } from './window-layout.mjs'
 
+// Run the same menu contract in Node on each platform and in the packaged app
+// with the real main-process actions. Never invoke a file picker during smoke.
+export function assertDesktopMenuContract(menuTemplate, platform) {
+  const items = menuTemplate.filter((item) => item.type !== 'separator')
+  assert.deepEqual(items.map((item) => item.label), [
+    '后退',
+    '前进',
+    '重新加载',
+    '主页',
+    '放大',
+    '缩小',
+    '重置缩放',
+    '下载记录',
+    '打开下载文件夹',
+    '打开项目文件夹…',
+    '跨设备访问…',
+    '本地模式与工作区设置…',
+    '服务器与设置…',
+    '开机自启',
+    '检查更新',
+    '关于从简',
+  ])
+  const shortcuts = items.filter((item) => item.accelerator)
+  const native = ['CmdOrCtrl+J', 'CmdOrCtrl+O', 'CmdOrCtrl+,']
+  const navigation = ['Alt+Left', 'Alt+Right', 'CmdOrCtrl+R', 'CmdOrCtrl+Plus', 'CmdOrCtrl+-', 'CmdOrCtrl+0']
+  assert.deepEqual(
+    shortcuts.map((item) => item.accelerator),
+    platform === 'darwin' ? native : [...navigation, ...native],
+  )
+  assert.ok(shortcuts.every((item) => item.registerAccelerator === false))
+  assert.equal(items.find(item => item.id === 'open-project')?.accelerator, 'CmdOrCtrl+O')
+  assert.equal(items.find(item => item.id === 'remote-access').accelerator, undefined)
+  assert.equal(menuTemplate.filter((item) => typeof item.click === 'function').length, 16)
+}
+
 export function waitForCondition(check, message, timeoutMs = 4_000) {
   return new Promise((resolve, reject) => {
     const deadline = Date.now() + timeoutMs

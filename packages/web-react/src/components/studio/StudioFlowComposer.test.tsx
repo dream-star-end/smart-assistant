@@ -505,37 +505,47 @@ describe('StudioFlowComposer', () => {
 
     // 2nd attempt (Retry with identical params) MUST reuse requestId
     fireEvent.click(screen.getByRole('button', { name: '重试生成' }))
-    await waitFor(() => expect(calls).toHaveLength(2))
+    // The mock records requests before React commits the result. Wait for the
+    // retry UI, not just the call count, before starting the next generation.
+    const generateNew = await screen.findByRole('button', { name: '作为新生成提交' })
+    expect(generateNew).toBeEnabled()
+    expect(calls).toHaveLength(2)
     expect(calls[1].requestId).toBe(id1)
 
     // 3rd attempt: user clicks explicit "作为新生成提交" -> MUST mint a new UUID
     mode = 'ok'
-    fireEvent.click(screen.getByRole('button', { name: '作为新生成提交' }))
-    await waitFor(() => expect(calls).toHaveLength(3))
+    fireEvent.click(generateNew)
+    expect(await screen.findByRole('button', { name: '生成图片' })).toBeEnabled()
+    expect(calls).toHaveLength(3)
     const id3 = calls[2].requestId
     expect(id3).not.toBe(id1)
     expect(props.onSubmitted).toHaveBeenCalledWith('asset-3')
 
     // 4th attempt after success with identical params -> explicit new generation -> new UUID
     fireEvent.click(submitBtn())
-    await waitFor(() => expect(calls).toHaveLength(4))
+    expect(await screen.findByRole('button', { name: '生成图片' })).toBeEnabled()
+    expect(props.onSubmitted).toHaveBeenCalledWith('asset-4')
+    expect(calls).toHaveLength(4)
     expect(calls[3].requestId).not.toBe(id3)
 
     // 5th attempt fails with network error, then user edits prompt -> 6th mints new UUID
     mode = 'neterr'
     fireEvent.click(submitBtn())
-    await waitFor(() => expect(calls).toHaveLength(5))
+    expect(await screen.findByRole('alert')).toHaveTextContent('网络异常')
+    expect(calls).toHaveLength(5)
     const id5 = calls[4].requestId
     fireEvent.change(promptBox(), { target: { value: '山谷晨雾加阳光' } })
     mode = '4xx'
     fireEvent.click(submitBtn())
     expect(await screen.findByRole('alert')).toHaveTextContent('Google Flow 正忙')
+    expect(calls).toHaveLength(6)
     expect(calls[5].requestId).not.toBe(id5)
 
     // After 4xx business error, next submit mints new UUID (no stale requestId reuse)
     mode = 'ok'
     fireEvent.click(submitBtn())
-    await waitFor(() => expect(calls).toHaveLength(7))
+    await waitFor(() => expect(props.onSubmitted).toHaveBeenCalledWith('asset-7'))
+    expect(calls).toHaveLength(7)
     expect(calls[6].requestId).not.toBe(calls[5].requestId)
   })
 

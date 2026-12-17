@@ -1537,7 +1537,11 @@ function desktopActions(source = 'product') {
     forward: goForward,
     // Never focus the hidden local view. Modal panes retain Escape / Tab ownership.
     focusNextPane: source === 'shell' ? focusShell : openMoreMenu,
-    ...(source === 'product' ? { openDownloads: openDownloadsPanel, openSettings: openSettingsPanel } : {}),
+    ...(source === 'product' ? {
+      openDownloads: openDownloadsPanel,
+      openProject: () => void openNativeProject(),
+      openSettings: openSettingsPanel,
+    } : {}),
     reload: reloadProduct,
     zoomIn: () => adjustProductZoom(ZOOM_STEP),
     zoomOut: () => adjustProductZoom(-ZOOM_STEP),

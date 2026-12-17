@@ -140,13 +140,13 @@ export const CrewAvatar = memo(function CrewAvatar({
 });
 
 export function CrewStack({ members, resting = false }: {
-  members: readonly Pick<SwarmMemberSnapshot, "name" | "role" | "agentId">[];
+  members: readonly (Pick<SwarmMemberSnapshot, "name" | "role" | "agentId"> & { portraitKey?: string })[];
   resting?: boolean;
 }) {
   return (
     <span className="inline-flex shrink-0 items-center -space-x-1" aria-hidden="true">
       {members.slice(0, 3).map((m) => (
-        <CrewAvatar key={`${m.agentId}:${m.name}`} kind={resolveStudioRoleMeta(m).desk} size="mini" resting={resting} />
+        <CrewAvatar key={m.portraitKey ?? `${m.agentId}:${m.name}`} kind={resolveStudioRoleMeta(m).desk} size="mini" resting={resting} />
       ))}
     </span>
   );

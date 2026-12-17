@@ -20,6 +20,20 @@ function member(id: string, extra: Partial<ChatMessage> = {}): ChatMessage {
 }
 
 describe("TeamPanel 团队协作面板", () => {
+  test("同一个专家的两次委派重排后，头像仍跟随各自的消息", () => {
+    const a = member("run-a", { _delegateAgentId: "coding-assistant", _completed: true });
+    const b = member("run-b", { _delegateAgentId: "coding-assistant", _completed: true });
+    const view = render(<TeamPanel members={[a, b]} sig="ab" />);
+    const portraits = () => screen.getByTestId("team-panel").querySelectorAll("button [data-crew]");
+    const before = portraits();
+    expect(before).toHaveLength(2);
+    view.rerender(<TeamPanel members={[b, a]} sig="ba" />);
+    const after = portraits();
+    expect(after).toHaveLength(2);
+    expect(after[0]).toBe(before[1]);
+    expect(after[1]).toBe(before[0]);
+  });
+
   test("头部聚合且每个成员实时显示自己的绝对 token 快照", () => {
     const members = [
       member("a", {

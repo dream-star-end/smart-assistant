@@ -65,6 +65,7 @@ export const DESKTOP_COMMANDS = Object.freeze([
 ])
 
 const DESKTOP_EXTRA_ACTION_NAMES = [
+  'remoteAccess',
   'openLocalSettings',
   'openSettings',
   'toggleAutoLaunch',
@@ -128,10 +129,7 @@ function buildDesktopExtraMenuItems({
 } = {}) {
   const updateItem = resolveUpdateMenuPresentation({ update, updateDownload })
   return [
-    ...(actions.openProject ? [{
-      id: 'open-project', label: '打开项目文件夹…', accelerator: 'CmdOrCtrl+O', click: actions.openProject,
-    }] : []),
-    ...(actions.remoteAccess ? [{
+    ...(typeof actions.remoteAccess === 'function' ? [{
       id: 'remote-access', label: '跨设备访问…', click: actions.remoteAccess,
     }] : []),
     {
@@ -219,10 +217,26 @@ function commandsInGroup(group) {
   return DESKTOP_COMMANDS.filter((command) => command.group === group)
 }
 
+function buildFileMenuItems(options) {
+  const items = commandsInGroup('file').map((command) => buildCommandMenuItem(command, options))
+  const openProject = options.actions?.openProject
+  if (typeof openProject === 'function') {
+    items.push({
+      id: 'open-project',
+      label: '打开项目文件夹…',
+      accelerator: 'CmdOrCtrl+O',
+      // Only the product view handles this shortcut, never a modal or an IME.
+      registerAccelerator: false,
+      click: openProject,
+    })
+  }
+  return items
+}
+
 export function buildMoreMenuTemplate(options = {}) {
   const go = commandsInGroup('go').map((command) => buildCommandMenuItem(command, options))
   const view = commandsInGroup('view').map((command) => buildCommandMenuItem(command, options))
-  const file = commandsInGroup('file').map((command) => buildCommandMenuItem(command, options))
+  const file = buildFileMenuItems(options)
   const base = [...go, { type: 'separator' }, ...view, { type: 'separator' }, ...file]
   if (!hasDesktopExtraActions(options)) return base
   return [...base, { type: 'separator' }, ...buildDesktopExtraMenuItems(options)]
@@ -278,7 +292,7 @@ export function buildApplicationMenuTemplate(options = {}) {
     },
     {
       label: '文件',
-      submenu: commandsInGroup('file').map((command) => buildCommandMenuItem(command, options)),
+      submenu: buildFileMenuItems(options),
     },
   ]
   const macPrefix = platform === 'darwin' ? [buildMacAppMenu(), buildMacEditMenu()] : []
