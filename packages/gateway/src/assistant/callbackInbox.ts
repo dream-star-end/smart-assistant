@@ -1,3 +1,4 @@
+import { AutonomyStore } from './autonomy.js'
 import { randomUUID } from 'node:crypto'
 import type {
   AssistantArtifactRef,
@@ -165,6 +166,7 @@ function decodeConfirmation(row: RawConfirmationRow): ConfirmationRecord {
 }
 
 export class AssistantCallbackInbox {
+  readonly autonomy: AutonomyStore
   private readonly db: Database.Database
   readonly context: AssistantContextStore
   readonly control: OfficeControl
@@ -177,6 +179,7 @@ export class AssistantCallbackInbox {
     this.officeRecords = new OfficeRecords(this.db)
     this.receipts = new ReceiptLedger(this.db)
     this.control = new OfficeControl(this.db)
+    this.autonomy = new AutonomyStore(this.db)
     this.db.exec(`
       CREATE TABLE IF NOT EXISTS assistant_office_watch (
         user_id TEXT PRIMARY KEY, watching INTEGER NOT NULL, checked_at INTEGER, signals TEXT NOT NULL DEFAULT '[]'

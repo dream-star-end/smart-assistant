@@ -195,6 +195,7 @@ function Harness() {
             <AssistantConfirmationBanner
               items={inflight.items}
               resolveConfirmation={inflight.resolveConfirmation}
+              decisionQueueAvailable
               pendingDecisions={pendingDecisions.items}
               resolvePendingDecision={pendingDecisions.resolvePendingDecision}
               onOpenBrowserTakeover={setBrowserTakeover}
@@ -285,6 +286,8 @@ test('OCV5-1252 Personal Assistant Mode Phase 2A+2B: real Chromium acceptance', 
 
   const apiLog = []
   let prefsState = {
+    autonomy: { mode:'high', version:1, paused:false, startsAt:Date.now(), expiresAt:Date.now()+86400000,
+      projects:[{id:'p',name:'测试项目'}],projectId:'p',research:true,changes:true,verify:true,history:[],daily:3,days:7,used:0 },
     defaultNotifyPolicy: 'immediate',
     quietHoursEnabled: false,
     quietHoursStart: '23:00',
@@ -694,7 +697,11 @@ test('OCV5-1252 Personal Assistant Mode Phase 2A+2B: real Chromium acceptance', 
       if (url.pathname === '/api/assistant/preferences') {
         if (req.method === 'PUT') {
           const patch = rawBody ? JSON.parse(rawBody) : {}
-          prefsState = { ...prefsState, ...patch, updatedAt: Date.now() }
+          if (patch.autonomyChange) {
+            const { action,version,grant }=patch.autonomyChange
+            assert.equal(version,prefsState.autonomy.version)
+            prefsState.autonomy={...prefsState.autonomy,...grant,version:version+1,paused:action==='pause'}
+          } else prefsState = { ...prefsState, ...patch, updatedAt: Date.now() }
         }
         res.writeHead(200, { 'content-type': 'application/json' })
         res.end(JSON.stringify({ ok: true, preferences: prefsState }))
@@ -773,6 +780,9 @@ test('OCV5-1252 Personal Assistant Mode Phase 2A+2B: real Chromium acceptance', 
         const dialog = page.getByRole('dialog', { name: '后台任务' })
         await dialog.waitFor()
 
+        await dialog.getByTestId('assistant-drawer-tab-schedules').click()
+        await dialog.getByTestId('assistant-schedules-toggle').waitFor()
+        await dialog.getByTestId('assistant-drawer-tab-tasks').click()
         const firstRowTestId = await dialog.locator('li').first().getAttribute('data-testid')
         assert.equal(firstRowTestId, 'assistant-task-row-job-need-1', '待确认任务必须置顶')
         assert.match(await dialog.getByTestId('assistant-task-elapsed-job-done-1').textContent(), /1m 05s/)
@@ -882,6 +892,13 @@ test('OCV5-1252 Personal Assistant Mode Phase 2A+2B: real Chromium acceptance', 
 
         // 展开免打扰设置并切换夜间免打扰
         await dialog.getByTestId('assistant-prefs-toggle').click()
+        const panel=dialog.getByTestId('assistant-autonomy')
+        await panel.getByRole('button',{name:'暂停授权'}).click()
+        await panel.getByRole('button',{name:'恢复授权'}).waitFor()
+        assert.equal(prefsState.autonomy.paused,true)
+        await panel.getByRole('button',{name:'恢复授权'}).click()
+        await panel.getByRole('button',{name:'暂停授权'}).waitFor()
+        assert.equal(prefsState.autonomy.paused,false)
         await dialog.getByTestId('assistant-pref-quiet-switch').waitFor()
         await dialog.getByTestId('assistant-pref-quiet-switch').click()
         await dialog.getByTestId('assistant-pref-quiet-start').waitFor()

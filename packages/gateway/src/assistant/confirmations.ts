@@ -41,11 +41,12 @@ export function createPendingConfirmationOutcome(
   persisted: AssistantDispatchRequest,
   decision: AssistantRouteDecision,
   confirmationKind: AssistantConfirmationKind,
+  policyReason?: string,
 ) {
   const confirmationReason =
     confirmationKind === 'budget'
       ? buildBudgetConfirmationReason(decision)
-      : buildConfirmationReason(decision)
+      : policyReason ?? buildConfirmationReason(decision)
   const pending = io.inbox.listPendingConfirmations(userId).find(c =>
     c.parentSessionKey === parentKey && c.confirmationKind === confirmationKind &&
     JSON.stringify(c.request) === JSON.stringify(persisted))
@@ -98,7 +99,7 @@ export function createPendingConfirmationOutcome(
       message:
         confirmationKind === 'budget'
           ? '该任务预计耗时较长且额度消耗较高，请确认继续或改用轻量快速执行。'
-          : '该操作存在潜在风险，需您确认后再继续执行。',
+          : policyReason ?? '该操作存在潜在风险，需您确认后再继续执行。',
     },
   }
 }

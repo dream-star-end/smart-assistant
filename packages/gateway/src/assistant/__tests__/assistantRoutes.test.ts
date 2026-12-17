@@ -1476,7 +1476,7 @@ test('personal direct answers never create a worker, pending operation, or start
   const pushes: string[] = []
   f.io.emitInflightPush = (_uid, reason) => { pushes.push(reason) }
   for (const goal of ['识别图片内容', '图里是什么？', '这张截图有什么问题', '提取截图中的文字', '翻译一下这段话', '总结这份文档', '润色这段话']) {
-    const request = { operationId: 'direct-' + pushes.length, parentSessionKey: parent, goal }
+    const request = { operationId: `direct-${pushes.length}`, parentSessionKey: parent, goal }
     const reply = await f.call('dispatch', request)
     assert.equal(reply.status, 200)
     assert.equal(reply.body.status, 'direct_reply', goal)
@@ -1503,4 +1503,33 @@ test('personal content questions with execution or risky instructions retain dis
   assert.equal(f.delegates.length, 0)
   assert.equal((await issue('根据截图修复并运行测试')).body.status, 'running')
   assert.equal(f.delegates.length, 1)
+})
+
+test('personal autonomy: owner CAS, active primary only, budget and non-bypassable risk checks', async t => {
+  const f=await fixture(t)
+  const grant={mode:'high',days:7,daily:1,projectId:null,verify:false,research:true,changes:true}
+  const write=(autonomyChange:object)=>f.call('preferences',{autonomyChange},{},'PUT')
+  const save={version:0,action:'save',grant}
+  assert.equal((await write(save)).status,403)
+  f.io.coordination={uid:'u'} as NonNullable<AssistantRoutesIo['coordination']>
+  assert.equal((await write(save)).status,409)
+  f.io.inbox.setPrimarySession({userId:'u',agentId:'main',sessionId:'web-root',title:'助理'})
+  assert.equal((await write({...save,grant:{...grant,daily:500}})).status,400)
+  assert.equal((await write(save)).body.preferences.autonomy.mode,'high')
+  assert.equal((await write(save)).status,409)
+  const heavy={...await new DecisionRouter().route({goal:'分析报告'}),complexityTier:'heavy' as const,
+    riskAlert:false,injectionRisk:false,specialistKey:'research' as const}
+  f.io.router={route:async()=>heavy}
+  const send=(goal:string,parentSessionKey=parent)=>f.call('dispatch',{goal,parentSessionKey})
+  assert.equal((await send('发给客户一封邮件')).body.confirmationKind,'risk')
+  assert.equal((await send('整理资料','agent:main:webchat:dm:web-other')).body.confirmationKind,'budget')
+  assert.equal((await send('调研资料并写一份报告')).body.jobId,'dlgjob-a')
+  assert.equal((await send('整理另一份报告')).body.confirmationKind,'budget')
+  assert.equal((await write({version:1,action:'pause'})).body.preferences.autonomy.paused,true)
+  assert.equal((await send('暂停后整理报告')).body.confirmationKind,'budget')
+  assert.equal((await write({version:2,action:'resume'})).body.preferences.autonomy.used,1)
+  assert.equal((await write({version:3,action:'save',grant:{...grant,daily:0,mode:'careful',changes:false}})).status,200)
+  const out=await send('修改项目文件')
+  assert.match(out.body.confirmationReason,/自主范围/)
+  assert.equal(f.delegates.length,1)
 })

@@ -5,12 +5,14 @@ import {
   type AssistantInflightItem,
   type AssistantWorkerRetryRequest,
 } from '@openclaude/protocol/browser'
-import { AlertTriangle, FileText, Sparkles } from 'lucide-react'
+import {
+  AlertTriangle, Check, ChevronRight, CircleCheck, CircleStop, Clock3,
+  Ellipsis, FileText, MessageCircleQuestion, PenLine, Radar, Sparkles,
+} from 'lucide-react'
 import { type ButtonHTMLAttributes, useState } from 'react'
 import type { AuthSession } from '../../lib/types'
 import { cn } from '../../lib/utils'
-import { looksLikeRawShellNoise } from '../tool/shellSummary'
-import { StatusPill } from '../ui/StatusPill'
+import { cleanDetailText, formatElapsed, isRunningTask, isTerminalTask, preview, taskProgress, taskTitle } from './assistantTaskPresentation'
 import { FullReport } from './AssistantHistory'
 import { AssistantWorkerSteerBox } from './AssistantWorkerSteerBox'
 
@@ -46,60 +48,11 @@ export type AssistantTaskRowProps = AssistantTaskRowCallbacks & {
   unread: boolean
 }
 
-function isNoiseLine(line: string): boolean {
-  return (
-    !line ||
-    looksLikeRawShellNoise(line) ||
-    /^(?:[A-Z]+_)+[A-Z_]+$|^(```|env [A-Z_]+=|lease\s+\S+)/.test(line)
-  )
-}
-
-export function preview(value?: string): string {
-  const line = value?.trim().split('\n', 1)[0]?.trim()
-  return !line || isNoiseLine(line) ? '' : line
-}
-
-function cleanDetailText(value?: string): string {
-  if (!value) return ''
-  return value.split('\n').map((line) => line.trim()).filter((line) => !isNoiseLine(line)).join('\n')
-}
-
 function resolveDrilldownTarget(item: AssistantInflightItem): string | undefined {
   for (const candidate of [item.sessionId, item.parentSessionId]) {
     if (candidate && !isAssistantPrimarySessionId(candidate)) return candidate
   }
   return undefined
-}
-
-export function formatElapsed(startedAt: number, endAt: number): string {
-  if (!Number.isFinite(startedAt) || startedAt <= 0 || !Number.isFinite(endAt)) return ''
-  const totalSeconds = Math.max(0, Math.floor((endAt - startedAt) / 1000))
-  if (totalSeconds < 60) return `${totalSeconds}s`
-  const totalMinutes = Math.floor(totalSeconds / 60)
-  const seconds = totalSeconds % 60
-  if (totalMinutes < 60) return `${totalMinutes}m ${String(seconds).padStart(2, '0')}s`
-  const hours = Math.floor(totalMinutes / 60)
-  const minutes = totalMinutes % 60
-  return `${hours}h ${String(minutes).padStart(2, '0')}m`
-}
-
-export const isRunningTask = (item: AssistantInflightItem) =>
-  item.state === 'running' || item.state === 'queued'
-
-export const isTerminalTask = (item: AssistantInflightItem) =>
-  item.state === 'completed' || item.state === 'failed' || item.state === 'cancelled'
-
-export function isUnreadTerminal(item: AssistantInflightItem, unreadCompletedCount: number): boolean {
-  if (!isTerminalTask(item)) return false
-  if (typeof item.unread === 'boolean') return item.unread
-  return unreadCompletedCount > 0
-}
-
-export function taskPriority(item: AssistantInflightItem, unreadCompletedCount: number): number {
-  if (item.state === 'needs_user') return 0
-  if (isRunningTask(item)) return 1
-  if (isUnreadTerminal(item, unreadCompletedCount)) return 2
-  return 3
 }
 
 function RowBtn({ className, ...props }: ButtonHTMLAttributes<HTMLButtonElement>) {
@@ -111,24 +64,18 @@ type TaskRowActionsProps = Pick<
   'onView' | 'cancelWorker' | 'resolveConfirmation' | 'retryWorker' | 'markRead'
 > & {
   item: AssistantInflightItem
-  unread: boolean
   expanded: boolean
   readKey: string
   drilldownTarget: string | undefined
-  preferInlineArtifact: boolean
   hasInlineConfirm: boolean
-  canSteer: boolean
-  steerOpen: boolean
-  onToggleSteer: () => void
   onToggleDetail: (shouldMarkRead?: boolean) => void
 }
 
 function TaskRowActions({
-  item, unread, expanded, readKey, drilldownTarget, preferInlineArtifact, hasInlineConfirm,
-  canSteer, steerOpen, onToggleSteer,
+  item, expanded, readKey, drilldownTarget, hasInlineConfirm,
   onView, cancelWorker, resolveConfirmation, retryWorker, markRead, onToggleDetail,
 }: TaskRowActionsProps) {
-  const [stop, setStop] = useState<'pending' | 'failed' | null>(null)
+  const [stop, setStop] = useState<'asking' | 'pending' | 'failed' | null>(null)
   const [confirmState, setConfirmState] = useState<'confirm' | 'confirm_light' | 'cancel' | 'failed' | null>(null)
   const [retryState, setRetryState] = useState<'normal' | 'escalate' | 'failed' | null>(null)
 
@@ -153,41 +100,40 @@ function TaskRowActions({
   const handleConfirm = async (action: AssistantConfirmationResolveRequest['action']) => {
     if (!item.confirmationId || !resolveConfirmation) return
     setConfirmState(action)
-    setConfirmState((await resolveConfirmation(item.confirmationId, action)) ? null : 'failed')
+    setConfirmState((await resolveConfirmation(item.confirmationId, action).catch(() => false)) ? null : 'failed')
   }
 
   const handleRetry = async (escalateModel: boolean) => {
     if (!item.jobId || !retryWorker) return
     setRetryState(escalateModel ? 'escalate' : 'normal')
-    const ok = await retryWorker(item.jobId, escalateModel ? { escalateModel: true } : {})
+    const ok = await retryWorker(item.jobId, escalateModel ? { escalateModel: true } : {}).catch(() => false)
     setRetryState(ok ? null : 'failed')
   }
 
   return (
     <div className="flex flex-wrap items-center justify-end gap-1 pt-0.5">
       {inlineError && <output className="mr-auto text-meta text-danger">{inlineError}</output>}
-      {canCancel && (
-        <RowBtn
-          className="text-muted hover:text-danger"
-          disabled={stop === 'pending'}
-          onClick={async () => {
-            setStop('pending')
-            setStop((await cancelWorker(canCancel, item.parentSessionId)) ? null : 'failed')
-          }}
-        >
-          {stop === 'pending' ? '正在停止…' : '停止'}
-        </RowBtn>
-      )}
-      {canSteer && (
-        <RowBtn
-          data-testid={`assistant-steer-toggle-${item.id}`}
-          aria-expanded={steerOpen}
-          className={steerOpen ? 'bg-hover text-fg' : 'text-muted hover:text-fg'}
-          onClick={onToggleSteer}
-        >
-          补充要求
-        </RowBtn>
-      )}
+      {canCancel && (stop === 'asking' || stop === 'pending' ? (
+        <div className="w-full rounded-xl bg-hover/60 px-3 py-2">
+          <p className="text-meta text-fg">确定停止这项任务？其他任务不受影响。</p>
+          <div className="mt-1 flex flex-wrap justify-end gap-1">
+            <RowBtn disabled={stop === 'pending'} onClick={() => setStop(null)}>继续处理</RowBtn>
+            <RowBtn
+              className="bg-danger-soft text-danger"
+              disabled={stop === 'pending'}
+              onClick={async () => {
+                setStop('pending')
+                const ok = await cancelWorker(canCancel, item.parentSessionId).catch(() => false)
+                setStop(ok ? null : 'failed')
+              }}
+            >
+              {stop === 'pending' ? '正在停止…' : '确认停止'}
+            </RowBtn>
+          </div>
+        </div>
+      ) : (
+        <RowBtn className="mr-auto text-muted hover:text-danger" onClick={() => setStop('asking')}>停止</RowBtn>
+      ))}
       {hasInlineConfirm ? (
         <>
           <RowBtn
@@ -239,16 +185,11 @@ function TaskRowActions({
           </RowBtn>
         ))
       )}
-      {isRunningTask(item) &&
-        (drilldownTarget ? (
-          <RowBtn className="bg-accent-soft text-accent" onClick={() => onView(drilldownTarget)}>
-            查看
-          </RowBtn>
-        ) : (
-          <RowBtn aria-expanded={expanded} className="text-muted hover:text-fg" onClick={() => onToggleDetail(false)}>
-            {expanded ? '收起详情' : '查看详情'}
-          </RowBtn>
-        ))}
+      {isRunningTask(item) && drilldownTarget && (
+        <RowBtn className="bg-accent-soft text-accent" onClick={() => onView(drilldownTarget)}>
+          查看
+        </RowBtn>
+      )}
       {canRetry && (
         <>
           <RowBtn
@@ -269,39 +210,6 @@ function TaskRowActions({
           </RowBtn>
         </>
       )}
-      {isTerminalTask(item) && unread && (
-        <>
-          <RowBtn className="text-muted hover:text-fg" onClick={() => void markRead?.(readKey)}>
-            知道了
-          </RowBtn>
-          {drilldownTarget && !preferInlineArtifact ? (
-            <RowBtn
-              className="bg-accent-soft text-accent"
-              onClick={() => {
-                void markRead?.(readKey)
-                onView(drilldownTarget)
-              }}
-            >
-              查看产出
-            </RowBtn>
-          ) : (
-            <RowBtn aria-expanded={expanded} className="bg-accent-soft text-accent" onClick={() => onToggleDetail(true)}>
-              {expanded ? '收起摘要' : '展开摘要'}
-            </RowBtn>
-          )}
-        </>
-      )}
-      {isTerminalTask(item) &&
-        !unread &&
-        (drilldownTarget && !preferInlineArtifact ? (
-          <RowBtn className="text-muted hover:text-fg" onClick={() => onView(drilldownTarget)}>
-            查看
-          </RowBtn>
-        ) : (
-          <RowBtn aria-expanded={expanded} className="text-muted hover:text-fg" onClick={() => onToggleDetail(false)}>
-            {expanded ? '收起摘要' : '展开摘要'}
-          </RowBtn>
-        ))}
     </div>
   )
 }
@@ -318,115 +226,157 @@ export function AssistantTaskRow({
   const isBudgetConfirm = item.state === 'needs_user' && item.confirmationKind === 'budget'
   const canSteer = Boolean(item.kind === 'worker' && isRunningTask(item) && item.jobId && steerWorker)
   const hasArtifacts = Boolean(item.artifacts && item.artifacts.length > 0)
-  const preferInlineArtifact = Boolean(hasArtifacts && onPreviewArtifact)
+  const terminal = isTerminalTask(item)
+  const running = isRunningTask(item)
+  const needsUser = item.state === 'needs_user'
+  const completed = item.state === 'completed'
+  const title = taskTitle(item)
+  const status = item.reviewReport && completed ? '复查回报' : labels[item.state]
   const elapsed = isRunningTask(item)
     ? formatElapsed(item.startedAt, now)
     : formatElapsed(item.startedAt, item.completedAt ?? item.updatedAt)
 
-  const phaseText = preview(item.phase) || preview(item.liveHint)
-  const needsUserCopy = preview(item.needsUserReason) || phaseText || '需要你确认后继续'
-  const summaryCopy = preview(item.resultSummary) || preview(item.liveHint) || preview(item.phase)
+  const progress = taskProgress(item)
+  const summary = preview(item.resultSummary) || preview(item.liveHint)
+  const reason = cleanDetailText(item.needsUserReason) || progress || '需要你确认后继续'
   const route = preview(item.routeSummary)
-
-  const fullNeedsUser =
-    cleanDetailText(item.needsUserReason) || cleanDetailText(item.phase) || cleanDetailText(item.liveHint) || '需要你确认后继续'
-  const fullSummary =
-    cleanDetailText(item.resultSummary) || cleanDetailText(item.liveHint) || cleanDetailText(item.phase) || '处理结果已同步到当前对话'
-  const fullPhase = cleanDetailText(item.phase) || cleanDetailText(item.liveHint) || '正在当前助理对话后台处理中'
-  const inlineDetailText =
-    item.state === 'needs_user' ? fullNeedsUser : isTerminalTask(item) ? fullSummary : fullPhase
-
+  const detail = needsUser ? reason : terminal
+    ? cleanDetailText(item.resultSummary) || cleanDetailText(item.liveHint) || cleanDetailText(item.phase) || status
+    : [cleanDetailText(item.phase), cleanDetailText(item.liveHint)]
+        .filter((text, i, all) => text && all.indexOf(text) === i).join('\n') || status
+  const caption = terminal ? summary : progress === title ? preview(item.phase) : progress
+  const showCaption = !expanded && !needsUser && (!completed || unread)
+  const inlineLabel = terminal ? (expanded ? '收起摘要' : '展开摘要') : (expanded ? '收起详情' : '查看详情')
   const toggleInlineDetail = (shouldMarkRead = false) => {
-    setExpanded((prev) => {
-      const next = !prev
-      if (next && shouldMarkRead) void markRead?.(readKey)
-      return next
-    })
+    if (!expanded && shouldMarkRead) void markRead?.(readKey)
+    setExpanded(!expanded)
   }
 
   return (
     <li
       data-testid={`assistant-task-row-${item.id}`}
       className={cn(
-        'space-y-2 py-3 first:pt-0 last:pb-0',
-        item.state === 'needs_user' &&
-          (isBudgetConfirm
-            ? '-mx-1.5 rounded-xl border border-accent/35 bg-accent-soft/45 px-2.5 py-2.5'
-            : '-mx-1.5 rounded-xl bg-warning-soft/45 px-2.5 py-2.5'),
+        'min-w-0 space-y-1.5 py-1',
+        needsUser && 'rounded-2xl border p-2.5',
+        needsUser && (isBudgetConfirm ? 'border-accent/35 bg-accent-soft/45' : 'border-warning/20 bg-warning-soft/60'),
       )}
     >
-      <div className="flex items-start justify-between gap-2.5">
-        <div className="flex min-w-0 items-center gap-1.5">
-          {unread && <StatusPill tone="running" variant="dot" size="sm" label="未读进展" className="shrink-0" />}
-          <h3 className="text-section font-medium text-fg [overflow-wrap:anywhere]">
-            {preview(item.title) || '后台任务'}
-          </h3>
-        </div>
-        <div className="flex shrink-0 items-center gap-1.5">
+      <div className="flex min-w-0 items-center gap-0.5 rounded-xl hover:bg-hover/60">
+        <button
+          type="button"
+          data-product-control
+          data-testid={`assistant-task-open-${item.id}`}
+          aria-expanded={expanded}
+          aria-label={needsUser ? `${inlineLabel}：${title}` : inlineLabel}
+          title={`${status} · ${title}`}
+          onClick={() => toggleInlineDetail(unread || (needsUser && item.unread))}
+          className="flex min-h-11 min-w-0 flex-1 items-center gap-2 rounded-xl py-2 text-left outline-none focus-visible:ring-2 focus-visible:ring-ring min-[381px]:gap-2.5"
+        >
+          {completed ? (
+            <CircleCheck aria-hidden size={18} className="shrink-0 text-success" />
+          ) : needsUser ? (
+            isBudgetConfirm ? <Sparkles aria-hidden size={20} className="shrink-0 text-accent" />
+              : <MessageCircleQuestion aria-hidden size={20} className="shrink-0 text-warning" />
+          ) : (
+            <span className={cn(
+              'grid size-8 shrink-0 place-items-center rounded-xl min-[381px]:size-9',
+              item.state === 'failed' ? 'bg-danger-soft text-danger' :
+                item.state === 'running' ? 'bg-info-soft text-info' : 'bg-hover text-muted',
+            )}>
+              {item.state === 'running' ? <Radar aria-hidden size={19} /> :
+                item.state === 'queued' ? <Clock3 aria-hidden size={18} /> :
+                  item.state === 'failed' ? <AlertTriangle aria-hidden size={18} /> : <CircleStop aria-hidden size={18} />}
+            </span>
+          )}
+          <span className="min-w-0 flex-1">
+            <span className="flex min-w-0 items-center gap-1.5">
+              {unread && <span aria-label="未读进展" className="size-1.5 shrink-0 rounded-full bg-accent" />}
+              <span className={cn('min-w-0 text-section text-fg', completed ? 'font-medium' : 'font-semibold',
+                expanded || needsUser ? '[overflow-wrap:anywhere]' : 'truncate')}>
+                {title}
+              </span>
+              {item.reviewReport && completed && <span className="shrink-0 text-caption text-muted">复查回报</span>}
+            </span>
+            {showCaption && (
+              <span className="mt-0.5 block truncate text-meta text-muted">
+                {(item.state === 'queued' || item.state === 'failed' || item.state === 'cancelled') && caption && caption !== title
+                  ? `${status} · ` : ''}
+                {caption && caption !== title ? caption : status}
+              </span>
+            )}
+          </span>
           {elapsed && (
-            <span data-testid={`assistant-task-elapsed-${item.id}`} className="text-caption tabular-nums text-muted">
+            <span data-testid={`assistant-task-elapsed-${item.id}`}
+              className="shrink-0 font-mono text-caption tabular-nums text-muted max-[339px]:sr-only">
               {elapsed}
             </span>
           )}
-          <span
-            className={cn(
-              'shrink-0 rounded-full bg-hover px-2 py-0.5 text-caption font-medium text-muted',
-              item.state === 'needs_user' &&
-                (isBudgetConfirm ? 'bg-accent-soft text-accent' : 'bg-warning-soft text-warning'),
-              item.state === 'failed' && 'bg-danger-soft/60 text-danger',
-              isRunningTask(item) && 'bg-accent-soft text-accent',
-              item.state === 'completed' && 'bg-success-soft/70 text-success',
-            )}
-          >
-            {item.reviewReport && item.state === 'completed' ? '复查回报' : labels[item.state]}
-          </span>
-        </div>
-      </div>
-
-      {!expanded &&
-        (item.state === 'needs_user' ? (
-          <div className="space-y-1.5">
-            <p className="text-body text-fg [overflow-wrap:anywhere]">{needsUserCopy}</p>
-            {isBudgetConfirm ? (
-              <span className="inline-flex items-center gap-1 rounded-full bg-accent-soft px-2 py-0.5 text-caption font-medium text-accent">
-                <Sparkles aria-hidden size={12} />
-                预计耗时或资源消耗较高
-              </span>
-            ) : item.riskAlert ? (
-              <span className="inline-flex items-center gap-1 rounded-full bg-warning-soft px-2 py-0.5 text-caption font-medium text-warning">
-                <AlertTriangle aria-hidden size={12} />
-                涉及重要操作，请先确认
-              </span>
-            ) : null}
-          </div>
-        ) : isTerminalTask(item) ? (
-          summaryCopy && <p className="text-body text-muted [overflow-wrap:anywhere]">{summaryCopy}</p>
-        ) : (
-          phaseText && <p className="text-body text-muted [overflow-wrap:anywhere]">{phaseText}</p>
-        ))}
-
-      {expanded && (!drilldownTarget || preferInlineArtifact) && (
-        <div
-          data-testid={`assistant-task-detail-${item.id}`}
-          className="space-y-1.5 rounded-xl border border-border/60 bg-hover/50 px-3 py-2 text-meta text-fg"
-        >
-          {item.state === 'needs_user' && item.riskAlert && (
-            <span className="inline-flex items-center gap-1 rounded-full bg-warning-soft px-2 py-0.5 text-caption font-medium text-warning">
-              <AlertTriangle aria-hidden size={12} />
-              涉及重要操作，请先确认
-            </span>
+          {!running && (!terminal || !drilldownTarget) && (
+            <ChevronRight aria-hidden size={15} className={cn('shrink-0 text-muted', expanded && 'rotate-90')} />
           )}
+        </button>
+        {running && (
+          <RowBtn
+            className="px-0 text-muted hover:text-fg sm:min-w-8"
+            data-testid={canSteer ? `assistant-steer-toggle-${item.id}` : undefined}
+            aria-label={canSteer ? '补充要求' : '更多操作'}
+            title={canSteer ? '补充要求与任务操作' : '更多操作'}
+            aria-expanded={canSteer ? steerOpen : expanded}
+            onClick={() => {
+              if (canSteer) {
+                setSteerOpen(!steerOpen)
+                setExpanded(true)
+              } else toggleInlineDetail()
+            }}
+          >
+            {expanded && canSteer ? <PenLine aria-hidden size={16} /> : <Ellipsis aria-hidden size={18} />}
+          </RowBtn>
+        )}
+        {terminal && unread && markRead && (
+          <RowBtn aria-label="知道了" title="知道了" className="px-0 text-muted hover:text-success sm:min-w-8"
+            onClick={() => void markRead(readKey)}>
+            <Check aria-hidden size={16} />
+          </RowBtn>
+        )}
+        {terminal && drilldownTarget && (
+          <RowBtn aria-label={unread ? '查看产出' : '查看'} title={unread ? '查看产出' : '查看'}
+            className="px-0 text-muted hover:text-accent sm:min-w-8"
+            onClick={() => {
+              if (unread) void markRead?.(readKey)
+              onView(drilldownTarget)
+            }}>
+            <ChevronRight aria-hidden size={16} />
+          </RowBtn>
+        )}
+      </div>
+      {needsUser && (
+        <div className="space-y-1">
+          {!expanded && <p className="whitespace-pre-wrap text-body text-fg [overflow-wrap:anywhere]">{reason}</p>}
+          {isBudgetConfirm ? (
+            <p className="text-meta font-medium text-accent">预计耗时或资源消耗较高</p>
+          ) : item.riskAlert ? (
+            <p className="flex items-center gap-1 text-meta font-medium text-warning">
+              <AlertTriangle aria-hidden size={13} />涉及重要操作，请先确认
+            </p>
+          ) : null}
+        </div>
+      )}
+      {expanded && (
+        <div data-testid={`assistant-task-detail-${item.id}`}
+          className="space-y-1.5 rounded-xl bg-hover/60 px-3 py-2.5 text-body text-fg [overflow-wrap:anywhere]">
+          <p className="text-meta text-muted">{status}{elapsed && ` · 用时 ${elapsed}`}</p>
           {auth && item.hasFullResult ? (
             <FullReport auth={auth} item={item} />
           ) : (
-            <p className="whitespace-pre-wrap leading-relaxed [overflow-wrap:anywhere]">{inlineDetailText}</p>
+            <p className="whitespace-pre-wrap leading-relaxed">{detail}</p>
           )}
-          {item.state === 'needs_user' ? (
-            <p className="text-caption text-warning">
+          {route && <p className="text-meta text-muted">{route}</p>}
+          {needsUser && !hasInlineConfirm && !drilldownTarget ? (
+            <p className="text-meta text-warning">
               {item.confirmationId ? '请在当前对话的确认卡上选择。' : '请在当前对话中补充所需信息，无需离开助理模式。'}
             </p>
-          ) : isRunningTask(item) ? (
-            <p className="text-caption text-muted">任务正在后台推进，完成后会自动同步到当前对话。</p>
+          ) : running ? (
+            <p className="text-meta text-muted">任务正在后台推进，完成后会自动同步到当前对话。</p>
           ) : null}
         </div>
       )}
@@ -452,26 +402,21 @@ export function AssistantTaskRow({
         </div>
       )}
 
-      {route && <p className="text-meta text-muted/80 [overflow-wrap:anywhere]">{route}</p>}
-
-      <TaskRowActions
-        item={item}
-        unread={unread}
-        expanded={expanded}
-        readKey={readKey}
-        drilldownTarget={drilldownTarget}
-        preferInlineArtifact={preferInlineArtifact}
-        hasInlineConfirm={hasInlineConfirm}
-        canSteer={canSteer}
-        steerOpen={steerOpen}
-        onToggleSteer={() => setSteerOpen((v) => !v)}
-        onView={onView}
-        cancelWorker={cancelWorker}
-        resolveConfirmation={resolveConfirmation}
-        retryWorker={retryWorker}
-        markRead={markRead}
-        onToggleDetail={toggleInlineDetail}
-      />
+      {(!running || expanded) && !completed && (
+        <TaskRowActions
+          item={item}
+          expanded={expanded}
+          readKey={readKey}
+          drilldownTarget={drilldownTarget}
+          hasInlineConfirm={hasInlineConfirm}
+          onView={onView}
+          cancelWorker={cancelWorker}
+          resolveConfirmation={resolveConfirmation}
+          retryWorker={retryWorker}
+          markRead={markRead}
+          onToggleDetail={toggleInlineDetail}
+        />
+      )}
       {canSteer && steerOpen && item.jobId && steerWorker && (
         <AssistantWorkerSteerBox
           itemId={item.id}

@@ -122,18 +122,63 @@ describe('个人助理微状态胶囊与欢迎态', () => {
     })
     expect(screen.getByTestId('assistant-capsule-elapsed')).toHaveTextContent('19s')
 
-    fireEvent.click(trigger)
+    await act(async () => {
+      fireEvent.click(trigger)
+      await vi.dynamicImportSettled()
+    })
     const dialog = screen.getByRole('dialog', { name: '后台任务' })
     expect(dialog).toHaveClass('oc-surface-popover', 'z-[var(--z-popover-portal)]')
     expect(within(dialog).getByText('正在汇总三款产品差异')).toBeVisible()
     for (const button of screen.getAllByRole('button')) expect(button).toHaveAttribute('data-product-control')
 
+    fireEvent.click(within(dialog).getByRole('button', { name: '查看详情' }))
+    fireEvent.click(within(dialog).getByRole('button', { name: '停止' }))
+    expect(p.cancelWorker).not.toHaveBeenCalled()
+    fireEvent.click(within(dialog).getByRole('button', { name: '继续处理' }))
+    fireEvent.click(within(dialog).getByRole('button', { name: '停止' }))
     await act(async () => {
-      fireEvent.click(within(dialog).getByRole('button', { name: '停止' }))
+      fireEvent.click(within(dialog).getByRole('button', { name: '确认停止' }))
     })
     expect(p.cancelWorker).toHaveBeenCalledWith('job-1', 'web-1')
     fireEvent.click(within(dialog).getByRole('button', { name: '查看' }))
     expect(p.onView).toHaveBeenCalledWith('web-1')
+  })
+
+  it('打开才读自主权限，按真实状态分组，不把工作路径或未完成任务当成果', async () => {
+    const auth = createMemoryAuthSession(() => {}, 'token')
+    let autonomy = { mode: 'high', paused: false, expiresAt: Date.now() + 120_000 }
+    const fetcher = vi.fn(async (url: string) => url === '/api/assistant/preferences'
+      ? Response.json({ ok: true, preferences: { autonomy } })
+      : Response.json({ ok: true, items: [] }))
+    vi.stubGlobal('fetch', fetcher)
+    const tasks = [
+      { ...task, title: 'Work ONLY in /home/agent/workspace/check', phase: '处理中', liveHint: '正在核实交付' },
+      { ...task, id: 'need', state: 'needs_user' as const, title: '对外发信' },
+      { ...task, id: 'done', state: 'completed' as const, title: '月报' },
+      { ...task, id: 'fail', state: 'failed' as const, title: '检查发票' },
+    ]
+    render(<AssistantStatusCapsule {...props()} auth={auth} items={tasks} needsUserCount={1} />)
+    expect(fetcher).not.toHaveBeenCalled()
+    const trigger = screen.getByTestId('assistant-status-capsule')
+    fireEvent.click(trigger)
+    expect(await screen.findByText('高度自主')).toBeVisible()
+    const dialog = screen.getByRole('dialog', { name: '后台任务' })
+    expect(dialog).not.toHaveTextContent(/Work ONLY|workspace/)
+    expect(screen.getByTestId('assistant-group-attention')).toHaveTextContent('对外发信')
+    expect(screen.getByTestId('assistant-group-active')).toHaveTextContent('正在核实交付')
+    expect(screen.getByTestId('assistant-group-incomplete')).toHaveTextContent('检查发票')
+    expect(screen.getByTestId('assistant-group-completed')).not.toHaveTextContent('检查发票')
+    expect(screen.getByTestId('assistant-group-completed')).toHaveTextContent('月报')
+    fireEvent.click(screen.getByLabelText('收起面板'))
+    expect(screen.queryByRole('dialog')).toBeNull()
+    autonomy = { ...autonomy, paused: true }
+    fireEvent.click(trigger)
+    expect(await screen.findByText('托管已暂停')).toBeVisible()
+    fireEvent.click(screen.getByLabelText('收起面板'))
+    autonomy = { ...autonomy, paused: false, expiresAt: Date.now() - 1 }
+    fireEvent.click(trigger)
+    expect(await screen.findByText('授权已到期')).toBeVisible()
+    expect(screen.queryByText('高度自主')).toBeNull()
   })
 
   it('未读完成抽屉展示摘要、定格耗时、知道了、查看产出与全部已读', async () => {
@@ -637,8 +682,9 @@ describe('个人助理微状态胶囊与欢迎态', () => {
     render(<AssistantStatusCapsule {...props()} auth={auth} />)
     fireEvent.click(screen.getByTestId('assistant-status-capsule'))
     const dialog = await screen.findByRole('dialog', { name: '后台任务' })
-    expect(fetcher).not.toHaveBeenCalled()
-
+    // 抽屉标题显示实时自主权限；只有打开设置才请求学习、通知等详情。
+    expect(fetcher).toHaveBeenCalledWith('/api/assistant/preferences', expect.any(Object))
+    expect(fetcher.mock.calls.some(([url]) => url.startsWith('/api/assistant/metrics'))).toBe(false)
     const prefsBtn = within(dialog).getByTestId('assistant-prefs-toggle')
     expect(prefsBtn).toHaveAttribute('data-product-control')
     await act(async () => {
@@ -1005,8 +1051,12 @@ describe('个人助理微状态胶囊与欢迎态', () => {
     const dialog = await screen.findByRole('dialog', { name: '后台任务' })
 
     // 展开抽屉但未展开日程区前绝不请求 /api/assistant/schedules
-    expect(fetcher).not.toHaveBeenCalled()
-    const toggleBtn = within(dialog).getByTestId('assistant-schedules-toggle')
+    const requests = () => fetcher.mock.calls.filter(([url]) => url === '/api/assistant/schedules')
+    expect(requests()).toHaveLength(0)
+    expect(within(dialog).queryByTestId('assistant-schedules-toggle')).toBeNull()
+    fireEvent.click(within(dialog).getByTestId('assistant-drawer-tab-schedules'))
+    const toggleBtn = await within(dialog).findByTestId('assistant-schedules-toggle')
+    expect(requests()).toHaveLength(0)
     expect(toggleBtn).toHaveTextContent('已安排的提醒与简报')
     expect(toggleBtn).toHaveAttribute('data-product-control')
 
@@ -1015,7 +1065,7 @@ describe('个人助理微状态胶囊与欢迎态', () => {
     })
 
     expect(await within(dialog).findByTestId('assistant-schedule-row-sch-1')).toBeVisible()
-    expect(fetcher).toHaveBeenCalledTimes(1)
+    expect(requests()).toHaveLength(1)
     expect(fetcher).toHaveBeenCalledWith('/api/assistant/schedules', expect.any(Object))
 
     const row1 = within(dialog).getByTestId('assistant-schedule-row-sch-1')
@@ -1202,7 +1252,7 @@ describe('个人助理微状态胶囊与欢迎态', () => {
     expect(within(dialogFallback).queryByTestId('assistant-prefs-status')).toBeNull()
   })
 
-  it('Phase 3B-3: 抽屉「任务 / 产出」两段切换懒加载产出物书架、按类型筛选、点击预览并支持空态与换号重置', async () => {
+  it('Phase 3B-3: 抽屉「任务 / 成果 / 日程」三段切换懒加载产出物书架、按类型筛选、点击预览并支持空态与换号重置', async () => {
     const now = Date.UTC(2026, 11, 14, 4, 0, 0)
     vi.spyOn(Date, 'now').mockReturnValue(now)
     const auth = createMemoryAuthSession(() => {}, 'token')
@@ -1257,9 +1307,12 @@ describe('个人助理微状态胶囊与欢迎态', () => {
     const dialog = await screen.findByRole('dialog', { name: '后台任务' })
 
     // 默认在「任务」页，不请求 /api/assistant/artifacts
-    expect(fetcher).not.toHaveBeenCalled()
+    expect(fetcher.mock.calls.some(([url]) => url === '/api/assistant/artifacts')).toBe(false)
     const tasksTab = within(dialog).getByTestId('assistant-drawer-tab-tasks')
     const artifactsTab = within(dialog).getByTestId('assistant-drawer-tab-artifacts')
+    expect(tasksTab).toHaveTextContent('任务')
+    expect(artifactsTab).toHaveTextContent('成果')
+    expect(within(dialog).getByTestId('assistant-drawer-tab-schedules')).toHaveTextContent('日程')
     expect(tasksTab).toHaveAttribute('aria-pressed', 'true')
     expect(artifactsTab).toHaveAttribute('data-product-control')
 

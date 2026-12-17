@@ -530,6 +530,7 @@ export function AppChatComposerSection(
           items={props.assistantInflight.items}
           resolveConfirmation={props.assistantInflight.resolveConfirmation}
           pendingDecisions={props.assistantPendingDecisions?.items}
+          decisionQueueAvailable={Boolean(!demo && props.assistantEnabled && props.auth)}
           resolvePendingDecision={props.assistantPendingDecisions?.resolvePendingDecision}
           onOpenBrowserTakeover={props.onOpenBrowserTakeover}
         />
@@ -540,14 +541,14 @@ export function AppChatComposerSection(
         manage: () => props.openSettings("devices"),
       } : null}>
       {!assistantMode && !demo && chat.execution && chat.matchesExecution?.(chat.execution.sessionId) === false && (
-        <div role="status" className="mx-auto mb-1 max-w-3xl px-4 text-caption text-muted">
+        <output className="mx-auto block mb-1 max-w-3xl px-4 text-caption text-muted">
           此会话的运行环境已在其他窗口更改，当前任务结束后才能切换。
-        </div>
+        </output>
       )}
       {!assistantMode && !demo && chat.execution?.awaitingConfirmation && (
-        <div role="status" className="mx-auto mb-1 max-w-3xl px-4 text-caption text-warning-fg">
+        <output className="mx-auto block mb-1 max-w-3xl px-4 text-caption text-warning-fg">
           本机连接尚未确认，消息不会转到云端。请检查连接或手动切换环境。
-        </div>
+        </output>
       )}
       <Composer
         assistantMode={assistantMode}
