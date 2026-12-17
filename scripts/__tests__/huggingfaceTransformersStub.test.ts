@@ -26,7 +26,7 @@ const STUB = join(
 );
 const RANKER = join(
   REPO_ROOT,
-  "packages/commercial/src/http/coreMemoryLocalRanker.ts",
+  "packages/commercial/src/http/internalCoreMemoryRanker.ts",
 );
 
 const IMPORTER = `

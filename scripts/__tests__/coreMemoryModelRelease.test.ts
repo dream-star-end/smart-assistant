@@ -36,7 +36,7 @@ test('official deploy verifies real offline inference before publishing the mast
 
 test('master handler loads only the fixed release-relative model path', () => {
   const ranker = readFileSync(
-    join(root, 'packages/commercial/src/http/coreMemoryLocalRanker.ts'),
+    join(root, 'packages/commercial/src/http/internalCoreMemoryRanker.ts'),
     'utf8',
   )
   assert.match(ranker, /new URL\('\.\.\/\.\.\/\.\.\/\.\.\/\.models\/core-memory\/multilingual-e5-small\/'/)

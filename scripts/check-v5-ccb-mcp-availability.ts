@@ -254,10 +254,10 @@ assert.match(extraTool, /export function unwrapExecuteExtraToolInput/);
 assert.match(extraTool, /export function parseExecuteExtraToolResult/);
 assert.match(extraTool, /export function parseSearchExtraToolsResult/);
 
-const format = readFileSync(join(root, "packages/web-react/src/components/tool/format.ts"), "utf8");
+const format = readFileSync(join(root, "packages/web-react/src/lib/chat/tool/format.ts"), "utf8");
 assert.ok(
   format.includes("unwrapExecuteExtraToolInput"),
-  "components/tool/format.ts must unwrap ExecuteExtraTool via unwrapExecuteExtraToolInput",
+  "lib/chat/tool/format.ts must unwrap ExecuteExtraTool via unwrapExecuteExtraToolInput",
 );
 
 const mcpIndex = readFileSync(join(root, "packages/mcp-memory/src/index.ts"), "utf8");
