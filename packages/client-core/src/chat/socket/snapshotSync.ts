@@ -211,6 +211,14 @@ function settleUnmatchedAskedDispatch(
     return false;
   }
   ctx.finishDispatch(sess.id, asked);
+  // A fresh reconnect can replace A with a server-side continuation or a
+  // turn started by another tab. Do not open the FIFO between those owners.
+  if (isOpenSnapshotDispatch(d) && ctx.offlineQueue.some(item => item.sessId === sess.id)) {
+    ctx.beginTurn(sess, d.clientMessageId, d.agentId);
+    ctx.confirmDispatchAdmission(sess.id, d.clientMessageId, d.acceptedAt != null);
+    sess._turnStartedAt = d.since;
+    return true;
+  }
   ctx.clearSendingState(sess);
   return true;
 }

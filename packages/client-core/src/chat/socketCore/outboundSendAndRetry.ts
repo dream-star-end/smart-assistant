@@ -303,6 +303,27 @@ export async function sendUserMessageFlow(
     localTabOrigin: true,
     ...(bypassSwitchAuth ? { skipSwitchAuth: true } : {}),
   })
+  // The pump journals only its head. Save the exact intent of a waiting user
+  // prompt too, without claiming a transport or bypassing switch consent.
+  const waiting = ctx.offlineQueue.find(item =>
+    item.sessId === sess.id && item.msgId === userMsg.id && item.state === 'queued',
+  )
+  if (waiting && ctx.deps.persistPendingDispatch) {
+    const activeId = sess._activeClientMessageId ?? ctx.dispatchSlots.get(sess.id)
+    const write = ctx.deps.persistPendingDispatch(sess.id, {
+      msgId: waiting.msgId, payload: waiting.payload, enqueuedAt: waiting.enqueuedAt,
+      _queueWait: activeId && activeId !== waiting.msgId ? { activeId, agentId: sess._activeAgentId } : {},
+    })
+    ctx.deps.persistSession?.(sess.id)
+    void write.then(
+      () => { waiting.localTabOrigin = false },
+      () => {
+        if (ctx.sessions.get(sess.id) === sess && ctx.offlineQueue.includes(waiting)) {
+          ctx.setTransientNotice(sess.id, '待发送消息暂时只保存在本页，请勿刷新或关闭页面')
+        }
+      },
+    )
+  }
   return true
 }
 

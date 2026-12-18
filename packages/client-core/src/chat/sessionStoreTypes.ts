@@ -19,6 +19,8 @@ export type StoredPendingDispatch = {
   msgId: string;
   payload: InboundMessage;
   enqueuedAt: number;
+  /** Insert-only intent, not a transport claim. Also fences reload when the session snapshot lagged. */
+  _queueWait?: { activeId?: string; agentId?: string };
   /** Deterministic idempotency key persisted while a swarm steer outcome is in-flight or ambiguous (OCV5-945 B11). */
   _steerPendingKey?: string;
   _steerHasPriorAttempt?: boolean;

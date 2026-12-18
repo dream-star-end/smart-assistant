@@ -44,6 +44,7 @@ function AppChatSecondaryBanners(props: {
   activeId: string | undefined;
   authRef: AppChatViewportProps["authRef"];
   swarmRunning: boolean;
+  queuePaused: boolean;
   creditsDepleted: boolean;
   bannersExpanded: boolean;
   bannerCanCollapse: boolean;
@@ -110,6 +111,7 @@ function AppChatSecondaryBanners(props: {
       {!props.demo && !props.gated && props.queuedOutgoing.length > 0 && (
         <QueuedSendListLazy
           messages={props.queuedOutgoing}
+          paused={props.queuePaused}
           swarmActive={props.swarmRunning}
           onEdit={(message) => props.cardCallbacks.onEditQueued?.(message)}
           onDelete={(message) => props.cardCallbacks.onDeleteQueued?.(message)}
@@ -213,6 +215,7 @@ function AppChatBannerStack(
         activeId={props.activeId}
         authRef={props.authRef}
         swarmRunning={props.swarmRunning}
+        queuePaused={props.activeSess?._dispatchPaused === true}
         creditsDepleted={creditsDepleted}
         bannersExpanded={bannersExpanded}
         bannerCanCollapse={bannerCanCollapse}

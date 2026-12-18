@@ -373,6 +373,21 @@ class IdbKV {
   deleteDurably(storeName: string, key: string): Promise<void> {
     return this.executeDurableTransaction(storeName, (tx) => tx.objectStore(storeName).delete(key));
   }
+  /** A delayed enqueue must never replace a chat/steer claim or resurrect an edited/deleted prompt. */
+  stageWaitingDispatch(key: string, item: StoredPendingDispatchRecord): Promise<void> {
+    return this.executeDurableTransaction([PENDING_DISPATCH_STORE, SETTLED_DISPATCH_STORE], (tx) => {
+      const pending = tx.objectStore(PENDING_DISPATCH_STORE);
+      const settled = tx.objectStore(SETTLED_DISPATCH_STORE).get(key);
+      settled.onsuccess = () => {
+        if (isDispatchItemAlreadySettled(settled.result, item)) return;
+        const prior = pending.get(key);
+        prior.onsuccess = () => {
+          if (!prior.result) pending.put(item, key);
+        };
+      };
+      return settled;
+    });
+  }
   settleDispatchDurably(
     key: string,
     settledAt: number,
@@ -588,11 +603,11 @@ export class SessionStore implements SessionStorageAdapter {
   async putPendingDispatch(sessId: string, item: StoredPendingDispatch): Promise<void> {
     if (this.dead) throw new Error("session store is closed");
     if (!sessId || !item?.msgId) throw new Error("pending dispatch identity is required");
-    const write = this.dispatchKv.putDurably(
-      PENDING_DISPATCH_STORE,
-      pendingDispatchKey(sessId, item.msgId),
-      { sessId, ...item } satisfies StoredPendingDispatchRecord,
-    );
+    const key = pendingDispatchKey(sessId, item.msgId);
+    const record = { sessId, ...item } satisfies StoredPendingDispatchRecord;
+    const write = item._queueWait
+      ? this.dispatchKv.stageWaitingDispatch(key, record)
+      : this.dispatchKv.putDurably(PENDING_DISPATCH_STORE, key, record);
     this.pendingJournalWrites.add(write);
     try {
       await write;

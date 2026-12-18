@@ -1,12 +1,13 @@
 import { AUTOMATIC_TURN_RETRY_MAX } from "@openclaude/protocol/turnErrorTaxonomy";
 import { isClientMessageId } from "@openclaude/protocol/framesTypes";
+import { reconstructJournalUserMessage } from "../dispatchClaimPolicy";
 import {
   normalizeWriteEpoch,
   shouldApplyRemoteEpoch,
 } from "../sessionPersistencePolicy";
 import type { StoredPendingDispatch, StoredSession } from "../../persist";
 import { hydrateStoredControls, stripTransientControlFlags } from "../controlReceipts";
-import { type ChatMessage, type ChatSession, createSession, rebuildIndexes } from "../model";
+import { type ChatMessage, type ChatSession, appendMessageSlice, createSession, rebuildIndexes } from "../model";
 import { repairPostFinalProcessOrder } from "../order";
 import {
   type DeferredTerminalErrorPaint,
@@ -303,6 +304,7 @@ function extractValidStoredDispatches(stored: StoredSession): StoredPendingDispa
       Boolean(item) &&
       isClientMessageId(item.msgId) &&
       item.payload?.type === "inbound.message" &&
+      Boolean(item.payload.content) &&
       item.payload.clientMessageId === item.msgId &&
       item.payload.peer?.id === stored.id,
   );
@@ -492,18 +494,19 @@ function enqueueStoredPendingForSession(
   storedPending: readonly StoredPendingDispatch[],
   settledMsgIds: ReadonlySet<string>,
 ): { hasSteerPending: boolean; prunedSettledSteer: boolean } {
-  const enqueuedIds = new Set<string>();
+  const enqueuedIds = new Set(ctx.offlineQueue.filter(item => item.sessId === s.id).map(item => item.msgId));
   let hasSteerPending = false;
   let prunedSettledSteer = false;
   if (settledMsgIds.size > 0) {
-    const beforeLen = s.messages.length;
+    prunedSettledSteer = s.messages.some(m => m.role === "user" && settledMsgIds.has(m.id) &&
+      Boolean(nonEmptySteerKey(m._steerPendingKey)));
     s.messages = s.messages.filter(
-      (m) => !(m.role === "user" && settledMsgIds.has(m.id) && Boolean(nonEmptySteerKey(m._steerPendingKey))),
+      (m) => !(m.role === "user" && settledMsgIds.has(m.id) &&
+        (m.status === "queued" || Boolean(nonEmptySteerKey(m._steerPendingKey)))),
     );
-    prunedSettledSteer = s.messages.length !== beforeLen;
   }
   for (const pending of storedPending) {
-    if (settledMsgIds.has(pending.msgId)) continue;
+    if (settledMsgIds.has(pending.msgId) || enqueuedIds.has(pending.msgId)) continue;
     const user = s.messages.find((message) => message.role === "user" && message.id === pending.msgId);
     const steerPendingKey =
       nonEmptySteerKey(pending._steerPendingKey) ?? nonEmptySteerKey(user?._steerPendingKey);
@@ -519,16 +522,20 @@ function enqueueStoredPendingForSession(
     enqueuedIds.add(pending.msgId);
     if (user) {
       user.status = "queued";
+      user._queueRestoreOnly = undefined;
       if (steerPendingKey) user._steerPendingKey = steerPendingKey;
+    } else {
+      appendMessageSlice(s, reconstructJournalUserMessage(pending));
     }
   }
   for (const user of s.messages) {
-    if (settledMsgIds.has(user.id)) continue;
-    const steerKey =
-      user.role === "user" && user.status === "queued" && isClientMessageId(user.id) && !enqueuedIds.has(user.id)
-        ? nonEmptySteerKey(user._steerPendingKey)
-        : undefined;
-    if (!steerKey) continue;
+    if (user.role !== "user" || user.status !== "queued" || user._steerClaimed ||
+        settledMsgIds.has(user.id) || enqueuedIds.has(user.id)) continue;
+    const steerKey = isClientMessageId(user.id) ? nonEmptySteerKey(user._steerPendingKey) : undefined;
+    if (!steerKey) {
+      user._queueRestoreOnly = true;
+      continue;
+    }
     user._steerPendingKey = steerKey;
     hasSteerPending = true;
     ctx.offlineQueue.push(
@@ -539,11 +546,51 @@ function enqueueStoredPendingForSession(
   return { hasSteerPending, prunedSettledSteer };
 }
 
+function pendingTurnOwner(
+  s: ChatSession, stored: StoredSession, pending: readonly StoredPendingDispatch[],
+): { id: string; agentId?: string } | undefined {
+  // A pending replay of A is different from a waiting B behind admitted A.
+  // Only the former may replace A. A journal can also predate its session row.
+  const wait = stored._dispatchPaused ? undefined : pending[0]?._queueWait;
+  const live = stored._sendingInFlight && isClientMessageId(stored._activeClientMessageId);
+  const id = live ? stored._activeClientMessageId : wait?.activeId;
+  if (!isClientMessageId(id) || pending.some(item => item.msgId === id)) return;
+  if (s.messages.some(m => m.role === "user" && m.id === id &&
+      (m.status === "replied" || m.status === "error"))) return;
+  return { id, agentId: live ? stored._activeAgentId : wait?.agentId };
+}
+
+// REST can create a placeholder before the IDB gate completes. Merge missing
+// waiting intents only; never overwrite live messages, routing or a newer turn.
+function mergeWaitingIntents(ctx: SocketCtx, s: ChatSession, stored: StoredSession, pending: StoredPendingDispatch[]): void {
+  if (s.agentId !== stored.agentId || !pending.some(item => item._queueWait)) return;
+  const missing = pending.filter(item =>
+    item.msgId !== s._activeClientMessageId && !ctx.claimedSteerDispatches.has(`${s.id}:${item.msgId}`) &&
+    !ctx.offlineQueue.some(q => q.sessId === s.id && q.msgId === item.msgId) &&
+    !s.messages.some(m => m.id === item.msgId && m.status !== "queued"));
+  if (!missing.length) return;
+  s.messages = s.messages.slice();
+  const owner = pendingTurnOwner(s, stored, missing);
+  if (owner && !s._sendingInFlight && !s._stopSettlement && !ctx.dispatchSlots.has(s.id)) {
+    ctx.beginTurn(s, owner.id, owner.agentId);
+    if (ctx.relayReady) ctx.sendHelloFrame(true, s.id);
+    ctx.armSnapshotWatchdog();
+  }
+  const { hasSteerPending } = enqueueStoredPendingForSession(ctx, s, missing, new Set());
+  if (hasSteerPending || stored._dispatchPaused) s._dispatchPaused = true;
+  ctx.offlineQueue.sort((a, b) => a.enqueuedAt - b.enqueuedAt);
+  ctx.kickQueuedDrainIfIdle();
+  ctx.scheduleNotify();
+}
+
 export function loadStoredSessionIntoSocket(ctx: SocketCtx, stored: StoredSession): void {
   if (!stored?.id) return;
+  const settledIds = new Set(Array.isArray(stored._settledDispatchMsgIds) ? stored._settledDispatchMsgIds : []);
+  const storedPending = extractValidStoredDispatches(stored).filter(item => !settledIds.has(item.msgId));
   const existing = ctx.sessions.get(stored.id);
   if (existing) {
     mergeStoredIntoExistingSession(ctx, existing, stored);
+    mergeWaitingIntents(ctx, existing, stored, storedPending);
     return;
   }
   const s = createSession({
@@ -553,13 +600,11 @@ export function loadStoredSessionIntoSocket(ctx: SocketCtx, stored: StoredSessio
     createdAt: stored.createdAt,
   });
   s.messages = sanitizeStoredMessagesOnLoad(stored.messages);
-  const storedPending = extractValidStoredDispatches(stored);
-  const settledIds = new Set(Array.isArray(stored._settledDispatchMsgIds) ? stored._settledDispatchMsgIds : []);
-  const restoredExactInFlight =
-    storedPending.length === 0 &&
-    stored._sendingInFlight === true &&
-    isClientMessageId(stored._activeClientMessageId);
-  applyStoredCursorsAndInFlight(s, stored, restoredExactInFlight);
+  const owner = pendingTurnOwner(s, stored, storedPending);
+  const restoredExactInFlight = Boolean(owner);
+  applyStoredCursorsAndInFlight(s, owner ? {
+    ...stored, _activeClientMessageId: owner.id, _activeAgentId: owner.agentId,
+  } : stored, restoredExactInFlight);
   applyStoredFencesAndRouting(s, stored);
   const { hasSteerPending, prunedSettledSteer } = enqueueStoredPendingForSession(ctx, s, storedPending, settledIds);
   if (hasSteerPending) s._dispatchPaused = true;

@@ -7,6 +7,9 @@
 // shoot.mjs 用 esbuild 插件把这两个 specifier 映射到目录里**实际存在**的场景文件
 // (按文件名里的 manage / market 归类,允许一组拆多个文件);一个都没有时映射成空模块,
 // 于是构建仍然通过、shoot 侧再 fail-loud 报"零场景"。因此这里的导入名是约定而非硬路径。
+// The preview mounts the same lazy chat cards as the app. Install their
+// loaders (and the corresponding DomainViewLoaders augmentation) here too.
+import '../../src/appLazyViews'
 import { Component, type ReactNode } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 

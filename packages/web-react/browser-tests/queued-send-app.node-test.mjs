@@ -114,7 +114,17 @@ test("INC-20260923-QUEUE-ABOVE-COMPOSER: real App queues, edits and stops before
       const frame=JSON.parse(String(raw));
       const peer={id:BOARD_SESSION,kind:"dm"};
       if(frame.type==="ping")return send({type:"pong",id:frame.id});
-      if(frame.type==="inbound.hello")return send({type:"sys.relay_ready",automaticRecoveryOwner:"master-v1"});
+      if(frame.type==="inbound.hello"){
+        if (scenario.reloading && frame.peers?.some(p =>
+          p.peerId === BOARD_SESSION && p.inFlightClientMessageId === scenario.first)) {
+          scenario.finishAfterReload = () => {
+            scenario.terminal = true;
+            send({type:"outbound.message",peer,clientMessageId:scenario.first,frameSeq:++scenario.seq,
+              blocks:[{kind:"text",text:"QUEUE_FIRST_DONE",messageId:"queue-first-done"}],isFinal:true});
+          };
+        }
+        return send({type:"sys.relay_ready",automaticRecoveryOwner:"master-v1"});
+      }
       if(frame.type==="inbound.control.stop"){
         scenario.stops.push(frame);
         send({type:"outbound.control.receipt",peer,controlId:frame.controlId,controlKind:"stop",clientMessageId:frame.clientMessageId,status:"applied"});
@@ -141,6 +151,44 @@ test("INC-20260923-QUEUE-ABOVE-COMPOSER: real App queues, edits and stops before
   let browser;
   try{
     browser=await chromium.launch({executablePath:resolveBrowserExecutable(),headless:true,args:["--no-sandbox"]});
+    if (!mode) await t.test("OCV5-1367: reload between enqueue and final drains the same IDB intent once", async () => {
+      scenario = {inbound:[], stops:[], terminal:false, afterTerminal:[], seq:0};
+      preview.store.board=[]; preview.store.older=[]; preview.store.revision+=1;
+      const context = await browser.newContext();
+      const page = await context.newPage();
+      const errors = [];
+      page.on("pageerror", e => errors.push(e.message));
+      try {
+        await page.goto(preview.url);
+        const composer = page.getByPlaceholder(/对话/);
+        const send = page.getByRole("button", {name:"发送", exact:true});
+        await composer.fill("QUEUE_BEFORE_RESTART");
+        await send.click();
+        await until("original admitted", () => scenario.first);
+        await page.getByRole("button", {name:"停止",exact:true}).waitFor();
+        await composer.fill(queuedText);
+        await send.click();
+        const saved = await until("waiting user persisted", async () =>
+          (await stored(page))?.messages.find(m => m.status === "queued" && m.text === queuedText));
+        scenario.reloading = true;
+        await page.reload();
+        await until("hello verifies original dispatch", () => scenario.finishAfterReload);
+        const list = page.getByTestId("queued-send-list");
+        await list.getByRole("button", {name:"立即发送"}).waitFor();
+        assert.equal(scenario.inbound.length, 1);
+        scenario.finishAfterReload();
+        await until("automatic dispatch without send-now", () => scenario.inbound.length === 2);
+        assert.equal(scenario.inbound[1].clientMessageId, saved.id);
+        assert.equal(scenario.inbound[1].content.text, queuedText);
+        await page.getByText("QUEUE_EDITED_REPLY_COMPLETED", {exact:true}).waitFor();
+        assert.equal(await list.count(), 0);
+        assert.deepEqual(scenario.afterTerminal, [true]);
+        assert.deepEqual(scenario.stops, []);
+        assert.deepEqual(errors, []);
+      } finally {
+        await context.close();
+      }
+    });
     for(const width of [1280,390])await t.test(`${width} queued outside transcript; full edit and stop-terminal-before-dispatch`,async()=>{
       scenario={inbound:[],stops:[],terminal:false,afterTerminal:[],seq:0,first:null,releaseOriginal:null};
       preview.store.board=[];preview.store.older=[];preview.store.revision+=1;
@@ -158,9 +206,11 @@ test("INC-20260923-QUEUE-ABOVE-COMPOSER: real App queues, edits and stops before
         await page.getByRole("button",{name:"发送",exact:true}).click();
         const saved=await until("actual IDB queued user",async()=>{const row=(await stored(page))?.messages.find(m=>m.role==="user"&&m.text===queuedText&&m.status==="queued");return row;});
         assert.equal(scenario.inbound.length,1,"queued user must not dispatch in active turn");
+        // Enqueue now starts its IDB transaction before the lazy card paints.
+        const list=page.getByTestId("queued-send-list");
+        await list.waitFor({state:"visible"});
         const inTimeline=await page.getByTestId("user-row").filter({hasText:queuedText}).count();
         assert.equal(inTimeline,0,"queued message must remain outside the actual transcript");
-        const list=page.getByTestId("queued-send-list");
         assert.equal(await list.count(),1,"actual IDB queue must render one list above Composer");
         const row=list.getByTestId("queued-send-row");
         assert.equal(await row.count(),1);
