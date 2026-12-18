@@ -422,6 +422,20 @@ describe("OCV5-525 visible final answer", () => {
   });
 });
 
+test("mixed legacy and owned bodies share a single rating; a hidden control cannot take it", () => {
+  const messages = [
+    mk("user", { id: "u1" }),
+    mk("assistant", { text: "legacy" }),
+    mk("assistant", { text: "answer", _clientMessageId: "u1" }),
+    mk("assistant", { text: "later legacy" }),
+    mk("user", { id: "u2" }),
+    mk("assistant", { text: "visible" }),
+    mk("assistant", { text: '~~~ui\n{"type":"next"}\n~~~', _clientMessageId: "u2" }),
+  ];
+  expect(finals(messages)).toEqual([2, 5]);
+  expect(projectVisibleAssistantRows(messages)).toEqual(messages.slice(0, -1));
+});
+
 test("OCV5-525: view projection preserves total charge, trace, delegates and truncation without changing call usage", () => {
   const usage = { costCredits: "583", traceId: "trace525", delegates: [{ agentId: "reviewer", costCredits: "560" }] };
   const ownCall = { callId: "call203", targetIds: ["answer525"], usage: { inputTokens: 2, outputTokens: 800, totalTokens: 802 } };

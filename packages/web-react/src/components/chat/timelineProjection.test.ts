@@ -8,6 +8,31 @@ function mk(role: ChatMessage["role"], extra: Partial<ChatMessage> = {}): ChatMe
   return { id: Math.random().toString(36).slice(2), role, text: "", ts: 1000, ...extra };
 }
 
+test("paint-window lookups reuse the projected failure owners until the next publication", () => {
+  const user = mk("user", { id: "u", text: "task" });
+  const retry = mk("user", {
+    id: "retry", text: "continue", _automaticRecovery: true, _recoveryOfClientMessageId: user.id,
+  });
+  const failure = mk("assistant", {
+    id: "error", _clientMessageId: retry.id, _errorCode: "RUNNER_CRASHED",
+    _errorHeldForRecovery: true, _errorCardSnapshot: { disposition: "silent" },
+  });
+  const messages = [user, retry, failure];
+  const first = projectTimelineMessages(messages, "s");
+  expect(first.failureIsPresentedBelow(user)).toBe(false);
+  expect(first.failureIsPresentedBelow(failure)).toBe(false);
+  let reads = 0;
+  Object.defineProperty(failure, "_errorCode", {
+    enumerable: true,
+    get() { reads++; return "RUNNER_CRASHED"; },
+  });
+  for (let i = 0; i < 20; i++) expect(first.failureIsPresentedBelow(user)).toBe(false);
+  expect(reads).toBe(0);
+  failure._errorHeldForRecovery = undefined;
+  failure._errorCardSnapshot = { disposition: "card", tone: "red", title: "失败", message: "重试失败" };
+  expect(projectTimelineMessages(messages, "s").failureIsPresentedBelow(user)).toBe(true);
+});
+
 describe("projectTimelineMessages OCV5-940 empty-turn notice & visible-fallback reconciliation", () => {
   test("reproduces webmx01t0vlaqnqkp: hides unkeyed t18 empty notice when visible-fallback interrupted follows in same user turn", () => {
     const messages: ChatMessage[] = [

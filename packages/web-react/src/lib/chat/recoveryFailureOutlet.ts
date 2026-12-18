@@ -21,28 +21,23 @@ export function collectAutomaticRecoveredSourceIds(messages: readonly ChatMessag
  * The source error card is hidden once an automatic child exists. A later
  * failure whose card was filtered out still owns the user bubble.
  */
-export function recoveryFailureIsPresentedBelow(input: {
-  message: ChatMessage
-  presentedErrorTurnIds: ReadonlySet<string>
+export function collectUnpresentedRecoveryOwners(input: {
   automaticRecoveredSourceIds: ReadonlySet<string>
   safeMessages: readonly ChatMessage[]
-  renderableIds: ReadonlySet<string>
+  renderableMessages: readonly ChatMessage[]
   visibleErrorTurnId: (clientMessageId: string) => string
-}): boolean {
+}): ReadonlySet<string> {
   const unpresented = new Set<string>()
+  if (!input.automaticRecoveredSourceIds.size) return unpresented
+  const renderableIds = new Set(input.renderableMessages.map((message) => message.id))
   for (const row of input.safeMessages) {
     const failed = (row.role === 'assistant' && !!row._errorCode) || row._turnStatusRecord === true
     if (!failed || typeof row._clientMessageId !== 'string' || row._clientMessageId.length === 0)
       continue
-    if (input.renderableIds.has(row.id)) continue
+    if (renderableIds.has(row.id)) continue
     if (input.automaticRecoveredSourceIds.has(row._clientMessageId)) continue
     const owner = input.visibleErrorTurnId(row._clientMessageId)
     if (input.automaticRecoveredSourceIds.has(owner)) unpresented.add(owner)
   }
-  const { message } = input
-  return (
-    message.role === 'user' &&
-    (input.presentedErrorTurnIds.has(message.id) ||
-      (input.automaticRecoveredSourceIds.has(message.id) && !unpresented.has(message.id)))
-  )
+  return unpresented
 }

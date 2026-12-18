@@ -15,6 +15,7 @@ import {
   EAGER_PAYLOAD_TAIL_ITEMS,
   measuredRangePx,
   paintWindowEnabled,
+  prependPaintStart,
   ROW_GAP_PX,
   rowHeightEstimatePx,
   selectPaintRange,
@@ -353,7 +354,9 @@ export function computeTimelinePaintWindow(params: ComputePaintWindowParams) {
         ? Math.min(estimatePx, rowHeightEstimatePx(rowHeightCacheRef.current))
         : estimatePx;
       const extra = findPaintNeighborhood(scrollParent.clientHeight, neighborhoodPx);
-      paintStart = Math.max(0, visIdx - extra);
+      paintStart = anchor && !findPin
+        ? prependPaintStart(visIdx, anchor.top, scrollParent.clientHeight, keyAt, rowHeightCacheRef.current, estimatePx, extra)
+        : Math.max(0, visIdx - extra);
       paintEnd = Math.min(visibleItems.length, visIdx + 1 + extra);
     } else {
       const followBottom = followBottomRef?.current === true;
