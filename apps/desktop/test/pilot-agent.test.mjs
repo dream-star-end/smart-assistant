@@ -271,3 +271,49 @@ test('unexpected result uses a read-only decision and only accepts a new named r
     assert.equal(r.state.phase,proof.evidence?.[0]==='c2'?'done':'error')
   }
 })
+
+function toggles(plan,act) {
+  const r=rig({plan,act:(a,o)=>{
+    const item=o.controls.find(c=>c.id===a.targetId)
+    item.checked=!item.checked
+    act?.(o)
+    return {ok:true}
+  }})
+  r.obs.controls=['选项甲','选项乙','选项丙'].map((name,i)=>control(name,{role:'checkbox',checked:i===0,y:40*i}))
+  return r
+}
+const refOf=(f,name)=>f.scene.controls.find(c=>c.name===name).ref
+const change=(f,name)=>reply({op:'click',ref:refOf(f,name)})
+const prove=(f,...names)=>reply({op:'done',evidence:names.map(n=>refOf(f,n))})
+
+test('re-read accepts unchanged off and on witnesses alongside the actual changed toggle',async()=>{
+  const r=toggles(f=>f.seq===1?change(f,'选项乙'):prove(f,'选项甲','选项乙','选项丙'))
+  await r.run('保留选项甲，额外开启选项乙，不要改其他选项')
+  assert.deepEqual(r.actions.map(a=>a.targetId),['local-选项乙'])
+  assert.equal(r.state.phase,'done')
+  assert.match(r.state.message,/选项丙 · 未勾选/)
+})
+test('an unchanged witness cannot on its own prove a requested update',async()=>{
+  const r=toggles(f=>f.seq===1?change(f,'选项乙'):prove(f,'选项甲'))
+  await r.run('保留选项甲，开启选项乙')
+  assert.equal(r.state.phase,'paused')
+  const q=toggles(f=>prove(f,'选项丙'))
+  await q.run('开启选项乙')
+  assert.equal(q.state.phase,'paused')
+})
+test('a changed or replaced bystander cannot stand in for a preserved state',async()=>{
+  for (const mutate of [o=>{o.controls[2].checked=true},o=>{o.controls[2].id='new-id'}]) {
+    const r=toggles(f=>f.seq===1?change(f,'选项乙'):prove(f,'选项乙','选项丙'),mutate)
+    await r.run('开启选项乙，其他选项保持原样')
+    assert.equal(r.state.phase,'paused')
+  }
+})
+test('opposite checkbox goals are evaluated per control, not as a single global off switch',async()=>{
+  const r=toggles(f=>f.seq===1?change(f,'选项甲'):f.seq===2?change(f,'选项乙'):prove(f,'选项乙','选项甲'))
+  await r.run('关闭选项甲，开启选项乙')
+  assert.equal(r.state.phase,'done')
+  assert.deepEqual(r.obs.controls.map(c=>c.checked),[false,true,false])
+  const q=toggles(f=>f.seq===1?change(f,'选项甲'):prove(f,'选项甲','选项乙'))
+  await q.run('关闭选项甲，开启选项乙')
+  assert.equal(q.state.phase,'paused')
+})

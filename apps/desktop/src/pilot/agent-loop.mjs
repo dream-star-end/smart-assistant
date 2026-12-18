@@ -58,15 +58,51 @@ function unchangedTarget(step,obs) {
   return [item,dest].every(c=>!c || obs.controls.some(n=>sameNode(n,c)))
 }
 function label(c) {return [c.scope,c.name,c.checked==null?'':c.checked?'已勾选':'未勾选',c.selected?'已选':''].filter(Boolean).join(' · ')}
-function finishedEvidence(m,items) {
-  // A pre-existing button with the right name is NOT evidence of completion.
-  // Accept a visibly selected state, or a result that appeared on this task.
-  const off=/关闭|取消勾选|关掉|\boff\b|uncheck/i.test(m.goal)
-  return items.every(c=>{
-    if (typeof c.checked==='boolean' && m.goal.includes(c.name)) return c.checked===!off
-    if (m.results?.has(label(c))) return true
-    return !m.count && m.goal.includes(c.name) && c.selected===true && !off
-  })
+// These identities live only in the main process. A label, frame-local ref or
+// position alone cannot identify a control that was supposed to stay unchanged.
+const identityOf = (windowId,c) => JSON.stringify([windowId,c.id,c.role,c.scope,c.name])
+const resultKey = (windowId,c) => JSON.stringify([identityOf(windowId,c),label(c)])
+const isState = c => typeof c.checked==='boolean' || typeof c.selected==='boolean'
+const stateOf = c => JSON.stringify([c.checked,c.selected])
+
+function desiredToggle(goal,name) {
+  // Negative language about one option must never reverse every other one.
+  // Ambiguous wording is not independent proof of an already satisfied goal.
+  const clause=goal.split(/[，,。；;、\n]|然后|并且|并(?=开|关)|\b(?:and|then)\b/i)
+    .reverse().find(s=>s.includes(name))
+  if (!clause) return
+  const direction=clause.replace(name,'')
+  if (/保留|维持|保持|不要|不用|不改|别|\b(?:keep|leave|not)\b/i.test(direction)) return
+  const off=/关闭|取消勾选|关掉|停用|\b(?:off|uncheck|disable)\b/i.test(direction)
+  const on=/开启|打开|启用|(?<!取消)勾选|\b(?:on|check|enable)\b/i.test(direction)
+  if (on!==off) return on
+}
+
+function finishedEvidence(m,items,windowId) {
+  let primary=false
+  for (const c of items) {
+    const key=identityOf(windowId,c)
+    const initial=m.initialStates.get(key)
+    const result=m.results?.has(resultKey(windowId,c))
+    const desired=desiredToggle(m.goal,c.name)
+    const expected=typeof c.checked==='boolean' ? desired : undefined
+    if (expected!==undefined && c.checked!==expected) return false
+    if (result) {
+      // A different existing switch changing unexpectedly is not a receipt.
+      if (initial!==undefined && typeof c.checked==='boolean' &&
+          !m.operated.has(key) && !m.goal.includes(c.name)) return false
+      primary=true
+      continue
+    }
+    if (!m.count && (expected!==undefined ||
+        (typeof c.checked!=='boolean' && c.selected===true && desired!==false && m.goal.includes(c.name)))) {
+      primary=true
+      continue
+    }
+    // An unchanged on/off state is corroboration, never the sole proof.
+    if (initial===undefined || initial!==stateOf(c) || m.operated.has(key)) return false
+  }
+  return primary
 }
 
 export async function runAgent({mission:m, signal:parent, read, decide, driver, beforeAct=()=>{}, confirm,
@@ -140,6 +176,8 @@ export async function runAgent({mission:m, signal:parent, read, decide, driver, 
       await checkpoint.clear(stored.task)
     }
     let obs=await observe()
+    m.initialStates ??= new Map(obs.controls.filter(isState).map(c=>[identityOf(obs.window.id,c),stateOf(c)]))
+    m.operated ??= new Set()
     next: while (m.seq<max) {
       check()
       const shot=snapshot(obs,m.goal,cursor?.(),offset)
@@ -180,7 +218,7 @@ export async function runAgent({mission:m, signal:parent, read, decide, driver, 
         }
         if (op==='done') {
           if (m.pending) throw unknown()
-          if (!finishedEvidence(m,step.evidence)) return pause('可见控件不足以证明目标已达成，请核对结果')
+          if (!finishedEvidence(m,step.evidence,obs.window.id)) return pause('可见控件不足以证明目标已达成，请核对结果')
           await checkpoint?.clear(m.task)
           check()
           m.verified=true
@@ -283,7 +321,9 @@ export async function runAgent({mission:m, signal:parent, read, decide, driver, 
         if (!matched) throw unknown()
         const diff=delta(obs,after)
         const old=new Set(obs.controls.map(label))
-        m.results=new Set(after.controls.map(label).filter(x=>!old.has(x)||m.results?.has(x)))
+        if (item && op!=='focus') m.operated.add(identityOf(obs.window.id,item))
+        const receipt=c=>resultKey(after.window.id,c)
+        m.results=new Set(after.controls.filter(c=>!old.has(label(c))||m.results?.has(receipt(c))).map(receipt))
         m.count++
         m.receipts.push(detail.slice(0,80))
         m.recent.push((detail+' → '+diff).slice(0,320))
