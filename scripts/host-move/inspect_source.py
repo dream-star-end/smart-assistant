@@ -16,21 +16,33 @@ import socket
 import subprocess
 import sys
 
+from machine_identity import identity
+
 ROLES = ("data", "proj", "codex", "userlocal", "userconfig")
 VOLUME = re.compile(r"oc-v5-([a-z]+)-u([1-9][0-9]*)")
 GIB = 1 << 30
 SQL = """
 BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY;
 SET LOCAL statement_timeout='8s';
-WITH owners AS (
-  SELECT DISTINCT ON (user_id) user_id::text AS uid, host_uuid,
+WITH latest AS (
+  SELECT DISTINCT ON (user_id) user_id, host_uuid, state,
     container_internal_id IS NOT NULL AS installed,
     extract(epoch from updated_at) AS observed
   FROM agent_containers
   WHERE runtime_channel='v5' AND runtime_kind='docker'
   ORDER BY user_id, (container_internal_id IS NOT NULL) DESC, id DESC
+), owners AS (
+  SELECT a.user_id::text AS uid,a.host_uuid,a.state,a.installed,a.observed,
+    CASE WHEN u.id IS NULL THEN 'unresolved'
+         WHEN u.status='deleted' AND u.deleted_at IS NOT NULL THEN 'deleted'
+         WHEN u.status IN ('active','banned') AND u.deleted_at IS NULL THEN 'enrolled'
+         ELSE 'unresolved' END AS disposition
+    FROM latest a LEFT JOIN users u ON a.user_id=u.id
 )
 SELECT json_build_object(
+ 'neverInstalled',(SELECT count(*) FROM users u WHERE u.deleted_at IS NULL
+    AND u.status IN ('active','banned') AND NOT EXISTS
+    (SELECT 1 FROM latest l WHERE l.user_id=u.id)),
  'name',current_database(), 'server',current_setting('server_version_num'),
  'bytes',pg_database_size(current_database()), 'wal',current_setting('wal_level'),
  'otherDatabases',(SELECT count(*) FROM pg_database WHERE NOT datistemplate
@@ -83,15 +95,20 @@ def when(value):
 
 
 def volumes(owners, items):
-    expected = {o["uid"]: o for o in owners if o["installed"]}
+    excluded = {o["uid"] for o in owners if o.get("disposition") == "deleted"}
+    unresolved = {o["uid"] for o in owners if o.get("disposition") not in ("deleted", "enrolled")}
+    enrolled = [o for o in owners if o.get("disposition") == "enrolled"]
+    expected = {o["uid"]: o for o in enrolled if o["installed"]}
     found, issues = set(), collections.Counter()
-    hosts = {o["host_uuid"] for o in owners}
+    hosts = {o["host_uuid"] for o in enrolled}
+    if unresolved:
+        issues["unresolved_account"] = len(unresolved)
     if not owners or not expected:
         issues["no_installed_history"] += 1
     if len(hosts) != 1 or not all(hosts):
         issues["ambiguous_hosts"] += 1
-    if len(owners) > len(expected):
-        issues["unfinished_install"] = len(owners) - len(expected)
+    if len(enrolled) > len(expected):
+        issues["unfinished_install"] = len(enrolled) - len(expected)
     metadata = []
     for v in items:
         match = VOLUME.fullmatch(v["Name"])
@@ -100,7 +117,7 @@ def volumes(owners, items):
             continue
         role, uid = match.groups()
         if uid not in expected:
-            issues["orphan"] += 1
+            issues["retained_after_deletion" if uid in excluded else "orphan"] += 1
             continue
         if (uid, role) in found:
             issues["duplicate"] += 1
@@ -118,7 +135,9 @@ def volumes(owners, items):
     if missing:
         issues["missing"] += missing
     digest = hashlib.sha256(json.dumps(sorted(metadata)).encode()).hexdigest()
-    return {"installedUsers": len(expected), "expected": len(expected)*len(ROLES),
+    return {"installedUsers": len(expected), "excludedDeleted": len(excluded),
+            "noActiveContainer": sum(o.get("state") == "vanished" for o in expected.values()),
+            "expected": len(expected)*len(ROLES),
             "observed": len(items), "issues": dict(issues), "metadataDigest": digest}
 
 
@@ -165,6 +184,7 @@ def main():
                  "--property=LoadState,ActiveState").splitlines()
     return {"schema": 1, "scope": "selfhost-source-metadata", "capturedAt": now.isoformat(),
             "release": release.name, "arch": platform.machine(), "database": before,
+            "source": identity(),
             "freeGiB": round(fs.f_bavail*fs.f_frsize/GIB, 1), "volumes": report,
             "localSqliteCandidates": len(db_names), "backup": tiers,
             "commercialBackupTimerActive": "ActiveState=active" in shared,
