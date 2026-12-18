@@ -37,12 +37,17 @@ import {
   INBOX_FILTER_ORDER,
   InboxFilterBars,
   InboxListPane,
+  InboxSearchInput,
   InboxShortcutFooter,
+  isEditableTarget,
+  matchesInboxCategory,
+  normalizeMessageCategory,
 } from "./inbox/InboxDialogPanes";
 import {
   Button,
   IconButton,
   Sheet,
+  StatusPill,
 } from "./ui";
 
 export { stripHtmlComments, stripMarkdownSummary } from "../lib/inboxIntelligence";
@@ -52,36 +57,6 @@ const LIMIT = 30;
 
 const FILTER_ORDER = INBOX_FILTER_ORDER;
 const CATEGORY_TABS = INBOX_CATEGORY_TABS;
-
-function matchesInboxCategory(m: InboxMessage, cat: InboxCategory): boolean {
-  return m.category ? m.category === cat : cat === "user";
-}
-
-function normalizeMessageCategory(m: InboxMessage): InboxCategory {
-  switch (m.category) {
-    case "user":
-    case "automation":
-    case "billing":
-    case "operations":
-    case "marketing":
-      return m.category;
-    default:
-      return "user";
-  }
-}
-
-function isEditableTarget(target: EventTarget | null): boolean {
-  if (!(target instanceof HTMLElement)) return false;
-  const tag = target.tagName;
-  return (
-    tag === "INPUT" ||
-    tag === "TEXTAREA" ||
-    tag === "SELECT" ||
-    target.isContentEditable ||
-    target.getAttribute("role") === "combobox" ||
-    target.hasAttribute("data-oc-select-trigger")
-  );
-}
 
 export interface InboxDialogProps {
   open: boolean;
@@ -585,50 +560,16 @@ export function InboxDialog({
           </div>
 
           {/* 唯一搜索输入框：桌面端常驻内联，移动端点击搜索图标后折行展开 */}
-          <div
-            className={cn(
-              "relative items-center",
-              mobileSearchOpen
-                ? "order-last mt-1 flex w-full basis-full lg:order-none lg:mt-0 lg:ml-2 lg:w-60 lg:basis-auto"
-                : "hidden lg:ml-2 lg:flex lg:w-60",
-            )}
-          >
-            <Search
-              size={14}
-              strokeWidth={2}
-              aria-hidden
-              className="pointer-events-none absolute left-2.5 text-faint"
-            />
-            <input
-              ref={searchInputRef}
-              type="search"
-              value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder="搜索标题、服务名或正文…"
-              aria-label="搜索站内信"
-              className="oc-field-control h-8 w-full rounded-lg border border-border-control/30 pl-8 pr-8 text-base text-fg outline-none placeholder:text-fg/40 placeholder:text-sm focus:border-accent focus-visible:ring-2 focus-visible:ring-ring/20 md:text-meta"
-            />
-            {searchQuery ? (
-              <button
-                type="button"
-                aria-label="清空搜索"
-                onClick={() => {
-                  setSearchQuery("");
-                  searchInputRef.current?.focus();
-                }}
-                className="absolute right-1.5 inline-flex size-5 items-center justify-center rounded text-faint hover:bg-hover hover:text-fg"
-              >
-                <X size={12} strokeWidth={2} aria-hidden />
-              </button>
-            ) : (
-              <kbd
-                aria-hidden
-                className="oc-kbd pointer-events-none absolute right-2 hidden lg:inline-flex"
-              >
-                /
-              </kbd>
-            )}
-          </div>
+          <InboxSearchInput
+            searchInputRef={searchInputRef}
+            searchQuery={searchQuery}
+            mobileSearchOpen={mobileSearchOpen}
+            onChange={setSearchQuery}
+            onClear={() => {
+              setSearchQuery("");
+              searchInputRef.current?.focus();
+            }}
+          />
 
           {/* 右侧工具按钮 */}
           <div className="ml-auto flex shrink-0 items-center gap-1 lg:gap-1.5">
@@ -697,20 +638,75 @@ export function InboxDialog({
 
         <InboxFilterBars
           category={category}
-          filter={filter}
           localUnreadByCategory={localUnreadByCategory}
-          unreadTabLabel={unreadTabLabel}
-          criticalCount={criticalCount}
-          warningCount={warningCount}
           smartMerge={smartMerge}
           mergedCount={mergedCount}
           markAllErr={markAllErr}
           categoryTabRefs={categoryTabRefs}
-          tabRefs={tabRefs}
           onSelectCategory={setCategory}
-          onSelectFilter={setFilter}
           onCategoryKeyDown={onCategoryKeyDown}
-          onTabKeyDown={onTabKeyDown}
+          filterPills={
+            <div
+              role="tablist"
+              aria-label="站内信筛选"
+              aria-orientation="horizontal"
+              data-inbox-filters="pills"
+              className="no-scrollbar flex min-w-0 items-center gap-1.5 overflow-x-auto"
+            >
+              {FILTER_ORDER.map((key, idx) => {
+                const active = filter === key;
+                return (
+                  <button
+                    key={key}
+                    ref={(el) => {
+                      tabRefs.current[idx] = el;
+                    }}
+                    type="button"
+                    role="tab"
+                    aria-selected={active}
+                    data-active={active ? "true" : undefined}
+                    data-filter={key}
+                    data-product-feature={PRODUCT_CAPABILITIES.inbox.id}
+                    tabIndex={active ? 0 : -1}
+                    onClick={() => setFilter(key)}
+                    onKeyDown={(e) => onTabKeyDown(e, idx)}
+                    className={cn(
+                      "inline-flex h-7 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full px-3 text-meta font-medium outline-none transition-colors focus-visible:ring-2 focus-visible:ring-ring",
+                      active
+                        ? "bg-primary font-semibold text-primary-fg"
+                        : "bg-hover text-muted hover:bg-active hover:text-fg",
+                    )}
+                  >
+                    {key === "all" && "全部"}
+                    {key === "unread" && unreadTabLabel}
+                    {key === "critical" && (
+                      <>
+                        <StatusPill tone="failed" decorative />
+                        <span>严重</span>
+                        {criticalCount > 0 && (
+                          <span className="text-caption tabular-nums opacity-75">
+                            {criticalCount}
+                          </span>
+                        )}
+                      </>
+                    )}
+                    {key === "warning" && (
+                      <>
+                        <StatusPill tone="attention" decorative />
+                        <span>提醒</span>
+                        {warningCount > 0 && (
+                          <span className="text-caption tabular-nums opacity-75">
+                            {warningCount}
+                          </span>
+                        )}
+                      </>
+                    )}
+                    {key === "system" && "系统"}
+                  </button>
+                );
+              })}
+            </div>
+          }
         />
       </div>
 

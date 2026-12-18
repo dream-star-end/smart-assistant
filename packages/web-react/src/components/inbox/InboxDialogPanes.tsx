@@ -1,14 +1,20 @@
-import { Bell, BellOff, Inbox, Layers, Search } from "lucide-react";
-import type { KeyboardEvent as ReactKeyboardEvent, MutableRefObject } from "react";
+import { Bell, BellOff, Inbox, Layers, Search, X } from "lucide-react";
+import type {
+  KeyboardEvent as ReactKeyboardEvent,
+  MutableRefObject,
+  ReactNode,
+  RefObject,
+} from "react";
 import type {
   InboxDateBucket,
   InboxFilterKind,
   InboxGroup,
 } from "../../lib/inboxIntelligence";
-import { PRODUCT_CAPABILITIES } from "../../lib/productCapabilities";
 import type {
   AuthSession,
+  InboxCategory,
   InboxCategoryFilter,
+  InboxMessage,
   InboxUnreadByCategory,
 } from "../../lib/types";
 import { cn } from "../../lib/utils";
@@ -18,9 +24,41 @@ import {
   EmptyState,
   Skeleton,
   Spinner,
-  StatusPill,
 } from "../ui";
 import { InboxRowCard } from "./InboxRowCard";
+
+export function matchesInboxCategory(
+  m: InboxMessage,
+  cat: InboxCategory,
+): boolean {
+  return m.category ? m.category === cat : cat === "user";
+}
+
+export function normalizeMessageCategory(m: InboxMessage): InboxCategory {
+  switch (m.category) {
+    case "user":
+    case "automation":
+    case "billing":
+    case "operations":
+    case "marketing":
+      return m.category;
+    default:
+      return "user";
+  }
+}
+
+export function isEditableTarget(target: EventTarget | null): boolean {
+  if (!(target instanceof HTMLElement)) return false;
+  const tag = target.tagName;
+  return (
+    tag === "INPUT" ||
+    tag === "TEXTAREA" ||
+    tag === "SELECT" ||
+    target.isContentEditable ||
+    target.getAttribute("role") === "combobox" ||
+    target.hasAttribute("data-oc-select-trigger")
+  );
+}
 
 export const INBOX_FILTER_ORDER: readonly InboxFilterKind[] = [
   "all",
@@ -63,38 +101,84 @@ function partitionBucketGroups(groups: InboxGroup[]): BucketSegment[] {
   return segments;
 }
 
+export function InboxSearchInput({
+  searchInputRef,
+  searchQuery,
+  mobileSearchOpen,
+  onChange,
+  onClear,
+}: {
+  searchInputRef: RefObject<HTMLInputElement | null>;
+  searchQuery: string;
+  mobileSearchOpen: boolean;
+  onChange: (value: string) => void;
+  onClear: () => void;
+}) {
+  return (
+    <div
+      className={cn(
+        "relative items-center",
+        mobileSearchOpen
+          ? "order-last mt-1 flex w-full basis-full lg:order-none lg:mt-0 lg:ml-2 lg:w-60 lg:basis-auto"
+          : "hidden lg:ml-2 lg:flex lg:w-60",
+      )}
+    >
+      <Search
+        size={14}
+        strokeWidth={2}
+        aria-hidden
+        className="pointer-events-none absolute left-2.5 text-faint"
+      />
+      <input
+        ref={searchInputRef}
+        type="search"
+        value={searchQuery}
+        onChange={(e) => onChange(e.target.value)}
+        placeholder="搜索标题、服务名或正文…"
+        aria-label="搜索站内信"
+        className="oc-field-control h-8 w-full rounded-lg border border-border-control/30 pl-8 pr-8 text-base text-fg outline-none placeholder:text-fg/40 placeholder:text-sm focus:border-accent focus-visible:ring-2 focus-visible:ring-ring/20 md:text-meta"
+      />
+      {searchQuery ? (
+        <button
+          type="button"
+          aria-label="清空搜索"
+          onClick={onClear}
+          className="absolute right-1.5 inline-flex size-5 items-center justify-center rounded text-faint hover:bg-hover hover:text-fg"
+        >
+          <X size={12} strokeWidth={2} aria-hidden />
+        </button>
+      ) : (
+        <kbd
+          aria-hidden
+          className="oc-kbd pointer-events-none absolute right-2 hidden lg:inline-flex"
+        >
+          /
+        </kbd>
+      )}
+    </div>
+  );
+}
+
 export function InboxFilterBars({
   category,
-  filter,
   localUnreadByCategory,
-  unreadTabLabel,
-  criticalCount,
-  warningCount,
   smartMerge,
   mergedCount,
   markAllErr,
   categoryTabRefs,
-  tabRefs,
   onSelectCategory,
-  onSelectFilter,
   onCategoryKeyDown,
-  onTabKeyDown,
+  filterPills,
 }: {
   category: InboxCategoryFilter;
-  filter: InboxFilterKind;
   localUnreadByCategory: InboxUnreadByCategory | undefined;
-  unreadTabLabel: string;
-  criticalCount: number;
-  warningCount: number;
   smartMerge: boolean;
   mergedCount: number;
   markAllErr: string | null;
   categoryTabRefs: MutableRefObject<Array<HTMLButtonElement | null>>;
-  tabRefs: MutableRefObject<Array<HTMLButtonElement | null>>;
   onSelectCategory: (cat: InboxCategoryFilter) => void;
-  onSelectFilter: (next: InboxFilterKind) => void;
   onCategoryKeyDown: (e: ReactKeyboardEvent<HTMLButtonElement>, idx: number) => void;
-  onTabKeyDown: (e: ReactKeyboardEvent<HTMLButtonElement>, idx: number) => void;
+  filterPills: ReactNode;
 }) {
   return (
     <>
@@ -148,66 +232,7 @@ export function InboxFilterBars({
 
       {/* 筛选副栏 */}
       <div className="flex items-center justify-between gap-2 border-b border-border bg-bg/60 px-4 py-2 lg:px-4.5">
-        <div
-          role="tablist"
-          aria-label="站内信筛选"
-          aria-orientation="horizontal"
-          data-inbox-filters="pills"
-          className="no-scrollbar flex min-w-0 items-center gap-1.5 overflow-x-auto"
-        >
-          {INBOX_FILTER_ORDER.map((key, idx) => {
-            const active = filter === key;
-            return (
-              <button
-                key={key}
-                ref={(el) => {
-                  tabRefs.current[idx] = el;
-                }}
-                type="button"
-                role="tab"
-                aria-selected={active}
-                data-active={active ? "true" : undefined}
-                data-filter={key}
-                data-product-feature={PRODUCT_CAPABILITIES.inbox.id}
-                tabIndex={active ? 0 : -1}
-                onClick={() => onSelectFilter(key)}
-                onKeyDown={(e) => onTabKeyDown(e, idx)}
-                className={cn(
-                  "inline-flex h-7 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full px-3 text-meta font-medium outline-none transition-colors focus-visible:ring-2 focus-visible:ring-ring",
-                  active
-                    ? "bg-primary font-semibold text-primary-fg"
-                    : "bg-hover text-muted hover:bg-active hover:text-fg",
-                )}
-              >
-                {key === "all" && "全部"}
-                {key === "unread" && unreadTabLabel}
-                {key === "critical" && (
-                  <>
-                    <StatusPill tone="failed" decorative />
-                    <span>严重</span>
-                    {criticalCount > 0 && (
-                      <span className="text-caption tabular-nums opacity-75">
-                        {criticalCount}
-                      </span>
-                    )}
-                  </>
-                )}
-                {key === "warning" && (
-                  <>
-                    <StatusPill tone="attention" decorative />
-                    <span>提醒</span>
-                    {warningCount > 0 && (
-                      <span className="text-caption tabular-nums opacity-75">
-                        {warningCount}
-                      </span>
-                    )}
-                  </>
-                )}
-                {key === "system" && "系统"}
-              </button>
-            );
-          })}
-        </div>
+        {filterPills}
 
         {smartMerge && mergedCount > 0 && (
           <span className="hidden shrink-0 text-caption tabular-nums text-faint lg:inline">
