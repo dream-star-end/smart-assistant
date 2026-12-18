@@ -8,10 +8,10 @@ import Storage from '@react-native-async-storage/async-storage';
 function Inspection(){
   const [place,setPlace]=useState(''), [note,setNote]=useState(''), [photo,setPhoto]=useState('');
   const [status,setStatus]=useState('加载中'), [ready,setReady]=useState(false);
-  function attach(result){
+  async function attach(result){
     if(result?.canceled || !result?.assets?.[0]) return;
     const file=new File(Paths.document,'inspection-'+Date.now()+'.jpg');
-    new File(result.assets[0].uri).copy(file);
+    await new File(result.assets[0].uri).copy(file);
     setPhoto(file.name); setStatus('照片已选，请保存草稿');
   }
   useEffect(()=>{(async()=>{
@@ -20,12 +20,12 @@ function Inspection(){
     setStatus('仅存本机 · 可离线记录');
     setReady(true);
     const pending=await Picker.getPendingResultAsync();
-    if(pending && !pending.code)attach(pending);
+    if(pending && !pending.code) await attach(pending);
   })().catch(()=>setStatus('读取失败，请检查本机存储'))},[]);
   async function shoot(){
     try{
       if(!(await Picker.requestCameraPermissionsAsync()).granted){setStatus('未授权拍照，仍可录入文字');return}
-      attach(await Picker.launchCameraAsync({quality:0.7}));
+      await attach(await Picker.launchCameraAsync({quality:0.7}));
     }catch{setStatus('未能拍照，仍可录入文字')}
   }
   async function save(){
