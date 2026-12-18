@@ -28,7 +28,14 @@ def snapshot(source, digest, dest):
     check(re.fullmatch('[a-f0-9]{64}', digest or '') and source.suffix.lower() == '.apk'
           and source.absolute() == source.resolve(), '需本地普通 APK 文件和已核实的 SHA-256')
     h = hashlib.sha256()
-    with os.fdopen(os.open(source, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), 'rb') as src:
+    if os.name == 'nt':
+        check(not source.drive.startswith(chr(92)*2) and ':' not in str(source)[len(source.drive):]
+              and not source.is_reserved() and not source.lstat().st_file_attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT,
+              '请使用本地非链接的普通 APK')
+        flags = os.O_RDONLY | os.O_BINARY
+    else:
+        flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
+    with os.fdopen(os.open(source, flags), 'rb') as src:
         st = os.fstat(src.fileno())
         check(stat.S_ISREG(st.st_mode) and 0 < st.st_size <= 512*1024**2, '安装包类型或大小不符')
         with dest.open('xb') as out:
@@ -38,7 +45,8 @@ def snapshot(source, digest, dest):
                 h.update(chunk)
             check(out.tell() == st.st_size and hmac.compare_digest(h.hexdigest(), digest),
                   '安装包摘要不匹配，未连接设备')
-    dest.chmod(0o400)
+    if os.name != 'nt':
+        dest.chmod(0o400)
     return (dest, digest, st.st_size)
 
 
@@ -70,6 +78,7 @@ class Session:
     def __init__(self, adapter, online, options, artifact=None):
         self.adapter = adapter
         self.online = online
+        self.mode = getattr(options, "mode", "usb")
         self.app = options.app
         self.target = options.target
         self.label = hashlib.sha256(options.device.encode()).hexdigest()[:10]
@@ -116,7 +125,7 @@ class Session:
             if self.artifact and not self.attempted:
                 _, sha, size = self.artifact
                 artifact = dict(sha256=sha, bytes=size)
-            return dict(app=self.app, target=self.target, device=self.label, artifact=artifact, online=online,
+            return dict(app=self.app, mode=self.mode, target=self.target, device=self.label, artifact=artifact, online=online,
                         remaining=max(0, int(self.deadline-time.monotonic())), control=self.control,
                         installed=self.installed)
         if op == 'control':

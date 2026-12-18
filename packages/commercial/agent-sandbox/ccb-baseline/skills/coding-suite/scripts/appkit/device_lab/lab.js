@@ -159,7 +159,7 @@
     info = data;
     deadline = now + info.remaining * 1000;
     revoke ||= info.control;
-    $("os").textContent = info.target === "android" ? "Android" : "鸿蒙";
+    $("os").textContent = (info.target === "android" ? "Android" : "鸿蒙") + (info.mode === "wifi" ? " · 无线" : " · USB");
     $("device").textContent = info.device;
     $("app").textContent = info.app;
     $("hint").textContent = info.online ? "准备预览" : "设备未连接";

@@ -1,0 +1,80 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="referrer" content="no-referrer">
+  <title>从简 · 连接测试设备</title>
+  <script src="/connect.js"></script>
+  <link rel="stylesheet" href="/lab.css">
+  <link rel="stylesheet" href="/connect.css">
+</head>
+<body>
+  <main>
+    <header>
+      <div><small>CLARVY　/　APPKIT</small><h1>连接测试设备</h1></div>
+      <button id="stop" class="end" disabled>退出向导</button>
+    </header>
+    <fieldset id="setup" disabled aria-label="本机连接向导">
+      <div class="layout">
+        <section>
+          <div class="strip"><h2>连接方式</h2><span>仅限本机</span></div>
+          <div class="switch" role="group" aria-label="手机系统">
+            <button id="android" aria-pressed="true">Android</button>
+            <button id="harmony" aria-pressed="false">鸿蒙</button>
+          </div>
+          <div class="switch" role="group" aria-label="调试方式">
+            <button id="usb" aria-pressed="true">USB 数据线</button>
+            <button id="wifi" aria-pressed="false">无线调试</button>
+          </div>
+          <div id="wired">
+            <p>请使用数据线连接，开启开发者调试并在手机上允许本机连接。</p>
+            <div class="strip">
+              <label for="device">测试设备</label>
+              <button id="scan">列出设备</button>
+            </div>
+            <select id="device"><option value="">请先列出设备</option></select>
+          </div>
+          <div id="wireless" hidden>
+            <p>仅使用可信局域网。请填写手机显示的私网 IPv4 地址和端口，不会扫描网络或开启端口。</p>
+            <details id="pairing">
+              <summary>首次连接 Android？先配对</summary>
+              <p>在手机「无线调试」中选择使用配对码。配对可能会保留本机的调试授权，结束后请在手机上移除不再使用的配对。</p>
+              <label for="pairAddress">配对地址</label>
+              <input id="pairAddress" type="text" placeholder="192.168.1.5:42000" autocomplete="off" spellcheck="false" maxlength="21">
+              <label for="code">六位配对码</label>
+              <input id="code" type="password" inputmode="numeric" maxlength="6" autocomplete="off" data-lpignore="true" data-1p-ignore spellcheck="false">
+              <label><input id="trust" type="checkbox" autocomplete="off">我已核对手机上的配对信息，授权这台电脑与它配对</label>
+              <button id="pair" disabled>确认配对</button>
+              <p id="pairNotice" role="status"></p>
+            </details>
+            <p id="hdc" hidden>仅限开发者已授权且已启用无线 HDC 的测试机。此处不提供鸿蒙配对。</p>
+            <label for="address">连接地址</label>
+            <input id="address" type="text" placeholder="192.168.1.5:37501" autocomplete="off" spellcheck="false" maxlength="21">
+            <p id="portTip">使用无线调试主页的连接端口，不要使用配对端口。</p>
+          </div>
+        </section>
+        <aside>
+          <section>
+            <h2>选定应用</h2>
+            <p id="appTip">请填写测试机上已安装应用的包名。</p>
+            <label for="app">应用包名</label>
+            <input id="app" autocomplete="off" spellcheck="false" maxlength="200" value="org.clarvy.inspection">
+            <div id="entry" hidden>
+              <label for="ability">入口 Ability</label>
+              <input id="ability" autocomplete="off" spellcheck="false" maxlength="128" value="EntryAbility">
+            </div>
+            <label><input id="agree" type="checkbox" autocomplete="off">我独占这台测试机，并有权调试指定应用</label>
+            <button id="open" class="primary" disabled>连接并进入调试台</button>
+            <p role="status" id="notice">等待本机授权…</p>
+          </section>
+          <div class="note">
+            <strong>屏幕与操作留在本机</strong>
+            <p>请关闭通知、分屏和悬浮窗。进入调试台后不会自动打开画面或控制设备。不要分享临时连接地址。</p>
+          </div>
+        </aside>
+      </div>
+    </fieldset>
+  </main>
+</body>
+</html>

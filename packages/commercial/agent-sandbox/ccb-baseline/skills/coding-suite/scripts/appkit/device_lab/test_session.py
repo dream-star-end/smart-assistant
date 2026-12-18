@@ -14,7 +14,7 @@ import zlib
 
 from server import LabServer
 from session import Session, Rejected, png_size, snapshot
-from runner import execute
+from runner import _spawn as execute
 
 
 def sample_png(w=4,h=6):
@@ -121,7 +121,7 @@ class TestSession(unittest.TestCase):
         self.assertEqual(png_size(sample_png()),(4,6))
         with self.assertRaises(Rejected):
             png_size(sample_png()[:-1]+b'x')
-        self.assertEqual(execute(sys.executable,['-c','print(1)']),b'1\n')
+        self.assertEqual(execute(sys.executable,['-c','print(1)']).strip(),b'1')
         with self.assertRaises(RuntimeError):
             execute(sys.executable,['-c','print(1)'],limit=1)
         with self.assertRaises(RuntimeError):

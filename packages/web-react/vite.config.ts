@@ -15,9 +15,14 @@ import { deferEntryStylesheets } from "./src/lib/nonBlockingCss";
 function deviceLabDownload(): Plugin {
   const root = fileURLToPath(new URL("../commercial/agent-sandbox/ccb-baseline/skills/coding-suite/scripts/appkit/device_lab/", import.meta.url));
   const files = ["README.md", "__main__.py", "runner.py", "server.py", "session.py", "android.py",
-    "harmony.py", "index.html", "lab.js", "lab.css"];
+    "harmony.py", "index.html", "lab.js", "lab.css", "wireless.py", "link.py", "desktop.py",
+    "connect.html", "connect.js", "connect.css", "Start-Device-Lab.cmd"];
   const entries: Record<string, Uint8Array> = {};
-  for (const name of files) entries["device_lab/" + name] = readFileSync(join(root, name));
+  for (const name of files) {
+    const source = readFileSync(join(root, name));
+    entries["device_lab/" + name] = name.endsWith(".cmd")
+      ? Buffer.from(source.toString("utf8").replace(/\r?\n/g, "\r\n")) : source;
+  }
   const source = zipSync(entries, { mtime: new Date(2020, 0, 1) });
   const hash = createHash("sha256").update(source).digest("hex").slice(0, 16);
   const fileName = "assets/clarvy-device-lab-" + hash + ".zip";
