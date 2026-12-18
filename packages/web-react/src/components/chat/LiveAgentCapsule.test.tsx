@@ -198,7 +198,7 @@ it('OCV5-1366: 同板只去重已投影的 run / job，普通后台、未接入�
   const snapshot = makeSwarmSnapshot()
   snapshot.members[1] = { ...snapshot.members[1]!, delegateRunId: 'a', delegateJobId: 'ja', delegateState: 'queued' }
   const item = { jobId: 'ja', runId: 'a', state: 'running' as const, goal: '相同标题', agentId: 'main',
-    updatedAt: Date.now(), parentSessionKey: 'parent' }
+    updatedAt: Date.now(), liveHint: '执行中', parentSessionKey: 'parent' }
   const props = { todos: [], settled: false, wsSending: true, inlineSwarmVisible: true,
     onOpenSwarmBoard: vi.fn(), onDismissDelegate: vi.fn(), latestSwarm: snapshot, delegateItems: [item] }
   const view = render(<LiveAgentCapsule {...props} />)

@@ -496,7 +496,7 @@ export function RoundtableCommandBar({
     const out: { value: string; label: string }[] = [{ value: "all", label: "@all (全体席位)" }];
     const seen = new Set<string>(["all"]);
     for (const m of members) {
-      if (isArchivedSwarmMember(m) || m.delegateState === "failed") continue;
+      if (m.status === "killed") continue;
       const key = m.name.toLowerCase();
       if (seen.has(key)) continue;
       seen.add(key);
@@ -548,7 +548,7 @@ export function RoundtableCommandBar({
 
   const handleSendSteer = async () => {
     const trimmed = message.trim();
-    if (!canSteer || !trimmed || sending || !canDispatch || !auth || !sessionId) return;
+    if (!trimmed || sending || !canDispatch || !auth || !sessionId) return;
     setSending(true);
     try {
       const res = await sendSwarmSteer(auth, sessionId, {
@@ -669,7 +669,7 @@ export function RoundtableCommandBar({
           value={message}
           onChange={(e) => setMessage(e.target.value)}
           onKeyDown={onInputKeyDown}
-          disabled={!canSteer || !canDispatch || sending}
+          disabled={!canDispatch || sending}
           aria-label="主席插话或追问内容"
           data-testid="roundtable-command-input"
           placeholder={
@@ -689,7 +689,7 @@ export function RoundtableCommandBar({
             type="button"
             size="sm"
             variant="secondary"
-            disabled={!canSteer || !canDispatch || !message.trim() || sending}
+            disabled={!canDispatch || !message.trim() || sending}
             data-testid="roundtable-command-send"
             onClick={() => void handleSendSteer()}
             className="oc-spring-press min-h-10 rounded-full sm:min-h-8"
