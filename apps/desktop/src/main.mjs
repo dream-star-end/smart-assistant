@@ -16,6 +16,7 @@ import {
   app,
   clipboard,
   dialog,
+  globalShortcut,
   ipcMain,
   nativeImage,
   nativeTheme,
@@ -29,6 +30,7 @@ import {
   utilityProcess,
 } from 'electron'
 
+import { createPilotController } from './pilot/controller.mjs'
 import { attachProductContextMenu } from './context-menu.mjs'
 import { nativeWindowOptions } from './desktop-chrome.mjs'
 import {
@@ -217,6 +219,7 @@ let smokeMenuOpenCount = 0
 let applicationMenu = null
 let desktopSettingsStore = null
 let desktopTrayApi = null
+let pilot = null
 let isQuitting = false
 let pendingDeepLinkTarget = null
 let localHostWindow = null
@@ -551,6 +554,7 @@ function connectionWatch(owner) {
 }
 
 async function resetLocalAccount() {
+  pilot?.close()
   clearLocalTimers()
   restartCount = 0
   localScope = null
@@ -1497,6 +1501,8 @@ function menuActions() {
     openLocalSettings: () => openLocalHostWindow(),
     openProject: () => void openNativeProject(),
     remoteAccess: () => void changeRemoteAccess(),
+    openPilot: pilot ? () => pilot.open() : undefined,
+    pilotShortcut: pilot?.registered === true,
     openSettings: () => openSettingsPanel(),
     toggleAutoLaunch: (enabled) => {
       void setAutoLaunchEnabled(enabled)
@@ -1805,6 +1811,7 @@ function installWindowLifecycle(window, localShellView, localProductView) {
     }
   })
   window.once('closed', () => {
+    pilot?.close()
     removeWindowListeners?.()
     removeWindowListeners = null
     detachWindowState?.()
@@ -2659,6 +2666,7 @@ async function switchProfile(profileId) {
 }
 
 async function activateProfile(profileId) {
+  pilot?.close()
   await localLogin.clear()
   // Stop the old process before changing its origin. No pending approval,
   // folder picker, credential or late callback can cross the boundary.
@@ -2875,6 +2883,7 @@ async function installDesktopTray() {
       openLocalHostWindow()
     },
     onOpenDownloads: openDownloadsPanel,
+    onOpenPilot: pilot ? () => pilot.open() : undefined,
     onOpenSettings: () => {
       openSettingsPanel()
     },
@@ -3139,9 +3148,35 @@ if (!hasSingleInstanceLock) {
         return
       }
       if (smokeTest) {
+        try {
+          const { runPilotSmoke } = await import('./pilot/smoke.mjs')
+          await runPilotSmoke({ app, BrowserWindow, screen, ipcMain, powerMonitor, session, safeStorage })
+        } catch (error) {
+          await writeSmokeFailureReport('smoke', error)
+          console.error('[desktop] Pilot smoke failed:', error)
+          app.exit(1)
+          return
+        }
         const exitCode = await runSmokeTest()
         app.exit(exitCode)
         return
+      }
+      if (process.platform === 'win32' || process.platform === 'darwin') {
+        pilot = createPilotController(
+          { BrowserWindow, screen, ipcMain, dialog, powerMonitor, globalShortcut, session, safeStorage },
+          {
+            getRoot: localAccountRoot,
+            getAuth: async () => {
+              const origin = activePublicOrigin()
+              const owner = localLogin.current
+              if (profileSwitching || isQuitting) return null
+              if (owner?.auth) return { origin, accessToken: owner.auth.slice(7) }
+              const result = await resolveCurrentAccessToken()
+              if (!result.ok || profileSwitching || activePublicOrigin() !== origin || owner !== localLogin.current) return null
+              return { origin, accessToken: result.accessToken }
+            },
+          },
+        )
       }
       await installDesktopTray()
       installApplicationMenu()
@@ -3315,6 +3350,8 @@ function installLocalAgentHost() {
 
 app.on('before-quit', (event) => {
   isQuitting = true
+  pilot?.dispose()
+  pilot = null
   clearLocalTimers()
   nativeAuthController?.dispose?.()
   if (isAlive(localHostWindow)) localHostWindow.destroy()
