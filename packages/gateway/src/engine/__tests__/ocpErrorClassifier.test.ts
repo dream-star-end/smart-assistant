@@ -506,6 +506,21 @@ function makeFinishTurnFixture(overrides: Partial<TurnContext> = {}) {
 }
 
 describe('P1 #12 finishAntigravityTurn — OCP-03 structured terminal classification wiring', () => {
+  test('Antigravity account verification is actionable without echoing provider detail', () => {
+    for (const errorDetail of ['eligibility check failed: HTTP 403: verify your account (private)', '403 VALIDATION_REQUIRED']) {
+      const { ctx, host, getSummary } = makeFinishTurnFixture({ errorDetail, exitCode: 1 })
+      finishAntigravityTurn(ctx, 1, host)
+      const result = getSummary()
+      assert.equal(result?.errorKind, 'auth')
+      assert.equal(result?.ocpErrorClass, 'REAUTH')
+      assert.match(result?.errorDetail ?? '', /^ANTIGRAVITY_AUTH_REQUIRED: .*验证/)
+      assert.doesNotMatch(result?.errorDetail ?? '', /private/)
+    }
+    for (const other of ['HTTP 403: unrelated tool', 'eligibility check HTTP 503', 'account details']) {
+      assert.equal(normalizeAntigravityErrorDetail(other), other)
+    }
+  })
+
   test('attaches RETRYABLE class and reasonCode on network timeout while preserving legacy errorKind/errorDetail', () => {
     const { ctx, host, events, getSummary } = makeFinishTurnFixture({
       errorDetail: 'ETIMEDOUT: upstream socket timed out',
