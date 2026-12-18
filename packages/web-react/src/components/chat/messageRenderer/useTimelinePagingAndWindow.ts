@@ -14,6 +14,7 @@ import {
   EAGER_MEDIA_TAIL_ITEMS,
   EAGER_PAYLOAD_TAIL_ITEMS,
   measuredRangePx,
+  PAINT_MIN_ITEMS,
   paintWindowEnabled,
   ROW_GAP_PX,
   rowHeightEstimatePx,
@@ -345,14 +346,12 @@ export function computeTimelinePaintWindow(params: ComputePaintWindowParams) {
     const visIdx = findPin ? findPin.renderIndex - windowStart
       : anchor ? visibleKeysRef.current.indexOf(anchor.key) : -1;
     if (visIdx >= 0 && visIdx < visibleItems.length) {
-      // Keep the prefix price fixed, but size a search pin's overscan
-      // with actual row heights. On compact messages a 200px seed mounts
-      // too few predecessors; releasing the pin then inserts unmeasured
-      // rows above the hit and moves it after alignment has finished.
-      const neighborhoodPx = findPin
-        ? Math.min(estimatePx, rowHeightEstimatePx(rowHeightCacheRef.current))
-        : estimatePx;
-      const extra = findPaintNeighborhood(scrollParent.clientHeight, neighborhoodPx);
+      // Both search and prepend need enough predecessors BEFORE alignment:
+      // adding unmeasured short rows on the next frame moves the anchor.
+      // Never reprice the spacer or mount a whole page for tiny estimates.
+      const neighborhoodPx = Math.min(estimatePx, rowHeightEstimatePx(rowHeightCacheRef.current));
+      const desired = findPaintNeighborhood(scrollParent.clientHeight, neighborhoodPx);
+      const extra = findPin ? desired : Math.min(desired, PAINT_MIN_ITEMS * 2);
       paintStart = Math.max(0, visIdx - extra);
       paintEnd = Math.min(visibleItems.length, visIdx + 1 + extra);
     } else {

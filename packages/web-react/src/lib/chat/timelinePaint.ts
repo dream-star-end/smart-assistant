@@ -247,14 +247,15 @@ export function selectPaintRange(args: {
 }): { start: number; end: number } {
   const { prev, next, followBottom, pinStart } = args;
   if (followBottom) return next;
+  if (prev.start === next.start && prev.end === next.end) return prev;
   const pinOk =
     typeof pinStart !== "number" ||
     !pinNearPaintRange(pinStart, prev.start, prev.end) ||
     (pinStart >= prev.start && pinStart < prev.end);
   if (
     pinOk &&
-    paintRangeCoversViewport({ ...args, start: prev.start, end: prev.end }) &&
-    paintRangeSettled(prev, next)
+    paintRangeSettled(prev, next) &&
+    paintRangeCoversViewport({ ...args, start: prev.start, end: prev.end })
   ) {
     const end = Math.max(prev.end, next.end);
     return end === prev.end ? prev : { start: prev.start, end };

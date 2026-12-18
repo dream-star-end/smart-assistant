@@ -3,6 +3,14 @@ import { hasVisibleAssistantContent } from "./assistantVisibleContent";
 import { nextPredictionOf } from "./inputPrediction";
 
 describe("OCV5-525 visible assistant content", () => {
+  test("plain text fast path distinguishes whitespace, prose and a leading control", () => {
+    const next = '~~~ui\n{"type":"next","text":"继续"}\n~~~';
+    expect(hasVisibleAssistantContent(" \n\t\r\n")).toBe(false);
+    expect(hasVisibleAssistantContent(` \n  ${next}`)).toBe(false);
+    expect(hasVisibleAssistantContent(` \n  正文\n${next}`)).toBe(true);
+    expect(hasVisibleAssistantContent(`${next}\n正文`)).toBe(true);
+  });
+
   test("recognizes only the UI control fences already hidden by the renderer", () => {
     for (const text of [
       '```ui\n{"type":"next","text":"通过"}\n```',

@@ -6,7 +6,7 @@ import { returnStrayRowsToOwnerTurn } from "../../lib/chat/order";
 import { isRecoveryControlUserTurn, isSilentTurnErrorCode } from "../../lib/chat/pure";
 import {
   collectAutomaticRecoveredSourceIds,
-  recoveryFailureIsPresentedBelow,
+  collectUnpresentedRecoveryOwners,
 } from "../../lib/chat/recoveryFailureOutlet";
 import {
   collectResolvedDispatchTurnIds,
@@ -372,16 +372,15 @@ export function projectTimelineMessages(
   for (const sourceId of manuallyContinuedSourceIds) {
     presentedErrorTurnIds.add(visibleErrorTurnId(sourceId));
   }
-  const renderableIds = new Set(renderableMessages.map((message) => message.id));
+  // Project ownership once per publication, not for every row signature and
+  // every paint-window movement. Rebuild even for in-place terminal updates.
+  const unpresented = collectUnpresentedRecoveryOwners({
+    automaticRecoveredSourceIds, safeMessages, renderableMessages, visibleErrorTurnId,
+  });
   const failureIsPresentedBelow = (message: ChatMessage): boolean =>
-    recoveryFailureIsPresentedBelow({
-      message,
-      presentedErrorTurnIds,
-      automaticRecoveredSourceIds,
-      safeMessages,
-      renderableIds,
-      visibleErrorTurnId,
-    });
+    message.role === "user" &&
+    (presentedErrorTurnIds.has(message.id) ||
+      (automaticRecoveredSourceIds.has(message.id) && !unpresented.has(message.id)));
 
   return {
     safeMessages,

@@ -139,21 +139,9 @@ export function turnFinalAssistantFlags(messages: ChatMessage[],
   // Durable/live rows carry the exact user message id that owns their turn.
   // Grouping on it is independent of a temporarily polluted array order.
   const grouped = new Map<string, { index: number; tuple: [number, number, number] }>();
-  for (let i = 0; i < messages.length; i++) {
-    const message = messages[i];
-    if (!isBody(message) || typeof message._clientMessageId !== "string" || !message._clientMessageId) continue;
-    const tuple = orderTuple(message, i);
-    const owner = rootOf(message._clientMessageId);
-    const previous = grouped.get(owner);
-    if (!previous || tupleAfter(tuple, previous.tuple)) {
-      grouped.set(owner, { index: i, tuple });
-    }
-  }
-  for (const winner of grouped.values()) flags[winner.index] = true;
-
   // Rolling legacy rows have no _clientMessageId. Keep the user-boundary
   // fallback per array segment, but do not add a second rating when that
-  // segment already contains a keyed body.
+  // segment already contains a keyed body. Classify each body only once.
   let lastBody = -1;
   let segmentHasGroupedBody = false;
   for (let i = 0; i < messages.length; i++) {
@@ -165,15 +153,21 @@ export function turnFinalAssistantFlags(messages: ChatMessage[],
       segmentHasGroupedBody = false;
       continue; // user 行本身永不是正文。
     }
-    if (isBody(m)) {
-      if (typeof m?._clientMessageId === "string" && m._clientMessageId) {
-        segmentHasGroupedBody = true;
-      } else {
-        lastBody = i;
-      }
+    if (!isBody(m)) continue;
+    if (typeof m._clientMessageId !== "string" || !m._clientMessageId) {
+      lastBody = i;
+      continue;
+    }
+    segmentHasGroupedBody = true;
+    const tuple = orderTuple(m, i);
+    const owner = rootOf(m._clientMessageId);
+    const previous = grouped.get(owner);
+    if (!previous || tupleAfter(tuple, previous.tuple)) {
+      grouped.set(owner, { index: i, tuple });
     }
   }
   if (lastBody >= 0 && !segmentHasGroupedBody) flags[lastBody] = true;
+  for (const winner of grouped.values()) flags[winner.index] = true;
   clearStoppedNarrationFinals(messages, flags);
   return flags;
 }
@@ -392,6 +386,16 @@ function followsInTimeline(a: ChatMessage, ai: number, b: ChatMessage, bi: numbe
  * Raw rows remain untouched for persistence, recovery/terminal evidence and input prediction. */
 export function projectVisibleAssistantRows(messages: ChatMessage[],
   parents?: ReadonlyMap<string, string>): ChatMessage[] {
+  // Only hidden control rows need an owner lookup and a second final-answer
+  // pass. The downstream renderer computes its own flags after projection.
+  const controls: number[] = [];
+  messages.forEach((message, index) => {
+    if (message.role !== "assistant" || message._errorCode || message.error ||
+      message._payloadDeferred || message._turnStatusRecord || message._dispatchTerminal ||
+      message._turnTapeProcess || hasVisibleAssistantContent(message.text) || !message.text.trim()) return;
+    controls.push(index);
+  });
+  if (controls.length === 0) return messages.slice();
   const finalFlags = turnFinalAssistantFlags(messages, parents);
   const rootOf = turnLineageRoot(messages, parents);
   let segment = "head";
@@ -407,10 +411,8 @@ export function projectVisibleAssistantRows(messages: ChatMessage[],
   const hidden = new Set<number>();
   const latestUsage = new Map<number, number>();
   const latestTruncation = new Map<number, number>();
-  messages.forEach((message, index) => {
-    if (message.role !== "assistant" || !message.text.trim() || hasVisibleAssistantContent(message.text) ||
-      message._errorCode || message.error || message._payloadDeferred || message._turnStatusRecord ||
-      message._dispatchTerminal || message._turnTapeProcess) return;
+  controls.forEach((index) => {
+    const message = messages[index]!;
     const answerIndex = finalByOwner.get(ownerKeys[index]!);
     // With no visible answer retain the row, including its charge/status metadata.
     if (answerIndex === undefined) return;

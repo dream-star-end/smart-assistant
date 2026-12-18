@@ -4,10 +4,41 @@ import { createStickToBottomController } from "../../../lib/chat/stickToBottom";
 import { UserUpwardPagingController } from "../../../lib/chat/tapePaging";
 import type { ChatMessage } from "../../../lib/chat/model";
 import { createPaintGeometry } from "./paintGeometry";
+import { computeTimelinePaintWindow } from "./useTimelinePagingAndWindow";
 import { useScrollerPagingAndExpandEffect } from "./viewportScrollEffects";
 import { isStreamingAppend, subscribeWhileReading } from "../../../lib/chat/readingSubscription";
 
 afterEach(() => { vi.useRealTimers(); });
+
+it("prepaints enough compact rows above a prepend anchor without changing spacer estimates", () => {
+  const scrollParent = document.createElement("div");
+  Object.defineProperty(scrollParent, "clientHeight", { value: 725 });
+  const heights = new Map<string, number>();
+  const paintGeometry = createPaintGeometry(heights);
+  const renderItems = Array.from({ length: 160 }, (_, idx) => ({
+    kind: "single" as const, idx, isLast: idx === 159,
+    m: { id: String(idx), role: "user" as const, text: "hi", ts: idx, _timelineUnitKey: String(idx) },
+  }));
+  const measure = (height: number) => {
+    for (let i = 80; i < 100; i++) heights.set(String(i), height);
+    return computeTimelinePaintWindow({
+      scrollParent, renderItems, paintGeometry, sending: false, archiveLoading: false, archiveQueued: false,
+      findPin: null, paintRange: { start: 0, end: 20 }, followBottomRef: undefined,
+      expandSnapshot: { height: 8000, top: 65, anchor: {
+        key: "80", top: 57, scrollTop: 65, scrollHeight: 8000, dataIndex: null,
+      } },
+      itemCountRef: { current: 160 }, visibleCountRef: { current: 80 }, visibleKeysRef: { current: [] },
+      startOverrideRef: { current: 0 }, eagerPayloadKeysRef: { current: null },
+      eagerMediaKeysRef: { current: null }, pinStartRef: { current: undefined },
+      rowHeightCacheRef: { current: heights },
+    });
+  };
+  const compact = measure(60);
+  expect((80 - compact.paintStart) * (60 + 16)).toBeGreaterThanOrEqual(725 * 1.5 + 57);
+  expect(compact.estimatePx).toBe(200);
+  expect(measure(200).paintStart).toBe(68);
+  expect(measure(1).paintedItems.length).toBeLessThan(80);
+});
 
 describe("long chat reading (OCV5-1383)", () => {
   it("waits for direct manipulation AND momentum, then rechecks the current position once", () => {

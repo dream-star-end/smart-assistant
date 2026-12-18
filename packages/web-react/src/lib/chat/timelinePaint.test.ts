@@ -28,6 +28,19 @@ function keyAt(ids: string[]) {
 }
 
 describe("computePaintRange prefix sums", () => {
+  test("stable or clearly changed ranges do not walk the whole history for hysteresis", () => {
+    let reads = 0;
+    const prev = { start: 260, end: 280 };
+    const params = {
+      prev, count: 300, followBottom: false, scrollTop: 56000, clientHeight: 700,
+      keyAt: (i: number) => { reads++; return String(i); }, heights: new Map<string, number>(),
+    };
+    expect(selectPaintRange({ ...params, next: { ...prev } })).toBe(prev);
+    const next = { start: 240, end: 260 };
+    expect(selectPaintRange({ ...params, next })).toBe(next);
+    expect(reads).toBe(0);
+  });
+
   test("unmeasured rows fall back to 200px", () => {
     const ids = keys(20);
     const heights = new Map<string, number>();
