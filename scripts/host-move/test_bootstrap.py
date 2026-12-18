@@ -6,8 +6,9 @@ import time
 import unittest
 
 import test_target as lab
+import test_checkout
 from machine_identity import identity
-from restore_binding import restore_binding
+from restore_binding import checked_restore, restore_binding
 from snapshot import Refused
 
 BOOT = lab.HERE / "bootstrap.py"
@@ -75,6 +76,12 @@ class KitTest(unittest.TestCase):
         seal = {k: req[k] for k in ("fenceSha256", "checkpoint", "manifestSha256")}
         authority = self.root / "issuer.pub"
         self.assertEqual(len(restore_binding(evidence, authority, cfg, plan, seal)), 64)
+        with self.assertRaises(FileNotFoundError):
+            checked_restore(evidence, authority, cfg, plan, seal, {})
+        intent = test_checkout.exercise(self, self.root, stage, evidence, plan, seal, dest)
+        self.assertEqual(len(checked_restore(evidence, authority, cfg, plan, seal, intent)), 64)
+        with self.assertRaises(Refused):
+            checked_restore(evidence, authority, cfg, plan, seal, dict(intent, nonce="a"*64))
         with self.assertRaisesRegex(Refused, "wrong restore mode"):
             restore_binding(evidence, authority, dict(cfg, edition="selfhost"), plan, seal)
         with self.assertRaisesRegex(Refused, "mixed restore point"):

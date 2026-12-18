@@ -168,3 +168,6 @@ or the total. No real credentials, payments, migrations or external calls.
 See [HANDOFF](HANDOFF.md) for signed offline kit creation, bootstrap and
 controller readbacks. The original target CLI without kit options still uses
 the OS-native prerequisites. Neither path can promote the host.
+
+For cold preseed, WAL normalization and read-only target volume checkout,
+see [CAPTURE](CAPTURE.md). It does not grant write access.

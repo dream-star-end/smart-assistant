@@ -12,6 +12,8 @@ import sys
 import time
 
 from bootstrap import installed, tool_env
+from volume_proof import volume_digest
+from sparse_files import check_copy
 from restore_lab import ENV, FLOOR, free, restore
 from snapshot import Refused, canonical, check, digest, private_dir, read_metadata, verify
 from target_profile import authorize, eligible, profile, public_pin, target_spec
@@ -125,6 +127,8 @@ def run_locked(args, lock):
         advance(args.root, record, "copying")
     if record["phase"] == "copying":
         copy_stage(args.bundle, dest, lock, args.runtime)
+        check_copy(args.bundle, dest, lock, tool_env(args.runtime) if args.runtime else ENV, 32768,
+                   args.runtime / "usr/bin/rsync" if args.runtime else "/usr/bin/rsync")
     # A previous receipt cannot excuse missing or altered bytes.
     check(verify(dest, ctx, args.publisher, args.runtime) == spec["manifestSha256"], "target manifest changed")
     fresh(args, spec)
@@ -132,16 +136,25 @@ def run_locked(args, lock):
         advance(args.root, record, "verified", manifestSha256=spec["manifestSha256"])
     if args.verb == "prepare":
         return {"job": pin, "phase": record["phase"], "canCutover": False}
+    volume_sha = volume_digest(dest / "payload/volumes", ctx["uids"])
+    capture = dest / "payload/handoff/file-capture.json"
+    if os.path.lexists(capture):
+        info = json.loads(read_metadata(capture))
+        check(info["domain"] == "oc-v5-file-capture/v1" and info["checkpoint"] == ctx["checkpoint"]
+              and info["volumeSha256"] == volume_sha, "wrong captured volumes")
     if record["phase"] == "verified":
         check(free(args.root) >= FLOOR + 3*base["pgBytes"], "insufficient restore space")
         result = restore(dest / "payload", args.root, ctx["uids"], base, args.runtime)
         fresh(args, spec)
-        advance(args.root, record, "restored", rehearsal=result)
+        advance(args.root, record, "restored", rehearsal=result, volumeSha256=volume_sha)
     check(record["phase"] == "restored" and record["manifestSha256"] == spec["manifestSha256"]
           and record["rehearsal"]["rows"] == base["rows"]
           and record["rehearsal"]["contentSha256"] == base["contentSha256"]
           and record["rehearsal"]["rosterSha256"] == digest(canonical(ctx["uids"])),
           "invalid receipt")
+    # Older receipts are still readable but cannot become a volume checkout
+    # authorization without a new rehearsal.
+    check(record.get("volumeSha256", volume_sha) == volume_sha, "volume receipt drift")
     return record
 
 
