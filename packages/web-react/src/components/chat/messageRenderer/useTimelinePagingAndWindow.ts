@@ -16,6 +16,7 @@ import {
   measuredRangePx,
   paintWindowEnabled,
   ROW_GAP_PX,
+  rowHeightEstimatePx,
   selectPaintRange,
 } from "../../../lib/chat/timelinePaint";
 import type { ExpandSnapshot, PaintGeometry } from "./paintGeometry";
@@ -344,7 +345,14 @@ export function computeTimelinePaintWindow(params: ComputePaintWindowParams) {
     const visIdx = findPin ? findPin.renderIndex - windowStart
       : anchor ? visibleKeysRef.current.indexOf(anchor.key) : -1;
     if (visIdx >= 0 && visIdx < visibleItems.length) {
-      const extra = findPaintNeighborhood(scrollParent.clientHeight, estimatePx);
+      // Keep the prefix price fixed, but size a search pin's overscan
+      // with actual row heights. On compact messages a 200px seed mounts
+      // too few predecessors; releasing the pin then inserts unmeasured
+      // rows above the hit and moves it after alignment has finished.
+      const neighborhoodPx = findPin
+        ? Math.min(estimatePx, rowHeightEstimatePx(rowHeightCacheRef.current))
+        : estimatePx;
+      const extra = findPaintNeighborhood(scrollParent.clientHeight, neighborhoodPx);
       paintStart = Math.max(0, visIdx - extra);
       paintEnd = Math.min(visibleItems.length, visIdx + 1 + extra);
     } else {

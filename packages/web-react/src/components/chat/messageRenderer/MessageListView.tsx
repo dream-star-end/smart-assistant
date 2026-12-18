@@ -127,7 +127,12 @@ function useViewportGeometryRefs(
 function useMessageListSessionCore(props: MessageListProps) {
   const { sessionId, historyGeneration = "legacy", scrollParent, followBottomRef } = props;
   const rawMessages = props.messages;
-  const messagesFingerprint = props.immutableMessages ? "" : timelineMessagesFingerprint(rawMessages);
+  // A terminal recovery decision can release an error card in place
+  // (freezeErrorCardSnapshots). The array alone cannot invalidate the
+  // projection. Recompute on publication, not every local scroll render.
+  const messagesFingerprint = props.messageRevision === undefined
+    ? timelineMessagesFingerprint(rawMessages)
+    : String(props.messageRevision);
   const messages = useMemo(
     () => filterTimelineInputMessages(rawMessages, messagesFingerprint),
     [rawMessages, messagesFingerprint],
@@ -341,7 +346,7 @@ function TimelineScrollViewport({
   return (
     <div
       ref={core.listRootRef}
-      className={`mx-auto max-w-3xl space-y-4 px-5 pt-8 pb-3 sm:pb-8 [@media(max-height:500px)]:pb-2${core.pendingExpandCorrectionRef.current ? " chat-anchor-restoring" : ""}`}
+      className={`mx-auto max-w-3xl space-y-4 px-5 pt-8 pb-3 sm:pb-8 [@media(max-height:500px)]:pb-2${core.pendingExpandCorrectionRef.current || findPinRenderKey ? " chat-anchor-restoring" : ""}`}
       data-testid="timeline-short-list"
       data-timeline-window-count={paintWindow.visibleItems.length}
       data-timeline-paint-count={paintWindow.paintedItems.length}
