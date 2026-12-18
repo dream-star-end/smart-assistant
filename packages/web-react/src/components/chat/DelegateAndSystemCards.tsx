@@ -74,7 +74,7 @@ export function DelegateProgressCard({ msg }: { msg: ChatMessage }) {
       {!collapsed && entries.length > 0 && (
         <ul className="oc-surface-recessed border-t border-border/70 px-3.5 py-2 text-meta text-muted">
           {entries.slice(0, visibleEntries).map((e, i) => (
-            <li key={i} className="whitespace-pre-wrap break-words">
+            <li key={`${e.phase}:${i}:${e.text.slice(0, 24)}`} className="whitespace-pre-wrap break-words">
               <span className="text-faint">[{e.phase}]</span> {e.text}
             </li>
           ))}
@@ -165,12 +165,11 @@ export function SystemCard({ msg }: { msg: ChatMessage }) {
     return (
       <div
         className="flex min-w-0 items-center gap-3 py-1.5 text-caption text-faint animate-in"
-        role="separator"
         data-testid="context-rebuilt-divider"
       >
-        <span aria-hidden className="h-px flex-1 bg-border/60" />
+        <hr aria-hidden className="h-px flex-1 border-0 bg-border/60" />
         <span className="shrink-0">{rebuiltLabel}</span>
-        <span aria-hidden className="h-px flex-1 bg-border/60" />
+        <hr aria-hidden className="h-px flex-1 border-0 bg-border/60" />
       </div>
     );
   }
