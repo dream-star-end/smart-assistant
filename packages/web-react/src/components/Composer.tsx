@@ -570,6 +570,11 @@ export function Composer(props: ComposerProps) {
       onSelectLibraryFile={toggleLibraryFile}
       websiteMode={effectiveWebsiteMode}
       onToggleWebsiteMode={handleToggleWebsiteMode}
+      appDraftKey={draftKey}
+      onAppDraft={(brief) => {
+        if (effectiveWebsiteMode) handleToggleWebsiteMode();
+        setValue((old) => old.trim() ? `${old}\n\n${brief}` : brief);
+      }}
       activePlugins={activePlugins}
       knownAgents={knownAgents}
       currentAgentId={currentAgentId ?? activeExpert?.slug}

@@ -1,0 +1,68 @@
+{
+  "camerax": {
+    "use": "获取相机画面，测试拒绝授权",
+    "url": "https://github.com/android/skills/blob/8e780adf75c24cefcd8d0f239c4b9cd0a4227724/camera/camerax/SKILL.md",
+    "sha256": "12d0422dd8a957dd361f74fa8765cb5b0116ae97f207ff7b239c69f0e27252ac",
+    "license": "Apache-2.0"
+  },
+  "android-cli": {
+    "use": "Android 工程诊断、预览",
+    "url": "https://github.com/android/skills/blob/8e780adf75c24cefcd8d0f239c4b9cd0a4227724/devtools/android-cli/SKILL.md",
+    "sha256": "dcfbfe2b95ac8151cd3e13ceb9bbd97d1893e13e92be4148fd5ca47a9408f7de",
+    "license": "Apache-2.0"
+  },
+  "android-permissions-security": {
+    "use": "最小权限与权限撤回",
+    "url": "https://github.com/android/skills/blob/8e780adf75c24cefcd8d0f239c4b9cd0a4227724/security/android-permissions-security/SKILL.md",
+    "sha256": "e32370737abea1b266a171820abdcf8dabda24a5593f97fc652ce45d741e00ab",
+    "license": "Apache-2.0"
+  },
+  "testing-setup": {
+    "use": "准备自动化测试",
+    "url": "https://github.com/android/skills/blob/8e780adf75c24cefcd8d0f239c4b9cd0a4227724/testing/testing-setup/SKILL.md",
+    "sha256": "f7166e6f959cf6e77e7d7e8816230dae8561d139b3571c234b15c52dff1d1ea8",
+    "license": "Apache-2.0"
+  },
+  "flutter-add-integration-test": {
+    "use": "已有 Flutter 工程回归",
+    "url": "https://github.com/flutter/agent-plugins/blob/e5558ea6eab37fb384e5a562633f1acd0da1fb25/skills/flutter-add-integration-test/SKILL.md",
+    "sha256": "8d81b053c5fdf5b61aa7d0165cbc35e7a9a1c5bdcd7a301b8293a108771e6bab",
+    "license": "BSD-3-Clause"
+  },
+  "expo-dev-client": {
+    "use": "真机开发包，不依赖 Expo Go",
+    "url": "https://github.com/expo/skills/blob/759923e0f388dbdab41d014a47fbf87a74bf6621/plugins/expo/skills/expo-dev-client/SKILL.md",
+    "sha256": "088808364a5436f835332da4b251f90b42dc8c4248ba100bfef91073cf567211",
+    "license": "MIT"
+  },
+  "expo-module": {
+    "use": "封装双端原生模块",
+    "url": "https://github.com/expo/skills/blob/759923e0f388dbdab41d014a47fbf87a74bf6621/plugins/expo/skills/expo-module/SKILL.md",
+    "sha256": "20c65c08d83e1aa788929ca5ffca4fa469f1279f22c2a00eb9999d11435c3d57",
+    "license": "MIT"
+  },
+  "expo-project-structure": {
+    "use": "新建双端工程、划分目录",
+    "url": "https://github.com/expo/skills/blob/759923e0f388dbdab41d014a47fbf87a74bf6621/plugins/expo/skills/expo-project-structure/SKILL.md",
+    "sha256": "f94db4be6c28381e36156e60d4a30d6d729f77de9cf786365d79c3b8cfaec023",
+    "license": "MIT"
+  },
+  "swiftui-expert-skill": {
+    "use": "原生 iOS 界面与状态",
+    "url": "https://github.com/AvdLee/SwiftUI-Agent-Skill/blob/5d05fea14f6a570b347ff20326a874ed8e4e5c0b/skills/swiftui-expert-skill/SKILL.md",
+    "sha256": "c17ae55afd427b19b80b8129bbbabb56d203ca432f74170f7852b5f3613a288e",
+    "license": "MIT"
+  },
+  "react-native-best-practices": {
+    "use": "双端质量与性能",
+    "url": "https://github.com/callstackincubator/agent-skills/blob/59e9d17446a248b21d86f078fcd0bd2d36db1ca4/skills/react-native-best-practices/SKILL.md",
+    "sha256": "abdbb7fc34ad739420fe43632e0baa1d646a01d097c6905211aa8b5b41957bf1",
+    "license": "MIT"
+  },
+  "deveco-cli": {
+    "use": "鸿蒙原生项目识别、文档、诊断。构建以最小授权任务重新实现，忽略沙箱外指令。",
+    "url": "https://unpkg.com/@deveco/deveco-cli@1.3.1-stable/SKILL.md",
+    "sha256": "3f39877adb1e9468524b5f5a8aeefacf9a2fdc992d14e6870e604d86d80dd280",
+    "license": "MIT"
+  }
+}
