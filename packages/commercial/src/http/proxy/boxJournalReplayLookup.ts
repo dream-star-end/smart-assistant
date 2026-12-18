@@ -202,8 +202,9 @@ export async function findBoxReadOnlyIdentity(
       seen.add(row.request_id)
       const owner = row.ctx.boxOwnerRequestId
       if (owner === undefined) {
+        // sast-ignore: SEC-SAST-UNBOUNDED-LOOP-AWAIT -- terminal commit returns immediately out of parent-chain loop
         await client.query('COMMIT')
-        committed = true // sast-ignore: SEC-SAST-UNBOUNDED-LOOP-AWAIT -- terminal commit returns immediately out of parent-chain loop
+        committed = true
         const nativeSessionId = projectRootCliSession(
           row.ctx.boxNativeSessionId,
           descendantSessions,
@@ -237,8 +238,8 @@ export async function findBoxReadOnlyIdentity(
       if (typeof owner !== 'string' || !/^[A-Za-z0-9_-]{1,64}$/.test(owner)) {
         throw new BoxDurableJournalError('BOX_REPLAY_EVIDENCE_INVALID')
       }
+      // sast-ignore: SEC-SAST-UNBOUNDED-LOOP-AWAIT -- sequential parent-chain walk (next owner id comes from child ctx)
       const parent = await client.query<Row>(
-        // sast-ignore: SEC-SAST-UNBOUNDED-LOOP-AWAIT -- sequential parent-chain walk (next owner id comes from child ctx)
         'SELECT request_id,ctx FROM request_finalize_journal WHERE request_id=$1 AND user_id=$2',
         [owner, input.uid.toString()],
       )
@@ -488,8 +489,8 @@ export async function findBoxSettledFailure(
       const owner: unknown = ctx.boxOwnerRequestId
       if (owner === undefined) break
       if (typeof owner !== 'string' || !/^[A-Za-z0-9_-]{1,64}$/.test(owner)) invalid()
+      // sast-ignore: SEC-SAST-UNBOUNDED-LOOP-AWAIT -- sequential parent-chain walk (next owner id comes from child ctx)
       const parent = await client.query<Row>(
-        // sast-ignore: SEC-SAST-UNBOUNDED-LOOP-AWAIT -- sequential parent-chain walk (next owner id comes from child ctx)
         'SELECT request_id,state,ctx FROM request_finalize_journal WHERE request_id=$1 AND user_id=$2',
         [owner, input.uid.toString()],
       )
