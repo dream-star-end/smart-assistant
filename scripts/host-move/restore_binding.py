@@ -3,6 +3,7 @@ import json
 import time
 
 from handoff_policy import sha
+from checkout import check_batch
 from machine_identity import DOMAIN
 from proofs import signed
 from snapshot import canonical, check, digest, private_dir, read_metadata, validate_context
@@ -52,3 +53,10 @@ def restore_binding(directory, authority, config, plan, seal):
           and evidence["cold"]["unique"] >= 0, "unverified recovery readback")
     return digest(canonical({"domain": "oc-v5-verified-restore/v1", "requestSha256": digest(raw),
                              "stateSha256": digest(canonical(record))}))
+
+
+def checked_restore(directory, authority, config, plan, seal, intent):
+    restore = restore_binding(directory, authority, config, plan, seal)
+    batch = check_batch(directory, authority, config["pins"]["authority"], intent)
+    return digest(canonical({"domain": "oc-v5-restore-checkout/v1",
+                             "restoreSha256": restore, "batchSha256": batch}))

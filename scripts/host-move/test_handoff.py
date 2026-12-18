@@ -17,7 +17,9 @@ from handoff_policy import ROLES, attestation
 from proofs import pin
 from database_proof import TABLES
 from machine_identity import DOMAIN
-from restore_binding import restore_binding
+from restore_binding import checked_restore
+from checkout import document
+from volume_proof import roster
 from snapshot import Refused, canonical, digest
 
 
@@ -104,10 +106,21 @@ class RegistryTest(unittest.TestCase):
         (r / "signature").write_bytes(self.sign("authority", spec, True))
         (r / "baseline").write_bytes(canonical(baseline))
         (r / "context").write_bytes(canonical(ctx))
-        (r / "state.json").write_bytes(canonical({"job": digest(raw), "phase": "restored",
-            "manifestSha256": seal["manifestSha256"], "canCutover": False, "rehearsal": evidence}))
+        roles = roster([7])["7"]
+        contents = {"7": {role: sha() for role in roles}}
+        physical = {"7": {role: {"device": 1, "inode": n+2, "changedNs": 42,
+                     "name": roles[role], "created": "2026-12-01T08:00:00Z", "labelsSha256": sha()}
+                     for n, role in enumerate(roles)}}
+        record = {"job": digest(raw), "phase": "restored", "volumeSha256": digest(canonical(contents)),
+                  "manifestSha256": seal["manifestSha256"], "canCutover": False, "rehearsal": evidence}
+        (r / "state.json").write_bytes(canonical(record))
+        hosts = {"sourceHost": "11111111-1111-1111-1111-111111111111",
+                 "targetHost": "22222222-2222-2222-2222-222222222222"}
+        batch = document(j.pending, ctx, spec, record, hosts, contents, physical)
+        (r / "volumes.json").write_bytes(canonical(batch) + b"\n")
+        (r / "volumes.sig").write_bytes(self.sign("authority", batch, True))
         self.readback = r
-        return restore_binding(r, self.keys / "authority.pub", self.cfg, plan, seal)
+        return checked_restore(r, self.keys / "authority.pub", self.cfg, plan, seal, j.pending)
 
     def proofs(self, intent):
         proofs = {}
@@ -251,7 +264,7 @@ class RegistryTest(unittest.TestCase):
         record = json.loads(state.read_bytes())
         record["rehearsal"]["cold"]["unique"] = 999
         state.write_bytes(canonical(record))
-        with self.assertRaisesRegex(Refused, "attest"):
+        with self.assertRaisesRegex(Refused, "changed volume approval"):
             self.finish(intent, proofs)
         self.assertIsNone(self.read()["registeredWriter"])
 

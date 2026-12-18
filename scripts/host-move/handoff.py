@@ -15,7 +15,7 @@ import time
 
 from handoff_policy import DOMAIN, ROLES, attestation, initial, required, sha, transition
 from machine_identity import identity
-from restore_binding import restore_binding
+from restore_binding import checked_restore
 from proofs import signed
 from snapshot import Refused, canonical, check, digest, private_dir, read_metadata
 
@@ -194,8 +194,8 @@ class Journal:
         if self.pending["action"] == "verify":
             check(restore is not None, "missing recovery evidence")
             role = "first" if self.config["first"] == self.state["plan"]["target"] else "second"
-            expected = restore_binding(restore, self.keys / "authority.pub", self.config,
-                                       self.state["plan"], self.state["seal"])
+            expected = checked_restore(restore, self.keys / "authority.pub", self.config,
+                                       self.state["plan"], self.state["seal"], self.pending)
             check(proofs.get(role, {}).get("evidenceSha256") == expected,
                   "target did not attest this restore")
         if self.pending["action"] in ("commit", "abort"):

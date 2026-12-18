@@ -154,9 +154,9 @@ message = canonical(attestation(intent, role, evidence_sha256))
 
 Proofs JSON maps each required role to exactly evidenceSha256 and signature
 (base64). For verify, the target evidence digest **must** be the result of
-restore_binding.restore_binding(directory, authority_pub, config, plan, seal).
+restore_binding.checked_restore(directory, authority_pub, config, plan, seal, intent).
 Use the protected target readback containing request, signature, context,
-baseline and state.json. Include --restore pointing to that directory on
+baseline, state.json and the [checkout proof](CAPTURE.md) volumes.json and volumes.sig. Include --restore pointing to that directory on
 verify finish. The controller verifies the approval signature, mode, plan, kit,
 seal, issuer, installed user roster, baseline, content proof and target receipt.
 For personal moves only standby is eligible; commercial-drill requires the

@@ -114,7 +114,7 @@ def file_hash(path):
         return h.hexdigest()
 
 
-def tree_summary(root):
+def tree_summary(root, *, raw=False, single_volume=False):
     # Hard links are permitted only inside the same data boundary; names
     # and xattrs are hashed, not included in the portable public report.
     records, links = {}, {}
@@ -137,7 +137,12 @@ def tree_summary(root):
                 check(old[0] == domain, "cross-boundary hard link")
                 old[2] -= 1
                 meta.append(old[1])
-            meta.extend([before.st_size, file_hash(path)])
+            if raw:
+                with path.open("rb") as fd:
+                    content = hashlib.file_digest(fd, "sha256").hexdigest()
+            else:
+                content = file_hash(path)
+            meta.extend([before.st_size, content])
             count["files"] += 1
             count["bytes"] += before.st_size
         elif stat.S_ISLNK(before.st_mode):
@@ -152,13 +157,19 @@ def tree_summary(root):
               (after.st_ino, after.st_ctime_ns, after.st_size), "snapshot changed")
         records[str(rel)] = digest(canonical(meta))
 
-    for section in sorted(root.iterdir()):
-        if section.name == "volumes":
-            for user in sorted(section.iterdir()):
-                for role in sorted(user.iterdir()):
-                    scan(role, role)
-        else:
-            scan(section, section)
+    if single_volume:
+        check(stat.S_ISDIR(root.lstat().st_mode), "missing volume root")
+        scan(root, root)
+    else:
+        for section in sorted(root.iterdir()):
+            if section.name == "volumes":
+                check(stat.S_ISDIR(section.lstat().st_mode), "bad volumes root")
+                for user in sorted(section.iterdir()):
+                    check(stat.S_ISDIR(user.lstat().st_mode), "bad volume owner")
+                    for role in sorted(user.iterdir()):
+                        scan(role, role)
+            else:
+                scan(section, section)
     check(all(v[2] == 0 for v in links.values()), "external hard link")
     return {**count, "entries": len(records), "treeSha256": digest(canonical(records))}
 
