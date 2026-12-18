@@ -16,7 +16,6 @@ import sys
 import tempfile
 import threading
 import time
-import zlib
 
 
 class _Stop(Exception):
@@ -157,42 +156,11 @@ def _owns(proc, ports):
 
 
 def _has_content(png):
-    """Reject uniform launch surfaces, ignoring status and navigation bars.
-
-    For every PNG filter, if two adjacent rows are solid in the inspected
-    region, each channel's residuals are constant there (excluding the first
-    column). This conservative check needs no native decoder and is not a UI
-    assertion. A deliberately blank page should be tested without --capture.
-    """
-    from session import png_size, Rejected
+    from frame_pixels import BadFrame, has_content
     try:
-        w,h=png_size(png)
-        _require(png[24:29] in (b'\x08\x02\0\0\0',b'\x08\x06\0\0\0')
-                 and 80<=w and 80<=h and w*h<=2160*3840,'avd_capture_format')
-        channels=3 if png[25]==2 else 4
-        stride=w*channels+1
-        data=bytearray()
-        pos=8
-        while pos<len(png):
-            size=int.from_bytes(png[pos:pos+4],'big')
-            if png[pos+4:pos+8]==b'IDAT':
-                data.extend(png[pos+8:pos+8+size])
-            pos+=size+12
-        decoder=zlib.decompressobj()
-        raw=decoder.decompress(data,h*stride+1)
-        _require(len(raw)==h*stride and decoder.eof and not decoder.unused_data
-                 and max(raw[::stride])<=4,'avd_capture_format')
-    except (Rejected,zlib.error):
+        return has_content(png)
+    except BadFrame:
         raise _Stop('avd_capture_format') from None
-    varied=0
-    for y in range(h//8+1,h-h//8):
-        start=y*stride+1+(w//10+1)*channels
-        end=y*stride+1+(w-w//10)*channels
-        if raw[start:end-channels]!=raw[start+channels:end]:
-            varied+=1
-            if varied>=4:
-                return True
-    return False
 
 
 def _unused_port():
@@ -457,22 +425,11 @@ class _Job:
         self.advance('foreground')
         self.cancel.wait(2)
         self.assert_target()
-        self.verify_foreground()
+        first=self.verify_foreground()
         if self.capture is not None:
             self.advance('capture')
-            for attempt in range(6):
-                if attempt:
-                    self.cancel.wait(1)
-                    self.check_time()
-                    self.verify_foreground()
-                png=self.adb(['exec-out','screencap','-p'],timeout=35,binary=True)
-                self.verify_foreground()
-                if _has_content(png):
-                    with self.capture.open('xb') as out:
-                        out.write(png)
-                    break
-            else:
-                raise _Stop('avd_capture_blank')
+            from first_frame import capture
+            capture(self,first)
         if self.live is not None:
             _require(self.accel=='kvm','kvm_required')
             from cast_session import Live
@@ -480,12 +437,13 @@ class _Job:
         self.advance('cleanup')
 
     def verify_foreground(self):
+        from first_frame import focused
         windows=self.adb(['shell','dumpsys','window'],timeout=30)
-        focus=re.findall(r'^\s*mCurrentFocus=Window\{[a-fA-F0-9]+ u0 '+re.escape(self.app)
-                         +r'/[A-Za-z0-9_.$]+\}\s*$',windows,re.M)
+        token,state=focused(windows,self.app)
         processes=self.adb(['shell','pidof',self.app])
-        if len(focus)!=1 or not re.fullmatch(r'[1-9]\d*',processes):
+        if not re.fullmatch(r'[1-9]\d*',processes):
             raise _Stop('foreground_unconfirmed','failed')
+        return processes,token,state
 
     def close(self):
         for process in reversed(self.children):
@@ -540,4 +498,6 @@ def run_avd(slot:dict, apk:Path, app:str, timeout:int, cancel:threading.Event, w
     report=dict(state=state,code=code,checks=checks)
     if job and job.late_launch:
         report['lateLaunchVerified']=True
+    if job and getattr(job,'first_frame',None):
+        report['firstFrame']=job.first_frame
     return report,clean

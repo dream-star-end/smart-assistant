@@ -20,6 +20,16 @@ class PoolTests(unittest.TestCase):
         self.entries = pool.inventory(pool.DEFAULT)
         self.db.configure({k:'c'*64 for k in self.entries})
 
+    def test_first_frame_diagnostics_are_bounded_and_redacted(self):
+        stats=dict(attempts=4,blanks=3,waits=0,window='drawn',source='raw')
+        row=dict(state='passed',code='ok',checks=[dict(id='capture',passed=True)])
+        result=pool.checked(dict(row,firstFrame=dict(stats,private='do not publish')))
+        self.assertEqual(result['firstFrame'],stats)
+        for bad in (dict(attempts=True),dict(blanks=7),dict(source='url'),
+                    dict(blanks=5),dict(window='target activity')):
+            with self.assertRaises(pool.Invalid):
+                pool.checked(dict(row,firstFrame={**stats,**bad}))
+
     def test_strict_inventory(self):
         for slot in [
             dict(id='x',kind='web',profile='other'),

@@ -115,6 +115,13 @@ def checked(data):
     report={k:data[k] for k in ('state','code','checks')}
     if data.get('lateLaunchVerified') is True and any(c['id']=='launch' and c['passed'] for c in rows):
         report['lateLaunchVerified']=True
+    frame=data.get('firstFrame')
+    if frame is not None:
+        require(type(frame) is dict and any(c['id']=='capture' for c in rows)
+                and all(type(frame.get(k)) is int and 0<=frame[k]<=6 for k in ('attempts','blanks','waits'))
+                and frame['blanks']<=frame['attempts'] and frame.get('source') in ('none','png','raw')
+                and frame.get('window') in ('unknown','pending','drawn','display_off'))
+        report['firstFrame']={k:frame[k] for k in ('attempts','blanks','waits','source','window')}
     return report
 
 

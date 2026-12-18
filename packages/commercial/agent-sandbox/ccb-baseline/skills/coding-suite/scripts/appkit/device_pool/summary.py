@@ -3,6 +3,17 @@ import html
 from pathlib import Path
 
 
+def _first_frame(item):
+    frame=item.get('firstFrame')
+    if not frame:
+        return ''
+    source={'raw':'原始像素转 PNG','png':'原始 PNG','none':'未保存'}[frame['source']]
+    window={'pending':'尚未绘制','display_off':'显示未就绪',
+            'drawn':'已绘制','unknown':'未提供绘制状态'}[frame['window']]
+    return (f"<p>首屏 · 采集 {int(frame['attempts'])} 次，拦截空白 {int(frame['blanks'])} 次，"
+            f"等待窗口 {int(frame['waits'])} 次 · {window} · {source}</p>")
+
+
 def write_summary(folder: Path, report):
     labels={'passed':'通过','failed':'失败','blocked':'阻塞'}
     kinds={'web':'Web 浏览器','android-device':'Android 专属设备','harmony-device':'鸿蒙专属设备',
@@ -24,7 +35,7 @@ def write_summary(folder: Path, report):
         rows.append(f'''<article><div class="eyebrow">{kinds[kind]}　{size}</div>
 <h2>{name} <span class="{status}">{labels[status]}</span></h2>
 <p>{item['elapsedMs']/1000:.2f} 秒 · {cleanup}</p>
-<code>{html.escape(item['code'])}</code>{capture}<ol>{checks}</ol></article>''')
+<code>{html.escape(item['code'])}</code>{_first_frame(item)}{capture}<ol>{checks}</ol></article>''')
     count=len(rows)
     ok=sum(r['state']=='passed' for r in report['results'])
     doc='''<!doctype html><html lang="zh-CN"><meta charset="utf-8">
