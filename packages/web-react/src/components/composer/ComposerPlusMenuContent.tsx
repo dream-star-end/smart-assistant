@@ -5,6 +5,7 @@ import {
   ChevronRight,
   Cloud,
   Monitor,
+  Smartphone,
   Loader2,
   Search,
 } from "lucide-react";
@@ -95,6 +96,8 @@ export function ComposerPlusMenuContent({
   onSelectLibraryFile,
   websiteMode = false,
   onToggleWebsiteMode,
+  appDraftKey,
+  onAppDraft,
   activePlugins,
   knownAgents,
   currentAgentId,
@@ -112,7 +115,9 @@ export function ComposerPlusMenuContent({
     onSelectPlugin || onOpenRepo || onOpenPluginsManage || (activePlugins && activePlugins.length > 0),
   );
   const showExpertsItem = Boolean(onSelectExpert || onSelectExpertTeam || onOpenExperts);
-  const showWorkspaceEnhancements = Boolean(onToggleWebsiteMode || canGoal);
+  const showWorkspaceEnhancements = Boolean(onToggleWebsiteMode || canGoal || onAppDraft);
+  const [appOwner, setAppOwner] = useState<{ key?: string } | null>(null);
+  useEffect(() => setAppOwner(null), [appDraftKey]);
   const enabledPluginBadgeCount = (activePlugins?.length ?? 0) + (hasBoundRepo ? 1 : 0);
 
   // 选中会接管焦点的菜单项（目标 / 仓库弹窗）时：
@@ -279,6 +284,7 @@ export function ComposerPlusMenuContent({
   }, [open]);
 
   return (
+    <>
       <DropdownMenuContent
         align="start"
         side="top"
@@ -448,6 +454,16 @@ export function ComposerPlusMenuContent({
               </>
             )}
 
+            {onAppDraft && (
+              <DropdownMenuItem
+                data-testid="composer-menu-app-kit"
+                onSelect={() => handoffToOverlay(() => setAppOwner({ key: appDraftKey }))}
+                className="gap-2.5 rounded-lg px-2.5 py-2"
+              >
+                <Smartphone size={16} aria-hidden />
+                <span className="flex-1 font-medium">应用开发</span>
+              </DropdownMenuItem>
+            )}
             {onToggleWebsiteMode && (
               <DropdownMenuItem
                 data-testid="composer-menu-website-mode"
@@ -724,5 +740,13 @@ export function ComposerPlusMenuContent({
           </div>
         )}
       </DropdownMenuContent>
+      {appOwner && appOwner.key === appDraftKey && onAppDraft && (
+        <LazyBoundary fallback={null}>
+          <AppWorkbench onClose={() => setAppOwner(null)} onDraft={onAppDraft} />
+        </LazyBoundary>
+      )}
+    </>
   );
 }
+
+const AppWorkbench = createRetryableLazy(() => import("./AppWorkbench"));

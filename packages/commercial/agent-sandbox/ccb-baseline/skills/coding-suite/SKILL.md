@@ -1,7 +1,7 @@
 ---
 name: coding-suite
-description: 编程任务的实现与验证选路指南。需要在代码库中实现功能、修复 bug 或重构，且需要选择工作流时使用；纯概念问答不触发。
-tags: [coding, software, debug, test, review, refactor, git]
+description: 编程工作流，含多系统 App 开发（原生鸿蒙 HarmonyOS、Android 安卓、iOS、Expo、Flutter、Tauri）与构建验收。需要在代码库中实现功能、修复 bug 或重构，且需要选择工作流时使用；纯概念问答不触发。
+tags: [coding, software, debug, test, review, refactor, git, app, ios, android, harmonyos, expo, flutter, tauri]
 priority: 5
 ---
 
@@ -19,6 +19,10 @@ priority: 5
 - 重构：先建立行为保护，再改结构并验证行为不变。
 
 已能直接完成的局部修改，不为走流程叠加加载上述技能；既定独立审计不得省略。
+
+## 应用开发
+
+收到「应用开发」或移动、桌面 App 的创建、接手、构建、验证需求时，先读本技能的 `references/app-development.md`。使用本技能随附 `scripts/appkit` 检查当前工作区并交付按目标拆分的实测记录。不要把网页预览当作真机证据。
 
 ## 完成边界
 
