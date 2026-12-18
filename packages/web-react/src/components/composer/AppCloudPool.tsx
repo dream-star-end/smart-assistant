@@ -1,9 +1,14 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import { Button } from "../ui";
-import { poolBrief, poolStates, poolTargets, readCloudPoolReport, type PoolReport, type PoolTarget } from "./cloudPoolReport";
+import { poolBrief, poolStates, poolTargets, readCloudPoolReport, type PoolMode, type PoolReport, type PoolTarget } from "./cloudPoolReport";
 
 type Props = { onDraft: (text: string) => void; onClose: () => void };
 const colors = { passed: "text-success-fg", failed: "text-danger-fg", blocked: "text-warning-fg" };
+const liveOptions = [
+  { id: "watch", label: "只看画面", detail: "仅查看实时画面，不授予操作权限。" },
+  { id: "manual", label: "手动触控", detail: "另行授权后，在串流页接管点按、滑动与返回。" },
+  { id: "ai", label: "AI 操作", detail: "会话 AI 生成计划。先核对动作和摘要，再由你在串流页点击执行一次。" },
+] as const;
 
 function duration(ms: number) {
   return ms < 1000 ? ms + " 毫秒" : (ms / 1000).toFixed(1) + " 秒";
@@ -37,6 +42,9 @@ function Results({ report }: { report: PoolReport }) {
           <div className="flex flex-wrap gap-2 text-muted">
             <span>{row.kind}</span>
             {row.kvmActive && <span>报告记录：已使用 KVM 加速</span>}
+            {row.stream !== undefined && <span>{row.stream ? "串流首帧已核实" : "串流首帧未核实"}</span>}
+            {row.autopilot !== undefined && <span>{row.autopilot ? "AI 目标断言通过" : "AI 目标未核实"}</span>}
+            {row.interaction !== undefined && <span>{row.interaction ? "会话正常结束" : "会话异常结束"}</span>}
             <span>{row.total ? "检查 " + row.passed + "/" + row.total : "无检查结果"}</span>
             <span>{duration(row.elapsedMs)}</span>
             <span>{row.clean ? "无需清理或已清理" : "清理未确认"}</span>
@@ -52,6 +60,11 @@ export function AppCloudPool({ onDraft, onClose }: Props) {
   const [targets, setTargets] = useState<PoolTarget[]>(["phone"]);
   const [requireKvm, setRequireKvm] = useState(true);
   const [parallel, setParallel] = useState<1 | 2>(1);
+  const [mode, setMode] = useState<PoolMode>("batch");
+  const modeGroup = useId();
+  const live = mode !== "batch";
+  const selected: PoolTarget[] = live ? ["android-avd"] : targets;
+  const concurrency = live ? 1 : parallel;
   const [goal, setGoal] = useState("");
   const [report, setReport] = useState<PoolReport>();
   const [loading, setLoading] = useState(false);
@@ -84,14 +97,15 @@ export function AppCloudPool({ onDraft, onClose }: Props) {
   return (
     <section className="grid min-w-0 gap-4 text-body" aria-label="设备池云测">
       <fieldset className="grid min-w-0 gap-2">
-        <legend className="mb-1 font-medium">运行目标 · 可多选</legend>
+        <legend className="mb-1 font-medium">{live ? "运行目标 · 独占模拟器" : "运行目标 · 可多选"}</legend>
         <p className="text-meta text-muted">当前只选择目标，尚未连接或占用设备。Web 模拟浏览器视口，不是原生 App 测试。</p>
         <div className="grid min-w-0 grid-cols-2 gap-2 sm:grid-cols-3">
           {poolTargets.map(t => (
             <label key={t.id} className="oc-surface-card flex min-w-0 cursor-pointer items-center gap-2 p-3">
-              <input type="checkbox" aria-label={t.label} checked={targets.includes(t.id)}
+              <input type="checkbox" aria-label={t.label} checked={selected.includes(t.id)}
+                disabled={live && t.id !== "android-avd"}
                 onChange={() => {
-                  if (t.id === "android-avd") setRequireKvm(true);
+                  if (t.id === "android-avd") { setRequireKvm(true); setMode("batch"); }
                   setTargets(prev => prev.includes(t.id) ? prev.filter(id => id !== t.id) : [...prev, t.id]);
                 }} />
               <span className="grid min-w-0 gap-1">
@@ -104,12 +118,31 @@ export function AppCloudPool({ onDraft, onClose }: Props) {
         {targets.includes("android-avd") && (
           <div className="grid gap-1 text-meta">
             <label className="flex items-center gap-2 font-medium">
-              <input type="checkbox" checked={requireKvm} onChange={e => setRequireKvm(e.target.checked)} />
+              <input type="checkbox" checked={live || requireKvm} disabled={live} onChange={e => setRequireKvm(e.target.checked)} />
               要求 KVM 硬件加速
             </label>
-            <p className="text-muted">{requireKvm
+            <p className="text-muted">{live || requireKvm
               ? "无法确认模拟器实际使用 KVM 时停止，不回退到软件模拟。"
               : "允许按节点已有配置运行，软件模拟可能超时。"}</p>
+            <label className="mt-2 flex items-center gap-2 font-medium">
+              <input type="checkbox" checked={live} onChange={e => setMode(e.target.checked ? "watch" : "batch")} />
+              实时串流
+            </label>
+            <p className="text-muted">仅运行一台 KVM 模拟器。关闭串流后恢复批次选择。</p>
+            {live && (
+              <fieldset className="oc-surface-recessed grid min-w-0 gap-2 rounded-xl p-3">
+                <legend className="font-medium">串流权限</legend>
+                <div className="flex flex-wrap gap-3">
+                  {liveOptions.map(option => (
+                    <label key={option.id} className="flex items-center gap-1">
+                      <input type="radio" name={modeGroup} checked={mode === option.id} onChange={() => setMode(option.id)} />
+                      {option.label}
+                    </label>
+                  ))}
+                </div>
+                <p className="text-muted">{liveOptions.find(option => option.id === mode)?.detail}</p>
+              </fieldset>
+            )}
           </div>
         )}
       </fieldset>
@@ -117,18 +150,18 @@ export function AppCloudPool({ onDraft, onClose }: Props) {
       <div className="flex flex-wrap items-center gap-2" role="group" aria-label="并发上限">
         <strong className="font-medium">同时运行</strong>
         {([1, 2] as const).map(n => (
-          <Button key={n} type="button" aria-pressed={parallel === n}
-            variant={parallel === n ? "primary" : "secondary"} onClick={() => setParallel(n)}>并发 {n}</Button>
+          <Button key={n} type="button" aria-pressed={concurrency === n} disabled={live && n === 2}
+            variant={concurrency === n ? "primary" : "secondary"} onClick={() => { if (!live) setParallel(n); }}>并发 {n}</Button>
         ))}
       </div>
-      <label className="grid min-w-0 gap-2 font-medium">验证目标（可选）
-        <textarea rows={2} maxLength={1500} value={goal} onChange={e => setGoal(e.target.value)}
+      <label className="grid min-w-0 gap-2 font-medium">{mode === "ai" ? "AI 操作目标（必填）" : "验证目标（可选）"}
+        <textarea rows={2} maxLength={1500} required={mode === "ai"} value={goal} onChange={e => setGoal(e.target.value)}
           className="min-w-0 rounded-xl border border-border bg-surface p-3 font-normal text-fg focus-visible:ring-2 focus-visible:ring-ring"
           placeholder="例如：验证巡检草稿保存、刷新和重新打开" />
       </label>
       <p className="text-meta text-muted">只使用已授权的自有隔离节点。模拟器安装需另行授权，专属设备只核验前台。发送草稿后才开始检查资源。</p>
-      <Button type="button" className="justify-self-start" disabled={!targets.length}
-        onClick={() => { onDraft(poolBrief(targets, parallel, goal, requireKvm)); onClose(); }}>生成云测任务</Button>
+      <Button type="button" className="justify-self-start" disabled={!selected.length || (mode === "ai" && !goal.trim())}
+        onClick={() => { onDraft(poolBrief(selected, concurrency, goal, live || requireKvm, mode)); onClose(); }}>生成云测任务</Button>
 
       <div className="oc-surface-recessed grid min-w-0 gap-3 rounded-xl p-3 text-meta">
         <div className="flex flex-wrap items-center justify-between gap-2">

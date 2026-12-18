@@ -1,0 +1,71 @@
+* {box-sizing:border-box}
+[hidden] {display:none !important}
+body {margin:0;background:#f2f5f4;color:#182f2b;font:15px/1.55 system-ui,"PingFang SC","Microsoft YaHei",sans-serif}
+main {max-width:1120px;margin:auto;padding:18px clamp(12px,3vw,32px) 30px}
+header,.line,.bar,.keys,label {display:flex;align-items:center;gap:12px}
+header {margin:0 0 18px}
+h1,h2,p {margin:0}
+h1 {display:flex;align-items:center;gap:11px;font-size:21px;letter-spacing:.02em}
+h1 i {display:grid;place-items:end center;width:20px;height:28px;border:2.5px solid #086354;border-radius:6px}
+h1 i:after {content:"";width:7px;height:2px;background:#086354;margin-bottom:3px}
+.clock {margin-left:auto;color:#526761;font-size:14px}
+.clock b,#stats,#frame,#progress {font-variant-numeric:tabular-nums}
+button {font:inherit;font-weight:600;font-size:14px;border:1px solid #d4dfdc;background:white;border-radius:12px;min-height:42px;color:#204a41;padding:8px 14px;cursor:pointer;touch-action:manipulation}
+button:hover:enabled {background:#edf6f2}
+button:disabled {cursor:not-allowed;opacity:.48}
+button:focus-visible,input:focus-visible {outline:3px solid #46887c;outline-offset:3px}
+#stop {color:#9b3829;border-color:#ead1c9}
+#stop:hover:enabled {background:#fff0e8}
+.workspace {display:grid;grid-template-columns:minmax(0,1fr) clamp(328px,35vw,388px);gap:20px;align-items:start}
+.monitor {background:#142422;border-radius:24px;color:white;padding:0 20px;box-shadow:0 8px 26px #162c2712;min-width:0}
+.bar {justify-content:space-between;height:48px;color:#b6ccc5;font-size:13px}
+#state {color:#e7f5ef;display:flex;gap:9px;align-items:center}
+#state:before {content:"";width:8px;height:8px;border-radius:50%;background:#acbab7}
+#state.ready:before {background:#6de3b3;box-shadow:0 0 0 5px #6de3b315}
+.stage {display:flex;justify-content:center;align-items:center;height:clamp(332px,calc(100vh - 206px),820px);height:clamp(332px,calc(100svh - 206px),820px);overflow:hidden;border-radius:12px;background:#101b19}
+#screen {display:block;flex:none;max-height:100%;max-width:100%;user-select:none;-webkit-user-select:none;-webkit-touch-callout:none}
+#screen.armed {touch-action:none;cursor:crosshair}
+#mask {color:#cfdbd7;text-align:center;font-size:14px;padding:20px}
+#mode {color:#d5e3de}
+#mode.active {color:#88e8bd}
+aside {display:grid;gap:14px;min-width:0}
+.panel {background:white;border:1px solid #dee6e3;border-radius:19px;padding:21px;min-width:0}
+h2 {font-size:17px}
+.line {justify-content:space-between;flex-wrap:wrap}
+p,label {font-size:14px;color:#566b65;margin-top:12px;overflow-wrap:anywhere}
+#control[aria-pressed="true"] {background:#dff4e9;color:#075b44;border-color:#b9e3d3}
+.keys {margin-top:16px;gap:6px}
+.keys button {flex:1;min-width:0;padding:4px 0;font-size:20px}
+.keys #back {flex:1.45;font-size:14px}
+#notice:empty,#plan:empty {display:none}
+#notice {color:#934a19}
+#progress {font-size:13px;font-weight:600;color:#216455}
+ol {list-style:none;padding:0;margin:16px 0 0;counter-reset:step}
+li {display:flex;gap:10px;counter-increment:step;align-items:flex-start;margin:10px 0;font-size:14px;overflow-wrap:anywhere}
+li:before {content:counter(step);font-size:12px;font-weight:600;line-height:22px;text-align:center;min-width:22px;border-radius:50%;background:#eff3f2;color:#50655e}
+li.done:before {content:"✓";background:#dcf4e8;color:#075b44}
+li.next:before {background:#0c6150;color:white}
+#consent {margin-top:18px;gap:8px;cursor:pointer}
+input {margin:0;width:18px;height:18px;accent-color:#07604f;flex:none}
+#run {margin-top:14px;width:100%;background:#0a6959;color:white;border:0;min-height:46px}
+#run:hover:enabled {background:#074c40}
+.foot {font-size:13px;padding:0 8px;margin-top:0;color:#61716d}
+@media (max-width:760px) {
+  main {max-width:540px;padding-top:10px}
+  .workspace {grid-template-columns:minmax(0,1fr);gap:12px}
+  header {gap:8px;flex-wrap:wrap;margin-bottom:10px}
+  h1 {font-size:17px;gap:7px}
+  h1 i {display:none}
+  .clock {font-size:12px}
+  button {padding-inline:10px}
+  .stage {height:clamp(266px,54vh,620px);height:clamp(266px,54svh,620px)}
+  .monitor {padding:0 12px;border-radius:17px}
+  .bar {height:36px;font-size:12px}
+  .panel {padding:16px}
+  aside {gap:12px}
+}
+@media (max-width:350px) {
+  header {gap:5px}
+  h1 {font-size:15px}
+  #stop {padding-inline:6px;font-size:13px}
+}
