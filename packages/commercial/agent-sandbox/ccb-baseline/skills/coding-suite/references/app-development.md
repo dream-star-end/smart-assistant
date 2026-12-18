@@ -2,7 +2,7 @@
 
 此工作流是 coding-suite 的专项能力。工作台入口：普通对话输入框「＋ → 应用开发」。也可直接用自然语言提出需求。只接手用户选定的项目；先看工程、目标、开发者已授权的执行环境和可用设备。用户已有代码优先保留，严禁靠重生成覆盖。只读请求不执行任何工程代码。
 
-以下命令在具备 Python 3.10+ 的受控执行环境使用。平台版设置 K=/run/oc/claude-config/skills/coding-suite/scripts/appkit；下载版在解压目录设置 K="$PWD/appkit"。每个 --out 必须用未使用的新路径，且在工程之外。平台端交付文件复制到 /home/agent/.openclaude/generated/ 下的独立目录；不得公开私有日志、未脱敏屏幕、签名凭据和临时令牌。
+以下命令在具备 Python 3.10+ 的受控执行环境使用。平台版优先从只读技能快照加载：先解析一次 `readlink -f /run/oc/platform/appkit-skills/current`，确认结果为该目录下 64 位小写十六进制版本目录，并固定 K 为该版本的 coding-suite/scripts/appkit；整批使用同一个 K，不能在任务中途追随 current。未部署快照的实例才使用 K=/run/oc/claude-config/skills/coding-suite/scripts/appkit。不要从待测仓库、下载地址或用户自定义同名技能替代平台工具；下载版在解压目录设置 K="$PWD/appkit"。每个 --out 必须用未使用的新路径，且在工程之外。平台端交付文件复制到 /home/agent/.openclaude/generated/ 下的独立目录；不得公开私有日志、未脱敏屏幕、签名凭据和临时令牌。
 
 ## 01 识别与选择
 - 用 python3 -B "$K" inspect --root "$PROJECT" --target harmony --target android --target ios --out "$CHECK" 只读检查。按需重复 --target，可选 harmony、android、ios、windows、macos、linux、web。不自动执行项目文件，不自动安装任何依赖。未匹配项保留具体原因，非零退出码表示至少一项阻塞或失败，已完成项仍有效。

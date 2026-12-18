@@ -8,7 +8,10 @@ import { AppTestSigning } from "./AppTestSigning";
 import { fileDigest, actions, appBrief, platforms, readEvidence, type Platform } from "./appEvidence";
 
 type Props = { onDraft: (text: string) => void; onClose: () => void };
-export default function AppWorkbench({ onDraft, onClose }: Props) {
+export default function AppWorkbench({ onDraft: addDraft, onClose }: Props) {
+  function onDraft(text: string) {
+    addDraft(text + "\n先用 oc-memory skill-view coding-suite --subfile references/app-development.md 加载平台手册，按手册固定本批工具版本；未提供该命令时使用平台内置 coding-suite。");
+  }
   const [page, setPage] = useState("开发任务");
   const [chosen, setChosen] = useState<Platform[]>(["harmony", "android", "ios"]);
   const [action, setAction] = useState<keyof typeof actions>("create");

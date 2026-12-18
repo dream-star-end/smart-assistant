@@ -4,7 +4,7 @@
 
 ## 最短路径：批量 Web 验证
 
-以下命令在已授权的 Linux 独占运行环境执行。Python 3.10+、可信 Node 20+、Playwright Core 和 Chromium 需事先具备。不要从待测工程内加载执行工具。示例 K 是 appkit 的绝对路径（平台安装版为 /run/oc/claude-config/skills/coding-suite/scripts/appkit）。下载包可在解压根目录设置：
+以下命令在已授权的 Linux 独占运行环境执行。Python 3.10+、可信 Node 20+、Playwright Core 和 Chromium 需事先具备。不要从待测工程内加载执行工具。示例 K 是 appkit 的绝对路径（先按 references/app-development.md 固定只读发布版本；旧实例无版本目录时为 /run/oc/claude-config/skills/coding-suite/scripts/appkit）。下载包可在解压根目录设置：
 
     K="$PWD/appkit"
     POOL="$K/device_pool"
@@ -150,3 +150,6 @@ init 只在首次运行执行，默认注册 phone、tablet、desktop 三个浏�
     python3 -B "$POOL" recover --state "$STATE" --slot "$SLOT" --generation "$GEN" --cleanup-confirmed
 
 - 不要移除数据库、冒认清理或用旧代际强制复位。池不提供任意远程命令、调试公网代理、外部算力购买或多租户安全隔离。iOS 仍需开发者自有 Mac 与单独的执行适配。
+
+### 冷启动诊断
+新建的 Android 模拟器报告系统启动并完成安装后，需观察到两次相同的主用户聚焦窗口才允许发出一次启动请求。等待受原任务截止时间、取消和 45 秒局部上限约束。窗口一直不稳定记为 avd_window_not_ready；仅在活动管理器明确返回单一 Status: timeout 且无警告或错误时，最多再用 40 秒只读核验：启动前没有目标应用焦点，连续两次主用户的恢复活动和前台窗口均为指定启动组件、进程唯一且 PID 不变。通过才记录 lateLaunchVerified，仍须执行常规身份和前台检查；未满足则 launch_timeout。其他无法确认的响应为 launch_unconfirmed。不得自动重发启动、改写成功结果或在未验证应用前台时开放串流。仅从已授权的干净 AOSP 模板冷启动，不代为解锁或点掉系统提示。

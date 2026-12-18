@@ -25,6 +25,7 @@ import { extname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 
 import { IdentityAssetsError, isIdentityAssetsError } from '../identityCompatAssets.js'
 import { paths } from '../paths.js'
+import { currentCodingSuite } from './codingSuiteSnapshot.js'
 import { hashSkillTree, loadProjectSkillFileMap } from '../projectSkillLedger.js'
 import { copyPreservedSkillAssets, withSkillSaveLock } from '../skillAssetPreservation.js'
 import {
@@ -299,6 +300,11 @@ export class SkillStore {
       }
     }
     if (includePlatform && this.baselineRoot) {
+      const snapshot = currentCodingSuite(this.baselineRoot)
+      if (snapshot) {
+        const fresh = await this.scanRoot(snapshot, 'platform', 'platform', false)
+        push(fresh.filter(skill => skill.name === 'coding-suite'))
+      }
       push(await this.scanRoot(this.baselineRoot, 'platform', 'platform', false))
     }
     if (includePlatform && this.agentSeedRoot) {
@@ -552,11 +558,13 @@ export class SkillStore {
     const v = validateSkillName(name)
     if (!v.ok) return null
     this.assertNoCompatSkillConflict(name)
-    if (includePlatform && (await this.rootHas(this.baselineRoot, name))) {
+    const snapshot = includePlatform && name === 'coding-suite' ? currentCodingSuite(this.baselineRoot) : null
+    const baseline = snapshot ?? this.baselineRoot
+    if (includePlatform && (await this.rootHas(baseline, name))) {
       return this.viewFromRoot(
         name,
         subfile,
-        this.baselineRoot as string,
+        baseline as string,
         'platform',
         'platform',
         false,
@@ -637,8 +645,10 @@ export class SkillStore {
       if (!lexicalPath.startsWith(base + sep)) return null
       return this.safeReadFileWithMeta(lexicalPath, rootDir, opts.maxBytes)
     }
-    if (includePlatform && (await this.rootHas(this.baselineRoot, name))) {
-      return readFromRoot(this.baselineRoot as string)
+    const snapshot = includePlatform && name === 'coding-suite' ? currentCodingSuite(this.baselineRoot) : null
+    const baseline = snapshot ?? this.baselineRoot
+    if (includePlatform && (await this.rootHas(baseline, name))) {
+      return readFromRoot(baseline as string)
     }
     if (includePlatform && (await this.rootHas(this.agentSeedRoot, name))) {
       return readFromRoot(this.agentSeedRoot as string)

@@ -112,7 +112,10 @@ def checked(data):
         seen.add(item['id'])
     if data['state']!='blocked':
         require(rows and (data['state']=='passed')==all(r['passed'] for r in rows))
-    return {k:data[k] for k in ('state','code','checks')}
+    report={k:data[k] for k in ('state','code','checks')}
+    if data.get('lateLaunchVerified') is True and any(c['id']=='launch' and c['passed'] for c in rows):
+        report['lateLaunchVerified']=True
+    return report
 
 
 def perform(db,slot,run,*,wait,stop,timeout):
