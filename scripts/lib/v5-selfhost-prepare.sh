@@ -26,7 +26,41 @@ selfhost_prepared_state() { # <action> <sha> [identity/paths...]
   python3 "$SCRIPT_DIR/lib/v5-selfhost-prepared.py" "$1" "$SELFHOST_PREPARED_ROOT" "${@:2}"
 }
 
-_prepare_git() { git -c safe.directory='*' -C "$REPO_ROOT" "$@"; }
+_prepare_git() {
+  local -a cmd=(git -c safe.directory='*' -C "$REPO_ROOT" "$@")
+  if [[ "$1" == ls-remote ]]; then
+    LC_ALL=C GIT_TERMINAL_PROMPT=0 timeout -k 1s 8s "${cmd[@]}"
+  else
+    "${cmd[@]}"
+  fi
+}
+
+# A dropped connection after the build must not force another build. Retry
+# only the read, within 30s even at flip. Never use a cached or partial tip.
+_prepare_remote_tip() (
+  local ref="$1" attempt tip err rc reason
+  err="$(mktemp)" || return 1
+  trap 'rm -f -- "$err"' EXIT
+  for attempt in 1 2 3; do
+    if tip="$(_prepare_git ls-remote --exit-code origin "$ref" 2>"$err")"; then
+      printf '%s\n' "$tip"
+      return 0
+    else
+      rc=$?
+    fi
+    if (( rc == 124 )); then
+      reason=timeout
+    elif (( rc == 128 )) && grep -Eq "^fatal: unable to access .*: (Failed to connect to |Could not resolve host: |Connection timed out|Recv failure: Connection reset by peer)" "$err"; then
+      reason=connection
+    else
+      printf 'selfhost remote tip read refused (git rc=%s)\n' "$rc" >&2
+      return "$rc"
+    fi
+    printf 'selfhost remote tip %s failure (attempt %s/3, rc=%s)\n' "$reason" "$attempt" "$rc" >&2
+    (( attempt < 3 )) || return "$rc"
+    sleep "$attempt" || return 1
+  done
+)
 
 _prepare_target_branch() {
   local b="${OC_V5_LEASE_BRANCH:-${LEASE_BRANCH:-}}"
@@ -41,7 +75,7 @@ selfhost_prepare_assert_tip() { # <sha> [exact|allow-ancestor]; no local ref/HEA
   [[ "$mode" == exact || "$mode" == allow-ancestor ]] \
     || die "invalid tip assertion mode: $mode"
   branch="$(_prepare_target_branch)"
-  tip="$(_prepare_git ls-remote --exit-code origin "refs/heads/${branch}")" \
+  tip="$(_prepare_remote_tip "refs/heads/${branch}")" \
     || die "cannot verify selfhost remote tip; prepared candidate refused"
   tip_sha="${tip%%$'\t'*}"
   [[ "$tip" == "$tip_sha"$'\t'"refs/heads/${branch}" && "$tip_sha" =~ ^[0-9a-fA-F]{40}$ ]] \

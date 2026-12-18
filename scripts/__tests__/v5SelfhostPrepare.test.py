@@ -7,6 +7,7 @@ import json
 import os
 from pathlib import Path
 import re
+import shutil
 import signal
 import sqlite3
 import subprocess
@@ -170,6 +171,75 @@ class Prepared(unittest.TestCase):
         (self.repo / 'source').write_text('B')
         self.git('commit', '-qam', 'B')
         self.git('push', '-q', 'origin', 'HEAD')
+
+    def tip_reads(self, *outcomes):
+        # Only intercept the exact origin ref read. Unscripted calls read the real bare peer.
+        self.env['REAL_GIT'] = shutil.which('git')
+        self.env['PATH'] = f"{self.t}:{os.environ['PATH']}"
+        (self.t / 'outcomes').write_text('\n'.join(outcomes) + '\n')
+        shim = self.t / 'git'
+        shim.write_text(r"""#!/bin/bash
+set -eu
+if [[ "$*" == *" ls-remote --exit-code origin refs/heads/feat/v5-selfhost" ]]; then
+  echo read >>"$HOME/reads"
+  case "$(sed -n "$(wc -l <"$HOME/reads")p" "$HOME/outcomes")" in
+    offline)
+      echo partial-response
+      echo "fatal: unable to access 'https://github.com/example/repo.git/': Failed to connect to github.com port 443 after 271 ms: Couldn't connect to server" >&2
+      exit 128 ;;
+    timeout) exit 124 ;;
+    auth) echo "fatal: Authentication failed" >&2; exit 128 ;;
+    missing) exit 2 ;;
+    malformed) echo not-a-ref; exit 0 ;;
+  esac
+fi
+exec "$REAL_GIT" "$@"
+""")
+        shim.chmod(0o700)
+        return self.t / 'reads'
+
+    def test_post_build_disconnect_recovers_without_rebuilding(self):
+        reads = self.tip_reads('ok', 'offline')
+        self.prepare()
+        self.assertEqual(len(reads.read_text().splitlines()), 3)
+        self.assertTrue(self.receipt.is_file())
+        self.assertEqual(self.build_count(), 1)
+        self.assert_artifact_lock()
+
+    def test_post_build_outage_never_seals_from_local_head(self):
+        reads = self.tip_reads('ok', 'offline', 'offline', 'offline')
+        result = self.bash('selfhost_prepare_candidate "$SHA"', ok=False)
+        self.assertIn('cannot verify selfhost remote tip', result.stderr)
+        self.assertEqual(len(reads.read_text().splitlines()), 4)
+        self.assertEqual(self.build_count(), 1)
+        self.assertFalse(self.receipt.exists())
+        self.assert_artifact_lock()
+
+    def test_tip_retry_still_rejects_changed_peer(self):
+        self.advance()
+        reads = self.tip_reads('timeout')
+        result = self.bash('selfhost_prepare_assert_tip "$SHA"', ok=False)
+        self.assertIn('selfhost tip changed', result.stderr)
+        self.assertEqual(len(reads.read_text().splitlines()), 2)
+
+    def test_flip_disconnect_then_auth_failure_keeps_seal_and_stops(self):
+        self.prepare()
+        before = self.receipt.read_bytes()
+        reads = self.tip_reads('offline', 'auth')
+        result = self.bash('selfhost_prepared_enter_flip "$SHA"; touch "$T/live-write"', ok=False)
+        self.assertIn('cannot verify selfhost remote tip', result.stderr)
+        self.assertEqual(len(reads.read_text().splitlines()), 2)
+        self.assertEqual(self.receipt.read_bytes(), before)
+        self.assertFalse((self.t / 'live-write').exists())
+
+    def test_tip_identity_and_authorization_errors_are_not_retried(self):
+        for outcome in ('missing', 'auth', 'malformed'):
+            with self.subTest(outcome=outcome):
+                reads = self.tip_reads(outcome)
+                result = self.bash('selfhost_prepare_assert_tip "$SHA"', ok=False)
+                self.assertIn('cannot verify selfhost remote tip', result.stderr)
+                self.assertEqual(reads.read_text().splitlines(), ['read'])
+                reads.unlink()
 
     def test_prepare_under_previous_flip_lock_then_flip_owns_lock(self):
         holder = self.spawn('''
@@ -1060,11 +1130,17 @@ lease_train_finish() { echo "$1" >>"$T/events"; }
 INVOCATION_ID=fixture; LEASE_TRAIN_ID=fixture; OC_V5_LEASE_TRAIN_ID=fixture
 LEASE_DB=/var/lib/openclaude-v5-selfhost/lease.db
 timeout() {
+  if [[ "$*" == "-k 1s 8s git -c safe.directory=* -C $REPO_ROOT ls-remote --exit-code origin refs/heads/feat/v5-selfhost" ]]; then
+    echo bounded-tip >>"$T/tip-deadlines"
+    command timeout "$@"
+    return $?
+  fi
   [[ "$*" == "3 systemctl --no-block start openclaude-v5-selfhost-lease-worker.service" ]] || exit 91
   echo wake >>"$T/events"; return 1
 }
 cmd_deploy
 ''')
+        self.assertEqual((self.t / 'tip-deadlines').read_text().splitlines(), ['bounded-tip'] * 3)
         self.assertEqual((self.t / 'events').read_text().splitlines(),
                          ['begin', 'deploy-free', 'build', 'bind', 'cutover', 'committed', 'wake'])
 
