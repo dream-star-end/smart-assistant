@@ -76,15 +76,12 @@ export function useChatScroll({
     const anchor = archiveScrollAnchorRef.current;
     if (anchor) anchor.cancelled = true;
   }, []);
-  const pendingSendJumpRef = useRef(false);
-  // biome-ignore lint/correctness/useExhaustiveDependencies: scrollRef is stable ref from App()
-  const scrollToBottomOnSend = useCallback(() => {
-    pendingSendJumpRef.current = true;
-    cancelArchiveCorrection();
-    const el = scrollRef.current;
-    if (el) stick.jumpToBottom(el);
-    else stick.reset();
-  }, [stick, cancelArchiveCorrection]);
+  // Sending and publishing the transcript are separate events. Never jump
+  // to the previous tail while the new question is still outside the list.
+  const pendingSendJumpRef = useRef<{ id: string; queued: boolean } | null>(null);
+  const scrollToBottomOnSend = useCallback((messageId: string) => {
+    pendingSendJumpRef.current = { id: messageId, queued: false };
+  }, []);
   const markUserChatScroll = useCallback(
     (event?: ScrollKeyEventLike | { type: string }) => {
       if (
@@ -95,7 +92,7 @@ export function useChatScroll({
       ) {
         return;
       }
-      pendingSendJumpRef.current = false;
+      pendingSendJumpRef.current = null;
       stick.markUserIntent();
       cancelArchiveCorrection();
     },
@@ -124,7 +121,7 @@ export function useChatScroll({
     return () => ro.disconnect();
   }, [chatScrollParent, stick]);
   const beginDirectUserChatScroll = useCallback(() => {
-    pendingSendJumpRef.current = false;
+    pendingSendJumpRef.current = null;
     stick.beginDirectManipulation();
     cancelArchiveCorrection();
   }, [stick, cancelArchiveCorrection]);
@@ -160,7 +157,7 @@ export function useChatScroll({
     const el = scrollRef.current;
     if (!el) return;
     stick.onScroll(el);
-    if (!stick.following.current) pendingSendJumpRef.current = false;
+    if (!stick.following.current) pendingSendJumpRef.current = null;
     const anchor = archiveScrollAnchorRef.current;
     if (
       anchor && !anchor.cancelled && !anchor.restoring &&
@@ -173,6 +170,7 @@ export function useChatScroll({
   // 切会话:重置粘滞并瞬时跳底(历史回看从底部开始);同时清归档按钮子态与视口锚点。
   // biome-ignore lint/correctness/useExhaustiveDependencies: activeId 是切会话触发器,函数体不读它。
   useLayoutEffect(() => {
+    pendingSendJumpRef.current = null;
     stick.reset();
     scrollToChatBottom();
     setArchiveLoading(false);
@@ -184,6 +182,7 @@ export function useChatScroll({
       settleArchiveAnchor();
     };
   }, [activeId, scrollToChatBottom, settleArchiveAnchor, stick]);
+  const renderedMessages = demo ? messages : chat.getMessages(activeId);
   const activeSending = demo ? sending : wsSending;
   const wasSendingRef = useRef(activeSending);
   // 内容变更跟随:demo 走 messages/streamText/sending,真实路径走 version/wsSending。
@@ -192,12 +191,22 @@ export function useChatScroll({
   useLayoutEffect(() => {
     const turnJustCompleted = wasSendingRef.current && !activeSending;
     wasSendingRef.current = activeSending;
-    if (pendingSendJumpRef.current) {
-      pendingSendJumpRef.current = false;
-      const el = scrollRef.current;
-      if (el) stick.jumpToBottom(el);
-      else stick.reset();
-      return;
+    const pending = pendingSendJumpRef.current;
+    if (pending) {
+      const row = renderedMessages.find((message) => message.id === pending.id && message.role === "user");
+      if (row && "status" in row && row.status === "queued") {
+        pending.queued = true;
+      } else if (row) {
+        pendingSendJumpRef.current = null;
+        cancelArchiveCorrection();
+        const el = scrollRef.current;
+        if (el) stick.jumpToBottom(el);
+        else stick.reset();
+        return;
+      } else if (pending.queued) {
+        // Editing or deleting a queued message withdraws this send intent.
+        pendingSendJumpRef.current = null;
+      }
     }
     if (!stickToBottomRef.current) return;
     scrollToChatBottom();
@@ -207,14 +216,14 @@ export function useChatScroll({
       });
       return () => cancelAnimationFrame(raf);
     }
-  }, [messages, streamText, chat.version, wsSending, sending, activeSending, scrollToChatBottom, stick]);
+  }, [renderedMessages, streamText, chat.version, wsSending, sending, activeSending, scrollToChatBottom, stick, cancelArchiveCorrection]);
 
   // 归档「查看更早历史记录」:记录点击时屏幕里真实可见的消息行。前插渲染后持续把
   // 该行恢复到原位置；底部仍在增长的实时 Agent 响应不会污染这次校正。
   // biome-ignore lint/correctness/useExhaustiveDependencies: deps verbatim from App() (OCV5-472); archiveRequestTokenRef, archiveScrollAnchorRef, scrollRef, setArchiveError, setArchiveLoading, sockRef are App useState setter/useRef passed in, stable
   const onLoadOlderHistory = useCallback(async () => {
     if (demo || !activeId) return;
-    pendingSendJumpRef.current = false;
+    pendingSendJumpRef.current = null;
     stick.following.current = false;
     settleArchiveAnchor();
     const token = ++archiveRequestTokenRef.current;

@@ -1,6 +1,7 @@
 import { act, renderHook } from "@testing-library/react";
 import { describe, expect, test, vi } from "vitest";
 import type { Message } from "../lib/types";
+import type { ChatMessage } from "../lib/chat/model";
 import { useChatScroll } from "./useChatScroll";
 import type { UseChatSocket } from "./useChatSocket";
 
@@ -37,9 +38,10 @@ function makeScroller(initial: { scrollHeight: number; clientHeight: number; scr
   };
 }
 
-function makeFakeChat(version: number): UseChatSocket {
+function makeFakeChat(version: number, rows: ChatMessage[] = []): UseChatSocket {
   return {
     version,
+    getMessages: () => rows,
     loadOlderHistory: vi.fn(async () => ({ ok: true as const, loaded: 0 })),
     getSession: vi.fn(() => undefined),
   } as unknown as UseChatSocket;
@@ -69,7 +71,7 @@ describe("useChatScroll (U4)", () => {
           activeId: "s1",
           archiveLoading: false,
           ...deps,
-          chat: makeFakeChat(props.version),
+          chat: makeFakeChat(props.version, props.messages.map(({ id, role, content }) => ({ id, role, text: content, ts: 1 }))),
           chatScrollParent: el,
           demo: false,
           inWorkspace: false,
@@ -90,15 +92,71 @@ describe("useChatScroll (U4)", () => {
     expect(result.current.stickToBottomRef.current).toBe(false);
 
     act(() => {
-      result.current.scrollToBottomOnSend();
+      result.current.scrollToBottomOnSend("m2");
     });
+    expect(el.scrollTop).toBe(120);
+    rerender({ version: 2, wsSending: true, messages: [msg1] });
+    expect(el.scrollTop).toBe(120);
     el.scrollHeight = 1180;
     const msg2: Message = { id: "m2", role: "user", content: "follow up", createdAt: "10:01" };
-    rerender({ version: 2, wsSending: true, messages: [msg1, msg2] });
+    rerender({ version: 3, wsSending: true, messages: [msg1, msg2] });
 
     expect(result.current.stickToBottomRef.current).toBe(true);
     expect(el.scrollTop).toBe(780);
   });
+
+  test.each(["publish", "wheel", "touch", "session", "discard"] as const)(
+    "本次消息入队不抢滚动，只有匹配的上屏行可恢复跟随：%s",
+    (action) => {
+      const el = makeScroller({ scrollHeight: 1400, clientHeight: 400, scrollTop: 1000 });
+      const deps = makeStableDeps();
+      const scrollRef = { current: el };
+      const messages: Message[] = [];
+      const previous: ChatMessage = { id: "old", role: "user", text: "same", ts: 1 };
+      const next: ChatMessage = { ...previous, id: "new", ts: 2, status: "queued" };
+      const { result, rerender } = renderHook(
+        ({ id, version, rows }: { id: string; version: number; rows: ChatMessage[] }) =>
+          useChatScroll({
+            ...deps, activeId: id, archiveLoading: false, chat: makeFakeChat(version, rows),
+            chatScrollParent: el, demo: false, inWorkspace: false, messages, scrollRef,
+            sending: false, streamText: "", wsSending: true,
+          }),
+        { initialProps: { id: "s1", version: 1, rows: [previous] } },
+      );
+      const leave = () => {
+        el.scrollTop = 200;
+        result.current.onChatScroll();
+      };
+      act(() => {
+        leave();
+        result.current.scrollToBottomOnSend(next.id);
+      });
+      expect(el.scrollTop).toBe(200);
+      rerender({ id: "s1", version: 2, rows: [previous, { ...previous, id: "other" }] });
+      expect(el.scrollTop).toBe(200);
+      rerender({ id: "s1", version: 3, rows: [previous, next] });
+      expect(result.current.stickToBottomRef.current).toBe(false);
+      expect(el.scrollTop).toBe(200);
+      if (action === "discard") rerender({ id: "s1", version: 4, rows: [previous] });
+      if (action === "wheel") result.current.markUserChatScroll();
+      if (action === "touch") {
+        result.current.beginDirectUserChatScroll();
+        result.current.endDirectUserChatScroll();
+      }
+      const id = action === "session" ? "s2" : "s1";
+      if (action === "session") {
+        rerender({ id, version: 4, rows: [previous] });
+        act(leave);
+      }
+      el.scrollHeight = 1560;
+      const rows: ChatMessage[] = [previous, { ...next, status: "sending" }];
+      rerender({ id, version: 5, rows });
+      expect(el.scrollTop).toBe(action === "publish" ? 1160 : 200);
+      el.scrollHeight = 1720;
+      rerender({ id, version: 6, rows });
+      expect(el.scrollTop).toBe(action === "publish" ? 1320 : 200);
+    },
+  );
 
   test("非滚动按键（Ctrl+C 复制、按钮上按 Space）不会冻结流式与回合结束自动贴底", () => {
     const el = makeScroller({ scrollHeight: 1000, clientHeight: 400, scrollTop: 600 });
