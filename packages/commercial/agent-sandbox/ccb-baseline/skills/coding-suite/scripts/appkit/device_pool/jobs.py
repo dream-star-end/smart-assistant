@@ -68,6 +68,15 @@ def run_job(options,db,slots,job):
     require(has_avd or not (options.allow_install or options.apk or options.digest),'实体设备禁用批次安装')
     require(options.isolated and 1<=options.parallel<=db.capacity and 5<=options.timeout<=900
             and 0<=options.wait<=120, '需已授权隔离节点和有效并发、超时参数')
+    live=None
+    if (any(getattr(options,k,None) is not None for k in ('live_dir','live_seconds','plan','plan_digest'))
+            or getattr(options,'allow_control',False) or getattr(options,'sdk_stream',False)):
+        require(sys.platform=='linux','实时串流需要已授权 Linux KVM 节点')
+        from cast_session import configure, PlanError
+        try:
+            live=configure(options,selected)
+        except (ValueError,PlanError,OSError):
+            require(False,'请核对单一 KVM 槽、私有桥接目录、授权选项和计划摘要')
     state=options.state.resolve()
     require(not os.path.lexists(job) and not job.is_relative_to(state),'需要设备池目录外的新输出位置')
     if options.root:
@@ -75,7 +84,7 @@ def run_job(options,db,slots,job):
         require(not any(p.is_relative_to(root) or root.is_relative_to(p) for p in (state,job,KIT)),
                 '测试网页必须与设备池、输出目录、工具隔离')
     job.mkdir(mode=0o700,parents=True)
-    inputs={}
+    inputs={'planSha256':live.digest} if live and live.digest else {}
     with tempfile.TemporaryDirectory(dir=job) as tmp:
         tmp=Path(tmp)
         project=tmp/'web'
@@ -126,7 +135,7 @@ def run_job(options,db,slots,job):
                         (job/name).mkdir(mode=0o700)
                         screen=job/name/'foreground.png'
                     with tempfile.TemporaryDirectory(prefix='av-') as scratch:
-                        return run_avd(slot,apk,options.app,options.timeout,cancel,Path(scratch).resolve(),screen)
+                        return run_avd(slot,apk,options.app,options.timeout,cancel,Path(scratch).resolve(),screen,live)
             except Rejected:
                 return blocked('device_in_use'),True
 

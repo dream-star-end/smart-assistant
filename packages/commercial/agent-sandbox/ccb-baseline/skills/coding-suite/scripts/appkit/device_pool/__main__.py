@@ -21,6 +21,10 @@ def main():
     sub=parser.add_subparsers(dest='command',required=True)
     init=sub.add_parser('init')
     init.add_argument('--config',type=path)
+    view=sub.add_parser('preview',help='Open a private one-session viewer on loopback')
+    view.add_argument('--live-dir',type=path,required=True)
+    view.add_argument('--port',type=int,default=0)
+    view.add_argument('--duration',type=int,default=600)
     status=sub.add_parser('status')
     run=sub.add_parser('run')
     run.add_argument('--slot',action='append',required=True)
@@ -33,6 +37,13 @@ def main():
     run.add_argument('--require-kvm',action='store_true',
                      help='Require registered KVM-only Android slots; refuse auto or software fallback.')
     run.add_argument('--capture',action='store_true')
+    run.add_argument('--live-dir',type=path)
+    run.add_argument('--live-seconds',type=int)
+    run.add_argument('--sdk-stream',action='store_true',
+                     help='Use authenticated local Emulator SDK screenshots, Node 20+ required')
+    run.add_argument('--allow-control',action='store_true')
+    run.add_argument('--plan',type=path)
+    run.add_argument('--plan-digest')
     run.add_argument('--parallel',type=int,default=1)
     run.add_argument('--timeout',type=int,default=180)
     run.add_argument('--wait',type=int,default=0)
@@ -49,6 +60,11 @@ def main():
     for p in (init,status,run,review,recover):
         p.add_argument('--state',type=path,required=True)
     args=parser.parse_args()
+    if args.command=='preview':
+        require(sys.platform=='linux','需在 Linux 私有节点预览')
+        from cast_bridge import preview
+        preview(args.live_dir,args.port,args.duration)
+        return 0
     config=None
     if args.command=='init':
         config=read_config(args.config) if args.config else DEFAULT

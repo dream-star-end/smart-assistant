@@ -8,13 +8,18 @@ export const poolTargets = [
   { id: "harmony-device", label: "鸿蒙专属设备", detail: "前台只读" },
 ] as const;
 export type PoolTarget = typeof poolTargets[number]["id"];
+export type PoolMode = "batch" | "watch" | "manual" | "ai";
 export const poolStates = { passed: "通过", failed: "失败", blocked: "阻塞" } as const;
 const kinds = {
   web: "Web 浏览器", "android-avd": "Android AVD",
   "android-device": "Android 专属设备", "harmony-device": "鸿蒙专属设备",
 } as const;
 
-export function poolBrief(ids: PoolTarget[], parallel: 1 | 2, goal: string, requireKvm = true) {
+export function poolBrief(ids: PoolTarget[], parallel: 1 | 2, goal: string, requireKvm = true, mode: PoolMode = "batch") {
+  const live = mode !== "batch";
+  if (live && (ids.length !== 1 || ids[0] !== "android-avd" || parallel !== 1 || !requireKvm)) {
+    throw Error("实时串流需要独占一个 KVM 模拟器");
+  }
   const selected = poolTargets.filter(t => ids.includes(t.id)).map(t => t.label + "（" + t.detail + "）");
   return [
     "[应用开发 · 云端设备池] " + selected.join("、") + "，并发上限 " + parallel + "。",
@@ -25,6 +30,11 @@ export function poolBrief(ids: PoolTarget[], parallel: 1 | 2, goal: string, requ
       ? "Android AVD 强制 KVM：仅选 accel=kvm 的槽，run 加 --require-kvm；无法验证实际加速就报告阻塞，禁止回退到软件模拟。"
       : "Android AVD 可按节点已有配置运行，不要求硬件加速。没有运行证据时不得声称使用 KVM。"),
     ids.includes("android-avd") && "不得给日常会话容器提权或透传设备，不修改宿主权限。",
+    live && "仅在我授权查看画面后，使用 device_pool run --require-kvm --live-dir 指定本次私有目录。独立运行 preview 子命令，仅监听回环，走从简内置预览；禁止公开调试端口或转发 ADB。不得擅自留存画面。",
+    mode === "watch" && "实时只看：不授予操作权限，禁止触控或执行计划。",
+    mode === "manual" && "手动触控：单独确认授权后才加 --allow-control，由我在串流页接管；不执行 AI 计划。",
+    mode === "ai" && "AI 操作：由本次会话 AI 生成绑定目标 APK 的有限步骤和最终断言，先让我核对动作与 SHA-256 摘要。仅获准后使用 --plan 与 --plan-digest；由我在串流页点击执行一次。不开放手动触控，不得自行改计划或重放。",
+    live && "画面和操作权限不代表签名或安装授权。分别报告首帧、AI 断言（如有）、会话结束与设备释放情况。",
     "禁止开放公网、购买资源、上传源码或产物、安装 SDK 或操作未授权设备。遵守容量和租约，清理不明须隔离。交付脱敏批次 JSON，分别报告通过、失败、阻塞和租约清理结果。",
   ].filter(Boolean).join("\n");
 }
@@ -47,12 +57,14 @@ function state(value: unknown): keyof typeof poolStates {
 
 // Capability alone is not execution. Only count the worker's ordered, successful
 // checks through the running VM; a later app failure does not undo that evidence.
-const kvmStages = ["preflight", "kvm_api", "adb_server", "avd_boot", "kvm_active", "install", "launch", "foreground", "capture"];
+const kvmStages = ["preflight", "kvm_api", "adb_server", "avd_boot", "kvm_active", "install", "launch", "foreground"];
+const liveStages = ["stream", "autopilot", "interaction"];
 
 function hasKvmRun(checks: Map<string, boolean>, success: boolean) {
   const stages = [...checks.keys()];
   if (stages.pop() !== "cleanup" || !checks.has(success ? "foreground" : "install")) return false;
-  return stages.every((id, index) => id === kvmStages[index]
+  const expected = [...kvmStages, ...["capture", ...liveStages].filter(id => checks.has(id))];
+  return stages.every((id, index) => id === expected[index]
     && (checks.get(id) || index === stages.length - 1));
 }
 
@@ -74,9 +86,17 @@ function result(value: unknown) {
   }
   if (status === "passed") ensure(row.clean && checks.size > 0 && passed === checks.size);
   if (status === "failed") ensure(passed < checks.size);
+  const avd = row.kind === "android-avd";
+  const kvmActive = avd && hasKvmRun(checks, status === "passed");
+  // Web suites may name their own cases "stream": never promote those to device evidence.
+  const live = avd && liveStages.some(id => checks.has(id));
+  if (live) ensure(kvmActive && checks.has("stream"));
   return {
     slot: row.slot, kind: kinds[row.kind as keyof typeof kinds], state: status, clean: row.clean,
-    kvmActive: row.kind === "android-avd" && hasKvmRun(checks, status === "passed"),
+    kvmActive,
+    stream: live ? checks.get("stream") : undefined,
+    autopilot: live ? checks.get("autopilot") : undefined,
+    interaction: live ? checks.get("interaction") : undefined,
     elapsedMs: integer(row.elapsedMs), total: checks.size, passed, code: row.code,
   };
 }
@@ -93,6 +113,7 @@ export function readCloudPoolReport(text: string) {
     && Array.isArray(data.results) && data.results.length >= 1 && data.results.length <= 12);
   const rows = data.results.map(result);
   ensure(new Set(rows.map(row => row.slot)).size === rows.length);
+  if (rows.some(row => row.stream !== undefined)) ensure(rows.length === 1 && parallel === 1);
   const counts = { passed: 0, failed: 0, blocked: 0 };
   for (const row of rows) counts[row.state]++;
   ensure(status === (counts.failed ? "failed" : counts.blocked ? "blocked" : "passed"));

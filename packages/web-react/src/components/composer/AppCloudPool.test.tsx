@@ -4,7 +4,7 @@ import { afterEach, expect, test, vi } from "vitest";
 import { Composer } from "../Composer";
 import { ToastProvider } from "../ui";
 import { AppCloudPool } from "./AppCloudPool";
-import { readCloudPoolReport } from "./cloudPoolReport";
+import { poolBrief, readCloudPoolReport } from "./cloudPoolReport";
 
 afterEach(() => { cleanup(); localStorage.clear(); });
 
@@ -95,6 +95,86 @@ test("仅 AVD 目标出现 KVM 设置，手动取消后允许普通模式，重�
   fireEvent.click(avd);
   fireEvent.click(avd);
   expect(screen.getByLabelText(checkbox)).toBeChecked();
+});
+
+test("串流强制单个 KVM 模拟器，只看、手动、AI 互斥，关闭后恢复原选项", () => {
+  const onDraft = vi.fn();
+  render(<AppCloudPool onDraft={onDraft} onClose={vi.fn()} />);
+  const click = (label: string) => fireEvent.click(screen.getByLabelText(label));
+  const draft = screen.getByRole("button", { name: "生成云测任务" });
+  expect(screen.queryByLabelText("实时串流")).toBeNull();
+  click("Android AVD");
+  click("要求 KVM 硬件加速");
+  fireEvent.click(screen.getByRole("button", { name: "并发 2" }));
+  click("实时串流");
+  expect(screen.getByLabelText("只看画面")).toBeChecked();
+  expect(screen.getByLabelText("Web 手机")).toBeDisabled();
+  expect(screen.getByLabelText("Web 手机")).not.toBeChecked();
+  expect(screen.getByLabelText("要求 KVM 硬件加速")).toBeChecked();
+  expect(screen.getByLabelText("要求 KVM 硬件加速")).toBeDisabled();
+  expect(screen.getByRole("button", { name: "并发 2" })).toBeDisabled();
+  fireEvent.click(draft);
+  const view = onDraft.mock.calls[0][0];
+  for (const part of ["并发上限 1", "--require-kvm", "--live-dir", "preview", "内置预览", "只看", "须事先获准安装"]) {
+    expect(view).toContain(part);
+  }
+  expect(view).not.toMatch(/--allow-control|--plan|Web 手机/);
+  click("手动触控");
+  fireEvent.click(draft);
+  expect(onDraft.mock.calls[1][0]).toContain("--allow-control");
+  expect(onDraft.mock.calls[1][0]).not.toContain("--plan");
+  click("AI 操作");
+  expect(draft).toBeDisabled();
+  fireEvent.change(screen.getByLabelText("AI 操作目标（必填）"), { target: { value: "检查保存回执" } });
+  fireEvent.click(draft);
+  for (const part of ["检查保存回执", "--plan ", "--plan-digest", "核对动作", "点击执行一次"]) {
+    expect(onDraft.mock.calls[2][0]).toContain(part);
+  }
+  expect(onDraft.mock.calls[2][0]).not.toContain("--allow-control");
+  click("实时串流");
+  expect(screen.getByLabelText("Web 手机")).toBeChecked();
+  expect(screen.getByLabelText("要求 KVM 硬件加速")).not.toBeChecked();
+  expect(screen.getByRole("button", { name: "并发 2" })).toHaveAttribute("aria-pressed", "true");
+  fireEvent.click(draft);
+  expect(onDraft.mock.calls[3][0]).not.toMatch(/--live-dir|--allow-control|--plan/);
+  click("实时串流");
+  expect(screen.getByLabelText("只看画面")).toBeChecked();
+  click("Android AVD");
+  expect(screen.queryByLabelText("实时串流")).toBeNull();
+  expect(screen.getByLabelText("Web 手机")).toBeEnabled();
+  expect(() => poolBrief(["android-avd", "phone"], 1, "", true, "watch")).toThrow();
+  expect(() => poolBrief(["android-avd"], 2, "", true, "manual")).toThrow();
+  expect(() => poolBrief(["android-avd"], 1, "", false, "watch")).toThrow();
+});
+
+const cast = (...ids: string[]) => ({
+  ...kvm, checks: [...kvm.checks.slice(0, -1), ...ids.map(id => ({ id, passed: true })), kvm.checks[8]],
+});
+const liveReport = { ...batch, state: "passed", parallel: 1, results: [cast("capture", "stream", "autopilot", "interaction")] };
+
+test("串流、AI 断言和清理各自有据；拒绝错序、缺失首帧、并发或伪造前缀", () => {
+  const one = (row: typeof kvm) => read({ ...liveReport, results: [row] }).rows[0];
+  expect(one(cast("stream", "interaction"))).toMatchObject({ kvmActive: true, stream: true, autopilot: undefined, interaction: true });
+  expect(one({ ...cast("stream"), kind: "web" }).stream).toBeUndefined();
+  expect(one(kvm).autopilot).toBeUndefined();
+  for (const row of [cast("autopilot"), cast("interaction"), cast("stream", "capture"),
+    cast("stream", "interaction", "autopilot"), { ...kvm, checks: cast("stream").checks.slice(1) }]) {
+    expect(() => one(row)).toThrow();
+  }
+  expect(() => read({ ...liveReport, parallel: 2 })).toThrow();
+  expect(() => read({ ...liveReport, results: [cast("stream"), { ...green, slot: "web" }] })).toThrow();
+  const checks = cast("stream", "autopilot").checks.map(c => ({ ...c, passed: c.id !== "autopilot" }));
+  expect(read({ ...liveReport, state: "failed", results: [{ ...red, checks }] }).rows[0])
+    .toMatchObject({ kvmActive: true, stream: true, autopilot: false, interaction: undefined });
+});
+
+test("导入串流成功记录不授予操作权限", async () => {
+  render(<AppCloudPool onDraft={vi.fn()} onClose={vi.fn()} />);
+  chooseFile(liveReport);
+  await screen.findByText("串流首帧已核实");
+  expect(screen.getByText("AI 目标断言通过")).toBeInTheDocument();
+  expect(screen.getByText("会话正常结束")).toBeInTheDocument();
+  expect(screen.queryByLabelText("手动触控")).toBeNull();
 });
 
 test("独立展示已导入的结果与清理提示，不将外部数据传入对话", async () => {

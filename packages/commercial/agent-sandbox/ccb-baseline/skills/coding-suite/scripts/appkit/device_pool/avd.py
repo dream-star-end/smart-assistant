@@ -317,6 +317,7 @@ class _Job:
                  and all(p.is_file() and os.access(p,os.X_OK) for p in (emulator,self.adb_bin)),
                  'avd_sdk_missing')
         api,abi=_template(home,sdk,avds,self.name)
+        self.api=int(api)
         tmp=home/'tmp'
         tmp.mkdir(mode=0o700)
         self.private = _unused_port()
@@ -341,13 +342,24 @@ class _Job:
         self.children.append(self.server)
         self.wait_for(lambda:_owns(self.server,(self.private,)))
         self.advance('avd_boot')
-        self.emu=self.spawn([emulator,'-avd',self.name,'-ports',f'{self.port},{self.port+1}',
+        sdk_stream=self.live is not None and self.live.sdk
+        stream_args=[]
+        if sdk_stream:
+            self.sdk_port=_unused_port()
+            _require(self.sdk_port not in (*self.ports,self.private)
+                     and not _listeners((self.sdk_port,)),'avd_port_busy')
+            stream_args=['-grpc-use-token','-grpc',str(self.sdk_port)]
+        self.emu=self.spawn([emulator,*stream_args,'-avd',self.name,'-ports',f'{self.port},{self.port+1}',
                              '-read-only','-no-snapshot','-no-window','-no-audio','-no-boot-anim',
                              '-no-metrics','-gpu','swiftshader','-feature','-Vulkan',
                              '-feature','-NetsimWebUi','-feature','-NetsimCliUi','-feature','-WiFiPacketStream',
                              '-accel','on' if self.accel=='kvm' else self.accel,'-cores','2','-memory','1024'])
         self.children.append(self.emu)
         self.wait_for(lambda:_owns(self.emu,self.ports))
+        if sdk_stream:
+            from cast_sdk import connect_info
+            self.wait_for(lambda:_owns(self.emu,(self.sdk_port,)))
+            connect_info(self)  # Fail before APK installation if SDK auth is unavailable.
         self.wait_for(lambda:self.adb(['get-state'],timeout=8,optional=True)=='device')
         self.wait_for(lambda:self.adb(['shell','getprop','sys.boot_completed'],timeout=20,optional=True)=='1')
         self.assert_target()
@@ -389,6 +401,10 @@ class _Job:
                     break
             else:
                 raise _Stop('avd_capture_blank')
+        if self.live is not None:
+            _require(self.accel=='kvm','kvm_required')
+            from cast_session import Live
+            Live(self,self.live).run()
         self.advance('cleanup')
 
     def verify_foreground(self):
@@ -405,14 +421,14 @@ class _Job:
                 self.clean = False
         if self.children:
             try:
-                if _listeners((*self.ports,self.private)):
+                if _listeners((*self.ports,self.private,getattr(self,'sdk_port',None))):
                     self.clean=False
             except (OSError,_Stop,ValueError,IndexError):
                 self.clean=False
         return self.clean
 
 
-def run_avd(slot:dict, apk:Path, app:str, timeout:int, cancel:threading.Event, work:Path, capture=None)->tuple[dict,bool]:
+def run_avd(slot:dict, apk:Path, app:str, timeout:int, cancel:threading.Event, work:Path, capture=None, live=None)->tuple[dict,bool]:
     """Caller owns the slot + approved APK. Never return paths, identifiers or logs."""
     job=None
     clean=True
@@ -423,6 +439,7 @@ def run_avd(slot:dict, apk:Path, app:str, timeout:int, cancel:threading.Event, w
         _require(work.is_absolute() and work.resolve()==work and work.is_dir() and not any(work.iterdir()))
         job=_Job(slot,apk,app,timeout,cancel)
         job.capture=capture
+        job.live=live
         checks=job.checks
         with tempfile.TemporaryDirectory(dir=work) as temp:
             try:
