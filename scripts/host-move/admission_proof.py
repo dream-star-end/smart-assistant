@@ -14,7 +14,7 @@ def semantic(batch):
             "users": users}
 
 
-def admitted_restore(directory, authority, config, plan, seal, intent):
+def admitted_restore(directory, authority, config, plan, seal, intent, *, packet=False):
     fresh = checked_restore(directory, authority, config, plan, seal, intent)
     issuer = config["pins"]["authority"]
     batch = load_approved(directory / "volumes.json", directory / "volumes.sig", authority, issuer)
@@ -37,5 +37,5 @@ def admitted_restore(directory, authority, config, plan, seal, intent):
     check(canonical(receipt) == canonical(expected), "missing or stale PG admission")
     # The target independently signs this entire value as VERIFY evidence;
     # no user data, socket pathname or raw grants enter the external journal.
-    return digest(canonical({"domain": "oc-v5-admitted-restore/v1", "checkout": fresh,
-                             "receipt": expected}))
+    verified = {"domain": "oc-v5-admitted-restore/v1", "checkout": fresh, "receipt": expected}
+    return verified if packet else digest(canonical(verified))

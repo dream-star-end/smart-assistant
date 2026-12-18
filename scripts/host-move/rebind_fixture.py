@@ -1,4 +1,6 @@
 """Disposable application-shaped test data, only inside test_rebind.py's new network namespace."""
+from pathlib import Path
+
 FIXTURE = """
 CREATE TABLE public.users(id bigint PRIMARY KEY, status text NOT NULL, deleted_at timestamptz);
 CREATE TABLE public.compute_hosts(id uuid PRIMARY KEY, status text NOT NULL);
@@ -19,31 +21,9 @@ INSERT INTO public.agent_containers VALUES
  (52,5,NULL,'other',now(),'active','v3','docker');
 """
 
-# Test-only contract. Not a live schema installer.
-LEDGER = """
-CREATE TABLE public.v5_move_batches (
- receipt_sha256 text PRIMARY KEY CHECK (receipt_sha256 ~ '^[0-9a-f]{64}$'),
- instance_sha256 text NOT NULL CHECK (instance_sha256 ~ '^[0-9a-f]{64}$'),
- epoch bigint NOT NULL UNIQUE CHECK (epoch > 0),
- job_sha256 text NOT NULL UNIQUE CHECK (job_sha256 ~ '^[0-9a-f]{64}$'),
- source_host uuid NOT NULL,
- target_host uuid NOT NULL CHECK (target_host <> source_host),
- manifest_sha256 text NOT NULL UNIQUE CHECK (manifest_sha256 ~ '^[0-9a-f]{64}$'),
- batch_sha256 text NOT NULL UNIQUE CHECK (batch_sha256 ~ '^[0-9a-f]{64}$'),
- approval jsonb NOT NULL CHECK (jsonb_typeof(approval) = 'object'),
- user_count integer NOT NULL CHECK (user_count > 0),
- consumed_at timestamptz NOT NULL DEFAULT clock_timestamp()
-);
-CREATE TABLE public.v5_move_bindings (
- receipt_sha256 text NOT NULL REFERENCES public.v5_move_batches(receipt_sha256),
- user_id bigint NOT NULL CHECK(user_id > 0),
- prior_container_row bigint NOT NULL CHECK(prior_container_row > 0),
- prior_observed_us bigint NOT NULL,
- credential_sha256 text NOT NULL UNIQUE CHECK (credential_sha256 ~ '^[0-9a-f]{64}$'),
- physical jsonb NOT NULL CHECK(jsonb_typeof(physical)='object'
-   AND physical ?& ARRAY['data','proj','codex','userlocal','userconfig']),
- contents jsonb NOT NULL CHECK(jsonb_typeof(contents)='object'
-   AND contents ?& ARRAY['data','proj','codex','userlocal','userconfig']),
- PRIMARY KEY(receipt_sha256, user_id)
-);
-"""
+# Both namespace drills exercise the real application migration, not a
+# parallel test schema. The worker receives a read-only file binding.
+HERE = Path(__file__).resolve().parent
+LEDGER_PATH = (Path("/ledger.sql") if HERE == Path("/code") else
+               HERE.parents[1] / "packages/commercial/src/db/migrations/20261218194624_v5_move_ledger.sql")
+LEDGER = LEDGER_PATH.read_text()
