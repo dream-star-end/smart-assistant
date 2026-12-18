@@ -71,3 +71,10 @@ input {width:18px; height:18px; accent-color:var(--accent); flex:none}
   header {margin-bottom:14px}
   header small {letter-spacing:.08em}
 }
+#scenario .row {margin-top:12px;flex-wrap:wrap;gap:6px}
+#scenario button {padding-inline:10px}
+#scenario ol {max-height:180px; overflow:auto; padding-left:1.8em; font-size:14px; overflow-wrap:anywhere}
+#scenario ol:empty {display:none}
+#scenario li {padding-block:2px}
+#scenario li label {margin:0}
+#testMessage.error {color:var(--risk)}

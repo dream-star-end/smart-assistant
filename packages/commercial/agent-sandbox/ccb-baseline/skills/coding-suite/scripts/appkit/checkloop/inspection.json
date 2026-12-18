@@ -1,0 +1,228 @@
+{
+  "schema": "clarvy.web-test/1",
+  "cases": [
+    {
+      "id": "save_reload",
+      "steps": [
+        {
+          "op": "assertText",
+          "selector": "#list",
+          "value": "还没有记录"
+        },
+        {
+          "op": "fill",
+          "selector": "#place",
+          "value": "甲区"
+        },
+        {
+          "op": "fill",
+          "selector": "#note",
+          "value": "确认"
+        },
+        {
+          "op": "click",
+          "selector": "button[type=submit]"
+        },
+        {
+          "op": "assertText",
+          "selector": "#status",
+          "value": "已保存到本机"
+        },
+        {
+          "op": "reload"
+        },
+        {
+          "op": "assertCount",
+          "selector": "#list button",
+          "count": 1
+        },
+        {
+          "op": "click",
+          "selector": "#list button"
+        },
+        {
+          "op": "assertValue",
+          "selector": "#place",
+          "value": "甲区"
+        },
+        {
+          "op": "assertValue",
+          "selector": "#note",
+          "value": "确认"
+        }
+      ]
+    },
+    {
+      "id": "blank_place",
+      "steps": [
+        {
+          "op": "assertText",
+          "selector": "#list",
+          "value": "还没有记录"
+        },
+        {
+          "op": "fill",
+          "selector": "#place",
+          "value": "   "
+        },
+        {
+          "op": "click",
+          "selector": "button[type=submit]"
+        },
+        {
+          "op": "assertText",
+          "selector": "#status",
+          "value": "请填写地点"
+        },
+        {
+          "op": "assertCount",
+          "selector": "#list button",
+          "count": 0
+        }
+      ]
+    },
+    {
+      "id": "double_submit",
+      "steps": [
+        {
+          "op": "assertText",
+          "selector": "#list",
+          "value": "还没有记录"
+        },
+        {
+          "op": "fill",
+          "selector": "#place",
+          "value": "甲区"
+        },
+        {
+          "op": "doubleSubmit",
+          "selector": "#editor"
+        },
+        {
+          "op": "assertText",
+          "selector": "#status",
+          "value": "已保存到本机"
+        },
+        {
+          "op": "reload"
+        },
+        {
+          "op": "assertCount",
+          "selector": "#list button",
+          "count": 1
+        }
+      ]
+    },
+    {
+      "id": "save_then_new",
+      "steps": [
+        {
+          "op": "assertText",
+          "selector": "#list",
+          "value": "还没有记录"
+        },
+        {
+          "op": "fill",
+          "selector": "#place",
+          "value": "甲区"
+        },
+        {
+          "op": "submitThenClick",
+          "selector": "#editor",
+          "next": "#new"
+        },
+        {
+          "op": "assertCount",
+          "selector": "#list button",
+          "count": 1
+        },
+        {
+          "op": "fill",
+          "selector": "#place",
+          "value": "乙区"
+        },
+        {
+          "op": "click",
+          "selector": "button[type=submit]"
+        },
+        {
+          "op": "assertText",
+          "selector": "#status",
+          "value": "已保存到本机"
+        },
+        {
+          "op": "reload"
+        },
+        {
+          "op": "assertCount",
+          "selector": "#list button",
+          "count": 2
+        }
+      ]
+    },
+    {
+      "id": "update_existing",
+      "steps": [
+        {
+          "op": "assertText",
+          "selector": "#list",
+          "value": "还没有记录"
+        },
+        {
+          "op": "fill",
+          "selector": "#place",
+          "value": "原位置"
+        },
+        {
+          "op": "click",
+          "selector": "button[type=submit]"
+        },
+        {
+          "op": "assertText",
+          "selector": "#status",
+          "value": "已保存到本机"
+        },
+        {
+          "op": "assertCount",
+          "selector": "#list button",
+          "count": 1
+        },
+        {
+          "op": "click",
+          "selector": "#list button"
+        },
+        {
+          "op": "fill",
+          "selector": "#place",
+          "value": "修正位置"
+        },
+        {
+          "op": "click",
+          "selector": "button[type=submit]"
+        },
+        {
+          "op": "assertText",
+          "selector": "#status",
+          "value": "已保存到本机"
+        },
+        {
+          "op": "reload"
+        },
+        {
+          "op": "assertCount",
+          "selector": "#list button",
+          "count": 1
+        },
+        {
+          "op": "click",
+          "selector": "#list button"
+        },
+        {
+          "op": "assertValue",
+          "selector": "#place",
+          "value": "修正位置"
+        }
+      ]
+    }
+  ]
+}
