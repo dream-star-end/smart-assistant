@@ -8,9 +8,11 @@ import threading
 from session import Rejected
 
 ROOT = Path(__file__).resolve().parent
-FILES = {'/':('index.html','text/html; charset=utf-8'), '/lab.css':('lab.css','text/css'),
+FILES = {'/connect.html':('connect.html','text/html; charset=utf-8'),
+         '/connect.css':('connect.css','text/css'), '/connect.js':('connect.js','text/javascript'),
+         '/':('index.html','text/html; charset=utf-8'), '/lab.css':('lab.css','text/css'),
          '/lab.js':('lab.js','text/javascript')}
-OPS = {'/api/'+op: op for op in ('status','launch','install','frame','control','input','diagnostics','stop')}
+OPS = {'/api/'+op: op for op in ('devices','pair','open','status','launch','install','frame','control','input','diagnostics','stop')}
 
 
 class LabServer(ThreadingHTTPServer):

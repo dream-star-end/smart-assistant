@@ -78,6 +78,6 @@ python3 -B "$K" preview --root "$PROJECT" --target android --device "$SERIAL" \
 
 ## 06 真机调试
 
-「应用开发 → 真机调试」可下载仅含本机工具的 ZIP，详见 scripts/appkit/device_lab/README.md。与只读 preview 不同，device_lab 是开发者自己在独占测试机旁运行的临时控制台。不得在云端代连、要求用户回传临时链接、长期开启通道或自动批准设备操作。只用用户指定的设备与包名；无真机时明确标记未验证。
+「应用开发 → 真机调试」可下载仅含本机工具的 ZIP，详见 scripts/appkit/device_lab/README.md。Windows 用户解压后双击 device_lab/Start-Device-Lab.cmd，Mac/Linux 在本机运行 python3 -B "$K/device_lab" desktop。无线只允许用户指定的已授权私网 IPv4:连接端口；Android 首次在本机向导手动配对，不索取配对码、开启端口、扫描网络、代操作或断开其他连接。与只读 preview 不同，device_lab 是开发者自己在独占测试机旁运行的临时控制台。不得在云端代连、要求用户回传临时链接、长期开启通道或自动批准设备操作。只用用户指定的设备与包名；无真机时明确标记未验证。
 - 本机执行 python3 -B "$K/device_lab" devices --target android 列出连接；open --target android --device "$ID" --app "$BUNDLE" --isolated 开启回环会话。鸿蒙改 harmony，先由开发者安装匹配设备的调试 HAP。
 - 明确授权首次安装 Android 时才在 open 添加 --artifact "$APK" --digest "$SHA" 并在本机再次确认；不升级覆盖。查看诊断只给关键词计数，不收集未脱敏原日志。结束后关闭服务与设备调试授权。
