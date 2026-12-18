@@ -342,7 +342,7 @@ describe("layoutShareCard", () => {
     const layout = layoutShareCard({ ...base, messages: [{ role: "assistant", text: "```\nconst a = 1\n```" }] }, measure);
     const rects = layout.ops.filter((o): o is Extract<typeof o, { t: "rect" }> => o.t === "rect");
     const card = rects.find((r) => r.stroke && r.w > 400);
-    const code = rects.find((r) => r.fill === "#f3f3f6");
+    const code = rects.find((r) => r.fill === "var(--share-card-code-bg)");
     expect(card && code).toBeTruthy();
     if (!card || !code) return;
     expect(code.y + code.h).toBeLessThanOrEqual(card.y + card.h - 16);

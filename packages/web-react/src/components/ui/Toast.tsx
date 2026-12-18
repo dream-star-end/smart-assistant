@@ -135,7 +135,7 @@ const TONE_STYLE: Record<ToastTone, { icon: ReactNode; badge: string; cls: strin
   error: {
     icon: <TriangleAlert size={14} strokeWidth={2.1} />,
     badge: "oc-icon-badge oc-icon-badge-danger",
-    cls: "border-danger/35 bg-elevated oc-toast-error text-danger",
+    cls: "bg-elevated oc-toast-error text-danger",
   },
   info: {
     icon: <Info size={14} strokeWidth={2.1} />,

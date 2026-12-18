@@ -5,7 +5,7 @@ export type Agent = {
   name: string
   /** lucide icon for built-in agents; market agents use avatarEmoji instead. */
   icon?: LucideIcon
-  /** tailwind gradient stops, e.g. "from-emerald-500 to-teal-600" */
+  /** semantic tailwind gradient stops, e.g. "from-success to-accent" */
   grad?: string
   /** market agent avatar (emoji); falls back to illustrated avatar/icon when absent. */
   avatarEmoji?: string | null
@@ -36,7 +36,7 @@ export const MAIN_AGENT: Agent = {
   id: 'main',
   name: '全能助手',
   icon: Sparkles,
-  grad: 'from-emerald-500 to-teal-600',
+  grad: 'from-success to-accent',
   avatarUrl: '/assets/experts/main.webp',
   description: '通用全能助手，内置工具齐全，可随时召唤专家、搭配技能与插件。',
   starters: [
@@ -113,7 +113,7 @@ export function agentFromApiRow(row: {
     name: row.name,
     avatarEmoji: row.avatarEmoji ?? null,
     avatarUrl: row.avatarUrl ?? null,
-    grad: 'from-violet-500 to-fuchsia-600',
+    grad: 'from-accent to-accent-strong',
     description: row.description ?? '',
     installed: row.installed,
     preset: row.preset,

@@ -39,8 +39,8 @@ export function readThemeVars(root: HTMLElement = document.documentElement): Rec
   return out;
 }
 
-/** 套件样式:变量给默认值(父页推送后覆盖),元素样式都用 :where() 保持零优先级,模型自己的样式总能盖过。 */
-export const EMBED_KIT_CSS = `:root{color-scheme:light;--oc-radius:14px;--oc-font:-apple-system,"PingFang SC","Hiragino Sans GB","Noto Sans SC","Microsoft YaHei","Segoe UI",sans-serif;--oc-bg:#f7f7f3;--oc-surface:#fff;--oc-fg:#1b1d18;--oc-muted:#5f645a;--oc-faint:#8a9086;--oc-line:rgba(0,0,0,.09);--oc-hover:rgba(0,0,0,.045);--oc-accent:#2f6f3e;--oc-accent-soft:rgba(47,111,62,.1);--oc-accent-fg:#fff}
+/** 套件样式:变量给系统语义默认值(父页推送站点 token 后覆盖),元素样式都用 :where() 保持零优先级,模型自己的样式总能盖过。 */
+export const EMBED_KIT_CSS = `:root{color-scheme:light;--oc-radius:14px;--oc-font:-apple-system,"PingFang SC","Hiragino Sans GB","Noto Sans SC","Microsoft YaHei","Segoe UI",sans-serif;--oc-bg:Canvas;--oc-surface:Canvas;--oc-fg:CanvasText;--oc-muted:color-mix(in srgb,CanvasText 72%,Canvas);--oc-faint:color-mix(in srgb,CanvasText 54%,Canvas);--oc-line:color-mix(in srgb,CanvasText 10%,transparent);--oc-hover:color-mix(in srgb,CanvasText 5%,transparent);--oc-accent:AccentColor;--oc-accent-soft:color-mix(in srgb,var(--oc-accent) 12%,transparent);--oc-accent-fg:AccentColorText}
 :root[data-theme=dark]{color-scheme:dark}
 :where(html,body){margin:0;background:transparent;color:var(--oc-fg);font:15px/1.6 var(--oc-font);-webkit-font-smoothing:antialiased}
 :where(*,*::before,*::after){box-sizing:border-box}
@@ -56,7 +56,7 @@ export const EMBED_KIT_CSS = `:root{color-scheme:light;--oc-radius:14px;--oc-fon
 .oc-links{display:flex;flex-wrap:wrap;gap:6px 16px;font-size:13px}
 .oc-links a,a.oc-link{color:var(--oc-accent);text-decoration:none;cursor:pointer}
 .oc-links a:hover,a.oc-link:hover{text-decoration:underline}
-.oc-card{background:var(--oc-surface);border:1px solid var(--oc-line);border-radius:var(--oc-radius);box-shadow:0 1px 2px rgba(0,0,0,.04),0 10px 30px -14px rgba(0,0,0,.16)}
+.oc-card{background:var(--oc-surface);border:1px solid var(--oc-line);border-radius:var(--oc-radius);box-shadow:0 1px 2px color-mix(in srgb,var(--oc-fg) 4%,transparent),0 10px 30px -14px color-mix(in srgb,var(--oc-fg) 16%,transparent)}
 .oc-btn{appearance:none;border:0;border-radius:10px;padding:8px 14px;background:var(--oc-accent);color:var(--oc-accent-fg);font:inherit;font-size:14px;cursor:pointer}
 .oc-muted{color:var(--oc-muted)}`;
 

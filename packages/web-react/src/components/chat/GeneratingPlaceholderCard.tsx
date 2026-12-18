@@ -133,6 +133,11 @@ export function GeneratingPlaceholderCard({
     };
     seed();
 
+    const particleHex = (() => {
+      const raw = getComputedStyle(canvas).getPropertyValue("--gen-particle-color").trim();
+      return /^#[0-9a-fA-F]{6}$/.test(raw) ? raw : "";
+    })();
+
     const draw = (t: number) => {
       ctx.clearRect(0, 0, w, h);
       for (const p of particles) {
@@ -148,12 +153,22 @@ export function GeneratingPlaceholderCard({
         const twinkle = 0.55 + 0.45 * Math.sin(t / 1000 * p.tw + p.ph);
         const alpha = Math.max(0, Math.min(1, p.a * twinkle));
         const g = ctx.createRadialGradient(p.x, p.y, 0, p.x, p.y, p.r * 3);
-        g.addColorStop(0, `rgba(190, 210, 255, ${alpha})`);
-        g.addColorStop(1, "rgba(190, 210, 255, 0)");
+        if (particleHex) {
+          const alphaHex = Math.round(alpha * 255)
+            .toString(16)
+            .padStart(2, "0");
+          g.addColorStop(0, `${particleHex}${alphaHex}`);
+          g.addColorStop(1, `${particleHex}00`);
+        } else {
+          ctx.globalAlpha = alpha;
+          g.addColorStop(0, "white");
+          g.addColorStop(1, "transparent");
+        }
         ctx.fillStyle = g;
         ctx.beginPath();
         ctx.arc(p.x, p.y, p.r * 3, 0, Math.PI * 2);
         ctx.fill();
+        if (!particleHex) ctx.globalAlpha = 1;
       }
       rafRef.current = requestAnimationFrame(draw);
     };
@@ -185,7 +200,7 @@ export function GeneratingPlaceholderCard({
             // 深色底：粒子发光基面（贴 image viewer 黑底质感，明暗主题一致）。
             // 色值收编为 styles.css 的 .gen-placeholder-canvas 单一权威。
             "relative overflow-hidden rounded-xl border shadow-soft gen-placeholder-canvas",
-            failed ? "border-danger/60" : "border-border",
+            failed ? "gen-placeholder-failed" : "border-border",
           )}
           style={{
             width: `min(100%, calc(18rem * ${ratio}))`,
