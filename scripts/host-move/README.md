@@ -171,6 +171,8 @@ the OS-native prerequisites. Neither path can promote the host.
 
 For cold preseed, WAL normalization and read-only target volume checkout,
 see [CAPTURE](CAPTURE.md). It does not grant write access.
+The separately authorized [new volume generation](MATERIALIZE.md) can populate
+a dedicated blank selfhost target before checkout. It does not attach users.
 
 [Target PG admission and startup evidence](REBIND.md) describes the next
 operator gate, isolated test contract and remaining service-level blockers.
