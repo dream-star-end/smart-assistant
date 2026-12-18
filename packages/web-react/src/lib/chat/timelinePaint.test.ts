@@ -13,7 +13,6 @@ import {
   measuredRangePx,
   medianPx,
   paintRangeCoversViewport,
-  prependPaintStart,
   revealWarmupSlice,
   rowHeightEstimatePx,
   selectPaintRange,
@@ -29,18 +28,6 @@ function keyAt(ids: string[]) {
 }
 
 describe("computePaintRange prefix sums", () => {
-  test("a prepend mounts just the prefix pixel budget, capped for compact rows", () => {
-    const heights = new Map<string, number>();
-    const start = (index: number, top = 0) => prependPaintStart(index, top, 700, String, heights, 200, 12);
-    expect(start(80)).toBe(75);
-    expect(start(80, 100)).toBe(74);
-    expect(start(3)).toBe(0);
-    heights.set("79", 1400);
-    expect(start(80)).toBe(79);
-    for (let i = 0; i < 80; i++) heights.set(String(i), 36);
-    expect(start(80)).toBe(68);
-  });
-
   test("stable or clearly changed ranges do not walk the whole history for hysteresis", () => {
     let reads = 0;
     const prev = { start: 260, end: 280 };

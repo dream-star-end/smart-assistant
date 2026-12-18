@@ -104,28 +104,6 @@ export function overscanPx(clientHeight: number): number {
   return Math.max(height, Math.round(PAINT_OVERSCAN_VIEWPORTS * height));
 }
 
-/** A local prepend already has a mounted viewport below the anchor. Only
- * mount the missing overscan above it synchronously, not a second full
- * window of new Markdown rows. Keep the old neighborhood as the upper bound. */
-export function prependPaintStart(
-  anchorIndex: number,
-  anchorTop: number,
-  clientHeight: number,
-  keyAt: (index: number) => string,
-  heights: Map<string, number>,
-  estimatePx: number,
-  limit: number,
-): number {
-  const floor = Math.max(0, anchorIndex - limit);
-  let start = anchorIndex;
-  let remaining = overscanPx(clientHeight) + Math.max(0, anchorTop);
-  while (start > floor && remaining > 0) {
-    start--;
-    remaining -= itemHeightPx(keyAt(start), heights, estimatePx) + ROW_GAP_PX;
-  }
-  return start;
-}
-
 /** Pin is in the painted span or within PAINT_MIN_ITEMS of either edge. */
 export function pinNearPaintRange(
   pin: number,
