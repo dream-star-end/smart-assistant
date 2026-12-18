@@ -1,0 +1,356 @@
+// OCV5-1378 Integration test for StudioWorkflowShell + StudioDirectorLive SSE + Studio IUI action bridge.
+
+import "@testing-library/jest-dom/vitest";
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
+import { createMemoryAuthSession } from "../../lib/authSession";
+
+vi.mock("../../lib/api", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../../lib/api")>();
+  return {
+    ...actual,
+    callWithRefresh: async (_auth: unknown, call: (token: string) => Promise<Response>) => call("token"),
+    bearerHeaders: (_token: string, json?: boolean) => ({
+      Authorization: "Bearer token",
+      ...(json ? { "content-type": "application/json" } : {}),
+    }),
+    assertAuthResponseCurrent: () => {},
+  };
+});
+
+import "../../appLazyViews";
+import { prefetchMarkdownImpl } from "../Markdown";
+import type { ProvidersView, StudioProjectView } from "../../lib/studio/types";
+import { StudioWorkspace } from "./StudioWorkspace";
+
+const PROJ_ID = "11111111-2222-4333-8444-555555555555";
+const NODE_P = "aaaaaaaa-1111-4111-8111-111111111111";
+const NODE_IMG = "bbbbbbbb-2222-4222-8222-222222222222";
+
+const PROVIDERS: ProvidersView = {
+  kinds: [
+    {
+      kind: "image",
+      state: "ready",
+      providers: [
+        {
+          id: "gpt-image",
+          label: "GPT Image",
+          state: "ready",
+          models: [{ id: "gpt-image-2", label: "GPT Image 2", ops: ["image.generate"], isDefault: true }],
+        },
+      ],
+    },
+    { kind: "video", state: "offline", providers: [{ id: "muse-video", label: "Muse", state: "offline", models: [] }] },
+    { kind: "voice", state: "ready", providers: [] },
+    { kind: "music", state: "ready", providers: [] },
+  ],
+};
+
+function makeWorkflowView(): StudioProjectView {
+  return {
+    project: {
+      id: PROJ_ID,
+      title: "赛博霓虹广告",
+      brief: "30 秒赛博朋克短片",
+      status: "draft",
+      autonomy: "confirm",
+      aspect: "16:9",
+      fps: 24,
+      targetSec: 30,
+      budgetCredits: "2000",
+      spentCredits: "120",
+      reservedCredits: "0",
+      settings: {},
+      rev: 1,
+      createdAt: "2026-12-18T00:00:00Z",
+      updatedAt: "2026-12-18T00:00:00Z",
+    },
+    shots: [],
+    lines: [],
+    assets: [],
+    takes: [],
+    events: [],
+    workflow: {
+      nodes: [
+        {
+          id: NODE_P,
+          projectId: PROJ_ID,
+          kind: "source_prompt",
+          label: "主视觉提示词",
+          position: { x: 40, y: 80 },
+          config: { text: "雨夜赛博街角霓虹倒影" },
+          status: "succeeded",
+          stale: false,
+          activeTakeId: null,
+          outputData: { text: "雨夜赛博街角霓虹倒影" },
+          lastError: null,
+          progress: 100,
+          progressLabel: "",
+          groupId: null,
+          createdAt: "2026-12-18T00:00:00Z",
+          updatedAt: "2026-12-18T00:00:00Z",
+        },
+        {
+          id: NODE_IMG,
+          projectId: PROJ_ID,
+          kind: "gen_image",
+          label: "首帧画面",
+          position: { x: 420, y: 80 },
+          config: { prompt: "", aspect: "16:9", provider: "gpt-image", model: "gpt-image-2" },
+          status: "idle",
+          stale: false,
+          activeTakeId: null,
+          outputData: null,
+          lastError: null,
+          progress: 0,
+          progressLabel: "",
+          groupId: null,
+          createdAt: "2026-12-18T00:00:00Z",
+          updatedAt: "2026-12-18T00:00:00Z",
+        },
+      ],
+      edges: [
+        {
+          id: "eeeeeeee-3333-4333-8333-333333333333",
+          projectId: PROJ_ID,
+          sourceNodeId: NODE_P,
+          sourcePort: "text",
+          targetNodeId: NODE_IMG,
+          targetPort: "text",
+        },
+      ],
+      timeline: { clips: [], audioTracks: [], subtitles: "burn", resolution: "1080p" },
+      directorTurns: [],
+    },
+    workflowTemplates: { builtins: [], mine: [] },
+  };
+}
+
+function sseResponse(events: Array<{ type: string; [k: string]: unknown }>): Response {
+  const encoder = new TextEncoder();
+  const payload = events.map((ev) => `event: ${ev.type}\ndata: ${JSON.stringify(ev)}\n\n`).join("");
+  const stream = new ReadableStream({
+    start(controller) {
+      controller.enqueue(encoder.encode(payload));
+      controller.close();
+    },
+  });
+  return new Response(stream, {
+    status: 200,
+    headers: { "content-type": "text/event-stream; charset=utf-8" },
+  });
+}
+
+describe("StudioWorkflowShell + StudioDirectorLive (OCV5-1378)", () => {
+  const auth = createMemoryAuthSession(() => {}, "token");
+  let patchCalls: unknown[];
+
+  beforeEach(async () => {
+    await prefetchMarkdownImpl();
+    patchCalls = [];
+    Object.defineProperty(window, "matchMedia", {
+      configurable: true,
+      writable: true,
+      value: vi.fn().mockImplementation((query: string) => ({
+        matches: false,
+        media: query,
+        addEventListener: vi.fn(),
+        removeEventListener: vi.fn(),
+      })),
+    });
+    vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockReturnValue(
+      new DOMRect(0, 0, 1280, 760),
+    );
+  });
+
+  afterEach(() => {
+    cleanup();
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+  });
+
+  test("renders WorkflowCanvas + Live Director Copilot, streams tool steps and applies Studio IUI patch card", async () => {
+    const view = makeWorkflowView();
+    const uiCardJson = JSON.stringify({
+      type: "studio_workflow_patch",
+      title: "追加图生视频节点",
+      summary: "把首帧画面接到图生视频节点",
+      estimatedCredits: 25,
+      nodes: [{ refId: "v1", kind: "gen_video", label: "动态镜头 01", config: { durationSec: 5 } }],
+      edges: [{ sourceNodeId: NODE_IMG, sourcePort: "image", targetRef: "v1", targetPort: "image" }],
+    });
+    const finalReply = `已为你准备好下游视频节点方案：\n\n\`\`\`ui\n${uiCardJson}\n\`\`\``;
+
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: string, init?: RequestInit) => {
+        const url = String(input);
+        const method = init?.method ?? "GET";
+        if (method === "POST" && url.endsWith("/director/stream")) {
+          return sseResponse([
+            { type: "turn_start", userTurnId: "u1", assistantTurnId: "a1", model: "gpt-6.3-astra" },
+            { type: "thinking_delta", stepId: "t1", delta: "先检查画布上的首帧节点状态…" },
+            {
+              type: "tool_start",
+              stepId: "s1",
+              tool: "inspect_workspace",
+              title: "读取工作流画布",
+              targetNodeIds: [NODE_IMG],
+              summary: "查看当前 2 个节点",
+            },
+            {
+              type: "tool_result",
+              stepId: "s1",
+              tool: "inspect_workspace",
+              ok: true,
+              summary: "已读取 2 个节点与 1 条连线",
+              targetNodeIds: [NODE_IMG],
+              durationMs: 120,
+            },
+            { type: "text_delta", delta: finalReply },
+            {
+              type: "turn_done",
+              assistantTurnId: "a1",
+              status: "done",
+              costCredits: "8",
+              steps: [
+                {
+                  id: "s1",
+                  kind: "tool",
+                  tool: "inspect_workspace",
+                  title: "读取工作流画布",
+                  status: "done",
+                  summary: "已读取 2 个节点与 1 条连线",
+                  targetNodeIds: [NODE_IMG],
+                  durationMs: 120,
+                  startedAt: 1000,
+                  finishedAt: 1120,
+                },
+              ],
+              text: finalReply,
+            },
+          ]);
+        }
+        if (method === "PATCH" && url.endsWith("/workflow")) {
+          const body = JSON.parse(String(init?.body ?? "{}"));
+          patchCalls.push(body);
+          return new Response(
+            JSON.stringify({
+              nodes: view.workflow!.nodes,
+              edges: view.workflow!.edges,
+              timeline: view.workflow!.timeline,
+              staleNodeIds: [],
+            }),
+            { status: 200, headers: { "content-type": "application/json" } },
+          );
+        }
+        if (method === "GET" && url.endsWith("/workflow")) {
+          return new Response(
+            JSON.stringify({
+              ...view.workflow!,
+              directorTurns: [
+                {
+                  id: "u1",
+                  projectId: PROJ_ID,
+                  role: "user",
+                  text: "帮我加一个图生视频节点",
+                  references: [],
+                  steps: [],
+                  status: "done",
+                  model: "",
+                  costCredits: "0",
+                  createdAt: "2026-12-18T00:00:01Z",
+                  updatedAt: "2026-12-18T00:00:01Z",
+                },
+                {
+                  id: "a1",
+                  projectId: PROJ_ID,
+                  role: "assistant",
+                  text: finalReply,
+                  references: [],
+                  steps: [
+                    {
+                      id: "s1",
+                      kind: "tool",
+                      tool: "inspect_workspace",
+                      title: "读取工作流画布",
+                      status: "done",
+                      summary: "已读取 2 个节点与 1 条连线",
+                      targetNodeIds: [NODE_IMG],
+                      durationMs: 120,
+                      startedAt: 1000,
+                      finishedAt: 1120,
+                    },
+                  ],
+                  status: "done",
+                  model: "gpt-6.3-astra",
+                  costCredits: "8",
+                  createdAt: "2026-12-18T00:00:02Z",
+                  updatedAt: "2026-12-18T00:00:02Z",
+                },
+              ],
+            }),
+            {
+              status: 200,
+              headers: { "content-type": "application/json" },
+            },
+          );
+        }
+        return new Response(JSON.stringify({ ok: true }), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        });
+      }),
+    );
+
+    render(
+      <StudioWorkspace
+        auth={auth}
+        projectId={PROJ_ID}
+        view={view}
+        page="board"
+        providers={PROVIDERS}
+        navigate={() => {}}
+        onEdit={() => {}}
+        onProject={() => {}}
+        onCycleTheme={() => {}}
+        dark={false}
+        reload={async () => {}}
+        refresh={() => {}}
+      />,
+    );
+
+    // Lands directly on the unified Workflow Canvas + Live Director Copilot
+    expect(screen.getByTestId("studio-canvas")).toBeInTheDocument();
+    expect(screen.getByTestId("studio-director-live")).toBeInTheDocument();
+    expect(screen.getByText("导演 Copilot")).toBeInTheDocument();
+    expect(screen.getByText("模型池 3/4")).toBeInTheDocument();
+
+    // Send a prompt to the live director
+    const textarea = screen.getByLabelText("导演指令");
+    fireEvent.change(textarea, { target: { value: "帮我加一个图生视频节点" } });
+    fireEvent.click(screen.getByRole("button", { name: "发送给导演" }));
+
+    // Verifies real-time tool process disclosure + interactive Studio IUI card rendered
+    await waitFor(
+      () => {
+        expect(screen.getByText("已完成 1 步工具调用")).toBeInTheDocument();
+        expect(screen.getByText("追加图生视频节点")).toBeInTheDocument();
+      },
+      { timeout: 10000 },
+    );
+
+    // Click "一键落画布" directly inside the Director's Intelligent UI card (after lazy IuiBlock mounts)
+    const applyBtn = await screen.findByRole("button", { name: /一键落画布/ }, { timeout: 10000 });
+    fireEvent.click(applyBtn);
+    await waitFor(() => {
+      expect(patchCalls.length).toBeGreaterThanOrEqual(1);
+    });
+
+    // Switch to editable Timeline Cut mode cleanly
+    fireEvent.click(screen.getByRole("button", { name: /时间轴精剪/ }));
+    expect(screen.getByText("保存剪辑")).toBeInTheDocument();
+    expect(screen.getByText("合成导出成片")).toBeInTheDocument();
+  });
+});

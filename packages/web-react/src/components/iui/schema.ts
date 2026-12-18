@@ -13,10 +13,25 @@ import { BILI_ALIASES, BILI_VALIDATORS, type BiliSpec } from "./biliSchema";
 import { BLOG_ALIASES, BLOG_VALIDATORS, type BlogSpec } from "./blogSchema";
 import { PLUGIN_ALIASES, PLUGIN_VALIDATORS, type PluginSpec } from "./pluginSchema";
 import { V2_ALIASES, V2_VALIDATORS, type V2Spec } from "./v2Schema";
+import {
+  STUDIO_WORKFLOW_ALIASES,
+  STUDIO_WORKFLOW_TYPES,
+  STUDIO_WORKFLOW_VALIDATORS,
+  type StudioWorkflowIuiSpec,
+} from "./studioWorkflowSchema";
 
 export type { IntradaySpec, KlineSpec, MarketSpec, QuoteSpec, StockListSpec } from "./marketSchema";
 export type { FeishuDocSpec, FeishuEventsSpec, PluginSpec, WeiboHotSpec, WeiboPostsSpec, ZhihuAnswersSpec, ZhihuHotSpec } from "./pluginSchema";
 export type { BrowserHandoffSpec, CitationsSpec, DeliverablesSpec, FlashcardsSpec, GovernanceApprovalSpec, PromptTemplateSpec, RunbookSpec, StoryboardSpec, V2Spec } from "./v2Schema";
+export type {
+  StudioAssetPickerSpec,
+  StudioNodeInspectorSpec,
+  StudioRunConsoleSpec,
+  StudioStoryboardProSpec,
+  StudioTakeCompareSpec,
+  StudioWorkflowIuiSpec,
+  StudioWorkflowPatchSpec,
+} from "./studioWorkflowSchema";
 
 export type Cell = string | number | null;
 
@@ -250,7 +265,8 @@ export type IuiSpec =
   | PluginSpec
   | BiliSpec
   | BlogSpec
-  | V2Spec;
+  | V2Spec
+  | StudioWorkflowIuiSpec;
 
 export type IuiType = IuiSpec["type"];
 
@@ -308,6 +324,8 @@ export const IUI_TYPES: readonly IuiType[] = [
   "blog_draft",
   "blog_status",
   "blog_published",
+  // OCV5-1378: 媒体工坊工作流与导演专属双向交互组件
+  ...STUDIO_WORKFLOW_TYPES,
 ];
 
 export type ValidateResult =
@@ -1250,6 +1268,7 @@ const VALIDATORS: Record<IuiType, (raw: Record<string, unknown>, ctx: Ctx) => Iu
   ...BILI_VALIDATORS,
   ...BLOG_VALIDATORS,
   ...V2_VALIDATORS,
+  ...STUDIO_WORKFLOW_VALIDATORS,
 };
 
 /** 常见别名(模型偶尔写成其它名字)。 */
@@ -1297,6 +1316,7 @@ const TYPE_ALIASES: Record<string, IuiType> = {
   ...BILI_ALIASES,
   ...BLOG_ALIASES,
   ...V2_ALIASES,
+  ...STUDIO_WORKFLOW_ALIASES,
 };
 
 export function resolveType(raw: unknown): IuiType | null {

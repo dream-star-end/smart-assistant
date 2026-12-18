@@ -40,6 +40,7 @@ import {
 import { qaGates } from './qa.js'
 import { failInterpret, runInterpret } from './runInterpret.js'
 import { failQa, runQa } from './runQa.js'
+import { executeWorkflowNodeTask, failWorkflowNodeTask } from '../workflow/runner.js'
 
 export const MAX_PROVIDER_ATTEMPTS = 3
 export const MAX_TASK_CLAIMS = 6
@@ -673,12 +674,13 @@ async function gate(deps: ExecuteDeps, task: StudioTask): Promise<boolean> {
     p?.status === 'done' &&
     ((task.kind === 'compose' && composePayload(task).reason === 'export') ||
       task.kind === 'interpret' ||
-      task.kind === 'creative')
+      task.kind === 'creative' ||
+      task.kind === 'workflow_node')
   if (
     !p ||
     p.deleted ||
     p.status === 'canceled' ||
-    p.status === 'failed' ||
+    (p.status === 'failed' && task.kind !== 'workflow_node') ||
     (p.status === 'done' && !exportOfDone)
   ) {
     const composeTake = task.kind === 'compose' ? composePayload(task).takeId : undefined
@@ -858,11 +860,13 @@ export async function executeTask(
     if (task.kind === 'compose') return await runCompose(deps, task)
     if (task.kind === 'qa') return await runQa(deps, task)
     if (task.kind === 'interpret') return await runInterpret(deps, task, signal)
+    if (task.kind === 'workflow_node') return await executeWorkflowNodeTask(deps, task, signal)
     throw new MediaProviderError('INVALID_TASK', false, `unknown task kind ${task.kind}`)
   } catch (err) {
     // A lost lease (or a timeout abort) belongs to the next holder; it must not write anything.
     if (err instanceof LeaseLostError || signal.aborted) throw err
     if (task.kind === 'creative') return await failCreative(deps, task)
+    if (task.kind === 'workflow_node') return await failWorkflowNodeTask(deps, task, err)
     await recover(deps, task, err)
   }
 }

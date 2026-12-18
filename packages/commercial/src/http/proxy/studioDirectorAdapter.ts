@@ -53,6 +53,9 @@ export function createStudioDirector(deps: CodexDriverDeps = {}): Required<
           for await (const event of result.events) {
             input.signal?.throwIfAborted()
             if (event.type === 'error') throw new GrokRunError(502, 'GROK_BAD_RESPONSE', 'director stream failed')
+            if (event.type === 'thinking_delta' && event.text) {
+              try { await input.onThinking?.(event.text) } catch (err) { throw new ResponsesDeltaError(err) }
+            }
             if (event.type === 'text_delta') {
               text += event.text
               try { await input.onDelta?.(event.text) } catch (err) { throw new ResponsesDeltaError(err) }

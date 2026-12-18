@@ -127,6 +127,13 @@ export interface StudioProjectView {
   events: StudioEvent[]
   /** OCV5-591 A2-1b-2: annotations the user sent (drafts stay in the tab until sent). */
   annotations?: StudioAnnotation[]
+  /** OCV5-1378: DAG workflow graph, editable timeline, and live director turns. */
+  workflow?: import('./workflowTypes').WorkflowGraphView
+  /** OCV5-1378: built-in & user-saved workflow templates. */
+  workflowTemplates?: {
+    builtins: import('./workflowTypes').WorkflowTemplate[]
+    mine: import('./workflowTypes').WorkflowTemplate[]
+  }
 }
 
 /** A sent annotation and what the director agent made of it (OCV5-593 FE-7b). */

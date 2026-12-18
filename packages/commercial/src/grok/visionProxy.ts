@@ -201,6 +201,7 @@ export interface AntigravityDirectorInput {
   prompt: string;
   image?: { mediaType: VisionMediaType; data: string };
   onDelta?: (delta: string) => Promise<void>;
+  onThinking?: (delta: string) => Promise<void>;
   signal?: AbortSignal;
   logger?: Logger;
 }
@@ -766,6 +767,7 @@ export interface GrokRunInput {
   billTo?: "user" | "platform";
   /** Text-only callers may persist incremental previews; callbacks are awaited in stream order. */
   onDelta?: (delta: string) => Promise<void>;
+  onThinking?: (delta: string) => Promise<void>;
   signal?: AbortSignal;
   /** Called after a successful upstream answer and before settlement (studio persists it first). */
   onResult?: (result: { text: string; usage: GrokVisionUsage; model: string; requestId: string }) => Promise<void>;
@@ -1204,6 +1206,7 @@ export function makeGrokRunner(deps: Omit<GrokVisionHandlerDeps, "identityRepo" 
           prompt: input.prompt,
           image: input.image,
           onDelta: !input.image ? input.onDelta : undefined,
+          onThinking: input.onThinking,
           signal: input.signal,
           logger: reqLog,
         });
