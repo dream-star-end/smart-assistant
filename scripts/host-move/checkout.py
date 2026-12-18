@@ -30,9 +30,25 @@ def hosts(document):
         check(parsed.int > 0 and str(parsed) == value, "invalid compute host UUID")
 
 
+def restore_scope(ctx, request, state):
+    validate_context(ctx)
+    check(request["domain"] == RESTORE and request["edition"] == ctx["edition"]
+          and request["source"] == ctx["source"] and request["identity"]["target"] == ctx["target"]
+          and request["release"] == ctx["release"] and sha(request["installation"])
+          and request["contextSha256"] == digest(canonical(ctx))
+          and ctx["planSha256"] == request["planSha256"]
+          and ctx["checkpoint"] == request["checkpoint"]
+          and ctx["fenceSha256"] == request["fenceSha256"]
+          and state["manifestSha256"] == request["manifestSha256"]
+          and state["phase"] == "restored" and state["canCutover"] is False
+          and state["job"] == digest(canonical(request) + b"\n")
+          and state["rehearsal"]["rosterSha256"] == digest(canonical(ctx["uids"]))
+          and sha(state["volumeSha256"]), "inconsistent restore or challenge")
+
+
 def scope(intent, ctx, request, state):
     seal = intent["seal"]
-    validate_context(ctx)
+    restore_scope(ctx, request, state)
     mode, edition = request["mode"], intent["edition"]
     check((edition, mode, ctx["edition"]) in (("selfhost", "standby", "selfhost"),
                                               ("commercial-drill", "rehearsal", "commercial")),
@@ -43,18 +59,9 @@ def scope(intent, ctx, request, state):
           and intent["nextEpoch"] == intent["epoch"]
           and all(sha(intent[k]) for k in ("job", "instance", "previous", "nonce", "request")),
           "wrong checkout challenge")
-    check(request["domain"] == RESTORE and request["edition"] == ctx["edition"]
-          and request["source"] == ctx["source"] and request["identity"]["target"] == ctx["target"]
-          and request["release"] == ctx["release"] and sha(request["installation"])
-          and request["contextSha256"] == digest(canonical(ctx))
-          and ctx["planSha256"] == intent["planSha256"] == request["planSha256"]
-          and seal["checkpoint"] == ctx["checkpoint"] == request["checkpoint"]
-          and seal["fenceSha256"] == ctx["fenceSha256"] == request["fenceSha256"]
-          and seal["manifestSha256"] == state["manifestSha256"] == request["manifestSha256"]
-          and state["phase"] == "restored" and state["canCutover"] is False
-          and state["job"] == digest(canonical(request) + b"\n")
-          and state["rehearsal"]["rosterSha256"] == digest(canonical(ctx["uids"]))
-          and sha(state["volumeSha256"]), "inconsistent restore or challenge")
+    check(ctx["planSha256"] == intent["planSha256"] and seal["checkpoint"] == ctx["checkpoint"]
+          and seal["fenceSha256"] == ctx["fenceSha256"]
+          and seal["manifestSha256"] == state["manifestSha256"], "inconsistent restore or challenge")
     until = min(request["expires"], intent["expires"])
     check(type(until) is int and time.time() < until <= time.time()+300,
           "expired or overlong checkout")
@@ -108,7 +115,8 @@ def check_batch(directory, key, issuer, intent):
     return digest(raw)
 
 
-def candidate(args):
+def restored_snapshot(args):
+    """Revalidate the signed transfer and independently installed kit before using either copy."""
     root = args.stage
     raw = read_metadata(args.request)
     issuer = pin(args.authority)
@@ -116,15 +124,12 @@ def candidate(args):
     request = json.loads(raw)
     ctx = json.loads(read_metadata(args.context))
     state = json.loads(read_metadata(root / "state.json"))
-    intent = json.loads(read_metadata(args.intent))
-    mapping = json.loads(read_metadata(args.hosts))
     target = request["identity"]
     check(raw == canonical(request) + b"\n" and request["authority"] == issuer
           and request["publisher"] != issuer and target["root"] == str(root)
           and target["rootDevice"] == root.stat().st_dev and target["rootInode"] == root.stat().st_ino
           and target["target"] == identity(), "wrong target approval")
-    scope(intent, ctx, request, state)
-    hosts(mapping)
+    restore_scope(ctx, request, state)
     # The mutable local receipt is never a trust root. Reverify the signed
     # snapshot and recompute its five-role digests, not just the target files.
     check(pin(args.publisher) == request["publisher"], "snapshot trust drift")
@@ -136,6 +141,16 @@ def candidate(args):
           == request["manifestSha256"], "changed snapshot")
     check(volume_digest(snapshot / "payload/volumes", ctx["uids"]) == state["volumeSha256"],
           "volume proof differs from signed snapshot")
+    return ctx, request, state
+
+
+def candidate(args):
+    root = args.stage
+    ctx, request, state = restored_snapshot(args)
+    intent = json.loads(read_metadata(args.intent))
+    mapping = json.loads(read_metadata(args.hosts))
+    scope(intent, ctx, request, state)
+    hosts(mapping)
     if request["mode"] == "standby":
         check(args.volumes is None and ctx["source"] != identity(), "standby requires local Docker")
         layout = read_docker(ctx["uids"])
