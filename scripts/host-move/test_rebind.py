@@ -17,7 +17,7 @@ if INSIDE:
 
 from rebind import admission, confirmed
 from database_proof import collect, TABLES
-from rebind_fixture import FIXTURE, LEDGER
+from rebind_fixture import FIXTURE, LEDGER, LEDGER_PATH
 from rebind_store import LIFECYCLE, consume, pg, prepare, readback
 from restore_lab import BIN, ENV, sandbox
 from snapshot import Refused, check
@@ -77,7 +77,7 @@ class Transactions(unittest.TestCase):
         tool("createdb", DB)
         extra = "".join("CREATE TABLE public." + name + "(id BIGINT PRIMARY KEY);"
                         for name in TABLES if name not in ("users", "agent_containers"))
-        write(FIXTURE + LEDGER + extra)
+        write("CREATE ROLE openclaude_app NOLOGIN;"+FIXTURE + LEDGER + extra)
         self.batch = fixture()
         self.issuer = sha()
 
@@ -86,6 +86,11 @@ class Transactions(unittest.TestCase):
         return admission(self.batch, self.issuer, cluster, owners, collect(DB)["contentSha256"]), owners
 
     def test_consume_once_readback(self):
+        for table in ("v5_move_batches", "v5_move_bindings"):
+            privileges = pg(*CONN, f"""SELECT jsonb_build_array(
+                has_table_privilege('openclaude_app','public.{table}','SELECT'),
+                has_table_privilege('openclaude_app','public.{table}','INSERT,UPDATE,DELETE,TRUNCATE'));""")
+            self.assertEqual(privileges, [[True, False]])
         a, owners = self.prep()
         self.assertEqual([o["row"] for o in owners], [2, 5])
         self.assertFalse(readback(*CONN, a, self.batch)["consumed"])
@@ -172,7 +177,7 @@ def run():
             work.mkdir(mode=0o700)
             objects.mkdir(mode=0o700)
             cmd = sandbox(work, objects)
-            cmd[-4:-4] = ["--ro-bind", str(HERE), "/code"]
+            cmd[-4:-4] = ["--ro-bind", str(HERE), "/code", "--ro-bind", str(LEDGER_PATH), "/ledger.sql"]
             cmd[-1] = "/code/test_rebind.py"
             sp.run([*cmd, "-v", "Transactions."+name], env=ENV, cwd="/", check=True, timeout=150)
     print("disposable clusters verified:", len(names))

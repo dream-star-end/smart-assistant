@@ -169,6 +169,10 @@ export const PERMANENT_AUDIT_TABLES: readonly string[] = ["admin_audit"] as cons
  * 任一 ops-ledger 表若被误加进删除政策或与合规永久表重名,resolveRetentionPolicies 抛错拒启。
  */
 export const PERMANENT_OPS_LEDGER_TABLES: readonly string[] = [
+  // OCV5-1381: keep consumed epochs and per-user volume proofs together.
+  // Expiring either would lose replay protection or the restored startup baseline.
+  "v5_move_batches",
+  "v5_move_bindings",
   // OCV5-746 / OCV5-749: native usage boundaries, turn receipt uniqueness, and drift
   // verification run + alert deduplication ledgers must survive master restarts.
   "remote_native_threads",

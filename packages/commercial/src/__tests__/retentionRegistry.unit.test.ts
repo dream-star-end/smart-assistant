@@ -15,6 +15,13 @@ const historical = "model_pricing_0903_cw_backup";
 const metadata = HISTORICAL_MANUAL_TABLES[historical]!;
 const clean = { undeclared: [], phantom: [] };
 
+test("host move receipts and bindings are required permanent ledgers (OCV5-1381)", () => {
+  for (const table of ["v5_move_batches", "v5_move_bindings"]) {
+    assert.equal(RETENTION_REGISTRY[table]?.kind, "permanent-ledger", table);
+    assert.ok(FRESH_RETENTION_TABLES.includes(table), table);
+  }
+});
+
 describe("retention source presence contract (OCV5-180)", () => {
   test("only the exact historical table is optional on fresh installs, never other backups", () => {
     assert.deepEqual(Object.keys(HISTORICAL_MANUAL_TABLES), [historical]);

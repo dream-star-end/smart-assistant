@@ -75,3 +75,17 @@ def consume(journal, request, proofs):
     journal.append("startup", item, int(time.time()))
     return {"event": journal.head, "epoch": journal.state["epoch"],
             "consumed": True, "canCutover": False}
+
+
+def master_proof(journal, request, decision):
+    # The CLI serializes this only after the SQLite COMMIT succeeds. The
+    # independent authority signs exactly these canonical bytes off-target.
+    activation = journal.activation
+    check(journal.config["edition"] == "selfhost" and decision["consumed"] is True
+          and request["boot"] in journal.boots and decision["event"] == journal.head
+          and request["activation"] == activation and sha(activation.get("receipt"))
+          and time.time() < request["expires"], "no live master decision")
+    return {"domain": "oc-v5-master-start/v1", "boot": request["boot"],
+            "instance": journal.config["instance"], "job": activation["job"],
+            "epoch": activation["epoch"], "target": activation["target"],
+            "receipt": activation["receipt"], "expires": request["expires"], "event": journal.head}

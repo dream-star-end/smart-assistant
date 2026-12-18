@@ -34,6 +34,8 @@ import {
 } from "./account-pool/groups.js";
 import { configRegistry } from "./configRegistry/index.js";
 import { V3_CONTAINER_PORT } from "./agent-sandbox/v3supervisor.js";
+import { verifyHostMoveBeforeStart } from "./agent-sandbox/v3supervisor/hostMoveStartup.js";
+import { getPool } from "./db/index.js";
 import { cursorExternalApiOutboxDirForFlavor } from "./billing/cursorExternalApiOutbox.js";
 import { configureModelAvailability } from "./billing/modelAvailability.js";
 import { CommercialBootstrapRegistry } from "./bootstrap/moduleRegistry.js";
@@ -150,6 +152,10 @@ export async function registerCommercial(
   const controlPlaneEnabled = resolveControlPlaneLeader(process.env, runtimeChannel);
 
   validateV5FollowerGuards(runtimeChannel, process.env);
+
+  if (runtimeChannel === "v5" && flavorIdentity.status === "ok" && flavorIdentity.flavor === "selfhost") {
+    await verifyHostMoveBeforeStart(getPool());
+  }
 
   const autoMigrateEffective = await runAutoMigrationsIfEnabled({
     controlPlaneEnabled,

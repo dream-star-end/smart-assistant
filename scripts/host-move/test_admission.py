@@ -16,7 +16,7 @@ if str(HERE) == "/code":
 from admission_proof import admitted_restore
 from proofs import pin, signed
 from rebind import admission
-from rebind_fixture import LEDGER
+from rebind_fixture import LEDGER, LEDGER_PATH
 from rebind_store import consume, prepare, readback
 from restore_lab import ENV, sandbox
 from snapshot import canonical, check
@@ -59,7 +59,7 @@ def exercise(case, stage, root, evidence, cfg, plan, seal, intent):
         work.mkdir(mode=0o700)
         objects.mkdir(mode=0o700)
         cmd = sandbox(work, objects)
-        for src, dst in ((HERE, "/code"), (stage/"snapshot/payload/db.dump", "/frozen.dump"),
+        for src, dst in ((HERE, "/code"), (LEDGER_PATH, "/ledger.sql"), (stage/"snapshot/payload/db.dump", "/frozen.dump"),
                          (root/"issuer.pub", "/issuer.pub"), (evidence/"volumes.json", "/batch"),
                          (evidence/"volumes.sig", "/batch.sig"), (evidence/"baseline", "/baseline")):
             cmd[-4:-4] = ["--ro-bind", str(src), dst]

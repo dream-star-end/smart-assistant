@@ -79,6 +79,7 @@ class Journal:
         self.completed, self.intents = {}, {}
         self.fence = None
         self.activation, self.admitted, self.boots = None, None, set()
+        self.pg_receipt = None
         for seq, raw, head in db.execute("SELECT seq,body,hash FROM events ORDER BY seq"):
             event = json.loads(raw)
             check(seq == self.seq + 1 and event["previous"] == self.head and
@@ -110,7 +111,7 @@ class Journal:
             action = self.pending["action"]
             self.state = transition(self.config, self.state, action, self.pending["data"], at)
             if action in ("fence", "abort"):
-                self.activation, self.admitted = None, None
+                self.activation, self.admitted, self.pg_receipt = None, None, None
             if action == "fence":
                 self.fence = head
             if action == "verify":
@@ -118,10 +119,19 @@ class Journal:
                 role = "first" if self.config["first"] == target else "second"
                 self.admitted = (item["proofs"][role]["evidenceSha256"]
                                  if self.pending.get("admissionVersion") == 1 else None)
+                packet = item.get("targetEvidence")
+                if packet is not None:
+                    check(packet["domain"] == "oc-v5-admitted-restore/v1"
+                          and digest(canonical(packet)) == self.admitted
+                          and packet["receipt"]["epoch"] == self.state["epoch"]
+                          and sha(packet["receipt"]["receiptSha256"]), "wrong admission proof")
+                    self.pg_receipt = packet["receipt"]["receiptSha256"]
             if action == "commit" and sha(self.admitted):
                 self.activation = {"target": self.state["writer"], "epoch": self.state["epoch"],
                                    "job": self.state["plan"]["job"], "grant": head,
                                    "admission": self.admitted}
+                if self.pg_receipt:
+                    self.activation["receipt"] = self.pg_receipt
             if self.state["phase"] == "ready":
                 self.fence = None
             self.completed[item["request"]] = {"event": head, "epoch": self.state["epoch"],
@@ -212,15 +222,17 @@ class Journal:
         if request in self.completed:
             return self.completed[request]
         check(self.pending and self.pending["request"] == request, "no matching intent")
+        item = {"request": request, "proofs": proofs}
         if self.pending["action"] == "commit":
-            check(sha(self.admitted), "missing current target admission")
+            check(sha(self.admitted) and sha(self.pg_receipt), "missing current target admission")
         if self.pending["action"] == "verify":
             check(self.pending.get("admissionVersion") == 1, "new verify challenge required")
             check(restore is not None, "missing recovery evidence")
             role = "first" if self.config["first"] == self.state["plan"]["target"] else "second"
-            expected = admitted_restore(restore, self.keys / "authority.pub", self.config,
-                                       self.state["plan"], self.state["seal"], self.pending)
-            check(proofs.get(role, {}).get("evidenceSha256") == expected,
+            packet = admitted_restore(restore, self.keys / "authority.pub", self.config,
+                                      self.state["plan"], self.state["seal"], self.pending, packet=True)
+            item["targetEvidence"] = packet
+            check(proofs.get(role, {}).get("evidenceSha256") == digest(canonical(packet)),
                   "target did not attest this restore")
         if self.pending["action"] in ("commit", "abort"):
             # Revalidate the entire endorsement chain before changing owners.
@@ -228,7 +240,7 @@ class Journal:
         self.verify(proofs)
         now = int(time.time())
         check(now < self.pending["expires"], "fresh readback required")
-        self.append("finish", {"request": request, "proofs": proofs}, now)
+        self.append("finish", item, now)
         return self.completed[request]
 
 
@@ -281,6 +293,7 @@ def main():
     challenge.add_argument("--epoch", required=True, type=int)
     challenge.add_argument("--boot", required=True)
     guard = subs.add_parser("startup-check")
+    guard.add_argument("--master-proof", action="store_true")
     guard.add_argument("--challenge", type=Path, required=True)
     guard.add_argument("--proofs", type=Path, required=True)
     args = p.parse_args()
@@ -294,8 +307,11 @@ def main():
         if args.command == "startup-challenge":
             return startup_guard.challenge(journal, args.node, args.epoch, args.boot)
         if args.command == "startup-check":
-            return startup_guard.consume(journal, json.loads(read_metadata(args.challenge)),
-                                         json.loads(read_metadata(args.proofs)))
+            request = json.loads(read_metadata(args.challenge))
+            decision = startup_guard.consume(journal, request, json.loads(read_metadata(args.proofs)))
+            if args.master_proof:
+                return startup_guard.master_proof(journal, request, decision)
+            return decision
         if args.command == "begin":
             data = json.loads(read_metadata(args.data)) if args.data else {}
             return journal.begin(args.action, args.request, args.previous, data)

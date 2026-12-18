@@ -21,6 +21,20 @@ from snapshot import Refused, canonical, check, digest, private_dir, read_metada
 DOMAIN = "oc-v5-offline-pg-admission/v1"
 
 
+def bindings_hash(batch, owners):
+    # A JSONB -> JS round trip cannot retain 64-bit inode/ns numbers.
+    # The Supervisor reads exactly this sorted, decimal-string projection.
+    rows = []
+    for owner in owners:
+        item = batch["users"][str(owner["uid"])]
+        physical = {role: {k: str(v) if k in ("device", "inode", "changedNs") else v
+                           for k, v in root.items()} for role, root in item["physical"].items()}
+        rows.append({"uid": owner["uid"], "row": owner["row"], "stamp": owner["stamp"],
+                     "credential": item["credentialSha256"], "contents": item["contents"],
+                     "physical": physical})
+    return digest(canonical(rows))
+
+
 def admission(batch, issuer, cluster, owners, content):
     hosts({k: batch[k] for k in ("sourceHost", "targetHost")})
     check(batch["mode"] in ("standby", "rehearsal") and batch["source"] != batch["target"]
@@ -32,7 +46,8 @@ def admission(batch, issuer, cluster, owners, content):
     scope = {k: batch[k] for k in ("instance", "job", "source", "target", "sourceHost",
                                    "targetHost", "epoch", "intentSha256", "expires", "mode")}
     return {**scope, "domain": DOMAIN, "cluster": cluster, "issuer": issuer, "contentSha256": content,
-            "ownersSha256": digest(canonical(owners)), "batchSha256": digest(canonical(batch)+b"\n"),
+            "ownersSha256": digest(canonical(owners)), "bindingsSha256": bindings_hash(batch, owners),
+            "batchSha256": digest(canonical(batch)+b"\n"),
             "manifestSha256": batch["seal"]["manifestSha256"], "users": len(owners)}
 
 
@@ -49,7 +64,7 @@ def confirmed(approval, issuer, batch):
     check(approval["domain"] == DOMAIN and approval["issuer"] == issuer
           and approval["batchSha256"] == digest(canonical(batch)+b"\n")
           and approval["manifestSha256"] == batch["seal"]["manifestSha256"]
-          and sha(approval["contentSha256"]) and sha(approval["ownersSha256"]) and approval["users"] == len(batch["users"])
+          and sha(approval["bindingsSha256"]) and sha(approval["contentSha256"]) and sha(approval["ownersSha256"]) and approval["users"] == len(batch["users"])
           and all(approval[k] == batch[k] for k in ("instance", "job", "source", "target",
                   "sourceHost", "targetHost", "epoch", "intentSha256", "expires", "mode")),
           "approval binding mismatch")

@@ -42,6 +42,7 @@ import { closePool, createPool, getPool, resetPool, setPoolOverride } from "../d
 import { DataHostUnavailableError } from "../compute-pool/types.js";
 import { makeV3EnsureRunning } from "../agent-sandbox/v3ensureRunning.js";
 import { runMigrations } from "../db/migrate.js";
+import { verifyHostMoveBeforeStart } from "../agent-sandbox/v3supervisor/hostMoveStartup.js";
 import { query } from "../db/queries.js";
 
 const TEST_DB_URL =
@@ -215,6 +216,24 @@ describe("selfhost volume continuity — actual admission transactions", () => {
     const retire = () => query("UPDATE agent_containers SET state='vanished' WHERE id=$1", [first.containerId]);
     return { machine, deps, retire };
   }
+
+  test("empty move ledger permits ordinary boot but never transfers ownership", async t => {
+    if (skip(t)) return;
+    const checkEmpty = async () => {
+      const { rows } = await query(`SELECT (SELECT COUNT(*) FROM public.v5_move_batches)::int AS batches,
+        (SELECT COUNT(*) FROM public.v5_move_bindings)::int AS bindings`);
+      assert.deepEqual(rows, [{ batches: 0, bindings: 0 }]);
+    };
+    await checkEmpty();
+    await verifyHostMoveBeforeStart(getPool());
+    const { deps, retire } = await firstBoot();
+    await retire();
+    await assert.rejects(
+      provisionV3Container({ ...deps, selfHostId: "22222222-2222-2222-2222-222222222222" }, uid),
+      DataHostUnavailableError,
+    );
+    await checkEmpty();
+  });
 
   test("a moved Master must not inspect a foreign active container as local or retire it", async t => {
     if (skip(t)) return;

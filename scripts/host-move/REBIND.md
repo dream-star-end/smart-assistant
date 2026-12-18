@@ -3,9 +3,9 @@
 This stage is **not a service installer or a promotion command**. The supported
 test path restores synthetic data on PG16 in an isolated namespace. A machine
 with an ordinary OS cluster or a restored application without the dedicated
-ledger must fail closed. The application DB migration and Supervisor/runtime
-wiring are separate rollout steps. Do not run the test fixture against an
-instance. The original supervisor continues to refuse a foreign host.
+ledger must fail closed. The additive application migration and [master barrier](MASTER.md) are
+required. Do not run the test fixture against an instance. Ordinary
+supervisor admission continues to refuse a foreign host.
 
 ## Assumptions and ordering
 
@@ -32,9 +32,9 @@ instance. The original supervisor continues to refuse a foreign host.
    production DB names, URLs and environment-supplied libpq options are not
    accepted. Pin the controller, keys and cluster independently of the data.
 4. The application schema must include the versioned v5_move_batches and
-   v5_move_bindings tables. They are NOT created by the adapter. Their test
-   contract is restricted to disposable test clusters; the application
-   migration must follow the normal migration claim, review and release order.
+   v5_move_bindings tables (20261218194624_v5_move_ledger). They are NOT
+   created by the adapter. Apply the migration through the normal release
+   process. Namespace drills load the same SQL through a read-only mount.
    The signed evidence is not a way around a missing schema or startup guard.
 
 ## Transcript for a prepared, authorized standby
@@ -117,7 +117,9 @@ Concurrent plan changes invalidate it. A lost result means inhibit and use a
 new boot nonce. There is no offline fallback. This is one necessary check,
 not a transferable bearer token. It does not stop a service that is already
 running, install a systemd hook, or implement external network isolation.
-A service must remain inhibited if the independent actuator is unavailable.
+For the selfhost master only, startup-check --master-proof outputs the
+canonical decision to be independently signed after commit. A service must
+remain inhibited if the independent actuator is unavailable.
 
 ## Verification
 
@@ -131,4 +133,5 @@ The rebind suite creates a fresh PG16 namespace for every transaction case.
 The integrated bootstrap drill also restores the actual signed synthetic PG
 dump into a new isolated cluster. Approval keys remain outside that namespace.
 Tests do not write the source DB, a live PG socket, the real user volumes,
-or production. The reference schema is a fixture, not a deployed migration.
+or production. The synthetic application rows are fixtures; the PG ledger
+uses the real versioned application migration.

@@ -20,6 +20,7 @@ from machine_identity import DOMAIN
 from admission_proof import admitted_restore
 from rebind import admission
 import startup_guard
+from activation_relay import validate_request, verify_reply
 from checkout import document
 from volume_proof import roster
 from snapshot import Refused, canonical, digest
@@ -125,7 +126,7 @@ class RegistryTest(unittest.TestCase):
         cluster = {"database": "oc_move_1234567890abcdef", "system": "1234567890123456789",
                    "oid": "16384", "major": 16, "local": True, "durable": True, "isolated": True,
                    "port": "53218", "socket": "/work", "directory": "/work/db", "user": "restore_admin"}
-        approval = admission(batch, self.cfg["pins"]["authority"], cluster, [{"uid": 7}], evidence["contentSha256"])
+        approval = admission(batch, self.cfg["pins"]["authority"], cluster, [{"uid": 7, "row": 1, "stamp": 42}], evidence["contentSha256"])
         (r / "admission.json").write_bytes(canonical(approval)+b"\n")
         (r / "admission.sig").write_bytes(self.sign("authority", approval, True))
         (r / "pg-receipt.json").write_bytes(canonical({"receiptSha256": digest(canonical(approval)),
@@ -368,7 +369,19 @@ class RegistryTest(unittest.TestCase):
             self.admit(request, {k:v for k,v in proofs.items() if k != "isolation"})
         with mock.patch("startup_guard.time.time", return_value=request["expires"]), self.assertRaises(Refused):
             self.admit(request, proofs)
-        self.assertTrue(self.admit(request, proofs)["consumed"])
+        with self.tx(audit=True) as j:
+            result = startup_guard.consume(j, request, proofs)
+            self.assertTrue(result["consumed"])
+            decision = startup_guard.master_proof(j, request, result)
+        boot = {k: v for k, v in decision.items() if k not in ("expires", "event")}
+        validate_request(boot, target)
+        envelope = {"body": base64.b64encode(canonical(decision)).decode(),
+                    "signature": base64.b64encode(self.sign("authority", decision)).decode()}
+        verify_reply(envelope, boot, self.keys / "authority.pub")
+        with self.assertRaises(Refused):
+            verify_reply(envelope, dict(boot, boot=sha()), self.keys / "authority.pub")
+        with self.assertRaises(Refused):
+            verify_reply(envelope, boot, self.keys / "isolation.pub")
         with self.assertRaises(Refused):
             self.admit(request, proofs)
         self.advance("observe")
