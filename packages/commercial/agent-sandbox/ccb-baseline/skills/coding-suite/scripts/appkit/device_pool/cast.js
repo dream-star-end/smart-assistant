@@ -38,7 +38,7 @@
     }
     const peer=Array.from(crypto.getRandomValues(new Uint8Array(16)),n=>n.toString(16).padStart(2,"0")).join("");
     const pc=new RTCPeerConnection({iceServers:[],bundlePolicy:"max-bundle"});
-    const run=rtc={peer,pc,until:performance.now()+17500,count:0};
+    const run=rtc={peer,pc,until:performance.now()+17500,count:0,paints:[],updated:0};
     clearView("建立 WebRTC 视频连接…");
     toggle.textContent="返回原图";
     $("rtcNotice").textContent="视频仅用于观看。操作或检查像素前请返回原图。";
@@ -55,12 +55,17 @@
         if(rtc!==run)return;
         if(pc.connectionState==="connected"&&video.videoWidth>0){
           run.until=now+6000;
-          video.hidden=false;
-          $("mask").hidden=true;
-          $("state").textContent="WebRTC 视频";
-          $("state").classList.add("ready");
-          $("stats").textContent=video.videoWidth+" × "+video.videoHeight+" · 只读";
-          $("frame").textContent="视频帧 "+(++run.count);
+          if(!run.count){
+            run.start=now;
+            video.hidden=false;
+            $("mask").hidden=true;
+            $("state").textContent="WebRTC 视频";
+            $("state").classList.add("ready");
+            $("stats").textContent="正在测量实显帧率…";
+            $("frame").textContent="视频帧 1";
+          }
+          run.count++;
+          run.paints.push(now);
         }
         video.requestVideoFrameCallback(onFrame);
       };
@@ -179,6 +184,14 @@
         !Number.isFinite(s.remaining)) throw Error();
     if (s.state === "closed") return closeView("本次会话已结束");
     status = s;
+    if(rtc && s.source){
+      const {frames,distinct}=s.source;
+      if(Number.isSafeInteger(frames)&&Number.isSafeInteger(distinct)&&distinct>=0&&distinct<=frames&&frames<=64){
+        const rate="近 2 秒已核验 "+frames+" 帧，非重复 "+distinct+" 帧。";
+        const hint=distinct<=2?"静止画面会降帧；若应有动画，请检查模拟器绘制。":"";
+        $("rtcNotice").textContent="视频只读。"+rate+hint+"操作或检查像素前请返回原图。";
+      }
+    }
     due = performance.now() + Math.max(0, s.remaining) * 1000;
     if (s.state === "waiting" && frame) clearView("等待模拟器重新就绪");
     if (s.busy) cancelDrag();
@@ -292,6 +305,18 @@
     const left = Math.max(0, Math.ceil((due - now) / 1000));
     const pad = value => String(value).padStart(2,"0");
     $("time").textContent = status ? pad(Math.floor(left/60)) + ":" + pad(left%60) : "--:--";
+    // Count actual video callbacks, not the requested cap or packets.
+    // Tick independently of frames so a stalled display decays to zero.
+    if (rtc?.count && now-rtc.updated>=500) {
+      rtc.updated=now;
+      const from=Math.max(rtc.start,now-3000);
+      while(rtc.paints.length && rtc.paints[0]<=from)rtc.paints.shift();
+      if(now-rtc.start>=500){
+        const shown=rtc.paints.length*1000/(now-from);
+        $("stats").textContent=video.videoWidth+" × "+video.videoHeight+" · 实显 "+shown.toFixed(1)+" fps";
+        $("frame").textContent="视频帧 "+rtc.count;
+      }
+    }
     if (frame && !current()) clearView("画面已过期，正在等待新帧");
     if (frame) {
       const fps = (samples.length - 1) * 1000 / Math.max(1, now - samples[0]);

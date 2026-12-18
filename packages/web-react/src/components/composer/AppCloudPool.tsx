@@ -71,7 +71,8 @@ export function AppCloudPool({ onDraft, onClose }: Props) {
   const exclusive = live || visual;
   const selected: PoolTarget[] = exclusive ? ["android-avd"] : targets;
   const concurrency = exclusive ? 1 : parallel;
-  const [fast, setFast] = useState(false);
+  const [framePreference, setFast] = useState<boolean | null>(null);
+  const fast = framePreference ?? rtc;
   const needsGoal = mode === "ai" || mode === "explore";
   const [goal, setGoal] = useState("");
   const [report, setReport] = useState<PoolReport>();
@@ -119,7 +120,7 @@ export function AppCloudPool({ onDraft, onClose }: Props) {
               <input type="checkbox" aria-label={t.label} checked={selected.includes(t.id)}
                 disabled={exclusive && t.id !== "android-avd"}
                 onChange={() => {
-                  if (t.id === "android-avd") { setRequireKvm(true); setMode("batch"); setVisual(false); setRtc(false); }
+                  if (t.id === "android-avd") { setRequireKvm(true); setMode("batch"); setVisual(false); setRtc(false); setFast(null); }
                   setTargets(prev => prev.includes(t.id) ? prev.filter(id => id !== t.id) : [...prev, t.id]);
                 }} />
               <span className="grid min-w-0 gap-1">
@@ -159,7 +160,7 @@ export function AppCloudPool({ onDraft, onClose }: Props) {
                   <input type="checkbox" checked={fast} onChange={e => setFast(e.target.checked)} />
                   高帧率模式
                 </label>
-                <p className="text-muted">需 SDK 取帧支持，最高 24 帧/秒。静止时减少传输，实际帧率随画面和节点性能变化。</p>
+                <p className="text-muted">WebRTC 默认使用高帧率模式，需授权节点支持 SDK 取帧。上限 24 帧/秒，静止时自动降帧。关闭可减少节点负载。</p>
                 <div className="flex flex-wrap gap-3">
                   {liveOptions.map(option => (
                     <label key={option.id} className="flex items-center gap-1">

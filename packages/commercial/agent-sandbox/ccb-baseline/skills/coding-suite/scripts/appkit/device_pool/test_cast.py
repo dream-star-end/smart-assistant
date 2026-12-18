@@ -173,6 +173,21 @@ class Bridge(unittest.TestCase):
         self.assertFalse(s.frames)
         self.assertEqual(s.request('/frame',dict(after=0))[0],410)
 
+    def test_source_window_is_aggregate_only_and_expires(self):
+        s=self.s
+        def stats():
+            return s.request('/status',{})[2]['source']
+        now=time.monotonic()
+        with patch('cast_session.time.monotonic',return_value=now):
+            for frame in [b'a',b'a',b'b',b'a']:
+                s.publish(frame,(82,90))
+            self.assertEqual(stats(),dict(frames=4,distinct=2))
+        with patch('cast_session.time.monotonic',return_value=now+2.01):
+            self.assertEqual(stats(),dict(frames=0,distinct=0))
+            s.publish(b'a',(82,90))
+            s.discard()
+            self.assertEqual(stats(),dict(frames=0,distinct=0))
+
     def test_input_requires_fresh_shown_frame(self):
         s=self.s
         s.publish(png(),(82,90))

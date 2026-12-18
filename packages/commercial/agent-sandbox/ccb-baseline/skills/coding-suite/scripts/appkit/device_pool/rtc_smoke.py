@@ -22,7 +22,8 @@ def frame(i):
 
 def dispatch(route,body):
     if route=='/status':
-        return 200,0,dict(state='live',plan=[],step=0,total=0,remaining=90,control=True,rtc=True)
+        return 200,0,dict(state='live',plan=[],step=0,total=0,remaining=90,control=True,rtc=True,
+                          source=dict(frames=2,distinct=1))
     if route=='/frame':
         time.sleep(.085)
         n=body['after']+1

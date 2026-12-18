@@ -47,7 +47,11 @@ def capture(job,first):
     info=job.first_frame=dict(attempts=0,blanks=0,waits=0,source='none',window='unknown')
     initial_pid=first[0]
     expected=None
-    raw_supported=job.api>=29
+    # Keep the original lossless capture and high-rate SDK video on the
+    # same display path; avoid a guest screencap before subscribing.
+    from cast_sdk import motion_session
+    sdk=motion_session(job)
+    raw_supported=not sdk and job.api>=29
     # No input, waking the screen or relaunching. Back off if the focus has
     # arrived before the app surface. Never save an intermediate frame.
     for index,delay in enumerate((0,1,2,4,8,12)):
@@ -68,7 +72,10 @@ def capture(job,first):
             break
         info['attempts']+=1
         raw=raw_supported and expected and info['blanks']>=2 and index%2==0
-        if raw:
+        if sdk:
+            from cast_sdk import capture_png
+            png=capture_png(job,remaining)
+        elif raw:
             png=_raw_capture(job,expected,min(35,remaining))
             if not png:
                 raw_supported=False

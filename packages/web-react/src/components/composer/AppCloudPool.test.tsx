@@ -189,6 +189,36 @@ test("探索报告拒绝超预算、目标未齐伪报通过和混用固定计�
   expect(() => read({ ...report, results: [cast("stream","autopilot","exploration")] })).toThrow();
 });
 
+test("WebRTC 默认选择动态帧，保留用户的低负载选择，不自动申请操作权限", () => {
+  const draft = vi.fn();
+  render(<AppCloudPool onDraft={draft} onClose={vi.fn()} />);
+  const toggle = (label: string) => fireEvent.click(screen.getByLabelText(label));
+  toggle("Android AVD");
+  toggle("实时串流");
+  const fast = screen.getByLabelText("高帧率模式");
+  expect(fast).not.toBeChecked();
+  toggle("WebRTC 视频");
+  expect(fast).toBeChecked();
+  expect(draft).not.toHaveBeenCalled();
+  const button = screen.getByText("生成云测任务");
+  fireEvent.click(button);
+  const prompt = draft.mock.calls[0][0];
+  for (const part of ["--sdk-stream --stream-fps 24", "--webrtc", "实际显示帧率", "授权"]) {
+    expect(prompt).toContain(part);
+  }
+  expect(prompt).not.toMatch(/--allow-control|--capture/);
+  toggle("WebRTC 视频");
+  expect(fast).not.toBeChecked();
+  toggle("WebRTC 视频");
+  toggle("高帧率模式");
+  toggle("WebRTC 视频");
+  toggle("WebRTC 视频");
+  expect(fast).not.toBeChecked();
+  fireEvent.click(button);
+  expect(draft.mock.calls[1][0]).toContain("--webrtc");
+  expect(draft.mock.calls[1][0]).not.toMatch(/--sdk-stream|--stream-fps/);
+});
+
 test("WebRTC 和视觉检查可分开请求，不从视频帧做验收", () => {
   const draft=vi.fn();
   render(<AppCloudPool onDraft={draft} onClose={vi.fn()} />);
