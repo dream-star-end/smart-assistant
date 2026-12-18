@@ -179,7 +179,7 @@ export function SidebarAccountFooter({ account }: { account: SidebarAccountProps
       aria-label={hasAccountMenu ? "账号菜单" : undefined}
       onPointerEnter={warmAccountMenu}
       onFocus={warmAccountMenu}
-      className="oc-btn-tactile oc-spring-press group flex min-w-0 flex-1 items-center gap-2.5 rounded-lg py-1.5 pl-1.5 pr-2 text-left outline-none transition-colors duration-150 focus-visible:ring-2 focus-visible:ring-ring enabled:hover:bg-hover/75 data-[state=open]:bg-sidebar-active data-[state=open]:shadow-sidebar-active [@media(hover:none)]:min-h-11"
+      className="oc-mobile-target oc-btn-tactile oc-spring-press group flex min-w-0 flex-1 items-center gap-2.5 rounded-lg py-1.5 pl-1.5 pr-2 text-left outline-none transition-colors duration-150 focus-visible:ring-2 focus-visible:ring-ring enabled:hover:bg-hover/75 data-[state=open]:bg-sidebar-active data-[state=open]:shadow-sidebar-active [@media(hover:none)]:min-h-11"
     >
       <SidebarUserChipBody
         displayName={displayName}

@@ -106,7 +106,7 @@ export function SidebarViewBar(props: {
   const { effectiveViewMode, onSelectViewMode } = props;
   return (
     <div
-      className="flex min-w-0 shrink-0 items-center justify-between gap-1.5 px-2.5 pb-1 pt-2 [@media(hover:none)]:gap-1 [@media(hover:none)]:px-2"
+      className="flex min-w-0 shrink-0 items-center justify-between gap-1.5 px-2.5 pb-1 pt-2 max-sm:flex-wrap [@media(hover:none)]:gap-1 [@media(hover:none)]:px-2"
       data-testid="sidebar-view-bar"
     >
       <div

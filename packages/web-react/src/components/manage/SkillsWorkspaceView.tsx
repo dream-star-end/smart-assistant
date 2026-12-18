@@ -638,7 +638,7 @@ export function SkillsWorkspaceView({
                               e.stopPropagation();
                               setSelectedItemId(item.id);
                             }}
-                            className="min-w-0 flex-1 truncate text-left text-title font-semibold leading-snug tracking-tight text-fg outline-none focus-visible:underline"
+                            className="oc-mobile-target min-w-0 flex-1 truncate text-left text-title font-semibold leading-snug tracking-tight text-fg outline-none focus-visible:underline"
                           >
                             {item.displayName}
                           </button>
@@ -757,7 +757,7 @@ export function SkillsWorkspaceView({
                               e.stopPropagation();
                               setSelectedItemId(item.id);
                             }}
-                            className="truncate text-left text-title font-semibold leading-snug tracking-tight text-fg outline-none focus-visible:underline"
+                            className="oc-mobile-target truncate text-left text-title font-semibold leading-snug tracking-tight text-fg outline-none focus-visible:underline"
                           >
                             {item.displayName}
                           </button>

@@ -2085,6 +2085,7 @@ describe('ModelSelector OCV5-843 蜂群模式集成（列表微标 + 参数区�
     expect(trigger).toHaveAttribute('data-swarm-active', 'true')
     const cancelBtn = screen.getByTestId('model-switch-cancel')
     expect(cancelBtn.className).toContain('h-9')
+    expect(cancelBtn).toHaveClass('oc-model-switch-cancel', 'oc-mobile-target', '[@media(hover:none)]:min-w-11')
     fireEvent.click(cancelBtn)
     expect(onCancelSwitch).toHaveBeenCalledTimes(1)
 
@@ -2330,7 +2331,8 @@ describe('ModelSelector OCV5-843 蜂群模式集成（列表微标 + 参数区�
         />,
       )
       const trigger = screen.getByRole('button', { name: '选择对话模型' })
-      expect(trigger.className).toContain('[@media(hover:none)]:before:-inset-1')
+      expect(trigger).toHaveClass('oc-mobile-target', '[@media(hover:none)]:min-h-11')
+      expect(trigger.className).not.toContain('before:-inset-1')
       // 模拟折叠屏空态居中：rect.top=340 -> spaceAbove=284<380, spaceBelow=680-376-12=292<380
       vi.spyOn(trigger, 'getBoundingClientRect').mockReturnValue({
         x: 480,

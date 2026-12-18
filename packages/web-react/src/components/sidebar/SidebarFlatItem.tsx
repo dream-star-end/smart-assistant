@@ -353,7 +353,7 @@ export function renderSidebarFlatItem(item: FlatItem, ctx: SidebarFlatRenderCont
   if (item.kind === "hint") return renderHintItem(item, ctx);
   if (item.kind === "more") {
     return (
-      <div className="relative h-full pl-2 [@media(hover:hover)]:py-px">
+      <div className="relative h-full pl-2 sm:[@media(hover:hover)]:py-px">
         <button
           type="button"
           onClick={() => ctx.projectActions?.onOpenProject?.(item.projectId)}
@@ -374,7 +374,7 @@ export function renderSidebarFlatItem(item: FlatItem, ctx: SidebarFlatRenderCont
         type="button"
         aria-expanded={item.expanded}
         onClick={ctx.onToggleArchivedExpanded}
-        className="mt-1 flex h-[calc(100%-0.25rem)] w-full items-center gap-2.5 rounded-lg px-2.5 text-left text-section text-faint outline-none transition-colors duration-150 hover:bg-hover/75 hover:text-fg focus-visible:ring-2 focus-visible:ring-ring [@media(hover:none)]:mt-0 [@media(hover:none)]:h-full"
+        className="mt-1 flex h-[calc(100%-0.25rem)] w-full items-center gap-2.5 rounded-lg px-2.5 text-left text-section text-faint outline-none transition-colors duration-150 hover:bg-hover/75 hover:text-fg focus-visible:ring-2 focus-visible:ring-ring max-sm:mt-0 max-sm:h-full [@media(hover:none)]:mt-0 [@media(hover:none)]:h-full"
       >
         <span className="flex size-4 shrink-0 items-center justify-center">
           <Archive size={14} strokeWidth={1.65} aria-hidden />

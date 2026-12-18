@@ -98,6 +98,7 @@ export const Button = forwardRef<HTMLButtonElement, ButtonProps>(
         // 只在忙时落 aria-busy —— 默认 false 会给全站按钮凭空加 aria-busy="false"。
         aria-busy={busy || undefined}
         className={cn(
+          "oc-mobile-target",
           buttonVariants({ variant: v, size, shape, loading: busy }),
           // 安静表面:禁用的主按钮不是一块半透明的灰砖,而是中性浅底 + 弱化字(忙态仍走 loading 视觉)。
           quiet && v === "primary" && !busy && "disabled:bg-active disabled:text-faint disabled:opacity-100",

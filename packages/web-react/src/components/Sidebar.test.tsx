@@ -2686,10 +2686,16 @@ describe("Sidebar UI-1 层级与 Manus 2.0 信息架构", () => {
       dispatchEvent: () => false,
     })) as unknown as typeof window.matchMedia;
     try {
-      renderSidebar({
+      const { container } = renderSidebar({
+        sessions: [session({ id: "resize-touch" })],
         onOpenSkills: () => {},
         onOpenSites: () => {},
       });
+      // OCV5-1386: a narrow window with a mouse must reserve the same space
+      // as the hit target; increasing the button alone overlaps the next row.
+      const rowHeight = () =>
+        container.querySelector<HTMLElement>('[data-flat-kind="session"]')?.style.height;
+      expect(rowHeight()).toBe("36px");
       expect(screen.getByTestId("sidebar-group-workspace")).toHaveAttribute("data-workspace-collapsed", "false");
       expect(screen.getByTestId("workspace-section-toggle")).toHaveAttribute("aria-expanded", "true");
       expect(screen.queryByRole("button", { name: "探索" })).toBeNull();
@@ -2698,6 +2704,7 @@ describe("Sidebar UI-1 层级与 Manus 2.0 信息架构", () => {
         isCompact = true;
         for (const cb of listeners) cb();
       });
+      expect(rowHeight()).toBe("44px");
       expect(screen.getByTestId("sidebar-group-workspace")).toHaveAttribute("data-workspace-collapsed", "true");
       expect(screen.getByTestId("workspace-section-toggle")).toHaveAttribute("aria-expanded", "false");
       expect(screen.queryByRole("button", { name: "探索" })).toBeNull();
@@ -2706,6 +2713,7 @@ describe("Sidebar UI-1 层级与 Manus 2.0 信息架构", () => {
         isCompact = false;
         for (const cb of listeners) cb();
       });
+      expect(rowHeight()).toBe("36px");
       expect(screen.getByTestId("sidebar-group-workspace")).toHaveAttribute("data-workspace-collapsed", "false");
       expect(screen.getByTestId("workspace-section-toggle")).toHaveAttribute("aria-expanded", "true");
       expect(screen.queryByRole("button", { name: "探索" })).toBeNull();

@@ -289,7 +289,7 @@ function ReqIdChip({ traceId }: { traceId: string }) {
       }}
       // 触屏 44px 命中(a11y-B messages#2);桌面维持 20px 胶囊。
       className={cn(
-        "oc-btn-tactile -mx-1.5 inline-flex items-center gap-1 rounded-md border border-transparent px-1.5 py-0.5 font-mono text-caption transition-colors [@media(hover:none)]:min-h-11 [@media(hover:none)]:px-3",
+        "oc-mobile-target oc-btn-tactile -mx-1.5 inline-flex items-center gap-1 rounded-md border border-transparent px-1.5 py-0.5 font-mono text-caption transition-colors [@media(hover:none)]:min-h-11 [@media(hover:none)]:px-3",
         copied
           ? "border-success/30 bg-success-soft text-success"
           : "text-faint hover:border-border/70 hover:bg-hover hover:text-muted",
@@ -907,7 +907,7 @@ export function UserCard({
           )}
         </div>
         {status !== "sending" && status !== "queued" && (
-          <TouchActionRow className="mt-1 [@media(hover:hover)]:absolute [@media(hover:hover)]:bottom-0.5 [@media(hover:hover)]:right-full [@media(hover:hover)]:mr-2 [@media(hover:hover)]:mt-0">
+          <TouchActionRow className="mt-1 sm:[@media(hover:hover)]:absolute sm:[@media(hover:hover)]:bottom-0.5 sm:[@media(hover:hover)]:right-full sm:[@media(hover:hover)]:mr-2 sm:[@media(hover:hover)]:mt-0">
             <CopyIconButton getText={() => copyText} label="复制" icon={<Copy size={15} strokeWidth={1.75} />} />
             {canQuote && (
               <IconButton
@@ -1549,7 +1549,7 @@ export const ThinkingCard = memo(
           onClick={() => setUserCollapsed(!collapsed)}
           aria-expanded={!collapsed}
           aria-controls={!collapsed && hasBody ? bodyId : undefined}
-          className="flex min-h-10 w-full items-center gap-2.5 px-3.5 py-2 text-left text-body text-muted transition-colors hover:bg-hover/60 [@media(hover:none)]:min-h-11"
+          className="oc-mobile-target flex min-h-10 w-full items-center gap-2.5 px-3.5 py-2 text-left text-body text-muted transition-colors hover:bg-hover/60 [@media(hover:none)]:min-h-11"
         >
           {/* 与工具卡同一列 24px 图标格,思考/工具在过程里左缘对齐成一条线。 */}
           <span className={cn("oc-icon-badge flex size-6 shrink-0 items-center justify-center rounded-sm", live && "oc-icon-badge-accent")}>

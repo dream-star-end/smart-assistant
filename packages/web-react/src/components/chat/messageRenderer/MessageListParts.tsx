@@ -381,7 +381,7 @@ export function HistoryPageLoader({
         onClick={windowStart > 0 ? onExpandLocal : hasOlderHistory ? onRequestOlderArchive : undefined}
         disabled={!canRevealOlder || busy}
         aria-busy={hasOlderHistory && windowStart === 0 && busy}
-        className="oc-btn-tactile oc-btn-secondary-craft mx-auto inline-flex items-center gap-1.5 rounded-full border border-border/80 bg-surface px-3.5 py-1 text-caption font-medium text-muted shadow-soft transition-colors hover:border-border-strong hover:text-fg disabled:cursor-default disabled:opacity-60 [@media(hover:none)]:min-h-11 [@media(hover:none)]:py-2.5"
+        className="oc-mobile-target oc-btn-tactile oc-btn-secondary-craft mx-auto inline-flex items-center gap-1.5 rounded-full border border-border/80 bg-surface px-3.5 py-1 text-caption font-medium text-muted shadow-soft transition-colors hover:border-border-strong hover:text-fg disabled:cursor-default disabled:opacity-60 [@media(hover:none)]:min-h-11 [@media(hover:none)]:py-2.5"
       >
         {historyButtonLabel(canRevealOlder, windowStart, busy, Boolean(archive?.error), legacyArchivedRemaining)}
       </button>

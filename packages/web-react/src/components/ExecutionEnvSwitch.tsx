@@ -133,7 +133,7 @@ export function ExecutionEnvSwitch() {
       <PopoverTrigger asChild>
         <button type="button" data-product-control data-testid="execution-env-trigger"
           data-execution-env={route.executionEnv} aria-label={`切换运行环境：${label}`} title={`运行环境 · ${label}`}
-          className={cn("oc-btn-tactile relative flex h-9 shrink-0 items-center justify-center gap-1.5 rounded-full px-2 text-meta font-medium text-muted hover:bg-hover hover:text-fg focus-visible:ring-2 focus-visible:ring-ring max-sm:size-9 max-sm:before:absolute max-sm:before:-inset-1 sm:border sm:border-border/70",
+          className={cn("oc-btn-tactile relative flex h-9 shrink-0 items-center justify-center gap-1.5 rounded-full px-2 text-meta font-medium text-muted hover:bg-hover hover:text-fg focus-visible:ring-2 focus-visible:ring-ring max-sm:size-11 [@media(hover:none)]:min-h-11 sm:border sm:border-border/70",
             open && "bg-hover text-fg", route.awaitingConfirmation && "text-warning-fg")}>
           <Icon size={15} aria-hidden className="shrink-0" />
           {route.deviceId && <span data-testid="execution-env-status-dot" aria-hidden

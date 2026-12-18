@@ -112,7 +112,7 @@ function WorkspaceNavRow({ item: it }: { item: WorkspaceLauncherItem }) {
       aria-current={it.active ? it.activeAria : undefined}
       onClick={it.onClick}
       className={cn(
-        "oc-btn-tactile group flex h-9 w-full min-w-0 items-center gap-2.5 rounded-lg px-2.5 text-left text-section outline-none transition-colors duration-150 ease-standard focus-visible:ring-2 focus-visible:ring-ring [@media(hover:none)]:min-h-11",
+        "oc-mobile-target oc-btn-tactile group flex h-9 w-full min-w-0 items-center gap-2.5 rounded-lg px-2.5 text-left text-section outline-none transition-colors duration-150 ease-standard focus-visible:ring-2 focus-visible:ring-ring [@media(hover:none)]:min-h-11",
         it.active
           ? "bg-sidebar-active font-medium text-fg shadow-sidebar-active"
           : "font-normal text-muted hover:bg-hover/75 hover:text-fg",
@@ -308,7 +308,7 @@ export function WorkspaceLauncher({
             data-testid="workspace-section-toggle"
             aria-expanded={!collapsed}
             onClick={handleToggleCollapsed}
-            className="group/sec flex min-h-6 w-fit items-center gap-1 rounded-md px-2.5 text-left text-caption font-medium tracking-wide text-faint outline-none transition-colors hover:text-muted focus-visible:ring-2 focus-visible:ring-ring [@media(hover:none)]:min-h-11"
+            className="oc-mobile-target group/sec flex min-h-6 w-fit items-center gap-1 rounded-md px-2.5 text-left text-caption font-medium tracking-wide text-faint outline-none transition-colors hover:text-muted focus-visible:ring-2 focus-visible:ring-ring [@media(hover:none)]:min-h-11"
           >
             <span>更多工具</span>
             {collapsed && collapsedSecondaryBadgeTone && (

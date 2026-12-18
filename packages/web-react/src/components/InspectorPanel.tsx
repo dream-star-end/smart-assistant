@@ -172,7 +172,7 @@ function DeferredNotice({ hydrated }: { hydrated: Hydrated }) {
 }
 
 const navButtonClass =
-  "oc-btn-tactile oc-spring-press inline-flex min-h-8 items-center gap-1 rounded-md px-2 text-meta font-medium text-muted outline-none transition-colors hover:bg-hover hover:text-fg focus-visible:ring-2 focus-visible:ring-ring [@media(hover:none)]:min-h-11";
+  "oc-mobile-target oc-btn-tactile oc-spring-press inline-flex min-h-8 items-center gap-1 rounded-md px-2 text-meta font-medium text-muted outline-none transition-colors hover:bg-hover hover:text-fg focus-visible:ring-2 focus-visible:ring-ring [@media(hover:none)]:min-h-11";
 
 
 function StepDetail({

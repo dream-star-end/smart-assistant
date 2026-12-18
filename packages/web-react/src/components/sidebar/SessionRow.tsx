@@ -157,7 +157,7 @@ export const SessionRow = memo(function SessionRow({
       style={{ height: "100%" }}
       data-session-row
       data-indented={indent ? "true" : undefined}
-      className={cn("relative [@media(hover:hover)]:py-px", indent && "pl-2")}
+      className={cn("relative sm:[@media(hover:hover)]:py-px", indent && "pl-2")}
     >
       <div
         onPointerDown={onRowPointerDown}
@@ -250,7 +250,7 @@ export const SessionRow = memo(function SessionRow({
             其余行长按呼出同一菜单 —— 268px 抽屉里每行标题因此多出 44px（SIDEBAR-R1）。 */}
         <div
           className={cn(
-            "relative z-[1] flex h-full shrink-0 items-center justify-end",
+            "relative z-[1] flex h-full shrink-0 items-center justify-end [@media(hover:hover)]:max-sm:min-w-11",
             active ? "min-w-6" : "min-w-6 [@media(hover:none)]:min-w-0",
           )}
         >

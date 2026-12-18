@@ -7,13 +7,12 @@ import { IconButton } from "../ui";
 import type { ComposerAttachmentsState } from "./useComposerAttachments";
 import type { ComposerPredictionState } from "./useComposerSlashAndPrefill";
 
-/** 触屏端使用透明伪元素扩充命中热区至 44×44px，保持底栏圆按钮视觉紧凑（36px）与模型胶囊同高且单行不折行。 */
-const COMPOSER_TOUCH_HIT_SLOP_CLASS =
-  "relative [@media(hover:none)]:before:absolute [@media(hover:none)]:before:-inset-1 [@media(hover:none)]:before:content-['']";
+/** 使用实际命中盒，避免外扩的伪元素侵入相邻按钮。 */
+const COMPOSER_ACTION_CLASS = "oc-mobile-target relative [@media(hover:none)]:size-11";
 
 export const CIRCLE_TOOL_BTN_CLASS = cn(
-  "oc-btn-tactile oc-spring-press inline-flex size-8 shrink-0 items-center justify-center rounded-full border border-border bg-surface text-muted outline-none hover:border-border-strong hover:bg-hover hover:text-fg active:bg-active focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-surface disabled:pointer-events-none disabled:opacity-50 [@media(hover:none)]:size-9 [&_svg]:shrink-0",
-  COMPOSER_TOUCH_HIT_SLOP_CLASS,
+  "oc-btn-tactile oc-spring-press inline-flex size-8 shrink-0 items-center justify-center rounded-full border border-border bg-surface text-muted outline-none hover:border-border-strong hover:bg-hover hover:text-fg active:bg-active focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-surface disabled:pointer-events-none disabled:opacity-50 [&_svg]:shrink-0",
+  COMPOSER_ACTION_CLASS,
 );
 
 function resolvePrimaryButtonTitle(
@@ -43,8 +42,8 @@ function renderVoiceButton(
       disabled={disabled || voiceState === "transcribing"}
       onClick={onVoiceClick}
       className={cn(
-        "oc-btn-tactile oc-spring-press size-8 shrink-0 rounded-full [@media(hover:none)]:size-9",
-        COMPOSER_TOUCH_HIT_SLOP_CLASS,
+        "oc-btn-tactile oc-spring-press size-8 shrink-0 rounded-full",
+        COMPOSER_ACTION_CLASS,
         voiceState === "recording" && "oc-icon-badge-danger text-danger",
         voiceUnavailableReason && "text-faint",
       )}
@@ -89,8 +88,8 @@ function renderPrimaryButton(
       onClick={onPrimaryAction}
       disabled={stopping || submitting || (!canSend && !showPrimaryStop) || disabled}
       className={cn(
-        "oc-btn-tactile oc-spring-press oc-icon-nudge flex size-8 shrink-0 items-center justify-center rounded-full outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-surface [@media(hover:none)]:size-9",
-        COMPOSER_TOUCH_HIT_SLOP_CLASS,
+        "oc-btn-tactile oc-spring-press oc-icon-nudge flex size-8 shrink-0 items-center justify-center rounded-full outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-surface",
+        COMPOSER_ACTION_CLASS,
         toneClass,
       )}
     >
@@ -118,7 +117,7 @@ export function renderComposerBottomToolbar(
   const hasModelSlot = Boolean(executionEnvSlot || modelSlot);
   return (
     <div
-      className="mt-2.5 flex min-w-0 flex-nowrap items-center gap-0.5 min-[380px]:gap-1 sm:gap-1.5"
+      className="oc-composer-tools mt-2.5 flex min-w-0 flex-nowrap items-center gap-0.5 min-[380px]:gap-1 sm:gap-1.5"
       data-testid="composer-tool-row"
     >
       {/* file input 用 sr-only(非 display:none)+ tabindex=-1,配合 <label htmlFor> 原生激活(T4 红线)。 */}
@@ -138,12 +137,12 @@ export function renderComposerBottomToolbar(
       {attachSlot}
       <div
         className={cn(
-          "ml-auto flex max-w-full items-center justify-end gap-0.5 min-[380px]:gap-1 sm:gap-1.5",
+          "oc-composer-actions ml-auto flex max-w-full items-center justify-end gap-0.5 min-[380px]:gap-1 sm:gap-1.5",
           hasModelSlot ? "min-w-0 flex-1" : "shrink-0",
         )}
       >
         {hasModelSlot && (
-          <div data-testid="composer-model-slot" className="flex min-w-0 max-w-full items-center gap-0.5 min-[380px]:gap-1 sm:gap-1.5">
+          <div data-testid="composer-model-slot" className="oc-composer-models flex min-w-0 max-w-full items-center gap-0.5 min-[380px]:gap-1 sm:gap-1.5">
             {executionEnvSlot}
             {modelSlot}
           </div>
@@ -158,8 +157,8 @@ export function renderComposerBottomToolbar(
             title="停止生成"
             onClick={onStopTurn}
             className={cn(
-              "oc-btn-tactile oc-spring-press inline-flex size-8 shrink-0 items-center justify-center rounded-full border border-border bg-surface text-muted outline-none transition-colors hover:border-danger/35 hover:bg-danger-soft/80 hover:text-danger active:bg-danger-soft focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-surface [@media(hover:none)]:size-9",
-              COMPOSER_TOUCH_HIT_SLOP_CLASS,
+              "oc-btn-tactile oc-spring-press inline-flex size-8 shrink-0 items-center justify-center rounded-full border border-border bg-surface text-muted outline-none transition-colors hover:border-danger/35 hover:bg-danger-soft/80 hover:text-danger active:bg-danger-soft focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-surface",
+              COMPOSER_ACTION_CLASS,
             )}
           >
             <Square size={10} strokeWidth={2} aria-hidden className="shrink-0 fill-current" />
