@@ -122,7 +122,8 @@ export class ReceiptLedger {
     return this.rows(uid, `p.reviewed=0 AND (p.kind='send' OR o.job_id='' OR
         (p.kind='delegate' AND p.proof='unknown' AND o.status IN ('running','queued')))
       AND (p.proof IN ('failed','interrupted','not_accepted') OR
-        (p.proof IN ('unknown','pending') AND o.created_at<=?)) ORDER BY o.created_at`, now - 15 * MIN)
+        (p.proof IN ('unknown','pending') AND o.created_at<=?))
+      ORDER BY CASE WHEN p.kind='unknown' THEN 1 ELSE 0 END, o.created_at, p.op`, now - 15 * MIN)
   }
   snapshot(uid: string, now: number) {
     const problems = this.issues(uid, now)
@@ -134,6 +135,7 @@ export class ReceiptLedger {
     }
     const receipts = [...problems.slice(0, 6), ...ok.slice(0, 2)].map(r => ({
       key: this.key(uid, r), issue: r.proof !== 'completed', at: r.created,
+      ...(r.kind === 'unknown' ? { historical: true } : {}),
       label: (r.kind === 'send' ? '跨会话' : r.kind === 'delegate' ? '委派' : '历史操作') + ' · ' + this.key(uid, r).slice(0, 6),
       detail: messages[r.proof]!,
     }))

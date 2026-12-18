@@ -35,6 +35,13 @@ import { localExecutionRejectCode } from './modelCatalogClient.js'
 const ALLOWED_EFFORT_SET = new Set<string>(PLATFORM_REASONING_EFFORTS)
 const MAX_MODEL_SLUG_LEN = 128
 
+/** A rejected save never consumes an occurrence or changes the previous schedule. */
+export class CronRouteError extends Error {
+  constructor(readonly code: string, readonly status: 400 | 409 | 503, detail: string) {
+    super(`${detail}（${code}）`)
+  }
+}
+
 export const CRON_ORIGIN_MODEL_CONFLICT_MESSAGE =
   '续轮原会话 (origin-session) 自动继承原对话模型与档位，不支持同时指定 model 或 effort'
 

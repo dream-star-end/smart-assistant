@@ -135,6 +135,9 @@ export function useAssistantPendingDecisions({
 
   return {
     items: (isActive ? hub.items : []) as AssistantPendingDecisionItem[],
+    // A retained snapshot is useful for orientation but cannot feed an
+    // actionable inline approval after the list request failed.
+    retrySync: isActive && hub.snapshot.lastError ? refresh : undefined,
     resolvePendingDecision,
     refresh,
   }

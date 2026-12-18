@@ -36,6 +36,29 @@ async function fixture(t: TestContext, unavailable = false) {
   return { session, jobs }
 }
 
+test('isolated scheduled tasks preserve the selected model, not a hidden default', async t => {
+  const { session, jobs } = await fixture(t)
+  const created = await handleCreateReminder(session, {
+    schedule: '0 9 * * *', message: '准备摘要', kind: 'task', model: 'k3.1-pro',
+  })
+  assert.ok(!('isError' in created))
+  assert.equal(Reflect.get(jobs[0], 'model'), 'k3.1-pro')
+})
+
+test('a model-only repair leaves the schedule, disabled state and instruction untouched', async t => {
+  const { session, jobs } = await fixture(t)
+  const job = { id: 'weekly', prompt: '既有内容', schedule: '0 8 * * 1', enabled: false }
+  jobs.push({ ...job })
+  for (const model of ['', 'bad name']) {
+    const result = await handleUpdateReminder(session, { id: job.id, model })
+    assert.ok('isError' in result && result.isError)
+    assert.deepEqual(jobs[0], job)
+  }
+  const ok = await handleUpdateReminder(session, { id: job.id, model: 'k3.1-pro' })
+  assert.ok(!('isError' in ok))
+  assert.deepEqual(jobs[0], { ...job, model: 'k3.1-pro' })
+})
+
 test('editing message preserves the broadcast wrapper and leaves task instructions raw', async t => {
   const { session, jobs } = await fixture(t)
   for (const kind of ['reminder', 'task'] as const) {

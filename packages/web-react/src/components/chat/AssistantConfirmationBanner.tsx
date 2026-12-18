@@ -26,6 +26,7 @@ export type AssistantConfirmationBannerProps = {
     action: AssistantConfirmationResolveRequest['action'],
   ) => Promise<boolean>
   pendingDecisions?: readonly AssistantPendingDecisionItem[]
+  retrySync?: () => void
   /** Opt in only when the assistant task tab exposes the queue for this account. */
   decisionQueueAvailable?: boolean
   resolvePendingDecision?: (
@@ -113,6 +114,7 @@ export function AssistantConfirmationBanner({
   items,
   resolveConfirmation,
   pendingDecisions,
+  retrySync,
   decisionQueueAvailable = false,
   resolvePendingDecision,
   onOpenBrowserTakeover,
@@ -150,6 +152,19 @@ export function AssistantConfirmationBanner({
   const lead = decisionQueueAvailable ? (entries.find(e =>
     e.kind !== 'platform_decision' || e.decision.source !== 'taskboard') ?? entries[0]) : entries[0]
   if (!lead) return null
+
+  if (retrySync && lead.kind !== 'assistant_confirmation') {
+    return (
+      <div className="mx-auto mb-1 flex max-w-3xl items-center justify-between gap-2 px-3 text-meta text-muted sm:px-4"
+        data-testid="assistant-confirmation-banner">
+        <output>待确认事项尚未同步，刷新后再操作。</output>
+        <button type="button" data-product-control onClick={retrySync}
+          className="min-h-11 shrink-0 rounded-lg px-3 text-accent hover:bg-hover focus-visible:ring-2 focus-visible:ring-ring">
+          重新同步
+        </button>
+      </div>
+    )
+  }
 
   const busyAction = submitting && submitting.id === lead.id ? submitting.action : null
   const isBusy = busyAction !== null

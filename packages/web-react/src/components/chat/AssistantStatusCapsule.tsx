@@ -5,6 +5,7 @@ import {
 import { ChevronDown, PanelsTopLeft } from 'lucide-react'
 import { useEffect, useMemo, useState } from 'react'
 import { useAssistantInflight, type AssistantInflightState } from '../../hooks/useAssistantInflight'
+import { usePendingDecisionsHub } from '../../hooks/usePendingDecisionsHub'
 import type { AssistantSession } from '../../hooks/useAssistantSession'
 import type { AuthSession } from '../../lib/types'
 import { cn } from '../../lib/utils'
@@ -12,6 +13,7 @@ import { LazyBoundary } from '../ChunkErrorBoundary'
 import { createRetryableLazy } from '../ui/retryableLazy'
 import { Popover, PopoverContent, PopoverTrigger } from '../ui/Popover'
 import { WorkspaceShellHeader } from '../ui/WorkspaceShellHeader'
+import { projectDecisionState } from './assistantDecisionRouting'
 import type { AssistantTaskRowCallbacks } from './AssistantTaskRow'
 import { formatElapsed, isRunningTask, isUnreadTerminal, taskPriority, taskProgress, taskTitle } from './assistantTaskPresentation'
 
@@ -70,6 +72,14 @@ function useLiveNow(active: boolean): number {
 export function AssistantStatusCapsule(props: CapsuleProps) {
   const { health, items, runningCount, needsUserCount, unreadCompletedCount, auth } = props
   const [open, setOpen] = useState(false)
+  // Same controller as the in-chat banner. No second poller or request on opening the drawer.
+  const projectHub = usePendingDecisionsHub({ auth, pollIntervalMs: 0 })
+  const projects = useMemo(() => projectDecisionState(projectHub.snapshot), [projectHub.snapshot])
+  const projectLabel = projects.unavailable
+    ? '项目待同步'
+    : projects.rows.length > 0
+      ? `项目待确认（${projects.rows.length}）`
+      : ''
   const syncing = health === 'degraded'
   const hasActive = runningCount > 0 || items.some(isRunningTask)
   const now = useLiveNow(hasActive)
@@ -107,7 +117,7 @@ export function AssistantStatusCapsule(props: CapsuleProps) {
         ? `后台处理中（${runningCount}）`
         : unreadCompletedCount
           ? unreadLabel
-          : '助理事务'
+          : projectLabel || '助理事务'
 
   const subtitle = syncing || !lead
     ? ''
@@ -159,7 +169,16 @@ export function AssistantStatusCapsule(props: CapsuleProps) {
               )}
             />
             <span className="min-w-0 truncate whitespace-nowrap font-medium min-[390px]:shrink-0">{label}</span>
-            {leadElapsed && (
+            {hasIndicator && projectLabel && (
+              <span
+                data-testid="assistant-capsule-projects"
+                className="shrink-0 rounded-full bg-accent-soft px-1.5 text-caption font-medium tabular-nums text-accent"
+              >
+                <span className="sr-only">项目</span>
+                {projects.unavailable ? '待同步' : `待审 ${projects.rows.length}`}
+              </span>
+            )}
+            {leadElapsed && !projectLabel && (
               <span
                 data-testid="assistant-capsule-elapsed"
                 className="hidden shrink-0 tabular-nums text-caption text-muted min-[360px]:inline"
@@ -185,7 +204,14 @@ export function AssistantStatusCapsule(props: CapsuleProps) {
         className="oc-surface-popover z-[var(--z-popover-portal)] flex max-h-[min(42rem,85dvh,var(--radix-popover-content-available-height))] w-[min(24rem,calc(100vw-24px))] flex-col overflow-hidden rounded-2xl p-0"
       >
         <LazyBoundary fallback={<p className="p-4 text-meta text-muted">正在打开个人助理…</p>}>
-          <Desk {...props} items={sortedItems} now={now} hasUnread={hasUnread} onClose={() => setOpen(false)} />
+          <Desk
+            {...props}
+            items={sortedItems}
+            projectHub={projectHub}
+            now={now}
+            hasUnread={hasUnread}
+            onClose={() => setOpen(false)}
+          />
         </LazyBoundary>
       </PopoverContent>
     </Popover>

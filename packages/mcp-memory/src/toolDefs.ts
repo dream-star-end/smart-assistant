@@ -78,8 +78,8 @@ export const TOOLS = [
   {
     name: 'create_reminder',
     description: [
-      '创建定时提醒或定时任务。`schedule` 为 5 字段 crontab(分 时 日 月 周,用户本地时区)。',
-      '`oneshot`: true=一次(默认),false=重复。`kind`: reminder=到点播报(默认),task=到点执行指令。',
+      '定时任务。schedule: 分 时 日 月 周(用户时区)。',
+      'oneshot默认一次,false重复。kind默认播报,task执行指令。',
       '`resume`: isolated=隔离会话(默认),origin-session=回到当前对话续跑(配 kind="task")。禁传 sessionId/originSessionKey。',
     ].join('\n'),
     inputSchema: {
@@ -88,6 +88,7 @@ export const TOOLS = [
         schedule: { type: 'string' },
         message: { type: 'string', description: '提醒内容或任务指令' },
         label: { type: 'string', description: '可选短标题(不填自动生成)' },
+        model: { type: 'string', description: '仅独立后台模型ID' },
         oneshot: { type: 'boolean', default: true },
         kind: { type: 'string', enum: ['reminder', 'task'] },
         deliver: { type: 'string', enum: ['webchat', 'local'], description: 'webchat(默认) | local(静默记录)' },
@@ -106,12 +107,13 @@ export const TOOLS = [
   },
   {
     name: 'update_reminder',
-    description: '修改已有定时提醒/任务(id 来自 list_reminders),仅传需改字段。',
+    description: '修改定时任务(id 见 list_reminders)，仅传改动。',
     inputSchema: {
       type: 'object',
       properties: {
         id: { type: 'string' },
         schedule: { type: 'string', description: '新 5 字段 crontab' },
+        model: { type: 'string', description: '仅独立后台模型ID' },
         message: { type: 'string', description: '新内容/指令(整体替换)' },
         label: { type: 'string', description: '新标题;空串清空' },
         enabled: { type: 'boolean' },

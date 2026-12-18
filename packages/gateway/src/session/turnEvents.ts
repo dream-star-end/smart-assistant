@@ -4,7 +4,7 @@
  */
 import { nativeRuns } from '../nativeRuns.js'
 import { resolve as resolvePath } from 'node:path'
-import { AUTOMATIC_TURN_RETRY_MAX, type CallTokenUsageSnapshot, type OutboundContentBlock } from '@openclaude/protocol'
+import { AUTOMATIC_TURN_RETRY_MAX, isAssistantPrimarySessionId, type CallTokenUsageSnapshot, type OutboundContentBlock } from '@openclaude/protocol'
 import { paths, recordMemoryUsageEvent } from '@openclaude/storage'
 import type { ModelProgressPhase } from '../ccbMessageParser.js'
 import type {
@@ -223,6 +223,20 @@ function handleCallUsageEvent(
     (call.usage.inputTokens ?? 0) +
     (call.usage.cacheReadTokens ?? 0) +
     (call.usage.cacheCreationTokens ?? 0)
+  // First *reported* positive call only. One call can emit multiple cards.
+  // Count this separately from aggregate billing and text/paint latency.
+  if (callCtxTokens > 0 && !state.lastCallContextTokens &&
+      params.session.channel === 'webchat' && isAssistantPrimarySessionId(params.session.peerId)) {
+    log.info('assistant_first_call_usage', {
+      traceId: params.traceId,
+      attempt: params.attemptOrdinal + 1,
+      provider: params.session.providerTag,
+      inputTotal: callCtxTokens,
+      cacheRead: call.usage.cacheReadTokens ?? 0,
+      cacheWrite: call.usage.cacheCreationTokens ?? 0,
+      usageAfterMs: Math.max(0, Date.now() - params.turnStartTime),
+    })
+  }
   if (callCtxTokens > 0) state.lastCallContextTokens = callCtxTokens
   for (const targetId of call.targetIds) {
     state.callUsageByTarget.set(targetId, call)

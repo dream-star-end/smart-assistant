@@ -763,8 +763,12 @@ export class AssistantCallbackInbox {
       WHERE user_id=? ORDER BY id DESC LIMIT ?`).all(userId, limit).map(decode)
   }
 
-  listRecentItemsWithArtifacts(userId: string, limit = 200) {
-    return this.db.prepare<[string, number], CallbackRow>(`SELECT ${columns} FROM assistant_callback_inbox
-      WHERE user_id=? AND payload_json LIKE '%"artifacts"%' ORDER BY created_at DESC, id DESC LIMIT ?`).all(userId, limit).map(decode)
+  listRecentItemsWithArtifacts(userId: string, limit = 200, from?: { createdAt: number; id: number }) {
+    // Cursor points to the first unreturned callback, sometimes partway through its files.
+    return this.db.prepare<unknown[], CallbackRow>(`SELECT ${columns} FROM assistant_callback_inbox
+      WHERE user_id=? AND payload_json LIKE '%"artifacts"%'
+      ${from ? 'AND (created_at, id) <= (?, ?)' : ''}
+      ORDER BY created_at DESC, id DESC LIMIT ?`)
+      .all(userId, ...(from ? [from.createdAt, from.id] : []), limit).map(decode)
   }
 }

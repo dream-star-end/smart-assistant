@@ -268,6 +268,9 @@ export interface AssistantVisiblePendingDecision {
 }
 
 export interface AssistantVisibleSurfaceSnapshot {
+  /** Empty decisions are authoritative only when all sources responded. */
+  readonly pendingStatus?: 'ok' | 'partial' | 'unavailable'
+  readonly pendingTruncated?: boolean
   readonly pendingDecisions: readonly AssistantVisiblePendingDecision[]
   readonly quotaAnomaly: AssistantQuotaAnomaly | null
 }
@@ -316,7 +319,10 @@ export interface AssistantArtifactShelfItem {
 export interface AssistantArtifactListResponse {
   readonly ok: true
   readonly items: readonly AssistantArtifactShelfItem[]
+  /** Count in the bounded scan window, not necessarily the complete history. */
   readonly total: number
+  /** Opaque continuation for this filter. A sparse page can have zero items and a cursor. */
+  readonly nextCursor?: string
 }
 
 export interface AssistantAutonomyGrant {
@@ -335,6 +341,8 @@ export type AssistantAutonomyChange =
   | { readonly version: number; readonly action: 'pause' | 'resume' }
 
 export interface AssistantAutonomyState extends AssistantAutonomyGrant {
+  /** Read-only explanation of the saved grant. Never authorizes a mutation. */
+  readonly verificationStatus?: 'unavailable' | 'watch_paused' | 'no_origin' | 'no_candidate' | 'pending_proof'
   readonly version: number
   readonly startsAt: number
   readonly expiresAt: number

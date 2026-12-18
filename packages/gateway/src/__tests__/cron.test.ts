@@ -519,8 +519,7 @@ describe('CronScheduler.addJob — 配额闸', () => {
     if (existsSync(paths.cronYaml)) unlinkSync(paths.cronYaml)
   })
 
-  // addJob 只用 cron.yaml + 配额,不触碰 sessions/config;maybePushCronIndex 因未 start()
-  // 且无 master env → no-op。故可用空替身构造。
+  // 未写 agents.yaml 时 readAgentsConfig 提供内置 main；保存预检不创建会话。
   function makeScheduler(): InstanceType<typeof CronScheduler> {
     return new CronScheduler({} as any, {} as any, () => {})
   }
@@ -837,7 +836,9 @@ describe('CronScheduler execution retry boundary', () => {
     assert.equal(submits, 0)
   })
 
-  it('fails closed without replay when the submit-started record precedes a last-run write failure', async () => {
+  it('fails closed without replay when the submit-started record precedes a last-run write failure', async t => {
+    // This case replaces the entire agent roster with x; do not leak it into save preflight tests.
+    t.after(() => rmSync(paths.agentsYaml, { force: true }))
     process.env.OC_SEED_DEFAULT_CRON = '0'
     const retryPath = join(TEST_HOME, 'cron', 'retry-state.json')
     const lastRunPath = join(TEST_HOME, 'cron', 'last-run.json')
@@ -1570,7 +1571,8 @@ describe('CronScheduler.runJob — HEARTBEAT_OK 静默不送达', () => {
 })
 
 describe('OCV5-858 oneshot lastRun immediate flush & paused unexecuted guard', () => {
-  it('preserves manually paused unexecuted oneshot jobs during tick cleanup while still cleaning completed oneshots with lastRun', async () => {
+  it('preserves manually paused unexecuted oneshot jobs during tick cleanup while still cleaning completed oneshots with lastRun', async t => {
+    t.after(() => rmSync(paths.agentsYaml, { force: true }))
     process.env.OC_SEED_DEFAULT_CRON = '0'
     const lastRunPath = join(TEST_HOME, 'cron', 'last-run.json')
     const retryPath = join(TEST_HOME, 'cron', 'retry-state.json')

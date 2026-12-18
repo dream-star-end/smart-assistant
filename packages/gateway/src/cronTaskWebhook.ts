@@ -16,6 +16,7 @@ import { filterUserVisibleByAgentField, isHiddenSystemAgentId } from './agentVis
 import { deriveDefaultCronLabel, type CronDeliveryContext, type CronJob } from './cron.js'
 import {
   checkCronOriginModelConflict,
+  CronRouteError,
   normalizeCronEffortField,
   normalizeCronModelField,
 } from './cronModelPolicy.js'
@@ -721,7 +722,12 @@ export async function handleCronApi(
     if ('error' in stamped) return this.sendError(res, 400, stamped.error)
     job.projectMode = stamped.projectMode
     job.boardProjectId = stamped.boardProjectId
-    await this.cron.addJob(job)
+    try {
+      await this.cron.addJob(job)
+    } catch (err) {
+      if (err instanceof CronRouteError) return this.sendError(res, err.status, err.message)
+      throw err
+    }
     this.sendJson(res, 201, { ok: true, job })
     return
   }
@@ -809,7 +815,13 @@ export async function handleCronItem(
     }
     const originConflict = checkCronOriginModelConflict({ resume: nextResumeForCheck, model: nextModelForCheck, effort: nextEffortForCheck })
     if (originConflict) return this.sendError(res, 400, originConflict)
-    const updated = await this.cron.updateJob(id, parsed)
+    let updated: boolean
+    try {
+      updated = await this.cron.updateJob(id, parsed)
+    } catch (err) {
+      if (err instanceof CronRouteError) return this.sendError(res, err.status, err.message)
+      throw err
+    }
     this.sendJson(res, updated ? 200 : 404, { ok: updated })
     return
   }

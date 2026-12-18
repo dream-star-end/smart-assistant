@@ -331,15 +331,21 @@ async function dispatchAssistantSessionsAction(
   if (body.action === "visible_surface") {
     const canonicalUid = normalizeAssistantCanonicalUid(userId);
     const service = deps.getPendingDecisionsService?.();
-    const [pendingDecisions, quotaAnomaly] = await Promise.all([
+    // Never turn a failed sync into an authoritative "nothing pending".
+    // The aggregator caps counts at the requested page size. Fetch one extra
+    // so an exact 12 and a truncated view can be distinguished.
+    const unavailable = { pendingStatus: "unavailable", pendingDecisions: [] } as const;
+    const [surface, quotaAnomaly] = await Promise.all([
       service
         ? service
             .list(canonicalUid, {
               sources: ["turn_permission", "connector_write", "browser_handoff"],
-              limit: 12,
+              limit: 13,
             })
-            .then((listed): AssistantVisiblePendingDecision[] =>
-              listed.items.map((item) => ({
+            .then((listed) => ({
+              pendingStatus: listed.warnings?.length ? "partial" : "ok",
+              pendingTruncated: listed.items.length > 12,
+              pendingDecisions: listed.items.slice(0, 12).map((item): AssistantVisiblePendingDecision => ({
                 id: item.id,
                 source: item.source,
                 title: item.title.slice(0, 140),
@@ -350,14 +356,14 @@ async function dispatchAssistantSessionsAction(
                   ? { requiresInteractiveAnswer: true }
                   : {}),
               })),
-            )
-            .catch(() => [] as AssistantVisiblePendingDecision[])
-        : Promise.resolve([] as AssistantVisiblePendingDecision[]),
+            }))
+            .catch(() => unavailable)
+        : Promise.resolve(unavailable),
       deps.checkQuotaAnomaly
         ? deps.checkQuotaAnomaly(canonicalUid).catch(() => null)
         : Promise.resolve(null),
     ]);
-    sendJson(res, 200, { ok: true, pendingDecisions, quotaAnomaly });
+    sendJson(res, 200, { ok: true, ...surface, quotaAnomaly });
     return;
   }
 

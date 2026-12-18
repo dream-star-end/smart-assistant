@@ -14,6 +14,16 @@ export function AssistantPlan({ report, busy, send, draft, adding }: {
   const c = report.continuity
   if (!c) return null
   const late = !c.lastSweep || Date.now() - c.lastSweep > 600_000
+  const historical = c.receipts.filter(r => r.historical && r.issue)
+  const current = c.receipts.filter(r => !r.historical || !r.issue)
+  const receipt = (r: typeof c.receipts[number]) => (
+    <div key={r.key} className="mt-2 text-caption text-muted">
+      <p>{stamp(r.at)} · {r.label}</p>
+      {!r.historical && <p>{r.detail}</p>}
+      {r.issue && <button type="button" data-product-control className={action} disabled={busy}
+        onClick={() => send({ action: 'reviewed', key: r.key })}>已知悉，不重发</button>}
+    </div>
+  )
   const next = report.focus.filter(t => t.plan && t.plan.group !== 'hold')
     .sort((a,b) => (a.priority ?? '').localeCompare(b.priority ?? '') || (b.plan?.score ?? 0) - (a.plan?.score ?? 0)).slice(0,3)
   return <div className="space-y-2 rounded-xl border border-border p-3 [overflow-wrap:anywhere]">
@@ -40,11 +50,12 @@ export function AssistantPlan({ report, busy, send, draft, adding }: {
     </>}
     {!!c.receipts.length && <details open={c.unresolved > 0}>
       <summary className="cursor-pointer text-meta">回执核对 · {c.unresolved} 待核实 · 近一天 {c.delivered} 个回合已完成</summary>
-      {c.receipts.map(r => <div key={r.key} className="mt-2 text-caption text-muted">
-        <p>{stamp(r.at)} · {r.label}</p><p>{r.detail}</p>
-        {r.issue && <button type="button" data-product-control className={action} disabled={busy}
-          onClick={() => send({action:'reviewed', key:r.key})}>已知悉，不重发</button>}
-      </div>)}
+      {current.map(receipt)}
+      {!!historical.length && <details className="mt-2 rounded-lg bg-hover px-3 py-1">
+        <summary className="cursor-pointer py-2 text-meta text-muted">历史操作缺少回执 · 未重复派发</summary>
+        <p className="text-caption text-muted">无法核实是否执行。知悉只收起提醒，不会重新执行或标记完成。</p>
+        {historical.map(receipt)}
+      </details>}
     </details>}
     <details className="text-caption text-muted">
       <summary className="cursor-pointer">模型与分工 · 常规 {c.routineModel}</summary>

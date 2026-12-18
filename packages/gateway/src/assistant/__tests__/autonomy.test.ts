@@ -6,7 +6,7 @@ import { join } from 'node:path'
 import { openTaskboardDb } from '../../taskboard/db/index.js'
 import { AssistantCallbackInbox } from '../callbackInbox.js'
 import { AssistantError } from '../operations.js'
-import { acceptDeliveries } from '../autonomyAcceptance.js'
+import { acceptDeliveries, verificationStatus } from '../autonomyAcceptance.js'
 import { personalRisk, primaryKey, retryRejected } from '../autonomyDispatch.js'
 import { workerTitle } from '../inflight.js'
 
@@ -130,6 +130,12 @@ test('verified report only: real file, human start, current stage, version and i
       circuit_breaker_threshold,on_success,on_failure,created_at,updated_at)
       VALUES('s','line',1,'自验','ai',1,600,3,'wait_human','block',1,1)`)
   const status = () => db.prepare('SELECT status FROM tb_ticket').pluck().get()
+  const scope = inbox.autonomy.view(uid, parent, [project], Date.now())
+  const explain = () => verificationStatus(scope, parent, true, () => db, Date.now())
+  assert.equal(explain(), 'no_origin')
+  assert.equal(verificationStatus(scope, parent, true, () => null, Date.now()), 'unavailable')
+  assert.equal(verificationStatus(scope, parent, false, () => db, Date.now()), 'watch_paused')
+  assert.equal(verificationStatus(scope, parent, true, () => db, scope.expiresAt), undefined)
   const verify = () => acceptDeliveries(inbox, uid, db, () => false, Date.now, root)
   const file = join(root, 'daily.md')
   writeFileSync(join(root, 'other.md'), 'untrusted')
@@ -148,6 +154,9 @@ test('verified report only: real file, human start, current stage, version and i
     VALUES('a','t','human','user:default','ticket_approved',?)`).run(start + 2)
   db.prepare(`INSERT INTO tb_ticket_run(id,ticket_id,stage_id,trigger,status,started_at,finished_at,output_md,created_at)
     VALUES('r','t','s','patrol','succeeded',?,?,?,?)`).run(start + 3, finish, file, start + 3)
+  assert.equal(explain(), 'pending_proof')
+  assert.equal(status(), 'waiting_human')
+  assert.equal(verificationStatus(scope, 'unrelated', true, () => db, Date.now()), 'no_origin')
   const check = () =>
     acceptDeliveries(
       inbox,

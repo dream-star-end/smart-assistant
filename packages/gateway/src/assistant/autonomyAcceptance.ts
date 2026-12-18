@@ -3,6 +3,7 @@ import { constants } from 'node:fs'
 import { open, realpath } from 'node:fs/promises'
 import { join } from 'node:path'
 import { paths } from '@openclaude/storage'
+import type { AssistantAutonomyState } from '@openclaude/protocol'
 import type { TaskboardDb } from '../taskboard/db/schema.js'
 import { getSettings } from '../taskboard/db/settings.js'
 import { getTicket, updateTicket } from '../taskboard/db/tickets.js'
@@ -106,6 +107,30 @@ async function proof(row: Match, root: string) {
     )
   } finally {
     await file.close()
+  }
+}
+
+// Report the same eligibility predicate used by the verifier, never a
+// promise of acceptance. Reading preferences must not read files or close tickets.
+export function verificationStatus(
+  state: AssistantAutonomyState,
+  parent: string,
+  watching: boolean,
+  board: () => TaskboardDb | null,
+  now: number,
+): AssistantAutonomyState['verificationStatus'] {
+  if (!parent || !state.verify || state.mode !== 'high' || !state.projectId ||
+      state.paused || state.startsAt > now || now >= state.expiresAt) return
+  if (!watching) return 'watch_paused'
+  try {
+    const db = board()
+    if (!db || !state.projects.some(p => p.id === state.projectId)) return 'unavailable'
+    if (getSettings(db).patrolPaused) return 'watch_paused'
+    if (!db.prepare('SELECT 1 FROM tb_ticket WHERE project_id=? AND origin_session_key=? AND created_at>=? LIMIT 1')
+      .get(state.projectId, parent, state.startsAt)) return 'no_origin'
+    return candidates(db, state.projectId, parent, state.startsAt).length ? 'pending_proof' : 'no_candidate'
+  } catch {
+    return 'unavailable'
   }
 }
 

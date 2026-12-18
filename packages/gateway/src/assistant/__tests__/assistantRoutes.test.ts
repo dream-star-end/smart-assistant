@@ -1125,6 +1125,17 @@ test('Phase 3B-3: GET /api/assistant/artifacts lists deduplicated safe deliverab
   assert.equal(listAll.body.items[0].taskTitle, '终版简报与脚本')
   assert.equal(listAll.body.items[1].path, scriptPath)
 
+  const docs = await f.call('artifacts?kind=doc')
+  assert.deepEqual(docs.body.items.map((row: { name: string }) => row.name), ['brief-v2.md'])
+  const first = await f.call('artifacts?limit=1')
+  assert.ok(first.body.nextCursor)
+  const next = await f.call(`artifacts?cursor=${encodeURIComponent(first.body.nextCursor)}`)
+  assert.equal(next.status, 200)
+  assert.equal(next.body.items[0].path, scriptPath)
+  const badCursor = await f.call('artifacts?cursor=all:10:20:-1')
+  assert.equal(badCursor.status, 400)
+  assert.equal(badCursor.body.code, 'INVALID_cursor')
+
   const codeOnly = await f.call('artifacts?kind=code&limit=1')
   assert.equal(codeOnly.status, 200)
   assert.equal(codeOnly.body.total, 1)

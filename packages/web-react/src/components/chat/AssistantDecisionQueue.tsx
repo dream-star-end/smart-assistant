@@ -1,6 +1,6 @@
 import type { PendingDecisionAction, PendingDecisionItem } from '@openclaude/protocol/browser'
 import { ChevronDown, ChevronRight, ClipboardCheck, Layers } from 'lucide-react'
-import { useLayoutEffect, useRef, useState } from 'react'
+import { useId, useLayoutEffect, useRef, useState } from 'react'
 import {
   type PendingDecisionsHubHandle,
   usePendingDecisionsHub,
@@ -10,7 +10,7 @@ import type { TicketDetail, TicketRun } from '../../lib/taskboard'
 import type { AuthSession } from '../../lib/types'
 import { cn } from '../../lib/utils'
 import { Button } from '../ui/Button'
-import { isRoutineProjectDecision } from './assistantDecisionRouting'
+import { isRoutineProjectDecision, projectDecisionState } from './assistantDecisionRouting'
 
 type Submission = {
   item: PendingDecisionItem
@@ -25,12 +25,14 @@ function DecisionDetail({
   auth,
   item,
   busy,
+  unavailable,
   onDecide,
   onRefresh,
 }: {
   auth: AuthSession
   item: PendingDecisionItem
   busy: PendingDecisionAction | null
+  unavailable: boolean
   onDecide: (action: PendingDecisionAction) => void
   onRefresh: () => void
 }) {
@@ -93,7 +95,7 @@ function DecisionDetail({
   const stage =
     full?.stage?.name ||
     (typeof item.metadata.stageName === 'string' ? item.metadata.stageName : null)
-  const disabled = !!busy || detail === 'loading' || detail === 'failed'
+  const disabled = unavailable || !!busy || detail === 'loading' || detail === 'failed'
   return (
     <div className="min-w-0 space-y-2 px-3 pb-3 text-body text-fg [overflow-wrap:anywhere]">
       <div className="flex flex-wrap gap-x-2 text-meta text-muted">
@@ -185,9 +187,16 @@ function DecisionDetail({
   )
 }
 
-export function AssistantDecisionQueue({ auth }: { auth: AuthSession }) {
-  // The viewport already owns assistant push and polling; subscribe without adding a timer.
-  const hub = usePendingDecisionsHub({ auth, pollIntervalMs: 0 })
+export function AssistantDecisionQueue({
+  auth,
+  sharedHub,
+}: {
+  auth: AuthSession
+  sharedHub?: PendingDecisionsHubHandle
+}) {
+  // Do not refetch on panel open; the capsule is already observing the shared list.
+  const localHub = usePendingDecisionsHub({ auth, enabled: !sharedHub, pollIntervalMs: 0 })
+  const hub = sharedHub ?? localHub
   const [owner, setOwner] = useState({ auth, generation: 0 })
   if (owner.auth !== auth) {
     setOwner({ auth, generation: owner.generation + 1 })
@@ -211,24 +220,18 @@ function Queue({ auth, hub }: { auth: AuthSession; hub: PendingDecisionsHubHandl
     [],
   )
 
-  const rows = snapshot.items.filter(
-    (item) =>
-      isRoutineProjectDecision(item) ||
-      (item.source === 'taskboard' &&
-        item.status === 'pending' &&
-        item.metadata?.requiresInteractiveAnswer !== true &&
-        item.allowedActions.includes('approve')),
-  )
+  const listId = useId()
+  const { rows, unavailable } = projectDecisionState(snapshot)
   // Optimistic removal in the shared hub must not tear down the last open row/error surface.
   if (busy && !rows.some((row) => row.id === busy.item.id)) {
     rows.splice(busy.index, 0, busy.item)
   }
-  const unavailable = snapshot.lastError || snapshot.warnings.some((w) => w.source === 'taskboard')
   if (!rows.length && !failure && !unavailable) return null
 
   const decide = async (submission: Submission) => {
     const { item, action } = submission
     if (
+      unavailable ||
       request.current ||
       auth.snapshot().epoch !== authEpoch ||
       !item.allowedActions.includes(action)
@@ -296,12 +299,13 @@ function Queue({ auth, hub }: { auth: AuthSession; hub: PendingDecisionsHubHandl
           type="button"
           data-product-control
           aria-expanded={expanded}
+          aria-controls={expanded ? listId : undefined}
           className={cn(toggleClass, 'min-h-12 font-medium')}
           onClick={() => setExpanded((value) => !value)}
         >
           <Layers aria-hidden size={17} strokeWidth={1.7} className="shrink-0 text-muted" />
           项目待确认
-          <span className="rounded-full bg-surface px-2 text-meta tabular-nums">{rows.length}</span>
+          <span className="rounded-full bg-accent-soft px-2 text-meta tabular-nums text-accent">{rows.length}</span>
           <span className="ml-auto text-meta text-muted">{expanded ? '收起' : '集中查看'}</span>
           {expanded ? (
             <ChevronDown aria-hidden size={15} />
@@ -312,7 +316,10 @@ function Queue({ auth, hub }: { auth: AuthSession; hub: PendingDecisionsHubHandl
       )}
       {unavailable && (
         <div className="flex items-center justify-between gap-2 px-3 py-1 text-meta text-muted">
-          <output>项目待确认暂时无法同步</output>
+          <div>
+            <output>项目待确认暂时无法同步</output>
+            {rows.length > 0 && <p className="text-caption">当前为上次结果，同步后可操作。</p>}
+          </div>
           <Button
             data-product-control
             variant="link"
@@ -327,7 +334,7 @@ function Queue({ auth, hub }: { auth: AuthSession; hub: PendingDecisionsHubHandl
       )}
       {!inlineFailure && notice}
       {expanded && rows.length > 0 && (
-        <ul className="divide-y divide-border border-t border-border">
+        <ul id={listId} className="divide-y divide-border border-t border-border">
           {rows.map((item, index) => {
             const open = selectedId === item.id
             return (
@@ -363,6 +370,7 @@ function Queue({ auth, hub }: { auth: AuthSession; hub: PendingDecisionsHubHandl
                     auth={auth}
                     item={item}
                     busy={busy?.action ?? null}
+                    unavailable={unavailable}
                     onDecide={(action) => void decide({ item, index, action })}
                     onRefresh={reload}
                   />

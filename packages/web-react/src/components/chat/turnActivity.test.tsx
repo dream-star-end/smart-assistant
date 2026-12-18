@@ -56,6 +56,23 @@ describe("TurnActivity（激活 computeTypingLabel 死代码：阶段反馈接�
     render(<TurnActivity info={full} />);
   }
 
+  test("个人助理：先给真实等待状态，五秒后提示可停止，真实进度和确认优先", () => {
+    vi.useFakeTimers();
+    const info = { personalAssistant: true, startedAt: Date.now(), agentName: "主助手" };
+    const { rerender } = render(<TurnActivity info={info} />);
+    const line = screen.getByLabelText("生成中");
+    expect(line).toHaveTextContent("等待助理回复");
+    expect(line).not.toHaveTextContent("可随时停止");
+    act(() => { vi.advanceTimersByTime(5000); });
+    expect(line).toHaveTextContent("可随时停止");
+    expect(line.querySelector("[data-elapsed]")).toHaveAttribute("aria-hidden", "true");
+    rerender(<TurnActivity info={{ ...info, progressHint: "thinking" }} />);
+    expect(line).not.toHaveTextContent("等待助理回复");
+    rerender(<TurnActivity info={{ ...info, turnStatus: "waiting_for_user" }} />);
+    expect(line).toHaveTextContent("等待你确认后继续");
+    expect(line).not.toHaveTextContent("可随时停止");
+  });
+
   test("基础：computeTypingLabel 产出「思考中」+ 秒数", () => {
     renderTA({ startedAt: Date.now() - 10_000 }); // ~10s
     expect(screen.getByLabelText("生成中").textContent).toContain("思考中");

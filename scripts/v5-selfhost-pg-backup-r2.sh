@@ -10,6 +10,7 @@
 #   discard-full <name> drop staged/published <name> copy and clear size state
 #   core <file>         a verified local core dump -> <remote>/<prefix>/core/<basename>.gpg
 #   usage               print the bucket inventory as JSON (read-only)
+#   capacity            forecast full staging capacity (read-only; 3 over cap, 4 unknown)
 #
 # Non-destructive rotation invariant (OCV5-1185 B1):
 #   full  Never pre-deletes the previous full backup before a new candidate copy is
@@ -22,7 +23,7 @@
 #         precheck/stage-full refuses destructive pre-deletion and exits 3 (preserving
 #         the previous valid full backup and triggering failure alerting).
 #   Unfinished multipart uploads take space but are not listed as objects, so
-#   every command first aborts them (`rclone backend cleanup`, only this host
+#   precheck and uploads first abort them (`rclone backend cleanup`, only this host
 #   writes the bucket and the backup lock serialises runs), then lists them again
 #   and fails closed unless none is left (cleanup's exit code alone is not proof);
 #   a killed or failed upload is cleaned up again at once.
@@ -35,7 +36,7 @@
 # not on this host. Credentials live only in the rclone config (root 0600).
 #
 # Exit codes: 0 ok, 1 failure, 2 usage/config, 3 skipped or aborted for the cap,
-#             5 written but the bucket total is above the warning line.
+#             4 capacity unknown, 5 written but the bucket total is above the warning line.
 set -Eeuo pipefail
 umask 077
 export LC_ALL=C
@@ -190,6 +191,36 @@ estimate_full() { # <current db bytes>
   if [[ "$c" != "$FULL_COMPRESS" ]]; then echo 0; return; fi
   # bytes x database bytes overflows 64-bit shell arithmetic at GB scale (Codex r1 P1).
   python3 -c 'import sys; b, d, cur = map(int, sys.argv[1:]); print(b * cur * 105 // (d * 100))' "$b" "$d" "$1"
+}
+
+# Observation only: precheck mutates the bucket (multipart cleanup and stage
+# deletion). Count the whole visible inventory and never assume cleanup ran.
+cmd_capacity() {
+  local inv uploads pending cur est
+  [[ "$DB" =~ ^[a-zA-Z_][a-zA-Z_0-9]*$ ]] || die_usage "capacity: invalid database name"
+  inv=$(inventory) || { log "capacity: cannot list bucket"; return 1; }
+  uploads=$(rc backend list-multipart-uploads "$REMOTE") || return 1
+  pending=$(python3 -c "$PY_MULTIPART_LEFT" <<<"$uploads") || return 1
+  cur=$(as_pg "$PSQL" -XAtq -v ON_ERROR_STOP=1 -d "$DB" -c \
+    'BEGIN READ ONLY; SELECT pg_database_size(current_database()); COMMIT;') || return 1
+  [[ "$cur" =~ ^[1-9][0-9]*$ ]] || { log "capacity: bad database size"; return 1; }
+  est=$(estimate_full "$cur") || return 1
+  [[ "$est" =~ ^[0-9]+$ ]] || { log "capacity: bad estimate"; return 1; }
+  python3 -c '
+import json, sys
+inv = json.load(sys.stdin)
+cap, est, pending = map(int, sys.argv[1:])
+used = inv["total"]
+room = cap - used
+over = room <= 0 or est > room
+unknown = not est or pending or inv["stage"]
+status = "over_cap" if over else "unknown" if unknown else "fits_estimate"
+print(json.dumps(dict(status=status, capBytes=cap, usedBytes=used, roomBytes=room,
+                      estimateBytes=est or None, coexistBytes=used+est if est else None,
+                      shortfallBytes=max(0, est-room) if est else None,
+                      stageCount=len(inv["stage"]), pendingUploads=pending)))
+sys.exit(3 if over else 4 if unknown else 0)
+' "$CAP_BYTES" "$est" "$pending" <<<"$inv"
 }
 
 warn_check() { # after a write: exit 5 when the bucket total passed the warning line
@@ -432,9 +463,10 @@ done
 [[ "$PREFIX" =~ ^[a-z0-9][a-z0-9._-]*$ ]] || die_usage "bad V5SB_R2_PREFIX: $PREFIX"
 case "$cmd" in
   usage) inventory; exit $? ;;
+  capacity) [[ $# -eq 0 ]] || die_usage "capacity: takes no arguments"; cmd_capacity; exit $? ;;
   precheck|full|stage-full|promote-full|discard-stage|core|discard-full) ;;
   -h|--help) sed -n '2,32p' "$0"; exit 0 ;;
-  *) die_usage "usage: $0 precheck | full <name> | stage-full <name> | promote-full <name> | discard-stage <name> | core <file> | discard-full <name> | usage" ;;
+  *) die_usage "usage: $0 precheck | full <name> | stage-full <name> | promote-full <name> | discard-stage <name> | core <file> | discard-full <name> | usage | capacity" ;;
 esac
 [[ -n "$RECIPIENT" ]] || die_usage "V5SB_R2_GPG_RECIPIENT is not set"
 [[ -f "$RCLONE_CONF" ]] || die_usage "rclone config missing: $RCLONE_CONF"

@@ -7,7 +7,8 @@
  * `cronModelPolicy`, `cronOriginSession`, `cronProject`).
  */
 
-import { type AgentDef, type OpenClaudeConfig, readAgentsConfig } from '@openclaude/storage'
+import { type AgentDef, type OpenClaudeConfig, readAgentsConfig, resolveRuntimeExecutionAgent } from '@openclaude/storage'
+import { CronRouteError, resolveCronJobExecution } from './cronModelPolicy.js'
 import { isHiddenSystemAgentId } from './agentVisibility.js'
 import { runDuty, type ManagedOffice } from './assistant/dutyExecutor.js'
 import { validDuty } from './assistant/dutySpec.js'
@@ -1194,8 +1195,32 @@ export class CronScheduler {
 
   // ── Runtime job management (called by /api/cron) ──
 
+  /** Follow prepareCronRunJobImpl's isolated branch, without submitting or reserving a turn. */
+  private async checkRoute(job: CronJob): Promise<void> {
+    if (job.enabled === false || (job.resume === 'origin-session' && job.sourceSessionKey && this.onOriginSessionFire) ||
+        (this.office && job.id.startsWith(ASSISTANT_DUTY_PREFIX))) return
+    let agent: AgentDef
+    try {
+      const cfg = await readAgentsConfig()
+      const bound = cfg.agents.find(a => a.id === job.agent)
+      if (!bound) throw new CronRouteError('CRON_AGENT_NOT_FOUND', 400, '执行助手不存在，请重新选择')
+      agent = (await resolveRuntimeExecutionAgent(bound, cfg)).agent
+    } catch (err) {
+      if (err instanceof CronRouteError) throw err
+      throw new CronRouteError('CRON_AGENT_UNAVAILABLE', 503, '暂时无法核对执行助手，未保存，请稍后重试')
+    }
+    const result = await resolveCronJobExecution({
+      jobId: job.id, explicitModel: job.model, explicitEffort: job.effort,
+      agent, defaultModel: this.config.defaults?.model,
+    })
+    if (result.ok) return
+    if (result.retryable) throw new CronRouteError(result.code, 503, '暂时无法核对后台模型，未保存，请稍后重试')
+    throw new CronRouteError(result.code, 400,
+      '当前模型无法用于后台定时任务。请为此任务指定支持后台执行的模型，或改为回到原对话执行')
+  }
+
   async addJob(job: CronJob): Promise<void> {
-    const file = await addCronJobImpl(job, (value) => this.assertDeliverValue(value))
+    const file = await addCronJobImpl(job, value => this.assertDeliverValue(value), j => this.checkRoute(j))
     this.maybePushCronIndex(file)
   }
 
@@ -1247,7 +1272,7 @@ export class CronScheduler {
   }
 
   async updateJob(id: string, updates: CronJobUpdates): Promise<boolean> {
-    const file = await updateCronJobImpl(id, updates, (value) => this.assertDeliverValue(value))
+    const file = await updateCronJobImpl(id, updates, value => this.assertDeliverValue(value), j => this.checkRoute(j))
     if (!file) return false
     this.maybePushCronIndex(file)
     return true

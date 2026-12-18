@@ -51,15 +51,44 @@ systemctl start openclaude-v5-selfhost-pg-backup.service
 ## Off-host copies on Cloudflare R2 (OCV5-600)
 
 `scripts/v5-selfhost-pg-backup-r2.sh` encrypts each copy to a gpg public key and
-streams it with rclone into bucket `ocv5-personal-backup` (its own R2 account,
-free tier 10 GB). Every write keeps the bucket under `V5SB_R2_CAP_BYTES`
-(9.5e9): the old full copy is deleted **before** the new one is uploaded (two
-would not fit; there is a short window without an off-host full), a precheck
-skips the dump when the estimate (last upload scaled by database growth) does
-not fit, and the upload is killed before it completes once the stream passes
-the cap. A bucket above `V5SB_R2_WARN_BYTES` (9e9) after a write exits 5 and
-alerts: raise `V5SB_FULL_COMPRESS` first (e.g. `zstd:9`); if that is not
-enough, escalate (moving the full copy elsewhere needs the user).
+streams it with rclone into bucket `ocv5-personal-backup`. The previous full
+stays in place until the new dump and staged upload succeed and the promoted
+object passes its byte-count check. It is then rotated out. The staging cap
+(`V5SB_R2_CAP_BYTES`, default 9.5e9 bytes) must accommodate **both** fulls and
+the other objects. A write above the warning line (`V5SB_R2_WARN_BYTES`,
+default 9e9) exits 5 and alerts. A size check is not a restore drill.
+
+### Forecast capacity before the next full (read-only)
+
+Run on the personal host with the same trusted settings as the full unit.
+Do **not** use `precheck` for observation: it aborts unfinished multipart
+uploads and deletes stale staged candidates. The following command only lists
+objects and unfinished uploads and queries the database size. It never starts
+a dump, changes the backup status or adjusts the limits.
+
+```bash
+(
+  set -eu
+  set -a
+  . /etc/openclaude/selfhost-pg-backup.env
+  set +a
+  /opt/openclaude/openclaude-v5-selfhost-live/scripts/v5-selfhost-pg-backup-r2.sh capacity
+)
+```
+
+JSON exit codes: **0** estimated staging fits, **3** over cap, **4** uncertain
+(unknown estimate, pending multipart uploads or staged objects without a
+known deficit); **1/2** read/config error. `coexistBytes` is all currently
+listed bytes plus the estimate (previous full scaled by database growth + 5%
+with unchanged compression); `shortfallBytes` is the deficit against the
+configured cap. Both are null when no estimate is available. This is not a
+reservation or cost guarantee: object promotion may temporarily make another
+copy. Check again outside an active backup. Changing compression invalidates
+the estimate; it does not create room. Never pre-delete the previous full.
+If space is still insufficient, obtain approval for a suitable alternate
+encrypted destination or additional capacity before changing storage or cost.
+
+### Installation
 
 One-time setup (root). Credential values never go to argv, logs or stdout:
 

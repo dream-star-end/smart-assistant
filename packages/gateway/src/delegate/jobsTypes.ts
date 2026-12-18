@@ -38,7 +38,11 @@ export const DELEGATE_REAP_INTERVAL_MS = 60_000
 /** Exclusive notify claim lease. Stale injecting is reclaimable after this. */
 export const NOTIFY_CLAIM_LEASE_MS = 30_000
 export const NOTIFY_RETRY_INITIAL_MS = 1_000
-export const NOTIFY_RETRY_MAX_MS = 30_000
+// Preserve the first five minutes of recovery. After that, retry only the
+// terminal notification, with a slower cadence until the existing 24h cutoff.
+const NOTIFY_FAST_RETRY_MAX_MS = 30_000
+export const NOTIFY_SLOW_AFTER = 15
+export const NOTIFY_RETRY_MAX_MS = 5 * 60_000
 export const NOTIFY_ABANDON_MIN_ATTEMPTS = 48
 export const NOTIFY_ABANDON_AFTER_TERMINAL_MS = 24 * 60 * 60_000
 
@@ -232,7 +236,11 @@ export interface DelegateJobStoreHost {
 
 export function nextNotifyBackoffMs(attempt: number): number {
   const exp = Math.min(16, Math.max(0, Math.floor(attempt)))
-  return Math.min(NOTIFY_RETRY_MAX_MS, NOTIFY_RETRY_INITIAL_MS * 2 ** exp)
+  if (attempt < NOTIFY_SLOW_AFTER) {
+    return Math.min(NOTIFY_FAST_RETRY_MAX_MS, NOTIFY_RETRY_INITIAL_MS * 2 ** exp)
+  }
+  const slowExp = Math.min(4, Math.floor(attempt) - NOTIFY_SLOW_AFTER + 1)
+  return Math.min(NOTIFY_RETRY_MAX_MS, NOTIFY_FAST_RETRY_MAX_MS * 2 ** slowExp)
 }
 
 export function normalizeMs(

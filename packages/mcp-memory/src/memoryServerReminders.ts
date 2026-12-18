@@ -32,8 +32,13 @@ async function readReminderJobs(base: string, headers: Record<string, string>): 
   return data.jobs
 }
 
+function validModel(id: unknown): id is string {
+  return typeof id === 'string' && /^[a-zA-Z0-9][a-zA-Z0-9._:-]{0,127}$/.test(id)
+}
+
 export async function handleCreateReminder(s: McpMemorySession, args: {
   schedule: string
+  model?: string
   message: string
   label?: string
   oneshot?: boolean
@@ -45,6 +50,10 @@ export async function handleCreateReminder(s: McpMemorySession, args: {
   if (forbidden) return toolError(forbidden)
   const resume = resolveReminderResume(args, s.ctx.env)
   if (!resume.ok) return toolError(resume.error)
+  if (args.model !== undefined) {
+    if (!validModel(args.model)) return toolError('请指定有效的后台模型 ID')
+    if (resume.resume === 'origin-session') return toolError('回到原对话执行会继承其模型，不能另行指定')
+  }
   const { base, headers } = gatewayCronBase(s)
   const isTask = args.kind === 'task'
   const explicitLabel = typeof args.label === 'string' ? args.label.trim() : ''
@@ -54,6 +63,7 @@ export async function handleCreateReminder(s: McpMemorySession, args: {
       headers,
       body: JSON.stringify({
         schedule: args.schedule,
+        ...(args.model !== undefined ? { model: args.model } : {}),
         // reminder = 到点原样播报;task = message 即任务指令,到点真执行。
         prompt: isTask ? args.message : broadcastPrompt(args.message),
         deliver: args.deliver === 'local' ? 'local' : 'webchat',
@@ -95,6 +105,7 @@ export async function handleListReminders(s: McpMemorySession) {
 
 export async function handleUpdateReminder(s: McpMemorySession, args: {
   id: string
+  model?: string
   schedule?: string
   message?: string
   label?: string
@@ -104,6 +115,14 @@ export async function handleUpdateReminder(s: McpMemorySession, args: {
 }) {
   const { base, headers } = gatewayCronBase(s)
   const patch: Record<string, unknown> = {}
+  // A targeted model repair must never reschedule, re-enable or replace
+  // instructions. The scheduler validates the effective background route.
+  if (args.model !== undefined) {
+    if (!validModel(args.model)) {
+      return toolError('请指定有效的后台模型 ID')
+    }
+    patch.model = args.model
+  }
   if (args.schedule !== undefined) patch.schedule = args.schedule
   if (args.label !== undefined) patch.label = args.label
   if (args.enabled !== undefined) patch.enabled = args.enabled

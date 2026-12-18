@@ -659,9 +659,39 @@ describe("POST /internal/v3/assistant-sessions", () => {
     await h(makeReq({ auth: `Bearer ${TOKEN_U42}`, body: { action: "visible_surface" } }), res, CTX);
     assert.equal(res.statusCode, 200);
     assert.equal(res.body.ok, true);
+    assert.equal(res.body.pendingStatus, "ok");
+    assert.equal(res.body.pendingTruncated, false);
     assert.equal(res.body.pendingDecisions.length, 1);
     assert.equal(res.body.pendingDecisions[0].id, "turn_permission:req-1");
     assert.deepEqual(res.body.quotaAnomaly, anomaly);
+
+    for (const outcome of ["missing", "failed", "partial", "full", "empty"]) {
+      const degraded = makeInternalAssistantSessionsHandler({
+        identityRepo: repoFor(42),
+        storage: makeFakeStorage([]).storage,
+        getPendingDecisionsService: () => outcome === "missing" ? undefined : {
+          ...fakeService,
+          async list(owner: string) {
+            if (outcome === "failed") throw new Error("source offline");
+            const list = await fakeService.list(owner);
+            if (outcome === "partial") {
+              return { ...list, warnings: [{ source: "browser_handoff" as const, code: "offline", message: "private" }] };
+            }
+            return { ...list, items: outcome === "empty" ? [] : Array(13).fill(list.items[0]) };
+          },
+        },
+        checkQuotaAnomaly: async () => anomaly,
+      });
+      const degradedRes = makeRes();
+      await degraded(makeReq({ auth: `Bearer ${TOKEN_U42}`, body: { action: "visible_surface" } }), degradedRes, CTX);
+      assert.equal(degradedRes.statusCode, 200);
+      assert.deepEqual(degradedRes.body.quotaAnomaly, anomaly);
+      assert.equal(degradedRes.body.pendingStatus, ["missing", "failed"].includes(outcome)
+        ? "unavailable" : outcome === "partial" ? "partial" : "ok");
+      assert.equal(degradedRes.body.pendingDecisions.length, outcome === "full" ? 12 : outcome === "partial" ? 1 : 0);
+      assert.equal(Boolean(degradedRes.body.pendingTruncated), outcome === "full");
+      assert.doesNotMatch(JSON.stringify(degradedRes.body), /private|source offline/);
+    }
 
     // browser_handoff must NOT be resolved verbally
     res = makeRes();

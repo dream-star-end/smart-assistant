@@ -16,6 +16,7 @@ import {
 } from './cronExpr.js'
 import {
   checkCronOriginModelConflict,
+  CronRouteError,
   normalizeCronEffortField,
   normalizeCronModelField,
 } from './cronModelPolicy.js'
@@ -138,6 +139,7 @@ function applyCronModelEffortUpdates(
 export async function addCronJobImpl(
   job: CronJob,
   assertDeliverValue: (value: string) => void,
+  checkRoute: (job: CronJob) => Promise<void>,
 ): Promise<CronFile> {
   const schedErr = validateCronSchedule(job.schedule)
   if (schedErr) throw new Error(`Invalid cron schedule "${job.schedule}": ${schedErr}`)
@@ -156,6 +158,7 @@ export async function addCronJobImpl(
   }
   const originConflict = checkCronOriginModelConflict(normalizedJob)
   if (originConflict) throw new Error(originConflict)
+  await checkRoute(normalizedJob)
   return withCronYamlLock(async () => {
     const file = await ensureCronFileUnlocked()
     const filtered = file.jobs.filter((j) => j.id !== job.id)
@@ -192,15 +195,39 @@ export async function updateCronJobImpl(
   id: string,
   updates: CronJobUpdates,
   assertDeliverValue: (value: string) => void,
+  checkRoute: (job: CronJob) => Promise<void>,
 ): Promise<CronFile | null> {
+  const apply = (job: CronJob) => {
+    applyCronJobUpdates(job, updates, assertDeliverValue)
+    applyCronModelEffortUpdates(job, updates)
+    const conflict = checkCronOriginModelConflict(job)
+    if (conflict) throw new Error(conflict)
+  }
+  // Identity/catalog lookups can block on the master. Never hold the scheduler's
+  // YAML lock across them. Re-merge unrelated edits and fence route changes.
+  const route = (j: CronJob) => JSON.stringify([
+    j.enabled !== false, j.agent, j.model, j.effort, j.resume, j.sourceSessionKey,
+  ])
+  let checked: string | undefined
+  const changesExecution = updates.enabled !== undefined || updates.model !== undefined ||
+    updates.effort !== undefined || updates.resume !== undefined || updates.schedule !== undefined ||
+    updates.oneshot !== undefined || updates.prompt !== undefined
+  if (changesExecution && updates.enabled !== false) {
+    const existing = (await ensureCronFile()).jobs.find(j => j.id === id)
+    if (!existing) return null
+    const candidate = { ...existing }
+    apply(candidate)
+    checked = route(candidate)
+    await checkRoute(candidate)
+  }
   return withCronYamlLock(async () => {
     const file = await ensureCronFileUnlocked()
     const job = file.jobs.find((j) => j.id === id)
     if (!job) return null
-    applyCronJobUpdates(job, updates, assertDeliverValue)
-    applyCronModelEffortUpdates(job, updates)
-    const originConflict = checkCronOriginModelConflict(job)
-    if (originConflict) throw new Error(originConflict)
+    apply(job)
+    if (checked !== undefined && route(job) !== checked) {
+      throw new CronRouteError('CRON_ROUTE_CHANGED', 409, '任务配置已更改，请刷新后重试')
+    }
     await atomicWriteYaml(paths.cronYaml, file)
     logger.info(`updated job ${id}`, { jobId: id })
     return file

@@ -313,8 +313,8 @@ function AppChatTimeline(
       const contextHint =
         unreadCount > 0
           ? {
-              title: `你有 ${unreadCount} 项后台更新，点此查看汇总`,
-              detail: "区分已完成、待处理和未成功的事项",
+              title: `帮我汇总 ${unreadCount} 项后台更新`,
+              detail: "让助理核对结果、文件和下一步",
               prompt: "请核实最近的后台回报，区分已完成、待处理和失败，列出可查看的文件和下一步。",
             }
           : null;

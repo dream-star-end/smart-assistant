@@ -209,7 +209,7 @@ export function steerAssistantWorker(
 
 /**
  * Lightweight Assistant Mode pending-decisions loader (never statically imports `wave4Api.ts`,
- * keeping first-screen bundle under budget). Silently degrades to `[]` on 404/503.
+ * keeping first-screen bundle under budget). Only 404 means this endpoint is absent.
  */
 export async function fetchAssistantPendingDecisions(
   auth: AuthSession,
@@ -224,7 +224,7 @@ export async function fetchAssistantPendingDecisions(
       ? data.items.filter((item) => !item.status || item.status === 'pending')
       : []
   } catch (err: unknown) {
-    if (err instanceof ApiError && (err.status === 404 || err.status === 503)) {
+    if (err instanceof ApiError && err.status === 404) {
       return []
     }
     throw err
@@ -253,10 +253,11 @@ export function resolveAssistantPendingDecision(
 
 export function fetchAssistantArtifacts(
   auth: AuthSession,
-  opts?: { kind?: AssistantArtifactKind; limit?: number },
+  opts?: { kind?: AssistantArtifactKind | 'doc'; limit?: number; cursor?: string },
 ) {
   const params = new URLSearchParams()
   if (opts?.kind) params.set('kind', opts.kind)
+  if (opts?.cursor) params.set('cursor', opts.cursor)
   if (typeof opts?.limit === 'number' && Number.isFinite(opts.limit) && opts.limit > 0) {
     params.set('limit', String(Math.floor(opts.limit)))
   }

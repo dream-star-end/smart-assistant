@@ -1,4 +1,5 @@
 import { useMemo, type ComponentProps } from "react";
+import { isAssistantPrimarySessionId } from "@openclaude/protocol/browser";
 import { MessageList, type MessageListArchive } from "../MessageRenderer";
 import { SessionTimelineBoundary } from "../SessionTimelineBoundary";
 import { Alert } from "../ui";
@@ -55,6 +56,7 @@ function deriveTurnActivity(input: {
   });
   if (!snap.active) return null;
   return {
+    personalAssistant: isAssistantPrimarySessionId(activeSess.id),
     phase: snap.phase,
     settledAt: snap.settledAt,
     dispatch,

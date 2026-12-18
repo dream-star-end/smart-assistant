@@ -668,6 +668,74 @@ describe('off-host copies on R2 (V5SB_OFFSITE)', () => {
     })
   })
 
+  describe('v5-selfhost-pg-backup-r2.sh capacity (read-only)', () => {
+    test('counts existing full, core and stage, reports the gap without cleanup or writes', () => {
+      writeState(4000, 20000)
+      putObject('pg/full/full-20261018T131000Z.dump.gpg', 4000)
+      putObject('pg/core/core-20261022T194000Z.dump.gpg', 1800)
+      putObject('pg/stage/full-20261025T131000Z.dump.gpg', 500)
+      const state = readFileSync(path.join(dir, 'state/r2.json'), 'utf8')
+      const r = runR2(['capacity'], { V5SB_R2_GPG_RECIPIENT: '' })
+      assert.equal(r.status, 3, r.out)
+      const report = JSON.parse(r.out)
+      assert.equal(report.status, 'over_cap')
+      assert.equal(report.usedBytes, 6300)
+      assert.equal(report.roomBytes, 3700)
+      assert.equal(report.estimateBytes, 4200)
+      assert.equal(report.coexistBytes, 10500)
+      assert.equal(report.shortfallBytes, 500)
+      assert.equal(report.stageCount, 1)
+      assert.deepEqual(
+        rcloneLog().map((s) => s.split(' ')[0]),
+        ['lsjson', 'backend'],
+      )
+      assert.match(rcloneLog()[1], /^backend list-multipart-uploads /)
+      assert.deepEqual(objects('stage'), ['full-20261025T131000Z.dump.gpg'])
+      assert.equal(readFileSync(path.join(dir, 'state/r2.json'), 'utf8'), state)
+      assert.equal(existsSync(path.join(dir, 'pg_dump.args')), false)
+      assert.equal(existsSync(path.join(dir, 'gpg.args')), false)
+    })
+
+    test('computes GB-scale estimates, including an exact fit at the configured cap', () => {
+      writeState(8_000_000_000, 20_000_000_000)
+      writeFileSync(path.join(dir, 'dbsize'), '24000000000')
+      const r = runR2(['capacity'], { V5SB_R2_CAP_BYTES: '10080000000' })
+      assert.equal(r.status, 0, r.out)
+      const report = JSON.parse(r.out)
+      assert.equal(report.status, 'fits_estimate')
+      assert.equal(report.estimateBytes, 10_080_000_000)
+      assert.equal(report.shortfallBytes, 0)
+    })
+
+    test('no green result for missing estimates, changed compression or pending uploads', () => {
+      const missing = runR2(['capacity'])
+      assert.equal(missing.status, 4, missing.out)
+      assert.equal(JSON.parse(missing.out).shortfallBytes, null)
+      writeState(4000, 20000)
+      const changed = runR2(['capacity'], { V5SB_FULL_COMPRESS: 'zstd:9' })
+      assert.equal(changed.status, 4, changed.out)
+      assert.equal(JSON.parse(changed.out).estimateBytes, null)
+      const multipart = JSON.stringify({ bucket: [{ UploadId: 'do-not-print' }] })
+      writeFileSync(path.join(dir, 'multipart'), multipart)
+      const pending = runR2(['capacity'])
+      assert.equal(pending.status, 4, pending.out)
+      assert.equal(JSON.parse(pending.out).pendingUploads, 1)
+      assert.doesNotMatch(pending.out, /do-not-print/)
+      assert.equal(readFileSync(path.join(dir, 'multipart'), 'utf8'), multipart)
+    })
+
+    test('fails closed when the inventory, multipart listing or database size is unavailable', () => {
+      writeState(4000, 20000)
+      writeFileSync(path.join(dir, 'dbsize'), '0')
+      assert.equal(runR2(['capacity']).status, 1)
+      writeFileSync(path.join(dir, 'dbsize'), '20000')
+      for (const cmd of ['lsjson', 'backend']) {
+        writeFileSync(path.join(dir, 'rclone_fail'), cmd)
+        assert.equal(runR2(['capacity']).status, 1)
+      }
+    })
+  })
+
   describe('v5-selfhost-pg-backup-r2.sh precheck', () => {
     test('skips when the estimate scaled by database growth does not fit', () => {
       writeState(8000, 20000)

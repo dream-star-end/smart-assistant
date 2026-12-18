@@ -44,6 +44,9 @@ test('crash after effect: only authenticated proofs repair missing receipts, nev
   assert.equal(box.receipts.snapshot('4',at).unresolved,0)
   assert.equal(box.getOperation('work')?.jobId,'')
   const old=initial.receipts.find(r=>r.label.startsWith('历史'))!
+  assert.equal(old.historical,true)
+  assert.equal(initial.receipts.at(-1)?.key, old.key)
+  assert.equal(initial.receipts[0].historical, undefined)
   assert.equal(box.receipts.review('4',old.key,at),false)
   assert.equal(box.receipts.review(uid,old.key,at),true)
   owner='3'

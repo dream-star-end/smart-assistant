@@ -5,11 +5,26 @@ import { clearCachedAssistantPreferences } from '../../lib/assistantDesktopNotif
 import { normalizeAssistantPreferences } from '../../lib/assistantMode'
 import { createMemoryAuthSession } from '../../lib/authSession'
 import { AssistantPreferencesPanel } from './AssistantPreferencesPanel'
+import { AssistantAutonomyPanel } from './AssistantAutonomyPanel'
 
 afterEach(() => {
   cleanup()
   clearCachedAssistantPreferences()
   vi.unstubAllGlobals()
+})
+
+it('explains when the saved scope has no eligible origin without implying new authority', () => {
+  const state = {
+    mode: 'high', version: 1, days: 7, daily: 0, verify: true, research: true, changes: true,
+    projects: [{ id: 'p', name: '项目' }], projectId: 'p', history: [], paused: false,
+    startsAt: Date.now() - 1000, expiresAt: Date.now() + 86400000, used: 0, verificationStatus: 'no_origin',
+  } as const
+  const submit = vi.fn()
+  const { rerender } = render(<AssistantAutonomyPanel state={state} saving={false} submit={submit} />)
+  expect(screen.getByTestId('assistant-verification-status')).toHaveTextContent('其他对话的任务不会自动验收')
+  rerender(<AssistantAutonomyPanel state={{...state, paused: true}} saving={false} submit={submit} />)
+  expect(screen.queryByTestId('assistant-verification-status')).toBeNull()
+  expect(submit).not.toHaveBeenCalled()
 })
 
 it('only shows coordination on capable gateways, persists revocation and rolls back a rejected grant', async () => {

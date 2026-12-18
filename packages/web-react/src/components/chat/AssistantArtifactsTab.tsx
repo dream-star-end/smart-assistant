@@ -4,8 +4,8 @@ import type {
   AssistantArtifactShelfItem,
   AssistantPreferences,
 } from '@openclaude/protocol/browser'
-import { CheckCheck, ChevronRight, FileCode, FileImage, FileText, Pause, ShieldCheck, Table2, X } from 'lucide-react'
-import { useEffect, useMemo, useState } from 'react'
+import { CheckCheck, ChevronRight, FileCode, FileImage, FileText, Pause, RefreshCw, ShieldCheck, Table2, X } from 'lucide-react'
+import { useEffect, useState } from 'react'
 import { fetchAssistantArtifacts } from '../../lib/assistantMode'
 import type { AuthSession } from '../../lib/types'
 import { cn } from '../../lib/utils'
@@ -169,57 +169,78 @@ export type AssistantArtifactsTabProps = {
   onPreviewArtifact?: (artifact: AssistantArtifactRef) => void
 }
 
-export function AssistantArtifactsTab({ auth, onPreviewArtifact }: AssistantArtifactsTabProps) {
-  const epoch = auth?.snapshot().epoch ?? null
-  const [items, setItems] = useState<AssistantArtifactShelfItem[]>([])
-  const [loaded, setLoaded] = useState(false)
-  const [loading, setLoading] = useState(Boolean(auth))
-  const [loadFailed, setLoadFailed] = useState(false)
-  const [reloadNonce, setReloadNonce] = useState(0)
+type Page = {
+  items: AssistantArtifactShelfItem[]
+  nextCursor?: string
+  partial: boolean
+}
+type Request = { key: ArtifactFilterKey; cursor?: string }
+
+// Desk is keyed by auth identity + epoch. Keep the cache in this drawer only.
+function useArtifactPages(auth: AuthSession | null) {
+  const epoch = auth?.snapshot().epoch
+  const [pages, setPages] = useState<Partial<Record<ArtifactFilterKey, Page>>>({})
   const [filter, setFilter] = useState<ArtifactFilterKey>('all')
+  const [request, setRequest] = useState<Request | null>(auth ? { key: 'all' } : null)
+  const [failed, setFailed] = useState<Request | null>(null)
 
   useEffect(() => {
-    void epoch
-    setItems([])
-    setLoaded(false)
-    setLoading(Boolean(auth))
-    setLoadFailed(false)
-    setFilter('all')
-  }, [auth, epoch])
-
-  useEffect(() => {
-    void reloadNonce
-    if (!auth || loaded) return
+    if (!auth || !request) return
+    const { key, cursor } = request
     let cancelled = false
-    setLoading(true)
-    setLoadFailed(false)
-    void fetchAssistantArtifacts(auth)
+    void fetchAssistantArtifacts(auth, { kind: key === 'all' ? undefined : key, cursor })
       .then((res) => {
         if (cancelled || auth.snapshot().epoch !== epoch) return
-        if (!res?.ok || !Array.isArray(res.items)) {
-          setLoadFailed(true)
-          setLoading(false)
-          return
+        if (!res?.ok || !Array.isArray(res.items) || (cursor && res.nextCursor === cursor)) {
+          throw new Error('Invalid artifact page')
         }
-        setItems([...res.items])
-        setLoaded(true)
-        setLoading(false)
+        setPages(previous => {
+          const rows = new Map<string, AssistantArtifactShelfItem>()
+          if (cursor) for (const entry of previous[key]?.items ?? []) rows.set(entry.path, entry)
+          // An older callback may reference a newer file. Keep the newest metadata.
+          for (const entry of res.items) {
+            if (!rows.has(entry.path) && matchesArtifactFilter(entry.kind, key)) rows.set(entry.path, entry)
+          }
+          const page: Page = {
+            items: [...rows.values()],
+            nextCursor: res.nextCursor,
+            partial: Boolean(res.nextCursor) || res.total > res.items.length,
+          }
+          return { ...previous, [key]: page }
+        })
+        setRequest(null)
       })
       .catch(() => {
         if (cancelled || auth.snapshot().epoch !== epoch) return
-        setLoadFailed(true)
-        setLoading(false)
+        setFailed(request)
+        setRequest(null)
       })
     return () => {
       cancelled = true
     }
-  }, [auth, epoch, loaded, reloadNonce])
+  }, [auth, epoch, request])
 
-  const filteredItems = useMemo(
-    () => items.filter((item) => matchesArtifactFilter(item.kind, filter)),
-    [items, filter],
-  )
+  const complete = pages.all && !pages.all.partial ? pages.all : undefined
+  const page = pages[filter] ?? complete
+  const load = (next: Request | null) => {
+    setFailed(null)
+    setRequest(next)
+  }
+  const select = (key: ArtifactFilterKey) => {
+    if (key === filter || !auth) return
+    setFilter(key)
+    load(pages[key] || complete ? null : { key })
+  }
+  const refresh = () => {
+    setPages(page ? { [filter]: page } : {})
+    load({ key: filter })
+  }
+  return { filter, select, page, load, refresh, failed, loading: Boolean(request) }
+}
 
+export function AssistantArtifactsTab({ auth, onPreviewArtifact }: AssistantArtifactsTabProps) {
+  const { filter, select, page, load, refresh, failed, loading } = useArtifactPages(auth)
+  const items = page?.items.filter(item => matchesArtifactFilter(item.kind, filter)) ?? []
   return (
     <div data-testid="assistant-artifacts-tab" className="space-y-2.5">
       <div
@@ -241,7 +262,7 @@ export function AssistantArtifactsTab({ auth, onPreviewArtifact }: AssistantArti
                   ? 'bg-accent-soft text-accent'
                   : 'bg-hover/60 text-muted hover:bg-hover hover:text-fg',
               )}
-              onClick={() => setFilter(key)}
+              onClick={() => select(key)}
             >
               {label}
             </button>
@@ -249,35 +270,30 @@ export function AssistantArtifactsTab({ auth, onPreviewArtifact }: AssistantArti
         })}
       </div>
 
-      {loading && !loaded ? (
-        <p className="py-2 text-meta text-muted">正在读取产出文件…</p>
-      ) : loadFailed && !loaded ? (
-        <div className="flex items-center justify-between gap-2 text-meta text-danger">
-          <span>暂时无法读取产出列表</span>
-          <button
-            type="button"
-            data-product-control
-            data-testid="assistant-artifacts-retry"
-            className={controlBtn}
-            onClick={() => setReloadNonce((n) => n + 1)}
-          >
-            重试
+      <div className="flex items-center justify-between gap-2 text-meta text-muted">
+        <h3 aria-live="polite" className="font-medium">
+          {loading ? '正在读取成果…' : items.length ? `最近交付 · 已显示 ${items.length} 项` : '最近交付'}
+        </h3>
+        {auth && (
+          <button type="button" data-product-control aria-label="刷新成果" disabled={loading}
+            className={cn(controlBtn, 'px-0 hover:text-fg sm:min-w-8')} onClick={refresh}>
+            <RefreshCw aria-hidden size={15} />
           </button>
-        </div>
-      ) : items.length === 0 ? (
-        <p data-testid="assistant-artifacts-empty" className="py-2 text-meta text-muted">
-          还没有后台生成的文档或图片，安排专家产出后会收在这里
+        )}
+      </div>
+      {!loading && !failed && items.length === 0 && (
+        <p data-testid={filter === 'all' ? 'assistant-artifacts-empty' : 'assistant-artifacts-filter-empty'}
+          className="py-2 text-meta text-muted">
+          {page?.partial ? '这批记录中没有匹配的成果。' : filter === 'all'
+            ? '还没有后台生成的文档或图片，安排专家产出后会收在这里'
+            : '这一类暂时还没有产出'}
         </p>
-      ) : filteredItems.length === 0 ? (
-        <p data-testid="assistant-artifacts-filter-empty" className="py-2 text-meta text-muted">
-          这一类暂时还没有产出
-        </p>
-      ) : (
-        <div>
-          <h3 className="pt-1 text-body font-medium text-muted">最近交付</h3>
+      )}
+      {items.length > 0 && (
           <ul data-testid="assistant-artifacts-list" className="divide-y divide-border/60">
-            {filteredItems.map((item) => {
+            {items.map((item) => {
               const relTime = formatArtifactRelativeTime(item.createdAt)
+              const name = Array.from(item.name)
               const Icon = item.kind === 'image' ? FileImage : item.kind === 'data' ? Table2 : item.kind === 'code' ? FileCode : FileText
               const title = preview(item.taskTitle)
               return (
@@ -303,23 +319,37 @@ export function AssistantArtifactsTab({ auth, onPreviewArtifact }: AssistantArti
                       <Icon aria-hidden size={18} />
                     </span>
                     <span className="min-w-0 flex-1 space-y-0.5">
-                      <span className="block truncate text-section font-medium text-fg">{item.name}</span>
-                      <span className="block truncate text-meta text-muted">
-                        {KIND_LABELS[item.kind]}{title && ` · ${title}`}
+                      <span title={item.name} className="flex text-section font-medium text-fg">
+                        <span className="truncate">{name.slice(0, -9).join('')}</span>
+                        <span className="shrink-0">{name.slice(-9).join('')}</span>
+                      </span>
+                      <span className="flex items-center gap-2 text-meta text-muted">
+                        <span className="truncate">{KIND_LABELS[item.kind]}{title && ` · ${title}`}</span>
+                        {relTime && <span className="ml-auto shrink-0 text-caption tabular-nums">{relTime}</span>}
                       </span>
                     </span>
-                    {relTime && <span className="shrink-0 text-caption tabular-nums text-muted">{relTime}</span>}
                     <ChevronRight aria-hidden size={15} className="shrink-0 text-muted" />
                   </button>
                 </li>
               )
             })}
           </ul>
-          <p className="mt-2 rounded-xl bg-hover/60 p-3 text-meta text-muted">
-            查看成果或标为已读，不代表通过验收。
-          </p>
-        </div>
       )}
+      {failed ? (
+        <div role="status" className="flex items-center justify-between gap-2 text-meta text-muted">
+          <span>{failed.cursor ? '暂时无法读取更早成果' : '成果暂时无法同步'}</span>
+          <button type="button" data-product-control data-testid="assistant-artifacts-retry"
+            className={cn(controlBtn, 'text-accent')} onClick={() => load(failed)}>重试</button>
+        </div>
+      ) : page?.nextCursor ? (
+        <button type="button" data-product-control data-testid="assistant-artifacts-more" disabled={loading}
+          className={cn(controlBtn, 'w-full text-accent')} onClick={() => load({ key: filter, cursor: page.nextCursor })}>
+          {loading ? '正在读取…' : '查看更早的成果'}
+        </button>
+      ) : page?.partial ? (
+        <p className="text-meta text-muted">当前仅显示部分成果，可按类别查找。</p>
+      ) : null}
+      {items.length > 0 && <p className="py-2 text-meta text-muted">查看成果或标为已读，不代表通过验收。</p>}
     </div>
   )
 }

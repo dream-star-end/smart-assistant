@@ -7,6 +7,7 @@
  */
 
 import { randomBytes } from 'node:crypto'
+import { createLogger } from './logger.js'
 import {
   isDelegateTerminalState,
   type DelegateCallbackState,
@@ -31,6 +32,8 @@ import {
   MAX_DELEGATE_JOB_TTL_MS,
   MIN_DELEGATE_HEARTBEAT_TIMEOUT_MS,
   MIN_DELEGATE_JOB_TTL_MS,
+  NOTIFY_ABANDON_MIN_ATTEMPTS,
+  NOTIFY_SLOW_AFTER,
   buildJobEntryFromSnapshot,
   cloneJobEntry,
   defaultSleep,
@@ -127,6 +130,8 @@ type Fence = { claimToken: string; fencingEpoch: number }
 type FailArgs = Parameters<typeof failJobOp>[2]
 type CutoverPauseArgs = Parameters<typeof pauseJobForCutoverOp>[2]
 type CapacityRejectArgs = Parameters<typeof settleCapacityRejectOp>[2]
+
+const notifyLog = createLogger({ module: 'delegate-notify' })
 
 export class DelegateJobStore {
   private readonly jobs = new Map<string, DelegateJobEntry>()
@@ -433,10 +438,14 @@ export class DelegateJobStore {
     return markNotifyAAttemptedOp(this.storeHost(), jobId, deliveryToken, fence)
   }
   releaseNotifyClaim(jobId: string, deliveryToken: string, fence?: Fence): boolean {
-    return releaseNotifyClaimOp(this.storeHost(), jobId, deliveryToken, fence)
+    const released = releaseNotifyClaimOp(this.storeHost(), jobId, deliveryToken, fence)
+    if (released) this.warnDelayedNotify(jobId)
+    return released
   }
   releaseNotifyClaimWithEpochBump(jobId: string, deliveryToken: string, fence?: Fence, opts?: { maxCallbackEpoch?: number }): 'bumped' | 'abandoned_at_epoch_cap' | 'stale' {
-    return releaseNotifyClaimWithEpochBumpOp(this.notifyOpsHost(), jobId, deliveryToken, fence, opts)
+    const outcome = releaseNotifyClaimWithEpochBumpOp(this.notifyOpsHost(), jobId, deliveryToken, fence, opts)
+    if (outcome === 'bumped') this.warnDelayedNotify(jobId)
+    return outcome
   }
   shouldAbandonNotify(jobId: string): boolean {
     const job = this.refreshJob(jobId)
@@ -447,7 +456,22 @@ export class DelegateJobStore {
     return abandonNotifyClaimOp(this.notifyOpsHost(), jobId, deliveryToken, fence)
   }
   abandonNotify(jobId: string, fence?: Fence): boolean { return abandonNotifyOp(this.notifyOpsHost(), jobId, fence) }
-  deferPendingNotify(jobId: string, fence?: Fence): boolean { return deferPendingNotifyOp(this.notifyOpsHost(), jobId, fence) }
+  deferPendingNotify(jobId: string, fence?: Fence): boolean {
+    const deferred = deferPendingNotifyOp(this.notifyOpsHost(), jobId, fence)
+    if (deferred) this.warnDelayedNotify(jobId)
+    return deferred
+  }
+  /** Only the successful writer emits milestones; no new parent turn or payload logging. */
+  private warnDelayedNotify(jobId: string): void {
+    const job = this.jobs.get(jobId)
+    if (!job || job.callbackState !== 'pending') return
+    const count = job.notifyAttempt ?? 0
+    if (count !== NOTIFY_SLOW_AFTER && count !== NOTIFY_ABANDON_MIN_ATTEMPTS) return
+    notifyLog.warn('delegate_terminal_notify_delayed', {
+      jobId, notifyAttempt: count, notifyRetryAt: job.notifyRetryAt,
+      terminalCommittedAt: job.terminalCommittedAt, lane: job.notifyLane,
+    })
+  }
   restoreSnapshot(snap: DelegateJobSnapshot, agentId = 'restored'): void { restoreJobSnapshotOp(this.storeHost(), snap, agentId) }
   injectDurableWriteFailure(): void { if (this.durable) this.durable.failNextWrite = true }
 

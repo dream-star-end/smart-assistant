@@ -36,9 +36,11 @@ export function boardPlan(db: TaskboardDb, query: string, need: Need, now: numbe
     .filter(({ item, score }) =>
       need.ids.length
         ? need.ids.includes(item.identifier)
-        : need.overview
-          ? item.plan?.group !== 'hold'
-          : score > 0,
+        : need.blocked
+          ? item.status === 'blocked' || !!item.plan?.blockers.length
+          : need.overview
+            ? item.plan?.group !== 'hold'
+            : score > 0,
     )
     .sort((a, b) => b.score - a.score || a.index - b.index)
   for (const { item } of selected.slice(0, need.overview ? 8 : 4)) {
@@ -51,6 +53,7 @@ export function boardPlan(db: TaskboardDb, query: string, need: Need, now: numbe
         任务单: item.identifier,
         标题: label(item.title, 68),
         状态: item.status,
+        ...(hold ? { 已暂停: true } : {}),
         优先级: item.priority,
         期限: item.dueAt ? new Date(item.dueAt).toISOString() : undefined,
         阶段: p?.group,
