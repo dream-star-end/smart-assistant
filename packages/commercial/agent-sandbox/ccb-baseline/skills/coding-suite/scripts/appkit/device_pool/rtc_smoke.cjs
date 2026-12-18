@@ -43,7 +43,11 @@ async function main(url,dir) {
     if(dir)assert.deepEqual([final.width,final.height],[480,800]);
     assert(final.decoded>first.decoded&&final.bytes>first.bytes);
     assert.equal(gets,startGets);
-    const metrics={first,final,controlFrameRequests:gets-startGets,fps:(final.decoded-first.decoded)*1000/(final.at-first.at)};
+    const display=await page.textContent("#stats");
+    assert.match(display,/实显 [0-9]+\.[0-9] fps/);
+    assert(parseFloat(display.split("实显 ")[1])>0);
+    if(!dir)assert.match(await page.textContent("#rtcNotice"),/已核验 2 帧，非重复 1 帧/);
+    const metrics={first,final,display,controlFrameRequests:gets-startGets,fps:(final.decoded-first.decoded)*1000/(final.at-first.at)};
     console.log(JSON.stringify(metrics));
     if(dir){
       await page.screenshot({path:path.join(dir,'video.png'),fullPage:true});
@@ -53,6 +57,7 @@ async function main(url,dir) {
     await page.waitForSelector('#screen:visible',{timeout:14000});
     assert.equal(await page.evaluate(()=>window.receivers.at(-1).connectionState),"closed");
     assert.equal(await page.evaluate(()=>document.querySelector('#video').srcObject),null);
+    assert.doesNotMatch(await page.textContent('#stats'),/实显/);
     assert.equal(actions,0);
     console.log('returned to verified frame');
   }catch(x){

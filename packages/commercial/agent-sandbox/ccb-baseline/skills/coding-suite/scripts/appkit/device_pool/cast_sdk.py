@@ -34,13 +34,16 @@ def connect_info(job):
     return int(port),token
 
 
-def guarded(ident):
+def guarded(ident,clocked=False):
     # Reuse package syntax validation, then check InputDispatcher's focused window.
     command(ident)
     pkg=ident.replace('.','[.]')
+    # Non-interactive: stdin only ever receives one fixed, empty ACK line.
+    # The guest cannot take a next sample until the host accepts this one.
+    tick='echo -n Y; IFS= read -r ack && [ -z "$ack" ] || exit 1' if clocked else 'printf Y; sleep 0.08'
     return ("while dumpsys input | grep -E 'name=.Window[{][0-9A-Fa-f]+ u0 "+pkg+
             "/[A-Za-z0-9_.$]+[}]., displayId=0, .*hasFocus=true,' >/dev/null; "
-            "do printf Y; sleep 0.08; done")
+            "do "+tick+"; done")
 
 
 class Buffer:
@@ -68,6 +71,37 @@ class Buffer:
         return ready
 
 
+def motion_session(job):
+    live=job.live
+    return (live is not None and live.sdk is True and type(live.fps) is int
+            and 4<=live.fps<=24 and job.accel=='kvm')
+
+
+def capture_png(job,timeout):
+    """One full-size SDK PNG, before starting the video feed. No guest screencap."""
+    _require(motion_session(job) and job.capture is not None,'sdk_capture')
+    port,token=connect_info(job)
+    def verify():
+        job.check_time()
+        _require(_owns(job.server,(job.private,)) and _owns(job.emu,job.ports)
+                 and _owns(job.emu,(port,)),'sdk_owner')
+    verify()
+    binary=shutil.which('node',path='/usr/local/bin:/usr/bin:/bin')
+    _require(binary,'sdk_node')
+    helper=Path(__file__).resolve().with_name('cast_sdk.cjs')
+    request=json.dumps(dict(port=port,token=token,fps=0)).encode()+b'\nframe\n'
+    try:
+        proc=subprocess.run([binary,helper],cwd=job.home,env=job.env,input=request,
+                            stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,
+                            start_new_session=True,timeout=min(10,timeout))
+    except subprocess.TimeoutExpired:
+        raise _Stop('sdk_capture_timeout') from None
+    verify()
+    _require(proc.returncode==0 and proc.stdout.endswith(b'CLV1') and
+             4<len(proc.stdout)<=4*1024**2+4,'sdk_capture')
+    return proc.stdout[:-4]
+
+
 def pump(job,stop,publish):
     port,token=connect_info(job)
     binary=shutil.which('node',path='/usr/local/bin:/usr/bin:/bin')
@@ -82,24 +116,42 @@ def pump(job,stop,publish):
         batch=Buffer(fps or 1)
         node.stdin.write(json.dumps(dict(port=port,token=token,fps=fps)).encode()+b'\n')
         node.stdin.flush()
-        guard=job.spawn([job.adb_bin,'-H','127.0.0.1','-P',str(job.private),'-s',job.serial,
-                         'exec-out',guarded(job.app)],subprocess.PIPE)
+        target=[job.adb_bin,'-H','127.0.0.1','-P',str(job.private),'-s',job.serial]
+        if fps:
+            job.check_time()
+            guard=subprocess.Popen([*target,'shell','-T',guarded(job.app,True)],bufsize=0,
+                env=job.env,cwd=job.home,stdin=subprocess.PIPE,stdout=subprocess.PIPE,
+                stderr=subprocess.DEVNULL,start_new_session=True,umask=0o077)
+        else:
+            guard=job.spawn([*target,'exec-out',guarded(job.app)],subprocess.PIPE)
         decoder=Decoder()
         with selectors.DefaultSelector() as reader:
             reader.register(guard.stdout,selectors.EVENT_READ)
             reader.register(node.stdout,selectors.EVENT_READ)
             waiting=visible=False
             deadline=time.monotonic()+15
+            next_probe=time.monotonic()+.08
+            ack=False
             while not stop.is_set():
                 job.check_time()
                 _require(time.monotonic()<deadline,'sdk_stalled')
-                for key,_ in reader.select(.2):
+                # Pace on the host instead of starting toybox sleep each time.
+                # Continue draining the SDK pipe while the guard cools down.
+                now=time.monotonic()
+                if ack and now>=next_probe:
+                    _require(guard.stdin.write(b'\n')==1,'stream_focus_lost')
+                    next_probe=now+.08
+                    ack=False
+                for key,_ in reader.select(max(0,next_probe-now) if ack else .2):
                     if key.fileobj is guard.stdout:
                         # Only an independent, subsequent focus check releases a frame.
                         pulse=os.read(guard.stdout.fileno(),1024)
-                        _require(pulse and not pulse.strip(b'Y'),'stream_focus_lost')
-                        _require(_owns(job.emu,(port,)) and _owns(job.server,(job.private,))
-                                 and _owns(job.emu,job.ports),'sdk_owner')
+                        ok=(not ack and pulse==b'Y') if fps else pulse and not pulse.strip(b'Y')
+                        _require(ok,'stream_focus_lost')
+                        ack=bool(fps)
+                        # Check all three emulator listeners in one /proc scan.
+                        _require(_owns(job.emu,(*job.ports,port)) and
+                                 _owns(job.server,(job.private,)),'sdk_owner')
                         for png,size in batch.confirm(time.monotonic()):
                             if visible or _has_content(png):
                                 visible=True
@@ -121,6 +173,8 @@ def pump(job,stop,publish):
             guard.stdout.close()
             if not _terminate(guard):
                 job.clean=False
+            if guard.stdin is not None:
+                guard.stdin.close()
         if not _terminate(node):
             job.clean=False
         node.stdout.close()

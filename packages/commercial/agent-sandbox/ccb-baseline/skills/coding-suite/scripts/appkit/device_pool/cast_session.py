@@ -154,7 +154,12 @@ class Live:
             if self.stop.is_set() or time.monotonic()>=self.deadline or type(data) is not dict:
                 return 410,0,{}
             if route=='/status' and not data:
+                # Only aggregate already-verified PNGs. Neither hashes nor
+                # frame identifiers are exposed by this diagnostic.
+                now=time.monotonic()
+                recent=[tag for _,at,tag in self.history if 0<=now-at<2]
                 return 200,0,dict(state=self.state,code=self.code,
+                                  source=dict(frames=len(recent),distinct=len(set(recent))),
                                   plan=self.scope.describe() if self.scope else describe(self.opt.plan),
                                   exploration=dict(self.scope.metrics) if self.scope else None,
                                   total=self.scope.limit if self.scope else len(self.opt.plan),

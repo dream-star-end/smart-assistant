@@ -10,7 +10,7 @@ async function publish({origin,key,offer}){
   window.transmitter=pc;
   const canvas=document.createElement("canvas");
   const ctx=canvas.getContext("2d",{alpha:false,willReadFrequently:true});
-  let seq=0,seen=performance.now();
+  let seq=0,seen=performance.now(),due=0;
   async function next(){
     const abort=new AbortController();
     const timer=setTimeout(()=>abort.abort(),5200);
@@ -28,6 +28,11 @@ async function publish({origin,key,offer}){
       try {
         if(!seq){canvas.width=frame.width;canvas.height=frame.height;}
         if(frame.width!==canvas.width||frame.height!==canvas.height||frame.width*frame.height>8294400)throw Error();
+        // Prefetch/decode a single frame during the pacing interval. Never
+        // accumulate a second queue, duplicate a frame or catch up in a burst.
+        const delay=due-performance.now();
+        if(delay>0)await new Promise(r=>setTimeout(r,Math.ceil(delay)));
+        if(seq && pc.connectionState!=="connected")return false;
         ctx.drawImage(frame,0,0);seq=id;seen=performance.now();
         return true;
       } finally { frame.close(); }
@@ -36,7 +41,7 @@ async function publish({origin,key,offer}){
   if(!await next())throw Error();
   const stream=canvas.captureStream(0), track=stream.getVideoTracks()[0];
   await pc.setRemoteDescription({type:"offer",sdp:offer});
-  track.contentHint="text";
+  track.contentHint="motion";
   const tx=pc.getTransceivers()[0];
   if(!tx||pc.getTransceivers().length!==1||tx.receiver.track.kind!=="video")throw Error();
   tx.direction="sendonly";
@@ -66,12 +71,11 @@ async function publish({origin,key,offer}){
         if(performance.now()>deadline||["failed","closed"].includes(pc.connectionState))throw Error();
         await new Promise(r=>setTimeout(r,100));
       }
-      track.requestFrame();
-      while(pc.connectionState==="connected"){
-        const t=performance.now();
-        if(await next())track.requestFrame();
-        await new Promise(r=>setTimeout(r,Math.max(0,41-(performance.now()-t))));
-      }
+      do {
+        track.requestFrame();
+        due=performance.now()+1000/24;
+        while(pc.connectionState==="connected" && !await next()) { /* bounded long poll */ }
+      } while(pc.connectionState==="connected");
     }finally{track.stop();pc.close();}
   };
   return answer;
