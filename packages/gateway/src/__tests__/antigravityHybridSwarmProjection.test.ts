@@ -539,4 +539,9 @@ test('OCV5-1209: local native swarm directive includes hybrid cross-family deleg
     hasHistoricalSwarm: false,
   })
   assert.ok(!remoteFresh.text.includes('混合跨家族编排'))
+  const enabled = applyAntigravitySwarmTurnDirective({
+    allowCrossFamily: true, finalText: '远端任务', rawUserText: '远端任务',
+    isAntigravityTurn: true, isRemoteAntigravity: true, swarmMode: true, hasHistoricalSwarm: false,
+  })
+  assert.match(enabled.text, /delegate_tasks.*memberName.*同一蜂群看板/)
 })

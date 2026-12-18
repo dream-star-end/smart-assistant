@@ -268,8 +268,23 @@ export default function LiveAgentCapsule({
   );
 
   const visibleDelegates = useMemo(
-    () => delegateItems.filter((item) => !(item.state === "completed" && autoHiddenDelegates.has(item.jobId))),
-    [delegateItems, autoHiddenDelegates],
+    () => {
+      // Only an actually rendered projection owns the row. A finished parent can
+      // still have background jobs; do not hide those on a stale/terminal board.
+      const boardLive = latestSwarm && isSwarmActive(latestSwarm.phase);
+      const projected = latestSwarm && latestSwarm.boardMode !== "roundtable"
+        ? latestSwarm.members.filter((m) => m.delegateRunId)
+        : [];
+      return delegateItems.filter((item) =>
+        !(item.state === "completed" && autoHiddenDelegates.has(item.jobId)) &&
+        !projected.some((m) =>
+          (m.delegateRunId === item.runId || m.delegateJobId === item.jobId) &&
+          (boardLive || (isTerminalDelegateState(item.state) &&
+            (m.delegateState === "completed" || m.delegateState === "failed"))),
+        ),
+      );
+    },
+    [delegateItems, autoHiddenDelegates, latestSwarm],
   );
   const visibleMuseJobs = useMemo(
     () => museJobs.filter((j) => !(j.status === "succeeded" && autoHiddenMedia.has(j.id))),

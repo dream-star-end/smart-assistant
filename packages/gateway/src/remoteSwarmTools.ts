@@ -439,6 +439,11 @@ type CreatedMemberWorkspace =
   | { mode: 'inherit' }
   | { mode: 'share' | 'branch'; path: string; branch?: string }
 
+// A killed member is a historical record, still needed for worktree cleanup.
+function occupiedSeats(roster: RosterFile): number {
+  return Object.values(roster.members).filter((m) => !m.killed).length
+}
+
 function reserveSwarmMembersUnderLock(input: {
   roster: RosterFile
   host: RemoteSwarmToolHost
@@ -461,7 +466,7 @@ function reserveSwarmMembersUnderLock(input: {
   }
   pruneExpiredPendingAdds(roster, now, 60_000)
   const activePendingCount = Object.keys(roster.pending_adds ?? {}).length
-  if (Object.keys(roster.members).length + activePendingCount + specs.length > SWARM_MAX_MEMBERS) {
+  if (occupiedSeats(roster) + activePendingCount + specs.length > SWARM_MAX_MEMBERS) {
     throw new Error('SWARM_MEMBER_LIMIT_REACHED')
   }
   validateChannelCapacityForAdd(roster, requestedChannels)
@@ -500,7 +505,7 @@ function commitSwarmMembersUnderLock(input: {
     if (roster.members[spec.name]) throw new Error(`SWARM_MEMBER_EXISTS:${spec.name}`)
     if (roster.pending_adds?.[spec.name]?.op_id !== opId) throw new Error(`SWARM_ADD_RESERVATION_LOST:${spec.name}`)
   }
-  if (Object.keys(roster.members).length + specs.length > SWARM_MAX_MEMBERS) throw new Error('SWARM_MEMBER_LIMIT_REACHED')
+  if (occupiedSeats(roster) + specs.length > SWARM_MAX_MEMBERS) throw new Error('SWARM_MEMBER_LIMIT_REACHED')
   const toCreateChannels = validateChannelCapacityForAdd(roster, requestedChannels)
   for (const ch of toCreateChannels) roster.channels[ch] = { creator: caller, archived: false }
   for (const spec of specs) {

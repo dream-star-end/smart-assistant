@@ -10,6 +10,8 @@
 import type { SwarmBoardPost, SwarmMemberSnapshot } from "@openclaude/protocol/browser";
 import { AlertTriangle, Check, CheckCircle2, ChevronDown, Lock, OctagonX, Quote, RotateCcw, Send, ShieldAlert } from "lucide-react";
 import { type KeyboardEvent as ReactKeyboardEvent, useEffect, useMemo, useState } from "react";
+import { cancelInflightDelegate } from "../../lib/chat/sessionBackgroundTasks";
+import { isArchivedSwarmMember } from "../../lib/chat/swarmMemberState";
 import { apiErrorMessage } from "../../lib/api";
 import {
   type SwarmSteerSuccess,
@@ -94,7 +96,7 @@ function buildSwarmTargetOptions(members: readonly SwarmMemberSnapshot[]): Swarm
   const coord = members.find((m) => m.role === "coordinator" || m.name.toLowerCase() === "coordinator");
   push(coord?.name ?? "coordinator", `@${coord?.name ?? "coordinator"} (协调者)`, true, false);
   for (const m of members) {
-    if (m.status === "killed") continue;
+    if (isArchivedSwarmMember(m) || m.delegateState === "failed") continue;
     push(m.name, `@${m.name}`, m.role === "coordinator" || m.name.toLowerCase() === "coordinator", false);
   }
   push("all", "@all (全体广播)", true, false);
@@ -154,6 +156,7 @@ function SwarmReadonlyArchiveBar({
 }
 
 function SwarmTerminateConfirmStrip({
+  delegated,
   target,
   killReason,
   killing,
@@ -162,6 +165,7 @@ function SwarmTerminateConfirmStrip({
   onCancel,
   onConfirm,
 }: {
+  delegated: boolean;
   target: string;
   killReason: string;
   killing: boolean;
@@ -180,7 +184,7 @@ function SwarmTerminateConfirmStrip({
         <ShieldAlert size={13} aria-hidden />
         确认停止 @{target}？
       </span>
-      <input
+      {!delegated && <input
         type="text"
         value={killReason}
         onChange={(e) => onChangeReason(e.target.value)}
@@ -188,7 +192,7 @@ function SwarmTerminateConfirmStrip({
         aria-label="停止原因"
         data-testid="swarm-terminate-reason"
         className="oc-studio-well h-9 min-w-0 flex-1 rounded-full px-3 text-base text-fg outline-none transition-colors placeholder:text-sm placeholder:text-faint focus:border-accent/45 focus:bg-surface focus:ring-2 focus:ring-accent/15 md:h-8 md:text-sm"
-      />
+      />}
       <div className="flex shrink-0 items-center gap-1.5">
         <Button type="button" size="sm" variant="ghost" disabled={killing} onClick={onCancel} className="min-h-11 rounded-full sm:min-h-8">
           取消
@@ -234,6 +238,16 @@ export function SwarmCommandBar({
   const [killReason, setKillReason] = useState("");
   const [killing, setKilling] = useState(false);
 
+  const projected = members.find((m) => m.name === target && m.delegateRunId);
+  // A resumed member can own a new job. Do not reuse the previous confirmation.
+  useEffect(() => {
+    setConfirmKill(false);
+    setKillReason("");
+  }, [target, projected?.delegateRunId]);
+  useEffect(() => {
+    if (!targetOptions.some((opt) => opt.value === target)) setTarget(targetOptions[0]?.value ?? "coordinator");
+  }, [targetOptions, target]);
+
   // 点击左侧花名册成员时自动联动操控栏目标
   useEffect(() => {
     if (!selectedMember) return;
@@ -264,14 +278,15 @@ export function SwarmCommandBar({
   }
 
   const currentOpt = targetOptions.find((o) => o.value === target) ?? targetOptions[0];
+  const canSteer = !projected && currentOpt?.value === target;
   const canTerminateTarget = Boolean(
-    currentOpt && !currentOpt.isCoordinator && currentOpt.value !== "all" && !currentOpt.killed,
+    currentOpt && currentOpt.value === target && !currentOpt.isCoordinator && target !== "all" && !currentOpt.killed && (!projected || projected.delegateJobId),
   );
   const canDispatch = Boolean(auth && sessionId);
 
   const handleSendSteer = async () => {
     const trimmed = message.trim();
-    if (!trimmed || sending || !canDispatch || !auth || !sessionId) return;
+    if (!canSteer || !trimmed || sending || !canDispatch || !auth || !sessionId) return;
     setSending(true);
     try {
       const res = await sendSwarmSteer(auth, sessionId, {
@@ -304,6 +319,18 @@ export function SwarmCommandBar({
     if (!canTerminateTarget || killing || !canDispatch || !auth || !sessionId) return;
     setKilling(true);
     try {
+      if (projected?.delegateJobId) {
+        const result = await cancelInflightDelegate(sessionId, projected.delegateJobId, auth);
+        if (!result.ok || !result.cancelled) {
+          toast("未能停止委派，请检查最新状态", "error");
+          return;
+        }
+        setConfirmKill(false);
+        setKillReason("");
+        onMemberStopRequested?.(target);
+        toast("已请求停止委派", "success");
+        return;
+      }
       const res = await requestSwarmTerminate(auth, sessionId, {
         memberName: target,
         reason: killReason.trim() || undefined,
@@ -337,6 +364,7 @@ export function SwarmCommandBar({
       {/* 二次确认停止成员 */}
       {confirmKill && canTerminateTarget && (
         <SwarmTerminateConfirmStrip
+          delegated={Boolean(projected)}
           target={target}
           killReason={killReason}
           killing={killing}
@@ -390,11 +418,11 @@ export function SwarmCommandBar({
           value={message}
           onChange={(e) => setMessage(e.target.value)}
           onKeyDown={onInputKeyDown}
-          disabled={!canDispatch || sending}
+          disabled={!canSteer || !canDispatch || sending}
           aria-label="指令内容"
           data-testid="swarm-command-input"
           placeholder={
-            canDispatch ? `向 @${target} 发送消息或指令…` : "仅在在线会话中支持发送指令"
+            projected ? "委派成员请通过协调者转达" : canDispatch ? `向 @${target} 发送消息或指令…` : "仅在在线会话中支持发送指令"
           }
           className="min-h-11 min-w-[9rem] flex-1 bg-transparent px-2 text-base text-fg outline-none placeholder:text-sm placeholder:text-faint disabled:opacity-50 sm:min-h-8 md:h-8 md:text-sm"
         />
@@ -404,7 +432,7 @@ export function SwarmCommandBar({
             type="button"
             size="sm"
             variant="accent"
-            disabled={!canDispatch || !message.trim() || sending}
+            disabled={!canSteer || !canDispatch || !message.trim() || sending}
             data-testid="swarm-command-send"
             onClick={() => void handleSendSteer()}
             className="oc-spring-press min-h-11 min-w-11 rounded-full sm:min-h-8 sm:min-w-0 md:h-8"

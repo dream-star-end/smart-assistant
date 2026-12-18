@@ -1,3 +1,4 @@
+import { isArchivedSwarmMember } from "../../lib/chat/swarmMemberState";
 import type { RoundtableHandoffPayload, SwarmBoardPost, SwarmSnapshot } from "@openclaude/protocol/browser";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useOptionalAuth } from "../../hooks/useProjectScope";
@@ -42,7 +43,7 @@ function resolveDrawerInitialFocus(
     ? focusMember && postMatchesMember(targetPost, focusMember) ? focusMember : null
     : (focusMember ?? null);
   const focusedIsKilled = Boolean(
-    nextMember && snap?.members.some((m) => m.status === "killed" && m.name.toLowerCase() === nextMember.toLowerCase()),
+    nextMember && snap?.members.some((m) => isArchivedSwarmMember(m) && m.name.toLowerCase() === nextMember.toLowerCase()),
   );
   return { nextMember, nextChannel, focusedIsKilled, headSeq: snap?.posts[snap.posts.length - 1]?.seq ?? 0 };
 }
@@ -392,11 +393,11 @@ export function useSwarmDrawerState(props: SwarmDrawerProps) {
   }, [open, filteredPosts, highlightedSeq, jumpToSeq]);
 
   const liveMembers = useMemo(
-    () => (snapshot ? snapshot.members.filter((m) => m.status !== "killed") : []),
+    () => (snapshot ? snapshot.members.filter((m) => !isArchivedSwarmMember(m)) : []),
     [snapshot],
   );
   const killedMembers = useMemo(
-    () => (snapshot ? snapshot.members.filter((m) => m.status === "killed") : []),
+    () => (snapshot ? snapshot.members.filter((m) => isArchivedSwarmMember(m)) : []),
     [snapshot],
   );
   const selectedMemberObj = useMemo(() => {
@@ -413,7 +414,7 @@ export function useSwarmDrawerState(props: SwarmDrawerProps) {
     const derived = extractPendingKillTargets(mergedPosts, snapshot.members);
     for (const k of localStopRequested) {
       const m = snapshot.members.find((it) => it.name.toLowerCase() === k);
-      if (m && m.status !== "killed") derived.add(k);
+      if (m && !isArchivedSwarmMember(m)) derived.add(k);
     }
     return derived;
   }, [snapshot, mergedPosts, localStopRequested]);

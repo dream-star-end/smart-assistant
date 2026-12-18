@@ -22,6 +22,10 @@ export interface SwarmMemberSnapshot {
   status: SwarmMemberStatus
   displayName?: string
   agentId?: string
+  /** Exact identities for reconciling projected delegates with the background HUD. */
+  delegateRunId?: string
+  delegateJobId?: string
+  delegateState?: 'queued' | 'running' | 'completed' | 'failed'
   family?: string
   stance?: string
   effort?: string

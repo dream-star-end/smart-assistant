@@ -4093,6 +4093,32 @@
                               "costUsd": {
                                 "type": "number"
                               },
+                              "delegateJobId": {
+                                "type": "string"
+                              },
+                              "delegateRunId": {
+                                "type": "string"
+                              },
+                              "delegateState": {
+                                "anyOf": [
+                                  {
+                                    "const": "queued",
+                                    "type": "string"
+                                  },
+                                  {
+                                    "const": "running",
+                                    "type": "string"
+                                  },
+                                  {
+                                    "const": "completed",
+                                    "type": "string"
+                                  },
+                                  {
+                                    "const": "failed",
+                                    "type": "string"
+                                  }
+                                ]
+                              },
                               "displayName": {
                                 "type": "string"
                               },

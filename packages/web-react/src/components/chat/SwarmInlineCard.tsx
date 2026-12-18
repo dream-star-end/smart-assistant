@@ -1,4 +1,5 @@
 /** Inline swarm progress and discussion, separate from the immersive board. */
+import { isArchivedSwarmMember } from "../../lib/chat/swarmMemberState";
 import type {
   RoundtableHandoffPayload,
   SwarmMemberSnapshot,
@@ -177,8 +178,8 @@ export const SwarmInlineCard = memo(function SwarmInlineCard({
   const active = isSwarmActive(snapshot.phase);
   const counts = summarizeSwarmCounts(snapshot.members);
   const recentPosts = snapshot.posts.slice(-3);
-  const liveMembers = useMemo(() => snapshot.members.filter((m) => m.status !== "killed"), [snapshot.members]);
-  const killedMembers = useMemo(() => snapshot.members.filter((m) => m.status === "killed"), [snapshot.members]);
+  const liveMembers = useMemo(() => snapshot.members.filter((m) => !isArchivedSwarmMember(m)), [snapshot.members]);
+  const killedMembers = useMemo(() => snapshot.members.filter((m) => isArchivedSwarmMember(m)), [snapshot.members]);
   const dirtyWorktrees = useMemo(() => getPreservedDirtyWorktrees(snapshot), [snapshot]);
 
   const [everActive, setEverActive] = useState(active);
@@ -210,8 +211,8 @@ export const SwarmInlineCard = memo(function SwarmInlineCard({
     }
     const maxVisible = showAllActive ? working.length : 3;
     return {
-      primaryMembers: [...liveMembers.filter((m) => m.failed || m.status === "stopped"), ...working.slice(0, maxVisible)],
-      demotedStandby: liveMembers.filter((m) => m.status === "waiting" && !m.failed),
+      primaryMembers: [...liveMembers.filter((m) => m.failed || m.status === "stopped" || m.delegateState === "queued"), ...working.slice(0, maxVisible)],
+      demotedStandby: liveMembers.filter((m) => m.status === "waiting" && !m.failed && m.delegateState !== "queued"),
       overflowWorkingCount: Math.max(0, working.length - maxVisible),
     };
   }, [liveMembers, active, showAllActive]);

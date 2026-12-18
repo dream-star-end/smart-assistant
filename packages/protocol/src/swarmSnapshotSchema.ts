@@ -35,6 +35,11 @@ export const SwarmSnapshotWireSchema = Type.Object({
       ]),
       displayName: Type.Optional(Type.String()),
       agentId: Type.Optional(Type.String()),
+      delegateRunId: Type.Optional(Type.String()),
+      delegateJobId: Type.Optional(Type.String()),
+      delegateState: Type.Optional(Type.Union([
+        Type.Literal('queued'), Type.Literal('running'), Type.Literal('completed'), Type.Literal('failed'),
+      ])),
       family: Type.Optional(Type.String()),
       stance: Type.Optional(Type.String()),
       effort: Type.Optional(Type.String()),

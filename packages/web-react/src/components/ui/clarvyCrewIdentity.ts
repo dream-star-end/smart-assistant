@@ -1,3 +1,4 @@
+import { isArchivedSwarmMember } from "../../lib/chat/swarmMemberState";
 import type { SwarmMemberSnapshot } from "@openclaude/protocol/browser";
 
 /** 从简小队：身份只跟随成员，不随列表次序、模型、耗时或实时消息变化。 */
@@ -45,7 +46,7 @@ export function crewPostAuthor(agent: string, members?: readonly SwarmMemberSnap
 }
 
 export function liveCrew(members: readonly SwarmMemberSnapshot[]) {
-  const live = members.filter((m) => m.status !== "killed");
+  const live = members.filter((m) => !isArchivedSwarmMember(m));
   const working = live.filter((m) => m.status === "working" && !m.failed);
   const waiting = live.filter((m) => m.status === "waiting" && !m.failed);
   const failed = live.filter((m) => m.failed);

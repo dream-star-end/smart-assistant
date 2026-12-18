@@ -510,7 +510,18 @@ export async function _runDelegateTaskCore(
   const { slotOpts, preReserved } = resolveDelegateSlotOpts(input, delegateParent?.sessionKey, isReview)
   const unregisterDelegation = this._registerActiveDelegation(delegateParent?.sessionKey, sessionKey)
   let unregistered = false
-  const unregister = () => { if (!unregistered) { unregistered = true; unregisterDelegation?.() } }
+  let queuedProjection = false
+  const unregister = () => {
+    if (unregistered) return
+    unregistered = true
+    unregisterDelegation?.()
+    if (queuedProjection && projectionParentKey) {
+      finishProjectedDelegateMember({
+        parentSessionKey: projectionParentKey, runId: progressCtx.progressRunId,
+        ok: false, error: '排队后未能启动', cancelled: stopped(),
+      })
+    }
+  }
   if (input.taskboardControl?.signal.aborted) {
     quota.refundMemberQuota(); unregister(); this._delegateOwnerByRunId?.delete(progressCtx.progressRunId)
     await input.taskboardControl.waitForDescendants(sessionKey); return cancelledBeforeSpawn
@@ -520,6 +531,13 @@ export async function _runDelegateTaskCore(
     sessionKey, parentBucketKey: delegateParent?.sessionKey, isReview,
     onQueued: (blocked) => {
       this.log.info('delegate_queue_wait', { targetAgentId, reason: blocked.kind, waiters: this._delegateQueueWaiters?.size ?? 0, depth })
+      if (projectionParentKey) {
+        queuedProjection = Boolean(startProjectedDelegateMember({
+          parentSessionKey: projectionParentKey, runId: progressCtx.progressRunId,
+          memberName: input.memberName, targetAgentId, model: memberModel,
+          jobId: DelegateInflightSurfaceStore.resolveJobId(input.backgroundJobId, progressCtx.progressRunId), queued: true, goal, effort: input.effort,
+        }))
+      }
       if (!progressCtx.streamProgress) return
       queuedNoticeSent = true
       progressCtx.emitProgress(makeDelegateProgressBlock({
@@ -574,7 +592,9 @@ export async function _runDelegateTaskCore(
     Boolean(input.taskboardControl || input.resumable),
   )
   if (projectionParentKey) {
+    queuedProjection = false
     startProjectedDelegateMember({
+      jobId: DelegateInflightSurfaceStore.resolveJobId(input.backgroundJobId, progressCtx.progressRunId),
       parentSessionKey: projectionParentKey,
       runId: progressCtx.progressRunId,
       memberName: input.memberName,

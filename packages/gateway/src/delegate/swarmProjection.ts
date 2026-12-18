@@ -181,6 +181,9 @@ const TOKEN_FIELDS: readonly TokenField[] = [
 ]
 
 interface ProjectedMemberInternal {
+  runId: string
+  jobId?: string
+  queued: boolean
   name: string
   role: SwarmMemberRole
   status: 'working' | 'waiting' | 'stopped' | 'killed'
@@ -327,6 +330,9 @@ function toMemberSnapshot(
     role: m.role,
     status: m.status,
     agentId: m.agentId,
+    delegateRunId: m.runId,
+    ...(m.jobId ? { delegateJobId: m.jobId } : {}),
+    delegateState: m.queued ? 'queued' : m.failed ? 'failed' : m.status === 'working' ? 'running' : 'completed',
     ...(m.model ? { model: m.model } : {}),
     ...(m.family ? { family: m.family } : {}),
     ...(m.effort ? { effort: m.effort } : {}),
@@ -372,6 +378,8 @@ export function isParentSessionSwarmActive(parentSessionKey: string | undefined)
 export function startProjectedDelegateMember(input: {
   parentSessionKey: string
   runId: string
+  jobId?: string
+  queued?: boolean
   memberName?: string
   targetAgentId: string
   model?: string
@@ -389,16 +397,25 @@ export function startProjectedDelegateMember(input: {
 
   const now = input.now ?? Date.now()
   const state = getOrCreateProjectionState(input.parentSessionKey, now)
-  const memberName = normalizedName || sanitizeAnonymousMemberName(input.targetAgentId, state.members)
+  const reserved = state.runIdToMember.get(input.runId)
+  if (reserved && input.queued) return { memberName: reserved }
+  const sameName = state.members.get(normalizedName)
+  const busy = sameName && state.runIdToMember.has(sameName.runId)
+  const memberName = reserved || (normalizedName && !busy
+    ? normalizedName
+    : sanitizeAnonymousMemberName(normalizedName || input.targetAgentId, state.members))
   const existing = state.members.get(memberName)
   const family = inferModelFamilyFromId(input.model) ?? existing?.family
   const goalSummary = clampText(input.goal.trim().replace(/\s+/g, ' '), 240)
   const prevTokens = existing ? { ...existing.tokens } : zeroTokens()
 
   const member: ProjectedMemberInternal = {
+    runId: input.runId,
+    jobId: input.jobId,
+    queued: input.queued === true,
     name: memberName,
     role: inferProjectedRole(memberName, input.targetAgentId),
-    status: 'working',
+    status: input.queued ? 'waiting' : 'working',
     agentId: input.targetAgentId,
     model: input.model ?? existing?.model,
     family,
@@ -408,7 +425,7 @@ export function startProjectedDelegateMember(input: {
     workspaceBranch: input.workspaceBranch ?? existing?.workspaceBranch,
     stepCount: existing?.stepCount ?? 0,
     toolCalls: existing?.toolCalls ?? 0,
-    activity: goalSummary ? clampText(goalSummary, 80) : '执行中',
+    activity: input.queued ? clampText('排队中 · ' + goalSummary, 80) : goalSummary ? clampText(goalSummary, 80) : '执行中',
     waitingOnBoard: false,
     failed: false,
     lastError: undefined,
@@ -427,7 +444,7 @@ export function startProjectedDelegateMember(input: {
 
   state.members.set(memberName, member)
   state.runIdToMember.set(input.runId, memberName)
-  appendProjectedPost(state, {
+  if (!reserved) appendProjectedPost(state, {
     agent: 'coordinator',
     kind: 'brief',
     channel: 'main',
@@ -531,6 +548,7 @@ export function finishProjectedDelegateMember(input: {
 
   const now = input.now ?? Date.now()
   state.runIdToMember.delete(input.runId)
+  member.queued = false
   if (input.actualModel) {
     member.model = input.actualModel
     member.family = inferModelFamilyFromId(input.actualModel) ?? member.family
@@ -632,6 +650,16 @@ function computeSnapshotHeadSeq(
     : maxPostSeq
 }
 
+// Native and delegate execution have independent limits. Bound history separately.
+function projectedWindow(state: ParentProjectionState): ProjectedMemberInternal[] {
+  const members = [...state.members.values()]
+  if (members.length <= SWARM_MAX_MEMBERS) return members
+  const active = members.filter((m) => state.runIdToMember.has(m.runId))
+  const recent = members.filter((m) => !state.runIdToMember.has(m.runId))
+    .sort((a, b) => b.lastActiveAt - a.lastActiveAt)
+  return [...active, ...recent.slice(0, SWARM_MAX_MEMBERS)]
+}
+
 export function mergeProjectedDelegatesIntoSwarmSnapshot(
   parentSessionKey: string | undefined,
   baseSnapshot: SwarmSnapshot | null,
@@ -647,7 +675,7 @@ export function mergeProjectedDelegatesIntoSwarmSnapshot(
   const state = projectionByParent.get(parentSessionKey)
   if (!state || state.members.size === 0) return baseSnapshot
 
-  const hasWorkingProjected = [...state.members.values()].some((m) => m.status === 'working')
+  const hasWorkingProjected = state.runIdToMember.size > 0
   const now = opts?.now ?? state.updatedAt
 
   if (baseSnapshot === null) {
@@ -668,10 +696,7 @@ export function mergeProjectedDelegatesIntoSwarmSnapshot(
       unreadCount: 0,
       lastActiveAt: state.updatedAt,
     }
-    const members = [coordinator, ...[...state.members.values()].map((m) => toMemberSnapshot(m))].slice(
-      0,
-      SWARM_MAX_MEMBERS,
-    )
+    const members = [coordinator, ...projectedWindow(state).map((m) => toMemberSnapshot(m))]
     const posts = state.posts.map((p) => ({ ...p, mentions: [...p.mentions] }))
     const totalPosts = state.totalPosts
     const truncatedPosts = totalPosts > posts.length ? totalPosts - posts.length : undefined
@@ -698,20 +723,25 @@ export function mergeProjectedDelegatesIntoSwarmSnapshot(
   const baseHeadSeq = computeSnapshotHeadSeq(baseSnapshot)
   const existingNames = new Set(baseSnapshot.members.map((m) => m.name.toLowerCase()))
   const addedProjectedMembers: SwarmMemberSnapshot[] = []
-  for (const m of state.members.values()) {
-    if (existingNames.has(m.name.toLowerCase())) continue
+  const aliases = new Map<string, string>()
+  for (const m of projectedWindow(state)) {
+    let name = m.name
+    for (let suffix = 1; existingNames.has(name.toLowerCase()); suffix += 1) {
+      name = 'dlg-' + m.name.slice(0, 22) + '-' + suffix
+    }
+    if (name !== m.name) aliases.set(m.name, name)
+    existingNames.add(name.toLowerCase())
     const idx = m.lastPostSeq !== undefined ? state.posts.findIndex((p) => p.seq === m.lastPostSeq) : -1
-    addedProjectedMembers.push(toMemberSnapshot(m, idx >= 0 ? baseHeadSeq + idx + 1 : null))
+    addedProjectedMembers.push({ ...toMemberSnapshot(m, idx >= 0 ? baseHeadSeq + idx + 1 : null), name })
   }
 
-  const mergedMembers = [...baseSnapshot.members.map((m) => ({ ...m })), ...addedProjectedMembers].slice(
-    0,
-    SWARM_MAX_MEMBERS,
-  )
+  const mergedMembers = [...baseSnapshot.members.map((m) => ({ ...m })), ...addedProjectedMembers]
   const remappedPosts: SwarmBoardPost[] = state.posts.map((p, idx) => ({
     ...p,
     seq: baseHeadSeq + idx + 1,
-    mentions: [...p.mentions],
+    agent: aliases.get(p.agent) ?? p.agent,
+    text: p.kind === 'brief' ? p.text.replace(/^@([a-z0-9_-]+)/, (_, n: string) => '@' + (aliases.get(n) ?? n)) : p.text,
+    mentions: p.mentions.map((n) => aliases.get(n) ?? n),
   }))
   const combinedPosts = [
     ...baseSnapshot.posts.map((p) => ({ ...p, mentions: [...p.mentions] })),

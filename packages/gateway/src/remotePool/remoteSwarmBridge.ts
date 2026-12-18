@@ -20,6 +20,11 @@ import {
   isSwarmActivatingToolCall,
   settleSwarmSnapshotTerminal,
 } from '../engine/antigravitySwarmWatcher.js'
+import {
+  hasProjectedDelegatesForParent,
+  mergeProjectedDelegatesIntoSwarmSnapshot,
+  subscribeProjectedDelegatesForParent,
+} from '../delegate/swarmProjection.js'
 import type { TurnParams } from '../engine/engineAdapter.js'
 import type { TurnToolEntry } from '../engine/engineEvents.js'
 import {
@@ -58,6 +63,7 @@ export interface CreateRemoteSwarmBoardBridgeInput {
   readonly authorityEngine: string
   readonly sessionKey: string
   readonly turnNumber: number
+  readonly coordinatorModel?: string
   readonly startedAtMs: number
   readonly effortLevel: string | undefined
   readonly availableRemoteSwarmModels: readonly string[] | undefined
@@ -100,7 +106,7 @@ function recordDurableSwarmBoardEntry(input: {
 function startSwarmWatcherIfEligible(
   input: CreateRemoteSwarmBoardBridgeInput,
   emitSwarmSnapshot: (snapshot: SwarmSnapshot) => void,
-): AntigravitySwarmWatcher | null {
+): { watcher: AntigravitySwarmWatcher; swarmId: string } | null {
   if (input.authorityEngine !== 'antigravity' || input.sessionKey.includes(':swarm:')) {
     return null
   }
@@ -133,14 +139,27 @@ function startSwarmWatcherIfEligible(
     },
   })
   watcher.start()
-  return watcher
+  return { watcher, swarmId: loc.swarmId }
 }
 
 export function createRemoteSwarmBoardBridge(
   input: CreateRemoteSwarmBoardBridgeInput,
 ): RemoteSwarmBoardBridge {
   let swarmWatcher: AntigravitySwarmWatcher | null = null
-  let lastEmittedSwarmSnapshot: SwarmSnapshot | null = null
+  // Never feed a mixed snapshot back into the native delta reducer: that doubles
+  // posts/usage and can move the native board cursor past its actual head.
+  let nativeBase: SwarmSnapshot | null = null
+  let unsubscribe: (() => void) | undefined
+  let lastRevision = -1
+  let changedProjection = false
+  let fallbackSwarmId: string | undefined
+  const project = (base: SwarmSnapshot | null, phase?: SwarmPhase) =>
+    changedProjection && hasProjectedDelegatesForParent(input.sessionKey)
+      ? mergeProjectedDelegatesIntoSwarmSnapshot(input.sessionKey, base, {
+          fallbackSwarmId,
+          coordinatorModel: input.coordinatorModel, phase, now: Date.now(),
+        })
+      : base
   let swarmBlockId: string | undefined
   let swarmEventOrdinal: number | undefined
   let swarmCommitted = false
@@ -150,12 +169,10 @@ export function createRemoteSwarmBoardBridge(
     return swarmBlockId
   }
 
-  const emitSwarmSnapshot = (snapshot: SwarmSnapshot): void => {
-    if (input.isFinalized()) return
-    lastEmittedSwarmSnapshot =
-      swarmWatcher?.latestSnapshot() ??
-      mergeSwarmSnapshots(lastEmittedSwarmSnapshot, snapshot) ??
-      structuredClone(snapshot)
+  const emit = (next: SwarmSnapshot | null): void => {
+    if (!next || swarmCommitted || input.isFinalized() || input.isCancelledOrInterrupted()) return
+    const snapshot = next.revision > lastRevision ? next : { ...next, revision: lastRevision + 1 }
+    lastRevision = snapshot.revision
     input.onActivity()
     const blockId = swarmBlockIdFor(snapshot.swarmId)
     if (swarmEventOrdinal === undefined) swarmEventOrdinal = input.nextOrdinal()
@@ -169,10 +186,18 @@ export function createRemoteSwarmBoardBridge(
     }
   }
 
+  const emitSwarmSnapshot = (snapshot: SwarmSnapshot): void => {
+    nativeBase = swarmWatcher?.latestSnapshot() ??
+      mergeSwarmSnapshots(nativeBase, snapshot) ?? structuredClone(snapshot)
+    emit(changedProjection ? project(nativeBase) : snapshot)
+  }
+
   const commitTerminal = (
     phase: SwarmPhase,
     opts: { emitEvent: boolean; readDisk: boolean },
   ): void => {
+    unsubscribe?.()
+    unsubscribe = undefined
     if (swarmCommitted) {
       swarmWatcher?.stop()
       swarmWatcher = null
@@ -185,13 +210,13 @@ export function createRemoteSwarmBoardBridge(
       finalSwarm = watcher.stopAndReadFinal(phase)
     } else {
       watcher?.stop()
-      const hadActivity = (watcher?.hasTurnActivity() ?? false) || lastEmittedSwarmSnapshot !== null
-      const base = lastEmittedSwarmSnapshot ?? (hadActivity ? (watcher?.latestSnapshot() ?? null) : null)
-      if (hadActivity && base) finalSwarm = settleSwarmSnapshotTerminal(base, phase)
+      finalSwarm = nativeBase ?? (watcher?.hasTurnActivity() ? watcher.latestSnapshot() : null)
     }
-    if (!finalSwarm) return
+    const merged = project(finalSwarm ?? nativeBase, phase)
     swarmCommitted = true
-    lastEmittedSwarmSnapshot = structuredClone(finalSwarm)
+    if (!merged) return
+    finalSwarm = merged === finalSwarm && opts.readDisk ? merged : settleSwarmSnapshotTerminal(merged, phase)
+    if (finalSwarm.revision <= lastRevision) finalSwarm = { ...finalSwarm, revision: lastRevision + 1 }
     const blockId = swarmBlockIdFor(finalSwarm.swarmId)
     if (opts.emitEvent && !input.isFinalized()) {
       const block: OutboundContentBlock = { kind: 'swarm_snapshot', blockId, snapshot: finalSwarm }
@@ -207,7 +232,15 @@ export function createRemoteSwarmBoardBridge(
     })
   }
 
-  swarmWatcher = startSwarmWatcherIfEligible(input, emitSwarmSnapshot)
+  const started = startSwarmWatcherIfEligible(input, emitSwarmSnapshot)
+  if (started) {
+    swarmWatcher = started.watcher
+    fallbackSwarmId = started.swarmId
+    unsubscribe = subscribeProjectedDelegatesForParent(input.sessionKey, () => {
+      changedProjection = true
+      emit(project(nativeBase))
+    })
+  }
 
   return {
     activateIfSwarmTool(toolName, args) {
