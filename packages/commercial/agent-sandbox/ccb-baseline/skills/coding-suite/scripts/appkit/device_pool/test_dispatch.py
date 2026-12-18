@@ -24,11 +24,27 @@ class Dispatch(unittest.TestCase):
             dict(id='lab',kind='harmony-device',serial='secret-serial')]})
         self.job=self.root/'result'
         self.args=SimpleNamespace(slot=['phone'],isolated=True,state=self.state,wait=0,timeout=10,
-            parallel=2,root=None,cases=None,apk=None,digest=None,allow_install=False,
+            parallel=2,require_kvm=False,root=None,cases=None,apk=None,digest=None,allow_install=False,
             app='org.example.demo',capture=False)
 
     def run_job(self):
         return jobs.run_job(self.args,self.db,self.slots,self.job)
+
+    def test_require_kvm_rejects_wrong_slots_before_execution(self):
+        self.args.require_kvm=True
+        for targets in (['phone'],['emu'],['lab','emu']):
+            self.args.slot=targets
+            with self.assertRaises(pool.Invalid):
+                self.run_job()
+            self.assertFalse(self.job.exists())
+
+    def test_kvm_does_not_bypass_approval(self):
+        self.args.require_kvm=True
+        self.args.slot=['emu']
+        self.slots['emu']['accel']='kvm'
+        with patch('avd.run_avd') as run:
+            self.assertEqual(self.run_job()['results'][0]['code'],'test_install_approval_required')
+            run.assert_not_called()
 
     def test_missing_inputs_never_trigger_install(self):
         self.args.slot=['emu','phone']

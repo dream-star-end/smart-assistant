@@ -42,7 +42,7 @@ def inventory(config):
         if kind=='web':
             require(set(s)=={'id','kind','profile'} and s['profile'] in ('phone','tablet','desktop'))
         elif kind=='android-avd':
-            require(set(s)=={'id','kind','avd','port','accel'} and s['accel'] in ('auto','off')
+            require(set(s)=={'id','kind','avd','port','accel'} and s['accel'] in ('auto','off','kvm')
                     and type(s['avd']) is str and re.fullmatch('[A-Za-z0-9_][A-Za-z0-9_.-]{0,62}',s['avd'])
                     and type(s['port']) is int and s['port'] in range(5554,5586,2)
                     and s['port'] not in ports and s['avd'] not in templates)

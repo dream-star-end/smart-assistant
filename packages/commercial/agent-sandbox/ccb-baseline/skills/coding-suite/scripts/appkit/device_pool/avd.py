@@ -10,11 +10,13 @@ import re
 import selectors
 import signal
 import socket
+import stat
 import subprocess
 import sys
 import tempfile
 import threading
 import time
+import zlib
 
 
 class _Stop(Exception):
@@ -108,19 +110,89 @@ def _listeners(ports):
     return found
 
 
-def _owns(proc, ports):
-    _require(proc.poll() is None,'avd_process_exited')
-    listeners = _listeners(ports)
-    if len(listeners)!=len(ports):
-        return False
+def _check_kvm_api():
+    # Linux KVM_GET_API_VERSION. A visible device node alone is not access.
+    import fcntl
+    try:
+        fd=os.open('/dev/kvm',os.O_RDWR | os.O_NOFOLLOW | os.O_CLOEXEC)
+        try:
+            _require(stat.S_ISCHR(os.fstat(fd).st_mode) and fcntl.ioctl(fd,0xAE00,0)==12,
+                     'kvm_unavailable')
+        finally:
+            os.close(fd)
+    except OSError:
+        raise _Stop('kvm_unavailable') from None
+
+
+def _owned_fds(proc):
     owned = set()
     for fd in Path('/proc',str(proc.pid),'fd').iterdir():
         try:
             owned.add(os.readlink(fd))
         except FileNotFoundError:
             pass
+    return owned
+
+
+def _check_kvm_active(proc):
+    # A successful host probe does not prove that this instance is accelerated.
+    _require(proc.poll() is None,'avd_process_exited')
+    try:
+        fds=_owned_fds(proc)
+    except OSError:
+        raise _Stop('kvm_unconfirmed') from None
+    _require(any(fd in ('anon_inode:kvm-vm','anon_inode:[kvm-vm]') for fd in fds)
+             and any(re.fullmatch(r'anon_inode:(?:kvm-vcpu(?::[0-9]+)?|\[kvm-vcpu(?::[0-9]+)?\])',fd)
+                     for fd in fds), 'kvm_unconfirmed')
+
+
+def _owns(proc, ports):
+    _require(proc.poll() is None,'avd_process_exited')
+    listeners = _listeners(ports)
+    if len(listeners)!=len(ports):
+        return False
+    owned=_owned_fds(proc)
     _require(all(s.issubset(owned) for s in listeners.values()),'avd_port_busy')
     return True
+
+
+def _has_content(png):
+    """Reject uniform launch surfaces, ignoring status and navigation bars.
+
+    For every PNG filter, if two adjacent rows are solid in the inspected
+    region, each channel's residuals are constant there (excluding the first
+    column). This conservative check needs no native decoder and is not a UI
+    assertion. A deliberately blank page should be tested without --capture.
+    """
+    from session import png_size, Rejected
+    try:
+        w,h=png_size(png)
+        _require(png[24:29] in (b'\x08\x02\0\0\0',b'\x08\x06\0\0\0')
+                 and 80<=w and 80<=h and w*h<=2160*3840,'avd_capture_format')
+        channels=3 if png[25]==2 else 4
+        stride=w*channels+1
+        data=bytearray()
+        pos=8
+        while pos<len(png):
+            size=int.from_bytes(png[pos:pos+4],'big')
+            if png[pos+4:pos+8]==b'IDAT':
+                data.extend(png[pos+8:pos+8+size])
+            pos+=size+12
+        decoder=zlib.decompressobj()
+        raw=decoder.decompress(data,h*stride+1)
+        _require(len(raw)==h*stride and decoder.eof and not decoder.unused_data
+                 and max(raw[::stride])<=4,'avd_capture_format')
+    except (Rejected,zlib.error):
+        raise _Stop('avd_capture_format') from None
+    varied=0
+    for y in range(h//8+1,h-h//8):
+        start=y*stride+1+(w//10+1)*channels
+        end=y*stride+1+(w-w//10)*channels
+        if raw[start:end-channels]!=raw[start+channels:end]:
+            varied+=1
+            if varied>=4:
+                return True
+    return False
 
 
 def _unused_port():
@@ -141,11 +213,15 @@ def _terminate(proc):
             except subprocess.TimeoutExpired:
                 os.killpg(proc.pid,signal.SIGKILL)
                 proc.wait(timeout=3)
-        try:
-            os.killpg(proc.pid,0)
-            return False
-        except ProcessLookupError:
-            return True
+        # A child may still be exiting when the group leader is reaped.
+        # Observe briefly; never send a real signal after losing the leader.
+        for _ in range(20):
+            try:
+                os.killpg(proc.pid,0)
+            except ProcessLookupError:
+                return True
+            time.sleep(.05)
+        return False
     except (OSError,subprocess.SubprocessError,_Stop):
         return False
 
@@ -155,7 +231,7 @@ class _Job:
         self.name, self.port, self.accel = slot['avd'], slot['port'], slot['accel']
         _require(slot['kind']=='android-avd' and type(self.port) is int
                  and 5554<=self.port<=5584 and self.port%2==0
-                 and self.accel in ('auto','off') and type(timeout) is int and 1<=timeout<=1800
+                 and self.accel in ('auto','off','kvm') and type(timeout) is int and 1<=timeout<=1800
                  and re.fullmatch(r'[A-Za-z0-9_][a-zA-Z0-9_.-]{0,63}',self.name)
                  and re.fullmatch(r'[A-Za-z][A-Za-z0-9_]*(?:\.[A-Za-z][A-Za-z0-9_]*)+',app)
                  and len(app)<=200 and apk.is_absolute() and apk.resolve()==apk
@@ -184,7 +260,7 @@ class _Job:
         return subprocess.Popen(args,env=self.env,cwd=self.home,stdin=subprocess.DEVNULL,
                                 stdout=output,stderr=subprocess.DEVNULL,start_new_session=True,umask=0o077)
 
-    def adb(self, args, timeout=8, optional=False, binary=False):
+    def adb(self, args, timeout=20, optional=False, binary=False):
         _require(_owns(self.server,(self.private,)) and _owns(self.emu,self.ports),'avd_owner_lost')
         cmd = [self.adb_bin,'-H','127.0.0.1','-P',str(self.private),'-s',self.serial,*args]
         proc = self.spawn(cmd,subprocess.PIPE)
@@ -256,6 +332,9 @@ class _Job:
             # Unsupported software emulation is an explicit per-node opt-in.
             _require(os.environ.get('ANDROID_I_WANT_MY_TCG')=='yes','avd_tcg_opt_in')
             self.env['ANDROID_I_WANT_MY_TCG']='yes'
+        if self.accel=='kvm':
+            self.advance('kvm_api')
+            _check_kvm_api()
         self.advance('adb_server')
         self.server=self.spawn([self.adb_bin,'-P',str(self.private),
                                 '--one-device',self.serial,'server','nodaemon'])
@@ -266,14 +345,17 @@ class _Job:
                              '-read-only','-no-snapshot','-no-window','-no-audio','-no-boot-anim',
                              '-no-metrics','-gpu','swiftshader','-feature','-Vulkan',
                              '-feature','-NetsimWebUi','-feature','-NetsimCliUi','-feature','-WiFiPacketStream',
-                             '-accel',self.accel,'-cores','2','-memory','1024'])
+                             '-accel','on' if self.accel=='kvm' else self.accel,'-cores','2','-memory','1024'])
         self.children.append(self.emu)
         self.wait_for(lambda:_owns(self.emu,self.ports))
-        self.wait_for(lambda:self.adb(['get-state'],optional=True)=='device')
+        self.wait_for(lambda:self.adb(['get-state'],timeout=8,optional=True)=='device')
         self.wait_for(lambda:self.adb(['shell','getprop','sys.boot_completed'],timeout=20,optional=True)=='1')
         self.assert_target()
         for key,expected in (('ro.kernel.qemu','1'),('ro.build.version.sdk',api),('ro.product.cpu.abi',abi)):
             _require(self.adb(['shell','getprop',key])==expected,'avd_image_mismatch')
+        if self.accel=='kvm':
+            self.advance('kvm_active')
+            _check_kvm_active(self.emu)
         self.advance('install')
         packages = self.adb(['shell','cmd','package','list','packages','-u']).splitlines()
         _require('package:android' in packages and all(re.fullmatch(r'package:\S+',p) for p in packages)
@@ -294,12 +376,19 @@ class _Job:
         self.verify_foreground()
         if self.capture is not None:
             self.advance('capture')
-            from session import png_size
-            png=self.adb(['exec-out','screencap','-p'],timeout=35,binary=True)
-            png_size(png)
-            self.verify_foreground()
-            with self.capture.open('xb') as out:
-                out.write(png)
+            for attempt in range(6):
+                if attempt:
+                    self.cancel.wait(1)
+                    self.check_time()
+                    self.verify_foreground()
+                png=self.adb(['exec-out','screencap','-p'],timeout=35,binary=True)
+                self.verify_foreground()
+                if _has_content(png):
+                    with self.capture.open('xb') as out:
+                        out.write(png)
+                    break
+            else:
+                raise _Stop('avd_capture_blank')
         self.advance('cleanup')
 
     def verify_foreground(self):
@@ -354,6 +443,9 @@ def run_avd(slot:dict, apk:Path, app:str, timeout:int, cancel:threading.Event, w
         except OSError:
             clean=False
     if not clean:
-        state,code='blocked','cleanup_unconfirmed'
+        # Preserve the first failure; dispatcher records cleanupCode separately.
+        if state=='passed':
+            code='cleanup_unconfirmed'
+        state='blocked'
     checks.append(dict(id='cleanup',passed=clean))
     return dict(state=state,code=code,checks=checks),clean

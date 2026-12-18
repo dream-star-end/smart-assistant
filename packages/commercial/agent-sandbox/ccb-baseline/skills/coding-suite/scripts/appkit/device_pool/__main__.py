@@ -30,6 +30,8 @@ def main():
     run.add_argument('--apk',type=path)
     run.add_argument('--digest')
     run.add_argument('--allow-install',action='store_true')
+    run.add_argument('--require-kvm',action='store_true',
+                     help='Require registered KVM-only Android slots; refuse auto or software fallback.')
     run.add_argument('--capture',action='store_true')
     run.add_argument('--parallel',type=int,default=1)
     run.add_argument('--timeout',type=int,default=180)

@@ -97,5 +97,5 @@ python3 -B "$K" preview --root "$PROJECT" --target android --device "$SERIAL" \
 
 1. 检查设备池状态与资源预算，首次以 init 创建仅限浏览器的默认池，已有池用 status，禁止覆盖。设备、模板必须由开发者明确登记。无设备时不能自动接管任何在线手机。不要让用户在聊天里上传私有配置、调试链接或密钥。
 2. 使用 python3 -B "$K/device_pool" run --state "$STATE" --isolated --parallel 1 --slot phone --root "$WEB" --cases "$CASES" --out "$NEW"；按需重复 --slot。Web 用原 checkloop 声明式用例和与源码分离的静态目录，按目标重新验证；不把视口/触摸模拟当成 Android、iOS 或鸿蒙原生测试。不同系统使用匹配用例，不互相代替。
-3. Android AVD 只有在明确获准安装已核实的测试 APK 时才传 --allow-install、--app、--apk 和 --digest。专属 Android / 鸿蒙实体设备的批次只读前台检查。交互回放仅限开发者本人在设备本机用 review 打开，仍需本机确认，禁止把调试服务映射到公网或自动结束无关实例。
+3. Android AVD 默认要求 KVM：仅选已配置 `accel=kvm` 的专用槽并传 `--require-kvm`，核实报告中 `kvm_api`、`avd_boot`、`kvm_active` 依次通过；不能只看节点探测，不能静默退回软件模拟。仅用户明确选择普通模式时可沿用节点其他配置。只有在明确获准安装已核实的测试 APK 时才传 --allow-install、--app、--apk 和 --digest。专属 Android / 鸿蒙实体设备的批次只读前台检查。交互回放仅限开发者本人在设备本机用 review 打开，仍需本机确认，禁止把调试服务映射到公网或自动结束无关实例。
 4. 仅输出核实过的逐槽状态和报告；截图需明确许可。clean=false 或过期隔离必须保留并说明，不能自动声明恢复。测试失败的目标可按 §07 在副本修复，再使用同一套测试和设备规格回归。不要把资源阻塞当作代码失败。多机分布式调度与商业设备托管不在本流程内。
