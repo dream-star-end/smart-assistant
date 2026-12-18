@@ -1350,14 +1350,15 @@ describe("OCV5-1048 Composer 预填占位符自动选中", () => {
     const actionsBar = slot.parentElement!;
 
     expect(toolRow).toHaveClass("min-w-0", "flex-nowrap");
+    expect(toolRow).toHaveClass("oc-composer-tools");
     expect(toolRow).not.toHaveClass("flex-wrap");
     expect(actionsBar).toHaveClass("max-w-full", "min-w-0", "flex-1", "justify-end");
     expect(actionsBar).toContainElement(slot);
     expect(actionsBar).toContainElement(inlineStop);
     expect(actionsBar).toContainElement(sendBtn);
     for (const btn of [plusBtn, attachBtn, voiceBtn, inlineStop, sendBtn]) {
-      expect(btn.className).toContain("[@media(hover:none)]:size-9");
-      expect(btn.className).toContain("[@media(hover:none)]:before:-inset-1");
+      expect(btn).toHaveClass("oc-mobile-target", "[@media(hover:none)]:size-11");
+      expect(btn.className).not.toContain("before:-inset-1");
     }
   });
 });

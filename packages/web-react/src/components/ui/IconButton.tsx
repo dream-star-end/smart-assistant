@@ -48,7 +48,7 @@ export const IconButton = forwardRef<HTMLButtonElement, IconButtonProps>(
     <button
       ref={ref}
       type={type}
-      className={cn(iconButtonVariants({ variant, size, shape }), className)}
+      className={cn("oc-mobile-target", iconButtonVariants({ variant, size, shape }), className)}
       {...props}
     />
   ),

@@ -200,7 +200,7 @@ export function ProjectRow({
       }}
       style={{ height: "100%" }}
       data-project-row
-      className="relative w-full min-w-0 [@media(hover:hover)]:py-px"
+      className="relative w-full min-w-0 sm:[@media(hover:hover)]:py-px"
     >
       <div
         className={cn(
@@ -231,7 +231,7 @@ export function ProjectRow({
               onClick={() => onToggle?.(p.id)}
               aria-expanded={!collapsed}
               aria-label={collapsed ? `展开 ${p.name} 的会话` : `收起 ${p.name} 的会话`}
-              className="flex h-full shrink-0 items-center justify-center rounded-md px-1 text-faint outline-none hover:text-fg focus-visible:ring-2 focus-visible:ring-ring [@media(hover:none)]:min-w-8"
+              className="oc-mobile-target flex h-full shrink-0 items-center justify-center rounded-md px-1 text-faint outline-none hover:text-fg focus-visible:ring-2 focus-visible:ring-ring [@media(hover:none)]:min-w-8"
             >
               {chevron}
             </button>

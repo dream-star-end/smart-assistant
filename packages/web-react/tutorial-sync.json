@@ -38,7 +38,7 @@
       "mediaKey": "billing-usage",
       "mediaVersion": 3,
       "registryHash": "7df12d4762b37530312c1a0af52a058e29e2c362d9600d5deb8a741100037930",
-      "sourceHash": "0a56db151f05b1b4c3754fe6f0af72d060dbffda7130979ae4addfa9d422cc4c"
+      "sourceHash": "2367238e8e9ad4469cb62f80c0c64645c88a772a94cafec80a6b2d62cd380d5e"
     },
     "chat-basics": {
       "contentHash": "d5e66000e0b689342dc6fbc479bd0738607d36351e4e23e89796ae88419ae452",
@@ -88,7 +88,7 @@
       "mediaKey": "files-media",
       "mediaVersion": 3,
       "registryHash": "a4788dc8e858a3a4a7fea3d3871867574bc6482b8dd239b053d234321febc305",
-      "sourceHash": "2c4fa46b5955a2ac7a1c8701c8e0fbf485a35612b302e5ba6534cfdf8daa65a8"
+      "sourceHash": "a9f27558f2f0c0a46445728a965f6fb38e4ffc7dce1c62f6d789b533f57dea76"
     },
     "github-repository": {
       "contentHash": "c09f8be17ebdba7c7840d69b073052a39aee80b3fb23c8b10aa719756e1922a2",
@@ -158,7 +158,7 @@
       "mediaKey": "models-reasoning",
       "mediaVersion": 3,
       "registryHash": "05d9024636c1060f19b7670c735a8a5bc39bf7dfdacd83a719260e898df68ee2",
-      "sourceHash": "fc77a1b5c7e95a09a6dc54b7688838d406562358bc2134137ba612aac0e0e746"
+      "sourceHash": "fee0eb5bf08aa95201ccdf34edd427d864bb06b5e37ccef6224cfe361bb04c87"
     },
     "organization": {
       "contentHash": "26590400a2cf055a7c2db18c215408e1fa47a409174403c618f1d2c1ff15023c",
@@ -218,7 +218,7 @@
       "mediaKey": "skills-training",
       "mediaVersion": 6,
       "registryHash": "8a53ced07b08480a052d6a3cd4e63e74341c8944a071aa1a47f49c8e2aa75772",
-      "sourceHash": "4ba9f5a2a26d396bd38d0674c6254c2de7b15f4c8a5acc7ee2f5e678d3667420"
+      "sourceHash": "2f429390c7533025eab5d18c3e6138d4ab957bd27f0f7733dce008e2e10b1637"
     },
     "taskboard": {
       "contentHash": "b057405c12185f225ea6d276a3d093e230b344dc3fa647f84e1ab5ccc7e0384e",
@@ -248,7 +248,7 @@
       "mediaKey": "voice-input",
       "mediaVersion": 2,
       "registryHash": "bc6e3626e99cea857c0173706af3cb95a69bd1218643e3d1b6313378acd760e2",
-      "sourceHash": "a13b7c6f94db3cf244354bfe6614aecdd47073bca1d3d9dba362aa0bafbe1565"
+      "sourceHash": "17f4fcd9efb728bcf9fcfcac7598c93bb1e73fd058051e9ae910d342ec9e7b79"
     },
     "web-research": {
       "contentHash": "af984e713a75fa0c663162aed3e2d9f33262a65870960277c76e7969001dbd89",

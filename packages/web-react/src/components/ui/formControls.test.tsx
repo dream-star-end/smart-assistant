@@ -42,6 +42,7 @@ test("Button 默认不落 aria-busy / 不带忙态类(向后兼容)", () => {
   expect(btn).not.toBeDisabled();
   expect(btn.className).toContain("disabled:opacity-50");
   expect(btn.className).toContain("[@media(hover:none)]:min-h-11");
+  expect(btn).toHaveClass("oc-mobile-target");
   expect(container.querySelector("svg")).toBeNull();
 });
 
@@ -61,6 +62,7 @@ test("IconButton 四档都带触控靶", () => {
       </IconButton>,
     );
     expect(screen.getByRole("button").className).toContain("[@media(hover:none)]:size-11");
+    expect(screen.getByRole("button")).toHaveClass("oc-mobile-target");
   }
 });
 

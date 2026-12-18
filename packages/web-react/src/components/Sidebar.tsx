@@ -144,7 +144,9 @@ export const Sidebar = memo(function Sidebar({
     selectViewMode,
   } = useSidebarViewPersistence({ isMobileNav, defaultViewMode, activeProjectId, projects });
 
-  const coarse = useCoarsePointer();
+  // Match the compact hit boxes when computing the virtual list offsets,
+  // including narrow windows with a mouse or trackpad.
+  const coarse = useCoarsePointer() || viewportClass === "compact";
   const userId = account.user?.id;
   const sessions = useMemo(
     () => (userId ? incomingSessions.filter((s) => s.ownerUserId === userId) : []),
@@ -522,7 +524,8 @@ export const Sidebar = memo(function Sidebar({
     <aside
       className={cn(
         "relative flex h-full min-h-0 shrink-0 flex-col overflow-x-hidden bg-sidebar md:border-r md:border-border/70",
-        width == null && "w-[268px]",
+        width == null && "w-[268px] max-w-full",
+        !layout?.mobile && width == null && "max-sm:max-w-[calc(100vw-6rem)]",
         resizing && "select-none",
       )}
       style={width != null ? { width } : undefined}

@@ -114,7 +114,7 @@ export function SegmentedControl<V extends string = string>({
               if (!checked) onValueChange(opt.value);
             }}
             onKeyDown={(e) => onKeyDown(e, i)}
-            className={cn(itemVariants({ size, checked }))}
+            className={cn("oc-mobile-target", itemVariants({ size, checked }))}
           >
             {opt.label}
           </button>
