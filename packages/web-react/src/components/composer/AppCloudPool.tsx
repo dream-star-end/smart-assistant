@@ -36,6 +36,7 @@ function Results({ report }: { report: PoolReport }) {
           </div>
           <div className="flex flex-wrap gap-2 text-muted">
             <span>{row.kind}</span>
+            {row.kvmActive && <span>报告记录：已使用 KVM 加速</span>}
             <span>{row.total ? "检查 " + row.passed + "/" + row.total : "无检查结果"}</span>
             <span>{duration(row.elapsedMs)}</span>
             <span>{row.clean ? "无需清理或已清理" : "清理未确认"}</span>
@@ -49,6 +50,7 @@ function Results({ report }: { report: PoolReport }) {
 
 export function AppCloudPool({ onDraft, onClose }: Props) {
   const [targets, setTargets] = useState<PoolTarget[]>(["phone"]);
+  const [requireKvm, setRequireKvm] = useState(true);
   const [parallel, setParallel] = useState<1 | 2>(1);
   const [goal, setGoal] = useState("");
   const [report, setReport] = useState<PoolReport>();
@@ -88,8 +90,10 @@ export function AppCloudPool({ onDraft, onClose }: Props) {
           {poolTargets.map(t => (
             <label key={t.id} className="oc-surface-card flex min-w-0 cursor-pointer items-center gap-2 p-3">
               <input type="checkbox" aria-label={t.label} checked={targets.includes(t.id)}
-                onChange={() => setTargets(prev => prev.includes(t.id)
-                  ? prev.filter(id => id !== t.id) : [...prev, t.id])} />
+                onChange={() => {
+                  if (t.id === "android-avd") setRequireKvm(true);
+                  setTargets(prev => prev.includes(t.id) ? prev.filter(id => id !== t.id) : [...prev, t.id]);
+                }} />
               <span className="grid min-w-0 gap-1">
                 <span>{t.label}</span>
                 <span className="text-caption text-muted">{t.detail}</span>
@@ -97,6 +101,17 @@ export function AppCloudPool({ onDraft, onClose }: Props) {
             </label>
           ))}
         </div>
+        {targets.includes("android-avd") && (
+          <div className="grid gap-1 text-meta">
+            <label className="flex items-center gap-2 font-medium">
+              <input type="checkbox" checked={requireKvm} onChange={e => setRequireKvm(e.target.checked)} />
+              要求 KVM 硬件加速
+            </label>
+            <p className="text-muted">{requireKvm
+              ? "无法确认模拟器实际使用 KVM 时停止，不回退到软件模拟。"
+              : "允许按节点已有配置运行，软件模拟可能超时。"}</p>
+          </div>
+        )}
       </fieldset>
 
       <div className="flex flex-wrap items-center gap-2" role="group" aria-label="并发上限">
@@ -113,7 +128,7 @@ export function AppCloudPool({ onDraft, onClose }: Props) {
       </label>
       <p className="text-meta text-muted">只使用已授权的自有隔离节点。模拟器安装需另行授权，专属设备只核验前台。发送草稿后才开始检查资源。</p>
       <Button type="button" className="justify-self-start" disabled={!targets.length}
-        onClick={() => { onDraft(poolBrief(targets, parallel, goal)); onClose(); }}>生成云测任务</Button>
+        onClick={() => { onDraft(poolBrief(targets, parallel, goal, requireKvm)); onClose(); }}>生成云测任务</Button>
 
       <div className="oc-surface-recessed grid min-w-0 gap-3 rounded-xl p-3 text-meta">
         <div className="flex flex-wrap items-center justify-between gap-2">

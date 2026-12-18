@@ -2,10 +2,14 @@
 import os
 from pathlib import Path
 import tempfile
+import struct
+import sys
+import zlib
 from unittest import TestCase, skipUnless
 from unittest.mock import Mock, patch
 
 import avd
+sys.path.insert(0,str(Path(__file__).resolve().parent.parent/'device_lab'))
 
 APP='org.example.pool'
 NAME='Fake29'
@@ -44,6 +48,7 @@ class AvdTest(TestCase):
         self.spawn=self.start(patch.object(avd.subprocess,'Popen',side_effect=self.popen))
         self.adb=self.start(patch.object(avd._Job,'adb',side_effect=self.reply))
         self.server,self.emu=Mock(),Mock()
+        self.emu.poll.return_value=None
         self.commands=[]
         self.overrides={}
 
@@ -108,6 +113,43 @@ class AvdTest(TestCase):
         self.assertEqual(sum(c[0]=='install' for c in self.commands),1)
         self.assertEqual((self.template/'userdata.img').read_bytes(),b'private')
 
+    def test_kvm_unavailable_no_server(self):
+        self.slot['accel']='kvm'
+        with patch.object(os,'open',side_effect=self.deny_kvm(os.open)):
+            self.assertEqual(self.run_worker(),('blocked','kvm_unavailable',True))
+        self.spawn.assert_not_called()
+
+    @staticmethod
+    def deny_kvm(original):
+        def checked(path,*args,**kwargs):
+            if str(path)=='/dev/kvm':
+                raise PermissionError()
+            return original(path,*args,**kwargs)
+        return checked
+
+    def test_strict_kvm_mode_runs_without_tcg(self):
+        self.slot['accel']='kvm'
+        with patch.object(avd,'_check_kvm_api'), patch.object(avd,'_owned_fds',
+                return_value={'anon_inode:kvm-vm','anon_inode:kvm-vcpu:0'}) as owned:
+            report,clean=avd.run_avd(self.slot,self.apk,APP,60,self.event,self.work)
+        self.assertEqual((report['state'],clean),('passed',True))
+        self.assertEqual([c['id'] for c in report['checks']],['preflight','kvm_api','adb_server',
+                         'avd_boot','kvm_active','install','launch','foreground','cleanup'])
+        owned.assert_called_with(self.emu)
+        spawn=self.spawn.call_args_list[1]
+        args=spawn.args[0]
+        self.assertEqual(args[args.index('-accel')+1],'on')
+        self.assertNotIn('ANDROID_I_WANT_MY_TCG',spawn.kwargs['env'])
+
+    def test_boot_alone_does_not_prove_acceleration(self):
+        self.slot['accel']='kvm'
+        for fds in ({'/dev/kvm'}, {'anon_inode:kvm-vm'}, {'anon_inode:kvm-vcpu:0'},
+                    {'anon_inode:kvm-vm','/tmp/kvm-vcpu:0'}):
+            with patch.object(avd,'_check_kvm_api'),patch.object(avd,'_owned_fds',return_value=fds):
+                self.assertEqual(self.run_worker(),('blocked','kvm_unconfirmed',True))
+        self.assertFalse(any(c[0]=='install' for c in self.commands))
+        self.assertEqual(self.stop.call_count,8)
+
     def test_tcg_requires_opt_in(self):
         del os.environ['ANDROID_I_WANT_MY_TCG']
         self.assertEqual(self.run_worker(),('blocked','avd_tcg_opt_in',True))
@@ -142,6 +184,33 @@ class AvdTest(TestCase):
         self.assertEqual(self.run_worker(),('blocked','avd_dirty',True))
         self.assertFalse(any(c[0]=='install' for c in self.commands))
 
+    @staticmethod
+    def screen(content=False):
+        def chunk(tag,data):
+            return struct.pack('>I',len(data))+tag+data+struct.pack('>I',zlib.crc32(tag+data))
+        row=b'\xff\xfe\xfd\xff'*100
+        bar=row[:164]+b'\x00\x00\x00\xff'*16+row[228:]
+        image=b''.join(b'\x00'+(bar if (y<10 or y>90 or content and 40<y<50) else row)
+                       for y in range(100))
+        return (b'\x89PNG\r\n\x1a\n'+chunk(b'IHDR',struct.pack('>IIBBBBB',100,100,8,6,0,0,0))
+                +chunk(b'IDAT',zlib.compress(image))+chunk(b'IEND',b''))
+
+    def test_capture_waits_for_nonblank_content(self):
+        frames=iter((self.screen(),self.screen(True)))
+        self.adb.side_effect=lambda args,**kw: next(frames) if args[0]=='exec-out' else self.reply(args,**kw)
+        target=self.base/'screen.png'
+        report,clean=avd.run_avd(self.slot,self.apk,APP,60,self.event,self.work,target)
+        self.assertEqual((report['state'],clean),('passed',True))
+        self.assertEqual(target.read_bytes(),self.screen(True))
+
+    def test_blank_or_damaged_frame_is_never_published(self):
+        target=self.base/'screen.png'
+        for data,code in [(self.screen(),'avd_capture_blank'),(b'broken','avd_capture_format')]:
+            self.overrides['exec-out screencap -p']=data
+            report,clean=avd.run_avd(self.slot,self.apk,APP,60,self.event,self.work,target)
+            self.assertEqual((report['state'],report['code'],clean),('blocked',code,True))
+            self.assertFalse(target.exists())
+
     def test_wrong_focus_is_not_success(self):
         self.overrides['shell dumpsys window']='mCurrentFocus=Window{abc u0 org.example.other/.Home}'
         self.assertEqual(self.run_worker(),('failed','foreground_unconfirmed',True))
@@ -164,6 +233,11 @@ class AvdTest(TestCase):
         self.assertEqual(self.run_worker(),('blocked','cleanup_unconfirmed',False))
         self.assertEqual(self.stop.call_count,2)
 
+    def test_cleanup_problem_preserves_first_error(self):
+        self.overrides['emu avd name']='foreign\nOK'
+        self.stop.side_effect=[False,True]
+        self.assertEqual(self.run_worker(),('blocked','avd_identity',False))
+
     def test_boot_deadline(self):
         with patch.object(avd.time,'monotonic',side_effect=[0,1,2,3,4,5,1000]):
             self.assertEqual(self.run_worker(),('blocked','timeout',True))
@@ -171,6 +245,16 @@ class AvdTest(TestCase):
 
 
 class EndpointTest(TestCase):
+    @skipUnless(avd.sys.platform=='linux','Linux process groups')
+    def test_cleanup_observes_group_without_signalling_reaped_leader(self):
+        proc=Mock(pid=294)
+        proc.poll.return_value=0
+        with patch.object(os,'killpg',side_effect=[None,ProcessLookupError()]) as probe:
+            self.assertTrue(avd._terminate(proc))
+            self.assertEqual([c.args for c in probe.call_args_list],[(294,0),(294,0)])
+        with patch.object(os,'killpg'), patch.object(avd.time,'sleep'):
+            self.assertFalse(avd._terminate(proc))
+
     def test_loopback_listeners_only(self):
         header='slot local remote st ignored\n'
         tcp='1: 0100007F:15B2 00000000:0000 0A 0:0 0:0 0 1000 0 1901\n'

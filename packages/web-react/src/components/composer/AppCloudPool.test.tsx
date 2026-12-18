@@ -24,6 +24,11 @@ const batch = {
   schema: "clarvy.pool/1", state: "failed", parallel: 2, elapsedMs: 520, results: [green, red, blocked],
 };
 const read = (value: unknown) => readCloudPoolReport(JSON.stringify(value));
+const kvm = {
+  ...green, kind: "android-avd",
+  checks: ["preflight", "kvm_api", "adb_server", "avd_boot", "kvm_active", "install", "launch", "foreground", "cleanup"]
+    .map(id => ({ id, passed: true })),
+};
 
 test("拒绝空报告、重复槽位、伪造成功、类型或状态矛盾及越界输入", () => {
   for (const row of [
@@ -48,6 +53,49 @@ function chooseFile(value: unknown, size = 512) {
   fireEvent.change(screen.getByLabelText("导入云测报告"), { target: { files: [file] } });
   return file;
 }
+
+test("仅在 Android 模拟器的有序运行检查通过后展示 KVM，不依据配置或单项预检", () => {
+  const active = (row: typeof kvm) => read({ ...batch, state: row.state, results: [row] }).rows[0].kvmActive;
+  expect(active(kvm)).toBe(true);
+  expect(active({ ...kvm, checks: [...kvm.checks.slice(0, -1), { id: "capture", passed: true }, kvm.checks[8]] })).toBe(true);
+  expect(active({ ...kvm, kind: "web" })).toBe(false);
+  expect(active({ ...kvm, checks: kvm.checks.filter(c => !c.id.startsWith("kvm_")) })).toBe(false);
+  expect(active({ ...kvm, checks: kvm.checks.filter(c => c.id !== "avd_boot") })).toBe(false);
+  expect(active({ ...kvm, checks: [...kvm.checks].reverse() })).toBe(false);
+  expect(active({ ...kvm, checks: [kvm.checks[4]] })).toBe(false);
+  for (const id of ["kvm_api", "avd_boot", "kvm_active"]) {
+    expect(active({ ...kvm, state: "blocked", code: "unverified",
+      checks: kvm.checks.map(c => ({ ...c, passed: c.id !== id })) })).toBe(false);
+  }
+});
+
+test("报告中的加速记录与后续应用启动失败分开展示", async () => {
+  render(<AppCloudPool onDraft={vi.fn()} onClose={vi.fn()} />);
+  const checks = [...kvm.checks.slice(0, 6), { id: "launch", passed: false }, kvm.checks[8]];
+  chooseFile({ ...batch, results: [{ ...red, checks }] });
+  await screen.findByText("报告记录：已使用 KVM 加速");
+  expect(screen.getByText("批次失败")).toBeInTheDocument();
+  expect(screen.getByText("test_failed")).toBeInTheDocument();
+});
+
+test("仅 AVD 目标出现 KVM 设置，手动取消后允许普通模式，重新选择恢复严格模式", () => {
+  const onDraft = vi.fn();
+  render(<AppCloudPool onDraft={onDraft} onClose={vi.fn()} />);
+  const avd = screen.getByLabelText("Android AVD");
+  const checkbox = "要求 KVM 硬件加速";
+  expect(screen.queryByLabelText(checkbox)).toBeNull();
+  fireEvent.click(screen.getByText("生成云测任务"));
+  expect(onDraft.mock.calls[0][0]).not.toContain("KVM");
+  fireEvent.click(avd);
+  expect(screen.getByLabelText(checkbox)).toBeChecked();
+  fireEvent.click(screen.getByLabelText(checkbox));
+  fireEvent.click(screen.getByText("生成云测任务"));
+  expect(onDraft.mock.calls[1][0]).toContain("不要求硬件加速");
+  expect(onDraft.mock.calls[1][0]).not.toContain("--require-kvm");
+  fireEvent.click(avd);
+  fireEvent.click(avd);
+  expect(screen.getByLabelText(checkbox)).toBeChecked();
+});
 
 test("独立展示已导入的结果与清理提示，不将外部数据传入对话", async () => {
   const onDraft = vi.fn();
@@ -88,7 +136,8 @@ test("Composer 真实菜单进入云端设备池，草稿保留原文且不会�
   fireEvent.change(screen.getByLabelText("验证目标（可选）"), { target: { value: "检查保存后重启" } });
   fireEvent.click(screen.getByText("生成云测任务"));
   await waitFor(() => expect(input.value).toContain("scripts/appkit/device_pool"));
-  for (const item of ["现有工程", "检查保存后重启", "390×844", "并发上限 2", "专属模板", "只读"]) {
+  for (const item of ["现有工程", "检查保存后重启", "390×844", "并发上限 2", "专属模板", "只读",
+    "accel=kvm", "--require-kvm", "禁止回退", "不得给日常会话容器提权", "须事先获准安装"]) {
     expect(input.value).toContain(item);
   }
   expect(send).not.toHaveBeenCalled();

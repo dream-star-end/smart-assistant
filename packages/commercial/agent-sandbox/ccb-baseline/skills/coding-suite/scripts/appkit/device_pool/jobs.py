@@ -61,6 +61,9 @@ def run_job(options,db,slots,job):
     has_web='web' in kinds
     has_avd='android-avd' in kinds
     require(has_web or not (options.root or options.cases),'仅 Web 接收网页输入')
+    if options.require_kvm:
+        require(has_avd and all(s['accel']=='kvm' for s in selected if s['kind']=='android-avd'),
+                '--require-kvm 需要已登记的 KVM 模拟器，不能改用自动或软件加速')
     require(not options.capture or has_web or has_avd,'实体设备禁止批次截屏')
     require(has_avd or not (options.allow_install or options.apk or options.digest),'实体设备禁用批次安装')
     require(options.isolated and 1<=options.parallel<=db.capacity and 5<=options.timeout<=900

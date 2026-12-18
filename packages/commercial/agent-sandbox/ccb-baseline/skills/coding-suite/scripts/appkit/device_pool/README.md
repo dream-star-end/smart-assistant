@@ -22,7 +22,7 @@ init 只在首次运行执行，默认注册 phone、tablet、desktop 三个浏�
 
 只测 Web 手机页面不等于在 Android 或 iOS 原生系统运行。固定配置：phone 390×844、tablet 820×1180（移动视口与触摸），desktop 1440×900（桌面）。每个槽启动独立 Chromium 进程与私有临时目录，每条用例独立浏览器上下文。仅从冻结的本地静态文件提供响应，不接收开放 URL。浏览器拦截不是安全沙箱；只在无其他租户、无密钥且由系统限制资源和网络的专用节点运行可信测试内容。--isolated 表示已核实这些条件，不能代替隔离。
 
-可选 --capture 在通过后保留每个 Web 槽第一条用例的终态、以及 Android 模拟器指定应用前台截图。仅用于已获准、不含隐私的样例，不对专属真机截屏。默认不开启。查看输出目录内 summary.html 或 report.json。工作台「云端设备池」可本地核对 JSON。报告只含别名、目标类型、检查标识、摘要、耗时与回收状态；槽名与检查名只用匿名代号，不能把设备编号、机密或用户标识当名字。截图必须先审查再分享。
+可选 --capture 在通过后保留每个 Web 槽第一条用例的终态、以及 Android 模拟器指定应用前台截图。仅用于已获准、不含隐私的样例，不对专属真机截屏。默认不开启。Android 截图会忽略上下系统栏，若中间区域仍似空白，重新检查前台并有限重采；始终无内容则报 avd_capture_blank，不把启动底色当成应用画面。此检查不证明界面功能正确，纯色目标可不选截图。查看输出目录内 summary.html 或 report.json。工作台「云端设备池」可本地核对 JSON。报告只含别名、目标类型、检查标识、摘要、耗时与回收状态；槽名与检查名只用匿名代号，不能把设备编号、机密或用户标识当名字。截图必须先审查再分享。
 
 ## 自定义设备
 
@@ -30,7 +30,7 @@ init 只在首次运行执行，默认注册 phone、tablet、desktop 三个浏�
 
     {"schema":"clarvy.slots/1","capacity":2,"slots":[
       {"id":"phone","kind":"web","profile":"phone"},
-      {"id":"avd29","kind":"android-avd","avd":"MyTestAvd","port":5554,"accel":"auto"},
+      {"id":"avd29","kind":"android-avd","avd":"MyTestAvd","port":5554,"accel":"kvm"},
       {"id":"lab_a","kind":"android-device","serial":"REPLACE_USB_A"},
       {"id":"lab_h","kind":"harmony-device","serial":"REPLACE_USB_H"}
     ]}
@@ -41,10 +41,20 @@ init 只在首次运行执行，默认注册 phone、tablet、desktop 三个浏�
 
 限已授权的独立 Linux 节点，有读本进程 /proc 套接字归属的权限；优先使用预先具备可用硬件加速的主机。ANDROID_HOME 内须有 emulator/emulator、platform-tools/adb 与 AOSP default x86 或 x86_64 系统镜像。ANDROID_AVD_HOME/<名称>.avd/config.ini 指定 image.sysdir.1=system-images/android-29/default/x86/ 这样的相对路径及屏幕参数。只提取白名单硬件信息，新建一次性空白实例，不导入用户数据、密钥或快照。不要使用含账号或生产配置的模板。节点还要有 JDK 和可信 Build Tools 的 aapt2、apksigner，可通过 PATH 提供。不会下载镜像或切换宿主权限。
 
-    python3 -B "$POOL" run --state "$STATE" --isolated --slot avd29 --timeout 300 \
+    python3 -B "$POOL" run --state "$STATE" --isolated --slot avd29 --require-kvm --timeout 300 \
       --app "$BUNDLE" --allow-install --apk "$TEST_APK" --digest "$APPROVED_SHA256" --out "$NEW"
 
 明确授权后才在新建实例上安装。检查已知摘要、签名格式和包名；仅有签名不表示来源受信，必须事先确认测试身份。应用 ABI 和最低 API 要匹配。私有 ADB、端口归属、AVD 名、系统版本、架构、启动完成、目标不存在均通过后才能安装。使用禁止替换参数，不自动授予权限。检查启动回执、前台与进程后清理本次实例。通过只证明本轮启动与前台，不证明业务功能通过。无加速节点如确需兼容性测试，可由节点管理员明确选用 accel=off 并仅对该任务设置 ANDROID_I_WANT_MY_TCG=yes（若官方 SDK 支持），冷启动可能超时，不能将进程或控制台在线视为系统已开机，不可自行向容器透传宿主 KVM。
+
+#### 硬件加速与节点边界
+
+工作台选择 Android AVD 时默认要求 KVM。下面三个条件不可互相替代：
+
+1. 管理员先在独立、无外网、非特权的 x86 Linux 节点为本次执行身份配置可用的 KVM；虚拟机内还需外层提供嵌套虚拟化。在**与任务完全相同的身份和环境**下执行 `"$ANDROID_HOME/emulator/emulator" -accel-check` 检查可用性。节点不能附带日常会话目录、云令牌、宿主控制套接字或签名私钥。不要使用特权模式、修改设备权限或在运行中给会话容器扩权。
+2. 使用上例的 `"accel":"kvm"` 专用槽。即便省略命令行开关，该槽也只用 `-accel on`，不继承软件模拟开关。`run --require-kvm` 另在派发前拒绝无 AVD、自动模式或软件模式的组合。原有 `auto`、`off` 保持兼容，不提供 KVM 实跑证明。已有配置请由维护者在停用且无租约或隔离时更新，不另起第二个状态库绕过容量。
+3. 调度器先以当前用户核对设备与 KVM API 12（`kvm_api`）；只在 AVD 启动完成、验证系统身份后，核对本次模拟器进程持有的 VM 和 vCPU 句柄（`kvm_active`），两者都通过才允许安装。权限不足或 API 异常返回 `kvm_unavailable`；看不到实际句柄返回 `kvm_unconfirmed`。两种情况均阻塞，不降级。报告中的这两项不能代替应用启动、前台、截图或清理检查。外部 JSON 仅为运行方记录，并非可信硬件远程证明。
+
+单槽资源参考：2 个虚拟 CPU、1024 MiB 客体内存，另计宿主图形、签名校验等开销。模拟器可能将数据分区扩至 6 GiB 并预检约 7.2 GiB 可用空间。准备至少 8 GiB 独占临时盘，设置短路径 `TMPDIR`，不要把大镜像放在小容量内存盘。若 `avd_process_exited`，请先检查同一节点的临时盘、模板和镜像。运行后确认槽回到 idle、临时目录与私有监听已回收。严禁把 ADB 或模拟器控制台对外发布。
 
 ### 专属真机
 
