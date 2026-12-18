@@ -1,9 +1,9 @@
 {
   "schemaVersion": 1,
   "summary": {
-    "totalEntries": 583,
+    "totalEntries": 585,
     "bySurface": {
-      "http_commercial": 378,
+      "http_commercial": 380,
       "http_org": 40,
       "system_operation": 55,
       "gateway_bridge": 110
@@ -11,7 +11,7 @@
     "byCoverageStatus": {
       "full": 88,
       "partial": 79,
-      "manual_l3": 69,
+      "manual_l3": 71,
       "exempt_internal": 12,
       "unresolved": 335
     },
@@ -19,7 +19,7 @@
       "readable": 84,
       "direct_writable": 13,
       "confirm_required": 37,
-      "manual_only": 102,
+      "manual_only": 104,
       "exempt": 12,
       "unverified": 335
     },
@@ -4101,6 +4101,21 @@
       "targetMilestone": "P3"
     },
     {
+      "actionKey": "http_commercial:GET:/api/desktop/pilot/decision",
+      "sourceSurface": "http_commercial",
+      "method": "GET",
+      "canonicalPath": "/api/desktop/pilot/decision",
+      "operationIds": [],
+      "subAction": null,
+      "businessHandler": "handlePilotDecision",
+      "authoritativePolicyId": "policy.auth.session.read",
+      "coverageStatus": "manual_l3",
+      "businessCapability": "manual_only",
+      "criticalDomain": false,
+      "owner": "auth-security",
+      "targetMilestone": "P3"
+    },
+    {
       "actionKey": "http_commercial:GET:/api/desktop/releases/latest",
       "sourceSurface": "http_commercial",
       "method": "GET",
@@ -6683,6 +6698,21 @@
       "operationIds": [],
       "subAction": null,
       "businessHandler": "handleDesktopEnrollStart",
+      "authoritativePolicyId": "policy.auth.session.manual_l3",
+      "coverageStatus": "manual_l3",
+      "businessCapability": "manual_only",
+      "criticalDomain": false,
+      "owner": "auth-security",
+      "targetMilestone": "P3"
+    },
+    {
+      "actionKey": "http_commercial:POST:/api/desktop/pilot/decision",
+      "sourceSurface": "http_commercial",
+      "method": "POST",
+      "canonicalPath": "/api/desktop/pilot/decision",
+      "operationIds": [],
+      "subAction": null,
+      "businessHandler": "handlePilotDecision",
       "authoritativePolicyId": "policy.auth.session.manual_l3",
       "coverageStatus": "manual_l3",
       "businessCapability": "manual_only",

@@ -173,7 +173,11 @@ PY
 
 prewarm_recipe_matches() { # The current driver must be the recipe pinned by the requested tip.
   local sha="$1" p want have
-  for p in scripts/deploy-v5-selfhost.sh scripts/v5-selfhost-master-release-lib.sh \
+  for p in scripts/deploy-v5-selfhost.sh \
+    scripts/lib/deploy-selfhost/01-preflight-and-bootstrap.sh \
+    scripts/lib/deploy-selfhost/02-egress-and-runtime-bg.sh \
+    scripts/lib/deploy-selfhost/03-cutover-and-recovery.sh \
+    scripts/v5-selfhost-master-release-lib.sh \
     scripts/v5-runtime-release-lib.sh scripts/lib/v5-selfhost-runtime-build.sh \
     scripts/lib/v5-selfhost-prewarm.sh scripts/lib/assert-flavor.sh \
     packages/commercial/agent-sandbox/runtime-src-excludes.txt; do
@@ -188,7 +192,11 @@ prewarm_runtime_key() { # exact tip + immutable toolchain + actual recipe, no se
   [[ "$sha" =~ ^[0-9a-f]{40}$ && "$image" =~ ^sha256:[0-9a-f]{64}$ ]] || return 1
   nodev="$(node --version)" || return 1
   bunv="$("$OC_BUN_BIN" --version)" || return 1
-  recipe="$(sha256sum "$SCRIPT_DIR/deploy-v5-selfhost.sh" "$SCRIPT_DIR/v5-runtime-release-lib.sh" \
+  recipe="$(sha256sum "$SCRIPT_DIR/deploy-v5-selfhost.sh" \
+    "$SCRIPT_DIR/lib/deploy-selfhost/01-preflight-and-bootstrap.sh" \
+    "$SCRIPT_DIR/lib/deploy-selfhost/02-egress-and-runtime-bg.sh" \
+    "$SCRIPT_DIR/lib/deploy-selfhost/03-cutover-and-recovery.sh" \
+    "$SCRIPT_DIR/v5-runtime-release-lib.sh" \
     "$SCRIPT_DIR/lib/v5-selfhost-runtime-build.sh" "$SCRIPT_DIR/lib/v5-selfhost-prewarm.sh" \
     "$SCRIPT_DIR/lib/assert-flavor.sh" "$EXCLUDES" | cut -d' ' -f1)" || return 1
   envkey="$(env | LC_ALL=C grep -E '^(NODE_ENV|BROWSERSLIST[A-Za-z0-9_]*|VITE_[A-Za-z0-9_]*)=' | LC_ALL=C sort || true)"

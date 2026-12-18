@@ -18,6 +18,9 @@ bad() { fail=$((fail + 1)); echo "FAIL $*"; }
 fn_of() { awk -v n="$2() {" 'index($0, n) == 1 {f=1} f {print} f && /^}/ {exit}' "$1"; }
 BASE="$(mktemp -d "${TMPDIR:-/tmp}/v5-train-recovery.XXXXXX")"
 trap 'rm -rf "$BASE"' EXIT
+source "$DIR/lib/deploy-selfhost-source.sh"
+deploy_selfhost_expand_source "$DEPLOY" >"$BASE/deploy-expanded.sh"
+DEPLOY="$BASE/deploy-expanded.sh"
 
 mkdir -p "$BASE/bin"
 printf '#!/bin/sh\nexit 0\n' >"$BASE/bin/systemctl"

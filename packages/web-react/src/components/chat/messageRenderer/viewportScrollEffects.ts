@@ -4,6 +4,8 @@ import {
   type SetStateAction,
   useEffect,
 } from "react";
+import { flushSync } from "react-dom";
+import type { PaintGeometry } from "./paintGeometry";
 import type { UserUpwardPagingController } from "../../../lib/chat/tapePaging";
 import {
   BLANK_SAMPLE_INTERVAL_MS,
@@ -21,7 +23,6 @@ import {
   paintWindowEnabled,
   restoreWarmupReveal,
   ROW_GAP_PX,
-  rowHeightEstimatePx,
   selectPaintRange,
   syncMountedRowHeights,
 } from "../../../lib/chat/timelinePaint";
@@ -29,7 +30,6 @@ import { prefetchMarkdownImpl } from "../../Markdown";
 import { captureVisibleVirtualRowAnchor, type VisibleVirtualRowAnchor } from "../../../lib/chat/archivePaging";
 import type { CardCallbacks } from "../cards";
 import {
-  defaultTailStart,
   escapeFindSelector,
   type FollowBottomControllerRef,
   type ForcedPaintRangeState,
@@ -37,7 +37,6 @@ import {
   type LiveUnitsViewportHold,
   type SyncPaintRangeFn,
   TIMELINE_EXPAND_NEAR_TOP_PX,
-  TIMELINE_WINDOW_EXPAND_ITEMS,
 } from "./types";
 
 /** Topmost on-screen step. A process shell's own top does not move when an
@@ -222,20 +221,17 @@ function bindScrollerInteractionListeners(
 export type ScrollerPagingAndExpandParams = {
   scrollParent: HTMLElement | null | undefined;
   processPaging: UserUpwardPagingController;
-  itemCountRef: MutableRefObject<number>;
-  startOverrideRef: MutableRefObject<number | null>;
-  pendingExpandCorrectionRef: MutableRefObject<{ height: number; top: number } | null>;
+  followBottomRef: FollowBottomControllerRef | undefined;
+  paintGeometry: PaintGeometry;
+  expandLocalWindow: () => void;
   liveUnitsHoldRef: MutableRefObject<LiveUnitsViewportHold | null>;
   viewportPreserveLockRef: MutableRefObject<boolean>;
-  beginViewportPreserve: () => void;
-  setWindowVersion: Dispatch<SetStateAction<number>>;
 };
 
 export function useScrollerPagingAndExpandEffect(params: ScrollerPagingAndExpandParams): void {
   const {
-    scrollParent, processPaging, itemCountRef, startOverrideRef,
-    pendingExpandCorrectionRef, liveUnitsHoldRef, viewportPreserveLockRef,
-    beginViewportPreserve, setWindowVersion,
+    scrollParent, processPaging, followBottomRef, paintGeometry,
+    liveUnitsHoldRef, viewportPreserveLockRef, expandLocalWindow,
   } = params;
   useEffect(() => {
     const scroller = scrollParent;
@@ -243,28 +239,45 @@ export function useScrollerPagingAndExpandEffect(params: ScrollerPagingAndExpand
     const unbindInteraction = bindScrollerInteractionListeners(
       scroller, processPaging, liveUnitsHoldRef, viewportPreserveLockRef,
     );
+    // Queue intent only, never coordinates from a gesture. A fling may
+    // leave the threshold again before both input fences have released.
+    let pending = false;
+    const nearTop = () => paintGeometry.logicalTop(scroller) <= TIMELINE_EXPAND_NEAR_TOP_PX ||
+      (scroller.scrollTop <= TIMELINE_EXPAND_NEAR_TOP_PX &&
+        !scroller.querySelector('[data-testid="timeline-paint-spacer-top"]'));
     const onExpandNearTop = () => {
-      if (scroller.scrollTop > TIMELINE_EXPAND_NEAR_TOP_PX) return;
-      const current = startOverrideRef.current ?? defaultTailStart(itemCountRef.current);
-      if (current <= 0) return;
-      beginViewportPreserve();
-      pendingExpandCorrectionRef.current = { height: scroller.scrollHeight, top: scroller.scrollTop };
-      startOverrideRef.current = Math.max(0, current - TIMELINE_WINDOW_EXPAND_ITEMS);
-      setWindowVersion((value) => value + 1);
+      paintGeometry.clampStart(scroller);
+      pending = nearTop();
+      if (!pending) return;
+      // Usually wait until the gesture ends. If earlier measurements left
+      // room in the prefix, fill it before it scrolls into view. The layout
+      // effect preserves the content origin without touching scrollTop.
+      if (followBottomRef?.isInteracting?.() && scroller.scrollTop <= TIMELINE_EXPAND_NEAR_TOP_PX) return;
+      pending = false;
+      flushSync(expandLocalWindow);
     };
+    const unsubscribe = followBottomRef?.onInputIdle?.(() => {
+      // A tall first row may have reached the physical boundary before
+      // rebasing. Test now, then capture its actual position after rebase.
+      const expand = pending && nearTop();
+      pending = false;
+      paintGeometry.settle(scroller, followBottomRef);
+      if (expand) flushSync(expandLocalWindow);
+    });
     scroller.addEventListener("scroll", onExpandNearTop, { passive: true });
     return () => {
+      unsubscribe?.();
       unbindInteraction();
       scroller.removeEventListener("scroll", onExpandNearTop);
     };
   }, [
-    scrollParent, processPaging, itemCountRef, startOverrideRef,
-    pendingExpandCorrectionRef, liveUnitsHoldRef, viewportPreserveLockRef,
-    beginViewportPreserve, setWindowVersion,
+    scrollParent, processPaging, followBottomRef, paintGeometry,
+    liveUnitsHoldRef, viewportPreserveLockRef, expandLocalWindow,
   ]);
 }
 
 export type ScrollPaintRangeParams = {
+  paintGeometry: PaintGeometry;
   scrollParent: HTMLElement | null | undefined;
   windowVersion: number;
   sessionId: string | undefined;
@@ -283,7 +296,7 @@ export type ScrollPaintRangeParams = {
 
 export function useScrollPaintRangeEffect(params: ScrollPaintRangeParams): void {
   const {
-    scrollParent, windowVersion, sessionId, messagesLength, listRootRef,
+    scrollParent, windowVersion, sessionId, messagesLength, listRootRef, paintGeometry,
     visibleCountRef, visibleKeysRef, followBottomRefBox, rowHeightCacheRef,
     pinStartRef, lastViewportAnchorRef, forcedPaintRangeRef, syncPaintRangeRef,
     setPaintRange,
@@ -306,10 +319,11 @@ export function useScrollPaintRangeEffect(params: ScrollPaintRangeParams): void 
       if (force || domCoverage.desynced) {
         syncMountedRowHeights(root, rowHeightCacheRef.current);
       }
-      const estimatePx = rowHeightEstimatePx(rowHeightCacheRef.current);
+      const estimatePx = paintGeometry.estimatePx;
+      const scrollTop = paintGeometry.logicalTop(el);
       const keyAt = (index: number) => keys[index] ?? "";
       const next = computePaintRange({
-        count, scrollTop: el.scrollTop, clientHeight: el.clientHeight,
+        count, scrollTop, clientHeight: el.clientHeight,
         followBottom, keyAt, heights: rowHeightCacheRef.current,
         pinStart: pinStartRef.current, estimatePx, gapPx: ROW_GAP_PX,
       });
@@ -345,7 +359,7 @@ export function useScrollPaintRangeEffect(params: ScrollPaintRangeParams): void 
           forcedPaintRangeRef.current = null;
           chosen = selectPaintRange({
             prev, next, followBottom, count,
-            scrollTop: el.scrollTop, clientHeight: el.clientHeight,
+            scrollTop, clientHeight: el.clientHeight,
             keyAt, heights: rowHeightCacheRef.current,
             pinStart: pinStartRef.current, estimatePx, gapPx: ROW_GAP_PX,
           });
@@ -386,7 +400,7 @@ export function useScrollPaintRangeEffect(params: ScrollPaintRangeParams): void 
       if (raf) cancelAnimationFrame(raf);
     };
   }, [
-    scrollParent, windowVersion, sessionId, messagesLength, listRootRef,
+    scrollParent, windowVersion, sessionId, messagesLength, listRootRef, paintGeometry,
     visibleCountRef, visibleKeysRef, followBottomRefBox,
     rowHeightCacheRef, pinStartRef, lastViewportAnchorRef,
     forcedPaintRangeRef, syncPaintRangeRef, setPaintRange,

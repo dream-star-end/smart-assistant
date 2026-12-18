@@ -384,6 +384,8 @@ function registerFinalizeAndLiveFrameMembers(deps: CoreOpsLeaderMembersDeps): vo
   const { env, runtimeChannel, leaderBundle, trackScheduler, preCheckRedis, boxRemoteCleanup } =
     deps
   if (boxRemoteCleanup) {
+    const selfhostV5 = runtimeChannel === 'v5' &&
+      deps.flavorIdentity.status === 'ok' && deps.flavorIdentity.flavor === 'selfhost'
     leaderBundle.add({
       name: 'finalizeReconciler',
       domain: 'shared',
@@ -409,6 +411,7 @@ function registerFinalizeAndLiveFrameMembers(deps: CoreOpsLeaderMembersDeps): vo
             intervalMs,
             thresholdMs,
             durableWaiverAgeMs,
+            protectFencedManual: selfhostV5,
             boxRecoveryFn: async () => {
               const results = await Promise.allSettled([
                 reconcileBoxBillingBatch(getPool(), 20, preCheckRedis),
@@ -422,6 +425,7 @@ function registerFinalizeAndLiveFrameMembers(deps: CoreOpsLeaderMembersDeps): vo
                   { limit: 20 },
                 ),
                 reclaimVanishedContainerOrphans({
+                  selfhostV5,
                   pool: getPool(),
                   log: rootLogger.child({ subsys: 'remoteOrphanReclaimer' }),
                 }),

@@ -41,14 +41,14 @@
       "sourceHash": "0a56db151f05b1b4c3754fe6f0af72d060dbffda7130979ae4addfa9d422cc4c"
     },
     "chat-basics": {
-      "contentHash": "b190e9ead3ec0f9af4e62be3bd3bdb2d7c8583fce16074d04f07967311e25e61",
-      "contentVersion": 17,
+      "contentHash": "d5e66000e0b689342dc6fbc479bd0738607d36351e4e23e89796ae88419ae452",
+      "contentVersion": 18,
       "entryIdentityHash": "c2066b207f6edcf696a45bf5e0d37d90a469cf9e4cb78fba2535944ef4d7d5a8",
       "mediaHash": "c499b1db8bcebaffaec1ad215c73f62adfc4326ac5c135c6a49c657fcdfb059a",
       "mediaKey": "chat-basics",
       "mediaVersion": 5,
       "registryHash": "343b05739f30ffb4df16583570adcf768ad03a8f0df19d80097465aec77dc35f",
-      "sourceHash": "ce6823eaa7df1de6639a70556a2604d1d09571d6209ba892a40f56fdd47f7ae1"
+      "sourceHash": "439573b323e6c9c524f080458a33ecd936f8429d3933d73427b4bde6aa80edd9"
     },
     "connectors": {
       "contentHash": "b786c297e59eeb0ec34ea7b63d0a5fa86122d42efa2963d2a0ca73cdfa345ce4",
@@ -118,7 +118,7 @@
       "mediaKey": "inbox",
       "mediaVersion": 2,
       "registryHash": "a8a5a10f6db81c8adae5e129d9df1b6d8165d09edcbab9c7ac845ae833303d15",
-      "sourceHash": "dbaefcb09d569c2a4452525a178e9c030353c11dfe37c4e651868dbfc3a9e1fd"
+      "sourceHash": "8bc9c5dce99ff1f8d9dfd0ab63fa670f6da28135f84a8c2c0013e0ddd84a0a9d"
     },
     "marketplace-discovery": {
       "contentHash": "1f9b6c3fe27032d82a1cf1e21a28f26ccc9e1d99ed9deed80b373727b49fcb1e",

@@ -1,0 +1,24 @@
+:root { color-scheme:light dark }
+main { max-width:940px }
+fieldset { margin:0; padding:0; border:0; min-width:0 }
+.layout { grid-template-columns:minmax(0,1.1fr) minmax(0,1fr) }
+.switch { display:grid; grid-template-columns:1fr 1fr; gap:6px; margin:14px 0 }
+.switch [aria-pressed=true]:enabled { border-color:var(--accent); font-weight:650 }
+label[for] { margin:14px 0 6px; font-weight:580 }
+input:not([type=checkbox]), select {
+  width:100%; min-width:0; height:auto; min-height:44px; padding:10px 11px; border-radius:11px;
+  border:1px solid var(--line); background:var(--paper); color:var(--ink);
+  font:16px/1.4 ui-monospace,monospace;
+}
+select { text-overflow:ellipsis }
+select:focus-visible { outline:3px solid var(--accent); outline-offset:3px }
+#scan { margin:12px 0 8px }
+#open { width:100% }
+#notice { min-height:3em }
+#pairNotice:empty { display:none }
+#pairNotice.error, #notice.error { color:var(--risk) }
+#portTip { font-size:13px }
+@media (max-width:760px) {
+  .layout { grid-template-columns:minmax(0,1fr) }
+  .switch button { padding-inline:5px }
+}

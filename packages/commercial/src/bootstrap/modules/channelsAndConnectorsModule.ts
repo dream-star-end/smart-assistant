@@ -240,6 +240,8 @@ export function createChannelsAndConnectorsModule(args: {
         codexBinding,
         createCommercialCodexRoute: args.createCommercialCodexRoute,
         scheduler: ctx.scheduler!,
+        healthTracker: ctx.healthTracker,
+        triggerCodexDisableFanout: ctx.triggerCodexDisableFanout,
         redis,
         preCheckRedis,
         selfHostUuid: ctx.selfHostUuid,

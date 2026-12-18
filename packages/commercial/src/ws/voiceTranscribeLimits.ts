@@ -14,6 +14,8 @@ import {
 import { recordLimitHitEvent } from '../observability/systemEvalRegistry.js'
 
 export const VOICE_TRANSCRIBE_LIMIT_IDS = {
+  pilotConnectMs: 'voice_transcribe.pilot.connect_ms',
+  pilotTextChars: 'voice_transcribe.pilot.text_chars',
   sessionMaxSeconds: 'voice_transcribe.session.max_seconds',
   frameMaxBytes: 'voice_transcribe.frame.max_bytes',
   contextMaxMessages: 'voice_transcribe.context.max_messages',
@@ -34,6 +36,28 @@ export type VoiceTranscribeLimitId =
   (typeof VOICE_TRANSCRIBE_LIMIT_IDS)[keyof typeof VOICE_TRANSCRIBE_LIMIT_IDS]
 
 export const VOICE_TRANSCRIBE_LIMITS: readonly LimitDeclaration[] = Object.freeze([
+  Object.freeze({
+    id: VOICE_TRANSCRIBE_LIMIT_IDS.pilotConnectMs,
+    domain: 'voice_transcribe.pilot',
+    tier: 'L1_protocol',
+    unit: 'ms',
+    rationale: 'Switch to buffered transcription if Pilot cannot negotiate a live session within the desktop connection window',
+    onHit: 'fail_loud',
+    owner: 'commercial-voice',
+    tunable: true,
+    value: 6_000,
+  }),
+  Object.freeze({
+    id: VOICE_TRANSCRIBE_LIMIT_IDS.pilotTextChars,
+    domain: 'voice_transcribe.pilot',
+    tier: 'L1_protocol',
+    unit: 'chars',
+    rationale: 'Keep live previews and the final utterance within the desktop command envelope',
+    onHit: 'fail_loud',
+    owner: 'commercial-voice',
+    tunable: false,
+    value: 4096,
+  }),
   Object.freeze({
     id: VOICE_TRANSCRIBE_LIMIT_IDS.sessionMaxSeconds,
     domain: 'voice_transcribe.session',

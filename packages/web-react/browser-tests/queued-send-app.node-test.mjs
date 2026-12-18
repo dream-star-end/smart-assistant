@@ -8,6 +8,7 @@ import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import tailwindcss from "@tailwindcss/vite";
 import { build as viteBuild } from "vite";
+import { checkLongChatScroll } from "./helpers/longChatScroll.mjs";
 import { startPreviewServer } from "./process-disclosure-app-server.mjs";
 import { BOARD_SESSION } from "./process-disclosure-story.mjs";
 import { createSourceMutationPlugin, MODULE_FAMILIES } from "./helpers/sourceBundle.mjs";
@@ -151,6 +152,88 @@ test("INC-20260923-QUEUE-ABOVE-COMPOSER: real App queues, edits and stops before
   let browser;
   try{
     browser=await chromium.launch({executablePath:resolveBrowserExecutable(),headless:true,args:["--no-sandbox"]});
+    if (!mode) for (const width of [1280, 390]) await t.test(
+      `OCV5-1383: ${width}px keeps the reading row on first scroll and history prepend`,
+      async () => {
+        scenario = { inbound: [], stops: [], terminal: false, afterTerminal: [], seq: 0 };
+        await checkLongChatScroll({ browser, preview, width, until });
+      },
+    );
+    if (!mode) for (const width of [1280, 390]) await t.test(
+      `OCV5-1379: ${width}px sends jump only with the new row, never to the old tail or a queued row`,
+      async () => {
+        const mobile = width === 390;
+        const context = await browser.newContext({
+          viewport: { width, height: 844 }, isMobile: mobile, hasTouch: mobile,
+        });
+        const page = await context.newPage();
+        const errors = [];
+        page.on("pageerror", e => errors.push(e.message));
+        scenario = { inbound: [], stops: [], terminal: false, afterTerminal: [], seq: 0 };
+        const history = preview.store.board;
+        const prior = history.find(m => m.id === "u-recent");
+        const answer = history.find(m => m.id === "a-recent");
+        preview.store.board = [prior, { ...answer, text: "上一轮的长回复。\n\n".repeat(48) }];
+        preview.store.revision++;
+        try {
+          await page.goto(preview.url);
+          const chat = page.locator(".chat-scroll-area");
+          const composer = page.getByPlaceholder(/对话/);
+          const send = page.getByRole("button", { name: "发送", exact: true });
+          const submit = () => mobile ? send.tap() : send.click();
+          const gap = () => chat.evaluate(el => el.scrollHeight - el.clientHeight - el.scrollTop);
+          const readHistory = async () => {
+            const rect = await chat.boundingBox();
+            await page.mouse.move(rect.x + rect.width / 2, rect.y + rect.height / 2);
+            await page.mouse.wheel(0, -600);
+            await until("left the bottom", async () => (await gap()) > 400);
+          };
+          await chat.getByText(/上一轮的长回复/).first().waitFor();
+          await until("long conversation initially at bottom", async () =>
+            chat.evaluate(el => el.scrollTop > 700 && el.scrollHeight - el.clientHeight - el.scrollTop <= 2));
+          const prompt = "OCV5-1379 follow-up";
+          await composer.fill(prompt);
+          await readHistory();
+          // Sample paint frames, not just the settled scrollTop: two jumps also finish at the bottom.
+          await chat.evaluate((el, text) => {
+            const initial = el.scrollTop;
+            const trace = window.sendTrace = { initial, premature: [], shown: false };
+            const sample = () => {
+              if (el.textContent.includes(text)) {
+                trace.shown = true;
+                return;
+              }
+              if (el.scrollTop > initial + 2) trace.premature.push(el.scrollTop);
+              requestAnimationFrame(sample);
+            };
+            sample();
+          }, prompt);
+          await submit();
+          await chat.getByTestId("user-row").filter({ hasText: prompt }).waitFor();
+          await until("first WS dispatch", () => scenario.inbound.length === 1);
+          await page.getByText("QUEUE_ORIGINAL_WORK_VISIBLE", { exact: true }).waitFor();
+          await until("stream stayed pinned after send", async () => (await gap()) <= 2);
+          await page.waitForFunction(() => window.sendTrace.shown);
+          const trace = await page.evaluate(() => window.sendTrace);
+          await composer.fill("OCV5-1379 queued follow-up");
+          await readHistory();
+          const reading = await chat.evaluate(el => el.scrollTop);
+          await submit();
+          await page.getByTestId("queued-send-row").waitFor();
+          const queued = await chat.evaluate(el => new Promise(resolve =>
+            requestAnimationFrame(() => requestAnimationFrame(() => resolve(el.scrollTop)))));
+          console.log("SEND_SCROLL", JSON.stringify({ width, trace, reading, queued }));
+          assert.equal(scenario.inbound.length, 1);
+          assert.deepEqual(trace.premature, [], "no frame at the old bottom before the new question");
+          assert.ok(Math.abs(queued - reading) <= 2, "queueing must preserve the reading position");
+          assert.deepEqual(errors, []);
+        } finally {
+          await context.close();
+          preview.store.board = history;
+          preview.store.revision++;
+        }
+      },
+    );
     if (!mode) await t.test("OCV5-1367: reload between enqueue and final drains the same IDB intent once", async () => {
       scenario = {inbound:[], stops:[], terminal:false, afterTerminal:[], seq:0};
       preview.store.board=[]; preview.store.older=[]; preview.store.revision+=1;

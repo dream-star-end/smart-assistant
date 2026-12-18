@@ -1,5 +1,6 @@
 import { type Static, Type } from '@sinclair/typebox'
 import { CURSOR_CONTEXT_TIERS, PLATFORM_REASONING_EFFORTS } from './engineModels.js'
+import { PERSISTENT_LIMIT_BOUNDS } from './persistentLimits.js'
 import { SERVICE_TIERS } from './serviceTiers.js'
 import { GOAL_STATUSES, type GoalStateSnapshot } from './goalState.js'
 import { MessageReplyQuote } from './messageReply.js'
@@ -135,6 +136,11 @@ export const ClientDeviceClassSchema = Type.Union(
   CLIENT_DEVICE_CLASSES.map((deviceClass) => Type.Literal(deviceClass)),
 )
 
+const PersistentLimitsSchema = Type.Object({
+  minutes: Type.Integer(PERSISTENT_LIMIT_BOUNDS.minutes),
+  tokens: Type.Integer(PERSISTENT_LIMIT_BOUNDS.tokens),
+}, { additionalProperties: false })
+
 export const InboundMessage = Type.Object({
   type: Type.Literal('inbound.message'),
   idempotencyKey: Type.String(),
@@ -233,8 +239,10 @@ export const InboundMessage = Type.Object({
       ...PLATFORM_REASONING_EFFORTS.map((effort) => Type.Literal(effort)),
       // Turn-only, never a model preference or an instruction to spawn agents.
       Type.Literal('ultra'),
+      Type.Literal('persistent'),
     ]),
   ),
+  persistentLimits: Type.Optional(PersistentLimitsSchema),
   // CCB --model override for this session(2026-04-26 v1.0.4 起加;一般来自
   // Web 端 user_preferences.default_model)。
   //   - 字符串 (model id):把 CCB --model 设成该值;若与 runner.model 不同
@@ -440,6 +448,7 @@ export const PromptQueueItem = Type.Object({
     modelSwitchId: Type.Optional(ControlId),
     modelSwitchConsent: Type.Optional(Type.String({maxLength:4096})),
     effortLevel: Type.Optional(Type.Union([Type.String(), Type.Null()])),
+    persistentLimits: Type.Optional(PersistentLimitsSchema),
     serviceTier: Type.Optional(Type.Union([Type.Null(), ...SERVICE_TIERS.map((tier) => Type.Literal(tier))])),
     teamMode: Type.Optional(Type.Boolean()),
     swarmMode: Type.Optional(Type.Boolean()),
@@ -543,6 +552,7 @@ export const InboundPromptQueueEnqueue = Type.Object({
     model: Type.Optional(Type.String()),
     modelSwitchConsent: Type.Optional(Type.String({maxLength:4096})),
     effortLevel: Type.Optional(Type.Union([Type.String(), Type.Null()])),
+    persistentLimits: Type.Optional(PersistentLimitsSchema),
     serviceTier: Type.Optional(Type.Union([Type.Null(), ...SERVICE_TIERS.map((tier) => Type.Literal(tier))])),
     teamMode: Type.Optional(Type.Boolean()),
     swarmMode: Type.Optional(Type.Boolean()),

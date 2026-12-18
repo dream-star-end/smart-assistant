@@ -1385,6 +1385,10 @@ dispatch_train() {
 
   git -C "$LEASE_REPO_ROOT" fetch -q origin "$LEASE_BRANCH" 2>/dev/null || true
   tip="$(lease_remote_tip)" || { wlog "读不到 origin tip"; return 0; }
+  if [[ -n "${OC_V5_COORDINATOR_TARGET:-}" && "$tip" != "$OC_V5_COORDINATOR_TARGET" ]]; then
+    wlog "coordinator target drift; no dispatch before fresh admission"
+    return 0
+  fi
   # OCV5-1159: 远端 tip 前进后第一时间作废旧 tip 仍 pending 的 CI 告警，防止 in_flight 积压连环重放。
   if declare -F lease_expire_stale_pending_alerts >/dev/null 2>&1; then
     lease_expire_stale_pending_alerts "$tip" 0
@@ -1475,6 +1479,15 @@ dispatch_train() {
     exec 8>&-; return 0
   fi
 
+  # The selected coordinator cannot consume a cancelled or superseded plan.
+  # Revalidate under the inherited singleton and real deploy lock, before writes.
+  if [[ -n "${OC_V5_COORDINATOR_TARGET:-}" ]]; then
+    if ! /usr/bin/python3 -I -B "$LEASE_LIVE_LINK/scripts/lib/v5-selfhost-coordinator.py" \
+         --live "${OC_V5_COORDINATOR_LIVE:-}" --confirm-coordinator "${OC_V5_COORDINATOR_SHA:-}" "$tip"; then
+      wlog "coordinator proof changed under planning lock; no dispatch"
+      exec 8>&-; return 0
+    fi
+  fi
   # Check before quiescing prewarm, moving the canonical tree or consuming
   # any ride. Isolate deploy helpers from the worker's long-lived tick.
   if [[ "${DEPLOY_BIN:-}" == "$LEASE_REPO_ROOT/scripts/deploy-v5-selfhost.sh" ]]; then
@@ -1483,7 +1496,13 @@ dispatch_train() {
       source "$SCRIPT_DIR/v5-selfhost-remote-relay-lib.sh" || exit 79
       source "$SCRIPT_DIR/lib/v5-selfhost-flip-capacity.sh" || exit 79
       MASTER_LIVE_LINK="$LEASE_LIVE_LINK"
-      selfhost_flip_capacity check-journal || exit "$?"
+      # Reconcile a prior-boot identity only while holding the worker and deploy
+      # flocks. Admission stays read-only and must independently pass afterwards.
+      selfhost_flip_capacity check-journal || {
+        rc=$?
+        [[ "$rc" == 79 ]] && selfhost_capacity_egress && remote_relay_reconcile_boot_identity || exit "$rc"
+        selfhost_flip_capacity check-journal || exit "$?"
+      }
       selfhost_build_space "$tip"
     ) || capacity_rc=$?
     if (( capacity_rc != 0 )); then
@@ -1915,6 +1934,32 @@ SQL
   wlog "outbox $1 投递失败(attempt $(( $2 + 1 )),+${s}s): $3"
 }
 
+# OCV5-1382: bootstrap only the dispatch implementation, not a second tick.
+# Recovery, PR authentication, leases and outbox remain with this singleton.
+worker_dispatch_generation() {
+  local live rc=0
+  if [[ "$DRY" == 0 && "$EUID" == 0 && -n "${INVOCATION_ID:-}" &&
+        "$LEASE_DB" == /var/lib/openclaude-v5-selfhost/lease.db &&
+        "$LEASE_REPO_ROOT" == /opt/openclaude/openclaude-v5-selfhost &&
+        "$LEASE_BRANCH" == feat/v5-aurora-rewrite &&
+        "$LEASE_LIVE_LINK" == /opt/openclaude/openclaude-v5-selfhost-live &&
+        "$SCRIPT_DIR" -ef "$LEASE_LIVE_LINK/scripts" &&
+        "$WORKER_LOCK" == /run/openclaude-v5-selfhost/lease-worker.lock &&
+        "$LEASE_DEPLOY_LOCK" == /run/openclaude-v5-selfhost/deploy.lock &&
+        "$DEPLOY_BIN" == "$LEASE_REPO_ROOT/scripts/deploy-v5-selfhost.sh" ]] &&
+     ! lease_deploy_process_running && ! lease_in_cutover_grace &&
+     [[ "$(lease_sql "SELECT 1 FROM lease WHERE resource='deploy:selfhost' AND status='registered' AND mode='ride' LIMIT 1;")" == 1 ]] &&
+     live="$(lease_live_committed_sha)"; then
+    /usr/bin/python3 -I -B "$SCRIPT_DIR/lib/v5-selfhost-coordinator.py" --live "$live" || rc=$?
+    # Only an explicit pre-dispatch decline permits fallback in the same tick.
+    if [[ "$rc" != 3 ]]; then
+      if [[ "$rc" != 0 ]]; then wlog "coordinator unavailable rc=$rc; defer dispatch"; fi
+      return 0
+    fi
+  fi
+  dispatch_train
+}
+
 # ---------- main ----------
 # 宿主侧 oc-task 评论队列(scripts/v5-task-host.sh):容器被 idle sweep 回收期间排队的评论,
 # 容器回来后按序送达。只在队列里有条目时启动,而且以 transient unit 启动:
@@ -1968,7 +2013,7 @@ main() {
     lease_evidence refresh || wlog "release evidence refresh deferred; original release path unchanged"
   fi
   if [[ "$AR_BLOCK_DISPATCH" == 0 ]]; then
-    dispatch_train
+    worker_dispatch_generation
   else
     wlog "recovery pending: hold dispatch until reconciliation"
   fi

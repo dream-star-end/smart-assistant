@@ -1,4 +1,5 @@
 import { type MutableRefObject, useLayoutEffect } from "react";
+import type { ExpandSnapshot, PaintGeometry } from "./paintGeometry";
 import type { UserUpwardPagingController } from "../../../lib/chat/tapePaging";
 import { syncMountedRowHeights } from "../../../lib/chat/timelinePaint";
 import {
@@ -17,19 +18,20 @@ import type {
 import { restoreLiveUnitsAnchor } from "./viewportScrollEffects";
 
 export type ExpandAndLiveSettleParams = {
+  paintGeometry: PaintGeometry;
   windowVersion: number;
   scrollParent: HTMLElement | null | undefined;
   processPaging: UserUpwardPagingController;
   followBottomRef: FollowBottomControllerRef | undefined;
   followBottomRefBox: MutableRefObject<FollowBottomControllerRef | undefined>;
-  pendingExpandCorrectionRef: MutableRefObject<{ height: number; top: number } | null>;
+  pendingExpandCorrectionRef: MutableRefObject<ExpandSnapshot | null>;
   liveUnitsSettleRef: MutableRefObject<LiveUnitsViewportHold | null>;
   endViewportPreserve: () => void;
 };
 
 export function useExpandAndLiveSettleLayoutEffect(params: ExpandAndLiveSettleParams): void {
   const {
-    windowVersion, scrollParent, processPaging, followBottomRef,
+    windowVersion, scrollParent, processPaging, followBottomRef, paintGeometry,
     followBottomRefBox, pendingExpandCorrectionRef, liveUnitsSettleRef, endViewportPreserve,
   } = params;
   useLayoutEffect(() => {
@@ -39,7 +41,8 @@ export function useExpandAndLiveSettleLayoutEffect(params: ExpandAndLiveSettlePa
     if (pending && el) {
       pendingExpandCorrectionRef.current = null;
       if (typeof followBottomRef?.correctTo === "function") {
-        followBottomRef.correctTo(el, correctedScrollTop(pending.height, el.scrollHeight, pending.top));
+        if (pending.anchor) paintGeometry.preserve(el, pending.anchor, followBottomRef);
+        else followBottomRef.correctTo(el, correctedScrollTop(pending.height, el.scrollHeight, pending.top));
       }
       endViewportPreserve();
     }
@@ -64,12 +67,13 @@ export function useExpandAndLiveSettleLayoutEffect(params: ExpandAndLiveSettlePa
     }
     endViewportPreserve();
   }, [
-    windowVersion, scrollParent, processPaging, followBottomRef,
+    windowVersion, scrollParent, processPaging, followBottomRef, paintGeometry,
     followBottomRefBox, pendingExpandCorrectionRef, liveUnitsSettleRef, endViewportPreserve,
   ]);
 }
 
 export type ListResizeFollowParams = {
+  paintGeometry: PaintGeometry;
   scrollParent: HTMLElement | null | undefined;
   followBottomRef: FollowBottomControllerRef | undefined;
   windowVersion: number;
@@ -86,7 +90,7 @@ export function useListResizeFollowLayoutEffect(params: ListResizeFollowParams):
   const {
     scrollParent, followBottomRef, windowVersion, messagesLength,
     listRootRef, viewportPreserveLockRef, findPinRef, lastViewportAnchorRef,
-    rowHeightCacheRef, syncPaintRangeRef,
+    rowHeightCacheRef, syncPaintRangeRef, paintGeometry,
   } = params;
   useLayoutEffect(() => {
     void windowVersion;
@@ -110,7 +114,7 @@ export function useListResizeFollowLayoutEffect(params: ListResizeFollowParams):
       }
       const anchor = lastViewportAnchorRef.current;
       if (anchor && typeof followBottomRef.correctTo === "function") {
-        correctToVisibleVirtualRowAnchor(scroller, anchor, followBottomRef.correctTo);
+        paintGeometry.preserve(scroller, anchor, followBottomRef);
       }
       recapture();
     };
@@ -121,7 +125,7 @@ export function useListResizeFollowLayoutEffect(params: ListResizeFollowParams):
   }, [
     scrollParent, followBottomRef, windowVersion, messagesLength,
     listRootRef, viewportPreserveLockRef, findPinRef, lastViewportAnchorRef,
-    rowHeightCacheRef, syncPaintRangeRef,
+    rowHeightCacheRef, syncPaintRangeRef, paintGeometry,
   ]);
 }
 
@@ -187,6 +191,7 @@ export function useLiveUnitsHoldLayoutEffect({
 }
 
 export type RowMeasureAndSpanAnchorParams = {
+  paintGeometry?: PaintGeometry;
   paintStart: number;
   paintEnd: number;
   scrollParent: HTMLElement | null | undefined;
@@ -210,7 +215,7 @@ export function useRowMeasureAndSpanAnchorLayoutEffect(params: RowMeasureAndSpan
     paintStart, paintEnd, scrollParent, windowVersion, sessionId, visibleItemsLength,
     sending, disclosureVersion, listRootRef, rowHeightCacheRef, syncPaintRangeRef,
     lastPaintSpanRef, followBottomRefBox, viewportPreserveLockRef, findPinRef,
-    lastViewportAnchorRef,
+    lastViewportAnchorRef, paintGeometry,
   } = params;
   useLayoutEffect(() => {
     void windowVersion;
@@ -257,7 +262,8 @@ export function useRowMeasureAndSpanAnchorLayoutEffect(params: RowMeasureAndSpan
           });
         }
       } else if (lastViewportAnchorRef.current && typeof follow.correctTo === "function") {
-        correctToVisibleVirtualRowAnchor(el, lastViewportAnchorRef.current, follow.correctTo);
+        if (paintGeometry) paintGeometry.preserve(el, lastViewportAnchorRef.current, follow);
+        else correctToVisibleVirtualRowAnchor(el, lastViewportAnchorRef.current, follow.correctTo);
       }
     }
     lastViewportAnchorRef.current = captureVisibleVirtualRowAnchor(el);
@@ -269,6 +275,6 @@ export function useRowMeasureAndSpanAnchorLayoutEffect(params: RowMeasureAndSpan
     paintStart, paintEnd, scrollParent, windowVersion, sessionId, visibleItemsLength,
     sending, disclosureVersion, listRootRef, rowHeightCacheRef, syncPaintRangeRef,
     lastPaintSpanRef, followBottomRefBox, viewportPreserveLockRef, findPinRef,
-    lastViewportAnchorRef,
+    lastViewportAnchorRef, paintGeometry,
   ]);
 }

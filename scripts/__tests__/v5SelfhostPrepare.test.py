@@ -10,12 +10,15 @@ import re
 import signal
 import sqlite3
 import subprocess
+import sys
 import tempfile
 import time
 import unittest
 
 ROOT = Path(__file__).resolve().parents[2]
-DEPLOY = (ROOT / 'scripts/deploy-v5-selfhost.sh').read_text()
+sys.path.insert(0, str(ROOT / 'scripts/lib'))
+from deploySelfhostSource import read_deploy_selfhost_source
+DEPLOY = read_deploy_selfhost_source(ROOT)
 LIB = ROOT / 'scripts/lib/v5-selfhost-prepare.sh'
 
 

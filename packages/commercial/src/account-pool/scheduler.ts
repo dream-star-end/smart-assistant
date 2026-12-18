@@ -41,6 +41,15 @@ import { defaultHash, wrhScore } from './policy/select.js'
 import { affinitySettings, noteAdmission, resolveAffinity, underRateCap } from './policy/affinity.js'
 import { hoursUntil, quotaHeadroom, resetProximityFactor } from './poolWeight.js'
 import {
+  type AccountQuotaSnapshot,
+  DEFAULT_QUOTA_BACKOFF_PCT,
+  QUOTA_HARD_EXHAUSTED_PCT,
+  STALE_QUOTA_HOURS,
+  isQuotaHardExhausted,
+  isQuotaSoftBackedOff,
+  sqlQuotaBelow,
+} from './quota.js'
+import {
   type AccountPlan,
   type AccountProvider,
   type AccountRecoveryHint,
@@ -49,7 +58,7 @@ import {
 } from './store.js'
 
 /** OCV5-424:无 reset 时间的配额占用超过此小时数未刷新即视为陈旧(7d 窗口按 ×28)。 */
-export const STALE_QUOTA_HOURS = 6
+export { DEFAULT_QUOTA_BACKOFF_PCT, STALE_QUOTA_HOURS }
 
 export const ERR_ACCOUNT_POOL_UNAVAILABLE = 'ERR_ACCOUNT_POOL_UNAVAILABLE'
 export const ERR_ACCOUNT_POOL_BUSY = 'ERR_ACCOUNT_POOL_BUSY'
@@ -244,8 +253,8 @@ export const DEFAULT_MAX_CONCURRENT_PER_ACCOUNT = 10
  * 这里是"到顶就不用"。阈值默认 95(留一点余量给 header 上报抖动),env 可调。
  * NULL(未上报,如 codex/grok 的 quota_5h/7d)不受影响 —— SQL 用 `IS NULL OR < 阈值`。
  * grok 现在走 grok_credit_usage_pct(见 selectActiveCandidates 的 grok 主动退避 WHERE)。
+ * (常量权威定义在 `./quota.ts`,本文件顶部 re-export。)
  */
-export const DEFAULT_QUOTA_BACKOFF_PCT = 95
 
 /**
  * 解析 `CLAUDE_ACCOUNT_QUOTA_BACKOFF_PCT`。只接受 1..100 的整数;非法回退 95。
@@ -1855,6 +1864,14 @@ export interface PickCodexBindingDeps {
   hash?: (s: string) => bigint
   /** Optional official_oauth+codex group filter. */
   groupId?: bigint | string | null
+  /** Optional soft quota backoff threshold (1..100, default parseQuotaBackoffPctEnv() / 95). */
+  quotaBackoffPct?: number
+  /** When true, only pick candidates strictly below soft quota backoff (no 95-99% fallback). */
+  onlyUnderBackoff?: boolean
+  /** Exclude a specific account id from selection (e.g. current binding during rebind check). */
+  excludeAccountId?: bigint
+  /** Injectable clock for tests. */
+  now?: () => Date
 }
 
 /**
@@ -1902,30 +1919,52 @@ export async function pickOfficialOAuthAccountForBindingInTx(
   // 规则(codex → OC_CODEX_ACCOUNT_RUNTIME_CHANNEL,grok → 本 runtime channel)
   // 由 poolCandidates.accountPoolChannelFor 单点决定,与 scheduler.pick /
   // hasActiveOfficialOAuthAccountInGroup / codexBinding.acquire 探针同源。
+  // OCV5-1371:排除已硬耗尽(>=100% 且未重置/未陈旧)账号;优先在 <95% 候选内做
+  // rendezvous-hash,若全员处于 95-99% 则降级在 <100% 候选中选(避免单号 96% 误判池空)。
   const channel = accountPoolChannelFor(provider)
   const hasGroup = deps.groupId !== undefined && deps.groupId !== null
+  const quotaBelowHardSql = sqlQuotaBelow(QUOTA_HARD_EXHAUSTED_PCT)
+  const selectCols =
+    'id::text AS id, plan, health_score, quota_5h_pct, quota_5h_resets_at, quota_7d_pct, quota_7d_resets_at, quota_updated_at'
   const [sql, params] = channel !== null
     ? hasGroup
-      ? [`SELECT id::text AS id, plan, health_score FROM claude_accounts WHERE status = 'active' AND provider = $1 AND runtime_channel = $2 AND group_id = $3 ORDER BY id`, [provider, channel, String(deps.groupId)]]
-      : [`SELECT id::text AS id, plan, health_score FROM claude_accounts WHERE status = 'active' AND provider = $1 AND runtime_channel = $2 ORDER BY id`, [provider, channel]]
+      ? [`SELECT ${selectCols} FROM claude_accounts WHERE status = 'active' AND provider = $1 AND runtime_channel = $2 AND group_id = $3 AND ${quotaBelowHardSql} ORDER BY id`, [provider, channel, String(deps.groupId)]]
+      : [`SELECT ${selectCols} FROM claude_accounts WHERE status = 'active' AND provider = $1 AND runtime_channel = $2 AND ${quotaBelowHardSql} ORDER BY id`, [provider, channel]]
     : hasGroup
-      ? [`SELECT id::text AS id, plan, health_score FROM claude_accounts WHERE status = 'active' AND provider = $1 AND group_id = $2 ORDER BY id`, [provider, String(deps.groupId)]]
-      : [`SELECT id::text AS id, plan, health_score FROM claude_accounts WHERE status = 'active' AND provider = $1 ORDER BY id`, [provider]]
-  const res = await client.query<{ id: string; plan: AccountPlan; health_score: number }>(sql, params)
+      ? [`SELECT ${selectCols} FROM claude_accounts WHERE status = 'active' AND provider = $1 AND group_id = $2 AND ${quotaBelowHardSql} ORDER BY id`, [provider, String(deps.groupId)]]
+      : [`SELECT ${selectCols} FROM claude_accounts WHERE status = 'active' AND provider = $1 AND ${quotaBelowHardSql} ORDER BY id`, [provider]]
+  const res = await client.query<
+    { id: string; plan: AccountPlan; health_score: number } & AccountQuotaSnapshot
+  >(sql, params)
   if (res.rows.length === 0) return null
+
+  const now = deps.now ? deps.now() : new Date()
+  const backoffPct = deps.quotaBackoffPct ?? parseQuotaBackoffPctEnv()
+  const eligible = res.rows.filter((row) => {
+    if (deps.excludeAccountId !== undefined && BigInt(row.id) === deps.excludeAccountId) {
+      return false
+    }
+    return !isQuotaHardExhausted(row, now)
+  })
+  if (eligible.length === 0) return null
+
+  const preferred = eligible.filter((row) => !isQuotaSoftBackedOff(row, backoffPct, now))
+  if (deps.onlyUnderBackoff === true && preferred.length === 0) return null
+  const candidates = preferred.length > 0 ? preferred : eligible
+
   // rendezvous-hash sticky:对每个候选计算 hash(`sessionId:id`),取最大;不带 weight 因子保持绑定稳定。
   let bestIdx = 0
-  let bestScore = hash(`${sessionId}:${res.rows[0].id}`)
-  for (let i = 1; i < res.rows.length; i += 1) {
-    const s = hash(`${sessionId}:${res.rows[i].id}`)
+  let bestScore = hash(`${sessionId}:${candidates[0].id}`)
+  for (let i = 1; i < candidates.length; i += 1) {
+    const s = hash(`${sessionId}:${candidates[i].id}`)
     if (s > bestScore) {
       bestScore = s
       bestIdx = i
     }
   }
   return {
-    account_id: BigInt(res.rows[bestIdx].id),
-    plan: res.rows[bestIdx].plan,
+    account_id: BigInt(candidates[bestIdx].id),
+    plan: candidates[bestIdx].plan,
   }
 }
 

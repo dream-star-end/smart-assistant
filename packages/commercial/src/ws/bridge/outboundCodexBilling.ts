@@ -19,6 +19,7 @@ import {
 } from "../../billing/proxyBilling.js";
 import { parseVerificationSponsorshipSnapshot } from "../../billing/verificationSponsorship.js";
 import type { Logger } from "../../logging/logger.js";
+import { getRuntimeChannel } from "../../runtimeChannel.js";
 import { boundedSetAdd } from "../outboundFrameDecode.js";
 import { expireCodexRouteToken, retryPendingGrokLeaseRelease } from "./connectionCodexState.js";
 import { recordBillingRecovery } from "./connectionDispatch.js";
@@ -88,6 +89,7 @@ export function parseCodexBillingFrame(
       cache_write_tokens: safeTokenBigInt(u.cache_creation_input_tokens),
     },
     billingRl: parsedBilling.rateLimits,
+    authRotatedInTurn: parsedBilling.authRotatedInTurn === true,
     turnKey: hex64(parsedBilling.turnKey),
     parentTurnKey: hex64(parsedBilling.parentTurnKey),
     parentSessionId,
@@ -344,24 +346,166 @@ async function resolveCrossBridgePricing(args: {
   return composeCodexTurnPricing(modelPricing, agentMul, model, journalCtx.serviceTier).pricing;
 }
 
+export interface CodexRateLimitsSnap {
+  util5h?: number;
+  reset5h?: string;
+  util7d?: number;
+  reset7d?: string;
+}
+
+/**
+ * 判定 Codex rateLimits 快照是否触及 100% 满额且尚未过重置时间。
+ * 任一窗口 `util >= 100` 且对应 reset 为空或在未来 → 返 `{ resetAt }`;
+ * 若双窗口同时满额,取较晚的 resetAt。
+ */
+export function detectCodexRateLimitExhaustion(
+  billingRl: unknown,
+  nowMs: number = Date.now(),
+): { resetAt: Date | null } | null {
+  if (!billingRl || typeof billingRl !== "object") return null;
+  const rl = billingRl as Record<string, unknown>;
+  const parseUtil = (v: unknown): number | null =>
+    typeof v === "number" && Number.isFinite(v) ? v : null;
+  const parseReset = (v: unknown): Date | null => {
+    if (typeof v !== "string" || v.length === 0) return null;
+    const t = Date.parse(v);
+    return Number.isFinite(t) ? new Date(t) : null;
+  };
+  const util5h = parseUtil(rl.util5h);
+  const reset5h = parseReset(rl.reset5h);
+  const util7d = parseUtil(rl.util7d);
+  const reset7d = parseReset(rl.reset7d);
+
+  const exhausted5h =
+    util5h !== null && util5h >= 100 && (reset5h === null || reset5h.getTime() > nowMs);
+  const exhausted7d =
+    util7d !== null && util7d >= 100 && (reset7d === null || reset7d.getTime() > nowMs);
+  if (!exhausted5h && !exhausted7d) return null;
+
+  let resetAt: Date | null = null;
+  if (exhausted5h && reset5h !== null) {
+    resetAt = reset5h;
+  }
+  if (exhausted7d && reset7d !== null) {
+    if (resetAt === null || reset7d.getTime() > resetAt.getTime()) {
+      resetAt = reset7d;
+    }
+  }
+  return { resetAt };
+}
+
+function recordCodexRateLimits(
+  ctx: BridgeConnectionCtx,
+  accountId: bigint,
+  billingRl: unknown,
+  billingLog: Logger | null,
+  logPrefix: string,
+  pgPoolOverride?: Pool,
+): void {
+  if (!billingRl || typeof billingRl !== "object" || accountId <= 0n) return;
+  const pgPool = pgPoolOverride ?? ctx.shared.deps.pgPool;
+  if (pgPool) {
+    void maybeUpdateAccountQuotaCodex(
+      pgPool,
+      accountId,
+      billingRl as CodexRateLimitsSnap,
+    ).catch((err) => {
+      billingLog?.debug(`${logPrefix} codex quota write failed`, {
+        err: (err as Error)?.message,
+      });
+    });
+  }
+  const exhausted = detectCodexRateLimitExhaustion(billingRl);
+  if (!exhausted) return;
+  const healthTracker = ctx.shared.deps.healthTracker;
+  if (!healthTracker) return;
+  void healthTracker
+    .applyOutcome(
+      accountId,
+      { kind: "quota_exhausted", resetAt: exhausted.resetAt },
+      { errorMsg: "codex_quota_100pct" },
+    )
+    .then((updated) => {
+      if (updated?.status === "cooldown") {
+        ctx.shared.deps.triggerCodexDisableFanout?.(accountId);
+      }
+    })
+    .catch((err) => {
+      billingLog?.warn(`${logPrefix} codex quota exhaustion cooldown failed`, {
+        accountId: accountId.toString(),
+        err: (err as Error)?.message,
+      });
+    });
+}
+
+function recordLocalCodexRateLimits(
+  ctx: BridgeConnectionCtx,
+  snap: CodexTurnSnapshot,
+  frame: ParsedCodexBillingFrame,
+  billingLog: Logger | null,
+): void {
+  if (!frame.billingRl || typeof frame.billingRl !== "object" || snap.accountId <= 0n) return;
+  if (!frame.authRotatedInTurn) {
+    recordCodexRateLimits(ctx, snap.accountId, frame.billingRl, billingLog, "user-chat-bridge:");
+    return;
+  }
+  // 轮内已触发换号重试:绝不向旧 snap.accountId 回写 rateLimits,改为按容器现查当前
+  // active 绑定的 codex_account_id;若已切到新号则回写新号(含满额冷却与 fanout),否则跳过。
+  const pgPool = ctx.shared.deps.pgPool;
+  const containerId = ctx.containerId;
+  if (!pgPool || containerId === undefined) return;
+  void (async () => {
+    try {
+      const res = await pgPool.query<{ codex_account_id: string | null }>(
+        `SELECT codex_account_id::text AS codex_account_id
+           FROM agent_containers
+          WHERE id = $1
+            AND state = 'active'
+            AND runtime_channel = $2
+            AND runtime_kind = 'docker'`,
+        [containerId, getRuntimeChannel()],
+      );
+      const rawId = res.rows[0]?.codex_account_id ?? null;
+      if (rawId === null || !/^[1-9]\d{0,18}$/.test(rawId)) return;
+      const currentAccountId = BigInt(rawId);
+      if (currentAccountId === snap.accountId) return;
+      recordCodexRateLimits(
+        ctx,
+        currentAccountId,
+        frame.billingRl,
+        billingLog,
+        "user-chat-bridge: rotated",
+        pgPool,
+      );
+    } catch (err) {
+      billingLog?.debug("user-chat-bridge: rotated codex account lookup failed", {
+        containerId,
+        err: (err as Error)?.message,
+      });
+    }
+  })();
+}
+
 function maybeUpdateCrossBridgeQuota(
+  ctx: BridgeConnectionCtx,
   pgPool: Pool,
   billingRl: unknown,
+  authRotatedInTurn: boolean,
   journalCtx: Record<string, unknown>,
   billingLog: Logger | null,
 ): void {
+  if (authRotatedInTurn) return;
   if (!billingRl || typeof billingRl !== "object") return;
   const accStr = typeof journalCtx.codexAccountId === "string" ? journalCtx.codexAccountId : null;
   if (accStr === null || !/^[0-9]{1,19}$/.test(accStr)) return;
-  void maybeUpdateAccountQuotaCodex(
-    pgPool,
+  recordCodexRateLimits(
+    ctx,
     BigInt(accStr),
-    billingRl as { util5h?: number; reset5h?: string; util7d?: number; reset7d?: string },
-  ).catch((err) => {
-    billingLog?.debug("user-chat-bridge: cross-bridge codex quota write failed", {
-      err: (err as Error)?.message,
-    });
-  });
+    billingRl,
+    billingLog,
+    "user-chat-bridge: cross-bridge",
+    pgPool,
+  );
 }
 
 async function commitAndPublishCrossBridgeTurn(args: {
@@ -460,7 +604,14 @@ async function settleInflightCrossBridgeJournal(
     pgPool, pricingCache, journalCtx, model, agentId, journalAuthority: authRes.journalAuthority, billingLog, waive,
   });
   if (derivedPricing === null) return;
-  maybeUpdateCrossBridgeQuota(pgPool, frame.billingRl, journalCtx, billingLog);
+  maybeUpdateCrossBridgeQuota(
+    ctx,
+    pgPool,
+    frame.billingRl,
+    frame.authRotatedInTurn,
+    journalCtx,
+    billingLog,
+  );
   await commitAndPublishCrossBridgeTurn({
     ctx, pgPool, preCheckRedis: preCheckRedisBound, frame, engineSid: frame.engineSid,
     model, derivedPricing, reservation, authority: authRes.authority, journalCtx, ctxTraceId, billingLog,
@@ -574,17 +725,7 @@ function settleLocalCodexSnapshot(
 ): void {
   const { requestId, engineSid } = frame;
   const billingLog = ctx.bridgeLog?.child({ traceId: snap.traceId, requestId }) ?? null;
-  if (frame.billingRl && typeof frame.billingRl === "object" && ctx.shared.deps.pgPool) {
-    void maybeUpdateAccountQuotaCodex(
-      ctx.shared.deps.pgPool,
-      snap.accountId,
-      frame.billingRl as { util5h?: number; reset5h?: string; util7d?: number; reset7d?: string },
-    ).catch((err) => {
-      billingLog?.debug("user-chat-bridge: codex quota write failed", {
-        err: (err as Error)?.message,
-      });
-    });
-  }
+  recordLocalCodexRateLimits(ctx, snap, frame, billingLog);
   if (engineSid === null) {
     billingLog?.error(
       "user-chat-bridge: codex_billing engineSessionId missing/invalid — waiving turn (fail-closed)",

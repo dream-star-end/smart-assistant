@@ -183,7 +183,8 @@ export interface GrokVisionHandlerDeps {
   resolveStaticApiKey?: (providerId: StaticProviderId, userId: bigint) => Promise<string | null>;
   /** Reports whether the provider's API-key pool has any members (disabled/cooling included). */
   apiKeyPoolHasMembers?: (providerId: StaticProviderId) => boolean;
-  /** Studio-only. Never wired into the generic vision HTTP endpoint. */
+  /** Private master runner only. Never wired into the generic vision HTTP endpoint. */
+  desktopPilot?: boolean;
   runCodexDirector?: (input: AntigravityDirectorInput) => Promise<AntigravityDirectorResult>;
   hasCodexDirectorAccount?: (userId: bigint) => Promise<boolean>;
   /** Optional Antigravity director/vision executor (e.g. antigravity-gemini-4-neon). */
@@ -200,6 +201,7 @@ export interface AntigravityDirectorInput {
   prompt: string;
   image?: { mediaType: VisionMediaType; data: string };
   onDelta?: (delta: string) => Promise<void>;
+  onThinking?: (delta: string) => Promise<void>;
   signal?: AbortSignal;
   logger?: Logger;
 }
@@ -468,6 +470,7 @@ type FlagshipFallbackDeps = Pick<
   | "apiKeyPoolHasMembers"
   | "runAntigravityDirector"
   | "hasAntigravityDirectorAccount"
+  | "desktopPilot"
   | "runCodexDirector"
   | "hasCodexDirectorAccount"
 >;
@@ -481,7 +484,7 @@ async function studioCodexTarget(
   const descriptor = snapshot.resolve(canonical);
   if (!descriptor || descriptor.engine !== "codex" ||
       !descriptor.capabilityProfile.supportsVision ||
-      !descriptor.capabilityProfile.reasoning.supported.includes("xhigh") ||
+      !descriptor.capabilityProfile.reasoning.supported.includes(deps.desktopPilot ? "low" : "xhigh") ||
       !snapshot.canUseModel(scope, canonical) || !snapshot.billingPricingFor(canonical) ||
       !(await deps.hasCodexDirectorAccount(userId).catch(() => false))) return null;
   return { canonical, upstreamModel: descriptor.upstreamModelId || canonical };
@@ -764,6 +767,7 @@ export interface GrokRunInput {
   billTo?: "user" | "platform";
   /** Text-only callers may persist incremental previews; callbacks are awaited in stream order. */
   onDelta?: (delta: string) => Promise<void>;
+  onThinking?: (delta: string) => Promise<void>;
   signal?: AbortSignal;
   /** Called after a successful upstream answer and before settlement (studio persists it first). */
   onResult?: (result: { text: string; usage: GrokVisionUsage; model: string; requestId: string }) => Promise<void>;
@@ -1098,7 +1102,7 @@ export function makeGrokRunner(deps: Omit<GrokVisionHandlerDeps, "identityRepo" 
 
     const reservation = { userId: userId.toString(), requestId: billingRequestId };
     const engineSessionId = deriveEngineSessionId(
-      containerId !== null ? `vision:${userId}:${containerId}` : `studio:${userId}`,
+      containerId !== null ? `vision:${userId}:${containerId}` : deps.desktopPilot ? `pilot:${userId}` : `studio:${userId}`,
     );
     let abandon: (reason: string) => Promise<void> = async () => {};
     if (billTo === "user") {
@@ -1138,7 +1142,7 @@ export function makeGrokRunner(deps: Omit<GrokVisionHandlerDeps, "identityRepo" 
           precheckCredits: precheck.maxCost,
           ...(openTurnDispatchColumns(openTurn) ?? {}),
           ctxJson: {
-            agentId: canonical === STUDIO_CODEX_DIRECTOR ? "studio-director" : "vision",
+            agentId: deps.desktopPilot ? "desktop-pilot" : canonical === STUDIO_CODEX_DIRECTOR ? "studio-director" : "vision",
             source: GROK_VISION_JOURNAL_SOURCE,
             billingPricing: serializeBillingPricing(pricing),
             // Nested so settle does not treat these as a bridge_signed stamp.
@@ -1202,6 +1206,7 @@ export function makeGrokRunner(deps: Omit<GrokVisionHandlerDeps, "identityRepo" 
           prompt: input.prompt,
           image: input.image,
           onDelta: !input.image ? input.onDelta : undefined,
+          onThinking: input.onThinking,
           signal: input.signal,
           logger: reqLog,
         });

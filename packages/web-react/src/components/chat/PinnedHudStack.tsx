@@ -174,11 +174,12 @@ export function PinnedHudStack(props: PinnedHudStackProps) {
 
   const { todos, settled } = useMemo(() => {
     void chatVersion;
-    return {
-      todos: extractLatestTodos(timelineMessages),
-      settled: currentTurnSettled(timelineMessages),
-    };
-  }, [timelineMessages, chatVersion]);
+    const todos = extractLatestTodos(timelineMessages);
+    // Only a pending task outside a live turn needs historical settlement.
+    const settled = !wsSending && todos.some((t) => t.status !== "completed") &&
+      currentTurnSettled(timelineMessages);
+    return { todos, settled };
+  }, [timelineMessages, chatVersion, wsSending]);
 
   // Only keep the floating HUD pinned while a swarm is actively running AND its inline card isn't visible in viewport.
   const swarmActive = Boolean(latestSwarm && (latestSwarm.phase === "starting" || latestSwarm.phase === "running"));

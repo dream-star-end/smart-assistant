@@ -18,6 +18,7 @@ import { startStudioEventPump } from './push.js'
 import { qaConfigFromEnv } from './qa.js'
 import { makeOrchestratorApi } from './service.js'
 import { StudioWorker } from './worker.js'
+import { StudioWorkflowStore } from '../workflow/store.js'
 
 export function startStudioOrchestrator(input: {
   cfg: CommercialConfig
@@ -66,6 +67,9 @@ export function startStudioOrchestrator(input: {
     log,
     slot: process.env.OC_SLOT?.trim() || 'A',
   })
+  studio.pool = studio.pool ?? input.pool
+  studio.workflowStore = studio.workflowStore ?? new StudioWorkflowStore(input.pool)
+  if (input.grok) studio.grok = input.grok
   studio.orchestrator = makeOrchestratorApi(
     input.pool,
     (projectId) => void worker.advance(projectId),
@@ -79,7 +83,7 @@ export function startStudioOrchestrator(input: {
   )
   worker.start()
   const stopPush = input.push
-    ? startStudioEventPump({ pool: input.pool, send: input.push, log })
+    ? startStudioEventPump({ pool: input.pool, send: input.push, log, everyMs: 500 })
     : () => {}
   log.info('studio_orchestrator_started', {
     owner: worker.owner,

@@ -1,6 +1,7 @@
-import { type ReactNode, useMemo, useRef, useState } from "react";
+import { type ReactNode, useCallback, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { UserUpwardPagingController } from "../../../lib/chat/tapePaging";
 import { createBlankDetector } from "../../../lib/chat/timelineBlankProbe";
+import { createPaintGeometry, type ExpandSnapshot } from "./paintGeometry";
 import type { VisibleVirtualRowAnchor } from "../../../lib/chat/archivePaging";
 import { PermissionPromptHost } from "../lazyTimelineCards";
 import {
@@ -70,7 +71,7 @@ function useViewportGeometryRefs(
   const itemCountRef = useRef(0);
   const visibleCountRef = useRef(0);
   const startOverrideRef = useRef<number | null>(null);
-  const pendingExpandCorrectionRef = useRef<{ height: number; top: number } | null>(null);
+  const pendingExpandCorrectionRef = useRef<ExpandSnapshot | null>(null);
   const viewportPreserveLockRef = useRef(false);
   const liveUnitsHoldRef = useRef<LiveUnitsViewportHold | null>(null);
   const liveUnitsSettleRef = useRef<LiveUnitsViewportHold | null>(null);
@@ -79,7 +80,11 @@ function useViewportGeometryRefs(
   const followBottomRefBox = useRef(followBottomRef);
   followBottomRefBox.current = followBottomRef;
   const lastViewportAnchorRef = useRef<VisibleVirtualRowAnchor | null>(null);
-  const rowHeightCacheRef = useRef<Map<string, number>>(rowHeightBucket(sessionId));
+  const { rowHeightCacheRef, paintGeometry } = useMemo(() => {
+    const cache = rowHeightBucket(sessionId);
+    return { rowHeightCacheRef: { current: cache }, paintGeometry: createPaintGeometry(cache) };
+  }, [sessionId]);
+  useLayoutEffect(() => paintGeometry.clear, [paintGeometry]);
   const visibleKeysRef = useRef<string[]>([]);
   const eagerPayloadKeysRef = useRef<Set<string> | null>(null);
   const eagerMediaKeysRef = useRef<Set<string> | null>(null);
@@ -91,11 +96,11 @@ function useViewportGeometryRefs(
   const syncPaintRangeRef = useRef<SyncPaintRangeFn | null>(null);
   const sessionIdRef = useRef(sessionId);
 
-  const beginViewportPreserve = () => {
+  const beginViewportPreserve = useCallback(() => {
     viewportPreserveLockRef.current = true;
     const follow = followBottomRefBox.current;
     if (follow) follow.current = false;
-  };
+  }, []);
   const endViewportPreserve = () => {
     if (typeof requestAnimationFrame !== "function") {
       viewportPreserveLockRef.current = false;
@@ -109,7 +114,7 @@ function useViewportGeometryRefs(
   };
 
   return {
-    windowVersion, setWindowVersion, paintRange, setPaintRange,
+    windowVersion, setWindowVersion, paintRange, setPaintRange, paintGeometry,
     itemCountRef, visibleCountRef, startOverrideRef, pendingExpandCorrectionRef,
     viewportPreserveLockRef, liveUnitsHoldRef, liveUnitsSettleRef, listRootRef,
     didSnapToBottomRef, followBottomRefBox, lastViewportAnchorRef, rowHeightCacheRef,
@@ -120,8 +125,14 @@ function useViewportGeometryRefs(
 }
 
 function useMessageListSessionCore(props: MessageListProps) {
-  const { messages: rawMessages, sessionId, historyGeneration = "legacy", scrollParent, followBottomRef } = props;
-  const messagesFingerprint = timelineMessagesFingerprint(rawMessages);
+  const { sessionId, historyGeneration = "legacy", scrollParent, followBottomRef } = props;
+  const rawMessages = props.messages;
+  // A terminal recovery decision can release an error card in place
+  // (freezeErrorCardSnapshots). The array alone cannot invalidate the
+  // projection. Recompute on publication, not every local scroll render.
+  const messagesFingerprint = props.messageRevision === undefined
+    ? timelineMessagesFingerprint(rawMessages)
+    : String(props.messageRevision);
   const messages = useMemo(
     () => filterTimelineInputMessages(rawMessages, messagesFingerprint),
     [rawMessages, messagesFingerprint],
@@ -178,7 +189,7 @@ function syncSessionSwitchRefs(
   core.viewportPreserveLockRef.current = false;
   core.liveUnitsHoldRef.current = null;
   core.liveUnitsSettleRef.current = null;
-  core.rowHeightCacheRef.current = rowHeightBucket(sessionId);
+  core.pendingExpandCorrectionRef.current = null;
   core.visibleKeysRef.current = [];
   core.eagerPayloadKeysRef.current = null;
   core.eagerMediaKeysRef.current = null;
@@ -189,20 +200,19 @@ function syncSessionSwitchRefs(
   findState.findPinRef.current = null;
 }
 
-function useTimelineObserverEffects(props: MessageListProps, core: SessionCore): void {
+function useTimelineObserverEffects(props: MessageListProps, core: SessionCore, expandLocalWindow: () => void): void {
   const { cb, scrollParent, sessionId } = props;
   const messagesLength = core.messages.length;
   useScrollerPagingAndExpandEffect({
-    scrollParent, processPaging: core.processPaging, itemCountRef: core.itemCountRef,
-    startOverrideRef: core.startOverrideRef, pendingExpandCorrectionRef: core.pendingExpandCorrectionRef,
+    scrollParent, processPaging: core.processPaging, expandLocalWindow,
+    followBottomRef: props.followBottomRef, paintGeometry: core.paintGeometry,
     liveUnitsHoldRef: core.liveUnitsHoldRef, viewportPreserveLockRef: core.viewportPreserveLockRef,
-    beginViewportPreserve: core.beginViewportPreserve, setWindowVersion: core.setWindowVersion,
   });
   useScrollPaintRangeEffect({
     scrollParent, windowVersion: core.windowVersion, sessionId, messagesLength,
     listRootRef: core.listRootRef, visibleCountRef: core.visibleCountRef,
     visibleKeysRef: core.visibleKeysRef, followBottomRefBox: core.followBottomRefBox,
-    rowHeightCacheRef: core.rowHeightCacheRef, pinStartRef: core.pinStartRef,
+    paintGeometry: core.paintGeometry, rowHeightCacheRef: core.rowHeightCacheRef, pinStartRef: core.pinStartRef,
     lastViewportAnchorRef: core.lastViewportAnchorRef,
     forcedPaintRangeRef: core.forcedPaintRangeRef,
     syncPaintRangeRef: core.syncPaintRangeRef,
@@ -231,7 +241,6 @@ function useTimelineDataAndViewport(
     scrollParent, sessionId, followBottomRef,
   } = props;
   const messagesLength = core.messages.length;
-  useTimelineObserverEffects(props, core);
 
   const projection = useMemo(
     () => projectTimelineMessages(core.messages, sessionId),
@@ -247,13 +256,16 @@ function useTimelineDataAndViewport(
     beginViewportPreserve: core.beginViewportPreserve, setWindowVersion: core.setWindowVersion,
   });
 
+  useTimelineObserverEffects(props, core, paging.expandLocalWindow);
   useExpandAndLiveSettleLayoutEffect({
+    paintGeometry: core.paintGeometry,
     windowVersion: core.windowVersion, scrollParent, processPaging: core.processPaging,
     followBottomRef, followBottomRefBox: core.followBottomRefBox,
     pendingExpandCorrectionRef: core.pendingExpandCorrectionRef,
     liveUnitsSettleRef: core.liveUnitsSettleRef, endViewportPreserve: core.endViewportPreserve,
   });
   useListResizeFollowLayoutEffect({
+    paintGeometry: core.paintGeometry,
     scrollParent, followBottomRef, windowVersion: core.windowVersion, messagesLength,
     listRootRef: core.listRootRef, viewportPreserveLockRef: core.viewportPreserveLockRef,
     findPinRef: findState.findPinRef, lastViewportAnchorRef: core.lastViewportAnchorRef,
@@ -273,6 +285,7 @@ function useTimelineDataAndViewport(
   );
   const paintWindow = computeTimelinePaintWindow({
     renderItems: pipeline.renderItems, scrollParent, sending,
+    paintGeometry: core.paintGeometry, expandSnapshot: core.pendingExpandCorrectionRef.current,
     archiveLoading: Boolean(archive?.loading), archiveQueued: paging.archiveQueued,
     findPin: findState.findPin, paintRange: core.paintRange, followBottomRef,
     itemCountRef: core.itemCountRef, visibleCountRef: core.visibleCountRef,
@@ -290,6 +303,7 @@ function useTimelineDataAndViewport(
     followBottomRefBox: core.followBottomRefBox, processPaging: core.processPaging,
   });
   useRowMeasureAndSpanAnchorLayoutEffect({
+    paintGeometry: core.paintGeometry,
     paintStart: paintWindow.paintStart, paintEnd: paintWindow.paintEnd,
     scrollParent, windowVersion: core.windowVersion, sessionId,
     visibleItemsLength: paintWindow.visibleItems.length, sending,
@@ -332,7 +346,7 @@ function TimelineScrollViewport({
   return (
     <div
       ref={core.listRootRef}
-      className="mx-auto max-w-3xl space-y-4 px-5 pt-8 pb-3 sm:pb-8 [@media(max-height:500px)]:pb-2"
+      className={`mx-auto max-w-3xl space-y-4 px-5 pt-8 pb-3 sm:pb-8 [@media(max-height:500px)]:pb-2${core.pendingExpandCorrectionRef.current || findPinRenderKey ? " chat-anchor-restoring" : ""}`}
       data-testid="timeline-short-list"
       data-timeline-window-count={paintWindow.visibleItems.length}
       data-timeline-paint-count={paintWindow.paintedItems.length}

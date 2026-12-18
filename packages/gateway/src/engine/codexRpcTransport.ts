@@ -99,6 +99,7 @@ export interface CodexRpcTransportHost {
   cachedOverrides: CodexAppServerRunner['cachedOverrides']
   codexRouteConfig: CodexAppServerRunner['codexRouteConfig']
   spawnedProviderSignature: CodexAppServerRunner['spawnedProviderSignature']
+  spawnedAuthFingerprint: CodexAppServerRunner['spawnedAuthFingerprint']
   remoteInstructions: CodexAppServerRunner['remoteInstructions']
   promptPolicy: CodexAppServerRunner['promptPolicy']
   _promptIntelligentUi: CodexAppServerRunner['_promptIntelligentUi']
@@ -119,6 +120,8 @@ export interface CodexRpcTransportHost {
   cleanupHermeticDir: CodexAppServerRunner['cleanupHermeticDir']
   ensureLaunchOverrides: CodexAppServerRunner['ensureLaunchOverrides']
   codexRouteSignature: CodexAppServerRunner['codexRouteSignature']
+  readCurrentAuthFingerprint: CodexAppServerRunner['readCurrentAuthFingerprint']
+  recordSpawnedAuthFingerprint: CodexAppServerRunner['recordSpawnedAuthFingerprint']
   buildInitializeParams: CodexAppServerRunner['buildInitializeParams']
   handleLine: CodexAppServerRunner['handleLine']
   handleStderrChunk: CodexAppServerRunner['handleStderrChunk']
@@ -506,6 +509,7 @@ export async function shutdown(
   if (this.proc === proc) this.proc = null
   this.spawnedProviderSignature = null
   this.spawnedNativeMultiAgent = null
+  this.spawnedAuthFingerprint = null
   this.stdoutBuf = ''
   this.emittedToolUseIds.clear()
   if (!preserveNativeUsage) {
@@ -647,6 +651,7 @@ export async function ensureSpawnedInternal(
     env.OC_COLLABORATORS_FILE = this.cachedOverrides.collaborationIndex.file
   }
   if (managed) env.OC_CODEX_ADMISSION_PUBLIC = managed.beforeSpawn()
+  const authFingerprint = this.readCurrentAuthFingerprint()
   const proc = this.getSpawnFn()('codex', args, {
     cwd: effectiveCwd,
     stdio: ['pipe', 'pipe', 'pipe'],
@@ -654,6 +659,7 @@ export async function ensureSpawnedInternal(
     env,
   }) as ChildProcessWithoutNullStreams
   this.proc = proc
+  this.recordSpawnedAuthFingerprint(authFingerprint)
   managed?.attach(proc)
   this.spawnedAdvisorReadOnly = this.advisorReadOnly
   this.spawnedNativeMultiAgent = nativeMultiAgent
@@ -742,6 +748,7 @@ export async function ensureSpawnedRemote(this: CodexRpcTransportHost): Promise<
   const proc = remote.child
   this.proc = proc
   this.spawnedProviderSignature = this.codexRouteSignature()
+  this.spawnedAuthFingerprint = null
   this.outputDrainPromise = new Promise<void>((resolve) => {
     this.resolveOutputDrain = resolve
   })

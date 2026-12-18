@@ -2,6 +2,7 @@ import type {
   CollaborationMode,
   CursorContextTier,
   ExpertTeamPayload,
+  PersistentLimits,
   RoundtableHandoffPayload,
   ServiceTier,
 } from "@openclaude/protocol";
@@ -33,6 +34,7 @@ export interface PromptQueueDispatchRequest {
       modelSwitchId?: string;
       modelSwitchConsent?: string;
       effortLevel?: string | null;
+      persistentLimits?: PersistentLimits;
       teamMode?: boolean;
       swarmMode?: boolean;
       swarmAllowCrossFamily?: boolean;

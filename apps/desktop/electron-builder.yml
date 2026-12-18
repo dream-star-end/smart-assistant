@@ -68,6 +68,7 @@ mac:
         - arm64
         - x64
   extendInfo:
+    NSMicrophoneUsageDescription: 从简 Pilot 在你开始语音指令时使用麦克风。
     CFBundleURLTypes:
       - CFBundleURLName: chat.claudeai.clarvy
         CFBundleURLSchemes:

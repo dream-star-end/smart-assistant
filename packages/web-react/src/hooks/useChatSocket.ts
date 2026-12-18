@@ -7,6 +7,7 @@ import { reportClientFriction } from "../lib/clientFriction";
 import type { ChatMessage, ChatSession } from "../lib/chat/model";
 import { isLiveUnitsPage } from "../lib/chat/liveUnitsHydrate";
 import { isPermanentJournalError } from "../lib/chat/pure";
+import { type ReadingProbe, subscribeWhileReading } from "../lib/chat/readingSubscription";
 import { ExecutionPool } from "../lib/chat/executionPool";
 import { type ChatSnapshot, type DispatchStatus, type QueuedSteerClaimHandle } from "../lib/chat/socket";
 import { DeferredPayloadQueue } from "../lib/chat/deferredPayloadQueue";
@@ -63,6 +64,7 @@ function persistSignature(s: StoredSession): string {
  * 卸载 / 登出时 stop() 解绑全部 window 事件 + 关闭 ws。
  */
 export type UseChatSocket = {
+  readingRef?: { current: ReadingProbe | null };
   execution?: SessionExecution;
   canChangeExecution?: (sid: string) => boolean;
   matchesExecution?: (sid: string) => boolean;
@@ -97,6 +99,8 @@ export type UseChatSocket = {
   /** 切换会话 agent（§11 跨 agent 污染守卫的写入点）。*/
   switchAgent: (sessId: string, agentId: string) => void;
   send: (p: {
+    /** UI only; not part of the request, routing snapshot or persisted dispatch. */
+    onLocalUser?: (messageId: string) => void;
     switchAuthorization?:SwitchAuthorization;
     sessId: string;
     agentId: string;
@@ -107,6 +111,7 @@ export type UseChatSocket = {
     replyTo?: MessageReplyQuote;
     model?: string;
     effortLevel?: InboundMessage["effortLevel"];
+    persistentLimits?: InboundMessage["persistentLimits"];
     teamMode?: boolean;
     swarmMode?: boolean;
     swarmAllowCrossFamily?: boolean;
@@ -635,7 +640,9 @@ export function useChatSocket(opts: {
   const socket = socketRef.current;
 
   // 订阅 service 快照。
-  const snap = useSyncExternalStore(socket.subscribe, socket.getSnapshot);
+  const readingRef = useRef<ReadingProbe | null>(null);
+  const subscribe = useCallback((notify: () => void) => subscribeWhileReading(socket, readingRef, notify), [socket]);
+  const snap = useSyncExternalStore(subscribe, socket.getSnapshot);
   const focusId = opts.execution?.sessionId;
   const device = enabled ? opts.execution?.deviceId ?? null : null;
   useLayoutEffect(() => {
@@ -903,7 +910,23 @@ export function useChatSocket(opts: {
     [socket],
   );
   const switchAgent = useCallback((sessId: string, agentId: string) => socket.read(sessId).switchAgent(sessId, agentId), [socket]);
-  const send = useCallback<UseChatSocket["send"]>((p) => socket.read(p.sessId).matchesExecution(p.sessId) ? socket.forSession(p.sessId).sendMessage(p) : Promise.resolve(false), [socket]);
+  const send = useCallback<UseChatSocket["send"]>(async ({ onLocalUser, ...p }) => {
+    if (!socket.read(p.sessId).matchesExecution(p.sessId)) return false;
+    const link = socket.forSession(p.sessId);
+    const sent = await link.sendMessage(p);
+    // The accepted local echo precedes the next published React snapshot. An
+    // image generation placeholder may follow it, so don't assume it is last.
+    const rows = link.sessions.get(p.sessId)?.messages;
+    if (sent && onLocalUser && rows) {
+      for (let i = rows.length - 1; i >= 0; i--) {
+        const row = rows[i];
+        if (row?.role !== "user") continue;
+        onLocalUser(row.id);
+        break;
+      }
+    }
+    return sent;
+  }, [socket]);
   const stop = useCallback<UseChatSocket["stop"]>((sessId, expectedClientMessageId) => socket.read(sessId).stopTurn(sessId, expectedClientMessageId), [socket]);
   const retryMessage = useCallback<UseChatSocket["retryMessage"]>((p) => socket.read(p.sessId).retryMessage(p), [socket]);
   const continueInterruptedTurn = useCallback<UseChatSocket["continueInterruptedTurn"]>(
@@ -1260,6 +1283,7 @@ export function useChatSocket(opts: {
       browserOnline: snap.browserOnline,
       version: snap.version,
       metaVersion: snap.metaVersion,
+      readingRef,
       getMessages,
       getSession,
       isSending,

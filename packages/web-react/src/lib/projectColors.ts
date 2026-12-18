@@ -14,6 +14,6 @@ export const PROJECT_COLORS: { key: string; label: string; dotClass: string }[] 
   { key: 'warning', label: '琥珀', dotClass: 'bg-warning' },
   { key: 'danger', label: '红', dotClass: 'bg-danger' },
   { key: 'accent-strong', label: '深紫', dotClass: 'bg-accent-strong' },
-  { key: 'primary', label: '墨', dotClass: 'bg-[#4b5563]' },
+  { key: 'primary', label: '墨', dotClass: 'bg-project-ink' },
   { key: 'muted', label: '灰', dotClass: 'bg-muted' },
 ]

@@ -1,0 +1,1039 @@
+// OCV5-1378 Media Studio DAG workflow store: CRUD, legacy project auto-materialization,
+// stale propagation, reusable templates, and live director turns persistence.
+
+import { randomUUID } from 'node:crypto'
+import type { Pool, PoolClient } from 'pg'
+import { HttpError } from '../../http/util.js'
+import { appendStudioEvent } from '../store.js'
+import { BUILTIN_WORKFLOW_TEMPLATES } from './templates.js'
+import {
+  DEFAULT_TIMELINE,
+  type DirectorReference,
+  type DirectorStep,
+  type DirectorTurnRecord,
+  WORKFLOW_NODE_SPECS,
+  type WorkflowEdge,
+  type WorkflowGraphView,
+  type WorkflowNode,
+  type WorkflowNodeKind,
+  type WorkflowNodeStatus,
+  type WorkflowTemplate,
+  type WorkflowTimeline,
+  collectDownstream,
+  isWorkflowNodeKind,
+  validateWorkflowDag,
+} from './types.js'
+
+const WORKFLOW_BOUNDS = { nodes: 80, edges: 200, templates: 50 } as const
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+
+const notFound = () => new HttpError(404, 'NOT_FOUND', 'not found')
+const badReq = (msg: string) => new HttpError(400, 'STUDIO_WORKFLOW_INVALID', msg)
+
+async function inTx<T>(pool: Pool, fn: (c: PoolClient) => Promise<T>): Promise<T> {
+  const c = await pool.connect()
+  try {
+    await c.query('BEGIN')
+    const out = await fn(c)
+    await c.query('COMMIT')
+    return out
+  } catch (err) {
+    await c.query('ROLLBACK').catch(() => {})
+    throw err
+  } finally {
+    c.release()
+  }
+}
+
+interface NodeDbRow {
+  id: string
+  project_id: string
+  kind: WorkflowNodeKind
+  label: string
+  pos_x: number
+  pos_y: number
+  config: Record<string, unknown>
+  status: WorkflowNodeStatus
+  stale: boolean
+  active_take_id: string | null
+  output_data: Record<string, unknown> | null
+  last_error: string | null
+  progress: number
+  progress_label: string
+  group_id: string | null
+  created_at: Date | string
+  updated_at: Date | string
+}
+
+interface EdgeDbRow {
+  id: string
+  project_id: string
+  source_node_id: string
+  source_port: string
+  target_node_id: string
+  target_port: string
+  created_at: Date | string
+}
+
+interface TurnDbRow {
+  id: string
+  project_id: string
+  role: 'user' | 'assistant'
+  text: string
+  references_json: DirectorReference[]
+  steps_json: DirectorStep[]
+  status: 'streaming' | 'done' | 'failed' | 'canceled'
+  model: string
+  cost_credits: string
+  created_at: Date | string
+  updated_at: Date | string
+}
+
+function toIso(d: Date | string): string {
+  return d instanceof Date ? d.toISOString() : String(d)
+}
+
+function mapNode(r: NodeDbRow): WorkflowNode {
+  return {
+    id: r.id,
+    projectId: r.project_id,
+    kind: r.kind,
+    label: r.label,
+    position: { x: Number(r.pos_x) || 0, y: Number(r.pos_y) || 0 },
+    config: r.config && typeof r.config === 'object' ? r.config : {},
+    status: r.status,
+    stale: Boolean(r.stale),
+    activeTakeId: r.active_take_id,
+    outputData: r.output_data ?? null,
+    lastError: r.last_error,
+    progress: Number(r.progress) || 0,
+    progressLabel: r.progress_label ?? '',
+    groupId: r.group_id,
+    createdAt: toIso(r.created_at),
+    updatedAt: toIso(r.updated_at),
+  }
+}
+
+function mapEdge(r: EdgeDbRow): WorkflowEdge {
+  return {
+    id: r.id,
+    projectId: r.project_id,
+    sourceNodeId: r.source_node_id,
+    sourcePort: r.source_port,
+    targetNodeId: r.target_node_id,
+    targetPort: r.target_port,
+    createdAt: toIso(r.created_at),
+  }
+}
+
+function mapTurn(r: TurnDbRow): DirectorTurnRecord {
+  return {
+    id: r.id,
+    projectId: r.project_id,
+    role: r.role,
+    text: r.text,
+    references: Array.isArray(r.references_json) ? r.references_json : [],
+    steps: Array.isArray(r.steps_json) ? r.steps_json : [],
+    status: r.status,
+    model: r.model,
+    costCredits: String(r.cost_credits ?? '0'),
+    createdAt: toIso(r.created_at),
+    updatedAt: toIso(r.updated_at),
+  }
+}
+
+function normalizeTimeline(raw: unknown): WorkflowTimeline {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return { ...DEFAULT_TIMELINE }
+  const obj = raw as Record<string, unknown>
+  const clips = Array.isArray(obj.clips)
+    ? obj.clips
+        .filter((c): c is Record<string, unknown> => Boolean(c && typeof c === 'object'))
+        .slice(0, 64)
+        .map((c, idx) => {
+          const durationSec = Math.max(0.5, Number(c.durationSec) || 5)
+          const inSec = Math.max(0, Math.min(durationSec - 0.1, Number(c.inSec) || 0))
+          const outSec = Math.max(inSec + 0.1, Math.min(durationSec, Number(c.outSec) || durationSec))
+          return {
+            id: typeof c.id === 'string' && c.id ? c.id.slice(0, 64) : `clip-${idx + 1}`,
+            ...(typeof c.nodeId === 'string' ? { nodeId: c.nodeId } : {}),
+            ...(typeof c.takeId === 'string' ? { takeId: c.takeId } : {}),
+            ...(typeof c.blobSha === 'string' ? { blobSha: c.blobSha } : {}),
+            label: typeof c.label === 'string' && c.label.trim() ? c.label.trim().slice(0, 80) : `片段 ${idx + 1}`,
+            inSec: Math.round(inSec * 100) / 100,
+            outSec: Math.round(outSec * 100) / 100,
+            durationSec: Math.round(durationSec * 100) / 100,
+            transition: (c.transition === 'fade' || c.transition === 'dissolve' ? c.transition : 'cut') as 'cut' | 'fade' | 'dissolve',
+            volume: typeof c.volume === 'number' && Number.isFinite(c.volume) ? Math.max(0, Math.min(2, c.volume)) : 1,
+          }
+        })
+    : []
+  const audioTracks = Array.isArray(obj.audioTracks)
+    ? obj.audioTracks
+        .filter((a): a is Record<string, unknown> => Boolean(a && typeof a === 'object'))
+        .slice(0, 32)
+        .map((a, idx) => ({
+          id: typeof a.id === 'string' && a.id ? a.id.slice(0, 64) : `audio-${idx + 1}`,
+          kind: (a.kind === 'music' || a.kind === 'sfx' ? a.kind : 'voice') as 'voice' | 'music' | 'sfx',
+          ...(typeof a.nodeId === 'string' ? { nodeId: a.nodeId } : {}),
+          ...(typeof a.takeId === 'string' ? { takeId: a.takeId } : {}),
+          label: typeof a.label === 'string' && a.label.trim() ? a.label.trim().slice(0, 80) : `音轨 ${idx + 1}`,
+          startSec: Math.max(0, Number(a.startSec) || 0),
+          durationSec: Math.max(0.5, Number(a.durationSec) || 5),
+          gain: typeof a.gain === 'number' && Number.isFinite(a.gain) ? Math.max(0, Math.min(2, a.gain)) : 1,
+          ducking: Boolean(a.ducking),
+          muted: Boolean(a.muted),
+          fadeInSec: Math.max(0, Math.min(10, Number(a.fadeInSec) || 0)),
+          fadeOutSec: Math.max(0, Math.min(10, Number(a.fadeOutSec) || 0)),
+        }))
+    : []
+  const subtitles = obj.subtitles === 'srt' || obj.subtitles === 'none' ? obj.subtitles : 'burn'
+  const resolution = obj.resolution === '720p' || obj.resolution === 'vertical' ? obj.resolution : '1080p'
+  return { clips, audioTracks, subtitles, resolution }
+}
+
+export interface WorkflowNodeUpsert {
+  id?: string
+  kind?: WorkflowNodeKind
+  label?: string
+  position?: { x: number; y: number }
+  config?: Record<string, unknown>
+  groupId?: string | null
+  activeTakeId?: string | null
+}
+
+export interface WorkflowEdgeUpsert {
+  id?: string
+  sourceNodeId: string
+  sourcePort: string
+  targetNodeId: string
+  targetPort: string
+}
+
+export interface WorkflowGraphPatch {
+  upsertNodes?: WorkflowNodeUpsert[]
+  deleteNodeIds?: string[]
+  upsertEdges?: WorkflowEdgeUpsert[]
+  deleteEdgeIds?: string[]
+  timeline?: WorkflowTimeline
+  autoStale?: boolean
+}
+
+export class StudioWorkflowStore {
+  constructor(private readonly pool: Pool) {}
+
+  private async ensureOwned(db: Pool | PoolClient, userId: string, projectId: string) {
+    const r = await db.query<{
+      id: string
+      title: string
+      brief: string
+      aspect: string
+      settings: Record<string, unknown>
+    }>(
+      `SELECT id::text AS id, title, brief, aspect, settings
+       FROM studio_projects WHERE id = $1 AND user_id = $2 AND deleted_at IS NULL`,
+      [projectId, userId],
+    )
+    if (!r.rows[0]) throw notFound()
+    return r.rows[0]
+  }
+
+  /**
+   * Project legacy shots/assets/lines/takes onto a clean DAG when a project has no workflow
+   * nodes yet. Idempotent and safe under concurrent calls via project FOR UPDATE lock.
+   */
+  private async materializeLegacyIfNeeded(
+    c: PoolClient,
+    projectId: string,
+    project: { brief: string; aspect: string; settings: Record<string, unknown> },
+  ): Promise<void> {
+    const existing = await c.query<{ n: number }>(
+      'SELECT COUNT(*)::int AS n FROM studio_workflow_nodes WHERE project_id = $1',
+      [projectId],
+    )
+    if ((existing.rows[0]?.n ?? 0) > 0) return
+
+    const [shots, lines, assets, takes] = await Promise.all([
+      c.query<{ id: string; ordinal: number; spec: Record<string, unknown>; status: string; active_take_id: string | null }>(
+        'SELECT id::text AS id, ordinal, spec, status, active_take_id::text AS active_take_id FROM studio_shots WHERE project_id = $1 ORDER BY ordinal',
+        [projectId],
+      ),
+      c.query<{ id: string; shot_id: string | null; ordinal: number; text: string; active_take_id: string | null }>(
+        'SELECT id::text AS id, shot_id::text AS shot_id, ordinal, text, active_take_id::text AS active_take_id FROM studio_lines WHERE project_id = $1 ORDER BY ordinal',
+        [projectId],
+      ),
+      c.query<{ id: string; kind: string; name: string; blob_sha: string | null; meta: Record<string, unknown> }>(
+        `SELECT id::text AS id, kind, name, blob_sha, meta FROM studio_assets WHERE project_id = $1 ORDER BY created_at LIMIT 12`,
+        [projectId],
+      ),
+      c.query<{ id: string; owner_kind: string; owner_id: string; status: string; blob_sha: string | null; model: string; provider: string }>(
+        `SELECT id::text AS id, owner_kind, owner_id::text AS owner_id, status, blob_sha, model, provider
+         FROM studio_takes WHERE project_id = $1 ORDER BY version DESC`,
+        [projectId],
+      ),
+    ])
+
+    // Nothing in legacy tables either: seed a clean 3-node starter chain if brief exists, else stay ready for template pick
+    if (shots.rows.length === 0 && assets.rows.length === 0 && !project.brief.trim()) return
+
+    const insertNode = async (n: {
+      id?: string
+      kind: WorkflowNodeKind
+      label: string
+      x: number
+      y: number
+      config: Record<string, unknown>
+      status?: WorkflowNodeStatus
+      activeTakeId?: string | null
+    }) => {
+      const id = n.id ?? randomUUID()
+      await c.query(
+        `INSERT INTO studio_workflow_nodes(id, project_id, kind, label, pos_x, pos_y, config, status, active_take_id)
+         VALUES ($1, $2, $3, $4, $5, $6, $7::jsonb, $8, $9)`,
+        [id, projectId, n.kind, n.label.slice(0, 120), n.x, n.y, JSON.stringify(n.config), n.status ?? 'idle', n.activeTakeId ?? null],
+      )
+      return id
+    }
+    const insertEdge = async (sourceNodeId: string, sourcePort: string, targetNodeId: string, targetPort: string) => {
+      await c.query(
+        `INSERT INTO studio_workflow_edges(id, project_id, source_node_id, source_port, target_node_id, target_port)
+         VALUES ($1, $2, $3, $4, $5, $6) ON CONFLICT DO NOTHING`,
+        [randomUUID(), projectId, sourceNodeId, sourcePort, targetNodeId, targetPort],
+      )
+    }
+
+    const aspect = project.aspect === '9:16' || project.aspect === '1:1' ? project.aspect : '16:9'
+
+    if (shots.rows.length === 0) {
+      const pId = await insertNode({
+        kind: 'source_prompt',
+        label: '创意提示词',
+        x: 60,
+        y: 120,
+        config: { text: project.brief.trim(), role: 'prompt' },
+        status: project.brief.trim() ? 'succeeded' : 'idle',
+      })
+      const imgId = await insertNode({
+        kind: 'gen_image',
+        label: '主视觉首帧',
+        x: 420,
+        y: 120,
+        config: {
+          prompt: '',
+          aspect,
+          mode: 't2i',
+          provider: typeof project.settings.imageProvider === 'string' ? project.settings.imageProvider : '',
+          model: typeof project.settings.imageModel === 'string' ? project.settings.imageModel : '',
+        },
+      })
+      const vidId = await insertNode({
+        kind: 'gen_video',
+        label: '动态镜头',
+        x: 780,
+        y: 120,
+        config: {
+          prompt: '',
+          aspect,
+          durationSec: 5,
+          mode: 'i2v',
+          provider: typeof project.settings.videoProvider === 'string' ? project.settings.videoProvider : '',
+          model: typeof project.settings.videoModel === 'string' ? project.settings.videoModel : '',
+        },
+      })
+      const cutId = await insertNode({
+        kind: 'compose_cut',
+        label: '成片合成',
+        x: 1140,
+        y: 120,
+        config: { resolution: '1080p', subtitles: 'burn', ducking: true },
+      })
+      await insertEdge(pId, 'text', imgId, 'text')
+      await insertEdge(imgId, 'image', vidId, 'image')
+      await insertEdge(vidId, 'video', cutId, 'video')
+
+      let assetY = 390
+      for (const a of assets.rows.slice(0, 6)) {
+        if (!a.blob_sha) continue
+        await insertNode({
+          kind: 'source_asset',
+          label: a.name || '项目素材',
+          x: 60,
+          y: assetY,
+          config: { assetId: a.id, blobSha: a.blob_sha, mediaKind: a.kind === 'voice' ? 'audio' : 'image', name: a.name },
+          status: 'succeeded',
+        })
+        assetY += 220
+      }
+      return
+    }
+
+    // Legacy project with shots: build Prompt -> Frame -> Video -> Compose per shot
+    const finalTake = takes.rows.find((t) => t.owner_kind === 'final' && t.status === 'succeeded')
+    const composeId = await insertNode({
+      kind: 'compose_cut',
+      label: '多轨成片合成',
+      x: 1160,
+      y: Math.max(80, ((shots.rows.length - 1) * 260) / 2),
+      config: { resolution: '1080p', subtitles: 'burn', ducking: true },
+      status: finalTake ? 'succeeded' : 'idle',
+      activeTakeId: finalTake?.id ?? null,
+    })
+
+    for (let i = 0; i < Math.min(shots.rows.length, 16); i++) {
+      const s = shots.rows[i]!
+      const y = 40 + i * 260
+      const spec = s.spec ?? {}
+      const title = typeof spec.title === 'string' && spec.title.trim() ? spec.title.trim() : `镜头 ${String(s.ordinal + 1).padStart(2, '0')}`
+      const action = typeof spec.action === 'string' ? spec.action : ''
+      const framing = typeof spec.framing === 'string' ? spec.framing : ''
+      const promptText = [framing, action].filter(Boolean).join('，') || title
+      const durationSec = typeof spec.durationSec === 'number' && spec.durationSec > 0 ? spec.durationSec : 5
+
+      const frameTakeId =
+        (typeof spec.frameTakeId === 'string' ? spec.frameTakeId : null) ??
+        takes.rows.find((t) => t.owner_kind === 'shot_frame' && t.owner_id === s.id && t.status === 'succeeded')?.id ??
+        null
+      const videoTake =
+        takes.rows.find((t) => t.id === s.active_take_id && t.owner_kind === 'shot_video') ??
+        takes.rows.find((t) => t.owner_kind === 'shot_video' && t.owner_id === s.id && t.status === 'succeeded') ??
+        null
+
+      const pId = await insertNode({
+        kind: 'source_prompt',
+        label: `${title} · 描述`,
+        x: 40,
+        y,
+        config: { text: promptText, shotId: s.id },
+        status: 'succeeded',
+      })
+      const imgId = await insertNode({
+        kind: 'gen_image',
+        label: `${title} · 首帧`,
+        x: 390,
+        y,
+        config: { prompt: promptText, aspect, mode: 't2i', shotId: s.id },
+        status: frameTakeId ? 'succeeded' : 'idle',
+        activeTakeId: frameTakeId,
+      })
+      const vidId = await insertNode({
+        kind: 'gen_video',
+        label: `${title} · 视频`,
+        x: 760,
+        y,
+        config: { prompt: action || title, aspect, durationSec, mode: 'i2v', shotId: s.id },
+        status: videoTake ? 'succeeded' : s.status === 'generating' ? 'running' : 'idle',
+        activeTakeId: videoTake?.id ?? null,
+      })
+      await insertEdge(pId, 'text', imgId, 'text')
+      await insertEdge(imgId, 'image', vidId, 'image')
+      await insertEdge(vidId, 'video', composeId, 'video')
+    }
+
+    // Add narration line node if present
+    if (lines.rows.length > 0) {
+      const voiceText = lines.rows.map((l) => l.text).join('\n')
+      const lineTake = lines.rows.find((l) => l.active_take_id)?.active_take_id ?? null
+      const ttsId = await insertNode({
+        kind: 'gen_tts',
+        label: '口播配音',
+        x: 760,
+        y: 40 + Math.min(shots.rows.length, 16) * 260,
+        config: { text: voiceText, channel: 'minimax', speed: 1 },
+        status: lineTake ? 'succeeded' : 'idle',
+        activeTakeId: lineTake,
+      })
+      await insertEdge(ttsId, 'audio', composeId, 'audio')
+    }
+
+    // Add music node if a music take exists
+    const musicTake = takes.rows.find((t) => t.owner_kind === 'music' && t.status === 'succeeded')
+    if (musicTake) {
+      const mId = await insertNode({
+        kind: 'source_music',
+        label: '项目配乐',
+        x: 760,
+        y: 40 + (Math.min(shots.rows.length, 16) + 1) * 260,
+        config: { providerId: musicTake.provider, title: '当前配乐' },
+        status: 'succeeded',
+        activeTakeId: musicTake.id,
+      })
+      await insertEdge(mId, 'audio', composeId, 'audio')
+    }
+  }
+
+  async getGraph(userId: string, projectId: string): Promise<WorkflowGraphView> {
+    return inTx(this.pool, async (c) => {
+      const project = await this.ensureOwned(c, userId, projectId)
+      // Serialize first-time materialization per project
+      await c.query('SELECT id FROM studio_projects WHERE id = $1 FOR UPDATE', [projectId])
+      await this.materializeLegacyIfNeeded(c, projectId, project)
+      return this.loadGraphTx(c, projectId, project.settings)
+    })
+  }
+
+  async loadGraphTx(
+    db: Pool | PoolClient,
+    projectId: string,
+    projectSettings?: Record<string, unknown>,
+  ): Promise<WorkflowGraphView> {
+    const [nodesRes, edgesRes, turnsRes, projRes] = await Promise.all([
+      db.query<NodeDbRow>(
+        'SELECT * FROM studio_workflow_nodes WHERE project_id = $1 ORDER BY created_at, id',
+        [projectId],
+      ),
+      db.query<EdgeDbRow>(
+        'SELECT * FROM studio_workflow_edges WHERE project_id = $1 ORDER BY created_at, id',
+        [projectId],
+      ),
+      db.query<TurnDbRow>(
+        'SELECT * FROM studio_director_turns WHERE project_id = $1 ORDER BY created_at ASC LIMIT 80',
+        [projectId],
+      ),
+      projectSettings
+        ? Promise.resolve({ rows: [{ settings: projectSettings }] })
+        : db.query<{ settings: Record<string, unknown> }>(
+            'SELECT settings FROM studio_projects WHERE id = $1',
+            [projectId],
+          ),
+    ])
+    const settings = projRes.rows[0]?.settings ?? {}
+    return {
+      nodes: nodesRes.rows.map(mapNode),
+      edges: edgesRes.rows.map(mapEdge),
+      timeline: normalizeTimeline(settings.workflowTimeline),
+      directorTurns: turnsRes.rows.map(mapTurn),
+    }
+  }
+
+  async patchGraph(
+    userId: string,
+    projectId: string,
+    patch: WorkflowGraphPatch,
+  ): Promise<{ nodes: WorkflowNode[]; edges: WorkflowEdge[]; timeline: WorkflowTimeline; staleNodeIds: string[] }> {
+    return inTx(this.pool, async (c) => {
+      const project = await this.ensureOwned(c, userId, projectId)
+      await c.query('SELECT id FROM studio_projects WHERE id = $1 FOR UPDATE', [projectId])
+
+      const currentNodesRes = await c.query<NodeDbRow>(
+        'SELECT * FROM studio_workflow_nodes WHERE project_id = $1',
+        [projectId],
+      )
+      const currentEdgesRes = await c.query<EdgeDbRow>(
+        'SELECT * FROM studio_workflow_edges WHERE project_id = $1',
+        [projectId],
+      )
+      const nodeMap = new Map(currentNodesRes.rows.map((r) => [r.id, mapNode(r)]))
+      const edgeMap = new Map(currentEdgesRes.rows.map((r) => [r.id, mapEdge(r)]))
+      const dirtySeeds = new Set<string>()
+
+      // 1. Delete nodes first
+      for (const delId of patch.deleteNodeIds ?? []) {
+        if (typeof delId !== 'string' || !UUID_RE.test(delId)) continue
+        if (nodeMap.has(delId)) {
+          for (const e of [...edgeMap.values()]) {
+            if (e.sourceNodeId === delId) {
+              dirtySeeds.add(e.targetNodeId)
+              edgeMap.delete(e.id)
+            } else if (e.targetNodeId === delId) {
+              edgeMap.delete(e.id)
+            }
+          }
+          nodeMap.delete(delId)
+        }
+      }
+
+      // 2. Delete edges
+      for (const delEdgeId of patch.deleteEdgeIds ?? []) {
+        if (typeof delEdgeId !== 'string' || !UUID_RE.test(delEdgeId)) continue
+        const existing = edgeMap.get(delEdgeId)
+        if (existing) {
+          dirtySeeds.add(existing.targetNodeId)
+          edgeMap.delete(delEdgeId)
+        }
+      }
+
+      // 3. Upsert nodes
+      const upsertedNodes: WorkflowNode[] = []
+      for (const item of patch.upsertNodes ?? []) {
+        const id = item.id && UUID_RE.test(item.id) ? item.id.toLowerCase() : randomUUID()
+        const prev = nodeMap.get(id)
+        if (!prev) {
+          if (!isWorkflowNodeKind(item.kind)) throw badReq(`未知节点类型: ${String(item.kind)}`)
+          const spec = WORKFLOW_NODE_SPECS[item.kind]
+          const created: WorkflowNode = {
+            id,
+            projectId,
+            kind: item.kind,
+            label: typeof item.label === 'string' && item.label.trim() ? item.label.trim().slice(0, 120) : spec.label,
+            position: {
+              x: Number(item.position?.x) || 0,
+              y: Number(item.position?.y) || 0,
+            },
+            config: { ...spec.defaultConfig, ...(item.config && typeof item.config === 'object' ? item.config : {}) },
+            status: 'idle',
+            stale: false,
+            activeTakeId: item.activeTakeId ?? null,
+            outputData: null,
+            lastError: null,
+            progress: 0,
+            progressLabel: '',
+            groupId: typeof item.groupId === 'string' ? item.groupId.slice(0, 64) : null,
+            createdAt: new Date().toISOString(),
+            updatedAt: new Date().toISOString(),
+          }
+          nodeMap.set(id, created)
+          upsertedNodes.push(created)
+        } else {
+          const configChanged =
+            item.config !== undefined && JSON.stringify(item.config) !== JSON.stringify(prev.config)
+          const takeChanged =
+            item.activeTakeId !== undefined && item.activeTakeId !== prev.activeTakeId
+          const updated: WorkflowNode = {
+            ...prev,
+            kind: item.kind && isWorkflowNodeKind(item.kind) ? item.kind : prev.kind,
+            label: typeof item.label === 'string' && item.label.trim() ? item.label.trim().slice(0, 120) : prev.label,
+            position: item.position
+              ? { x: Number(item.position.x) || 0, y: Number(item.position.y) || 0 }
+              : prev.position,
+            config: item.config && typeof item.config === 'object' ? { ...prev.config, ...item.config } : prev.config,
+            groupId: item.groupId !== undefined ? (item.groupId ? item.groupId.slice(0, 64) : null) : prev.groupId,
+            activeTakeId: item.activeTakeId !== undefined ? item.activeTakeId : prev.activeTakeId,
+            stale: configChanged && prev.status === 'succeeded' ? true : prev.stale,
+            updatedAt: new Date().toISOString(),
+          }
+          if (configChanged || takeChanged) dirtySeeds.add(id)
+          nodeMap.set(id, updated)
+          upsertedNodes.push(updated)
+        }
+      }
+
+      if (nodeMap.size > WORKFLOW_BOUNDS.nodes) {
+        throw badReq(`单项目最多支持 ${WORKFLOW_BOUNDS.nodes} 个工作流节点`)
+      }
+
+      // 4. Upsert edges
+      for (const item of patch.upsertEdges ?? []) {
+        if (!item.sourceNodeId || !item.targetNodeId || !item.sourcePort || !item.targetPort) {
+          throw badReq('连线缺少节点或端口字段')
+        }
+        const duplicate = [...edgeMap.values()].find(
+          (e) =>
+            e.sourceNodeId === item.sourceNodeId &&
+            e.sourcePort === item.sourcePort &&
+            e.targetNodeId === item.targetNodeId &&
+            e.targetPort === item.targetPort,
+        )
+        if (duplicate) continue
+        const targetNode = nodeMap.get(item.targetNodeId)
+        if (targetNode) {
+          const portSpec = WORKFLOW_NODE_SPECS[targetNode.kind].inputs.find((p) => p.id === item.targetPort)
+          // Single-input port replaces previous incoming edge cleanly (ComfyUI ergonomics)
+          if (portSpec && !portSpec.multiple) {
+            for (const existing of [...edgeMap.values()]) {
+              if (existing.targetNodeId === item.targetNodeId && existing.targetPort === item.targetPort) {
+                edgeMap.delete(existing.id)
+              }
+            }
+          }
+        }
+        const id = item.id && UUID_RE.test(item.id) ? item.id.toLowerCase() : randomUUID()
+        edgeMap.set(id, {
+          id,
+          projectId,
+          sourceNodeId: item.sourceNodeId,
+          sourcePort: item.sourcePort,
+          targetNodeId: item.targetNodeId,
+          targetPort: item.targetPort,
+        })
+        dirtySeeds.add(item.targetNodeId)
+      }
+
+      if (edgeMap.size > WORKFLOW_BOUNDS.edges) {
+        throw badReq(`单项目最多支持 ${WORKFLOW_BOUNDS.edges} 条连线`)
+      }
+
+      // 5. Validate DAG acyclicity and port types
+      const allNodes = [...nodeMap.values()]
+      const allEdges = [...edgeMap.values()]
+      const check = validateWorkflowDag(allNodes, allEdges)
+      if (!check.ok) throw badReq(check.error)
+
+      // 6. Compute downstream stale propagation
+      const staleNodeIds =
+        patch.autoStale !== false && dirtySeeds.size > 0
+          ? collectDownstream([...dirtySeeds], allEdges).filter((id) => nodeMap.has(id))
+          : []
+      const staleSet = new Set(staleNodeIds)
+      for (const id of staleSet) {
+        const n = nodeMap.get(id)
+        if (n && n.status === 'succeeded') n.stale = true
+      }
+
+      // 7. Persist atomically
+      const keepNodeIds = [...nodeMap.keys()]
+      if (keepNodeIds.length === 0) {
+        await c.query('DELETE FROM studio_workflow_nodes WHERE project_id = $1', [projectId])
+      } else {
+        await c.query(
+          'DELETE FROM studio_workflow_nodes WHERE project_id = $1 AND NOT (id = ANY($2::uuid[]))',
+          [projectId, keepNodeIds],
+        )
+      }
+      await Promise.all(
+        upsertedNodes.map((n) =>
+          c.query(
+            `INSERT INTO studio_workflow_nodes(
+               id, project_id, kind, label, pos_x, pos_y, config, status, stale, active_take_id, group_id, updated_at
+             ) VALUES ($1,$2,$3,$4,$5,$6,$7::jsonb,$8,$9,$10,$11,NOW())
+             ON CONFLICT (id) DO UPDATE SET
+               kind = EXCLUDED.kind,
+               label = EXCLUDED.label,
+               pos_x = EXCLUDED.pos_x,
+               pos_y = EXCLUDED.pos_y,
+               config = EXCLUDED.config,
+               stale = EXCLUDED.stale,
+               active_take_id = EXCLUDED.active_take_id,
+               group_id = EXCLUDED.group_id,
+               updated_at = NOW()`,
+            [
+              n.id,
+              projectId,
+              n.kind,
+              n.label,
+              n.position.x,
+              n.position.y,
+              JSON.stringify(n.config),
+              n.status,
+              n.stale,
+              n.activeTakeId,
+              n.groupId,
+            ],
+          ),
+        ),
+      )
+      if (staleNodeIds.length > 0) {
+        await c.query(
+          `UPDATE studio_workflow_nodes SET stale = TRUE, updated_at = NOW()
+           WHERE project_id = $1 AND id = ANY($2::uuid[]) AND status = 'succeeded'`,
+          [projectId, staleNodeIds],
+        )
+      }
+
+      // Sync edges
+      const keepEdgeIds = [...edgeMap.keys()]
+      if (keepEdgeIds.length === 0) {
+        await c.query('DELETE FROM studio_workflow_edges WHERE project_id = $1', [projectId])
+      } else {
+        await c.query(
+          'DELETE FROM studio_workflow_edges WHERE project_id = $1 AND NOT (id = ANY($2::uuid[]))',
+          [projectId, keepEdgeIds],
+        )
+      }
+      await Promise.all(
+        allEdges.map((e) =>
+          c.query(
+            `INSERT INTO studio_workflow_edges(id, project_id, source_node_id, source_port, target_node_id, target_port)
+             VALUES ($1,$2,$3,$4,$5,$6)
+             ON CONFLICT (project_id, source_node_id, source_port, target_node_id, target_port) DO NOTHING`,
+            [e.id, projectId, e.sourceNodeId, e.sourcePort, e.targetNodeId, e.targetPort],
+          ),
+        ),
+      )
+
+      // Optional timeline persistence
+      let timeline = normalizeTimeline(project.settings.workflowTimeline)
+      if (patch.timeline) {
+        timeline = normalizeTimeline(patch.timeline)
+        await c.query(
+          `UPDATE studio_projects
+           SET settings = settings || jsonb_build_object('workflowTimeline', $2::jsonb),
+               rev = rev + 1, updated_at = NOW()
+           WHERE id = $1`,
+          [projectId, JSON.stringify(timeline)],
+        )
+      }
+
+      await appendStudioEvent(c, projectId, 'workflow.graph_updated', {
+        nodeCount: nodeMap.size,
+        edgeCount: edgeMap.size,
+        staleNodeIds,
+      })
+
+      const fresh = await this.loadGraphTx(c, projectId, {
+        ...project.settings,
+        workflowTimeline: timeline,
+      })
+      return {
+        nodes: fresh.nodes,
+        edges: fresh.edges,
+        timeline: fresh.timeline,
+        staleNodeIds,
+      }
+    })
+  }
+
+  async selectNodeTake(
+    userId: string,
+    projectId: string,
+    nodeId: string,
+    takeId: string,
+  ): Promise<{ node: WorkflowNode; staleNodeIds: string[] }> {
+    if (!UUID_RE.test(nodeId) || !UUID_RE.test(takeId)) throw badReq('无效的节点或版本 ID')
+    return inTx(this.pool, async (c) => {
+      await this.ensureOwned(c, userId, projectId)
+      const takeRes = await c.query<{ id: string; status: string }>(
+        `SELECT id::text AS id, status FROM studio_takes
+         WHERE id = $1 AND project_id = $2`,
+        [takeId, projectId],
+      )
+      if (!takeRes.rows[0] || takeRes.rows[0].status !== 'succeeded') {
+        throw badReq('目标候选版本不存在或尚未成功生成')
+      }
+      const updated = await c.query<NodeDbRow>(
+        `UPDATE studio_workflow_nodes
+         SET active_take_id = $3, status = 'succeeded', stale = FALSE, last_error = NULL, progress = 100, updated_at = NOW()
+         WHERE id = $1 AND project_id = $2
+         RETURNING *`,
+        [nodeId, projectId, takeId],
+      )
+      if (!updated.rows[0]) throw notFound()
+      const edgesRes = await c.query<EdgeDbRow>(
+        'SELECT * FROM studio_workflow_edges WHERE project_id = $1',
+        [projectId],
+      )
+      const staleNodeIds = collectDownstream([nodeId], edgesRes.rows.map(mapEdge))
+      if (staleNodeIds.length > 0) {
+        await c.query(
+          `UPDATE studio_workflow_nodes SET stale = TRUE, updated_at = NOW()
+           WHERE project_id = $1 AND id = ANY($2::uuid[]) AND status = 'succeeded'`,
+          [projectId, staleNodeIds],
+        )
+      }
+      await appendStudioEvent(c, projectId, 'workflow.node_status', {
+        nodeId,
+        status: 'succeeded',
+        activeTakeId: takeId,
+        staleNodeIds,
+        message: '已采纳候选版本并同步标记下游待更新',
+      })
+      return { node: mapNode(updated.rows[0]), staleNodeIds }
+    })
+  }
+
+  async listTemplates(userId: string): Promise<{ builtins: WorkflowTemplate[]; mine: WorkflowTemplate[] }> {
+    const r = await this.pool.query<{
+      id: string
+      name: string
+      description: string
+      category: string
+      graph: WorkflowTemplate['graph']
+      created_at: Date | string
+    }>(
+      `SELECT id::text AS id, name, description, category, graph, created_at
+       FROM studio_workflow_templates WHERE user_id = $1 ORDER BY updated_at DESC LIMIT $2`,
+      [userId, WORKFLOW_BOUNDS.templates],
+    )
+    return {
+      builtins: [...BUILTIN_WORKFLOW_TEMPLATES],
+      mine: r.rows.map((row) => ({
+        id: row.id,
+        name: row.name,
+        description: row.description,
+        category: row.category,
+        builtin: false,
+        graph: row.graph,
+        createdAt: toIso(row.created_at),
+      })),
+    }
+  }
+
+  async saveTemplate(
+    userId: string,
+    input: { name: string; description?: string; category?: string; projectId?: string; graph?: WorkflowTemplate['graph'] },
+  ): Promise<WorkflowTemplate> {
+    const name = typeof input.name === 'string' ? input.name.trim().slice(0, 120) : ''
+    if (!name) throw badReq('请填写模板名称')
+    let graph = input.graph
+    if (!graph && input.projectId && UUID_RE.test(input.projectId)) {
+      const current = await this.getGraph(userId, input.projectId)
+      const refById = new Map(current.nodes.map((n, idx) => [n.id, `n${idx + 1}`]))
+      graph = {
+        nodes: current.nodes.map((n) => ({
+          refId: refById.get(n.id)!,
+          kind: n.kind,
+          label: n.label,
+          position: n.position,
+          config: n.config,
+          groupId: n.groupId,
+        })),
+        edges: current.edges
+          .filter((e) => refById.has(e.sourceNodeId) && refById.has(e.targetNodeId))
+          .map((e) => ({
+            sourceRef: refById.get(e.sourceNodeId)!,
+            sourcePort: e.sourcePort,
+            targetRef: refById.get(e.targetNodeId)!,
+            targetPort: e.targetPort,
+          })),
+      }
+    }
+    if (!graph || !Array.isArray(graph.nodes) || graph.nodes.length === 0) {
+      throw badReq('模板至少需要包含一个工作流节点')
+    }
+    const countRes = await this.pool.query<{ n: number }>(
+      'SELECT COUNT(*)::int AS n FROM studio_workflow_templates WHERE user_id = $1',
+      [userId],
+    )
+    if ((countRes.rows[0]?.n ?? 0) >= WORKFLOW_BOUNDS.templates) {
+      throw new HttpError(409, 'STUDIO_TEMPLATE_LIMIT', `最多保存 ${WORKFLOW_BOUNDS.templates} 个自定义模板`)
+    }
+    const id = randomUUID()
+    const desc = typeof input.description === 'string' ? input.description.trim().slice(0, 500) : ''
+    const cat = typeof input.category === 'string' && input.category.trim() ? input.category.trim().slice(0, 40) : 'custom'
+    const inserted = await this.pool.query<{ created_at: Date | string }>(
+      `INSERT INTO studio_workflow_templates(id, user_id, name, description, category, graph)
+       VALUES ($1, $2, $3, $4, $5, $6::jsonb) RETURNING created_at`,
+      [id, userId, name, desc, cat, JSON.stringify(graph)],
+    )
+    return {
+      id,
+      name,
+      description: desc,
+      category: cat,
+      builtin: false,
+      graph,
+      createdAt: toIso(inserted.rows[0]!.created_at),
+    }
+  }
+
+  async deleteTemplate(userId: string, templateId: string): Promise<void> {
+    if (!UUID_RE.test(templateId)) throw notFound()
+    const r = await this.pool.query(
+      'DELETE FROM studio_workflow_templates WHERE id = $1 AND user_id = $2',
+      [templateId, userId],
+    )
+    if (!r.rowCount) throw notFound()
+  }
+
+  async applyTemplate(
+    userId: string,
+    projectId: string,
+    templateId: string,
+    replace = true,
+  ): Promise<{ nodes: WorkflowNode[]; edges: WorkflowEdge[] }> {
+    const builtin = BUILTIN_WORKFLOW_TEMPLATES.find((t) => t.id === templateId)
+    let tpl: WorkflowTemplate | undefined = builtin
+    if (!tpl && UUID_RE.test(templateId)) {
+      const r = await this.pool.query<{
+        id: string
+        name: string
+        description: string
+        category: string
+        graph: WorkflowTemplate['graph']
+      }>(
+        'SELECT id::text AS id, name, description, category, graph FROM studio_workflow_templates WHERE id = $1 AND user_id = $2',
+        [templateId, userId],
+      )
+      if (r.rows[0]) tpl = { ...r.rows[0], builtin: false }
+    }
+    if (!tpl) throw notFound()
+
+    const current = await this.getGraph(userId, projectId)
+    const offsetY = replace || current.nodes.length === 0 ? 0 : Math.max(...current.nodes.map((n) => n.position.y), 0) + 280
+    const idByRef = new Map<string, string>()
+    const upsertNodes: WorkflowNodeUpsert[] = tpl.graph.nodes.map((n) => {
+      const id = randomUUID()
+      idByRef.set(n.refId, id)
+      return {
+        id,
+        kind: n.kind,
+        label: n.label,
+        position: { x: n.position.x, y: n.position.y + offsetY },
+        config: n.config,
+        groupId: n.groupId ?? null,
+      }
+    })
+    const upsertEdges: WorkflowEdgeUpsert[] = tpl.graph.edges
+      .filter((e) => idByRef.has(e.sourceRef) && idByRef.has(e.targetRef))
+      .map((e) => ({
+        sourceNodeId: idByRef.get(e.sourceRef)!,
+        sourcePort: e.sourcePort,
+        targetNodeId: idByRef.get(e.targetRef)!,
+        targetPort: e.targetPort,
+      }))
+
+    const out = await this.patchGraph(userId, projectId, {
+      deleteNodeIds: replace ? current.nodes.map((n) => n.id) : [],
+      upsertNodes,
+      upsertEdges,
+      autoStale: false,
+    })
+    return { nodes: out.nodes, edges: out.edges }
+  }
+
+  async listDirectorTurns(userId: string, projectId: string): Promise<DirectorTurnRecord[]> {
+    await this.ensureOwned(this.pool, userId, projectId)
+    const r = await this.pool.query<TurnDbRow>(
+      'SELECT * FROM studio_director_turns WHERE project_id = $1 ORDER BY created_at ASC LIMIT 80',
+      [projectId],
+    )
+    return r.rows.map(mapTurn)
+  }
+
+  async createDirectorTurn(input: {
+    projectId: string
+    userId: string
+    role: 'user' | 'assistant'
+    text: string
+    references?: DirectorReference[]
+    steps?: DirectorStep[]
+    status?: 'streaming' | 'done' | 'failed' | 'canceled'
+    model?: string
+  }): Promise<DirectorTurnRecord> {
+    const id = randomUUID()
+    const r = await this.pool.query<TurnDbRow>(
+      `INSERT INTO studio_director_turns(id, project_id, user_id, role, text, references_json, steps_json, status, model)
+       VALUES ($1,$2,$3,$4,$5,$6::jsonb,$7::jsonb,$8,$9) RETURNING *`,
+      [
+        id,
+        input.projectId,
+        input.userId,
+        input.role,
+        input.text.slice(0, 24000),
+        JSON.stringify(input.references ?? []),
+        JSON.stringify(input.steps ?? []),
+        input.status ?? 'done',
+        (input.model ?? '').slice(0, 80),
+      ],
+    )
+    return mapTurn(r.rows[0]!)
+  }
+
+  async updateDirectorTurn(
+    turnId: string,
+    patch: {
+      text?: string
+      steps?: DirectorStep[]
+      status?: 'streaming' | 'done' | 'failed' | 'canceled'
+      costCredits?: bigint
+      model?: string
+    },
+  ): Promise<void> {
+    await this.pool.query(
+      `UPDATE studio_director_turns
+       SET text = COALESCE($2, text),
+           steps_json = COALESCE($3::jsonb, steps_json),
+           status = COALESCE($4, status),
+           cost_credits = COALESCE($5, cost_credits),
+           model = COALESCE($6, model),
+           updated_at = NOW()
+       WHERE id = $1`,
+      [
+        turnId,
+        patch.text !== undefined ? patch.text.slice(0, 24000) : null,
+        patch.steps !== undefined ? JSON.stringify(patch.steps) : null,
+        patch.status ?? null,
+        patch.costCredits !== undefined ? patch.costCredits.toString() : null,
+        patch.model !== undefined ? patch.model.slice(0, 80) : null,
+      ],
+    )
+  }
+}

@@ -15,6 +15,8 @@ import unittest
 from unittest.mock import patch
 sys.dont_write_bytecode = True
 REPO = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(REPO / 'scripts/lib'))
+from deployV5Source import read_deploy_v5_source
 spec = importlib.util.spec_from_file_location('commercial_policy', REPO / 'scripts/lib/v5-commercial-release-policy.py')
 m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
 
@@ -615,7 +617,7 @@ commercial_policy_keep_failed "$ORIGINAL_RC"
                 self.assertEqual(calls.read_text().splitlines(), wanted)
 
     def test_actual_outer_propagates_typed_saga_rc_without_old_plugin_reopen(self):
-        source=(REPO/'scripts/deploy-v5.sh').read_text()
+        source=read_deploy_v5_source(REPO)
         begin=source.index('  if [[ "$hc_any" == 1 ]]; then\n    if activate_runtime_tuple;')
         end=source.index('  local egress_switched=',begin)
         block=source[begin:end]
@@ -631,7 +633,7 @@ require_mutation_lease_for_compensation(){ echo UNEXPECTED_OLD_PLUGIN; return 0;
             self.assertNotIn('UNEXPECTED_OLD_PLUGIN',result.stdout)
 
     def test_actual_outer_validation_does_not_enter_legacy_compensation(self):
-        source=(REPO/'scripts/deploy-v5.sh').read_text();begin=source.index('  if [[ -n "$validation_failure" ]]; then\n    commercial_policy_failure')
+        source=read_deploy_v5_source(REPO);begin=source.index('  if [[ -n "$validation_failure" ]]; then\n    commercial_policy_failure')
         end=source.index('  if [[ "$DEFER_KNOWLEDGE_PLANET_UPGRADE" == 1 ]]; then\n    echo "  ✓ setup-first',begin)
         block=source[begin:end]
         for rc in [78,79,86]:

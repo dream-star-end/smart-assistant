@@ -25,6 +25,11 @@ import { DraftBlock, OutlineBlock, SourcesBlock } from "./TextBlocks";
 import { BrowserHandoffBlock, CitationsBlock, DeliverablesBlock, GovernanceApprovalSlot, RunbookBlock } from "./WorkBlocks";
 import { FlashcardsBlock, PromptTemplateBlock, StoryboardBlock } from "./StudioBlocks";
 import {
+  STUDIO_WORKFLOW_WAIT_FOR_COMPLETE,
+  hasStudioWorkflowContent,
+  renderStudioWorkflowSpec,
+} from "./StudioWorkflowBlocks";
+import {
   CalloutBlock,
   ChoiceBlock,
   CompareBlock,
@@ -40,7 +45,10 @@ import { BodyMarkdown, CopyButton, Skeleton } from "./shell";
 import { specToMarkdown } from "./toMarkdown";
 
 /** 这些组件要等内容完整才渲染(交互依赖完整数据);流式期间显示骨架。 */
-const WAIT_FOR_COMPLETE = new Set(["calculator", "choice", "suggestions", "callout", "quiz", "form", "recipe", "runbook", "prompt_template", "storyboard", "flashcards", "browser_handoff", "governance_approval", "kline", "intraday", "blog_draft", "blog_status", "blog_published"]);
+const WAIT_FOR_COMPLETE = new Set([
+  "calculator", "choice", "suggestions", "callout", "quiz", "form", "recipe", "runbook", "prompt_template", "storyboard", "flashcards", "browser_handoff", "governance_approval", "kline", "intraday", "blog_draft", "blog_status", "blog_published",
+  ...STUDIO_WORKFLOW_WAIT_FOR_COMPLETE,
+]);
 
 function renderV2Spec(spec: V2Spec, p: { notes: string[]; streaming: boolean; nested?: boolean }, readOnly?: boolean): ReactNode {
   switch (spec.type) {
@@ -187,6 +195,13 @@ export function renderSpec(spec: IuiSpec, notes: string[], streaming: boolean, r
       return <BlogStatusBlock spec={spec} {...p} readOnly={readOnly} />;
     case "blog_published":
       return <BlogPublishedBlock spec={spec} {...p} readOnly={readOnly} />;
+    case "studio_workflow_patch":
+    case "studio_node_inspector":
+    case "studio_take_compare":
+    case "studio_storyboard_pro":
+    case "studio_run_console":
+    case "studio_asset_picker":
+      return renderStudioWorkflowSpec(spec, p, readOnly);
     default:
       return renderV2Spec(spec, p, readOnly);
   }
@@ -268,6 +283,13 @@ function hasContent(spec: IuiSpec): boolean {
     case "blog_status":
     case "blog_published":
       return spec.id.length > 0;
+    case "studio_workflow_patch":
+    case "studio_node_inspector":
+    case "studio_take_compare":
+    case "studio_storyboard_pro":
+    case "studio_run_console":
+    case "studio_asset_picker":
+      return hasStudioWorkflowContent(spec);
     default:
       return hasV2Content(spec);
   }

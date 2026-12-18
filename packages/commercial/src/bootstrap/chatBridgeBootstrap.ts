@@ -21,11 +21,21 @@ import {
   expireGrokRouteContextByLease,
 } from "../account-pool/groups.js";
 import { renewCodexRouteContext } from "../account-pool/codexRouteRenewal.js";
+import type { AccountHealthTracker } from "../account-pool/health.js";
 import { accountPoolChannelFor } from "../account-pool/poolCandidates.js";
 import {
+  type AccountQuotaSnapshot,
+  QUOTA_HARD_EXHAUSTED_PCT,
+  isQuotaHardExhausted,
+  isQuotaSoftBackedOff,
+  sqlQuotaBelow,
+} from "../account-pool/quota.js";
+import {
   ContainerStaleBindingError,
+  parseQuotaBackoffPctEnv,
   pickCodexAccountForBindingInTx,
   type AccountScheduler,
+  type PickedCodexBinding,
 } from "../account-pool/scheduler.js";
 import {
   createSelfhostCrossPoolFallbackSelector,
@@ -290,18 +300,25 @@ export function createCodexBindingHandle(deps: {
         | null;
       const desiredGroupId = groupId ?? null;
       const result: AcquireResult = await tx<AcquireResult>(async (client) => {
-        const lookup = await client.query<{
-          account_id: string | null;
-          account_status: string | null;
-          account_group_id: string | null;
-          state: string;
-          container_internal_id: string | null;
-          host_uuid: string | null;
-          age_seconds: string;
-        }>(
+        const lookup = await client.query<
+          {
+            account_id: string | null;
+            account_status: string | null;
+            account_group_id: string | null;
+            state: string;
+            container_internal_id: string | null;
+            host_uuid: string | null;
+            age_seconds: string;
+          } & AccountQuotaSnapshot
+        >(
           `SELECT ac.codex_account_id::text AS account_id,
                   ca.status AS account_status,
                   ca.group_id::text AS account_group_id,
+                  ca.quota_5h_pct,
+                  ca.quota_5h_resets_at,
+                  ca.quota_7d_pct,
+                  ca.quota_7d_resets_at,
+                  ca.quota_updated_at,
                   ac.state AS state,
                   ac.container_internal_id AS container_internal_id,
                   ac.host_uuid AS host_uuid,
@@ -318,13 +335,14 @@ export function createCodexBindingHandle(deps: {
         if (row.account_id === null) {
           const channel = accountPoolChannelFor("codex");
           const hasGroup = desiredGroupId !== undefined && desiredGroupId !== null;
+          const quotaBelowHardSql = sqlQuotaBelow(QUOTA_HARD_EXHAUSTED_PCT);
           const [poolSql, poolParams] = channel !== null
             ? hasGroup
-              ? [`SELECT count(*)::text AS cnt FROM claude_accounts WHERE status = 'active' AND provider = $1 AND runtime_channel = $2 AND group_id = $3`, ["codex", channel, String(desiredGroupId)]]
-              : [`SELECT count(*)::text AS cnt FROM claude_accounts WHERE status = 'active' AND provider = $1 AND runtime_channel = $2`, ["codex", channel]]
+              ? [`SELECT count(*)::text AS cnt FROM claude_accounts WHERE status = 'active' AND provider = $1 AND runtime_channel = $2 AND group_id = $3 AND ${quotaBelowHardSql}`, ["codex", channel, String(desiredGroupId)]]
+              : [`SELECT count(*)::text AS cnt FROM claude_accounts WHERE status = 'active' AND provider = $1 AND runtime_channel = $2 AND ${quotaBelowHardSql}`, ["codex", channel]]
             : hasGroup
-              ? [`SELECT count(*)::text AS cnt FROM claude_accounts WHERE status = 'active' AND provider = $1 AND group_id = $2`, ["codex", String(desiredGroupId)]]
-              : [`SELECT count(*)::text AS cnt FROM claude_accounts WHERE status = 'active' AND provider = $1`, ["codex"]];
+              ? [`SELECT count(*)::text AS cnt FROM claude_accounts WHERE status = 'active' AND provider = $1 AND group_id = $2 AND ${quotaBelowHardSql}`, ["codex", String(desiredGroupId)]]
+              : [`SELECT count(*)::text AS cnt FROM claude_accounts WHERE status = 'active' AND provider = $1 AND ${quotaBelowHardSql}`, ["codex"]];
           const poolCount = await client.query<{ cnt: string }>(poolSql, poolParams);
           if (Number(poolCount.rows[0]?.cnt ?? "0") === 0) return null;
           const ageSec = Number(row.age_seconds ?? "0");
@@ -354,15 +372,40 @@ export function createCodexBindingHandle(deps: {
             hostUuid: row.host_uuid,
           };
         }
+        let picked: PickedCodexBinding | null = null;
         if (
           row.account_status === "active" &&
           (desiredGroupId === null || row.account_group_id === desiredGroupId)
         ) {
-          return { kind: "active", account_id: BigInt(row.account_id) };
+          const currentAccountId = BigInt(row.account_id);
+          const hardExhausted = isQuotaHardExhausted(row);
+          const softBackedOff =
+            !hardExhausted && isQuotaSoftBackedOff(row, parseQuotaBackoffPctEnv());
+          if (!hardExhausted && !softBackedOff) {
+            return { kind: "active", account_id: currentAccountId };
+          }
+          if (softBackedOff) {
+            picked = await pickCodexAccountForBindingInTx(client, String(containerId), {
+              groupId: desiredGroupId ?? row.account_group_id ?? null,
+              onlyUnderBackoff: true,
+              excludeAccountId: currentAccountId,
+            });
+            if (!picked) {
+              // 池内无更好的 <95% 候选且当前账号 <100% → 保持现有绑定,避免单号 96% 误报池空。
+              return { kind: "active", account_id: currentAccountId };
+            }
+          }
         }
-        const picked = await pickCodexAccountForBindingInTx(client, String(containerId), {
-          groupId: desiredGroupId,
-        });
+        if (!picked) {
+          picked = await pickCodexAccountForBindingInTx(client, String(containerId), {
+            groupId: desiredGroupId,
+            excludeAccountId:
+              row.account_status === "active" &&
+              (desiredGroupId === null || row.account_group_id === desiredGroupId)
+                ? BigInt(row.account_id)
+                : undefined,
+          });
+        }
         if (!picked) {
           throw new Error(`codex pool empty during lazy migrate for container ${containerId}`);
         }
@@ -476,6 +519,8 @@ export function createCommercialUserChatBridge(deps: {
   codexBinding: CodexBindingHandle | undefined;
   createCommercialCodexRoute: Parameters<typeof createUserChatBridge>[0]["createCodexRoute"];
   scheduler: AccountScheduler;
+  healthTracker?: Pick<AccountHealthTracker, "applyOutcome">;
+  triggerCodexDisableFanout?: (accountId: bigint) => void;
   redis?: TurnMilestoneRedisClient;
   preCheckRedis: PreCheckRedis;
   selfHostUuid: string | undefined;
@@ -512,6 +557,7 @@ export function createCommercialUserChatBridge(deps: {
       modelCatalogCache: deps.modelCatalogCache,
     }),
     containerLinkEnabled: deps.containerLinkOn,
+    codexPersistentEnabled: isSelfhostV5,
     imageHandoffEnabled: isSelfhostV5 && !!deps.v3Deps?.imageHandoff,
     chatIngress: selfhostChatIngress(isSelfhostV5, deps.env.OC_SLOT),
     containerLinkToolBrokerEnabled: isSelfhostV5,
@@ -655,6 +701,8 @@ export function createCommercialUserChatBridge(deps: {
       deps.scheduler.releaseCodexSlot(accountId, slotId);
     },
     pgPool: getPool(),
+    healthTracker: deps.healthTracker,
+    triggerCodexDisableFanout: deps.triggerCodexDisableFanout,
     onTaskFinal: deps.onTaskFinal,
     redis: deps.redis,
     preCheckRedis: deps.preCheckRedis,

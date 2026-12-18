@@ -1,0 +1,89 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="referrer" content="no-referrer">
+  <title>从简 · 真机调试</title>
+  <link rel="stylesheet" href="/lab.css">
+  <script defer src="/lab.js"></script>
+</head>
+<body>
+  <main>
+    <header>
+      <div><small>CLARVY　/　APPKIT</small><h1>真机调试</h1></div>
+      <div class="row"><span id="time" aria-label="剩余时间">--:--</span>
+        <button id="end" class="end" disabled>结束会话</button></div>
+    </header>
+    <div class="layout">
+      <section class="stage" aria-label="设备画面">
+        <div class="strip"><strong id="mode">未预览</strong><span>本机 · 最多 2 帧 / 秒</span></div>
+        <div id="screen">
+          <div id="blank"><div class="phone" aria-hidden="true"></div><strong id="hint">等待连接</strong>
+            <p>先在手机上打开目标应用，再开始预览。</p></div>
+        </div>
+        <div class="toolbar">
+          <button id="preview" class="primary" disabled>开始预览</button>
+          <button id="control" aria-pressed="false" disabled>允许操作</button>
+          <button id="back" disabled>返回</button>
+        </div>
+        <p id="notice" role="status">正在读取本机会话…</p>
+      </section>
+      <aside>
+        <section>
+          <div class="strip"><h2>目标应用</h2><span id="state">未连接</span></div>
+          <dl>
+            <dt>系统</dt><dd id="os">—</dd>
+            <dt>设备</dt><dd id="device">—</dd>
+            <dt>包名</dt><dd id="app">—</dd>
+          </dl>
+          <div class="row">
+            <button id="launch" disabled>启动应用</button><button id="refresh" disabled>检查连接</button>
+          </div>
+          <details id="installer" hidden>
+            <summary>安装测试包</summary>
+            <p>仅限这台设备，不覆盖已安装的应用。请核对构建记录和下方文件摘要。</p>
+            <small id="size"></small><code id="digest"></code>
+            <label><input id="agree" type="checkbox">已核对包名与摘要，授权本次安装</label>
+            <button id="install" disabled>确认安装</button>
+          </details>
+        </section>
+        <section id="scenario" aria-label="自动回归">
+          <div class="strip"><h2>自动回归</h2><small id="stepCount">0 / 10 步</small></div>
+          <p>在正常版本录制无害操作。结束时保存画面中间 80% 的校验值，不保存截图。动态内容或分辨率变化会影响比对。</p>
+          <div class="row">
+            <button id="recordPlan" disabled>开始录制</button>
+            <button id="finishPlan" disabled>结束并设检查点</button>
+            <button id="erasePlan" disabled>清空</button>
+          </div>
+          <ol id="steps"></ol>
+          <label><input type="checkbox" id="consentPlan" disabled>已恢复起点并逐步核对，授权本轮回放。严禁包含支付、删除、授权、输入机密等敏感操作。</label>
+          <div class="row">
+            <button class="primary" id="playPlan" disabled>确认回放</button>
+            <button id="haltPlan" class="end" hidden>停止回放</button>
+            <button id="testReport" disabled>下载脱敏结果</button>
+          </div>
+          <p id="testMessage" role="status">请开始预览并允许操作。最多 9 个动作及 1 个检查点。</p>
+          <details>
+            <summary>跨会话回归 · 本机用例</summary>
+            <p>用例含包名、坐标和校验值，仅限本机保存。只导入你本人录制的文件，不要发给 AI。</p>
+            <div class="row">
+              <button id="savePlan" disabled>保存用例</button>
+              <button id="loadPlan" disabled>导入用例</button>
+              <input id="planFile" type="file" hidden accept=".json">
+            </div>
+          </details>
+        </section>
+        <section>
+          <div class="strip"><h2>运行诊断</h2><button id="diag" disabled>查看诊断</button></div>
+          <p id="report" role="status">按需读取目标进程的错误计数，不展示原始日志。</p>
+        </section>
+        <div class="note">
+          <strong>只在本机调试</strong>
+          <p>请关闭手机敏感通知。允许操作后，在画面内点按或拖动会直接控制设备。失焦、切换标签页或暂停预览会清屏并关闭操作。</p>
+        </div>
+      </aside>
+    </div>
+  </main>
+</body>
+</html>

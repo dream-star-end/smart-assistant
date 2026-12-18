@@ -23,20 +23,21 @@ import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { afterEach, describe, test } from 'node:test'
 import { fileURLToPath } from 'node:url'
+import { readDeployV5Source } from '../lib/deployV5Source.js'
+import { readDeploySelfhostSource } from '../lib/deploySelfhostSource.js'
 
 const here = path.dirname(fileURLToPath(import.meta.url))
 const root = path.resolve(here, '../..')
 const deploy = path.join(root, 'scripts/deploy-v5.sh')
 const artifactHelpers = path.join(root, 'scripts/lib/v5-release-artifacts.sh')
 async function readDeployWithArtifactHelpers(): Promise<string> {
-  const entry = await readFile(deploy, 'utf8')
+  const entry = await readDeployV5Source(root)
   const wire = 'source "$SCRIPT_DIR/lib/v5-release-artifacts.sh"'
   assert.equal(entry.split(wire).length, 2, 'entry must source the real artifact helper exactly once')
   return entry.replace(wire, await readFile(artifactHelpers, 'utf8'))
 }
 
 const commercialPolicy = path.join(root, 'scripts/lib/v5-commercial-release-policy.sh')
-const selfhostDeploy = path.join(root, 'scripts/deploy-v5-selfhost.sh')
 const branchPolicy = path.join(root, 'scripts/v5-branch-policy.sh')
 const deploySurfaceCheck = path.join(root, 'scripts/v5-deploy-surface-check.mjs')
 const e2eJourney = path.join(root, 'scripts/v5-e2e-journey-canary.mjs')
@@ -516,7 +517,7 @@ describe('V5 P3 preserved runtime tuple surface gate', () => {
   })
 
   test('deploy integration rejects tuple drift before authorization/debt or any other canary mutation', async () => {
-    const source = await readFile(deploy, 'utf8')
+    const source = await readDeployV5Source(root)
     const canaryStart = source.indexOf('\ncanary() {')
     const canary = source.slice(canaryStart, source.indexOf('\n# 内部账号 allowlist', canaryStart))
     const guard = canary.indexOf('assert_p3_preserved_tuple_matches_candidate')
@@ -1090,7 +1091,7 @@ describe('V5 durable development release queue', () => {
   })
 
   test('deploy mode classification is default-closed and queue gate precedes every production side effect', async () => {
-    const source = await readFile(deploy, 'utf8')
+    const source = await readDeployV5Source(root)
     const exempt = [
       'smoke',
       'baseline-census',
@@ -1173,7 +1174,7 @@ describe('V5 durable development release queue', () => {
     //   · deploy 按 pinned 显式取源(否则放宽 assert 就等于允许发出未 pin 的代码)。
     // 只留一半是净损失,所以这条测试把两半锁在一起。
     const queueSrc = await readFile(releaseQueue, 'utf8')
-    const deploySrc = await readFile(deploy, 'utf8')
+    const deploySrc = await readDeployV5Source(root)
 
     assert.match(
       queueSrc,
@@ -1655,7 +1656,7 @@ async function caddyRemoteFixture() {
 describe('v5 release safety lanes', () => {
   test('Knowledge Planet Plugin is noninteractively gated before activation and seeded only after full smoke', async () => {
     const [source, seedSource] = await Promise.all([
-      readFile(deploy, 'utf8'),
+      readDeployV5Source(root),
       readFile(knowledgePlanetSeed, 'utf8'),
     ])
     const start = source.indexOf('\ndeploy() {')
@@ -1777,7 +1778,7 @@ describe('v5 release safety lanes', () => {
 
   test('Weibo Plugin is noninteractively gated like Knowledge Planet and never consumes cookies on deploy', async () => {
     const [source, seedSource] = await Promise.all([
-      readFile(deploy, 'utf8'),
+      readDeployV5Source(root),
       readFile(weiboSeed, 'utf8'),
     ])
     const start = source.indexOf('\ndeploy() {')
@@ -1945,7 +1946,7 @@ describe('v5 release safety lanes', () => {
 
   test('Knowledge Planet setup-first deploy is race-guarded, repeat-safe, and skips the v1.1 seed', async () => {
     const [source, seedSource] = await Promise.all([
-      readFile(deploy, 'utf8'),
+      readDeployV5Source(root),
       readFile(knowledgePlanetSeed, 'utf8'),
     ])
     const start = source.indexOf('\ndeploy() {')
@@ -2282,7 +2283,7 @@ describe('v5 release safety lanes', () => {
     assert.notEqual(forbiddenGap.status, 0)
     assert.match(forbiddenGap.stderr, /skill manifest mismatch/)
 
-    const source = await readFile(deploy, 'utf8')
+    const source = await readDeployV5Source(root)
     const prepare = source.match(/prepare_live_baseline_safety\(\) \{([\s\S]*?)\n\}/)?.[1] ?? ''
     assert.match(prepare, /harden_legacy_release_baseline "\$live_release"/)
     assert.match(prepare, /assert_legacy_release_baseline_security "\$live_release"/)
@@ -2400,7 +2401,7 @@ describe('v5 release safety lanes', () => {
     )
     assert.equal(legacyOld.status, 0, legacyOld.stderr)
 
-    const source = await readFile(deploy, 'utf8')
+    const source = await readDeployV5Source(root)
     const helper =
       source.match(/serving_release_uses_legacy_baseline\(\) \{([\s\S]*?)\n\}/)?.[1] ?? ''
     assert.match(helper, /BUILT_RELEASE/)
@@ -2475,7 +2476,7 @@ describe('v5 release safety lanes', () => {
       }) + '\n',
     )
 
-    const source = await readFile(deploy, 'utf8')
+    const source = await readDeployV5Source(root)
     const helper =
       source.match(/serving_release_uses_legacy_baseline\(\) \{([\s\S]*?)\n\}/)?.[1] ?? ''
     assert.match(helper, /sourceCommit/)
@@ -2512,7 +2513,7 @@ describe('v5 release safety lanes', () => {
   test('baseline release/config guards cover build, slots, smoke, canary and rollback activation', async () => {
     const [source, overrides, unitA, unitB, portGuardSocket, portGuardService, indexSource] =
       await Promise.all([
-        readFile(deploy, 'utf8'),
+        readDeployV5Source(root),
         readFile(v5Overrides, 'utf8'),
         readFile(v5UnitA, 'utf8'),
         readFile(v5UnitB, 'utf8'),
@@ -3050,7 +3051,7 @@ describe('v5 release safety lanes', () => {
     })
 
     test('deploy main flow wires the gate right after the pre-lease CI green gate', async () => {
-      const body = await readFile(deploy, 'utf8')
+      const body = await readDeployV5Source(root)
       assert.match(
         body,
         /maybe_run_ci_green_gate_for_mode \|\| exit 1\n[^\n]*\nassert_egress_surface_covered \|\| exit 1/,
@@ -3061,7 +3062,7 @@ describe('v5 release safety lanes', () => {
 
   test('production smoke allowlist covers every explicitly v5-owned leader scheduler', async () => {
     const [deploySource, indexSource] = await Promise.all([
-      readFile(deploy, 'utf8'),
+      readDeployV5Source(root),
       readFile(commercialIndex, 'utf8'),
     ])
     const smokeBody = deploySource.match(/smoke\(\) \{([\s\S]*?)\n\}\n\n# ─+ bootstrap/)?.[1] ?? ''
@@ -3098,7 +3099,7 @@ describe('v5 release safety lanes', () => {
   })
 
   test('maintenance lifecycle uses one cleanup trap and locked schema+nonce clear', async () => {
-    const source = await readFile(deploy, 'utf8')
+    const source = await readDeployV5Source(root)
     assert.equal((source.match(/trap cleanup_deploy_process EXIT/g) ?? []).length, 1)
     assert.doesNotMatch(source, /trap 'rm -f .*DEPLOY_LOCK.*holder.*' EXIT/)
     assert.match(source, /exec 9>"\$lock"; flock -x 9/)
@@ -3133,7 +3134,7 @@ describe('v5 release safety lanes', () => {
       .filter((version) => version >= metadata.minimumRequiredMigration)
       .sort()
     assert.deepEqual(metadata.requiredMigrations, expected)
-    const source = await readFile(deploy, 'utf8')
+    const source = await readDeployV5Source(root)
     const gateAt = source.indexOf('assert_repo_required_migrations || exit 1')
     const dispatchAt = source.indexOf('case "$MODE" in', gateAt)
     assert.ok(gateAt > 0 && dispatchAt > gateAt, '统一迁移门必须在模式 dispatch 前')
@@ -3687,7 +3688,7 @@ exec(compile(source, "<actual-release-artifact-digest>", "exec"), dict(__name__=
   })
 
   test('pinned release runs the lossless writer/reader anchor contract before publication', async () => {
-    const source = await readFile(deploy, 'utf8')
+    const source = await readDeployV5Source(root)
     assert.match(
       source,
       /cd '\$staging' && npx --no-install tsx scripts\/check-v5-lossless-anchor-contract\.ts/,
@@ -3703,7 +3704,7 @@ exec(compile(source, "<actual-release-artifact-digest>", "exec"), dict(__name__=
       scripts: Record<string, string>
     }
     assert.match(pkg.scripts.typecheck, /typecheck --workspace packages\/web-react/)
-    const source = await readFile(deploy, 'utf8')
+    const source = await readDeployV5Source(root)
     assert.doesNotMatch(source, /cd '\$staging\/packages\/web-react' && npx vite build/)
     assert.doesNotMatch(source, /cd '\$REPO_ROOT\/packages\/web-react' && npx vite build/)
     assert.match(
@@ -3738,7 +3739,7 @@ exec(compile(source, "<actual-release-artifact-digest>", "exec"), dict(__name__=
   })
 
   test('0151 application-role privilege gate covers every runtime object before dispatch and smoke', async () => {
-    const source = await readFile(deploy, 'utf8')
+    const source = await readDeployV5Source(root)
     const body = source.match(/assert_0151_runtime_privileges\(\) \{([\s\S]*?)\n\}/)?.[1] ?? ''
     for (const object of [
       'product_friction_events',
@@ -3833,7 +3834,7 @@ exec(compile(source, "<actual-release-artifact-digest>", "exec"), dict(__name__=
   })
 
   test('finalize/abort verify the target before irreversible state changes', async () => {
-    const source = await readFile(deploy, 'utf8')
+    const source = await readDeployV5Source(root)
     const finalizeBody =
       source.match(/finalize_run_steps\(\) \{([\s\S]*?)\n\}\n\n# ═+ lane: --abort/)?.[1] ?? ''
     const expectedAt = finalizeBody.indexOf('candidate release oc-build 权威')
@@ -3883,7 +3884,7 @@ exec(compile(source, "<actual-release-artifact-digest>", "exec"), dict(__name__=
   })
 
   test('target migration readiness is scoped to offline activation only', async () => {
-    const source = await readFile(deploy, 'utf8')
+    const source = await readDeployV5Source(root)
     assert.match(source, /activate_staged_inner\(\)[\s\S]*assert_gpt56_migration_ready/)
     assert.match(source, /activate_staged_inner\(\)[\s\S]*install_cutover_target_image_env/)
     const deployBody = source.match(/deploy\(\) \{([\s\S]*?)\n\}/)?.[1] ?? ''
@@ -3983,7 +3984,7 @@ exec(compile(source, "<actual-release-artifact-digest>", "exec"), dict(__name__=
   })
 
   test('step-5 compat floor is irreversible and guards every activation path', async () => {
-    const source = await readFile(deploy, 'utf8')
+    const source = await readDeployV5Source(root)
     // 地板挂在**全部**激活/回滚路径:传统激活、hotcfg tuple、tuple 回滚、P3 candidate。
     for (const fn of ['activate_release', 'activate_runtime_tuple', 'rollback_runtime_tuple', 'canary']) {
       const functionSource = fn === 'activate_runtime_tuple' ? await readFile(commercialPolicy, 'utf8') : source
@@ -4299,7 +4300,7 @@ exec(compile(source, "<actual-release-artifact-digest>", "exec"), dict(__name__=
   })
 
   test('browser storage floor runs before live traffic, maintenance, and symlink mutations', async () => {
-    const source = await readFile(deploy, 'utf8')
+    const source = await readDeployV5Source(root)
     const activate = source.slice(
       source.indexOf('activate_release() {'),
       source.indexOf('\n# 传统 deploy/rollback', source.indexOf('activate_release() {')),
@@ -4373,7 +4374,7 @@ exec(compile(source, "<actual-release-artifact-digest>", "exec"), dict(__name__=
     assert.notEqual(invoke('true', 'incapable').status, 0)
     assert.notEqual(invoke('error', 'incapable').status, 0, 'unknown DB state must fail closed')
 
-    const source = await readFile(deploy, 'utf8')
+    const source = await readDeployV5Source(root)
     const runtimeLibSource = await readFile(
       path.join(root, 'scripts/v5-runtime-release-lib.sh'),
       'utf8',
@@ -4599,7 +4600,7 @@ exec(compile(source, "<actual-release-artifact-digest>", "exec"), dict(__name__=
   })
 
   test('lossless floor covers canary first-write race, abort, and actual runtime tuples', async () => {
-    const source = await readFile(deploy, 'utf8')
+    const source = await readDeployV5Source(root)
     const runtimeLib = await readFile(path.join(root, 'scripts/v5-runtime-release-lib.sh'), 'utf8')
     const canaryMatrix = source.slice(
       source.indexOf('capability_matrix_preflight()'),
@@ -4750,7 +4751,7 @@ exec(compile(source, "<actual-release-artifact-digest>", "exec"), dict(__name__=
   })
 
   test('model-authority operations pin the stable P3 active lane', async () => {
-    const source = await readFile(deploy, 'utf8')
+    const source = await readDeployV5Source(root)
     const egressUnit = await readFile(
       path.join(root, 'deploy/v5/openclaude-v5-egress.service'),
       'utf8',
@@ -5074,7 +5075,7 @@ exec(compile(source, "<actual-release-artifact-digest>", "exec"), dict(__name__=
       )
     }
 
-    const source = await readFile(deploy, 'utf8')
+    const source = await readDeployV5Source(root)
     const preflight = source.slice(
       source.indexOf('assert_target_runtime_image_ready()'),
       source.indexOf(
@@ -5106,7 +5107,7 @@ exec(compile(source, "<actual-release-artifact-digest>", "exec"), dict(__name__=
     const meta = JSON.parse(
       await readFile(path.join(root, 'deploy/v5/release-metadata.json'), 'utf8'),
     )
-    const source = await readFile(deploy, 'utf8')
+    const source = await readDeployV5Source(root)
     const buildRuntimeStart = source.indexOf('build_runtime_release()')
     const buildRuntimeEnd = source.indexOf('\n# ── 3. activate_runtime_tuple', buildRuntimeStart)
     assert.ok(meta.requiredMigrations.includes('0143_model_catalog'))
@@ -5207,7 +5208,7 @@ exec(compile(source, "<actual-release-artifact-digest>", "exec"), dict(__name__=
     assert.match(zeroRevisionDowngrade.stderr, /不可逆 direct turn timeline 降级/)
     assert.doesNotMatch(zeroRevisionDowngrade.stdout + zeroRevisionDowngrade.stderr, /STOP|RESTART/)
 
-    const source = await readFile(deploy, 'utf8')
+    const source = await readDeployV5Source(root)
     const prepareBody = source.slice(
       source.indexOf('prepare_direct_turn_timeline_activation()'),
       source.indexOf(
@@ -5548,7 +5549,7 @@ exec(compile(source, "<actual-release-artifact-digest>", "exec"), dict(__name__=
   })
 
   test('authority enable is fail-closed: egress enforces before master starts signing', async () => {
-    const source = await readFile(deploy, 'utf8')
+    const source = await readDeployV5Source(root)
     const body = source.match(/enable_model_authority\(\) \{([\s\S]*?)\n\}/)?.[1] ?? ''
     const egressRestart = body.indexOf('egress_restart_in_place')
     const enforceProbe = body.indexOf('wait_for_model_authority_egress_ready true')
@@ -6217,7 +6218,7 @@ esac`)
   })
 
   test('authority cutover is evidence-bound and linearized on observation + epoch locks', async () => {
-    const source = await readFile(deploy, 'utf8')
+    const source = await readDeployV5Source(root)
     const proxySource = await readFile(anthropicProxy, 'utf8')
     const enableStart = source.indexOf('enable_model_authority()')
     const enableEnd = source.indexOf('disable_model_authority()', enableStart)
@@ -6258,7 +6259,7 @@ esac`)
   })
 
   test('selfhost model-authority marker is post-smoke, exact-tuple, deploy-role and DB-first', async () => {
-    const source = await readFile(selfhostDeploy, 'utf8')
+    const source = await readDeploySelfhostSource(root)
     const markerStart = source.indexOf('persist_selfhost_model_authority_cutover()')
     const markerEnd = source.indexOf('\ncmd_cutover()', markerStart)
     assert.ok(markerStart > 0 && markerEnd > markerStart)
@@ -6706,7 +6707,7 @@ persist_selfhost_model_authority_cutover /not-used`,
     )
     assert.equal(missingUnit.status, 0, missingUnit.stderr || missingUnit.stdout)
 
-    const source = await readFile(deploy, 'utf8')
+    const source = await readDeployV5Source(root)
     const startBody = source.match(/start_candidate_unit_and_wait\(\) \{([\s\S]*?)\n\}/)?.[1] ?? ''
     assert.match(startBody, /wait_for_candidate_ready "\$cand" 90/)
     assert.doesNotMatch(startBody, /run "sleep 4"/)
@@ -7310,7 +7311,7 @@ describe('v5 host monitor independent atomic installer', () => {
   })
 
   test('official mode is wired through the shared mutation locks without selecting an A/B slot', async () => {
-    const source = await readFile(deploy, 'utf8')
+    const source = await readDeployV5Source(root)
     assert.match(source, /--install-monitor\) MODE="install-monitor"/)
     assert.match(source, /install-monitor\) install_v5_host_monitor/)
     const start = source.indexOf('install_v5_host_monitor()')
@@ -7943,7 +7944,7 @@ describe('v5 monitor deploy_state serving lanes', () => {
 
 describe('v5 selfheal batch1b lock/lease hardening (F6/F7)', () => {
   test('remote mutation holder watches the kernel parent instead of orphaning sleep', async () => {
-    const source = await readFile(deploy, 'utf8')
+    const source = await readDeployV5Source(root)
     const start = source.indexOf('remote_script="mkdir -p -m 700')
     const end = source.indexOf('\n  if [[ -n "${OC_V5_DEPLOY_LOCK_FD:-}"', start)
     assert.ok(start >= 0 && end > start, '未找到 production-mutation remote holder')
@@ -8584,7 +8585,7 @@ describe('v5 selfheal batch1b lock/lease hardening (F6/F7)', () => {
   })
 
   test('reclaim-mutation-lease is read-only rescue: skips every write-fence and the global lease', async () => {
-    const source = await readFile(deploy, 'utf8')
+    const source = await readDeployV5Source(root)
     // 子命令入口 + dispatch 存在
     assert.match(source, /--reclaim-mutation-lease\) MODE="reclaim-mutation-lease"/)
     assert.match(source, /reclaim-mutation-lease\) reclaim_production_mutation_lease/)
@@ -8720,7 +8721,7 @@ wait $!
   })
 
   test('F6: inherited deploy-lock fd uses probe-then-relock (rejects unlocked liar)', async () => {
-    const source = await readFile(deploy, 'utf8')
+    const source = await readDeployV5Source(root)
     // 继承锁 FD 分支:从 `if [[ -n "${OC_V5_DEPLOY_LOCK_FD:-}" ]]; then` 到 else 分支起点 `exec 8>"$DEPLOY_LOCK"`。
     const start = source.indexOf('if [[ -n "${OC_V5_DEPLOY_LOCK_FD:-}" ]]; then')
     const end = source.indexOf('exec 8>"$DEPLOY_LOCK"', start)
@@ -8765,7 +8766,7 @@ wait $!
   })
 
   test('F7: mutation-lease deactivation covered on compensation + emergency/staged flips', async () => {
-    const source = await readFile(deploy, 'utf8')
+    const source = await readDeployV5Source(root)
     // helper 已定义；失锁后禁止自动重取并猜测 saga 阶段，更不能无 lease 补偿。
     assert.match(source, /require_mutation_lease_for_compensation\(\) \{/)
     {
@@ -8904,7 +8905,7 @@ wait $!
   // V5_SMOKE_E2E=0 豁免必须落 durable debt + dry-run 分支 + 目标端口参数化。
   // 审计 10/11:逃生 / 单轴翻转 lane 的活体证据,与「不在损坏态上叠加新 release」。
   test('escape and single-axis lanes carry advisory turn evidence and refuse stacking on a broken service', async () => {
-    const source = await readFile(deploy, 'utf8')
+    const source = await readDeployV5Source(root)
     // ① 三条 lane 各挂一次非阻断真 turn(逃生通道不加阻断门,但「成功」必须有活体证据)。
     for (const [lane, anchor] of [
       ['emergency-tuple 激活', '✓ emergency tuple 已激活'],
@@ -8988,7 +8989,7 @@ wait $!
   // 此前五个豁免 env 都是「一条 env + 一句 echo」把门整个关掉:不落持久证据、monitor 看不见、
   // 下一次发布照跑不误 —— 豁免强度比门本身还高。本断言把它掰正后的形态钉死,防止回退。
   test('gate waivers are durable debts that block the next ordinary release', async () => {
-    const source = await readFile(deploy, 'utf8')
+    const source = await readDeployV5Source(root)
     // ① 五个豁免 env 全部登记进注册表,且各有还债 lane。
     assert.match(
       source,
@@ -9108,7 +9109,7 @@ wait $!
   // (smoke 全程 ssh 打 127.0.0.1:port,journey 走 ssh 隧道直连 master 端口),而 dist 握手只
   // 抓 index.html 的 oc-build meta —— 哈希 chunk 404 / admin.html 白屏都能带门全绿上线。
   test('public entry and asset reachability are verified before a lane is declared successful', async () => {
-    const source = await readFile(deploy, 'utf8')
+    const source = await readDeployV5Source(root)
     // ① 公网面:带 Host 头经 Caddy 打,断言 ok:true ∧ slot=期望(verify_routing 现成)。
     const pub = source.slice(
       source.indexOf('\nverify_public_surface() {'),
@@ -9162,7 +9163,7 @@ wait $!
   // 部署与 CI 绿的机械绑定(审计 9)。分支保护只管「合进 canonical」,不管「部署哪个 commit」;
   // 仓内已有走 hotfix 分支绕过 CI 直接部署的先例。本断言锁死第二道门的存在与挂载点。
   test('the commit being built into a release must have green required CI checks', async () => {
-    const source = await readFile(deploy, 'utf8')
+    const source = await readDeployV5Source(root)
     const fn = source.slice(
       source.indexOf('\nassert_ci_green_for_source_commit() {'),
       source.indexOf('\nbuild_release() {'),
@@ -9247,7 +9248,7 @@ wait $!
   })
 
   test('E2E journey gate is part of the shared minimum functional core and fails loud', async () => {
-    const source = await readFile(deploy, 'utf8')
+    const source = await readDeployV5Source(root)
     const journeySource = await readFile(e2eJourney, 'utf8')
     // 函数本体契约。
     const fnStart = source.indexOf('\nsmoke_e2e_journey() { # [port]')
@@ -9410,7 +9411,7 @@ wait $!
   // 出口矩阵(审计 1/2/3/4/5/6):每条会改变用户流量走向的 lane 都必须过同一个最小功能核,
   // 且必须挂在**切流之前**或**能回退的补偿链里**。本断言锁死挂载点,防止再退回残缺矩阵。
   test('minimum functional core is wired into every traffic-shifting lane', async () => {
-    const source = await readFile(deploy, 'utf8')
+    const source = await readDeployV5Source(root)
     const slice = (fnHeader: string, nextHeader: string) => {
       const a = source.indexOf(fnHeader)
       assert.ok(a >= 0, `找不到 ${fnHeader}`)
@@ -9523,7 +9524,7 @@ wait $!
       'vite build.sourcemap 必须是 hidden(true 会写出 sourceMappingURL 指针)',
     )
 
-    const source = await readFile(deploy, 'utf8')
+    const source = await readDeployV5Source(root)
 
     // 第二层:资产池同步排除 *.map(不进 Caddy 直服目录)
     const syncStart = source.indexOf('sync_assets_to_pool() {')
@@ -9817,7 +9818,7 @@ wait $!
   test('candidate release gate is fixed-model, zero-skip, evidenced, and aborts before diagnosis', async () => {
     const [source, runner, manifestRaw, fixtures, api, ui, largeTest, statusTest] =
       await Promise.all([
-        readFile(deploy, 'utf8'),
+        readDeployV5Source(root),
         readFile(sessionDisplayRunner, 'utf8'),
         readFile(incidentManifest, 'utf8'),
         readFile(sessionDisplayFixtures, 'utf8'),
@@ -10021,7 +10022,7 @@ wait $!
   })
 
   test('dx-declared emergency containment skips only the full gate and leaves durable blocking debt', async () => {
-    const source = await readFile(deploy, 'utf8')
+    const source = await readDeployV5Source(root)
     assert.match(source, /--emergency-containment=\*/)
     assert.match(source, /--authorize-emergency=\*/)
     assert.match(source, /--emergency-approval=\*/)
@@ -10184,7 +10185,7 @@ wait $!
     )
     assert.match(turnSource, /process\.exit\(3\)/, 'candidate ledger proof 必须使用独立退出码 3')
 
-    const source = await readFile(deploy, 'utf8')
+    const source = await readDeployV5Source(root)
     const verifyStart = source.indexOf('\nverify_candidate_ccb_ledger_cost() {')
     const verifyEnd = source.indexOf('\nsmoke_turn_canary() {', verifyStart)
     assert.ok(verifyStart >= 0 && verifyEnd > verifyStart, '缺 candidate CCB 精确 ledger verifier')
@@ -10597,7 +10598,7 @@ describe('v5 release speedup (B1-B5, C4)', () => {
     )
 
   test('B1: CI green gate runs before mutation lease and build_release only cheap-rechecks', async () => {
-    const source = await readFile(deploy, 'utf8')
+    const source = await readDeployV5Source(root)
     assert.match(source, /run_ci_green_gate_before_lease\(\)/)
     assert.match(source, /assert_ci_green_process_local\(\)/)
     assert.match(source, /CI_GREEN_PASSED_SHA/)
@@ -10644,7 +10645,7 @@ describe('v5 release speedup (B1-B5, C4)', () => {
   })
 
   test('B2: activate_release waits for healthz only; validation/rollback keep full smoke', async () => {
-    const source = await readFile(deploy, 'utf8')
+    const source = await readDeployV5Source(root)
     const activate = source.slice(
       source.indexOf('activate_release() {'),
       source.indexOf('\n# 传统 deploy/rollback', source.indexOf('activate_release() {')),
@@ -10670,7 +10671,7 @@ describe('v5 release speedup (B1-B5, C4)', () => {
   })
 
   test('B3: smoke parallelizes turn-group with E2E; kill-switch restores serial; turns stay serial', async () => {
-    const source = await readFile(deploy, 'utf8')
+    const source = await readDeployV5Source(root)
     const core = source.slice(
       source.indexOf('\nminimum_functional_core() {'),
       source.indexOf('\n# ══════════ 公网面'),
@@ -10692,7 +10693,7 @@ describe('v5 release speedup (B1-B5, C4)', () => {
   })
 
   test('B4: with-dist reuses dist only with evidence; kill-switch and mismatch rebuild', async () => {
-    const source = await readFile(deploy, 'utf8')
+    const source = await readDeployV5Source(root)
     assert.match(source, /try_reuse_web_dist\(\)/)
     assert.match(source, /OC_V5_DIST_REUSE:-1/)
     assert.match(source, /OC_V5_DIST_REUSE=0/)
@@ -10829,7 +10830,7 @@ describe('v5 release speedup (B1-B5, C4)', () => {
   })
 
   test('B5: runtime reuse requires recorded input digest; kill-switch and missing evidence rebuild', async () => {
-    const source = await readFile(deploy, 'utf8')
+    const source = await readDeployV5Source(root)
     assert.match(source, /compute_runtime_input_digest\(\)/)
     assert.match(source, /try_reuse_runtime_release\(\)/)
     assert.match(source, /runtime_input_ls_tree\(\)/)
@@ -10889,7 +10890,7 @@ describe('v5 release speedup (B1-B5, C4)', () => {
   })
 
   test('C4: reclaim-mutation-inflight is official rescue and fail-closed without full evidence', async () => {
-    const source = await readFile(deploy, 'utf8')
+    const source = await readDeployV5Source(root)
     assert.match(source, /--reclaim-mutation-inflight\) MODE="reclaim-mutation-inflight"/)
     assert.match(source, /reclaim-mutation-inflight\) reclaim_mutation_lane_inflight/)
     const fn = source.slice(
@@ -11588,7 +11589,7 @@ describe('v5 versioned baseline manifest', () => {
   })
 
   test('versioned baseline manifest: deploy cutoff placeholder and fallback wiring', async () => {
-    const source = await readFile(deploy, 'utf8')
+    const source = await readDeployV5Source(root)
     // Filled with the #545 merge SHA: must be 40-hex and an ancestor of HEAD
     // (otherwise the ancestry classifier can never be true).
     const cutoff = /^LEGACY_MANIFEST_CUTOFF_COMMIT="([0-9a-f]{40})"$/m.exec(source)

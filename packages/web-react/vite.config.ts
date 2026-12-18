@@ -1,3 +1,4 @@
+import { zipSync } from "fflate";
 import { createHash } from "node:crypto";
 import { readdirSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
@@ -9,6 +10,39 @@ import tailwindcss from "@tailwindcss/vite";
 import { forbiddenTaskboardEntryImports } from "./src/lib/forbidTaskboardEntryImport";
 import { describeFirstScreenBudget, firstScreenBudgetReport } from "./src/lib/firstScreenBudget";
 import { deferEntryStylesheets } from "./src/lib/nonBlockingCss";
+
+/** Publish only the standalone client. Never glob workspaces, profiles or credentials. */
+function deviceLabDownload(): Plugin {
+  const root = fileURLToPath(new URL("../commercial/agent-sandbox/ccb-baseline/skills/coding-suite/scripts/appkit/device_lab/", import.meta.url));
+  const files = ["README.md", "__main__.py", "runner.py", "server.py", "session.py", "android.py",
+    "harmony.py", "index.html", "lab.js", "lab.css", "wireless.py", "link.py", "desktop.py",
+    "connect.html", "connect.js", "connect.css", "Start-Device-Lab.cmd"];
+  const entries: Record<string, Uint8Array> = {};
+  for (const name of files) {
+    const source = readFileSync(join(root, name));
+    entries["device_lab/" + name] = name.endsWith(".cmd")
+      ? Buffer.from(source.toString("utf8").replace(/\r?\n/g, "\r\n")) : source;
+  }
+  const source = zipSync(entries, { mtime: new Date(2020, 0, 1) });
+  const hash = createHash("sha256").update(source).digest("hex").slice(0, 16);
+  const fileName = "assets/clarvy-device-lab-" + hash + ".zip";
+  let building = false;
+  return {
+    name: "clarvy-device-lab",
+    config: () => ({ define: { __CLARVY_DEVICE_ZIP__: JSON.stringify("/" + fileName) } }),
+    configResolved(config) { building = config.command === "build"; },
+    buildStart() {
+      for (const name of files) this.addWatchFile(join(root, name));
+      if (building) this.emitFile({ type: "asset", fileName, source });
+    },
+    configureServer(server) {
+      server.middlewares.use("/" + fileName, (_req, res) => {
+        res.setHeader("Content-Type", "application/zip");
+        res.end(source);
+      });
+    },
+  };
+}
 
 type WebBudgets = {
   firstScreenGzipBytes: number;
@@ -259,7 +293,7 @@ export default defineConfig(() => {
         },
       ],
     },
-    plugins: [react(), tailwindcss(), nonBlockingEntryCss(), ocBuildMeta(), forbidTaskboardEntryImport(), firstScreenBudget()],
+    plugins: [react(), tailwindcss(), deviceLabDownload(), nonBlockingEntryCss(), ocBuildMeta(), forbidTaskboardEntryImport(), firstScreenBudget()],
     server: {
       host: "127.0.0.1",
       port: 5174,

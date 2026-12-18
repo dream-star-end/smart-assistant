@@ -6,9 +6,11 @@ import type {
   CollaborationMode,
   GoalStateSnapshot,
   MessageReplyQuote,
+  PersistentLimits,
   RemoteExecutionBackend,
   SessionWorkspaceMode,
 } from "@openclaude/protocol";
+import type { AccountHealthTracker } from "../../account-pool/health.js";
 import type { ModelCatalogSnapshot } from "../../billing/modelCatalog.js";
 import type { ModelSwitchCostService } from "../../billing/modelSwitchCost.js";
 import type { PreCheckRedis } from "../../billing/preCheck.js";
@@ -148,6 +150,8 @@ export interface UserChatBridgeDeps {
   deferContainerSendCompletionForTest?: (complete: () => void) => void;
   modelAuthority?: BridgeModelAuthorityDeps;
   resolveContainerEndpoint: ResolveContainerEndpoint;
+  /** Boot-verified personal edition only. A container capability alone cannot grant it. */
+  codexPersistentEnabled?: boolean;
   imageHandoffEnabled?: boolean;
   chatIngress?: import("./selfhostChatIngress.js").ChatIngress;
   getFrontendBuildId?: () => string | null;
@@ -225,6 +229,7 @@ export interface UserChatBridgeDeps {
         advisorModel?: string;
         collabConfigVersion?: string;
         effortLevel: string | null;
+        persistentLimits?: PersistentLimits;
       };
     },
   ) => Promise<{
@@ -299,6 +304,8 @@ export interface UserChatBridgeDeps {
   expireAntigravityRouteForRequest?: (requestId: string, expectedUserId: bigint) => void | Promise<void>;
   selfHostId?: string | null;
   pgPool?: Pool;
+  healthTracker?: Pick<AccountHealthTracker, "applyOutcome">;
+  triggerCodexDisableFanout?: (accountId: bigint) => void;
   redis?: TurnMilestoneRedisClient;
   preCheckRedis?: PreCheckRedis;
   pricing?: PricingCache;

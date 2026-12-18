@@ -1,0 +1,71 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#153f3a">
+<title>巡检簿 · 离线工作区</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#f6f6f0;color:#173732;font:16px system-ui,sans-serif}main{max-width:800px;margin:auto;padding:28px 20px 60px}header,nav{display:flex;justify-content:space-between;align-items:center;gap:10px}
+header{border-bottom:1px solid #c7d6d2;padding-bottom:20px}small{color:#47746b;letter-spacing:1px}h1{font-size:30px;margin:4px 0 0}
+section{background:white;border:1px solid #d6ded9;border-radius:22px;margin-top:24px;padding:22px}label{display:grid;gap:9px;margin-bottom:18px;font-weight:600}
+input,textarea,button,.pick{font:inherit;border-radius:12px;padding:13px;min-width:0;border:1px solid #bdcdc7;background:#fbfcfa;color:inherit}
+textarea{resize:vertical}button,.pick{cursor:pointer;font-weight:600}button[type=submit]{background:#155b4b;color:white;border:none}
+.pick{display:inline-flex;gap:8px;margin:0;align-items:center}.pick input{position:absolute;width:1px;height:1px;opacity:0}.pick:focus-within{outline:2px solid #3274ba}img{width:100%;max-height:300px;object-fit:contain;margin-bottom:18px}
+output{display:block;margin-top:16px;color:#245c51;min-height:1.5em}.list{display:grid;gap:8px}h2{font-size:18px;margin:24px 0 12px}.list button{text-align:left;overflow-wrap:anywhere}p{color:#58736b;font-size:14px}nav{flex-wrap:wrap}
+</style>
+<main>
+<header><div><small>FIELD NOTES / 现场记录</small><h1>巡检簿</h1></div><button id="new">＋ 新建</button></header>
+<section>
+<form id="editor">
+<label>地点<input id="place" required maxlength="100" placeholder="仓库 · 三号门"></label>
+<label>巡检备注<textarea id="note" rows="4" maxlength="4000" placeholder="记录设备状态与待处理事项"></textarea></label>
+<img id="photo" hidden alt="巡检照片">
+<nav><label class="pick">拍照或选图<input id="camera" type="file" accept="image/*" capture="environment"></label>
+<button type="submit">保存到本机</button></nav>
+</form><output id="status" aria-live="polite">不上传照片。未授权相机也可保存文字。</output>
+</section>
+<h2>本机草稿</h2><div id="list" class="list"></div>
+<p>仅保存在当前设备的浏览器数据库中。清理站点数据会删除草稿。</p>
+</main>
+<script>
+const el=id=>document.getElementById(id), msg=text=>el('status').textContent=text;
+const connect=indexedDB.open('inspection-v1',1);
+let db,current=null,blob=null,url='',editorVersion=0,savingVersion=null;
+connect.onupgradeneeded=()=>connect.result.createObjectStore('items',{keyPath:'id',autoIncrement:true});
+connect.onerror=()=>msg('此环境不允许本机存储，请更换浏览器。');
+connect.onsuccess=()=>{db=connect.result;list()};
+function picture(b){if(url)URL.revokeObjectURL(url);blob=b;url=b?URL.createObjectURL(b):'';el('photo').hidden=!b;if(b)el('photo').src=url;else el('photo').removeAttribute('src')}
+function edit(row={}){editorVersion++;current=row.id??null;el('place').value=row.place||'';el('note').value=row.note||'';picture(row.photo||null);msg(current===null?'新记录':'正在编辑草稿')}
+el('new').onclick=()=>edit();
+el('camera').onchange=e=>{const b=e.target.files[0];if(b&&b.type.startsWith('image/')&&b.size<=12582912){picture(b);msg('已选图片，请保存')}else if(b)msg('请选择小于 12 MB 的照片');e.target.value=''};
+function list(){
+ const req=db.transaction('items').objectStore('items').getAll();
+ req.onsuccess=()=>{const box=el('list');box.replaceChildren();
+ if(!req.result.length)box.textContent='还没有记录';
+ for(const row of req.result.sort((a,b)=>b.at-a.at)){
+ const btn=document.createElement('button');btn.textContent=(row.place||'待补地点')+' · '+(row.note||'无备注').slice(0,42)+(row.photo?' · 有照片':'');
+ btn.onclick=()=>edit(row);box.append(btn)}}
+}
+el('editor').onsubmit=e=>{e.preventDefault();if(!db){msg('本机存储未就绪');return}
+ const place=el('place').value.trim();if(!place){msg('请填写地点');return}
+ // One pending write per editor. A new draft is independent of a previous transaction.
+ const version=editorVersion;
+ if(savingVersion===version)return;
+ const record={place,note:el('note').value,photo:blob,at:Date.now()};if(current!==null)record.id=current;
+ const tx=db.transaction('items','readwrite'),req=tx.objectStore('items').put(record);
+ savingVersion=version;
+ tx.oncomplete=()=>{
+  if(savingVersion===version)savingVersion=null;
+  if(editorVersion===version){current=req.result;msg('已保存到本机')}
+  list();
+ };
+ tx.onabort=()=>{
+  if(savingVersion===version)savingVersion=null;
+  if(editorVersion===version)msg('保存失败，请检查存储空间');
+ };
+};
+if(location.protocol==='https:'||location.hostname==='localhost'||location.hostname==='127.0.0.1'){
+ navigator.serviceWorker?.register('./offline.js').catch(()=>msg('离线缓存不可用，草稿仍在本机。'))
+}
+</script>
+</html>

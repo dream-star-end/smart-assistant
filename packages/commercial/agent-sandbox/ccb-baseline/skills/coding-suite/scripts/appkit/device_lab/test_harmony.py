@@ -1,0 +1,126 @@
+"""Offline command/parser tests using synthetic HDC output, no attached device."""
+from pathlib import Path
+import unittest
+from unittest.mock import Mock
+
+import harmony
+
+WINDOW = b"""WindowName DisplayId Pid WinId Type Mode Flag ZOrd Orientation [ x y w h ]
+demo0                 0 10733 11 1 1 1 1 0 [ 0 72 720 1136 ]
+SystemUi_StatusBar    0  1274  4 2111 102 1 2 0 [ 0 0 720 72 ]
+--------------------------------------------------------------
+Focus window: 11
+total window num: 2
+"""
+
+
+class TestHarmony(unittest.TestCase):
+    def setUp(self):
+        self.run = Mock(return_value=b'')
+        self.device = harmony.Harmony(self.run, 'USB001', 'org.example.demo', 'EntryAbility')
+
+    def commands(self):
+        for call in self.run.call_args_list:
+            self.assertEqual(call.args[0][:2], ['-t', 'USB001'])
+        return [call.args[0][2:] for call in self.run.call_args_list]
+
+    def test_target_status(self):
+        self.run.return_value = (b'USB001 USB Connected localhost hdc\n'
+                                 b'192.168.1.2:123 TCP Offline localhost hdc\n'
+                                 b'USB002 USB Unauthorized localhost hdc\n'
+                                 b'USB003 Unauthorized\nUSB004 USB Ready\n'
+                                 b'USB005 USB Connected\nUSB005 USB Offline\n[Empty]\n'
+                                 b'-x USB Connected\n')
+        self.assertEqual(harmony.devices(self.run),
+                         {'USB001':'ready', '192.168.1.2:123':'offline', 'USB002':'unauthorized',
+                          'USB003':'unauthorized', 'USB004':'offline', 'USB005':'offline'})
+        self.assertEqual(self.run.call_args.args[0], ['list', 'targets', '-v'])
+
+    def test_focus_pid_and_input(self):
+        self.run.side_effect = [b'10733\n', WINDOW, b'', b'', b'']
+        self.assertTrue(self.device.foreground())
+        self.device.tap(0, 72)
+        self.device.swipe(719, 1207, 500, 300)
+        self.device.back()
+        self.assertEqual(self.commands(), [
+            ['shell', 'pidof', 'org.example.demo'],
+            ['shell', 'hidumper', '-s', 'WindowManagerService', '-a', '-a'],
+            ['shell', 'uitest', 'uiInput', 'click', '0', '72'],
+            ['shell', 'uitest', 'uiInput', 'swipe', '719', '1207', '500', '300'],
+            ['shell', 'uitest', 'uiInput', 'keyEvent', 'Back']])
+        for x, y in [(0,71), (-1,76), (720,72), (1,1208), (True,100), ('3',120)]:
+            with self.assertRaises(RuntimeError):
+                self.device.tap(x,y)
+        with self.assertRaises(RuntimeError):
+            self.device.swipe(300, 300, 1, 1)
+        self.assertEqual(len(self.commands()), 5)
+
+    def test_no_matching_window(self):
+        for dump in [WINDOW.replace(b'10733', b'107331'), WINDOW.replace(b'window: 11', b'window: 4'),
+                     WINDOW.replace(b'0 10733', b'1 10733'), WINDOW.replace(b'11 1', b'11 2110'),
+                     WINDOW + b'Focus window: 11', WINDOW.replace(b'11 1', b'4 1'), b'']:
+            self.run.side_effect = [b'10733', dump]
+            self.assertFalse(self.device.foreground())
+        self.run.side_effect = [b'10733 10734']
+        self.assertFalse(self.device.foreground())
+        with self.assertRaises(RuntimeError):
+            self.device.tap(1,100)
+
+    def test_capture_unique_and_clean(self):
+        contents = b'P' * 80
+
+        def run(args, **kwargs):
+            if args[2:4] == ['file', 'recv']:
+                p = Path(args[-1])
+                self.assertFalse(p.exists())
+                p.write_bytes(contents)
+            return b''
+        self.run.side_effect = run
+        for _ in range(2):
+            self.assertEqual(self.device.frame(),contents)
+        commands = self.commands()
+        self.assertNotEqual(commands[0][-1], commands[3][-1])
+        remote = commands[0][-1]
+        self.assertRegex(remote, r'^/data/local/tmp/clarvy-[0-9a-f]{32}\.png$')
+        self.assertEqual(commands[1][2], remote)
+        self.assertEqual(commands[2], ['shell','rm','-f',remote])
+        self.assertFalse(Path(commands[1][-1]).exists())
+
+    def test_capture_failure_cleans_only_current_frame(self):
+        self.run.side_effect = [b'', b'[Fail]recv error', b'']
+        with self.assertRaises(RuntimeError):
+            self.device.frame()
+        commands = self.commands()
+        self.assertEqual(commands[-1], ['shell','rm','-f',commands[0][-1]])
+
+    def test_launch_and_block_install(self):
+        self.run.return_value = b'start ability successfully.\n'
+        self.device.launch()
+        self.assertEqual(self.commands(), [
+            ['shell','aa','start','-a','EntryAbility','-b','org.example.demo']])
+        self.run.return_value = b'error: failed to start ability.\n'
+        with self.assertRaises(RuntimeError):
+            self.device.launch()
+        with self.assertRaises(RuntimeError):
+            self.device.install(Path('any.hap'))
+        self.assertEqual(len(self.commands()),2)
+
+    def test_diagnostics_only_target_counts(self):
+        raw = (b'08-28 10:19:16.872   618 17729 F C0/user: AppFreeze\n'
+               b'08-28 10:19:16.872  1618 17729 F C0/user: crash contains private text\n'
+               b'08-28 10:19:16.872   618 17729 E C0/user: uncaught exception\n')
+        self.run.side_effect = [b'618',raw,b'618']
+        self.assertEqual(self.device.diagnostics(), dict(fatal=1,crash=0,exception=1,anr=1))
+        self.assertEqual(self.commands()[1], ['shell','hilog','-x','-P','618'])
+        self.run.side_effect = [b'618',raw,b'619']
+        with self.assertRaises(RuntimeError):
+            self.device.diagnostics()
+
+    def test_invalid_inputs(self):
+        for key in ('--all', 'bad ID', 'bad;'):
+            with self.assertRaises(RuntimeError):
+                harmony.Harmony(self.run,key,'org.example.demo','EntryAbility')
+        for app in ('com.demo;', '-com.example', 'com.foo &'):
+            with self.assertRaises(RuntimeError):
+                harmony.Harmony(self.run,'USB001',app,'EntryAbility')
+        self.run.assert_not_called()

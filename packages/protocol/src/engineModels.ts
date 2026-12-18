@@ -21,7 +21,7 @@ import {
 /**
  * v5 对外承诺的统一思考深度枚举。
  *
- * Ultra is only a one-turn inbound choice on eligible personal Codex sessions.
+ * Ultra and Persistent are turn-only choices on eligible personal Codex sessions.
  * Do not expose it as a preference, preheat default or delegated effort.
  */
 export const PLATFORM_REASONING_EFFORTS = [
@@ -150,6 +150,13 @@ export function isCodexLocalUltraModel(model: unknown): model is CodexEngineMode
     model === 'gpt-6.2-sol'
   ) && ACTIVE_CODEX_ENGINE_MODEL_IDS.includes(model)
 }
+
+export function isCodexLocalPersistentModel(model: unknown): model is CodexEngineModelId {
+  return (model === 'gpt-6.3-astra' || model === CODEX_ASTRA_400K_ID || model === 'gpt-6.3-astra-1m') &&
+    ACTIVE_CODEX_ENGINE_MODEL_IDS.includes(model)
+}
+
+export const CODEX_PERSISTENT_CAPABILITY = 'codex-persistent-v1'
 
 export const RETIRED_CODEX_ENGINE_MODEL_IDS = RETIRED_CODEX_COMPAT_MODELS.map((m) => m.id)
 export const CODEX_ENGINE_MODEL_IDS = [...ACTIVE_CODEX_ENGINE_MODEL_IDS, ...RETIRED_CODEX_ENGINE_MODEL_IDS] as const

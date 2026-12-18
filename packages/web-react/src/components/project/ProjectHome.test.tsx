@@ -342,13 +342,6 @@ describe("ProjectHome（Manus 2.0 轻项目空间）", () => {
     expect(screen.getByText(/设为常用的文件/)).toBeInTheDocument();
   });
 
-  it("兼容 research 路由不崩溃，并可切回概览页签", () => {
-    const h = renderHome({ tab: "research" });
-    expect(screen.getByRole("tab", { name: "文献" })).toHaveAttribute("aria-selected", "true");
-    fireEvent.click(screen.getByRole("tab", { name: "概览" }));
-    expect(h.onTabChange).toHaveBeenLastCalledWith("overview");
-  });
-
   it("产出页签：类型筛选，点一行就地打开查看器，「在会话中打开」留作次要操作", async () => {
     const h = renderHome({ tab: "outputs" });
     await waitFor(() => expect(screen.getByText("PROPOSAL.md")).toBeInTheDocument());

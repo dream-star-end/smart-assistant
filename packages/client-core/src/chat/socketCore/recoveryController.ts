@@ -449,7 +449,8 @@ function selectPostSyncAutoRecovery(
     return
   }
   const target = automaticTurnRecoveryTarget(sess.messages, error, sess.id)
-  if (!target) {
+  // A client-side automatic replay must not renew a paid Persistent budget.
+  if (!target || target.user._routing?.effortLevel === 'persistent') {
     decline()
     return
   }
@@ -616,7 +617,7 @@ export function autoContinueEmptyTurnFlow(
   dispatchPayload: (sess: ChatSession, userMsg: ChatMessage, payload: InboundMessage) => void,
 ): void {
   const sess = ctx.sessions.get(sessId)
-  if (!sess || sess._sendingInFlight || sess._dispatchPaused) return
+  if (!sess || sess._sendingInFlight || sess._dispatchPaused || sess._lastRouting?.effortLevel === 'persistent') return
   const idx = sess.messages.findIndex((m) => m && m.id === targetMsgId)
   if (idx < 0) return
   const target = sess.messages[idx]!

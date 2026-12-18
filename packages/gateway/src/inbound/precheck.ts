@@ -10,6 +10,7 @@ import {
   isClientMessageId,
   isServiceTier,
   normalizeCollabMode,
+  parsePersistentLimits,
   parseSessionWorkspaceMode,
   resolveIdentityCompat,
   sanitizeExpertTeamPayload,
@@ -26,7 +27,7 @@ import {
   type AgentsConfig,
 } from '@openclaude/storage'
 import { isHiddenSystemAgentId, isTopLevelCollabAgent, isTopLevelInteractiveSessionKey } from '../agentVisibility.js'
-import { supportsLocalUltra, unavailableNativeEffort } from '../engine/nativeAdmission.js'
+import { supportsLocalPersistent, supportsLocalUltra, unavailableNativeEffort } from '../engine/nativeAdmission.js'
 import { inferAgentForModel } from '../inferAgentForModel.js'
 import type { TurnExecutionDescriptor } from '../modelAuthority.js'
 import type { CodexProviderConfigOverride } from '../engine/codexShared.js'
@@ -139,11 +140,25 @@ async function resolveInitialAgentAndSessionKey(
 // picker grants permission to spawn children or changes the stored effort.
 export function allowsUltraTurn(frame: ExtendedInboundMessage, model: string | undefined,
     authority: TurnExecutionDescriptor | undefined, agentId: string, sessionKey: string): boolean {
-  return supportsLocalUltra(model) && frame.model === model &&
+  return supportsLocalUltra(model) && allowsNativeRequest(frame, model, authority, agentId, sessionKey)
+}
+
+function allowsNativeRequest(frame: ExtendedInboundMessage, model: string | undefined,
+    authority: TurnExecutionDescriptor | undefined, agentId: string, sessionKey: string): boolean {
+  return frame.model === model &&
     (!authority || (authority.engine === 'codex' && !authority.executionBackend)) &&
     frame.channel === 'webchat' && frame.peer.kind === 'dm' && isClientMessageId(frame.clientMessageId) &&
     isTopLevelInteractiveSessionKey(sessionKey) && isTopLevelCollabAgent(agentId) &&
     frame.serviceTier == null && (frame.collabMode === 'solo' || frame.collabMode === 'team' || frame.collabMode === 'swarm')
+}
+
+/** Same primary chat boundary as Ultra; no automatic renewal, cross-model fallback or goal loop. */
+export function allowsPersistentTurn(frame: ExtendedInboundMessage, model: string | undefined,
+    authority: TurnExecutionDescriptor | undefined, agentId: string, sessionKey: string): boolean {
+  return frame.effortLevel === 'persistent' && supportsLocalPersistent(model) &&
+    allowsNativeRequest(frame, model, authority, agentId, sessionKey) &&
+    !!parsePersistentLimits(frame.persistentLimits) && !frame.content?.recovery?.automatic &&
+    !frame.content?.imageEdit
 }
 
 export async function resolveAgentAndModelRoute(
@@ -167,6 +182,13 @@ export async function resolveAgentAndModelRoute(
       : typeof frame.model === 'string' && deps.allowedInboundModels.has(frame.model)
         ? frame.model
         : undefined
+  if ((frame.effortLevel === 'persistent' || frame.persistentLimits !== undefined) &&
+      !allowsPersistentTurn(frame, safeModelForRouting, turnAuthority, agent.id, sessionKey)) {
+    const message = '持续模式需要个人版标准速度的本地 Astra 主对话和有效预算，请重新选择后发送。'
+    deps.deliverEarlyReject({ sessionKey, userId: readFrameUserId(frame), code: 'upstream_failed',
+      message, legacyErrorText: `[error] ${message}` })
+    return null
+  }
   if (frame.effortLevel === 'ultra' && !allowsUltraTurn(frame, safeModelForRouting, turnAuthority, agent.id, sessionKey)) {
     const message = unavailableNativeEffort('ultra') ?? 'Ultra 仅支持个人版的本地 Codex。'
     deps.deliverEarlyReject({ sessionKey, userId: readFrameUserId(frame), code: 'upstream_failed',

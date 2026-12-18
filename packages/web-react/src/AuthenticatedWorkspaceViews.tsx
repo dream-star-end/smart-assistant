@@ -1,5 +1,5 @@
 import {
-  AccountSwitchNotice, ActionsCenterPage, AgentGate, AppDialogs, AuthGate, AutomationsWorkspaceView,
+  AccountSwitchNotice, AgentGate, AppDialogs, AuthGate, AutomationsWorkspaceView,
   ContainerWebPreview, DesktopEnrollPage, ErrorBanner, ExpertsWorkspaceView, IdentityRecoveryNotice,
   ImageAnnotationEditor, InspectorPanel, InspectorPanelContent, Landing, LibraryWorkspaceView,
   MemoryWorkspaceView, OrgWorkspaceView, PinnedHudStack, PluginsWorkspaceView, ProjectHome,
@@ -97,7 +97,7 @@ export function renderAuthenticatedWorkspace(
     activeSiteSlug, setActiveSiteSlug, openSites, libraryOpen, openLibrary, expertsOpen, openExperts,
     pluginsSkillsOpen, pluginsSkillsTab, openPluginsSkills, automationsOpen, memoryOpen,
     orgWorkspaceOpen, setOrgWorkspaceOpenState, orgWorkspaceSection, setOrgWorkspaceSection,
-    openOrgWorkspace, actionsOpen, setActionsOpenState, projectHome, setProjectHome,
+    openOrgWorkspace, projectHome, setProjectHome,
     setPendingRouteProject, boardView, setBoardView, boardTicketId, setBoardTicketId,
     boardTicketType, setBoardTicketType,
   } = session.workspace;
@@ -196,6 +196,7 @@ export function renderAuthenticatedWorkspace(
       collabMode={modelCollab.collabMode} collabUi={modelCollab.collabUi} setCollabMode={modelCollab.setCollabMode}
       collabAsDefault={modelCollab.collabAsDefault} setCollabAsDefault={modelCollab.setCollabAsDefault}
       collabSaveError={modelCollab.collabSaveError} persistCollab={modelCollab.persistCollab}
+      persistentEnabled={effectivePublicCfg?.featureCodexPersistent === true}
       effortSupported={effortSupported} effortActive={effortActive} setSessionEffort={setSessionEffort}
       contextTier={contextTier} setContextTier={setContextTier} serviceTier={serviceTier} setServiceTier={setServiceTier}
       swarmSupported={swarmSupported} swarmMode={swarmMode} swarmRunning={swarmRunning}
@@ -229,10 +230,10 @@ export function renderAuthenticatedWorkspace(
       canRetryConnect={derivedChat.canRetryConnect} isMdViewport={isMdViewport}
       updateBannerVisible={updateBannerVisible} bannersExpanded={overlays.bannersExpanded}
       setBannersExpanded={overlays.setBannersExpanded}
-      guardAndSend={(text, media, replyTo, target, roundtableHandoff) => {
+      guardAndSend={(text, media, replyTo, target, roundtableHandoff, persistentLimits) => {
         siteAuth.flushActiveReferral(authRef);
         return backgroundTurn.guardSend(text, media, () =>
-          composerSend.send(text, media, undefined, undefined, replyTo, target, roundtableHandoff));
+          composerSend.send(text, media, undefined, undefined, replyTo, target, roundtableHandoff, persistentLimits));
       }}
       retryErrorSend={(t) => {
         if (activeId) void composerSend.send(t, undefined, undefined, undefined, undefined, { sessionId: activeId });
@@ -287,20 +288,6 @@ export function renderAuthenticatedWorkspace(
         <Sidebar {...sidebarProps} layout={{ mobile: true, onCollapse: () => overlays.setMobileNavOpen(false), collapseLabel: "关闭导航" }} />
       </Sheet>
       <main className="@container flex min-h-0 min-w-0 flex-1 flex-col">
-        {actionsOpen ? (
-          <LazyBoundary fallback={<SplashFallback />}>
-            <ActionsCenterPage
-              auth={demo ? null : auth} wsConnected={!demo && chat.status.cls === "connected"}
-              onBackToChat={() => setActionsOpenState(false)}
-              onSelectSession={(sid) => { setActionsOpenState(false); selectSession(sid); }}
-              onOpenBoard={demo ? undefined : (ref) => { if (ref) setBoardTicketId(ref); setBoardOpen(true); }}
-              onOpenLiveBrowser={demo ? undefined : (opts) => { setActionsOpenState(false); sidebarProps.liveStatus?.onOpenLiveBrowser?.(opts); }}
-              onOpenMobileNav={() => overlays.setMobileNavOpen(true)} sidebarCollapsed={overlays.collapsed}
-              onExpandSidebar={() => overlays.setCollapsed(false)} sessionUnreadCount={unreadSessions.unreadIds.size}
-              onRequireLogin={() => { setActionsOpenState(false); if (demo) { window.location.href = "/"; return; } setAuthMode("login"); setView("app"); }}
-            />
-          </LazyBoundary>
-        ) : (
         <AppWorkspaceMainBranch
           views={ROUTER_VIEWS} demo={demo} auth={auth} authRef={authRef} boardOpen={boardOpen}
           boardView={boardView} boardTicketId={boardTicketId} boardTicketType={boardTicketType}
@@ -358,7 +345,6 @@ export function renderAuthenticatedWorkspace(
           recipeSchedule={featureProbes.serverFeatures.recipeSchedule} serverFeatures={featureProbes.serverFeatures} openManage={navActions.openManage}
           chatMain={chatMain}
         />
-        )}
       </main>
       {(!assistantMode || assistantPaneOpen || Boolean(overlays.containerPreviewUrl)) && <AppDetailInspectorPane
         views={ROUTER_VIEWS} activeId={activeId} activeSess={activeSess} demo={demo} auth={auth} agentId={agent.id}

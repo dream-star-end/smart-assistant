@@ -1,0 +1,345 @@
+"""Single-use KVM viewing session with bounded manual and reviewed AI inputs."""
+from collections import deque
+from dataclasses import dataclass
+import hashlib
+import os
+from pathlib import Path
+import re
+import threading
+import time
+
+from avd import _Stop, _require, _check_kvm_active
+from autopilot import load_plan, describe, run_plan, PlanError
+from explorer import Scope, explore, load_scope
+from cast_bridge import PrivateServer, endpoint
+from cast_frames import pump
+
+
+@dataclass(frozen=True)
+class Options:
+    folder: Path
+    duration: int
+    control: bool
+    plan: tuple | Scope
+    digest: str
+    sdk: bool=False
+    fps: int=0
+
+
+def configure(opt,slots):
+    folder=getattr(opt,'live_dir',None)
+    sdk=getattr(opt,'sdk_stream',False)
+    plan=getattr(opt,'plan',None)
+    digest=getattr(opt,'plan_digest',None)
+    duration=getattr(opt,'live_seconds',None)
+    control=getattr(opt,'allow_control',False)
+    fps=getattr(opt,'stream_fps',None)
+    explore=getattr(opt,'explore',False)
+    if fps is not None and (not sdk or type(fps) is not int or not 4<=fps<=24):
+        raise ValueError('invalid stream rate')
+    if explore and (not plan or control):
+        raise ValueError('exclusive exploration only')
+    if folder is None:
+        if any(x is not None for x in (plan,digest,duration)) or control or sdk:
+            raise ValueError('need live session')
+        return None
+    if (not opt.require_kvm or len(slots)!=1 or slots[0]['kind']!='android-avd'
+            or slots[0]['accel']!='kvm' or opt.parallel!=1 or not opt.isolated
+            or not opt.allow_install or not opt.apk or not opt.digest
+            or duration is not None and not 15<=duration<=600
+            or os.path.lexists(endpoint(folder)) or any(folder.iterdir())
+            or (plan is None)!=(digest is None)):
+        raise ValueError('live configuration')
+    parsed=()
+    if plan is not None:
+        if (not plan.is_absolute() or plan.resolve()!=plan or not plan.is_file()
+                or not re.fullmatch('[0-9a-f]{64}',digest)):
+            raise ValueError('plan file')
+        with plan.open('rb') as file:
+            raw=file.read(8193)
+        if hashlib.sha256(raw).hexdigest()!=digest:
+            raise ValueError('plan changed')
+        parsed=(load_scope if explore else load_plan)(raw,opt.digest)
+    return Options(folder,duration or 180,control,parsed,digest or '',sdk,fps or 0)
+
+
+def coordinates(args,size):
+    w,h=size
+    return len(args) in (2,4) and all(type(n) is int and 0<=n<(w if i%2==0 else h)
+                                     for i,n in enumerate(args))
+
+
+class Live:
+    def __init__(self,job,options):
+        self.job=job
+        self.opt=options
+        self.scope=options.plan if isinstance(options.plan,Scope) else None
+        self.lock=threading.Condition()
+        self.stop=threading.Event()
+        self.deadline=min(job.deadline-2,time.monotonic()+options.duration)
+        self.history=deque(maxlen=64)
+        self.frames=deque()
+        self.buffered=0
+        self.shown_frames=set()
+        self.state='waiting'
+        self.code='waiting'
+        self.seq=self.step=self.delivered=self.actions=0
+        self.shown=0
+        self.frame=b''
+        self.size=None
+        self.pending=None
+        self.busy=False
+        self.fence=None
+        self.error=None
+        self.last_seen=None
+
+    def publish(self,png,size):
+        with self.lock:
+            if self.stop.is_set():
+                return
+            _require(not self.size or size==self.size,'stream_resized')
+            self.seq+=1
+            self.size=size
+            self.frame=png
+            if self.fence is not None:
+                # Keep manual controls locked until a post-action frame is
+                # actually requested. A frame in transit can predate the tap.
+                if self.seq<=self.fence:
+                    return
+            now=time.monotonic()
+            self.history.append((self.seq,now,hashlib.sha256(png).digest()))
+            if self.opt.fps:
+                self.frames.append((self.seq,now,png))
+                self.buffered+=len(png)
+                while (len(self.frames)>self.opt.fps or self.buffered>12*1024**2
+                       or now-self.frames[0][1]>1):
+                    self.buffered-=len(self.frames.popleft()[2])
+            if self.state=='waiting':
+                self.state,self.code='live','ok'
+            self.lock.notify_all()
+
+    def discard(self):
+        self.frames.clear()
+        self.buffered=0
+        self.history.clear()
+        self.shown_frames.clear()
+
+    def fail(self,exc):
+        with self.lock:
+            self.frame=b''
+            self.discard()
+            self.error=exc
+            self.stop.set()
+            self.lock.notify_all()
+
+    def read_frames(self):
+        try:
+            reader=pump
+            if self.opt.sdk:
+                from cast_sdk import pump as reader
+            reader(self.job,self.stop,self.publish)
+        except _Stop as exc:
+            if not self.stop.is_set():
+                self.fail(exc)
+        except Exception:
+            self.fail(_Stop('stream_error'))
+
+    def valid(self,seq):
+        now=time.monotonic()
+        return (type(seq) is int and seq in self.shown_frames and self.history and
+                any(i==seq and now-at<6 and tag==self.history[-1][2] for i,at,tag in self.history))
+
+    def request(self,route,data):
+        with self.lock:
+            if self.stop.is_set() or time.monotonic()>=self.deadline or type(data) is not dict:
+                return 410,0,{}
+            if route=='/status' and not data:
+                return 200,0,dict(state=self.state,code=self.code,
+                                  plan=self.scope.describe() if self.scope else describe(self.opt.plan),
+                                  exploration=dict(self.scope.metrics) if self.scope else None,
+                                  total=self.scope.limit if self.scope else len(self.opt.plan),
+                                  step=self.step,control=self.opt.control,
+                                  busy=self.busy,fps=self.opt.fps,remaining=max(0,int(self.deadline-time.monotonic())))
+            if route=='/frame' and set(data)=={'after'} and type(data['after']) is int:
+                after=data['after']
+                if not 0<=after<=self.seq:
+                    return 409,0,{}
+                self.lock.wait_for(lambda:self.stop.is_set() or (self.seq>after and self.history),timeout=3)
+                if self.stop.is_set():
+                    return 410,0,{}
+                if self.seq<=after or not self.history:
+                    return 204,0,b''
+                if time.monotonic()-self.history[-1][1]>6:
+                    return 409,0,{}
+                self.last_seen=time.monotonic()
+                if self.fence is not None and self.seq>self.fence:
+                    self.busy=False
+                    self.fence=None
+                seq,frame=self.seq,self.frame
+                if self.frames and after:
+                    now=time.monotonic()
+                    for i,at,data in self.frames:
+                        if i>after and now-at<=.85:
+                            seq,frame=i,data
+                            break
+                if seq>self.shown:
+                    self.shown=seq
+                    self.delivered+=1
+                    self.shown_frames.intersection_update(i for i,_,_ in self.history)
+                    self.shown_frames.add(seq)
+                    self.lock.notify_all()
+                return 200,seq,frame
+            if route!='/action':
+                return 409,0,{}
+            if data=={'op':'stop'}:
+                self.stop.set()
+                self.lock.notify_all()
+                return 200,0,dict(ok=True)
+            op=data.get('op')
+            seq=data.get('frame')
+            if self.state!='live' or self.busy:
+                return 409,0,{}
+            if self.scope and op=='run':
+                # Never derive input coordinates from a moving frame. Starting
+                # exploration only enables semantic lookup on a NEW tree.
+                if (type(seq) is not int or seq not in self.shown_frames or
+                        not any(i==seq and time.monotonic()-at<3 for i,at,_ in self.history)):
+                    return 409,0,{}
+            elif not self.valid(seq):
+                return 409,0,{}
+            if op=='run' and self.opt.plan and set(data)=={'op','frame'}:
+                self.state='running'
+                args=()
+            elif self.opt.control and op in ('tap','swipe','back'):
+                keys={'tap':('x','y'),'swipe':('x','y','x2','y2'),'back':()}[op]
+                args=tuple(data.get(k) for k in keys)
+                if set(data)!={'op','frame',*keys} or (keys and not coordinates(args,self.size)):
+                    return 409,0,{}
+            else:
+                return 409,0,{}
+            self.busy=True
+            self.pending=(op,args,data['frame'])
+            self.lock.notify_all()
+            return 200,0,dict(ok=True)
+
+    def check(self):
+        self.job.check_time()
+        if self.error:
+            raise self.error
+        _require(not self.stop.is_set() and time.monotonic()<self.deadline,'stream_stopped')
+        _require(self.last_seen is None or time.monotonic()-self.last_seen<20,'viewer_lost')
+
+    def guard(self):
+        self.check()
+        self.job.verify_foreground()
+        _check_kvm_active(self.job.emu)
+        self.check()
+
+    def tree(self):
+        self.guard()
+        # Fixed, per-AVD temporary file. Never export UI text or device logs.
+        name='/data/local/tmp/clarvy-window.xml'
+        self.job.adb(['shell','rm','-f',name])
+        self.job.adb(['shell','uiautomator','dump',name],timeout=35)
+        raw=self.job.adb(['exec-out','cat',name],binary=True)
+        self.job.adb(['shell','rm','-f',name])
+        self.guard()
+        return raw
+
+    def act(self,op,args,seq=None):
+        self.guard()
+        with self.lock:
+            if seq is not None and not self.valid(seq):
+                return False
+        if op in ('tap','swipe'):
+            _require(coordinates(args,self.size),'stream_bounds')
+            command=[op,*map(str,args)]
+            if op=='swipe':
+                command.append('350')
+        elif op=='back':
+            command=['keyevent','4']
+        else:
+            _require(op=='text' and len(args)==1 and re.fullmatch('[A-Za-z][A-Za-z0-9_-]{0,31}',args[0]),
+                     'plan_invalid')
+            command=['text',args[0]]
+        self.check()
+        self.job.adb(['shell','input',*command])
+        self.guard()
+        self.actions+=1
+        return True
+
+    def progress(self,index,total):
+        with self.lock:
+            self.step=index
+
+    def execute(self,op,args,seq):
+        if op=='run':
+            try:
+                runner=explore if self.scope else run_plan
+                runner(self.opt.plan,self.job.app,self.tree,self.act,self.progress,self.check)
+                self.guard()
+                self.state,self.code='passed','ok'
+            except PlanError as exc:
+                self.state,self.code='failed',exc.code
+        else:
+            self.code='ok' if self.act(op,args,seq) else 'frame_changed'
+        with self.lock:
+            self.discard()
+            if op!='run':
+                self.fence=self.seq+1
+            else:
+                self.busy=False
+
+    def loop(self):
+        opened=False
+        while True:
+            self.job.check_time()
+            with self.lock:
+                if self.error:
+                    raise self.error
+                if not opened and self.delivered:
+                    self.job.advance('exploration' if self.scope else 'autopilot' if self.opt.plan else 'interaction')
+                    opened=True
+                if self.stop.is_set() or time.monotonic()>=self.deadline:
+                    break
+                if self.last_seen and time.monotonic()-self.last_seen>=20:
+                    raise _Stop('viewer_lost')
+                if not self.pending:
+                    self.lock.wait(.25)
+                    continue
+                action=self.pending
+                self.pending=None
+            self.execute(*action)
+            if self.state=='passed':
+                self.job.advance('interaction')
+        if self.error:
+            raise self.error
+        _require(opened and self.delivered>=2,'stream_unobserved')
+        if self.opt.plan:
+            if self.state=='failed':
+                blocked=self.code in ('explore_budget','explore_exhausted','explore_control',
+                                      'plan_unsafe','plan_ambiguous','plan_hidden')
+                raise _Stop(self.code,'blocked' if blocked else 'failed')
+            _require(self.state=='passed','plan_not_executed')
+        _require(not self.busy,'input_unconfirmed')
+
+    def run(self):
+        self.job.advance('stream')
+        with PrivateServer(self.opt.folder,self.request) as server:
+            http=threading.Thread(target=server.serve_forever,args=(.15,))
+            frames=threading.Thread(target=self.read_frames)
+            http.start()
+            frames.start()
+            try:
+                self.loop()
+            finally:
+                with self.lock:
+                    self.stop.set()
+                    self.frame=b''
+                    self.discard()
+                    self.lock.notify_all()
+                server.shutdown()
+                http.join()
+                frames.join()
+                print('stream: received=%d viewed=%d actions=%d steps=%d' %
+                      (self.seq,self.delivered,self.actions,self.step),flush=True)

@@ -117,6 +117,31 @@ describe("OCV5-1004 selfhost confirmed container-rebuild auto-resume", () => {
     assert.equal(resolveConfirmedContainerRebuildAutoResumeEnabled(invalid, "v5", {}), false);
   });
 
+  test("Persistent never renews a spent allowance by auto-resuming after a container rebuild", async () => {
+    const { client } = makeFakeClient({
+      containerRow: {
+        agent_container_id: 7446, runtime_kind: "docker", container_state: "vanished",
+        container_status: "stopped", has_replacement_docker_container: true,
+      },
+      hasSuccessfulUsage: true,
+    });
+    const { deps, enqueued } = makeFakeDeps();
+    const result = await scheduleAutomaticRecoveryForFinalizedTurn(client, {
+      uid: 3n, sessionUserId: "c:3", sessionId: SESSION_ID, clientMessageId: CLIENT_MSG_ID,
+      tapeSha256: TAPE_SHA, allowConfirmedContainerRebuildAutoResume: true,
+      currentMessages: [makeSourceUserMessage({ _routing: {
+        model: "gpt-6.3-astra", effortLevel: "persistent", persistentLimits: { minutes: 1, tokens: 5000 },
+      } })],
+      turn: {
+        payload: { clientMessageId: CLIENT_MSG_ID, status: "interrupted", errorCode: "SERVICE_RESTART", agentId: "main", turnKey: TURN_KEY },
+        records: [{ payload: { role: "thinking", text: "分析代码" } as MessageLike }],
+      },
+    }, deps);
+    assert.equal(result.decision?.scheduled, false);
+    assert.equal(result.decision?.reason, "not_recoverable");
+    assert.equal(enqueued.length, 0);
+  });
+
   test("schedules checkpoint auto-resume when selfhost flag is ON and docker container is vanished despite in-flight tools and progress", async () => {
     const { client } = makeFakeClient({
       containerRow: {

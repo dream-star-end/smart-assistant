@@ -26,7 +26,12 @@ CALLER = Path(os.environ.get("P521_RESUME_CALLER_SOURCE",
 
 def source_functions(destination):
     # Existing train-recovery test's extraction boundary; no copied function.
-    lines = CALLER.read_text().splitlines(keepends=True)
+    sys.path.insert(0, str(SCRIPTS / "lib"))
+    from deploySelfhostSource import read_deploy_selfhost_source
+    raw = (read_deploy_selfhost_source(CALLER.parents[1])
+           if CALLER.name == "deploy-v5-selfhost.sh" and (CALLER.parent / "lib/deploy-selfhost").is_dir()
+           else CALLER.read_text())
+    lines = raw.splitlines(keepends=True)
     out = []
     for name in ["lease_train_load_lib", "proc_starttime_of",
                  "cutover_clog", "cutover_survivor_script", "cutover_persist_phase",

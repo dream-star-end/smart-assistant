@@ -569,6 +569,34 @@ describe("outboundReceiver — codex billing sideband", () => {
     assert.equal(Object.prototype.hasOwnProperty.call(calls[0]!, "errorReason"), false)
     assert.equal(JSON.stringify(calls[0]!).includes("DO_NOT_PERSIST"), false)
   })
+
+  test("OCV5-1371: billing schema accepts authRotatedInTurn: true (does not 400) and rejects non-boolean", async () => {
+    const calls: WechatCodexBillingBody[] = []
+    const handler = makeOutboundReceiverHandler(makeDeps({
+      handleCodexBilling: async (body) => {
+        calls.push(body)
+      },
+    }))
+    const { res, rec } = makeRes()
+    await handler(authedReq({
+      ...billingBody,
+      rateLimits: { util5h: 12, util7d: 5 },
+      authRotatedInTurn: true,
+    }), res, CTX)
+    assert.equal(rec.status, 200)
+    assert.equal(calls.length, 1)
+    assert.equal(calls[0]!.authRotatedInTurn, true)
+    assert.deepEqual(calls[0]!.rateLimits, { util5h: 12, util7d: 5 })
+
+    const bad = makeRes()
+    await handler(authedReq({
+      ...billingBody,
+      authRotatedInTurn: "true",
+    }), bad.res, CTX)
+    assert.equal(bad.rec.status, 400)
+    assert.match(bad.rec.body, /INVALID_BODY/)
+    assert.equal(calls.length, 1)
+  })
 })
 
 // ─── render → enqueue happy path ───────────────────────────────────────────

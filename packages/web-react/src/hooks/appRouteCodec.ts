@@ -23,7 +23,7 @@ export function parseSessionPath(pathname: string): string | null {
   return m ? m[1] : null
 }
 
-/** 工作区视图：对话主区 vs 任务面板全屏主区 vs 项目主页 vs 站点工作区 vs 资料库 vs 专家 vs 插件/技能 vs 自动化 vs 记忆 vs 组织 vs 行动中心。 */
+/** 工作区视图：对话主区 vs 任务面板全屏主区 vs 项目主页 vs 站点工作区 vs 资料库 vs 专家 vs 插件/技能 vs 自动化 vs 记忆 vs 组织。 */
 export type WorkspaceView =
   | 'chat'
   | 'board'
@@ -35,7 +35,6 @@ export type WorkspaceView =
   | 'automations'
   | 'memory'
   | 'org'
-  | 'actions'
 
 export type OrgRoute = { section: OrgSection }
 
@@ -129,11 +128,6 @@ export function parseMemoryPath(pathname: string): boolean {
   return pathname === '/memory'
 }
 
-/** `/actions` → true。只认精确路径，不吃 `/actions/` 或子路径。 */
-export function parseActionsPath(pathname: string): boolean {
-  return pathname === '/actions'
-}
-
 /** 站点工作区位置：null = 列表主页 `/sites`；非空 = 站点详情 `/sites/<slug>`。 */
 export type SitesRoute = { slug: string | null }
 
@@ -150,8 +144,8 @@ export function sitesPath(slug?: string | null): string {
 }
 
 /** 项目主页页签。概览是默认页签，不进路径（`/p/<id>`）；其余为 `/p/<id>/<tab>`。 */
-export type ProjectTab = 'overview' | 'chats' | 'files' | 'outputs' | 'research'
-export const PROJECT_TABS: readonly ProjectTab[] = ['overview', 'chats', 'files', 'outputs', 'research']
+export type ProjectTab = 'overview' | 'chats' | 'files' | 'outputs'
+export const PROJECT_TABS: readonly ProjectTab[] = ['overview', 'chats', 'files', 'outputs']
 
 /** 项目主页位置：哪个项目、哪个页签。 */
 export type ProjectRoute = { projectId: string; tab: ProjectTab }
@@ -161,7 +155,7 @@ export type ProjectRoute = { projectId: string; tab: ProjectTab }
  * 本地乐观项目是 `local-proj-<ts>`）；未知页签、`/p/<id>/overview`、尾斜杠一律不认（返回 null）。
  */
 export function parseProjectPath(pathname: string): ProjectRoute | null {
-  const m = /^\/p\/([A-Za-z0-9_-]{1,64})(?:\/(chats|files|outputs|research))?$/.exec(pathname)
+  const m = /^\/p\/([A-Za-z0-9_-]{1,64})(?:\/(chats|files|outputs))?$/.exec(pathname)
   if (!m) return null
   return { projectId: m[1], tab: (m[2] as ProjectTab | undefined) ?? 'overview' }
 }
@@ -208,7 +202,6 @@ export function workspaceWantPath(
   if (workspace === 'automations') return '/automations'
   if (workspace === 'memory') return '/memory'
   if (workspace === 'org') return orgPath(orgSection)
-  if (workspace === 'actions') return '/actions'
   // project 工作区缺位置（不应发生）时按对话处理，不产出无效的 `/p/`。
   if (workspace === 'project' && project) return projectPath(project)
   if (activeId && isAssistantPrimarySessionId(activeId)) return '/'

@@ -197,7 +197,7 @@ function DiffRowView({
       className={cn(
         'flex',
         wrap ? 'w-auto' : 'w-max min-w-full sm:w-auto',
-        row.sign === '-' ? 'bg-danger-soft' : row.sign === '+' ? 'bg-success-soft' : undefined,
+        row.sign === '-' ? 'oc-diff-del' : row.sign === '+' ? 'oc-diff-add' : undefined,
       )}
     >
       {gutters.old && (
@@ -389,9 +389,9 @@ export function UnifiedDiffView({ diff, path }: { diff: string; path?: string })
               'flex',
               wrap ? 'w-auto' : 'w-max min-w-full sm:w-auto',
               line.kind === 'del'
-                ? 'bg-danger-soft'
+                ? 'oc-diff-del'
                 : line.kind === 'add'
-                  ? 'bg-success-soft'
+                  ? 'oc-diff-add'
                   : undefined,
             )}
           >

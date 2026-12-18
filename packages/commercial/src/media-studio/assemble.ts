@@ -36,6 +36,7 @@ import type { StudioHttpDeps } from './http.js'
 import { BUILTIN_ADAPTERS, type BuiltinAdapterDeps } from './providers/adapters/index.js'
 import { createProviderRegistry, parseProviderConfig } from './providers/registry.js'
 import { StudioStore } from './store.js'
+import { StudioWorkflowStore } from './workflow/store.js'
 
 function service(route: 'music' | 'gemini' | 'openai' = 'music') {
   return route === 'gemini'
@@ -179,7 +180,9 @@ export async function createStudioFromConfig(
     : undefined
   return {
     access,
+    pool,
     store: new StudioStore(pool),
+    workflowStore: new StudioWorkflowStore(pool),
     blobs,
     providers,
     creative,

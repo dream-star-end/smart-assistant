@@ -1,0 +1,105 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8">
+    <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; base-uri 'none'; form-action 'none'">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>从简 Pilot</title>
+    <link rel="stylesheet" href="../../shell/shell.css">
+    <link rel="stylesheet" href="pilot.css">
+    <script defer src="bar.js"></script>
+    <script type="module" src="../voice-recorder.mjs"></script>
+  </head>
+  <body>
+    <main id="pilot" aria-label="从简桌面助手" data-phase="idle">
+      <div class="surface">
+        <section id="library" aria-label="示例与工作流" hidden>
+          <div class="heading" id="modes" role="group" aria-label="桌面助手模式">
+            <button type="button" data-mode="legacy" aria-pressed="true">快捷指令</button>
+            <button type="button" data-mode="guide" aria-pressed="false">只指引</button>
+            <button type="button" data-mode="agent" aria-pressed="false">通用代理</button>
+          </div>
+          <p class="flow-hint" id="notice">只指引和通用代理使用 Astra Low，会发送目标、控件名称和应用名并消耗账号用量。每张截图另行确认。</p>
+          <div class="heading" id="examples">
+            <h2>试着说</h2>
+            <span id="shortcut"></span>
+          </div>
+          <div class="samples">
+            <button type="button">显示编号</button>
+            <button type="button">圈出搜索框</button>
+            <button type="button">向下滚动</button>
+            <button type="button">清除标注</button>
+          </div>
+          <div class="heading">
+            <div>
+              <h2 id="continuous-title">连续聆听</h2>
+              <p class="flow-hint" id="continuous-help">说完稍停即执行，按停止结束聆听。</p>
+            </div>
+            <button id="continuous" type="button" role="switch" aria-checked="false" aria-labelledby="continuous-title" aria-describedby="continuous-help"></button>
+          </div>
+          <p class="flow-hint" id="quota">复杂指令使用从简快问，消耗当前账号用量。</p>
+          <div class="heading">
+            <h2>我的工作流</h2>
+            <button type="button" id="record">录制多步</button>
+            <button type="button" id="save">记住刚才的操作</button>
+          </div>
+          <div id="workflows"></div>
+        </section>
+        <section id="feedback" hidden>
+          <div id="mission" hidden><p id="goal"></p><p id="cost" class="flow-hint"></p></div>
+          <p id="message" role="status" aria-live="polite" aria-atomic="true"></p>
+          <div id="choices" role="group" aria-label="选择目标" hidden></div>
+        </section>
+        <div id="strip">
+          <button id="grip" type="button" aria-label="移动悬浮条，按方向键微调" title="拖动悬浮条">
+            <svg viewBox="0 0 12 20" width="12" height="20" aria-hidden="true">
+              <path d="M3 4h.1 M3 10h.1 M3 16h.1 M9 4h.1 M9 10h.1 M9 16h.1" stroke-width="2.5"/>
+            </svg>
+          </button>
+          <div class="editor">
+            <div class="summary">
+              <strong id="brand">从简 Pilot</strong>
+              <svg id="meter" width="23" height="16" viewBox="0 0 23 16" aria-hidden="true" hidden>
+                <rect x="1"/><rect x="5"/><rect x="9"/><rect x="13"/><rect x="17"/><rect x="21"/>
+              </svg>
+              <span id="phase" role="status"></span>
+              <span id="target" dir="auto"></span>
+              <kbd id="hotkey" hidden></kbd>
+            </div>
+            <input id="command" type="text" placeholder="输入指令" aria-label="输入指令，按回车发送"
+                   spellcheck="false" autocomplete="off" maxlength="2000">
+          </div>
+          <button id="more" type="button" title="示例与工作流" aria-label="示例与工作流" aria-controls="library" aria-expanded="false">
+            <svg viewBox="0 0 24 24" width="19" height="19" aria-hidden="true">
+              <path d="M4 6.5a2 2 0 0 1 2-2h12a2 2 0 0 1 2 2v11a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2z M8 4.5v15 M11.5 9h5 M11.5 13h3"/>
+            </svg>
+          </button>
+          <button id="stop" type="button" title="停止 (Esc)" aria-label="停止" hidden>
+            <svg viewBox="0 0 20 20" width="18" height="18" aria-hidden="true">
+              <rect width="12" height="12" x="4" y="4" fill="currentColor" rx="2"/>
+            </svg>
+          </button>
+          <button id="voice" type="button" aria-label="开始说话" disabled>
+            <svg id="mic" viewBox="0 0 24 24" width="20" height="20" aria-hidden="true">
+              <rect x="9" y="3" width="6" height="12" rx="3"/>
+              <path d="M5.5 11.5a6.5 6.5 0 0 0 13 0 M12 18v3"/>
+            </svg>
+            <svg id="finish" viewBox="0 0 24 24" width="21" height="21" aria-hidden="true" hidden>
+              <path d="m5 12 4 4 10-10" stroke-width="2.4"/>
+            </svg>
+          </button>
+          <button id="send" type="button" title="发送 (Enter)" aria-label="发送" hidden>
+            <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true">
+              <path d="M12 20V4m-7 7 7-7 7 7" stroke-width="2.2"/>
+            </svg>
+          </button>
+          <button id="close" type="button" title="关闭悬浮条" aria-label="关闭悬浮条">
+            <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true">
+              <path d="M6 6l12 12m0-12L6 18"/>
+            </svg>
+          </button>
+        </div>
+      </div>
+    </main>
+  </body>
+</html>

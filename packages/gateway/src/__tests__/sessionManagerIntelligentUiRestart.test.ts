@@ -18,6 +18,7 @@ delete process.env.OPENCLAUDE_V3_MASTER_BASE_URL
 delete process.env.OPENCLAUDE_V3_CONTAINER_TOKEN
 const { closeSessionsDb } = await import('@openclaude/storage')
 const { SessionManager } = await import('../sessionManager.js')
+const { engineFailureJournal } = await import('../engine/failureJournal.js')
 const { __resetIntelligentUiDesiredCacheForTests, __setIntelligentUiDesiredFetchForTests } = await import(
   '../intelligentUiDesired.js'
 )
@@ -25,6 +26,8 @@ const { __resetIntelligentUiDesiredCacheForTests, __setIntelligentUiDesiredFetch
 after(async () => {
   __resetIntelligentUiDesiredCacheForTests()
   await closeSessionsDb()
+  // The intentional submitTurn throws queue journal writes outside session.lock.
+  await engineFailureJournal.drain()
   await rm(home, { recursive: true, force: true })
 })
 

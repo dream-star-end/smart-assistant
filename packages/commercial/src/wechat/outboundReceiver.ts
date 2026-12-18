@@ -247,6 +247,7 @@ const CodexBillingBodySchema = z
       })
       .strict()
       .optional(),
+    authRotatedInTurn: z.boolean().optional(),
     traceId: z
       .string()
       .regex(TRACE_ID_RE, { message: "traceId must match [A-Za-z0-9._:-]{1,128}" })

@@ -885,6 +885,31 @@ describe('OCV5-926: terminal no-billing durable Codex journal reconciliation (in
     assert.equal((await getJournal(reqRun))?.state, 'inflight')
   })
 
+  test('selfhost: a fenced manual handoff is not missing evidence at 24h; authoritative usage still wins', async (t) => {
+    if (!pgAvailable) return t.skip('requires postgres')
+    const u = await createUser('fenced-manual@t.co')
+    const dispatchId = '40000000-0000-4000-8000-000000000001'
+    const requestId = '7'.repeat(32)
+    await insertDispatch({
+      dispatchId, userId: u, sessionId: 's-held', clientMessageId: 'm-held',
+      requestId, status: 'terminal', outcome: 'interrupted',
+    })
+    await query(
+      `UPDATE turn_dispatches SET status='manual_reconcile',
+         conflict_reason='late_tape_after_fence', producer_fenced_at=terminal_at
+       WHERE dispatch_id=$1`, [dispatchId],
+    )
+    await insertJournal(requestId, u, { dispatchId, ageMs: DURABLE_EXPIRED_MS, durable: true })
+    await insertJournal('expired-no-evidence', u, { ageMs: DURABLE_EXPIRED_MS, durable: true })
+    const sweep = () => reconcileStuckFinalizeJournal(THRESHOLD_MS, undefined, undefined, true)
+    assert.equal((await sweep()).durableWaived, 1)
+    assert.equal((await getJournal('expired-no-evidence'))?.state, 'aborted')
+    assert.equal((await getJournal(requestId))?.state, 'inflight')
+    const usageId = await insertUsage(u, requestId)
+    assert.equal((await sweep()).committed, 1)
+    assert.equal((await getJournal(requestId))?.usage_id, usageId.toString())
+  })
+
   test('Link B (reconcileStuckFinalizeJournal): sweeps missed cancelled/crashed zero-billing inflight rows, transitions friction to abandoned, and spares active long-running turns', async (t) => {
     if (skipIfNoPg(t)) return
     const u = await createUser('ocv5-926-reconciler@t.co')

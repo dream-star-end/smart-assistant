@@ -1,0 +1,68 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="referrer" content="no-referrer">
+  <meta name="cast-token" content="__CAST_TOKEN__">
+  <title>安卓云调试 · 从简</title>
+  <link rel="stylesheet" href="/cast.css">
+  <script src="/cast.js" defer></script>
+</head>
+<body>
+<main>
+  <header>
+    <h1><i aria-hidden="true"></i>安卓云调试</h1>
+    <span class="clock">剩余 <b id="time">--:--</b></span>
+    <button id="stop">结束会话</button>
+  </header>
+  <div class="workspace">
+    <section class="monitor" aria-label="安卓实时画面">
+      <div class="bar">
+        <strong id="state" role="status">正在连接</strong>
+        <span id="stats">等待画面</span>
+      </div>
+      <div class="stage">
+        <video id="video" aria-label="WebRTC 只读视频" muted playsinline autoplay hidden></video>
+        <canvas id="screen" aria-label="模拟器画面，接管后可点按或滑动" hidden></canvas>
+        <p id="mask">正在连接模拟器…</p>
+      </div>
+      <div class="bar bottom">
+        <span id="mode">只读</span><span id="frame">尚未收到帧</span>
+      </div>
+    </section>
+    <aside>
+      <section class="panel" id="rtcPanel" hidden>
+        <div class="line"><h2>视频传输</h2><button id="rtc">WebRTC 观看</button></div>
+        <p id="rtcNotice">仅观看 · 无音频 · 不使用外部中继</p>
+      </section>
+      <section class="panel">
+        <div class="line">
+          <h2>手动控制</h2>
+          <button id="control" aria-pressed="false" disabled>接管操作</button>
+        </div>
+        <p id="guide">接管后可直接在画面上点按或拖动。</p>
+        <div class="keys" role="group" aria-label="滑动与返回">
+          <button data-dir="left" aria-label="向左滑动" disabled>←</button>
+          <button data-dir="up" aria-label="向上滑动" disabled>↑</button>
+          <button data-dir="down" aria-label="向下滑动" disabled>↓</button>
+          <button data-dir="right" aria-label="向右滑动" disabled>→</button>
+          <button id="back" disabled>返回</button>
+        </div>
+        <p id="notice" role="status"></p>
+      </section>
+      <section class="panel" aria-label="AI 操作计划">
+        <div class="line">
+          <h2>AI 操作计划</h2><span id="progress">待核对</span>
+        </div>
+        <ol id="plan"></ol>
+        <p id="result" role="status">仅执行本次已批准的测试步骤。</p>
+        <label id="consent" hidden><input id="review" type="checkbox" autocomplete="off">已核对上述步骤，允许本次执行</label>
+        <button id="run" disabled>启动 AI 操作</button>
+      </section>
+      <p class="foot">画面仅在当前窗口显示。切换窗口会清屏并解除手动接管，不会中止已启动的计划。如需停止，请点「结束会话」。</p>
+    </aside>
+  </div>
+</main>
+</body>
+</html>

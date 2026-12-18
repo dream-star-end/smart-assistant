@@ -4311,6 +4311,23 @@ test("silent error rejection uses only the existing warning feedback surface", (
 });
 
 
+test("OCV5-1383: live publication releases a held terminal card without replacing the message array", () => {
+  const error = mk("assistant", {
+    id: "held-error", _clientMessageId: "held-source", text: "", _errorCode: "engine_error",
+    _errorHeldForRecovery: true,
+  });
+  const messages = [mk("user", { id: "held-source", text: "请求" }), error];
+  const props = { messages, processDisclosure: true, sending: false, cb: {}, onRespondPermission: () => {} };
+  const view = render(<MessageList {...props} messageRevision={1} />);
+  expect(screen.queryByRole("alert")).toBeNull();
+  error._errorHeldForRecovery = undefined;
+  error._errorCardSnapshot = { disposition: "card", tone: "red", title: "终态错误", message: "已用完重试次数" };
+  view.rerender(<MessageList {...props} messageRevision={2} />);
+  expect(screen.getByRole("alert")).toHaveTextContent("终态错误");
+  view.rerender(<MessageList {...props} messageRevision={2} />);
+  expect(screen.getAllByText("终态错误")).toHaveLength(1);
+});
+
 test("same-reference recovery feedback updates through memo without rewriting the frozen error", () => {
   const row = mk("assistant", { id: "memo-error", text: "", _clientMessageId: "memo-source", _errorCode: "engine_error",
     _errorCardSnapshot: { disposition: "card", tone: "red", title: "固定标题", message: "固定错误正文" } });

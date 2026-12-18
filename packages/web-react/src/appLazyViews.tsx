@@ -161,11 +161,6 @@ export const OrgWorkspaceView = createRetryableLazy(() =>
     default: m.OrgWorkspaceView,
   })),
 );
-export const ActionsCenterPage = createRetryableLazy(() =>
-  import("./components/inbox/ActionsCenterPage").then((m) => ({
-    default: m.ActionsCenterPage,
-  })),
-);
 // 2026-09-17 首屏体量门(first-screen-budget)超限修复:下列对话框/编辑器都是「点开才需要」的
 // 覆盖层,此前静态 import 把它们(连同 ImageViewer 三模式、ProjectAssetsPanel 等)钉在入口静态
 // 闭包里。改 createRetryableLazy 后由渲染点的挂载闸(useMountedOnce / 条件挂载)控制首次下载。

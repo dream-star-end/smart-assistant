@@ -9,7 +9,8 @@ import {test} from 'node:test';
 // 2026-10-08 devflow-opt: web dist reuse + runtime release built in parallel.
 // Same style as selfhostSourcePin: never source deploy top-level; run extracted production functions.
 const root=process.env.OC_SOURCE_PIN_TEST_ROOT||fileURLToPath(new URL('../../',import.meta.url));
-const d=readFileSync(join(root,'scripts/deploy-v5-selfhost.sh'),'utf8'),m=readFileSync(join(root,'scripts/v5-selfhost-master-release-lib.sh'),'utf8');
+import { readDeploySelfhostSourceSync } from '../lib/deploySelfhostSource.mjs';
+const d=readDeploySelfhostSourceSync(root),m=readFileSync(join(root,'scripts/v5-selfhost-master-release-lib.sh'),'utf8');
 function fn(s,n){const match=s.match(new RegExp('^'+n+'\\(\\) \\{[^\\n]*\\n[\\s\\S]*?^\\}','m'));assert.ok(match,n);return match[0];}
 function block(s,startRe,endRe){const a=s.search(startRe);assert.ok(a>=0,String(startRe));const rest=s.slice(a);const b=rest.search(endRe);assert.ok(b>0,String(endRe));return rest.slice(0,b);}
 const hostPolicy=readFileSync(join(root,'scripts/lib/v5-selfhost-host-log-policy.sh'),'utf8');

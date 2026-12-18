@@ -4,6 +4,7 @@ import type { IncomingMessage } from 'node:http'
 import { describe, test } from 'node:test'
 import {
   CODEX_CONTEXT_TIER_CAPABILITY,
+  CODEX_PERSISTENT_CAPABILITY,
   CODEX_SPEED_TIERS_CAPABILITY,
   TURN_CANCEL_IF_QUEUED_PATH,
   TURN_DISPATCH_STATE_PATH,
@@ -97,6 +98,26 @@ describe('wsHandshake local-bridge attestation (OCV5-1274)', () => {
       else process.env[LOCAL_BRIDGE_TOKEN_ENV] = prevToken
       if (prevTrust === undefined) delete process.env.OPENCLAUDE_TRUST_BRIDGE_IP
       else process.env.OPENCLAUDE_TRUST_BRIDGE_IP = prevTrust
+    }
+  })
+
+  test('Persistent attestation comes only from the personal local engine runtime', () => {
+    const prior = process.env.OC_SELFHOST_ENGINE_LOCAL_TURNS
+    const token = process.env[LOCAL_BRIDGE_TOKEN_ENV]
+    process.env[LOCAL_BRIDGE_TOKEN_ENV] = TOKEN
+    try {
+      for (const mode of ['0', '1']) {
+        process.env.OC_SELFHOST_ENGINE_LOCAL_TURNS = mode
+        const { ws, sent } = makeMockWs()
+        initializeWsConnection(makeHost(), ws, makeReq('127.0.0.1', { [LOCAL_BRIDGE_HEADER]: TOKEN }))
+        assert.equal(JSON.parse(sent[0]!).capabilities.includes(CODEX_PERSISTENT_CAPABILITY), mode === '1')
+        ws.emit('close')
+      }
+    } finally {
+      if (prior === undefined) Reflect.deleteProperty(process.env, 'OC_SELFHOST_ENGINE_LOCAL_TURNS')
+      else process.env.OC_SELFHOST_ENGINE_LOCAL_TURNS = prior
+      if (token === undefined) Reflect.deleteProperty(process.env, LOCAL_BRIDGE_TOKEN_ENV)
+      else process.env[LOCAL_BRIDGE_TOKEN_ENV] = token
     }
   })
 

@@ -10,6 +10,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { describe, test } from "node:test";
 import { fileURLToPath } from "node:url";
+import { readDeployV5SourceSync } from "../lib/deployV5Source.js";
 
 const REPO_ROOT = join(dirname(fileURLToPath(import.meta.url)), "..", "..");
 const SCRIPT = join(REPO_ROOT, "scripts", "v5-ci-flake-ledger.sh");
@@ -207,7 +208,7 @@ describe("v5-ci-flake-ledger", () => {
   });
 
   test("deploy-v5.sh hooks record non-fatally and dry-run only echoes", () => {
-    const source = readFileSync(join(REPO_ROOT, "scripts", "deploy-v5.sh"), "utf8");
+    const source = readDeployV5SourceSync(REPO_ROOT);
     const fn = source.slice(
       source.indexOf("\nassert_ci_green_for_source_commit() {"),
       source.indexOf("\nrun_ci_green_gate_before_lease() {"),

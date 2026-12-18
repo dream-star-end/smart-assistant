@@ -9,9 +9,11 @@ import {
 type Props = { children: ReactNode; onRetry?: () => void; resetKey?: string };
 type State = { failed: boolean; autoRetryUsed: boolean };
 
+const REACT_UPDATE_DEPTH_ERROR_CODE = "185";
+
 function isUpdateDepthError(error: unknown): boolean {
   const message = error instanceof Error ? error.message : String(error ?? "");
-  return message.includes("Minified React error #185") || message.includes("Maximum update depth");
+  return message.includes(`Minified React error #${REACT_UPDATE_DEPTH_ERROR_CODE}`) || message.includes("Maximum update depth");
 }
 
 /** Last-resort list boundary. Per-message MessageBoundary still owns single-row faults. */

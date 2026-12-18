@@ -273,13 +273,13 @@ describe("ToolCard 二级分派 + 状态 (P5)", () => {
     fireEvent.click(screen.getByRole("button"));
     // 未变行是上下文(无 bg 着色),变化行分别标红/绿(OCV5-838 词级高亮会拆 span,按行 textContent 匹配)
     const ctx = screen.getByText("keep").closest("div");
-    expect(ctx?.className).not.toContain("bg-danger-soft");
-    expect(ctx?.className).not.toContain("bg-success-soft");
+    expect(ctx?.className).not.toContain("oc-diff-del");
+    expect(ctx?.className).not.toContain("oc-diff-add");
     const diffRows = Array.from(ctx?.parentElement?.children ?? []);
     const oldRow = diffRows.find((el) => el.textContent?.includes("old-line"));
     const newRow = diffRows.find((el) => el.textContent?.includes("new-line"));
-    expect(oldRow?.className).toContain("bg-danger-soft");
-    expect(newRow?.className).toContain("bg-success-soft");
+    expect(oldRow?.className).toContain("oc-diff-del");
+    expect(newRow?.className).toContain("oc-diff-add");
     // 行号:上下文行同时有旧/新行号
     const row = screen.getByText("keep").closest("div");
     expect(row?.textContent).toContain("1");
@@ -309,9 +309,9 @@ describe("ToolCard 二级分派 + 状态 (P5)", () => {
       />,
     );
     expect(screen.getByText("未成功")).toBeInTheDocument();
-    // 用「未成功」不用「失败」,颜色用淡色(border-danger/25)不用大红。
+    // 用「未成功」不用「失败」,颜色用淡色(oc-card-danger-subtle)不用大红。
     expect(screen.queryByText("失败")).not.toBeInTheDocument();
-    expect(container.querySelector(".border-danger\\/25")).toBeInTheDocument();
+    expect(container.querySelector(".oc-card-danger-subtle")).toBeInTheDocument();
     // 默认展开:错误详情免点击可见;错误首行同时进表头摘要区(至少出现一处)。
     expect(screen.getAllByText("denied").length).toBeGreaterThanOrEqual(2);
   });
@@ -867,6 +867,21 @@ describe("ToolCard 二级分派 + 状态 (P5)", () => {
     expect(text).not.toContain("ig_error");
   });
 
+  test("Codex clock.sleep 显示预计休眠时间，提前唤醒和中断后不再显示休眠中", () => {
+    const message = { toolName: "codex:sleep", inputJson: { type: "sleep", id: "sleep-private", durationMs: 300000 } };
+    const { rerender } = render(<ToolCard message={{ ...message, _completed: false }} />);
+    expect(screen.getByText("休眠中")).toBeInTheDocument();
+    expect(screen.getByText("预计 5 分")).toBeInTheDocument();
+    expect(document.body.textContent).not.toContain("sleep-private");
+    rerender(<ToolCard message={{ ...message, output: "休眠已结束", _completed: true }} />);
+    expect(screen.queryByText("休眠中")).toBeNull();
+    expect(screen.queryByText("预计 5 分")).toBeNull();
+    expect(screen.getByText("休眠已结束")).toBeInTheDocument();
+    rerender(<ToolCard message={{ ...message, _timelineRecord: true, _dispatchOutcome: "interrupted" }} />);
+    expect(screen.queryByText("休眠中")).toBeNull();
+    expect(screen.getByText("已取消")).toBeInTheDocument();
+  });
+
   test("Codex contextCompaction 合并 completed-only 字段", () => {
     render(
       <ToolCard
@@ -1127,9 +1142,9 @@ describe("codex fileChange(apply_patch)的 Write/Edit 卡", () => {
     const codexDiffRows = Array.from(ctxRow?.parentElement?.children ?? []);
     const delRow = codexDiffRows.find((el) => el.textContent?.includes("旧的一行"));
     const addRow = codexDiffRows.find((el) => el.textContent?.includes("新的一行"));
-    expect(delRow?.className).toContain("bg-danger-soft");
+    expect(delRow?.className).toContain("oc-diff-del");
     expect(delRow?.innerHTML).toContain("text-danger");
-    expect(addRow?.className).toContain("bg-success-soft");
+    expect(addRow?.className).toContain("oc-diff-add");
     expect(addRow?.innerHTML).toContain("text-success");
     expect(screen.getByText("上下文行")).toBeInTheDocument();
   });
@@ -1180,7 +1195,7 @@ describe("codex fileChange(apply_patch)的 Write/Edit 卡", () => {
     expect(screen.getByText("删除文件")).toBeInTheDocument();
     const ySpan = screen.getByText("y");
     expect(ySpan.closest("div")?.textContent).toContain("+");
-    expect(ySpan.closest("div")?.className).toContain("bg-success-soft");
+    expect(ySpan.closest("div")?.className).toContain("oc-diff-add");
   });
 
   test("claude 原生 Write(content)行为不变,不误入 codex 分支", () => {

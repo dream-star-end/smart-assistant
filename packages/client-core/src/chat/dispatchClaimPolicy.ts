@@ -357,6 +357,8 @@ function buildJournalRouting(payload: InboundMessage): ChatRoutingSnapshot {
     ...(typeof payload.swarmMode === "boolean" ? { swarmMode: payload.swarmMode } : {}),
     ...(payload.swarmAllowCrossFamily === true ? { swarmAllowCrossFamily: true } : {}),
     effortLevel: payload.effortLevel ?? null,
+    ...(payload.collabMode ? { collabMode: payload.collabMode } : {}),
+    ...(payload.persistentLimits ? { persistentLimits: { ...payload.persistentLimits } } : {}),
     ...(payload.contextTier ? { contextTier: payload.contextTier } : {}),
     ...(payload.serviceTier ? { serviceTier: payload.serviceTier } : {}),
   };

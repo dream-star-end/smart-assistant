@@ -15,7 +15,6 @@ import {
   parseAutomationsPath,
   parseMemoryPath,
   parseOrgPath,
-  parseActionsPath,
   resolveLegacyMarketRedirect,
   resolveLegacyOrgRedirect,
   parseBoardView,
@@ -51,7 +50,6 @@ export function useAppWorkspaceState() {
       parsePluginsSkillsPath(location.pathname) !== null ||
       parseAutomationsPath(location.pathname) ||
       parseMemoryPath(location.pathname) ||
-      parseActionsPath(location.pathname) ||
       parseProjectPath(location.pathname) !== null);
   // 旧 /market、/market/* 或 ?panel=market* 自动重定向到 /experts | /skills | /plugins。
   const legacyMarketRedirect = routingEnabled
@@ -134,17 +132,13 @@ export function useAppWorkspaceState() {
   const [orgWorkspaceSection, setOrgWorkspaceSection] = useState<OrgSection>(
     () => parsedOrgRoute?.section ?? legacyOrgSection ?? "overview",
   );
-  // 行动中心（/actions）：并列全屏工作区。
-  const [actionsOpen, setActionsOpenState] = useState(
-    () => routingEnabled && parseActionsPath(location.pathname),
-  );
   // 项目主页(/p/<id>[/<tab>])：并列工作区。null = 不在项目主页。
   const [projectHome, setProjectHome] = useState<ProjectRoute | null>(null);
   // 启动深链 /p/<id> 的未决目标：等项目列表到达再打开(useAppRoute),不存在则回 /。
   const [pendingRouteProject, setPendingRouteProject] = useState<ProjectRoute | null>(() =>
     routingEnabled ? parseProjectPath(location.pathname) : null,
   );
-  // 所有「去对话 / 去任务面板 / 去站点 / 去资料库 / 去专家 / 去插件与技能 / 去自动化 / 去记忆 / 去组织 / 去行动中心」的入口都经这里：切工作区即离开其余并列工作区。
+  // 所有「去对话 / 去任务面板 / 去站点 / 去资料库 / 去专家 / 去插件与技能 / 去自动化 / 去记忆 / 去组织」的入口都经这里：切工作区即离开其余并列工作区。
   // 用户主动导航也作废未决的 /p/<id> 深链恢复(否则列表迟到后会把人拽回项目主页)。
   const setBoardOpen = useCallback((open: boolean) => {
     setBoardOpenState(open);
@@ -156,7 +150,6 @@ export function useAppWorkspaceState() {
     setAutomationsOpenState(false);
     setMemoryOpenState(false);
     setOrgWorkspaceOpenState(false);
-    setActionsOpenState(false);
     setProjectHome(null);
     setPendingRouteProject(null);
   }, []);
@@ -170,7 +163,6 @@ export function useAppWorkspaceState() {
     setAutomationsOpenState(false);
     setMemoryOpenState(false);
     setOrgWorkspaceOpenState(false);
-    setActionsOpenState(false);
     setProjectHome(null);
     setPendingRouteProject(null);
   }, []);
@@ -181,7 +173,6 @@ export function useAppWorkspaceState() {
     setAutomationsOpenState(false);
     setMemoryOpenState(false);
     setOrgWorkspaceOpenState(false);
-    setActionsOpenState(false);
     setBoardOpenState(false);
     setSitesOpenState(false);
     setActiveSiteSlug(null);
@@ -195,7 +186,6 @@ export function useAppWorkspaceState() {
     setAutomationsOpenState(false);
     setMemoryOpenState(false);
     setOrgWorkspaceOpenState(false);
-    setActionsOpenState(false);
     setBoardOpenState(false);
     setSitesOpenState(false);
     setActiveSiteSlug(null);
@@ -209,7 +199,6 @@ export function useAppWorkspaceState() {
     setAutomationsOpenState(false);
     setMemoryOpenState(false);
     setOrgWorkspaceOpenState(false);
-    setActionsOpenState(false);
     setLibraryOpenState(false);
     setBoardOpenState(false);
     setSitesOpenState(false);
@@ -225,21 +214,6 @@ export function useAppWorkspaceState() {
     setMemoryOpenState(false);
     setPluginsSkillsOpenState(false);
     setLibraryOpenState(false);
-    setActionsOpenState(false);
-    setBoardOpenState(false);
-    setSitesOpenState(false);
-    setActiveSiteSlug(null);
-    setProjectHome(null);
-    setPendingRouteProject(null);
-  }, []);
-  const openActions = useCallback(() => {
-    setActionsOpenState(true);
-    setExpertsOpenState(false);
-    setAutomationsOpenState(false);
-    setMemoryOpenState(false);
-    setPluginsSkillsOpenState(false);
-    setLibraryOpenState(false);
-    setOrgWorkspaceOpenState(false);
     setBoardOpenState(false);
     setSitesOpenState(false);
     setActiveSiteSlug(null);
@@ -264,7 +238,6 @@ export function useAppWorkspaceState() {
     setPluginsSkillsOpenState(false);
     setMemoryOpenState(false);
     setOrgWorkspaceOpenState(false);
-    setActionsOpenState(false);
     setLibraryOpenState(false);
     setBoardOpenState(false);
     setSitesOpenState(false);
@@ -278,7 +251,6 @@ export function useAppWorkspaceState() {
     setAutomationsOpenState(false);
     setPluginsSkillsOpenState(false);
     setOrgWorkspaceOpenState(false);
-    setActionsOpenState(false);
     setLibraryOpenState(false);
     setBoardOpenState(false);
     setSitesOpenState(false);
@@ -317,7 +289,6 @@ export function useAppWorkspaceState() {
     automationsOpen, setAutomationsOpenState, openAutomations,
     memoryOpen, setMemoryOpenState, openMemory,
     orgWorkspaceOpen, setOrgWorkspaceOpenState, orgWorkspaceSection, setOrgWorkspaceSection, openOrgWorkspace,
-    actionsOpen, setActionsOpenState, openActions,
     projectHome, setProjectHome, pendingRouteProject, setPendingRouteProject, boardView, setBoardView,
     boardTicketId, setBoardTicketId, boardTicketType, setBoardTicketType, view,
     setView, authMode, setAuthMode,

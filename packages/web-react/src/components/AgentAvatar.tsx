@@ -28,7 +28,7 @@ export function AgentAvatar({
   /** 顶栏等高克制区域传 `subtle`：去掉刺眼高饱和渐变球，改为编辑风暖灰微框，仍保留头像识别度。 */
   tone?: "vivid" | "subtle";
 }) {
-  const grad = agent.grad ?? "from-violet-500 to-fuchsia-600";
+  const grad = agent.grad ?? "from-accent to-accent-strong";
   const Icon = agent.icon;
   const a11y = name
     ? { role: "img" as const, "aria-label": name }
@@ -76,7 +76,7 @@ export function AgentAvatar({
         "relative flex shrink-0 select-none items-center justify-center overflow-hidden leading-none transition-transform duration-150 ease-standard",
         subtle
           ? "bg-fg/[0.06] text-muted ring-1 ring-inset ring-border/80"
-          : cn("bg-gradient-to-br text-white ring-1 ring-inset ring-white/20", grad),
+          : cn("bg-gradient-to-br text-accent-fg ring-1 ring-inset ring-white/20", grad),
         className,
       )}
     >

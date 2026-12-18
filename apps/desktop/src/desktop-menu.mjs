@@ -219,6 +219,12 @@ function commandsInGroup(group) {
 
 function buildFileMenuItems(options) {
   const items = commandsInGroup('file').map((command) => buildCommandMenuItem(command, options))
+  if (typeof options.actions?.openPilot === 'function') {
+    items.unshift({
+      id: 'open-pilot', label: '从简 Pilot · 桌面助手', click: options.actions.openPilot,
+      ...(options.actions.pilotShortcut ? { accelerator: 'CmdOrCtrl+Shift+Space', registerAccelerator: false } : {}),
+    })
+  }
   const openProject = options.actions?.openProject
   if (typeof openProject === 'function') {
     items.push({

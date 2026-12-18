@@ -166,6 +166,13 @@ export function createAntigravityDirectorAdapter(
           if (ev.type === 'error') {
             throw new GrokRunError(502, 'GROK_UPSTREAM_ERROR', ev.message)
           }
+          if (ev.type === 'thinking_delta' && ev.text && input.onThinking) {
+            try {
+              await input.onThinking(ev.text)
+            } catch (err) {
+              throw new ResponsesDeltaError(err)
+            }
+          }
           if (ev.type === 'text_delta' && ev.text) {
             text += ev.text
             if (input.onDelta) {

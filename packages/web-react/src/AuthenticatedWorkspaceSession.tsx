@@ -88,7 +88,6 @@ export function useWorkspaceSession({
     automationsOpen, setAutomationsOpenState, openAutomations,
     memoryOpen, setMemoryOpenState,
     orgWorkspaceOpen, setOrgWorkspaceOpenState, openOrgWorkspace,
-    actionsOpen, setActionsOpenState,
     projectHome, setProjectHome, setPendingRouteProject,
   } = workspace;
   const { syncThemeFromServer } = themeState;
@@ -138,7 +137,7 @@ export function useWorkspaceSession({
   const repoStatusHandlerRef = useRef<(f: RepoStatusWire) => void>(() => {});
   const repoBindErrorHandlerRef = useRef<(f: RepoBindErrorWire) => void>(() => {});
   const sendImplicitRatingRef = useRef<((target: ImplicitTarget, opts: { reason: ImplicitReason }) => void) | null>(null);
-  const sendScrollRef = useRef<(() => void) | null>(null);
+  const sendScrollRef = useRef<((messageId: string) => void) | null>(null);
   const stoppedTurnRef = useRef(false);
   const localStore = useRef<Map<string, Message[]>>(new Map());
   const sessionsResetRef = useRef<() => void>(() => {});
@@ -342,9 +341,9 @@ export function useWorkspaceSession({
     setExpertsOpenState(false);
     setPluginsSkillsOpenState(false);
     setAutomationsOpenState(false);
-    setMemoryOpenState(false); setOrgWorkspaceOpenState(false); setActionsOpenState(false);
+    setMemoryOpenState(false); setOrgWorkspaceOpenState(false);
     setProjectHome({ projectId, tab: "overview" });
-  }, [setPendingRouteProject, setBoardOpenState, setSitesOpenState, setActiveSiteSlug, setLibraryOpenState, setExpertsOpenState, setPluginsSkillsOpenState, setAutomationsOpenState, setMemoryOpenState, setOrgWorkspaceOpenState, setActionsOpenState, setProjectHome]);
+  }, [setPendingRouteProject, setBoardOpenState, setSitesOpenState, setActiveSiteSlug, setLibraryOpenState, setExpertsOpenState, setPluginsSkillsOpenState, setAutomationsOpenState, setMemoryOpenState, setOrgWorkspaceOpenState, setProjectHome]);
 
   const chatProjects = useChatProjects({
     demo, auth, authSession: authRef.current, userId: user?.id, promptText, confirmDialog,
@@ -385,7 +384,7 @@ export function useWorkspaceSession({
     if (projectHome && projectsLoaded && !homeProject) setProjectHome(null);
   }, [projectHome, projectsLoaded, homeProject, setProjectHome]);
 
-  const chatOpen = !boardOpen && !sitesOpen && !libraryOpen && !expertsOpen && !pluginsSkillsOpen && !automationsOpen && !memoryOpen && !orgWorkspaceOpen && !actionsOpen && !projectHome;
+  const chatOpen = !boardOpen && !sitesOpen && !libraryOpen && !expertsOpen && !pluginsSkillsOpen && !automationsOpen && !memoryOpen && !orgWorkspaceOpen && !projectHome;
   const chatViewActiveId = chatOpen ? activeId : undefined;
   const palette = usePaletteRecentsAndSearch({
     demo, auth, authRef, userId: user?.id, homeProjectId: homeProject?.id ?? null,
@@ -478,7 +477,7 @@ export function useWorkspaceSession({
     auth, userId: user?.id ?? null, activeId, agentId: agent.id, modelId: catalog.modelId,
     effortLevel: effortForModel(models, effectiveEffortModelId(catalog.modelId, false),
       sessionEffort !== undefined ? sessionEffort : catalog.preferenceEffort),
-    enabled: !desktopExecEnv.awaitingConfirmation && !desktopExecEnv.deviceId && !assistantPreferred && !actionsOpen && isDraftPreparationEnabled({
+    enabled: !desktopExecEnv.awaitingConfirmation && !desktopExecEnv.deviceId && !assistantPreferred && isDraftPreparationEnabled({
       demo, laneReady, view, serverListSettled: sessionList.serverListSettled, activeId, draftProjectId,
       projectHome, boardOpen, sitesOpen, libraryOpen, expertsOpen, pluginsSkillsOpen, automationsOpen, memoryOpen, orgOpen: orgWorkspaceOpen, collabMode: modelCollab.collabMode, modelId: catalog.modelId,
       serviceTier, models,
@@ -508,7 +507,7 @@ export function useWorkspaceSession({
     swarmAllowCrossFamily: swarmFamily.allowed, promoteDraftSwarmFamily: swarmFamily.promoteDraft,
     assistantMode, canSendInMode: assistant.canSend,
     activeExpertTeam, activeId, authorizeSwitch, agent, applyCollabDoc: modelCollab.applyCollabDoc, auth, authRef,
-    boardOpen: boardOpen || sitesOpen || libraryOpen || expertsOpen || pluginsSkillsOpen || automationsOpen || memoryOpen || orgWorkspaceOpen || actionsOpen, collabAsDefault: modelCollab.collabAsDefault,
+    boardOpen: boardOpen || sitesOpen || libraryOpen || expertsOpen || pluginsSkillsOpen || automationsOpen || memoryOpen || orgWorkspaceOpen, collabAsDefault: modelCollab.collabAsDefault,
     collabEpochRef: modelCollab.collabEpochRef, collabUi: modelCollab.collabUi,
     promoteDraftCollab: modelCollab.promoteDraftCollab, contextTier, demo, draftProjectId,
     draftProjectRef, draftSessionId, modelId: catalog.modelId, models, newSessionInProject,

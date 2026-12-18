@@ -289,6 +289,13 @@ export async function dispatchInbound(
     if (!localExecRes.ok) return
     const turnExecutionModel: string | undefined = localExecRes.localExec?.canonicalModel ?? turnOpts.safeModel
 
+    const persistent = extFrame.effortLevel === 'persistent'
+    if (persistent && (turnExecutionModel !== extFrame.model || localExecRes.localExec?.failover)) {
+      const message = '持续模式不能自动切换模型，请确认本地 Astra 可用后重新发送。'
+      deliverEarlyReject({ sessionKey, userId: turnOpts.activeUserId, code: 'upstream_failed',
+        message, legacyErrorText: `[error] ${message}` })
+      return
+    }
     const started = await startInboundSession({
       host: this, frame: extFrame, sessionKey, turnTraceId, turnOpts, turnAuthority,
       localExec: localExecRes.localExec, promptQueueExecutionFence, deliverEarlyReject,
@@ -346,7 +353,7 @@ export async function dispatchInbound(
         inputPreview: input.inputPreview, inputJson: input.inputJson, expiresAt: input.expiresAt,
       }),
       buildTurnStatusFrame: (status) => _buildTurnStatusFrame(_inheritOutboundRouting(out), status),
-      buildCodexBillingFrame: (e): OutboundCodexBilling & { _userId?: string } => ({
+      buildCodexBillingFrame: (e): OutboundCodexBilling & { _userId?: string; authRotatedInTurn?: boolean } => ({
         type: 'outbound.codex_billing', ..._inheritOutboundRouting(out),
         requestId: e.requestId, engineSessionId: e.engineSessionId, status: e.status, durationMs: e.durationMs,
         ...(e.turnKey ? { turnKey: e.turnKey } : {}), ...(e.parentTurnKey ? { parentTurnKey: e.parentTurnKey } : {}),
@@ -354,6 +361,7 @@ export async function dispatchInbound(
         ...(e.delegateAgentId ? { delegateAgentId: e.delegateAgentId } : {}),
         ...(e.terminalCode ? { terminalCode: e.terminalCode === 'USER_CANCELLED' ? 'USER_CANCELLED' : 'CODEX_ERROR' } : {}),
         ...(e.usage ? { usage: e.usage } : {}), ...(e.rateLimits ? { rateLimits: e.rateLimits } : {}),
+        ...(e.authRotatedInTurn === true ? { authRotatedInTurn: true } : {}),
       }),
       buildExternalBillingFrame: (e) => buildExternalBillingFrame(_inheritOutboundRouting(out), e),
       buildEngineErrorFrame: (e) => _buildEngineErrorFrame(_inheritOutboundRouting(out), e),
@@ -592,7 +600,7 @@ export async function dispatchInbound(
               pre.leaderFinalCount === 0 &&
               !pre.autoDreamAssistantText
             return (
-              !runtimeFailoverAttempted &&
+              !persistent && !runtimeFailoverAttempted &&
               zeroOut &&
               Boolean(activeSubmitModel) &&
               isAntigravityFailoverEnabled(process.env) &&
@@ -642,7 +650,7 @@ export async function dispatchInbound(
               !preOutcome.autoDreamAssistantText
             const cls = isRecoverableFailoverError(submitErr)
             if (
-              !runtimeFailoverAttempted &&
+              !persistent && !runtimeFailoverAttempted &&
               zeroOutput &&
               cls.recoverable &&
               activeSubmitModel &&

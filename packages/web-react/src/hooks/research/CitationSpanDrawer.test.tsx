@@ -1,0 +1,124 @@
+import type { EvidenceManifest } from '@openclaude/protocol/research'
+import '@testing-library/jest-dom/vitest'
+import { cleanup, fireEvent, render, screen } from '@testing-library/react'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { ClaimList } from '../../components/chat/researchEvidence'
+import { ToastProvider } from '../../components/ui'
+import type { LocatedSpan, ResearchSourceRecord } from '../../lib/api/wave4Api'
+import { createMemoryAuthSession } from '../../lib/authSession'
+import { ProjectScopeProvider } from '../useProjectScope'
+
+const origFetch = globalThis.fetch
+
+afterEach(() => {
+  cleanup()
+  globalThis.fetch = origFetch
+  vi.restoreAllMocks()
+})
+
+const MOCK_VERIFIED_SOURCE: ResearchSourceRecord = {
+  id: 'src-1',
+  title: 'Attention Is All You Need',
+  authors: [{ name: 'Ashish Vaswani' }, { name: 'Noam Shazeer' }],
+  year: 2017,
+  venue: 'NeurIPS',
+  doi: '10.48550/arXiv.1706.03762',
+  arxivId: '1706.03762',
+  oa: { isOA: true, url: 'https://arxiv.org/abs/1706.03762' },
+  retracted: false,
+  identifiersVerified: true,
+}
+
+const MOCK_SPAN: LocatedSpan = {
+  docId: 'doc:abc123',
+  title: 'Attention Is All You Need',
+  lang: 'en',
+  spanId: 's0',
+  spanIndex: 0,
+  totalSpans: 3,
+  sectionPath: ['1', 'Introduction'],
+  charStart: 0,
+  charEnd: 92,
+  page: 2,
+  pageSource: 'explicit',
+  quote:
+    'The Transformer relies entirely on self-attention to compute representations of its input and output.',
+  contextBefore: 'Recurrent models factor computation along symbol positions.',
+  contextAfter: 'In the following sections, we describe the Transformer architecture.',
+  beforeSpans: [],
+  afterSpans: [{ spanId: 's1', text: 'In the following sections...', charStart: 93, charEnd: 160 }],
+  verifiedSource: MOCK_VERIFIED_SOURCE,
+}
+
+describe('CitationSpanDrawer · 对话报告原文溯源', () => {
+  it('在对话/报告 ClaimList 中点击「原文溯源」直通 CitationSpanDrawer', async () => {
+    const auth = createMemoryAuthSession(() => {}, 'jwt-claim-token')
+    globalThis.fetch = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input)
+      if (url.startsWith('/api/me/research/library/doc%3Aabc123/span/s0')) {
+        return new Response(JSON.stringify(MOCK_SPAN), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        })
+      }
+      return new Response(JSON.stringify({ projects: [] }), { status: 200 })
+    }) as typeof fetch
+
+    const manifest: EvidenceManifest = {
+      claims: [
+        {
+          id: 'c1',
+          text: 'Transformer 完全依赖自注意力机制。',
+          status: 'verified',
+          supports: [{ quoteId: 'q1' }],
+        },
+      ],
+      quotes: [
+        {
+          id: 'q1',
+          sourceId: 'src-1',
+          docId: 'doc:abc123',
+          spanId: 's0',
+          charStart: 0,
+          charEnd: 92,
+          text: MOCK_SPAN.quote,
+        },
+      ],
+      sources: [MOCK_VERIFIED_SOURCE],
+      coverage: { verifiedClaims: 1, totalClaims: 1 },
+      gates: {
+        quoteFirst: { passed: true, checked: 1, failed: 0 },
+        claimBound: { passed: true, checked: 1, failed: 0 },
+        identifier: { passed: true, checked: 1, failed: 0 },
+        retraction: { passed: true, checked: 1, failed: 0 },
+      },
+    }
+
+    render(
+      <ToastProvider>
+        <ProjectScopeProvider auth={auth} chatProjects={[]}>
+          <ClaimList manifest={manifest} />
+        </ProjectScopeProvider>
+      </ToastProvider>,
+    )
+
+    fireEvent.click(screen.getByRole('button', { name: '[1]' }))
+    fireEvent.click(screen.getByTestId('evidence-trace-span-s0'))
+
+    const drawer = await screen.findByTestId('citation-span-drawer')
+    expect(drawer).toBeInTheDocument()
+    expect(drawer.className).toContain('oc-sheet-in-right')
+    expect(drawer.className).toContain('pt-[env(safe-area-inset-top,0px)]')
+    expect(await screen.findByTestId('citation-verbatim-quote')).toHaveTextContent(
+      'The Transformer relies entirely on self-attention',
+    )
+    expect(screen.getByTestId('citation-span-prev')).toHaveClass('oc-spring-press')
+    expect(screen.getByTestId('citation-span-next')).toHaveClass('oc-spring-press')
+    expect(screen.getByTestId('citation-page-badge')).toHaveTextContent('第 2 页 · 原文页码')
+    expect(screen.getByTestId('citation-verified-badge')).toHaveTextContent('权威出版源已验证')
+    expect(screen.getByTestId('citation-context-before')).toHaveTextContent('Recurrent models')
+    expect(screen.getByTestId('citation-context-after')).toHaveTextContent(
+      'Transformer architecture',
+    )
+  })
+})

@@ -65,6 +65,15 @@ export function createStickToBottomController() {
 
   const fenced = () => directManipulation.current || wheelFence.current;
 
+  const idleListeners = new Set<() => void>();
+  const onInputIdle = (listener: () => void) => {
+    idleListeners.add(listener);
+    return () => { idleListeners.delete(listener); };
+  };
+  const notifyIdle = () => {
+    if (!fenced()) for (const listener of idleListeners) listener();
+  };
+
   const expectedWrittenTop = (el: StickScroller): number | null => {
     if (lastWrittenTop.current === null) return null;
     return Math.min(lastWrittenTop.current, maxScrollTop(el));
@@ -103,7 +112,9 @@ export function createStickToBottomController() {
   };
 
   const endDirectManipulation = () => {
+    if (!directManipulation.current) return;
     directManipulation.current = false;
+    notifyIdle();
   };
 
   const beginWheelFence = () => {
@@ -119,6 +130,7 @@ export function createStickToBottomController() {
     // bottom pinning suspended until some unrelated scroll event clears it
     // (stream stops following right after the user wheels back to the bottom).
     writeSuspended.current = false;
+    notifyIdle();
   };
 
   const scrollToBottom = (el: StickScroller) => {
@@ -135,9 +147,11 @@ export function createStickToBottomController() {
   // upward gesture (including touchend's momentum fence) and its write baseline.
   // Keep scrollToBottom/correctTo guarded; only this command may reset intent.
   const jumpToBottom = (el: StickScroller) => {
+    const interrupted = fenced();
     reset();
     el.scrollTop = maxScrollTop(el);
     recordWrite(el);
+    if (interrupted) notifyIdle();
   };
 
   const correctTo = (el: StickScroller, nextTop: number) => {
@@ -202,6 +216,8 @@ export function createStickToBottomController() {
   };
 
   const canRestick = {
+    isInteracting: fenced,
+    onInputIdle,
     get current() {
       return following.current &&
         !writeSuspended.current &&

@@ -9,7 +9,8 @@ import { fileURLToPath } from 'node:url';
 
 const root = fileURLToPath(new URL('../../', import.meta.url));
 const sourceRoot = process.env.V5_PREWARM_SOURCE_ROOT || root;
-const deploy = readFileSync(join(sourceRoot, 'scripts/deploy-v5-selfhost.sh'), 'utf8');
+import { readDeploySelfhostSourceSync } from '../lib/deploySelfhostSource.mjs';
+const deploy = readDeploySelfhostSourceSync(sourceRoot);
 // Old-source diagnostics still exercise the old gate/supervisor. Supply only
 // the new fixture's selector dependency if that historical tree predates it.
 const sourceModelPolicy = join(sourceRoot, 'scripts/lib/v5-selfhost-model-policy.sh');

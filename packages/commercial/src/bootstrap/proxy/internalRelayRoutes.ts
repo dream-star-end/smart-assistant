@@ -69,6 +69,8 @@ export function assembleInternalRelayRoutes(
     identityRepo,
     preCheckRedis: deps.preCheckRedis,
     pgPool: getPool(),
+    healthTracker: deps.healthTracker,
+    triggerCodexDisableFanout: deps.triggerCodexDisableFanout,
     onImageCharge: (uid, charge) => {
       deps.bridgeBroadcastRef.current(uid, {
         type: "outbound.cost_charged",

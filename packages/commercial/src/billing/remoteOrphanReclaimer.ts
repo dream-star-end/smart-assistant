@@ -11,7 +11,8 @@
  * `block_journal_strict`) and had to be cleaned by hand. The recovery loops in
  * `remoteDriverTurnBilling` handle the journal only when the spool import succeeds,
  * so a missing spool (the usual case once the container is gone) stranded the row
- * forever. This janitor is deliberately spool-independent and DB-state-only.
+ * forever. Legacy recovery remains DB-only. On selfhost, v4 bindings instead
+ * require two independent stop proofs; finance stays with the v4 reconciler.
  *
  * Safety rules (all must hold):
  *   1. the container is definitively gone (`agent_containers.state = 'vanished'` or the
@@ -22,9 +23,11 @@
  *      that recovers between the scan and the update is left untouched.
  */
 import type { Pool } from 'pg'
+import { reclaimOneVanishedV4Lane } from './vanishedRemoteLaneRecovery.js'
 
 export interface RemoteOrphanReclaimerDeps {
   pool: Pool
+  selfhostV5?: boolean
   log?: { warn: (msg: string, meta?: Record<string, unknown>) => void }
 }
 
@@ -45,7 +48,7 @@ const DEFAULT_LIMIT = 50
 /** Only the driver-v4 journal family is in scope; cc5/codex families keep their own recovery. */
 const REMOTE_DRIVER_V4_RECOVERY_MARKER = 'remote-native-v4'
 
-const JOURNAL_ABORT_SQL = `/* remote-orphan-reclaimer:journal-abort */
+const journalAbortSql = (selfhostV5: boolean) => `/* remote-orphan-reclaimer:journal-abort */
 WITH dead AS (
   SELECT j.request_id, j.user_id
     FROM request_finalize_journal j
@@ -53,6 +56,13 @@ WITH dead AS (
       ON ac.id = j.container_id AND ac.user_id = j.user_id AND ac.runtime_kind = 'docker'
    WHERE j.state IN ('inflight', 'finalizing')
      AND j.ctx->>'remoteNativeBillingRecovery' = $3
+     ${selfhostV5 ? `AND NOT EXISTS (
+       SELECT 1 FROM remote_agent_bindings b
+        WHERE b.uid=j.user_id AND b.state<>'released'
+          AND (b.operation_id::text=j.ctx#>>'{remoteDriverV4,scope,operationId}'
+               OR b.container_db_id=j.container_id
+               OR b.container_db_id::text=j.ctx#>>'{remoteDriverV4,scope,containerDbId}')
+     )` : ''}
      AND (
        (ac.id IS NOT NULL AND ac.state = 'vanished')
        OR (
@@ -91,13 +101,17 @@ UPDATE request_finalize_journal j
    AND j.state IN ('inflight', 'finalizing')
 RETURNING j.request_id`
 
-const BINDING_RELEASE_SQL = `/* remote-orphan-reclaimer:binding-release */
+const bindingReleaseSql = (selfhostV5: boolean) => `/* remote-orphan-reclaimer:binding-release */
 WITH dead AS (
-  SELECT b.operation_id, b.generation
+  SELECT b.operation_id, b.generation${selfhostV5 ? ', b.xmin AS row_version' : ''}
     FROM remote_agent_bindings b
     LEFT JOIN agent_containers ac
       ON ac.id = b.container_db_id AND ac.user_id = b.uid AND ac.runtime_kind = 'docker'
    WHERE b.state <> 'released'
+     ${selfhostV5 ? `AND b.remote_protocol_version IN (1,3)
+     AND b.backend_kind IS DISTINCT FROM 'remote-driver-v4'
+     AND b.recovery_spec->>'version' IS DISTINCT FROM '4'
+     AND b.driver_id IS NULL` : ''}
      AND ac.id IS NOT NULL
      AND ac.state = 'vanished'
      AND COALESCE(ac.updated_at, b.updated_at) <= NOW() - ($1::bigint * INTERVAL '1 millisecond')
@@ -138,6 +152,7 @@ UPDATE remote_agent_bindings b
   FROM dead
  WHERE b.operation_id = dead.operation_id
    AND b.generation = dead.generation
+   ${selfhostV5 ? 'AND b.xmin = dead.row_version' : ''}
    AND b.state <> 'released'
 RETURNING b.operation_id`
 
@@ -155,7 +170,7 @@ export async function reclaimVanishedContainerOrphans(
   let bindingsReleased = 0
 
   try {
-    const res = await deps.pool.query<{ request_id: string }>(JOURNAL_ABORT_SQL, [
+    const res = await deps.pool.query<{ request_id: string }>(journalAbortSql(deps.selfhostV5 === true), [
       graceMs,
       limit,
       REMOTE_DRIVER_V4_RECOVERY_MARKER,
@@ -169,7 +184,7 @@ export async function reclaimVanishedContainerOrphans(
 
   // Bindings are released *after* journals so an in-flight journal keeps its binding.
   try {
-    const res = await deps.pool.query<{ operation_id: string }>(BINDING_RELEASE_SQL, [
+    const res = await deps.pool.query<{ operation_id: string }>(bindingReleaseSql(deps.selfhostV5 === true), [
       graceMs,
       limit,
     ])
@@ -180,5 +195,13 @@ export async function reclaimVanishedContainerOrphans(
     })
   }
 
+  if (deps.selfhostV5) {
+    try {
+      bindingsReleased += await reclaimOneVanishedV4Lane(deps.pool, graceMs)
+    } catch {
+      // Never log a recovery spec, SSH arguments or transport stderr.
+      deps.log?.warn('remote_orphan_reclaimer_proof_failed')
+    }
+  }
   return { journalsAborted, bindingsReleased }
 }

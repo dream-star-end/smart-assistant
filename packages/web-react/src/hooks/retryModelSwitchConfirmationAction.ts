@@ -1,4 +1,4 @@
-import { parsePlatformReasoningEffort } from "@openclaude/protocol/engineModels";
+import { replayEffort } from "../lib/persistentTurn";
 import { manualTaskContinuationSource, taskContinuationPrompt } from "../lib/chat/manualTaskContinuation";
 import type { ChatMessage } from "../lib/chat/model";
 import { isRecoveryControlUserTurn } from "../lib/chat/pure";
@@ -173,6 +173,12 @@ export async function retryModelSwitchConfirmationAction(
     }
     const exact = await loadExactOrToast(userRow);
     if (!exact) return;
+    if (exact._routing?.effortLevel === "persistent") {
+      // The deferred row supplied a budget after hydration. Only exact retry
+      // preserves it; the generic composer send would use today's preference.
+      await retrySend(userRow);
+      return;
+    }
     const replay = exactUserReplayPayload(exact);
     await send(replay.text, replay.media, replay.imageEdit, replay.displayText, replay.replyTo, {
       sessionId: activeId,
@@ -208,8 +214,7 @@ export async function retryModelSwitchConfirmationAction(
       teamMode: routing.teamMode,
       ...(routing.swarmMode ? { swarmMode: true } : {}),
       ...(routing.swarmAllowCrossFamily === true ? { swarmAllowCrossFamily: true } : {}),
-      effortLevel:
-        routing.effortLevel === null ? null : parsePlatformReasoningEffort(routing.effortLevel),
+      ...replayEffort(routing),
       collabMode: routing.collabMode,
       advisorModel: routing.advisorModel,
       collabConfigVersion: routing.collabConfigVersion,

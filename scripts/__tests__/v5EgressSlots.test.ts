@@ -13,6 +13,7 @@ import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises
 import { createServer, type Server } from 'node:net'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
+import { readDeployV5Source } from '../lib/deployV5Source.js'
 import { after, before, describe, test } from 'node:test'
 
 const root = path.resolve(import.meta.dirname, '../..')
@@ -233,7 +234,7 @@ describe('deploy-v5.sh master smoke accepts a serving egress slot (OCV5-411)', (
   })
 
   test('smoke uses the slot-aware check, not the legacy unit alone', async () => {
-    const source = await readFile(deploy, 'utf8')
+    const source = await readDeployV5Source(root)
     const start = source.indexOf('\nsmoke() {')
     const body = source.slice(start, source.indexOf('\n}\n', start))
     assert.ok(start >= 0 && body.includes('egress_serving_unit_active'), 'smoke must call egress_serving_unit_active')

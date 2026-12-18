@@ -17,7 +17,7 @@ import {
   parseSessionPath, type WorkspaceView, parseOrgPath, orgPath, resolveLegacyOrgRedirect,
   parseExpertsPath, isLegacyMarketPath, resolveLegacyMarketRedirect, legacyMarketRedirectPath,
   parseLibraryPath, type PluginsSkillsRouteTab, parsePluginsSkillsPath, parseAutomationsPath,
-  parseMemoryPath, parseActionsPath, parseSitesPath, type ProjectRoute, parseProjectPath,
+  parseMemoryPath, parseSitesPath, type ProjectRoute, parseProjectPath,
   type BoardViewParam, parseBoardPath, workspaceWantPath, parseBoardView, parseBoardTicket,
   parseBoardTicketType, withBoardParams, parsePanelParam, parseSettingsSection,
   parseTutorialCommunity, parseTutorialTopic, parseTutorialCase, parseTutorialTab,
@@ -38,7 +38,7 @@ export {
   type MarketRouteKind, parseLegacyMarketKind, parseExpertsPath,
   type LegacyMarketRedirectTarget, resolveLegacyMarketRedirect, legacyMarketRedirectPath,
   parseLibraryPath, type PluginsSkillsRouteTab, parsePluginsSkillsPath, pluginsSkillsPath,
-  parseAutomationsPath, parseMemoryPath, parseActionsPath, type SitesRoute, parseSitesPath,
+  parseAutomationsPath, parseMemoryPath, type SitesRoute, parseSitesPath,
   sitesPath, type ProjectTab, PROJECT_TABS, type ProjectRoute, parseProjectPath, projectPath,
   type BoardViewParam, parseBoardPath, workspaceWantPath, parseBoardView, parseBoardTicket,
   parseBoardTicketType, withBoardParams, parsePanelParam, parseSettingsSection,
@@ -299,8 +299,6 @@ export function useAppRoute(opts: UseAppRouteOptions): void {
         cbRef.current.onOpenPluginsSkills?.(poppedPluginsTab)
       } else if (parseAutomationsPath(location.pathname)) {
         cbRef.current.onPopWorkspace?.('automations')
-      } else if (parseActionsPath(location.pathname)) {
-        cbRef.current.onPopWorkspace?.('actions')
       } else if (parseMemoryPath(location.pathname)) {
         cbRef.current.onPopWorkspace?.('memory')
         const normalized = withPanelParams(query, 'settings', null, null, null, {
@@ -537,51 +535,4 @@ export function useAppRoute(opts: UseAppRouteOptions): void {
     if (q === current.toString()) return
     history.replaceState({}, '', location.pathname + (q ? `?${q}` : '') + location.hash)
   }, [enabled, workspace, boardView, boardTicket, boardTicketType])
-}
-
-export function useActionsRoute(opts: {
-  enabled: boolean
-  inWorkspace: boolean
-  actionsOpen: boolean
-  openActions: () => void
-  closeActions: () => void
-  onPopToBoard?: () => void
-  onPopToSites?: (slug: string | null) => void
-  onPopToLibrary?: () => void
-  onPopToExperts?: () => void
-  onPopToPlugins?: (tab: PluginsSkillsRouteTab) => void
-  onPopToOrg?: (section: OrgSection) => void
-  onPopToSession?: (id: string) => void
-  onPopToRoot?: () => void
-}): void {
-  const cbRef = useRef(opts)
-  cbRef.current = opts
-  useEffect(() => {
-    if (!opts.enabled || !opts.actionsOpen || location.pathname === '/actions') return
-    history.pushState({}, '', '/actions' + location.search + location.hash)
-  }, [opts.enabled, opts.actionsOpen])
-  useEffect(() => {
-    if (!opts.enabled) return
-    const onPop = () => {
-      if (!cbRef.current.inWorkspace) return
-      const p = location.pathname
-      if (parseActionsPath(p)) { cbRef.current.openActions(); return }
-      if (!cbRef.current.actionsOpen) return
-      cbRef.current.closeActions()
-      const sites = parseSitesPath(p)
-      const plugins = parsePluginsSkillsPath(p)
-      const org = parseOrgPath(p)
-      const sid = parseSessionPath(p)
-      if (parseBoardPath(p)) cbRef.current.onPopToBoard?.()
-      else if (sites) cbRef.current.onPopToSites?.(sites.slug)
-      else if (parseLibraryPath(p)) cbRef.current.onPopToLibrary?.()
-      else if (parseExpertsPath(p)) cbRef.current.onPopToExperts?.()
-      else if (plugins) cbRef.current.onPopToPlugins?.(plugins)
-      else if (org) cbRef.current.onPopToOrg?.(org.section)
-      else if (sid) cbRef.current.onPopToSession?.(sid)
-      else if (p === '/') cbRef.current.onPopToRoot?.()
-    }
-    window.addEventListener('popstate', onPop)
-    return () => window.removeEventListener('popstate', onPop)
-  }, [opts.enabled])
 }

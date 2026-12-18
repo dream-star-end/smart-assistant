@@ -9,7 +9,8 @@ import { describe, test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..')
-const src = readFileSync(path.join(root, 'scripts/deploy-v5-selfhost.sh'), 'utf8')
+import { readDeploySelfhostSourceSync } from '../lib/deploySelfhostSource.ts'
+const src = readDeploySelfhostSourceSync(root)
 const diagnostics = readFileSync(path.join(root, 'scripts/lib/v5-selfhost-diagnostics.sh'), 'utf8')
 
 function fnBody(name: string): string {

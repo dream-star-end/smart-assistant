@@ -4,6 +4,8 @@ import {
   PROMPT_QUEUE_MAX_TOTAL_CONTENT_BYTES,
   isCollaborationMode,
   isCursorContextTier,
+  parsePersistentLimits,
+  type PersistentLimits,
   isServiceTier, sanitizeExpertTeamPayload, sanitizeRoundtableHandoffPayload,
   type CollaborationMode,
   type CursorContextTier,
@@ -673,9 +675,10 @@ export class PgPromptQueueStore {
         item_id: string
         client_message_id: string
         content_json: Record<string, unknown>
+        requested_execution: Record<string, unknown>
         created_at: Date
       }>(
-        `SELECT item_id,client_message_id,content_json,created_at FROM prompt_queue_items
+        `SELECT item_id,client_message_id,content_json,created_at,requested_execution FROM prompt_queue_items
           WHERE owner_user_id=$1 AND session_key=$2 AND state='dispatch_claimed'
             AND claim_token=$3 AND claim_until>NOW() FOR UPDATE`,
         [owner.userId, owner.sessionKey, request.claimToken],
@@ -709,6 +712,19 @@ export class PgPromptQueueStore {
         return { snapshot: await readSnapshot(client, owner), outcome: 'released' }
       }
 
+      const execution = claimed.requested_execution
+      // The queue materializes its own user row, outside masterTurnAdmission.
+      // Retain only safe routing metadata, never the model-switch consent.
+      const persistent = execution?.effortLevel === 'persistent'
+        ? {
+            model: execution.model,
+            effortLevel: 'persistent',
+            persistentLimits: parsePersistentLimits(execution.persistentLimits),
+            collabMode: execution.collabMode,
+            teamMode: execution.teamMode === true,
+            swarmMode: execution.swarmMode === true,
+          }
+        : undefined
       const content = claimed.content_json
       const rawMedia = Array.isArray(content.media) ? content.media : []
       const persistedMedia = rawMedia.filter((entry) => !isRecord(entry) || entry.hidden !== true)
@@ -721,6 +737,7 @@ export class PgPromptQueueStore {
           role: 'user',
           text: typeof content.text === 'string' ? content.text : '',
           ts: claimed.created_at.getTime(),
+          ...(persistent ? { _routing: persistent } : {}),
           ...(persistedMedia.length > 0 ? { _media: persistedMedia } : {}),
         },
       )
@@ -1002,6 +1019,7 @@ async function readSnapshot(
         model?: string
         modelSwitchConsent?:string
         effortLevel?: string | null
+        persistentLimits?: PersistentLimits
         teamMode?: boolean
         swarmMode?: boolean
         swarmAllowCrossFamily?: boolean

@@ -23,12 +23,12 @@ export function LegalDocBody({ kind }: { kind: LegalKind }) {
   const doc = LEGAL_DOCS[kind];
   return (
     <>
-      <p className="text-[14.5px] leading-7 text-muted">{doc.intro}</p>
+      <p className="text-title leading-7 text-muted">{doc.intro}</p>
       {doc.sections.map((s) => (
         <section key={s.h} className="mt-8">
-          <h2 className="text-[17px] font-semibold">{s.h}</h2>
+          <h2 className="text-lg font-semibold">{s.h}</h2>
           {s.ps.map((p) => (
-            <p key={p.slice(0, 24)} className="mt-3 text-[14.5px] leading-7 text-muted">
+            <p key={p.slice(0, 24)} className="mt-3 text-title leading-7 text-muted">
               {p}
             </p>
           ))}
@@ -70,7 +70,7 @@ export function LegalPage({ kind }: { kind: LegalKind }) {
       </header>
 
       <main className="mx-auto max-w-3xl px-5 py-10">
-        <h1 className="text-[26px] font-bold tracking-tight">{doc.title}</h1>
+        <h1 className="text-2xl font-bold tracking-tight">{doc.title}</h1>
         {/* 更新日期与生效日期是同一个 TERMS_VERSION,只标一次,免得读者找两者差异。 */}
         <p className="mt-2 text-body text-faint">生效日期：{doc.updated}</p>
 

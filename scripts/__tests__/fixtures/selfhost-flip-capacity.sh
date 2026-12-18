@@ -51,14 +51,14 @@ psql_as_postgres() {
   [[ "$*" == *"dbname=openclaude_v5_selfhost connect_timeout=5"* &&
      "$sql" == *'BEGIN READ ONLY;'* && "$sql" == *"SET LOCAL statement_timeout = '5s'"* ]] || return 1
   if [[ "$sql" == *"to_regclass('public.remote_agent_bindings')"* ]]; then
-    echo 'true|true|true|true|true|true|true|true|true'
+    echo 'true|true|true|true|true|true|true|true|true|true'
     return 0
   fi
   [[ "$sql" == *'FROM request_finalize_journal j'* && "$sql" == *'j.is_v4_surv IS NOT TRUE'* ]] || return 1
   case "${JOURNAL:-0}" in
     error) return 1 ;;
     invalid) echo '0|2|2|0|0'; return 0 ;;
-    *) echo "0|2|2|0|${JOURNAL:-0}|abc,def|1|1|def|0" ;;
+    *) echo "0|2|2|0|${JOURNAL:-0}|abc,def|1|1|def|0|" ;;
   esac
 }
 expect 0 selfhost_flip_capacity
@@ -500,3 +500,4 @@ lease_train_on_exit 75
 [[ "$(lease_sql "SELECT count(*) FROM event WHERE event='train-failed';")" == 0 ]]
 [[ "$(lease_sql "SELECT status FROM lease WHERE id='ride';")" == registered ]]
 echo 'sealed candidate deferred without setup or same-tip failure'
+bash "$SCRIPT_DIR/__tests__/fixtures/selfhost-relay-reboot.sh"

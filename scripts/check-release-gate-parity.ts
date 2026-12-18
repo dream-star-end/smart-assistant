@@ -28,6 +28,7 @@ import { existsSync, readFileSync, readdirSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parse as parseYaml } from "yaml";
+import { readDeploySelfhostSourceSync } from "./lib/deploySelfhostSource";
 
 export interface Gate {
   id: string;
@@ -455,7 +456,7 @@ function main(): void {
   const problems = check({
     manifest,
     masterLib: read("scripts/v5-selfhost-master-release-lib.sh"),
-    deployScript: existsSync(join(root, deployPath)) ? read(deployPath) : "",
+    deployScript: existsSync(join(root, deployPath)) ? readDeploySelfhostSourceSync(root) : "",
     governanceLib: existsSync(join(root, govLibPath)) ? read(govLibPath) : "",
     workflows,
     pkgScripts: (JSON.parse(read("package.json")) as { scripts: Record<string, string> }).scripts,

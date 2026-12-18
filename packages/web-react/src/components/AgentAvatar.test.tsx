@@ -30,12 +30,12 @@ describe('AgentAvatar 可访问性与溢出防护(T-25)', () => {
     expect(screen.queryByRole('img')).toBeNull()
   })
 
-  test('lucide 图标 / Sparkles 兜底同样 aria-hidden,渐变缺省回落紫色', () => {
+  test('lucide 图标 / Sparkles 兜底同样 aria-hidden,渐变缺省回落语义主色', () => {
     const { container, rerender } = render(
       <AgentAvatar agent={{ icon: Bot }} name="内置" iconSize={12} />,
     )
     expect(container.querySelector('svg')).toHaveAttribute('aria-hidden', 'true')
-    expect(container.firstElementChild?.className).toContain('from-violet-500')
+    expect(container.firstElementChild?.className).toContain('from-accent')
     rerender(<AgentAvatar agent={{}} name="兜底" />)
     expect(container.querySelector('svg')).toHaveAttribute('aria-hidden', 'true')
     expect(screen.getByRole('img', { name: '兜底' })).toBeInTheDocument()

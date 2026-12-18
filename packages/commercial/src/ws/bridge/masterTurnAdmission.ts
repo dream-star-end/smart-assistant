@@ -13,6 +13,7 @@ import {
   isClientMessageId,
   isCollaborationMode,
   normalizeCollabMode,
+  parsePersistentLimits,
   parseSessionWorkspaceMode,
   parseSwarmSlashCommand,
   turnRecoveryAttemptIdentity,
@@ -20,6 +21,7 @@ import {
   type CollaborationMode,
   type DispatchRequestContent,
   type MessageReplyQuote,
+  type PersistentLimits,
   type SessionWorkspaceMode,
 } from "@openclaude/protocol";
 import type { AdmitUserTurnInput, AdmitUserTurnResult } from "../../db/pgSessionsBackend.js";
@@ -278,6 +280,7 @@ function buildMasterUserRouting(
   advisorModel?: string;
   collabConfigVersion?: string;
   effortLevel: string | null;
+  persistentLimits?: PersistentLimits;
 } {
   return {
     ...(typeof frameObj.model === "string" && frameObj.model !== "" ? { model: frameObj.model } : {}),
@@ -295,6 +298,8 @@ function buildMasterUserRouting(
     ...(typeof frameObj.collabConfigVersion === "string" && frameObj.collabConfigVersion !== ""
       ? { collabConfigVersion: frameObj.collabConfigVersion }
       : {}),
+    ...(frameObj.effortLevel === "persistent"
+      ? { persistentLimits: parsePersistentLimits(frameObj.persistentLimits) } : {}),
     effortLevel:
       typeof frameObj.effortLevel === "string" || frameObj.effortLevel === null
         ? frameObj.effortLevel

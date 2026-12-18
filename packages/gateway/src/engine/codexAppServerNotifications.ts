@@ -16,6 +16,7 @@ import {
 } from '@openclaude/protocol'
 import { paths } from '@openclaude/storage'
 import { _sanitizeThreadId, copyImagePathsToPublicDir } from './codexShared.js'
+import { handleClockSleep } from './codexClockSleep.js'
 import { buildHermeticDenial, isHermeticExecutionMethod } from './codexHermeticPolicy.js'
 import { isRegisteredAssistantOrchestrator } from './assistantOrchestratorHook.js'
 import type { ClassifiedErrorCode } from '../errorClassify.js'
@@ -521,6 +522,8 @@ export function handleNotification(
     const id = method === 'turn/completed' ? asRecord(p.turn).id ?? turnId : turnId
     if (closed?.thread === this.threadId && typeof id === 'string' && closed.ids.includes(id)) return
   }
+
+  if (handleClockSleep(this, method, p)) return
 
   // Filter turn-scoped notifications. codex may emit notifications for
   // system-internal turns (compaction, hooks) that the client should ignore.
@@ -1485,6 +1488,8 @@ export function emitResult(
     /** Issue A v1.0.108 — runTurn 在 emitResult 现场从 instance 字段拿最新已知
      *  rateLimits 快照传进来。null/undefined → 不带本字段。 */
     rateLimits?: RuntimeRateLimits
+    /** OCV5-1371 — 本轮是否触发过轮内换号重试;仅 true 时带出。 */
+    authRotatedInTurn?: boolean
     /** LOW-2(2026-07-03)— caller 按 turn status 映射(见 RunnerMessage.stop_reason
      *  注释);不传 → result 行不带 stop_reason(failed / 异常路径)。 */
     stopReason?: string
@@ -1510,6 +1515,7 @@ export function emitResult(
       ? { structured_output: this.currentStructuredOutput }
       : {}),
     ...(opts.rateLimits ? { rateLimits: opts.rateLimits } : {}),
+    ...(opts.authRotatedInTurn === true ? { authRotatedInTurn: true } : {}),
     ...(opts.stopReason ? { stop_reason: opts.stopReason } : {}),
     ...(!opts.ok ? { billing_terminal_code: opts.terminalCode ?? ('CODEX_ERROR' as const) } : {}),
     ...(opts.errorClass ? { errorClass: opts.errorClass } : {}),

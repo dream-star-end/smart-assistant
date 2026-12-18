@@ -234,6 +234,7 @@ export type ParsedCodexBillingFrame = {
   terminalCode: "USER_CANCELLED" | "CODEX_ERROR" | undefined;
   usage: TokenUsage;
   billingRl: unknown;
+  authRotatedInTurn: boolean;
   turnKey: string | null;
   parentTurnKey: string | null;
   parentSessionId: string | null;
@@ -544,6 +545,7 @@ export interface BridgeConnectionCtx {
   containerHasCodexSpeedTiers: boolean;
   speedTierAttestSeen: boolean;
   containerHasCodexContextTiers: boolean;
+  containerHasCodexPersistent?: boolean;
   codexContextTierAttestSeen: boolean;
   recoveryExecutor: ((job: ClaimedRecoveryJob, epoch?: number) => void) | null;
   cronOriginExecutor: CronOriginExecutor | null;

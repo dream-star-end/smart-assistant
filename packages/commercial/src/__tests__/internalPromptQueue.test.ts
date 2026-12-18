@@ -200,6 +200,24 @@ describe('internalPromptQueue mutation and claim parsing', () => {
     assert.equal(fake.calls[0]?.method, 'mutate')
   })
 
+  test('Persistent queue entries require a paired, bounded allowance and preserve both values', async () => {
+    const fake = fakeStore()
+    const handler = makePromptQueueHandler({ identityRepo, store: fake.store })
+    const persistentLimits = { minutes: 12, tokens: 123456 }
+    const enqueue = (requestedExecution: unknown) => call(handler, PROMPT_QUEUE_MUTATION_PATH, { owner, mutation: {
+      type: 'inbound.prompt_queue.enqueue', peer: owner.peer, channel: 'webchat', agentId: 'main',
+      itemId: 'item-1368', clientMessageId: 'cm-1368', idempotencyKey: 'idem-1368',
+      content: { text: 'hello' }, requestedExecution,
+    } })
+    const valid = { model: 'gpt-6.3-astra', collabMode: 'solo', effortLevel: 'persistent', persistentLimits }
+    assert.equal((await enqueue({ ...valid, persistentLimits: undefined })).status, 400)
+    assert.equal((await enqueue({ ...valid, persistentLimits: { ...persistentLimits, tokens: -1 } })).status, 400)
+    assert.equal((await enqueue({ ...valid, effortLevel: 'max' })).status, 400)
+    assert.equal((await enqueue(valid)).status, 200)
+    assert.equal(fake.calls.length, 1)
+    assert.deepEqual((fake.calls[0]!.args[1] as { requestedExecution: unknown }).requestedExecution, valid)
+  })
+
   test('mutation requires Content-Length for bounded memory admission', async () => {
     const fake = fakeStore()
     const handler = makePromptQueueHandler({ identityRepo, store: fake.store })

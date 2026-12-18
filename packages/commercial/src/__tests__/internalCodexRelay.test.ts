@@ -16,6 +16,7 @@ import {
   CODEX_RELAY_PREFIX,
   CODEX_UPSTREAM_AUTH_HEADER,
   buildCodexRelayLocalBaseUrl,
+  classifyCodex429Response,
   codexRelayBasePathForUpstream,
   image429RetryDelayMs,
   isRelayCredentialFailureStatus,
@@ -23,11 +24,16 @@ import {
   mapCodexRelayUrl,
   mapCodexRelayUrlMulti,
   parseAnnotatedImageRequest,
+  parseCodexQuotaHeaders,
   promoteBailianCodexVisionToolOutputs,
   relayErrorShape,
   resolveCodexRelayUpstreamBases,
   type CodexRelayDb,
 } from '../http/internalCodexRelay.js'
+import { _resetQuotaState } from '../account-pool/quota.js'
+import type { PoolOutcome } from '../account-pool/policy/outcome.js'
+import { InMemoryPreCheckRedis } from '../billing/preCheck.js'
+import { resetPool, setPoolOverride } from '../db/index.js'
 
 const SECRET = 'b'.repeat(64)
 const TOKEN = `oc-v3.11.${SECRET}`
@@ -1166,6 +1172,464 @@ describe('OCV5-496 relay timing integration', () => {
       assert.equal(seenAcceptLanguage, 'ja-JP,ja;q=0.9,en;q=0.8')
     } finally {
       await close(server)
+    }
+  })
+})
+
+function makeSyntheticChatGptJwt(chatgptAccountId: string): string {
+  const header = Buffer.from(JSON.stringify({ alg: 'none', typ: 'JWT' })).toString('base64url')
+  const payload = Buffer.from(
+    JSON.stringify({ 'https://api.openai.com/auth': { chatgpt_account_id: chatgptAccountId } }),
+  ).toString('base64url')
+  return `${header}.${payload}.sig`
+}
+
+describe('OCV5-1371 internalCodexRelay health tracking, 429 classification & anti-poisoning', () => {
+  test('parseCodexQuotaHeaders & classifyCodex429Response handle body/header variants accurately', () => {
+    const now = new Date('2026-12-18T10:00:00.000Z')
+    const resetEpochSec = Math.floor((now.getTime() + 3 * 3600 * 1000) / 1000)
+
+    // 1) JSON error.type = usage_limit_reached + resets_at
+    const c1 = classifyCodex429Response(
+      new Headers({ 'content-type': 'application/json' }),
+      Buffer.from(JSON.stringify({ error: { type: 'usage_limit_reached', resets_at: resetEpochSec } })),
+      now,
+    )
+    assert.equal(c1.outcome.kind, 'quota_exhausted')
+    if (c1.outcome.kind === 'quota_exhausted') {
+      assert.equal(c1.outcome.resetAt?.getTime(), resetEpochSec * 1000)
+    }
+    assert.equal(c1.quotaSnap?.util5h, 100)
+
+    // 2) JSON detail.type = usage_limit_reached + resets_in_seconds
+    const c2 = classifyCodex429Response(
+      new Headers(),
+      Buffer.from(JSON.stringify({ detail: { type: 'usage_limit_reached', resets_in_seconds: 1800 } })),
+      now,
+    )
+    assert.equal(c2.outcome.kind, 'quota_exhausted')
+    if (c2.outcome.kind === 'quota_exhausted') {
+      assert.equal(c2.outcome.resetAt?.getTime(), now.getTime() + 1800 * 1000)
+    }
+
+    // 3) Header x-codex-secondary-used-percent = 100 + reset-after-seconds
+    const c3 = classifyCodex429Response(
+      new Headers({
+        'x-codex-primary-used-percent': '40',
+        'x-codex-primary-reset-after-seconds': '3600',
+        'x-codex-secondary-used-percent': '100',
+        'x-codex-secondary-reset-after-seconds': '86400',
+      }),
+      Buffer.from('rate limited'),
+      now,
+    )
+    assert.equal(c3.outcome.kind, 'quota_exhausted')
+    if (c3.outcome.kind === 'quota_exhausted') {
+      assert.equal(c3.outcome.resetAt?.getTime(), now.getTime() + 86400 * 1000)
+    }
+    assert.equal(c3.quotaSnap?.util5h, 40)
+    assert.equal(c3.quotaSnap?.util7d, 100)
+
+    // 4) Burst 429 with normal 40% codex quota headers + Retry-After: 20 → MUST stay rate_limited (NOT quota_exhausted!)
+    const c4 = classifyCodex429Response(
+      new Headers({
+        'retry-after': '20',
+        'x-codex-primary-used-percent': '40',
+        'x-codex-primary-reset-after-seconds': '14400',
+        'x-codex-secondary-used-percent': '12',
+        'x-codex-secondary-reset-after-seconds': '432000',
+      }),
+      Buffer.from(JSON.stringify({ error: { type: 'rate_limit_exceeded', message: 'Slow down' } })),
+      now,
+    )
+    assert.deepEqual(c4.outcome, { kind: 'rate_limited', retryAfterMs: 20_000 })
+    assert.equal(c4.quotaSnap?.util5h, 40)
+
+    // 5) Far Retry-After (>15m) without usage_limit body → quota_exhausted
+    const c5 = classifyCodex429Response(new Headers({ 'retry-after': '3600' }), Buffer.from(''), now)
+    assert.equal(c5.outcome.kind, 'quota_exhausted')
+
+    // 6) parseCodexQuotaHeaders maps window-minutes=10080 on primary to 7d bucket
+    const parsedHdr = parseCodexQuotaHeaders(
+      new Headers({
+        'x-codex-primary-used-percent': '75',
+        'x-codex-primary-window-minutes': '10080',
+        'x-codex-primary-reset-at': String(resetEpochSec),
+      }),
+      now,
+    )
+    assert.equal(parsedHdr.snap?.util7d, 75)
+    assert.equal(parsedHdr.snap?.util5h, undefined)
+  })
+
+  test('/responses 2xx calls onSuccess and persists quota headers; /models 200 NEVER calls onSuccess', async () => {
+    _resetQuotaState()
+    const successes: bigint[] = []
+    const outcomes: Array<{ id: bigint; outcome: PoolOutcome }> = []
+    const pgQueries: Array<{ sql: string; params: unknown[] }> = []
+    const fakePool = {
+      query: async (sql: string, params: unknown[]) => {
+        pgQueries.push({ sql, params })
+        return { rowCount: 1, rows: [] }
+      },
+    }
+    const handler = makeCodexRelayHandler({
+      identityRepo: makeRepo(),
+      db: makeDb(),
+      pgPool: fakePool as never,
+      healthTracker: {
+        onSuccess: async (id) => {
+          successes.push(BigInt(id))
+          return { id: BigInt(id), status: 'active', health_score: 100, cooldown_until: null }
+        },
+        applyOutcome: async (id, outcome) => {
+          outcomes.push({ id: BigInt(id), outcome })
+          return { id: BigInt(id), status: 'active', health_score: 80, cooldown_until: null }
+        },
+      },
+      resolveDispatcher: async (accountId) => ({ accountId, proxyId: 4n, dispatcher: DISPATCHER }),
+      fetchImpl: (async (url: unknown) => {
+        const u = String(url)
+        if (u.endsWith('/models')) {
+          return new Response('{"models":[]}', { status: 200, headers: { 'content-type': 'application/json' } })
+        }
+        return new Response('data: ok\n\n', {
+          status: 200,
+          headers: {
+            'content-type': 'text/event-stream',
+            'x-codex-primary-used-percent': '62',
+          },
+        })
+      }) as typeof fetch,
+    })
+    const server = createServer((req, res) => { void handler(req, res, CTX) })
+    const port = await listen(server)
+    try {
+      const mRes = await fetch(`http://127.0.0.1:${port}${CODEX_RELAY_PREFIX}/backend-api/codex/models`, {
+        headers: {
+          authorization: `Bearer ${TOKEN}`,
+          [CODEX_UPSTREAM_AUTH_HEADER]: `Bearer ${makeSyntheticChatGptJwt('acct-a')}`,
+        },
+      })
+      assert.equal(mRes.status, 200)
+      await mRes.text()
+      assert.equal(successes.length, 0, '/models 200 must NEVER call onSuccess')
+
+      const rRes = await fetch(`http://127.0.0.1:${port}${CODEX_RELAY_PREFIX}/backend-api/codex/responses`, {
+        method: 'POST',
+        headers: {
+          authorization: `Bearer ${TOKEN}`,
+          [CODEX_UPSTREAM_AUTH_HEADER]: `Bearer ${makeSyntheticChatGptJwt('acct-a')}`,
+          'content-type': 'application/json',
+        },
+        body: JSON.stringify({ model: 'gpt-5.6-sol', input: 'hi' }),
+      })
+      assert.equal(rRes.status, 200)
+      assert.equal(await rRes.text(), 'data: ok\n\n')
+      await new Promise((r) => setImmediate(r))
+      assert.deepEqual(successes, [53n])
+      assert.equal(outcomes.length, 0)
+      assert.equal(pgQueries.length, 1)
+      assert.equal(pgQueries[0].params[0], '53')
+      assert.equal(pgQueries[0].params[1], 62)
+    } finally {
+      await close(server)
+    }
+  })
+
+  test('/responses 429 quota_exhausted triggers applyOutcome, fanout, cooldown header, quota write, and verbatim body passthrough', async () => {
+    _resetQuotaState()
+    const applied: Array<{ id: bigint; outcome: PoolOutcome; errorMsg?: string | null }> = []
+    const fanouts: bigint[] = []
+    const pgQueries: Array<{ sql: string; params: unknown[] }> = []
+    const fakePool = {
+      query: async (sql: string, params: unknown[]) => {
+        pgQueries.push({ sql, params })
+        return { rowCount: 1, rows: [] }
+      },
+    }
+    const jwt = makeSyntheticChatGptJwt('acct-same')
+    const tokenBuf = Buffer.from(jwt, 'utf8')
+    const resetSec = Math.floor((Date.now() + 2 * 3600 * 1000) / 1000)
+    const rawBody = JSON.stringify({
+      error: { type: 'usage_limit_reached', message: 'You have reached your usage limit', resets_at: resetSec },
+    })
+    const handler = makeCodexRelayHandler({
+      identityRepo: makeRepo(),
+      db: makeDb(),
+      pgPool: fakePool as never,
+      readBoundAccountAccessToken: async () => tokenBuf,
+      healthTracker: {
+        onSuccess: async () => null,
+        applyOutcome: async (id, outcome, opts) => {
+          applied.push({ id: BigInt(id), outcome, errorMsg: opts?.errorMsg })
+          return { id: BigInt(id), status: 'cooldown', health_score: 100, cooldown_until: new Date(resetSec * 1000) }
+        },
+      },
+      triggerCodexDisableFanout: (id) => {
+        fanouts.push(id)
+      },
+      resolveDispatcher: async (accountId) => ({ accountId, proxyId: 4n, dispatcher: DISPATCHER }),
+      fetchImpl: (async () =>
+        new Response(rawBody, {
+          status: 429,
+          headers: {
+            'content-type': 'application/json',
+            'x-codex-primary-used-percent': '100',
+            'x-codex-primary-reset-at': String(resetSec),
+          },
+        })) as typeof fetch,
+    })
+    const server = createServer((req, res) => { void handler(req, res, CTX) })
+    const port = await listen(server)
+    try {
+      const res = await fetch(`http://127.0.0.1:${port}${CODEX_RELAY_PREFIX}/backend-api/codex/responses`, {
+        method: 'POST',
+        headers: {
+          authorization: `Bearer ${TOKEN}`,
+          [CODEX_UPSTREAM_AUTH_HEADER]: `Bearer ${jwt}`,
+          'content-type': 'application/json',
+        },
+        body: '{}',
+      })
+      assert.equal(res.status, 429)
+      assert.equal(res.headers.get('x-openclaude-codex-cooldown'), '1')
+      assert.equal(res.headers.get('x-openclaude-codex-rebound'), null)
+      assert.equal(await res.text(), rawBody, '429 body must be forwarded verbatim')
+      assert.equal(tokenBuf.every((b) => b === 0), true, 'DB token buffer must be zeroed after identity check')
+      assert.equal(applied.length, 1)
+      assert.equal(applied[0].id, 53n)
+      assert.equal(applied[0].outcome.kind, 'quota_exhausted')
+      assert.deepEqual(fanouts, [53n])
+      await new Promise((r) => setImmediate(r))
+      assert.equal(pgQueries.length, 1)
+      assert.equal(pgQueries[0].params[1], 100)
+    } finally {
+      await close(server)
+    }
+  })
+
+  test('/responses 429 anti-poisoning: stale container JWT mismatch does NOT penalize new bound account and sets x-openclaude-codex-rebound: 1', async () => {
+    _resetQuotaState()
+    const applied: unknown[] = []
+    const fanouts: bigint[] = []
+    const warnings: string[] = []
+    const pgQueries: unknown[] = []
+    const oldJwt = makeSyntheticChatGptJwt('acct-old')
+    const newJwt = makeSyntheticChatGptJwt('acct-new')
+    const newTokenBuf = Buffer.from(newJwt, 'utf8')
+    const rawBody = JSON.stringify({ error: { type: 'usage_limit_reached', resets_in_seconds: 3600 } })
+    const fakeLogger = {
+      child: () => fakeLogger,
+      debug: () => {},
+      info: () => {},
+      warn: (msg: string) => { warnings.push(msg) },
+      error: () => {},
+    }
+    const handler = makeCodexRelayHandler({
+      identityRepo: makeRepo(),
+      db: makeDb(),
+      logger: fakeLogger as never,
+      pgPool: { query: async () => { pgQueries.push(1); return { rowCount: 1, rows: [] } } } as never,
+      readBoundAccountAccessToken: async () => newTokenBuf,
+      healthTracker: {
+        onSuccess: async () => null,
+        applyOutcome: async (id, outcome) => {
+          applied.push({ id, outcome })
+          return { id: BigInt(id), status: 'cooldown', health_score: 100, cooldown_until: new Date() }
+        },
+      },
+      triggerCodexDisableFanout: (id) => { fanouts.push(id) },
+      resolveDispatcher: async (accountId) => ({ accountId, proxyId: 4n, dispatcher: DISPATCHER }),
+      fetchImpl: (async () =>
+        new Response(rawBody, { status: 429, headers: { 'content-type': 'application/json' } })) as typeof fetch,
+    })
+    const server = createServer((req, res) => { void handler(req, res, CTX) })
+    const port = await listen(server)
+    try {
+      const res = await fetch(`http://127.0.0.1:${port}${CODEX_RELAY_PREFIX}/backend-api/codex/responses`, {
+        method: 'POST',
+        headers: {
+          authorization: `Bearer ${TOKEN}`,
+          [CODEX_UPSTREAM_AUTH_HEADER]: `Bearer ${oldJwt}`,
+          'content-type': 'application/json',
+        },
+        body: '{}',
+      })
+      assert.equal(res.status, 429)
+      assert.equal(res.headers.get('x-openclaude-codex-rebound'), '1')
+      assert.equal(res.headers.get('x-openclaude-codex-cooldown'), null)
+      assert.equal(await res.text(), rawBody)
+      assert.equal(applied.length, 0, 'must NOT punish newly bound account on stale container token')
+      assert.equal(fanouts.length, 0)
+      assert.equal(pgQueries.length, 0)
+      assert.equal(newTokenBuf.every((b) => b === 0), true, 'DB token buffer must be zeroed')
+      assert.ok(warnings.includes('codex_relay_429_stale_container_token_mismatch'))
+    } finally {
+      await close(server)
+    }
+  })
+
+  test('/responses 5xx calls applyOutcome(upstream_error) and triggers fanout on cooldown; 401 keeps fail-closed', async () => {
+    const applied: Array<{ id: bigint; outcome: PoolOutcome }> = []
+    const fanouts: bigint[] = []
+    let nextStatus = 502
+    const handler = makeCodexRelayHandler({
+      identityRepo: makeRepo(),
+      db: makeDb(),
+      readBoundAccountAccessToken: async () => {
+        throw new Error('must not read DB token on 5xx/401')
+      },
+      healthTracker: {
+        onSuccess: async () => null,
+        applyOutcome: async (id, outcome) => {
+          applied.push({ id: BigInt(id), outcome })
+          return { id: BigInt(id), status: 'cooldown', health_score: 40, cooldown_until: new Date(Date.now() + 60_000) }
+        },
+      },
+      triggerCodexDisableFanout: (id) => { fanouts.push(id) },
+      resolveDispatcher: async (accountId) => ({ accountId, proxyId: 4n, dispatcher: DISPATCHER }),
+      fetchImpl: (async () => new Response('upstream err', { status: nextStatus })) as typeof fetch,
+    })
+    const server = createServer((req, res) => { void handler(req, res, CTX) })
+    const port = await listen(server)
+    try {
+      const r502 = await fetch(`http://127.0.0.1:${port}${CODEX_RELAY_PREFIX}/backend-api/codex/responses`, {
+        method: 'POST',
+        headers: {
+          authorization: `Bearer ${TOKEN}`,
+          [CODEX_UPSTREAM_AUTH_HEADER]: `Bearer ${makeSyntheticChatGptJwt('acct-a')}`,
+        },
+        body: '{}',
+      })
+      assert.equal(r502.status, 502)
+      assert.equal(await r502.text(), 'upstream err')
+      assert.equal(applied.length, 1)
+      assert.deepEqual(applied[0], { id: 53n, outcome: { kind: 'upstream_error', detail: 'http_502' } })
+      assert.deepEqual(fanouts, [53n])
+
+      // 401 must remain untouched fail-closed
+      nextStatus = 401
+      const r401 = await fetch(`http://127.0.0.1:${port}${CODEX_RELAY_PREFIX}/backend-api/codex/responses`, {
+        method: 'POST',
+        headers: {
+          authorization: `Bearer ${TOKEN}`,
+          [CODEX_UPSTREAM_AUTH_HEADER]: `Bearer ${makeSyntheticChatGptJwt('acct-a')}`,
+        },
+        body: '{}',
+      })
+      assert.equal(r401.status, 401)
+      await r401.text()
+      assert.equal(applied.length, 1, '401 must not trigger applyOutcome')
+    } finally {
+      await close(server)
+    }
+  })
+
+  test('/responses 429 on fallback auth path (no container auth) applies rate_limited & cooldown', async () => {
+    const applied: Array<{ id: bigint; outcome: PoolOutcome }> = []
+    const fanouts: bigint[] = []
+    const handler = makeCodexRelayHandler({
+      identityRepo: makeRepo(),
+      db: makeDb(),
+      readBoundAccountAccessToken: async () => Buffer.from(makeSyntheticChatGptJwt('acct-fb'), 'utf8'),
+      healthTracker: {
+        onSuccess: async () => null,
+        applyOutcome: async (id, outcome) => {
+          applied.push({ id: BigInt(id), outcome })
+          return { id: BigInt(id), status: 'cooldown', health_score: 100, cooldown_until: new Date(Date.now() + 30_000) }
+        },
+      },
+      triggerCodexDisableFanout: (id) => { fanouts.push(id) },
+      resolveDispatcher: async (accountId) => ({ accountId, proxyId: 4n, dispatcher: DISPATCHER }),
+      fetchImpl: (async () =>
+        new Response('too many requests', {
+          status: 429,
+          headers: { 'retry-after': '25', 'content-type': 'text/plain' },
+        })) as typeof fetch,
+    })
+    const server = createServer((req, res) => { void handler(req, res, CTX) })
+    const port = await listen(server)
+    try {
+      const res = await fetch(`http://127.0.0.1:${port}${CODEX_RELAY_PREFIX}/backend-api/codex/responses`, {
+        method: 'POST',
+        headers: { authorization: `Bearer ${TOKEN}` },
+        body: '{}',
+      })
+      assert.equal(res.status, 429)
+      assert.equal(res.headers.get('x-openclaude-codex-cooldown'), '1')
+      assert.equal(await res.text(), 'too many requests')
+      assert.deepEqual(applied, [{ id: 53n, outcome: { kind: 'rate_limited', retryAfterMs: 25_000 } }])
+      assert.deepEqual(fanouts, [53n])
+    } finally {
+      await close(server)
+    }
+  })
+
+  test('/images/generations 429 triggers applyOutcome, fanout, and x-openclaude-codex-cooldown: 1 header', async () => {
+    _resetQuotaState()
+    const applied: Array<{ id: bigint; outcome: PoolOutcome }> = []
+    const fanouts: bigint[] = []
+    const resetSec = Math.floor((Date.now() + 3600 * 1000) / 1000)
+    const queryMock = async (sql: string) => {
+      if (sql.includes('FROM image_generation_usage_records') && sql.includes('response_body')) return { rows: [], rowCount: 0 }
+      if (sql.includes('INSERT INTO image_generation_usage_records')) return { rows: [{ already_charged: false }], rowCount: 1 }
+      if (sql.includes('FROM users')) return { rows: [{ wallet: '100000', period: '0' }], rowCount: 1 }
+      if (sql.includes('org_memberships')) return { rows: [], rowCount: 0 }
+      if (sql.includes('INSERT INTO image_generation_attempts')) return { rows: [{ id: '1', attempt_no: 1 }], rowCount: 1 }
+      if (sql.includes('SELECT id FROM image_generation_usage_records')) return { rows: [{ id: '10' }], rowCount: 1 }
+      return { rows: [], rowCount: 1 }
+    }
+    const fakePool = {
+      query: queryMock,
+      connect: async () => ({ query: queryMock, release: () => {} }),
+      end: async () => {},
+    }
+    setPoolOverride(fakePool as never)
+    const handler = makeCodexRelayHandler({
+      identityRepo: makeRepo(),
+      db: makeDb(),
+      image2Enabled: true,
+      pgPool: fakePool as never,
+      preCheckRedis: new InMemoryPreCheckRedis(),
+      readBoundAccountAccessToken: async () => Buffer.from(makeSyntheticChatGptJwt('acct-img'), 'utf8'),
+      healthTracker: {
+        onSuccess: async () => null,
+        applyOutcome: async (id, outcome) => {
+          applied.push({ id: BigInt(id), outcome })
+          return { id: BigInt(id), status: 'cooldown', health_score: 100, cooldown_until: new Date(resetSec * 1000) }
+        },
+      },
+      triggerCodexDisableFanout: (id) => { fanouts.push(id) },
+      resolveDispatcher: async (accountId) => ({ accountId, proxyId: 4n, dispatcher: DISPATCHER }),
+      fetchImpl: (async () =>
+        new Response(JSON.stringify({ error: { type: 'usage_limit_reached', resets_at: resetSec } }), {
+          status: 429,
+          headers: { 'content-type': 'application/json' },
+        })) as typeof fetch,
+    })
+    const server = createServer((req, res) => { void handler(req, res, CTX) })
+    const port = await listen(server)
+    try {
+      const res = await fetch(`http://127.0.0.1:${port}${CODEX_RELAY_PREFIX}/backend-api/codex/images/generations`, {
+        method: 'POST',
+        headers: {
+          authorization: `Bearer ${TOKEN}`,
+          [CODEX_UPSTREAM_AUTH_HEADER]: `Bearer ${makeSyntheticChatGptJwt('acct-img')}`,
+          'content-type': 'application/json',
+        },
+        body: JSON.stringify({ model: 'gpt-image-2', prompt: 'a blue cube', n: 1 }),
+      })
+      assert.equal(res.status, 429)
+      assert.equal(res.headers.get('x-openclaude-codex-cooldown'), '1')
+      await res.text()
+      assert.equal(applied.length, 1)
+      assert.equal(applied[0].id, 53n)
+      assert.equal(applied[0].outcome.kind, 'quota_exhausted')
+      assert.deepEqual(fanouts, [53n])
+    } finally {
+      await close(server)
+      await resetPool()
     }
   })
 })

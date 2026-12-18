@@ -426,9 +426,9 @@ export function SignedFileCard({ src, filename, label }: { src?: string; filenam
   // 失败：下载失败 + 重试 + 直接下载（原生兜底：iOS blob 异常等不可检测场景的逃生门）。
   if (state.phase === "error") {
     return (
-      <span className="my-1.5 inline-flex min-w-0 max-w-full flex-col gap-1.5 rounded-lg border border-danger/40 bg-surface px-3 py-2">
+      <span className="oc-callout oc-callout-danger my-1.5 inline-flex min-w-0 max-w-full flex-col gap-1.5 rounded-lg px-3 py-2">
         <span className="flex min-w-0 items-center gap-2.5">
-          <span className="flex size-8 shrink-0 items-center justify-center rounded-md bg-danger/10 text-danger">
+          <span className="oc-icon-badge oc-icon-badge-danger size-8 shrink-0 rounded-md">
             <AlertCircle size={16} />
           </span>
           {nameLabel}

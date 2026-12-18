@@ -19,7 +19,8 @@ import {
   rowHeightEstimatePx,
   selectPaintRange,
 } from "../../../lib/chat/timelinePaint";
-import { loadedArchivedMetrics } from "../../../lib/chat/archivePaging";
+import type { ExpandSnapshot, PaintGeometry } from "./paintGeometry";
+import { captureVisibleVirtualRowAnchor, loadedArchivedMetrics } from "../../../lib/chat/archivePaging";
 import { findPaintNeighborhood } from "./SessionFindBar";
 import {
   defaultTailStart,
@@ -107,7 +108,7 @@ export type ArchiveAndLiveUnitsPagingParams = {
   liveUnitsSettleRef: MutableRefObject<LiveUnitsViewportHold | null>;
   itemCountRef: MutableRefObject<number>;
   startOverrideRef: MutableRefObject<number | null>;
-  pendingExpandCorrectionRef: MutableRefObject<{ height: number; top: number } | null>;
+  pendingExpandCorrectionRef: MutableRefObject<ExpandSnapshot | null>;
   beginViewportPreserve: () => void;
   setWindowVersion: Dispatch<SetStateAction<number>>;
 };
@@ -163,6 +164,7 @@ function useManualArchivePaging(
     beginViewportPreserve();
     if (scrollParent) {
       pendingExpandCorrectionRef.current = {
+        anchor: captureVisibleVirtualRowAnchor(scrollParent),
         height: scrollParent.scrollHeight,
         top: scrollParent.scrollTop,
       };
@@ -284,6 +286,8 @@ function seedInitialEagerKeySets(
 }
 
 export type ComputePaintWindowParams = {
+  paintGeometry: PaintGeometry;
+  expandSnapshot: ExpandSnapshot | null;
   renderItems: RenderItem[];
   scrollParent: HTMLElement | null | undefined;
   sending: boolean;
@@ -329,19 +333,31 @@ export function computeTimelinePaintWindow(params: ComputePaintWindowParams) {
   const lastUserVisible = lastUserItemIndex(visibleItems);
   const pinPaintStart = sending && lastUserVisible >= 0 ? lastUserVisible : undefined;
   pinStartRef.current = pinPaintStart;
-  const estimatePx = rowHeightEstimatePx(rowHeightCacheRef.current);
+  const estimatePx = params.paintGeometry.estimatePx;
   const keyAt = (index: number) => renderItemKey(visibleItems[index]!);
 
   let paintStart = 0;
   let paintEnd = visibleItems.length;
   if (paintOn && scrollParent) {
-    const visIdx = findPin ? findPin.renderIndex - windowStart : -1;
-    if (findPin && visIdx >= 0 && visIdx < visibleItems.length) {
-      const extra = findPaintNeighborhood(scrollParent.clientHeight, estimatePx);
+    // During a prepend scrollTop still belongs to the OLD window. Keep
+    // the actual reading row mounted until the layout effect has aligned it.
+    const anchor = params.expandSnapshot?.anchor;
+    const visIdx = findPin ? findPin.renderIndex - windowStart
+      : anchor ? visibleKeysRef.current.indexOf(anchor.key) : -1;
+    if (visIdx >= 0 && visIdx < visibleItems.length) {
+      // Keep the prefix price fixed, but size a search pin's overscan
+      // with actual row heights. On compact messages a 200px seed mounts
+      // too few predecessors; releasing the pin then inserts unmeasured
+      // rows above the hit and moves it after alignment has finished.
+      const neighborhoodPx = findPin
+        ? Math.min(estimatePx, rowHeightEstimatePx(rowHeightCacheRef.current))
+        : estimatePx;
+      const extra = findPaintNeighborhood(scrollParent.clientHeight, neighborhoodPx);
       paintStart = Math.max(0, visIdx - extra);
       paintEnd = Math.min(visibleItems.length, visIdx + 1 + extra);
     } else {
       const followBottom = followBottomRef?.current === true;
+      const scrollTop = params.paintGeometry.logicalTop(scrollParent);
       const forced = forcedPaintRangeRef?.current ?? null;
       const honorForced =
         !followBottom &&
@@ -356,14 +372,14 @@ export function computeTimelinePaintWindow(params: ComputePaintWindowParams) {
       } else {
         if (forcedPaintRangeRef && forced) forcedPaintRangeRef.current = null;
         const desired = computePaintRange({
-          count: visibleItems.length, scrollTop: scrollParent.scrollTop,
+          count: visibleItems.length, scrollTop,
           clientHeight: scrollParent.clientHeight, followBottom, keyAt,
           heights: rowHeightCacheRef.current, pinStart: pinPaintStart, estimatePx,
           gapPx: ROW_GAP_PX,
         });
         const chosen = selectPaintRange({
           prev: paintRange, next: desired, followBottom, count: visibleItems.length,
-          scrollTop: scrollParent.scrollTop, clientHeight: scrollParent.clientHeight,
+          scrollTop, clientHeight: scrollParent.clientHeight,
           keyAt, heights: rowHeightCacheRef.current, pinStart: pinPaintStart, estimatePx,
           gapPx: ROW_GAP_PX,
         });

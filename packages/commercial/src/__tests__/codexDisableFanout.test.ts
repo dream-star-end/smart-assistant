@@ -19,6 +19,7 @@ import {
   type CodexDisableFanoutDeps,
   _resetInflightFanoutForTest,
   enqueueCodexDisableFanout,
+  findCodexDisableDrift,
   runWithConcurrency,
 } from '../account-pool/codexDisableFanout.js'
 
@@ -286,5 +287,21 @@ describe('runWithConcurrency', () => {
       done.push(n)
     })
     assert.equal(done[done.length - 1], 0, 'long-tail item 0 finishes last')
+  })
+})
+
+describe('findCodexDisableDrift SQL contract (OCV5-1371)', () => {
+  test('includes both non-active status and hard-exhausted (>=100% unreset) quota drift predicate', async () => {
+    let observedSql = ''
+    const rows = await findCodexDisableDrift((async (sql: string) => {
+      observedSql = sql
+      return { rows: [{ container_id: '7', account_id: '501' }], rowCount: 1 } as never
+    }) as never)
+    assert.deepEqual(rows, [{ containerId: 7, accountId: 501n }])
+    assert.match(observedSql, /ca\.status <> 'active'/)
+    assert.match(observedSql, /COALESCE\(ca\.quota_5h_pct >= 100, FALSE\)/)
+    assert.match(observedSql, /COALESCE\(ca\.quota_7d_pct >= 100, FALSE\)/)
+    assert.match(observedSql, /ac\.state = 'active'/)
+    assert.match(observedSql, /ac\.runtime_kind = 'docker'/)
   })
 })

@@ -241,9 +241,12 @@ class CarrierTest(unittest.TestCase):
 
         policy = ROOT / 'scripts/lib/v5-selfhost-release-policy.sh'
         deploy = ROOT / 'scripts/deploy-v5-selfhost.sh'
+        sys.path.insert(0, str(ROOT / 'scripts/lib'))
+        from deploySelfhostSource import read_deploy_selfhost_source
         def function(path, name):
+            text = read_deploy_selfhost_source(ROOT) if path == deploy else path.read_text()
             match = re.search(r'^' + name + r'\(\) \{.*?^\}(?=\n(?:\n|$))',
-                              path.read_text(), re.M | re.S)
+                              text, re.M | re.S)
             self.assertIsNotNone(match, 'missing real production function: ' + name)
             return match[0]
 

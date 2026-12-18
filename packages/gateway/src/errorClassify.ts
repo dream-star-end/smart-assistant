@@ -53,6 +53,10 @@ export interface DelegateOutputError {
 /** 模型容量满载词族 —— model_capacity 规则与 OCV5-407 的排除条件共用同一份源。 */
 const CAPACITY_LEXICON = String.raw`at capacity|capacity.{0,40}(?:limit|exceed|full)|overloaded|model.{0,20}busy|experiencing\s+high\s+demand|spikes?\s+in\s+demand|\b529\b`
 
+/** Codex 用量触顶词族 —— 同时供 PATTERNS(rate_limited) 与 runner 轮内换号重试判定共用。 */
+const CODEX_USAGE_LIMIT_TEXT_RE =
+  /(?:hit your usage limit|usage[_ ]?limit(?:[_ ]?(?:reached|exceeded))?)/i
+
 const PATTERNS: Array<{
   re: RegExp
   code: Exclude<ClassifiedErrorCode, 'unknown'>
@@ -127,9 +131,9 @@ const PATTERNS: Array<{
     code: 'model_not_available',
     message: '当前模型不可用，请切换模型后再试',
   },
-  // 429 / RATE_LIMITED — Anthropic 直接返还,或本地 RATE_LIMITED reject
+  // 429 / RATE_LIMITED / Codex usage limit — Anthropic 直接返还、本地 RATE_LIMITED reject 或 Codex 账号配额触顶
   {
-    re: /(?:\b429\b|rate[_ ]?limit(?:ed)?|RATE_LIMITED)/i,
+    re: /(?:\b429\b|rate[_ ]?limit(?:ed)?|RATE_LIMITED|hit your usage limit|usage[_ ]?limit(?:[_ ]?(?:reached|exceeded))?)/i,
     code: 'rate_limited',
     message: '请求暂时较多，请稍后再试',
   },
@@ -312,32 +316,59 @@ function isModelNotFoundCodexTag(value: unknown): boolean {
   return typeof value === 'string' && normalizeCodexErrorTag(value) === 'modelnotfound'
 }
 
+function isUsageLimitCodexTag(value: unknown): boolean {
+  if (typeof value !== 'string') return false
+  const tag = normalizeCodexErrorTag(value)
+  return tag === 'usagelimitexceeded' || tag === 'usagelimitreached'
+}
+
+function matchCodexErrorTag(
+  value: unknown,
+): Exclude<ClassifiedErrorCode, 'unknown'> | undefined {
+  if (isModelNotFoundCodexTag(value)) return 'model_not_available'
+  if (isUsageLimitCodexTag(value)) return 'rate_limited'
+  return undefined
+}
+
 /**
  * Structured classification for Codex `turn.error.codexErrorInfo`.
- * Only maps high-certainty deterministic variants (currently `modelNotFound`),
- * leaving ambiguous/transient tags (`other`, `httpConnectionFailed`, etc.) to
- * fall back to text matching or unclassified handling.
+ * Only maps high-certainty deterministic variants (`modelNotFound`, `usageLimitExceeded` /
+ * `usage_limit_reached`), leaving ambiguous/transient tags (`other`, `httpConnectionFailed`, etc.)
+ * to fall back to text matching or unclassified handling.
  */
 export function classifyCodexErrorInfo(
   codexErrorInfo: unknown,
 ): Exclude<ClassifiedErrorCode, 'unknown'> | undefined {
   if (codexErrorInfo == null) return undefined
-  if (isModelNotFoundCodexTag(codexErrorInfo)) return 'model_not_available'
+  const direct = matchCodexErrorTag(codexErrorInfo)
+  if (direct) return direct
   if (typeof codexErrorInfo !== 'object' || Array.isArray(codexErrorInfo)) return undefined
   const record = codexErrorInfo as Record<string, unknown>
   for (const [key, value] of Object.entries(record)) {
-    if (normalizeCodexErrorTag(key) === 'modelnotfound' && value !== undefined && value !== false) {
-      return 'model_not_available'
-    }
+    if (value === undefined || value === false) continue
+    const matched = matchCodexErrorTag(key)
+    if (matched) return matched
   }
-  if (
-    isModelNotFoundCodexTag(record.type) ||
-    isModelNotFoundCodexTag(record.kind) ||
-    isModelNotFoundCodexTag(record.code)
-  ) {
-    return 'model_not_available'
-  }
-  return undefined
+  return (
+    matchCodexErrorTag(record.type) ??
+    matchCodexErrorTag(record.kind) ??
+    matchCodexErrorTag(record.code)
+  )
+}
+
+/**
+ * Detect Codex account usage-limit exhaustion (`usageLimitExceeded` / `usage_limit_reached` /
+ * `"You’ve hit your usage limit..."`). Used by `CodexAppServerRunner` to decide whether to wait
+ * briefly for host-side `auth.json` rotation and recycle once.
+ */
+export function isCodexUsageLimitError(
+  errMsg: string | undefined,
+  codexErrorInfo?: unknown,
+): boolean {
+  const fromInfo = classifyCodexErrorInfo(codexErrorInfo)
+  if (fromInfo === 'rate_limited') return true
+  if (fromInfo !== undefined) return false
+  return typeof errMsg === 'string' && CODEX_USAGE_LIMIT_TEXT_RE.test(errMsg)
 }
 
 /**

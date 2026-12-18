@@ -37,16 +37,17 @@ function cssVar(name: string): string {
 }
 
 function readChartTheme(): ChartTheme {
-  const color = (name: string) => cssVar(name) || "#8b8b97";
+  const color = (name: string) => cssVar(name) || cssVar("muted") || "currentColor";
   const isDark = document.documentElement.classList.contains("dark");
+  const fg = color("fg");
   return {
     color,
     palette: PALETTE_TOKENS.map(color),
-    grid: isDark ? "rgba(255,255,255,0.06)" : "rgba(0,0,0,0.06)",
+    grid: withAlpha(fg, 0.06),
     text: color("muted"),
     border: color("border"),
     elevated: color("elevated"),
-    fg: color("fg"),
+    fg,
     isDark,
   };
 }
@@ -61,7 +62,7 @@ export function chartNum(s: string): number {
   return Number.isFinite(n) ? n : 0;
 }
 
-/** hex(#rgb/#rrggbb/#rrggbbaa) → rgba(…,alpha)。非 hex 原样返回。 */
+/** hex(#rgb/#rrggbb/#rrggbbaa) → 8 位十六进制 #rrggbbaa（Canvas/Chart.js 原生支持）。非 hex 原样返回。 */
 export function withAlpha(hex: string, alpha: number): string {
   let h = hex.trim();
   if (!h.startsWith("#")) return h;
@@ -69,10 +70,11 @@ export function withAlpha(hex: string, alpha: number): string {
   if (h.length === 3) h = h.split("").map((c) => c + c).join("");
   if (h.length === 8) h = h.slice(0, 6); // 丢弃已有 alpha，用参数 alpha
   if (h.length !== 6) return hex;
-  const r = parseInt(h.slice(0, 2), 16);
-  const g = parseInt(h.slice(2, 4), 16);
-  const b = parseInt(h.slice(4, 6), 16);
-  return `rgba(${r}, ${g}, ${b}, ${alpha})`;
+  const clamped = Math.max(0, Math.min(1, alpha));
+  const a = Math.round(clamped * 255)
+    .toString(16)
+    .padStart(2, "0");
+  return `#${h}${a}`;
 }
 
 /**

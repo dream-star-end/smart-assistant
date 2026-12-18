@@ -696,6 +696,10 @@ export async function startEgress(): Promise<void> {
     settleOnClientClose: !!responseDrain,
     preCheckRedis,
     pgPool: getPool(),
+    healthTracker,
+    triggerCodexDisableFanout: (accountId) => {
+      enqueueCodexDisableFanout(accountId, codexFanoutDeps);
+    },
     onImageCharge: (uid, charge) => {
       costSink.enqueue({
         kind: "broadcast",

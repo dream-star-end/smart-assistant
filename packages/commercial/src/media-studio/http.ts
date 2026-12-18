@@ -38,6 +38,8 @@ import {
   sendBlobFile,
   verifyBlobTicket,
 } from './access.js'
+import type { Pool } from 'pg'
+import type { GrokRunner } from '../grok/visionProxy.js'
 import { type StudioBlobStore, StudioBlobTooLargeError, StudioQuotaError } from './blobs.js'
 import { audioDurationMs } from './music/audioLength.js'
 import type { ComposeRunnerLike } from './orchestrator/compose.js'
@@ -45,6 +47,10 @@ import type { OrchestratorApi } from './orchestrator/service.js'
 import type { ProviderRegistry } from './providers/registry.js'
 import { MEDIA_KINDS, MEDIA_SELECTION_KEYS, type MusicQuery } from './providers/types.js'
 import type { StudioStore } from './store.js'
+import { streamStudioDirector } from './workflow/directorStream.js'
+import { enqueueWorkflowRun } from './workflow/runner.js'
+import type { StudioWorkflowStore, WorkflowGraphPatch } from './workflow/store.js'
+import type { DirectorReference } from './workflow/types.js'
 
 export const STUDIO_BROWSER_PREFIX = '/api/studio'
 export const STUDIO_UPLOAD_MAX_BYTES = 25 * 1024 * 1024
@@ -52,7 +58,10 @@ export const STUDIO_UPLOAD_MAX_BYTES = 25 * 1024 * 1024
 export interface StudioHttpDeps {
   creative?: import('./orchestrator/creativeRunner.js').CreativeRunner
   access: StudioAccess
+  pool?: Pool
   store: StudioStore
+  workflowStore?: StudioWorkflowStore
+  grok?: GrokRunner
   blobs: StudioBlobStore
   /** OCV5-591 A2-0; absent → every media kind reads as not configured. */
   providers?: ProviderRegistry
@@ -114,6 +123,14 @@ const VOICE_NARRATION_RE = new RegExp(`^/assets/(${UUID})/narration$`)
 const BLOB_RE = /^\/blobs\/([0-9a-f]{64})(\/ticket)?$/
 const PROJECT_MUSIC_RE = new RegExp(`^/projects/(${UUID})/music(/edit)?$`)
 const ANNOTATION_RE = new RegExp(`^/annotations/(${UUID})(?:/(send|apply|reject))?$`)
+const WORKFLOW_RE = new RegExp(
+  `^/projects/(${UUID})/workflow(?:/(run|apply-template))?$`,
+)
+const WORKFLOW_NODE_SELECT_RE = new RegExp(
+  `^/projects/(${UUID})/workflow/nodes/(${UUID})/select-take$`,
+)
+const WORKFLOW_TEMPLATE_RE = new RegExp(`^/workflow-templates(?:/(${UUID}))?$`)
+const DIRECTOR_ROUTE_RE = new RegExp(`^/projects/(${UUID})/director/(turns|stream)$`)
 const MUSIC_AUDIO_TYPES = new Set(['audio/mpeg', 'audio/wav'])
 
 /** Music search query from the URL (OCV5-591 M1); bad numbers are refused, not ignored. */
@@ -277,6 +294,156 @@ export async function dispatchStudioRoute(
     return
   }
 
+  // OCV5-1378: Media Studio workflow templates (built-ins + user-owned)
+  const tplMatch = WORKFLOW_TEMPLATE_RE.exec(path)
+  if (tplMatch) {
+    if (!studio.workflowStore)
+      throw new HttpError(503, 'STUDIO_WORKFLOW_OFF', 'workflow store is not available')
+    const templateId = tplMatch[1]
+    if (!templateId && method === 'GET') {
+      sendJson(res, 200, await studio.workflowStore.listTemplates(uid))
+      return
+    }
+    if (!templateId && method === 'POST') {
+      const body = bodyRecord(await readJsonBody(req))
+      const template = await studio.workflowStore.saveTemplate(uid, {
+        name: String(body.name ?? ''),
+        description: typeof body.description === 'string' ? body.description : undefined,
+        category: typeof body.category === 'string' ? body.category : undefined,
+        projectId: typeof body.projectId === 'string' ? body.projectId : undefined,
+        graph:
+          body.graph && typeof body.graph === 'object'
+            ? (body.graph as Parameters<StudioWorkflowStore['saveTemplate']>[1]['graph'])
+            : undefined,
+      })
+      sendJson(res, 201, { template })
+      return
+    }
+    if (templateId && method === 'DELETE') {
+      await studio.workflowStore.deleteTemplate(uid, templateId)
+      sendJson(res, 200, { ok: true })
+      return
+    }
+  }
+
+  // OCV5-1378: Media Studio DAG workflow graph & execution endpoints
+  const wfSelect = WORKFLOW_NODE_SELECT_RE.exec(path)
+  if (wfSelect && method === 'POST') {
+    if (!studio.workflowStore)
+      throw new HttpError(503, 'STUDIO_WORKFLOW_OFF', 'workflow store is not available')
+    const body = bodyRecord(await readJsonBody(req))
+    const takeId = typeof body.takeId === 'string' ? body.takeId : ''
+    sendJson(res, 200, await studio.workflowStore.selectNodeTake(uid, wfSelect[1]!, wfSelect[2]!, takeId))
+    return
+  }
+
+  const wfMatch = WORKFLOW_RE.exec(path)
+  if (wfMatch) {
+    if (!studio.workflowStore)
+      throw new HttpError(503, 'STUDIO_WORKFLOW_OFF', 'workflow store is not available')
+    const [, wfProjectId, wfAction] = wfMatch
+    if (!wfAction && method === 'GET') {
+      sendJson(res, 200, await studio.workflowStore.getGraph(uid, wfProjectId!))
+      return
+    }
+    if (!wfAction && method === 'PATCH') {
+      const body = bodyRecord(await readJsonBody(req)) as unknown as WorkflowGraphPatch
+      sendJson(res, 200, await studio.workflowStore.patchGraph(uid, wfProjectId!, body))
+      return
+    }
+    if (wfAction === 'apply-template' && method === 'POST') {
+      const body = bodyRecord(await readJsonBody(req))
+      const templateId = typeof body.templateId === 'string' ? body.templateId : ''
+      const replace = body.replace !== false
+      sendJson(
+        res,
+        200,
+        await studio.workflowStore.applyTemplate(uid, wfProjectId!, templateId, replace),
+      )
+      return
+    }
+    if (wfAction === 'run' && method === 'POST') {
+      if (!studio.pool || !studio.providers)
+        throw new HttpError(503, 'STUDIO_ORCHESTRATOR_OFF', 'workflow runner is not configured')
+      const body = bodyRecord(await readJsonBody(req))
+      const mode =
+        body.mode === 'single' || body.mode === 'downstream' || body.mode === 'dirty'
+          ? body.mode
+          : 'dirty'
+      const nodeId = typeof body.nodeId === 'string' ? body.nodeId : undefined
+      const nodeIds = Array.isArray(body.nodeIds)
+        ? body.nodeIds.filter((x): x is string => typeof x === 'string')
+        : undefined
+      const result = await enqueueWorkflowRun({
+        pool: studio.pool,
+        store: studio.workflowStore,
+        providers: studio.providers,
+        userId: uid,
+        projectId: wfProjectId!,
+        mode,
+        nodeId,
+        nodeIds,
+      })
+      studio.orchestrator?.kick(wfProjectId!)
+      sendJson(res, 202, result)
+      return
+    }
+  }
+
+  // OCV5-1378: Live SSE Director Copilot endpoints
+  const dirMatch = DIRECTOR_ROUTE_RE.exec(path)
+  if (dirMatch) {
+    if (!studio.workflowStore || !studio.pool)
+      throw new HttpError(503, 'STUDIO_WORKFLOW_OFF', 'director workflow store is not available')
+    const [, dirProjectId, dirAction] = dirMatch
+    if (dirAction === 'turns' && method === 'GET') {
+      const turns = await studio.workflowStore.listDirectorTurns(uid, dirProjectId!)
+      sendJson(res, 200, { turns })
+      return
+    }
+    if (dirAction === 'stream' && method === 'POST') {
+      const body = bodyRecord(await readJsonBody(req))
+      const text = typeof body.text === 'string' ? body.text.trim() : ''
+      if (!text) throw new HttpError(400, 'BAD_REQUEST', 'text is required')
+      const references = Array.isArray(body.references)
+        ? (body.references as DirectorReference[])
+        : Array.isArray(body.selectedNodeIds)
+          ? body.selectedNodeIds
+              .filter((id): id is string => typeof id === 'string')
+              .map((id) => ({ key: `node:${id}`, kind: 'node', label: id, nodeId: id }))
+          : []
+      if (isHttpDisconnected(req, res)) return
+      const release = tracker.begin('studio', res)
+      const ac = new AbortController()
+      const onClose = () => ac.abort()
+      req.on('close', onClose)
+      res.on('close', onClose)
+      try {
+        await streamStudioDirector({
+          req,
+          res,
+          pool: studio.pool,
+          store: studio.workflowStore,
+          providers: studio.providers,
+          creative: studio.creative,
+          grok: studio.grok,
+          userId: uid,
+          userRole: user.role,
+          projectId: dirProjectId!,
+          text,
+          references,
+          signal: ac.signal,
+          kick: (pid) => studio.orchestrator?.kick(pid),
+        })
+      } finally {
+        req.off('close', onClose)
+        res.off('close', onClose)
+        release()
+      }
+      return
+    }
+  }
+
   if (path === '/projects' && method === 'GET') {
     const limit = url.searchParams.has('limit') ? Number(url.searchParams.get('limit')) : undefined
     sendJson(
@@ -436,6 +603,14 @@ export async function dispatchStudioRoute(
   if (!action && method === 'GET') {
     const view = await studio.store.projectView(uid, projectId)
     if (!view) throw notFound()
+    if (studio.workflowStore) {
+      const [workflow, workflowTemplates] = await Promise.all([
+        studio.workflowStore.getGraph(uid, projectId).catch(() => undefined),
+        studio.workflowStore.listTemplates(uid).catch(() => undefined),
+      ])
+      if (workflow) view.workflow = workflow
+      if (workflowTemplates) view.workflowTemplates = workflowTemplates
+    }
     sendJson(res, 200, view)
     return
   }

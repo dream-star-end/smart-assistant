@@ -2,6 +2,7 @@
  * Auth & desktop enrollment route table (`/api/auth/*`, `/api/desktop/*`).
  */
 import { dispatchSystemActionsBrowserRoute } from '../../../system-assistant/browserHttp.js'
+import { handlePilotDecision } from '../pilotDecision.js'
 import { handleClientBootstrap } from '../../clientBootstrap.js'
 import { handleDesktopBootstrap, handleDesktopRuntimeManifest } from '../../desktopBootstrap.js'
 import {
@@ -73,6 +74,8 @@ export function buildAuthRoutes(): Route[] {
     // Unified multi-client bootstrap (Web / Desktop / Mobile, anonymous, OCV5-1169)
     { method: 'GET', path: '/api/client/bootstrap', handler: handleClientBootstrap },
     // Desktop enrollment, bootstrap, releases, device management & mTLS token issuance
+    { method: 'GET', path: '/api/desktop/pilot/decision', handler: handlePilotDecision },
+    { method: 'POST', path: '/api/desktop/pilot/decision', handler: handlePilotDecision },
     { method: 'GET', path: '/api/desktop/devices', handler: handleDesktopDevicesList },
     { method: 'POST', path: '/api/desktop/rename', handler: handleDesktopRename },
     { method: 'POST', path: '/api/desktop/routing-mode', handler: handleDesktopRoutingMode },
