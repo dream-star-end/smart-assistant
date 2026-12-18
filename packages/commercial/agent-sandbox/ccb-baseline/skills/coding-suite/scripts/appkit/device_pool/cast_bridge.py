@@ -72,7 +72,12 @@ class LocalHandler(socketserver.StreamRequestHandler):
         if request==dict(hello=True):
             code,seq,body=200,0,encode(dict(session=self.server.session))
         elif request.get('session')==self.server.session and request.get('route') in ROUTES:
-            code,seq,body=self.server.dispatch(request['route'],request['data'])
+            # The private envelope, never viewer JSON, identifies the
+            # authenticated video sender. Older preview clients omit it.
+            if request['route']=='/frame' and request.get('video') is True:
+                code,seq,body=self.server.dispatch('/frame',request['data'],video=True)
+            else:
+                code,seq,body=self.server.dispatch(request['route'],request['data'])
             if type(body) is not bytes:
                 body=encode(body)
         else:
@@ -179,7 +184,7 @@ class Page(BaseHTTPRequestHandler):
             code,payload=s.rtc.request(data)
             return self.reply(code,encode(payload))
         try:
-            code,seq,body=exchange(s.path,dict(session=s.session,route=self.path,data=data))
+            code,seq,body=exchange(s.path,dict(session=s.session,route=self.path,data=data,video=source))
         except (OSError,TypeError,ValueError):
             return self.reply(410)
         if self.path=='/status' and code==200 and s.rtc is not None:

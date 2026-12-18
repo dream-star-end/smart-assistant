@@ -145,14 +145,23 @@ def _check_kvm_active(proc):
                      for fd in fds), 'kvm_unconfirmed')
 
 
-def _owns(proc, ports):
-    _require(proc.poll() is None,'avd_process_exited')
-    listeners = _listeners(ports)
+def _owns_all(*bindings):
+    # Read the listener table once per probe, never cache between probes.
+    # A socket belonging to the other process is still a mismatch.
+    ports=tuple(p for _,group in bindings for p in group)
+    for proc,_ in bindings:
+        _require(proc.poll() is None,'avd_process_exited')
+    listeners=_listeners(ports)
     if len(listeners)!=len(ports):
         return False
-    owned=_owned_fds(proc)
-    _require(all(s.issubset(owned) for s in listeners.values()),'avd_port_busy')
+    for proc,group in bindings:
+        owned=_owned_fds(proc)
+        _require(all(listeners[p].issubset(owned) for p in group),'avd_port_busy')
     return True
+
+
+def _owns(proc, ports):
+    return _owns_all((proc,ports))
 
 
 def _has_content(png):

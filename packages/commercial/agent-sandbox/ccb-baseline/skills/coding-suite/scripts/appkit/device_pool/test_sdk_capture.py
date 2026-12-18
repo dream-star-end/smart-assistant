@@ -94,3 +94,46 @@ class Guard(unittest.TestCase):
             self.assertEqual(output(row.replace(old,new),b'\n'),b'')
         with self.assertRaises(_Stop):
             cast_sdk.guarded('com.example;bad',True)
+
+    def test_clocked_probe_rejects_ambiguous_failed_or_broken_snapshot(self):
+        import subprocess
+        cmd='dumpsys() { echo "$ROW"; return "$RC"; }; '+cast_sdk.guarded('com.example',True)
+        valid="0: name='Window{ab42 u0 com.example/.Home$Nested}', displayId=0, paused=false, hasFocus=true,"
+        other=valid.replace("com.example", "com.other")
+        def sample(row,rc=0):
+            return subprocess.run(['/bin/sh','-c',cmd],env=dict(ROW=row,RC=str(rc)),
+                                  input=b'',stdout=subprocess.PIPE,timeout=3).stdout
+        self.assertEqual(sample(valid),b'Y')
+        self.assertEqual(sample(valid,1),b'')
+        self.assertEqual(sample(valid+'\n'+other),b'')
+        self.assertEqual(sample(valid+'\n'+valid),b'')
+        self.assertEqual(sample(other.replace('true','false')+'\n'+valid),b'Y')
+        self.assertEqual(sample(valid.replace(' u0 ',' u1 ')),b'')
+        self.assertEqual(sample(valid.replace("Window{ab42","Window{abx")),b'')
+        self.assertEqual(sample(valid.replace('/.Home','/../ bad')),b'')
+        self.assertEqual(sample(valid.replace('hasFocus=', 'nothasFocus=')),b'')
+        self.assertEqual(sample("other\n"+valid.replace('hasFocus=', '\nhasFocus=')),b'')
+        self.assertNotIn('grep',cmd)
+
+    def test_shared_listener_scan_keeps_emulator_and_server_ownership_separate(self):
+        import avd
+        emu=Mock()
+        adb=Mock()
+        emu.poll.return_value=adb.poll.return_value=None
+        seen={5554:{'A'},5555:{'B'},8999:{'C'},5193:{'D'}}
+        owners={emu:{'A','B','C'},adb:{'D'}}
+        def check():
+            return avd._owns_all((emu,(5554,5555,8999)),(adb,(5193,)))
+        with (patch.object(avd,'_listeners',return_value=seen) as scan,
+              patch.object(avd,'_owned_fds',side_effect=owners.get)):
+            self.assertTrue(check())
+            scan.assert_called_once_with((5554,5555,8999,5193))
+            with patch.dict(seen,{5193:{'A'}}),self.assertRaises(_Stop):
+                check()
+            with patch.dict(seen,{8999:{'C','D'}}),self.assertRaises(_Stop):
+                check()
+            del seen[5555]
+            self.assertFalse(check())
+            adb.poll.return_value=1
+            with self.assertRaises(_Stop):
+                check()

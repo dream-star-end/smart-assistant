@@ -8,7 +8,7 @@ import shutil
 import subprocess
 import time
 
-from avd import _owns, _require, _terminate, _Stop, _has_content
+from avd import _owns, _owns_all, _require, _terminate, _Stop, _has_content
 from cast_frames import Decoder,command
 
 
@@ -35,15 +35,44 @@ def connect_info(job):
 
 
 def guarded(ident,clocked=False):
-    # Reuse package syntax validation, then check InputDispatcher's focused window.
+    # Validate before interpolating this one package literal into the guest command.
     command(ident)
-    pkg=ident.replace('.','[.]')
-    # Non-interactive: stdin only ever receives one fixed, empty ACK line.
-    # The guest cannot take a next sample until the host accepts this one.
-    tick='echo -n Y; IFS= read -r ack && [ -z "$ack" ] || exit 1' if clocked else 'printf Y; sleep 0.08'
-    return ("while dumpsys input | grep -E 'name=.Window[{][0-9A-Fa-f]+ u0 "+pkg+
-            "/[A-Za-z0-9_.$]+[}]., displayId=0, .*hasFocus=true,' >/dev/null; "
-            "do "+tick+"; done")
+    if not clocked:
+        pkg=ident.replace('.','[.]')
+        return ("while dumpsys input | grep -E 'name=.Window[{][0-9A-Fa-f]+ u0 "+pkg+
+                "/[A-Za-z0-9_.$]+[}]., displayId=0, .*hasFocus=true,' >/dev/null; "
+                "do printf Y; sleep 0.08; done")
+    # One dumpsys per ACK. Keep the snapshot in the guest, parse it with
+    # shell builtins, and check the dumpsys exit code (not just a pipe's
+    # last command). Split only on LF, never expand glob characters.
+    return """set -f
+export LC_ALL=C
+start="'Window{"
+end="}', displayId=0,"
+IFS='
+'
+while :; do
+    dump=$(dumpsys input) || exit 1
+    [ "${#dump}" -le 262144 ] || exit 1
+    hit=
+    for row in $dump; do
+        case "$row" in *name=*", displayId=0,"*' hasFocus=true,'*) ;; *) continue;; esac
+        [ -z "$hit" ] || exit 1
+        text=${row#*name=}
+        case "$text" in "$start"*"$end"*' hasFocus=true,'*) ;; *) exit 1;; esac
+        win=${text#"$start"}
+        win=${win%%"$end"*}
+        id=${win%% *}
+        case "$id" in ''|*[!A-Fa-f0-9]*) exit 1;; esac
+        case "$win" in "$id u0 @APP@/"*) ;; *) exit 1;; esac
+        act=${win#*/}
+        case "$act" in ''|*[!A-Za-z0-9_.$]*) exit 1;; esac
+        hit=Y
+    done
+    [ "$hit" = Y ] || exit 1
+    echo -n Y
+    IFS= read -r ack && [ -z "$ack" ] || exit 1
+done""".replace('@APP@',ident)
 
 
 class Buffer:
@@ -149,9 +178,8 @@ def pump(job,stop,publish):
                         ok=(not ack and pulse==b'Y') if fps else pulse and not pulse.strip(b'Y')
                         _require(ok,'stream_focus_lost')
                         ack=bool(fps)
-                        # Check all three emulator listeners in one /proc scan.
-                        _require(_owns(job.emu,(*job.ports,port)) and
-                                 _owns(job.server,(job.private,)),'sdk_owner')
+                        _require(_owns_all((job.emu,(*job.ports,port)),
+                                           (job.server,(job.private,))),'sdk_owner')
                         for png,size in batch.confirm(time.monotonic()):
                             if visible or _has_content(png):
                                 visible=True
