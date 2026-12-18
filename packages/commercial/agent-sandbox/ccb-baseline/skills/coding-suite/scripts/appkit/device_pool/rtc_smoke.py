@@ -20,7 +20,7 @@ def frame(i):
             +chunk(b'IDAT',zlib.compress(raw))+chunk(b'IEND',b''))
 
 
-def dispatch(route,body):
+def dispatch(route,body,*,video=False):
     if route=='/status':
         return 200,0,dict(state='live',plan=[],step=0,total=0,remaining=90,control=True,rtc=True,
                           source=dict(frames=2,distinct=1))

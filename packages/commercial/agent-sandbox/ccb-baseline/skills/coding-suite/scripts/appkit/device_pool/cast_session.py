@@ -69,6 +69,35 @@ def coordinates(args,size):
                                      for i,n in enumerate(args))
 
 
+def video_due(history,seq):
+    """Earliest send time for one confirmed frame in a burst.
+
+    Reconstruct only the contiguous batch around seq. A 24 fps source
+    can't produce arrivals <25 ms apart in steady state. Distribute a
+    bounded delay across that batch, not the whole session.
+    """
+    start=prev=None
+    count=index=0
+    for i,at,_ in history:
+        if prev is None or at-prev>.025:
+            if index:
+                break
+            start=at
+            count=0
+        count+=1
+        if i==seq:
+            index=count
+        prev=at
+    if not index:
+        return 0
+    if count==1:
+        return start
+    # First frame immediately. At most 225 ms over the 24 fps clock;
+    # never wait beyond 600 ms from release, well inside the 850 ms TTL.
+    step=min(.105,1/24+.225/(count-1),.6/(count-1))
+    return start+(index-1)*step
+
+
 class Live:
     def __init__(self,job,options):
         self.job=job
@@ -149,7 +178,7 @@ class Live:
         return (type(seq) is int and seq in self.shown_frames and self.history and
                 any(i==seq and now-at<6 and tag==self.history[-1][2] for i,at,tag in self.history))
 
-    def request(self,route,data):
+    def request(self,route,data,*,video=False):
         with self.lock:
             if self.stop.is_set() or time.monotonic()>=self.deadline or type(data) is not dict:
                 return 410,0,{}
@@ -170,7 +199,16 @@ class Live:
                 if not 0<=after<=self.seq:
                     return 409,0,{}
                 self.lock.wait_for(lambda:self.stop.is_set() or (self.seq>after and self.history),timeout=3)
-                if self.stop.is_set():
+                if video and after and self.opt.fps and self.frames:
+                    # The first frame and skipped batches need no delay. Do
+                    # not reserve pixels, advance a fence or mark a delivery
+                    # until after the interruptible wait and fresh selection.
+                    due=min(self.deadline,video_due(self.history,after+1))
+                    wait=min(.105,due-time.monotonic())
+                    if wait>0:
+                        self.lock.wait_for(lambda:self.stop.is_set() or not self.frames or
+                                           self.frames[0][0]>after+1,timeout=wait)
+                if self.stop.is_set() or time.monotonic()>=self.deadline:
                     return 410,0,{}
                 if self.seq<=after or not self.history:
                     return 204,0,b''
