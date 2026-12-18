@@ -1156,6 +1156,7 @@ console.log(
 // Exact leaves prevent a removed engine, filtered test or skipped assertion from passing proof.
 const PRESENTATION_CONTRACT_LEAVES = [
   'every catalog error has safe Chinese copy, known actions and a valid wire envelope',
+  'account verification requires action, not automatic continuation',
   'display aliases do not modify billing or automatic recovery policy',
   'HTTP and WS envelopes preserve all legacy fields and never interpolate raw errors',
   'retry presentation distinguishes queued, accepted, exhausted and unknown legacy limits',
@@ -1177,7 +1178,7 @@ await runTapProof({
   label: 'user-errors-engine-switch',
   timeoutMs: 120_000,
 })
-console.log('[user-errors-engine-switch] PASS — INC-20261028-ERRORS-ENGINE-SWITCH executed all 43 catalog, emitter and six-engine switch leaves without paid calls')
+console.log('[user-errors-engine-switch] PASS — INC-20261028-ERRORS-ENGINE-SWITCH executed all 43 catalog, emitter and six-engine switch leaves without paid calls plus the required account verification case (44 total)')
 
 await runTapProof({
   fromRoot: candidateRoot,
