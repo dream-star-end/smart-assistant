@@ -1,5 +1,6 @@
 import { useRef, useState } from "react";
 import { Button, Modal } from "../ui";
+import { AppTestLoop } from "./AppTestLoop";
 import { AppDeviceLab } from "./AppDeviceLab";
 import { AppLivePreview } from "./AppLivePreview";
 import { AppTestSigning } from "./AppTestSigning";
@@ -51,11 +52,12 @@ export default function AppWorkbench({ onDraft, onClose }: Props) {
       </>}>
       <div className="grid min-w-0 gap-4 text-body">
         <div className="flex flex-wrap gap-2" role="group" aria-label="工作台功能">
-          {["开发任务", "测试签名", "实时预览", "真机调试", "运行记录"].map((item) => (
+          {["开发任务", "测试签名", "实时预览", "真机调试", "测试修复", "运行记录"].map((item) => (
             <Button key={item} type="button" variant={page === item ? "primary" : "secondary"}
               aria-pressed={page === item} onClick={() => setPage(item)}>{item}</Button>
           ))}
         </div>
+        {page === "测试修复" && <AppTestLoop onDraft={onDraft} onClose={onClose} />}
         {page === "真机调试" && <AppDeviceLab />}
         {page === "实时预览" && <AppLivePreview />}
         {page === "测试签名" && <AppTestSigning />}

@@ -30,12 +30,12 @@ output{display:block;margin-top:16px;color:#245c51;min-height:1.5em}.list{displa
 <script>
 const el=id=>document.getElementById(id), msg=text=>el('status').textContent=text;
 const connect=indexedDB.open('inspection-v1',1);
-let db,current=null,blob=null,url='';
+let db,current=null,blob=null,url='',editorVersion=0,savingVersion=null;
 connect.onupgradeneeded=()=>connect.result.createObjectStore('items',{keyPath:'id',autoIncrement:true});
 connect.onerror=()=>msg('此环境不允许本机存储，请更换浏览器。');
 connect.onsuccess=()=>{db=connect.result;list()};
 function picture(b){if(url)URL.revokeObjectURL(url);blob=b;url=b?URL.createObjectURL(b):'';el('photo').hidden=!b;if(b)el('photo').src=url;else el('photo').removeAttribute('src')}
-function edit(row={}){current=row.id??null;el('place').value=row.place||'';el('note').value=row.note||'';picture(row.photo||null);msg(current===null?'新记录':'正在编辑草稿')}
+function edit(row={}){editorVersion++;current=row.id??null;el('place').value=row.place||'';el('note').value=row.note||'';picture(row.photo||null);msg(current===null?'新记录':'正在编辑草稿')}
 el('new').onclick=()=>edit();
 el('camera').onchange=e=>{const b=e.target.files[0];if(b&&b.type.startsWith('image/')&&b.size<=12582912){picture(b);msg('已选图片，请保存')}else if(b)msg('请选择小于 12 MB 的照片');e.target.value=''};
 function list(){
@@ -48,9 +48,22 @@ function list(){
 }
 el('editor').onsubmit=e=>{e.preventDefault();if(!db){msg('本机存储未就绪');return}
  const place=el('place').value.trim();if(!place){msg('请填写地点');return}
+ // One pending write per editor. A new draft is independent of a previous transaction.
+ const version=editorVersion;
+ if(savingVersion===version)return;
  const record={place,note:el('note').value,photo:blob,at:Date.now()};if(current!==null)record.id=current;
  const tx=db.transaction('items','readwrite'),req=tx.objectStore('items').put(record);
- tx.oncomplete=()=>{current=req.result;msg('已保存到本机');list()};tx.onabort=()=>msg('保存失败，请检查存储空间')};
+ savingVersion=version;
+ tx.oncomplete=()=>{
+  if(savingVersion===version)savingVersion=null;
+  if(editorVersion===version){current=req.result;msg('已保存到本机')}
+  list();
+ };
+ tx.onabort=()=>{
+  if(savingVersion===version)savingVersion=null;
+  if(editorVersion===version)msg('保存失败，请检查存储空间');
+ };
+};
 if(location.protocol==='https:'||location.hostname==='localhost'||location.hostname==='127.0.0.1'){
  navigator.serviceWorker?.register('./offline.js').catch(()=>msg('离线缓存不可用，草稿仍在本机。'))
 }
