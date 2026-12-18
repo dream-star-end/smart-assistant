@@ -17,7 +17,9 @@ from handoff_policy import ROLES, attestation
 from proofs import pin
 from database_proof import TABLES
 from machine_identity import DOMAIN
-from restore_binding import checked_restore
+from admission_proof import admitted_restore
+from rebind import admission
+import startup_guard
 from checkout import document
 from volume_proof import roster
 from snapshot import Refused, canonical, digest
@@ -120,7 +122,16 @@ class RegistryTest(unittest.TestCase):
         (r / "volumes.json").write_bytes(canonical(batch) + b"\n")
         (r / "volumes.sig").write_bytes(self.sign("authority", batch, True))
         self.readback = r
-        return checked_restore(r, self.keys / "authority.pub", self.cfg, plan, seal, j.pending)
+        cluster = {"database": "oc_move_1234567890abcdef", "system": "1234567890123456789",
+                   "oid": "16384", "major": 16, "local": True, "durable": True, "isolated": True,
+                   "port": "53218", "socket": "/work", "directory": "/work/db", "user": "restore_admin"}
+        approval = admission(batch, self.cfg["pins"]["authority"], cluster, [{"uid": 7}], evidence["contentSha256"])
+        (r / "admission.json").write_bytes(canonical(approval)+b"\n")
+        (r / "admission.sig").write_bytes(self.sign("authority", approval, True))
+        (r / "pg-receipt.json").write_bytes(canonical({"receiptSha256": digest(canonical(approval)),
+            "epoch": approval["epoch"], "users": 1, "consumed": True, "latest": True,
+            "canCutover": False}))
+        return admitted_restore(r, self.keys / "authority.pub", self.cfg, plan, seal, j.pending)
 
     def proofs(self, intent):
         proofs = {}
@@ -283,6 +294,91 @@ class RegistryTest(unittest.TestCase):
             self.start("cancel")
         self.finish(self.start("abort"))
         self.assertEqual(self.read()["epoch"], 9)
+
+    def test_recovered_pg_commit_requires_new_checkout_not_a_second_write(self):
+        self.advance("plan prepare seed arm drain fence seal")
+        first = self.start("verify")
+        self.proofs(first)
+        r = self.readback
+        old = json.loads((r / "volumes.json").read_bytes())
+        for ext in ("json", "sig"):
+            (r / ("volumes."+ext)).rename(r / ("consumed."+ext))
+        with mock.patch("handoff.time.time", return_value=first["expires"]+1):
+            second = self.start("verify")
+            fresh = document(second, json.loads((r/"context").read_bytes()),
+                             json.loads((r/"request").read_bytes()), json.loads((r/"state.json").read_bytes()),
+                             {k: old[k] for k in ("sourceHost", "targetHost")},
+                             {k: v["contents"] for k, v in old["users"].items()},
+                             {k: v["physical"] for k, v in old["users"].items()})
+            (r/"volumes.json").write_bytes(canonical(fresh) + b"\n")
+            (r/"volumes.sig").write_bytes(self.sign("authority", fresh, True))
+            with self.tx() as j:
+                proof = admitted_restore(r, self.keys / "authority.pub", self.cfg, j.state["plan"],
+                                         j.state["seal"], second)
+            endorsements = {}
+            for role in second["claims"]:
+                evidence = proof if role == "second" else sha()
+                sig = self.sign(role, attestation(second, role, evidence))
+                endorsements[role] = {"evidenceSha256": evidence,
+                                      "signature": base64.b64encode(sig).decode()}
+            self.assertEqual(self.finish(second, endorsements)["phase"], "verified")
+
+    def test_verify_refuses_a_stale_pg_readback(self):
+        self.advance("plan prepare seed arm drain fence seal")
+        intent = self.start("verify")
+        proofs = self.proofs(intent)
+        f = self.readback / "pg-receipt.json"
+        f.write_bytes(canonical(dict(json.loads(f.read_bytes()), latest=False)))
+        with self.assertRaisesRegex(Refused, "stale PG admission"):
+            self.finish(intent, proofs)
+        self.assertIsNone(self.read()["registeredWriter"])
+
+    def guard_proofs(self, request):
+        result = {}
+        with self.tx() as journal:
+            roles = startup_guard.witnesses(journal, request)
+        for role, claims in roles.items():
+            evidence = sha()
+            msg = startup_guard.witness(request, role, claims, evidence)
+            result[role] = {"signature": base64.b64encode(self.sign(role, msg)).decode(),
+                            "evidenceSha256": evidence}
+        return result
+
+    def startup(self, node, epoch, boot=None):
+        with self.tx(audit=True) as journal:
+            return startup_guard.challenge(journal, node, epoch, boot or sha())
+
+    def admit(self, request, proofs):
+        with self.tx(audit=True) as journal:
+            return startup_guard.consume(journal, request, proofs)
+
+    def test_startup_is_fresh_and_not_a_cached_grant(self):
+        source, target = self.cfg["first"], self.cfg["second"]
+        self.advance("plan prepare seed arm drain fence seal verify route")
+        for node in (source, target):
+            with self.assertRaises(Refused):
+                self.startup(node, 9)
+        self.advance("commit")
+        for node, epoch in ((source, 8), (source, 10), (target, 9)):
+            with self.assertRaises(Refused):
+                self.startup(node, epoch)
+        request = self.startup(target, 10)
+        proofs = self.guard_proofs(request)
+        with self.assertRaises(Refused):
+            self.admit(request, {k:v for k,v in proofs.items() if k != "isolation"})
+        with mock.patch("startup_guard.time.time", return_value=request["expires"]), self.assertRaises(Refused):
+            self.admit(request, proofs)
+        self.assertTrue(self.admit(request, proofs)["consumed"])
+        with self.assertRaises(Refused):
+            self.admit(request, proofs)
+        self.advance("observe")
+        fresh = self.startup(target, 10)
+        fresh_proofs = self.guard_proofs(fresh)
+        self.advance("plan")
+        with self.assertRaises(Refused):
+            self.admit(fresh, fresh_proofs)
+        with self.assertRaises(Refused):
+            self.startup(target, 10)
 
     def test_unsupported_edition_and_same_host(self):
         fresh = self.keys / "other"

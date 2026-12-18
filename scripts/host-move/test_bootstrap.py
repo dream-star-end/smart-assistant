@@ -7,6 +7,7 @@ import unittest
 
 import test_target as lab
 import test_checkout
+import test_admission
 from machine_identity import identity
 from restore_binding import checked_restore, restore_binding
 from snapshot import Refused
@@ -80,6 +81,7 @@ class KitTest(unittest.TestCase):
             checked_restore(evidence, authority, cfg, plan, seal, {})
         intent = test_checkout.exercise(self, self.root, stage, evidence, plan, seal, dest)
         self.assertEqual(len(checked_restore(evidence, authority, cfg, plan, seal, intent)), 64)
+        test_admission.exercise(self, stage, self.root, evidence, cfg, plan, seal, intent)
         with self.assertRaises(Refused):
             checked_restore(evidence, authority, cfg, plan, seal, dict(intent, nonce="a"*64))
         with self.assertRaisesRegex(Refused, "wrong restore mode"):
