@@ -80,3 +80,13 @@ test('actual runtime history readers drain large files and preserve upstream fai
   assert.match(out, /\bOK\b/)
   console.log(out.trim())
 })
+
+test('selfhost coordinator handoff preserves single writer and authenticated source', () => {
+  const r = spawnSync('python3', ['-I', '-B', path.join(here, 'v5SelfhostCoordinator.test.py')], {
+    encoding: 'utf8', timeout: 60000,
+  })
+  assert.equal(r.status, 0, r.stdout + r.stderr)
+  assert.match(r.stderr, /test_dispatch_under_sole_writer/)
+  assert.match(r.stderr, /test_no_replay_after_failure/)
+  assert.match(r.stderr, /\bOK\b/)
+})
