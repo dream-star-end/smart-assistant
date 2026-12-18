@@ -75,3 +75,9 @@ python3 -B "$K" preview --root "$PROJECT" --target android --device "$SERIAL" \
 - 启动后仅向预览工具授权读取目标预览目录。每秒至多刷新两次 `latest.png`，不是高帧率串流；实际速度取决于 SDK 和设备。目录须为私有权限 0700，画面限 16 MiB、16 MP。结束后关闭读取器，撤销目录权限。
 - Ctrl+C 停止，最长 900 秒。截图失败撤下上一帧，连续三次失败停止。进程正常退出、失去终端或收到 SIGTERM 时清除本地画面。浏览器停止读取不等于停止设备采集。设备和工具链自身可能创建临时文件（例如 DevEco 的设备侧暂存截图）。若发生强杀、掉线或断电，人工检查本次使用的设备和私有预览目录，不要保留敏感画面。
 - 没有有效帧不算成功；屏幕画面不证明应用已安装、启动或业务验收通过。
+
+## 06 真机调试
+
+「应用开发 → 真机调试」可下载仅含本机工具的 ZIP，详见 scripts/appkit/device_lab/README.md。与只读 preview 不同，device_lab 是开发者自己在独占测试机旁运行的临时控制台。不得在云端代连、要求用户回传临时链接、长期开启通道或自动批准设备操作。只用用户指定的设备与包名；无真机时明确标记未验证。
+- 本机执行 python3 -B "$K/device_lab" devices --target android 列出连接；open --target android --device "$ID" --app "$BUNDLE" --isolated 开启回环会话。鸿蒙改 harmony，先由开发者安装匹配设备的调试 HAP。
+- 明确授权首次安装 Android 时才在 open 添加 --artifact "$APK" --digest "$SHA" 并在本机再次确认；不升级覆盖。查看诊断只给关键词计数，不收集未脱敏原日志。结束后关闭服务与设备调试授权。

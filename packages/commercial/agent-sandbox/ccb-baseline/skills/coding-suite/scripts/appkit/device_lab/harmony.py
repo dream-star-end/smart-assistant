@@ -1,0 +1,145 @@
+"""HDC device lab. Main process, default display, visible application window only."""
+from pathlib import Path
+import re
+import secrets
+import tempfile
+
+_SERIAL = r'[A-Za-z0-9_][A-Za-z0-9_.:-]{0,127}'
+_FAIL = re.compile(rb'(?im)^\s*(?:\[fail\]|\[e\d+\]|error\b|failed\b|permission denied|device (?:offline|unauthorized)|.*?: not found\s*$)')
+_LOG = re.compile(rb'^\s*\d\d-\d\d \d\d:\d\d:\d\d\.\d+\s+(\d+)\s+\d+\s+([FEWID])\s+(.+)$')
+
+
+def devices(run):
+    result = {}
+    output = run(['list', 'targets', '-v'], limit=65536)
+    for row in output.decode('utf-8', 'replace').splitlines():
+        fields = row.split()
+        if len(fields) < 2 or not re.fullmatch(_SERIAL, fields[0]):
+            continue
+        serial = fields[0]
+        if len(fields) > 2 and fields[1].upper() in ('USB', 'TCP', 'UART'):
+            status = fields[2].lower()
+        elif fields[1].lower() == 'unauthorized':
+            status = 'unauthorized'
+        else:
+            continue
+        # "Ready" is not yet an established HDC connection.
+        state = {'connected': 'ready', 'unauthorized': 'unauthorized'}.get(status, 'offline')
+        result[serial] = state if serial not in result else 'offline'
+    return result
+
+
+def _focused_bounds(dump, pid):
+    """WMS window names can be truncated, so require exact main PID, focus ID and type."""
+    lines = dump.splitlines()
+    ids = re.findall(rb'(?m)^\s*Focus window\s*:\s*(\d+)\s*$', dump)
+    headers = [i for i, line in enumerate(lines)
+               if line.split()[:5] == [b'WindowName', b'DisplayId', b'Pid', b'WinId', b'Type']]
+    if len(headers) != 1 or len(ids) != 1:
+        return None
+    focused = []
+    for line in lines[headers[0]+1:]:
+        row = line.split()
+        if not row or line.strip().startswith((b'-', b'Focus window', b'total window')):
+            break
+        if len(row) >= 5 and row[3] == ids[0]:
+            focused.append(line)
+    if len(focused) != 1:
+        return None
+    row = focused[0]
+    if row.split()[1:5] != [b'0', pid, ids[0], b'1']:
+        return None
+    region = re.search(rb'\[\s*(\d{1,5})\s+(\d{1,5})\s+(\d{1,5})\s+(\d{1,5})\s*\]', row)
+    if not region:
+        return None
+    x, y, w, h = map(int, region.groups())
+    return (x, y, x+w, y+h) if w and h else None
+
+
+class Harmony:
+    def __init__(self, run, device: str, app: str, ability: str):
+        if not (re.fullmatch(_SERIAL, device)
+                and re.fullmatch(r'[A-Za-z][A-Za-z0-9_]*(?:\.[A-Za-z0-9_]+)+', app)
+                and re.fullmatch(r'[A-Za-z_][A-Za-z0-9_.]{0,127}', ability)):
+            raise RuntimeError('请检查鸿蒙设备、包名和 Ability 名称')
+        self.run, self.device, self.app, self.ability = run, device, app, ability
+        self.bounds = None
+
+    def _hdc(self, *args, limit=65536, timeout=8):
+        out = self.run(['-t', self.device, *args], limit=limit, timeout=timeout)
+        if _FAIL.search(out):
+            raise RuntimeError('HDC 操作失败，请检查设备授权和 SDK')
+        return out
+
+    def _pid(self):
+        pid = self._hdc('shell', 'pidof', self.app, limit=256).strip()
+        if not re.fullmatch(rb'[1-9][0-9]{0,8}', pid):
+            raise RuntimeError('无法核实目标应用唯一主进程')
+        return pid
+
+    def foreground(self):
+        self.bounds = None
+        try:
+            pid = self._pid()
+            dump = self._hdc('shell', 'hidumper', '-s', 'WindowManagerService', '-a', '-a',
+                             limit=1024**2)
+            self.bounds = _focused_bounds(dump, pid)
+        except RuntimeError:
+            return False
+        return self.bounds is not None
+
+    def frame(self):
+        # The caller gates both sides of capture on foreground() and validates PNG.
+        remote = '/data/local/tmp/clarvy-' + secrets.token_hex(16) + '.png'
+        with tempfile.TemporaryDirectory() as tmp:
+            local = Path(tmp).resolve()/'screen.png'
+            try:
+                self._hdc('shell', 'snapshot_display', '-i', '0', '-f', remote)
+                self._hdc('file', 'recv', remote, str(local))
+                if local.is_symlink() or not local.is_file() or not 57 <= local.stat().st_size <= 16*1024**2:
+                    raise RuntimeError('未收到有效的设备画面')
+                return local.read_bytes()
+            finally:
+                self._hdc('shell', 'rm', '-f', remote)
+
+    def _point(self, x, y):
+        if self.bounds and type(x) is int and type(y) is int:
+            left, top, right, bottom = self.bounds
+            if left <= x < right and top <= y < bottom:
+                return [str(x), str(y)]
+        raise RuntimeError('仅可操作目标应用主窗口内的坐标')
+
+    def tap(self, x, y):
+        self._hdc('shell', 'uitest', 'uiInput', 'click', *self._point(x, y))
+
+    def swipe(self, x, y, x2, y2):
+        self._hdc('shell', 'uitest', 'uiInput', 'swipe', *self._point(x, y), *self._point(x2, y2))
+
+    def back(self):
+        self._hdc('shell', 'uitest', 'uiInput', 'keyEvent', 'Back')
+
+    def launch(self):
+        out = self._hdc('shell', 'aa', 'start', '-a', self.ability, '-b', self.app)
+        if b'start ability successfully' not in out.lower():
+            raise RuntimeError('未收到鸿蒙启动确认')
+
+    def diagnostics(self):
+        pid = self._pid()
+        output = self._hdc('shell', 'hilog', '-x', '-P', pid.decode(), limit=1024**2)
+        if self._pid() != pid:
+            raise RuntimeError('目标进程已切换')
+        counts = dict(crash=0, anr=0, exception=0, fatal=0)
+        for line in output.splitlines():
+            row = _LOG.fullmatch(line)
+            if not row or row[1] != pid:
+                continue
+            msg = row[3].lower()
+            counts['fatal'] += row[2] == b'F'
+            counts['exception'] += b'exception' in msg
+            counts['crash'] += b'crash' in msg
+            counts['anr'] += bool(re.search(rb'\banr\b|appfreeze|app_freeze', msg))
+        return counts
+
+    def install(self, path: Path):
+        # DevEco hdc.md and bm-tool.md: even omitting -r defaults to replacement.
+        raise RuntimeError('HDC 无法保证只安装新包，请先由开发者手动安装调试 HAP')
