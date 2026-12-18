@@ -1,5 +1,6 @@
 export async function runConnectorsPaymentsAndRecoverySuite(ctx) {
   const {
+    CASE_TITLES,
     check,
     browser,
     page,
@@ -32,7 +33,7 @@ export async function runConnectorsPaymentsAndRecoverySuite(ctx) {
       "base64",
     ),
   }));
-  await check("T26 微博标准登录页二维码与普通验证码标签共存时不被误判挑战", async () => {
+  await check(CASE_TITLES.T26, async () => {
     setScreenshotPage(weiboProofPage);
     if (!weiboWorkerSource.includes(".replace(NORMAL_LOGIN_VERIFICATION_TEXT, '')")) {
       throw new Error("微博 worker 未在风险判断前移除精确普通登录标签");
@@ -77,7 +78,7 @@ export async function runConnectorsPaymentsAndRecoverySuite(ctx) {
   await weiboProofPage.close();
   setScreenshotPage(page);
 
-  await check("T33 当前微博账号重新扫码登录不会先解绑旧连接", async () => {
+  await check(CASE_TITLES.T33, async () => {
     const connectors = page.locator("#connectors-root");
     // 一级列表只有开关（OCV5-383）：账号在点进「微博」后的详情页里。
     await connectors.getByRole("button", { name: /^微博：.*打开设置$/ }).click({ timeout: 3000 });
@@ -177,7 +178,7 @@ export async function runConnectorsPaymentsAndRecoverySuite(ctx) {
   });
   await wechatPaymentPage.goto(paymentHarnessUrl);
 
-  await check("T28 iPhone 支付跳 mobile_url，微信 WebView 不误导航", async () => {
+  await check(CASE_TITLES.T28, async () => {
     setScreenshotPage(mobilePaymentPage);
     if (await mobilePaymentPage.getByRole("img", { name: "微信支付二维码" }).count()) {
       throw new Error("iPhone Safari 首屏仍挂载了 PC 二维码");
@@ -238,7 +239,7 @@ export async function runConnectorsPaymentsAndRecoverySuite(ctx) {
   await wechatPaymentContext.close();
   setScreenshotPage(page);
 
-  await check("T29 自动恢复统一显示模型繁忙正在重试；重试成功保持实时可见", async () => {
+  await check(CASE_TITLES.T29, async () => {
     const cmid = await page.evaluate(() => window.__replayDrive.openTurn());
     if (typeof cmid !== "string" || !cmid.startsWith("m-")) {
       throw new Error(`重试证明轮未铸出 clientMessageId: ${JSON.stringify(cmid)}`);
@@ -277,7 +278,7 @@ export async function runConnectorsPaymentsAndRecoverySuite(ctx) {
     }
   });
 
-  await check("T46 Codex 等待用户回答保持人类等待态，不显示模型卡住或自动免单", async () => {
+  await check(CASE_TITLES.T46, async () => {
     const cmid = await page.evaluate(() => window.__replayDrive.openTurn());
     if (typeof cmid !== "string" || !cmid.startsWith("m-")) {
       throw new Error(`等待用户证明轮未铸出 clientMessageId: ${JSON.stringify(cmid)}`);
@@ -294,7 +295,7 @@ export async function runConnectorsPaymentsAndRecoverySuite(ctx) {
     await waitForReplay((state) => !state.sending, "等待用户证明轮没有被 final 正常收尾");
   });
 
-  await check("T48 引擎冷启动阶段显示准备中文案，首内容清除且终态不粘", async () => {
+  await check(CASE_TITLES.T48, async () => {
     const cmid = await page.evaluate(() => window.__replayDrive.openTurn());
     if (typeof cmid !== "string" || !cmid.startsWith("m-")) {
       throw new Error(`引擎启动证明轮未铸出 clientMessageId: ${JSON.stringify(cmid)}`);
@@ -320,7 +321,7 @@ export async function runConnectorsPaymentsAndRecoverySuite(ctx) {
     }
   });
 
-  await check("T74 stale engine starting after resume shows an honest label; detached snapshot then live frame", async () => {
+  await check(CASE_TITLES.T74, async () => {
     // INC-20261028-STALE-ENGINE-STARTING:商业 uid 4 手机切后台 19 分钟,切回时活动行曾卡在启动态。
     const cmid = await page.evaluate(() => window.__replayDrive.openTurn());
     if (typeof cmid !== "string" || !cmid.startsWith("m-")) {
@@ -355,7 +356,7 @@ export async function runConnectorsPaymentsAndRecoverySuite(ctx) {
     }
   });
 
-  await check("T70 empty thinking clears engine starting and shows deep thinking", async () => {
+  await check(CASE_TITLES.T70, async () => {
     // INC-20261007-ENGINE-STARTING-THINKING:Box Opus 最高档思考 ~150s 且思考正文为空,活动行不得一直挂启动态。
     const cmid = await page.evaluate(() => window.__replayDrive.openTurn());
     if (typeof cmid !== "string" || !cmid.startsWith("m-")) {
@@ -388,7 +389,7 @@ export async function runConnectorsPaymentsAndRecoverySuite(ctx) {
     }
   });
 
-  await check("T35 Composer 是唯一 Stop 入口，停止结算中原按钮禁用且不重复提交", async () => {
+  await check(CASE_TITLES.T35, async () => {
     await page.evaluate(() => window.__setComposerState(true, false));
     const stop = primaryComposer.getByRole("button", { name: "停止", exact: true });
     await stop.waitFor({ state: "visible", timeout: 3000 });
@@ -410,7 +411,7 @@ export async function runConnectorsPaymentsAndRecoverySuite(ctx) {
     await page.evaluate(() => window.__setComposerState(false, false));
   });
 
-  await check("T30 视频任务中心持久排队、实时进度与跨 worker 取消终态", async () => {
+  await check(CASE_TITLES.T30, async () => {
     const drawer = page.getByRole("dialog", { name: "视频任务中心", exact: true });
     const job = drawer.locator("article").filter({ has: page.getByText("BROWSER_MEDIA_TASK", { exact: true }) });
     const cancelRequests = [];
@@ -501,7 +502,7 @@ export async function runConnectorsPaymentsAndRecoverySuite(ctx) {
     }
   });
 
-  await check("T31 journal page1→WS N→page2(N)：已响应思考/工具/正文各恰好一次", async () => {
+  await check(CASE_TITLES.T31, async () => {
     const result = await page.evaluate(() => window.__replayDrive.runDurableOverlap());
     if (
       result.thinkingCount !== 1 ||
@@ -541,7 +542,7 @@ export async function runConnectorsPaymentsAndRecoverySuite(ctx) {
     }
   });
 
-  await check("T32 durable error replay：用户 Stop 不上报，历史非尾错误不触发同步循环", async () => {
+  await check(CASE_TITLES.T32, async () => {
     const result = await page.evaluate(() => window.__replayDrive.runDurableErrorReplay());
     if (
       result.stopReports !== 0 ||
@@ -558,7 +559,7 @@ export async function runConnectorsPaymentsAndRecoverySuite(ctx) {
     }
   });
 
-  await check("T71 INC-20261015-LIVE-FENCE-TRIM-REPLAY: a long answer replayed after a cursor reset is shown once", async () => {
+  await check(CASE_TITLES.T71, async () => {
     const result = await page.evaluate(() => window.__replayDrive.runLongAnswerFenceReplay());
     const expected = "BROWSER_FENCE_ANSWER_START ".length + (result.deltas - 2) + " BROWSER_FENCE_ANSWER_END".length;
     if (
@@ -571,7 +572,7 @@ export async function runConnectorsPaymentsAndRecoverySuite(ctx) {
     }
   });
 
-  await check("T73 INC-20261015-COLDSTART-QUEUED-THINKING: a queued message shows the connection state until the server admits it", async () => {
+  await check(CASE_TITLES.T73, async () => {
     const root = page.locator("#cold-start-queue-root");
     const row = root.getByLabel("生成中");
     const noThinking = async (why) => {
@@ -595,7 +596,7 @@ export async function runConnectorsPaymentsAndRecoverySuite(ctx) {
     }
   });
 
-  await check("T39 刷新跨容器代际恢复：旧高游标不再吞掉新容器实时内容", async () => {
+  await check(CASE_TITLES.T39, async () => {
     const result = await page.evaluate(() => window.__replayDrive.runDurableGenerationReset());
     if (
       result.oldProcessCount !== 1 ||
@@ -619,7 +620,7 @@ export async function runConnectorsPaymentsAndRecoverySuite(ctx) {
     });
   });
 
-  await check("T37 新会话草稿与历史加载反馈：连续新建不增行，部分内容加载不中断可见性", async () => {
+  await check(CASE_TITLES.T37, async () => {
     const root = page.locator("#chat-entry-ux-root");
     await root.getByText("已有会话", { exact: true }).waitFor({ state: "visible", timeout: 3000 });
     const button = root.getByRole("button", { name: "新建会话测试" });
@@ -645,7 +646,7 @@ export async function runConnectorsPaymentsAndRecoverySuite(ctx) {
     }
   });
 
-  await check("T38 社区教程真浏览器：公开阅读只读，用户投稿进入待审核且移动端不横溢", async () => {
+  await check(CASE_TITLES.T38, async () => {
     const root = page.locator("#community-tutorial-root");
     await root.getByText("BROWSER_COMMUNITY_TUTORIAL", { exact: true }).waitFor({
       state: "visible",
@@ -696,7 +697,7 @@ export async function runConnectorsPaymentsAndRecoverySuite(ctx) {
     if (DEFAULT_VIEWPORT) await page.setViewportSize(DEFAULT_VIEWPORT);
   });
 
-  await check("T40 390px 失败轮只有一个保留原任务上下文的继续出口", async () => {
+  await check(CASE_TITLES.T40, async () => {
     await page.setViewportSize({ width: 390, height: 844 });
     const root = page.locator("#error-ux-root");
     await root.getByText("你是什么模型", { exact: true }).waitFor({ state: "visible", timeout: 3000 });

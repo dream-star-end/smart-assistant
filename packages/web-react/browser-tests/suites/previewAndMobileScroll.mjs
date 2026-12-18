@@ -2,6 +2,7 @@ import { waitForAnimationsSettled } from "../densityHelpers.mjs";
 
 export async function runPreviewAndMobileScrollSuite(ctx) {
   const {
+    CASE_TITLES,
     check,
     browser,
     page,
@@ -113,7 +114,7 @@ export async function runPreviewAndMobileScrollSuite(ctx) {
   }));
   await previewPage.goto(previewUrl);
 
-  await check("T16 移动全屏预览空闲收起控件且不吞页面触控", async () => {
+  await check(CASE_TITLES.T16, async () => {
     setScreenshotPage(previewPage);
     await previewPage.setViewportSize({ width: 390, height: 844 });
     await previewPage.evaluate(() => {
@@ -125,7 +126,7 @@ export async function runPreviewAndMobileScrollSuite(ctx) {
     await previewPage.evaluate(() => window.__unmountContainerPreview());
   });
 
-  await check("T17 PC 全屏预览空闲收起控件且可按需恢复", async () => {
+  await check(CASE_TITLES.T17, async () => {
     setScreenshotPage(previewPage);
     await previewPage.setViewportSize({ width: 1440, height: 900 });
     await previewPage.evaluate(() => {
@@ -153,7 +154,7 @@ export async function runPreviewAndMobileScrollSuite(ctx) {
   }));
   await mobilePage.goto(mobileUrl);
 
-  await check("T25 390×844 整页:顶栏入口不被挤出、宽正文不被裁、发送区可用", async () => {
+  await check(CASE_TITLES.T25, async () => {
     setScreenshotPage(mobilePage);
     const scroll = mobilePage.getByTestId("mobile-chat-scroll");
     await scroll.waitFor({ state: "visible", timeout: 5000 });
@@ -318,7 +319,7 @@ export async function runPreviewAndMobileScrollSuite(ctx) {
   // 长会话里 1 行正文配 3 行 chrome。OCV5-295:助手复制常显，其余动作默认收进「更多操作」。
   // OCV5-359:助手「更多操作」是真下拉菜单(Radix Portal,role=menu/menuitem),不再是行内展开开关。
   // jsdom 无 CSS 量不出"看得见/看不见",这里在 (hover:none) 真生效的 390×844 上下文里量。
-  await check("T68 390px 触屏:助手一击复制原文，更多菜单默认关闭且纯文本复制完整，用户动作可展开", async () => {
+  await check(CASE_TITLES.T68, async () => {
     setScreenshotPage(mobilePage);
     const hoverNone = await mobilePage.evaluate(() => matchMedia("(hover: none)").matches);
     if (!hoverNone) throw new Error("移动上下文未仿真 (hover: none),本用例前提不成立(hasTouch 丢了?)");
@@ -446,7 +447,7 @@ export async function runPreviewAndMobileScrollSuite(ctx) {
     await userRow.getByRole("button", { name: "收起操作" }).click();
   });
 
-  await check("T43 移动端首次上滑立即解除贴底，内容再长不回弹", async () => {
+  await check(CASE_TITLES.T43, async () => {
     setScreenshotPage(mobilePage);
     const scroll = mobilePage.getByTestId("mobile-chat-scroll");
     await mobilePage.evaluate(() => window.__mobilePage.growTimeline());
@@ -546,7 +547,7 @@ export async function runPreviewAndMobileScrollSuite(ctx) {
     }
     if (afterGrow.following) throw new Error("内容增长后错误恢复贴底态");
   });
-  await check("T63 滚轮连续上滑期间 controller 不写 scrollTop，无回弹，松开后也不补写", async () => {
+  await check(CASE_TITLES.T63, async () => {
     setScreenshotPage(mobilePage);
     const scroll = mobilePage.getByTestId("mobile-chat-scroll");
     await mobilePage.evaluate(() => window.__mobilePage.growTimeline());
@@ -682,7 +683,7 @@ export async function runPreviewAndMobileScrollSuite(ctx) {
       throw new Error(`离底静止后内容增长把视口拉走: ${corrected} → ${afterGrow}`);
     }
   });
-  await check("T65 上滑与底部占位收起合并进同一 scroll 事件时不被当成 clamp，追加内容不回底", async () => {
+  await check(CASE_TITLES.T65, async () => {
     setScreenshotPage(mobilePage);
     const scroll = mobilePage.getByTestId("mobile-chat-scroll");
     await mobilePage.evaluate(() => window.__mobilePage.growTimeline());
@@ -734,7 +735,7 @@ export async function runPreviewAndMobileScrollSuite(ctx) {
     }
     if (afterGrow.following) throw new Error("追加内容后错误恢复贴底态");
   });
-  await check("T66 回到底部按钮不参与滚动几何：滚轮回底时 following 只翻一次、无 clamp 回弹、按钮只切可见", async () => {
+  await check(CASE_TITLES.T66, async () => {
     setScreenshotPage(mobilePage);
     const scroll = mobilePage.getByTestId("mobile-chat-scroll");
     await mobilePage.evaluate(() => window.__mobilePage.growTimeline());

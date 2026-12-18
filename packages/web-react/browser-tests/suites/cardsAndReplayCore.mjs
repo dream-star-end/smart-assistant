@@ -1,5 +1,6 @@
 export async function runCardsAndReplayCoreSuite(ctx) {
   const {
+    CASE_TITLES,
     check,
     browser,
     page,
@@ -15,7 +16,7 @@ export async function runCardsAndReplayCoreSuite(ctx) {
     waitForReplay,
   } = ctx;
 
-  await check("T11 direct-timeline 思考完成后自动折叠且可完整展开", async () => {
+  await check(CASE_TITLES.T11, async () => {
     const root = page.locator("#timeline-thinking-root");
     const body = root.getByText("EXACT_LIVE_TIMELINE_THINKING");
     await body.waitFor({ state: "visible", timeout: 3000 });
@@ -62,7 +63,7 @@ export async function runCardsAndReplayCoreSuite(ctx) {
     }
   }
 
-  await check("T12 Agent 卡按钮名单恰好为白名单(无冗余原始记录入口)且真实过程可见", async () => {
+  await check(CASE_TITLES.T12, async () => {
     const single = page.locator("#single-agent-card-root");
     await single.getByText("SINGLE_AGENT_CARD").click();
     await single.getByText("SINGLE_AGENT_PROCESS_MARKER").waitFor({ state: "visible", timeout: 3000 });
@@ -82,7 +83,7 @@ export async function runCardsAndReplayCoreSuite(ctx) {
     await assertVisibleButtonSet("#timeline-agent-root", ["终端 printf exact 完成"], "通用 ToolCard");
   });
 
-  await check("T13 工具卡触控尺寸、键盘交互、渐进列表与移动宽度", async () => {
+  await check(CASE_TITLES.T13, async () => {
     const root = page.locator("#tool-card-polish-root");
     const header = root.getByRole("button", { name: /^搜索 AI 市场/ });
     await header.waitFor({ state: "visible", timeout: 3000 });
@@ -141,7 +142,7 @@ export async function runCardsAndReplayCoreSuite(ctx) {
     await assertVisibleButtonSet("#tool-card-polish-root", ["搜索 AI 市场 browser 完成"], "美化后的工具卡");
   });
 
-  await check("T36 被中断历史子任务显示已取消，实时未完成子任务仍运行中", async () => {
+  await check(CASE_TITLES.T36, async () => {
     const interrupted = page.locator("#interrupted-historical-tool");
     await interrupted.getByText("已取消", { exact: true }).waitFor({ state: "visible", timeout: 3000 });
     if (await interrupted.locator(".animate-spin").count() !== 0) {
@@ -161,7 +162,7 @@ export async function runCardsAndReplayCoreSuite(ctx) {
     }
   });
 
-  await check("T14 消息反馈弹窗关闭后把焦点还给原消息动作", async () => {
+  await check(CASE_TITLES.T14, async () => {
     const trigger = page.getByRole("button", { name: "打开消息反馈" });
     await trigger.click();
     const dialog = page.getByRole("dialog", { name: "反馈这条回复" });
@@ -180,7 +181,7 @@ export async function runCardsAndReplayCoreSuite(ctx) {
     );
   });
 
-  await check("T15 活动 turn 中专用 Ask UI 在移动端可点选并提交", async () => {
+  await check(CASE_TITLES.T15, async () => {
     // 移动视口是本用例的局部条件,必须还原:主 harness 页面被后续用例复用,
     // 遗留 390×844 会静默改变别人的布局/像素断言语义。
     try {
@@ -226,7 +227,7 @@ export async function runCardsAndReplayCoreSuite(ctx) {
     }
   }
 
-  await check("T18 点助手“引用”→预览可取消→再次引用后随正文发送", async () => {
+  await check(CASE_TITLES.T18, async () => {
     const root = page.locator("#message-quote-root");
     // OCV5-359:「引用」在助手动作条的「更多操作」菜单里(Portal,按页面级 menuitem 定位)。
     const more = root.getByTestId("assistant-actions").getByRole("button", { name: "更多操作" });
@@ -262,7 +263,7 @@ export async function runCardsAndReplayCoreSuite(ctx) {
     }
   });
 
-  await check("T19 真 IndexedDB 多标签陈旧快照不抹除/复活发送日志", async () => {
+  await check(CASE_TITLES.T19, async () => {
     const result = await page.evaluate(() => window.__runPendingDispatchJournalProbe());
     if (!result.survivedStaleWrite) {
       throw new Error("陈旧 whole-session 写入抹除了 exact pending-dispatch journal");
@@ -277,7 +278,7 @@ export async function runCardsAndReplayCoreSuite(ctx) {
   // 是不是那条真命令与真输出、思考卡是不是实时展开而终态自动折叠、终态有没有清掉发送态。
   // 中间任何一层(帧解析 / reducer 归并键 / 虚拟条目键 / 卡片分派)漂了都会红。
 
-  await check("T21 真 WS 帧驱动真时间线:条目顺序、工具卡内容、思考折叠、终态清发送", async () => {
+  await check(CASE_TITLES.T21, async () => {
     const cmid = await page.evaluate(() => window.__replayDrive.openTurn());
     if (typeof cmid !== "string" || !cmid.startsWith("m-")) {
       throw new Error(`真实发送未铸出 clientMessageId: ${JSON.stringify(cmid)}`);
@@ -346,7 +347,7 @@ export async function runCardsAndReplayCoreSuite(ctx) {
   // jsdom 里合成 KeyboardEvent 不带组合态(isComposing 物理恒 false),所以
   // `!e.nativeEvent.isComposing` 这道守卫在单测里等于不存在:删掉它单测照绿,而线上
   // 中文用户选词按回车就会误发半截草稿。这里用 CDP Input.imeSetComposition 造真实组合态。
-  await check("T22 Enter 发送 / Shift+Enter 换行 / IME 组合中回车不误发", async () => {
+  await check(CASE_TITLES.T22, async () => {
     const composer = primaryComposer.getByPlaceholder("给从简发消息…");
     await composer.waitFor({ state: "visible", timeout: 3000 });
     const sendCount = async () => (await page.evaluate(() => window.__sends)).length;
@@ -406,7 +407,7 @@ export async function runCardsAndReplayCoreSuite(ctx) {
   // 顶栏显示新模型、上层收到精确 model id);标了「暂不可用」的模型点不动、也不会被
   // 静默切过去。前半段守的是 2026-07-18 附件事故那一类(Radix 菜单项受信点击的
   // post-dispatch 副作用被同步卸载杀死),jsdom 的 fireEvent 走不出这条真实序列。
-  await check("T23 顶栏切模型:受信点选生效并回显,降级模型点不动", async () => {
+  await check(CASE_TITLES.T23, async () => {
     const fixture = await page.evaluate(() => window.__modelFixture);
     const { markers, ids } = fixture;
     const modelRoot = page.locator("#model-selector-root");
@@ -472,7 +473,7 @@ export async function runCardsAndReplayCoreSuite(ctx) {
   // 助手回复几乎全部经 markdown,而 ```mermaid 是 MarkdownImpl 里一条完全独立的分支
   // (dynamic import → parse → render → dangerouslySetInnerHTML),此前零测试。
   // jsdom 没有 SVG 布局,画不出也量不了 —— 只有真浏览器能证明"图真的出来了"。
-  await check("T24 mermaid 有效语法真出 SVG、半截语法回退可读源码不白屏", async () => {
+  await check(CASE_TITLES.T24, async () => {
     const ok = page.getByTestId("mermaid-ok");
     const broken = page.getByTestId("mermaid-broken");
 

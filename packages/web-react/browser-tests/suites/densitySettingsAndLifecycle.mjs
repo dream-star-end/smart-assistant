@@ -7,6 +7,7 @@ import {
 
 export async function runDensitySettingsAndLifecycleSuite(ctx) {
   const {
+    CASE_TITLES,
     check,
     browser,
     page,
@@ -20,7 +21,7 @@ export async function runDensitySettingsAndLifecycleSuite(ctx) {
     setScreenshotPage,
   } = ctx;
 
-  await check("T41 Codex 密度 token：Composer/ToolCard/Sidebar 在 1440 与 390 明暗主题成立", async () => {
+  await check(CASE_TITLES.T41, async () => {
     try {
       await page.setViewportSize({ width: 1440, height: 900 });
       await assertCodexDensityTheme(page, "light", { mobile: false });
@@ -53,7 +54,7 @@ export async function runDensitySettingsAndLifecycleSuite(ctx) {
     }
   });
 
-  await check("T42 设置壳 390 单列可切各分区（含内嵌记忆）、1440 竖导航 228px、默认关闭不盖 harness", async () => {
+  await check(CASE_TITLES.T42, async () => {
     const emptyUsage = {
       summary: {
         input_tokens: "0",
@@ -329,7 +330,7 @@ export async function runDensitySettingsAndLifecycleSuite(ctx) {
     }
   });
 
-  await check("T44 当前会话 unread=false 回执前的流式刷新只发送一次 mark-read", async () => {
+  await check(CASE_TITLES.T44, async () => {
     await page.getByTestId("unread-request-probe").waitFor({ state: "visible", timeout: 3000 });
     await page.waitForTimeout(50);
     for (let i = 0; i < 30; i += 1) {
@@ -358,7 +359,7 @@ export async function runDensitySettingsAndLifecycleSuite(ctx) {
   });
 
   // 主 harness 仍在:预览用例没有把它换成空页面(否则后续缺席断言全部恒真)。
-  await check("T47 编程助手官方教程路由不再回落到故障 Ark 模型", async () => {
+  await check(CASE_TITLES.T47, async () => {
     const probe = page.getByTestId("coding-assistant-route-probe");
     await probe.waitFor({ state: "visible", timeout: 3000 });
     const text = await probe.textContent();
@@ -367,7 +368,7 @@ export async function runDensitySettingsAndLifecycleSuite(ctx) {
     }
   });
 
-  await check("T45 中断 turn 刷新后仍显示 requestId/积分，空窗给出过程占位", async () => {
+  await check(CASE_TITLES.T45, async () => {
     const root = page.locator("#stopped-turn-root");
     await root.getByRole("status", { name: "已停止生成" }).first().waitFor({ state: "visible", timeout: 3000 });
     await root.getByText("已经写出的部分回答，包含结论草稿。", { exact: true }).waitFor({
@@ -417,7 +418,7 @@ export async function runDensitySettingsAndLifecycleSuite(ctx) {
     }
   });
 
-  await check("T59 Phase-A unpublished 后交错 live assistant 段仍保持 thinking/正文1/tool/正文2", async () => {
+  await check(CASE_TITLES.T59, async () => {
     const result = await page.evaluate(() => window.__replayDrive.runPhaseAInterleavedAssistantReset());
     const expected = [
       "m-browser-phase-a-interleave",
@@ -449,7 +450,7 @@ export async function runDensitySettingsAndLifecycleSuite(ctx) {
     }
   });
 
-  await check("T62 Phase-A fallback 与最后一段 live 正文同 id 时最后一段正文不闪没", async () => {
+  await check(CASE_TITLES.T62, async () => {
     const result = await page.evaluate(() => window.__replayDrive.runPhaseALastSegmentIdCollision());
     if (result.sending) throw new Error("Phase-A 完成后仍在发送");
     const texts = result.visibleAssistant.map((row) => row.text);
@@ -472,7 +473,7 @@ export async function runDensitySettingsAndLifecycleSuite(ctx) {
     }
   });
 
-  await check("T64 Phase-B 同 id deferred 空壳到达时最后一段正文不再次闪没", async () => {
+  await check(CASE_TITLES.T64, async () => {
     const deferred = await page.evaluate(() =>
       window.__replayDrive.runPhaseBDeferredLastSegmentIdCollision("deferred"));
     if (deferred.sending) throw new Error("Phase-B 终态后仍在发送");
@@ -504,7 +505,7 @@ export async function runDensitySettingsAndLifecycleSuite(ctx) {
     });
   });
 
-  await check("T49 Phase-A unpublished 后空 live-units reset 仍保留思考/工具/计划", async () => {
+  await check(CASE_TITLES.T49, async () => {
     const result = await page.evaluate(() => window.__replayDrive.runPhaseAEmptyUnitsReset());
     if (JSON.stringify(result.roles) !== JSON.stringify(["user", "thinking", "tool", "plan", "assistant"])) {
       throw new Error(`Phase-A empty units reset 丢过程行:${JSON.stringify(result)}`);
@@ -527,7 +528,7 @@ export async function runDensitySettingsAndLifecycleSuite(ctx) {
     });
   });
 
-  await check("T55 Phase-B deferred agent-group 后空 live-units reset 仍保留委派过程行", async () => {
+  await check(CASE_TITLES.T55, async () => {
     const result = await page.evaluate(() => window.__replayDrive.runPhaseBDeferredAgentGroupReset());
     if (!result.liveAgentGroupId || result.liveAgentGroupId !== "browser-phase-b-live-ag") {
       throw new Error(`Phase-B empty units reset 丢 live agent-group:${JSON.stringify(result)}`);
@@ -558,7 +559,7 @@ export async function runDensitySettingsAndLifecycleSuite(ctx) {
     }
   });
 
-  await check("T56 同 owner 两段 thinking 被 tool 隔开不合并", async () => {
+  await check(CASE_TITLES.T56, async () => {
     const result = await page.evaluate(() => window.__replayDrive.runShadowTwoThinkingExact());
     if (result.merged) {
       throw new Error(`T56 两段 thinking 被合并:${JSON.stringify(result)}`);
@@ -571,7 +572,7 @@ export async function runDensitySettingsAndLifecycleSuite(ctx) {
     }
   });
 
-  await check("T57 permission 在 live-units shadow 投影中保留", async () => {
+  await check(CASE_TITLES.T57, async () => {
     const result = await page.evaluate(() => window.__replayDrive.runShadowPermissionReset());
     if (result.shadowEntry !== "live-units") {
       throw new Error(`T57 未命中 live-units 入口:${JSON.stringify(result)}`);
@@ -588,7 +589,7 @@ export async function runDensitySettingsAndLifecycleSuite(ctx) {
     }
   });
 
-  await check("T58 双槽/乱序 epoch/四入口 shadow 采样", async () => {
+  await check(CASE_TITLES.T58, async () => {
     const result = await page.evaluate(() => window.__replayDrive.runShadowDualSlotAndEpoch());
     if (result.dualSlotLive !== 6 || result.dualSlotStubs !== 6) {
       throw new Error(`T58 1MiB×6 双槽失败:${JSON.stringify(result)}`);
@@ -606,7 +607,7 @@ export async function runDensitySettingsAndLifecycleSuite(ctx) {
     }
   });
 
-  await check("T50 persist 后用户气泡只显示原文，不含论文任务系统提示", async () => {
+  await check(CASE_TITLES.T50, async () => {
     const result = await page.evaluate(() => window.__replayDrive.runPaperHintUserBubble());
     if (result.text !== "CRISPR 论文") {
       throw new Error(`用户行 text 不是原文:${JSON.stringify(result)}`);
@@ -621,7 +622,7 @@ export async function runDensitySettingsAndLifecycleSuite(ctx) {
     }
   });
 
-  await check("T51 Weibo 错误码提示重新扫码且图文失败建议纯文字", async () => {
+  await check(CASE_TITLES.T51, async () => {
     const result = await page.evaluate(() => window.__replayDrive.runWeiboErrorGuidance());
     if (!result.actionFailed.includes("重新扫码")) {
       throw new Error(`WEIBO_ACTION_FAILED 未提示重新扫码:${JSON.stringify(result)}`);
@@ -634,7 +635,7 @@ export async function runDensitySettingsAndLifecycleSuite(ctx) {
     }
   });
 
-  await check("T67 过程卡越过所属 user 的坏序经 merge/restore 自愈且 MessageList 红绿对照", async () => {
+  await check(CASE_TITLES.T67, async () => {
     await page.evaluate(() => window.__mountProcessCardOwnerProbe());
     const result = await page.evaluate(() => window.__processCardOwner);
     if (JSON.stringify(result.sortIds) !== JSON.stringify(["g", "q", "u", "a"])) {
@@ -698,7 +699,7 @@ export async function runDensitySettingsAndLifecycleSuite(ctx) {
   });
 
 
-  await check("T69 贴底补更早过程步骤时已渲染锚点不位移，离底保持锚点，上滑后不恢复跟随", async () => {
+  await check(CASE_TITLES.T69, async () => {
     const liveUrl = "http://127.0.0.1/__openclaude_live_units_viewport__";
     const livePage = await browser.newPage();
     watchRuntimeErrors(livePage, "live-units");
@@ -880,7 +881,7 @@ export async function runDensitySettingsAndLifecycleSuite(ctx) {
     }
   });
 
-  await check("T72 INC-20261015-RESUME-REPLAY-LAG: a completion inside the reload replay backlog settles at once and syncs history", async () => {
+  await check(CASE_TITLES.T72, async () => {
     const result = await page.evaluate(() => window.__replayDrive.runResumeReplayCompletion());
     if (
       result.settledMs === null || result.settledMs > 1000 ||
@@ -892,7 +893,7 @@ export async function runDensitySettingsAndLifecycleSuite(ctx) {
     }
   });
 
-  await check("T20 预览用例结束后主 harness 页面未被摧毁", async () => {
+  await check(CASE_TITLES.T20, async () => {
     const alive = await page.evaluate(() => ({
       root: Boolean(document.querySelector("#root")),
       roots: document.querySelectorAll("[id$='-root']").length,

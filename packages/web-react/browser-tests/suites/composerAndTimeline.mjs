@@ -3,6 +3,7 @@ import { join } from "node:path";
 
 export async function runComposerAndTimelineSuite(ctx) {
   const {
+    CASE_TITLES,
     check,
     page,
     outDir,
@@ -13,7 +14,7 @@ export async function runComposerAndTimelineSuite(ctx) {
     getAutoDreamReportRequests,
   } = ctx;
 
-  await check("T34 全面优化模式隐藏不会再更新的旧版梦境失败回执", async () => {
+  await check(CASE_TITLES.T34, async () => {
     const memoryRoot = page.locator("#memory-report-root");
     await memoryRoot.getByText("还没有长期记忆", { exact: true }).waitFor({
       state: "visible",
@@ -51,7 +52,7 @@ export async function runComposerAndTimelineSuite(ctx) {
     }
   });
 
-  await check("T1 点工具条回形针「添加附件」→ filechooser 真实弹出", async () => {
+  await check(CASE_TITLES.T1, async () => {
     await attachLabel.waitFor({ state: "visible", timeout: 3000 });
     const [chooser] = await Promise.all([
       page.waitForEvent("filechooser", { timeout: 3000 }),
@@ -62,7 +63,7 @@ export async function runComposerAndTimelineSuite(ctx) {
     await chooser.setFiles(probe);
   });
 
-  await check("T2 「+」菜单不再含「添加附件」且不常驻挡住输入区", async () => {
+  await check(CASE_TITLES.T2, async () => {
     await attachLabel.waitFor({ state: "visible", timeout: 3000 });
     await plusButton.click();
     const menuAttach = page.getByRole("menuitem", { name: "添加附件" });
@@ -75,7 +76,7 @@ export async function runComposerAndTimelineSuite(ctx) {
     await goalItem.waitFor({ state: "hidden", timeout: 3000 });
   });
 
-  await check("T3 选文件后 chip 出现且非 error 态(stub 上传 → done)", async () => {
+  await check(CASE_TITLES.T3, async () => {
     await page.getByRole("button", { name: "移除 attach-probe.txt" }).waitFor({ state: "visible", timeout: 3000 });
     const retry = await page.getByRole("button", { name: "继续上传 attach-probe.txt" }).count();
     if (retry !== 0) throw new Error("chip 进入了 error 态(出现重试按钮),stub 上传本应 done");
@@ -83,7 +84,7 @@ export async function runComposerAndTimelineSuite(ctx) {
     if (!uploads.includes("attach-probe.txt")) throw new Error(`onUpload 未收到文件: ${JSON.stringify(uploads)}`);
   });
 
-  await check("T4 file input 结构红线:type=file/无 accept/非 display:none/tabindex=-1", async () => {
+  await check(CASE_TITLES.T4, async () => {
     const info = await page.evaluate(() => {
       const labels = Array.from(document.querySelectorAll("label[for]"));
       for (const label of labels) {
@@ -111,7 +112,7 @@ export async function runComposerAndTimelineSuite(ctx) {
     if (info.tabIndex !== -1) throw new Error(`file input tabindex=${info.tabIndex},应为 -1`);
   });
 
-  await check("T27 输入框粘贴 PNG 直接上传为图片附件", async () => {
+  await check(CASE_TITLES.T27, async () => {
     const textarea = primaryComposer.getByPlaceholder("给从简发消息…");
     await textarea.fill("保留这段正文");
     const pasteResult = await textarea.evaluate((element) => {
@@ -147,7 +148,7 @@ export async function runComposerAndTimelineSuite(ctx) {
     }
   });
 
-  await check("T5 惰性 user sidecar 水合后继续保留精确目标与附件", async () => {
+  await check(CASE_TITLES.T5, async () => {
     const root = page.locator("#timeline-user-root");
     await root.getByText("EXACT_DEFERRED_USER_MARKER").waitFor({ state: "visible", timeout: 3000 });
     await root.getByRole("button", { name: "继续", exact: true }).click();
@@ -170,7 +171,7 @@ export async function runComposerAndTimelineSuite(ctx) {
     }
   });
 
-  await check("T6 惰性 Agent tape record 水合为真实 ToolCard", async () => {
+  await check(CASE_TITLES.T6, async () => {
     const root = page.locator("#timeline-agent-root");
     await root.getByText("终端").waitFor({ state: "visible", timeout: 3000 });
     await root.locator("button").first().click();
@@ -188,7 +189,7 @@ export async function runComposerAndTimelineSuite(ctx) {
     }
   });
 
-  await check("T7 点「+」→「会话目标」→ 激活目标草稿标签且可取消", async () => {
+  await check(CASE_TITLES.T7, async () => {
     await plusButton.click();
     const goalItem = page.getByRole("menuitem", { name: "会话目标" });
     await goalItem.waitFor({ state: "visible", timeout: 3000 });
@@ -230,7 +231,7 @@ export async function runComposerAndTimelineSuite(ctx) {
       };
     }, stage);
   }
-  await check("T8 上滑零请求，点击只取一页、像素锚定且 remount 不重取", async () => {
+  await check(CASE_TITLES.T8, async () => {
     const root = page.locator("#timeline-scroll-root .timeline-scroll-probe");
     await root.waitFor({ state: "visible", timeout: 3000 });
     const overflowAnchor = await root.evaluate((node) => getComputedStyle(node).overflowAnchor);
@@ -338,7 +339,7 @@ export async function runComposerAndTimelineSuite(ctx) {
     }
   });
 
-  await check("T9 再次上滑仍零请求，第二次点击才继续下一 cursor", async () => {
+  await check(CASE_TITLES.T9, async () => {
     const root = page.locator("#timeline-scroll-root .timeline-scroll-probe");
     await root.hover();
     await page.mouse.wheel(0, -120);
@@ -359,7 +360,7 @@ export async function runComposerAndTimelineSuite(ctx) {
     }
   });
 
-  await check("T10 归档前插跨出虚拟挂载区仍保持原消息像素位置", async () => {
+  await check(CASE_TITLES.T10, async () => {
     const root = page.locator("#timeline-archive-root .timeline-scroll-probe");
     await root.waitFor({ state: "visible", timeout: 3000 });
     await root.evaluate((node) => { node.scrollTop = 0; });
@@ -448,7 +449,7 @@ export async function runComposerAndTimelineSuite(ctx) {
     }));
   }
 
-  await check("T52 follow→unfollow 画窗从尾窗切换时锚点不跳", async () => {
+  await check(CASE_TITLES.T52, async () => {
     await page.evaluate(() => window.__mountPaintProbes());
     const root = page.locator("#timeline-paint-anchor-root .timeline-scroll-probe");
     await root.waitFor({ state: "visible", timeout: 3000 });
@@ -510,7 +511,7 @@ export async function runComposerAndTimelineSuite(ctx) {
     }
   });
 
-  await check("T53 继续上滑画窗滑动时锚点不跳", async () => {
+  await check(CASE_TITLES.T53, async () => {
     await page.evaluate(() => window.__mountPaintProbes());
     const root = page.locator("#timeline-paint-anchor-root .timeline-scroll-probe");
     await root.waitFor({ state: "visible", timeout: 3000 });
@@ -564,7 +565,7 @@ export async function runComposerAndTimelineSuite(ctx) {
     }
   });
 
-  await check("T54 短会话滚入时 200px 估高变真实高度不把内容推底", async () => {
+  await check(CASE_TITLES.T54, async () => {
     await page.evaluate(() => window.__mountPaintProbes());
     const root = page.locator("#timeline-estimate-anchor-root .timeline-scroll-probe");
     await root.waitFor({ state: "visible", timeout: 3000 });
@@ -599,7 +600,7 @@ export async function runComposerAndTimelineSuite(ctx) {
     }
   });
 
-  await check("T60 离底后新追加的 user 行立刻进入画窗而非落入底 spacer", async () => {
+  await check(CASE_TITLES.T60, async () => {
     await page.evaluate(() => window.__mountPaintProbes());
     const root = page.locator("#timeline-paint-anchor-root .timeline-scroll-probe");
     await root.waitFor({ state: "visible", timeout: 3000 });
@@ -685,7 +686,7 @@ export async function runComposerAndTimelineSuite(ctx) {
     await appendAndAssert("B(-500)", await unfollowBy(-420));
   });
 
-  await check("T61 刷新后 HUD 仍钉住且畸形 agent-group 只落 MessageBoundary 邻居仍在", async () => {
+  await check(CASE_TITLES.T61, async () => {
     await page.evaluate(() => window.__mountHudProbe());
     const probe = page.locator("#hud-refresh-root [data-testid='hud-refresh-probe']");
     await probe.waitFor({ state: "visible", timeout: 3000 });
