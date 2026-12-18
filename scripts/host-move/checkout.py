@@ -10,6 +10,7 @@ import subprocess as sp
 import sys
 import time
 import uuid
+import self_node
 
 from bootstrap import installed
 from handoff_policy import DOMAIN as JOURNAL, sha
@@ -22,7 +23,11 @@ from volume_proof import attest, local_layout, read_docker, roster, volume_diges
 DOMAIN = "oc-v5-volume-checkout/v1"
 
 
-def hosts(document):
+def hosts(document, context=None):
+    if "logicalSelf" in document:
+        check(context is not None, "single-self needs the authenticated context")
+        self_node.bind(document, context)
+        return
     check(set(document) == {"sourceHost", "targetHost"}
           and document["sourceHost"] != document["targetHost"], "distinct host UUIDs required")
     for value in document.values():
@@ -72,8 +77,11 @@ def scope(intent, ctx, request, state):
 
 
 def document(intent, ctx, request, state, mapping, contents, identities):
-    hosts(mapping)
-    common = {**scope(intent, ctx, request, state), **mapping}
+    common = scope(intent, ctx, request, state)
+    hosts(mapping, common)
+    if "logicalSelf" in mapping:
+        common["domain"] = self_node.CHECKOUT
+    common.update(mapping)
     expected = roster(ctx["uids"])
     check(set(expected) == set(contents) == set(identities)
           and digest(canonical(contents)) == state["volumeSha256"], "volume content mismatch")
@@ -105,7 +113,7 @@ def check_batch(directory, key, issuer, intent):
     signed(raw, read_metadata(directory / "volumes.sig"), key, issuer)
     obj = json.loads(raw)
     users = obj["users"]
-    mapping = {k: obj[k] for k in ("sourceHost", "targetHost")}
+    mapping = self_node.mapping(obj)
     request = json.loads(read_metadata(directory / "request"))
     want = document(intent, json.loads(read_metadata(directory / "context")), request,
                     json.loads(read_metadata(directory / "state.json")), mapping,
@@ -149,8 +157,7 @@ def candidate(args):
     ctx, request, state = restored_snapshot(args)
     intent = json.loads(read_metadata(args.intent))
     mapping = json.loads(read_metadata(args.hosts))
-    scope(intent, ctx, request, state)
-    hosts(mapping)
+    hosts(mapping, scope(intent, ctx, request, state))
     if request["mode"] == "standby":
         check(args.volumes is None and ctx["source"] != identity(), "standby requires local Docker")
         layout = read_docker(ctx["uids"])

@@ -1,6 +1,8 @@
 """Private PG16 publication. No application connection, owner rewrite, login or service start."""
 from pathlib import Path
 import re
+from ledger_policy import RESTRICTED
+from self_node import local_target, topology_locks
 
 from rebind_store import (IDENTITY, OWNERS, QUIET, hosts_sql, identity, literal, pg,
                           private_client, receipt_sql, transaction, validate_receipt)
@@ -8,32 +10,6 @@ from snapshot import canonical, check, digest
 
 FINAL = "openclaude_v5_selfhost"
 
-# Reject a restore retaining the original ACLs or a proxy role which can SET ROLE.
-# has_table_privilege does not cover column-level DML. Keep an inert NOLOGIN
-# principal and a dedicated trusted ledger owner; never try to fix foreign grants.
-RESTRICTED = """
-SELECT EXISTS (
-  SELECT FROM pg_roles a WHERE a.rolname='oc_v5_selfhost'
-    AND NOT (a.rolcanlogin OR a.rolsuper OR a.rolcreaterole OR a.rolcreatedb
-             OR a.rolreplication OR a.rolbypassrls)
-    AND NOT EXISTS(SELECT FROM pg_auth_members WHERE member=a.oid OR roleid=a.oid)
-    AND NOT EXISTS(SELECT FROM pg_database WHERE datdba=a.oid)
-    AND has_function_privilege(a.oid,'pg_catalog.pg_control_system()','EXECUTE')
-    AND has_schema_privilege(a.oid,'public','USAGE')
-    AND has_table_privilege(a.oid,'public.compute_hosts','SELECT')
-    AND (SELECT count(*)=2 FROM pg_class c WHERE c.relnamespace='public'::regnamespace
-      AND c.relname IN ('v5_move_bindings','v5_move_batches') AND c.relkind='r'
-      AND NOT c.relrowsecurity AND NOT c.relispartition AND c.relpersistence='p'
-      AND c.relowner=(SELECT oid FROM pg_roles WHERE rolname=current_user)
-      AND NOT has_table_privilege(a.oid,c.oid,'INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER')
-      AND NOT has_any_column_privilege(a.oid,c.oid,'INSERT,UPDATE,REFERENCES')
-      AND NOT has_table_privilege(a.oid,c.oid,'SELECT WITH GRANT OPTION')
-      AND NOT has_any_column_privilege(a.oid,c.oid,'SELECT WITH GRANT OPTION')
-      AND NOT EXISTS (SELECT FROM aclexplode(c.relacl) x
-                      WHERE x.grantee<>c.relowner AND (x.grantee<>a.oid OR x.privilege_type<>'SELECT'))
-      AND NOT EXISTS (SELECT FROM pg_attribute t WHERE t.attrelid=c.oid AND t.attacl IS NOT NULL))
-)
-"""
 READABLE = """
 SELECT has_table_privilege('oc_v5_selfhost','public.v5_move_batches','SELECT')
    AND has_table_privilege('oc_v5_selfhost','public.v5_move_bindings','SELECT')
@@ -80,7 +56,7 @@ def inspect(grant, batch, database):
     socket = Path(c["socket"])
     cmd = private_client(socket, database, c["user"])
     checks = (RESTRICTED, READABLE, QUIET, hosts_sql(batch),
-              f"SELECT id::text=({literal(grant)}->>'targetHost') "
+              f"SELECT id::text=({literal([local_target(batch)])}->>0) "
               "FROM public.compute_hosts WHERE name='self'")
     # SQL NULL renders as an empty line in psql's tuples-only mode. Never
     # shift the positional result frame when e.g. the self row is absent.
@@ -106,12 +82,13 @@ def seal(grant, batch, expires):
     c = grant["cluster"]
     expected = literal(grant)
     sql = f"""
+{topology_locks(batch)}
 DO $seal$
 BEGIN
  IF (({IDENTITY}) - 'now') IS DISTINCT FROM {literal(c)} OR NOT ({RESTRICTED})
     OR NOT ({QUIET}) OR NOT ({hosts_sql(batch)})
     OR NOT EXISTS(SELECT FROM public.compute_hosts WHERE name='self'
-                  AND id::text=({expected}->>'targetHost'))
+                  AND id::text=({literal([local_target(batch)])}->>0))
     OR NOT EXISTS(SELECT FROM public.v5_move_batches WHERE approval={expected}
                   AND receipt_sha256='{digest(canonical(grant))}'
                   AND epoch=(SELECT max(epoch) FROM public.v5_move_batches))

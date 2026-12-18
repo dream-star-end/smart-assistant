@@ -119,6 +119,9 @@ class RegistryTest(unittest.TestCase):
         (r / "state.json").write_bytes(canonical(record))
         hosts = {"sourceHost": "11111111-1111-1111-1111-111111111111",
                  "targetHost": "22222222-2222-2222-2222-222222222222"}
+        if getattr(self, "single", False):
+            from self_node import pair
+            hosts = pair(plan["instance"], hosts["sourceHost"], plan["source"], plan["target"])
         batch = document(j.pending, ctx, spec, record, hosts, contents, physical)
         (r / "volumes.json").write_bytes(canonical(batch) + b"\n")
         (r / "volumes.sig").write_bytes(self.sign("authority", batch, True))
@@ -126,7 +129,9 @@ class RegistryTest(unittest.TestCase):
         cluster = {"database": "oc_move_1234567890abcdef", "system": "1234567890123456789",
                    "oid": "16384", "major": 16, "local": True, "durable": True, "isolated": True,
                    "port": "53218", "socket": "/work", "directory": "/work/db", "user": "restore_admin"}
-        approval = admission(batch, self.cfg["pins"]["authority"], cluster, [{"uid": 7, "row": 1, "stamp": 42}], evidence["contentSha256"])
+        previous = {"uid": 7, "row": 1, "stamp": 42, "eligible": True,
+                    "host": hosts.get("logicalSelf", hosts["sourceHost"])}
+        approval = admission(batch, self.cfg["pins"]["authority"], cluster, [previous], evidence["contentSha256"])
         (r / "admission.json").write_bytes(canonical(approval)+b"\n")
         (r / "admission.sig").write_bytes(self.sign("authority", approval, True))
         (r / "pg-receipt.json").write_bytes(canonical({"receiptSha256": digest(canonical(approval)),
@@ -352,6 +357,14 @@ class RegistryTest(unittest.TestCase):
     def admit(self, request, proofs):
         with self.tx(audit=True) as journal:
             return startup_guard.consume(journal, request, proofs)
+
+    def test_single_self_commit_requires_new_physical_target(self):
+        self.single = True
+        self.advance("plan prepare seed arm drain fence seal verify route commit")
+        with self.assertRaises(Refused):
+            self.startup(self.cfg["first"], 10)
+        request = self.startup(self.cfg["second"], 10)
+        self.assertTrue(self.admit(request, self.guard_proofs(request))["consumed"])
 
     def test_startup_is_fresh_and_not_a_cached_grant(self):
         source, target = self.cfg["first"], self.cfg["second"]

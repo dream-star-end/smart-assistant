@@ -10,6 +10,7 @@ import stat
 import subprocess as sp
 import sys
 import time
+import self_node
 
 from activation_relay import ANCHOR
 from checkout import DOMAIN as CHECKOUT, hosts
@@ -25,9 +26,9 @@ DOMAIN = "oc-v5-private-publication/v1"
 
 def scope(grant, batch, issuer, target):
     confirmed(grant, issuer, batch)
-    hosts({k: batch[k] for k in ("sourceHost", "targetHost")})
+    hosts(self_node.mapping(batch), batch)
     c = grant["cluster"]
-    check(grant["mode"] == "standby" and batch["domain"] == CHECKOUT and
+    check(grant["mode"] == "standby" and batch["domain"] in (CHECKOUT, self_node.CHECKOUT) and
           grant["source"] != grant["target"] == target and type(grant["epoch"]) is int
           and 0 < grant["epoch"] < 2**53-1 and grant["users"] > 0
           and all(sha(grant[k]) for k in ("instance", "job", "target", "source", "intentSha256"))

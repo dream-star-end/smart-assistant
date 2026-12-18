@@ -14,9 +14,12 @@ supervisor admission continues to refuse a foreign host.
    Do not copy a PG cluster, use a shared database, let a restored scheduler
    start, or rely on an unreachable source.
 2. Obtain the [volume checkout](CAPTURE.md) over all physical roots. The
-   sole target DB is a dedicated restored PG16 cluster. The frozen database
+   sole target DB is a dedicated restored PG16 cluster. The v1 frozen database
    must already contain both compute hosts, source broken/quarantined/draining
-   and target bootstrapping/quarantined. V5 Docker history is preserved and
+   and target bootstrapping/quarantined. A local-only installation uses the
+   [single-self v2 profile](SELF_NODE.md), with a credential-free singleton,
+   disabled target role and two distinct physical endpoints instead.
+   In both profiles V5 Docker history is preserved and
    must be fully vanished, with at least one installed row per enrolled user.
    Active records, first-install-only records, unresolved deletions, extra or
    absent users and ambiguous history are blockers. No row is retired,

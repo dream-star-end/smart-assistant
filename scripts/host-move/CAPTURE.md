@@ -86,9 +86,11 @@ not sufficient for checkout. After the register is sealed, request a verify
 intent. The registered writer must be absent. The challenge expires within
 five minutes. A timeout requires a fresh challenge; do not relax the clock.
 
-The mapping JSON contains exactly sourceHost and targetHost: independently
-checked, distinct canonical compute_hosts UUIDs. The machine IDs, by contrast,
-are the SSH-bound SHA-256 values carried by the signed context. For selfhost
+The original mapping JSON contains exactly sourceHost and targetHost:
+independently checked, distinct canonical compute_hosts UUIDs. A dedicated
+single-self installation instead requires the separate, three-field
+[physical node registration](SELF_NODE.md). Machine identities in both
+profiles are SSH-bound SHA-256 values in the signed context. For selfhost
 standby the target administrator must already have restored all **new** V5
 Docker volumes through a separately approved procedure. No old container
 or other container may reference them. This read-only checker does not

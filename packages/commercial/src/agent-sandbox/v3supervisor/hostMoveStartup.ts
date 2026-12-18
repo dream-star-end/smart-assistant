@@ -4,7 +4,7 @@ import { lstat, readFile, realpath } from "node:fs/promises"
 import { createConnection } from "node:net"
 import type { Pool } from "pg"
 import {
-  BOOT_DOMAIN, requireProof, validateBindings, verifyDecision,
+  BOOT_DOMAIN, SINGLE_SELF, requireProof, validateBindings, verifyDecision,
   type BindingRow, type BootRequest, type MoveHeader, type ResumedOwner,
 } from "./hostMoveProof.js"
 
@@ -140,6 +140,17 @@ export async function readHostMoveLedger(pool: Pool, anchor: Buffer | undefined)
       PUBLISHED, [cluster.user])
     requireProof(actual?.restricted === true && actual.system === cluster.system && actual.major === cluster.major,
       "wrong system or writable ledger")
+    if (header.approval.domain === SINGLE_SELF) {
+      const result = await client.query(`SELECT 1 FROM public.compute_hosts
+        WHERE id::text=$1 AND name='self' AND host='127.0.0.1' AND status='ready'
+          AND ssh_password_nonce=''::bytea AND ssh_password_ct=''::bytea
+          AND agent_psk_nonce=''::bytea AND agent_psk_ct=''::bytea
+          AND agent_cert_pem IS NULL AND agent_cert_fingerprint_sha256 IS NULL
+          AND agent_cert_not_before IS NULL AND agent_cert_not_after IS NULL AND ssh_fingerprint IS NULL
+          AND egress_proxy_endpoint IS NULL AND expires_at IS NULL AND bridge_cidr IS NULL
+          AND (SELECT count(*) FROM public.compute_hosts)=1`, [header.approval.logicalSelf])
+      requireProof(result.rowCount === 1, "single self drift")
+    }
     const { rows } = await client.query<BindingRow>(ROWS, [header.receipt])
     return { header, owners: validateBindings(header, rows, status.oid, header.host) }
   } finally {
