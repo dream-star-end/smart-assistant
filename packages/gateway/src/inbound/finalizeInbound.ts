@@ -5,6 +5,7 @@
 import type { ChannelAdapter } from '@openclaude/plugin-sdk'
 import {
   AUTOMATIC_TURN_RETRY_LIMIT,
+  parsePersistentLimits,
   type freezeGrokExecutionDescriptor,
   type OutboundMessage,
 } from '@openclaude/protocol'
@@ -187,10 +188,14 @@ function buildOptionalSubmitExtras(opts: {
   const creditBudgetFen = parseCreditBudgetFen(frame._creditBudget)
   const team = opts.teamMode && !opts.adapter && isTopLevelCollabAgent(opts.agent.id) &&
     isTopLevelInteractiveSessionKey(opts.sessionKey)
-  // Ultra changes reasoning, not whether this turn is a team leader.
-  const policy = frame.effortLevel === 'ultra'
-    ? { collabAgentPolicy: { effort: 'ultra', team } as const }
-    : team ? { collabAgentPolicy: 'team-mode-prefer-delegate' as const } : {}
+  // Never promote per-request native controls into cached runner settings.
+  const limits = parsePersistentLimits(frame.persistentLimits)
+  if (frame.effortLevel === 'persistent' && !limits) throw new Error('持续模式缺少有效预算。')
+  const policy = frame.effortLevel === 'persistent' && limits
+    ? { collabAgentPolicy: { effort: 'persistent', team, limits } as const }
+    : frame.effortLevel === 'ultra'
+      ? { collabAgentPolicy: { effort: 'ultra', team } as const }
+      : team ? { collabAgentPolicy: 'team-mode-prefer-delegate' as const } : {}
   return {
     ...(opts.antigravitySwarmCompactionCtx
       ? { antigravitySwarmCompaction: opts.antigravitySwarmCompactionCtx as never }

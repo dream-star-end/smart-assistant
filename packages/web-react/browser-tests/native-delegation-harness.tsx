@@ -1,4 +1,6 @@
 import { createRoot } from "react-dom/client";
+import { Composer } from "../src/components/Composer";
+import { canRunPersistent } from "../src/lib/persistentTurn";
 import { useState } from "react";
 import { useUltraConsent } from "../src/lib/useUltraConsent";
 import type { AuthSession } from "../src/lib/types";
@@ -49,6 +51,20 @@ function Consent() {
       void Promise.resolve(first).then(v => setStatus(String(v) + "/" + String(second)));
     }}>本次发送</button>
     <output>{status} · 写入偏好 {writes}</output>
+  </main>;
+}
+function Persistent() {
+  const model = { id: "gpt-6.3-astra", display_name: "GPT-6.3 Astra", engine: "codex" as const };
+  const [sent, setSent] = useState("");
+  return <main className="mx-auto max-w-2xl p-3">
+    <Composer activeModelId={model.id} activeModel={model} persistentAvailable={canRunPersistent(model, "solo")}
+      modelSlot={<ModelSelector placement="composer" models={[model]} selectedId={model.id} onSelect={() => {}}
+        effortSupported={["low", "medium", "high", "xhigh", "max", "ultra"]} effortActive="max" onSelectEffort={() => {}} />}
+      onSend={(text, _media, _reply, _target, _handoff, limits) => {
+        setSent(limits ? `${text}:${limits.minutes}/${limits.tokens}` : `${text}:normal`);
+        return true;
+      }} />
+    <output>{sent}</output>
   </main>;
 }
 function Direct() {
@@ -120,7 +136,9 @@ function paint(rows: ChatMessage[]) {
   </main>);
 }
 const saved = sessionStorage.getItem("native-test");
-if (location.search === "?direct") {
+if (location.search === "?persistent") {
+  root.render(<Persistent />);
+} else if (location.search === "?direct") {
   root.render(<Direct />);
 } else if (location.search === "?consent") {
   root.render(<Consent />);

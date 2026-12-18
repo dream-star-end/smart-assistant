@@ -1,4 +1,4 @@
-import { parsePlatformReasoningEffort } from "@openclaude/protocol/engineModels";
+import { replayEffort } from "../lib/persistentTurn";
 import type { RefObject } from "react";
 import { isAntigravityModelForUi } from "../lib/chat/swarmDetect";
 import type { ChatMessage } from "../lib/chat/model";
@@ -83,7 +83,7 @@ export async function continueManualTask({ activeId, demo, identity, authRef, so
         model: selectedModel || routing.model, teamMode: nextCollabMode ? nextCollabMode === "team" : routing.teamMode,
         ...(effectiveSwarmMode ? { swarmMode: true } : {}),
         ...(effectiveSwarmMode && swarmAllowCrossFamily ? { swarmAllowCrossFamily: true } : {}),
-        effortLevel: routing.effortLevel === null ? null : parsePlatformReasoningEffort(routing.effortLevel),
+        ...replayEffort(routing),
         collabMode: nextCollabMode, advisorModel: routing.advisorModel,
         collabConfigVersion: routing.collabConfigVersion,
         contextTier: routing.contextTier, serviceTier: routing.serviceTier,

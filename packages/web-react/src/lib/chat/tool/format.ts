@@ -251,6 +251,14 @@ function normalizeCodexTool(message: ToolLike, codexType: string): DisplayTool |
       typeof finalItem?.durationMs === "number" ? (finalItem.durationMs as number) : message.durationMs,
   };
 
+  if (codexType === "sleep") {
+    // The tool's durationMs is requested, not elapsed: a steer can wake it early.
+    const resting = isToolInFlight(baseTool) &&
+      !(message._timelineRecord && message._dispatchOutcome === "interrupted");
+    const input = { status: resting ? "resting" : "ended", durationMs: mergedItem?.durationMs };
+    return { name: "codex:sleep", input, tool: { ...baseTool, inputJson: input, durationMs: message.durationMs } };
+  }
+
   if (codexType === "mcpToolCall") {
     const inputCall = resolveCodexCall(callItem);
     const finalCall = resolveCodexCall(finalItem);

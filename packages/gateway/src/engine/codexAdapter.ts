@@ -52,6 +52,7 @@ import { SubprocessRunner, type SdkMessage, type UsageAttributionTag } from '../
 import { asCcbSessionTotals } from './ccbAdapter.js'
 import { CodexAppServerRunner } from './codexAppServerRunner.js'
 import type { CodexProviderConfigOverride } from './codexShared.js'
+import { isPersistentTurn } from './engineAdapter.js'
 import type {
   EngineAdapter,
   NativeModelHandoffArtifact,
@@ -117,6 +118,7 @@ interface CodexTurnContext {
   creditGuard: CreditBudgetGuard
   /** OCV5-1146 (P0-2c): per-turn edge-triggered model_progress heartbeat state machine. */
   modelProgress: ModelProgressEmitter
+  rest?: { id: string; until: number }
 }
 
 function observeCodexMessageModelProgress(
@@ -542,6 +544,12 @@ export class CodexAdapter extends EventEmitter implements EngineAdapter {
         observeKernelCardTarget(turn, msg)
       }
     })
+    this.kernel.on('clock_sleep', (id: string, until?: number) => {
+      const turn = this._activeTurn
+      if (!turn || turn.parser.finalized || this._interrupting) return
+      if (until !== undefined) turn.rest = { id, until }
+      else if (turn.rest?.id === id) turn.rest = undefined
+    })
     this.kernel.on('model_progress', (phase: ModelProgressPhase) => {
       const turn = this._activeTurn
       if (!turn || turn.parser.finalized) return
@@ -709,7 +717,7 @@ export class CodexAdapter extends EventEmitter implements EngineAdapter {
         params.automaticRetryState,
         params.traceId ?? null,
         params.readOnly === true,
-        turnServiceTier,
+        isPersistentTurn(params.collabAgentPolicy) ? params.serviceTier ?? null : turnServiceTier,
       )
     } catch (err) {
       submitted = Promise.reject(err)
@@ -892,6 +900,10 @@ export class CodexAdapter extends EventEmitter implements EngineAdapter {
 
   get pendingToolCalls(): number {
     return this._activeTurn?.parser.pendingToolCalls ?? 0
+  }
+
+  get restingUntil(): number | undefined {
+    return this._interrupting ? undefined : this._activeTurn?.rest?.until
   }
 
   get waitingForUserInput(): boolean {

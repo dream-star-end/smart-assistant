@@ -12,6 +12,7 @@ import { ModelAuthorityConsumer, buildContainerAttestFrame } from '@openclaude/g
 import {
   CODEX_ASTRA_400K_ID,
   CODEX_CONTEXT_TIER_CAPABILITY,
+  CODEX_PERSISTENT_CAPABILITY,
   CODEX_SPEED_TIERS_CAPABILITY,
   MODEL_AUTHORITY_FIELD,
   getUserError,
@@ -186,6 +187,7 @@ interface GuardRig {
 
 async function startGuardRig(opts: {
   authorityOn: boolean
+  persistentEnabled?: boolean
   attestMode: 'old-container' | 'new-container' | 'no-attest'
 }): Promise<GuardRig> {
   const containerSeen: string[] = []
@@ -213,7 +215,8 @@ async function startGuardRig(opts: {
       })
       const frame = buildContainerAttestFrame(consumer, consumer.newConnection(), CONTAINER_ID)
       frame.capabilities = [
-        ...frame.capabilities,
+        ...frame.capabilities.filter((cap) => cap !== CODEX_PERSISTENT_CAPABILITY),
+        ...(opts.attestMode === 'new-container' ? [CODEX_PERSISTENT_CAPABILITY] : []),
         CODEX_SPEED_TIERS_CAPABILITY,
         ...(opts.attestMode === 'new-container' ? [CODEX_CONTEXT_TIER_CAPABILITY] : []),
       ]
@@ -233,6 +236,7 @@ async function startGuardRig(opts: {
 
   const bridge = createUserChatBridge({
     jwtSecret: JWT_SECRET,
+    codexPersistentEnabled: opts.persistentEnabled,
     logger,
     createCodexRoute: async () => {
       acquireCount += 1
@@ -625,6 +629,76 @@ describe('OCV5-1347 — Codex context-tier runtime capability guard (legacy !aut
         ws.close()
       }
       assert.equal(rig.acquireCalls(), 2)
+    } finally {
+      await stopGuardRig(rig)
+    }
+  })
+})
+
+describe('OCV5-1368 — one-turn Persistent admission', () => {
+  const limits = { minutes: 37, tokens: 284_000 }
+  const frame = {
+    ...JSON.parse(inboundFrame('gpt-6.3-astra', 'cm-persistent')),
+    effortLevel: 'persistent', persistentLimits: limits, collabMode: 'solo',
+  }
+
+  test('unsupported deployment, old gateway, invalid budget and incompatible modes fail before acquiring a route', async () => {
+    for (const persistentEnabled of [false, true]) {
+      const rig = await startGuardRig({ authorityOn: true, persistentEnabled, attestMode: persistentEnabled ? 'old-container' : 'new-container' })
+      try {
+        const ws = await openClient(rig.port)
+        const frames = makeFrameCollector(ws)
+        ws.send(JSON.stringify(frame))
+        const error = await frames.next()
+        assert.equal(error.code, persistentEnabled ? 'CONTAINER_OUTDATED' : 'INVALID_REQUEST')
+        assert.equal(error.retryable, false)
+        assert.equal(rig.acquireCalls(), 0)
+        assert.ok(!rig.containerSeen.some((s) => s.includes('cm-persistent')))
+        ws.close()
+      } finally {
+        await stopGuardRig(rig)
+      }
+    }
+    const rig = await startGuardRig({ authorityOn: true, persistentEnabled: true, attestMode: 'new-container' })
+    try {
+      const ws = await openClient(rig.port)
+      const frames = makeFrameCollector(ws)
+      ws.send(Buffer.from(JSON.stringify(frame)), { binary: true })
+      assert.equal((await frames.next()).code, 'INVALID_REQUEST')
+      for (const invalid of [
+        { persistentLimits: undefined }, { persistentLimits: { ...limits, minutes: 0 } },
+        { effortLevel: 'max' }, { model: 'gpt-6.2-sol' }, { model: 'gpt-6.3-astra-remote' },
+        { collabMode: 'advisor' }, { conversationMode: 'plan' }, { serviceTier: 'fast' },
+        { content: { text: 'replay', recovery: { automatic: true } } },
+      ]) {
+        ws.send(JSON.stringify({ ...frame, ...invalid }))
+        assert.equal((await frames.next()).code, 'INVALID_REQUEST', JSON.stringify(invalid))
+      }
+      assert.equal(rig.acquireCalls(), 0)
+      assert.ok(!rig.containerSeen.some((s) => s.includes('cm-persistent')))
+      ws.close()
+    } finally {
+      await stopGuardRig(rig)
+    }
+  })
+
+  test('eligible local Astra variants preserve the budget through signing without changing the service tier', async () => {
+    const rig = await startGuardRig({ authorityOn: true, persistentEnabled: true, attestMode: 'new-container' })
+    try {
+      for (const [model, collabMode] of [['gpt-6.3-astra', 'solo'], [CODEX_ASTRA_400K_ID, 'team'], ['gpt-6.3-astra-1m', 'swarm']] as const) {
+        const ws = await openClient(rig.port)
+        const clientMessageId = `cm-persistent-${collabMode}`
+        ws.send(JSON.stringify({ ...frame, model, clientMessageId, collabMode }))
+        await waitFor(() => rig.containerSeen.some((s) => s.includes(clientMessageId)))
+        const forwarded = JSON.parse(rig.containerSeen.find((s) => s.includes(clientMessageId))!)
+        const verified = verifyAuthority(forwarded[MODEL_AUTHORITY_FIELD].authority, rig.signer.publicKeyring(), Date.now())
+        assert.equal(verified.canonicalModel, model)
+        assert.equal(forwarded.effortLevel, 'persistent')
+        assert.deepEqual(forwarded.persistentLimits, limits)
+        assert.equal(forwarded.serviceTier, undefined)
+        ws.close()
+      }
+      assert.equal(rig.acquireCalls(), 3)
     } finally {
       await stopGuardRig(rig)
     }

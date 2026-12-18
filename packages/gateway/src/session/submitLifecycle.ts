@@ -74,9 +74,11 @@ export function createTurnLivenessWatchdog(args: {
   let livenessTimer: NodeJS.Timeout | null = null
   const promise = new Promise<never>((_, reject) => {
     livenessTimer = setInterval(() => {
-      const idleMs =
-        Date.now() -
-        (args.session.runner.idleWatchdogActivityAt ?? args.session.runner.lastActivityAt)
+      // Silence during a bounded native wait is intentional. If wake-up is
+      // lost, the normal watchdog still runs from the promised wake time.
+      const { runner } = args.session
+      const activity = runner.idleWatchdogActivityAt ?? runner.lastActivityAt
+      const idleMs = Date.now() - Math.max(activity, runner.restingUntil ?? 0)
       const threshold = args.pickIdleTimeoutMs(
         args.session.currentTurnStatus,
         args.session.runner.pendingToolCalls,

@@ -3,9 +3,13 @@ import * as http from 'node:http'
 import { describe, test } from 'node:test'
 import { WebSocket, WebSocketServer } from 'ws'
 
+import { CODEX_PERSISTENT_CAPABILITY } from '@openclaude/protocol'
 import { signAccess } from '../auth/jwt.js'
+import { deferredUserReplayMetadata } from '../db/sessions/appendCore.js'
+import { snapshotAdmissionRequest } from '../dispatch/admissionRestartRecovery.js'
 import {
   BRIDGE_WS_PATH,
+  CONTAINER_ATTEST_FRAME_TYPE,
   PROMPT_QUEUE_DISPATCH_ACTIVATED_TYPE,
   PROMPT_QUEUE_DISPATCH_CANCEL_TYPE,
   PROMPT_QUEUE_DISPATCH_REQUEST_TYPE,
@@ -70,6 +74,7 @@ async function waitJson(
 async function startBridge(options: {
   enabled: boolean
   allowed?: boolean
+  persistentEnabled?: boolean
   persistMasterUserMessage?: UserChatBridgeDeps['persistMasterUserMessage']
   loadMasterSessionMessages?: UserChatBridgeDeps['loadMasterSessionMessages']
   promptQueuePreparationTimeoutMs?: number
@@ -87,6 +92,7 @@ async function startBridge(options: {
   const bridge = createUserChatBridge({
     jwtSecret: JWT_SECRET,
     promptQueueEnabled: options.enabled,
+    codexPersistentEnabled: options.persistentEnabled,
     resolveContainerEndpoint: async () => ({ host: '127.0.0.1', port: containerPort }),
     containerConnectTimeoutMs: 1_500,
     loadAllowedModelChecker: async () => () => options.allowed ?? true,
@@ -361,6 +367,30 @@ describe('commercial prompt queue dispatch grant', () => {
       assert.deepEqual(inbound.content, request.item.content)
       assert.match(String(inbound.traceId), /^[0-9a-f]{32}$/)
       assert.equal(persisted, 0, 'PG activation owns atomic queue user-row materialization')
+    } finally {
+      await rig.close()
+    }
+  })
+
+  test('Persistent queue dispatch, restart snapshot and oversized-message routing preserve the same budget', async () => {
+    const limits = { minutes: 12, tokens: 123456 }
+    const execution = { agentId: 'main', model: 'gpt-6.3-astra', collabMode: 'solo', effortLevel: 'persistent', persistentLimits: limits }
+    const dispatch = { ...request, item: { ...request.item, requestedExecution: execution } }
+    assert.equal(parsePromptQueueDispatchRequest({
+      ...dispatch, item: { ...dispatch.item, requestedExecution: { ...execution, persistentLimits: undefined } },
+    }), null)
+    const rig = await startBridge({ enabled: true, persistentEnabled: true })
+    try {
+      const forwarded = waitJson(rig.container, (value) => value.type === 'inbound.message')
+      rig.container.send(JSON.stringify({ type: CONTAINER_ATTEST_FRAME_TYPE, capabilities: [CODEX_PERSISTENT_CAPABILITY] }))
+      rig.container.send(JSON.stringify(dispatch))
+      const inbound = await forwarded
+      assert.equal(inbound.effortLevel, 'persistent')
+      assert.deepEqual(inbound.persistentLimits, limits)
+      const snapshot = snapshotAdmissionRequest(inbound)
+      assert.deepEqual(JSON.parse(Buffer.from(snapshot.wireBase64, 'base64').toString()).persistentLimits, limits)
+      const deferred = deferredUserReplayMetadata({ id: 'm-1368', role: 'user', text: 'x', _routing: execution })
+      assert.deepEqual((deferred._routing as Record<string, unknown>).persistentLimits, limits)
     } finally {
       await rig.close()
     }

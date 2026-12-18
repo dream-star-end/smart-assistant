@@ -544,6 +544,7 @@ export interface BridgeConnectionCtx {
   containerHasCodexSpeedTiers: boolean;
   speedTierAttestSeen: boolean;
   containerHasCodexContextTiers: boolean;
+  containerHasCodexPersistent?: boolean;
   codexContextTierAttestSeen: boolean;
   recoveryExecutor: ((job: ClaimedRecoveryJob, epoch?: number) => void) | null;
   cronOriginExecutor: CronOriginExecutor | null;

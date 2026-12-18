@@ -97,6 +97,7 @@ export function availableSlashCommands(opts: {
   hasContextHealth: boolean;
   hasGoal?: boolean;
   hasCollab?: boolean;
+  hasPersistent?: boolean;
 }): SlashCommandDef[] {
   const list: SlashCommandDef[] = [];
   if (opts.hasCompact) {
@@ -107,6 +108,9 @@ export function availableSlashCommands(opts: {
   }
   if (opts.hasGoal) {
     list.push({ cmd: "/goal", label: "/goal", desc: "设定或编辑本次会话的长期目标" });
+  }
+  if (opts.hasPersistent) {
+    list.push({ cmd: "/persistent", label: "/persistent", desc: "仅本轮持续执行，可能消耗更多额度。模型菜单可调预算" });
   }
   if (opts.hasQuickAsk) {
     list.push(

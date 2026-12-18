@@ -46,7 +46,7 @@ import { closeWsSafely, parseLeftoverHotWsPayload, sendJsonSafely } from "./wire
 export function stripBinaryPrivateFields(
   data: RawData,
   len: number,
-): { data: RawData; len: number } {
+): { data: RawData; len: number; rejectedPersistent?: Record<string, unknown> } {
   try {
     const bytes =
       typeof data === "string"
@@ -59,6 +59,11 @@ export function stripBinaryPrivateFields(
     const parsed: unknown = JSON.parse(bytes.toString("utf8"));
     if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
       const p = parsed as Record<string, unknown>;
+      // The gateway accepts JSON regardless of opcode. Binary passthrough
+      // must not start a Persistent turn outside text-frame admission.
+      if (p.type === "inbound.message" && (p.effortLevel === "persistent" || p.persistentLimits !== undefined)) {
+        return { data, len, rejectedPersistent: p };
+      }
       const sH = Object.prototype.hasOwnProperty.call(p, SYSTEM_HELP_BOOTSTRAP_FIELD);
       const sM = Object.prototype.hasOwnProperty.call(p, "_masterHistoricalMessages");
       const sC = Object.prototype.hasOwnProperty.call(p, CROSS_POOL_CHECKPOINT_FIELD);

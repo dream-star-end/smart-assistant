@@ -196,6 +196,7 @@ export function renderAuthenticatedWorkspace(
       collabMode={modelCollab.collabMode} collabUi={modelCollab.collabUi} setCollabMode={modelCollab.setCollabMode}
       collabAsDefault={modelCollab.collabAsDefault} setCollabAsDefault={modelCollab.setCollabAsDefault}
       collabSaveError={modelCollab.collabSaveError} persistCollab={modelCollab.persistCollab}
+      persistentEnabled={effectivePublicCfg?.featureCodexPersistent === true}
       effortSupported={effortSupported} effortActive={effortActive} setSessionEffort={setSessionEffort}
       contextTier={contextTier} setContextTier={setContextTier} serviceTier={serviceTier} setServiceTier={setServiceTier}
       swarmSupported={swarmSupported} swarmMode={swarmMode} swarmRunning={swarmRunning}
@@ -229,10 +230,10 @@ export function renderAuthenticatedWorkspace(
       canRetryConnect={derivedChat.canRetryConnect} isMdViewport={isMdViewport}
       updateBannerVisible={updateBannerVisible} bannersExpanded={overlays.bannersExpanded}
       setBannersExpanded={overlays.setBannersExpanded}
-      guardAndSend={(text, media, replyTo, target, roundtableHandoff) => {
+      guardAndSend={(text, media, replyTo, target, roundtableHandoff, persistentLimits) => {
         siteAuth.flushActiveReferral(authRef);
         return backgroundTurn.guardSend(text, media, () =>
-          composerSend.send(text, media, undefined, undefined, replyTo, target, roundtableHandoff));
+          composerSend.send(text, media, undefined, undefined, replyTo, target, roundtableHandoff, persistentLimits));
       }}
       retryErrorSend={(t) => {
         if (activeId) void composerSend.send(t, undefined, undefined, undefined, undefined, { sessionId: activeId });

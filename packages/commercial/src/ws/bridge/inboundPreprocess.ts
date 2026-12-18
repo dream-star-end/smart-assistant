@@ -3,12 +3,16 @@ import {
   DEFAULT_CODEX_ENGINE_MODEL,
   isAntigravityEngineModel,
   isCc5TestModel,
+  isClientMessageId,
   isCodexEngineModel,
+  isCodexLocalPersistentModel,
   isCursorEngineModel,
   isGrokEngineModel,
+  isHiddenSystemAgentId,
   isPiEngineModel,
   isZcodeEngineModel,
   newTraceId,
+  parsePersistentLimits,
   parseTraceIdCandidate,
   sanitizeExpertTeamPayload,
   sanitizeRoundtableHandoffPayload,
@@ -536,6 +540,39 @@ function classifyInboundMessage(args: {
     rejectPromptQueueDispatch,
   });
   if (authz === null) return null;
+  if (parsed.effortLevel === "persistent" || parsed.persistentLimits !== undefined) {
+    // Never let an old container interpret Persistent as an ordinary turn, or
+    // bind it to a last-seen/remote model. Check before admission and billing.
+    const limits = parsePersistentLimits(parsed.persistentLimits);
+    const content = parsed.content as { imageEdit?: unknown; recovery?: { automatic?: unknown } } | undefined;
+    if (ctx.shared.deps.codexPersistentEnabled !== true || ctx.endpoint?.desktop ||
+        !authz.isCodex || authz.isRemoteNative || !isCodexLocalPersistentModel(parsed.model) ||
+        authz.peekedEffectiveModel !== parsed.model || parsed.channel !== "webchat" ||
+        (parsed.peer as { kind?: unknown } | undefined)?.kind !== "dm" ||
+        !isClientMessageId(parsed.clientMessageId) || isCronOriginDispatch ||
+        isHiddenSystemAgentId(agentInfo.effectiveFrameAgentId?.trim() ?? "main") ||
+        parsed.effortLevel !== "persistent" || !limits || parsed.serviceTier != null ||
+        parsed.conversationMode === "plan" || content?.imageEdit || content?.recovery?.automatic ||
+        (parsed.collabMode !== "solo" && parsed.collabMode !== "team" && parsed.collabMode !== "swarm")) {
+      rejectPromptQueueDispatch("INVALID_REQUEST");
+      if (isCronOriginDispatch && args.pretrackedEnrichment) {
+        terminalizeEnrichmentDispatch(ctx, args.pretrackedEnrichment, "invalid_persistent_turn");
+      } else {
+        sendErrorFrame(ctx.userWs, "INVALID_REQUEST",
+          "持续模式仅支持个人版本地 GPT-6.3 Astra 的标准速度对话，请检查模式和预算。",
+          { ...agentInfo.turnIdentity, retryable: false });
+      }
+      return null;
+    }
+    if (!ctx.containerHasCodexPersistent) {
+      rejectPromptQueueDispatch("MODEL_NOT_AVAILABLE");
+      sendErrorFrame(ctx.userWs, "CONTAINER_OUTDATED",
+        "当前运行环境尚未支持持续模式，请等运行中的会话结束、环境升级后再试。",
+        { ...agentInfo.turnIdentity, retryable: false });
+      return null;
+    }
+    parsed.persistentLimits = limits;
+  }
   if (ctx.firstUserFrameAtMs === null) ctx.firstUserFrameAtMs = args.receivedAtMs;
   const traceId = newTraceId();
   const rawClientTrace = parsed.clientTraceId;
@@ -605,6 +642,11 @@ export function preprocessInboundFrame(args: {
   const { ctx, isBinary, ingress } = args;
   if (isBinary) {
     const stripped = stripBinaryPrivateFields(args.data, args.len);
+    if (stripped.rejectedPersistent) {
+      sendErrorFrame(ctx.userWs, "INVALID_REQUEST", "持续模式需要通过普通对话发送。",
+        { ...inboundTurnIdentityFromParsed(stripped.rejectedPersistent), retryable: false });
+      return { kind: "stop" };
+    }
     return { kind: "passthrough", data: stripped.data, len: stripped.len };
   }
   const passthrough = { data: args.data, len: args.len };

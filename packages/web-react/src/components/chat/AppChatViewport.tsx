@@ -152,6 +152,7 @@ export type AppChatViewportProps = {
     mode: CollabMode,
     opts?: { advisorModel?: string | null; asDefault?: boolean },
   ) => Promise<void>;
+  persistentEnabled?: boolean;
   effortSupported: SessionEffort[];
   effortActive: SessionEffort | null;
   setSessionEffort: (e: SessionEffort | null) => void;
@@ -238,6 +239,7 @@ export type AppChatViewportProps = {
     replyTo?: MessageReplyQuote,
     target?: { sessionId: string; projectId?: string | null },
     roundtableHandoff?: RoundtableHandoffPayload,
+    persistentLimits?: import("@openclaude/protocol/browser").PersistentLimits,
   ) => unknown;
   retryErrorSend: (retryText: string) => void;
   uploadMedia: (file: File) => Promise<MediaRef>;

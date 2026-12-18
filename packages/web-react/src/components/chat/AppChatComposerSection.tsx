@@ -1,3 +1,4 @@
+import { canRunPersistent } from "../../lib/persistentTurn";
 import { triggerDesktopShellAction } from "../../lib/desktopClientEnv";
 import { AlertCircle } from "lucide-react";
 import { type ReactNode, useCallback, useMemo, useState } from "react";
@@ -576,6 +577,8 @@ export function AppChatComposerSection(
         activeExpert={assistantMode ? null : activeExpertPill}
         onClickExpertPill={props.openExperts}
         onClearExpert={props.onClearExpert}
+        persistentAvailable={!!props.persistentEnabled && !assistantMode && !demo && !props.activeExpertTeam &&
+          effectiveExecutionEnv === "cloud" && canRunPersistent(activeModel, props.collabMode, props.serviceTier)}
         onSend={props.guardAndSend}
         busy={props.sending}
         stopping={activeSess?._recoveryStatus?.kind === "stopping"}

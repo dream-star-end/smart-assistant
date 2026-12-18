@@ -91,9 +91,17 @@ export function shouldFireTurnIdleTimeout(input: {
 
 export function applyTurnIdleTimeoutTick(input: {
   waitingForUserInput: boolean
+  restingUntil?: number
   finalized: boolean
   refresh: () => void
 }): boolean {
+  // A wake frame may be queued behind this timer at the exact deadline.
+  // The outer watchdog uses the same normal silence window after that point.
+  if (!input.finalized && input.restingUntil !== undefined &&
+      Date.now() - input.restingUntil < IDLE_TIMEOUT_TOOL_MS) {
+    input.refresh()
+    return false
+  }
   if (
     !shouldFireTurnIdleTimeout({
       waitingForUserInput: input.waitingForUserInput,

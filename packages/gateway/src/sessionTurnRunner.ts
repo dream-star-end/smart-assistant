@@ -14,6 +14,7 @@ import { readdirSync, statSync } from 'node:fs'
 import { join } from 'node:path'
 import { paths } from '@openclaude/storage'
 import {
+  isPersistentTurn,
   isUltraTurn,
   type AutomaticRetryState,
   type CollabAgentPolicy,
@@ -365,10 +366,11 @@ function submitEngineTurnAttempt(args: {
   }
   let submittedTurn: EngineTurnRun
   try {
-    if (isUltraTurn(params.collabAgentPolicy) &&
+    if ((isPersistentTurn(params.collabAgentPolicy) || isUltraTurn(params.collabAgentPolicy)) &&
         (session.runner.engineId !== 'codex' || session.runner.executionBackend ||
           session.parentSessionKey || session._advisorTurn || session._turnReadOnly)) {
-      throw new Error('Ultra 仅支持本地 Codex 主会话，本次未发送。')
+      throw new Error(isPersistentTurn(params.collabAgentPolicy)
+        ? '持续模式仅支持本地 Codex 主会话，本次未发送。' : 'Ultra 仅支持本地 Codex 主会话，本次未发送。')
     }
     submittedTurn = withinMcpCallerScope(state.mcpCallerScope, () => session.runner.submitTurn({
       input: params.userTextOrBlocks,
@@ -533,6 +535,7 @@ function wireAndRunAttempt(
   state.idleTimer = setTimeout(() => {
     const fire = applyTurnIdleTimeoutTick({
       waitingForUserInput: runner.waitingForUserInput === true,
+      restingUntil: runner.restingUntil,
       finalized: state.turn?.finalized === true,
       refresh: () => state.idleTimer?.refresh(),
     })

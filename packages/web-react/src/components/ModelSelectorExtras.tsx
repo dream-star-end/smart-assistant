@@ -36,6 +36,8 @@ import {
   type ModelDisplayTag,
   type ParsedModelDisplay,
 } from '../lib/modelDisplayMeta'
+import { usePersistentControl } from './composer/persistentTurn'
+import { PersistentTurnControl } from './composer/PersistentTurnControl'
 import type { SessionEffort } from '../lib/modelPreferences'
 import { PRODUCT_CAPABILITIES } from '../lib/productCapabilities'
 import type { PublicModel } from '../lib/types'
@@ -268,6 +270,7 @@ export function ModelSelectorExtras({
 }: ModelSelectorExtrasProps) {
   const [speedPreview, setSpeedPreview] = useState<string | null>(null)
   const [contextPreview, setContextPreview] = useState<string | null>(null)
+  const persistent = usePersistentControl()
   const [effortPreview, setEffortPreview] = useState<string | null>(null)
 
   const compact = layout === 'dock'
@@ -609,7 +612,7 @@ export function ModelSelectorExtras({
           </div>
         )}
 
-        {showPlatformEffort && effortSupported && onSelectEffort && (
+        {showPlatformEffort && !persistent?.active && effortSupported && onSelectEffort && (
           <div>
             <SectionHeading
               title="思考档位"
@@ -640,6 +643,8 @@ export function ModelSelectorExtras({
             />
           </div>
         )}
+
+        <PersistentTurnControl />
 
         {showCursorFast && selectedCursor && (
           <div>

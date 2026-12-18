@@ -289,6 +289,13 @@ export async function dispatchInbound(
     if (!localExecRes.ok) return
     const turnExecutionModel: string | undefined = localExecRes.localExec?.canonicalModel ?? turnOpts.safeModel
 
+    const persistent = extFrame.effortLevel === 'persistent'
+    if (persistent && (turnExecutionModel !== extFrame.model || localExecRes.localExec?.failover)) {
+      const message = '持续模式不能自动切换模型，请确认本地 Astra 可用后重新发送。'
+      deliverEarlyReject({ sessionKey, userId: turnOpts.activeUserId, code: 'upstream_failed',
+        message, legacyErrorText: `[error] ${message}` })
+      return
+    }
     const started = await startInboundSession({
       host: this, frame: extFrame, sessionKey, turnTraceId, turnOpts, turnAuthority,
       localExec: localExecRes.localExec, promptQueueExecutionFence, deliverEarlyReject,
@@ -592,7 +599,7 @@ export async function dispatchInbound(
               pre.leaderFinalCount === 0 &&
               !pre.autoDreamAssistantText
             return (
-              !runtimeFailoverAttempted &&
+              !persistent && !runtimeFailoverAttempted &&
               zeroOut &&
               Boolean(activeSubmitModel) &&
               isAntigravityFailoverEnabled(process.env) &&
@@ -642,7 +649,7 @@ export async function dispatchInbound(
               !preOutcome.autoDreamAssistantText
             const cls = isRecoverableFailoverError(submitErr)
             if (
-              !runtimeFailoverAttempted &&
+              !persistent && !runtimeFailoverAttempted &&
               zeroOutput &&
               cls.recoverable &&
               activeSubmitModel &&

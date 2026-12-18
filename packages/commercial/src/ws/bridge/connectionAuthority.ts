@@ -2,6 +2,7 @@ import { WebSocket } from "ws";
 import {
   CODEX_CONTEXT_TIER_CAPABILITY,
   CODEX_ENGINE_MODELS,
+  CODEX_PERSISTENT_CAPABILITY,
   CODEX_SPEED_TIERS_CAPABILITY,
   codexModelRequiresRuntimeContextTierCapability,
   codexTransportModelId,
@@ -216,6 +217,7 @@ export function onContainerAttest(
     }
     if (!ctx.codexContextTierAttestSeen) {
       ctx.codexContextTierAttestSeen = true;
+      ctx.containerHasCodexPersistent = caps.includes(CODEX_PERSISTENT_CAPABILITY);
       ctx.containerHasCodexContextTiers = caps.includes(CODEX_CONTEXT_TIER_CAPABILITY);
     }
     return;
@@ -242,6 +244,7 @@ export function onContainerAttest(
   ctx.containerHasCodexSpeedTiers = caps.includes(CODEX_SPEED_TIERS_CAPABILITY);
   ctx.codexContextTierAttestSeen = true;
   ctx.containerHasCodexContextTiers = caps.includes(CODEX_CONTEXT_TIER_CAPABILITY);
+  ctx.containerHasCodexPersistent = caps.includes(CODEX_PERSISTENT_CAPABILITY);
   ctx.attestState = "ok";
   registerAttestedExecutors(ctx);
   if (ctx.attestTimer !== null) {
