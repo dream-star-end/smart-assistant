@@ -6,7 +6,17 @@ import { validateProfileOrigin } from '../security-policy.mjs'
 
 const CONNECT_MS = 15_000
 const FINAL_MS = 15_000
-const PAUSE_MS = 1_250
+const LIVE = 'pcm16-24k-v1'
+function pauseMs(run) {
+  if (!run.capable || (run.ready && !run.live)) return 1250
+  // A short command can finish quickly. Leave space for dictating another
+  // step or correcting a target, especially before the first preview.
+  const words = run.preview?.trim()
+  if (!words || words.length < 2) return 750
+  if (/(?:[，,、:：]|然后|接着|再|并且|不是|不对|改成|打开|点击|\b(?:and|then|instead))$/iu.test(words)) return 1000
+  // Avoid cutting a compound command at a mid-sentence breath.
+  return /[。！？.!?]$/u.test(words) ? 450 : 650
+}
 // limit-registered: desktop.pilot.voice.pending_bytes
 const MAX_PENDING_BYTES = pilotLimit('desktop.pilot.voice.pending_bytes')
 const LOGIN = '请先登录从简再使用语音'
@@ -15,6 +25,7 @@ const MICROPHONE = '无法使用麦克风，请检查系统权限或改用键盘
 const SILENCE = '没有听清，请再说一遍'
 const MESSAGES = new Map([
   ['UNAUTHORIZED', LOGIN],
+  ['VOICE_NO_AUDIO_TIMEOUT', SILENCE],
   ['VOICE_BUSY', '语音通道正在使用，请稍后重试'],
   ['VOICE_NOT_CONFIGURED', '当前服务器未配置语音识别，请用键盘输入'],
   ['VOICE_MAX_DURATION', '单次语音过长，请分段说'],
@@ -24,7 +35,7 @@ const MESSAGES = new Map([
 const text = value => typeof value === 'string' ? value.trim() : ''
 
 export function createPilotVoice({
-  getAuth, recorder, onLevel, onPartial, onProcessing, onFinal, onError,
+  getAuth, recorder, onLevel, onPartial, onMode, onProcessing, onFinal, onError,
   WebSocketImpl = globalThis.WebSocket,
   now = () => performance.now(),
 }) {
@@ -67,11 +78,24 @@ export function createPilotVoice({
 
   function flush(run) {
     if (!run.ready || run.sentStop || active !== run) return
+    // A continuous listener should not stream a roomful of silence. Keep a
+    // 480 ms pre-roll, then release it with the onset, including quiet initials.
+    if (run.live && !run.audible && !run.drained) {
+      run.queue = run.queue.filter(frame => frame.pcm).slice(-12)
+      run.pending = run.queue.reduce((sum, frame) => sum + frame.data.byteLength, 0)
+      return
+    }
+    if (run.live && run.drained && run.meterSeen && !run.audible) return fail(run, SILENCE)
     try {
-      for (const data of run.queue) run.ws.send(data)
+      for (const frame of run.queue) {
+        if (frame.pcm !== run.live) continue
+        run.ws.send(frame.data)
+        run.uploaded = true
+      }
       run.queue.length = 0
       run.pending = 0
       if (run.drained) {
+        if (!run.uploaded) return fail(run, SILENCE)
         run.sentStop = true
         run.ws.send(JSON.stringify({ type: 'stop' }))
         arm(run, FINAL_MS, () => fail(run, '语音识别超时，请重试'))
@@ -86,19 +110,34 @@ export function createPilotVoice({
     if (msg?.type === 'error') {
       fail(run, MESSAGES.get(msg.code) ?? '语音识别失败，请重试')
     } else if (msg?.type === 'ready' && !run.ready) {
+      run.live = msg.format === LIVE && msg.model === 'gpt-live-transcribe'
+      if ((run.live && !run.capable) || ((msg.format || msg.model === 'gpt-live-transcribe') && !run.live)) return fail(run, CONNECTION)
       run.ready = true
       if (!run.stopping) {
+        // Retain both codecs only during negotiation. Never send both.
+        if (run.capable) recorder(run.live ? 'live' : 'encoded', run.id)
+        onMode?.(run.live ? 'live' : 'encoded')
         const limit = Number.isFinite(msg.maxSeconds) ? Math.max(1, Math.min(90, msg.maxSeconds)) : 90
-        arm(run, Math.max(500, limit * 1000 - 1_000), stop)
+        arm(run, Math.max(500, limit * 1000 - 1_000 - (now() - run.capturedAt)), stop)
       }
       flush(run)
-    } else if (msg?.type === 'transcript') {
+    } else if (msg?.type === 'transcript' && run.ready) {
+      if (run.live) {
+        run.preview = text(msg.text)
+        if (run.preview) onPartial?.(run.preview)
+        return
+      }
       // Deepgram streams segments; OpenAI currently transcribes a complete recording on stop.
       const segment = text(msg.text)
       if (msg.isFinal) run.prefix = text(msg.finalText) || segment
       const partial = msg.isFinal ? run.prefix : [run.prefix, segment].filter(Boolean).join(' ')
       if (partial) onPartial?.(partial)
-    } else if (run.sentStop && (msg?.type === 'polish_start' || msg?.type === 'polish')) {
+    } else if (run.live && run.sentStop && msg?.type === 'pilot_final') {
+      const final = text(msg.text)
+      if (!final) return fail(run, SILENCE)
+      cancel()
+      onFinal?.(final)
+    } else if (!run.live && run.sentStop && (msg?.type === 'polish_start' || msg?.type === 'polish')) {
       // The completed ASR text precedes optional prose polishing. A rewritten sentence isn't
       // the user's command. Older servers may send only the terminal polish envelope.
       const final = text(msg.rawText) || (msg.type === 'polish' ? text(msg.text) : '')
@@ -121,7 +160,7 @@ export function createPilotVoice({
     run.ws = ws
     ws.onopen = () => {
       if (active !== run) return
-      try { ws.send(JSON.stringify({ type: 'start', mimeType: run.mimeType, context: [], keyterms: [] })) }
+      try { ws.send(JSON.stringify({ type: 'start', mimeType: run.mimeType, context: [], keyterms: [], ...(run.capable ? { pilotLive: LIVE } : {}) })) }
       catch { fail(run, CONNECTION) }
     }
     ws.onmessage = event => receive(run, event.data)
@@ -149,6 +188,11 @@ export function createPilotVoice({
     if (run.stopping || !Number.isFinite(value)) return
     const level = Math.max(0, Math.min(1, value))
     onLevel?.(level)
+    run.meterSeen = true
+    if (!run.audible && level >= 0.04) {
+      run.audible = true
+      flush(run)
+    }
     // Require sustained sound, not the initial tap. Silence before speech never submits a turn.
     if (level >= (run.spoken ? 0.06 : 0.12)) {
       run.speechFrames++
@@ -156,7 +200,7 @@ export function createPilotVoice({
       if (run.speechFrames >= 3) run.spoken = true
     } else if (!run.spoken) {
       run.speechFrames = 0
-    } else if (now() - run.lastSpeech >= PAUSE_MS) stop()
+    } else if (now() - run.lastSpeech >= pauseMs(run)) stop()
   }
 
   function audio(event) {
@@ -167,6 +211,8 @@ export function createPilotVoice({
       if (!['audio/webm;codecs=opus', 'audio/webm', 'audio/ogg;codecs=opus', 'audio/mp4'].includes(event.mimeType)) {
         return fail(run, MICROPHONE)
       }
+      run.capable = event.pilotLive === LIVE
+      run.capturedAt = now()
       run.mimeType = event.mimeType
       connect(run)
     } else if (event.type === 'stopped') {
@@ -176,15 +222,18 @@ export function createPilotVoice({
       flush(run)
     } else if (run.mimeType && event.type === 'level') {
       meter(run, event.level)
-    } else if (run.mimeType && event.type === 'chunk') {
+    } else if (run.mimeType && (event.type === 'chunk' || event.type === 'pcm')) {
+      const pcm = event.type === 'pcm'
+      if ((pcm && !run.capable) || (run.ready && pcm !== run.live)) return
       const data = event.data
       if (!(data instanceof ArrayBuffer) || !data.byteLength) return
-      if (run.pending + data.byteLength + (run.ws?.bufferedAmount ?? 0) > MAX_PENDING_BYTES || run.queue.length >= 256) {
+      if (pcm && data.byteLength % 2) return fail(run, MICROPHONE)
+      if (run.pending + data.byteLength + (run.ws?.bufferedAmount ?? 0) > MAX_PENDING_BYTES || run.queue.length >= 512) {
         return fail(run, '语音上传过慢，请检查网络后重试')
       }
       run.hasAudio = true
       run.pending += data.byteLength
-      run.queue.push(data)
+      run.queue.push({ data, pcm })
       flush(run)
     }
   }

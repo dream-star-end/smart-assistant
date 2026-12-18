@@ -69,7 +69,7 @@ export function createPilotController(electron, {
         nodeIntegration: false, webviewTag: false, backgroundThrottling: false,
       },
     })
-    win.setMenu(null)
+    if (process.platform !== 'darwin') win.setMenu(null)
     win.setAlwaysOnTop(true, overlay ? 'floating' : 'pop-up-menu')
     if (process.platform === 'darwin') win.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true, skipTransformProcessType: true })
     win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
@@ -133,6 +133,7 @@ export function createPilotController(electron, {
       if (current !== ctx || !live(bar)) return
       Object.assign(state, patch)
       if (ctx.ready) bar.webContents.send('pilot:state', { ...state,
+        transcribing: ctx.processing,
         ...(ctx.recording ? { phase: 'listening' } : ctx.processing ? { phase: 'thinking' } : {}),
       })
     }
@@ -190,7 +191,7 @@ export function createPilotController(electron, {
     const listen = () => {
       if (current !== ctx) return
       ctx.recording = true
-      update({ phase: 'listening', level: 0, message: state.continuous ? state.message : '', transcript: '' })
+      update({ phase: 'listening', voiceMode: '', level: 0, message: state.continuous ? state.message : '', transcript: '' })
       void ctx.voice.start()
     }
     const execute = async (text, choice) => {
@@ -221,6 +222,7 @@ export function createPilotController(electron, {
         if (live(bar)) bar.webContents.send('pilot:recorder', ...args)
       },
       onLevel: level => update({ level }),
+      onMode: voiceMode => update({ voiceMode }),
       onPartial: transcript => {
         if (isStop(transcript)) stop()
         else update({ transcript })
@@ -292,12 +294,19 @@ export function createPilotController(electron, {
     }
   }
   ipcMain.on('pilot:action', handle)
-  const events = [[powerMonitor, 'lock-screen'], [powerMonitor, 'suspend'], [screen, 'display-removed'], [screen, 'display-metrics-changed']]
+  const events = [[powerMonitor, 'lock-screen'], [powerMonitor, 'suspend'], [screen, 'display-removed']]
+  const onMetrics = (_event, _display, changed) => {
+    // macOS panels can change the work area without changing screen
+    // coordinates. Do not close a newly opened bar on that notification.
+    if (!Array.isArray(changed) || changed.some(k => ['bounds', 'scaleFactor', 'rotation'].includes(k))) close()
+  }
+  screen.on('display-metrics-changed', onMetrics)
   for (const [bus, event] of events) bus.on(event, close)
   return { open, close, registered, dispose() {
     disposed = true
     close()
     ipcMain.removeListener('pilot:action', handle)
+    screen.removeListener('display-metrics-changed', onMetrics)
     for (const [bus, event] of events) bus.removeListener(event, close)
     if (registered) globalShortcut.unregister(shortcut)
   } }

@@ -7,6 +7,7 @@ const assets = new Map([
   ['ui/bar.html', 'text/html'], ['ui/overlay.html', 'text/html'],
   ['ui/pilot.css', 'text/css'], ['ui/bar.js', 'text/javascript'],
   ['ui/overlay.js', 'text/javascript'], ['voice-recorder.mjs', 'text/javascript'],
+  ['voice-pcm.mjs', 'text/javascript'],
   ['shell/shell.css', 'text/css'],
 ].map(([path, mime]) => [PILOT_ORIGIN + '/' + path, {
   file: new URL((path === 'shell/shell.css' ? '../' : './') + path, import.meta.url), mime,

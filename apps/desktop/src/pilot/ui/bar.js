@@ -164,15 +164,17 @@ function paintLevel(level) {
     rect.setAttribute('y', (16 - h) / 2)
   }
 }
-function render({ phase, message, transcript, level, hotkey, stopHotkey, workflows = [], choices = [], target, voiceAvailable, continuous }) {
+function render({ phase, voiceMode, transcribing, message, transcript, level, hotkey, stopHotkey, workflows = [], choices = [], target, voiceAvailable, continuous }) {
   const listening = phase === 'listening'
   if (listening) paintLevel(level)
-  const key = JSON.stringify([phase, message, transcript, hotkey, stopHotkey, workflows, choices, target, voiceAvailable, continuous])
+  const key = JSON.stringify([phase, voiceMode, transcribing, message, transcript, hotkey, stopHotkey, workflows, choices, target, voiceAvailable, continuous])
   if (lastView === key) return
   lastView = key
   active = listening || phase === 'thinking' || phase === 'acting' || choices.length > 0
   byId('pilot').dataset.phase = phase
-  byId('phase').textContent = continuous && listening ? '连听中' : (phaseLabels[phase] ?? '')
+  byId('phase').textContent = listening
+    ? (continuous ? '连听中' : voiceMode === 'live' ? '实时听写' : '在听')
+    : (transcribing ? '转写中' : phaseLabels[phase] ?? '')
   toggle.setAttribute('aria-checked', String(!!continuous))
   toggle.disabled = !voiceAvailable && !continuous
   byId('continuous-help').textContent = toggle.disabled ? '语音暂不可用，请使用键盘。' : '说完稍停即执行，按停止结束聆听。'
@@ -182,7 +184,7 @@ function render({ phase, message, transcript, level, hotkey, stopHotkey, workflo
   byId('hotkey').hidden = !hotkey || !!target || active
   byId('shortcut').textContent = [hotkey && (hotkey + ' 唤起'), stopHotkey && (stopHotkey + ' 停止')].filter(Boolean).join(' · ')
   byId('shortcut').title = byId('shortcut').textContent
-  byId('message').textContent = (listening && transcript) || message || ''
+  byId('message').textContent = ((listening || transcribing) && transcript) || message || ''
   meter.toggleAttribute('hidden', !listening)
   byId('stop').hidden = !active
   byId('stop').title = stopHotkey ? '停止 (' + stopHotkey + ')' : '停止 (Esc)'

@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import { readFile } from 'node:fs/promises'
+import { createServer } from 'node:http'
 import { createRequire } from 'node:module'
 import test from 'node:test'
 import { parseIntent } from '../src/pilot/intent.mjs'
@@ -74,7 +75,8 @@ if (process.env.PILOT_CHROMIUM) {
     await page.click('#voice')
     await last('voice')
     await page.setViewportSize({ width: 460, height: 420 })
-    await state({ phase: 'listening', transcript: '圈出搜索框', level: 0.9 })
+    await state({ phase: 'listening', voiceMode: 'live', transcript: '圈出搜索框', level: 0.9 })
+    assert.equal(await page.locator('#phase').innerText(), '实时听写')
     assert.ok(await page.isVisible('#meter'))
     assert.equal(await page.locator('#message').innerText(), '圈出搜索框')
     await page.click('#stop')
@@ -139,5 +141,55 @@ if (process.env.PILOT_CHROMIUM) {
     await page.evaluate(() => window.paint({ marks: [] }))
     assert.equal(await page.locator('#overlay g').count(), 0)
     assert.deepEqual(errors, [])
+  })
+}
+
+if (process.env.PILOT_CHROMIUM) {
+  test('Pilot Chromium: same-origin AudioWorklet converts a 48 kHz stream, drains PCM and releases the microphone', async t => {
+    const { chromium } = createRequire(import.meta.url)('playwright-core')
+    const browser = await chromium.launch({ executablePath: process.env.PILOT_CHROMIUM })
+    t.after(() => browser.close())
+    const page = await browser.newPage()
+    // Worklet module requests use Chromium's audio loader, not page.route.
+    const server = createServer(async (req, res) => {
+      const result = await pilotResponse({ url: PILOT_ORIGIN + req.url, method: req.method })
+      res.writeHead(result.status, Object.fromEntries(result.headers))
+      res.end(await result.text())
+    })
+    await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
+    t.after(() => server.close())
+    await page.addInitScript(() => {
+      window.events = []
+      window.pilot = {
+        onState() {}, resize() {},
+        onRecorder(cb) { window.capture = cb },
+        audio({ type, data, pilotLive }) {
+          const peak = type === 'pcm' ? Math.max(...new Int16Array(data)) : 0
+          window.events.push({ type, size: data?.byteLength, pilotLive, peak })
+        },
+      }
+      navigator.mediaDevices.getUserMedia = async () => {
+        const ctx = new AudioContext({ sampleRate: 48000 })
+        const dest = ctx.createMediaStreamDestination()
+        const oscillator = ctx.createOscillator()
+        oscillator.connect(dest)
+        oscillator.start()
+        window.track = dest.stream.getAudioTracks()[0]
+        return dest.stream
+      }
+    })
+    await page.goto('http://127.0.0.1:' + server.address().port + '/ui/bar.html')
+    await page.evaluate(() => window.capture('start', 1))
+    await page.waitForFunction(() => window.events.length >= 5, null, { timeout: 5000 })
+    const first = await page.evaluate(() => window.events[0])
+    assert.equal(first.pilotLive, 'pcm16-24k-v1')
+    await page.evaluate(() => window.capture('live', 1))
+    await page.waitForFunction(() => window.events.filter(e => e.type === 'pcm' && e.peak > 1000).length >= 4, null, { timeout: 4500 })
+    await page.evaluate(() => window.capture('stop', 1))
+    await page.waitForFunction(() => window.events.at(-1).type === 'stopped', null, { timeout: 3000 })
+    const frames = await page.evaluate(() => window.events.filter(e => e.type === 'pcm'))
+    assert.ok(frames.slice(0, -1).every(f => f.size === 1920))
+    assert.ok(frames.at(-1).size <= 1920 && frames.at(-1).size % 2 === 0)
+    assert.equal(await page.evaluate(() => window.track.readyState), 'ended')
   })
 }

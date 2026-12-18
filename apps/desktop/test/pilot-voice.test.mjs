@@ -232,3 +232,97 @@ test('Pilot renderer releases stale mic grants and drains async Blob conversions
   ])
   unbind()
 })
+
+const capable = { ...START, pilotLive: 'pcm16-24k-v1' }
+const readyLive = { type: 'ready', format: capable.pilotLive, model: 'gpt-live-transcribe' }
+const pcm = value => ({ type: 'pcm', data: new Int16Array([value]).buffer })
+
+for (const live of [true, false]) {
+  test('Pilot drains a short utterance stopped before negotiation; only sends ' + (live ? 'PCM' : 'WebM'), async t => {
+    const { voice, audio, sockets, events } = fixture(t)
+    await voice.start()
+    audio(capable)
+    await tick()
+    const socket = sockets[0]
+    audio(pcm(1))
+    audio({ type: 'chunk', data: chunk(2) })
+    voice.stop()
+    audio(pcm(3))
+    audio({ type: 'chunk', data: chunk(4) })
+    audio({ type: 'stopped' })
+    assert.deepEqual(socket.sent, [{ ...capable, context: [], keyterms: [] }])
+    socket.reply(live ? readyLive : { type: 'ready', model: 'gpt-transcribe' })
+    assert.deepEqual(socket.sent.slice(1), [...(live ? [pcm(1).data, pcm(3).data] : [chunk(2), chunk(4)]), { type: 'stop' }])
+    socket.reply({ type: live ? 'polish_start' : 'pilot_final', text: '错', rawText: '错' })
+    socket.reply({ type: live ? 'pilot_final' : 'polish_start', text: '对', rawText: '对' })
+    socket.reply({ type: 'pilot_final', text: '多余' })
+    assert.deepEqual(events.filter(([type]) => type === 'final'), [['final', '对']])
+  })
+}
+
+test('Live ASR previews replace rather than append; pauses allow correction, and early finals cannot execute', async t => {
+  let clock = 0
+  const { voice, audio, sockets, commands, events } = fixture(t, { now: () => clock })
+  await voice.start()
+  audio(capable)
+  await tick()
+  const ws = sockets[0]
+  ws.reply(readyLive)
+  audio(pcm(1))
+  audio({ type: 'chunk', data: chunk(2) })
+  const level = (value, ms = 50) => { clock += ms; audio({ type: 'level', level: value }) }
+  level(0.5); level(0.5); level(0.5)
+  ws.reply({ type: 'transcript', text: '打开设置，然后' })
+  level(0, 600)
+  assert.deepEqual(commands.at(-1), ['live', 1])
+  ws.reply({ type: 'pilot_final', text: '提前提交' })
+  level(0.2)
+  ws.reply({ type: 'transcript', text: '打开设置，然后点击帮助。' })
+  level(0, 449)
+  assert.deepEqual(commands.at(-1), ['live', 1])
+  level(0, 1)
+  assert.deepEqual(commands.at(-1), ['stop', 1])
+  audio(pcm(3))
+  audio({ type: 'stopped' })
+  assert.deepEqual(ws.sent.slice(1), [pcm(1).data, pcm(3).data, { type: 'stop' }])
+  assert.deepEqual(events.filter(([type]) => type === 'partial').at(-1), ['partial', '打开设置，然后点击帮助。'])
+  assert.ok(!events.some(([type]) => type === 'final'))
+  voice.cancel()
+  ws.reply({ type: 'pilot_final', text: '取消之后' })
+  assert.ok(!events.some(([type]) => type === 'final'))
+})
+
+test('Pilot never sends an encoded blob to a live server when the worklet supplied no frames', async t => {
+  const { voice, audio, events, sockets } = fixture(t)
+  await voice.start()
+  audio(capable)
+  await tick()
+  audio({ type: 'chunk', data: chunk(1) })
+  voice.stop()
+  audio({ type: 'stopped' })
+  sockets[0].reply(readyLive)
+  assert.equal(sockets[0].sent.length, 1)
+  assert.equal(events.at(-1)[0], 'error')
+})
+
+test('Continuous listening keeps only a short local pre-roll, no idle audio, and allows a mid-sentence pause', async t => {
+  let clock = 0
+  const { voice, audio, commands, sockets } = fixture(t, { now: () => clock })
+  await voice.start()
+  audio(capable)
+  await tick()
+  const ws = sockets[0]
+  ws.reply(readyLive)
+  audio({ type: 'level', level: 0 })
+  for (let i = 0; i < 30; i++) audio(pcm(i))
+  assert.equal(ws.sent.length, 1)
+  for (let i = 0; i < 3; i++) audio({ type: 'level', level: 0.3 })
+  assert.deepEqual(ws.sent.slice(1), Array.from({ length: 12 }, (_, i) => pcm(i + 18).data))
+  ws.reply({ type: 'transcript', text: '打开设置' })
+  clock = 550
+  audio({ type: 'level', level: 0 })
+  assert.deepEqual(commands.at(-1), ['live', 1])
+  clock = 650
+  audio({ type: 'level', level: 0 })
+  assert.deepEqual(commands.at(-1), ['stop', 1])
+})

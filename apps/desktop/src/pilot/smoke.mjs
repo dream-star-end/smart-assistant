@@ -7,10 +7,16 @@ import { BAR_URL, OVERLAY_URL } from './assets.mjs'
 
 export async function runPilotSmoke(electron) {
   const { BrowserWindow, screen } = electron
-  const opened = []
+  const opened = [], stages = []
   function TestWindow(options) {
     const win = new BrowserWindow(options)
     opened.push(win)
+    const label = options.focusable ? 'bar' : 'overlay'
+    for (const name of ['closed', 'show']) win.on(name, () => stages.push(label + ':' + name))
+    for (const name of ['did-finish-load', 'preload-error', 'render-process-gone']) {
+      win.webContents.on(name, () => stages.push(label + ':' + name))
+    }
+    win.webContents.on('did-fail-load', (_, code) => stages.push(label + ':load-error:' + code))
     return win
   }
   const { x, y } = screen.getPrimaryDisplay().workArea
@@ -20,7 +26,7 @@ export async function runPilotSmoke(electron) {
     ...electron,
     BrowserWindow: TestWindow,
     globalShortcut: { register: () => false },
-    dialog: { showErrorBox: () => {} },
+    dialog: { showErrorBox: (_title, detail) => stages.push(detail.includes('界面') ? 'load-failed' : 'open-failed') },
   }, {
     getRoot: () => electron.app.getPath('userData'), getAuth: async () => null,
     createDriver: () => ({
@@ -40,7 +46,12 @@ export async function runPilotSmoke(electron) {
       if (win && await win.webContents.executeJavaScript(condition)) return win.webContents
       await delay(50)
     }
-    throw new Error('Pilot packaged smoke: ' + url + ' did not satisfy ' + condition)
+    const win = opened.find(w => !w.isDestroyed() && w.webContents.getURL() === url)
+    if (win && !win.webContents.isLoadingMainFrame()) {
+      stages.push(await win.webContents.executeJavaScript(
+        "JSON.stringify({bridge:typeof window.pilot?.send,input:!!document.querySelector('#command'),isolated:!window.require})"))
+    }
+    throw new Error('Pilot packaged smoke: ' + url + ' did not satisfy ' + condition + '; ' + stages.join(' '))
   }
   try {
     controller.open()

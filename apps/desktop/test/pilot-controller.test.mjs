@@ -143,3 +143,15 @@ test('no private module or other method in the ephemeral UI asset protocol', asy
   assert.equal(pilotLimit('desktop.pilot.voice.pending_bytes'), 1024 * 1024)
   assert.throws(() => pilotLimit('missing'))
 })
+
+test('changing only the panel work area does not dismiss Pilot; coordinate changes and disposal still clean up', async t => {
+  const { pilot, windows, electron } = fixture(t)
+  pilot.open()
+  await tick()
+  electron.screen.emit('display-metrics-changed', {}, {}, ['workArea'])
+  assert.ok(!windows[0].destroyed)
+  electron.screen.emit('display-metrics-changed', {}, {}, ['scaleFactor'])
+  assert.ok(windows[0].destroyed)
+  pilot.dispose()
+  assert.equal(electron.screen.listenerCount('display-metrics-changed'), 0)
+})
