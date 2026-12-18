@@ -190,8 +190,8 @@ export type MessageListProps = {
   /** Main chat uses result-first presentation; diagnostics may retain raw rows. */
   processDisclosure?: boolean;
   messages: ChatMessage[];
-  /** The live socket publishes immutable rows and a new array on changes. */
-  immutableMessages?: boolean;
+  /** Socket revision includes in-place status and recovery-card updates. */
+  messageRevision?: number;
   sending: boolean;
   /** Active browser turn's live token display; estimates are explicitly marked. */
   liveTurnUsage?: { clientMessageId: string; usage: LiveTurnTokenUsageSnapshot };
