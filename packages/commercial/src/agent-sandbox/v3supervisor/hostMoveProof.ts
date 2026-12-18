@@ -22,7 +22,8 @@ export type MoveHeader = {
   receipt: string; observed: Date; count: number; approval: {
     domain: string; mode: string; epoch: number; instance: string; job: string
     issuer: string; target: string; targetHost: string; sourceHost: string
-    ownersSha256: string; bindingsSha256: string; users: number; cluster: { oid: string }
+    ownersSha256: string; bindingsSha256: string; users: number
+    cluster: { oid: string; system: string; major: number; user: string }
   }
 }
 export type BootRequest = {

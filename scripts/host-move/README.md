@@ -175,4 +175,7 @@ see [CAPTURE](CAPTURE.md). It does not grant write access.
 [Target PG admission and startup evidence](REBIND.md) describes the next
 operator gate, isolated test contract and remaining service-level blockers.
 
-[Selfhost master barrier](MASTER.md) covers the process nonce, private relay and signed restored-owner baseline. External physical fencing remains mandatory.
+[Offline selfhost publication](PUBLICATION.md) names only the verified private
+standby while the application role is disabled. The [selfhost master barrier](MASTER.md)
+covers PG identity, read-only ledger access, the process nonce, private relay
+and signed restored-owner baseline. External physical fencing remains mandatory.

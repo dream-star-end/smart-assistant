@@ -26,9 +26,11 @@ verification to start one. Commercial production is not enabled by this path.
   Ed25519 SPKI PEM, not writable by group/others, real file not a symlink).
   Its DER digest must match the admitted issuer. Keep the key in place across
   upgrades. Never copy a private authority key to a V5 host.
-* The externally controlled database publication must preserve the verified
-  target DB OID and the consumed receipt. No command in this module changes
-  the database name, owner history or compute host status. An earlier receipt
+* Use [offline publication](PUBLICATION.md) to preserve the PG system ID,
+  target DB OID and consumed receipt. Only the dedicated staging database
+  may be named; owner history and compute host status are not changed.
+  A restored Master requires the restricted oc_v5_selfhost principal; the
+  source's ownership of empty ledgers is not a valid target ACL. An earlier receipt
   without a signed bindingsSha256 is not eligible. Do not edit it to conform.
 * A verified target must be registered as the self compute host. Prepare
   /run/openclaude-v5-selfhost/move as a root-owned private 0700 runtime
@@ -100,6 +102,7 @@ the Python bridge on a private socket in an isolated namespace with synthetic
 identity/keys, a simulated PG query projection and disposable role roots.
 It proves protocol compatibility, rejection of a replaced directory and no
 reuse after loss of the relay. It does not prove cross-host isolation.
-The separate PG16 transaction tests exercise actual database locking and
-the V5 supervisor integration suite exercises legacy admission. Neither
+The separate PG16 transaction tests exercise actual database locking,
+test_publish.py exercises the real TypeScript reader on a named private PG
+cluster and the V5 supervisor integration suite exercises legacy admission. None
 substitutes for a full two-machine drill.

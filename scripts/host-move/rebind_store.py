@@ -69,14 +69,25 @@ END $lock$;
 def pg(socket, database, user, sql, *, write=False, proof=None):
     check(re.fullmatch(r"oc_move_[0-9a-f]{16}", database) and user in ("postgres", "restore_admin"),
           "invalid offline database")
+    cmd = private_client(socket, database, user)
+    return transaction(cmd, socket, sql, write=write, proof=proof)
+
+
+def private_client(socket, database, user):
+    check((database in ("postgres", "openclaude_v5_selfhost") or
+           re.fullmatch(r"oc_move_[0-9a-f]{16}", database)) and user in ("postgres", "restore_admin"),
+          "invalid publication endpoint")
     check(socket.resolve() == socket and socket.is_dir()
           and re.fullmatch(r"/[A-Za-z0-9._/-]+", str(socket)) and str(socket) not in
           ("/", "/run", "/run/postgresql", "/var/run/postgresql", "/tmp"), "invalid private socket")
     st = socket.stat()
     check(not st.st_mode & 0o077 and stat.S_ISSOCK((socket / ".s.PGSQL.53218").lstat().st_mode),
           "private offline socket required")
-    cmd = [PSQL, "-XqAtw", "-h", str(socket), "-p", "53218", "-d", database,
-           "-U", user, "-v", "ON_ERROR_STOP=1"]
+    return [PSQL, "-XqAtw", "-h", str(socket), "-p", "53218", "-d", database,
+            "-U", user, "-v", "ON_ERROR_STOP=1"]
+
+
+def transaction(cmd, socket, sql, *, write=False, proof=None):
     header = ("BEGIN; SET LOCAL synchronous_commit=on;" if write else
               "BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY;")
     script = header + """
@@ -252,8 +263,15 @@ END $consume$;
 
 
 def readback(socket, database, user, approval, batch):
+    result = pg(socket, database, user, receipt_sql(approval))
+    cluster, _ = identity(socket, database, user, result[0])
+    check(cluster == approval["cluster"], "wrong receipt cluster")
+    return validate_receipt(result[1:], approval, batch)
+
+
+def receipt_sql(approval):
     receipt = digest(canonical(approval))
-    sql = IDENTITY + f""";
+    return IDENTITY + f""";
 SELECT jsonb_build_object(
  'last', b.epoch=(SELECT max(epoch) FROM public.v5_move_batches),
  'approval',b.approval, 'instance',b.instance_sha256, 'job',b.job_sha256, 'epoch',b.epoch,
@@ -265,13 +283,14 @@ SELECT jsonb_build_object(
     FROM public.v5_move_bindings u WHERE u.receipt_sha256=b.receipt_sha256))
 FROM public.v5_move_batches b WHERE b.receipt_sha256='{receipt}';
 """
-    result = pg(socket, database, user, sql)
-    cluster, _ = identity(socket, database, user, result[0])
-    check(cluster == approval["cluster"], "wrong receipt cluster")
-    if len(result) == 1:
+
+
+def validate_receipt(rows, approval, batch):
+    receipt = digest(canonical(approval))
+    if not rows:
         return {"consumed": False, "canCutover": False}
-    check(len(result) == 2, "duplicate receipt")
-    b = result[1]
+    check(len(rows) == 1, "duplicate receipt")
+    b = rows[0]
     check(b["approval"] == approval and b["instance"] == approval["instance"]
           and b["job"] == approval["job"] and b["epoch"] == approval["epoch"]
           and b["source"] == approval["sourceHost"] and b["target"] == approval["targetHost"]

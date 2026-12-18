@@ -71,6 +71,11 @@ async function broker(request: BootRequest): Promise<{ body: string; signature: 
 
 const HEADER = `SELECT b.receipt_sha256 AS receipt,b.approval,b.user_count AS count,
        b.consumed_at AS observed,
+       b.epoch::text=b.approval->>'epoch' AND b.instance_sha256=b.approval->>'instance'
+       AND b.job_sha256=b.approval->>'job' AND b.source_host::text=b.approval->>'sourceHost'
+       AND b.target_host::text=b.approval->>'targetHost'
+       AND b.manifest_sha256=b.approval->>'manifestSha256'
+       AND b.batch_sha256=b.approval->>'batchSha256' AS intact,
        (SELECT id::text FROM public.compute_hosts WHERE name='self') AS host
   FROM public.v5_move_batches b ORDER BY epoch DESC LIMIT 1`
 const ROWS = `SELECT user_id::float8 AS uid,prior_container_row::float8 AS row,
@@ -80,10 +85,34 @@ const ROWS = `SELECT user_id::float8 AS uid,prior_container_row::float8 AS row,
         FROM jsonb_each(physical)) AS physical
   FROM public.v5_move_bindings WHERE receipt_sha256=$1 ORDER BY user_id`
 
-async function readLedger(pool: Pool, anchor: Buffer | undefined) {
+// Only evaluated for a restored selfhost. A normal source may own its
+// empty tables; a restored process may not own, modify or delegate them.
+// OIDs can be reused on a different PG cluster. Compare both identities.
+const PUBLISHED = `SELECT (SELECT system_identifier::text FROM pg_catalog.pg_control_system()) AS system,
+  current_setting('server_version_num')::integer / 10000 AS major,
+  current_user='oc_v5_selfhost' AND session_user=current_user AND
+  NOT (a.rolsuper OR a.rolcreaterole OR a.rolcreatedb OR a.rolreplication OR a.rolbypassrls)
+  AND NOT EXISTS(SELECT FROM pg_auth_members WHERE member=a.oid OR roleid=a.oid)
+  AND NOT EXISTS(SELECT FROM pg_database WHERE datdba=a.oid)
+  AND (SELECT count(*)=2 FROM pg_class c WHERE c.relnamespace='public'::regnamespace
+    AND c.relname IN ('v5_move_batches','v5_move_bindings') AND c.relkind='r'
+    AND NOT c.relrowsecurity AND NOT c.relispartition AND c.relpersistence='p'
+    AND pg_get_userbyid(c.relowner)=$1 AND c.relowner<>a.oid
+    AND has_table_privilege(a.oid,c.oid,'SELECT')
+    AND NOT has_table_privilege(a.oid,c.oid,'INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER')
+    AND NOT has_any_column_privilege(a.oid,c.oid,'INSERT,UPDATE,REFERENCES')
+    AND NOT has_table_privilege(a.oid,c.oid,'SELECT WITH GRANT OPTION')
+    AND NOT EXISTS (SELECT FROM aclexplode(c.relacl) x
+                    WHERE x.grantee<>c.relowner AND (x.grantee<>a.oid OR x.privilege_type<>'SELECT'))
+    AND NOT EXISTS (SELECT FROM pg_attribute t WHERE t.attrelid=c.oid AND t.attacl IS NOT NULL))
+  AS restricted FROM pg_roles a WHERE a.rolname=current_user`
+
+/** Read-only publication inspection. Never arms the supervisor or contacts the authority. */
+export async function readHostMoveLedger(pool: Pool, anchor: Buffer | undefined) {
   const client = await pool.connect()
   try {
     await client.query("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY")
+    await client.query("SET LOCAL search_path=pg_catalog")
     const { rows: [status] } = await client.query<{
       oid: string; name: string; batches: boolean; bindings: boolean; recovery: boolean
     }>(`SELECT oid::text AS oid, current_database() AS name,pg_is_in_recovery() AS recovery,
@@ -96,14 +125,21 @@ async function readLedger(pool: Pool, anchor: Buffer | undefined) {
       requireProof(!anchor, "unprovisioned ledger")
       return
     }
-    const { rows: [header] } = await client.query<MoveHeader & { host: string }>(HEADER)
+    const { rows: [header] } = await client.query<MoveHeader & { host: string; intact: boolean }>(HEADER)
     if (!header) {
       const { rowCount } = await client.query("SELECT 1 FROM public.v5_move_bindings LIMIT 1")
       requireProof(!anchor && rowCount === 0, "missing batch")
       return
     }
-    requireProof(anchor && !status.recovery && status.name === "openclaude_v5_selfhost",
+    requireProof(anchor && header.intact === true && !status.recovery && status.name === "openclaude_v5_selfhost",
       "untrusted or unpublished target")
+    const cluster = header.approval.cluster
+    requireProof(cluster.major === 16 && ["restore_admin", "postgres"].includes(cluster.user)
+      && /^[1-9]\d+$/.test(cluster.system), "invalid signed cluster")
+    const { rows: [actual] } = await client.query<{ system: string; major: number; restricted: boolean }>(
+      PUBLISHED, [cluster.user])
+    requireProof(actual?.restricted === true && actual.system === cluster.system && actual.major === cluster.major,
+      "wrong system or writable ledger")
     const { rows } = await client.query<BindingRow>(ROWS, [header.receipt])
     return { header, owners: validateBindings(header, rows, status.oid, header.host) }
   } finally {
@@ -115,7 +151,7 @@ async function readLedger(pool: Pool, anchor: Buffer | undefined) {
 export async function verifyHostMoveBeforeStart(pool: Pool): Promise<void> {
   admitted.delete(pool)
   const anchor = await publicAnchor()
-  const snapshot = await readLedger(pool, anchor)
+  const snapshot = await readHostMoveLedger(pool, anchor)
   if (!snapshot) return
   const { header: { approval: a, receipt, host } } = snapshot
   requireProof(anchor && await machineIdentity() === a.target, "wrong machine")
@@ -123,7 +159,7 @@ export async function verifyHostMoveBeforeStart(pool: Pool): Promise<void> {
     instance: a.instance, job: a.job, epoch: a.epoch + 1, receipt }
   // Never wait for external witnesses while a PG client/transaction is held.
   const reply = await broker(request)
-  const after = await readLedger(pool, anchor)
+  const after = await readHostMoveLedger(pool, anchor)
   requireProof(after?.header.receipt === receipt && after.header.host === host,
     "admission changed while starting")
   verifyDecision(request, reply, anchor, a.issuer, Date.now()/1000)
