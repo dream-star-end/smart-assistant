@@ -81,6 +81,9 @@ import { closePool, setPoolOverride } from '../db/index.js'
 import { runMigrations } from '../db/migrate.js'
 import { createLogger } from '../logging/logger.js'
 import { resetAndMigrateBefore } from './helpers/db.js'
+import { normalizeVerificationPolicy } from '../account-pool/remotePool/verificationBudget.js'
+import { recordProductionDriverProbeSnapshot } from '../account-pool/remotePool/driftCoordinator.js'
+import { queueRecoveredRuntimeVerification } from '../account-pool/remotePool/verificationRuntimeRetry.js'
 
 const url = process.env.TEST_DATABASE_URL
 assert.ok(url && new URL(url).pathname.endsWith('_test'), 'explicit isolated TEST_DATABASE_URL required')
@@ -1348,6 +1351,112 @@ test('undispatched cancel and node admission rejection abort journals at zero co
   assert.equal(j2.final_credits, '0')
   assert.equal(j2.error_msg, 'REMOTE_NODE_MEMORY_EXHAUSTED')
   await recordRemoteDriverLaneState(lane.binding.operationId, lane.generation, 'released', pool)
+})
+
+test('OCV5-1385: a wider production probe keeps its verified grant and security epoch in PostgreSQL', async () => {
+  const profileId = (await pool.query(
+    `INSERT INTO remote_agent_profiles
+      (node_id, engine, profile_name, account_fingerprint, runner_mode, auth_epoch)
+     VALUES ($1, 'cc', 'additive', 'additive-1', 'interactive', 'epoch-1') RETURNING id`, [nodeId],
+  )).rows[0].id
+  const verified = await verifyProfileToReady(profileId, 'cc')
+  const state = async () => (await pool.query(
+    `SELECT execution_ready, ready_generation, verified_fingerprint, probe_snapshot, discovered_models,
+            (SELECT epoch FROM model_security_epoch WHERE id) AS epoch,
+            (SELECT COUNT(*) FROM remote_driver_verification_runs WHERE profile_id = $1) AS runs
+       FROM remote_agent_profiles WHERE id = $1`, [profileId],
+  )).rows[0]
+  const before = await state()
+  const snapshot = makeSnapshot('cc')
+  const next = { ...snapshot, models: [
+    ...snapshot.models, { ...snapshot.models[0], upstreamModelId: 'new-model' },
+  ] }
+  const result = await recordProductionDriverProbeSnapshot(pool, {
+    profileId, snapshot: next, observedAuthEpoch: 'epoch-1', policySha256: POLICY_SHA,
+    suiteDigest: 'e'.repeat(64),
+  })
+  assert.equal(result.fingerprint, verified)
+  assert.equal(result.executionReady, true)
+  assert.deepEqual(await state(), before)
+  const pending = await pool.query(
+    "SELECT execution_manifest#>'{pendingModelAdditions,upstreamModelIds}' AS ids FROM remote_agent_profiles WHERE id = $1",
+    [profileId],
+  )
+  assert.deepEqual(pending.rows[0].ids, ['new-model'])
+})
+
+test('OCV5-1385: only a proved runtime recovery requeues the same generation once without granting readiness', async () => {
+  const profileId = (await pool.query<{ id: string }>(
+    `INSERT INTO remote_agent_profiles (node_id, engine, profile_name, account_fingerprint, auth_epoch)
+     VALUES ($1, 'cc', 'runtime-retry', 'retry-account', 'auth-1') RETURNING id`, [nodeId],
+  )).rows[0]!.id
+  const policy = normalizeVerificationPolicy({
+    maxRunsPerDay: 200,
+    authorizedProfiles: { [profileId]: {
+      profileId, driverId: 'cc', accountFingerprint: 'retry-account', authEpoch: 'auth-1',
+      policySha256: POLICY_SHA, authorizedByUid: 3, authorizedAt: new Date().toISOString(),
+    } },
+  })
+  const leaseOwner = 'drift-scheduler-1385'
+  const suiteDigest = 'e'.repeat(64)
+  const probe = { profileId, snapshot: makeSnapshot('cc'), policySha256: POLICY_SHA, suiteDigest }
+  const first = await recordDriverProbeSnapshot(pool, probe)
+  const errorCode = 'REMOTE_VERIFICATION_RUNTIME_REBUILD_REQUIRED'
+  const fail = async (expectedRunId: string) => {
+    const run = await claimDriverVerificationRun(pool, { leaseOwner, profileId, allowManual: false })
+    assert.equal(run?.id, expectedRunId)
+    await completeDriverVerificationRun(pool, {
+      runId: expectedRunId, leaseOwner, outcome: 'failed', errorCode, errorDetail: errorCode,
+    })
+  }
+  assert.ok(first.verificationRunId)
+  await fail(first.verificationRunId)
+  const current = await recordDriverProbeSnapshot(pool, probe)
+  assert.equal(current.verificationRunId, null)
+  const target = { ...current, observedAuthEpoch: 'auth-1' }
+  const age = () => pool.query(
+    "UPDATE remote_driver_verification_runs SET completed_at = NOW() - INTERVAL '5 minutes' WHERE profile_id = $1",
+    [profileId],
+  )
+  let proofs = 0
+  let aligned = false
+  const deps = {
+    containerSource: async () => ({ dockerId: 'a'.repeat(64), containerDbId: '7' }),
+    fixtures: { proveRuntime: async (dockerId: string) => {
+      proofs += 1
+      if (!aligned) throw new Error(errorCode)
+      return { dockerId, imageId: 'test', manifestSha256: EVIDENCE_SHA, verifiedFiles: {} }
+    } },
+  }
+  const retry = (override = policy) =>
+    queueRecoveredRuntimeVerification(pool, deps, override, target, suiteDigest, () => false)
+  assert.equal(await retry(), null, 'cooldown')
+  await age()
+  assert.equal(await retry({ ...policy, autoVerifyEnabled: false }), null)
+  assert.equal(await retry({ ...policy, authorizedProfiles: {} }), null)
+  assert.equal(await retry({ ...policy, maxRunsPerDay: 1 }), null)
+  await pool.query("UPDATE remote_agent_profiles SET disabled_by = 'admin' WHERE id = $1", [profileId])
+  assert.equal(await retry(), null)
+  await pool.query("UPDATE remote_agent_profiles SET disabled_by = NULL, auth_epoch = 'auth-2' WHERE id = $1", [profileId])
+  assert.equal(await retry(), null)
+  await pool.query("UPDATE remote_agent_profiles SET auth_epoch = 'auth-1' WHERE id = $1", [profileId])
+  await pool.query("UPDATE remote_driver_verification_runs SET error_code = 'VERIFICATION_LEASE_EXPIRED_UNKNOWN', error_detail = 'VERIFICATION_LEASE_EXPIRED_UNKNOWN' WHERE id = $1", [first.verificationRunId])
+  assert.equal(await retry(), null)
+  await pool.query('UPDATE remote_driver_verification_runs SET error_code = $2, error_detail = $2 WHERE id = $1', [first.verificationRunId, errorCode])
+  assert.equal(proofs, 0)
+  await assert.rejects(retry(), /REMOTE_VERIFICATION_RUNTIME_REBUILD_REQUIRED/)
+  assert.equal(await claimDriverVerificationRun(pool, { profileId, leaseOwner }), null)
+  aligned = true
+  const queued = (await Promise.all([retry(), retry()])).filter((id): id is string => !!id)
+  assert.equal(queued.length, 1)
+  assert.notEqual(queued[0], first.verificationRunId)
+  const state = await recordDriverProbeSnapshot(pool, probe)
+  assert.equal(state.executionReady, false)
+  assert.equal(state.readyGeneration, first.readyGeneration)
+  assert.equal(state.verificationRunId, queued[0])
+  await fail(queued[0]!)
+  await age()
+  assert.equal(await retry(), null, 'no retry loop after a second failure')
 })
 
 test('AC-3 drift closed-loop: probe drift withdraws ready, blocks user placement, runs leased verification, enforces all CAS guards, and deduplicates failure alerts', async () => {

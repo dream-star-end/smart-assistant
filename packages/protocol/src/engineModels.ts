@@ -487,6 +487,19 @@ export const ANTIGRAVITY_ENGINE_MODELS = [
     experimental: true,
   },
   {
+    id: 'antigravity-gemini-helium',
+    displayName: 'Gemini Helium (Antigravity)',
+    efforts: ['low', 'medium', 'high', 'xhigh'],
+    defaultEffort: 'high',
+    cliModels: {
+      low: 'gemini-helium-low',
+      medium: 'gemini-helium-medium',
+      high: 'gemini-helium-high',
+      xhigh: 'gemini-helium-xhigh',
+    },
+    experimental: true,
+  },
+  {
     id: 'antigravity-orchestrator-carbon',
     displayName: 'Orchestrator Carbon (Antigravity)',
     efforts: [],
@@ -1875,7 +1888,11 @@ export function modelReasoningPolicy(modelId: string): ModelReasoningPolicy {
     return { supported: [], codexModelDefault: null }
   }
 
-  const antigravity = ANTIGRAVITY_ENGINE_MODELS.find((m) => m.id === modelId)
+  // A remote twin has the same CLI effort variants. Only share the metadata:
+  // a remote id must never be accepted as a local engine or relay route.
+  const antigravity = ANTIGRAVITY_ENGINE_MODELS.find(
+    (m) => m.id === modelId || `${m.id}-remote` === modelId,
+  )
   if (antigravity) {
     return { supported: antigravity.efforts, codexModelDefault: null }
   }

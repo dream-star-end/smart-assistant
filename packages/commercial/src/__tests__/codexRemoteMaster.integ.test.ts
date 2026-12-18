@@ -157,6 +157,7 @@ const expectedSuffix = [
         '20261215053000_selfhost_astra_400k',
         '20261216143000_ocp02_agent_process_journal',
         '20261218101000_studio_workflow_graph',
+        '20261218172705_selfhost_antigravity_helium',
       ]),
 ].sort()
 const url = process.env.TEST_DATABASE_URL

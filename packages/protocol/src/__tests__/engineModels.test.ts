@@ -719,6 +719,7 @@ describe('Antigravity CLI engine model authority (OCV5-415)', () => {
       'antigravity-gemini-4-carbon',
       'antigravity-gemini-4-hydrogen',
       'antigravity-gemini-4-neon',
+      'antigravity-gemini-helium',
       'antigravity-orchestrator-carbon',
       'antigravity-orchestrator-neon',
       'antigravity-claude-sonnet-5.5',
@@ -864,6 +865,29 @@ describe('Gemini 4 Neon account-verified CLI model authority (OCV5-803)', () => 
     assert.equal(isAntigravityEngineModel('antigravity-gemini-4-neon'), true)
     assert.equal(isAntigravityEngineModel('gemini-4-neon-high'), false)
   })
+})
+
+test('OCV5-1385: Gemini Helium has four exact CLI ids and an isolated remote twin', () => {
+  const local = 'antigravity-gemini-helium'
+  const remote = `${local}-remote`
+  const efforts = ['low', 'medium', 'high', 'xhigh']
+  const upstream = efforts.map((level) => `gemini-helium-${level}`)
+  assert.equal(isAntigravityEngineModel(local), true)
+  assert.equal(isAntigravityEngineModel(remote), false)
+  assert.equal(antigravityCliModelId(remote, 'high'), undefined)
+  assert.deepEqual(modelReasoningPolicy(local).supported, efforts)
+  assert.deepEqual(modelReasoningPolicy(remote).supported, efforts)
+  for (const effort of efforts) {
+    const cliId = `gemini-helium-${effort}`
+    assert.equal(antigravityCliModelId(local, effort), cliId)
+    assert.equal(antigravityCanonicalModelForUpstream(cliId), local)
+  }
+  assert.equal(antigravityCliModelId(local, undefined), 'gemini-helium-high')
+  assert.equal(antigravityCliModelId(local, 'max'), 'gemini-helium-high')
+  assert.deepEqual(antigravityDirectoryUpstreamModels(local), upstream)
+  assert.deepEqual(antigravityAllowedUpstreamModels(local), [...upstream, 'gemini-3.5-flash-lite'])
+  assert.equal(antigravityAllowedUpstreamModels('antigravity-gemini-4-neon').includes('gemini-helium-high'), false)
+  assert.equal(antigravityCanonicalModelForUpstream('gemini-4-helium-high'), null)
 })
 
 describe('Orchestrator Neon account-verified CLI model authority (OCV5-803)', () => {

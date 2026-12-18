@@ -14,6 +14,24 @@ import {
 import type { RosterMemberRecord } from '../remoteSwarmLocks.js'
 
 describe('remoteSwarmModelPolicy (OCV5-893)', () => {
+  it('OCV5-1385: resolves only authorized Helium aliases to the remote twin', () => {
+    const canonicalModel = 'antigravity-gemini-helium-remote'
+    const ctx = { defaultModel: 'antigravity-gemini-4-neon-remote', allowedModels: [canonicalModel] }
+    const efforts = ['low', 'medium', 'high', 'xhigh']
+    for (const effort of efforts) {
+      assert.deepEqual(resolveRemoteSwarmMemberModel(`gemini-helium-${effort}`, ctx), { canonicalModel, effort })
+    }
+    assert.deepEqual(formatRemoteSwarmModelsResponse(ctx).available_models, [{
+      id: canonicalModel,
+      display_name: 'Gemini Helium (Antigravity)',
+      efforts,
+      default_effort: 'high',
+      cli_aliases: efforts.map((effort) => `gemini-helium-${effort}`),
+    }])
+    assert.throws(() => resolveRemoteSwarmMemberModel('gemini-helium-low', { ...ctx, allowedModels: [] }), /SWARM_MODEL_NOT_ALLOWED/)
+    assert.throws(() => resolveRemoteSwarmMemberModel('gemini-helium-max', ctx), /SWARM_MODEL_NOT_ALLOWED/)
+  })
+
   it('resolves omitted/empty model to coordinator default model & effort', () => {
     const ctx = {
       defaultModel: 'antigravity-gemini-4-neon-remote',

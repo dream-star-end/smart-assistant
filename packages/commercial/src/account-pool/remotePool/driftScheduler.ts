@@ -31,6 +31,7 @@ import { computeProductionConformanceSuiteDigest } from './profileCutover.js'
 import { loadRemoteDriverRegistry } from './registry.js'
 import { assertVerificationRunAuthorized, loadVerificationPolicy } from './verificationBudget.js'
 import { syncProfileOffersCatalogState } from './verificationCatalog.js'
+import { queueRecoveredRuntimeVerification, type RuntimeRetryTarget } from './verificationRuntimeRetry.js'
 import {
   type DriverVerificationExecutorDeps,
   executeDriverVerificationRun,
@@ -273,6 +274,7 @@ export function startRemoteDriverDriftScheduler(
     ).rows
 
     const refreshedNodes = new Set<string>()
+    const runtimeRetries: RuntimeRetryTarget[] = []
     for (const p of profiles) {
       if (closing()) return
       let syncFailureDetail: string | undefined
@@ -424,12 +426,20 @@ export function startRemoteDriverDriftScheduler(
           continue
         }
 
+        const observedAuthEpoch = probed.profileRow.auth_epoch ?? null
         const recorded = await recordProductionDriverProbeSnapshot(deps.pool, {
           profileId: p.id,
           snapshot: probed.snapshot,
+          observedAuthEpoch,
           policySha256: probed.policySha256,
           suiteDigest,
         })
+        if (
+          !recorded.executionReady && !recorded.drifted && !recorded.verificationRunId &&
+          probed.snapshot.authPresent && probed.snapshot.accountObserved && probed.snapshot.models.length > 0
+        ) {
+          runtimeRetries.push({ ...recorded, observedAuthEpoch })
+        }
         if (shouldRefreshNodeRtt && probed.nodeId && !refreshedNodes.has(probed.nodeId)) {
           refreshedNodes.add(probed.nodeId)
           const sshHost =
@@ -514,6 +524,24 @@ export function startRemoteDriverDriftScheduler(
 
     const policy = await loadVerificationPolicy(deps.pool)
     if (closing() || !policy.autoVerifyEnabled) return
+    for (const target of runtimeRetries) {
+      try {
+        const runId = await queueRecoveredRuntimeVerification(
+          deps.pool, deps.executorDeps, policy, target, suiteDigest, closing,
+        )
+        if (runId) {
+          deps.log?.info?.('remoteDriverDrift runtime recovered: queued recheck', {
+            profileId: target.profileId, runId,
+          })
+          break
+        }
+      } catch (err) {
+        deps.log?.warn?.('remoteDriverDrift runtime recovery deferred', {
+          profileId: target.profileId, code: extractRemoteProbeErrorCode(err),
+        })
+      }
+    }
+    if (closing()) return
 
     const claimed = await claimDriverVerificationRun(deps.pool, {
       leaseOwner,
