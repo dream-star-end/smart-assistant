@@ -996,12 +996,12 @@ export function WorkflowCanvas(props: WorkflowCanvasProps) {
             className="absolute inset-0 z-10 grid place-items-center p-6 pointer-events-none"
             onPointerDown={(e) => e.stopPropagation()}
           >
-            <div className="pointer-events-auto flex flex-col items-center gap-2.5 w-[min(540px,100%)] p-6 rounded-[18px] border border-border-strong bg-surface/94 backdrop-blur-md shadow-float text-center">
+            <div className="pointer-events-auto flex flex-col items-center gap-2.5 w-[min(540px,100%)] p-6 rounded-2xl border border-border-strong bg-surface/94 backdrop-blur-md shadow-float text-center">
               <div className="inline-flex h-10 w-10 items-center justify-center rounded-xl bg-accent-soft text-accent">
                 <Sparkles size={20} />
               </div>
-              <h3 className="text-[16px] font-semibold text-fg">开始搭建你的 AI 创作工作流</h3>
-              <p className="text-[12.5px] text-muted max-w-[420px]">
+              <h3 className="text-title font-semibold text-fg">开始搭建你的 AI 创作工作流</h3>
+              <p className="text-body text-muted max-w-[420px]">
                 一键套用热门工作流模板、从左侧拖入积木连线，或直接让导演为你规划全流程分镜与配乐。
               </p>
 
@@ -1015,15 +1015,15 @@ export function WorkflowCanvas(props: WorkflowCanvasProps) {
                       className="group rounded-xl border border-border bg-bg/70 p-2.5 text-left transition-all hover:border-accent hover:bg-accent-soft/30"
                     >
                       <div className="flex items-center justify-between gap-1">
-                        <span className="inline-flex items-center gap-1.5 text-[12.5px] font-semibold text-fg group-hover:text-accent">
+                        <span className="inline-flex items-center gap-1.5 text-body font-semibold text-fg group-hover:text-accent">
                           <LayoutTemplate size={13} />
                           {tpl.name}
                         </span>
-                        <span className="text-[10px] text-faint">
+                        <span className="text-micro text-faint">
                           {tpl.graph.nodes.length} 节点
                         </span>
                       </div>
-                      <p className="mt-1 line-clamp-2 text-[11px] text-muted">{tpl.description}</p>
+                      <p className="mt-1 line-clamp-2 text-caption text-muted">{tpl.description}</p>
                     </button>
                   ))}
                 </div>
@@ -1038,7 +1038,7 @@ export function WorkflowCanvas(props: WorkflowCanvasProps) {
                         prompt: "请根据本项目需求帮我规划并搭建一套完整的多节点创作工作流",
                       })
                     }
-                    className="inline-flex items-center gap-1.5 rounded-full bg-accent px-4 py-2 text-[12.5px] font-semibold text-accent-fg shadow-soft transition-opacity hover:opacity-95"
+                    className="inline-flex items-center gap-1.5 rounded-full bg-accent px-4 py-2 text-body font-semibold text-accent-fg shadow-soft transition-opacity hover:opacity-95"
                   >
                     <Sparkles size={14} />
                     让导演生成工作流
@@ -1047,7 +1047,7 @@ export function WorkflowCanvas(props: WorkflowCanvasProps) {
                 <button
                   type="button"
                   onClick={() => handleAddNode("source_prompt")}
-                  className="inline-flex items-center gap-1.5 rounded-full border border-border-strong bg-surface px-3.5 py-2 text-[12.5px] font-medium text-fg hover:bg-hover"
+                  className="inline-flex items-center gap-1.5 rounded-full border border-border-strong bg-surface px-3.5 py-2 text-body font-medium text-fg hover:bg-hover"
                 >
                   <Plus size={14} />
                   新建空白提示词节点

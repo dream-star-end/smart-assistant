@@ -38,16 +38,16 @@ import type { AuthSession } from "../../../lib/types";
 import { MediaThumb } from "../MediaThumb";
 
 const TL_ICON_BTN =
-  "inline-flex items-center justify-center size-7 rounded-[7px] text-muted cursor-pointer hover:enabled:bg-hover hover:enabled:text-fg disabled:opacity-35 disabled:cursor-default";
+  "inline-flex items-center justify-center size-7 rounded-sm text-muted cursor-pointer hover:enabled:bg-hover hover:enabled:text-fg disabled:opacity-35 disabled:cursor-default";
 const TL_MINI_BTN =
-  "inline-flex items-center justify-center size-[22px] rounded-[5px] text-muted cursor-pointer hover:enabled:bg-hover hover:enabled:text-fg disabled:opacity-30 disabled:cursor-default";
+  "inline-flex items-center justify-center size-[22px] rounded-xs text-muted cursor-pointer hover:enabled:bg-hover hover:enabled:text-fg disabled:opacity-30 disabled:cursor-default";
 const TL_NUM_INPUT =
-  "w-16 h-[26px] px-1.5 rounded-sm border border-border-strong bg-surface text-fg font-mono text-[11.5px] outline-none focus:border-accent";
+  "w-16 h-[26px] px-1.5 rounded-sm border border-border-strong bg-surface text-fg font-mono text-meta outline-none focus:border-accent";
 function tlPillClass(state?: "active" | "danger"): string {
   const base =
-    "inline-flex items-center gap-1 h-6 px-2 rounded-[7px] border text-[11px] font-medium cursor-pointer";
+    "inline-flex items-center gap-1 h-6 px-2 rounded-sm border text-caption font-medium cursor-pointer";
   if (state === "active") return `${base} bg-accent-soft border-accent/40 text-accent`;
-  if (state === "danger") return `${base} bg-danger-soft border-danger/40 text-danger`;
+  if (state === "danger") return `${base} oc-callout-danger text-danger`;
   return `${base} border-border-strong bg-surface text-muted hover:bg-hover hover:text-fg`;
 }
 
@@ -577,20 +577,20 @@ export function StudioTimelineEditor(props: StudioTimelineEditorProps) {
               <button
                 type="button"
                 onClick={onBackToCanvas}
-                className="inline-flex items-center gap-1 rounded-lg border border-border-strong bg-surface px-2.5 py-1 text-[12px] font-medium text-fg hover:bg-hover"
+                className="inline-flex items-center gap-1 rounded-lg border border-border-strong bg-surface px-2.5 py-1 text-meta font-medium text-fg hover:bg-hover"
               >
                 <ArrowLeft size={13} />
                 返回画布
               </button>
             )}
-            <span className="text-[13px] font-semibold text-fg">多轨精剪时间轴</span>
+            <span className="text-body font-semibold text-fg">多轨精剪时间轴</span>
             {dirty && (
-              <span className="rounded-full bg-warning-soft px-2 py-0.5 text-[10.5px] font-medium text-warning">
+              <span className="rounded-full bg-warning-soft px-2 py-0.5 text-caption font-medium text-warning">
                 未保存
               </span>
             )}
             {savedFeedback && !dirty && (
-              <span className="inline-flex items-center gap-1 rounded-full bg-success-soft px-2 py-0.5 text-[10.5px] font-medium text-success">
+              <span className="inline-flex items-center gap-1 rounded-full bg-success-soft px-2 py-0.5 text-caption font-medium text-success">
                 <Check size={11} />
                 已保存
               </span>
@@ -606,7 +606,7 @@ export function StudioTimelineEditor(props: StudioTimelineEditorProps) {
                 setPlaying(false);
                 setPreviewMode("clips");
               }}
-              className={`rounded-md px-2.5 py-1 text-[11.5px] font-medium ${
+              className={`rounded-md px-2.5 py-1 text-meta font-medium ${
                 previewMode === "clips"
                   ? "bg-accent-soft text-accent"
                   : "text-muted hover:text-fg"
@@ -622,7 +622,7 @@ export function StudioTimelineEditor(props: StudioTimelineEditorProps) {
                 setPlaying(false);
                 setPreviewMode("final");
               }}
-              className={`rounded-md px-2.5 py-1 text-[11.5px] font-medium disabled:opacity-40 ${
+              className={`rounded-md px-2.5 py-1 text-meta font-medium disabled:opacity-40 ${
                 previewMode === "final"
                   ? "bg-accent-soft text-accent"
                   : "text-muted hover:text-fg"
@@ -654,7 +654,7 @@ export function StudioTimelineEditor(props: StudioTimelineEditorProps) {
             ) : (
               <div className="flex flex-col items-center justify-center gap-2 text-faint">
                 <Film size={26} />
-                <span className="text-[12px]">
+                <span className="text-meta">
                   {activeSpan
                     ? `「${activeSpan.clip.label}」暂无已生成视频画面`
                     : "在画布生成视频或从下方加入片段即可预览"}
@@ -746,12 +746,12 @@ export function StudioTimelineEditor(props: StudioTimelineEditorProps) {
             </button>
           </div>
 
-          <span className="font-mono text-[12px] text-fg">
+          <span className="font-mono text-meta text-fg">
             {formatTimecode(playheadSec)}{" "}
             <span className="text-faint">/ {formatTimecode(totalDurationSec)}</span>
           </span>
 
-          <div className="text-[11.5px] text-muted">
+          <div className="text-meta text-muted">
             共 {draft.clips.length} 段视频 · {draft.audioTracks.length} 条音轨
           </div>
         </div>
@@ -762,23 +762,23 @@ export function StudioTimelineEditor(props: StudioTimelineEditorProps) {
         {/* Video Track Section */}
         <section className="flex flex-col gap-2 px-3.5 py-2.5 border-b border-border" aria-label="视频主轨">
           <div className="flex items-center justify-between gap-2">
-            <div className="flex items-center gap-1.5 text-[12px] font-semibold text-fg">
+            <div className="flex items-center gap-1.5 text-meta font-semibold text-fg">
               <Film size={14} className="text-accent" />
               <span>视频主轨</span>
-              <span className="font-mono text-[11px] font-normal text-faint">
+              <span className="font-mono text-caption font-normal text-faint">
                 总计 {formatDuration(totalDurationSec)} ({totalDurationSec.toFixed(1)}s)
               </span>
             </div>
 
             {unaddedVideoNodes.length > 0 && (
               <div className="flex flex-wrap items-center gap-1">
-                <span className="text-[11px] text-faint">可加入：</span>
+                <span className="text-caption text-faint">可加入：</span>
                 {unaddedVideoNodes.map((n) => (
                   <button
                     key={n.id}
                     type="button"
                     onClick={() => addVideoNodeClip(n)}
-                    className="inline-flex items-center gap-1 rounded-md border border-dashed border-border-strong bg-bg px-2 py-0.5 text-[11px] text-fg hover:border-accent hover:text-accent"
+                    className="inline-flex items-center gap-1 rounded-md border border-dashed border-border-strong bg-bg px-2 py-0.5 text-caption text-fg hover:border-accent hover:text-accent"
                   >
                     <Plus size={11} />
                     {n.label}
@@ -789,7 +789,7 @@ export function StudioTimelineEditor(props: StudioTimelineEditorProps) {
           </div>
 
           {draft.clips.length === 0 ? (
-            <div className="rounded-xl border border-dashed border-border-strong bg-bg/50 px-4 py-5 text-center text-[12px] text-faint">
+            <div className="rounded-xl border border-dashed border-border-strong bg-bg/50 px-4 py-5 text-center text-meta text-faint">
               当前视频轨为空，可点击上方「可加入」按钮重新加入片段，或在画布中生成视频节点。
             </div>
           ) : (
@@ -803,7 +803,7 @@ export function StudioTimelineEditor(props: StudioTimelineEditorProps) {
                     role="listitem"
                     data-clip-id={clip.id}
                     data-selected={isSelected ? "true" : "false"}
-                    className="min-w-[142px] basis-0 rounded-[10px] border-[1.5px] border-border-strong bg-bg cursor-pointer overflow-hidden transition-[border-color,box-shadow] duration-150 hover:border-accent/50 data-[selected=true]:border-accent data-[selected=true]:shadow-[0_0_0_2px_var(--accent-soft)]"
+                    className="min-w-[142px] basis-0 rounded-lg border-[1.5px] border-border-strong bg-bg cursor-pointer overflow-hidden transition-[border-color,box-shadow] duration-150 hover:border-accent/50 data-[selected=true]:border-accent data-[selected=true]:shadow-[0_0_0_2px_var(--accent-soft)]"
                     style={{ flexGrow: Math.max(1, Math.round(len * 10)) }}
                     onClick={() => selectClipAndSeek(clip.id)}
                   >
@@ -811,19 +811,19 @@ export function StudioTimelineEditor(props: StudioTimelineEditorProps) {
                       {take ? (
                         <MediaThumb auth={auth} take={take} className="h-full w-full" />
                       ) : (
-                        <div className="flex h-full items-center justify-center text-[10px] text-faint">
+                        <div className="flex h-full items-center justify-center text-micro text-faint">
                           #{idx + 1}
                         </div>
                       )}
-                      <span className="absolute right-1 bottom-1 px-[5px] py-px rounded-xs text-[10px] font-semibold font-mono bg-surface/88 text-fg border border-border">
+                      <span className="absolute right-1 bottom-1 px-[5px] py-px rounded-xs text-micro font-semibold font-mono bg-surface/88 text-fg border border-border">
                         {len.toFixed(1)}s
                       </span>
-                      <span className="absolute left-1 bottom-1 px-[5px] py-px rounded-xs text-[10px] font-semibold bg-surface/88 text-fg border border-border">
+                      <span className="absolute left-1 bottom-1 px-[5px] py-px rounded-xs text-micro font-semibold bg-surface/88 text-fg border border-border">
                         {TRANSITION_LABELS[clip.transition ?? "cut"]}
                       </span>
                     </div>
                     <div className="flex items-center justify-between gap-1 px-1.5 py-1">
-                      <span className="truncate text-[11px] font-medium text-fg">
+                      <span className="truncate text-caption font-medium text-fg">
                         {idx + 1}. {clip.label}
                       </span>
                       <div
@@ -870,18 +870,18 @@ export function StudioTimelineEditor(props: StudioTimelineEditorProps) {
           {/* Selected Clip Trim & Transition Inspector */}
           {selectedClip && (
             <div
-              className="flex flex-wrap items-center justify-between gap-2.5 px-2.5 py-2 rounded-[10px] border border-border bg-bg/75"
+              className="flex flex-wrap items-center justify-between gap-2.5 px-2.5 py-2 rounded-lg border border-border bg-bg/75"
               aria-label="选中片段精剪参数"
             >
               <div className="flex items-center gap-2 min-w-0">
-                <span className="truncate text-[12px] font-semibold text-fg">
+                <span className="truncate text-meta font-semibold text-fg">
                   片段：{selectedClip.label}
                 </span>
                 {selectedClip.nodeId && onFocusNode && (
                   <button
                     type="button"
                     onClick={() => onFocusNode(selectedClip.nodeId!)}
-                    className="text-[11px] text-accent hover:underline"
+                    className="text-caption text-accent hover:underline"
                   >
                     定位节点
                   </button>
@@ -889,7 +889,7 @@ export function StudioTimelineEditor(props: StudioTimelineEditorProps) {
               </div>
 
               <div className="flex flex-wrap items-center gap-3">
-                <label className="flex items-center gap-1.5 text-[11.5px] text-muted">
+                <label className="flex items-center gap-1.5 text-meta text-muted">
                   <span>入点 (s)</span>
                   <input
                     type="number"
@@ -905,7 +905,7 @@ export function StudioTimelineEditor(props: StudioTimelineEditorProps) {
                   />
                 </label>
 
-                <label className="flex items-center gap-1.5 text-[11.5px] text-muted">
+                <label className="flex items-center gap-1.5 text-meta text-muted">
                   <span>出点 (s)</span>
                   <input
                     type="number"
@@ -923,7 +923,7 @@ export function StudioTimelineEditor(props: StudioTimelineEditorProps) {
                   />
                 </label>
 
-                <div className="flex items-center gap-1 text-[11.5px] text-muted">
+                <div className="flex items-center gap-1 text-meta text-muted">
                   <span>转场</span>
                   {(["cut", "fade", "dissolve"] as const).map((tr) => {
                     const active = (selectedClip.transition ?? "cut") === tr;
@@ -948,19 +948,19 @@ export function StudioTimelineEditor(props: StudioTimelineEditorProps) {
         {/* Audio Tracks Section (Voice / Music / SFX) */}
         <section className="flex flex-col gap-2 px-3.5 py-2.5 border-b border-border" aria-label="音轨混音区">
           <div className="flex items-center justify-between gap-2">
-            <div className="flex items-center gap-1.5 text-[12px] font-semibold text-fg">
+            <div className="flex items-center gap-1.5 text-meta font-semibold text-fg">
               <Music2 size={14} className="text-accent" />
               <span>音轨（配音 / 配乐 / 音效）</span>
             </div>
             {unaddedAudioNodes.length > 0 && (
               <div className="flex flex-wrap items-center gap-1">
-                <span className="text-[11px] text-faint">可加入音轨：</span>
+                <span className="text-caption text-faint">可加入音轨：</span>
                 {unaddedAudioNodes.map(({ node, kind }) => (
                   <button
                     key={node.id}
                     type="button"
                     onClick={() => addAudioNodeTrack(node, kind)}
-                    className="inline-flex items-center gap-1 rounded-md border border-dashed border-border-strong bg-bg px-2 py-0.5 text-[11px] text-fg hover:border-accent hover:text-accent"
+                    className="inline-flex items-center gap-1 rounded-md border border-dashed border-border-strong bg-bg px-2 py-0.5 text-caption text-fg hover:border-accent hover:text-accent"
                   >
                     <Plus size={11} />
                     {node.label}
@@ -971,7 +971,7 @@ export function StudioTimelineEditor(props: StudioTimelineEditorProps) {
           </div>
 
           {draft.audioTracks.length === 0 ? (
-            <div className="rounded-xl border border-dashed border-border bg-bg/40 px-4 py-3 text-center text-[11.5px] text-faint">
+            <div className="rounded-xl border border-dashed border-border bg-bg/40 px-4 py-3 text-center text-meta text-faint">
               暂无音轨，可在画布添加配音、原创配乐或音效节点并接入合成节点
             </div>
           ) : (
@@ -986,16 +986,16 @@ export function StudioTimelineEditor(props: StudioTimelineEditorProps) {
                   <div
                     key={track.id}
                     data-audio-track-id={track.id}
-                    className={`flex flex-wrap items-center gap-2 px-2.5 py-[7px] rounded-[10px] border border-border bg-bg ${track.muted ? "opacity-60" : ""}`}
+                    className={`flex flex-wrap items-center gap-2 px-2.5 py-[7px] rounded-lg border border-border bg-bg ${track.muted ? "opacity-60" : ""}`}
                   >
                     <span
-                      className={`inline-flex items-center gap-1 px-[7px] py-0.5 rounded-full text-[10.5px] font-semibold ${meta.toneClass}`}
+                      className={`inline-flex items-center gap-1 px-[7px] py-0.5 rounded-full text-caption font-semibold ${meta.toneClass}`}
                     >
                       <TrackIcon size={11} />
                       {meta.label}
                     </span>
 
-                    <span className="min-w-[90px] max-w-[160px] truncate text-[12px] font-medium text-fg">
+                    <span className="min-w-[90px] max-w-[160px] truncate text-meta font-medium text-fg">
                       {track.label}
                     </span>
 
@@ -1014,7 +1014,7 @@ export function StudioTimelineEditor(props: StudioTimelineEditorProps) {
                         }
                         className="h-1 accent-accent cursor-pointer flex-1"
                       />
-                      <span className="w-[40px] text-right font-mono text-[11px] text-muted">
+                      <span className="w-[40px] text-right font-mono text-caption text-muted">
                         {gainPct}%
                       </span>
                     </div>
@@ -1064,7 +1064,7 @@ export function StudioTimelineEditor(props: StudioTimelineEditorProps) {
         >
           <div className="flex flex-wrap items-center gap-3">
             <div className="flex items-center gap-1">
-              <span className="text-[11.5px] text-muted mr-1">分辨率</span>
+              <span className="text-meta text-muted mr-1">分辨率</span>
               {(
                 [
                   ["1080p", "1080p"],
@@ -1088,7 +1088,7 @@ export function StudioTimelineEditor(props: StudioTimelineEditorProps) {
             </div>
 
             <div className="flex items-center gap-1">
-              <span className="text-[11.5px] text-muted mr-1">字幕</span>
+              <span className="text-meta text-muted mr-1">字幕</span>
               {(
                 [
                   ["burn", "烧录字幕"],
@@ -1111,7 +1111,7 @@ export function StudioTimelineEditor(props: StudioTimelineEditorProps) {
               })}
             </div>
 
-            <span className="font-mono text-[12px] font-medium text-fg">
+            <span className="font-mono text-meta font-medium text-fg">
               总时长 {formatDuration(totalDurationSec)}
             </span>
           </div>
@@ -1121,7 +1121,7 @@ export function StudioTimelineEditor(props: StudioTimelineEditorProps) {
               type="button"
               disabled={saving}
               onClick={() => void handleSave()}
-              className="inline-flex items-center gap-1.5 rounded-full border border-border-strong bg-surface px-3.5 py-1.5 text-[12px] font-semibold text-fg hover:bg-hover disabled:opacity-50"
+              className="inline-flex items-center gap-1.5 rounded-full border border-border-strong bg-surface px-3.5 py-1.5 text-meta font-semibold text-fg hover:bg-hover disabled:opacity-50"
             >
               <Save size={13} />
               <span>{saving ? "保存中…" : "保存剪辑"}</span>
@@ -1131,7 +1131,7 @@ export function StudioTimelineEditor(props: StudioTimelineEditorProps) {
               type="button"
               disabled={isComposing || draft.clips.length === 0}
               onClick={() => void handleExport()}
-              className="inline-flex items-center gap-1.5 rounded-full bg-accent px-4 py-1.5 text-[12px] font-semibold text-accent-fg shadow-soft hover:opacity-95 disabled:opacity-45"
+              className="inline-flex items-center gap-1.5 rounded-full bg-accent px-4 py-1.5 text-meta font-semibold text-accent-fg shadow-soft hover:opacity-95 disabled:opacity-45"
             >
               {isComposing ? (
                 <Loader2 size={13} className="animate-spin" />

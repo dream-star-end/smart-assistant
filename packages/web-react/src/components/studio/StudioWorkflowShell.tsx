@@ -47,9 +47,9 @@ const SWS_DOT_TONE: Record<string, string> = {
   muted: "bg-muted",
 };
 const SWS_MODE_BTN =
-  "inline-flex items-center gap-[5px] px-2.5 py-[5px] border-0 rounded-md bg-transparent text-muted text-[12.5px] font-medium cursor-pointer whitespace-nowrap aria-[pressed=true]:bg-surface aria-[pressed=true]:text-fg aria-[pressed=true]:shadow-soft";
+  "inline-flex items-center gap-[5px] px-2.5 py-[5px] border-0 rounded-md bg-transparent text-muted text-body font-medium cursor-pointer whitespace-nowrap aria-[pressed=true]:bg-surface aria-[pressed=true]:text-fg aria-[pressed=true]:shadow-soft";
 const SWS_OUTLINE_BTN =
-  "inline-flex items-center gap-[5px] h-[30px] px-2.5 rounded-[9px] border border-border bg-surface text-fg text-meta font-medium cursor-pointer whitespace-nowrap hover:bg-hover";
+  "inline-flex items-center gap-[5px] h-[30px] px-2.5 rounded-md border border-border bg-surface text-fg text-meta font-medium cursor-pointer whitespace-nowrap hover:bg-hover";
 const SWS_ICON_BTN =
   "inline-flex items-center justify-center size-[30px] rounded-md border-0 bg-transparent text-muted cursor-pointer no-underline hover:bg-hover hover:text-fg";
 
@@ -102,7 +102,7 @@ function ProviderHealthPopover({
     <div className="relative">
       <button
         type="button"
-        className="inline-flex items-center gap-1.5 h-[30px] px-2.5 rounded-[9px] border border-border bg-surface text-fg text-meta cursor-pointer whitespace-nowrap hover:bg-hover"
+        className="inline-flex items-center gap-1.5 h-[30px] px-2.5 rounded-md border border-border bg-surface text-fg text-meta cursor-pointer whitespace-nowrap hover:bg-hover"
         data-tone={tone}
         aria-expanded={open}
         onClick={onToggle}
@@ -120,7 +120,7 @@ function ProviderHealthPopover({
           role="dialog"
           aria-label="模型通道状态"
         >
-          <div className="flex items-center justify-between mb-2 text-[12.5px]">
+          <div className="flex items-center justify-between mb-2 text-body">
             <strong>底层模型服务池</strong>
             <button
               type="button"
@@ -138,7 +138,7 @@ function ProviderHealthPopover({
                 <li key={k.kind} className="flex items-center gap-[7px]">
                   <span className={`size-[7px] rounded-full shrink-0 ${SWS_DOT_TONE[rowTone]}`} data-tone={rowTone} />
                   <b>{KIND_LABELS[k.kind] ?? k.kind}</b>
-                  <span className="text-muted text-[11.5px] truncate">
+                  <span className="text-muted text-meta truncate">
                     {k.providers.length
                       ? k.providers.map((p) => `${p.label}(${p.state === "ready" ? "在线" : p.state === "offline" ? "离线" : "未配"})`).join(" · ")
                       : "未配置"}
@@ -536,7 +536,7 @@ export function StudioWorkflowShell(props: StudioWorkflowShellProps) {
           </button>
         </div>
 
-        <nav className="inline-flex items-center gap-0.5 p-[3px] rounded-[10px] bg-hover" aria-label="工作台视图模式">
+        <nav className="inline-flex items-center gap-0.5 p-[3px] rounded-lg bg-hover" aria-label="工作台视图模式">
           <button
             type="button"
             className={SWS_MODE_BTN}
@@ -574,7 +574,7 @@ export function StudioWorkflowShell(props: StudioWorkflowShellProps) {
           />
           <button
             type="button"
-            className="inline-flex items-center gap-[5px] h-[30px] px-3 rounded-[9px] border-0 bg-accent text-accent-fg text-meta font-semibold cursor-pointer whitespace-nowrap disabled:opacity-50 disabled:cursor-default"
+            className="inline-flex items-center gap-[5px] h-[30px] px-3 rounded-md border-0 bg-accent text-accent-fg text-meta font-semibold cursor-pointer whitespace-nowrap disabled:opacity-50 disabled:cursor-default"
             disabled={wf.nodes.length === 0 || runningCount > 0}
             onClick={() => void wf.runNodes("dirty")}
             title="按依赖顺序运行全部待更新或未生成的节点"
@@ -679,7 +679,7 @@ export function StudioWorkflowShell(props: StudioWorkflowShellProps) {
 
           {toast && (
             <output
-              className="absolute bottom-4 left-1/2 -translate-x-1/2 px-3.5 py-2 rounded-full bg-fg text-bg text-[12.5px] font-medium shadow-float z-[var(--z-toast)]"
+              className="absolute bottom-4 left-1/2 -translate-x-1/2 px-3.5 py-2 rounded-full bg-fg text-bg text-body font-medium shadow-float z-[var(--z-toast)]"
               role="status"
             >
               {toast}
@@ -697,7 +697,7 @@ export function StudioWorkflowShell(props: StudioWorkflowShellProps) {
                 aria-label={overlay === "settings" ? "项目设置" : "成片与导出"}
                 onClick={(e) => e.stopPropagation()}
               >
-                <div className="flex items-center justify-between px-4 py-3 border-b border-border text-[14px]">
+                <div className="flex items-center justify-between px-4 py-3 border-b border-border text-section">
                   <strong>{overlay === "settings" ? "项目需求与默认模型设置" : "成片与导出"}</strong>
                   <button
                     type="button"
@@ -743,7 +743,7 @@ export function StudioWorkflowShell(props: StudioWorkflowShellProps) {
                 aria-label={`对比候选版本 · ${compareNode.label}`}
                 onClick={(e) => e.stopPropagation()}
               >
-                <div className="flex items-center justify-between px-4 py-3 border-b border-border text-[14px]">
+                <div className="flex items-center justify-between px-4 py-3 border-b border-border text-section">
                   <strong>候选版本对比 · {compareNode.label}</strong>
                   <button
                     type="button"

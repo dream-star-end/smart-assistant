@@ -34,7 +34,7 @@ import { Markdown, prefetchMarkdownImpl } from "../Markdown";
 import { AtelierIcon } from "../ui/AtelierIcons";
 
 const NODE_CHIP_CLS =
-  "inline-flex items-center gap-1 px-[7px] py-[2px] rounded-full text-[11px] border border-border bg-surface text-fg cursor-pointer hover:border-accent hover:text-accent";
+  "inline-flex items-center gap-1 px-[7px] py-[2px] rounded-full text-caption border border-border bg-surface text-fg cursor-pointer hover:border-accent hover:text-accent";
 
 export interface StudioDirectorLiveProps {
   view: StudioProjectView;
@@ -202,14 +202,14 @@ const ProcessTimeline = memo(function ProcessTimeline({
                     <span className="text-caption text-muted tabular-nums">{(step.durationMs / 1000).toFixed(1)}s</span>
                   )}
                 </div>
-                {step.summary && <p className="m-0 text-[11.5px] text-muted leading-[1.45]">{step.summary}</p>}
+                {step.summary && <p className="m-0 text-meta text-muted leading-[1.45]">{step.summary}</p>}
                 {step.kind === "thinking" && step.detail && (
                   <p className="m-0 text-caption leading-[1.45] text-muted bg-surface border-l-2 border-border px-2 py-[5px] rounded-sm whitespace-pre-wrap max-h-24 overflow-y-auto">
                     {step.detail.slice(-420)}
                   </p>
                 )}
                 {step.kind === "tool" && step.status === "failed" && step.detail && (
-                  <p className="m-0 text-[11.5px] text-danger">{step.detail}</p>
+                  <p className="m-0 text-meta text-danger">{step.detail}</p>
                 )}
                 {step.targetNodeIds && step.targetNodeIds.length > 0 && (
                   <div className="flex flex-wrap gap-1 mt-0.5">
@@ -376,7 +376,7 @@ export function StudioDirectorLive(props: StudioDirectorLiveProps) {
             <div className="inline-flex items-center gap-[5px] text-caption font-semibold text-accent">
               <Sparkles size={14} /> 实时联动画布 · 专属交互卡片
             </div>
-            <h3 className="m-0 text-[14px] font-semibold leading-[1.4]">
+            <h3 className="m-0 text-section font-semibold leading-[1.4]">
               告诉我你想拍什么，或点选画布节点让我直接改
             </h3>
             <p className="m-0 text-meta leading-[1.55] text-muted">
@@ -387,7 +387,7 @@ export function StudioDirectorLive(props: StudioDirectorLiveProps) {
                 <button
                   key={prompt}
                   type="button"
-                  className="text-left px-2.5 py-2 text-meta leading-[1.4] rounded-[10px] border border-border bg-surface text-fg cursor-pointer transition-colors hover:enabled:border-accent"
+                  className="text-left px-2.5 py-2 text-meta leading-[1.4] rounded-lg border border-border bg-surface text-fg cursor-pointer transition-colors hover:enabled:border-accent"
                   disabled={streaming || closed}
                   onClick={() => void dispatchText(prompt)}
                 >
@@ -419,7 +419,7 @@ export function StudioDirectorLive(props: StudioDirectorLiveProps) {
                         ))}
                       </div>
                     )}
-                    <div className="max-w-[92%] px-3 py-[9px] rounded-[14px_14px_4px_14px] bg-accent text-accent-fg text-body leading-[1.5] whitespace-pre-wrap break-words">
+                    <div className="max-w-[92%] px-3 py-[9px] rounded-xl rounded-br-xs bg-accent text-accent-fg text-body leading-[1.5] whitespace-pre-wrap break-words">
                       {turn.text}
                     </div>
                   </article>
@@ -469,7 +469,7 @@ export function StudioDirectorLive(props: StudioDirectorLiveProps) {
         </div>
 
         {streamError && (
-          <div className="text-meta text-danger px-2 py-1.5 rounded-md bg-danger-soft" role="alert">
+          <div className="text-meta text-danger px-2 py-1.5 rounded-md oc-callout-danger" role="alert">
             {streamError}
           </div>
         )}
@@ -561,7 +561,7 @@ export function StudioDirectorLive(props: StudioDirectorLiveProps) {
             {selectedNodes.length > 0 && (
               <button
                 type="button"
-                className="border-0 bg-transparent text-muted text-[11.5px] cursor-pointer px-1.5 py-[3px] rounded-sm hover:text-fg"
+                className="border-0 bg-transparent text-muted text-meta cursor-pointer px-1.5 py-[3px] rounded-sm hover:text-fg"
                 onClick={() => onSelectNodes([])}
               >
                 清空引用
@@ -573,7 +573,7 @@ export function StudioDirectorLive(props: StudioDirectorLiveProps) {
             {streaming ? (
               <button
                 type="button"
-                className="inline-flex items-center gap-[5px] h-[30px] px-2.5 rounded-[9px] border-0 bg-danger text-danger-fg text-meta font-medium cursor-pointer"
+                className="inline-flex items-center gap-[5px] h-[30px] px-2.5 rounded-md border-0 bg-danger text-danger-fg text-meta font-medium cursor-pointer"
                 onClick={onStop}
                 aria-label="停止导演响应"
               >
@@ -582,7 +582,7 @@ export function StudioDirectorLive(props: StudioDirectorLiveProps) {
             ) : (
               <button
                 type="button"
-                className="inline-flex items-center justify-center size-[30px] rounded-[9px] border-0 bg-accent text-accent-fg cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
+                className="inline-flex items-center justify-center size-[30px] rounded-md border-0 bg-accent text-accent-fg cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
                 disabled={!draft.trim() || closed}
                 onClick={() => void dispatchText(draft)}
                 aria-label="发送给导演"

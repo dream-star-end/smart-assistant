@@ -41,12 +41,12 @@ export interface WorkflowNodeSpec {
 }
 
 export const PORT_COLORS: Record<WorkflowPortType, string> = {
-  text: "#3b82f6",
-  image: "#8b5cf6",
-  video: "#06b6d4",
-  audio: "#f59e0b",
-  cues: "#10b981",
-  any: "#94a3b8",
+  text: "var(--iui-c1, var(--info))",
+  image: "var(--iui-c5, var(--accent))",
+  video: "var(--iui-c4, var(--accent))",
+  audio: "var(--iui-c3, var(--warning))",
+  cues: "var(--iui-c2, var(--success))",
+  any: "var(--faint)",
 };
 
 export const PORT_LABELS: Record<WorkflowPortType, string> = {

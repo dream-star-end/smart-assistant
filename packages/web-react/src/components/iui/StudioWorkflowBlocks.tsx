@@ -51,7 +51,7 @@ const SWI_CARD =
   "p-2.5 rounded-xl border border-border bg-surface flex flex-col gap-1.5 min-w-0 transition-colors duration-150 motion-reduce:transition-none";
 const SWI_CARD_REC = "border-[color-mix(in_srgb,var(--accent)_55%,transparent)] shadow-[inset_0_2px_0_var(--accent)]";
 const SWI_CARD_ADOPTED = "border-[color-mix(in_srgb,var(--success)_55%,transparent)] shadow-[inset_0_2px_0_var(--success)]";
-const SWI_ERROR = "px-2.5 py-[7px] rounded-md bg-danger-soft text-danger text-meta [overflow-wrap:anywhere]";
+const SWI_ERROR = "px-2.5 py-[7px] rounded-md border oc-callout-danger text-danger text-meta [overflow-wrap:anywhere]";
 const SWI_NODE_CLS = "inline-flex items-center gap-[5px] px-[9px] py-[3px] rounded-full text-meta font-medium text-fg border";
 const SWI_CAT_COLOR: Record<string, string> = {
   source: "var(--iui-c1)",
@@ -70,7 +70,7 @@ function swiNodeStyle(cat: string): CSSProperties {
 const SWI_PILL_TONE: Record<string, string> = {
   ok: "bg-success-soft text-success",
   run: "bg-accent-soft text-accent",
-  bad: "bg-danger-soft text-danger",
+  bad: "border oc-callout-danger text-danger",
   warn: "bg-warning-soft text-warning",
 };
 function swiPillClass(tone?: string, extra?: string): string {

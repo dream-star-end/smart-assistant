@@ -44,15 +44,15 @@ const MAP_H = 112;
 const MAP_PAD = 80;
 
 const MINI_CAT_COLOR: Record<string, string> = {
-  source: "#3b82f6",
-  generate: "#8b5cf6",
-  process: "#10b981",
-  branch: "#f59e0b",
-  compose: "#06b6d4",
+  source: "var(--iui-c1, var(--info))",
+  generate: "var(--iui-c5, var(--accent))",
+  process: "var(--iui-c2, var(--success))",
+  branch: "var(--iui-c3, var(--warning))",
+  compose: "var(--iui-c4, var(--accent))",
 };
 
 const TB_BTN =
-  "inline-flex items-center justify-center size-7 rounded-[7px] text-muted cursor-pointer hover:enabled:bg-hover hover:enabled:text-fg disabled:opacity-35 disabled:cursor-default";
+  "inline-flex items-center justify-center size-7 rounded-sm text-muted cursor-pointer hover:enabled:bg-hover hover:enabled:text-fg disabled:opacity-35 disabled:cursor-default";
 
 export const WorkflowMiniMap = memo(function WorkflowMiniMap(props: WorkflowMiniMapProps) {
   const {
@@ -170,7 +170,7 @@ export const WorkflowMiniMap = memo(function WorkflowMiniMap(props: WorkflowMini
       {/* Bottom-left MiniMap */}
       {nodes.length > 0 && (
         <div
-          className="absolute left-3.5 bottom-3.5 z-[14] rounded-[10px] border border-border-strong bg-surface/92 backdrop-blur-md shadow-soft overflow-hidden"
+          className="absolute left-3.5 bottom-3.5 z-[14] rounded-lg border border-border-strong bg-surface/92 backdrop-blur-md shadow-soft overflow-hidden"
           aria-label="工作流画布缩略图"
           onPointerDown={(e) => e.stopPropagation()}
         >
@@ -268,7 +268,7 @@ export const WorkflowMiniMap = memo(function WorkflowMiniMap(props: WorkflowMini
           onClick={onZoomReset}
           aria-label="重置缩放为 100%"
           title="重置为 100%"
-          className="inline-flex items-center justify-center h-7 min-w-[46px] px-1.5 rounded-[7px] font-mono text-[11.5px] text-fg cursor-pointer hover:bg-hover"
+          className="inline-flex items-center justify-center h-7 min-w-[46px] px-1.5 rounded-sm font-mono text-meta text-fg cursor-pointer hover:bg-hover"
         >
           {zoomPercent}%
         </button>

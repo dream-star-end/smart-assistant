@@ -67,7 +67,7 @@ const WF_THUMB_STAGE =
 const WF_THUMB_EMPTY =
   "flex flex-col items-center justify-center gap-1 size-full text-faint text-caption";
 const WF_FIELD_BASE =
-  "w-full rounded-[7px] border border-border-strong bg-bg text-fg text-[11.5px] outline-none transition-colors duration-150 focus:border-accent";
+  "w-full rounded-sm border border-border-strong bg-bg text-fg text-meta outline-none transition-colors duration-150 focus:border-accent";
 const WF_SELECT = `${WF_FIELD_BASE} h-7 px-[7px]`;
 const WF_INPUT = `${WF_FIELD_BASE} h-7 px-[7px]`;
 const WF_TEXTAREA = `${WF_FIELD_BASE} px-[7px] py-[5px] resize-none leading-[1.45]`;
@@ -80,7 +80,7 @@ const WF_STATUS_TONE: Record<string, string> = {
   queued: "bg-info-soft text-info",
   ok: "bg-success-soft text-success",
   stale: "bg-warning-soft text-warning",
-  bad: "bg-danger-soft text-danger",
+  bad: "border oc-callout-danger text-danger",
 };
 const WF_PROVIDER_DOT: Record<ProviderState, string> = {
   ready: "bg-success shadow-[0_0_0_2px_var(--success-soft)]",
@@ -90,8 +90,8 @@ const WF_PROVIDER_DOT: Record<ProviderState, string> = {
 };
 function wfChipClass(active: boolean): string {
   return active
-    ? "px-1.5 py-0.5 rounded-sm text-[10.5px] font-medium cursor-pointer border bg-accent-soft text-accent border-accent/35"
-    : "px-1.5 py-0.5 rounded-sm text-[10.5px] font-medium cursor-pointer border border-transparent bg-hover text-muted hover:text-fg";
+    ? "px-1.5 py-0.5 rounded-sm text-caption font-medium cursor-pointer border bg-accent-soft text-accent border-accent/35"
+    : "px-1.5 py-0.5 rounded-sm text-caption font-medium cursor-pointer border border-transparent bg-hover text-muted hover:text-fg";
 }
 
 export interface ConnectingWireState {
@@ -136,11 +136,11 @@ export interface WorkflowNodeProps {
 }
 
 const CATEGORY_ACCENT: Record<string, string> = {
-  source: "#3b82f6",
-  generate: "#8b5cf6",
-  process: "#10b981",
-  branch: "#f59e0b",
-  compose: "#06b6d4",
+  source: "var(--iui-c1, var(--info))",
+  generate: "var(--iui-c5, var(--accent))",
+  process: "var(--iui-c2, var(--success))",
+  branch: "var(--iui-c3, var(--warning))",
+  compose: "var(--iui-c4, var(--accent))",
 };
 
 const STATE_LABEL: Record<ProviderState, string> = {
@@ -288,7 +288,7 @@ function InlineAudioStrip(props: {
             />
           ))}
         </div>
-        <div className="truncate text-[10px] text-faint mt-0.5">
+        <div className="truncate text-micro text-faint mt-0.5">
           {url ? props.label : "运行节点后可试听音频"}
         </div>
       </div>
@@ -513,7 +513,7 @@ export const WorkflowNode = memo(function WorkflowNode(props: WorkflowNodeProps)
       {/* Director active floating glow pill */}
       {directorActive && (
         <div
-          className="absolute -top-6 right-2 inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10.5px] font-semibold bg-accent text-accent-fg shadow-soft"
+          className="absolute -top-6 right-2 inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-caption font-semibold bg-accent text-accent-fg shadow-soft"
           aria-label="导演正在操作此节点"
         >
           <Sparkles size={11} />
@@ -547,7 +547,7 @@ export const WorkflowNode = memo(function WorkflowNode(props: WorkflowNodeProps)
           />
         ) : (
           <span
-            className="flex-1 min-w-0 truncate text-[12.5px] font-semibold text-fg"
+            className="flex-1 min-w-0 truncate text-body font-semibold text-fg"
             title={`${node.label}（双击重命名）`}
             onDoubleClick={(e) => {
               e.stopPropagation();
@@ -559,7 +559,7 @@ export const WorkflowNode = memo(function WorkflowNode(props: WorkflowNodeProps)
         )}
 
         <span
-          className={`inline-flex items-center gap-[3px] flex-none px-[7px] py-[1.5px] rounded-full text-[10.5px] font-semibold ${WF_STATUS_TONE[pill.tone] ?? "bg-hover text-faint"}`}
+          className={`inline-flex items-center gap-[3px] flex-none px-[7px] py-[1.5px] rounded-full text-caption font-semibold ${WF_STATUS_TONE[pill.tone] ?? "bg-hover text-faint"}`}
           data-tone={pill.tone}
           title={node.progressLabel || pill.label}
         >
@@ -689,7 +689,7 @@ export const WorkflowNode = memo(function WorkflowNode(props: WorkflowNodeProps)
                     key={roleVal}
                     type="button"
                     onClick={() => patchConfig({ role: roleVal })}
-                    className={`rounded-md px-2 py-0.5 text-[11px] font-medium transition-colors ${
+                    className={`rounded-md px-2 py-0.5 text-caption font-medium transition-colors ${
                       active
                         ? "bg-accent-soft text-accent"
                         : "bg-hover text-muted hover:text-fg"
@@ -733,11 +733,11 @@ export const WorkflowNode = memo(function WorkflowNode(props: WorkflowNodeProps)
                 )}
               </div>
             )}
-            <div className="flex items-center justify-between text-[11px] text-muted">
+            <div className="flex items-center justify-between text-caption text-muted">
               <span className="truncate font-medium text-fg">
                 {asString(node.config.name) || "未绑定素材"}
               </span>
-              <span className="rounded bg-hover px-1.5 py-0.5 text-[10px]">
+              <span className="rounded bg-hover px-1.5 py-0.5 text-micro">
                 {asString(node.config.mediaKind, "image")}
               </span>
             </div>
@@ -752,9 +752,9 @@ export const WorkflowNode = memo(function WorkflowNode(props: WorkflowNodeProps)
               blobSha={asString(node.config.blobSha) || previewTake?.blobSha}
               label={asString(node.config.title, "未选择曲库配乐")}
             />
-            <div className="flex items-center justify-between text-[11px] text-faint">
+            <div className="flex items-center justify-between text-caption text-faint">
               <span className="truncate">{asString(node.config.title) || "曲库音乐"}</span>
-              <span className="rounded bg-hover px-1.5 py-0.5 text-[10px]">
+              <span className="rounded bg-hover px-1.5 py-0.5 text-micro">
                 {asString(node.config.providerId, "music-catalog")}
               </span>
             </div>
@@ -879,7 +879,7 @@ export const WorkflowNode = memo(function WorkflowNode(props: WorkflowNodeProps)
                         key={t.id}
                         type="button"
                         onClick={() => onSelectTake?.(node.id, t.id)}
-                        className={`rounded px-1.5 py-0.5 text-[10.5px] font-mono font-medium transition-colors ${
+                        className={`rounded px-1.5 py-0.5 text-caption font-mono font-medium transition-colors ${
                           isCurrent
                             ? "bg-accent text-accent-fg"
                             : "bg-hover text-muted hover:text-fg"
@@ -895,7 +895,7 @@ export const WorkflowNode = memo(function WorkflowNode(props: WorkflowNodeProps)
                   <button
                     type="button"
                     onClick={() => onOpenCompare(node.id)}
-                    className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[10.5px] font-medium text-accent hover:bg-accent-soft"
+                    className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-caption font-medium text-accent hover:bg-accent-soft"
                   >
                     <Columns2 size={11} />
                     对比
@@ -956,7 +956,7 @@ export const WorkflowNode = memo(function WorkflowNode(props: WorkflowNodeProps)
                   <option value="flow-music">Flow Music</option>
                   <option value="lyria">Lyria</option>
                 </select>
-                <label className="flex items-center gap-1 text-[11px] text-muted">
+                <label className="flex items-center gap-1 text-caption text-muted">
                   <span>BPM</span>
                   <input
                     type="number"
@@ -972,7 +972,7 @@ export const WorkflowNode = memo(function WorkflowNode(props: WorkflowNodeProps)
 
             {node.kind === "gen_sfx" && (
               <div className="flex items-center gap-1">
-                <span className="text-[11px] text-faint mr-1">时长</span>
+                <span className="text-caption text-faint mr-1">时长</span>
                 {[3, 5, 10].map((sec) => {
                   const active = asNumber(node.config.seconds, 5) === sec;
                   return (
@@ -1016,7 +1016,7 @@ export const WorkflowNode = memo(function WorkflowNode(props: WorkflowNodeProps)
               </div>
             )}
             <div className="flex items-center justify-between">
-              <span className="text-[11px] text-muted">目标分辨率</span>
+              <span className="text-caption text-muted">目标分辨率</span>
               <div className="flex items-center gap-1">
                 {(["1080p", "4K"] as const).map((sc) => {
                   const active = asString(node.config.scale, "1080p") === sc;
@@ -1041,7 +1041,7 @@ export const WorkflowNode = memo(function WorkflowNode(props: WorkflowNodeProps)
         {node.kind === "proc_stt" && (
           <div className="space-y-1.5">
             <div className="flex items-center justify-between">
-              <span className="text-[11px] text-muted">识别语言</span>
+              <span className="text-caption text-muted">识别语言</span>
               <div className="flex items-center gap-1">
                 {(
                   [
@@ -1063,7 +1063,7 @@ export const WorkflowNode = memo(function WorkflowNode(props: WorkflowNodeProps)
                 })}
               </div>
             </div>
-            <div className="rounded-lg border border-border bg-bg/70 px-2.5 py-2 text-[11px] text-muted">
+            <div className="rounded-lg border border-border bg-bg/70 px-2.5 py-2 text-caption text-muted">
               {Array.isArray(node.outputData?.cues) ? (
                 <span>已提取 {node.outputData.cues.length} 条字幕时间轴</span>
               ) : typeof node.outputData?.cueCount === "number" ? (
@@ -1088,7 +1088,7 @@ export const WorkflowNode = memo(function WorkflowNode(props: WorkflowNodeProps)
               onBlur={commitText}
             />
             {node.outputData ? (
-              <div className="rounded-lg border border-border bg-bg/70 px-2.5 py-1.5 text-[11px]">
+              <div className="rounded-lg border border-border bg-bg/70 px-2.5 py-1.5 text-caption">
                 <div className="flex items-center justify-between">
                   <span
                     className={
@@ -1110,7 +1110,7 @@ export const WorkflowNode = memo(function WorkflowNode(props: WorkflowNodeProps)
                 )}
               </div>
             ) : (
-              <div className="text-[11px] text-faint">运行后输出评分、问题项并透传画面</div>
+              <div className="text-caption text-faint">运行后输出评分、问题项并透传画面</div>
             )}
           </div>
         )}
@@ -1138,12 +1138,12 @@ export const WorkflowNode = memo(function WorkflowNode(props: WorkflowNodeProps)
                       {slot.take ? (
                         <MediaThumb auth={auth} take={slot.take} className="h-full w-full" />
                       ) : (
-                        <div className="flex h-full items-center justify-center text-[10px] text-faint">
+                        <div className="flex h-full items-center justify-center text-micro text-faint">
                           {slot.upstream ? "暂无输出" : `连入方案 ${slot.short}`}
                         </div>
                       )}
                       <span
-                        className={`absolute top-1 left-1 rounded px-1 py-0.5 text-[9.5px] font-bold ${
+                        className={`absolute top-1 left-1 rounded px-1 py-0.5 text-micro font-bold ${
                           isSelected
                             ? "bg-accent text-accent-fg"
                             : "bg-surface/85 text-fg"
@@ -1157,7 +1157,7 @@ export const WorkflowNode = memo(function WorkflowNode(props: WorkflowNodeProps)
                         </span>
                       )}
                     </div>
-                    <div className="truncate px-1.5 py-1 text-[10px] text-muted">
+                    <div className="truncate px-1.5 py-1 text-micro text-muted">
                       {slot.upstream?.label ?? `方案 ${slot.short}`}
                     </div>
                   </button>
@@ -1212,7 +1212,7 @@ export const WorkflowNode = memo(function WorkflowNode(props: WorkflowNodeProps)
               <button
                 type="button"
                 onClick={onOpenTimeline}
-                className="flex w-full items-center justify-center gap-1.5 rounded-lg bg-accent-soft px-2.5 py-1.5 text-[11.5px] font-semibold text-accent transition-colors hover:bg-accent hover:text-accent-fg"
+                className="flex w-full items-center justify-center gap-1.5 rounded-lg bg-accent-soft px-2.5 py-1.5 text-meta font-semibold text-accent transition-colors hover:bg-accent hover:text-accent-fg"
               >
                 <Scissors size={13} />
                 打开精剪时间轴
@@ -1225,18 +1225,18 @@ export const WorkflowNode = memo(function WorkflowNode(props: WorkflowNodeProps)
       {/* Inline Failure Banner + Retry (never hidden!) */}
       {hasError && (
         <div
-          className="flex items-start gap-1.5 px-2.5 py-[7px] border-t border-danger/30 bg-danger-soft"
+          className="flex items-start gap-1.5 px-2.5 py-[7px] border-t oc-callout-danger"
           role="alert"
           onPointerDown={stopProp}
         >
           <AlertCircle size={13} className="flex-none text-danger mt-0.5" />
-          <span className="min-w-0 flex-1 break-words text-[11px] leading-snug text-danger">
+          <span className="min-w-0 flex-1 break-words text-caption leading-snug text-danger">
             {node.lastError || "节点运行失败，请检查模型通道或上游输入"}
           </span>
           <button
             type="button"
             onClick={() => onRunNode(node.id, "single")}
-            className="inline-flex flex-none items-center gap-1 rounded-md bg-danger px-2 py-1 text-[10.5px] font-semibold text-danger-fg hover:opacity-90"
+            className="inline-flex flex-none items-center gap-1 rounded-md bg-danger px-2 py-1 text-caption font-semibold text-danger-fg hover:opacity-90"
           >
             <RotateCcw size={11} />
             重试
@@ -1295,7 +1295,7 @@ export const WorkflowNode = memo(function WorkflowNode(props: WorkflowNodeProps)
           onClick={() => onDeleteNode(node.id)}
           title="删除节点"
           aria-label={`删除 ${node.label}`}
-          className={`${WF_ACT_ICON} hover:bg-danger-soft hover:text-danger`}
+          className={`${WF_ACT_ICON} hover:bg-hover hover:text-danger`}
         >
           <Trash2 size={12} />
         </button>

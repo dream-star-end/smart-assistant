@@ -78,7 +78,7 @@ export function WorkflowPortDropMenu(props: WorkflowPortDropMenuProps) {
       onPointerDown={(e) => e.stopPropagation()}
     >
       <div className="flex items-center justify-between border-b border-border px-3 py-2">
-        <div className="flex items-center gap-1.5 text-[11.5px] font-semibold text-fg">
+        <div className="flex items-center gap-1.5 text-meta font-semibold text-fg">
           <span
             className="inline-block h-2.5 w-2.5 rounded-full"
             style={{ background: PORT_COLORS[sourcePortType] }}
@@ -111,14 +111,14 @@ export function WorkflowPortDropMenu(props: WorkflowPortDropMenuProps) {
               </span>
               <div className="min-w-0 flex-1">
                 <div className="flex items-center justify-between gap-1">
-                  <span className="truncate text-[12px] font-medium text-fg">
+                  <span className="truncate text-meta font-medium text-fg">
                     {item.spec.label}
                   </span>
-                  <span className="flex-none rounded bg-hover px-1 py-0.5 text-[10px] text-faint">
+                  <span className="flex-none rounded bg-hover px-1 py-0.5 text-micro text-faint">
                     → {item.targetPortLabel}
                   </span>
                 </div>
-                <p className="truncate text-[10.5px] text-faint">{item.spec.description}</p>
+                <p className="truncate text-caption text-faint">{item.spec.description}</p>
               </div>
             </button>
           );
@@ -226,7 +226,7 @@ export function WorkflowPaletteSidebar(props: WorkflowPaletteSidebarProps) {
         type="button"
         onClick={onToggleCollapsed}
         aria-label="展开工作流积木栏"
-        className="absolute top-3 left-3 z-[15] inline-flex items-center gap-0.5 h-[34px] px-2 rounded-[10px] border border-border-strong bg-surface text-fg shadow-soft cursor-pointer hover:bg-hover"
+        className="absolute top-3 left-3 z-[15] inline-flex items-center gap-0.5 h-[34px] px-2 rounded-lg border border-border-strong bg-surface text-fg shadow-soft cursor-pointer hover:bg-hover"
       >
         <Layers size={15} />
         <ChevronRight size={14} />
@@ -281,7 +281,7 @@ export function WorkflowPaletteSidebar(props: WorkflowPaletteSidebarProps) {
                 role="tab"
                 aria-selected={active}
                 onClick={() => setTab(id)}
-                className={`inline-flex items-center gap-1 rounded-md px-2 py-1 text-[11.5px] font-medium transition-colors ${
+                className={`inline-flex items-center gap-1 rounded-md px-2 py-1 text-meta font-medium transition-colors ${
                   active
                     ? "bg-accent-soft text-accent"
                     : "text-muted hover:bg-hover hover:text-fg"
@@ -309,7 +309,7 @@ export function WorkflowPaletteSidebar(props: WorkflowPaletteSidebarProps) {
           <div className="space-y-3">
             {groupedNodes.map((group) => (
               <section key={group.key} className="space-y-1">
-                <h4 className="px-1 text-[10.5px] font-semibold uppercase tracking-wider text-faint">
+                <h4 className="px-1 text-caption font-semibold uppercase tracking-wider text-faint">
                   {group.label}
                 </h4>
                 <div className="space-y-1">
@@ -325,17 +325,17 @@ export function WorkflowPaletteSidebar(props: WorkflowPaletteSidebarProps) {
                           e.dataTransfer.effectAllowed = "copy";
                         }}
                         onClick={() => onAddNode(spec.kind)}
-                        className="flex w-full items-center gap-2 px-[7px] py-1.5 rounded-[9px] border border-border bg-bg cursor-pointer transition-colors duration-150 hover:border-accent hover:bg-elevated"
+                        className="flex w-full items-center gap-2 px-[7px] py-1.5 rounded-md border border-border bg-bg cursor-pointer transition-colors duration-150 hover:border-accent hover:bg-elevated"
                         title={`${spec.description}（点击或拖入画布）`}
                       >
                         <span className="inline-flex h-6 w-6 flex-none items-center justify-center rounded-md bg-hover text-accent">
                           <Icon size={13} />
                         </span>
                         <div className="min-w-0 flex-1 text-left">
-                          <div className="truncate text-[12px] font-medium text-fg">
+                          <div className="truncate text-meta font-medium text-fg">
                             {spec.label}
                           </div>
-                          <div className="truncate text-[10px] text-faint">{spec.description}</div>
+                          <div className="truncate text-micro text-faint">{spec.description}</div>
                         </div>
                         <Plus size={12} className="flex-none text-faint" />
                       </button>
@@ -362,7 +362,7 @@ export function WorkflowPaletteSidebar(props: WorkflowPaletteSidebarProps) {
                   type="button"
                   disabled={uploading}
                   onClick={() => fileRef.current?.click()}
-                  className="flex w-full items-center justify-center gap-1.5 rounded-lg border border-dashed border-border-strong bg-bg/60 px-2.5 py-2 text-[12px] font-medium text-fg transition-colors hover:border-accent hover:text-accent disabled:opacity-50"
+                  className="flex w-full items-center justify-center gap-1.5 rounded-lg border border-dashed border-border-strong bg-bg/60 px-2.5 py-2 text-meta font-medium text-fg transition-colors hover:border-accent hover:text-accent disabled:opacity-50"
                 >
                   <Upload size={13} />
                   <span>{uploading ? "上传中…" : "上传图片 / 音频素材"}</span>
@@ -371,7 +371,7 @@ export function WorkflowPaletteSidebar(props: WorkflowPaletteSidebarProps) {
             )}
 
             {assets.length === 0 ? (
-              <p className="py-6 text-center text-[11.5px] text-faint">
+              <p className="py-6 text-center text-meta text-faint">
                 暂无项目素材，上传后点选即可生成素材节点
               </p>
             ) : (
@@ -395,7 +395,7 @@ export function WorkflowPaletteSidebar(props: WorkflowPaletteSidebarProps) {
                           asset.name,
                         )
                       }
-                      className="flex w-full items-center gap-2 px-[7px] py-1.5 rounded-[9px] border border-border bg-bg cursor-pointer transition-colors duration-150 hover:border-accent hover:bg-elevated"
+                      className="flex w-full items-center gap-2 px-[7px] py-1.5 rounded-md border border-border bg-bg cursor-pointer transition-colors duration-150 hover:border-accent hover:bg-elevated"
                     >
                       <div className="h-8 w-8 flex-none overflow-hidden rounded-md bg-sidebar flex items-center justify-center">
                         {preview ? (
@@ -405,10 +405,10 @@ export function WorkflowPaletteSidebar(props: WorkflowPaletteSidebarProps) {
                         )}
                       </div>
                       <div className="min-w-0 flex-1 text-left">
-                        <div className="truncate text-[12px] font-medium text-fg">
+                        <div className="truncate text-meta font-medium text-fg">
                           {asset.name}
                         </div>
-                        <div className="text-[10px] text-faint">{asset.kind}</div>
+                        <div className="text-micro text-faint">{asset.kind}</div>
                       </div>
                       <Plus size={12} className="flex-none text-faint" />
                     </button>
@@ -423,11 +423,11 @@ export function WorkflowPaletteSidebar(props: WorkflowPaletteSidebarProps) {
           <div className="space-y-2.5">
             {onSaveTemplate && (
               <div className="rounded-lg border border-border bg-bg/60 p-2 space-y-1.5">
-                <div className="text-[11px] font-medium text-muted">存当前画布为模板</div>
+                <div className="text-caption font-medium text-muted">存当前画布为模板</div>
                 <div className="flex items-center gap-1">
                   <input
                     type="text"
-                    className="h-7 px-[7px] rounded-[7px] border border-border-strong bg-bg text-fg text-[11.5px] outline-none focus:border-accent flex-1 min-w-0"
+                    className="h-7 px-[7px] rounded-sm border border-border-strong bg-bg text-fg text-meta outline-none focus:border-accent flex-1 min-w-0"
                     placeholder="输入模板名称…"
                     aria-label="模板名称"
                     value={tplName}
@@ -440,7 +440,7 @@ export function WorkflowPaletteSidebar(props: WorkflowPaletteSidebarProps) {
                     type="button"
                     disabled={!hasNodes || !tplName.trim() || savingTpl}
                     onClick={() => void handleSaveTemplate()}
-                    className="inline-flex h-7 items-center gap-1 rounded-md bg-accent px-2 text-[11px] font-medium text-accent-fg disabled:opacity-40"
+                    className="inline-flex h-7 items-center gap-1 rounded-md bg-accent px-2 text-caption font-medium text-accent-fg disabled:opacity-40"
                     title="保存当前画布为个人模板"
                   >
                     <BookmarkPlus size={12} />
@@ -451,7 +451,7 @@ export function WorkflowPaletteSidebar(props: WorkflowPaletteSidebarProps) {
             )}
 
             {templates.length === 0 ? (
-              <p className="py-6 text-center text-[11.5px] text-faint">暂无可用模板</p>
+              <p className="py-6 text-center text-meta text-faint">暂无可用模板</p>
             ) : (
               <div className="space-y-1.5">
                 {templates.map((tpl) => (
@@ -462,14 +462,14 @@ export function WorkflowPaletteSidebar(props: WorkflowPaletteSidebarProps) {
                     <div className="flex items-start justify-between gap-1">
                       <div className="min-w-0">
                         <div className="flex items-center gap-1">
-                          <span className="truncate text-[12px] font-semibold text-fg">
+                          <span className="truncate text-meta font-semibold text-fg">
                             {tpl.name}
                           </span>
-                          <span className="flex-none rounded bg-hover px-1 py-0.5 text-[9.5px] text-faint">
+                          <span className="flex-none rounded bg-hover px-1 py-0.5 text-micro text-faint">
                             {tpl.builtin ? "内置" : "自建"}
                           </span>
                         </div>
-                        <p className="mt-0.5 line-clamp-2 text-[10.5px] text-muted">
+                        <p className="mt-0.5 line-clamp-2 text-caption text-muted">
                           {tpl.description}
                         </p>
                       </div>
@@ -478,19 +478,19 @@ export function WorkflowPaletteSidebar(props: WorkflowPaletteSidebarProps) {
                           type="button"
                           onClick={() => void onDeleteTemplate(tpl.id)}
                           aria-label={`删除模板 ${tpl.name}`}
-                          className="rounded p-1 text-faint hover:bg-danger-soft hover:text-danger"
+                          className="rounded p-1 text-faint hover:bg-hover hover:text-danger"
                         >
                           <Trash2 size={12} />
                         </button>
                       )}
                     </div>
-                    <div className="flex items-center justify-between text-[10px] text-faint">
+                    <div className="flex items-center justify-between text-micro text-faint">
                       <span>{tpl.graph.nodes.length} 个节点</span>
                       {onApplyTemplate && (
                         <button
                           type="button"
                           onClick={() => void onApplyTemplate(tpl.id, true)}
-                          className="rounded-md bg-accent-soft px-2 py-0.5 text-[11px] font-medium text-accent hover:bg-accent hover:text-accent-fg"
+                          className="rounded-md bg-accent-soft px-2 py-0.5 text-caption font-medium text-accent hover:bg-accent hover:text-accent-fg"
                         >
                           一键套用
                         </button>
