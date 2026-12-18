@@ -1,0 +1,83 @@
+import { createHash } from 'node:crypto'
+import { problem } from './decision-client.mjs'
+
+const privateData = /密码|口令|身份[证證]|密钥|验证码|助记词|银行卡|password|passcode|private key|secret|\botp\b|\btoken\b|\bsk-[\w-]+|bearer\s|@|:\/\/|\d{7}/iu
+const privateRole = /secure|password|field|text|input|edit|value/i
+const valid = s => typeof s === 'string' && !!s.trim() && !privateData.test(s) && !/[\x00-\x1f\x7f\u202a-\u202e\u2066-\u2069]/u.test(s)
+const clean = value => valid(value) ? value.trim().slice(0, 100) : ''
+const guideWords = /你看着|我来填|别操作|不要动手|只(?:要|需要|想|需)?(?:教|标|说|指|圈|看|提示)|在哪|哪里|如何|怎么|教我|不要(?:点|动|操作)|别(?:点|动|操作)|\b(?:show|how|where|explain|do not click)\b/i
+export function describeGoal(input, guide = false) {
+  const values = []
+  const goal = input.trim().replace(/(?:输入|键入|打字|\btype\s*)\s*[:：]?\s*[“「"]([^”」"]+)[”」"]/gi,
+    (_, v) => { values.push(v); return '[本机文本]' })
+  if (!valid(goal) || goal.length > 1200 || values.length > 1 || (goal.includes('[本机文本]') && !values.length)) {
+    throw problem('请简短描述目标，不要包含凭证或私人信息；要输入的文字请用一对引号括起来')
+  }
+  if (values.some(v => privateData.test(v) || /[\x00-\x1f\x7f]/.test(v))) throw problem('敏感字段或多行内容请手动填写')
+  return { goal, literal: values[0], mode: guide || guideWords.test(goal) ? 'guide' : 'act' }
+}
+const hash = x => createHash('sha256').update(JSON.stringify(x)).digest('hex').slice(0,24)
+export const sameBox = (a,b) => ['x','y','width','height'].every(k => a?.[k] === b?.[k])
+export const sameNode = (a,b) => !!a && !!b && ['id','name','role','scope','enabled','checked','selected','focused'].every(k=>a[k]===b[k]) && sameBox(a,b)
+export const center = c => ({x:Math.round(c.x+c.width/2), y:Math.round(c.y+c.height/2)})
+export const frameId = obs => hash([obs.window.id,obs.window.title,obs.window.bounds,obs.controls.map(c=>[
+  c.id,c.role,c.name,c.scope,c.enabled,c.checked,c.selected,c.focused,c.x,c.y,c.width,c.height,
+])])
+const nodes = obs => obs.controls.filter(x => clean(x.name) && !privateRole.test(x.role) && !x.secure && x.width>0 && x.height>0)
+const attrs = ['checked','enabled','selected','focused']
+export function snapshot(obs, goal, cursor, offset=0) {
+  const app = clean(obs.window.app) || '应用'
+  const list = nodes(obs)
+  const rank = c => Number(goal.includes(c.name))*(4+Math.min(c.name.length,100)/101) + Number(!!c.focused)*2 + Number(!!c.selected)
+  list.sort((a,b)=>rank(b)-rank(a))
+  let size=0
+  const refs = new Map(), controls=[], windows=[]
+  const scene={app,controls,windows,partial:!!obs.partial}
+  for(const c of list.slice(offset)){
+    const ref='c'+(controls.length+1)
+    if (controls.length>=48) break
+    if (!c.id) continue
+    const item={ref,name:clean(c.name),role:clean(c.role).slice(0,32)||'control'}
+    const scope=clean(c.scope)
+    if(scope)item.scope=scope
+    for(const k of attrs) if(typeof c[k]==='boolean') item[k]=c[k]
+    if (list.some(x=>x!==c&&x.name===c.name)) item.at=[Math.round(c.x),Math.round(c.y)]
+    size+=JSON.stringify(item).length+1
+    if(size>3000)break
+    controls.push(item);refs.set(ref,c)
+    if(cursor && cursor.x>=c.x && cursor.x<c.x+c.width && cursor.y>=c.y && cursor.y<c.y+c.height) scene.pointer=ref
+  }
+  scene.partial ||= offset>0 || controls.length<obs.controls.length
+  const all=obs.windows??[]
+  for(const w of all){
+    if(windows.length>=10)break
+    const name=clean(w.app)
+    if(!name||!w.id||w.id===obs.window.id||all.some(x=>x.id!==w.id && x.app===w.app))continue
+    const ref='w'+(windows.length+1)
+    windows.push({ref,name,role:'window'})
+    refs.set(ref,w)
+  }
+  const next=offset+controls.length
+  return {scene,refs,frame:frameId(obs),next:next>offset && next<list.length ? next : null}
+}
+export function summarize(scene) {
+  return [scene.app,...scene.controls.map(c=>[c.scope,c.name,
+    ...attrs.filter(k=>c[k]!==undefined).map(k=>k+'='+c[k])].filter(Boolean).join('/'))].join(' | ').slice(0,480)
+}
+export function delta(before,after) {
+  const list=o=>nodes(o).map(c=>[clean(c.scope),clean(c.name),...attrs.filter(k=>c[k]!==undefined).map(k=>k+'='+c[k])].filter(Boolean).join('/'))
+  const a=list(before),b=list(after)
+  return JSON.stringify({added:b.filter(x=>!a.includes(x)).slice(0,4),removed:a.filter(x=>!b.includes(x)).slice(0,4)}).slice(0,180)
+}
+export function matchExpectation(expect,before,after) {
+  if(!expect||expect.kind==='changed')return frameId(before)!==frameId(after)
+  const label=expect.label
+  if(!label)return false
+  if(expect.kind==='app')return after.window.app===label
+  const found=nodes(after).filter(c=>c.name===label)
+  if(expect.kind==='absent')return !after.partial&&!found.length&&nodes(before).some(c=>c.name===label)
+  if(expect.kind==='present')return found.length>0
+  if(found.length!==1)return false
+  if(expect.kind==='unchecked')return found[0].checked===false
+  return ['checked','selected','focused'].includes(expect.kind)&&found[0][expect.kind]===true
+}

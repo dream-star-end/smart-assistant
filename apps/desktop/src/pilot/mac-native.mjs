@@ -87,7 +87,9 @@ function application(pid) {
 function windowInfo(app, win) {
   const title = text(win, 'AXTitle')
   const identity = hash([text(win, 'AXIdentifier'), title, geometry(win)])
-  return { id: app.pid + ':' + identity, title: title.slice(0, 160), app: app.name }
+  const box = geometry(win)
+  return { id: app.pid + ':' + identity, title: title.slice(0, 160), app: app.name,
+    bounds: box ? { x: box[0], y: box[1], width: box[2], height: box[3] } : null }
 }
 function current(req) {
   const pid = frontPid()
@@ -118,7 +120,13 @@ function describe(el, path, role) {
   const rect = geometry(el)
   if (!rect) return null
   const key = hash([role, text(el, 'AXIdentifier'), name, rect])
-  return { id: path + ':' + key, name: name.slice(0, 128), role: roles[role],
+  const toggle = (role === 'AXCheckBox' || role === 'AXRadioButton' || role === 'AXSwitch') ? attr(el, 'AXValue') : null
+  const selected = attr(el, 'AXSelected')
+  const focused = attr(el, 'AXFocused')
+  return { enabled: enabled ? !!enabled.js : undefined,
+    checked: toggle && (toggle.js === 1 || toggle.js === 0 || typeof toggle.js === 'boolean') ? !!toggle.js : undefined,
+    focused: focused ? !!focused.js : undefined, selected: selected ? !!selected.js : undefined,
+    id: path + ':' + key, name: name.slice(0, 128), role: roles[role],
     x: rect[0], y: rect[1], width: rect[2], height: rect[3] }
 }
 function tree(ctx) {
@@ -127,11 +135,14 @@ function tree(ctx) {
   const menu = attr(ctx.app.root, 'AXMenuBar')
   if (menu) queue.push([menu, 'm'])
   const controls = []
+  let protectedInput = false, visited = 0
   const until = Date.now() + 1200
   for (let i = 0; i < queue.length && controls.length < 120 && Date.now() < until; i++) {
+    visited++
     const el = queue[i][0], path = queue[i][1]
     const role = text(el, 'AXRole')
     if (!role || active(el, 'AXHidden')) continue
+    if (role === 'AXSecureTextField' || secret(el)) { protectedInput = true; continue }
     if (roles[role]) {
       const item = describe(el, path, role)
       if (item && (path[0] === 'm' || !box || (item.x < box[0] + box[2] && item.x + item.width > box[0] &&
@@ -139,16 +150,15 @@ function tree(ctx) {
       if ((role !== 'AXMenuBarItem' && role !== 'AXMenuItem') || !active(el, 'AXSelected')) continue
     }
     if (role === 'AXStaticText' || role === 'AXImage' || role === 'AXSecureTextField') continue
-    if (!roles[role] && secret(el)) continue
     if (queue.length >= 480) continue
     const children = list(el, 'AXChildren', Math.min(96, 480 - queue.length))
     for (let j = 0; j < children.length; j++) queue.push([children[j], path + '.' + j])
   }
-  return controls
+  return { controls: controls, protectedInput: protectedInput, partial: visited < queue.length || queue.length >= 480 }
 }
 function observe(req) {
   const ctx = current(req)
-  const controls = tree(ctx)
+  const scan = tree(ctx), controls = scan.controls
   const windows = [ctx.info]
   const until = Date.now() + 550
   for (const item of $.NSWorkspace.sharedWorkspace.runningApplications.js) {
@@ -161,7 +171,11 @@ function observe(req) {
     }
   }
   checkWindow(ctx)
-  return { window: ctx.info, controls: controls, windows: windows }
+  let activity
+  try {
+    activity = [1, 3, 6, 10, 22].map(t => Number($.CGEventSourceCounterForEventType(0, t))).join(':')
+  } catch (_) {}
+  return { window: ctx.info, controls: controls, windows: windows, protectedInput: scan.protectedInput, partial: scan.partial || controls.length >= 120, activity: activity }
 }
 function findTarget(ctx, id) {
   const path = id.split(':')[0], nodes = path.split('.')

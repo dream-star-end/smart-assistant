@@ -1,5 +1,8 @@
 import { setTimeout as delay } from 'node:timers/promises'
 import { parseIntent, matchControls, isStop } from './intent.mjs'
+import { newMission, runAgent } from './agent-loop.mjs'
+import { pilotLimit } from './limits.mjs'
+import { frameId } from './scene.mjs'
 import { parseExcel } from './excel.mjs'
 import { launchApp, parseLaunch } from './launch.mjs'
 import { recipe, validName } from './workflows.mjs'
@@ -46,8 +49,10 @@ function windowsFor(obs, app) {
 // Desktop actions are serialized. A newer instruction can invalidate planning,
 // a native decision or a sleeping step, even if the provider ignores AbortSignal.
 export function createPilotSession({ driver, plan, update, paint, store, confirm,
+  decide, capture, checkpoint, cursor, trace,
   beforeObserve = async () => {}, beforeAct = () => {}, wait = waitDefault, platform = process.platform, launch = launchApp }) {
   let active, passive, lastWindow, selection, pending, paused, disposed = false
+  let mission, revision = 0
   let recording, lastExcel, lastSteps = [], history = [], counter = 0, visible = []
   const emit = state => { if (!disposed) update(state) }
   function draw(marks = []) {
@@ -65,6 +70,7 @@ export function createPilotSession({ driver, plan, update, paint, store, confirm
         paused = { steps: active.rest, windowId: active.bound }
       }
       active.abort.abort()
+      if (active.agent) driver.stop()
       active = undefined
     }
     if (passive) {
@@ -76,8 +82,10 @@ export function createPilotSession({ driver, plan, update, paint, store, confirm
     interrupt(true)
     recording = undefined
     driver.stop()
+    if (mission?.pending) message = '已停止，末步可能已生效，请核对结果'
+    if (mission) mission.question = false
     clearSelection()
-    emit({ phase: 'paused', message, choices: [], level: 0, transcript: '' })
+    emit({ phase: 'paused', message, choices: [], canContinue:false, level: 0, transcript: '' })
   }
   async function refresh() {
     if (disposed || active || passive) return
@@ -90,7 +98,8 @@ export function createPilotSession({ driver, plan, update, paint, store, confirm
       const target = label(obs.window.app)
       if (!selection) return emit({ target })
       const items = selection.items.map(item => obs.controls.find(c => same(c, item)))
-      if (obs.window.id !== selection.windowId || items.some(c => !c)) {
+      if (selection.frame && frameId(obs) === selection.frame) return
+      if (selection.frame || obs.window.id !== selection.windowId || items.some(c => !c)) {
         clearSelection()
         return emit({ target, choices: [], message: '界面已变化，请重新选择' })
       }
@@ -105,7 +114,7 @@ export function createPilotSession({ driver, plan, update, paint, store, confirm
       if (passive === reading) passive = undefined
     }
   }
-  async function run(input, choiceId) {
+  async function run(input, choiceId, options = {}) {
     const text = typeof input === 'string' ? input.trim() : ''
     if (disposed || (!text && !choiceId)) return
     if (!choiceId && isStop(text)) return stop()
@@ -113,23 +122,49 @@ export function createPilotSession({ driver, plan, update, paint, store, confirm
     if (choiceId && !choice) return
     const continuation = choice ? pending : null
     const prior = selection
+    const resume = options.agent && mission && !mission.pending && !mission.verified &&
+      (mission.question || active?.agent || /^(?:继续|接着|改成|改为|不对|换成)/.test(text))
     interrupt()
     clearSelection()
     const turn = active = { abort: new AbortController() }
     const signal = turn.abort.signal
     const check = () => signal.throwIfAborted()
     const done = message => emit({ phase: 'done', message, choices: [], transcript: '' })
-    const read = async () => {
-      await beforeObserve(lastWindow, signal)
-      check()
-      const obs = await driver.observe({ signal })
-      check()
+    const read = async (sig = signal) => {
+      await beforeObserve(lastWindow, sig)
+      sig.throwIfAborted()
+      const obs = await driver.observe({ signal:sig })
+      sig.throwIfAborted()
       lastWindow = obs.window.id
       emit({ target: label(obs.window.app) })
       return obs
     }
     emit({ phase: 'thinking', transcript: '', level: 0, choices: [], message: '正在定位…' })
     try {
+      if (options.agent && !choiceId) {
+        if (!decide) throw safeError('通用代理不可用')
+        turn.agent = true
+        paused = lastExcel = recording = undefined
+        lastSteps = []
+        if (resume && (mission.seq>=pilotLimit('desktop.pilot.decisions') || mission.remaining===0)) {
+          await checkpoint?.clear(mission.task)
+          check()
+          mission.task = newMission(text,options.guide,revision+1).task
+          mission.seq = 0
+          mission.remaining = undefined
+        }
+        const current = mission = newMission(text,options.guide,++revision,resume ? mission : undefined)
+        current.question = false
+        await runAgent({mission:current,signal,read,decide,driver,beforeAct,confirm,capture,
+          checkpoint,cursor,emit,draw,wait,trace,track:(obs,items)=>{
+            selection = {windowId:obs.window.id,items,frame:frameId(obs)}
+          }})
+        check()
+        if (current.verified) lastSteps = recipe(current.actions) ?? []
+        return
+      }
+      mission = undefined
+      emit({goal:'',progress:null,canContinue:false})
       let steps = continuation?.steps ?? parseIntent(text)
       if (!continuation && /^(开始录制流程|开始录制工作流|start recording workflow)[。!！]?$/i.test(text)) {
         recording = []
@@ -328,6 +363,10 @@ export function createPilotSession({ driver, plan, update, paint, store, confirm
       done(advice && steps.every(s => s.type === 'mark') ? advice : result)
     } catch (e) {
       if (!signal.aborted) {
+        if (turn.agent && mission) {
+          emit({progress:{seq:mission.seq,max:pilotLimit('desktop.pilot.decisions'),count:mission.count,
+            usage:{...mission.usage},ms:pilotLimit('desktop.pilot.active_ms')-(mission.remaining??0)}})
+        }
         const progress = turn.total && turn.finished ? '已完成 ' + turn.finished + ' 步。' : ''
         emit({ phase: 'error', message: progress + errorMessage(e), choices: [] })
       }
@@ -340,7 +379,19 @@ export function createPilotSession({ driver, plan, update, paint, store, confirm
     get tracking() { return !!selection },
     get busy() { return !!active },
     select: id => run('', id),
-    async list() { try { emit({ workflows: await store.list() }) } catch { emit({ message: '无法读取本机流程' }) } },
+    async list() {
+      try {
+        emit({workflows:await store.list()})
+        const row=await checkpoint?.read()
+        if (row && !active && !mission) emit({phase:'paused',message:'上次已回读 '+row.count+' 步'+
+          (row.pending?'，最后一步结果未知':'')+'。请先核对；不会自动续办。'})
+      } catch {emit({message:'无法读取本机流程或恢复记录'})}
+    },
+    async remember(name) {
+      if (active || !validName(name) || !mission?.verified || !recipe(lastSteps)) return emit({message:'只有已核验且不含输入文字、坐标的步骤可保存'})
+      try { emit({workflows:await store.save(name,lastSteps),message:'已保存至本机工作流'}) }
+      catch (e) { emit({message:errorMessage(e)}) }
+    },
     async forget(name) {
       try { emit({ workflows: await store.forget(name) }) }
       catch { emit({ message: '删除流程失败' }) }

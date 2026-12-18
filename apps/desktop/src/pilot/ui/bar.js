@@ -17,6 +17,9 @@ function theme() {
 scheme.addEventListener('change', theme)
 theme()
 
+for (const el of byId('modes').querySelectorAll('button')) {
+  el.addEventListener('click', () => { panels(false); bridge.mode(el.dataset.mode) })
+}
 let active = false
 let composing = false
 let height = 0
@@ -164,12 +167,27 @@ function paintLevel(level) {
     rect.setAttribute('y', (16 - h) / 2)
   }
 }
-function render({ phase, voiceMode, transcribing, message, transcript, level, hotkey, stopHotkey, workflows = [], choices = [], target, voiceAvailable, continuous }) {
+function render({ agent, guide, goal, progress, canContinue, phase, voiceMode, transcribing, message, transcript, level, hotkey, stopHotkey, workflows = [], choices = [], target, voiceAvailable, continuous }) {
   const listening = phase === 'listening'
   if (listening) paintLevel(level)
-  const key = JSON.stringify([phase, voiceMode, transcribing, message, transcript, hotkey, stopHotkey, workflows, choices, target, voiceAvailable, continuous])
+  const key = JSON.stringify([agent, guide, goal, progress, canContinue, phase, voiceMode, transcribing, message, transcript, hotkey, stopHotkey, workflows, choices, target, voiceAvailable, continuous])
   if (lastView === key) return
   lastView = key
+  const mode = !agent ? 'legacy' : guide ? 'guide' : 'agent'
+  for (const el of byId('modes').querySelectorAll('button')) {
+    el.setAttribute('aria-pressed', String(el.dataset.mode === mode))
+  }
+  byId('brand').textContent = !agent ? '从简 Pilot' : guide ? '只指引' : 'Astra Low'
+  byId('mission').hidden = !agent || !goal
+  byId('goal').textContent = goal || ''
+  byId('goal').title = goal || ''
+  const u = progress?.usage
+  byId('cost').textContent = u ? [progress.seq+'/'+progress.max+' 次决策',progress.count+' 步',
+    (u.input+u.output).toLocaleString()+' tokens', (progress.ms/1000).toFixed(1)+' 秒',
+    progress.warning ? '接近预算' : ''].filter(Boolean).join(' · ') : ''
+  byId('cost').title = u ? '输入 '+u.input+'（缓存 '+u.cached+'） · 输出 '+u.output+'（推理 '+u.reasoning+'）' : ''
+  for (const el of library.querySelectorAll('#examples,.samples,#quota,#record,#workflows')) el.hidden = !!agent
+  byId('save').hidden = !!guide
   active = listening || phase === 'thinking' || phase === 'acting' || choices.length > 0
   byId('pilot').dataset.phase = phase
   byId('phase').textContent = listening
@@ -196,7 +214,7 @@ function render({ phase, voiceMode, transcribing, message, transcript, level, ho
   voice.title = listening ? '说完了，发送语音' : voice.disabled ? '语音暂不可用，请输入指令' : '开始说话'
   voice.setAttribute('aria-label', voice.title)
   command.placeholder = listening ? '说完稍停，或点勾发送' : active ? '可以随时补充或改口' :
-    voice.disabled ? '输入指令，按回车发送' : '输入指令，或点麦克风说话'
+    canContinue ? '直接回答或补充要求' : agent ? '说出目标，或输入后回车' : voice.disabled ? '输入指令，按回车发送' : '输入指令，或点麦克风说话'
   renderLists(choices, workflows)
   panels(!active && !library.hidden)
 }

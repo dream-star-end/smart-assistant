@@ -24,6 +24,7 @@ import {
   powerMonitor,
   protocol,
   safeStorage,
+  desktopCapturer,
   screen,
   session,
   shell,
@@ -3163,7 +3164,7 @@ if (!hasSingleInstanceLock) {
       }
       if (process.platform === 'win32' || process.platform === 'darwin') {
         pilot = createPilotController(
-          { BrowserWindow, screen, ipcMain, dialog, powerMonitor, globalShortcut, session, safeStorage },
+          { BrowserWindow, screen, ipcMain, dialog, powerMonitor, globalShortcut, session, safeStorage, desktopCapturer },
           {
             getRoot: localAccountRoot,
             getAuth: async () => {

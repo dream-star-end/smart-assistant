@@ -51,6 +51,9 @@ public static partial class PilotWindows {
     [DllImport("user32.dll")] static extern IntPtr GetAncestor(IntPtr hwnd, uint flag);
     [DllImport("user32.dll")] static extern bool SetCursorPos(int x, int y);
     [DllImport("user32.dll")] static extern bool GetCursorPos(out Point point);
+    [StructLayout(LayoutKind.Sequential)] struct LastInput { public uint Size, Time; }
+    [DllImport("user32.dll")] static extern bool GetLastInputInfo(ref LastInput info);
+    [DllImport("dwmapi.dll", EntryPoint="DwmGetWindowAttribute")] static extern int DwmFrame(IntPtr hwnd, int flag, out Rect value, int length);
     [DllImport("user32.dll")] static extern bool GetWindowRect(IntPtr hwnd, out Rect bounds);
     [DllImport("user32.dll")] static extern uint SendInput(uint count, Input[] inputs, int size);
     [DllImport("user32.dll")] static extern short GetAsyncKeyState(int key);
@@ -82,7 +85,10 @@ public static partial class PilotWindows {
         catch (ArgumentException) { /* The window closed during enumeration. */ }
         catch (InvalidOperationException) {}
         catch (System.ComponentModel.Win32Exception) { /* A protected process may not have a readable name. */ }
-        return new { id = id, title = title.ToString(), app = app };
+        Rect r;
+        if (DwmFrame(hwnd, 9, out r, Marshal.SizeOf(typeof(Rect))) != 0) GetWindowRect(hwnd, out r);
+        return new { id = id, title = title.ToString(), app = app,
+            bounds = new { x = r.Left, y = r.Top, width = r.Right-r.Left, height = r.Bottom-r.Top } };
     }
 
     static readonly ControlType[] Roles = {
@@ -96,10 +102,14 @@ public static partial class PilotWindows {
 
     // Fetch properties together rather than doing a separate COM round trip per
     // field. Do not ask for values, document text, or password field contents.
+    static bool protectedInput;
     static List<object> ReadControls(IntPtr hwnd, Request req) {
         var result = new List<object>();
         var root = AutomationElement.FromHandle(hwnd);
         if (root == null) return result;
+        protectedInput = root.FindFirst(TreeScope.Descendants, new AndCondition(
+            new PropertyCondition(AutomationElement.IsPasswordProperty, true),
+            new PropertyCondition(AutomationElement.IsOffscreenProperty, false))) != null;
         var roles = Array.ConvertAll<ControlType, Condition>(Roles,
             role => new PropertyCondition(AutomationElement.ControlTypeProperty, role));
         var filter = new AndCondition(new OrCondition(roles),
@@ -110,6 +120,10 @@ public static partial class PilotWindows {
         cache.Add(AutomationElement.ControlTypeProperty);
         cache.Add(AutomationElement.BoundingRectangleProperty);
         cache.Add(AutomationElement.ProcessIdProperty);
+        cache.Add(AutomationElement.IsEnabledProperty);
+        cache.Add(AutomationElement.HasKeyboardFocusProperty);
+        cache.Add(TogglePattern.ToggleStateProperty);
+        cache.Add(SelectionItemPattern.IsSelectedProperty);
         using (cache.Activate()) {
             foreach (AutomationElement el in root.FindAll(TreeScope.Descendants, filter)) {
                 if (stopped || result.Count >= 200) break;
@@ -121,7 +135,13 @@ public static partial class PilotWindows {
                     var id = ElementId(el);
                     if (controls.ContainsKey(id)) continue;
                     controls.Add(id, el);
-                    result.Add(new { id = id, name = c.Name.Trim(),
+                    var toggle = el.GetCachedPropertyValue(TogglePattern.ToggleStateProperty, true);
+                    var selection = el.GetCachedPropertyValue(SelectionItemPattern.IsSelectedProperty, true);
+                    bool? toggled = null;
+                    if (toggle is ToggleState && (ToggleState)toggle != ToggleState.Indeterminate)
+                        toggled = (ToggleState)toggle == ToggleState.On;
+                    result.Add(new { id = id, name = c.Name.Trim(), enabled = c.IsEnabled, focused = c.HasKeyboardFocus,
+                        @checked = toggled, selected = selection is bool ? (bool?)selection : null,
                         role = c.ControlType.ProgrammaticName.Substring("ControlType.".Length).ToLowerInvariant(),
                         x = (int)Math.Round(r.X), y = (int)Math.Round(r.Y),
                         width = (int)Math.Round(r.Width), height = (int)Math.Round(r.Height) });
@@ -153,6 +173,7 @@ public static partial class PilotWindows {
         }, IntPtr.Zero);
         var window = Describe(hwnd, id);
         List<object> entries;
+        protectedInput = true;
         try { entries = ReadControls(hwnd, req); }
         catch (ElementNotAvailableException) { throw new Failure("PILOT_WINDOW_CHANGED"); }
         catch (COMException) { controls.Clear(); entries = new List<object>(); }
@@ -161,7 +182,10 @@ public static partial class PilotWindows {
         if (stopped || WindowId(GetForegroundWindow(), req.excludePid) != id)
             throw new Failure("PILOT_WINDOW_CHANGED");
         observed = id;
-        return new { window = window, controls = entries, windows = list };
+        LastInput input = new LastInput { Size = (uint)Marshal.SizeOf(typeof(LastInput)) };
+        uint? activity = GetLastInputInfo(ref input) ? (uint?)input.Time : null;
+        return new { window = window, controls = entries, windows = list, activity = activity,
+            protectedInput = protectedInput, partial = entries.Count == 0 || entries.Count >= 200 || list.Count >= 80 };
     }
 
     static IntPtr Front(Request req) {

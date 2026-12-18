@@ -61,7 +61,7 @@ if (process.env.PILOT_CHROMIUM) {
         onOverlay(cb) { window.paint = cb },
         onState(cb) { window.pushState = cb },
       }
-      for (const key of ['stop', 'send', 'voice', 'close', 'resize', 'drag', 'select', 'forget', 'continuous']) {
+      for (const key of ['stop', 'send', 'voice', 'close', 'resize', 'drag', 'select', 'forget', 'continuous', 'mode']) {
         window.pilot[key] = (...args) => window.actions.push([key, ...args])
       }
     })
@@ -75,6 +75,13 @@ if (process.env.PILOT_CHROMIUM) {
     await page.click('#voice')
     await last('voice')
     await page.setViewportSize({ width: 460, height: 420 })
+    await page.click('#more')
+    await page.click('button[data-mode=guide]')
+    await last('mode','guide')
+    await state({phase:'thinking',agent:true,guide:true,goal:'设置在哪里',message:'正在定位',
+      progress:{seq:1,max:12,count:0,ms:230,usage:{input:200,output:35,cached:0,reasoning:10}}})
+    assert.match(await page.locator('#cost').innerText(),/235 tokens/)
+    assert.equal(await page.locator('#brand').innerText(),'只指引')
     await state({ phase: 'listening', voiceMode: 'live', transcript: '圈出搜索框', level: 0.9 })
     assert.equal(await page.locator('#phase').innerText(), '实时听写')
     assert.ok(await page.isVisible('#meter'))

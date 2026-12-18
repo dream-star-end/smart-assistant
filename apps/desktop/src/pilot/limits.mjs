@@ -1,6 +1,16 @@
 // The packaged standalone Electron main process has no Node workspace packages.
 // Keep transport bounds named and inspectable independently of the web gateway.
 export const pilotLimits = Object.freeze({
+  // limit-registered: desktop.pilot.decisions
+  'desktop.pilot.decisions': Object.freeze({
+    value: 12, unit:'calls', owner:'desktop-pilot', tier:'L2_budget',
+    rationale:'Limit decisions per active task.', onHit:'fail_loud',
+  }),
+  // limit-registered: desktop.pilot.active_ms
+  'desktop.pilot.active_ms': Object.freeze({
+    value: 90_000, unit:'ms', owner:'desktop-pilot', tier:'L2_budget',
+    rationale:'Bound active execution excluding human wait.', onHit:'fail_loud',
+  }),
   // limit-registered: desktop.pilot.voice.pending_bytes
   'desktop.pilot.voice.pending_bytes': Object.freeze({
     value: 1024 * 1024, unit: 'bytes', owner: 'desktop-pilot', tier: 'L0_physical',
