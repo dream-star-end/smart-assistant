@@ -616,7 +616,7 @@ selfhost_docker_container_running() { # <container_id_or_name>
   [[ "$out" == "true" ]]
 }
 
-# Prints 9 columns (backwards-compatible with legacy 6-column test mocks):
+# Prints ten fields including drift count; physical handoff evidence stays local.
 #   non_acc|total_acc|cand_surv_acc|rem_bind_strict|block_j_strict|cand_refs|rem_bind_v4_cand|rem_j_v4_cand|rem_v4_refs
 # Matches packages/commercial/src/ws/containerLinkEndpoint.ts:13-33:
 #   - ac.bound_ip IS NOT NULL AND host(ac.bound_ip) <> ''
@@ -626,6 +626,7 @@ selfhost_docker_container_running() { # <container_id_or_name>
 selfhost_query_tiered_idle_pg() {
   local meta_row has_rab="false" has_ac="false" has_ch="false" has_rab_v4="false" has_rab_proto="false" has_rfj_4state="false"
   local has_rab_session_key="false" has_td_session="false" has_drift_runs="false" drift_count="0"
+  local has_handoff="false" handoff_sql="NULL::text" raw_row removed_refs
   local host_cond="ac.host_uuid IS NULL" local_ac_cte="" open_rab_cte="" rfj_open_cond="" rfj_v4_cond="FALSE"
   meta_row="$(psql_as_postgres -d "dbname=$PG_DB connect_timeout=5" -qAt -c "
 BEGIN READ ONLY;
@@ -653,12 +654,21 @@ SELECT
   )::text,
   EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'remote_agent_bindings' AND column_name = 'session_key')::text,
   EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'turn_dispatches' AND column_name = 'session_id')::text,
-  (to_regclass('public.remote_driver_verification_runs') IS NOT NULL)::text;
+  (to_regclass('public.remote_driver_verification_runs') IS NOT NULL)::text,
+  (to_regclass('public.client_session_turn_tapes') IS NOT NULL
+    AND to_regclass('public.turn_tape_settlement_jobs') IS NOT NULL
+    AND to_regclass('public.turn_recovery_jobs') IS NOT NULL)::text;
 COMMIT;" 2>/dev/null || printf 'err')"
-  IFS='|' read -r has_rab has_ac has_ch has_rab_v4 has_rab_proto has_rfj_4state has_rab_session_key has_td_session has_drift_runs <<<"$meta_row"
-  for _b in "$has_rab" "$has_ac" "$has_ch" "$has_rab_v4" "$has_rab_proto" "$has_rfj_4state" "$has_rab_session_key" "$has_td_session" "$has_drift_runs"; do
+  IFS='|' read -r has_rab has_ac has_ch has_rab_v4 has_rab_proto has_rfj_4state has_rab_session_key has_td_session has_drift_runs has_handoff <<<"$meta_row"
+  for _b in "$has_rab" "$has_ac" "$has_ch" "$has_rab_v4" "$has_rab_proto" "$has_rfj_4state" "$has_rab_session_key" "$has_td_session" "$has_drift_runs" "$has_handoff"; do
     [[ "$_b" == "true" || "$_b" == "false" ]] || return 1
   done
+
+  if [[ "$has_handoff" == true && "$has_ac" == true && "$has_ch" == true && "$has_td_session" == true ]]; then
+    # shellcheck source=scripts/lib/v5-selfhost-fenced-accounting.sh
+    source "${_SELFHOST_DS_LIB_DIR}/lib/v5-selfhost-fenced-accounting.sh" || return 1
+    handoff_sql="$(selfhost_manual_handoff_sql)" || return 1
+  fi
 
   # Legacy leaders cannot report verifier work in cutover-readiness. These
   # process-local workers do not survive handoff via the independent relay.
@@ -766,7 +776,7 @@ COMMIT;" 2>/dev/null || printf 'err')"
     rfj_open_cond="j.state NOT IN ('aborted', 'committed')"
   fi
 
-  psql_as_postgres -d "dbname=$PG_DB connect_timeout=5" -qAt -c "
+  raw_row="$(psql_as_postgres -d "dbname=$PG_DB connect_timeout=5" -qAt -c "
 BEGIN READ ONLY;
 SET LOCAL statement_timeout = '5s';
 SET LOCAL jit = off;
@@ -774,7 +784,7 @@ WITH local_ac AS MATERIALIZED (
   ${local_ac_cte}
 ),
 open_dispatches AS MATERIALIZED (
-  SELECT d.dispatch_id, d.user_id, d.status,
+  SELECT d.dispatch_id, d.user_id, d.status, d.agent_container_id,
          COALESCE(d.status = 'accepted' AND d.runtime_kind = 'docker' AND d.agent_container_id IS NOT NULL AND lac.id IS NOT NULL, FALSE) AS is_survivable,
          lac.ref AS container_ref
     FROM turn_dispatches d
@@ -795,7 +805,8 @@ open_rfj AS MATERIALIZED (
            END
          ) AS eff_dispatch_id,
          (j.ctx ? 'remoteNativeBillingRecovery') AS has_rem_recovery,
-         (${rfj_v4_cond}) AS is_v4_surv
+         (${rfj_v4_cond}) AS is_v4_surv,
+         (${handoff_sql}) AS handoff_ref
     FROM request_finalize_journal j
    WHERE ${rfj_open_cond}
 )
@@ -805,7 +816,7 @@ SELECT
   (SELECT count(*) FROM open_dispatches WHERE is_survivable IS TRUE),
   (SELECT count(*) FROM open_rab WHERE is_v4_surv IS NOT TRUE),
   (SELECT count(*) FROM open_rfj j
-    WHERE j.is_v4_surv IS NOT TRUE
+    WHERE j.is_v4_surv IS NOT TRUE AND j.handoff_ref IS NULL
       AND NOT EXISTS (
         SELECT 1 FROM turn_dispatches d
          WHERE d.dispatch_id = j.eff_dispatch_id
@@ -822,8 +833,19 @@ SELECT
   concat_ws(',',
     NULLIF(COALESCE((SELECT string_agg(container_ref, ',') FROM open_rab WHERE is_v4_surv IS TRUE), ''), ''),
     NULLIF(COALESCE((SELECT string_agg(d.container_ref, ',') FROM open_rfj j JOIN open_dispatches d ON d.dispatch_id = j.dispatch_id WHERE j.is_v4_surv IS TRUE AND d.is_survivable IS TRUE), ''), '')),
-  ${drift_count};
-COMMIT;"
+  ${drift_count},
+  COALESCE((SELECT string_agg(DISTINCT handoff_ref, ',') FROM open_rfj),'');
+COMMIT;")" || return 1
+  [[ "$raw_row" != *$'\n'* && "$raw_row" =~ ^([^\|]*\|){10}[^\|]*$ ]] || return 1
+  removed_refs="${raw_row##*|}"
+  if [[ -n "$removed_refs" ]]; then
+    selfhost_prove_handoff_containers_removed "$removed_refs" || {
+      echo 'capacity: fenced accounting handoff lacks local container removal proof' >&2
+      return 1
+    }
+    echo 'capacity: verified fenced accounting handoff; unresolved billing remains held' >&2
+  fi
+  printf '%s\n' "${raw_row%|*}"
 }
 
 # Evaluates PG tiered snapshot + local Docker Running check (legacy 6/9 columns or 10 with drift count).

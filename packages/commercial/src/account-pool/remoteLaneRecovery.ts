@@ -45,11 +45,18 @@ export async function proveRemoteLaneContainerStopped(dockerId: string): Promise
   need(rows.length === 1 && rows[0].Id === dockerId && rows[0].State.Running === false && rows[0].State.Restarting === false
     && rows[0].State.Pid === 0 && ['exited','dead','created'].includes(rows[0].State.Status))
 }
-export async function reconcileRemoteLane(pool: Pool, operationId: string, generation: string,
-  fixtures: RecoveryProofFixtures = {}): Promise<void> {
+export async function reconcileRemoteLane(pool: Pick<Pool, 'query'>, operationId: string, generation: string,
+  fixtures: RecoveryProofFixtures = {},
+  // Automatic recovery pins the exact v4 row and rechecks eligibility in a short
+  // transaction on this connection AFTER both external proofs, never during SSH.
+  automaticV4?: { rowVersion: string; beforeRelease: () => Promise<void> }): Promise<void> {
   need(/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(operationId) && /^[1-9][0-9]{0,15}$/.test(generation))
-  const row = (await pool.query(`SELECT * FROM remote_agent_bindings WHERE operation_id=$1 AND generation=$2`,[operationId,generation])).rows[0]
+  const readBinding = automaticV4
+    ? 'SELECT *, xmin::text AS row_version FROM remote_agent_bindings WHERE operation_id=$1 AND generation=$2'
+    : 'SELECT * FROM remote_agent_bindings WHERE operation_id=$1 AND generation=$2'
+  const row = (await pool.query(readBinding,[operationId,generation])).rows[0]
   need(row)
+  if (automaticV4) need(row.remote_protocol_version === 4 && row.row_version === automaticV4.rowVersion)
   if (row.state === 'released') return
   // Detect any v4 marker before the legacy Codex no-start shortcut. Mixed/corrupt encodings
   // must not fall back to legacy recovery or reconstruct a different root from today's profile.
@@ -82,6 +89,7 @@ export async function reconcileRemoteLane(pool: Pool, operationId: string, gener
       ? await fixtures.proveRemoteV4(recovery)
       : await RemotePoolSshHost.forSshTarget(target, spec, undefined, true).stop()
     need(proof?.remoteStopped === true)
+    await automaticV4?.beforeRelease()
     const updated = await pool.query(`UPDATE remote_agent_bindings
       SET state='released',no_host_effect_proven=$7,updated_at=NOW()
       WHERE operation_id=$1 AND generation=$2 AND docker_id=$3 AND run_id=$4

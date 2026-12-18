@@ -1483,7 +1483,13 @@ dispatch_train() {
       source "$SCRIPT_DIR/v5-selfhost-remote-relay-lib.sh" || exit 79
       source "$SCRIPT_DIR/lib/v5-selfhost-flip-capacity.sh" || exit 79
       MASTER_LIVE_LINK="$LEASE_LIVE_LINK"
-      selfhost_flip_capacity check-journal || exit "$?"
+      # Reconcile a prior-boot identity only while holding the worker and deploy
+      # flocks. Admission stays read-only and must independently pass afterwards.
+      selfhost_flip_capacity check-journal || {
+        rc=$?
+        [[ "$rc" == 79 ]] && selfhost_capacity_egress && remote_relay_reconcile_boot_identity || exit "$rc"
+        selfhost_flip_capacity check-journal || exit "$?"
+      }
       selfhost_build_space "$tip"
     ) || capacity_rc=$?
     if (( capacity_rc != 0 )); then

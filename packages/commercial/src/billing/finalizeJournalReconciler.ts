@@ -343,6 +343,7 @@ export async function reconcileStuckFinalizeJournal(
   thresholdMs: number,
   durableWaiverAgeMs: number = DEFAULT_DURABLE_WAIVER_AGE_MS,
   terminalNoBillingGraceMs: number = DEFAULT_TERMINAL_NO_BILLING_GRACE_MS,
+  protectFencedManual = false,
 ): Promise<ReconcileCounts> {
   const ms = String(Math.max(0, Math.floor(thresholdMs)))
   const terminalGraceMs = String(Math.max(0, Math.floor(terminalNoBillingGraceMs)))
@@ -470,6 +471,15 @@ export async function reconcileStuckFinalizeJournal(
     resolveDurableWaiverAgeMs(durableWaiverAgeMs, Math.max(0, Math.floor(thresholdMs))),
   )
   const waiverReason = permanentCodexWaiverReason('durable_evidence_timeout')
+  // A late tape held for manual adjudication is evidence, not an evidence
+  // timeout. Usage-backed repair above still wins; never synthesize a waiver.
+  const manualFence = protectFencedManual ? `AND NOT EXISTS (
+          SELECT 1 FROM turn_dispatches d
+           WHERE d.dispatch_id=rfj.dispatch_id AND d.user_id=rfj.user_id
+             AND d.status='manual_reconcile'
+             AND d.conflict_reason='late_tape_after_fence'
+             AND d.resolved_at IS NULL
+        )` : ''
   const durableWaivedRes = await query<{ request_id: string }>(
     `UPDATE request_finalize_journal rfj
         SET state = 'aborted',
@@ -482,6 +492,7 @@ export async function reconcileStuckFinalizeJournal(
         AND rfj.updated_at < NOW() - ($1::bigint * INTERVAL '1 millisecond')
         AND COALESCE(rfj.ctx->>'durableBillingRecovery', '') = $2
         AND NOT (rfj.ctx ? 'remoteNativeBillingRecovery')
+        ${manualFence}
         AND NOT EXISTS (
           SELECT 1 FROM usage_records ur
            WHERE ur.request_id = rfj.request_id AND ur.user_id = rfj.user_id
@@ -591,6 +602,8 @@ export interface ReconcilerOptions {
   thresholdMs?: number
   /** 调用方应已用 resolveDurableWaiverAgeMs 夹好；默认 24h。 */
   durableWaiverAgeMs?: number
+  /** Selfhost v5: fenced late evidence must remain under manual review. */
+  protectFencedManual?: boolean
   gcAgeMs?: number
   gcIntervalMs?: number
   gcLimit?: number
@@ -629,7 +642,10 @@ export function startFinalizeJournalReconciler(opts: ReconcilerOptions = {}): Re
   const finalizingAlertAgeMs = resolveDurableFinalizingAlertAgeMs(opts.durableFinalizingAlertAgeMs)
   const finalizingAlertLimit = Math.max(1, opts.finalizingAlertLimit ?? DEFAULT_FINALIZING_ALERT_LIMIT)
   const reconcileFn = opts.reconcileFn ?? (
-    () => reconcileStuckFinalizeJournal(thresholdMs, durableWaiverAgeMs)
+    () => reconcileStuckFinalizeJournal(
+      thresholdMs, durableWaiverAgeMs, DEFAULT_TERMINAL_NO_BILLING_GRACE_MS,
+      opts.protectFencedManual,
+    )
   )
   const gcFn = opts.gcFn ?? (() => gcFinalizeJournal(gcAgeMs, gcLimit))
   const alertStuckFinalizingFn = opts.alertStuckFinalizingFn ?? (

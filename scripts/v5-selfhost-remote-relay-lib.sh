@@ -136,19 +136,109 @@ finally:
 PY
 }
 
+# A reboot recreates active.sock but systemd necessarily assigns a new invocation.
+# Only the lease worker may repair that identity, never a capacity probe or cutover.
+# The lock check is observational: an open fd alone is not evidence of ownership.
+remote_relay_boot_lock() {
+  local fd="$1" file="$2"
+  [[ -f "$file" && ! -L "$file" && "$file" -ef "/proc/$BASHPID/fd/$fd" ]] &&
+    grep -Eq '^lock:[[:space:]]+[0-9]+: FLOCK +ADVISORY +WRITE .* 0 EOF$' "/proc/$BASHPID/fdinfo/$fd"
+}
+
+remote_relay_boot_epoch() { awk '$1=="btime"{print $2}' /proc/stat; }
+
+remote_relay_boot_unit() {
+  local unit data
+  unit="$(remote_relay_slot_unit "$1")" || return 1
+  data="$(systemctl show "$unit" -p Id -p LoadState -p ActiveState -p SubState \
+    -p UnitFileState -p Job -p MainPID -p InvocationID)" || return 1
+  jq -Rner --arg unit "$unit" --arg mode "$2" '
+    [inputs | capture("^(?<key>[^=]+)=(?<value>.*)$")] | select(length==8) | from_entries |
+    select(.Id==$unit and .LoadState=="loaded" and .Job=="") |
+    if $mode=="owner" then
+      select(.ActiveState=="active" and .SubState=="running" and .UnitFileState=="enabled" and
+        (.MainPID|test("^[1-9][0-9]*$")) and (.InvocationID|test("^[0-9a-f]{32}$"))) |
+      [.InvocationID,.MainPID] | @tsv
+    else
+      select(.ActiveState=="inactive" and .SubState=="dead" and .UnitFileState=="disabled" and
+        .MainPID=="0" and .InvocationID=="") | "stopped"
+    end' <<<"$data"
+}
+
+# Pin service, deployed release, link, sockets and the previous state inode. The
+# second sample is taken after fsync of the new file, immediately before rename.
+remote_relay_boot_proof() {
+  local lock="${V5_DUAL_SLOT_RECOVERY_LOCK:-${OC_SELFHOST_DUAL_SLOT_RECOVERY_LOCK:-/var/lib/openclaude-v5-selfhost/dual-slot-recovery-required.json}}"
+  local state="$V5_REMOTE_RELAY_STATE_FILE" slot other sock path boot boot_id prior owner inst pid raw stamp routes
+  [[ "${DRY:-0}" == 0 && ! -e "$lock" && ! -L "$lock" && -f "$state" && ! -L "$state" ]] || return 1
+  remote_relay_boot_lock 212 "${WORKER_LOCK:-}" && remote_relay_boot_lock 8 "${LEASE_DEPLOY_LOCK:-}" || return 1
+  remote_relay_live_release_has_unit || return 1
+  boot="$(remote_relay_boot_epoch)" || return 1
+  read -r boot_id </proc/sys/kernel/random/boot_id || return 1
+  [[ "$boot" =~ ^[1-9][0-9]+$ && "$boot_id" =~ ^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$ ]] || return 1
+  # Legacy v1 state lacks bootId: require *both* last-write and metadata change
+  # before kernel boot, as well as a genuine prior switch. Never repair same-boot drift.
+  stamp="$(stat -c '%d:%i:%y:%z' -- "$state")" || return 1
+  stat -c '%u %Y %Z %h' -- "$state" | awk -v uid="$EUID" -v b="$boot" \
+    'NR==1 && $1==uid && $2<b && $3<b && $4==1 {valid=1} END {exit !(NR==1 && valid)}' || return 1
+  slot="$(remote_relay_active_symlink_slot)" || return 1
+  other="$(remote_relay_other_slot "$slot")" || return 1
+  sock="$(remote_relay_slot_sock "$slot")" || return 1
+  [[ -S "$sock" && ! -L "$sock" && "$V5_REMOTE_RELAY_ACTIVE_SOCK" -ef "$sock" ]] || return 1
+  routes="$(stat -c '%d:%i:%z' -- "$sock" "$V5_REMOTE_RELAY_ACTIVE_SOCK" "$MASTER_LIVE_LINK")" || return 1
+  prior="$(jq -ser --arg s "$slot" --argjson b "$boot" --arg id "$boot_id" '
+    select(length==1) | .[0] | select(.version==1 and .migrated==true and .activeSlot==$s and
+      ((has("bootId")|not) or ((.bootId|test("^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$")) and .bootId!=$id)) and
+      (.switchedAt|fromdateiso8601)<$b and (.instanceId|test("^[0-9a-f]{32}$"))) | .instanceId
+    ' "$state")" || return 1
+  owner="$(remote_relay_boot_unit "$slot" owner)" || return 1
+  remote_relay_boot_unit "$other" peer >/dev/null || return 1
+  IFS=$'\t' read -r inst pid <<<"$owner" || return 1
+  [[ "$prior" != "$inst" && "/proc/$pid/cwd" -ef "$MASTER_LIVE_LINK" ]] || return 1
+  [[ -z "${OC_SELFHOST_REMOTE_RELAY_HTTP_CMD:-}" && -n "$(remote_relay_read_egress_secret)" ]] || return 1
+  for path in "$sock" "$V5_REMOTE_RELAY_ACTIVE_SOCK"; do
+    raw="$(remote_relay_http "$path" GET /healthz)" || return 1
+    [[ "$raw" == 200$'\n'* ]] || return 1
+    jq -se --arg s "$slot" --arg i "$inst" --argjson pid "$pid" '
+      length == 1 and (.[0] | .ok==true and .role=="remote-relay" and .slot==$s and
+        .pid==$pid and .instanceId==$i and .remoteRuntimeReady==true and .runtimeState=="ready" and
+        .accepting==true and .draining==false)' <<<"${raw#*$'\n'}" >/dev/null || return 1
+  done
+  [[ ! -e "$lock" && ! -L "$lock" && "$(stat -c '%d:%i:%y:%z' -- "$state")" == "$stamp" ]] || return 1
+  printf '%s %s %s %s %s %s\n' "$slot" "$inst" "$prior" "$pid" "$boot_id" "$stamp"
+  [[ "$(stat -c '%d:%i:%z' -- "$sock" "$V5_REMOTE_RELAY_ACTIVE_SOCK" "$MASTER_LIVE_LINK")" == "$routes" ]] || return 1
+  printf '%s\n' "$routes"
+}
+
+remote_relay_recheck_boot_proof() {
+  local current
+  current="$(remote_relay_boot_proof)" || return 1
+  [[ "$1" == "$current" ]]
+}
+
+remote_relay_reconcile_boot_identity() {
+  local proof slot inst prior pid rest
+  proof="$(remote_relay_boot_proof)" || return 79
+  read -r slot inst prior pid rest <<<"$proof" || return 79
+  remote_relay_write_state_atomic "$slot" "$inst" "$proof" || return 79
+  remote_relay_log "remote-relay: verified post-boot identity slot=$slot pid=$pid previous=$prior current=$inst; routing unchanged"
+}
+
 # B10: Persistent active slot state file helpers (fsync temp file BEFORE rename + fsync dir AFTER).
-remote_relay_write_state_atomic() { # <A|B> <instanceId>
-  local slot="$1" inst="$2" dir tmp json
+remote_relay_write_state_atomic() { # <A|B> <instanceId> [frozen boot proof]
+  local slot="$1" inst="$2" dir tmp json boot_id
   remote_relay_valid_slot "$slot" || return 1
   [[ -n "$inst" ]] || return 1
-  json="$(jq -cn --arg s "$slot" --arg id "$inst" --arg at "$(date -u +%FT%TZ)" \
-    '{version:1,migrated:true,activeSlot:$s,instanceId:$id,switchedAt:$at}')" || return 1
+  read -r boot_id </proc/sys/kernel/random/boot_id || return 1
+  json="$(jq -cn --arg s "$slot" --arg id "$inst" --arg boot "$boot_id" --arg at "$(date -u +%FT%TZ)" \
+    '{version:1,migrated:true,activeSlot:$s,instanceId:$id,switchedAt:$at,bootId:$boot}')" || return 1
   dir="$(dirname -- "$V5_REMOTE_RELAY_STATE_FILE")"
   mkdir -p -- "$dir" || return 1
   tmp="$(mktemp "${V5_REMOTE_RELAY_STATE_FILE}.tmp.XXXXXX")" || return 1
   if ! printf '%s\n' "$json" >"$tmp" \
      || ! chmod 0644 "$tmp" \
      || ! remote_relay_fsync_path "$tmp" \
+     || { [[ -n "${3:-}" ]] && ! remote_relay_recheck_boot_proof "$3"; } \
      || ! mv -Tf -- "$tmp" "$V5_REMOTE_RELAY_STATE_FILE" \
      || ! remote_relay_fsync_path "$dir"; then
     rm -f -- "$tmp"
