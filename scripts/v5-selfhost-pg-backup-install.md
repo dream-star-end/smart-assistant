@@ -125,3 +125,35 @@ Off-host (OCV5-600): `V5SB_OFFSITE`, `V5SB_FULL_COMPRESS` (= `V5SB_COMPRESS`),
 `V5SB_R2_GPG_HOME` (`/etc/openclaude/backup-gpg`), `V5SB_R2_CAP_BYTES` (9500000000),
 `V5SB_R2_WARN_BYTES` (9000000000), `V5SB_R2_CORE_KEEP` (7), `V5SB_R2_FULL_EST_BYTES`
 (0 = unknown until the first upload).
+
+## OCV5-1381: independent full-only Drive destination (explicit opt-in)
+
+The existing daily core/R2 route and the last R2 full stay in place. The default
+is unchanged. Never provision a new destination, copy another service's credentials,
+raise the R2 cap, or remove a recovery point without the corresponding authorization.
+
+After approving the account and region, install a dedicated root-only (0600)
+rclone configuration with a remote named gdrive in
+`/etc/openclaude/selfhost-drive/rclone.conf`. It must support Drive quota and read-back.
+Use the previously approved full GPG fingerprint, public key only. Enable
+`V5SB_FULL_DRIVE=1` in the existing selfhost backup environment after verifying the
+deployed executable. Do not set V5SB_FULL_SINK. The original full unit and lock
+invoke the driver; the core unit still uses V5SB_OFFSITE. Setting the opt-in back
+to 0 returns to the existing R2 path on the next job, which may still lack space.
+
+- Private prefix: gdrive:OpenClaude-Selfhost-Backups/v1. Each attempt has a new
+  nonce; a blob without a matching JSON commit marker is never a recovery point.
+  The parent checks pg_dump exit; the sink re-reads and hashes the entire encrypted
+  stream before publishing and reading the marker. No automatic deletion. Budget:
+  12 GiB/object and 128 GiB for the namespace (includes abandoned uploads), plus
+  1 GiB account reserve. Plan owner-approved archival before reaching the cap.
+- Preserve the receipt under `/var/lib/openclaude-v5-selfhost/drive-receipts`
+  and its independently pinned lastOkReceiptSha256 from the status file, outside
+  the source host. The receipt is also the remote marker. With the same protected
+  configuration, run the driver as `verify-full <lastOkFile> <receipt-sha256>`.
+  In recovery use the pinned marker and its name/nonce to locate the .gpg object;
+  verify its size and SHA-256, decrypt on the authorized recovery machine and
+  restore into a new isolated DB. No private key belongs on the source.
+- The verification field "ciphertext" is NOT proof of decryption, DB restore,
+  cross-store consistency or permission to cut over. Follow the separate
+  [offline recovery drill](host-move/README.md).
