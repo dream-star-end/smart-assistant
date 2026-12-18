@@ -317,3 +317,27 @@ describe("Composer · 蜂群预设协议兼容与输入框去剧本入口收口�
     expect(screen.queryByTestId("composer-menu-swarm-playbooks")).toBeNull();
   });
 });
+
+it("OCV5-1366: 委派按任务 ID 停止，不向同名原生成员发指令，完成后归档", async () => {
+  const auth = createMemoryAuthSession(() => {}, "jwt-swarm-token");
+  const fetchMock = vi.fn(async (_url: RequestInfo | URL, _init?: RequestInit) =>
+    new Response(JSON.stringify({ ok: true, cancelled: true }), { status: 200 }));
+  globalThis.fetch = fetchMock as typeof fetch;
+  const snapshot = makeTelemetrySnapshot();
+  snapshot.members[1] = { ...snapshot.members[1]!, delegateRunId: "run-a", delegateJobId: "dlgjob-1", delegateState: "running" };
+  const drawer = (snap: SwarmSnapshot) => (
+    <ToastProvider><SwarmBoardDrawer open onOpenChange={() => {}} snapshot={snap} sessionId="s1" auth={auth} /></ToastProvider>
+  );
+  const view = render(drawer(snapshot));
+  fireEvent.pointerDown(screen.getByTestId("swarm-command-target"), { button: 0, ctrlKey: false, pointerType: "mouse" });
+  fireEvent.click(await screen.findByTestId("swarm-command-target-option-worker-ui"));
+  expect(screen.getByTestId("swarm-command-input")).toBeDisabled();
+  fireEvent.click(screen.getByTestId("swarm-terminate-trigger"));
+  fireEvent.click(screen.getByTestId("swarm-terminate-confirm-btn"));
+  await waitFor(() => expect(fetchMock).toHaveBeenCalledWith("/api/sessions/s1/inflight-delegates/dlgjob-1/cancel",
+    expect.objectContaining({ method: "POST" })));
+  const done = { ...snapshot.members[1]!, status: "waiting" as const, delegateState: "completed" as const };
+  view.rerender(drawer({ ...snapshot, revision: 5, members: [snapshot.members[0]!, done] }));
+  expect(screen.getByTestId("swarm-roster-killed-toggle")).toHaveTextContent("已完工归档 1");
+  expect(screen.queryByTestId("swarm-terminate-trigger")).toBeNull();
+});

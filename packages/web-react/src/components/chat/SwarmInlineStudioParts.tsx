@@ -2,6 +2,7 @@
  * SwarmInlineStudioParts — Soft Studio member seats and archived/standby strips
  * for SwarmInlineCard.
  */
+import { isArchivedSwarmMember } from "../../lib/chat/swarmMemberState";
 import type {
   SwarmMemberSnapshot,
   SwarmPhase,
@@ -85,7 +86,7 @@ export function StudioMemberSeatCard({
   onSelect: () => void;
 }) {
   const working = member.status === "working" && active && !member.failed;
-  const killed = member.status === "killed";
+  const killed = isArchivedSwarmMember(member);
   const failed = !killed && Boolean(member.failed);
   const interrupted = phase === "interrupted" && !killed;
   const visual = swarmMemberVisualState(member, phase);
@@ -99,7 +100,7 @@ export function StudioMemberSeatCard({
     ((typeof member.elapsedMs === "number" && Number.isFinite(member.elapsedMs) && member.elapsedMs >= 0) ||
       Boolean(member.lastActiveAt || startedAt));
 
-  const status = seatStateLabel({ working, killed, failed, interrupted, stopped: member.status === "stopped", role: member.role });
+  const status = active && member.delegateState === "queued" ? "排队中" : seatStateLabel({ working, killed, failed, interrupted, stopped: member.status === "stopped", role: member.role });
   return (
     <button
       type="button"

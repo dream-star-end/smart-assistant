@@ -1,3 +1,4 @@
+import { isArchivedSwarmMember } from "./swarmMemberState";
 import type { SwarmBoardPost, SwarmMemberSnapshot, SwarmPhase, SwarmSnapshot } from "@openclaude/protocol/browser";
 import { formatInterruptedActivity } from "./swarmReducer";
 import { isSwarmActive } from "./swarmDetect";
@@ -189,7 +190,7 @@ export function extractPendingKillTargets(
   posts: readonly SwarmBoardPost[],
   members: readonly SwarmMemberSnapshot[],
 ): Set<string> {
-  const liveNames = new Set(members.filter((m) => m.status !== "killed").map((m) => m.name.toLowerCase()));
+  const liveNames = new Set(members.filter((m) => !isArchivedSwarmMember(m)).map((m) => m.name.toLowerCase()));
   const pending = new Set<string>();
   for (const p of posts) {
     const trustedKill = extractTrustedKillControl(p);
@@ -220,11 +221,11 @@ export function swarmMemberVisualState(
 } {
   const active = isSwarmActive(phase);
   const working = member.status === "working" && active;
-  const killed = member.status === "killed";
+  const killed = isArchivedSwarmMember(member);
   const interrupted = phase === "interrupted" && !killed;
   if (killed) {
     return {
-      statusLabel: fallbackStatusLabel,
+      statusLabel: member.delegateState === "completed" ? "已完成" : fallbackStatusLabel,
       dotClass: "bg-faint",
       badgeTone: "neutral",
       activityText: member.activity || "已回收",
@@ -253,6 +254,9 @@ export function swarmMemberVisualState(
       badgeTone: "warning",
       activityText: member.activity || "请求停止中…",
     };
+  }
+  if (active && member.delegateState === "queued") {
+    return { statusLabel: "排队中", dotClass: "bg-warning", badgeTone: "warning", activityText: member.activity || "排队中" };
   }
   if (working) {
     return {

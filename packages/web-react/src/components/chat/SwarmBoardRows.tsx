@@ -13,6 +13,7 @@
  *    `[control:kill:*]`, `[steer]`, and `@from → @to` P2P handoffs
  *  - `RosterMemberRow` wrapped in `React.memo` with live `<SwarmElapsedTicker />`
  */
+import { isArchivedSwarmMember } from "../../lib/chat/swarmMemberState";
 import type { SwarmBoardPost, SwarmMemberSnapshot, SwarmPhase } from "@openclaude/protocol/browser";
 import {
   Activity,
@@ -301,7 +302,7 @@ export const RosterMemberRow = memo(function RosterMemberRow({
 }) {
   const identity = resolveStudioRoleMeta(member);
   const working = member.status === "working" && activeSwarm && !member.failed && !stopRequested;
-  const killed = member.status === "killed";
+  const killed = isArchivedSwarmMember(member);
   const effectivePhase: SwarmPhase = phase ?? (activeSwarm ? "running" : "completed");
   const visual = swarmMemberVisualState(member, effectivePhase, stopRequested);
   const modelText = humanizeSwarmModel(member.model);
@@ -688,7 +689,7 @@ export const PostRow = memo(function PostRow({
             onClick={() => onMention(post.agent)}
             className="inline-flex min-h-8 min-w-0 max-w-full items-center gap-1.5 rounded-lg px-1 text-meta font-semibold text-fg hover:bg-hover focus-visible:ring-2 focus-visible:ring-ring [@media(hover:none)]:min-h-11"
           >
-            {author && <CrewAvatar kind={resolveStudioRoleMeta(author).desk} size="message" resting={author.status === "killed"} />}
+            {author && <CrewAvatar kind={resolveStudioRoleMeta(author).desk} size="message" resting={isArchivedSwarmMember(author)} />}
             <span className="truncate">{display.senderLabel}</span>
           </button>
         )}

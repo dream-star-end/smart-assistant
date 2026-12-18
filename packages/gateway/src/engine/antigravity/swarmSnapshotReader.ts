@@ -454,6 +454,22 @@ async function loadSingleMemberAsync(
   return { name, member: m, transcriptText, tailTruncated, incTelemetry }
 }
 
+// Bound transcript reads, but do not let old killed entries displace a new worker.
+function snapshotMemberEntries(roster: RawRoster): Array<[string, unknown]> {
+  const entries = Object.entries(recordOf(roster.members) ?? {})
+  if (entries.length <= SWARM_MAX_MEMBERS) return entries
+  const live: Array<[string, unknown]> = []
+  const archived: Array<[string, unknown]> = []
+  for (const entry of entries) {
+    const member = recordOf(entry[1])
+    const killed = member?.killed === true || asStr(member?.phase).toUpperCase() === 'KILLED'
+    if (entry[0] === 'coordinator') live.unshift(entry)
+    else if (killed) archived.push(entry)
+    else live.push(entry)
+  }
+  return [...live.slice(0, SWARM_MAX_MEMBERS), ...archived.slice(-SWARM_MAX_MEMBERS)]
+}
+
 /** Pure one-shot reader for a coordinator conversation's swarm directory. */
 export function readAntigravitySwarmSnapshot(opts: ReadSwarmSnapshotOptions): SwarmSnapshot | null {
   if (!CONVERSATION_ID_RE.test(opts.conversationId)) return null
@@ -471,7 +487,7 @@ export function readAntigravitySwarmSnapshot(opts: ReadSwarmSnapshotOptions): Sw
     [opts.conversationId, '.system_generated', 'swarm', 'board.jsonl'],
     MAX_BOARD_JSONL_BYTES,
   )
-  const entries = Object.entries(recordOf(roster.members) ?? {}).slice(0, SWARM_MAX_MEMBERS)
+  const entries = snapshotMemberEntries(roster)
   const loadedMembers = entries.map(([name, rawVal]) => loadSingleMemberSync(opts, name, rawVal))
   return buildSwarmSnapshotFromLoadedData(opts, roster, boardRaw, loadedMembers)
 }
@@ -490,7 +506,7 @@ export async function readAntigravitySwarmSnapshotAsync(
   if (!roster) return null
   if (await isGhostForkedSwarmRosterAsync(opts.brainDir, opts.conversationId, roster)) return null
 
-  const entries = Object.entries(recordOf(roster.members) ?? {}).slice(0, SWARM_MAX_MEMBERS)
+  const entries = snapshotMemberEntries(roster)
   const [boardRaw, loadedMembers] = await Promise.all([
     readBoundedFileWithinRootAsync(
       opts.brainDir,

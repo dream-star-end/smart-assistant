@@ -219,6 +219,7 @@ export class RemoteEngineAdapter extends EventEmitter implements EngineAdapter {
       authorityEngine: this.executionBackend.authorityEngine,
       sessionKey: this.executionBackend.sessionKey,
       turnNumber: params.sessionTotals.turns,
+      coordinatorModel: this._model,
       startedAtMs,
       effortLevel: this._effortLevel,
       availableRemoteSwarmModels: params.antigravitySwarmCompaction?.availableRemoteSwarmModels,

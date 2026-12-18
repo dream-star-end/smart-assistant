@@ -2,6 +2,7 @@
  * SwarmMemberProfileBar — Collapsible member telemetry & error dossier strip
  * rendered at the top of SwarmBoardDrawer's feed when a member is focused.
  */
+import { isArchivedSwarmMember } from "../../lib/chat/swarmMemberState";
 import type { SwarmMemberSnapshot, SwarmPhase } from "@openclaude/protocol/browser";
 import {
   Activity,
@@ -45,7 +46,7 @@ export const SwarmMemberProfileBar = memo(function SwarmMemberProfileBar({
 }) {
   const [collapsed, setCollapsed] = useState(false);
   const identity = resolveStudioRoleMeta(member);
-  const killed = member.status === "killed";
+  const killed = isArchivedSwarmMember(member);
   const effectivePhase: SwarmPhase = phase ?? (activeSwarm ? "running" : "completed");
   const visual = swarmMemberVisualState(member, effectivePhase, stopRequested);
   const modelText = humanizeSwarmModel(member.model);

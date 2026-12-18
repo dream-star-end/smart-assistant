@@ -1,3 +1,4 @@
+import { isArchivedSwarmMember } from "./swarmMemberState";
 import { collectSwarmCodeRanges, scanSwarmMentionSpans, type SwarmBoardPost, type SwarmMemberRole, type SwarmMemberSnapshot, type SwarmMemberStatus, type SwarmPhase, type SwarmSnapshot } from "@openclaude/protocol/swarmTypes";
 import { isSwarmActive } from "./swarmDetect";
 import {
@@ -369,7 +370,7 @@ function formatSwarmAlertSummary(
 
 /** 聚合未解决的 `[stall]` 预警与 `failed` 异常成员，供抽屉顶栏与实时胶囊一键定位。 */
 export function detectSwarmAlerts(snapshot: SwarmSnapshot): SwarmAlertSummary {
-  const failedMembers = snapshot.members.filter((m) => m.status !== "killed" && Boolean(m.failed));
+  const failedMembers = snapshot.members.filter((m) => !isArchivedSwarmMember(m) && Boolean(m.failed));
   const active = isSwarmActive(snapshot.phase);
   const memberByName = new Map(snapshot.members.map((m) => [m.name.toLowerCase(), m]));
   const latestNonStallByAgent = new Map<string, number>();
@@ -392,7 +393,7 @@ export function detectSwarmAlerts(snapshot: SwarmSnapshot): SwarmAlertSummary {
       } else {
         const stillStalled = mentionedWorkers.some((name) => {
           const member = memberByName.get(name);
-          if (!member || member.status === "killed") return false;
+          if (!member || isArchivedSwarmMember(member)) return false;
           return (latestNonStallByAgent.get(name) ?? 0) <= p.seq;
         });
         if (stillStalled) unresolvedStalls.push(p);
@@ -473,13 +474,13 @@ export function summarizeSwarmCounts(members: readonly SwarmMemberSnapshot[]): {
   let isolatedWorktrees = 0;
   let activeIsolatedWorktrees = 0;
   for (const m of members) {
-    if (m.status === "killed") killed += 1;
+    if (isArchivedSwarmMember(m)) killed += 1;
     else if (m.status === "working") working += 1;
     else waiting += 1;
-    if (m.status !== "killed" && m.failed) failed += 1;
+    if (!isArchivedSwarmMember(m) && m.failed) failed += 1;
     if (swarmWorkspaceBadge(m.workspace)?.isolated) {
       isolatedWorktrees += 1;
-      if (m.status !== "killed") activeIsolatedWorktrees += 1;
+      if (!isArchivedSwarmMember(m)) activeIsolatedWorktrees += 1;
     }
   }
   return {

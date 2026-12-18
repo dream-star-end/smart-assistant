@@ -306,7 +306,7 @@ export function settleSwarmSnapshotTerminal(snap: SwarmSnapshot, phase: SwarmPha
 export function formatSwarmWorkingDetail(snap: SwarmSnapshot): string {
   const isRoundtable = snap.boardMode === 'roundtable'
   const working = snap.members.filter((m) => m.status === 'working' && m.role !== 'monitor' && m.role !== 'narrator').length
-  const live = snap.members.filter((m) => m.status !== 'killed').length
+  const live = snap.members.filter((m) => m.status !== 'killed' && m.delegateState !== 'completed').length
   const prefix = isRoundtable ? `圆桌「${snap.title}」` : `蜂群「${snap.title}」`
   const stage = snap.roundtable?.stage as string | undefined
   const isError = snap.phase === 'error'

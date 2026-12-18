@@ -371,10 +371,10 @@ function buildAntigravitySwarmOnDirective(opts: {
       : null
   const { modelRuleLine, resumedModelRule } = buildSwarmModelRuleLines(opts)
   const familyRule = '跨家族调用已关闭：所有成员及 `delegate_task` / `delegate_tasks` 委派都必须与协调者同家族。优先用原生蜂群，委派时显式指定同家族型号，不得唤醒其他家族的历史成员。'
-  const localHybridDelegateLine = !opts.allowCrossFamily
+  const hybridDelegateLine = !opts.allowCrossFamily
     ? familyRule
     : opts.isRemoteAntigravity
-      ? null
+      ? '   - **混合跨家族编排**：远端原生成员用 swarm add。其他引擎用 delegate_task / delegate_tasks，指定可用的 model 和唯一 memberName，进度与结果会显示在同一蜂群看板。'
       : '   - **混合跨家族编排**：如需调度非 Antigravity 跨家族模型（如 `gpt-6.2-astra`、`deepseek-v4-flash`、`MiniMax-M4`、`kimi-k3`、`pi-gemini-*`），直接用 `delegate_task` / `delegate_tasks` 并传 `memberName`（写代码时加 `workspace:"share"`），系统会自动命名续聊、隔离 worktree 并统一投影到同一块 SwarmBoard 看板，可与原生 `swarm{action:"add"}` 并行发射。'
   const resumedLocalWorkerBoundary = opts.isRemoteAntigravity
     ? ''
@@ -400,7 +400,7 @@ function buildAntigravitySwarmOnDirective(opts: {
       : '1. **自包含编排与工具边界**：**粘滞开关轻量自动单兵直答**——当用户仅提出单一问答、截图/报错解释、强串行小步操作或涉及 `<3` 个文件的微改动（误带蜂群开关）时，请**直接单兵作答并完成修改，严禁强行调用 `swarm{action:"add"}` 拉子成员空转**；仅当任务可拆分为 2 个及以上可并行推进的独立子方向（无正文的 `/swarm` 直接给出拆分建议）时，协调者不做重活/单点路由——开局仅做最小边界切分与契约约定即用 `swarm{action:"title", title:"..."}` 命名并发车，用 `swarm{action:"add", name:"...", brief:"..."}` 招募精简、职责不重叠的成员，随后 `swarm_wait{since:...}` 等终态或阻塞汇报并用 `read_board` 审阅。注意：① **P2P 交接、讨论贴 ≤1,500 字与本地无 `channel` 边界**：`@name` 是唤醒门铃而非抄送（CC），在 `brief` 中明确下游交接链（如 `scout -> author <-> verifier/integrator`），要求成员直接 `@下一环` 完成交接与返修，**仅在最终 `[done]` 交付、需要拍板或遇无法自解阻塞时才 `@coordinator`**；除开局 `brief` 外所有非 `brief` 讨论贴**严格 `≤1,500` 字**（长报告写工作区/产物文件传路径 + 贴号 `#seq` 引用，严禁复制粘贴全文转述）；本地原生 `swarm` 工具仅支持 `status|models|add|model|kill|title`（**严禁调用本地不支持的 `swarm{action:"channel"}`**，多模块讨论按角色前缀与 `#seq` 隔离），允许主 worker 自主 `swarm{action:"add"}` 拉 helper 并自行整合回收；② **本地原生 worker 工具与 `fork:"coordinator"` 硬边界**：原生蜂群 worker **仅有 Antigravity 内置工具、不含 `openclaude-memory` MCP 工具**——若传 `fork:"coordinator"` 继承协调者热上下文，**必须在 `brief` 中显式警告该 worker 仅有原生工具，严禁调用继承历史里的 `oc_bash` / `oc_grep` / `skill_view` 等 MCP 工具名**，检索与平台能力直接在 `run_command` 调容器预装 CLI（`oc-memory core-search/project-search/session-search/archival-search/skill-search/skill-view/skill-list`、`oc-web`、`oc-lit`、`oc-cite`、`oc-docx`、`oc-review`、`oc-stylecheck`、`oc-figcheck`、`rg`），且 worker 执行预计 **>10s 的 `run_command` 必须显式传 `NotificationTimeoutSeconds`** 等系统异步唤醒（**严禁 `sleep` 循环或 `manage_task` 轮询**）；③ 蜂群内 `verifier` 仅做功能自测/交叉核验（T0/T1 无需配，不替代 T2 跨家族独立 `auditor`' + (opts.allowCrossFamily ? '；独立跨家族审计用 `delegate_task`' : '') + '）；④ **严禁招募 `monitor` / `monitor-N` 与 `narrator` / `narrator-N` 成员**（从简网关已接管零推理停滞检测与网页端 SwarmBoard 实时渲染）。',
     ...(legacyMonitorCleanupLine ? [legacyMonitorCleanupLine] : []),
     modelRuleLine,
-    ...(localHybridDelegateLine ? [localHybridDelegateLine] : []),
+    ...(hybridDelegateLine ? [hybridDelegateLine] : []),
     opts.isRemoteAntigravity
       ? '3. **生命周期边界（仅限本轮蜂群开启时）**：同任务续聊可复用既有蜂群；若切换到全新无关任务，确认旧成员无未合入改动后再 `swarm{action:"kill"}` 回收旧 worker（或开独立频道隔离）并更新 `title`。后续若关闭蜂群开关，不得再自动复用旧蜂群。'
       : '3. **生命周期边界（仅限本轮蜂群开启时）**：同任务续聊可复用既有蜂群；若切换到全新无关任务，确认旧成员无未合入改动后再 `swarm{action:"kill"}` 回收旧 worker 并更新 `title`。后续若关闭蜂群开关，不得再自动复用旧蜂群。',

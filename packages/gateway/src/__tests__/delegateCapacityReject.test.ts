@@ -14,6 +14,10 @@ import {
   delegateConcurrencyCap,
   formatDelegateConcurrencyReject,
 } from '../delegateCapacity.js'
+import {
+  clearProjectedDelegatesForParent, markParentSessionSwarmActive,
+  mergeProjectedDelegatesIntoSwarmSnapshot, subscribeProjectedDelegatesForParent,
+} from '../delegate/swarmProjection.js'
 import { DelegateJobStore } from '../delegateJobs.js'
 import {
   DELEGATE_CONTEXT_HEADER,
@@ -214,6 +218,33 @@ describe('settleCapacityReject vs claimQueued', () => {
 })
 
 describe('capacity_timeout production path leaves no executable job', () => {
+  it('OCV5-1366: async capacity timeout settles the same queued swarm seat without starting a worker', async () => {
+    resetDelegateContextKeyForTests()
+    process.env.OC_DELEGATE_SM = '1'
+    process.env.OPENCLAUDE_DELEGATE_QUEUE_WAIT_MS = '80'
+    const gw = makeGateway()
+    gw._activeDelegations = delegateConcurrencyCap(false)
+    markParentSessionSwarmActive(PARENT_KEY, true)
+    const changes: string[] = []
+    const unsubscribe = subscribeProjectedDelegatesForParent(PARENT_KEY, () => {
+      const worker = mergeProjectedDelegatesIntoSwarmSnapshot(PARENT_KEY, null)?.members[1]
+      if (worker) changes.push(worker.delegateJobId + ':' + worker.delegateState)
+    })
+    try {
+      const r = await call(gw, 'handleDelegateTask', {
+        goal: 'swarm-queue-test', sourceAgent: 'main', parentSessionKey: PARENT_KEY, async: true,
+      })
+      assert.equal(r.status, 200)
+      const jobId = r.body.jobId as string
+      await gw._delegateJobs.wait(jobId, 2000)
+      assert.deepEqual(changes, [jobId + ':queued', jobId + ':failed'])
+      assert.equal(gw._created, undefined)
+    } finally {
+      unsubscribe()
+      clearProjectedDelegatesForParent(PARENT_KEY)
+    }
+  })
+
   it('queued job times out into failed and never calls getOrCreate', async () => {
     resetDelegateContextKeyForTests()
     process.env.OC_DELEGATE_SM = '1'
