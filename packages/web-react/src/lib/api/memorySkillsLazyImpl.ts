@@ -1,6 +1,6 @@
 /**
  * Non-first-screen memory, auto-dream, context hygiene, archives, cron,
- * research library, and skills CRUD/files/history REST implementations.
+ * and skills CRUD/files/history REST implementations.
  * Loaded on demand via `memorySkillsApi` lazy proxies.
  */
 import type {
@@ -13,8 +13,6 @@ import type {
   WebhookUpdateInput,
   SkillDetail,
   SkillFileResponse,
-  ResearchLibraryDoc,
-  ResearchLibraryUploadResult,
   SkillSummary,
   MemoryDocResponse,
   MemoryConflict,
@@ -608,43 +606,6 @@ export const memorySkillsLazyImpl = {
           credentials: "include",
           headers: bearerHeaders(t, true),
           body: JSON.stringify(payload !== undefined ? { payload } : {}),
-        }),
-      ),
-    ),
-
-  /** 文献库列表(GET /api/me/research/library,master 直存,非容器代理)。
-   *  前端调用方(管理中心「文献」分区)已下线(OCV5-360);方法保留以便回滚恢复。 */
-  listResearchLibrary: (a: AuthSession) =>
-    jsonOrThrow<{ documents: ResearchLibraryDoc[] }>(
-      callWithRefresh(a, (t) =>
-        fetchWithExecutionGuard("/api/me/research/library", { credentials: "include", headers: bearerHeaders(t) }),
-      ),
-    ).then((b) => b.documents || []),
-
-  /** 文献库删单篇(DELETE /api/me/research/library/:docId)。 */
-  deleteResearchDoc: (a: AuthSession, docId: string) =>
-    jsonOrThrow<{ ok: boolean }>(
-      callWithRefresh(a, (t) =>
-        fetchWithExecutionGuard(`/api/me/research/library/${encodeURIComponent(docId)}`, {
-          method: "DELETE",
-          credentials: "include",
-          headers: bearerHeaders(t),
-        }),
-      ),
-    ),
-
-  /** 文献库上传入库(POST /api/me/research/library?filename=,raw bytes ≤25MiB)。 */
-  uploadResearchDoc: (a: AuthSession, file: File) =>
-    jsonOrThrow<ResearchLibraryUploadResult>(
-      callWithRefresh(a, (t) =>
-        fetchWithExecutionGuard(`/api/me/research/library?filename=${encodeURIComponent(file.name)}`, {
-          method: "POST",
-          credentials: "include",
-          headers: {
-            ...bearerHeaders(t),
-            "content-type": file.type || "application/octet-stream",
-          },
-          body: file,
         }),
       ),
     ),

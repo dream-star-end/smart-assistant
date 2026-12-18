@@ -7,7 +7,6 @@ import {
   resolveEffortState, useActiveSessionAgentSync, useAppDerivedChatState, useAppRouteSync,
   useGlobalAppHotkeys, useSessionGoalController, useSessionNeedsYou,
 } from "./hooks/useAppSessionEffects";
-import { useActionsRoute } from "./hooks/useAppRoute";
 import { useArchiveScrollPagination } from "./hooks/useArchiveScrollPagination";
 import type { AuthenticatedWorkspaceProps } from "./AppShellGate";
 import { useBackgroundTurn } from "./hooks/useBackgroundTurn";
@@ -70,10 +69,9 @@ function useWorkspaceInteractions(props: AuthenticatedWorkspaceProps, session: W
     libraryOpen, setLibraryOpenState, openLibrary, expertsOpen, setExpertsOpenState, openExperts,
     pluginsSkillsOpen, setPluginsSkillsOpenState, pluginsSkillsTab, openPluginsSkills,
     automationsOpen, setAutomationsOpenState, memoryOpen, setMemoryOpenState, orgWorkspaceOpen,
-    setOrgWorkspaceOpenState, orgWorkspaceSection, openOrgWorkspace, actionsOpen,
-    setActionsOpenState, openActions, projectHome, setProjectHome, pendingRouteProject,
-    setPendingRouteProject, boardView, setBoardView, boardTicketId, setBoardTicketId,
-    boardTicketType, setBoardTicketType,
+    setOrgWorkspaceOpenState, orgWorkspaceSection, openOrgWorkspace, projectHome, setProjectHome,
+    pendingRouteProject, setPendingRouteProject, boardView, setBoardView, boardTicketId,
+    setBoardTicketId, boardTicketType, setBoardTicketType,
   } = session.workspace;
   const {
     messages, setMessages, busy, setBusy, streamText, setStreamText, agent, setAgent,
@@ -358,7 +356,7 @@ function useWorkspaceInteractions(props: AuthenticatedWorkspaceProps, session: W
   }, [pane.closePaneSheet]);
 
   const paneSync = useDetailPaneSync({
-    activeId, boardOpen: boardOpen || actionsOpen, sitesOpen, libraryOpen, expertsOpen, pluginsSkillsOpen, automationsOpen, memoryOpen, orgOpen: orgWorkspaceOpen, projectHome, demo, auth, agentId: agent.id,
+    activeId, boardOpen, sitesOpen, libraryOpen, expertsOpen, pluginsSkillsOpen, automationsOpen, memoryOpen, orgOpen: orgWorkspaceOpen, projectHome, demo, auth, agentId: agent.id,
     wsMessageCount: wsMessages.length, viewportClass, isWideViewport,
     paneOpen: assistantMode ? assistantPaneOpen : pane.paneOpen,
     paneSheetOpen: assistantMode ? assistantPaneOpen : pane.paneSheetOpen,
@@ -644,7 +642,7 @@ function useWorkspaceInteractions(props: AuthenticatedWorkspaceProps, session: W
   });
 
   useAppRouteSync({
-    routingEnabled: routingEnabled && !actionsOpen, inWorkspace: navActions.inWorkspace, activeId, sessions,
+    routingEnabled, inWorkspace: navActions.inWorkspace, activeId, sessions,
     serverListSettled: sessionList.serverListSettled, pendingRouteSession, setPendingRouteSession,
     selectSession, onPopToRoot: () => { setActiveId(undefined); setMessages([]); setChatError(null); setActiveExpertTeam(null); },
     overlays, boardOpen, setBoardOpenState, sitesOpen, setSitesOpenState, activeSiteSlug,
@@ -658,14 +656,6 @@ function useWorkspaceInteractions(props: AuthenticatedWorkspaceProps, session: W
     projectHome, setProjectHome, pendingRouteProject,
     setPendingRouteProject, boardView, setBoardView, boardTicketId, setBoardTicketId,
     boardTicketType, setBoardTicketType, projects, projectsLoaded,
-  });
-  useActionsRoute({
-    enabled: routingEnabled, inWorkspace: navActions.inWorkspace, actionsOpen, openActions,
-    closeActions: () => setActionsOpenState(false),
-    onPopToBoard: () => setBoardOpen(true), onPopToSites: openSites, onPopToLibrary: openLibrary,
-    onPopToExperts: openExperts, onPopToPlugins: openPluginsSkills, onPopToOrg: openOrgWorkspace,
-    onPopToSession: (id) => { if (sessions.some((s) => s.id === id)) selectSession(id); },
-    onPopToRoot: () => { setActiveId(undefined); setMessages([]); setChatError(null); setActiveExpertTeam(null); },
   });
 
   return {

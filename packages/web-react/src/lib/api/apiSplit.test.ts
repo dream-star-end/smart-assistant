@@ -19,7 +19,7 @@ test('api domain parts are disjoint and exposed on api by reference', () => {
       expect(api[key as keyof typeof api], `api.${key}`).toBe(obj[key as keyof typeof obj])
     }
   }
-  expect(seen.size).toBe(187)
+  expect(seen.size).toBe(184)
   expect(api.modelSwitchCost).toBeTypeOf("function")
   expect(api.getMemoryContext).toBeTypeOf("function")
   expect(api.batchDeleteMemoryFiles).toBeTypeOf("function")
@@ -38,5 +38,6 @@ test('api domain parts are disjoint and exposed on api by reference', () => {
   // OCV5-1274: Windows desktop E2E adds 5 desktop/bootstrap API entries (294 → 299).
   // Desktop multi-client browser PKCE authorize adds authorizeNative (299 → 300).
   // OCV5-1346: rename one owned desktop device by UUID (300 → 301).
-  expect(Object.keys(api)).toHaveLength(301)
+  // OCV5-1377: remove retired frontend research library API proxies (301 → 298).
+  expect(Object.keys(api)).toHaveLength(298)
 })
