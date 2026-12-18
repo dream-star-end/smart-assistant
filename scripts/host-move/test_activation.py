@@ -25,7 +25,8 @@ let clients = 0
 const pool = { connect: async () => {
     clients++
     return { query: async sql => {
-      if (sql.startsWith("BEGIN ") || sql === "ROLLBACK") return {}
+      if (sql.startsWith("BEGIN ") || sql === "ROLLBACK" || sql.startsWith("SET LOCAL ")) return {}
+      if (sql.includes("pg_control_system")) return {rows:[input.cluster]}
       if (sql.includes("pg_is_in_recovery")) return {rows:[input.status]}
       if (sql.includes("FROM public.v5_move_batches")) return {rows:[header]}
       if (sql.includes("FROM public.v5_move_bindings")) return {rows:input.rows}
@@ -40,6 +41,9 @@ async function run(){
   const owner = reboundOwner(pool, row.uid, header.host)
   assert.equal(owner.priorId, "108")
   assert.throws(() => reboundOwner(pool, row.uid, header.approval.sourceHost))
+  input.cluster.system="12"
+  await assert.rejects(verifyHostMoveBeforeStart(pool), /wrong system/)
+  input.cluster.system=header.approval.cluster.system
   const info = input.info
   assert.equal(await matchesReboundVolume(owner,"data",info,true), true)
   fs.renameSync(info.Mountpoint, info.Mountpoint+".old")
@@ -86,13 +90,15 @@ def inner():
                  seal={k:h(k) for k in ("fenceSha256", "manifestSha256", "checkpoint")},
                  users={"7":{"physical":roots,"contents":content,"credentialSha256":h("cred")}})
     owners = [{"uid":7, "row":108, "eligible":True, "host":batch["sourceHost"], "stamp":1712345678901234}]
-    grant = admission(batch, pin(ANCHOR), {"oid":"9412"}, owners, h("db"))
+    grant = admission(batch, pin(ANCHOR), {"oid":"9412","system":"120001","user":"restore_admin",
+                                           "major":16}, owners, h("db"))
     for obj in roots.values():
         for k in ("device", "inode", "changedNs"):
             obj[k] = str(obj[k])
-    data = {"status":{"name":"openclaude_v5_selfhost","batches":True,"bindings":True,
+    data = {"cluster":{"system":"120001","major":16,"restricted":True},
+            "status":{"name":"openclaude_v5_selfhost","batches":True,"bindings":True,
                       "recovery":False,"oid":"9412"},
-            "header":{"receipt":digest(canonical(grant)),"approval":grant,"host":batch["targetHost"],
+            "header":{"receipt":digest(canonical(grant)),"approval":grant,"host":batch["targetHost"],"intact":True,
                       "observed":"2026-02-03T10:00:00Z","count":1},
             "rows":[{"uid":7,"row":108,"stamp":owners[0]["stamp"],"credential":h("cred"),
                      "physical":roots,"contents":content}], "info":info}

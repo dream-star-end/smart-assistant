@@ -22,7 +22,8 @@ for (const [idx, key] of (["data", "proj", "codex", "userlocal", "userconfig"] a
 
 function makeHeader(rows: BindingRow[]): MoveHeader {
   const approval = {
-    domain: "oc-v5-offline-pg-admission/v1", mode: "standby", cluster: { oid: "123" },
+    domain: "oc-v5-offline-pg-admission/v1", mode: "standby",
+    cluster: { oid: "123", system: "1234567", major: 16, user: "restore_admin" },
     issuer: "1".repeat(64), epoch: 55, instance: "a".repeat(64), job: "b".repeat(64),
     targetHost: host, sourceHost: source, target: "2".repeat(64), users: rows.length,
     bindingsSha256: digest(rows),

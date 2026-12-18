@@ -90,6 +90,11 @@ python3 -B rebind.py status "${auth[@]}" "${pg[@]}" "${grant[@]}" > "$evidence/p
   the full fresh checkout evidence. The target operator must actually read
   back the receipt. Any older unversioned verification is audit history only.
 
+After successful offline consumption and readback, the separate
+[selfhost publication step](PUBLICATION.md) requires an independently
+approved scope and restricted target ownership. After naming, use its
+status command, not a staging connection, to inspect the durable receipt.
+
 ## Management-plane cold-start gate
 
 A readback is not permission to boot. Run on the independent controller,
