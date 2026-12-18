@@ -121,6 +121,7 @@
       started = true;
       runMessage = "";
     }
+    if (s.exploration) $("progress").previousElementSibling.textContent = "AI 自主探索";
     const key = JSON.stringify(s.plan);
     if (key !== planKey) {
       planKey = key;
@@ -130,6 +131,18 @@
         item.textContent = text;
         return item;
       }));
+    }
+    if (s.exploration) {
+      const m = s.exploration;
+      $("progress").textContent = m.steps + " / " + m.limit + " 步";
+      $("result").textContent = "已探测 " + m.states + " 个状态 · 达成 " + m.reached + "/" + m.targets +
+        (s.state === "passed" ? " · 全部目标通过" : s.state === "failed" ? " · 已停止，目标未通过" : "");
+      $("consent").hidden = started;
+      $("consent").lastChild.textContent = "已核对探索范围，允许本次执行";
+      $("run").hidden = false;
+      $("run").textContent = started ? "本次探索已启动" : "启动自主探索";
+      controls();
+      return;
     }
     Array.from($("plan").children).forEach((item, i) => {
       item.className = i < s.step ? "done" : i === s.step && s.state === "running" ? "next" : "";
@@ -167,7 +180,7 @@
         await sleep(100);
         continue;
       }
-      const mark = epoch, before = revision;
+      const mark = epoch, before = revision, tick = performance.now();
       let r;
       try {
         r = await api("/frame", {after}, 11000);
@@ -199,7 +212,8 @@
         }
       } finally {
         r?.image?.close();
-        await sleep(70);
+        const cap = status?.fps;
+        await sleep(cap >= 4 && cap <= 24 ? Math.max(0, 1000/cap - (performance.now()-tick)) : 70);
       }
     }
   }

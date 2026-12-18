@@ -168,6 +168,27 @@ test("串流、AI 断言和清理各自有据；拒绝错序、缺失首帧、�
     .toMatchObject({ kvmActive: true, stream: true, autopilot: false, interaction: undefined });
 });
 
+test("探索模式要求目标，串流和操作仅进入授权草稿", () => {
+  const draft = vi.fn();
+  render(<AppCloudPool onDraft={draft} onClose={vi.fn()} />);
+  for (const label of ["Android AVD", "实时串流", "高帧率模式", "自主探索"]) fireEvent.click(screen.getByLabelText(label));
+  expect(screen.getByText("生成云测任务")).toBeDisabled();
+  fireEvent.change(screen.getByLabelText("探索目标（必填）"), { target: { value: "验证每个分类入口" } });
+  fireEvent.click(screen.getByText("生成云测任务"));
+  const prompt = draft.mock.calls[0][0];
+  for (const k of ["--stream-fps 24", "--sdk-stream", "--explore", "按钮白名单", "--plan-digest", "分类入口"]) expect(prompt).toContain(k);
+  expect(prompt).not.toContain("--allow-control");
+});
+
+test("探索报告拒绝超预算、目标未齐伪报通过和混用固定计划", () => {
+  const info = { states: 3, steps: 3, limit: 6, reached: 2, targets: 2 };
+  const report = { ...liveReport, results: [cast("stream","exploration","interaction")], exploration: info };
+  expect(read(report).rows[0].exploration).toEqual(info);
+  for (const bad of [{ steps: 7 }, { reached: 1 }, { states: 9 }, { limit: 13 }])
+    expect(() => read({ ...report, exploration: { ...info, ...bad } })).toThrow();
+  expect(() => read({ ...report, results: [cast("stream","autopilot","exploration")] })).toThrow();
+});
+
 test("导入串流成功记录不授予操作权限", async () => {
   render(<AppCloudPool onDraft={vi.fn()} onClose={vi.fn()} />);
   chooseFile(liveReport);

@@ -41,6 +41,8 @@ def main():
     run.add_argument('--live-seconds',type=int)
     run.add_argument('--sdk-stream',action='store_true',
                      help='Use authenticated local Emulator SDK screenshots, Node 20+ required')
+    run.add_argument('--stream-fps',type=int,help='SDK motion stream ceiling, 4-24 fps')
+    run.add_argument('--explore',action='store_true',help='Execute a reviewed exploration scope, never a fixed plan')
     run.add_argument('--allow-control',action='store_true')
     run.add_argument('--plan',type=path)
     run.add_argument('--plan-digest')

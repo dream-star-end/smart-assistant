@@ -61,6 +61,74 @@ async function get(client, token) {
   return image(Buffer.concat(chunks));
 }
 
+// gRPC over HTTP/2 has no message/chunk alignment. Keep one bounded partial
+// message; consume multiple coalesced messages without treating them as a PNG.
+async function* messages(source) {
+  const header = Buffer.alloc(5);
+  let frame, used = 0;
+  for await (const data of source) {
+    let i = 0;
+    while (i < data.length) {
+      if (!frame) {
+        const n = Math.min(5-used, data.length-i);
+        data.copy(header, used, i, i+n);
+        i += n; used += n;
+        if (used < 5) continue;
+        const size = header.readUInt32BE(1);
+        if (header[0] || size < 1 || size > LIMIT-5) throw Error();
+        frame = Buffer.allocUnsafe(size+5);
+        header.copy(frame);
+      }
+      const n = Math.min(frame.length-used, data.length-i);
+      data.copy(frame, used, i, i+n);
+      i += n; used += n;
+      if (used === frame.length) {
+        const png = image(frame);
+        used = 0; frame = undefined;
+        yield png;
+      }
+    }
+  }
+  if (used) throw Error();
+}
+
+async function continuous(client,token,fps) {
+  const stream = client.request({
+    ":method":"POST", ":path":"/android.emulation.control.EmulatorController/streamScreenshot",
+    "content-type":"application/grpc", "te":"trailers", "authorization":"Bearer "+token,
+  });
+  stream.on("response", headers => { if (headers[":status"] !== 200) stream.destroy(Error()); });
+  stream.end(Buffer.alloc(5));
+  let last = -Infinity, previous, probe = false, writing = false;
+  async function send(png) {
+    const now = performance.now();
+    if (writing || now-last < 1000/fps-1 || (previous?.equals(png) && now-last < 950)) return;
+    writing = true;
+    previous = png; last = now;
+    if (!process.stdout.write(Buffer.concat([png,Buffer.from("CLV1")]))) await once(process.stdout, "drain");
+    writing = false;
+  }
+  // streamScreenshot is event driven. On a stationary page request one real
+  // fresh screenshot for liveness instead of replaying an old image.
+  const timer = setInterval(async () => {
+    if (probe || writing || performance.now()-last < 1000) return;
+    probe = true;
+    try {
+      const before = last;
+      const png = await get(client,token);
+      if (last === before) await send(png);
+    } catch { process.exit(2); }
+    finally { probe = false; }
+  }, 250);
+  try {
+    for await (const png of messages(stream)) await send(png);
+    throw Error(); // No silent downgrade after the SDK closes this stream.
+  } finally {
+    clearInterval(timer);
+    client.destroy();
+  }
+}
+
 async function main() {
   const input = require("node:readline").createInterface({input:process.stdin});
   let client, token;
@@ -72,6 +140,10 @@ async function main() {
       token = conf.token;
       client = http2.connect("http://127.0.0.1:" + conf.port);
       client.on("error", () => process.exit(2));
+      if (conf.fps) {
+        if (!Number.isInteger(conf.fps) || conf.fps < 4 || conf.fps > 24) throw Error();
+        await continuous(client,token,conf.fps);
+      }
     } else {
       if (line !== "frame") throw Error();
       const png = await get(client,token);
@@ -82,4 +154,4 @@ async function main() {
 }
 
 if (require.main === module) main().catch(() => process.exit(2));
-module.exports = {image};
+module.exports = {image,messages};

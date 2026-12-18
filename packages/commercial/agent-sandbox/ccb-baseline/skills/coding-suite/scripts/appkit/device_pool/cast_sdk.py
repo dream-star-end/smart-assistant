@@ -1,4 +1,5 @@
 """Optional authenticated, loopback-only SDK frame reader. Never proxy the RPC."""
+from collections import deque
 import json
 import os
 from pathlib import Path
@@ -42,6 +43,31 @@ def guarded(ident):
             "do printf Y; sleep 0.08; done")
 
 
+class Buffer:
+    """Keep a small, time-limited batch until the next positive foreground probe."""
+    def __init__(self, fps):
+        self.frames=deque()
+        self.fps=fps
+        self.window=1 if fps>1 else 6
+        self.bytes=0
+        self.armed=False
+
+    def add(self,frame,now):
+        if not self.armed:
+            return
+        self.frames.append((frame,now))
+        self.bytes+=len(frame[0])
+        while self.bytes>12*1024**2 or len(self.frames)>self.fps or now-self.frames[0][1]>self.window:
+            self.bytes-=len(self.frames.popleft()[0][0])
+
+    def confirm(self,now):
+        self.armed=True
+        ready=[frame for frame,when in self.frames if 0<=now-when<=self.window]
+        self.frames.clear()
+        self.bytes=0
+        return ready
+
+
 def pump(job,stop,publish):
     port,token=connect_info(job)
     binary=shutil.which('node',path='/usr/local/bin:/usr/bin:/bin')
@@ -52,7 +78,9 @@ def pump(job,stop,publish):
                           stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,start_new_session=True,umask=0o077)
     guard=None
     try:
-        node.stdin.write(json.dumps(dict(port=port,token=token)).encode()+b'\n')
+        fps=job.live.fps
+        batch=Buffer(fps or 1)
+        node.stdin.write(json.dumps(dict(port=port,token=token,fps=fps)).encode()+b'\n')
         node.stdin.flush()
         guard=job.spawn([job.adb_bin,'-H','127.0.0.1','-P',str(job.private),'-s',job.serial,
                          'exec-out',guarded(job.app)],subprocess.PIPE)
@@ -61,7 +89,6 @@ def pump(job,stop,publish):
             reader.register(guard.stdout,selectors.EVENT_READ)
             reader.register(node.stdout,selectors.EVENT_READ)
             waiting=visible=False
-            sample=None
             deadline=time.monotonic()+15
             while not stop.is_set():
                 job.check_time()
@@ -73,14 +100,12 @@ def pump(job,stop,publish):
                         _require(pulse and not pulse.strip(b'Y'),'stream_focus_lost')
                         _require(_owns(job.emu,(port,)) and _owns(job.server,(job.private,))
                                  and _owns(job.emu,job.ports),'sdk_owner')
-                        if sample is not None:
-                            png,size=sample
-                            sample=None
+                        for png,size in batch.confirm(time.monotonic()):
                             if visible or _has_content(png):
                                 visible=True
                                 publish(png,size)
                                 deadline=time.monotonic()+10
-                        if not waiting:
+                        if not fps and not waiting:
                             node.stdin.write(b'frame\n')
                             node.stdin.flush()
                             waiting=True
@@ -88,8 +113,8 @@ def pump(job,stop,publish):
                         data=os.read(node.stdout.fileno(),65536)
                         _require(data,'sdk_no_frame')
                         for frame in decoder.feed(data):
-                            _require(waiting and sample is None,'sdk_sequence')
-                            sample=frame
+                            _require(fps or waiting,'sdk_sequence')
+                            batch.add(frame,time.monotonic())
                             waiting=False
     finally:
         if guard is not None:
