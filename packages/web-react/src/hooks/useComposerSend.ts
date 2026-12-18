@@ -110,7 +110,7 @@ export type ComposerSendInput = {
   queueModelPatch: (sessId: string, modelId: string) => void;
   selectedSessionIdRef: React.RefObject<string | undefined>;
   sendImplicitRatingRef: React.RefObject<((target: ImplicitTarget, opts: { reason: ImplicitReason; }) => void) | null>;
-  sendScrollRef?: React.RefObject<(() => void) | null>;
+  sendScrollRef?: React.RefObject<((messageId: string) => void) | null>;
   serviceTier: ServiceTier | null;
   sessionEffort: SessionEffort | null | undefined;
   sessions: Session[];
@@ -271,8 +271,8 @@ export function useComposerSend({
           content: visibleText,
           createdAt: new Date().toISOString(),
         };
+        sendScrollRef?.current?.(userMsg.id);
         setMessages((m) => [...m, userMsg]);
-        sendScrollRef?.current?.();
         setBusy(true);
         setStreamText("");
         stopRef.current = false;
@@ -551,12 +551,14 @@ export function useComposerSend({
         if (!demo) queueModelPatch(sessionId, modelId);
       }
       // model / effortLevel / media / teamMode 随 inbound.message 发送（仅 main 队长启用 teamMode）。
-      if (!target || target.sessionId === selectedSessionIdRef.current) {
-        sendScrollRef?.current?.();
-      }
       const selectedEffort = target && target.sessionId !== (activeId ?? draftSessionId)
         ? readSessionEffort(target.sessionId) : sessionEffort;
       const sent=await sockRef.current?.send({
+        onLocalUser: (messageId) => {
+          if (sessionId === selectedSessionIdRef.current && recoveryIdentityIsCurrent()) {
+            sendScrollRef?.current?.(messageId);
+          }
+        },
         ...(authorization?{switchAuthorization:authorization}:{}),
         sessId: sessionId,
         agentId: agent.id,

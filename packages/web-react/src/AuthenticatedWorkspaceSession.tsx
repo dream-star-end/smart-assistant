@@ -137,7 +137,7 @@ export function useWorkspaceSession({
   const repoStatusHandlerRef = useRef<(f: RepoStatusWire) => void>(() => {});
   const repoBindErrorHandlerRef = useRef<(f: RepoBindErrorWire) => void>(() => {});
   const sendImplicitRatingRef = useRef<((target: ImplicitTarget, opts: { reason: ImplicitReason }) => void) | null>(null);
-  const sendScrollRef = useRef<(() => void) | null>(null);
+  const sendScrollRef = useRef<((messageId: string) => void) | null>(null);
   const stoppedTurnRef = useRef(false);
   const localStore = useRef<Map<string, Message[]>>(new Map());
   const sessionsResetRef = useRef<() => void>(() => {});

@@ -97,6 +97,8 @@ export type UseChatSocket = {
   /** 切换会话 agent（§11 跨 agent 污染守卫的写入点）。*/
   switchAgent: (sessId: string, agentId: string) => void;
   send: (p: {
+    /** UI only; not part of the request, routing snapshot or persisted dispatch. */
+    onLocalUser?: (messageId: string) => void;
     switchAuthorization?:SwitchAuthorization;
     sessId: string;
     agentId: string;
@@ -904,7 +906,23 @@ export function useChatSocket(opts: {
     [socket],
   );
   const switchAgent = useCallback((sessId: string, agentId: string) => socket.read(sessId).switchAgent(sessId, agentId), [socket]);
-  const send = useCallback<UseChatSocket["send"]>((p) => socket.read(p.sessId).matchesExecution(p.sessId) ? socket.forSession(p.sessId).sendMessage(p) : Promise.resolve(false), [socket]);
+  const send = useCallback<UseChatSocket["send"]>(async ({ onLocalUser, ...p }) => {
+    if (!socket.read(p.sessId).matchesExecution(p.sessId)) return false;
+    const link = socket.forSession(p.sessId);
+    const sent = await link.sendMessage(p);
+    // The accepted local echo precedes the next published React snapshot. An
+    // image generation placeholder may follow it, so don't assume it is last.
+    const rows = link.sessions.get(p.sessId)?.messages;
+    if (sent && onLocalUser && rows) {
+      for (let i = rows.length - 1; i >= 0; i--) {
+        const row = rows[i];
+        if (row?.role !== "user") continue;
+        onLocalUser(row.id);
+        break;
+      }
+    }
+    return sent;
+  }, [socket]);
   const stop = useCallback<UseChatSocket["stop"]>((sessId, expectedClientMessageId) => socket.read(sessId).stopTurn(sessId, expectedClientMessageId), [socket]);
   const retryMessage = useCallback<UseChatSocket["retryMessage"]>((p) => socket.read(p.sessId).retryMessage(p), [socket]);
   const continueInterruptedTurn = useCallback<UseChatSocket["continueInterruptedTurn"]>(
