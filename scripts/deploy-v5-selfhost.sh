@@ -1427,6 +1427,10 @@ cmd_cutover() {
     || cutover_clog "  ⚠ 看护同步失败(仅告警,不回滚;--smoke 会因看护漂移失败)"
   fi
   if [[ "${CUTOVER_ROLLBACK:-0}" != 1 ]] && declare -F v5_selfhost_post_committed_sync_referee >/dev/null 2>&1; then v5_selfhost_post_committed_sync_referee "$rel" "$head" || cutover_clog "  ⚠ 外置裁判刷新失败(仅告警,不回滚)"; fi
+  # Keep the approved AppKit usable across busy, ABI-incompatible containers.
+  # Publish from the sealed live tree, never from a worktree or a user volume.
+  python3 -I -B "$SCRIPT_DIR/lib/selfhost_appkit.py" "$rel" "$OC_HOTCFG_PLATFORM_ROOT" "$MASTER_LIVE_LINK" \
+    || cutover_clog "  ⚠ AppKit 技能快照刷新失败，请核对只读挂载与生效版本"
   # Publish only the committed tuple, including rollback. Missing or incompatible
   # turn code keeps the existing single-writer container on its boot version.
   ( source "$SCRIPT_DIR/lib/v5-selfhost-turn-rollout.sh" && selfhost_turn_publish "$V5_ENV" ) \

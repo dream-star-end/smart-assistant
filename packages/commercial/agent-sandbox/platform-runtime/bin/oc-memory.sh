@@ -37,6 +37,22 @@ EOF
   exit 0
 fi
 
+# Existing precompiled CLIs may outlive their baseline mount. Bind only one
+# read of the reserved platform skill. All writes and other names stay intact.
+if [ "${1:-}" = skill-view ] && [ "${2:-}" = coding-suite ] &&
+   { [ "$#" -eq 2 ] || { [ "$#" -eq 4 ] && [ "$3" = --subfile ]; }; } &&
+   [ "${OPENCLAUDE_BASELINE_SKILLS_DIR:-/run/oc/claude-config/skills}" = /run/oc/claude-config/skills ]; then
+  base=/run/oc/platform/appkit-skills
+  rev="$(readlink "$base/current" 2>/dev/null || :)"
+  case "$rev" in
+    *[!0-9a-f]*|'') ;;
+    *) if [ "${#rev}" -eq 64 ] && [ -f "$base/$rev/coding-suite/SKILL.md" ] &&
+          [ "$(readlink -f "$base/$rev/coding-suite")" = "$base/$rev/coding-suite" ]; then
+         export OPENCLAUDE_BASELINE_SKILLS_DIR="$base/$rev"
+       fi ;;
+  esac
+fi
+
 cd /opt/openclaude
 BUNDLE="/opt/openclaude/packages/mcp-memory/dist/oc-memory.cjs"
 if [ -f "$BUNDLE" ]; then

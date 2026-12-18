@@ -26,6 +26,7 @@ test("应用开发走真实 + 菜单，分端写入草稿、保留原文字且�
   await waitFor(() => expect((input as HTMLTextAreaElement).value).toContain("已有需求"));
   expect((input as HTMLTextAreaElement).value).toContain("原生鸿蒙、iOS / iPadOS");
   expect((input as HTMLTextAreaElement).value).toContain("appkit");
+  expect((input as HTMLTextAreaElement).value).toContain("oc-memory skill-view coding-suite --subfile references/app-development.md");
   expect(send).not.toHaveBeenCalled();
 }, 16000);
 

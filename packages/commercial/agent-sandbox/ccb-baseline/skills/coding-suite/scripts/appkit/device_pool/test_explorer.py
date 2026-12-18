@@ -1,10 +1,13 @@
 """Offline exploration: cover branches, avoid dead ends, never replay blind clicks."""
 import json
+from pathlib import Path
+import sys
 from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock
 from xml.etree import ElementTree as ET
 
+sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'device_lab'))
 from autopilot import PlanError
 from explorer import load_scope, explore, inspect, Frontier
 from cast_session import configure

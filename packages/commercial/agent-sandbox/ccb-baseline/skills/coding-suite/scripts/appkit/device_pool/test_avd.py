@@ -107,6 +107,86 @@ class AvdTest(TestCase):
         self.assertFalse(any(self.work.iterdir()))
         return report['state'],report['code'],clean
 
+    def test_waits_for_stable_window_before_single_launch(self):
+        samples=iter(['mCurrentFocus=null', 'mCurrentFocus=Window{ffc u0 org.boot/.Splash}',
+                      'mCurrentFocus=Window{aac u0 org.home/.Launcher}',
+                      'mCurrentFocus=Window{aac u0 org.home/.Launcher}'])
+        def reply(args,**kw):
+            if args==['shell','dumpsys','window'] and not any(c[:3]==['shell','am','start'] for c in self.commands):
+                self.commands.append(args)
+                return next(samples)
+            return self.reply(args,**kw)
+        self.adb.side_effect=reply
+        self.assertEqual(self.run_worker(),('passed','ok',True))
+        self.assertEqual(sum(c[:3]==['shell','am','start'] for c in self.commands),1)
+        self.assertEqual(sum(c==['shell','dumpsys','window'] for c in self.commands),5)
+
+    def test_cold_launcher_never_ready_no_start(self):
+        self.overrides['shell dumpsys window']='mCurrentFocus=null'
+        self.assertEqual(self.run_worker(),('blocked','avd_window_not_ready',True))
+        self.assertFalse(any(c[:3]==['shell','am','start'] for c in self.commands))
+
+    def test_cancel_before_launch_never_dispatches(self):
+        self.event.wait.side_effect=lambda *_: setattr(self.event.is_set,'return_value',True)
+        self.assertEqual(self.run_worker(),('blocked','cancelled',True))
+        self.assertFalse(any(c[:3]==['shell','am','start'] for c in self.commands))
+
+    def test_timeout_does_not_replay_or_enter_stream(self):
+        def reply(args,**kw):
+            if args[:3]==['shell','am','start']:
+                self.commands.append(args)
+                return 'Status: timeout'
+            return self.reply(args,**kw)
+        self.adb.side_effect=reply
+        self.assertEqual(self.run_worker(),('failed','launch_timeout',True))
+        self.assertEqual(sum(c[:3]==['shell','am','start'] for c in self.commands),1)
+        self.assertFalse(any(c[:2]==['shell','pidof'] for c in self.commands))
+
+    def inject_timeout(self, activity, pids=('512','512'), output='Status: timeout'):
+        pids=iter(pids)
+        def reply(args,**kw):
+            if args[:3]==['shell','am','start']:
+                self.commands.append(args)
+                return output
+            if args==['shell','dumpsys','activity','activities']:
+                self.commands.append(args)
+                return activity
+            if args==['shell','pidof',APP]:
+                self.commands.append(args)
+                return next(pids,'512')
+            if args==['shell','dumpsys','window'] and not any(c[:3]==['shell','am','start'] for c in self.commands):
+                self.commands.append(args)
+                return 'mCurrentFocus=Window{aac u0 org.home/.Launcher}'
+            return self.reply(args,**kw)
+        self.adb.side_effect=reply
+
+    def test_late_launch_needs_two_stable_observations(self):
+        self.inject_timeout('mResumedActivity: ActivityRecord{abc u0 '+APP+'/'+APP+'.Home t23}',('50','51','51'))
+        report,clean=avd.run_avd(self.slot,self.apk,APP,60,self.event,self.work)
+        self.assertTrue(clean)
+        self.assertTrue(report['lateLaunchVerified'])
+        from pool import checked
+        self.assertIs(checked(report)['lateLaunchVerified'],True)
+        self.assertEqual(report['state'],'passed')
+        self.assertEqual(self.commands.count(['shell','dumpsys','activity','activities']),3)
+        self.assertEqual(sum(c[:3]==['shell','am','start'] for c in self.commands),1)
+        self.assertNotIn(APP,str(report))
+
+    def test_wrong_resumed_activity_and_focus_refused(self):
+        self.inject_timeout('mResumedActivity: ActivityRecord{abc u0 '+APP+'/.Other t3}')
+        self.assertEqual(self.run_worker(),('failed','launch_timeout',True))
+        self.commands.clear()
+        self.inject_timeout('mResumedActivity: ActivityRecord{abc u0 '+APP+'/.Home t3}')
+        self.overrides['shell dumpsys window']='mCurrentFocus=Window{aac u0 org.foreign/.Window}'
+        self.assertEqual(self.run_worker(),('failed','launch_timeout',True))
+
+    def test_errors_never_use_late_confirmation(self):
+        for output in ('Status: timeout\nError: broken','Status: timeout\nStatus: ok','', 'Status: ok\nError: denied'):
+            self.commands.clear()
+            self.inject_timeout('',output=output)
+            self.assertEqual(self.run_worker(),('failed','launch_unconfirmed',True))
+            self.assertFalse(any(c[:3]==['shell','dumpsys','activity'] for c in self.commands))
+
     def test_boot_and_teardown(self):
         self.assertEqual(self.run_worker(),('passed','ok',True))
         self.assertEqual([c.args[0] for c in self.stop.call_args_list],[self.emu,self.server])

@@ -243,6 +243,7 @@ class _Job:
         self.cancel = cancel
         self.children = []
         self.clean = True
+        self.late_launch=False
         self.checks = []
         self.stage = 'preflight'
 
@@ -305,6 +306,71 @@ class _Job:
         _require(self.adb(['emu','avd','name']).splitlines()==[self.name,'OK'],'avd_identity')
         _require(self.adb(['shell','getprop','sys.boot_completed'],timeout=20)=='1','avd_not_ready')
         _require(self.adb(['shell','am','get-current-user'])=='0','avd_user_mismatch')
+
+    def wait_for_desktop(self):
+        # boot_completed precedes the first usable window on a cold AOSP boot.
+        # Observe only: never unlock, dismiss dialogs, or repeat the launch.
+        stop=min(self.deadline,time.monotonic()+45)
+        previous=None
+        for _ in range(16):
+            self.check_time()
+            left=stop-time.monotonic()
+            if left<=0:
+                break
+            windows=self.adb(['shell','dumpsys','window'],timeout=min(12,left),optional=True)
+            focus=re.findall(r'^\s*mCurrentFocus=Window\{([a-fA-F0-9]+ u0 [A-Za-z0-9_.]+/[A-Za-z0-9_.$]+)\}\s*$',
+                             windows,re.M)
+            current=focus[0] if len(focus)==1 and 'mDisplayEnabled=false' not in windows else None
+            self.check_time()
+            if time.monotonic()>=stop:
+                break
+            if current and current==previous:
+                return current.split(' ',2)[2].split('/',1)[0]
+            previous=current
+            self.cancel.wait(max(0,min(2,stop-time.monotonic())))
+        self.check_time()
+        raise _Stop('avd_window_not_ready')
+
+    def verify_late_launch(self, comp):
+        # ActivityManager's internal -W deadline can expire before the first
+        # draw. Never launch again. Require an independent, stable OS proof.
+        cls=comp.split('/',1)[1]
+        if cls.startswith('.'):
+            cls=self.app+cls
+        component=re.escape(self.app)+'/('+re.escape(cls)
+        if cls.startswith(self.app+'.'):
+            component+='|'+re.escape(cls[len(self.app):])
+        component+=')'
+        resumed=re.compile(r'^\s*mResumedActivity[:=]\s*ActivityRecord\{[0-9a-fA-F]+ u0 '+component+r' t\d+[^}]*\}\s*$',re.M)
+        focus=re.compile(r'^\s*mCurrentFocus=Window\{[0-9a-fA-F]+ u0 '+component+r'\}\s*$',re.M)
+        stop=min(self.deadline,time.monotonic()+40)
+        previous=None
+        def observe(args):
+            self.check_time()
+            remaining=stop-time.monotonic()
+            if remaining<=0:
+                raise _Stop('launch_timeout','failed')
+            return self.adb(['shell',*args],timeout=min(remaining,10),optional=True)
+        for _ in range(10):
+            activities=observe(['dumpsys','activity','activities'])
+            current=None
+            if (len(re.findall(r'^\s*mResumedActivity[:=]',activities,re.M))==1
+                    and resumed.search(activities)):
+                windows=observe(['dumpsys','window'])
+                if len(re.findall(r'^\s*mCurrentFocus=',windows,re.M))==1 and focus.search(windows):
+                    pid=observe(['pidof',self.app])
+                    if re.fullmatch(r'[1-9]\d*',pid):
+                        current=pid
+            self.check_time()
+            if time.monotonic()>=stop:
+                break
+            if current and current==previous:
+                self.late_launch=True
+                return
+            previous=current
+            self.cancel.wait(min(1,max(0,stop-time.monotonic())))
+        self.check_time()
+        raise _Stop('launch_timeout','failed')
 
     def start(self, home):
         self.home = home
@@ -375,12 +441,18 @@ class _Job:
         status = self.adb(['install','--streaming','-R','--user','0',str(self.apk)],timeout=120)
         _require(status.splitlines()[-1:]==['Success'] and 'Failure' not in status,'avd_install_failed')
         self.advance('launch')
+        prior=self.wait_for_desktop()
         self.assert_target()
         intent = ['--user','0','-a','android.intent.action.MAIN','-c','android.intent.category.LAUNCHER']
         comp = self.adb(['shell','cmd','package','resolve-activity','--components',*intent,'-p',self.app])
         _require(re.fullmatch(re.escape(self.app)+r'/\.?[A-Za-z_][A-Za-z0-9_.]*',comp),'avd_no_launcher')
         launched = self.adb(['shell','am','start','-W',*intent,'-n',comp],timeout=55)
-        if 'Status: ok' not in launched.splitlines() or 'Error:' in launched:
+        states=[line for line in launched.splitlines() if line.startswith('Status:')]
+        if states==['Status: timeout'] and 'Error:' not in launched:
+            if prior==self.app or 'Warning:' in launched:
+                raise _Stop('launch_timeout','failed')
+            self.verify_late_launch(comp)
+        elif states!=['Status: ok'] or 'Error:' in launched:
             raise _Stop('launch_unconfirmed','failed')
         self.advance('foreground')
         self.cancel.wait(2)
@@ -465,4 +537,7 @@ def run_avd(slot:dict, apk:Path, app:str, timeout:int, cancel:threading.Event, w
             code='cleanup_unconfirmed'
         state='blocked'
     checks.append(dict(id='cleanup',passed=clean))
-    return dict(state=state,code=code,checks=checks),clean
+    report=dict(state=state,code=code,checks=checks)
+    if job and job.late_launch:
+        report['lateLaunchVerified']=True
+    return report,clean
