@@ -162,3 +162,9 @@ partial copy restart, repeated invocation, foreign files, altered scope, wrong
 keys, insufficient capacity, missing cold objects, a commercial synthetic
 profile, and swapping two users' credit balances without changing row counts
 or the total. No real credentials, payments, migrations or external calls.
+
+## Optional portable recovery runtime and independent register
+
+See [HANDOFF](HANDOFF.md) for signed offline kit creation, bootstrap and
+controller readbacks. The original target CLI without kit options still uses
+the OS-native prerequisites. Neither path can promote the host.

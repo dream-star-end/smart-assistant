@@ -54,7 +54,7 @@ def cold_evidence():
 
 
 def evidence():
-    proof = runpy.run_path("/database_proof.py")["collect"](DB)
+    proof = runpy.run_path("/database_proof.py")["collect"](DB, isolated_deps=Path("/deps").is_dir())
     owners = query("""SELECT DISTINCT a.user_id FROM public.agent_containers a
         JOIN public.users u ON u.id=a.user_id
         WHERE a.runtime_channel='v5' AND a.runtime_kind='docker'

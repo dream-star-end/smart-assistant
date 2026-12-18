@@ -20,7 +20,7 @@ def free(path):
     return stat.f_bavail * stat.f_frsize
 
 
-def sandbox(work, objects):
+def sandbox(work, objects, runtime=None):
     # No /run, home, /etc secrets, Docker socket, host network, shell hook or
     # caller-supplied executable. Only this job's empty work dir is writable.
     argv = ["/usr/bin/bwrap", "--die-with-parent", "--new-session", "--unshare-all",
@@ -28,8 +28,20 @@ def sandbox(work, objects):
             "--uid", "65534", "--gid", "65534", "--clearenv"]
     for path in ("/usr/bin", "/usr/lib", "/usr/lib64", "/usr/share/postgresql", "/usr/share/zoneinfo",
                  "/etc/passwd", "/etc/group"):
+        if runtime and path in ("/usr/share/postgresql", "/usr/lib"):
+            continue
         if Path(path).exists():
             argv += ["--ro-bind", path, path]
+    if runtime:
+        # Keep Python/loader paths from the OS but construct the PG hierarchy
+        # from scratch, even on a machine with no PG packages installed.
+        for name in ("x86_64-linux-gnu", "python3.12", "locale"):
+            path = "/usr/lib/" + name
+            if Path(path).is_dir():
+                argv += ["--ro-bind", path, path]
+        for path in ("/usr/lib/postgresql", "/usr/share/postgresql", "/deps"):
+            argv += ["--ro-bind", str(runtime / path[1:]), path]
+        argv += ["--setenv", "LD_LIBRARY_PATH", "/deps"]
     for alias in ("bin", "lib", "lib64"):
         if Path("/usr", alias).exists():
             argv += ["--symlink", "usr/" + alias, "/" + alias]
@@ -43,7 +55,7 @@ def sandbox(work, objects):
                    "/usr/bin/python3", "-IB", "/recovery.py"]
 
 
-def restore(payload, stage, uids, base):
+def restore(payload, stage, uids, base, runtime=None):
     rows = base["rows"]
     check(os.geteuid() == 0, "requires isolated target agent")
     check(set(rows) == set((*TABLES, "sequences")) and all(type(n) is int and n >= 0 for n in rows.values()),
@@ -55,7 +67,7 @@ def restore(payload, stage, uids, base):
         # Keep the scratch dir private and owned by the caller on the host.
         start = time.monotonic()
         with (payload / "db.dump").open("rb") as archive, tempfile.TemporaryFile(dir=stage) as output:
-            with sp.Popen(sandbox(work, payload / "objects"), cwd="/", stdin=archive, stdout=output,
+            with sp.Popen(sandbox(work, payload / "objects", runtime), cwd="/", stdin=archive, stdout=output,
                           stderr=sp.DEVNULL, env=ENV, close_fds=True) as proc:
                 try:
                     while proc.poll() is None:

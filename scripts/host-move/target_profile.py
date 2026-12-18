@@ -58,13 +58,17 @@ def service_conflicts():
     return sorted(set(conflicts))
 
 
-def profile(root):
+def profile(root, runtime=None):
     private_dir(root)
     st = root.stat()
     fs = os.statvfs(root)
     os_info = platform.freedesktop_os_release()
-    missing = [Path(x).name for x in TOOLS if not os.access(x, os.X_OK)]
-    if not Path("/usr/share/postgresql/16/extension/pgcrypto.control").is_file():
+    def tool(x):
+        if runtime and (x == "/usr/bin/rsync" or "postgresql/" in x):
+            return runtime / x[1:]
+        return Path(x)
+    missing = [Path(x).name for x in TOOLS if not os.access(tool(x), os.X_OK)]
+    if not tool("/usr/share/postgresql/16/extension/pgcrypto.control").is_file():
         missing.append("pgcrypto")
     return {
         "target": identity(), "arch": platform.machine(), "os": os_info.get("ID"),
@@ -114,7 +118,7 @@ def target_spec(args, facts, expires):
     authority = public_pin(args.authority)
     publisher = public_pin(args.publisher)
     check(authority != publisher, "independent authority required")
-    manifest = verify(args.bundle, ctx, args.publisher)
+    manifest = verify(args.bundle, ctx, args.publisher, args.runtime)
     recorded = json.loads(read_metadata(args.bundle / "manifest"))["inventory"]
     # Copy, possible replacement of the largest file, database, WAL/index
     # build and the permanent host safety reserve. Never depend on compression.
@@ -128,7 +132,7 @@ def target_spec(args, facts, expires):
     eligible(facts, args.mode, ctx["source"],
              budget - recorded["bytes"] if occupied else budget,
              inodes - recorded["entries"] if occupied else inodes)
-    return {"domain": DOMAIN, "mode": args.mode, "edition": ctx["edition"],
+    return {**args.kit_scope, "domain": DOMAIN, "mode": args.mode, "edition": ctx["edition"],
             "source": ctx["source"], "checkpoint": ctx["checkpoint"], "release": ctx["release"],
             "planSha256": ctx["planSha256"], "fenceSha256": ctx["fenceSha256"],
             "manifestSha256": manifest, "contextSha256": digest(canonical(ctx)),

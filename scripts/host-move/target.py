@@ -11,6 +11,7 @@ import subprocess as sp
 import sys
 import time
 
+from bootstrap import installed, tool_env
 from restore_lab import ENV, FLOOR, free, restore
 from snapshot import Refused, canonical, check, digest, private_dir, read_metadata, verify
 from target_profile import authorize, eligible, profile, public_pin, target_spec
@@ -60,13 +61,13 @@ def advance(root, record, phase, **fields):
     write_record(root, record)
 
 
-def copy_stage(source, destination, lock):
+def copy_stage(source, destination, lock, runtime=None):
     if not destination.exists():
         destination.mkdir(mode=0o700)
     private_dir(destination)
-    argv = ["/usr/bin/rsync", "-aHAXS", "--modify-window=-1", "--partial", "--no-whole-file", "--checksum", "--fsync", "--numeric-ids",
+    argv = [runtime / "usr/bin/rsync" if runtime else "/usr/bin/rsync", "-aHAXS", "--modify-window=-1", "--partial", "--no-whole-file", "--checksum", "--fsync", "--numeric-ids",
             "--no-devices", "--no-specials", "--", str(source) + "/", str(destination) + "/"]
-    with sp.Popen(argv, env=ENV, stdin=sp.DEVNULL, stdout=sp.DEVNULL, stderr=sp.DEVNULL,
+    with sp.Popen(argv, env=tool_env(runtime) if runtime else ENV, stdin=sp.DEVNULL, stdout=sp.DEVNULL, stderr=sp.DEVNULL,
                   start_new_session=True, pass_fds=(lock,)) as proc:
         try:
             start = time.monotonic()
@@ -83,15 +84,31 @@ def copy_stage(source, destination, lock):
 
 def fresh(args, spec):
     check(time.time() < spec["expires"], "expired approval")
-    facts = profile(args.root)
+    facts = profile(args.root, args.runtime)
     check(all(facts[k] == v for k, v in spec["identity"].items()), "target drift")
     check(spec["publisher"] == public_pin(args.publisher)
           and spec["authority"] == public_pin(args.authority), "key drift")
     eligible(facts, args.mode, spec["source"], FLOOR, 4096)
 
 
+def bind_kit(args):
+    args.runtime, args.kit_scope = None, {}
+    if args.verb == "probe" or not any((args.kit_root, args.kit_publisher, args.kit_sha256)):
+        return
+    check(all((args.kit_root, args.kit_publisher, args.kit_sha256)), "incomplete kit binding")
+    check(not args.kit_root.is_relative_to(args.root) and not args.root.is_relative_to(args.kit_root)
+          and not args.kit_root.is_relative_to(args.bundle)
+          and not args.bundle.is_relative_to(args.kit_root), "mixed kit and transfer")
+    ctx = json.loads(read_metadata(args.context))
+    receipt = installed(args.kit_root, args.kit_publisher, args.authority, args.kit_sha256,
+                        args.mode, ctx["source"], ctx["release"])
+    args.runtime = args.kit_root / "installed/runtime/payload"
+    args.kit_scope = {"kitSha256": args.kit_sha256, "installation": receipt["approval"]}
+
+
 def run_locked(args, lock):
-    facts = profile(args.root)
+    bind_kit(args)
+    facts = profile(args.root, args.runtime)
     if args.verb == "probe":
         return facts
     if args.verb == "propose":
@@ -107,9 +124,9 @@ def run_locked(args, lock):
     if record["phase"] == "prepared":
         advance(args.root, record, "copying")
     if record["phase"] == "copying":
-        copy_stage(args.bundle, dest, lock)
+        copy_stage(args.bundle, dest, lock, args.runtime)
     # A previous receipt cannot excuse missing or altered bytes.
-    check(verify(dest, ctx, args.publisher) == spec["manifestSha256"], "target manifest changed")
+    check(verify(dest, ctx, args.publisher, args.runtime) == spec["manifestSha256"], "target manifest changed")
     fresh(args, spec)
     if record["phase"] == "copying":
         advance(args.root, record, "verified", manifestSha256=spec["manifestSha256"])
@@ -117,7 +134,7 @@ def run_locked(args, lock):
         return {"job": pin, "phase": record["phase"], "canCutover": False}
     if record["phase"] == "verified":
         check(free(args.root) >= FLOOR + 3*base["pgBytes"], "insufficient restore space")
-        result = restore(dest / "payload", args.root, ctx["uids"], base)
+        result = restore(dest / "payload", args.root, ctx["uids"], base, args.runtime)
         fresh(args, spec)
         advance(args.root, record, "restored", rehearsal=result)
     check(record["phase"] == "restored" and record["manifestSha256"] == spec["manifestSha256"]
@@ -136,6 +153,9 @@ def main():
         sub.add_argument("--root", type=Path, required=True)
         if verb == "probe":
             continue
+        sub.add_argument("--kit-root", type=Path)
+        sub.add_argument("--kit-publisher", type=Path)
+        sub.add_argument("--kit-sha256")
         sub.add_argument("--mode", choices=("standby", "rehearsal"), required=True)
         for field in ["context", "baseline", "bundle", "publisher", "authority"]:
             sub.add_argument("--" + field, required=True, type=Path)
