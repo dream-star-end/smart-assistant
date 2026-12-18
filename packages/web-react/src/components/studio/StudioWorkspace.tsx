@@ -12,6 +12,7 @@ import {
   Settings2,
   Sparkles,
   Sun,
+  Workflow,
   X,
 } from 'lucide-react'
 import {
@@ -55,6 +56,7 @@ import { ImageStudioPage } from './pages/ImageStudio'
 import { MusicPage } from './pages/Music'
 import { ReviewPage } from './pages/Review'
 import { VoicePage } from './pages/Voice'
+import { StudioWorkflowShell } from './StudioWorkflowShell'
 import './StudioWorkspace.css'
 
 interface Props {
@@ -85,6 +87,54 @@ const labels = {
 const bound = (n: number) => Math.min(550, Math.max(308, n))
 
 export function StudioWorkspace(props: Props) {
+  const [surface, setSurface] = useState<'workflow' | 'legacy'>(() =>
+    props.view.workflow !== undefined ? 'workflow' : 'legacy',
+  )
+  const userForcedLegacy = useRef(false)
+  useEffect(() => {
+    if (props.view.workflow !== undefined && !userForcedLegacy.current && surface === 'legacy') {
+      setSurface('workflow')
+    }
+  }, [props.view.workflow, surface])
+
+  if (surface === 'workflow') {
+    return (
+      <StudioWorkflowShell
+        auth={props.auth}
+        projectId={props.projectId}
+        view={props.view}
+        page={props.page}
+        providers={props.providers}
+        dark={props.dark}
+        onCycleTheme={props.onCycleTheme}
+        navigate={props.navigate}
+        onEdit={props.onEdit}
+        onProject={props.onProject}
+        reload={props.reload}
+        refresh={props.refresh}
+        onSwitchLegacy={() => {
+          userForcedLegacy.current = true
+          setSurface('legacy')
+        }}
+      />
+    )
+  }
+  return (
+    <LegacyStudioWorkspace
+      {...props}
+      onSwitchWorkflow={
+        props.view.workflow !== undefined
+          ? () => {
+              userForcedLegacy.current = false
+              setSurface('workflow')
+            }
+          : undefined
+      }
+    />
+  )
+}
+
+function LegacyStudioWorkspace(props: Props & { onSwitchWorkflow?: () => void }) {
   const { view, auth, projectId, page, navigate, onEdit, refresh, providers } = props
   const { project } = view
   const size = useViewportClass()
@@ -395,6 +445,17 @@ export function StudioWorkspace(props: Props) {
           </button>
         </div>
         <div className="sw-buttons">
+          {props.onSwitchWorkflow && (
+            <button
+              type="button"
+              aria-label="切换工作流画布"
+              title="切换到新版节点工作流画布"
+              onClick={props.onSwitchWorkflow}
+            >
+              <Workflow size={16} />
+              <span>工作流</span>
+            </button>
+          )}
           <a href="/" className="sw-chatlink" title="回到对话" aria-label="回到对话">
             <MessageSquare size={16} />
           </a>

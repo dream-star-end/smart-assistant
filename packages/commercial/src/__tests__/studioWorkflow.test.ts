@@ -1,0 +1,1139 @@
+import assert from 'node:assert/strict'
+import { EventEmitter } from 'node:events'
+import type { IncomingMessage, ServerResponse } from 'node:http'
+import { describe, it } from 'node:test'
+import type { Pool, PoolClient } from 'pg'
+
+import type { GrokRunInput, GrokRunner } from '../grok/visionProxy.js'
+import type { StudioBlobStore } from '../media-studio/blobs.js'
+import type { ExecuteDeps } from '../media-studio/orchestrator/executeHelpers.js'
+import type { ProviderRegistry } from '../media-studio/providers/registry.js'
+import type { MediaProvider, MediaRequest, MediaResult } from '../media-studio/providers/types.js'
+import type { StudioTask } from '../media-studio/queue.js'
+import {
+  DirectorTagStreamParser,
+  streamStudioDirector,
+} from '../media-studio/workflow/directorStream.js'
+import {
+  StudioWorkflowRunner,
+  enqueueWorkflowRun,
+  executeWorkflowNodeTask,
+  failWorkflowNodeTask,
+} from '../media-studio/workflow/runner.js'
+import { StudioWorkflowStore } from '../media-studio/workflow/store.js'
+import {
+  type WorkflowEdge,
+  type WorkflowNode,
+  collectDownstream,
+  validateWorkflowDag,
+} from '../media-studio/workflow/types.js'
+
+const USER_ID = '247'
+const PROJECT_ID = '11111111-2222-4333-8444-555555555555'
+const P1_ID = 'aaaaaaaa-0001-4000-8000-000000000001'
+const IMGA_ID = 'aaaaaaaa-0002-4000-8000-000000000002'
+const IMGB_ID = 'aaaaaaaa-0003-4000-8000-000000000003'
+const CMP_ID = 'aaaaaaaa-0004-4000-8000-000000000004'
+const VID1_ID = 'aaaaaaaa-0005-4000-8000-000000000005'
+
+interface MemNodeRow {
+  id: string
+  project_id: string
+  kind: WorkflowNode['kind']
+  label: string
+  pos_x: number
+  pos_y: number
+  config: Record<string, unknown>
+  status: WorkflowNode['status']
+  stale: boolean
+  active_take_id: string | null
+  output_data: Record<string, unknown> | null
+  last_error: string | null
+  progress: number
+  progress_label: string
+  group_id: string | null
+  created_at: Date
+  updated_at: Date
+}
+
+interface MemEdgeRow {
+  id: string
+  project_id: string
+  source_node_id: string
+  source_port: string
+  target_node_id: string
+  target_port: string
+  created_at: Date
+}
+
+interface MemTaskRow {
+  id: string
+  project_id: string
+  kind: string
+  payload: Record<string, unknown>
+  idempotency_key: string
+  status: string
+  lease_owner: string | null
+  lease_epoch: number
+  reserved_credits: bigint
+  last_error: string | null
+}
+
+interface MemTakeRow {
+  id: string
+  project_id: string
+  owner_kind: string
+  owner_id: string
+  version: number
+  provider: string
+  model: string
+  op: string
+  status: string
+  blob_sha: string | null
+  cost_credits: string
+  provider_ref: Record<string, unknown> | null
+  qa: Record<string, unknown> | null
+  meta: Record<string, unknown>
+  error_code: string | null
+  created_at: Date
+}
+
+interface MemTurnRow {
+  id: string
+  project_id: string
+  user_id: string
+  role: 'user' | 'assistant'
+  text: string
+  references_json: unknown[]
+  steps_json: unknown[]
+  status: 'streaming' | 'done' | 'failed' | 'canceled'
+  model: string
+  cost_credits: string
+  created_at: Date
+  updated_at: Date
+}
+
+interface MemEventRow {
+  id: string
+  project_id: string
+  type: string
+  payload: Record<string, unknown>
+}
+
+function createMemoryWorkflowDb(initial?: { nodes?: MemNodeRow[]; edges?: MemEdgeRow[] }) {
+  const project = {
+    id: PROJECT_ID,
+    user_id: USER_ID,
+    title: '测试短片项目',
+    brief: '雨夜霓虹短片',
+    aspect: '16:9' as const,
+    target_sec: 15,
+    autonomy: 'max' as const,
+    budget_credits: 5000n,
+    spent_credits: 0n,
+    reserved_credits: 0n,
+    settings: {} as Record<string, unknown>,
+  }
+  const nodes = new Map<string, MemNodeRow>((initial?.nodes ?? []).map((n) => [n.id, { ...n }]))
+  const edges = new Map<string, MemEdgeRow>((initial?.edges ?? []).map((e) => [e.id, { ...e }]))
+  const tasks = new Map<string, MemTaskRow>()
+  const takes = new Map<string, MemTakeRow>()
+  const blobs = new Map<string, { sha: string; mime: string; bytes: Buffer }>()
+  const turns = new Map<string, MemTurnRow>()
+  const events: MemEventRow[] = []
+  let eventSeq = 1
+
+  const query = async (sqlRaw: string, params: unknown[] = []) => {
+    const sql = sqlRaw.replace(/\s+/g, ' ').trim()
+
+    if (sql === 'BEGIN' || sql === 'COMMIT' || sql === 'ROLLBACK') {
+      return { rows: [], rowCount: 0 }
+    }
+
+    // studio_projects
+    if (sql.includes('FROM studio_projects') && sql.includes('spent_credits + reserved_credits > budget_credits')) {
+      return {
+        rows: [{ over: project.spent_credits + project.reserved_credits > project.budget_credits }],
+        rowCount: 1,
+      }
+    }
+    if (sql.includes('FROM studio_projects') && sql.includes('WHERE id = $1')) {
+      const pid = String(params[0])
+      const uid = params.length >= 2 ? String(params[1]) : project.user_id
+      if (pid !== project.id || uid !== project.user_id) return { rows: [], rowCount: 0 }
+      return {
+        rows: [
+          {
+            ...project,
+            budget_credits: project.budget_credits.toString(),
+            spent_credits: project.spent_credits.toString(),
+            reserved_credits: project.reserved_credits.toString(),
+          },
+        ],
+        rowCount: 1,
+      }
+    }
+    if (sql.startsWith('UPDATE studio_projects SET reserved_credits = reserved_credits + $2')) {
+      const est = BigInt(String(params[1]))
+      if (project.spent_credits + project.reserved_credits + est > project.budget_credits) {
+        return { rows: [], rowCount: 0 }
+      }
+      project.reserved_credits += est
+      return { rows: [{ id: project.id }], rowCount: 1 }
+    }
+    if (sql.startsWith('UPDATE studio_projects SET settings =')) {
+      project.settings = {
+        ...project.settings,
+        workflowTimeline: JSON.parse(String(params[1])),
+      }
+      return { rows: [], rowCount: 1 }
+    }
+
+    // studio_workflow_nodes
+    if (sql.startsWith('SELECT COUNT(*)::int AS n FROM studio_workflow_nodes')) {
+      return { rows: [{ n: nodes.size }], rowCount: 1 }
+    }
+    if (sql.startsWith('SELECT * FROM studio_workflow_nodes WHERE project_id = $1')) {
+      const list = [...nodes.values()].sort(
+        (a, b) => a.created_at.getTime() - b.created_at.getTime(),
+      )
+      return { rows: list, rowCount: list.length }
+    }
+    if (sql.startsWith('DELETE FROM studio_workflow_nodes WHERE project_id = $1 AND NOT (id = ANY')) {
+      const keep = new Set(params[1] as string[])
+      for (const id of [...nodes.keys()]) if (!keep.has(id)) nodes.delete(id)
+      return { rows: [], rowCount: 1 }
+    }
+    if (sql.startsWith('DELETE FROM studio_workflow_nodes WHERE project_id = $1')) {
+      nodes.clear()
+      return { rows: [], rowCount: 1 }
+    }
+    if (sql.startsWith('INSERT INTO studio_workflow_nodes')) {
+      const id = String(params[0])
+      const prev = nodes.get(id)
+      const now = new Date()
+      const hasStaleCol = params.length >= 11
+      const row: MemNodeRow = {
+        id,
+        project_id: String(params[1]),
+        kind: params[2] as WorkflowNode['kind'],
+        label: String(params[3]),
+        pos_x: Number(params[4]),
+        pos_y: Number(params[5]),
+        config: JSON.parse(String(params[6])),
+        status: prev ? prev.status : (params[7] as WorkflowNode['status']),
+        stale: hasStaleCol ? Boolean(params[8]) : false,
+        active_take_id: ((hasStaleCol ? params[9] : params[8]) as string | null) ?? null,
+        output_data: prev ? prev.output_data : null,
+        last_error: prev ? prev.last_error : null,
+        progress: prev ? prev.progress : 0,
+        progress_label: prev ? prev.progress_label : '',
+        group_id: (hasStaleCol ? (params[10] as string | null) : null) ?? null,
+        created_at: prev ? prev.created_at : now,
+        updated_at: now,
+      }
+      nodes.set(id, row)
+      return { rows: [row], rowCount: 1 }
+    }
+    if (sql.startsWith('UPDATE studio_workflow_nodes SET stale = TRUE')) {
+      const ids = new Set(params[1] as string[])
+      let count = 0
+      for (const n of nodes.values()) {
+        if (ids.has(n.id) && n.status === 'succeeded') {
+          n.stale = true
+          count++
+        }
+      }
+      return { rows: [], rowCount: count }
+    }
+    if (sql.startsWith("UPDATE studio_workflow_nodes SET status = 'succeeded', stale = FALSE, progress = 100, progress_label = '已就绪'")) {
+      const n = nodes.get(String(params[0]))
+      if (n) {
+        n.status = 'succeeded'
+        n.stale = false
+        n.progress = 100
+        n.progress_label = '已就绪'
+        n.active_take_id = (params[2] as string | null) ?? null
+        n.output_data = JSON.parse(String(params[3]))
+        n.last_error = null
+      }
+      return { rows: [], rowCount: n ? 1 : 0 }
+    }
+    if (sql.startsWith("UPDATE studio_workflow_nodes SET status = 'succeeded', stale = FALSE, progress = 100, progress_label = $3")) {
+      const n = nodes.get(String(params[0]))
+      if (n) {
+        n.status = 'succeeded'
+        n.stale = false
+        n.progress = 100
+        n.progress_label = String(params[2])
+        n.active_take_id = (params[3] as string | null) ?? null
+        n.output_data = JSON.parse(String(params[4]))
+        n.last_error = null
+      }
+      return { rows: [], rowCount: n ? 1 : 0 }
+    }
+    if (sql.startsWith("UPDATE studio_workflow_nodes SET status = 'queued'")) {
+      const n = nodes.get(String(params[0]))
+      if (n) {
+        n.status = 'queued'
+        n.stale = false
+        n.progress = 0
+        n.progress_label = String(params[2])
+        n.last_error = null
+      }
+      return { rows: [], rowCount: n ? 1 : 0 }
+    }
+    if (sql.startsWith("UPDATE studio_workflow_nodes SET status = 'running'")) {
+      const n = nodes.get(String(params[0]))
+      if (n) {
+        n.status = 'running'
+        n.progress = Number(params[2])
+        n.progress_label = String(params[3])
+        n.last_error = null
+      }
+      return { rows: [], rowCount: n ? 1 : 0 }
+    }
+    if (sql.startsWith("UPDATE studio_workflow_nodes SET status = 'failed'")) {
+      const n = nodes.get(String(params[0]))
+      if (n) {
+        n.status = 'failed'
+        n.progress = 0
+        n.progress_label = '执行失败'
+        n.last_error = String(params[2])
+      }
+      return { rows: [], rowCount: n ? 1 : 0 }
+    }
+    if (sql.startsWith("UPDATE studio_workflow_nodes SET status = 'canceled'")) {
+      const ids = new Set(params[1] as string[])
+      const canceled: Array<{ id: string }> = []
+      for (const n of nodes.values()) {
+        if (ids.has(n.id) && n.status === 'queued') {
+          n.status = 'canceled'
+          n.progress = 0
+          n.progress_label = '上游失败已取消'
+          n.last_error = String(params[2])
+          canceled.push({ id: n.id })
+        }
+      }
+      return { rows: canceled, rowCount: canceled.length }
+    }
+
+    // studio_workflow_edges
+    if (sql.startsWith('SELECT * FROM studio_workflow_edges WHERE project_id = $1')) {
+      const list = [...edges.values()]
+      return { rows: list, rowCount: list.length }
+    }
+    if (sql.startsWith('DELETE FROM studio_workflow_edges WHERE project_id = $1 AND NOT (id = ANY')) {
+      const keep = new Set(params[1] as string[])
+      for (const id of [...edges.keys()]) if (!keep.has(id)) edges.delete(id)
+      return { rows: [], rowCount: 1 }
+    }
+    if (sql.startsWith('DELETE FROM studio_workflow_edges WHERE project_id = $1')) {
+      edges.clear()
+      return { rows: [], rowCount: 1 }
+    }
+    if (sql.startsWith('INSERT INTO studio_workflow_edges')) {
+      const id = String(params[0])
+      edges.set(id, {
+        id,
+        project_id: String(params[1]),
+        source_node_id: String(params[2]),
+        source_port: String(params[3]),
+        target_node_id: String(params[4]),
+        target_port: String(params[5]),
+        created_at: new Date(),
+      })
+      return { rows: [], rowCount: 1 }
+    }
+
+    // studio_tasks
+    if (sql.startsWith('INSERT INTO studio_tasks(')) {
+      const id = String(params[0])
+      const key = String(params[4])
+      for (const existing of tasks.values()) {
+        if (existing.idempotency_key === key) return { rows: [], rowCount: 0 }
+      }
+      tasks.set(id, {
+        id,
+        project_id: String(params[1]),
+        kind: String(params[2]),
+        payload: JSON.parse(String(params[3])),
+        idempotency_key: key,
+        status: 'queued',
+        lease_owner: null,
+        lease_epoch: 0,
+        reserved_credits: BigInt(String(params[8] ?? '0')),
+        last_error: null,
+      })
+      return { rows: [{ id }], rowCount: 1 }
+    }
+    if (sql.startsWith('SELECT id::text AS id, project_id::text AS project_id FROM studio_tasks WHERE idempotency_key=$1')) {
+      const key = String(params[0])
+      const found = [...tasks.values()].find((t) => t.idempotency_key === key)
+      return found ? { rows: [{ id: found.id, project_id: found.project_id }], rowCount: 1 } : { rows: [], rowCount: 0 }
+    }
+    if (sql.startsWith("SELECT 1 FROM studio_tasks WHERE id = $1 AND lease_owner = $2 AND lease_epoch = $3 AND status = 'leased'")) {
+      const t = tasks.get(String(params[0]))
+      const ok = t && t.lease_owner === params[1] && t.lease_epoch === params[2] && t.status === 'leased'
+      return ok ? { rows: [{ '?column?': 1 }], rowCount: 1 } : { rows: [], rowCount: 0 }
+    }
+    if (sql.startsWith('UPDATE studio_tasks SET reserved_credits = $2')) {
+      const t = tasks.get(String(params[0]))
+      if (t) t.reserved_credits = BigInt(String(params[1]))
+      return { rows: [], rowCount: t ? 1 : 0 }
+    }
+    if (sql.startsWith('UPDATE studio_tasks SET payload = payload || $2::jsonb')) {
+      const t = tasks.get(String(params[0]))
+      if (t) t.payload = { ...t.payload, ...JSON.parse(String(params[1])) }
+      return { rows: [], rowCount: t ? 1 : 0 }
+    }
+    if (sql.startsWith('UPDATE studio_tasks SET status=$4, last_error=$5')) {
+      const t = tasks.get(String(params[0]))
+      if (t && t.lease_owner === params[1] && t.lease_epoch === params[2] && t.status === 'leased') {
+        t.status = String(params[3])
+        t.last_error = (params[4] as string | null) ?? null
+        t.lease_owner = null
+        return { rows: [], rowCount: 1 }
+      }
+      return { rows: [], rowCount: 0 }
+    }
+    if (sql.startsWith('WITH t AS ( SELECT id, reserved_credits AS held')) {
+      const t = tasks.get(String(params[0]))
+      if (!t) return { rows: [], rowCount: 0 }
+      const charged = BigInt(String(params[2]))
+      const release = Boolean(params[3])
+      const booked = BigInt(String(t.payload.booked ?? '0'))
+      const delta = charged - booked
+      const released = release ? t.reserved_credits : 0n
+      t.payload = { ...t.payload, booked: charged.toString() }
+      if (release) t.reserved_credits = 0n
+      project.spent_credits = project.spent_credits + delta > 0n ? project.spent_credits + delta : 0n
+      project.reserved_credits =
+        project.reserved_credits - released > 0n ? project.reserved_credits - released : 0n
+      return { rows: [{ delta: delta.toString(), released: released.toString() }], rowCount: 1 }
+    }
+
+    // studio_takes
+    if (sql.startsWith('SELECT COALESCE(MAX(version), 0) + 1 AS next FROM studio_takes')) {
+      const kind = String(params[0])
+      const ownerId = String(params[1])
+      let maxV = 0
+      for (const t of takes.values()) {
+        if (t.owner_kind === kind && t.owner_id === ownerId && t.version > maxV) maxV = t.version
+      }
+      return { rows: [{ next: maxV + 1 }], rowCount: 1 }
+    }
+    if (sql.startsWith('INSERT INTO studio_takes(')) {
+      const id = String(params[0])
+      takes.set(id, {
+        id,
+        project_id: String(params[1]),
+        owner_kind: String(params[2]),
+        owner_id: String(params[3]),
+        version: Number(params[4]),
+        provider: String(params[5]),
+        model: String(params[6]),
+        op: String(params[7]),
+        status: 'running',
+        blob_sha: null,
+        cost_credits: '0',
+        provider_ref: null,
+        qa: null,
+        meta: JSON.parse(String(params[10])),
+        error_code: null,
+        created_at: new Date(),
+      })
+      return { rows: [{ id }], rowCount: 1 }
+    }
+    if (sql.startsWith("UPDATE studio_takes SET status = 'succeeded'")) {
+      const t = takes.get(String(params[0]))
+      if (t) {
+        t.status = 'succeeded'
+        t.blob_sha = (params[1] as string | null) ?? null
+        t.cost_credits = String(params[2])
+        if (params[3]) t.provider_ref = JSON.parse(String(params[3]))
+        if (params[4]) t.model = String(params[4])
+        t.meta = { ...t.meta, ...JSON.parse(String(params[5])) }
+      }
+      return { rows: [], rowCount: t ? 1 : 0 }
+    }
+    if (sql.startsWith("UPDATE studio_takes SET status = 'failed'")) {
+      const t = takes.get(String(params[0]))
+      if (t && (t.status === 'queued' || t.status === 'running')) {
+        t.status = 'failed'
+        t.error_code = String(params[1])
+        t.cost_credits = String(params[2])
+      }
+      return { rows: [], rowCount: t ? 1 : 0 }
+    }
+    if (sql.startsWith('SELECT t.id::text AS id, t.blob_sha, t.provider')) {
+      const ids = new Set(params[1] as string[])
+      const rows = [...takes.values()]
+        .filter((t) => ids.has(t.id))
+        .map((t) => ({
+          id: t.id,
+          blob_sha: t.blob_sha,
+          provider: t.provider,
+          model: t.model,
+          op: t.op,
+          meta: t.meta,
+          provider_ref: t.provider_ref,
+          mime: t.blob_sha ? (blobs.get(t.blob_sha)?.mime ?? null) : null,
+        }))
+      return { rows, rowCount: rows.length }
+    }
+    if (sql.startsWith('SELECT id::text AS id, owner_id::text AS owner_id, version')) {
+      const rows = [...takes.values()].map((t) => ({
+        id: t.id,
+        owner_id: t.owner_id,
+        version: t.version,
+        status: t.status,
+        provider: t.provider,
+        model: t.model,
+        blob_sha: t.blob_sha,
+        qa: t.qa,
+        meta: t.meta,
+      }))
+      return { rows, rowCount: rows.length }
+    }
+
+    // studio_director_turns
+    if (sql.startsWith('SELECT * FROM studio_director_turns WHERE project_id = $1')) {
+      const list = [...turns.values()].sort(
+        (a, b) => a.created_at.getTime() - b.created_at.getTime(),
+      )
+      return { rows: list, rowCount: list.length }
+    }
+    if (sql.startsWith('INSERT INTO studio_director_turns(')) {
+      const now = new Date()
+      const row: MemTurnRow = {
+        id: String(params[0]),
+        project_id: String(params[1]),
+        user_id: String(params[2]),
+        role: params[3] as 'user' | 'assistant',
+        text: String(params[4]),
+        references_json: JSON.parse(String(params[5])),
+        steps_json: JSON.parse(String(params[6])),
+        status: params[7] as MemTurnRow['status'],
+        model: String(params[8]),
+        cost_credits: '0',
+        created_at: now,
+        updated_at: now,
+      }
+      turns.set(row.id, row)
+      return { rows: [row], rowCount: 1 }
+    }
+    if (sql.startsWith('UPDATE studio_director_turns SET')) {
+      const t = turns.get(String(params[0]))
+      if (t) {
+        if (params[1] !== null && params[1] !== undefined) t.text = String(params[1])
+        if (params[2] !== null && params[2] !== undefined) t.steps_json = JSON.parse(String(params[2]))
+        if (params[3] !== null && params[3] !== undefined) t.status = params[3] as MemTurnRow['status']
+        if (params[4] !== null && params[4] !== undefined) t.cost_credits = String(params[4])
+        if (params[5] !== null && params[5] !== undefined) t.model = String(params[5])
+        t.updated_at = new Date()
+      }
+      return { rows: [], rowCount: t ? 1 : 0 }
+    }
+
+    // studio_events
+    if (sql.startsWith('INSERT INTO studio_events(')) {
+      const id = String(eventSeq++)
+      events.push({
+        id,
+        project_id: String(params[0]),
+        type: String(params[1]),
+        payload: JSON.parse(String(params[2])),
+      })
+      return { rows: [{ id }], rowCount: 1 }
+    }
+
+    // grokCharged / legacy materialization fallbacks
+    if (sql.includes('FROM usage_records')) {
+      return { rows: [{ debited: '0' }], rowCount: 1 }
+    }
+    if (
+      sql.includes('FROM studio_assets') ||
+      sql.includes('FROM studio_shots') ||
+      sql.includes('FROM studio_lines') ||
+      sql.includes('FROM studio_takes')
+    ) {
+      return { rows: [], rowCount: 0 }
+    }
+
+    throw new Error(`Unhandled SQL in workflow test mock: ${sql}`)
+  }
+
+  const client = {
+    query: query as PoolClient['query'],
+    release: () => {},
+  } as unknown as PoolClient
+
+  const pool = {
+    query: query as Pool['query'],
+    connect: async () => client,
+  } as unknown as Pool
+
+  const leaseTask = (taskId: string): StudioTask => {
+    const row = tasks.get(taskId)
+    if (!row) throw new Error(`task ${taskId} not found`)
+    row.status = 'leased'
+    row.lease_owner = 'test-worker'
+    row.lease_epoch += 1
+    return {
+      id: row.id,
+      owner: 'test-worker',
+      epoch: row.lease_epoch,
+      projectId: row.project_id,
+      kind: row.kind,
+      payload: { ...row.payload },
+      attempts: 1,
+      execRequestId: `studio:${row.id}`,
+      affinity: null,
+      providerJobRef: null,
+      reservedCredits: row.reserved_credits,
+      failover: false,
+    }
+  }
+
+  const blobStore = {
+    put: async (args: { mime: string; source: Buffer }) => {
+      const sha = `${'a'.repeat(56)}${String(blobs.size + 1).padStart(8, '0')}`
+      blobs.set(sha, { sha, mime: args.mime, bytes: args.source })
+      return { sha, bytes: args.source.length, mime: args.mime, newForUser: true }
+    },
+    open: async (_uid: bigint, sha: string) => {
+      const b = blobs.get(sha)
+      return b ? { path: `/mock/${sha}`, bytes: b.bytes.length, mime: b.mime, sha } : null
+    },
+    openCatalog: async () => null,
+  } as unknown as StudioBlobStore
+
+  return { pool, project, nodes, edges, tasks, takes, blobs, turns, events, leaseTask, blobStore }
+}
+
+function makeFakeImageProvider(id: string, costCredits = 10n): MediaProvider {
+  return {
+    id,
+    adapter: id,
+    kind: 'image',
+    label: `Mock ${id}`,
+    priority: 10,
+    models: () => [
+      { id: 'mock-img-v1', label: 'Mock Image v1', ops: ['image.generate', 'image.edit'], isDefault: true },
+    ],
+    status: () => ({ state: 'ready' }),
+    estimateMaxCost: () => costCredits,
+    affinity: () => null,
+    chargedFor: async () => costCredits,
+    run: async (_ctx, req: MediaRequest): Promise<MediaResult> => ({
+      outputs: [{ bytes: Buffer.from(`PNG:${id}:${req.prompt ?? ''}`), mime: 'image/png' }],
+      model: req.model ?? 'mock-img-v1',
+      costCredits,
+      charged: true,
+      overReservation: false,
+      providerRef: { table: 'mock_ledger', id: `ref-${id}` },
+    }),
+  }
+}
+
+function makeFakeRegistry(list: MediaProvider[]): ProviderRegistry {
+  return {
+    list: () => list,
+    get: (id) => list.find((p) => p.id === id),
+    candidates: (kind, op) =>
+      list.filter((p) => p.kind === kind && p.models().some((m) => m.ops.includes(op))),
+    describe: () => ({
+      kinds: [
+        {
+          kind: 'image',
+          state: list.some((p) => p.kind === 'image') ? 'ready' : 'unconfigured',
+          providers: list
+            .filter((p) => p.kind === 'image')
+            .map((p) => ({ id: p.id, label: p.label, state: 'ready', models: p.models() })),
+        },
+        { kind: 'video', state: 'unconfigured', reason: 'NO_PROVIDER', providers: [] },
+        { kind: 'voice', state: 'unconfigured', reason: 'NO_PROVIDER', providers: [] },
+        { kind: 'music', state: 'unconfigured', reason: 'NO_PROVIDER', providers: [] },
+      ],
+    }),
+  }
+}
+
+function makeFakeSseResponse() {
+  let statusCode = 0
+  let headers: Record<string, string> = {}
+  let raw = ''
+  let ended = false
+  const res = {
+    get headersSent() {
+      return statusCode !== 0
+    },
+    get writableEnded() {
+      return ended
+    },
+    writeHead(code: number, hdrs: Record<string, string>) {
+      statusCode = code
+      headers = hdrs
+      return res
+    },
+    write(chunk: string) {
+      raw += chunk
+      return true
+    },
+    end() {
+      ended = true
+    },
+  } as unknown as ServerResponse
+
+  const parseEvents = () => {
+    const out: Array<{ event: string; data: Record<string, unknown> }> = []
+    for (const block of raw.split('\n\n')) {
+      const trimmed = block.trim()
+      if (!trimmed) continue
+      let event = ''
+      let dataStr = ''
+      for (const line of trimmed.split('\n')) {
+        if (line.startsWith('event: ')) event = line.slice(7).trim()
+        else if (line.startsWith('data: ')) dataStr += line.slice(6)
+      }
+      if (event) out.push({ event, data: JSON.parse(dataStr) })
+    }
+    return out
+  }
+
+  return {
+    res,
+    getStatus: () => statusCode,
+    getHeaders: () => headers,
+    getRaw: () => raw,
+    parseEvents,
+  }
+}
+
+function makeNodeRow(
+  id: string,
+  kind: WorkflowNode['kind'],
+  label: string,
+  config: Record<string, unknown>,
+  status: WorkflowNode['status'] = 'idle',
+): MemNodeRow {
+  const now = new Date()
+  return {
+    id,
+    project_id: PROJECT_ID,
+    kind,
+    label,
+    pos_x: 0,
+    pos_y: 0,
+    config,
+    status,
+    stale: false,
+    active_take_id: null,
+    output_data: null,
+    last_error: null,
+    progress: status === 'succeeded' ? 100 : 0,
+    progress_label: '',
+    group_id: null,
+    created_at: now,
+    updated_at: now,
+  }
+}
+
+function makeEdgeRow(
+  id: string,
+  sourceNodeId: string,
+  sourcePort: string,
+  targetNodeId: string,
+  targetPort: string,
+): MemEdgeRow {
+  return {
+    id,
+    project_id: PROJECT_ID,
+    source_node_id: sourceNodeId,
+    source_port: sourcePort,
+    target_node_id: targetNodeId,
+    target_port: targetPort,
+    created_at: new Date(),
+  }
+}
+
+describe('Media Studio DAG validation & downstream stale cascade', () => {
+  it('validates legal DAG in topological order and rejects cycles, self-loops, and port mismatches', () => {
+    const nodes = [
+      { id: 'p1', kind: 'source_prompt' as const },
+      { id: 'imgA', kind: 'gen_image' as const },
+      { id: 'imgB', kind: 'gen_image' as const },
+      { id: 'cmp', kind: 'compare_select' as const },
+      { id: 'vid1', kind: 'gen_video' as const },
+    ]
+    const edges = [
+      { sourceNodeId: 'p1', sourcePort: 'text', targetNodeId: 'imgA', targetPort: 'text' },
+      { sourceNodeId: 'p1', sourcePort: 'text', targetNodeId: 'imgB', targetPort: 'text' },
+      { sourceNodeId: 'imgA', sourcePort: 'image', targetNodeId: 'cmp', targetPort: 'in_a' },
+      { sourceNodeId: 'imgB', sourcePort: 'image', targetNodeId: 'cmp', targetPort: 'in_b' },
+      { sourceNodeId: 'cmp', sourcePort: 'out', targetNodeId: 'vid1', targetPort: 'image' },
+    ]
+    const okRes = validateWorkflowDag(nodes, edges)
+    assert.equal(okRes.ok, true)
+    if (okRes.ok) {
+      assert.ok(okRes.order.indexOf('p1') < okRes.order.indexOf('imgA'))
+      assert.ok(okRes.order.indexOf('imgA') < okRes.order.indexOf('cmp'))
+      assert.ok(okRes.order.indexOf('imgB') < okRes.order.indexOf('cmp'))
+      assert.ok(okRes.order.indexOf('cmp') < okRes.order.indexOf('vid1'))
+    }
+
+    // Self-loop
+    const selfRes = validateWorkflowDag(
+      [{ id: 'cmp', kind: 'compare_select' }],
+      [{ sourceNodeId: 'cmp', sourcePort: 'out', targetNodeId: 'cmp', targetPort: 'in_a' }],
+    )
+    assert.equal(selfRes.ok, false)
+    if (!selfRes.ok) assert.match(selfRes.error, /自身/)
+
+    // Cycle A -> B -> A
+    const cycleRes = validateWorkflowDag(
+      [
+        { id: 'c1', kind: 'compare_select' },
+        { id: 'c2', kind: 'compare_select' },
+      ],
+      [
+        { sourceNodeId: 'c1', sourcePort: 'out', targetNodeId: 'c2', targetPort: 'in_a' },
+        { sourceNodeId: 'c2', sourcePort: 'out', targetNodeId: 'c1', targetPort: 'in_a' },
+      ],
+    )
+    assert.equal(cycleRes.ok, false)
+    if (!cycleRes.ok) assert.match(cycleRes.error, /循环依赖/)
+
+    // Incompatible ports (text -> image)
+    const badPortRes = validateWorkflowDag(
+      [
+        { id: 'p1', kind: 'source_prompt' },
+        { id: 'vid1', kind: 'gen_video' },
+      ],
+      [{ sourceNodeId: 'p1', sourcePort: 'text', targetNodeId: 'vid1', targetPort: 'image' }],
+    )
+    assert.equal(badPortRes.ok, false)
+    if (!badPortRes.ok) assert.match(badPortRes.error, /不兼容/)
+  })
+
+  it('collects strict downstream descendants and marks succeeded downstream nodes stale on patchGraph', async () => {
+    const edges: Pick<WorkflowEdge, 'sourceNodeId' | 'targetNodeId'>[] = [
+      { sourceNodeId: P1_ID, targetNodeId: IMGA_ID },
+      { sourceNodeId: P1_ID, targetNodeId: IMGB_ID },
+      { sourceNodeId: IMGA_ID, targetNodeId: CMP_ID },
+      { sourceNodeId: IMGB_ID, targetNodeId: CMP_ID },
+      { sourceNodeId: CMP_ID, targetNodeId: VID1_ID },
+    ]
+    assert.deepEqual(new Set(collectDownstream([P1_ID], edges)), new Set([IMGA_ID, IMGB_ID, CMP_ID, VID1_ID]))
+    assert.deepEqual(new Set(collectDownstream([IMGA_ID], edges)), new Set([CMP_ID, VID1_ID]))
+
+    const db = createMemoryWorkflowDb({
+      nodes: [
+        makeNodeRow(P1_ID, 'source_prompt', '主提示词', { text: '初始文案' }, 'succeeded'),
+        makeNodeRow(IMGA_ID, 'gen_image', '方案 A', { prompt: '' }, 'succeeded'),
+        makeNodeRow(IMGB_ID, 'gen_image', '方案 B', { prompt: '' }, 'succeeded'),
+        makeNodeRow(CMP_ID, 'compare_select', 'A/B 对比', { selectedSlot: 'in_a' }, 'succeeded'),
+      ],
+      edges: [
+        makeEdgeRow('e1', P1_ID, 'text', IMGA_ID, 'text'),
+        makeEdgeRow('e2', P1_ID, 'text', IMGB_ID, 'text'),
+        makeEdgeRow('e3', IMGA_ID, 'image', CMP_ID, 'in_a'),
+        makeEdgeRow('e4', IMGB_ID, 'image', CMP_ID, 'in_b'),
+      ],
+    })
+    const store = new StudioWorkflowStore(db.pool)
+    const patched = await store.patchGraph(USER_ID, PROJECT_ID, {
+      upsertNodes: [{ id: P1_ID, config: { text: '修改后的雨夜赛博朋克文案' } }],
+    })
+    assert.deepEqual(new Set(patched.staleNodeIds), new Set([IMGA_ID, IMGB_ID, CMP_ID]))
+    assert.equal(db.nodes.get(P1_ID)?.stale, true)
+    assert.equal(db.nodes.get(IMGA_ID)?.stale, true)
+    assert.equal(db.nodes.get(CMP_ID)?.stale, true)
+  })
+})
+
+describe('Media Studio workflow DAG runner (waves, execution, failure cascade)', () => {
+  it('resolves immediate source nodes synchronously and schedules async DAG waves only when all upstream succeed', async () => {
+    const db = createMemoryWorkflowDb({
+      nodes: [
+        makeNodeRow(P1_ID, 'source_prompt', '统一提示词', { text: '雨夜霓虹街角特写', role: 'prompt' }),
+        makeNodeRow(IMGA_ID, 'gen_image', '方案 A', { prompt: '', provider: 'mock-a', aspect: '16:9' }),
+        makeNodeRow(IMGB_ID, 'gen_image', '方案 B', { prompt: '', provider: 'mock-b', aspect: '16:9' }),
+        makeNodeRow(CMP_ID, 'compare_select', 'A/B 对比', { selectedSlot: 'in_b' }),
+        makeNodeRow(VID1_ID, 'gen_video', '动态镜头', { prompt: '缓慢推镜', aspect: '16:9', durationSec: 5 }),
+      ],
+      edges: [
+        makeEdgeRow('e1', P1_ID, 'text', IMGA_ID, 'text'),
+        makeEdgeRow('e2', P1_ID, 'text', IMGB_ID, 'text'),
+        makeEdgeRow('e3', IMGA_ID, 'image', CMP_ID, 'in_a'),
+        makeEdgeRow('e4', IMGB_ID, 'image', CMP_ID, 'in_b'),
+        makeEdgeRow('e5', CMP_ID, 'out', VID1_ID, 'image'),
+      ],
+    })
+    const store = new StudioWorkflowStore(db.pool)
+    const providers = makeFakeRegistry([
+      makeFakeImageProvider('mock-a', 12n),
+      makeFakeImageProvider('mock-b', 15n),
+    ])
+    const kicked: string[] = []
+    const runner = new StudioWorkflowRunner(db.pool, store, providers, (pid) => kicked.push(pid))
+
+    const enq = await runner.enqueueRun({
+      userId: USER_ID,
+      projectId: PROJECT_ID,
+      mode: 'downstream',
+      nodeId: P1_ID,
+    })
+
+    // P1 is immediate -> succeeded synchronously
+    assert.deepEqual(enq.immediateNodeIds, [P1_ID])
+    assert.equal(db.nodes.get(P1_ID)?.status, 'succeeded')
+    assert.equal(db.nodes.get(P1_ID)?.progress, 100)
+    assert.equal(db.nodes.get(P1_ID)?.output_data?.text, '雨夜霓虹街角特写')
+
+    // Wave 1: only IMGA and IMGB are enqueued as studio_tasks; CMP and VID1 wait in queued state
+    assert.deepEqual(new Set(enq.queuedNodeIds), new Set([IMGA_ID, IMGB_ID]))
+    assert.deepEqual(new Set(enq.waitingNodeIds), new Set([CMP_ID, VID1_ID]))
+    assert.equal(db.tasks.size, 2)
+    assert.equal(db.nodes.get(CMP_ID)?.status, 'queued')
+    assert.equal(db.nodes.get(VID1_ID)?.status, 'queued')
+    assert.deepEqual(kicked, [PROJECT_ID])
+
+    const deps: ExecuteDeps = {
+      pool: db.pool,
+      blobs: db.blobStore,
+      providers,
+      systemVoices: async () => [],
+    }
+
+    // Execute IMGA (first branch) -> CMP must NOT be enqueued yet because IMGB is still queued
+    const taskA = [...db.tasks.values()].find((t) => t.payload.nodeId === IMGA_ID)!
+    await executeWorkflowNodeTask(deps, db.leaseTask(taskA.id), new AbortController().signal)
+    assert.equal(db.nodes.get(IMGA_ID)?.status, 'succeeded')
+    assert.ok(db.nodes.get(IMGA_ID)?.active_take_id)
+    assert.equal(db.tasks.size, 2) // CMP still waiting for IMGB
+
+    // Execute IMGB (second branch) -> now both IMGA and IMGB succeeded, so CMP wave-2 task is enqueued!
+    const taskB = [...db.tasks.values()].find((t) => t.payload.nodeId === IMGB_ID)!
+    await executeWorkflowNodeTask(deps, db.leaseTask(taskB.id), new AbortController().signal)
+    assert.equal(db.nodes.get(IMGB_ID)?.status, 'succeeded')
+    assert.equal(db.project.spent_credits, 27n)
+    assert.equal(db.project.reserved_credits, 0n)
+
+    const taskCmp = [...db.tasks.values()].find((t) => t.payload.nodeId === CMP_ID)
+    assert.ok(taskCmp, 'CMP wave-2 task should be enqueued after both upstream branches succeeded')
+
+    // Execute CMP (zero-cost compare_select picking slot in_b) -> forwards IMGB take & triggers VID1 wave-3
+    await executeWorkflowNodeTask(deps, db.leaseTask(taskCmp.id), new AbortController().signal)
+    assert.equal(db.nodes.get(CMP_ID)?.status, 'succeeded')
+    assert.equal(db.nodes.get(CMP_ID)?.active_take_id, db.nodes.get(IMGB_ID)?.active_take_id)
+    const taskVid = [...db.tasks.values()].find((t) => t.payload.nodeId === VID1_ID)
+    assert.ok(taskVid, 'VID1 wave-3 task should be enqueued after compare_select finishes')
+
+    // Fail VID1 -> marks VID1 failed cleanly (and test downstream cancel on a fresh run)
+    await failWorkflowNodeTask(deps, db.leaseTask(taskVid.id), new Error('video provider offline'))
+    assert.equal(db.nodes.get(VID1_ID)?.status, 'failed')
+    assert.match(db.nodes.get(VID1_ID)?.last_error ?? '', /video provider offline/)
+  })
+
+  it('cancels downstream queued nodes when an upstream node fails', async () => {
+    const db = createMemoryWorkflowDb({
+      nodes: [
+        makeNodeRow(P1_ID, 'source_prompt', '提示词', { text: '海边日落' }),
+        makeNodeRow(IMGA_ID, 'gen_image', '首帧', { prompt: '' }),
+        makeNodeRow(VID1_ID, 'gen_video', '视频', { prompt: '' }),
+      ],
+      edges: [
+        makeEdgeRow('e1', P1_ID, 'text', IMGA_ID, 'text'),
+        makeEdgeRow('e2', IMGA_ID, 'image', VID1_ID, 'image'),
+      ],
+    })
+    const store = new StudioWorkflowStore(db.pool)
+    const providers = makeFakeRegistry([makeFakeImageProvider('mock-a')])
+    const enq = await enqueueWorkflowRun({
+      pool: db.pool,
+      store,
+      providers,
+      userId: USER_ID,
+      projectId: PROJECT_ID,
+      mode: 'downstream',
+      nodeId: P1_ID,
+    })
+    assert.deepEqual(enq.queuedNodeIds, [IMGA_ID])
+    assert.deepEqual(enq.waitingNodeIds, [VID1_ID])
+
+    const deps: ExecuteDeps = {
+      pool: db.pool,
+      blobs: db.blobStore,
+      providers,
+      systemVoices: async () => [],
+    }
+    const imgTask = [...db.tasks.values()].find((t) => t.payload.nodeId === IMGA_ID)!
+    await failWorkflowNodeTask(deps, db.leaseTask(imgTask.id), new Error('upstream boom'))
+
+    assert.equal(db.nodes.get(IMGA_ID)?.status, 'failed')
+    assert.equal(db.nodes.get(VID1_ID)?.status, 'canceled')
+    assert.ok(
+      db.events.some(
+        (e) =>
+          e.type === 'workflow.node_status' &&
+          e.payload.nodeId === VID1_ID &&
+          e.payload.status === 'canceled',
+      ),
+    )
+  })
+})
+
+describe('Media Studio live director SSE stream & tool loop', () => {
+  it('strips <studio_tool> across arbitrary 1-char chunk splits without any tag leakage', () => {
+    const parser = new DirectorTagStreamParser()
+    const raw =
+      '先为你搭建节点。<studio_tool>{"tool":"inspect_workspace","title":"检查画布","args":{}}</studio_tool>已完成检查。'
+    let emitted = ''
+    for (const ch of raw) emitted += parser.push(ch)
+    emitted += parser.flush()
+
+    assert.equal(emitted, '先为你搭建节点。已完成检查。')
+    assert.equal(emitted.includes('<studio_tool>'), false)
+    assert.equal(emitted.includes('</studio_tool>'), false)
+    assert.equal(parser.toolCalls.length, 1)
+    assert.equal(parser.toolCalls[0]?.call?.tool, 'inspect_workspace')
+  })
+
+  it('executes multi-round tool loop (apply_workflow_patch -> UI block), streams ordered SSE frames, and persists turns', async () => {
+    const db = createMemoryWorkflowDb()
+    const store = new StudioWorkflowStore(db.pool)
+    const providers = makeFakeRegistry([makeFakeImageProvider('gpt-image')])
+    const sse = makeFakeSseResponse()
+    const req = new EventEmitter() as unknown as IncomingMessage
+
+    let callCount = 0
+    const mockGrok: GrokRunner = async (input: GrokRunInput) => {
+      callCount += 1
+      if (callCount === 1) {
+        await input.onThinking?.('先分析需求：需要提示词节点连到图像生成节点。')
+        // Split <studio_tool> awkwardly across chunk boundaries to prove zero tag leakage
+        const chunks = [
+          '好的，我来为你搭',
+          '建生图工作流。<stu',
+          'dio_tool>{"tool":"apply_workflow_patch","title":"创建生图节点","args":{"replace":true,"nodes":[{"refId":"p1","kind":"source_prompt","label":"主提示词","position":{"x":40,"y":60},"config":{"text":"赛博雨夜霓虹街角"}},{"refId":"img1","kind":"gen_image","label":"首帧生图","position":{"x":380,"y":60},"config":{"aspect":"16:9"}}],"edges":[{"sourceRef":"p1","sourcePort":"text","targetRef":"img1","targetPort":"text"}]}}</studio_',
+          'tool>',
+        ]
+        for (const c of chunks) await input.onDelta?.(c)
+        return {
+          text: chunks.join(''),
+          model: 'gpt-6.3-astra',
+          usage: { input_tokens: 120, output_tokens: 80, cache_read_input_tokens: 0, cache_creation_input_tokens: 0, reasoning_output_tokens: 30 },
+          requestId: input.requestId,
+        }
+      }
+
+      // Round 2: confirm tool result appeared in prompt and emit Intelligent UI patch card
+      assert.match(input.prompt, /apply_workflow_patch/)
+      await input.onThinking?.('画布已写入成功，整理展示卡片给用户。')
+      const reply = [
+        '已经把「主提示词 → 首帧生图」落到画布上了，你也可以直接预览调整：',
+        '```ui',
+        JSON.stringify({
+          type: 'studio_workflow_patch',
+          title: '赛博雨夜生图流水线',
+          summary: '已新增提示词与图像生成节点并完成连线',
+          nodes: [
+            { refId: 'p1', kind: 'source_prompt', label: '主提示词' },
+            { refId: 'img1', kind: 'gen_image', label: '首帧生图' },
+          ],
+          edges: [{ sourceRef: 'p1', sourcePort: 'text', targetRef: 'img1', targetPort: 'text' }],
+        }),
+        '```',
+      ].join('\n')
+      await input.onDelta?.(reply)
+      return {
+        text: reply,
+        model: 'gpt-6.3-astra',
+        usage: { input_tokens: 200, output_tokens: 110, cache_read_input_tokens: 0, cache_creation_input_tokens: 0, reasoning_output_tokens: 20 },
+        requestId: input.requestId,
+      }
+    }
+
+    await streamStudioDirector({
+      req,
+      res: sse.res,
+      pool: db.pool,
+      store,
+      providers,
+      grok: mockGrok,
+      userId: USER_ID,
+      projectId: PROJECT_ID,
+      text: '帮我建一个赛博雨夜生图流程',
+    })
+
+    assert.equal(callCount, 2)
+    assert.equal(sse.getStatus(), 200)
+    assert.equal(sse.getHeaders()['Content-Type'], 'text/event-stream; charset=utf-8')
+    assert.equal(sse.getHeaders()['Cache-Control'], 'no-cache')
+
+    const frames = sse.parseEvents()
+    const eventNames = frames.map((f) => f.event)
+    const idxStart = eventNames.indexOf('turn_start')
+    const idxThink = eventNames.indexOf('thinking_delta')
+    const idxToolStart = eventNames.indexOf('tool_start')
+    const idxToolRes = eventNames.indexOf('tool_result')
+    const idxGraph = eventNames.indexOf('graph_updated')
+    const idxTextAfterGraph = eventNames.lastIndexOf('text_delta')
+    const idxDone = eventNames.indexOf('turn_done')
+
+    assert.ok(idxStart === 0, 'first SSE frame must be turn_start')
+    assert.ok(idxStart < idxThink, 'thinking_delta must follow turn_start')
+    assert.ok(idxThink < idxToolStart, 'tool_start must follow thinking_delta')
+    assert.ok(idxToolStart < idxToolRes, 'tool_result must follow tool_start')
+    assert.ok(idxToolRes < idxGraph, 'graph_updated must follow tool_result')
+    assert.ok(idxGraph < idxTextAfterGraph, 'round-2 text_delta must follow graph_updated')
+    assert.equal(idxDone, eventNames.length - 1, 'last SSE frame must be turn_done')
+
+    // Graph actually mutated with 2 nodes + 1 edge
+    assert.equal(db.nodes.size, 2)
+    assert.equal(db.edges.size, 1)
+    const graphFrame = frames[idxGraph]!
+    assert.equal((graphFrame.data.nodes as unknown[]).length, 2)
+    assert.equal((graphFrame.data.edges as unknown[]).length, 1)
+
+    // Verify zero <studio_tool> leakage in any text_delta or persisted turn
+    const streamedText = frames
+      .filter((f) => f.event === 'text_delta')
+      .map((f) => String(f.data.delta))
+      .join('')
+    assert.equal(streamedText.includes('<studio_tool>'), false)
+    assert.equal(streamedText.includes('</studio_tool>'), false)
+    assert.match(streamedText, /studio_workflow_patch/)
+
+    const assistantTurn = [...db.turns.values()].find((t) => t.role === 'assistant')
+    assert.ok(assistantTurn)
+    assert.equal(assistantTurn.status, 'done')
+    assert.equal(assistantTurn.text.includes('<studio_tool>'), false)
+    assert.equal(assistantTurn.text.includes('</studio_tool>'), false)
+    assert.ok(assistantTurn.steps_json.length >= 2)
+  })
+
+  it('gracefully degrades without throwing 500 when grok runner is unconfigured', async () => {
+    const db = createMemoryWorkflowDb()
+    const store = new StudioWorkflowStore(db.pool)
+    const sse = makeFakeSseResponse()
+
+    await streamStudioDirector({
+      res: sse.res,
+      pool: db.pool,
+      store,
+      userId: USER_ID,
+      projectId: PROJECT_ID,
+      text: '帮我规划分镜',
+    })
+
+    assert.equal(sse.getStatus(), 200)
+    const frames = sse.parseEvents()
+    assert.equal(frames[0]?.event, 'turn_start')
+    assert.ok(frames.some((f) => f.event === 'text_delta' && String(f.data.delta).includes('尚未配置')))
+    assert.equal(frames.at(-1)?.event, 'turn_done')
+    assert.equal(frames.at(-1)?.data.status, 'done')
+  })
+})

@@ -16,6 +16,7 @@ import { pluginToMarkdown } from "./pluginMarkdown";
 import type { CalcFormat, CalculatorSpec, Cell, IuiSpec, OutlineNode, TableSpec } from "./schema";
 import { validateSpec } from "./schema";
 import { v2ToMarkdown } from "./v2Markdown";
+import { studioWorkflowToMarkdown } from "./studioWorkflowMarkdown";
 
 const CURRENCY_PREFIX = new Set(["¥", "￥", "$", "€", "£", "HK$", "US$"]);
 
@@ -366,6 +367,13 @@ export function specToMarkdown(spec: IuiSpec, values?: Record<string, number>): 
     case "blog_status":
     case "blog_published":
       return blogToMarkdown(spec);
+    case "studio_workflow_patch":
+    case "studio_node_inspector":
+    case "studio_take_compare":
+    case "studio_storyboard_pro":
+    case "studio_run_console":
+    case "studio_asset_picker":
+      return studioWorkflowToMarkdown(spec);
     default:
       return v2ToMarkdown(spec);
   }

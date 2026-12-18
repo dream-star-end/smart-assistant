@@ -1,0 +1,1165 @@
+// OCV5-1378 Live SSE Media Studio Director with multi-step tool loop, thinking streaming,
+// zero-leak <studio_tool> tag interception, and Intelligent UI block guidance.
+
+import { randomUUID } from 'node:crypto'
+import type { IncomingMessage, ServerResponse } from 'node:http'
+import type { Pool } from 'pg'
+
+import type { GrokRunner } from '../../grok/visionProxy.js'
+import { HttpError } from '../../http/util.js'
+import type { CreativeRunner } from '../orchestrator/creativeRunner.js'
+import { directorModelOf } from '../orchestrator/directorModel.js'
+import { grokCharged } from '../providers/charges.js'
+import type { ProviderRegistry } from '../providers/registry.js'
+import { enqueueWorkflowRun, type WorkflowRunMode } from './runner.js'
+import type { StudioWorkflowStore, WorkflowEdgeUpsert, WorkflowNodeUpsert } from './store.js'
+import { BUILTIN_WORKFLOW_TEMPLATES } from './templates.js'
+import {
+  type DirectorReference,
+  type DirectorStep,
+  type DirectorTurnRecord,
+  WORKFLOW_NODE_SPECS,
+  type WorkflowEdge,
+  type WorkflowGraphView,
+  type WorkflowNode,
+  type WorkflowTimeline,
+  isWorkflowNodeKind,
+} from './types.js'
+
+const OPEN_TOOL_TAG = '<studio_tool>'
+const CLOSE_TOOL_TAG = '</studio_tool>'
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+const DIRECTOR_ROUND_COUNT = 5
+const TOOL_CALLS_PER_ROUND = 6
+
+export type DirectorSseEventType =
+  | 'turn_start'
+  | 'thinking_delta'
+  | 'tool_start'
+  | 'tool_result'
+  | 'graph_updated'
+  | 'text_delta'
+  | 'turn_done'
+
+export type DirectorToolName =
+  | 'inspect_workspace'
+  | 'apply_workflow_patch'
+  | 'update_node_params'
+  | 'run_workflow_nodes'
+  | 'select_node_take'
+  | 'apply_template'
+
+export interface DirectorToolCall {
+  tool: DirectorToolName
+  title?: string
+  args: Record<string, unknown>
+}
+
+export interface StreamStudioDirectorInput {
+  req?: IncomingMessage
+  res: ServerResponse
+  pool: Pool
+  store: StudioWorkflowStore
+  providers?: ProviderRegistry
+  creative?: CreativeRunner
+  grok?: GrokRunner
+  userId: string
+  userRole?: string
+  projectId: string
+  text: string
+  references?: DirectorReference[]
+  model?: string
+  signal?: AbortSignal
+  kick?: (projectId: string) => void
+}
+
+interface ParsedToolEntry {
+  raw: string
+  call: DirectorToolCall | null
+  parseError?: string
+}
+
+interface TakeBrief {
+  id: string
+  ownerId: string
+  version: number
+  status: string
+  provider: string
+  model: string
+  blobSha: string | null
+  qa: Record<string, unknown> | null
+  meta: Record<string, unknown> | null
+}
+
+interface ToolExecutionResult {
+  ok: boolean
+  summary: string
+  detail?: string
+  targetNodeIds?: string[]
+  data?: Record<string, unknown>
+  graphUpdate?: {
+    nodes: WorkflowNode[]
+    edges: WorkflowEdge[]
+    timeline: WorkflowTimeline
+    staleNodeIds?: string[]
+    focusNodeIds?: string[]
+    queuedNodeIds?: string[]
+  }
+}
+
+const VALID_TOOLS: ReadonlySet<string> = new Set<DirectorToolName>([
+  'inspect_workspace',
+  'apply_workflow_patch',
+  'update_node_params',
+  'run_workflow_nodes',
+  'select_node_take',
+  'apply_template',
+])
+
+const TOOL_DEFAULT_TITLES: Record<DirectorToolName, string> = {
+  inspect_workspace: '查看当前画布与模型通道',
+  apply_workflow_patch: '更新工作流节点与连线',
+  update_node_params: '调整节点参数配置',
+  run_workflow_nodes: '触发工作流节点运行',
+  select_node_take: '采纳节点候选版本',
+  apply_template: '套用工作流模板',
+}
+
+function partialTagPrefixLen(text: string, tag: string): number {
+  const maxCheck = Math.min(text.length, tag.length - 1)
+  for (let len = maxCheck; len >= 1; len--) {
+    if (text.endsWith(tag.slice(0, len))) return len
+  }
+  return 0
+}
+
+function parseToolJson(raw: string): ParsedToolEntry {
+  const trimmed = raw.trim()
+  try {
+    const obj = JSON.parse(trimmed) as Record<string, unknown>
+    if (!obj || typeof obj !== 'object' || Array.isArray(obj)) {
+      return { raw: trimmed, call: null, parseError: '工具调用必须为 JSON 对象' }
+    }
+    const tool = typeof obj.tool === 'string' ? obj.tool.trim() : ''
+    if (!VALID_TOOLS.has(tool)) {
+      return { raw: trimmed, call: null, parseError: `未知工具：${tool || '(空)'}` }
+    }
+    const title = typeof obj.title === 'string' && obj.title.trim() ? obj.title.trim().slice(0, 80) : undefined
+    const args =
+      obj.args && typeof obj.args === 'object' && !Array.isArray(obj.args)
+        ? (obj.args as Record<string, unknown>)
+        : {}
+    return {
+      raw: trimmed,
+      call: { tool: tool as DirectorToolName, ...(title ? { title } : {}), args },
+    }
+  } catch (err) {
+    return {
+      raw: trimmed,
+      call: null,
+      parseError: err instanceof Error ? err.message : 'JSON 解析失败',
+    }
+  }
+}
+
+/**
+ * Streaming parser that splits LLM output into visible text deltas and `<studio_tool>...</studio_tool>`
+ * blocks, guaranteeing raw `<studio_tool>` markup is never leaked even across arbitrary chunk splits.
+ */
+export class DirectorTagStreamParser {
+  private mode: 'text' | 'tool' = 'text'
+  private pending = ''
+  private toolBuf = ''
+  readonly toolCalls: ParsedToolEntry[] = []
+
+  push(chunk: string): string {
+    if (!chunk) return ''
+    let input = chunk
+    let visible = ''
+
+    while (input.length > 0) {
+      if (this.mode === 'text') {
+        const data = this.pending + input
+        input = ''
+        this.pending = ''
+        const openIdx = data.indexOf(OPEN_TOOL_TAG)
+        if (openIdx >= 0) {
+          visible += data.slice(0, openIdx)
+          this.mode = 'tool'
+          this.toolBuf = ''
+          input = data.slice(openIdx + OPEN_TOOL_TAG.length)
+          continue
+        }
+        const hold = partialTagPrefixLen(data, OPEN_TOOL_TAG)
+        visible += data.slice(0, data.length - hold)
+        this.pending = hold > 0 ? data.slice(data.length - hold) : ''
+        break
+      }
+
+      const data = this.toolBuf + input
+      input = ''
+      const closeIdx = data.indexOf(CLOSE_TOOL_TAG)
+      if (closeIdx >= 0) {
+        this.toolCalls.push(parseToolJson(data.slice(0, closeIdx)))
+        this.mode = 'text'
+        this.toolBuf = ''
+        this.pending = ''
+        input = data.slice(closeIdx + CLOSE_TOOL_TAG.length)
+        continue
+      }
+      this.toolBuf = data
+      break
+    }
+
+    return visible
+  }
+
+  flush(): string {
+    if (this.mode === 'text') {
+      const rem = this.pending
+      this.pending = ''
+      return rem
+    }
+    const raw = this.toolBuf.trim()
+    this.toolBuf = ''
+    this.mode = 'text'
+    if (raw.startsWith('{') && raw.endsWith('}')) {
+      this.toolCalls.push(parseToolJson(raw))
+    }
+    return ''
+  }
+}
+
+async function loadRecentTakes(pool: Pool, projectId: string): Promise<TakeBrief[]> {
+  const res = await pool.query<{
+    id: string
+    owner_id: string
+    version: number
+    status: string
+    provider: string
+    model: string
+    blob_sha: string | null
+    qa: Record<string, unknown> | null
+    meta: Record<string, unknown> | null
+  }>(
+    `SELECT id::text AS id, owner_id::text AS owner_id, version, status, provider, model, blob_sha, qa, meta
+     FROM studio_takes
+     WHERE project_id = $1
+     ORDER BY created_at DESC
+     LIMIT 60`,
+    [projectId],
+  )
+  return res.rows.map((r) => ({
+    id: r.id,
+    ownerId: r.owner_id,
+    version: Number(r.version) || 1,
+    status: r.status,
+    provider: r.provider,
+    model: r.model,
+    blobSha: r.blob_sha,
+    qa: r.qa,
+    meta: r.meta,
+  }))
+}
+
+async function loadProjectSummary(pool: Pool, projectId: string, userId: string) {
+  const r = await pool.query<{
+    id: string
+    title: string
+    brief: string
+    aspect: string
+    budget_credits: string
+    spent_credits: string
+    reserved_credits: string
+    settings: Record<string, unknown>
+  }>(
+    `SELECT id::text AS id, title, brief, aspect,
+            budget_credits::text AS budget_credits,
+            spent_credits::text AS spent_credits,
+            reserved_credits::text AS reserved_credits,
+            settings
+     FROM studio_projects
+     WHERE id = $1 AND user_id = $2 AND deleted_at IS NULL`,
+    [projectId, userId],
+  )
+  return r.rows[0] ?? null
+}
+
+function summarizeWorkspace(input: {
+  project: {
+    title: string
+    brief: string
+    aspect: string
+    budget_credits: string
+    spent_credits: string
+    reserved_credits: string
+  }
+  graph: WorkflowGraphView
+  takes: TakeBrief[]
+  providers?: ProviderRegistry
+  creative?: CreativeRunner
+  userId: string
+  userRole?: string
+  references: DirectorReference[]
+}): string {
+  const { project, graph, takes, providers, creative, userId, userRole, references } = input
+  const takesByOwner = new Map<string, TakeBrief[]>()
+  for (const t of takes) {
+    const list = takesByOwner.get(t.ownerId) ?? []
+    if (list.length < 4) list.push(t)
+    takesByOwner.set(t.ownerId, list)
+  }
+
+  const nodeLines = graph.nodes.map((n) => {
+    const nodeTakes = takesByOwner.get(n.id) ?? []
+    const takeInfo =
+      nodeTakes.length > 0
+        ? ` | takes=[${nodeTakes.map((t) => `v${t.version}:${t.id.slice(0, 8)}(${t.status}${t.blobSha ? `,sha:${t.blobSha.slice(0, 10)}` : ''})`).join(', ')}]`
+        : ''
+    const errInfo = n.lastError ? ` | error=${JSON.stringify(n.lastError.slice(0, 120))}` : ''
+    const cfgSummary = JSON.stringify(n.config).slice(0, 260)
+    return `- [${n.id}] (${n.kind}) 「${n.label}」 status=${n.status}${n.stale ? ' [stale]' : ''} pos=(${Math.round(n.position.x)},${Math.round(n.position.y)}) activeTake=${n.activeTakeId ?? 'null'} config=${cfgSummary}${takeInfo}${errInfo}`
+  })
+
+  const edgeLines = graph.edges.map(
+    (e) => `- ${e.sourceNodeId}.${e.sourcePort} -> ${e.targetNodeId}.${e.targetPort}`,
+  )
+
+  const provDesc = providers?.describe({ id: userId, role: userRole })
+  const providerLines = provDesc
+    ? provDesc.kinds.map((k) => {
+        const list = k.providers
+          .map(
+            (p) =>
+              `${p.id}(${p.state}: ${p.models.map((m) => m.id).join('/')})`,
+          )
+          .join(', ')
+        return `- ${k.kind} [${k.state}]: ${list || '无'}`
+      })
+    : ['- （未注入 providers 注册表）']
+
+  const cap = creative?.allowed(userId) ? creative.capabilities(userId) : null
+  const creativeLine = cap
+    ? `Creative能力: engine=${Boolean(cap.engine)}, sfx=${Boolean(cap.sfx)}, edge=${Boolean(cap.edge)}, upscale=${Boolean(cap.upscale)}, sharedAudio=${Boolean(cap.sharedAudio)}, subscriptionMusic=${Boolean(cap.subscriptionMusic)}`
+    : 'Creative能力: 未开通'
+
+  const refLines =
+    references.length > 0
+      ? references.map((r) => `- ${r.kind}:${r.label}${r.nodeId ? ` (nodeId=${r.nodeId})` : ''}${r.assetId ? ` (assetId=${r.assetId})` : ''}`)
+      : ['（无显式选中节点）']
+
+  const templatesLine = BUILTIN_WORKFLOW_TEMPLATES.map((t) => `${t.id}(${t.name})`).join('、')
+
+  const remaining =
+    BigInt(project.budget_credits || '0') -
+    BigInt(project.spent_credits || '0') -
+    BigInt(project.reserved_credits || '0')
+
+  return [
+    `项目：「${project.title || '未命名项目'}」 | 画幅=${project.aspect} | 预算=${project.budget_credits}（已用 ${project.spent_credits}，冻结 ${project.reserved_credits}，剩余 ${remaining.toString()}）`,
+    project.brief ? `项目简介：${project.brief.slice(0, 600)}` : '',
+    `内置模板：${templatesLine}`,
+    `当前画布节点（共 ${graph.nodes.length} 个）：`,
+    nodeLines.length > 0 ? nodeLines.join('\n') : '（当前画布为空）',
+    `当前连线（共 ${graph.edges.length} 条）：`,
+    edgeLines.length > 0 ? edgeLines.join('\n') : '（暂无连线）',
+    '可用模型通道：',
+    providerLines.join('\n'),
+    creativeLine,
+    '用户当前选中的节点/引用：',
+    refLines.join('\n'),
+  ]
+    .filter(Boolean)
+    .join('\n')
+}
+
+function buildDirectorPrompt(input: {
+  workspaceSummary: string
+  recentTurns: readonly DirectorTurnRecord[]
+  userMessage: string
+  toolTrace: ReadonlyArray<{ call: DirectorToolCall; result: ToolExecutionResult }>
+  round: number
+}): string {
+  const nodeCatalog = Object.values(WORKFLOW_NODE_SPECS)
+    .map(
+      (s) =>
+        `  - ${s.kind}（${s.label}）: in=[${s.inputs.map((p) => `${p.id}:${p.type}`).join(',')}] out=[${s.outputs.map((p) => `${p.id}:${p.type}`).join(',')}]`,
+    )
+    .join('\n')
+
+  const history = input.recentTurns
+    .slice(-6)
+    .map((t) => `${t.role === 'user' ? '用户' : '导演'}：${t.text.slice(0, 800)}`)
+    .join('\n')
+
+  const trace =
+    input.toolTrace.length > 0
+      ? input.toolTrace
+          .map(
+            (item, idx) =>
+              `第 ${idx + 1} 次工具调用 ${item.call.tool}(${JSON.stringify(item.call.args).slice(0, 500)}) => ${item.result.ok ? '成功' : '失败'}：${item.result.summary}${item.result.detail ? `\n详情：${item.result.detail.slice(0, 1200)}` : ''}`,
+          )
+          .join('\n\n')
+      : ''
+
+  return [
+    '你是从简（Clarvy）媒体工坊的「首席实时导演」，正在与用户一起通过可视化 DAG 节点工作流画布协同创作影像、图像、配音、配乐与成片。请始终使用简洁、专业、自然的中文回复。',
+    '',
+    '## 一、可用节点类型与端口规范',
+    nodeCatalog,
+    '',
+    '## 二、工具调用协议（支持多步操作）',
+    '当你需要查看最新画布、直接修改画布节点/连线、调参、触发节点运行、采纳候选版本或套用模板时，输出一个或多个如下格式的标签（系统会立即执行并把结果反馈给你；标签不会暴露给用户）：',
+    '<studio_tool>{"tool":"工具名","title":"给用户看的简短步骤标题","args":{...}}</studio_tool>',
+    '可用工具清单：',
+    '1. `inspect_workspace` — 读取最新节点/连线/takes/模型通道。args: {}',
+    '2. `apply_workflow_patch` — 增删改节点与连线（自动校验 DAG 并实时推送到画布）。args: { replace?: boolean, autoRun?: boolean, deleteNodeIds?: string[], deleteEdgeIds?: string[], nodes?: Array<{ refId?: string, id?: string, kind, label, position?: {x,y}, config?: {} }>, edges?: Array<{ sourceRef?: string, sourceNodeId?: string, sourcePort, targetRef?: string, targetNodeId?: string, targetPort }> }',
+    '3. `update_node_params` — 修改指定节点参数。args: { nodeId, label?, prompt?, text?, provider?, model?, aspect?, durationSec?, channel?, voice?, scale?, selectedSlot?, config?: {} }',
+    '4. `run_workflow_nodes` — 触发节点执行。args: { mode?: "single"|"downstream"|"dirty", nodeId?: string, nodeIds?: string[] }',
+    '5. `select_node_take` — 采纳指定节点的候选 take。args: { nodeId, takeId }',
+    '6. `apply_template` — 套用内置或用户模板。args: { templateId, replace?: boolean }',
+    '注意：若你要调用工具，本轮只做简短说明并输出 `<studio_tool>`，等系统返回工具执行结果后再在下一轮给出完整总结与交互卡片。若本轮不需要调用工具，则直接输出最终回复。',
+    '',
+    '## 三、媒体工坊专属 Intelligent UI 卡片（使用 ```ui 代码块输出合法 JSON）',
+    '按场景选用以下 6 类原生交互卡，字段必须严格合法 JSON：',
+    '1. `studio_workflow_patch`（推荐或预览工作流变更）: {"type":"studio_workflow_patch","title":"...","subtitle":"...","summary":"...","estimatedCredits":20,"replace":false,"autoRun":false,"nodes":[{"refId":"p1","kind":"source_prompt","label":"...","position":{"x":40,"y":40},"config":{}}],"edges":[{"sourceRef":"p1","sourcePort":"text","targetRef":"img1","targetPort":"text"}]}',
+    '2. `studio_node_inspector`（快速调节某个节点参数）: {"type":"studio_node_inspector","title":"...","nodeId":"<真实UUID>","nodeLabel":"...","nodeKind":"gen_image","model":"...","aspect":"16:9","durationSec":5,"prompt":"...","fields":[{"id":"prompt","label":"画面提示词","kind":"textarea","value":"..."}]}',
+    '3. `studio_take_compare`（并排对比同一节点的多个候选版本）: {"type":"studio_take_compare","title":"...","nodeId":"<真实UUID>","nodeLabel":"...","takes":[{"takeId":"<真实UUID>","version":1,"label":"v1","model":"...","blobSha":"...","mediaKind":"image","qaScore":0.9,"recommended":true}]}',
+    '4. `studio_storyboard_pro`（多镜头专业分镜脚本）: {"type":"studio_storyboard_pro","title":"...","cps":4.2,"aspect":"16:9","shots":[{"no":1,"shotType":"特写","title":"...","line":"...","prompt":"...","duration":5}]}',
+    '5. `studio_run_console`（展示已触发运行的节点实时监控卡）: {"type":"studio_run_console","title":"...","nodeIds":["<真实UUID>"],"summary":"..."}',
+    '6. `studio_asset_picker`（推荐音色/配乐/素材绑定到目标节点）: {"type":"studio_asset_picker","title":"...","targetNodeId":"<真实UUID>","targetPort":"image","kind":"image","items":[{"id":"...","name":"...","kind":"image","subtitle":"...","blobSha":"..."}]}',
+    '',
+    '## 四、当前工作区实时状态',
+    input.workspaceSummary,
+    history ? `\n## 五、近期对话记录\n${history}` : '',
+    `\n## 六、本轮用户指令\n${input.userMessage}`,
+    trace
+      ? `\n## 七、本轮已执行的工具结果（当前第 ${input.round + 1}/${DIRECTOR_ROUND_COUNT} 轮）\n${trace}\n请根据工具执行结果继续操作或向用户清晰汇报（必要时附带 \`\`\`ui 卡片）。`
+      : '',
+  ]
+    .filter((line) => line !== undefined)
+    .join('\n')
+}
+
+async function executeDirectorTool(
+  call: DirectorToolCall,
+  ctx: {
+    pool: Pool
+    store: StudioWorkflowStore
+    providers?: ProviderRegistry
+    creative?: CreativeRunner
+    userId: string
+    userRole?: string
+    projectId: string
+    kick?: (projectId: string) => void
+  },
+): Promise<ToolExecutionResult> {
+  const { pool, store, providers, creative, userId, userRole, projectId, kick } = ctx
+
+  try {
+    if (call.tool === 'inspect_workspace') {
+      const [graph, takes, project] = await Promise.all([
+        store.getGraph(userId, projectId),
+        loadRecentTakes(pool, projectId),
+        loadProjectSummary(pool, projectId, userId),
+      ])
+      const summary = `已检查画布：${graph.nodes.length} 个节点、${graph.edges.length} 条连线、${takes.length} 条候选记录`
+      const detail = project
+        ? summarizeWorkspace({
+            project,
+            graph,
+            takes,
+            providers,
+            creative,
+            userId,
+            userRole,
+            references: [],
+          })
+        : summary
+      return {
+        ok: true,
+        summary,
+        detail,
+        targetNodeIds: graph.nodes.map((n) => n.id),
+      }
+    }
+
+    if (call.tool === 'apply_workflow_patch') {
+      const args = call.args
+      const replace = args.replace === true
+      const rawNodes = Array.isArray(args.nodes)
+        ? args.nodes
+        : Array.isArray(args.upsertNodes)
+          ? args.upsertNodes
+          : []
+      const rawEdges = Array.isArray(args.edges)
+        ? args.edges
+        : Array.isArray(args.upsertEdges)
+          ? args.upsertEdges
+          : []
+      const current = await store.getGraph(userId, projectId)
+      const existingIds = new Set(current.nodes.map((n) => n.id))
+      const idByRef = new Map<string, string>()
+
+      const upsertNodes: WorkflowNodeUpsert[] = []
+      const focusNodeIds: string[] = []
+      const baseY =
+        replace || current.nodes.length === 0
+          ? 60
+          : Math.max(...current.nodes.map((n) => n.position.y), 0) + 260
+
+      for (const [idx, item] of rawNodes.entries()) {
+        if (!item || typeof item !== 'object') continue
+        const rec = item as Record<string, unknown>
+        const refId = typeof rec.refId === 'string' && rec.refId.trim() ? rec.refId.trim() : undefined
+        const explicitId =
+          typeof rec.id === 'string' && UUID_RE.test(rec.id) ? rec.id.toLowerCase() : undefined
+        const id = explicitId ?? randomUUID()
+        if (refId) idByRef.set(refId, id)
+        if (explicitId) idByRef.set(explicitId, id)
+
+        const isNew = !existingIds.has(id)
+        const kind = isWorkflowNodeKind(rec.kind) ? rec.kind : undefined
+        if (isNew && !kind) {
+          return { ok: false, summary: `新增节点缺少有效 kind：${String(rec.kind)}` }
+        }
+        const rawPos =
+          rec.position && typeof rec.position === 'object'
+            ? (rec.position as Record<string, unknown>)
+            : null
+        const pos = rawPos
+          ? { x: Number(rawPos.x) || 0, y: Number(rawPos.y) || 0 }
+          : isNew
+            ? { x: 60 + idx * 340, y: baseY + (idx % 2) * 220 }
+            : undefined
+        upsertNodes.push({
+          id,
+          ...(kind ? { kind } : {}),
+          ...(typeof rec.label === 'string' && rec.label.trim() ? { label: rec.label.trim() } : {}),
+          ...(pos ? { position: pos } : {}),
+          ...(rec.config && typeof rec.config === 'object' && !Array.isArray(rec.config)
+            ? { config: rec.config as Record<string, unknown> }
+            : {}),
+          ...(typeof rec.groupId === 'string' ? { groupId: rec.groupId } : {}),
+        })
+        focusNodeIds.push(id)
+      }
+
+      const resolveNodeRef = (nodeIdVal: unknown, refVal: unknown): string => {
+        if (typeof refVal === 'string' && idByRef.has(refVal.trim())) {
+          return idByRef.get(refVal.trim())!
+        }
+        if (typeof nodeIdVal === 'string') {
+          const trimmed = nodeIdVal.trim()
+          if (idByRef.has(trimmed)) return idByRef.get(trimmed)!
+          if (UUID_RE.test(trimmed)) return trimmed.toLowerCase()
+        }
+        return ''
+      }
+
+      const upsertEdges: WorkflowEdgeUpsert[] = []
+      for (const item of rawEdges) {
+        if (!item || typeof item !== 'object') continue
+        const rec = item as Record<string, unknown>
+        const sourceNodeId = resolveNodeRef(rec.sourceNodeId, rec.sourceRef)
+        const targetNodeId = resolveNodeRef(rec.targetNodeId, rec.targetRef)
+        const sourcePort = typeof rec.sourcePort === 'string' ? rec.sourcePort.trim() : ''
+        const targetPort = typeof rec.targetPort === 'string' ? rec.targetPort.trim() : ''
+        if (!sourceNodeId || !targetNodeId || !sourcePort || !targetPort) continue
+        upsertEdges.push({ sourceNodeId, sourcePort, targetNodeId, targetPort })
+      }
+
+      const deleteNodeIds = [
+        ...(replace ? current.nodes.map((n) => n.id) : []),
+        ...(Array.isArray(args.deleteNodeIds)
+          ? args.deleteNodeIds.filter((x): x is string => typeof x === 'string')
+          : []),
+      ]
+      const deleteEdgeIds = Array.isArray(args.deleteEdgeIds)
+        ? args.deleteEdgeIds.filter((x): x is string => typeof x === 'string')
+        : []
+
+      const patched = await store.patchGraph(userId, projectId, {
+        upsertNodes,
+        upsertEdges,
+        deleteNodeIds,
+        deleteEdgeIds,
+        ...(args.timeline && typeof args.timeline === 'object'
+          ? { timeline: args.timeline as WorkflowTimeline }
+          : {}),
+      })
+
+      let queuedNodeIds: string[] = []
+      if (args.autoRun === true && focusNodeIds.length > 0) {
+        const runRes = await enqueueWorkflowRun({
+          pool,
+          store,
+          providers,
+          userId,
+          projectId,
+          mode: 'downstream',
+          nodeIds: focusNodeIds,
+          kick,
+        })
+        queuedNodeIds = [...runRes.queuedNodeIds, ...runRes.waitingNodeIds]
+      }
+
+      const refReport =
+        idByRef.size > 0
+          ? `映射关系：${[...idByRef.entries()].map(([k, v]) => `${k}=${v}`).join(', ')}`
+          : ''
+      return {
+        ok: true,
+        summary: `已更新画布：新增/更新 ${upsertNodes.length} 个节点、${upsertEdges.length} 条连线${queuedNodeIds.length > 0 ? `，并已触发 ${queuedNodeIds.length} 个节点运行` : ''}`,
+        detail: refReport || undefined,
+        targetNodeIds: focusNodeIds,
+        graphUpdate: {
+          nodes: patched.nodes,
+          edges: patched.edges,
+          timeline: patched.timeline,
+          staleNodeIds: patched.staleNodeIds,
+          focusNodeIds,
+          ...(queuedNodeIds.length > 0 ? { queuedNodeIds } : {}),
+        },
+      }
+    }
+
+    if (call.tool === 'update_node_params') {
+      const args = call.args
+      const nodeId = typeof args.nodeId === 'string' ? args.nodeId.trim() : ''
+      if (!UUID_RE.test(nodeId)) {
+        return { ok: false, summary: '缺少有效的 nodeId（必须为 UUID）' }
+      }
+      const configPatch: Record<string, unknown> =
+        args.config && typeof args.config === 'object' && !Array.isArray(args.config)
+          ? { ...(args.config as Record<string, unknown>) }
+          : {}
+      const shorthandKeys = [
+        'prompt',
+        'text',
+        'provider',
+        'model',
+        'aspect',
+        'durationSec',
+        'mode',
+        'channel',
+        'voiceId',
+        'voice',
+        'speed',
+        'emotion',
+        'style',
+        'instrumental',
+        'bpm',
+        'seconds',
+        'scale',
+        'language',
+        'criteria',
+        'selectedSlot',
+        'resolution',
+        'subtitles',
+        'ducking',
+      ] as const
+      for (const k of shorthandKeys) {
+        if (args[k] !== undefined) configPatch[k] = args[k]
+      }
+      const patched = await store.patchGraph(userId, projectId, {
+        upsertNodes: [
+          {
+            id: nodeId,
+            ...(typeof args.label === 'string' && args.label.trim() ? { label: args.label.trim() } : {}),
+            ...(Object.keys(configPatch).length > 0 ? { config: configPatch } : {}),
+          },
+        ],
+      })
+      return {
+        ok: true,
+        summary: `已更新节点 ${nodeId.slice(0, 8)} 参数（${Object.keys(configPatch).join('、') || '标签'}）`,
+        targetNodeIds: [nodeId],
+        graphUpdate: {
+          nodes: patched.nodes,
+          edges: patched.edges,
+          timeline: patched.timeline,
+          staleNodeIds: patched.staleNodeIds,
+          focusNodeIds: [nodeId],
+        },
+      }
+    }
+
+    if (call.tool === 'run_workflow_nodes') {
+      const args = call.args
+      const rawMode = typeof args.mode === 'string' ? args.mode : ''
+      const mode: WorkflowRunMode =
+        rawMode === 'single' || rawMode === 'downstream' || rawMode === 'dirty'
+          ? rawMode
+          : args.nodeId || (Array.isArray(args.nodeIds) && args.nodeIds.length > 0)
+            ? 'downstream'
+            : 'dirty'
+      const nodeId = typeof args.nodeId === 'string' ? args.nodeId.trim() : undefined
+      const nodeIds = Array.isArray(args.nodeIds)
+        ? args.nodeIds.filter((x): x is string => typeof x === 'string' && x.trim().length > 0)
+        : undefined
+      const res = await enqueueWorkflowRun({
+        pool,
+        store,
+        providers,
+        userId,
+        projectId,
+        mode,
+        nodeId,
+        nodeIds,
+        kick,
+      })
+      const fresh = await store.getGraph(userId, projectId)
+      const activeIds = [...res.queuedNodeIds, ...res.waitingNodeIds]
+      return {
+        ok: true,
+        summary: `已启动运行（runId=${res.runId.slice(0, 8)}）：即时完成 ${res.immediateNodeIds.length} 个、已入队 ${res.queuedNodeIds.length} 个、等待上游 ${res.waitingNodeIds.length} 个`,
+        detail: JSON.stringify({
+          runId: res.runId,
+          immediateNodeIds: res.immediateNodeIds,
+          queuedNodeIds: res.queuedNodeIds,
+          waitingNodeIds: res.waitingNodeIds,
+        }),
+        targetNodeIds: res.orderedNodeIds,
+        graphUpdate: {
+          nodes: fresh.nodes,
+          edges: fresh.edges,
+          timeline: fresh.timeline,
+          focusNodeIds: activeIds.length > 0 ? activeIds : res.orderedNodeIds,
+          queuedNodeIds: activeIds,
+        },
+      }
+    }
+
+    if (call.tool === 'select_node_take') {
+      const nodeId = typeof call.args.nodeId === 'string' ? call.args.nodeId.trim() : ''
+      const takeId = typeof call.args.takeId === 'string' ? call.args.takeId.trim() : ''
+      if (!UUID_RE.test(nodeId) || !UUID_RE.test(takeId)) {
+        return { ok: false, summary: 'select_node_take 需要有效的 nodeId 与 takeId' }
+      }
+      const res = await store.selectNodeTake(userId, projectId, nodeId, takeId)
+      const fresh = await store.getGraph(userId, projectId)
+      return {
+        ok: true,
+        summary: `已采纳节点「${res.node.label}」的版本 ${takeId.slice(0, 8)}，并标记 ${res.staleNodeIds.length} 个下游节点待更新`,
+        targetNodeIds: [nodeId],
+        graphUpdate: {
+          nodes: fresh.nodes,
+          edges: fresh.edges,
+          timeline: fresh.timeline,
+          staleNodeIds: res.staleNodeIds,
+          focusNodeIds: [nodeId],
+        },
+      }
+    }
+
+    if (call.tool === 'apply_template') {
+      const rawId = typeof call.args.templateId === 'string' ? call.args.templateId.trim() : ''
+      const replace = call.args.replace !== false
+      const byName = BUILTIN_WORKFLOW_TEMPLATES.find((t) => t.id === rawId || t.name === rawId)
+      const templateId = byName ? byName.id : rawId
+      if (!templateId) return { ok: false, summary: '请提供要套用的 templateId' }
+      await store.applyTemplate(userId, projectId, templateId, replace)
+      const fresh = await store.getGraph(userId, projectId)
+      return {
+        ok: true,
+        summary: `已套用工作流模板「${byName?.name ?? templateId}」，当前画布共 ${fresh.nodes.length} 个节点`,
+        targetNodeIds: fresh.nodes.map((n) => n.id),
+        graphUpdate: {
+          nodes: fresh.nodes,
+          edges: fresh.edges,
+          timeline: fresh.timeline,
+          focusNodeIds: fresh.nodes.map((n) => n.id),
+        },
+      }
+    }
+
+    return { ok: false, summary: `不支持的工具：${String(call.tool)}` }
+  } catch (err) {
+    return {
+      ok: false,
+      summary: err instanceof Error ? err.message : '工具执行失败',
+    }
+  }
+}
+
+/**
+ * Stream a live Media Studio director turn over SSE (`POST /api/studio/projects/:id/director/stream`),
+ * supporting real-time thinking deltas, multi-step `<studio_tool>` execution with live `graph_updated`
+ * pushes, zero tag leakage into visible text, and persistent `studio_director_turns` audit trail.
+ */
+export async function streamStudioDirector(input: StreamStudioDirectorInput): Promise<void> {
+  const {
+    req,
+    res,
+    pool,
+    store,
+    providers,
+    creative,
+    grok,
+    userId,
+    userRole,
+    projectId,
+    references = [],
+    kick,
+  } = input
+
+  const trimmedText = typeof input.text === 'string' ? input.text.trim() : ''
+  if (!trimmedText || trimmedText.length > 8000) {
+    throw new HttpError(400, 'BAD_REQUEST', '导演消息不能为空且不超过 8000 字')
+  }
+
+  const project = await loadProjectSummary(pool, projectId, userId)
+  if (!project) {
+    throw new HttpError(404, 'NOT_FOUND', 'studio project not found')
+  }
+  let graph = await store.getGraph(userId, projectId)
+  const directorModel =
+    typeof input.model === 'string' && input.model.trim()
+      ? input.model.trim().slice(0, 80)
+      : directorModelOf(project.settings)
+
+  const userTurn = await store.createDirectorTurn({
+    projectId,
+    userId,
+    role: 'user',
+    text: trimmedText,
+    references,
+    steps: [],
+    status: 'done',
+    model: directorModel,
+  })
+  const assistantTurn = await store.createDirectorTurn({
+    projectId,
+    userId,
+    role: 'assistant',
+    text: '',
+    references: [],
+    steps: [],
+    status: 'streaming',
+    model: directorModel,
+  })
+
+  if (!res.headersSent) {
+    res.writeHead(200, {
+      'Content-Type': 'text/event-stream; charset=utf-8',
+      'Cache-Control': 'no-cache',
+      Connection: 'keep-alive',
+      'X-Accel-Buffering': 'no',
+    })
+  }
+
+  const controller = new AbortController()
+  let clientClosed = false
+  const onAbort = () => {
+    clientClosed = true
+    controller.abort()
+  }
+  if (input.signal) {
+    if (input.signal.aborted) onAbort()
+    else input.signal.addEventListener('abort', onAbort, { once: true })
+  }
+  req?.on('close', onAbort)
+
+  const writeSse = (event: DirectorSseEventType, data: Record<string, unknown>) => {
+    if (clientClosed || res.writableEnded) return
+    res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`)
+  }
+
+  writeSse('turn_start', {
+    userTurnId: userTurn.id,
+    assistantTurnId: assistantTurn.id,
+    model: directorModel,
+    projectId,
+  })
+
+  if (!grok) {
+    const fallbackText =
+      '当前实例尚未配置实时导演模型通道，暂时无法由 AI 导演自动编排。你仍可直接从左侧积木库拖拽节点或套用内置模板，并在画布中一键运行工作流。'
+    writeSse('text_delta', { turnId: assistantTurn.id, delta: fallbackText })
+    await store.updateDirectorTurn(assistantTurn.id, {
+      text: fallbackText,
+      steps: [],
+      status: 'done',
+      costCredits: 0n,
+      model: directorModel,
+    })
+    writeSse('turn_done', {
+      turnId: assistantTurn.id,
+      status: 'done',
+      text: fallbackText,
+      steps: [],
+      model: directorModel,
+      costCredits: '0',
+    })
+    req?.off('close', onAbort)
+    if (!res.writableEnded) res.end()
+    return
+  }
+
+  const steps: DirectorStep[] = []
+  const toolTrace: Array<{ call: DirectorToolCall; result: ToolExecutionResult }> = []
+  let finalVisibleText = ''
+  let actualModel = directorModel
+  let totalCostCredits = 0n
+  let finalStatus: 'done' | 'failed' | 'canceled' = 'done'
+  let errorMessage: string | undefined
+
+  try {
+    for (let round = 0; round < DIRECTOR_ROUND_COUNT; round++) {
+      if (controller.signal.aborted) {
+        finalStatus = 'canceled'
+        break
+      }
+
+      if (round > 0) {
+        graph = await store.getGraph(userId, projectId)
+      }
+      const takes = await loadRecentTakes(pool, projectId)
+      const workspaceSummary = summarizeWorkspace({
+        project,
+        graph,
+        takes,
+        providers,
+        creative,
+        userId,
+        userRole,
+        references,
+      })
+
+      const prompt = buildDirectorPrompt({
+        workspaceSummary,
+        recentTurns: graph.directorTurns.filter(
+          (t) => t.id !== userTurn.id && t.id !== assistantTurn.id,
+        ),
+        userMessage: trimmedText,
+        toolTrace,
+        round,
+      })
+
+      const parser = new DirectorTagStreamParser()
+      let roundVisible = ''
+      let sawDelta = false
+      let needRoundSeparator = finalVisibleText.length > 0 && !finalVisibleText.endsWith('\n')
+      let thinkingStep: DirectorStep | null = null
+      let thinkingBuf = ''
+
+      const emitVisible = (chunk: string) => {
+        if (!chunk) return
+        if (needRoundSeparator) {
+          needRoundSeparator = false
+          if (!chunk.startsWith('\n')) {
+            const sep = '\n\n'
+            finalVisibleText += sep
+            roundVisible += sep
+            writeSse('text_delta', { turnId: assistantTurn.id, delta: sep })
+          }
+        }
+        finalVisibleText += chunk
+        roundVisible += chunk
+        writeSse('text_delta', { turnId: assistantTurn.id, delta: chunk })
+      }
+
+      const requestId = `studio-dir:${assistantTurn.id}:r${round}`
+      const runResult = await grok({
+        userId: BigInt(userId),
+        containerId: null,
+        requestId,
+        model: directorModel,
+        prompt,
+        billTo: 'user',
+        signal: controller.signal,
+        onThinking: async (delta) => {
+          if (!delta || controller.signal.aborted) return
+          if (!thinkingStep) {
+            thinkingStep = {
+              id: randomUUID(),
+              kind: 'thinking',
+              title: round === 0 ? '导演思考与规划' : `第 ${round + 1} 轮分析`,
+              status: 'running',
+              startedAt: Date.now(),
+            }
+            steps.push(thinkingStep)
+          }
+          thinkingBuf += delta
+          writeSse('thinking_delta', { turnId: assistantTurn.id, delta })
+        },
+        onDelta: async (delta) => {
+          if (!delta || controller.signal.aborted) return
+          sawDelta = true
+          const visible = parser.push(delta)
+          emitVisible(visible)
+        },
+      })
+
+      actualModel = runResult.model || actualModel
+      const charged = await grokCharged(pool, BigInt(userId), runResult.requestId).catch(() => 0n)
+      totalCostCredits += charged
+
+      if (!sawDelta && runResult.text) {
+        emitVisible(parser.push(runResult.text))
+      }
+      emitVisible(parser.flush())
+
+      if (thinkingStep) {
+        const ts = thinkingStep as DirectorStep
+        const finishedAt = Date.now()
+        ts.status = 'done'
+        ts.finishedAt = finishedAt
+        ts.durationMs = Math.max(0, finishedAt - ts.startedAt)
+        ts.summary = thinkingBuf.trim().slice(0, 140)
+        ts.detail = thinkingBuf.trim().slice(0, 2000)
+      }
+
+      const calls = parser.toolCalls.slice(0, TOOL_CALLS_PER_ROUND)
+      if (calls.length === 0) {
+        break
+      }
+
+      for (const entry of calls) {
+        if (controller.signal.aborted) {
+          finalStatus = 'canceled'
+          break
+        }
+        const startedAt = Date.now()
+        if (!entry.call) {
+          const badStep: DirectorStep = {
+            id: randomUUID(),
+            kind: 'tool',
+            title: '工具调用格式校验',
+            tool: 'invalid',
+            status: 'failed',
+            summary: entry.parseError ?? '工具调用 JSON 无效',
+            startedAt,
+            finishedAt: Date.now(),
+            durationMs: 0,
+          }
+          steps.push(badStep)
+          writeSse('tool_result', {
+            turnId: assistantTurn.id,
+            stepId: badStep.id,
+            tool: badStep.tool,
+            title: badStep.title,
+            status: 'failed',
+            summary: badStep.summary,
+            durationMs: 0,
+            finishedAt: badStep.finishedAt,
+          })
+          toolTrace.push({
+            call: { tool: 'inspect_workspace', args: {} },
+            result: { ok: false, summary: badStep.summary ?? '工具 JSON 解析失败' },
+          })
+          continue
+        }
+
+        const step: DirectorStep = {
+          id: randomUUID(),
+          kind: 'tool',
+          title: entry.call.title ?? TOOL_DEFAULT_TITLES[entry.call.tool],
+          tool: entry.call.tool,
+          status: 'running',
+          startedAt,
+        }
+        steps.push(step)
+        writeSse('tool_start', {
+          turnId: assistantTurn.id,
+          stepId: step.id,
+          tool: entry.call.tool,
+          title: step.title,
+          args: entry.call.args,
+          startedAt,
+        })
+
+        const result = await executeDirectorTool(entry.call, {
+          pool,
+          store,
+          providers,
+          creative,
+          userId,
+          userRole,
+          projectId,
+          kick,
+        })
+        const finishedAt = Date.now()
+        step.status = result.ok ? 'done' : 'failed'
+        step.summary = result.summary
+        step.detail = result.detail
+        step.targetNodeIds = result.targetNodeIds
+        step.finishedAt = finishedAt
+        step.durationMs = Math.max(0, finishedAt - startedAt)
+
+        writeSse('tool_result', {
+          turnId: assistantTurn.id,
+          stepId: step.id,
+          tool: entry.call.tool,
+          title: step.title,
+          status: step.status,
+          summary: step.summary,
+          ...(step.detail ? { detail: step.detail } : {}),
+          ...(step.targetNodeIds ? { targetNodeIds: step.targetNodeIds } : {}),
+          durationMs: step.durationMs,
+          finishedAt,
+        })
+
+        if (result.graphUpdate) {
+          writeSse('graph_updated', {
+            turnId: assistantTurn.id,
+            ...result.graphUpdate,
+          })
+        }
+
+        toolTrace.push({ call: entry.call, result })
+      }
+
+      await store.updateDirectorTurn(assistantTurn.id, {
+        text: finalVisibleText,
+        steps,
+        status: 'streaming',
+        model: actualModel,
+      })
+
+      if (finalStatus === 'canceled') break
+      // Avoid empty trailing rounds when the model gave a full final text alongside no valid tool call
+      if (!roundVisible && calls.every((c) => !c.call)) break
+    }
+  } catch (err) {
+    if (controller.signal.aborted) {
+      finalStatus = 'canceled'
+    } else {
+      finalStatus = 'failed'
+      errorMessage = err instanceof Error ? err.message : '导演执行失败'
+      if (!finalVisibleText) {
+        const notice = `导演处理请求时遇到异常：${errorMessage}`
+        finalVisibleText = notice
+        writeSse('text_delta', { turnId: assistantTurn.id, delta: notice })
+      }
+    }
+  } finally {
+    req?.off('close', onAbort)
+    if (input.signal) input.signal.removeEventListener('abort', onAbort)
+  }
+
+  await store
+    .updateDirectorTurn(assistantTurn.id, {
+      text: finalVisibleText,
+      steps,
+      status: finalStatus,
+      costCredits: totalCostCredits,
+      model: actualModel,
+    })
+    .catch(() => {
+      /* best-effort persistence on stream close */
+    })
+
+  writeSse('turn_done', {
+    turnId: assistantTurn.id,
+    status: finalStatus,
+    text: finalVisibleText,
+    steps,
+    model: actualModel,
+    costCredits: totalCostCredits.toString(),
+    ...(errorMessage ? { error: errorMessage } : {}),
+  })
+
+  if (!res.writableEnded) res.end()
+}
