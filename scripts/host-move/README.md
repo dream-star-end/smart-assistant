@@ -3,6 +3,43 @@
 This slice has **no service, routing, startup, or production mutation authority**.
 The commands never decide that an instance is safe to promote.
 
+## One-click source preflight (personal only)
+
+Open the admin console → 迁移与恢复 (`/admin.html#tab=hostMove`) as the
+personal instance owner and press 一键预检. The page does not inspect volumes
+on mount. Download the resulting **source observations**, not an executable
+plan. Recheck before acting. The browser never supplies a command, host,
+destination, credentials, private key or path. The existing admin verification,
+owner and dogfood gates apply; commercial production has no handler enabled.
+Do not send the report outside the authorized operations team.
+
+For the same read-only report at the original selfhost host console, run
+`/usr/bin/python3 -EsB /opt/openclaude/openclaude-v5-selfhost-live/scripts/host-move/source_plan.py --selfhost`.
+This command requires a matching immutable live release and local host.
+Exit 0 means a report was generated, even with blockers. Nonzero means
+incomplete evidence, not an empty instance. The separate legacy inventory
+below keeps its own exit codes. HTTP GET /api/admin/governance/host-move
+takes no parameters; requests coalesce in flight. No successful response is
+cached, and new inspections are limited to one start per five seconds per
+master. Retry later after 429, or recheck local services after 503.
+
+* The report contains counts, times, selected status codes and digests.
+  It never includes raw user IDs, host fingerprints, object paths or command
+  output. A missing full ciphertext receipt is distinct from a failed or old
+  full backup. Receipt presence alone is NOT a decryption or restore test.
+  The measured free space is local Docker space, not remote quota.
+* scopeDigest detects selected source changes (release, machine, DB version,
+  installed volume identity, ownership issues and dependency counts). It does
+  **not** cover business content, utilization, every external dependency or
+  a target. It is neither planSha256 nor a signature. Do not feed the report
+  to the controller as an approval. canCutover is always false.
+* The host must still be registered independently. Verify scope, dependencies,
+  isolation, recovery, physical fencing, owner authorization and the actual
+  maintenance window separately. The preflight neither changes any writer nor
+  enables fast replication or disables services.
+
+Run the fixture-only checks with `python3 -B scripts/host-move/test_source_plan.py`.
+
 ## Source metadata
 
 On the original dogfood host, run `python3 -B scripts/host-move/inspect_source.py --selfhost`.

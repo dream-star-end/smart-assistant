@@ -205,3 +205,39 @@ export interface GovernanceOverviewResponse {
   cockpit: GovernanceCockpitSummary;
   auditTrail: GovernanceAuditItem[];
 }
+
+/** Redacted source observations only. Never a plan, approval or activation receipt. */
+export type HostMoveTier = "core" | "coreOffsite" | "full";
+export type HostMoveIssue = HostMoveTier | "full_receipt" | "volumes" | "topology";
+export interface HostMovePreflight {
+  domain: "oc-v5-source-preflight/v1";
+  capturedAt: string;
+  release: string;
+  scopeDigest: string;
+  canCutover: false;
+  issues: HostMoveIssue[];
+  databaseBytes: number;
+  otherDatabases: number;
+  dockerFreeGiB: number;
+  localSqliteCandidates: number;
+  commercialBackupTimerActive: boolean;
+  neverInstalled: number;
+  volumes: {
+    installedUsers: number;
+    noActiveContainer: number;
+    excludedDeleted: number;
+    expected: number;
+    observed: number;
+    issues: Record<string, number>;
+  };
+  backup: Record<HostMoveTier, {
+    result: "ok" | "skipped_over_cap" | "skipped_deploy_busy" | "skipped_low_disk" | "unavailable";
+    fresh: boolean;
+    passed: boolean;
+    lastOkAt: string | null;
+    receiptPresent: boolean;
+  }>;
+  logicalWal: boolean;
+  identityGaps: number;
+  requires: ["dependencies", "registered_target", "isolated_restore", "single_writer_fence", "owner_approval"];
+}

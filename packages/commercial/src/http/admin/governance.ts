@@ -330,6 +330,14 @@ async function dispatchGovernanceRoute(
   auditWriter: AdminGovernanceAuditWriter | undefined,
 ): Promise<void> {
   const { method, suffix } = parseGovernancePath(req);
+  if (method === "GET" && suffix === "/host-move") {
+    res.setHeader("Cache-Control", "private, no-store");
+    if (req.url !== GOVERNANCE_BASE + "/host-move") {
+      throw new HttpError(400, "VALIDATION", "host inspection takes no arguments");
+    }
+    sendJson(res, 200, await service.inspectHostMove());
+    return;
+  }
   if (method === "GET" && suffix === "/overview") {
     sendJson(res, 200, await service.getOverview());
     return;

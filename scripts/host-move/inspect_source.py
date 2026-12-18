@@ -156,8 +156,8 @@ def backup(status, now):
     return result
 
 
-def main():
-    if sys.argv[1:] != ["--selfhost"] or socket.gethostname() != "v3-dev-sg":
+def collect_inventory():
+    if socket.gethostname() != "v3-dev-sg":
         raise ValueError("unsupported source")
     live = Path("/opt/openclaude/openclaude-v5-selfhost-live")
     release = live.resolve(strict=True)
@@ -195,7 +195,9 @@ def main():
 
 if __name__ == "__main__":
     try:
-        inventory = main()
+        if sys.argv[1:] != ["--selfhost"]:
+            raise ValueError("unsupported arguments")
+        inventory = collect_inventory()
     except (OSError, ValueError, KeyError, TypeError, AttributeError, subprocess.SubprocessError) as exc:
         print(json.dumps({"canCutover": False, "inspectionFailed": type(exc).__name__}))
         sys.exit(1)
