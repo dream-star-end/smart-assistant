@@ -158,29 +158,39 @@ class Page(BaseHTTPRequestHandler):
 
     def do_POST(self):
         s=self.server
+        rtc=self.path=='/rtc' and s.rtc is not None
+        source=(self.path=='/frame' and s.rtc is not None and
+                s.rtc.source(self.header('X-Cast-Source').encode()))
         if (self.header('Host')!=s.host or self.header('Origin')!=s.origin
-                or self.path not in ROUTES or 'Transfer-Encoding' in self.headers
+                or (self.path not in ROUTES and not rtc) or 'Transfer-Encoding' in self.headers
                 or self.header('Content-Type').split(';')[0].lower()!='application/json'
-                or not hmac.compare_digest(self.header('X-Cast-Token').encode(),s.token)):
+                or not (source or hmac.compare_digest(self.header('X-Cast-Token').encode(),s.token))):
             return self.reply(403)
         try:
             n=int(self.header('Content-Length'))
-            if not 2<=n<=LIMIT:
+            if not 2<=n<=(24576 if rtc else LIMIT):
                 return self.reply(400)
             data=parse(self.rfile.read(n))
         except (ValueError,RecursionError):
             return self.reply(400)
+        if self.path=='/action' and s.rtc and s.rtc.active() and data!={'op':'stop'}:
+            return self.reply(409)
+        if rtc:
+            code,payload=s.rtc.request(data)
+            return self.reply(code,encode(payload))
         try:
             code,seq,body=exchange(s.path,dict(session=s.session,route=self.path,data=data))
         except (OSError,TypeError,ValueError):
             return self.reply(410)
+        if self.path=='/status' and code==200 and s.rtc is not None:
+            body=encode(dict(parse(body),rtc=True))
         self.reply(code,body,'image/png' if seq else 'application/json',seq)
 
 
 class Preview(Limited,ThreadingHTTPServer):
     daemon_threads=False
 
-    def __init__(self,folder,port):
+    def __init__(self,folder,port,webrtc=False):
         self.path=endpoint(folder)
         info=os.lstat(self.path)
         if not stat.S_ISSOCK(info.st_mode) or info.st_uid!=os.getuid() or info.st_mode&0o077:
@@ -192,13 +202,22 @@ class Preview(Limited,ThreadingHTTPServer):
         super().__init__(('127.0.0.1',port),Page)
         self.host='127.0.0.1:'+str(self.server_port)
         self.origin='http://'+self.host
+        self.rtc=None
+        if webrtc:
+            from rtc_bridge import Sender
+            self.rtc=Sender(self.origin)
         self.timeout=.5
 
+    def server_close(self):
+        if getattr(self,'rtc',None):
+            self.rtc.release(final=True)
+        super().server_close()
 
-def preview(folder,port,duration):
+
+def preview(folder,port,duration,webrtc=False):
     if port!=0 and not 1024<=port<=65535 or not 5<=duration<=900:
         raise ValueError('preview options')
-    with Preview(folder,port) as server:
+    with Preview(folder,port,webrtc) as server:
         # The private path goes to the operator only, never the test report.
         print(server.origin+server.route,flush=True)
         deadline=time.monotonic()+duration

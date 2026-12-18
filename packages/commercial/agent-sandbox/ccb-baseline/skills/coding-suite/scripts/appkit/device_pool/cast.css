@@ -23,7 +23,8 @@ button:focus-visible,input:focus-visible {outline:3px solid #46887c;outline-offs
 #state:before {content:"";width:8px;height:8px;border-radius:50%;background:#acbab7}
 #state.ready:before {background:#6de3b3;box-shadow:0 0 0 5px #6de3b315}
 .stage {display:flex;justify-content:center;align-items:center;height:clamp(332px,calc(100vh - 206px),820px);height:clamp(332px,calc(100svh - 206px),820px);overflow:hidden;border-radius:12px;background:#101b19}
-#screen {display:block;flex:none;max-height:100%;max-width:100%;user-select:none;-webkit-user-select:none;-webkit-touch-callout:none}
+#screen,#video {display:block;flex:none;max-height:100%;max-width:100%;user-select:none;-webkit-user-select:none;-webkit-touch-callout:none}
+#video {width:100%;height:100%;object-fit:contain}
 #screen.armed {touch-action:none;cursor:crosshair}
 #mask {color:#cfdbd7;text-align:center;font-size:14px;padding:20px}
 #mode {color:#d5e3de}

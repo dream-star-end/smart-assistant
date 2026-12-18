@@ -24,6 +24,7 @@ def main():
     view=sub.add_parser('preview',help='Open a private one-session viewer on loopback')
     view.add_argument('--live-dir',type=path,required=True)
     view.add_argument('--port',type=int,default=0)
+    view.add_argument('--webrtc',action='store_true',help='Permit one video-only peer over local ICE')
     view.add_argument('--duration',type=int,default=600)
     status=sub.add_parser('status')
     run=sub.add_parser('run')
@@ -65,7 +66,7 @@ def main():
     if args.command=='preview':
         require(sys.platform=='linux','需在 Linux 私有节点预览')
         from cast_bridge import preview
-        preview(args.live_dir,args.port,args.duration)
+        preview(args.live_dir,args.port,args.duration,args.webrtc)
         return 0
     config=None
     if args.command=='init':

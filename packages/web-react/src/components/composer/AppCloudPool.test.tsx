@@ -189,6 +189,22 @@ test("探索报告拒绝超预算、目标未齐伪报通过和混用固定计�
   expect(() => read({ ...report, results: [cast("stream","autopilot","exploration")] })).toThrow();
 });
 
+test("WebRTC 和视觉检查可分开请求，不从视频帧做验收", () => {
+  const draft=vi.fn();
+  render(<AppCloudPool onDraft={draft} onClose={vi.fn()} />);
+  const click=(name:string)=>fireEvent.click(screen.getByLabelText(name));
+  click("Android AVD");
+  click("AI 视觉回归");
+  const send=screen.getByText("生成云测任务");
+  fireEvent.click(send);
+  expect(draft.mock.calls[0][0]).toContain("checkloop/visual.py");
+  expect(draft.mock.calls[0][0]).not.toContain("--webrtc");
+  click("实时串流"); click("WebRTC 视频"); fireEvent.click(send);
+  for(const value of ["preview --webrtc", "--capture", "原始 PNG", "--require-kvm"]) expect(draft.mock.calls[1][0]).toContain(value);
+  click("实时串流"); click("AI 视觉回归"); fireEvent.click(send);
+  expect(draft.mock.calls[2][0]).not.toMatch(/--webrtc|--capture/);
+});
+
 test("导入串流成功记录不授予操作权限", async () => {
   render(<AppCloudPool onDraft={vi.fn()} onClose={vi.fn()} />);
   chooseFile(liveReport);
@@ -243,3 +259,21 @@ test("Composer 真实菜单进入云端设备池，草稿保留原文且不会�
   }
   expect(send).not.toHaveBeenCalled();
 }, 20000);
+
+test("仅在双次检查一致且更换候选后展示视觉修复通过", async () => {
+  render(<AppCloudPool onDraft={vi.fn()} onClose={vi.fn()} />);
+  const hash=(i:number)=>i.toString(16).padStart(64,"0");
+  const attempt=(i:number, ok:boolean)=>({
+    sourceSha256:hash(10*i),apkSha256:hash(10*i+1),state:ok?"passed":"failed",
+    samples:[2,3].map(j=>({batchSha256:hash(10*i+j),imageSha256:hash(20*i),
+      checks:[{id:"button",pixels:100,changed:ok?0:10,maxBps:0,passed:ok}]}))
+  });
+  const data={schema:"clarvy.visual/1",specSha256:hash(1),referenceSha256:hash(2),
+    state:"passed",attempts:[attempt(1,false),attempt(2,true)]};
+  chooseFile(data);
+  await screen.findByText("视觉修复复验通过");
+  data.attempts[1].samples[1].checks[0].changed=1;
+  chooseFile(data);
+  await screen.findByRole("alert");
+  expect(screen.queryByText("视觉修复复验通过")).toBeNull();
+});
