@@ -11,7 +11,8 @@ import {
   type ServiceTier,
   turnErrorSemantics,
 } from '@openclaude/protocol'
-import type { ClassifiedErrorCode } from '../errorClassify.js'
+import { isCodexUsageLimitError, type ClassifiedErrorCode } from '../errorClassify.js'
+import type { RepoSnapshot } from '../sessionRepoWorkspace.js'
 import {
   buildCodexThreadPolicyParams,
   buildCodexTurnPolicyParams,
@@ -51,6 +52,7 @@ export interface CodexTurnExecutionHost {
   shuttingDown: CodexAppServerRunner['shuttingDown']
   staleProcGeneration: CodexAppServerRunner['staleProcGeneration']
   pendingStartInterrupt: CodexAppServerRunner['pendingStartInterrupt']
+  turnInterrupted: CodexAppServerRunner['turnInterrupted']
   activeTurnId: CodexAppServerRunner['activeTurnId']
   activeRequestId: CodexAppServerRunner['activeRequestId']
   forcedShutdownResultEmitted: CodexAppServerRunner['forcedShutdownResultEmitted']
@@ -80,6 +82,8 @@ export interface CodexTurnExecutionHost {
   queue: CodexAppServerRunner['queue']
   cachedOverrides: CodexAppServerRunner['cachedOverrides']
   spawnedProviderSignature: CodexAppServerRunner['spawnedProviderSignature']
+  spawnedAuthFingerprint: CodexAppServerRunner['spawnedAuthFingerprint']
+  activeTurnAuthRotated: CodexAppServerRunner['activeTurnAuthRotated']
   remoteInstructions: CodexAppServerRunner['remoteInstructions']
   _boundRepoBinding: CodexAppServerRunner['_boundRepoBinding']
   _serviceTier: CodexAppServerRunner['_serviceTier']
@@ -131,9 +135,17 @@ export interface CodexTurnExecutionHost {
   emitRetryingStatus: CodexAppServerRunner['emitRetryingStatus']
   classifyErrorClass: CodexAppServerRunner['classifyErrorClass']
   recycleProcKeepQueue: CodexAppServerRunner['recycleProcKeepQueue']
+  readCurrentAuthFingerprint: CodexAppServerRunner['readCurrentAuthFingerprint']
+  getAuthRotationPollIntervalMs: CodexAppServerRunner['getAuthRotationPollIntervalMs']
+  getAuthRotationWaitWindowMs: CodexAppServerRunner['getAuthRotationWaitWindowMs']
+  clearRateLimitsForAuthRotation: CodexAppServerRunner['clearRateLimitsForAuthRotation']
   classifyRunErrorCode(errStr: string | undefined): ClassifiedErrorCode
   runWithTurnTrace<T>(threadId: string | null, traceId: string | undefined, fn: () => Promise<T>): Promise<T>
   recycleAfterUserCancelled(): Promise<void>
+}
+
+function authRotatedEmitField(host: CodexTurnExecutionHost): { authRotatedInTurn?: true } {
+  return host.activeTurnAuthRotated ? { authRotatedInTurn: true } : {}
 }
 
 export function emitForcedShutdownResult(this: CodexTurnExecutionHost, reason: string): void {
@@ -149,6 +161,7 @@ export function emitForcedShutdownResult(this: CodexTurnExecutionHost, reason: s
     usage,
     requestId: this.activeRequestId,
     rateLimits: this._consumeRateLimitsForEmit(),
+    ...authRotatedEmitField(this),
     stopReason: 'interrupted',
   })
 }
@@ -410,6 +423,174 @@ function resumeThread(
       })
 }
 
+async function ensureThreadAttached(
+  host: CodexTurnExecutionHost,
+  effectiveCwd: string,
+  assistantOrchestrator: boolean,
+): Promise<void> {
+  if (host.attached) return
+  if (!host.threadId) {
+    await host._startNewThread(effectiveCwd)
+    host.attached = true
+    return
+  }
+  try {
+    await resumeThread(host, host.threadId, effectiveCwd, assistantOrchestrator)
+  } catch (err) {
+    if (!isMissingRolloutError(err)) throw err
+    const staleThreadId = host.threadId
+    const fallback = staleThreadId
+      ? host.opts.resolveResumeFallback?.(staleThreadId)
+      : undefined
+    if (fallback && fallback !== staleThreadId) {
+      log.warn('codex thread/resume missing rollout — resuming prior durable thread', {
+        sessionKey: host.opts.sessionKey,
+        staleThreadId,
+        fallbackThreadId: fallback,
+      })
+      host.threadId = fallback
+      host.priorTurnTotal = null
+      host.activeTurnTotal = null
+      host.currentTurnUsage = null
+      host.resetCallUsageAttribution()
+      host.syncedPlatformGoalSignature = null
+      host.syncedPlatformGoal = null
+      try {
+        await resumeThread(host, fallback, effectiveCwd, assistantOrchestrator)
+        host.emit('session_id', fallback)
+        host.attached = true
+        return
+      } catch (err2) {
+        if (!isMissingRolloutError(err2)) throw err2
+        log.warn('codex fallback thread also missing rollout — restarting fresh', {
+          sessionKey: host.opts.sessionKey,
+          fallbackThreadId: fallback,
+        })
+        host.threadId = null
+        await host._startNewThread(effectiveCwd)
+      }
+    } else {
+      log.warn('codex thread/resume missing rollout — restarting fresh', {
+        sessionKey: host.opts.sessionKey,
+        staleThreadId,
+        rpcMessage: (err as JsonRpcCallError).rpcMessage,
+      })
+      host.threadId = null
+      await host._startNewThread(effectiveCwd)
+    }
+  }
+  host.attached = true
+}
+
+function isEligibleForUsageLimitAuthRetry(
+  host: CodexTurnExecutionHost,
+  errMsg: string,
+  codexErrorInfo: unknown,
+  authSwitchRetried: boolean,
+): boolean {
+  if (authSwitchRetried) return false
+  if (host.opts.remote) return false
+  if (host.spawnedAuthFingerprint === null) return false
+  if (!isCodexUsageLimitError(errMsg, codexErrorInfo)) return false
+  if (host.currentAssistantBuf.length > 0 || host.emittedToolUseIds.size > 0) return false
+  if (host.attemptHadObservableOutput || host.attemptHadToolOrPermission) return false
+  if (host.attemptEmittedTerminal || host.pendingUserInputs.size > 0) return false
+  if (host.pendingStartInterrupt || host.turnInterrupted || host.shuttingDown) return false
+  return true
+}
+
+async function waitForCodexAuthRotation(
+  host: CodexTurnExecutionHost,
+  previousFingerprint: string,
+): Promise<'rotated' | 'timeout' | 'user-stop' | 'aborted'> {
+  const pollMs = Math.max(1, host.getAuthRotationPollIntervalMs())
+  const windowMs = Math.max(0, host.getAuthRotationWaitWindowMs())
+  const hasRotated = (): boolean => {
+    const current = host.readCurrentAuthFingerprint()
+    return current !== null && current !== previousFingerprint
+  }
+  if (hasRotated()) return 'rotated'
+  if (windowMs === 0) return 'timeout'
+  const deadline = Date.now() + windowMs
+  const controller = new AbortController()
+  host.pendingRetryAbort = controller
+  host.retryBackoffProcGone = false
+  try {
+    while (Date.now() < deadline) {
+      const remaining = deadline - Date.now()
+      if (remaining <= 0) break
+      const aborted = await host.abortableDelay(Math.min(pollMs, remaining), controller.signal)
+      if (aborted) {
+        if (controller.signal.reason === 'user-stop' && !host.retryBackoffProcGone) {
+          return 'user-stop'
+        }
+        return 'aborted'
+      }
+      if (host.shuttingDown) return 'aborted'
+      if (hasRotated()) return 'rotated'
+    }
+    return hasRotated() ? 'rotated' : 'timeout'
+  } finally {
+    if (host.pendingRetryAbort === controller) host.pendingRetryAbort = null
+  }
+}
+
+async function tryAuthRotationRetryOnUsageLimit(args: {
+  host: CodexTurnExecutionHost
+  turn: { status?: string; error?: { message?: string; codexErrorInfo?: unknown } } | undefined
+  authSwitchRetried: boolean
+  repoSnap: RepoSnapshot | null
+  effectiveCwd: string
+  collabAgentPolicy: CollabAgentPolicy | undefined
+  assistantOrchestrator: boolean
+  turnTraceId: string | undefined
+  stopDelegateContextRefresh: () => Promise<void>
+}): Promise<{
+  attempted: boolean
+  action: 'retry' | 'cancelled' | 'fallthrough'
+  stopDelegateContextRefresh?: () => Promise<void>
+}> {
+  const { host, turn, authSwitchRetried } = args
+  if (turn?.status !== 'failed') return { attempted: false, action: 'fallthrough' }
+  const errMsg = turn?.error?.message ?? 'codex turn failed'
+  const codexErrorInfo = turn?.error?.codexErrorInfo
+  if (!isEligibleForUsageLimitAuthRetry(host, errMsg, codexErrorInfo, authSwitchRetried)) {
+    return { attempted: false, action: 'fallthrough' }
+  }
+  const previousFp = host.spawnedAuthFingerprint!
+  const outcome = await waitForCodexAuthRotation(host, previousFp)
+  if (outcome === 'user-stop') return { attempted: true, action: 'cancelled' }
+  if (outcome !== 'rotated') return { attempted: true, action: 'fallthrough' }
+
+  log.info('codex usage limit hit; auth.json rotated, recycling proc and retrying once', {
+    sessionKey: host.opts.sessionKey,
+    traceId: args.turnTraceId,
+    threadId: host.threadId,
+  })
+  host.clearRateLimitsForAuthRotation()
+  await host.recycleProcKeepQueue('auth-file-changed-after-usage-limit')
+  if (host.pendingStartInterrupt || host.turnInterrupted) {
+    host.pendingStartInterrupt = false
+    return { attempted: true, action: 'cancelled' }
+  }
+  host.activeTurnAuthRotated = true
+  host.currentCollabAgentPolicy = args.collabAgentPolicy
+  await host.ensureSpawned(args.repoSnap, args.effectiveCwd)
+  host.currentCollabAgentPolicy = args.collabAgentPolicy
+  spawnedAssistantOrchestratorByHost.set(host, args.assistantOrchestrator)
+  await args.stopDelegateContextRefresh()
+  const nextStop = await startTurnDelegateContextRefresh(host, args.turnTraceId)
+  try {
+    await ensureThreadAttached(host, args.effectiveCwd, args.assistantOrchestrator)
+    await host.syncPlatformGoal()
+  } catch (err) {
+    await nextStop()
+    throw err
+  }
+  host.nativeContext.beginTurn()
+  return { attempted: true, action: 'retry', stopDelegateContextRefresh: nextStop }
+}
+
 export async function runTurn(
   this: CodexTurnExecutionHost,
   prompt: string,
@@ -431,6 +612,8 @@ export async function runTurn(
   let stopDelegateContextRefresh: () => Promise<void> = async () => {}
   this.activeRequestId = requestId
   this.forcedShutdownResultEmitted = false
+  this.turnInterrupted = false
+  this.activeTurnAuthRotated = false
   this.settleAllPendingUserInputs('next turn started')
   const repoSnap = this._currentRepoSnapshot()
   let effectiveCwd = this._applyRepoBindingFromSnapshot(repoSnap)
@@ -500,8 +683,10 @@ export async function runTurn(
       this.shuttingDown = false
     }
     this.currentCollabAgentPolicy = collabAgentPolicy
-    const reusedProcess = Boolean(this.proc && this.initialized && !this.staleProcGeneration)
+    const prevProc = this.proc
+    const wasWarmBeforeSpawn = Boolean(prevProc && this.initialized && !this.staleProcGeneration)
     await this.ensureSpawned(repoSnap, effectiveCwd)
+    const reusedProcess = wasWarmBeforeSpawn && this.proc === prevProc
     // shutdown/respawn clears the previous policy. Use the queued turn, not
     // the last turn or a preheated process, as the source of truth.
     this.currentCollabAgentPolicy = collabAgentPolicy
@@ -519,57 +704,7 @@ export async function runTurn(
 
     const attachStartedAt = performance.now()
     const attachKind = this.attached ? 'attached' : this.threadId ? 'resume' : 'start'
-    if (!this.attached) {
-      if (!this.threadId) {
-        await this._startNewThread(effectiveCwd)
-      } else {
-        try {
-          await resumeThread(this, this.threadId, effectiveCwd, assistantOrchestrator)
-        } catch (err) {
-          if (!isMissingRolloutError(err)) throw err
-          const staleThreadId = this.threadId
-          const fallback = staleThreadId
-            ? this.opts.resolveResumeFallback?.(staleThreadId)
-            : undefined
-          if (fallback && fallback !== staleThreadId) {
-            log.warn('codex thread/resume missing rollout — resuming prior durable thread', {
-              sessionKey: this.opts.sessionKey,
-              staleThreadId,
-              fallbackThreadId: fallback,
-            })
-            this.threadId = fallback
-            this.priorTurnTotal = null
-            this.activeTurnTotal = null
-            this.currentTurnUsage = null
-            this.resetCallUsageAttribution()
-            this.syncedPlatformGoalSignature = null
-            this.syncedPlatformGoal = null
-            try {
-              await resumeThread(this, fallback, effectiveCwd, assistantOrchestrator)
-              this.emit('session_id', fallback)
-              this.attached = true
-            } catch (err2) {
-              if (!isMissingRolloutError(err2)) throw err2
-              log.warn('codex fallback thread also missing rollout — restarting fresh', {
-                sessionKey: this.opts.sessionKey,
-                fallbackThreadId: fallback,
-              })
-              this.threadId = null
-              await this._startNewThread(effectiveCwd)
-            }
-          } else {
-            log.warn('codex thread/resume missing rollout — restarting fresh', {
-              sessionKey: this.opts.sessionKey,
-              staleThreadId,
-              rpcMessage: (err as JsonRpcCallError).rpcMessage,
-            })
-            this.threadId = null
-            await this._startNewThread(effectiveCwd)
-          }
-        }
-      }
-      this.attached = true
-    }
+    await ensureThreadAttached(this, effectiveCwd, assistantOrchestrator)
 
     const preheatedThreadClaimed = Boolean(this._unannouncedPreheatThread && this.threadId)
     if (this._unannouncedPreheatThread && this.threadId) {
@@ -591,6 +726,7 @@ export async function runTurn(
     await this.syncPlatformGoal()
 
     this.nativeContext.beginTurn()
+    let authSwitchRetried = false
     for (;;) {
       this.resetAttemptState()
       const checkedProc = this.proc
@@ -629,6 +765,7 @@ export async function runTurn(
           error: 'codex turn interrupted',
           requestId,
           rateLimits: this._consumeRateLimitsForEmit(),
+          ...authRotatedEmitField(this),
           stopReason: 'interrupted',
           terminalCode: 'USER_CANCELLED',
         })
@@ -702,6 +839,7 @@ export async function runTurn(
               usage: cancelUsage ? _codexUsageToAnthropicShape(cancelUsage) : undefined,
               requestId,
               rateLimits: this._consumeRateLimitsForEmit(),
+              ...authRotatedEmitField(this),
               stopReason: 'interrupted',
               terminalCode: 'USER_CANCELLED',
             })
@@ -741,6 +879,39 @@ export async function runTurn(
       }
 
       this.activeTurnId = null
+      this.currentTurnCompleter = null
+
+      const authRetry = await tryAuthRotationRetryOnUsageLimit({
+        host: this,
+        turn,
+        authSwitchRetried,
+        repoSnap,
+        effectiveCwd,
+        collabAgentPolicy,
+        assistantOrchestrator,
+        turnTraceId,
+        stopDelegateContextRefresh,
+      })
+      if (authRetry.stopDelegateContextRefresh) {
+        stopDelegateContextRefresh = authRetry.stopDelegateContextRefresh
+      }
+      if (authRetry.attempted) authSwitchRetried = true
+      if (authRetry.action === 'retry') continue
+      if (authRetry.action === 'cancelled') {
+        const cancelUsage = this.consumeActiveTurnUsage()
+        this.emitResult({
+          durationMs: Date.now() - startedAt,
+          ok: false,
+          error: 'codex turn interrupted',
+          usage: cancelUsage ? _codexUsageToAnthropicShape(cancelUsage) : undefined,
+          requestId,
+          rateLimits: this._consumeRateLimitsForEmit(),
+          ...authRotatedEmitField(this),
+          stopReason: 'interrupted',
+          terminalCode: 'USER_CANCELLED',
+        })
+        return
+      }
 
       const durationMs = Date.now() - startedAt
       const status = turn?.status
@@ -771,6 +942,7 @@ export async function runTurn(
           usage: usagePayload,
           requestId,
           rateLimits: rateLimitsPayload,
+          ...authRotatedEmitField(this),
           stopReason: 'end_turn',
         })
       } else if (status === 'failed') {
@@ -790,6 +962,7 @@ export async function runTurn(
           usage: usagePayload,
           requestId,
           rateLimits: rateLimitsPayload,
+          ...authRotatedEmitField(this),
           ...(errorClass ? { errorClass } : {}),
         })
       } else if (status === 'interrupted') {
@@ -803,6 +976,7 @@ export async function runTurn(
           usage: usagePayload,
           requestId,
           rateLimits: rateLimitsPayload,
+          ...authRotatedEmitField(this),
           stopReason: 'interrupted',
           terminalCode: 'USER_CANCELLED',
         })
@@ -814,6 +988,7 @@ export async function runTurn(
           usage: usagePayload,
           requestId,
           rateLimits: rateLimitsPayload,
+          ...authRotatedEmitField(this),
         })
       }
       return
@@ -841,6 +1016,7 @@ export async function runTurn(
         usage: failedTurnUsage ? _codexUsageToAnthropicShape(failedTurnUsage) : undefined,
         requestId,
         rateLimits: this._consumeRateLimitsForEmit(),
+        ...authRotatedEmitField(this),
         stopReason: 'interrupted',
         terminalCode: 'USER_CANCELLED',
       })
@@ -860,6 +1036,7 @@ export async function runTurn(
       usage: failedTurnUsage ? _codexUsageToAnthropicShape(failedTurnUsage) : undefined,
       requestId,
       rateLimits: this._consumeRateLimitsForEmit(),
+      ...authRotatedEmitField(this),
       ...(errorClass ? { errorClass } : {}),
     })
   } finally {
@@ -868,5 +1045,7 @@ export async function runTurn(
     this.currentCollabAgentPolicy = undefined
     this.activeRequestId = undefined
     this.pendingStartInterrupt = false
+    this.turnInterrupted = false
+    this.activeTurnAuthRotated = false
   }
 }

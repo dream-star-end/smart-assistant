@@ -45,6 +45,7 @@ import {
   buildCodexLongContextArgs,
   isPersonalAstra,
   buildCodexModelCatalogArgs,
+  readCodexAuthFingerprint,
   type CodexProviderConfigOverride,
 } from './codexShared.js'
 import { V3_CODEX_RELAY_PREFIX } from '../v3CodexRelay.js'
@@ -246,6 +247,11 @@ export interface CodexAppServerRunnerOpts {
   structuredOutputSchema?: Readonly<Record<string, unknown>>
   /** Remote lane: the process boundary is the master relay, never a local `codex` child. */
   remote?: CodexRemoteKernelRuntime
+  /** Optional override for reading the active Codex auth.json SHA-256 fingerprint (used in tests). */
+  readAuthFingerprint?: () => string | null
+  /** Optional overrides for post-usage-limit auth rotation polling (defaults: 150ms / 2500ms). */
+  authRotationPollIntervalMs?: number
+  authRotationWaitWindowMs?: number
 }
 
 /**
@@ -401,6 +407,17 @@ export class CodexAppServerRunner extends EventEmitter {
   private spawnedAdvisorReadOnly: boolean | null = null
   /** Native multi-agent v2 switches are process-scoped; Ultra <-> non-Ultra recycles cleanly. */
   private spawnedNativeMultiAgent: boolean | null = null
+  /** SHA-256 fingerprint of `$CODEX_HOME/auth.json` captured when the current local
+   *  app-server process was spawned (`null` when absent or on remote lanes). */
+  private spawnedAuthFingerprint: string | null = null
+  /** Cross-restart memory of the most recently spawned local auth.json SHA-256
+   *  fingerprint. Intentionally preserved across shutdown/close so a respawn
+   *  under a rotated account clears any unconsumed `latestRateLimits` from the
+   *  previous account before emitting a new turn's billing frame. */
+  private lastSpawnedAuthFingerprint: string | null = null
+  /** True only while the active turn recycled codex app-server mid-turn after
+   *  `auth.json` rotated on `usageLimitExceeded`. */
+  private activeTurnAuthRotated = false
   private advisorReadOnlyConfig: Record<string, unknown> | undefined
   /**
    * USER_CANCELLED 只发 turn/interrupt、不杀进程。合作式 summary 到达后
@@ -416,6 +433,9 @@ export class CodexAppServerRunner extends EventEmitter {
    * arrives it is interrupted at once. Cleared when runTurn returns.
    */
   private pendingStartInterrupt = false
+  /** Set by interrupt() while a turn is actively processing; prevents post-failure
+   *  auth-rotation retry from running if Stop raced with turn/completed(failed). */
+  private turnInterrupted = false
   /** True iff the *current* app-server proc has done thread/start or
    *  thread/resume for this.threadId. Cleared when the proc dies. Distinct
    *  from `initialized` (which tracks the JSON-RPC handshake) — re-spawning
@@ -912,6 +932,7 @@ export class CodexAppServerRunner extends EventEmitter {
     // **必须先于 proc 存活守卫**:proc 已死但退避 sleep 仍在跑时(如 crash 与 close
     // 之间的窗口),用户 stop 也要能立即中断退避,否则要等满退避才收尾。
     this.staleProcGeneration = true
+    if (this.processing) this.turnInterrupted = true
     if (this.pendingRetryAbort) {
       this.pendingRetryAbort.abort('user-stop')
       return true
@@ -1154,12 +1175,61 @@ export class CodexAppServerRunner extends EventEmitter {
     }
   }
 
+  private readCurrentAuthFingerprint(): string | null {
+    if (this.opts.remote) return null
+    if (this.opts.readAuthFingerprint) return this.opts.readAuthFingerprint()
+    return readCodexAuthFingerprint(this.getHostProcessEnv())
+  }
+
+  private getAuthRotationPollIntervalMs(): number {
+    return this.opts.authRotationPollIntervalMs ?? 150
+  }
+
+  private getAuthRotationWaitWindowMs(): number {
+    return this.opts.authRotationWaitWindowMs ?? 2_500
+  }
+
+  private clearRateLimitsForAuthRotation(): void {
+    this.latestRateLimits = null
+    this.lastEmittedRateLimitsJson = null
+  }
+
+  private recordSpawnedAuthFingerprint(authFingerprint: string | null): void {
+    if (
+      this.lastSpawnedAuthFingerprint !== null &&
+      authFingerprint !== null &&
+      authFingerprint !== this.lastSpawnedAuthFingerprint
+    ) {
+      this.clearRateLimitsForAuthRotation()
+    }
+    this.spawnedAuthFingerprint = authFingerprint
+    if (authFingerprint !== null) this.lastSpawnedAuthFingerprint = authFingerprint
+  }
+
+  private shouldRecycleWarmProcForAuthChange(): boolean {
+    if (this.spawnedAuthFingerprint === null) return false
+    const currentFp = this.readCurrentAuthFingerprint()
+    return currentFp !== null && currentFp !== this.spawnedAuthFingerprint
+  }
+
   private async ensureSpawned(repoSnap: RepoSnapshot | null, effectiveCwd: string): Promise<void> {
     if (this.staleProcGeneration && this.proc) {
       await this.recycleProcKeepQueue('interrupt-fence')
     }
     if (!this.proc) this.staleProcGeneration = false
-    if (this.proc && !this.proc.killed && this.initialized) return
+    if (this.proc && !this.proc.killed && this.initialized) {
+      if (this.shouldRecycleWarmProcForAuthChange()) {
+        log.info('codex app-server auth.json changed; recycling warm process', {
+          sessionKey: this.opts.sessionKey,
+          reason: 'auth-file-changed',
+          pid: this.proc.pid ?? null,
+        })
+        this.clearRateLimitsForAuthRotation()
+        await this.recycleProcKeepQueue('auth-file-changed')
+      } else {
+        return
+      }
+    }
     const inflight = this._spawnPromise
     if (inflight) return inflight
     const spawned = this._ensureSpawnedInternal(repoSnap, effectiveCwd)
@@ -1263,6 +1333,7 @@ export class CodexAppServerRunner extends EventEmitter {
     this.proc = null
     this.spawnedProviderSignature = null
     this.spawnedNativeMultiAgent = null
+    this.spawnedAuthFingerprint = null
     this.resetInitializedState()
     this.attached = false
     if (!remote) {
@@ -1678,6 +1749,8 @@ export class CodexAppServerRunner extends EventEmitter {
     /** Issue A v1.0.108 — runTurn 在 emitResult 现场从 instance 字段拿最新已知
      *  rateLimits 快照传进来。null/undefined → 不带本字段。 */
     rateLimits?: RuntimeRateLimits
+    /** OCV5-1371 — 本轮是否触发过轮内换号重试;仅 true 时带出。 */
+    authRotatedInTurn?: boolean
     /** LOW-2(2026-07-03)— caller 按 turn status 映射(见 RunnerMessage.stop_reason
      *  注释);不传 → result 行不带 stop_reason(failed / 异常路径)。 */
     stopReason?: string

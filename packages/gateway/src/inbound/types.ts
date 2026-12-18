@@ -181,7 +181,7 @@ export interface OutboundFrameBuilders {
   ): OutboundTurnStatus & { _userId?: string }
   buildCodexBillingFrame(
     e: Extract<GatewayStreamEvent, { kind: 'codex_billing' }>,
-  ): OutboundCodexBilling & { _userId?: string }
+  ): OutboundCodexBilling & { _userId?: string; authRotatedInTurn?: boolean }
   buildExternalBillingFrame(
     e: Extract<GatewayStreamEvent, { kind: 'external_billing' }>,
   ): OutboundExternalEngineBilling & { _userId?: string }

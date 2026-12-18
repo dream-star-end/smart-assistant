@@ -216,6 +216,146 @@ describe('acquireAndPickInTx', () => {
       assert.equal(out.hostUuidUnderLock, SELF_HOST)
     }
   })
+
+  test('OCV5-1371: active but hard-exhausted (100% future reset) → rebounds to healthy account', async () => {
+    const future = new Date(Date.now() + 2 * 3600 * 1000)
+    const client = makeClient([
+      {
+        rows: [
+          {
+            account_id: '100',
+            account_status: 'active',
+            account_group_id: '7',
+            quota_5h_pct: '100.00',
+            quota_5h_resets_at: future,
+            quota_7d_pct: '30.00',
+            quota_7d_resets_at: future,
+            quota_updated_at: new Date(),
+            state: 'active',
+            user_id: '42',
+            host_uuid: SELF_HOST,
+          },
+        ],
+      },
+      {
+        rows: [
+          { id: '100', plan: 'pro', health_score: 90, quota_5h_pct: '100.00', quota_5h_resets_at: future },
+          { id: '200', plan: 'pro', health_score: 80, quota_5h_pct: '25.00', quota_5h_resets_at: future },
+        ],
+      },
+    ])
+    const out = await acquireAndPickInTx(client, CONTAINER_ID, USER_ID)
+    assert.equal(out.kind, 'rebound')
+    if (out.kind === 'rebound') {
+      assert.equal(out.newAccountId, 200n)
+    }
+  })
+
+  test('OCV5-1371: active but hard-exhausted and no replacement → pool_empty', async () => {
+    const future = new Date(Date.now() + 2 * 3600 * 1000)
+    const client = makeClient([
+      {
+        rows: [
+          {
+            account_id: '100',
+            account_status: 'active',
+            quota_7d_pct: '100.00',
+            quota_7d_resets_at: future,
+            quota_updated_at: new Date(),
+            state: 'active',
+            user_id: '42',
+            host_uuid: SELF_HOST,
+          },
+        ],
+      },
+      { rows: [] },
+    ])
+    const out = await acquireAndPickInTx(client, CONTAINER_ID, USER_ID)
+    assert.deepEqual(out, { kind: 'pool_empty' })
+  })
+
+  test('OCV5-1371: active with 100% but past resets_at → already_active without rebind', async () => {
+    const past = new Date(Date.now() - 60_000)
+    const client = makeClient([
+      {
+        rows: [
+          {
+            account_id: '100',
+            account_status: 'active',
+            quota_5h_pct: '100.00',
+            quota_5h_resets_at: past,
+            state: 'active',
+            user_id: '42',
+            host_uuid: SELF_HOST,
+          },
+        ],
+      },
+    ])
+    const out = await acquireAndPickInTx(client, CONTAINER_ID, USER_ID)
+    assert.equal(out.kind, 'already_active')
+  })
+
+  test('OCV5-1371: active soft-backed-off (96%) rebounds when <95% peer exists in same group', async () => {
+    const future = new Date(Date.now() + 2 * 3600 * 1000)
+    const client = makeClient([
+      {
+        rows: [
+          {
+            account_id: '100',
+            account_status: 'active',
+            account_group_id: '9',
+            quota_5h_pct: '96.00',
+            quota_5h_resets_at: future,
+            state: 'active',
+            user_id: '42',
+            host_uuid: SELF_HOST,
+          },
+        ],
+      },
+      {
+        rows: [
+          { id: '100', plan: 'pro', health_score: 100, quota_5h_pct: '96.00', quota_5h_resets_at: future },
+          { id: '201', plan: 'pro', health_score: 100, quota_5h_pct: '40.00', quota_5h_resets_at: future },
+        ],
+      },
+    ])
+    const out = await acquireAndPickInTx(client, CONTAINER_ID, USER_ID)
+    assert.equal(out.kind, 'rebound')
+    if (out.kind === 'rebound') {
+      assert.equal(out.newAccountId, 201n)
+    }
+  })
+
+  test('OCV5-1371: active soft-backed-off (96%) stays already_active when no <95% peer exists', async () => {
+    const future = new Date(Date.now() + 2 * 3600 * 1000)
+    const client = makeClient([
+      {
+        rows: [
+          {
+            account_id: '100',
+            account_status: 'active',
+            account_group_id: '9',
+            quota_5h_pct: '96.00',
+            quota_5h_resets_at: future,
+            state: 'active',
+            user_id: '42',
+            host_uuid: SELF_HOST,
+          },
+        ],
+      },
+      {
+        rows: [
+          { id: '100', plan: 'pro', health_score: 100, quota_5h_pct: '96.00', quota_5h_resets_at: future },
+          { id: '202', plan: 'pro', health_score: 100, quota_5h_pct: '98.00', quota_5h_resets_at: future },
+        ],
+      },
+    ])
+    const out = await acquireAndPickInTx(client, CONTAINER_ID, USER_ID)
+    assert.equal(out.kind, 'already_active')
+    if (out.kind === 'already_active') {
+      assert.equal(out.currentAccountId, 100n)
+    }
+  })
 })
 
 // ─── commitCodexRebindInTx ──────────────────────────────────────────────────
@@ -474,5 +614,54 @@ describe('pickCodexAccountForBindingInTx', () => {
     assert.match(observed.sql ?? '', /runtime_channel = \$2/)
     assert.match(observed.sql ?? '', /group_id = \$3/)
     assert.deepEqual(observed.params, ['codex', 'v3', '42'])
+  })
+
+  test('OCV5-1371: prefers <95% over 96%, falls back to 96% when all are 95-99%, never picks >=100%', async () => {
+    const now = new Date('2026-12-18T10:00:00.000Z')
+    const future = new Date(now.getTime() + 3 * 3600 * 1000)
+    const past = new Date(now.getTime() - 60_000)
+    const makeRowsClient = (rows: Array<Record<string, unknown>>): PoolClient => ({
+      query: async () => ({ rows }),
+    }) as unknown as PoolClient
+
+    // 1) 101 at 96% (higher hash), 102 at 30% → must prefer 102 (<95%)
+    const c1 = makeRowsClient([
+      { id: '101', plan: 'pro', health_score: 100, quota_5h_pct: 96, quota_5h_resets_at: future },
+      { id: '102', plan: 'pro', health_score: 100, quota_5h_pct: 30, quota_5h_resets_at: future },
+    ])
+    const pick1 = await pickCodexAccountForBindingInTx(c1, 's1', {
+      now: () => now,
+      hash: (k) => (k.endsWith(':101') ? 999n : 1n),
+    })
+    assert.equal(pick1?.account_id, 102n)
+
+    // 2) Single account at 96% → fallback allows <100% (avoid false pool_empty)
+    const c2 = makeRowsClient([
+      { id: '101', plan: 'pro', health_score: 100, quota_5h_pct: 96, quota_5h_resets_at: future },
+    ])
+    const pick2 = await pickCodexAccountForBindingInTx(c2, 's1', { now: () => now })
+    assert.equal(pick2?.account_id, 101n)
+
+    // 3) All accounts >=100% with future reset → returns null (NEVER pick hard-exhausted)
+    const c3 = makeRowsClient([
+      { id: '101', plan: 'pro', health_score: 100, quota_5h_pct: 100, quota_5h_resets_at: future },
+      { id: '102', plan: 'pro', health_score: 100, quota_7d_pct: 100, quota_7d_resets_at: null, quota_updated_at: now },
+    ])
+    const pick3 = await pickCodexAccountForBindingInTx(c3, 's1', { now: () => now })
+    assert.equal(pick3, null)
+
+    // 4) 100% with past resets_at → eligible again
+    const c4 = makeRowsClient([
+      { id: '103', plan: 'pro', health_score: 100, quota_5h_pct: 100, quota_5h_resets_at: past },
+    ])
+    const pick4 = await pickCodexAccountForBindingInTx(c4, 's1', { now: () => now })
+    assert.equal(pick4?.account_id, 103n)
+
+    // 5) onlyUnderBackoff=true returns null if only 96% exists
+    const pick5 = await pickCodexAccountForBindingInTx(c2, 's1', {
+      now: () => now,
+      onlyUnderBackoff: true,
+    })
+    assert.equal(pick5, null)
   })
 })

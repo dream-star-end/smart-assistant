@@ -295,6 +295,9 @@ export interface RunnerMessage {
    *  reset)。仅 codex result 帧带,sessionManager 透传到 outbound.codex_billing
    *  的 rateLimits 字段,master.userChatBridge 落库 claude_accounts.quota_*。 */
   rateLimits?: RuntimeRateLimits
+  /** OCV5-1371 — 仅当本轮触发了 `usageLimitExceeded` 轮内换号重试时置 true,
+   *  透传至 outbound.codex_billing 供 master 防旧账号配额误归因。 */
+  authRotatedInTurn?: boolean
   /** LOW-2(2026-07-03)— codex turn 终态映射到 CCB result 行的 stop_reason 口径,
    *  ccbMessageParser._handleResult 读取后随 final meta 下发(此前 codex 路径恒缺,
    *  会触发 telemetry 的"willCallApi fired but no stop_reason"误告警):

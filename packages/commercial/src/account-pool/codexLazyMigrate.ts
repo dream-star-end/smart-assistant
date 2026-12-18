@@ -28,7 +28,15 @@
 import type { PoolClient } from 'pg'
 import { extractChatGptAccountId } from '../codex-auth/extractAccountId.js'
 import { writeCodexContainerAuthFile } from '../codex-auth/codexAuthFile.js'
-import { pickCodexAccountForBindingInTx } from './scheduler.js'
+import {
+  type AccountQuotaSnapshot,
+  isQuotaHardExhausted,
+  isQuotaSoftBackedOff,
+} from './quota.js'
+import {
+  parseQuotaBackoffPctEnv,
+  pickCodexAccountForBindingInTx,
+} from './scheduler.js'
 import { getRuntimeChannel } from '../runtimeChannel.js'
 import {
   type AccountPlan,
@@ -104,15 +112,24 @@ export async function acquireAndPickInTx(
   expectedUserId: bigint | null,
   expectedCurrentAccountId?: bigint,
 ): Promise<LazyMigrateOutcome> {
-  const sel = await client.query<{
-    account_id: string | null
-    account_status: string | null
-    state: string
-    user_id: string
-    host_uuid: string | null
-  }>(
+  const sel = await client.query<
+    {
+      account_id: string | null
+      account_status: string | null
+      account_group_id?: string | null
+      state: string
+      user_id: string
+      host_uuid: string | null
+    } & AccountQuotaSnapshot
+  >(
     `SELECT ac.codex_account_id::text AS account_id,
             ca.status AS account_status,
+            ca.group_id::text AS account_group_id,
+            ca.quota_5h_pct,
+            ca.quota_5h_resets_at,
+            ca.quota_7d_pct,
+            ca.quota_7d_resets_at,
+            ca.quota_updated_at,
             ac.state AS state,
             ac.user_id::text AS user_id,
             ac.host_uuid AS host_uuid
@@ -145,10 +162,57 @@ export async function acquireAndPickInTx(
     return { kind: 'target_changed' }
   }
 
+  const groupId = row.account_group_id ?? null
+
   if (row.account_status === 'active') {
+    const hardExhausted = isQuotaHardExhausted(row)
+    const softBackedOff =
+      !hardExhausted && isQuotaSoftBackedOff(row, parseQuotaBackoffPctEnv())
+    if (!hardExhausted && !softBackedOff) {
+      return {
+        kind: 'already_active',
+        currentAccountId,
+        hostUuidUnderLock: row.host_uuid,
+      }
+    }
+    if (softBackedOff) {
+      const pickedBetter = await pickCodexAccountForBindingInTx(
+        client,
+        String(containerId),
+        {
+          groupId,
+          onlyUnderBackoff: true,
+          excludeAccountId: currentAccountId,
+        },
+      )
+      if (!pickedBetter) {
+        return {
+          kind: 'already_active',
+          currentAccountId,
+          hostUuidUnderLock: row.host_uuid,
+        }
+      }
+      return {
+        kind: 'rebound',
+        newAccountId: pickedBetter.account_id,
+        plan: pickedBetter.plan,
+        hostUuidUnderLock: row.host_uuid,
+      }
+    }
+    // 硬耗尽(>=100% 未重置):强制重选迁移,不能停在满额账号上。
+    const picked = await pickCodexAccountForBindingInTx(
+      client,
+      String(containerId),
+      {
+        groupId,
+        excludeAccountId: currentAccountId,
+      },
+    )
+    if (!picked) return { kind: 'pool_empty' }
     return {
-      kind: 'already_active',
-      currentAccountId,
+      kind: 'rebound',
+      newAccountId: picked.account_id,
+      plan: picked.plan,
       hostUuidUnderLock: row.host_uuid,
     }
   }
@@ -156,7 +220,11 @@ export async function acquireAndPickInTx(
   // 当前账号非 active(disabled / cooldown / banned / 已被删) → 走 picker。
   // 用 containerId 做 sticky session key,rendezvous-hash 保证账号上下线时
   // 只迁移 O(1/N) 容器(prompt cache 稳定性,01-SPEC F-6.4)。
-  const picked = await pickCodexAccountForBindingInTx(client, String(containerId))
+  const picked = await pickCodexAccountForBindingInTx(
+    client,
+    String(containerId),
+    { groupId },
+  )
   if (!picked) return { kind: 'pool_empty' }
 
   return {

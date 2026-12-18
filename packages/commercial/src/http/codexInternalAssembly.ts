@@ -204,6 +204,8 @@ export function buildCodexRelayHandler(deps: {
   settleOnClientClose?: boolean;
   preCheckRedis: PreCheckRedis;
   pgPool: Pool;
+  healthTracker?: Pick<AccountHealthTracker, "onSuccess" | "applyOutcome">;
+  triggerCodexDisableFanout?: (accountId: bigint) => void;
   onImageCharge?: (userId: bigint, payload: { costCredits: string; balanceAfter: string | null }) => void;
 }): CodexRelayHandler {
   return makeCodexRelayHandler({
@@ -212,6 +214,8 @@ export function buildCodexRelayHandler(deps: {
     db: makeDefaultCodexRelayDb(),
     preCheckRedis: deps.preCheckRedis,
     pgPool: deps.pgPool,
+    healthTracker: deps.healthTracker,
+    triggerCodexDisableFanout: deps.triggerCodexDisableFanout,
     onImageCharge: deps.onImageCharge,
   });
 }

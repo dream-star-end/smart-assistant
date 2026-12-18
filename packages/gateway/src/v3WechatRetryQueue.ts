@@ -107,6 +107,7 @@ export interface V3WechatCodexBillingWirePayload {
     util7d?: number
     reset7d?: string
   }
+  authRotatedInTurn?: boolean
   traceId?: string
 }
 

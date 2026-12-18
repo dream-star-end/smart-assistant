@@ -234,6 +234,7 @@ export type ParsedCodexBillingFrame = {
   terminalCode: "USER_CANCELLED" | "CODEX_ERROR" | undefined;
   usage: TokenUsage;
   billingRl: unknown;
+  authRotatedInTurn: boolean;
   turnKey: string | null;
   parentTurnKey: string | null;
   parentSessionId: string | null;

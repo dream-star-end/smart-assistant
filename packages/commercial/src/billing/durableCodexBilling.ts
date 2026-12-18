@@ -306,7 +306,14 @@ export async function settleDurableCodexBilling(
     derivedPricing = composeCodexTurnPricing(current, agentMultiplier, model, ctx.serviceTier).pricing;
   }
 
-  if (frame.rateLimits && typeof ctx.codexAccountId === "string" && /^\d{1,19}$/.test(ctx.codexAccountId)) {
+  const authRotatedInTurn =
+    (frame as DurableCodexBilling & { authRotatedInTurn?: unknown }).authRotatedInTurn === true;
+  if (
+    !authRotatedInTurn &&
+    frame.rateLimits &&
+    typeof ctx.codexAccountId === "string" &&
+    /^\d{1,19}$/.test(ctx.codexAccountId)
+  ) {
     void maybeUpdateAccountQuotaCodex(
       deps.pgPool,
       BigInt(ctx.codexAccountId),

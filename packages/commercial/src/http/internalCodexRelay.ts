@@ -10,7 +10,16 @@
  * back to master direct egress or process-global HTTP_PROXY.
  */
 
-import { classifyHttpOutcome } from '../account-pool/policy/outcome.js'
+import {
+  QUOTA_RESET_THRESHOLD_MS,
+  classifyHttpOutcome,
+  parseResetAt,
+  parseRetryAfterMs,
+  type PoolOutcome,
+} from '../account-pool/policy/outcome.js'
+import type { AccountHealthTracker } from '../account-pool/health.js'
+import { maybeUpdateAccountQuotaCodex } from '../account-pool/quota.js'
+import { extractChatGptAccountId } from '../codex-auth/extractAccountId.js'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { createHash, randomBytes } from 'node:crypto'
 import { createReadStream, createWriteStream } from 'node:fs'
@@ -150,6 +159,8 @@ export interface CodexRelayDeps {
   logger?: Logger
   pgPool?: Pool
   preCheckRedis?: PreCheckRedis
+  healthTracker?: Pick<AccountHealthTracker, 'onSuccess' | 'applyOutcome'>
+  triggerCodexDisableFanout?: (accountId: bigint) => void
   onImageCharge?: (userId: bigint, payload: { costCredits: string; balanceAfter: string | null }) => void
   image2Enabled?: boolean
   /** GPT image model allowlist (OCV5-587); parsed from env when omitted. */
@@ -433,6 +444,355 @@ export function relayErrorShape(err: unknown): { errorName?: string; errorCode?:
 
 export function isRelayCredentialFailureStatus(status: number): boolean {
   return status >= 500 || status === 401 || status === 403 || status === 429
+}
+
+export interface ParsedCodexQuotaHeaders {
+  snap: {
+    util5h?: number
+    reset5h?: string
+    util7d?: number
+    reset7d?: string
+  } | null
+  anyWindowExhausted: boolean
+  exhaustedWindowResetAt: Date | null
+  /** Future reset from a window that did not report <100% used. */
+  unlabeledResetAt: Date | null
+  /** Best future reset across either window (fallback when body signals usage_limit_reached). */
+  anyFutureResetAt: Date | null
+}
+
+function parseCodexPercentHeader(raw: string | null): number | null {
+  if (raw === null) return null
+  const trimmed = raw.trim()
+  if (trimmed === '') return null
+  const n = Number(trimmed)
+  if (!Number.isFinite(n) || n < 0) return null
+  return Math.min(100, n)
+}
+
+function parseCodexResetAfterSeconds(raw: string | null, now: Date): Date | null {
+  if (raw === null) return null
+  const trimmed = raw.trim()
+  if (trimmed === '') return null
+  const sec = Number(trimmed)
+  if (!Number.isFinite(sec) || sec < 0) return null
+  return new Date(now.getTime() + sec * 1000)
+}
+
+function parseCodexWindowMinutes(raw: string | null): number | null {
+  if (raw === null) return null
+  const trimmed = raw.trim()
+  if (!/^\d+$/.test(trimmed)) return null
+  const n = Number.parseInt(trimmed, 10)
+  return Number.isFinite(n) && n > 0 ? n : null
+}
+
+function pickLaterDate(a: Date | null, b: Date | null): Date | null {
+  if (a === null) return b
+  if (b === null) return a
+  return b.getTime() > a.getTime() ? b : a
+}
+
+export function parseCodexQuotaHeaders(headers: Headers, now: Date = new Date()): ParsedCodexQuotaHeaders {
+  const nowMs = now.getTime()
+  const primaryUsed = parseCodexPercentHeader(headers.get('x-codex-primary-used-percent'))
+  const primaryReset =
+    parseResetAt(headers.get('x-codex-primary-reset-at'))
+    ?? parseCodexResetAfterSeconds(headers.get('x-codex-primary-reset-after-seconds'), now)
+  const primaryMins = parseCodexWindowMinutes(headers.get('x-codex-primary-window-minutes'))
+  const primaryBucket: '5h' | '7d' = primaryMins === 10080 ? '7d' : '5h'
+
+  const secondaryUsed = parseCodexPercentHeader(headers.get('x-codex-secondary-used-percent'))
+  const secondaryReset =
+    parseResetAt(headers.get('x-codex-secondary-reset-at'))
+    ?? parseCodexResetAfterSeconds(headers.get('x-codex-secondary-reset-after-seconds'), now)
+  const secondaryMins = parseCodexWindowMinutes(headers.get('x-codex-secondary-window-minutes'))
+  const secondaryBucket: '5h' | '7d' = secondaryMins === 300 ? '5h' : '7d'
+
+  const snap: {
+    util5h?: number
+    reset5h?: string
+    util7d?: number
+    reset7d?: string
+  } = {}
+  const assignBucket = (bucket: '5h' | '7d', used: number | null, reset: Date | null): void => {
+    if (used !== null) {
+      if (bucket === '5h') snap.util5h = used
+      else snap.util7d = used
+    }
+    if (reset !== null) {
+      const iso = reset.toISOString()
+      if (bucket === '5h') snap.reset5h = iso
+      else snap.reset7d = iso
+    }
+  }
+  assignBucket(primaryBucket, primaryUsed, primaryReset)
+  assignBucket(secondaryBucket, secondaryUsed, secondaryReset)
+
+  const primaryFutureReset = primaryReset !== null && primaryReset.getTime() > nowMs ? primaryReset : null
+  const secondaryFutureReset = secondaryReset !== null && secondaryReset.getTime() > nowMs ? secondaryReset : null
+
+  const primaryExhausted =
+    primaryUsed !== null && primaryUsed >= 100 && (primaryReset === null || primaryReset.getTime() > nowMs)
+  const secondaryExhausted =
+    secondaryUsed !== null && secondaryUsed >= 100 && (secondaryReset === null || secondaryReset.getTime() > nowMs)
+  const anyWindowExhausted = primaryExhausted || secondaryExhausted
+
+  let exhaustedWindowResetAt: Date | null = null
+  if (primaryExhausted && primaryFutureReset !== null) {
+    exhaustedWindowResetAt = primaryFutureReset
+  }
+  if (secondaryExhausted && secondaryFutureReset !== null) {
+    exhaustedWindowResetAt = pickLaterDate(exhaustedWindowResetAt, secondaryFutureReset)
+  }
+
+  let unlabeledResetAt: Date | null = null
+  if (primaryUsed === null && primaryFutureReset !== null) {
+    unlabeledResetAt = pickLaterDate(unlabeledResetAt, primaryFutureReset)
+  }
+  if (secondaryUsed === null && secondaryFutureReset !== null) {
+    unlabeledResetAt = pickLaterDate(unlabeledResetAt, secondaryFutureReset)
+  }
+
+  let anyFutureResetAt: Date | null = null
+  if (primaryFutureReset !== null && secondaryFutureReset !== null) {
+    if (primaryUsed !== null && secondaryUsed !== null && primaryUsed !== secondaryUsed) {
+      anyFutureResetAt = primaryUsed > secondaryUsed ? primaryFutureReset : secondaryFutureReset
+    } else {
+      anyFutureResetAt =
+        primaryFutureReset.getTime() <= secondaryFutureReset.getTime()
+          ? primaryFutureReset
+          : secondaryFutureReset
+    }
+  } else {
+    anyFutureResetAt = primaryFutureReset ?? secondaryFutureReset
+  }
+
+  return {
+    snap: Object.keys(snap).length > 0 ? snap : null,
+    anyWindowExhausted,
+    exhaustedWindowResetAt,
+    unlabeledResetAt,
+    anyFutureResetAt,
+  }
+}
+
+export interface ClassifiedCodex429 {
+  outcome: PoolOutcome
+  errorMsg: string
+  quotaSnap: {
+    util5h?: number
+    reset5h?: string
+    util7d?: number
+    reset7d?: string
+  } | null
+}
+
+function parseJsonResetAtValue(value: unknown): Date | null {
+  if (typeof value === 'number' && Number.isFinite(value) && value > 0) {
+    return parseResetAt(String(value))
+  }
+  if (typeof value === 'string') return parseResetAt(value)
+  return null
+}
+
+function parseJsonResetInSeconds(value: unknown, now: Date): Date | null {
+  if (typeof value === 'number' && Number.isFinite(value) && value >= 0) {
+    return new Date(now.getTime() + value * 1000)
+  }
+  if (typeof value === 'string') return parseCodexResetAfterSeconds(value, now)
+  return null
+}
+
+export function classifyCodex429Response(
+  headers: Headers,
+  bodyBytes: Buffer | null,
+  now: Date = new Date(),
+): ClassifiedCodex429 {
+  const nowMs = now.getTime()
+  const codexHeaders = parseCodexQuotaHeaders(headers, now)
+  const retryAfterMs = parseRetryAfterMs(headers.get('retry-after'), now)
+  const rateLimitResetAt = parseResetAt(headers.get('x-ratelimit-reset'))
+
+  const rawText = bodyBytes && bodyBytes.length > 0 ? bodyBytes.subarray(0, 65_536).toString('utf8') : ''
+  let bodyType: string | null = null
+  let bodyMessage: string | null = null
+  let bodyResetsAt: Date | null = null
+
+  if (rawText.trim().length > 0) {
+    try {
+      const parsed = JSON.parse(rawText) as Record<string, unknown>
+      if (parsed && typeof parsed === 'object') {
+        if (typeof parsed.detail === 'string' && parsed.detail.trim().length > 0) {
+          bodyMessage = parsed.detail
+        }
+        const candidates: Record<string, unknown>[] = []
+        if (parsed.error && typeof parsed.error === 'object') {
+          candidates.push(parsed.error as Record<string, unknown>)
+        }
+        if (parsed.detail && typeof parsed.detail === 'object') {
+          candidates.push(parsed.detail as Record<string, unknown>)
+        }
+        candidates.push(parsed)
+        for (const obj of candidates) {
+          if (bodyType === null) {
+            if (typeof obj.type === 'string' && obj.type.trim().length > 0) bodyType = obj.type.trim()
+            else if (typeof obj.code === 'string' && obj.code.trim().length > 0) bodyType = obj.code.trim()
+          }
+          if (bodyMessage === null && typeof obj.message === 'string' && obj.message.trim().length > 0) {
+            bodyMessage = obj.message
+          }
+          if (bodyResetsAt === null) {
+            bodyResetsAt =
+              parseJsonResetAtValue(obj.resets_at)
+              ?? parseJsonResetAtValue(obj.reset_at)
+              ?? parseJsonResetInSeconds(obj.resets_in_seconds, now)
+              ?? parseJsonResetInSeconds(obj.reset_after_seconds, now)
+          }
+        }
+      }
+    } catch {
+      /* non-JSON 429 body; fall through to substring check */
+    }
+  }
+
+  const isUsageLimitBody =
+    bodyType === 'usage_limit_reached'
+    || (bodyMessage !== null && /usage[\s_-]*limit/i.test(bodyMessage))
+    || (rawText.length > 0 && /usage[\s_-]*limit/i.test(rawText.slice(0, 4096)))
+
+  const futureOnly = (d: Date | null): Date | null => (d !== null && d.getTime() > nowMs ? d : null)
+  const bodyResetFuture = futureOnly(bodyResetsAt)
+  const exhaustedResetFuture = futureOnly(codexHeaders.exhaustedWindowResetAt)
+  const rateLimitResetFuture = futureOnly(rateLimitResetAt)
+  const unlabeledResetFuture = futureOnly(codexHeaders.unlabeledResetAt)
+  const retryAfterResetFuture =
+    retryAfterMs !== null && retryAfterMs > QUOTA_RESET_THRESHOLD_MS
+      ? new Date(nowMs + retryAfterMs)
+      : null
+
+  // Do not let normal non-exhausted x-codex-*-reset-at headers (e.g. 40% used, resets in 4h)
+  // falsely trigger quota_exhausted on a transient burst 429.
+  const farCandidate =
+    bodyResetFuture ?? unlabeledResetFuture ?? rateLimitResetFuture ?? retryAfterResetFuture
+  const resetFar =
+    farCandidate !== null && farCandidate.getTime() - nowMs > QUOTA_RESET_THRESHOLD_MS
+
+  if (isUsageLimitBody || codexHeaders.anyWindowExhausted || resetFar) {
+    const primaryOrBodyReset = pickLaterDate(bodyResetFuture, exhaustedResetFuture)
+    const resetAt =
+      primaryOrBodyReset
+      ?? codexHeaders.anyFutureResetAt
+      ?? rateLimitResetFuture
+      ?? retryAfterResetFuture
+      ?? null
+
+    const snap: {
+      util5h?: number
+      reset5h?: string
+      util7d?: number
+      reset7d?: string
+    } = codexHeaders.snap ? { ...codexHeaders.snap } : {}
+    const hasFullInSnap = (snap.util5h ?? 0) >= 100 || (snap.util7d ?? 0) >= 100
+    if (!hasFullInSnap && resetAt !== null) {
+      if (resetAt.getTime() - nowMs > 6 * 3600 * 1000) {
+        snap.util7d = 100
+        snap.reset7d = resetAt.toISOString()
+      } else {
+        snap.util5h = 100
+        snap.reset5h = resetAt.toISOString()
+      }
+    }
+    const errorMsg = isUsageLimitBody
+      ? 'http_429_usage_limit_reached'
+      : codexHeaders.anyWindowExhausted
+        ? 'http_429_codex_quota_100pct'
+        : 'http_429_quota_reset_far'
+    return {
+      outcome: { kind: 'quota_exhausted', resetAt },
+      errorMsg,
+      quotaSnap: Object.keys(snap).length > 0 ? snap : null,
+    }
+  }
+
+  return {
+    outcome: { kind: 'rate_limited', retryAfterMs },
+    errorMsg: 'http_429_rate_limited',
+    quotaSnap: codexHeaders.snap,
+  }
+}
+
+async function handleOfficialCodex429(args: {
+  accountId: bigint
+  hadContainerUpstreamAuth: boolean
+  containerUpstreamAuth: string | null
+  headers: Headers
+  bodyBytes: Buffer | null
+  readBoundAccountAccessToken: (accountId: bigint) => Promise<Buffer | null>
+  healthTracker?: Pick<AccountHealthTracker, 'onSuccess' | 'applyOutcome'>
+  triggerCodexDisableFanout?: (accountId: bigint) => void
+  pgPool?: Pool
+  relayLog: Logger
+}): Promise<{ name: string; value: string } | null> {
+  const {
+    accountId,
+    hadContainerUpstreamAuth,
+    containerUpstreamAuth,
+    headers,
+    bodyBytes,
+    readBoundAccountAccessToken,
+    healthTracker,
+    triggerCodexDisableFanout,
+    pgPool,
+    relayLog,
+  } = args
+
+  // Anti-poisoning guard: compare container JWT chatgpt_account_id vs bound DB token.
+  // If both are non-empty and differ, container is still using a stale token from a prior
+  // account after rebind — never penalize the newly bound account.
+  if (hadContainerUpstreamAuth && containerUpstreamAuth !== null) {
+    const containerChatGptId = extractChatGptAccountId(
+      containerUpstreamAuth.trim().replace(/^bearer\s+/i, '').trim(),
+    )
+    if (containerChatGptId !== null) {
+      let boundToken: Buffer | null = null
+      let boundChatGptId: string | null = null
+      try {
+        boundToken = await readBoundAccountAccessToken(accountId)
+        if (boundToken !== null && boundToken.length > 0) {
+          boundChatGptId = extractChatGptAccountId(boundToken.toString('utf8'))
+        }
+      } catch {
+        /* best-effort identity check; never fail 429 passthrough */
+      } finally {
+        if (boundToken !== null) zeroBuffer(boundToken)
+      }
+      if (boundChatGptId !== null && containerChatGptId !== boundChatGptId) {
+        relayLog.warn('codex_relay_429_stale_container_token_mismatch', {
+          codexAccountId: String(accountId),
+        })
+        return { name: 'x-openclaude-codex-rebound', value: '1' }
+      }
+    }
+  }
+
+  const classified = classifyCodex429Response(headers, bodyBytes, new Date())
+  if (classified.quotaSnap && pgPool) {
+    void maybeUpdateAccountQuotaCodex(pgPool, accountId, classified.quotaSnap).catch(() => {})
+  }
+  if (!healthTracker) return null
+  try {
+    const updated = await healthTracker.applyOutcome(accountId, classified.outcome, {
+      errorMsg: classified.errorMsg,
+    })
+    if (updated?.status === 'cooldown') {
+      triggerCodexDisableFanout?.(accountId)
+      return { name: 'x-openclaude-codex-cooldown', value: '1' }
+    }
+  } catch {
+    /* best-effort health update; never fail 429 passthrough */
+  }
+  return null
 }
 
 function closeIfHeadersAlreadySent(res: ServerResponse, err: unknown): boolean {
@@ -1025,6 +1385,7 @@ export function makeCodexRelayHandler(deps: CodexRelayDeps): CodexRelayHandler {
     //   account_fallback  — 容器没带 → 按绑定账号 DB 读 access token 代注;
     //                        读不到 / 解密失败 → 503 fail-closed。
     let hadContainerUpstreamAuth = false
+    let containerUpstreamAuth: string | null = null
     let fallbackAccessToken: Buffer | null = null
     if (routeReq.route === true) {
       try {
@@ -1083,6 +1444,7 @@ export function makeCodexRelayHandler(deps: CodexRelayDeps): CodexRelayHandler {
       const upstreamAuthRaw = req.headers[CODEX_UPSTREAM_AUTH_HEADER]
       hadContainerUpstreamAuth =
         typeof upstreamAuthRaw === 'string' && upstreamAuthRaw.trim().length > 0
+      containerUpstreamAuth = hadContainerUpstreamAuth ? (upstreamAuthRaw as string) : null
       if (!hadContainerUpstreamAuth) {
         try {
           fallbackAccessToken = await readBoundAccountAccessToken(binding.codexAccountId)
@@ -1532,8 +1894,39 @@ export function makeCodexRelayHandler(deps: CodexRelayDeps): CodexRelayHandler {
           void markCredentialSuccess(routeContext.credential.id).catch(() => {})
         }
       }
+      const officialAccountId = egress !== null && routeContext === null ? egress.accountId : null
+      const isCodexResponsesEndpoint = mappedSuffix === '/responses'
       if (isImageRequest) {
         const bytes = await readBoundedResponseBody(upstream)
+        if (officialAccountId !== null) {
+          if (upstream.status >= 200 && upstream.status < 300) {
+            if (deps.healthTracker) {
+              void deps.healthTracker.onSuccess(officialAccountId).catch(() => {})
+            }
+            if (deps.pgPool) {
+              const qh = parseCodexQuotaHeaders(upstream.headers, new Date())
+              if (qh.snap) {
+                void maybeUpdateAccountQuotaCodex(deps.pgPool, officialAccountId, qh.snap).catch(() => {})
+              }
+            }
+          } else if (upstream.status === 429) {
+            const extraHeader = await handleOfficialCodex429({
+              accountId: officialAccountId,
+              hadContainerUpstreamAuth,
+              containerUpstreamAuth,
+              headers: upstream.headers,
+              bodyBytes: bytes,
+              readBoundAccountAccessToken,
+              healthTracker: deps.healthTracker,
+              triggerCodexDisableFanout: deps.triggerCodexDisableFanout,
+              pgPool: deps.pgPool,
+              relayLog,
+            })
+            if (extraHeader) {
+              res.setHeader(extraHeader.name, extraHeader.value)
+            }
+          }
+        }
         // annotated:decode 单张待合成图;native:校验上游恰好返回 n 张且每张合法(据此扣 50×n)。
         let generated: Buffer | null = null
         let nativeValid = false
@@ -1649,8 +2042,60 @@ export function makeCodexRelayHandler(deps: CodexRelayDeps): CodexRelayHandler {
         res.end(responseBody)
         return
       }
+      let buffered429Body: Buffer | null = null
+      let extraCodexHeader: { name: string; value: string } | null = null
+      if (officialAccountId !== null && isCodexResponsesEndpoint) {
+        if (upstream.status >= 200 && upstream.status < 300) {
+          if (deps.healthTracker) {
+            void deps.healthTracker.onSuccess(officialAccountId).catch(() => {})
+          }
+          if (deps.pgPool) {
+            const qh = parseCodexQuotaHeaders(upstream.headers, new Date())
+            if (qh.snap) {
+              void maybeUpdateAccountQuotaCodex(deps.pgPool, officialAccountId, qh.snap).catch(() => {})
+            }
+          }
+        } else if (upstream.status === 429) {
+          const contentLen429 = Number(upstream.headers.get('content-length') ?? '0')
+          if (!Number.isFinite(contentLen429) || contentLen429 <= 1024 * 1024) {
+            try {
+              buffered429Body = await readBoundedResponseBody(upstream, 1024 * 1024)
+            } catch {
+              /* bounded 429 body read failed; continue with empty buffer */
+              buffered429Body = Buffer.alloc(0)
+            }
+          }
+          extraCodexHeader = await handleOfficialCodex429({
+            accountId: officialAccountId,
+            hadContainerUpstreamAuth,
+            containerUpstreamAuth,
+            headers: upstream.headers,
+            bodyBytes: buffered429Body,
+            readBoundAccountAccessToken,
+            healthTracker: deps.healthTracker,
+            triggerCodexDisableFanout: deps.triggerCodexDisableFanout,
+            pgPool: deps.pgPool,
+            relayLog,
+          })
+        } else if (upstream.status >= 500 && deps.healthTracker) {
+          try {
+            const updated = await deps.healthTracker.applyOutcome(officialAccountId, {
+              kind: 'upstream_error',
+              detail: `http_${upstream.status}`,
+            })
+            if (updated?.status === 'cooldown') {
+              deps.triggerCodexDisableFanout?.(officialAccountId)
+            }
+          } catch {
+            /* best-effort health update; never fail 5xx passthrough */
+          }
+        }
+      }
       res.statusCode = upstream.status
       copyResponseHeaders(upstream.headers, res, requestId)
+      if (extraCodexHeader) {
+        res.setHeader(extraCodexHeader.name, extraCodexHeader.value)
+      }
       if (egress !== null && upstream.status === 401 && hadContainerUpstreamAuth) {
         // fail-closed:容器自带的上游 Authorization 被上游拒 → 只记日志、401 原样
         // 透传。不允许在这里换 DB token 重试 —— 那会静默掩盖 codex CLI auth 行为
@@ -1658,6 +2103,17 @@ export function makeCodexRelayHandler(deps: CodexRelayDeps): CodexRelayHandler {
         relayLog.warn('upstream_401_container_auth_fail_closed', {
           codexAccountId: String(egress.accountId),
         })
+      }
+      if (buffered429Body !== null) {
+        if (observeRequest) {
+          observeTiming({
+            stage: 'body_complete',
+            elapsedMs: performance.now() - upstreamStartedAt,
+            bodyBytes: buffered429Body.byteLength,
+          })
+        }
+        res.end(buffered429Body)
+        return
       }
       if (!upstream.body) {
         if (observeRequest) observeTiming({ stage: 'body_complete', elapsedMs: performance.now() - upstreamStartedAt, bodyBytes: 0 })

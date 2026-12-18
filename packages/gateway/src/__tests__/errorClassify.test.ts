@@ -12,6 +12,7 @@ import {
   classifyCodexTurnError,
   classifyDelegateOutputError,
   classifyRunError,
+  isCodexUsageLimitError,
 } from '../errorClassify.js'
 import { _tapeErrorCodeForGenericFailure } from '../sessionManager.js'
 import { extractTurnFailureCode } from '../turnFailureCodeExtractor.js'
@@ -675,5 +676,62 @@ describe('classifyRunError', () => {
       'model_capacity',
     )
     assert.equal(classifyCodexTurnError('some weird failure', 'other'), undefined)
+  })
+
+  it('OCV5-1371: Codex usageLimitExceeded & hit-your-usage-limit variants map to rate_limited', () => {
+    const unicodeProdMsg =
+      'You’ve hit your usage limit. Upgrade to Pro (https://chatgpt.com/explore/pro), visit https://chatgpt.com/codex/settings/usage to purchase more credits or try again at 9:42 PM.'
+    const variants = [
+      unicodeProdMsg,
+      JSON.stringify({ subtype: 'error_during_execution', result: unicodeProdMsg }),
+      "You've hit your usage limit. Please try again later.",
+      'usage_limit_reached',
+      'usage_limit_exceeded',
+      'usageLimitExceeded',
+      'Usage limit reached for this account',
+      'Usage limit exceeded',
+      '{"errMsg":"opaque","codexErrorInfo":"usageLimitExceeded"}',
+    ]
+    for (const raw of variants) {
+      const cls = classifyRunError(raw)
+      assert.equal(cls.code, 'rate_limited', raw)
+      assert.equal(cls.message, classifiedMessageForCode('rate_limited'), raw)
+      assert.equal(_tapeErrorCodeForGenericFailure(raw), 'rate_limited', raw)
+      const frame = _buildEngineErrorFrame(
+        { sessionKey: 'sk', channel: 'webchat', peer: { id: 'u3', kind: 'dm' } },
+        { kind: 'error', error: raw },
+      )
+      assert.equal(frame.code, 'rate_limited', raw)
+    }
+  })
+
+  it('OCV5-1371: classifyCodexErrorInfo / classifyCodexTurnError / isCodexUsageLimitError handle structured usageLimit tags', () => {
+    for (const info of [
+      'usageLimitExceeded',
+      'usage_limit_exceeded',
+      'USAGE_LIMIT_EXCEEDED',
+      'usage_limit_reached',
+      'usageLimitReached',
+      { usageLimitExceeded: {} },
+      { usageLimitExceeded: null },
+      { usage_limit_reached: true },
+      { usage_limit_exceeded: { resetsAt: 1734500000 } },
+      { type: 'usageLimitExceeded' },
+      { kind: 'usage_limit_exceeded' },
+      { code: 'usage_limit_reached' },
+    ]) {
+      assert.equal(classifyCodexErrorInfo(info), 'rate_limited')
+      assert.equal(classifyCodexTurnError('当前账号已触顶', info), 'rate_limited')
+      assert.equal(classifyCodexTurnError(undefined, info), 'rate_limited')
+      assert.equal(isCodexUsageLimitError('当前账号已触顶', info), true)
+    }
+
+    assert.equal(isCodexUsageLimitError('You’ve hit your usage limit.', 'other'), true)
+    assert.equal(isCodexUsageLimitError('usage_limit_reached', undefined), true)
+    // Negative regressions
+    assert.equal(classifyCodexErrorInfo({ usageLimitExceeded: false }), undefined)
+    assert.equal(isCodexUsageLimitError('429 Too Many Requests', 'other'), false)
+    assert.equal(isCodexUsageLimitError('Selected model is at capacity.', 'other'), false)
+    assert.equal(isCodexUsageLimitError('You’ve hit your usage limit.', 'modelNotFound'), false)
   })
 })

@@ -280,6 +280,8 @@ export interface EngineBillingEvent extends DurableCodexBilling {
   // Issue A v1.0.108 — codex account/rateLimits/updated 快照,piggy-back 到 billing
   // 终态帧让 master.userChatBridge 落库到 claude_accounts。utilization 0..100,
   // resetsAt ISO8601(runner 已把 epoch sec 转 ISO,bridge 不再二次解析)。
+  /** OCV5-1371 — 仅当本轮触发了轮内 `usageLimitExceeded` 换号重试时置 true。 */
+  authRotatedInTurn?: boolean
 }
 
 /** Subscription-backed engine audit sideband. Token fields are present only
