@@ -26,9 +26,13 @@ OBJECTS = {"db.dump", "host", "volumes", "objects", "release", "handoff"}
 MAX_METADATA = 8 << 20
 
 
+class Refused(ValueError):
+    """Only literal non-sensitive failure reasons, safe for operator reports."""
+
+
 def check(test, reason):
     if not test:
-        raise ValueError(reason)
+        raise Refused(reason)
 
 
 def canonical(value):
@@ -195,7 +199,7 @@ def pack(source, out_parent, ctx, key):
     bundle = Path(tempfile.mkdtemp(prefix="recovery-", dir=out_parent))
     payload = bundle / "payload"
     payload.mkdir(mode=0o700)
-    sp.run(["rsync", "-aHAXS", "--numeric-ids", "--no-devices", "--no-specials",
+    sp.run(["rsync", "-aHAXS", "--modify-window=-1", "--numeric-ids", "--no-devices", "--no-specials",
             "--", str(source) + "/", str(payload) + "/"], check=True, stderr=sp.DEVNULL)
     check(raw == seal_body(payload, ctx), "copy differs")
     (bundle / "manifest").write_bytes(raw)
@@ -231,5 +235,6 @@ if __name__ == "__main__":
         main()
     except (OSError, ValueError, TypeError, KeyError, AttributeError, RuntimeError,
             sqlite3.DatabaseError, sp.SubprocessError) as exc:
-        print(json.dumps({"rejected": type(exc).__name__, "canCutover": False}))
+        reason = str(exc) if isinstance(exc, Refused) else type(exc).__name__
+        print(json.dumps({"rejected": reason, "canCutover": False}))
         sys.exit(1)

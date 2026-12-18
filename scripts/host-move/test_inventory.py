@@ -4,7 +4,8 @@ from inspect_source import ROLES, backup, volumes, when
 
 
 NOW = "2026-12-18T10:00:00Z"
-OWNER = {"uid": "9", "host_uuid": "source", "observed": when(NOW), "installed": True}
+OWNER = {"uid": "9", "host_uuid": "source", "observed": when(NOW), "installed": True,
+         "disposition": "enrolled", "state": "vanished"}
 
 
 def bundle():
@@ -32,6 +33,21 @@ class Inventory(unittest.TestCase):
         self.assertIn("duplicate", volumes([OWNER], all_five + all_five)["issues"])
         other = dict(OWNER, uid="11", host_uuid="other", installed=False)
         self.assertIn("ambiguous_hosts", volumes([OWNER, other], all_five)["issues"])
+
+    def test_classify_before_counting(self):
+        retired = dict(OWNER, uid="10", disposition="deleted")
+        report = volumes([OWNER, retired], bundle())
+        self.assertEqual(report["installedUsers"], 1)
+        self.assertEqual(report["excludedDeleted"], 1)
+        self.assertEqual(report["noActiveContainer"], 1)
+        self.assertFalse(report["issues"])
+        orphan = dict(bundle()[0], Name="oc-v5-data-u10")
+        issues = volumes([OWNER, retired], [*bundle(), orphan])["issues"]
+        self.assertEqual(issues, {"retained_after_deletion": 1})
+        pending = dict(retired, disposition="unresolved")
+        self.assertIn("unresolved_account", volumes([OWNER, pending], bundle())["issues"])
+        incomplete = dict(retired, installed=False, disposition="enrolled")
+        self.assertIn("unfinished_install", volumes([OWNER, incomplete], bundle())["issues"])
 
     def test_recent_core_does_not_cover_old_or_skipped_full(self):
         ok = {"result": "ok", "lastOkAt": NOW, "at": NOW}
