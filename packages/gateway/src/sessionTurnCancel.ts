@@ -51,7 +51,7 @@ export class LogicalTurnInterruptError extends Error {
   readonly interruptReason: 'user' | 'system'
   readonly errorCode: 'USER_CANCELLED' | 'SYSTEM_INTERRUPT'
 
-  constructor(reason: 'user' | 'system') {
+  constructor(reason: 'user' | 'system', readonly budgetReason?: string) {
     super(
       reason === 'user'
         ? 'The operation was aborted (USER_CANCELLED)'
@@ -176,7 +176,7 @@ export function resolveLogicalTurnCancellation(input: {
     if (!input.persistsToMasterSink && !input.hasDispatchContext) return null
     return abortReason.interruptReason === 'user'
       ? { status: 'interrupted', reason: '本轮已由用户停止。', errorCode: 'USER_CANCELLED' }
-      : { status: 'interrupted', reason: '本轮因系统调度中断。', errorCode: 'SYSTEM_INTERRUPT' }
+      : { status: 'interrupted', reason: abortReason.budgetReason ?? '本轮因系统调度中断。', errorCode: 'SYSTEM_INTERRUPT' }
   }
   if (!input.hasDispatchContext) return null
   const detail =

@@ -13,6 +13,7 @@ import {
 } from '../lib/cursorModelPicker'
 import { isDegraded, modelLabel, type LockedSelectInfo } from './modelSelectorMeta'
 import { type ExecutionEnv, filterModelsForExecutionEnv } from '../lib/modelExecutionEnv'
+import { usePersistentControl } from './composer/persistentTurn'
 import type { SessionEffort } from '../lib/modelPreferences'
 import { PRODUCT_CAPABILITIES } from '../lib/productCapabilities'
 import type { LockedPublicModel, PublicModel } from '../lib/types'
@@ -286,7 +287,10 @@ export function ModelSelector({
   const hasCompactLabel = mobileLabel !== label
   const fastTierMult = serviceTierBillingMultiplierNumber(effectiveSelectedId, 'fast')
   const ultraTierMult = serviceTierBillingMultiplierNumber(effectiveSelectedId, 'ultrafast')
+  const persistent = usePersistentControl()
+  const persistentLabel = persistent?.active ? (persistent.stale ? '持续已失效' : '∞ 持续') : null
   const mobileSpeedBadge = (() => {
+    if (persistentLabel) return persistentLabel
     if (selectedCursor?.fast) return 'Fast'
     if (grokBuildFastSelected(effectiveSelectedId)) return 'Fast'
     if (effectiveServiceTier === 'ultrafast') return `Ultra ${ultraTierMult}×`
@@ -294,6 +298,7 @@ export function ModelSelector({
     return null
   })()
   const tierLabel = (() => {
+    if (persistentLabel) return persistentLabel
     const parts: string[] = []
     if (selectedCursor) {
       const effort = EFFORT_OPTIONS.find((o) => o.value === selectedCursor.effort)?.label

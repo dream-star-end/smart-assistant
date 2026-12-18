@@ -301,6 +301,23 @@ describe('ChatSocketCore zero-DOM transport & lifecycle hooks (P1-3B)', () => {
     }
   })
 
+  it('binds a copied Persistent budget to its queued request and never to the following turn', async t => {
+    const h = createHarness()
+    h.socket.start()
+    t.after(() => h.socket.stop())
+    const normal = { sessId: 'persistent-one', agentId: 'main', model: 'gpt-6.3-astra', collabMode: 'solo' as const }
+    const limits = { minutes: 5, tokens: 75000 }
+    await h.socket.sendMessage({ ...normal, text: 'long', effortLevel: 'persistent', persistentLimits: limits })
+    limits.tokens = 100000
+    await h.socket.sendMessage({ ...normal, text: 'normal', effortLevel: 'high', persistentLimits: limits })
+    const [first, next] = h.socket.offlineQueue.map(item => item.payload)
+    assert.equal(first!.effortLevel, 'persistent')
+    assert.deepEqual(first!.persistentLimits, { minutes: 5, tokens: 75000 })
+    assert.equal(first!.collabMode, 'solo')
+    assert.equal(next!.effortLevel, 'high')
+    assert.equal(next!.persistentLimits, undefined)
+  })
+
   it('only forwards an explicit cross-family opt-in on a swarm message', async () => {
     const h = createHarness()
     h.socket.start()

@@ -528,7 +528,10 @@ export async function executeCodexTurnLane(
     releaseCodexTurnState(ctx, codexTurnState, "failure");
   };
   const engineDisplayName = isGrokEngineModel(args.effectiveModelCapture) ? "Grok Build" : "GPT";
+  // Persistent is an explicit, budgeted native turn; another engine cannot honor it.
+  const persistent = args.inboundParsedCapture?.effortLevel === "persistent";
   const canFailoverToAgy =
+    !persistent &&
     isMasterAntigravityFailoverEnabled() &&
     typeof args.effectiveModelCapture === "string" &&
     args.effectiveModelCapture.length > 0 &&
@@ -613,6 +616,11 @@ export async function executeCodexTurnLane(
       );
       if (!ctx.cleaned) sendTurnErrorFrame("CONTAINER_OUTDATED", message);
       else args.rejectPromptQueueDispatch("CONTAINER_OUTDATED");
+      return dispatchRecordB;
+    }
+    if (persistent && authorityExec && (authorityExec.engine !== "codex" ||
+        authorityExec.placement !== "local" || authorityExec.canonicalModel !== args.inboundParsedCapture.model)) {
+      sendTurnErrorFrame("MODEL_NOT_AVAILABLE", "持续模式仅支持选定的本地 GPT-6.3 Astra，未切换到其他模型。");
       return dispatchRecordB;
     }
     const routeRes = await acquireCodexRouteAndSlot(args, authorityExec);

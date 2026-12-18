@@ -6,6 +6,8 @@ import {
   PROMPT_QUEUE_MAX_TOTAL_CONTENT_BYTES,
   PROMPT_QUEUE_MUTATION_PATH,
   PROMPT_QUEUE_SNAPSHOT_PATH,
+  parsePersistentLimits,
+  type PersistentLimits,
   isCollaborationMode,
   isCursorContextTier,
   isServiceTier,
@@ -71,6 +73,7 @@ export interface PromptQueueDetail {
     modelSwitchId?: string
     modelSwitchConsent?: string
     effortLevel?: string | null
+    persistentLimits?: PersistentLimits
     teamMode?: boolean
     swarmMode?: boolean
     swarmAllowCrossFamily?: boolean
@@ -499,7 +502,7 @@ function assertOwner(value: unknown, expected: PromptQueueWireOwner, userId: str
 
 function assertRequestedExecution(value: unknown, agentId: string): void {
   const execution = record(value, 'requestedExecution')
-  assertOnlyKeys(execution, ['agentId', 'model', 'modelSwitchId', 'modelSwitchConsent', 'effortLevel', 'teamMode', 'swarmMode', 'swarmAllowCrossFamily', 'collabMode', 'advisorModel', 'collabConfigVersion', 'expertTeam', 'roundtableHandoff', 'contextTier', 'serviceTier'], 'requestedExecution')
+  assertOnlyKeys(execution, ['agentId', 'model', 'modelSwitchId', 'modelSwitchConsent', 'effortLevel', 'persistentLimits', 'teamMode', 'swarmMode', 'swarmAllowCrossFamily', 'collabMode', 'advisorModel', 'collabConfigVersion', 'expertTeam', 'roundtableHandoff', 'contextTier', 'serviceTier'], 'requestedExecution')
   if (execution.agentId !== agentId) invalidResponse('requestedExecution.agentId mismatch')
   if (execution.model !== undefined && typeof execution.model !== 'string')
     invalidResponse('requestedExecution.model invalid')
@@ -515,6 +518,9 @@ function assertRequestedExecution(value: unknown, agentId: string): void {
   ) {
     invalidResponse('requestedExecution.effortLevel invalid')
   }
+  if (execution.effortLevel === 'persistent'
+    ? !parsePersistentLimits(execution.persistentLimits)
+    : execution.persistentLimits !== undefined) invalidResponse('requestedExecution.persistentLimits invalid')
   if (execution.teamMode !== undefined && typeof execution.teamMode !== 'boolean') {
     invalidResponse('requestedExecution.teamMode invalid')
   }

@@ -144,7 +144,7 @@ export function useComposerSlashMenu(
   canGoal: boolean, swarmSupported: boolean, hasQuickAsk: boolean, hasCompact: boolean,
   hasContextHealth: boolean, textareaRef: RefObject<HTMLTextAreaElement | null>,
   setValue: (next: SetStateAction<string>) => void, addSkill: (skill: ComposerSkillRef) => void,
-  triggerGoalIntent: () => void, hasCollab = false,
+  triggerGoalIntent: () => void, hasCollab = false, hasPersistent = false,
 ) {
   const [index, setIndex] = useState(0);
   const [dismissedFor, setDismissedFor] = useState<string | null>(null);
@@ -163,7 +163,7 @@ export function useComposerSlashMenu(
   const matches: ComposerSlashItem[] = useMemo(() => {
     if (query === null || dismissed) return [];
     const commands: ComposerSlashItem[] = availableSlashCommands({
-      hasQuickAsk, swarmSupported, hasCompact, hasContextHealth, hasGoal: canGoal, hasCollab,
+      hasQuickAsk, swarmSupported, hasCompact, hasContextHealth, hasGoal: canGoal, hasCollab, hasPersistent,
     })
       .filter((item) => item.cmd.startsWith(query))
       .map((item) => ({ kind: "command", ...item }));
@@ -174,7 +174,7 @@ export function useComposerSlashMenu(
       .map((item) => ({ kind: "skill", cmd: `/${item.slug}`, ...item }));
     return [...commands, ...skills];
   }, [
-    query, dismissed, hasQuickAsk, swarmSupported, hasCompact, hasContextHealth, canGoal, hasCollab,
+    query, dismissed, hasQuickAsk, swarmSupported, hasCompact, hasContextHealth, canGoal, hasCollab, hasPersistent,
     composerSkills, filterSkillsRef,
   ]);
 

@@ -41,7 +41,7 @@ import { agentDisplayName } from "../agentNames";
 import { searchExtraToolsQuery } from "../extraTool";
 import { mappedLiveActivityLabel } from "../liveActivityLabel";
 import { AtelierIcon } from "../../../components/ui/AtelierIcons";
-import { MCP_SERVER_NAMES, asArr, asStr, detectShellFileWrites, parseCodexTypeName, safeSubtaskDescription, shortPath, stripShellWrapperForDisplay } from "./format";
+import { MCP_SERVER_NAMES, asArr, asStr, detectShellFileWrites, formatToolDuration, parseCodexTypeName, safeSubtaskDescription, shortPath, stripShellWrapperForDisplay } from "./format";
 import { describeOcBashJobAction, extractCleanShellCommandLine, extractShellStepIntent, looksLikeRawShellNoise } from "./shellSummary";
 
 function makeAtelierToolIcon(name: "agent" | "terminal" | "shield"): LucideIcon {
@@ -451,6 +451,9 @@ export function resolveToolMeta(
   if (TOOL_META[name]) return TOOL_META[name];
   if (name.startsWith("assistant_") && MCP_OP_META[`openclaude-memory:${name}`]) return MCP_OP_META[`openclaude-memory:${name}`];
   const codexType = parseCodexTypeName(name);
+  if (codexType === "sleep") {
+    return { icon: Clock, label: input?.status === "resting" ? "休眠中" : "休眠", tone: "neutral" };
+  }
   if (codexType && CODEX_TYPE_META[codexType]) return CODEX_TYPE_META[codexType];
   const mcp = parseMcpName(name);
   if (mcp) {
@@ -762,6 +765,10 @@ function codexSummary(codexType: string, input: Record<string, unknown>): string
     return (asStr(input.prompt) || asStr(input.revisedPrompt) || shortPath(input.savedPath)).slice(0, 60);
   }
   if (codexType === "contextCompaction") return "";
+  if (codexType === "sleep" && input.status === "resting" && typeof input.durationMs === "number") {
+    const duration = formatToolDuration(input.durationMs);
+    return duration ? `预计 ${duration}` : "";
+  }
   if (codexType === "enteredReviewMode" || codexType === "exitedReviewMode") return asStr(input.note);
   if (codexType === "dynamicToolCall" || codexType === "mcpToolCall") {
     return asStr(input.tool) || asStr(input.toolName) || asStr(input.name);

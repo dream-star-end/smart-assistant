@@ -867,6 +867,21 @@ describe("ToolCard 二级分派 + 状态 (P5)", () => {
     expect(text).not.toContain("ig_error");
   });
 
+  test("Codex clock.sleep 显示预计休眠时间，提前唤醒和中断后不再显示休眠中", () => {
+    const message = { toolName: "codex:sleep", inputJson: { type: "sleep", id: "sleep-private", durationMs: 300000 } };
+    const { rerender } = render(<ToolCard message={{ ...message, _completed: false }} />);
+    expect(screen.getByText("休眠中")).toBeInTheDocument();
+    expect(screen.getByText("预计 5 分")).toBeInTheDocument();
+    expect(document.body.textContent).not.toContain("sleep-private");
+    rerender(<ToolCard message={{ ...message, output: "休眠已结束", _completed: true }} />);
+    expect(screen.queryByText("休眠中")).toBeNull();
+    expect(screen.queryByText("预计 5 分")).toBeNull();
+    expect(screen.getByText("休眠已结束")).toBeInTheDocument();
+    rerender(<ToolCard message={{ ...message, _timelineRecord: true, _dispatchOutcome: "interrupted" }} />);
+    expect(screen.queryByText("休眠中")).toBeNull();
+    expect(screen.getByText("已取消")).toBeInTheDocument();
+  });
+
   test("Codex contextCompaction 合并 completed-only 字段", () => {
     render(
       <ToolCard

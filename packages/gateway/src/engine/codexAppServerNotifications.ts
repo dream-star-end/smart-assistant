@@ -16,6 +16,7 @@ import {
 } from '@openclaude/protocol'
 import { paths } from '@openclaude/storage'
 import { _sanitizeThreadId, copyImagePathsToPublicDir } from './codexShared.js'
+import { handleClockSleep } from './codexClockSleep.js'
 import { buildHermeticDenial, isHermeticExecutionMethod } from './codexHermeticPolicy.js'
 import { isRegisteredAssistantOrchestrator } from './assistantOrchestratorHook.js'
 import type { ClassifiedErrorCode } from '../errorClassify.js'
@@ -521,6 +522,8 @@ export function handleNotification(
     const id = method === 'turn/completed' ? asRecord(p.turn).id ?? turnId : turnId
     if (closed?.thread === this.threadId && typeof id === 'string' && closed.ids.includes(id)) return
   }
+
+  if (handleClockSleep(this, method, p)) return
 
   // Filter turn-scoped notifications. codex may emit notifications for
   // system-internal turns (compaction, hooks) that the client should ignore.

@@ -6,6 +6,7 @@ import type {
   CollaborationMode,
   GoalStateSnapshot,
   MessageReplyQuote,
+  PersistentLimits,
   RemoteExecutionBackend,
   SessionWorkspaceMode,
 } from "@openclaude/protocol";
@@ -148,6 +149,8 @@ export interface UserChatBridgeDeps {
   deferContainerSendCompletionForTest?: (complete: () => void) => void;
   modelAuthority?: BridgeModelAuthorityDeps;
   resolveContainerEndpoint: ResolveContainerEndpoint;
+  /** Boot-verified personal edition only. A container capability alone cannot grant it. */
+  codexPersistentEnabled?: boolean;
   imageHandoffEnabled?: boolean;
   chatIngress?: import("./selfhostChatIngress.js").ChatIngress;
   getFrontendBuildId?: () => string | null;
@@ -225,6 +228,7 @@ export interface UserChatBridgeDeps {
         advisorModel?: string;
         collabConfigVersion?: string;
         effortLevel: string | null;
+        persistentLimits?: PersistentLimits;
       };
     },
   ) => Promise<{

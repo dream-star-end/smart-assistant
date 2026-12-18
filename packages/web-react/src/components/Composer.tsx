@@ -1,4 +1,5 @@
-import type { MessageReplyQuote, RoundtableHandoffPayload } from "@openclaude/protocol/browser";
+import type { MessageReplyQuote, PersistentLimits, RoundtableHandoffPayload } from "@openclaude/protocol/browser";
+import { usePersistentTurn } from "./composer/persistentTurn";
 import type { GoalStateSnapshot } from "@openclaude/protocol/goalState";
 import { Paperclip } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
@@ -113,7 +114,9 @@ export type ComposerProps = {
     replyTo?: MessageReplyQuote,
     target?: { sessionId: string; projectId?: string | null },
     roundtableHandoff?: RoundtableHandoffPayload,
+    persistentLimits?: PersistentLimits,
   ) => unknown;
+  persistentAvailable?: boolean;
   busy?: boolean;
   /** The same send/stop control is settling an acknowledged Stop. */
   stopping?: boolean;
@@ -190,6 +193,7 @@ export function Composer(props: ComposerProps) {
 
   const assistantMode = props.assistantMode === true;
   const toast = useToast();
+  const persistent = usePersistentTurn(draftKey ?? "", props.activeModelId ?? "", !!props.persistentAvailable, toast);
   const { annotate, annotateUnavailableReason } = useImageEditActions();
   const contextAuth = useOptionalAuth();
   const effectiveAuth = auth ?? contextAuth;
@@ -346,7 +350,7 @@ export function Composer(props: ComposerProps) {
   const slash = useComposerSlashMenu(
     value, disabled || assistantMode, effectiveAuth, canGoal, Boolean(swarmSupported),
     Boolean(onQuickAskCommand), Boolean(onCompactCommand), Boolean(onOpenContextHealth),
-    ref, setValue, addSkill, triggerGoalIntent, Boolean(modelSlot),
+    ref, setValue, addSkill, triggerGoalIntent, Boolean(modelSlot), !!props.persistentAvailable,
   );
   const [slashMenuId, , slashOpen, slashActiveIndex, setSlashIndex, setSlashDismissedFor] = slash;
   useComposerPrefill(prefill, replyTo, ref, setValue, mergeLibraryFiles, setRoundtableHandoff);
@@ -415,8 +419,10 @@ export function Composer(props: ComposerProps) {
     const resolved = resolveGoalSubmitInput(canGoal, visibleGoal, goalDraftActive, typed, rawText, ref, toast);
     if (!resolved[0]) return;
     const [, isGoalSubmit, effectiveRawText] = resolved;
+    const request = persistent.prepare(effectiveRawText, isGoalSubmit || goal?.status === "active", doneMedia.length > 0, () => setValue(""));
+    if (!request) return;
     const ctxLines = assistantMode ? [] : buildComposerContextLines(effectiveWebsiteMode, mountedSkills, mountedPlugins, mountedTasks, mountedLibraryFiles);
-    const text = ctxLines.length === 0 ? effectiveRawText : effectiveRawText ? `${ctxLines.join("\n")}\n\n${effectiveRawText}` : ctxLines.join("\n");
+    const text = ctxLines.length === 0 ? request.text : request.text ? `${ctxLines.join("\n")}\n\n${request.text}` : ctxLines.join("\n");
     const snapshot = latestSubmitRef.current;
     submittingKeysRef.current.add(submitOwnerKey);
     const addKey = () => setSubmittingKeys((p) => (p.has(submitOwnerKey) ? p : new Set(p).add(submitOwnerKey)));
@@ -438,6 +444,7 @@ export function Composer(props: ComposerProps) {
     const finish = (sent: unknown) => {
       resetSubmit();
       if (sent === false) return;
+      if (request.limits) persistent.accepted();
       onAccepted?.();
       clearSubmittedDraft(true);
     };
@@ -452,7 +459,9 @@ export function Composer(props: ComposerProps) {
     try {
       const mediaArg = doneMedia.length ? doneMedia : undefined;
       const replyArg = replyTo ?? undefined;
-      const sent = roundtableHandoff
+      const sent = request.limits
+        ? onSend(text, mediaArg, replyArg, undefined, roundtableHandoff ?? undefined, request.limits)
+        : roundtableHandoff
         ? onSend(text, mediaArg, replyArg, undefined, roundtableHandoff)
         : onSend(text, mediaArg, replyArg);
       if (sent && typeof (sent as Promise<unknown>).then === "function") {
@@ -719,7 +728,7 @@ export function Composer(props: ComposerProps) {
           )}
         </div>
         {renderComposerBottomToolbar(
-          disabled, busy, stopping, swarmMode, modelSlot, att, pred, voiceState,
+          disabled, busy, stopping, swarmMode, persistent.wrap(modelSlot), att, pred, voiceState,
           voiceUnavailableReason, handleVoiceClick, plusSlot, attachSlot, submitting, canSend,
           showRunningSend, showPrimaryStop, handleStopTurn, () => {
             if (showPrimaryStop) {

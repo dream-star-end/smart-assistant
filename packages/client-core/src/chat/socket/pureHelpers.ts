@@ -254,12 +254,13 @@ export function canSteerQueuedMessageToSwarm(
     | "_media"
     | "_retryMedia"
     | "_imageEdit"
+    | "_routing"
     | "_replyTo"
     | "_userPayloadDeferred"
     | "_payloadDeferred"
   >,
 ): boolean {
-  if (msg.role !== "user" || msg.status !== "queued") return false;
+  if (msg.role !== "user" || msg.status !== "queued" || msg._routing?.effortLevel === "persistent") return false;
   const visible = msg.text ?? "";
   if (visible.trim().length === 0) return false;
   if (msg._modelText !== undefined && msg._modelText !== visible) return false;
@@ -333,6 +334,9 @@ export function routingWireFields(
   const out: Partial<InboundMessage> = {};
   if (Object.prototype.hasOwnProperty.call(routing, "effortLevel")) {
     out.effortLevel = routing.effortLevel as InboundMessage["effortLevel"];
+  }
+  if (routing.effortLevel === "persistent" && routing.persistentLimits) {
+    out.persistentLimits = { ...routing.persistentLimits };
   }
   if (routing.model) out.model = routing.model;
   if (includeSwitchAuth && routing.modelSwitchId) out.modelSwitchId = routing.modelSwitchId;

@@ -30,6 +30,7 @@ import {
   isCollaborationMode,
   isCursorContextTier,
   isServiceTier,
+  parsePersistentLimits,
   sanitizeExpertTeamPayload,
   sanitizeRoundtableHandoffPayload,
 } from '@openclaude/protocol'
@@ -232,7 +233,7 @@ function validateMutation(value: unknown, owner: PromptQueueOwner): void {
   }
   const common = ['type', 'peer', 'agentId', 'itemId', 'expectedVersion', 'idempotencyKey']
   switch (value.type) {
-    case 'inbound.prompt_queue.enqueue':
+    case 'inbound.prompt_queue.enqueue': {
       assertOnlyKeys(value, ['type', 'peer', 'channel', 'agentId', 'itemId', 'clientMessageId',
         'observedVersion', 'idempotencyKey', 'content', 'requestedExecution'])
       if (value.channel !== 'webchat') throw new InvalidPromptQueueBodyError('channel must be webchat')
@@ -240,9 +241,13 @@ function validateMutation(value: unknown, owner: PromptQueueOwner): void {
       if (!isRecord(value.requestedExecution)) {
         throw new InvalidPromptQueueBodyError('requestedExecution object required')
       }
-      assertOnlyKeys(value.requestedExecution, ['model', 'effortLevel', 'teamMode', 'swarmMode', 'swarmAllowCrossFamily', 'collabMode', 'advisorModel', 'collabConfigVersion', 'expertTeam', 'roundtableHandoff', 'contextTier', 'serviceTier'])
+      assertOnlyKeys(value.requestedExecution, ['model', 'effortLevel', 'persistentLimits', 'teamMode', 'swarmMode', 'swarmAllowCrossFamily', 'collabMode', 'advisorModel', 'collabConfigVersion', 'expertTeam', 'roundtableHandoff', 'contextTier', 'serviceTier'])
       assertOptionalString('model', value.requestedExecution.model, 256)
       assertOptionalString('effortLevel', value.requestedExecution.effortLevel, 64, true)
+      const { effortLevel, persistentLimits } = value.requestedExecution
+      if (effortLevel === 'persistent' ? !parsePersistentLimits(persistentLimits) : persistentLimits !== undefined) {
+        throw new InvalidPromptQueueBodyError('persistentLimits invalid')
+      }
       if (value.requestedExecution.teamMode !== undefined && typeof value.requestedExecution.teamMode !== 'boolean') {
         throw new InvalidPromptQueueBodyError('teamMode invalid')
       }
@@ -285,6 +290,7 @@ function validateMutation(value: unknown, owner: PromptQueueOwner): void {
       if (value.observedVersion !== undefined) assertString('observedVersion', value.observedVersion, 20, VERSION_RE)
       assertString('clientMessageId', value.clientMessageId, 128, ITEM_ID_RE)
       break
+    }
     case 'inbound.prompt_queue.edit':
       assertOnlyKeys(value, [...common, 'content'])
       validateContent(value.content)

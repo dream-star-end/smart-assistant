@@ -1,4 +1,4 @@
-import { isCodexLocalUltraModel } from '@openclaude/protocol'
+import { isCodexLocalUltraModel, isCodexLocalPersistentModel } from '@openclaude/protocol'
 import { canDelegateAtDepth } from '../delegate/depth.js'
 import { isEngineLocalTurnExempt } from '../modelAuthority.js'
 
@@ -14,6 +14,10 @@ export function denyNativeAtDepth(depth?: number): boolean {
 // depth=1 and bounded concurrency; commercial runs stay unaffected.
 export function supportsLocalUltra(model: unknown) {
   return isEngineLocalTurnExempt() && isCodexLocalUltraModel(model)
+}
+
+export function supportsLocalPersistent(model: unknown) {
+  return isEngineLocalTurnExempt() && isCodexLocalPersistentModel(model)
 }
 
 export interface LocalUltraNativeMultiAgentContext {

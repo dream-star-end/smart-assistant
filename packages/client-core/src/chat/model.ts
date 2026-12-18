@@ -89,6 +89,7 @@ export type ChatRoutingSnapshot = {
   expertTeam?: ExpertTeamPayload;
   roundtableHandoff?: RoundtableHandoffPayload;
   effortLevel?: string | null;
+  persistentLimits?: InboundMessage["persistentLimits"];
   /** Cursor Opus/Fable 上下文档位(300k / 1m);非分档模型不带。重试/合成续写原样复用。 */
   contextTier?: CursorContextTier;
   /** OCV5-434 GPT Fast(仅支持的模型带);重试原样复用,不进服务端合成续写。 */

@@ -52,10 +52,11 @@ import { CodexRelayPathDeniedTracker } from './codexRelayPathGuard.js'
 import { writeCodexDelegateContext } from './codexDelegateContext.js'
 import { type ClassifiedErrorCode, classifyCodexTurnError, classifyRunError } from '../errorClassify.js'
 import { withCodexTurnTrace } from '../relayTrace.js'
-import type {
-  AutomaticRetryState,
-  CollabAgentPolicy,
-  NativeModelHandoffArtifact,
+import {
+  isPersistentTurn,
+  type AutomaticRetryState,
+  type CollabAgentPolicy,
+  type NativeModelHandoffArtifact,
 } from './engineAdapter.js'
 import {
   log,
@@ -1031,7 +1032,10 @@ export class CodexAppServerRunner extends EventEmitter {
     }
     const prompt = normalisePrompt(textOrBlocks)
     assertPromptQueueRunnerAdmission(queueTurn, this.processing, this.queue.length)
-    const turnTier = readOnly ? null : normalizeServiceTierForModel(this.opts.model, serviceTier)
+    // Preserve incompatible tier requests until the persistent admission
+    // check, instead of normalizing e.g. unsupported Ultrafast to Standard.
+    const turnTier = isPersistentTurn(collabAgentPolicy) ? serviceTier
+      : readOnly ? null : normalizeServiceTierForModel(this.opts.model, serviceTier)
     return new Promise((resolve, reject) => {
       this.queue.push({
         prompt,

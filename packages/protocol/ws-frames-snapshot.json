@@ -916,6 +916,10 @@
               {
                 "const": "ultra",
                 "type": "string"
+              },
+              {
+                "const": "persistent",
+                "type": "string"
               }
             ]
           },
@@ -1033,6 +1037,26 @@
             "required": [
               "id",
               "kind"
+            ],
+            "type": "object"
+          },
+          "persistentLimits": {
+            "additionalProperties": false,
+            "properties": {
+              "minutes": {
+                "maximum": 1440,
+                "minimum": 1,
+                "type": "integer"
+              },
+              "tokens": {
+                "maximum": 100000000,
+                "minimum": 1000,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "minutes",
+              "tokens"
             ],
             "type": "object"
           },
@@ -2218,6 +2242,26 @@
               "modelSwitchConsent": {
                 "maxLength": 4096,
                 "type": "string"
+              },
+              "persistentLimits": {
+                "additionalProperties": false,
+                "properties": {
+                  "minutes": {
+                    "maximum": 1440,
+                    "minimum": 1,
+                    "type": "integer"
+                  },
+                  "tokens": {
+                    "maximum": 100000000,
+                    "minimum": 1000,
+                    "type": "integer"
+                  }
+                },
+                "required": [
+                  "minutes",
+                  "tokens"
+                ],
+                "type": "object"
               },
               "roundtableHandoff": {
                 "additionalProperties": false,
@@ -5303,6 +5347,26 @@
                     "modelSwitchId": {
                       "pattern": "^[A-Za-z0-9._:-]{1,128}$",
                       "type": "string"
+                    },
+                    "persistentLimits": {
+                      "additionalProperties": false,
+                      "properties": {
+                        "minutes": {
+                          "maximum": 1440,
+                          "minimum": 1,
+                          "type": "integer"
+                        },
+                        "tokens": {
+                          "maximum": 100000000,
+                          "minimum": 1000,
+                          "type": "integer"
+                        }
+                      },
+                      "required": [
+                        "minutes",
+                        "tokens"
+                      ],
+                      "type": "object"
                     },
                     "roundtableHandoff": {
                       "additionalProperties": false,

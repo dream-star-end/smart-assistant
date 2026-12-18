@@ -2,7 +2,8 @@ import type {AuthorizeSwitch} from './useModelSwitchCost';
 import { sessionDevice } from "../lib/sessionExecution";
 import { isModelIdRemotePool } from "../lib/modelExecutionEnv";
 import {mintMsgId} from '../lib/chat/model';
-import { isAssistantPrimarySessionId } from "@openclaude/protocol/browser";
+import { canRunPersistent } from "../lib/persistentTurn";
+import { isAssistantPrimarySessionId, parsePersistentLimits, type PersistentLimits } from "@openclaude/protocol/browser";
 import { formatMessageReplyPrompt } from "@openclaude/protocol/messageReplyTypes";
 /**
  * Composer send pipeline: send, project start, media upload and image edit/comment actions
@@ -205,6 +206,7 @@ export function useComposerSend({
       replyTo?: MessageReplyQuote,
       target?: { sessionId: string; projectId?: string | null },
       roundtableHandoff?: RoundtableHandoffPayload,
+      persistentLimits?: PersistentLimits,
     ) => {
       if (canSendInMode && !canSendInMode(target?.sessionId ?? activeId ?? draftSessionId)) return false;
       const route = sockRef.current?.execution;
@@ -227,6 +229,14 @@ export function useComposerSend({
       }
       if (route?.executionEnv === "desktop" && !isModelIdRemotePool(modelId, models)) {
         toast("当前模型不能在本机使用。请选择远程服务池模型，或切回云端容器。", "info");
+        return false;
+      }
+      if (persistentLimits !== undefined && (!parsePersistentLimits(persistentLimits) ||
+          !publicCfg?.featureCodexPersistent || demo || assistantMode || imageEdit || activeExpertTeam ||
+          route?.executionEnv === "desktop" || !isTopLevelCollabAgent(agent.id) ||
+          !canRunPersistent(models.find(row => row.id === modelId), collabUi.mode, serviceTier) ||
+          sockRef.current?.getSession?.(sid)?.goalState?.status === "active")) {
+        toast("当前会话不能使用持续模式。请检查模型、速度和目标状态，消息未发送。", "info");
         return false;
       }
       setChatError(null);
@@ -553,7 +563,8 @@ export function useComposerSend({
         text,
         ...(displayText !== undefined && displayText !== text ? { displayText } : {}),
         model: modelId,
-        effortLevel: effortForModel(
+        ...(persistentLimits ? { persistentLimits } : {}),
+        effortLevel: persistentLimits ? "persistent" : effortForModel(
           models,
           effectiveEffortModelId(modelId, teamLeaderTurn),
           selectedEffort !== undefined ? selectedEffort : preferenceEffort,
@@ -643,7 +654,7 @@ export function useComposerSend({
     [
       assistantMode, canSendInMode, activeExpertTeam, activeId, authorizeSwitch, draftSessionId, stopPreparing, auth, demo,
       agent, modelId, swarmMode, swarmAllowCrossFamily, promoteDraftSwarmFamily, models, preferenceEffort, persistCollab, sessionEffort,
-      contextTier, serviceTier, publicCfg?.featureCodexUltraOnce, collabUi, collabAsDefault, setSessions, setActiveId,
+      contextTier, serviceTier, publicCfg?.featureCodexUltraOnce, publicCfg?.featureCodexPersistent, collabUi, collabAsDefault, setSessions, setActiveId,
       applyCollabDoc, promoteDraftCollab, queueModelPatch, toast, setDraftProject,
     ],
   );

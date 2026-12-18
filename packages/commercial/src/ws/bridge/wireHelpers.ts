@@ -10,6 +10,7 @@ import {
   isServiceTier,
   modelHistorySemanticRole,
   modelHistorySemanticText,
+  parsePersistentLimits,
   sanitizeExpertTeamPayload,
   sanitizeRoundtableHandoffPayload,
   type GoalStateSnapshot,
@@ -151,7 +152,7 @@ export function isValidatedAnnotatedImageInbound(frame: Record<string, unknown>)
 }
 
 const PQ_EXECUTION_KEYS = [
-  "agentId", "model", "modelSwitchId", "modelSwitchConsent", "effortLevel", "teamMode",
+  "agentId", "model", "modelSwitchId", "modelSwitchConsent", "effortLevel", "persistentLimits", "teamMode",
   "swarmMode", "swarmAllowCrossFamily", "collabMode", "advisorModel", "collabConfigVersion", "expertTeam", "roundtableHandoff", "contextTier", "serviceTier",
 ];
 
@@ -207,6 +208,9 @@ function validatePromptQueueExecutionFields(
 }
 
 function validatePromptQueueExecutionOptions(raw: Record<string, unknown>): boolean {
+  if (raw.effortLevel === "persistent" ? !parsePersistentLimits(raw.persistentLimits) : raw.persistentLimits !== undefined) {
+    return false;
+  }
   if (raw.teamMode !== undefined && typeof raw.teamMode !== "boolean") return false;
   if (raw.swarmMode !== undefined && typeof raw.swarmMode !== "boolean") return false;
   if (raw.swarmAllowCrossFamily !== undefined && typeof raw.swarmAllowCrossFamily !== "boolean") return false;
@@ -231,6 +235,7 @@ function buildPromptQueueExecution(
   if (typeof raw.modelSwitchId === "string") out.modelSwitchId = raw.modelSwitchId;
   if (typeof raw.modelSwitchConsent === "string") out.modelSwitchConsent = raw.modelSwitchConsent;
   if (raw.effortLevel !== undefined) out.effortLevel = raw.effortLevel as string | null;
+  if (raw.effortLevel === "persistent") out.persistentLimits = parsePersistentLimits(raw.persistentLimits);
   if (typeof raw.teamMode === "boolean") out.teamMode = raw.teamMode;
   if (typeof raw.swarmMode === "boolean") out.swarmMode = raw.swarmMode;
   if (typeof raw.swarmAllowCrossFamily === "boolean") out.swarmAllowCrossFamily = raw.swarmAllowCrossFamily;

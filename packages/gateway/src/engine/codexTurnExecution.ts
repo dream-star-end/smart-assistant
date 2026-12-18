@@ -29,9 +29,10 @@ import {
 import { allowsLocalUltraNativeMultiAgent, supportsLocalUltra } from './nativeAdmission.js'
 import { managedProcessFor } from './codexManagedTurn.js'
 import { ultraTurnParams } from './codexManagedUltra.js'
+import { assertPersistentContext, persistentTurnParams, verifyPersistentCatalog } from './codexPersistentTurn.js'
 import { CodexNativeDelegation } from './codexNativeDelegation.js'
 import type { CodexAppServerRunner } from './codexAppServerRunner.js'
-import { isUltraTurn, type AutomaticRetryState, type CollabAgentPolicy } from './engineAdapter.js'
+import { isPersistentTurn, isUltraTurn, type AutomaticRetryState, type CollabAgentPolicy } from './engineAdapter.js'
 import { rememberImageStderr } from './imageGenerationFailure.js'
 import { isRegisteredAssistantOrchestrator } from './assistantOrchestratorHook.js'
 
@@ -90,6 +91,7 @@ export interface CodexTurnExecutionHost {
   outputDrainPromise: CodexAppServerRunner['outputDrainPromise']
   recycleInflight: CodexAppServerRunner['recycleInflight']
   pendingConsultRespawn: CodexAppServerRunner['pendingConsultRespawn']
+  platformGoal: CodexAppServerRunner['platformGoal']
   syncedPlatformGoalSignature: CodexAppServerRunner['syncedPlatformGoalSignature']
   syncedPlatformGoal: CodexAppServerRunner['syncedPlatformGoal']
   _preheatPromise: CodexAppServerRunner['_preheatPromise']
@@ -166,6 +168,8 @@ export function buildTurnStartParams(
   prompt: string,
   serviceTier: ServiceTier | null = this._serviceTier,
 ): Record<string, unknown> {
+  const persistent = isPersistentTurn(this.currentCollabAgentPolicy)
+  if (persistent) assertPersistentContext(this, serviceTier)
   const ultra = isUltraTurn(this.currentCollabAgentPolicy)
   if (ultra && (!supportsLocalUltra(this.opts.model) || this.opts.remote || this.advisorReadOnly ||
       serviceTier != null || this.opts.hermeticNoTools || (this.opts.delegationDepth ?? 0) > 0)) {
@@ -186,6 +190,7 @@ export function buildTurnStartParams(
     readOnly: this.advisorReadOnly,
     assistantOrchestrator: isRegisteredAssistantOrchestrator(this.opts.sessionKey),
   })
+  if (persistent) return persistentTurnParams(params, this.opts.model)
   return ultra ? ultraTurnParams(params) : params
 }
 
@@ -279,6 +284,13 @@ export async function verifyTurnServiceTier(
   this.pendingRetryAbort = controller
   this.retryBackoffProcGone = false
   try {
+    if (isPersistentTurn(this.currentCollabAgentPolicy)) {
+      assertPersistentContext(this, serviceTier)
+      await verifyPersistentCatalog(this, controller.signal)
+      // Stop may win after the RPC resolved but before this continuation.
+      if (controller.signal.aborted) throw new Error('Codex persistent check interrupted')
+      return
+    }
     await ensureCodexTurnServiceTierSupported({
       model: this.opts.model,
       readOnly,
@@ -440,6 +452,8 @@ export async function runTurn(
     max: AUTOMATIC_TURN_RETRY_LIMIT,
   }
   try {
+    const persistent = isPersistentTurn(this.currentCollabAgentPolicy)
+    if (persistent) assertPersistentContext(this, turnServiceTier)
     const assistantOrchestrator = isRegisteredAssistantOrchestrator(this.opts.sessionKey)
     const managed = Boolean(managedProcessFor(this))
     const wantNativeMultiAgent = !managed && allowsLocalUltraNativeMultiAgent({
@@ -579,6 +593,8 @@ export async function runTurn(
     this.nativeContext.beginTurn()
     for (;;) {
       this.resetAttemptState()
+      const checkedProc = this.proc
+      const checkedModel = this.opts.model
       if (!this.pendingStartInterrupt) await this.verifyTurnServiceTier(readOnly, turnServiceTier)
       if (!this.pendingStartInterrupt && !this.opts.remote) {
         await this.nativeContext.compactIfNeeded({
@@ -627,6 +643,12 @@ export async function runTurn(
           stage: 'turn_start_sent',
           elapsedMs: performance.now() - timingStartedAt,
         })
+        // A shutdown or model change while awaiting catalog/compaction must
+        // not consume the old grant or silently send an ordinary turn.
+        if (persistent && (this.currentCollabAgentPolicy !== collabAgentPolicy ||
+            !checkedProc || checkedProc !== this.proc || checkedProc.killed || checkedModel !== this.opts.model)) {
+          throw new Error('CODEX_PERSISTENT_TURN_STALE')
+        }
         const params = this.buildTurnStartParams(prompt, turnServiceTier)
         if (imageUrls.length && Array.isArray(params.input)) {
           params.input = [...params.input, ...imageUrls.map(url => ({ type: 'image', url }))]

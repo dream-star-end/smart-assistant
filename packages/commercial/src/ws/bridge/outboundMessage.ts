@@ -217,6 +217,7 @@ function buildPromptQueueInboundFrame(request: PromptQueueDispatchRequest): Reco
       ? { modelSwitchConsent: execution.modelSwitchConsent }
       : {}),
     ...(execution.effortLevel !== undefined ? { effortLevel: execution.effortLevel } : {}),
+    ...(execution.persistentLimits ? { persistentLimits: execution.persistentLimits } : {}),
     ...(execution.serviceTier !== undefined ? { serviceTier: execution.serviceTier } : {}),
     ...(execution.teamMode !== undefined ? { teamMode: execution.teamMode } : {}),
     ...(execution.swarmMode !== undefined ? { swarmMode: execution.swarmMode } : {}),

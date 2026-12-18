@@ -680,6 +680,11 @@ export async function scheduleAutomaticRecoveryForFinalizedTurn(
       terminals,
     };
   }
+  // A finalized turn may already have spent its budget. A new automatic
+  // checkpoint/replay would grant the entire allowance again.
+  if (resolved.route.effortLevel === "persistent" || resolved.route.persistentLimits !== undefined) {
+    return { decision: makeDeclinedDecision(clientMessageId, "not_recoverable", errorCode), terminals };
+  }
   const assessed = await evaluateRecoveryEligibility(
     client,
     input,

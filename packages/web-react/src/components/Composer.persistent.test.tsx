@@ -1,0 +1,61 @@
+import "@testing-library/jest-dom/vitest";
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { afterEach, expect, test, vi } from "vitest";
+import { Composer } from "./Composer";
+import { ToastProvider } from "./ui";
+
+afterEach(() => { cleanup(); localStorage.clear(); });
+
+function submit(text: string) {
+  fireEvent.change(screen.getByLabelText("消息输入框"), { target: { value: text } });
+  fireEvent.click(screen.getByRole("button", { name: "发送" }));
+}
+
+test("persistent slash is one bounded request, not an account or session effort", async () => {
+  const send = vi.fn(async () => true);
+  render(<Composer persistentAvailable activeModelId="gpt-6.3-astra" onSend={send} />);
+  submit("/persistent 验证后修复\n保留日志");
+  await waitFor(() => expect(send).toHaveBeenCalledWith("验证后修复\n保留日志", undefined, undefined,
+    undefined, undefined, { minutes: 60, tokens: 1_000_000 }));
+  await waitFor(() => expect(screen.getByLabelText("消息输入框")).toHaveValue(""));
+  submit("正常追问");
+  await waitFor(() => expect(send).toHaveBeenLastCalledWith("正常追问", undefined, undefined));
+});
+
+test("a bare command arms once; a declined send retains the request and the draft", async () => {
+  const send = vi.fn().mockResolvedValueOnce(false).mockResolvedValue(true);
+  render(<ToastProvider><Composer persistentAvailable activeModelId="gpt-6.3-astra" onSend={send} /></ToastProvider>);
+  submit("/persistent");
+  expect(send).not.toHaveBeenCalled();
+  submit("运行一次");
+  await waitFor(() => expect(send).toHaveBeenCalledTimes(1));
+  expect(screen.getByLabelText("消息输入框")).toHaveValue("运行一次");
+  await waitFor(() => expect(screen.getByRole("button", { name: "发送" })).toBeEnabled());
+  submit("运行一次");
+  await waitFor(() => expect(screen.getByLabelText("消息输入框")).toHaveValue(""));
+  expect(send).toHaveBeenNthCalledWith(2, "运行一次", undefined, undefined, undefined, undefined, { minutes: 60, tokens: 1_000_000 });
+  submit("普通");
+  await waitFor(() => expect(send).toHaveBeenLastCalledWith("普通", undefined, undefined));
+});
+
+test("unavailable persistent requests never fall through to regular inference", () => {
+  const send = vi.fn();
+  render(<ToastProvider><Composer activeModelId="gpt-6.2-sol" onSend={send} /></ToastProvider>);
+  submit("/persistent 不要降档");
+  expect(send).not.toHaveBeenCalled();
+  expect(screen.getByLabelText("消息输入框")).toHaveValue("/persistent 不要降档");
+});
+
+test("model change and goal/plan requests cannot spend a pending persistent send", () => {
+  const send = vi.fn();
+  const ui = (model: string) => <ToastProvider><Composer activeModelId={model} persistentAvailable onSend={send} /></ToastProvider>;
+  const { rerender } = render(ui("gpt-6.3-astra"));
+  submit("/persistent");
+  submit("/plan draft");
+  submit("/goal 执行目标");
+  expect(send).not.toHaveBeenCalled();
+  rerender(ui("gpt-6.3-astra-1m"));
+  submit("不要切到 1M");
+  expect(send).not.toHaveBeenCalled();
+  expect(screen.getByLabelText("消息输入框")).toHaveValue("不要切到 1M");
+});

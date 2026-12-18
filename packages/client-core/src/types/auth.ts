@@ -132,6 +132,7 @@ export type PublicConfig = {
   featureAssistantMode?: boolean;
   featureChatApps?: boolean;
   featureCodexUltraOnce?: boolean;
+  featureCodexPersistent?: boolean;
 };
 
 /**

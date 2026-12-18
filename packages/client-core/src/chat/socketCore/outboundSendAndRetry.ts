@@ -45,6 +45,7 @@ export type SendMessageParams = {
   replyTo?: MessageReplyQuote
   model?: string
   effortLevel?: InboundMessage['effortLevel']
+  persistentLimits?: InboundMessage['persistentLimits']
   teamMode?: boolean
   swarmMode?: boolean
   swarmAllowCrossFamily?: boolean
@@ -182,6 +183,8 @@ function buildSendRoutingSnapshot(
     ...(p.expertTeam ? { expertTeam: p.expertTeam } : {}),
     ...(p.roundtableHandoff ? { roundtableHandoff: p.roundtableHandoff } : {}),
     effortLevel: p.effortLevel ?? null,
+    ...(p.effortLevel === 'persistent' && p.persistentLimits
+      ? { persistentLimits: { ...p.persistentLimits } } : {}),
     ...(p.contextTier ? { contextTier: p.contextTier } : {}),
     ...(p.serviceTier ? { serviceTier: p.serviceTier } : {}),
   }
