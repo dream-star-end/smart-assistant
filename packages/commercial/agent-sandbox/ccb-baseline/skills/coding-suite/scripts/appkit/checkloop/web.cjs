@@ -107,7 +107,7 @@ async function assertion(locator,s) {
   } while (Date.now()<end);
   return false;
 }
-async function steps(context,files,items) {
+async function steps(context,files,items,device,save) {
   let error = "";
   const page = await context.newPage();
   page.setDefaultTimeout(2500);
@@ -127,6 +127,10 @@ async function steps(context,files,items) {
       "X-Content-Type-Options":"nosniff","Cache-Control":"no-store"}});
   });
   await page.goto(ORIGIN+"/");
+  if(device) {
+    const metrics = await page.evaluate(()=>[screen.width,screen.height,navigator.maxTouchPoints>0]);
+    if (metrics[0]!==device[0] || metrics[1]!==device[1] || metrics[2]!==device[2]) return "viewport_mismatch";
+  }
   for (const s of items) {
     if (error) return error;
     if (s.op==="reload") { await page.reload(); continue; }
@@ -144,29 +148,34 @@ async function steps(context,files,items) {
       return error || ({assertCount:"assert_count",assertText:"assert_text",assertValue:"assert_value"})[s.op];
     }
   }
+  if(save && !error) await page.screenshot({path:"first-case.png", type:"png",timeout:2000});
   return error || "ok";
 }
-async function one(browser,files,item) {
+async function one(browser,files,item,device,save) {
   const context = await browser.newContext({serviceWorkers:"block",acceptDownloads:false,
-    viewport:{width:390,height:844}});
+    hasTouch:device?.[2]||false, isMobile:device?.[2]||false,
+    viewport:{width:device?.[0]||390,height:device?.[1]||844}});
   let timer, code;
   try {
     code = await Promise.race([
-      steps(context,files,item.steps),
+      steps(context,files,item.steps,device,save),
       new Promise(resolve=>{ timer=setTimeout(()=>resolve("case_timeout"),10000); })
     ]);
   } catch { code="action_failed"; }
   finally { clearTimeout(timer); await context.close(); }
   return {id:item.id,passed:code==="ok",code};
 }
+const profiles={phone:[390,844,true],tablet:[820,1180,true],desktop:[1440,900,false]};
+let closed=true;
 async function main() {
   delete process.env.DEBUG;
   delete process.env.PWDEBUG;
   const checks = [];
   let browser, code="invalid_suite";
   try {
-    const [dir,plan] = process.argv.slice(2);
-    must(process.argv.length===4);
+    const [dir,plan,profile,capture] = process.argv.slice(2);
+    must(process.argv.length===4 || (Object.hasOwn(profiles,profile) &&
+      (process.argv.length===5 || (process.argv.length===6 && capture==="capture"))));
     const cases = suite(JSON.parse(read(checked(plan),128*1024).toString("utf8")));
     code="invalid_artifact";
     const files=snapshot(dir);
@@ -175,18 +184,20 @@ async function main() {
     must((!pw || path.isAbsolute(pw)) && (!exe || path.isAbsolute(exe)));
     const {chromium} = require(pw || "playwright-core");
     code="browser_unavailable";
+    closed=false;
     browser=await chromium.launch({headless:true,executablePath:exe||undefined,timeout:15000,
       args:["--disable-background-networking","--disable-component-update","--disable-sync",
         "--disable-extensions","--proxy-server=127.0.0.1:0","--proxy-bypass-list=<-loopback>",
         "--host-resolver-rules=MAP * ~NOTFOUND","--force-webrtc-ip-handling-policy=disable_non_proxied_udp"]});
     code="browser_interrupted";
-    for (const item of cases) checks.push(await one(browser,files,item));
+    for (const item of cases) checks.push(await one(browser,files,item,profiles[profile],capture && !checks.length));
     const failed=checks.some(c=>!c.passed);
     return {state:failed?"failed":"passed",checks,code:failed?"checks_failed":"ok"};
   } catch { return {state:"blocked",checks,code}; }
-  finally { if (browser) await browser.close().catch(()=>{}); }
+  finally { if (browser) await browser.close().then(()=>{closed=true;},()=>{}); }
 }
 main().then(report=>{
+  if (process.argv[4]) Object.assign(report,{profile:process.argv[4],closed});
   process.stdout.write(JSON.stringify(report)+"\n");
   process.exitCode={passed:0,failed:1,blocked:2}[report.state];
 });
