@@ -48,13 +48,15 @@ COPY (SELECT encode(sha256(convert_to(row_to_json(r)::text,'UTF8')),'hex') COLLA
     return (sql + "COMMIT;\n").encode()
 
 
-def collect(db):
+def collect(db, *, isolated_deps=False):
     # Never feed a connection URI or libpq options through -d.
     require(re.fullmatch("[a-z][a-z0-9_]{0,62}", db))
     sock = Path(os.environ.get("PGHOST", ""))
     require(sock.is_absolute() and sock.resolve() == sock and sock.is_dir())
     env = {k: os.environ[k] for k in ("PGHOST", "PGPORT", "PGUSER") if k in os.environ}
     env.update(PATH="/usr/bin:/bin", LC_ALL="C", PGCONNECT_TIMEOUT="10", PGCLIENTENCODING="UTF8")
+    if isolated_deps:
+        env["LD_LIBRARY_PATH"] = "/deps"
     rows, combined = {}, hashlib.sha256()
     with sp.Popen([PSQL, "-XwqAt", "-v", "ON_ERROR_STOP=1", "-d", db], env=env,
                   stdout=sp.PIPE, stdin=sp.PIPE, stderr=sp.DEVNULL) as p:

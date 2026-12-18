@@ -10,6 +10,7 @@ import time
 import unittest
 
 from inspect_source import ROLES
+from snapshot import digest, canonical
 from database_proof import TABLES
 from target_profile import eligible
 from target import advance
@@ -105,19 +106,23 @@ class RecoveryTest(unittest.TestCase):
         cls.rows = cls.proof["rows"]
         (base / "db.dump").write_bytes(dump)
 
-    def fixture(self, *, missing=False, wrong_rows=False, edition="selfhost", wrong_hash=False):
+    def fixture(self, *, missing=False, wrong_rows=False, edition="selfhost", wrong_hash=False, kit=None,
+                plan=None):
         target = Path(tempfile.mkdtemp(dir=self.root))
         facts = json.loads(execute(CLI, "probe", "--root", target))
         self.assertEqual(facts["canCutover"], False)
         ctx = {"version": 1, "checkpoint": "offline-test-1", "source": "3"*64,
-               "target": facts["target"], "edition": edition, "release": "mock-v5",
+               "target": facts["target"], "edition": edition, "release": "a"*40 if kit else "mock-v5",
                "planSha256": "4"*64, "fenceSha256": "5"*64, "uids": [2, 5]}
+        if plan:
+            ctx["planSha256"] = digest(canonical(plan))
+            ctx["checkpoint"] = "7"*64
         proof = Path(tempfile.mkdtemp(dir=self.root))
         context = proof / "ctx"
         context.write_text(json.dumps(ctx))
         rows = dict(self.rows, users=999) if wrong_rows else self.rows
         baseline = proof / "baseline"
-        b = dict(self.proof, rows=rows)
+        b = dict(self.proof, rows=rows, checkpoint=ctx["checkpoint"])
         if wrong_hash:
             _, b = synthetic_pg(self.root, swap=True)
             self.assertEqual(b["rows"], self.rows)
@@ -135,6 +140,8 @@ class RecoveryTest(unittest.TestCase):
         args = ["--mode", "rehearsal", "--root", target, "--context", context,
                 "--bundle", bundle, "--publisher", self.root / "publisher.pub",
                 "--authority", self.root / "issuer.pub", "--baseline", baseline]
+        if kit:
+            args.extend(kit)
         request = proof / "request"
         request.write_bytes(execute(CLI, "propose", *args, "--expires", str(int(time.time())+600)))
         signature = proof / "sig"

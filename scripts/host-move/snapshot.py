@@ -63,7 +63,7 @@ def validate_context(ctx):
           sorted(set(ctx["uids"])) == ctx["uids"], "invalid owner roster")
 
 
-def validate_layout(root, ctx):
+def validate_layout(root, ctx, runtime=None):
     check({p.name for p in root.iterdir()} == OBJECTS, "unexpected or missing section")
     for key in OBJECTS - {"db.dump"}:
         check(stat.S_ISDIR((root / key).lstat().st_mode), "section must be directory")
@@ -81,14 +81,18 @@ def validate_layout(root, ctx):
     check(stat.S_ISREG(archive.lstat().st_mode), "unsafe pg archive")
     with archive.open("rb") as f:
         check(f.read(5) == b"PGDMP", "expected PG custom format")
-    listing = sp.check_output(["pg_restore", "--list", str(archive)], stderr=sp.DEVNULL,
-                              timeout=120, env={"PATH": "/usr/bin:/bin", "LC_ALL": "C"})
+    tool = runtime / "usr/lib/postgresql/16/bin/pg_restore" if runtime else "pg_restore"
+    env = {"PATH": "/usr/bin:/bin", "LC_ALL": "C"}
+    if runtime:
+        env["LD_LIBRARY_PATH"] = str(runtime / "deps")
+    listing = sp.check_output([tool, "--list", str(archive)], stderr=sp.DEVNULL,
+                              timeout=120, env=env)
     tables = {k.decode("ascii") for k in re.findall(
         rb"^\d+; \d+ \d+ TABLE DATA public ([a-z0-9_]+) ", listing, re.M)}
     check(REQUIRED <= tables, "not full: missing required TABLE DATA")
     # Traverses compressed data too. Never executes SQL.
-    sp.run(["pg_restore", "--file=/dev/null", str(archive)], check=True,
-           stderr=sp.DEVNULL, timeout=7200, env={"PATH": "/usr/bin:/bin", "LC_ALL": "C"})
+    sp.run([tool, "--file=/dev/null", str(archive)], check=True,
+           stderr=sp.DEVNULL, timeout=7200, env=env)
 
 
 def file_hash(path):
@@ -159,10 +163,10 @@ def tree_summary(root):
     return {**count, "entries": len(records), "treeSha256": digest(canonical(records))}
 
 
-def seal_body(payload, ctx):
+def seal_body(payload, ctx, runtime=None):
     validate_context(ctx)
     check(stat.S_ISDIR(payload.lstat().st_mode), "missing payload")
-    validate_layout(payload, ctx)
+    validate_layout(payload, ctx, runtime)
     return canonical({"context": ctx, "inventory": tree_summary(payload)})
 
 
@@ -172,7 +176,7 @@ def private_dir(path):
           st.st_mode & 0o077 == 0 and path.resolve() == path, "use a private staging directory")
 
 
-def verify(bundle, ctx, pub):
+def verify(bundle, ctx, pub, runtime=None):
     private_dir(bundle)
     check({p.name for p in bundle.iterdir()} == {"payload", "manifest", "sig"}, "incomplete bundle")
     raw = read_metadata(bundle / "manifest")
@@ -181,7 +185,7 @@ def verify(bundle, ctx, pub):
             "-in", str(bundle / "manifest"), "-sigfile", str(bundle / "sig")],
            stdout=sp.DEVNULL, stderr=sp.DEVNULL, check=True, timeout=30)
     check(json.loads(raw)["context"] == ctx, "wrong recovery point")
-    check(raw == seal_body(bundle / "payload", ctx), "manifest mismatch")
+    check(raw == seal_body(bundle / "payload", ctx, runtime), "manifest mismatch")
     return digest(raw)
 
 
