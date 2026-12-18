@@ -10,6 +10,7 @@
 
 import { describe, test } from "node:test";
 import assert from "node:assert/strict";
+import { readDeployV5SourceSync } from "../lib/deployV5Source.js";
 
 import {
   type Baseline,
@@ -305,7 +306,7 @@ describe("真实仓库状态", () => {
   });
 
   test("W1: migrationOrder.ts / migrate.ts / deploy-v5.sh 三层正则对正反例 100% 同构", () => {
-    const deployScript = readFileSync(join(repoRoot, "scripts/deploy-v5.sh"), "utf8");
+    const deployScript = readDeployV5SourceSync(repoRoot);
     const deployRegexMatches = [
       ...deployScript.matchAll(/\^\(\[0-9\]\{4\}\|20\[0-9\]\{12\}\)_\[a-z0-9\]\[a-z0-9_\]\*\$/g),
     ];

@@ -30,6 +30,8 @@ import time
 import unittest
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(REPO_ROOT / "scripts/lib"))
+from deployV5Source import read_deploy_v5_source  # noqa: E402
 HELPER = REPO_ROOT / "scripts/lib/v5-commercial-local-gate-cache.py"
 SHELL_LIB = REPO_ROOT / "scripts/lib/v5-commercial-gate-cache.sh"
 DEPLOY_SH = REPO_ROOT / "scripts/deploy-v5.sh"
@@ -483,7 +485,7 @@ commercial_seed_remote_frontend_buildinfo "{staging2}" ""
         # B5 counterexample 2: multi-layer subshell lane spawning a delayed-write worker.
         # commercial_cleanup_build_locals MUST reap the leaf worker BEFORE removing scratch,
         # and the leaf worker must NEVER write its completion marker afterwards.
-        src = DEPLOY_SH.read_text(encoding="utf-8")
+        src = read_deploy_v5_source(REPO_ROOT)
         m_cl = re.search(r"^commercial_cleanup_build_locals\(\) \{.*?^\}", src, re.M | re.S)
         self.assertIsNotNone(m_cl)
 
@@ -519,7 +521,7 @@ commercial_cleanup_build_locals
         self.assertFalse(marker.exists(), "leaf worker must be reaped before scratch removal and never write marker")
 
     def test_build_release_real_lanes_cold_hit_and_failure(self) -> None:
-        src = DEPLOY_SH.read_text(encoding="utf-8")
+        src = read_deploy_v5_source(REPO_ROOT)
         m_br = re.search(r"^build_release\(\) \{.*?^\}", src, re.M | re.S)
         m_cl = re.search(r"^commercial_cleanup_build_locals\(\) \{.*?^\}", src, re.M | re.S)
         self.assertIsNotNone(m_br, "failed to extract build_release() from scripts/deploy-v5.sh")

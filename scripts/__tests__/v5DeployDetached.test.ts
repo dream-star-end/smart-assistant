@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
+import { readDeployV5SourceSync } from '../lib/deployV5Source.js'
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..')
 const runner = path.join(root, 'scripts/v5-deploy-detached.sh')
@@ -680,7 +681,7 @@ test('preflight lane matrix: recovery lanes need neither queue nor DSN; queue la
 
 test('preflight DSN lane list matches every build_release caller in deploy-v5.sh', () => {
   // 新增 build_release 调用方时本用例变红:先在 v5-deploy-preflight.sh 的 builds_release 分支补上对应 MODE。
-  const lines = readFileSync(path.join(root, 'scripts/deploy-v5.sh'), 'utf8').split('\n')
+  const lines = readDeployV5SourceSync(root).split('\n')
   const callers = new Set<string>()
   let fn = ''
   for (const line of lines) {

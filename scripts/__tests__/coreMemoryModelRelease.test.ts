@@ -4,6 +4,7 @@ import { join } from 'node:path'
 import { test } from 'node:test'
 
 import { CORE_MEMORY_MODEL_MANIFEST } from '../core-memory-model-manifest.mjs'
+import { readDeployV5SourceSync } from '../lib/deployV5Source.js'
 
 const root = join(import.meta.dirname, '..', '..')
 
@@ -22,7 +23,7 @@ test('Core memory local model manifest pins the complete q8 asset set', () => {
 })
 
 test('official deploy verifies real offline inference before publishing the master release', () => {
-  const deploy = readFileSync(join(root, 'scripts/deploy-v5.sh'), 'utf8')
+  const deploy = readDeployV5SourceSync(root)
   const materializeAt = deploy.indexOf('node scripts/materialize-core-memory-model.mjs')
   const smokeAt = deploy.indexOf('npx --no-install tsx scripts/core-memory-local-ranker-smoke.ts')
   const versionAt = deploy.indexOf('if ! write_version "$staging"')

@@ -98,6 +98,10 @@ EXCLUDED_ORCHESTRATION_PREFIXES = (
     "v5-selfhost-",
 )
 EXCLUDED_LIB_EXACT = frozenset({
+    "deploy-v5",
+    "deployV5Source.ts",
+    "deployV5Source.mjs",
+    "deployV5Source.py",
     "v5-commercial-release-policy.sh",
     "v5-host-admission.sh",
     "v5-commercial-cutover-idle.sh",
@@ -122,6 +126,19 @@ DEPLOY_LANE_FUNC_NAMES = (
 )
 DEPLOY_V5_SOURCED_SCRIPTS = (
     "scripts/deploy-v5.sh",
+    "scripts/lib/deploy-v5/01-cli-and-transport.sh",
+    "scripts/lib/deploy-v5/02-lease-and-maintenance.sh",
+    "scripts/lib/deploy-v5/03-cutover-and-waivers.sh",
+    "scripts/lib/deploy-v5/04-ci-and-reuse.sh",
+    "scripts/lib/deploy-v5/05-release-capabilities.sh",
+    "scripts/lib/deploy-v5/06-model-authority.sh",
+    "scripts/lib/deploy-v5/07-activation-and-runtime.sh",
+    "scripts/lib/deploy-v5/08-bootstrap-and-smoke.sh",
+    "scripts/lib/deploy-v5/09-plugins-and-egress.sh",
+    "scripts/lib/deploy-v5/10-deploy-and-rollback.sh",
+    "scripts/lib/deploy-v5/11-p3-cohort-helpers.sh",
+    "scripts/lib/deploy-v5/12-p3-cohort-lanes.sh",
+    "scripts/lib/deploy-v5/13-mutation-supervisor.sh",
     "scripts/v5-runtime-release-lib.sh",
     "scripts/v5-hot-config-lib.sh",
     "scripts/v5-host-maint-lib.sh",

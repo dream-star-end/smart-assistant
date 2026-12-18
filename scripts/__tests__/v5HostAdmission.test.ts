@@ -6,10 +6,10 @@ import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
+import { readDeployV5Source } from '../lib/deployV5Source.js'
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..')
 const lib = path.join(root, 'scripts/lib/v5-host-admission.sh')
-const deploy = path.join(root, 'scripts/deploy-v5.sh')
 
 async function fixture() {
   const dir = await mkdtemp(path.join(tmpdir(), 'oc-v5-host-admission-'))
@@ -121,7 +121,7 @@ test('host admission mode matrix waits only for candidate builds and never for d
 
 test('deploy admission rejection occurs after CI and before lease acquisition or build', async () => {
   const f = await fixture()
-  const source = await readFile(deploy, 'utf8')
+  const source = await readDeployV5Source(root)
   assert.ok(source.includes('source "$SCRIPT_DIR/lib/v5-host-admission.sh"'))
   const begin = source.indexOf('\nmaybe_run_ci_green_gate_for_mode || exit 1\n')
   const end = source.indexOf('\n# B1 持锁后廉价复核', begin)
