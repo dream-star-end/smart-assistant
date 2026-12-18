@@ -1,16 +1,16 @@
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
-import { mkdtempSync, readFileSync, rmSync, statSync } from 'node:fs'
+import { mkdtempSync, rmSync, statSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
+import { readDeployV5SourceSync } from '../lib/deployV5Source.js'
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..')
-const deploySh = path.join(root, 'scripts/deploy-v5.sh')
 
 test('deploy-v5.sh unpacks every git archive without group/other write bits (OCV5-951)', () => {
-  const src = readFileSync(deploySh, 'utf8')
+  const src = readDeployV5SourceSync(root)
   const lines = src.split('\n')
   const archivePipeLines = lines
     .map((line, i) => ({ line, num: i + 1 }))

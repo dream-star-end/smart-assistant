@@ -231,7 +231,7 @@ export function ToolCard({
         // 避免 margin 与父级 gap 叠加导致卡片间距过大（boss 反馈"卡片间距好大"的根因之一）。
         "oc-surface-card overflow-hidden rounded-md transition-[border-color,box-shadow] duration-150",
         hasError
-          ? "border-danger/25"
+          ? "oc-card-danger-subtle"
           : isBlocked
             ? "border-warning/35"
             : isRunning

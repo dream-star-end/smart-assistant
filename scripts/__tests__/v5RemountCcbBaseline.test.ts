@@ -5,6 +5,7 @@ import path from "node:path";
 import { Readable } from "node:stream";
 import { describe, test } from "node:test";
 import { fileURLToPath } from "node:url";
+import { readDeployV5Source } from "../lib/deployV5Source.js";
 
 import {
   CCB_BASELINE_TARGETS,
@@ -85,7 +86,7 @@ describe("V5 CCB baseline remount classification", () => {
   test("locks the production remount lane to authenticated non-forced V5 cleanup", async () => {
     const [source, deploySource, packageSource, workflow] = await Promise.all([
       readFile(path.join(root, "scripts/v5-remount-ccb-baseline.ts"), "utf8"),
-      readFile(path.join(root, "scripts/deploy-v5.sh"), "utf8"),
+      readDeployV5Source(root),
       readFile(path.join(root, "package.json"), "utf8"),
       readFile(path.join(root, ".github/workflows/v5-ci.yml"), "utf8"),
     ]);

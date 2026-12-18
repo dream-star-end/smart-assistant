@@ -24,7 +24,7 @@ export const alertVariants = cva("oc-callout flex gap-3 rounded-lg border leadin
       info: "oc-callout-info border-info/30 bg-info-soft",
       success: "oc-callout-success border-success/30 bg-success-soft",
       warning: "oc-callout-warning border-warning/30 bg-warning-soft",
-      danger: "oc-callout-danger border-danger/30 bg-danger-soft",
+      danger: "oc-callout-danger",
     },
     /** comfortable = 改造前默认(独立成块的页面级提示);compact = 表单/卡片内的行内提示。 */
     density: {

@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { describe, test } from 'node:test'
 import { fileURLToPath } from 'node:url'
+import { readDeployV5SourceSync } from '../lib/deployV5Source.js'
 
 const repo = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..')
 const deployScript = path.join(repo, 'scripts/deploy-v5.sh')
@@ -136,7 +137,7 @@ printf 'AFTER_ACTIVE=%s\\nAFTER_RSYNC_RSH=%s\\n' "$DEPLOY_SSH_MUX_ACTIVE" "\${RS
   })
 
   test('production-mutation lease SSH explicitly disables ControlMaster/ControlPath in real acquire_production_mutation_lease', () => {
-    const source = readFileSync(deployScript, 'utf8')
+    const source = readDeployV5SourceSync(repo)
     const leaseStart = source.indexOf('\nacquire_production_mutation_lease() {')
     const leaseEnd = source.indexOf('\nreclaim_production_mutation_lease() {', leaseStart)
     assert.ok(leaseStart > 0 && leaseEnd > leaseStart)

@@ -1,13 +1,14 @@
 import assert from 'node:assert/strict';
-import { readFileSync, mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { spawnSync } from 'node:child_process';
 import test from 'node:test';
+import { readDeployV5SourceSync } from '../lib/deployV5Source.mjs';
 
 const root = fileURLToPath(new URL('../../', import.meta.url));
-const source = readFileSync(path.join(root, 'scripts/deploy-v5.sh'), 'utf8');
+const source = readDeployV5SourceSync(root);
 function fn(name) {
   const start = source.indexOf(`\n${name}() {`);
   assert.ok(start >= 0, name);

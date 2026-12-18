@@ -17,6 +17,7 @@ import path from 'node:path'
 import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 import { handleCutoverControlRequest } from '../../packages/commercial/src/deploy/cutoverReadiness.js'
+import { readDeployV5SourceSync } from '../lib/deployV5Source.js'
 import {
   CUTOVER_FENCING_ERROR_CODE,
   createCutoverInFlightTracker,
@@ -535,7 +536,7 @@ test('real private-port cutover fence + CLI/bash chain blocks admissions after f
 })
 
 test('official ordinary deploy checks after all builds and before live activation', () => {
-  const source = readFileSync(new URL('../deploy-v5.sh', import.meta.url), 'utf8')
+  const source = readDeployV5SourceSync(fileURLToPath(new URL('../..', import.meta.url)))
   const deploy = source.slice(
     source.indexOf('\ndeploy() {'),
     source.indexOf('\n}', source.indexOf('\ndeploy() {')),
@@ -580,7 +581,7 @@ test('legacy npx egress accepts only its actual listening descendant and exact s
 })
 
 test('ordinary direct activation rechecks idle after its own asset synchronization', () => {
-  const source = readFileSync(new URL('../deploy-v5.sh', import.meta.url), 'utf8')
+  const source = readDeployV5SourceSync(fileURLToPath(new URL('../..', import.meta.url)))
   const activate = source.match(/^activate_release\(\) \{[\s\S]*?^\}/m)![0]
   const guard = activate.indexOf('commercial_wait_for_cutover_idle "$prev"')
   assert.ok(guard > activate.indexOf('sync_assets_to_pool "$reldir"'))

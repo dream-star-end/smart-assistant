@@ -47,7 +47,7 @@ prebuilt_resume_controller_identity() { # original artifact source stays pinned;
   while IFS= read -r path; do
     [[ -n "$path" ]] || continue
     case "$path" in
-      scripts/deploy-v5.sh|scripts/v5-deploy-preflight.sh|scripts/lib/v5-prebuilt-resume.sh|scripts/lib/v5-prebuilt-resume.mjs|scripts/__tests__/v5PrebuiltResume.test.ts|scripts/__tests__/v5ReleaseSafety.test.ts|docs/V5_DEV_PLAYBOOK.md) ;;
+      scripts/deploy-v5.sh|scripts/lib/deploy-v5/*.sh|scripts/v5-deploy-preflight.sh|scripts/lib/v5-prebuilt-resume.sh|scripts/lib/v5-prebuilt-resume.mjs|scripts/__tests__/v5PrebuiltResume.test.ts|scripts/__tests__/v5ReleaseSafety.test.ts|docs/V5_DEV_PLAYBOOK.md) ;;
       *) echo "✗ resume controller includes unrelated change:$path" >&2; return 1 ;;
     esac
   done <<<"$paths"

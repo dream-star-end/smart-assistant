@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { describe, test } from "node:test";
 import { fileURLToPath } from "node:url";
+import { readDeployV5SourceSync } from "../lib/deployV5Source.js";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
 const fixtures = path.join(root, "packages/commercial/src/flavor/fixtures");
@@ -175,7 +176,7 @@ describe("assert-flavor.sh matches TS fixtures", () => {
   });
 
   test("B5: activate_release and activate_runtime_tuple call the commercial assertion", () => {
-    const entry = readFileSync(path.join(root, "scripts/deploy-v5.sh"), "utf8");
+    const entry = readDeployV5SourceSync(root);
     const wire = 'source "$SCRIPT_DIR/lib/v5-release-artifacts.sh"';
     assert.equal(entry.split(wire).length, 2, "artifact helpers must be sourced exactly once");
     const src = entry.replace(wire, readFileSync(path.join(root, "scripts/lib/v5-release-artifacts.sh"), "utf8"));

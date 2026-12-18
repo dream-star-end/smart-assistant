@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
+import { readDeployV5SourceSync } from '../lib/deployV5Source.js'
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..')
 const lib = path.join(root, 'scripts/v5-host-maint-lib.sh')
@@ -396,7 +397,7 @@ test('install-needrestart-exclusions is idempotent and diffs before write', () =
 })
 
 test('deploy-v5.sh wires host-maint precheck/begin/restore and does not use KillMode=none', () => {
-  const body = readFileSync(path.join(root, 'scripts/deploy-v5.sh'), 'utf8')
+  const body = readDeployV5SourceSync(root)
   assert.match(body, /v5-host-maint-lib\.sh/)
   assert.match(body, /host_maint_precheck/)
   assert.match(body, /host_maint_begin/)

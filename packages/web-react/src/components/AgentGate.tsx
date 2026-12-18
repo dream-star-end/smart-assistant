@@ -30,8 +30,8 @@ function Panel({
         {icon}
       </div>
       {/* App 已有页面级 sr-only h1,面板标题用 h2,一页只保留一个 h1(C-34)。 */}
-      <h2 className="text-[22px] font-semibold tracking-tight text-fg">{title}</h2>
-      {desc && <p className="mt-2 max-w-md text-[14.5px] leading-relaxed text-muted">{desc}</p>}
+      <h2 className="text-2xl font-semibold tracking-tight text-fg">{title}</h2>
+      {desc && <p className="mt-2 max-w-md text-title leading-relaxed text-muted">{desc}</p>}
       {children && <div className="mt-6 flex flex-col items-center gap-2">{children}</div>}
     </div>
   );

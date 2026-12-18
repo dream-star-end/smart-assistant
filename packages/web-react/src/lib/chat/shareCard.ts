@@ -224,25 +224,30 @@ export const SHARE_SANS =
 export const SHARE_MONO =
   'ui-monospace, "SFMono-Regular", Menlo, Consolas, "Noto Sans Mono CJK SC", "Noto Sans CJK SC", monospace';
 
-const WHITE = "#ffffff";
-
+/** 色彩全部引用 styles.css @theme static 变量（renderShareCard 渲染前统一解析为实色）。 */
 const C = {
-  bg: "#f4f4f1",
-  card: WHITE,
-  fg: "#15151b",
-  muted: "#6b6b76",
-  border: "#e6e6e3",
-  brand: "#2c84ec",
-  brandFg: "#0d0e12",
-  brandTop: "#1e2027",
-  brandBlueLight: "#7ec2ff",
-  brandSilver: "#bfc8d6",
-  brandIvory: "#f7f8fa",
-  user: "#17171d",
-  userFg: WHITE,
-  codeBg: "#f3f3f6",
-  quote: "#d6d6dd",
-};
+  bg: "var(--share-card-bg)",
+  card: "var(--share-card-surface)",
+  fg: "var(--share-card-fg)",
+  muted: "var(--share-card-muted)",
+  border: "var(--share-card-border)",
+  brand: "var(--brand-cobalt-bottom)",
+  brandFg: "var(--brand-obsidian-bottom)",
+  brandTop: "var(--brand-obsidian-top)",
+  brandBlueLight: "var(--brand-cobalt-top)",
+  brandSilver: "var(--brand-silver)",
+  brandIvory: "var(--brand-ivory)",
+  user: "var(--share-card-user)",
+  userFg: "var(--share-card-surface)",
+  codeBg: "var(--share-card-code-bg)",
+  quote: "var(--share-card-quote)",
+} as const;
+
+function resolveShareColor(value: string, cs: CSSStyleDeclaration): string {
+  const m = /^var\((--[\w-]+)\)$/.exec(value);
+  if (!m) return value;
+  return cs.getPropertyValue(m[1]).trim() || "CanvasText";
+}
 
 const F = {
   brand: `800 15px ${SHARE_SANS}`,
@@ -613,15 +618,16 @@ function roundedRectPath(ctx: CanvasRenderingContext2D, x: number, y: number, w:
 }
 
 /** 方案 A（折简双行 · 曜石澄蓝）64×64 权威矢量徽标绘制。 */
-function drawBrandMark(ctx: CanvasRenderingContext2D, x: number, y: number, size: number): void {
+function drawBrandMark(ctx: CanvasRenderingContext2D, x: number, y: number, size: number, cs: CSSStyleDeclaration): void {
+  const color = (v: string) => resolveShareColor(v, cs);
   ctx.save();
   ctx.translate(x, y);
   ctx.scale(size / 64, size / 64);
 
   roundedRectPath(ctx, 0, 0, 64, 64, 15);
   const bg = ctx.createLinearGradient(0, 0, 0, 64);
-  bg.addColorStop(0, C.brandTop);
-  bg.addColorStop(1, C.brandFg);
+  bg.addColorStop(0, color(C.brandTop));
+  bg.addColorStop(1, color(C.brandFg));
   ctx.fillStyle = bg;
   ctx.fill();
 
@@ -632,7 +638,7 @@ function drawBrandMark(ctx: CanvasRenderingContext2D, x: number, y: number, size
   ctx.lineTo(18.2, 46.5);
   ctx.lineTo(26.2, 26.8);
   ctx.closePath();
-  ctx.fillStyle = C.brandSilver;
+  ctx.fillStyle = color(C.brandSilver);
   ctx.fill();
 
   // 左「人」澄蓝伴刃
@@ -643,8 +649,8 @@ function drawBrandMark(ctx: CanvasRenderingContext2D, x: number, y: number, size
   ctx.lineTo(20.5, 41.6);
   ctx.closePath();
   const blue = ctx.createLinearGradient(20, 30, 30, 46);
-  blue.addColorStop(0, C.brandBlueLight);
-  blue.addColorStop(1, C.brand);
+  blue.addColorStop(0, color(C.brandBlueLight));
+  blue.addColorStop(1, color(C.brand));
   ctx.fillStyle = blue;
   ctx.fill();
 
@@ -658,13 +664,13 @@ function drawBrandMark(ctx: CanvasRenderingContext2D, x: number, y: number, size
   ctx.lineTo(53.6, 46.5);
   ctx.lineTo(41.7, 16.5);
   ctx.closePath();
-  ctx.fillStyle = C.brandIvory;
+  ctx.fillStyle = color(C.brandIvory);
   ctx.fill();
 
   // 微白内边
   roundedRectPath(ctx, 0.75, 0.75, 62.5, 62.5, 14.25);
   ctx.globalAlpha = 0.14;
-  ctx.strokeStyle = C.card;
+  ctx.strokeStyle = color(C.card);
   ctx.lineWidth = 1.5;
   ctx.stroke();
 
@@ -691,23 +697,24 @@ export async function renderShareCard(input: ShareCardInput): Promise<{ blob: Bl
   canvas.height = layout.height * SHARE_SCALE;
   const ctx = canvas.getContext("2d");
   if (!ctx) throw new ShareRenderError("canvas unavailable");
+  const cs = getComputedStyle(document.documentElement);
   ctx.scale(SHARE_SCALE, SHARE_SCALE);
   ctx.textBaseline = "top";
   for (const op of layout.ops) {
     if (op.t === "rect") {
       roundedRectPath(ctx, op.x, op.y, op.w, op.h, op.r);
-      ctx.fillStyle = op.fill;
+      ctx.fillStyle = resolveShareColor(op.fill, cs);
       ctx.fill();
       if (op.stroke) {
-        ctx.strokeStyle = op.stroke;
+        ctx.strokeStyle = resolveShareColor(op.stroke, cs);
         ctx.lineWidth = 1;
         ctx.stroke();
       }
     } else if (op.t === "brandMark") {
-      drawBrandMark(ctx, op.x, op.y, op.size);
+      drawBrandMark(ctx, op.x, op.y, op.size, cs);
     } else {
       ctx.font = op.font;
-      ctx.fillStyle = op.color;
+      ctx.fillStyle = resolveShareColor(op.color, cs);
       ctx.textAlign = op.align ?? "left";
       ctx.fillText(op.text, op.x, op.y);
     }

@@ -111,7 +111,7 @@ describe("ui primitives", () => {
         请充值后继续
       </Alert>,
     );
-    expect(screen.getByRole("alert").className).toContain("bg-danger-soft");
+    expect(screen.getByRole("alert").className).toContain("oc-callout-danger");
     expect(screen.getByText("余额不足")).toBeTruthy();
   });
 

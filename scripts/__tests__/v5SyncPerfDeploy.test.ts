@@ -17,6 +17,7 @@ import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { describe, test } from 'node:test'
 import { fileURLToPath } from 'node:url'
+import { readDeployV5SourceSync } from '../lib/deployV5Source.js'
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..')
 const deploySh = path.join(root, 'scripts/deploy-v5.sh')
@@ -182,7 +183,7 @@ describe('P0-1: zero-fork process_state_start & FIFO supervisor loops', () => {
   })
 
   test('run_mutation_lane_supervised uses persistent FIFO timed reads instead of high-frequency sleep 0.02/0.05 in steady loops', () => {
-    const src = readFileSync(deploySh, 'utf8')
+    const src = readDeployV5SourceSync(root)
     const startIdx = src.indexOf('\nrun_mutation_lane_supervised() {')
     const body = src.slice(startIdx, startIdx + 12000)
     assert.match(body, /mkfifo -m 600 "\$anchor_wait" "\$watch_wait" "\$parent_wait"/)
@@ -275,7 +276,7 @@ describe('P0-2: narrowed gate cache + partial-failure persistence + bottom summa
       recordAll(sha3b, p3b)
 
       // 2b2) Real scripts/deploy-v5.sh in this repo must match ALL 5 lane functions (never silently fall back to full-file hash!)
-      const realDeploySrc = readFileSync(deploySh, 'utf8')
+      const realDeploySrc = readDeployV5SourceSync(root)
       for (const fn of ['_run_lane_remote_proofs', '_run_lane_local_nodb', '_run_box_prep', '_run_lane_box_nodb', '_run_lane_db_serial']) {
         const mStart = new RegExp(`^([ \\t]*)${fn}\\(\\)\\s*\\{`, 'm').exec(realDeploySrc)
         assert.ok(mStart, `real deploy-v5.sh must define ${fn}()`)
@@ -382,7 +383,7 @@ exit 0
       writeFileSync(waiver, '#!/usr/bin/env bash\nexit 0\n')
       chmodSync(waiver, 0o755)
 
-      const src = readFileSync(deploySh, 'utf8')
+      const src = readDeployV5SourceSync(root)
       const mBr = src.match(/^build_release\(\) \{[\s\S]*?^\}/m)
       assert.ok(mBr, 'must extract build_release')
 
@@ -607,7 +608,7 @@ describe('P0-4: verified multi-donor node_modules reuse & browser-tests-only web
       writeFileSync(path.join(bin, 'npm'), '#!/usr/bin/env bash\nmkdir -p node_modules && echo from-npm-ci > node_modules/sentinel.txt\n')
       chmodSync(path.join(bin, 'npm'), 0o755)
 
-      const src = readFileSync(deploySh, 'utf8')
+      const src = readDeployV5SourceSync(root)
       const mStart = src.indexOf('  local nm_ready=0 nm_cands=""')
       const mEnd = src.indexOf('  # OCV5-121 / OCV5-380 / OCV5-376 / OCV5-763 / Box / Remote staging gates', mStart)
       assert.ok(mStart > 0 && mEnd > mStart, 'must extract node_modules reuse block from deploy-v5.sh')

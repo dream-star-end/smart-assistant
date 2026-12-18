@@ -20,7 +20,7 @@ export const badgeVariants = cva(
         accent: "bg-accent-soft text-accent",
         success: "bg-success-soft text-success",
         warning: "bg-warning-soft text-warning",
-        danger: "bg-danger-soft text-danger",
+        danger: "oc-badge-danger text-danger",
         info: "bg-info-soft text-info",
       },
       /** md = 常规;sm 给密集列表(一行里挂 3 个以上徽章时)用。 */

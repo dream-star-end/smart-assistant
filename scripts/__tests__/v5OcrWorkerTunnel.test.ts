@@ -4,6 +4,7 @@ import { readFileSync } from "node:fs";
 import path from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
+import { readDeployV5SourceSync } from "../lib/deployV5Source.js";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
 
@@ -18,7 +19,7 @@ test("OCR tunnel heartbeat exits on broken stdout and cleans every worker child"
 });
 
 test("OCR readiness remains a strict standalone smoke and is not a master release gate", () => {
-  const deploy = readFileSync(path.join(root, "scripts/deploy-v5.sh"), "utf8");
+  const deploy = readDeployV5SourceSync(root);
   const smoke = readFileSync(path.join(root, "scripts/v5-ocr-worker-smoke.sh"), "utf8");
   assert.doesNotMatch(deploy, /v5-ocr-worker-smoke\.sh/);
   assert.match(smoke, /before_restarts=.*NRestarts/);
