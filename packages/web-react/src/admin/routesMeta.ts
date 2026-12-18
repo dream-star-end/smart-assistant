@@ -8,6 +8,7 @@ import {
   CreditCard,
   Database,
   Gauge,
+  HardDrive,
   History,
   Layers,
   LayoutDashboard,
@@ -590,6 +591,20 @@ export const SELFHOST_GOVERNANCE_META: AdminPageMeta = {
   keywords: ['治理', '审批', '拍板', '总闸', '熔断'],
 }
 
+export const SELFHOST_MOVE_META: AdminPageMeta = {
+  key: 'hostMove',
+  title: '迁移与恢复',
+  group: '运行资源',
+  desc: '检查个人版换机条件、备份状态及待处理项',
+  icon: HardDrive,
+  dogfoodOnly: true,
+  essential: true,
+  simpleGroup: '系统与安全',
+  keywords: ['迁移', '换机', '搬家', '恢复', '备份', '灾备', '预检'],
+}
+
+export const SELFHOST_PAGE_METAS = [SELFHOST_GOVERNANCE_META, SELFHOST_MOVE_META]
+
 /** 聚合组定义：成员顺序即胶囊切换条顺序；`primary` 为简洁侧栏中的主入口。 */
 export type AdminHubDef = {
   id: AdminHubId
@@ -673,10 +688,10 @@ function resolveTabKey(tab: string | undefined): string | undefined {
   return ADMIN_TAB_ALIASES[tab] ?? tab
 }
 
-/** 当前可见的全部页面元数据（29 通用页 + 确认启用后的个人版治理页）。 */
+/** 当前可见的全部页面元数据（29 通用页 + 确认启用后的个人版专属页）。 */
 export function listVisibleAdminPageMetas(opts?: AdminVisibilityOptions): AdminPageMeta[] {
   return opts?.selfhostGovernance
-    ? [...ADMIN_PAGE_METAS, SELFHOST_GOVERNANCE_META]
+    ? [...ADMIN_PAGE_METAS, ...SELFHOST_PAGE_METAS]
     : [...ADMIN_PAGE_METAS]
 }
 

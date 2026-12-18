@@ -9,6 +9,7 @@ import { after, afterEach, before, beforeEach, describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import type { Pool } from "pg";
+import { samplePreflight } from "../../../admin/__tests__/hostMoveFixture.js";
 import { computeApprovalSha256 } from "../../../admin/selfhostGovernanceFormat.js";
 import { createSelfhostGovernanceService } from "../../../admin/selfhostGovernanceService.js";
 import type {
@@ -335,6 +336,34 @@ describe("http/admin/governance (real createCommercialHandler router)", () => {
       },
     });
   }
+
+  it("requires verified owner + dogfood for a fixed, argument-free read-only source inspection", async () => {
+    const state = { lockBusy: false, headSha: VALID_SHA, unitProbe: { status: "unknown" as const }, spawns: [] as Array<Record<string, string>> };
+    const service = createServiceWithFakeGovernor(state);
+    let calls = 0;
+    const inspect = async () => { ++calls; return samplePreflight; };
+    const local = createCommercialHandler(baseDeps({ selfhostGovernance: { ...service, inspectHostMove: inspect } }));
+    const prod = createCommercialHandler(baseDeps({ selfhostGovernance: undefined }));
+    const path = "/api/admin/governance/host-move";
+    const owner = { token: tokenUid3 };
+    assert.equal((await dispatch(local, "GET", path)).status, 401);
+    for (const token of [tokenRegularUser, tokenUid7]) {
+      assert.equal((await dispatch(local, "GET", path, { token })).status, 403);
+    }
+    assert.equal((await dispatch(prod, "GET", path, owner)).status, 404);
+    assert.equal((await dispatch(local, "GET", path + "?target=x", owner)).status, 400);
+    assert.equal((await dispatch(local, "POST", path, owner)).status, 404);
+    assert.equal(calls, 0);
+    const authorized = await dispatch(local, "GET", path, owner);
+    assert.equal(authorized.status, 200);
+    assert.deepEqual(authorized.json(), samplePreflight);
+    assert.equal(calls, 1);
+    const unavailable = await dispatch(createCommercialHandler(baseDeps({ selfhostGovernance: service })), "GET", path, owner);
+    assert.equal(unavailable.status, 503);
+    assert.equal((unavailable.json().error as { code: string }).code, "PREFLIGHT_UNAVAILABLE");
+    assert.ok(!unavailable.bodyText.includes("unexpected cmd"));
+    assert.equal(state.spawns.length, 0);
+  });
 
   it("enforces all three security gates through real createCommercialHandler router (401/403/404)", async () => {
     const state = { lockBusy: false, headSha: VALID_SHA, unitProbe: { status: "unknown" as const }, spawns: [] as Array<Record<string, string>> };

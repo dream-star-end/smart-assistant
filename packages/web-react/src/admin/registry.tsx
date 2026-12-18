@@ -15,6 +15,7 @@ import {
   type AdminSimpleNavOptions,
   type AdminVisibilityOptions,
   SELFHOST_GOVERNANCE_META,
+  SELFHOST_MOVE_META,
   adminTabKeys,
   buildAdminHubPeers,
   buildSimpleAdminGroups,
@@ -99,6 +100,11 @@ export const SELFHOST_GOVERNANCE_PAGE: AdminPage = {
   Component: lz(() => import('./pages/governance')),
 }
 
+const selfhostPages: AdminPage[] = [
+  SELFHOST_GOVERNANCE_PAGE,
+  { ...SELFHOST_MOVE_META, Component: lz(() => import('./pages/hostMove')) },
+]
+
 /** 取某 tab 的元数据与组件；非法 key 回落 dashboard（第一页）。 */
 export function getAdminPage(tab: string): AdminPage {
   const key = ADMIN_TAB_ALIASES[tab] ?? tab
@@ -108,8 +114,9 @@ export function getAdminPage(tab: string): AdminPage {
 /** 按可见性解析当前页；未确认个人版治理启用时，深链 `#tab=governance` 强制回落 dashboard。 */
 export function getVisibleAdminPage(tab: string, opts?: AdminVisibilityOptions): AdminPage {
   const key = ADMIN_TAB_ALIASES[tab] ?? tab
-  if (opts?.selfhostGovernance && key === SELFHOST_GOVERNANCE_PAGE.key) {
-    return SELFHOST_GOVERNANCE_PAGE
+  if (opts?.selfhostGovernance) {
+    const gated = selfhostPages.find((p) => p.key === key)
+    if (gated) return gated
   }
   return getAdminPage(key)
 }
@@ -124,16 +131,15 @@ export function getVisibleAdminGroups(
   opts?: AdminVisibilityOptions,
 ): { group: AdminGroup; pages: AdminPage[] }[] {
   if (!opts?.selfhostGovernance) return adminGroups
-  return adminGroups.map((entry) =>
-    entry.group === SELFHOST_GOVERNANCE_PAGE.group
-      ? { ...entry, pages: [...entry.pages, SELFHOST_GOVERNANCE_PAGE] }
-      : entry,
-  )
+  return adminGroups.map((entry) => {
+    const extra = selfhostPages.filter((p) => p.group === entry.group)
+    return extra.length ? { ...entry, pages: [...entry.pages, ...extra] } : entry
+  })
 }
 
-/** 当前可见的全部页面（29 通用页 + 确认启用后的个人版治理页）。 */
+/** 当前可见的全部页面（29 通用页 + 确认启用后的个人版专属页）。 */
 function listVisibleAdminPages(opts?: AdminVisibilityOptions): AdminPage[] {
-  return opts?.selfhostGovernance ? [...adminPages, SELFHOST_GOVERNANCE_PAGE] : adminPages
+  return opts?.selfhostGovernance ? [...adminPages, ...selfhostPages] : adminPages
 }
 
 /**

@@ -95,6 +95,7 @@ export interface SelfhostGovernanceConfig {
 
 export interface SelfhostGovernanceService {
   getOverview(): Promise<GovernanceOverviewResponse>;
+  inspectHostMove(): Promise<import("@openclaude/protocol/selfhostGovernance").HostMovePreflight>;
   getApproval(id: string): Promise<PendingGovernanceApproval>;
   setMode(mode: GovernanceMode, reason: string, actor: string): Promise<GovernanceModeState>;
   unlockBreaker(reason: string, actor: string): Promise<GovernanceBreakerState>;
@@ -111,6 +112,7 @@ export type GovernanceErrorCode =
   | "RESUME_ALREADY_CLAIMED"
   | "COMMERCIAL_BRANCH_FORBIDDEN"
   | "BREAKER_TRIPPED_USE_UNLOCK"
+  | "PREFLIGHT_UNAVAILABLE"
   | "GOVERNOR_FAILED"
   | "INVALID_APPROVAL_FILE";
 
