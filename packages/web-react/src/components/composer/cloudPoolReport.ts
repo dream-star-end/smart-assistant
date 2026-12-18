@@ -8,14 +8,14 @@ export const poolTargets = [
   { id: "harmony-device", label: "鸿蒙专属设备", detail: "前台只读" },
 ] as const;
 export type PoolTarget = typeof poolTargets[number]["id"];
-export type PoolMode = "batch" | "watch" | "manual" | "ai";
+export type PoolMode = "batch" | "watch" | "manual" | "ai" | "explore";
 export const poolStates = { passed: "通过", failed: "失败", blocked: "阻塞" } as const;
 const kinds = {
   web: "Web 浏览器", "android-avd": "Android AVD",
   "android-device": "Android 专属设备", "harmony-device": "鸿蒙专属设备",
 } as const;
 
-export function poolBrief(ids: PoolTarget[], parallel: 1 | 2, goal: string, requireKvm = true, mode: PoolMode = "batch") {
+export function poolBrief(ids: PoolTarget[], parallel: 1 | 2, goal: string, requireKvm = true, mode: PoolMode = "batch", fast = false) {
   const live = mode !== "batch";
   if (live && (ids.length !== 1 || ids[0] !== "android-avd" || parallel !== 1 || !requireKvm)) {
     throw Error("实时串流需要独占一个 KVM 模拟器");
@@ -31,6 +31,8 @@ export function poolBrief(ids: PoolTarget[], parallel: 1 | 2, goal: string, requ
       : "Android AVD 可按节点已有配置运行，不要求硬件加速。没有运行证据时不得声称使用 KVM。"),
     ids.includes("android-avd") && "不得给日常会话容器提权或透传设备，不修改宿主权限。",
     live && "仅在我授权查看画面后，使用 device_pool run --require-kvm --live-dir 指定本次私有目录。独立运行 preview 子命令，仅监听回环，走从简内置预览；禁止公开调试端口或转发 ADB。不得擅自留存画面。",
+    live && fast && "仅在支持 SDK 取帧的授权隔离节点加 --sdk-stream --stream-fps 24。报告真实动态帧率、重复帧及阻塞，不以目标帧率冒充实测。",
+    mode === "explore" && "AI 自主探索：根据目标生成绑定 APK 的 clarvy.explore/1 范围，明确按钮白名单、目标、失败标志与步数上限。先展示范围和计划摘要，获准后传 --explore --plan 与 --plan-digest，由本人在串流页启动一次。按当前控件树动态选路，禁止手动接管、敏感操作和自行扩大范围。分别报告覆盖、未达目标和阻塞。",
     mode === "watch" && "实时只看：不授予操作权限，禁止触控或执行计划。",
     mode === "manual" && "手动触控：单独确认授权后才加 --allow-control，由我在串流页接管；不执行 AI 计划。",
     mode === "ai" && "AI 操作：由本次会话 AI 生成绑定目标 APK 的有限步骤和最终断言，先让我核对动作与 SHA-256 摘要。仅获准后使用 --plan 与 --plan-digest；由我在串流页点击执行一次。不开放手动触控，不得自行改计划或重放。",
@@ -58,7 +60,7 @@ function state(value: unknown): keyof typeof poolStates {
 // Capability alone is not execution. Only count the worker's ordered, successful
 // checks through the running VM; a later app failure does not undo that evidence.
 const kvmStages = ["preflight", "kvm_api", "adb_server", "avd_boot", "kvm_active", "install", "launch", "foreground"];
-const liveStages = ["stream", "autopilot", "interaction"];
+const liveStages = ["stream", "autopilot", "exploration", "interaction"];
 
 function hasKvmRun(checks: Map<string, boolean>, success: boolean) {
   const stages = [...checks.keys()];
@@ -91,11 +93,13 @@ function result(value: unknown) {
   // Web suites may name their own cases "stream": never promote those to device evidence.
   const live = avd && liveStages.some(id => checks.has(id));
   if (live) ensure(kvmActive && checks.has("stream"));
+  if (avd) ensure(!(checks.has("autopilot") && checks.has("exploration")));
   return {
     slot: row.slot, kind: kinds[row.kind as keyof typeof kinds], state: status, clean: row.clean,
     kvmActive,
     stream: live ? checks.get("stream") : undefined,
     autopilot: live ? checks.get("autopilot") : undefined,
+    explored: live ? checks.get("exploration") : undefined,
     interaction: live ? checks.get("interaction") : undefined,
     elapsedMs: integer(row.elapsedMs), total: checks.size, passed, code: row.code,
   };
@@ -111,7 +115,16 @@ export function readCloudPoolReport(text: string) {
   const parallel = integer(data.parallel);
   ensure(data.schema === "clarvy.pool/1" && parallel >= 1 && parallel <= 4
     && Array.isArray(data.results) && data.results.length >= 1 && data.results.length <= 12);
-  const rows = data.results.map(result);
+  const rows = data.results.map(result).map(row => {
+    if (row.explored === undefined) return { ...row, exploration: undefined };
+    const info = object(data.exploration);
+    const states = integer(info.states), steps = integer(info.steps), limit = integer(info.limit);
+    const reached = integer(info.reached), targets = integer(info.targets);
+    ensure(limit >= 1 && limit <= 12 && steps <= limit && states <= steps + 1
+      && targets >= 1 && targets <= 8 && reached <= targets && data.results instanceof Array && data.results.length === 1);
+    if (row.explored) ensure(states > 0 && steps > 0 && reached === targets);
+    return { ...row, exploration: { states, steps, limit, reached, targets } };
+  });
   ensure(new Set(rows.map(row => row.slot)).size === rows.length);
   if (rows.some(row => row.stream !== undefined)) ensure(rows.length === 1 && parallel === 1);
   const counts = { passed: 0, failed: 0, blocked: 0 };

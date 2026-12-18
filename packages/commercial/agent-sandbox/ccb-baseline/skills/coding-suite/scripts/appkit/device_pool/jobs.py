@@ -70,7 +70,8 @@ def run_job(options,db,slots,job):
             and 0<=options.wait<=120, '需已授权隔离节点和有效并发、超时参数')
     live=None
     if (any(getattr(options,k,None) is not None for k in ('live_dir','live_seconds','plan','plan_digest'))
-            or getattr(options,'allow_control',False) or getattr(options,'sdk_stream',False)):
+            or getattr(options,'allow_control',False) or getattr(options,'sdk_stream',False)
+            or getattr(options,'stream_fps',None) is not None or getattr(options,'explore',False)):
         require(sys.platform=='linux','实时串流需要已授权 Linux KVM 节点')
         from cast_session import configure, PlanError
         try:
@@ -141,6 +142,8 @@ def run_job(options,db,slots,job):
 
         report=batch(db,selected,options.parallel,options.timeout,options.wait,execute)
         report.update(inputs)
+        if live and hasattr(live.plan,'metrics'):
+            report['exploration']=live.plan.metrics
         for row in report['results']:
             if row['kind']=='web':
                 key=slots[row['slot']]['profile']

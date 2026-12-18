@@ -7,6 +7,7 @@ const colors = { passed: "text-success-fg", failed: "text-danger-fg", blocked: "
 const liveOptions = [
   { id: "watch", label: "只看画面", detail: "仅查看实时画面，不授予操作权限。" },
   { id: "manual", label: "手动触控", detail: "另行授权后，在串流页接管点按、滑动与返回。" },
+  { id: "explore", label: "自主探索", detail: "AI 提议允许点击的按钮和检查目标，你确认后，测试器按当前界面选路，最多 12 次点击。" },
   { id: "ai", label: "AI 操作", detail: "会话 AI 生成计划。先核对动作和摘要，再由你在串流页点击执行一次。" },
 ] as const;
 
@@ -45,6 +46,7 @@ function Results({ report }: { report: PoolReport }) {
             {row.stream !== undefined && <span>{row.stream ? "串流首帧已核实" : "串流首帧未核实"}</span>}
             {row.autopilot !== undefined && <span>{row.autopilot ? "AI 目标断言通过" : "AI 目标未核实"}</span>}
             {row.interaction !== undefined && <span>{row.interaction ? "会话正常结束" : "会话异常结束"}</span>}
+            {row.exploration && <span>探索 {row.exploration.states} 个界面状态 · {row.exploration.steps}/{row.exploration.limit} 步 · 命中 {row.exploration.reached}/{row.exploration.targets} 个目标</span>}
             <span>{row.total ? "检查 " + row.passed + "/" + row.total : "无检查结果"}</span>
             <span>{duration(row.elapsedMs)}</span>
             <span>{row.clean ? "无需清理或已清理" : "清理未确认"}</span>
@@ -65,6 +67,8 @@ export function AppCloudPool({ onDraft, onClose }: Props) {
   const live = mode !== "batch";
   const selected: PoolTarget[] = live ? ["android-avd"] : targets;
   const concurrency = live ? 1 : parallel;
+  const [fast, setFast] = useState(false);
+  const needsGoal = mode === "ai" || mode === "explore";
   const [goal, setGoal] = useState("");
   const [report, setReport] = useState<PoolReport>();
   const [loading, setLoading] = useState(false);
@@ -132,6 +136,11 @@ export function AppCloudPool({ onDraft, onClose }: Props) {
             {live && (
               <fieldset className="oc-surface-recessed grid min-w-0 gap-2 rounded-xl p-3">
                 <legend className="font-medium">串流权限</legend>
+                <label className="flex items-center gap-2">
+                  <input type="checkbox" checked={fast} onChange={e => setFast(e.target.checked)} />
+                  高帧率模式
+                </label>
+                <p className="text-muted">需 SDK 取帧支持，最高 24 帧/秒。静止时减少传输，实际帧率随画面和节点性能变化。</p>
                 <div className="flex flex-wrap gap-3">
                   {liveOptions.map(option => (
                     <label key={option.id} className="flex items-center gap-1">
@@ -154,14 +163,14 @@ export function AppCloudPool({ onDraft, onClose }: Props) {
             variant={concurrency === n ? "primary" : "secondary"} onClick={() => { if (!live) setParallel(n); }}>并发 {n}</Button>
         ))}
       </div>
-      <label className="grid min-w-0 gap-2 font-medium">{mode === "ai" ? "AI 操作目标（必填）" : "验证目标（可选）"}
-        <textarea rows={2} maxLength={1500} required={mode === "ai"} value={goal} onChange={e => setGoal(e.target.value)}
+      <label className="grid min-w-0 gap-2 font-medium">{mode === "explore" ? "探索目标（必填）" : mode === "ai" ? "AI 操作目标（必填）" : "验证目标（可选）"}
+        <textarea rows={2} maxLength={1500} required={needsGoal} value={goal} onChange={e => setGoal(e.target.value)}
           className="min-w-0 rounded-xl border border-border bg-surface p-3 font-normal text-fg focus-visible:ring-2 focus-visible:ring-ring"
           placeholder="例如：验证巡检草稿保存、刷新和重新打开" />
       </label>
       <p className="text-meta text-muted">只使用已授权的自有隔离节点。模拟器安装需另行授权，专属设备只核验前台。发送草稿后才开始检查资源。</p>
-      <Button type="button" className="justify-self-start" disabled={!selected.length || (mode === "ai" && !goal.trim())}
-        onClick={() => { onDraft(poolBrief(selected, concurrency, goal, live || requireKvm, mode)); onClose(); }}>生成云测任务</Button>
+      <Button type="button" className="justify-self-start" disabled={!selected.length || (needsGoal && !goal.trim())}
+        onClick={() => { onDraft(poolBrief(selected, concurrency, goal, live || requireKvm, mode, live && fast)); onClose(); }}>生成云测任务</Button>
 
       <div className="oc-surface-recessed grid min-w-0 gap-3 rounded-xl p-3 text-meta">
         <div className="flex flex-wrap items-center justify-between gap-2">

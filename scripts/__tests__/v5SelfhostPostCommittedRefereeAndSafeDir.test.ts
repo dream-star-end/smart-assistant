@@ -35,6 +35,7 @@ import { describe, test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 
 const REPO_ROOT = join(dirname(fileURLToPath(import.meta.url)), '..', '..')
+import { readDeploySelfhostSourceSync } from '../lib/deploySelfhostSource.ts'
 const DEPLOY_SCRIPT = join(REPO_ROOT, 'scripts/deploy-v5-selfhost.sh')
 const MASTER_LIB = join(REPO_ROOT, 'scripts/v5-selfhost-master-release-lib.sh')
 const PREPARE_LIB = join(REPO_ROOT, 'scripts/lib/v5-selfhost-prepare.sh')
@@ -112,7 +113,7 @@ function writeMinimalReferee(refDir: string, scriptContent: string, mode = 'live
 }
 
 function extractPostCommittedCutoverHook(): string {
-  const src = readFileSync(DEPLOY_SCRIPT, 'utf8')
+  const src = readDeploySelfhostSourceSync(REPO_ROOT)
   const match = src.match(
     /^ {2}if \[\[ "\$\{CUTOVER_ROLLBACK:-0\}" != 1 \]\] && declare -F v5_selfhost_post_committed_sync_referee .*$/m,
   )
@@ -573,7 +574,7 @@ describe('OCV5-918 Fix #1 + Blocker #2: post-committed sync-referee & concurrenc
   })
 
   test('deploy-v5-selfhost.sh wires post-committed referee hook after committed/finalize and before prepared cleanup & GC', () => {
-    const src = readFileSync(DEPLOY_SCRIPT, 'utf8')
+    const src = readDeploySelfhostSourceSync(REPO_ROOT)
     const cutoverStart = src.indexOf('cmd_cutover() {')
     assert.ok(cutoverStart > 0)
     const cutoverBody = src.slice(cutoverStart)

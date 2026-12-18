@@ -10,6 +10,7 @@ import time
 
 from avd import _Stop, _require, _check_kvm_active
 from autopilot import load_plan, describe, run_plan, PlanError
+from explorer import Scope, explore, load_scope
 from cast_bridge import PrivateServer, endpoint
 from cast_frames import pump
 
@@ -19,9 +20,10 @@ class Options:
     folder: Path
     duration: int
     control: bool
-    plan: tuple
+    plan: tuple | Scope
     digest: str
     sdk: bool=False
+    fps: int=0
 
 
 def configure(opt,slots):
@@ -31,6 +33,12 @@ def configure(opt,slots):
     digest=getattr(opt,'plan_digest',None)
     duration=getattr(opt,'live_seconds',None)
     control=getattr(opt,'allow_control',False)
+    fps=getattr(opt,'stream_fps',None)
+    explore=getattr(opt,'explore',False)
+    if fps is not None and (not sdk or type(fps) is not int or not 4<=fps<=24):
+        raise ValueError('invalid stream rate')
+    if explore and (not plan or control):
+        raise ValueError('exclusive exploration only')
     if folder is None:
         if any(x is not None for x in (plan,digest,duration)) or control or sdk:
             raise ValueError('need live session')
@@ -51,8 +59,8 @@ def configure(opt,slots):
             raw=file.read(8193)
         if hashlib.sha256(raw).hexdigest()!=digest:
             raise ValueError('plan changed')
-        parsed=load_plan(raw,opt.digest)
-    return Options(folder,duration or 180,control,parsed,digest or '',sdk)
+        parsed=(load_scope if explore else load_plan)(raw,opt.digest)
+    return Options(folder,duration or 180,control,parsed,digest or '',sdk,fps or 0)
 
 
 def coordinates(args,size):
@@ -65,10 +73,14 @@ class Live:
     def __init__(self,job,options):
         self.job=job
         self.opt=options
+        self.scope=options.plan if isinstance(options.plan,Scope) else None
         self.lock=threading.Condition()
         self.stop=threading.Event()
         self.deadline=min(job.deadline-2,time.monotonic()+options.duration)
-        self.history=deque(maxlen=40)
+        self.history=deque(maxlen=64)
+        self.frames=deque()
+        self.buffered=0
+        self.shown_frames=set()
         self.state='waiting'
         self.code='waiting'
         self.seq=self.step=self.delivered=self.actions=0
@@ -94,15 +106,28 @@ class Live:
                 # actually requested. A frame in transit can predate the tap.
                 if self.seq<=self.fence:
                     return
-            self.history.append((self.seq,time.monotonic(),hashlib.sha256(png).digest()))
+            now=time.monotonic()
+            self.history.append((self.seq,now,hashlib.sha256(png).digest()))
+            if self.opt.fps:
+                self.frames.append((self.seq,now,png))
+                self.buffered+=len(png)
+                while (len(self.frames)>self.opt.fps or self.buffered>12*1024**2
+                       or now-self.frames[0][1]>1):
+                    self.buffered-=len(self.frames.popleft()[2])
             if self.state=='waiting':
                 self.state,self.code='live','ok'
             self.lock.notify_all()
 
+    def discard(self):
+        self.frames.clear()
+        self.buffered=0
+        self.history.clear()
+        self.shown_frames.clear()
+
     def fail(self,exc):
         with self.lock:
             self.frame=b''
-            self.history.clear()
+            self.discard()
             self.error=exc
             self.stop.set()
             self.lock.notify_all()
@@ -121,7 +146,7 @@ class Live:
 
     def valid(self,seq):
         now=time.monotonic()
-        return (type(seq) is int and seq<=self.shown and self.history and
+        return (type(seq) is int and seq in self.shown_frames and self.history and
                 any(i==seq and now-at<6 and tag==self.history[-1][2] for i,at,tag in self.history))
 
     def request(self,route,data):
@@ -129,9 +154,12 @@ class Live:
             if self.stop.is_set() or time.monotonic()>=self.deadline or type(data) is not dict:
                 return 410,0,{}
             if route=='/status' and not data:
-                return 200,0,dict(state=self.state,code=self.code,plan=describe(self.opt.plan),
-                                  total=len(self.opt.plan),step=self.step,control=self.opt.control,
-                                  busy=self.busy,remaining=max(0,int(self.deadline-time.monotonic())))
+                return 200,0,dict(state=self.state,code=self.code,
+                                  plan=self.scope.describe() if self.scope else describe(self.opt.plan),
+                                  exploration=dict(self.scope.metrics) if self.scope else None,
+                                  total=self.scope.limit if self.scope else len(self.opt.plan),
+                                  step=self.step,control=self.opt.control,
+                                  busy=self.busy,fps=self.opt.fps,remaining=max(0,int(self.deadline-time.monotonic())))
             if route=='/frame' and set(data)=={'after'} and type(data['after']) is int:
                 after=data['after']
                 if not 0<=after<=self.seq:
@@ -147,11 +175,20 @@ class Live:
                 if self.fence is not None and self.seq>self.fence:
                     self.busy=False
                     self.fence=None
-                if self.seq>self.shown:
-                    self.shown=self.seq
+                seq,frame=self.seq,self.frame
+                if self.frames and after:
+                    now=time.monotonic()
+                    for i,at,data in self.frames:
+                        if i>after and now-at<=.85:
+                            seq,frame=i,data
+                            break
+                if seq>self.shown:
+                    self.shown=seq
                     self.delivered+=1
+                    self.shown_frames.intersection_update(i for i,_,_ in self.history)
+                    self.shown_frames.add(seq)
                     self.lock.notify_all()
-                return 200,self.seq,self.frame
+                return 200,seq,frame
             if route!='/action':
                 return 409,0,{}
             if data=={'op':'stop'}:
@@ -159,7 +196,16 @@ class Live:
                 self.lock.notify_all()
                 return 200,0,dict(ok=True)
             op=data.get('op')
-            if self.state!='live' or self.busy or not self.valid(data.get('frame')):
+            seq=data.get('frame')
+            if self.state!='live' or self.busy:
+                return 409,0,{}
+            if self.scope and op=='run':
+                # Never derive input coordinates from a moving frame. Starting
+                # exploration only enables semantic lookup on a NEW tree.
+                if (type(seq) is not int or seq not in self.shown_frames or
+                        not any(i==seq and time.monotonic()-at<3 for i,at,_ in self.history)):
+                    return 409,0,{}
+            elif not self.valid(seq):
                 return 409,0,{}
             if op=='run' and self.opt.plan and set(data)=={'op','frame'}:
                 self.state='running'
@@ -229,7 +275,8 @@ class Live:
     def execute(self,op,args,seq):
         if op=='run':
             try:
-                run_plan(self.opt.plan,self.job.app,self.tree,self.act,self.progress,self.check)
+                runner=explore if self.scope else run_plan
+                runner(self.opt.plan,self.job.app,self.tree,self.act,self.progress,self.check)
                 self.guard()
                 self.state,self.code='passed','ok'
             except PlanError as exc:
@@ -237,7 +284,7 @@ class Live:
         else:
             self.code='ok' if self.act(op,args,seq) else 'frame_changed'
         with self.lock:
-            self.history.clear()
+            self.discard()
             if op!='run':
                 self.fence=self.seq+1
             else:
@@ -251,7 +298,7 @@ class Live:
                 if self.error:
                     raise self.error
                 if not opened and self.delivered:
-                    self.job.advance('autopilot' if self.opt.plan else 'interaction')
+                    self.job.advance('exploration' if self.scope else 'autopilot' if self.opt.plan else 'interaction')
                     opened=True
                 if self.stop.is_set() or time.monotonic()>=self.deadline:
                     break
@@ -270,7 +317,9 @@ class Live:
         _require(opened and self.delivered>=2,'stream_unobserved')
         if self.opt.plan:
             if self.state=='failed':
-                raise _Stop(self.code,'failed')
+                blocked=self.code in ('explore_budget','explore_exhausted','explore_control',
+                                      'plan_unsafe','plan_ambiguous','plan_hidden')
+                raise _Stop(self.code,'blocked' if blocked else 'failed')
             _require(self.state=='passed','plan_not_executed')
         _require(not self.busy,'input_unconfirmed')
 
@@ -287,6 +336,7 @@ class Live:
                 with self.lock:
                     self.stop.set()
                     self.frame=b''
+                    self.discard()
                     self.lock.notify_all()
                 server.shutdown()
                 http.join()

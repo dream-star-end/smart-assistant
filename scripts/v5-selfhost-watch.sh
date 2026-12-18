@@ -2104,12 +2104,12 @@ host_pg_backup_check() {
         full_level=stale
         full_sev=warning
         full_event=pg_backup_full_stale
-      elif [[ "$full_result" == failed || "$full_result" == sink_missing ]]; then
+      elif [[ "$full_result" == failed || "$full_result" == sink_missing || "$full_result" == skipped_deploy_busy ]]; then
         full_level=failed
         full_sev=warning
         full_event=pg_backup_full_failed
       fi
-      full_msg="个人版 PG 全备 full 层状态：result=${full_result:-unknown}，最近成功：${full_desc}（上限 $(( max_full_age / 86400 )) 天 / $(( max_full_age / 3600 )) 小时${full_at:+，最近尝试=${full_at}}${full_compress:+，compress=${full_compress}}）。下一步：/opt/openclaude/openclaude-v5-selfhost-live/scripts/v5-selfhost-pg-backup.sh status；检查 R2 桶配额与 V5SB_FULL_COMPRESS。"
+      full_msg="个人版 PG 全备 full 层状态：result=${full_result:-unknown}，最近成功：${full_desc}（上限 $(( max_full_age / 86400 )) 天 / $(( max_full_age / 3600 )) 小时${full_at:+，最近尝试=${full_at}}${full_compress:+，compress=${full_compress}}）。下一步：/opt/openclaude/openclaude-v5-selfhost-live/scripts/v5-selfhost-pg-backup.sh status；核对全备实际目的地、配额、部署互斥和 V5SB_FULL_COMPRESS；勿先删除旧副本。"
       host_notify pg_backup_full "$full_level" "$full_sev" "$full_event" "$full_msg"
     fi
   fi
