@@ -24,6 +24,13 @@ const modes = [
   ['balanced', '均衡', '常规任务直接完成，重要修改和验收先问你。'],
   ['high', '高度自主', '日常任务先做后报，遇到高风险或例外再提醒你。'],
 ] as const
+const verificationNotes = {
+  no_origin: '授权生效后，主助理还没有在这个项目新建任务。其他对话的任务不会自动验收。',
+  no_candidate: '当前没有符合条件的待验收报告。仅核对你已批准开工、约定了文件的低风险报告。',
+  pending_proof: '有报告待核对交付凭证。仅检查文件和格式，不判断内容是否正确。',
+  watch_paused: '巡查已暂停，自动验收也已暂停。',
+  unavailable: '暂时无法核对项目状态，请稍后再看。',
+} as const
 const permissions = [
   ['research', BookOpen, '检索资料、整理文档和起草邮件'],
   ['changes', SquarePen, '修改项目文件、测试和修复'],
@@ -137,6 +144,12 @@ export function AssistantAutonomyPanel({
                       ? '自主授权已暂停'
                       : `${stamp(expiresAt)} 到期，不自动续期`}
               </p>
+              {active && !paused && state.verify && draft.verify && draft.projectId === state.projectId &&
+                state.verificationStatus && verificationNotes[state.verificationStatus] && (
+                <p className="text-caption text-muted" data-testid="assistant-verification-status">
+                  自动验收 · {verificationNotes[state.verificationStatus]}
+                </p>
+              )}
             </div>
           </div>
           <div>

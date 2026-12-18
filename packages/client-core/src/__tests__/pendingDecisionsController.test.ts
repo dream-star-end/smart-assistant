@@ -365,10 +365,10 @@ describe("PendingDecisionsController (zero-DOM single-source core)", () => {
     ctrl.dispose();
   });
 
-  it("handles 409 conflict with auto-reconciliation refresh and degrades 404/503 silently to empty", async () => {
+  it("handles 409 conflict with auto-reconciliation refresh and treats 404 as absent but keeps the last good list during a 503", async () => {
     const clock = createFakeClock();
     const item = makeItem({ id: "taskboard:tk-9", source: "taskboard", sourceId: "tk-9" });
-    let listMode: "one" | "empty" | "404" | "500" = "one";
+    let listMode: "one" | "empty" | "404" | "500" | "503" = "one";
     let listCalls = 0;
     const resolvedEvents: Array<{ id: string; conflict: boolean }> = [];
 
@@ -377,6 +377,7 @@ describe("PendingDecisionsController (zero-DOM single-source core)", () => {
       fetchList: async () => {
         listCalls += 1;
         if (listMode === "404") throw Object.assign(new Error("not found"), { status: 404 });
+        if (listMode === "503") throw Object.assign(new Error("temporarily down"), { status: 503 });
         if (listMode === "500") throw Object.assign(new Error("server error"), { status: 500 });
         return { items: listMode === "one" ? [item] : [] };
       },
@@ -412,6 +413,15 @@ describe("PendingDecisionsController (zero-DOM single-source core)", () => {
     assert.equal(errRes.status, "error");
     assert.equal(ctrl.getSnapshot().items.length, 1);
     assert.equal(ctrl.getSnapshot().lastError?.status, 500);
+
+    listMode = "503";
+    assert.equal((await ctrl.refresh()).status, "error");
+    assert.deepEqual(ctrl.getSnapshot().items.map((row) => row.id), [item.id]);
+    assert.equal(ctrl.getSnapshot().lastError?.status, 503);
+    listMode = "one";
+    assert.equal((await ctrl.refresh()).status, "ok");
+    assert.equal(ctrl.getSnapshot().lastError, null);
+    assert.equal(ctrl.getSnapshot().items.length, 1);
 
     // 404 silently degrades to [] with null lastError
     listMode = "404";

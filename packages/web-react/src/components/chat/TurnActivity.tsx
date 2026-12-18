@@ -29,6 +29,8 @@ import { ProcessShellSolarIcon } from "./ProcessShellSolarIcon";
  * tick 推进，无需把整个会话对象拖进渲染依赖。
  */
 export type TurnActivityInfo = {
+  /** Only the personal desk's own active turn. Never infer this from a display name. */
+  personalAssistant?: boolean;
   /** OCV5-428: the turn is not admitted by the server yet (ChatSocket.getDispatchStatus). */
   dispatch?: DispatchStatus | null;
   /** 本轮开始时刻（_turnStartedAt）。null 时退化为无秒数的「思考中」。 */
@@ -360,6 +362,18 @@ export function TurnActivity({ info }: { info: TurnActivityInfo }) {
   // 无障碍树里,秒数跳动不产生 live region 变更;阶段文案(正在准备 → 思考中 → 深度思考中…)
   // 的文本节点只在阶段真的切换时才变,读屏此时才播报一次。
   const display = formatActivityDisplay(text, info.agentName, cls);
+  // Use the existing live region. No synthetic answer, timer-based progress or
+  // claim that a worker has accepted the request. A real phase always wins.
+  if (
+    info.personalAssistant && !isTerminal && !info.hasPlated && !info.hasVisibleProcess &&
+    !info.dispatch && !info.detached && !info.coldStart && !info.turnStatus &&
+    !info.progressHint && !kitchenStickyRef.current && !info.leaderStep &&
+    !recoveryKind && (!info.transport || info.transport === "connected") &&
+    (cls === "" || cls === "generating" || cls === "long-thinking")
+  ) {
+    display.primary = "等待助理回复";
+    display.tail = secs >= 5 ? "可随时停止" : null;
+  }
   const waiting = info.turnStatus === "waiting_for_user";
 
   return (

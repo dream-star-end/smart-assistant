@@ -70,8 +70,8 @@ export function AssistantEmptyState({
         <h2 className="text-xl font-medium tracking-tight text-fg sm:text-2xl">
           今天，想把什么交给我？
         </h2>
-        <p className="max-w-md text-body text-muted">
-          把目标和边界告诉我。需要长期跟进的事，可以在上方的「助理事务」里托管。
+        <p className="max-w-md text-balance text-body text-muted">
+          告诉我目标和要求。长期事务可以在左上角托管。
         </p>
       </div>
       {contextHint && (
@@ -81,7 +81,7 @@ export function AssistantEmptyState({
           data-testid="assistant-empty-context-hint"
           disabled={disabled || pending}
           onClick={handleContextHintClick}
-          className="oc-btn-tactile flex w-full max-w-xl items-center gap-2.5 rounded-2xl border border-accent/35 bg-accent-soft/45 px-3.5 py-2.5 text-left outline-none hover:border-accent/40 hover:bg-accent-soft focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50"
+          className="oc-btn-tactile flex w-full max-w-md items-center gap-2.5 rounded-2xl border border-accent/35 bg-accent-soft/45 px-3.5 py-2.5 text-left outline-none hover:border-accent/40 hover:bg-accent-soft focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50"
         >
           <Sparkles aria-hidden size={15} className="shrink-0 text-accent" />
           <span className="min-w-0 flex-1">
@@ -90,7 +90,7 @@ export function AssistantEmptyState({
           </span>
         </button>
       )}
-      <div className="flex w-full max-w-xl flex-col items-stretch gap-2 sm:w-auto sm:flex-row sm:flex-wrap sm:justify-center">
+      <div className="grid w-full max-w-md grid-cols-1 gap-2 sm:grid-cols-2">
         {suggestions.map(({ icon: Icon, title, prompt }) => (
           <button
             key={title}
@@ -98,7 +98,7 @@ export function AssistantEmptyState({
             data-product-control
             disabled={disabled || pending}
             onClick={() => void send(prompt)}
-            className="oc-starter-chip oc-spring-press inline-flex min-h-11 items-center justify-center gap-2 rounded-full px-4 text-body text-fg/85 outline-none hover:text-fg focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50 sm:min-h-9 [@media(hover:none)]:min-h-11"
+            className="oc-starter-chip oc-spring-press inline-flex min-h-11 items-center justify-center gap-2 rounded-full px-4 text-body text-fg/85 outline-none hover:text-fg focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50 [@media(hover:none)]:min-h-11"
           >
             <Icon aria-hidden size={15} strokeWidth={1.6} className="shrink-0 text-muted" />
             <span>{title}</span>

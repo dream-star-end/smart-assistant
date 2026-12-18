@@ -457,8 +457,8 @@ export function createPendingDecisionsController(
           settledResult = { status: "skipped", staleAuth: true };
           return settledResult;
         }
-        // 404 / 503 degrade silently to empty list (feature disabled or service unmounted).
-        if (classified.status === 404 || classified.status === 503) {
+        // Only an absent route is empty. A 503 keeps the previous list and reports a retryable error.
+        if (classified.status === 404) {
           authoritativeItems = [];
           settledHiddenIds.clear();
           warnings = [];

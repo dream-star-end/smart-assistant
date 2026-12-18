@@ -2049,6 +2049,13 @@ export async function buildPromptContext(ctx: PromptSlotContext): Promise<Prompt
         ? `${memoryParts.instructions}\n\n${memoryParts.index}`
         : memoryParts.instructions,
     })
+    // Only the personal desk has a fixed (on-demand) memory instruction.
+    // Keep that prefix byte-stable across deploys: ENV includes the release
+    // stamp and UTC offset. The profile and live environment remain fresh.
+    if (assistantProjection.topicIndex) {
+      const rank = (name: string) => name === 'SOUL' ? 0 : name === 'MEMORY' ? 1 : name === 'USER' ? 2 : 3
+      slots.sort((a, b) => rank(a.name) - rank(b.name))
+    }
     return finalizePromptSlotsResult({
       ctx,
       slots,

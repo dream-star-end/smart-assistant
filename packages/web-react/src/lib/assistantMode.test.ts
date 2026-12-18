@@ -142,7 +142,7 @@ describe('个人助理偏好与网关契约', () => {
     }
   })
 
-  it('Phase 3A: steer、confirm_light、pendingDecisions 404/503 静默降级与 WS push 桥接', async () => {
+  it('Phase 3A: steer、confirm_light、pendingDecisions 404 静默、503 上报与 WS push 桥接', async () => {
     const auth = createMemoryAuthSession(() => {}, 'test-token')
     let pendingStatus = 200
     const fetcher = vi.fn(async (path: string) => {
@@ -217,7 +217,7 @@ describe('个人助理偏好与网关契约', () => {
     pendingStatus = 404
     expect(await fetchAssistantPendingDecisions(auth)).toEqual([])
     pendingStatus = 503
-    expect(await fetchAssistantPendingDecisions(auth)).toEqual([])
+    await expect(fetchAssistantPendingDecisions(auth)).rejects.toMatchObject({ status: 503 })
 
     await resolveAssistantPendingDecision(auth, 'connector_write:c1', 'approve')
     expect(fetcher).toHaveBeenCalledWith(

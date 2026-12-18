@@ -534,6 +534,7 @@ export function AppChatComposerSection(
           items={props.assistantInflight.items}
           resolveConfirmation={props.assistantInflight.resolveConfirmation}
           pendingDecisions={props.assistantPendingDecisions?.items}
+          retrySync={props.assistantPendingDecisions?.retrySync}
           decisionQueueAvailable={Boolean(!demo && props.assistantEnabled && props.auth)}
           resolvePendingDecision={props.assistantPendingDecisions?.resolvePendingDecision}
           onOpenBrowserTakeover={props.onOpenBrowserTakeover}

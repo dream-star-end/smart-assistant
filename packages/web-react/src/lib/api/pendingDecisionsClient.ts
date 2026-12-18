@@ -72,7 +72,7 @@ export async function fetchPendingDecisions(
       ),
     );
   } catch (err: unknown) {
-    if (err instanceof ApiError && (err.status === 404 || err.status === 503)) {
+    if (err instanceof ApiError && err.status === 404) {
       return {
         items: [],
         counts: { total: 0, bySource: emptyPendingDecisionCounts() },

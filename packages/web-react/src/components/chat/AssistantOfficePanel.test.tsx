@@ -31,6 +31,27 @@ it('idle authenticated assistant keeps its controls reachable without opening a 
   expect(fetcher.mock.calls.every(([url]) => !url.includes("/sessions"))).toBe(true)
 })
 
+it('groups old missing receipts behind one explanation without acknowledging them', async () => {
+  const receipts = ['旧回执一', '旧回执二'].map(label => ({
+    key: label, label, detail: '未重发', historical: true, issue: true, at: Date.now(),
+  }))
+  const writes: unknown[] = []
+  vi.stubGlobal('fetch', vi.fn(async (_: string, init: RequestInit) => {
+    if (init.method === 'PUT') writes.push(init.body)
+    return Response.json({ ...base, continuity: {
+      lastSweep: Date.now(), recoveredAt: null, gapMs: 0, stale: 0, overdue: 0, waiting: 0,
+      unresolved: 2, delivered: 0, receipts, routineModel: 'test', routing: [],
+    } })
+  }))
+  render(<AssistantOfficePanel auth={auth()} />)
+  fireEvent.click(screen.getByText('全天候托管'))
+  const summary = await screen.findByText('历史操作缺少回执 · 未重复派发')
+  expect(screen.getByText(/旧回执一/)).not.toBeVisible()
+  fireEvent.click(summary)
+  expect(screen.getByText(/旧回执二/)).toBeVisible()
+  expect(writes).toEqual([])
+})
+
 it('only explicitly confirmed duties run; pause-all does not issue a normal schedule mutation', async () => {
   const mutations: object[] = []
   const fetcher = vi.fn(async (url: string, init: RequestInit) => {

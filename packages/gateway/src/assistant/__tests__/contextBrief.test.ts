@@ -8,6 +8,7 @@ import { classifyMemoryTurnPolicy } from '@openclaude/storage'
 import { openTaskboardDb } from '../../taskboard/db/index.js'
 import { AssistantCallbackInbox } from '../callbackInbox.js'
 import { DecisionRouter } from '../decisionRouter.js'
+import { readVisibleSurfaceWithMasterBridge } from '../masterSessionsBridge.js'
 import {
   enableAssistantOrchestratorSession,
   disableAssistantOrchestratorSession,
@@ -409,3 +410,98 @@ test('OCV5-1361: visible UI surface projects capsule unread, bottom waiting_huma
   assert.match(withAnomaly.text, /8400/)
 })
 
+
+test('OCV5-1369: natural work questions retrieve pending tasks without granting authority', async (t) => {
+  const { read, add, job } = setup(t)
+  add('AA-31', '待核对资料', 'blocked', '缺少校对稿')
+  add('AA-32', '不要催办', 'blocked', '用户暂停')
+  for (const q of ['今天还剩啥没做', '还有什么没办完', '理一理今天的事', '待办还有哪些']) {
+    const text = (await read(q))!.text
+    assert.match(text, /待核对资料/)
+    assert.doesNotMatch(text, /不要催办/)
+  }
+  for (let i = 0; i < 12; i++) add('AA-' + i, '普通任务')
+  const blockers = (await read('排查卡住的事'))!.text
+  assert.match(blockers, /AA-31/)
+  assert.match(blockers, /AA-32/)
+  assert.match(blockers, /已暂停":true/)
+  assert.match(blockers, /不安排催办/)
+  assert.doesNotMatch(blockers, /普通任务/)
+  assert.equal((await read('排查卡住的事'))?.acknowledge, undefined)
+  job('one', '旅行安排')
+  job('two', '整理杂志')
+  for (const q of ['办完了吗', '结果呢？', '现在怎么样了']) {
+    assert.match((await read(q))!.text, /存在多项候选，先确认所指/)
+  }
+  assert.equal(await read('今天还剩多少电量？'), undefined)
+  assert.equal(await read('打印机卡住了怎么修？'), undefined)
+})
+
+test('OCV5-1369: fresh decision state differentiates complete, unavailable and partial lists', async (t) => {
+  const { host, inbox, db, read } = setup(t)
+  let calls = 0
+  let body: Record<string, unknown> = { ok: true, pendingStatus: 'ok', pendingDecisions: [] }
+  const off = installAssistantContext(host, {
+    uid, inbox, board: () => db,
+    warn: (e) => assert.fail(String(e)),
+    visibleSurface: () => readVisibleSurfaceWithMasterBridge({
+      readConfig: () => ({ baseUrl: 'http://localhost', bearer: 'test' }),
+      warn: (e) => assert.fail(String(e)),
+      fetchImpl: async () => {
+        calls++
+        return Response.json(body, { status: Number(body.httpStatus ?? 200) })
+      },
+    }),
+  })
+  t.after(off)
+  assert.equal(await read('你好'), undefined)
+  assert.equal(await read('2+2?'), undefined)
+  assert.equal(calls, 0)
+  assert.match((await read('有什么要我拍板的？'))!.text, /平台待确认":0/)
+  body = { httpStatus: 503 }
+  const offline = (await read('同意'))!.text
+  assert.match(offline, /暂时无法同步/)
+  assert.doesNotMatch(offline, /平台待确认":0/)
+  body = { ok: true, pendingStatus: 'partial', pendingDecisions: [] }
+  assert.match((await read('确认'))!.text, /部分来源未同步/)
+  body = { ok: true, pendingDecisions: [] }
+  assert.match((await read('确认'))!.text, /部分来源未同步/)
+  body = { ok: true, pendingStatus: 'ok' }
+  assert.match((await read('确认'))!.text, /暂时无法同步/)
+  assert.match((await read('好'))!.text, /暂时无法同步/)
+  assert.equal(calls, 6)
+})
+
+test('OCV5-1369: crowded screens retain exact counts and representative decisions within byte budget', async (t) => {
+  const { add, host, inbox, db, read } = setup(t)
+  for (let i = 1; i <= 32; i++) add('AA-' + i, '项目阶段确认'.repeat(15), 'waiting_human')
+  db.exec("UPDATE tb_ticket SET priority='P0' WHERE identifier='AA-7'")
+  db.exec("UPDATE tb_ticket SET priority='P3' WHERE identifier='AA-5'")
+  for (let i = 41; i <= 51; i++) add('AA-' + i, '项目立项', 'backlog')
+  const off = installAssistantContext(host, {
+    uid, inbox, board: () => db,
+    warn: (e) => assert.fail(String(e)),
+    visibleSurface: async () => ({
+      pendingStatus: 'ok', pendingTruncated: true,
+      pendingDecisions: Array.from({ length: 12 }, (_, i) => ({
+        id: 'browser_handoff:' + i, source: 'browser_handoff' as const,
+        title: '在线确认'.repeat(20), summary: '验证'.repeat(60),
+        riskLevel: 'high' as const, createdAt: '2026-12-17',
+      })),
+      quotaAnomaly: null,
+    }),
+  })
+  t.after(off)
+  const query = '我现在有哪些平台待确认？'
+  const brief = (await read(query))!
+  assert.ok(Buffer.byteLength(brief.text) <= contextNeed(query).bytes)
+  assert.match(brief.text, /底部重要确认横幅":31/)
+  assert.match(brief.text, /项目待确认队列":1/)
+  assert.match(brief.text, /待批准立项任务":11/)
+  assert.match(brief.text, /仅列前页/)
+  assert.match(brief.text, /AA-7"/)
+  assert.match(brief.text, /browser_handoff:0/)
+  assert.match(brief.text, /需界面亲自操作":true/)
+  assert.match(brief.text, /仅展示部分/)
+  assert.equal((await read('我的待办'))?.acknowledge, undefined)
+})

@@ -1,4 +1,6 @@
 import { availableProjects, autonomyDispatch, personalRisk, primaryKey, retryRejected } from '../assistant/autonomyDispatch.js'
+import { verificationStatus } from '../assistant/autonomyAcceptance.js'
+import { personalBoard } from '../assistant/officeQueue.js'
 import { randomUUID } from 'node:crypto'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import {
@@ -598,9 +600,9 @@ async function handleSimpleAction(
   }
   if (action === 'listArtifacts') {
     const rawKind = url.searchParams.get('kind')?.trim()
-    let kind: AssistantArtifactKind | undefined
+    let kind: AssistantArtifactKind | 'doc' | undefined
     if (rawKind) {
-      if (!isAssistantArtifactKind(rawKind)) {
+      if (rawKind !== 'doc' && !isAssistantArtifactKind(rawKind)) {
         throw new AssistantError(400, 'INVALID_kind')
       }
       kind = rawKind
@@ -616,6 +618,7 @@ async function handleSimpleAction(
     }
     return listAssistantArtifactShelf(io.inbox, userId, {
       kind,
+      cursor: url.searchParams.get('cursor') ?? undefined,
       limit: shelfLimit,
       checkSessionOwner: async (uid, sid) => Boolean(await io.owner(uid, sid)),
       allowWorkspaceRootFiles: io.allowWorkspaceRootArtifacts?.(userId) === true,
@@ -698,7 +701,12 @@ function preferenceResponse(
   if (io.coordination?.uid !== userId) return { ok: true, preferences }
   const sessionCoordinationEnabled = io.inbox.sessionCoordinationEnabled(userId)
   const primary = primaryKey(io.inbox,userId)
-  const autonomy = primary ? io.inbox.autonomy.view(userId,primary,availableProjects(),Date.now()) : undefined
+  const now = Date.now()
+  const state = primary ? io.inbox.autonomy.view(userId, primary, availableProjects(), now) : undefined
+  const autonomy = state && {
+    ...state,
+    verificationStatus: verificationStatus(state, primary, io.inbox.officeState(userId).watching, personalBoard, now),
+  }
   return { ok: true, preferences: { ...preferences, sessionCoordinationEnabled, ...(autonomy ? {autonomy} : {}) } }
 }
 

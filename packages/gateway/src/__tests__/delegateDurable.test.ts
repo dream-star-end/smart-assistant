@@ -72,6 +72,48 @@ describe('OC_DELEGATE_DURABLE flag', () => {
 })
 
 describe('durable write-through + Wait across restart', () => {
+  it('backs off stalled terminal delivery across restart without replaying the completed task', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'oc-delayed-notify-'))
+    let now = 1_700_000_000_000
+    let store = openStore(dir, { now: () => now })
+    try {
+      const created = store.create('main', { queued: true, callback: 'origin-inject' })
+      assert.ok('jobId' in created)
+      const { jobId } = created
+      const fence = store.claimQueued(jobId)
+      assert.ok(fence.ok)
+      assert.equal(store.complete(jobId, { httpStatus: 200, body: { output: 'already done' } }, fence), true)
+      const terminal = store.snapshotOf(jobId)!
+      const delays = [1, 2, 4, 8, 16, ...Array(10).fill(30), 60, 120, 240, 300, 300]
+      for (const seconds of delays) {
+        assert.equal(store.listDueNotify().length, 1)
+        const claim = store.claimNotifyDelivery(jobId, fence)
+        assert.ok(claim.ok)
+        assert.equal(store.releaseNotifyClaim(jobId, claim.token, fence), true)
+        assert.equal(store.releaseNotifyClaim(jobId, claim.token, fence), false)
+        now += seconds * 1000
+        assert.equal(store.listDueNotify(now - 1).length, 0)
+      }
+      store.close()
+      store = openStore(dir, { now: () => now })
+      const snapshot = store.snapshotOf(jobId)!
+      assert.equal(snapshot.notifyAttempt, delays.length)
+      assert.equal(snapshot.notifyRetryAt, now)
+      assert.equal(snapshot.callbackEpoch, terminal.callbackEpoch)
+      assert.equal(snapshot.terminalCommittedAt, terminal.terminalCommittedAt)
+      assert.equal(snapshot.state, 'completed')
+      assert.equal(store.claimQueued(jobId).ok, false)
+      const recovered = store.claimNotifyDelivery(jobId, fence)
+      assert.ok(recovered.ok)
+      assert.equal(store.completeNotifyDelivery(jobId, recovered.token, fence), true)
+      assert.equal(store.listPendingNotify().length, 0)
+      assert.equal(store.claimNotifyDelivery(jobId, fence).ok, false)
+    } finally {
+      store.close()
+      await rm(dir, { recursive: true, force: true })
+    }
+  })
+
   it('queued job survives close and reopen; wait is not expired', async () => {
     const dir = await mkdtemp(join(tmpdir(), 'oc-dlg-dur-'))
     try {

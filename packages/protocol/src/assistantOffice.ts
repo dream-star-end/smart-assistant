@@ -71,7 +71,7 @@ export interface AssistantOfficeReport {
     waiting: number
     unresolved: number
     delivered: number
-    receipts: { key: string; label: string; detail: string; at: number; issue: boolean }[]
+    receipts: { key: string; label: string; detail: string; at: number; issue: boolean; historical?: boolean }[]
     routineModel: string
     routing: { source: string; tier: string; model: string; mode: string; at: number }[]
   }

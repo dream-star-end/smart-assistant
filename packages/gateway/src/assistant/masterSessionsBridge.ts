@@ -142,15 +142,23 @@ export async function readVisibleSurfaceWithMasterBridge(
     1_500,
   )
   if (!res.ok || res.data.ok !== true) return null
-  const pendingDecisions = Array.isArray(res.data.pendingDecisions)
-    ? (res.data.pendingDecisions as AssistantVisiblePendingDecision[])
+  const rows = res.data.pendingDecisions
+  const pendingDecisions = Array.isArray(rows)
+    ? rows.filter((row): row is AssistantVisiblePendingDecision =>
+        row && typeof row.id === 'string' && typeof row.title === 'string' &&
+        typeof row.summary === 'string' && typeof row.source === 'string')
     : []
+  // Legacy masters erased failed sources. Keep usable rows without asserting
+  // that the reported list is exhaustive during a rolling update.
+  const pendingStatus = !Array.isArray(rows) || res.data.pendingStatus === 'unavailable'
+    ? 'unavailable'
+    : res.data.pendingStatus === 'ok' && pendingDecisions.length === rows.length ? 'ok' : 'partial'
   const rawAnomaly = res.data.quotaAnomaly
   const quotaAnomaly =
     rawAnomaly && typeof rawAnomaly === 'object' && !Array.isArray(rawAnomaly)
       ? (rawAnomaly as AssistantQuotaAnomaly)
       : null
-  return { pendingDecisions, quotaAnomaly }
+  return { pendingDecisions, pendingStatus, pendingTruncated: res.data.pendingTruncated === true, quotaAnomaly }
 }
 
 export async function resolvePlatformDecisionWithMasterBridge(

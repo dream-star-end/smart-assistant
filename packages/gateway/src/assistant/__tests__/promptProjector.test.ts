@@ -40,6 +40,29 @@ test('buildAssistantOrchestratorPrompt enforces Chief-of-Staff persona, async di
   assert.match(prompt, /cron/)
 })
 
+test('personal prefix precedes release-specific ENV without freezing the live slot', async t => {
+  const { buildPromptContext, registerAssistantPromptProjector } = await import('../../promptSlots.js')
+  const key = 'agent:main:webchat:dm:web-assistant-prefix'
+  enableAssistantOrchestratorSession(key)
+  t.after(() => {
+    registerAssistantPromptProjector(null)
+    disableAssistantOrchestratorSession(key)
+  })
+  registerAssistantPromptProjector(k => assistantPromptProjector(k, true))
+  const built = await buildPromptContext({ sessionKey: key, agentId: 'main' })
+  assert.deepEqual(built.applied.slice(0, 2).map(slot => slot.name), ['SOUL', 'MEMORY'])
+  const env = built.applied.findIndex(slot => slot.name === 'ENV')
+  if (env !== -1) assert.equal(env, built.applied.length - 1)
+})
+
+test('personal desk answers short requests first and treats missing state as unknown', () => {
+  const text = buildAssistantOrchestratorPrompt(true)
+  assert.match(text, /简单问题直接给答案/)
+  assert.match(text, /先说一句要核对的重点/)
+  assert.match(text, /屏幕状态未同步或只列部分时不得推断/)
+  assert.doesNotMatch(buildAssistantOrchestratorPrompt(false), /先给有用信息/)
+})
+
 test('assistantPromptProjector activates strictly for registered orchestrator sessions and returns null otherwise', () => {
   const key = 'agent:main:webchat:dm:web-assistant-projector-test'
   const workerKey = 'agent:coding-assistant:delegate:dm:worker-1'

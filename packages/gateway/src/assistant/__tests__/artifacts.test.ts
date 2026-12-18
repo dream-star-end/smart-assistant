@@ -290,6 +290,59 @@ describe('assistant artifacts extraction & sandboxed preview (OCV5-1252 P1-2)', 
     }
   })
 
+  it('OCV5-1369: continues sparse filtered scans and tied timestamps without crossing owner/sandbox boundaries', async () => {
+    const sb = setupSandbox()
+    const inbox = new AssistantCallbackInbox(':memory:')
+    try {
+      const add = (jobId: string, userId: string, files: string[]) => inbox.enqueueCallback({
+        userId, jobId, originSessionKey: 'agent:main:webchat:dm:web-owned-1',
+        terminalVersion: 1, notifyPolicy: 'immediate', createdAt: 1000,
+        payload: {
+          artifacts: files.map(name => ({
+            name, path: join(sb.generatedDir, name), kind: name.endsWith('.png') ? 'image' : 'markdown',
+          })),
+        },
+      })
+      add('old', 'u1', ['first.png', '.env', 'second.png'])
+      add('foreign', 'u2', ['not-yours.png'])
+      for (let i = 0; i < 30; i++) add(`job-${i}`, 'u1', [`title-${i}.md`])
+      let ownerLookups = 0
+      inbox.enqueueCallback({
+        userId: 'u1', jobId: 'session-files', originSessionKey: 'agent:main:webchat:dm:web-owned-1',
+        terminalVersion: 1, notifyPolicy: 'immediate', createdAt: 1000,
+        payload: { artifacts: [
+          { name: 'old.md', path: join(sb.ownedSessionDir, 'old.md'), kind: 'markdown' },
+          { name: 'foreign.png', path: join(sb.foreignSessionDir, 'foreign.png'), kind: 'image' },
+        ] },
+      })
+      const opts = { ...sb.opts, kind: 'image' as const, checkSessionOwner: async (uid: string, sid: string) => {
+        ownerLookups++
+        assert.equal(sid, 'web-foreign-2', 'do not remotely check unrelated document sessions')
+        return sb.opts.checkSessionOwner(uid, sid)
+      } }
+      const page = await listAssistantArtifactShelf(inbox, 'u1', opts)
+      assert.deepEqual(page.items.map(row => row.name), ['first.png', 'second.png'])
+      assert.equal(ownerLookups, 1)
+      const sparse = await listAssistantArtifactShelf(inbox, 'u1', { ...opts, scanLimit: 30 })
+      assert.equal(sparse.items.length, 0)
+      assert.ok(sparse.nextCursor)
+      add('new', 'u1', ['inserted.png'])
+      const one = await listAssistantArtifactShelf(inbox, 'u1', { ...opts, cursor: sparse.nextCursor, limit: 1 })
+      assert.deepEqual(one.items.map(row => row.name), ['first.png'])
+      assert.ok(one.nextCursor)
+      const two = await listAssistantArtifactShelf(inbox, 'u1', { ...opts, cursor: one.nextCursor })
+      assert.deepEqual(two.items.map(row => row.name), ['second.png'])
+      assert.equal(two.nextCursor, undefined)
+      const foreign = await listAssistantArtifactShelf(inbox, 'u2', { ...opts, cursor: one.nextCursor })
+      assert.equal(foreign.items.length, 0)
+      await assert.rejects(() => listAssistantArtifactShelf(inbox, 'u1', {
+        ...opts, kind: 'doc', cursor: one.nextCursor,
+      }), { code: 'INVALID_cursor' })
+    } finally {
+      inbox.close()
+    }
+  })
+
   it('OCV5-1301: allows non-session workspace root deliverables only when allowWorkspaceRootFiles is true while keeping foreign sessions and dotfiles blocked', async () => {
     const sb = setupSandbox()
     const rootReport = join(sb.workspaceRoot, 'assistant-live-walkthrough.md')

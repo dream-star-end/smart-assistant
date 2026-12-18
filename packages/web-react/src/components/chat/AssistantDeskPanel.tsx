@@ -1,6 +1,7 @@
 import type { AssistantPreferences } from '@openclaude/protocol/browser'
 import { ChevronRight } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
+import type { PendingDecisionsHubHandle } from '../../hooks/usePendingDecisionsHub'
 import { fetchAssistantPreferences } from '../../lib/assistantMode'
 import { LazyBoundary } from '../ChunkErrorBoundary'
 import { createRetryableLazy } from '../ui/retryableLazy'
@@ -10,6 +11,7 @@ import {
   type AssistantDrawerTab,
 } from './AssistantArtifactsTab'
 import { AssistantDecisionQueue } from './AssistantDecisionQueue'
+import { projectDecisionState } from './assistantDecisionRouting'
 import { AssistantHistory } from './AssistantHistory'
 import type { CapsuleProps } from './AssistantStatusCapsule'
 import { AssistantTaskRow, TASK_ROW_CONTROL_CLASS } from './AssistantTaskRow'
@@ -23,7 +25,15 @@ const Schedules = createRetryableLazy(async () => ({
   default: (await import('./AssistantSchedulesSection')).AssistantSchedulesSection,
 }))
 
-type DeskProps = CapsuleProps & { now: number; hasUnread: boolean; onClose: () => void }
+type DeskProps = CapsuleProps & {
+  now: number
+  hasUnread: boolean
+  onClose: () => void
+  projectHub: PendingDecisionsHubHandle
+}
+
+const panelClass =
+  'min-h-0 overflow-y-auto overscroll-contain px-3 py-3 [overflow-wrap:anywhere] [scrollbar-width:thin] min-[381px]:px-4'
 
 export default function AssistantDeskPanel(props: DeskProps) {
   const { auth } = props
@@ -41,6 +51,7 @@ const loading = <p className="py-3 text-meta text-muted">正在读取…</p>
 function Desk(props: DeskProps) {
   const { auth, hasUnread, markAllRead, onClose, onPreviewArtifact } = props
   const [tab, setTab] = useState<AssistantDrawerTab>('tasks')
+  const [visited, setVisited] = useState<Partial<Record<AssistantDrawerTab, boolean>>>({})
   const [prefsOpen, setPrefsOpen] = useState(false)
   const [prefs, setPrefs] = useState<AssistantPreferences | null>()
   const settings = useRef<HTMLDivElement>(null)
@@ -66,6 +77,7 @@ function Desk(props: DeskProps) {
 
   const changeTab = (next: AssistantDrawerTab) => {
     setPrefsOpen(false)
+    setVisited((previous) => previous[next] ? previous : { ...previous, [next]: true })
     setTab(next)
   }
 
@@ -86,39 +98,41 @@ function Desk(props: DeskProps) {
         onTogglePrefs={() => setPrefsOpen(!prefsOpen)}
         onClose={onClose}
       />
-      <div
-        key={prefsOpen ? 'preferences' : tab}
-        className="min-h-0 overflow-y-auto overscroll-contain px-3 pb-3 pt-3 [overflow-wrap:anywhere] [scrollbar-width:thin] min-[381px]:px-4"
-      >
-        {prefsOpen && auth && (
-          <div ref={settings} tabIndex={-1} className="outline-none">
-            <LazyBoundary fallback={loading}>
-              {prefs === undefined ? (
-                loading
-              ) : (
-                <Preferences auth={auth} cachedPrefs={prefs} onPrefsChange={setPrefs} />
-              )}
-            </LazyBoundary>
-          </div>
-        )}
-        {tab === 'artifacts' ? (
-          <AssistantArtifactsTab auth={auth ?? null} onPreviewArtifact={onPreviewArtifact} />
-        ) : tab === 'schedules' ? (
-          auth && (
-            <LazyBoundary fallback={loading}>
-              <Schedules auth={auth} />
-            </LazyBoundary>
-          )
-        ) : (
-          <Tasks {...props} onArtifacts={() => changeTab('artifacts')} />
-        )}
+      {/* Independent scroll containers retain native scroll position, selection and drafts.
+          The existing auth/epoch key discards the entire set on identity changes. */}
+      {prefsOpen && auth && (
+        <div ref={settings} tabIndex={-1} className={panelClass}>
+          <LazyBoundary fallback={loading}>
+            {prefs === undefined ? (
+              loading
+            ) : (
+              <Preferences auth={auth} cachedPrefs={prefs} onPrefsChange={setPrefs} />
+            )}
+          </LazyBoundary>
+        </div>
+      )}
+      <div hidden={prefsOpen || tab !== 'tasks'} className={panelClass} data-testid="assistant-task-pane">
+        <Tasks {...props} onArtifacts={() => changeTab('artifacts')} />
       </div>
+      {visited.artifacts && (
+        <div hidden={prefsOpen || tab !== 'artifacts'} className={panelClass}>
+          <AssistantArtifactsTab auth={auth ?? null} onPreviewArtifact={onPreviewArtifact} />
+        </div>
+      )}
+      {visited.schedules && auth && (
+        <div hidden={prefsOpen || tab !== 'schedules'} className={panelClass}>
+          <LazyBoundary fallback={loading}>
+            <Schedules auth={auth} />
+          </LazyBoundary>
+        </div>
+      )}
     </>
   )
 }
 
 function Tasks({
   auth,
+  projectHub,
   items,
   health,
   refresh,
@@ -133,6 +147,9 @@ function Tasks({
   steerWorker,
   markRead,
 }: DeskProps & { onArtifacts: () => void }) {
+  const projects = projectDecisionState(projectHub.snapshot)
+  const showEmpty = items.length === 0 && (!auth ||
+    (projectHub.snapshot.hasLoaded && !projects.rows.length && !projects.unavailable))
   const groups = [
     {
       heading: '需要你决定',
@@ -162,11 +179,11 @@ function Tasks({
           </button>
         </div>
       ) : (
-        items.length === 0 && (
+        showEmpty && (
           <p className="py-5 text-center text-body text-muted">暂无进行中的任务</p>
         )
       )}
-      {auth && <AssistantDecisionQueue auth={auth} />}
+      {auth && <AssistantDecisionQueue auth={auth} sharedHub={projectHub} />}
       {groups.map(
         ({ heading, key, rows }) =>
           rows.length > 0 && (

@@ -428,7 +428,8 @@ export function normalizeStoredArtifacts(raw: unknown): AssistantArtifactRef[] {
 }
 
 export interface ArtifactShelfOptions extends ArtifactDirs {
-  readonly kind?: AssistantArtifactKind
+  readonly kind?: AssistantArtifactKind | 'doc'
+  readonly cursor?: string
   readonly limit?: number
   readonly scanLimit?: number
   readonly checkSessionOwner?: (userId: string, sessionId: string) => Promise<boolean>
@@ -472,12 +473,24 @@ async function resolveShelfRoots(opts: ArtifactDirs): Promise<{
   return { generatedRoots, sessionsRoots, workspaceRoots }
 }
 
+function parseShelfCursor(cursor: string, kind: ArtifactShelfOptions['kind']) {
+  const match = /^([a-z]+):(\d{1,16}):(\d{1,16}):(\d{1,2})$/.exec(cursor)
+  if (!match || match[1] !== (kind ?? 'all')) throw new AssistantError(400, 'INVALID_cursor')
+  const createdAt = Number(match[2])
+  const id = Number(match[3])
+  const index = Number(match[4])
+  if (!Number.isSafeInteger(createdAt) || !Number.isSafeInteger(id) || id < 1 || index >= MAX_ASSISTANT_ARTIFACTS) {
+    throw new AssistantError(400, 'INVALID_cursor')
+  }
+  return { createdAt, id, index }
+}
+
 export async function listAssistantArtifactShelf(
   inbox: ArtifactShelfInbox,
   userId: string,
   opts: ArtifactShelfOptions = {},
 ): Promise<AssistantArtifactListResponse> {
-  if (opts.kind !== undefined && !isAssistantArtifactKind(opts.kind)) {
+  if (opts.kind !== undefined && opts.kind !== 'doc' && !isAssistantArtifactKind(opts.kind)) {
     throw new AssistantError(400, 'INVALID_kind')
   }
   const rawLimit = opts.limit ?? DEFAULT_ARTIFACT_SHELF_LIMIT
@@ -490,10 +503,14 @@ export async function listAssistantArtifactShelf(
     Math.min(Math.floor(opts.scanLimit ?? ARTIFACT_SHELF_SCAN_LIMIT), 500),
   )
 
+  const from = opts.cursor === undefined ? undefined : parseShelfCursor(opts.cursor, opts.kind)
   const recent = inbox.listRecentItemsWithArtifacts
-    ? inbox.listRecentItemsWithArtifacts(userId, scanLimit)
-    : inbox.listRecentItems(userId, scanLimit)
+    ? inbox.listRecentItemsWithArtifacts(userId, scanLimit + 1, from)
+    : inbox.listRecentItems(userId, scanLimit + 1).filter(row =>
+        !from || row.createdAt < from.createdAt || (row.createdAt === from.createdAt && row.id <= from.id))
   const sorted = [...recent].sort((a, b) => b.createdAt - a.createdAt || b.id - a.id)
+  const cursorFor = (row: { createdAt: number; id: number }, index: number) =>
+    `${opts.kind ?? 'all'}:${row.createdAt}:${row.id}:${index}`
 
   const { generatedRoots, sessionsRoots, workspaceRoots } = await resolveShelfRoots(opts)
   const ownerCache = new Map<string, boolean>()
@@ -530,7 +547,7 @@ export async function listAssistantArtifactShelf(
     return false
   }
 
-  const validateShelfPath = async (rawPath: string): Promise<string | null> => {
+  const normalizeShelfPath = (rawPath: string): string | null => {
     const trimmed = rawPath.trim()
     if (
       !trimmed ||
@@ -542,7 +559,10 @@ export async function listAssistantArtifactShelf(
     ) {
       return null
     }
-    const normalized = resolve(trimmed)
+    return resolve(trimmed)
+  }
+
+  const validateShelfPath = async (normalized: string): Promise<string | null> => {
     if (!(await isContainedSafePath(normalized))) return null
     try {
       const real = await realpath(normalized)
@@ -560,7 +580,8 @@ export async function listAssistantArtifactShelf(
 
   const seenPaths = new Set<string>()
   const matched: AssistantArtifactShelfItem[] = []
-  for (const item of sorted) {
+  let nextCursor: string | undefined
+  for (const item of sorted.slice(0, scanLimit)) {
     const artifacts = normalizeStoredArtifacts(item.payload.artifacts)
     if (!artifacts.length) continue
     const rawGoal =
@@ -568,11 +589,19 @@ export async function listAssistantArtifactShelf(
         ? item.payload.goal.trim()
         : '后台任务'
     const taskTitle = rawGoal.slice(0, 100)
-    for (const art of artifacts) {
-      const safePath = await validateShelfPath(art.path)
-      if (!safePath || seenPaths.has(safePath)) continue
-      seenPaths.add(safePath)
-      if (opts.kind && art.kind !== opts.kind) continue
+    for (const [index, art] of artifacts.entries()) {
+      if (from && item.id === from.id && index < from.index) continue
+      // Only the newest reference determines type, even when the same path
+      // changed kind. Reject lexical duplicates before any owner RPC or stat.
+      const candidate = normalizeShelfPath(art.path)
+      if (!candidate || seenPaths.has(candidate)) continue
+      seenPaths.add(candidate)
+      if (opts.kind === 'doc') {
+        if (art.kind !== 'markdown' && art.kind !== 'html' && art.kind !== 'file') continue
+      } else if (opts.kind && art.kind !== opts.kind) continue
+      const safePath = await validateShelfPath(candidate)
+      if (!safePath) continue
+      if (matched.length === clampedLimit) nextCursor = cursorFor(item, index)
       matched.push({
         path: safePath,
         name: art.name.trim() || basename(safePath),
@@ -584,9 +613,12 @@ export async function listAssistantArtifactShelf(
     }
   }
 
+  const overflow = sorted[scanLimit]
+  if (!nextCursor && overflow) nextCursor = cursorFor(overflow, 0)
   return {
     ok: true,
     items: matched.slice(0, clampedLimit),
     total: matched.length,
+    ...(nextCursor ? { nextCursor } : {}),
   }
 }

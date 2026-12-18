@@ -144,6 +144,42 @@ describe('个人助理微状态胶囊与欢迎态', () => {
     expect(p.onView).toHaveBeenCalledWith('web-1')
   })
 
+  it('仅有审批时入口可见数量，任务和成果保留各自状态，不重复加载或误报空闲', async () => {
+    const auth = createMemoryAuthSession(() => {}, 'token')
+    const project = {
+      id: 'taskboard:A@v7', source: 'taskboard', sourceId: 'A@v7', title: '核对季度报表',
+      summary: '本次要核对存量', userId: '42', sessionId: null, status: 'pending',
+      riskLevel: 'low', metadata: {}, createdAt: '2026-12-17T00:00:00Z', expiresAt: null,
+      allowedActions: ['approve', 'deny'],
+    }
+    const fetcher = vi.fn(async (url: string) =>
+      url.startsWith('/api/me/pending-decisions')
+        ? Response.json({ items: [project, { ...project, id: 'taskboard:B@v3', allowedActions: ['deny'] }] })
+        : Response.json({ ok: true, items: [], total: 0 }),
+    )
+    vi.stubGlobal('fetch', fetcher)
+    render(<AssistantStatusCapsule {...props()} auth={auth} items={[]} runningCount={0} />)
+    fireEvent.click(await screen.findByRole('button', { name: /项目待确认（1）/ }))
+    const queue = await screen.findByTestId('assistant-decision-queue')
+    expect(screen.queryByText('暂无进行中的任务')).toBeNull()
+    fireEvent.click(within(queue).getByRole('button', { name: /项目待确认/ }))
+    fireEvent.click(within(queue).getByRole('button', { name: project.title }))
+    expect(screen.getByText(project.summary)).toBeVisible()
+    const pane = screen.getByTestId('assistant-task-pane')
+    fireEvent.click(screen.getByTestId('assistant-drawer-tab-artifacts'))
+    expect(pane).not.toBeVisible()
+    expect(screen.queryByRole('button', { name: '批准' })).toBeNull()
+    expect(await screen.findByTestId('assistant-artifacts-empty')).toBeVisible()
+    fireEvent.click(screen.getByTestId('assistant-artifacts-filter-image'))
+    fireEvent.click(screen.getByTestId('assistant-drawer-tab-tasks'))
+    expect(screen.getByTestId('assistant-task-pane')).toBe(pane)
+    expect(screen.getByText(project.summary)).toBeVisible()
+    fireEvent.click(screen.getByTestId('assistant-drawer-tab-artifacts'))
+    expect(screen.getByTestId('assistant-artifacts-filter-image')).toHaveAttribute('aria-pressed', 'true')
+    expect(fetcher.mock.calls.filter(([url]) => url.startsWith('/api/assistant/artifacts'))).toHaveLength(1)
+    expect(fetcher.mock.calls.filter(([url]) => url.startsWith('/api/me/pending-decisions'))).toHaveLength(1)
+  })
+
   it('打开才读自主权限，按真实状态分组，不把工作路径或未完成任务当成果', async () => {
     const auth = createMemoryAuthSession(() => {}, 'token')
     let autonomy = { mode: 'high', paused: false, expiresAt: Date.now() + 120_000 }
@@ -158,7 +194,8 @@ describe('个人助理微状态胶囊与欢迎态', () => {
       { ...task, id: 'fail', state: 'failed' as const, title: '检查发票' },
     ]
     render(<AssistantStatusCapsule {...props()} auth={auth} items={tasks} needsUserCount={1} />)
-    expect(fetcher).not.toHaveBeenCalled()
+    // Only the shared decision feed is allowed before open; settings and schedules remain lazy.
+    expect(fetcher.mock.calls.map(([url]) => url)).toEqual(['/api/me/pending-decisions?status=pending'])
     const trigger = screen.getByTestId('assistant-status-capsule')
     fireEvent.click(trigger)
     expect(await screen.findByText('高度自主')).toBeVisible()

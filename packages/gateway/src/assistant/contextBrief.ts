@@ -23,49 +23,46 @@ interface Sources {
 interface BoardDecisionRow {
   identifier: string
   title: string
-  status: string
+  bucket: 'important' | 'routine' | 'backlog'
+  total: number
   priority: string
   version: number
   stageName: string | null
 }
 
-function readLocalBoardDecisions(db: TaskboardDb | null): {
-  importantWaiting: BoardDecisionRow[]
-  routineWaiting: BoardDecisionRow[]
-  backlog: BoardDecisionRow[]
-} {
-  if (!db) return { importantWaiting: [], routineWaiting: [], backlog: [] }
+function readLocalBoardDecisions(db: TaskboardDb | null) {
+  if (!db) return null
   try {
+    // Count before limiting. A long backlog must never displace a decision.
     const rows = db
       .prepare<[], BoardDecisionRow>(
-        `SELECT t.identifier, t.title, t.status, t.priority, t.version, s.name AS stageName
-         FROM tb_ticket t
-         JOIN tb_project p ON p.id = t.project_id AND p.archived_at IS NULL
-         LEFT JOIN tb_pipeline_stage s ON s.id = t.stage_id
-         WHERE t.status IN ('waiting_human', 'backlog')
-         ORDER BY CASE t.priority WHEN 'P0' THEN 0 WHEN 'P1' THEN 1 WHEN 'P2' THEN 2 ELSE 3 END,
-                  t.updated_at DESC
-         LIMIT 24`,
+        `WITH candidates AS (
+           SELECT t.identifier, t.title, t.priority, t.version, s.name AS stageName, t.updated_at,
+             CASE WHEN t.status='backlog' THEN 'backlog'
+                  WHEN t.priority IN ('P0','P1') THEN 'important' ELSE 'routine' END AS bucket
+           FROM tb_ticket t
+           JOIN tb_project p ON p.id=t.project_id AND p.archived_at IS NULL
+           LEFT JOIN tb_pipeline_stage s ON s.id=t.stage_id
+           WHERE t.status IN ('waiting_human','backlog')
+         ), ranked AS (
+           SELECT *, count(*) OVER (PARTITION BY bucket) AS total,
+             row_number() OVER (PARTITION BY bucket ORDER BY priority,updated_at DESC,identifier) AS pos
+           FROM candidates
+         )
+         SELECT * FROM ranked WHERE pos<=8 ORDER BY pos`,
       )
       .all()
-    const importantWaiting: BoardDecisionRow[] = []
-    const routineWaiting: BoardDecisionRow[] = []
-    const backlog: BoardDecisionRow[] = []
-    for (const row of rows) {
-      if (row.status === 'waiting_human') {
-        if (row.priority === 'P0' || row.priority === 'P1') importantWaiting.push(row)
-        else routineWaiting.push(row)
-      } else if (row.status === 'backlog') {
-        backlog.push(row)
-      }
+    return {
+      important: rows.filter((row) => row.bucket === 'important'),
+      routine: rows.filter((row) => row.bucket === 'routine'),
+      backlog: rows.filter((row) => row.bucket === 'backlog'),
     }
-    return { importantWaiting, routineWaiting, backlog }
   } catch {
-    return { importantWaiting: [], routineWaiting: [], backlog: [] }
+    return null
   }
 }
 
-function buildVisibleUiFact(opts: {
+function buildVisibleUiFacts(opts: {
   inbox: AssistantCallbackInbox
   uid: string
   parent: string
@@ -73,128 +70,98 @@ function buildVisibleUiFact(opts: {
   board: TaskboardDb | null
   masterSurface: AssistantVisibleSurfaceSnapshot | null
   includeRunningTitles: boolean
-}): { fact: Fact; hasActionableVisibleState: boolean } {
+}) {
   const { inbox, uid, parent, now, board, masterSurface, includeRunningTitles } = opts
   const pendingConfirmations = inbox
     .listPendingConfirmations(uid, now)
     .filter((c) => c.parentSessionKey === parent)
-  const unreadItems = inbox
-    .listUnreadCompleted(uid)
-    .filter((item) => item.originSessionKey === parent)
-  const unreadCount = unreadItems.length
+  const unreadItems = inbox.listUnreadCompleted(uid).filter((item) => item.originSessionKey === parent)
+  const unreadCount = inbox.context.unreadCount(uid, parent)
   const activeOps = inbox
     .listActiveOperations(uid)
     .filter((op) => op.request?.parentSessionKey === parent)
-  const boardDecisions = readLocalBoardDecisions(board)
-  const platformDecisions = masterSurface?.pendingDecisions ?? []
-  const quotaAnomaly = masterSurface?.quotaAnomaly ?? null
-
-  const hasActionableVisibleState =
-    pendingConfirmations.length > 0 ||
-    unreadCount > 0 ||
-    boardDecisions.importantWaiting.length > 0 ||
-    boardDecisions.routineWaiting.length > 0 ||
-    platformDecisions.length > 0 ||
-    quotaAnomaly !== null
-
-  const topCapsule: Record<string, unknown> = {
-    进行中后台任务数: activeOps.length,
-    ...(includeRunningTitles && activeOps.length > 0
-      ? { 进行中任务: activeOps.slice(0, 4).map((op) => label(op.request?.goal || op.jobId, 60)) }
-      : {}),
-    未读事务更新数: unreadCount,
-    ...(unreadItems.length > 0
-      ? {
-          未读摘要: unreadItems.slice(0, 4).map((item) => ({
-            标题: label(String(item.payload.goal ?? '事务更新'), 60),
-            类型: item.payload.office === true ? '托管复查/事务更新' : '后台任务回报',
-          })),
-        }
-      : {}),
-  }
-
-  const dispatchConfirmations =
-    pendingConfirmations.length === 0
-      ? '当前无待确认的后台派发确认卡'
-      : pendingConfirmations.slice(0, 6).map((c) => ({
-          confirmationId: c.confirmationId,
-          事项: label(c.request.goal || '待确认操作', 72),
-          原因: label(c.reason, 96),
-          可口头确认: !c.injectionRisk,
-        }))
-
-  const visible: Record<string, unknown> = {
-    顶部状态胶囊: topCapsule,
-    派发确认卡: dispatchConfirmations,
-    ...(boardDecisions.importantWaiting.length > 0
-      ? {
-          底部重要确认横幅: {
-            总数: boardDecisions.importantWaiting.length,
-            列表: boardDecisions.importantWaiting.slice(0, 8).map((t) => ({
-              单号: t.identifier,
-              标题: label(t.title, 64),
-              优先级: t.priority,
-              版本: t.version,
-              ...(t.stageName ? { 阶段: label(t.stageName, 24) } : {}),
-            })),
-          },
-        }
-      : {}),
-    ...(boardDecisions.routineWaiting.length > 0
-      ? {
-          项目待确认队列: {
-            总数: boardDecisions.routineWaiting.length,
-            列表: boardDecisions.routineWaiting.slice(0, 6).map((t) => ({
-              单号: t.identifier,
-              标题: label(t.title, 64),
-              优先级: t.priority,
-              版本: t.version,
-            })),
-          },
-        }
-      : {}),
-    ...(boardDecisions.backlog.length > 0
-      ? {
-          待批准立项任务: {
-            总数: boardDecisions.backlog.length,
-            列表: boardDecisions.backlog.slice(0, 5).map((t) => ({
-              单号: t.identifier,
-              标题: label(t.title, 64),
-              优先级: t.priority,
-              版本: t.version,
-            })),
-          },
-        }
-      : {}),
-    ...(platformDecisions.length > 0
-      ? {
-          平台待确认: platformDecisions.slice(0, 6).map((d) => ({
-            confirmationId: d.id,
-            来源: d.source,
-            标题: label(d.title, 64),
-            说明: label(d.summary, 96),
-            需界面亲自操作: d.source === 'browser_handoff' || d.requiresInteractiveAnswer === true,
-          })),
-        }
-      : {}),
-    ...(quotaAnomaly
-      ? {
+  const local = readLocalBoardDecisions(board)
+  const platform = masterSurface?.pendingDecisions ?? []
+  const quotaAnomaly = masterSurface?.quotaAnomaly
+  const hasActionableVisibleState = Boolean(pendingConfirmations.length || unreadCount ||
+    local?.important.length || local?.routine.length || platform.length || quotaAnomaly)
+  const status = masterSurface?.pendingStatus ?? (masterSurface ? 'partial' : 'unavailable')
+  const complete = status === 'ok' && !masterSurface?.pendingTruncated
+  const summary: Fact = {
+    id: 'visible_ui',
+    data: {
+      用户当前屏幕可见状态: {
+        顶部状态胶囊: { 进行中后台任务数: activeOps.length, 未读事务更新数: unreadCount },
+        派发确认卡: pendingConfirmations.length || '当前无待确认的后台派发确认卡',
+        平台待确认: complete ? platform.length : {
+          状态: status === 'unavailable' ? '暂时无法同步' : status === 'partial' ? '部分来源未同步' : '仅列前页',
+          ...(platform.length ? { 已查到: platform.length } : {}),
+          提醒: '不能推断为空或仅此一项；操作前复核当前对象，不凭历史批准',
+        },
+        ...(local ? {
+          底部重要确认横幅: local.important[0]?.total ?? 0,
+          项目待确认队列: local.routine[0]?.total ?? 0,
+          待批准立项任务: local.backlog[0]?.total ?? 0,
+        } : { 看板待确认: '不可用，勿推断为空' }),
+        ...(quotaAnomaly ? {
           额度异常提醒: {
-            窗口: quotaAnomaly.windowLabel,
+            窗口: label(quotaAnomaly.windowLabel, 36),
             消耗积分: quotaAnomaly.credits,
             ...(quotaAnomaly.baselineCredits != null ? { 平时均值: quotaAnomaly.baselineCredits } : {}),
             ...(quotaAnomaly.ratio != null ? { 倍数: `${quotaAnomaly.ratio}x` } : {}),
-            ...(quotaAnomaly.topModel ? { 主要模型: quotaAnomaly.topModel } : {}),
-            说明: '检测到额度消耗明显异常，请主动提醒用户核查是否有失控任务；正常额度不阻断执行。',
+            ...(quotaAnomaly.topModel ? { 主要模型: label(quotaAnomaly.topModel, 64) } : {}),
+            说明: '请提醒核查异常消耗；正常额度不阻断执行。',
           },
-        }
-      : {}),
+        } : {}),
+      },
+    },
   }
-
-  return {
-    fact: { id: 'visible_ui', data: { 用户当前屏幕可见状态: visible } },
-    hasActionableVisibleState,
+  // Pack one whole decision per fact. Addressable IDs stay intact; overflow
+  // can drop an individual detail, never all screen counts and urgent items.
+  const tickets = (rows: BoardDecisionRow[], title: string) => rows.map((row): Fact => ({
+    id: 'ticket-ui:' + row.identifier,
+    data: { [title]: {
+      单号: row.identifier,
+      标题: label(row.title, 54),
+      优先级: row.priority,
+      版本: row.version,
+      ...(row.stageName ? { 阶段: label(row.stageName, 24) } : {}),
+    } },
+  }))
+  const groups: Fact[][] = [
+    pendingConfirmations.slice(0, 6).map((c) => ({
+      id: 'dispatch:' + c.confirmationId,
+      data: { 派发确认卡: { confirmationId: c.confirmationId, 事项: label(c.request.goal || '待确认操作', 60),
+        原因: label(c.reason, 72), 可口头确认: !c.injectionRisk } },
+    })),
+    tickets(local?.important ?? [], '重要确认'),
+    platform.slice(0, 6).map((d) => ({
+      id: 'platform:' + d.id,
+      data: { 平台待确认: { confirmationId: d.id, 来源: d.source, 标题: label(d.title, 54),
+        说明: label(d.summary, 72), 需界面亲自操作: d.source === 'browser_handoff' || d.requiresInteractiveAnswer === true } },
+    })),
+    tickets(local?.routine ?? [], '项目待确认'),
+    tickets(local?.backlog ?? [], '待批准立项'),
+    unreadItems.slice(0, 4).map((item) => ({
+      id: 'unread:' + item.id,
+      data: { 未读摘要: { 标题: label(String(item.payload.goal ?? '事务更新'), 60),
+        类型: item.payload.office === true ? '托管复查/事务更新' : '后台任务回报' } },
+    })),
+    ...(includeRunningTitles ? [activeOps.slice(0, 4).map((op) => ({
+      id: 'active:' + op.jobId,
+      data: { 进行中任务: label(op.request?.goal || op.jobId, 60) },
+    }))] : []),
+  ]
+  // Round-robin keeps a busy source from monopolising the observation budget.
+  const first = groups.flatMap((group) => group.slice(0, 1))
+  const rest: Fact[] = []
+  for (let i = 1; i < Math.max(...groups.map((g) => g.length)); i++) {
+    for (const group of groups) {
+      const fact = group[i]
+      if (fact) rest.push(fact)
+    }
   }
+  return { summary, first, rest, hasActionableVisibleState }
 }
 
 const day = 86400000
@@ -240,54 +207,49 @@ export function installAssistantContext(host: object, sources: Sources) {
     const baseNeed = contextNeed(query)
     try {
       if (!current(s)) return
-      const nowPre = sources.now?.() ?? Date.now()
-      const boardDb = (sources.board ?? personalBoard)()
-      let masterSurface: AssistantVisibleSurfaceSnapshot | null = null
-      if (sources.visibleSurface) {
+      // A pure greeting or arithmetic expression cannot authorize a decision.
+      // Keep local alerts and the independent office watcher; never reuse a
+      // previous master response for a follow-up, approval or cancellation.
+      const casual = /^(?:你好|您好|早安|晚安|早上好|嗨|hello|hi|[0-9][0-9. ]*[+*/×÷-][0-9+*/(). =×÷-]+)[啊呀！!。？?]*$/iu.test(raw.trim())
+      const surface = async () => {
+        if (casual || !sources.visibleSurface) return null
         try {
-          masterSurface = await sources.visibleSurface()
+          return await sources.visibleSurface()
         } catch (error) {
           warn(error)
+          return null
         }
-        if (!current(s)) return
       }
-      const visibleUi = buildVisibleUiFact({
-        inbox,
-        uid,
-        parent: s.sessionKey,
-        now: nowPre,
-        board: boardDb,
-        masterSurface,
-        includeRunningTitles: baseNeed.overview || baseNeed.surface || baseNeed.resume,
-      })
-      const need =
-        baseNeed.bytes > 0
-          ? baseNeed
-          : visibleUi.hasActionableVisibleState
-            ? { ...baseNeed, bytes: 2400 }
-            : baseNeed
-      if (!need.bytes) return
-      // Read only the existing index under the current turn's memory policy.
-      // Revalidate ownership and fetch volatile state *after* the asynchronous read.
-      let pointers: string[] = []
-      if (need.recall) {
+      const recall = async () => {
+        if (!baseNeed.recall) return []
         try {
           const index = sources.index
             ? await sources.index(s.agentId)
             : await new MemoryDir(s.agentId).renderForInjectionReadonly(16 * 1024, 150)
-          if (index) pointers = memoryPointers(index, query)
+          return index ? memoryPointers(index, query) : []
         } catch (error) {
           warn(error)
+          return []
         }
-        if (!current(s)) return
       }
+      const [masterSurface, pointers] = await Promise.all([surface(), recall()])
+      if (!current(s)) return
       const parent = s.sessionKey
       const now = sources.now?.() ?? Date.now()
+      const board = (sources.board ?? personalBoard)()
+      const visibleUi = buildVisibleUiFacts({
+        inbox, uid, parent, now, board, masterSurface,
+        includeRunningTitles: baseNeed.overview || baseNeed.surface || baseNeed.resume,
+      })
+      const need = !baseNeed.bytes && visibleUi.hasActionableVisibleState
+        ? { ...baseNeed, bytes: 2400 }
+        : baseNeed
+      if (!need.bytes) return
       const prefs = inbox.getPreferences(uid)
       const watch = inbox.officeState(uid).watching
       const grant = inbox.autonomy.active(uid,parent,now)
       const facts: Fact[] = [
-        visibleUi.fact,
+        visibleUi.summary,
         {
           id: 'settings',
           data: {
@@ -319,10 +281,9 @@ export function installAssistantContext(host: object, sources: Sources) {
       let comparable = false
       const work: Fact[] = []
       if (watch && (need.overview || need.follow)) {
-        const board = (sources.board ?? personalBoard)()
         if (board) {
           work.push(...boardPlan(board, query, need, now))
-          comparable = need.overview && !need.ids.length
+          comparable = need.overview && !need.blocked && !need.ids.length
         } else facts.push({ id: 'offline', data: { 看板: '不可用，不得推断无待办' } })
         const { lastSweep, gapMs } = inbox.control.scan(uid)
         if (need.overview && (!lastSweep || now - lastSweep > 600000 || gapMs))
@@ -337,7 +298,11 @@ export function installAssistantContext(host: object, sources: Sources) {
           })
       }
       const tasks = inbox.context.tasks(uid, parent, query, need, now)
-      // Reserve space for both the live board and worker evidence on busy days.
+      // Keep the first decisions ahead of secondary suggestions. An explicitly
+      // named ticket takes precedence over detail on unrelated pending items.
+      if (need.ids.length) facts.push(...work)
+      facts.push(...visibleUi.first)
+      if (need.surface) facts.push(...visibleUi.rest)
       if (need.overview || need.follow) {
         facts.push(...work.slice(0, 3), ...tasks.slice(0, 3), ...work.slice(3), ...tasks.slice(3))
       } else {
@@ -345,6 +310,7 @@ export function installAssistantContext(host: object, sources: Sources) {
         if (!grant && !visibleUi.hasActionableVisibleState && !need.surface && need.work && !need.recall && facts.length === 2) return
       }
       if (pointers.length) facts.push({ id: 'recall', data: { 相关记忆标题_按需查原件: pointers } })
+      if (!need.surface && (need.overview || need.follow)) facts.push(...visibleUi.rest)
       const cursor = comparable ? inbox.context.baseline(uid, parent, now) : undefined
       const page = renderBrief(facts, need, cursor)
       const snapshot = comparable ? page.cursor : undefined

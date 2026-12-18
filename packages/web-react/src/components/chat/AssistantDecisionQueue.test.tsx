@@ -2,6 +2,7 @@ import '@testing-library/jest-dom/vitest'
 import type { AssistantInflightItem, PendingDecisionItem } from '@openclaude/protocol/browser'
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { getOrCreatePendingDecisionsHub } from '../../hooks/usePendingDecisionsHub'
 import { useAssistantPendingDecisions } from '../../hooks/useAssistantPendingDecisions'
 import { createMemoryAuthSession } from '../../lib/authSession'
 import { AssistantConfirmationBanner } from './AssistantConfirmationBanner'
@@ -67,6 +68,18 @@ afterEach(() => {
 })
 
 describe('个人助理项目待确认', () => {
+  it('上次的高风险列表不能从输入框横幅绕过同步失败保护', () => {
+    const retrySync = vi.fn()
+    const resolve = vi.fn()
+    render(<AssistantConfirmationBanner items={[]} pendingDecisions={[high, handoff]}
+      retrySync={retrySync} resolvePendingDecision={resolve} resolveConfirmation={resolve} />)
+    const bar = within(screen.getByTestId('assistant-confirmation-banner'))
+    expect(bar.getAllByRole('button')).toHaveLength(1)
+    fireEvent.click(bar.getByRole('button', { name: '重新同步' }))
+    expect(retrySync).toHaveBeenCalledOnce()
+    expect(resolve).not.toHaveBeenCalled()
+  })
+
   it('默认保留原入口；显式有队列时仅移走普通任务，强风险、接管、权限、外写及预算仍即时展示', () => {
     const props = {
       items: [],
@@ -265,6 +278,27 @@ describe('个人助理项目待确认', () => {
     )
     expect(screen.queryByRole('button', { name: '批准' })).toBeNull()
     expect(posts).toHaveLength(1)
+  })
+
+  it('503 保留上次确认内容但暂停批准和退回，重试成功恢复；初次 503 不得被当作空队列', async () => {
+    const { auth, fetcher, posts } = setup([a])
+    const unavailable = () => new Response(null, { status: 503 })
+    fetcher.mockResolvedValueOnce(unavailable())
+    render(<AssistantDecisionQueue auth={auth} />)
+    expect(await screen.findByText('项目待确认暂时无法同步')).toBeVisible()
+    fireEvent.click(screen.getByRole('button', { name: '重试' }))
+    await openFirst()
+    fetcher.mockResolvedValueOnce(unavailable())
+    await act(async () => {
+      await getOrCreatePendingDecisionsHub(auth).controller.refresh({ force: true })
+    })
+    expect(screen.getByText('项目待确认暂时无法同步')).toBeVisible()
+    expect(screen.getByText(a.summary)).toBeVisible()
+    expect(screen.getByRole('button', { name: '批准' })).toBeDisabled()
+    expect(screen.getByRole('button', { name: '退回' })).toBeDisabled()
+    fireEvent.click(screen.getByRole('button', { name: '重试' }))
+    await waitFor(() => expect(screen.getByRole('button', { name: '批准' })).toBeEnabled())
+    expect(posts).toHaveLength(0)
   })
 
   it('项目来源不可用时保留重试入口，重试成功后显示真实队列', async () => {

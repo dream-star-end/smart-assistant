@@ -88,6 +88,50 @@ describe('CronScheduler.runJobNow & HTTP /api/cron/:id/run(s)', () => {
     rmSync(TEST_HOME, { recursive: true, force: true })
   })
 
+  it('preflights inherited and explicit background routes before saving; rejected edits leave the stored plan intact', async () => {
+    writeFileSync(paths.agentsYaml, 'agents:\n  - id: main\n    model: antigravity-gemini-4-neon\nroutes: []\ndefault: main\n')
+    const scheduler = new CronScheduler(
+      { defaults: { model: 'glm-5.2' } } as any, {} as any, () => assert.fail('unexpected delivery'),
+      async () => ({ kind: 'injected' }),
+    )
+    const { host, responses } = makeHost(scheduler)
+    const base = { schedule: '0 8 * * 1', agent: 'main', prompt: 'weekly report', oneshot: false }
+    const request = (data: Record<string, unknown>) => ({
+      ...host,
+      stampCronProject: async () => ({ projectMode: 'follow_session' as const, boardProjectId: null }),
+      readBody: async () => JSON.stringify(data),
+    }) as CronTaskWebhookHost
+    try {
+      const before = await scheduler.listJobs()
+      await handleCronApi.call(request(base), { method: 'POST' } as any, {} as any)
+      assert.equal(responses[0].status, 400)
+      assert.match(responses[0].body.error, /CRON_ENGINE_ROUTE_REQUIRED/)
+      await assert.rejects(scheduler.addJob({ ...base, id: 'missing', agent: 'missing' }), /CRON_AGENT_NOT_FOUND/)
+      assert.deepEqual(await scheduler.listJobs(), before)
+      const id = 'weekly-route'
+      await scheduler.addJob({ ...base, id, model: 'glm-5.2', enabled: true })
+      await handleCronItem.call(request({ model: '', schedule: '0 10 * * 1' }), { method: 'PUT' } as any, {} as any, id)
+      assert.equal(responses[1].status, 400)
+      assert.match(responses[1].body.error, /CRON_ENGINE_ROUTE_REQUIRED/)
+      const saved = (await scheduler.listJobs()).find(j => j.id === id)!
+      assert.equal(saved.model, 'glm-5.2')
+      assert.equal(saved.schedule, base.schedule)
+      await scheduler.updateJob(id, { enabled: false, model: '' })
+      await assert.rejects(scheduler.updateJob(id, { enabled: true }), /CRON_ENGINE_ROUTE_REQUIRED/)
+      assert.equal((await scheduler.listJobs()).find(j => j.id === id)!.enabled, false)
+      assert.equal(await scheduler.updateJob(id, { enabled: true, model: 'glm-5.2' }), true)
+      await assert.rejects(scheduler.updateJob(id, { model: 'antigravity-gemini-4-neon' }), /CRON_ENGINE_ROUTE_REQUIRED/)
+      assert.equal(await scheduler.updateJob(id, {
+        resume: 'origin-session', sourceSessionKey: 'agent:main:webchat:dm:origin', model: '',
+      }), true)
+      await assert.rejects(scheduler.updateJob(id, { resume: 'isolated' }), /CRON_ENGINE_ROUTE_REQUIRED/)
+      assert.deepEqual(await scheduler.listJobRuns(id), [])
+    } finally {
+      await scheduler.removeJob('weekly-route')
+      scheduler.stop()
+    }
+  })
+
   it('change-only projects: real persisted scheduler skips stable states, checks time edges and never hides source failures', async () => {
     const { AssistantOffice } = await import('../assistant/office.js')
     const { AssistantCallbackInbox } = await import('../assistant/callbackInbox.js')
