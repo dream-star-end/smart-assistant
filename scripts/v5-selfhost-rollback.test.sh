@@ -13,6 +13,9 @@ bad() { fail=$((fail + 1)); echo "FAIL $*"; }
 
 BASE="$(mktemp -d "${TMPDIR:-/tmp}/v5-selfhost-rollback.XXXXXX")"
 trap 'rm -rf "$BASE"' EXIT
+source "$DIR/lib/deploy-selfhost-source.sh"
+deploy_selfhost_expand_source "$DEPLOY" >"$BASE/deploy-expanded.sh"
+DEPLOY="$BASE/deploy-expanded.sh"
 mkdir -p "$BASE/bin"
 # 假 sudo:只认 `sudo -u postgres psql ... -tAc <sql>`,打印 $C/applied.txt(schema_migrations)。
 cat >"$BASE/bin/sudo" <<'SH'

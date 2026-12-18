@@ -1,9 +1,7 @@
 {
   "limit": 3000,
   "slack": 0,
-  "files": {
-    "scripts/deploy-v5-selfhost.sh": 3135
-  },
+  "files": {},
   "cssFiles": {},
   "yellowZoneLimit": 2000,
   "yellowZoneSlack": 0,
@@ -226,7 +224,7 @@
     "packages/web-react/src/components/manage/SkillEditor.tsx": 1247,
     "packages/web-react/src/components/manage/SkillOptPanel.tsx": 1471,
     "packages/web-react/src/components/palette/paletteModel.ts": 957,
-    "packages/web-react/src/components/project/ProjectHome.tsx": 1152,
+    "packages/web-react/src/components/project/ProjectHome.tsx": 1079,
     "packages/web-react/src/components/settings/ApiAccessTab.tsx": 979,
     "packages/web-react/src/components/settings/ApiKeysSection.tsx": 940,
     "packages/web-react/src/components/settings/KnowledgePlanetAutomationPanel.tsx": 1100,

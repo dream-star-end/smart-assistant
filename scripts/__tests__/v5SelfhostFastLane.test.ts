@@ -27,6 +27,7 @@ const LEASE_CLI = join(REPO_ROOT, 'scripts/oc-lease.sh')
 const LEASE_LIB = join(REPO_ROOT, 'scripts/v5-lease-lib.sh')
 const LEASE_WORKER = join(REPO_ROOT, 'scripts/v5-lease-worker.sh')
 const RECEIPTS_LIB = join(REPO_ROOT, 'scripts/lib/v5-selfhost-gate-receipts.sh')
+import { readDeploySelfhostSourceSync } from '../lib/deploySelfhostSource.ts'
 const DEPLOY_SCRIPT = join(REPO_ROOT, 'scripts/deploy-v5-selfhost.sh')
 
 const q = (s: string) => `'${s.replaceAll("'", "'\\''")}'`
@@ -579,7 +580,7 @@ describe('4. Fast Lane deterministic smoke (skips external LLM canary) & Full La
     assert.ok(addr && typeof addr === 'object')
     const port = addr.port
 
-    const deploySrc = readFileSync(DEPLOY_SCRIPT, 'utf8')
+    const deploySrc = readDeploySelfhostSourceSync(REPO_ROOT)
     const lanePolicySrc = readFileSync(LANE_POLICY_LIB, 'utf8')
     const masterSrc = readFileSync(
       join(REPO_ROOT, 'scripts/v5-selfhost-master-release-lib.sh'),
@@ -726,7 +727,7 @@ describe('4. Fast Lane deterministic smoke (skips external LLM canary) & Full La
   })
 
   test('deploy-v5-selfhost.sh defaults graceful drain on and wraps CI gate for Fast Lane (v5-selfhost-*.yml retired by OCV5-1165)', () => {
-    const deploySrc = readFileSync(DEPLOY_SCRIPT, 'utf8')
+    const deploySrc = readDeploySelfhostSourceSync(REPO_ROOT)
     assert.match(deploySrc, /export SELFHOST_GRACEFUL_DRAIN="\$\{SELFHOST_GRACEFUL_DRAIN:-1\}"/)
     assert.match(
       deploySrc,

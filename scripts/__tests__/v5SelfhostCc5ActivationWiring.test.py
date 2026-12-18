@@ -9,14 +9,17 @@ import os
 from pathlib import Path
 import re
 import subprocess
+import sys
 import tempfile
 import unittest
 
 ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / 'scripts/lib'))
+from deploySelfhostSource import read_deploy_selfhost_source
 
 
 def function(path, name):
-    source = (ROOT / path).read_text()
+    source = read_deploy_selfhost_source(ROOT) if path == 'scripts/deploy-v5-selfhost.sh' else (ROOT / path).read_text()
     match = re.search(r'^' + name + r'\(\) \{.*?^\}(?=\n(?:\n|$))', source, re.M | re.S)
     if not match:
         raise AssertionError('production function missing: ' + name)

@@ -71,7 +71,8 @@ test("continuation must stay in the first turn's session with a new message id",
   assert.throws(() => assertSameSession(a, { peer: { id: "p1" }, clientMessageId: "m1" }));
   assert.throws(() => assertSameSession({ peer: {} }, { peer: {}, clientMessageId: "m2" }));
 });
-const deploy = readFileSync(new URL("../deploy-v5-selfhost.sh", import.meta.url), "utf8");
+import { readDeploySelfhostSourceSync } from "../lib/deploySelfhostSource.ts";
+const deploy = readDeploySelfhostSourceSync(fileURLToPath(new URL("../..", import.meta.url)));
 const diagnostics = readFileSync(new URL("../lib/v5-selfhost-diagnostics.sh", import.meta.url), "utf8");
 function shellFunction(name: string) {
   const source = name === "cmd_smoke" ? diagnostics : deploy;
