@@ -1047,6 +1047,17 @@ if PGHOST=127.0.0.1 PGPORT=55432 PGUSER=test PGPASSWORD=test PGDATABASE=openclau
   ) && pass "OCV5-1022 (real PG): excludes terminal rfj & dead unknown rab zombies while preserving strict blocks for active/non-terminal rows" \
     || fail "OCV5-1022 (real PG): preflight-idle zombie exclusion or strict protection check failed"
 
+  (
+    unset __OC_SELFHOST_DUAL_SLOT_LIB_LOADED
+    source "$ROOT/scripts/v5-selfhost-dual-slot-lib.sh"
+    PG_DB="$ZOMBIE_DB"
+    psql_as_postgres() {
+      PGHOST=127.0.0.1 PGPORT=55432 PGUSER=test PGPASSWORD=test psql -X -v ON_ERROR_STOP=1 "$@"
+    }
+    source "$ROOT/scripts/__tests__/fixtures/selfhost-fenced-accounting.sh"
+  ) && pass "OCV5-1380 (real PG): only verified, removed, fenced manual handoffs are accounting-only" \
+    || fail "OCV5-1380 (real PG): accounting and execution isolation"
+
   PGHOST=127.0.0.1 PGPORT=55432 PGUSER=test PGPASSWORD=test PGDATABASE=openclaude_test \
     psql -X -v ON_ERROR_STOP=1 -q -c "DROP DATABASE \"$ZOMBIE_DB\";"
 fi
