@@ -29,6 +29,18 @@ def png():
 
 
 class Frames(unittest.TestCase):
+    def test_queue_requires_two_focus_samples_and_evicts_stale_frames(self):
+        from cast_sdk import Buffer
+        q=Buffer(4)
+        q.add((b'old',0),0)
+        self.assertEqual(q.confirm(.1),[])
+        for i in range(6):
+            q.add((bytes([i]),i),.2+i*.1)
+        self.assertEqual([n for _,n in q.confirm(.9)],[2,3,4,5])
+        self.assertEqual(q.bytes,0)
+        q.add((b'lost',0),1)
+        self.assertFalse(q.confirm(3))
+
     def test_fragmentation_and_focus_trailer(self):
         data=png()
         d=Decoder()
@@ -145,6 +157,21 @@ class Bridge(unittest.TestCase):
                 cast_sdk.connect_info(job)
         with self.assertRaises(_Stop):
             cast_sdk.guarded('name.pkg;reboot')
+
+    def test_motion_frames_not_seen_cannot_control_and_outdated_taps_are_blocked(self):
+        s=Live(self.s.job,Options(self.folder,60,True,(),'',True,12))
+        for i in range(10):
+            s.publish(bytes([i]),(82,90))
+        self.assertEqual(s.request('/frame',dict(after=0))[1],10)
+        self.assertFalse(s.valid(9))
+        s.publish(b'x',(82,90))
+        self.assertFalse(s.valid(10))
+        for _ in range(30):
+            s.publish(b'x',(82,90))
+        self.assertLessEqual(len(s.frames),12)
+        s.fail(_Stop('stream_focus_lost'))
+        self.assertFalse(s.frames)
+        self.assertEqual(s.request('/frame',dict(after=0))[0],410)
 
     def test_input_requires_fresh_shown_frame(self):
         s=self.s
