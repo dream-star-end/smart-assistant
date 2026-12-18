@@ -15,10 +15,13 @@ const kinds = {
   "android-device": "Android 专属设备", "harmony-device": "鸿蒙专属设备",
 } as const;
 
-export function poolBrief(ids: PoolTarget[], parallel: 1 | 2, goal: string, requireKvm = true, mode: PoolMode = "batch", fast = false) {
+export function poolBrief(ids: PoolTarget[], parallel: 1 | 2, goal: string, requireKvm = true, mode: PoolMode = "batch", fast = false, rtc = false, visual = false) {
   const live = mode !== "batch";
   if (live && (ids.length !== 1 || ids[0] !== "android-avd" || parallel !== 1 || !requireKvm)) {
     throw Error("实时串流需要独占一个 KVM 模拟器");
+  }
+  if (rtc && !live || visual && (ids.length !== 1 || ids[0] !== "android-avd" || !requireKvm || parallel !== 1)) {
+    throw Error("请指定独占的 KVM 模拟器");
   }
   const selected = poolTargets.filter(t => ids.includes(t.id)).map(t => t.label + "（" + t.detail + "）");
   return [
@@ -31,6 +34,8 @@ export function poolBrief(ids: PoolTarget[], parallel: 1 | 2, goal: string, requ
       : "Android AVD 可按节点已有配置运行，不要求硬件加速。没有运行证据时不得声称使用 KVM。"),
     ids.includes("android-avd") && "不得给日常会话容器提权或透传设备，不修改宿主权限。",
     live && "仅在我授权查看画面后，使用 device_pool run --require-kvm --live-dir 指定本次私有目录。独立运行 preview 子命令，仅监听回环，走从简内置预览；禁止公开调试端口或转发 ADB。不得擅自留存画面。",
+    rtc && "查看器使用 preview --webrtc，显式切至 WebRTC 只读视频，确认浏览器收到视频且实际解码。禁止外部 STUN/TURN 或发布端口；不可达则明确显示退回原图，不把回退当作 WebRTC 成功。",
+    visual && "AI 视觉回归：先获取本地批准的基准图和区域、阈值、安装与采集授权。使用 checkloop/visual.py 冻结副本和基准，device_pool run --capture 在同一规格独立冷启动两次。用原始 PNG 而非视频帧比较。复现后先诊断，修复获准才在副本生成候选，重编译、验签后双次复验；不修改原工程、不放宽阈值。",
     live && fast && "仅在支持 SDK 取帧的授权隔离节点加 --sdk-stream --stream-fps 24。报告真实动态帧率、重复帧及阻塞，不以目标帧率冒充实测。",
     mode === "explore" && "AI 自主探索：根据目标生成绑定 APK 的 clarvy.explore/1 范围，明确按钮白名单、目标、失败标志与步数上限。先展示范围和计划摘要，获准后传 --explore --plan 与 --plan-digest，由本人在串流页启动一次。按当前控件树动态选路，禁止手动接管、敏感操作和自行扩大范围。分别报告覆盖、未达目标和阻塞。",
     mode === "watch" && "实时只看：不授予操作权限，禁止触控或执行计划。",

@@ -23,6 +23,7 @@
         <span id="stats">等待画面</span>
       </div>
       <div class="stage">
+        <video id="video" aria-label="WebRTC 只读视频" muted playsinline autoplay hidden></video>
         <canvas id="screen" aria-label="模拟器画面，接管后可点按或滑动" hidden></canvas>
         <p id="mask">正在连接模拟器…</p>
       </div>
@@ -31,6 +32,10 @@
       </div>
     </section>
     <aside>
+      <section class="panel" id="rtcPanel" hidden>
+        <div class="line"><h2>视频传输</h2><button id="rtc">WebRTC 观看</button></div>
+        <p id="rtcNotice">仅观看 · 无音频 · 不使用外部中继</p>
+      </section>
       <section class="panel">
         <div class="line">
           <h2>手动控制</h2>

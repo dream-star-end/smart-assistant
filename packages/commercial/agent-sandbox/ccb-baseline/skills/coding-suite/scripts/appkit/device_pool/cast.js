@@ -13,6 +13,72 @@
   let frame = 0, after = 0, received = 0, samples = [], drag = null;
   let manual = false, busy = false, started = false, stopping = false, revision = 0, consumed = 0;
   let planKey = "", runMessage = "", pendingFrame;
+  let rtc=null;
+  const video=$("video");
+  const toggle=$("rtc");
+  function stopVideo(message="") {
+    if(!rtc)return;
+    const old=rtc;
+    rtc=null;
+    clearInterval(old.timer);
+    old.pc.close();
+    if(video.srcObject)video.srcObject.getTracks().forEach(t=>t.stop());
+    video.srcObject=null;
+    video.hidden=true;
+    toggle.textContent="WebRTC 观看";
+    $("rtcNotice").textContent=message;
+    void api("/rtc",{op:"close",peer:old.peer},8500).catch(()=>{});
+    clearView("正在重新核验原图…");
+  }
+  async function startVideo(){
+    if(rtc||ended||paused||busy||drag||stopping||!status?.rtc||!current())return;
+    if(!window.RTCPeerConnection || !video.requestVideoFrameCallback){
+      $("rtcNotice").textContent="当前浏览器不支持 WebRTC 画面核验，保留原图。";
+      return;
+    }
+    const peer=Array.from(crypto.getRandomValues(new Uint8Array(16)),n=>n.toString(16).padStart(2,"0")).join("");
+    const pc=new RTCPeerConnection({iceServers:[],bundlePolicy:"max-bundle"});
+    const run=rtc={peer,pc,until:performance.now()+17500,count:0};
+    clearView("建立 WebRTC 视频连接…");
+    toggle.textContent="返回原图";
+    $("rtcNotice").textContent="视频仅用于观看。操作或检查像素前请返回原图。";
+    const fail=()=>{if(rtc===run)stopVideo("视频不可达或已中断，已返回原图。");};
+    run.timer=setInterval(()=>{if(performance.now()>run.until)fail();},400);
+    pc.onconnectionstatechange=()=>{
+      if(["failed","disconnected","closed"].includes(pc.connectionState))fail();
+    };
+    pc.ontrack=ev=>{
+      if(rtc!==run||ev.track.kind!=="video")return;
+      video.srcObject=new MediaStream([ev.track]);
+      ev.track.onended=fail;
+      const onFrame=(now)=>{
+        if(rtc!==run)return;
+        if(pc.connectionState==="connected"&&video.videoWidth>0){
+          run.until=now+6000;
+          video.hidden=false;
+          $("mask").hidden=true;
+          $("state").textContent="WebRTC 视频";
+          $("state").classList.add("ready");
+          $("stats").textContent=video.videoWidth+" × "+video.videoHeight+" · 只读";
+          $("frame").textContent="视频帧 "+(++run.count);
+        }
+        video.requestVideoFrameCallback(onFrame);
+      };
+      video.requestVideoFrameCallback(onFrame);
+      video.play().catch(fail);
+    };
+    try{
+      pc.addTransceiver("video",{direction:"recvonly"});
+      const offer=await pc.createOffer();
+      await pc.setLocalDescription(offer);
+      if(rtc!==run)return;
+      const result=await api("/rtc",{offer:offer.sdp,peer},16200);
+      if(rtc!==run)return;
+      if(result.code!==200||!result.data?.answer)throw Error();
+      await pc.setRemoteDescription({type:"answer",sdp:result.data.answer});
+    }catch{fail();}
+  }
+  toggle.onclick=()=>{if(rtc)stopVideo();else startVideo().catch(()=>stopVideo("视频连接失败，已返回原图。"));};
   const current = () => frame > 0 && performance.now() - received < 6000;
   const fresh = () => current() && frame !== consumed && !status?.busy;
   const canTake = () => fresh() && status?.control && status.state !== "running" && !runMessage;
@@ -40,7 +106,7 @@
         if (blob.size > 4194304) throw Error();
         return {code:200, id, image:await createImageBitmap(blob)};
       }
-      return {code:200, data:path === "/status" ? await r.json() : null};
+      return {code:200, data:path === "/status" || path === "/rtc" ? await r.json() : null};
     } finally {
       clearTimeout(timer);
       if (pendingFrame === abort) pendingFrame = null;
@@ -58,11 +124,13 @@
     $("review").checked = false;
   }
   function controls() {
+    toggle.disabled=!rtc&&(!current()||busy||!!drag||stopping||paused);
+    $("rtcPanel").hidden=!status?.rtc;
     $("screen").classList.toggle("armed", !!canSend());
     $("control").disabled = busy || !canTake();
     $("control").setAttribute("aria-pressed", String(manual));
     $("control").textContent = manual ? "退出接管" : "接管操作";
-    $("mode").textContent = manual ? "手动接管" : status?.state === "running" ? "AI 操作中" : "只读";
+    $("mode").textContent = rtc ? "视频只读" : manual ? "手动接管" : status?.state === "running" ? "AI 操作中" : "只读";
     $("mode").classList.toggle("active", manual);
     $("guide").textContent = status && !status.control ? "此会话未授权手动操作。" :
       manual ? "在画面上点按、拖动，或使用下方按键。" : "接管后可直接在画面上点按或拖动。";
@@ -87,6 +155,7 @@
     controls();
   }
   function reset(message) {
+    if(rtc)stopVideo();
     status = null;
     planKey = "";
     $("plan").replaceChildren();
@@ -176,7 +245,7 @@
   }
   async function watchFrames() {
     while (!ended) {
-      if (!status || status.state === "waiting" || paused || stopping || drag || busy) {
+      if (rtc || !status || status.state === "waiting" || paused || stopping || drag || busy) {
         await sleep(100);
         continue;
       }
