@@ -146,6 +146,8 @@ export type FollowBottomControllerRef = {
   jumpToBottom?: (el: ScrollerGeometryTarget) => void;
   scrollToBottom?: (el: ScrollerGeometryTarget) => void;
   correctTo?: (el: ScrollerGeometryTarget, nextTop: number) => void;
+  isInteracting?: () => boolean;
+  onInputIdle?: (listener: () => void) => () => void;
   /** Consume a leftover keyboard/wheel mark. Does not clear fences. */
   releaseUserIntent?: () => void;
 };
@@ -188,6 +190,8 @@ export type MessageListProps = {
   /** Main chat uses result-first presentation; diagnostics may retain raw rows. */
   processDisclosure?: boolean;
   messages: ChatMessage[];
+  /** The live socket publishes immutable rows and a new array on changes. */
+  immutableMessages?: boolean;
   sending: boolean;
   /** Active browser turn's live token display; estimates are explicitly marked. */
   liveTurnUsage?: { clientMessageId: string; usage: LiveTurnTokenUsageSnapshot };

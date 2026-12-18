@@ -8,6 +8,7 @@ import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import tailwindcss from "@tailwindcss/vite";
 import { build as viteBuild } from "vite";
+import { checkLongChatScroll } from "./helpers/longChatScroll.mjs";
 import { startPreviewServer } from "./process-disclosure-app-server.mjs";
 import { BOARD_SESSION } from "./process-disclosure-story.mjs";
 import { createSourceMutationPlugin, MODULE_FAMILIES } from "./helpers/sourceBundle.mjs";
@@ -151,6 +152,13 @@ test("INC-20260923-QUEUE-ABOVE-COMPOSER: real App queues, edits and stops before
   let browser;
   try{
     browser=await chromium.launch({executablePath:resolveBrowserExecutable(),headless:true,args:["--no-sandbox"]});
+    if (!mode) for (const width of [1280, 390]) await t.test(
+      `OCV5-1383: ${width}px keeps the reading row on first scroll and history prepend`,
+      async () => {
+        scenario = { inbound: [], stops: [], terminal: false, afterTerminal: [], seq: 0 };
+        await checkLongChatScroll({ browser, preview, width, until });
+      },
+    );
     if (!mode) for (const width of [1280, 390]) await t.test(
       `OCV5-1379: ${width}px sends jump only with the new row, never to the old tail or a queued row`,
       async () => {

@@ -1,0 +1,131 @@
+import { act, renderHook } from "@testing-library/react";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { createStickToBottomController } from "../../../lib/chat/stickToBottom";
+import { UserUpwardPagingController } from "../../../lib/chat/tapePaging";
+import type { ChatMessage } from "../../../lib/chat/model";
+import { createPaintGeometry } from "./paintGeometry";
+import { useScrollerPagingAndExpandEffect } from "./viewportScrollEffects";
+import { isStreamingAppend, subscribeWhileReading } from "../../../lib/chat/readingSubscription";
+
+afterEach(() => { vi.useRealTimers(); });
+
+describe("long chat reading (OCV5-1383)", () => {
+  it("waits for direct manipulation AND momentum, then rechecks the current position once", () => {
+    const stick = createStickToBottomController();
+    const scrollParent = document.createElement("div");
+    const expandLocalWindow = vi.fn();
+    const params = {
+      scrollParent, expandLocalWindow, processPaging: new UserUpwardPagingController(),
+      paintGeometry: createPaintGeometry(new Map()), followBottomRef: stick.canRestick,
+      liveUnitsHoldRef: { current: null }, viewportPreserveLockRef: { current: false },
+    };
+    const { unmount } = renderHook(() => useScrollerPagingAndExpandEffect(params));
+    const scroll = (top: number) => {
+      scrollParent.scrollTop = top;
+      scrollParent.dispatchEvent(new Event("scroll"));
+    };
+    stick.beginDirectManipulation();
+    scroll(120);
+    scroll(42);
+    stick.beginWheelFence();
+    stick.endDirectManipulation();
+    expect(expandLocalWindow).not.toHaveBeenCalled();
+    stick.endWheelFence();
+    expect(expandLocalWindow).toHaveBeenCalledTimes(1);
+    stick.beginWheelFence();
+    scroll(70);
+    scroll(300);
+    stick.endWheelFence();
+    stick.beginWheelFence();
+    scroll(0);
+    unmount();
+    stick.endWheelFence();
+    expect(expandLocalWindow).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps estimates stable and compensates only layout, not native scroll motion", () => {
+    const stick = createStickToBottomController();
+    const cache = new Map<string, number>();
+    const paint = createPaintGeometry(cache);
+    for (let i = 0; i < 10; ++i) cache.set(String(i), 43);
+    expect(paint.estimatePx).toBe(200);
+    const el = document.createElement("div");
+    el.innerHTML = '<div data-testid="timeline-short-list"></div><div data-chat-virtual-key="row"></div>';
+    document.body.appendChild(el);
+    try {
+      const prefix = el.firstElementChild as HTMLElement;
+      const row = el.lastElementChild as HTMLElement;
+      const offset = () => Number.parseFloat(prefix.style.marginBlockStart) || 0;
+      el.getBoundingClientRect = () => new DOMRect(0, 0, 300, 600);
+      prefix.getBoundingClientRect = () => new DOMRect(0, -el.scrollTop, 300, 1030 + offset());
+      row.getBoundingClientRect = () => new DOMRect(0, 1030 + offset() - el.scrollTop, 300, 200);
+      stick.following.current = false;
+      stick.beginWheelFence();
+      el.scrollTop = 930;
+      paint.preserve(el, { key: "row", top: 0, scrollTop: 1000, scrollHeight: 2000, dataIndex: null }, stick.canRestick);
+      expect(offset()).toBe(-30);
+      expect(el.scrollTop).toBe(930);
+      expect(paint.logicalTop(el)).toBe(960);
+      el.scrollTop = 890;
+      stick.endWheelFence();
+      paint.settle(el, stick.canRestick);
+      expect(offset()).toBe(0);
+      expect(row.getBoundingClientRect().top).toBe(110);
+    } finally {
+      el.remove();
+    }
+  });
+
+  it("batches only body appends, flushes at idle or the time bound and never delays terminal/permission rows", () => {
+    vi.useFakeTimers();
+    const stick = createStickToBottomController();
+    stick.following.current = false;
+    const prompt: ChatMessage = { id: "u", role: "user", text: "Q", ts: 1 };
+    const rows = (text: string): ChatMessage[] => [prompt, { id: "a", role: "assistant", text, ts: 2, completedAt: 3 }];
+    const session = { messages: rows("a"), _sendingInFlight: true };
+    const snap = { sessions: new Map([["session", session]]), metaVersion: 0 };
+    const probe = { current: {
+      id: "session", reading: stick.canRestick.isInteracting, onIdle: stick.canRestick.onInputIdle,
+    } };
+    const publish = vi.fn();
+    const listener = { current: () => {} };
+    const detach = subscribeWhileReading({
+      getSnapshot: () => snap,
+      subscribe(cb) { listener.current = cb; return () => { listener.current = () => {}; }; },
+    }, probe, publish);
+    const send = (text: string) => {
+      session.messages = rows(text);
+      listener.current();
+    };
+    stick.beginWheelFence();
+    send("ab");
+    act(() => vi.advanceTimersByTime(300));
+    send("abc");
+    expect(publish).not.toHaveBeenCalled();
+    act(() => vi.advanceTimersByTime(160));
+    expect(publish).toHaveBeenCalledTimes(1);
+    send("abcd");
+    stick.endWheelFence();
+    expect(publish).toHaveBeenCalledTimes(2);
+    stick.beginWheelFence();
+    send("abcde");
+    session.messages = [...rows("abcdef"), { id: "p", role: "permission", ts: 3, text: "permission" }];
+    listener.current();
+    expect(publish).toHaveBeenCalledTimes(3);
+    send("abcdefg");
+    snap.metaVersion++;
+    send("abcdefgh");
+    expect(publish).toHaveBeenCalledTimes(5);
+    session._sendingInFlight = false;
+    send("abcdefghi");
+    expect(publish).toHaveBeenCalledTimes(6);
+    expect(isStreamingAppend(rows("a"), [{ ...prompt }, ...rows("ab").slice(1)])).toBe(false);
+    expect(isStreamingAppend(rows("a"), [prompt, { ...rows("ab")[1]!, _completed: true }])).toBe(false);
+    session._sendingInFlight = true;
+    send("abcdefghij");
+    detach();
+    stick.endWheelFence();
+    expect(publish).toHaveBeenCalledTimes(6);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+});
