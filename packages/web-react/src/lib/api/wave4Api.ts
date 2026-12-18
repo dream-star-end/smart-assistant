@@ -4,9 +4,7 @@
  * 严格保持仅由 React.lazy 懒加载组件引用，不进入首屏静态 modulepreload 闭包（first-screen-budget）。
  * 覆盖 4 组后端契约：
  *   1. Office 零轮次预览：GET /api/file/office-preview & /api/file/office-preview/page
- *   2. 科研文献库批量导入与原文 Span 溯源：
- *      GET /api/me/research/library?projectId=
- *      POST /api/me/research/library/import-ids
+ *   2. 科研引用原文 Span 溯源：
  *      GET /api/me/research/library/:docId/span/:spanId
  *   3. 统一「待拍板」聚合收件箱：
  *      GET /api/me/pending-decisions
@@ -16,7 +14,7 @@
  */
 import { SWARM_PLAYBOOK_CATALOG, type SwarmPlaybookCategory, type SwarmPlaybookId } from "@openclaude/protocol/swarmPlaybookCatalog";
 import type { SwarmMemberSnapshot } from "@openclaude/protocol/swarmTypes";
-import type { AuthSession, ResearchLibraryDoc, ResearchLibraryUploadResult } from "../types";
+import type { AuthSession } from "../types";
 import { ApiError, bearerHeaders, callWithRefresh, jsonOrThrow } from "./http";
 
 // ── 1. Office 零轮次预览 ────────────────────────────────────────────────────
@@ -156,7 +154,7 @@ export async function fetchOfficePreviewPageBlob(
   return res.blob();
 }
 
-// ── 2. 科研文献库批量导入与原文 Span 溯源 ───────────────────────────────────
+// ── 2. 科研引用原文 Span 溯源 ───────────────────────────────────────────────
 
 export interface ResearchAuthor {
   name: string;
@@ -178,43 +176,6 @@ export interface ResearchSourceRecord {
   lang?: "zh" | "en" | "other";
   retracted?: boolean | null;
   identifiersVerified?: boolean;
-}
-
-export interface BatchImportItemResult {
-  dedupeKey: string;
-  raw: string;
-  docId: string;
-  title: string | null;
-  spanCount: number;
-  source: "crossref" | "arxiv" | "bibtex";
-  bibliographicResolved: boolean;
-  fulltextVerified: boolean;
-  verified: boolean;
-  resolvedSource?: ResearchSourceRecord;
-  userSuppliedTextUnverified?: boolean;
-  projectId?: string;
-}
-
-export interface BatchImportDuplicate {
-  dedupeKey: string;
-  raw: string;
-  reason: "duplicate_in_batch" | "already_in_library";
-  existingDocId?: string;
-}
-
-export interface BatchImportFailure {
-  dedupeKey: string;
-  raw: string;
-  reason: string;
-}
-
-export interface BatchImportOutcome {
-  ok: true;
-  totalSubmitted: number;
-  imported: BatchImportItemResult[];
-  duplicates: BatchImportDuplicate[];
-  failed: BatchImportFailure[];
-  projectId?: string;
 }
 
 export type SpanPageSource = "explicit" | "section" | "formfeed" | "estimated";
@@ -244,98 +205,6 @@ export interface LocatedSpan {
   beforeSpans: ContextSpanSnippet[];
   afterSpans: ContextSpanSnippet[];
   verifiedSource?: ResearchSourceRecord;
-}
-
-export function buildResearchImportPayload(
-  input: string,
-  projectId?: string,
-): { identifiers?: string[]; bibtex?: string; rawText?: string; projectId?: string } {
-  const trimmed = input.trim();
-  const base = projectId ? { projectId } : {};
-  if (!trimmed) return base;
-  if (/@[A-Za-z]+\s*[{(]/.test(trimmed)) {
-    return { ...base, bibtex: trimmed };
-  }
-  const lines = trimmed
-    .split(/[\r\n,;]+/)
-    .map((s) => s.trim())
-    .filter(Boolean);
-  if (lines.length > 0 && lines.every((l) => l.length <= 200)) {
-    return { ...base, identifiers: lines };
-  }
-  return { ...base, rawText: trimmed };
-}
-
-export async function listProjectResearchLibrary(
-  auth: AuthSession,
-  projectId?: string,
-  signal?: AbortSignal,
-): Promise<ResearchLibraryDoc[]> {
-  const qs = projectId ? `?projectId=${encodeURIComponent(projectId)}` : "";
-  const body = await jsonOrThrow<{ documents?: ResearchLibraryDoc[] }>(
-    callWithRefresh(auth, (t) =>
-      fetch(`/api/me/research/library${qs}`, {
-        method: "GET",
-        credentials: "include",
-        headers: bearerHeaders(t),
-        signal,
-      }),
-    ),
-  );
-  return body.documents ?? [];
-}
-
-export async function uploadProjectResearchDoc(
-  auth: AuthSession,
-  file: File,
-  projectId?: string,
-): Promise<ResearchLibraryUploadResult> {
-  const params = new URLSearchParams({ filename: file.name });
-  if (projectId) params.set("projectId", projectId);
-  return jsonOrThrow<ResearchLibraryUploadResult>(
-    callWithRefresh(auth, (t) =>
-      fetch(`/api/me/research/library?${params.toString()}`, {
-        method: "POST",
-        credentials: "include",
-        headers: {
-          ...bearerHeaders(t),
-          "content-type": file.type || "application/octet-stream",
-        },
-        body: file,
-      }),
-    ),
-  );
-}
-
-export async function deleteResearchLibraryDoc(auth: AuthSession, docId: string): Promise<{ ok: boolean }> {
-  return jsonOrThrow<{ ok: boolean }>(
-    callWithRefresh(auth, (t) =>
-      fetch(`/api/me/research/library/${encodeURIComponent(docId)}`, {
-        method: "DELETE",
-        credentials: "include",
-        headers: bearerHeaders(t),
-      }),
-    ),
-  );
-}
-
-export async function importResearchIds(
-  auth: AuthSession,
-  body: { identifiers?: string[]; bibtex?: string; rawText?: string; projectId?: string },
-): Promise<BatchImportOutcome> {
-  return jsonOrThrow<BatchImportOutcome>(
-    callWithRefresh(auth, (t) =>
-      fetch("/api/me/research/library/import-ids", {
-        method: "POST",
-        credentials: "include",
-        headers: {
-          ...bearerHeaders(t),
-          "content-type": "application/json",
-        },
-        body: JSON.stringify(body),
-      }),
-    ),
-  );
 }
 
 export async function fetchResearchSpan(

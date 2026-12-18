@@ -322,6 +322,7 @@ describe('项目主页 /p/<id> 深链', () => {
     expect(parseProjectPath('/p/abc/chats')).toEqual({ projectId: 'abc', tab: 'chats' })
     expect(parseProjectPath('/p/abc/files')).toEqual({ projectId: 'abc', tab: 'files' })
     expect(parseProjectPath('/p/abc/outputs')).toEqual({ projectId: 'abc', tab: 'outputs' })
+    expect(parseProjectPath('/p/abc/research')).toBeNull()
     expect(parseProjectPath('/p/abc/overview')).toBeNull()
     expect(parseProjectPath('/p/abc/settings')).toBeNull()
     expect(parseProjectPath('/p/abc/')).toBeNull()
