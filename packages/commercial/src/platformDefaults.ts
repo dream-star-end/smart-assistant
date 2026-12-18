@@ -23,6 +23,9 @@ export const PLATFORM_DEFAULT_PROVIDER = "opencodego";
 export const PLATFORM_HIDDEN_REVIEWER_MODEL = "deepseek-v4-flash";
 export const PLATFORM_HIDDEN_REVIEWER_PROVIDER = "opencodego";
 
+// Desktop Pilot only: streaming transcription, never a chat or dictation default.
+export const PILOT_LIVE_MODEL = "gpt-live-transcribe";
+
 // Media Studio only: fixed synthesis models, not reasoning or chat fallbacks.
 export const STUDIO_OPENAI_SPEECH_MODEL = "gpt-4o-mini-tts";
 export const STUDIO_GOOGLE_AUDIO_MODELS = {
