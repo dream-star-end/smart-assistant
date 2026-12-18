@@ -1,4 +1,5 @@
 import { useState } from 'react'
+import { modelReasoningPolicy } from '@openclaude/protocol/engineModels'
 import { SwarmFamilyContext } from '../hooks/useSwarmUi'
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -1003,6 +1004,41 @@ describe('ModelSelector 窄屏贴底 sheet', () => {
       restore()
     }
   })
+})
+
+it('OCV5-1385: Gemini Helium 本地和远端入口独立，均展示四个可选档位', async () => {
+  const local = 'antigravity-gemini-helium'
+  const remote = `${local}-remote`
+  const models: PublicModel[] = [
+    { id: local, display_name: 'Gemini Helium (Antigravity)', engine: 'antigravity', placement: 'local' },
+    { id: remote, display_name: 'Gemini Helium 远端', engine: 'antigravity', placement: 'remote_pool' },
+  ]
+  const onSelect = vi.fn()
+  const onSelectEffort = vi.fn()
+  for (const id of [local, remote]) {
+    const { unmount } = render(
+      <ModelSelector
+        models={models}
+        selectedId={id}
+        onSelect={onSelect}
+        effortSupported={modelReasoningPolicy(id).supported}
+        effortActive="high"
+        onSelectEffort={onSelectEffort}
+      />,
+    )
+    openMenu(screen.getByRole('button', { name: '选择对话模型' }))
+    await screen.findAllByRole('menuitem')
+    const target = id === local ? remote : local
+    const row = document.querySelector(`[data-model-id="${target}"]`)
+    expect(row).toHaveTextContent('Gemini Helium')
+    for (const effort of ['low', 'medium', 'high', 'xhigh']) {
+      expect(document.querySelector(`[data-effort="${effort}"]`)).not.toBeNull()
+    }
+    expect(document.querySelector('[data-effort="max"]')).toBeNull()
+    fireEvent.click(row!)
+    expect(onSelect).toHaveBeenLastCalledWith(target)
+    unmount()
+  }
 })
 
 describe('ModelSelector Box Claude 走平台思考档位(OCV5-378)', () => {

@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { REMOTE_DRIVER_PROTOCOL_VERSION, type RemoteProbeSnapshot } from '@openclaude/protocol'
+import { antigravityAccountSupportsModel } from '../account-pool/antigravityPool.js'
 import { defaultRemoteCanonicalModelId } from '../account-pool/remoteBrainPool.js'
 import {
   buildDefaultDriverContextForNode,
@@ -132,4 +133,20 @@ test('buildDefaultDriverContextForNode builds antigravity box paths with QEMU bi
   assert.equal(ctx.qemuPath, '/home/box/.local/lib/antigravity-compat/usr/bin/qemu-x86_64-static')
   assert.equal(ctx.accountHome, '/home/box')
   assert.equal(ctx.profileName, 'default')
+})
+
+test('Helium admission needs all four local tiers; the remote offer binds the verified high id', () => {
+  const local = 'antigravity-gemini-helium'
+  const remote = local + '-remote'
+  const upstream = ['low', 'medium', 'high', 'xhigh'].map((level) => 'gemini-helium-' + level)
+  const directory = Object.fromEntries(upstream.map((id) => [id, { remainingFraction: 1, resetTime: null }]))
+  assert.equal(antigravityAccountSupportsModel(directory, local, Date.now()), true)
+  assert.equal(antigravityAccountSupportsModel(directory, remote, Date.now()), false)
+  const snap = sampleSnapshot(upstream)
+  for (const id of upstream) {
+    assert.equal(defaultRemoteCanonicalModelId('antigravity', id), remote)
+    assert.equal(resolveProbedUpstreamModel('antigravity', id, snap), id)
+    assert.equal(antigravityAccountSupportsModel({ ...directory, [id]: { remainingFraction: 0, resetTime: null } }, local, Date.now()), false)
+  }
+  assert.equal(resolveProbedUpstreamModel('antigravity', remote, sampleSnapshot(['gemini-4-neon-high'])), null)
 })

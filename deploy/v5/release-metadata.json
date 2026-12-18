@@ -259,7 +259,8 @@
     "20261215070000_desktop_fleet_expand",
     "20261215095530_desktop_fleet_contract",
     "20261216143000_ocp02_agent_process_journal",
-    "20261218101000_studio_workflow_graph"
+    "20261218101000_studio_workflow_graph",
+    "20261218172705_selfhost_antigravity_helium"
   ],
   "capabilities": [
     "sessions-store-pg-v1",

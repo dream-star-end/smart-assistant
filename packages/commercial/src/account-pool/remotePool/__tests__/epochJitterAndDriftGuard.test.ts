@@ -8,12 +8,15 @@ import {
   extractRemoteProbeErrorCode,
   isRemoteProbeDigestMismatchError,
   recordProductionDriverProbeFailure,
+  recordProductionDriverProbeSnapshot,
+  verifyProfileReadyForV4,
 } from '../driftCoordinator.js'
 import {
   isAntigravitySyntheticFallbackSnapshot,
   startRemoteDriverDriftScheduler,
 } from '../driftScheduler.js'
 import type { ExecuteLiveRemoteDriverProbeResult } from '../liveProbe.js'
+import { resolveProbedUpstreamModel } from '../modelResolution.js'
 import { loadRemoteDriverRegistry } from '../registry.js'
 import {
   createRemoteBrainPoolAdapter,
@@ -469,6 +472,17 @@ function createMockEpochDb(options: {
       return { rows: [{ ...profile }], rowCount: 1 } as unknown as QueryResult<any>
     }
 
+    // Additions are evidence, not a replacement for the current placement authority.
+    if (sql.startsWith('UPDATE remote_agent_profiles SET execution_manifest = jsonb_set(')) {
+      assert.match(sql, /'\{pendingModelAdditions\}'/)
+      assert.doesNotMatch(sql, /probe_snapshot|discovered_models|verified_fingerprint|ready_generation/)
+      profile.execution_manifest.pendingModelAdditions = JSON.parse(String(params[1]))
+      profile.last_probe_ok_at = new Date()
+      profile.probe_failures = 0
+      profile.last_error = null
+      return { rows: [], rowCount: 1 } as unknown as QueryResult<any>
+    }
+
     // Case 1 profile update (no drift)
     if (
       sql.startsWith('UPDATE remote_agent_profiles SET driver_id = $2') &&
@@ -862,6 +876,101 @@ test('driftScheduler ignores persistent synthetic antigravity fallback when prof
   assert.equal(db.catalogUpdateSqls.length, 0)
   assert.equal(db.epoch, 522)
   assert.ok(warnings.includes('remoteDriverDrift ignored synthetic antigravity fallback probe'))
+})
+
+function withExtraModels(previous: RemoteProbeSnapshot): RemoteProbeSnapshot {
+  return {
+    ...previous,
+    observedAt: '2026-12-18T15:47:38Z',
+    rawResponseSha256: 'b'.repeat(64),
+    models: [
+      { ...previous.models[0], upstreamModelId: 'gemini-helium-high', displayName: 'Helium' },
+      ...previous.models.slice().reverse(),
+    ],
+  }
+}
+
+test('confirmed additions refresh the verified set without granting new models or invalidating leases', async () => {
+  const previous = makeRealAntigravitySnapshot()
+  const db = createMockEpochDb({ initialSnapshot: previous })
+  const original = db.profile.verified_fingerprint
+  const next = withExtraModels(previous)
+  const observed = makeProbeResult(db, next)
+  db.profile.last_probe_ok_at = new Date(0)
+  const scheduler = startRemoteDriverDriftScheduler({
+    pool: db.pool, initialDelayMs: 600_000, suiteDigest: SUITE_DIGEST,
+    probeExecutor: async () => makeProbeResult(db, next),
+  })
+  try {
+    await scheduler.runOnce()
+    await scheduler.runOnce()
+  } finally { await scheduler.stop() }
+  assert.notEqual(observed.probeFingerprint, original)
+  assert.equal(db.profile.execution_ready, true)
+  assert.equal(db.profile.ready_generation, '25')
+  assert.equal(db.profile.verified_fingerprint, original)
+  assert.equal(db.profile.execution_manifest.latestFingerprint, original)
+  assert.deepEqual(db.profile.execution_manifest.pendingModelAdditions, {
+    fingerprint: observed.probeFingerprint,
+    upstreamModelIds: ['gemini-helium-high'],
+    observedAt: next.observedAt,
+  })
+  assert.equal(db.verificationRuns.length, 0)
+  assert.equal(db.catalogUpdateSqls.length, 0)
+  assert.equal(db.epoch, 522)
+  for (const row of db.bindings.values()) assert.equal(row.enabled, true)
+  const placed = verifyProfileReadyForV4(db.profile, observed.driverDigest, observed.coreDigest)
+  assert.ok(placed.ready)
+  assert.equal(placed.fingerprint, original)
+  assert.deepEqual(placed.snapshot, previous)
+  assert.equal(resolveProbedUpstreamModel('antigravity', 'gemini-4-neon-high', placed.snapshot), 'gemini-4-neon-high')
+  assert.equal(resolveProbedUpstreamModel('antigravity', 'gemini-helium-high', placed.snapshot), null)
+
+  // Explicit commissioning must still verify the *whole* new set before enabling it.
+  const forced = await recordProductionDriverProbeSnapshot(db.pool, {
+    profileId: PROFILE_ID, snapshot: next, policySha256: POLICY_SHA, suiteDigest: SUITE_DIGEST,
+    observedAuthEpoch: AUTH_EPOCH, forceManualRetry: true,
+  })
+  assert.equal(forced.executionReady, false)
+  assert.equal(forced.readyGeneration, '26')
+  assert.equal(db.verificationRuns[0].target_fingerprint, observed.probeFingerprint)
+  assert.equal(db.profile.execution_manifest.pendingModelAdditions, undefined)
+})
+
+test('an addition never masks removal, identity, artifact, policy or capability drift', async () => {
+  for (const drift of [
+    'removal', 'vision', 'efforts', 'default', 'thinking', 'cli', 'native', 'bridge',
+    'account', 'plan', 'auth', 'authRace', 'unhealthy', 'policy', 'bundle', 'badBaseline',
+  ]) {
+    const previous = makeRealAntigravitySnapshot()
+    const db = createMockEpochDb({ initialSnapshot: structuredClone(previous) })
+    const next = withExtraModels(previous)
+    const existing = next.models[1]
+    if (drift === 'removal') Object.assign(next, { models: [
+      ...next.models.slice(1), { ...next.models[0], upstreamModelId: 'different' }, next.models[0],
+    ].filter((m) => m.upstreamModelId !== existing.upstreamModelId) })
+    if (drift === 'vision') Object.assign(existing, { supportsVision: false })
+    if (drift === 'efforts') Object.assign(existing, { supportedEfforts: ['medium'] })
+    if (drift === 'default') Object.assign(existing, { defaultEffort: 'low' })
+    if (drift === 'thinking') Object.assign(existing, { supportsAdaptiveThinking: false })
+    if (drift === 'cli') Object.assign(next, { cliSha256: CLI_SHA_UPGRADED })
+    if (drift === 'native') Object.assign(next, { nativeSha256: CLI_SHA_UPGRADED })
+    if (drift === 'bridge') Object.assign(next, { bridgeSha256: CLI_SHA_UPGRADED })
+    if (drift === 'account') Object.assign(next, { accountHint: 'changed' })
+    if (drift === 'plan') Object.assign(next, { planType: 'changed' })
+    if (drift === 'auth') db.profile.execution_manifest.unverifiedAuthChangeWhileUnhealthy = true
+    if (drift === 'unhealthy') Object.assign(next, { authPresent: false })
+    if (drift === 'policy') db.profile.execution_manifest.policySha256 = 'f'.repeat(64)
+    if (drift === 'bundle') pinPreviousBundle(db, previous)
+    if (drift === 'badBaseline') db.profile.probe_snapshot.models[0].supportsVision = false
+    const outcome = await recordProductionDriverProbeSnapshot(db.pool, {
+      profileId: PROFILE_ID, snapshot: next, policySha256: POLICY_SHA, suiteDigest: SUITE_DIGEST,
+      observedAuthEpoch: drift === 'authRace' ? 'different' : AUTH_EPOCH,
+    })
+    assert.equal(outcome.executionReady, false, drift)
+    assert.equal(outcome.readyGeneration, '26', drift)
+    assert.equal(outcome.bundleReverification, undefined, drift)
+  }
 })
 
 function pinPreviousBundle(db: MockEpochDb, previous: RemoteProbeSnapshot) {

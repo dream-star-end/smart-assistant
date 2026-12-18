@@ -12,7 +12,8 @@ import {
  *    driverVersion, driverDigest, coreDigest, policySha256, cliVersion, cliSha256,
  *    nativeSha256, bridgeSha256, sorted semantic model descriptors)` — byte-identical to
  *    Python `compute_probe_fingerprint` (`scripts/agent-remote/core/contract.py`).
- * 2. When a probe observes a new unverified fingerprint (or auth epoch change), a SINGLE PG
+ * 2. A strict model superset can confirm the previous verified snapshot without admitting additions.
+ *    Otherwise when a probe observes a new unverified fingerprint (or auth epoch change), a SINGLE PG
  *    transaction writes `probe_snapshot`, sets `execution_ready = FALSE`, increments
  *    `ready_generation`, supersedes stale verification runs, and enqueues at most one active
  *    `remote_driver_verification_runs` row (`auto_eligible = FALSE` if `auth_epoch` changed).
@@ -122,6 +123,8 @@ export interface RecordDriverProbeInput {
   readonly snapshot: RemoteProbeSnapshot
   readonly policySha256: string
   readonly authEpoch?: string
+  /** Read before the live probe; unlike authEpoch, a comparison only, never a write. */
+  readonly observedAuthEpoch?: string | null
   readonly driverDigest?: string
   readonly coreDigest?: string
   readonly suiteDigest?: string
@@ -164,6 +167,33 @@ export async function recordDriverProbeSnapshot(
   input: RecordDriverProbeInput,
 ): Promise<RecordDriverProbeResult> {
   return recordDriverProbeSnapshotInternal(pool, input, {})
+}
+
+/** The new probe must independently prove every member of the locked, verified set.
+ * Never use the incoming fingerprint as authority, even on a repeated observation. */
+function strictlyAddedModels(
+  row: Record<string, any>,
+  current: RemoteProbeSnapshot,
+  digests: { driverDigest: string; coreDigest: string; policySha256: string },
+): string[] | null {
+  // Freshness comes from the incoming live probe, not the timestamp of the baseline.
+  const verified = verifyProfileReadyForV4(row, digests.driverDigest, digests.coreDigest, Date.now(), 0)
+  if (!verified.ready) return null
+  const previous = verified.snapshot
+  if (
+    current.models.length <= previous.models.length ||
+    current.source !== previous.source ||
+    current.accountHint !== previous.accountHint ||
+    current.planType !== previous.planType
+  ) return null
+
+  const ids = new Set(previous.models.map((m) => m.upstreamModelId))
+  const retained = current.models.filter((m) => ids.has(m.upstreamModelId))
+  if (
+    retained.length !== ids.size ||
+    computeProbeFingerprintTs({ ...current, models: retained }, digests) !== verified.fingerprint
+  ) return null
+  return current.models.filter((m) => !ids.has(m.upstreamModelId)).map((m) => m.upstreamModelId)
 }
 
 async function recordDriverProbeSnapshotInternal(
@@ -225,8 +255,46 @@ async function recordDriverProbeSnapshotInternal(
     const priorUnenqueuedAuthChange = prevManifest.unverifiedAuthChangeWhileUnhealthy === true
     const effectiveAuthChanged = authChanged || priorUnenqueuedAuthChange
 
+    // A wider upstream catalog is not a grant. Keep the original probe, discovered models,
+    // generation and authority intact so placement and lease renewal still use the verified set.
+    // Explicit commissioning (forceManualRetry) remains the path to verify the wider set.
+    if (
+      options.requireExistingCutover && !input.forceManualRetry &&
+      healthyProbe && !effectiveAuthChanged && !!prevAuthEpoch &&
+      input.observedAuthEpoch === prevAuthEpoch && effectiveAuthEpoch === prevAuthEpoch &&
+      row.status === 'active' && !row.disabled_by && row.execution_ready === true &&
+      fingerprint !== row.verified_fingerprint && prevObservedFp === row.verified_fingerprint &&
+      prevManifest.verifiedFingerprint === row.verified_fingerprint &&
+      prevManifest.driverDigest === driverDigest && prevManifest.coreDigest === coreDigest &&
+      prevManifest.policySha256 === input.policySha256
+    ) {
+      const added = strictlyAddedModels(row, snapshot, {
+        driverDigest, coreDigest, policySha256: input.policySha256,
+      })
+      if (added) {
+        await client.query(
+          `UPDATE remote_agent_profiles
+              SET execution_manifest = jsonb_set(execution_manifest, '{pendingModelAdditions}', $2::jsonb),
+                  last_probe_ok_at = NOW(), probe_failures = 0, last_error = NULL, updated_at = NOW()
+            WHERE id = $1`,
+          [input.profileId, JSON.stringify({ fingerprint, upstreamModelIds: added, observedAt: snapshot.observedAt })],
+        )
+        await client.query('COMMIT')
+        return {
+          profileId: input.profileId,
+          drifted: false,
+          executionReady: true,
+          fingerprint: row.verified_fingerprint,
+          readyGeneration: String(row.ready_generation),
+          verificationRunId: null,
+          autoEligible: false,
+        }
+      }
+    }
+
     const nextManifest = {
       ...prevManifest,
+      pendingModelAdditions: undefined,
       ...pickCutoverManifestFields(prevManifest),
       version: REMOTE_DRIVER_PROTOCOL_VERSION,
       backendKind: REMOTE_DRIVER_BACKEND,
