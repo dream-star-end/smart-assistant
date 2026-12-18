@@ -32,6 +32,20 @@ function user(partial: Partial<ChatMessage> & Pick<ChatMessage, "id" | "text">):
 }
 
 describe("待发送列表", () => {
+  test("OCV5-1367: 区分手动暂停与旧版残留草稿，不为缺失发送记录的文字显示空操作", () => {
+    const row = user({ id: "waiting", text: "核对后再发", status: "queued" });
+    const onEdit = vi.fn();
+    const props = { onEdit, onDelete: vi.fn(), onSendNow: vi.fn(), onSteerToSwarm: vi.fn() };
+    const { rerender } = render(<QueuedSendList {...props} paused messages={[row]} />);
+    expect(screen.getByTestId("queued-send-billing-note")).toHaveTextContent("已暂停，不会自动发出");
+    rerender(<QueuedSendList {...props} swarmActive messages={[{ ...row, _queueRestoreOnly: true }]} />);
+    expect(screen.getByTestId("queued-send-billing-note")).toHaveTextContent("已保留草稿");
+    expect(screen.queryByRole("button", { name: "立即发送" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "投递至当前蜂群" })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "修改" }));
+    expect(onEdit).toHaveBeenCalledWith(expect.objectContaining({ text: row.text }));
+  });
+
   test("钉在输入框上方的卡片提供清晰的修改、删除与立即发送按钮，不把排队消息画进对话", () => {
     const onEdit = vi.fn();
     const onDelete = vi.fn();

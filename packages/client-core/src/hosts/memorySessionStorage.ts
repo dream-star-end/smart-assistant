@@ -171,7 +171,9 @@ export function createMemorySessionStorage(
     async putPendingDispatch(sessId, item) {
       if (dead) throw new Error("session store is closed");
       if (!sessId || !item?.msgId) throw new Error("pending dispatch identity is required");
-      backing.pending.set(pendingDispatchKey(sessId, item.msgId), clone({ sessId, ...item }));
+      const key = pendingDispatchKey(sessId, item.msgId);
+      if (item._queueWait && (backing.pending.has(key) || isDispatchItemAlreadySettled(backing.settled.get(key), item))) return;
+      backing.pending.set(key, clone({ sessId, ...item }));
     },
     async claimPendingDispatch(
       sessId: string,

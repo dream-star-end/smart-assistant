@@ -312,6 +312,8 @@ export type ChatMessage = {
   _clientDeviceClass?: "desktop" | "tablet" | "mobile";
   /** Browser-only lock (`_steerClaimed`) & persisted idempotency key (`_steerPendingKey`, OCV5-945 B11). */
   _steerClaimed?: boolean;
+  /** A visible draft with no matching exact intent. Never replay from display text alone. */
+  _queueRestoreOnly?: boolean;
   _steerPendingKey?: string;
   /** Admission is master queueing; accepted is confirmed container delivery. */
   _deliveryState?: "admitted" | "accepted";

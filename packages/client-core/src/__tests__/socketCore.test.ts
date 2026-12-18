@@ -8,6 +8,8 @@ import type {
   WebSocketLike,
 } from '../adapters'
 import { ChatSocketCore } from '../chat/socketCore/chatSocketCore'
+import { createMemorySessionStorage } from '../hosts/memorySessionStorage'
+import type { SessionSnapshot } from '../chat/sessionSnapshot'
 import type { ChatSocketHostAdapter } from '../chat/socketCore/types'
 
 class MockSocket implements WebSocketLike {
@@ -45,7 +47,7 @@ class MockSocket implements WebSocketLike {
   }
 }
 
-function createHarness(clientKind: RuntimeEnvAdapter['clientKind'] = 'mobile') {
+function createHarness(clientKind: RuntimeEnvAdapter['clientKind'] = 'mobile', store?: ReturnType<typeof createMemorySessionStorage>) {
   let online = true
   let background = false
   const sockets: MockSocket[] = []
@@ -100,6 +102,11 @@ function createHarness(clientKind: RuntimeEnvAdapter['clientKind'] = 'mobile') {
     silentRefresh: async (epoch) => ({ kind: 'transient', epoch, retryAfterMs: 500 }),
     onAuthExpired: () => {},
     defaultAgentId: 'main',
+    ...(store ? {
+      claimPendingDispatch: store.claimPendingDispatch.bind(store),
+      deletePendingDispatch: store.deletePendingDispatch.bind(store),
+      persistPendingDispatch: store.putPendingDispatch.bind(store),
+    } : {}),
     host,
   })
 
@@ -125,6 +132,152 @@ function createHarness(clientKind: RuntimeEnvAdapter['clientKind'] = 'mobile') {
     },
   }
 }
+
+function snapshot(active: string, status: 'accepted' | 'terminal'): SessionSnapshot {
+  const now = Date.now()
+  return {
+    v: 1, sessionId: 'queue', asOf: now,
+    dispatch: {
+      id: `d-${active}`, agentId: 'main', clientMessageId: active, status, since: now,
+      attempt: 1, acceptedAt: now, terminalAt: status === 'terminal' ? now : null,
+      outcome: status === 'terminal' ? 'completed' : null,
+    },
+    streamKey: null, frames: [], pendingPermissions: { items: [], completeness: 'complete' },
+    lastFrameSeq: null, lastFrameAt: null, engineReady: true, turnStatus: null, usage: null,
+    credits: null, hasMore: false, nextAfterSeq: 0, gap: null, reconcile: null,
+  }
+}
+
+describe('OCV5-1367: waiting prompts survive transport and page replacement', () => {
+  const id = 'queue'
+  const request = { sessId: id, agentId: 'main', text: 'behind', displayText: 'preview', effortLevel: 'high' as const }
+  const connect = (h: ReturnType<typeof createHarness>) => {
+    h.socket.setGateReady(true)
+    const ws = h.sockets.at(-1)!
+    ws.open()
+    ws.receive({ type: 'sys.relay_ready' })
+    return () => ws.sent.map(raw => JSON.parse(raw)).filter(f => f.type === 'inbound.message')
+  }
+
+  it('keeps the active predecessor on reload, sends exact FIFO payloads once only after terminal proof', async t => {
+    const store = createMemorySessionStorage('owner')
+    const a = createHarness('web', store)
+    const b = createHarness('web', store)
+    t.after(() => { a.socket.stop(); b.socket.stop(); store.close() })
+    a.socket.start()
+    const before = connect(a)
+    a.socket.beginTurn(a.socket.ensureSession(id, 'main'), 'active', 'main')
+    await a.socket.sendMessage(request)
+    await a.socket.sendMessage({ ...request, text: 'third' })
+    const exact = a.socket.offlineQueue.map(item => structuredClone(item.payload))
+    await store.putSession(a.socket.toStored(id)!)
+    assert.deepEqual(before(), [])
+    const stored = (await store.getAllForHydration())[0]!
+    assert.deepEqual(stored._pendingDispatches?.map(item => item.payload), exact)
+    a.socket.stop()
+    b.socket.start()
+    b.socket.loadStored(stored)
+    const sent = connect(b)
+    const apply = (active: string, status: 'accepted' | 'terminal') =>
+      b.socket.applySessionSnapshot(id, snapshot(active, status), { via: 'ws', requestedAt: Date.now(), asked: active })
+    await apply('active', 'accepted')
+    assert.deepEqual(sent(), [])
+    await apply('active', 'terminal')
+    await apply('active', 'terminal')
+    assert.deepEqual(sent(), exact.slice(0, 1))
+    await apply(exact[0]!.clientMessageId!, 'terminal')
+    assert.deepEqual(sent(), exact)
+  })
+
+  it('waits for the replacement turn after a restart even if the whole session write was lost', async t => {
+    const store = createMemorySessionStorage('owner')
+    const a = createHarness('web', store)
+    const b = createHarness('web', store)
+    t.after(() => { a.socket.stop(); b.socket.stop(); store.close() })
+    a.socket.start()
+    a.socket.beginTurn(a.socket.ensureSession(id, 'main'), 'old', 'main')
+    await a.socket.sendMessage(request)
+    const exact = a.socket.offlineQueue[0]!.payload
+    b.socket.start()
+    b.socket.loadStored((await store.getAllForHydration())[0]!)
+    const sent = connect(b)
+    await b.socket.applySessionSnapshot(id, snapshot('replacement', 'accepted'), {
+      via: 'ws', requestedAt: Date.now(), asked: 'old',
+    })
+    assert.deepEqual(sent(), [])
+    assert.equal(b.socket.sessions.get(id)?._activeClientMessageId, 'replacement')
+    await b.socket.applySessionSnapshot(id, snapshot('replacement', 'terminal'), {
+      via: 'ws', requestedAt: Date.now(), asked: 'replacement',
+    })
+    assert.deepEqual(sent(), [exact])
+  })
+
+  it('merges a late journal into an existing route once, without reviving an edited item', async t => {
+    const store = createMemorySessionStorage('owner')
+    const a = createHarness('web', store)
+    const b = createHarness('web', store)
+    t.after(() => { a.socket.stop(); b.socket.stop(); store.close() })
+    a.socket.start()
+    a.socket.beginTurn(a.socket.ensureSession(id, 'main'), 'first', 'main')
+    await a.socket.sendMessage(request)
+    const staged = (await store.getPendingDispatches())[0]!
+    const stored = (await store.getAllForHydration())[0]!
+    b.socket.start()
+    const route = b.socket.ensureSession(id, 'main')
+    b.socket.beginTurn(route, 'live', 'main')
+    const sent = connect(b)
+    b.socket.loadStored(stored)
+    b.socket.loadStored(stored)
+    assert.equal(route._activeClientMessageId, 'live')
+    assert.equal(b.socket.offlineQueue.length, 1)
+    assert.equal(b.socket.editQueuedMessage(id, staged.msgId), request.text)
+    await store.putPendingDispatch(id, staged)
+    assert.deepEqual(await store.getPendingDispatches(), [])
+    await b.socket.applySessionSnapshot(id, snapshot('live', 'terminal'), {
+      via: 'ws', requestedAt: Date.now(), asked: 'live',
+    })
+    assert.deepEqual(sent(), [])
+  })
+
+  it('keeps manual stop paused on reload, and preserves journal-only payloads when the session write lagged', async t => {
+    const store = createMemorySessionStorage('owner')
+    const a = createHarness('web', store)
+    const b = createHarness('web', store)
+    t.after(() => { a.socket.stop(); b.socket.stop(); store.close() })
+    a.socket.start()
+    a.socket.beginTurn(a.socket.ensureSession(id, 'main'), 'active', 'main')
+    await a.socket.sendMessage(request)
+    const queued = a.socket.offlineQueue[0]!
+    a.socket.stopTurn(id)
+    const stored = a.socket.toStored(id)!
+    assert.equal(stored._dispatchPaused, true)
+    await store.putSession({ ...stored, messages: [], _sendingInFlight: false, _activeClientMessageId: undefined })
+    b.socket.start()
+    b.socket.loadStored((await store.getAllForHydration())[0]!)
+    const sent = connect(b)
+    assert.equal(b.socket.sessions.get(id)?.messages.find(m => m.id === queued.msgId)?.text, 'preview')
+    assert.equal(b.socket.sessions.get(id)?._sendingInFlight, false)
+    assert.deepEqual(sent(), [])
+    assert.equal(b.socket.discardQueuedMessage(id, queued.msgId), true)
+    assert.deepEqual(await store.getPendingDispatches(), [])
+  })
+
+  it('does not blind-send or revive stale queued rows after settlement; incomplete drafts stay editable', async t => {
+    const h = createHarness('web')
+    t.after(() => h.socket.stop())
+    h.socket.start()
+    h.socket.loadStored({
+      id, agentId: 'main', title: '', createdAt: 1, lastAt: 3, _settledDispatchMsgIds: ['done'],
+      messages: ['done', 'orphan'].map(mid => ({ id: mid, role: 'user', status: 'queued', text: mid, ts: 2 })),
+    })
+    const sent = connect(h)
+    const rows = h.socket.sessions.get(id)!.messages
+    assert.ok(rows.find(m => m.id === 'orphan')?._queueRestoreOnly)
+    assert.deepEqual(rows.filter(m => m.status === 'queued').map(m => m.id), ['orphan'])
+    assert.equal(h.socket.editQueuedMessage(id, 'orphan'), 'orphan')
+    assert.deepEqual(sent(), [])
+  })
+})
 
 describe('ChatSocketCore zero-DOM transport & lifecycle hooks (P1-3B)', () => {
   it('carries an explicit Ultra only with its own fresh prompt on the regular chat transport', async () => {

@@ -379,7 +379,7 @@ function buildJournalRecoveryFields(
   };
 }
 
-function reconstructJournalUserMessage(item: StoredPendingDispatch): ChatMessage {
+export function reconstructJournalUserMessage(item: StoredPendingDispatch): ChatMessage {
   const payload = item.payload;
   const media = payload.content.media;
   const displayText = payload.content.displayText ?? payload.content.text ?? "";
@@ -470,6 +470,7 @@ export function groupPendingJournalsBySession(
       msgId: item.msgId,
       payload: item.payload,
       enqueuedAt: item.enqueuedAt,
+      ...(item._queueWait ? { _queueWait: item._queueWait } : {}),
       ...(typeof item._steerPendingKey === "string" && item._steerPendingKey
         ? { _steerPendingKey: item._steerPendingKey }
         : {}),

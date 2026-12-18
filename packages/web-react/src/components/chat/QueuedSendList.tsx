@@ -171,7 +171,7 @@ function QueuedSendRow({
               <Trash2 size={15} strokeWidth={1.75} />
             </IconButton>
           )}
-          <button
+          {!message._queueRestoreOnly && <button
             type="button"
             aria-label="立即发送"
             title={swarmActive ? "中止当前蜂群并立即发送" : "停止当前回合并立即发送"}
@@ -183,10 +183,15 @@ function QueuedSendRow({
           >
             <ArrowUp size={13} strokeWidth={2.2} aria-hidden />
             <span>立即发</span>
-          </button>
+          </button>}
         </div>
       </div>
-      {isConfirming && (
+      {message._queueRestoreOnly && (
+        <output className="text-caption text-muted">
+          发送记录不完整，未自动重发。请先核对会话，再点修改取回文字；附件需重新添加。
+        </output>
+      )}
+      {isConfirming && !message._queueRestoreOnly && (
         <QueuedSendConfirmBar
           canSteer={canSteer} isSteering={isSteering} onSteer={onSteer} onCancel={onClearConfirm}
           onConfirmSendNow={() => { onClearConfirm(); onSendNow(message); }}
@@ -198,6 +203,7 @@ function QueuedSendRow({
 
 export function QueuedSendList({
   messages,
+  paused = false,
   onEdit,
   onDelete,
   onSendNow,
@@ -205,6 +211,7 @@ export function QueuedSendList({
   onSteerToSwarm,
 }: {
   messages: ChatMessage[];
+  paused?: boolean;
   onEdit: (message: ChatMessage) => void;
   onDelete?: (message: ChatMessage) => void;
   onSendNow: (message: ChatMessage) => void;
@@ -223,6 +230,11 @@ export function QueuedSendList({
   }, [messages, confirmSendNowId]);
 
   if (messages.length === 0) return null;
+  const draftsOnly = messages.every(message => message._queueRestoreOnly);
+  const note = draftsOnly ? "已保留草稿，请核对"
+    : paused ? "已暂停，不会自动发出"
+    : swarmActive ? "可一键投递至当前蜂群讨论板，或待本轮结束后自动发出（另行计费）"
+    : "本轮结束后自动发出，另行计费";
 
   const handleSteer = async (message: ChatMessage) => {
     if (!onSteerToSwarm || steeringId === message.id) return;
@@ -246,9 +258,7 @@ export function QueuedSendList({
             <span className="tabular-nums">待发送 {messages.length}</span>
           </span>
           <span className="text-faint" data-testid="queued-send-billing-note">
-            {swarmActive
-              ? "可一键投递至当前蜂群讨论板，或待本轮结束后自动发出（另行计费）"
-              : "本轮结束后自动发出，另行计费"}
+            {note}
           </span>
         </div>
         <ul className="flex max-h-[min(15rem,34dvh)] flex-col gap-0.5 overflow-y-auto p-1.5">
@@ -259,7 +269,7 @@ export function QueuedSendList({
               index={index}
               showOrder={messages.length > 1}
               swarmActive={swarmActive}
-              canSteer={Boolean(swarmActive && onSteerToSwarm && canSteerQueuedMessageToSwarm(message))}
+              canSteer={Boolean(!message._queueRestoreOnly && swarmActive && onSteerToSwarm && canSteerQueuedMessageToSwarm(message))}
               isSteering={steeringId === message.id || Boolean(message._steerClaimed)}
               isConfirming={swarmActive && confirmSendNowId === message.id}
               onEdit={onEdit}
