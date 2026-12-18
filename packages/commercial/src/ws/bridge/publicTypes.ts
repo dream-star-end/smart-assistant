@@ -10,6 +10,7 @@ import type {
   RemoteExecutionBackend,
   SessionWorkspaceMode,
 } from "@openclaude/protocol";
+import type { AccountHealthTracker } from "../../account-pool/health.js";
 import type { ModelCatalogSnapshot } from "../../billing/modelCatalog.js";
 import type { ModelSwitchCostService } from "../../billing/modelSwitchCost.js";
 import type { PreCheckRedis } from "../../billing/preCheck.js";
@@ -303,6 +304,8 @@ export interface UserChatBridgeDeps {
   expireAntigravityRouteForRequest?: (requestId: string, expectedUserId: bigint) => void | Promise<void>;
   selfHostId?: string | null;
   pgPool?: Pool;
+  healthTracker?: Pick<AccountHealthTracker, "applyOutcome">;
+  triggerCodexDisableFanout?: (accountId: bigint) => void;
   redis?: TurnMilestoneRedisClient;
   preCheckRedis?: PreCheckRedis;
   pricing?: PricingCache;

@@ -254,7 +254,9 @@ export function createCommercialCodexAndWechatTurns(deps: {
         cache_read_input_tokens: safeBillingNum(u.cache_read_input_tokens),
         cache_creation_input_tokens: safeBillingNum(u.cache_creation_input_tokens),
       },
-      ...(body.rateLimits !== undefined ? { rateLimits: body.rateLimits } : {}),
+      ...(body.rateLimits !== undefined && body.authRotatedInTurn !== true
+        ? { rateLimits: body.rateLimits }
+        : {}),
     };
     try {
       await settleDurableCodexBilling(

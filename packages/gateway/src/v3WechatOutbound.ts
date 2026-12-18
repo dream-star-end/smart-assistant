@@ -366,6 +366,9 @@ function buildCodexBillingPayload(
       : undefined
   if (terminalCode) payload.terminalCode = terminalCode
   if (out.rateLimits !== undefined) payload.rateLimits = out.rateLimits
+  if ((out as OutboundCodexBilling & { authRotatedInTurn?: unknown }).authRotatedInTurn === true) {
+    payload.authRotatedInTurn = true
+  }
   if (typeof out.traceId === "string") payload.traceId = out.traceId
   return payload
 }

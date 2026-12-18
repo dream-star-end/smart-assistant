@@ -11,7 +11,10 @@
  * 闭包只依赖 node 内建 + logger,与旧文件逐行为一致;exec 路径其余代码不进树。
  */
 import type { CodexProviderConfigOverride } from './routeOverrides.js'
+import { createHash } from 'node:crypto'
+import { readFileSync } from 'node:fs'
 import { copyFile, mkdir } from 'node:fs/promises'
+import { homedir } from 'node:os'
 import { basename, join } from 'node:path'
 import {
   CODEX_ASTRA_400K_ID,
@@ -450,4 +453,23 @@ export function buildCodexEnv(): NodeJS.ProcessEnv {
   out.NO_PROXY = CODEX_FORCED_NO_PROXY
   out.no_proxy = CODEX_FORCED_NO_PROXY
   return out
+}
+
+/**
+ * Compute a SHA-256 hex fingerprint of `$CODEX_HOME/auth.json` (or `~/.codex/auth.json`).
+ * Follows symlinks automatically (container `$CODEX_HOME/auth.json` → `/run/oc/codex-auth/auth.json`).
+ * Returns `null` when the file does not exist or cannot be read.
+ *
+ * Security invariant: callers must never log or expose the file contents or tokens — only
+ * compare the returned SHA-256 hex digest.
+ */
+export function readCodexAuthFingerprint(env: NodeJS.ProcessEnv = process.env): string | null {
+  const codexHome = env.CODEX_HOME?.trim() || join(homedir(), '.codex')
+  try {
+    const raw = readFileSync(join(codexHome, 'auth.json'))
+    return createHash('sha256').update(raw).digest('hex')
+  } catch {
+    /* auth.json absent or unreadable */
+    return null
+  }
 }

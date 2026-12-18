@@ -36,6 +36,7 @@
 import type { QueryRunner } from '../db/queries.js'
 import { query as defaultQuery, tx as defaultTx } from '../db/queries.js'
 import { getRuntimeChannel } from '../runtimeChannel.js'
+import { sqlQuotaHardExhausted } from './quota.js'
 import {
   type LazyMigrateOutcome,
   type WriteAuthDeps,
@@ -269,8 +270,9 @@ export interface CodexDriftRow {
 }
 
 /**
- * 扫出 codex 账号禁用漂移:state='active' 的容器,绑在 provider='codex' 且
- * status<>'active'(disabled/banned/cooldown)的账号上。codex_account_id 必须非 null。
+ * 扫出 codex 账号禁用/满额漂移:state='active' 的容器,绑在 provider='codex' 且
+ * status<>'active'(disabled/banned/cooldown) 或 status='active' 但已硬耗尽
+ * (>=100% 且未重置/未陈旧)的账号上。codex_account_id 必须非 null。
  * 抽成独立函数,便于直接 integ 测这条 SELECT。
  */
 export async function findCodexDisableDrift(
@@ -287,7 +289,7 @@ export async function findCodexDisableDrift(
         AND ac.runtime_kind = 'docker'
         AND ac.codex_account_id IS NOT NULL
         AND ca.provider = 'codex'
-        AND ca.status <> 'active'
+        AND (ca.status <> 'active' OR ${sqlQuotaHardExhausted('ca')})
       ORDER BY ac.id`,
     [getRuntimeChannel()],
   )

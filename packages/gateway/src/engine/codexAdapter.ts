@@ -401,6 +401,7 @@ export function buildCodexBillingEvent(
     durationMs: typeof msg.duration_ms === 'number' ? msg.duration_ms : 0,
     ...(usagePayload && Object.keys(usagePayload).length > 0 ? { usage: usagePayload } : {}),
     ...(rateLimitsPayload ? { rateLimits: rateLimitsPayload } : {}),
+    ...(msg.authRotatedInTurn === true ? { authRotatedInTurn: true } : {}),
   }
 }
 

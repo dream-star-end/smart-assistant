@@ -353,7 +353,7 @@ export async function dispatchInbound(
         inputPreview: input.inputPreview, inputJson: input.inputJson, expiresAt: input.expiresAt,
       }),
       buildTurnStatusFrame: (status) => _buildTurnStatusFrame(_inheritOutboundRouting(out), status),
-      buildCodexBillingFrame: (e): OutboundCodexBilling & { _userId?: string } => ({
+      buildCodexBillingFrame: (e): OutboundCodexBilling & { _userId?: string; authRotatedInTurn?: boolean } => ({
         type: 'outbound.codex_billing', ..._inheritOutboundRouting(out),
         requestId: e.requestId, engineSessionId: e.engineSessionId, status: e.status, durationMs: e.durationMs,
         ...(e.turnKey ? { turnKey: e.turnKey } : {}), ...(e.parentTurnKey ? { parentTurnKey: e.parentTurnKey } : {}),
@@ -361,6 +361,7 @@ export async function dispatchInbound(
         ...(e.delegateAgentId ? { delegateAgentId: e.delegateAgentId } : {}),
         ...(e.terminalCode ? { terminalCode: e.terminalCode === 'USER_CANCELLED' ? 'USER_CANCELLED' : 'CODEX_ERROR' } : {}),
         ...(e.usage ? { usage: e.usage } : {}), ...(e.rateLimits ? { rateLimits: e.rateLimits } : {}),
+        ...(e.authRotatedInTurn === true ? { authRotatedInTurn: true } : {}),
       }),
       buildExternalBillingFrame: (e) => buildExternalBillingFrame(_inheritOutboundRouting(out), e),
       buildEngineErrorFrame: (e) => _buildEngineErrorFrame(_inheritOutboundRouting(out), e),

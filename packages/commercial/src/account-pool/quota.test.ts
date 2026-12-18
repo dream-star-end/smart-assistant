@@ -15,8 +15,17 @@ import assert from 'node:assert/strict'
 import { beforeEach, describe, test } from 'node:test'
 import {
   _resetQuotaState,
+  DEFAULT_QUOTA_BACKOFF_PCT,
+  QUOTA_HARD_EXHAUSTED_PCT,
+  STALE_QUOTA_7D_HOURS,
+  STALE_QUOTA_HOURS,
+  isQuotaAtOrAbove,
+  isQuotaHardExhausted,
+  isQuotaSoftBackedOff,
   maybeUpdateAccountQuota,
   maybeUpdateAccountQuotaCodex,
+  sqlQuotaBelow,
+  sqlQuotaHardExhausted,
 } from './quota.js'
 
 interface FakePool {
@@ -158,5 +167,137 @@ describe('maybeUpdateAccountQuotaCodex', () => {
         util5h: 50,
       }),
     )
+  })
+
+  test('OCV5-1371: util5h>=100 或 util7d>=100 豁免 30s 节流(JS 与 SQL 双层不吃满额写)', async () => {
+    const pool = makeFakePool()
+    let now = 2_000_000
+    const nowFn = () => now
+
+    await maybeUpdateAccountQuotaCodex(pool as unknown as Parameters<typeof maybeUpdateAccountQuotaCodex>[0], 88n, {
+      util5h: 98,
+    }, nowFn)
+    assert.equal(pool.calls.length, 1)
+    assert.match(pool.calls[0].sql, /INTERVAL '30 seconds'/)
+
+    // 5s 后 99% 仍受 30s 节流保护
+    now += 5_000
+    await maybeUpdateAccountQuotaCodex(pool as unknown as Parameters<typeof maybeUpdateAccountQuotaCodex>[0], 88n, {
+      util5h: 99,
+    }, nowFn)
+    assert.equal(pool.calls.length, 1, '99% within 30s must still be throttled')
+
+    // 10s 后 100% 必须立刻写库且 SQL 不带 30s WHERE 限制
+    now += 5_000
+    await maybeUpdateAccountQuotaCodex(pool as unknown as Parameters<typeof maybeUpdateAccountQuotaCodex>[0], 88n, {
+      util5h: 100,
+      reset5h: '2026-12-18T12:00:00.000Z',
+    }, nowFn)
+    assert.equal(pool.calls.length, 2, '100% util5h must bypass 30s throttle')
+    assert.doesNotMatch(pool.calls[1].sql, /INTERVAL '30 seconds'/)
+    assert.equal(pool.calls[1].params[1], 100)
+
+    // 2s 后 util7d=100 同样豁免 30s 节流
+    now += 2_000
+    await maybeUpdateAccountQuotaCodex(pool as unknown as Parameters<typeof maybeUpdateAccountQuotaCodex>[0], 88n, {
+      util7d: 100,
+    }, nowFn)
+    assert.equal(pool.calls.length, 3, '100% util7d must bypass 30s throttle')
+    assert.doesNotMatch(pool.calls[2].sql, /INTERVAL '30 seconds'/)
+    assert.equal(pool.calls[2].params[3], 100)
+
+    // force=true 也可显式豁免
+    now += 1_000
+    await maybeUpdateAccountQuotaCodex(pool as unknown as Parameters<typeof maybeUpdateAccountQuotaCodex>[0], 88n, {
+      util5h: 50,
+    }, nowFn, { force: true })
+    assert.equal(pool.calls.length, 4, 'force=true must bypass 30s throttle')
+    assert.doesNotMatch(pool.calls[3].sql, /INTERVAL '30 seconds'/)
+  })
+})
+
+describe('OCV5-1371 shared quota exhaustion & backoff predicates', () => {
+  const NOW = new Date('2026-12-18T08:00:00.000Z')
+  const FUTURE = new Date(NOW.getTime() + 2 * 3600 * 1000)
+  const PAST = new Date(NOW.getTime() - 60 * 1000)
+
+  test('constants align with scheduler backoff & stale windows', () => {
+    assert.equal(QUOTA_HARD_EXHAUSTED_PCT, 100)
+    assert.equal(DEFAULT_QUOTA_BACKOFF_PCT, 95)
+    assert.equal(STALE_QUOTA_HOURS, 6)
+    assert.equal(STALE_QUOTA_7D_HOURS, 168)
+  })
+
+  test('null/missing/under-threshold quotas are neither hard-exhausted nor soft-backed-off', () => {
+    assert.equal(isQuotaHardExhausted(null, NOW), false)
+    assert.equal(isQuotaHardExhausted({}, NOW), false)
+    assert.equal(isQuotaHardExhausted({ quota_5h_pct: 94.9, quota_5h_resets_at: FUTURE }, NOW), false)
+    assert.equal(isQuotaSoftBackedOff({ quota_5h_pct: 94.9, quota_5h_resets_at: FUTURE }, 95, NOW), false)
+  })
+
+  test('parses PG numeric strings and ISO timestamps', () => {
+    assert.equal(
+      isQuotaHardExhausted({ quota_5h_pct: '100.00', quota_5h_resets_at: FUTURE.toISOString() }, NOW),
+      true,
+    )
+    assert.equal(
+      isQuotaSoftBackedOff({ quota_7d_pct: '96.50', quota_7d_resets_at: FUTURE.toISOString() }, 95, NOW),
+      true,
+    )
+    assert.equal(
+      isQuotaHardExhausted({ quota_7d_pct: '96.50', quota_7d_resets_at: FUTURE.toISOString() }, NOW),
+      false,
+    )
+  })
+
+  test('expired resets_at clears exhaustion/backoff; null resets_at respects stale windows', () => {
+    assert.equal(isQuotaHardExhausted({ quota_5h_pct: 100, quota_5h_resets_at: PAST }, NOW), false)
+    assert.equal(isQuotaSoftBackedOff({ quota_7d_pct: 99, quota_7d_resets_at: PAST }, 95, NOW), false)
+
+    // 5h resets_at=null: within 6h → active; >6h → stale
+    assert.equal(
+      isQuotaHardExhausted(
+        { quota_5h_pct: 100, quota_5h_resets_at: null, quota_updated_at: new Date(NOW.getTime() - 2 * 3600 * 1000) },
+        NOW,
+      ),
+      true,
+    )
+    assert.equal(
+      isQuotaHardExhausted(
+        { quota_5h_pct: 100, quota_5h_resets_at: null, quota_updated_at: new Date(NOW.getTime() - 7 * 3600 * 1000) },
+        NOW,
+      ),
+      false,
+    )
+
+    // 7d resets_at=null: within 168h → active; >168h → stale
+    assert.equal(
+      isQuotaHardExhausted(
+        { quota_7d_pct: 100, quota_7d_resets_at: null, quota_updated_at: new Date(NOW.getTime() - 24 * 3600 * 1000) },
+        NOW,
+      ),
+      true,
+    )
+    assert.equal(
+      isQuotaHardExhausted(
+        { quota_7d_pct: 100, quota_7d_resets_at: null, quota_updated_at: new Date(NOW.getTime() - 170 * 3600 * 1000) },
+        NOW,
+      ),
+      false,
+    )
+    // resets_at=null and quota_updated_at=null → fail-closed as active
+    assert.equal(isQuotaAtOrAbove({ quota_5h_pct: 100, quota_5h_resets_at: null, quota_updated_at: null }, 100, NOW), true)
+  })
+
+  test('SQL predicate builders emit null-safe, alias-aware clauses', () => {
+    const hardSql = sqlQuotaHardExhausted('ca')
+    assert.match(hardSql, /COALESCE\(ca\.quota_5h_pct >= 100, FALSE\)/)
+    assert.match(hardSql, /COALESCE\(ca\.quota_7d_pct >= 100, FALSE\)/)
+    assert.match(hardSql, /INTERVAL '6 hours'/)
+    assert.match(hardSql, /INTERVAL '168 hours'/)
+
+    const belowSql = sqlQuotaBelow(100)
+    assert.match(belowSql, /quota_5h_pct IS NULL OR quota_5h_pct < 100/)
+    assert.match(belowSql, /quota_7d_pct IS NULL OR quota_7d_pct < 100/)
   })
 })

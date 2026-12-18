@@ -8,7 +8,8 @@ import * as assert from 'node:assert/strict'
  *
  * Run: npx tsx --test packages/gateway/src/__tests__/codexShared.test.ts
  */
-import { mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { createHash } from 'node:crypto'
+import { mkdtemp, rename, rm, symlink, writeFile } from 'node:fs/promises'
 import { existsSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -24,6 +25,7 @@ import {
   buildCodexTelemetryHardeningArgs,
   codexReasoningEffortConfig,
   copyImagePathsToPublicDir,
+  readCodexAuthFingerprint,
 } from '../engine/codexShared.js'
 
 /** 从 `-c a=b -c c=d` 的扁平数组里取出 key=value 对(过滤 '-c' 分隔符)。 */
@@ -401,6 +403,49 @@ describe('buildCodexReasoningSummaryArgs (T3)', () => {
         buildCodexReasoningSummaryArgs('codex-native', { OC_CODEX_REASONING_SUMMARY: v }),
         ['-c', 'model_reasoning_summary="auto"'],
       )
+    }
+  })
+})
+
+describe('readCodexAuthFingerprint (OCV5-1371)', () => {
+  it('computes SHA-256 hex across symlinks and detects atomic rename rotation without leaking content', async () => {
+    const codexHome = await mkdtemp(join(tmpdir(), 'codex-auth-home-'))
+    const roDir = await mkdtemp(join(tmpdir(), 'codex-auth-ro-'))
+    try {
+      const targetAuth = join(roDir, 'auth.json')
+      const linkAuth = join(codexHome, 'auth.json')
+      const payloadA = JSON.stringify({ tokens: { access_token: 'tok-alpha-secret' } })
+      const payloadB = JSON.stringify({ tokens: { access_token: 'tok-beta-secret' } })
+      await writeFile(targetAuth, payloadA, 'utf8')
+      await symlink(targetAuth, linkAuth)
+
+      const fpA = readCodexAuthFingerprint({ CODEX_HOME: codexHome })
+      assert.equal(fpA, createHash('sha256').update(payloadA, 'utf8').digest('hex'))
+      assert.match(fpA!, /^[0-9a-f]{64}$/)
+      assert.ok(!fpA!.includes('tok-alpha-secret'))
+
+      // Simulate host codexDisableFanout atomic write + rename on symlink target
+      const tmpPath = join(roDir, 'auth.json.tmp')
+      await writeFile(tmpPath, payloadB, 'utf8')
+      await rename(tmpPath, targetAuth)
+
+      const fpB = readCodexAuthFingerprint({ CODEX_HOME: codexHome })
+      assert.equal(fpB, createHash('sha256').update(payloadB, 'utf8').digest('hex'))
+      assert.notEqual(fpB, fpA)
+    } finally {
+      await rm(codexHome, { recursive: true, force: true })
+      await rm(roDir, { recursive: true, force: true })
+    }
+  })
+
+  it('returns null when auth.json is absent or symlink is dangling', async () => {
+    const emptyHome = await mkdtemp(join(tmpdir(), 'codex-auth-empty-'))
+    try {
+      assert.equal(readCodexAuthFingerprint({ CODEX_HOME: emptyHome }), null)
+      await symlink(join(emptyHome, 'nonexistent-target.json'), join(emptyHome, 'auth.json'))
+      assert.equal(readCodexAuthFingerprint({ CODEX_HOME: emptyHome }), null)
+    } finally {
+      await rm(emptyHome, { recursive: true, force: true })
     }
   })
 })

@@ -149,4 +149,38 @@ describe('findCodexDisableDrift (integ)', () => {
     await mkContainer(codexActive, 'active')
     assert.deepEqual(await findCodexDisableDrift(), [])
   })
+
+  test('OCV5-1371: status=active 但硬耗尽(>=100% 未重置)视作漂移;已重置或 96% 不算漂移', async (t) => {
+    if (skipIfNoPg(t)) return
+    const exhausted5h = await mkAccount('codex', 'active')
+    const exhausted7dNullReset = await mkAccount('codex', 'active')
+    const resetPast = await mkAccount('codex', 'active')
+    const soft96 = await mkAccount('codex', 'active')
+
+    await query(
+      `UPDATE claude_accounts SET quota_5h_pct = 100, quota_5h_resets_at = NOW() + INTERVAL '2 hours', quota_updated_at = NOW() WHERE id = $1`,
+      [exhausted5h.toString()],
+    )
+    await query(
+      `UPDATE claude_accounts SET quota_7d_pct = 100, quota_7d_resets_at = NULL, quota_updated_at = NOW() - INTERVAL '2 hours' WHERE id = $1`,
+      [exhausted7dNullReset.toString()],
+    )
+    await query(
+      `UPDATE claude_accounts SET quota_5h_pct = 100, quota_5h_resets_at = NOW() - INTERVAL '5 minutes', quota_updated_at = NOW() WHERE id = $1`,
+      [resetPast.toString()],
+    )
+    await query(
+      `UPDATE claude_accounts SET quota_5h_pct = 96, quota_5h_resets_at = NOW() + INTERVAL '2 hours', quota_updated_at = NOW() WHERE id = $1`,
+      [soft96.toString()],
+    )
+
+    const cDrift1 = await mkContainer(exhausted5h, 'active')
+    const cDrift2 = await mkContainer(exhausted7dNullReset, 'active')
+    await mkContainer(resetPast, 'active')
+    await mkContainer(soft96, 'active')
+
+    const rows = await findCodexDisableDrift()
+    const ids = rows.map((r) => r.containerId).sort((a, b) => a - b)
+    assert.deepEqual(ids, [Number(cDrift1), Number(cDrift2)].sort((a, b) => a - b))
+  })
 })
