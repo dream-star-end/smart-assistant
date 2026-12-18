@@ -2,11 +2,7 @@
   "limit": 3000,
   "slack": 0,
   "files": {
-    "packages/web-react/browser-tests/harness.tsx": 3910,
-    "packages/web-react/browser-tests/run.mjs": 4210,
-    "scripts/deploy-v5-selfhost.sh": 3135,
-    "scripts/deploy-v5.sh": 12152,
-    "scripts/generate-v5-tutorial-media.ts": 3379
+    "scripts/deploy-v5-selfhost.sh": 3135
   },
   "cssFiles": {},
   "yellowZoneLimit": 2000,
@@ -224,7 +220,7 @@
     "packages/web-react/src/components/chat/OutputsView.tsx": 1132,
     "packages/web-react/src/components/chat/PermissionCard.tsx": 1186,
     "packages/web-react/src/components/chat/QuickAskWindow.tsx": 1264,
-    "packages/web-react/src/components/chat/cards.tsx": 1780,
+    "packages/web-react/src/components/chat/cards.tsx": 1676,
     "packages/web-react/src/components/chat/deliverablePreview.ts": 854,
     "packages/web-react/src/components/iui/schema.ts": 1292,
     "packages/web-react/src/components/manage/SkillEditor.tsx": 1247,
