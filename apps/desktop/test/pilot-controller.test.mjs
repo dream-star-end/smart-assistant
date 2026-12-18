@@ -155,3 +155,20 @@ test('changing only the panel work area does not dismiss Pilot; coordinate chang
   pilot.dispose()
   assert.equal(electron.screen.listenerCount('display-metrics-changed'), 0)
 })
+
+test('explicit agent mode bypasses local rules and cannot silently fall back when offline',async t=>{
+  const {pilot,windows,send,actions}=fixture(t)
+  pilot.open()
+  await tick()
+  const bar=windows[0]
+  send(bar,'mode','agent')
+  send(bar,'send','点击设置')
+  for(let i=0;i<30 && bar.msgs.at(-1)[1].phase!=='error';i++) await new Promise(r=>setTimeout(r,5))
+  assert.equal(bar.msgs.at(-1)[1].agent,true)
+  assert.equal(bar.msgs.at(-1)[1].phase,'error')
+  assert.equal(actions.length,0)
+  send(bar,'mode','legacy')
+  send(bar,'send','点击设置')
+  await tick()
+  assert.equal(actions.length,1)
+})

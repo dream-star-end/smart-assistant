@@ -7,6 +7,9 @@ import { createWindowsDriver } from './windows.mjs'
 import { createMacDriver } from './mac.mjs'
 import { createPilotVoice } from './voice.mjs'
 import { createPilotPlanner } from './planner.mjs'
+import { createDecisionClient } from './decision-client.mjs'
+import { createCheckpoint } from './checkpoint.mjs'
+import { createWindowCapture } from './observe-image.mjs'
 import { createPilotSession } from './session.mjs'
 import { createWorkflowStore, validName } from './workflows.mjs'
 
@@ -20,7 +23,7 @@ const nativeDriver = () => process.platform === 'darwin' ? createMacDriver() : c
 // The renderer is a separate, ephemeral app:// partition. No desktop API or
 // credential ever crosses into the product WebContentsView or OAuth windows.
 export function createPilotController(electron, {
-  getAuth, getRoot, createDriver = nativeDriver, createPlanner = createPilotPlanner,
+  getAuth, getRoot, createDriver = nativeDriver, createPlanner = createPilotPlanner, createDecision = createDecisionClient,
 }) {
   const { BrowserWindow, screen, ipcMain, dialog, powerMonitor, globalShortcut, session, safeStorage } = electron
   let current, partition, disposed = false
@@ -126,7 +129,7 @@ export function createPilotController(electron, {
     current = ctx
     const state = ctx.state = {
       phase: 'idle', message: '', transcript: '', target: '', level: 0, choices: [],
-      workflows: [], voiceAvailable: true, continuous: false,
+      workflows: [], agent:false, guide:false, voiceAvailable: true, continuous: false,
       hotkey: registered ? modifier + '+Shift+Space' : '', stopHotkey: '',
     }
     const update = ctx.update = patch => {
@@ -150,7 +153,24 @@ export function createPilotController(electron, {
       if (current === ctx && !bar.isVisible()) bar.showInactive()
     }
     ctx.session = createPilotSession({
-      driver, plan: createPlanner({ getAuth }), update,
+      driver, plan: createPlanner({ getAuth }), update, decide:createDecision({getAuth}),
+      cursor: () => {
+        const p=screen.getCursorScreenPoint()
+        return process.platform==='win32' ? screen.dipToScreenPoint(p) : p
+      },
+      checkpoint:createCheckpoint({root:getRoot(),safeStorage}),
+      capture:createWindowCapture({
+        desktopCapturer:electron.desktopCapturer,
+        consent:async ({app,thumbnail,signal})=>{
+          const r=await dialog.showMessageBox(bar,{
+            type:'question',icon:thumbnail.resize({width:240}),signal,
+            message:'发送「'+app+'」当前窗口截图给 Astra？',
+            detail:'仅发送本次窗口截图，可能包含个人信息。取消则暂停操作。',
+            buttons:['取消','仅此一次'],defaultId:0,cancelId:0,
+          })
+          return r.response===1 && !signal.aborted && current===ctx
+        },
+      }),
       store: createWorkflowStore({ root: getRoot(), safeStorage }),
       paint: marks => paint(ctx, marks),
       beforeObserve: restore,
@@ -163,10 +183,10 @@ export function createPilotController(electron, {
         bar.setIgnoreMouseEvents(true)
         return () => { if (live(bar)) bar.setIgnoreMouseEvents(false) }
       },
-      confirm: async ({ app, detail, signal }) => {
+      confirm: async ({ app, detail, signal, verify }) => {
         const result = await dialog.showMessageBox(bar, {
           type: 'question', message: detail, detail: '当前应用：' + app,
-          buttons: ['取消', '执行这一步'], defaultId: 0, cancelId: 0, signal,
+          buttons: verify ? ['不确定，暂停','确认已生效'] : ['取消', '执行这一步'], defaultId: 0, cancelId: 0, signal,
         })
         return result.response === 1 && !signal.aborted && current === ctx
       },
@@ -202,12 +222,13 @@ export function createPilotController(electron, {
       if (state.continuous) ctx.listenTimer = setTimeout(listen, 320)
       try {
         if (choice) await ctx.session.select(choice)
-        else await ctx.session.run(text)
+        else if (state.agent && /^记住流程「[^「」]+」$/.test(text)) await ctx.session.remember(text.slice(5,-1))
+        else await ctx.session.run(text,undefined,{agent:state.agent,guide:state.guide})
       } finally {
         if (current === ctx && request === ctx.request && live(bar)) {
           bar.setIgnoreMouseEvents(false)
           if (!bar.isVisible()) bar.showInactive()
-          if (state.phase === 'error' && state.continuous) {
+          if (['error','paused'].includes(state.phase) && state.continuous) {
             state.continuous = false
             cancelMic()
             update({})
@@ -274,6 +295,12 @@ export function createPilotController(electron, {
     if (op === 'stop') return ctx.stop()
     if (op === 'audio') return ctx.voice.audio(a)
     if (op === 'voice') return ctx.toggleVoice()
+    if (op === 'mode' && ['legacy','guide','agent'].includes(a)) {
+      ctx.stop()
+      ctx.update({agent:a!=='legacy',guide:a==='guide',phase:'idle',progress:null,goal:'',
+        message:a==='legacy'?'已切回本机指令与快问':a==='guide'?'只标注，不代操作':'说出目标，操作前会请你确认'})
+      return
+    }
     if (op === 'continuous' && typeof a === 'boolean') {
       if (!a) return ctx.stop()
       ctx.update({ continuous: true })
