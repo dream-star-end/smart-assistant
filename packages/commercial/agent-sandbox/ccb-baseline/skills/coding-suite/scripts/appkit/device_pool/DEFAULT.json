@@ -1,0 +1,21 @@
+{
+  "schema": "clarvy.slots/1",
+  "capacity": 2,
+  "slots": [
+    {
+      "id": "phone",
+      "kind": "web",
+      "profile": "phone"
+    },
+    {
+      "id": "tablet",
+      "kind": "web",
+      "profile": "tablet"
+    },
+    {
+      "id": "desktop",
+      "kind": "web",
+      "profile": "desktop"
+    }
+  ]
+}
