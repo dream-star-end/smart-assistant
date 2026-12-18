@@ -96,6 +96,7 @@ class AvdTest(TestCase):
         if key.startswith('shell cmd package resolve-activity '): return APP+'/.Home'
         if key.startswith('shell am start '): return 'Status: ok'
         if key=='shell dumpsys window': return 'mCurrentFocus=Window{abc u0 '+APP+'/.Home}'
+        if key=='exec-out screencap' and kwargs.get('optional'): return b''
         if key=='shell pidof '+APP: return '512'
         self.fail(key)
 
@@ -274,6 +275,121 @@ class AvdTest(TestCase):
                        for y in range(100))
         return (b'\x89PNG\r\n\x1a\n'+chunk(b'IHDR',struct.pack('>IIBBBBB',100,100,8,6,0,0,0))
                 +chunk(b'IDAT',zlib.compress(image))+chunk(b'IEND',b''))
+
+    def delayed_capture(self, hook):
+        self.adb.side_effect=hook
+        target=self.base/'screen.png'
+        report,clean=avd.run_avd(self.slot,self.apk,APP,60,self.event,self.work,target)
+        self.assertTrue(clean)
+        return report,target
+
+    def test_blank_then_raw_recovery_is_lossless_and_audited(self):
+        plain=b'\xff\xfe\xfd\xff'*100
+        row=plain[:164]+b'\0\0\0\xff'*16+plain[228:]
+        raw=struct.pack('<4I',100,100,1,0)+b''.join(row if 40<y<50 else plain for y in range(100))
+        def reply(args,**kw):
+            if args==['exec-out','screencap','-p']:return self.screen()
+            if args==['exec-out','screencap']:return raw
+            return self.reply(args,**kw)
+        report,target=self.delayed_capture(reply)
+        self.assertEqual(report['state'],'passed')
+        self.assertTrue(avd._has_content(target.read_bytes()))
+        self.assertEqual(report['firstFrame']['source'],'raw')
+        self.assertGreaterEqual(report['firstFrame']['blanks'],1)
+        self.assertNotIn(APP,str(report))
+        self.assertEqual(sum(c[:3]==['shell','am','start'] for c in self.commands),1)
+
+    def test_pid_change_during_capture_rejects_valid_image(self):
+        changed=False
+        def reply(args,**kw):
+            nonlocal changed
+            if args[0]=='exec-out':
+                changed=True
+                return self.screen(True)
+            if changed and args[:2]==['shell','pidof']:return '777'
+            return self.reply(args,**kw)
+        report,target=self.delayed_capture(reply)
+        self.assertEqual(report['code'],'foreground_unconfirmed')
+        self.assertFalse(target.exists())
+
+    def test_off_display_never_captured(self):
+        def reply(args,**kw):
+            if args==['shell','dumpsys','window'] and any(c[:3]==['shell','am','start'] for c in self.commands):
+                return 'mCurrentFocus=Window{abc u0 '+APP+'/.Home}\nmScreenOnFully=false\nmAwake=false'
+            if args[0]=='exec-out':return self.screen(True)
+            return self.reply(args,**kw)
+        report,target=self.delayed_capture(reply)
+        self.assertEqual(report['code'],'avd_display_not_ready')
+        self.assertFalse(target.exists())
+        self.assertEqual(report['firstFrame']['attempts'],0)
+
+    def test_rejects_undrawn_and_then_accepts_drawn_same_window(self):
+        states=iter(('DRAW_PENDING','HAS_DRAWN','HAS_DRAWN'))
+        def reply(args,**kw):
+            if args==['shell','dumpsys','window'] and any(c[:3]==['shell','am','start'] for c in self.commands):
+                focus='Window{abc u0 '+APP+'/.Home}'
+                return ('mCurrentFocus='+focus+'\n  Window #2 '+focus+':\n    mDrawState='
+                        +next(states,'HAS_DRAWN')+'\n  Window #3 Window{ef u0 Other}:\n    mDrawState=NO_SURFACE')
+            if args[0]=='exec-out':return self.screen(True)
+            return self.reply(args,**kw)
+        report,target=self.delayed_capture(reply)
+        self.assertEqual(report['state'],'passed')
+        self.assertEqual(report['firstFrame']['waits'],1)
+        self.assertEqual(target.read_bytes(),self.screen(True))
+
+    def test_cancelled_after_frame_drops_bytes(self):
+        def reply(args,**kw):
+            if args[0]=='exec-out':
+                self.event.is_set.return_value=True
+                return self.screen(True)
+            return self.reply(args,**kw)
+        report,target=self.delayed_capture(reply)
+        self.assertEqual(report['code'],'cancelled')
+        self.assertFalse(target.exists())
+
+    def test_raw_length_and_dimensions_are_fail_closed(self):
+        for width,count in [(101,10100),(100,9999),(100,10001)]:
+            with self.subTest(width=width,count=count):
+                def reply(args,**kw):
+                    if args==['exec-out','screencap','-p']:return self.screen()
+                    if args==['exec-out','screencap']:return struct.pack('<4I',width,100,1,0)+bytes(count*4)
+                    return self.reply(args,**kw)
+                report,target=self.delayed_capture(reply)
+                self.assertEqual(report['code'],'avd_capture_format')
+                self.assertFalse(target.exists())
+
+    def test_wrong_surface_during_capture_rejects_even_same_pid(self):
+        changed=False
+        def reply(args,**kw):
+            nonlocal changed
+            if args[0]=='exec-out':
+                changed=True
+                return self.screen(True)
+            if changed and args==['shell','dumpsys','window']:
+                return 'mCurrentFocus=Window{ddd u0 '+APP+'/.Home}'
+            return self.reply(args,**kw)
+        report,target=self.delayed_capture(reply)
+        self.assertEqual(report['code'],'foreground_unconfirmed')
+        self.assertFalse(target.exists())
+
+    def test_old_api_and_large_resolutions_skip_raw(self):
+        from first_frame import capture
+        for api,big in [(28,False),(29,True)]:
+            job=Mock()
+            job.deadline=float('inf')
+            job.api=api
+            before=('512','focused','drawn')
+            job.verify_foreground.return_value=before
+            job.adb.return_value=self.screen()
+            if big:
+                import cast_frames
+                job.adb.return_value=cast_frames.encode_rgba(bytes(4*1200*1000),1200,1000,2)
+            with self.assertRaises(avd._Stop) as ctx:
+                capture(job,before)
+            self.assertEqual(ctx.exception.code,'avd_capture_blank')
+            self.assertEqual(job.adb.call_count,6)
+            self.assertTrue(all(c.args[0][-1]=='-p' for c in job.adb.call_args_list))
+            self.assertEqual(job.first_frame['blanks'],6)
 
     def test_capture_waits_for_nonblank_content(self):
         frames=iter((self.screen(),self.screen(True)))

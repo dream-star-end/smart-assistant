@@ -47,6 +47,16 @@ def _chunk(name,data):
     return struct.pack('>I',len(data))+name+data+struct.pack('>I',zlib.crc32(name+data))
 
 
+def encode_rgba(pixels,w,h,fmt):
+    """Pack one size-checked Android RGBA/RGBX buffer without resampling."""
+    if fmt==2:
+        pixels=bytearray(pixels)
+        pixels[3::4]=b'\xff'*(w*h)
+    rows=b''.join(b'\0'+pixels[i:i+4*w] for i in range(0,len(pixels),4*w))
+    return (b'\x89PNG\r\n\x1a\n'+_chunk(b'IHDR',struct.pack('>IIBBBBB',w,h,8,6,0,0,0))
+            +_chunk(b'IDAT',zlib.compress(rows,2))+_chunk(b'IEND',b''))
+
+
 class RawFrames:
     """AOSP 29+ screencap: little-endian dimensions, pixel format, dataspace.
     Compress RGBA on the worker rather than using the guest's emulated CPU.
@@ -64,12 +74,8 @@ class RawFrames:
             if len(self.data)<end+len(MARK):
                 return
             _require(self.data[end:end+len(MARK)]==MARK,'stream_guard')
-            if fmt==2:
-                self.data[19:end:4]=b'\xff'*(w*h)
-            rows=b''.join(b'\0'+self.data[i:i+4*w] for i in range(16,end,4*w))
+            png=encode_rgba(self.data[16:end],w,h,fmt)
             del self.data[:end+len(MARK)]
-            png=(b'\x89PNG\r\n\x1a\n'+_chunk(b'IHDR',struct.pack('>IIBBBBB',w,h,8,6,0,0,0))
-                 +_chunk(b'IDAT',zlib.compress(rows,2))+_chunk(b'IEND',b''))
             _require(len(png)<=MAX,'stream_frame')
             yield png,(w,h)
 
