@@ -149,6 +149,17 @@ describe('OCV5-823 watch PG backup health probe', () => {
     assert.match(a[2], /^pg_backup_full_recovered\|info\|/)
   })
 
+  test('a deployment conflict cannot turn a missed full run into a healthy core-only report', () => {
+    writeStatus({
+      schemaVersion: 1,
+      core: { result: 'ok', lastOkAt: iso(NOW - 1800) },
+      full: { result: 'skipped_deploy_busy', at: iso(NOW), lastOkAt: iso(NOW - 7 * 86400) },
+    })
+    runProbe()
+    assert.equal(alerts().length, 1)
+    assert.match(alerts()[0], /^pg_backup_full_failed\|warning\|.*skipped_deploy_busy/)
+  })
+
   test('full aborted_over_cap and stale full backup alert appropriately', () => {
     writeStatus({
       schemaVersion: 1,

@@ -114,11 +114,15 @@ except (OSError, ValueError):
 state["schemaVersion"] = 1
 new = json.loads(raw)
 old = state.get(tier) if isinstance(state.get(tier), dict) else {}
-for key in ("lastOkAt", "lastOkFile", "lastOkBytes"):
+for key in ("lastOkAt", "lastOkFile", "lastOkBytes", "lastOkReceiptSha256"):
     if key in old and key not in new:
         new[key] = old[key]
 if new.get("result") == "ok":
     new["lastOkAt"] = new.get("at")
+    if "receiptSha256" in new:
+        new["lastOkReceiptSha256"] = new["receiptSha256"]
+    else:
+        new.pop("lastOkReceiptSha256", None)
     if "file" in new:
         new["lastOkFile"] = new["file"]
     if "bytes" in new:
@@ -412,7 +416,12 @@ rotate_core() {
 # ── full tier ────────────────────────────────────────────────────────────────
 run_full() {
   local started name rc dump_rc sink_rc sink prc=0
-  local -a sink_args=()
+  # A distinct opt-in for the full tier; never reroute the daily core.
+  local OFFSITE="$OFFSITE" receipt=""
+  local -a sink_args=() evidence=()
+  if [[ "${V5SB_FULL_DRIVE:-0}" == 1 ]]; then
+    OFFSITE="$(dirname -- "$0")/v5-selfhost-pg-backup-drive.py"
+  fi
   sink="${OFFSITE:-$FULL_SINK}"
   if [[ -z "$sink" ]]; then
     log "full UNCONFIGURED (set V5SB_OFFSITE or V5SB_FULL_SINK to an off-host sink executable)"
@@ -463,7 +472,13 @@ run_full() {
       return 1
     fi
     local promote_rc=0
-    "$OFFSITE" promote-full "$name" || promote_rc=$?
+    if [[ "${V5SB_FULL_DRIVE:-0}" == 1 ]]; then
+      receipt=$("$OFFSITE" promote-full "$name") || promote_rc=1
+      if [[ ! "$receipt" =~ ^[0-9a-f]{64}$ ]]; then promote_rc=1; fi
+      evidence=("receiptSha256=$receipt" "sink=drive" "verification=ciphertext")
+    else
+      "$OFFSITE" promote-full "$name" || promote_rc=$?
+    fi
     if (( promote_rc == 5 )); then
       log "full OK name=$name, off-host bucket above its warning line"
       write_status full "$(tier_json result=ok "at=$(now_iso)" "file=$name" "usageWarn=1" "durationSec=$(( $(date +%s) - started ))")"
@@ -482,7 +497,7 @@ run_full() {
     return 1
   fi
   log "full OK name=$name seconds=$(( $(date +%s) - started ))"
-  write_status full "$(tier_json result=ok "at=$(now_iso)" "file=$name" "durationSec=$(( $(date +%s) - started ))")"
+  write_status full "$(tier_json result=ok "at=$(now_iso)" "file=$name" "durationSec=$(( $(date +%s) - started ))" "${evidence[@]}")" || return 1
   return 0
 }
 
@@ -546,6 +561,8 @@ case "$cmd" in
   *) die_usage "unknown command: $cmd" ;;
 esac
 
+[[ "${V5SB_FULL_DRIVE:-0}" =~ ^[01]$ ]] || die_usage "V5SB_FULL_DRIVE must be 0 or 1"
+[[ "${V5SB_FULL_DRIVE:-0}" == 0 || -z "$FULL_SINK" ]] || die_usage "conflicting full sinks"
 [[ -z "$OFFSITE" || -z "$FULL_SINK" ]] || die_usage "set V5SB_OFFSITE or V5SB_FULL_SINK, not both"
 for knob in KEEP MIN_FREE_GIB ABORT_FREE_GIB DEPLOY_WAIT_SEC LOCK_WAIT_SEC DRILL_FACTOR CORE_EST_DEFAULT_BYTES; do
   # decimal without leading zeros: bash arithmetic reads 08 as octal and fails
@@ -584,7 +601,9 @@ fi
 
 if ! wait_deploy_free; then
   log "deploy lock still held after ${DEPLOY_WAIT_SEC}s; not starting"
-  write_status core "$(tier_json result=skipped_deploy_busy "at=$(now_iso)")"
+  skipped="$(tier_json result=skipped_deploy_busy "at=$(now_iso)")"
+  if [[ "$tier" != full ]]; then write_status core "$skipped"; fi
+  if [[ "$tier" != core ]]; then write_status full "$skipped"; fi
   exit 1
 fi
 
