@@ -15,7 +15,8 @@ import time
 
 from handoff_policy import DOMAIN, ROLES, attestation, initial, required, sha, transition
 from machine_identity import identity
-from restore_binding import checked_restore
+from admission_proof import admitted_restore
+import startup_guard
 from proofs import signed
 from snapshot import Refused, canonical, check, digest, private_dir, read_metadata
 
@@ -77,6 +78,7 @@ class Journal:
         self.seq, self.head, self.last_time = 0, ZERO, 0
         self.completed, self.intents = {}, {}
         self.fence = None
+        self.activation, self.admitted, self.boots = None, None, set()
         for seq, raw, head in db.execute("SELECT seq,body,hash FROM events ORDER BY seq"):
             event = json.loads(raw)
             check(seq == self.seq + 1 and event["previous"] == self.head and
@@ -87,9 +89,16 @@ class Journal:
     def apply(self, event, head, audit):
         at, item = event["at"], event["item"]
         check(type(at) is int and at >= self.last_time, "invalid event clock")
-        if event["kind"] == "intent":
-            check(self.make(item["action"], item["request"], item["data"], at, item["nonce"])
-                  == item and item["request"] not in self.intents, "invalid intent history")
+        if event["kind"] == "startup":
+            startup_guard.validate(self, item, at, audit)
+            self.boots.add(item["challenge"]["boot"])
+        elif event["kind"] == "intent":
+            expected = self.make(item["action"], item["request"], item["data"], at, item["nonce"])
+            if item["action"] == "verify" and "admissionVersion" not in item:
+                # Old journals remain auditable but cannot authorize a new
+                # commit or a boot without the PG-bound endorsement.
+                expected.pop("admissionVersion")
+            check(expected == item and item["request"] not in self.intents, "invalid intent history")
             self.pending = item
             self.intents[item["request"]] = item
         else:
@@ -100,8 +109,19 @@ class Journal:
                 self.verify(item["proofs"])
             action = self.pending["action"]
             self.state = transition(self.config, self.state, action, self.pending["data"], at)
+            if action in ("fence", "abort"):
+                self.activation, self.admitted = None, None
             if action == "fence":
                 self.fence = head
+            if action == "verify":
+                target = self.state["plan"]["target"]
+                role = "first" if self.config["first"] == target else "second"
+                self.admitted = (item["proofs"][role]["evidenceSha256"]
+                                 if self.pending.get("admissionVersion") == 1 else None)
+            if action == "commit" and sha(self.admitted):
+                self.activation = {"target": self.state["writer"], "epoch": self.state["epoch"],
+                                   "job": self.state["plan"]["job"], "grant": head,
+                                   "admission": self.admitted}
             if self.state["phase"] == "ready":
                 self.fence = None
             self.completed[item["request"]] = {"event": head, "epoch": self.state["epoch"],
@@ -144,7 +164,8 @@ class Journal:
         expires = now + TTL
         if action not in ("discard", "abort", "cancel", "observe"):
             expires = min(expires, plan["windowEnd"])
-        return {"domain": DOMAIN + "/intent", "request": request, "nonce": nonce,
+        version = {"admissionVersion": 1} if action == "verify" else {}
+        return {**version, "domain": DOMAIN + "/intent", "request": request, "nonce": nonce,
                 "registrySha256": self.registry, "previous": self.head,
                 "instance": self.config["instance"], "edition": self.config["edition"],
                 "epoch": self.state["epoch"], "nextEpoch": next_state["epoch"],
@@ -191,10 +212,13 @@ class Journal:
         if request in self.completed:
             return self.completed[request]
         check(self.pending and self.pending["request"] == request, "no matching intent")
+        if self.pending["action"] == "commit":
+            check(sha(self.admitted), "missing current target admission")
         if self.pending["action"] == "verify":
+            check(self.pending.get("admissionVersion") == 1, "new verify challenge required")
             check(restore is not None, "missing recovery evidence")
             role = "first" if self.config["first"] == self.state["plan"]["target"] else "second"
-            expected = checked_restore(restore, self.keys / "authority.pub", self.config,
+            expected = admitted_restore(restore, self.keys / "authority.pub", self.config,
                                        self.state["plan"], self.state["seal"], self.pending)
             check(proofs.get(role, {}).get("evidenceSha256") == expected,
                   "target did not attest this restore")
@@ -252,6 +276,13 @@ def main():
     finish.add_argument("--request", required=True)
     finish.add_argument("--proofs", type=Path, required=True)
     finish.add_argument("--restore", type=Path)
+    challenge = subs.add_parser("startup-challenge")
+    challenge.add_argument("--node", required=True)
+    challenge.add_argument("--epoch", required=True, type=int)
+    challenge.add_argument("--boot", required=True)
+    guard = subs.add_parser("startup-check")
+    guard.add_argument("--challenge", type=Path, required=True)
+    guard.add_argument("--proofs", type=Path, required=True)
     args = p.parse_args()
     cfg = json.loads(read_metadata(args.config))
     root, keys = args.root, args.keys
@@ -259,7 +290,12 @@ def main():
         return enrollment(root, cfg)
     if args.command == "enroll":
         enroll(root, keys, cfg, read_metadata(args.signature))
-    with locked(root, keys, cfg, args.command == "audit") as journal:
+    with locked(root, keys, cfg, args.command in ("audit", "startup-check", "startup-challenge")) as journal:
+        if args.command == "startup-challenge":
+            return startup_guard.challenge(journal, args.node, args.epoch, args.boot)
+        if args.command == "startup-check":
+            return startup_guard.consume(journal, json.loads(read_metadata(args.challenge)),
+                                         json.loads(read_metadata(args.proofs)))
         if args.command == "begin":
             data = json.loads(read_metadata(args.data)) if args.data else {}
             return journal.begin(args.action, args.request, args.previous, data)

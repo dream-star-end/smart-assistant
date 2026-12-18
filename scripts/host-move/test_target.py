@@ -40,10 +40,16 @@ def synthetic_pg(root, swap=False):
     CREATE TABLE users(id bigint primary key,status text,deleted_at timestamptz,credits bigint);
     INSERT INTO users VALUES (2,'active',null,{300 if swap else 200}),
         (5,'active',null,{200 if swap else 300}),(6,'deleted','2026-01-01T00:00:00Z',0);
+    CREATE TABLE compute_hosts(id uuid PRIMARY KEY,status text NOT NULL);
+    INSERT INTO compute_hosts VALUES
+       ('11111111-1111-1111-1111-111111111111','broken'),
+       ('22222222-2222-2222-2222-222222222222','quarantined');
     CREATE TABLE agent_containers(user_id bigint references users(id),
-        runtime_channel text,runtime_kind text,container_internal_id text);
-    INSERT INTO agent_containers VALUES (2,'v5','docker','new'),(5,'v5','docker','sleep'),
-        (6,'v5','docker','forgotten');
+        runtime_channel text,runtime_kind text,container_internal_id text,
+        id bigint PRIMARY KEY, host_uuid uuid DEFAULT '11111111-1111-1111-1111-111111111111',
+        updated_at timestamptz DEFAULT '2026-12-01T10:00:00Z', state text DEFAULT 'vanished');
+    INSERT INTO agent_containers(user_id,runtime_channel,runtime_kind,container_internal_id,id) VALUES
+        (2,'v5','docker','new',2),(5,'v5','docker','sleep',5),(6,'v5','docker','forgotten',6);
     CREATE TABLE client_session_turn_tape_records(id bigserial primary key,
         payload_encoding text,visible_payload_encoding text,cold_blob_ref text);
     INSERT INTO client_session_turn_tape_records(payload_encoding,visible_payload_encoding,cold_blob_ref)

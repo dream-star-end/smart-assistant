@@ -20,12 +20,10 @@ def require(value):
         raise ValueError("bad database proof")
 
 
-def proof_sql():
+def proof_queries():
     # Sorting 32-byte row fingerprints retains multiplicity, ignores heap
     # order and avoids sending raw payloads or user identifiers off the DB.
-    sql = """BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY;
-SET LOCAL statement_timeout='60min';
-SET LOCAL search_path=pg_catalog;
+    sql = """SET LOCAL search_path=pg_catalog;
 SET LOCAL row_security=off;
 SET LOCAL TIME ZONE 'UTC';
 SET LOCAL datestyle='ISO, YMD';
@@ -45,7 +43,12 @@ SELECT pg_database_size(current_database());
 COPY (SELECT encode(sha256(convert_to(row_to_json(r)::text,'UTF8')),'hex') COLLATE "C"
       FROM {relation} AS r ORDER BY 1) TO STDOUT;
 """
-    return (sql + "COMMIT;\n").encode()
+    return sql
+
+
+def proof_sql():
+    return ("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY;\n"
+            "SET LOCAL statement_timeout='60min';\n" + proof_queries() + "COMMIT;\n").encode()
 
 
 def collect(db, *, isolated_deps=False):
@@ -57,29 +60,39 @@ def collect(db, *, isolated_deps=False):
     env.update(PATH="/usr/bin:/bin", LC_ALL="C", PGCONNECT_TIMEOUT="10", PGCLIENTENCODING="UTF8")
     if isolated_deps:
         env["LD_LIBRARY_PATH"] = "/deps"
-    rows, combined = {}, hashlib.sha256()
     with sp.Popen([PSQL, "-XwqAt", "-v", "ON_ERROR_STOP=1", "-d", db], env=env,
                   stdout=sp.PIPE, stdin=sp.PIPE, stderr=sp.DEVNULL) as p:
         try:
             p.stdin.write(proof_sql())
             p.stdin.close()
-            require(int(p.stdout.readline()) == 16)
-            size = int(p.stdout.readline())
-            name = None
-            for line in p.stdout:
-                if line.startswith(b":"):
-                    name = line[1:-1].decode()
-                    require(name in (*TABLES, "sequences") and name not in rows)
-                    rows[name] = 0
-                else:
-                    require(name and re.fullmatch(rb"[a-f0-9]{64}\n", line))
-                    rows[name] += 1
-                combined.update(line)
-            require(p.wait() == 0 and tuple(rows) == (*TABLES, "sequences"))
+            result = read_proof(p.stdout)
+            require(p.wait() == 0)
         finally:
             if p.poll() is None:
                 p.kill()
                 p.wait()
+    return result
+
+
+def read_proof(stream, marker=None):
+    rows, combined = {}, hashlib.sha256()
+    require(int(stream.readline()) == 16)
+    size = int(stream.readline())
+    name = None
+    for line in stream:
+        if marker is not None and line == marker:
+            break
+        if line.startswith(b":"):
+            name = line[1:-1].decode()
+            require(name in (*TABLES, "sequences") and name not in rows)
+            rows[name] = 0
+        else:
+            require(name and re.fullmatch(rb"[a-f0-9]{64}\n", line))
+            rows[name] += 1
+        combined.update(line)
+    require(tuple(rows) == (*TABLES, "sequences"))
+    if marker is not None:
+        require(line == marker)
     return {"rows": rows, "contentSha256": combined.hexdigest(), "pgBytes": size, "pgMajor": 16}
 
 

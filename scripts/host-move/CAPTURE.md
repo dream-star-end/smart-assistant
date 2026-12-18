@@ -125,13 +125,13 @@ intent and expiry. Keep it protected: it contains identifiers. Approval
 replay across intents, epochs or changed installations is rejected.
 The controller now requires both volumes.json and volumes.sig alongside
 the five restore readbacks. Its target witness signs the combined digest
-from checked_restore, not just a successful lab result.
+from [admitted_restore](REBIND.md), not just a successful lab result.
 
 **This is validation, not redemption.** The read-only result deliberately
 says consumed=false and canCutover=false. No user lifecycle row is written
 and no existing continuity guard is relaxed. The target must not attest to
-actual rebind until one-time PG consumption and the startup guard have been
-implemented, audited and independently verified. If the five-minute window
+actual rebind until the PG ledger is provisioned, one-time consumption is independently
+verified and activation guards are enforced on the actual service path. If the five-minute window
 does not cover a full rescan, stop; do not approve stale evidence.
 
 ## Tests
