@@ -106,12 +106,15 @@ def cli(name, root):
     return found
 
 
-def plan(root, target, action, scheme=None):
+def plan(root, target, action, scheme=None, unsigned=False):
     """Return argv, cwd, artifact globs. Probe is read-only and never starts project tools."""
     p = project(root, target)
     stack = detect(p)
     require(stack not in ('unknown', 'uni-app'), '未识别工程或需使用 DCloud 官方打包路径')
     require(stack != 'arkui-page', '仅有原生页面，先在授权 CLT 节点用 prepare 创建工程')
+    if unsigned:
+        require(action == 'build' and ((target == 'android' and stack in ('gradle','expo','react-native'))
+                or (target == 'harmony' and stack in ('arkui','arkui-x'))), '此工程暂不支持未签名变体')
     if target in HOSTS:
         require(platform.system() == HOSTS[target], f'需 {HOSTS[target]} 节点')
     if stack == 'static' and target == 'web':
@@ -147,8 +150,8 @@ def plan(root, target, action, scheme=None):
         if platform.system() == 'Linux':
             require(os.getenv('DEVECO_CLI_CLT_PATH') and Path(os.environ['DEVECO_CLI_CLT_PATH']).is_dir(),
                     '需在已授权节点配置 DEVECO_CLI_CLT_PATH')
-        return [cli('devecocli',root), 'build', '--modules', 'entry', '--build-mode', 'debug'], p, [
-            'entry/build/*/outputs/*/*.hap']
+        return [cli('devecocli',root), 'build', '--modules', 'entry', '--build-mode', 'release' if unsigned else 'debug'], p, [
+            'entry/build/*/outputs/*/*-unsigned.hap' if unsigned else 'entry/build/*/outputs/*/*.hap']
     if stack == 'arkui-x' and target in ('android', 'ios') and action == 'build':
         return [cli('ace',root), 'build', 'apk' if target == 'android' else 'ios'], p, [
             'build/**/*.apk' if target == 'android' else 'build/**/*.app']
@@ -158,6 +161,8 @@ def plan(root, target, action, scheme=None):
             args = [cli('sh',root), str(checked_location(wrapper, root))]
         else:
             args = [cli('gradle',root)]
+        if unsigned:
+            return args + ['--no-daemon', ':app:assembleRelease'], p, ['app/build/outputs/apk/release/*-unsigned.apk']
         return args + ['--no-daemon', ':app:assembleDebug' if action == 'build' else ':app:testDebugUnitTest'], p, [
             'app/build/outputs/apk/debug/*.apk' if action == 'build' else 'app/build/test-results/testDebugUnitTest/TEST-*.xml']
     if stack == 'xcode' and target in ('ios', 'macos'):

@@ -1,9 +1,12 @@
 import { useRef, useState } from "react";
 import { Button, Modal } from "../ui";
-import { actions, appBrief, platforms, readEvidence, type Platform } from "./appEvidence";
+import { AppLivePreview } from "./AppLivePreview";
+import { AppTestSigning } from "./AppTestSigning";
+import { fileDigest, actions, appBrief, platforms, readEvidence, type Platform } from "./appEvidence";
 
 type Props = { onDraft: (text: string) => void; onClose: () => void };
 export default function AppWorkbench({ onDraft, onClose }: Props) {
+  const [page, setPage] = useState("开发任务");
   const [chosen, setChosen] = useState<Platform[]>(["harmony", "android", "ios"]);
   const [action, setAction] = useState<keyof typeof actions>("create");
   const [brief, setBrief] = useState("");
@@ -21,8 +24,7 @@ export default function AppWorkbench({ onDraft, onClose }: Props) {
         return;
       }
       if (verify) {
-        const hash = await crypto.subtle.digest("SHA-256", await file.arrayBuffer());
-        const hex = Array.from(new Uint8Array(hash), (n) => n.toString(16).padStart(2, "0")).join("");
+        const hex = await fileDigest(file);
         if (request === generation.current) {
           setDigest(hex);
           setMessage(records.some((r) => r.hash === hex) ? "文件摘要与记录一致。" : "未找到匹配的文件摘要。");
@@ -41,12 +43,21 @@ export default function AppWorkbench({ onDraft, onClose }: Props) {
       description="使用当前会话的工作区与执行环境，按系统分别验证。"
       onOpenChange={(open) => { if (!open) onClose(); }}
       footer={<>
-        <Button type="button" variant="secondary" onClick={onClose}>取消</Button>
-        <Button type="button" variant="primary" disabled={!canSubmit} onClick={() => {
+        <Button type="button" variant="secondary" onClick={onClose}>{page === "开发任务" ? "取消" : "关闭"}</Button>
+        {page === "开发任务" && <Button type="button" variant="primary" disabled={!canSubmit} onClick={() => {
           onDraft(appBrief(action, chosen, brief)); onClose();
-        }}>加入对话草稿</Button>
+        }}>加入对话草稿</Button>}
       </>}>
-      <div className="grid gap-5 text-body">
+      <div className="grid min-w-0 gap-4 text-body">
+        <div className="flex flex-wrap gap-2" role="group" aria-label="工作台功能">
+          {["开发任务", "测试签名", "实时预览", "运行记录"].map((item) => (
+            <Button key={item} type="button" variant={page === item ? "primary" : "secondary"}
+              aria-pressed={page === item} onClick={() => setPage(item)}>{item}</Button>
+          ))}
+        </div>
+        {page === "实时预览" && <AppLivePreview />}
+        {page === "测试签名" && <AppTestSigning />}
+        {page === "开发任务" && <>
         <fieldset><legend className="mb-2 font-medium">任务</legend>
           <div className="flex flex-wrap gap-2">
             {(Object.keys(actions) as (keyof typeof actions)[]).map((id) => (
@@ -72,7 +83,9 @@ export default function AppWorkbench({ onDraft, onClose }: Props) {
             rows={3} maxLength={3000} value={brief} onChange={(e) => setBrief(e.target.value)}
             placeholder={action === "create" ? "例如：能离线拍照、保存草稿的巡检应用" : "可在对话中关联已有仓库或附件"} />
         </label>
-        <div className="oc-surface-recessed grid gap-2 rounded-xl p-4">
+        <p className="text-meta text-muted">加入后可编辑，发送才开始。将退出网站构建模式。构建依赖匹配的工具链和已授权设备。</p>
+        </>}
+        {page === "运行记录" && <div className="oc-surface-recessed grid gap-2 rounded-xl p-4">
           <strong>查看运行记录</strong>
           <p className="text-meta text-muted">导入 appkit 的 JSON，在浏览器本地比对产物。不上传文件，记录由执行方提供，摘要不证明真机通过。</p>
           <input type="file" accept=".json" aria-label="选择运行记录" className="min-w-0 max-w-full"
@@ -80,6 +93,7 @@ export default function AppWorkbench({ onDraft, onClose }: Props) {
           {records.map((r, i) => (
             <div key={i} className="break-words border-t border-border pt-2 text-meta">
               <strong>{r.platform} · {r.state}</strong>　{r.action} {r.reason}
+              {r.signer && <div className="break-all font-mono text-caption">证书 SHA-256 · {r.signer}</div>}
               {r.hash && <div className="break-all font-mono text-caption">{digest === r.hash ? "匹配 · " : ""}{r.hash}</div>}
             </div>
           ))}
@@ -89,7 +103,7 @@ export default function AppWorkbench({ onDraft, onClose }: Props) {
           </label>}
           {message && <p role="status" className="text-meta">{message}</p>}
         </div>
-        <p className="text-meta text-muted">加入后可编辑，发送才开始。将退出网站构建模式。构建依赖匹配的工具链和已授权设备。</p>
+        }
       </div>
     </Modal>
   );

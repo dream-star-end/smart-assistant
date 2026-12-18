@@ -47,3 +47,31 @@
 - react-native-best-practices：定位渲染、主线程和列表瓶颈，使用同设备同构建模式比较。
 
 - deveco-cli：先确认 CLT、SDK、工程入口和设备，构建、运行、签名拆开授权。
+
+## 05 测试签名与本机预览
+
+**先隔离，再签名。** 只支持开发者控制的单人 Linux / macOS 签名环境，Python 3.10+。构建节点和签名节点分开，构建脚本不得读取签名目录或操作确认目录。签名侧只接收预期包及可信渠道核实的摘要，脚本、JDK、SDK 取自信任来源；从安全的空目录运行，清除 PYTHONPATH 等第三方注入。绝不在构建 hook 内签名，不用发布私钥，不在聊天中发口令、私钥、Profile 或整个签名目录。此工具不提供多租户密钥托管。每个 App 用独立身份和私有父目录；不要用共享、同步、符号链接路径。
+
+1. 在无凭据的构建节点上，将 Gradle app Release 或 DevEco entry release 变体预先配置为**不签名**。构建副本不得含 debug keystore、签名配置或发布密钥。用原项目命令或在前述 build 命令加 --unsigned-release，只收集唯一的新 *-unsigned.apk / *-unsigned.hap。该选项不会改项目或移除已有签名。AppKit 不负责信任构建方。
+2. 在独立签名节点设置 K 为本地 appkit 目录，PKG 为未签名包绝对路径，KEYS 为应用专属身份目录绝对路径，FRESH 为本次未使用的私有输出路径。使用实际绝对路径、不含 ..。JAVA_HOME 为受信 JDK 17。
+   - Android：ANDROID_HOME 指向 SDK，默认用最新稳定 Build Tools，可用 ANDROID_BUILD_TOOLS_VERSION 固定（已测 36.0.0 / 37.0.0）。输入为对齐的 APK，非 AAB。首次自动创建 KEYS（父目录必须存在），内含测试身份和本地口令，后续复用。私有目录 0700、私有文件 0600；保护整个目录，文件权限并非硬件密钥保护。丢失会影响同签名升级，禁止用作发布密钥。
+   - 鸿蒙：HAP_SIGN_TOOL 为官方 hap-sign-tool.jar 的绝对路径，从独立可信来源核对 SHA-256；KEYS 为本人 0700 目录。仅放开发者调试文件（0600、非链接）：debug.p12、debug.cer（PEM 链，叶证书在前）、debug.p7b（平台签发的已签名 debug Profile，匹配包名、设备和证书）、store.pass 和 key.pass（各一行 UTF-8），以及 hap-debug.json，内容为 {"keyAlias":"开发别名","bundleName":"应用包名","toolSha256":"已核实的工具摘要"}。仅 ECDSA 开发身份；签名工具与证书格式要兼容。验签、证书匹配不代表设备信任。无此配置不得生成冒充官方的签名包。
+3. 选择一种方式，目标可改为 harmony。
+   - 自动：用开发者核准的源包 SHA-256 设置 SHA。运行 `python3 -B "$K" sign --target android --artifact "$PKG" --digest "$SHA" --key-dir "$KEYS" --out "$FRESH" --isolated`。自动签名与验签只覆盖本次指定文件。输出 test-signed.apk 或 test-signed.hap 和 report.json。仅签前确认过的测试包；安装是另一步授权。
+   - 交互：将 --digest "$SHA" 换成 --confirm-in-workbench（也可两者并用）。在「＋ → 应用开发 → 测试签名」使用同机桌面 Chrome / Edge，5 分钟内只授权读写本次 FRESH 目录；对照源摘要后单击确认。一次请求只认一个源快照、目标、摘要和随机编号。页面不接收证书、密钥、任意工具命令或路径。签名结果在同一目录，128 MiB 内本地再核摘要，超过时需独立核对。只相信受信本地签名进程，不把目录确认文件当作抵御恶意同用户程序的安全边界。关页不撤回已交的签名；中断时先查目录与报告，不盲重试。使用后撤销浏览器目录授权。
+4.「运行记录」可导入 report.json；只体现本机报告与文件的一致性，不能证明分发或真机可用。Android 对齐与 v2/v3、鸿蒙 debug profile、签后证书和内容均须独立核实。iOS 不通过此入口代签，需开发者本人在 Mac/Xcode 上配置。
+5.「实时预览」中，已启动模拟器或镜像窗口可选浏览器单窗口共享，禁止选择整屏、无音频、最长 15 分钟。若系统限制窗口捕获，请用下方采集方式。两种都只读，不能点击控制设备或替代交互测试。
+
+### AppKit 本地设备预览
+
+在独占、可信且已授权调试的 Linux/macOS 节点上运行。启动前关闭敏感通知并确认要预览的设备 ID、屏幕内容及目标系统；不要选共享、云同步目录。此功能只读屏，不安装、输入或控制设备，不把图片提交到对话。
+
+```sh
+python3 -B "$K" preview --root "$PROJECT" --target android --device "$SERIAL" \
+  --isolated --duration 120 --out "$NEW_VIEW"
+```
+
+- `$K` 为 AppKit 目录；`$NEW_VIEW` 为工程外尚不存在的新目录。Android 要求可信 PATH 中有 adb；原生鸿蒙改用 `--target harmony` 和 DevEco CLI 的设备序列号（devecocli 1.3.1-stable）；iOS 仅 Mac 上已启动的模拟器，使用 `--target ios` 和完整 UDID。显式指定并独占目标，不自动选第一台设备。`--isolated` 是已有授权与隔离的确认，不是创建沙箱。
+- 启动后仅向预览工具授权读取目标预览目录。每秒至多刷新两次 `latest.png`，不是高帧率串流；实际速度取决于 SDK 和设备。目录须为私有权限 0700，画面限 16 MiB、16 MP。结束后关闭读取器，撤销目录权限。
+- Ctrl+C 停止，最长 900 秒。截图失败撤下上一帧，连续三次失败停止。进程正常退出、失去终端或收到 SIGTERM 时清除本地画面。浏览器停止读取不等于停止设备采集。设备和工具链自身可能创建临时文件（例如 DevEco 的设备侧暂存截图）。若发生强杀、掉线或断电，人工检查本次使用的设备和私有预览目录，不要保留敏感画面。
+- 没有有效帧不算成功；屏幕画面不证明应用已安装、启动或业务验收通过。

@@ -18,6 +18,7 @@ const status = {
   planned: "已识别，未执行",
   blocked: "缺少条件",
   built: "已构建",
+  signed: "测试签名已验证",
   captured: "已截图",
   tested: "测试命令通过",
   failed: "运行失败",
@@ -25,6 +26,8 @@ const status = {
 } as const;
 type RecordItem = {
   target: Platform;
+  sourceSha256?: string;
+  signature?: { verified?: boolean; sha256: string; sourceSha256: string; certificateSha256: string; bytes: number };
   state: keyof typeof status;
   reason: string;
   sha256: string;
@@ -43,8 +46,18 @@ export function readEvidence(text: string) {
       || (["captured", "built", "installed"].includes(item.state) && !item.sha256)) {
       throw Error("记录字段不完整");
     }
+    if (item.state === "signed") {
+      const proof = item.signature;
+      if (!proof?.verified || proof.verified !== true || item.action !== "sign"
+        || !["android","harmony"].includes(item.target) || !item.sha256 || proof.sha256 !== item.sha256
+        || !Number.isSafeInteger(proof.bytes) || proof.bytes <= 0
+        || typeof item.sourceSha256 !== "string" || !/^[a-f0-9]{64}$/.test(item.sourceSha256)
+        || proof.sourceSha256 !== item.sourceSha256 || typeof proof.certificateSha256 !== "string"
+        || !/^[a-f0-9]{64}$/.test(proof.certificateSha256)) throw Error("签名证据不完整");
+    }
     return { platform: platforms[item.target], state: status[item.state],
-      action: item.action.slice(0, 32), reason: item.reason.slice(0, 240), hash: item.sha256 };
+      action: item.action.slice(0, 32), reason: item.reason.slice(0, 240), hash: item.sha256,
+      signer: item.state === "signed" ? item.signature?.certificateSha256 : undefined };
   });
 }
 export function appBrief(action: keyof typeof actions, chosen: Platform[], description: string) {
@@ -60,4 +73,9 @@ export function appBrief(action: keyof typeof actions, chosen: Platform[], descr
     "加载 coding-suite 的 references/app-development.md，调用其 scripts/appkit 做分端识别并交付 JSON 记录。",
     steps[action], "不把网页或模拟器当真机结果；不自动安装 SDK、付费、上传源码、替我签名或上架。",
   ].filter(Boolean).join("\n");
+}
+
+export async function fileDigest(file: File) {
+  const hash = await crypto.subtle.digest("SHA-256", await file.arrayBuffer());
+  return Array.from(new Uint8Array(hash), (n) => n.toString(16).padStart(2, "0")).join("");
 }

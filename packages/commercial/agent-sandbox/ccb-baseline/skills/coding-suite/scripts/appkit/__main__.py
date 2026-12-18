@@ -82,7 +82,7 @@ def artifacts(cwd, patterns, root):
 
 
 def build(opts, target, dest):
-    argv, cwd, patterns = plan(opts.root, target, 'build' if opts.action == 'inspect' else opts.action, opts.scheme)
+    argv, cwd, patterns = plan(opts.root, target, 'build' if opts.action == 'inspect' else opts.action, opts.scheme, opts.unsigned_release)
     if opts.action == 'inspect':
         return 'planned', '可尝试构建，尚未执行', None
     if not argv:
@@ -159,7 +159,7 @@ def device(opts,target,dest):
 
 def main():
     ap=argparse.ArgumentParser(description=__doc__)
-    ap.add_argument('action',choices=['inspect','build','test','install','capture','sample','prepare','guides','guide'])
+    ap.add_argument('action',choices=['inspect','build','test','install','capture','sample','prepare','guides','guide','sign','preview'])
     ap.add_argument('--root',type=Path,default=Path.cwd())
     ap.add_argument('--target',choices=TARGETS,action='append')
     ap.add_argument('--out',type=Path)
@@ -170,7 +170,15 @@ def main():
     ap.add_argument('--digest')
     ap.add_argument('--name')
     ap.add_argument('--sources', type=Path, default=BUNDLE.parent/'sources')
+    ap.add_argument('--key-dir', type=Path, help='Private per-app test identity directory, outside the project')
+    ap.add_argument('--confirm-in-workbench', action='store_true')
+    ap.add_argument('--duration', type=int, default=300, help='Preview seconds (1 to 900)')
+    ap.add_argument('--unsigned-release', action='store_true', help='Android Gradle or Harmony entry, with signing disabled in project')
     args=ap.parse_args()
+    if args.action!='sign' and (args.key_dir or args.confirm_in_workbench):
+        ap.error('密钥只可在独立 sign 步骤指定')
+    if args.unsigned_release and args.action!='build':
+        ap.error('--unsigned-release 仅用于 build')
     args.root=args.root.resolve()
     if args.action=='guide':
         from guides import guide
@@ -187,6 +195,21 @@ def main():
     if not args.out or args.out.exists() or args.out.is_symlink():
         ap.error('指定不存在的 --out 目录，旧记录不会被覆盖')
     dest=args.out.resolve()
+    if args.action in ('sign','preview'):
+        if not args.target or len(targets)!=1:
+            ap.error('请显式指定一个目标系统')
+        if args.action=='sign' and args.key_dir and dest.is_relative_to(args.key_dir.resolve()):
+            ap.error('不能向密钥目录写入产物')
+        dest.mkdir(mode=0o700, parents=True)
+        if args.action=='sign':
+            from signing import run_sign
+            return run_sign(args,dest)
+        from preview import run_preview
+        try:
+            return run_preview(args,dest)
+        except (Blocked, RuntimeError, OSError, KeyboardInterrupt) as e:
+            print(str(e) if isinstance(e, (Blocked, RuntimeError)) else '预览已中断',file=sys.stderr)
+            return 1
     if args.action=='prepare':
         from samples import prepare
         try:
