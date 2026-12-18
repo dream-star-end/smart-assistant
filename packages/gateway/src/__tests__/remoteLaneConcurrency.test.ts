@@ -63,8 +63,15 @@ function lane(
   options: { cancel?: boolean; failRelease?: boolean; deny?: boolean } = {},
 ) {
   const host = capacity(t)
+  const counts = { refunds: 0, unregisters: 0, slotReleases: 0 }
+  const origReleaseSlot = host._releaseDelegateSlot.bind(host)
+  host._releaseDelegateSlot = (opts) => {
+    counts.slotReleases += 1
+    origReleaseSlot(opts)
+  }
   const control = new TaskboardRunControl('run', 'ticket', 'owner', parent.parentBucketKey)
   const agent = { id: 'worker', model }
+  const rawUnregister = control.enter(sessionKey, parent.parentBucketKey)
   const ctx: RouteAcquireInput = {
     input: {
       goal: 'inspect',
@@ -82,8 +89,13 @@ function lane(
     requestedModel: model,
     delegateParent: null,
     slotOpts: parent,
-    unregister: control.enter(sessionKey, parent.parentBucketKey),
-    refundMemberQuota() {},
+    unregister: () => {
+      counts.unregisters += 1
+      rawUnregister()
+    },
+    refundMemberQuota() {
+      counts.refunds += 1
+    },
     cancelledBeforeSpawn: { kind: 'rejected', httpStatus: 409, message: 'cancelled' },
   }
   const identity = {
@@ -149,6 +161,8 @@ function lane(
   return {
     host,
     ctx,
+    control,
+    counts,
     identity,
     releases,
     acquire: () => acquireDelegateRoutesAndBilling(host, deps, ctx),
@@ -293,5 +307,148 @@ describe('Delegate remote lane — capacity and lease ownership', () => {
     assert.deepEqual(await lease.release(), { released: true, state: 'released' })
     assert.equal(releases.length, 2)
     assert.deepEqual(releases[0], releases[1])
+  })
+
+  it('releases slot, quota, unregister, and lease timer exactly once on cancel race with failover enabled', async (t) => {
+    const prevFailover = process.env.OC_ANTIGRAVITY_FAILOVER
+    process.env.OC_ANTIGRAVITY_FAILOVER = 'on'
+    try {
+      const { host, ctx, counts, identity, releases, acquire } = lane(t, { cancel: true })
+      const timer = setInterval(() => {}, 60_000)
+      timer.unref()
+      ctx.input._leaseTimer = timer
+
+      const result = await acquire()
+      assert.ok(!result.ok)
+      assert.deepEqual(result.result, ctx.cancelledBeforeSpawn)
+      assert.deepEqual(releases, [{ ...identity, outcome: 'interrupted', releaseLane: true }])
+      assert.equal(counts.slotReleases, 1)
+      assert.equal(counts.refunds, 1)
+      assert.equal(counts.unregisters, 1)
+      assert.equal(ctx.input._leaseTimer, undefined)
+      assertReleased(host)
+    } finally {
+      if (prevFailover === undefined) Reflect.deleteProperty(process.env, 'OC_ANTIGRAVITY_FAILOVER')
+      else process.env.OC_ANTIGRAVITY_FAILOVER = prevFailover
+    }
+  })
+
+  it('releases slot and quota exactly once on pre-ensure cancel inside acquireRemotePoolLaneStep with failover enabled', async (t) => {
+    const prevFailover = process.env.OC_ANTIGRAVITY_FAILOVER
+    process.env.OC_ANTIGRAVITY_FAILOVER = 'on'
+    try {
+      const { host, ctx, control, counts, releases } = lane(t)
+      ctx.input.backgroundJobId = 'job-pre-ensure-cancel'
+      host._delegateJobs = {
+        claimQueued: () => {
+          // Cancel after the top-level guard passes so acquireRemotePoolLaneStep's pre-ensure cancel branch executes.
+          control.requestStop()
+          return { ok: true, claimToken: 'tok', fencingEpoch: 1 }
+        },
+        casHeartbeat: () => true,
+        snapshotOf: () => undefined,
+      } as unknown as DelegateRuntimeHost['_delegateJobs']
+      const deps = {
+        isDelegateSmEnabled: () => true,
+        DELEGATE_LEASE_HEARTBEAT_MS: 60_000,
+        DELEGATE_LEASE_HEARTBEAT_MAX_BEATS: 480,
+        delegateGrokMintModelId,
+        defaultDelegateEngineBilling,
+        acquireDelegateRemoteLane: async () => {
+          throw new Error('acquireDelegateRemoteLane should not be called after pre-ensure cancel')
+        },
+      } as unknown as DelegateRuntimeDeps
+
+      const result = await acquireDelegateRoutesAndBilling(host, deps, ctx)
+      assert.ok(!result.ok)
+      assert.deepEqual(result.result, ctx.cancelledBeforeSpawn)
+      assert.deepEqual(releases, [])
+      assert.equal(counts.slotReleases, 1)
+      assert.equal(counts.refunds, 1)
+      assert.equal(counts.unregisters, 1)
+      assert.equal(ctx.input._leaseTimer, undefined)
+      assertReleased(host)
+    } finally {
+      if (prevFailover === undefined) Reflect.deleteProperty(process.env, 'OC_ANTIGRAVITY_FAILOVER')
+      else process.env.OC_ANTIGRAVITY_FAILOVER = prevFailover
+    }
+  })
+
+  it('does not double-release when engine-reported billing rejects immediately for missing model with failover enabled', async (t) => {
+    const prevFailover = process.env.OC_ANTIGRAVITY_FAILOVER
+    process.env.OC_ANTIGRAVITY_FAILOVER = 'on'
+    try {
+      const host = capacity(t)
+      const counts = { refunds: 0, unregisters: 0, slotReleases: 0 }
+      const origReleaseSlot = host._releaseDelegateSlot.bind(host)
+      host._releaseDelegateSlot = (opts) => {
+        counts.slotReleases += 1
+        origReleaseSlot(opts)
+      }
+      assert.equal(_tryReserveDelegateSlot.call(host, parent), null)
+      const timer = setInterval(() => {}, 60_000)
+      timer.unref()
+      const ctx: RouteAcquireInput = {
+        input: {
+          goal: 'inspect',
+          targetAgentId: 'worker',
+          depth: 1,
+          parentSessionKey: parent.parentBucketKey,
+          traceId: 'a'.repeat(32),
+          _leaseTimer: timer,
+        },
+        sessionKey,
+        progressRunId: 'run-missing-model',
+        delegatedAgent: { id: 'worker', model: '' } as RouteAcquireInput['delegatedAgent'],
+        execAgent: { id: 'worker', model: '' } as RouteAcquireInput['execAgent'],
+        explicitTaskboardAgentMatch: false,
+        requestedModel: '',
+        delegateParent: null,
+        slotOpts: parent,
+        unregister: () => {
+          counts.unregisters += 1
+        },
+        refundMemberQuota: () => {
+          counts.refunds += 1
+        },
+        cancelledBeforeSpawn: { kind: 'rejected', httpStatus: 409, message: 'cancelled' },
+      }
+      const deps = {
+        isDelegateSmEnabled: () => false,
+        delegateGrokMintModelId,
+        shouldMintDelegateGrokRoute: () => false,
+        shouldAdmitDelegateEngineBilling: () => true,
+        defaultDelegateEngineBilling,
+      } as unknown as DelegateRuntimeDeps
+
+      const result = await acquireDelegateRoutesAndBilling(host, deps, ctx)
+      assert.ok(!result.ok && result.result.kind === 'rejected')
+      assert.equal(result.result.httpStatus, 500)
+      assert.equal(counts.slotReleases, 1)
+      assert.equal(counts.refunds, 1)
+      assert.equal(counts.unregisters, 1)
+      assert.equal(ctx.input._leaseTimer, undefined)
+      assertReleased(host)
+    } finally {
+      if (prevFailover === undefined) Reflect.deleteProperty(process.env, 'OC_ANTIGRAVITY_FAILOVER')
+      else process.env.OC_ANTIGRAVITY_FAILOVER = prevFailover
+    }
+  })
+
+  it('keeps bundle.cancelPreparation idempotent and clears _leaseTimer', async (t) => {
+    const { host, ctx, counts, acquire } = lane(t)
+    const timer = setInterval(() => {}, 60_000)
+    timer.unref()
+    ctx.input._leaseTimer = timer
+
+    const result = await acquire()
+    assert.ok(result.ok)
+    await result.bundle.cancelPreparation()
+    await result.bundle.cancelPreparation()
+    assert.equal(counts.slotReleases, 1)
+    assert.equal(counts.refunds, 1)
+    assert.equal(counts.unregisters, 1)
+    assert.equal(ctx.input._leaseTimer, undefined)
+    assertReleased(host)
   })
 })
