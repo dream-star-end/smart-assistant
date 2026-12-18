@@ -1,7 +1,10 @@
 // Isolated real components; no backend or real account data.
 import { registerDomainViews } from '../src/hooks/domainViews'
 import { Markdown } from '../src/components/Markdown'
-registerDomainViews({ Markdown } as never)
+registerDomainViews({
+  Markdown,
+  iui: () => import('../src/components/iui/IuiBlock'),
+} as never)
 import { useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import { TicketListView } from '../src/components/taskboard/TicketListView'
@@ -157,7 +160,7 @@ function ResultHistoryDrawer() {
   const [row, setRow] = useState(() => ticket(5, 'blocked'))
   const [open, setOpen] = useState(true)
   const [server] = useState(() => ({ newest: 520, reads: 0, earlier: [] as string[], fullReads: 0 }))
-  const record = (n: number): TimelineItem => ({ kind: 'activity', createdAt: 10000 + n * 600000, activity: { id: `activity-${n}`, ticketId: row.id, actor: 'system', actorId: 'system', action: `HISTORY_RECORD_${n}`, field: null, fromValue: null, toValue: null, runId: null, createdAt: 10000 + n * 600000 } })
+  const record = (n: number): TimelineItem => ({ kind: 'activity', createdAt: 10000 + n * 600000, activity: { id: `activity-${n}`, ticketId: row.id, actor: 'system', actorId: 'system', action: `HISTORY_RECORD_${n}`, field: null, fromValue: null, toValue: null, createdAt: 10000 + n * 600000 } })
   const current = { id: 'old-created-paid', ticketId: row.id, stageId: stage.id, agentId: 'main', trigger: 'manual', status: 'failed', createdAt: 1, startedAt: 1, finishedAt: 2, outputMd: null, summary: null, settling: false, actualModels: ['actual-paid'], costUsd: null, costImprecise: true } as TicketRun
   const output = `# 完整归档\n\n${'长结果内容。'.repeat(2000)}\n\nPAID_RESULT_END\n\n\`\`\`ui\n${JSON.stringify({ type: 'suggestions', items: ['历史只读操作'] })}\n\`\`\``
   taskboardApi.getTicketDetail = async () => ({ ticket: row, stage, execution: current })

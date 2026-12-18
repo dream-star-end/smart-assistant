@@ -360,7 +360,7 @@ describe("gemini pool: Antigravity subscription accounts (gemini_oauth_accounts)
     }
   });
 
-  test("an auth cooldown waits for the probe; refresh success reactivates, invalid_grant backs off further", async (t) => {
+  test("an auth cooldown waits for the probe; refresh plus eligibility reactivates, invalid_grant backs off further", async (t) => {
     if (skipIfNoDb(t)) return;
     const id = await googleAccount("a1@example.com");
     await applyTableMemberOutcome(GEMINI_OAUTH_MEMBERS, id, { kind: "auth_invalid", detail: "http_401" });
@@ -373,6 +373,7 @@ describe("gemini pool: Antigravity subscription accounts (gemini_oauth_accounts)
 
     let refreshed = 0;
     const adapter = createGeminiPoolAdapter({
+      probePost: async () => ({ status: 200, json: { cloudaicompanionProject: "fixture" } }),
       clientSecret: () => "secret",
       freshToken: async () => {
         refreshed += 1;
@@ -407,6 +408,58 @@ describe("gemini pool: Antigravity subscription accounts (gemini_oauth_accounts)
     r = await gemRow(id);
     assert.equal(r.status, "cooldown");
     assert.ok(r.backoff_level > levelBefore, "a failed probe backs off further");
+  });
+
+  test("Gemini 403 cannot be cleared by refresh, stale success or a cached quota", async (t) => {
+    if (skipIfNoDb(t)) return;
+    const id = await googleAccount("eligibility@example.com");
+    const deny = () => reportAntigravityOutcome(BigInt(id), { kind: "auth_invalid" }, "antigravity_http_403");
+    let reply: { status: number; json: unknown } = { status: 403, json: { error: "private" } };
+    const token = Buffer.from("fake");
+    const adapter = createGeminiPoolAdapter({
+      clientSecret: () => "fixture",
+      freshToken: async () => { token.fill(1); return token; },
+      probePost: async (accountId, path) => {
+        assert.equal(accountId, id);
+        assert.equal(path, "/v1internal:loadCodeAssist");
+        return reply;
+      },
+      quota: async () => { throw new Error("cached quota is not eligibility evidence"); },
+    });
+    const due = async () => {
+      await query("UPDATE gemini_oauth_accounts SET cooldown_until = NOW() - INTERVAL '1 second' WHERE id=$1", [id]);
+      const [member] = await adapter.listDueProbes(1);
+      assert.ok(member);
+      return member;
+    };
+    await deny();
+    const m = await due();
+    const result = await adapter.probe(m);
+    assert.deepEqual(result, { ok: false, detail: "antigravity_eligibility_http_403" });
+    assert.ok(token.every((b) => b === 0));
+    await adapter.applyProbeResult(m, result);
+    const denied = await gemRow(id);
+    assert.equal(denied.status, "cooldown");
+    assert.ok(denied.backoff_level >= 2);
+    assert.equal(await pickAntigravityAccount(), null);
+    for (const status of [200, 503]) {
+      reply = { status, json: {} };
+      const current = await due();
+      const unknown = await adapter.probe(current);
+      assert.ok(!unknown.ok && "transient" in unknown);
+      await adapter.applyProbeResult(current, unknown);
+      assert.equal((await gemRow(id)).backoff_level, denied.backoff_level);
+    }
+    reply = { status: 200, json: { cloudaicompanionProject: { id: "p" } } };
+    const old = await due();
+    const ok = await adapter.probe(old);
+    assert.deepEqual(ok, { ok: true });
+    await deny();
+    await adapter.applyProbeResult(old, ok);
+    assert.equal((await gemRow(id)).status, "cooldown", "a new 403 wins over the in-flight probe");
+    const fresh = await due();
+    await adapter.applyProbeResult(fresh, await adapter.probe(fresh));
+    assert.equal((await gemRow(id)).status, "active");
   });
 
   test("turn outcomes use the shared policy: auth cools with a probe and expires the cached token", async (t) => {

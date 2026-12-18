@@ -2,9 +2,8 @@
  * OCV5-424 — the gemini pool's subscription members: Antigravity Google AI
  * accounts (gemini_oauth_accounts, OCV5-415). Same shared recovery actor as
  * every other pool: expired plain cooldowns half-open, auth/credential
- * cooldowns are probed. Probe = the stored grant still yields an access token
- * (refreshes it when the cached one has expired; an auth cooldown expires the
- * cached token, so the probe really asks Google).
+ * cooldowns are probed. A working OAuth token alone does not prove the
+ * account is eligible to run Antigravity (OCV5-1354).
  */
 import {
   AntigravityOAuthError,
@@ -12,7 +11,7 @@ import {
   type AntigravityOAuthDeps,
 } from './antigravityOAuth.js'
 import { query } from '../db/queries.js'
-import { ANTIGRAVITY_QUOTA_TTL_MS, antigravityAccountQuota, type AntigravityQuotaDeps } from './antigravityQuota.js'
+import { ANTIGRAVITY_QUOTA_TTL_MS, antigravityAccountQuota, checkAntigravityEligibility, type AntigravityQuotaDeps } from './antigravityQuota.js'
 import { isAntigravityUltra } from './antigravityPool.js'
 import type { CooldownReason } from './policy/outcome.js'
 import type { DueProbe, PoolAdapter, PoolMemberView, ProbeResult } from './policy/registry.js'
@@ -27,6 +26,7 @@ export interface GeminiPoolAdapterDeps {
   /** OC_ANTIGRAVITY_OAUTH_CLIENT_SECRET; empty → probes report transient (re-check later). */
   clientSecret: () => string
   freshToken?: (accountId: bigint, deps: AntigravityOAuthDeps) => Promise<Buffer>
+  probePost?: Parameters<typeof checkAntigravityEligibility>[2]
   /** Admin quota reader (tests inject); default reads Google with the account's token, cached. */
   quota?: (accountId: string) => Promise<NonNullable<PoolMemberView['quota']>>
 }
@@ -59,14 +59,23 @@ export function createGeminiPoolAdapter(deps: GeminiPoolAdapterDeps): PoolAdapte
       const clientSecret = deps.clientSecret()
       if (!clientSecret) return { ok: false, transient: true, detail: 'oauth_not_configured' }
       try {
-        ;(await freshToken(BigInt(m.id), { clientSecret })).fill(0)
-        return { ok: true }
+        const token = await freshToken(BigInt(m.id), { clientSecret })
+        try {
+          if (m.reason === 'auth') {
+            const access = await checkAntigravityEligibility(m.id, token, deps.probePost)
+            if (access === 'unknown') return { ok: false, transient: true, detail: 'antigravity_eligibility_unknown' }
+            if (access !== 'eligible') return { ok: false, detail: `antigravity_eligibility_http_${access}` }
+          }
+          return { ok: true }
+        } finally {
+          token.fill(0)
+        }
       } catch (err) {
         if (err instanceof AntigravityOAuthError && err.authInvalid) return { ok: false, detail: err.message }
         if (err instanceof Error && err.message === 'ANTIGRAVITY_ACCOUNT_NOT_FOUND') {
           return { ok: false, detail: 'member_missing' }
         }
-        return { ok: false, transient: true, detail: err instanceof Error ? err.message.slice(0, 120) : 'probe_failed' }
+        return { ok: false, transient: true, detail: 'antigravity_probe_unavailable' }
       }
     },
     async applyProbeResult(m: DueProbe, result: ProbeResult): Promise<void> {

@@ -84,7 +84,10 @@ async function writeTransition(
             last_error = CASE WHEN $10 = 1 THEN NULL ELSE COALESCE($12, last_error) END,
             last_used_at = CASE WHEN $13::boolean THEN NOW() ELSE last_used_at END,
             updated_at = NOW()
-      WHERE id = $1 AND status = $2`,
+      WHERE id = $1 AND status = $2
+        ${!touchLastUsed && spec.table === 'gemini_oauth_accounts'
+          ? "AND cooldown_reason IN ('auth', 'credential') AND cooldown_until <= NOW() AND disabled_by IS NULL"
+          : ''}`,
     [
       row.id,
       row.status,

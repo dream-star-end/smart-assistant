@@ -158,6 +158,32 @@ async function defaultPost(
   return { status: res.statusCode, json }
 }
 
+const LOAD_CODE_ASSIST = '/v1internal:loadCodeAssist'
+const eligibilityRequest = () => ({ metadata: { ideType: 'ANTIGRAVITY' } })
+
+function projectOf(json: unknown): string | null {
+  const p = (json as { cloudaicompanionProject?: string | { id?: string } } | null)?.cloudaicompanionProject
+  const id = typeof p === 'string' ? p : p?.id
+  return typeof id === 'string' && id.trim() ? id : null
+}
+
+/** Authentication cooldowns require a fresh project grant, not cached quota windows. */
+export async function checkAntigravityEligibility(
+  accountId: string,
+  token: Buffer,
+  post?: (id: string, path: string, token: string, body: unknown) => Promise<{ status: number; json: unknown }>,
+): Promise<'eligible' | 401 | 403 | 'unknown'> {
+  let result
+  if (post) {
+    result = await post(accountId, LOAD_CODE_ASSIST, token.toString('utf8'), eligibilityRequest())
+  } else {
+    const { dispatcher, acceptLanguage } = await resolveAntigravityAccountEgressDispatcher(BigInt(accountId))
+    result = await defaultPost(LOAD_CODE_ASSIST, token.toString('utf8'), eligibilityRequest(), dispatcher, request, acceptLanguage)
+  }
+  if (result.status === 403 || result.status === 401) return result.status
+  return result.status === 200 && projectOf(result.json) ? 'eligible' : 'unknown'
+}
+
 /** Quota for one account (cached); never throws — failures come back as a note. */
 export async function antigravityAccountQuota(
   accountId: string,
@@ -242,15 +268,9 @@ async function fetchQuota(
   try {
     // A tier upgrade must be visible without restarting the process. Reload on
     // the existing ten-minute quota TTL, even when the project is unchanged.
-    const lca = await post('/v1internal:loadCodeAssist', token, {
-      metadata: { ideType: 'ANTIGRAVITY' },
-    })
-    const loaded = lca.json as {
-      cloudaicompanionProject?: string | { id?: string }
-      paidTier?: { id?: string }
-    } | null
-    const p = loaded?.cloudaicompanionProject
-    const project = typeof p === 'string' ? p : p?.id
+    const lca = await post(LOAD_CODE_ASSIST, token, eligibilityRequest())
+    const loaded = lca.json as { paidTier?: { id?: string } } | null
+    const project = projectOf(lca.json)
     if (lca.status !== 200 || !project) {
       return {
         windows: [],

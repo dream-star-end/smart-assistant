@@ -3,6 +3,11 @@ import { Markdown } from '../src/components/Markdown'
 registerDomainViews({
   Markdown,
   cards: () => import('../src/components/chat/cards'),
+  agentGroup: () => import('../src/components/chat/AgentGroupCard'),
+  processList: () => import('../src/components/chat/delegateProcessList'),
+  toolCard: () => import('../src/components/chat/toolCardSlot'),
+  bodies: () => import('../src/components/tool/bodies'),
+  team: () => import('../src/components/chat/TeamPanel'),
 } as never)
 import { createRoot } from 'react-dom/client'
 import { StudioApp } from '../src/components/studio/StudioApp'

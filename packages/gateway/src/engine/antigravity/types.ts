@@ -261,6 +261,10 @@ export function normalizeAntigravityErrorDetail(detail: string): string {
   if (/\btimeout waiting for cascade to start running\b/i.test(detail)) {
     return `ANTIGRAVITY_START_OBSERVATION_FAILED: ${detail}`
   }
+  if (/\bVALIDATION_REQUIRED\b/i.test(detail) ||
+      (/\b403\b/.test(detail) && /\beligibility check\b|\bverify your account\b/i.test(detail))) {
+    return 'ANTIGRAVITY_AUTH_REQUIRED: 请完成 Antigravity 服务账号验证或重新登录。'
+  }
   if (detail.startsWith('ANTIGRAVITY_CREDENTIAL_EXPIRED:')) return detail
   return CLI_CREDENTIAL_EXPIRED_RE.test(detail) ? `ANTIGRAVITY_CREDENTIAL_EXPIRED: ${detail}` : detail
 }

@@ -21,6 +21,14 @@ test('every catalog error has safe Chinese copy, known actions and a valid wire 
   }
 })
 
+test('account verification requires action, not automatic continuation', () => {
+  const e = getUserError('ANTIGRAVITY_AUTH_REQUIRED')
+  assert.equal(e.code, 'auth_error')
+  assert.equal(e.retryable, false)
+  assert.match(e.message, /验证|重新登录/)
+  assert.doesNotMatch(e.message, /请继续/)
+})
+
 test('display aliases do not modify billing or automatic recovery policy', () => {
   assert.equal(getUserError('PROMPT_TOO_LARGE').code, 'context_too_long')
   assert.equal(getUserError('ANTIGRAVITY_PROMPT_TOO_LARGE').code, 'context_too_long')
