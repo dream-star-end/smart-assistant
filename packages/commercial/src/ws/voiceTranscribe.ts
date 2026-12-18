@@ -9,6 +9,8 @@ import type { Logger } from "../logging/logger.js";
 import { fetchPlatformFlash } from "../http/proxy/shared.js";
 import { directEgressDispatcher } from "../account-pool/egressDispatcher.js";
 import { recordLimitHitEvent } from "../observability/systemEvalRegistry.js";
+import { PILOT_LIVE_MODEL } from "../platformDefaults.js";
+import { PILOT_LIVE_FORMAT, startPilotLive, type PilotLiveSession, type PilotSocketFactory } from "./pilotLiveTranscription.js";
 import type { Dispatcher } from "undici";
 import { ActiveVoiceLimiter, VOICE_TRANSCRIBE_LIMIT_IDS as LIM, resolveVoiceTranscribeRuntimeLimits, voiceTranscribeLimits } from "./voiceTranscribeLimits.js";
 
@@ -83,6 +85,7 @@ export interface VoiceTranscribeDeps {
   logger?: Logger;
   fetchImpl?: FetchLike;
   createDeepgramSocket?: DeepgramSocketFactory;
+  createPilotSocket?: PilotSocketFactory;
   onLimitHit?: LimitHitHandler;
 }
 
@@ -663,6 +666,9 @@ export function createVoiceTranscribeHandler(deps: VoiceTranscribeDeps): VoiceTr
     let receivedAudio = false;
     let noAudioTimedOut = false;
     let engine: "none" | "openai" | "deepgram" = "none";
+    let pilotRequested = false;
+    let pilot: PilotLiveSession | undefined;
+    let pilotReady = false;
     let resolvingOpenAi = false;
     let deferredStop = false;
     let openAiKey = "";
@@ -682,6 +688,7 @@ export function createVoiceTranscribeHandler(deps: VoiceTranscribeDeps): VoiceTr
     const cleanup = (): void => {
       if (released) return;
       released = true;
+      pilot?.dispose();
       limiter.release(uid);
       sockets.delete(ws);
       if (startTimer) clearTimeout(startTimer);
@@ -941,7 +948,62 @@ export function createVoiceTranscribeHandler(deps: VoiceTranscribeDeps): VoiceTr
       scheduleFinalFallback();
     };
 
+    const failPilot = (timeout: boolean): void => {
+      if (released || finalized) return;
+      finalized = true;
+      pilot?.dispose();
+      if (timeout) limits.enforce(LIM.openAiTranscribeTimeoutMs, openAiTranscribeTimeoutMs + 1);
+      sendErrorFrame(ws, timeout ? "VOICE_UPSTREAM_TIMEOUT" : "VOICE_UPSTREAM_ERROR", "实时语音转写未完成");
+      ws.close(CLOSE_VOICE.INTERNAL, "pilot transcription failed");
+    };
+    const stopPilot = (): void => {
+      if (released || stopping || finalized) return;
+      if (!pilotReady) { deferredStop = true; return; }
+      if (!receivedAudio) return failPilot(false);
+      stopping = true;
+      if (maxTimer) clearTimeout(maxTimer);
+      if (noAudioTimer) clearTimeout(noAudioTimer);
+      pilot?.commit();
+    };
+    const startPilot = (key: string): void => {
+      const connectMs = limits.resolve(LIM.pilotConnectMs);
+      const fallback = (timeout = false): void => {
+        if (timeout) limits.enforce(LIM.pilotConnectMs, connectMs + 1);
+        if (released || finalized || ws.readyState !== WebSocket.OPEN) return;
+        pilot = undefined;
+        beginOpenAi(key);
+      };
+      try {
+        pilot = startPilotLive({
+          key, factory: deps.createPilotSocket, timeoutMs: openAiTranscribeTimeoutMs,
+          connectMs, frameBudget: maxAudioFrameBytes,
+          textAllowed: chars => !limits.enforce(LIM.pilotTextChars, chars).exceeded,
+          ready() {
+            if (released || finalized || ws.readyState !== WebSocket.OPEN) return;
+            pilotReady = true;
+            armNoAudioTimeout();
+            sendJson(ws, { type: "ready", model: PILOT_LIVE_MODEL, format: PILOT_LIVE_FORMAT, maxSeconds });
+            if (deferredStop) stopPilot();
+          },
+          partial(text) {
+            if (!released && !finalized) sendJson(ws, { type: "transcript", isFinal: false, text });
+          },
+          final(text) {
+            if (released || finalized || !stopping) return;
+            finalized = true;
+            // Only the committed utterance can trigger a desktop command. No
+            // generative polishing or second model call in this protocol.
+            sendJson(ws, { type: "pilot_final", text });
+            ws.close(CLOSE_VOICE.NORMAL, "transcribed");
+          },
+          unavailable: fallback,
+          failed: failPilot,
+        });
+      } catch { fallback(); }
+    };
+
     const chooseEngine = (key: string): void => {
+      if (pilotRequested && key && !deferredStop) return startPilot(key);
       if (key) {
         beginOpenAi(key);
         return;
@@ -972,6 +1034,7 @@ export function createVoiceTranscribeHandler(deps: VoiceTranscribeDeps): VoiceTr
           try { ws.close(CLOSE_VOICE.POLICY, "bad sequence"); } catch { /* noop */ }
           return;
         }
+        pilotRequested = msg.pilotLive === PILOT_LIVE_FORMAT;
         const staticOpenAiKey = cleanVoiceSecret(deps.openAiApiKey);
         // No OpenAI key and no per-session lookup: Deepgram path, unchanged.
         if (!deps.resolveOpenAiApiKey && !staticOpenAiKey) {
@@ -999,12 +1062,13 @@ export function createVoiceTranscribeHandler(deps: VoiceTranscribeDeps): VoiceTr
           try { key = cleanVoiceSecret(await deps.resolveOpenAiApiKey?.()); }
           catch { key = ""; }
           resolvingOpenAi = false;
-          if (released || finalized) return;
+          if (released || finalized || ws.readyState !== WebSocket.OPEN) return;
           chooseEngine(key);
         })();
         return;
       }
       if (msg.type === "stop") {
+        if (pilot) return stopPilot();
         if (engine === "openai") {
           failOpenAiStop();
           return;
@@ -1017,6 +1081,7 @@ export function createVoiceTranscribeHandler(deps: VoiceTranscribeDeps): VoiceTr
         return;
       }
       if (msg.type === "cancel") {
+        pilot?.dispose();
         try { ws.close(CLOSE_VOICE.NORMAL, "cancel"); } catch { /* noop */ }
         return;
       }
@@ -1025,8 +1090,8 @@ export function createVoiceTranscribeHandler(deps: VoiceTranscribeDeps): VoiceTr
 
     const handleMessage = (data: RawData, isBinary: boolean): void => {
       if (isBinary) {
-        if (!started || stopping) return;
-        if (engine === "openai") {
+        if (!started || stopping || released || finalized || ws.readyState !== WebSocket.OPEN) return;
+        if (engine === "openai" || pilot) {
           const buf = rawDataToBuffer(data);
           if (limits.enforce(LIM.frameMaxBytes, buf.length).exceeded) {
             sendErrorFrame(ws, "VOICE_FRAME_TOO_BIG", "audio frame too large");
@@ -1044,7 +1109,18 @@ export function createVoiceTranscribeHandler(deps: VoiceTranscribeDeps): VoiceTr
             noAudioTimer = null;
             startMaxTimer();
           }
-          audioChunks.push(buf);
+          if (pilot) {
+            // PCM16 mono, 24kHz: also cap actual audio duration, not just
+            // wall time. A fast client cannot upload minutes in one burst.
+            if (!pilotReady || !buf.length || buf.length % 2) return failPilot(false);
+            if (limits.enforce(LIM.sessionMaxSeconds, (audioBytes + buf.length) / 48000).exceeded) {
+              pilot.dispose();
+              sendErrorFrame(ws, "VOICE_MAX_DURATION", "单次语音输入时间过长");
+              ws.close(CLOSE_VOICE.POLICY, "voice max duration");
+              return;
+            }
+            pilot.append(buf);
+          } else audioChunks.push(buf);
           audioBytes += buf.length;
           return;
         }
