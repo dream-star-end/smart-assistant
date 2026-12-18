@@ -36,10 +36,12 @@ test fixture. Commercial drills cannot publish. There is no overwrite mode.
   pg_catalog.pg_control_system(). Review all other application grants,
   schema ownership, extensions, SECURITY DEFINER functions and trusted
   roles separately. These checks are not an audit of arbitrary restored SQL.
-* Target enrollment must have independently established the correct self
+* For v1, target enrollment must have independently established the correct self
   UUID and inactive host states. A source snapshot with only the original
   self row is not sufficient. Do not edit history, invent SSH credentials
-  or manufacture a second self row. This tool cannot enroll a new host.
+  or manufacture a second self row. For a dedicated local-only installation,
+  use [single-self registration](SELF_NODE.md) at checkout and admission.
+  Publication rechecks that registration and cannot enroll a new host.
 
 ## Protocol
 

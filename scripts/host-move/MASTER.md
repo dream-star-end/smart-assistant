@@ -32,7 +32,8 @@ verification to start one. Commercial production is not enabled by this path.
   A restored Master requires the restricted oc_v5_selfhost principal; the
   source's ownership of empty ledgers is not a valid target ACL. An earlier receipt
   without a signed bindingsSha256 is not eligible. Do not edit it to conform.
-* A verified target must be registered as the self compute host. Prepare
+* Require an independently enrolled target compute host (v1), or the exact
+  signed local slot and two [physical self endpoints](SELF_NODE.md) (v2). Prepare
   /run/openclaude-v5-selfhost/move as a root-owned private 0700 runtime
   directory on every boot. A missing/invalid key, incomplete ledger, wrong
   machine, read replica or missing control link leaves a restored master

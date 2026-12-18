@@ -5,6 +5,8 @@ import re
 import stat
 import subprocess as sp
 import tempfile
+import self_node
+from ledger_policy import RESTRICTED
 
 from snapshot import Refused, canonical, check, digest
 from database_proof import TABLES, proof_queries, read_proof
@@ -172,6 +174,8 @@ def identity(socket, database, user, record):
 
 
 def hosts_sql(batch):
+    if self_node.single(batch):
+        return self_node_sql(batch)
     hosts = literal([batch["sourceHost"], batch["targetHost"]])
     return f"""
 SELECT ((SELECT count(*) FROM public.compute_hosts
@@ -194,6 +198,23 @@ SELECT NOT EXISTS(SELECT 1 FROM public.agent_containers
 """
 
 
+def self_node_sql(batch):
+    # Only the inert, independently admitted single-host profile. For a
+    # reverse or later move the physical chain must continue at its last tip.
+    scope = literal({k: batch[k] for k in ("logicalSelf", "instance", "epoch", "source", "sourceHost")})
+    return f"""
+SELECT ({RESTRICTED}) AND ({self_node.SELF_SQL}) IS NOT DISTINCT FROM ({scope}->>'logicalSelf')
+  AND NOT EXISTS(
+      SELECT FROM (SELECT * FROM public.v5_move_batches
+                    WHERE epoch<({scope}->>'epoch')::bigint ORDER BY epoch DESC LIMIT 1) prev
+      WHERE prev.instance_sha256 IS DISTINCT FROM ({scope}->>'instance')
+         OR prev.target_host::text IS DISTINCT FROM ({scope}->>'sourceHost')
+         OR prev.approval->>'target' IS DISTINCT FROM ({scope}->>'source')
+         OR prev.approval->>'logicalSelf' IS DISTINCT FROM ({scope}->>'logicalSelf')
+         OR prev.approval->>'domain' IS DISTINCT FROM '{self_node.ADMISSION}')
+"""
+
+
 def prepare(socket, database, user, batch):
     info, owners, quiet, hosts = pg(socket, database, user,
                                     ";\n".join([IDENTITY, OWNERS, "SELECT to_jsonb(("+QUIET+"))",
@@ -202,7 +223,7 @@ def prepare(socket, database, user, batch):
     check(hosts and quiet, "unfenced host or active writer")
     check(now < batch["expires"], "expired batch")
     check(owners and [x["uid"] for x in owners] == sorted(int(k) for k in batch["users"])
-          and all(o["eligible"] is True and o["host"] == batch["sourceHost"]
+          and all(o["eligible"] is True and o["host"] == self_node.owner(batch)
                   and type(o["stamp"]) is int and o["row"] > 0 for o in owners),
           "wrong restored owner history")
     return cluster, owners
@@ -214,6 +235,9 @@ def consume(socket, database, user, batch, approval, owners):
     # inside the actual write transaction. No renewal on an unknown result.
     check(digest(canonical(owners)) == approval["ownersSha256"]
           and digest(canonical(batch)+b"\n") == approval["batchSha256"], "incorrect admission")
+    if self_node.single(batch):
+        check(approval["domain"] == self_node.ADMISSION and self_node.mapping(approval) == self_node.mapping(batch)
+              and all(o["host"] == batch["logicalSelf"] for o in owners), "wrong node authorization")
     values = []
     for o in owners:
         uid = str(o["uid"])
@@ -226,6 +250,7 @@ def consume(socket, database, user, batch, approval, owners):
     # pg_stat_activity may return a snapshot: first and only observation
     # for this backend in this transaction, after table and lifecycle locks.
     sql = f"""
+{self_node.topology_locks(batch)}
 DO $consume$
 DECLARE h jsonb := {header}; prior bigint; qty bigint;
 BEGIN
@@ -303,7 +328,7 @@ def validate_receipt(rows, approval, batch):
         check(row["physical"] == item["physical"] and row["contents"] == item["contents"]
               and row["credential"] == item["credentialSha256"], "changed baseline")
         previous.append({"uid": row["uid"], "row": row["row"], "stamp": row["stamp"],
-                         "host": approval["sourceHost"], "eligible": True})
+                         "host": self_node.owner(batch), "eligible": True})
     check(digest(canonical(previous)) == approval["ownersSha256"], "history drift")
     return {"receiptSha256": receipt, "consumed": True, "latest": b["last"],
             "epoch": b["epoch"], "users": b["count"], "canCutover": False}

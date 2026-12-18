@@ -523,10 +523,17 @@ describe("SkillDetailModal 市场安全预检风险展示与安装确认（P0-6�
     await waitFor(() => expect(screen.queryByText(/含可执行脚本：确认安装/)).not.toBeInTheDocument());
     expect(installSpy).not.toHaveBeenCalled();
 
-    // 再次点击并确认才真正调用 installMarketplace
-    fireEvent.click(screen.getByRole("button", { name: "安装" }));
-    fireEvent.click(await screen.findByRole("button", { name: "确认并安装" }));
+    // 关闭确认框与 handleInstallClick 的 finally 解除忙态是两次提交。
+    // 等到用户可以再次安装，并确认取消期间没有发起请求。
+    const installAgain = await screen.findByRole("button", { name: "安装" });
+    expect(installAgain).toBeEnabled();
+    expect(installSpy).not.toHaveBeenCalled();
+    fireEvent.click(installAgain);
+    const confirmInstall = await screen.findByRole("button", { name: "确认并安装" });
+    expect(installSpy).not.toHaveBeenCalled();
+    fireEvent.click(confirmInstall);
     await waitFor(() => expect(installSpy).toHaveBeenCalledWith(auth, "ver-script-100", ["main"]));
+    expect(installSpy).toHaveBeenCalledTimes(1);
   });
 });
 

@@ -21,6 +21,23 @@ INSERT INTO public.agent_containers VALUES
  (52,5,NULL,'other',now(),'active','v3','docker');
 """
 
+# A separate synthetic local-only compute pool for the two-physical-node
+# profile. No remote row or credential; the old FK is always the same.
+SINGLE_FIXTURE = FIXTURE[:FIXTURE.index("INSERT INTO public.compute_hosts")] + """
+ALTER TABLE public.compute_hosts
+  ADD COLUMN name text UNIQUE, ADD COLUMN host text, ADD COLUMN ssh_password_nonce bytea,
+  ADD COLUMN ssh_password_ct bytea, ADD COLUMN agent_psk_nonce bytea, ADD COLUMN agent_psk_ct bytea,
+  ADD COLUMN ssh_fingerprint text, ADD COLUMN agent_cert_pem text, ADD COLUMN agent_cert_not_before timestamptz,
+  ADD COLUMN agent_cert_not_after timestamptz, ADD COLUMN agent_cert_fingerprint_sha256 text,
+  ADD COLUMN bridge_cidr text, ADD COLUMN egress_proxy_endpoint text, ADD COLUMN expires_at timestamptz;
+INSERT INTO public.compute_hosts(id,status,name,host,ssh_password_nonce,ssh_password_ct,agent_psk_nonce,agent_psk_ct)
+  VALUES ('11111111-1111-1111-1111-111111111111','ready','self','127.0.0.1','','','','');
+CREATE TABLE public.agent_migrations(phase text NOT NULL);
+CREATE TABLE public.claude_accounts(egress_host_uuid uuid);
+""" + FIXTURE[FIXTURE.index("INSERT INTO public.users"):] + """
+ALTER TABLE public.users ADD COLUMN pinned_host_uuid uuid;
+"""
+
 # Both namespace drills exercise the real application migration, not a
 # parallel test schema. The worker receives a read-only file binding.
 HERE = Path(__file__).resolve().parent

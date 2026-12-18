@@ -22,6 +22,7 @@ export type MoveHeader = {
   receipt: string; observed: Date; count: number; approval: {
     domain: string; mode: string; epoch: number; instance: string; job: string
     issuer: string; target: string; targetHost: string; sourceHost: string
+    source?: string; logicalSelf?: string
     ownersSha256: string; bindingsSha256: string; users: number
     cluster: { oid: string; system: string; major: number; user: string }
   }
@@ -55,17 +56,43 @@ export function digest(value: unknown): string {
   return createHash("sha256").update(canonical(value)).digest("hex")
 }
 
+export const SINGLE_SELF = "oc-v5-single-self-admission/v2"
+
+// Match self_node.endpoint exactly. The two physical UUIDv8 keys never
+// replace the logical compute_hosts.id used by existing container FKs.
+export function selfNodeId(instance: string, logical: string, machine: string): string {
+  const hex = digest(["oc-v5-self-node/v2", instance, logical, machine])
+  const variant = ((parseInt(hex[16]!, 16) & 3) | 8).toString(16)
+  return [hex.slice(0, 8), hex.slice(8, 12), "8"+hex.slice(13, 16),
+    variant+hex.slice(17, 20), hex.slice(20, 32)].join("-")
+}
+
+function previousOwner(a: MoveHeader["approval"], host: string): string {
+  if (a.domain === SINGLE_SELF) {
+    requireProof(a.logicalSelf === host && !/^0{8}-0{4}-0{4}-0{4}-0{12}$/.test(host)
+      && typeof a.source === "string" && HASH.test(a.source) && a.source !== a.target
+      && [a.instance, a.source, a.target].every(v => !/^0+$/.test(v))
+      && a.sourceHost === selfNodeId(a.instance, host, a.source)
+      && a.targetHost === selfNodeId(a.instance, host, a.target)
+      && new Set([a.sourceHost, a.targetHost, host]).size === 3, "wrong physical node pair")
+    return host
+  }
+  requireProof(a.domain === "oc-v5-offline-pg-admission/v1" && a.logicalSelf === undefined
+    && a.targetHost === host && a.targetHost !== a.sourceHost, "wrong compute host pair")
+  return a.sourceHost
+}
+
 export function validateBindings(header: MoveHeader, rows: BindingRow[], oid: string, host: string) {
   const a = header.approval
-  requireProof(a.domain === "oc-v5-offline-pg-admission/v1" && a.mode === "standby" &&
-    a.cluster.oid === oid && a.targetHost === host && a.targetHost !== a.sourceHost &&
+  requireProof(a.mode === "standby" && a.cluster.oid === oid &&
     UUID.test(host) && UUID.test(a.sourceHost) && a.epoch > 0 && Number.isSafeInteger(a.epoch + 1) &&
     [a.target, a.job, a.instance, a.issuer].every(h => typeof h === "string" && HASH.test(h)) &&
     header.receipt === digest(a), "wrong cluster or approval")
   requireProof(rows.length === header.count && rows.length === a.users && rows.length > 0 &&
     Number.isFinite(header.observed.getTime()) && digest(rows) === a.bindingsSha256, "incomplete batch")
+  const priorHost = previousOwner(a, host)
   const previous = rows.map(row => ({
-    uid: row.uid, row: row.row, host: a.sourceHost, stamp: row.stamp, eligible: true,
+    uid: row.uid, row: row.row, host: priorHost, stamp: row.stamp, eligible: true,
   }))
   requireProof(digest(previous) === a.ownersSha256, "owner history")
   const map = new Map<number, ResumedOwner>()
@@ -84,7 +111,7 @@ export function validateBindings(header: MoveHeader, rows: BindingRow[], oid: st
         Date.parse(root.created) <= header.observed.getTime(), "invalid volume binding")
       inodes.add(pair)
     }
-    map.set(row.uid, { host, priorHost: a.sourceHost, priorId: String(row.row),
+    map.set(row.uid, { host, priorHost, priorId: String(row.row),
       priorStamp: String(row.stamp), roots: row.physical, observedAt: header.observed.getTime() })
   }
   return map

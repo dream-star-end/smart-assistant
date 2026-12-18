@@ -174,6 +174,9 @@ see [CAPTURE](CAPTURE.md). It does not grant write access.
 The separately authorized [new volume generation](MATERIALIZE.md) can populate
 a dedicated blank selfhost target before checkout. It does not attach users.
 
+For a local-only installation, read [single-self registration](SELF_NODE.md)
+before attempting checkout. A logical host UUID is not physical authority.
+
 [Target PG admission and startup evidence](REBIND.md) describes the next
 operator gate, isolated test contract and remaining service-level blockers.
 

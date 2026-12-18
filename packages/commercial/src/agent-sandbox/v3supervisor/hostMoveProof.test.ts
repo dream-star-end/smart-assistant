@@ -2,7 +2,7 @@ import { strict as assert } from "node:assert"
 import { generateKeyPairSync, createHash, sign } from "node:crypto"
 import { test } from "node:test"
 import {
-  BOOT_DOMAIN, canonical, digest, validateBindings, verifyDecision,
+  BOOT_DOMAIN, canonical, digest, validateBindings, verifyDecision, SINGLE_SELF, selfNodeId,
   type BindingRow, type MoveHeader,
 } from "./hostMoveProof.js"
 
@@ -51,6 +51,23 @@ test("rebind binds five distinct physical roots and the exact previous installed
   Reflect.deleteProperty(missing.physical, "proj")
   assert.throws(() => validateBindings(makeHeader([missing]), [missing], "123", host))
   assert.throws(() => canonical(2 ** 60))
+})
+
+test("one self FK still requires two exact physical node keys in a separate signed domain", () => {
+  const base = makeHeader([row])
+  const from = "5".repeat(64)
+  const a = { ...base.approval, source: from, domain: SINGLE_SELF, logicalSelf: source,
+    sourceHost: selfNodeId(base.approval.instance, source, from),
+    targetHost: selfNodeId(base.approval.instance, source, base.approval.target) }
+  const read = (approval: typeof a, local = source) =>
+    validateBindings({ ...base, approval, receipt: digest(approval) }, [row], "123", local)
+  assert.equal(read(a).get(7)?.priorHost, source)
+  assert.throws(() => read(a, host))
+  for (const change of [{ source: a.target }, { instance: "9".repeat(64) },
+    { sourceHost: a.targetHost }, { targetHost: host }, { logicalSelf: host },
+    { domain: base.approval.domain, targetHost: source }, { mode: "rehearsal" }]) {
+    assert.throws(() => read({ ...a, ...change }))
+  }
 })
 
 test("only a live Ed25519 response for this boot, receipt and writer epoch is valid", () => {

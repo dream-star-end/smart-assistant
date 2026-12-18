@@ -10,6 +10,7 @@ import sqlite3
 import subprocess as sp
 import sys
 import time
+import self_node
 
 from checkout import candidate, hosts
 from handoff_policy import sha
@@ -36,7 +37,7 @@ def bindings_hash(batch, owners):
 
 
 def admission(batch, issuer, cluster, owners, content):
-    hosts({k: batch[k] for k in ("sourceHost", "targetHost")})
+    hosts(self_node.mapping(batch), batch)
     check(batch["mode"] in ("standby", "rehearsal") and batch["source"] != batch["target"]
           and type(batch["epoch"]) is int and 0 < batch["epoch"] < 2**62
           and all(sha(batch[k]) for k in ("source", "target", "instance", "job",
@@ -45,7 +46,12 @@ def admission(batch, issuer, cluster, owners, content):
           and sha(issuer) and sha(content) and owners, "invalid grant scope")
     scope = {k: batch[k] for k in ("instance", "job", "source", "target", "sourceHost",
                                    "targetHost", "epoch", "intentSha256", "expires", "mode")}
-    return {**scope, "domain": DOMAIN, "cluster": cluster, "issuer": issuer, "contentSha256": content,
+    domain = DOMAIN
+    if self_node.single(batch):
+        check(all(o["host"] == batch["logicalSelf"] for o in owners), "wrong logical owner")
+        domain = self_node.ADMISSION
+        scope["logicalSelf"] = batch["logicalSelf"]
+    return {**scope, "domain": domain, "cluster": cluster, "issuer": issuer, "contentSha256": content,
             "ownersSha256": digest(canonical(owners)), "bindingsSha256": bindings_hash(batch, owners),
             "batchSha256": digest(canonical(batch)+b"\n"),
             "manifestSha256": batch["seal"]["manifestSha256"], "users": len(owners)}
@@ -61,7 +67,9 @@ def confirmed(approval, issuer, batch):
           and re.fullmatch(r"[1-9][0-9]+", cluster["oid"])
           and Path(cluster["socket"]).is_absolute()
           and Path(cluster["socket"]) / "db" == Path(cluster["directory"]), "invalid cluster identity")
-    check(approval["domain"] == DOMAIN and approval["issuer"] == issuer
+    domain = self_node.ADMISSION if self_node.single(batch) else DOMAIN
+    check(approval["domain"] == domain and self_node.mapping(approval) == self_node.mapping(batch)
+          and approval["issuer"] == issuer
           and approval["batchSha256"] == digest(canonical(batch)+b"\n")
           and approval["manifestSha256"] == batch["seal"]["manifestSha256"]
           and sha(approval["bindingsSha256"]) and sha(approval["contentSha256"]) and sha(approval["ownersSha256"]) and approval["users"] == len(batch["users"])
