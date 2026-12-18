@@ -15,6 +15,9 @@ bad() { fail=$((fail + 1)); echo "FAIL $*"; }
 fn() { awk -v n="$1() {" 'index($0, n) == 1 {f=1} f {print} f && /^}/ {exit}' "$DEPLOY"; }
 BASE="$(mktemp -d "${TMPDIR:-/tmp}/v5-gate-fail-stay.XXXXXX")"
 trap 'rm -rf "$BASE"' EXIT
+source "$DIR/lib/deploy-selfhost-source.sh"
+deploy_selfhost_expand_source "$DEPLOY" >"$BASE/deploy-expanded.sh"
+DEPLOY="$BASE/deploy-expanded.sh"
 
 mkdir -p "$BASE/bin"
 # 假 systemctl:只记录,绝不碰宿主 unit。

@@ -24,6 +24,7 @@ import path from 'node:path'
 import { afterEach, describe, test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 import { readDeployV5Source } from '../lib/deployV5Source.js'
+import { readDeploySelfhostSource } from '../lib/deploySelfhostSource.js'
 
 const here = path.dirname(fileURLToPath(import.meta.url))
 const root = path.resolve(here, '../..')
@@ -37,7 +38,6 @@ async function readDeployWithArtifactHelpers(): Promise<string> {
 }
 
 const commercialPolicy = path.join(root, 'scripts/lib/v5-commercial-release-policy.sh')
-const selfhostDeploy = path.join(root, 'scripts/deploy-v5-selfhost.sh')
 const branchPolicy = path.join(root, 'scripts/v5-branch-policy.sh')
 const deploySurfaceCheck = path.join(root, 'scripts/v5-deploy-surface-check.mjs')
 const e2eJourney = path.join(root, 'scripts/v5-e2e-journey-canary.mjs')
@@ -6259,7 +6259,7 @@ esac`)
   })
 
   test('selfhost model-authority marker is post-smoke, exact-tuple, deploy-role and DB-first', async () => {
-    const source = await readFile(selfhostDeploy, 'utf8')
+    const source = await readDeploySelfhostSource(root)
     const markerStart = source.indexOf('persist_selfhost_model_authority_cutover()')
     const markerEnd = source.indexOf('\ncmd_cutover()', markerStart)
     assert.ok(markerStart > 0 && markerEnd > markerStart)

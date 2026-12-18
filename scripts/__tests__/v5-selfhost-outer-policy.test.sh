@@ -28,6 +28,9 @@ trap outer_cleanup EXIT
 export TMPDIR="$WORK" PYTHONDONTWRITEBYTECODE=1
 unset DATABASE_URL
 mkdir "$WORK/functions" "$WORK/logs" "$WORK/bin"
+source "$SCRIPT_DIR/lib/deploy-selfhost-source.sh"
+deploy_selfhost_expand_source "$DEPLOY_SCRIPT" >"$WORK/deploy-expanded.sh"
+DEPLOY_SCRIPT="$WORK/deploy-expanded.sh"
 
 # GNU Bash itself supplies parsing, no awk brace counting/new dependency.
 # A starting name only locates its unique definition; Bash -n determines the

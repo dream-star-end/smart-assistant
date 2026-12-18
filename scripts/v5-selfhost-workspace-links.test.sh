@@ -8,6 +8,9 @@ LIB="$SCRIPT_DIR/lib/v5-selfhost-workspace-links.sh"
 DEPLOY="$SCRIPT_DIR/deploy-v5-selfhost.sh"
 T="$(mktemp -d)"
 trap 'rm -rf "$T"' EXIT
+source "$SCRIPT_DIR/lib/deploy-selfhost-source.sh"
+deploy_selfhost_expand_source "$DEPLOY" >"$T/deploy-expanded.sh"
+DEPLOY="$T/deploy-expanded.sh"
 fails=0
 ok() { echo "ok - $1"; }
 bad() { echo "not ok - $1" >&2; fails=$((fails + 1)); }

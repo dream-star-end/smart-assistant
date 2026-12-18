@@ -22,6 +22,9 @@ assert_eq() {
 # ── 1. Syntax & B3 systemd unit template validation ──────────────────────
 for f in \
   scripts/deploy-v5-selfhost.sh \
+  scripts/lib/deploy-selfhost/01-preflight-and-bootstrap.sh \
+  scripts/lib/deploy-selfhost/02-egress-and-runtime-bg.sh \
+  scripts/lib/deploy-selfhost/03-cutover-and-recovery.sh \
   scripts/v5-selfhost-dual-slot-lib.sh \
   scripts/v5-selfhost-remote-relay-lib.sh \
   scripts/v5-selfhost-slot-exec.sh \
@@ -1201,7 +1204,9 @@ if PGHOST=127.0.0.1 PGPORT=55432 PGUSER=test PGPASSWORD=test PGDATABASE=openclau
 fi
 
 # ── 10. deploy-v5-selfhost.sh wiring check ───────────────────────────────
-if python3 - "$ROOT/scripts/deploy-v5-selfhost.sh" "$TMP" <<'PY'
+source "$ROOT/scripts/lib/deploy-selfhost-source.sh"
+deploy_selfhost_expand_source "$ROOT/scripts/deploy-v5-selfhost.sh" >"$TMP/deploy-expanded.sh"
+if python3 - "$TMP/deploy-expanded.sh" "$TMP" <<'PY'
 import re, subprocess, sys
 src = open(sys.argv[1]).read()
 m = re.search(r'^egress_slot_flip_then_master_restart\(\) \{.*?^\}', src, re.M | re.S)
