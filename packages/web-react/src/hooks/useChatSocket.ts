@@ -7,6 +7,7 @@ import { reportClientFriction } from "../lib/clientFriction";
 import type { ChatMessage, ChatSession } from "../lib/chat/model";
 import { isLiveUnitsPage } from "../lib/chat/liveUnitsHydrate";
 import { isPermanentJournalError } from "../lib/chat/pure";
+import { type ReadingProbe, subscribeWhileReading } from "../lib/chat/readingSubscription";
 import { ExecutionPool } from "../lib/chat/executionPool";
 import { type ChatSnapshot, type DispatchStatus, type QueuedSteerClaimHandle } from "../lib/chat/socket";
 import { DeferredPayloadQueue } from "../lib/chat/deferredPayloadQueue";
@@ -63,6 +64,7 @@ function persistSignature(s: StoredSession): string {
  * 卸载 / 登出时 stop() 解绑全部 window 事件 + 关闭 ws。
  */
 export type UseChatSocket = {
+  readingRef?: { current: ReadingProbe | null };
   execution?: SessionExecution;
   canChangeExecution?: (sid: string) => boolean;
   matchesExecution?: (sid: string) => boolean;
@@ -638,7 +640,9 @@ export function useChatSocket(opts: {
   const socket = socketRef.current;
 
   // 订阅 service 快照。
-  const snap = useSyncExternalStore(socket.subscribe, socket.getSnapshot);
+  const readingRef = useRef<ReadingProbe | null>(null);
+  const subscribe = useCallback((notify: () => void) => subscribeWhileReading(socket, readingRef, notify), [socket]);
+  const snap = useSyncExternalStore(subscribe, socket.getSnapshot);
   const focusId = opts.execution?.sessionId;
   const device = enabled ? opts.execution?.deviceId ?? null : null;
   useLayoutEffect(() => {
@@ -1279,6 +1283,7 @@ export function useChatSocket(opts: {
       browserOnline: snap.browserOnline,
       version: snap.version,
       metaVersion: snap.metaVersion,
+      readingRef,
       getMessages,
       getSession,
       isSending,

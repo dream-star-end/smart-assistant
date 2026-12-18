@@ -118,6 +118,7 @@ export function AppChatLiveTimeline(props: AppChatLiveTimelineProps) {
           processDisclosure
           key={activeId}
           messages={wsMessages}
+          immutableMessages
           sending={props.wsSending}
           liveTurnUsage={activeSess?._liveTurnUsage}
           turnActivity={turnActivity}

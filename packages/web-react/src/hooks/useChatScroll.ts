@@ -54,6 +54,16 @@ export function useChatScroll({
   // autoscroll: controller 是 scrollTop 的唯一写入方。正确性来自 check-before-write,
   // 输入 mark 只立刻挂起写入以降低抖动,没有 400ms 手势寿命。
   const stick = useRef(createStickToBottomController()).current;
+  const readingRef = chat.readingRef;
+  useLayoutEffect(() => {
+    if (!readingRef || !activeId || demo || !chatScrollParent) return;
+    readingRef.current = {
+      id: activeId,
+      reading: () => !stick.following.current && stick.canRestick.isInteracting(),
+      onIdle: stick.canRestick.onInputIdle,
+    };
+    return () => { readingRef.current = null; };
+  }, [activeId, demo, chatScrollParent, readingRef, stick]);
   const stickToBottomRef = useMemo(() => ({
     get current() {
       return stick.following.current;
@@ -64,6 +74,8 @@ export function useChatScroll({
     scrollToBottom: stick.scrollToBottom,
     jumpToBottom: stick.jumpToBottom,
     correctTo: stick.correctTo,
+    isInteracting: stick.canRestick.isInteracting,
+    onInputIdle: stick.canRestick.onInputIdle,
     releaseUserIntent: stick.releaseUserIntent,
   }), [stick]);
   // biome-ignore lint/correctness/useExhaustiveDependencies: deps verbatim from App() (OCV5-472); scrollRef is App useState setter/useRef passed in, stable
