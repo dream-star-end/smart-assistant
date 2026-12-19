@@ -23,8 +23,9 @@ export const PLATFORM_DEFAULT_PROVIDER = "opencodego";
 export const PLATFORM_HIDDEN_REVIEWER_MODEL = "deepseek-v4-flash";
 export const PLATFORM_HIDDEN_REVIEWER_PROVIDER = "opencodego";
 
-// Desktop Pilot only: fixed decisions and streaming transcription, not chat defaults.
+// Desktop Pilot only: default and opt-in decisions; never override chat or Media Studio.
 export const PILOT_DECISION_MODEL = "gpt-6.3-astra";
+export const PILOT_HELIUM_MODEL = "antigravity-gemini-helium";
 export const PILOT_LIVE_MODEL = "gpt-live-transcribe";
 
 // Media Studio only: fixed synthesis models, not reasoning or chat fallbacks.

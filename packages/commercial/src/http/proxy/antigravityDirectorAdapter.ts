@@ -7,6 +7,8 @@
  *   - disjoint `GrokVisionUsage` conversion (never double-counting `thoughtsTokens` on settle)
  */
 
+import { antigravityCliModelId } from '@openclaude/protocol'
+import { PILOT_HELIUM_MODEL } from '../../platformDefaults.js'
 import { antigravityModelCoolingUntil } from '../../account-pool/antigravityModelCooldown.js'
 import { pickAntigravityAccount } from '../../account-pool/antigravityPool.js'
 import { apiKeyPoolShouldQuery } from '../../account-pool/apiKeyPool.js'
@@ -31,6 +33,8 @@ const ANTIGRAVITY_DIRECTOR_MAX_OUTPUT_TOKENS = 8_192
 
 export interface AntigravityDirectorAdapterDeps {
   clientSecret: () => string
+  /** Only selected by the selfhost Pilot route. Studio keeps its own defaults. */
+  desktopPilot?: { userId: bigint; maxTokens: number }
   driver?: ReturnType<typeof makeAntigravityDriver>
   driverDeps?: Omit<AntigravityDriverDeps, 'clientSecret'>
   pickAccount?: typeof pickAntigravityAccount
@@ -66,21 +70,26 @@ export function canonicalUsageToGrokVisionUsage(usage: Partial<CanonicalUsage>):
 export function createAntigravityDirectorAdapter(
   deps: AntigravityDirectorAdapterDeps,
 ): AntigravityDirectorAdapter {
+  const pilot = deps.desktopPilot
   const driver =
     deps.driver ??
     makeAntigravityDriver({
       clientSecret: deps.clientSecret,
       ...(deps.driverDeps ?? {}),
+      // Helium is a local Antigravity CLI model, not a Google AI Studio model ID.
+      ...(pilot ? { selectGeminiApiKey: async () => null } : {}),
     })
   const pickAccount = deps.pickAccount ?? pickAntigravityAccount
   const modelCoolingUntil = deps.modelCoolingUntil ?? antigravityModelCoolingUntil
   const shouldQueryGeminiKeys = deps.apiKeyPoolShouldQueryFn ?? apiKeyPoolShouldQuery
 
   async function hasAntigravityDirectorAccount(canonicalModel: string): Promise<boolean> {
-    if (shouldQueryGeminiKeys('gemini')) return true
+    if (pilot && canonicalModel !== PILOT_HELIUM_MODEL) return false
+    if (!pilot && shouldQueryGeminiKeys('gemini')) return true
     if (!deps.clientSecret().trim()) return false
     const picked = await pickAccount({
       modelId: canonicalModel,
+      ...(pilot ? { userId: pilot.userId } : {}),
       skip: async (aid) =>
         (await modelCoolingUntil(aid, canonicalModel).catch(() => null)) !== null,
     }).catch(() => null)
@@ -91,6 +100,10 @@ export function createAntigravityDirectorAdapter(
     input: AntigravityDirectorInput,
   ): Promise<AntigravityDirectorResult> {
     input.signal?.throwIfAborted()
+    if (pilot && (input.userId !== pilot.userId || input.canonicalModel !== PILOT_HELIUM_MODEL ||
+        input.upstreamModel !== antigravityCliModelId(PILOT_HELIUM_MODEL, 'low'))) {
+      throw new GrokRunError(403, 'PILOT_FORBIDDEN', 'Pilot target mismatch')
+    }
     const content: CanonicalContentPart[] = []
     if (input.image) {
       content.push({
@@ -107,8 +120,9 @@ export function createAntigravityDirectorAdapter(
       messages: [{ role: 'user', content }],
       tools: [],
       stream: true,
-      maxTokens: ANTIGRAVITY_DIRECTOR_MAX_OUTPUT_TOKENS,
-      thinking: { enabled: true, effort: 'medium' },
+      maxTokens: pilot?.maxTokens ?? ANTIGRAVITY_DIRECTOR_MAX_OUTPUT_TOKENS,
+      thinking: { enabled: true, effort: pilot ? 'low' : 'medium' },
+      ...(pilot ? { responseFormat: { type: 'json_object' as const } } : {}),
     }
 
     const res = await driver({

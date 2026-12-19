@@ -1,10 +1,12 @@
 // No new unauthenticated surface. This adapter is private to the personal edition.
 // Reuse the catalog/precheck/journal/settlement path, never a free proxy lane.
 import { createHash } from 'node:crypto'
+import { loadConfig } from '../../config.js'
+import { createAntigravityDirectorAdapter } from '../proxy/antigravityDirectorAdapter.js'
 import { getPool } from '../../db/index.js'
 import { scopeFromAuthz } from '../../auth/userModelAuthz.js'
 import { selectOpenAiPlatformKey, OPENAI_PLATFORM_POOL_SERVICE } from '../../openai/openAiPlatformKey.js'
-import { PILOT_DECISION_MODEL as model } from '../../platformDefaults.js'
+import { PILOT_DECISION_MODEL as model, PILOT_HELIUM_MODEL } from '../../platformDefaults.js'
 import {
   GrokRunError, STUDIO_CODEX_DIRECTOR, makeGrokRunner, usageFromGrokVisionResponse,
   type AntigravityDirectorInput, type GrokRunner,
@@ -13,7 +15,7 @@ import { authenticateActiveCommercialUser } from '../activeUserAuth.js'
 import { extractBearer } from '../auth.js'
 import { HttpError, readJsonBody, sendJson, isObj } from '../util.js'
 import { enforceRateLimit, type CommercialHttpDeps, type RouteHandler } from './shared.js'
-import { decision, parseProposal, buildPilotPrompt, pilotBounds, type Decision } from './pilotProtocol.js'
+import { decision, parseProposal, buildPilotPrompt, pilotBounds, pilotModel, type PilotModel, type Decision } from './pilotProtocol.js'
 
 const unavailable = () => new HttpError(503,'PILOT_UNAVAILABLE','桌面决策服务暂不可用')
 const upstreamFailed = () => new GrokRunError(502,'PILOT_UPSTREAM','invalid desktop response')
@@ -49,15 +51,25 @@ export async function runPilotModel(input:AntigravityDirectorInput,key:string,tr
   return {text,usage}
 }
 
-async function metered(deps:CommercialHttpDeps,uid:bigint):Promise<GrokRunner>{
+async function metered(deps:CommercialHttpDeps,uid:bigint,selected:PilotModel):Promise<GrokRunner>{
   const {pricing,modelCatalog:catalog,preCheckRedis,loadUserModelAuthz}=deps
-  if(!pricing||!catalog||!preCheckRedis||!loadUserModelAuthz||String(STUDIO_CODEX_DIRECTOR)!==model)throw unavailable()
+  if(!pricing||!catalog||!preCheckRedis||!loadUserModelAuthz)throw unavailable()
   const snapshot=await catalog.assertFresh()
   const scope=scopeFromAuthz(uid,await loadUserModelAuthz(uid,snapshot.securityEpoch))
-  if(!snapshot.canUseModel(scope,model))throw new HttpError(403,'PILOT_FORBIDDEN','当前账号无此模型权限')
-  const d=snapshot.resolve(model)
-  if(!d||!snapshot.billingPricingFor(model)||!d.capabilityProfile.supportsVision||
-    !d.capabilityProfile.reasoning.supported.includes('low')||(d.upstreamModelId||model)!==model)throw unavailable()
+  if(!snapshot.canUseModel(scope,selected))throw new HttpError(403,'PILOT_FORBIDDEN','当前账号无此模型权限')
+  const d=snapshot.resolve(selected)
+  if(!d || d.canonicalModel!==selected || !snapshot.billingPricingFor(selected) ||
+    !d.capabilityProfile.supportsVision || !d.capabilityProfile.reasoning.supported.includes('low'))throw unavailable()
+  if(selected===PILOT_HELIUM_MODEL){
+    if(d.engine!=='antigravity'||d.placement!=='local')throw unavailable()
+    const adapter=createAntigravityDirectorAdapter({
+      clientSecret:()=>loadConfig().OC_ANTIGRAVITY_OAUTH_CLIENT_SECRET ?? '',
+      desktopPilot:{userId:uid,maxTokens:pilotBounds.output},
+    })
+    if(!await adapter.hasAntigravityDirectorAccount(selected))throw unavailable()
+    return makeGrokRunner({pricing,catalog,preCheckRedis,loadUserModelAuthz,getPool,desktopPilot:true,...adapter})
+  }
+  if(d.engine!=='codex'||String(STUDIO_CODEX_DIRECTOR)!==model||(d.upstreamModelId||model)!==model)throw unavailable()
   const key=await keyFor(uid)
   if(!key)throw unavailable()
   return makeGrokRunner({pricing,catalog,preCheckRedis,loadUserModelAuthz,getPool,desktopPilot:true,
@@ -69,17 +81,18 @@ export function pilotRequestId(uid:bigint,x:Decision){
   return 'pilot-'+createHash('sha256').update([uid,x.task,x.rev,x.seq].join(':')).digest('hex')
 }
 export async function decide(uid:bigint,input:Decision,run:GrokRunner,signal:AbortSignal){
+  const selected=input.model ?? model
   const prompt=buildPilotPrompt(input)
   const start=Date.now()
   const answer=await run({
-    userId:uid,containerId:null,billTo:'user',model,rateKey:'desktop-pilot:'+uid,
+    userId:uid,containerId:null,billTo:'user',model:selected,rateKey:'desktop-pilot:'+uid,
     requestId:pilotRequestId(uid,input),signal,prompt,
     ...(input.image?{image:{mediaType:'image/jpeg' as const,data:input.image}}:{}),
   })
   signal.throwIfAborted()
-  if(answer.model!==model)throw unavailable()
+  if(answer.model!==selected)throw unavailable()
   const u=answer.usage
-  return {v:1,task:input.task,rev:input.rev,seq:input.seq,frame:input.frame,model,effort:'low',
+  return {v:1,task:input.task,rev:input.rev,seq:input.seq,frame:input.frame,model:selected,effort:'low',
     elapsedMs:Date.now()-start,proposal:parseProposal(answer.text,input),usage:{
       input:u.input_tokens+u.cache_read_input_tokens,output:u.output_tokens+u.reasoning_output_tokens,
       cached:u.cache_read_input_tokens,reasoning:u.reasoning_output_tokens,
@@ -96,9 +109,18 @@ export function pilotRoute(authorize=authenticateActiveCommercialUser,bind=meter
     res.once('close',onClose)
     const signal=AbortSignal.any([abort.signal,AbortSignal.timeout(pilotBounds.timeout)])
     try{
+      // Legacy v1 sends neither selector and continues to get Astra Low.
+      const params=new URL(req.url ?? '/', 'http://localhost').searchParams
+      const choices=params.getAll('model')
+      if(choices.length>1 || (choices.length && req.method!=='GET')){
+        throw new HttpError(400,'PILOT_INVALID','无效模型选择')
+      }
       if(req.method==='GET'){
-        await bind(deps,uid)
-        sendJson(res,200,{v:1,model,effort:'low',vision:true,maxDecisions:pilotBounds.decisions})
+        const selected=pilotModel.safeParse(choices[0] ?? model)
+        if(!selected.success)throw new HttpError(400,'PILOT_INVALID','无效模型选择')
+        await bind(deps,uid,selected.data)
+        signal.throwIfAborted()
+        sendJson(res,200,{v:1,model:selected.data,effort:'low',vision:true,maxDecisions:pilotBounds.decisions})
         return
       }
       if(req.method!=='POST'||!req.headers['content-type']?.startsWith('application/json'))throw new HttpError(415,'INVALID_TYPE','需要 JSON')
@@ -107,7 +129,7 @@ export function pilotRoute(authorize=authenticateActiveCommercialUser,bind=meter
       await enforceRateLimit(deps,{scope:'pilot_decisions',max:pilotBounds.daily,windowSeconds:86400},String(uid))
       await enforceRateLimit(deps,{scope:'pilot_task',max:pilotBounds.decisions,windowSeconds:86400},uid+':'+input.data.task)
       signal.throwIfAborted()
-      const run=await bind(deps,uid)
+      const run=await bind(deps,uid,input.data.model ?? model)
       signal.throwIfAborted()
       const result=await decide(uid,input.data,run,signal)
       if(!res.destroyed)sendJson(res,200,result)
