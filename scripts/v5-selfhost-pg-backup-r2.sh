@@ -1,7 +1,13 @@
 #!/usr/bin/env bash
 # v5 selfhost PostgreSQL backup: encrypted off-host copies on Cloudflare R2 (OCV5-600).
 #
-# v5-selfhost-pg-backup.sh and v5-commercial-pg-backup.sh call this helper:
+# Personal full (openclaude_v5_selfhost): write-once under retained/v1/.
+# stage-full uploads an uncommitted blob. promote-full reads ciphertext back
+# before committing an independent marker, returning its SHA-256 pin. Never
+# rotates or deletes any full. verify-full <name> <pin> and fetch-full <name>
+# <pin> <absolute-output> work without the old machine. See the install notes.
+#
+# Legacy rotation protocol (commercial adapter only):
 #   precheck            before a full dump. Exit 0 go, 3 over cap (existing full preserved).
 #   stage-full <name>   full dump on stdin -> <remote>/<prefix>/stage/<name>.gpg (verified size)
 #   promote-full <name> atomically publish staged candidate to <prefix>/full/<name>.gpg, then delete older fulls
@@ -12,7 +18,7 @@
 #   usage               print the bucket inventory as JSON (read-only)
 #   capacity            forecast full staging capacity (read-only; 3 over cap, 4 unknown)
 #
-# Non-destructive rotation invariant (OCV5-1185 B1):
+# Legacy non-destructive rotation invariant (OCV5-1185 B1):
 #   full  Never pre-deletes the previous full backup before a new candidate copy is
 #         completely uploaded and verified. The candidate is uploaded under
 #         <prefix>/stage/<name>.gpg within remaining bucket headroom
@@ -60,6 +66,8 @@ FULL_EST_BYTES="${V5SB_R2_FULL_EST_BYTES:-0}"
 FULL_COMPRESS="${V5SB_FULL_COMPRESS:-${V5SB_COMPRESS:-zstd:3}}"
 STATE_FILE="${V5SB_R2_STATE:-/var/lib/openclaude-v5-selfhost/pg-backup-r2.json}"
 CHUNK="${V5SB_R2_CHUNK:-64M}"
+MARKER_RESERVE=0
+if [[ "$DB" == openclaude_v5_selfhost ]]; then MARKER_RESERVE=512; fi
 
 FULL_RE='^full-[0-9]{8}T[0-9]{6}Z\.dump$'
 CORE_RE='^core-[0-9]{8}T[0-9]{6}Z\.dump$'
@@ -94,7 +102,7 @@ abort_multipart() {
 PY_MULTIPART_LEFT='
 import json, sys
 v = json.load(sys.stdin)
-if not isinstance(v, dict):
+if not isinstance(v, dict) or any(x is not None and not isinstance(x, list) for x in v.values()):
     sys.exit(1)
 print(sum(len(x or []) for x in v.values()))
 '
@@ -119,13 +127,21 @@ inventory() {
 PY_INVENTORY='
 import json, sys
 prefix = sys.argv[1]
-items = json.load(sys.stdin) or []
-out = {"total": 0, "fullBytes": 0, "full": [], "core": [], "stage": []}
+items = json.load(sys.stdin)
+if not isinstance(items, list): sys.exit(1)
+out = {"total": 0, "fullBytes": 0, "full": [], "core": [], "stage": [],
+       "retainedBytes": 0, "retainedBlobs": 0, "retainedMarkers": 0}
 for it in items:
-    size = int(it.get("Size") or 0)
-    p = it.get("Path") or ""
+    size = it.get("Size")
+    if type(size) is not int or size < 0: sys.exit(1)
+    p = it.get("Path")
+    if not isinstance(p, str) or not p: sys.exit(1)
     out["total"] += max(size, 0)
-    if p.startswith(prefix + "/full/"):
+    if p.startswith(prefix + "/retained/v1/"):
+        out["retainedBytes"] += size
+        out["retainedBlobs"] += int(p.endswith(".gpg"))
+        out["retainedMarkers"] += int(p.endswith(".json"))
+    elif p.startswith(prefix + "/full/"):
         out["fullBytes"] += max(size, 0)
         out["full"].append(p[len(prefix) + 6:])
     elif p.startswith(prefix + "/core/"):
@@ -165,7 +181,7 @@ PY
 write_state() { # <bytes> <dbBytes>
   local dir tmp
   dir="$(dirname -- "$STATE_FILE")"
-  install -d -m 755 -- "$dir" || return 1
+  [[ -d "$dir" ]] || install -d -m 755 -- "$dir" || return 1
   tmp="$(mktemp -p "$dir" .pg-backup-r2.XXXXXX)" || return 1
   if ! python3 - "$1" "$2" "$FULL_COMPRESS" "$(date -u +%FT%TZ)" >"$tmp" <<'PY'
 import json, sys
@@ -193,7 +209,7 @@ estimate_full() { # <current db bytes>
   python3 -c 'import sys; b, d, cur = map(int, sys.argv[1:]); print(b * cur * 105 // (d * 100))' "$b" "$d" "$1"
 }
 
-# Observation only: precheck mutates the bucket (multipart cleanup and stage
+# Observation only: legacy precheck mutates the bucket (multipart cleanup and stage
 # deletion). Count the whole visible inventory and never assume cleanup ran.
 cmd_capacity() {
   local inv uploads pending cur est
@@ -209,18 +225,22 @@ cmd_capacity() {
   python3 -c '
 import json, sys
 inv = json.load(sys.stdin)
-cap, est, pending = map(int, sys.argv[1:])
+cap, est, pending, reserve, db_size = map(int, sys.argv[1:])
+if cap >= 1 << 63 or inv["total"] >= 1 << 63: sys.exit(1)
 used = inv["total"]
 room = cap - used
-over = room <= 0 or est > room
+over = room <= reserve or est + reserve > room
 unknown = not est or pending or inv["stage"]
 status = "over_cap" if over else "unknown" if unknown else "fits_estimate"
 print(json.dumps(dict(status=status, capBytes=cap, usedBytes=used, roomBytes=room,
-                      estimateBytes=est or None, coexistBytes=used+est if est else None,
-                      shortfallBytes=max(0, est-room) if est else None,
+                      estimateBytes=est or None, coexistBytes=used+est+reserve if est else None,
+                      shortfallBytes=max(0, est+reserve-room) if est else None,
+                      markerReserveBytes=reserve, databaseBytes=db_size,
+                      retainedBytes=inv["retainedBytes"], retainedBlobs=inv["retainedBlobs"],
+                      retainedMarkers=inv["retainedMarkers"],
                       stageCount=len(inv["stage"]), pendingUploads=pending)))
 sys.exit(3 if over else 4 if unknown else 0)
-' "$CAP_BYTES" "$est" "$pending" <<<"$inv"
+' "$CAP_BYTES" "$est" "$pending" "$MARKER_RESERVE" "$cur" <<<"$inv"
 }
 
 warn_check() { # after a write: exit 5 when the bucket total passed the warning line
@@ -452,6 +472,60 @@ cmd_core() {
   warn_check
 }
 
+# Only the locked parent may promote after checking pg_dump. A retained
+# generation is never a legacy stage/full key; no move, bucket cleanup or
+# delete here. An interrupted stream still counts in the next capacity check.
+receipt_driver() {
+  python3 -I -B "$(dirname -- "$0")/v5-selfhost-pg-backup-r2-receipt.py" "$@"
+}
+
+personal_full() {
+  local op="$1" name="${2:-}" report rc=0 room pending dbsize pair pin size
+  case "$op" in
+    precheck) [[ $# == 1 ]] || die_usage "precheck takes no arguments" ;;
+    stage-full|promote-full|full|discard-stage)
+      [[ $# == 2 && "$name" =~ $FULL_RE ]] || die_usage "$op: bad name" ;;
+    verify-full|fetch-full) receipt_driver "$@"; return $? ;;
+    discard-full) die_usage "automatic full deletion disabled for personal backups" ;;
+    *) die_usage "unsupported personal operation" ;;
+  esac
+  case "$op" in
+    discard-stage) receipt_driver "$@"; return $? ;;
+    full) personal_full stage-full "$name" || return $?
+          personal_full promote-full "$name"; return $? ;;
+  esac
+  receipt_driver precheck || return 1
+  report=$(cmd_capacity) || rc=$?
+  case "$rc" in 0|3|4) ;; *) return 1 ;; esac
+  pending=$(jget "$report" pendingUploads) || return 1
+  room=$(jget "$report" roomBytes) || return 1
+  if [[ "$op" == promote-full ]]; then
+    # The just-uploaded blob is included in usedBytes. Only its marker
+    # remains to be written, NOT a second full upload or a copy.
+    [[ "$pending" == 0 ]] && (( room >= MARKER_RESERVE )) || return 1
+    dbsize=$(jget "$report" databaseBytes) || return 1
+    pair=$(receipt_driver promote-full "$name" "$room") || return 1
+    read -r pin size <<<"$pair"
+    [[ "$pin" =~ ^[0-9a-f]{64}$ && "$size" =~ ^[1-9][0-9]*$ ]] || return 1
+    write_state "$size" "$dbsize" || { log "full: estimate state write failed"; return 1; }
+    printf '%s\n' "$pin"
+    warn_check
+    return $?
+  fi
+  if (( rc == 3 )); then
+    log "precheck SKIP estimate=$(jget "$report" estimateBytes) + marker=$MARKER_RESERVE > room=$room; preserving every generation"
+    return 3
+  fi
+  # A new bucket or compression change can have no estimate. In that
+  # case enforce the hard streaming limit, never ignore unlisted parts.
+  [[ "$pending" == 0 && "$(jget "$report" stageCount)" == 0 ]] || {
+    log "full: unresolved staged objects or multipart uploads; refusing cleanup"; return 1;
+  }
+  if [[ "$op" == stage-full ]]; then
+    receipt_driver stage-full "$name" "$((room - MARKER_RESERVE))" "$MARKER_RESERVE"
+  fi
+}
+
 cmd="${1:-}"
 shift || true
 for knob in CAP_BYTES WARN_BYTES CORE_KEEP FULL_EST_BYTES; do
@@ -464,12 +538,21 @@ done
 case "$cmd" in
   usage) inventory; exit $? ;;
   capacity) [[ $# -eq 0 ]] || die_usage "capacity: takes no arguments"; cmd_capacity; exit $? ;;
-  precheck|full|stage-full|promote-full|discard-stage|core|discard-full) ;;
+  precheck|full|stage-full|promote-full|discard-stage|core|discard-full|verify-full|fetch-full) ;;
   -h|--help) sed -n '2,32p' "$0"; exit 0 ;;
-  *) die_usage "usage: $0 precheck | full <name> | stage-full <name> | promote-full <name> | discard-stage <name> | core <file> | discard-full <name> | usage | capacity" ;;
+  *) die_usage "usage: $0 precheck | full <name> | stage-full <name> | promote-full <name> | discard-stage <name> | core <file> | discard-full <name> | usage | capacity | verify-full <name> <pin> | fetch-full <name> <pin> <output>" ;;
 esac
 [[ -n "$RECIPIENT" ]] || die_usage "V5SB_R2_GPG_RECIPIENT is not set"
 [[ -f "$RCLONE_CONF" ]] || die_usage "rclone config missing: $RCLONE_CONF"
+
+if [[ "$cmd" != core ]]; then
+  if [[ "$DB" == openclaude_v5_selfhost ]]; then
+    personal_full "$cmd" "$@"
+    exit $?
+  fi
+  [[ "$REMOTE" != *:ocv5-personal-backup && "$REMOTE" != *:ocv5-personal-backup/* ]] || die_usage "refusing legacy rotation on personal bucket"
+  [[ "$cmd" != verify-full && "$cmd" != fetch-full ]] || die_usage "personal receipts only"
+fi
 
 case "$cmd" in
   precheck) cmd_precheck ;;

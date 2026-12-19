@@ -51,18 +51,42 @@ systemctl start openclaude-v5-selfhost-pg-backup.service
 ## Off-host copies on Cloudflare R2 (OCV5-600)
 
 `scripts/v5-selfhost-pg-backup-r2.sh` encrypts each copy to a gpg public key and
-streams it with rclone into bucket `ocv5-personal-backup`. The previous full
-stays in place until the new dump and staged upload succeed and the promoted
-object passes its byte-count check. It is then rotated out. The staging cap
-(`V5SB_R2_CAP_BYTES`, default 9.5e9 bytes) must accommodate **both** fulls and
-the other objects. A write above the warning line (`V5SB_R2_WARN_BYTES`,
-default 9e9) exits 5 and alerts. A size check is not a restore drill.
+streams it with rclone into bucket `ocv5-personal-backup`. Use the live
+`v5-selfhost-pg-backup.sh run --tier full` entry via the installed unit, not
+a pipeline into a helper: only the parent knows whether pg_dump succeeded.
+Keep its exclusive backup lock and sole-writer bucket contract.
+
+**Personal full, OCV5-1381.** The built-in R2 helper and its adjacent
+`v5-selfhost-pg-backup-r2-receipt.py` now upload a new random-named ciphertext
+under `pg/retained/v1/`. No second full copy or rename. After both pg_dump and
+upload succeed, compare a complete read-back with the byte count and SHA-256
+computed on the encrypted stream. Publish a small receipt named with its own
+digest and compare the read-back byte for byte. A ciphertext alone is never
+a committed backup. A warning after success (exit 5) preserves the receipt
+and alerts. A later skip or failure preserves the prior success and pin.
+
+- No automatic full rotation, including legacy `pg/full/`. No changes to daily
+  core rotation, the Drive opt-in or the separately installed commercial
+  workflow. Do not roll back the full writer to a version that rotates the
+  legacy namespace. Do not issue raw delete, cleanup or discard commands.
+- Failed stages may leave uncommitted ciphertext or incomplete parts. These
+  are not restore points; count them against capacity. Pending uploads or
+  legacy staged candidates block the personal full rather than being cleared
+  by that job. Reconcile under the writer lock; cleanup and retention require
+  separate authorization after a successful recovery drill. This is application
+  policy, not provider-enforced object lock.
+- Budget for **all** existing generations, one more full, its marker, daily
+  core headroom and future growth. The cap (`V5SB_R2_CAP_BYTES`, default
+  9.5e9 bytes) and warning line (`V5SB_R2_WARN_BYTES`, default 9e9) are
+  unchanged. An increase that covers one new full is not indefinite retention.
+  Read-back entails additional reads and bandwidth; no extra cloud account
+  or higher spending limit is enabled by this release.
 
 ### Forecast capacity before the next full (read-only)
 
 Run on the personal host with the same trusted settings as the full unit.
-Do **not** use `precheck` for observation: it aborts unfinished multipart
-uploads and deletes stale staged candidates. The following command only lists
+Do **not** use `precheck` for observation: legacy versions and the commercial
+path can abort uploads and remove stale stages. The following command only lists
 objects and unfinished uploads and queries the database size. It never starts
 a dump, changes the backup status or adjusts the limits.
 
@@ -80,10 +104,14 @@ JSON exit codes: **0** estimated staging fits, **3** over cap, **4** uncertain
 (unknown estimate, pending multipart uploads or staged objects without a
 known deficit); **1/2** read/config error. `coexistBytes` is all currently
 listed bytes plus the estimate (previous full scaled by database growth + 5%
-with unchanged compression); `shortfallBytes` is the deficit against the
-configured cap. Both are null when no estimate is available. This is not a
-reservation or cost guarantee: object promotion may temporarily make another
-copy. Check again outside an active backup. Changing compression invalidates
+with unchanged compression) plus `markerReserveBytes` (512 for personal).
+`shortfallBytes` is the deficit against the configured cap. Both totals are
+null when no estimate is available. `retainedBytes` counts all visible bytes
+in the new namespace, including uncommitted blobs. `retainedBlobs` and
+`retainedMarkers` count file suffixes only, not verified generations.
+This isn't a reservation: it excludes
+unlisted parts and future core growth. Check again outside an active backup.
+Changing compression invalidates
 the estimate; it does not create room. Never pre-delete the previous full.
 If space is still insufficient, obtain approval for a suitable alternate
 encrypted destination or additional capacity before changing storage or cost.
@@ -118,10 +146,39 @@ GNUPGHOME=/etc/openclaude/backup-gpg gpg --batch --import ocv5-backup-pubkey.asc
 Status: `coreOffsite` and `full` in the status JSON; the last full upload's size
 is in `/var/lib/openclaude-v5-selfhost/pg-backup-r2.json`.
 
-Restore from R2 needs the private key (off this host):
-`rclone copyto r2:ocv5-personal-backup/pg/full/<name>.gpg <file>.gpg`, then
-`gpg --decrypt <file>.gpg > <file>` on a machine holding the key, then the steps
-in "Restore for real".
+### Recover a personal R2 full outside the source
+
+Escrow the trusted pair `full.lastOkFile` and `full.lastOkReceiptSha256` from
+the status file independently of the bucket and source. Check `lastOkSink=r2`.
+Also preserve the local receipt from the private `r2-receipts` directory
+beside the R2 state file. A digest obtained only from an object listing is
+**not** a trusted pin. If status publication failed, reconcile the private
+receipt separately; never choose an orphan by date.
+
+On the authorized recovery machine use the same logical remote name, bucket,
+prefix, approved full public fingerprint and a read-only rclone configuration
+(0600). Supply the independent name and pin below. Neither operation needs
+the original PG instance or local receipts. Use a private 0700 directory on
+an encrypted volume, sufficient space and a **new** output name.
+
+```bash
+set -eu
+umask 077
+# Export the trusted V5SB_R2_* configuration on this machine first.
+R2="$KIT/scripts/v5-selfhost-pg-backup-r2.sh"
+# Optional read-only check without download to disk:
+"$R2" verify-full "$NAME" "$PIN"
+# Fetch performs the same verification; the output is linked only on success.
+"$R2" fetch-full "$NAME" "$PIN" "$PRIVATE_DIR/recovered.dump.gpg"
+```
+
+A pre-upgrade legacy full lacks a pin: recover its independently verified
+`pg/full/<name>.gpg` separately. Do not retrofit a current receipt or claim
+it was read back at backup time. For either format, decrypt only off the
+source with the authorized private key, check GPG success, then restore into
+a **new isolated database**. Check application data and the matching volume
+and object snapshot before considering activation. A ciphertext receipt
+alone proves neither restorability nor a consistent migration point.
 
 ## Restore drill
 
