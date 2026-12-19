@@ -6,6 +6,8 @@ import {
   identityCompatEnvironment,
   isProjectSearchEnabled,
   type IdentityCompatRuntimeContext,
+  type McpServerConfig,
+  type OpenClaudeConfig,
 } from '@openclaude/storage'
 /**
  * codexLaunchOverrides — assemble per-spawn `-c` overrides for codex CLI.
@@ -53,6 +55,7 @@ import { buildAdvisorReadOnlyArgs } from './engine/codexAdvisorReadOnly.js'
 import { applyPromptFreeze, recordPromptFreezeEvalEvent, resolvePromptFreezeMode } from './promptFreeze.js'
 import type { RecallCatalog } from './engine/astraTurnRecall.js'
 import { isPersonalAstra } from './engine/codexShared.js'
+import { resolveProjectedMcpServers, toCodexMcpServerKey } from './engine/mcpProjectionHelper.js'
 import { getPlatformPrompt } from './platformPrompts.js'
 import { resolveMcpMemoryEntry, resolveMcpMemoryLaunch } from './mcpMemoryEntry.js'
 import {
@@ -284,6 +287,12 @@ export interface CodexLaunchOverridesContext {
   runContext?: import('./runContextPersist.js').RunContextDescriptor
   frozenProjectContext?: import('@openclaude/storage').FrozenProjectContext | null
   cwd?: string
+  /** Gateway config used to project configured global MCP servers + toolset filters. */
+  config?: Pick<OpenClaudeConfig, 'mcpServers' | 'toolsets' | 'defaults' | 'provider'>
+  /** Resolved toolsets for this agent (falls back to config.defaults.toolsets). */
+  agentToolsets?: readonly string[]
+  /** Agent-specific MCP servers (override same id, bypass toolset filter). */
+  agentMcpServers?: readonly McpServerConfig[]
 }
 
 export interface CodexLaunchOverrides {
@@ -592,7 +601,7 @@ export async function buildCodexLaunchOverrides(
     }
   }
 
-  // Remote MCP bridge (credential-isolated proxy to Master /v3/mcp/*).
+  // Remote MCP bridge (credential-isolated proxy to Master /v3/mcp/*) + configured MCPs.
   // Never places OPENCLAUDE_V3_CONTAINER_TOKEN literal in argv; reads container-auth.json via OPENCLAUDE_HOME.
   if (!omitPlatformMcp && !ctx.readOnly && !assistantOrchestrator) {
     const resolvedHome = ctx.openclaudeHome ?? process.env.OPENCLAUDE_HOME
@@ -619,6 +628,59 @@ export async function buildCodexLaunchOverrides(
           `mcp_servers.${OPENCLAUDE_REMOTE_MCP_CODEX_ID}.default_tools_approval_mode=${tomlValue('approve')}`,
           '-c',
           `mcp_servers.${OPENCLAUDE_REMOTE_MCP_CODEX_ID}.tool_timeout_sec=${OPENCLAUDE_REMOTE_MCP_TOOL_TIMEOUT_SEC}`,
+        )
+      }
+    }
+
+    // Layer 1-3: Configured global + agent-specific MCP servers (toolset + provider filtered).
+    const configuredMcps = resolveProjectedMcpServers({
+      config: ctx.config,
+      effectiveProvider: ctx.provider ?? ctx.config?.provider,
+      agentToolsets: ctx.agentToolsets,
+      agentMcpServers: ctx.agentMcpServers,
+      readOnly: ctx.readOnly,
+      assistantOrchestrator,
+      stdioBaseEnv: {
+        OPENCLAUDE_AGENT_ID: ctx.agentId,
+        OC_AGENT_ID: ctx.agentId,
+        ...(resolvedHome ? { OPENCLAUDE_HOME: resolvedHome } : {}),
+        ...(ctx.sessionKey ? { OPENCLAUDE_SESSION_KEY: ctx.sessionKey } : {}),
+      },
+    })
+    const usedCodexKeys = new Set<string>(['openclaude_memory', OPENCLAUDE_REMOTE_MCP_CODEX_ID])
+    for (const srv of configuredMcps) {
+      const codexKey = toCodexMcpServerKey(srv.id)
+      if (!codexKey || usedCodexKeys.has(codexKey)) continue
+      usedCodexKeys.add(codexKey)
+      if (srv.type === 'stdio') {
+        argvOverrides.push(
+          '-c',
+          `mcp_servers.${codexKey}.command=${tomlValue(srv.command)}`,
+          '-c',
+          `mcp_servers.${codexKey}.args=${tomlValue([...srv.args])}`,
+        )
+        if (Object.keys(srv.env).length > 0) {
+          argvOverrides.push('-c', `mcp_servers.${codexKey}.env=${tomlValue({ ...srv.env })}`)
+        }
+        argvOverrides.push(
+          '-c',
+          `mcp_servers.${codexKey}.default_tools_approval_mode=${tomlValue('approve')}`,
+          '-c',
+          `mcp_servers.${codexKey}.tool_timeout_sec=${codexMcpToolTimeoutSec()}`,
+        )
+      } else {
+        argvOverrides.push('-c', `mcp_servers.${codexKey}.url=${tomlValue(srv.url)}`)
+        if (srv.headers && Object.keys(srv.headers).length > 0) {
+          argvOverrides.push(
+            '-c',
+            `mcp_servers.${codexKey}.http_headers=${tomlValue({ ...srv.headers })}`,
+          )
+        }
+        argvOverrides.push(
+          '-c',
+          `mcp_servers.${codexKey}.default_tools_approval_mode=${tomlValue('approve')}`,
+          '-c',
+          `mcp_servers.${codexKey}.tool_timeout_sec=${codexMcpToolTimeoutSec()}`,
         )
       }
     }

@@ -356,6 +356,9 @@ export async function ensureLaunchOverrides(
       frozenProjectContext: this.opts.frozenProjectContext,
       cwd: this.opts.cwd,
       readOnly: this.advisorReadOnly,
+      config: this.opts.config,
+      agentToolsets: this.opts.agentToolsets,
+      agentMcpServers: this.opts.agentMcpServers,
     })
     if (privacyGeneration !== this._preheatGeneration) throw new Error('PROMPT_PRIVACY_SPAWN_STALE')
     writeFileSync(overrides.instructionsFile, overrides.instructionsContent, 'utf8')

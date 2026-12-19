@@ -258,6 +258,18 @@ const OC_SURFACES: Record<string, Record<string, Probe>> = {
   'oc-browser': {
     forward: browserLauncherProbe,
   },
+  'oc-chrome-devtools-mcp': {
+    serve: scriptProbe('oc-chrome-devtools-mcp.sh', ['--help'], {
+      code: 0,
+      stdout: /usage: oc-chrome-devtools-mcp/,
+    }),
+  },
+  'oc-codebase-memory-mcp': {
+    serve: scriptProbe('oc-codebase-memory-mcp.sh', ['--help'], {
+      code: 0,
+      stdout: /usage: oc-codebase-memory-mcp/,
+    }),
+  },
   'oc-cursor': {
     run: cursorLauncherProbe,
   },
@@ -993,6 +1005,16 @@ function productionSurfaces(): Record<string, Set<string>> {
       'packages/commercial/agent-sandbox/platform-runtime/bin/oc-browser.sh',
       'forward',
       /\/usr\/local\/bin\/playwright-cli/,
+    ),
+    'oc-chrome-devtools-mcp': singlePurpose(
+      'packages/commercial/agent-sandbox/platform-runtime/bin/oc-chrome-devtools-mcp.sh',
+      'serve',
+      /usage: oc-chrome-devtools-mcp/,
+    ),
+    'oc-codebase-memory-mcp': singlePurpose(
+      'packages/commercial/agent-sandbox/platform-runtime/bin/oc-codebase-memory-mcp.sh',
+      'serve',
+      /usage: oc-codebase-memory-mcp/,
     ),
     'oc-cursor': singlePurpose(
       'packages/commercial/agent-sandbox/platform-runtime/bin/oc-cursor.sh',

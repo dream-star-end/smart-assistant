@@ -481,6 +481,8 @@ export class CodexAdapter extends EventEmitter implements EngineAdapter {
         agentProvider: 'codex-native',
         effortLevel: opts.effortLevel,
         config: opts.config,
+        agentToolsets: opts.agentToolsets,
+        agentMcpServers: opts.agentMcpServers,
         delegationDepth: opts.delegationDepth,
         sessionId: opts.sessionId,
         projectId: opts.projectId,
@@ -1023,6 +1025,9 @@ registerEngineRemoteContext('codex', async ({ opts, promptPolicy, promptOnly }) 
       frozenProjectContext: opts.frozenProjectContext,
       cwd: opts.agentBaseDir,
       readOnly: false,
+      config: opts.config,
+      agentToolsets: opts.agentToolsets,
+      agentMcpServers: opts.agentMcpServers,
     })
     return {
       profile,

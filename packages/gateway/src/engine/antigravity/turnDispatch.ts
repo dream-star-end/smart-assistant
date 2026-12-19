@@ -69,6 +69,7 @@ export interface AntigravityDispatchHost {
   getNativeId(): string | null
   getCurrentModel(): string | undefined
   getCurrentEffort(): string | undefined
+  getToolsets?(): readonly string[] | undefined
   getTraceId(): string | undefined
   getActive(): TurnContext | null
   getPersistentProc(): AntigravityPersistentProcess | null
@@ -150,6 +151,10 @@ export function buildAntigravityPlatformInput(
     workspaceCwd,
     requestedConversationId: host.getNativeId(),
     swarmPlaybookPolicy: extra?.swarmPlaybookPolicy,
+    config: opts.config,
+    effectiveProvider: opts.agentProvider ?? opts.config.provider ?? 'antigravity',
+    agentToolsets: host.getToolsets ? host.getToolsets() : opts.agentToolsets,
+    agentMcpServers: opts.agentMcpServers,
   }
 }
 
