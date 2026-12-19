@@ -634,6 +634,14 @@ export function normalizeToolInput<T extends Tool>(
       // Validated upstream, won't throw
       const parsedInput = FileEditTool.inputSchema.parse(input)
 
+      if (
+        (parsedInput.anchored_edits && parsedInput.anchored_edits.length > 0) ||
+        parsedInput.old_string === undefined ||
+        parsedInput.new_string === undefined
+      ) {
+        return parsedInput as z.infer<T['inputSchema']>
+      }
+
       // This is a workaround for tokens claude can't see
       const { file_path, edits } = normalizeFileEditInput({
         file_path: parsedInput.file_path,
@@ -652,6 +660,9 @@ export function normalizeToolInput<T extends Tool>(
         file_path,
         old_string: edits[0]!.old_string,
         new_string: edits[0]!.new_string,
+        ...(parsedInput.expected_snapshot_hash !== undefined && {
+          expected_snapshot_hash: parsedInput.expected_snapshot_hash,
+        }),
       } as z.infer<T['inputSchema']>
     }
     case FileWriteTool.name: {
