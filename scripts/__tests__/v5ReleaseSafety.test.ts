@@ -8449,16 +8449,28 @@ describe('v5 selfheal batch1b lock/lease hardening (F6/F7)', () => {
 
   test('OS-only PG transport rejects invalid protocol and slow admission expires before command start', async () => {
     const slowFx = await manualLeaseFixture({ pgTransport: 'os-supervision', deployDelaySeconds: 2 })
+    // Admission requires >1 whole second remaining. With a 2s lease, crossing a
+    // second between date +%s and the budget check rejects *before* psql. Start
+    // the single attempt early in a second, before either real watchdog starts.
+    const phaseMs = Date.now() % 1_000
+    if (phaseMs >= 400) await new Promise((resolve) => setTimeout(resolve, 1_000 - phaseMs))
     const slowChild = spawn('bash', [slowFx.wrapper, slowFx.command], {
       env: { ...slowFx.env, OC_V5_MUTATION_LEASE_TTL_SECONDS: '2' },
       stdio: 'ignore',
     })
     let owned: ManualProcessIdentity[] = []
     try {
-      assert.equal(await waitUntilManualLease(async () =>
-        (await manualPgTransportEvents(slowFx)).some((e) => e.role === 'deploy' && e.kind === 'entered'), 5_000), true,
-      'slow case never reached the actual transport')
-      const entry = (await manualPgTransportEvents(slowFx)).find((e) => e.role === 'deploy' && e.kind === 'entered')!
+      const deployEntry = async () =>
+        (await manualPgTransportEvents(slowFx)).find((e) => e.role === 'deploy' && e.kind === 'entered')
+      const entered = await waitUntilManualLease(async () => {
+        if (slowChild.exitCode !== null || slowChild.signalCode !== null) {
+          assert.fail(`wrapper exited before observing slow transport: ${slowChild.exitCode ?? slowChild.signalCode}`)
+        }
+        return Boolean(await deployEntry())
+      }, 5_000)
+      assert.equal(entered, true, 'slow case never reached the actual transport')
+      const entry = await deployEntry()
+      assert.ok(entry, 'missing slow deploy receipt')
       assert.equal((await manualProcessIdentity(entry.pid))?.start, entry.start, 'slow transport is not a live PID/start-bound process')
       owned = await manualOwnedProcessSnapshot(slowFx, slowChild.pid!)
       assert.equal(owned.some((p) => p.pid === entry.pid && p.start === entry.start), true, 'transport missing from owned subtree')
@@ -10869,25 +10881,33 @@ describe('v5 release speedup (B1-B5, C4)', () => {
     assert.match(build, /oc_hotcfg_finalize_release/)
   })
 
+  // Only the unmodified Git tree and fixed image are common to these tests.
+  // Keep this fixture suite-local. Every overlay and repeat probe runs the real helper.
+  let b5Baseline: Readonly<{ sha: string; image: string; digest: string }> | undefined
+  const runtimeBaseline = () => {
+    const sha = gitOk(['rev-parse', 'HEAD']).stdout.trim()
+    assert.match(sha, /^[0-9a-f]{40}$/)
+    const image = 'sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'
+    if (b5Baseline?.sha === sha && b5Baseline.image === image) return b5Baseline
+    const result = invokeHelpers(`compute_runtime_input_digest '${sha}' '${image}'`)
+    assert.equal(result.status, 0, result.stderr)
+    const digest = result.stdout.trim()
+    assert.match(digest, /^[0-9a-f]{64}$/)
+    b5Baseline = { sha, image, digest }
+    return b5Baseline
+  }
+
   test('B5: compute_runtime_input_digest is deterministic and fails closed on bad args', () => {
-    const sha = spawnSync('git', ['rev-parse', 'HEAD'], {
-      cwd: root,
-      encoding: 'utf8',
-    }).stdout.trim()
-    const a = invokeHelpers(
-      `compute_runtime_input_digest '${sha}' sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa`,
-    )
-    const b = invokeHelpers(
-      `compute_runtime_input_digest '${sha}' sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa`,
-    )
+    const { sha, image, digest } = runtimeBaseline()
+    const b = invokeHelpers(`compute_runtime_input_digest '${sha}' '${image}'`)
     const c = invokeHelpers(
       `compute_runtime_input_digest '${sha}' sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb`,
     )
-    assert.equal(a.status, 0, a.stderr)
     assert.equal(b.status, 0, b.stderr)
-    assert.match(a.stdout.trim(), /^[0-9a-f]{64}$/)
-    assert.equal(a.stdout.trim(), b.stdout.trim())
-    assert.notEqual(a.stdout.trim(), c.stdout.trim())
+    assert.equal(c.status, 0, c.stderr)
+    assert.match(c.stdout.trim(), /^[0-9a-f]{64}$/)
+    assert.equal(digest, b.stdout.trim())
+    assert.notEqual(digest, c.stdout.trim())
     const bad = invokeHelpers('compute_runtime_input_digest not-a-sha sha256:x || exit 11')
     assert.equal(bad.status, 11)
   })
@@ -11066,67 +11086,48 @@ describe('v5 release speedup (B1-B5, C4)', () => {
     assert.doesNotMatch(listed.stdout, /\t\.github\//)
     assert.doesNotMatch(listed.stdout, /\tpackages\/desktop\//)
 
-    const sha = spawnSync('git', ['rev-parse', 'HEAD'], {
-      cwd: root,
-      encoding: 'utf8',
-    }).stdout.trim()
-    const image = 'sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'
-    const base = invokeHelpers(`compute_runtime_input_digest '${sha}' '${image}'`)
-    assert.equal(base.status, 0, base.stderr)
+    const { image, digest } = runtimeBaseline()
     const { commit } = danglingFileChange('packages/channels/webchat/src/index.ts')
     const changed = invokeHelpers(`compute_runtime_input_digest '${commit}' '${image}'`)
     assert.equal(changed.status, 0, changed.stderr)
-    assert.match(base.stdout.trim(), /^[0-9a-f]{64}$/)
-    assert.notEqual(base.stdout.trim(), changed.stdout.trim())
+    assert.match(changed.stdout.trim(), /^[0-9a-f]{64}$/)
+    assert.notEqual(digest, changed.stdout.trim())
     const supervisor = danglingFileChange('scripts/agent-remote/cc5-toolhost-supervisor.py')
     const withSupervisor = invokeHelpers(`compute_runtime_input_digest '${supervisor.commit}' '${image}'`)
     assert.equal(withSupervisor.status, 0, withSupervisor.stderr)
-    assert.notEqual(base.stdout.trim(), withSupervisor.stdout.trim(), 'tool-host supervisor must be a runtime input')
+    assert.notEqual(digest, withSupervisor.stdout.trim(), 'tool-host supervisor must be a runtime input')
     const hostOnly = danglingFileChange('scripts/agent-remote/cc5-host-controller.py')
     const withHostOnly = invokeHelpers(`compute_runtime_input_digest '${hostOnly.commit}' '${image}'`)
     assert.equal(withHostOnly.status, 0, withHostOnly.stderr)
-    assert.equal(base.stdout.trim(), withHostOnly.stdout.trim(), 'other scripts stay outside the runtime')
+    assert.equal(digest, withHostOnly.stdout.trim(), 'other scripts stay outside the runtime')
   })
 
   test('B5: host-only web/e2e/github changes must not invalidate runtime digest', () => {
-    const sha = spawnSync('git', ['rev-parse', 'HEAD'], {
-      cwd: root,
-      encoding: 'utf8',
-    }).stdout.trim()
-    const image = 'sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'
-    const base = invokeHelpers(`compute_runtime_input_digest '${sha}' '${image}'`)
-    assert.equal(base.status, 0, base.stderr)
-    assert.match(base.stdout.trim(), /^[0-9a-f]{64}$/)
+    const { image, digest } = runtimeBaseline()
 
     const web = danglingFileChange('packages/web-react/src/App.tsx')
     const webDigest = invokeHelpers(`compute_runtime_input_digest '${web.commit}' '${image}'`)
     assert.equal(webDigest.status, 0, webDigest.stderr)
-    assert.equal(base.stdout.trim(), webDigest.stdout.trim())
+    assert.equal(digest, webDigest.stdout.trim())
 
     const e2e = danglingFileChange('e2e/session-display/incidents.json')
     const e2eDigest = invokeHelpers(`compute_runtime_input_digest '${e2e.commit}' '${image}'`)
     assert.equal(e2eDigest.status, 0, e2eDigest.stderr)
-    assert.equal(base.stdout.trim(), e2eDigest.stdout.trim())
+    assert.equal(digest, e2eDigest.stdout.trim())
 
     const gh = danglingFileChange('.github/integ-tiers/nightly-4.txt')
     const ghDigest = invokeHelpers(`compute_runtime_input_digest '${gh.commit}' '${image}'`)
     assert.equal(ghDigest.status, 0, ghDigest.stderr)
-    assert.equal(base.stdout.trim(), ghDigest.stdout.trim())
+    assert.equal(digest, ghDigest.stdout.trim())
 
     const proto = danglingFileChange('packages/protocol/src/engineModels.ts')
     const protoDigest = invokeHelpers(`compute_runtime_input_digest '${proto.commit}' '${image}'`)
     assert.equal(protoDigest.status, 0, protoDigest.stderr)
-    assert.notEqual(base.stdout.trim(), protoDigest.stdout.trim())
+    assert.notEqual(digest, protoDigest.stdout.trim())
   })
 
   test('B5: host-only release-metadata migrations must not invalidate runtime digest', () => {
-    const sha = spawnSync('git', ['rev-parse', 'HEAD'], {
-      cwd: root,
-      encoding: 'utf8',
-    }).stdout.trim()
-    const image = 'sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'
-    const base = invokeHelpers(`compute_runtime_input_digest '${sha}' '${image}'`)
-    assert.equal(base.status, 0, base.stderr)
+    const { sha, image, digest } = runtimeBaseline()
 
     const orig = spawnSync('git', ['show', `${sha}:deploy/v5/release-metadata.json`], {
       cwd: root,
@@ -11184,7 +11185,7 @@ describe('v5 release speedup (B1-B5, C4)', () => {
     spawnSync('rm', ['-f', index])
     const migrated = invokeHelpers(`compute_runtime_input_digest '${commit}' '${image}'`)
     assert.equal(migrated.status, 0, migrated.stderr)
-    assert.equal(base.stdout.trim(), migrated.stdout.trim())
+    assert.equal(digest, migrated.stdout.trim())
 
     parsed.runtimeCapabilities = [...parsed.runtimeCapabilities, 'runtime-digest-fixture-cap']
     const capBlob = spawnSync('git', ['hash-object', '-w', '--stdin'], {
@@ -11226,7 +11227,7 @@ describe('v5 release speedup (B1-B5, C4)', () => {
     spawnSync('rm', ['-f', capIndex])
     const caps = invokeHelpers(`compute_runtime_input_digest '${capCommit}' '${image}'`)
     assert.equal(caps.status, 0, caps.stderr)
-    assert.notEqual(base.stdout.trim(), caps.stdout.trim())
+    assert.notEqual(digest, caps.stdout.trim())
   })
 })
 
