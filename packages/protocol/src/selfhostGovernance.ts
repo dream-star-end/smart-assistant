@@ -241,3 +241,37 @@ export interface HostMovePreflight {
   identityGaps: number;
   requires: ["dependencies", "registered_target", "isolated_restore", "single_writer_fence", "owner_approval"];
 }
+
+/** Only a synthetic isolated drill, never a snapshot, approval or cutover capability. */
+export interface HostMoveDrill {
+  domain: "oc-v5-drill/v1";
+  release: string;
+  configured: boolean;
+  synthetic: true;
+  canCutover: false;
+  state: "unconfigured" | "idle" | "starting" | "running" | "passed" | "failed" | "interrupted";
+  runId: string | null;
+  runRelease: string | null;
+  updatedAt: string | null;
+  phase: "none" | "precheck" | "isolation" | "transfer" | "restore" | "cleanup" | "complete";
+  reason: "policy" | "resources" | "isolation" | "transfer" | "restore" | "cleanup" | "interrupted" | "internal" | null;
+  evidence: {
+    profiles: 2;
+    cases: 4;
+    volumes: 10;
+    missed: 3;
+    peakMiB: number;
+    peakTasks: number;
+    oom: 0;
+    servicesStable: true;
+    cleaned: true;
+    sha256: string;
+  } | null;
+  capacity: {
+    measuredAt: string;
+    capBytes: number;
+    usedBytes: number;
+    coexistBytes: number;
+    shortfallBytes: number;
+  } | null;
+}

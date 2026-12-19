@@ -22,6 +22,7 @@ const SITES_MIGRATIONS = [
   resolve(MIGRATIONS_DIR, '0345_user_sites.sql'),
   resolve(MIGRATIONS_DIR, '0347_user_sites_fullstack.sql'),
   resolve(MIGRATIONS_DIR, '0349_user_site_collaborators.sql'),
+  resolve(MIGRATIONS_DIR, '0352_commercial_sites_overhaul_p0_p2.sql'),
 ].filter((p) => existsSync(p))
 const EDGE_SECRET = '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef'
 
@@ -73,7 +74,14 @@ describe('createPgSitesRepo + SitesService real PostgreSQL concurrency proofs', 
     )
     assert.ok(SITES_MIGRATIONS.length > 0, 'at least one user_sites migration must exist')
     for (const file of SITES_MIGRATIONS) {
-      await pool.query(readFileSync(file, 'utf8'))
+      // 0352 also probes public. Other suites may have migrated that schema
+      // already; those columns do not belong to our isolated user_sites.
+      const sql = readFileSync(file, 'utf8')
+      await pool.query(
+        file.endsWith('0352_commercial_sites_overhaul_p0_p2.sql')
+          ? sql.replaceAll("table_schema IN ('public', current_schema())", 'table_schema = current_schema()')
+          : sql,
+      )
     }
 
     workDir = mkdtempSync(join(tmpdir(), 'oc-sites-pg-integ-'))

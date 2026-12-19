@@ -6,6 +6,8 @@ import { inspectHostMove } from "../../../lib/api/governanceApi";
 import { ApiError } from "../../../lib/api/http";
 import { adminSession } from "../../auth";
 import { PageHeader } from "../../components";
+import { DrillPanel } from "./DrillPanel";
+import { download } from "./download";
 
 const tiers: Record<HostMoveTier, string> = {
   full: "全库备份", core: "精简备份", coreOffsite: "异地精简备份",
@@ -30,17 +32,6 @@ function outcome(item: HostMovePreflight["backup"][HostMoveTier]) {
   if (item.result === "skipped_deploy_busy") return "发布占用，已跳过";
   if (item.result === "ok" && !item.fresh) return "超出有效期";
   return "未确认成功";
-}
-
-function download(report: HostMovePreflight) {
-  const url = URL.createObjectURL(new Blob([JSON.stringify(report, null, 2)], { type: "application/json" }));
-  const link = document.createElement("a");
-  link.href = url;
-  link.download = `v5-preflight-${report.release.slice(0, 9)}-${Date.parse(report.capturedAt)}.json`;
-  document.body.append(link);
-  link.click();
-  link.remove();
-  setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
 function SourceReport({ data }: { data: HostMovePreflight }) {
@@ -145,7 +136,7 @@ export default function HostMovePage() {
     <div className="min-w-0 space-y-5">
       <PageHeader
         title="迁移与恢复"
-        desc="个人版 · 只读检查源机，不停服、不上传文件，也不会启动迁移。"
+        desc="个人版 · 预检只读源机，演练只用合成数据。两者都不会停服或切换流量。"
         icon={HardDrive}
         actions={
           <Button variant="primary" size="sm" loading={busy} onClick={() => void inspect()}>
@@ -153,6 +144,7 @@ export default function HostMovePage() {
           </Button>
         }
       />
+      <DrillPanel />
       {error && <p role="alert" className="rounded-xl bg-warning-soft/50 p-4 text-body text-fg">{error}</p>}
       {busy && <p role="status" className="text-body text-muted">正在核对用户、存储卷和备份记录…</p>}
       {report && <SourceReport data={report} />}

@@ -3,7 +3,7 @@
  * 供管理中心「自治治理」页面与对话内一键审批卡共享，契约统一源自 `@openclaude/protocol/selfhostGovernance`。
  */
 import { GOVERNANCE_APPROVAL_ID_RE, type AutoAuditGovernanceApprovalRequest, type DecideGovernanceApprovalRequest, type GovernanceAgentAuditResult, type GovernanceAgentAuditVerdict, type GovernanceApprovalClassification, type GovernanceApprovalDecision, type GovernanceApprovalKind, type GovernanceApprovalMode, type GovernanceApprovalPolicy, type GovernanceApprovalStatus, type GovernanceAuditItem, type GovernanceBreakerState, type GovernanceCockpitGauge, type GovernanceCockpitSummary, type GovernanceEffectiveMode, type GovernanceMode, type GovernanceModeState, type GovernanceOverviewResponse, type GovernanceResumeStatus, type GovernanceSafetyLight, type GovernanceSafetyLightKey, type GovernanceStewardVerdict, type PendingGovernanceApproval, type SafetyLightLevel } from "@openclaude/protocol/selfhostGovernance";
-import type { HostMovePreflight } from "@openclaude/protocol/selfhostGovernance";
+import type { HostMoveDrill, HostMovePreflight } from "@openclaude/protocol/selfhostGovernance";
 import type { AuthSession } from "../types";
 import { bearerHeaders, callWithRefresh, jsonOrThrow } from "./http";
 
@@ -42,6 +42,16 @@ function governanceRequest<T>(
 
 export function inspectHostMove(auth: AuthSession, signal: AbortSignal): Promise<HostMovePreflight> {
   return governanceRequest<HostMovePreflight>(auth, "GET", "/host-move", { signal });
+}
+
+export function getHostMoveDrill(auth: AuthSession, signal: AbortSignal): Promise<HostMoveDrill> {
+  return governanceRequest<HostMoveDrill>(auth, "GET", "/host-move/drill", { signal });
+}
+
+export function startHostMoveDrill(auth: AuthSession, signal: AbortSignal): Promise<HostMoveDrill> {
+  return governanceRequest<HostMoveDrill>(auth, "POST", "/host-move/drill", {
+    body: { confirm: "synthetic-only" }, signal,
+  });
 }
 
 export function getGovernanceOverview(

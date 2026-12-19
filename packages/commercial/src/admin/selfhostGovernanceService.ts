@@ -8,6 +8,7 @@
  * systemd unit status reconciliation, exact HEAD SHA check before resume, and
  * independent idempotent `resumeApproval` without re-issuing vouchers.
  */
+import { createHostMoveDrill } from "./hostMoveDrill.js";
 import { createHostMoveInspector } from "./hostMoveInspector.js";
 import { lstat, readdir } from "node:fs/promises";
 import path from "node:path";
@@ -681,6 +682,7 @@ export function createSelfhostGovernanceService(config: SelfhostGovernanceConfig
 
   return {
     inspectHostMove: createHostMoveInspector(execFn),
+    ...createHostMoveDrill(execFn),
     async getOverview(): Promise<GovernanceOverviewResponse> {
       const now = rt.nowFn();
       const nowMs = now.getTime();
