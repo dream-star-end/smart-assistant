@@ -558,10 +558,13 @@ process.stdout.write(${JSON.stringify(`${JSON.stringify(successFixture)}\n`)})
         toolUseIdToName: new Map(),
       })
       await run.submitted
+      let deadline: NodeJS.Timeout | undefined
       const summary = await Promise.race([
         run.summary,
-        new Promise<null>((_, reject) => setTimeout(() => reject(new Error('budget hard-stop did not finalize in time')), 15_000)),
-      ])
+        new Promise<never>((_, reject) => {
+          deadline = setTimeout(() => reject(new Error('budget hard-stop did not finalize in time')), 15_000)
+        }),
+      ]).finally(() => clearTimeout(deadline))
       await adapter.waitForOutputDrain()
       assert.ok(summary)
       assert.equal(summary.isError, true)

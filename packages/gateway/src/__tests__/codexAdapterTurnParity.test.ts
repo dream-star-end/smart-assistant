@@ -75,6 +75,24 @@ class FakeCodexProc extends EventEmitter {
   }
 }
 
+// Only the graceful-stop cases opt in. Crash, late-usage and preheat
+// scenarios still control exactly when (or whether) their child closes.
+function closeOnSignal(p: FakeCodexProc): string[] {
+  const signals: string[] = [];
+  Object.assign(p, { exitCode: null, signalCode: null });
+  p.kill = (signal = "SIGTERM") => {
+    signals.push(signal);
+    if (p.killed) return;
+    p.killed = true;
+    setImmediate(() => {
+      Object.assign(p, { signalCode: signal });
+      p.emit("exit", null, signal);
+      p.emit("close", null, signal);
+    });
+  };
+  return signals;
+}
+
 interface Harness {
   adapter: CodexAdapter;
   events: EngineEvent[];
@@ -816,6 +834,7 @@ describe("CodexAdapter — interrupt / approval / 崩溃", () => {
     await waitForRequest(h, "turn/start");
     const p = h.proc();
     const tid = { threadId: "thr-new-1", turnId: "turn-1" };
+    const signals = closeOnSignal(p);
     p.notify("item/agentMessage/delta", { ...tid, itemId: "m1", delta: "partial before stop" });
     p.notify("thread/tokenUsage/updated", {
       ...tid,
@@ -836,6 +855,7 @@ describe("CodexAdapter — interrupt / approval / 崩溃", () => {
 
     p.notify("turn/completed", { turn: { id: "turn-1", status: "interrupted", durationMs: 7 } });
     const summary = await turn.summary;
+    assert.deepEqual(signals, ["SIGTERM"]);
     assert.ok(summary);
     assert.equal(summary.isError, true);
     // 中断计费部分工作量(codex 已扣的 token 要上报)
@@ -865,6 +885,7 @@ describe("CodexAdapter — interrupt / approval / 崩溃", () => {
       await waitForRequest(h, "turn/start");
       const p = h.proc();
       const tid = { threadId: "thr-new-1", turnId: "turn-1" };
+      const signals = closeOnSignal(p);
       p.notify("item/agentMessage/delta", { ...tid, itemId: "m1", delta: "still under budget" });
       // 50 fen × 2 = 100 fen < 200:不得中断。
       p.notify("thread/tokenUsage/updated", {
@@ -887,6 +908,7 @@ describe("CodexAdapter — interrupt / approval / 崩溃", () => {
       await waitForRequest(h, "turn/interrupt");
       p.notify("turn/completed", { turn: { id: "turn-1", status: "interrupted", durationMs: 7 } });
       const summary = await turn.summary;
+      assert.deepEqual(signals, ["SIGTERM"]);
       assert.ok(summary);
       assert.equal(summary.isError, true);
       assert.equal(summary.errorClass, "insufficient_credits");
@@ -1822,17 +1844,14 @@ for (const outcome of ['overflow', 'stop', 'shutdown']) {
 describe("OCV5-798 — Codex speed tiers & credit budget", () => {
   test("warm Sol runner sends ultrafast on paid turn and resets omitted /compact turn to default", async () => {
     const h = makeHarness({ model: "gpt-6.2-sol" });
+    let signals: string[];
     try {
       h.adapter.setServiceTier("ultrafast", "gpt-6.2-sol");
       const t1 = beginTurn(h, { requestId: "req-warm-uf", serviceTier: "ultrafast" });
       const req1 = await waitForRequest(h, "turn/start");
       assert.equal((req1.params as { serviceTierForTurn?: unknown })?.serviceTierForTurn, "ultrafast");
-      const p = h.proc() as FakeCodexProc & { kill: () => void };
-      const origKill = p.kill.bind(p);
-      p.kill = () => {
-        origKill();
-        setImmediate(() => p.emit("close", 0, "SIGTERM"));
-      };
+      const p = h.proc();
+      signals = closeOnSignal(p);
       p.notify("turn/completed", { turn: { id: "turn-1", status: "completed", durationMs: 5 } });
       await t1.submitted;
       await t1.summary;
@@ -1848,6 +1867,7 @@ describe("OCV5-798 — Codex speed tiers & credit budget", () => {
     } finally {
       await h.adapter.shutdown().catch(() => {});
     }
+    assert.deepEqual(signals, ["SIGTERM"]);
   });
 
   test("gpt-6.2-sol Ultrafast 6x triggers creditBudgetFen interrupt", async () => {
@@ -1868,12 +1888,8 @@ describe("OCV5-798 — Codex speed tiers & credit budget", () => {
       const turn = beginTurn(h, { requestId: "req-uf-budget", creditBudgetFen: 600n, serviceTier: "ultrafast" });
       const turnStartReq = await waitForRequest(h, "turn/start");
       assert.equal((turnStartReq.params as { serviceTierForTurn?: unknown })?.serviceTierForTurn, "ultrafast");
-      const p = h.proc() as FakeCodexProc & { kill: () => void };
-      const origKill = p.kill.bind(p);
-      p.kill = () => {
-        origKill();
-        setImmediate(() => p.emit("close", 0, "SIGTERM"));
-      };
+      const p = h.proc();
+      const signals = closeOnSignal(p);
       const tid = { threadId: "thr-new-1", turnId: "turn-1" };
       // 1M input = 100 fen base × 6 (ultrafast) = 600 fen >= 600 budget -> turn/interrupt
       p.notify("thread/tokenUsage/updated", {
@@ -1888,6 +1904,7 @@ describe("OCV5-798 — Codex speed tiers & credit budget", () => {
       await turn.submitted;
       const s1 = await turn.summary;
       assert.equal(s1?.errorClass, "insufficient_credits");
+      assert.deepEqual(signals, ["SIGTERM"]);
     } finally {
       await h.adapter.shutdown().catch(() => {});
       _setPlatformPricingLookupForTests(null);

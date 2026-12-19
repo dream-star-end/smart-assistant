@@ -54,7 +54,11 @@ test('OCV5-733 SIGTERM sent to `npm run gateway` reaches the gateway node proces
       const pid = Number(/^pid:(\d+)$/m.exec(readFileSync(out, 'utf8'))?.[1])
       try { if (pid > 0) process.kill(pid, 'SIGKILL') } catch { /* already gone */ }
     }
-    await Promise.race([exited, new Promise((resolve) => setTimeout(resolve, 5_000))])
+    let deadline: NodeJS.Timeout | undefined
+    await Promise.race([
+      exited,
+      new Promise<void>((resolve) => { deadline = setTimeout(resolve, 5_000) }),
+    ]).finally(() => clearTimeout(deadline))
     assert.equal(got, true, 'gateway process never received SIGTERM through npm run')
   } finally {
     rmSync(dir, { recursive: true, force: true })
