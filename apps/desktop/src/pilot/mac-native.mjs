@@ -62,6 +62,9 @@ function active(el, name) {
 function secret(el) {
   return text(el, 'AXSubrole') === 'AXSecureTextField' || active(el, 'AXProtectedContent')
 }
+function isSecretElement(el) {
+  return !!(el && (text(el, 'AXRole') === 'AXSecureTextField' || secret(el)))
+}
 function geometry(el) {
   const position = attr(el, 'AXPosition'), size = attr(el, 'AXSize')
   // CGPoint and CGSize are both pairs of 64-bit CGFloats on Intel and ARM.
@@ -82,6 +85,7 @@ function hash(fields) {
 }
 function application(pid) {
   const root = $.AXUIElementCreateApplication(pid)
+  $.AXUIElementSetMessagingTimeout(root, 0.3)
   return { root: root, pid: pid, name: text(root, 'AXTitle').slice(0, 96) }
 }
 function windowInfo(app, win) {
@@ -135,9 +139,12 @@ function tree(ctx) {
   const menu = attr(ctx.app.root, 'AXMenuBar')
   if (menu) queue.push([menu, 'm'])
   const controls = []
-  let protectedInput = false, visited = 0
+  let protectedInput = isSecretElement(attr(ctx.app.root, 'AXFocusedUIElement')) || isSecretElement(ctx.win)
+  let visited = 0, truncated = false
+  const overflow = []
   const until = Date.now() + 1200
-  for (let i = 0; i < queue.length && controls.length < 120 && Date.now() < until; i++) {
+  let i = 0
+  for (; i < queue.length && controls.length < 120 && Date.now() < until; i++) {
     visited++
     const el = queue[i][0], path = queue[i][1]
     const role = text(el, 'AXRole')
@@ -150,11 +157,44 @@ function tree(ctx) {
       if ((role !== 'AXMenuBarItem' && role !== 'AXMenuItem') || !active(el, 'AXSelected')) continue
     }
     if (role === 'AXStaticText' || role === 'AXImage' || role === 'AXSecureTextField') continue
-    if (queue.length >= 480) continue
+    if (queue.length >= 480) {
+      truncated = true
+      if (path[0] !== 'm') overflow.push(el)
+      continue
+    }
     const children = list(el, 'AXChildren', Math.min(96, 480 - queue.length))
+    if (children.length === 480 - queue.length && queue.length + children.length >= 480) {
+      truncated = true
+      if (path[0] !== 'm') overflow.push(el)
+    }
     for (let j = 0; j < children.length; j++) queue.push([children[j], path + '.' + j])
   }
-  return { controls: controls, protectedInput: protectedInput, partial: visited < queue.length || queue.length >= 480 }
+  const partial = truncated || visited < queue.length || queue.length >= 480 || controls.length >= 120
+  // Decouple secure-input detection from the 120-control / 480-node cap so password
+  // inputs in large forms or sheets are still detected when the control list is partial.
+  if (!protectedInput) {
+    const probe = []
+    for (const sheet of list(ctx.win, 'AXSheets', 8)) probe.push(sheet)
+    for (let k = i; k < queue.length; k++) {
+      if (queue[k][1][0] !== 'm') probe.push(queue[k][0])
+    }
+    for (const el of overflow) {
+      for (const child of list(el, 'AXChildren', 96)) probe.push(child)
+    }
+    const probeUntil = Date.now() + 350
+    for (let p = 0; p < probe.length && p < 600 && Date.now() < probeUntil; p++) {
+      const el = probe[p]
+      const role = text(el, 'AXRole')
+      if (!role || active(el, 'AXHidden')) continue
+      if (role === 'AXSecureTextField' || secret(el)) { protectedInput = true; break }
+      if (role === 'AXStaticText' || role === 'AXImage' || role === 'AXMenuBar') continue
+      if (probe.length < 600) {
+        const children = list(el, 'AXChildren', Math.min(64, 600 - probe.length))
+        for (let j = 0; j < children.length; j++) probe.push(children[j])
+      }
+    }
+  }
+  return { controls: controls, protectedInput: protectedInput, partial: partial }
 }
 function observe(req) {
   const ctx = current(req)
@@ -341,7 +381,8 @@ function run() {
     if (!(length > 0 && length <= 65536)) return
     const body = read(length)
     if (!body) return
-    const req = JSON.parse(body)
+    let req
+    try { req = JSON.parse(body) } catch (_) { return /* Corrupt frame terminates helper cleanly. */ }
     try { send({ seq: req.seq, result: dispatch(req) }) }
     catch (e) {
       const error = /^PILOT_[A-Z_]+$/.test(e.message) ? e.message : 'PILOT_MAC_UNAVAILABLE'

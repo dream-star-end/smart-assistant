@@ -136,3 +136,59 @@ test('checkForDesktopUpdate detects newer version, up-to-date, and required poli
   assert.equal(bootstrapRequired.status, 'required')
   assert.equal(bootstrapRequired.required, true)
 })
+
+test('checkForDesktopUpdate keeps externalOnly security baseline for non-prod origins and supports darwin-x64 on prod', async () => {
+  const releasePayload = {
+    version: '0.6.0',
+    configured: true,
+    releasePageUrl: 'https://github.com/dream-star-end/smart-assistant/releases/latest',
+    platforms: {
+      'darwin-x64': {
+        url: 'https://github.com/dream-star-end/smart-assistant/releases/download/desktop-v0.6.0/Clarvy-0.6.0-x64.dmg',
+        fileName: 'Clarvy-0.6.0-x64.dmg',
+        sha256: VALID_SHA256,
+        size: 112_000_000,
+        signed: true,
+      },
+    },
+  }
+
+  // Non-prod / custom server must remain externalOnly with canDownloadInApp = false.
+  const dogfood = await checkForDesktopUpdate({
+    origin: 'https://v3-dev-sg.claudeai.chat',
+    currentVersion: '0.5.2',
+    platform: 'darwin',
+    arch: 'x64',
+    fetchImpl: async () => ({
+      ok: true,
+      status: 200,
+      json: async () => releasePayload,
+    }),
+  })
+  assert.equal(dogfood.ok, true)
+  assert.equal(dogfood.updateAvailable, true)
+  assert.equal(dogfood.externalOnly, true)
+  assert.equal(dogfood.canDownloadInApp, false)
+  assert.equal(dogfood.installerUrl, null)
+  assert.equal(dogfood.downloadUrl, releasePayload.releasePageUrl)
+  assert.equal(dogfood.releasePageUrl, releasePayload.releasePageUrl)
+
+  // Official prod origin supports darwin-x64 in-app verified download.
+  const prodIntelMac = await checkForDesktopUpdate({
+    origin: 'https://claudeai.chat',
+    currentVersion: '0.5.2',
+    platform: 'darwin',
+    arch: 'x64',
+    fetchImpl: async () => ({
+      ok: true,
+      status: 200,
+      json: async () => releasePayload,
+    }),
+  })
+  assert.equal(prodIntelMac.ok, true)
+  assert.equal(prodIntelMac.externalOnly, false)
+  assert.equal(prodIntelMac.canDownloadInApp, true)
+  assert.equal(prodIntelMac.platformKey, 'darwin-x64')
+  assert.equal(prodIntelMac.fileName, 'Clarvy-0.6.0-x64.dmg')
+  assert.equal(prodIntelMac.installerUrl, releasePayload.platforms['darwin-x64'].url)
+})

@@ -14,6 +14,9 @@ import { buildWorkspaceEnv } from './workspace/workspaceEnv.mjs'
 import { snapshotWorkspace } from './workspace/snapshot.mjs'
 import { createWorkspaceStore } from './workspace/workspaces.mjs'
 
+// limit-registered: desktop.host.max_audit_entries
+const MAX_AUDIT_ENTRIES = 500
+
 export function createHostRuntime(opts = {}) {
   const {
     registerOrigin,
@@ -70,6 +73,7 @@ export function createHostRuntime(opts = {}) {
   const audit = []
 
   function emit(event, extra = {}) {
+    if (audit.length >= MAX_AUDIT_ENTRIES) audit.shift()
     audit.push({ event, at: now(), ...extra })
     onEvent?.(event, extra)
   }
@@ -135,11 +139,16 @@ export function createHostRuntime(opts = {}) {
       deviceCaPem,
       refreshLeadMs,
       now,
-      onRotated: ({ reason }) => {
-        emit('token_rotated', { reason })
-        if (reason !== 'mint' && tunnel && !tunnel.stopped) {
-          void tunnel.refreshAndReconnect(reason)
+      onRotated: ({ reason, generation, sessionKeptAlive, certRenewed }) => {
+        emit('token_rotated', { reason, generation, sessionKeptAlive: sessionKeptAlive === true })
+        if (!tunnel || tunnel.stopped) return
+        tunnel.syncGeneration?.(generation)
+        if (reason === 'mint' || tunnel.isRefreshing) return
+        if (sessionKeptAlive === true && tunnel.state === TunnelState.REGISTERED && !certRenewed) {
+          return
         }
+        // Token was already rotated by minter; reconnect with current token without double-refreshing.
+        void tunnel.reconnectWithCurrentToken(reason)
       },
       onError: (err) => {
         lastError = err
@@ -196,6 +205,7 @@ export function createHostRuntime(opts = {}) {
     })
     approvalBridge = createApprovalBridge({
       approval,
+      workspaceRoots: roots,
       workspaceRoot: roots[0] || '',
       audit: (entry) => emit(entry.event, entry),
     })
@@ -214,6 +224,7 @@ export function createHostRuntime(opts = {}) {
     })
 
     let resolvedClaudeCodePath = claudeCodePath
+    let resolvedKeyringFp = keyringFp
     try {
       const resolvedManifest = await resolveRuntimeManifest({
         remoteUrl: runtimeManifestUrl,
@@ -223,6 +234,9 @@ export function createHostRuntime(opts = {}) {
         fetchImpl: manifestFetchImpl,
         env: opts.env || process.env,
       })
+      if (typeof resolvedManifest?.keyring_fp === 'string' && resolvedManifest.keyring_fp.trim()) {
+        resolvedKeyringFp = resolvedManifest.keyring_fp.trim()
+      }
       if (shouldDownloadRuntimeArtifact(resolvedManifest)) {
         const fetched = await fetchArtifact({
           url: resolvedManifest.selected.url,
@@ -282,7 +296,7 @@ export function createHostRuntime(opts = {}) {
         deviceCaPem,
         containerId,
         localProofHash,
-        keyringFp,
+        keyringFp: resolvedKeyringFp,
         handler: forwarder.handler,
         onOpenWs: forwarder.onOpenWs,
         now,
@@ -326,7 +340,10 @@ export function createHostRuntime(opts = {}) {
       ? nextRoots.filter((r) => typeof r === 'string' && r.trim().length > 0).map((r) => r.trim())
       : []
     currentWorkspaceRoots = normalized
-    approvalBridge?.setWorkspaceRoot?.(normalized[0] || '')
+    approvalBridge?.setWorkspaceRoots?.(normalized)
+    if (!approvalBridge?.setWorkspaceRoots) {
+      approvalBridge?.setWorkspaceRoot?.(normalized[0] || '')
+    }
     const workspaceEnv = buildWorkspaceEnv({ roots: normalized, platform: process.platform })
     const spawnOpts = applyWorkspaceToGatewaySpawn(workspaceEnv, { extraEnv: gatewayExtraEnv })
     emit('workspace_updated', { roots: normalized })

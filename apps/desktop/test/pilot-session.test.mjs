@@ -213,3 +213,21 @@ test('multi-utterance recording replays Excel intent and the amended threshold, 
   await assistant.run('记住流程「打字」')
   assert.equal(records.has('打字'), false)
 })
+
+test('local shortcuts confirm high-risk purchases, trash drags, and permanent delete keys while leaving normal enter/paste frictionless', async () => {
+  const prompted = []
+  const { assistant, obs, actions } = fixture({
+    confirm: async ({ detail }) => { prompted.push(detail); return false },
+  })
+  obs.controls.push(item('3', '购买'), item('4', '回收站', 120))
+  await assistant.run('点击购买')
+  await assistant.run('把文件拖到回收站')
+  await assistant.run('按 Shift+Delete')
+  assert.deepEqual(prompted, ['点击 购买', '拖动 文件 到 回收站', '按键 shift+delete'])
+  assert.equal(actions.length, 0)
+  // Routine keys execute smoothly without confirmation dialogs.
+  await assistant.run('按回车')
+  await assistant.run('粘贴')
+  assert.equal(prompted.length, 3)
+  assert.deepEqual(actions.map(a => a.key), ['enter', 'primary+v'])
+})

@@ -69,6 +69,8 @@ mac:
         - x64
   extendInfo:
     NSMicrophoneUsageDescription: 从简 Pilot 在你开始语音指令时使用麦克风。
+    NSAppleEventsUsageDescription: 从简 Pilot 在辅助你操作本机应用时请求自动化控制权限。
+    NSScreenCaptureUsageDescription: 从简 Pilot 仅在你授权并按需识图时采集屏幕画面。
     CFBundleURLTypes:
       - CFBundleURLName: chat.claudeai.clarvy
         CFBundleURLSchemes:

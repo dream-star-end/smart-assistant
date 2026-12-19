@@ -29,7 +29,9 @@ const MESSAGES = new Map([
   ['VOICE_BUSY', '语音通道正在使用，请稍后重试'],
   ['VOICE_NOT_CONFIGURED', '当前服务器未配置语音识别，请用键盘输入'],
   ['VOICE_MAX_DURATION', '单次语音过长，请分段说'],
+  ['VOICE_AUDIO_TOO_LARGE', '单次语音过长，请分段说'],
   ['VOICE_UPSTREAM_TIMEOUT', '语音识别超时，请重试'],
+  ['VOICE_UPSTREAM_CLOSED', '语音识别连接已断开，请重试'],
   ['VOICE_UPSTREAM_ERROR', '语音识别暂时不可用，请用键盘输入'],
 ])
 const text = value => typeof value === 'string' ? value.trim() : ''
@@ -43,11 +45,24 @@ export function createPilotVoice({
   let sequence = 0
   let disposed = false
 
+  function stopKeepalive(run) {
+    if (!run?.keepaliveTimer) return
+    clearInterval(run.keepaliveTimer)
+    run.keepaliveTimer = null
+  }
+
+  function armDuration(run) {
+    const limit = run.maxSeconds ?? 90
+    const elapsed = run.live && run.continuous ? 0 : (now() - run.capturedAt)
+    arm(run, Math.max(500, limit * 1000 - 1_000 - elapsed), stop)
+  }
+
   function cancel() {
     const run = active
     if (!run) return
     active = null
     clearTimeout(run.timer)
+    stopKeepalive(run)
     run.queue.length = 0
     run.auth = null
     try { run.ws?.close() } catch { /* Socket teardown can race a failed handshake. */ }
@@ -55,10 +70,10 @@ export function createPilotVoice({
     onLevel?.(0)
   }
 
-  function fail(run, message) {
+  function fail(run, message, code) {
     if (active !== run) return
     cancel()
-    onError?.(message)
+    onError?.(message, code)
   }
 
   function arm(run, ms, callback) {
@@ -71,8 +86,9 @@ export function createPilotVoice({
     const run = active
     if (!run || run.stopping) return
     run.stopping = true
+    stopKeepalive(run)
     onProcessing?.()
-    arm(run, FINAL_MS, () => fail(run, '语音识别超时，请重试'))
+    arm(run, FINAL_MS, () => fail(run, '语音识别超时，请重试', 'VOICE_UPSTREAM_TIMEOUT'))
     try { recorder('stop', run.id) } catch { fail(run, MICROPHONE) }
   }
 
@@ -108,17 +124,32 @@ export function createPilotVoice({
     let msg
     try { msg = JSON.parse(data) } catch { return fail(run, CONNECTION) }
     if (msg?.type === 'error') {
-      fail(run, MESSAGES.get(msg.code) ?? '语音识别失败，请重试')
+      fail(run, MESSAGES.get(msg.code) ?? '语音识别失败，请重试', msg.code)
     } else if (msg?.type === 'ready' && !run.ready) {
       run.live = msg.format === LIVE && msg.model === 'gpt-live-transcribe'
       if ((run.live && !run.capable) || ((msg.format || msg.model === 'gpt-live-transcribe') && !run.live)) return fail(run, CONNECTION)
       run.ready = true
+      run.maxSeconds = Number.isFinite(msg.maxSeconds) ? Math.max(1, Math.min(90, msg.maxSeconds)) : 90
+      clearTimeout(run.timer)
       if (!run.stopping) {
         // Retain both codecs only during negotiation. Never send both.
         if (run.capable) recorder(run.live ? 'live' : 'encoded', run.id)
         onMode?.(run.live ? 'live' : 'encoded')
-        const limit = Number.isFinite(msg.maxSeconds) ? Math.max(1, Math.min(90, msg.maxSeconds)) : 90
-        arm(run, Math.max(500, limit * 1000 - 1_000 - (now() - run.capturedAt)), stop)
+        if (run.live && run.continuous && !run.audible) {
+          // Wait to start the per-utterance maxSeconds timer until speech begins;
+          // use server-advertised standby keepalive so continuous listening does not drop at 20s.
+          if (Number.isFinite(msg.keepaliveMs) && msg.keepaliveMs >= 1000) {
+            stopKeepalive(run)
+            run.keepaliveTimer = setInterval(() => {
+              if (active !== run || !run.ready || run.audible || run.stopping) return stopKeepalive(run)
+              if (run.ws?.readyState != null && run.ws.readyState !== 1) return stopKeepalive(run)
+              try { run.ws?.send(JSON.stringify({ type: 'keepalive' })) } catch { stopKeepalive(run) }
+            }, Math.floor(msg.keepaliveMs))
+            run.keepaliveTimer.unref?.()
+          }
+        } else {
+          armDuration(run)
+        }
       }
       flush(run)
     } else if (msg?.type === 'transcript' && run.ready) {
@@ -160,17 +191,25 @@ export function createPilotVoice({
     run.ws = ws
     ws.onopen = () => {
       if (active !== run) return
-      try { ws.send(JSON.stringify({ type: 'start', mimeType: run.mimeType, context: [], keyterms: [], ...(run.capable ? { pilotLive: LIVE } : {}) })) }
-      catch { fail(run, CONNECTION) }
+      try {
+        ws.send(JSON.stringify({
+          type: 'start',
+          mimeType: run.mimeType,
+          context: [],
+          keyterms: [],
+          ...(run.capable ? { pilotLive: LIVE } : {}),
+          ...(run.continuous ? { continuous: true } : {}),
+        }))
+      } catch { fail(run, CONNECTION) }
     }
     ws.onmessage = event => receive(run, event.data)
     ws.onclose = ws.onerror = () => fail(run, CONNECTION)
   }
 
-  async function start() {
+  async function start({ continuous = false } = {}) {
     if (disposed) return
     cancel()
-    const run = { id: ++sequence, queue: [], pending: 0, prefix: '', speechFrames: 0 }
+    const run = { id: ++sequence, queue: [], pending: 0, prefix: '', speechFrames: 0, continuous: !!continuous }
     active = run
     arm(run, CONNECT_MS, () => fail(run, run.mimeType ? '语音服务连接超时，请重试' : MICROPHONE))
     try { recorder('start', run.id) } catch { return fail(run, MICROPHONE) }
@@ -191,6 +230,8 @@ export function createPilotVoice({
     run.meterSeen = true
     if (!run.audible && level >= 0.04) {
       run.audible = true
+      stopKeepalive(run)
+      if (run.live && run.continuous && run.ready && !run.stopping) armDuration(run)
       flush(run)
     }
     // Require sustained sound, not the initial tap. Silence before speech never submits a turn.

@@ -5,6 +5,7 @@ import test from 'node:test'
 import {
   buildTrayMenuTemplate,
   createDesktopTray,
+  hideWindowForTray,
   loadTrayIcon,
   resolveTrayIconCandidates,
   shouldHideInsteadOfClose,
@@ -19,7 +20,7 @@ test('shouldHideInsteadOfClose only intercepts close when the persisted toggle i
   assert.equal(shouldHideInsteadOfClose({}), false)
 })
 
-test('resolveTrayIconCandidates includes packaged PNG, extraResources fallback, ico, and executable', () => {
+test('resolveTrayIconCandidates includes packaged PNG, extraResources fallback, ico, and executable on win32, and skips ico/execPath on darwin', () => {
   const moduleDir = '/repo/apps/desktop/src'
   const resourcesPath = '/repo/resources'
   const execPath = 'C:\\Clarvy\\Clarvy.exe'
@@ -28,6 +29,7 @@ test('resolveTrayIconCandidates includes packaged PNG, extraResources fallback, 
       moduleDir,
       resourcesPath,
       execPath,
+      platform: 'win32',
     }),
     [
       path.join(moduleDir, '../../../packages/web-react/public/icons/icon-512.png'),
@@ -37,18 +39,32 @@ test('resolveTrayIconCandidates includes packaged PNG, extraResources fallback, 
       execPath,
     ],
   )
+  assert.deepEqual(
+    resolveTrayIconCandidates({
+      moduleDir,
+      resourcesPath,
+      execPath: '/Applications/Clarvy.app/Contents/MacOS/Clarvy',
+      platform: 'darwin',
+    }),
+    [
+      path.join(moduleDir, '../../../packages/web-react/public/icons/icon-512.png'),
+      path.join(resourcesPath, 'icon-512.png'),
+      path.join(resourcesPath, 'extraResources', 'icon-512.png'),
+    ],
+  )
   assert.deepEqual(resolveTrayIconCandidates({}), [])
 })
 
-test('loadTrayIcon uses the packaged executable icon and never throws on empty candidates', async () => {
+test('loadTrayIcon uses the packaged executable icon on win32, resizes PNG to 18x18 on darwin and 16x16 on win32 fallback, and never throws', async () => {
   const calls = []
   const packed = await loadTrayIcon(
     {
-      createFromPath: () => assert.fail('must use getFileIcon in packaged mode'),
+      createFromPath: () => assert.fail('must use getFileIcon in packaged win32 mode'),
       createEmpty: () => ({ empty: true }),
     },
     {
       isPackaged: true,
+      platform: 'win32',
       execPath: 'C:\\Clarvy\\Clarvy.exe',
       app: {
         getFileIcon: async (execPath, options) => {
@@ -61,6 +77,55 @@ test('loadTrayIcon uses the packaged executable icon and never throws on empty c
   assert.deepEqual(calls, [['C:\\Clarvy\\Clarvy.exe', { size: 'small' }]])
   assert.equal(packed.source, 'exe')
 
+  // macOS skips getFileIcon on Mach-O execPath and resizes PNG to 18x18.
+  const darwinResizes = []
+  const macIcon = await loadTrayIcon(
+    {
+      createFromPath: (candidate) => ({
+        isEmpty: () => false,
+        candidate,
+        resize: (dims) => {
+          darwinResizes.push(dims)
+          return { isEmpty: () => false, source: 'png-resized', dims }
+        },
+      }),
+      createEmpty: () => ({ empty: true }),
+    },
+    {
+      isPackaged: true,
+      platform: 'darwin',
+      execPath: '/Applications/Clarvy.app/Contents/MacOS/Clarvy',
+      resourcesPath: '/Applications/Clarvy.app/Contents/Resources',
+      app: {
+        getFileIcon: async () => assert.fail('must skip getFileIcon on darwin Mach-O binary'),
+      },
+    },
+  )
+  assert.deepEqual(darwinResizes, [{ width: 18, height: 18 }])
+  assert.equal(macIcon.source, 'png-resized')
+
+  // Windows fallback PNG resizes to 16x16.
+  const winResizes = []
+  const winPng = await loadTrayIcon(
+    {
+      createFromPath: () => ({
+        isEmpty: () => false,
+        resize: (dims) => {
+          winResizes.push(dims)
+          return { isEmpty: () => false, source: 'win-png', dims }
+        },
+      }),
+      createEmpty: () => ({ empty: true }),
+    },
+    {
+      isPackaged: false,
+      platform: 'win32',
+      resourcesPath: 'C:\\Clarvy\\resources',
+    },
+  )
+  assert.deepEqual(winResizes, [{ width: 16, height: 16 }])
+  assert.equal(winPng.source, 'win-png')
+
   const empty = await loadTrayIcon(
     {
       createFromPath: () => {
@@ -68,9 +133,43 @@ test('loadTrayIcon uses the packaged executable icon and never throws on empty c
       },
       createEmpty: () => ({ empty: true }),
     },
-    { isPackaged: false, moduleDir: '/missing' },
+    { isPackaged: false, platform: 'win32', moduleDir: '/missing' },
   )
   assert.deepEqual(empty, { empty: true })
+})
+
+test('hideWindowForTray exits macOS native fullscreen before hiding to prevent black Space', () => {
+  const events = []
+  const listeners = new Map()
+  const macWin = {
+    destroyed: false,
+    isDestroyed() {
+      return this.destroyed
+    },
+    isFullScreen: () => true,
+    setFullScreen: (flag) => events.push(['setFullScreen', flag]),
+    once: (name, fn) => listeners.set(name, fn),
+    hide: () => events.push(['hide']),
+  }
+  assert.equal(hideWindowForTray(macWin, { platform: 'darwin' }), true)
+  assert.deepEqual(events, [['setFullScreen', false]])
+  assert.equal(listeners.has('leave-full-screen'), true)
+  listeners.get('leave-full-screen')()
+  assert.deepEqual(events, [
+    ['setFullScreen', false],
+    ['hide'],
+  ])
+
+  // Non-fullscreen or Windows hides immediately.
+  const winEvents = []
+  const win32Win = {
+    isDestroyed: () => false,
+    isFullScreen: () => true,
+    setFullScreen: () => assert.fail('win32 must not toggle fullscreen'),
+    hide: () => winEvents.push('hide'),
+  }
+  assert.equal(hideWindowForTray(win32Win, { platform: 'win32' }), true)
+  assert.deepEqual(winEvents, ['hide'])
 })
 
 test('buildTrayMenuTemplate exposes show/hide, tray toggle, local mode, dedicated settings entries, and quit', () => {

@@ -156,22 +156,24 @@ test('handleDesktopShortcut maps pane focus, Windows navigation, reload, and zoo
     zoomOut: () => calls.push('zoom-out'),
     zoomReset: () => calls.push('zoom-reset'),
   }
-  assert.equal(handleDesktopShortcut({ type: 'keyDown', key: 'F6' }, actions), true)
+  assert.equal(handleDesktopShortcut({ type: 'keyDown', key: 'F6' }, actions, 'win32'), true)
   assert.equal(
-    handleDesktopShortcut({ type: 'keyDown', alt: true, key: 'ArrowLeft' }, actions),
+    handleDesktopShortcut({ type: 'keyDown', alt: true, key: 'ArrowLeft' }, actions, 'win32'),
     true,
   )
   assert.equal(
-    handleDesktopShortcut({ type: 'keyDown', alt: true, key: 'ArrowRight' }, actions),
+    handleDesktopShortcut({ type: 'keyDown', alt: true, key: 'ArrowRight' }, actions, 'win32'),
     true,
   )
-  assert.equal(handleDesktopShortcut({ type: 'keyDown', control: true, key: 'r' }, actions), true)
+  assert.equal(handleDesktopShortcut({ type: 'keyDown', control: true, key: 'r' }, actions, 'win32'), true)
   assert.equal(
-    handleDesktopShortcut({ type: 'keyDown', control: true, shift: true, key: '+' }, actions),
+    handleDesktopShortcut({ type: 'keyDown', control: true, shift: true, key: '+' }, actions, 'win32'),
     true,
   )
-  assert.equal(handleDesktopShortcut({ type: 'keyDown', control: true, key: '-' }, actions), true)
-  assert.equal(handleDesktopShortcut({ type: 'keyDown', control: true, key: '0' }, actions), true)
+  assert.equal(handleDesktopShortcut({ type: 'keyDown', control: true, key: '-' }, actions, 'win32'), true)
+  assert.equal(handleDesktopShortcut({ type: 'keyDown', control: true, key: '0' }, actions, 'win32'), true)
+  assert.equal(handleDesktopShortcut({ type: 'keyDown', meta: true, key: '[' }, actions, 'win32'), false)
+  assert.equal(handleDesktopShortcut({ type: 'keyDown', meta: true, key: ']' }, actions, 'win32'), false)
   assert.deepEqual(calls, [
     'focus-next-pane',
     'back',
@@ -181,6 +183,46 @@ test('handleDesktopShortcut maps pane focus, Windows navigation, reload, and zoo
     'zoom-out',
     'zoom-reset',
   ])
+})
+
+test('handleDesktopShortcut on darwin preserves Option+Arrow word navigation and Ctrl+R, while supporting Cmd+[/]/R/+/-/0', () => {
+  const calls = []
+  const actions = {
+    back: () => calls.push('back'),
+    forward: () => calls.push('forward'),
+    reload: () => calls.push('reload'),
+    zoomIn: () => calls.push('zoom-in'),
+    zoomOut: () => calls.push('zoom-out'),
+    zoomReset: () => calls.push('zoom-reset'),
+  }
+  // Option+ArrowLeft/Right must remain untouched for macOS word cursor editing.
+  assert.equal(
+    handleDesktopShortcut({ type: 'keyDown', alt: true, key: 'ArrowLeft' }, actions, 'darwin'),
+    false,
+  )
+  assert.equal(
+    handleDesktopShortcut({ type: 'keyDown', alt: true, key: 'ArrowRight' }, actions, 'darwin'),
+    false,
+  )
+  // Control+R/+/-/0 must remain untouched on macOS (e.g. terminal reverse-i-search).
+  assert.equal(handleDesktopShortcut({ type: 'keyDown', control: true, key: 'r' }, actions, 'darwin'), false)
+  assert.equal(handleDesktopShortcut({ type: 'keyDown', control: true, key: '=' }, actions, 'darwin'), false)
+  assert.equal(handleDesktopShortcut({ type: 'keyDown', control: true, key: '-' }, actions, 'darwin'), false)
+  assert.equal(handleDesktopShortcut({ type: 'keyDown', control: true, key: '0' }, actions, 'darwin'), false)
+  assert.deepEqual(calls, [])
+
+  // Standard macOS Cmd shortcuts work cleanly.
+  assert.equal(handleDesktopShortcut({ type: 'keyDown', meta: true, key: '[' }, actions, 'darwin'), true)
+  assert.equal(handleDesktopShortcut({ type: 'keyDown', meta: true, key: ']' }, actions, 'darwin'), true)
+  assert.equal(handleDesktopShortcut({ type: 'keyDown', meta: true, key: 'r' }, actions, 'darwin'), true)
+  assert.equal(handleDesktopShortcut({ type: 'keyDown', meta: true, key: '=' }, actions, 'darwin'), true)
+  assert.equal(handleDesktopShortcut({ type: 'keyDown', meta: true, key: '-' }, actions, 'darwin'), true)
+  assert.equal(handleDesktopShortcut({ type: 'keyDown', meta: true, key: '0' }, actions, 'darwin'), true)
+  assert.equal(
+    handleDesktopShortcut({ type: 'keyDown', meta: true, shift: true, key: '[' }, actions, 'darwin'),
+    false,
+  )
+  assert.deepEqual(calls, ['back', 'forward', 'reload', 'zoom-in', 'zoom-out', 'zoom-reset'])
 })
 
 test('handleDesktopShortcut does not interfere with IME, AltGr, modified F6, key-up, or unknown keys', () => {

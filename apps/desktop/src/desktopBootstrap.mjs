@@ -50,7 +50,16 @@ export function defaultBootstrapCachePath({
       os.homedir()
     return path.posix.join(resolvedHome, 'Library', 'Application Support', 'Clarvy', 'bootstrap.json')
   }
-  return path.join(env.XDG_CACHE_HOME || os.tmpdir(), 'clarvy-bootstrap.json')
+  if (env.XDG_CACHE_HOME) {
+    return path.join(env.XDG_CACHE_HOME, 'clarvy-bootstrap.json')
+  }
+  const linuxHome =
+    (typeof homeDir === 'string' && homeDir.length > 0 ? homeDir : '') ||
+    (typeof env.HOME === 'string' && env.HOME.length > 0 ? env.HOME : '')
+  if (linuxHome) {
+    return path.posix.join(linuxHome, '.cache', 'clarvy', 'bootstrap.json')
+  }
+  return path.join(os.tmpdir(), 'clarvy-bootstrap.json')
 }
 
 export function publicOriginFromProductUrl(devUrl, { isPackaged = true } = {}) {

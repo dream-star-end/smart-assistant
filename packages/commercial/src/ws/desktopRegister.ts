@@ -10,6 +10,7 @@ import { getPool } from "../db/index.js";
 import { query } from "../db/queries.js";
 import { getRuntimeChannel } from "../runtimeChannel.js";
 import {
+  DesktopIdentityError,
   verifyDesktopIdentity,
   extractDeviceIdFromSpiffe,
   type DesktopIdentityRepo,
@@ -103,11 +104,32 @@ export function handleDesktopRegisterUpgrade(
       socket.destroy();
       return;
     }
+    const expectedKeyring = deps.expectedKeyringFp?.() ?? null;
+    const emptyKeyring = hashEmptyKeyring();
+    const keyringRequirementMet = (fp: string): boolean => {
+      if (!expectedKeyring || expectedKeyring === emptyKeyring) {
+        return !fp || fp === expectedKeyring;
+      }
+      return fp.length > 0 && fp === expectedKeyring;
+    };
+    const rawHeaderMux = req.headers["x-desktop-mux-version"];
+    const headerMux = typeof rawHeaderMux === "string" ? Number(rawHeaderMux.trim()) : NaN;
+    const rawHeaderKeyring = req.headers["x-desktop-keyring-fp"];
+    const headerKeyring = typeof rawHeaderKeyring === "string" ? rawHeaderKeyring.trim() : "";
+    const upgradeClaimsCompliant = headerMux === MUX_VERSION && keyringRequirementMet(headerKeyring);
+
     const repo = deps.identityRepo ?? createPgDesktopIdentityRepo();
     let ident;
     try {
-      ident = await verifyDesktopIdentity(repo, tls, req.headers.authorization);
-    } catch {
+      ident = await verifyDesktopIdentity(repo, tls, req.headers.authorization, {
+        allowUpdateRequired: upgradeClaimsCompliant,
+      });
+    } catch (err) {
+      if (err instanceof DesktopIdentityError && err.logCode === "UPDATE_REQUIRED") {
+        socket.write("HTTP/1.1 426 Upgrade Required\r\nConnection: close\r\n\r\n");
+        socket.destroy();
+        return;
+      }
       socket.write("HTTP/1.1 401 Unauthorized\r\nConnection: close\r\n\r\n");
       socket.destroy();
       return;
@@ -122,7 +144,7 @@ export function handleDesktopRegisterUpgrade(
     const upgradeGeneration = Number(genAtUpgrade.rows[0]?.session_secret_generation ?? 0);
     wss.handleUpgrade(req, socket, head, (ws) => {
       const timer = setTimeout(() => {
-        try { ws.close(1008, "register_timeout"); } catch { /* */ }
+        try { ws.close(1008, "register_timeout"); } catch { /* ignore: socket already closed on register timeout */ }
       }, 10_000);
       timer.unref?.();
       ws.once("message", (raw) => {
@@ -153,26 +175,22 @@ export function handleDesktopRegisterUpgrade(
             ws.close(1008, "invalid_local_scope");
             return;
           }
-          const expected = deps.expectedKeyringFp?.() ?? null;
-          const got = typeof msg.keyringFp === "string" ? msg.keyringFp : "";
-          if (expected && got && expected !== got) {
-            await query(
-              `UPDATE agent_containers SET update_required = true, updated_at = NOW()
-                WHERE id = $1 AND runtime_kind = 'desktop'`,
-              [ident.containerId],
-            );
-            await auditTunnel("update_required", ident.userId, null, ident.containerId);
-            ws.close(1008, "update_required");
+          const deviceId = extractDeviceIdFromSpiffe(tls.deviceSpiffe);
+          if (!deviceId) {
+            ws.close(1008, "device_mismatch");
             return;
           }
+          const got = typeof msg.keyringFp === "string" ? msg.keyringFp.trim() : "";
           const expires = await query<{
             session_secret_expires_at: Date | null;
             session_secret_generation: number;
             secret_hash: Buffer | null;
+            update_required: boolean;
           }>(
             `SELECT session_secret_expires_at,
                     COALESCE(session_secret_generation, 0)::int AS session_secret_generation,
-                    secret_hash
+                    secret_hash,
+                    COALESCE(update_required, false) AS update_required
                FROM agent_containers
               WHERE id = $1 AND runtime_kind = 'desktop' AND state = 'active'`,
             [ident.containerId],
@@ -186,18 +204,44 @@ export function handleDesktopRegisterUpgrade(
             ws.close(1008, "stale_generation");
             return;
           }
-          const exp = live.session_secret_expires_at ?? new Date(Date.now() + 3_600_000);
-          const deviceId = extractDeviceIdFromSpiffe(tls.deviceSpiffe);
-          if (!deviceId) {
-            ws.close(1008, "device_mismatch");
+          if (live.update_required) {
+            if (!keyringRequirementMet(got)) {
+              await auditTunnel("update_required", ident.userId, deviceId, ident.containerId);
+              ws.close(1008, "update_required");
+              return;
+            }
+            await query(
+              `UPDATE agent_containers
+                  SET update_required = false, updated_at = NOW()
+                WHERE id = $1 AND runtime_kind = 'desktop' AND state = 'active' AND update_required = true`,
+              [ident.containerId],
+            );
+            await auditTunnel("update_cleared", ident.userId, deviceId, ident.containerId);
+          } else if (expectedKeyring && got && expectedKeyring !== got) {
+            await query(
+              `UPDATE agent_containers SET update_required = true, updated_at = NOW()
+                WHERE id = $1 AND runtime_kind = 'desktop' AND state = 'active'`,
+              [ident.containerId],
+            );
+            await auditTunnel("update_required", ident.userId, deviceId, ident.containerId);
+            ws.close(1008, "update_required");
             return;
           }
+          const exp = live.session_secret_expires_at ?? new Date(Date.now() + 3_600_000);
+          let acceptedGeneration = upgradeGeneration;
           const handle: DesktopTunnelHandle = {
             close: (code, reason) => {
               try { ws.close(code ?? 4001, reason); } catch { /* ignore: transport already closed during teardown */ }
             },
+            onSessionRefresh: (nextGeneration) => {
+              if (nextGeneration > acceptedGeneration) acceptedGeneration = nextGeneration;
+            },
           };
           const registry = getDesktopTunnelRegistry();
+          if (registry.isFenced?.(ident.containerId, acceptedGeneration)) {
+            ws.close(1008, "stale_generation");
+            return;
+          }
           // The master TLS listener can start independently of the Docker supervisor.
           // Use the same pool as identity validation even when v3Deps is absent.
           const activity = deps.v3Deps ?? { pool: getPool() };
@@ -211,14 +255,16 @@ export function handleDesktopRegisterUpgrade(
                         CASE WHEN d.revoked_at IS NULL THEN '0' ELSE '1' END AS revoked
                    FROM agent_containers c
                    JOIN desktop_devices d ON d.container_id = c.id
+                   JOIN users u ON u.id = c.user_id
                   WHERE c.id = $1 AND c.runtime_kind = 'desktop' AND c.state = 'active'
                     AND c.user_id = $2 AND d.user_id = c.user_id AND d.id = $3::uuid
-                    AND d.cert_expires_at > NOW()`,
+                    AND d.cert_expires_at > NOW()
+                    AND u.status = 'active'`,
                 [ident.containerId, ident.userId, deviceId],
               );
               const r = row.rows[0];
               if (!r || r.revoked === "1") return false;
-              if (r.session_secret_generation !== upgradeGeneration) return false;
+              if (r.session_secret_generation !== acceptedGeneration) return false;
               if (r.session_secret_expires_at && r.session_secret_expires_at.getTime() <= Date.now()) return false;
               registry.markHeartbeat(ident.containerId, handle);
               await markV3ContainerActivity(activity, ident.containerId);
@@ -229,13 +275,53 @@ export function handleDesktopRegisterUpgrade(
               void auditTunnel("tunnel_down", ident.userId, null, ident.containerId);
             },
           });
+          await auditTunnel("tunnel_up", ident.userId, deviceId, ident.containerId);
+          await query(
+            "UPDATE desktop_devices SET last_seen_at = NOW() WHERE id = $1::uuid AND user_id = $2 AND container_id = $3 AND revoked_at IS NULL",
+            [deviceId, ident.userId, ident.containerId],
+          );
+          await markV3ContainerActivity(activity, ident.containerId);
+          if (ws.readyState !== WebSocket.OPEN) {
+            handle.mux.close("ws_not_open");
+            return;
+          }
+          if (registry.isFenced?.(ident.containerId, acceptedGeneration)) {
+            handle.mux.close("stale_generation");
+            ws.close(1008, "stale_generation");
+            return;
+          }
+          const registerOkPayload = JSON.stringify({
+            type: "register_ok",
+            ...(localProofHash ? { localOnly: true } : {}),
+            v: 1,
+            containerId: ident.containerId,
+            muxVersion: MUX_VERSION,
+            keyringFp: expectedKeyring ?? hashEmptyKeyring(),
+          });
+          let registerOkSendFailed = false;
+          try {
+            ws.send(registerOkPayload, (sendErr) => {
+              if (sendErr) {
+                registerOkSendFailed = true;
+                registry.drop(ident.containerId, "register_ok_send_failed", undefined, handle);
+              }
+            });
+          } catch {
+            /* ignore: do not expose tunnel when register_ok send throws */
+            handle.mux.close("register_ok_send_failed");
+            return;
+          }
+          if (registerOkSendFailed || ws.readyState !== WebSocket.OPEN) {
+            handle.mux.close("register_ok_send_failed");
+            return;
+          }
           try {
             await registry.attach(ident.containerId, handle, {
               ...(localProofHash ? { localProofHash } : {}),
               deviceId,
               uid: ident.userId,
               expiresAt: exp,
-              generation: upgradeGeneration,
+              generation: acceptedGeneration,
             });
             invalidateDesktopRowMiss(ident.userId);
           } catch (err) {
@@ -245,20 +331,6 @@ export function handleDesktopRegisterUpgrade(
             }
             throw err;
           }
-          await auditTunnel("tunnel_up", ident.userId, deviceId, ident.containerId);
-          await query(
-            "UPDATE desktop_devices SET last_seen_at = NOW() WHERE id = $1::uuid AND user_id = $2 AND container_id = $3 AND revoked_at IS NULL",
-            [deviceId, ident.userId, ident.containerId],
-          );
-          await markV3ContainerActivity(activity, ident.containerId);
-          ws.send(JSON.stringify({
-            type: "register_ok",
-            ...(localProofHash ? { localOnly: true } : {}),
-            v: 1,
-            containerId: ident.containerId,
-            muxVersion: MUX_VERSION,
-            keyringFp: expected ?? hashEmptyKeyring(),
-          }));
         })().catch((err) => {
           rootLogger.warn("desktop_register_failed", { err: (err as Error)?.message });
           try { ws.close(1011, "register_failed"); } catch { /* */ }

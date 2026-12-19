@@ -46,15 +46,16 @@ export function resolveWorkspacesPath({
   throw new TypeError('workspaces path requires LOCALAPPDATA, darwin homeDir/HOME, userDataPath, or filePath')
 }
 
-export function normalizeWorkspaceRoots(input) {
+export function normalizeWorkspaceRoots(input, { platform = process.platform } = {}) {
   if (!Array.isArray(input)) return []
+  const caseInsensitive = platform === 'win32'
   const seen = new Set()
   const roots = []
   for (const entry of input) {
     if (typeof entry !== 'string') continue
     const trimmed = entry.trim()
     if (!trimmed) continue
-    const key = trimmed.toLowerCase()
+    const key = caseInsensitive ? trimmed.toLowerCase() : trimmed
     if (seen.has(key)) continue
     seen.add(key)
     roots.push(trimmed)
@@ -62,11 +63,11 @@ export function normalizeWorkspaceRoots(input) {
   return roots
 }
 
-function serializeDoc(roots) {
-  return `${JSON.stringify({ version: WORKSPACES_VERSION, roots: normalizeWorkspaceRoots(roots) }, null, 2)}\n`
+function serializeDoc(roots, options) {
+  return `${JSON.stringify({ version: WORKSPACES_VERSION, roots: normalizeWorkspaceRoots(roots, options) }, null, 2)}\n`
 }
 
-export function parseWorkspacesDoc(raw) {
+export function parseWorkspacesDoc(raw, options = {}) {
   if (typeof raw !== 'string' || raw.trim().length === 0) {
     return { version: WORKSPACES_VERSION, roots: [] }
   }
@@ -79,7 +80,7 @@ export function parseWorkspacesDoc(raw) {
   if (!isPlainRecord(parsed)) return { version: WORKSPACES_VERSION, roots: [] }
   return {
     version: WORKSPACES_VERSION,
-    roots: normalizeWorkspaceRoots(parsed.roots),
+    roots: normalizeWorkspaceRoots(parsed.roots, options),
   }
 }
 
@@ -98,16 +99,18 @@ export function createWorkspaceStore({
   async function persist(roots) {
     const directory = path.dirname(target)
     const temporaryPath = `${target}.tmp-${process.pid}-${Date.now()}`
-    const body = serializeDoc(roots)
+    const body = serializeDoc(roots, { platform })
     await fsImpl.mkdir(directory, { recursive: true })
     try {
       await fsImpl.writeFile(temporaryPath, body, { mode: 0o600 })
       await fsImpl.rename(temporaryPath, target)
     } catch (error) {
-      await fsImpl.rm?.(temporaryPath, { force: true }).catch?.(() => {})
+      await fsImpl.rm?.(temporaryPath, { force: true }).catch?.(() => {
+        /* ignore: best-effort temp cleanup after failed atomic rename */
+      })
       throw error
     }
-    cached = parseWorkspacesDoc(body)
+    cached = parseWorkspacesDoc(body, { platform })
     loaded = true
     return cached
   }
@@ -116,7 +119,7 @@ export function createWorkspaceStore({
     if (loaded) return { ...cached, roots: [...cached.roots] }
     try {
       const raw = await fsImpl.readFile(target, 'utf8')
-      cached = parseWorkspacesDoc(raw)
+      cached = parseWorkspacesDoc(raw, { platform })
     } catch (error) {
       if (!error || error.code !== 'ENOENT') throw error
       cached = { version: WORKSPACES_VERSION, roots: [] }
@@ -137,7 +140,7 @@ export function createWorkspaceStore({
       }
       const nextRoot = rootPath.trim()
       const current = await load()
-      const roots = normalizeWorkspaceRoots([nextRoot, ...current.roots])
+      const roots = normalizeWorkspaceRoots([nextRoot, ...current.roots], { platform })
       const doc = await persist(roots)
       return { ok: true, roots: doc.roots, path: doc.roots[0] }
     },

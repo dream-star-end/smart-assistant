@@ -82,6 +82,8 @@ export interface VoiceTranscribeDeps {
   finalWaitMs?: number;
   deepgramOpenTimeoutMs?: number;
   noAudioTimeoutMs?: number;
+  pilotContinuousNoAudioTimeoutMs?: number;
+  pilotContinuousStandbyMaxMs?: number;
   logger?: Logger;
   fetchImpl?: FetchLike;
   createDeepgramSocket?: DeepgramSocketFactory;
@@ -621,7 +623,10 @@ async function polishTranscript(input: {
 }
 
 export function createVoiceTranscribeHandler(deps: VoiceTranscribeDeps): VoiceTranscribeHandler {
-  const { maxPerUser, maxGlobal, maxSeconds, maxAudioFrameBytes, openAiTranscribeTimeoutMs, deepgramOpenTimeoutMs, noAudioTimeoutMs, limits } = resolveVoiceTranscribeRuntimeLimits(deps);
+  const {
+    maxPerUser, maxGlobal, maxSeconds, maxAudioFrameBytes, openAiTranscribeTimeoutMs,
+    deepgramOpenTimeoutMs, noAudioTimeoutMs, pilotContinuousNoAudioTimeoutMs, pilotContinuousStandbyMaxMs, limits,
+  } = resolveVoiceTranscribeRuntimeLimits(deps);
   const finalWaitMs = clampInt(deps.finalWaitMs, DEFAULT_FINAL_WAIT_MS, 500, 15_000);
   const wss = new WebSocketServer({ noServer: true, maxPayload: maxAudioFrameBytes });
   const sockets = new Set<WebSocket>();
@@ -667,6 +672,9 @@ export function createVoiceTranscribeHandler(deps: VoiceTranscribeDeps): VoiceTr
     let noAudioTimedOut = false;
     let engine: "none" | "openai" | "deepgram" = "none";
     let pilotRequested = false;
+    let pilotContinuous = false;
+    let standbyStartedAt = 0;
+    let slotReleased = false;
     let pilot: PilotLiveSession | undefined;
     let pilotReady = false;
     let resolvingOpenAi = false;
@@ -676,6 +684,12 @@ export function createVoiceTranscribeHandler(deps: VoiceTranscribeDeps): VoiceTr
     const audioChunks: Buffer[] = [];
     let audioBytes = 0;
     const finalSegments = new Map<number, string>();
+
+    const releaseSlot = (): void => {
+      if (slotReleased) return;
+      slotReleased = true;
+      limiter.release(uid);
+    };
 
     const currentFinalText = (): string => {
       const segments = [...finalSegments.entries()]
@@ -689,7 +703,7 @@ export function createVoiceTranscribeHandler(deps: VoiceTranscribeDeps): VoiceTr
       if (released) return;
       released = true;
       pilot?.dispose();
-      limiter.release(uid);
+      releaseSlot();
       sockets.delete(ws);
       if (startTimer) clearTimeout(startTimer);
       if (openTimer) clearTimeout(openTimer);
@@ -759,17 +773,19 @@ export function createVoiceTranscribeHandler(deps: VoiceTranscribeDeps): VoiceTr
     };
 
     const armNoAudioTimeout = (): void => {
+      const idleTimeoutMs = pilotContinuous ? pilotContinuousNoAudioTimeoutMs : noAudioTimeoutMs;
+      const idleLimitId = pilotContinuous ? LIM.pilotContinuousNoAudioTimeoutMs : LIM.noAudioTimeoutMs;
       if (noAudioTimer) clearTimeout(noAudioTimer);
       noAudioTimer = setTimeout(() => {
         if (receivedAudio || stopping || finalized) return;
         noAudioTimedOut = true;
-        limits.enforce(LIM.noAudioTimeoutMs, noAudioTimeoutMs + 1);
+        limits.enforce(idleLimitId, idleTimeoutMs + 1);
         sendErrorFrame(ws, "VOICE_NO_AUDIO_TIMEOUT", "语音输入待机超时");
         try { ws.close(CLOSE_VOICE.POLICY, "voice no audio timeout"); } catch { /* noop */ }
         if (dg && dg.readyState < WebSocket.CLOSING) {
           try { dg.close(); } catch { /* noop */ }
         }
-      }, noAudioTimeoutMs);
+      }, idleTimeoutMs);
     };
 
     const stopOpenAi = async (): Promise<void> => {
@@ -981,8 +997,15 @@ export function createVoiceTranscribeHandler(deps: VoiceTranscribeDeps): VoiceTr
           ready() {
             if (released || finalized || ws.readyState !== WebSocket.OPEN) return;
             pilotReady = true;
+            standbyStartedAt = Date.now();
             armNoAudioTimeout();
-            sendJson(ws, { type: "ready", model: PILOT_LIVE_MODEL, format: PILOT_LIVE_FORMAT, maxSeconds });
+            sendJson(ws, {
+              type: "ready",
+              model: PILOT_LIVE_MODEL,
+              format: PILOT_LIVE_FORMAT,
+              maxSeconds,
+              ...(pilotContinuous ? { keepaliveMs: Math.max(5_000, Math.floor(pilotContinuousNoAudioTimeoutMs / 2)) } : {}),
+            });
             if (deferredStop) stopPilot();
           },
           partial(text) {
@@ -994,6 +1017,7 @@ export function createVoiceTranscribeHandler(deps: VoiceTranscribeDeps): VoiceTr
             // Only the committed utterance can trigger a desktop command. No
             // generative polishing or second model call in this protocol.
             sendJson(ws, { type: "pilot_final", text });
+            releaseSlot();
             ws.close(CLOSE_VOICE.NORMAL, "transcribed");
           },
           unavailable: fallback,
@@ -1035,6 +1059,7 @@ export function createVoiceTranscribeHandler(deps: VoiceTranscribeDeps): VoiceTr
           return;
         }
         pilotRequested = msg.pilotLive === PILOT_LIVE_FORMAT;
+        pilotContinuous = pilotRequested && msg.continuous === true;
         const staticOpenAiKey = cleanVoiceSecret(deps.openAiApiKey);
         // No OpenAI key and no per-session lookup: Deepgram path, unchanged.
         if (!deps.resolveOpenAiApiKey && !staticOpenAiKey) {
@@ -1078,6 +1103,18 @@ export function createVoiceTranscribeHandler(deps: VoiceTranscribeDeps): VoiceTr
           return;
         }
         stopDeepgram();
+        return;
+      }
+      if (msg.type === "keepalive") {
+        if (!started || !pilotContinuous || !pilotReady || receivedAudio || stopping || finalized) return;
+        const standbyElapsed = Date.now() - standbyStartedAt;
+        if (limits.enforce(LIM.pilotContinuousStandbyMaxMs, standbyElapsed).exceeded) {
+          noAudioTimedOut = true;
+          sendErrorFrame(ws, "VOICE_NO_AUDIO_TIMEOUT", "语音输入待机超时");
+          try { ws.close(CLOSE_VOICE.POLICY, "voice standby max duration"); } catch { /* Socket may already be closing after standby timeout. */ }
+          return;
+        }
+        armNoAudioTimeout();
         return;
       }
       if (msg.type === "cancel") {

@@ -103,12 +103,85 @@ test('proof is private to top level, pinned native WebSocket, never in the API, 
   assert.ok(!JSON.stringify(list).includes(scope.proof))
   const socket = 'wss://local.test/ws/user-chat-bridge?device=' + deviceId
   assert.equal(request(socket)['X-Clarvy-Local-Proof'], scope.proof)
-  for (const input of [request(socket, { webContentsId: 2 }), request(socket, { frame: { parent: {} } }),
-    request(socket + '&other=1'), request(socket.replace('local.test', 'wrong.test')), request(socket.replace(deviceId, enrollment_id))]) {
+  // P1-11: allow extra benign query params while still rejecting duplicate/mismatched device params.
+  assert.equal(request(socket + '&resume=1')['X-Clarvy-Local-Proof'], scope.proof)
+  assert.equal(
+    request('wss://local.test/ws/user-chat-bridge?v=2&device=' + deviceId)['X-Clarvy-Local-Proof'],
+    scope.proof,
+  )
+  for (const input of [
+    request(socket, { webContentsId: 2 }),
+    request(socket, { frame: { parent: {} } }),
+    request(socket + '&device=' + enrollment_id),
+    request(socket.replace('local.test', 'wrong.test')),
+    request(socket.replace(deviceId, enrollment_id)),
+  ]) {
     assert.ok(!JSON.stringify(input).includes(scope.proof))
   }
   request(origin + '/api/auth/logout', { method: 'POST' })
   assert.equal(exited, true)
+})
+
+test('installLocalRequests notifies onRoutingMode on 2xx POST /api/desktop/routing-mode for this device only', () => {
+  const routingEvents = []
+  let beforeReq, completed, errored
+  const ses = {
+    webRequest: {
+      onBeforeSendHeaders() {},
+      onBeforeRequest(_filter, fn) { beforeReq = fn },
+      onCompleted(_filter, fn) { completed = fn },
+      onErrorOccurred(_filter, fn) { errored = fn },
+    },
+  }
+  const wc = { session: ses, id: 9, isDestroyed: () => false, getURL: () => origin + '/' }
+  installLocalRequests(ses, {
+    origin,
+    current: () => wc,
+    observe: () => {},
+    logout: () => {},
+    getView: () => ({ id: deviceId, state: 'ready', proof: 'p' }),
+    onRoutingMode: (change) => routingEvents.push(change),
+  })
+
+  const sendRouting = (id, body, statusCode, overrides = {}) => {
+    beforeReq(
+      {
+        id,
+        webContentsId: 9,
+        method: 'POST',
+        url: origin + '/api/desktop/routing-mode',
+        uploadData: [{ bytes: Buffer.from(JSON.stringify(body)) }],
+        ...overrides,
+      },
+      () => {},
+    )
+    if (statusCode === 'error') {
+      errored({ id })
+      return
+    }
+    completed({
+      id,
+      webContentsId: 9,
+      method: 'POST',
+      url: origin + '/api/desktop/routing-mode',
+      statusCode,
+      ...overrides,
+    })
+  }
+
+  // Current device pause & resume syncs cleanly.
+  sendRouting(1, { mode: 'cloud', device_id: deviceId }, 200)
+  sendRouting(2, { mode: 'desktop', device_id: deviceId }, 200)
+  // Different device, non-2xx status, network error, or subframe must NOT trigger local sync.
+  sendRouting(3, { mode: 'cloud', device_id: enrollment_id }, 200)
+  sendRouting(4, { mode: 'cloud', device_id: deviceId }, 500)
+  sendRouting(5, { mode: 'cloud', device_id: deviceId }, 'error')
+  sendRouting(6, { mode: 'cloud', device_id: deviceId }, 200, { frame: { parent: {} } })
+
+  assert.deepEqual(routingEvents, [
+    { mode: 'cloud', deviceId },
+    { mode: 'desktop', deviceId },
+  ])
 })
 
 test('opening a project cannot grant a drive, the whole account, private desktop data or a symlink to them', async () => {

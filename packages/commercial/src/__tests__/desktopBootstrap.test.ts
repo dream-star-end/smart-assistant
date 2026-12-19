@@ -427,7 +427,7 @@ describe('desktop bootstrap + runtime-manifest', () => {
     }
   })
 
-  test('manifest filters non-windows/x64 and stamps live keyring_fp', async () => {
+  test('manifest preserves windows/darwin/linux x64/arm64, filters unsupported platforms, supports os/arch query, and stamps live keyring_fp', async () => {
     const env = snapEnv(ENV_KEYS)
     const dir = await mkdtemp(path.join(os.tmpdir(), 'oc-mf-ok-'))
     const file = path.join(dir, 'manifest.json')
@@ -441,12 +441,29 @@ describe('desktop bootstrap + runtime-manifest', () => {
         keyring_fp: 'untrusted',
         artifacts: [
           {
+            os: 'freebsd',
+            arch: 'x64',
+            url: 'https://example.invalid/freebsd',
+            sha256: sha,
+            size: 9,
+            version: '1.2.3',
+          },
+          {
             os: 'linux',
             arch: 'x64',
             url: 'https://example.invalid/linux',
             sha256: sha,
             size: 9,
             version: '1.2.3',
+          },
+          {
+            os: 'darwin',
+            arch: 'arm64',
+            url: 'https://example.invalid/darwin-arm64.zip',
+            sha256: sha,
+            size: 19,
+            version: '1.2.3',
+            entry: 'bin/ccb',
           },
           {
             os: 'windows',
@@ -486,17 +503,36 @@ describe('desktop bootstrap + runtime-manifest', () => {
         engine: string
         min_version: string
         keyring_fp: string
-        artifacts: Array<{ os: string; arch: string; sha256: string; url: string }>
+        artifacts: Array<{ os: string; arch: string; sha256: string; url: string; entry?: string }>
       }
       assert.equal(body.engine, 'ccb')
       assert.equal(body.min_version, '1.2.3')
-      assert.equal(body.artifacts.length, 1)
-      assert.equal(body.artifacts[0]!.os, 'windows')
-      assert.equal(body.artifacts[0]!.arch, 'x64')
-      assert.equal(body.artifacts[0]!.sha256, sha)
-      assert.equal(body.artifacts[0]!.url, 'https://example.invalid/ccb.zip')
+      assert.equal(body.artifacts.length, 4)
+      assert.deepEqual(
+        body.artifacts.map((a) => `${a.os}/${a.arch}`),
+        ['linux/x64', 'darwin/arm64', 'windows/arm64', 'windows/x64'],
+      )
+      const darwin = body.artifacts.find((a) => a.os === 'darwin' && a.arch === 'arm64')
+      assert.equal(darwin?.entry, 'bin/ccb')
+      const win64 = body.artifacts.find((a) => a.os === 'windows' && a.arch === 'x64')
+      assert.equal(win64?.sha256, sha)
+      assert.equal(win64?.url, 'https://example.invalid/ccb.zip')
       assert.notEqual(body.keyring_fp, 'untrusted')
       assert.match(body.keyring_fp, /^[0-9a-f]{16,64}$/)
+
+      const filtered = response()
+      await handleDesktopRuntimeManifest(
+        getReq('/api/desktop/runtime-manifest?os=darwin&arch=arm64', { authorization: `Bearer ${tok}` }),
+        filtered.res,
+        ctx(),
+        dummyDeps(),
+      )
+      assert.equal(filtered.status(), 200)
+      const filteredBody = filtered.body() as { artifacts: Array<{ os: string; arch: string }> }
+      assert.deepEqual(
+        filteredBody.artifacts.map((a) => `${a.os}/${a.arch}`),
+        ['darwin/arm64'],
+      )
     } finally {
       restoreEnv(env)
       setDesktopSettingsLoader(null)

@@ -6,10 +6,10 @@ import {
   createPendingDecisionsController,
   isInteractiveOnlyPendingDecision,
 } from './vendor/pendingDecisionsCore.mjs'
+import { refreshNativeProductAccessToken } from './productAccessToken.mjs'
 import { validateProfileOrigin } from './security-policy.mjs'
 
 const API_PATH = '/api/me/pending-decisions'
-const REFRESH_PATH = '/api/auth/refresh'
 const ALLOWED_SOURCES = new Set(PENDING_DECISION_SOURCES)
 const PROFILE_ID_RE = /^[a-z0-9][a-z0-9_-]{0,63}$/i
 const SYSTEM_ACTION_RE = /^(?:system_action|system_proposal)(?::|$)/i
@@ -38,10 +38,15 @@ const makeBridgeError = (status, message, staleAuth = false) =>
 /**
  * Desktop shell Pending Decisions bridge backed by `@openclaude/client-core`.
  * Enforces `profileId × authEpoch` isolation via a monotonic composite epoch fence.
+ *
+ * Refresh-token safety (P1-08): this bridge NEVER performs unlocked refresh-token
+ * rotation on its own. Callers must supply `getAccessToken` / `authSession` or delegate
+ * native refresh strictly through `productAccessToken.mjs` (`registry` + `secureStore` + `userId`)
+ * so all native RT rotations share the process-wide serialized queue and `REFRESH_RACE` protection.
  */
 export function createDesktopPendingDecisionsBridge({
   profileId = 'prod', origin, clientVersion = '0.5.0', authEpoch = 1,
-  getAuthEpoch, getAccessToken, authSession, authCredential, runtimeEnv,
+  getAuthEpoch, getAccessToken, authSession, registry, secureStore, userId, runtimeEnv,
   fetchImpl = globalThis.fetch,
   fallbackPollMs = DEFAULT_PENDING_DECISIONS_POLL_MS,
   wsFallbackPollMs = DEFAULT_PENDING_DECISIONS_WS_POLL_MS,
@@ -62,11 +67,9 @@ export function createDesktopPendingDecisionsBridge({
   let compositeEpoch = 1
   let lastIsolationKey = `${scope.profileId}:${scope.authEpoch}`
   let cachedAccess = null // { epoch, token }
-  let inFlightRefresh = null // { epoch, promise }
 
   const invalidateAccessCache = () => {
     cachedAccess = null
-    inFlightRefresh = null
   }
 
   const resolveCallerEpoch = () => (typeof getAuthEpoch === 'function' ? getAuthEpoch(scope.profileId) : scope.authEpoch)
@@ -82,40 +85,28 @@ export function createDesktopPendingDecisionsBridge({
     return compositeEpoch
   }
 
-  async function exchangeRefreshForAccessToken(reqScope, reqComposite) {
+  async function refreshViaProductAccessToken(reqScope, reqComposite) {
     if (cachedAccess && cachedAccess.epoch === reqComposite) return cachedAccess.token
-    if (inFlightRefresh && inFlightRefresh.epoch === reqComposite) return inFlightRefresh.promise
-    const promise = (async () => {
-      const refreshToken = await authCredential.getRefreshToken(reqScope.profileId)
-      if (typeof refreshToken !== 'string' || !refreshToken || !authenticated || syncCompositeEpoch() !== reqComposite) {
-        return null
-      }
-      const res = await transportFetch(`${reqScope.origin}${REFRESH_PATH}`, {
-        method: 'POST',
-        redirect: 'error',
-        headers: {
-          accept: 'application/json',
-          'x-openclaude-client-mode': 'native',
-          'x-openclaude-refresh-token': refreshToken,
-          'x-openclaude-client-kind': 'desktop',
-          'x-openclaude-client-version': String(clientVersion || '0.5.0'),
-        },
-      })
-      if (!res.ok) return null
-      let body
-      try { body = await res.json() } catch { return null }
-      if (typeof body?.access_token !== 'string' || !body.access_token) return null
-      if (!authenticated || syncCompositeEpoch() !== reqComposite) return null
-      if (typeof body.refresh_token === 'string' && body.refresh_token && typeof authCredential.setRefreshToken === 'function') {
-        await authCredential.setRefreshToken(reqScope.profileId, body.refresh_token, typeof body.refresh_exp === 'number' ? body.refresh_exp : undefined)
-      }
-      cachedAccess = { epoch: reqComposite, token: body.access_token }
-      return body.access_token
-    })().finally(() => {
-      if (inFlightRefresh?.epoch === reqComposite) inFlightRefresh = null
+    const resolvedUserId = typeof userId === 'function' ? userId(reqScope.profileId) : userId
+    if (!registry || !secureStore || (typeof resolvedUserId !== 'string' && typeof resolvedUserId !== 'number') || String(resolvedUserId).length === 0) {
+      return null
+    }
+    const profile = registry.getProfile?.(reqScope.profileId)
+    if (!profile || profile.origin !== reqScope.origin) return null
+    const refreshed = await refreshNativeProductAccessToken({
+      registry,
+      profileId: reqScope.profileId,
+      instanceUid: profile.instanceUid,
+      userId: String(resolvedUserId),
+      secureStore,
+      fetchImpl: transportFetch,
     })
-    inFlightRefresh = { epoch: reqComposite, promise }
-    return promise
+    if (!refreshed.ok || typeof refreshed.accessToken !== 'string' || !refreshed.accessToken) {
+      return null
+    }
+    if (!authenticated || syncCompositeEpoch() !== reqComposite) return null
+    cachedAccess = { epoch: reqComposite, token: refreshed.accessToken }
+    return refreshed.accessToken
   }
 
   async function resolveAccessJwt(reqScope, reqComposite) {
@@ -125,8 +116,8 @@ export function createDesktopPendingDecisionsBridge({
     if (authSession && typeof authSession.getAccessToken === 'function') {
       return authSession.getAccessToken()
     }
-    if (authCredential && typeof authCredential.getRefreshToken === 'function') {
-      return exchangeRefreshForAccessToken(reqScope, reqComposite)
+    if (registry && secureStore && userId !== undefined) {
+      return refreshViaProductAccessToken(reqScope, reqComposite)
     }
     return null
   }

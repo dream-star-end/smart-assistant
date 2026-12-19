@@ -162,7 +162,20 @@ test('single window capture requires consent, handles negative origin, rejects a
   assert.deepEqual(projectPoint(view,{x:1000,y:1000}),{x:-601,y:99})
   assert.equal((await capture(obs,s,view)).image,undefined)
   assert.equal(asked,1)
-  await assert.rejects(capture({...obs,controls:[control('密码')]},s))
+  // Real password inputs, secure flags, protectedInput, and password managers reject with privacy wording (not screen-recording error).
+  for (const blocked of [
+    {...obs,protectedInput:true},
+    {...obs,controls:[control('密码',{role:'edit'})]},
+    {...obs,controls:[control('登录',{secure:true})]},
+    {...obs,window:{...obs.window,title:'1Password - Vault'}},
+    {...obs,window:{...obs.window,app:'Bitwarden'}},
+    {...obs,window:{...obs.window,app:'KeePassXC'}},
+  ]) {
+    await assert.rejects(capture(blocked,s),e=>/密码|敏感|隐私/.test(e.userMessage) && !/屏幕录制权限/.test(e.userMessage))
+  }
+  // Ordinary settings buttons/tabs mentioning 密码 are NOT falsely rejected.
+  assert.equal((await capture({...obs,controls:[control('修改密码'),control('密码管理',{role:'tabitem'})]},s)).windowId,'33:45')
+  assert.equal(asked,2)
   const r=rig({plan:f=>f.image?reply({op:'point',x:500,y:500,mark:false}):reply({op:'inspect'}),
     capture:async(_,__,prev)=>prev?{digest:'different'}:view})
   await r.run()
@@ -410,4 +423,71 @@ test('guide re-observes before done and never treats a replacement with the same
     assert.notEqual(r.state.phase,'done')
     assert.deepEqual(r.actions,[])
   }
+})
+
+test('same-named switches without scope verify by control identity+label, not global label set',async()=>{
+  const r=rig({
+    plan:f=>{
+      if (f.seq===1) {
+        const offRef=f.scene.controls.find(c=>c.name==='启用' && c.checked===false).ref
+        return reply({op:'click',ref:offRef})
+      }
+      const targetRef=f.scene.controls[0].ref
+      return reply({op:'done',evidence:[targetRef]})
+    },
+    act:(a,o)=>{
+      const hit=o.controls.find(c=>c.id===a.targetId)
+      hit.checked=true
+      return {ok:true}
+    },
+  })
+  r.obs.controls=[
+    {id:'sw-1',name:'启用',role:'checkbox',checked:false,x:20,y:20,width:30,height:20},
+    {id:'sw-2',name:'启用',role:'checkbox',checked:true,x:20,y:60,width:30,height:20},
+  ]
+  await r.run('开启第一个启用开关')
+  assert.equal(r.actions.length,1)
+  assert.equal(r.actions[0].targetId,'sw-1')
+  assert.equal(r.state.phase,'done')
+})
+
+test('visual click at x === 0 retains view digest in dedup key across distinct frames',async()=>{
+  let frames=0
+  const r=rig({
+    plan:f=>{
+      if (!f.image) return reply({op:'inspect'})
+      if (frames<=2) return reply({op:'point',x:0,y:500,mark:false,expect:{kind:'changed'}})
+      return reply(ask)
+    },
+    capture:async(_,__,prev)=>prev
+      ? {bounds:{x:0,y:0,width:500,height:400},digest:'frame-'+frames,image:undefined}
+      : {bounds:{x:0,y:0,width:500,height:400},digest:'frame-'+(++frames),image:'AA=='},
+    act:(_,o)=>{o.controls=[control('步骤'+frames)];return {ok:true}},
+  })
+  r.obs.window.bounds={x:0,y:0,width:500,height:400}
+  await r.run('点最左边两次')
+  assert.equal(r.actions.length,2)
+  assert.equal(r.actions[0].x,0)
+  assert.equal(r.actions[1].x,0)
+})
+
+test('guideProof handles controls named like Chinese instruction words and English dual-subject and clauses',async()=>{
+  for (const [controls,goal] of [
+    [[control('操作',{checked:true})],'确认「操作」已开启，不要操作'],
+    [[control('操作',{checked:true})],'确认操作已开启，不要进行任何操作'],
+    [[control('开启',{checked:true})],'确认开启已开启，已开启就不要操作'],
+    [[control('确认',{checked:false})],'确认确认已关闭，不要操作'],
+    [[control('Option A',{checked:true}),control('Option B',{checked:true})],'Confirm that Option A and Option B are on.'],
+    [[control('Option A',{checked:true}),control('Option B',{checked:false})],'Verify that Option A is on and Option B is off.'],
+    [[control('Option A',{checked:true})],'Confirm that Option A is on and do not click.'],
+  ]) {
+    const r=guideProof(controls,f=>reply({op:'done',evidence:controls.map(c=>refOf(f,c.name))}))
+    await r.run(goal,true)
+    assert.equal(r.state.phase,'done',goal)
+    assert.deepEqual(r.actions,[])
+  }
+  // English dual clause with an action instruction must still be rejected.
+  const bad=guideProof([control('Option A',{checked:true})],done)
+  await bad.run('Confirm that Option A is on and click Save.',true)
+  assert.notEqual(bad.state.phase,'done')
 })

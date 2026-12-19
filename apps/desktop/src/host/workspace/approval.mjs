@@ -1,6 +1,12 @@
 import crypto from 'node:crypto'
+import os from 'node:os'
+import path from 'node:path'
 
-import { isPathWithinWorkspace } from './guard.mjs'
+import {
+  isPathWithinAnyWorkspace,
+  isPathWithinWorkspace,
+  resolveExistingOrAncestorRealpath,
+} from './guard.mjs'
 
 export const APPROVAL_TIMEOUT_MS = 120_000
 
@@ -39,6 +45,233 @@ const RG_PRE_FLAGS = Object.freeze(['--pre', '--pre-glob'])
 const WIN32_SYSTEM_ROOTS = Object.freeze(['C:\\Windows', 'C:\\Windows\\System32'])
 const POSIX_SYSTEM_ROOTS = Object.freeze(['/bin', '/etc', '/usr', '/sbin', '/System'])
 
+const SENSITIVE_CREDENTIAL_DIR_SEGMENTS = new Set([
+  '.ssh',
+  '.aws',
+  '.gnupg',
+  '.kube',
+  '.docker',
+  '.azure',
+])
+
+const SENSITIVE_CREDENTIAL_DIR_SEQUENCES = Object.freeze([
+  ['.config', 'gcloud'],
+  ['.config', 'gh'],
+  ['.config', 'google-chrome'],
+  ['.config', 'chromium'],
+  ['.config', 'bravesoftware'],
+  ['.config', 'microsoft-edge'],
+  ['.mozilla', 'firefox'],
+  ['library', 'application support', 'google', 'chrome'],
+  ['library', 'application support', 'chromium'],
+  ['library', 'application support', 'microsoft edge'],
+  ['library', 'application support', 'bravesoftware'],
+  ['library', 'application support', 'firefox', 'profiles'],
+  ['library', 'keychains'],
+  ['library', 'cookies'],
+  ['appdata', 'local', 'google', 'chrome', 'user data'],
+  ['appdata', 'local', 'microsoft', 'edge', 'user data'],
+  ['appdata', 'local', 'bravesoftware'],
+  ['appdata', 'local', 'chromium', 'user data'],
+  ['appdata', 'roaming', 'mozilla', 'firefox', 'profiles'],
+])
+
+const SENSITIVE_CREDENTIAL_FILENAMES = new Set([
+  '.npmrc',
+  '.netrc',
+  '_netrc',
+  '.git-credentials',
+  '.pypirc',
+  'id_rsa',
+  'id_ed25519',
+  'id_ecdsa',
+  'id_dsa',
+  'credentials.json',
+  'application_default_credentials.json',
+])
+
+const SAFE_ENV_SUFFIXES = new Set([
+  'example',
+  'sample',
+  'template',
+  'defaults',
+  'schema',
+  'dist',
+  'test',
+  'ci',
+])
+
+const SENSITIVE_KEY_EXTS = Object.freeze(['.pem', '.key', '.p12', '.pfx'])
+
+function expandHomeShorthand(rawPath, { platform = process.platform, env = process.env, homeDir } = {}) {
+  const trimmed = String(rawPath || '').trim()
+  if (!trimmed) return ''
+  const resolvedHome =
+    (typeof homeDir === 'string' && homeDir.length > 0 ? homeDir : '') ||
+    (platform === 'win32' ? (env.USERPROFILE || '') : (env.HOME || '')) ||
+    os.homedir()
+  if (trimmed === '~' || trimmed === '~/' || trimmed === '~\\') {
+    return resolvedHome || trimmed
+  }
+  if (trimmed.startsWith('~/') || trimmed.startsWith('~\\')) {
+    if (!resolvedHome) return trimmed
+    const join = platform === 'win32' ? path.win32.join : path.posix.join
+    return join(resolvedHome, trimmed.slice(2))
+  }
+  if (/^\$(?:HOME|\{HOME\})[\\/]/.test(trimmed) && resolvedHome) {
+    const rest = trimmed.replace(/^\$(?:HOME|\{HOME\})[\\/]/, '')
+    const join = platform === 'win32' ? path.win32.join : path.posix.join
+    return join(resolvedHome, rest)
+  }
+  if (/^%USERPROFILE%[\\/]/i.test(trimmed) && resolvedHome) {
+    return path.win32.join(resolvedHome, trimmed.replace(/^%USERPROFILE%[\\/]/i, ''))
+  }
+  if (/^%APPDATA%[\\/]/i.test(trimmed) && env.APPDATA) {
+    return path.win32.join(env.APPDATA, trimmed.replace(/^%APPDATA%[\\/]/i, ''))
+  }
+  if (/^%LOCALAPPDATA%[\\/]/i.test(trimmed) && env.LOCALAPPDATA) {
+    return path.win32.join(env.LOCALAPPDATA, trimmed.replace(/^%LOCALAPPDATA%[\\/]/i, ''))
+  }
+  return trimmed
+}
+
+function hasSegmentSequence(segments, sequence) {
+  if (segments.length < sequence.length) return false
+  for (let i = 0; i <= segments.length - sequence.length; i += 1) {
+    let matched = true
+    for (let j = 0; j < sequence.length; j += 1) {
+      if (segments[i + j] !== sequence[j]) {
+        matched = false
+        break
+      }
+    }
+    if (matched) return true
+  }
+  return false
+}
+
+function matchesSensitiveCredentialPattern(candidatePath) {
+  if (typeof candidatePath !== 'string' || !candidatePath.trim()) return false
+  const unified = candidatePath.trim().replace(/\\/g, '/').toLowerCase()
+  const segments = unified.split('/').filter((seg) => seg.length > 0 && seg !== '.')
+  if (segments.length === 0) return false
+  for (const seg of segments) {
+    if (SENSITIVE_CREDENTIAL_DIR_SEGMENTS.has(seg)) return true
+  }
+  for (const seq of SENSITIVE_CREDENTIAL_DIR_SEQUENCES) {
+    if (hasSegmentSequence(segments, seq)) return true
+  }
+  const base = segments[segments.length - 1]
+  if (SENSITIVE_CREDENTIAL_FILENAMES.has(base)) return true
+  if (base === '.env') return true
+  if (base.startsWith('.env.')) {
+    const suffix = base.slice('.env.'.length)
+    if (suffix && !SAFE_ENV_SUFFIXES.has(suffix)) return true
+  }
+  if (SENSITIVE_KEY_EXTS.some((ext) => base.endsWith(ext) && base.length > ext.length)) {
+    return true
+  }
+  if (base.startsWith('service-account') && base.endsWith('.json')) return true
+  return false
+}
+
+export function isSensitiveCredentialPath(rawPath, options = {}) {
+  if (typeof rawPath !== 'string' || !rawPath.trim()) return false
+  const platform = options.platform || process.platform
+  const expanded = expandHomeShorthand(rawPath, options)
+  if (matchesSensitiveCredentialPattern(rawPath) || matchesSensitiveCredentialPattern(expanded)) {
+    return true
+  }
+  if (platform === process.platform) {
+    try {
+      const real = resolveExistingOrAncestorRealpath(expanded, { platform })
+      if (matchesSensitiveCredentialPattern(real)) return true
+    } catch {
+      /* ignore: unresolved path already evaluated lexically above */
+    }
+  }
+  return false
+}
+
+function extractWorkspaceRoots(detail = {}) {
+  const roots = []
+  if (Array.isArray(detail.workspaceRoots)) {
+    for (const r of detail.workspaceRoots) {
+      if (typeof r === 'string' && r.trim().length > 0 && !roots.includes(r.trim())) {
+        roots.push(r.trim())
+      }
+    }
+  }
+  if (typeof detail.workspaceRoot === 'string' && detail.workspaceRoot.trim().length > 0) {
+    const single = detail.workspaceRoot.trim()
+    if (!roots.includes(single)) roots.push(single)
+  }
+  return roots
+}
+
+function isSensitiveOutsideWorkspace(candidatePath, workspaceRoots, { platform = process.platform } = {}) {
+  if (typeof candidatePath !== 'string' || !candidatePath.trim()) return false
+  const expanded = expandHomeShorthand(candidatePath, { platform })
+  if (workspaceRoots.length > 0 && isPathWithinAnyWorkspace(workspaceRoots, expanded, { platform })) {
+    return false
+  }
+  return isSensitiveCredentialPath(candidatePath, { platform })
+}
+
+function extractShellArgs(command) {
+  const raw = String(command || '').trim()
+  if (!raw) return []
+  const args = []
+  let cur = ''
+  let quote = ''
+  for (let i = 0; i < raw.length; i += 1) {
+    const ch = raw[i]
+    if (quote) {
+      if (ch === quote) {
+        quote = ''
+      } else if (ch === '\\' && quote === '"' && i + 1 < raw.length) {
+        i += 1
+        cur += raw[i]
+      } else {
+        cur += ch
+      }
+    } else if (ch === '\'' || ch === '"') {
+      quote = ch
+    } else if (ch === '\\' && i + 1 < raw.length && raw[i + 1] === ' ') {
+      i += 1
+      cur += ' '
+    } else if (/\s/.test(ch)) {
+      if (cur.length > 0) {
+        args.push(cur)
+        cur = ''
+      }
+    } else {
+      cur += ch
+    }
+  }
+  if (cur.length > 0) args.push(cur)
+  return args
+}
+
+function readonlyBashTargetsSensitiveCredential(command, workspaceRoots, { platform = process.platform } = {}) {
+  const args = extractShellArgs(command)
+  if (args.length <= 1) return false
+  for (let i = 1; i < args.length; i += 1) {
+    const arg = args[i]
+    if (!arg) continue
+    if (arg.startsWith('-')) {
+      const eq = arg.indexOf('=')
+      if (eq > 0 && eq < arg.length - 1) {
+        const val = arg.slice(eq + 1)
+        if (isSensitiveOutsideWorkspace(val, workspaceRoots, { platform })) return true
+      }
+      continue
+    }
+    if (isSensitiveOutsideWorkspace(arg, workspaceRoots, { platform })) return true
+  }
+  return false
+}
+
 function asText(value) {
   if (value == null) return ''
   if (typeof value === 'string') return value
@@ -70,9 +303,13 @@ function isUserProfileRoot(value) {
 function isSystemPath(value, platform) {
   if (typeof value !== 'string' || value.length === 0) return false
   if (isDriveRoot(value, platform) || isUserProfileRoot(value)) return true
+  const pathApi = platform === 'win32' ? path.win32 : path.posix
+  if (!pathApi.isAbsolute(value)) return false
   const roots = platform === 'win32' ? WIN32_SYSTEM_ROOTS : POSIX_SYSTEM_ROOTS
   const identity = (input) => input
-  return roots.some((root) => isPathWithinWorkspace(root, value, { platform, realpath: identity }))
+  return roots.some((root) =>
+    isPathWithinWorkspace(root, value, { platform, realpath: identity, resolveRelative: false }),
+  )
 }
 
 function tokenize(command) {
@@ -149,7 +386,10 @@ function hasFindWriteFlag(tokens) {
 
 function hasGitOutputRedirect(tokens) {
   return tokens.some(
-    (token) => token === '-o' || token === '--output' || token.startsWith('--output=') || token.startsWith('-o='),
+    (token) =>
+      token === '-o' ||
+      token.startsWith('-o=') ||
+      /^--ou(?:t(?:p(?:u(?:t)?)?)?)?(?:=|$)/.test(token),
   )
 }
 
@@ -209,11 +449,10 @@ export function classifyDestructiveOp({ kind, detail = {}, command, platform = p
   }
 
   const writeKind = typeof toolName === 'string' ? toolName.toLowerCase() : ''
-  if ((writeKind === 'write' || writeKind === 'edit') && detail.workspaceRoot && targetPath) {
-    const inside = isPathWithinWorkspace(detail.workspaceRoot, targetPath, {
-      platform,
-      realpath: (input) => input,
-    })
+  const workspaceRoots = extractWorkspaceRoots(detail)
+  if ((writeKind === 'write' || writeKind === 'edit') && workspaceRoots.length > 0 && targetPath) {
+    const expandedTarget = expandHomeShorthand(targetPath, { platform })
+    const inside = isPathWithinAnyWorkspace(workspaceRoots, expandedTarget, { platform })
     if (!inside) return denyResult('workspace-escape')
   }
 
@@ -222,11 +461,22 @@ export function classifyDestructiveOp({ kind, detail = {}, command, platform = p
       const method = String(detail.method || command || 'GET').toUpperCase()
       if (method && method !== 'GET' && method !== 'HEAD') return denyResult('unknown')
     }
+    const readTargets = [targetPath, detail.file_path, detail.directory, detail.dir, detail.pattern]
+      .filter((v) => typeof v === 'string' && v.trim().length > 0)
+    for (const candidate of readTargets) {
+      if (isSensitiveOutsideWorkspace(candidate, workspaceRoots, { platform })) {
+        return denyResult('sensitive-credential')
+      }
+    }
     return allowResult('read-only')
   }
 
   const looksLikeShell = writeKind === 'bash' || writeKind === 'shell' || Boolean(command || detail.command)
-  if (looksLikeShell && isReadonlyBash(command || detail.command || '')) {
+  const effectiveCommand = command || detail.command || ''
+  if (looksLikeShell && isReadonlyBash(effectiveCommand)) {
+    if (readonlyBashTargetsSensitiveCredential(effectiveCommand, workspaceRoots, { platform })) {
+      return denyResult('sensitive-credential')
+    }
     return allowResult('read-only')
   }
 

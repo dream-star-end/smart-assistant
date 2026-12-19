@@ -157,4 +157,38 @@ describe("DesktopTunnelRegistry", () => {
     assert.equal(reg.size(), 0);
     owners.upsert = orig;
   });
+
+  test("refreshSession keeps live tunnel attached, advances generation/expiry/fence, and notifies handle", async () => {
+    const owners = createMemoryDesktopTunnelOwnerStore();
+    const reg = createMemoryDesktopTunnelRegistry({ instanceId: "self", owners });
+    let closed = 0;
+    const refreshedGens: number[] = [];
+    await reg.attach(
+      11,
+      {
+        close: () => { closed += 1; },
+        onSessionRefresh: (gen) => { refreshedGens.push(gen); },
+      },
+      {
+        deviceId: "d11",
+        uid: 3,
+        expiresAt: new Date(Date.now() + 40),
+        generation: 1,
+      },
+    );
+    const nextExp = new Date(Date.now() + 60_000);
+    assert.equal(reg.refreshSession?.(11, { generation: 2, expiresAt: nextExp, fenceGeneration: 1 }), true);
+    assert.equal(closed, 0);
+    assert.deepEqual(refreshedGens, [2]);
+    assert.equal(reg.get(11)?.generation, 2);
+    assert.equal(reg.isFenced?.(11, 1), true);
+    assert.equal(reg.isFenced?.(11, 2), false);
+    // Original 40ms expiry timer must have been replaced by the extended expiry.
+    await new Promise((r) => setTimeout(r, 70));
+    assert.equal(closed, 0);
+    assert.equal(reg.get(11)?.generation, 2);
+    const owner = await owners.get(11);
+    assert.equal(owner?.generation, 2);
+    reg.dropAll();
+  });
 });

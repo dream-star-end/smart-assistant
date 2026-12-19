@@ -47,27 +47,25 @@ export interface DesktopEnsureAttachedDeps {
 }
 
 async function defaultFindDesktopContainerId(uid: bigint, deviceId?: string): Promise<number | null> {
-  const r = await query<{ id: string; ambiguous: boolean }>(
-    `SELECT ac.id::text AS id,
-            ($3::text IS NULL AND (SELECT COUNT(*) FROM desktop_devices
-              WHERE user_id = $1 AND revoked_at IS NULL) > 1) AS ambiguous
+  const r = await query<{ id: string }>(
+    `SELECT ac.id::text AS id
        FROM agent_containers ac
-       LEFT JOIN desktop_devices d
-         ON d.container_id = ac.id AND d.revoked_at IS NULL
+       INNER JOIN desktop_devices d
+         ON d.container_id = ac.id
+        AND d.user_id = ac.user_id
+        AND d.revoked_at IS NULL
+        AND d.cert_expires_at > NOW()
+        AND COALESCE(d.routing_mode, 'desktop') = 'desktop'
       WHERE ac.user_id = $1
         AND ac.state = 'active'
         AND ac.runtime_kind = 'desktop'
         AND ac.runtime_channel = $2
-        AND COALESCE(d.routing_mode, 'desktop') = 'desktop'
-        AND ($3::text IS NULL OR (
-          d.id::text = $3 AND d.user_id = ac.user_id AND d.cert_expires_at > NOW()
-          AND d.routing_mode = 'desktop'
-        ))
+        AND ($3::text IS NULL OR d.id::text = $3)
       ORDER BY ac.updated_at DESC
       LIMIT 2`,
     [uid.toString(), getRuntimeChannel(), deviceId ?? null],
   );
-  if (!deviceId && (r.rows.length > 1 || r.rows[0]?.ambiguous)) throw new ContainerUnreadyError(5, "desktop_offline");
+  if (!deviceId && r.rows.length > 1) throw new ContainerUnreadyError(5, "desktop_offline");
   const id = r.rows[0] ? Number(r.rows[0].id) : NaN;
   if (!Number.isInteger(id) || id <= 0) return null;
   return id;

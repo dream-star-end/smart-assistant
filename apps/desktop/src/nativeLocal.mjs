@@ -7,7 +7,12 @@ import { normalizeIdentityRecord } from './identity.mjs'
 
 const DEVICE = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/
 const LIST = '/api/desktop/devices'
+const ROUTING_MODE = '/api/desktop/routing-mode'
 const CHAT = '/ws/user-chat-bridge'
+// limit-registered: desktop.local.pending_routing_max
+const PENDING_ROUTING_MAX = 64
+// limit-registered: desktop.local.routing_body_max
+const ROUTING_BODY_MAX = 4096
 const err = (code) => Object.assign(new Error(code), { code })
 
 // Resolve links before the native grant. Never treat a drive, the entire
@@ -33,9 +38,33 @@ export function newLocalScope() {
   return { proof, hash: createHash('sha256').update(proof).digest('hex') }
 }
 
+function parseRoutingModePayload(uploadData) {
+  if (!Array.isArray(uploadData) || uploadData.length === 0) return null
+  const chunks = []
+  let total = 0
+  for (const part of uploadData) {
+    const bytes = part?.bytes
+    if (!bytes || typeof bytes.byteLength !== 'number') continue
+    total += bytes.byteLength
+    if (total > ROUTING_BODY_MAX) return null
+    chunks.push(Buffer.isBuffer(bytes) ? bytes : Buffer.from(bytes))
+  }
+  if (chunks.length === 0) return null
+  try {
+    const parsed = JSON.parse(Buffer.concat(chunks).toString('utf8'))
+    const mode = parsed?.mode === 'cloud' || parsed?.mode === 'desktop' ? parsed.mode : null
+    if (!mode) return null
+    const deviceId = typeof parsed.device_id === 'string' && parsed.device_id.length > 0 ? parsed.device_id : null
+    return { mode, deviceId }
+  } catch {
+    // Ignore malformed or non-JSON routing-mode bodies.
+    return null
+  }
+}
+
 // Only one pinned top-level product, not OAuth windows, frames or the shell.
 // Electron attaches the capability after the page has constructed its WebSocket.
-export function installLocalRequests(ses, { origin, current, observe, logout, getView }) {
+export function installLocalRequests(ses, { origin, current, observe, logout, getView, onRoutingMode }) {
   const pinned = new URL(origin).origin
   const socketOrigin = pinned.replace(/^http/, 'ws')
   const matches = (details) => {
@@ -66,13 +95,70 @@ export function installLocalRequests(ses, { origin, current, observe, logout, ge
       if (url.origin === socketOrigin && url.pathname === CHAT && details.resourceType === 'webSocket' &&
           headers[header('origin')] === pinned) {
         const view = getView()
-        if (view?.id && view.proof && url.search === '?device=' + view.id) {
+        if (
+          view?.id &&
+          view.proof &&
+          url.searchParams.get('device') === view.id &&
+          url.searchParams.getAll('device').length === 1
+        ) {
           headers['X-Clarvy-Local-Proof'] = view.proof
         }
       }
     } catch { return next({ cancel: true }) }
     next({ requestHeaders: headers })
   })
+
+  if (
+    typeof onRoutingMode === 'function' &&
+    typeof ses.webRequest.onBeforeRequest === 'function' &&
+    typeof ses.webRequest.onCompleted === 'function'
+  ) {
+    const routingFilter = { urls: [pinned + ROUTING_MODE] }
+    const pendingRouting = new Map()
+    ses.webRequest.onBeforeRequest(routingFilter, (details, next) => {
+      try {
+        if (
+          matches(details) &&
+          details.method === 'POST' &&
+          new URL(details.url).pathname === ROUTING_MODE &&
+          details.id != null
+        ) {
+          const payload = parseRoutingModePayload(details.uploadData)
+          if (payload) {
+            if (pendingRouting.size >= PENDING_ROUTING_MAX) {
+              const oldest = pendingRouting.keys().next().value
+              if (oldest !== undefined) pendingRouting.delete(oldest)
+            }
+            pendingRouting.set(details.id, payload)
+          }
+        }
+      } catch {
+        // Never block routing-mode requests if body parsing fails.
+      }
+      next({})
+    })
+    ses.webRequest.onCompleted(routingFilter, (details) => {
+      if (details.id == null) return
+      const entry = pendingRouting.get(details.id)
+      pendingRouting.delete(details.id)
+      if (!entry) return
+      if (typeof details.statusCode !== 'number' || details.statusCode < 200 || details.statusCode >= 300) return
+      try {
+        if (!matches(details)) return
+        const view = getView()
+        if (view?.id && (!entry.deviceId || entry.deviceId === view.id)) {
+          onRoutingMode({ mode: entry.mode, deviceId: view.id })
+        }
+      } catch {
+        // Ignore routing sync callback failures after response completion.
+      }
+    })
+    if (typeof ses.webRequest.onErrorOccurred === 'function') {
+      ses.webRequest.onErrorOccurred(routingFilter, (details) => {
+        if (details.id != null) pendingRouting.delete(details.id)
+      })
+    }
+  }
 }
 
 export async function localRequest(origin, auth, pathname, body, fetchImpl = globalThis.fetch) {

@@ -7,7 +7,44 @@ export function shouldHideInsteadOfClose({ isQuitting, closeToTray, smokeTest } 
   return smokeTest !== true && isQuitting !== true && closeToTray === true
 }
 
-export function resolveTrayIconCandidates({ moduleDir, resourcesPath, execPath } = {}) {
+/**
+ * Hide a window into the tray safely across platforms.
+ * On macOS, hiding a native full-screen window directly leaves an empty black Space;
+ * exit full-screen first and hide once `leave-full-screen` completes.
+ */
+export function hideWindowForTray(
+  window,
+  {
+    platform = typeof process !== 'undefined' ? process.platform : '',
+    shouldHide = () => true,
+  } = {},
+) {
+  if (!window || window.isDestroyed?.()) return false
+  if (
+    platform === 'darwin' &&
+    typeof window.isFullScreen === 'function' &&
+    window.isFullScreen() === true &&
+    typeof window.setFullScreen === 'function' &&
+    typeof window.once === 'function'
+  ) {
+    window.once('leave-full-screen', () => {
+      if (!window.isDestroyed?.() && shouldHide() !== false) {
+        window.hide()
+      }
+    })
+    window.setFullScreen(false)
+    return true
+  }
+  window.hide()
+  return true
+}
+
+export function resolveTrayIconCandidates({
+  moduleDir,
+  resourcesPath,
+  execPath,
+  platform = typeof process !== 'undefined' ? process.platform : '',
+} = {}) {
   const candidates = []
   if (typeof moduleDir === 'string' && moduleDir.length > 0) {
     candidates.push(path.join(moduleDir, '../../../packages/web-react/public/icons/icon-512.png'))
@@ -16,20 +53,44 @@ export function resolveTrayIconCandidates({ moduleDir, resourcesPath, execPath }
     candidates.push(path.join(resourcesPath, 'icon-512.png'))
     candidates.push(path.join(resourcesPath, 'extraResources', 'icon-512.png'))
   }
-  if (typeof moduleDir === 'string' && moduleDir.length > 0) {
+  if (platform !== 'darwin' && typeof moduleDir === 'string' && moduleDir.length > 0) {
     candidates.push(path.join(moduleDir, '../build/icon.ico'))
   }
-  if (typeof execPath === 'string' && execPath.length > 0) {
+  if (platform !== 'darwin' && typeof execPath === 'string' && execPath.length > 0) {
     candidates.push(execPath)
   }
   return candidates
 }
 
+function resizeTrayPng(image, platform) {
+  if (!image || typeof image.resize !== 'function') return image
+  const target = platform === 'darwin' ? { width: 18, height: 18 } : { width: 16, height: 16 }
+  try {
+    const resized = image.resize(target)
+    if (resized && resized.isEmpty?.() !== true) return resized
+  } catch {
+    // Keep the loaded image if resizing is unsupported by a platform or test double.
+  }
+  return image
+}
+
 export async function loadTrayIcon(
   nativeImage,
-  { app, isPackaged, execPath, moduleDir, resourcesPath } = {},
+  {
+    app,
+    isPackaged,
+    execPath,
+    moduleDir,
+    resourcesPath,
+    platform = typeof process !== 'undefined' ? process.platform : '',
+  } = {},
 ) {
-  if (isPackaged && typeof app?.getFileIcon === 'function' && typeof execPath === 'string') {
+  if (
+    platform !== 'darwin' &&
+    isPackaged &&
+    typeof app?.getFileIcon === 'function' &&
+    typeof execPath === 'string'
+  ) {
     try {
       const exeIcon = await app.getFileIcon(execPath, { size: 'small' })
       if (exeIcon && exeIcon.isEmpty?.() !== true) return exeIcon
@@ -38,10 +99,20 @@ export async function loadTrayIcon(
     }
   }
 
-  for (const candidate of resolveTrayIconCandidates({ moduleDir, resourcesPath, execPath })) {
+  for (const candidate of resolveTrayIconCandidates({
+    moduleDir,
+    resourcesPath,
+    execPath,
+    platform,
+  })) {
     try {
       const image = nativeImage.createFromPath(candidate)
-      if (image && image.isEmpty?.() !== true) return image
+      if (image && image.isEmpty?.() !== true) {
+        if (candidate.toLowerCase().endsWith('.png')) {
+          return resizeTrayPng(image, platform)
+        }
+        return image
+      }
     } catch {
       // Try the next existing icon resource.
     }

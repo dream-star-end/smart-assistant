@@ -39,6 +39,7 @@ export function resolveGatewayProfileDir({
   platform = process.platform,
   env = process.env,
   tmpdir = os.tmpdir(),
+  homeDir,
 } = {}) {
   if (typeof env.OPENCLAUDE_HOME === 'string' && env.OPENCLAUDE_HOME.trim()) {
     return env.OPENCLAUDE_HOME.trim()
@@ -49,6 +50,32 @@ export function resolveGatewayProfileDir({
   }
   if (typeof env.CLARVY_GATEWAY_HOME === 'string' && env.CLARVY_GATEWAY_HOME.trim()) {
     return env.CLARVY_GATEWAY_HOME.trim()
+  }
+  if (platform === 'darwin') {
+    const resolvedHome =
+      (typeof homeDir === 'string' && homeDir.length > 0 ? homeDir : '') ||
+      (typeof env.HOME === 'string' && env.HOME.length > 0 ? env.HOME : '') ||
+      os.homedir()
+    if (resolvedHome) {
+      return join(
+        resolvedHome,
+        'Library',
+        'Application Support',
+        GATEWAY_PROFILE_PRODUCT,
+        GATEWAY_PROFILE_DIRNAME,
+      )
+    }
+  }
+  if (platform === 'linux') {
+    if (typeof env.XDG_DATA_HOME === 'string' && env.XDG_DATA_HOME.trim()) {
+      return join(env.XDG_DATA_HOME.trim(), 'clarvy', GATEWAY_PROFILE_DIRNAME)
+    }
+    const explicitHome =
+      (typeof homeDir === 'string' && homeDir.length > 0 ? homeDir : '') ||
+      (typeof env.HOME === 'string' && env.HOME.length > 0 ? env.HOME : '')
+    if (explicitHome) {
+      return join(explicitHome, '.local', 'share', 'clarvy', GATEWAY_PROFILE_DIRNAME)
+    }
   }
   return join(tmpdir, 'clarvy-gateway')
 }

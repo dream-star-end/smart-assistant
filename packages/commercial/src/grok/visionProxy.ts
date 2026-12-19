@@ -771,6 +771,12 @@ export interface GrokRunInput {
   onDelta?: (delta: string) => Promise<void>;
   onThinking?: (delta: string) => Promise<void>;
   signal?: AbortSignal;
+  /**
+   * Optional caller-side structural validation run after an upstream answer is received and
+   * BEFORE billing settlement (`settleGrokRun`). Throwing here abandons the reservation without
+   * charging the user and propagates the thrown error unchanged.
+   */
+  validateResult?: (result: { text: string; usage: GrokVisionUsage; model: string; requestId: string }) => void | Promise<void>;
   /** Called after a successful upstream answer and before settlement (studio persists it first). */
   onResult?: (result: { text: string; usage: GrokVisionUsage; model: string; requestId: string }) => Promise<void>;
   /** Rate-limit key; defaults to the container id, or `studio:<userId>` without a container. */
@@ -1309,6 +1315,16 @@ export function makeGrokRunner(deps: Omit<GrokVisionHandlerDeps, "identityRepo" 
       throw new GrokRunError(502, "GROK_UPSTREAM_ERROR", "grok vision upstream unreachable");
     } finally {
       accessToken?.fill(0);
+    }
+
+    if (input.validateResult) {
+      try {
+        await input.validateResult({ text: answer, usage, model: canonical, requestId: billingRequestId });
+      } catch (err) {
+        // Structured validation rejected upstream output (e.g. truncated Pilot JSON): do not settle.
+        await abandon("grok_run_result_invalid");
+        throw err;
+      }
     }
 
     if (input.onResult) {

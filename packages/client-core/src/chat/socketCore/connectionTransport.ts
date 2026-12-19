@@ -67,6 +67,34 @@ function currentIngress(ctx: SocketCoreCtx, ws: WebSocketLike, state: Ingress): 
     ctx.host?.runtimeEnv?.clientKind === 'web' && resolveHostSocketUrl(ctx) === state.url
 }
 
+function splitUrlParts(raw: string): { base: string; query: string; hash: string } {
+  const hashIdx = raw.indexOf('#')
+  const beforeHash = hashIdx >= 0 ? raw.slice(0, hashIdx) : raw
+  const hash = hashIdx >= 0 ? raw.slice(hashIdx) : ''
+  const queryIdx = beforeHash.indexOf('?')
+  const base = queryIdx >= 0 ? beforeHash.slice(0, queryIdx) : beforeHash
+  const query = queryIdx >= 0 ? beforeHash.slice(queryIdx + 1) : ''
+  return { base, query, hash }
+}
+
+function isUserChatBridgeUrl(raw: string): boolean {
+  return splitUrlParts(raw).base.endsWith('/ws/user-chat-bridge')
+}
+
+function buildUserChatRenewUrl(raw: string): string {
+  const { base } = splitUrlParts(raw)
+  return base.replace(/\/ws\/user-chat-bridge$/, '/ws/user-chat-renew')
+}
+
+function buildIngressUpgradeUrl(raw: string): string {
+  const { base, query, hash } = splitUrlParts(raw)
+  const params = query
+    ? query.split('&').filter((pair) => pair.length > 0 && pair.split('=')[0] !== 'ingress')
+    : []
+  params.push('ingress=1')
+  return `${base}?${params.join('&')}${hash}`
+}
+
 async function renewIngress(
   ctx: SocketCoreCtx, ws: WebSocketLike, state: Ingress, generation: number, nonce: string,
 ): Promise<void> {
@@ -78,7 +106,7 @@ async function renewIngress(
         generation <= state.attached || outcome.kind !== 'success' || outcome.epoch !== state.sessionEpoch) return
     const token = ctx.deps.getToken()
     if (!token) return
-    const url = state.url.replace(/\/ws\/user-chat-bridge$/, '/ws/user-chat-renew')
+    const url = buildUserChatRenewUrl(state.url)
     const proof = instantiateHostSocket(ctx, url, ['bearer', 'r-' + nonce, token])
     if (!proof) return
     state.proof = proof
@@ -96,7 +124,7 @@ function handleIngress(ctx: SocketCoreCtx, ws: WebSocketLike, raw: unknown): boo
   if (msg?.type === 'sys.chat_offer') {
     if (msg.version === 1 && ctx.host?.runtimeEnv?.clientKind === 'web') {
       const url = resolveHostSocketUrl(ctx)
-      if (url?.endsWith('/ws/user-chat-bridge')) offered.set(ctx, url)
+      if (url && isUserChatBridgeUrl(url)) offered.set(ctx, url)
     }
     return true
   }
@@ -593,7 +621,7 @@ export function openSocketConnection(ctx: SocketCoreCtx): void {
   try {
     const upgrade = offered.get(ctx) === url && ctx.host?.runtimeEnv?.clientKind === 'web'
     offered.delete(ctx)
-    ws = instantiateHostSocket(ctx, upgrade ? url + '?ingress=1' : url,
+    ws = instantiateHostSocket(ctx, upgrade ? buildIngressUpgradeUrl(url) : url,
       upgrade ? ['bearer', 'chat-renew-v1', token] : ['bearer', token])
     if (ws && upgrade) negotiated.set(ws, {
       url, authEpoch: ctx.authEpoch, sessionEpoch: ctx.deps.getAuthEpoch(),

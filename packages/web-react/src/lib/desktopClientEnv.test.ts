@@ -5,13 +5,16 @@ import type { DesktopReleaseLatest } from "./api/desktopApi";
 import {
   applyClientEnvRootClasses,
   buildOpenInDesktopUrl,
+  detectVisitorMacArch,
   formatDesktopFileSize,
   getClientEnvironment,
   isNewerDesktopVersion,
   isRunningInDesktopApp,
   isSafeHttpUrl,
   resolveDesktopShellActionPath,
+  resolveDesktopUpdateCapability,
   resolvePlatformDownloads,
+  resolveVisitorDownloads,
   resolveWindowsDownload,
   triggerDesktopShellAction,
 } from "./desktopClientEnv";
@@ -48,6 +51,7 @@ describe("desktopClientEnv", () => {
       surface: "desktop",
       isDesktopApp: true,
       desktopPlatform: "win32",
+      desktopArch: "x64",
       desktopVersion: "0.5.0",
       visitorOs: "win32",
       capabilities: {
@@ -65,11 +69,19 @@ describe("desktopClientEnv", () => {
     );
     expect(macEnv.isDesktopApp).toBe(true);
     expect(macEnv.desktopPlatform).toBe("darwin");
+    expect(macEnv.desktopArch).toBe("arm64");
     expect(macEnv.desktopVersion).toBe("0.6.1-rc.1");
     expect(macEnv.visitorOs).toBe("darwin");
 
+    const intelMacEnv = getClientEnvironment(
+      "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) Electron/43.0.0 ClarvyDesktop/0.5.3 (darwin; x64)",
+    );
+    expect(intelMacEnv.desktopPlatform).toBe("darwin");
+    expect(intelMacEnv.desktopArch).toBe("x64");
+
     const linuxEnv = getClientEnvironment("Electron/43.0.0 ClarvyDesktop/0.5.0 (linux; x64)");
     expect(linuxEnv.desktopPlatform).toBe("linux");
+    expect(linuxEnv.desktopArch).toBe("x64");
     expect(linuxEnv.desktopVersion).toBe("0.5.0");
   });
 
@@ -179,6 +191,13 @@ describe("desktopClientEnv", () => {
           size: 108_000_000,
           signed: true,
         },
+        "darwin-x64": {
+          url: "https://downloads.congjianai.com/Clarvy-0.5.2-x64.dmg",
+          fileName: "Clarvy-0.5.2-x64.dmg",
+          sha256: "c".repeat(64),
+          size: 110_000_000,
+          signed: true,
+        },
       },
     };
     const both = resolvePlatformDownloads(release);
@@ -187,12 +206,113 @@ describe("desktopClientEnv", () => {
     expect(both?.macos?.href).toBe("https://downloads.congjianai.com/Clarvy-0.5.2-arm64.dmg");
     expect(both?.macos?.isDirect).toBe(true);
     expect(both?.macos?.sha256).toBe("b".repeat(64));
+    expect(both?.macosX64?.href).toBe("https://downloads.congjianai.com/Clarvy-0.5.2-x64.dmg");
+    expect(both?.macosX64?.platform).toBe("darwin-x64");
+    expect(both?.macosX64?.sha256).toBe("c".repeat(64));
+
+    const intelChoice = resolveVisitorDownloads(release, { visitorOs: "darwin", macArch: "x64" });
+    expect(intelChoice.primary?.platform).toBe("darwin-x64");
+    expect(intelChoice.secondaryMac?.platform).toBe("darwin-arm64");
+    expect(intelChoice.others.map((o) => o.platform)).toEqual(["win32-x64"]);
+
+    const unknownMacChoice = resolveVisitorDownloads(release, { visitorOs: "darwin", macArch: null });
+    expect(unknownMacChoice.primary?.platform).toBe("darwin-arm64");
+    expect(unknownMacChoice.secondaryMac?.platform).toBe("darwin-x64");
+
+    const winChoice = resolveVisitorDownloads(release, { visitorOs: "win32" });
+    expect(winChoice.primary?.platform).toBe("win32-x64");
+    expect(winChoice.others.map((o) => o.platform)).toEqual(["darwin-arm64", "darwin-x64"]);
 
     const legacyWin = resolveWindowsDownload(release);
     expect(legacyWin?.fileName).toBe("Clarvy-Setup-0.5.2-x64.exe");
     expect(isSafeHttpUrl("https://example.com")).toBe(true);
     expect(isSafeHttpUrl("javascript:alert(1)")).toBe(false);
     expect(formatDesktopFileSize(92_500_000)).toBe("88.2 MB");
+  });
+
+  test("detectVisitorMacArch uses Client Hints without misclassifying frozen Intel UA", async () => {
+    const frozenMacUa =
+      "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 Safari/537.36";
+    expect(await detectVisitorMacArch(frozenMacUa)).toBeNull();
+
+    const originalUaData = (navigator as Navigator & { userAgentData?: unknown }).userAgentData;
+    try {
+      Object.defineProperty(navigator, "userAgentData", {
+        value: { getHighEntropyValues: async () => ({ architecture: "x86" }) },
+        configurable: true,
+      });
+      expect(await detectVisitorMacArch(frozenMacUa)).toBe("x64");
+
+      Object.defineProperty(navigator, "userAgentData", {
+        value: { getHighEntropyValues: async () => ({ architecture: "arm" }) },
+        configurable: true,
+      });
+      expect(await detectVisitorMacArch(frozenMacUa)).toBe("arm64");
+    } finally {
+      Object.defineProperty(navigator, "userAgentData", {
+        value: originalUaData,
+        configurable: true,
+      });
+    }
+  });
+
+  test("resolveDesktopUpdateCapability aligns with updateChecker externalOnly and verified installer rules", () => {
+    const release: DesktopReleaseLatest = {
+      version: "0.6.0",
+      configured: true,
+      releasePageUrl: "https://github.com/dream-star-end/smart-assistant/releases/latest",
+      publishedAt: null,
+      notes: "",
+      platforms: {
+        "win32-x64": {
+          url: "https://github.com/dream-star-end/smart-assistant/releases/download/desktop-v0.6.0/Clarvy-Setup-0.6.0-x64.exe",
+          fileName: "Clarvy-Setup-0.6.0-x64.exe",
+          sha256: "a".repeat(64),
+          size: 90_000_000,
+          signed: true,
+        },
+        "darwin-x64": {
+          url: "https://github.com/dream-star-end/smart-assistant/releases/download/desktop-v0.6.0/Clarvy-0.6.0-x64.dmg",
+          fileName: "Clarvy-0.6.0-x64.dmg",
+          sha256: "b".repeat(64),
+          size: 110_000_000,
+          signed: true,
+        },
+      },
+    };
+    const intelEnv = {
+      desktopPlatform: "darwin" as const,
+      desktopArch: "x64" as const,
+      desktopVersion: "0.5.3",
+    };
+
+    const prod = resolveDesktopUpdateCapability({
+      env: intelEnv,
+      release,
+      origin: "https://claudeai.chat",
+    });
+    expect(prod.hasNewVersion).toBe(true);
+    expect(prod.externalOnly).toBe(false);
+    expect(prod.canDownloadInApp).toBe(true);
+
+    const dogfood = resolveDesktopUpdateCapability({
+      env: intelEnv,
+      release,
+      origin: "https://v3-dev-sg.claudeai.chat",
+    });
+    expect(dogfood.hasNewVersion).toBe(true);
+    expect(dogfood.externalOnly).toBe(true);
+    expect(dogfood.canDownloadInApp).toBe(false);
+    expect(dogfood.releasePageUrl).toBe(release.releasePageUrl);
+
+    const missingAsset = resolveDesktopUpdateCapability({
+      env: { desktopPlatform: "darwin", desktopArch: "arm64", desktopVersion: "0.5.3" },
+      release,
+      origin: "https://claudeai.chat",
+    });
+    expect(missingAsset.hasNewVersion).toBe(true);
+    expect(missingAsset.externalOnly).toBe(false);
+    expect(missingAsset.canDownloadInApp).toBe(false);
   });
 
   test("applyClientEnvRootClasses mounts surface and desktop platform classes idempotently", () => {

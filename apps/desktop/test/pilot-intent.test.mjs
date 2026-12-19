@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { isStop, matchControls, parseIntent } from '../src/pilot/intent.mjs'
+import { isStop, matchControls, needsStepConfirmation, parseIntent } from '../src/pilot/intent.mjs'
 
 function expect(input, ...steps) {
   assert.deepEqual(parseIntent(input), steps, String(input))
@@ -135,4 +135,34 @@ test('control matching normalizes labels, preserves ties and never guesses subst
   assert.deepEqual(matchControls([null, { name: '#3' }], '#3'), [])
   assert.deepEqual(matchControls([{ name: 'Search   here' }], 'search here'), [{ name: 'Search   here' }])
   assert.deepEqual(matchControls(controls, ''), [])
+})
+
+test('high-risk confirmation catches simplified Chinese/English destructive terms, trash drops and destructive delete keys without nagging normal editing', () => {
+  expect('按 Shift 加删除', { type: 'key', key: 'shift+delete' })
+  const editorObs = { window: { app: 'Editor', title: 'notes.txt' }, controls: [{ name: '正文', role: 'edit', focused: true }] }
+  const finderObs = { window: { app: 'Finder', title: '下载' }, controls: [{ name: '报告.pdf', role: 'listitem', focused: true }] }
+  const finderSearchObs = { window: { app: 'Finder', title: '下载' }, controls: [{ name: '搜索', role: 'edit', focused: true }] }
+  for (const name of ['立即购买', '确认支付', '提交下单', '清空缓存', '卸载软件', '注销账号', '解绑设备', '退订会员',
+    'Buy Now', 'Purchase', 'Checkout', 'Transfer', 'Remove', 'Uninstall', 'Reset', 'Revoke']) {
+    assert.equal(needsStepConfirmation({ remote: false, action: { type: 'click' }, item: { name }, obs: editorObs }), true, name)
+  }
+  for (const name of ['设置', '保存', 'Display', 'Preset']) {
+    assert.equal(needsStepConfirmation({ remote: false, action: { type: 'click' }, item: { name }, obs: editorObs }), false, name)
+  }
+  for (const destName of ['回收站', '废纸篓', 'Trash', 'Recycle Bin', '删除']) {
+    assert.equal(needsStepConfirmation({ remote: false, action: { type: 'drag' }, item: { name: '文档' }, dest: { name: destName }, obs: finderObs }), true, destName)
+  }
+  assert.equal(needsStepConfirmation({ remote: false, action: { type: 'drag' }, item: { name: '文档' }, dest: { name: '桌面' }, obs: finderObs }), false)
+  // Routine keys NEVER prompt confirmation, even in Finder.
+  for (const key of ['enter', 'backspace', 'primary+v', 'primary+c', 'primary+s', 'tab']) {
+    assert.equal(needsStepConfirmation({ remote: false, action: { type: 'key', key }, obs: finderObs }), false, key)
+    assert.equal(needsStepConfirmation({ remote: false, action: { type: 'key', key }, obs: editorObs }), false, key)
+  }
+  // Destructive delete shortcuts confirm in file-manager/permanent contexts, not normal editing.
+  assert.equal(needsStepConfirmation({ remote: false, action: { type: 'key', key: 'delete' }, obs: editorObs }), false)
+  assert.equal(needsStepConfirmation({ remote: false, action: { type: 'key', key: 'delete' }, obs: finderSearchObs }), false)
+  assert.equal(needsStepConfirmation({ remote: false, action: { type: 'key', key: 'delete' }, obs: finderObs }), true)
+  assert.equal(needsStepConfirmation({ remote: false, action: { type: 'key', key: 'primary+backspace' }, obs: finderObs }), true)
+  assert.equal(needsStepConfirmation({ remote: false, action: { type: 'key', key: 'shift+delete' }, obs: editorObs }), true)
+  assert.equal(needsStepConfirmation({ remote: false, action: { type: 'key', key: 'primary+shift+backspace' }, obs: editorObs }), true)
 })

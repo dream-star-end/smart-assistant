@@ -126,6 +126,8 @@ function buildDesktopExtraMenuItems({
   settings = {},
   update = null,
   updateDownload = null,
+  omitAbout = false,
+  omitSettings = false,
 } = {}) {
   const updateItem = resolveUpdateMenuPresentation({ update, updateDownload })
   return [
@@ -139,7 +141,7 @@ function buildDesktopExtraMenuItems({
         if (typeof actions.openLocalSettings === 'function') actions.openLocalSettings()
       },
     },
-    {
+    ...(omitSettings ? [] : [{
       id: 'open-settings',
       label: '服务器与设置…',
       accelerator: 'CmdOrCtrl+,',
@@ -147,7 +149,7 @@ function buildDesktopExtraMenuItems({
       click: () => {
         if (typeof actions.openSettings === 'function') actions.openSettings()
       },
-    },
+    }]),
     {
       id: 'toggle-auto-launch',
       type: 'checkbox',
@@ -178,13 +180,13 @@ function buildDesktopExtraMenuItems({
         if (typeof actions.checkUpdates === 'function') actions.checkUpdates()
       },
     },
-    {
+    ...(omitAbout ? [] : [{
       id: 'show-about',
       label: '关于从简',
       click: () => {
         if (typeof actions.showAbout === 'function') actions.showAbout()
       },
-    },
+    }]),
   ]
 }
 
@@ -248,11 +250,35 @@ export function buildMoreMenuTemplate(options = {}) {
   return [...base, { type: 'separator' }, ...buildDesktopExtraMenuItems(options)]
 }
 
-function buildMacAppMenu() {
+function buildMacAppMenu(options = {}) {
+  const actions = options.actions || {}
+  const aboutItem =
+    typeof actions.showAbout === 'function'
+      ? {
+          id: 'app-about',
+          label: '关于从简',
+          click: () => actions.showAbout(),
+        }
+      : { id: 'app-about', label: '关于从简', role: 'about' }
+  const settingsItems = hasDesktopExtraActions(options)
+    ? [
+        { type: 'separator' },
+        {
+          id: 'app-settings',
+          label: '服务器与设置…',
+          accelerator: 'CmdOrCtrl+,',
+          registerAccelerator: false,
+          click: () => {
+            if (typeof actions.openSettings === 'function') actions.openSettings()
+          },
+        },
+      ]
+    : []
   return {
     label: '从简',
     submenu: [
-      { id: 'app-about', label: '关于从简', role: 'about' },
+      aboutItem,
+      ...settingsItems,
       { type: 'separator' },
       { id: 'app-hide', label: '隐藏从简', role: 'hide' },
       { id: 'app-hide-others', label: '隐藏其他', role: 'hideOthers' },
@@ -301,14 +327,18 @@ export function buildApplicationMenuTemplate(options = {}) {
       submenu: buildFileMenuItems(options),
     },
   ]
-  const macPrefix = platform === 'darwin' ? [buildMacAppMenu(), buildMacEditMenu()] : []
+  const macPrefix = platform === 'darwin' ? [buildMacAppMenu(options), buildMacEditMenu()] : []
   if (!hasDesktopExtraActions(options)) return [...macPrefix, ...base]
   return [
     ...macPrefix,
     ...base,
     {
       label: '设置',
-      submenu: buildDesktopExtraMenuItems(options),
+      submenu: buildDesktopExtraMenuItems({
+        ...options,
+        omitAbout: platform === 'darwin',
+        omitSettings: platform === 'darwin',
+      }),
     },
   ]
 }

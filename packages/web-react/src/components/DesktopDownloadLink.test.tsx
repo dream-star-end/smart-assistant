@@ -1,5 +1,5 @@
 import "@testing-library/jest-dom/vitest";
-import { cleanup, render, screen } from "@testing-library/react";
+import { cleanup, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { resetDesktopReleaseCacheForTest } from "../hooks/useDesktopRelease";
 import { api, type DesktopReleaseLatest } from "../lib/api";
@@ -104,5 +104,72 @@ describe("DesktopDownloadLink 与 Landing / AuthGate 入口", () => {
     render(<DesktopDownloadLink variant="landing-hero" />);
     await Promise.resolve();
     expect(screen.queryByTestId("landing-hero-desktop-download")).toBeNull();
+  });
+
+  test("macOS 访客在架构未知时并列展示 Apple Silicon 与 Intel .dmg 入口，不推送 .exe", async () => {
+    Object.defineProperty(navigator, "userAgent", {
+      value: "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 Safari/605.1.15",
+      configurable: true,
+    });
+    vi.spyOn(api, "getDesktopReleaseLatest").mockResolvedValue({
+      ...RELEASE,
+      version: "0.5.3",
+      platforms: {
+        ...RELEASE.platforms,
+        "darwin-arm64": {
+          url: "https://downloads.congjianai.com/Clarvy-0.5.3-arm64.dmg",
+          fileName: "Clarvy-0.5.3-arm64.dmg",
+          sha256: "a".repeat(64),
+          size: 108_000_000,
+          signed: true,
+        },
+        "darwin-x64": {
+          url: "https://downloads.congjianai.com/Clarvy-0.5.3-x64.dmg",
+          fileName: "Clarvy-0.5.3-x64.dmg",
+          sha256: "b".repeat(64),
+          size: 110_000_000,
+          signed: true,
+        },
+      },
+    });
+
+    const { unmount } = render(<DesktopDownloadLink variant="landing-hero" />);
+    const armLink = await screen.findByTestId("landing-hero-desktop-download");
+    const intelLink = await screen.findByTestId("landing-hero-desktop-download-intel");
+    expect(armLink).toHaveAttribute(
+      "href",
+      "https://downloads.congjianai.com/Clarvy-0.5.3-arm64.dmg",
+    );
+    expect(armLink).toHaveTextContent("macOS (Apple Silicon)");
+    expect(intelLink).toHaveAttribute(
+      "href",
+      "https://downloads.congjianai.com/Clarvy-0.5.3-x64.dmg",
+    );
+    expect(intelLink).toHaveTextContent("Intel Mac");
+    unmount();
+
+    // 当 Chromium Client Hints 确认是 Intel Mac 时直接主推 darwin-x64 .dmg
+    const originalUaData = (navigator as Navigator & { userAgentData?: unknown }).userAgentData;
+    try {
+      Object.defineProperty(navigator, "userAgentData", {
+        value: { getHighEntropyValues: async () => ({ architecture: "x86" }) },
+        configurable: true,
+      });
+      render(<DesktopDownloadLink variant="auth-gate" />);
+      const intelPrimary = await screen.findByTestId("auth-desktop-download");
+      await waitFor(() =>
+        expect(intelPrimary).toHaveAttribute(
+          "href",
+          "https://downloads.congjianai.com/Clarvy-0.5.3-x64.dmg",
+        ),
+      );
+      expect(intelPrimary).toHaveTextContent("下载 macOS 桌面版");
+      expect(screen.queryByTestId("auth-desktop-download-intel")).toBeNull();
+    } finally {
+      Object.defineProperty(navigator, "userAgentData", {
+        value: originalUaData,
+        configurable: true,
+      });
+    }
   });
 });

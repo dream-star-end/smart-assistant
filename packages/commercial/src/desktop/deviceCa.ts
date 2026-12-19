@@ -6,16 +6,45 @@
  * Files: ca.key (0600), ca.crt (0644). ECDSA P-256, openssl CLI, same as host CA.
  */
 
-import { createHash, randomBytes } from "node:crypto";
+import { AsyncLocalStorage } from "node:async_hooks";
+import { createHash, randomBytes, X509Certificate } from "node:crypto";
 import { spawn } from "node:child_process";
 import { promises as fs } from "node:fs";
 import net from "node:net";
 import os from "node:os";
 import path from "node:path";
-import { sleep } from "@openclaude/kernel";
+import { createLimitRegistry, sleep, type LimitOnHit, type LimitTier } from "@openclaude/kernel";
 import { DESKTOP_SPIFFE_PREFIX } from "./flags.js";
 import { readDesktopPublicHost } from "./publicHost.js";
 import { rootLogger } from "../logging/logger.js";
+
+const _lim = createLimitRegistry();
+const reg = (
+  id: string,
+  value: number,
+  unit: string,
+  rationale: string,
+  tier: LimitTier = "L1_protocol",
+  onHit: LimitOnHit = "fail_loud",
+) => {
+  _lim.register({ id, domain: "commercial.desktop_device_ca", tier, unit, rationale, onHit, owner: "commercial-desktop", value });
+  return _lim.resolve(id);
+};
+
+const DEVICE_CA_LOCK_TIMEOUT_MS = reg(
+  "commercial.desktop_device_ca.lock_timeout_ms",
+  30_000,
+  "ms",
+  "Maximum wait time for device CA initialization filesystem lock",
+);
+export const ORIGIN_CERT_RENEW_WINDOW_MS = reg(
+  "commercial.desktop_device_ca.origin_cert_renew_window_ms",
+  30 * 24 * 60 * 60 * 1000,
+  "ms",
+  "Renew desktop origin certificate (reusing existing key/SPKI) when remaining validity drops below 30 days",
+  "L1_protocol",
+  "fail_loud",
+);
 
 export function deviceCaDir(): string {
   if (process.env.OPENCLAUDE_DEVICE_CA_DIR?.trim()) {
@@ -161,20 +190,20 @@ export async function assertOriginCertCoversHost(certPem: string, host: string |
   return ok;
 }
 
-/** SPKI pin: openssl x509 -pubkey → DER → sha256 → base64. */
+/** SPKI pin: native X509Certificate SPKI DER → sha256 → base64 (byte-identical to openssl). */
 export async function originSpkiPinBase64(certPem: string): Promise<string> {
-  const pubPem = await opensslRun(["x509", "-noout", "-pubkey"], certPem, "verify");
-  const tmp = await fs.mkdtemp(path.join(os.tmpdir(), "oc-spki-"));
   try {
-    const pubFile = path.join(tmp, "pub.pem");
-    const derFile = path.join(tmp, "pub.der");
-    await fs.writeFile(pubFile, pubPem, { mode: 0o600 });
-    await opensslRun(["pkey", "-pubin", "-in", pubFile, "-outform", "DER", "-out", derFile], undefined, "verify");
-    const der = await fs.readFile(derFile);
-    if (der.length < 16) throw new DeviceCaError("verify", "SPKI DER too short");
+    const cert = new X509Certificate(certPem);
+    const der = cert.publicKey.export({ type: "spki", format: "der" });
+    if (!Buffer.isBuffer(der) || der.length < 16) {
+      throw new DeviceCaError("verify", "SPKI DER too short");
+    }
     return createHash("sha256").update(der).digest("base64");
-  } finally {
-    await fs.rm(tmp, { recursive: true, force: true });
+  } catch (err) {
+    if (err instanceof DeviceCaError) throw err;
+    throw new DeviceCaError("verify", `failed to compute SPKI pin: ${(err as Error)?.message ?? String(err)}`, {
+      cause: err,
+    });
   }
 }
 
@@ -213,45 +242,61 @@ async function pidAlive(pid: number): Promise<boolean> {
   }
 }
 
-let localLockDepth = 0;
+const caLockStorage = new AsyncLocalStorage<Set<string>>();
+const inProcessLockQueues = new Map<string, Promise<void>>();
 
 async function withDeviceCaLock<T>(fn: () => Promise<T>): Promise<T> {
-  if (localLockDepth > 0) return fn();
-  const dir = deviceCaDir();
-  await fs.mkdir(dir, { recursive: true, mode: 0o700 });
-  const lockPath = path.join(dir, ".init.lock");
-  const deadline = Date.now() + 30_000;
-  while (true) {
-    try {
-      const fh = await fs.open(lockPath, "wx", 0o600);
+  const dir = path.resolve(deviceCaDir());
+  const held = caLockStorage.getStore();
+  if (held?.has(dir)) return fn();
+
+  let releaseLocal!: () => void;
+  const myTurn = new Promise<void>((resolve) => {
+    releaseLocal = resolve;
+  });
+  const prev = inProcessLockQueues.get(dir) ?? Promise.resolve();
+  const queued = prev.then(() => myTurn);
+  inProcessLockQueues.set(dir, queued);
+  await prev;
+
+  try {
+    await fs.mkdir(dir, { recursive: true, mode: 0o700 });
+    const lockPath = path.join(dir, ".init.lock");
+    const deadline = Date.now() + DEVICE_CA_LOCK_TIMEOUT_MS;
+    while (true) {
       try {
-        await fh.writeFile(String(process.pid));
-        localLockDepth += 1;
+        const fh = await fs.open(lockPath, "wx", 0o600);
         try {
-          return await fn();
+          await fh.writeFile(String(process.pid));
+          const nextHeld = new Set(held ?? []);
+          nextHeld.add(dir);
+          return await caLockStorage.run(nextHeld, fn);
         } finally {
-          localLockDepth -= 1;
+          await fh.close().catch(() => { /* ignore: lock fd already closed */ });
+          await fs.unlink(lockPath).catch(() => { /* ignore: lock file already unlinked */ });
         }
-      } finally {
-        await fh.close().catch(() => {});
-        await fs.unlink(lockPath).catch(() => {});
-      }
-    } catch (err) {
-      if ((err as NodeJS.ErrnoException).code !== "EEXIST") throw err;
-      if (Date.now() > deadline) {
-        throw new DeviceCaError("init", "timeout waiting for device CA init lock");
-      }
-      try {
-        const raw = (await fs.readFile(lockPath, "utf8")).trim();
-        const pid = Number(raw);
-        if (Number.isInteger(pid) && pid > 0 && !(await pidAlive(pid))) {
-          await fs.unlink(lockPath).catch(() => {});
-          continue;
+      } catch (err) {
+        if ((err as NodeJS.ErrnoException).code !== "EEXIST") throw err;
+        if (Date.now() > deadline) {
+          throw new DeviceCaError("init", "timeout waiting for device CA init lock");
         }
-      } catch {
-        // lock disappeared or unreadable; retry create
+        try {
+          const raw = (await fs.readFile(lockPath, "utf8")).trim();
+          const pid = Number(raw);
+          if (Number.isInteger(pid) && pid > 0 && !(await pidAlive(pid))) {
+            await fs.unlink(lockPath).catch(() => { /* ignore: stale lock file already removed */ });
+            continue;
+          }
+        } catch {
+          // lock disappeared or unreadable; retry create
+        }
+        await sleep(50);
       }
-      await sleep(50);
+    }
+  } finally {
+    releaseLocal();
+    if (inProcessLockQueues.get(dir) === queued) {
+      inProcessLockQueues.delete(dir);
     }
   }
 }
@@ -474,20 +519,45 @@ export async function loadDesktopOriginMaterialIfPresent(): Promise<DesktopOrigi
 }
 
 /** Server leaf for 18445 (serverAuth). Isolated from 18443 host CA. */
-export async function ensureDesktopOriginCert(): Promise<DesktopOriginMaterial> {
+export async function ensureDesktopOriginCert(
+  opts: { renewWindowMs?: number; days?: number } = {},
+): Promise<DesktopOriginMaterial> {
+  const renewWindowMs = opts.renewWindowMs ?? ORIGIN_CERT_RENEW_WINDOW_MS;
+  const days = opts.days ?? 365;
   return withDeviceCaLock(async () => {
     const ca = await ensureDeviceCa();
     const dir = deviceCaDir();
     const keyPath = path.join(dir, "origin.key");
     const crtPath = path.join(dir, "origin.crt");
     const existing = await loadOrRejectHalfSet(keyPath, crtPath, "sign");
+    let reuseKeyPem: string | null = null;
+    let sanValue = desktopOriginSanString(readDesktopPublicHost());
     if (existing !== "missing") {
-      await assertCertIssuedByCa(existing.cert, ca.caCertPem, "verify");
-      return { certPem: existing.cert, keyPem: existing.key, caCertPem: ca.caCertPem };
+      const { notAfter } = await certValidity(existing.cert);
+      if (notAfter.getTime() > Date.now() + renewWindowMs) {
+        await assertCertIssuedByCa(existing.cert, ca.caCertPem, "verify");
+        return { certPem: existing.cert, keyPem: existing.key, caCertPem: ca.caCertPem };
+      }
+      // Smoothly renew expiring/expired origin.crt reusing existing origin.key so
+      // the SPKI pin stays byte-identical for all already-enrolled clients.
+      reuseKeyPem = existing.key;
+      try {
+        const existingSan = await extractSanEntries(existing.cert);
+        const merged = new Set<string>([
+          ...existingSan.dns.map((d) => `DNS:${d}`),
+          ...existingSan.ip.map((ip) => `IP:${ip}`),
+          ...sanValue.split(",").map((s) => s.trim()).filter(Boolean),
+        ]);
+        if (merged.size > 0) sanValue = [...merged].join(",");
+      } catch {
+        /* ignore: fallback to configured public host SAN */
+      }
     }
     const tmp = await fs.mkdtemp(path.join(os.tmpdir(), "oc-dorigin-"));
     try {
-      const keyPem = await opensslRun(["ecparam", "-name", "prime256v1", "-genkey", "-noout"], undefined, "sign");
+      const keyPem =
+        reuseKeyPem ??
+        (await opensslRun(["ecparam", "-name", "prime256v1", "-genkey", "-noout"], undefined, "sign"));
       const tmpKey = path.join(tmp, "origin.key");
       const csrPath = path.join(tmp, "origin.csr");
       const extPath = path.join(tmp, "ext.cnf");
@@ -497,23 +567,30 @@ export async function ensureDesktopOriginCert(): Promise<DesktopOriginMaterial> 
       await fs.writeFile(
         extPath,
         [
-          `subjectAltName = ${desktopOriginSanString(readDesktopPublicHost())}`,
+          `subjectAltName = ${sanValue}`,
           "basicConstraints = critical, CA:FALSE",
           "keyUsage = critical, digitalSignature",
           "extendedKeyUsage = serverAuth",
         ].join("\n") + "\n",
         { mode: 0o600 },
       );
+      const serialBuf = randomBytes(8);
+      serialBuf[0]! &= 0x7f;
       await opensslRun([
         "x509", "-req", "-in", csrPath, "-CA", ca.caCertPath, "-CAkey", ca.caKeyPath,
-        "-set_serial", `0x${randomBytes(8).toString("hex")}`,
-        "-days", "365", "-extfile", extPath, "-sha256", "-out", tmpCrt,
+        "-set_serial", `0x${serialBuf.toString("hex")}`,
+        "-days", String(days), "-extfile", extPath, "-sha256", "-out", tmpCrt,
       ]);
       const certPem = await fs.readFile(tmpCrt, "utf8");
       await assertKeyMatchesCert(keyPem, certPem, "sign");
       await assertCertIssuedByCa(certPem, ca.caCertPem, "verify");
-      await atomicPublish(keyPath, keyPem, 0o600);
+      if (!reuseKeyPem) {
+        await atomicPublish(keyPath, keyPem, 0o600);
+      }
       await atomicPublish(crtPath, certPem, 0o644);
+      if (reuseKeyPem) {
+        rootLogger.info("desktop_origin_cert_renewed", { days });
+      }
     } finally {
       await fs.rm(tmp, { recursive: true, force: true });
     }

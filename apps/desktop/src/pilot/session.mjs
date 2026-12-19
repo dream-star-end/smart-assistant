@@ -1,5 +1,5 @@
 import { setTimeout as delay } from 'node:timers/promises'
-import { parseIntent, matchControls, isStop } from './intent.mjs'
+import { parseIntent, matchControls, isStop, needsStepConfirmation } from './intent.mjs'
 import { newMission, runAgent } from './agent-loop.mjs'
 import { pilotLimit } from './limits.mjs'
 import { frameId } from './scene.mjs'
@@ -14,7 +14,9 @@ const verbs = {
 const numbered = /^#(\d{1,3})$/
 const controlKinds = new Set(['click', 'doubleClick', 'mark', 'move', 'drag'])
 const actionTypes = new Set([...Object.keys(verbs), 'numbers', 'clear'])
-const title = step => [verbs[step.type], step.target ?? step.app ?? step.key].filter(Boolean).join(' ')
+const title = step => step.type === 'drag' && step.to
+  ? [verbs.drag, step.target, '到', step.to].filter(Boolean).join(' ')
+  : [verbs[step.type], step.target ?? step.app ?? step.key].filter(Boolean).join(' ')
 const safeError = message => Object.assign(new Error('PILOT_MESSAGE'), { userMessage: message })
 const stale = () => safeError('界面已变化，请重新选择控件')
 const label = s => typeof s === 'string' ? s.trim().slice(0, 90) : ''
@@ -320,7 +322,7 @@ export function createPilotSession({ driver, plan, update, paint, store, confirm
           }
           const detail = title(step)
           emit({ phase: 'acting', message: (steps.length > 1 ? (i + 1) + '/' + steps.length + ' · ' : '') + detail })
-          if (remote || /删除|付款|转账|发布|发送|提交|授权|購入|delete|pay|send|publish|submit/i.test(item?.name || '')) {
+          if (needsStepConfirmation({ remote, action, item, dest, obs })) {
             const approved = await confirm({ app: label(obs.window.app), detail, signal })
             check()
             if (!approved) return done('已取消')
@@ -328,12 +330,12 @@ export function createPilotSession({ driver, plan, update, paint, store, confirm
             if (fresh.window.id !== bound) throw stale()
             if (item) {
               const current = (focus ? windowsFor(fresh, step.app) : fresh.controls).find(c => same(c, item))
-              if (!current) throw stale()
+              if (!current || (!focus && current.enabled === false)) throw stale()
               if (!focus) Object.assign(action, center(current))
             }
             if (dest) {
               const current = fresh.controls.find(c => same(c, dest))
-              if (!current) throw stale()
+              if (!current || current.enabled === false) throw stale()
               const point = center(current)
               action.toX = point.x
               action.toY = point.y

@@ -32,6 +32,12 @@ public static partial class PilotWindows {
 
     sealed class Failure : Exception { public Failure(string reason) : base(reason) {} }
     static volatile bool stopped;
+    static volatile int activeSeq;
+    static volatile int cancelSeq;
+    static bool Cancelled() {
+        int current = activeSeq;
+        return stopped || (current > 0 && cancelSeq >= current);
+    }
     static readonly Dictionary<string, IntPtr> windows = new Dictionary<string, IntPtr>();
     static readonly Dictionary<string, AutomationElement> controls = new Dictionary<string, AutomationElement>();
     static string observed;
@@ -91,63 +97,144 @@ public static partial class PilotWindows {
             bounds = new { x = r.Left, y = r.Top, width = r.Right-r.Left, height = r.Bottom-r.Top } };
     }
 
+    const int MaxControls = 200;
+    const int MaxVisitedNodes = 500;
+    const int ReadBudgetMs = 1500;
+
     static readonly ControlType[] Roles = {
         ControlType.Button, ControlType.CheckBox, ControlType.RadioButton, ControlType.Hyperlink,
         ControlType.Edit, ControlType.ComboBox, ControlType.MenuItem, ControlType.SplitButton,
         ControlType.TabItem, ControlType.TreeItem, ControlType.ListItem, ControlType.HeaderItem
     };
+    static readonly HashSet<int> RoleIds = BuildRoleIds();
+    static readonly HashSet<int> LeafSkipIds = new HashSet<int> {
+        ControlType.Text.Id, ControlType.Image.Id, ControlType.ScrollBar.Id, ControlType.Separator.Id
+    };
+    static HashSet<int> BuildRoleIds() {
+        var set = new HashSet<int>();
+        foreach (var role in Roles) set.Add(role.Id);
+        return set;
+    }
     static string ElementId(AutomationElement el) {
         return String.Join(".", el.GetRuntimeId());
     }
 
-    // Fetch properties together rather than doing a separate COM round trip per
-    // field. Do not ask for values, document text, or password field contents.
+    // Fetch properties per walked node with a single CacheRequest and bounded BFS.
+    // Never run unbounded FindAll(Descendants) across huge Electron/Office UIA trees.
     static bool protectedInput;
-    static List<object> ReadControls(IntPtr hwnd, Request req) {
+    static List<object> ReadControls(IntPtr hwnd, Request req, out bool truncated) {
         var result = new List<object>();
+        truncated = false;
         var root = AutomationElement.FromHandle(hwnd);
-        if (root == null) return result;
-        protectedInput = root.FindFirst(TreeScope.Descendants, new AndCondition(
-            new PropertyCondition(AutomationElement.IsPasswordProperty, true),
-            new PropertyCondition(AutomationElement.IsOffscreenProperty, false))) != null;
-        var roles = Array.ConvertAll<ControlType, Condition>(Roles,
-            role => new PropertyCondition(AutomationElement.ControlTypeProperty, role));
-        var filter = new AndCondition(new OrCondition(roles),
-            new PropertyCondition(AutomationElement.IsOffscreenProperty, false),
-            new PropertyCondition(AutomationElement.IsPasswordProperty, false));
+        if (root == null) {
+            protectedInput = false;
+            return result;
+        }
+        bool sawPassword = false;
+        int windowPid;
+        GetWindowThreadProcessId(hwnd, out windowPid);
+        try {
+            var focused = AutomationElement.FocusedElement;
+            if (focused != null) {
+                var fc = focused.Current;
+                if (fc.IsPassword && fc.ProcessId == windowPid && fc.ProcessId != req.excludePid)
+                    sawPassword = true;
+            }
+        } catch (ElementNotAvailableException) { /* Focus changed during check. */ }
+        catch (COMException) { /* Provider rejected focus query. */ }
+        catch (InvalidOperationException) { /* Transient focus state. */ }
+        catch (NotSupportedException) { /* Provider omits focus support. */ }
+
         var cache = new CacheRequest();
+        cache.TreeScope = TreeScope.Element;
         cache.Add(AutomationElement.NameProperty);
         cache.Add(AutomationElement.ControlTypeProperty);
         cache.Add(AutomationElement.BoundingRectangleProperty);
         cache.Add(AutomationElement.ProcessIdProperty);
         cache.Add(AutomationElement.IsEnabledProperty);
+        cache.Add(AutomationElement.IsOffscreenProperty);
+        cache.Add(AutomationElement.IsPasswordProperty);
         cache.Add(AutomationElement.HasKeyboardFocusProperty);
         cache.Add(TogglePattern.ToggleStateProperty);
         cache.Add(SelectionItemPattern.IsSelectedProperty);
-        using (cache.Activate()) {
-            foreach (AutomationElement el in root.FindAll(TreeScope.Descendants, filter)) {
-                if (stopped || result.Count >= 200) break;
-                try {
-                    var c = el.Cached;
-                    var r = c.BoundingRectangle;
-                    if (c.ProcessId == req.excludePid || r.IsEmpty || r.Width < 1 || r.Height < 1 ||
-                        String.IsNullOrWhiteSpace(c.Name) || c.Name.Length > 160) continue;
-                    var id = ElementId(el);
-                    if (controls.ContainsKey(id)) continue;
-                    controls.Add(id, el);
-                    var toggle = el.GetCachedPropertyValue(TogglePattern.ToggleStateProperty, true);
-                    var selection = el.GetCachedPropertyValue(SelectionItemPattern.IsSelectedProperty, true);
-                    bool? toggled = null;
-                    if (toggle is ToggleState && (ToggleState)toggle != ToggleState.Indeterminate)
-                        toggled = (ToggleState)toggle == ToggleState.On;
-                    result.Add(new { id = id, name = c.Name.Trim(), enabled = c.IsEnabled, focused = c.HasKeyboardFocus,
-                        @checked = toggled, selected = selection is bool ? (bool?)selection : null,
-                        role = c.ControlType.ProgrammaticName.Substring("ControlType.".Length).ToLowerInvariant(),
-                        x = (int)Math.Round(r.X), y = (int)Math.Round(r.Y),
-                        width = (int)Math.Round(r.Width), height = (int)Math.Round(r.Height) });
-                } catch (ElementNotAvailableException) { /* Already removed from the view. */ }
+
+        var walker = TreeWalker.ControlViewWalker;
+        var queue = new Queue<AutomationElement>();
+        queue.Enqueue(root);
+        var watch = Stopwatch.StartNew();
+        int visited = 0;
+
+        while (queue.Count > 0) {
+            if (Cancelled()) throw new Failure("PILOT_CANCELLED");
+            if (visited >= MaxVisitedNodes || watch.ElapsedMilliseconds >= ReadBudgetMs || result.Count >= MaxControls) {
+                truncated = true;
+                break;
             }
+            var parent = queue.Dequeue();
+            AutomationElement child;
+            try { child = walker.GetFirstChild(parent, cache); }
+            catch (ElementNotAvailableException) { continue; }
+            catch (COMException) { continue; }
+            catch (InvalidOperationException) { continue; }
+            while (child != null) {
+                if (Cancelled()) throw new Failure("PILOT_CANCELLED");
+                visited++;
+                if (visited > MaxVisitedNodes || watch.ElapsedMilliseconds >= ReadBudgetMs) {
+                    truncated = true;
+                    break;
+                }
+                try {
+                    var c = child.Cached;
+                    if (c.ProcessId != req.excludePid && !c.IsOffscreen) {
+                        if (c.IsPassword) {
+                            sawPassword = true;
+                        } else {
+                            int typeId = c.ControlType.Id;
+                            if (RoleIds.Contains(typeId)) {
+                                if (result.Count < MaxControls) {
+                                    var r = c.BoundingRectangle;
+                                    if (!r.IsEmpty && r.Width >= 1 && r.Height >= 1 &&
+                                        !String.IsNullOrWhiteSpace(c.Name) && c.Name.Length <= 160) {
+                                        var id = ElementId(child);
+                                        if (!controls.ContainsKey(id)) {
+                                            controls.Add(id, child);
+                                            var toggle = child.GetCachedPropertyValue(TogglePattern.ToggleStateProperty, true);
+                                            var selection = child.GetCachedPropertyValue(SelectionItemPattern.IsSelectedProperty, true);
+                                            bool? toggled = null;
+                                            if (toggle is ToggleState && (ToggleState)toggle != ToggleState.Indeterminate)
+                                                toggled = (ToggleState)toggle == ToggleState.On;
+                                            result.Add(new { id = id, name = c.Name.Trim(), enabled = c.IsEnabled, focused = c.HasKeyboardFocus,
+                                                @checked = toggled, selected = selection is bool ? (bool?)selection : null,
+                                                role = c.ControlType.ProgrammaticName.Substring("ControlType.".Length).ToLowerInvariant(),
+                                                x = (int)Math.Round(r.X), y = (int)Math.Round(r.Y),
+                                                width = (int)Math.Round(r.Width), height = (int)Math.Round(r.Height) });
+                                        }
+                                    }
+                                } else {
+                                    truncated = true;
+                                }
+                            }
+                            if (!LeafSkipIds.Contains(typeId) && queue.Count + visited < MaxVisitedNodes) {
+                                queue.Enqueue(child);
+                            }
+                        }
+                    }
+                } catch (ElementNotAvailableException) { /* Already removed from the view. */ }
+                catch (COMException) { /* Transient UIA node failure. */ }
+                catch (InvalidOperationException) { /* Provider invalidated node during traversal. */ }
+                if (result.Count >= MaxControls) {
+                    truncated = true;
+                    break;
+                }
+                try { child = walker.GetNextSibling(child, cache); }
+                catch (ElementNotAvailableException) { break; }
+                catch (COMException) { break; }
+                catch (InvalidOperationException) { break; }
+            }
+            if (truncated) break;
         }
+        if (queue.Count > 0) truncated = true;
+        protectedInput = sawPassword;
         return result;
     }
 
@@ -169,28 +256,33 @@ public static partial class PilotWindows {
             if (GetWindowText(w, caption, 2) == 0 && w != hwnd) return true;
             windows[key] = w;
             list.Add(Describe(w, key));
-            return !stopped && list.Count < 80;
+            return !Cancelled() && list.Count < 80;
         }, IntPtr.Zero);
+        if (Cancelled()) throw new Failure("PILOT_CANCELLED");
         var window = Describe(hwnd, id);
         List<object> entries;
+        bool truncated = false;
         protectedInput = true;
-        try { entries = ReadControls(hwnd, req); }
+        try { entries = ReadControls(hwnd, req, out truncated); }
+        catch (Failure) { throw; }
         catch (ElementNotAvailableException) { throw new Failure("PILOT_WINDOW_CHANGED"); }
         catch (COMException) { controls.Clear(); entries = new List<object>(); }
         catch (InvalidOperationException) { controls.Clear(); entries = new List<object>(); }
         catch (NotSupportedException) { controls.Clear(); entries = new List<object>(); }
-        if (stopped || WindowId(GetForegroundWindow(), req.excludePid) != id)
+        if (Cancelled()) throw new Failure("PILOT_CANCELLED");
+        if (WindowId(GetForegroundWindow(), req.excludePid) != id)
             throw new Failure("PILOT_WINDOW_CHANGED");
         observed = id;
         LastInput input = new LastInput { Size = (uint)Marshal.SizeOf(typeof(LastInput)) };
         uint? activity = GetLastInputInfo(ref input) ? (uint?)input.Time : null;
         return new { window = window, controls = entries, windows = list, activity = activity,
-            protectedInput = protectedInput, partial = entries.Count == 0 || entries.Count >= 200 || list.Count >= 80 };
+            protectedInput = protectedInput, partial = truncated || entries.Count == 0 || entries.Count >= MaxControls || list.Count >= 80 };
     }
 
     static IntPtr Front(Request req) {
         var hwnd = GetForegroundWindow();
-        if (stopped || observed == null || req.windowId != observed || WindowId(hwnd, req.excludePid) != observed)
+        if (Cancelled()) throw new Failure("PILOT_CANCELLED");
+        if (observed == null || req.windowId != observed || WindowId(hwnd, req.excludePid) != observed)
             throw new Failure("PILOT_WINDOW_CHANGED");
         return hwnd;
     }
@@ -200,12 +292,13 @@ public static partial class PilotWindows {
         if (req.id == null || !windows.TryGetValue(req.id, out window) || WindowId(window, req.excludePid) != req.id)
             throw new Failure("PILOT_INVALID_WINDOW");
         if (IsIconic(window)) ShowWindowAsync(window, 9);
-        if (stopped) throw new Failure("PILOT_WINDOW_CHANGED");
+        if (Cancelled()) throw new Failure("PILOT_CANCELLED");
         SetForegroundWindow(window);
-        for (int i = 0; i < 25 && !stopped; i++) {
+        for (int i = 0; i < 25 && !Cancelled(); i++) {
             if (GetForegroundWindow() == window && !IsIconic(window)) return;
             Thread.Sleep(12);
         }
+        if (Cancelled()) throw new Failure("PILOT_CANCELLED");
         throw new Failure("PILOT_FOCUS_FAILED");
     }
 
@@ -278,7 +371,7 @@ public static partial class PilotWindows {
                 current.BoundingRectangle != element.Cached.BoundingRectangle || ElementId(element) != req.targetId)
                 throw new Failure("PILOT_TARGET_CHANGED");
             var rect = current.BoundingRectangle;
-            p = new Point { X = (int)(rect.X + rect.Width / 2), Y = (int)(rect.Y + rect.Height / 2) };
+            p = new Point { X = (int)Math.Round(rect.X + rect.Width / 2), Y = (int)Math.Round(rect.Y + rect.Height / 2) };
             object invoke;
             if (req.type == "click" && element.TryGetCurrentPattern(InvokePattern.Pattern, out invoke)) {
                 // Semantic click without stealing the user's cursor.
@@ -299,7 +392,7 @@ public static partial class PilotWindows {
         if (!SetCursorPos(p.X, p.Y)) throw new Failure("PILOT_INPUT_REJECTED");
         if (req.type == "move") return;
         Point actual;
-        if (!GetCursorPos(out actual) || actual.X != p.X || actual.Y != p.Y)
+        if (!GetCursorPos(out actual) || Math.Abs(actual.X - p.X) > 1 || Math.Abs(actual.Y - p.Y) > 1)
             throw new Failure("PILOT_USER_INPUT");
         Hit(Front(req), p);
         switch (req.type) {
@@ -326,7 +419,7 @@ public static partial class PilotWindows {
         if (req.type == "restore") {
             int pid;
             // Restore only our own bar's focus, never interrupt the user's app switch.
-            if (stopped || observed == null || observed != req.id ||
+            if (Cancelled() || observed == null || observed != req.id ||
                 GetWindowThreadProcessId(GetForegroundWindow(), out pid) == 0 || pid != req.excludePid)
                 return new { ok = false };
             Focus(req);
@@ -342,13 +435,28 @@ public static partial class PilotWindows {
 
     public static void Run() {
         // PowerShell hosts this method on an MTA thread; all UIA objects stay
-        // here. A separate reader can signal EOF even during drag or typing.
+        // here. A separate reader handles soft cancel frames and EOF even during drag or typing.
         SetThreadDpiAwarenessContext(new IntPtr(-4)); // PER_MONITOR_AWARE_V2
         var requests = new BlockingCollection<string>(1);
+        var readerJson = new JavaScriptSerializer();
         var reader = new Thread(delegate() {
             try {
                 string raw;
-                while ((raw = Console.ReadLine()) != null) requests.Add(raw);
+                while ((raw = Console.ReadLine()) != null) {
+                    if (raw.StartsWith("{\"type\":\"cancel\"", StringComparison.Ordinal)) {
+                        try {
+                            var cancel = readerJson.Deserialize<Request>(raw);
+                            int target = cancel != null && cancel.seq > 0 ? cancel.seq : activeSeq;
+                            if (target > cancelSeq) cancelSeq = target;
+                        } catch (Exception) {
+                            /* Malformed cancel falls back to cancelling any active request. */
+                            int current = activeSeq;
+                            if (current > cancelSeq) cancelSeq = current;
+                        }
+                        continue;
+                    }
+                    requests.Add(raw);
+                }
             } catch (System.IO.IOException) { /* Parent has gone away. */ }
             finally { stopped = true; requests.CompleteAdding(); }
         });
@@ -357,9 +465,14 @@ public static partial class PilotWindows {
         var json = new JavaScriptSerializer();
         foreach (var line in requests.GetConsumingEnumerable()) {
             if (stopped) return;
-            Request req = json.Deserialize<Request>(line);
+            Request req;
+            try { req = json.Deserialize<Request>(line); }
+            catch (Exception) { return; /* Corrupt request frame closes the helper cleanly. */ }
+            if (req == null) return;
+            activeSeq = req.seq;
             object response;
             try {
+                if (Cancelled()) throw new Failure("PILOT_CANCELLED");
                 object result = req.type == "observe" ? Observe(req) : Act(req);
                 response = new { seq = req.seq, result = result };
             } catch (ExcelFailure error) {
@@ -370,6 +483,8 @@ public static partial class PilotWindows {
                 response = new { seq = req.seq, error = "PILOT_TARGET_CHANGED" };
             } catch (Exception) {
                 response = new { seq = req.seq, error = "PILOT_WINDOWS_FAILED" };
+            } finally {
+                activeSeq = 0;
             }
             Console.WriteLine(json.Serialize(response));
         }

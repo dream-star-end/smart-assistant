@@ -3,6 +3,27 @@ import { createHash } from 'node:crypto'
 import { problem } from './decision-client.mjs'
 import { sameBox } from './scene.mjs'
 const noCapture = () => problem('无法唯一定位当前窗口，请检查屏幕录制权限或改用指引')
+const protectedCapture = () => problem('当前窗口包含密码或敏感输入，为保护隐私未截取画面')
+const SENSITIVE_WINDOW = /\b(?:1password|bitwarden|keepass(?:xc)?|lastpass|dashlane|enpass|keychain\s*access)\b|钥匙串访问|密码管理器/i
+const SENSITIVE_INPUT_NAME = /password|passcode|otp|\bpin\b|secret|private[\s_-]*key|seed[\s_-]*phrase|mnemonic|验证码|密码|密钥|口令|助记词|私钥/i
+const SENSITIVE_ROLE = /password|secure/i
+const INPUT_ROLES = new Set(['edit', 'textbox', 'textfield', 'textarea', 'combobox', 'securetextfield'])
+
+function isProtectedControl(c) {
+  if (!c) return false
+  if (c.secure) return true
+  const role = String(c.role || '').toLowerCase()
+  if (SENSITIVE_ROLE.test(role)) return true
+  return INPUT_ROLES.has(role) && SENSITIVE_INPUT_NAME.test(c.name || '')
+}
+
+function hasProtectedContent(obs) {
+  if (obs.protectedInput) return true
+  const winText = (obs.window?.app || '') + ' ' + (obs.window?.title || '')
+  if (SENSITIVE_WINDOW.test(winText)) return true
+  return Array.isArray(obs.controls) && obs.controls.some(isProtectedControl)
+}
+
 export function selectWindow(sources,win,platform=process.platform) {
   const key=platform==='win32' && /^\d+:\d+$/.test(win.id) ? win.id.split(':')[1] : null
   const hits=sources.filter(source=>source.id.startsWith('window:') && (key
@@ -15,8 +36,8 @@ export function selectWindow(sources,win,platform=process.platform) {
 export function createWindowCapture({desktopCapturer, consent, platform=process.platform}) {
   return async function capture(obs,signal,previous=null) {
     const win=obs.window, b=win.bounds
-    if(!desktopCapturer || obs.protectedInput || !b || ![b.x,b.y,b.width,b.height].every(Number.isFinite) || b.width<16 || b.height<16 ||
-      obs.controls.some(c=>c.secure || /password|secure|验证码|密码|密钥|口令|助记词/i.test(c.role+' '+c.name)))throw noCapture()
+    if(hasProtectedContent(obs))throw protectedCapture()
+    if(!desktopCapturer || !b || ![b.x,b.y,b.width,b.height].every(Number.isFinite) || b.width<16 || b.height<16)throw noCapture()
     if(previous&&(!sameBox(b,previous.bounds)||win.id!==previous.windowId))throw noCapture()
     signal.throwIfAborted()
     const scale=Math.min(1,1152/Math.max(b.width,b.height))
@@ -29,7 +50,7 @@ export function createWindowCapture({desktopCapturer, consent, platform=process.
     if(!actual.width||!actual.height||Math.abs((actual.width/actual.height)/(b.width/b.height)-1)>.04)throw noCapture()
     const jpeg=thumbnail.toJPEG(78)
     if(!jpeg.length||jpeg.length>1100000)throw noCapture()
-    if(!previous&&!await consent({app:win.app,thumbnail,signal}))throw problem('未发送窗口截图，已暂停')
+    if(!previous&&!await consent({app:win.app,thumbnail,signal,partial:!!obs.partial}))throw problem('未发送窗口截图，已暂停')
     signal.throwIfAborted()
     const sizeOfBitmap=thumbnail.getSize()
     const bitmap=thumbnail.toBitmap?.({scaleFactor:1})

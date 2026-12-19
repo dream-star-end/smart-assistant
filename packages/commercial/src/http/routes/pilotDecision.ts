@@ -84,16 +84,23 @@ export async function decide(uid:bigint,input:Decision,run:GrokRunner,signal:Abo
   const selected=input.model ?? model
   const prompt=buildPilotPrompt(input)
   const start=Date.now()
+  let validated: ReturnType<typeof parseProposal> | undefined
   const answer=await run({
     userId:uid,containerId:null,billTo:'user',model:selected,rateKey:'desktop-pilot:'+uid,
     requestId:pilotRequestId(uid,input),signal,prompt,
     ...(input.image?{image:{mediaType:'image/jpeg' as const,data:input.image}}:{}),
+    validateResult: ({ text, model: returnedModel }) => {
+      signal.throwIfAborted()
+      if (returnedModel !== selected) throw unavailable()
+      validated = parseProposal(text, input)
+    },
   })
   signal.throwIfAborted()
   if(answer.model!==selected)throw unavailable()
+  const proposal = validated ?? parseProposal(answer.text, input)
   const u=answer.usage
   return {v:1,task:input.task,rev:input.rev,seq:input.seq,frame:input.frame,model:selected,effort:'low',
-    elapsedMs:Date.now()-start,proposal:parseProposal(answer.text,input),usage:{
+    elapsedMs:Date.now()-start,proposal,usage:{
       input:u.input_tokens+u.cache_read_input_tokens,output:u.output_tokens+u.reasoning_output_tokens,
       cached:u.cache_read_input_tokens,reasoning:u.reasoning_output_tokens,
     }}
@@ -126,12 +133,21 @@ export function pilotRoute(authorize=authenticateActiveCommercialUser,bind=meter
       if(req.method!=='POST'||!req.headers['content-type']?.startsWith('application/json'))throw new HttpError(415,'INVALID_TYPE','需要 JSON')
       const input=decision.safeParse(await readJsonBody(req,pilotBounds.bytes))
       if(!input.success)throw new HttpError(400,'PILOT_INVALID','无效观察')
-      await enforceRateLimit(deps,{scope:'pilot_decisions',max:pilotBounds.daily,windowSeconds:86400},String(uid))
-      await enforceRateLimit(deps,{scope:'pilot_task',max:pilotBounds.decisions,windowSeconds:86400},uid+':'+input.data.task)
-      signal.throwIfAborted()
       const run=await bind(deps,uid,input.data.model ?? model)
       signal.throwIfAborted()
+      const taskId=uid+':'+input.data.task
+      const maybeGet=(deps.redis as { get?: (key: string) => Promise<string | null> } | undefined)?.get
+      if(typeof maybeGet==='function'){
+        const windowStart=Math.floor(Date.now()/1000/86400)*86400
+        const used=Number(await maybeGet.call(deps.redis,`oc:rl:pilot_task:${taskId}:${windowStart}`).catch(()=>null))
+        if(Number.isFinite(used)&&used>=pilotBounds.decisions){
+          throw new HttpError(429,'RATE_LIMITED','too many requests, slow down')
+        }
+      }
+      await enforceRateLimit(deps,{scope:'pilot_decisions',max:pilotBounds.daily,windowSeconds:86400},String(uid))
+      signal.throwIfAborted()
       const result=await decide(uid,input.data,run,signal)
+      await enforceRateLimit(deps,{scope:'pilot_task',max:pilotBounds.decisions,windowSeconds:86400},taskId)
       if(!res.destroyed)sendJson(res,200,result)
     } catch(e) {
       if(res.destroyed)return

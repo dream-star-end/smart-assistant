@@ -179,4 +179,41 @@ describe("verifyDesktopIdentity", () => {
     else process.env.OC_DESKTOP_KIND_KILLSWITCH = prev;
     resetDesktopFlagCache();
   });
+
+  test("update_required rejects by default (after secret/device checks) and permits compliant recovery", async () => {
+    const updateRepo = repo({
+      row: {
+        id: 42,
+        user_id: 7,
+        secret_hash: hashSecret(secret),
+        session_secret_expires_at: new Date(Date.now() + 60_000),
+        session_secret_generation: 1,
+        issued_by_host_uuid: null,
+        update_required: true,
+        runtime_kind: "desktop",
+        state: "active",
+      },
+    });
+    // Wrong secret still yields BAD_SECRET rather than leaking UPDATE_REQUIRED.
+    try {
+      await verifyDesktopIdentity(updateRepo, tls(), `Bearer oc-v3.42.${"cd".repeat(32)}`);
+      assert.fail("expected bad secret");
+    } catch (e) {
+      assert.ok(e instanceof DesktopIdentityError);
+      assert.equal(e.logCode, "BAD_SECRET");
+    }
+    // Valid secret + mTLS yields UPDATE_REQUIRED by default.
+    try {
+      await verifyDesktopIdentity(updateRepo, tls(), `Bearer oc-v3.42.${secret}`);
+      assert.fail("expected update_required");
+    } catch (e) {
+      assert.ok(e instanceof DesktopIdentityError);
+      assert.equal(e.logCode, "UPDATE_REQUIRED");
+    }
+    // Compliant upgrade recovery allows identity resolution while still verifying secret/mTLS.
+    const ident = await verifyDesktopIdentity(updateRepo, tls(), `Bearer oc-v3.42.${secret}`, {
+      allowUpdateRequired: true,
+    });
+    assert.equal(ident.containerId, 42);
+  });
 });

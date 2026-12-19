@@ -1,6 +1,7 @@
 import "@testing-library/jest-dom/vitest";
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, test, vi } from "vitest";
+import { NATIVE_AUTH_FAILED_EVENT } from "../lib/desktopClientEnv";
 import { DesktopAuthScreen } from "./DesktopAuthScreen";
 
 const originalUserAgent = navigator.userAgent;
@@ -102,5 +103,44 @@ describe("DesktopAuthScreen", () => {
     expect(screen.getByText("登录状态恢复失败，请检查网络后重试")).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "重试恢复登录状态" }));
     expect(onRetrySession).toHaveBeenCalledTimes(1);
+  });
+
+  test("收到宿主 clarvy:native-auth-failed 事件时立即结束等待态并展示对应失败提示，不空转 5 分钟", () => {
+    Object.defineProperty(navigator, "userAgent", {
+      value: "Mozilla/5.0 Electron/43.0.0 ClarvyDesktop/0.5.3 (darwin; arm64)",
+      configurable: true,
+    });
+    vi.spyOn(window, "open").mockReturnValue(null);
+
+    render(
+      <DesktopAuthScreen
+        theme="light"
+        onCycleTheme={vi.fn()}
+        onUseEmailPassword={vi.fn()}
+      />,
+    );
+
+    fireEvent.click(screen.getByTestId("desktop-browser-login-btn"));
+    expect(screen.getByTestId("desktop-browser-login-waiting")).toBeInTheDocument();
+
+    act(() => {
+      window.dispatchEvent(
+        new CustomEvent(NATIVE_AUTH_FAILED_EVENT, { detail: { code: "access_denied" } }),
+      );
+    });
+    expect(screen.queryByTestId("desktop-browser-login-waiting")).toBeNull();
+    expect(screen.getByText(/已取消浏览器授权/)).toBeInTheDocument();
+    expect(screen.getByTestId("desktop-browser-login-btn")).toBeEnabled();
+
+    // web-session 注入失败也立即回弹并提示
+    fireEvent.click(screen.getByTestId("desktop-browser-login-btn"));
+    expect(screen.getByTestId("desktop-browser-login-waiting")).toBeInTheDocument();
+    act(() => {
+      window.dispatchEvent(
+        new CustomEvent(NATIVE_AUTH_FAILED_EVENT, { detail: { code: "web-session-failed" } }),
+      );
+    });
+    expect(screen.queryByTestId("desktop-browser-login-waiting")).toBeNull();
+    expect(screen.getByText(/同步桌面登录状态失败/)).toBeInTheDocument();
   });
 });
