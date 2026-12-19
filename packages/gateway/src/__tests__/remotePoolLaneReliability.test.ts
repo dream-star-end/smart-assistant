@@ -518,7 +518,7 @@ describe('OCV5-1002 P0-1: remote lease renewal MODEL_CONFIG_CHANGED handling', (
     }
   })
 
-  for (const fencedCode of FENCED_TURN_LEASE_CODES) {
+  for (const fencedCode of [...FENCED_TURN_LEASE_CODES, 'REMOTE_LEASE_REVOKED']) {
     it(`still fences and stops active remote turn on FENCED_TURN_LEASE_CODES entry ${fencedCode}`, async () => {
       const sandbox = mkdtempSync('/tmp/ocv5-1002-fence-')
       const { privateKey, keyring } = makeAuthorityKey()

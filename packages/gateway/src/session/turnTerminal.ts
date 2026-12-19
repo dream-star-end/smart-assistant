@@ -4,7 +4,7 @@
  * Preserves exact re-entrant shutdown and bounded stdout drain contracts.
  */
 import type { TurnWaiveReason } from '@openclaude/protocol'
-import { extractRemoteAdmissionErrorCode } from '../execEnv/remoteNodeMemory.js'
+import { runnerFailure } from './runnerFailure.js'
 import { log } from '../sessionManagerLog.js'
 import { markAttemptTerminal } from '../sessionTurnCancel.js'
 import { getV3MasterSinkOrNull } from '../v3MasterSink.js'
@@ -403,14 +403,14 @@ export function handleRunnerErrorEvent(
   err: Error,
 ): void {
   const plannedAtError = deps.shouldClassifyExitAsServiceRestart(params.session, state.runnerExitInfo)
-  const admissionCodeAtError = plannedAtError ? undefined : extractRemoteAdmissionErrorCode(err)
-  if (!plannedAtError) state.recordFailure?.({ stage: 'runner', error: err, code: admissionCodeAtError })
+  const failureAtError = runnerFailure(err, plannedAtError)
+  if (!plannedAtError) state.recordFailure?.({ stage: 'runner', error: err, code: failureAtError.code })
   retainTerminalError(
     state,
     params,
-    plannedAtError ? 'interrupted' : 'crashed',
+    failureAtError.status,
     err.message,
-    plannedAtError ? 'SERVICE_RESTART' : (admissionCodeAtError ?? 'RUNNER_CRASHED'),
+    failureAtError.code,
   )
   const persistence = (async () => {
     await new Promise<void>((resolveWait) => {
@@ -418,11 +418,11 @@ export function handleRunnerErrorEvent(
     })
     if (state.terminalPersistenceClaim !== 'none' || state.turn?.finalized) return
     const planned = deps.shouldClassifyExitAsServiceRestart(params.session, state.runnerExitInfo)
-    const admissionCode = planned ? undefined : extractRemoteAdmissionErrorCode(err)
+    const failure = runnerFailure(err, planned)
     await state.requestTerminalPersistence(
-      planned ? 'interrupted' : 'crashed',
+      failure.status,
       err.message,
-      planned ? 'SERVICE_RESTART' : (admissionCode ?? 'RUNNER_CRASHED'),
+      failure.code,
       planned ? 'no_response' : undefined,
     )
   })()

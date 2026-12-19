@@ -218,6 +218,10 @@ test("observation failure never offers blind continuation from assistant or term
     const error = { id: "e", role, text: "", ts: 2, _clientMessageId: "u",
       _source: "server", _turnStatusRecord: role === "system", _dispatchTerminal: true,
       _errorCode: "antigravity_start_observation_failed" } as ChatMessage;
+    for (const code of ["REMOTE_BILLING_PENDING", "REMOTE_RECEIPT_CONFLICT", "REMOTE_LEASE_REVOKED"]) {
+      const blocked = { ...error, _errorCode: code };
+      expect(manualTaskContinuationSource([user, blocked], blocked)).toBeUndefined();
+    }
     expect(manualTaskContinuationSource([user, error], error)).toBeUndefined();
     expect(manualTaskContinuationSource([user, error], { ...error, _errorCode: "engine_error" })).toBeUndefined();
   }

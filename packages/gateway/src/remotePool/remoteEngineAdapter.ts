@@ -7,6 +7,7 @@
  * - SwarmBoard watcher & sleep/wake activation filtering to `remoteSwarmBridge`,
  * - Usage normalization, event translation, and terminal receipt settlement to `remoteAdapterHelpers`.
  */
+import { RenewTurnLeaseError } from '../masterTurnLease.js'
 import { EventEmitter } from 'node:events'
 import { existsSync } from 'node:fs'
 import {
@@ -193,6 +194,11 @@ export class RemoteEngineAdapter extends EventEmitter implements EngineAdapter {
       submitted, resolveSubmitted, rejectSubmitted, summary, resolveSummary,
     } = createRemoteTurnSignals()
     let finalized = false
+    let leaseRejected = false
+    const terminalCause = (error: Error) =>
+      leaseRejected && error.message === 'REMOTE_LEASE_EXPIRED'
+        ? new Error('REMOTE_LEASE_REVOKED', { cause: error })
+        : error
     let userCancelled = false
     let interruptReason: 'user' | 'system' | null = null
     const startedAtMs = Date.now()
@@ -416,6 +422,8 @@ export class RemoteEngineAdapter extends EventEmitter implements EngineAdapter {
             },
             onRenewalFailure: (error) => {
               if (!finalized && !userCancelled && !interruptReason) {
+                if (error instanceof RenewTurnLeaseError && error.code === 'MODEL_CONFIG_CHANGED' &&
+                    !error.retryable) leaseRejected = true
                 params.onEngineFailure?.({ stage: 'renew', error })
               }
             },
@@ -489,7 +497,7 @@ export class RemoteEngineAdapter extends EventEmitter implements EngineAdapter {
             finalizeWith(null)
             return
           }
-          const fenceErr = this.lane.fenceError ?? new Error('REMOTE_TURN_ABORTED')
+          const fenceErr = terminalCause(this.lane.fenceError ?? new Error('REMOTE_TURN_ABORTED'))
           rejectSubmitted(fenceErr)
           if (!finalized) {
             this.emit('error', fenceErr)
@@ -500,8 +508,9 @@ export class RemoteEngineAdapter extends EventEmitter implements EngineAdapter {
         resolveSubmitted()
         settleWithReceipt(outcome.receipt, Math.max(0, Date.now() - startedAtMs))
       } catch (err) {
-        const error =
-          this.lane.fenceError ?? (err instanceof Error ? err : new Error('REMOTE_TURN_FAILED'))
+        const error = terminalCause(
+          this.lane.fenceError ?? (err instanceof Error ? err : new Error('REMOTE_TURN_FAILED')),
+        )
         if (this._shuttingDown) {
           if (!finalized) {
             this.emit('exit', { code: 0, signal: 'SIGTERM', crashed: false })

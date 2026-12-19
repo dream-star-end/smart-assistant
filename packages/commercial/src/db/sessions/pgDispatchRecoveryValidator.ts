@@ -2,6 +2,7 @@ import type { PoolClient } from "pg";
 import {
   AUTOMATIC_TURN_RETRY_LIMIT, AUTOMATIC_TURN_RETRY_MAX,
   allowUnsafeAutomaticCheckpoint,
+  unsafeRemoteLeaseCheckpoint,
   maxAutomaticTurnRetryAttempt,
   shouldDeclineLiveServiceRestartRecovery,
   shouldPauseM4Recovery,
@@ -140,6 +141,9 @@ function checkFinalizedRecoveryPolicy(params: {
     hasSuccessfulUpstreamUsage,
   } = params;
   const combinedRecords = [...records, ...leftoverRecords];
+  if (recovery.automatic && unsafeRemoteLeaseCheckpoint(finalizedErrorCode, combinedRecords)) {
+    return { kind: "recovery_conflict", reason: "automatic_checkpoint_unsafe" };
+  }
   const emptyOriginalReplay =
     recovery.automatic === true &&
     recovery.mode === "replay" &&

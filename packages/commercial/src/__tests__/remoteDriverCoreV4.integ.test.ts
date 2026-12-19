@@ -13,6 +13,9 @@ import { createHash, generateKeyPairSync, randomUUID, sign } from 'node:crypto'
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { readConcurrentReceipt } from '../billing/remoteExecutionReceipt.js'
+import { parseContextV4 } from '../billing/remoteDriverTurnBillingHelpers.js'
+import { proveUnrelatedRemoteEpochs } from '../http/remoteLeaseScope.js'
 import { after, before, mock, test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 import { promisify } from 'node:util'
@@ -333,6 +336,7 @@ async function issueSignedTurn(
     requestId,
     authorityTurnId,
     turnKey,
+    dispatchId, lease: l,
     authorityEnvelope: encodeAuthorityEnvelope(a, sign(null, authoritySigningInput(a), privateKey)),
     leaseEnvelope: encodeTurnLeaseEnvelope(l, sign(null, turnLeaseSigningInput(l), privateKey)),
   }
@@ -708,9 +712,16 @@ test('ReceiptV4 per_turn (cc) and cumulative (codex) settle exact ledger credits
   const redis = { eval: async () => 0 } as any
   const evidenceRoot = mkdtempSync(join(tmpdir(), 'v4-spool-recovery-'))
   let failTurnInsert = false
+  let deferClaim = false
 
   const faultPool = new Proxy(pool, {
     get(target, prop) {
+      if (prop === 'query' && deferClaim) {
+        return async (sql: string, args: unknown[]) => {
+          if (sql.includes("SET state='finalizing'")) return { rowCount: 0, rows: [] }
+          return target.query(sql, args)
+        }
+      }
       if (prop === 'connect') {
         return async () => {
           const c = await target.connect()
@@ -823,15 +834,64 @@ test('ReceiptV4 per_turn (cc) and cumulative (codex) settle exact ledger credits
         probeFingerprint: ccPlacement.binding.probeFingerprint,
       },
     })
+    if (i === 1) {
+      // Use the real request, dispatch and lane. Shadow only scope history
+      // (this suite intentionally stops its migrations at 0338).
+      const client = await pool.connect()
+      try {
+        await client.query('BEGIN')
+        await client.query('CREATE TEMP TABLE model_security_epoch(id BOOLEAN, epoch BIGINT) ON COMMIT DROP')
+        await client.query('INSERT INTO model_security_epoch VALUES (TRUE,8)')
+        await client.query('CREATE TEMP TABLE remote_lease_epoch_scope(epoch BIGINT PRIMARY KEY, models TEXT[]) ON COMMIT DROP')
+        await client.query("UPDATE remote_agent_bindings SET state='running' WHERE operation_id=$1", [ccPlacement.binding.operationId])
+        await client.query("INSERT INTO remote_lease_epoch_scope VALUES (8, ARRAY['unrelated'])")
+        const check = (current: bigint, lease = signed.lease, attempt = 1) =>
+          proveUnrelatedRemoteEpochs(client, lease, current, signed.turnKey, signed.requestId, signed.dispatchId, attempt)
+        assert.equal(await check(8n), true)
+        assert.equal(await check(8n, signed.lease, 2), null)
+        await client.query('UPDATE model_security_epoch SET epoch=9')
+        assert.equal(await check(9n), false, 'missing epoch')
+        assert.equal(await check(8n), false, 'epoch moved between reads')
+        await client.query('UPDATE model_security_epoch SET epoch=8')
+        assert.equal(await check(8n, { ...signed.lease, auxModels: ['unrelated'] }), false)
+        await client.query('INSERT INTO remote_lease_epoch_scope VALUES (9, ARRAY[$1::text])', [CC_CANONICAL])
+        await client.query('UPDATE model_security_epoch SET epoch=9')
+        assert.equal(await check(9n), false, 'affected model')
+        await client.query('UPDATE model_security_epoch SET epoch=8')
+        await client.query('UPDATE remote_lease_epoch_scope SET models=NULL WHERE epoch=8')
+        assert.equal(await check(8n), false, 'global revocation')
+      } finally {
+        await client.query('ROLLBACK')
+        client.release()
+      }
+      deferClaim = true
+    }
     // Duplicate identical terminal calls settle once and return identical proven outcome.
     const dupOutcomes = await Promise.all([
       turn.terminal(structuredClone(receipt)),
       turn.terminal(structuredClone(receipt)),
     ])
-    assert.deepEqual(dupOutcomes, [
-      { state: 'proven', requestId: signed.requestId },
-      { state: 'proven', requestId: signed.requestId },
-    ])
+    deferClaim = false
+    if (i === 1) {
+      const pending = { state: 'pending', execution: { requestId: signed.requestId, receiptDigest: receipt.receiptDigest } }
+      assert.deepEqual(dupOutcomes, [pending, pending])
+      const owner = await pool.query('SELECT pending_request_id FROM remote_native_threads WHERE operation_id=$1', [ccPlacement.binding.operationId])
+      assert.equal(owner.rows[0]?.pending_request_id, signed.requestId)
+      const recover = () => recoverRemoteNativeTurnBilling(
+        { pool, preCheckRedis: redis, log: createLogger({ out: () => {} }) }, { evidenceRoot })
+      assert.deepEqual(await recover(), { proven: 1, pending: 0 })
+      assert.deepEqual(await recover(), { proven: 0, pending: 0 })
+      const row = await pool.query('SELECT ctx FROM request_finalize_journal WHERE request_id=$1', [signed.requestId])
+      const persisted = parseContextV4(row.rows[0].ctx.remoteDriverV4)
+      assert.deepEqual(await readConcurrentReceipt(pool, persisted), persisted.turnReceiptV5)
+      assert.equal(await readConcurrentReceipt(pool, { ...persisted, attemptNo: 2 }), null)
+      assert.equal(await readConcurrentReceipt(pool, { ...persisted, receipt: { ...receipt, receiptDigest: 'f'.repeat(64) } }), null)
+    } else {
+      assert.deepEqual(dupOutcomes, [
+        { state: 'proven', requestId: signed.requestId },
+        { state: 'proven', requestId: signed.requestId },
+      ])
+    }
     // Conflicting terminal payload on same turn is rejected synchronously.
     assert.throws(
       () =>
@@ -934,7 +994,7 @@ test('ReceiptV4 per_turn (cc) and cumulative (codex) settle exact ledger credits
       // Simulate process crash before PG receipt persistence; spool file recovers via `recoverRemoteNativeTurnBilling`.
       failTurnInsert = true
       const crashed = await turn.terminal(receipt)
-      assert.equal(crashed.state, 'pending')
+      assert.deepEqual(crashed, { state: 'pending' })
       failTurnInsert = false
       const journalDir = join(
         evidenceRoot,

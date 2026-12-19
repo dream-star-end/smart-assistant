@@ -650,6 +650,10 @@ const ERROR_LABELS: Record<string, string> = {
   stopped: "已停止本轮生成",
   user_cancelled: "已取消本轮",
   runner_crashed: "执行环境异常中断",
+  remote_lease_expired: "远端执行凭证已过期",
+  remote_lease_revoked: "模型授权已变更",
+  remote_billing_pending: "正在核对远端回执",
+  remote_receipt_conflict: "远端回执不一致",
   // ── 免单类 ──
   model_authority_expired: "任务暂时中断",
   liveness_timeout: "本轮已自动免单",
@@ -1001,6 +1005,16 @@ export function errorPresentation(
   }
   if (isModelSwitchConfirmationReason(normalized)) {
     return modelSwitchConfirmationErrorPresentation(normalized, ref);
+  }
+  if (normalized === "remote_lease_expired" || normalized === "remote_lease_revoked" ||
+    normalized === "remote_billing_pending" || normalized === "remote_receipt_conflict") {
+    const message = friendlyBridgeErrorMessage(normalized);
+    const bodyText = interruptedPartialAnswer(text, code, detail, normalized, message);
+    return {
+      code: normalized, title: ERROR_LABELS[normalized], message, fixedMessage: true, waived: false,
+      ...(bodyText ? { bodyText } : {}),
+      ...(ref ? { detail: `请求 ID：${ref}` } : {}),
+    };
   }
   if (normalized === "service_restart") {
     // OCV5-646: master folds what the dispatch streamed into the restart tape;

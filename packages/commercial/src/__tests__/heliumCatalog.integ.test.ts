@@ -85,3 +85,54 @@ test('OCV5-1385: Helium is inert before activation and does not invent a verifie
   await seedOther('antigravity-inert-after')
   assert.ok(await readSecurityEpoch() > rolledBack, 'rollback restores the legacy trigger')
 })
+
+test('OCV5-1390: scopes are complete across coalesced bumps, revocation dominates and rollback fences', async t => {
+  if (db.skipIfUnavailable(t)) return
+  const version = '20261219020800_selfhost_remote_lease_scope'
+  const fixture = async (dir: string, migration: string) =>
+    (await readFile(new URL('../db/' + dir + '/' + migration + '.sql', import.meta.url), 'utf8'))
+      .replace("'openclaude_v5_selfhost'", "'" + name + "'")
+  const price = await fixture('migrations', fenceVersion)
+  const install = await fixture('migrations', version)
+  await tx(async client => {
+    await client.query(price)
+    await client.query(install)
+    await client.query(install)
+  })
+  const lastScope = () => query(
+    'SELECT models FROM remote_lease_epoch_scope WHERE epoch=(SELECT epoch FROM model_security_epoch WHERE id)',
+  ).then(r => r.rows[0]?.models)
+  const bump = 'SELECT fn_model_security_epoch_bump()'
+  const reprice = 'UPDATE model_pricing SET input_per_mtok=input_per_mtok+1 WHERE model_id=$1'
+  const other = 'antigravity-inert-before'
+  // Local fixtures for isolated --test-name-pattern runs.
+  const seed = await fixture('migrations', '20261218172705_selfhost_antigravity_helium')
+  const start = await readSecurityEpoch()
+  await tx(async client => {
+    await client.query(seed.replaceAll(local, other))
+    await client.query(seed)
+  })
+  assert.equal(await readSecurityEpoch(), start)
+  await tx(async client => {
+    await client.query(reprice, [other])
+    await client.query(reprice, [local])
+    await client.query(reprice, [other])
+  })
+  assert.equal(await readSecurityEpoch(), start + 1n)
+  assert.deepEqual((await lastScope()).sort(), [local, other].sort())
+  for (const first of [false, true]) {
+    await tx(async client => {
+      if (first) await client.query(bump)
+      await client.query(reprice, [other])
+      if (!first) await client.query(bump)
+    })
+    assert.equal(await lastScope(), null)
+  }
+  const staged = (await query("SELECT entry_id,lock_version FROM model_catalog WHERE model_id=$1 AND state='staged'", [other])).rows[0]
+  await query('SELECT fn_model_activate_entry($1,$2,NULL)', [staged.entry_id, staged.lock_version])
+  assert.deepEqual(await lastScope(), [other])
+  const beforeRollback = await readSecurityEpoch()
+  await query(await fixture('rollbacks', version))
+  assert.ok(await readSecurityEpoch() > beforeRollback)
+  assert.equal(await lastScope(), undefined)
+})

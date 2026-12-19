@@ -37,6 +37,7 @@ import {
   enforceRemoteNativeModelAuthority,
 } from '../http/proxy/modelAuthorityGate.js'
 import type { Logger } from '../logging/logger.js'
+import { readConcurrentReceipt, withinForegroundAck } from './remoteExecutionReceipt.js'
 import { computeCost } from './calculator.js'
 import { parseBillingPricing, serializeBillingPricing } from './persistedBillingPricing.js'
 import { preCheckWithCost, releasePreCheck, type PreCheckRedis } from './preCheck.js'
@@ -569,24 +570,42 @@ async function runTerminalReceiptSettlement(params: {
   try {
     const authoritativeV5 = await persistDriverReceiptV4(deps.pool, c, receipt, receiptV5)
     if (authoritativeV5) c.turnReceiptV5 = authoritativeV5
-    if (await settleDriverReceiptV4(deps.pool, c, settle)) {
-      await releaseSoftReservation(deps.preCheckRedis, c, deps.log, release)
-      releaseActive()
-      return { state: 'proven' as const, requestId: c.requestId }
-    }
   } catch (err) {
-    if (err instanceof Error && err.message === 'REMOTE_RECEIPT_CONFLICT') {
-      throw err
+    const persisted = await readConcurrentReceipt(deps.pool, c).catch(() => null)
+    if (!persisted) {
+      if (err instanceof Error && err.message === 'REMOTE_RECEIPT_CONFLICT') throw err
+      deps.log.warn('remote_driver_v4_receipt_unconfirmed', { requestId: c.requestId })
+      return { state: 'pending' }
     }
-    try {
-      if (await proveAndRepairV4(deps.pool, c)) {
-        await releaseSoftReservation(deps.preCheckRedis, c, deps.log, release)
-        releaseActive()
-        return { state: 'proven' as const, requestId: c.requestId }
-      }
-    } catch {}
+    c.turnReceiptV5 = persisted
   }
-  return { state: 'pending' as const }
+  // COMMIT includes remote_native_turns, the thread boundary AND the exact
+  // journal receipt. Recovery can finish without re-running a tool.
+  const confirm = async (): Promise<boolean> => {
+    let committed = false
+    try {
+      committed = await settleDriverReceiptV4(deps.pool, c, settle)
+    } catch {
+      deps.log.warn('remote_driver_v4_settlement_failed', { requestId: c.requestId })
+    }
+    // Missing CAS claim may mean recovery won. Re-read on false as well
+    // as exceptions; never issue a second debit.
+    if (!committed && !await proveAndRepairV4(deps.pool, c)) return false
+    await releaseSoftReservation(deps.preCheckRedis, c, deps.log, release)
+    releaseActive()
+    return true
+  }
+  const ack = confirm().catch(() => {
+    deps.log.warn('remote_driver_v4_proof_unavailable', { requestId: c.requestId })
+    return false
+  })
+  if (await withinForegroundAck(ack)) return { state: 'proven', requestId: c.requestId }
+  // Release the process-local slot only. The reservation, DB pending owner,
+  // and operation admission barrier remain until the existing reconciler
+  // proves settlement. No waiver or synthetic success in the ledger.
+  releaseActive()
+  deps.log.warn('remote_driver_v4_settlement_deferred', { requestId: c.requestId })
+  return { state: 'pending', execution: { requestId: c.requestId, receiptDigest: receipt.receiptDigest } }
 }
 
 export function createRemoteDriverTurnFinance(

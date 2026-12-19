@@ -3105,6 +3105,22 @@
                 "type": "string"
               },
               {
+                "const": "remote_lease_expired",
+                "type": "string"
+              },
+              {
+                "const": "remote_lease_revoked",
+                "type": "string"
+              },
+              {
+                "const": "remote_billing_pending",
+                "type": "string"
+              },
+              {
+                "const": "remote_receipt_conflict",
+                "type": "string"
+              },
+              {
                 "const": "model_authority_expired",
                 "type": "string"
               },

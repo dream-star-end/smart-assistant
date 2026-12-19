@@ -24,7 +24,7 @@ import {
   friendlyBridgeErrorMessage,
   REPORT_EXEMPT_TURN_ERR_CODES,
 } from "./pure";
-import { errorLabel } from "./render";
+import { errorLabel, errorPresentation } from "./render";
 
 const CODES = Object.keys(TURN_ERROR_TAXONOMY);
 
@@ -95,4 +95,16 @@ describe("turnErrorTaxonomy 契约:文案表 key 与 protocol 权威表对齐", 
     expect(errorLabel("totally_new_code_xyz")).toBe("出错了");
     expect(friendlyBridgeErrorMessage("totally_new_code_xyz")).toBe(BRIDGE_ERROR_FALLBACK);
   });
+});
+
+test("OCV5-1390: remote terminal cards keep progress and separate billing from lease loss", () => {
+  const partial = "已完成第一步，报告已保存。";
+  for (const code of ["REMOTE_LEASE_EXPIRED", "REMOTE_LEASE_REVOKED", "REMOTE_BILLING_PENDING", "REMOTE_RECEIPT_CONFLICT"]) {
+    const card = errorPresentation(code, partial, code);
+    expect(card.bodyText).toBe(partial);
+    expect(card.waived).toBe(false);
+    expect(card.title).not.toMatch(/执行环境异常中断/);
+    expect(card.message).not.toMatch(/重新执行|自动免单/);
+  }
+  expect(errorPresentation("REMOTE_BILLING_PENDING", "", "").silent).not.toBe(true);
 });
