@@ -26,11 +26,6 @@ import {
   type ProxyIdentity,
 } from '../../auth/proxyIdentity.js'
 import type { SettlementUnit } from '../../billing/settlementUnit.js'
-import {
-  type VerificationSponsorshipSnapshot,
-  isVerificationModel,
-  resolveAuthorityTurnDispatchSponsorship,
-} from '../../billing/verificationSponsorship.js'
 import { proxyRuntimeFlags } from '../../config.js'
 import { rootLogger } from '../../logging/logger.js'
 import { recordUserImpactBestEffort } from '../../selfheal/userImpact.js'
@@ -57,7 +52,6 @@ import {
 } from './proxyIngressGuards.js'
 import {
   applyPhase5PlatformEnvelope,
-  buildProxyJournalCtxJson,
   checkProviderHealthGate,
   checkStaticProviderQuotaGate,
   deniedModelIdsForAlternatives,
@@ -67,12 +61,11 @@ import {
 } from './proxyRouteAndQuota.js'
 import {
   admitInflightJournalAndDispatchRoundTrip,
-  admitStandardVerificationSponsorship,
+  admitVerificationSponsorshipStage,
   finalizeSessionSwitchRelabel,
   lookupBillingDispatchIdentity,
   openProxySettlementUnit,
   pickAndClassifyUpstream,
-  rejectDispatchAndRelease,
 } from './proxyUpstreamAdmission.js'
 import {
   type AnthropicProxyHandler,
@@ -90,9 +83,53 @@ import {
   sendJsonError,
   stripNonTextContentBlocks,
 } from './shared.js'
-import { isBoxRouteModelName, releaseUpstreamSession } from './upstream.js'
+import { isBoxRouteModelName } from './upstream.js'
 
-export { buildProxyJournalCtxJson, extractCcWorkload }
+export { extractCcWorkload }
+
+export function buildProxyJournalCtxJson(args: {
+  runtimeKind?: 'docker' | 'desktop'
+  gate: ModelAuthorityDecision | null
+  dispatchIdentity?: { dispatchId: string; attemptNo: number } | null
+  turnKey?: string
+  /** CCB billing-header workload tag (extractCcWorkload); omitted when absent. */
+  workload?: string | null
+}): Record<string, unknown> | undefined {
+  const dispatchIdentity = args.dispatchIdentity ?? null
+  const gate = args.gate
+  const base: Record<string, unknown> = {}
+  if (args.workload) base.workload = args.workload
+  if (args.runtimeKind) {
+    base.source = 'ccb_proxy'
+    base.runtimeKind = args.runtimeKind
+    if (dispatchIdentity) {
+      base.dispatchId = dispatchIdentity.dispatchId
+      base.attemptNo = dispatchIdentity.attemptNo
+    }
+  }
+  if (!gate) return Object.keys(base).length > 0 ? base : undefined
+  return {
+    authorityKind: gate.authorityKind,
+    executionRevision: gate.executionRevision,
+    projectionRevision: gate.projectionRevision,
+    billingRevision: gate.snapshot.billingRevision,
+    securityEpoch: gate.securityEpoch.toString(),
+    source: 'ccb_proxy',
+    ...(args.workload ? { workload: args.workload } : {}),
+    ...(args.runtimeKind ? { runtimeKind: args.runtimeKind } : {}),
+    ...(dispatchIdentity
+      ? { dispatchId: dispatchIdentity.dispatchId, attemptNo: dispatchIdentity.attemptNo }
+      : {}),
+    ...(gate.authorityKind === 'bridge_signed'
+      ? {
+          authorityTurnId: gate.authorityTurnId,
+          turnLeaseIssuedAtMs: gate.turnLeaseIssuedAtMs,
+          turnLeaseVerifiedAtMs: gate.turnLeaseVerifiedAtMs,
+          ...(args.turnKey ? { turnKey: args.turnKey } : {}),
+        }
+      : {}),
+  }
+}
 
 /** 建议清单上限(错误文案里列太多反而没人看)。 */
 const MAX_DEGRADED_ALTERNATIVES = 8
@@ -634,76 +671,21 @@ export function makeAnthropicProxyHandler(deps: AnthropicProxyDeps): AnthropicPr
         userLog,
       })
       if (!lookupRes.ok) return
-      let dispatchIdentity = lookupRes.dispatchIdentity
-
-      let verificationSponsorship: VerificationSponsorshipSnapshot | null = null
-      try {
-        if (
-          !gate?.billingRequestId &&
-          gate?.authorityKind === 'bridge_signed' &&
-          gate.authorityTurnId !== null
-        ) {
-          const leaseAdmission = await resolveAuthorityTurnDispatchSponsorship(deps.pgPool, {
-            requestId,
-            userId: uid,
-            model: body.model,
-            canonicalModel: gate.authorityCanonicalModel ?? gate.canonicalModel,
-            authorityTurnId: gate.authorityTurnId,
-          })
-          if (leaseAdmission.kind === 'conflict') {
-            userLog.error('verification_sponsorship_identity_conflict', {
-              reason: leaseAdmission.reason,
-              authorityTurnId: gate.authorityTurnId,
-            })
-            await rejectDispatchAndRelease({
-              deps,
-              res,
-              requestId,
-              session,
-              settlement,
-              status: 409,
-              code: 'VERIFICATION_SPONSORSHIP_CONFLICT',
-              message: 'billing verification identity conflict',
-              rejectKey: 'verification_sponsorship_conflict',
-              userLog,
-            })
-            return
-          }
-          if (leaseAdmission.kind === 'admitted') {
-            dispatchIdentity = leaseAdmission.dispatchIdentity
-            verificationSponsorship = leaseAdmission.sponsorship
-          } else if (leaseAdmission.kind === 'ineligible') {
-            dispatchIdentity = leaseAdmission.dispatchIdentity
-            if (isVerificationModel(body.model)) {
-              userLog.warn('verification_sponsorship_ineligible', {
-                reason: leaseAdmission.reason,
-                authorityTurnId: gate.authorityTurnId,
-              })
-            }
-          }
-        } else {
-          verificationSponsorship = await admitStandardVerificationSponsorship({
-            deps,
-            requestId,
-            uid,
-            model: body.model,
-            dispatchIdentity,
-          })
-        }
-      } catch (err) {
-        await releaseUpstreamSession(deps.scheduler, session, { kind: 'client_error' }, userLog)
-        session.zeroizeSecrets()
-        await settlement.abort()
-        userLog.error('verification_sponsorship_admission_failed', { err: errSummary(err) })
-        sendJsonError(
-          res,
-          503,
-          'VERIFICATION_SPONSORSHIP_UNAVAILABLE',
-          'billing verification unavailable',
-          requestId,
-        )
-        return
-      }
+      const sponsorRes = await admitVerificationSponsorshipStage({
+        deps,
+        res,
+        requestId,
+        uid,
+        model: body.model,
+        gate,
+        session,
+        settlement,
+        dispatchIdentity: lookupRes.dispatchIdentity,
+        userLog,
+      })
+      if (!sponsorRes.ok) return
+      const dispatchIdentity = sponsorRes.dispatchIdentity
+      const verificationSponsorship = sponsorRes.sponsorship
 
       const sessionId = await finalizeSessionSwitchRelabel({
         deps,
