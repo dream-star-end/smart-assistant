@@ -8,6 +8,7 @@ import assert from 'node:assert/strict'
 import { createServer } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { describe, test } from 'node:test'
+import { takeCodexReplay } from '../engine/codexReplayReceipt.js'
 
 import {
   V3_CODEX_RELAY_PREFIX,
@@ -54,6 +55,45 @@ describe('v3CodexRelay local gateway', () => {
     assert.equal(isLoopbackRemoteAddress('::ffff:127.0.0.1'), true)
     assert.equal(isLoopbackRemoteAddress('172.30.0.9'), false)
     assert.equal(isLoopbackRemoteAddress(undefined), false)
+  })
+
+  test('only a trusted official POST replay receipt marks a turn, not other turns or client headers', async () => {
+    const marker = 'x-openclaude-codex-replayed'
+    const server = createServer((req, res) => {
+      void handleV3CodexRelayLocal(req, res, { masterBaseUrl: 'http://master.internal', containerToken: 'test' }, {
+        fetchImpl: async (url, init) => new Response(null, {
+          status: new Headers(init.headers).has(marker) ? 400 : 200,
+          headers: url.endsWith('?receipt') ? { [marker]: '1' } : {},
+        }),
+      })
+    })
+    const port = await listen(server)
+    const post = async (path: string, metadata: string, method = 'POST') => {
+      const res = await fetch(`http://127.0.0.1:${port}${V3_CODEX_RELAY_PREFIX}${path}`, {
+        method, headers: { [marker]: '1', 'x-codex-turn-metadata': metadata },
+      })
+      assert.equal(res.status, 200)
+      assert.equal(res.headers.has(marker), false)
+      await res.text()
+    }
+    const meta = '{"turn_id":"t1","root_turn_id":"root"}'
+    const path = '/backend-api/codex/responses?receipt'
+    try {
+      await post('/v1/responses?receipt', meta)
+      await post('/backend-api/codex/responses', meta)
+      await post(path, meta, 'GET')
+      await post(path, '{"root_turn_id":"root"}')
+      await post(path, '{invalid')
+      assert.equal(takeCodexReplay('t1'), false)
+      assert.equal(takeCodexReplay('root'), false)
+      await post(path, meta)
+      assert.equal(takeCodexReplay('t2'), false)
+      assert.equal(takeCodexReplay('t1'), true)
+      assert.equal(takeCodexReplay('t1'), false)
+      assert.equal(takeCodexReplay('root'), true)
+    } finally {
+      await close(server)
+    }
   })
 
   test('moves upstream Authorization into the private header and overwrites spoofed private header', async () => {

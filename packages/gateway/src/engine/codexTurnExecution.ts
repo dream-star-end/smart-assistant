@@ -32,6 +32,7 @@ import { managedProcessFor } from './codexManagedTurn.js'
 import { ultraTurnParams } from './codexManagedUltra.js'
 import { assertPersistentContext, persistentTurnParams, verifyPersistentCatalog } from './codexPersistentTurn.js'
 import { CodexNativeDelegation } from './codexNativeDelegation.js'
+import { takeCodexReplay } from './codexReplayReceipt.js'
 import type { CodexAppServerRunner } from './codexAppServerRunner.js'
 import { isPersistentTurn, isUltraTurn, type AutomaticRetryState, type CollabAgentPolicy } from './engineAdapter.js'
 import { rememberImageStderr } from './imageGenerationFailure.js'
@@ -148,10 +149,19 @@ function authRotatedEmitField(host: CodexTurnExecutionHost): { authRotatedInTurn
   return host.activeTurnAuthRotated ? { authRotatedInTurn: true } : {}
 }
 
+// Egress already recorded A and B separately. A CLI quota snapshot in the
+// same turn can't safely be attributed to either, including on shutdown.
+function settleRelayReplay(host: CodexTurnExecutionHost, turnId: string | null): boolean {
+  if (host.opts.remote || !takeCodexReplay(turnId)) return false
+  host.clearRateLimitsForAuthRotation()
+  return true
+}
+
 export function emitForcedShutdownResult(this: CodexTurnExecutionHost, reason: string): void {
   if (this.forcedShutdownResultEmitted) return
   if (!this.currentTurnCompleter && this.activeTurnId === null) return
   this.forcedShutdownResultEmitted = true
+  settleRelayReplay(this, this.activeTurnId)
   const turnUsage = this.consumeActiveTurnUsage()
   const usage = turnUsage ? _codexUsageToAnthropicShape(turnUsage) : undefined
   this.emitResult({
@@ -610,6 +620,7 @@ export async function runTurn(
   const observeFirstDelta = createFirstDeltaObserver(this, turnTraceId, timingStartedAt)
   this.on('message', observeFirstDelta)
   let stopDelegateContextRefresh: () => Promise<void> = async () => {}
+  let acceptedTurnId: string | null = null
   this.activeRequestId = requestId
   this.forcedShutdownResultEmitted = false
   this.turnInterrupted = false
@@ -729,6 +740,7 @@ export async function runTurn(
     let authSwitchRetried = false
     for (;;) {
       this.resetAttemptState()
+      acceptedTurnId = null
       const checkedProc = this.proc
       const checkedModel = this.opts.model
       if (!this.pendingStartInterrupt) await this.verifyTurnServiceTier(readOnly, turnServiceTier)
@@ -861,6 +873,7 @@ export async function runTurn(
         throw new Error('turn/start did not return turn.id')
       }
       this.activeTurnId = turnId
+      acceptedTurnId = turnId
       if (this.pendingStartInterrupt) {
         this.pendingStartInterrupt = false
         this.interrupt()
@@ -881,10 +894,11 @@ export async function runTurn(
       this.activeTurnId = null
       this.currentTurnCompleter = null
 
+      const relayReplayed = settleRelayReplay(this, turnId)
       const authRetry = await tryAuthRotationRetryOnUsageLimit({
         host: this,
         turn,
-        authSwitchRetried,
+        authSwitchRetried: authSwitchRetried || relayReplayed,
         repoSnap,
         effectiveCwd,
         collabAgentPolicy,
@@ -932,7 +946,7 @@ export async function runTurn(
       })
 
       const usagePayload = turnUsage ? _codexUsageToAnthropicShape(turnUsage) : undefined
-      const rateLimitsPayload = this._consumeRateLimitsForEmit()
+      const rateLimitsPayload = relayReplayed ? undefined : this._consumeRateLimitsForEmit()
 
       if (status === 'completed') {
         this.emitResult({
@@ -999,6 +1013,7 @@ export async function runTurn(
       await Promise.allSettled([...this.inflightItemHandlers])
     }
     const failedTurnUsage = this.consumeActiveTurnUsage()
+    settleRelayReplay(this, this.activeTurnId ?? acceptedTurnId)
     this.settleAllPendingUserInputs('turn failed')
     this.activeTurnId = null
     this.currentTurnCompleter = null

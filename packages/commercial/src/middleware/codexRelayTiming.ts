@@ -102,18 +102,21 @@ export function codexRequestTiming(
   now: () => number = () => performance.now(),
   startedAt = now(),
   limit = REQUEST_LIMIT,
+  replay?: { capture(chunk: Buffer): void; finish(): void },
 ): Transform {
   let chunks: Buffer[] = []
   let size = 0
   let skipped = false
   return new Transform({
     transform(chunk: Buffer, _encoding, callback) {
+      replay?.capture(chunk)
       size += chunk.length
       if (!skipped && size <= limit) chunks.push(Buffer.from(chunk))
       else { skipped = true; chunks = [] }
       callback(null, chunk)
     },
     flush(callback) {
+      replay?.finish()
       try {
         if (skipped) emit(observe, { stage: 'request_context_skipped', elapsedMs: now() - startedAt })
         else {
