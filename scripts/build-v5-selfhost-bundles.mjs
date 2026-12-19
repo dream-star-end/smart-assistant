@@ -13,7 +13,7 @@
  * Usage:
  *   node scripts/build-v5-selfhost-bundles.mjs [stageDir]
  */
-import { execFileSync } from 'node:child_process'
+import { execFile } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import {
   existsSync,
@@ -29,16 +29,23 @@ import {
 import { builtinModules, createRequire, SourceMap } from 'node:module'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { promisify } from 'node:util'
 
 const NODE_BUILTINS = new Set([
   ...builtinModules,
   ...builtinModules.map((m) => (m.startsWith('node:') ? m : `node:${m}`)),
 ])
 
-const IDENT_CHAR_RE = /[A-Za-z0-9_$]/
+const execFileAsync = promisify(execFile)
+
+// Both lexers use the same ASCII class. Classify it once rather than running
+// a regexp for every code unit in each multi-megabyte daemon.
+const IDENT_CODES = Uint8Array.from({ length: 128 }, (_, code) =>
+  Number(/[A-Za-z0-9_$]/.test(String.fromCharCode(code))),
+)
 
 function isIdentChar(ch) {
-  return ch !== undefined && IDENT_CHAR_RE.test(ch)
+  return ch !== undefined && IDENT_CODES[ch.charCodeAt(0)] === 1
 }
 
 function isWhitespace(ch) {
@@ -654,7 +661,8 @@ export function findUnsafeDynamicImports(source) {
     if (isIdentChar(ch) && !(ch >= '0' && ch <= '9')) {
       const idStart = i
       const idLine = line
-      while (i < len && isIdentChar(source[i])) advance(1)
+      // Identifiers and numeric tokens cannot contain a newline.
+      while (i < len && IDENT_CODES[source.charCodeAt(i)] === 1) i += 1
       const ident = source.slice(idStart, i)
       if (ident === 'import' && prevToken !== '.') {
         const afterIdent = skipSpaceAndCommentsAt(i)
@@ -697,7 +705,7 @@ export function findUnsafeDynamicImports(source) {
     }
     if (ch >= '0' && ch <= '9') {
       const numStart = i
-      while (i < len && (isIdentChar(source[i]) || source[i] === '.')) advance(1)
+      while (i < len && (IDENT_CODES[source.charCodeAt(i)] === 1 || source[i] === '.')) i += 1
       prevToken = source.slice(numStart, i)
       continue
     }
@@ -931,16 +939,23 @@ async function verifyNoUnsafeDynamicImports(esbuild, options) {
   }
 }
 
-function verifyNodeSyntax(filePath) {
+async function verifyNodeSyntax(filePath) {
   try {
-    execFileSync(process.execPath, ['--check', filePath], {
-      stdio: ['ignore', 'pipe', 'pipe'],
-      encoding: 'utf8',
-    })
+    await execFileAsync(process.execPath, ['--check', filePath], { encoding: 'utf8' })
   } catch (err) {
     const stderr = err?.stderr ? String(err.stderr).trim() : String(err)
     throw new Error(`node --check failed for ${filePath}: ${stderr}`)
   }
+}
+
+// Drain every checker before a failure can exit the CLI or release staging.
+// Report errors in input order (syntax before import diagnostics).
+async function joinAll(tasks) {
+  const settled = await Promise.allSettled(tasks)
+  return settled.map(result => {
+    if (result.status === 'rejected') throw result.reason
+    return result.value
+  })
 }
 
 export async function buildSelfhostBundles(rawStageDir = process.cwd(), opts = {}) {
@@ -1037,7 +1052,7 @@ export async function buildSelfhostBundles(rawStageDir = process.cwd(), opts = {
     },
   ]
 
-  const results = await Promise.all(
+  const results = await joinAll(
     targets.map(async (t) => {
       const t0 = Date.now()
       const res = await esbuild.build(t.options)
@@ -1048,8 +1063,10 @@ export async function buildSelfhostBundles(rawStageDir = process.cwd(), opts = {
       if (!existsSync(t.outfile) || statSync(t.outfile).size === 0) {
         throw new Error(`esbuild ${t.name} produced empty output: ${t.outfile}`)
       }
-      verifyNodeSyntax(t.outfile)
-      await verifyNoUnsafeDynamicImports(esbuild, t.options)
+      await joinAll([
+        verifyNodeSyntax(t.outfile),
+        verifyNoUnsafeDynamicImports(esbuild, t.options),
+      ])
       return {
         name: t.name,
         outfile: t.outfile,
