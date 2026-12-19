@@ -13,6 +13,7 @@ import uuid
 import outbox_proof
 import drain_proof
 import cron_proof
+import cron_window_proof
 import self_node
 
 from bootstrap import installed
@@ -43,6 +44,7 @@ def restore_scope(ctx, request, state):
     cron_proof.validate(ctx, request, state["rehearsal"])
     drain_proof.validate(state["rehearsal"], require_clear=True)
     outbox_proof.validate(ctx, request.get("outbox"), state["rehearsal"].get("outbox"), require_clear=True)
+    cron_window_proof.validate(ctx, request, state["rehearsal"])
     check(request["domain"] == RESTORE and request["edition"] == ctx["edition"]
           and request["source"] == ctx["source"] and request["identity"]["target"] == ctx["target"]
           and request["release"] == ctx["release"] and sha(request["installation"])

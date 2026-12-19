@@ -153,6 +153,8 @@ def run_locked(args, lock):
         check(free(args.root) >= FLOOR + 3*base["pgBytes"], "insufficient restore space")
         result = restore(dest / "payload", args.root, ctx["uids"], base, args.runtime, outbox=outbox)
         result["cron"] = cron
+        if "cronWindow" in spec:
+            result["cronWindow"] = spec["cronWindow"]
         fresh(args, spec)
         advance(args.root, record, "restored", rehearsal=result, volumeSha256=volume_sha)
     check(record["phase"] == "restored" and record["manifestSha256"] == spec["manifestSha256"]
@@ -163,6 +165,8 @@ def run_locked(args, lock):
           and record["rehearsal"]["rosterSha256"] == digest(canonical(ctx["uids"])),
           "invalid receipt")
     check(canonical(record["rehearsal"].get("cron")) == canonical(cron), "cron readback drift")
+    check(canonical(record["rehearsal"].get("cronWindow")) == canonical(spec.get("cronWindow")),
+          "window readback drift")
     drain_proof.validate(record["rehearsal"])
     outbox_proof.validate(ctx, spec["outbox"], record["rehearsal"].get("outbox"))
     # Older receipts are still readable but cannot become a volume checkout
@@ -179,6 +183,9 @@ def main():
         sub.add_argument("--root", type=Path, required=True)
         if verb == "probe":
             continue
+        sub.add_argument("--cron-window", type=Path)
+        sub.add_argument("--cron-signature", type=Path)
+        sub.add_argument("--cron-policy", type=Path)
         sub.add_argument("--kit-root", type=Path)
         sub.add_argument("--kit-publisher", type=Path)
         sub.add_argument("--kit-sha256")

@@ -51,9 +51,13 @@ def exercise(case):
     context = root/"context"
     ctx = {"version":1,"source":"3"*64,"target":identity(),"edition":"selfhost","release":release,
            "planSha256":"4"*64,"fenceSha256":"5"*64,"checkpoint":"6"*64,"uids":[2,5]}
-    context.write_bytes(canonical(ctx))
     expires = int(time.time())+800
     fingerprint = digest((root/"kit/manifest").read_bytes())
+    plan = dict(edition="selfhost",release=release,source=ctx["source"],target=ctx["target"],
+                instance="1"*64,epoch=1,job="9"*64,scopeSha256="a"*64,kitSha256=fingerprint,
+                windowStart=expires-820,windowEnd=expires)
+    ctx["planSha256"] = digest(canonical(plan))
+    context.write_bytes(canonical(ctx))
     args = SimpleNamespace(root=kit, kit=root/"kit", publisher=pub, authority=ANCHOR, mode="standby",
                            source=ctx["source"], sha256=fingerprint)
     boot = preflight(args, expires)
@@ -71,6 +75,16 @@ def exercise(case):
                            mode="standby", baseline=root/"baseline", runtime=runtime,
                            kit_scope={"kitSha256":fingerprint,"installation":approval})
     req, _, _ = target_spec(args, profile(stage,runtime), expires)
+    import cron_window_proof as window
+    settings = [dict(uid=uid,timeZone="UTC",catchupMinutes=15,seedDefaults=False) for uid in ctx["uids"]]
+    args.cron_policy = root/"profiles"
+    args.cron_policy.write_bytes(canonical(settings))
+    body = window.report(plan,ctx,req["manifestSha256"],req["cron"],digest(canonical(settings)),"8"*64,
+                         dict(dict.fromkeys(window.FIELDS,0),owners=2))
+    args.cron_window, args.cron_signature = root/"timer", root/"timer.sig"
+    args.cron_window.write_bytes(canonical(body)+b"\n")
+    sign(args.cron_window,args.cron_signature,"publisher")
+    req, _, _ = target_spec(args, profile(stage,runtime), expires)
     (root/"transfer").write_bytes(canonical(req)+b"\n")
     sign(root/"transfer",root/"transfer.sig")
     bundle.rename(stage/"snapshot")
@@ -79,7 +93,7 @@ def exercise(case):
     content = digest(b"synthetic-drain")
     state = {"job":digest((root/"transfer").read_bytes()),"phase":"restored","canCutover":False,
              "manifestSha256":req["manifestSha256"], "rehearsal":{
-                "cron":req["cron"], "outbox": outbox_proof.result(req["outbox"], []),
+                "cronWindow":req["cronWindow"], "cron":req["cron"], "outbox": outbox_proof.result(req["outbox"], []),
                 "contentSha256":content, "drain":drain_proof.report(content,dict.fromkeys(drain_proof.RULES,0)),
                 "rosterSha256":digest(canonical(ctx["uids"]))},
              "volumeSha256":volume_digest(stage/"snapshot/payload/volumes",ctx["uids"])}
