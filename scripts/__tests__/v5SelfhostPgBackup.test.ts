@@ -1073,11 +1073,15 @@ describe('deploy-v5-selfhost.sh lock wait with a backup holding the lock', () =>
     writeFileSync(
       fake,
       [
+        'set -eu',
         'exec 7<"$1"; flock -s 7',
         "st=$(awk '{print $22}' /proc/$$/stat)",
         '[[ "$3" == stale ]] && st=1',
         '[[ "$3" != none ]] && printf "pid=%s starttime=%s tier=full started=x\\n" $$ "$st" > "$1.backup"',
-        'sleep "$2"',
+        'echo locked >&5',
+        // Hold the real flock for the original budget, or until the deploy
+        // probe has already returned. No orphan sleep inheriting fd 7 / TAP.
+        'if read -r -t "$2" -u 6 cmd; then [[ "$cmd" == done ]]; else (( $? > 128 )); fi',
       ].join('\n'),
     )
     const lock = path.join(dir, 'run/deploy.lock')
@@ -1091,8 +1095,13 @@ describe('deploy-v5-selfhost.sh lock wait with a backup holding the lock', () =>
       'SELFHOST_DEPLOY_LOCK_DIR="$(dirname "$LOCKF")"; SELFHOST_DEPLOY_LOCK="$LOCKF"',
       'SELFHOST_DEPLOY_LOCK_WAIT=1; SELFHOST_DEPLOY_LOCK_POLL=1; SELFHOST_DEPLOY_LOCK_BACKUP_WAIT="$BW"',
       'unset OC_V5_SELFHOST_DEPLOY_LOCK_HELD',
-      'bash "$FAKE" "$LOCKF" "$HOLD" "$MODE" & sleep 0.5',
-      '( acquire_selfhost_deploy_lock && echo ACQUIRED ); rc=$?; kill %1 2>/dev/null; wait; exit $rc',
+      'mkfifo "$LOCKF.ready" "$LOCKF.stop" || exit 70',
+      'exec 5<>"$LOCKF.ready" 6<>"$LOCKF.stop" || exit 70',
+      'rm -- "$LOCKF.ready" "$LOCKF.stop" || exit 70',
+      'bash "$FAKE" "$LOCKF" "$HOLD" "$MODE" & holder=$!',
+      'read -r -t 5 -u 5 ready && [[ "$ready" == locked ]] || exit 71',
+      '( acquire_selfhost_deploy_lock && echo ACQUIRED ); rc=$?',
+      'echo done >&6; wait "$holder" || exit 72; exit "$rc"',
     ].join('\n')
     const r = spawnSync('bash', ['-c', body], {
       env: {

@@ -26,6 +26,15 @@ start_runtime_release_bg() { # <sha>
 # 日志回放、结果读取、失败处理仍由 collect_runtime_release_bg 照旧做。
 await_runtime_release_bg() {
   [[ -n "${RUNTIME_BG_PID:-}" && -z "${RUNTIME_BG_RC:-}" ]] || return 0
+  # build_master_release's local full_gates controls the Box and CCB jobs.
+  # Only that caller, with an explicit slim decision, has no work requiring
+  # this early barrier. Seal the independent master tree while runtime finishes.
+  # Both deploy and prepare still collect (or fail) before platform/activation.
+  if [[ "${FUNCNAME[1]:-}" == build_master_release && "${full_gates:-}" == 0 &&
+        "${V5_SELFHOST_FULL_GOVERNANCE_GATES:-0}" == 0 && "${MASTER_RUNTIME_BG_AFTER_ADMISSION:-0}" == 1 ]]; then
+    log "  [release-slim] runtime 与 master 封存并行，平台构建前统一核验结果"
+    return 0
+  fi
   local rc=0
   log "  Box 门前先等后台 runtime release 构建结束(不与之并行)pid=$RUNTIME_BG_PID"
   wait "$RUNTIME_BG_PID" || rc=$?

@@ -209,6 +209,62 @@ describe('master_resolve_governance_base_ref (OCV5-859)', () => {
 })
 
 describe('build_master_release wiring & zero-side-effect execution (OCV5-859)', () => {
+  test('slim overlaps sealing only; full keeps the early barrier and runtime failure blocks both entrypoints', (t) => {
+    const dir = mkdtempSync(join(tmpdir(), 'oc-slim-seal-'))
+    t.after(() => rmSync(dir, { recursive: true, force: true }))
+    for (const [file, entry] of [
+      ['scripts/deploy-v5-selfhost.sh', 'cmd_deploy'],
+      ['scripts/lib/v5-selfhost-prepare.sh', 'selfhost_prepare_candidate'],
+    ] as const) {
+      const body = extractBashFn(readFileSync(join(REPO_ROOT, file), 'utf8'), entry)
+      assert.match(body, /build_master_release "\$sha"[\s\S]+collect_runtime_release_bg "\$sha"[\s\S]+build_platform_bundle "\$sha"/)
+    }
+    const decision = FN_BUILD.match(/^  local .* full_gates=.*$/m)?.[0]
+    const barrier = FN_BUILD.slice(FN_BUILD.indexOf('  tsum_mark C.box-success-recovery '),
+      FN_BUILD.indexOf('  local box_idle_checked='))
+    assert.ok(decision && barrier.includes('await_runtime_release_bg'))
+    for (const [mode, fail] of [['0', false], ['0', true], ['1', false], ['unknown', false]] as const) {
+      // A real background job waits for a seal signal. No elapsed-time
+      // threshold: an accidental early join fails the handshake instead.
+      const r = runBash(`
+        source ${q(join(REPO_ROOT, 'scripts/lib/deploy-selfhost/02-egress-and-runtime-bg.sh'))}
+        DRY=0; OC_HOTCFG_RELEASES_ROOT="$TMPDIR"
+        V5_SELFHOST_FULL_GOVERNANCE_GATES=${mode}; MASTER_RUNTIME_BG_AFTER_ADMISSION=1
+        log() { echo "$*"; }; die() { echo "$*" >&2; exit 73; }; tsum_mark() { :; }
+        mkfifo "$TMPDIR/barrier"; exec 6<>"$TMPDIR/barrier"; rm "$TMPDIR/barrier"
+        build_runtime_release() {
+          if [[ "$V5_SELFHOST_FULL_GOVERNANCE_GATES" == 0 ]]; then
+            read -r -t 4 -u 6 proof && [[ "$proof" == sealed ]] || exit 54
+          fi
+          ${fail ? 'exit 47' : ':'}
+          BUILT_RUNTIME_RELEASE="$TMPDIR/rel-ok"; mkdir -p "$BUILT_RUNTIME_RELEASE"
+          RUNTIME_IMAGE_ID=sha256:feed
+        }
+        build_master_release() {
+          start_runtime_release_bg x
+          ${decision}
+          ${barrier}
+          if [[ "$full_gates" == 0 ]]; then
+            [[ -n "$RUNTIME_BG_PID" && -z "$RUNTIME_BG_RC" ]]
+            echo sealed >&6
+          else
+            [[ "$RUNTIME_BG_RC" == 0 ]]
+          fi
+        }
+        trap reap_runtime_release_bg EXIT
+        build_master_release
+        collect_runtime_release_bg x
+        [[ -z "$RUNTIME_BG_PID" && "$BUILT_RUNTIME_RELEASE" == "$TMPDIR/rel-ok" ]]
+        echo platform-ready
+      `, { PATH: process.env.PATH, TMPDIR: dir, HOME: dir })
+      assert.equal(r.status, fail ? 73 : 0, r.stdout + r.stderr)
+      if (fail) {
+        assert.match(r.stderr, /rc=47/)
+        assert.doesNotMatch(r.stdout, /platform-ready/)
+      } else assert.match(r.stdout, /platform-ready/)
+    }
+  })
+
   test('master-release-lib sources governance-gates lib and build_master_release invokes it before C/D parallel jobs', () => {
     assert.match(MASTER_LIB_SRC, /source "\$\(dirname "\$\{BASH_SOURCE\[0\]\}"\)\/lib\/v5-selfhost-governance-gates\.sh"/)
     assert.match(GOV_LIB_SRC, /OC_PG_MIGRATION_BOSS_APPROVED=0/)
