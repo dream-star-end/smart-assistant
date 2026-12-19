@@ -178,6 +178,9 @@ prewarm_recipe_matches() { # The current driver must be the recipe pinned by the
     scripts/lib/deploy-selfhost/02-egress-and-runtime-bg.sh \
     scripts/lib/deploy-selfhost/03-cutover-and-recovery.sh \
     scripts/v5-selfhost-master-release-lib.sh \
+    scripts/lib/master-release/01-staging-and-artifact.sh \
+    scripts/lib/master-release/02-preflight-and-frontend.sh \
+    scripts/lib/master-release/03-cutover-and-migrations.sh \
     scripts/v5-runtime-release-lib.sh scripts/lib/v5-selfhost-runtime-build.sh \
     scripts/lib/v5-selfhost-prewarm.sh scripts/lib/assert-flavor.sh \
     packages/commercial/agent-sandbox/runtime-src-excludes.txt; do

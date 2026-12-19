@@ -345,6 +345,15 @@ test("disk/inode measurements fail closed and recipes cannot warm a different dr
     if prewarm_budget_ok 0 999999999999 "$T"; then exit 1; fi
     if prewarm_budget_ok 0 0 "$T/missing"; then exit 1; fi
     prewarm_recipe_matches "$SHA"
+    for mod in scripts/lib/master-release/01-staging-and-artifact.sh \
+      scripts/lib/master-release/02-preflight-and-frontend.sh \
+      scripts/lib/master-release/03-cutover-and-migrations.sh; do
+      cp "$REPO_ROOT/$mod" "$T/orig.sh"
+      echo changed >>"$REPO_ROOT/$mod"
+      if prewarm_recipe_matches "$SHA"; then exit 1; fi
+      mv "$T/orig.sh" "$REPO_ROOT/$mod"
+      prewarm_recipe_matches "$SHA"
+    done
     echo changed >>"$REPO_ROOT/scripts/lib/v5-selfhost-prewarm.sh"
     if prewarm_recipe_matches "$SHA"; then exit 1; fi
   `));
