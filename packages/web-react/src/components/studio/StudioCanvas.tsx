@@ -182,6 +182,53 @@ const Card = memo(function Card({
   )
 })
 
+// Camera-only updates change the world transform, not the cards or their selection.
+const CanvasItems = memo(function CanvasItems({
+  auth,
+  cards,
+  media,
+  positions,
+  draft,
+  selected,
+  onOpenShot,
+  onPreview,
+  onPick,
+}: Pick<Props, 'auth' | 'cards' | 'selected' | 'onOpenShot' | 'onPreview'> & {
+  media: CanvasMedia[]
+  positions: Positions
+  draft: Positions | null
+  onPick: (id: string, add: boolean) => void
+}) {
+  const chosen = new Set(selected)
+  const pos = (id: string) => draft?.get(id) ?? positions.get(id)!
+  return (
+    <>
+      {media.map((item) => (
+        <MediaTile
+          key={item.key}
+          item={item}
+          auth={auth}
+          pos={pos(item.key)}
+          selected={chosen.has(item.key)}
+          onPick={onPick}
+        />
+      ))}
+      {cards.map((model) => (
+        <Card
+          key={model.shot.id}
+          auth={auth}
+          model={model}
+          pos={pos(model.shot.id)}
+          selected={chosen.has(model.shot.id)}
+          onOpenShot={onOpenShot}
+          onPreview={onPreview}
+          onPick={onPick}
+        />
+      ))}
+    </>
+  )
+})
+
 type Drag = {
   kind: 'pan' | 'box' | 'card' | 'pinch'
   start: Point
@@ -291,8 +338,7 @@ function Canvas({
     (id: string, add: boolean) => onSelect(pick(selected, id, add)),
     [selected, onSelect],
   )
-  const chosen = new Set(picking ?? selected)
-  const shown = draft ?? positions
+  const selectionKey = useMemo(() => selected.join(':'), [selected])
 
   const cancel = useCallback(() => {
     gesture.current = null
@@ -602,28 +648,17 @@ function Canvas({
             } as CSSProperties
           }
         >
-          {media.map((item) => (
-            <MediaTile
-              key={item.key}
-              item={item}
-              auth={auth}
-              pos={shown.get(item.key) ?? positions.get(item.key)!}
-              selected={chosen.has(item.key)}
-              onPick={onPick}
-            />
-          ))}
-          {cards.map((model) => (
-            <Card
-              key={model.shot.id}
-              auth={auth}
-              model={model}
-              pos={shown.get(model.shot.id) ?? positions.get(model.shot.id)!}
-              selected={chosen.has(model.shot.id)}
-              onOpenShot={onOpenShot}
-              onPreview={onPreview}
-              onPick={onPick}
-            />
-          ))}
+          <CanvasItems
+            auth={auth}
+            cards={cards}
+            media={media}
+            positions={positions}
+            draft={draft}
+            selected={picking ?? selected}
+            onOpenShot={onOpenShot}
+            onPreview={onPreview}
+            onPick={onPick}
+          />
         </div>
         {box && <div className="sc-box" style={box} />}
       </div>
@@ -740,7 +775,7 @@ function Canvas({
       </div>
       {!draft && !box && !grabbing && (
         <StudioCanvasActions
-          key={selected.join(':') + (more ? 'add' : '')}
+          key={selectionKey + (more ? 'add' : '')}
           {...actions}
           media={media}
           cards={cards}

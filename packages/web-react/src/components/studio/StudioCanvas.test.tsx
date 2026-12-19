@@ -7,7 +7,7 @@ import { createMemoryAuthSession } from '../../lib/authSession'
 import { studioApi } from '../../lib/studio/api'
 import { shotCard } from '../../lib/studio/model'
 import type { StudioProjectView, StudioTake } from '../../lib/studio/types'
-import { canvasMedia } from './StudioCanvasMedia'
+import { type CanvasMedia, canvasMedia } from './StudioCanvasMedia'
 import { StudioCanvas } from './StudioCanvas'
 import { arrange, fitCamera, layoutKey, locate, readLayout, zoomAt } from './StudioCanvasLayout'
 
@@ -83,23 +83,24 @@ afterEach(() => {
 })
 
 describe('StudioCanvas', () => {
+  const take = (i: number): StudioTake => ({
+    id: `t${i}`,
+    ownerId: `s${i}`,
+    ownerKind: i ? 'shot_video' : 'shot_frame',
+    version: 1,
+    provider: 'test',
+    model: 'test',
+    op: 'test',
+    status: 'succeeded',
+    errorCode: null,
+    costCredits: '0',
+    qa: null,
+    blobSha: String(i).repeat(64),
+    createdAt: '',
+    finishedAt: null,
+  })
+
   test('real MediaThumb ticket paths, empty frame, status, review, preview and tool callbacks', async () => {
-    const take = (i: number): StudioTake => ({
-      id: `t${i}`,
-      ownerId: `s${i}`,
-      ownerKind: i ? 'shot_video' : 'shot_frame',
-      version: 1,
-      provider: 'test',
-      model: 'test',
-      op: 'test',
-      status: 'succeeded',
-      errorCode: null,
-      costCredits: '0',
-      qa: null,
-      blobSha: String(i).repeat(64),
-      createdAt: '',
-      finishedAt: null,
-    })
     vi.spyOn(studioApi, 'blobTicket').mockImplementation(async (_, sha) => ({
       url: `/media/${sha[0]}`,
       expiresInSeconds: 900,
@@ -127,6 +128,97 @@ describe('StudioCanvas', () => {
       fireEvent.click(btn(name))
       expect(p.onTool).toHaveBeenLastCalledWith(tool)
     }
+  })
+
+  test('compact touch pan and shot drag leave stationary media alone; media still moves and refreshes', () => {
+    vi.mocked(HTMLElement.prototype.getBoundingClientRect).mockReturnValue(
+      new DOMRect(0, 0, 390, 844),
+    )
+    let labels = 0
+    const media: CanvasMedia[] = Array.from({ length: 48 }, (_, i) => ({
+      key: `note:${i}`,
+      kind: 'note',
+      origin: 'note',
+      resource: `note:${i}`,
+      status: '本标签页',
+      get label() {
+        labels++
+        return `便签${i}`
+      },
+    }))
+    const p = props()
+    const { rerender } = render(<StudioCanvas {...p} media={media} />)
+    expect(shot('note:0')).toHaveTextContent('便签0')
+    const initial = world()
+    labels = 0
+    const touch = { pointerType: 'touch', pointerId: 1, clientX: 80, clientY: 200 }
+    fireEvent.pointerDown(viewport(), touch)
+    fireEvent.pointerMove(viewport(), { ...touch, clientX: 130 })
+    fireEvent.pointerUp(viewport(), touch)
+    expect(world()).not.toBe(initial)
+    expect.soft(labels).toBe(0)
+    labels = 0
+    fireEvent.pointerDown(shot('s0'), touch)
+    fireEvent.pointerMove(viewport(), { ...touch, clientX: 130 })
+    expect(shot('s0').style.left).not.toBe('0px')
+    expect.soft(labels).toBe(0)
+    fireEvent.pointerCancel(viewport(), touch)
+    const left = shot('note:0').style.left
+    drag(shot('note:0'), 60, 120, 100, 120)
+    expect(shot('note:0').style.left).not.toBe(left)
+    expect(p.onSelect).toHaveBeenLastCalledWith(['note:0'])
+    const updated = [{ ...media[0], label: '已更新' }, ...media.slice(1)]
+    rerender(<StudioCanvas {...p} media={updated} selected={['note:0']} />)
+    expect(shot('note:0')).toHaveTextContent('已更新')
+    expect(shot('note:0')).toHaveAttribute('data-selected', 'true')
+  })
+
+  test('mixed references resolve in selection order with linear reads, not again on wheel zoom', async () => {
+    vi.spyOn(studioApi, 'blobTicket').mockImplementation(async (_, sha) => ({
+      url: `/image/${sha}`,
+      expiresInSeconds: 900,
+    }))
+    const flow = vi.fn()
+    const p = { ...props({ ...project, takes: [take(0), take(1)] }), actions: { flow } }
+    let reads = 0
+    const media: CanvasMedia[] = Array.from({ length: 64 }, (_, i) => ({
+      get key() {
+        reads++
+        return `asset:${i}`
+      },
+      kind: i === 3 ? 'video' : 'image',
+      origin: 'asset',
+      label: `素材${i}`,
+      resource: `a${i}`,
+      status: '参考',
+      sha: i === 2 || i === 3 || i === 41 ? `sha${i}` : null,
+    }))
+    const { rerender } = render(<StudioCanvas {...p} media={media} />)
+    await waitFor(() =>
+      expect(shot('asset:2').querySelector('img')).toHaveAttribute('src', '/image/sha2'),
+    )
+    const selected = [...media.map((m) => m.key).reverse(), 's1']
+    selected.splice(30, 0, 's0')
+    reads = 0
+    rerender(<StudioCanvas {...p} media={media} selected={selected} />)
+    // Count real key reads (including React tile props) instead of timing a loaded CI host.
+    expect.soft(reads).toBeLessThan(media.length * 10)
+    const initial = world()
+    reads = 0
+    fireEvent.wheel(viewport(), { deltaY: -50, clientX: 400, clientY: 250 })
+    expect(world()).not.toBe(initial)
+    expect.soft(reads).toBe(0)
+    fireEvent.click(btn('参考生视频'))
+    expect(flow).toHaveBeenCalledWith({
+      draft: { mode: 'r2v', sources: [{ assetId: 'a41' }, { takeId: 't0' }, { assetId: 'a2' }] },
+    })
+    const withoutImage = media.map((m) => (m.resource === 'a41' ? { ...m, sha: null } : m))
+    rerender(<StudioCanvas {...p} media={withoutImage} selected={selected} />)
+    expect(shot('asset:41').querySelector('img')).toBeNull()
+    fireEvent.click(btn('改图'))
+    expect(flow).toHaveBeenLastCalledWith({
+      draft: { mode: 'i2i', sources: [{ takeId: 't0' }, { assetId: 'a2' }] },
+    })
   })
 
   test('marquee, shift toggle, group movement, undo, redo and auto-arrange', () => {

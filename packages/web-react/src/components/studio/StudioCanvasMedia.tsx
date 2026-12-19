@@ -1,5 +1,5 @@
 import { AudioLines, Captions, Film, Image, StickyNote } from 'lucide-react'
-import { useState } from 'react'
+import { memo, useState } from 'react'
 import { useBlobUrl } from '../../hooks/useBlobUrl'
 import { isCreative, placements, tools } from '../../lib/studio/creative'
 import { isFlowAsset } from '../../lib/studio/flow'
@@ -143,7 +143,7 @@ export const mediaLabels = {
   captions: '字幕',
   note: '便签',
 }
-export function MediaTile({
+export const MediaTile = memo(function MediaTile({
   item,
   auth,
   pos,
@@ -218,7 +218,7 @@ export function MediaTile({
       />
     </div>
   )
-}
+})
 
 export function MaterialPreview({ auth, item }: { auth: AuthSession; item: CanvasMedia }) {
   const url = useBlobUrl(auth, item.sha)

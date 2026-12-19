@@ -126,6 +126,82 @@ function makeFixture(
 }
 
 describe('StudioFlowLibrary', () => {
+  test('matches each asset to its newest take in one pass, keeping the first exact tie', () => {
+    const assets = Array.from({ length: 12 }, (_, i) =>
+      makeFlowAsset(`a${i}`, { mode: 't2i', prompt: `图片${i}` }),
+    )
+    const pending = { status: 'running', blobSha: null } as const
+    let reads = 0
+    const takes = [
+      ...assets.map(({ id }) => makeTake(`old-${id}`, id, pending)),
+      makeTake('invalid', 'a0', { version: 2, createdAt: 'invalid', ...pending }),
+      makeTake('best', 'a0', { version: 2, status: 'failed', blobSha: null }),
+      makeTake('same-time', 'a0', { version: 2, ...pending }),
+      makeTake('later', 'a0', { createdAt: '2026-12-12T10:00:00Z', ...pending }),
+    ].map((take) => ({
+      ...take,
+      get ownerKind() {
+        reads++
+        return take.ownerKind
+      },
+    }))
+    const props = makeFixture({ assets, takes, highlightId: 'best' })
+    const { container, rerender } = render(<StudioFlowLibrary {...props} />)
+    const current = () => container.querySelector('[data-highlight="true"]')
+    expect(current()).toHaveAttribute('data-flow-asset-id', 'a0')
+    expect(current()).toHaveTextContent('生成失败')
+    expect(screen.getAllByText('生成中')).toHaveLength(11)
+    expect(reads).toBeLessThanOrEqual(takes.length * 2)
+
+    const next = makeTake('new', 'a1', { ...pending, createdAt: '2026-12-13T10:00:00Z' })
+    rerender(
+      <StudioFlowLibrary
+        {...props}
+        view={{ ...props.view, takes: [...takes, next] }}
+        highlightId="new"
+      />,
+    )
+    expect(current()).toHaveAttribute('data-flow-asset-id', 'a1')
+  })
+
+  test('shares shot labels across cards without sharing their selection or keeping old titles', async () => {
+    const assets = Array.from({ length: 8 }, (_, i) =>
+      makeFlowAsset(`a${i}`, { mode: 't2i', prompt: `海岸${i}` }, { blobSha: `sha-${i}` }),
+    )
+    vi.spyOn(studioApi, 'blobTicket').mockResolvedValue({
+      url: 'https://blob.test/img',
+      expiresInSeconds: 900,
+    })
+    const props = makeFixture({ assets })
+    let reads = 0
+    const first = props.view.shots[0]!
+    const shots = [
+      {
+        ...first,
+        spec: {
+          get title() {
+            reads++
+            return '海面'
+          },
+        },
+      },
+      ...props.view.shots.slice(1),
+    ]
+    const view = { ...props.view, shots }
+    const { rerender } = render(<StudioFlowLibrary {...props} view={view} />)
+    await screen.findAllByRole('img')
+    const selects = screen.getAllByLabelText('目标镜头')
+    expect(selects).toHaveLength(assets.length)
+    fireEvent.change(selects[0]!, { target: { value: 's1' } })
+    expect(selects[0]).toHaveDisplayValue('#1 海面')
+    expect(selects[1]).toHaveValue('')
+    expect(reads).toBeLessThanOrEqual(2)
+
+    rerender(<StudioFlowLibrary {...props} />)
+    expect(selects[0]).toHaveDisplayValue('#1 海面全景')
+    expect(selects[1]).toHaveValue('')
+  })
+
   test('filters Flow assets, pairs bible takes, sorts newest-first, renders img/video with controls, cost, status, download and preview', async () => {
     const imgAsset = makeFlowAsset(
       'a-img',

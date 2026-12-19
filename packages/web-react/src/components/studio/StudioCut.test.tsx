@@ -223,6 +223,89 @@ describe('StudioCut', () => {
     expect(screen.queryByLabelText('配音')).toBeNull()
   })
 
+  test('plays and seeks at the tail without revisiting unrelated cues or thumbnail sources', async () => {
+    const p = props()
+    const reads = { earlierCues: 0, earlierThumbnails: 0 }
+    p.view.shots = Array.from({ length: 64 }, (_, ordinal) => ({
+      id: `s${ordinal}`,
+      ordinal,
+      spec: { durationSec: 1 },
+      status: 'ready',
+      activeTakeId: `m${ordinal}`,
+    }))
+    p.view.takes = p.view.shots.map(({ id, ordinal }) => ({
+      ...take(`m${ordinal}`, ordinal === 63 ? 'shot_video' : 'shot_frame', id, 1000),
+      get blobSha() {
+        if (ordinal < 62) reads.earlierThumbnails++
+        return `m${ordinal}`
+      },
+    }))
+    p.view.lines = p.view.shots.map(({ id, ordinal }) => ({
+      id: `l${ordinal}`,
+      get shotId() {
+        if (ordinal < 62) reads.earlierCues++
+        return id
+      },
+      ordinal,
+      text: `台词 ${ordinal}`,
+      speakerAssetId: null,
+      emotion: null,
+      speed: null,
+      status: 'ready',
+      activeTakeId: null,
+    }))
+    p.cards = p.view.shots.map((shot) => shotCard(p.view, shot))
+    p.preview = { id: 's63', seq: 1 }
+    function Host() {
+      const [selected, setSelected] = useState<string[]>([])
+      return <StudioCut {...p} editing selected={selected} onSelect={setSelected} />
+    }
+    let frame: FrameRequestCallback | undefined
+    vi.spyOn(window, 'requestAnimationFrame').mockImplementation((cb) => {
+      frame = cb
+      return 1
+    })
+    render(<Host />)
+    const video = (await screen.findByLabelText('镜头视频')) as HTMLVideoElement
+    fireEvent.loadedMetadata(video)
+    const progress = slider()
+    reads.earlierCues = 0
+    reads.earlierThumbnails = 0
+    for (const time of [0.25, 0.5, 0.75]) {
+      video.currentTime = time
+      act(() => frame?.(performance.now() + time * 1000))
+      expect(progress.valueAsNumber).toBe(63 + time)
+    }
+    expect(screen.getAllByText('台词 63')).toHaveLength(2)
+    const staleFrame = frame
+    fireEvent.change(progress, { target: { value: '62' } })
+    const still = await screen.findByAltText('镜头静帧')
+    expect(still).toHaveAttribute('src', '/ticket/m62')
+    expect(video).not.toBeInTheDocument()
+    expect(video.pause).toHaveBeenCalled()
+    act(() => staleFrame?.(performance.now() + 1500))
+    expect(progress.valueAsNumber).toBe(62)
+    expect(screen.getAllByText('台词 63')).toHaveLength(1)
+    expect(reads).toEqual({ earlierCues: 0, earlierThumbnails: 0 })
+  })
+
+  test('refreshes both thumbnail and picture when a shot gets a replacement take', async () => {
+    const p = props()
+    const { rerender } = render(<StudioCut {...p} editing />)
+    const clip = button(/时间轴 .*准备/)
+    expect(await screen.findByAltText('镜头静帧')).toHaveAttribute('src', '/ticket/frame')
+    expect(clip.querySelector('img')).toHaveAttribute('src', '/ticket/frame')
+    const view = {
+      ...p.view,
+      shots: p.view.shots.map((s) => (s.id === 'a' ? { ...s, activeTakeId: 'retake' } : s)),
+      takes: [...p.view.takes, take('retake', 'shot_frame', 'a', 0)],
+    }
+    const cards = view.shots.map((s) => shotCard(view, s))
+    rerender(<StudioCut {...p} editing view={view} cards={cards} />)
+    expect(await screen.findByAltText('镜头静帧')).toHaveAttribute('src', '/ticket/retake')
+    expect(clip.querySelector('img')).toHaveAttribute('src', '/ticket/retake')
+  })
+
   test('empty view does not invent media or a playable timeline', () => {
     const p = props()
     render(<StudioCut {...p} cards={[]} view={{ ...p.view, shots: [], takes: [] }} />)
