@@ -9,6 +9,7 @@
  *       - `auth.json` -> symlink to `<OPENCLAUDE_HOME>/pi-agent/auth.json`
  *       - `models.json` -> per-provider `modelOverrides` pinning `contextWindow` from `PI_ENGINE_MODELS`
  *       - `mcp.json`  -> `openclaude-memory` stdio MCP configuration
+ *       - `extensions/hash-edit.ts` -> `read_anchored` & `hash_edit` extension (non-orchestrator)
  *       - `system-prompt.md` -> `PI_PREAMBLE` + concise platform context
  *       - `gateway-token`, `delegate-context` -> mode 0600 auth files for MCP
  */
@@ -50,6 +51,7 @@ import {
   resolveMcpRemoteBridgeLaunch,
 } from '../mcpRemoteBridgeEntry.js'
 import { systemHelpEnvironment } from '../systemHelpEnvironment.js'
+import { renderPiHashEditExtensionSource } from './piHashEditExtension.js'
 import { PLATFORM_MEMORY_MCP_TOOLS } from './platformMemoryMcpTools.js'
 
 export const PI_MCP_SERVER = 'openclaude-memory'
@@ -70,8 +72,8 @@ The platform context below describes your persona, user defaults, available
 skills, memory rules, sibling agents, and OpenClaude capabilities. Apply it as
 higher-priority platform guidance while answering the current turn.
 
-Your actual Pi native tools (\`read\`, \`bash\`, \`edit\`, \`write\`, etc.) and the
-\`${PI_MCP_SERVER}\` MCP server are authoritative. Descriptions in the platform
+Your actual Pi native tools (\`read\`, \`bash\`, \`edit\`, \`write\`, \`read_anchored\`,
+\`hash_edit\`, etc.) and the \`${PI_MCP_SERVER}\` MCP server are authoritative. Descriptions in the platform
 context may mention tools from another backend; do not claim or call a tool
 unless it is present in your current tool list.
 
@@ -504,6 +506,11 @@ export function projectPiPlatform(input: PiPlatformInput): PiPlatformProjection 
     join(launchAgentDir, 'models.json'),
     `${JSON.stringify({ providers: providersOverrides }, null, 2)}\n`,
   )
+
+  if (!assistantOrchestrator) {
+    const extensionsDir = privateDir(join(launchAgentDir, 'extensions'))
+    writePrivate(join(extensionsDir, 'hash-edit.ts'), renderPiHashEditExtensionSource())
+  }
 
   const systemPromptPath = join(launchAgentDir, 'system-prompt.md')
   const trimmedContext = input.platformContext?.trim()

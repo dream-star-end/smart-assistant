@@ -70,9 +70,14 @@ import {
 import type { PermissionDecision } from 'src/utils/permissions/PermissionResult.js'
 import { matchWildcardPattern } from 'src/utils/permissions/shellRuleMatching.js'
 import { readFileInRange } from 'src/utils/readFileInRange.js'
+import { semanticBoolean } from 'src/utils/semanticBoolean.js'
 import { semanticNumber } from 'src/utils/semanticNumber.js'
 import { jsonStringify } from 'src/utils/slowOperations.js'
 import { BASH_TOOL_NAME } from '../BashTool/toolName.js'
+import {
+  computeFileSnapshotHash,
+  formatAnchoredContent,
+} from '../FileEditTool/hashAnchor.js'
 import { getDefaultFileReadingLimits } from './limits.js'
 import {
   DESCRIPTION,
@@ -238,6 +243,9 @@ const inputSchema = lazySchema(() =>
       .describe(
         `Page range for PDF files (e.g., "1-5", "3", "10-20"). Only applicable to PDF files. Maximum ${PDF_MAX_PAGES_PER_READ} pages per request.`,
       ),
+    include_line_hashes: semanticBoolean(z.boolean().optional()).describe(
+      'When true, prefix text output with [snapshot_hash: <8hex>] and format lines as LINE#HASH\\t<content> for hash-anchored edits (default false, keeps standard cat -n format).',
+    ),
   }),
 )
 type InputSchema = ReturnType<typeof inputSchema>
@@ -264,6 +272,14 @@ const outputSchema = lazySchema(() => {
           .describe('Number of lines in the returned content'),
         startLine: z.number().describe('The starting line number'),
         totalLines: z.number().describe('Total number of lines in the file'),
+        snapshotHash: z
+          .string()
+          .optional()
+          .describe('8-char hex snapshot hash when include_line_hashes is true'),
+        includeLineHashes: z
+          .boolean()
+          .optional()
+          .describe('Whether output should be formatted with LINE#HASH anchors'),
       }),
     }),
     z.object({
@@ -509,7 +525,13 @@ export const FileReadTool = buildTool({
     return { result: true }
   },
   async call(
-    { file_path, offset = 1, limit = undefined, pages },
+    {
+      file_path,
+      offset = 1,
+      limit = undefined,
+      pages,
+      include_line_hashes = false,
+    },
     context,
     _canUseTool?,
     parentMessage?,
@@ -552,9 +574,10 @@ export const FileReadTool = buildTool({
       'tengu_read_dedup_killswitch',
       false,
     )
-    const existingState = dedupKillswitch
-      ? undefined
-      : readFileState.get(fullFilePath)
+    const existingState =
+      dedupKillswitch || include_line_hashes
+        ? undefined
+        : readFileState.get(fullFilePath)
     // Only dedup entries that came from a prior Read (offset is always set
     // by Read). Edit/Write store offset=undefined — their readFileState
     // entry reflects post-edit mtime, so deduping against it would wrongly
@@ -614,6 +637,7 @@ export const FileReadTool = buildTool({
         offset,
         limit,
         pages,
+        include_line_hashes,
         maxSizeBytes,
         maxTokens,
         readFileState,
@@ -637,6 +661,7 @@ export const FileReadTool = buildTool({
               offset,
               limit,
               pages,
+              include_line_hashes,
               maxSizeBytes,
               maxTokens,
               readFileState,
@@ -708,13 +733,32 @@ export const FileReadTool = buildTool({
         let content: string
 
         if (data.file.content) {
-          content = memoryFileFreshnessPrefix(data) + formatFileLines(data.file)
+          if (data.file.includeLineHashes) {
+            const effectiveStart =
+              data.file.startLine === 0 ? 1 : data.file.startLine
+            const reachedEof =
+              effectiveStart - 1 + data.file.numLines >= data.file.totalLines
+            content =
+              memoryFileFreshnessPrefix(data) +
+              formatAnchoredContent(data.file.content, {
+                startLine: effectiveStart,
+                snapshotHash: data.file.snapshotHash,
+                reachedEof,
+              })
+          } else {
+            content =
+              memoryFileFreshnessPrefix(data) + formatFileLines(data.file)
+          }
         } else {
           // Determine the appropriate warning message
-          content =
+          const warning =
             data.file.totalLines === 0
               ? '<system-reminder>Warning: the file exists but the contents are empty.</system-reminder>'
               : `<system-reminder>Warning: the file exists but is shorter than the provided offset (${data.file.startLine}). The file has ${data.file.totalLines} lines.</system-reminder>`
+          content =
+            data.file.includeLineHashes && data.file.snapshotHash
+              ? `[snapshot_hash: ${data.file.snapshotHash}]\n${warning}`
+              : warning
         }
 
         return {
@@ -818,6 +862,7 @@ async function callInner(
   offset: number,
   limit: number | undefined,
   pages: string | undefined,
+  includeLineHashes: boolean,
   maxSizeBytes: number,
   maxTokens: number,
   readFileState: ToolUseContext['readFileState'],
@@ -1052,6 +1097,10 @@ async function callInner(
     listener(resolvedFilePath, content)
   }
 
+  const snapshotHash = includeLineHashes
+    ? await computeFileSnapshotHash(resolvedFilePath)
+    : undefined
+
   const data = {
     type: 'text' as const,
     file: {
@@ -1060,6 +1109,10 @@ async function callInner(
       numLines: lineCount,
       startLine: offset,
       totalLines,
+      ...(includeLineHashes && {
+        snapshotHash,
+        includeLineHashes: true,
+      }),
     },
   }
   if (isAutoMemFile(fullFilePath)) {

@@ -17,7 +17,12 @@ type FileEditInput = z.infer<typeof FileEditTool.inputSchema>;
 
 const ideDiffSupport: IDEDiffSupport<FileEditInput> = {
   getConfig: (input: FileEditInput) =>
-    createSingleEditDiffConfig(input.file_path, input.old_string, input.new_string, input.replace_all),
+    createSingleEditDiffConfig(
+      input.file_path,
+      input.old_string ?? '',
+      input.new_string ?? '',
+      input.replace_all,
+    ),
   applyChanges: (input: FileEditInput, modifiedEdits: FileEdit[]) => {
     const firstEdit = modifiedEdits[0];
     if (firstEdit) {
@@ -38,7 +43,9 @@ export function FileEditPermissionRequest(props: PermissionRequestProps): React.
   };
 
   const parsed = parseInput(props.toolUseConfirm.input);
-  const { file_path, old_string, new_string, replace_all } = parsed;
+  const { file_path, replace_all } = parsed;
+  const old_string = parsed.old_string ?? '';
+  const new_string = parsed.new_string ?? '';
 
   return (
     <FilePermissionDialog

@@ -15,10 +15,11 @@ import type { ToolUseContext } from 'src/Tool.js'
 import { buildTool, type ToolDef } from 'src/Tool.js'
 import { getCwd } from 'src/utils/cwd.js'
 import { logForDebugging } from 'src/utils/debug.js'
-import { countLinesChanged } from 'src/utils/diff.js'
+import { countLinesChanged, getPatchFromContents } from 'src/utils/diff.js'
 import { isEnvTruthy } from 'src/utils/envUtils.js'
 import { isENOENT } from 'src/utils/errors.js'
 import {
+  convertLeadingTabsToSpaces,
   FILE_NOT_FOUND_CWD_NOTE,
   findSimilarFile,
   getFileModificationTime,
@@ -51,6 +52,15 @@ import {
   FILE_EDIT_TOOL_NAME,
   FILE_UNEXPECTEDLY_MODIFIED_ERROR,
 } from './constants.js'
+import {
+  computeSnapshotHash,
+  formatSnapshotMismatchError,
+  planAnchoredEdits,
+  type RelocatedEditInfo,
+  validateAnchoredEditShape,
+  verifySnapshotHash,
+  withFileWriteLock,
+} from './hashAnchor.js'
 import { getEditToolDescription } from './prompt.js'
 import {
   type FileEditInput,
@@ -103,7 +113,10 @@ export const FileEditTool = buildTool({
     return outputSchema()
   },
   toAutoClassifierInput(input) {
-    return `${input.file_path}: ${input.new_string}`
+    if (input.anchored_edits && input.anchored_edits.length > 0) {
+      return `${input.file_path}: ${input.anchored_edits.map(e => e.new_string).join('\n')}`
+    }
+    return `${input.file_path}: ${input.new_string ?? ''}`
   },
   getPath(input): string {
     return input.file_path
@@ -131,23 +144,69 @@ export const FileEditTool = buildTool({
   renderToolUseRejectedMessage,
   renderToolUseErrorMessage,
   async validateInput(input: FileEditInput, toolUseContext: ToolUseContext) {
-    const { file_path, old_string, new_string, replace_all = false } = input
+    const {
+      file_path,
+      old_string,
+      new_string,
+      replace_all = false,
+      expected_snapshot_hash,
+      anchored_edits,
+    } = input
     // Use expandPath for consistent path normalization (especially on Windows
     // where "/" vs "\" can cause readFileState lookup mismatches)
     const fullFilePath = expandPath(file_path)
 
-    // Reject edits to team memory files that introduce secrets
-    const secretError = checkTeamMemSecrets(fullFilePath, new_string)
-    if (secretError) {
-      return { result: false, message: secretError, errorCode: 0 }
-    }
-    if (old_string === new_string) {
-      return {
-        result: false,
-        behavior: 'ask',
-        message:
-          'No changes to make: old_string and new_string are exactly the same.',
-        errorCode: 1,
+    const hasAnchoredEdits = anchored_edits !== undefined
+    if (hasAnchoredEdits) {
+      if (old_string !== undefined || new_string !== undefined) {
+        return {
+          result: false,
+          behavior: 'ask',
+          message:
+            'Cannot specify both anchored_edits and old_string/new_string in the same Edit call. Use one mode or the other.',
+          errorCode: 10,
+        }
+      }
+      const shapeCheck = validateAnchoredEditShape(
+        anchored_edits,
+        expected_snapshot_hash,
+      )
+      if (!shapeCheck.ok) {
+        return {
+          result: false,
+          behavior: 'ask',
+          message: shapeCheck.message,
+          errorCode: 10,
+        }
+      }
+      const combinedNewString = anchored_edits.map(e => e.new_string).join('\n')
+      const secretError = checkTeamMemSecrets(fullFilePath, combinedNewString)
+      if (secretError) {
+        return { result: false, message: secretError, errorCode: 0 }
+      }
+    } else {
+      if (old_string === undefined || new_string === undefined) {
+        return {
+          result: false,
+          behavior: 'ask',
+          message:
+            'Either old_string and new_string, or anchored_edits, must be provided.',
+          errorCode: 10,
+        }
+      }
+      // Reject edits to team memory files that introduce secrets
+      const secretError = checkTeamMemSecrets(fullFilePath, new_string)
+      if (secretError) {
+        return { result: false, message: secretError, errorCode: 0 }
+      }
+      if (old_string === new_string) {
+        return {
+          result: false,
+          behavior: 'ask',
+          message:
+            'No changes to make: old_string and new_string are exactly the same.',
+          errorCode: 1,
+        }
       }
     }
 
@@ -230,8 +289,17 @@ export const FileEditTool = buildTool({
 
     // File doesn't exist
     if (fileContent === null) {
-      // Empty old_string on nonexistent file means new file creation — valid
-      if (old_string === '') {
+      // Empty old_string on nonexistent file means new file creation — valid (unless snapshot hash was requested)
+      if (!hasAnchoredEdits && old_string === '') {
+        if (expected_snapshot_hash !== undefined) {
+          return {
+            result: false,
+            behavior: 'ask',
+            message:
+              'File does not exist; expected_snapshot_hash cannot match a non-existent file.',
+            errorCode: 7,
+          }
+        }
         return { result: true }
       }
       // Try to find a similar file with a different extension
@@ -253,24 +321,6 @@ export const FileEditTool = buildTool({
       }
     }
 
-    // File exists with empty old_string — only valid if file is empty
-    if (old_string === '') {
-      // Only reject if the file has content (for file creation attempt)
-      if (fileContent.trim() !== '') {
-        return {
-          result: false,
-          behavior: 'ask',
-          message: 'Cannot create new file - file already exists.',
-          errorCode: 3,
-        }
-      }
-
-      // Empty file with empty old_string is valid - we're replacing empty with content
-      return {
-        result: true,
-      }
-    }
-
     if (fullFilePath.endsWith('.ipynb')) {
       return {
         result: false,
@@ -280,27 +330,106 @@ export const FileEditTool = buildTool({
       }
     }
 
-    const readTimestamp = toolUseContext.readFileState.get(fullFilePath)
+    // Anchored edits path: verify against latest disk content without requiring prior readFileState/mtime
+    if (hasAnchoredEdits && anchored_edits) {
+      const plan = planAnchoredEdits(fileContent, anchored_edits, {
+        expectedSnapshotHash: expected_snapshot_hash,
+      })
+      if (!plan.ok) {
+        return {
+          result: false,
+          behavior: 'ask',
+          message: plan.errorMessage,
+          errorCode: plan.errorCode,
+        }
+      }
+      const settingsValidationResult = validateInputForSettingsFileEdit(
+        fullFilePath,
+        fileContent,
+        () => plan.updatedContent,
+      )
+      if (settingsValidationResult !== null) {
+        return settingsValidationResult
+      }
+      return { result: true }
+    }
 
-    // Check if file exists and get its last modified time
-    if (readTimestamp) {
-      const lastWriteTime = getFileModificationTime(fullFilePath)
-      if (lastWriteTime > readTimestamp.timestamp) {
-        // Timestamp indicates modification, but on Windows timestamps can change
-        // without content changes (cloud sync, antivirus, etc.). For full reads,
-        // compare content as a fallback to avoid false positives.
-        const isFullRead =
-          readTimestamp.offset === undefined &&
-          readTimestamp.limit === undefined
-        if (isFullRead && fileContent === readTimestamp.content) {
-          // Content unchanged, safe to proceed
-        } else {
+    // Classic old_string/new_string path (validated non-undefined above)
+    const classicOldString = old_string!
+    const classicNewString = new_string!
+
+    // File exists with empty old_string — only valid if file is empty
+    if (classicOldString === '') {
+      // Only reject if the file has content (for file creation attempt)
+      if (fileContent.trim() !== '') {
+        return {
+          result: false,
+          behavior: 'ask',
+          message: 'Cannot create new file - file already exists.',
+          errorCode: 3,
+        }
+      }
+      if (expected_snapshot_hash !== undefined) {
+        const snapCheck = verifySnapshotHash(
+          fileContent,
+          expected_snapshot_hash,
+        )
+        if (!snapCheck.ok) {
           return {
             result: false,
             behavior: 'ask',
-            message:
-              'File has been modified since read, either by the user or by a linter. Read it again before attempting to write it.',
+            message: formatSnapshotMismatchError(
+              fileContent,
+              expected_snapshot_hash,
+            ),
             errorCode: 7,
+          }
+        }
+      }
+
+      // Empty file with empty old_string is valid - we're replacing empty with content
+      return {
+        result: true,
+      }
+    }
+
+    if (expected_snapshot_hash !== undefined) {
+      const snapCheck = verifySnapshotHash(fileContent, expected_snapshot_hash)
+      if (!snapCheck.ok) {
+        return {
+          result: false,
+          behavior: 'ask',
+          message: formatSnapshotMismatchError(
+            fileContent,
+            expected_snapshot_hash,
+            { hintText: classicOldString },
+          ),
+          errorCode: 7,
+        }
+      }
+    } else {
+      const readTimestamp = toolUseContext.readFileState.get(fullFilePath)
+
+      // Check if file exists and get its last modified time
+      if (readTimestamp) {
+        const lastWriteTime = getFileModificationTime(fullFilePath)
+        if (lastWriteTime > readTimestamp.timestamp) {
+          // Timestamp indicates modification, but on Windows timestamps can change
+          // without content changes (cloud sync, antivirus, etc.). For full reads,
+          // compare content as a fallback to avoid false positives.
+          const isFullRead =
+            readTimestamp.offset === undefined &&
+            readTimestamp.limit === undefined
+          if (isFullRead && fileContent === readTimestamp.content) {
+            // Content unchanged, safe to proceed
+          } else {
+            return {
+              result: false,
+              behavior: 'ask',
+              message:
+                'File has been modified since read, either by the user or by a linter. Read it again before attempting to write it.',
+              errorCode: 7,
+            }
           }
         }
       }
@@ -309,12 +438,12 @@ export const FileEditTool = buildTool({
     const file = fileContent
 
     // Use findActualString to find exact match
-    const actualOldString = findActualString(file, old_string)
+    const actualOldString = findActualString(file, classicOldString)
     if (!actualOldString) {
       return {
         result: false,
         behavior: 'ask',
-        message: `String to replace not found in file.\nString: ${old_string}`,
+        message: `String to replace not found in file.\nString: ${classicOldString}`,
         meta: {
           isFilePathAbsolute: String(isAbsolute(file_path)),
         },
@@ -329,7 +458,7 @@ export const FileEditTool = buildTool({
       return {
         result: false,
         behavior: 'ask',
-        message: `Found ${matches} matches of the string to replace, but replace_all is false. To replace all occurrences, set replace_all to true. To replace only one occurrence, please provide more context to uniquely identify the instance.\nString: ${old_string}`,
+        message: `Found ${matches} matches of the string to replace, but replace_all is false. To replace all occurrences, set replace_all to true. To replace only one occurrence, please provide more context to uniquely identify the instance.\nString: ${classicOldString}`,
         meta: {
           isFilePathAbsolute: String(isAbsolute(file_path)),
           actualOldString,
@@ -345,8 +474,8 @@ export const FileEditTool = buildTool({
       () => {
         // Simulate the edit to get the final content using the exact same logic as the tool
         return replace_all
-          ? file.replaceAll(actualOldString, new_string)
-          : file.replace(actualOldString, new_string)
+          ? file.replaceAll(actualOldString, classicNewString)
+          : file.replace(actualOldString, classicNewString)
       },
     )
 
@@ -357,13 +486,25 @@ export const FileEditTool = buildTool({
     return { result: true, meta: { actualOldString } }
   },
   inputsEquivalent(input1, input2) {
+    if (input1.file_path !== input2.file_path) {
+      return false
+    }
+    if (input1.expected_snapshot_hash !== input2.expected_snapshot_hash) {
+      return false
+    }
+    if (input1.anchored_edits !== undefined || input2.anchored_edits !== undefined) {
+      return (
+        JSON.stringify(input1.anchored_edits) ===
+        JSON.stringify(input2.anchored_edits)
+      )
+    }
     return areFileEditsInputsEquivalent(
       {
         file_path: input1.file_path,
         edits: [
           {
-            old_string: input1.old_string,
-            new_string: input1.new_string,
+            old_string: input1.old_string ?? '',
+            new_string: input1.new_string ?? '',
             replace_all: input1.replace_all ?? false,
           },
         ],
@@ -372,8 +513,8 @@ export const FileEditTool = buildTool({
         file_path: input2.file_path,
         edits: [
           {
-            old_string: input2.old_string,
-            new_string: input2.new_string,
+            old_string: input2.old_string ?? '',
+            new_string: input2.new_string ?? '',
             replace_all: input2.replace_all ?? false,
           },
         ],
@@ -391,7 +532,15 @@ export const FileEditTool = buildTool({
     _,
     parentMessage,
   ) {
-    const { file_path, old_string, new_string, replace_all = false } = input
+    const {
+      file_path,
+      old_string,
+      new_string,
+      replace_all = false,
+      expected_snapshot_hash,
+      anchored_edits,
+    } = input
+    const isAnchoredMode = anchored_edits !== undefined
 
     // 1. Get current state
     const fs = getFsImplementation()
@@ -435,49 +584,152 @@ export const FileEditTool = buildTool({
       )
     }
 
-    // 2. Load current state and confirm no changes since last read
-    // Please avoid async operations between here and writing to disk to preserve atomicity
+    // 2-6. Protect the entire read-verify-patch-write-state critical section
+    // with an in-process queue + cross-process flock so concurrent processes
+    // cannot lose writes.
     const {
-      content: originalFileContents,
-      fileExists,
-      encoding,
-      lineEndings: endings,
-    } = readFileForEdit(absoluteFilePath)
+      originalFileContents,
+      updatedFile,
+      patch,
+      actualOldString,
+      effectiveNewString,
+      snapshotHash,
+      relocatedEdits,
+    } = await withFileWriteLock(absoluteFilePath, () => {
+      const {
+        content: diskContents,
+        fileExists,
+        encoding,
+        lineEndings: endings,
+      } = readFileForEdit(absoluteFilePath)
 
-    if (fileExists) {
-      const lastWriteTime = getFileModificationTime(absoluteFilePath)
-      const lastRead = readFileState.get(absoluteFilePath)
-      if (!lastRead || lastWriteTime > lastRead.timestamp) {
-        // Timestamp indicates modification, but on Windows timestamps can change
-        // without content changes (cloud sync, antivirus, etc.). For full reads,
-        // compare content as a fallback to avoid false positives.
-        const isFullRead =
-          lastRead &&
-          lastRead.offset === undefined &&
-          lastRead.limit === undefined
-        const contentUnchanged =
-          isFullRead && originalFileContents === lastRead.content
-        if (!contentUnchanged) {
-          throw new Error(FILE_UNEXPECTEDLY_MODIFIED_ERROR)
+      if (isAnchoredMode && anchored_edits) {
+        if (!fileExists) {
+          throw new Error(`File does not exist: ${file_path}`)
+        }
+        const plan = planAnchoredEdits(diskContents, anchored_edits, {
+          expectedSnapshotHash: expected_snapshot_hash,
+        })
+        if (!plan.ok) {
+          throw new Error(plan.errorMessage)
+        }
+        const computedPatch = getPatchFromContents({
+          filePath: absoluteFilePath,
+          oldContent: convertLeadingTabsToSpaces(diskContents),
+          newContent: convertLeadingTabsToSpaces(plan.updatedContent),
+        })
+        if (plan.updatedContent !== diskContents) {
+          writeTextContent(
+            absoluteFilePath,
+            plan.updatedContent,
+            encoding,
+            endings,
+          )
+        }
+        readFileState.set(absoluteFilePath, {
+          content: plan.updatedContent,
+          timestamp: getFileModificationTime(absoluteFilePath),
+          offset: undefined,
+          limit: undefined,
+        })
+        return {
+          originalFileContents: diskContents,
+          updatedFile: plan.updatedContent,
+          patch: computedPatch,
+          actualOldString: plan.replacedSnippet,
+          effectiveNewString: plan.replacementSnippet,
+          snapshotHash: plan.newSnapshotHash,
+          relocatedEdits:
+            plan.relocatedEdits.length > 0
+              ? plan.relocatedEdits
+              : (undefined as RelocatedEditInfo[] | undefined),
         }
       }
-    }
 
-    // 3. Find the exact string in file content
-    const actualOldString =
-      findActualString(originalFileContents, old_string) || old_string
+      if (old_string === undefined || new_string === undefined) {
+        throw new Error(
+          'Either old_string and new_string, or anchored_edits, must be provided.',
+        )
+      }
 
-    // 4. Generate patch
-    const { patch, updatedFile } = getPatchForEdit({
-      filePath: absoluteFilePath,
-      fileContents: originalFileContents,
-      oldString: actualOldString,
-      newString: new_string,
-      replaceAll: replace_all,
+      if (fileExists) {
+        if (expected_snapshot_hash !== undefined) {
+          const snapCheck = verifySnapshotHash(
+            diskContents,
+            expected_snapshot_hash,
+          )
+          if (!snapCheck.ok) {
+            throw new Error(
+              formatSnapshotMismatchError(
+                diskContents,
+                expected_snapshot_hash,
+                { hintText: old_string },
+              ),
+            )
+          }
+        } else {
+          const lastWriteTime = getFileModificationTime(absoluteFilePath)
+          const lastRead = readFileState.get(absoluteFilePath)
+          if (!lastRead || lastWriteTime > lastRead.timestamp) {
+            // Timestamp indicates modification, but on Windows timestamps can change
+            // without content changes (cloud sync, antivirus, etc.). For full reads,
+            // compare content as a fallback to avoid false positives.
+            const isFullRead =
+              lastRead &&
+              lastRead.offset === undefined &&
+              lastRead.limit === undefined
+            const contentUnchanged =
+              isFullRead && diskContents === lastRead.content
+            if (!contentUnchanged) {
+              throw new Error(FILE_UNEXPECTEDLY_MODIFIED_ERROR)
+            }
+          }
+        }
+      } else if (expected_snapshot_hash !== undefined) {
+        throw new Error(
+          'File does not exist; expected_snapshot_hash cannot match a non-existent file.',
+        )
+      }
+
+      // 3. Find the exact string in file content
+      const matchedOldString =
+        findActualString(diskContents, old_string) || old_string
+
+      // 4. Generate patch
+      const { patch: computedPatch, updatedFile: nextContent } = getPatchForEdit(
+        {
+          filePath: absoluteFilePath,
+          fileContents: diskContents,
+          oldString: matchedOldString,
+          newString: new_string,
+          replaceAll: replace_all,
+        },
+      )
+
+      // 5. Write to disk
+      writeTextContent(absoluteFilePath, nextContent, encoding, endings)
+
+      // 6. Update read timestamp, to invalidate stale writes
+      readFileState.set(absoluteFilePath, {
+        content: nextContent,
+        timestamp: getFileModificationTime(absoluteFilePath),
+        offset: undefined,
+        limit: undefined,
+      })
+
+      return {
+        originalFileContents: diskContents,
+        updatedFile: nextContent,
+        patch: computedPatch,
+        actualOldString: matchedOldString,
+        effectiveNewString: new_string,
+        snapshotHash:
+          expected_snapshot_hash !== undefined
+            ? computeSnapshotHash(nextContent)
+            : undefined,
+        relocatedEdits: undefined as RelocatedEditInfo[] | undefined,
+      }
     })
-
-    // 5. Write to disk
-    writeTextContent(absoluteFilePath, updatedFile, encoding, endings)
 
     // Notify LSP servers about file modification (didChange) and save (didSave)
     const lspManager = getLspServerManager()
@@ -505,14 +757,6 @@ export const FileEditTool = buildTool({
     // Notify VSCode about the file change for diff view
     notifyVscodeFileUpdated(absoluteFilePath, originalFileContents, updatedFile)
 
-    // 6. Update read timestamp, to invalidate stale writes
-    readFileState.set(absoluteFilePath, {
-      content: updatedFile,
-      timestamp: getFileModificationTime(absoluteFilePath),
-      offset: undefined,
-      limit: undefined,
-    })
-
     // 7. Log events
     if (absoluteFilePath.endsWith(`${sep}CLAUDE.md`)) {
       logEvent('tengu_write_claudemd', {})
@@ -526,8 +770,8 @@ export const FileEditTool = buildTool({
     })
 
     logEvent('tengu_edit_string_lengths', {
-      oldStringBytes: Buffer.byteLength(old_string, 'utf8'),
-      newStringBytes: Buffer.byteLength(new_string, 'utf8'),
+      oldStringBytes: Buffer.byteLength(actualOldString, 'utf8'),
+      newStringBytes: Buffer.byteLength(effectiveNewString, 'utf8'),
       replaceAll: replace_all,
     })
 
@@ -547,38 +791,51 @@ export const FileEditTool = buildTool({
     }
 
     // 8. Yield result
-    const data = {
+    const data: FileEditOutput = {
       filePath: file_path,
       oldString: actualOldString,
-      newString: new_string,
+      newString: effectiveNewString,
       originalFile: originalFileContents,
       structuredPatch: patch,
       userModified: userModified ?? false,
       replaceAll: replace_all,
       ...(gitDiff && { gitDiff }),
+      ...(snapshotHash !== undefined && { snapshotHash }),
+      ...(relocatedEdits && relocatedEdits.length > 0 && { relocatedEdits }),
     }
     return {
       data,
     }
   },
   mapToolResultToToolResultBlockParam(data: FileEditOutput, toolUseID) {
-    const { filePath, userModified, replaceAll } = data
+    const { filePath, userModified, replaceAll, snapshotHash, relocatedEdits } =
+      data
     const modifiedNote = userModified
       ? '.  The user modified your proposed changes before accepting them. '
       : ''
 
-    if (replaceAll) {
-      return {
-        tool_use_id: toolUseID,
-        type: 'tool_result',
-        content: `The file ${filePath} has been updated${modifiedNote}. All occurrences were successfully replaced.`,
-      }
+    let text = replaceAll
+      ? `The file ${filePath} has been updated${modifiedNote}. All occurrences were successfully replaced.`
+      : `The file ${filePath} has been updated successfully${modifiedNote}.`
+
+    if (relocatedEdits && relocatedEdits.length > 0) {
+      const summary = relocatedEdits
+        .map(
+          r =>
+            `${r.originalStartLine}->${r.resolvedStartLine} (${r.lineDelta >= 0 ? `+${r.lineDelta}` : String(r.lineDelta)})`,
+        )
+        .join(', ')
+      text += ` Auto-relocated ${relocatedEdits.length} drifted anchor(s): ${summary}.`
+    }
+
+    if (snapshotHash !== undefined) {
+      text += `\n[snapshot_hash: ${snapshotHash}]`
     }
 
     return {
       tool_use_id: toolUseID,
       type: 'tool_result',
-      content: `The file ${filePath} has been updated successfully${modifiedNote}.`,
+      content: text,
     }
   },
 } satisfies ToolDef<ReturnType<typeof inputSchema>, FileEditOutput>)

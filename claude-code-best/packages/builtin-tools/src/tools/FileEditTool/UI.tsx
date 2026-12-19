@@ -30,6 +30,7 @@ export function userFacingName(
         new_string: string;
         replace_all: boolean;
         edits: unknown[];
+        anchored_edits: unknown[];
       }>
     | undefined,
 ): string {
@@ -40,7 +41,7 @@ export function userFacingName(
     return 'Updated plan';
   }
   // Hashline edits always modify an existing file (line-ref based)
-  if (input.edits != null) {
+  if (input.edits != null || input.anchored_edits != null) {
     return 'Update';
   }
   if (input.old_string === '') {
@@ -107,6 +108,7 @@ export function renderToolUseRejectedMessage(
     new_string?: string;
     replace_all?: boolean;
     edits?: unknown[];
+    anchored_edits?: unknown[];
   },
   options: {
     columns: number;
@@ -124,8 +126,11 @@ export function renderToolUseRejectedMessage(
   const newString = input.new_string ?? '';
   const replaceAll = input.replace_all ?? false;
 
-  // Defensive: if input has an unexpected shape, show a simple rejection message
-  if ('edits' in input && input.edits != null) {
+  // Defensive: if input uses line-anchored or multi-edit shape, show a simple rejection message
+  if (
+    ('edits' in input && input.edits != null) ||
+    ('anchored_edits' in input && input.anchored_edits != null)
+  ) {
     return (
       <FileEditToolUseRejectedMessage file_path={filePath} operation="update" firstLine={null} verbose={verbose} />
     );
