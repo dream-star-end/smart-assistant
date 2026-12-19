@@ -23,6 +23,7 @@ import {
   type TurnReceiptV5,
 } from '@openclaude/protocol'
 import { shouldAutoPromoteHeadlessDispatch } from '@openclaude/protocol/collaboration'
+import { type AgentProcessState, LeaseEpoch, ProcessId } from '@openclaude/protocol/ocp'
 import {
   assertRemotePoolBinding,
   remotePoolBackendOf,
@@ -37,6 +38,7 @@ import {
   enforceRemoteNativeModelAuthority,
 } from '../http/proxy/modelAuthorityGate.js'
 import type { Logger } from '../logging/logger.js'
+import { emitRuntimeProcessTransition } from '../observability/runtimeEventBus.js'
 import { readConcurrentReceipt, withinForegroundAck } from './remoteExecutionReceipt.js'
 import { computeCost } from './calculator.js'
 import { parseBillingPricing, serializeBillingPricing } from './persistedBillingPricing.js'
@@ -608,6 +610,134 @@ async function runTerminalReceiptSettlement(params: {
   return { state: 'pending', execution: { requestId: c.requestId, receiptDigest: receipt.receiptDigest } }
 }
 
+type HeadlessOcpTransitionEvent = Parameters<typeof emitRuntimeProcessTransition>[0]
+
+interface OcpLockedProcessRow {
+  state: AgentProcessState
+  lease_epoch: string
+  step_seq: string
+  event_seq: string
+  deadline_at: Date | string | null
+}
+
+async function advanceHeadlessOcpRow(
+  client: Pick<Pool, 'query'>,
+  cur: OcpLockedProcessRow,
+  input: { dispatchId: string; targetEpoch: string; containerId: number | null },
+): Promise<HeadlessOcpTransitionEvent | null> {
+  if (cur.state === 'COMPLETED' || cur.state === 'FAILED' || cur.state === 'CANCELLED') return null
+  if (BigInt(input.targetEpoch) < BigInt(cur.lease_epoch)) return null
+  if (cur.deadline_at && !(new Date(cur.deadline_at) > new Date())) return null
+  let leaseEpoch = cur.lease_epoch
+  let stepSeq = BigInt(cur.step_seq)
+  let eventSeq = BigInt(cur.event_seq)
+  if (BigInt(input.targetEpoch) > BigInt(leaseEpoch)) {
+    const took = await client.query(
+      `/* ocp02:headless-accepted-takeover */
+       WITH changed AS (
+         UPDATE ocp_agent_processes
+            SET lease_epoch = $3::bigint, step_seq = step_seq + 1, event_seq = event_seq + 1
+          WHERE process_id = $1 AND lease_epoch = $2::bigint AND step_seq = $4::bigint AND event_seq = $5::bigint
+         RETURNING process_id, root_task_id, lease_epoch, step_seq, event_seq, state
+       ), uncertain AS (
+         UPDATE ocp_effect_intents AS e SET status = 'UNKNOWN'
+           FROM changed AS c WHERE e.process_id = c.process_id AND e.status = 'INTENT'
+       )
+       INSERT INTO ocp_step_journal (process_id, root_task_id, lease_epoch, step_seq, event_seq, state)
+         SELECT process_id, root_task_id, lease_epoch, step_seq, event_seq, state FROM changed
+       RETURNING process_id`,
+      [input.dispatchId, leaseEpoch, input.targetEpoch, stepSeq.toString(), eventSeq.toString()],
+    )
+    if (took.rows.length !== 1) return null
+    leaseEpoch = input.targetEpoch
+    stepSeq += 1n
+    eventSeq += 1n
+  }
+  if (cur.state === 'RUNNING') return null
+  const moved = await client.query(
+    `/* ocp02:headless-accepted-transition */
+     WITH changed AS (
+       UPDATE ocp_agent_processes
+          SET state = 'RUNNING', step_seq = step_seq + 1, event_seq = event_seq + 1
+        WHERE process_id = $1 AND lease_epoch = $2::bigint AND step_seq = $3::bigint AND event_seq = $4::bigint
+       RETURNING process_id, root_task_id, lease_epoch, step_seq, event_seq, state
+     )
+     INSERT INTO ocp_step_journal (process_id, root_task_id, lease_epoch, step_seq, event_seq, state)
+       SELECT process_id, root_task_id, lease_epoch, step_seq, event_seq, state FROM changed
+     RETURNING process_id`,
+    [input.dispatchId, leaseEpoch, stepSeq.toString(), eventSeq.toString()],
+  )
+  if (moved.rows.length !== 1) return null
+  return {
+    processId: ProcessId(input.dispatchId),
+    fromState: cur.state,
+    toState: 'RUNNING',
+    leaseEpoch: LeaseEpoch(leaseEpoch),
+    reason: input.containerId != null ? `accepted:container=${input.containerId}` : 'accepted',
+  }
+}
+
+export async function syncHeadlessOcpAcceptedInTx(
+  client: Pick<Pool, 'query'>,
+  input: { dispatchId: string; leaseEpoch: number; containerId?: number | null; log: Logger },
+): Promise<HeadlessOcpTransitionEvent | null> {
+  const targetEpoch = String(
+    Number.isFinite(input.leaseEpoch) ? Math.max(1, Math.trunc(input.leaseEpoch)) : 1,
+  )
+  const containerId = input.containerId != null && Number.isFinite(input.containerId) ? input.containerId : null
+  let hasSavepoint = false
+  try {
+    try {
+      await client.query('SAVEPOINT ocp02_lifecycle')
+      hasSavepoint = true
+    } catch (spErr) {
+      const code = (spErr as { code?: string } | null)?.code
+      if (code && code !== '25P01' && code !== '42601') throw spErr
+    }
+    const cur = (
+      await client.query<OcpLockedProcessRow>(
+        `/* ocp02:headless-accepted-lock */
+         SELECT state, lease_epoch::text, step_seq::text, event_seq::text, deadline_at
+           FROM ocp_agent_processes WHERE process_id = $1 FOR UPDATE`,
+        [input.dispatchId],
+      )
+    ).rows[0]
+    const ev = cur ? await advanceHeadlessOcpRow(client, cur, { dispatchId: input.dispatchId, targetEpoch, containerId }) : null
+    if (hasSavepoint) await client.query('RELEASE SAVEPOINT ocp02_lifecycle').catch(() => undefined)
+    return ev
+  } catch (err) {
+    if (hasSavepoint) {
+      await client.query('ROLLBACK TO SAVEPOINT ocp02_lifecycle').catch(() => undefined)
+      await client.query('RELEASE SAVEPOINT ocp02_lifecycle').catch(() => undefined)
+    }
+    input.log.warn('ocp process headless accepted hook degraded', {
+      dispatchId: input.dispatchId,
+      err: err instanceof Error ? err.message : String(err),
+    })
+    return null
+  }
+}
+
+function maybeSyncHeadlessOcpAccepted(
+  client: Pick<Pool, 'query'>,
+  promote: boolean,
+  selected: { dispatch_id: string; status?: string; lease_epoch?: string | number },
+  containerDbId: string,
+  log: Logger,
+): Promise<HeadlessOcpTransitionEvent | null> {
+  if (!promote || selected.status !== 'admitted') return Promise.resolve(null)
+  return syncHeadlessOcpAcceptedInTx(client, {
+    dispatchId: selected.dispatch_id,
+    leaseEpoch: Number(selected.lease_epoch ?? 1),
+    containerId: Number(containerDbId),
+    log,
+  })
+}
+
+function emitHeadlessOcpAccepted(ev: HeadlessOcpTransitionEvent | null): void {
+  if (ev) emitRuntimeProcessTransition(ev)
+}
+
 export function createRemoteDriverTurnFinance(
   deps: RemoteDriverTurnFinanceDeps,
   fixtures: RemoteDriverFinanceFixtures = {},
@@ -692,16 +822,8 @@ export function createRemoteDriverTurnFinance(
         need(pricing)
 
         const client = await deps.pool.connect()
-        let dispatch: {
-          dispatch_id: string
-          attempt_no: number
-          session_id: string
-          owner_id?: string | null
-          client_message_id?: string | null
-          shutdown_ctx?: unknown
-          turn_key: string | null
-          authority_turn_key: string | null
-        }
+        let dispatch: { dispatch_id: string; attempt_no: number; session_id: string; owner_id?: string | null; client_message_id?: string | null; shutdown_ctx?: unknown; status?: string; lease_epoch?: string | number; turn_key: string | null; authority_turn_key: string | null }
+        let acceptedOcpEvent: HeadlessOcpTransitionEvent | null = null
         try {
           await client.query('BEGIN')
           await client.query(
@@ -734,7 +856,7 @@ export function createRemoteDriverTurnFinance(
             await client.query<typeof dispatch>(
               `/* remote-driver-v4:dispatch */
                SELECT d.dispatch_id::text, d.attempt_no, d.session_id, d.owner_id,
-                      d.client_message_id, d.shutdown_ctx,
+                      d.client_message_id, d.shutdown_ctx, d.status, d.lease_epoch::text,
                       d.turn_key, atd.turn_key AS authority_turn_key
                  FROM authority_turn_dispatches atd
                  JOIN turn_dispatches d ON d.dispatch_id = atd.dispatch_id
@@ -810,7 +932,9 @@ export function createRemoteDriverTurnFinance(
             ],
           )
           need(bound.rowCount === 1, 'REMOTE_DISPATCH_TURN_KEY_CONFLICT')
+          acceptedOcpEvent = await maybeSyncHeadlessOcpAccepted(client, promoteHeadlessToAccepted, selected, scope.containerDbId, deps.log)
           await client.query('COMMIT')
+          emitHeadlessOcpAccepted(acceptedOcpEvent)
           dispatch = selected
         } catch (err) {
           await client.query('ROLLBACK').catch(() => {})

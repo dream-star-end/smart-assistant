@@ -38,6 +38,7 @@ import {
   isRemoteCarrierFault,
   markContainerCrashFenced,
 } from './containerStopFence.js'
+import { reconcileStaleOcpProcesses } from './ocpProcessLifecycleHook.js'
 import {
   type DispatchPersistBacklogProbe,
   hasRegisteredDispatchPersistBacklog,
@@ -1906,6 +1907,7 @@ export interface StartTurnDispatchReconcilerOptions extends TurnDispatchReconcil
   /** Test seam; production pauses refused forwarded recovery jobs each tick. */
   pauseRefusedRecoveryJobs?: (pool: Pool) => Promise<number>
   closeRefusedRecoveryChains?: (pool: Pool) => Promise<number>
+  reconcileStaleOcpProcesses?: (pool: Pool) => Promise<unknown>
   intervalMs?: number
   runOnStart?: boolean
   onError?: (err: unknown) => void
@@ -1979,6 +1981,7 @@ export function startTurnDispatchReconciler(
       if (opts.closeRefusedRecoveryChains) {
         await opts.closeRefusedRecoveryChains(opts.pool).catch(onError)
       }
+      await (opts.reconcileStaleOcpProcesses ?? ((p) => reconcileStaleOcpProcesses(p, { limit: 100 })))(opts.pool).catch(onError)
       return result
     } catch (err) {
       onError(err)

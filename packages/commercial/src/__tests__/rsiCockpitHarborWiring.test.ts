@@ -134,3 +134,104 @@ test('buildRsiCockpitOverview loads cross-process persisted Harbor runs from dis
   // Ensure existing real JSON is still covered above
   assert.equal(typeof readFileSync(indexPath, 'utf8'), 'string')
 })
+
+test('buildRsiCockpitOverview hydrates persisted Harbor Pareto report from disk with 0 extra SQL and exposes 9/10 tunable knobs', async (t) => {
+  resetRsiHarborHistoryForTest()
+  t.after(resetRsiHarborHistoryForTest)
+
+  const tmpDir = mkdtempSync(path.join(tmpdir(), 'rsi-cockpit-hydrate-'))
+  t.after(() => rmSync(tmpDir, { recursive: true, force: true }))
+
+  // Persist a Harbor tick with real incidents and auto-synthesized 5 knob candidates
+  const persistedTick = await runRsiHarborTick(
+    {
+      artifactDir: tmpDir,
+      now: () => '2026-12-19T06:00:00.000Z',
+      incidentProvider: () => [
+        {
+          surface: 'chat_timeline',
+          stage: 'visible_fallback',
+          code: 'TIMELINE_BLANK_VIEWPORT',
+          outcome: 'abandoned',
+          reason: 'silent_no_progress',
+          occurrences: 12,
+          avgLatencyMs: 1450,
+          lastSeenAt: '2026-12-19T05:45:00.000Z',
+        },
+        {
+          surface: 'turn_dispatch',
+          stage: 'terminal',
+          code: 'RUNNER_CRASHED',
+          outcome: 'crashed',
+          reason: 'container_oom',
+          occurrences: 19,
+          avgLatencyMs: 2100,
+          lastSeenAt: '2026-12-19T05:50:00.000Z',
+        },
+      ],
+    },
+    {
+      dryRun: false,
+      runId: 'timer-synthesized-tick-01',
+      baselineLatencyMs: 1350,
+      totalTasks: 480,
+    },
+  )
+  assert.equal(persistedTick.persisted, true)
+  assert.equal(persistedTick.summary.candidateCount, 5)
+  assert.ok(persistedTick.summary.frontierCount >= 1)
+  assert.ok(persistedTick.summary.dominatedCount >= 1)
+  assert.equal(persistedTick.summary.disqualifiedCount, 0)
+  assert.ok(persistedTick.summary.recommendedId)
+
+  // Simulate separate Master process (empty in-memory ring) and count exact SQL statements
+  resetRsiHarborHistoryForTest()
+  const sqlCalls: string[] = []
+  const countingPool = {
+    query: async (sql: string) => {
+      sqlCalls.push(sql)
+      return fakePool.query(sql)
+    },
+  }
+
+  const overview = await buildRsiCockpitOverview(countingPool, {
+    windowDays: 7,
+    commitSha: '17276ddfb4e3',
+    harborArtifactDir: tmpDir,
+  })
+
+  // Must strictly obey the 2-SELECT no-JOIN redline
+  assert.equal(sqlCalls.length, 2)
+  for (const sql of sqlCalls) {
+    assert.match(sql, /^SELECT /)
+    assert.doesNotMatch(sql, /\bjoin\b/i)
+  }
+
+  // Hydrated Pareto frontier from disk ArtifactStore
+  assert.equal(overview.pareto.source, 'harbor_artifacts')
+  assert.ok(overview.pareto.frontier.length >= 1)
+  assert.ok(overview.pareto.dominated.length >= 1)
+  assert.equal(overview.pareto.disqualified.length, 0)
+  assert.equal(overview.pareto.recommendedId, persistedTick.summary.recommendedId)
+  assert.equal(overview.harborHistory?.timerBacked, true)
+  assert.equal(overview.harborHistory?.latest?.runId, 'timer-synthesized-tick-01')
+
+  // Default LimitRegistry exposes full 10 Harbor+Kernel knobs (9 tunable / 10 total)
+  assert.equal(overview.tunableKnobs.length, 10)
+  assert.equal(overview.tunableKnobs.filter((k) => k.tunable).length, 9)
+  assert.equal(
+    overview.tunableKnobs.find((k) => k.id === 'kernel.rollback.warm_slot_retention')?.tunable,
+    false,
+  )
+
+  // Tampered persisted artifact fails closed to no_harbor_runs without throwing
+  const digestHex = persistedTick.artifactDigest.slice('sha256:'.length)
+  writeFileSync(path.join(tmpDir, digestHex.slice(0, 2), digestHex), '{"corrupted":true}', 'utf8')
+  const degradedOverview = await buildRsiCockpitOverview(fakePool, {
+    windowDays: 7,
+    commitSha: '17276ddfb4e3',
+    harborArtifactDir: tmpDir,
+  })
+  assert.equal(degradedOverview.pareto.source, 'no_harbor_runs')
+  assert.deepEqual(degradedOverview.pareto.frontier, [])
+})

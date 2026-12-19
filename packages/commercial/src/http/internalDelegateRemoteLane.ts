@@ -43,7 +43,8 @@ import {
   resolveExecutionSpan,
   stampDispatchExecutionSpan,
 } from '../dispatch/executionSpanRegistry.js'
-import { admitDispatchTx } from '../dispatch/turnDispatchStore.js'
+import { dispatchOcpLifecycle, recordOcpDispatchTerminal } from '../dispatch/ocpProcessLifecycleHook.js'
+import { type Queryable, admitDispatchTx } from '../dispatch/turnDispatchStore.js'
 import type { assertFlavorIdentity } from '../flavor/assertFlavor.js'
 import { getRuntimeChannel } from '../runtimeChannel.js'
 import type { AuthoritySigner } from '../ws/authoritySigner.js'
@@ -149,7 +150,7 @@ function statusForError(code: string): number {
  *   - `'updated'`: dispatch transitioned cleanly to terminal.
  */
 async function terminateOwnedDispatch(
-  pool: Pick<Pool, 'query'>,
+  pool: Queryable,
   args: {
     dispatchId: string
     userId: number
@@ -219,7 +220,15 @@ async function terminateOwnedDispatch(
       clientNotified,
     ],
   )
-  return { status: (result.rowCount ?? 0) > 0 ? 'updated' : 'already_terminal' }
+  if ((result.rowCount ?? 0) > 0) {
+    await dispatchOcpLifecycle(pool, args.dispatchId, () =>
+      recordOcpDispatchTerminal(pool, {
+        dispatchId: args.dispatchId, expectedEpoch: args.leaseEpoch, outcome: args.outcome,
+      }),
+    )
+    return { status: 'updated' }
+  }
+  return { status: 'already_terminal' }
 }
 
 /**

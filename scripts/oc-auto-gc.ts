@@ -13,7 +13,7 @@
  *   3. Database files (`.db`, `.sqlite*`, `.sql`, `.dump`, `.pgdump`, WAL/SHM, PG data dirs & ancestors)
  *   4. Anything outside the resolved governed root, across intermediate/leaf symlinks, or mutated post-scan (TOCTOU)
  */
-import { existsSync, readdirSync, rmSync, unlinkSync } from 'node:fs'
+import { type Dirent, existsSync, readdirSync, rmSync, unlinkSync } from 'node:fs'
 import path from 'node:path'
 import { pathToFileURL } from 'node:url'
 
@@ -192,6 +192,8 @@ export interface GcRunOptions {
 export interface GcRunReport {
   mode: 'dry-run' | 'apply'
   root: string
+  targetCount: number
+  missingTargets: string[]
   scannedFiles: number
   totalScannedBytes: number
   plannedDeletions: GcCandidate[]
@@ -234,12 +236,15 @@ function collectEligibleFiles(
   nowMs: number,
   dirtyCache: Map<string, boolean>,
   protectedSkipped: GcProtectedSkip[],
+  missingTargets: string[],
   out: ScannedFile[],
 ): void {
   const absTarget = path.resolve(rootRealPath, target.dir)
   const targetSafe = assertNoSymlinkEscape(rootRealPath, absTarget)
   if (!targetSafe.ok) {
-    if (targetSafe.reason !== 'not_found') {
+    if (targetSafe.reason === 'not_found') {
+      missingTargets.push(absTarget)
+    } else {
       protectedSkipped.push({
         path: absTarget,
         reason: targetSafe.reason,
@@ -289,7 +294,7 @@ function collectEligibleFiles(
       return
     }
 
-    let entries
+    let entries: Dirent[]
     try {
       entries = readdirSync(dirSafe.absPath, { withFileTypes: true })
     } catch {
@@ -374,7 +379,7 @@ function pruneEmptySubdirs(
     return
   }
 
-  let entries
+  let entries: Dirent[]
   try {
     entries = readdirSync(dirSafe.absPath, { withFileTypes: true })
   } catch {
@@ -435,6 +440,8 @@ export function runAutoGc(options: GcRunOptions): GcRunReport {
   const emptyReport = (reportRoot: string): GcRunReport => ({
     mode: apply ? 'apply' : 'dry-run',
     root: reportRoot,
+    targetCount: 0,
+    missingTargets: [],
     scannedFiles: 0,
     totalScannedBytes: 0,
     plannedDeletions: [],
@@ -509,6 +516,7 @@ export function runAutoGc(options: GcRunOptions): GcRunReport {
         }))
 
   const byCategory = new Map<GcCategory, ScannedFile[]>()
+  const missingTargets: string[] = []
   let scannedFiles = 0
   let totalScannedBytes = 0
 
@@ -523,6 +531,7 @@ export function runAutoGc(options: GcRunOptions): GcRunReport {
       nowMs,
       dirtyCache,
       protectedSkipped,
+      missingTargets,
       list,
     )
     for (let i = before; i < list.length; i++) {
@@ -669,6 +678,8 @@ export function runAutoGc(options: GcRunOptions): GcRunReport {
   return {
     mode: apply ? 'apply' : 'dry-run',
     root: rootRealPath,
+    targetCount: targets.length,
+    missingTargets,
     scannedFiles,
     totalScannedBytes,
     plannedDeletions,
@@ -724,7 +735,7 @@ export function parseAutoGcArgs(argv: readonly string[]): {
 }
 
 export function main(argv: readonly string[] = process.argv.slice(2)): number {
-  let parsed
+  let parsed: ReturnType<typeof parseAutoGcArgs>
   try {
     parsed = parseAutoGcArgs(argv)
   } catch (err) {
@@ -747,8 +758,17 @@ export function main(argv: readonly string[] = process.argv.slice(2)): number {
     console.log(JSON.stringify(report, null, 2))
   } else {
     console.log(
-      `[oc-auto-gc] mode=${report.mode} scanned=${report.scannedFiles} planned=${report.plannedDeletions.length} deleted=${report.deletedPaths.length} reclaimableBytes=${report.reclaimableBytes} reclaimedBytes=${report.reclaimedBytes} protectedSkipped=${report.protectedSkipped.length}`,
+      `[oc-auto-gc] mode=${report.mode} scanned=${report.scannedFiles} planned=${report.plannedDeletions.length} deleted=${report.deletedPaths.length} reclaimableBytes=${report.reclaimableBytes} reclaimedBytes=${report.reclaimedBytes} protectedSkipped=${report.protectedSkipped.length} missingTargets=${report.missingTargets.length}`,
     )
+    if (
+      report.scannedFiles === 0 &&
+      report.targetCount > 0 &&
+      report.missingTargets.length === report.targetCount
+    ) {
+      console.warn(
+        `[oc-auto-gc] WARN: zero target directories matched under root=${report.root} (missingTargets=${report.missingTargets.length}/${report.targetCount})`,
+      )
+    }
   }
   return report.failedDeletions.length > 0 ? 1 : 0
 }

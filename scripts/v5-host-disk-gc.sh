@@ -60,6 +60,11 @@ die_safe() {
   exit "$SAFE_SKIP"
 }
 
+IS_DEFAULT_HOST_LAYOUT=0
+if [[ -z "${OC_DISK_GC_OPT_DIR:-}" && -z "${OC_DISK_GC_VAR_DIR:-}" ]]; then
+  IS_DEFAULT_HOST_LAYOUT=1
+fi
+
 DOCKER_BIN="${OC_DISK_GC_DOCKER_BIN:-docker}"
 STATE_FILE="${OC_DISK_GC_STATE_FILE:-/run/openclaude-v5-selfhost/cutover-survivor.state}"
 DEPLOY_LOCK_FILE="${OC_DISK_GC_DEPLOY_LOCK:-/run/openclaude-v5-selfhost/deploy.lock}"
@@ -70,12 +75,27 @@ VAR_DIR="${OC_DISK_GC_VAR_DIR:-/var/lib/openclaude-v5-selfhost}"
 REGISTRY_FILE="${OC_DISK_GC_REGISTRY_FILE:-$OPT_DIR/worktrees-registry.json}"
 CONTAINER_PREFIX="${OC_DISK_GC_CONTAINER_PREFIX:-oc-v5-u}"
 
+if (( IS_DEFAULT_HOST_LAYOUT == 1 )); then
+  LOG_DIR="${OC_DISK_GC_LOG_DIR:-/var/log/openclaude-v5-selfhost}"
+  SYS_TMP_DIR="${OC_DISK_GC_SYS_TMP_DIR:-/tmp}"
+  SESSION_BRAINS_DIR="${OC_DISK_GC_SESSION_BRAINS_DIR:-/var/lib/docker/volumes/oc-v5-data-u3/_data/antigravity-cli/session-brains}"
+  OCTEST_PG_ENABLED="${OC_DISK_GC_OCTEST_PG_ENABLED:-1}"
+else
+  LOG_DIR="${OC_DISK_GC_LOG_DIR:-$VAR_DIR/log/openclaude-v5-selfhost}"
+  SYS_TMP_DIR="${OC_DISK_GC_SYS_TMP_DIR:-}"
+  SESSION_BRAINS_DIR="${OC_DISK_GC_SESSION_BRAINS_DIR:-}"
+  OCTEST_PG_ENABLED="${OC_DISK_GC_OCTEST_PG_ENABLED:-0}"
+fi
+OCTEST_PG_PORT="${OC_DISK_GC_OCTEST_PG_PORT:-55432}"
+
 IMAGE_MAX_AGE_DAYS="${OC_DISK_GC_IMAGE_MAX_AGE_DAYS:-7}"
 CACHE_MAX_AGE_DAYS="${OC_DISK_GC_CACHE_MAX_AGE_DAYS:-14}"
 ORPHAN_MAX_AGE_DAYS="${OC_DISK_GC_ORPHAN_MAX_AGE_DAYS:-7}"
+SYS_TMP_MAX_AGE_DAYS="${OC_DISK_GC_SYS_TMP_MAX_AGE_DAYS:-2}"
+SESSION_BRAINS_MAX_AGE_DAYS="${OC_DISK_GC_SESSION_BRAINS_MAX_AGE_DAYS:-14}"
 BUILDER_PRUNE_UNTIL="${OC_DISK_GC_BUILDER_UNTIL:-168h}"
 
-for n in "$IMAGE_MAX_AGE_DAYS" "$CACHE_MAX_AGE_DAYS" "$ORPHAN_MAX_AGE_DAYS"; do
+for n in "$IMAGE_MAX_AGE_DAYS" "$CACHE_MAX_AGE_DAYS" "$ORPHAN_MAX_AGE_DAYS" "$SYS_TMP_MAX_AGE_DAYS" "$SESSION_BRAINS_MAX_AGE_DAYS"; do
   [[ "$n" =~ ^[0-9]+$ ]] || die_safe "invalid age threshold: $n"
 done
 
@@ -417,6 +437,137 @@ if [[ -d "$OPT_DIR/tmp" ]]; then
   fi
 fi
 
+# ── Tier 5a: Stale /tmp build & queued-send artifacts (>2d, not in use) ──────
+declare -a delete_sys_tmp_paths=()
+if [[ -n "$SYS_TMP_DIR" && -d "$SYS_TMP_DIR" && ! -L "$SYS_TMP_DIR" ]]; then
+  declare -a raw_sys_tmp_candidates=()
+  while IFS= read -r -d '' entry; do
+    [[ -L "$entry" ]] && continue
+    raw_sys_tmp_candidates+=("$entry")
+  done < <(
+    find -P "$SYS_TMP_DIR" -mindepth 1 -maxdepth 1 \
+      \( -name 'queued-send-app-*' -o -name 'oc-profile-worker-build-*' \) \
+      -mtime +"$SYS_TMP_MAX_AGE_DAYS" -print0 2>/dev/null || true
+  )
+
+  if (( ${#raw_sys_tmp_candidates[@]} > 0 )); then
+    real_sys_tmp="$(readlink -f -- "$SYS_TMP_DIR" 2>/dev/null || printf '%s' "${SYS_TMP_DIR%/}")"
+    real_sys_tmp="${real_sys_tmp%/}"
+    declare -A busy_sys_tmp_bases=()
+    if [[ -d /proc ]]; then
+      while IFS= read -r target_path; do
+        [[ "$target_path" == "$real_sys_tmp/"* ]] || continue
+        rel_sub="${target_path#"$real_sys_tmp"/}"
+        top_seg="${rel_sub%%/*}"
+        [[ -n "$top_seg" ]] && busy_sys_tmp_bases["$top_seg"]=1
+      done < <(
+        printf '%s\0' /proc/[0-9]*/cwd /proc/[0-9]*/fd/* 2>/dev/null \
+          | xargs -0 -r readlink -- 2>/dev/null || true
+      )
+    fi
+
+    for entry in "${raw_sys_tmp_candidates[@]}"; do
+      if is_protected_path "$entry"; then
+        printf '[PROTECTED] sys_tmp=%s\n' "$entry"
+        continue
+      fi
+      base_entry="$(basename "$entry")"
+      if [[ -n "${busy_sys_tmp_bases[$base_entry]:-}" ]] \
+        || { command -v fuser >/dev/null 2>&1 && fuser -s "$entry" 2>/dev/null; }; then
+        printf '[KEEP_BUSY] sys_tmp=%s\n' "$entry"
+        continue
+      fi
+      if [[ -d "$entry" ]] && [[ -n "$(find -P "$entry" ! -mtime +"$SYS_TMP_MAX_AGE_DAYS" -print -quit 2>/dev/null || true)" ]]; then
+        printf '[KEEP_YOUNG] sys_tmp=%s\n' "$entry"
+        continue
+      fi
+      sz_b="$(entry_bytes "$entry")"
+      (( reclaim_bytes += sz_b ))
+      delete_sys_tmp_paths+=("$entry")
+      printf '[CANDIDATE] sys_tmp=%s size=%s (>%sd)\n' "$entry" "$(format_bytes "$sz_b")" "$SYS_TMP_MAX_AGE_DAYS"
+    done
+  fi
+fi
+
+# ── Tier 5b: Idle *_test databases on local test PG cluster (:55432 ONLY) ────
+declare -a delete_octest_dbs=()
+run_octest_psql() {
+  if [[ -n "${OC_DISK_GC_PSQL_BIN:-}" ]]; then
+    "$OC_DISK_GC_PSQL_BIN" -p "$OCTEST_PG_PORT" -d postgres "$@"
+  elif [[ "$(id -u)" -eq 0 ]] && command -v runuser >/dev/null 2>&1; then
+    runuser -u postgres -- psql -p "$OCTEST_PG_PORT" -d postgres "$@"
+  elif [[ "$(id -u)" -eq 0 ]] && command -v sudo >/dev/null 2>&1; then
+    sudo -u postgres psql -p "$OCTEST_PG_PORT" -d postgres "$@"
+  else
+    psql -p "$OCTEST_PG_PORT" -d postgres "$@"
+  fi
+}
+
+is_octest_pg_reachable() {
+  if [[ -n "${OC_DISK_GC_PG_ISREADY_BIN:-}" ]]; then
+    "$OC_DISK_GC_PG_ISREADY_BIN" -p "$OCTEST_PG_PORT" -q >/dev/null 2>&1
+    return $?
+  fi
+  command -v pg_isready >/dev/null 2>&1 || return 1
+  pg_isready -p "$OCTEST_PG_PORT" -q >/dev/null 2>&1
+}
+
+if [[ "$OCTEST_PG_ENABLED" == "1" ]]; then
+  if [[ ! "$OCTEST_PG_PORT" =~ ^[0-9]+$ ]] || (( OCTEST_PG_PORT == 5432 )); then
+    printf '[WARN] v5-host-disk-gc: refusing octest PG GC on forbidden/invalid port=%s\n' "$OCTEST_PG_PORT" >&2
+  elif is_octest_pg_reachable; then
+    octest_query="SELECT d.datname || E'\t' || pg_database_size(d.oid)
+FROM pg_database d
+WHERE current_setting('port')::int = ${OCTEST_PG_PORT}
+  AND current_setting('port')::int <> 5432
+  AND d.datistemplate = false
+  AND d.datallowconn = true
+  AND d.datname LIKE '%\\_test' ESCAPE '\\'
+  AND d.datname ~ '^[a-zA-Z0-9_]+_test$'
+  AND d.datname NOT IN ('postgres', 'template0', 'template1', 'openclaude_v5_selfhost', 'openclaude_personal_sessions')
+  AND NOT EXISTS (
+    SELECT 1 FROM pg_stat_activity a
+    WHERE a.datid = d.oid
+      AND a.pid <> pg_backend_pid()
+  )
+ORDER BY d.datname;"
+    if octest_rows="$(run_octest_psql -X -A -t -q -c "$octest_query" 2>/dev/null)"; then
+      while IFS=$'\t' read -r db_name db_bytes; do
+        [[ -n "$db_name" ]] || continue
+        [[ "$db_name" =~ ^[a-zA-Z0-9_]+_test$ ]] || continue
+        [[ "$db_bytes" =~ ^[0-9]+$ ]] || db_bytes=0
+        (( reclaim_bytes += db_bytes ))
+        delete_octest_dbs+=("$db_name")
+        printf '[CANDIDATE] octest_db=%s port=%s size=%s\n' "$db_name" "$OCTEST_PG_PORT" "$(format_bytes "$db_bytes")"
+      done <<<"$octest_rows"
+    else
+      printf '[WARN] v5-host-disk-gc: failed to query octest PG on port %s (skipping DB GC)\n' "$OCTEST_PG_PORT" >&2
+    fi
+  fi
+fi
+
+# ── Tier 5c: Historical antigravity-cli session-brains subdirs (>14d) ────────
+declare -a delete_session_brain_paths=()
+if [[ -n "$SESSION_BRAINS_DIR" && -d "$SESSION_BRAINS_DIR" && ! -L "$SESSION_BRAINS_DIR" ]]; then
+  parent_brains_dir="$(dirname "$SESSION_BRAINS_DIR")"
+  if [[ ! -L "$parent_brains_dir" ]]; then
+    while IFS= read -r -d '' entry; do
+      [[ -d "$entry" && ! -L "$entry" ]] || continue
+      if is_protected_path "$entry"; then
+        printf '[PROTECTED] session_brain=%s\n' "$entry"
+        continue
+      fi
+      if [[ -n "$(find -P "$entry" ! -mtime +"$SESSION_BRAINS_MAX_AGE_DAYS" -print -quit 2>/dev/null || true)" ]]; then
+        continue
+      fi
+      sz_b="$(entry_bytes "$entry")"
+      (( reclaim_bytes += sz_b ))
+      delete_session_brain_paths+=("$entry")
+      printf '[CANDIDATE] session_brain=%s size=%s (>%sd)\n' "$entry" "$(format_bytes "$sz_b")" "$SESSION_BRAINS_MAX_AGE_DAYS"
+    done < <(find -P "$SESSION_BRAINS_DIR" -mindepth 1 -maxdepth 1 -type d -mtime +"$SESSION_BRAINS_MAX_AGE_DAYS" -print0 2>/dev/null || true)
+  fi
+fi
+
 # ── Execute (only in --apply) ────────────────────────────────────────────────
 if [[ "$MODE" == "apply" ]]; then
   for img_id in "${delete_image_ids[@]}"; do
@@ -429,18 +580,36 @@ if [[ "$MODE" == "apply" ]]; then
   for p in "${delete_orphan_paths[@]}"; do
     rm -rf -- "$p"
   done
+  for p in "${delete_sys_tmp_paths[@]}"; do
+    [[ -n "$p" && "$p" != "/" && ! -L "$p" ]] || continue
+    rm -rf -- "$p"
+  done
+  for db_name in "${delete_octest_dbs[@]}"; do
+    [[ "$db_name" =~ ^[a-zA-Z0-9_]+_test$ ]] || continue
+    (( OCTEST_PG_PORT != 5432 )) || continue
+    if ! run_octest_psql -X -q -c "DROP DATABASE \"${db_name}\";" >/dev/null 2>&1; then
+      printf '[WARN] v5-host-disk-gc: skipped dropping octest_db=%s (became busy or unreachable)\n' "$db_name" >&2
+    fi
+  done
+  for p in "${delete_session_brain_paths[@]}"; do
+    [[ -n "$p" && "$p" != "/" && -d "$p" && ! -L "$p" ]] || continue
+    rm -rf -- "$p"
+  done
 else
   printf '[DRY_RUN] would run: %s builder prune --filter until=%s -f\n' "$DOCKER_BIN" "$BUILDER_PRUNE_UNTIL"
 fi
 
-printf 'summary mode=%s protected_images=%d delete_images=%d delete_var_entries=%d delete_orphan_entries=%d estimated_reclaim_bytes=%s estimated_reclaim_human=%s\n' \
+printf 'summary mode=%s protected_images=%d delete_images=%d delete_var_entries=%d delete_orphan_entries=%d estimated_reclaim_bytes=%s estimated_reclaim_human=%s delete_sys_tmp_entries=%d delete_octest_dbs=%d delete_session_brains=%d\n' \
   "$MODE" \
   "$protected_image_count" \
   "${#delete_image_ids[@]}" \
   "$delete_var_count" \
   "${#delete_orphan_paths[@]}" \
   "$reclaim_bytes" \
-  "$(format_bytes "$reclaim_bytes")"
+  "$(format_bytes "$reclaim_bytes")" \
+  "${#delete_sys_tmp_paths[@]}" \
+  "${#delete_octest_dbs[@]}" \
+  "${#delete_session_brain_paths[@]}"
 
 # ── Controlled Auto-GC stage (oc-auto-gc.ts) ─────────────────────────────────
 if [[ "${SKIP_OC_AUTO_GC:-0}" != "1" ]]; then
@@ -452,17 +621,60 @@ if [[ "${SKIP_OC_AUTO_GC:-0}" != "1" ]]; then
       auto_gc_cmd=(tsx "$AUTO_GC_SCRIPT")
     elif [[ -f "$SCRIPT_DIR/../node_modules/tsx/dist/cli.mjs" ]] && command -v node >/dev/null 2>&1; then
       auto_gc_cmd=(node "$SCRIPT_DIR/../node_modules/tsx/dist/cli.mjs" "$AUTO_GC_SCRIPT")
+    elif [[ -f "/opt/openclaude/openclaude-v5-selfhost/node_modules/tsx/dist/cli.mjs" ]] && command -v node >/dev/null 2>&1; then
+      auto_gc_cmd=(node "/opt/openclaude/openclaude-v5-selfhost/node_modules/tsx/dist/cli.mjs" "$AUTO_GC_SCRIPT")
+    elif [[ -f "/opt/openclaude/node_modules/tsx/dist/cli.mjs" ]] && command -v node >/dev/null 2>&1; then
+      auto_gc_cmd=(node "/opt/openclaude/node_modules/tsx/dist/cli.mjs" "$AUTO_GC_SCRIPT")
     elif command -v npx >/dev/null 2>&1; then
       auto_gc_cmd=(npx --no-install tsx "$AUTO_GC_SCRIPT")
     fi
 
     if (( ${#auto_gc_cmd[@]} > 0 )); then
-      auto_gc_args=("--$MODE" --root "$OPT_DIR")
-      [[ -e "$OPT_DIR/openclaude-v5-selfhost-live" ]] && auto_gc_args+=(--live-dir "$OPT_DIR/openclaude-v5-selfhost-live")
-      [[ -e "$OPT_DIR/openclaude-v5-selfhost" ]] && auto_gc_args+=(--donor-dir "$OPT_DIR/openclaude-v5-selfhost")
-      [[ -e "$OPT_DIR/openclaude-v5-aurora" ]] && auto_gc_args+=(--donor-dir "$OPT_DIR/openclaude-v5-aurora")
-      if ! "${auto_gc_cmd[@]}" "${auto_gc_args[@]}"; then
-        printf '[WARN] v5-host-disk-gc: oc-auto-gc.ts exited non-zero (non-blocking)\n' >&2
+      protect_args=()
+      [[ -e "$OPT_DIR/openclaude-v5-selfhost-live" ]] && protect_args+=(--live-dir "$OPT_DIR/openclaude-v5-selfhost-live")
+      [[ -e "$OPT_DIR/openclaude-v5-selfhost" ]] && protect_args+=(--donor-dir "$OPT_DIR/openclaude-v5-selfhost")
+      [[ -e "$OPT_DIR/openclaude-v5-aurora" ]] && protect_args+=(--donor-dir "$OPT_DIR/openclaude-v5-aurora")
+
+      run_auto_gc_with_targets() {
+        local gc_root="$1"
+        shift
+        local -a target_specs=("$@")
+        (( ${#target_specs[@]} > 0 )) || return 0
+        if ! "${auto_gc_cmd[@]}" "--$MODE" --root "$gc_root" "${target_specs[@]}" "${protect_args[@]}"; then
+          printf '[WARN] v5-host-disk-gc: oc-auto-gc.ts exited non-zero for root=%s (non-blocking)\n' "$gc_root" >&2
+        fi
+      }
+
+      if [[ -d "$OPT_DIR" && ! -L "$OPT_DIR" ]]; then
+        opt_target_args=()
+        for spec in \
+          "temp-logs:tmp/logs" \
+          "temp-logs:logs" \
+          "stale-artifacts:artifacts" \
+          "stale-artifacts:tmp/artifacts" \
+          "build-cache:.cache" \
+          "build-cache:.vite" \
+          "build-cache:coverage"; do
+          rel_dir="${spec#*:}"
+          if [[ -d "$OPT_DIR/$rel_dir" && ! -L "$OPT_DIR/$rel_dir" ]]; then
+            opt_target_args+=(--target "$spec")
+          fi
+        done
+        run_auto_gc_with_targets "$OPT_DIR" "${opt_target_args[@]}"
+      fi
+
+      if [[ -n "$LOG_DIR" && -d "$LOG_DIR" && ! -L "$LOG_DIR" ]]; then
+        log_target_args=()
+        for spec in \
+          "temp-logs:host-memory" \
+          "temp-logs:tmp" \
+          "temp-logs:logs"; do
+          rel_dir="${spec#*:}"
+          if [[ -d "$LOG_DIR/$rel_dir" && ! -L "$LOG_DIR/$rel_dir" ]]; then
+            log_target_args+=(--target "$spec")
+          fi
+        done
+        run_auto_gc_with_targets "$LOG_DIR" "${log_target_args[@]}"
       fi
     else
       printf '[WARN] v5-host-disk-gc: skipping oc-auto-gc.ts (tsx/npx unavailable)\n' >&2
