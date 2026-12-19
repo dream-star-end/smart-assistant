@@ -1,4 +1,4 @@
-export const APP_MODE_MARKER = "[应用开发模式]";
+import { parseBuildMode } from "@openclaude/protocol/browser";
 
 export type UserContextChipKind = "website" | "app" | "plugin" | "skill" | "session" | "library";
 
@@ -12,7 +12,6 @@ export type ParsedUserContext = {
   body: string;
 };
 
-const WEBSITE_LINE_RE = /^\[网站构建模式\](?:\s+.*)?$/;
 const SKILL_LINE_RE = /^\[使用技能\]\s*(.+)$/;
 const SESSION_LINE_RE = /^\[引用最近(?:任务|会话)\]\s*(.+)$/;
 const LIBRARY_LINE_RE = /^\[引用资料库文件\]\s*(.+)$/;
@@ -82,20 +81,15 @@ function parseSessionItems(payload: string): UserContextChip[] {
 
 /** Editing a sent/queued message restores the mode independently of the draft.
  * Keep hand-written same-line text and other explicit context lines verbatim. */
-export function appEditContent(text: string): { text: string; appMode?: boolean } {
-  if (!text.startsWith(APP_MODE_MARKER)) return { text };
-  const rest = text.slice(APP_MODE_MARKER.length);
-  if (rest && !/^\r?\n/.test(rest)) return { text };
-  return { appMode: true, text: rest.replace(/^(?:\r?\n){1,2}/, "") };
+export function appEditContent(text: string): { text: string; appMode?: boolean; websiteMode?: boolean } {
+  const build = parseBuildMode(text);
+  if (!build) return { text };
+  return build.mode === "app" ? { appMode: true, text: build.text } : { websiteMode: true, text: build.text };
 }
 
 function parseContextLine(line: string): UserContextChip[] | null {
   const trimmed = line.trim();
   if (!trimmed) return null;
-
-  if (WEBSITE_LINE_RE.test(trimmed)) {
-    return [{ kind: "website", label: "网站构建模式" }];
-  }
 
   const plugins = /^\[使用插件\] (.+) — 请优先使用上述插件工具完成本轮任务。$/.exec(trimmed);
   if (plugins) {
@@ -142,6 +136,7 @@ export function parseUserContextChips(text: string): ParsedUserContext {
   if (!text) return { chips: [], body: "" };
 
   const chips: UserContextChip[] = [];
+  const mode = parseBuildMode(text)?.mode;
   let cursor = 0;
   let matchedLines = 0;
 
@@ -149,8 +144,8 @@ export function parseUserContextChips(text: string): ParsedUserContext {
     const nlIdx = text.indexOf("\n", cursor);
     const lineEnd = nlIdx === -1 ? text.length : nlIdx;
     const rawLine = text.slice(cursor, lineEnd).replace(/\r$/, "");
-    const parsed: UserContextChip[] | null = cursor === 0 && rawLine === APP_MODE_MARKER
-      ? [{ kind: "app", label: "应用开发" }]
+    const parsed: UserContextChip[] | null = cursor === 0 && mode
+      ? [{ kind: mode, label: mode === "app" ? "应用开发" : "网站构建模式" }]
       : parseContextLine(rawLine);
     if (!parsed) break;
     chips.push(...parsed);

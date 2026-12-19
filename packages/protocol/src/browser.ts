@@ -55,6 +55,7 @@ export * from './marketplaceArtifact.js'
 export * from './activeContent.js'
 export * from './modelHistory.js'
 export * from './messageReply.js'
+export * from './buildMode.js'
 export * from './mediaGeneration.js'
 export * from './tutorialSnapshot.js'
 export * from './delegation.js'
@@ -220,3 +221,4 @@ export type {
 export * from './assistantMode.js'
 
 export * from './assistantOffice.js'
+export * from './ocp/index.js'

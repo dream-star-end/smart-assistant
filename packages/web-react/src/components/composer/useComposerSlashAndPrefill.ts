@@ -1,4 +1,4 @@
-import type { MessageReplyQuote, RoundtableHandoffPayload } from "@openclaude/protocol/browser";
+import type { BuildMode, MessageReplyQuote, RoundtableHandoffPayload } from "@openclaude/protocol/browser";
 import {
   useCallback,
   useEffect,
@@ -29,6 +29,7 @@ export type ComposerPrefill = {
   mode?: "replace" | "append";
   selectPlaceholder?: boolean;
   appMode?: boolean;
+  websiteMode?: boolean;
   libraryFiles?: ComposerLibraryFileRef[];
   roundtableHandoff?: RoundtableHandoffPayload;
 };
@@ -46,12 +47,14 @@ export function useComposerPrefill(
   setValue: (next: SetStateAction<string>) => void,
   onMergeLibraryFiles: (files: ComposerLibraryFileRef[]) => void,
   onRoundtableHandoff?: (handoff: RoundtableHandoffPayload) => void,
-  onRestoreAppMode?: () => void,
+  onRestoreBuildMode?: (mode: BuildMode) => void,
 ) {
   useLayoutEffect(() => {
     if (!prefill || appliedPrefills.has(prefill)) return;
     appliedPrefills.add(prefill);
-    if (prefill.appMode && prefill.mode !== "append") onRestoreAppMode?.();
+    if (prefill.mode !== "append" && (prefill.appMode || prefill.websiteMode)) {
+      onRestoreBuildMode?.(prefill.appMode ? "app" : "website");
+    }
     if (prefill.roundtableHandoff) onRoundtableHandoff?.(prefill.roundtableHandoff);
     if (prefill.libraryFiles?.length) onMergeLibraryFiles(prefill.libraryFiles);
     if (prefill.mode === "append") {
@@ -69,7 +72,7 @@ export function useComposerPrefill(
         else el.setSelectionRange(el.value.length, el.value.length);
       }
     });
-  }, [prefill, setValue, onMergeLibraryFiles, onRoundtableHandoff, onRestoreAppMode, textareaRef]);
+  }, [prefill, setValue, onMergeLibraryFiles, onRoundtableHandoff, onRestoreBuildMode, textareaRef]);
 
   useEffect(() => {
     if (!replyTo) return;

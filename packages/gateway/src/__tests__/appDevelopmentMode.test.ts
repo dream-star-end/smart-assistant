@@ -40,17 +40,20 @@ const deps: SubmitContextPrepDeps = {
   resumeIdFor: () => undefined,
 }
 
-async function prepare(opts: SubmitOpts, input: TurnUserInput) {
+async function prepare(
+  opts: SubmitOpts, input: TurnUserInput, currentUserText = request, override: Record<string, unknown> = {},
+  buildWorkspaceForSession?: SubmitContextPrepDeps['buildWorkspaceForSession'],
+) {
   const session = {
     sessionKey, peerId: 'fixture', agentId: 'main', channel: 'webchat', turns: 0,
-    currentUserText: request, providerTag: 'codex',
-    runner: { capabilities: { historyMode: 'native-resume' } },
+    currentUserText, providerTag: 'codex', executionTarget: { kind: 'local' },
+    runner: { capabilities: { historyMode: 'native-resume' } }, ...override,
   } as AgentSession
   const result = await prepareSubmitRunnerPayload({
-    session, opts: { historicalMessages: [], ...opts }, deps,
+    session, opts: { historicalMessages: [], ...opts }, deps: { ...deps, buildWorkspaceForSession },
     userTextOrBlocks: input, consumingModelSwitch: false, transition: undefined,
   })
-  assert.equal(session.currentUserText, request)
+  assert.equal(session.currentUserText, currentUserText)
   return { ...result, title: session.title }
 }
 
@@ -58,13 +61,15 @@ test('app mode reaches the runner without rewriting the admitted message or auth
   const f = frame()
   const before = JSON.stringify(f)
   const opts = admission(f)
-  assert.equal(opts.appDevelopmentMode, true)
+  assert.equal(opts.buildMode, 'app')
   assert.equal(opts.readOnly, true)
   assert.equal(opts.collabAgentPolicy, 'team-mode-prefer-delegate')
   const { runnerPayload, title } = await prepare(opts, request)
   assert.equal(typeof runnerPayload, 'string')
   assert.ok(String(runnerPayload).startsWith(request))
   assert.match(String(runnerPayload), /coding-suite/)
+  assert.match(String(runnerPayload), /本轮只读/)
+  assert.doesNotMatch(String(runnerPayload), /site-design-craft|oc-site publish/)
   assert.ok(String(runnerPayload).includes(workflow))
   assert.match(String(runnerPayload), /不.*授权/)
   assert.equal(title, '做个记账应用')
@@ -73,20 +78,20 @@ test('app mode reaches the runner without rewriting the admitted message or auth
 
 test('only an explicit first line of an interactive client turn activates the workflow', async () => {
   for (const raw of ['做个 App', '引用\n' + request, '[应用开发模式] 是什么意思', ' [应用开发模式]\n\n正文']) {
-    assert.equal(admission(frame(raw)).appDevelopmentMode, undefined)
+    assert.equal(admission(frame(raw)).buildMode, undefined)
   }
-  assert.equal(admission(frame(), false).appDevelopmentMode, undefined)
-  assert.equal(admission(frame(), true, 'agent:main:delegate:child').appDevelopmentMode, undefined)
+  assert.equal(admission(frame(), false).buildMode, undefined)
+  assert.equal(admission(frame(), true, 'agent:main:delegate:child').buildMode, undefined)
   for (const change of [
     { channel: 'telegram' }, { idempotencyKey: 'cron-origin:job:delivery' },
     { _syntheticBarrierOwner: 'internal' },
     { content: { text: request, recovery: { automatic: true, mode: 'checkpoint', sourceClientMessageId: 'old' } } },
   ]) {
-    assert.equal(admission(Object.assign(frame(), change)).appDevelopmentMode, undefined)
+    assert.equal(admission(Object.assign(frame(), change)).buildMode, undefined)
   }
   const queued = frame('[应用开发模式]\r\n[使用技能] /design\r\n\r\n调整首页')
   queued.idempotencyKey = 'prompt-queue:granted'
-  assert.equal(admission(queued).appDevelopmentMode, true)
+  assert.equal(admission(queued).buildMode, 'app')
   const ordinary = [{ type: 'text', text: '仅引用：' + request }]
   assert.equal((await prepare(admission(frame('普通对话')), ordinary)).runnerPayload, ordinary)
 })
@@ -118,4 +123,74 @@ test('restoring history and preparing reduced overflow retries keep the current 
   assert.equal(JSON.stringify(history).includes(workflow), false)
   const plain = await prepare({ ...admission(frame('普通对话')), historicalMessages: [{ role: 'user', text: request }] }, '普通对话')
   assert.equal(String(plain.runnerPayload).includes(workflow), false)
+})
+
+const website = '[网站构建模式]\n\n做一个可以搜索的作品集'
+const oldWebsite = '[网站构建模式] 请以可预览、可发布的现代 Web 站点方式设计与实现以下需求。\r\n\r\n做一个可以搜索的作品集'
+
+test('modern and legacy website messages both load the website pack exactly once per retry, without authorizing writes', async () => {
+  for (const text of [website, oldWebsite]) {
+    const f = frame(text)
+    const before = JSON.stringify(f)
+    const opts = admission(f)
+    assert.equal(opts.buildMode, 'website')
+    const history = [{ role: 'user', text: request }, { role: 'assistant', text: '已检查' }]
+    const result = await prepare({ ...opts, historicalMessages: history }, text, text)
+    assert.equal(result.title, '做一个可以搜索的作品集')
+    assert.equal(opts.readOnly, true)
+    assert.equal(JSON.stringify(f), before)
+    assert.ok(result.contextOverflowRetryInputs.length)
+    for (const payload of [result.runnerPayload, ...result.contextOverflowRetryInputs]) {
+      const prompt = String(payload)
+      assert.equal(prompt.split('<build-workflow mode="website"').length, 2)
+      assert.match(prompt, /site-design-craft/)
+      assert.match(prompt, /site-publishing/)
+      assert.match(prompt, /testing/)
+      assert.match(prompt, /本轮只读/)
+      assert.doesNotMatch(prompt, /references\/app-development|oc-site publish/)
+    }
+    assert.doesNotMatch(JSON.stringify(history), /build-workflow/)
+  }
+})
+
+test('website modes do not turn quotes, synthetic messages, replays or model commands into a tool request', async () => {
+  for (const raw of [' [网站构建模式]\n正文', '引用\n' + website, '[网站构建模式] 怎么使用', '普通建站请求']) {
+    assert.equal(admission(frame(raw)).buildMode, undefined)
+  }
+  for (const change of [
+    { _syntheticBarrierOwner: 'task' }, { _onSyntheticQueued() {} },
+    { idempotencyKey: 'cron-origin:job:delivery' }, { channel: 'telegram' },
+    { content: { text: website, imageEdit: {} } },
+    { content: { text: website, recovery: { automatic: true, mode: 'checkpoint', sourceClientMessageId: 'old' } } },
+  ]) assert.equal(admission(Object.assign(frame(website), change)).buildMode, undefined)
+  assert.equal(admission(frame(website), false).buildMode, undefined)
+  assert.equal(admission(frame(website), true, 'agent:main:delegate:worker').buildMode, undefined)
+  const opts = admission(frame(website))
+  for (const override of [{ _turnInternalCompact: true }, { parentSessionKey: 'parent' }, { _advisorTurn: {} }]) {
+    const result = await prepare(opts, website, website, override)
+    assert.doesNotMatch(String(result.runnerPayload), /build-workflow/)
+  }
+  const next = await prepare(admission(frame('继续')), '继续', '继续')
+  assert.equal(next.runnerPayload, '继续')
+})
+
+test('turn-specific tools preserve media, use the effective local cwd and never probe a remote target', async () => {
+  const image = { type: 'image', path: '/fixture.png', mimeType: 'image/png' }
+  const message = [{ type: 'text', text: website }, image]
+  const opts = { ...admission(frame(website)), readOnly: false }
+  let calls = 0
+  const cwd = () => { calls++; return undefined }
+  const local = await prepare(opts, message, website, {}, cwd)
+  assert.ok(Array.isArray(local.runnerPayload))
+  assert.equal(local.runnerPayload[1], image)
+  assert.match(String(local.runnerPayload[0]?.text), /打开预览/)
+  assert.match(String(local.runnerPayload[0]?.text), /系统工具候选|本轮环境未探测/)
+  assert.deepEqual(message, [{ type: 'text', text: website }, image])
+  assert.equal(calls, 1)
+  const remote = await prepare(opts, website, website, { executionTarget: { kind: 'remote' } }, cwd)
+  assert.equal(calls, 1)
+  assert.doesNotMatch(String(remote.runnerPayload), /系统工具候选|platform\/bundles/)
+  assert.match(String(remote.runnerPayload), /远程执行目标/)
+  const broken = await prepare(opts, website, website, {}, () => { throw new Error('repo gone') })
+  assert.match(String(broken.runnerPayload), /项目未探测|本轮环境未探测/)
 })

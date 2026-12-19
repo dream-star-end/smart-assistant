@@ -298,7 +298,7 @@ export function ComposerPlusMenuContent({
         )}
         // The shared oc-pop-out rule can outrank animate-none. Do not leave
         // items mounted to handle pointerleave after focus has moved away.
-        style={instantClose && !open ? { animationName: "none" } : undefined}
+        style={instantClose && !open ? { display: "none" } : undefined}
         onEscapeKeyDown={(event) => {
           if (panelRef.current !== "root") {
             event.preventDefault();
@@ -472,9 +472,7 @@ export function ComposerPlusMenuContent({
             {onToggleWebsiteMode && (
               <DropdownMenuItem
                 data-testid="composer-menu-website-mode"
-                onSelect={() => {
-                  onToggleWebsiteMode();
-                }}
+                onSelect={() => handoffToOverlay(onToggleWebsiteMode)}
                 className="gap-2.5 rounded-lg px-2.5 py-2"
               >
                 <SolarIcon name="sites" size={16} />

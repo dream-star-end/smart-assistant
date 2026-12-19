@@ -10,7 +10,7 @@ import {
 import { getEngineContextMessages } from '@openclaude/storage'
 import { isCc5ResumeId, parseCc5ResumeId } from '../engine/cc5ResumeId.js'
 import { isCcbSlashCommandPrompt } from '../ccbNativeCompaction.js'
-import { appDevelopmentTitle, withAppDevelopmentWorkflow } from '../inbound/appDevelopmentMode.js'
+import { buildModeTitle, withBuildModeWorkflow } from '../inbound/appDevelopmentMode.js'
 import {
   applyPendingCheckpointToSession,
   beginCheckpointTurnOutcome,
@@ -55,6 +55,7 @@ export interface SubmitContextPrepDeps {
   forgetResumeEntry: (sessionKey: string) => void
   saveResumeMap: () => void
   awaitResumeMapFlush: () => Promise<void>
+  buildWorkspaceForSession?: (session: AgentSession) => string | undefined
   cursorWorkspacePathForSession: (session: AgentSession) => string | undefined
   ccbJsonlExists: (resumeId: string) => boolean
   resumeIdFor: (sessionKey: string, wantProvider: string, workspacePath?: string) => string | undefined
@@ -479,10 +480,24 @@ export async function prepareSubmitRunnerPayload(args: {
   contextOverflowRetryInputs: string[]
 }> {
   const { session, opts, consumingModelSwitch, transition, deps, onHistoryGuard } = args
-  // A runner-only hint: no change to the original user text, FTS or replay.
-  const appMode = opts?.appDevelopmentMode === true && opts.modelSwitchInternal === undefined &&
-    !session._turnInternalCompact && !session.parentSessionKey && session.channel === 'webchat'
-  const userTextOrBlocks = appMode ? withAppDevelopmentWorkflow(args.userTextOrBlocks) : args.userTextOrBlocks
+  // Only the runner gets this turn's tools, guidance and observations. Build
+  // history and reduced retries from the same input without persisting them.
+  const mode = opts?.modelSwitchInternal === undefined && !session._turnInternalCompact &&
+    !session.parentSessionKey && !session._advisorTurn && session.channel === 'webchat'
+    ? opts?.buildMode : undefined
+  let userTextOrBlocks = args.userTextOrBlocks
+  if (mode === 'app' || mode === 'website') {
+    const local = session.executionTarget?.kind === 'local'
+    let workspaceCwd: string | undefined
+    if (local) {
+      try { workspaceCwd = deps.buildWorkspaceForSession?.(session) }
+      catch { /* A repo transition must not redirect discovery to the wrong workspace. */ }
+    }
+    userTextOrBlocks = await withBuildModeWorkflow(userTextOrBlocks, {
+      mode, local, workspaceCwd, owner: session.repoSessionId ?? session.peerId,
+      readOnly: Boolean(opts?.readOnly || session._turnReadOnly),
+    })
+  }
   let runnerPayload = await prependEfficiencyNoteIfEligible(session, userTextOrBlocks, opts, deps)
   const masterHistoricalMessages = Array.isArray(opts?.historicalMessages)
     ? opts.historicalMessages
@@ -544,7 +559,7 @@ export async function prepareSubmitRunnerPayload(args: {
     if (injected) runnerPayload = injected
   }
   if (!session._turnInternalCompact && session.turns === 0 && session.currentUserText) {
-    const titleText = appMode ? appDevelopmentTitle(session.currentUserText) : session.currentUserText
+    const titleText = mode ? buildModeTitle(session.currentUserText, mode) : session.currentUserText
     const title = titleText.slice(0, 50).replace(/\s+/g, ' ').trim()
     if (title) session.title = title
   }
