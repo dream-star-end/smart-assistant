@@ -103,7 +103,7 @@ test("original scope only, monotonic cursor, SHA frozen, no log/body or actor in
   db.close();
 });
 
-test("OCV5-1393: successful deployment verification yields before admission; alerts and stale outboxes do not wait", async t => {
+test("OCV5-1393: verification never ages into the old writer; failure delivery remains immediate", async t => {
   const db = fixture();
   t.after(() => db.close());
   db.exec("UPDATE outbox SET created_at=datetime('now')");
@@ -120,15 +120,41 @@ test("OCV5-1393: successful deployment verification yields before admission; ale
   });
   assert.equal((await delivery.dispatch(input)).kind, "in_flight");
   assert.deepEqual(sent, []);
+  // Live incident: 8 callbacks crossed 90 minutes in one batch, while
+  // another real turn still owned the old writer. Do not admit any of them.
+  db.exec("UPDATE outbox SET created_at=datetime('now','-90 minutes','-28 seconds')");
+  const results = await Promise.all(Array.from({ length: 8 }, () => delivery.dispatch(input)));
+  assert.ok(results.every(result => result.kind === "in_flight"));
+  db.exec("UPDATE outbox SET deadline=strftime('%Y-%m-%dT%H:%M:%SZ','now','+4 minutes')");
+  assert.equal((await delivery.dispatch(input)).kind, "in_flight");
+  assert.deepEqual(sent, []);
   wait = false;
   assert.equal((await delivery.dispatch(input)).kind, "injected");
   assert.deepEqual(sent, ["lsc-1"]);
   wait = true;
-  db.exec("UPDATE outbox SET created_at=datetime('now','-91 minutes')");
-  assert.equal((await delivery.dispatch(input)).kind, "injected");
   db.exec("UPDATE outbox SET kind='failed',created_at=datetime('now'); UPDATE lease SET status='failed'");
   assert.equal((await delivery.dispatch(input)).kind, "injected");
-  assert.equal(probes, 2);
+  assert.equal(probes, 11);
+  assert.deepEqual(sent, ["lsc-1", "lsc-1"]);
+});
+
+test("OCV5-1393: an expiring verification is left for worker fallback, never ACKed or superseded", async t => {
+  const db = fixture();
+  t.after(() => db.close());
+  let probes = 0;
+  const delivery = makeReleaseDelivery(() => true, async () => assert.fail("expired dispatch"),
+    async () => "p", async read => read(db), async () => {
+      probes++;
+      db.exec("UPDATE outbox SET deadline='2000-01-01T00:00:00Z'");
+      return false;
+    });
+  assert.equal((await delivery.dispatch(input)).kind, "in_flight");
+  assert.equal((await delivery.dispatch(input)).kind, "in_flight");
+  assert.equal(probes, 1);
+  assert.deepEqual(db.prepare("SELECT status,target_kind,transport_id FROM outbox").get(),
+    { status: "pending", target_kind: "session", transport_id: input.clientMessageId });
+  db.exec("UPDATE outbox SET status='expired'");
+  assert.equal((await delivery.dispatch(input)).kind, "superseded");
 });
 
 test("OCV5-1393: verify rechecks the original receipt after an asynchronous generation check", async t => {
