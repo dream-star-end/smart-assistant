@@ -185,9 +185,9 @@ describe('oc-codebase-memory-mcp wrapper', () => {
 
 describe('oc-chrome-devtools-mcp wrapper', () => {
   test('--help prints usage and exits 0 without OPENCLAUDE_AGENT_ID', () => {
-    const env = { ...process.env }
-    delete env.OPENCLAUDE_AGENT_ID
-    delete env.OC_AGENT_ID
+    const env: NodeJS.ProcessEnv = Object.fromEntries(
+      Object.entries(process.env).filter(([k]) => k !== 'OPENCLAUDE_AGENT_ID' && k !== 'OC_AGENT_ID'),
+    )
     const res = spawnSync(CDT_SCRIPT, ['--help'], { encoding: 'utf8', env })
     assert.equal(res.status, 0, res.stderr)
     assert.match(res.stdout, /usage: oc-chrome-devtools-mcp/)
@@ -196,9 +196,12 @@ describe('oc-chrome-devtools-mcp wrapper', () => {
   test('rejects forbidden connection/profile overrides and missing agent identity', () => {
     const dir = mkdtempSync(join(tmpdir(), 'oc-cdt-guard-'))
     try {
-      const envNoId = { ...process.env, OPENCLAUDE_HOME: dir }
-      delete envNoId.OPENCLAUDE_AGENT_ID
-      delete envNoId.OC_AGENT_ID
+      const envNoId: NodeJS.ProcessEnv = {
+        ...Object.fromEntries(
+          Object.entries(process.env).filter(([k]) => k !== 'OPENCLAUDE_AGENT_ID' && k !== 'OC_AGENT_ID'),
+        ),
+        OPENCLAUDE_HOME: dir,
+      }
       const noIdRes = spawnSync(CDT_SCRIPT, [], { encoding: 'utf8', env: envNoId })
       assert.equal(noIdRes.status, 2)
       assert.match(noIdRes.stderr, /Agent identity is unavailable/)

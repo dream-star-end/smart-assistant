@@ -45,7 +45,7 @@ export interface ProjectedHttpMcpServer {
 export type ProjectedMcpServer = ProjectedStdioMcpServer | ProjectedHttpMcpServer
 
 export interface ResolveProjectedMcpServersInput {
-  readonly config?: Pick<OpenClaudeConfig, 'mcpServers' | 'toolsets' | 'defaults' | 'provider'> | null
+  readonly config?: Partial<Pick<OpenClaudeConfig, 'mcpServers' | 'toolsets' | 'defaults' | 'provider'>> | null
   readonly effectiveProvider?: string
   readonly agentToolsets?: readonly string[]
   readonly agentMcpServers?: readonly McpServerConfig[]
@@ -240,7 +240,7 @@ export function toAntigravityMcpServerEntry(
   srv: ProjectedMcpServer,
   timeoutSeconds: number,
 ): Record<string, unknown> {
-  if (srv.type === 'http' || srv.type === 'sse') {
+  if (srv.type !== 'stdio') {
     return {
       type: srv.type,
       serverUrl: srv.url,
@@ -261,7 +261,7 @@ export function toPiMcpServerEntry(
   srv: ProjectedMcpServer,
   timeoutSeconds: number,
 ): Record<string, unknown> {
-  if (srv.type === 'http' || srv.type === 'sse') {
+  if (srv.type !== 'stdio') {
     return {
       type: srv.type,
       url: srv.url,
