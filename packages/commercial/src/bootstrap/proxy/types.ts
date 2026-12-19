@@ -129,6 +129,7 @@ export interface InternalProxyBootstrapDeps {
   getModelAuthoritySigner: () => AuthoritySigner | undefined;
   getArtifactBlobStore?: () => LocalCasArtifactBlobStore | undefined;
   getCronOriginBridge: () => UserChatBridgeHandler | null;
+  beforeRuntimeVerify?: (uid: bigint) => Promise<boolean>;
   getPendingDecisionsService?: () => PendingDecisionsService | undefined;
   getSystemActions: () => ReturnType<typeof assembleSystemActions> | undefined;
   getRuntimeTuple?: () => V3RuntimeTuple | undefined;

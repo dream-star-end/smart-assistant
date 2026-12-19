@@ -2,10 +2,14 @@
  * Local bridge rendezvous only. PG row locks and gateway retire, NOT this
  * process-local table, decide whether the old writer can be removed.
  */
+import { createLimitRegistry } from "@openclaude/kernel";
 import { isContainerStopFenced } from "./containerStopFence.js";
 
 export interface ImagePeer {
   idle(): boolean;
+  // Advisory only. The outbox keeps unstarted messages, not this process.
+  yieldTurns?(waitMs: number): void;
+  preview?: boolean;
   hold(): void;
   release(): void;
   replace(): void;
@@ -13,7 +17,58 @@ export interface ImagePeer {
 
 type Entry = { peers: Set<ImagePeer>; held: boolean };
 const connections = new Map<number, Entry>();
-const pending = new Map<number, () => void>();
+interface Writer {
+  resume: () => void | Promise<void>;
+  timer?: ReturnType<typeof setTimeout>;
+  due?: number;
+  until: number;
+  next: number;
+  expires: number;
+  dirty: boolean;
+  checking: boolean;
+  retries: number;
+  reservation?: {
+    gate: NonNullable<ReturnType<typeof holdImagePeers>>;
+    timer: ReturnType<typeof setTimeout>;
+  };
+}
+const pending = new Map<number, Writer>();
+// The browser keeps its queued work and is never placed in "awaiting ACK".
+// A long task or stuck permission dialog must not freeze other sessions.
+const limits = createLimitRegistry();
+const domain = "commercial.runtime_handoff";
+function budget(name: string, value: number, rationale: string) {
+  const id = domain + "." + name;
+  limits.register({ id, domain, owner: "commercial-supervisor", tier: "L2_budget",
+    unit: "ms", value, onHit: "backpressure", rationale });
+  return limits.resolve(id);
+}
+const YIELD_MS = budget("yield_ms", 8_000, "Let the waiting writer drain before another client outbox wave; stay below the wire ceiling.");
+const QUIET_MS = budget("quiet_ms", 2_000, "Guarantee a send opportunity even if another terminal edge arrives.");
+const INTENT_TTL_MS = budget("intent_ttl_ms", 120_000, "Forget a stale handoff intent without renewed evidence for two supervisor sweeps.");
+const RESERVE_MS = budget("reserve_ms", 1_500, "Bound early peer hold before the confirmed two-phase transfer takes ownership.");
+
+function publish(id: number, waitMs: number) {
+  for (const p of connections.get(id)?.peers ?? []) p.yieldTurns?.(waitMs);
+}
+
+export function writerWaitMs(id: number): number {
+  const entry = pending.get(id);
+  if (!entry || entry.expires <= Date.now()) return 0;
+  return Math.max(0, entry.until - Date.now());
+}
+
+function yieldNextBatch(id: number, w: Writer) {
+  const now = Date.now();
+  if (now < w.next || connections.get(id)?.held) return;
+  // An iframe/browser can have a genuine, indefinitely long lifetime. It
+  // already blocks retirement, so applying producer backpressure cannot help.
+  for (const peer of connections.get(id)?.peers ?? []) if (peer.preview) return;
+  w.until = now + YIELD_MS;
+  w.next = w.until + QUIET_MS;
+  w.retries = 0;
+  publish(id, YIELD_MS);
+}
 
 export function hasGenerationClients(id: number): boolean {
   return connections.has(id);
@@ -24,7 +79,7 @@ export function hasGenerationClients(id: number): boolean {
 export function pinLocalPreview(id: number): () => void {
   if (isContainerStopFenced(id)) throw new Error("preview generation retiring");
   const off = registerImagePeer(id, {
-    idle: () => false, hold() {}, release() {}, replace() {},
+    preview: true, idle: () => false, hold() {}, release() {}, replace() {},
   });
   if (!off) throw new Error("preview generation changing");
   let released = false;
@@ -40,29 +95,125 @@ export function registerImagePeer(id: number, peer: ImagePeer): (() => void) | n
   const entry = connections.get(id) ?? { peers: new Set<ImagePeer>(), held: false };
   if (entry.held) return null;
   entry.peers.add(peer);
+  if (peer.preview && writerWaitMs(id)) {
+    pending.get(id)!.until = 0;
+    publish(id, 0);
+  }
   connections.set(id, entry);
   return () => {
     entry.peers.delete(peer);
     if (!entry.peers.size && !entry.held && connections.get(id) === entry) {
       connections.delete(id);
-      pending.delete(id);
+      // Headless work can outlive the last browser socket.
+      signalImageBoundary(id);
     }
   };
 }
 
-export function atImageBoundary(id: number, resume?: () => void): void {
-  pending.delete(id);
-  if (!resume || !connections.has(id)) return;
-  if (pending.size >= 512) pending.delete(pending.keys().next().value!);
-  pending.set(id, resume);
+export function atImageBoundary(id: number, resume?: Writer["resume"]): void {
+  const w = pending.get(id);
+  if (!resume) {
+    if (w) {
+      cancelImageReservation(id);
+      clearTimeout(w.timer);
+      pending.delete(id);
+      if (w.until > Date.now() && !connections.get(id)?.held) publish(id, 0);
+    }
+    return;
+  }
+  if (w) {
+    w.resume = resume;
+    w.expires = Date.now() + INTENT_TTL_MS;
+    return;
+  }
+  if (pending.size >= 512) atImageBoundary(pending.keys().next().value!);
+  pending.set(id, { resume, until: 0, next: 0, expires: Date.now() + INTENT_TTL_MS,
+    dirty: false, checking: false, retries: 0 });
 }
 
-export function signalImageBoundary(id: number): void {
-  const resume = pending.get(id);
-  if (!resume) return;
-  pending.delete(id);
-  // PG terminal and final stream callbacks often finish in adjacent ticks.
-  setTimeout(resume, 150).unref();
+export function signalImageBoundary(id: number, delayMs = 100): void {
+  const w = pending.get(id);
+  if (!w) return;
+  if (Date.now() >= w.expires) return atImageBoundary(id);
+  // Never consume the only wake-up on a stale PG observation. In particular
+  // terminal CAS may still be in its enclosing transaction when the stream
+  // closes. Coalesce bursts, retaining a trailing edge during an async check.
+  if (w.checking) { w.dirty = true; return; }
+  const due = Date.now() + delayMs;
+  if (w.timer) {
+    if (w.due !== undefined && w.due <= due) return;
+    clearTimeout(w.timer);
+  }
+  w.due = due;
+  w.timer = setTimeout(async () => {
+    delete w.timer;
+    delete w.due;
+    if (pending.get(id) !== w) return;
+    if (Date.now() >= w.expires) return atImageBoundary(id);
+    w.checking = true;
+    try { await w.resume(); }
+    finally {
+      w.checking = false;
+      if (pending.get(id) === w && w.dirty) {
+        w.dirty = false;
+        signalImageBoundary(id);
+      } else if (pending.get(id) === w && w.retries < 3) {
+        // Only follow an actual terminal edge, not every busy container.
+        // The last PG commit or stream detach can land after the first check.
+        const retry = 400 * 2 ** w.retries;
+        if (Date.now() + retry < w.until) {
+          w.retries++;
+          signalImageBoundary(id, retry);
+        }
+      }
+    }
+  }, delayMs);
+  w.timer.unref();
+}
+
+// Synchronous to get ahead of the next prompt pump, never an authority
+// for retiring the container. A rolled-back CAS can only cost one short yield.
+export function noteImageTurnEnd(id: number): void {
+  const w = pending.get(id);
+  if (!w) return;
+  if (Date.now() >= w.expires) return atImageBoundary(id);
+  yieldNextBatch(id, w);
+  signalImageBoundary(id);
+}
+
+// A ready old tab (including legacy clients) can send between stream
+// completion and our async PG/endpoint recheck. Reserve that idle boundary
+// synchronously, BEFORE admission. A reservation is not permission to retire.
+// Only handoff can take it; after that the ordinary two-phase fence owns it.
+export function reserveImageBoundary(id: number, isBusinessTurn: () => boolean): void {
+  const w = pending.get(id);
+  if (!w || w.reservation || w.expires <= Date.now() || !isBusinessTurn()) return;
+  const gate = holdImagePeers(id);
+  if (!gate) return;
+  const timer = setTimeout(() => cancelImageReservation(id), RESERVE_MS);
+  timer.unref();
+  w.reservation = { gate, timer };
+  signalImageBoundary(id, 0);
+}
+
+function takeReservation(id: number) {
+  const w = pending.get(id);
+  if (!w?.reservation) return null;
+  const { timer, gate } = w.reservation;
+  clearTimeout(timer);
+  delete w.reservation;
+  return gate;
+}
+
+export function cancelImageReservation(id: number) {
+  takeReservation(id)?.finish(false);
+}
+
+export function claimImagePeers(id: number) {
+  const gate = takeReservation(id) ?? holdImagePeers(id);
+  if (!gate || gate.idle()) return gate;
+  gate.finish(false);
+  return null;
 }
 
 export function holdImagePeers(id: number) {
@@ -80,10 +231,12 @@ export function holdImagePeers(id: number) {
       done = true;
       entry.held = false;
       if (!entry.peers.size) connections.delete(id);
+      const w = pending.get(id);
+      if (w && !replace) w.until = 0;
       for (const p of peers) {
         if (!entry.peers.has(p)) continue;
         if (replace) p.replace();
-        else p.release();
+        else { p.release(); p.yieldTurns?.(0); }
       }
     },
   };

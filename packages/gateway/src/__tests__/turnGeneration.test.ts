@@ -118,7 +118,10 @@ test('bound cached modules and permit rollback to a previously seen digest', asy
   }
   assert.equal(lane.health().state, 'capacity')
   assert.equal(lane.health().imports, 12)
+  assert.equal(lane.health().capacityTarget, green.release)
+  await lane.run('still-warm', async active => { assert.equal(active, core) })
   set(green)
   await lane.refresh()
+  assert.equal(lane.health().capacityTarget, undefined)
   assert.equal(lane.serves(green.release), true)
 })

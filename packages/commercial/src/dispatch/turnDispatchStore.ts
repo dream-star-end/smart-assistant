@@ -14,6 +14,7 @@ import type { PoolClient } from 'pg'
 
 import { g8TurnEndCheckpointInput, runG8ReplayCheckpoint } from '@openclaude/protocol'
 
+import { noteImageTurnEnd } from './imageHandoffGate.js'
 import {
   dispatchOcpLifecycle,
   recordOcpDispatchAccepted,
@@ -552,6 +553,7 @@ export async function casToTerminal(
   const row = res.rows.length === 0 ? null : mapRow(res.rows[0]!)
   // Default-off replay checkpoint. No listener means no log, metric, or alert.
   if (row) {
+    if (row.agentContainerId != null) noteImageTurnEnd(row.agentContainerId)
     runG8ReplayCheckpoint(g8TurnEndCheckpointInput(row))
     await dispatchOcpLifecycle(q, row.dispatchId, () =>
       recordOcpDispatchTerminal(q, {

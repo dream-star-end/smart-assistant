@@ -103,6 +103,46 @@ test("original scope only, monotonic cursor, SHA frozen, no log/body or actor in
   db.close();
 });
 
+test("OCV5-1393: successful deployment verification yields before admission; alerts and stale outboxes do not wait", async t => {
+  const db = fixture();
+  t.after(() => db.close());
+  db.exec("UPDATE outbox SET created_at=datetime('now')");
+  const sent: string[] = [];
+  let wait = true;
+  let probes = 0;
+  const delivery = makeReleaseDelivery(() => true, async action => {
+    sent.push(action.clientMessageId);
+    return { kind: "injected" };
+  }, async () => "p", async read => read(db), async uid => {
+    assert.equal(uid, input.uid);
+    probes++;
+    return wait;
+  });
+  assert.equal((await delivery.dispatch(input)).kind, "in_flight");
+  assert.deepEqual(sent, []);
+  wait = false;
+  assert.equal((await delivery.dispatch(input)).kind, "injected");
+  assert.deepEqual(sent, ["lsc-1"]);
+  wait = true;
+  db.exec("UPDATE outbox SET created_at=datetime('now','-91 minutes')");
+  assert.equal((await delivery.dispatch(input)).kind, "injected");
+  db.exec("UPDATE outbox SET kind='failed',created_at=datetime('now'); UPDATE lease SET status='failed'");
+  assert.equal((await delivery.dispatch(input)).kind, "injected");
+  assert.equal(probes, 2);
+});
+
+test("OCV5-1393: verify rechecks the original receipt after an asynchronous generation check", async t => {
+  const db = fixture();
+  t.after(() => db.close());
+  db.exec("UPDATE outbox SET created_at=datetime('now')");
+  const delivery = makeReleaseDelivery(() => true, async () => assert.fail("stale dispatch"),
+    async () => "p", async read => read(db), async () => {
+      db.exec("UPDATE outbox SET status='delivered'");
+      return false;
+    });
+  assert.equal((await delivery.dispatch(input)).kind, "superseded");
+});
+
 test("busy callback is coalesced; idle retries original transport only while still authorized", async t => {
   let now = Date.now();
   t.mock.method(Date, "now", () => now);

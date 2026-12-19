@@ -3,7 +3,7 @@ import { reconcileDrainedCodexJournal } from "../../billing/finalizeJournalRecon
 import { releasePreCheck } from "../../billing/preCheck.js";
 import { closePendingZcodeAudits, zcodeCleanupTerminal } from "../../billing/zcodeExternalAudit.js";
 import { isContainerStopFenced } from "../../dispatch/containerStopFence.js";
-import { signalImageBoundary } from "../../dispatch/imageHandoffGate.js";
+import { signalImageBoundary, writerWaitMs } from "../../dispatch/imageHandoffGate.js";
 import { installImagePeer, type ReattachBrowser } from "./imagePeer.js";
 import { hasBrowserActivity } from "../containerLinkPolicy.js";
 import { registerBridgeTransport } from "../containerLinkTransport.js";
@@ -566,6 +566,8 @@ export function attachContainerSocketLifecycle(ctx: BridgeConnectionCtx): void {
     if (ctx.userWs.readyState === WebSocket.OPEN) {
       sendJsonSafely(ctx.userWs, {
         type: "sys.relay_ready",
+        ...(ctx.unregisterImagePeer && ctx.containerId && writerWaitMs(ctx.containerId)
+          ? { runtimeYieldMs: writerWaitMs(ctx.containerId) } : {}),
         automaticRecoveryOwner: "master-v1",
         containerId: ctx.containerId,
       });

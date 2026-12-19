@@ -52,7 +52,7 @@ import {
 import { GoalStateError } from "../goal/goalStateService.js";
 import { DEFAULT_CODEX_ENGINE_MODEL, formatMessageReplyPrompt } from "@openclaude/protocol";
 import { readUserChatBridgeSource } from "./helpers/userChatBridgeSource.js";
-import { holdImagePeers } from "../dispatch/imageHandoffGate.js";
+import { atImageBoundary, cancelImageReservation, claimImagePeers, holdImagePeers, noteImageTurnEnd, pinLocalPreview } from "../dispatch/imageHandoffGate.js";
 
 // ------- 测试夹具:bridge gateway + mock 容器 ws server ------------------
 
@@ -389,6 +389,99 @@ describe("ContainerUnreadyError", () => {
 });
 
 // ------- end-to-end:browser continuity during image replacement ----------
+
+test("OCV5-1393: browser gets writer preference only at a real edge; preview and rollback free it", async () => {
+  const id = 9139301;
+  let port = 0;
+  const rig = await startRig({
+    imageHandoffEnabled: true,
+    resolve: async () => ({ host: "127.0.0.1", port, containerId: id }),
+  });
+  port = rig.containerPort;
+  const token = await makeJwt("1393");
+  const ws = openClient(rig.gatewayPort, token);
+  const waits: number[] = [];
+  ws.on("message", data => {
+    const msg = JSON.parse(data.toString());
+    if (msg.type === "sys.runtime_yield") waits.push(msg.waitMs);
+  });
+  let unpin: (() => void) | undefined;
+  let tab: WebSocket | undefined;
+  try {
+    await waitMessage(ws);
+    atImageBoundary(id, () => {});
+    noteImageTurnEnd(id + 1);
+    noteImageTurnEnd(id);
+    noteImageTurnEnd(id);
+    await waitFor(() => waits.length === 1);
+    assert.ok(waits[0]! > 0);
+    tab = openClient(rig.gatewayPort, token);
+    const ready = JSON.parse((await waitMessage(tab)).data.toString());
+    assert.ok(ready.runtimeYieldMs > 0 && ready.runtimeYieldMs <= waits[0]!);
+    rig.containerSockets[0]!.send(JSON.stringify({ type: "sys.runtime_yield", containerId: id, waitMs: 42 }));
+    unpin = pinLocalPreview(id);
+    await waitFor(() => waits.includes(0));
+    assert.deepEqual(waits, [8000, 0]);
+    assert.equal(ws.readyState, WebSocket.OPEN);
+    assert.equal(holdImagePeers(id), null);
+    unpin();
+    atImageBoundary(id);
+    assert.equal(rig.containerSeen.length, 0);
+  } finally {
+    unpin?.();
+    atImageBoundary(id);
+    ws.close();
+    tab?.close();
+    await stopRig(rig);
+  }
+});
+
+test("OCV5-1393: legacy clients cannot steal a waiting writer's idle edge; PG busy releases the untouched frame", async () => {
+  let id = 9139311;
+  let port = 0;
+  const rig = await startRig({
+    imageHandoffEnabled: true,
+    resolve: async () => ({ host: "127.0.0.1", port, containerId: id }),
+  });
+  port = rig.containerPort;
+  const ws = openClient(rig.gatewayPort, await makeJwt("1395"));
+  const generations: number[] = [];
+  ws.on("message", d => {
+    const f = JSON.parse(d.toString());
+    if (f.type === "sys.relay_ready") generations.push(f.containerId);
+  });
+  const turn = (n: number) => JSON.stringify({ type: "inbound.message", peer: { id: "busy", kind: "dm" },
+    channel: "webchat", agentId: "main", content: { text: "input-" + n }, clientMessageId: "cmid-" + n });
+  const seen = () => rig.containerSeen.map(x => JSON.parse(x.data.toString()))
+    .filter(f => f.type === "inbound.message").map(f => f.clientMessageId);
+  try {
+    await waitFor(() => generations.length === 1);
+    let checks = 0;
+    atImageBoundary(id, () => {
+      checks++;
+      if (checks === 1) cancelImageReservation(id);
+    });
+    ws.send(turn(1));
+    await waitFor(() => seen().length === 1);
+    assert.equal(checks, 1);
+    ws.send(turn(2));
+    await waitFor(() => checks === 2);
+    assert.deepEqual(seen(), ["cmid-1"]);
+    const transfer = claimImagePeers(id);
+    assert.ok(transfer);
+    atImageBoundary(id);
+    id++;
+    transfer.finish(true);
+    await waitFor(() => generations.length === 2 && seen().length === 2);
+    assert.deepEqual(generations, [9139311, 9139312]);
+    assert.deepEqual(seen(), ["cmid-1", "cmid-2"]);
+    assert.equal(ws.readyState, WebSocket.OPEN);
+  } finally {
+    atImageBoundary(9139311);
+    ws.close();
+    await stopRig(rig);
+  }
+});
 
 test("image handoff keeps the browser WS, preserves subscriptions and forwards only unadmitted input once", async () => {
   let port = 0;

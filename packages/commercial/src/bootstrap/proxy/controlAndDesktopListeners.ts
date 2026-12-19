@@ -348,7 +348,8 @@ export async function startInternalControlAndProxyListener(args: {
     lookupSession: (uid, sid) => lookupLeaseCallbackSession(getPool(), uid, sid),
     inject,
     delivery: deps.runtimeChannel === "v5" && deps.flavorIdentity.status === "ok" && deps.flavorIdentity.flavor === "selfhost"
-      ? makeReleaseDelivery(() => currentLeadership().state === "leader" && controlListener?.status().vipBound === true, inject)
+      ? makeReleaseDelivery(() => currentLeadership().state === "leader" && controlListener?.status().vipBound === true,
+          inject, undefined, undefined, deps.beforeRuntimeVerify)
       : undefined,
   });
   const internalRequestHandler = (req: IncomingMessage, res: ServerResponse): void => {

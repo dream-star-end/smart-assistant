@@ -5,6 +5,7 @@ import {
   noteProducerFenceDrop,
   shouldForwardLiveFrameToBrowser,
 } from "../../db/liveTurnFrames.js";
+import { noteImageTurnEnd } from "../../dispatch/imageHandoffGate.js";
 import { markTurnControlReceipt } from "../../dispatch/turnControlStore.js";
 import { isPlainRecord } from "../bridgeInputGuards.js";
 import { containerLinkSnapshotSession } from "../containerLinkHello.js";
@@ -50,6 +51,7 @@ const ASSISTANT_INFLIGHT_JOB_ID_MAX_LEN = 128;
 
 const MASTER_ONLY_FRAME_TYPES = new Set<unknown>([
   "sys.incident",
+  "sys.runtime_yield",
   "sys.goal_snapshot",
   "sys.recovery_status",
   "sys.media_job",
@@ -524,6 +526,11 @@ function enqueueDurableOutboundFrame(args: {
     try {
       if (durableStampedFrame.isFinal && ctx.userDetached && !ctx.cleaned && !ctx.shared.shuttingDown) {
         await ctx.shared.drainDurableRecoveryForUser(ctx.uid);
+      }
+      // Send the bounded admission hint before a live final can release
+      // the next queued prompt. Not for hello, snapshots or playback.
+      if (ctx.containerId && durableStampedFrame.isFinal && dispatchId) {
+        noteImageTurnEnd(ctx.containerId);
       }
       ctx.linkHandle?.persisted(
         durableSessionId,

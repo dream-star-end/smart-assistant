@@ -20,6 +20,7 @@ import type {
   OutboundMessageMeta,
   PongWire,
   RelayReadyWire,
+  RuntimeYieldWire,
   RepoBindErrorWire,
   RepoStatusWire,
   WireRuntimeFields,
@@ -99,6 +100,13 @@ export const RelayReadyFrameSchema = Type.Object({
   peer: Type.Optional(Peer),
   automaticRecoveryOwner: Type.Optional(Type.Literal('master-v1')),
   containerId: Type.Optional(Type.Number()),
+  runtimeYieldMs: Type.Optional(Type.Integer({ minimum: 0, maximum: 10000 })),
+})
+
+export const RuntimeYieldFrameSchema = Type.Object({
+  type: Type.Literal('sys.runtime_yield'),
+  containerId: Type.Integer({ minimum: 1 }),
+  waitMs: Type.Integer({ minimum: 0, maximum: 10000 }),
 })
 
 export const FrontendBuildFrameSchema = Type.Object({
@@ -192,6 +200,7 @@ export const OutboundRuntimeFrameSchema = Type.Union([
   CostWaivedFrameSchema,
   ColdStartFrameSchema,
   RelayReadyFrameSchema,
+  RuntimeYieldFrameSchema,
   FrontendBuildFrameSchema,
   AckFrameSchema,
   PongFrameSchema,
@@ -217,6 +226,7 @@ type _Guards = [
   Static<typeof CostWaivedFrameSchema> extends CostWaivedWire ? true : never,
   Static<typeof ColdStartFrameSchema> extends ColdStartWire ? true : never,
   Static<typeof RelayReadyFrameSchema> extends RelayReadyWire ? true : never,
+  Static<typeof RuntimeYieldFrameSchema> extends RuntimeYieldWire ? true : never,
   Static<typeof FrontendBuildFrameSchema> extends FrontendBuildWire ? true : never,
   Static<typeof AckFrameSchema> extends AckWire ? true : never,
   Static<typeof PongFrameSchema> extends PongWire ? true : never,

@@ -306,6 +306,14 @@ export type RelayReadyWire = {
   peer?: Peer
   automaticRecoveryOwner?: 'master-v1'
   containerId?: number
+  runtimeYieldMs?: number
+}
+
+/** Master-only admission hint. It is not a receipt or a transport state. */
+export type RuntimeYieldWire = {
+  type: 'sys.runtime_yield'
+  containerId: number
+  waitMs: number
 }
 
 /** 前端版本握手：bridge 在 userWs accept 时下发（服务端权威=dist/index.html 的 oc-build meta）。
@@ -567,6 +575,7 @@ export type OutboundWire =
   | CostWaivedWire
   | ColdStartWire
   | RelayReadyWire
+  | RuntimeYieldWire
   | FrontendBuildWire
   | ContextRebuiltWire
   | SessionContextPressureWire

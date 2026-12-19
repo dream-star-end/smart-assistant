@@ -1,5 +1,5 @@
 import { WebSocket, type RawData } from "ws";
-import { registerImagePeer } from "../../dispatch/imageHandoffGate.js";
+import { registerImagePeer, reserveImageBoundary } from "../../dispatch/imageHandoffGate.js";
 import { hasOpenDispatchStreams, hasPendingDispatchWork } from "./connectionDispatch.js";
 import { CLOSE_BRIDGE } from "./constants.js";
 import type { BridgeConnectionCtx, EarlyMessage } from "./types.js";
@@ -48,6 +48,13 @@ export function installImagePeer(ctx: BridgeConnectionCtx, reattach: ReattachBro
   let size = 0;
   let watchdog: ReturnType<typeof setTimeout> | undefined;
   const receive = (data: RawData, isBinary: boolean) => {
+    if (!holding && !isBinary && !ctx.cleaned && ctx.containerId) {
+      reserveImageBoundary(ctx.containerId, () => {
+        if (!Buffer.isBuffer(data) || data.byteLength > ctx.shared.config.maxFrameBytes) return false;
+        try { return JSON.parse(data.toString("utf8"))?.type === "inbound.message"; }
+        catch { return false; }
+      });
+    }
     if (!holding) return false;
     if (!isBinary && transportPing(ws, data)) return true;
     size += bytes(data);
@@ -84,6 +91,11 @@ export function installImagePeer(ctx: BridgeConnectionCtx, reattach: ReattachBro
   };
   const unregister = registerImagePeer(ctx.containerId!, {
     idle: () => canHold(ctx),
+    yieldTurns: (waitMs) => {
+      if (!ctx.cleaned && ws.readyState === WebSocket.OPEN && !ctx.transferringBrowser) {
+        sendJsonSafely(ws, { type: "sys.runtime_yield", containerId: ctx.containerId, waitMs });
+      }
+    },
     hold: () => {
       holding = true;
       watchdog = setTimeout(() => closeWsSafely(ws, CLOSE_BRIDGE.SERVER_RESTART, "server_restart"), 45_000);

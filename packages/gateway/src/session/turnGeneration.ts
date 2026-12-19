@@ -86,6 +86,7 @@ export class TurnGenerations {
   private current: Generation
   private state: Status = 'boot'
   private applied?: string
+  private fullTarget?: string
   private pending?: Promise<void>
   private calls = 0
 
@@ -97,6 +98,7 @@ export class TurnGenerations {
     this.current = { release: this.host.release }
     this.state = state
     this.applied = undefined
+    this.fullTarget = undefined
   }
 
   refresh(): Promise<void> {
@@ -119,13 +121,23 @@ export class TurnGenerations {
       return this.reset('incompatible')
     }
     if (next.release === this.host.release) return this.reset('boot')
-    if (!this.loaded.has(next.sha256) && this.loaded.size >= MAX_GENERATIONS) return this.reset('capacity')
+    if (!this.loaded.has(next.sha256) && this.loaded.size >= MAX_GENERATIONS) {
+      // A full ESM cache cannot be evicted. Keep the last verified generation
+      // for new work instead of silently rolling it back to boot. The master
+      // will drain this exact target through the normal single-writer path.
+      if (await this.source.pointer() !== raw) return this.reset('boot')
+      this.applied = undefined
+      this.fullTarget = next.release
+      this.state = 'capacity'
+      return
+    }
     this.loaded.add(next.sha256)
     const core = await this.source.load(next.sha256)
     if (!isTurnCore(core)) return this.reset('rejected')
     // A rollback or superseding deployment may have won while import was pending.
     if (await this.source.pointer() !== raw) return this.reset('boot')
     this.current = { release: next.release, core }
+    this.fullTarget = undefined
     this.state = 'ready'
     this.applied = raw
   }
@@ -159,6 +171,7 @@ export class TurnGenerations {
     }
     return {
       base: this.host.release, active: this.current.release, state: this.state,
+      ...(this.fullTarget ? { capacityTarget: this.fullTarget } : {}),
       oldCalls, pinnedSessions: this.pins.size, calls: this.calls, imports: this.loaded.size,
     }
   }
