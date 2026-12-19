@@ -235,24 +235,34 @@ async function studioBrowser(page, j) {
     await page.waitForTimeout(250)
     return quote
   }
+  const sameMode = async () => await page.evaluate(mode =>
+    document.documentElement.dataset.studioMode === mode, await direct() ? command : '')
+  const pinDocument = async () => {
+    const mode = await direct() ? command : ''
+    await page.evaluate(({ key, mode }) => {
+      document.documentElement.dataset.studioJob = key
+      document.documentElement.dataset.studioMode = mode
+    }, { key: j.marker, mode })
+  }
   // One extra check only in the isolated, pre-submit editor. Never replay
   // uploads, dismiss consent, refill a draft or retry a generation click.
   const preflight = async verify => {
     try {
       return await configure(verify)
     } catch (err) {
+      const maxTiles = verify ? j.inputs.length : 0
       if (j.slot == null || Date.now() + 5000 >= j.deadline || project() !== id ||
           await page.getByRole('dialog').count() || await prompt() ||
-          await page.locator('flow-grid-tile-container').count() ||
+          await page.locator('flow-grid-tile-container').count() > maxTiles ||
           await attachments.count() !== (verify ? j.inputs.length : 0)) throw err
       await page.waitForTimeout(800)
       guard()
       if (await page.getByRole('dialog').count() || await prompt() ||
-          await page.locator('flow-grid-tile-container').count()) throw err
+          await page.locator('flow-grid-tile-container').count() > maxTiles) throw err
       return configure(verify)
     }
   }
-  const release = async ix => {
+  const openPicker = async ix => {
     const src = j.inputs[ix]
     const control = j.mode === 'i2v'
       ? button(src.role === 'end_frame' ? /^(结束|End|Last frame)$/i : /^(开始|Start|First frame)$/i)
@@ -262,16 +272,55 @@ async function studioBrowser(page, j) {
       page.waitForEvent('filechooser', { timeout: 4500 }),
       click(button(/上传媒体|Upload media/i)),
     ])
-    guard()
-    await picker.setFiles(src.file, { timeout: 5000 })
+    return picker
+  }
+  const waitUploaded = async ix => {
+    const src = j.inputs[ix]
+    const name = src.name || (typeof src.file === 'string' ? src.file.split(/[\\/]/).pop() : '')
+    let picked = false
     // Never accept a legal declaration, dismiss a policy gate or choose a different asset.
-    for (let k = 0; k < 40; k++) {
+    for (let k = 0; k < 60; k++) {
       guard()
       if (await page.getByRole('dialog').filter({ hasText: /版权|上传声明|consent|copyright|have the rights/i }).count()) return false
       if (await box.locator('img').count() >= ix + 1) return true
+      if (!picked && name) {
+        const list = page.getByRole('listbox')
+        if (await list.count() === 1 && await list.isVisible()) {
+          const match = list.getByRole('option').filter({ hasText: name })
+          if (await match.count() === 1 && !(await match.getByRole('progressbar').count())) {
+            const lines = (await match.innerText({ timeout: 2000 })).split(/\r?\n/).map(s => s.trim()).filter(Boolean)
+            if (!lines.some(l => /^(正在上传|Uploading)\b/i.test(l)) && lines.includes(name)) {
+              if ((await match.getAttribute('aria-selected')) !== 'true') {
+                await click(match)
+                await page.waitForTimeout(250)
+              }
+              if (await box.locator('img').count() < ix + 1) {
+                const addBtn = button(/^(添加到提示|Add to prompt)$/i)
+                if (await addBtn.count() === 1 && await addBtn.isVisible()) {
+                  if (await addBtn.isEnabled()) {
+                    picked = true
+                    await click(addBtn)
+                  }
+                } else if (await match.count() === 1 && await match.isVisible()) {
+                  picked = true
+                  await click(match)
+                }
+              } else {
+                picked = true
+              }
+            }
+          }
+        }
+      }
       await page.waitForTimeout(400)
     }
     throw Error('missing media')
+  }
+  const release = async ix => {
+    const picker = await openPicker(ix)
+    guard()
+    await picker.setFiles(j.inputs[ix].file, { timeout: 5000 })
+    return waitUploaded(ix)
   }
   try {
     guard()
@@ -297,7 +346,13 @@ async function studioBrowser(page, j) {
       await file.saveAs(j.dest)
       return { code: 'OK' }
     }
-    if (j.slot != null && j.step === 'prepare') {
+    if (j.step === 'prepare_wait_upload') {
+      check(id === j.project && await sameDocument() && await sameMode() &&
+        Number.isInteger(j.index) && j.index >= 0 && j.index < j.inputs.length)
+      if (!(await waitUploaded(j.index))) return error('CONSENT')
+      return { code: 'UPLOADED' }
+    }
+    if (j.slot != null && (j.step === 'prepare' || j.step === 'prepare_begin')) {
       if (!j.project || j.project !== id || !model || await page.locator('flow-grid-tile-container').count())
         return error('SETUP')
       await input.waitFor({ state: 'visible', timeout: 6000 })
@@ -307,13 +362,28 @@ async function studioBrowser(page, j) {
       await settings.waitFor({ state: 'visible', timeout: 6000 })
     }
     if (!(await settings.isVisible()) || !(await input.isVisible())) return error(j.slot != null ? 'SETUP' : 'LOGIN')
-    if (j.step === 'prepare') {
+    if (j.step === 'prepare' || j.step === 'prepare_begin') {
       if (j.project && j.project !== id) return error('BUSY')
       if (j.slot != null && (!j.project || await page.locator('flow-grid-tile-container').count())) return error('SETUP')
       if (await prompt() || await box.locator('img').count()) return error('BUSY')
       check(model)
       await preflight(false)
+      if (j.step === 'prepare_begin') {
+        await pinDocument()
+        return { code: 'PREFLIGHT', project: id }
+      }
       for (let i = 0; i < j.inputs.length; i++) if (!(await release(i))) return error('CONSENT')
+    }
+    if (j.step === 'prepare_open_picker') {
+      check(id === j.project && await sameDocument() && await sameMode() &&
+        Number.isInteger(j.index) && j.index >= 0 && j.index < j.inputs.length)
+      if (await prompt() || await page.getByRole('dialog').count()) return error('BUSY')
+      check((await box.locator('img').count()) === j.index)
+      await openPicker(j.index)
+      return { code: 'PICKER' }
+    }
+    if (j.step === 'prepare' || j.step === 'prepare_finish') {
+      if (j.step === 'prepare_finish') check(id === j.project && await sameDocument() && await sameMode())
       const quote = await preflight(true)
       guard()
       if (await prompt()) return error('BUSY')
@@ -321,18 +391,12 @@ async function studioBrowser(page, j) {
       await attachments.evaluateAll((items, key) => {
         items.forEach((item, i) => { item.dataset.studioInput = key + i })
       }, j.marker)
-      const mode = await direct() ? command : ''
-      await page.evaluate(({key,mode}) => {
-        document.documentElement.dataset.studioJob = key
-        document.documentElement.dataset.studioMode = mode
-      }, {key:j.marker,mode})
+      await pinDocument()
       return { code: 'READY', project: id, quote }
     }
     check(j.step === 'submit' && id === j.project && await sameDocument())
     check(await page.evaluate(key => document.documentElement.dataset.studioSent !== key, j.marker))
     if (await prompt()) return error('BUSY')
-    const sameMode = async () => await page.evaluate(mode =>
-      document.documentElement.dataset.studioMode === mode, await direct() ? command : '')
     check(await sameMode() && await configure(true) === j.quote)
     check(await sameInputs())
     const before = await mark()

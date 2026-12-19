@@ -192,3 +192,136 @@ class ResumeTest(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     self.runner.browser_env(value)
             cli.assert_called_once()
+
+    def test_prepare_with_uploads_splits_cli_upload_and_stops_on_consent_or_setup(self):
+        spec = importlib.util.spec_from_file_location("studio_runner_real", BASE / "studio_runner.py")
+        runner = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(runner)
+        src_path = self.root / "source-abcd1234-0.jpg"
+        src_path.write_bytes(b"img")
+        job = dict(step="prepare", slot=1, project="project_abc", kind="video", mode="i2v",
+                   model="omni-1.2-flash", aspect="16:9", marker="abcd1234deadbeef",
+                   cap=15, seconds=5, deadline=self.deadline,
+                   inputs=[dict(role="initial_frame", ext="jpg", size=3, file=str(src_path), name=src_path.name)])
+        seen = []
+
+        def fake_run(argv, **kwargs):
+            seen.append(argv[:3])
+            if argv[1] == "upload":
+                self.assertEqual(argv, ["/usr/local/bin/oc-browser", "upload", str(src_path), "--raw"])
+                return Mock(returncode=0)
+            script = Path(argv[3]).read_text()
+            if '"step": "prepare_begin"' in script:
+                kwargs["stdout"].write(b'{"code":"PREFLIGHT","project":"project_abc"}')
+            elif '"step": "prepare_open_picker"' in script:
+                # Playwright CLI's _raceAgainstModalStates truncates --raw stdout when filechooser fires.
+                pass
+            elif '"step": "prepare_wait_upload"' in script:
+                kwargs["stdout"].write(b'{"code":"UPLOADED"}')
+            elif '"step": "prepare_finish"' in script:
+                kwargs["stdout"].write(b'{"code":"READY","project":"project_abc","quote":15}')
+            else:
+                raise AssertionError("unexpected script: " + script)
+            return Mock(returncode=0)
+
+        with patch.object(subprocess, "run", fake_run):
+            res = runner.prepare_with_uploads("code", job, self.root)
+        self.assertEqual(res, {"code": "READY", "project": "project_abc", "quote": 15})
+        self.assertEqual([c[1] for c in seen], ["run-code", "run-code", "upload", "run-code", "run-code"])
+
+        # Picker error before filechooser never invokes oc-browser upload.
+        calls = []
+
+        def fake_setup(argv, **kwargs):
+            calls.append(argv[1])
+            script = Path(argv[3]).read_text()
+            if '"step": "prepare_begin"' in script:
+                kwargs["stdout"].write(b'{"code":"PREFLIGHT","project":"project_abc"}')
+            else:
+                kwargs["stdout"].write(b'{"code":"SETUP"}')
+            return Mock(returncode=0)
+
+        with patch.object(subprocess, "run", fake_setup):
+            self.assertEqual(runner.prepare_with_uploads("code", job, self.root)["code"], "SETUP")
+        self.assertEqual(calls, ["run-code", "run-code"])
+
+        # Consent dialog after upload stops immediately before prepare_finish.
+        consent_calls = []
+
+        def fake_consent(argv, **kwargs):
+            consent_calls.append(argv[1])
+            if argv[1] == "upload":
+                return Mock(returncode=0)
+            script = Path(argv[3]).read_text()
+            if '"step": "prepare_begin"' in script:
+                kwargs["stdout"].write(b'{"code":"PREFLIGHT","project":"project_abc"}')
+            elif '"step": "prepare_wait_upload"' in script:
+                kwargs["stdout"].write(b'{"code":"CONSENT"}')
+            return Mock(returncode=0)
+
+        with patch.object(subprocess, "run", fake_consent):
+            self.assertEqual(runner.prepare_with_uploads("code", job, self.root)["code"], "CONSENT")
+        self.assertEqual(consent_calls, ["run-code", "run-code", "upload", "run-code"])
+
+    def test_restore_recovers_stale_file_chooser_on_pool_slot_only(self):
+        self.runner.browser = Mock(side_effect=[{"code": "MODAL"}, {"code": "PROJECT", "project": "project_new"}])
+        cmds = []
+
+        def fake_pool_cli(argv, **kwargs):
+            cmds.append(argv[1:])
+            if argv[1] == "tab-list":
+                kwargs["stdout"].write(
+                    b"### Result\n"
+                    b"- 0: (current) [](https://flow.google.com/project/eebc403d-6ac6-49e6-9c76-086cb8cbc745)\n"
+                    b"### Modal state\n"
+                    b"- [File chooser]: can be handled by upload\n"
+                )
+            return Mock(returncode=0)
+
+        with patch.object(subprocess, "run", fake_pool_cli):
+            res = self.runner.restore("code", self.deadline, self.root, 1)
+        self.assertEqual(res, {"code": "PROJECT", "project": "project_new"})
+        self.assertEqual(cmds, [
+            ["open", "https://flow.google.com/", "--raw"],
+            ["tab-list"],
+            ["tab-new", "https://flow.google.com/", "--raw"],
+            ["tab-close", "0", "--raw"],
+        ])
+
+        # Never clear a JS dialog modal or touch personal (slot=None) browser tabs.
+        self.runner.browser = Mock(return_value={"code": "MODAL"})
+        dialog_cmds = []
+
+        def fake_dialog_cli(argv, **kwargs):
+            dialog_cmds.append(argv[1:])
+            if argv[1] == "tab-list":
+                kwargs["stdout"].write(
+                    b"### Result\n"
+                    b"- 0: (current) [](https://flow.google.com/project/eebc403d-6ac6-49e6-9c76-086cb8cbc745)\n"
+                    b"### Modal state\n"
+                    b'- [alert]: "Confirm?"\n'
+                )
+            return Mock(returncode=0)
+
+        with patch.object(subprocess, "run", fake_dialog_cli):
+            self.assertEqual(self.runner.restore("code", self.deadline, self.root, 1)["code"], "SETUP")
+        self.assertEqual(dialog_cmds, [["open", "https://flow.google.com/", "--raw"], ["tab-list"]])
+
+        personal_cmds = []
+        with patch.object(subprocess, "run", side_effect=lambda argv, **kw: (personal_cmds.append(argv[1:]), Mock(returncode=0))[1]):
+            self.assertEqual(self.runner.restore("code", self.deadline, self.root, None)["code"], "SETUP")
+        self.assertEqual(personal_cmds, [["open", "https://flow.google.com/", "--raw"]])
+
+    def test_browser_modal_state_error_distinguishes_pre_submit_and_submit(self):
+        spec = importlib.util.spec_from_file_location("studio_runner_modal", BASE / "studio_runner.py")
+        runner = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(runner)
+
+        def fail_modal(argv, **kwargs):
+            kwargs["stdout"].write(b'### Error\nError: Tool "browser_run_code_unsafe" does not handle the modal state.\n')
+            return Mock(returncode=1)
+
+        with patch.object(subprocess, "run", fail_modal):
+            self.assertEqual(runner.browser("code", {"step": "resume", "slot": 1, "deadline": self.deadline}, self.root)["code"], "MODAL")
+            self.assertEqual(runner.browser("code", {"step": "submit", "slot": 1, "deadline": self.deadline}, self.root)["code"], "UNCERTAIN")
+

@@ -347,3 +347,103 @@ test('new chat refuses an unrelated media link, nonempty composer, dialog or une
   await page.goto(url+'/chat/unknown')
   assert.equal((await run(page,resumePool())).code,'SETUP')
 })
+
+test('split CLI upload attaches exact uploaded file from Flow asset picker and allows source grid tile during preflight retry', async t => {
+  const browser = await chromium.launch({ executablePath: resolveBrowserExecutable() })
+  t.after(() => browser.close())
+  const page = await browser.newPage()
+  const fname = 'source-abcd1234-0.jpg'
+  const pickerHtml = `<!doctype html><meta charset="utf-8">
+  <flow-prompt-box><flow-creative-agent-prompt-box>
+    <div contenteditable="true" role="textbox"></div>
+    <button aria-label="Agent settings, Standard">Standard</button>
+    <button id="make">开始生成</button>
+  </flow-creative-agent-prompt-box></flow-prompt-box>
+  <button aria-label="选择模型系列">Omni 1.2 Flash</button>
+  <button role="radio" aria-checked="true">16:9</button>
+  <button role="radio" aria-checked="true">5 秒</button>
+  <button role="radio" aria-checked="true">x1</button>
+  <a href="#price">15 个点数</a>
+  <div id="grid"></div>
+  <div id="overlay"></div>
+  <script>
+   let clicks = 0, wrongPicked = 0
+   const box = document.querySelector('flow-creative-agent-prompt-box'), ed = box.querySelector('[role=textbox]')
+   document.getElementById('make').onclick = () => clicks++
+   ed.oninput = () => {
+     if (ed.innerText.trim() !== '/') return
+     const item = document.createElement('button')
+     item.setAttribute('role', 'option')
+     item.innerHTML = '<span>/animate</span><br>Animate'
+     document.body.append(item)
+     item.onclick = () => {
+       ed.innerText = ''; item.remove()
+       box.querySelector('[aria-label^="Agent settings"]').remove()
+       box.insertAdjacentHTML('beforeend',
+         '<button id="start">开始</button><flow-direct-command-chip>motion_blur 生成动画 close</flow-direct-command-chip><button>设置触发器</button>')
+       document.getElementById('start').onclick = () => {
+         document.getElementById('overlay').innerHTML =
+           '<button id="up">上传媒体</button><input id="fi" hidden type="file">' +
+           '<div role="listbox"><div role="option" aria-selected="false" id="other">other.jpg</div></div>' +
+           '<button id="add" disabled>添加到提示</button>'
+         document.getElementById('other').onclick = () => { wrongPicked++ }
+         document.getElementById('up').onclick = () => document.getElementById('fi').click()
+         document.getElementById('fi').onchange = e => {
+           const name = e.target.files[0].name
+           document.getElementById('grid').insertAdjacentHTML('beforeend', '<flow-grid-tile-container><flow-image-tile></flow-image-tile></flow-grid-tile-container>')
+           const list = document.querySelector('[role=listbox]')
+           const opt = document.createElement('div')
+           opt.setAttribute('role', 'option')
+           opt.setAttribute('aria-selected', 'false')
+           opt.innerHTML = '<div role="progressbar"></div><span>正在上传</span><br><span>' + name + '</span>'
+           list.prepend(opt)
+           setTimeout(() => {
+             opt.innerHTML = '<span>image</span><br><span>' + name + '</span>'
+             opt.onclick = () => {
+               opt.setAttribute('aria-selected', 'true')
+               document.getElementById('add').disabled = false
+             }
+             document.getElementById('add').onclick = () => {
+               if (opt.getAttribute('aria-selected') !== 'true') return
+               document.getElementById('overlay').innerHTML = ''
+               setTimeout(() => {
+                 box.insertAdjacentHTML('afterbegin', '<img class="chip-image" src="data:image/gif;base64,R0lGODlhAQABAAAAACw=">')
+               }, 200)
+             }
+           }, 250)
+         }
+       }
+     }
+   }
+  </script>`
+  await page.route('**/*', r => r.fulfill({ contentType: 'text/html; charset=utf-8', body: pickerHtml }))
+  await page.goto(url)
+  const base = {
+    slot: 1, project: 'qa_studio_1255', model: 'omni-1.2-flash', kind: 'video', mode: 'i2v',
+    seconds: 5, aspect: '16:9', cap: 15, marker: 'abcd1234deadbeef', deadline: Date.now() + 60000,
+    inputs: [{ role: 'initial_frame', file: '/tmp/' + fname, name: fname }],
+  }
+  assert.equal((await run(page, { ...base, step: 'prepare_begin' })).code, 'PREFLIGHT')
+  // Simulate Playwright CLI intercepting the filechooser emitted by prepare_open_picker.
+  const [chooser] = await Promise.all([
+    page.waitForEvent('filechooser', { timeout: 4500 }),
+    run(page, { ...base, step: 'prepare_open_picker', index: 0 }),
+  ])
+  await chooser.setFiles({ name: fname, mimeType: 'image/jpeg', buffer: Buffer.from('jpg') })
+  assert.equal((await run(page, { ...base, step: 'prepare_wait_upload', index: 0 })).code, 'UPLOADED')
+  assert.equal(await page.evaluate(() => wrongPicked), 0)
+  // Transient quote mismatch right after upload still retries cleanly despite the 1 uploaded source grid tile.
+  await page.evaluate(() => {
+    const el = document.querySelector('a')
+    el.innerText = '99 个点数'
+    setTimeout(() => { el.innerText = '15 个点数' }, 900)
+  })
+  const ready = await run(page, { ...base, step: 'prepare_finish' })
+  assert.equal(ready.code, 'READY')
+  assert.equal(ready.quote, 15)
+  const sent = await run(page, { ...base, ...ready, step: 'submit', prompt: 'sunrise over lake' })
+  assert.equal(sent.code, 'SENT')
+  assert.equal(sent.before, 0)
+  assert.equal(await page.evaluate(() => clicks), 1)
+})
+
