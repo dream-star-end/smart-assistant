@@ -90,6 +90,9 @@ tmp/
 # 拿不准不排除(多进 digest = 复用更严)。
 /e2e/
 /.github/
+# Gateway unit tests run from the checkout/master, not the container.
+# Match nested test files too; keep probes, helpers and other source files.
+/packages/gateway/src/__tests__/**.test.ts
 /packages/desktop/
 /packages/web-react/src/
 /packages/web-react/browser-tests/
