@@ -804,7 +804,8 @@ test("v5-ops: exact ordered argv, independent failures and three required receip
   assert.ok(batch);
   const firstBatch = batch.slice(prefix.length).split(" ");
   const mutation = "scripts/__tests__/v5MutationLease.test.ts";
-  assert.deepEqual(firstBatch.slice(0, 4), [safety, mutation, ...peers]);
+  const convergence = "scripts/__tests__/ocGovernorConvergence.test.ts";
+  assert.deepEqual(firstBatch.slice(0, 5), [safety, convergence, mutation, ...peers]);
   for (const file of firstBatch) {
     assert.equal(full.stdout.split(/\s+/).filter(arg => arg === file).length, 1, file);
   }
@@ -825,7 +826,7 @@ test("v5-ops: exact ordered argv, independent failures and three required receip
     assert.equal(r.status, 2);
     assert.equal(r.stdout, "");
   }
-  for (const [part, file] of [["1/3", "host-chat-pressure.test.sh"], ["1/3", safety], ["1/3", mutation], ["1/3", peers[0]], ["1/3", peers[1]], ["2/3", "ci-classify.test.mjs"], ["3/3", longest[0]], ["3/3", "v5ValidationReceipt.test.py"]] as const) {
+  for (const [part, file] of [["1/3", "host-chat-pressure.test.sh"], ["1/3", safety], ["1/3", convergence], ["1/3", mutation], ["1/3", peers[0]], ["1/3", peers[1]], ["2/3", "ci-classify.test.mjs"], ["3/3", longest[0]], ["3/3", "v5ValidationReceipt.test.py"]] as const) {
     for (const spec of [part, undefined]) {
       const stopped = run(spec, file);
       assert.equal(stopped.status, 41);

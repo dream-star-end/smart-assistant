@@ -1033,15 +1033,18 @@ class Bridge:
                 body = e.result()
                 log.info("任务 %s 失败：%s（%s）%.0f 秒", jid, e.code, kind, time.monotonic() - started)
             if jid:
-                # The runner stays tracked until the result is posted, so a stop waits for it.
                 try:
                     with_retries(lambda: client.result(job_ref, body))
                 except JobGone:
                     log.info("任务 %s 在 master 侧已失效，结果丢弃", jid)
         finally:
-            self._track(runner, False)
             hb_stop.set()
-            shutil.rmtree(out_dir, ignore_errors=True)
+            # An idle stop abandons daemon workers. Keep this one tracked
+            # through cleanup, even if SIGTERM arrives just after /result.
+            try:
+                shutil.rmtree(out_dir, ignore_errors=True)
+            finally:
+                self._track(runner, False)
 
     def fetch_sources(self, client, job_ref, refs, limits, cancel):
         """Download every referenced source image in Range chunks; [(data, ext)] like inline ones.
