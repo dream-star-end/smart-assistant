@@ -496,7 +496,7 @@ describe('off-host copies on R2 (V5SB_OFFSITE)', () => {
 
   beforeEach(() => {
     mkdirSync(path.join(dir, 'bucket'))
-    writeFileSync(path.join(dir, 'rclone.conf'), '[r2]\ntype = local\n')
+    writeFileSync(path.join(dir, 'rclone.conf'), '[r2]\ntype = local\n', { mode: 0o600 })
     writeFileSync(path.join(dir, 'dbsize'), '20000')
     // rclone: objects are files under $STUB_DIR/bucket; "r2:<bucket>/<key>" maps to bucket/<key>.
     // rcat writes to a temp file outside the bucket and renames at EOF, so a killed upload
@@ -506,7 +506,7 @@ describe('off-host copies on R2 (V5SB_OFFSITE)', () => {
       [
         'args=()',
         'while (($#)); do case "$1" in',
-        '  --config|--s3-chunk-size|--max-transfer|--cutoff-mode|-o) shift 2 ;;',
+        '  --config|--s3-chunk-size|--max-transfer|--cutoff-mode|--count|-o) shift 2 ;;',
         '  -R|--files-only) shift ;;',
         '  *) args+=("$1"); shift ;;',
         'esac; done',
@@ -530,6 +530,10 @@ describe('off-host copies on R2 (V5SB_OFFSITE)', () => {
         '            out.append({"Path": os.path.relpath(p, b), "Size": os.path.getsize(p)})',
         'print(json.dumps(out))',
         '\' "$B" "$key" ;;',
+        '  cat) [[ -f "$B/$key" ]] || exit 4',
+        '    if [[ -e "$STUB_DIR/bad-blob" && "$key" == *.gpg ]] || [[ -e "$STUB_DIR/bad-marker" && "$key" == *.json ]]; then',
+        '      tr "a-zA-Z" "A-Za-z" < "$B/$key"',
+        '    else cat "$B/$key"; fi ;;',
         '  deletefile) [[ -f "$B/$key" ]] || exit 4; rm -f -- "$B/$key" ;;',
         '  moveto) rest2=${args[2]#*:}; key2=${rest2#*/}; [[ -f "$B/$key" ]] || exit 4; mkdir -p "$(dirname "$B/$key2")"; mv -f -- "$B/$key" "$B/$key2" ;;',
         '  rcat) t="$STUB_DIR/rcat.$$"; cat > "$t" || exit 1; mkdir -p "$(dirname "$B/$key")"; mv "$t" "$B/$key" ;;',
@@ -567,11 +571,24 @@ describe('off-host copies on R2 (V5SB_OFFSITE)', () => {
     )
   })
 
-  describe('v5-selfhost-pg-backup-r2.sh full', () => {
+  // These legacy single-generation and multipart cleanup contracts apply
+  // to the independent commercial caller, never the personal full unit.
+  describe('v5-selfhost-pg-backup-r2.sh legacy commercial full', () => {
+    const runLegacy = (args: string[], extra: Record<string, string> = {}, input = '') =>
+      runR2(
+        args,
+        {
+          V5SB_DB: 'openclaude_commercial',
+          V5SB_R2_REMOTE: 'r2:ocv5-commercial-backup',
+          ...extra,
+        },
+        input,
+      )
+
     test('stages and verifies the new full copy before rotating out the old one, encrypted to the recipient', () => {
       putObject('pg/full/full-20261018T131000Z.dump.gpg', 3000)
       putObject('pg/core/core-20261022T194000Z.dump.gpg', 100)
-      const r = runR2(['full', 'full-20261025T131000Z.dump'], {}, 'PGDMP-archive')
+      const r = runLegacy(['full', 'full-20261025T131000Z.dump'], {}, 'PGDMP-archive')
       assert.equal(r.status, 0, r.out)
       assert.deepEqual(objects('full'), ['full-20261025T131000Z.dump.gpg'])
       assert.deepEqual(objects('stage'), [])
@@ -599,7 +616,7 @@ describe('off-host copies on R2 (V5SB_OFFSITE)', () => {
       putObject('pg/full/full-20261018T131000Z.dump.gpg', 3000)
       putObject('pg/core/core-20261022T194000Z.dump.gpg', 2000)
       // cap 10000, existing full 3000 + core 2000 -> room 5000; the stream is 20000 bytes
-      const r = runR2(['full', 'full-20261025T131000Z.dump'], {}, 'y'.repeat(20000))
+      const r = runLegacy(['full', 'full-20261025T131000Z.dump'], {}, 'y'.repeat(20000))
       assert.equal(r.status, 3, r.out)
       assert.match(r.out, /ABORT over cap/)
       assert.deepEqual(objects('full'), ['full-20261018T131000Z.dump.gpg'])
@@ -619,31 +636,31 @@ describe('off-host copies on R2 (V5SB_OFFSITE)', () => {
         path.join(dir, 'multipart'),
         JSON.stringify({ 'ocv5-personal-backup': [{ Key: 'pg/full/x.gpg', UploadId: 'u1' }] }),
       )
-      const r = runR2(['precheck'])
+      const r = runLegacy(['precheck'])
       assert.equal(r.status, 1, r.out)
       assert.match(r.out, /still present after cleanup: 1/)
-      assert.equal(runR2(['full', 'full-20261025T131000Z.dump'], {}, 'a').status, 1)
+      assert.equal(runLegacy(['full', 'full-20261025T131000Z.dump'], {}, 'a').status, 1)
       assert.deepEqual(objects('full'), [])
       rmSync(path.join(dir, 'cleanup_noop'))
-      assert.equal(runR2(['precheck']).status, 0)
+      assert.equal(runLegacy(['precheck']).status, 0)
     })
 
     test('a failing multipart cleanup stops every command before it writes', () => {
       writeFileSync(path.join(dir, 'rclone_fail'), 'backend')
       putObject('pg/full/full-20261018T131000Z.dump.gpg', 3000)
-      assert.equal(runR2(['precheck']).status, 1)
-      assert.equal(runR2(['full', 'full-20261025T131000Z.dump'], {}, 'a').status, 1)
+      assert.equal(runLegacy(['precheck']).status, 1)
+      assert.equal(runLegacy(['full', 'full-20261025T131000Z.dump'], {}, 'a').status, 1)
       assert.deepEqual(objects('full'), ['full-20261018T131000Z.dump.gpg'])
       mkdirSync(path.join(dir, 'backups'))
       const f = path.join(dir, 'backups/core-20261023T194000Z.dump')
       writeFileSync(f, 'PGDMP-core')
-      assert.equal(runR2(['core', f]).status, 1)
+      assert.equal(runLegacy(['core', f]).status, 1)
       assert.deepEqual(objects('core'), [])
     })
 
     test('a bucket total above the warning line after the upload exits 5', () => {
       putObject('pg/core/core-20261022T194000Z.dump.gpg', 8990)
-      const r = runR2(['full', 'full-20261025T131000Z.dump'], {}, 'z'.repeat(500))
+      const r = runLegacy(['full', 'full-20261025T131000Z.dump'], {}, 'z'.repeat(500))
       assert.equal(r.status, 5, r.out)
       assert.match(r.out, /WARN bucket total=9494/)
       assert.deepEqual(objects('full'), ['full-20261025T131000Z.dump.gpg'])
@@ -652,7 +669,7 @@ describe('off-host copies on R2 (V5SB_OFFSITE)', () => {
     test('a failed upload leaves no staged object, preserves existing full copy, and exits 1', () => {
       putObject('pg/full/full-20261018T131000Z.dump.gpg', 1200)
       writeFileSync(path.join(dir, 'rclone_fail'), 'rcat')
-      const r = runR2(['full', 'full-20261025T131000Z.dump'], {}, 'PGDMP-archive')
+      const r = runLegacy(['full', 'full-20261025T131000Z.dump'], {}, 'PGDMP-archive')
       assert.equal(r.status, 1, r.out)
       assert.deepEqual(objects('full'), ['full-20261018T131000Z.dump.gpg'])
       assert.deepEqual(objects('stage'), [])
@@ -661,7 +678,7 @@ describe('off-host copies on R2 (V5SB_OFFSITE)', () => {
     test('discard-full drops the copy and the size state', () => {
       putObject('pg/full/full-20261025T131000Z.dump.gpg', 10)
       writeState(10, 20000)
-      const r = runR2(['discard-full', 'full-20261025T131000Z.dump'])
+      const r = runLegacy(['discard-full', 'full-20261025T131000Z.dump'])
       assert.equal(r.status, 0, r.out)
       assert.deepEqual(objects('full'), [])
       assert.equal(existsSync(path.join(dir, 'state/r2.json')), false)
@@ -682,8 +699,9 @@ describe('off-host copies on R2 (V5SB_OFFSITE)', () => {
       assert.equal(report.usedBytes, 6300)
       assert.equal(report.roomBytes, 3700)
       assert.equal(report.estimateBytes, 4200)
-      assert.equal(report.coexistBytes, 10500)
-      assert.equal(report.shortfallBytes, 500)
+      assert.equal(report.markerReserveBytes, 512)
+      assert.equal(report.coexistBytes, 11012)
+      assert.equal(report.shortfallBytes, 1012)
       assert.equal(report.stageCount, 1)
       assert.deepEqual(
         rcloneLog().map((s) => s.split(' ')[0]),
@@ -699,7 +717,7 @@ describe('off-host copies on R2 (V5SB_OFFSITE)', () => {
     test('computes GB-scale estimates, including an exact fit at the configured cap', () => {
       writeState(8_000_000_000, 20_000_000_000)
       writeFileSync(path.join(dir, 'dbsize'), '24000000000')
-      const r = runR2(['capacity'], { V5SB_R2_CAP_BYTES: '10080000000' })
+      const r = runR2(['capacity'], { V5SB_R2_CAP_BYTES: '10080000512' })
       assert.equal(r.status, 0, r.out)
       const report = JSON.parse(r.out)
       assert.equal(report.status, 'fits_estimate')
@@ -742,7 +760,7 @@ describe('off-host copies on R2 (V5SB_OFFSITE)', () => {
       writeFileSync(path.join(dir, 'dbsize'), '24000') // 8000 * 1.2 * 1.05 = 10080 > 10000
       const r = runR2(['precheck'])
       assert.equal(r.status, 3, r.out)
-      assert.match(r.out, /precheck SKIP estimate=10080 > room=10000/)
+      assert.match(r.out, /precheck SKIP estimate=10080 \+ marker=512 > room=10000/)
     })
 
     test('real sizes do not overflow the estimate (Codex r1 P1)', () => {
@@ -754,7 +772,7 @@ describe('off-host copies on R2 (V5SB_OFFSITE)', () => {
         V5SB_R2_WARN_BYTES: '9000000000',
       })
       assert.equal(r.status, 3, r.out)
-      assert.match(r.out, /precheck SKIP estimate=10080000000 > room=9500000000/)
+      assert.match(r.out, /precheck SKIP estimate=10080000000 \+ marker=512 > room=9500000000/)
     })
 
     test('existing full copy counts toward coexistence headroom (refuses destructive pre-deletion)', () => {
@@ -816,9 +834,16 @@ describe('off-host copies on R2 (V5SB_OFFSITE)', () => {
     test('full tier: precheck, then the dump streams to R2 at V5SB_FULL_COMPRESS', () => {
       const r = runBackup(['run', '--tier', 'full'], { V5SB_FULL_COMPRESS: 'zstd:9' })
       assert.equal(r.status, 0, r.out)
-      const full = objects('full')
-      assert.equal(full.length, 1)
-      assert.match(full[0], /^full-\d{8}T\d{6}Z\.dump\.gpg$/)
+      const full = objects('retained/v1')
+      assert.equal(full.length, 2)
+      assert.ok(full.some((f) => /^full-\d{8}T\d{6}Z\.dump\.[a-f0-9]{32}\.gpg$/.test(f)))
+      const { lastOkFile, lastOkReceiptSha256: pin, lastOkSink, verification } = status().full
+      assert.equal(lastOkSink, 'r2')
+      assert.equal(verification, 'ciphertext')
+      assert.match(pin, /^[a-f0-9]{64}$/)
+      assert.ok(full.includes(`${lastOkFile}.${pin}.json`))
+      assert.equal(runR2(['verify-full', lastOkFile, pin]).status, 0)
+      assert.ok(!rcloneLog().some((l) => /^(deletefile|moveto|backend cleanup)/.test(l)))
       const args = readFileSync(path.join(dir, 'pg_dump.args'), 'utf8').split('\n')
       assert.equal(args[args.indexOf('-Z') + 1], 'zstd:9')
       assert.equal(status().full.result, 'ok')
@@ -837,6 +862,7 @@ describe('off-host copies on R2 (V5SB_OFFSITE)', () => {
       const r = runBackup(['run', '--tier', 'full'])
       assert.equal(r.status, 3, r.out)
       assert.equal(status().full.result, 'aborted_over_cap')
+      assert.ok(!objects('retained/v1').some((f) => f.endsWith('.json')))
       assert.deepEqual(objects('full'), [])
     })
 
@@ -851,6 +877,7 @@ describe('off-host copies on R2 (V5SB_OFFSITE)', () => {
       const r = runBackup(['run', '--tier', 'full'])
       assert.equal(r.status, 1, r.out)
       assert.equal(status().full.result, 'failed')
+      assert.ok(!objects('retained/v1').some((f) => f.endsWith('.json')))
       assert.deepEqual(objects('full'), ['full-20261018T131000Z.dump.gpg'])
       assert.deepEqual(objects('stage'), [])
       assert.deepEqual(
@@ -858,6 +885,74 @@ describe('off-host copies on R2 (V5SB_OFFSITE)', () => {
         prevBytes,
       )
       assert.equal(readFileSync(path.join(dir, 'state/r2.json'), 'utf8'), prevState)
+    })
+
+    test('committed with a warning: prior full and new receipt both survive a later skip', () => {
+      const old = 'full-20261018T131000Z.dump'
+      putObject(`pg/full/${old}.gpg`, 2000)
+      const run = runBackup(['run', '--tier', 'full'], { V5SB_R2_WARN_BYTES: '2001' })
+      assert.equal(run.status, 5, run.out)
+      const { lastOkFile, lastOkReceiptSha256: pin } = status().full
+      assert.equal(status().full.usageWarn, 1)
+      assert.match(pin, /^[a-f0-9]{64}$/)
+      assert.equal(runR2(['discard-full', old]).status, 2)
+      assert.equal(runR2(['discard-full', lastOkFile]).status, 2)
+      writeState(9000, 20000)
+      assert.equal(runBackup(['run', '--tier', 'full']).status, 3)
+      assert.equal(status().full.lastOkReceiptSha256, pin)
+      assert.equal(status().full.lastOkSink, 'r2')
+      assert.equal(runR2(['verify-full', lastOkFile, pin]).status, 0)
+      assert.deepEqual(objects('full'), [`${old}.gpg`])
+      assert.ok(!rcloneLog().some((l) => /^(deletefile|moveto|backend cleanup)/.test(l)))
+    })
+
+    for (const fault of ['bad-blob', 'bad-marker']) {
+      test(`rejects same-size corruption (${fault}) without replacing the last success`, () => {
+        putObject('pg/full/old.gpg', 100)
+        writeState(100, 20000)
+        const prev = readFileSync(path.join(dir, 'state/r2.json'))
+        writeFileSync(path.join(dir, fault), '')
+        const run = runBackup(['run', '--tier', 'full'])
+        assert.equal(run.status, 1, run.out)
+        assert.equal(status().full.result, 'failed')
+        assert.equal(status().full.lastOkReceiptSha256, undefined)
+        assert.deepEqual(readFileSync(path.join(dir, 'state/r2.json')), prev)
+        assert.deepEqual(objects('full'), ['old.gpg'])
+        if (fault === 'bad-blob')
+          assert.ok(!objects('retained/v1').some((f) => f.endsWith('.json')))
+        assert.ok(!rcloneLog().some((l) => /^(deletefile|moveto|backend cleanup)/.test(l)))
+      })
+    }
+
+    test('failed read-back never promotes a ciphertext and counts the orphan on the next attempt', () => {
+      writeFileSync(path.join(dir, 'rclone_fail'), 'cat')
+      assert.equal(runBackup(['run', '--tier', 'full']).status, 1)
+      assert.equal(status().full.result, 'failed')
+      assert.equal(status().full.lastOkReceiptSha256, undefined)
+      const r = runR2(['capacity'])
+      assert.equal(r.status, 4, r.out)
+      const report = JSON.parse(r.out)
+      assert.equal(report.retainedBlobs, 1)
+      assert.equal(report.retainedMarkers, 0)
+      assert.ok(report.retainedBytes > 0)
+      assert.equal(report.usedBytes, report.retainedBytes)
+    })
+
+    test('no cross-edition fallback to a different writer', () => {
+      assert.equal(runR2(['precheck'], { V5SB_DB: 'openclaude_commercial' }).status, 2)
+      assert.equal(runR2(['precheck'], { V5SB_R2_REMOTE: 'r2:ocv5-commercial-backup' }).status, 1)
+      assert.deepEqual(rcloneLog(), [])
+    })
+
+    test('unknown multipart and old stage block personal publication without bucket cleanup', () => {
+      writeFileSync(path.join(dir, 'multipart'), JSON.stringify({ bucket: [{}] }))
+      assert.equal(runR2(['precheck']).status, 1)
+      writeFileSync(path.join(dir, 'multipart'), '{}')
+      putObject('pg/stage/legacy.gpg', 100)
+      assert.equal(runBackup(['run', '--tier', 'full']).status, 1)
+      assert.deepEqual(objects('stage'), ['legacy.gpg'])
+      assert.equal(existsSync(path.join(dir, 'pg_dump.args')), false)
+      assert.ok(!rcloneLog().some((l) => /^(deletefile|moveto|backend cleanup|rcat)/.test(l)))
     })
 
     test('core tier: the verified dump also goes to R2', () => {

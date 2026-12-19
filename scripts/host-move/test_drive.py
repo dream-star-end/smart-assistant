@@ -18,7 +18,7 @@ BACKUP = SCRIPTS / "v5-selfhost-pg-backup.sh"
 NAME = "full-20301201T010000Z.dump"
 
 
-class SinkTest(unittest.TestCase):
+class SinkFixture(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory(prefix="v5-move-")
         self.addCleanup(tmp.cleanup)
@@ -54,6 +54,31 @@ class SinkTest(unittest.TestCase):
         self.assertEqual(p.returncode, expected, str((args, p.stdout[-300:], p.stderr[-300:])))
         return p.stdout
 
+    def synthetic_database(self):
+        # initdb refuses root. Only its unprivileged child sees this isolated
+        # directory, with a synthetic role and a socket not used by system PG.
+        prefix = ["/usr/sbin/runuser", "-u", "nobody", "--"] if os.getuid() == 0 else []
+        self.assertTrue(Path("/usr/lib/postgresql/16/bin/initdb").is_file())
+        sock = self.root / "sock"
+        sock.mkdir(mode=0o700)
+        if prefix:
+            self.root.chmod(0o711)
+            shutil.chown(sock, "nobody")
+        pg = str(sock / "db")
+        self.env["PGHOST"] = str(sock)
+        self.call(*prefix, "/usr/lib/postgresql/16/bin/initdb", "-D", pg, "-A", "trust", "-U", "move_test_admin",
+                  "--no-locale", "--encoding=UTF8")
+        start = [*prefix, "/usr/lib/postgresql/16/bin/pg_ctl", "-D", pg]
+        self.call(*start, "-l", str(sock / "log"), "-o",
+                  f"-k {sock} -p 52419 -c listen_addresses='' -c shared_buffers=16MB", "-w", "start")
+        self.addCleanup(self.call, *start, "-m", "fast", "-w", "stop")
+        self.call("createdb", "openclaude_v5_selfhost")
+        sql = "".join(f"create table {t}(id integer primary key);" for t in sorted(REQUIRED))
+        sql += "insert into client_session_turn_tape_records values(42);"
+        self.call("psql", "-X", "-v", "ON_ERROR_STOP=1", "-d", "openclaude_v5_selfhost", "-c", sql)
+
+
+class SinkTest(SinkFixture):
     def test_encrypted_commit_and_corruption(self):
         self.call(DRIVER, "precheck")
         self.call(DRIVER, "stage-full", NAME, data=b"offline sentinel")
@@ -109,27 +134,7 @@ driver.run("precheck")
         self.assertEqual(state["full"]["result"], "skipped_deploy_busy")
 
     def test_real_dump_restore(self):
-        # initdb refuses root. Only its unprivileged child sees this isolated
-        # directory, with a synthetic role and a socket not used by system PG.
-        prefix = ["/usr/sbin/runuser", "-u", "nobody", "--"] if os.getuid() == 0 else []
-        self.assertTrue(Path("/usr/lib/postgresql/16/bin/initdb").is_file())
-        sock = self.root / "sock"
-        sock.mkdir(mode=0o700)
-        if prefix:
-            self.root.chmod(0o711)
-            shutil.chown(sock, "nobody")
-        pg = str(sock / "db")
-        self.env["PGHOST"] = str(sock)
-        self.call(*prefix, "/usr/lib/postgresql/16/bin/initdb", "-D", pg, "-A", "trust", "-U", "move_test_admin",
-                  "--no-locale", "--encoding=UTF8")
-        start = [*prefix, "/usr/lib/postgresql/16/bin/pg_ctl", "-D", pg]
-        self.call(*start, "-l", str(sock / "log"), "-o",
-                  f"-k {sock} -p 52419 -c listen_addresses='' -c shared_buffers=16MB", "-w", "start")
-        self.addCleanup(self.call, *start, "-m", "fast", "-w", "stop")
-        self.call("createdb", "openclaude_v5_selfhost")
-        sql = "".join(f"create table {t}(id integer primary key);" for t in sorted(REQUIRED))
-        sql += "insert into client_session_turn_tape_records values(42);"
-        self.call("psql", "-X", "-v", "ON_ERROR_STOP=1", "-d", "openclaude_v5_selfhost", "-c", sql)
+        self.synthetic_database()
         self.call(BACKUP, "run", "--tier", "full")
         st = json.loads(self.state.read_text())["full"]
         self.assertEqual((st["result"], st["sink"], st["verification"]), ("ok", "drive", "ciphertext"))

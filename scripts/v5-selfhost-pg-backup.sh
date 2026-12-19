@@ -18,7 +18,8 @@
 # Off-host copies (OCV5-600): V5SB_OFFSITE names an executable with the
 # interface of scripts/v5-selfhost-pg-backup-r2.sh. It replaces V5SB_FULL_SINK
 # (setting both is a usage error): `precheck` runs before a full dump (exit 3 =
-# skip, the copy would not fit), the dump streams into `full <name>`, and every
+# skip, the copy would not fit), the dump streams into `stage-full <name>`
+# before `promote-full <name>` or `discard-stage <name>`, and every
 # verified core dump goes to `core <file>`. A failed core upload keeps the local
 # core result ok and is recorded as the coreOffsite tier. The full tier uses
 # V5SB_FULL_COMPRESS (default V5SB_COMPRESS), the first knob to turn when the
@@ -97,7 +98,7 @@ now_iso() { date -u +%FT%TZ; }
 write_status() { # <tier> <json-object-for-tier>
   local tier="$1" obj="$2" dir tmp
   dir="$(dirname -- "$STATUS_FILE")"
-  install -d -m 755 -- "$dir" || return 1
+  [[ -d "$dir" ]] || install -d -m 755 -- "$dir" || return 1
   tmp="$(mktemp -p "$dir" .pg-backup-status.XXXXXX)" || return 1
   # Callers run with set -e disabled (`run_core || rc=$?`): check every step, and
   # never let an empty or partial file replace the previous status.
@@ -114,15 +115,17 @@ except (OSError, ValueError):
 state["schemaVersion"] = 1
 new = json.loads(raw)
 old = state.get(tier) if isinstance(state.get(tier), dict) else {}
-for key in ("lastOkAt", "lastOkFile", "lastOkBytes", "lastOkReceiptSha256"):
+for key in ("lastOkAt", "lastOkFile", "lastOkBytes", "lastOkReceiptSha256", "lastOkSink"):
     if key in old and key not in new:
         new[key] = old[key]
 if new.get("result") == "ok":
     new["lastOkAt"] = new.get("at")
     if "receiptSha256" in new:
         new["lastOkReceiptSha256"] = new["receiptSha256"]
+        new["lastOkSink"] = new["sink"]
     else:
         new.pop("lastOkReceiptSha256", None)
+        new.pop("lastOkSink", None)
     if "file" in new:
         new["lastOkFile"] = new["file"]
     if "bytes" in new:
@@ -148,7 +151,7 @@ import json, sys
 out = {}
 for arg in sys.argv[1:]:
     key, _, value = arg.partition("=")
-    out[key] = int(value) if value.isdigit() else value
+    out[key] = int(value) if value.isdigit() and key != "receiptSha256" else value
 print(json.dumps(out, ensure_ascii=False))
 PY
 }
@@ -417,10 +420,14 @@ rotate_core() {
 run_full() {
   local started name rc dump_rc sink_rc sink prc=0
   # A distinct opt-in for the full tier; never reroute the daily core.
-  local OFFSITE="$OFFSITE" receipt=""
+  local OFFSITE="$OFFSITE" receipt="" provider=""
   local -a sink_args=() evidence=()
   if [[ "${V5SB_FULL_DRIVE:-0}" == 1 ]]; then
     OFFSITE="$(dirname -- "$0")/v5-selfhost-pg-backup-drive.py"
+    provider=drive
+  elif [[ -n "$OFFSITE" && "$OFFSITE" -ef "$(dirname -- "$0")/v5-selfhost-pg-backup-r2.sh" ]]; then
+    [[ "$DB" == openclaude_v5_selfhost ]] || die_usage "personal R2 database mismatch"
+    provider=r2
   fi
   sink="${OFFSITE:-$FULL_SINK}"
   if [[ -z "$sink" ]]; then
@@ -462,8 +469,7 @@ run_full() {
       write_status full "$(tier_json result=aborted_over_cap "at=$(now_iso)" "compress=$FULL_COMPRESS")"
       return 3
     fi
-    # OCV5-1185 B1: Two-phase stage-then-promote. Only promote and rotate out previous
-    # R2 full backups AFTER both pg_dump and stage-full exited 0; on any upstream failure,
+    # OCV5-1185 B1: publish ONLY after pg_dump and stage-full exited 0; on any upstream failure,
     # discard ONLY the staged candidate so the previous valid R2 full backup stays intact.
     if (( dump_rc != 0 || sink_rc != 0 )); then
       "$OFFSITE" discard-stage "$name" || log "full: discard-stage of $name failed"
@@ -472,16 +478,16 @@ run_full() {
       return 1
     fi
     local promote_rc=0
-    if [[ "${V5SB_FULL_DRIVE:-0}" == 1 ]]; then
-      receipt=$("$OFFSITE" promote-full "$name") || promote_rc=1
+    if [[ -n "$provider" ]]; then
+      receipt=$("$OFFSITE" promote-full "$name") || promote_rc=$?
       if [[ ! "$receipt" =~ ^[0-9a-f]{64}$ ]]; then promote_rc=1; fi
-      evidence=("receiptSha256=$receipt" "sink=drive" "verification=ciphertext")
+      evidence=("receiptSha256=$receipt" "sink=$provider" "verification=ciphertext")
     else
       "$OFFSITE" promote-full "$name" || promote_rc=$?
     fi
     if (( promote_rc == 5 )); then
       log "full OK name=$name, off-host bucket above its warning line"
-      write_status full "$(tier_json result=ok "at=$(now_iso)" "file=$name" "usageWarn=1" "durationSec=$(( $(date +%s) - started ))")"
+      write_status full "$(tier_json result=ok "at=$(now_iso)" "file=$name" "usageWarn=1" "durationSec=$(( $(date +%s) - started ))" "${evidence[@]}")" || return 1
       return 5
     elif (( promote_rc != 0 )); then
       "$OFFSITE" discard-stage "$name" || true
