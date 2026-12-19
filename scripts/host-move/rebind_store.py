@@ -6,6 +6,7 @@ import stat
 import subprocess as sp
 import tempfile
 import self_node
+from drain_proof import FENCE
 from ledger_policy import RESTRICTED
 
 from snapshot import Refused, canonical, check, digest
@@ -112,7 +113,7 @@ def ensure_success(code, err):
         # Never forward SQL, PG exception details, a command line with data,
         # or anything echoed by an untrusted restore to the operator log.
         for tag in ("authority_replay", "lifecycle_busy", "roster_drift", "expired_approval",
-                    "cluster_drift", "host_drift", "active_writer", "baseline_drift"):
+                    "cluster_drift", "host_drift", "active_writer", "baseline_drift", "work_not_drained"):
             check(tag.encode() not in err, tag)
         check(False, "offline PostgreSQL refused operation; read status before retry")
 
@@ -126,7 +127,7 @@ def fenced_commit(cmd, header, sql, proof, socket, admitted, gate):
     excluded = digest(canonical(admitted[0])) if admitted is not None else None
     prelude = (header + "SET LOCAL search_path=pg_catalog; SET LOCAL lock_timeout='2s';"
                "SET LOCAL statement_timeout='90s'; SET LOCAL idle_in_transaction_session_timeout='15s';"
-               + LOCKS + gate + locks() + proof_queries(admitted=excluded)
+               + LOCKS + gate + locks() + FENCE + proof_queries(admitted=excluded)
                + "SELECT 'move-proof-complete';\n")
     # A server error may contain a long CONTEXT line. Avoid blocking both
     # pipes and never persist or forward raw diagnostics to caller logs.

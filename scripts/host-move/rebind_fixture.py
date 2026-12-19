@@ -44,3 +44,23 @@ HERE = Path(__file__).resolve().parent
 LEDGER_PATH = (Path("/ledger.sql") if HERE == Path("/code") else
                HERE.parents[1] / "packages/commercial/src/db/migrations/20261218194624_v5_move_ledger.sql")
 LEDGER = LEDGER_PATH.read_text()
+
+# Minimal columns used by the drain policy. The end-to-end test also
+# exercises this policy against a fresh instance with the full migrations.
+DRAIN_FIXTURE = """
+CREATE TABLE public.turn_dispatches(status text, outcome text, terminal_at timestamptz,
+  client_notified boolean, resolved_at timestamptz, resolution text);
+CREATE TABLE public.prompt_queue_heads(active_turn_id text, active_item_id text,
+  active_started_at timestamptz, active_trace_id text, steer_delivery text);
+CREATE TABLE public.prompt_queue_items(state text);
+CREATE TABLE public.turn_control_requests(status text);
+CREATE TABLE public.turn_permission_requests(status text);
+CREATE TABLE public.turn_recovery_jobs(status text);
+CREATE TABLE public.request_finalize_journal(state text);
+CREATE TABLE public.ocp_agent_processes(process_id text PRIMARY KEY, root_task_id uuid,
+  step_seq bigint, event_seq bigint, lease_epoch bigint, state text);
+CREATE TABLE public.ocp_step_journal(process_id text, root_task_id uuid, step_seq bigint,
+  event_seq bigint, lease_epoch bigint, state text, PRIMARY KEY(process_id,step_seq));
+CREATE TABLE public.ocp_effect_intents(process_id text, root_task_id uuid,
+  step_seq bigint, lease_epoch bigint, status text);
+"""
