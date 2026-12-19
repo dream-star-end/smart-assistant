@@ -188,6 +188,10 @@ Inspect rehearsal.outbox.counts and rehearsal.outbox.clear. An unresolved file,
 including a matched receipt awaiting cleanup, blocks checkout. Do not treat
 a successful restore or a missing usage record as permission to retry a charge.
 
+Check [per-owner cron records](CRON.md) in `rehearsal.cron`. Existing
+delivery and retry records can veto checkout even with a quiet database.
+This does not yet decide jobs due during the maintenance window.
+
 Inspect [in-flight work](DRAIN.md) in `rehearsal.drain` separately. A
 clear Cursor outbox does not clear a pending external intent, dispatch,
 queue item or finalizer. A signed busy database is refused even if all
