@@ -141,7 +141,12 @@ fi
 runner_pid=$!
 last_size=-1; idle=0; hang=0
 while kill -0 "$runner_pid" 2>/dev/null; do
-  sleep 10
+  # Notice a completed runner within one second; keep the ten-second TAP
+  # sampling interval and derive the actual exit status from wait below.
+  for tick in {1..10}; do
+    sleep 1
+    kill -0 "$runner_pid" 2>/dev/null || break 2
+  done
   size=$(stat -c %s "$tap_out" 2>/dev/null || echo 0)
   if [[ "$size" != "$last_size" ]]; then last_size=$size; idle=0; continue; fi
   idle=$((idle + 10))

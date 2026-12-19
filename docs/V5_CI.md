@@ -39,7 +39,7 @@ channels 需真实网关，storage 还运行 MCP 测试，均保持全仓安装�
 | client-core | `npm run test:client-core` | Web/Desktop/Mobile 三端共享零 DOM 客户端核心（含 `typedRestClient`）契约 | 10 min |
 | channels | `npm run test:channels` | 企微 iLink 收发/媒体/配对链路契约 | 10 min |
 | gateway | 检查 `gateway-parts` 矩阵结果 | 保留原必需检查；仅路径判定成功且 gateway=false 才要求矩阵 skipped，否则必须 success | 2 min |
-| gateway-parts | `npm run build:gateway-test-artifacts && npm run test:gateway && npm run test:cli` | 锁定依赖构建真实 CCB/MCP 工具宿主后验证网关侧会话/工具/路由行为及 CLI 入口契约（GATEWAY_UNIT_SHARD=K/5，CLI 仅第五片） | 25 min |
+| gateway-parts | `npm run build:gateway-test-artifacts && npm run test:gateway && npm run test:cli` | 锁定依赖构建真实 CCB/MCP 工具宿主后验证网关会话/工具/路由与 CLI。GATEWAY_UNIT_SHARD=K/5 按实测耗时由长到短分给预计最早完成的片，CLI 仍只在第五片。文件由 find 全量发现，gateway-unit-weights.json 只影响分配，新文件按短任务均值调度 | 25 min |
 | storage | `npm run test:storage && npm run test:mcp-memory` | 持久化层与记忆子系统 | 15 min |
 | web-react | 汇总 `web-react-parts` | 仅路径判定成功且 web_react、incidents 均为 false 才要求矩阵 skipped，否则必须 success；构建时另核 typecheck 成功后签出的本次 run ID + SHA | 2 min |
 | web-react-parts | `npm run check:v5:incidents && npm run check:v5:e2e-selectors && npm run check:tutorials` 与 `npm run bundle:web-react` 并行；另四片各跑 `npm run test:web-react -- --shard=K/4` | 历史事故、教程只追加、选择器、正式构建和 jsdom 全量单测；仅跨包事故门受影响时由第一片执行 | 30 min |

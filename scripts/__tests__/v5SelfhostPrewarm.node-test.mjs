@@ -425,6 +425,71 @@ const webFixture = `
     '{schemaVersion:2,sourceCommit:$sha,artifactSha256:$digest}' > "$bucket/.complete"
 `;
 
+const trainWeb = `
+  DRY=0; SELFHOST_PREPARE_HELD=1
+  exec 9<>"$SELFHOST_PREPARE_LOCK"; flock -n 9
+  key="$(master_web_dist_key "$SHA")"; target="$T/cache/web-$key"
+  rel="$MASTER_RELEASES_ROOT/rel-train"; dist="$rel/packages/web-react/dist"
+  mkdir -p "$dist" "$rel/node_modules" "$T/staging/packages/web-react"
+  echo '<meta name="oc-build" content="abcdef123456">' > "$dist/index.html"
+  echo original > "$dist/pin.txt"; echo private > "$rel/node_modules/not-web"
+  write_web_dist_reuse_record "$rel" "$key" "$mode" "$SHA" "$T/previous"
+  harden_unique_release_tree "$rel"
+  BUILT_MASTER_RELEASE_DIR="$rel"; BUILT_MASTER_RELEASE_ARTIFACT_SHA256="$(release_artifact_digest "$rel")"
+  jq -n --arg sha "$SHA" --arg digest "$BUILT_MASTER_RELEASE_ARTIFACT_SHA256" \\
+    '{schemaVersion:2,sourceCommit:$sha,artifactSha256:$digest}' >"$rel/.complete"
+  prewarm_budget_ok() { return 0; }
+  old="$T/cache/web-ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"; mkdir "$old"
+`;
+
+test("fresh builds and verified donor hits seed the same independently sealed, bounded web cache", (t) => {
+  for (const kind of ["built", "reused"]) {
+    const f = fixture(t);
+    ok(run(f, `mode=${kind}; ${trainWeb}
+      prewarm_seed_web_from_release "$rel" "$SHA"
+      test "$(prewarm_web_donor "$key")" = "$target"
+      test ! -e "$target/node_modules"; test ! -e "$old"; test ! -e "$T/cache/.train-web"
+      test ! "$target/packages/web-react/dist/pin.txt" -ef "$dist/pin.txt"
+      test "$(release_artifact_digest "$rel")" = "$BUILT_MASTER_RELEASE_ARTIFACT_SHA256"
+      before="$(stat -c %i "$target")"
+      prewarm_seed_web_from_release "$rel" "$SHA"
+      test "$before" = "$(stat -c %i "$target")"
+      # Prove the next same-key train does not need any release-tree content.
+      mv "$rel" "$T/away"
+      test "$(find_web_dist_donor "$key" "$T/staging")" = "$target"
+      test "$(cat "$T/staging/packages/web-react/dist/pin.txt")" = original
+      echo tampered > "$target/packages/web-react/dist/pin.txt"
+      if find_web_dist_donor "$key"; then exit 1; fi
+    `));
+  }
+});
+
+test("train cache seeding refuses missing lock, low budget, untrusted paths and corrupt copies before rename", (t) => {
+  const f = fixture(t);
+  ok(run(f, `mode=reused; ${trainWeb}
+    check() { test ! -e "$target"; test -d "$old"; test ! -e "$T/cache/.train-web"; }
+    ( exec 9>&-; prewarm_seed_web_from_release "$rel" "$SHA" ); check
+    ( prewarm_budget_ok() { return 1; }; prewarm_seed_web_from_release "$rel" "$SHA" ); check
+    ( OC_V5_SELFHOST_PREWARM=0 prewarm_seed_web_from_release "$rel" "$SHA" ); check
+    ( OC_V5_ALLOW_WORKTREE_DONOR=1 prewarm_seed_web_from_release "$rel" "$SHA" ); check
+    ( du() { printf '262145\\tfixture\\n'; }; prewarm_seed_web_from_release "$rel" "$SHA" ); check
+    expect_miss() {
+      if prewarm_seed_web_from_release "$rel" "$SHA"; then exit 1; fi
+      check
+    }
+    ( OC_V5_SELFHOST_PREWARM_CACHE="$rel"; expect_miss )
+    ( prewarm_budget_ok() { [[ "$1" == 12582912 ]]; }; expect_miss )
+    ( mv() { return 5; }; expect_miss )
+    ( cp() { command cp "$@" && echo corrupt > "$T/cache/.train-web/packages/web-react/dist/pin.txt"; }; expect_miss )
+    ( release_artifact_digest() { echo "$BUILT_MASTER_RELEASE_ARTIFACT_SHA256"; return 44; }; expect_miss )
+    ( BUILT_MASTER_RELEASE_ARTIFACT_SHA256=0000000000000000000000000000000000000000000000000000000000000000; expect_miss )
+    test "$(release_artifact_digest "$rel")" = "$BUILT_MASTER_RELEASE_ARTIFACT_SHA256"
+    ln -s "$rel" "$T/cache/.train-web"
+    if prewarm_seed_web_from_release "$rel" "$SHA"; then exit 1; fi
+    test -L "$T/cache/.train-web"; test -f "$dist/pin.txt"
+  `));
+});
+
 test("retry accounting bounds failures and interrupted attempts, cools down, and resets only for a new SHA", (t) => {
   const f = fixture(t);
   ok(run(f, `

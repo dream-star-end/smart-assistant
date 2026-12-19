@@ -2024,6 +2024,12 @@ build_master_release() {
   MASTER_STAGING_INO=""
   BUILT_MASTER_RELEASE="$reldir"
   BUILT_MASTER_RELEASE_DIR="$reldir"
+  # Only the same-process, freshly sealed tree may seed the private web bucket.
+  # Optional cache failures must never change the release or the train outcome.
+  if declare -F prewarm_seed_web_from_release >/dev/null; then
+    tsum_mark P.web-cache 2>/dev/null || :
+    prewarm_seed_web_from_release "$reldir" "$full_sha" || mlog "  · private web cache seed skipped; release unaffected"
+  fi
   mlog "  ✓ master release 就绪: $reldir deps=${MASTER_DEPS_MODE}/${MASTER_DEPS_ELAPSED_S}s frontend=${MASTER_FRONTEND_ELAPSED_S}s/${MASTER_FRONTEND_MODE}"
 }
 

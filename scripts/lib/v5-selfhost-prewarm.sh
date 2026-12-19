@@ -275,10 +275,10 @@ prewarm_runtime_publish() { # only called for a private, successfully finalized 
   mv -f "$cache/runtime.json.tmp" "$cache/runtime.json"
 }
 
-prewarm_web_donor() { # same web key, dist digest and full seal as ordinary release donors
-  local key="$1" cand rec digest got
+prewarm_verify_web_bucket() { # <key> <private bucket>; also used BEFORE atomic publication
+  local key="$1" cand="$2" rec digest got
   [[ "$key" =~ ^[0-9a-f]{64}$ ]] || return 1
-  cand="$(prewarm_cache_root)/web-$key"; rec="$cand/$WEB_DIST_REUSE_RECORD"
+  rec="$cand/$WEB_DIST_REUSE_RECORD"
   prewarm_trusted_dir "$cand" || return 1
   [[ -f "$rec" && ! -L "$rec" ]] || return 1
   jq -e --arg s "$WEB_DIST_REUSE_SCHEMA" --arg k "$key" '.schema == $s and .key == $k' "$rec" >/dev/null || return 1
@@ -288,8 +288,82 @@ prewarm_web_donor() { # same web key, dist digest and full seal as ordinary rele
   got="$(web_dist_digest "$cand/packages/web-react/dist")" || return 1
   [[ "$got" == "$digest" ]] || return 1
   web_dist_donor_sealed "$cand" || return 1
+}
+
+prewarm_web_donor() { # same web key, dist digest and full seal as ordinary release donors
+  local key="$1" cand
+  cand="$(prewarm_cache_root)/web-$key"
+  prewarm_verify_web_bucket "$key" "$cand" || return 1
   printf '%s\n' "$cand"
 }
+
+prewarm_seal_web_bucket() { # <private bucket> <key> <sha>; never a master release
+  local bucket="$1" key="$2" sha="$3" digest
+  harden_unique_release_tree "$bucket" || return 1
+  digest="$(release_artifact_digest "$bucket")" || return 1
+  [[ "$digest" =~ ^[0-9a-f]{64}$ ]] || return 1
+  jq -n --arg sha "$sha" --arg digest "$digest" \
+    '{schemaVersion:2,sourceCommit:$sha,artifactSha256:$digest}' >"$bucket/.complete" || return 1
+  prewarm_verify_web_bucket "$key" "$bucket"
+}
+
+# OCV5-1408: promote the *verified output* of either a build or a full-release
+# donor hit. The next train need only verify a small sealed web tree, not the
+# entire donor (including node_modules). Never modify the release or share inodes.
+# Same prepare.lock as cmd_prewarm_artifacts; no background job or inherited trap.
+prewarm_seed_web_from_release() (
+  local rel="$1" sha="$2" cache key rec dist bucket old bad record
+  [[ "${OC_V5_SELFHOST_PREWARM:-1}" == 1 && "${DRY:-1}" == 0 && "${OC_V5_ALLOW_WORKTREE_DONOR:-0}" != 1 &&
+     "${SELFHOST_PREPARE_HELD:-0}" == 1 && "${SELFHOST_PREPARE_LOCK:-}" -ef /proc/self/fd/9 &&
+     "$rel" == "${BUILT_MASTER_RELEASE_DIR:-}" && "$sha" =~ ^[0-9a-f]{40}$ &&
+     "${BUILT_MASTER_RELEASE_ARTIFACT_SHA256:-}" =~ ^[0-9a-f]{64}$ ]] || return 0
+  cache="$(prewarm_cache_root)" || return 1
+  [[ "$cache" == /*/* && "$cache" == "$(readlink -m -- "$cache")" &&
+     "$cache" != "$MASTER_RELEASES_ROOT" && "$cache" != "$MASTER_RELEASES_ROOT/"* &&
+     "$cache" != "$rel" && "$cache" != "$rel/"* ]] || return 1
+  rec="$rel/$WEB_DIST_REUSE_RECORD"; dist="$rel/packages/web-react/dist"
+  [[ -f "$rec" && ! -L "$rec" && ! -L "$rel/packages" && ! -L "$rel/packages/web-react" ]] || return 0
+  key="$(master_web_dist_key "$sha")" || return 1
+  [[ "$key" =~ ^[0-9a-f]{64}$ ]] || return 1
+  # Cache hits cost no writes; the existing prewarm service handles corrupt entries.
+  [[ ! -e "$cache/web-$key" && ! -L "$cache/web-$key" ]] || return 0
+  jq -e --arg sha "$sha" --arg digest "$BUILT_MASTER_RELEASE_ARTIFACT_SHA256" \
+    '.sourceCommit == $sha and .artifactSha256 == $digest' "$rel/.complete" >/dev/null || return 1
+  record="$(jq -sce --arg sha "$sha" --arg key "$key" --arg schema "$WEB_DIST_REUSE_SCHEMA" \
+    'select(length == 1) | .[0] | select(.sourceCommit == $sha and .schema == $schema and .key == $key)' "$rec")" || return 1
+  prewarm_recipe_matches "$sha" || return 1
+  if [[ ! -e "$cache" ]]; then
+    prewarm_trusted_dir "${cache%/*}" && mkdir -m 0700 -- "$cache" || return 1
+  fi
+  prewarm_trusted_dir "$cache" || return 1
+  prewarm_budget_ok $((12*1024*1024)) 500000 "$cache" || return 0
+  # Bounded copy, including sparse/hardlinked sources. No links or special files.
+  bad="$(find "$dist" ! -type f ! -type d -print -quit)" || return 1
+  [[ -z "$bad" && -d "$dist" ]] || return 1
+  local size count
+  size="$(du -skl --apparent-size -- "$dist")" && count="$(du -sl --inodes -- "$dist")" || return 1
+  (( ${size%%[[:space:]]*} <= 262144 && ${count%%[[:space:]]*} <= 20000 )) || return 0
+  bucket="$cache/.train-web"
+  # An interrupted writer may leave only this private scratch directory.
+  if [[ -e "$bucket" || -L "$bucket" ]]; then
+    prewarm_trusted_dir "$bucket" && rm -rf -- "$bucket" || return 1
+  fi
+  mkdir -m 0700 -- "$bucket" || return 1
+  trap 'rm -rf -- "$bucket"' EXIT
+  mkdir -p "$bucket/packages/web-react" || return 1
+  cp -R --reflink=auto -- "$dist" "$bucket/packages/web-react/dist" || return 1
+  printf '%s\n' "$record" >"$bucket/$WEB_DIST_REUSE_RECORD" || return 1
+  prewarm_seal_web_bucket "$bucket" "$key" "$sha" || return 1
+  prewarm_budget_ok $((9*1024*1024)) 300000 "$cache" || return 1
+  mv -T -- "$bucket" "$cache/web-$key" || return 1
+  trap - EXIT
+  # Remove only superseded private web buckets, after a successful publication.
+  for old in "$cache"/web-*; do
+    [[ "${old##*/}" =~ ^web-[0-9a-f]{64}$ && "$old" != "$cache/web-$key" ]] || continue
+    prewarm_trusted_dir "$old" && rm -rf -- "$old" || return 1
+  done
+  echo "prewarm: seeded sealed web cache key=${key:0:12} from ${sha:0:12}" >&2
+)
 
 prewarm_cleanup_invocation() {
   local rc="${1:-$?}" status=failed cache="$PREWARM_ATTEMPT_CACHE"
@@ -323,7 +397,7 @@ prewarm_cleanup_invocation() {
 }
 
 cmd_prewarm_artifacts() {
-  local sha="${LEASE_TARGET_SHA:-}" cache unit db key donor staging bucket digest pid busy image caps
+  local sha="${LEASE_TARGET_SHA:-}" cache unit db key donor staging bucket pid busy image caps
   [[ "$sha" =~ ^[0-9a-f]{40}$ ]] || die "prewarm requires exact target SHA"
   [[ "$DRY" != 1 ]] || { log "[dry-run] prewarm $sha (private cache only)"; return 0; }
   [[ "${OC_V5_SELFHOST_PREWARM:-1}" == 1 && -n "${INVOCATION_ID:-}" ]] || return 0
@@ -454,10 +528,7 @@ cmd_prewarm_artifacts() {
   fi
   write_web_dist_reuse_record "$bucket" "$key" built "$sha" || die "prewarm web record failed"
   prewarm_recipe_matches "$sha" || die "prewarm driver changed during build; discard result"
-  harden_unique_release_tree "$bucket" || die "prewarm web hardening failed"
-  digest="$(release_artifact_digest "$bucket")" || die "prewarm web seal failed"
-  jq -n --arg sha "$sha" --arg digest "$digest" \
-    '{schemaVersion:2,sourceCommit:$sha,artifactSha256:$digest}' >"$bucket/.complete"
+  prewarm_seal_web_bucket "$bucket" "$key" "$sha" || die "prewarm web seal failed"
   rm -rf -- "$cache/web-$key"
   mv -T "$bucket" "$cache/web-$key"
   prewarm_web_donor "$key" >/dev/null || die 'prewarm published web verification failed'

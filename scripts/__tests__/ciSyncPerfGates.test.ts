@@ -795,6 +795,17 @@ test("v5-ops: exact ordered argv, independent failures and three required receip
   }
   assert.equal(a.stdout + b.stdout + c.stdout, full.stdout);
   assert.match(a.stdout, /v5ReleaseSafety\.test\.ts/);
+  // Run the two long, independent fixture suites as files in the same
+  // node:test batch, not as side-effect imports in the release-safety process.
+  const safety = "scripts/__tests__/v5ReleaseSafety.test.ts";
+  const peers = ["scripts/__tests__/v5PrebuiltResume.test.ts", "scripts/__tests__/v5CommercialCutoverIdle.test.ts"];
+  const batch = a.stdout.split("\n").find(line => line.startsWith("npx tsx --test ") && line.split(" ").includes(safety));
+  assert.ok(batch);
+  for (const file of [safety, ...peers]) {
+    assert.ok(batch.split(" ").includes(file), file);
+    assert.equal(full.stdout.split(/\s+/).filter(arg => arg === file).length, 1, file);
+  }
+  assert.doesNotMatch(readFileSync(join(ROOT, safety), "utf8"), /(?:v5PrebuiltResume|v5CommercialCutoverIdle)\.test\./);
   assert.match(b.stdout, /ci-classify\.test\.mjs/);
   assert.match(c.stdout, /v5ValidationScopeShell\.test\.mjs/);
   for (const invalid of ["1", "1/2", "2/2", "3/2", "4/3", "x"]) {
@@ -802,7 +813,7 @@ test("v5-ops: exact ordered argv, independent failures and three required receip
     assert.equal(r.status, 2);
     assert.equal(r.stdout, "");
   }
-  for (const [part, file] of [["1/3", "host-chat-pressure.test.sh"], ["2/3", "ci-classify.test.mjs"], ["3/3", "v5ValidationReceipt.test.py"]] as const) {
+  for (const [part, file] of [["1/3", "host-chat-pressure.test.sh"], ["1/3", peers[0]], ["1/3", peers[1]], ["2/3", "ci-classify.test.mjs"], ["3/3", "v5ValidationReceipt.test.py"]] as const) {
     for (const spec of [part, undefined]) {
       const stopped = run(spec, file);
       assert.equal(stopped.status, 41);
