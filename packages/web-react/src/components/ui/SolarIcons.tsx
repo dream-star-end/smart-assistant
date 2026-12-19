@@ -14,6 +14,7 @@ export type SolarIconName =
   | "skills"
   | "sites"
   | "experts"
+  | "assistant"
   | "subscription"
   | "quickAsk"
   | "workbench"
@@ -76,11 +77,17 @@ const SOLAR_ICON_GLYPHS: Record<SolarIconName, ReactNode> = {
     </>
   ),
   experts: USERS_GLYPH,
+  assistant: (
+    <>
+      <path d="M10 4.5c.7 5.2 2.8 7.3 8 8-5.2.7-7.3 2.8-8 8-.7-5.2-2.8-7.3-8-8 5.2-.7 7.3-2.8 8-8Z" />
+      <path d="M18.5 2.5v5m-2.5-2.5h5" />
+    </>
+  ),
   subscription: (
     <>
-      <path d="M6.6 4.8h10.8l3.1 4.7L12 19.6 3.5 9.5l3.1-4.7Z" />
-      <path d="M3.7 9.5h16.6" />
-      <path d="M9.4 9.5 12 19.6 14.6 9.5" strokeWidth="1.45" opacity="0.82" />
+      <path d="M7 4.5h10a1.5 1.5 0 0 1 1.2.6l3.1 4.1a1.2 1.2 0 0 1-.1 1.5l-8.3 9.1a1.2 1.2 0 0 1-1.8 0l-8.3-9.1a1.2 1.2 0 0 1-.1-1.5l3.1-4.1A1.5 1.5 0 0 1 7 4.5Z" />
+      <path d="M3 9.5h18" />
+      <path d="m9 9.5 3 10 3-10" />
     </>
   ),
   quickAsk: (

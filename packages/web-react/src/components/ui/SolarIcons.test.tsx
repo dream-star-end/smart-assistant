@@ -13,6 +13,7 @@ const EXPECTED_NAMES: readonly SolarIconName[] = [
   "skills",
   "sites",
   "experts",
+  "assistant",
   "subscription",
   "quickAsk",
   "workbench",
@@ -24,9 +25,9 @@ const EXPECTED_NAMES: readonly SolarIconName[] = [
 ];
 
 describe("SolarIcons (OCV5-1092 fine-line)", () => {
-  it("exposes all 15 P0 Solar icon names", () => {
+  it("exposes all P0 Solar icon names", () => {
     expect([...SOLAR_ICON_NAMES].sort()).toEqual([...EXPECTED_NAMES].sort());
-    expect(SOLAR_ICON_NAMES).toHaveLength(15);
+    expect(SOLAR_ICON_NAMES).toHaveLength(EXPECTED_NAMES.length);
   });
 
   it.each(EXPECTED_NAMES)(

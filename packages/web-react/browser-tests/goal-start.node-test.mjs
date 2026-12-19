@@ -50,7 +50,7 @@ test("full App goal save auto-start (desktop/mobile, failure, retry, busy)", { t
       }
         const user = { id: "u1", email: "test@example.com", email_verified: true, role: "user", display_name: "Test", credits: "1000" };
         let body = {}, status = 200;
-        if (path === "/api/public/config") body = { turnstile_bypass: true, require_email_verified: false, allow_registration: true };
+        if (path === "/api/public/config") body = { turnstile_bypass: true, require_email_verified: false, allow_registration: true, feature_session_goals: true };
         else if (path === "/api/auth/refresh") body = { access_token: "test-token", access_exp: Date.now() / 1000 + 3600, remember: true };
         else if (path === "/api/me") body = { user };
         else if (path === "/api/public/models") body = { models: [{ id: "gpt-5.6-sol", display_name: "GPT-5.6-Sol", engine: "codex" }] };

@@ -322,9 +322,9 @@ export function ComposerPlusMenuContent({
                 </DropdownMenuLabel>
                 <DropdownMenuItem data-testid="composer-menu-execution" className="gap-2.5 rounded-lg px-2.5 py-2 max-sm:min-h-11"
                   onSelect={e => { e.preventDefault(); openSubPanel("execution"); }}>
-                  {environment.route.deviceId ? <Monitor size={16} /> : <Cloud size={16} />}
+                  {environment.route.executionEnv === "desktop" ? <Monitor size={16} /> : <Cloud size={16} />}
                   <span className="min-w-0 flex-1 truncate font-medium">
-                    {environment.route.deviceId ? executionLabel(environment.route) : "云端环境"}
+                    {environment.route.executionEnv === "desktop" ? executionLabel(environment.route) : "云端环境"}
                   </span>
                   <span className="text-caption text-muted">当前</span>
                   <ChevronRight size={14} aria-hidden className="shrink-0 text-faint" />

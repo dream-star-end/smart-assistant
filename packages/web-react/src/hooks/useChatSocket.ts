@@ -295,6 +295,7 @@ function userPayloadCacheKey(
 }
 
 export function useChatSocket(opts: {
+  sessionGoalsEnabled?: boolean;
   authorizeSwitch?:AuthorizeSwitch;
   auth: AuthSession | null;
   /** gate.ready：容器 running —— WS 连接硬前置。*/
@@ -329,6 +330,8 @@ export function useChatSocket(opts: {
   const { auth, ready, laneReady, enabled, defaultAgentId, refreshBalance, refreshInbox, userId, onHydrated } = opts;
 
   // authRef / refreshBalanceRef：让 service deps 永远读到最新闭包，无 stale。
+  const goalsEnabledRef = useRef(opts.sessionGoalsEnabled);
+  goalsEnabledRef.current = opts.sessionGoalsEnabled;
   const authRef = useRef(auth);
   authRef.current = auth;
   const refreshBalanceRef = useRef(refreshBalance);
@@ -565,10 +568,12 @@ export function useChatSocket(opts: {
         }
       },
       syncGoalState: async (sessId) => {
+        if (!goalsEnabledRef.current) return;
         const a = authRef.current;
         if (!a) return;
         const authEpoch = a.snapshot().epoch;
         const goal = await api.getSessionGoal(a, sessId);
+        if (!goalsEnabledRef.current) return;
         if (authRef.current !== a || a.snapshot().epoch !== authEpoch || !socketRef.current?.read(sessId).sessions.has(sessId)) return;
         socketRef.current.read(sessId).setGoalState(sessId, goal);
       },

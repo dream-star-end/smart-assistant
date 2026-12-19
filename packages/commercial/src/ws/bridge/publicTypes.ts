@@ -195,7 +195,8 @@ export interface UserChatBridgeDeps {
     sessionId: string,
     clientMessageId: string,
   ) => Promise<boolean>;
-  loadGoalState?: (uid: bigint, sessionId: string) => Promise<GoalStateSnapshot | null>;
+  /** null retires platform goals and clears any cached objective; omitted leaves the engine unmanaged. */
+  loadGoalState?: ((uid: bigint, sessionId: string) => Promise<GoalStateSnapshot | null>) | null;
   updateGoalEngineMetrics?: (args: {
     uid: bigint;
     sessionId: string;

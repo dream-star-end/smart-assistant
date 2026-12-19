@@ -368,8 +368,8 @@ function buildComposerHandlers(props: AppChatViewportProps) {
     onUpload: demo ? undefined : props.uploadMedia,
     getVoiceToken: demo ? undefined : () => props.authRef.current.snapshot().token,
     onOpenRepo: demo || props.assistant.enabled ? undefined : props.openRepo,
-    onSetGoal: demo || props.assistant.enabled ? undefined : props.setSessionGoal,
-    onGoalAction: demo || props.assistant.enabled ? undefined : props.transitionSessionGoal,
+    onSetGoal: props.sessionGoalsEnabled && !props.assistant.enabled ? props.setSessionGoal : undefined,
+    onGoalAction: props.sessionGoalsEnabled && !props.assistant.enabled ? props.transitionSessionGoal : undefined,
     onQuickAskCommand: gated || props.assistant.enabled
       ? undefined
       : (q: string) =>
@@ -612,7 +612,7 @@ export function AppChatComposerSection(
         replyTo={props.composerReplyTo}
         onCancelReply={() => props.setMessageReplyTarget(null)}
         repoSelection={demo ? null : props.repo.selection}
-        goal={activeSess?.goalState}
+        goal={handlers.onSetGoal ? activeSess?.goalState : undefined}
         sendKey={props.composerPrefs.sendKey}
         fontSize={props.composerPrefs.fontSize}
         goalIntentRequest={props.goalIntentNonce}

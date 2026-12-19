@@ -217,6 +217,8 @@ async function loadAndAttachGoalState(args: {
   onReject?: (code: string) => void;
 }): Promise<Record<string, unknown> | null> {
   const { ctx, enriched, peerId, clientMessageId, admittedRef, turnLog, onReject } = args;
+  // Omitting the field would let warm sessions keep applying their last goal.
+  if (ctx.shared.deps.loadGoalState === null) return { ...enriched, _goalState: null };
   if (!ctx.shared.deps.loadGoalState) return enriched;
   const resolved = await resolveTurnGoalState(ctx.shared.deps.loadGoalState, ctx.uid, peerId);
   if (admittedRef.current !== null && !isEnriching(admittedRef.current)) return null;

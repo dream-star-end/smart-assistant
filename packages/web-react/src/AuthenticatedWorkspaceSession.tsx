@@ -215,6 +215,7 @@ export function useWorkspaceSession({
 
   const publicFlags = usePublicConfigFlags({ demo, authed, tutorialOpen: overlays.tutorialOpen });
   const effectivePublicCfg = publicFlags.publicCfg ?? shellPublicCfg;
+  const sessionGoalsEnabled = !demo && effectivePublicCfg?.featureSessionGoals === true;
   const assistantModeEnabled =
     !demo &&
     (user?.assistantModeAvailable ??
@@ -562,7 +563,7 @@ export function useWorkspaceSession({
     mediaJobVersion, onMediaJob, catalog, stopRef, sockRef, toast, confirmDialog, confirmDialogEl,
     promptTextEl, repoStatusHandlerRef, repoBindErrorHandlerRef, sendImplicitRatingRef,
     sendScrollRef, stoppedTurnRef, localStore, models, lockedModels, publicFlags, effectivePublicCfg,
-    assistantModeEnabled, changelog, featureProbes, sessionList, selectSession, draftProjectRef,
+    sessionGoalsEnabled, assistantModeEnabled, changelog, featureProbes, sessionList, selectSession, draftProjectRef,
     draftProjectId, setDraftProject, handleNew, newSessionInProject, projectOverlays, openProject,
     chatProjects, homeProject, chipsBoardProjectId, chipsProjectName, prepareProjectBoard, chatOpen,
     chatViewActiveId, palette, sidebarWidth, authorizeSwitch, sessionEffort, setSessionEffort,

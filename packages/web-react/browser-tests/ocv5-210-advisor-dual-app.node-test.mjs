@@ -138,7 +138,7 @@ function startFixture(bundle, { defaultMode = "solo", holdFinals = false } = {})
       return;
     }
     if (path === "/__probe/inbounds") return json(200, { inbounds });
-    if (path === "/api/public/config") return json(200, { turnstile_bypass: true, require_email_verified: false, allow_registration: true });
+    if (path === "/api/public/config") return json(200, { turnstile_bypass: true, require_email_verified: false, allow_registration: true, feature_session_goals: true });
     if (path === "/api/auth/refresh") {
       return json(200, { access_token: "test-token", access_exp: Date.now() / 1000 + 3600, remember: true });
     }

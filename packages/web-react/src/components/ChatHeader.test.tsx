@@ -303,7 +303,7 @@ describe("ChatHeader 极简左侧与顶栏订阅入口（OCV5-844）", () => {
     expect(onNew).not.toHaveBeenCalled();
   });
 
-  it("未传 onOpenSubscription 时不渲染订阅入口；传入后未付费态展示「订阅」胶囊且位于工作台按钮左侧", () => {
+  it("未传 onOpenSubscription 时不渲染订阅入口；传入后未付费态展示「订阅」入口且位于工作台按钮左侧", () => {
     renderHeader({ onTogglePane: vi.fn() });
     expect(screen.queryByTestId("header-subscription-btn")).toBeNull();
     cleanup();
@@ -321,9 +321,9 @@ describe("ChatHeader 极简左侧与顶栏订阅入口（OCV5-844）", () => {
     expect(subBtn).toHaveAttribute("aria-label", "查看订阅套餐与积分");
     expect(subBtn).toHaveAttribute("title", "查看订阅套餐与积分");
     expect(subBtn).toHaveTextContent("订阅");
-    // OCV5-997: 移动端右上角未付费皇冠按钮使用极简柔和胶囊/圆形描边，去除突兀亮蓝硬方框，保留触屏热区与焦点环
-    expect(subBtn.className).toContain("rounded-full");
-    expect(subBtn.className).toContain("border-border/70");
+    expect(subBtn).toHaveClass("rounded-lg", "min-w-11", "text-muted");
+    expect(subBtn).not.toHaveClass("border");
+    expect(subBtn).not.toHaveClass("bg-surface");
     expect(subBtn.className).toContain("min-h-11");
     expect(subBtn.className).toContain("focus-visible:ring-2");
     expect(subBtn.className).not.toContain("border-accent/20");
@@ -341,7 +341,7 @@ describe("ChatHeader 极简左侧与顶栏订阅入口（OCV5-844）", () => {
     expect(onOpenSubscription).toHaveBeenCalledTimes(1);
   });
 
-  it("已付费态展示克制中性编辑风套餐胶囊（套餐名，无刺眼琥珀描边）并在 title/aria-label 呈现到期日与本期剩余积分", () => {
+  it("已付费态同样保留无底色按钮和套餐名并在 title/aria-label 呈现到期日与本期剩余积分", () => {
     const onOpenSubscription = vi.fn();
     renderHeader({
       onOpenSubscription,
@@ -359,9 +359,9 @@ describe("ChatHeader 极简左侧与顶栏订阅入口（OCV5-844）", () => {
     const subBtn = screen.getByTestId("header-subscription-btn");
     expect(subBtn).toHaveAttribute("data-paid", "true");
     expect(subBtn).toHaveTextContent("Pro");
-    expect(subBtn.className).toContain("border-border/70");
-    expect(subBtn.className).toContain("bg-surface");
-    expect(subBtn.className).toContain("sm:rounded-lg");
+    expect(subBtn).toHaveClass("rounded-lg", "min-h-11", "min-w-11");
+    expect(subBtn).not.toHaveClass("border");
+    expect(subBtn).not.toHaveClass("bg-surface");
     expect(subBtn.className).not.toContain("border-warning/25");
     expect(subBtn.className).not.toContain("bg-warning-soft/75");
     expect(screen.getByTestId("header-actions-divider")).toHaveClass("hidden", "sm:block", "bg-border/60");
@@ -538,7 +538,8 @@ describe("ChatHeader compact navigation (INC-20260908-CHAT-NAVIGATION / OCV5-106
     });
 
     const subIcon = screen.getByTestId("header-subscription-btn").querySelector("svg[data-solar-icon='subscription']");
-    expect(subIcon).toHaveClass("oc-solar-icon", "oc-solar-subscription");
+    expect(subIcon).toHaveClass("oc-solar-icon");
+    expect(subIcon).not.toHaveClass("oc-solar-subscription");
 
     const quickAskIcon = screen.getByTestId("quick-ask-toggle").querySelector("svg[data-solar-icon='quickAsk']");
     expect(quickAskIcon).toHaveClass("oc-solar-icon", "oc-solar-quickAsk");

@@ -409,6 +409,7 @@ describe("AppSecondaryRoutes 跨切片契约与 B-P1-4", () => {
 
     cleanup();
     const overlayProps = {
+      sessionGoalsEnabled: false,
       views,
       tutorialProps: {} as AppWorkspaceOverlaysProps["tutorialProps"],
       confirmDialogEl: null,
