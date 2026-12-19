@@ -12,7 +12,7 @@ import unittest
 from inspect_source import ROLES
 from snapshot import digest, canonical, Refused
 from database_proof import TABLES
-from rebind_fixture import LEDGER
+from rebind_fixture import DRAIN_FIXTURE, LEDGER
 from target_profile import eligible, baseline as parse_baseline
 from target import advance
 from restore_lab import ENV, FLOOR, sandbox
@@ -56,7 +56,7 @@ def synthetic_pg(root, swap=False, *, extra_sql=""):
     INSERT INTO client_session_turn_tape_records(payload_encoding,visible_payload_encoding,cold_blob_ref)
         VALUES ('cold_cas','cold_cas','cas://sha256/{SHA}');
     """
-    sql += "BEGIN;"+LEDGER+extra_sql+"COMMIT;"
+    sql += "BEGIN;"+LEDGER+DRAIN_FIXTURE+extra_sql+"COMMIT;"
     seed = """
 set -eu
 export PATH=/usr/lib/postgresql/16/bin:/usr/bin:/bin
@@ -177,12 +177,19 @@ class RecoveryTest(unittest.TestCase):
         report = json.loads(execute(CLI, "rehearse", *args))
         self.assertEqual(report["phase"], "restored")
         self.assertFalse(report["canCutover"])
+        self.assertTrue(report["rehearsal"]["drain"]["clear"])
         self.assertEqual(report["rehearsal"]["rows"], self.rows)
         self.assertEqual(report["rehearsal"]["cold"]["unique"], 1)
         self.assertEqual(report["rehearsal"]["network"], "loopback-only")
         st = (target / "state.json").stat()
         self.assertEqual(json.loads(execute(CLI, "rehearse", *args)), report)
         self.assertEqual(st.st_ino, (target / "state.json").stat().st_ino)
+        state = target / "state.json"
+        original = state.read_bytes()
+        del report["rehearsal"]["drain"]
+        state.write_bytes(json.dumps(report).encode())
+        execute(CLI, "rehearse", *args, success=False)
+        state.write_bytes(original)
         path = target / "snapshot/payload/host/fixture"
         path.write_bytes(b"xxxx")
         execute(CLI, "rehearse", *args, success=False)

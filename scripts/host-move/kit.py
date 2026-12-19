@@ -16,7 +16,7 @@ PG = Path("usr/lib/postgresql/16")
 SHARE = Path("usr/share/postgresql/16")
 BINS = ("postgres", "initdb", "pg_ctl", "pg_restore", "pg_dump", "psql", "createdb")
 AGENT = ("bootstrap", "kit", "boot_probe", "target", "target_profile", "restore_lab",
-         "pg_sandbox", "sparse_files", "volume_proof", "outbox_proof", "database_proof", "inspect_source", "machine_identity", "proofs", "snapshot")
+         "pg_sandbox", "drain_proof", "sparse_files", "volume_proof", "outbox_proof", "database_proof", "inspect_source", "machine_identity", "proofs", "snapshot")
 TOOLS = {str(PG / "bin" / b) for b in BINS} | {"usr/bin/rsync"}
 REQUIRED = TOOLS | {str(PG / "lib/pgcrypto.so"), str(SHARE / "extension/pgcrypto.control"),
                     "web/index.html", "deps/libpq.so.5", *("agent/" + a + ".py" for a in AGENT)}

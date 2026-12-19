@@ -11,6 +11,7 @@ import sys
 import time
 import uuid
 import outbox_proof
+import drain_proof
 import self_node
 
 from bootstrap import installed
@@ -38,6 +39,7 @@ def hosts(document, context=None):
 
 def restore_scope(ctx, request, state):
     validate_context(ctx)
+    drain_proof.validate(state["rehearsal"], require_clear=True)
     outbox_proof.validate(ctx, request.get("outbox"), state["rehearsal"].get("outbox"), require_clear=True)
     check(request["domain"] == RESTORE and request["edition"] == ctx["edition"]
           and request["source"] == ctx["source"] and request["identity"]["target"] == ctx["target"]

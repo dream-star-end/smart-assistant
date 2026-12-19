@@ -75,9 +75,12 @@ def exercise(case):
     sign(root/"transfer",root/"transfer.sig")
     bundle.rename(stage/"snapshot")
     import outbox_proof
+    import drain_proof
+    content = digest(b"synthetic-drain")
     state = {"job":digest((root/"transfer").read_bytes()),"phase":"restored","canCutover":False,
              "manifestSha256":req["manifestSha256"], "rehearsal":{
                 "outbox": outbox_proof.result(req["outbox"], []),
+                "contentSha256":content, "drain":drain_proof.report(content,dict.fromkeys(drain_proof.RULES,0)),
                 "rosterSha256":digest(canonical(ctx["uids"]))},
              "volumeSha256":volume_digest(stage/"snapshot/payload/volumes",ctx["uids"])}
     (stage/"state.json").write_bytes(canonical(state))

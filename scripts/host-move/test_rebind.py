@@ -17,7 +17,7 @@ if INSIDE:
 
 from rebind import admission, confirmed
 from database_proof import bind_reference, collect, TABLES
-from rebind_fixture import FIXTURE, LEDGER, LEDGER_PATH
+from rebind_fixture import DRAIN_FIXTURE, FIXTURE, LEDGER, LEDGER_PATH
 from rebind_store import LIFECYCLE, consume, pg, prepare, readback
 from restore_lab import BIN, ENV, sandbox
 from snapshot import Refused, check
@@ -77,7 +77,7 @@ class Transactions(unittest.TestCase):
         tool("createdb", DB)
         extra = "".join("CREATE TABLE public." + name + "(id BIGINT PRIMARY KEY);"
                         for name in TABLES if name not in ("users", "agent_containers"))
-        write("CREATE ROLE openclaude_app NOLOGIN;"+FIXTURE + LEDGER + extra)
+        write("CREATE ROLE openclaude_app NOLOGIN;"+FIXTURE + LEDGER + DRAIN_FIXTURE + extra)
         self.batch = fixture()
         self.issuer = sha()
 
@@ -139,6 +139,73 @@ class Transactions(unittest.TestCase):
         with self.assertRaisesRegex(Refused, "restored database content changed"):
             consume(*CONN, self.batch, a, owners)
         self.assertEqual(report(), [0, 0])
+
+    def test_signed_busy_baseline_cannot_authorize_replay(self):
+        import drain_proof as drain
+        # The process completed, the external operation may also have
+        # succeeded, but no durable result was recorded for two steps.
+        write("""
+          INSERT INTO public.ocp_agent_processes
+            VALUES ('p','11111111-1111-1111-1111-111111111111',3,3,2,'COMPLETED');
+          INSERT INTO public.ocp_step_journal SELECT process_id,root_task_id,n,n,
+            CASE WHEN n<3 THEN 1 ELSE 2 END,CASE WHEN n<3 THEN 'RUNNING' ELSE state END
+            FROM public.ocp_agent_processes CROSS JOIN generate_series(1,3) n;
+          INSERT INTO public.ocp_effect_intents SELECT process_id,root_task_id,step_seq,
+            lease_epoch,CASE WHEN step_seq=1 THEN 'UNKNOWN' ELSE 'INTENT' END
+            FROM public.ocp_step_journal WHERE step_seq<3;
+        """)
+        # These rows are present BEFORE approval. Whole-database equality
+        # alone cannot prove quiescence. No ledger write even on retry.
+        approved, owners = self.prep()
+        before = collect(DB)
+        counts, = pg(*CONN, drain.SQL+";")
+        self.assertEqual(counts, {**dict.fromkeys(drain.RULES,0), "effects":2})
+        for _ in range(2):
+            with self.assertRaisesRegex(Refused, "work_not_drained"):
+                consume(*CONN, self.batch, approved, owners)
+            self.assertEqual(report(), [0, 0])
+            self.assertEqual(collect(DB)["contentSha256"], before["contentSha256"])
+        # Simulate independent adjudication on the fixture; never in the
+        # migration tool. A stale approval still cannot be reused.
+        write("""UPDATE public.ocp_effect_intents SET status=
+              CASE WHEN step_seq=1 THEN 'COMMITTED' ELSE 'FAILED' END;""")
+        with self.assertRaisesRegex(Refused, "restored database content changed"):
+            consume(*CONN, self.batch, approved, owners)
+        new, owners = self.prep()
+        consume(*CONN, self.batch, new, owners)
+        self.assertEqual(report(), [1, 2])
+
+    def test_drain_ownership_and_unknown_states(self):
+        from drain_proof import SQL
+        write("""
+        INSERT INTO public.turn_dispatches VALUES
+          ('terminal','completed',now(),false,null,null),
+          ('terminal','executed_error',now(),false,null,null),
+          ('terminal','not_accepted',now(),true,null,null),
+          ('manual_reconcile',null,null,false,now(),'resolved'),
+          ('manual_reconcile',null,null,false,null,null),
+          ('admitted',null,null,false,null,null),
+          ('accepted',null,null,false,null,null),
+          ('rejecting',null,null,false,null,null),
+          ('terminal','completed',null,true,null,null);
+        INSERT INTO public.prompt_queue_heads(active_item_id) VALUES ('stale'),(null);
+        INSERT INTO public.prompt_queue_items VALUES ('delivery_unknown'),('queued'),('blocked');
+        INSERT INTO public.turn_control_requests VALUES ('pending'),('leased'),('applied'),('terminal');
+        INSERT INTO public.turn_permission_requests VALUES ('responded'),('pending'),('cancelled');
+        INSERT INTO public.turn_recovery_jobs VALUES ('forwarded'),('paused'),('completed'),('new-state');
+        INSERT INTO public.request_finalize_journal VALUES ('inflight'),('finalizing'),('committed'),('aborted'),(null);
+        INSERT INTO public.ocp_agent_processes VALUES
+          ('running','11111111-1111-1111-1111-111111111111',1,1,1,'RUNNING'),
+          ('done','11111111-1111-1111-1111-111111111111',2,2,2,'COMPLETED');
+        INSERT INTO public.ocp_step_journal SELECT process_id,root_task_id,1,1,1,'RUNNING'
+          FROM public.ocp_agent_processes;
+        INSERT INTO public.ocp_effect_intents
+          VALUES ('done','22222222-2222-2222-2222-222222222222',1,1,'COMMITTED'),
+                 ('done','11111111-1111-1111-1111-111111111111',1,2,'COMMITTED');
+        """)
+        counts, = pg(*CONN, SQL+";")
+        self.assertEqual(counts, dict(dispatches=6, queueHeads=1, queueItems=3,
+            controls=2, permissions=1, recoveries=3, finalizers=3, processes=2, effects=2))
 
     def test_content_drift_outside_users_fails_closed(self):
         approved, owners = self.prep()
