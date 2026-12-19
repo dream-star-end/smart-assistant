@@ -32,6 +32,11 @@ python3 -B capture.py seed --source "$cold_seed" --work "$work" \
 
 ## 2. Final view
 
+Preserve [the entire frozen settlement directory](SETTLEMENT.md) under host/.
+Never remove a pending file or fabricate an empty directory for the final seal.
+The seed is not an inventory. Final capture accounts for the outbox before
+transferring user data; a missing source declaration is a blocker.
+
 Only after an independently confirmed stop of all writers, take a new cold
 view with all six [snapshot sections](README.md): db.dump, host, volumes,
 objects, release, handoff. The PG dump, database proof, SQLite files (including

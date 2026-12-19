@@ -68,7 +68,10 @@ Use a source tree containing exactly:
 
 - db.dump: full PG custom archive; excludes core-only TOCs and walks the archive
   without executing SQL. This verifies required table entries, not business rows.
-- host/: frozen instance state including consistent SQLite backups (no sidecars).
+- host/: frozen instance state including consistent SQLite backups (no sidecars)
+  and the actual [Cursor settlement inventory](SETTLEMENT.md), even when empty.
+  For a commercial drill with the feature disabled, use the documented explicit
+  declaration instead; never silently omit the directory.
 - volumes/<uid>/{data,proj,codex,userlocal,userconfig}/ for every enlisted user.
 - release/, handoff/: matched artifacts and externally collected transfer evidence.
 - objects/: local copies or the pinned inventory of external objects, if any.
@@ -180,6 +183,10 @@ contents across schemas and partitions, sequence state, extension versions,
 and reports the eleven core business counts separately. It checks installed non-deleted Docker users,
 invalid indexes/constraints and the bytes of every referenced CAS object.
 A disposable cluster is stopped and discarded. No fallback to an ambient DB.
+
+Inspect rehearsal.outbox.counts and rehearsal.outbox.clear. An unresolved file,
+including a matched receipt awaiting cleanup, blocks checkout. Do not treat
+a successful restore or a missing usage record as permission to retry a charge.
 
 The resulting state 'restored' **only** describes this rehearsal. It does not
 prove complete schema or role/ACL equivalence (restore

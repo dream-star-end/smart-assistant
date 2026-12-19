@@ -74,8 +74,11 @@ def exercise(case):
     (root/"transfer").write_bytes(canonical(req)+b"\n")
     sign(root/"transfer",root/"transfer.sig")
     bundle.rename(stage/"snapshot")
+    import outbox_proof
     state = {"job":digest((root/"transfer").read_bytes()),"phase":"restored","canCutover":False,
-             "manifestSha256":req["manifestSha256"], "rehearsal":{"rosterSha256":digest(canonical(ctx["uids"]))},
+             "manifestSha256":req["manifestSha256"], "rehearsal":{
+                "outbox": outbox_proof.result(req["outbox"], []),
+                "rosterSha256":digest(canonical(ctx["uids"]))},
              "volumeSha256":volume_digest(stage/"snapshot/payload/volumes",ctx["uids"])}
     (stage/"state.json").write_bytes(canonical(state))
     proposal = call("propose")

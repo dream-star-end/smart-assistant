@@ -10,6 +10,7 @@ import subprocess as sp
 import sys
 import time
 import uuid
+import outbox_proof
 import self_node
 
 from bootstrap import installed
@@ -37,6 +38,7 @@ def hosts(document, context=None):
 
 def restore_scope(ctx, request, state):
     validate_context(ctx)
+    outbox_proof.validate(ctx, request.get("outbox"), state["rehearsal"].get("outbox"), require_clear=True)
     check(request["domain"] == RESTORE and request["edition"] == ctx["edition"]
           and request["source"] == ctx["source"] and request["identity"]["target"] == ctx["target"]
           and request["release"] == ctx["release"] and sha(request["installation"])
@@ -147,6 +149,8 @@ def restored_snapshot(args):
     check(runtime["approval"] == request["installation"] and
           verify(snapshot, ctx, args.publisher, args.kit_root / "installed/runtime/payload")
           == request["manifestSha256"], "changed snapshot")
+    check(canonical(outbox_proof.inspect(snapshot/"payload", ctx)[0]) == canonical(request["outbox"]),
+          "settlement inventory differs from signed snapshot")
     check(volume_digest(snapshot / "payload/volumes", ctx["uids"]) == state["volumeSha256"],
           "volume proof differs from signed snapshot")
     return ctx, request, state

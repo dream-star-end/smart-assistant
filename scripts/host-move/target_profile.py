@@ -8,6 +8,7 @@ import subprocess as sp
 import time
 
 from machine_identity import DOMAIN, identity
+import outbox_proof
 from database_proof import TABLES, valid_scope
 from snapshot import canonical, check, digest, private_dir, read_metadata, verify
 from restore_lab import BIN, ENV, FLOOR
@@ -139,6 +140,7 @@ def target_spec(args, facts, expires):
             "source": ctx["source"], "checkpoint": ctx["checkpoint"], "release": ctx["release"],
             "planSha256": ctx["planSha256"], "fenceSha256": ctx["fenceSha256"],
             "manifestSha256": manifest, "contextSha256": digest(canonical(ctx)),
+            "outbox": outbox_proof.inspect(args.bundle/"payload", ctx)[0],
             "baselineSha256": digest(canonical(b)), "authority": authority, "publisher": publisher,
             "identity": {k: facts[k] for k in ("target", "arch", "os", "osVersion", "root",
                                                "rootDevice", "rootInode")},

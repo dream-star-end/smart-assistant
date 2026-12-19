@@ -33,7 +33,7 @@ class ColdCapture(unittest.TestCase):
         self.source, self.stage = root / "source", root / "stage"
         self.source.mkdir(mode=0o700)
         self.stage.mkdir(mode=0o700)
-        (self.source / "host").mkdir()
+        (self.source / "host/cursor-external-api-outbox").mkdir(parents=True)
         (self.source / "host/note").write_text("release 1")
         for uid in (2, 5):
             for role in ROLES:
@@ -144,6 +144,15 @@ class ColdCapture(unittest.TestCase):
         self.assertEqual(receipt["volumeSha256"], proof["volumeSha256"])
         sparse = (dest / "snapshot/payload/volumes/2/data/sparse").stat()
         self.assertLess(sparse.st_blocks * 512, sparse.st_size)
+
+    def test_missing_frozen_settlement_directory_blocks_seal(self):
+        execute(*self.seed)
+        self.complete()
+        (self.source/"host/cursor-external-api-outbox").rmdir()
+        rejected = json.loads(execute(*self.seal, success=False))
+        self.assertFalse(rejected["canCutover"])
+        self.assertIn("settlement evidence", rejected["rejected"])
+        self.assertFalse((self.stage/"seal/manifest").exists())
 
     def test_wal_corruption_and_ambiguous_sidecars(self):
         self.complete()

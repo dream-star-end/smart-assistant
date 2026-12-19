@@ -13,6 +13,7 @@ import sys
 import tempfile
 import time
 
+import outbox_proof
 from inspect_source import ROLES
 from restore_lab import ENV, FLOOR, free
 from snapshot import (OBJECTS, Refused, canonical, check, digest, private_dir, read_metadata,
@@ -181,6 +182,8 @@ def run(args, lock):
     actual = {p.name for p in work.iterdir()}
     check(actual in (allowed, allowed | {bundle.name, pending.name}), "occupied or completed capture")
     raw = raw_inventory(args.source, ctx, seed)
+    if not seed:
+        outbox_proof.inspect(args.source, ctx)
     st = args.source.stat()
     intent = {"domain": DOMAIN, "scope": scope, "context": digest(canonical(ctx)), "raw": raw,
               "verb": phase, "dev": st.st_dev, "ino": st.st_ino,

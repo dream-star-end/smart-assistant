@@ -164,6 +164,12 @@ commercial synthetic profile and rehearsal mode. The readback is necessary but
 not sufficient: the target must also check actual rebind and isolation claims.
 Never put raw user files, unredacted credentials or private keys in the journal.
 
+VERIFY also requires an explicit [settlement checkpoint](SETTLEMENT.md)
+bound to the transfer request. A signed snapshot containing any Cursor API
+pending record can be rehearsed, but cannot be used to claim reconciliation.
+Reconcile at the source under the original authority and obtain a new seal;
+never edit an old receipt to make a handoff pass.
+
 Each operation uses BEGIN IMMEDIATE with synchronous=FULL. A committed intent
 precedes readback. Repeating the same request after losing a reply returns the
 historical result; never use that receipt as a current permission. Read status.
