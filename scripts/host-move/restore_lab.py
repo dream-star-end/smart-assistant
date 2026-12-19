@@ -83,7 +83,9 @@ def restore(payload, stage, uids, base, runtime=None):
             raw = output.read(65537)
             check(len(raw) <= 65536, "oversize lab report")
             report = json.loads(raw)
-    check(report["contentSha256"] == base["contentSha256"], "database content mismatch")
+    check(report["contentSha256"] == base["contentSha256"]
+          and report["dataSha256"] == base["dataSha256"]
+          and canonical(report["scope"]) == canonical(base["scope"]), "database content mismatch")
     check(report["rows"] == rows and report["rosterSha256"] == digest(canonical(uids)),
           "restored counts or installed user set differ")
     return report

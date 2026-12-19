@@ -122,6 +122,9 @@ class Publication(unittest.TestCase):
             for i, root in enumerate(user["physical"].values()):
                 root.update(created="2025-01-01T00:00:00Z", labelsSha256=sha(), device=11,
                             inode=500+n*10+i, changedNs=1788888888888888888)
+        if self._testMethodName == "test_single_reverse_after_new_write":
+            from reverse_fixture import prime
+            prime(self.batch)
         cluster, owners = prepare(*CONN, self.batch)
         self.grant = admission(self.batch, pin(Path("/work/key.pub")), cluster, owners,
                                collect(DB)["contentSha256"])
@@ -144,6 +147,11 @@ class Publication(unittest.TestCase):
         sp.run(["/usr/bin/node", "/probe.cjs", proof["receiptSha256"], "single"], check=True, timeout=15)
         transaction(client, WORK, "UPDATE public.compute_hosts SET host='192.0.2.1';", write=True)
         sp.run(["/usr/bin/node", "/probe.cjs", "wrong-node"], check=True, timeout=15)
+
+    def test_single_reverse_after_new_write(self):
+        from reverse_fixture import exercise
+        self.apply()
+        exercise(self, self.grant)
 
     def test_single_chain_and_ineligible_profiles(self):
         b = self.batch
@@ -198,6 +206,24 @@ class Publication(unittest.TestCase):
         transaction(cmd, WORK, "REVOKE UPDATE(epoch) ON public.v5_move_batches FROM oc_v5_selfhost;"
                     "UPDATE public.v5_move_batches SET epoch=epoch+1;", write=True)
         sp.run(["/usr/bin/node", "/probe.cjs", "tampered"], check=True, timeout=15)
+
+    def test_admission_does_not_mask_unrelated_rows(self):
+        baseline = collect(DB)
+        write("CREATE TABLE public.pending_callbacks(k bigint);")
+        with self.assertRaisesRegex(Refused, "restored database content changed"):
+            self.apply()
+        self.assertEqual(location(self.grant["cluster"]), DB)
+        write("DROP TABLE public.pending_callbacks;")
+        self.assertEqual(collect(DB)["contentSha256"], baseline["contentSha256"])
+        self.apply()
+        self.assertEqual(collect(FINAL)["contentSha256"], baseline["contentSha256"])
+
+    def test_locked_readback_of_current_delta(self):
+        from publish_store import seal
+        write("UPDATE public.v5_move_bindings SET credential_sha256=repeat('c',64) WHERE user_id=2;")
+        with self.assertRaisesRegex(Refused, "changed baseline"):
+            seal(self.grant, self.batch, self.request["expires"])
+        self.assertEqual(location(self.grant["cluster"]), DB)
 
     def test_wrong_role_or_grant(self):
         q, expected = self.request, self.expected

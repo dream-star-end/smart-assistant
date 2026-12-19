@@ -47,8 +47,10 @@ def restore_binding(directory, authority, config, plan, seal):
     evidence = record["rehearsal"]
     check(evidence["network"] == "loopback-only" and evidence["externalWrites"] == "disabled"
           and evidence["rosterSha256"] == digest(canonical(ctx["uids"]))
+          and canonical(evidence["scope"]) == canonical(b["scope"])
           and canonical(evidence["rows"]) == canonical(b["rows"])
           and evidence["contentSha256"] == b["contentSha256"]
+          and evidence["dataSha256"] == b["dataSha256"]
           and sha(evidence["cold"]["digest"]) and type(evidence["cold"]["unique"]) is int
           and evidence["cold"]["unique"] >= 0, "unverified recovery readback")
     return digest(canonical({"domain": "oc-v5-verified-restore/v1", "requestSha256": digest(raw),

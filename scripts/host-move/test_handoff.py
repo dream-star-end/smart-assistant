@@ -15,7 +15,7 @@ from unittest import mock
 from handoff import enroll, enrollment, locked, ZERO
 from handoff_policy import ROLES, attestation
 from proofs import pin
-from database_proof import TABLES
+from database_proof import TABLES, DOMAIN as PROOF_DOMAIN
 from machine_identity import DOMAIN
 from admission_proof import admitted_restore
 from rebind import admission
@@ -93,6 +93,9 @@ class RegistryTest(unittest.TestCase):
                "target": plan["target"], "edition": "selfhost", "release": plan["release"],
                "planSha256": digest(canonical(plan)), "fenceSha256": seal["fenceSha256"], "uids": [7]}
         baseline = dict(rows={k: 1 for k in (*TABLES, "sequences")}, pgBytes=100,
+                        scope=dict(domain=PROOF_DOMAIN, tables=len(TABLES), partitions=0,
+                                   records=len(TABLES), sequences=1, extensions=1),
+                        sourceContentSha256=sha(), dataSha256=sha(),
                         arch="x86_64", pgMajor=16, checkpoint=seal["checkpoint"], contentSha256=sha())
         spec = {**seal, "domain": DOMAIN, "mode": "standby", "edition": "selfhost",
                 "identity": {"target": plan["target"]}, "source": plan["source"],
@@ -100,7 +103,8 @@ class RegistryTest(unittest.TestCase):
                 "contextSha256": digest(canonical(ctx)), "baselineSha256": digest(canonical(baseline)),
                 "kitSha256": plan["kitSha256"], "installation": sha(), "expires": int(time.time())+600,
                 "authority": self.cfg["pins"]["authority"], "publisher": sha()}
-        evidence = {"rows": baseline["rows"], "rosterSha256": digest(canonical([7])),
+        evidence = {"rows": baseline["rows"], "scope": baseline["scope"], "rosterSha256": digest(canonical([7])),
+                    "dataSha256": baseline["dataSha256"],
                     "contentSha256": baseline["contentSha256"], "cold": {"unique": 0, "digest": sha()},
                     "network": "loopback-only", "externalWrites": "disabled"}
         r = Path(tempfile.mkdtemp(dir=self.keys))
@@ -279,6 +283,11 @@ class RegistryTest(unittest.TestCase):
         self.readback = directory
         state = directory / "state.json"
         record = json.loads(state.read_bytes())
+        record["rehearsal"]["scope"]["tables"] += 1
+        state.write_bytes(canonical(record))
+        with self.assertRaisesRegex(Refused, "unverified recovery readback"):
+            self.finish(intent, proofs)
+        record["rehearsal"]["scope"]["tables"] -= 1
         record["rehearsal"]["cold"]["unique"] = 999
         state.write_bytes(canonical(record))
         with self.assertRaisesRegex(Refused, "changed volume approval"):

@@ -67,7 +67,8 @@ def evidence():
     raw = json.dumps(roster, separators=(",", ":")).encode()
     require(query("SELECT count(*) FROM pg_index WHERE NOT indisvalid OR NOT indisready") == ["0"])
     require(query("SELECT count(*) FROM pg_constraint WHERE NOT convalidated") == ["0"])
-    return {"rows": proof["rows"], "contentSha256": proof["contentSha256"],
+    return {"rows": proof["rows"], "scope": proof["scope"], "contentSha256": proof["contentSha256"],
+            "dataSha256": proof["dataSha256"],
             "rosterSha256": hashlib.sha256(raw).hexdigest(),
             "cold": cold_evidence(), "network": "loopback-only", "externalWrites": "disabled"}
 

@@ -8,7 +8,7 @@ import subprocess as sp
 import time
 
 from machine_identity import DOMAIN, identity
-from database_proof import TABLES
+from database_proof import TABLES, valid_scope
 from snapshot import canonical, check, digest, private_dir, read_metadata, verify
 from restore_lab import BIN, ENV, FLOOR
 
@@ -92,12 +92,15 @@ def eligible(facts, mode, source, byte_count, inodes):
 
 def baseline(raw):
     b = json.loads(raw)
-    check(set(b) == {"rows", "pgBytes", "arch", "pgMajor", "checkpoint", "contentSha256"}
+    check(set(b) == {"rows", "pgBytes", "arch", "pgMajor", "checkpoint", "contentSha256", "scope",
+                    "dataSha256", "sourceContentSha256"}
           and b["arch"] == "x86_64" and b["pgMajor"] == 16, "wrong baseline")
-    check(re.fullmatch("[0-9a-f]{64}", b["contentSha256"]), "missing content proof")
+    check(all(re.fullmatch("[0-9a-f]{64}", b[k]) for k in ("dataSha256", "sourceContentSha256",
+          "contentSha256")), "missing content proof")
     check(type(b["pgBytes"]) is int and b["pgBytes"] > 0, "missing database size")
     check(isinstance(b["rows"], dict) and set(b["rows"]) == set((*TABLES, "sequences")) and
           all(type(n) is int and n >= 0 for n in b["rows"].values()), "invalid row counts")
+    check(valid_scope(b["scope"], b["rows"]), "full relation proof required")
     return b
 
 

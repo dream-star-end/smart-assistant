@@ -16,7 +16,7 @@ if INSIDE:
     sys.path.insert(0, "/code")
 
 from rebind import admission, confirmed
-from database_proof import collect, TABLES
+from database_proof import bind_reference, collect, TABLES
 from rebind_fixture import FIXTURE, LEDGER, LEDGER_PATH
 from rebind_store import LIFECYCLE, consume, pg, prepare, readback
 from restore_lab import BIN, ENV, sandbox
@@ -146,6 +146,98 @@ class Transactions(unittest.TestCase):
         with self.assertRaisesRegex(Refused, "restored database content changed"):
             consume(*CONN, self.batch, approved, owners)
         self.assertEqual(report(), [0, 0])
+
+    def test_all_relations_and_sequences_not_just_core_tables(self):
+        # Odd names exercise server identifier quoting; one root, two leaves,
+        # one non-public heap and identical duplicates. Nothing prints raw IDs.
+        write("""
+         CREATE SCHEMA "Other Space";
+         CREATE TABLE "Other Space"."notes'""2026" (note text, uid integer);
+         INSERT INTO "Other Space"."notes'""2026" VALUES ('sample',2),('sample',2);
+         CREATE TABLE public.private_tasks (uid int, task text) PARTITION BY LIST(uid);
+         CREATE TABLE public.active_tasks PARTITION OF public.private_tasks FOR VALUES IN (2);
+         CREATE TABLE public.sleeping_tasks PARTITION OF public.private_tasks FOR VALUES IN (5);
+         INSERT INTO public.private_tasks VALUES (2,'doc'),(5,'image');
+         CREATE SEQUENCE "Other Space".next_task START WITH 20;
+        """)
+        base = collect(DB)
+        self.assertEqual(base["scope"]["partitions"], 2)
+        self.assertEqual(base["rows"]["sequences"], 1)
+        a, owners = self.prep()
+        mutations = [
+            ('UPDATE "Other Space"."notes\'""2026" SET note=\'other\';',
+             'UPDATE "Other Space"."notes\'""2026" SET note=\'sample\';'),
+            ("UPDATE public.private_tasks SET task='swap' WHERE uid=5;",
+             "UPDATE public.private_tasks SET task='image' WHERE uid=5;"),
+            ("ALTER TABLE public.active_tasks ADD CONSTRAINT active_only CHECK(uid>0);",
+             "ALTER TABLE public.active_tasks DROP CONSTRAINT active_only;"),
+            ("CREATE TABLE public.empty_table(x int);", "DROP TABLE public.empty_table;"),
+            ("""SELECT setval('"Other Space".next_task',21,false);""",
+             """SELECT setval('"Other Space".next_task',20,false);"""),
+            ("""SELECT setval('"Other Space".next_task',20,true);""",
+             """SELECT setval('"Other Space".next_task',20,false);"""),
+        ]
+        for change, restore in mutations:
+            write(change)
+            different = collect(DB)
+            self.assertEqual(base["rows"], different["rows"])
+            self.assertNotEqual(base["contentSha256"], different["contentSha256"])
+            with self.assertRaisesRegex(Refused, "restored database content changed"):
+                consume(*CONN, self.batch, a, owners)
+            self.assertEqual(report(), [0, 0])
+            write(restore)
+            self.assertEqual(collect(DB)["contentSha256"], base["contentSha256"])
+        consume(*CONN, self.batch, a, owners)
+        self.assertEqual(report(), [1, 2])
+
+    def test_reference_never_overrides_source_data_or_signed_target(self):
+        def frozen():
+            return dict(collect(DB), checkpoint="fixed", arch="x86_64")
+        write("CREATE TABLE public.documents (k bigserial PRIMARY KEY, label text);"
+              "INSERT INTO public.documents(label) VALUES ('same');"
+              "CREATE INDEX partial ON public.documents(k) WHERE k>0;")
+        source = frozen()
+        a, owners = self.prep()
+        write("DROP INDEX public.partial; CREATE INDEX partial ON public.documents(k) WHERE k>1;")
+        ref = frozen()
+        self.assertEqual(source["dataSha256"], ref["dataSha256"])
+        self.assertNotEqual(source["contentSha256"], ref["contentSha256"])
+        with self.assertRaisesRegex(Refused, "restored database content changed"):
+            consume(*CONN, self.batch, a, owners)
+        proposal = bind_reference(source, ref)
+        self.assertEqual(proposal["sourceContentSha256"], source["contentSha256"])
+        self.assertEqual(proposal["contentSha256"], ref["contentSha256"])
+        for different in (dict(ref, checkpoint="mixed"), dict(ref, dataSha256=sha()), proposal):
+            with self.assertRaises(ValueError):
+                bind_reference(source, different)
+        write("UPDATE public.documents SET label='different';")
+        with self.assertRaises(ValueError):
+            bind_reference(source, frozen())
+        self.assertEqual(report(), [0, 0])
+        self.assertEqual(pg(*CONN, "INSERT INTO public.documents(label) VALUES ('next') RETURNING k;",
+                            write=True), [2])
+
+    def test_unknown_storage_and_external_lock_fail_closed(self):
+        write("CREATE TABLE public.work_items(k integer);")
+        a, owners = self.prep()
+        with sp.Popen([BIN+"/psql", "-XqAtw", "-d", DB], stdin=sp.PIPE, stdout=sp.PIPE,
+                      text=True) as blocker:
+            try:
+                blocker.stdin.write("BEGIN; INSERT INTO public.work_items VALUES (1); SELECT 42;\n")
+                blocker.stdin.flush()
+                self.assertEqual(blocker.stdout.readline(), "42\n")
+                with self.assertRaises(Refused):
+                    consume(*CONN, self.batch, a, owners)
+            finally:
+                blocker.stdin.close()
+                blocker.wait(timeout=5)
+        self.assertEqual(report(), [0, 0])
+        write("CREATE MATERIALIZED VIEW public.unchecked AS SELECT 7;")
+        with self.assertRaises(ValueError):
+            collect(DB)
+        write("DROP MATERIALIZED VIEW public.unchecked; SELECT lo_create(0);")
+        with self.assertRaises(ValueError):
+            collect(DB)
 
     def test_lifecycle_lock_excludes_admission(self):
         a, owners = self.prep()
