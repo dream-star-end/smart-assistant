@@ -11649,6 +11649,9 @@
       "severity": "P1",
       "symptom": "个人版远端 Neon：原生完成后财务确认未及时返回，及无关新模型导致续租 409、长任务失去执行凭证，两个不同终态均被误报为 RUNNER_CRASHED。",
       "rootFixCommit": "fd6e2c24",
+      "coverageCommits": [
+        "9a9287ed"
+      ],
       "regressions": [
         {
           "layer": "unit",
@@ -11677,7 +11680,7 @@
         },
         {
           "layer": "unit",
-          "path": "packages/protocol/src/__tests__/turnErrorTaxonomy.test.ts",
+          "path": "packages/protocol/src/__tests__/remoteLeaseCheckpoint.test.ts",
           "assertion": "OCV5-1390 remote expiry continues only proven checkpoints; pending and revoked are never retried"
         },
         {
