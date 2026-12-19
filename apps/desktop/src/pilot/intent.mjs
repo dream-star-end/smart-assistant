@@ -43,7 +43,7 @@ const KEYS = new Map([
 function keyName(value) {
   const explicit = /^(?:按(?:下|一下)?(?:快捷键)?|快捷键|press\s+)/i
   const chord = value.replace(explicit, '').trim().toLowerCase().replace(/\s*键$/, '')
-    .replace(/\b(primary|ctrl|control|command|cmd|shift|option|alt)(?:\s*加\s*|\s+(?:plus\s+)?)(?=[a-z0-9])/g, '$1+')
+    .replace(/\b(primary|ctrl|control|command|cmd|shift|option|alt)(?:\s*加\s*|\s+(?:plus\s+)?)(?=[a-z0-9\u4e00-\u9fff])/g, '$1+')
   const parts = chord.split(/\s*[+＋]\s*/).map((k) => KEYS.get(k) || k)
   const main = parts.pop()
   if (parts.some(k => !/^(?:primary|ctrl|alt|cmd|shift)$/.test(k)) || new Set(parts).size !== parts.length) return
@@ -214,4 +214,32 @@ export function matchControls(controls, target) {
     else if (name === translated) aliases.push(item)
   }
   return matches.length ? matches : aliases
+}
+
+const HIGH_RISK_NAME = /删除|付款|转账|发布|发送|提交|授权|购买|支付|下单|清空|卸载|注销|解绑|退订|\b(?:delete|pay|send|publish|submit|buy|purchase|checkout|transfer|remove|uninstall|reset|revoke)/i
+const HIGH_RISK_DROP_TARGET = /回收站|废纸篓|垃圾桶|\b(?:trash|recycle\s*bin)\b/i
+const FILE_MANAGER_CONTEXT = /\b(?:finder|explorer|files|nautilus|dolphin|totalcmd)\b|访达|资源管理器|文件管理/i
+
+// Only confirm genuinely destructive/transactional operations; never interrupt
+// routine keys like enter, backspace, or primary+v in normal editing flows.
+export function needsStepConfirmation({ remote, action, item, dest, obs }) {
+  if (remote) return true
+  if (HIGH_RISK_NAME.test(item?.name || '')) return true
+  if (dest && (HIGH_RISK_NAME.test(dest.name || '') || HIGH_RISK_DROP_TARGET.test(dest.name || ''))) return true
+  if (action?.type === 'key' && typeof action.key === 'string') {
+    const parts = action.key.toLowerCase().split('+').map(s => s.trim()).filter(Boolean)
+    const main = parts.at(-1)
+    const mods = new Set(parts.slice(0, -1))
+    const hasPrimary = mods.has('primary') || mods.has('cmd') || mods.has('command')
+    if (main === 'delete' && mods.has('shift')) return true
+    if (main === 'backspace' && hasPrimary && mods.has('shift')) return true
+    if ((main === 'delete' && mods.size === 0) || (main === 'backspace' && hasPrimary && mods.size === 1)) {
+      const focused = obs?.controls?.find(c => c.focused)
+      if (focused?.role === 'edit' && !HIGH_RISK_NAME.test(focused.name || '')) return false
+      const winText = (obs?.window?.app || '') + ' ' + (obs?.window?.title || '')
+      return FILE_MANAGER_CONTEXT.test(winText) || HIGH_RISK_DROP_TARGET.test(winText) ||
+        HIGH_RISK_NAME.test(winText) || HIGH_RISK_NAME.test(focused?.name || '')
+    }
+  }
+  return false
 }

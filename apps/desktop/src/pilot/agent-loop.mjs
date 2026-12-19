@@ -87,31 +87,58 @@ const stateChecks = [
   [/^(未选中|取消选中|unselected|notselected)$/i, 'selected', false, '未选中'],
 ]
 const passiveClause = /^(?:请)?(?:(?:其他|其它|其余)(?:选项|设置)?|(?:如果|若)?(?:已经|已)(?:开启|关闭|勾选|选中)就)?(?:不要|别|无需|不用)(?:再)?(?:进行)?(?:任何)?(?:操作|点击|点|动|改动|更改)$/
+const GUIDE_LEADING_VERBS = /^(?:请)?(?:帮我)?(?:只需|只要|仅需|只)?(?:确认|核实|检查|核对|验证|查看|verify(?:\s+that)?|confirm(?:\s+that)?|check(?:\s+that)?)?(?:一下)?\s*/i
+const GUIDE_CLAUSE_SPLIT = /[，,。.!?！？；;]|然后|并且|且|并(?=开|关)|\bthen\b|(?<=\b(?:on|off|checked|unchecked|enabled|disabled|selected|unselected))\s+\band\b|\band\s+(?=(?:please\s+|verify\b|confirm\b|check\b|do\s+not\b|don'?t\b))/i
+const escapeRegExp = s => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
 
 function guideProof(m,items,obs) {
-  let goal=m.goal
   const controls=new Map()
+  const ordered=[]
   for (const c of [...items].sort((a,b)=>b.name.length-a.name.length)) {
     const found=obs.controls.filter(n=>n.name===c.name)
     if (found.length!==1 || !sameNode(c,found[0]) || found[0].secure) return
     if (m.initialStates.get(identityOf(obs.window.id,c))!==stateOf(c)) return
-    // Both the goal and exported labels exclude control characters. Replace
-    // up to four labels before parsing state words (also common in labels).
+    // Both the goal and exported labels exclude control characters.
     const ref=String.fromCharCode(controls.size+1)
     controls.set(ref,c)
-    goal=goal.replaceAll(c.name,ref)
+    ordered.push([c.name,ref])
   }
+
+  // Mask quoted control names before clause splitting so labels containing
+  // punctuation or "and" stay intact.
+  const quoted=[]
+  const maskedGoal=m.goal.replace(/「[^」]*」|“[^”]*”|"[^"]*"/g,raw=>{
+    const id=quoted.push(raw)-1
+    return '\uE000'+id+'\uE001'
+  })
 
   // Every requested state must be verified, including any omitted by the model.
   // Never discard an unknown instruction merely because the first one matched.
   const proofs=new Set()
-  for (const part of goal.split(/[，,。.!?！？；;]|然后|并且|且|并(?=开|关)|\b(?:then|and)\b/i)) {
-    const clause=part.replace(/\s+|[「」“”"]/g,'')
-    if (!clause || passiveClause.test(clause) || /^(donotclick|donothing)$/i.test(clause)) continue
-    const refs=clause.match(/[\x01-\x04]/g)
+  const usedRefs=new Set()
+  for (const rawPart of maskedGoal.split(GUIDE_CLAUSE_SPLIT)) {
+    const part=rawPart.replace(/\uE000(\d+)\uE001/g,(_,idx)=>quoted[Number(idx)])
+    const rawClause=part.replace(/\s+|[「」“”"]/g,'')
+    if (!rawClause || passiveClause.test(rawClause) || /^(?:and)?(?:donotclick|donothing)$/i.test(rawClause)) continue
+    // Strip leading verification verb before substituting control names so a
+    // control named "确认" or "操作" never corrupts verbs or passive clauses.
+    let body=part.trim().replace(/^and\s+/i,'').replace(GUIDE_LEADING_VERBS,'')
+    for (const [name,ref] of ordered) {
+      const escaped=escapeRegExp(name)
+      const quotedRe=new RegExp('(?:「'+escaped+'」|“'+escaped+'”|"'+escaped+'")')
+      if (quotedRe.test(body)) {
+        body=body.replace(quotedRe,' '+ref+' ')
+      } else {
+        const prefix=/^[A-Za-z0-9]/.test(name) ? '\\b' : ''
+        const suffix=/[A-Za-z0-9]$/.test(name) ? '\\b' : ''
+        body=body.replace(new RegExp(prefix+escaped+suffix),' '+ref+' ')
+      }
+    }
+    const refs=body.match(/[\x01-\x04]/g)
     if (!refs) return
-    const state=clause.replace(/^(?:请)?(?:帮我)?(?:只需|只要|仅需|只)?(?:确认|核实|检查|核对|验证|查看|verify(?:that)?|confirm(?:that)?|check(?:that)?)?(?:一下)?/i,'')
-      .replace(/[\x01-\x04](?:(?:和|、|与|及)[\x01-\x04])*/,'')
+    const state=body
+      .replace(/[\x01-\x04](?:\s*(?:和|、|与|及|and|&)\s*[\x01-\x04])*/gi,'')
+      .replace(/\s+|[「」“”"]/g,'')
       .replace(/^(?:现在|当前)?(?:是否|为|均|都|is|are)?(?:已经|已)?/i,'').replace(/状态$/,'')
     const predicate=stateChecks.find(([pattern])=>pattern.test(state))
     if (!predicate) return
@@ -119,10 +146,11 @@ function guideProof(m,items,obs) {
     for (const ref of refs) {
       const current=controls.get(ref)
       if (current?.[key]!==value) return
+      usedRefs.add(ref)
       proofs.add([current.scope,current.name,status].filter(Boolean).join(' · '))
     }
   }
-  return proofs.size ? [...proofs] : undefined
+  return proofs.size && usedRefs.size===controls.size ? [...proofs] : undefined
 }
 
 function finishedEvidence(m,items,windowId) {
@@ -302,7 +330,7 @@ export async function runAgent({mission:m, signal:parent, read, decide, driver, 
         }
         if (marks.length) throw problem('标注和执行不能混在同一批')
         const identity=[obs.window.id,op,item?.scope,item?.name||item?.app,step.dest?.name,
-          action.key,action.x && !item?view?.digest:''].join('|')
+          action.key,Number.isFinite(action.x) && !item?view?.digest:''].join('|')
         const repeatable=['move','scroll','focus'].includes(op) || (op==='key' && !/enter|primary\+[vs]/.test(action.key))
         if (!repeatable && m.executed.has(identity)) return pause('同一操作已经派发，已拦截重复执行，请核对')
         if (expect && !['changed','absent'].includes(expect.kind) && matchExpectation(expect,obs,obs)) {
@@ -370,10 +398,15 @@ export async function runAgent({mission:m, signal:parent, read, decide, driver, 
         if (!matched) matched=await reconcile(obs,after,step)
         if (!matched) throw unknown()
         const diff=delta(obs,after)
-        const old=new Set(obs.controls.map(label))
+        const oldById=new Map(obs.controls.map(c=>[identityOf(obs.window.id,c),label(c)]))
+        const oldLabels=new Set(obs.controls.map(label))
+        const changedControl=c=>{
+          const prev=oldById.get(identityOf(after.window.id,c))
+          return prev!==undefined ? prev!==label(c) : !oldLabels.has(label(c))
+        }
         if (item && op!=='focus') m.operated.add(identityOf(obs.window.id,item))
         const receipt=c=>resultKey(after.window.id,c)
-        m.results=new Set(after.controls.filter(c=>!old.has(label(c))||m.results?.has(receipt(c))).map(receipt))
+        m.results=new Set(after.controls.filter(c=>changedControl(c)||m.results?.has(receipt(c))).map(receipt))
         m.count++
         m.receipts.push(detail.slice(0,80))
         m.recent.push((detail+' → '+diff).slice(0,320))

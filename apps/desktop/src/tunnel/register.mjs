@@ -76,20 +76,36 @@ export async function registerDesktopTunnel({
   const url = typeof registerUrl === 'string' ? new URL(registerUrl) : registerUrl
   if (!url.pathname || url.pathname === '/') url.pathname = DESKTOP_REGISTER_PATH
 
+  const upgradeHeaders = {
+    Authorization: `Bearer ${token}`,
+    'X-Desktop-Mux-Version': String(muxVersion),
+  }
+  if (typeof keyringFp === 'string' && keyringFp.trim().length > 0) {
+    upgradeHeaders['X-Desktop-Keyring-Fp'] = keyringFp.trim()
+  }
+
   let ws
   try {
     ws = await connectWss({
       url,
       tls,
       timeoutMs: connectTimeoutMs,
-      headers: {
-        Authorization: `Bearer ${token}`,
-      },
+      headers: upgradeHeaders,
     })
   } catch (err) {
     if (err && err.code === 'HTTP_STATUS') {
+      const code =
+        err.status === 426
+          ? 'UPDATE_REQUIRED'
+          : err.status === 503
+            ? 'KILLSWITCH'
+            : err.status === 404
+              ? 'FLAG_OFF'
+              : err.status === 401
+                ? 'UNAUTHORIZED'
+                : 'HTTP_STATUS'
       throw new RegisterError(
-        err.status === 503 ? 'KILLSWITCH' : err.status === 404 ? 'FLAG_OFF' : err.status === 401 ? 'UNAUTHORIZED' : 'HTTP_STATUS',
+        code,
         err.message,
         { status: err.status, body: err.body },
       )

@@ -148,18 +148,22 @@ export function handleDesktopShortcut(input, actions = {}, platform = process.pl
   if (!control && !alt && !shift && !meta && lowerKey === 'f6') {
     return run(actions, 'focusNextPane')
   }
-  if (alt && !control && !shift && !meta) {
+  if (platform !== 'darwin' && alt && !control && !shift && !meta) {
     if (lowerKey === 'arrowleft') return run(actions, 'back')
     if (lowerKey === 'arrowright') return run(actions, 'forward')
     return false
   }
   const primary = platform === 'darwin' ? meta && !control : control && !meta
   if (!alt && !shift && primary) {
+    if (platform === 'darwin') {
+      if (key === '[') return run(actions, 'back')
+      if (key === ']') return run(actions, 'forward')
+    }
     if (lowerKey === 'j') return run(actions, 'openDownloads')
     if (lowerKey === 'o' && !input.isAutoRepeat) return run(actions, 'openProject')
     if (key === ',') return run(actions, 'openSettings')
   }
-  if (alt || (!primary && !(control && !meta))) return false
+  if (alt || !primary) return false
   if (lowerKey === 'r' && !shift) return run(actions, 'reload')
   if (key === '+' || key === '=' || lowerKey === 'add') return run(actions, 'zoomIn')
   if (key === '-' || lowerKey === 'subtract') return run(actions, 'zoomOut')

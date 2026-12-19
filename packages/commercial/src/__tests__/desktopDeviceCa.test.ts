@@ -15,9 +15,11 @@ import {
   ensureDesktopOriginCert,
   extractDeviceIdFromSpiffe,
   extractSanEntries,
+  extractSerial,
   extractSpiffeUris,
   issueDeviceCertificate,
   loadDesktopOriginMaterialIfPresent,
+  originSpkiPinBase64,
 } from "../desktop/deviceCa.js";
 
 describe("device CA", () => {
@@ -187,6 +189,48 @@ describe("device CA", () => {
       else process.env.OPENCLAUDE_DEVICE_CA_DIR = prevDir;
       if (prevHost === undefined) delete process.env.OC_DESKTOP_PUBLIC_HOST;
       else process.env.OC_DESKTOP_PUBLIC_HOST = prevHost;
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("same-process concurrent ensureDesktopOriginCert serializes via AsyncLocalStorage lock without half-set errors", async () => {
+    const dir = await mkdtemp(path.join(os.tmpdir(), "oc-dca-inproc-race-"));
+    const prevDir = process.env.OPENCLAUDE_DEVICE_CA_DIR;
+    process.env.OPENCLAUDE_DEVICE_CA_DIR = dir;
+    try {
+      const results = await Promise.all([
+        ensureDesktopOriginCert(),
+        ensureDesktopOriginCert(),
+        ensureDesktopOriginCert(),
+      ]);
+      assert.equal(results[0]!.certPem, results[1]!.certPem);
+      assert.equal(results[1]!.certPem, results[2]!.certPem);
+      assert.equal(results[0]!.keyPem, results[2]!.keyPem);
+      assert.equal(results[0]!.caCertPem, results[2]!.caCertPem);
+    } finally {
+      if (prevDir === undefined) delete process.env.OPENCLAUDE_DEVICE_CA_DIR;
+      else process.env.OPENCLAUDE_DEVICE_CA_DIR = prevDir;
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("ensureDesktopOriginCert smoothly renews expiring cert reusing origin.key so SPKI pin stays identical", async () => {
+    const dir = await mkdtemp(path.join(os.tmpdir(), "oc-dca-origin-renew-"));
+    const prevDir = process.env.OPENCLAUDE_DEVICE_CA_DIR;
+    process.env.OPENCLAUDE_DEVICE_CA_DIR = dir;
+    try {
+      const first = await ensureDesktopOriginCert({ days: 5 });
+      const pinBefore = await originSpkiPinBase64(first.certPem);
+      const serialBefore = await extractSerial(first.certPem);
+      const renewed = await ensureDesktopOriginCert({ renewWindowMs: 30 * 24 * 60 * 60 * 1000, days: 365 });
+      const pinAfter = await originSpkiPinBase64(renewed.certPem);
+      const serialAfter = await extractSerial(renewed.certPem);
+      assert.equal(renewed.keyPem, first.keyPem);
+      assert.equal(pinAfter, pinBefore);
+      assert.notEqual(serialAfter, serialBefore);
+    } finally {
+      if (prevDir === undefined) delete process.env.OPENCLAUDE_DEVICE_CA_DIR;
+      else process.env.OPENCLAUDE_DEVICE_CA_DIR = prevDir;
       await rm(dir, { recursive: true, force: true });
     }
   });

@@ -7,6 +7,9 @@ on:
       - 'apps/desktop/**'
       - 'packages/client-core/**'
       - 'packages/protocol/**'
+      - 'packages/gateway/**'
+      - 'packages/cli/**'
+      - 'packages/shared/**'
       - 'docs/V5_WINDOWS_DESKTOP.md'
       - '.github/workflows/v5-desktop.yml'
   push:
@@ -15,6 +18,9 @@ on:
       - 'apps/desktop/**'
       - 'packages/client-core/**'
       - 'packages/protocol/**'
+      - 'packages/gateway/**'
+      - 'packages/cli/**'
+      - 'packages/shared/**'
       - 'docs/V5_WINDOWS_DESKTOP.md'
       - '.github/workflows/v5-desktop.yml'
     tags:
@@ -72,7 +78,7 @@ jobs:
           git cat-file -e "${from}^{commit}"
           git cat-file -e "${HEAD_SHA}^{commit}"
           changed_files="$(git diff --name-only --no-renames "$from" "$HEAD_SHA")"
-          if grep -Eq '^(apps/desktop/|packages/client-core/|packages/protocol/|docs/V5_WINDOWS_DESKTOP\.md$|\.github/workflows/v5-desktop\.yml$)' <<< "$changed_files"; then
+          if grep -Eq '^(apps/desktop/|packages/client-core/|packages/protocol/|packages/gateway/|packages/cli/|packages/shared/|docs/V5_WINDOWS_DESKTOP\.md$|\.github/workflows/v5-desktop\.yml$)' <<< "$changed_files"; then
             echo "build=true" >> "$GITHUB_OUTPUT"
           else
             echo "build=false" >> "$GITHUB_OUTPUT"
@@ -99,6 +105,9 @@ jobs:
         env:
           ONNXRUNTIME_NODE_INSTALL_CUDA: skip
         run: npm ci
+
+      - name: Run desktop typecheck
+        run: npm --prefix apps/desktop run typecheck
 
       - name: Run desktop client-core conformance tests
         run: npm --prefix apps/desktop run test:conformance
@@ -444,11 +453,80 @@ jobs:
             if (( SECONDS >= deadline )); then
               kill -9 "$pid" 2>/dev/null || true
               echo "Clarvy.app --smoke-test exceeded the hard 70 second timeout" >&2
+              [[ -f "$smoke_report" ]] && cat "$smoke_report" >&2 || true
               exit 1
             fi
             sleep 1
           done
-          wait "$pid"
+          status=0
+          wait "$pid" || status=$?
+          if (( status != 0 )); then
+            echo "Clarvy.app --smoke-test exited with code $status" >&2
+            if [[ -f "$smoke_report" ]]; then
+              cat "$smoke_report" >&2
+            else
+              echo "No application smoke report was produced." >&2
+            fi
+            exit "$status"
+          fi
+
+      - name: Smoke packaged macOS local Host via utilityProcess
+        shell: bash
+        run: |
+          set -euo pipefail
+          arch="$(uname -m)"
+          if [[ "$arch" == "arm64" && -x "apps/desktop/release/mac-arm64/Clarvy.app/Contents/MacOS/Clarvy" ]]; then
+            app_dir="apps/desktop/release/mac-arm64/Clarvy.app"
+          elif [[ -x "apps/desktop/release/mac/Clarvy.app/Contents/MacOS/Clarvy" ]]; then
+            app_dir="apps/desktop/release/mac/Clarvy.app"
+          else
+            echo "packaged macOS executable missing for arch=$arch" >&2
+            ls -la apps/desktop/release >&2 || true
+            exit 1
+          fi
+          gw="${app_dir}/Contents/Resources/app.asar.unpacked/dist/desktop-gateway/index.mjs"
+          if [[ ! -f "$gw" ]]; then
+            echo "unpacked bundled desktop gateway missing: $gw" >&2
+            exit 1
+          fi
+          app_bin="${app_dir}/Contents/MacOS/Clarvy"
+          report="${RUNNER_TEMP}/clarvy-macos-unpacked-local-host-smoke.txt"
+          export OPENCLAUDE_SMOKE_REPORT_PATH="$report"
+          "$app_bin" --smoke-local-host &
+          pid=$!
+          deadline=$((SECONDS + 40))
+          while kill -0 "$pid" 2>/dev/null; do
+            if (( SECONDS >= deadline )); then
+              kill -9 "$pid" 2>/dev/null || true
+              echo "Clarvy.app --smoke-local-host exceeded 40 seconds" >&2
+              [[ -f "$report" ]] && cat "$report" >&2 || true
+              exit 1
+            fi
+            sleep 1
+          done
+          status=0
+          wait "$pid" || status=$?
+          if (( status != 0 )); then
+            echo "Clarvy.app --smoke-local-host exited with code $status" >&2
+            if [[ -f "$report" ]]; then
+              cat "$report" >&2
+            else
+              echo "No local-host smoke report was produced." >&2
+            fi
+            exit "$status"
+          fi
+          echo "local-host smoke: Host IPC ready via utilityProcess, exit 0"
+
+      - name: Upload macOS local-host and packaged smoke reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: clarvy-macos-smoke-reports-${{ github.sha }}
+          path: |
+            ${{ runner.temp }}/clarvy-macos-unpacked-smoke.txt
+            ${{ runner.temp }}/clarvy-macos-unpacked-local-host-smoke.txt
+          if-no-files-found: ignore
+          retention-days: 7
 
       - name: Generate macOS artifact SHA-256
         shell: bash

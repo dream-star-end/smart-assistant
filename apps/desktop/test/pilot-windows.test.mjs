@@ -144,3 +144,51 @@ test('Windows PowerShell compiles and starts the real UIA helper', { skip: proce
   assert.deepEqual(await driver.restore('never-observed'), { ok: false })
   await assert.rejects(driver.act({ type: 'click', windowId: 'never-observed', targetId: 'unknown' }), /WINDOW_CHANGED/)
 })
+
+test('Windows driver caches compiled assembly by SHA-256 and keeps warm worker alive across soft stop()', async t => {
+  const pendingReplies = []
+  const { driver, requests, children } = harness(t, (msg, send) => {
+    if (msg.type === 'cancel') {
+      // Simulate windows.cs yielding PILOT_CANCELLED for the cancelled seq while staying alive.
+      const cancelTarget = pendingReplies.shift()
+      cancelTarget?.({ error: 'PILOT_CANCELLED' })
+      return
+    }
+    if (msg.type === 'observe' && requests.length === 2) {
+      pendingReplies.push(send)
+      return
+    }
+    send({ result: msg.type === 'observe' ? observed : { ok: true } })
+  })
+  assert.deepEqual(await driver.observe(), observed)
+  assert.equal(children.length, 1)
+  const bootstrapScript = children[0].argv.at(-1)
+  assert.match(bootstrapScript, /SHA256/)
+  assert.match(bootstrapScript, /Clarvy\\pilot-cache/)
+  assert.match(bootstrapScript, /Add-Type -Path \$dll/)
+  assert.match(bootstrapScript, /-OutputAssembly \$tmp -OutputType Library/)
+  // Idle stop() keeps the warm worker alive (zero kill / zero recompile).
+  driver.stop()
+  assert.equal(children[0].stdin.writableEnded, false)
+  // In-flight stop() sends soft cancel frame, rejects immediately, and reuses the same warm worker.
+  const inflight = driver.observe()
+  await new Promise(r => setImmediate(r))
+  driver.stop()
+  await assert.rejects(inflight, { name: 'AbortError' })
+  await new Promise(r => setImmediate(r))
+  assert.equal(children[0].stdin.writableEnded, false)
+  assert.deepEqual(await driver.observe(), observed)
+  assert.equal(children.length, 1)
+  assert.ok(requests.some(r => r.type === 'cancel' && r.seq === 2))
+})
+
+test('windows.cs replaces unbounded FindAll/FindFirst with bounded TreeWalker BFS and DPI tolerance', async () => {
+  const cs = await readFile(new URL('../src/pilot/windows.cs', import.meta.url), 'utf8')
+  assert.doesNotMatch(cs, /FindAll\(TreeScope\.Descendants/)
+  assert.doesNotMatch(cs, /FindFirst\(TreeScope\.Descendants/)
+  assert.match(cs, /TreeWalker\.ControlViewWalker/)
+  assert.match(cs, /MaxVisitedNodes\s*=\s*500/)
+  assert.match(cs, /ReadBudgetMs\s*=\s*1500/)
+  assert.match(cs, /Math\.Abs\(actual\.X - p\.X\) > 1 \|\| Math\.Abs\(actual\.Y - p\.Y\) > 1/)
+  assert.match(cs, /Math\.Round\(rect\.X \+ rect\.Width \/ 2\)/)
+})

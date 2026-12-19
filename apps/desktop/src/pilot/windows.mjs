@@ -20,7 +20,42 @@ $refs = @('System.dll','System.Core.dll','Microsoft.CSharp.dll',
   [System.Windows.Rect].Assembly.Location,
   [System.Web.Script.Serialization.JavaScriptSerializer].Assembly.Location)
 $source = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String([Console]::ReadLine()))
-Add-Type -TypeDefinition $source -ReferencedAssemblies $refs
+$loaded = $false
+if ($env:LOCALAPPDATA) {
+  $sha = [Security.Cryptography.SHA256]::Create()
+  try {
+    $key = [Environment]::Version.ToString() + ':' + [IntPtr]::Size + ':' + $source
+    $hash = -join ($sha.ComputeHash([Text.Encoding]::UTF8.GetBytes($key)) | ForEach-Object { $_.ToString('x2') })
+  } finally { $sha.Dispose() }
+  $cacheDir = Join-Path $env:LOCALAPPDATA 'Clarvy\\pilot-cache'
+  $dll = Join-Path $cacheDir ('pilot-win-' + $hash.Substring(0, 24) + '.dll')
+  if (Test-Path -LiteralPath $dll) {
+    try {
+      Add-Type -Path $dll
+      $loaded = $true
+    } catch { <# Cached assembly unreadable; rebuild below. #> }
+  }
+  if (-not $loaded) {
+    try {
+      if (-not (Test-Path -LiteralPath $cacheDir)) { [void](New-Item -ItemType Directory -Path $cacheDir -Force) }
+      $tmp = Join-Path $cacheDir ('pilot-win-' + $hash.Substring(0, 24) + '.' + $PID + '.tmp.dll')
+      Add-Type -TypeDefinition $source -ReferencedAssemblies $refs -OutputAssembly $tmp -OutputType Library
+      try {
+        Move-Item -LiteralPath $tmp -Destination $dll -Force
+        Add-Type -Path $dll
+        $loaded = $true
+      } catch {
+        if (Test-Path -LiteralPath $tmp) { Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue }
+        if (Test-Path -LiteralPath $dll) {
+          try { Add-Type -Path $dll; $loaded = $true } catch { <# Fallback to in-memory compilation. #> }
+        }
+      }
+    } catch { <# Cache directory unavailable; fall back to in-memory compilation. #> }
+  }
+}
+if (-not $loaded) {
+  Add-Type -TypeDefinition $source -ReferencedAssemblies $refs
+}
 [PilotWindows]::Run()
 `
 
@@ -99,19 +134,29 @@ function encodeAction(action) {
   return request
 }
 
+// limit-registered: desktop.pilot.windows.cancel_timeout_ms
+const CANCEL_TIMEOUT_MS = 1500
 const cancelled = () => new DOMException('Windows desktop action cancelled', 'AbortError')
 
 export function createWindowsDriver({ excludePid = process.pid, spawnProcess = spawn } = {}) {
   if (!Number.isSafeInteger(excludePid) || excludePid <= 0) throw new Error('PILOT_INVALID_PID')
   let worker
   let pending
+  let draining
   let disposed = false
   let sequence = 0
   let source
 
+  function clearDraining() {
+    if (!draining) return
+    clearTimeout(draining.timer)
+    draining = undefined
+  }
+
   function close(error = cancelled()) {
     const proc = worker
     worker = undefined
+    clearDraining()
     pending?.finish(error)
     if (!proc) return
     // EOF cancels the worker even during long text/drag actions, so its finally
@@ -120,6 +165,25 @@ export function createWindowsDriver({ excludePid = process.pid, spawnProcess = s
     const timer = setTimeout(() => proc.kill(), 500)
     timer.unref()
     proc.once('exit', () => clearTimeout(timer))
+  }
+
+  function softStop() {
+    if (!pending) return
+    const seq = pending.seq
+    const proc = worker
+    pending.finish(cancelled())
+    if (!proc) return
+    clearDraining()
+    const timer = setTimeout(() => {
+      if (worker === proc) close(new Error('PILOT_WINDOWS_TIMEOUT'))
+    }, CANCEL_TIMEOUT_MS)
+    timer.unref?.()
+    draining = { seq, proc, timer }
+    try {
+      proc.stdin.write(JSON.stringify({ type: 'cancel', seq }) + '\n')
+    } catch {
+      if (worker === proc) close()
+    }
   }
 
   function start(program) {
@@ -138,9 +202,14 @@ export function createWindowsDriver({ excludePid = process.pid, spawnProcess = s
     const lines = createInterface({ input: proc.stdout, crlfDelay: Infinity })
     lines.on('error', failed)
     lines.on('line', line => {
-      if (worker !== proc || !pending) return
+      if (worker !== proc) return
       let reply
       try { reply = JSON.parse(line) } catch { return failed() }
+      if (draining && draining.proc === proc && reply?.seq === draining.seq) {
+        clearDraining()
+        return
+      }
+      if (!pending) return
       if (reply?.seq !== pending.seq) return failed()
       if (reply.error != null && (typeof reply.error !== 'string' || !/^PILOT_[A-Z_]+$/.test(reply.error))) return failed()
       if (!reply.error && (!reply.result || typeof reply.result !== 'object')) return failed()
@@ -157,6 +226,7 @@ export function createWindowsDriver({ excludePid = process.pid, spawnProcess = s
     if (disposed) return Promise.reject(new Error('PILOT_DISPOSED'))
     if (signal?.aborted) return Promise.reject(cancelled())
     if (pending) return Promise.reject(new Error('PILOT_BUSY'))
+    if (draining) close()
     const seq = ++sequence
     return new Promise((resolve, reject) => {
       const abort = () => close()
@@ -202,7 +272,7 @@ export function createWindowsDriver({ excludePid = process.pid, spawnProcess = s
       return send({ type: 'restore', id }, signal)
     },
     async act(action, { signal } = {}) { return send(encodeAction(action), signal) },
-    stop() { close() },
+    stop() { softStop() },
     dispose() { disposed = true; close() },
   }
 }

@@ -15,7 +15,7 @@ export const ENROLL_TTL_MS = 10 * 60 * 1000
 
 export function enrollPlatformName(nodePlatform = process.platform) {
   if (nodePlatform === 'darwin') return 'macos'
-  if (nodePlatform === 'linux') return 'linux'
+  if (nodePlatform === 'linux') return 'sim'
   return 'windows'
 }
 

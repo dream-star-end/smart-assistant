@@ -12,7 +12,8 @@ import {
   unlinkSync,
   writeFileSync,
 } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { homedir, tmpdir } from 'node:os'
+import net from 'node:net'
 import path from 'node:path'
 import https from 'node:https'
 import { pipeline } from 'node:stream/promises'
@@ -21,6 +22,14 @@ import { createSpkiPinChecker, parseHttpsOrigin } from '../../tunnel/bootstrap.m
 
 const MAX_ZIP_ENTRIES = 10_000
 const MAX_ZIP_TOTAL_BYTES = 512 * 1024 * 1024
+// limit-registered: desktop.runtime.artifact_download_timeout_ms
+const ARTIFACT_DOWNLOAD_TIMEOUT_MS = 60_000
+
+function servernameForHost(hostname) {
+  const clean = String(hostname || '').replace(/^\[|\]$/g, '')
+  if (!clean || net.isIP(clean)) return undefined
+  return clean
+}
 const EOCD_SIG = 0x06054b50
 const CENTRAL_SIG = 0x02014b50
 const LOCAL_SIG = 0x04034b50
@@ -205,11 +214,24 @@ export class RuntimeCorruptError extends Error {
   }
 }
 
-export function defaultRuntimeRoot({ env = process.env, platform = process.platform } = {}) {
+export function defaultRuntimeRoot({ env = process.env, platform = process.platform, homeDir } = {}) {
   if (env.OC_RUNTIME_ROOT) return env.OC_RUNTIME_ROOT
   if (platform === 'win32') {
-    const base = env.LOCALAPPDATA || path.join(env.USERPROFILE || '', 'AppData', 'Local')
-    return path.join(base, 'Clarvy', 'runtime')
+    const base = env.LOCALAPPDATA || path.win32.join(env.USERPROFILE || '', 'AppData', 'Local')
+    return path.win32.join(base, 'Clarvy', 'runtime')
+  }
+  const resolvedHome =
+    (typeof homeDir === 'string' && homeDir.length > 0 ? homeDir : '') ||
+    (typeof env.HOME === 'string' && env.HOME.length > 0 ? env.HOME : '') ||
+    homedir()
+  if (platform === 'darwin' && resolvedHome) {
+    return path.posix.join(resolvedHome, 'Library', 'Application Support', 'Clarvy', 'runtime')
+  }
+  if (typeof env.XDG_DATA_HOME === 'string' && env.XDG_DATA_HOME.trim()) {
+    return path.posix.join(env.XDG_DATA_HOME.trim(), 'clarvy', 'runtime')
+  }
+  if (resolvedHome) {
+    return path.posix.join(resolvedHome, '.local', 'share', 'clarvy', 'runtime')
   }
   return path.join(tmpdir(), 'clarvy-runtime')
 }
@@ -259,15 +281,26 @@ export async function sha256File(filePath) {
   return hash.digest('hex')
 }
 
-function downloadHttps({ parsed, dest, tls, expected }) {
+function downloadHttps({ parsed, dest, tls, expected, timeoutMs = ARTIFACT_DOWNLOAD_TIMEOUT_MS }) {
   return new Promise((resolve, reject) => {
+    let settled = false
     const hash = createHash('sha256')
     const file = createWriteStream(dest)
+    const finish = (err, digest) => {
+      if (settled) return
+      settled = true
+      if (err) {
+        file.destroy()
+        reject(err)
+      } else {
+        resolve(digest)
+      }
+    }
     const req = https.get({
       hostname: parsed.hostname,
       port: Number(parsed.port) || 443,
       path: `${parsed.pathname}${parsed.search}`,
-      servername: /^\d{1,3}(\.\d{1,3}){3}$/.test(parsed.hostname) ? undefined : parsed.hostname,
+      servername: servernameForHost(parsed.hostname),
       rejectUnauthorized: true,
       minVersion: tls.minVersion,
       maxVersion: tls.maxVersion,
@@ -276,23 +309,29 @@ function downloadHttps({ parsed, dest, tls, expected }) {
     }, (res) => {
       if ((res.statusCode || 500) !== 200) {
         res.resume()
-        file.destroy()
-        reject(new Error(`artifact HTTP ${res.statusCode}`))
+        finish(new Error(`artifact HTTP ${res.statusCode}`))
         return
       }
       res.on('data', (chunk) => hash.update(chunk))
+      res.on('error', (err) => finish(err))
       res.pipe(file)
       file.on('finish', () => {
         const digest = hash.digest('hex')
         if (digest !== expected) {
-          reject(new RuntimeCorruptError('运行时损坏'))
+          finish(new RuntimeCorruptError('运行时损坏'))
           return
         }
-        resolve(digest)
+        finish(null, digest)
       })
     })
-    req.on('error', reject)
-    file.on('error', reject)
+    req.setTimeout(timeoutMs, () => {
+      const err = new Error('artifact download timeout')
+      err.code = 'TIMEOUT'
+      req.destroy(err)
+      finish(err)
+    })
+    req.on('error', (err) => finish(err))
+    file.on('error', (err) => finish(err))
   })
 }
 
@@ -366,7 +405,7 @@ export async function fetchArtifact({
   const tls = createArtifactTlsOptions({ url: parsed, spkiPin, publicOrigin, caPem })
   const root = destRoot || defaultRuntimeRoot()
   const dir = artifactDir(expected, root)
-  mkdirSync(dir, { recursive: true })
+  mkdirSync(dir, { recursive: true, mode: 0o700 })
   const dest = path.join(dir, filename || basenameFromUrl(url))
   if (existsSync(dest)) {
     const got = await sha256File(dest)

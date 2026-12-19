@@ -3,6 +3,9 @@ import { describe, it } from 'node:test'
 import { createBootstrapPendingDecisionsBridge } from '../clientBootstrap.mjs'
 import { createDesktopHostAdapters } from '../hostAdapters.mjs'
 import { createDesktopPendingDecisionsBridge } from '../pendingDecisionsBridge.mjs'
+import { refreshNativeProductAccessToken } from '../productAccessToken.mjs'
+import { createMemorySecureStore, secureRefreshTokenKey } from '../profileRegistry.mjs'
+import { ProfileOriginRegistry } from '../security-policy.mjs'
 
 function makeDecision(overrides = {}) {
   return {
@@ -185,54 +188,124 @@ describe('Desktop PendingDecisionsBridge (@openclaude/client-core)', () => {
     bridge.dispose()
   })
 
-  it('integrates with createDesktopHostAdapters (exchanges refresh token via /api/auth/refresh, never sends refresh token as Bearer) and rolls back failed resolve', async () => {
-    const requests = []
+  it('refuses unlocked authCredential RT rotation, delegates native refresh via productAccessToken.mjs serialized queue, and rolls back failed resolve', async () => {
+    const unlockedCalls = []
     const adapters = createDesktopHostAdapters({
       clientVersion: '0.5.3',
       profileId: 'prod',
       userId: 'u-desk',
       fetchImpl: async (url, init) => {
-        const auth = init.headers?.get ? init.headers.get('authorization') : init.headers?.authorization
-        const refreshHdr = init.headers?.get ? init.headers.get('x-openclaude-refresh-token') : init.headers?.['x-openclaude-refresh-token']
-        requests.push({ url, method: init.method, auth, refreshHdr })
-        if (url.endsWith('/api/auth/refresh')) {
-          assert.equal(refreshHdr, 'rt-desk-1')
-          return {
-            ok: true,
-            status: 200,
-            json: async () => ({ access_token: 'jwt-desk-exchanged', refresh_token: 'rt-desk-2' }),
-          }
-        }
-        assert.equal(auth, 'Bearer jwt-desk-exchanged')
-        if (init.method === 'GET') {
-          return {
-            ok: true,
-            status: 200,
-            json: async () => ({ items: [makeDecision({ id: 'turn_permission:d-1', source: 'turn_permission', sourceId: 'd-1' })] }),
-          }
-        }
-        return { ok: false, status: 500, json: async () => ({ error: 'boom' }) }
+        unlockedCalls.push({ url, method: init.method })
+        return { ok: true, status: 200, json: async () => ({ items: [] }) }
       },
     })
-    await adapters.authCredential.setRefreshToken('prod', 'rt-desk-1', Date.now() + 60_000)
+    await adapters.authCredential.setRefreshToken('prod', 'rt-unlocked-1', Date.now() + 60_000)
 
-    const bridge = createDesktopPendingDecisionsBridge({
+    // P1-08: passing raw authCredential without productAccessToken.mjs must NOT rotate RT or send RT as Bearer.
+    const rawBridge = createDesktopPendingDecisionsBridge({
       profileId: 'prod',
       origin: 'https://claudeai.chat',
       authCredential: adapters.authCredential,
       runtimeEnv: adapters.runtimeEnv,
       fallbackPollMs: 0,
     })
+    const rawResult = await rawBridge.refresh()
+    assert.notEqual(rawResult.status, 'ok')
+    assert.equal(unlockedCalls.length, 0)
+    assert.equal(await adapters.authCredential.getRefreshToken('prod'), 'rt-unlocked-1')
+    rawBridge.dispose()
 
-    await bridge.refresh()
+    // Delegated refresh shares productAccessToken.mjs's serialized refresh queue (no concurrent RT double-spend).
+    const registry = new ProfileOriginRegistry()
+    const prodProfile = registry.getProfile('prod')
+    const secureStore = createMemorySecureStore()
+    const rtKey = secureRefreshTokenKey('prod', 'u-desk', prodProfile.instanceUid, prodProfile.origin)
+    await secureStore.set(rtKey, 'rt-desk-1')
+
+    const requests = []
+    let activeRefreshes = 0
+    let maxConcurrentRefreshes = 0
+    let currentRt = 'rt-desk-1'
+    let rotationStep = 1
+    const sharedFetch = async (url, init) => {
+      const auth = init.headers?.get ? init.headers.get('authorization') : init.headers?.authorization
+      const refreshHdr = init.headers?.get
+        ? init.headers.get('x-openclaude-refresh-token')
+        : init.headers?.['x-openclaude-refresh-token']
+      requests.push({ url, method: init.method, auth, refreshHdr })
+      if (url.endsWith('/api/auth/refresh')) {
+        activeRefreshes += 1
+        maxConcurrentRefreshes = Math.max(maxConcurrentRefreshes, activeRefreshes)
+        try {
+          assert.equal(refreshHdr, currentRt, 'serialized refresh must never double-spend stale RT')
+          await new Promise((resolve) => setTimeout(resolve, 10))
+          rotationStep += 1
+          currentRt = `rt-desk-${rotationStep}`
+          return {
+            ok: true,
+            status: 200,
+            json: async () => ({
+              access_token: `jwt-desk-${rotationStep}`,
+              refresh_token: currentRt,
+            }),
+          }
+        } finally {
+          activeRefreshes -= 1
+        }
+      }
+      assert.match(auth, /^Bearer jwt-desk-\d+$/)
+      if (init.method === 'GET') {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            items: [makeDecision({ id: 'turn_permission:d-1', source: 'turn_permission', sourceId: 'd-1' })],
+          }),
+        }
+      }
+      return { ok: false, status: 500, json: async () => ({ error: 'boom' }) }
+    }
+
+    const bridgeAdapters = createDesktopHostAdapters({
+      clientVersion: '0.5.3',
+      profileId: 'prod',
+      userId: 'u-desk',
+      fetchImpl: sharedFetch,
+    })
+
+    const bridge = createDesktopPendingDecisionsBridge({
+      profileId: 'prod',
+      origin: 'https://claudeai.chat',
+      registry,
+      secureStore,
+      userId: 'u-desk',
+      runtimeEnv: bridgeAdapters.runtimeEnv,
+      fallbackPollMs: 0,
+    })
+
+    // Fire bridge refresh AND direct refreshNativeProductAccessToken concurrently: both must serialize!
+    const [bridgeRes, directRes] = await Promise.all([
+      bridge.refresh(),
+      refreshNativeProductAccessToken({
+        registry,
+        profileId: 'prod',
+        instanceUid: prodProfile.instanceUid,
+        userId: 'u-desk',
+        secureStore,
+        fetchImpl: sharedFetch,
+      }),
+    ])
+    assert.equal(bridgeRes.status, 'ok')
+    assert.equal(directRes.ok, true)
+    assert.equal(maxConcurrentRefreshes, 1)
+    assert.equal(await secureStore.get(rtKey), 'rt-desk-3')
     assert.deepEqual(bridge.getSnapshot().items.map((i) => i.id), ['turn_permission:d-1'])
-    assert.equal(await adapters.authCredential.getRefreshToken('prod'), 'rt-desk-2')
     assert.equal(requests.some((r) => r.auth === 'Bearer rt-desk-1'), false)
 
     // Background toggle propagates into client-core controller visibility
-    adapters.runtimeEnv.setBackgroundState(true)
+    bridgeAdapters.runtimeEnv.setBackgroundState(true)
     assert.equal(bridge.getSnapshot().visible, false)
-    adapters.runtimeEnv.setBackgroundState(false)
+    bridgeAdapters.runtimeEnv.setBackgroundState(false)
     assert.equal(bridge.getSnapshot().visible, true)
 
     // Failed resolve rolls back item without losing it
@@ -241,6 +314,8 @@ describe('Desktop PendingDecisionsBridge (@openclaude/client-core)', () => {
     assert.deepEqual(bridge.getSnapshot().items.map((i) => i.id), ['turn_permission:d-1'])
 
     bridge.dispose()
+    bridgeAdapters.crossTabSync.close()
+    await bridgeAdapters.sessionStorage.wipe()
     adapters.crossTabSync.close()
     await adapters.sessionStorage.wipe()
   })

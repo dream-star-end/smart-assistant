@@ -136,6 +136,7 @@ export function createPilotController(electron, {
       if (current !== ctx || !live(bar)) return
       Object.assign(state, patch)
       if (ctx.ready) bar.webContents.send('pilot:state', { ...state,
+        busy: ctx.session.busy,
         transcribing: ctx.processing,
         ...(ctx.recording ? { phase: 'listening' } : ctx.processing ? { phase: 'thinking' } : {}),
       })
@@ -161,11 +162,11 @@ export function createPilotController(electron, {
       checkpoint:createCheckpoint({root:getRoot(),safeStorage}),
       capture:createWindowCapture({
         desktopCapturer:electron.desktopCapturer,
-        consent:async ({app,thumbnail,signal})=>{
+        consent:async ({app,thumbnail,signal,partial})=>{
           const r=await dialog.showMessageBox(bar,{
             type:'question',icon:thumbnail.resize({width:240}),signal,
             message:'发送「'+app+'」当前窗口截图给 '+pilotModelLabel(state.model)+'？',
-            detail:'仅发送本次窗口截图，可能包含个人信息。取消则暂停操作。',
+            detail:(partial?'当前窗口控件较多，部分区域未展开。':'')+'仅发送本次窗口截图，可能包含个人信息。取消则暂停操作。',
             buttons:['取消','仅此一次'],defaultId:0,cancelId:0,
           })
           return r.response===1 && !signal.aborted && current===ctx
@@ -176,10 +177,16 @@ export function createPilotController(electron, {
       beforeObserve: restore,
       beforeAct: action => {
         if (!live(bar) || !['click', 'doubleClick', 'drag', 'scroll'].includes(action.type)) return
-        const point = Number.isFinite(action.x) ? { x: Math.round(action.x), y: Math.round(action.y) } : null
-        const { x, y } = point ? (process.platform === 'win32' ? screen.screenToDipPoint(point) : point) : screen.getCursorScreenPoint()
         const rect = bar.getBounds()
-        if (x < rect.x || x >= rect.x + rect.width || y < rect.y || y >= rect.y + rect.height) return
+        const hitsBar = (px, py) => {
+          const point = Number.isFinite(px) && Number.isFinite(py)
+            ? (process.platform === 'win32' ? screen.screenToDipPoint({ x: Math.round(px), y: Math.round(py) }) : { x: Math.round(px), y: Math.round(py) })
+            : screen.getCursorScreenPoint()
+          return point.x >= rect.x && point.x < rect.x + rect.width && point.y >= rect.y && point.y < rect.y + rect.height
+        }
+        const overStart = hitsBar(action.x, action.y)
+        const overEnd = action.type === 'drag' && Number.isFinite(action.toX) && Number.isFinite(action.toY) && hitsBar(action.toX, action.toY)
+        if (!overStart && !overEnd) return
         bar.setIgnoreMouseEvents(true)
         return () => { if (live(bar)) bar.setIgnoreMouseEvents(false) }
       },
@@ -214,8 +221,8 @@ export function createPilotController(electron, {
     const listen = () => {
       if (current !== ctx) return
       ctx.recording = true
-      update({ phase: 'listening', voiceMode: '', level: 0, message: state.continuous ? state.message : '', transcript: '' })
-      void ctx.voice.start()
+      update({ ...(ctx.session.busy ? {} : { phase: 'listening' }), voiceMode: '', level: 0, message: state.continuous ? state.message : '', transcript: '' })
+      void ctx.voice.start({ continuous: state.continuous })
     }
     const execute = async (text, choice) => {
       if (current !== ctx) return
@@ -234,8 +241,8 @@ export function createPilotController(electron, {
           if (['error','paused'].includes(state.phase) && state.continuous) {
             state.continuous = false
             cancelMic()
-            update({})
           }
+          update({})
         }
       }
     }
@@ -254,11 +261,20 @@ export function createPilotController(electron, {
       onProcessing: () => {
         ctx.recording = false
         ctx.processing = true
-        update({ phase: 'thinking', message: '正在转写…' })
+        update({ ...(ctx.session.busy ? {} : { phase: 'thinking' }), message: '正在转写…' })
       },
       onFinal: text => void execute(text),
-      onError: message => {
+      onError: (message, code) => {
         ctx.recording = ctx.processing = false
+        clearTimeout(ctx.listenTimer)
+        if (ctx.session.busy) {
+          const activePhase = state.phase === 'acting' || state.phase === 'thinking' ? state.phase : 'thinking'
+          const notice = code === 'VOICE_NO_AUDIO_TIMEOUT'
+            ? '连听因长时间静音已暂停，当前任务继续执行'
+            : '连听已暂停（' + (message || '语音连接中断') + '），当前任务继续执行'
+          update({ continuous: false, phase: activePhase, level: 0, message: notice, transcript: '' })
+          return
+        }
         update({ continuous: false, phase: 'error', level: 0, message, transcript: '' })
       },
     })

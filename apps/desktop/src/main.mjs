@@ -48,6 +48,7 @@ import {
 import { DesktopSettingsStore } from './desktop-settings.mjs'
 import {
   createDesktopTray,
+  hideWindowForTray,
   loadTrayIcon,
   shouldHideInsteadOfClose,
 } from './desktop-tray.mjs'
@@ -191,6 +192,8 @@ const APP_ID = 'chat.claudeai.clarvy'
 const APP_NAME = 'Clarvy'
 const SHELL_PARTITION = 'openclaude-v5-shell-v1'
 const SMOKE_TIMEOUT_MS = 40_000
+// limit-registered: desktop.auth.native_web_session_max_attempts
+const NATIVE_WEB_SESSION_MAX_ATTEMPTS = 2
 const ZOOM_MIN = 0.5
 const ZOOM_MAX = 3
 const ZOOM_STEP = 0.1
@@ -247,6 +250,7 @@ const profileOriginRegistry = defaultProfileOriginRegistry
 const authFlowRegistry = new AuthFlowRegistry({ registry: profileOriginRegistry })
 const profileMeta = new Map([['prod', { name: '生产版', deployEnv: 'prod' }]])
 const lastNativeUserIdByProfile = new Map()
+const webSessionFailedExchanges = new WeakMap()
 let authSessionGeneration = 0
 let profileCredentialStore = null
 let nativeAuthController = null
@@ -402,6 +406,62 @@ function ensureProfileCredentialStore() {
   return profileCredentialStore
 }
 
+function sanitizeNativeAuthErrorCode(raw) {
+  if (typeof raw !== 'string') return 'auth-failed'
+  const trimmed = raw.trim().toLowerCase()
+  return /^[a-z0-9._-]{1,64}$/.test(trimmed) ? trimmed : 'auth-failed'
+}
+
+function notifyNativeAuthFailed(reason = 'auth-failed') {
+  const page = productWebContents
+  const origin = activePublicOrigin()
+  if (!page || page.isDestroyed() || !isPinnedOrigin(page.getURL(), origin)) return
+  const code = sanitizeNativeAuthErrorCode(reason)
+  void page
+    .executeJavaScript(
+      `window.dispatchEvent(new CustomEvent('clarvy:native-auth-failed', { detail: { code: ${JSON.stringify(code)} } }))`,
+    )
+    .catch(() => {
+      // Best-effort non-privileged reset signal for DesktopAuthScreen.
+    })
+}
+
+function notifyDesktopUpdateState() {
+  const page = productWebContents
+  const upd = latestUpdateState
+  const origin = activePublicOrigin()
+  if (!upd || upd.origin !== origin) return
+  if (!page || page.isDestroyed() || !isPinnedOrigin(page.getURL(), origin)) return
+  const detail = {
+    canDownloadInApp: upd.canDownloadInApp === true,
+    externalOnly: upd.externalOnly === true,
+    releasePageUrl: typeof upd.releasePageUrl === 'string' ? upd.releasePageUrl : null,
+  }
+  void page
+    .executeJavaScript(
+      `window.dispatchEvent(new CustomEvent('clarvy:desktop-update-state', { detail: ${JSON.stringify(detail)} }))`,
+    )
+    .catch(() => {
+      // Best-effort non-privileged update capability hint for DesktopCurrentClientCard.
+    })
+}
+
+function closeAuxiliaryWindows({ includeLocalHost = true } = {}) {
+  if (authWindow && !authWindow.isDestroyed()) {
+    authWindow.close()
+  }
+  authWindow = null
+  for (const viewer of [...viewerWindows]) {
+    if (!viewer.isDestroyed()) viewer.close()
+  }
+  viewerWindows.clear()
+  if (includeLocalHost && isAlive(localHostWindow)) {
+    localHostWindow.destroy()
+    localHostWindow = null
+    localHostWindowLoaded = false
+  }
+}
+
 function ensureNativeAuthController() {
   if (nativeAuthController) return nativeAuthController
   nativeAuthController = createNativeAuthController({
@@ -424,6 +484,8 @@ function ensureNativeAuthController() {
       }
       // Establish embedded WebView HttpOnly session via POST /api/auth/native/web-session
       // (with automatic 404 fallback to legacy POST /api/auth/session) without rotating native RT.
+      let webSessionOk = false
+      let webSessionFailure = 'web-session-failed'
       try {
         const targetPartition = partitionForProfile(exchanged.profileId, exchanged.instanceUid)
         const targetSession = session.fromPartition(targetPartition)
@@ -438,19 +500,51 @@ function ensureNativeAuthController() {
           )
           refreshToken = (await ensureProfileCredentialStore().get(key)) || ''
         } catch {
+          // Safe storage lookup failed; proceed so establishNativeWebSession reports explicit failure.
           refreshToken = ''
         }
-        await establishNativeWebSession({
-          origin: exchanged.origin,
-          accessToken: exchanged.accessToken,
-          refreshToken,
-          fetchImpl: sessionFetch,
-        })
+        let lastResult = null
+        for (let attempt = 0; attempt < NATIVE_WEB_SESSION_MAX_ATTEMPTS; attempt += 1) {
+          try {
+            lastResult = await establishNativeWebSession({
+              origin: exchanged.origin,
+              accessToken: exchanged.accessToken,
+              refreshToken,
+              fetchImpl: sessionFetch,
+            })
+            if (lastResult?.ok === true) {
+              webSessionOk = true
+              break
+            }
+            const status = typeof lastResult?.status === 'number' ? lastResult.status : 0
+            const retryable = status === 429 || status >= 500
+            if (!retryable) break
+          } catch (error) {
+            lastResult = {
+              ok: false,
+              error: error instanceof Error ? error.message : String(error),
+            }
+          }
+        }
+        if (!webSessionOk) {
+          console.warn(
+            '[windows] native web-session establishment failed:',
+            lastResult?.status || lastResult?.error || 'unknown',
+          )
+          ensureAppLogger().warn('native_web_session_failed', {
+            profileId: exchanged.profileId,
+            status: lastResult?.status ?? null,
+            error: lastResult?.error ?? null,
+          })
+        }
       } catch (error) {
         console.warn(
           '[windows] native session injection warning:',
           error instanceof Error ? error.message : String(error),
         )
+      }
+      if (!webSessionOk && exchanged && typeof exchanged === 'object') {
+        webSessionFailedExchanges.set(exchanged, webSessionFailure)
       }
       if (
         hostSupervisor &&
@@ -467,9 +561,19 @@ function ensureNativeAuthController() {
       console.info('[windows] native oauth link complete:', exchanged.linked, 'profile:', exchanged.profileId)
     },
     onAuthError: (err) => {
-      console.warn('[windows] native oauth exchange failed:', err?.error || err?.status)
+      const code = err?.error || (err?.status ? `http-${err.status}` : 'auth-failed')
+      console.warn('[windows] native oauth exchange failed:', code)
+      notifyNativeAuthFailed(code)
+      showMainWindow()
     },
     onNavigate: (landing, exchanged) => {
+      if (exchanged && webSessionFailedExchanges.has(exchanged)) {
+        const reason = webSessionFailedExchanges.get(exchanged)
+        webSessionFailedExchanges.delete(exchanged)
+        notifyNativeAuthFailed(reason)
+        showMainWindow()
+        return
+      }
       const targetUrl =
         exchanged?.kind === 'session' && exchanged?.origin
           ? `${exchanged.origin}/?native_login=1`
@@ -950,12 +1054,23 @@ function handleDesktopShellTrigger(trigger) {
   if (!trigger || typeof trigger.action !== 'string') return false
   switch (trigger.action) {
     case 'browser-login':
-      void beginNativeOAuthLogin({ provider: 'browser', openBrowser: true }).catch((error) => {
-        console.warn(
-          '[windows] browser login trigger failed:',
-          error instanceof Error ? error.message : String(error),
-        )
-      })
+      void beginNativeOAuthLogin({ provider: 'browser', openBrowser: true })
+        .then((result) => {
+          if (result && result.ok === false) {
+            console.warn(
+              '[windows] browser login trigger returned error:',
+              result.error || result.status,
+            )
+            notifyNativeAuthFailed(result.error || 'browser-login-failed')
+          }
+        })
+        .catch((error) => {
+          console.warn(
+            '[windows] browser login trigger failed:',
+            error instanceof Error ? error.message : String(error),
+          )
+          notifyNativeAuthFailed('browser-login-failed')
+        })
       return true
     case 'open-settings':
       return openSettingsPanel()
@@ -1136,6 +1251,10 @@ function openOAuthWindow(authorizeUrl, appOrigin) {
 
     if (!completed && callbackSeen && isOAuthFinalLanding(targetUrl, appOrigin)) {
       completed = true
+      if (appOrigin !== activePublicOrigin()) {
+        if (!oauth.isDestroyed()) oauth.close()
+        return
+      }
       void loadProductUrl(targetUrl).finally(() => {
         if (!oauth.isDestroyed()) oauth.close()
       })
@@ -1307,6 +1426,7 @@ function configureProductSession(desktopSession, appOrigin) {
     observe: auth => { void localLogin.observe(auth) },
     logout: () => { void handleWebLogout(appOrigin) },
     getView: () => ({ state: localPhase, id: localLogin.current?.id, proof: localScope?.proof }),
+    onRoutingMode: (change) => { void handleWebRoutingMode(change) },
   })
   installPermissionPolicy(desktopSession, appOrigin)
   installDownloadPolicy(desktopSession, appOrigin)
@@ -1785,7 +1905,12 @@ function installProductEvents(webContents, { appOrigin, isSmoke }) {
     pushShellState()
   })
   // Chromium can finish rendering its own error document after did-fail-load.
-  webContents.on('did-finish-load', () => { if (current() && !failedNavigation) markProductReady() })
+  webContents.on('did-finish-load', () => {
+    if (current() && !failedNavigation) {
+      markProductReady()
+      notifyDesktopUpdateState()
+    }
+  })
   webContents.on('did-navigate', pushShellState)
   webContents.on('did-navigate-in-page', pushShellState)
   webContents.on('did-fail-load', (_event, errorCode, _description, validatedUrl, isMainFrame) => {
@@ -1883,13 +2008,15 @@ function installWindowLifecycle(window, localShellView, localProductView) {
       })
     ) {
       event.preventDefault()
-      if (!window.isDestroyed()) window.hide()
+      if (!window.isDestroyed()) {
+        hideWindowForTray(window, {
+          platform: process.platform,
+          shouldHide: () => !isQuitting,
+        })
+      }
       return
     }
-    if (authWindow && !authWindow.isDestroyed()) authWindow.close()
-    for (const viewer of viewerWindows) {
-      if (!viewer.isDestroyed()) viewer.close()
-    }
+    closeAuxiliaryWindows({ includeLocalHost: true })
   })
   window.once('closed', () => {
     pilot?.close()
@@ -2161,6 +2288,7 @@ function ensureLocalHostWindow() {
     title: `${APP_NAME} · 本地模式与工作区`,
     webPreferences: localHostWebPreferences(),
   })
+  installAuxiliaryWindowRecovery(localHostWindow)
   installWebContentsHardening(localHostWindow.webContents)
   localHostWindow.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
   localHostWindow.webContents.on('will-navigate', (event, targetUrl) => {
@@ -2433,6 +2561,7 @@ async function checkUpdatesQuietly({ openSettingsOnFinish = false } = {}) {
       if (!isCurrent()) return { ok: false, error: 'profile-changed' }
     }
     latestUpdateState = result
+    notifyDesktopUpdateState()
     if (app.isReady?.()) installApplicationMenu()
     desktopTrayApi?.rebuild()
     return result
@@ -2574,7 +2703,7 @@ async function stopLocalAgentHost() {
   void pushLocalHostStatus()
 }
 
-async function handleFallbackCloud(reason = 'user') {
+async function handleFallbackCloud(reason = 'user', { syncRemote = true } = {}) {
   const owner = enrollmentController
   if (!owner || profileSwitching) return { ok: false, error: 'profile-changed' }
   if (localLogin.current) localLogin.current.remote = false
@@ -2584,7 +2713,7 @@ async function handleFallbackCloud(reason = 'user') {
   await desktopSettingsStore?.setLocalModeEnabled(false)
   if (owner !== enrollmentController) return { ok: false, error: 'profile-changed' }
   await stopLocalAgentHost()
-  const synced = await syncRequestedRoute('cloud', owner)
+  const synced = syncRemote ? await syncRequestedRoute('cloud', owner) : true
   desktopTrayApi?.rebuild()
   pushShellState()
   void pushLocalHostStatus()
@@ -2592,12 +2721,17 @@ async function handleFallbackCloud(reason = 'user') {
 }
 
 let localAction = null
-async function toggleLocalMode(enabled, quiet = false) {
+let localActionTail = Promise.resolve()
+async function toggleLocalMode(enabled, quiet = false, { syncRemote = true, reason = 'user' } = {}) {
   if (profileSwitching || localAction) return { ok: false, error: 'busy' }
   const owner = enrollmentController
   localAction = owner
+  let finishAction
+  localActionTail = new Promise((resolve) => {
+    finishAction = resolve
+  })
   try {
-    if (!enabled) return await handleFallbackCloud()
+    if (!enabled) return await handleFallbackCloud(reason, { syncRemote })
     if (startingServices) await startingServices
     if (!owner || owner !== enrollmentController) return { ok: false, error: 'profile-changed' }
     if (!localLogin.current?.id || !owner.getStatus().hasIdentity || desktopBootstrapState?.disabled) {
@@ -2643,7 +2777,25 @@ async function toggleLocalMode(enabled, quiet = false) {
     return { ok: true, mode: 'connecting' }
   } finally {
     localAction = null
+    finishAction?.()
   }
+}
+
+async function handleWebRoutingMode({ mode, deviceId } = {}) {
+  if (mode !== 'cloud' && mode !== 'desktop') return
+  const expectedOwner = enrollmentController
+  if (localAction) {
+    await localActionTail
+  }
+  if (profileSwitching || isQuitting || !expectedOwner || expectedOwner !== enrollmentController) return
+  if (deviceId && localLogin.current?.id && deviceId !== localLogin.current.id) return
+  if (mode === 'cloud') {
+    if (localPhase === 'paused' && !hostSupervisor && !ensureLocalMode().desired) return
+    await toggleLocalMode(false, true, { syncRemote: false, reason: 'web' })
+    return
+  }
+  if (hostSupervisor && ensureLocalMode().desired && localPhase === 'ready') return
+  await toggleLocalMode(true, false)
 }
 
 function applyHostFallback(reason) {
@@ -2749,12 +2901,15 @@ async function switchProfile(profileId) {
 async function activateProfile(profileId) {
   authSessionGeneration += 1
   pilot?.close()
+  closeAuxiliaryWindows({ includeLocalHost: true })
+  downloads.clear()
+  activeDownloadProgress.clear()
+  updateTaskbarProgress()
   await localLogin.clear()
   // Stop the old process before changing its origin. No pending approval,
   // folder picker, credential or late callback can cross the boundary.
   localHostIpcHandler = null
   enrollmentController = null
-  if (isAlive(localHostWindow)) localHostWindow.destroy()
   ensureLocalMode().disableLocal('profile-change')
   await stopLocalAgentHost()
   await desktopSettingsStore?.setLocalModeEnabled(false)
@@ -2872,10 +3027,14 @@ function applyDeepLink(raw) {
             '[windows] native oauth exchange error:',
             error instanceof Error ? error.message : String(error),
           )
+          notifyNativeAuthFailed('exchange-failed')
+          showMainWindow()
         })
     },
     onAuthError: (parsed) => {
       console.info('[windows] native oauth callback error:', parsed.error, 'profile:', parsed.profileId)
+      notifyNativeAuthFailed(parsed?.error || 'access_denied')
+      showMainWindow()
     },
     onEnroll: (parsed) => {
       if (!enrollmentController) {
@@ -2911,7 +3070,12 @@ function showMainWindow() {
 }
 
 function hideMainWindow() {
-  if (isAlive(mainWindow) && mainWindow.isVisible()) mainWindow.hide()
+  if (isAlive(mainWindow) && mainWindow.isVisible()) {
+    hideWindowForTray(mainWindow, {
+      platform: process.platform,
+      shouldHide: () => !isQuitting,
+    })
+  }
 }
 
 function quitApplication() {
@@ -2934,6 +3098,7 @@ async function installDesktopTray() {
     execPath: process.execPath,
     moduleDir: __dirname,
     resourcesPath: process.resourcesPath,
+    platform: process.platform,
   })
   desktopTrayApi = createDesktopTray({
     Tray,

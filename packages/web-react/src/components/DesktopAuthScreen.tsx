@@ -2,10 +2,29 @@ import { ExternalLink, Mail, RefreshCw, Server } from "lucide-react";
 import { useEffect, useState } from "react";
 import { useClientEnv } from "../hooks/useClientEnv";
 import type { Theme } from "../hooks/useTheme";
-import { triggerDesktopShellAction } from "../lib/desktopClientEnv";
+import { NATIVE_AUTH_FAILED_EVENT, triggerDesktopShellAction } from "../lib/desktopClientEnv";
 import { BrandMark } from "./BrandMark";
 import { ThemeToggle } from "./ThemeToggle";
 import { Alert, Badge, Button, Spinner } from "./ui";
+
+function formatNativeAuthFailure(code: unknown): string {
+  const normalized = typeof code === "string" ? code.trim().toLowerCase() : "";
+  if (
+    normalized === "access_denied" ||
+    normalized === "cancelled" ||
+    normalized === "canceled" ||
+    normalized === "user_cancelled"
+  ) {
+    return "已取消浏览器授权。你可以重新点击登录，或改用邮箱密码。";
+  }
+  if (normalized === "web-session-failed") {
+    return "浏览器授权已完成，但同步桌面登录状态失败，请重试或改用邮箱密码。";
+  }
+  if (normalized === "browser-login-failed") {
+    return "未能唤起系统浏览器，请重试或改用邮箱密码登录。";
+  }
+  return "浏览器登录未完成，请重新登录，或改用邮箱密码。";
+}
 
 export interface DesktopAuthScreenProps {
   theme: Theme;
@@ -33,6 +52,16 @@ export function DesktopAuthScreen({
   const host =
     typeof location !== "undefined" && location.host ? location.host : "claudeai.chat";
   const versionLabel = env.desktopVersion ? `v${env.desktopVersion}` : "桌面端";
+
+  useEffect(() => {
+    const onNativeAuthFailed = (event: Event) => {
+      const detail = (event as CustomEvent<{ code?: unknown } | undefined>).detail;
+      setAttempt(0);
+      setTriggerError(formatNativeAuthFailure(detail?.code));
+    };
+    window.addEventListener(NATIVE_AUTH_FAILED_EVENT, onNativeAuthFailed);
+    return () => window.removeEventListener(NATIVE_AUTH_FAILED_EVENT, onNativeAuthFailed);
+  }, []);
 
   useEffect(() => {
     if (!attempt) return;
@@ -217,7 +246,10 @@ export function DesktopAuthScreen({
             <button
               type="button"
               data-testid="desktop-use-email-login-btn"
-              onClick={onUseEmailPassword}
+              onClick={() => {
+                setAttempt(0);
+                onUseEmailPassword();
+              }}
               className="oc-spring-press inline-flex items-center gap-1.5 rounded-full px-3.5 py-1.5 text-body font-medium text-muted transition-colors hover:bg-hover hover:text-fg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
             >
               <Mail size={14} strokeWidth={1.8} aria-hidden="true" />

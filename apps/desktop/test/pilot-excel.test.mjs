@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
 import { EventEmitter } from 'node:events'
+import { readFile } from 'node:fs/promises'
 import { createInterface } from 'node:readline'
 import { PassThrough } from 'node:stream'
 import test from 'node:test'
@@ -61,6 +62,17 @@ test('Excel only sends bounded operations to the local native helper and preserv
   assert.equal(seen.length, 1)
 })
 
+test('windows-excel.cs neutralizes formula triggers without polluting normal text or stacking quotes', async () => {
+  const source = await readFile(new URL('../src/pilot/windows-excel.cs', import.meta.url), 'utf8')
+  assert.match(source, /static bool IsFormulaTrigger\(string text\)/)
+  assert.match(source, /static string SafeLiteral\(string text\)/)
+  assert.match(source, /SafeLiteral\(\(string\)cell\)/)
+  assert.doesNotMatch(source, /cell is string \? "'" \+ \(string\)cell/)
+  assert.match(source, /range\.Rows\[1\]\.NumberFormat = "@";[\s\S]*range\.Value2 = view\.Cells;/)
+  assert.match(source, /Convert\.ToInt64\(app\.Hwnd\) != hwnd\.ToInt64\(\)/)
+  assert.match(source, /GC\.WaitForPendingFinalizers\(\)/)
+})
+
 // On Windows, use the actual packaged compiler path and transform; replace the
 // final read loop with in-memory data checks. This never touches a real workbook.
 test('native Excel transform: one-based array, stable sort, literal cells, blanks, correction and data bars', {
@@ -68,21 +80,25 @@ test('native Excel transform: one-based array, stable sort, literal cells, blank
 }, async t => {
   const check = `
   $request = [Console]::ReadLine() | ConvertFrom-Json
-  $data = [Array]::CreateInstance([object], [int[]]@(5,2), [int[]]@(1,1))
+  $data = [Array]::CreateInstance([object], [int[]]@(6,2), [int[]]@(1,1))
   $data[1,1] = '地区'; $data[1,2] = '完成率'
   $data[2,1] = '=literal'; $data[2,2] = [double]0.86
-  $data[3,1] = 'A'; $data[3,2] = '115%'
-  $data[4,1] = 'B'; $data[4,2] = '115%'
+  $data[3,1] = '华东'; $data[3,2] = '115%'
+  $data[4,1] = '+1+1'; $data[4,2] = '115%'
   $data[5,1] = 'C'
+  $data[6,1] = "-cmd"; $data[6,2] = [double]0.5
   $op = [PilotWindows+Request]::new()
   $op.op = 'sort'; $op.descending = $true
   $result = [PilotWindows]::Analyze($data,$true,0,80,$op)
-  if ($result.Cells[1,0].TrimStart("'") -ne 'A' -or $result.Cells[2,0].TrimStart("'") -ne 'B') { throw 'unstable sort' }
-  if ($result.Cells[3,0] -ne "'=literal" -or $null -ne $result.Cells[4,1]) { throw 'invalid literal or blank' }
-  if ($result.Highlighted -ne 0) { throw 'old threshold' }
+  if ($result.Cells[0,0] -ne '地区') { throw 'header polluted with quote' }
+  if ($result.Cells[1,0] -ne '华东' -or $result.Cells[2,0] -ne "'+1+1") { throw 'unstable sort or text polluted' }
+  if ($result.Cells[3,0] -ne "'=literal" -or $result.Cells[4,0] -ne "'-cmd" -or $null -ne $result.Cells[5,1]) { throw 'invalid literal or blank' }
+  if ($result.Highlighted -ne 1) { throw 'wrong threshold count' }
+  $chained = [Array]::CreateInstance([object], [int[]]@(6,2), [int[]]@(1,1))
+  for ($r = 0; $r -lt 6; $r++) { for ($c = 0; $c -lt 2; $c++) { $chained[($r + 1), ($c + 1)] = $result.Cells[$r, $c] } }
   $op.op = 'bars'
-  $result = [PilotWindows]::Analyze($data,$true,0,90,$op)
-  if ($result.Bars -ne 3 -or $result.Cells[1,2] -ne 0.86 -or $result.Highlighted -ne 1) { throw 'wrong preview' }
+  $result2 = [PilotWindows]::Analyze($chained,$true,0,90,$op)
+  if ($result2.Bars -ne 3 -or $result2.Cells[0,0] -ne '地区' -or $result2.Cells[1,0] -ne '华东' -or $result2.Cells[3,0] -ne "'=literal") { throw 'chained quote stacking' }
   if ($data[2,1] -ne '=literal') { throw 'source changed' }
   [Console]::WriteLine((@{seq=$request.seq; result=@{ok=$true}} | ConvertTo-Json -Compress))
   `

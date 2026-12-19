@@ -15,7 +15,7 @@ function limit(key: string, value: number, unit: string, rationale: string, tier
 export const pilotBounds = {
   bytes: limit('body_bytes', 1600000, 'bytes', 'Bound a single consented window JPEG plus observation'),
   prompt: limit('prompt_chars', 7800, 'chars', 'Fit the metered vision channel without truncating the task'),
-  output: limit('output_tokens', 1152, 'tokens', 'Short proposal only; account for reasoning', 'L2_budget'),
+  output: limit('output_tokens', 3072, 'tokens', 'Short JSON proposal plus low reasoning/thinking tokens without truncation', 'L2_budget'),
   timeout: limit('deadline_ms', 30000, 'ms', 'Discard stale model proposals'),
   decisions: limit('task_decisions', 12, 'calls', 'Bound unattended cloud decisions per task', 'L2_budget'),
   daily: limit('daily_calls', 480, 'calls', 'Bound daily per-user Pilot decisions', 'L2_budget'),
@@ -113,12 +113,15 @@ export function buildPilotPrompt({goal,mode,initial,history,scene}:Decision){
     ? policy+'\nguide严格只读：指路只用mark或point且mark为true。需要更多信息可more、inspect或ask。仅当用户要求核验状态且本帧checked或selected明确满足所有指定目标时，用单步{"op":"done","evidence":["c1"]}，列出每项待核验控件的ref，不附无关旁证。状态不符或不能确认则ask，绝不能代操作。'
     : policy
   const windows=scene.windows.slice()
+  const trimmedHistory=history.slice()
   let prompt:string
   do {
-    prompt=instruction+'\n'+JSON.stringify({goal,mode,initial,history,scene:{...scene,windows,
+    prompt=instruction+'\n'+JSON.stringify({goal,mode,initial,history:trimmedHistory,scene:{...scene,windows,
       partial:scene.partial || windows.length<scene.windows.length}})
-    if(prompt.length<=pilotBounds.prompt || !windows.length)break
-    windows.pop()
+    if(prompt.length<=pilotBounds.prompt)break
+    if(windows.length){ windows.pop(); continue }
+    if(trimmedHistory.length){ trimmedHistory.shift(); continue }
+    break
   } while(true)
   if(prompt.length>pilotBounds.prompt)throw new HttpError(413,'PILOT_SCENE_TOO_LARGE','观察信息过多')
   return prompt

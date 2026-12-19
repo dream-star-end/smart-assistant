@@ -25,6 +25,11 @@ export const TunnelState = Object.freeze({
   DEGRADED: 'degraded',
 })
 
+// limit-registered: desktop.tunnel.max_connect_times_history
+const MAX_CONNECT_TIMES_HISTORY = 200
+// limit-registered: desktop.tunnel.token_drain_timeout_ms
+const TOKEN_DRAIN_TIMEOUT_MS = 5_000
+
 function jittered(base, jitter) {
   const span = base * jitter
   return Math.max(0, Math.round(base - span + Math.random() * 2 * span))
@@ -64,6 +69,7 @@ export function createTunnelClient(opts) {
   const bootstrap = createBootstrap({ registerOrigin, egressOrigin, spkiPin, deviceCaPem })
   let state = TunnelState.OFFLINE
   let stopped = true
+  let suspended = false
   let updateRequired = false
   let ws = null
   let mux = null
@@ -75,6 +81,8 @@ export function createTunnelClient(opts) {
   let missedAcks = 0
   let generation = typeof identity.getGeneration === 'function' ? identity.getGeneration() : 0
   let inFlightRefresh = null
+  let connectEpoch = 0
+  let activeConnectEpoch = 0
   const connectTimes = []
 
   const emit = (event, extra = {}) => {
@@ -116,8 +124,8 @@ export function createTunnelClient(opts) {
   }
 
   const scheduleReconnect = (reason, { minDelay } = {}) => {
-    if (stopped || updateRequired) return
-    setState(state === TunnelState.REGISTERED ? TunnelState.DEGRADED : TunnelState.DEGRADED)
+    if (stopped || updateRequired || suspended) return
+    setState(TunnelState.DEGRADED)
     if (reconnectTimer) return
     const base = Math.max(minDelay ?? 0, backoffMs)
     const delay = jittered(base, jitter)
@@ -133,6 +141,9 @@ export function createTunnelClient(opts) {
   const stopReconnectForever = (reason) => {
     updateRequired = reason === 'update_required' || reason === 'mux_version'
     stopped = true
+    suspended = false
+    connectEpoch += 1
+    activeConnectEpoch = 0
     clearTimers()
     dropSocket(1008, reason)
     setState(TunnelState.OFFLINE)
@@ -167,10 +178,13 @@ export function createTunnelClient(opts) {
   }
 
   async function connect(reason = 'start') {
-    if (stopped || updateRequired) return
-    if (state === TunnelState.CONNECTING) return
+    if (stopped || updateRequired || suspended) return
+    if (state === TunnelState.CONNECTING && activeConnectEpoch === connectEpoch && activeConnectEpoch > 0) return
+    const myEpoch = ++connectEpoch
+    activeConnectEpoch = myEpoch
     dropSocket(4001, 'reconnect')
     setState(TunnelState.CONNECTING)
+    if (connectTimes.length >= MAX_CONNECT_TIMES_HISTORY) connectTimes.shift()
     connectTimes.push(now())
     emit('connecting', { reason, generation })
     const tls = bootstrap.tlsOptionsFor(identity)
@@ -186,6 +200,14 @@ export function createTunnelClient(opts) {
         timeoutMs: registerTimeoutMs,
         connectTimeoutMs,
       })
+      if (activeConnectEpoch === myEpoch) activeConnectEpoch = 0
+      // Re-check lifecycle state immediately after async handshake so stop(),
+      // onSuspend(), or a newer onNetworkChange() can never be resurrected.
+      if (stopped || updateRequired || suspended || myEpoch !== connectEpoch) {
+        const abortReason = stopped ? 'stopped' : suspended ? 'suspend' : 'superseded'
+        try { sock.close(1000, abortReason) } catch { /* ignore: socket already closed during abort */ }
+        return
+      }
       ws = sock
       mux = attachMuxHttpServer({
         transport: {
@@ -212,20 +234,22 @@ export function createTunnelClient(opts) {
           missedAcks = 0
         },
         onFailClosed(err) {
+          if (ws !== sock || myEpoch !== connectEpoch) return
           emit('fail_closed', { message: err.message, code: err.code })
           dropSocket(4001, err.message)
-          if (!stopped && !updateRequired) scheduleReconnect('fail_closed')
+          if (!stopped && !updateRequired && !suspended) scheduleReconnect('fail_closed')
         },
       })
       sock.on('error', (err) => {
         emit('ws_error', { message: err?.code || err?.message })
       })
       sock.on('close', (code, reasonBuf) => {
+        if (ws !== sock || myEpoch !== connectEpoch) return
         const why = Buffer.isBuffer(reasonBuf) ? reasonBuf.toString('utf8') : String(reasonBuf ?? '')
         const mapped = mapClose(code, why)
         emit('ws_close', { code, reason: why, mapped: mapped.code })
         dropSocket(code, why)
-        if (stopped || updateRequired) return
+        if (stopped || updateRequired || suspended) return
         if (mapped.code === 'UPDATE_REQUIRED' || mapped.code === 'MUX_VERSION') {
           stopReconnectForever(mapped.code === 'MUX_VERSION' ? 'mux_version' : 'update_required')
           return
@@ -237,14 +261,16 @@ export function createTunnelClient(opts) {
         scheduleReconnect(mapped.code || 'ws_close')
       })
       backoffMs = initialBackoffMs
-      generation = ack.generation ?? generation
+      generation = ack.generation ?? (typeof identity.getGeneration === 'function' ? identity.getGeneration() : generation)
       setState(TunnelState.REGISTERED)
       startHeartbeat()
       emit('register_ok', { ack })
     } catch (err) {
+      if (activeConnectEpoch === myEpoch) activeConnectEpoch = 0
       emit('connect_error', { code: err?.code, message: err?.message, status: err?.status })
+      if (myEpoch !== connectEpoch) return
       dropSocket(4001, err?.message)
-      if (stopped || updateRequired) return
+      if (stopped || updateRequired || suspended) return
       if (err instanceof RegisterError && (err.code === 'UPDATE_REQUIRED' || err.code === 'MUX_VERSION')) {
         stopReconnectForever(err.code === 'MUX_VERSION' ? 'mux_version' : 'update_required')
         return
@@ -270,27 +296,36 @@ export function createTunnelClient(opts) {
     }
   }
 
-  async function rotateAndReconnect(reason) {
-    if (stopped || updateRequired) return
+  async function drainInFlightStreams() {
+    const waitStart = now()
+    while (mux && mux.size > 0 && !stopped && !updateRequired && !suspended && now() - waitStart < TOKEN_DRAIN_TIMEOUT_MS) {
+      await new Promise((r) => setTimeout(r, 50))
+    }
+  }
+
+  async function rotateAndReconnect(reason, { skipRefresh = false } = {}) {
+    if (stopped || updateRequired || suspended) return
     if (inFlightRefresh) return inFlightRefresh
+    const startEpoch = connectEpoch
     inFlightRefresh = (async () => {
-      emit('token_refresh', { reason, inFlight: mux?.size ?? 0 })
-      const waitStart = now()
-      while (mux && mux.size > 0 && now() - waitStart < 5_000) {
-        await new Promise((r) => setTimeout(r, 50))
-      }
+      emit('token_refresh', { reason, inFlight: mux?.size ?? 0, skipRefresh })
+      await drainInFlightStreams()
+      if (stopped || updateRequired || suspended || startEpoch !== connectEpoch) return
       dropSocket(4001, 'token_rotated')
-      if (typeof refreshToken === 'function') {
+      if (!skipRefresh && typeof refreshToken === 'function') {
         try {
           const next = await refreshToken({ reason, generation })
           if (next?.token) identity.setSession?.(next.token, next.generation)
           if (typeof next?.generation === 'number') generation = next.generation
         } catch (err) {
           emit('token_refresh_failed', { message: err.message })
-          scheduleReconnect('token_refresh_failed')
+          if (!stopped && !updateRequired && !suspended) scheduleReconnect('token_refresh_failed')
           return
         }
+      } else if (typeof identity.getGeneration === 'function') {
+        generation = identity.getGeneration()
       }
+      if (stopped || updateRequired || suspended || startEpoch !== connectEpoch) return
       backoffMs = initialBackoffMs
       await connect('token_refresh')
     })().finally(() => {
@@ -321,40 +356,69 @@ export function createTunnelClient(opts) {
     get stopped() {
       return stopped
     },
+    get isRefreshing() {
+      return inFlightRefresh !== null
+    },
+    syncGeneration(nextGeneration) {
+      if (typeof nextGeneration === 'number' && nextGeneration > generation) {
+        generation = nextGeneration
+      }
+    },
     start() {
       stopped = false
+      suspended = false
       updateRequired = false
+      connectEpoch += 1
+      activeConnectEpoch = 0
+      clearTimers()
       backoffMs = initialBackoffMs
       void connect('start')
     },
     stop(reason = 'stop') {
       stopped = true
+      suspended = false
+      connectEpoch += 1
+      activeConnectEpoch = 0
       clearTimers()
       dropSocket(1000, reason)
       setState(TunnelState.OFFLINE)
     },
     onSuspend() {
       emit('suspend', {})
-      try { mux?.goaway('suspend') } catch { /* */ }
+      suspended = true
+      connectEpoch += 1
+      activeConnectEpoch = 0
+      clearTimers()
+      try { mux?.goaway('suspend') } catch { /* ignore: mux already closed on suspend */ }
       dropSocket(4001, 'suspend')
       if (!stopped && !updateRequired) setState(TunnelState.DEGRADED)
     },
     onResume() {
       emit('resume', {})
+      suspended = false
       if (stopped || updateRequired) return
+      connectEpoch += 1
+      activeConnectEpoch = 0
+      clearTimers()
       backoffMs = initialBackoffMs
       void connect('resume')
     },
     onNetworkChange() {
       emit('network_change', {})
-      try { mux?.goaway('network_change') } catch { /* */ }
+      connectEpoch += 1
+      activeConnectEpoch = 0
+      clearTimers()
+      try { mux?.goaway('network_change') } catch { /* ignore: mux already closed on network change */ }
       dropSocket(4001, 'network_change')
-      if (stopped || updateRequired) return
+      if (stopped || updateRequired || suspended) return
       backoffMs = initialBackoffMs
       void connect('network_change')
     },
     refreshAndReconnect(reason = 'manual_refresh') {
-      return rotateAndReconnect(reason)
+      return rotateAndReconnect(reason, { skipRefresh: false })
+    },
+    reconnectWithCurrentToken(reason = 'token_rotated') {
+      return rotateAndReconnect(reason, { skipRefresh: true })
     },
     send(frame) {
       if (!ws) throw new Error('not registered')

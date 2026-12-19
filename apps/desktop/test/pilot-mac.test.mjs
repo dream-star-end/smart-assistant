@@ -200,6 +200,39 @@ test('native drag releases the button even when interrupted mid-movement', () =>
   assert.deepEqual(events.map(e => e.kind), [5, 1, 6, 2])
 })
 
+test('native macOS sets 0.3s AX messaging timeout on app.root and detects password fields past control truncation', () => {
+  const { $, send, app, secret } = nativeFixture()
+  const timeouts = []
+  $.AXUIElementSetMessagingTimeout = (el, sec) => { timeouts.push([el, sec]) }
+  // Build a large tree exceeding the 120-control / 480-node cap with a password box placed after the cap.
+  const win = app.AXFocusedWindow
+  const makeBtn = i => ({ AXRole: 'AXButton', AXTitle: '按钮' + i, AXPosition: { x: -100, y: 20 + i }, AXSize: { width: 40, height: 12 } })
+  const fillerGroups = Array.from({ length: 10 }, (_, g) => ({
+    AXRole: 'AXGroup',
+    AXChildren: Array.from({ length: 55 }, (_, i) => makeBtn(g * 55 + i)),
+  }))
+  const lateForm = { AXRole: 'AXGroup', AXChildren: [secret] }
+  win.AXChildren = [...fillerGroups, lateForm]
+  // Enumerate a second running app too so we verify app.root timeout is applied to background apps as well.
+  const bgApp = { AXTitle: '后台应用', AXWindows: [] }
+  const origCreate = $.AXUIElementCreateApplication
+  $.AXUIElementCreateApplication = pid => (pid === 99 ? bgApp : origCreate(pid))
+  $.NSWorkspace.sharedWorkspace.runningApplications = { js: [{ activationPolicy: 0, processIdentifier: 99 }] }
+
+  const res = send({ type: 'observe' })
+  assert.ok(timeouts.some(([el, sec]) => el === app && sec === 0.3))
+  assert.ok(timeouts.some(([el, sec]) => el === bgApp && sec === 0.3))
+  assert.equal(res.partial, true)
+  assert.equal(res.protectedInput, true)
+
+  // Also verify focused secure element is detected immediately even when nested in a sheet.
+  win.AXChildren = fillerGroups
+  win.AXSheets = [{ AXRole: 'AXSheet', AXChildren: [secret] }]
+  const sheetRes = send({ type: 'observe' })
+  assert.equal(sheetRes.protectedInput, true)
+  assert.equal(sheetRes.partial, true)
+})
+
 test('macOS compiles and starts the bundled JXA before an immediate EOF', { skip: process.platform !== 'darwin' }, async t => {
   const temp = await mkdtemp(path.join(os.tmpdir(), 'pilot-mac-'))
   t.after(() => rm(temp, { recursive: true, force: true }))

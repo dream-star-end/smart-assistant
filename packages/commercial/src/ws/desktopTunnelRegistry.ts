@@ -44,6 +44,7 @@ export class DesktopTunnelGenerationError extends Error {
 export interface DesktopTunnelHandle {
   close?: (code?: number, reason?: string) => void;
   mux?: DesktopMuxSession;
+  onSessionRefresh?: (generation: number, expiresAt: Date) => void;
 }
 
 export interface DesktopTunnelSlot extends DesktopTunnelMeta {
@@ -57,6 +58,11 @@ export interface DesktopTunnelRegistry {
   readonly instanceAddr: string;
   attach(containerId: number, handle: DesktopTunnelHandle | null, meta: DesktopTunnelMeta): Promise<void>;
   get(containerId: number): DesktopTunnelSlot | undefined;
+  isFenced?(containerId: number, generation: number): boolean;
+  refreshSession?(
+    containerId: number,
+    meta: { generation: number; expiresAt: Date; fenceGeneration?: number },
+  ): boolean;
   drop(containerId: number, reason?: string, fenceGeneration?: number, expected?: DesktopTunnelHandle): boolean;
   dropIfIdle(containerId: number, beforeMs: number): boolean;
   dropAll(reason?: string): number;
@@ -220,6 +226,69 @@ class MemoryDesktopTunnelRegistry implements DesktopTunnelRegistry {
         throw err;
       }
     }
+  }
+
+  isFenced(containerId: number, generation: number): boolean {
+    const fence = this.fence.get(containerId) ?? -1;
+    return generation <= fence;
+  }
+
+  /**
+   * Routine token_refresh keeps the healthy tunnel alive in-place instead of
+   * dropping in-flight streams. Updates generation/expiry/timer/fence atomically.
+   */
+  refreshSession(
+    containerId: number,
+    meta: { generation: number; expiresAt: Date; fenceGeneration?: number },
+  ): boolean {
+    if (meta.fenceGeneration !== undefined) {
+      const prev = this.fence.get(containerId) ?? -1;
+      this.fence.set(containerId, Math.max(prev, meta.fenceGeneration));
+    }
+    const s = this.slots.get(containerId);
+    if (!s) return false;
+    if (s.generation > meta.generation) return false;
+    if (Date.now() - s.lastHeartbeatAt.getTime() > HEARTBEAT_TIMEOUT_MS + 1_000) {
+      this.drop(containerId, "heartbeat_stale");
+      return false;
+    }
+    if (s.timer) clearTimeout(s.timer);
+    const ownerEpoch = s.ownerEpoch;
+    const ms = Math.max(0, meta.expiresAt.getTime() - Date.now());
+    const timer = setTimeout(() => {
+      if (this.slots.get(containerId)?.ownerEpoch === ownerEpoch) this.drop(containerId, "expired");
+    }, ms);
+    timer.unref?.();
+    s.timer = timer;
+    s.generation = meta.generation;
+    s.expiresAt = meta.expiresAt;
+    try {
+      s.handle?.onSessionRefresh?.(meta.generation, meta.expiresAt);
+    } catch {
+      /* ignore: refresh callback must not fail token rotation */
+    }
+    if (this.owners) {
+      const attachedAt = s.attachedAt;
+      const lastHeartbeatAt = s.lastHeartbeatAt;
+      const nextGen = s.generation;
+      void this.enqueueOwnerIo(containerId, async () => {
+        await this.owners!.upsert({
+          agentContainerId: containerId,
+          instanceId: this.instanceId,
+          instanceAddr: this.instanceAddr,
+          generation: nextGen,
+          ownerEpoch,
+          attachedAt,
+          lastHeartbeatAt,
+        });
+      }).catch((err: unknown) => {
+        rootLogger.warn("desktop_owner_refresh_failed", {
+          containerId,
+          err: (err as Error)?.message,
+        });
+      });
+    }
+    return true;
   }
 
   get(containerId: number): DesktopTunnelSlot | undefined {

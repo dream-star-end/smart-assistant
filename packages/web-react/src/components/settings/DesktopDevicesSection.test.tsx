@@ -1,5 +1,5 @@
 import "@testing-library/jest-dom/vitest";
-import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import {
   EXECUTION_ENV_CHANGED_EVENT,
@@ -8,6 +8,7 @@ import {
 import { resetDesktopReleaseCacheForTest } from "../../hooks/useDesktopRelease";
 import { api, type DesktopDevicesResponse, type DesktopReleaseLatest } from "../../lib/api";
 import { createMemoryAuthSession } from "../../lib/authSession";
+import { DESKTOP_UPDATE_STATE_EVENT } from "../../lib/desktopClientEnv";
 import { DesktopDevicesSection } from "./DesktopDevicesSection";
 
 const auth = createMemoryAuthSession(() => {}, "tok-settings-desktop");
@@ -308,7 +309,7 @@ describe("DesktopDevicesSection", () => {
     expect(within(screen.getByTestId("desktop-device-dev-win-1")).getByText("暂停此电脑")).toBeInTheDocument();
   });
 
-  test("桌面端检测到远端有更高版本时高亮提示「发现新版本」并提供「应用内下载更新」主按钮", async () => {
+  test("桌面端检测到远端有更高版本时按 externalOnly/canDownloadInApp 区分「前往下载新版」与「应用内下载更新」", async () => {
     Object.defineProperty(navigator, "userAgent", {
       value: "Mozilla/5.0 Electron/43.0.0 ClarvyDesktop/0.5.0 (darwin; arm64)",
       configurable: true,
@@ -317,15 +318,38 @@ describe("DesktopDevicesSection", () => {
     vi.spyOn(api, "getDesktopReleaseLatest").mockResolvedValue({
       ...CONFIGURED_RELEASE,
       version: "v0.6.0",
+      platforms: {
+        ...CONFIGURED_RELEASE.platforms,
+        "darwin-arm64": {
+          url: "https://downloads.congjianai.com/Clarvy-0.6.0-arm64.dmg",
+          fileName: "Clarvy-0.6.0-arm64.dmg",
+          sha256: "f".repeat(64),
+          size: 104_857_600,
+          signed: true,
+        },
+      },
     });
     vi.spyOn(api, "getDesktopDevices").mockResolvedValue(ACTIVE_DEVICES);
 
     render(<DesktopDevicesSection auth={auth} />);
 
+    // 非官方 prod 域名默认 externalOnly -> 平滑切换为「前往下载新版」直开官方发布页，不报错
     const updateBanner = await screen.findByTestId("desktop-update-available");
     expect(updateBanner).toHaveTextContent("发现新版本 v0.6.0");
+    const externalLink = screen.getByTestId("desktop-action-external-update");
+    expect(externalLink).toHaveTextContent("前往下载新版");
+    expect(externalLink).toHaveAttribute("href", CONFIGURED_RELEASE.releasePageUrl);
+    expect(screen.queryByTestId("desktop-action-inapp-update")).toBeNull();
 
-    const updateBtn = screen.getByTestId("desktop-action-inapp-update");
+    // 桌面主进程确认可应用内直下（官方 prod 校验通过）后切换为「应用内下载更新」
+    act(() => {
+      window.dispatchEvent(
+        new CustomEvent(DESKTOP_UPDATE_STATE_EVENT, {
+          detail: { canDownloadInApp: true, externalOnly: false },
+        }),
+      );
+    });
+    const updateBtn = await screen.findByTestId("desktop-action-inapp-update");
     expect(updateBtn).toHaveTextContent("应用内下载更新");
     fireEvent.click(updateBtn);
     expect(openSpy).toHaveBeenLastCalledWith("/__desktop/check-update", "_blank");
@@ -334,6 +358,114 @@ describe("DesktopDevicesSection", () => {
     expect(screen.getByTestId("desktop-action-check-update")).toHaveTextContent("检查桌面端更新");
     expect(screen.getByTestId("desktop-action-settings")).toHaveTextContent("桌面端设置与实例切换");
     expect(screen.getByTestId("desktop-action-local-host")).toHaveTextContent("本地工作目录与代理");
+  });
+
+  test("macOS 访客在设置下载卡同时可见 Apple Silicon 与 Intel (darwin-x64) 架构选项", async () => {
+    Object.defineProperty(navigator, "userAgent", {
+      value: "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 Safari/605.1.15",
+      configurable: true,
+    });
+    vi.spyOn(api, "getDesktopReleaseLatest").mockResolvedValue({
+      ...CONFIGURED_RELEASE,
+      version: "0.5.3",
+      platforms: {
+        ...CONFIGURED_RELEASE.platforms,
+        "darwin-x64": {
+          url: "https://downloads.congjianai.com/Clarvy-0.5.3-x64.dmg",
+          fileName: "Clarvy-0.5.3-x64.dmg",
+          sha256: "1".repeat(64),
+          size: 112_000_000,
+          signed: true,
+        },
+      },
+    });
+    vi.spyOn(api, "getDesktopDevices").mockResolvedValue({
+      local_mode_available: false,
+      kill_switch: false,
+      active_routing_mode: "cloud",
+      devices: [],
+    });
+
+    render(<DesktopDevicesSection auth={auth} />);
+
+    const armCta = await screen.findByTestId("desktop-download-cta");
+    expect(armCta).toHaveTextContent("下载 macOS (Apple Silicon) 安装包");
+    const intelCta = screen.getByTestId("desktop-download-cta-darwin-x64");
+    expect(intelCta).toHaveAttribute(
+      "href",
+      "https://downloads.congjianai.com/Clarvy-0.5.3-x64.dmg",
+    );
+    expect(intelCta).toHaveTextContent("下载 macOS (Intel) 安装包");
+    expect(screen.getByTestId("desktop-download-secondary-cta")).toHaveTextContent("下载 Windows 安装包");
+  });
+
+  test("桌面端识别为当前本机且处于暂停离线态时，允许直接点击「启用此电脑」唤醒而不置灰死锁", async () => {
+    Object.defineProperty(navigator, "userAgent", {
+      value: "Mozilla/5.0 Electron/43.0.0 ClarvyDesktop/0.5.3 (win32; x64)",
+      configurable: true,
+    });
+    vi.spyOn(api, "getDesktopReleaseLatest").mockResolvedValue(CONFIGURED_RELEASE);
+    const thisMachine = {
+      ...ACTIVE_DEVICES.devices[0]!,
+      id: "dev-this-local",
+      public_name: "本机工作站",
+      online: false,
+      routing_mode: "cloud" as const,
+    };
+    const otherOffline = {
+      ...ACTIVE_DEVICES.devices[0]!,
+      id: "dev-other-laptop",
+      public_name: "另一台离线电脑",
+      online: false,
+      routing_mode: "cloud" as const,
+    };
+    const getDevicesSpy = vi
+      .spyOn(api, "getDesktopDevices")
+      .mockResolvedValueOnce({
+        native_local: {
+          version: 1,
+          account: "3",
+          state: "paused",
+          device_id: "dev-this-local",
+        },
+        local_mode_available: true,
+        kill_switch: false,
+        active_routing_mode: "cloud",
+        devices: [thisMachine, otherOffline],
+      })
+      .mockResolvedValue({
+        native_local: {
+          version: 1,
+          account: "3",
+          state: "starting",
+          device_id: "dev-this-local",
+        },
+        local_mode_available: true,
+        kill_switch: false,
+        active_routing_mode: "desktop",
+        devices: [{ ...thisMachine, routing_mode: "desktop" }, otherOffline],
+      });
+    const setModeSpy = vi
+      .spyOn(api, "setDesktopRoutingMode")
+      .mockResolvedValue({ ok: true, mode: "desktop", has_device: true, device_id: "dev-this-local" });
+
+    render(<DesktopDevicesSection auth={auth} />);
+
+    const thisRow = within(await screen.findByTestId("desktop-device-dev-this-local"));
+    const otherRow = within(screen.getByTestId("desktop-device-dev-other-laptop"));
+    const resumeThisBtn = thisRow.getByRole("button", { name: "启用此电脑" });
+    const resumeOtherBtn = otherRow.getByRole("button", { name: "启用此电脑" });
+
+    // 本机暂停离线可点击唤醒；其他离线电脑仍保持禁用
+    expect(resumeThisBtn).toBeEnabled();
+    expect(resumeOtherBtn).toBeDisabled();
+
+    fireEvent.click(resumeThisBtn);
+    await waitFor(() =>
+      expect(setModeSpy).toHaveBeenCalledWith(auth, "desktop", "dev-this-local"),
+    );
+    await waitFor(() => expect(getDevicesSpy).toHaveBeenCalledTimes(2));
+    expect(await screen.findByText(/正在重新连接本机服务/)).toBeInTheDocument();
   });
 
   test("kill_switch 开启时展示维护告警并禁用本地电脑切换项", async () => {

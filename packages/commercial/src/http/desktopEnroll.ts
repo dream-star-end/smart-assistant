@@ -4,6 +4,7 @@
 
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import type { IncomingMessage, ServerResponse } from "node:http";
+import { createLimitRegistry, type LimitOnHit, type LimitTier } from "@openclaude/kernel";
 import { rootLogger } from "../logging/logger.js";
 import type { Pool, PoolClient } from "pg";
 import { pkceChallengeS256 } from "../connectors/pkce.js";
@@ -46,6 +47,32 @@ import {
 } from "./desktopEnrollHelpers.js";
 
 const DEVICE_LIMIT = 5;
+
+const _lim = createLimitRegistry();
+const reg = (
+  id: string,
+  value: number,
+  unit: string,
+  rationale: string,
+  tier: LimitTier = "L1_protocol",
+  onHit: LimitOnHit = "fail_loud",
+) => {
+  _lim.register({ id, domain: "commercial.http_desktop_enroll", tier, unit, rationale, onHit, owner: "commercial-desktop", value });
+  return _lim.resolve(id);
+};
+
+export const DEVICE_CERT_RENEW_WINDOW_MS = reg(
+  "commercial.http_desktop_enroll.device_cert_renew_window_ms",
+  30 * 24 * 60 * 60 * 1000,
+  "ms",
+  "Smoothly renew desktop device certificate when remaining validity drops below 30 days",
+);
+
+export function normalizeEnrollPlatform(raw: unknown): DesktopPlatform | undefined {
+  if (typeof raw !== "string") return undefined;
+  const candidate = raw === "linux" ? "sim" : raw;
+  return DESKTOP_PLATFORMS.find((value) => value === candidate);
+}
 
 export function handleDesktopDevicesList(
   req: IncomingMessage,
@@ -137,7 +164,7 @@ export async function handleDesktopEnrollStart(
   const pkce_challenge = typeof body.pkce_challenge === "string" ? body.pkce_challenge.trim() : "";
   const app_id = typeof body.app_id === "string" ? body.app_id.trim() : "";
   const public_name = typeof body.public_name === "string" ? body.public_name.slice(0, 128) : "";
-  const platform = DESKTOP_PLATFORMS.find((value) => value === body.platform);
+  const platform = normalizeEnrollPlatform(body.platform);
   if (app_id !== DESKTOP_APP_ID) throw new HttpError(400, "INVALID_APP_ID", "invalid app_id");
   if (!platform) throw new HttpError(400, "INVALID_PLATFORM", "invalid platform");
   if (!isSimEnrollAllowed(platform)) throw new HttpError(400, "INVALID_PLATFORM", "sim enroll disabled");
@@ -371,12 +398,26 @@ export async function handleDesktopEnrollFinish(
   sendJson(res, 200, result);
 }
 
-async function loadLiveDeviceByCredential(raw: string): Promise<{
+interface LiveDesktopDeviceCredential {
   deviceId: string;
   userId: number;
   containerId: number;
   tlsClientFp: Buffer;
-}> {
+  certExpiresAt: Date | null;
+  userRole: string;
+}
+
+function registryFromDeps(deps: CommercialHttpDeps): DesktopTunnelRegistry {
+  return (
+    (deps as CommercialHttpDeps & { desktopTunnelRegistry?: DesktopTunnelRegistry }).desktopTunnelRegistry ??
+    getDesktopTunnelRegistry()
+  );
+}
+
+async function loadLiveDeviceByCredential(
+  raw: string,
+  registry: DesktopTunnelRegistry,
+): Promise<LiveDesktopDeviceCredential> {
   const { deviceId, secret } = parseDeviceCredential(raw);
   const r = await query<{
     id: string;
@@ -385,10 +426,17 @@ async function loadLiveDeviceByCredential(raw: string): Promise<{
     credential_hash: Buffer;
     tls_client_fp: Buffer;
     revoked_at: Date | null;
+    cert_expires_at: Date | string | null;
+    user_status: string | null;
+    user_role: string | null;
   }>(
-    `SELECT id::text AS id, user_id::text AS user_id, container_id::text AS container_id,
-            credential_hash, tls_client_fp, revoked_at
-       FROM desktop_devices WHERE id = $1 LIMIT 1`,
+    `SELECT d.id::text AS id, d.user_id::text AS user_id, d.container_id::text AS container_id,
+            d.credential_hash, d.tls_client_fp, d.revoked_at, d.cert_expires_at,
+            u.status AS user_status, u.role AS user_role
+       FROM desktop_devices d
+       JOIN users u ON u.id = d.user_id
+      WHERE d.id = $1
+      LIMIT 1`,
     [deviceId],
   );
   const row = r.rows[0];
@@ -396,11 +444,40 @@ async function loadLiveDeviceByCredential(raw: string): Promise<{
   if (!compareHash(hashSecret(secret), row.credential_hash)) {
     throw new HttpError(401, "UNAUTHORIZED", "invalid device credential");
   }
+  const userId = Number(row.user_id);
+  const containerId = Number(row.container_id);
+  if (row.user_status !== "active" || (row.user_role !== "admin" && row.user_role !== "user")) {
+    registry.drop(containerId, "user_disabled");
+    try {
+      await audit(query, {
+        event: "token_user_disabled",
+        userId,
+        deviceId: row.id,
+        containerId,
+        extra: { status: row.user_status ?? "unknown" },
+      });
+    } catch {
+      /* ignore: audit insert is best-effort on disabled account rejection */
+    }
+    throw new HttpError(403, "ACCOUNT_DISABLED", "account is not active");
+  }
+  const certExpiresAt =
+    row.cert_expires_at instanceof Date
+      ? row.cert_expires_at
+      : row.cert_expires_at
+        ? new Date(row.cert_expires_at)
+        : null;
+  if (certExpiresAt && !Number.isNaN(certExpiresAt.getTime()) && certExpiresAt.getTime() <= Date.now()) {
+    registry.drop(containerId, "cert_expired");
+    throw new HttpError(401, "CERT_EXPIRED", "device certificate expired");
+  }
   return {
     deviceId: row.id,
-    userId: Number(row.user_id),
-    containerId: Number(row.container_id),
+    userId,
+    containerId,
     tlsClientFp: row.tls_client_fp,
+    certExpiresAt: certExpiresAt && !Number.isNaN(certExpiresAt.getTime()) ? certExpiresAt : null,
+    userRole: row.user_role,
   };
 }
 
@@ -428,7 +505,7 @@ export async function handleDesktopTokenMint(
   await enforceRateLimit(deps, DESKTOP_RATE_LIMITS.tokenIp, ctx.clientIp);
   const body = ((await readJsonBody(req)) ?? {}) as Record<string, unknown>;
   const cred = typeof body.device_credential === "string" ? body.device_credential : (req.headers.authorization ?? "");
-  const device = await loadLiveDeviceByCredential(cred);
+  const device = await loadLiveDeviceByCredential(cred, registryFromDeps(deps));
   await enforceRateLimit(deps, DESKTOP_RATE_LIMITS.tokenUid, `u:${device.userId}`);
   await enforceRateLimit(deps, DESKTOP_RATE_LIMITS.tokenDevice, `d:${device.deviceId}`);
   const tls = requireTls(req, deps, device.tlsClientFp);
@@ -442,7 +519,17 @@ export async function handleDesktopTokenMint(
     });
     throw new HttpError(401, "UNAUTHORIZED", "device mTLS required");
   }
-  const token = await rotateContainerSecret(device.containerId, device.userId, device.deviceId, ctx, deps, "token_mint");
+  const renewCert = body.supports_cert_renewal === true || body.renew_cert === true;
+  const token = await rotateContainerSecret(
+    device.containerId,
+    device.userId,
+    device.deviceId,
+    ctx,
+    deps,
+    "token_mint",
+    undefined,
+    { renewCert, certExpiresAt: device.certExpiresAt },
+  );
   sendJson(res, 200, token);
 }
 
@@ -459,18 +546,104 @@ export async function handleDesktopTokenRefresh(
   const body = ((await readJsonBody(req)) ?? {}) as Record<string, unknown>;
   const cred = typeof body.device_credential === "string" ? body.device_credential : "";
   const ocV3 = typeof body.token === "string" ? body.token : (req.headers.authorization ?? "");
-  const device = await loadLiveDeviceByCredential(cred);
+  const device = await loadLiveDeviceByCredential(cred, registryFromDeps(deps));
   await enforceRateLimit(deps, DESKTOP_RATE_LIMITS.tokenUid, `u:${device.userId}`);
   await enforceRateLimit(deps, DESKTOP_RATE_LIMITS.tokenDevice, `d:${device.deviceId}`);
-  requireTls(req, deps, device.tlsClientFp);
+  const tls = requireTls(req, deps, device.tlsClientFp);
+  if (!tls.deviceSpiffe.endsWith(device.deviceId)) {
+    await audit(query, {
+      event: "token_device_mismatch",
+      userId: device.userId,
+      deviceId: device.deviceId,
+      containerId: device.containerId,
+      extra: { reason: "spiffe" },
+    });
+    throw new HttpError(401, "UNAUTHORIZED", "device mTLS required");
+  }
   const repo = createPgDesktopIdentityRepo();
   await verifyDesktopIdentity(repo, { tls: true, deviceCertFp: device.tlsClientFp, deviceSpiffe: `spiffe://openclaude/desktop-device/${device.deviceId}` }, ocV3);
   const presented = hashSecret(parseContainerToken(ocV3).secret);
-  const token = await rotateContainerSecret(device.containerId, device.userId, device.deviceId, ctx, deps, "token_refresh", presented);
+  const renewCert = body.supports_cert_renewal === true || body.renew_cert === true;
+  const token = await rotateContainerSecret(
+    device.containerId,
+    device.userId,
+    device.deviceId,
+    ctx,
+    deps,
+    "token_refresh",
+    presented,
+    { renewCert, certExpiresAt: device.certExpiresAt },
+  );
   sendJson(res, 200, token);
 }
 
+export async function handleDesktopCertRenew(
+  req: IncomingMessage,
+  res: ServerResponse,
+  ctx: RequestContext,
+  deps: CommercialHttpDeps,
+): Promise<void> {
+  const flags = await getDesktopFlagSnapshot();
+  await requireAssembled(flags);
+  await requireNotKilled(flags);
+  await enforceRateLimit(deps, DESKTOP_RATE_LIMITS.tokenIp, ctx.clientIp);
+  const body = ((await readJsonBody(req)) ?? {}) as Record<string, unknown>;
+  const cred = typeof body.device_credential === "string" ? body.device_credential : (req.headers.authorization ?? "");
+  const device = await loadLiveDeviceByCredential(cred, registryFromDeps(deps));
+  await enforceRateLimit(deps, DESKTOP_RATE_LIMITS.tokenUid, `u:${device.userId}`);
+  await enforceRateLimit(deps, DESKTOP_RATE_LIMITS.tokenDevice, `d:${device.deviceId}`);
+  const tls = requireTls(req, deps, device.tlsClientFp);
+  if (!tls.deviceSpiffe.endsWith(device.deviceId)) {
+    throw new HttpError(401, "UNAUTHORIZED", "device mTLS required");
+  }
+  const issued = await issueDeviceCertificate(device.deviceId);
+  await tx(async (client) => {
+    const upd = await client.query(
+      `UPDATE desktop_devices
+          SET tls_client_fp = $2,
+              cert_serial = $3,
+              cert_expires_at = $4,
+              updated_at = NOW()
+        WHERE id = $1 AND revoked_at IS NULL
+        RETURNING id`,
+      [device.deviceId, issued.tlsClientFp, issued.serial, issued.certExpiresAt],
+    );
+    if ((upd.rowCount ?? 0) === 0) {
+      throw new HttpError(401, "UNAUTHORIZED", "invalid device credential");
+    }
+    await audit(client, {
+      event: "device_cert_renewed",
+      userId: device.userId,
+      deviceId: device.deviceId,
+      containerId: device.containerId,
+      ip: ctx.clientIp,
+      userAgent: ctx.userAgent,
+      extra: { cert_expires_at: issued.certExpiresAt.toISOString() },
+    });
+  });
+  sendJson(res, 200, {
+    device_id: device.deviceId,
+    device_cert: issued.certPem,
+    device_key: issued.keyPem,
+    cert_expires_at: issued.certExpiresAt.toISOString(),
+    cert_renewed: true,
+  });
+}
+
 export type DesktopTokenRotateKind = "token_mint" | "token_refresh";
+
+interface RotateContainerSecretResult {
+  token: string;
+  expires_in: number;
+  container_id: number;
+  generation: number;
+  session_kept_alive?: boolean;
+  cert_expires_at?: string;
+  cert_renewal_recommended?: boolean;
+  cert_renewed?: boolean;
+  device_cert?: string;
+  device_key?: string;
+}
 
 async function rotateContainerSecret(
   containerId: number,
@@ -480,9 +653,17 @@ async function rotateContainerSecret(
   deps: CommercialHttpDeps,
   kind: DesktopTokenRotateKind = "token_mint",
   expectedSecretHash?: Buffer,
-): Promise<{ token: string; expires_in: number; container_id: number; generation: number }> {
+  options?: { renewCert?: boolean; certExpiresAt?: Date | null; certRenewWindowMs?: number },
+): Promise<RotateContainerSecretResult> {
   const secret = randomSecretHex();
   const expires = new Date(Date.now() + DESKTOP_TOKEN_TTL_SEC * 1000);
+  const renewWindowMs = options?.certRenewWindowMs ?? DEVICE_CERT_RENEW_WINDOW_MS;
+  const certExpiringSoon =
+    options?.certExpiresAt != null &&
+    options.certExpiresAt.getTime() - Date.now() < renewWindowMs;
+  const renewedCert = options?.renewCert && certExpiringSoon
+    ? await issueDeviceCertificate(deviceId)
+    : null;
   let fenceGeneration = 0;
   let newGeneration = 1;
   await tx(async (client) => {
@@ -521,7 +702,29 @@ async function rotateContainerSecret(
     }
     fenceGeneration = oldGen;
     newGeneration = Number(upd.rows[0]?.session_secret_generation ?? oldGen + 1);
-    await client.query(`UPDATE desktop_devices SET last_token_at = NOW(), updated_at = NOW() WHERE id = $1`, [deviceId]);
+    if (renewedCert) {
+      await client.query(
+        `UPDATE desktop_devices
+            SET tls_client_fp = $2,
+                cert_serial = $3,
+                cert_expires_at = $4,
+                last_token_at = NOW(),
+                updated_at = NOW()
+          WHERE id = $1 AND revoked_at IS NULL`,
+        [deviceId, renewedCert.tlsClientFp, renewedCert.serial, renewedCert.certExpiresAt],
+      );
+      await audit(client, {
+        event: "device_cert_renewed",
+        userId,
+        deviceId,
+        containerId,
+        ip: ctx.clientIp,
+        userAgent: ctx.userAgent,
+        extra: { via: kind, cert_expires_at: renewedCert.certExpiresAt.toISOString() },
+      });
+    } else {
+      await client.query(`UPDATE desktop_devices SET last_token_at = NOW(), updated_at = NOW() WHERE id = $1`, [deviceId]);
+    }
     await audit(client, {
       event: kind,
       userId,
@@ -531,14 +734,39 @@ async function rotateContainerSecret(
       userAgent: ctx.userAgent,
     });
   });
-  const registry: DesktopTunnelRegistry = (deps as CommercialHttpDeps & { desktopTunnelRegistry?: DesktopTunnelRegistry }).desktopTunnelRegistry
-    ?? getDesktopTunnelRegistry();
-  registry.drop(containerId, "token_rotated", fenceGeneration);
+  const registry = registryFromDeps(deps);
+  let sessionKeptAlive: boolean | undefined;
+  if (kind === "token_refresh") {
+    // Routine 50-minute token refresh keeps healthy in-flight streams alive by
+    // advancing the attached slot generation/expiry/fence in place instead of
+    // dropping the tunnel. Revoke/killSwitch/token_mint still drop immediately.
+    sessionKeptAlive =
+      typeof registry.refreshSession === "function"
+        ? registry.refreshSession(containerId, {
+            generation: newGeneration,
+            expiresAt: expires,
+            fenceGeneration,
+          })
+        : false;
+  } else {
+    registry.drop(containerId, "token_rotated", fenceGeneration);
+  }
+  const effectiveCertExpiresAt = renewedCert?.certExpiresAt ?? options?.certExpiresAt ?? null;
   return {
     token: `oc-v3.${containerId}.${secret}`,
     expires_in: DESKTOP_TOKEN_TTL_SEC,
     container_id: containerId,
     generation: newGeneration,
+    ...(sessionKeptAlive !== undefined ? { session_kept_alive: sessionKeptAlive } : {}),
+    ...(effectiveCertExpiresAt ? { cert_expires_at: effectiveCertExpiresAt.toISOString() } : {}),
+    ...(certExpiringSoon && !renewedCert ? { cert_renewal_recommended: true } : {}),
+    ...(renewedCert
+      ? {
+          cert_renewed: true,
+          device_cert: renewedCert.certPem,
+          device_key: renewedCert.keyPem,
+        }
+      : {}),
   };
 }
 

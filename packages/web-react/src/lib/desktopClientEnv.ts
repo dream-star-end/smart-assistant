@@ -5,13 +5,21 @@ const DESKTOP_VERSION_RE =
   /\b(?:ClarvyDesktop|OpenClaudeDesktop)\/([0-9]+(?:\.[0-9]+){1,3}(?:-[A-Za-z0-9._-]+)?)/i;
 const DESKTOP_PLATFORM_RE =
   /\b(?:ClarvyDesktop|OpenClaudeDesktop)\/[^\s]+\s*\(\s*(win32|darwin|linux)\b/i;
+const DESKTOP_ARCH_RE =
+  /\b(?:ClarvyDesktop|OpenClaudeDesktop)\/[^\s]+\s*\(\s*(?:win32|darwin|linux)\s*;\s*(x64|arm64)\b/i;
 const MOBILE_UA_RE = /\b(?:iPhone|iPad|iPod|Android|Mobile|Windows Phone)\b/i;
 const SAFE_HTTP_URL_RE = /^https?:\/\//i;
+const SHA256_HEX_RE = /^[a-f0-9]{64}$/i;
 const SAFE_SESSION_ID_RE = /^[A-Za-z0-9_-]{1,64}$/;
 const CONTROL_CHAR_RE = /[\u0000-\u001f\u007f]/;
 
+export const OFFICIAL_DESKTOP_UPDATE_ORIGIN = "https://claudeai.chat";
+export const DESKTOP_UPDATE_STATE_EVENT = "clarvy:desktop-update-state";
+export const NATIVE_AUTH_FAILED_EVENT = "clarvy:native-auth-failed";
+
 export type ClientSurface = "desktop" | "web";
 export type DesktopPlatform = "win32" | "darwin" | "linux";
+export type DesktopArch = "x64" | "arm64";
 export type VisitorOs = "win32" | "darwin" | "linux" | "other";
 
 export interface ClientCapabilities {
@@ -27,6 +35,7 @@ export interface ClientEnvironment {
   surface: ClientSurface;
   isDesktopApp: boolean;
   desktopPlatform: DesktopPlatform | null;
+  desktopArch: DesktopArch | null;
   desktopVersion: string | null;
   visitorOs: VisitorOs;
   capabilities: ClientCapabilities;
@@ -71,6 +80,51 @@ function parseDesktopPlatformToken(ua: string): DesktopPlatform | null {
   return null;
 }
 
+function parseDesktopArchToken(ua: string): DesktopArch | null {
+  const match = DESKTOP_ARCH_RE.exec(ua);
+  const raw = match?.[1]?.toLowerCase();
+  if (raw === "x64" || raw === "arm64") return raw;
+  return null;
+}
+
+interface NavigatorUADataLike {
+  getHighEntropyValues?: (hints: string[]) => Promise<{ architecture?: string }>;
+}
+
+/**
+ * 同步检查 UA 是否携带明确的 macOS 架构标记。
+ * 浏览器常将 macOS UA 冻结为 "Intel Mac OS X"，无法仅凭 UA 区分 Apple Silicon 与 Intel，
+ * 未知时返回 null，交给界面并列展示两种架构。
+ */
+export function detectMacArchSync(userAgent?: string): DesktopArch | null {
+  const ua = readUserAgent(userAgent);
+  const desktopArch = parseDesktopArchToken(ua);
+  if (desktopArch) return desktopArch;
+  if (/\b(?:arm64|aarch64|apple\s*silicon)\b/i.test(ua)) return "arm64";
+  return null;
+}
+
+/**
+ * 在支持的浏览器中读取 User-Agent Client Hints 区分 Apple Silicon 与 Intel Mac；
+ * 不可用或被隐私策略拦截时安全返回 null。
+ */
+export async function detectVisitorMacArch(userAgent?: string): Promise<DesktopArch | null> {
+  const sync = detectMacArchSync(userAgent);
+  if (sync) return sync;
+  if (typeof navigator === "undefined") return null;
+  const uaData = (navigator as Navigator & { userAgentData?: NavigatorUADataLike }).userAgentData;
+  if (typeof uaData?.getHighEntropyValues !== "function") return null;
+  try {
+    const hints = await uaData.getHighEntropyValues(["architecture"]);
+    const arch = typeof hints?.architecture === "string" ? hints.architecture.toLowerCase() : "";
+    if (arch === "arm" || arch === "arm64" || arch === "aarch64") return "arm64";
+    if (arch === "x86" || arch === "x86_64" || arch === "x64") return "x64";
+  } catch {
+    // High-entropy UA hints may be blocked by browser privacy settings; fall back to dual-arch choice.
+  }
+  return null;
+}
+
 function parseVisitorOs(ua: string, explicitUa: boolean): VisitorOs {
   const explicitDesktopPlatform = parseDesktopPlatformToken(ua);
   if (explicitDesktopPlatform) return explicitDesktopPlatform;
@@ -106,12 +160,14 @@ export function getClientEnvironment(userAgent?: string): ClientEnvironment {
   const desktopPlatform: DesktopPlatform | null = isDesktopApp
     ? (parseDesktopPlatformToken(ua) ?? (visitorOs !== "other" ? visitorOs : null))
     : null;
+  const desktopArch: DesktopArch | null = isDesktopApp ? parseDesktopArchToken(ua) : null;
   const isMobile = MOBILE_UA_RE.test(ua);
 
   return {
     surface,
     isDesktopApp,
     desktopPlatform,
+    desktopArch,
     desktopVersion,
     visitorOs,
     capabilities: {
@@ -201,7 +257,7 @@ export interface ResolvedWindowsDownload {
   signed: boolean;
 }
 
-export type DesktopDownloadPlatformKey = "win32-x64" | "darwin-arm64";
+export type DesktopDownloadPlatformKey = "win32-x64" | "darwin-arm64" | "darwin-x64";
 
 export interface ResolvedPlatformDownload extends ResolvedWindowsDownload {
   platform: DesktopDownloadPlatformKey;
@@ -214,6 +270,27 @@ export interface ResolvedPlatformDownloads {
   releasePageUrl: string | null;
   windows: ResolvedPlatformDownload | null;
   macos: ResolvedPlatformDownload | null;
+  macosX64: ResolvedPlatformDownload | null;
+}
+
+export interface ResolvedVisitorDownloads {
+  primary: ResolvedPlatformDownload | null;
+  secondaryMac: ResolvedPlatformDownload | null;
+  others: ResolvedPlatformDownload[];
+}
+
+export interface DesktopShellUpdateHint {
+  canDownloadInApp: boolean;
+  externalOnly: boolean;
+  releasePageUrl?: string | null;
+}
+
+export interface DesktopUpdateCapability {
+  hasNewVersion: boolean;
+  latestVersion: string | null;
+  canDownloadInApp: boolean;
+  externalOnly: boolean;
+  releasePageUrl: string | null;
 }
 
 function resolvePlatformAsset(opts: {
@@ -284,6 +361,7 @@ export function resolvePlatformDownloads(
     : null;
   const winAsset = release.platforms?.["win32-x64"];
   const macAsset = release.platforms?.["darwin-arm64"];
+  const macX64Asset = release.platforms?.["darwin-x64"];
 
   const windows = winAsset
     ? resolvePlatformAsset({
@@ -309,11 +387,163 @@ export function resolvePlatformDownloads(
       })
     : null;
 
+  const macosX64 = macX64Asset
+    ? resolvePlatformAsset({
+        release,
+        asset: macX64Asset,
+        platform: "darwin-x64",
+        label: "macOS",
+        archLabel: "Intel (x64)",
+        defaultFileName: `Clarvy-${version}-x64.dmg`,
+        requireConfiguredFlag: false,
+      })
+    : null;
+
   return {
     version,
     releasePageUrl,
     windows,
     macos,
+    macosX64,
+  };
+}
+
+export function resolveVisitorDownloads(
+  release: DesktopReleaseLatest | null,
+  opts?: { visitorOs?: VisitorOs; macArch?: DesktopArch | null },
+): ResolvedVisitorDownloads {
+  const downloads = resolvePlatformDownloads(release);
+  if (!downloads) {
+    return { primary: null, secondaryMac: null, others: [] };
+  }
+  const visitorOs = opts?.visitorOs ?? "other";
+  const macArch = opts?.macArch ?? null;
+  const arm64 = downloads.macos;
+  const x64 = downloads.macosX64;
+
+  if (visitorOs === "darwin" && (arm64 || x64)) {
+    let primary: ResolvedPlatformDownload | null = null;
+    let secondaryMac: ResolvedPlatformDownload | null = null;
+    if (macArch === "x64" && x64) {
+      primary = x64;
+      secondaryMac = arm64;
+    } else if (macArch === "arm64" && arm64) {
+      primary = arm64;
+      secondaryMac = x64;
+    } else if (arm64 && x64) {
+      if (!arm64.isDirect && x64.isDirect) {
+        primary = x64;
+        secondaryMac = arm64;
+      } else {
+        primary = arm64;
+        secondaryMac = x64;
+      }
+    } else {
+      primary = arm64 ?? x64;
+    }
+    return {
+      primary,
+      secondaryMac,
+      others: downloads.windows ? [downloads.windows] : [],
+    };
+  }
+
+  const primary = downloads.windows ?? arm64 ?? x64 ?? null;
+  const others = [downloads.windows, arm64, x64].filter(
+    (entry): entry is ResolvedPlatformDownload => Boolean(entry) && entry !== primary,
+  );
+  return {
+    primary,
+    secondaryMac: null,
+    others,
+  };
+}
+
+function isStrictHttpsUrl(value: string | null | undefined): value is string {
+  if (typeof value !== "string") return false;
+  const trimmed = value.trim();
+  if (!trimmed || trimmed !== value || CONTROL_CHAR_RE.test(trimmed)) return false;
+  try {
+    const parsed = new URL(trimmed);
+    return parsed.protocol === "https:" && parsed.username === "" && parsed.password === "";
+  } catch {
+    // Reject malformed URLs rather than throwing during update capability checks.
+    return false;
+  }
+}
+
+function urlPathnameEndsWith(url: string, suffix: string): boolean {
+  try {
+    return new URL(url).pathname.endsWith(suffix);
+  } catch {
+    // Reject malformed URLs safely.
+    return false;
+  }
+}
+
+/**
+ * 与桌面主进程 `updateChecker.mjs` 保持完全一致的应用内更新资格判定：
+ * 自定义/非官方生产实例 (`externalOnly`) 或当前平台缺少带 SHA-256 校验的安装包时，
+ * 不展示会报错的「应用内下载更新」，改为平滑引导至官方 Release 页面。
+ */
+export function resolveDesktopUpdateCapability(opts: {
+  env: Pick<ClientEnvironment, "desktopPlatform" | "desktopArch" | "desktopVersion">;
+  release: DesktopReleaseLatest | null;
+  origin?: string | null;
+  shellHint?: DesktopShellUpdateHint | null;
+}): DesktopUpdateCapability {
+  const { env, release, shellHint } = opts;
+  const latestVersion = release?.version?.trim().replace(/^[vV]/, "") || null;
+  const hasNewVersion = Boolean(
+    latestVersion && isNewerDesktopVersion(env.desktopVersion, latestVersion),
+  );
+  const releasePageUrl = isStrictHttpsUrl(shellHint?.releasePageUrl)
+    ? shellHint.releasePageUrl.trim()
+    : isStrictHttpsUrl(release?.releasePageUrl)
+      ? release.releasePageUrl.trim()
+      : null;
+
+  const normalizedOrigin = typeof opts.origin === "string" ? opts.origin.trim().replace(/\/+$/, "") : "";
+  const externalOnly =
+    typeof shellHint?.externalOnly === "boolean"
+      ? shellHint.externalOnly
+      : Boolean(normalizedOrigin && normalizedOrigin !== OFFICIAL_DESKTOP_UPDATE_ORIGIN);
+
+  let hasVerifiedInstaller = false;
+  if (hasNewVersion && latestVersion && env.desktopPlatform && env.desktopArch) {
+    const key = `${env.desktopPlatform}-${env.desktopArch}`;
+    const expectedFiles: Record<DesktopDownloadPlatformKey, string> = {
+      "win32-x64": `Clarvy-Setup-${latestVersion}-x64.exe`,
+      "darwin-arm64": `Clarvy-${latestVersion}-arm64.dmg`,
+      "darwin-x64": `Clarvy-${latestVersion}-x64.dmg`,
+    };
+    if (key === "win32-x64" || key === "darwin-arm64" || key === "darwin-x64") {
+      const expectedFile = expectedFiles[key];
+      const asset = release?.platforms?.[key];
+      hasVerifiedInstaller = Boolean(
+        asset &&
+          asset.fileName === expectedFile &&
+          isStrictHttpsUrl(asset.url) &&
+          asset.url !== releasePageUrl &&
+          urlPathnameEndsWith(asset.url, `/${expectedFile}`) &&
+          typeof asset.sha256 === "string" &&
+          SHA256_HEX_RE.test(asset.sha256.trim()),
+      );
+    }
+  }
+
+  const canDownloadInApp = !hasNewVersion
+    ? false
+    : shellHint
+      ? shellHint.canDownloadInApp === true && shellHint.externalOnly !== true
+      : !externalOnly && hasVerifiedInstaller;
+
+  return {
+    hasNewVersion,
+    latestVersion,
+    canDownloadInApp,
+    externalOnly,
+    releasePageUrl,
   };
 }
 

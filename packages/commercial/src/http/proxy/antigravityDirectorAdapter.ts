@@ -120,7 +120,8 @@ export function createAntigravityDirectorAdapter(
       messages: [{ role: 'user', content }],
       tools: [],
       stream: true,
-      maxTokens: pilot?.maxTokens ?? ANTIGRAVITY_DIRECTOR_MAX_OUTPUT_TOKENS,
+      // Gemini thinking tokens count against maxTokens; Pilot passes pilotBounds.output (>= 3072).
+      maxTokens: pilot ? Math.max(1, Math.trunc(pilot.maxTokens)) : ANTIGRAVITY_DIRECTOR_MAX_OUTPUT_TOKENS,
       thinking: { enabled: true, effort: pilot ? 'low' : 'medium' },
       ...(pilot ? { responseFormat: { type: 'json_object' as const } } : {}),
     }

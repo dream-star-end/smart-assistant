@@ -16,6 +16,25 @@ public static partial class PilotWindows {
         public int Column, Bars, Highlighted;
     }
 
+    // Neutralize formula-triggering prefixes (=, +, -, @, tab, CR) without
+    // polluting ordinary text cells or stacking quotes across chained runs.
+    static bool IsFormulaTrigger(string text) {
+        if (String.IsNullOrEmpty(text)) return false;
+        char first = text[0];
+        if (first == '=' || first == '+' || first == '-' || first == '@' || first == '\t' || first == '\r')
+            return true;
+        string trimmed = text.TrimStart();
+        if (trimmed.Length > 0) {
+            char head = trimmed[0];
+            if (head == '=' || head == '+' || head == '-' || head == '@') return true;
+        }
+        return false;
+    }
+
+    static string SafeLiteral(string text) {
+        return IsFormulaTrigger(text) ? "'" + text : text;
+    }
+
     public static Analysis Analyze(object[,] values, bool percentFormat, int previousBars, double? threshold, Request req) {
         int rows = values.GetLength(0), cols = values.GetLength(1);
         int column = 0;
@@ -78,7 +97,7 @@ public static partial class PilotWindows {
                 if (j == bars) cell = rates[source];
                 else if (j == column) cell = rates[source];
                 else cell = values[source, j];
-                result[i, j - 1] = cell is string ? "'" + (string)cell : cell;
+                result[i, j - 1] = cell is string ? SafeLiteral((string)cell) : cell;
             }
         }
         return new Analysis { Cells = result, Column = column, Bars = bars, Highlighted = highlighted };
@@ -100,12 +119,14 @@ public static partial class PilotWindows {
         } finally {
             // The helper is long-lived. Do not pin Excel with retained COM wrappers.
             GC.Collect();
+            GC.WaitForPendingFinalizers();
+            GC.Collect();
         }
     }
 
     static object ExcelActive(Request req, IntPtr hwnd) {
         dynamic app = Marshal.GetActiveObject("Excel.Application");
-        if ((int)app.Hwnd != hwnd.ToInt32() || !((bool)app.Ready))
+        if (Convert.ToInt64(app.Hwnd) != hwnd.ToInt64() || !((bool)app.Ready))
             throw new ExcelFailure("请切到要处理的 Excel 窗口，退出单元格编辑后再试");
         dynamic book = app.ActiveWorkbook;
         if (book == null || (bool)book.HasVBProject || (bool)book.ReadOnly || (bool)book.ProtectStructure)
@@ -131,17 +152,26 @@ public static partial class PilotWindows {
             throw new ExcelFailure("请选择有标题和数据的表格，最多 1 万行、100 列、10 万个单元格");
         object[,] values = (object[,])data.Value2;
         var formats = new string[cols + 1];
+        var textColumn = new bool[cols + 1];
         bool percent = false;
         for (int col = 1; col <= cols; col++) {
-            if (stopped) throw new Failure("PILOT_WINDOW_CHANGED");
+            if (Cancelled()) throw new Failure("PILOT_WINDOW_CHANGED");
             formats[col] = data.Cells[2, col].Resize[rows - 1, 1].NumberFormat as string;
             if (Convert.ToString(values[1, col]).Trim() == "完成率" && formats[col] != null)
                 percent = formats[col].Contains("%");
+            bool hasString = false, hasNonString = false;
+            for (int r = 2; r <= rows; r++) {
+                object cellVal = values[r, col];
+                if (cellVal == null) continue;
+                if (cellVal is string) hasString = true;
+                else { hasNonString = true; break; }
+            }
+            textColumn[col] = formats[col] == "@" || (hasString && !hasNonString && (formats[col] == null || formats[col] == "General"));
         }
         double? threshold = req.op == "highlight" ? (double?)req.threshold : last == null ? null : last.Threshold;
         var view = Analyze(values, percent, last == null ? 0 : last.Bars, threshold, req);
         Front(req);
-        if ((int)app.Hwnd != hwnd.ToInt32() || (string)app.ActiveWorkbook.FullName != path ||
+        if (Convert.ToInt64(app.Hwnd) != hwnd.ToInt64() || (string)app.ActiveWorkbook.FullName != path ||
             (string)app.ActiveSheet.Name != name || (string)app.ActiveCell.CurrentRegion.Address != (string)data.Address)
             throw new Failure("PILOT_TARGET_CHANGED");
 
@@ -151,14 +181,22 @@ public static partial class PilotWindows {
         string result = "从简分析 " + DateTime.Now.ToString("HHmmssfff");
         output.Name = result;
         dynamic range = output.Cells[1, 1].Resize[rows, view.Cells.GetLength(1)];
-        if (stopped) throw new Failure("PILOT_WINDOW_CHANGED");
+        if (Cancelled()) throw new Failure("PILOT_WINDOW_CHANGED");
+        // Mark header row and pure-text columns as text before Value2 assignment so
+        // Excel preserves raw strings without auto-coercion or leading-quote pollution.
+        range.Rows[1].NumberFormat = "@";
+        for (int j = 1; j <= cols; j++) {
+            if (Cancelled()) throw new Failure("PILOT_WINDOW_CHANGED");
+            if (j != view.Column && j != view.Bars && textColumn[j])
+                output.Cells[2, j].Resize[rows - 1, 1].NumberFormat = "@";
+        }
         range.Value2 = view.Cells;
         if ((string)output.Cells[1, view.Column].Value2 != "完成率")
             throw new ExcelFailure("请检查新分析表的数据，原表已保留");
         range.Rows[1].Font.Bold = true;
         for (int j = 1; j <= cols; j++) {
-            if (stopped) throw new Failure("PILOT_WINDOW_CHANGED");
-            if (formats[j] != null) output.Cells[2, j].Resize[rows - 1, 1].NumberFormat = formats[j];
+            if (Cancelled()) throw new Failure("PILOT_WINDOW_CHANGED");
+            if (formats[j] != null && !textColumn[j]) output.Cells[2, j].Resize[rows - 1, 1].NumberFormat = formats[j];
         }
         dynamic rates = output.Cells[2, view.Column].Resize[rows - 1, 1];
         rates.NumberFormat = "0.0%";

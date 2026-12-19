@@ -517,6 +517,37 @@ describe('ChatSocketCore zero-DOM transport & lifecycle hooks (P1-3B)', () => {
     assert.equal(sockets[2]?.closedWith?.code, 1000)
   })
 
+  it('supports sys.chat_offer and sys.chat_renew when bridge URL carries ?device=<id>', async () => {
+    const deviceUrl = 'wss://unit.openclaude.test/ws/user-chat-bridge?device=11111111-1111-4111-8111-111111111111'
+    const h = createHarness('web')
+    h.host.resolveWsUrl = () => deviceUrl
+    try {
+      h.socket.start()
+      h.socket.setGateReady(true)
+      const first = h.sockets[0]!
+      assert.equal(first.url, deviceUrl)
+      first.open()
+      first.receive({ type: 'sys.chat_offer', version: 1 })
+      first.readyState = 3
+      h.setOnline(false)
+      h.setOnline(true)
+      const upgraded = h.sockets[1]!
+      assert.equal(upgraded.url, `${deviceUrl}&ingress=1`)
+      assert.deepEqual(upgraded.protocols, ['bearer', 'chat-renew-v1', 'jwt-test-token'])
+      upgraded.open()
+      h.socket.deps.getToken = () => 'device-rotated-token'
+      h.socket.deps.silentRefresh = async epoch => ({ kind: 'success', epoch, result })
+      upgraded.receive(challenge)
+      await Promise.resolve()
+      assert.equal(h.sockets.length, 3)
+      const proof = h.sockets[2]!
+      assert.equal(proof.url, 'wss://unit.openclaude.test/ws/user-chat-renew')
+      assert.deepEqual(proof.protocols, ['bearer', 'r-' + challenge.nonce, 'device-rotated-token'])
+      proof.open()
+      assert.equal(proof.closedWith?.code, 1000)
+    } finally { h.socket.stop() }
+  })
+
   it('reacts to RuntimeEnvAdapter network, background, and billing-paid lifecycle events', () => {
     const h = createHarness()
     h.socket.start()

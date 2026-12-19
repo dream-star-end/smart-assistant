@@ -60,6 +60,34 @@ test('extended desktop menu includes local settings, server settings, auto-launc
   const settingsGroup = appMenu.find((group) => group.label === '设置')
   assert.ok(settingsGroup)
   assert.equal(settingsGroup.submenu.some((item) => item.id === 'open-settings'), true)
+
+  // macOS: app menu binds actions.showAbout + 服务器与设置…, avoiding duplicate entries in 设置.
+  const macCalls = []
+  const macAppMenu = buildApplicationMenuTemplate({
+    platform: 'darwin',
+    actions: {
+      ...actions,
+      showAbout: () => macCalls.push('mac-about'),
+      openSettings: () => macCalls.push('mac-settings'),
+    },
+    navigation: {},
+    settings: { autoLaunch: false },
+  })
+  const appGroup = macAppMenu.find((group) => group.label === '从简')
+  const macSettingsGroup = macAppMenu.find((group) => group.label === '设置')
+  assert.ok(appGroup && macSettingsGroup)
+  const macAbout = appGroup.submenu.find((item) => item.id === 'app-about')
+  const macSettings = appGroup.submenu.find((item) => item.id === 'app-settings')
+  assert.ok(macAbout && macSettings)
+  assert.equal(macAbout.role, undefined)
+  assert.equal(macSettings.label, '服务器与设置…')
+  assert.equal(macSettings.accelerator, 'CmdOrCtrl+,')
+  assert.equal(macSettings.registerAccelerator, false)
+  macAbout.click()
+  macSettings.click()
+  assert.deepEqual(macCalls, ['mac-about', 'mac-settings'])
+  assert.equal(macSettingsGroup.submenu.some((item) => item.id === 'show-about'), false)
+  assert.equal(macSettingsGroup.submenu.some((item) => item.id === 'open-settings'), false)
 })
 
 test('parseShellCommand & parseLocalHostCommand support settings modal and remove-workspace', async () => {

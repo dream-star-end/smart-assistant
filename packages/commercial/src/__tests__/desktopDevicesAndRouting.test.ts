@@ -378,12 +378,16 @@ describe("POST /api/desktop/enroll/start public_name propagation (OCV5-1274)", (
     assert.equal(emptyUrl.searchParams.has("public_name"), false);
   });
 
-  test("desktopEnsure defaultFindDesktopContainerId uses LEFT JOIN + COALESCE routing_mode='desktop'", () => {
+  test("desktopEnsure defaultFindDesktopContainerId uses INNER JOIN + cert_expires_at + COALESCE routing_mode='desktop' without unfiltered ambiguous subquery", () => {
     const src = readFileSync(
       fileURLToPath(new URL("../agent-sandbox/desktopEnsure.ts", import.meta.url)),
       "utf8",
     );
-    assert.match(src, /LEFT JOIN desktop_devices d\s+ON d\.container_id = ac\.id AND d\.revoked_at IS NULL/i);
-    assert.match(src, /COALESCE\(d\.routing_mode,\s*'desktop'\)\s*=\s*'desktop'/i);
+    assert.match(
+      src,
+      /INNER JOIN desktop_devices d\s+ON d\.container_id = ac\.id\s+AND d\.user_id = ac\.user_id\s+AND d\.revoked_at IS NULL\s+AND d\.cert_expires_at > NOW\(\)\s+AND COALESCE\(d\.routing_mode,\s*'desktop'\)\s*=\s*'desktop'/i,
+    );
+    assert.equal(/\bAS ambiguous\b/i.test(src), false);
+    assert.match(src, /LIMIT 2/);
   });
 });

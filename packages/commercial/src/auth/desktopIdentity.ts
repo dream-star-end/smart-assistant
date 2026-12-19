@@ -87,10 +87,16 @@ export interface DesktopIdentityRepo {
   }): Promise<void>;
 }
 
+export interface VerifyDesktopIdentityOptions {
+  /** Allow upgrade recovery when container is marked update_required (still verifies secret + device mTLS). */
+  allowUpdateRequired?: boolean;
+}
+
 export async function verifyDesktopIdentity(
   repo: DesktopIdentityRepo,
   ctx: DesktopIdentityTlsCtx,
   authorizationHeader: string | undefined,
+  options: VerifyDesktopIdentityOptions = {},
 ): Promise<ContainerIdentity> {
   if (!ctx?.tls || !Buffer.isBuffer(ctx.deviceCertFp) || ctx.deviceCertFp.length !== 32) {
     throw new DesktopIdentityError("TLS_REQUIRED", "missing device cert fingerprint");
@@ -103,9 +109,6 @@ export async function verifyDesktopIdentity(
   const row = await repo.findActiveDesktopById(claimedCid, getRuntimeChannel());
   if (!row || row.runtime_kind !== "desktop" || row.state !== "active") {
     throw new DesktopIdentityError("UNKNOWN_CONTAINER", `no active desktop container ${claimedCid}`);
-  }
-  if (row.update_required) {
-    throw new DesktopIdentityError("UPDATE_REQUIRED", `container ${row.id} update_required`);
   }
   if (!row.secret_hash) {
     throw new DesktopIdentityError("BAD_SECRET", `container ${row.id} has no secret_hash`);
@@ -145,6 +148,9 @@ export async function verifyDesktopIdentity(
       extra: { reason: "fp" },
     });
     throw new DesktopIdentityError("FP_MISMATCH", "tls_client_fp mismatch");
+  }
+  if (row.update_required && !options.allowUpdateRequired) {
+    throw new DesktopIdentityError("UPDATE_REQUIRED", `container ${row.id} update_required`);
   }
   return {
     containerId: row.id,

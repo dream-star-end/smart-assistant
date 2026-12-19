@@ -32,13 +32,22 @@ export const DESKTOP_BOOTSTRAP_RATE_LIMITS = {
 const MANIFEST_CACHE_MS = 60_000
 const SHA256_RE = /^[0-9a-f]{64}$/
 
+export const SUPPORTED_DESKTOP_ARTIFACT_OS = ['windows', 'darwin', 'linux'] as const
+export type DesktopRuntimeArtifactOs = (typeof SUPPORTED_DESKTOP_ARTIFACT_OS)[number]
+export const SUPPORTED_DESKTOP_ARTIFACT_ARCH = ['x64', 'arm64'] as const
+export type DesktopRuntimeArtifactArch = (typeof SUPPORTED_DESKTOP_ARTIFACT_ARCH)[number]
+
+const SUPPORTED_OS_SET = new Set<string>(SUPPORTED_DESKTOP_ARTIFACT_OS)
+const SUPPORTED_ARCH_SET = new Set<string>(SUPPORTED_DESKTOP_ARTIFACT_ARCH)
+
 export interface DesktopRuntimeArtifact {
-  os: 'windows'
-  arch: 'x64'
+  os: DesktopRuntimeArtifactOs
+  arch: DesktopRuntimeArtifactArch
   url: string
   sha256: string
   size: number
   version: string
+  entry?: string
 }
 
 export interface DesktopRuntimeManifest {
@@ -188,7 +197,14 @@ export function parseDesktopRuntimeManifestJson(
       throw new HttpError(503, 'RUNTIME_MANIFEST_INVALID', 'runtime manifest schema invalid')
     }
     const a = item as Record<string, unknown>
-    if (a.os !== 'windows' || a.arch !== 'x64') continue
+    if (
+      typeof a.os !== 'string' ||
+      !SUPPORTED_OS_SET.has(a.os) ||
+      typeof a.arch !== 'string' ||
+      !SUPPORTED_ARCH_SET.has(a.arch)
+    ) {
+      continue
+    }
     if (typeof a.url !== 'string' || !isHttpsUrl(a.url)) {
       throw new HttpError(
         503,
@@ -210,13 +226,15 @@ export function parseDesktopRuntimeManifestJson(
     if (typeof a.version !== 'string' || a.version.trim().length === 0) {
       throw new HttpError(503, 'RUNTIME_MANIFEST_INVALID', 'runtime manifest schema invalid')
     }
+    const entry = typeof a.entry === 'string' && a.entry.trim().length > 0 ? a.entry.trim() : undefined
     artifacts.push({
-      os: 'windows',
-      arch: 'x64',
+      os: a.os as DesktopRuntimeArtifactOs,
+      arch: a.arch as DesktopRuntimeArtifactArch,
       url: a.url,
       sha256: a.sha256.toLowerCase(),
       size: a.size,
       version: a.version.trim(),
+      ...(entry ? { entry } : {}),
     })
   }
   return {
@@ -271,8 +289,24 @@ export async function handleDesktopRuntimeManifest(
     throw new HttpError(503, 'RUNTIME_MANIFEST_UNCONFIGURED', 'runtime manifest is not configured')
   }
   const body = await loadRuntimeManifestFile(filePath)
+  let artifacts = body.artifacts
+  try {
+    const reqUrl = new URL(req.url || '/api/desktop/runtime-manifest', 'https://localhost')
+    const rawOs = reqUrl.searchParams.get('os')?.trim().toLowerCase() || ''
+    const rawArch = reqUrl.searchParams.get('arch')?.trim().toLowerCase() || ''
+    const filterOs = rawOs === 'win32' ? 'windows' : rawOs === 'macos' ? 'darwin' : rawOs
+    if (filterOs && SUPPORTED_OS_SET.has(filterOs)) {
+      artifacts = artifacts.filter((item) => item.os === filterOs)
+    }
+    if (rawArch && SUPPORTED_ARCH_SET.has(rawArch)) {
+      artifacts = artifacts.filter((item) => item.arch === rawArch)
+    }
+  } catch {
+    /* ignore: malformed query falls back to returning full multi-platform artifact list */
+  }
   sendJson(res, 200, {
     ...body,
+    artifacts,
     keyring_fp: liveKeyringFp(),
   })
 }

@@ -47,12 +47,19 @@ describe("desktop resolver production composition", () => {
       [`desk-res-${Date.now()}@t.local`],
     );
     const uid = Number(u.rows[0]!.id);
-    await query(
+    const inserted = await query<{ id: string }>(
       `INSERT INTO agent_containers(
          user_id, host_uuid, bound_ip, secret_hash, state, port, image,
          runtime_channel, runtime_kind, last_ws_activity
-       ) VALUES ($1, NULL, NULL, $2, 'active', 18789, 'desktop-gateway', $3, 'desktop', NOW())`,
+       ) VALUES ($1, NULL, NULL, $2, 'active', 18789, 'desktop-gateway', $3, 'desktop', NOW())
+       RETURNING id::text`,
       [uid, Buffer.alloc(32, 3), getRuntimeChannel()],
+    );
+    await query(
+      `INSERT INTO desktop_devices(id, user_id, container_id, credential_hash, public_name,
+        tls_client_fp, cert_serial, cert_expires_at, routing_mode)
+       VALUES ($1, $2, $3, $4, 'Desk', $5, $6, NOW()+interval '1 day', 'desktop')`,
+      [randomUUID(), uid, Number(inserted.rows[0]!.id), randomBytes(32), randomBytes(32), randomUUID()],
     );
     resetDesktopTunnelRegistryForTest();
     resetDesktopFlagCache();
@@ -131,13 +138,20 @@ describe("desktop resolver production composition", () => {
       [uid, Buffer.alloc(32, 4), getRuntimeChannel()],
     );
     const desktopId = Number(inserted.rows[0]!.id);
+    const deviceId = "11111111-1111-4111-8111-111111111111";
+    await query(
+      `INSERT INTO desktop_devices(id, user_id, container_id, credential_hash, public_name,
+        tls_client_fp, cert_serial, cert_expires_at, routing_mode)
+       VALUES ($1, $2, $3, $4, 'Mac', $5, $6, NOW()+interval '1 day', 'desktop')`,
+      [deviceId, uid, desktopId, randomBytes(32), randomBytes(32), randomUUID()],
+    );
     resetDesktopTunnelRegistryForTest();
     resetDesktopFlagCache();
     setDesktopSettingsLoader(async () => ({ settingsOn: true, allowlist: [uid] }));
     const pair = createMuxLoopbackPair();
     const mux = new DesktopMuxSession(pair.master);
     await getDesktopTunnelRegistry().attach(desktopId, { mux, close: () => {} }, {
-      deviceId: "11111111-1111-4111-8111-111111111111",
+      deviceId,
       uid,
       expiresAt: new Date(Date.now() + 60_000),
       generation: 0,
@@ -154,15 +168,8 @@ describe("desktop resolver production composition", () => {
       assert.deepEqual(ep.desktop, { containerId: desktopId });
       assert.equal(dockerCalls, 0, "production chat resolver must not fall through to docker on hit");
 
-      const deviceId = "11111111-1111-4111-8111-111111111111";
       const pinned = (id = deviceId) => resolver(BigInt(uid), "desktop", { deviceId: id, role: "user" });
-      await assert.rejects(pinned(), /desktop_offline/);
-      await query(
-        `INSERT INTO desktop_devices(id, user_id, container_id, credential_hash, public_name,
-          tls_client_fp, cert_serial, cert_expires_at, routing_mode)
-         VALUES ($1, $2, $3, $4, 'Mac', $5, $6, NOW()+interval '1 day', 'desktop')`,
-        [deviceId, uid, desktopId, randomBytes(32), randomBytes(32), randomUUID()],
-      );
+      assert.equal((await pinned()).containerId, desktopId);
       // Same account, channel and platform namespace: never masquerade as Docker.
       const another = await query<{ id: string }>(
         `INSERT INTO agent_containers(user_id, secret_hash, state, port, image, runtime_channel, runtime_kind, last_ws_activity)
@@ -189,7 +196,8 @@ describe("desktop resolver production composition", () => {
       await query("UPDATE desktop_devices SET routing_mode='cloud' WHERE id=$1", [deviceId]);
       await assert.rejects(pinned(), /desktop_offline/);
       assert.equal((await pinned(otherId)).containerId, otherContainer);
-      await assert.rejects(resolver(BigInt(uid), "desktop"), /desktop_offline/);
+      // P1-10: 1 active desktop-routed device + 1 cloud-routed device is unambiguous.
+      assert.equal((await resolver(BigInt(uid), "desktop")).containerId, otherContainer);
       getDesktopTunnelRegistry().drop(otherContainer);
       assert.equal(dockerCalls, 0);
 
@@ -247,6 +255,12 @@ describe("desktop resolver production composition", () => {
       [uid, Buffer.alloc(32, 5), getRuntimeChannel()],
     );
     const desktopId = Number(inserted.rows[0]!.id);
+    await query(
+      `INSERT INTO desktop_devices(id, user_id, container_id, credential_hash, public_name,
+        tls_client_fp, cert_serial, cert_expires_at, routing_mode)
+       VALUES ($1, $2, $3, $4, 'DeskElsewhere', $5, $6, NOW()+interval '1 day', 'desktop')`,
+      [randomUUID(), uid, desktopId, randomBytes(32), randomBytes(32), randomUUID()],
+    );
     resetDesktopTunnelRegistryForTest({
       instanceId: "bridge-self",
       instanceAddr: "127.0.0.1:18445",

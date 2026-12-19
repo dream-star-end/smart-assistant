@@ -16,6 +16,8 @@ import { recordLimitHitEvent } from '../observability/systemEvalRegistry.js'
 export const VOICE_TRANSCRIBE_LIMIT_IDS = {
   pilotConnectMs: 'voice_transcribe.pilot.connect_ms',
   pilotTextChars: 'voice_transcribe.pilot.text_chars',
+  pilotContinuousNoAudioTimeoutMs: 'voice_transcribe.pilot.continuous_no_audio_timeout_ms',
+  pilotContinuousStandbyMaxMs: 'voice_transcribe.pilot.continuous_standby_max_ms',
   sessionMaxSeconds: 'voice_transcribe.session.max_seconds',
   frameMaxBytes: 'voice_transcribe.frame.max_bytes',
   contextMaxMessages: 'voice_transcribe.context.max_messages',
@@ -57,6 +59,30 @@ export const VOICE_TRANSCRIBE_LIMITS: readonly LimitDeclaration[] = Object.freez
     owner: 'commercial-voice',
     tunable: false,
     value: 4096,
+  }),
+  Object.freeze({
+    id: VOICE_TRANSCRIBE_LIMIT_IDS.pilotContinuousNoAudioTimeoutMs,
+    domain: 'voice_transcribe.pilot',
+    tier: 'L2_budget',
+    unit: 'ms',
+    rationale:
+      'Allow Pilot continuous listening to stand by up to 120s between utterances without dropping on brief pauses while still bounding idle sockets',
+    onHit: 'fail_loud',
+    owner: 'commercial-voice',
+    tunable: true,
+    value: 120_000,
+  }),
+  Object.freeze({
+    id: VOICE_TRANSCRIBE_LIMIT_IDS.pilotContinuousStandbyMaxMs,
+    domain: 'voice_transcribe.pilot',
+    tier: 'L2_budget',
+    unit: 'ms',
+    rationale:
+      'Cap total silent keepalive standby duration for a single Pilot continuous listening socket at 10 minutes so abandoned clients always reclaim slots',
+    onHit: 'fail_loud',
+    owner: 'commercial-voice',
+    tunable: true,
+    value: 600_000,
   }),
   Object.freeze({
     id: VOICE_TRANSCRIBE_LIMIT_IDS.sessionMaxSeconds,
@@ -298,6 +324,8 @@ export interface VoiceTranscribeLimitInputs {
   openAiTranscribeTimeoutMs?: number
   deepgramOpenTimeoutMs?: number
   noAudioTimeoutMs?: number
+  pilotContinuousNoAudioTimeoutMs?: number
+  pilotContinuousStandbyMaxMs?: number
   onLimitHit?: LimitHitHandler
 }
 
@@ -351,6 +379,18 @@ export function resolveVoiceTranscribeRuntimeLimits(deps: VoiceTranscribeLimitIn
     5_000,
     60_000,
   )
+  const pilotContinuousNoAudioTimeoutMs = clampVoiceInt(
+    deps.pilotContinuousNoAudioTimeoutMs,
+    voiceTranscribeLimits.resolve(VOICE_TRANSCRIBE_LIMIT_IDS.pilotContinuousNoAudioTimeoutMs),
+    5_000,
+    300_000,
+  )
+  const pilotContinuousStandbyMaxMs = clampVoiceInt(
+    deps.pilotContinuousStandbyMaxMs,
+    voiceTranscribeLimits.resolve(VOICE_TRANSCRIBE_LIMIT_IDS.pilotContinuousStandbyMaxMs),
+    10_000,
+    900_000,
+  )
   const limits = createVoiceTranscribeLimitRegistry({
     overrides: {
       [VOICE_TRANSCRIBE_LIMIT_IDS.concurrencyMaxPerUser]: maxPerUser,
@@ -361,6 +401,8 @@ export function resolveVoiceTranscribeRuntimeLimits(deps: VoiceTranscribeLimitIn
       [VOICE_TRANSCRIBE_LIMIT_IDS.openAiTranscribeTimeoutMs]: openAiTranscribeTimeoutMs,
       [VOICE_TRANSCRIBE_LIMIT_IDS.deepgramOpenTimeoutMs]: deepgramOpenTimeoutMs,
       [VOICE_TRANSCRIBE_LIMIT_IDS.noAudioTimeoutMs]: noAudioTimeoutMs,
+      [VOICE_TRANSCRIBE_LIMIT_IDS.pilotContinuousNoAudioTimeoutMs]: pilotContinuousNoAudioTimeoutMs,
+      [VOICE_TRANSCRIBE_LIMIT_IDS.pilotContinuousStandbyMaxMs]: pilotContinuousStandbyMaxMs,
     },
     onLimitHit: deps.onLimitHit,
   })
@@ -373,6 +415,8 @@ export function resolveVoiceTranscribeRuntimeLimits(deps: VoiceTranscribeLimitIn
     openAiTranscribeTimeoutMs,
     deepgramOpenTimeoutMs,
     noAudioTimeoutMs,
+    pilotContinuousNoAudioTimeoutMs,
+    pilotContinuousStandbyMaxMs,
     limits,
   }
 }

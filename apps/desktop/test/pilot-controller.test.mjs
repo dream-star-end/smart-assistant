@@ -278,3 +278,54 @@ test('model switch cancels continuous voice and new screenshot consent names the
   assert.match(prompts[0].message,/Gemini Helium Low/)
   assert.doesNotMatch(prompts[0].message,/Astra/)
 })
+
+test('voice timeout during active agent execution preserves busy phase and stop button without killing the task', async t => {
+  let finishDecision
+  const { pilot, windows, send } = fixture(t, {
+    getAuth: async () => null,
+    createDecision: () => () => new Promise(resolve => { finishDecision = resolve }),
+  })
+  pilot.open()
+  await tick()
+  const bar = windows[0]
+  const state = () => bar.msgs.filter(([event]) => event === 'pilot:state').at(-1)[1]
+  send(bar, 'mode', 'agent')
+  send(bar, 'continuous', true)
+  // Start an active agent execution; 320ms later continuous mode restarts listening,
+  // which immediately fails auth (simulating VOICE_NO_AUDIO_TIMEOUT / voice error while busy).
+  send(bar, 'send', '打开设置')
+  await waitFor(() => !!finishDecision)
+  await waitFor(() => bar.msgs.some(([e, s]) => e === 'pilot:state' && /连听.*暂停.*继续执行/.test(s.message || '')))
+  assert.equal(state().continuous, false)
+  assert.equal(state().busy, true)
+  assert.notEqual(state().phase, 'error')
+  assert.ok(['thinking', 'acting'].includes(state().phase))
+  // The background agent task is still alive and finishes cleanly.
+  finishDecision(answer({ op: 'ask' }))
+  await waitFor(() => state().phase === 'paused' && state().busy === false)
+})
+
+test('beforeAct enables click-through when drag ends inside the floating bar', async t => {
+  const ignoredStates = []
+  let barRef
+  const { pilot, windows, send } = fixture(t, {
+    createDriver: () => ({
+      observe: async () => ({
+        window: { id: 'w1', app: 'Finder' }, windows: [],
+        controls: [
+          { id: 'c1', name: '文件A', role: 'listitem', x: 10, y: 10, width: 40, height: 20 },
+          { id: 'c2', name: '桌面', role: 'listitem', x: barRef.getBounds().x + 10, y: barRef.getBounds().y + 10, width: 40, height: 20 },
+        ],
+      }),
+      act: async () => { ignoredStates.push(barRef.ignored); return { ok: true } },
+      stop() {}, dispose() {},
+    }),
+  })
+  pilot.open()
+  await tick()
+  barRef = windows[0]
+  send(barRef, 'send', '把文件A拖到桌面')
+  await waitFor(() => ignoredStates.length === 1)
+  assert.equal(ignoredStates[0], true)
+  assert.equal(barRef.ignored, false)
+})

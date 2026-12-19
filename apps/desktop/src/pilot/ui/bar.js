@@ -55,7 +55,7 @@ function updateEditor() {
 function panels(open) {
   library.hidden = !open
   byId('more').setAttribute('aria-expanded', String(open))
-  feedback.hidden = open || (!byId('message').textContent && byId('choices').hidden)
+  feedback.hidden = open || (!byId('message').textContent && byId('choices').hidden && byId('mission').hidden)
 }
 function send(text) {
   if (!text.trim()) return
@@ -178,10 +178,10 @@ function paintLevel(level) {
     rect.setAttribute('y', (16 - h) / 2)
   }
 }
-function render({ agent, guide, model = 'gpt-6.3-astra', goal, progress, canContinue, phase, voiceMode, transcribing, message, transcript, level, hotkey, stopHotkey, workflows = [], choices = [], target, voiceAvailable, continuous }) {
+function render({ agent, guide, model = 'gpt-6.3-astra', goal, progress, canContinue, phase, voiceMode, transcribing, message, transcript, level, hotkey, stopHotkey, workflows = [], choices = [], target, voiceAvailable, continuous, busy }) {
   const listening = phase === 'listening'
   if (listening) paintLevel(level)
-  const key = JSON.stringify([agent, guide, model, goal, progress, canContinue, phase, voiceMode, transcribing, message, transcript, hotkey, stopHotkey, workflows, choices, target, voiceAvailable, continuous])
+  const key = JSON.stringify([agent, guide, model, goal, progress, canContinue, phase, voiceMode, transcribing, message, transcript, hotkey, stopHotkey, workflows, choices, target, voiceAvailable, continuous, busy])
   if (lastView === key) return
   lastView = key
   const mode = !agent ? 'legacy' : guide ? 'guide' : 'agent'
@@ -207,7 +207,7 @@ function render({ agent, guide, model = 'gpt-6.3-astra', goal, progress, canCont
   byId('cost').title = u ? '输入 '+u.input+'（缓存 '+u.cached+'） · 输出 '+u.output+'（推理 '+u.reasoning+'）' : ''
   for (const el of library.querySelectorAll('#examples,.samples,#quota,#record,#workflows')) el.hidden = !!agent
   byId('save').hidden = !!guide
-  active = listening || phase === 'thinking' || phase === 'acting' || choices.length > 0
+  active = listening || !!busy || phase === 'thinking' || phase === 'acting' || choices.length > 0
   byId('pilot').dataset.phase = phase
   byId('phase').textContent = listening
     ? (continuous ? '连听中' : voiceMode === 'live' ? '实时听写' : '在听')

@@ -13,7 +13,7 @@ import {
   ShieldCheck,
   Unlink,
 } from "lucide-react";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useClientEnv, type UseClientEnvResult } from "../../hooks/useClientEnv";
 import { useDesktopExecutionEnv } from "../../hooks/useDesktopExecutionEnv";
 import { useDesktopRelease } from "../../hooks/useDesktopRelease";
@@ -25,10 +25,15 @@ import {
 } from "../../lib/api";
 import { BRAND } from "../../lib/brand";
 import {
+  DESKTOP_UPDATE_STATE_EVENT,
+  detectMacArchSync,
+  detectVisitorMacArch,
   formatDesktopFileSize,
-  isNewerDesktopVersion,
-  resolvePlatformDownloads,
+  resolveDesktopUpdateCapability,
+  resolveVisitorDownloads,
   triggerDesktopShellAction,
+  type DesktopArch,
+  type DesktopShellUpdateHint,
   type ResolvedPlatformDownload,
 } from "../../lib/desktopClientEnv";
 import type { AuthSession } from "../../lib/types";
@@ -67,14 +72,36 @@ function DesktopCurrentClientCard({
   env: UseClientEnvResult;
   latestRelease: DesktopReleaseLatest | null;
 }) {
+  const [shellUpdateHint, setShellUpdateHint] = useState<DesktopShellUpdateHint | null>(null);
+
+  useEffect(() => {
+    const onUpdateState = (event: Event) => {
+      const detail = (event as CustomEvent<Partial<DesktopShellUpdateHint> | undefined>).detail;
+      if (!detail || typeof detail !== "object") return;
+      setShellUpdateHint({
+        canDownloadInApp: detail.canDownloadInApp === true,
+        externalOnly: detail.externalOnly === true,
+        releasePageUrl: typeof detail.releasePageUrl === "string" ? detail.releasePageUrl : null,
+      });
+    };
+    window.addEventListener(DESKTOP_UPDATE_STATE_EVENT, onUpdateState);
+    return () => window.removeEventListener(DESKTOP_UPDATE_STATE_EVENT, onUpdateState);
+  }, []);
+
   const host =
     typeof location !== "undefined" && location.host ? location.host : "claudeai.chat";
+  const currentOrigin =
+    typeof location !== "undefined" && location.origin ? location.origin : "";
   const platformLabel = env.desktopPlatform ? formatPlatformLabel(env.desktopPlatform) : "桌面端";
   const versionLabel = env.desktopVersion ? `v${env.desktopVersion}` : "当前版本";
-  const normalizedLatestVersion = latestRelease?.version?.trim().replace(/^[vV]/, "") || null;
-  const hasNewVersion = Boolean(
-    normalizedLatestVersion && isNewerDesktopVersion(env.desktopVersion, normalizedLatestVersion),
-  );
+  const updateCap = resolveDesktopUpdateCapability({
+    env,
+    release: latestRelease,
+    origin: currentOrigin,
+    shellHint: shellUpdateHint,
+  });
+  const hasNewVersion = updateCap.hasNewVersion;
+  const normalizedLatestVersion = updateCap.latestVersion;
 
   return (
     <div
@@ -118,20 +145,52 @@ function DesktopCurrentClientCard({
               发现新版本 v{normalizedLatestVersion}
             </Badge>
             <span className="text-fg">
-              当前为 {versionLabel}，可直接下载并校验安装包完成更新
+              {updateCap.canDownloadInApp
+                ? `当前为 ${versionLabel}，可直接下载并校验安装包完成更新`
+                : updateCap.externalOnly
+                  ? `当前为 ${versionLabel}，当前实例仅支持前往官方发布页下载新版`
+                  : `当前为 ${versionLabel}，当前平台请前往官方发布页下载新版`}
             </span>
           </div>
-          <Button
-            type="button"
-            size="sm"
-            variant="primary"
-            data-testid="desktop-action-inapp-update"
-            onClick={() => triggerDesktopShellAction("check-update")}
-            className="oc-btn-tactile shrink-0 gap-1.5 [@media(hover:none)]:min-h-11"
-          >
-            <Download size={13.5} strokeWidth={1.85} aria-hidden="true" />
-            应用内下载更新
-          </Button>
+          {updateCap.canDownloadInApp ? (
+            <Button
+              type="button"
+              size="sm"
+              variant="primary"
+              data-testid="desktop-action-inapp-update"
+              onClick={() => triggerDesktopShellAction("check-update")}
+              className="oc-btn-tactile shrink-0 gap-1.5 [@media(hover:none)]:min-h-11"
+            >
+              <Download size={13.5} strokeWidth={1.85} aria-hidden="true" />
+              应用内下载更新
+            </Button>
+          ) : updateCap.releasePageUrl ? (
+            <a
+              href={updateCap.releasePageUrl}
+              target="_blank"
+              rel="noopener noreferrer"
+              data-testid="desktop-action-external-update"
+              className={cn(
+                buttonVariants({ variant: "primary", size: "sm" }),
+                "oc-btn-tactile shrink-0 gap-1.5 [@media(hover:none)]:min-h-11",
+              )}
+            >
+              <ExternalLink size={13.5} strokeWidth={1.85} aria-hidden="true" />
+              前往下载新版
+            </a>
+          ) : (
+            <Button
+              type="button"
+              size="sm"
+              variant="secondary"
+              data-testid="desktop-action-external-update"
+              onClick={() => triggerDesktopShellAction("check-update")}
+              className="oc-btn-tactile oc-btn-secondary-craft shrink-0 gap-1.5 [@media(hover:none)]:min-h-11"
+            >
+              <ExternalLink size={13.5} strokeWidth={1.85} aria-hidden="true" />
+              前往下载新版
+            </Button>
+          )}
         </output>
       )}
 
@@ -202,10 +261,12 @@ function DownloadCtaLink({
   download,
   testId,
   variant = "primary",
+  labelOverride,
 }: {
   download: ResolvedPlatformDownload;
   testId: string;
   variant?: "primary" | "secondary";
+  labelOverride?: string;
 }) {
   if (!download.href) return null;
   if (download.isDirect) {
@@ -221,7 +282,7 @@ function DownloadCtaLink({
         )}
       >
         <Download size={14} strokeWidth={1.85} aria-hidden="true" />
-        下载 {download.label} 安装包
+        {labelOverride ?? `下载 ${download.label} 安装包`}
       </a>
     );
   }
@@ -255,18 +316,38 @@ function DesktopWebDownloadCard({
 }) {
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
   const [copyError, setCopyError] = useState<string | null>(null);
+  const [macArch, setMacArch] = useState<DesktopArch | null>(() => detectMacArchSync());
 
-  const downloads = resolvePlatformDownloads(release);
-  const preferMac = env.visitorOs === "darwin" && Boolean(downloads?.macos);
-  const primary = preferMac
-    ? downloads?.macos ?? null
-    : (downloads?.windows ?? downloads?.macos ?? null);
-  const secondary =
-    primary?.platform === "darwin-arm64"
-      ? (downloads?.windows ?? null)
-      : (downloads?.macos ?? null);
+  useEffect(() => {
+    if (env.visitorOs !== "darwin") {
+      setMacArch(null);
+      return;
+    }
+    let alive = true;
+    const syncArch = detectMacArchSync();
+    setMacArch(syncArch);
+    if (syncArch) return;
+    void detectVisitorMacArch().then((detected) => {
+      if (alive && detected) setMacArch(detected);
+    });
+    return () => {
+      alive = false;
+    };
+  }, [env.visitorOs]);
+
+  const { primary, secondaryMac, others } = resolveVisitorDownloads(release, {
+    visitorOs: env.visitorOs,
+    macArch,
+  });
   const primaryFileSize = formatDesktopFileSize(primary?.size);
-  const secondaryFileSize = formatDesktopFileSize(secondary?.size);
+  const hasIntelMac = Boolean(release?.platforms?.["darwin-x64"]);
+  const hasMultiplePlatforms = others.length > 0 || Boolean(secondaryMac);
+  const primaryCtaLabel =
+    secondaryMac && primary
+      ? primary.platform === "darwin-x64"
+        ? "下载 macOS (Intel) 安装包"
+        : "下载 macOS (Apple Silicon) 安装包"
+      : undefined;
 
   async function copySha256(key: string, hash: string) {
     setCopyError(null);
@@ -283,8 +364,10 @@ function DesktopWebDownloadCard({
   const cardTitle = primary
     ? `${BRAND.name} ${primary.label} 桌面版`
     : `${BRAND.name} 桌面版`;
-  const cardSubtitle = secondary
-    ? "支持 Windows (x64) 与 macOS (Apple Silicon) · 原生工作区、托盘常驻与本地运行环境"
+  const cardSubtitle = hasMultiplePlatforms
+    ? hasIntelMac
+      ? "支持 Windows (x64) 与 macOS (Apple Silicon / Intel) · 原生工作区、托盘常驻与本地运行环境"
+      : "支持 Windows (x64) 与 macOS (Apple Silicon) · 原生工作区、托盘常驻与本地运行环境"
     : primary
       ? `支持 ${primary.archLabel} · 原生工作区、托盘常驻与本地运行环境`
       : "原生工作区、托盘常驻与本地运行环境";
@@ -316,7 +399,12 @@ function DesktopWebDownloadCard({
         </div>
 
         {primary?.href ? (
-          <DownloadCtaLink download={primary} testId="desktop-download-cta" variant="primary" />
+          <DownloadCtaLink
+            download={primary}
+            testId="desktop-download-cta"
+            variant="primary"
+            labelOverride={primaryCtaLabel}
+          />
         ) : releaseLoading ? (
           <span className="inline-flex items-center gap-1.5 text-caption text-muted">
             <Spinner size={14} /> 获取版本中…
@@ -408,41 +496,49 @@ function DesktopWebDownloadCard({
         </div>
       )}
 
-      {secondary && (
+      {secondaryMac && (
         <div
-          data-testid="desktop-download-secondary"
+          data-testid={`desktop-download-${secondaryMac.platform}`}
           className="oc-surface-recessed flex flex-col gap-2 rounded-xl px-3.5 py-3 text-caption"
         >
           <div className="flex flex-wrap items-center justify-between gap-2.5">
             <div className="min-w-0 flex-1">
               <div className="flex flex-wrap items-center gap-2">
-                <span className="font-medium text-fg">其他平台：{secondary.label}</span>
-                <span className="text-muted">{secondary.archLabel}</span>
-                {secondaryFileSize && (
-                  <span className="tabular-nums text-muted">· {secondaryFileSize}</span>
+                <span className="font-medium text-fg">
+                  macOS · {secondaryMac.archLabel}
+                </span>
+                {formatDesktopFileSize(secondaryMac.size) && (
+                  <span className="tabular-nums text-muted">
+                    · {formatDesktopFileSize(secondaryMac.size)}
+                  </span>
                 )}
               </div>
               <p className="mt-0.5 truncate font-mono text-caption text-muted">
-                {secondary.fileName}
+                {secondaryMac.fileName}
               </p>
             </div>
             <DownloadCtaLink
-              download={secondary}
-              testId="desktop-download-secondary-cta"
+              download={secondaryMac}
+              testId={`desktop-download-cta-${secondaryMac.platform}`}
               variant="secondary"
+              labelOverride={
+                secondaryMac.platform === "darwin-x64"
+                  ? "下载 macOS (Intel) 安装包"
+                  : "下载 macOS (Apple Silicon) 安装包"
+              }
             />
           </div>
 
-          {secondary.sha256 && (
+          {secondaryMac.sha256 && (
             <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border/70 pt-2">
               <div className="flex min-w-0 items-center gap-2">
                 <span className="shrink-0 text-muted">SHA-256</span>
                 <code
-                  title={secondary.sha256}
-                  data-testid="desktop-download-secondary-sha256"
+                  title={secondaryMac.sha256}
+                  data-testid={`desktop-download-sha256-${secondaryMac.platform}`}
                   className="truncate font-mono text-caption text-fg"
                 >
-                  {truncateSha256(secondary.sha256)}
+                  {truncateSha256(secondaryMac.sha256)}
                 </code>
               </div>
               <Button
@@ -450,9 +546,9 @@ function DesktopWebDownloadCard({
                 size="sm"
                 variant="ghost"
                 className="h-7 gap-1 px-2 text-caption"
-                onClick={() => void copySha256(secondary.platform, secondary.sha256!)}
+                onClick={() => void copySha256(secondaryMac.platform, secondaryMac.sha256!)}
               >
-                {copiedKey === secondary.platform ? (
+                {copiedKey === secondaryMac.platform ? (
                   <>
                     <Check size={12.5} strokeWidth={2} aria-hidden="true" />
                     已复制
@@ -468,6 +564,81 @@ function DesktopWebDownloadCard({
           )}
         </div>
       )}
+
+      {others.map((other, idx) => {
+        const otherFileSize = formatDesktopFileSize(other.size);
+        const isFirst = idx === 0;
+        const otherCtaLabel =
+          other.platform === "darwin-x64"
+            ? "下载 macOS (Intel) 安装包"
+            : other.platform === "darwin-arm64" && hasIntelMac
+              ? "下载 macOS (Apple Silicon) 安装包"
+              : undefined;
+        return (
+          <div
+            key={other.platform}
+            data-testid={isFirst ? "desktop-download-secondary" : `desktop-download-${other.platform}`}
+            className="oc-surface-recessed flex flex-col gap-2 rounded-xl px-3.5 py-3 text-caption"
+          >
+            <div className="flex flex-wrap items-center justify-between gap-2.5">
+              <div className="min-w-0 flex-1">
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="font-medium text-fg">其他平台：{other.label}</span>
+                  <span className="text-muted">{other.archLabel}</span>
+                  {otherFileSize && (
+                    <span className="tabular-nums text-muted">· {otherFileSize}</span>
+                  )}
+                </div>
+                <p className="mt-0.5 truncate font-mono text-caption text-muted">
+                  {other.fileName}
+                </p>
+              </div>
+              <DownloadCtaLink
+                download={other}
+                testId={isFirst ? "desktop-download-secondary-cta" : `desktop-download-cta-${other.platform}`}
+                variant="secondary"
+                labelOverride={otherCtaLabel}
+              />
+            </div>
+
+            {other.sha256 && (
+              <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border/70 pt-2">
+                <div className="flex min-w-0 items-center gap-2">
+                  <span className="shrink-0 text-muted">SHA-256</span>
+                  <code
+                    title={other.sha256}
+                    data-testid={
+                      isFirst ? "desktop-download-secondary-sha256" : `desktop-download-sha256-${other.platform}`
+                    }
+                    className="truncate font-mono text-caption text-fg"
+                  >
+                    {truncateSha256(other.sha256)}
+                  </code>
+                </div>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="ghost"
+                  className="h-7 gap-1 px-2 text-caption"
+                  onClick={() => void copySha256(other.platform, other.sha256!)}
+                >
+                  {copiedKey === other.platform ? (
+                    <>
+                      <Check size={12.5} strokeWidth={2} aria-hidden="true" />
+                      已复制
+                    </>
+                  ) : (
+                    <>
+                      <Copy size={12.5} strokeWidth={1.8} aria-hidden="true" />
+                      复制校验码
+                    </>
+                  )}
+                </Button>
+              </div>
+            )}
+          </div>
+        );
+      })}
     </div>
   );
 }
@@ -479,7 +650,7 @@ export function DesktopDevicesSection({ auth }: { auth: AuthSession | null }) {
   });
 
   const {
-    devices, deviceLimit, localModeAvailable, killSwitch, loading, switching, loaded, loadFailed,
+    nativeLocal, devices, deviceLimit, localModeAvailable, killSwitch, loading, switching, loaded, loadFailed,
     refresh, switchExecutionEnv,
   } = useDesktopExecutionEnv(auth, { manageDevices: true, watchFocus: true });
   const [adding, setAdding] = useState(false);
@@ -523,6 +694,20 @@ export function DesktopDevicesSection({ auth }: { auth: AuthSession | null }) {
       setError(null);
       setNotice(null);
       if (action === "toggle") {
+        const isThisMachine =
+          env.isDesktopApp &&
+          Boolean(nativeLocal?.device_id) &&
+          device.id === nativeLocal?.device_id;
+        if (!pause && !device.online && isThisMachine) {
+          const result = await api.setDesktopRoutingMode(auth, "desktop", device.id);
+          if (!result?.ok) {
+            setError("设备状态已改变，请刷新后重试。");
+            return;
+          }
+          await refresh({ force: true });
+          setNotice(name + "已启用，正在重新连接本机服务。");
+          return;
+        }
         const result = await switchExecutionEnv(pause ? "cloud" : "desktop", device.id);
         if (!result) {
           setError("设备状态已改变，请刷新后重试。");
@@ -615,6 +800,10 @@ export function DesktopDevicesSection({ auth }: { auth: AuthSession | null }) {
               {devices.map(device => {
                 const paused = device.routing_mode === "cloud";
                 const ready = !paused && device.online && !killSwitch;
+                const isThisMachine =
+                  env.isDesktopApp &&
+                  Boolean(nativeLocal?.device_id) &&
+                  device.id === nativeLocal?.device_id;
                 return (
                   <li key={device.id} data-testid={"desktop-device-" + device.id}
                     className="flex min-w-0 flex-wrap items-center justify-between gap-3 py-4 first:pt-0 last:pb-0">
@@ -635,14 +824,27 @@ export function DesktopDevicesSection({ auth }: { auth: AuthSession | null }) {
                           <span>最后活跃：{device.last_seen_at ? <TimeAgo value={device.last_seen_at} /> : "暂无记录"}</span>
                           {device.cert_expires_at && <span>证书到期：{formatDate(device.cert_expires_at, "date")}</span>}
                         </div>
-                        {!device.online && <p className="mt-1 text-caption text-muted">请在这台电脑的本机工作区重新连接。</p>}
+                        {!device.online && (
+                          <p className="mt-1 text-caption text-muted">
+                            {isThisMachine && paused
+                              ? "本机代理已暂停，点击「启用此电脑」即可重新连接。"
+                              : "请在这台电脑的本机工作区重新连接。"}
+                          </p>
+                        )}
                       </div>
                     </div>
                     <div className="flex flex-wrap items-center gap-1">
                       <Button size="sm" variant="ghost" disabled={busy} onClick={() => void manage(device, "rename")}>重命名</Button>
                       {env.isDesktopApp && (
-                        <Button size="sm" variant="secondary" disabled={busy || (paused && (!device.online || killSwitch || !localModeAvailable))}
-                          onClick={() => void manage(device, "toggle")}>
+                        <Button
+                          size="sm"
+                          variant="secondary"
+                          disabled={
+                            busy ||
+                            (paused && ((!device.online && !isThisMachine) || killSwitch || !localModeAvailable))
+                          }
+                          onClick={() => void manage(device, "toggle")}
+                        >
                           {paused ? "启用此电脑" : "暂停此电脑"}
                         </Button>
                       )}

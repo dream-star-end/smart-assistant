@@ -3,13 +3,18 @@ import { createServer } from 'node:http'
 import { once } from 'node:events'
 import { randomUUID } from 'node:crypto'
 import test from 'node:test'
+import type { Pool } from 'pg'
 import { signAccess } from '../auth/jwt.js'
 import { authenticateActiveCommercialUser } from '../http/activeUserAuth.js'
 import { pilotRoute, decide, pilotRequestId, runPilotModel } from '../http/routes/pilotDecision.js'
-import { buildPilotPrompt, decision, parseProposal, type Decision } from '../http/routes/pilotProtocol.js'
+import { buildPilotPrompt, decision, parseProposal, pilotBounds, type Decision } from '../http/routes/pilotProtocol.js'
 import { HttpError } from '../http/util.js'
 import type { CommercialHttpDeps, RequestContext } from '../http/routes/shared.js'
-import type { GrokRunner } from '../grok/visionProxy.js'
+import { makeGrokRunner, type GrokRunner } from '../grok/visionProxy.js'
+import { CAPABILITY_SCHEMA_VERSION, ModelCatalogSnapshot } from '../billing/modelCatalog.js'
+import { PricingCache } from '../billing/pricing.js'
+import { InMemoryPreCheckRedis } from '../billing/preCheck.js'
+import { PUBLIC_VISION_AUTHZ } from './helpers/grokVisionFixtures.js'
 import { PILOT_DECISION_MODEL as model } from '../platformDefaults.js'
 
 const sample:Decision={v:1,task:randomUUID(),rev:1,seq:1,frame:'c'.repeat(24),goal:'打开设置',mode:'act',
@@ -109,4 +114,76 @@ test('real HTTP bearer, active account, capability negotiation and POST; no prod
   deps.isSelfhostV5=false
   assert.equal((await post(sample)).status,404)
   assert.equal(calls,1)
+})
+
+test('invalid/truncated proposal abandons billing without charging and preserves per-task step quota; output budget >= 3072',async t=>{
+  assert.equal(pilotBounds.output,3072)
+  // buildPilotPrompt trims oldest history before rejecting with 413.
+  const longHistory=Array.from({length:5},(_,i)=>`步骤${i}: `+'a'.repeat(300))
+  const trimmedPrompt=buildPilotPrompt({...sample,history:longHistory})
+  assert.ok(trimmedPrompt.length<=pilotBounds.prompt)
+
+  const catalogSnapshot=new ModelCatalogSnapshot({
+    entries:[{
+      entryId:300,modelId:model,engine:'codex',providerId:'openai',
+      upstreamModelId:model,contextWindow:400_000,state:'active',lockVersion:1,placement:'local',
+      capabilityProfile:{supportsVision:true,reasoning:{supported:['low','high'],codexModelDefault:null},
+        ccb:{capabilityZero:false,supportsThinking:false}},
+      capabilitySchemaVersion:CAPABILITY_SCHEMA_VERSION,
+    }],aliases:new Map(),securityEpoch:1n,
+    pricing:new Map([[model,{modelId:model,displayName:'Astra',inputPerMtok:200n,outputPerMtok:400n,
+      cacheReadPerMtok:20n,cacheWritePerMtok:0n,multiplier:'1.000',visibility:'public',sortOrder:0,defaultEffort:'low'}]]),
+  })
+  const billingEvents:string[]=[]
+  let upstreamText='{"message":"truncated'
+  const runner=makeGrokRunner({
+    catalog:{assertFresh:async()=>catalogSnapshot},
+    loadUserModelAuthz:async()=>PUBLIC_VISION_AUTHZ,
+    getPool:()=>({}) as Pool,
+    preCheckRedis:new InMemoryPreCheckRedis(),
+    pricing:new PricingCache(),
+    desktopPilot:true,
+    hasCodexDirectorAccount:async id=>id===6n,
+    runCodexDirector:async()=>({text:upstreamText,usage:result.usage}),
+    preCheckWithCostFn:async(_r,input)=>{
+      billingEvents.push('reserve')
+      return {maxCost:input.maxCost,capped:false,originalMaxCost:input.maxCost,balance:1000n,
+        reservation:{requestId:input.requestId,userId:String(input.userId)}}
+    },
+    startInflightJournalFn:async()=>{billingEvents.push('journal');return true},
+    abortInflightJournalFn:async(_p,_id,reason)=>{billingEvents.push('abort:'+reason);return true},
+    releasePreCheckFn:async()=>{billingEvents.push('release');return true},
+    settleDurableCodexBillingFn:async()=>{billingEvents.push('settle');return 'committed'},
+  })
+  // Truncated JSON must abandon reservation and NEVER settle.
+  await assert.rejects(decide(6n,sample,runner,new AbortController().signal),{code:'PILOT_BAD_PROPOSAL'})
+  assert.deepEqual(billingEvents,['reserve','journal','abort:grok_run_result_invalid','release'])
+
+  // Route-level check: PILOT_BAD_PROPOSAL does not consume pilot_task step quota, and valid proposal does.
+  const secret=randomUUID()+randomUUID()
+  const counts=new Map<string,number>()
+  const redis={
+    get:async(k:string)=>counts.has(k)?String(counts.get(k)):null,
+    incr:async(k:string)=>{const n=(counts.get(k)??0)+1;counts.set(k,n);return n},
+    expire:async()=>1,
+  }
+  const deps={jwtSecret:secret,isSelfhostV5:true,redis} as unknown as CommercialHttpDeps
+  const route=pilotRoute((req,k)=>authenticateActiveCommercialUser(req,k,{verifyActiveAccount:async()=>true}),async()=>runner)
+  const server=createServer((req,res)=>{void route(req,res,{} as RequestContext,deps).catch(e=>{
+    res.statusCode=e instanceof HttpError?e.status:500;res.end()
+  })})
+  server.listen(0,'127.0.0.1');await once(server,'listening')
+  t.after(()=>{server.closeAllConnections();server.close()})
+  const addr=server.address();assert.ok(addr&&typeof addr!=='string')
+  const url='http://127.0.0.1:'+addr.port+'/api/desktop/pilot/decision'
+  const {token}=await signAccess({sub:'6',role:'user'},secret)
+  const headers={authorization:'Bearer '+token,'content-type':'application/json'}
+  const post=(body:object)=>fetch(url,{method:'POST',headers,body:JSON.stringify(body)})
+  assert.equal((await post({...sample,seq:2})).status,502)
+  assert.equal([...counts.keys()].some(k=>k.includes(':pilot_task:')),false)
+  billingEvents.length=0
+  upstreamText=result.text
+  assert.equal((await post({...sample,seq:3})).status,200)
+  assert.deepEqual(billingEvents,['reserve','journal','settle'])
+  assert.equal([...counts.keys()].some(k=>k.includes(':pilot_task:')),true)
 })

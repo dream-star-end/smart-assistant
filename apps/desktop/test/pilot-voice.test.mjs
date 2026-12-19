@@ -326,3 +326,28 @@ test('Continuous listening keeps only a short local pre-roll, no idle audio, and
   audio({ type: 'level', level: 0 })
   assert.deepEqual(commands.at(-1), ['stop', 1])
 })
+
+test('Continuous mode negotiates standby keepalive, defers utterance timer until speech, and forwards error code', async t => {
+  t.mock.timers.enable({ apis: ['setInterval', 'setTimeout'] })
+  const errors = []
+  let clock = 0
+  const { voice, audio, sockets } = fixture(t, {
+    now: () => clock,
+    onError: (message, code) => errors.push([message, code]),
+  })
+  await voice.start({ continuous: true })
+  audio(capable)
+  await tick()
+  const ws = sockets[0]
+  assert.equal(ws.sent[0].continuous, true)
+  ws.reply({ ...readyLive, maxSeconds: 10, keepaliveMs: 5000 })
+  // Staying quiet for 15s (> maxSeconds=10) sends keepalive frames and does not auto-stop or error.
+  t.mock.timers.tick(5000)
+  t.mock.timers.tick(5000)
+  t.mock.timers.tick(5000)
+  assert.deepEqual(ws.sent.slice(1), [{ type: 'keepalive' }, { type: 'keepalive' }, { type: 'keepalive' }])
+  assert.equal(errors.length, 0)
+  // Server timeout error still forwards the exact code to onError.
+  ws.reply({ type: 'error', code: 'VOICE_NO_AUDIO_TIMEOUT' })
+  assert.deepEqual(errors, [['没有听清，请再说一遍', 'VOICE_NO_AUDIO_TIMEOUT']])
+})

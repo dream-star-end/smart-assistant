@@ -174,3 +174,66 @@ test("Stop during pool resolution does not dial or upload an empty turn", { time
   assert.deepEqual(f.dials, []);
   assert.deepEqual(f.requests, []);
 });
+
+test("Pilot continuous mode advertises keepaliveMs, accepts standby keepalive frames, and releases slot on pilot_final", { timeout: 5000 }, async t => {
+  const upstreams: Upstream[] = [];
+  let resolveFirstUpstream!: (u: Upstream) => void;
+  const firstUpstreamReady = new Promise<Upstream>(resolve => { resolveFirstUpstream = resolve; });
+  const handler = createVoiceTranscribeHandler({
+    jwtSecret: secret, maxSeconds: 10, openAiTranscribeTimeoutMs: 500,
+    pilotContinuousNoAudioTimeoutMs: 20_000,
+    resolveOpenAiApiKey: async () => "test-only",
+    createPilotSocket() {
+      const u = new Upstream();
+      upstreams.push(u);
+      if (upstreams.length === 1) resolveFirstUpstream(u);
+      queueMicrotask(() => u.reply({ type: "session.created" }));
+      return u as unknown as WebSocket;
+    },
+  });
+  const server = createServer();
+  server.on("upgrade", (req, sock, head) => {
+    if (!handler.handleUpgrade(req, sock, head)) sock.destroy();
+  });
+  await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
+  const address = server.address();
+  assert.ok(address && typeof address === "object");
+  const { token } = await signAccess({ sub: "456", role: "user" }, secret);
+  t.after(async () => { await handler.shutdown(); server.close(); });
+
+  const ws1 = new WebSocket("ws://127.0.0.1:" + address.port + VOICE_WS_PATH, ["bearer", token]);
+  t.after(() => ws1.terminate());
+  const frames1: Array<Record<string, unknown>> = [];
+  const ev1 = new EventEmitter();
+  ws1.on("message", d => { const f = JSON.parse(String(d)); frames1.push(f); ev1.emit("frame:" + f.type, f); });
+  await once(ws1, "open");
+  ws1.send(JSON.stringify({ ...start, continuous: true }));
+  const u1 = await firstUpstreamReady;
+  if (!u1.sent.some(s => s.type === "session.update")) await once(u1, "session.update");
+  const readyP = once(ev1, "frame:ready");
+  u1.reply({ type: "session.updated" });
+  const [readyFrame] = await readyP;
+  assert.equal(readyFrame.keepaliveMs, 10_000);
+  // Keepalive during quiet standby is accepted without UNKNOWN_CONTROL error.
+  ws1.send(JSON.stringify({ type: "keepalive" }));
+  const appended = once(u1, "input_audio_buffer.append");
+  ws1.send(Buffer.from([1, 2]));
+  await appended;
+  const committing = once(u1, "input_audio_buffer.commit");
+  ws1.send(JSON.stringify({ type: "stop" }));
+  await committing;
+  const finalP = once(ev1, "frame:pilot_final");
+  u1.reply({ type: "input_audio_buffer.committed", item_id: "x" });
+  u1.reply({ type: completed, item_id: "x", transcript: "打开设置" });
+  await finalP;
+  assert.equal(frames1.some(f => f.type === "error"), false);
+  // Slot was released on pilot_final so an immediate reconnect does not collide with VOICE_BUSY.
+  const ws2 = new WebSocket("ws://127.0.0.1:" + address.port + VOICE_WS_PATH, ["bearer", token]);
+  t.after(() => ws2.terminate());
+  const frames2: Array<Record<string, unknown>> = [];
+  ws2.on("message", d => frames2.push(JSON.parse(String(d))));
+  await once(ws2, "open");
+  ws2.send(JSON.stringify({ ...start, continuous: true }));
+  await new Promise(r => setTimeout(r, 40));
+  assert.equal(frames2.some(f => f.code === "VOICE_BUSY"), false);
+});
