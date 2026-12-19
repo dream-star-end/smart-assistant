@@ -162,6 +162,7 @@ function fixture(
   let errors: Error[] = []
   let bytes = Buffer.alloc(0)
   let streams: ReturnType<Cc5SshHost['start']> | undefined
+  let lastStop: ReturnType<Cc5SshHost['stop']> | undefined
   return {
     root,
     host,
@@ -187,8 +188,15 @@ function fixture(
     get errors() {
       return errors
     },
+    stop() {
+      // Explicit retries must reach the host, including after a failed proof.
+      lastStop = host.stop()
+      return lastStop
+    },
     async cleanup() {
-      await host.stop().catch(() => {})
+      // Reap the fixture, not another full proof cycle for an expected rejection.
+      // If the test failed before calling stop, still shut down the real transport.
+      await (lastStop ?? host.stop()).catch(() => {})
       await Promise.all(
         children.map((child) => {
           // A child killed by a signal has `exitCode === null`; waiting on its 'close' afterwards can
@@ -239,7 +247,7 @@ test('fixed SSH argv waits for helper READY and transports original bytes withou
       assert.ok(args.includes('StrictHostKeyChecking=yes') && args.includes('IdentityAgent=none'))
       assert.ok(args.includes(f.config.target.keyPath))
     }
-    assert.deepEqual(await f.host.stop(), { remoteStopped: true })
+    assert.deepEqual(await f.stop(), { remoteStopped: true })
     assert.deepEqual(f.roles.slice(2), ['stop', 'stop-socket', 'prove-stopped'])
     assert.equal(f.errors.length, 0)
   } finally {
@@ -264,7 +272,7 @@ test('a fresh lane installs the profile before the tool socket and launch waits 
     await prepare
     await streams.ready
     assert.deepEqual(f.roles, ['session-profile', 'tool-socket', 'launch'])
-    assert.deepEqual(await f.host.stop(), { remoteStopped: true })
+    assert.deepEqual(await f.stop(), { remoteStopped: true })
   } finally {
     await f.cleanup()
   }
@@ -294,7 +302,7 @@ test('a failed profile install never launches the remote', async () => {
   const f = fixture({ failProfile: true }, { stopMs: 300 })
   try {
     await assert.rejects(f.host.configure(Buffer.from('{"version":1}')))
-    await f.host.stop().catch(() => {})
+    await f.stop().catch(() => {})
     assert.equal(f.roles.includes('launch'), false)
     assert.equal(f.roles.filter((role) => role === 'session-profile').length, 1)
   } finally {
@@ -320,7 +328,7 @@ test('a preparation failure before start() rejects prepare() without an uncaught
         await assert.rejects(f.host.prepare(), /CC5_INTERACTIVE_SSH_FAILED_OR_UNKNOWN/)
         // A failed preparation must not be followed by a late launch.
         assert.throws(() => f.host.start(), /CC5_INTERACTIVE_SSH_FAILED_OR_UNKNOWN/)
-        await f.host.stop().catch(() => {})
+        await f.stop().catch(() => {})
         await new Promise((resolve) => setTimeout(resolve, 50))
         assert.deepEqual(uncaught.map((error) => error.message), [])
         assert.equal(f.roles.filter((role) => role === 'launch').length, 0)
@@ -331,6 +339,7 @@ test('a preparation failure before start() rejects prepare() without an uncaught
         process.removeListener('uncaughtException', observe)
         await f.cleanup()
       }
+      assert.equal(f.roles.filter((role) => role === 'stop').length, 1)
     })
   }
 })
@@ -375,7 +384,7 @@ test('three sequential tool RPCs cross the v2 MCP channel with exact input hashe
     assert.deepEqual(received.map((body) => body.name), ['mcp__ocbridge__Read', 'mcp__ocbridge__Edit', 'mcp__ocbridge__Bash'])
     assert.deepEqual(received.map((body) => body.toolUseId), [1, 2, 3].map((index) => `toolu-real-stdio-fixture-${index}`))
     assert.deepEqual(received.map((body) => body.rpcId), [19, 20, 21])
-    await f.host.stop()
+    await f.stop()
   } finally {
     server.closeAllConnections()
     server.close()
@@ -400,7 +409,7 @@ test('a repeated MCP transport sequence fails before a second Unix delivery', as
     assert.equal(requests, 1)
     assert.equal(readFileSync(join(f.root, 'response'), 'utf8').trim().split('\n').length, 1)
     assert.ok(f.errors.every((error) => error.message === 'CC5_INTERACTIVE_SSH_FAILED_OR_UNKNOWN'))
-    await f.host.stop()
+    await f.stop()
     assert.equal(f.roles.filter((role) => role === 'launch').length, 1)
   } finally {
     server.closeAllConnections()
@@ -417,7 +426,7 @@ test('cancellation before helper READY cannot dispatch a late TUI launch', async
     await until(() => f.roles.includes('tool-socket'))
     // The round never launched, so the node has no lifecycle record to prove absence from:
     // cancellation reports the remote stop unproven instead of claiming it.
-    await assert.rejects(f.host.stop(), /CC5_INTERACTIVE_SSH_FAILED_OR_UNKNOWN/)
+    await assert.rejects(f.stop(), /CC5_INTERACTIVE_SSH_FAILED_OR_UNKNOWN/)
     await assert.rejects(streams.ready, /CC5_INTERACTIVE_SSH_FAILED_OR_UNKNOWN/)
     assert.equal(f.roles.filter((role) => role === 'launch').length, 0)
     assert.equal(existsSync(join(f.root, 'prompt')), false)
@@ -433,12 +442,13 @@ test('local SSH exit and wrong/failed independent proof never report remoteStopp
       try {
         const streams = f.start()
         await streams.ready
-        await assert.rejects(f.host.stop(), /CC5_INTERACTIVE_SSH_FAILED_OR_UNKNOWN/)
+        await assert.rejects(f.stop(), /CC5_INTERACTIVE_SSH_FAILED_OR_UNKNOWN/)
         assert.equal(f.roles.filter((role) => role === 'launch').length, 1)
         assert.ok(f.roles.includes('prove-stopped'))
       } finally {
         await f.cleanup()
       }
+      assert.equal(f.roles.filter((role) => role === 'stop').length, 1)
     })
 })
 
@@ -482,7 +492,7 @@ test('target host/user/port/key/model reach the real ssh argv and remote command
     // Only the launch role carries the model; the helper/control roles stay model-free.
     for (const args of f.argv.filter((_args, index) => f.roles[index] !== 'launch'))
       assert.equal(args.at(-1)!.includes('--model'), false)
-    await f.host.stop()
+    await f.stop()
   } finally {
     await f.cleanup()
   }
@@ -586,7 +596,7 @@ test('unanswered tool request has a bounded deadline, aborts local Unix delivery
     streams.stdin.write('one user frame\n')
     await until(() => f.errors.length > 0 && disconnected)
     assert.equal(requests, 1)
-    await f.host.stop()
+    await f.stop()
     assert.equal(existsSync(join(f.root, 'response')), false)
     assert.equal(f.roles.filter((role) => role === 'launch').length, 1)
   } finally {
@@ -621,10 +631,11 @@ test('R1 failed stop proof can be independently retried without reopening execut
   const f = fixture(options, { stopMs: 3000, controlMs: 1000 })
   try {
     await f.start().ready
-    await assert.rejects(f.host.stop(), /CC5_INTERACTIVE_SSH_FAILED_OR_UNKNOWN/)
+    await assert.rejects(f.stop(), /CC5_INTERACTIVE_SSH_FAILED_OR_UNKNOWN/)
     const calls = f.roles.length
     options.failControl = false
-    assert.deepEqual(await f.host.stop(), { remoteStopped: true })
+    assert.deepEqual(await f.stop(), { remoteStopped: true })
+    assert.equal(f.roles.filter((role) => role === 'stop').length, 2)
     assert.ok(f.roles.slice(calls).includes('prove-stopped'))
     assert.throws(() => f.host.start(), /CC5_INTERACTIVE_SSH_FAILED_OR_UNKNOWN/)
     assert.equal(f.roles.filter(role => role === 'launch').length, 1)

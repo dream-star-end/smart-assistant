@@ -18,11 +18,13 @@ function partition() {
   files.sort();
   if (spec.endsWith("/2")) return files.filter((_, i) => i % 2 === part);
 
-  // Median wall ms >3s across Actions runs 50483103491, 50480125558,
-  // 50477945170. Short/new files get the mean of the short group.
+  // Estimated median file wall times >=3s (ms) from runs 50537625495,
+  // 50542578275, 50547907130, 50548582106, 50549743268, 50550368639.
+  // Subtract 9s for the removed cc5SshHost teardown repeats (OCV5-1435).
+  // Short/new files get the mean of the short group.
   // LPT suits the serial runner; the fifth runner also runs the CLI.
   const weights = JSON.parse(readFileSync(new URL("./gateway-unit-weights.json", import.meta.url), "utf8"));
-  const cost = file => weights[file] ?? 784;
+  const cost = file => weights[file] ?? 924;
   const load = [0, 0, 0, 0, 1350];
   const groups = load.map(() => []);
   // Stable path tie-break, independent of checkout/discovery order.
