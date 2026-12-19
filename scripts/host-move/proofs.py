@@ -22,7 +22,12 @@ def pin(path):
 
 
 def signed(raw, signature, key, expected):
-    der = key_bytes(key)
+    signed_der(raw, signature, key_bytes(key), expected)
+
+
+def signed_der(raw, signature, der, expected):
+    check(len(der) == 44 and der.startswith(bytes.fromhex("302a300506032b6570032100")),
+          "only Ed25519 keys supported")
     check(digest(der) == expected and len(signature) == 64, "wrong signature or trust root")
     check(0 < len(raw) <= 8 << 20, "invalid signed input")
     # Ed25519 one-shot reads must be seekable. Never verify one path and consume

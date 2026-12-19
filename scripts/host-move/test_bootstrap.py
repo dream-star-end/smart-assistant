@@ -65,6 +65,19 @@ class KitTest(unittest.TestCase):
         stage, options = lab.RecoveryTest().fixture(kit=kit, edition="commercial", plan=plan)
         req = json.loads(options[options.index("--request")+1].read_bytes())
         self.assertEqual(req["installation"], receipt["approval"])
+        self.assertTrue(req["cronWindow"]["accounted"])
+        policy = options[options.index("--cron-policy")+1]
+        original = policy.read_bytes()
+        changed = json.loads(original)
+        changed[0]["timeZone"] = "UTC"
+        policy.write_text(json.dumps(changed))
+        lab.execute(lab.CLI, "prepare", *options, success=False)
+        self.assertFalse(any(stage.iterdir()))
+        policy.write_bytes(original)
+        bad = options.copy()
+        bad[bad.index("--cron-signature")+1] = options[options.index("--signature")+1]
+        lab.execute(lab.CLI, "prepare", *bad, success=False)
+        self.assertFalse(any(stage.iterdir()))
         result = json.loads(lab.execute(lab.CLI, "rehearse", *options))
         self.assertEqual(result["phase"], "restored")
         self.assertEqual(result["rehearsal"]["network"], "loopback-only")

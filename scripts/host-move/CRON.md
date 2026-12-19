@@ -53,7 +53,8 @@ an absent cron directory may be normal for an unused installation.
 `windowVerified` remains false: this module does not parse schedules,
 enumerate missed minutes, open a network connection, send a notice, edit
 the source, acknowledge an external tool or grant startup authority.
-Require separate scheduler fencing and a missed-window plan before resuming.
+See the separate [signed window check](SCHEDULER_WINDOW.md) required for
+checkout. Independent scheduler fencing is still mandatory before resuming.
 
 Tests: `python3 -B scripts/host-move/test_cron.py -v` uses the real TypeScript
 writer with a fresh synthetic home. The target suite exercises an independent

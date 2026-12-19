@@ -190,7 +190,9 @@ a successful restore or a missing usage record as permission to retry a charge.
 
 Check [per-owner cron records](CRON.md) in `rehearsal.cron`. Existing
 delivery and retry records can veto checkout even with a quiet database.
-This does not yet decide jobs due during the maintenance window.
+For checkout, the separate [signed maintenance-window assessment](SCHEDULER_WINDOW.md)
+must accompany the request, even if there are no durable pending records.
+The minimal rehearsal above is for inspection, not checkout.
 
 Inspect [in-flight work](DRAIN.md) in `rehearsal.drain` separately. A
 clear Cursor outbox does not clear a pending external intent, dispatch,

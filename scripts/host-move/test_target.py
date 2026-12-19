@@ -152,6 +152,18 @@ class RecoveryTest(unittest.TestCase):
                 "--authority", self.root / "issuer.pub", "--baseline", baseline]
         if kit:
             args.extend(kit)
+        if plan:
+            settings = [dict(uid=uid,timeZone="Asia/Taipei",catchupMinutes=15,seedDefaults=False)
+                        for uid in ctx["uids"]]
+            (proof/"plan").write_bytes(canonical(plan))
+            (proof/"profiles").write_bytes(canonical(settings))
+            path, sig = proof/"timers", proof/"timers.sig"
+            path.write_bytes(execute("python3","-B", HERE/"cron_window.py",
+                "--context",context,"--bundle",bundle,"--publisher",self.root/"publisher.pub",
+                "--plan",proof/"plan","--policy",proof/"profiles"))
+            execute("openssl","pkeyutl","-sign","-rawin","-inkey",self.root/"publisher",
+                    "-in",path,"-out",sig)
+            args.extend(["--cron-window",path,"--cron-signature",sig,"--cron-policy",proof/"profiles"])
         request = proof / "request"
         request.write_bytes(execute(CLI, "propose", *args, "--expires", str(int(time.time())+600)))
         signature = proof / "sig"

@@ -5,6 +5,7 @@ import time
 import outbox_proof
 import drain_proof
 import cron_proof
+import cron_window_proof
 from handoff_policy import sha
 from checkout import check_batch
 from machine_identity import DOMAIN
@@ -49,6 +50,7 @@ def restore_binding(directory, authority, config, plan, seal):
           "wrong target record")
     evidence = record["rehearsal"]
     cron_proof.validate(ctx, spec, evidence)
+    cron_window_proof.validate(ctx, spec, evidence, plan)
     drain_proof.validate(evidence, require_clear=True)
     outbox_proof.validate(ctx, spec.get("outbox"), evidence.get("outbox"), require_clear=True)
     check(evidence["network"] == "loopback-only" and evidence["externalWrites"] == "disabled"

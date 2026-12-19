@@ -18,6 +18,8 @@ from proofs import pin
 import outbox_proof
 import drain_proof
 import cron_proof
+import cron_window_proof
+from proofs import key_bytes
 from database_proof import TABLES, DOMAIN as PROOF_DOMAIN
 from machine_identity import DOMAIN
 from admission_proof import admitted_restore
@@ -102,13 +104,16 @@ class RegistryTest(unittest.TestCase):
                         arch="x86_64", pgMajor=16, checkpoint=seal["checkpoint"], contentSha256=sha())
         settled = outbox_proof.inventory(ctx, True, [])
         cron = cron_proof.report(ctx, seal["manifestSha256"], dict.fromkeys(cron_proof.FIELDS, 0))
-        spec = {**seal, "cron": cron, "outbox": settled, "domain": DOMAIN, "mode": "standby", "edition": "selfhost",
+        window = cron_window_proof.report(plan, ctx, seal["manifestSha256"], cron, sha(), sha(),
+                                          dict(dict.fromkeys(cron_window_proof.FIELDS,0), owners=1))
+        spec = {**seal, "cronWindow":window, "cronWindowSig":self.sign("first",window,True).hex(),
+                "cronWindowKey":key_bytes(self.keys/"first.pub").hex(), "cron": cron, "outbox": settled, "domain": DOMAIN, "mode": "standby", "edition": "selfhost",
                 "identity": {"target": plan["target"]}, "source": plan["source"],
                 "release": plan["release"], "planSha256": digest(canonical(plan)),
                 "contextSha256": digest(canonical(ctx)), "baselineSha256": digest(canonical(baseline)),
                 "kitSha256": plan["kitSha256"], "installation": sha(), "expires": int(time.time())+600,
-                "authority": self.cfg["pins"]["authority"], "publisher": sha()}
-        evidence = {"cron": cron, "outbox": outbox_proof.result(settled, []),
+                "authority": self.cfg["pins"]["authority"], "publisher": self.cfg["pins"]["first"]}
+        evidence = {"cronWindow":window, "cron": cron, "outbox": outbox_proof.result(settled, []),
                     "drain": drain_proof.report(baseline["contentSha256"], dict.fromkeys(drain_proof.RULES, 0)),
                     "rows": baseline["rows"], "scope": baseline["scope"], "rosterSha256": digest(canonical([7])),
                     "dataSha256": baseline["dataSha256"],

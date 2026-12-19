@@ -53,7 +53,7 @@ class Frozen:
         self.files += 1
         check(self.files <= MAX_FILES, "excess cron artifacts")
 
-    def read(self, path, *, missing=False):
+    def read(self, path, *, missing=False, text=False):
         before = optional(path)
         if missing and before is None:
             return {}
@@ -66,6 +66,8 @@ class Frozen:
             raw = stream.read(MAX_DOC+1)
         unchanged(path, before)
         check(len(raw) == before.st_size, "short cron read")
+        if text:
+            return raw.decode("utf8")
         value = strict_json(raw.decode("utf8"))
         check(isinstance(value, dict), "invalid cron document")
         return value
@@ -82,17 +84,21 @@ class Frozen:
             yield f, key
         unchanged(folder, before)
 
-    def owner(self, root):
+    def owner(self, root, *, projection=None):
         check(root.resolve(strict=True) == root and optional(root, True), "missing data volume")
         counts = self.counts
         if optional(root/"cron.yaml"):
             counts["definitions"] += 1
+            if projection is not None:
+                projection["yaml"] = self.read(root/"cron.yaml", text=True)
         folder = root/"cron"
         before = optional(folder, True)
         if before is None:
             return
         check(optional(folder/"occurrences.json") is None, "unsupported legacy cron index")
         watermarks = self.read(folder/"last-run.json", missing=True)
+        if projection is not None:
+            projection["lastRun"] = watermarks
         for job, minute in watermarks.items():
             delivery(job, minute)
         active, settled = set(), set()
@@ -110,6 +116,8 @@ class Frozen:
                     continue
                 check(state in (*TERMINAL, "needs_confirmation"), "incomplete settled receipt")
                 counts["settled"] += 1
+                if projection is not None:
+                    projection["settled"].append([key, record["schedule"], state])
                 if state == "needs_confirmation":
                     counts["needsConfirmation"] += 1
                 if watermarks.get(job, -1) < minute:
