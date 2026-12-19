@@ -13,6 +13,8 @@ import tempfile
 import unittest
 
 REPO = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(REPO / "scripts/lib"))
+from masterReleaseLibSource import read_master_release_lib_source
 HELPER = "scripts/v5-selfhost-host-log-policy.py"
 FILES = (HELPER, "deploy/v5-selfhost/host-log-policy.json",
          "deploy/v5-selfhost/logrotate.d/openclaude-v5-selfhost",
@@ -257,7 +259,7 @@ class HostLogPolicyTest(unittest.TestCase):
         self.generation(self.bundle, 78)
 
     def test_new_marker_refuses_missing_policy_before_writing_complete(self):
-        source = (REPO / "scripts/v5-selfhost-master-release-lib.sh").read_text()
+        source = read_master_release_lib_source(REPO)
         import re
         marker = re.search(r"^write_strong_release_marker_local\(\) \{[\s\S]*?^\}", source, re.M).group(0)
         # This is a new model-policy-capable artifact. Keep that separate bundle

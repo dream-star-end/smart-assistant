@@ -25,7 +25,7 @@ function fixture(t) {
   const env = { PATH: process.env.PATH, HOME: dir, TMPDIR: dir, LC_ALL: "C.UTF-8", GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1" };
   const git = (...args) => execFileSync("git", ["-C", repo, ...args], { env, encoding: "utf8" }).trim();
   const put = (path, text) => { mkdirSync(dirname(join(repo, path)), { recursive: true }); writeFileSync(join(repo, path), text); };
-  for (const path of ["scripts/deploy-v5-selfhost.sh", "scripts/lib/deploy-selfhost/01-preflight-and-bootstrap.sh", "scripts/lib/deploy-selfhost/02-egress-and-runtime-bg.sh", "scripts/lib/deploy-selfhost/03-cutover-and-recovery.sh", "scripts/v5-selfhost-master-release-lib.sh", "scripts/v5-runtime-release-lib.sh", "scripts/lib/v5-selfhost-runtime-build.sh", "scripts/lib/v5-selfhost-prewarm.sh", "scripts/lib/assert-flavor.sh", "packages/commercial/agent-sandbox/runtime-src-excludes.txt"]) {
+  for (const path of ["scripts/deploy-v5-selfhost.sh", "scripts/lib/deploy-selfhost/01-preflight-and-bootstrap.sh", "scripts/lib/deploy-selfhost/02-egress-and-runtime-bg.sh", "scripts/lib/deploy-selfhost/03-cutover-and-recovery.sh", "scripts/v5-selfhost-master-release-lib.sh", "scripts/lib/master-release/01-staging-and-artifact.sh", "scripts/lib/master-release/02-preflight-and-frontend.sh", "scripts/lib/master-release/03-cutover-and-migrations.sh", "scripts/v5-runtime-release-lib.sh", "scripts/lib/v5-selfhost-runtime-build.sh", "scripts/lib/v5-selfhost-prewarm.sh", "scripts/lib/assert-flavor.sh", "packages/commercial/agent-sandbox/runtime-src-excludes.txt"]) {
     put(path, readFileSync(join(root, path)));
   }
   put("packages/web-react/src/marker", "pinned-A");
@@ -345,6 +345,15 @@ test("disk/inode measurements fail closed and recipes cannot warm a different dr
     if prewarm_budget_ok 0 999999999999 "$T"; then exit 1; fi
     if prewarm_budget_ok 0 0 "$T/missing"; then exit 1; fi
     prewarm_recipe_matches "$SHA"
+    for mod in scripts/lib/master-release/01-staging-and-artifact.sh \
+      scripts/lib/master-release/02-preflight-and-frontend.sh \
+      scripts/lib/master-release/03-cutover-and-migrations.sh; do
+      cp "$REPO_ROOT/$mod" "$T/orig.sh"
+      echo changed >>"$REPO_ROOT/$mod"
+      if prewarm_recipe_matches "$SHA"; then exit 1; fi
+      mv "$T/orig.sh" "$REPO_ROOT/$mod"
+      prewarm_recipe_matches "$SHA"
+    done
     echo changed >>"$REPO_ROOT/scripts/lib/v5-selfhost-prewarm.sh"
     if prewarm_recipe_matches "$SHA"; then exit 1; fi
   `));

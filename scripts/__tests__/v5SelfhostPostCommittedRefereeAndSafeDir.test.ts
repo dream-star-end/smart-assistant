@@ -36,6 +36,7 @@ import { fileURLToPath } from 'node:url'
 
 const REPO_ROOT = join(dirname(fileURLToPath(import.meta.url)), '..', '..')
 import { readDeploySelfhostSourceSync } from '../lib/deploySelfhostSource.ts'
+import { readMasterReleaseLibSourceSync } from '../lib/masterReleaseLibSource.ts'
 const DEPLOY_SCRIPT = join(REPO_ROOT, 'scripts/deploy-v5-selfhost.sh')
 const MASTER_LIB = join(REPO_ROOT, 'scripts/v5-selfhost-master-release-lib.sh')
 const PREPARE_LIB = join(REPO_ROOT, 'scripts/lib/v5-selfhost-prepare.sh')
@@ -603,12 +604,12 @@ describe('OCV5-918 Fix #1 + Blocker #2: post-committed sync-referee & concurrenc
 
 describe("OCV5-918 Fix #5 + Blocker #3: zero bare 'git -C' & real GIT_TEST_ASSUME_DIFFERENT_OWNER=1", () => {
   test("static check: zero bare 'git -C' across deploy-v5-selfhost.sh, v5-selfhost-master-release-lib.sh, and sync-referee.sh", () => {
-    for (const [label, filePath, expectedSafeCount] of [
-      ['scripts/deploy-v5-selfhost.sh', DEPLOY_SCRIPT, 4],
-      ['scripts/v5-selfhost-master-release-lib.sh', MASTER_LIB, 11],
-      ['scripts/harness-gate/sync-referee.sh', SYNC_REFEREE_SRC, 3],
+    for (const [label, src, expectedSafeCount] of [
+      ['scripts/deploy-v5-selfhost.sh', readDeploySelfhostSourceSync(REPO_ROOT), 4],
+      ['scripts/v5-selfhost-master-release-lib.sh', readMasterReleaseLibSourceSync(REPO_ROOT), 11],
+      ['scripts/harness-gate/sync-referee.sh', readFileSync(SYNC_REFEREE_SRC, 'utf8'), 3],
     ] as const) {
-      const lines = readFileSync(filePath, 'utf8').split('\n')
+      const lines = src.split('\n')
       const bareGitC: string[] = []
       const safeGitC: string[] = []
       for (let i = 0; i < lines.length; i++) {

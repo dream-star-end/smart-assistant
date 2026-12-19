@@ -28,6 +28,7 @@ const LEASE_LIB = join(REPO_ROOT, 'scripts/v5-lease-lib.sh')
 const LEASE_WORKER = join(REPO_ROOT, 'scripts/v5-lease-worker.sh')
 const RECEIPTS_LIB = join(REPO_ROOT, 'scripts/lib/v5-selfhost-gate-receipts.sh')
 import { readDeploySelfhostSourceSync } from '../lib/deploySelfhostSource.ts'
+import { readMasterReleaseLibSourceSync } from '../lib/masterReleaseLibSource.ts'
 const DEPLOY_SCRIPT = join(REPO_ROOT, 'scripts/deploy-v5-selfhost.sh')
 
 const q = (s: string) => `'${s.replaceAll("'", "'\\''")}'`
@@ -582,10 +583,7 @@ describe('4. Fast Lane deterministic smoke (skips external LLM canary) & Full La
 
     const deploySrc = readDeploySelfhostSourceSync(REPO_ROOT)
     const lanePolicySrc = readFileSync(LANE_POLICY_LIB, 'utf8')
-    const masterSrc = readFileSync(
-      join(REPO_ROOT, 'scripts/v5-selfhost-master-release-lib.sh'),
-      'utf8',
-    )
+    const masterSrc = readMasterReleaseLibSourceSync(REPO_ROOT)
     const smokePrelude = [
       `V5_PORT=${port}`,
       'V5_EGRESS_BIND=127.0.0.1',

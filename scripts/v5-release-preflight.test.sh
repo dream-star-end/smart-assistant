@@ -11,6 +11,9 @@ PASS=0; FAIL=0
 ok()  { PASS=$((PASS + 1)); echo "ok   - $1"; }
 bad() { FAIL=$((FAIL + 1)); echo "FAIL - $1"; }
 T="$(mktemp -d)"; trap 'rm -rf "$T"' EXIT
+source "$ROOT/scripts/lib/master-release-source.sh"
+master_release_lib_expand_source "$MASTER" >"$T/master-expanded.sh"
+MASTER="$T/master-expanded.sh"
 
 # shellcheck source=scripts/lib/v5-release-preflight.sh
 source "$LIB"

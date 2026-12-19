@@ -6,8 +6,10 @@ import { join } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 
+import { readMasterReleaseLibSourceSync } from '../lib/masterReleaseLibSource.mjs';
+
 const root = fileURLToPath(new URL('../../', import.meta.url));
-const lib = readFileSync(join(root, 'scripts/v5-selfhost-master-release-lib.sh'), 'utf8');
+const lib = readMasterReleaseLibSourceSync(root);
 const serialGateIds = ['box-success-recovery', 'box-continuation', 'box-incident-proofs', 'box-longtask',
   'master-incident-proofs', 'ccb-mcp', 'codex-late-stop'].map((id) => `C.${id}`);
 const isSerialGate = (id) => serialGateIds.includes(id);

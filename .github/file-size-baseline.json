@@ -8,9 +8,6 @@
   "yellowZoneFiles": {
     "packages/gateway/box-gpt-web-mod/chatgptWebCore.mjs": 2999,
     "packages/web-react/browser-tests/baselines/87d4554-MessageRenderer.tsx": 2156,
-    "scripts/check-v5-box-incident-proofs.ts": 2728,
-    "scripts/check-v5-tutorials.ts": 2296,
-    "scripts/v5-selfhost-master-release-lib.sh": 2553,
     "scripts/v5-selfhost-watch.sh": 2213
   },
   "orangeZoneLimit": 800,
@@ -193,7 +190,7 @@
     "packages/web-react/src/admin/pages/remotePools/index.tsx": 810,
     "packages/web-react/src/admin/pages/selfheal/index.tsx": 1220,
     "packages/web-react/src/components/AuthGate.tsx": 944,
-    "packages/web-react/src/components/CommandPalette.tsx": 1060,
+    "packages/web-react/src/components/CommandPalette.tsx": 1043,
     "packages/web-react/src/components/ContainerWebPreview.tsx": 1858,
     "packages/web-react/src/components/ImageAnnotationEditor.tsx": 1087,
     "packages/web-react/src/components/InspectorPanel.tsx": 1083,

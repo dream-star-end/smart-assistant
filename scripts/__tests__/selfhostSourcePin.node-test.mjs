@@ -8,7 +8,8 @@ import {test} from 'node:test';
 // Never source deploy top-level: only extracted production functions run.
 const root=process.env.OC_SOURCE_PIN_TEST_ROOT||fileURLToPath(new URL('../../',import.meta.url));
 import { readDeploySelfhostSourceSync } from '../lib/deploySelfhostSource.mjs';
-const d=readDeploySelfhostSourceSync(root),m=readFileSync(join(root,'scripts/v5-selfhost-master-release-lib.sh'),'utf8');
+import { readMasterReleaseLibSourceSync } from '../lib/masterReleaseLibSource.mjs';
+const d=readDeploySelfhostSourceSync(root),m=readMasterReleaseLibSourceSync(root);
 function fn(s,n){const match=s.match(new RegExp('^'+n+'\\(\\) \\{[^\\n]*\\n[\\s\\S]*?^\\}','m'));assert.ok(match,n);return match[0];}
 const q=s=>"'"+String(s).replaceAll("'","'\\''")+"'";
 function fixture(t){

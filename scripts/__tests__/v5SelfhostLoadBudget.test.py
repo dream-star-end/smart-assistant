@@ -16,6 +16,8 @@ import unittest
 from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "scripts/lib"))
+from masterReleaseLibSource import read_master_release_lib_source
 HELPER = ROOT / "scripts/lib/v5-selfhost-load-budget.py"
 SHELL = ROOT / "scripts/lib/v5-selfhost-load-budget.sh"
 spec = importlib.util.spec_from_file_location("selfhost_load_budget", HELPER)
@@ -138,7 +140,7 @@ class Fixture(unittest.TestCase):
             self.read(path)
 
     def test_shell_fallback_and_raw_scaling(self):
-        lib = (ROOT / "scripts/v5-selfhost-master-release-lib.sh").read_text()
+        lib = read_master_release_lib_source(ROOT)
         function = lambda name: re.search(r"^" + name + r"\(\) \{[^\n]*\n[\s\S]*?^\}", lib, re.M)[0]
         load = self.dir / "loadavg"
         load.write_text("12.00 0 0 1/1 1\n")
@@ -246,7 +248,7 @@ class Integration(unittest.TestCase):
             root.stdout.close()
 
     def test_production_wiring_starts_before_work_and_cleans_up_after_drain(self):
-        lib = (ROOT / "scripts/v5-selfhost-master-release-lib.sh").read_text()
+        lib = read_master_release_lib_source(ROOT)
         build = re.search(r"^build_master_release\(\) \{[^\n]*\n[\s\S]*?^\}", lib, re.M)[0]
         self.assertLess(build.index("[dry-run]"), build.index("master_gate_load_budget_start"))
         self.assertLess(build.index("master_gate_load_budget_start"), build.index("master_gate_wait_host_idle admission"))

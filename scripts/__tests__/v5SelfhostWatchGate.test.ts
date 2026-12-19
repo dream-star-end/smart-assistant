@@ -5,6 +5,7 @@ import { existsSync, readFileSync } from 'node:fs'
 import path from 'node:path'
 import { describe, test } from 'node:test'
 import { fileURLToPath } from 'node:url'
+import { readMasterReleaseLibSourceSync } from '../lib/masterReleaseLibSource.ts'
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..')
 const runner = path.join(root, 'scripts/v5-selfhost-watch-gate.sh')
@@ -45,7 +46,7 @@ describe('selfhost watch gate list', () => {
   })
 
   test('the train runs the runner and keeps no list of its own', () => {
-    const lib = readFileSync(path.join(root, 'scripts/v5-selfhost-master-release-lib.sh'), 'utf8')
+    const lib = readMasterReleaseLibSourceSync(root)
     assert.match(
       lib,
       /bash scripts\/v5-selfhost-watch-gate\.sh \\\n\s+--log-dir "\$MASTER_GATE_TMPDIR\/watch-gate"/,

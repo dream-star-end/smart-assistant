@@ -5,9 +5,10 @@ import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
+import { readMasterReleaseLibSourceSync } from '../lib/masterReleaseLibSource.ts'
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..')
-const lib = readFileSync(path.join(root, 'scripts/v5-selfhost-master-release-lib.sh'), 'utf8')
+const lib = readMasterReleaseLibSourceSync(root)
 const fn = lib.match(/^cutover_wait_for_user_idle\(\) \{[\s\S]*?\n\}/m)?.[0]
 assert.ok(fn)
 

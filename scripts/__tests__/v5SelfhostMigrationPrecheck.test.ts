@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { afterEach, beforeEach, describe, test } from 'node:test'
 import { fileURLToPath } from 'node:url'
+import { readMasterReleaseLibSourceSync } from '../lib/masterReleaseLibSource.ts'
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..')
 let repo: string
@@ -128,7 +129,7 @@ describe('v5-selfhost-migration-precheck.sh', () => {
 
 describe('one breaking-DDL detector for train and PR', () => {
   test('the release lib sources the shared detector and defines none of its own', () => {
-    const lib = readFileSync(path.join(root, 'scripts/v5-selfhost-master-release-lib.sh'), 'utf8')
+    const lib = readMasterReleaseLibSourceSync(root)
     assert.match(lib, /source "\$\(dirname "\$\{BASH_SOURCE\[0\]\}"\)\/lib\/v5-migration-ddl\.sh"/)
     assert.equal(lib.includes('sql_file_has_breaking_ddl() {'), false)
     const shared = readFileSync(path.join(root, 'scripts/lib/v5-migration-ddl.sh'), 'utf8')

@@ -5,11 +5,12 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { describe, test } from "node:test";
 import { fileURLToPath } from "node:url";
+import { readMasterReleaseLibSourceSync } from "../lib/masterReleaseLibSource.ts";
 import { createProofTsxCache } from "../lib/proofTsxCache.js";
 
 // OCV5-357: release gates in staging must not share (or grow) the global tsx compile cache.
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
-const lib = readFileSync(path.join(root, "scripts/v5-selfhost-master-release-lib.sh"), "utf8");
+const lib = readMasterReleaseLibSourceSync(root);
 
 function fn(name: string): string {
   const m = lib.match(new RegExp(`^${name}\\(\\) \\{[^\\n]*\\n[\\s\\S]*?^\\}`, "m"));

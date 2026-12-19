@@ -14,9 +14,10 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, test } from 'node:test'
 import { fileURLToPath } from 'node:url'
+import { readMasterReleaseLibSourceSync } from '../lib/masterReleaseLibSource.ts'
 
 const ROOT = fileURLToPath(new URL('../../', import.meta.url))
-const MASTER_LIB = readFileSync(join(ROOT, 'scripts/v5-selfhost-master-release-lib.sh'), 'utf8')
+const MASTER_LIB = readMasterReleaseLibSourceSync(ROOT)
 const P0_WEB_LIB = readFileSync(join(ROOT, 'scripts/v5-selfhost-p0-web-lib.sh'), 'utf8')
 const TRAIN_GUARDS = join(ROOT, 'scripts/lib/v5-selfhost-train-guards.sh')
 const LANE_POLICY = join(ROOT, 'scripts/lib/v5-selfhost-lane-policy.sh')

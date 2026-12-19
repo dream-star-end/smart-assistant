@@ -336,6 +336,7 @@ export function sourceTreeHash(): string {
       "scripts/generate-v5-tutorial-media.ts",
       "scripts/lib/tutorial-media",
       "scripts/check-v5-tutorials.ts",
+      "scripts/lib/v5-tutorials",
     ],
     { cwd: ROOT },
   );

@@ -25,7 +25,12 @@ ROOT = PREPARED.ROOT
 
 
 def functions(path, names):
-    source = PREPARED.read_deploy_selfhost_source(ROOT) if path == 'scripts/deploy-v5-selfhost.sh' else (ROOT / path).read_text()
+    if path == 'scripts/deploy-v5-selfhost.sh':
+        source = PREPARED.read_deploy_selfhost_source(ROOT)
+    elif path == 'scripts/v5-selfhost-master-release-lib.sh':
+        source = PREPARED.read_master_release_lib_source(ROOT)
+    else:
+        source = (ROOT / path).read_text()
     # A tsx selfcheck contains a column-zero JS brace inside its quoted program;
     # shell function boundaries additionally have a blank line (or EOF).
     return '\n'.join(re.search(r'^' + name + r'\(\) \{.*?^\}(?=\n(?:\n|$))', source,

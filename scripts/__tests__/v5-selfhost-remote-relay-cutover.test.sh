@@ -25,6 +25,10 @@ for f in \
   scripts/lib/deploy-selfhost/01-preflight-and-bootstrap.sh \
   scripts/lib/deploy-selfhost/02-egress-and-runtime-bg.sh \
   scripts/lib/deploy-selfhost/03-cutover-and-recovery.sh \
+  scripts/v5-selfhost-master-release-lib.sh \
+  scripts/lib/master-release/01-staging-and-artifact.sh \
+  scripts/lib/master-release/02-preflight-and-frontend.sh \
+  scripts/lib/master-release/03-cutover-and-migrations.sh \
   scripts/v5-selfhost-dual-slot-lib.sh \
   scripts/v5-selfhost-remote-relay-lib.sh \
   scripts/v5-selfhost-slot-exec.sh \
