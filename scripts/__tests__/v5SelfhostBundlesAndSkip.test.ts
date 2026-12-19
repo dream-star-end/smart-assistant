@@ -18,6 +18,7 @@ import {
   mkdtempSync,
   readFileSync,
   readdirSync,
+  realpathSync,
   rmSync,
   symlinkSync,
   utimesSync,
@@ -725,6 +726,41 @@ describe('v5-release-gc.sh protects remote-relay@A and @B cwd', () => {
   })
 })
 describe('findUnsafeDynamicImports & seedDeclarationLoader plain-Node bundle contract', () => {
+  test('keeps ASCII identifier boundaries and line numbers in both scanners', () => {
+    const letters = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_$'
+    for (const ch of letters) {
+      const code = `a${ch}import(x); import.meta.url${ch}`
+      assert.deepEqual(findUnsafeDynamicImports(code), [])
+      assert.equal(rewriteImportMetaUrl(code, 'packages/example.ts'), code)
+    }
+    const hits = findUnsafeDynamicImports('n123_$; 42.05;\n/* first\nsecond */\nimport(x)')
+    assert.deepEqual(hits, [{ line: 4, expression: 'x', reason: 'non-literal-dynamic-import' }])
+  })
+
+  test('a syntax failure blocks publication even when the import scan passes', async () => {
+    const stage = createMiniStageFixture('v5-bundle-bad-syntax-')
+    // Corrupt just one emitted file after real esbuild succeeds. This must
+    // fail in node --check, not in the parser that compiled the input.
+    const link = path.join(stage, 'node_modules/esbuild')
+    const real = realpathSync(link)
+    rmSync(link)
+    mkdirSync(link)
+    writeFileSync(
+      path.join(link, 'index.js'),
+      `const esbuild = require(${JSON.stringify(real)})
+       exports.build = async options => {
+         const result = await esbuild.build(options)
+         if (options.outfile.endsWith('egress.mjs')) {
+           require('node:fs').appendFileSync(options.outfile, '\\nconst broken = ;\\n')
+         }
+         return result
+       }`,
+    )
+    await assert.rejects(buildSelfhostBundles(stage, { quiet: true }), /node --check failed for .*egress\.mjs/)
+    assert.equal(existsSync(path.join(stage, '.egress-hash')), false)
+    assert.equal(existsSync(path.join(stage, '.remote-relay-hash')), false)
+  })
+
   test('allows static non-ts literals, ignores comments/strings/regex/templates/methods, rejects non-literal & .ts imports', () => {
     const safeSample = [
       'const a = await import("node:fs/promises")',
