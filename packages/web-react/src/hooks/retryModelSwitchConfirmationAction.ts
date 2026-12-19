@@ -174,8 +174,8 @@ export async function retryModelSwitchConfirmationAction(
     const exact = await loadExactOrToast(userRow);
     if (!exact) return;
     if (exact._routing?.effortLevel === "persistent") {
-      // The deferred row supplied a budget after hydration. Only exact retry
-      // preserves it; the generic composer send would use today's preference.
+      // One-turn persistent effort lives on the deferred routing snapshot. Only
+      // exact retry preserves it; generic composer send uses saved preferences.
       await retrySend(userRow);
       return;
     }

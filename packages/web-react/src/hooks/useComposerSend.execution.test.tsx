@@ -119,14 +119,13 @@ test("Ultra selection stays local to eligible chat, never expands preheat, accou
   expect(astra.supported_efforts).toEqual(["max"]);
 });
 
-test("bounded Persistent overrides a saved Ultra only for this submission, before queueing", async () => {
+test("Persistent overrides a saved Ultra only for this submission, before queueing", async () => {
   const id = "web1368";
   const model = "gpt-6.3-astra";
   const noop = () => {};
   const auth = createMemoryAuthSession(noop, "fixture");
-  const send = vi.fn(async () => true);
+  const send = vi.fn(async (_payload: Record<string, unknown>) => true);
   const toast = vi.fn();
-  const limits = { minutes: 15, tokens: 100_000 };
   const fixture = {
     activeId: id, draftSessionId: id, user: { id: "u" }, auth, authRef: { current: auth },
     agent: { id: "main" }, demo: false, modelId: model, models: [{ id: model, engine: "codex", supported_efforts: ["max"] }],
@@ -141,15 +140,15 @@ test("bounded Persistent overrides a saved Ultra only for this submission, befor
     setSessions: noop, setChatError: noop, setCollabUi: noop, setCollabSaveError: noop, toast,
   } as unknown as ComposerSendInput;
   const hook = renderHook((p: ComposerSendInput) => useComposerSend(p), { initialProps: fixture });
-  const execute = (budget = limits) =>
-    hook.result.current.send("task", undefined, undefined, undefined, undefined, undefined, undefined, budget);
+  const execute = () =>
+    hook.result.current.send("task", undefined, undefined, undefined, undefined, undefined, undefined, true);
   try {
     expect(await execute()).toBe(true);
-    expect(send).toHaveBeenCalledWith(expect.objectContaining({ effortLevel: "persistent", persistentLimits: limits, model }));
+    expect(send).toHaveBeenCalledWith(expect.objectContaining({ effortLevel: "persistent", model }));
+    expect(send.mock.calls[0]?.[0]).not.toHaveProperty("persistentLimits");
     expect(await hook.result.current.send("follow-up")).toBe(true);
     expect(send).toHaveBeenLastCalledWith(expect.objectContaining({ effortLevel: "ultra" }));
     expect(send).not.toHaveBeenLastCalledWith(expect.objectContaining({ persistentLimits: expect.anything() }));
-    expect(await execute({ ...limits, tokens: 0 })).toBe(false);
     for (const extra of [
       { publicCfg: null }, { publicCfg: { ...fixture.publicCfg!, featureCodexPersistent: false } },
       { serviceTier: "fast" as const }, { assistantMode: true }, { modelId: "gpt-6.2-sol" },
@@ -162,7 +161,7 @@ test("bounded Persistent overrides a saved Ultra only for this submission, befor
   } finally { hook.unmount(); }
 });
 
-test("only local Astra variants are eligible; exact retry keeps the original cap", async () => {
+test("only local Astra variants are eligible; replayEffort preserves persistent without limits", async () => {
   const { canRunPersistent, replayEffort } = await import("../lib/persistentTurn");
   const model = { id: "gpt-6.3-astra", engine: "codex" as const };
   for (const id of [model.id, `${model.id}-400k`, `${model.id}-1m`]) {
@@ -172,9 +171,7 @@ test("only local Astra variants are eligible; exact retry keeps the original cap
     { id: `${model.id}-remote` }, { placement: "remote_pool" as const }, { degraded: true },
     { id: "gpt-6.2-sol" }, { engine: "ccb" as const },
   ]) expect(canRunPersistent({ ...model, ...other }, "solo")).toBe(false);
-  const limits = { minutes: 15, tokens: 100_000 };
-  const routing = { effortLevel: "persistent", persistentLimits: limits };
-  expect(replayEffort(routing)).toEqual(routing);
-  expect(replayEffort({ effortLevel: "persistent" }).persistentLimits).toBeUndefined();
-  expect(replayEffort({ ...routing, effortLevel: "high" })).toEqual({ effortLevel: "high" });
+  expect(replayEffort({ effortLevel: "persistent" })).toEqual({ effortLevel: "persistent" });
+  expect("persistentLimits" in replayEffort({ effortLevel: "persistent" })).toBe(false);
+  expect(replayEffort({ effortLevel: "high" })).toEqual({ effortLevel: "high" });
 });

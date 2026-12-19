@@ -30,7 +30,7 @@ export type {
 
 export const ADMISSION_RESTART_UNEXECUTED = 'admission_restart_unexecuted'
 const REQUEST_FIELDS = [
-  'type', 'idempotencyKey', 'channel', 'peer', 'agentId', 'replyToId', 'effortLevel', 'persistentLimits',
+  'type', 'idempotencyKey', 'channel', 'peer', 'agentId', 'replyToId', 'effortLevel',
   'model', 'modelSwitchId', 'contextTier', 'serviceTier', 'teamMode', 'swarmMode', 'swarmAllowCrossFamily', 'collabMode',
   'advisorModel', 'collabConfigVersion', 'expertTeam', 'roundtableHandoff', 'conversationMode', 'clientMessageId', 'ts',
 ] as const
@@ -148,8 +148,8 @@ export async function recoverAdmissionAfterRestart(pool: Pool, dispatchId: strin
         AND (root_client_message_id=$3 OR (root_client_message_id IS NULL AND created_at >= $4)) LIMIT 1`,
       [row.userId.toString(), row.sessionId, next.root, row.admittedAt],
     )
-    // A Persistent authorization is bound to the original request, not to a
-    // new automatic recovery id. Still complete no-execution compensation.
+    // Persistent is an explicit one-shot turn bound to the original request,
+    // not to a new automatic recovery id. Still complete no-execution compensation.
     const oneShot = request.effortLevel === 'persistent' || request.persistentLimits !== undefined
     if (!oneShot && !stopped.rowCount && next.attempt <= AUTOMATIC_TURN_RETRY_LIMIT) {
       const identity = turnRecoveryAttemptIdentity(row.sessionId, next.root, next.attempt)

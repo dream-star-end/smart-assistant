@@ -1,16 +1,14 @@
-import { DEFAULT_PERSISTENT_LIMITS, type PersistentLimits } from "@openclaude/protocol/browser";
 import { createContext, useContext, useEffect, useState, type ReactNode } from "react";
 import type { ToastFn } from "../ui/Toast";
 
 const COMMAND = /^\/persistent(?:\s+|$)/i;
 const UNAVAILABLE = "持续模式仅支持个人版云端容器的本地 Astra、标准速度和非顾问对话。未发送。";
 
-type Selection = { owner: string; model: string; active: boolean; limits: PersistentLimits };
+type Selection = { owner: string; model: string; active: boolean };
 type Control = {
   active: boolean;
   stale: boolean;
-  limits: PersistentLimits;
-  select: (active: boolean, limits?: PersistentLimits) => void;
+  select: (active: boolean) => void;
 };
 const PersistentContext = createContext<Control | null>(null);
 export const usePersistentControl = () => useContext(PersistentContext);
@@ -23,9 +21,8 @@ export function usePersistentTurn(owner: string, model: string, available: boole
   useEffect(() => { set(prev => prev?.owner === owner ? prev : undefined); }, [owner]);
   const active = selected?.active === true;
   const stale = active && (!available || selected?.model !== model);
-  const limits = selected?.limits ?? DEFAULT_PERSISTENT_LIMITS;
-  const select = (next: boolean, budget = limits) => set({ owner, model, active: next, limits: budget });
-  const control = available || active ? { active, stale, limits, select } : null;
+  const select = (next: boolean) => set({ owner, model, active: next });
+  const control = available || active ? { active, stale, select } : null;
 
   function prepare(text: string, goal: boolean, hasMedia: boolean, clear: () => void) {
     const slash = COMMAND.test(text);
@@ -43,10 +40,10 @@ export function usePersistentTurn(owner: string, model: string, available: boole
     if (!task && !hasMedia) {
       select(true);
       clear();
-      toast("已开启下一条消息的持续模式，可能消耗较多额度。可在模型菜单调整预算。", "info");
+      toast("已开启下一条消息的持续模式，无时长和额度上限，按实际用量结算，可随时停止。", "info");
       return;
     }
-    return { text: task, limits };
+    return { text: task, persistent: true as const };
   }
 
   return {

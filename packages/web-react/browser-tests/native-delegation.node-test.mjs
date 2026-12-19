@@ -156,8 +156,8 @@ test("native task replay at 390 and 1280: two slots, no duplicate controls or in
       await persistent.click({ timeout: 5000 });
       assert.equal(await persistent.getAttribute("aria-pressed"), "true");
       assert.equal(await page.locator('[data-effort="max"]').count(), 0);
-      await page.getByLabel("最长用时").selectOption("15");
-      await page.getByLabel("Token 预算").selectOption("100000");
+      assert.equal(await page.getByLabel("最长用时").count(), 0);
+      assert.equal(await page.getByLabel("Token 预算").count(), 0);
       assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
       await page.keyboard.press("Escape");
       await persistent.waitFor({ state: "detached", timeout: 5000 });
@@ -166,7 +166,7 @@ test("native task replay at 390 and 1280: two slots, no duplicate controls or in
       const send = page.getByRole("button", { name: "发送", exact: true });
       await draft.fill("first");
       await send.click();
-      assert.equal(await page.locator("output").innerText(), "first:15/100000");
+      assert.equal(await page.locator("output").innerText(), "first:persistent");
       await draft.fill("followup");
       await send.click();
       assert.equal(await page.locator("output").innerText(), "followup:normal");

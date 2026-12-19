@@ -156,7 +156,7 @@ export function isCodexLocalPersistentModel(model: unknown): model is CodexEngin
     ACTIVE_CODEX_ENGINE_MODEL_IDS.includes(model)
 }
 
-export const CODEX_PERSISTENT_CAPABILITY = 'codex-persistent-v1'
+export const CODEX_PERSISTENT_CAPABILITY = 'codex-persistent-v2'
 
 export const RETIRED_CODEX_ENGINE_MODEL_IDS = RETIRED_CODEX_COMPAT_MODELS.map((m) => m.id)
 export const CODEX_ENGINE_MODEL_IDS = [...ACTIVE_CODEX_ENGINE_MODEL_IDS, ...RETIRED_CODEX_ENGINE_MODEL_IDS] as const

@@ -518,9 +518,10 @@ function assertRequestedExecution(value: unknown, agentId: string): void {
   ) {
     invalidResponse('requestedExecution.effortLevel invalid')
   }
-  if (execution.effortLevel === 'persistent'
-    ? !parsePersistentLimits(execution.persistentLimits)
-    : execution.persistentLimits !== undefined) invalidResponse('requestedExecution.persistentLimits invalid')
+  if (execution.persistentLimits !== undefined &&
+    (execution.effortLevel !== 'persistent' || !parsePersistentLimits(execution.persistentLimits))) {
+    invalidResponse('requestedExecution.persistentLimits invalid')
+  }
   if (execution.teamMode !== undefined && typeof execution.teamMode !== 'boolean') {
     invalidResponse('requestedExecution.teamMode invalid')
   }

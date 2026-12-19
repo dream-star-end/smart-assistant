@@ -635,14 +635,14 @@ describe('OCV5-1347 — Codex context-tier runtime capability guard (legacy !aut
   })
 })
 
-describe('OCV5-1368 — one-turn Persistent admission', () => {
+describe('OCV5-1368 / OCV5-1396 — one-turn Persistent admission without limits', () => {
   const limits = { minutes: 37, tokens: 284_000 }
   const frame = {
     ...JSON.parse(inboundFrame('gpt-6.3-astra', 'cm-persistent')),
-    effortLevel: 'persistent', persistentLimits: limits, collabMode: 'solo',
+    effortLevel: 'persistent', collabMode: 'solo',
   }
 
-  test('unsupported deployment, old gateway, invalid budget and incompatible modes fail before acquiring a route', async () => {
+  test('unsupported deployment, old gateway, invalid persistentLimits and incompatible modes fail before acquiring a route', async () => {
     for (const persistentEnabled of [false, true]) {
       const rig = await startGuardRig({ authorityOn: true, persistentEnabled, attestMode: persistentEnabled ? 'old-container' : 'new-container' })
       try {
@@ -666,13 +666,15 @@ describe('OCV5-1368 — one-turn Persistent admission', () => {
       ws.send(Buffer.from(JSON.stringify(frame)), { binary: true })
       assert.equal((await frames.next()).code, 'INVALID_REQUEST')
       for (const invalid of [
-        { persistentLimits: undefined }, { persistentLimits: { ...limits, minutes: 0 } },
-        { effortLevel: 'max' }, { model: 'gpt-6.2-sol' }, { model: 'gpt-6.3-astra-remote' },
+        { persistentLimits: null }, { persistentLimits: { ...limits, minutes: 0 } },
+        { effortLevel: 'max', persistentLimits: limits }, { model: 'gpt-6.2-sol' }, { model: 'gpt-6.3-astra-remote' },
         { collabMode: 'advisor' }, { conversationMode: 'plan' }, { serviceTier: 'fast' },
         { content: { text: 'replay', recovery: { automatic: true } } },
       ]) {
         ws.send(JSON.stringify({ ...frame, ...invalid }))
-        assert.equal((await frames.next()).code, 'INVALID_REQUEST', JSON.stringify(invalid))
+        const errFrame = await frames.next()
+        assert.equal(errFrame.code, 'INVALID_REQUEST', JSON.stringify(invalid))
+        assert.ok(!String(errFrame.message ?? '').includes('预算'), String(errFrame.message))
       }
       assert.equal(rig.acquireCalls(), 0)
       assert.ok(!rig.containerSeen.some((s) => s.includes('cm-persistent')))
@@ -682,19 +684,23 @@ describe('OCV5-1368 — one-turn Persistent admission', () => {
     }
   })
 
-  test('eligible local Astra variants preserve the budget through signing without changing the service tier', async () => {
+  test('eligible local Astra variants pass without limits and strip valid legacy persistentLimits', async () => {
     const rig = await startGuardRig({ authorityOn: true, persistentEnabled: true, attestMode: 'new-container' })
     try {
-      for (const [model, collabMode] of [['gpt-6.3-astra', 'solo'], [CODEX_ASTRA_400K_ID, 'team'], ['gpt-6.3-astra-1m', 'swarm']] as const) {
+      for (const [model, collabMode, extra] of [
+        ['gpt-6.3-astra', 'solo', {}],
+        [CODEX_ASTRA_400K_ID, 'team', {}],
+        ['gpt-6.3-astra-1m', 'swarm', { persistentLimits: limits }],
+      ] as const) {
         const ws = await openClient(rig.port)
         const clientMessageId = `cm-persistent-${collabMode}`
-        ws.send(JSON.stringify({ ...frame, model, clientMessageId, collabMode }))
+        ws.send(JSON.stringify({ ...frame, ...extra, model, clientMessageId, collabMode }))
         await waitFor(() => rig.containerSeen.some((s) => s.includes(clientMessageId)))
         const forwarded = JSON.parse(rig.containerSeen.find((s) => s.includes(clientMessageId))!)
         const verified = verifyAuthority(forwarded[MODEL_AUTHORITY_FIELD].authority, rig.signer.publicKeyring(), Date.now())
         assert.equal(verified.canonicalModel, model)
         assert.equal(forwarded.effortLevel, 'persistent')
-        assert.deepEqual(forwarded.persistentLimits, limits)
+        assert.equal(forwarded.persistentLimits, undefined)
         assert.equal(forwarded.serviceTier, undefined)
         ws.close()
       }

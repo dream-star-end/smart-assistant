@@ -4,7 +4,7 @@ import type { spawn } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import { EventEmitter } from 'node:events'
 import { afterEach, beforeEach, test } from 'node:test'
-import { DEFAULT_PERSISTENT_LIMITS, type GoalStateSnapshot } from '@openclaude/protocol'
+import type { GoalStateSnapshot } from '@openclaude/protocol'
 import { registerAssistantOrchestratorChecker } from '../engine/assistantOrchestratorHook.js'
 import { __setCodexAppServerSpawnForTests, CodexAppServerRunner } from '../engine/codexAppServerRunner.js'
 import { buildTurnStartParams, type CodexTurnExecutionHost } from '../engine/codexTurnExecution.js'
@@ -12,7 +12,7 @@ import { verifyPersistentCatalog } from '../engine/codexPersistentTurn.js'
 
 const astra = 'gpt-6.3-astra'
 const cohort = [astra, `${astra}-400k`, `${astra}-1m`]
-const policy = { effort: 'persistent', team: false, limits: DEFAULT_PERSISTENT_LIMITS } as const
+const policy = { effort: 'persistent', team: false } as const
 const row = { id: astra, model: astra, hidden: false, supportedReasoningEfforts: [{ reasoningEffort: 'persistent' }] }
 const original = process.env.OC_SELFHOST_ENGINE_LOCAL_TURNS
 beforeEach(() => { process.env.OC_SELFHOST_ENGINE_LOCAL_TURNS = '1' })
@@ -30,7 +30,7 @@ function makeRunner(model = astra) {
   })
 }
 
-test('persistent: reject non-root, non-standard, restricted and unbudgeted turns at execution', () => {
+test('persistent: reject non-root, non-standard and restricted turns at execution', () => {
   const host = makeRunner() as unknown as CodexTurnExecutionHost
   host.currentCollabAgentPolicy = policy
   const base = host.opts
@@ -50,9 +50,6 @@ test('persistent: reject non-root, non-standard, restricted and unbudgeted turns
   assert.throws(build, /持续模式/)
   host.conversationMode = 'default'
   assert.throws(() => buildTurnStartParams.call(host, 'test', 'fast'), /持续模式/)
-  host.currentCollabAgentPolicy = { ...policy, limits: { minutes: 0, tokens: 0 } }
-  assert.throws(build, /持续模式/)
-  host.currentCollabAgentPolicy = policy
   registerAssistantOrchestratorChecker(() => true)
   assert.throws(build, /持续模式/)
   registerAssistantOrchestratorChecker(null)

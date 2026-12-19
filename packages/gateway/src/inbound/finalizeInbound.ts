@@ -5,7 +5,6 @@
 import type { ChannelAdapter } from '@openclaude/plugin-sdk'
 import {
   AUTOMATIC_TURN_RETRY_LIMIT,
-  parsePersistentLimits,
   type freezeGrokExecutionDescriptor,
   type OutboundMessage,
 } from '@openclaude/protocol'
@@ -190,10 +189,8 @@ function buildOptionalSubmitExtras(opts: {
   const team = opts.teamMode && !opts.adapter && isTopLevelCollabAgent(opts.agent.id) &&
     isTopLevelInteractiveSessionKey(opts.sessionKey)
   // Never promote per-request native controls into cached runner settings.
-  const limits = parsePersistentLimits(frame.persistentLimits)
-  if (frame.effortLevel === 'persistent' && !limits) throw new Error('持续模式缺少有效预算。')
-  const policy = frame.effortLevel === 'persistent' && limits
-    ? { collabAgentPolicy: { effort: 'persistent', team, limits } as const }
+  const policy = frame.effortLevel === 'persistent'
+    ? { collabAgentPolicy: { effort: 'persistent', team } as const }
     : frame.effortLevel === 'ultra'
       ? { collabAgentPolicy: { effort: 'ultra', team } as const }
       : team ? { collabAgentPolicy: 'team-mode-prefer-delegate' as const } : {}

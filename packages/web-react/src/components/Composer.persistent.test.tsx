@@ -2,6 +2,7 @@ import "@testing-library/jest-dom/vitest";
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, expect, test, vi } from "vitest";
 import { Composer } from "./Composer";
+import { PersistentTurnControl } from "./composer/PersistentTurnControl";
 import { ToastProvider } from "./ui";
 
 afterEach(() => { cleanup(); localStorage.clear(); });
@@ -11,12 +12,17 @@ function submit(text: string) {
   fireEvent.click(screen.getByRole("button", { name: "发送" }));
 }
 
-test("persistent slash is one bounded request, not an account or session effort", async () => {
+test("persistent slash is one single-turn request without budget limits, not an account or session effort", async () => {
   const send = vi.fn(async () => true);
-  render(<Composer persistentAvailable activeModelId="gpt-6.3-astra" onSend={send} />);
+  render(<Composer persistentAvailable activeModelId="gpt-6.3-astra" modelSlot={<PersistentTurnControl />} onSend={send} />);
+  fireEvent.click(screen.getByRole("button", { name: /∞ 持续模式/ }));
+  expect(screen.queryByLabelText("最长用时")).not.toBeInTheDocument();
+  expect(screen.queryByLabelText("Token 预算")).not.toBeInTheDocument();
+  expect(screen.getByText("自动持续迭代，无时长和 Token 上限，可随时停止；按实际用量结算，不能与目标或计划模式同用。")).toBeInTheDocument();
+  fireEvent.click(screen.getByRole("button", { name: /∞ 持续模式/ }));
   submit("/persistent 验证后修复\n保留日志");
   await waitFor(() => expect(send).toHaveBeenCalledWith("验证后修复\n保留日志", undefined, undefined,
-    undefined, undefined, { minutes: 60, tokens: 1_000_000 }));
+    undefined, undefined, true));
   await waitFor(() => expect(screen.getByLabelText("消息输入框")).toHaveValue(""));
   submit("正常追问");
   await waitFor(() => expect(send).toHaveBeenLastCalledWith("正常追问", undefined, undefined));
@@ -33,7 +39,7 @@ test("a bare command arms once; a declined send retains the request and the draf
   await waitFor(() => expect(screen.getByRole("button", { name: "发送" })).toBeEnabled());
   submit("运行一次");
   await waitFor(() => expect(screen.getByLabelText("消息输入框")).toHaveValue(""));
-  expect(send).toHaveBeenNthCalledWith(2, "运行一次", undefined, undefined, undefined, undefined, { minutes: 60, tokens: 1_000_000 });
+  expect(send).toHaveBeenNthCalledWith(2, "运行一次", undefined, undefined, undefined, undefined, true);
   submit("普通");
   await waitFor(() => expect(send).toHaveBeenLastCalledWith("普通", undefined, undefined));
 });

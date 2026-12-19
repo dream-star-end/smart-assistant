@@ -135,5 +135,34 @@ describe('HttpPromptQueueClient strict P1 boundary', () => {
       },
     }
     await assert.rejects(client().detail(owner, 'item-swarm'), PromptQueueClientError)
+
+    response = {
+      ok: true,
+      detail: {
+        ...baseDetail,
+        requestedExecution: { agentId: 'main', effortLevel: 'persistent' },
+      },
+    }
+    const persistentDetail = await client().detail(owner, 'item-swarm')
+    assert.equal(persistentDetail.requestedExecution.effortLevel, 'persistent')
+    assert.equal(persistentDetail.requestedExecution.persistentLimits, undefined)
+
+    response = {
+      ok: true,
+      detail: {
+        ...baseDetail,
+        requestedExecution: { agentId: 'main', effortLevel: 'persistent', persistentLimits: { minutes: 10, tokens: 50_000 } },
+      },
+    }
+    const legacyDetail = await client().detail(owner, 'item-swarm')
+    assert.equal(legacyDetail.requestedExecution.effortLevel, 'persistent')
+
+    for (const badExec of [
+      { agentId: 'main', effortLevel: 'persistent', persistentLimits: { minutes: 0, tokens: 50_000 } },
+      { agentId: 'main', effortLevel: 'high', persistentLimits: { minutes: 10, tokens: 50_000 } },
+    ]) {
+      response = { ok: true, detail: { ...baseDetail, requestedExecution: badExec } }
+      await assert.rejects(client().detail(owner, 'item-swarm'), PromptQueueClientError)
+    }
   })
 })

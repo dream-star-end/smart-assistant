@@ -136,6 +136,10 @@ export const ClientDeviceClassSchema = Type.Union(
   CLIENT_DEVICE_CLASSES.map((deviceClass) => Type.Literal(deviceClass)),
 )
 
+/**
+ * @deprecated Persistent mode no longer enforces duration or token limits (OCV5-1396).
+ * Retained on WS frame schemas for backward compatibility with unrefreshed clients.
+ */
 const PersistentLimitsSchema = Type.Object({
   minutes: Type.Integer(PERSISTENT_LIMIT_BOUNDS.minutes),
   tokens: Type.Integer(PERSISTENT_LIMIT_BOUNDS.tokens),
@@ -242,6 +246,7 @@ export const InboundMessage = Type.Object({
       Type.Literal('persistent'),
     ]),
   ),
+  /** @deprecated Ignored by backend; persistent mode no longer enforces duration or token limits (OCV5-1396). */
   persistentLimits: Type.Optional(PersistentLimitsSchema),
   // CCB --model override for this session(2026-04-26 v1.0.4 起加;一般来自
   // Web 端 user_preferences.default_model)。
@@ -448,6 +453,7 @@ export const PromptQueueItem = Type.Object({
     modelSwitchId: Type.Optional(ControlId),
     modelSwitchConsent: Type.Optional(Type.String({maxLength:4096})),
     effortLevel: Type.Optional(Type.Union([Type.String(), Type.Null()])),
+    /** @deprecated Ignored by backend; persistent mode no longer enforces duration or token limits (OCV5-1396). */
     persistentLimits: Type.Optional(PersistentLimitsSchema),
     serviceTier: Type.Optional(Type.Union([Type.Null(), ...SERVICE_TIERS.map((tier) => Type.Literal(tier))])),
     teamMode: Type.Optional(Type.Boolean()),
@@ -552,6 +558,7 @@ export const InboundPromptQueueEnqueue = Type.Object({
     model: Type.Optional(Type.String()),
     modelSwitchConsent: Type.Optional(Type.String({maxLength:4096})),
     effortLevel: Type.Optional(Type.Union([Type.String(), Type.Null()])),
+    /** @deprecated Ignored by backend; persistent mode no longer enforces duration or token limits (OCV5-1396). */
     persistentLimits: Type.Optional(PersistentLimitsSchema),
     serviceTier: Type.Optional(Type.Union([Type.Null(), ...SERVICE_TIERS.map((tier) => Type.Literal(tier))])),
     teamMode: Type.Optional(Type.Boolean()),

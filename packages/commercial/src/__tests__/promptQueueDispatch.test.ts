@@ -372,12 +372,22 @@ describe('commercial prompt queue dispatch grant', () => {
     }
   })
 
-  test('Persistent queue dispatch, restart snapshot and oversized-message routing preserve the same budget', async () => {
+  test('Persistent queue dispatch, restart snapshot and oversized-message routing preserve effortLevel without persistentLimits', async () => {
     const limits = { minutes: 12, tokens: 123456 }
-    const execution = { agentId: 'main', model: 'gpt-6.3-astra', collabMode: 'solo', effortLevel: 'persistent', persistentLimits: limits }
-    const dispatch = { ...request, item: { ...request.item, requestedExecution: execution } }
+    const execution = { agentId: 'main', model: 'gpt-6.3-astra', collabMode: 'solo', effortLevel: 'persistent' }
+    const legacyExecution = { ...execution, persistentLimits: limits }
+    const dispatch = { ...request, item: { ...request.item, requestedExecution: legacyExecution } }
+    assert.ok(parsePromptQueueDispatchRequest({
+      ...request, item: { ...request.item, requestedExecution: execution },
+    }))
+    const parsedLegacy = parsePromptQueueDispatchRequest(dispatch)
+    assert.ok(parsedLegacy)
+    assert.equal((parsedLegacy.item.requestedExecution as Record<string, unknown>).persistentLimits, undefined)
     assert.equal(parsePromptQueueDispatchRequest({
-      ...dispatch, item: { ...dispatch.item, requestedExecution: { ...execution, persistentLimits: undefined } },
+      ...request, item: { ...request.item, requestedExecution: { ...execution, persistentLimits: { minutes: 0, tokens: 1000 } } },
+    }), null)
+    assert.equal(parsePromptQueueDispatchRequest({
+      ...request, item: { ...request.item, requestedExecution: { ...execution, effortLevel: 'high', persistentLimits: limits } },
     }), null)
     const rig = await startBridge({ enabled: true, persistentEnabled: true })
     try {
@@ -386,11 +396,12 @@ describe('commercial prompt queue dispatch grant', () => {
       rig.container.send(JSON.stringify(dispatch))
       const inbound = await forwarded
       assert.equal(inbound.effortLevel, 'persistent')
-      assert.deepEqual(inbound.persistentLimits, limits)
-      const snapshot = snapshotAdmissionRequest(inbound)
-      assert.deepEqual(JSON.parse(Buffer.from(snapshot.wireBase64, 'base64').toString()).persistentLimits, limits)
-      const deferred = deferredUserReplayMetadata({ id: 'm-1368', role: 'user', text: 'x', _routing: execution })
-      assert.deepEqual((deferred._routing as Record<string, unknown>).persistentLimits, limits)
+      assert.equal(inbound.persistentLimits, undefined)
+      const snapshot = snapshotAdmissionRequest({ ...inbound, persistentLimits: limits })
+      assert.equal(JSON.parse(Buffer.from(snapshot.wireBase64, 'base64').toString()).persistentLimits, undefined)
+      const deferred = deferredUserReplayMetadata({ id: 'm-1368', role: 'user', text: 'x', _routing: legacyExecution })
+      assert.equal((deferred._routing as Record<string, unknown>).effortLevel, 'persistent')
+      assert.equal((deferred._routing as Record<string, unknown>).persistentLimits, undefined)
     } finally {
       await rig.close()
     }

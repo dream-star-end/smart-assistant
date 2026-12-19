@@ -301,21 +301,22 @@ describe('ChatSocketCore zero-DOM transport & lifecycle hooks (P1-3B)', () => {
     }
   })
 
-  it('binds a copied Persistent budget to its queued request and never to the following turn', async t => {
+  it('binds Persistent effort to its single queued request without persistentLimits and never leaks to following turns', async t => {
     const h = createHarness()
     h.socket.start()
     t.after(() => h.socket.stop())
     const normal = { sessId: 'persistent-one', agentId: 'main', model: 'gpt-6.3-astra', collabMode: 'solo' as const }
-    const limits = { minutes: 5, tokens: 75000 }
-    await h.socket.sendMessage({ ...normal, text: 'long', effortLevel: 'persistent', persistentLimits: limits })
-    limits.tokens = 100000
-    await h.socket.sendMessage({ ...normal, text: 'normal', effortLevel: 'high', persistentLimits: limits })
-    const [first, next] = h.socket.offlineQueue.map(item => item.payload)
+    await h.socket.sendMessage({ ...normal, text: 'long', effortLevel: 'persistent' })
+    await h.socket.sendMessage({ ...normal, text: 'normal', effortLevel: 'high' })
+    await h.socket.sendMessage({ ...normal, text: 'default' })
+    const [first, next, third] = h.socket.offlineQueue.map(item => item.payload)
     assert.equal(first!.effortLevel, 'persistent')
-    assert.deepEqual(first!.persistentLimits, { minutes: 5, tokens: 75000 })
+    assert.equal(first!.persistentLimits, undefined)
     assert.equal(first!.collabMode, 'solo')
     assert.equal(next!.effortLevel, 'high')
     assert.equal(next!.persistentLimits, undefined)
+    assert.equal(third!.effortLevel, undefined)
+    assert.equal(third!.persistentLimits, undefined)
   })
 
   it('only forwards an explicit cross-family opt-in on a swarm message', async () => {

@@ -6,7 +6,6 @@ import type {
   CollaborationMode,
   GoalStateSnapshot,
   MessageReplyQuote,
-  PersistentLimits,
   RemoteExecutionBackend,
   SessionWorkspaceMode,
 } from "@openclaude/protocol";
@@ -229,7 +228,6 @@ export interface UserChatBridgeDeps {
         advisorModel?: string;
         collabConfigVersion?: string;
         effortLevel: string | null;
-        persistentLimits?: PersistentLimits;
       };
     },
   ) => Promise<{

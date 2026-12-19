@@ -208,7 +208,8 @@ function validatePromptQueueExecutionFields(
 }
 
 function validatePromptQueueExecutionOptions(raw: Record<string, unknown>): boolean {
-  if (raw.effortLevel === "persistent" ? !parsePersistentLimits(raw.persistentLimits) : raw.persistentLimits !== undefined) {
+  if (raw.persistentLimits !== undefined &&
+      (raw.effortLevel !== "persistent" || !parsePersistentLimits(raw.persistentLimits))) {
     return false;
   }
   if (raw.teamMode !== undefined && typeof raw.teamMode !== "boolean") return false;
@@ -235,7 +236,6 @@ function buildPromptQueueExecution(
   if (typeof raw.modelSwitchId === "string") out.modelSwitchId = raw.modelSwitchId;
   if (typeof raw.modelSwitchConsent === "string") out.modelSwitchConsent = raw.modelSwitchConsent;
   if (raw.effortLevel !== undefined) out.effortLevel = raw.effortLevel as string | null;
-  if (raw.effortLevel === "persistent") out.persistentLimits = parsePersistentLimits(raw.persistentLimits);
   if (typeof raw.teamMode === "boolean") out.teamMode = raw.teamMode;
   if (typeof raw.swarmMode === "boolean") out.swarmMode = raw.swarmMode;
   if (typeof raw.swarmAllowCrossFamily === "boolean") out.swarmAllowCrossFamily = raw.swarmAllowCrossFamily;

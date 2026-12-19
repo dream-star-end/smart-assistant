@@ -117,7 +117,7 @@ describe("OCV5-1004 selfhost confirmed container-rebuild auto-resume", () => {
     assert.equal(resolveConfirmedContainerRebuildAutoResumeEnabled(invalid, "v5", {}), false);
   });
 
-  test("Persistent never renews a spent allowance by auto-resuming after a container rebuild", async () => {
+  test("Persistent never auto-resumes after a container rebuild", async () => {
     const { client } = makeFakeClient({
       containerRow: {
         agent_container_id: 7446, runtime_kind: "docker", container_state: "vanished",
@@ -130,7 +130,7 @@ describe("OCV5-1004 selfhost confirmed container-rebuild auto-resume", () => {
       uid: 3n, sessionUserId: "c:3", sessionId: SESSION_ID, clientMessageId: CLIENT_MSG_ID,
       tapeSha256: TAPE_SHA, allowConfirmedContainerRebuildAutoResume: true,
       currentMessages: [makeSourceUserMessage({ _routing: {
-        model: "gpt-6.3-astra", effortLevel: "persistent", persistentLimits: { minutes: 1, tokens: 5000 },
+        model: "gpt-6.3-astra", effortLevel: "persistent",
       } })],
       turn: {
         payload: { clientMessageId: CLIENT_MSG_ID, status: "interrupted", errorCode: "SERVICE_RESTART", agentId: "main", turnKey: TURN_KEY },

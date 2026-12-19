@@ -110,7 +110,7 @@ export function availableSlashCommands(opts: {
     list.push({ cmd: "/goal", label: "/goal", desc: "设定或编辑本次会话的长期目标" });
   }
   if (opts.hasPersistent) {
-    list.push({ cmd: "/persistent", label: "/persistent", desc: "仅本轮持续执行，可能消耗更多额度。模型菜单可调预算" });
+    list.push({ cmd: "/persistent", label: "/persistent", desc: "仅本轮持续执行（无时长/额度上限），可随时停止" });
   }
   if (opts.hasQuickAsk) {
     list.push(

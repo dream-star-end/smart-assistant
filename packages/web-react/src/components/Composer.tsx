@@ -1,4 +1,4 @@
-import type { MessageReplyQuote, PersistentLimits, RoundtableHandoffPayload } from "@openclaude/protocol/browser";
+import type { MessageReplyQuote, RoundtableHandoffPayload } from "@openclaude/protocol/browser";
 import { usePersistentTurn } from "./composer/persistentTurn";
 import type { GoalStateSnapshot } from "@openclaude/protocol/goalState";
 import { Paperclip } from "lucide-react";
@@ -114,7 +114,7 @@ export type ComposerProps = {
     replyTo?: MessageReplyQuote,
     target?: { sessionId: string; projectId?: string | null },
     roundtableHandoff?: RoundtableHandoffPayload,
-    persistentLimits?: PersistentLimits,
+    persistentTurn?: boolean,
   ) => unknown;
   persistentAvailable?: boolean;
   busy?: boolean;
@@ -440,7 +440,7 @@ export function Composer(props: ComposerProps) {
     const finish = (sent: unknown) => {
       resetSubmit();
       if (sent === false) return;
-      if (request.limits) persistent.accepted();
+      if (request.persistent) persistent.accepted();
       onAccepted?.();
       clearSubmittedDraft(true);
     };
@@ -455,8 +455,8 @@ export function Composer(props: ComposerProps) {
     try {
       const mediaArg = doneMedia.length ? doneMedia : undefined;
       const replyArg = replyTo ?? undefined;
-      const sent = request.limits
-        ? onSend(text, mediaArg, replyArg, undefined, roundtableHandoff ?? undefined, request.limits)
+      const sent = request.persistent
+        ? onSend(text, mediaArg, replyArg, undefined, roundtableHandoff ?? undefined, true)
         : roundtableHandoff
         ? onSend(text, mediaArg, replyArg, undefined, roundtableHandoff)
         : onSend(text, mediaArg, replyArg);

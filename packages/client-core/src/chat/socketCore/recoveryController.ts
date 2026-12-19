@@ -449,7 +449,7 @@ function selectPostSyncAutoRecovery(
     return
   }
   const target = automaticTurnRecoveryTarget(sess.messages, error, sess.id)
-  // A client-side automatic replay must not renew a paid Persistent budget.
+  // Persistent is an explicit one-shot turn; never automatically replay it on the client.
   if (!target || target.user._routing?.effortLevel === 'persistent') {
     decline()
     return
