@@ -295,8 +295,10 @@ export function ComposerPlusMenuContent({
         className={cn(
           "oc-surface-popover rounded-2xl p-1.5",
           panel === "root" ? "w-64" : "w-72",
-          instantClose && "data-[state=closed]:animate-none",
         )}
+        // The shared oc-pop-out rule can outrank animate-none. Do not leave
+        // items mounted to handle pointerleave after focus has moved away.
+        style={instantClose && !open ? { animationName: "none" } : undefined}
         onEscapeKeyDown={(event) => {
           if (panelRef.current !== "root") {
             event.preventDefault();
