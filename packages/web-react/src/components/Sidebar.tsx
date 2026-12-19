@@ -53,6 +53,8 @@ export type {
   SidebarWorkspaceNav,
 } from "./sidebar/sidebarTypes";
 
+const NO_SEARCH_HITS: SessionSearchHit[] = [];
+
 /** 多选批量条只在进入多选后出现，懒加载，不进首屏（UI-1 用它抵掉本片首屏增量）。 */
 const BatchBar = createRetryableLazy(() =>
   import("./sidebar/BatchBar").then((m) => ({ default: m.BatchBar })),
@@ -129,8 +131,6 @@ export const Sidebar = memo(function Sidebar({
   );
   const [selectedIds, setSelectedIds] = useState<Set<string>>(() => new Set());
   const [multiSelect, setMultiSelect] = useState(false);
-  const [searchHits, setSearchHits] = useState<SessionSearchHit[]>([]);
-  const [searchRemote, setSearchRemote] = useState<"idle" | "loading" | "empty" | "error">("idle");
 
   // 统一收口视口检测至 useViewportClass()（替代私设 useBelowMdViewport）。
   const viewportClass = useViewportClass();
@@ -268,35 +268,44 @@ export const Sidebar = memo(function Sidebar({
   const searchMessagesRef = useRef(sessionActions.onSearchMessages);
   searchMessagesRef.current = sessionActions.onSearchMessages;
   const canSearchMessages = Boolean(sessionActions.onSearchMessages);
+  const needle = q.trim();
+  // 用本次查询的对象身份关联结果。换词或换范围当帧即移除旧命中，不等 effect 清理。
+  const request = useMemo(
+    () => needle && canSearchMessages ? { needle, userId, searchProjectId, archivedExpanded } : null,
+    [needle, userId, searchProjectId, archivedExpanded, canSearchMessages],
+  );
+  const [reply, setReply] = useState<{
+    request: NonNullable<typeof request>;
+    hits: SessionSearchHit[];
+    status: "empty" | "idle" | "error";
+  } | null>(null);
+  const current = reply?.request === request ? reply : null;
+  const searchHits = current?.hits ?? NO_SEARCH_HITS;
+  const searchRemote = current?.status ?? (request ? "loading" : "idle");
   useEffect(() => {
-    const needle = q.trim();
     const search = searchMessagesRef.current;
-    if (!needle || !canSearchMessages || !search) {
-      setSearchHits((cur) => (cur.length === 0 ? cur : []));
-      setSearchRemote("idle");
+    if (!request || !search) {
+      setReply(null);
       return;
     }
-    setSearchRemote("loading");
     const ac = new AbortController();
     const timer = window.setTimeout(() => {
-      void search(needle, ac.signal, searchProjectId, archivedExpanded)
+      void search(request.needle, ac.signal, request.searchProjectId, request.archivedExpanded)
         .then((hits) => {
           if (ac.signal.aborted) return;
-          setSearchHits(hits);
-          setSearchRemote(hits.length === 0 ? "empty" : "idle");
+          setReply({ request, hits, status: hits.length === 0 ? "empty" : "idle" });
         })
         .catch((e: unknown) => {
           if (ac.signal.aborted) return;
           if (e instanceof DOMException && e.name === "AbortError") return;
-          setSearchHits([]);
-          setSearchRemote("error");
+          setReply({ request, hits: NO_SEARCH_HITS, status: "error" });
         });
     }, SEARCH_DEBOUNCE_MS);
     return () => {
       window.clearTimeout(timer);
       ac.abort();
     };
-  }, [q, canSearchMessages, searchProjectId, archivedExpanded]);
+  }, [request]);
 
   const unreadDoneIds = useMemo(() => {
     void socketVersion;

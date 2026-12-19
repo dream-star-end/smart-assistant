@@ -1,9 +1,9 @@
-import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import "@testing-library/jest-dom/vitest";
 import { pushPaletteRecent, readPaletteRecents, paletteRecentsKey, PALETTE_RECENTS_MAX } from "../lib/paletteRecents";
 import type { ChatProject, ProjectAsset, Session, SessionSearchHit } from "../lib/types";
-import { CommandPalette, type CommandPaletteProps } from "./CommandPalette";
+import { CommandPalette, type CommandPaletteProps, PALETTE_SEARCH_DEBOUNCE_MS } from "./CommandPalette";
 import { buildPaletteGroups, nextPaletteFilter } from "./palette/paletteModel";
 
 const NOW = Date.now();
@@ -145,6 +145,202 @@ describe("paletteModel", () => {
     const keys = results.items.map((i) => i.key);
     expect(keys.filter((k) => k === "session:s-draft")).toHaveLength(1);
     expect(keys[keys.length - 1]).toBe(`project:${OLD.id}`);
+  });
+});
+
+describe("CommandPalette remote search", () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  function pending<T>() {
+    let resolve!: (rows: T[]) => void;
+    let reject!: (error: Error) => void;
+    const promise = new Promise<T[]>((ok, fail) => {
+      resolve = ok;
+      reject = fail;
+    });
+    return { promise, resolve, reject };
+  }
+
+  function hit(sessionId: string): SessionSearchHit {
+    return { sessionId, title: sessionId, snippet: "needle", matchedAt: NOW, kind: "message" };
+  }
+
+  function search(over: Partial<CommandPaletteProps> = {}) {
+    const messages = pending<SessionSearchHit>();
+    const files = pending<ProjectAsset>();
+    const searchMessages = vi.fn<NonNullable<CommandPaletteProps["searchMessages"]>>()
+      .mockReturnValueOnce(messages.promise).mockResolvedValue([]);
+    const searchAssets = vi.fn<NonNullable<CommandPaletteProps["searchAssets"]>>()
+      .mockReturnValueOnce(files.promise).mockResolvedValue([]);
+    const view = setup({ searchMessages, searchAssets, ...over });
+    type(view.input, "needle");
+    return { ...view, messages, files, searchMessages, searchAssets };
+  }
+
+  async function tick(ms = PALETTE_SEARCH_DEBOUNCE_MS) {
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(ms);
+    });
+  }
+
+  const searching = () => screen.queryByText("正在搜索消息与文件…");
+
+  it.each(["file", "message"])(
+    "shows a 50ms %s hit at 250ms; the 2s peer respects rank without stealing Enter",
+    async (fast) => {
+      function delayed<T>(rows: T[], ms: number) {
+        return new Promise<T[]>((resolve) => setTimeout(() => resolve(rows), ms));
+      }
+      const searchMessages = vi.fn(() => delayed([hit("chat")], fast === "message" ? 50 : 2000));
+      const searchAssets = vi.fn(() => delayed([asset("doc", "needle.md", PAPER.id)], fast === "file" ? 50 : 2000));
+      const { input, props } = setup({ searchMessages, searchAssets });
+      type(input, "needle");
+      await tick(199);
+      expect(searchAssets).not.toHaveBeenCalled();
+      expect(searchMessages).not.toHaveBeenCalled();
+      await tick(1);
+      expect(searchAssets).toHaveBeenCalledTimes(1);
+      expect(searchMessages).toHaveBeenCalledTimes(1);
+      await tick(49);
+      const at249 = keys();
+      await tick(1);
+      const at250 = keys();
+      const first = selected()!;
+      await tick(1949);
+      const at2199 = keys();
+      expect(searching()).toBeInTheDocument();
+      await tick(1);
+      const early = fast === "file" ? "asset:doc" : "session:chat";
+      expect({ at249, at250, at2199, at2200: keys() }).toEqual({
+        at249: ["action:new-project"],
+        at250: [early, "action:new-project"],
+        at2199: [early, "action:new-project"],
+        at2200: ["session:chat", "asset:doc", "action:new-project"],
+      });
+      expect(searching()).toBeNull();
+      expect(input).toHaveFocus();
+      expect(selected()).toBe(first);
+      expect(first).toHaveAttribute("data-palette-key", early);
+      expect(input).toHaveAttribute("aria-activedescendant", first.id);
+      fireEvent.keyDown(input, { key: "Enter" });
+      if (fast === "file") {
+        expect(props.onOpenProject).toHaveBeenCalledWith(PAPER.id, "files");
+        expect(props.onOpenSession).not.toHaveBeenCalled();
+      } else {
+        expect(props.onOpenSession).toHaveBeenCalledWith("chat");
+        expect(props.onOpenProject).not.toHaveBeenCalled();
+      }
+    },
+  );
+
+  it("lets users navigate messages while files are pending; Tab stays local and ↑↓ survives regrouping", async () => {
+    const { input, files, messages, props, searchMessages, searchAssets } = search({ currentProjectId: V5.id });
+    await tick();
+    await act(async () => messages.resolve([hit("first"), hit("second")]));
+    expect(keys()).toEqual(["session:first", "session:second", "action:new-project"]);
+    fireEvent.keyDown(input, { key: "Tab", shiftKey: true });
+    expect(keys()).toEqual([]);
+    expect(screen.getByText("正在搜索…")).toBeInTheDocument();
+    fireEvent.keyDown(input, { key: "Tab" });
+    fireEvent.keyDown(input, { key: "ArrowDown" });
+    expect(selected()).toHaveAttribute("data-palette-key", "session:second");
+    await tick();
+    expect(searchMessages).toHaveBeenCalledTimes(1);
+    expect(searchAssets).toHaveBeenCalledTimes(1);
+    await act(async () => files.resolve([asset("mine", "needle.txt", V5.id)]));
+    expect(keys()[0]).toBe("asset:mine");
+    expect(selected()).toHaveAttribute("data-palette-key", "session:second");
+    fireEvent.keyDown(input, { key: "Enter" });
+    expect(props.onOpenSession).toHaveBeenCalledWith("second");
+  });
+
+  it("permits Enter before the other source settles, then cancels on close and ignores late data on reopen", async () => {
+    const { input, files, messages, props, searchAssets, rerender } = search();
+    await tick();
+    await act(async () => messages.resolve([hit("first")]));
+    fireEvent.keyDown(input, { key: "Enter" });
+    expect(props.onOpenSession).toHaveBeenCalledWith("first");
+    expect(props.onOpenChange).toHaveBeenCalledWith(false);
+    rerender(<CommandPalette {...props} open={false} />);
+    expect(searchAssets.mock.calls[0]![1].aborted).toBe(true);
+    rerender(<CommandPalette {...props} />);
+    const reopened = screen.getByRole("combobox");
+    expect(reopened).toHaveValue("");
+    type(reopened, "needle");
+    await act(async () => files.resolve([asset("old", "needle.txt", V5.id)]));
+    expect(keys()).toEqual(["action:new-project"]);
+    expect(searching()).toBeInTheDocument();
+  });
+
+  it("cancels debounce for local prefixes, skips move mode and aborts both sources on unmount", async () => {
+    const { input, searchMessages, searchAssets, unmount } = search({ activeSession: SESSIONS[0] });
+    for (const value of [">分享", "@代码", ""]) {
+      type(input, value);
+      await tick();
+      expect(searching()).toBeNull();
+    }
+    fireEvent.click(screen.getByRole("option", { name: "移动当前会话到…" }));
+    type(input, "论文");
+    await tick();
+    expect(searchMessages).not.toHaveBeenCalled();
+    expect(searchAssets).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: "返回" }));
+    type(input, "needle");
+    await tick();
+    unmount();
+    expect(searchMessages.mock.calls[0]![1].aborted).toBe(true);
+    expect(searchAssets.mock.calls[0]![1].aborted).toBe(true);
+  });
+
+  it.each(["query", "user", "project", "session", "provider"])(
+    "discards partial and late results on %s change, even for the same term",
+    async (change) => {
+      const { input, files, messages, props, searchMessages, searchAssets, rerender } = search();
+      await tick();
+      await act(async () => files.resolve([asset("old", "needle.md", V5.id)]));
+      expect(keys()).toContain("asset:old");
+      const next = pending<ProjectAsset>();
+      searchAssets.mockReturnValueOnce(next.promise);
+      if (change === "query") {
+        type(input, "different");
+        type(input, "needle");
+      } else if (change === "user") rerender(<CommandPalette {...props} userId="other" />);
+      else if (change === "project") rerender(<CommandPalette {...props} currentProjectId={PAPER.id} />);
+      else if (change === "session") rerender(<CommandPalette {...props} activeSession={SESSIONS[0]} />);
+      else rerender(<CommandPalette {...props} searchMessages={async () => []} />);
+      expect(searchMessages.mock.calls[0]![1].aborted).toBe(true);
+      expect(keys()).toEqual(["action:new-project"]);
+      await tick();
+      await act(async () => messages.resolve([hit("stale")]));
+      expect(keys()).toEqual(["action:new-project"]);
+      expect(searching()).toBeInTheDocument();
+      await act(async () => next.resolve([asset("fresh", "needle.md", PAPER.id)]));
+      expect(keys()).toEqual(["asset:fresh", "action:new-project"]);
+      expect(searching()).toBeNull();
+    },
+  );
+
+  it("keeps a successful partial result on rejection and never locks onto the fallback action on an early failure", async () => {
+    const { input, files, messages, searchMessages, searchAssets } = search();
+    await tick();
+    await act(async () => files.resolve([asset("ok", "needle.md", PAPER.id)]));
+    await act(async () => messages.reject(new Error("offline")));
+    expect(keys()).toContain("asset:ok");
+    expect(searching()).toBeNull();
+    const delayed = pending<SessionSearchHit>();
+    searchMessages.mockReturnValueOnce(delayed.promise);
+    searchAssets.mockRejectedValueOnce(new Error("offline"));
+    type(input, "needle2");
+    await tick();
+    expect(searching()).toBeInTheDocument();
+    await act(async () => delayed.resolve([hit("ok")]));
+    expect(selected()).toHaveAttribute("data-palette-key", "session:ok");
+    expect(searching()).toBeNull();
   });
 });
 

@@ -3,6 +3,7 @@
 // footnote definition arrives, and when streaming ends.
 import "@testing-library/jest-dom/vitest";
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { StrictMode } from "react";
 import { afterEach, describe, expect, test } from "vitest";
 import { loadBeforeAll } from "../../test/moduleLoad";
 import { prefetchMarkdownImpl } from "../Markdown";
@@ -15,6 +16,26 @@ const options = '```options\n{"question":"风格?","options":[{"label":"正式"}
 const para = (n: number) => `段落 ${n}：${"这是正文内容。".repeat(30)}`;
 
 describe("ProgressiveMarkdown chunked live render (OCV5-421)", () => {
+  test("rewriting or truncating one stream keeps a sibling's settled DOM intact in StrictMode", async () => {
+    const pair = (left: string, right: string) => (
+      <StrictMode>
+        <ProgressiveMarkdown text={left} live />
+        <ProgressiveMarkdown text={right} live />
+      </StrictMode>
+    );
+    const head = "甲".repeat(1250);
+    const sibling = `右侧开头${"乙".repeat(1250)}\n\n右侧尾段\n`;
+    const { rerender } = render(pair(`${head}\n\n初稿\n`, sibling));
+    const settled = await screen.findByText(/^右侧开头/);
+    expect(screen.getByText("初稿")).toBeInTheDocument();
+    // Same length, but the blank line is gone: the old cut would split a single paragraph.
+    rerender(pair(`修订${head}结论\n`, `${sibling}追加`));
+    expect(screen.getByText(/^修订甲+结论$/)).toBeInTheDocument();
+    rerender(pair("精简版", `${sibling}追加完成\n`));
+    expect(screen.getByText("精简版")).toBeInTheDocument();
+    expect(screen.getByText(/^右侧开头/)).toBe(settled);
+  });
+
   test("option card keeps its DOM node through growth, a late definition and stream end", async () => {
     const head = `${"x".repeat(1250)}\n\n${options}\n\n`;
     const { rerender } = render(<ProgressiveMarkdown text={head} live caret />);

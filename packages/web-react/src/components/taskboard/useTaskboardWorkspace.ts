@@ -51,10 +51,27 @@ export function useTaskboardWorkspace(props: TaskboardViewProps) {
   void onTicketTypeChange;
 
   const [bootstrapProjects, setBootstrapProjects] = useState<Project[] | null>(null);
-  const [bootstrapReady, setBootstrapReady] = useState(false);
-  const [bootstrapError, setBootstrapError] = useState<string | null>(null);
   const [bootstrapReloadTick, setBootstrapReloadTick] = useState(0);
-  const [activeBoardProjectId, setActiveBoardProjectId] = useState<string | null>(null);
+  const authEpoch = auth.snapshot().epoch;
+  const [bootstrap, setBootstrap] = useState<{
+    auth: AuthSession;
+    epoch: number;
+    tick: number;
+    error: string | null;
+  } | null>(null);
+  const settled =
+    bootstrap?.auth === auth && bootstrap.epoch === authEpoch && bootstrap.tick === bootstrapReloadTick;
+  const bootstrapError = settled ? bootstrap.error : null;
+  const enabled = settled && !bootstrapError;
+  // 首次选项目和看板共用同一份列表；管理项目更新的回退数据不能变成下一次刷新用的缓存。
+  const initialProjects = useRef<Project[] | null>(null);
+  const takeInitialProjects = useCallback(() => {
+    const list = initialProjects.current;
+    initialProjects.current = null;
+    return list;
+  }, []);
+  const [selectedProjectId, setActiveBoardProjectId] = useState<string | null>(null);
+  const activeBoardProjectId = enabled ? selectedProjectId : null;
 
   // 顶层 3 分区的轻计数（后台静默拉取，不影响主看板渲染或测试）
   const [scheduledActiveCount, setScheduledActiveCount] = useState<number>(0);
@@ -63,33 +80,36 @@ export function useTaskboardWorkspace(props: TaskboardViewProps) {
   const [eventsCreateNonce, setEventsCreateNonce] = useState(0);
 
   useEffect(() => {
-    void bootstrapReloadTick;
     let alive = true;
-    setBootstrapReady(false);
-    setBootstrapError(null);
-    taskboardApi
-      .listProjects(auth)
-      .then((list) => {
-        if (!alive) return;
+    setBootstrap(null);
+    const current = () => alive && auth.snapshot().epoch === authEpoch;
+    const owner = { auth, epoch: authEpoch, tick: bootstrapReloadTick };
+    // 跳过 StrictMode 首次挂载后立即清理的 effect，不为同一屏发两次请求。
+    queueMicrotask(async () => {
+      if (!current()) return;
+      try {
+        const list = await taskboardApi.listProjects(auth);
+        if (!current()) return;
         const active = list.filter((p) => !p.archivedAt);
         const saved = readLastProjectId();
         const picked =
           (saved && active.some((p) => p.id === saved) ? saved : null) ??
           active[0]?.id ??
           null;
+        initialProjects.current = list;
         setBootstrapProjects(list);
         setActiveBoardProjectId(picked);
-        setBootstrapReady(true);
-      })
-      .catch((e) => {
-        if (!alive || e instanceof AuthEpochStaleError) return;
-        setBootstrapError(taskboardErrorMessage(e, "加载我的任务失败"));
-        setBootstrapReady(true);
-      });
+        setBootstrap({ ...owner, error: null });
+      } catch (e) {
+        if (!current() || e instanceof AuthEpochStaleError) return;
+        setBootstrap({ ...owner, error: taskboardErrorMessage(e, "加载我的任务失败") });
+      }
+    });
     return () => {
       alive = false;
+      initialProjects.current = null;
     };
-  }, [auth, bootstrapReloadTick]);
+  }, [auth, authEpoch, bootstrapReloadTick]);
 
   // 静默拉取定时任务与事件触发计数，让 3 个分区 Tab 首屏就能看到真实活跃数且不重复计数
   useEffect(() => {
@@ -119,11 +139,14 @@ export function useTaskboardWorkspace(props: TaskboardViewProps) {
 
   const board = useTaskboard(
     auth,
-    bootstrapReady && !bootstrapError,
+    enabled,
     ticketTypeFromUrl,
     activeBoardProjectId,
+    takeInitialProjects,
   );
-  const allProjects = board.projects ?? bootstrapProjects ?? [];
+  // 首个项目到达与看板接收列表之间仍显示骨架，避免闪出「还没有工作项目」。
+  const bootstrapReady = settled && (bootstrapError !== null || board.projects !== null || board.error !== null);
+  const allProjects = enabled ? board.projects ?? bootstrapProjects ?? [] : [];
   const activeProjects = useMemo(
     () => allProjects.filter((p) => !p.archivedAt),
     [allProjects],
@@ -248,7 +271,7 @@ export function useTaskboardWorkspace(props: TaskboardViewProps) {
     [onOpenTicket],
   );
 
-  const currentProject = board.projects?.find((p) => p.id === board.projectId) ?? null;
+  const currentProject = enabled ? board.projects?.find((p) => p.id === board.projectId) ?? null : null;
   const boardStages = useMemo(
     () => (board.board?.columns ?? []).map((c) => c.stage).filter(Boolean),
     [board.board],
