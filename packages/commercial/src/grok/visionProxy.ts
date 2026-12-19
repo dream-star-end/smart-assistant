@@ -24,6 +24,7 @@ import { randomBytes } from "node:crypto";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import {
   ANTIGRAVITY_DEFAULT_STRONG_MODEL,
+  antigravityCliModelId,
   DEFAULT_CODEX_ENGINE_MODEL,
   GROK_VISION_PATH,
   findRouteProviderForModel,
@@ -37,6 +38,7 @@ import type { Dispatcher } from "undici";
 import { request as undiciRequest } from "undici";
 import { z } from "zod";
 
+import { PILOT_DECISION_MODEL, PILOT_HELIUM_MODEL } from "../platformDefaults.js";
 import { directEgressDispatcher } from "../account-pool/egressDispatcher.js";
 import { getFreshGrokAccessToken } from "../account-pool/grokOAuth.js";
 import {
@@ -873,6 +875,32 @@ async function resolveRunnerModelTarget(input: {
   const hasFallbackDeps = Boolean(
     deps.runAntigravityDirector || deps.staticProviderKeys || deps.resolveStaticApiKey,
   );
+
+  // Personal Pilot requests are explicitly selected, never Studio fallback candidates.
+  // Resolve against the *admission* snapshot again before reserving any credits.
+  if (deps.desktopPilot) {
+    if (billTo !== "user" || requested !== canonical ||
+        (requested !== PILOT_DECISION_MODEL && requested !== PILOT_HELIUM_MODEL)) {
+      throw new GrokRunError(403, "PILOT_FORBIDDEN", "invalid Pilot model");
+    }
+    if (canonical === PILOT_HELIUM_MODEL) {
+      const descriptor = snapshot.resolve(canonical);
+      const upstreamModel = antigravityCliModelId(canonical, "low");
+      if (!upstreamModel || descriptor?.placement !== "local" ||
+          !descriptor.capabilityProfile.reasoning.supported.includes("low")) {
+        throw new GrokRunError(503, "PILOT_UNAVAILABLE", "Pilot model unavailable");
+      }
+      const resolved = await resolveAntigravityVisionCandidate(snapshot, scope, billTo, canonical, deps);
+      if (resolved.status === "unauthorized") {
+        throw new GrokRunError(403, "PILOT_FORBIDDEN", "Pilot model not authorized");
+      }
+      if (resolved.status !== "ok") {
+        throw new GrokRunError(503, "PILOT_UNAVAILABLE", "Pilot account unavailable");
+      }
+      // The catalog default is high. Journal the low wire ID that the driver will use.
+      return targetFromFlagshipFallback({ kind: "antigravity", target: { ...resolved.target, upstreamModel } });
+    }
+  }
 
   if (canonical === STUDIO_CODEX_DIRECTOR) {
     if (!snapshot.canUseModel(scope, canonical))
