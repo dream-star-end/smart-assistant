@@ -1,5 +1,5 @@
 import { WebSocket, type RawData } from "ws";
-import { registerImagePeer, reserveImageBoundary } from "../../dispatch/imageHandoffGate.js";
+import { BROWSER_HOLD_MS, BROWSER_YIELD_MS, registerImagePeer, reserveImageBoundary } from "../../dispatch/imageHandoffGate.js";
 import { hasOpenDispatchStreams, hasPendingDispatchWork } from "./connectionDispatch.js";
 import { CLOSE_BRIDGE } from "./constants.js";
 import type { BridgeConnectionCtx, EarlyMessage } from "./types.js";
@@ -98,8 +98,14 @@ export function installImagePeer(ctx: BridgeConnectionCtx, reattach: ReattachBro
     },
     hold: () => {
       holding = true;
-      watchdog = setTimeout(() => closeWsSafely(ws, CLOSE_BRIDGE.SERVER_RESTART, "server_restart"), 45_000);
+      watchdog = setTimeout(() => closeWsSafely(ws, CLOSE_BRIDGE.SERVER_RESTART, "server_restart"), BROWSER_HOLD_MS);
       watchdog.unref();
+      // From here until release/reattach, even a healthy connection cannot
+      // get an admission ACK. This is NOT an ACK for any buffered message.
+      sendJsonSafely(ws, {
+        type: "sys.runtime_yield", containerId: ctx.containerId,
+        waitMs: BROWSER_YIELD_MS, holdMs: BROWSER_HOLD_MS,
+      });
     },
     release: () => {
       clearTimeout(watchdog);

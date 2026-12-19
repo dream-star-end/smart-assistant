@@ -524,6 +524,95 @@ describe("OCV5-1157: persisting timeout, epoch fence, and stale reconnect recove
 });
 
 describe("OCV5-1157: awaiting_admission ACK watchdog", () => {
+  function heldBridge(overrides: Partial<ChatSocketDeps> = {}) {
+    vi.useFakeTimers();
+    vi.stubGlobal("WebSocket", FakeWS as unknown as typeof WebSocket);
+    const sock = makeSocket(overrides);
+    sock.setGateReady(true);
+    const ws = FakeWS.instances.at(-1)!;
+    ws.open(false);
+    const frame = (f: object) => ws.onmessage?.({ data: JSON.stringify(f) });
+    const ready = (id: number) => frame({ type: "sys.relay_ready", containerId: id });
+    const hold = (ms = 45000, id = 8) =>
+      frame({ type: "sys.runtime_yield", containerId: id, waitMs: 8000, holdMs: ms });
+    const send = (sessId: string) => sock.sendMessage({ sessId, agentId: "main", text: sessId });
+    ready(8);
+    return { sock, ws, frame, ready, hold, send };
+  }
+
+  test("OCV5-1393: a 30s writer transfer neither resends a crossed frame nor admits queued work", async () => {
+    const { sock, ws, frame, ready, hold, send } = heldBridge();
+    await send("crossed");
+    const first = inboundMessages(ws)[0]!;
+    frame({ type: "sys.runtime_yield", containerId: 8, waitMs: 8000 });
+    hold();
+    await send("queued");
+    await vi.advanceTimersByTimeAsync(12050);
+    ready(8); // not a replacement
+    frame({ type: "sys.runtime_yield", containerId: 7, waitMs: 0 });
+    await vi.advanceTimersByTimeAsync(18000);
+    expect(ws.closedWith).toBeNull();
+    expect(inboundMessages(ws)).toEqual([first]);
+    expect(sock.offlineQueue.map(i => i.state)).toEqual(["awaiting_admission", "queued"]);
+    ready(9);
+    await vi.advanceTimersByTimeAsync(10);
+    expect(inboundMessages(ws)).toHaveLength(2);
+    expect(sock.offlineQueue).toHaveLength(2);
+    for (const { peer, clientMessageId } of inboundMessages(ws)) {
+      frame({ type: "outbound.ack", peer, clientMessageId, admitted: true });
+    }
+    await vi.advanceTimersByTimeAsync(30000);
+    expect(sock.offlineQueue).toHaveLength(0);
+    expect(inboundMessages(ws)).toHaveLength(2);
+    expect(ws.closedWith).toBeNull();
+    sock.stop();
+  });
+
+  test("OCV5-1393: rollback restores real watchdog; ACK during hold stays settled", async () => {
+    const { sock, ws, frame, hold, send } = heldBridge();
+    await send("acked");
+    await send("pending");
+    const [a, b] = inboundMessages(ws);
+    hold();
+    frame({ type: "outbound.ack", peer: a!.peer, clientMessageId: a!.clientMessageId, admitted: true });
+    await vi.advanceTimersByTimeAsync(15000);
+    frame({ type: "sys.runtime_yield", containerId: 8, waitMs: 0 });
+    expect(inboundMessages(ws)).toHaveLength(2);
+    await vi.advanceTimersByTimeAsync(12051);
+    expect(inboundMessages(ws)).toEqual([a, b, b]);
+    await vi.advanceTimersByTimeAsync(15001);
+    expect(ws.closedWith?.reason).toBe("admission ack timeout");
+    sock.stop();
+  });
+
+  test("OCV5-1393: a late IDB flush cannot escape the hold and repeated holds do not extend it", async () => {
+    let flush!: () => void;
+    const pending = new Promise<void>(resolve => { flush = resolve; });
+    const { sock, ws, hold, send } = heldBridge({ persistPendingDispatch: () => pending });
+    void send("writing");
+    await vi.advanceTimersByTimeAsync(1);
+    expect(sock.offlineQueue[0]?.state).toBe("persisting");
+    hold();
+    flush();
+    await vi.advanceTimersByTimeAsync(20000);
+    hold();
+    await vi.advanceTimersByTimeAsync(24999);
+    expect(inboundMessages(ws)).toHaveLength(0);
+    await vi.advanceTimersByTimeAsync(2);
+    expect(inboundMessages(ws)).toHaveLength(1);
+    sock.stop();
+  });
+
+  test("OCV5-1393: stale, over-budget and ordinary hints cannot suspend admission", async () => {
+    const { sock, ws, hold, send, frame } = heldBridge();
+    await send("pending");
+    hold(45000, 7);
+    hold(45001);
+    frame({ type: "sys.runtime_yield", containerId: 8, waitMs: 8000 });
+    await vi.advanceTimersByTimeAsync(12051);
+    expect(inboundMessages(ws)).toHaveLength(2);
+    sock.stop();
+  });
   afterEach(() => {
     FakeWS.instances = [];
     FakeWS.autoPong = true;

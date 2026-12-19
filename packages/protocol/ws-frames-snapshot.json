@@ -8727,6 +8727,11 @@
             "minimum": 1,
             "type": "integer"
           },
+          "holdMs": {
+            "maximum": 45000,
+            "minimum": 1,
+            "type": "integer"
+          },
           "type": {
             "const": "sys.runtime_yield",
             "type": "string"

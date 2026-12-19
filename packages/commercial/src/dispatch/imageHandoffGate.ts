@@ -44,6 +44,8 @@ function budget(name: string, value: number, rationale: string) {
   return limits.resolve(id);
 }
 const YIELD_MS = budget("yield_ms", 8_000, "Let the waiting writer drain before another client outbox wave; stay below the wire ceiling.");
+export const BROWSER_HOLD_MS = budget("browser_hold_ms", 45_000, "Bound transfer of an already held browser transport to a replacement gateway.");
+export const BROWSER_YIELD_MS = YIELD_MS;
 const QUIET_MS = budget("quiet_ms", 2_000, "Guarantee a send opportunity even if another terminal edge arrives.");
 const INTENT_TTL_MS = budget("intent_ttl_ms", 120_000, "Forget a stale handoff intent without renewed evidence for two supervisor sweeps.");
 const RESERVE_MS = budget("reserve_ms", 1_500, "Bound early peer hold before the confirmed two-phase transfer takes ownership.");

@@ -107,6 +107,7 @@ export const RuntimeYieldFrameSchema = Type.Object({
   type: Type.Literal('sys.runtime_yield'),
   containerId: Type.Integer({ minimum: 1 }),
   waitMs: Type.Integer({ minimum: 0, maximum: 10000 }),
+  holdMs: Type.Optional(Type.Integer({ minimum: 1, maximum: 45000 })),
 })
 
 export const FrontendBuildFrameSchema = Type.Object({

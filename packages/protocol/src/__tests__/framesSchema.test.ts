@@ -132,6 +132,7 @@ describe('framesSchema: WireRuntimeFields + runtime frames', () => {
       { type: 'sys.cold_start' },
       { type: 'sys.relay_ready', containerId: 3, runtimeYieldMs: 12 },
       { type: 'sys.runtime_yield', containerId: 3, waitMs: 0 },
+      { type: 'sys.runtime_yield', containerId: 3, waitMs: 8000, holdMs: 45000 },
       { type: 'sys.frontend_build', build: 'b1' },
       { type: 'outbound.ack' },
       { type: 'pong' },
@@ -141,6 +142,9 @@ describe('framesSchema: WireRuntimeFields + runtime frames', () => {
     ]
     for (const f of frames) assert.equal(Value.Check(OutboundRuntimeFrameSchema, f), true, f.type)
     assert.equal(Value.Check(OutboundRuntimeFrameSchema, { type: 'nope' }), false)
+    assert.equal(Value.Check(OutboundRuntimeFrameSchema, {
+      type: 'sys.runtime_yield', containerId: 3, waitMs: 8000, holdMs: 45001,
+    }), false)
   })
 
   it('type-level: a wire object built from the pure types is accepted by the schemas', () => {
