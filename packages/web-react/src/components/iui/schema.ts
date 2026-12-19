@@ -15,7 +15,7 @@ import { PLUGIN_ALIASES, PLUGIN_VALIDATORS, type PluginSpec } from "./pluginSche
 import { V2_ALIASES, V2_VALIDATORS, type V2Spec } from "./v2Schema";
 import {
   STUDIO_WORKFLOW_ALIASES,
-  STUDIO_WORKFLOW_TYPES,
+  STUDIO_WORKFLOW_CANVAS_TYPES,
   STUDIO_WORKFLOW_VALIDATORS,
   type StudioWorkflowIuiSpec,
 } from "./studioWorkflowSchema";
@@ -327,8 +327,10 @@ export const IUI_TYPES: readonly IuiType[] = [
   "blog_draft",
   "blog_status",
   "blog_published",
+  // OCV5-1392: 媒体工坊轻量成果总览卡（通用 ui.md 与 media-studio 技能均可使用）
+  "studio_project_card",
   // OCV5-1378: 媒体工坊工作流与导演专属双向交互组件
-  ...STUDIO_WORKFLOW_TYPES,
+  ...STUDIO_WORKFLOW_CANVAS_TYPES,
 ];
 
 export type ValidateResult =

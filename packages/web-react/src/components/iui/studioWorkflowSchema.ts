@@ -165,13 +165,17 @@ export type StudioWorkflowIuiSpec =
 
 export type StudioWorkflowIuiType = StudioWorkflowIuiSpec["type"];
 
-export const STUDIO_WORKFLOW_TYPES: readonly StudioWorkflowIuiType[] = [
+export const STUDIO_WORKFLOW_CANVAS_TYPES = [
   "studio_workflow_patch",
   "studio_node_inspector",
   "studio_take_compare",
   "studio_storyboard_pro",
   "studio_run_console",
   "studio_asset_picker",
+] as const;
+
+export const STUDIO_WORKFLOW_TYPES: readonly StudioWorkflowIuiType[] = [
+  ...STUDIO_WORKFLOW_CANVAS_TYPES,
   "studio_project_card",
 ] as const;
 
