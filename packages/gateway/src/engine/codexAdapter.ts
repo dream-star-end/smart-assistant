@@ -965,6 +965,10 @@ registerEngineRemoteContext('codex', async ({ opts, promptPolicy, promptOnly }) 
   let env: NodeJS.ProcessEnv
   let cleanup: () => void
   let refreshMcpCaller: ((traceId?: string) => void) | undefined
+  let refreshBrokerHook:
+    | ((opts?: { readonly force?: boolean; readonly readOnly?: boolean }) => Promise<void>)
+    | undefined
+  let revokeBrokerHook: (() => void) | undefined
   if (promptOnly) {
     profile = {
       cwd: opts.agentBaseDir,
@@ -983,6 +987,8 @@ registerEngineRemoteContext('codex', async ({ opts, promptPolicy, promptOnly }) 
     profile = prepared.profile
     env = prepared.env
     refreshMcpCaller = prepared.refreshMcpCaller
+    refreshBrokerHook = prepared.refreshBrokerHook
+    revokeBrokerHook = prepared.revokeBrokerHook
     cleanup = prepared.cleanup
   }
   const dir = mkdtempSync(join(tmpdir(), 'oc-codex-rv4-'))
@@ -1022,6 +1028,8 @@ registerEngineRemoteContext('codex', async ({ opts, promptPolicy, promptOnly }) 
       profile,
       env,
       refreshMcpCaller,
+      refreshBrokerHook,
+      revokeBrokerHook,
       platformPrompt: overrides.instructionsContent,
       promptCwd: opts.agentBaseDir,
       promptPolicyFingerprint: overrides.promptPolicyFingerprint,

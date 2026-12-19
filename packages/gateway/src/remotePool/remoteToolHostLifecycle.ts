@@ -74,6 +74,8 @@ export interface PlatformToolContext {
   profile: Cc5HostProfile
   env: NodeJS.ProcessEnv
   refreshMcpCaller?: (traceId?: string) => void
+  refreshBrokerHook?: (opts?: { readonly force?: boolean; readonly readOnly?: boolean }) => Promise<void>
+  revokeBrokerHook?: () => void
   platformPrompt?: string
   promptCwd?: string
   promptPolicyFingerprint?: string
@@ -346,7 +348,10 @@ export async function buildLanePlatformContext(input: {
   if (input.frozenPolicy !== undefined) {
     sub.setPromptPrivacy(input.frozenPolicy)
   }
-  const fallback = await sub.prepareRemoteToolContext({ supportsVision: input.supportsVision })
+  const fallback = await sub.prepareRemoteToolContext({
+    supportsVision: input.supportsVision,
+    promptOnly: input.promptOnly,
+  })
   const platformPrompt = fallback.learning.extraPromptFile
     ? await readFile(fallback.learning.extraPromptFile, 'utf8')
     : ''
@@ -372,6 +377,8 @@ export async function buildLanePlatformContext(input: {
     promptPolicyFingerprint: sub.promptPolicyFingerprint,
     promptIntelligentUi: sub.promptIntelligentUi,
     refreshMcpCaller: fallback.refreshMcpCaller,
+    refreshBrokerHook: fallback.refreshBrokerHook,
+    revokeBrokerHook: fallback.revokeBrokerHook,
     cleanup: fallback.cleanup,
   }
 }

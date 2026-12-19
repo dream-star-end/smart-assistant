@@ -811,11 +811,12 @@ registerEngine('antigravity', (opts) => new AntigravityAdapter(opts))
 registerEngineRemoteContext('antigravity', async ({ opts, supportsVision, promptPolicy, promptOnly }) => {
   const runner = new SubprocessRunner({ ...opts, harness: 'official-cc', boxResidentCc: true })
   if (promptPolicy !== undefined) runner.setPromptPrivacy(promptPolicy)
-  const { learning, profile, env, cleanup, refreshMcpCaller } = await runner.prepareRemoteToolContext({ supportsVision })
+  const { learning, profile, env, cleanup, refreshMcpCaller, refreshBrokerHook, revokeBrokerHook } =
+    await runner.prepareRemoteToolContext({ supportsVision, promptOnly })
   const mergedEnv = await applyRemoteSwarmMcpEnvToProfile({
     swarmCtx: lookupRemoteSwarmMcpContext(opts.sessionKey),
     env,
-    mcpConfigPath: profile.mcpConfigPath,
+    mcpConfigPath: profile.mcpConfigPath ?? undefined,
     promptOnly,
   })
   const platformPrompt = learning.extraPromptFile ? readFileSync(learning.extraPromptFile, 'utf8') : ''
@@ -828,6 +829,8 @@ registerEngineRemoteContext('antigravity', async ({ opts, supportsVision, prompt
     promptPolicyFingerprint: runner.promptPolicyFingerprint,
     promptIntelligentUi: runner.promptIntelligentUi,
     refreshMcpCaller: promptOnly ? undefined : refreshMcpCaller,
+    refreshBrokerHook: promptOnly ? undefined : refreshBrokerHook,
+    revokeBrokerHook: promptOnly ? undefined : revokeBrokerHook,
     cleanup: promptOnly ? () => {} : cleanup,
   }
 })

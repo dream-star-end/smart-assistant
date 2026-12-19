@@ -11,6 +11,7 @@
  *   with a protocol-verified `BoundedTruncationReceipt` (`artifactRef`).
  */
 import { randomBytes } from 'node:crypto'
+import { lstat, readdir, unlink } from 'node:fs/promises'
 import { join, relative, resolve } from 'node:path'
 import { createLimitRegistry, type LimitDeclaration } from '@openclaude/kernel'
 import type { ExecutionPolicyMode, ToolCallEnvelope } from '@openclaude/protocol'
@@ -322,6 +323,42 @@ export function registerRuntimeAntigravityHookProvider(deps: {
   })
 }
 
+const STALE_TURN_CRED_FILE_RE = /^(?:hook|mcp)_[A-Za-z0-9_-]+\.tok$/
+const DEFAULT_STALE_TURN_CRED_MAX_AGE_MS = 2 * 60 * 60_000
+
+function ignoreStaleCredCleanupError(err: unknown): void {
+  void err
+}
+
+export async function pruneStaleTurnCredFiles(
+  credDir: string,
+  opts?: { readonly maxAgeMs?: number; readonly nowMs?: number },
+): Promise<number> {
+  const maxAgeMs = Math.max(60_000, Math.floor(opts?.maxAgeMs ?? DEFAULT_STALE_TURN_CRED_MAX_AGE_MS))
+  const nowMs = opts?.nowMs ?? Date.now()
+  let entries: string[]
+  try {
+    entries = await readdir(credDir)
+  } catch (err) {
+    ignoreStaleCredCleanupError(err)
+    return 0
+  }
+  let removed = 0
+  for (const name of entries) {
+    if (!STALE_TURN_CRED_FILE_RE.test(name)) continue
+    const fullPath = join(credDir, name)
+    try {
+      const st = await lstat(fullPath)
+      if (!st.isFile() || nowMs - st.mtimeMs <= maxAgeMs) continue
+      await unlink(fullPath)
+      removed += 1
+    } catch (err) {
+      ignoreStaleCredCleanupError(err)
+    }
+  }
+  return removed
+}
+
 export function registerRuntimeEfficiencyHookProvider(deps: {
   readonly credDir: string
   readonly turnRuntimeEnv: TurnRuntimeEnvRegistry
@@ -330,6 +367,7 @@ export function registerRuntimeEfficiencyHookProvider(deps: {
   readonly renewActiveTurnToken: (tokenId: string) => number | null
 }): () => void {
   const resolvedCredRoot = resolve(deps.credDir)
+  void pruneStaleTurnCredFiles(resolvedCredRoot)
   return registerEfficiencyBrokerHookProvider(async (req): Promise<EfficiencyBrokerHookBinding> => {
     const mode: ExecutionPolicyMode = req.hermeticNoTools ? 'hermetic_no_tools' : req.readOnly ? 'read_only' : 'normal'
     const issued = deps.issueTurnHookToken({

@@ -24,9 +24,11 @@ registerEngineRemoteContext('ccb', async ({ opts, supportsVision, promptPolicy, 
   if (promptPolicy !== undefined) {
     runner.setPromptPrivacy(promptPolicy)
   }
-  const { learning, profile, env, cleanup, refreshMcpCaller } = await runner.prepareRemoteToolContext({
-    supportsVision,
-  })
+  const { learning, profile, env, cleanup, refreshMcpCaller, refreshBrokerHook, revokeBrokerHook } =
+    await runner.prepareRemoteToolContext({
+      supportsVision,
+      promptOnly,
+    })
   const platformPrompt = learning.extraPromptFile
     ? readFileSync(learning.extraPromptFile, 'utf8')
     : ''
@@ -50,6 +52,8 @@ registerEngineRemoteContext('ccb', async ({ opts, supportsVision, promptPolicy, 
     promptPolicyFingerprint: runner.promptPolicyFingerprint,
     promptIntelligentUi: runner.promptIntelligentUi,
     refreshMcpCaller,
+    refreshBrokerHook,
+    revokeBrokerHook,
     cleanup,
   }
 })
