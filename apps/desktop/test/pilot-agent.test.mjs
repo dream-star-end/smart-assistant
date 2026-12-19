@@ -95,7 +95,7 @@ test('physical activity or switching the front window takes priority over the mo
     assert.equal(r.actions.length,0)
   }
 })
-test('guide can only draw and invalidates marks on layout change',async()=>{
+test('guide never executes input and invalidates marks on layout change',async()=>{
   const r=rig({plan:()=>reply({op:'mark',ref:'c1'})})
   await r.run('设置在哪')
   assert.equal(r.requests[0].mode,'guide')
@@ -316,4 +316,98 @@ test('opposite checkbox goals are evaluated per control, not as a single global 
   const q=toggles(f=>f.seq===1?change(f,'选项甲'):prove(f,'选项甲','选项乙'))
   await q.run('关闭选项甲，开启选项乙')
   assert.equal(q.state.phase,'paused')
+})
+
+const steadyGoal='确认节省流量已开启，已开启就不要操作，其他选项不要动。'
+const guideProof=(controls,proof=done)=>{
+  const r=rig({plan:f=>typeof proof==='function'?proof(f):reply(proof)})
+  r.obs.controls=controls
+  return r
+}
+
+test('guide can confirm a checked state with no input, including the already-satisfied device scenario',async()=>{
+  const r=guideProof([control('离线缓存',{checked:false}),control('节省流量',{checked:true}),control('自动播放',{checked:false})])
+  await r.run(steadyGoal)
+  assert.equal(r.requests[0].mode,'guide')
+  assert.equal(r.requests.length,1)
+  assert.equal(r.state.phase,'done')
+  assert.match(r.state.message,/节省流量 · 已勾选/)
+  assert.deepEqual(r.actions,[])
+  assert.equal(r.state.progress.count,0)
+})
+
+test('guide confirms both directions and explicit selection only by named state',async()=>{
+  for(const [goal,props] of [
+    ['确认夜间模式已关闭',{checked:false}],
+    ['请帮我确认一下夜间模式是否已经开启，不要进行任何操作。',{checked:true}],
+    ['确认夜间模式已选中',{selected:true}],
+    ['确认夜间模式未选中',{selected:false}],
+    ['确认夜间模式已取消勾选',{checked:false}],
+    ['Verify that 夜间模式 is on.',{checked:true}],
+  ]) {
+    const r=guideProof([control('夜间模式',props)])
+    await r.run(goal,true)
+    assert.equal(r.state.phase,'done',goal)
+    assert.match(r.state.message,/夜间模式 · (已勾选|未勾选|已选中|未选中)/)
+    assert.deepEqual(r.actions,[])
+  }
+})
+
+test('guide rejects unrelated, opposite, ambiguous or non-state evidence and never dispatches mixed batches',async()=>{
+  const target=control('节省流量',{checked:true})
+  for(const [controls,steps] of [
+    [[control('节省流量')],[done]],
+    [[control('节省流量',{checked:false})],[done]],
+    [[control('节省流量',{selected:true})],[done]],
+    [[control('无关',{selected:true})],[done]],
+    [[target,control('无关',{checked:true})],[{op:'done',evidence:['c2']}]],
+    [[target,{...target,id:'other'}],[done]],
+    [[target],[{op:'done',evidence:['c1','c1']}]],
+    [[target],[{op:'done',evidence:['c99']}]],
+    [[target],[{op:'done',evidence:[]}]],
+    [[target],[done,click]],
+    [[target],[click,done]],
+  ]) {
+    const r=guideProof(controls,()=>reply(...steps))
+    await r.run(steadyGoal)
+    assert.notEqual(r.state.phase,'done')
+    assert.deepEqual(r.actions,[])
+  }
+})
+
+test('guide must cover every requested state, not just the first successful clause',async()=>{
+  const goal='确认选项甲已开启，选项乙已关闭，不要操作'
+  const all=f=>prove(f,'选项甲','选项乙')
+  const valid=control('选项甲',{checked:true}),other=control('选项乙',{checked:false})
+  const r=guideProof([valid,other],all)
+  await r.run(goal)
+  assert.equal(r.state.phase,'done')
+  const list=guideProof([valid,{...other,checked:true}],all)
+  await list.run('确认选项甲和选项乙均已开启，不要操作')
+  assert.equal(list.state.phase,'done')
+  assert.deepEqual(list.actions,[])
+  for(const [controls,proof,text] of [
+    [[valid,other],f=>prove(f,'选项甲'),goal],
+    [[valid,other],f=>prove(f,'选项乙'),goal],
+    [[valid,{...other,checked:true}],all,goal],
+    [[valid],done,goal],
+    [[valid],done,'确认选项甲已开启，然后导出表格，不要操作'],
+    [[valid],done,'确认选项甲和选项乙均已开启，不要操作'],
+    [[valid],done,'只圈出选项甲的位置'],
+  ]) {
+    const x=guideProof(controls,proof)
+    await x.run(text)
+    assert.notEqual(x.state.phase,'done',text)
+    assert.deepEqual(x.actions,[])
+  }
+})
+
+test('guide re-observes before done and never treats a replacement with the same name as the original',async()=>{
+  for(const patch of [{checked:false},{id:'replacement'}]){
+    const r=rig({plan:(_f,o)=>{Object.assign(o.controls[0],patch);return reply(done)}})
+    r.obs.controls=[control('节省流量',{checked:true})]
+    await r.run(steadyGoal)
+    assert.notEqual(r.state.phase,'done')
+    assert.deepEqual(r.actions,[])
+  }
 })

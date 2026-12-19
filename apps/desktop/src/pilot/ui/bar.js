@@ -18,7 +18,18 @@ scheme.addEventListener('change', theme)
 theme()
 
 for (const el of byId('modes').querySelectorAll('button')) {
-  el.addEventListener('click', () => { panels(false); bridge.mode(el.dataset.mode) })
+  el.addEventListener('click', () => {
+    // In cloud modes leave the panel open so the model is immediately discoverable.
+    panels(el.dataset.mode !== 'legacy')
+    bridge.mode(el.dataset.mode)
+  })
+}
+for (const el of byId('models').querySelectorAll('button')) {
+  el.addEventListener('click', () => {
+    bridge.model(el.dataset.model)
+    panels(false)
+    command.focus()
+  })
 }
 let active = false
 let composing = false
@@ -167,17 +178,25 @@ function paintLevel(level) {
     rect.setAttribute('y', (16 - h) / 2)
   }
 }
-function render({ agent, guide, goal, progress, canContinue, phase, voiceMode, transcribing, message, transcript, level, hotkey, stopHotkey, workflows = [], choices = [], target, voiceAvailable, continuous }) {
+function render({ agent, guide, model = 'gpt-6.3-astra', goal, progress, canContinue, phase, voiceMode, transcribing, message, transcript, level, hotkey, stopHotkey, workflows = [], choices = [], target, voiceAvailable, continuous }) {
   const listening = phase === 'listening'
   if (listening) paintLevel(level)
-  const key = JSON.stringify([agent, guide, goal, progress, canContinue, phase, voiceMode, transcribing, message, transcript, hotkey, stopHotkey, workflows, choices, target, voiceAvailable, continuous])
+  const key = JSON.stringify([agent, guide, model, goal, progress, canContinue, phase, voiceMode, transcribing, message, transcript, hotkey, stopHotkey, workflows, choices, target, voiceAvailable, continuous])
   if (lastView === key) return
   lastView = key
   const mode = !agent ? 'legacy' : guide ? 'guide' : 'agent'
   for (const el of byId('modes').querySelectorAll('button')) {
     el.setAttribute('aria-pressed', String(el.dataset.mode === mode))
   }
-  byId('brand').textContent = !agent ? '从简 Pilot' : guide ? '只指引' : 'Astra Low'
+  byId('models').hidden = !agent
+  for (const el of byId('models').querySelectorAll('button')) {
+    el.setAttribute('aria-pressed', String(el.dataset.model === model))
+  }
+  byId('brand').textContent = !agent ? '从简 Pilot' : guide ? '只指引' : '通用代理'
+  const selected = byId('models').querySelector('[aria-pressed=true]')
+  byId('selected-model').hidden = !agent
+  byId('selected-model').textContent = selected?.textContent.replace('Gemini ', '') || ''
+  byId('selected-model').title = selected?.textContent || ''
   byId('mission').hidden = !agent || !goal
   byId('goal').textContent = goal || ''
   byId('goal').title = goal || ''

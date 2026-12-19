@@ -61,7 +61,7 @@ if (process.env.PILOT_CHROMIUM) {
         onOverlay(cb) { window.paint = cb },
         onState(cb) { window.pushState = cb },
       }
-      for (const key of ['stop', 'send', 'voice', 'close', 'resize', 'drag', 'select', 'forget', 'continuous', 'mode']) {
+      for (const key of ['stop', 'send', 'voice', 'close', 'resize', 'drag', 'select', 'forget', 'continuous', 'mode', 'model']) {
         window.pilot[key] = (...args) => window.actions.push([key, ...args])
       }
     })
@@ -76,8 +76,25 @@ if (process.env.PILOT_CHROMIUM) {
     await last('voice')
     await page.setViewportSize({ width: 460, height: 420 })
     await page.click('#more')
+    assert.equal(await page.isVisible('#models'), false)
     await page.click('button[data-mode=guide]')
     await last('mode','guide')
+    await state({agent:true,guide:true,model:'gpt-6.3-astra'})
+    assert.equal(await page.isVisible('#models'), true)
+    assert.equal(await page.locator('#models [aria-pressed=true]').innerText(), 'Astra Low')
+    await page.click('[data-model=antigravity-gemini-helium]')
+    await last('model','antigravity-gemini-helium')
+    await state({agent:true,guide:true,model:'antigravity-gemini-helium'})
+    assert.equal(await page.locator('#selected-model').innerText(), 'Helium Low')
+    await page.click('#more')
+    assert.equal(await page.locator('#models [aria-pressed=true]').innerText(), 'Gemini Helium Low')
+    await page.click('[data-mode=agent]')
+    await last('mode','agent')
+    await state({agent:true,guide:false,model:'antigravity-gemini-helium'})
+    assert.equal(await page.locator('#brand').innerText(), '通用代理')
+    assert.equal(await page.locator('#selected-model').innerText(), 'Helium Low')
+    await page.click('[data-model=gpt-6\\.3-astra]')
+    await last('model','gpt-6.3-astra')
     await state({phase:'thinking',agent:true,guide:true,goal:'设置在哪里',message:'正在定位',
       progress:{seq:1,max:12,count:0,ms:230,usage:{input:200,output:35,cached:0,reasoning:10}}})
     assert.match(await page.locator('#cost').innerText(),/235 tokens/)
@@ -126,7 +143,17 @@ if (process.env.PILOT_CHROMIUM) {
     await last('select', 'abc')
     await page.emulateMedia({ colorScheme: 'dark', reducedMotion: 'reduce' })
     await page.setViewportSize({ width: 320, height: 420 })
+    await state({ agent:true, guide:true, model:'antigravity-gemini-helium', phase:'listening', continuous:true, target:'窗口'.repeat(80) })
+    assert.equal(await page.locator('#strip').evaluate(el => el.scrollWidth <= el.clientWidth), true)
+    assert.equal(await page.locator('.summary').evaluate(el => el.scrollWidth <= el.clientWidth), true)
+    await state({ agent:true, model:'antigravity-gemini-helium' })
+    assert.equal(await page.isVisible('#selected-model'), true)
+    await page.click('#more')
+    assert.equal(await page.locator('#library').evaluate(el => el.scrollWidth <= el.clientWidth), true)
+    await page.click('[data-mode=legacy]')
+    await last('mode','legacy')
     await state({ message: '提示'.repeat(1000), target: '窗口'.repeat(80) })
+    assert.equal(await page.isVisible('#selected-model'), false)
     await page.waitForFunction(() => document.documentElement.dataset.theme === 'dark')
     assert.equal(await page.evaluate(() => document.querySelector('#pilot').offsetHeight <= 420), true)
     assert.equal(await page.locator('#strip').evaluate(el => el.scrollWidth <= el.clientWidth), true)

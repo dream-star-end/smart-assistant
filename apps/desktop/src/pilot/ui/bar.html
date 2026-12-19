@@ -19,7 +19,11 @@
             <button type="button" data-mode="guide" aria-pressed="false">只指引</button>
             <button type="button" data-mode="agent" aria-pressed="false">通用代理</button>
           </div>
-          <p class="flow-hint" id="notice">只指引和通用代理使用 Astra Low，会发送目标、控件名称和应用名并消耗账号用量。每张截图另行确认。</p>
+          <div id="models" class="heading" role="group" aria-label="决策模型" hidden>
+            <button type="button" data-model="gpt-6.3-astra" aria-pressed="true">Astra Low</button>
+            <button type="button" data-model="antigravity-gemini-helium" aria-pressed="false">Gemini Helium Low</button>
+          </div>
+          <p class="flow-hint" id="notice">只指引和通用代理会向所选模型发送目标、控件名称和应用名，消耗账号用量。每张截图另行确认。</p>
           <div class="heading" id="examples">
             <h2>试着说</h2>
             <span id="shortcut"></span>
@@ -59,6 +63,7 @@
           <div class="editor">
             <div class="summary">
               <strong id="brand">从简 Pilot</strong>
+              <span id="selected-model" hidden></span>
               <svg id="meter" width="23" height="16" viewBox="0 0 23 16" aria-hidden="true" hidden>
                 <rect x="1"/><rect x="5"/><rect x="9"/><rect x="13"/><rect x="17"/><rect x="21"/>
               </svg>

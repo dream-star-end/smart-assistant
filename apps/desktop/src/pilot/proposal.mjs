@@ -33,7 +33,7 @@ export function compile(proposal, {refs,scene}, win, goal, view) {
     check(only(s,['op',...shapes[op],...meta?[]:['expect']]))
     if (steps.length>1) check(['click','move','mark','key','scroll'].includes(op))
     if (goal.mode === 'verify') check(op==='done'||op==='ask')
-    if (goal.mode === 'guide') check(['mark','ask','more','inspect'].includes(op) || (op==='point' && s.mark===true))
+    if (goal.mode === 'guide') check(['mark','ask','more','inspect','done'].includes(op) || (op==='point' && s.mark===true))
     if (s.expect !== undefined) {
       check(only(s.expect,['kind','label']) && kinds.has(s.expect.kind))
       if (s.expect.kind!=='changed'||s.expect.label!==undefined) check(typeof s.expect.label==='string' &&
@@ -41,7 +41,12 @@ export function compile(proposal, {refs,scene}, win, goal, view) {
     }
     if (op==='done') {
       check(Array.isArray(s.evidence) && s.evidence.length && s.evidence.length<=4)
-      return { op, evidence:s.evidence.map(control) }
+      const evidence=s.evidence.map(control)
+      if (goal.mode==='guide') {
+        check(new Set(evidence).size===evidence.length)
+        check(evidence.every(c=>typeof c.checked==='boolean' || typeof c.selected==='boolean'))
+      }
+      return {op,evidence}
     }
     if (meta) return {op}
     const action = {type:op,windowId:win.id}

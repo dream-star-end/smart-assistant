@@ -7,7 +7,7 @@ import { createWindowsDriver } from './windows.mjs'
 import { createMacDriver } from './mac.mjs'
 import { createPilotVoice } from './voice.mjs'
 import { createPilotPlanner } from './planner.mjs'
-import { createDecisionClient } from './decision-client.mjs'
+import { createDecisionClient, isPilotModel, pilotModel, pilotModelLabel } from './decision-client.mjs'
 import { createCheckpoint } from './checkpoint.mjs'
 import { createWindowCapture } from './observe-image.mjs'
 import { createPilotSession } from './session.mjs'
@@ -129,7 +129,7 @@ export function createPilotController(electron, {
     current = ctx
     const state = ctx.state = {
       phase: 'idle', message: '', transcript: '', target: '', level: 0, choices: [],
-      workflows: [], agent:false, guide:false, voiceAvailable: true, continuous: false,
+      workflows: [], agent:false, guide:false, model:pilotModel, voiceAvailable: true, continuous: false,
       hotkey: registered ? modifier + '+Shift+Space' : '', stopHotkey: '',
     }
     const update = ctx.update = patch => {
@@ -153,7 +153,7 @@ export function createPilotController(electron, {
       if (current === ctx && !bar.isVisible()) bar.showInactive()
     }
     ctx.session = createPilotSession({
-      driver, plan: createPlanner({ getAuth }), update, decide:createDecision({getAuth}),
+      driver, plan: createPlanner({ getAuth }), update, decide:createDecision({getAuth, model:state.model}),
       cursor: () => {
         const p=screen.getCursorScreenPoint()
         return process.platform==='win32' ? screen.dipToScreenPoint(p) : p
@@ -164,7 +164,7 @@ export function createPilotController(electron, {
         consent:async ({app,thumbnail,signal})=>{
           const r=await dialog.showMessageBox(bar,{
             type:'question',icon:thumbnail.resize({width:240}),signal,
-            message:'发送「'+app+'」当前窗口截图给 Astra？',
+            message:'发送「'+app+'」当前窗口截图给 '+pilotModelLabel(state.model)+'？',
             detail:'仅发送本次窗口截图，可能包含个人信息。取消则暂停操作。',
             buttons:['取消','仅此一次'],defaultId:0,cancelId:0,
           })
@@ -196,15 +196,18 @@ export function createPilotController(electron, {
       ctx.recording = ctx.processing = false
       ctx.voice.cancel()
     }
-    const stop = ctx.stop = () => {
+    const stop = ctx.stop = nextModel => {
       if (current !== ctx) return
       state.continuous = false
+      ctx.request = undefined
       cancelMic()
-      ctx.session.stop()
+      const replacement = isPilotModel(nextModel) ? createDecision({ getAuth, model: nextModel }) : undefined
+      const unresolved = ctx.session.stop(undefined, replacement)
       if (live(bar)) {
         bar.setIgnoreMouseEvents(false)
         if (!bar.isVisible()) bar.showInactive()
       }
+      return unresolved
     }
     ctx.stopRegistered = global(stopShortcut, stop)
     if (ctx.stopRegistered) state.stopHotkey = modifier + '+Alt+.'
@@ -295,10 +298,18 @@ export function createPilotController(electron, {
     if (op === 'stop') return ctx.stop()
     if (op === 'audio') return ctx.voice.audio(a)
     if (op === 'voice') return ctx.toggleVoice()
+    if (op === 'model' && ctx.state.agent && isPilotModel(a) && ctx.state.model !== a) {
+      const unresolved = ctx.stop(a)
+      ctx.update({
+        model: a, phase: unresolved ? 'paused' : 'idle', progress: null, goal: '',
+        message: unresolved ? ctx.state.message : '已切换至 ' + pilotModelLabel(a) + '，请重新描述目标',
+      })
+      return
+    }
     if (op === 'mode' && ['legacy','guide','agent'].includes(a)) {
-      ctx.stop()
-      ctx.update({agent:a!=='legacy',guide:a==='guide',phase:'idle',progress:null,goal:'',
-        message:a==='legacy'?'已切回本机指令与快问':a==='guide'?'只标注，不代操作':'说出目标，操作前会请你确认'})
+      const unresolved = ctx.stop(ctx.state.model)
+      ctx.update({agent:a!=='legacy',guide:a==='guide',phase:unresolved?'paused':'idle',progress:null,goal:'',
+        message:unresolved?ctx.state.message:a==='legacy'?'已切回本机指令与快问':a==='guide'?'只标注或核验，不代操作':'说出目标，操作前会请你确认'})
       return
     }
     if (op === 'continuous' && typeof a === 'boolean') {
