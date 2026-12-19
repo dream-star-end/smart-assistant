@@ -514,7 +514,7 @@ export function createCommercialUserChatBridge(deps: {
   webDistDir: string | undefined;
   loadUserModelAuthz: ReturnType<typeof makeLoadUserModelAuthz>;
   pricing: PricingCache;
-  goalStateService: GoalStateService;
+  goalStateService: GoalStateService | undefined;
   dispatchAdmissionBackend: DispatchAdmissionBackend | undefined;
   codexBinding: CodexBindingHandle | undefined;
   createCommercialCodexRoute: Parameters<typeof createUserChatBridge>[0]["createCodexRoute"];
@@ -653,8 +653,8 @@ export function createCommercialUserChatBridge(deps: {
       getEngineContextMessages(sessionId, MASTER_USER_PREFIX + uid.toString(), context),
     hasCompletedClientTurn: async (uid, sessionId, clientMessageId) =>
       hasCompletedClientTurn(sessionId, MASTER_USER_PREFIX + uid.toString(), clientMessageId),
-    loadGoalState: (uid, sessionId) => deps.goalStateService.get(uid, sessionId),
-    updateGoalEngineMetrics: (args) => deps.goalStateService.updateEngineMetrics(args),
+    loadGoalState: deps.goalStateService?.get.bind(deps.goalStateService) ?? null,
+    updateGoalEngineMetrics: deps.goalStateService?.updateEngineMetrics.bind(deps.goalStateService),
     persistMasterUserMessage: async (uid, sessionId, message) =>
       appendServerAuthoredMessage(sessionId, MASTER_USER_PREFIX + uid.toString(), message),
     createProjectAsset,

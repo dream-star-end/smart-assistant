@@ -110,6 +110,7 @@ export type AppRouterViews = {
 };
 
 export type AppTutorialStateProps = {
+  sessionGoalsEnabled: boolean;
   TutorialCenter: AppRouterViews["TutorialCenter"];
   mode: "landing" | "workspace";
   open: boolean;
@@ -451,6 +452,7 @@ export function AppDetailInspectorPane(props: AppDetailInspectorPaneProps) {
 }
 
 export type AppWorkspaceOverlaysProps = {
+  sessionGoalsEnabled: boolean;
   views: AppRouterViews;
   tutorialProps: Omit<AppTutorialStateProps, "mode" | "TutorialCenter">;
   confirmDialogEl: ReactNode;

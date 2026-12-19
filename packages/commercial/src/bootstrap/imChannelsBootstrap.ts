@@ -134,14 +134,17 @@ export async function bootstrapMediaAndGoalServices(args: {
     personalStudio: args.runtimeChannel === "v5" && isSelfhostFlavor(args.flavorIdentity),
   });
   const sitesService = createSitesFromConfig(args.cfg, getPool());
-  const goalStateService = new GoalStateService({
+  // Personal chat no longer has session goals. Keep prior rows as history only;
+  // the same service presence drives public capabilities, HTTP and chat dispatch.
+  const retired = args.runtimeChannel === "v5" && isSelfhostFlavor(args.flavorIdentity);
+  const goalStateService = retired ? undefined : new GoalStateService({
     pool: getPool(),
     broadcast: (uid, snapshot) =>
       args.goalBroadcastRef.current(uid, { type: "sys.goal_snapshot", goal: snapshot }),
     syncEngine: (uid, snapshot) => args.goalSyncRef.current(uid, snapshot),
   });
   args.goalUsageRefreshRef.current = async (userId, sessionId) => {
-    if (!/^c:\d+$/.test(userId)) return;
+    if (!goalStateService || !/^c:\d+$/.test(userId)) return;
     await goalStateService.refreshUsage(BigInt(userId.slice(2)), sessionId);
   };
   return {

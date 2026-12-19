@@ -8,7 +8,7 @@ import {
   Terminal,
   X,
 } from "lucide-react";
-import { type JSX, useMemo, useState } from "react";
+import { type JSX, useCallback, useMemo, useState } from "react";
 import {
   capabilityById,
   isProductFeatureId,
@@ -27,6 +27,7 @@ export interface QuickLookupViewProps {
   topicId: ProductFeatureId | null;
   stepNumber?: number | null;
   taskboardEnabled?: boolean;
+  sessionGoalsEnabled?: boolean;
   onSelectTopic: (topicId: ProductFeatureId | null) => void;
   onRunAction?: (topic: TutorialTopic) => void;
   actionState?: (topic: TutorialTopic) => {
@@ -153,43 +154,39 @@ export function QuickLookupView({
   topicId,
   stepNumber = null,
   taskboardEnabled = isTaskboardEnabled(),
+  sessionGoalsEnabled = true,
   onSelectTopic,
   onRunAction,
   actionState,
   onOpenGuide,
 }: QuickLookupViewProps): JSX.Element {
   const [query, setQuery] = useState("");
+  const topicVisible = useCallback(
+    (id: string) => (taskboardEnabled || id !== "taskboard") && (sessionGoalsEnabled || id !== "session-goal"),
+    [taskboardEnabled, sessionGoalsEnabled],
+  );
   const activeTopicId: ProductFeatureId | null =
     topicId &&
     isProductFeatureId(topicId) &&
-    (taskboardEnabled || topicId !== "taskboard")
+    topicVisible(topicId)
       ? topicId
       : null;
 
   const trimmedQuery = query.trim();
 
   const visibleCommands = useMemo(
-    () =>
-      taskboardEnabled
-        ? QUICK_COMMANDS
-        : QUICK_COMMANDS.filter((item) => item.relatedTopicId !== "taskboard"),
-    [taskboardEnabled],
+    () => QUICK_COMMANDS.filter((item) => topicVisible(item.relatedTopicId)),
+    [topicVisible],
   );
 
   const visibleFeaturedTopicIds = useMemo(
-    () =>
-      taskboardEnabled
-        ? FEATURED_TOPIC_IDS
-        : FEATURED_TOPIC_IDS.filter((id) => id !== "taskboard"),
-    [taskboardEnabled],
+    () => FEATURED_TOPIC_IDS.filter(topicVisible),
+    [topicVisible],
   );
 
   const visibleCapabilities = useMemo(
-    () =>
-      taskboardEnabled
-        ? PRODUCT_CAPABILITY_LIST
-        : PRODUCT_CAPABILITY_LIST.filter((feature) => feature.id !== "taskboard"),
-    [taskboardEnabled],
+    () => PRODUCT_CAPABILITY_LIST.filter((feature) => topicVisible(feature.id)),
+    [topicVisible],
   );
 
   const matchedCommands = useMemo(() => {
@@ -607,7 +604,7 @@ export function QuickLookupView({
               key={activeTopicId}
               topicId={activeTopicId}
               stepNumber={stepNumber}
-              taskboardEnabled={taskboardEnabled}
+              topicVisible={topicVisible}
               onSelectTopic={onSelectTopic}
               onRunAction={onRunAction}
               actionState={actionState}

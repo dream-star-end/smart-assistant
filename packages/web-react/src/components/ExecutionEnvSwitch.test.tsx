@@ -59,6 +59,14 @@ afterEach(() => {
 });
 
 const trigger = () => screen.getByTestId("execution-env-trigger");
+const expectCloud = () => expect(screen.queryByTestId("execution-env-trigger")).toBeNull();
+async function openFromPlus() {
+  fireEvent.pointerDown(screen.getByLabelText("更多选项"), { button: 0, ctrlKey: false });
+  const entry = await screen.findByTestId("composer-menu-execution");
+  expect(entry).toHaveTextContent("云端环境");
+  fireEvent.click(entry);
+  expect(await screen.findByTestId("execution-env-option-cloud")).toHaveAttribute("aria-checked", "true");
+}
 const local = () => screen.findByTestId("execution-env-option-desktop");
 describe("会话运行环境", () => {
   it("native default pins only this computer, then remembers an explicit cloud choice across reloads", async () => {
@@ -73,10 +81,10 @@ describe("会话运行环境", () => {
     expect(trigger()).toHaveTextContent("本机");
     fireEvent.click(trigger());
     fireEvent.click(await screen.findByTestId("execution-env-option-cloud"));
-    await waitFor(() => expect(trigger()).toHaveTextContent("云端"));
+    await waitFor(expectCloud);
     app.unmount();
     const next = render(<SessionComposer />);
-    expect(trigger()).toHaveTextContent("云端");
+    expectCloud();
     next.rerender(<SessionComposer sid="new" />);
     await waitFor(() => expect(sessionDevice("42", "new")).toBe("pc"));
   });
@@ -92,7 +100,7 @@ describe("会话运行环境", () => {
     expect(sessionDevice("42", "draft")).toBeNull();
     fireEvent.click(trigger());
     fireEvent.click(await screen.findByTestId("execution-env-option-cloud"));
-    await waitFor(() => expect(trigger()).toHaveTextContent("云端"));
+    await waitFor(expectCloud);
     vi.mocked(api.getDesktopDevices).mockResolvedValue({
       ...PAIRED_DESKTOP_DEVICES, native_local: { account: "42", version: 1, state: "ready", device_id: "dev-1" },
     });
@@ -107,13 +115,12 @@ describe("会话运行环境", () => {
     await waitFor(() => expect(sessionDevice("42", "next")).toBe("dev-1"));
   });
 
-  it.each(["Chrome/136", "Electron/43 ClarvyDesktop/0.5.3 (darwin; arm64)"])("%s: ＋菜单和常驻按钮共用选择，不改变账号级设备连接", async ua => {
+  it.each(["Chrome/136", "Electron/43 ClarvyDesktop/0.5.3 (darwin; arm64)"])("%s: 云端仅在＋菜单选择，选中本机才显示状态按钮，不改变账号级设备连接", async ua => {
     Object.defineProperty(navigator, "userAgent", { value: ua, configurable: true });
     const globalWrite = vi.spyOn(api, "setDesktopRoutingMode");
     const view = render(<SessionComposer />);
-    expect(trigger()).toHaveAttribute("data-execution-env", "cloud");
-    fireEvent.pointerDown(screen.getByLabelText("更多选项"), { button: 0, ctrlKey: false });
-    fireEvent.click(await screen.findByTestId("composer-menu-execution"));
+    expectCloud();
+    await openFromPlus();
     const option = await local();
     expect(option).toHaveTextContent("MacBook-Pro");
     expect(option).toHaveTextContent("仅限远程模型");
@@ -121,15 +128,15 @@ describe("会话运行环境", () => {
     await waitFor(() => expect(trigger()).toHaveTextContent("MacBook-Pro"));
     expect(sessionDevice("42", "draft")).toBe("dev-1");
     view.rerender(<SessionComposer sid="second" />);
-    expect(trigger()).toHaveTextContent("云端");
+    expectCloud();
     view.rerender(<SessionComposer uid="43" />);
-    expect(trigger()).toHaveTextContent("云端");
+    expectCloud();
     view.rerender(<SessionComposer />);
     expect(trigger()).toHaveTextContent("MacBook-Pro");
     fireEvent.click(trigger());
     expect(await local()).toHaveAttribute("aria-checked", "true");
     fireEvent.click(screen.getByTestId("execution-env-option-cloud"));
-    await waitFor(() => expect(trigger()).toHaveTextContent("云端"));
+    await waitFor(expectCloud);
     expect(globalWrite).not.toHaveBeenCalled();
   });
 
@@ -147,10 +154,11 @@ describe("会话运行环境", () => {
     expect(trigger()).toHaveAttribute("data-execution-env", "desktop");
     expect(screen.getByTestId("execution-env-status-dot")).toHaveAttribute("data-online", "false");
     fireEvent.click(screen.getByTestId("execution-env-option-cloud"));
-    await waitFor(() => expect(trigger()).toHaveTextContent("云端"));
+    await waitFor(expectCloud);
   });
 
   it("运行中锁定，Esc 关闭，管理设备可用", async () => {
+    selectSessionDevice("42", "draft", "dev-1");
     render(<SessionComposer busy />);
     fireEvent.click(trigger());
     expect(await local()).toBeDisabled();
@@ -167,9 +175,9 @@ describe("会话运行环境", () => {
     vi.mocked(api.getDesktopDevices).mockResolvedValue({ ...PAIRED_DESKTOP_DEVICES,
       devices: [first, { ...first, id: "76543210-second", platform: "macos" }] });
     render(<SessionComposer />);
-    fireEvent.click(trigger());
+    await openFromPlus();
     fireEvent.click(await screen.findByText("macOS · 76543210"));
-    await waitFor(() => expect(screen.queryByTestId("execution-env-popover")).toBeNull());
+    await waitFor(() => expect(screen.queryByTestId("composer-plus-menu-content")).toBeNull());
     fireEvent.click(trigger());
     const choices = await screen.findAllByTestId("execution-env-option-desktop");
     expect(choices[0]).toHaveAttribute("aria-checked", "false");
@@ -181,7 +189,7 @@ describe("会话运行环境", () => {
     vi.mocked(api.getDesktopDevices).mockResolvedValue({ ...PAIRED_DESKTOP_DEVICES, devices: [] });
     const open = vi.spyOn(window, "open").mockReturnValue(null);
     render(<SessionComposer />);
-    fireEvent.click(trigger());
+    await openFromPlus();
     fireEvent.click(await screen.findByTestId("execution-env-enable-local-host"));
     expect(open).toHaveBeenCalledWith("/__desktop/local-host", "_blank");
   });

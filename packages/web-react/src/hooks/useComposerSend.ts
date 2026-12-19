@@ -224,7 +224,7 @@ export function useComposerSend({
         return false;
       }
       if (route?.awaitingConfirmation || (route?.deviceId && !sockRef.current?.localReady?.(sid))) {
-        toast("执行环境尚未确认。请在输入框旁重新检查，或选择云端容器。", "info");
+        toast("执行环境尚未确认。请在「＋」的运行环境中重新检查，或切换到云端。", "info");
         return false;
       }
       if (route?.executionEnv === "desktop" && !isModelIdRemotePool(modelId, models)) {
@@ -235,8 +235,8 @@ export function useComposerSend({
           !publicCfg?.featureCodexPersistent || demo || assistantMode || imageEdit || activeExpertTeam ||
           route?.executionEnv === "desktop" || !isTopLevelCollabAgent(agent.id) ||
           !canRunPersistent(models.find(row => row.id === modelId), collabUi.mode, serviceTier) ||
-          sockRef.current?.getSession?.(sid)?.goalState?.status === "active")) {
-        toast("当前会话不能使用持续模式。请检查模型、速度和目标状态，消息未发送。", "info");
+          (publicCfg.featureSessionGoals && sockRef.current?.getSession?.(sid)?.goalState?.status === "active"))) {
+        toast("当前会话不能使用持续模式。请检查模型、速度和协作模式，消息未发送。", "info");
         return false;
       }
       setChatError(null);
@@ -655,7 +655,7 @@ export function useComposerSend({
     [
       assistantMode, canSendInMode, activeExpertTeam, activeId, authorizeSwitch, draftSessionId, stopPreparing, auth, demo,
       agent, modelId, swarmMode, swarmAllowCrossFamily, promoteDraftSwarmFamily, models, preferenceEffort, persistCollab, sessionEffort,
-      contextTier, serviceTier, publicCfg?.featureCodexUltraOnce, publicCfg?.featureCodexPersistent, collabUi, collabAsDefault, setSessions, setActiveId,
+      contextTier, serviceTier, publicCfg?.featureCodexUltraOnce, publicCfg?.featureCodexPersistent, publicCfg?.featureSessionGoals, collabUi, collabAsDefault, setSessions, setActiveId,
       applyCollabDoc, promoteDraftCollab, queueModelPatch, toast, setDraftProject,
     ],
   );

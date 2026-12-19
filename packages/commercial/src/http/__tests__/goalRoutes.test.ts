@@ -38,6 +38,18 @@ function response(): { res: ServerResponse; body: () => unknown; status: () => n
 }
 
 describe('GoalState HTTP routes', () => {
+  test('retired personal goals do not expose old objectives or accept writes from old clients', async () => {
+    const bearer = await token()
+    for (const [method, action] of [['GET', ''], ['PUT', ''], ['POST', '/resume']] as const) {
+      await assert.rejects(
+        dispatchGoalRoute(request({ method, url: '/api/session-goals/s1' + action, bearer }), response().res, {
+          jwtSecret: SECRET, isSelfhostV5: true,
+        }),
+        (err: unknown) => err instanceof HttpError && err.status === 404,
+      )
+    }
+  })
+
   test('requires bearer auth before touching the service', async () => {
     let called = false
     const service = { get: async () => { called = true; return null } } as unknown as GoalStateService

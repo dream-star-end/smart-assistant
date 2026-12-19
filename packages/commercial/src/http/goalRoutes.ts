@@ -6,6 +6,7 @@ import { HttpError, readJsonBody, sendJson } from './util.js'
 
 export interface GoalRouteDeps {
   jwtSecret: string | Uint8Array
+  isSelfhostV5?: boolean
   goalStateService?: GoalStateService
 }
 
@@ -56,6 +57,7 @@ export async function dispatchGoalRoute(
   res: ServerResponse,
   deps: GoalRouteDeps,
 ): Promise<void> {
+  if (deps.isSelfhostV5) throw new HttpError(404, 'NOT_FOUND', 'goal route not found')
   if (!deps.goalStateService) throw new HttpError(503, 'GOAL_UNAVAILABLE', 'goal service unavailable')
   const user = await requireAuth(req, deps.jwtSecret)
   const uid = BigInt(user.id)

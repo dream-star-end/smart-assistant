@@ -404,6 +404,11 @@ export function Composer(props: ComposerProps) {
     const typed = value.trim().length > 0 || doneMedia.length > 0 || hasMountedContext;
     if (!typed && !sendPrediction) return;
     const rawText = typed ? value.trim() : (predSendable ?? "").trim();
+    // An obsolete shortcut must not turn into an unintended, billable chat send.
+    if (!canGoal && /^\/goal(?:\s|$)/i.test(rawText)) {
+      toast("此命令不可用，请去掉 /goal 后直接发送任务。", "info");
+      return;
+    }
     const slashRan = !assistantMode && tryRunLocalComposerSlashCommand({
       typed, text: rawText, hasAttachments: attachments.length > 0, draftKey,
       clearInput: () => setValue(""),

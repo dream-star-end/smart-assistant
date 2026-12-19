@@ -155,6 +155,21 @@ describe("QuickLookupView", () => {
     expect(screen.getByText("登录后即可进入这个功能。")).toBeInTheDocument();
   });
 
+  it("个人版不再显示会话目标的深链、搜索结果或相关入口", () => {
+    const lookup = (topicId: "session-goal" | "chat-basics") => (
+      <QuickLookupView topicId={topicId} sessionGoalsEnabled={false} onSelectTopic={vi.fn()} />
+    );
+    const { rerender } = render(lookup("session-goal"));
+    expect(screen.queryByText("为会话设定可执行目标")).toBeNull();
+    const search = screen.getByRole("searchbox", { name: "搜索功能、命令或场景" });
+    fireEvent.change(search, { target: { value: "设定目标" } });
+    expect(screen.queryByText("设定目标")).toBeNull();
+    fireEvent.change(search, { target: { value: "" } });
+    rerender(lookup("chat-basics"));
+    expect(screen.getByRole("heading", { level: 2, name: "开始一场高质量对话" })).toBeVisible();
+    expect(screen.queryByText("设定目标")).toBeNull();
+  });
+
   it("商业版关闭 taskboardEnabled 时完全隐藏任务面板词条、搜索命中、深链与相关能力入口", () => {
     const onSelectTopic = vi.fn();
     const { rerender } = render(

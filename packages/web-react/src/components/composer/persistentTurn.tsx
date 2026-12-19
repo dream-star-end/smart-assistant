@@ -34,7 +34,7 @@ export function usePersistentTurn(owner: string, model: string, available: boole
     }
     const task = text.replace(COMMAND, "").trim();
     if (goal || /^\/(goal|plan|advisor|swarm|team|solo)(?:\s|$)/i.test(task)) {
-      toast("持续模式不能同时启动目标、计划或切换协作方式。请先暂停正在运行的目标，或关闭持续模式。", "info");
+      toast("持续模式不能与其他模式命令同时使用。请直接输入任务，或先关闭持续模式。", "info");
       return;
     }
     if (!task && !hasMedia) {

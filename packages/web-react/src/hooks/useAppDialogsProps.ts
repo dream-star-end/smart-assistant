@@ -19,6 +19,7 @@ import type { useSessionModelAndCollab } from "./useSessionModelAndCollab";
 import type { useSwarmBoard } from "./useSwarmUi";
 
 export type AppDialogsPropsInput = {
+  sessionGoalsEnabled: boolean;
   account: AppDialogsAccountProps;
   ui: AppDialogsUiProps;
   session: Omit<AppDialogsSessionProps, "selectModel" | "onCompactSession">;
@@ -147,7 +148,7 @@ export function buildAppDialogsProps(input: AppDialogsPropsInput): AppDialogsPro
       onOpenQuickAsk: gated
         ? undefined
         : () => overlays.setQuickAsk((s) => ({ ...s, open: true, mounted: true })),
-      onOpenGoal: demo
+      onOpenGoal: !input.sessionGoalsEnabled || demo
         ? undefined
         : () => {
             workspace.setBoardOpen(false);

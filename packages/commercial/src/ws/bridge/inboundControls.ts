@@ -98,6 +98,9 @@ export function stripTextPrivateFields(
     Reflect.deleteProperty(parsedObj, CROSS_POOL_CHECKPOINT_FIELD);
     rewritten = true;
   }
+  if (parsedObj.type === "inbound.control.goal" && ctx.shared.deps.loadGoalState === null) {
+    return { dropped: true };
+  }
   if (parsedObj.type === "inbound.goal_sync") {
     ctx.bridgeLog?.warn("user-chat-bridge: browser goal sync frame dropped");
     return { dropped: true };

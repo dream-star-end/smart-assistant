@@ -36,6 +36,9 @@ import {
   PopoverTrigger,
 } from "./ui";
 
+// Same optical grid and touch target as the adjacent workspace controls.
+const HEADER_ACTION = "oc-btn-tactile oc-spring-press oc-icon-nudge inline-flex min-h-11 min-w-11 shrink-0 items-center justify-center gap-1.5 rounded-lg text-meta font-medium text-muted outline-none transition-colors hover:bg-hover hover:text-fg focus-visible:ring-2 focus-visible:ring-ring sm:min-h-8 sm:min-w-8 [@media(hover:none)]:min-h-11 [@media(hover:none)]:min-w-11";
+
 /** 可测导航缝：生产通过 window.location.assign 唤起 openclaude:// 协议。 */
 export const chatHeaderNavigation = {
   openDesktopUrl(url: string): void {
@@ -44,7 +47,6 @@ export const chatHeaderNavigation = {
 };
 import { SolarIcon } from "./ui/SolarIcons";
 import { AssistantHeader, type AssistantHeaderProps } from "./chat/AssistantStatusCapsule";
-import { AtelierIcon } from "./ui/AtelierIcons";
 import { WorkspaceShellHeader } from "./ui/WorkspaceShellHeader";
 
 import { modKeyLabel, altKeyLabel } from "../lib/ui/modifierKeys";
@@ -419,13 +421,13 @@ export const ChatHeader = memo(function ChatHeader({
           )}
       </div>
 
-      {/* 右侧当前会话操作区：桌面 [订阅] | [快问] [◫ 工作台] [···]；移动 [订阅] [◫ 工作台(对话态)] [···]（零红点）。 */}
+      {/* 右侧操作区：助理 / 订阅 | 快问（桌面）/ 工作台 / 更多。 */}
       <div className="ml-auto flex shrink-0 items-center gap-0.5 sm:gap-1">
         {assistant && (
           <button type="button" data-product-control data-testid="assistant-mode-toggle"
             onClick={assistant.session.enter} aria-label="个人助理" title="个人助理"
-            className="oc-btn-tactile oc-spring-press inline-flex min-h-11 min-w-11 shrink-0 items-center justify-center gap-1.5 rounded-full text-meta font-medium text-muted outline-none hover:bg-hover hover:text-fg focus-visible:ring-2 focus-visible:ring-ring sm:min-h-8 sm:min-w-8 @[550px]:px-2.5">
-            <AtelierIcon name="sparkles" size={16} className="text-accent" />
+            className={cn(HEADER_ACTION, "@[550px]:px-2.5")}>
+            <SolarIcon name="assistant" size={18} tone="inherit" />
             <span className="hidden @[550px]:inline">个人助理</span>
           </button>
         )}
@@ -438,18 +440,9 @@ export const ChatHeader = memo(function ChatHeader({
             onClick={onOpenSubscription}
             aria-label={subscriptionMeta.detailLabel}
             title={subscriptionMeta.detailLabel}
-            className={cn(
-              "oc-btn-tactile inline-flex min-h-11 min-w-11 shrink-0 items-center justify-center rounded-full border text-caption font-medium leading-none outline-none transition-colors duration-150 focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-bg sm:h-8 sm:min-h-0 sm:w-auto sm:min-w-0 sm:gap-1.5 sm:rounded-lg sm:px-2.5 [@media(hover:none)]:min-h-11 [@media(hover:none)]:min-w-11",
-              subscriptionMeta.paid
-                ? "border-border/70 bg-surface text-fg hover:border-border-strong hover:bg-hover"
-                : "border-border/70 bg-surface/80 text-muted hover:border-border-strong hover:bg-hover hover:text-fg",
-            )}
+            className={cn(HEADER_ACTION, "sm:px-2.5")}
           >
-            <SolarIcon
-              name="subscription"
-              size={15}
-              className={cn(!subscriptionMeta.paid && "opacity-75")}
-            />
+            <SolarIcon name="subscription" size={18} tone="inherit" />
             <span className="hidden max-w-[5.5rem] truncate sm:inline">
               {subscriptionMeta.chipText}
             </span>

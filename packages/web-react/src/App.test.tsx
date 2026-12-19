@@ -106,6 +106,7 @@ const PUBLIC_CONFIG = okJson({
   require_email_verified: false,
   feature_remote_ssh: false,
   feature_image2: false,
+  feature_session_goals: true,
   allow_registration: true,
 })
 
@@ -2528,6 +2529,7 @@ describe('极简个人助理模式入口跟随 feature_assistant_mode', () => {
           feature_image2: false,
           allow_registration: true,
           feature_assistant_mode: featureAssistantMode,
+          feature_session_goals: false,
         })
       }
       if (u.includes('/api/public/models')) return okJson(MODELS)
@@ -2550,6 +2552,33 @@ describe('极简个人助理模式入口跟随 feature_assistant_mode', () => {
     expect(screen.queryByTestId('assistant-mode-toggle')).toBeNull()
     expect(screen.queryByTestId('assistant-mode-exit')).toBeNull()
     window.localStorage.removeItem('oc_v5_assistant_mode')
+  })
+
+  test('个人版精简聊天：顶部按钮样式一致、云端只在加号、没有会话目标入口及写请求', async () => {
+    window.localStorage.removeItem('oc_v5_assistant_mode')
+    bootWithAssistantFlag(true)
+    const assistant = await screen.findByTestId('assistant-mode-toggle')
+    const subscription = await screen.findByTestId('header-subscription-btn')
+    for (const action of [assistant, subscription]) {
+      expect(action).toHaveClass('min-h-11', 'min-w-11', 'text-muted')
+      expect(action).not.toHaveClass('border')
+      expect(action.querySelector('svg')).toHaveAttribute('width', '18')
+    }
+    expect(screen.queryByText('设定长目标')).toBeNull()
+    expect(screen.queryByTestId('execution-env-trigger')).toBeNull()
+    const more = await screen.findByRole('button', { name: '更多选项' })
+    fireEvent.pointerDown(more, { button: 0, pointerType: 'mouse' })
+    fireEvent.click(more)
+    expect(await screen.findByTestId('composer-menu-execution')).toHaveTextContent('云端环境')
+    expect(screen.queryByTestId('composer-menu-goal')).toBeNull()
+    fireEvent.keyDown(document.activeElement!, { key: 'Escape' })
+    await waitFor(() => expect(screen.queryByTestId('composer-plus-menu-content')).toBeNull())
+    const input = screen.getByLabelText('消息输入框')
+    fireEvent.change(input, { target: { value: '/goal 旧快捷指令' } })
+    fireEvent.keyDown(input, { key: 'Enter' })
+    expect(input).toHaveValue('/goal 旧快捷指令')
+    expect(screen.queryByTestId('composer-goal-draft-chip')).toBeNull()
+    expect(fetchMock.mock.calls.some(([url]) => String(url).includes('/api/session-goals/'))).toBe(false)
   })
 
   test('feature_assistant_mode=true 时正常展示顶栏个人助理切换按钮', async () => {
