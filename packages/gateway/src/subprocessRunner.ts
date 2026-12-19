@@ -1283,7 +1283,20 @@ export class SubprocessRunner extends EventEmitter {
   // ─── Build per-session learning-loop context files ───
   /** Shared container-only tool context. This does not spawn a model or contact the remote node.
    * Keep it alive until the host's process group has a verified stop proof. */
-  async prepareRemoteToolContext(remoteOpts?: { supportsVision?: boolean }) {
+  async prepareRemoteToolContext(remoteOpts?: { supportsVision?: boolean; promptOnly?: boolean }): Promise<{
+    learning: LearningContextPaths
+    profile: {
+      cwd: string
+      mcpConfigPath: string | null
+      settingsPath: string | null
+      disallowedTools: string[]
+    }
+    env: Record<string, string>
+    refreshMcpCaller: (traceId?: string) => void
+    refreshBrokerHook?: (opts?: { readonly force?: boolean; readonly readOnly?: boolean }) => Promise<void>
+    revokeBrokerHook?: () => void
+    cleanup: () => void
+  }> {
     const prevDescriptor = this.currentExecutionDescriptor
     if (remoteOpts?.supportsVision !== undefined) {
       this.currentExecutionDescriptor = {
@@ -1291,12 +1304,27 @@ export class SubprocessRunner extends EventEmitter {
         supportsVision: remoteOpts.supportsVision,
       }
     }
+    const promptOnly = Boolean(remoteOpts?.promptOnly)
     let learning: LearningContextPaths
     try {
-      learning = await this.buildLearningContext(null, true)
+      learning = await this.buildLearningContext(null, true, promptOnly)
     } finally {
       if (remoteOpts?.supportsVision !== undefined) {
         this.currentExecutionDescriptor = prevDescriptor
+      }
+    }
+    if (promptOnly) {
+      return {
+        learning,
+        profile: {
+          cwd: learning.workingDir ?? this.opts.agentBaseDir,
+          mcpConfigPath: null,
+          settingsPath: null,
+          disallowedTools: [...CCB_LANE_DISALLOWED_TOOLS],
+        },
+        env: {},
+        refreshMcpCaller: (traceId?: string) => this.refreshDelegateContext(traceId),
+        cleanup: () => this.cleanupSessionDir(),
       }
     }
     if (!learning.mcpConfigFile || !learning.settingsFile) {
@@ -1315,6 +1343,9 @@ export class SubprocessRunner extends EventEmitter {
       profile,
       env: laneEnv,
       refreshMcpCaller: (traceId?: string) => this.refreshDelegateContext(traceId),
+      refreshBrokerHook: (opts?: { readonly force?: boolean; readonly readOnly?: boolean }) =>
+        this.refreshRemoteTurnBrokerHook(opts),
+      revokeBrokerHook: () => this.revokeTurnBrokerHook(),
       cleanup: () => this.cleanupSessionDir(),
     }
   }
@@ -1322,6 +1353,7 @@ export class SubprocessRunner extends EventEmitter {
   private async buildLearningContext(
     repoSnapshot: RepoSnapshot | null = null,
     toolOnly = false,
+    promptOnly = false,
   ): Promise<LearningContextPaths> {
     const out: LearningContextPaths = {}
     this.cleanupSessionDir()
@@ -1433,6 +1465,10 @@ export class SubprocessRunner extends EventEmitter {
       )
     }
 
+    if (promptOnly) {
+      return out
+    }
+
     try {
       const mcpWritten = writeLearningMcpConfig({
         sessionDir,
@@ -1482,6 +1518,20 @@ export class SubprocessRunner extends EventEmitter {
     this.brokerHookSlotPath = res.slotPath
     this.brokerHookTurnFresh = res.fresh
     return res.settingsFile
+  }
+
+  private async refreshRemoteTurnBrokerHook(opts?: {
+    readonly force?: boolean
+    readonly readOnly?: boolean
+  }): Promise<void> {
+    if (opts?.readOnly !== undefined && opts.readOnly !== this.readOnlyTurn) {
+      this.readOnlyTurn = opts.readOnly
+      this.brokerHookTurnFresh = false
+    }
+    if (opts?.force) {
+      this.brokerHookTurnFresh = false
+    }
+    await this.refreshTurnBrokerHook()
   }
 
   private async refreshTurnBrokerHook(): Promise<void> {

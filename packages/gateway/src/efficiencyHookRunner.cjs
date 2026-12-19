@@ -313,6 +313,24 @@ function translateBrokerDecision(protocol, resp) {
   return null
 }
 
+function extractBrokerErrorCode(chunks) {
+  try {
+    const raw = Buffer.concat(chunks).toString('utf8').trim()
+    if (!raw) return ''
+    const parsed = JSON.parse(raw)
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return ''
+    const rawCode =
+      typeof parsed.code === 'string' && parsed.code.trim()
+        ? parsed.code.trim()
+        : typeof parsed.errorCode === 'string' && parsed.errorCode.trim()
+          ? parsed.errorCode.trim()
+          : ''
+    return /^[A-Za-z0-9_.:-]{1,64}$/.test(rawCode) ? rawCode : ''
+  } catch {
+    return ''
+  }
+}
+
 function handleBrokerFault(protocol, reason) {
   recordFailSignal('fail_closed', reason, protocol)
   writeJsonAndExit(
@@ -406,7 +424,11 @@ function runBrokerEvaluation(protocol, mode, brokerCfg, timeoutMs) {
           settled = true
           clearTimeout(timer)
           if ((res.statusCode || 0) !== 200) {
-            handleBrokerFault(protocol, `broker_http_${res.statusCode || 0}`)
+            const detailCode = extractBrokerErrorCode(out)
+            const reason = detailCode
+              ? `broker_http_${res.statusCode || 0}:${detailCode}`
+              : `broker_http_${res.statusCode || 0}`
+            handleBrokerFault(protocol, reason)
             return
           }
           let body
