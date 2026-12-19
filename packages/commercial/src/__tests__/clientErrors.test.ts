@@ -1,13 +1,32 @@
 import assert from "node:assert/strict";
-import { describe, test } from "node:test";
+import { createHmac } from "node:crypto";
+import { Readable } from "node:stream";
+import { afterEach, describe, test } from "node:test";
 
+import { resetPool, setPoolOverride } from "../db/index.js";
 import {
   classifyClientFrictionPersistError,
+  handleClientErrorReport,
   isBrowserFirstTextPaintNamespace,
   isBrowserFirstTextPaintReport,
   normalizeClientFrictionReport,
   resolveOwnedFirstTextPaintAttribution,
+  resolveProblemCardDecisionReason,
 } from "../http/clientErrors.js";
+import { productFrictionEventKey } from "../productFriction/events.js";
+
+afterEach(async () => {
+  await resetPool();
+});
+
+function signTestJwt(sub: string, secret: string): string {
+  const header = Buffer.from(JSON.stringify({ alg: "HS256", typ: "JWT" })).toString("base64url");
+  const payload = Buffer.from(
+    JSON.stringify({ sub, role: "user", exp: Math.floor(Date.now() / 1000) + 3600 }),
+  ).toString("base64url");
+  const sig = createHmac("sha256", secret).update(`${header}.${payload}`).digest("base64url");
+  return `${header}.${payload}.${sig}`;
+}
 
 describe("client friction normalization", () => {
   test("keeps stable classifications and drops every raw browser field", () => {
@@ -305,5 +324,230 @@ describe("client friction normalization", () => {
       }),
       { errorClass: "object", errorCode: null, errorConstraint: null },
     );
+  });
+
+  test("turn_error with trace_id uses deterministic traceId correlation across tabs, ignoring random event_id", () => {
+    const tab1 = normalizeClientFrictionReport({
+      event_id: "tab1_random_uuid_1111",
+      surface: "chat",
+      stage: "turn_error",
+      code: "RUNNER_CRASHED",
+      outcome: "failed",
+      trace_id: "ffdd4acf11223344",
+      session_id: "sess_multi_tab",
+    }, "fallback_1");
+    const tab2 = normalizeClientFrictionReport({
+      event_id: "tab2_random_uuid_2222",
+      surface: "chat",
+      stage: "turn_error",
+      code: "RUNNER_CRASHED",
+      outcome: "failed",
+      trace_id: "ffdd4acf11223344",
+      session_id: "sess_multi_tab",
+    }, "fallback_2");
+
+    assert.equal(tab1.correlation, "ffdd4acf11223344");
+    assert.equal(tab2.correlation, "ffdd4acf11223344");
+    assert.equal(
+      productFrictionEventKey(tab1),
+      productFrictionEventKey(tab2),
+      "two tabs reporting the same failed trace_id must converge to one event_key",
+    );
+  });
+
+  test("turn_error without trace_id falls back to event_id and problem_card behavior is unchanged", () => {
+    const noTrace = normalizeClientFrictionReport({
+      event_id: "event_no_trace_1",
+      surface: "chat",
+      stage: "turn_error",
+      code: "ENGINE_ERROR",
+      outcome: "failed",
+      session_id: "sess_1",
+    }, "fallback_id");
+    assert.equal(noTrace.correlation, "event_no_trace_1");
+
+    const invalidTrace = normalizeClientFrictionReport({
+      event_id: "event_bad_trace_1",
+      surface: "chat",
+      stage: "turn_error",
+      code: "ENGINE_ERROR",
+      outcome: "failed",
+      trace_id: "invalid trace with spaces",
+    }, "fallback_id");
+    assert.equal(invalidTrace.correlation, "event_bad_trace_1");
+
+    const cardWithExplicit = normalizeClientFrictionReport({
+      event_id: "card_evt_1",
+      correlation: "sess_1:cmid_root_1",
+      surface: "chat",
+      stage: "problem_card",
+      code: "runner_crashed",
+      outcome: "failed",
+      trace_id: "ab540a8699887766",
+    }, "fallback_id");
+    assert.equal(cardWithExplicit.correlation, "sess_1:cmid_root_1");
+
+    const cardWithoutExplicit = normalizeClientFrictionReport({
+      event_id: "card_evt_2",
+      surface: "chat",
+      stage: "problem_card",
+      code: "runner_crashed",
+      outcome: "failed",
+      trace_id: "ab540a8699887766",
+    }, "fallback_id");
+    assert.equal(cardWithoutExplicit.correlation, "card_evt_2");
+  });
+
+  test("problem_card without reason resolves prior recovery_decision reason and handleClientErrorReport persists it", async () => {
+    const calls: Array<{ sql: string; params: readonly unknown[] | undefined }> = [];
+    const runner = {
+      async query(sql: string, params?: readonly unknown[]) {
+        calls.push({ sql, params });
+        if (sql.includes("FROM product_friction_events") && sql.includes("stage = 'recovery_decision'")) {
+          return { rows: [{ reason: "checkpoint_unsafe" }], rowCount: 1 };
+        }
+        return { rows: [], rowCount: 0 };
+      },
+    };
+
+    const cardMissingReason = normalizeClientFrictionReport({
+      event_id: "evt_card_1",
+      correlation: "sess_race:cmid_root_1",
+      surface: "chat",
+      stage: "problem_card",
+      code: "runner_crashed",
+      outcome: "failed",
+      path: "decision_timeout",
+      presentation: "red",
+      trace_id: "ab540a8612345678",
+      session_id: "sess_race",
+    }, "fallback");
+
+    const resolved = await resolveProblemCardDecisionReason(
+      cardMissingReason,
+      3n,
+      runner as never,
+    );
+    assert.equal(resolved, "checkpoint_unsafe");
+    assert.equal(calls.length, 1);
+    assert.match(calls[0]!.sql, /stage = 'recovery_decision'/);
+    assert.match(calls[0]!.sql, /user_id = \$2::bigint/);
+    assert.deepEqual(calls[0]!.params, [
+      "ab540a8612345678",
+      "3",
+      productFrictionEventKey({
+        surface: "recovery",
+        stage: "recovery_decision",
+        correlation: "sess_race:cmid_root_1",
+      }),
+    ]);
+
+    // Already-populated reason or non-problem_card stage skips DB lookup completely
+    calls.length = 0;
+    assert.equal(
+      await resolveProblemCardDecisionReason(
+        { ...cardMissingReason, reason: "source_not_latest" },
+        3n,
+        runner as never,
+      ),
+      null,
+    );
+    assert.equal(
+      await resolveProblemCardDecisionReason(
+        { ...cardMissingReason, stage: "turn_error" },
+        3n,
+        runner as never,
+      ),
+      null,
+    );
+    assert.equal(calls.length, 0);
+
+    // Query error falls back to null without rejecting telemetry path
+    const failingRunner = {
+      async query() {
+        throw new Error("db unavailable");
+      },
+    };
+    assert.equal(
+      await resolveProblemCardDecisionReason(cardMissingReason, 3n, failingRunner as never),
+      null,
+    );
+
+    // End-to-end handleClientErrorReport persists enriched reason onto problem_card upsert
+    const persistedCalls: Array<{ sql: string; params: readonly unknown[] | undefined }> = [];
+    setPoolOverride({
+      async end() {},
+      async query(sql: string, params?: readonly unknown[]) {
+        persistedCalls.push({ sql, params });
+        if (sql.includes("FROM turn_traces t")) {
+          return {
+            rows: [{ model: "antigravity-gemini-4-neon-remote", provider: "antigravity", latency_ms: 42000 }],
+            rowCount: 1,
+          };
+        }
+        if (sql.includes("FROM product_friction_events") && sql.includes("stage = 'recovery_decision'")) {
+          return { rows: [{ reason: "checkpoint_unsafe" }], rowCount: 1 };
+        }
+        return { rows: [], rowCount: 1 };
+      },
+    } as never);
+
+    const secret = "test-jwt-secret-ocv5-1412";
+    const token = signTestJwt("3", secret);
+    const payload = JSON.stringify({
+      event_id: "evt_card_e2e",
+      correlation: "sess_race:cmid_root_1",
+      surface: "chat",
+      stage: "problem_card",
+      code: "runner_crashed",
+      outcome: "failed",
+      path: "decision_timeout",
+      presentation: "red",
+      trace_id: "ab540a8612345678",
+      session_id: "sess_race",
+    });
+    const req = Object.assign(Readable.from([Buffer.from(payload)]), {
+      method: "POST",
+      url: "/api/client-errors",
+      headers: {
+        authorization: `Bearer ${token}`,
+        "content-type": "application/json",
+      },
+    });
+    let resBody = "";
+    const res = {
+      statusCode: 0,
+      setHeader() {},
+      end(chunk?: string) {
+        resBody = chunk ?? "";
+        return this;
+      },
+    };
+    const ctx = {
+      requestId: "req_1412",
+      clientIp: "127.0.0.1",
+      log: { info() {}, warn() {}, error() {}, debug() {} },
+    };
+    const deps = {
+      jwtSecret: secret,
+      redis: {
+        async incr() {
+          return 1;
+        },
+        async expire() {
+          return 1;
+        },
+        async ttl() {
+          return 60;
+        },
+      },
+    };
+
+    await handleClientErrorReport(req as never, res as never, ctx as never, deps as never);
+    assert.equal(res.statusCode, 200);
+    assert.equal(JSON.parse(resBody).ok, true);
+    const upsertCall = persistedCalls.find((c) => c.sql.includes("INSERT INTO product_friction_events"));
+    assert.ok(upsertCall, "expected UPSERT into product_friction_events");
+    assert.equal(upsertCall.params?.[23], "checkpoint_unsafe");
   });
 });

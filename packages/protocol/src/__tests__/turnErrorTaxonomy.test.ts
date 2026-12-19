@@ -546,5 +546,19 @@ describe('shouldReplayOriginalAfterEmptyExecution', () => {
   it('keeps the pre-execution allowlist unchanged', () => {
     assert.equal(supportsAutomaticRecoveryWithoutCheckpoint('engine_error'), false)
     assert.equal(supportsAutomaticRecoveryWithoutCheckpoint('model_authority_unavailable'), true)
+    assert.equal(supportsAutomaticRecoveryWithoutCheckpoint('remote_disallowed_item'), false)
+    assert.equal(supportsAutomaticRecoveryWithoutCheckpoint('system_interrupt'), false)
+    assert.equal(supportsAutomaticTurnRecovery('REMOTE_DISALLOWED_ITEM'), false)
+    assert.equal(supportsAutomaticTurnRecovery('SYSTEM_INTERRUPT'), false)
+    assert.equal(supportsAutomaticTurnRecovery('REMOTE_CATALOG_DRIFT_ON_LANE'), true)
+    assert.equal(
+      allowUnsafeAutomaticCheckpoint({
+        status: 'interrupted',
+        errorCode: 'REMOTE_DISALLOWED_ITEM',
+        leftoverBacked: false,
+        records: [{ role: 'tool', toolUseId: 't1', _completed: true }],
+      }),
+      false,
+    )
   })
 })

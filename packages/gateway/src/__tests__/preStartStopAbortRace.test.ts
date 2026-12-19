@@ -434,7 +434,7 @@ describe('OCV5-934: pre-start & retry-backoff Stop durable convergence', () => {
       assert.equal(captured.payloads[0]!.errorDetail, '本轮因系统调度中断。')
       assert.deepEqual(
         events.filter((e) => e.kind === 'error'),
-        [{ kind: 'error', error: '本轮因系统调度中断。' }],
+        [{ kind: 'error', error: '本轮因系统调度中断。', errorCode: 'system_interrupt' }],
       )
     } finally {
       setV3MasterSinkSingleton(null)

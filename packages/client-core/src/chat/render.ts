@@ -649,11 +649,14 @@ const ERROR_LABELS: Record<string, string> = {
   project_context_unavailable: "项目信息暂未加载",
   stopped: "已停止本轮生成",
   user_cancelled: "已取消本轮",
+  system_interrupt: "系统已中断本轮",
   runner_crashed: "执行环境异常中断",
   remote_lease_expired: "远端执行凭证已过期",
   remote_lease_revoked: "模型授权已变更",
   remote_billing_pending: "正在核对远端回执",
   remote_receipt_conflict: "远端回执不一致",
+  remote_disallowed_item: "受限工具调用已拦截",
+  remote_catalog_drift_on_lane: "工具配置已更新",
   // ── 免单类 ──
   model_authority_expired: "任务暂时中断",
   liveness_timeout: "本轮已自动免单",
@@ -1007,7 +1010,8 @@ export function errorPresentation(
     return modelSwitchConfirmationErrorPresentation(normalized, ref);
   }
   if (normalized === "remote_lease_expired" || normalized === "remote_lease_revoked" ||
-    normalized === "remote_billing_pending" || normalized === "remote_receipt_conflict") {
+    normalized === "remote_billing_pending" || normalized === "remote_receipt_conflict" ||
+    normalized === "remote_disallowed_item") {
     const message = friendlyBridgeErrorMessage(normalized);
     const bodyText = interruptedPartialAnswer(text, code, detail, normalized, message);
     return {

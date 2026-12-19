@@ -99,7 +99,7 @@ describe("turnErrorTaxonomy 契约:文案表 key 与 protocol 权威表对齐", 
 
 test("OCV5-1390: remote terminal cards keep progress and separate billing from lease loss", () => {
   const partial = "已完成第一步，报告已保存。";
-  for (const code of ["REMOTE_LEASE_EXPIRED", "REMOTE_LEASE_REVOKED", "REMOTE_BILLING_PENDING", "REMOTE_RECEIPT_CONFLICT"]) {
+  for (const code of ["REMOTE_LEASE_EXPIRED", "REMOTE_LEASE_REVOKED", "REMOTE_BILLING_PENDING", "REMOTE_RECEIPT_CONFLICT", "REMOTE_DISALLOWED_ITEM"]) {
     const card = errorPresentation(code, partial, code);
     expect(card.bodyText).toBe(partial);
     expect(card.waived).toBe(false);
@@ -107,4 +107,15 @@ test("OCV5-1390: remote terminal cards keep progress and separate billing from l
     expect(card.message).not.toMatch(/重新执行|自动免单/);
   }
   expect(errorPresentation("REMOTE_BILLING_PENDING", "", "").silent).not.toBe(true);
+});
+
+test("OCV5-1412: SYSTEM_INTERRUPT and REMOTE_CATALOG_DRIFT_ON_LANE are telemetry-exempt while REMOTE_DISALLOWED_ITEM stays reportable without auto-retry", () => {
+  expect(EXPECTED_TURN_ERR_CODES.has("system_interrupt")).toBe(true);
+  expect(REPORT_EXEMPT_TURN_ERR_CODES.has("system_interrupt")).toBe(true);
+  expect(supportsAutomaticTurnRecovery("SYSTEM_INTERRUPT")).toBe(false);
+  expect(EXPECTED_TURN_ERR_CODES.has("remote_catalog_drift_on_lane")).toBe(true);
+  expect(REPORT_EXEMPT_TURN_ERR_CODES.has("remote_catalog_drift_on_lane")).toBe(true);
+  expect(supportsAutomaticTurnRecovery("REMOTE_CATALOG_DRIFT_ON_LANE")).toBe(true);
+  expect(REPORT_EXEMPT_TURN_ERR_CODES.has("remote_disallowed_item")).toBe(false);
+  expect(supportsAutomaticTurnRecovery("REMOTE_DISALLOWED_ITEM")).toBe(false);
 });

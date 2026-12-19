@@ -8,14 +8,14 @@
  */
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { readJsonBody, sendJson } from "./util.js";
-import {
-  DEFAULT_RATE_LIMITS,
-  enforceRateLimit,
-  type CommercialHttpDeps,
-  type RequestContext,
-} from "./handlers.js";
+import type { CommercialHttpDeps, RequestContext } from "./handlers.js";
+import { DEFAULT_RATE_LIMITS, enforceRateLimit } from "../middleware/httpRateLimit.js";
 import { verifyCommercialJwtSync } from "../auth/jwtSync.js";
-import { recordProductFrictionEvent, type FrictionOutcome } from "../productFriction/events.js";
+import {
+  productFrictionEventKey,
+  recordProductFrictionEvent,
+  type FrictionOutcome,
+} from "../productFriction/events.js";
 import { query, type QueryRunner } from "../db/queries.js";
 
 const SAFE_LOWER = /^[a-z0-9_]{1,48}$/;
@@ -86,6 +86,34 @@ export async function resolveOwnedFirstTextPaintAttribution(
   return attribution.rows[0] ?? null;
 }
 
+export async function resolveProblemCardDecisionReason(
+  report: NormalizedClientFrictionReport,
+  userId: bigint,
+  runner?: QueryRunner,
+): Promise<string | null> {
+  if (report.stage !== "problem_card" || report.reason !== null || !report.traceId) {
+    return null;
+  }
+  const decisionEventKey = productFrictionEventKey({
+    surface: "recovery",
+    stage: "recovery_decision",
+    correlation: report.correlation,
+  });
+  const result = await query<{ reason: string | null }>(
+    `SELECT reason
+       FROM product_friction_events
+      WHERE stage = 'recovery_decision'
+        AND user_id = $2::bigint
+        AND reason IS NOT NULL
+        AND (trace_id = $1 OR event_key = $3)
+      ORDER BY updated_at DESC
+      LIMIT 1`,
+    [report.traceId, userId.toString(), decisionEventKey],
+    runner,
+  ).catch(() => ({ rows: [], rowCount: 0 }));
+  return safeToken(result.rows[0]?.reason, 48, FRICTION_REASON_RE);
+}
+
 export function classifyClientFrictionPersistError(err: unknown): {
   errorClass: string;
   errorCode: string | null;
@@ -97,6 +125,33 @@ export function classifyClientFrictionPersistError(err: unknown): {
     errorCode: safeToken(fields.code, 32, /^[A-Za-z0-9_.:-]+$/),
     errorConstraint: safeToken(fields.constraint, 128, /^[A-Za-z0-9_.:-]+$/),
   };
+}
+
+function safeLine(value: unknown): number | null {
+  return typeof value === "number" && Number.isFinite(value) && value >= 0 && value <= 10_000_000
+    ? Math.trunc(value)
+    : null;
+}
+
+function resolveClientFrictionCorrelation(
+  body: Record<string, unknown>,
+  surface: string,
+  stage: string,
+  traceId: string | null,
+  fallbackEventId: string,
+): string {
+  let correlation = safeId(body.event_id) ?? traceId ?? safeId(body.request_id) ?? fallbackEventId;
+  if (stage === "turn_error" && traceId) {
+    return traceId;
+  }
+  if (surface === "chat" && stage === "problem_card") {
+    const explicit = typeof body.correlation === "string" &&
+      PROBLEM_CARD_CORRELATION_RE.test(body.correlation)
+      ? body.correlation
+      : null;
+    if (explicit) correlation = explicit;
+  }
+  return correlation;
 }
 
 /** Reduce an untrusted browser body to the exact bounded telemetry schema.
@@ -117,18 +172,13 @@ export function normalizeClientFrictionReport(
     ? body.outcome as FrictionOutcome : "failed";
   const traceId = safeId(body.trace_id);
   const sessionId = safeId(body.session_id);
-  const safeLine = (value: unknown): number | null =>
-    typeof value === "number" && Number.isFinite(value) && value >= 0 && value <= 10_000_000
-      ? Math.trunc(value)
-      : null;
-  let correlation = safeId(body.event_id) ?? traceId ?? safeId(body.request_id) ?? fallbackEventId;
-  if (surface === "chat" && stage === "problem_card") {
-    const explicit = typeof body.correlation === "string" &&
-      PROBLEM_CARD_CORRELATION_RE.test(body.correlation)
-      ? body.correlation
-      : null;
-    if (explicit) correlation = explicit;
-  }
+  const correlation = resolveClientFrictionCorrelation(
+    body,
+    surface,
+    stage,
+    traceId,
+    fallbackEventId,
+  );
   const presentation = typeof body.presentation === "string" && PRESENTATIONS.has(body.presentation)
     ? body.presentation as "red" | "yellow" | "soft" | "banner" | "placeholder"
     : null;
@@ -163,6 +213,75 @@ export function normalizeClientFrictionReport(
   };
 }
 
+async function enrichReportForPersist(
+  report: NormalizedClientFrictionReport,
+  userId: bigint | null,
+): Promise<NormalizedClientFrictionReport | null> {
+  if (isBrowserFirstTextPaintNamespace(report)) {
+    // The entire namespace is reserved. Malformed code/outcome and anonymous
+    // requests must not fall through into generic product-friction storage.
+    if (
+      !isBrowserFirstTextPaintReport(report) ||
+      userId === null ||
+      !report.traceId ||
+      !report.sessionId ||
+      report.latencyMs == null
+    ) {
+      return null;
+    }
+    // This latency is accepted only when trace + session + authenticated user
+    // resolve to the same durable turn. Independent hints must never be joined.
+    const row = await resolveOwnedFirstTextPaintAttribution(report, userId);
+    if (!row) return null;
+    return { ...report, model: row.model, provider: row.provider };
+  }
+
+  let enriched = report;
+  if (
+    userId !== null &&
+    report.traceId &&
+    (!report.model || !report.provider || report.latencyMs == null)
+  ) {
+    const attribution = await query<{
+      model: string | null;
+      provider: string | null;
+      latency_ms: number | null;
+    }>(
+      `SELECT t.model,mc.provider_id AS provider,
+              CASE WHEN d.admitted_at IS NULL THEN NULL
+                   ELSE LEAST(86400000,GREATEST(0,EXTRACT(EPOCH FROM (NOW()-d.admitted_at))*1000))::int END AS latency_ms
+         FROM turn_traces t
+         LEFT JOIN turn_dispatches d ON d.dispatch_id=t.dispatch_id
+         LEFT JOIN LATERAL (
+           SELECT provider_id FROM model_catalog
+            WHERE model_id=t.model ORDER BY created_at DESC LIMIT 1
+         ) mc ON TRUE
+        WHERE t.trace_id=$1 AND t.user_id=$2::bigint
+        LIMIT 1`,
+      [report.traceId,userId.toString()],
+    ).catch(() => ({ rows: [], rowCount: 0 }));
+    const row = attribution.rows[0];
+    enriched = {
+      ...report,
+      model: report.model ?? row?.model ?? null,
+      provider: report.provider ?? row?.provider ?? null,
+      latencyMs: report.latencyMs ?? row?.latency_ms ?? null,
+    };
+  }
+  if (
+    userId !== null &&
+    enriched.stage === "problem_card" &&
+    enriched.reason === null &&
+    enriched.traceId
+  ) {
+    const decisionReason = await resolveProblemCardDecisionReason(enriched, userId);
+    if (decisionReason) {
+      enriched = { ...enriched, reason: decisionReason };
+    }
+  }
+  return enriched;
+}
+
 export async function handleClientErrorReport(
   req: IncomingMessage,
   res: ServerResponse,
@@ -184,59 +303,8 @@ export async function handleClientErrorReport(
   }
 
   const persist = async (report: NormalizedClientFrictionReport): Promise<boolean> => {
-    let enriched = report;
-    if (isBrowserFirstTextPaintNamespace(report)) {
-      // The entire namespace is reserved. Malformed code/outcome and anonymous
-      // requests must not fall through into generic product-friction storage.
-      if (
-        !isBrowserFirstTextPaintReport(report) ||
-        userId === null ||
-        !report.traceId ||
-        !report.sessionId ||
-        report.latencyMs == null
-      ) {
-        return false;
-      }
-      // This latency is accepted only when trace + session + authenticated user
-      // resolve to the same durable turn. Independent hints must never be joined.
-      const row = await resolveOwnedFirstTextPaintAttribution(report, userId);
-      if (!row) return false;
-      enriched = {
-        ...report,
-        model: row.model,
-        provider: row.provider,
-      };
-    } else if (
-      userId !== null &&
-      report.traceId &&
-      (!report.model || !report.provider || report.latencyMs == null)
-    ) {
-      const attribution = await query<{
-        model: string | null;
-        provider: string | null;
-        latency_ms: number | null;
-      }>(
-        `SELECT t.model,mc.provider_id AS provider,
-                CASE WHEN d.admitted_at IS NULL THEN NULL
-                     ELSE LEAST(86400000,GREATEST(0,EXTRACT(EPOCH FROM (NOW()-d.admitted_at))*1000))::int END AS latency_ms
-           FROM turn_traces t
-           LEFT JOIN turn_dispatches d ON d.dispatch_id=t.dispatch_id
-           LEFT JOIN LATERAL (
-             SELECT provider_id FROM model_catalog
-              WHERE model_id=t.model ORDER BY created_at DESC LIMIT 1
-           ) mc ON TRUE
-          WHERE t.trace_id=$1 AND t.user_id=$2::bigint
-          LIMIT 1`,
-        [report.traceId,userId.toString()],
-      ).catch(() => ({ rows: [], rowCount: 0 }));
-      const row = attribution.rows[0];
-      enriched = {
-        ...report,
-        model: report.model ?? row?.model ?? null,
-        provider: report.provider ?? row?.provider ?? null,
-        latencyMs: report.latencyMs ?? row?.latency_ms ?? null,
-      };
-    }
+    const enriched = await enrichReportForPersist(report, userId);
+    if (!enriched) return false;
     await recordProductFrictionEvent({ ...enriched, userId }).catch((err: unknown) => {
     // Telemetry must never affect the user path. Keep only structural database
     // diagnostics: PostgreSQL messages can include rejected row values, so raw

@@ -7,12 +7,9 @@
 import { refreshScopedMcpCaller } from '../delegateContext.js'
 import { randomUUID } from 'node:crypto'
 import {
-  parseRemoteDriverExecutionBackend,
-  type ModelAuthorityPayload,
-  type PromptPrivacyPolicy,
-  type RemoteDriverExecutionBackend,
-  type RemoteDriverTurnContentBlock,
-  type RemoteExecutionBackend,
+  parseRemoteDriverExecutionBackend, remoteCanonicalSha256,
+  type ModelAuthorityPayload, type PromptPrivacyPolicy,
+  type RemoteDriverExecutionBackend, type RemoteDriverTurnContentBlock, type RemoteExecutionBackend,
 } from '@openclaude/protocol'
 import type { OpenClaudeConfig } from '@openclaude/storage'
 import type { TurnParams } from '../engine/engineAdapter.js'
@@ -82,6 +79,7 @@ export class RemoteContainerLane {
   private appliedToolCatalogFingerprint?: string
   private readonly wirePromptCache: LaneWirePromptCache = {}
   private lastAdmittedWarmSessionReused = false
+  private admittedCatalogHash?: string
 
   private stagedPromptPrivacy?: PromptPrivacyPolicy
   private appliedPromptPolicyFingerprint?: string
@@ -266,6 +264,7 @@ export class RemoteContainerLane {
     const reply = await this.client.recycle()
     remotePoolNeed(reply.appStopped === true, 'REMOTE_APP_STOP_UNPROVEN')
     this.remoteAppStoppedProven = true
+    this.admittedCatalogHash = undefined
   }
 
   setEffortLevel(level: string | undefined): void {
@@ -636,6 +635,12 @@ export class RemoteContainerLane {
       basePrompt,
       promptCwd,
     })
+    const catalogHash = remoteCanonicalSha256({ tools: wireTools })
+    if (this.admittedCatalogHash !== undefined && this.admittedCatalogHash !== catalogHash) {
+      const driftErr = new Error('REMOTE_CATALOG_DRIFT_ON_LANE')
+      this.fence(driftErr)
+      throw driftErr
+    }
     const lease = turn.lease.leaseEnvelope
     this.admitted = {
       authority: turn.authority,
@@ -660,6 +665,7 @@ export class RemoteContainerLane {
       this.fence(err instanceof Error ? err : 'REMOTE_ADMIT_FAILED')
       throw err
     }
+    this.admittedCatalogHash = catalogHash
     this.lastAdmittedWarmSessionReused = admittedReply.warmSessionReused === true
     this.appliedPromptPolicyFingerprint = this.lastBuiltFingerprint
     this.appliedPromptIntelligentUi = this.lastBuiltIntelligentUi
@@ -736,6 +742,7 @@ export class RemoteContainerLane {
 
   private markLaneTeardownComplete(): void {
     this.laneStopCompleted = true
+    this.admittedCatalogHash = undefined
     this.resetAppliedPromptState()
     this.appliedToolCatalogFingerprint = undefined
     this.clearWirePromptCache()
