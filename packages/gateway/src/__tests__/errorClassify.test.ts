@@ -734,4 +734,19 @@ describe('classifyRunError', () => {
     assert.equal(isCodexUsageLimitError('Selected model is at capacity.', 'other'), false)
     assert.equal(isCodexUsageLimitError('You’ve hit your usage limit.', 'modelNotFound'), false)
   })
+
+  it('OCV5-1412: extractTurnFailureCode preserves SYSTEM_INTERRUPT, REMOTE_DISALLOWED_ITEM, REMOTE_CATALOG_DRIFT_ON_LANE and aligns DISPATCH_NOT_ACCEPTED', () => {
+    assert.equal(extractTurnFailureCode('SYSTEM_INTERRUPT'), 'SYSTEM_INTERRUPT')
+    assert.equal(
+      extractTurnFailureCode({ errorCode: 'SYSTEM_INTERRUPT', errorDetail: '本轮因系统调度中断。' }),
+      'SYSTEM_INTERRUPT',
+    )
+    assert.equal(extractTurnFailureCode('REMOTE_DISALLOWED_ITEM'), 'REMOTE_DISALLOWED_ITEM')
+    assert.equal(
+      extractTurnFailureCode('REMOTE_DISALLOWED_ITEM: non_ocbridge_tool_call'),
+      'REMOTE_DISALLOWED_ITEM',
+    )
+    assert.equal(extractTurnFailureCode('REMOTE_CATALOG_DRIFT_ON_LANE'), 'REMOTE_CATALOG_DRIFT_ON_LANE')
+    assert.equal(extractTurnFailureCode('DISPATCH_NOT_ACCEPTED'), 'DURABLE_DISPATCH_UNAVAILABLE')
+  })
 })

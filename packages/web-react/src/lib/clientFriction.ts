@@ -542,11 +542,22 @@ export function boundedRenderErrorLocation(
   };
 }
 
+/**
+ * W3C ResizeObserver 规范在同帧深层回调改变浅层被观测元素尺寸时派发的良性未送达通知
+ * （`error=null, filename=documentURL, lineno=0, colno=0`）：既无真实 Error 类名也无脚本定位。
+ * 若计入 `JS_ERROR` 会锁死单页唯一配额并吞掉同 Tab 后续真实脚本崩溃（OCV5-1412）。
+ */
+export function isBenignResizeObserverLoopError(location: BoundedErrorLocation): boolean {
+  return location.reason === "resize_observer_loop" && !location.errorName && !location.scriptRef;
+}
+
 export function installGlobalClientFrictionHandlers(): void {
   if (globalHandlersInstalled) return;
   globalHandlersInstalled = true;
   window.addEventListener("error", (event) => {
-    reportGlobalClass("JS_ERROR", boundedErrorLocation(event));
+    const location = boundedErrorLocation(event);
+    if (isBenignResizeObserverLoopError(location)) return;
+    reportGlobalClass("JS_ERROR", location);
   });
   window.addEventListener("unhandledrejection", (event) => {
     const rejectionReason = (event as { reason?: unknown }).reason;

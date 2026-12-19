@@ -272,9 +272,26 @@ describe("client friction reporter", () => {
     const fresh = await import("./clientFriction");
     fresh.installGlobalClientFrictionHandlers();
 
-    // Exact Safari mobile shape observed on OCV5-39 (f26ae76a): document URL as filename, lineno=0, error=null.
-    const safariEvent = Object.assign(new Event("error"), {
+    // Direct boundedErrorLocation classification still recognizes resize_observer_loop while stripping Safari document URL.
+    const roLoc = fresh.boundedErrorLocation({
       message: "ResizeObserver loop completed with undelivered notifications.",
+      filename: `${window.location.origin}/s/webmtd63p5mm747zh?token=SECRET_TOKEN`,
+      lineno: 0,
+      colno: 0,
+      error: null,
+    });
+    expect(roLoc).toEqual({
+      errorName: undefined,
+      scriptRef: undefined,
+      lineNo: undefined,
+      colNo: undefined,
+      reason: "resize_observer_loop",
+    });
+    expect(JSON.stringify(roLoc)).not.toContain("SECRET_TOKEN");
+
+    // Safari mobile document-URL ErrorEvent (non-benign cross-origin script error) still reports wire fields without leaking URL/token.
+    const safariEvent = Object.assign(new Event("error"), {
+      message: "Script error.",
       filename: `${window.location.origin}/s/webmtd63p5mm747zh?token=SECRET_TOKEN`,
       lineno: 0,
       colno: 0,
@@ -287,14 +304,109 @@ describe("client friction reporter", () => {
       .find((item) => item.code === "JS_ERROR");
     expect(body).toBeDefined();
     expect(body.session_id).toBe("webmtd63p5mm747zh");
-    expect(body.reason).toBe("resize_observer_loop");
+    expect(body.reason).toBe("cross_origin_script_error");
     expect(body.script_ref).toBeUndefined();
     expect(body.line_no).toBeUndefined();
     expect(body.col_no).toBeUndefined();
     expect(body.error_name).toBeUndefined();
     expect(body.error_fingerprint).toBeUndefined();
     expect(JSON.stringify(body)).not.toContain("SECRET_TOKEN");
-    expect(JSON.stringify(body)).not.toContain("undelivered notifications");
+  });
+
+  test("OCV5-1412: benign ResizeObserver loop neither reports JS_ERROR nor consumes per-tab quota before a real TypeError", async () => {
+    const fetchMock = vi.fn().mockResolvedValue(new Response(null, { status: 200 }));
+    vi.stubGlobal("fetch", fetchMock);
+    vi.stubGlobal("matchMedia", vi.fn(() => ({ matches: true })));
+    window.history.replaceState({}, "", "/s/webmt_ro_1");
+
+    vi.resetModules();
+    const fresh = await import("./clientFriction");
+    fresh.installGlobalClientFrictionHandlers();
+
+    const benignRoEvent = Object.assign(new Event("error"), {
+      message: "ResizeObserver loop completed with undelivered notifications.",
+      filename: `${window.location.origin}/s/webmt_ro_1`,
+      lineno: 0,
+      colno: 0,
+      error: null,
+    });
+    const benignRoLimitEvent = Object.assign(new Event("error"), {
+      message: "ResizeObserver loop limit exceeded",
+      filename: "",
+      lineno: 0,
+      colno: 0,
+      error: null,
+    });
+    window.dispatchEvent(benignRoEvent);
+    window.dispatchEvent(benignRoLimitEvent);
+    expect(fetchMock).not.toHaveBeenCalled();
+
+    const realErr = new TypeError("Cannot read properties of undefined (reading 'SECRET_FIELD')");
+    const realEvent = Object.assign(new Event("error"), {
+      message: realErr.message,
+      filename: "https://oc.example/assets/chat-main.js",
+      lineno: 77,
+      colno: 19,
+      error: realErr,
+    });
+    window.dispatchEvent(realEvent);
+
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    const body = JSON.parse(String((fetchMock.mock.calls[0]![1] as RequestInit).body));
+    expect(body).toMatchObject({
+      code: "JS_ERROR",
+      outcome: "failed",
+      session_id: "webmt_ro_1",
+      error_name: "TypeError",
+      script_ref: "chat-main.js",
+      line_no: 77,
+      col_no: 19,
+      reason: "undefined_dereference",
+    });
+    expect(body.error_fingerprint).toMatch(/^[a-f0-9]{8}$/);
+    expect(JSON.stringify(body)).not.toContain("SECRET_FIELD");
+  });
+
+  test("OCV5-1412: ResizeObserver error carrying a real Error object or valid scriptRef still reports JS_ERROR", async () => {
+    const captureOnce = async (eventInit: Record<string, unknown>) => {
+      const fetchMock = vi.fn().mockResolvedValue(new Response(null, { status: 200 }));
+      vi.stubGlobal("fetch", fetchMock);
+      vi.stubGlobal("matchMedia", vi.fn(() => ({ matches: false })));
+      vi.resetModules();
+      const fresh = await import("./clientFriction");
+      fresh.installGlobalClientFrictionHandlers();
+      window.dispatchEvent(Object.assign(new Event("error"), eventInit));
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+      return JSON.parse(String((fetchMock.mock.calls[0]![1] as RequestInit).body));
+    };
+
+    const withErrorObj = await captureOnce({
+      message: "ResizeObserver loop completed with undelivered notifications.",
+      filename: `${window.location.origin}/board`,
+      lineno: 0,
+      colno: 0,
+      error: new Error("ResizeObserver loop synthetic failure"),
+    });
+    expect(withErrorObj).toMatchObject({
+      code: "JS_ERROR",
+      reason: "resize_observer_loop",
+      error_name: "Error",
+    });
+
+    const withScriptRef = await captureOnce({
+      message: "ResizeObserver loop completed with undelivered notifications.",
+      filename: "https://oc.example/assets/layout-ro.js",
+      lineno: 31,
+      colno: 8,
+      error: null,
+    });
+    expect(withScriptRef).toMatchObject({
+      code: "JS_ERROR",
+      reason: "resize_observer_loop",
+      script_ref: "layout-ro.js",
+      line_no: 31,
+      col_no: 8,
+    });
   });
 
   test("OCV5-39: same error across two /s/<id> sessions produces distinct session_id and identical error_fingerprint", async () => {

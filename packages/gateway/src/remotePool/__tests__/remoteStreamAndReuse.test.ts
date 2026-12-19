@@ -1146,3 +1146,109 @@ test('Warm continuation reuses admitted session, ToolHost, catalog, and preheatT
   assert.equal(legacyClient.supportsEventStream, false)
   void remotePoolControlRequest
 })
+
+test('OCV5-1412: warm lane detects catalog drift locally before /admit, evicts stale relay cleanly, and fresh lane succeeds', async (t) => {
+  const h1 = await createLiveRelayHarness(t)
+  let includeBash = false
+  const makeTools = () =>
+    includeBash
+      ? [
+          { name: 'Read', description: 'Read file', inputSchema: { type: 'object', properties: { path: { type: 'string' } } } },
+          { name: 'Bash', description: 'Run command', inputSchema: { type: 'object', properties: { cmd: { type: 'string' } } } },
+        ]
+      : [{ name: 'Read', description: 'Read file', inputSchema: { type: 'object', properties: { path: { type: 'string' } } } }]
+
+  const makeLane = (h: Awaited<ReturnType<typeof createLiveRelayHarness>>, toolsets: string[]) =>
+    new RemoteContainerLane(makeFakeLaneOpts(h, h.dir, { agentToolsets: toolsets }), {
+      binding: h.binding,
+      socketPath: h.socketPath,
+      keyring: h.keys,
+      platformPrompt: 'test-platform-prompt',
+      standbyPool: false,
+      toolContextFactory: async () => ({
+        profile: { cwd: h.dir, mcpServers: {} } as never,
+        env: {},
+        platformPrompt: 'test-platform-prompt',
+        promptCwd: h.dir,
+        cleanup: () => {},
+      }),
+      hostFactory: () => ({
+        async tools() { return makeTools() },
+        async execute() { return { content: [{ type: 'text', text: 'ok' }], isError: false } },
+        async close() {},
+      }),
+    })
+
+  const warmLane = makeLane(h1, ['core'])
+  const t1 = h1.signTurn(1)
+  const r1 = await warmLane.executeTurn(
+    { ...t1, prompt: 'turn-1', effort: 'high' },
+    {
+      onNativeSession: () => {},
+      onSubmitted: () => {
+        setTimeout(() => {
+          h1.emitAppNativeFrame(1, {
+            securityEvents: [
+              { kind: 'textDelta', channel: 'answer', delta: 'ok-1' },
+              { kind: 'usage', sampleId: 'u-1', scopeId: 'turn', semanticsId: 'antigravity_per_turn_v1', rawCounters: { input_tokens: 5, output_tokens: 2 } },
+              { kind: 'turnTerminal', terminalId: 'term-1', status: 'success' },
+            ],
+          })
+        }, 5)
+      },
+      onSecurityEvent: () => {},
+      onPresentationItem: () => {},
+    },
+  )
+  assert.equal(r1.kind, 'settled')
+  assert.equal(h1.httpPathCounts.get('/admit'), 1)
+
+  // Drift the tool catalog on the warm lane: must detect locally before calling /admit and evict old relay cleanly.
+  includeBash = true
+  warmLane.setToolsets(['core', 'shell'])
+  const t2 = h1.signTurn(2)
+  await assert.rejects(
+    () =>
+      warmLane.executeTurn(
+        { ...t2, prompt: 'turn-2-drifted', effort: 'high' },
+        {
+          onNativeSession: () => {},
+          onSubmitted: () => {},
+          onSecurityEvent: () => {},
+          onPresentationItem: () => {},
+        },
+      ),
+    /REMOTE_CATALOG_DRIFT_ON_LANE/,
+  )
+  assert.equal(warmLane.fenceError?.message, 'REMOTE_CATALOG_DRIFT_ON_LANE')
+  assert.equal(h1.httpPathCounts.get('/admit'), 1, 'must not send a doomed /admit RPC after local catalog drift detection')
+  await warmLane.stopLane()
+  assert.equal(h1.relay.stopped, true, 'evicted warm relay must stop cleanly for next generation')
+
+  // Fresh lane with the new drifted catalog admits and settles cleanly.
+  const h2 = await createLiveRelayHarness(t)
+  const freshLane = makeLane(h2, ['core', 'shell'])
+  const tFresh = h2.signTurn(1)
+  const rFresh = await freshLane.executeTurn(
+    { ...tFresh, prompt: 'turn-2-fresh', effort: 'high' },
+    {
+      onNativeSession: () => {},
+      onSubmitted: () => {
+        setTimeout(() => {
+          h2.emitAppNativeFrame(1, {
+            securityEvents: [
+              { kind: 'textDelta', channel: 'answer', delta: 'ok-fresh' },
+              { kind: 'usage', sampleId: 'u-2', scopeId: 'turn', semanticsId: 'antigravity_per_turn_v1', rawCounters: { input_tokens: 6, output_tokens: 3 } },
+              { kind: 'turnTerminal', terminalId: 'term-2', status: 'success' },
+            ],
+          })
+        }, 5)
+      },
+      onSecurityEvent: () => {},
+      onPresentationItem: () => {},
+    },
+  )
+  assert.equal(rFresh.kind, 'settled')
+  assert.equal(h2.httpPathCounts.get('/admit'), 1)
+})
+

@@ -67,12 +67,39 @@ import {
   makeServerAuthoredHandler,
   makeTurnTapeStateHandler,
 } from "../../http/internalServerAuthored.js";
-import { makeTurnLeaseRenewHandler } from "../../http/internalTurnLeaseRenew.js";
+import {
+  makeTurnLeaseRenewHandler,
+  type TurnLeaseRenewHandler,
+  type TurnLeaseRenewHandlerDeps,
+} from "../../http/internalTurnLeaseRenew.js";
 import { rootLogger } from "../../logging/logger.js";
 import { wrapIoredis } from "../../middleware/rateLimit.js";
 import { getDesktopTunnelRegistry } from "../../ws/desktopTunnelRegistry.js";
 import type { AuxAndInboxAssembly } from "./auxProxiesAndInbox.js";
 import type { InternalProxyBootstrapDeps, InternalProxySharedAssembly } from "./types.js";
+
+export function createDesktopTurnLeaseRenewHandler(args: {
+  deps: Pick<
+    InternalProxyBootstrapDeps,
+    "runtimeChannel" | "flavorIdentity" | "getModelAuthoritySigner"
+  >;
+  identityRepo: TurnLeaseRenewHandlerDeps["identityRepo"];
+  pgPool: TurnLeaseRenewHandlerDeps["pgPool"];
+  verify: NonNullable<TurnLeaseRenewHandlerDeps["verify"]>;
+  now?: TurnLeaseRenewHandlerDeps["now"];
+}): TurnLeaseRenewHandler {
+  return makeTurnLeaseRenewHandler({
+    selfhostRemoteScopes:
+      args.deps.runtimeChannel === "v5" &&
+      args.deps.flavorIdentity.status === "ok" &&
+      args.deps.flavorIdentity.flavor === "selfhost",
+    identityRepo: args.identityRepo,
+    pgPool: args.pgPool,
+    getSigner: args.deps.getModelAuthoritySigner,
+    verify: args.verify,
+    ...(args.now ? { now: args.now } : {}),
+  });
+}
 
 export function startDesktopTlsListenerInBackground(args: {
   deps: InternalProxyBootstrapDeps;
@@ -177,10 +204,10 @@ export function startDesktopTlsListenerInBackground(args: {
           verify: deskVerify,
           storage: deps.dispatchAdmissionBackend,
         }),
-        turnLease: makeTurnLeaseRenewHandler({
+        turnLease: createDesktopTurnLeaseRenewHandler({
+          deps,
           identityRepo,
           pgPool: getPool(),
-          getSigner: deps.getModelAuthoritySigner,
           verify: deskVerify,
         }),
         catalog: modelCatalogHandler

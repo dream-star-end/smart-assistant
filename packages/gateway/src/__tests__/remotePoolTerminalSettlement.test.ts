@@ -719,8 +719,15 @@ async function createScriptedSettlementHarness(t: TestContext, options: Scripted
   }
 }
 
-for (const code of ['REMOTE_LEASE_EXPIRED', 'REMOTE_LEASE_REVOKED', 'REMOTE_BILLING_PENDING', 'REMOTE_RECEIPT_CONFLICT']) {
-  test('OCV5-1390: ' + code + ' reaches durable tape and client without a runner crash', { timeout: 15_000 }, async t => {
+for (const code of [
+  'REMOTE_LEASE_EXPIRED',
+  'REMOTE_LEASE_REVOKED',
+  'REMOTE_BILLING_PENDING',
+  'REMOTE_RECEIPT_CONFLICT',
+  'REMOTE_DISALLOWED_ITEM',
+  'REMOTE_CATALOG_DRIFT_ON_LANE',
+]) {
+  test('OCV5-1390/1412: ' + code + ' reaches durable tape and client without a runner crash', { timeout: 15_000 }, async t => {
     const h = await createScriptedSettlementHarness(t, {
       onNewTurn: async ({ pushPollFrame }) => { pushPollFrame({ kind: 'relay_error', code }) },
       executeTool: async () => { throw new Error('no tool expected') },
@@ -735,6 +742,18 @@ for (const code of ['REMOTE_LEASE_EXPIRED', 'REMOTE_LEASE_REVOKED', 'REMOTE_BILL
     assert.equal(errors[0]?.errorCode, code.toLowerCase())
   })
 }
+
+test('OCV5-1412: runnerFailure maps suffixed REMOTE_DISALLOWED_ITEM detail to REMOTE_DISALLOWED_ITEM', async () => {
+  const { runnerFailure } = await import('../session/runnerFailure.js')
+  assert.deepEqual(
+    runnerFailure(new Error('REMOTE_DISALLOWED_ITEM:non_ocbridge_tool_call'), false),
+    { status: 'interrupted', code: 'REMOTE_DISALLOWED_ITEM' },
+  )
+  assert.deepEqual(
+    runnerFailure(new Error('REMOTE_CATALOG_DRIFT_ON_LANE'), false),
+    { status: 'interrupted', code: 'REMOTE_CATALOG_DRIFT_ON_LANE' },
+  )
+})
 
 test('native error code is retained before driver classification without replaying a tool or creating an extra tape',
   { timeout: 15_000 }, async (t) => {

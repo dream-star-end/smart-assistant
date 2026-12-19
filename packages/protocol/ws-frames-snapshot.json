@@ -3101,6 +3101,10 @@
                 "type": "string"
               },
               {
+                "const": "system_interrupt",
+                "type": "string"
+              },
+              {
                 "const": "runner_crashed",
                 "type": "string"
               },
@@ -3118,6 +3122,14 @@
               },
               {
                 "const": "remote_receipt_conflict",
+                "type": "string"
+              },
+              {
+                "const": "remote_disallowed_item",
+                "type": "string"
+              },
+              {
+                "const": "remote_catalog_drift_on_lane",
                 "type": "string"
               },
               {

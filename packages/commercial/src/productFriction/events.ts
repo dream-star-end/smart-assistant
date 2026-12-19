@@ -190,7 +190,7 @@ const UPSERT_PRODUCT_FRICTION_EVENT_SQL = `INSERT INTO product_friction_events
        END,
        attempts = GREATEST(product_friction_events.attempts, EXCLUDED.attempts),
        user_id = COALESCE(product_friction_events.user_id, EXCLUDED.user_id),
-       latency_ms = COALESCE(EXCLUDED.latency_ms, product_friction_events.latency_ms),
+       latency_ms = CASE WHEN ${ADOPT_EXCLUDED_OUTCOME_SQL} THEN COALESCE(EXCLUDED.latency_ms, product_friction_events.latency_ms) ELSE COALESCE(product_friction_events.latency_ms, EXCLUDED.latency_ms) END,
        model = COALESCE(product_friction_events.model, EXCLUDED.model),
        provider = COALESCE(product_friction_events.provider, EXCLUDED.provider),
        client_build = COALESCE(product_friction_events.client_build, EXCLUDED.client_build),
@@ -345,6 +345,33 @@ export async function recordProductFrictionEvent(
     ],
     runner,
   );
+  if (
+    input.stage === "recovery_decision" &&
+    fields.reason !== null &&
+    (fields.traceId !== null || input.correlation.includes(":"))
+  ) {
+    const problemCardEventKey = input.correlation.includes(":")
+      ? productFrictionEventKey({
+          surface: "chat",
+          stage: "problem_card",
+          correlation: input.correlation,
+        })
+      : null;
+    await query(
+      `UPDATE product_friction_events
+          SET reason = $1,
+              updated_at = NOW()
+        WHERE stage = 'problem_card'
+          AND reason IS NULL
+          AND (
+            ($2::text IS NOT NULL AND trace_id = $2)
+            OR ($3::text IS NOT NULL AND event_key = $3)
+          )
+          AND ($4::bigint IS NULL OR user_id IS NULL OR user_id = $4::bigint)`,
+      [fields.reason, fields.traceId, problemCardEventKey, fields.userIdStr],
+      runner,
+    ).catch(() => undefined);
+  }
 }
 
 /**

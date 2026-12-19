@@ -146,11 +146,14 @@ export const TURN_ERROR_TAXONOMY = {
   durable_dispatch_unavailable: { retryable: true, cta: 'retry' },
   stopped: { retryable: false, cta: 'none', expected: true, reportable: false },
   user_cancelled: { retryable: false, cta: 'none', expected: true, reportable: false },
+  system_interrupt: { retryable: false, cta: 'none', expected: true, reportable: false },
   runner_crashed: { retryable: true, automaticRecovery: true, cta: 'retry' },
   remote_lease_expired: { retryable: false, automaticRecovery: true, cta: 'retry' },
   remote_lease_revoked: { retryable: false, cta: 'switch_model' },
   remote_billing_pending: { retryable: false, cta: 'refresh', expected: true },
   remote_receipt_conflict: { retryable: false, cta: 'none' },
+  remote_disallowed_item: { retryable: false, cta: 'retry' },
+  remote_catalog_drift_on_lane: { retryable: true, automaticRecovery: true, cta: 'retry', expected: true, reportable: false },
 
   // ── 免单类(tape 大写码归一化后落这里;waive 查询仍用大写原值)──
   model_authority_expired: { retryable: false, automaticRecovery: true, cta: 'retry', waivable: true },
@@ -799,15 +802,9 @@ function provenNoToolNoOutput(records: readonly unknown[]): boolean {
   return !executed
 }
 
-/**
- * Resend the user's original text only when this turn provably executed
- * nothing. Callers that can see `usage_records` must pass
- * `hasSuccessfulUpstreamUsage` (this function cannot read the database).
- * A recovery child is not rewritten: its text is already a continuation, and
- * the parent may have run tools. Generic runner-loss codes never match; only
- * proven pre-execution remote admission rejections wrapped as `runner_crashed`
- * (e.g. `REMOTE_CATALOG_DRIFT_ON_LANE`) qualify.
- */
+/** Resend original user text only when execution provably never started (`hasSuccessfulUpstreamUsage`
+ * checked by caller; recovery children never rewritten). Matches model-plane empty refusals,
+ * `remote_catalog_drift_on_lane`, or legacy `runner_crashed` with proven pre-execution admission rejection. */
 export function shouldReplayOriginalAfterEmptyExecution(input: {
   errorCode: string
   records: readonly unknown[]
@@ -821,6 +818,7 @@ export function shouldReplayOriginalAfterEmptyExecution(input: {
   const codeMatches =
     EMPTY_EXECUTION_REPLAY_CODES.has(normalized) ||
     EMPTY_EXECUTION_RAW_CODES.has(raw) ||
+    normalized === 'remote_catalog_drift_on_lane' ||
     (normalized === 'runner_crashed' && hasProvenPreExecutionRemoteAdmissionRejection(input.records))
   if (!codeMatches) return false
   return provenNoToolNoOutput(input.records)

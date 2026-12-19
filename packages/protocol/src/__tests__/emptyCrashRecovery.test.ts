@@ -1,8 +1,10 @@
 import { describe, it } from 'node:test'
 import assert from 'node:assert/strict'
 import {
+  REPORT_EXEMPT_TURN_ERROR_CODES,
   assessTurnRecoveryTape,
   shouldReplayOriginalAfterEmptyExecution,
+  supportsAutomaticTurnRecovery,
 } from '../turnErrorTaxonomy.js'
 
 describe('OCV5-1267 empty crash recovery classification', () => {
@@ -114,5 +116,44 @@ describe('OCV5-1267 empty crash recovery classification', () => {
       errorCode: 'RUNNER_CRASHED',
       records: [nonGatewayEvent],
     }), false)
+  })
+
+  it('OCV5-1412: un-collapsed REMOTE_CATALOG_DRIFT_ON_LANE replays once on zero execution and never loops on recovery child', () => {
+    const cleanDriftTape = [
+      {
+        role: 'runtime-event',
+        _runtimeSource: 'gateway',
+        _runtimeEvent: {
+          type: 'terminal_error',
+          status: 'interrupted',
+          code: 'REMOTE_CATALOG_DRIFT_ON_LANE',
+          detail: 'REMOTE_CATALOG_DRIFT_ON_LANE',
+        },
+      },
+      {
+        role: 'assistant',
+        text: 'REMOTE_CATALOG_DRIFT_ON_LANE',
+        status: 'interrupted',
+        _isError: true,
+        _errorCode: 'REMOTE_CATALOG_DRIFT_ON_LANE',
+        _errorDetail: 'REMOTE_CATALOG_DRIFT_ON_LANE',
+      },
+    ]
+    assert.equal(supportsAutomaticTurnRecovery('REMOTE_CATALOG_DRIFT_ON_LANE'), true)
+    assert.equal(REPORT_EXEMPT_TURN_ERROR_CODES.has('remote_catalog_drift_on_lane'), true)
+    assert.deepEqual(assessTurnRecoveryTape(cleanDriftTape), { mode: 'replay', checkpointSafe: true })
+    assert.equal(shouldReplayOriginalAfterEmptyExecution({
+      errorCode: 'REMOTE_CATALOG_DRIFT_ON_LANE',
+      records: cleanDriftTape,
+    }), true)
+    assert.equal(shouldReplayOriginalAfterEmptyExecution({
+      errorCode: 'REMOTE_CATALOG_DRIFT_ON_LANE',
+      records: cleanDriftTape,
+      sourceIsAutomaticRecovery: true,
+    }), false, 'must stop after 1 replay and never loop on fresh lane')
+    assert.equal(shouldReplayOriginalAfterEmptyExecution({
+      errorCode: 'REMOTE_CATALOG_DRIFT_ON_LANE',
+      records: [{ role: 'tool', _completed: true }, ...cleanDriftTape],
+    }), false, 'must never replay once execution progress exists')
   })
 })

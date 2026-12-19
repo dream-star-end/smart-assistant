@@ -250,6 +250,9 @@ describe('turnErrorTaxonomy 契约 — legacy 大写控制码与 ALLOWED_TURN_FA
     'LIVENESS_TIMEOUT',
     'TURN_LIMIT',
     'USER_CANCELLED',
+    'SYSTEM_INTERRUPT',
+    'REMOTE_DISALLOWED_ITEM',
+    'REMOTE_CATALOG_DRIFT_ON_LANE',
   ]
 
   it('每个 legacy 大写码 normalizeTurnErrorCode 后 ∈ taxonomy 且 _wireTerminalCodeForTape 不退化为 undefined', () => {
