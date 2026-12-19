@@ -18,12 +18,17 @@ import {
   isEmbeddingAvailable,
 } from '@openclaude/storage'
 
-import type {
-  CoreMemoryChunk,
-  CoreMemoryDocument,
-  CoreMemorySemanticFile,
-  CoreMemorySemanticOptions,
+import {
+  type CoreMemoryChunk,
+  type CoreMemoryDocument,
+  type CoreMemorySemanticFile,
+  type CoreMemorySemanticOptions,
+  selectSemanticFiles,
 } from './coreMemorySemantic.js'
+import {
+  chunkMarkdownDocument,
+  loadLocalOnnxEmbedder,
+} from './markdownHybridIndex.js'
 
 export const LOCAL_SEMANTIC_ENV = 'OPENCLAUDE_CORE_MEMORY_LOCAL_SEMANTIC'
 export const LLM_RERANK_ENV = 'OPENCLAUDE_CORE_MEMORY_LLM_RERANK'
@@ -45,7 +50,6 @@ export const LOCAL_TIMEOUT_ENV = 'OPENCLAUDE_CORE_MEMORY_SEMANTIC_TIMEOUT_MS'
 export const DEFAULT_LOCAL_TIMEOUT_MS = 3_800
 export const MAX_LOCAL_TIMEOUT_MS = 5_000
 export const MIN_LOCAL_TIMEOUT_MS = 200
-const FILE_PREVIEW_CHARS = 500
 const LLM_PREVIEW_CHARS = 400
 const LLM_MAX_DOCS = 24
 const LABEL_LENGTH = 120
@@ -154,16 +158,25 @@ function rankChunksByVectors(
   return ranked
 }
 
-function previewChunks(documents: CoreMemoryDocument[]): CoreMemoryChunk[] {
+function headingAwareChunks(documents: CoreMemoryDocument[]): CoreMemoryChunk[] {
   const chunks: CoreMemoryChunk[] = []
   for (const document of documents) {
     if (!document.content.trim()) continue
-    chunks.push({
-      id: String(chunks.length),
+    const mdChunks = chunkMarkdownDocument({
       path: document.path,
-      start: 0,
-      text: `${document.label.slice(0, LABEL_LENGTH)}\n${document.content.slice(0, FILE_PREVIEW_CHARS)}`,
+      content: document.content,
     })
+    for (const chunk of mdChunks) {
+      const header = [document.label.slice(0, LABEL_LENGTH), chunk.headingPath]
+        .filter(Boolean)
+        .join(' | ')
+      chunks.push({
+        id: String(chunks.length),
+        path: document.path,
+        start: chunk.startOffset,
+        text: `${header}\n${chunk.text}`,
+      })
+    }
   }
   return chunks
 }
@@ -297,6 +310,29 @@ async function llmRerankViaChat(
   }
 }
 
+async function rankByLocalOnnx(
+  query: string,
+  chunks: CoreMemoryChunk[],
+  timeoutMs: number,
+): Promise<CoreMemorySemanticFile[] | null> {
+  const embedder = await loadLocalOnnxEmbedder()
+  if (!embedder) return null
+  const work = (async () => {
+    const [queryVecs, docVecs] = await Promise.all([
+      embedder.embed([query], 'query'),
+      embedder.embed(
+        chunks.map((c) => c.text),
+        'document',
+      ),
+    ])
+    if (queryVecs.length !== 1 || docVecs.length !== chunks.length) return null
+    const ranked = rankChunksByVectors(queryVecs[0]!, chunks, docVecs)
+    if (!ranked) return null
+    return selectSemanticFiles(query, chunks, ranked)
+  })()
+  return raceTimeout(work, timeoutMs)
+}
+
 async function rankByEmbeddings(
   query: string,
   chunks: CoreMemoryChunk[],
@@ -314,6 +350,10 @@ async function rankByEmbeddings(
     if (!ranked) return null
     return selectLocalSemanticFiles(query, chunks, ranked)
   }
+
+  // Prefer zero-API local ONNX multilingual-e5-small when provisioned on disk.
+  const localOnnxResult = await rankByLocalOnnx(query, chunks, timeoutMs)
+  if (localOnnxResult !== null) return localOnnxResult
 
   const chunkTexts = chunks.map((chunk) => chunk.text)
   const embedded = await raceTimeout(
@@ -379,7 +419,7 @@ export async function rankCoreMemoryLocally(
   const wantEmbed = embeddingPathEnabled(options)
   const wantLlm = llmPathEnabled(options)
   if (!wantEmbed && !wantLlm) return null
-  const chunks = previewChunks(documents)
+  const chunks = headingAwareChunks(documents)
   if (chunks.length === 0) return []
   const timeoutMs = localSemanticTimeoutMs(options.timeoutMs)
   try {

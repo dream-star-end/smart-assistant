@@ -34,7 +34,9 @@ if [ -x "$ESBUILD" ]; then
     --target=node22 \
     --outfile="$OUT" \
     --external:better-sqlite3 \
-    --external:sqlite-vec
+    --external:sqlite-vec \
+    --external:@huggingface/transformers \
+    --external:onnxruntime-node
   "$ESBUILD" "$PROXY_ENTRY" \
     --bundle \
     --platform=node \
@@ -47,7 +49,9 @@ elif command -v bun >/dev/null 2>&1; then
     --format=cjs \
     --outfile="$OUT" \
     --external better-sqlite3 \
-    --external sqlite-vec
+    --external sqlite-vec \
+    --external @huggingface/transformers \
+    --external onnxruntime-node
   bun build "$PROXY_ENTRY" \
     --target=node \
     --format=cjs \
