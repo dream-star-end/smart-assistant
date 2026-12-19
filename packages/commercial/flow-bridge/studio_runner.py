@@ -13,7 +13,11 @@ import time
 
 HOME = Path("/home/agent/.openclaude")
 PROJECT = re.compile(r"[a-zA-Z0-9_-]{8,128}")
+EXT = re.compile(r"[a-zA-Z0-9]{1,8}")
 LANDING = "https://flow.google.com/"
+FLOW_TAB = re.compile(
+    r"^- (\d+): \(current\) .*?\(https://flow\.google\.com/project/[a-zA-Z0-9_-]{8,128}(?:/chat/new)?/?(?:\?[^)]*)?\)$"
+)
 
 
 def browser_env(slot=None):
@@ -23,6 +27,67 @@ def browser_env(slot=None):
     env = {**os.environ, "OPENCLAUDE_AGENT_ID": name, "OC_AGENT_ID": name}
     env.pop("OPENCLAUDE_LIVE_BROWSER_INTERNAL", None)
     return env
+
+
+def _parse_sections(text):
+    sections = {}
+    current = None
+    in_fence = False
+    for line in text.splitlines():
+        if line.startswith("```"):
+            in_fence = not in_fence
+            continue
+        if in_fence:
+            continue
+        if line.startswith("### "):
+            current = line[4:].strip()
+            sections.setdefault(current, [])
+        elif current is not None:
+            sections[current].append(line)
+    return sections
+
+
+def clear_stale_file_chooser(deadline, slot):
+    """Self-heal a pooled slot wedged by an orphaned fileChooser modal from a killed prepare."""
+    if slot is None:
+        return None
+    remaining = deadline / 1000 - time.time()
+    if remaining < 3:
+        return None
+    env = browser_env(slot)
+    with tempfile.TemporaryFile() as out, tempfile.TemporaryFile() as err:
+        proc = subprocess.run(["/usr/local/bin/oc-browser", "tab-list"], env=env,
+                              stdin=subprocess.DEVNULL, stdout=out, stderr=err,
+                              timeout=min(remaining, 15))
+        out.seek(0)
+        err.seek(0)
+        stderr = err.read(2048)
+        if proc.returncode:
+            return "BUSY" if b"under human takeover" in stderr else None
+        sections = _parse_sections(out.read(16384).decode("utf-8", "replace"))
+    modal_lines = [line.strip() for line in sections.get("Modal state", []) if line.strip().startswith("- ")]
+    if not modal_lines or any(not line.startswith("- [File chooser]:") for line in modal_lines):
+        return None
+    stuck_idx = None
+    for line in sections.get("Result", []):
+        m = FLOW_TAB.match(line.strip())
+        if m:
+            stuck_idx = m.group(1)
+            break
+    if stuck_idx is None:
+        return None
+    for argv in (["/usr/local/bin/oc-browser", "tab-new", LANDING, "--raw"],
+                 ["/usr/local/bin/oc-browser", "tab-close", stuck_idx, "--raw"]):
+        remaining = deadline / 1000 - time.time()
+        if remaining < 2:
+            return None
+        with tempfile.TemporaryFile() as err:
+            proc = subprocess.run(argv, env=env, stdin=subprocess.DEVNULL,
+                                  stdout=subprocess.DEVNULL, stderr=err, timeout=min(remaining, 15))
+            if proc.returncode:
+                err.seek(0)
+                return "BUSY" if b"under human takeover" in err.read(2048) else None
+    return "OK"
 
 
 def restore(program, deadline, root, slot=None):
@@ -52,6 +117,12 @@ def restore(program, deadline, root, slot=None):
     if slot is not None:
         task["slot"] = slot
     result = browser(program, task, root)
+    if slot is not None and result.get("code") == "MODAL":
+        cleared = clear_stale_file_chooser(deadline, slot)
+        if cleared == "BUSY":
+            return {"code": "BUSY"}
+        if cleared == "OK":
+            result = browser(program, task, root)
     if result.get("code") != "PROJECT":
         return result if result.get("code") in ("BUSY", "LOGIN") else {"code": "SETUP"}
     project = result.get("project")
@@ -65,7 +136,7 @@ def restore(program, deadline, root, slot=None):
     return result
 
 
-def browser(program, job, root):
+def browser(program, job, root, allow_empty=False):
     script = root / "action.js"
     # Only generated paths and JSON data enter the pinned program. No shell, daemon
     # overrides or profile selection. The normal oc-browser takeover lock applies.
@@ -75,19 +146,67 @@ def browser(program, job, root):
     remaining = job["deadline"] / 1000 - time.time()
     if remaining <= 0:
         return {"code": "SETUP"}
+    pre_submit = job["step"] == "resume" or job["step"].startswith("prepare")
     with tempfile.TemporaryFile() as out, tempfile.TemporaryFile() as err:
         proc = subprocess.run(["/usr/local/bin/oc-browser", "run-code", "--filename", str(script), "--raw"],
                               stdin=subprocess.DEVNULL, stdout=out, stderr=err, env=env, timeout=remaining)
+        out.seek(0)
+        err.seek(0)
         if proc.returncode:
-            err.seek(0)
-            message = err.read(2048)
+            message = err.read(2048) + b"\n" + out.read(2048)
             if b"under human takeover" in message:
                 return {"code": "BUSY"}
             if b"not open" in message or b"not running" in message:
                 return {"code": "LOGIN"}
-            return {"code": "UNCERTAIN" if job["step"] != "prepare" else "LOGIN"}
-        out.seek(0)
-        return json.loads(out.read(4096))
+            if b"does not handle the modal state" in message:
+                return {"code": "MODAL" if pre_submit else "UNCERTAIN"}
+            return {"code": "SETUP" if pre_submit else "UNCERTAIN"}
+        raw = out.read(4096).strip()
+        if allow_empty and not raw:
+            return {"code": "PICKER"}
+        if not raw:
+            return {"code": "SETUP" if pre_submit else "UNCERTAIN"}
+        return json.loads(raw)
+
+
+def upload_file(path, deadline, slot=None):
+    """Feed a local source file through Playwright CLI's modal-clearing upload command."""
+    remaining = deadline / 1000 - time.time()
+    if remaining <= 0:
+        return {"code": "SETUP"}
+    env = browser_env(slot)
+    with tempfile.TemporaryFile() as out, tempfile.TemporaryFile() as err:
+        proc = subprocess.run(["/usr/local/bin/oc-browser", "upload", path, "--raw"],
+                              stdin=subprocess.DEVNULL, stdout=out, stderr=err, env=env,
+                              timeout=min(remaining, 25))
+        if proc.returncode:
+            out.seek(0)
+            err.seek(0)
+            message = err.read(2048) + b"\n" + out.read(2048)
+            if b"under human takeover" in message:
+                return {"code": "BUSY"}
+            if b"not open" in message or b"not running" in message:
+                return {"code": "LOGIN"}
+            return {"code": "SETUP"}
+    return {"code": "UPLOADED"}
+
+
+def prepare_with_uploads(program, job, root):
+    """Split prepare around Playwright CLI's fileChooser modal boundary."""
+    begin = browser(program, {**job, "step": "prepare_begin"}, root)
+    if begin.get("code") != "PREFLIGHT":
+        return begin if begin.get("code") in ("BUSY", "LOGIN", "CONSENT") else {"code": "SETUP"}
+    for i, src in enumerate(job["inputs"]):
+        opened = browser(program, {**job, "step": "prepare_open_picker", "index": i}, root, allow_empty=True)
+        if opened.get("code") != "PICKER":
+            return opened if opened.get("code") in ("BUSY", "LOGIN", "CONSENT") else {"code": "SETUP"}
+        uploaded = upload_file(src["file"], job["deadline"], job.get("slot"))
+        if uploaded.get("code") != "UPLOADED":
+            return uploaded
+        attached = browser(program, {**job, "step": "prepare_wait_upload", "index": i}, root)
+        if attached.get("code") != "UPLOADED":
+            return attached if attached.get("code") in ("BUSY", "LOGIN", "CONSENT") else {"code": "SETUP"}
+    return browser(program, {**job, "step": "prepare_finish"}, root)
 
 
 def main():
@@ -97,14 +216,21 @@ def main():
     job = req["job"]
     with tempfile.TemporaryDirectory(dir=HOME) as directory:
         root = Path(directory)
+        tag = re.sub(r"[^a-zA-Z0-9]", "", str(job.get("marker") or ""))[:8]
+        prefix = ("source-%s-" % tag) if tag else "source-"
         for i, src in enumerate(job["inputs"]):
             if job["step"] == "prepare":
-                path = root / ("source-%d.%s" % (i, src["ext"]))
+                ext = str(src.get("ext") or "")
+                if not EXT.fullmatch(ext):
+                    raise ValueError()
+                name = "%s%d.%s" % (prefix, i, ext)
+                path = root / name
                 data = stream.read(src["size"])
                 if len(data) != src["size"]:
                     raise ValueError()
                 path.write_bytes(data)
                 src["file"] = str(path)
+                src["name"] = name
         dest = root / "media"
         job["dest"] = str(dest)
         if job["step"] == "prepare":
@@ -113,6 +239,10 @@ def main():
                 print(json.dumps(resumed), flush=True)
                 return
             job["project"] = resumed["project"]
+            if job["inputs"]:
+                result = prepare_with_uploads(req["program"], job, root)
+                print(json.dumps(result), flush=True)
+                return
         result = browser(req["program"], job, root)
         print(json.dumps(result), flush=True)
         if result.get("code") == "OK" and job["step"] == "collect":
