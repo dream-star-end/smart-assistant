@@ -143,29 +143,34 @@ export function makeReleaseDelivery(
     const i = { uid: String(input.uid), sessionId: input.sessionId, agentId: input.agentId };
     const project = await projectFor(i);
     if (project === null) return { kind: "gone" };
-    const authorize = () => read(db => {
+    const authorize = () => read<"gone" | "in_flight" | "superseded" | "verify" | "current">(db => {
       const subscription = db.prepare(`SELECT s.project,
         (o.kind='satisfied' AND s.on_success='verify' AND
-         julianday(o.created_at) >= julianday('now','-90 minutes') AND
-         julianday(o.deadline) > julianday('now','+5 minutes') AND
-         EXISTS (SELECT 1 FROM lease WHERE id=s.lease_id AND resource='deploy:selfhost')) AS verify
+         EXISTS (SELECT 1 FROM lease WHERE id=s.lease_id AND resource='deploy:selfhost')) AS verify,
+        (o.status='pending' AND o.target_kind='session' AND o.target=s.session_key AND
+         o.deadline<=strftime('%Y-%m-%dT%H:%M:%SZ','now')) AS deadline_reached
         FROM release_subscription_v1 s JOIN outbox o
         ON o.lease_id=s.lease_id WHERE o.transport_id=? AND s.uid=? AND s.session_key=?`)
-        .get(input.clientMessageId, i.uid, key(i)) as { project: string; verify: number } | undefined;
+        .get(input.clientMessageId, i.uid, key(i)) as { project: string; verify: number; deadline_reached: number } | undefined;
       if (!subscription || project !== subscription.project) return "gone";
+      // If the deadline passed between the worker's read and this check,
+      // leave the row pending for its normal ticket fallback. "superseded"
+      // would tombstone it and discard that notification.
+      if (subscription.verify === 1 && subscription.deadline_reached === 1) return "in_flight";
       if (!validReleaseAction(db, i, project, input)) return "superseded";
       return subscription.verify === 1 ? "verify" : "current";
     });
     const status = await authorize();
-    if (status === "gone" || status === "superseded") return { kind: status };
+    if (status !== "verify" && status !== "current") return { kind: status };
     if (!leader()) return { kind: "no_transport" };
     if (status === "verify" && beforeRuntimeVerify) {
-      // Use the original durable worker retry, never an alternate queue,
-      // session or ACK. Expiry/preview cannot suppress verification forever.
+      // A wait budget is never proof of activation. While this action is
+      // deliverable, every attempt (including an idle hint) checks the writer.
+      // Only the original worker owns expiration and ticket fallback.
       if (await beforeRuntimeVerify(input.uid)) return { kind: "in_flight" };
       if (await projectFor(i) !== project) return { kind: "gone" };
       const checked = await authorize();
-      if (checked === "gone" || checked === "superseded") return { kind: checked };
+      if (checked !== "verify" && checked !== "current") return { kind: checked };
       if (!leader()) return { kind: "no_transport" };
     }
     const result = await inject(input);
