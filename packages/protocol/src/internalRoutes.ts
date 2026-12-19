@@ -139,6 +139,8 @@ export const QQ_PROACTIVE_PATH = '/internal/v3/qq-proactive'
 export const MARKETPLACE_AGENT_PREFIX = '/internal/v3/marketplace/agent/'
 /** master 挂载的持久化静态站点发布前缀(oc-site CLI,startsWith 匹配)。 */
 export const SITES_AGENT_INTERNAL_PREFIX = '/internal/v3/sites/'
+/** OCV5-1392: 容器 ↔ master 媒体工坊内部 API 前缀(oc-studio CLI)。 */
+export const STUDIO_AGENT_INTERNAL_PREFIX = '/internal/v3/studio'
 /** OCV5-907 Wave 2 (P1-1): 容器 ↔ master 权威小状态 RPC 前缀(startsWith 匹配)。 */
 export const AUTHORITY_STATE_INTERNAL_PREFIX = '/internal/v3/authority-state/'
 /** OCV5-907 Wave 2 (P1-2): 容器 ↔ master 内容寻址 Artifact Blob 存储 RPC 前缀(startsWith 匹配)。 */
@@ -605,6 +607,7 @@ export const INTERNAL_ROUTES = [
       'commercial/agent-sandbox/platform-runtime/bin/oc-site.py',
     ],
   },
+  { path: STUDIO_AGENT_INTERNAL_PREFIX, match: 'prefix', plane: 'v3', sources: ['commercial/src/media-studio/internalHttp.ts', 'commercial/agent-sandbox/platform-runtime/bin/oc-studio.py'] },
   // ── v3:master→容器(容器 gateway 18789 服务;两侧成对复制)────────────────
   {
     path: WECHAT_INBOUND_CONTAINER_PATH,

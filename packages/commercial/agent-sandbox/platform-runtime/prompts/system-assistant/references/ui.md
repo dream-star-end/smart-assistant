@@ -45,6 +45,8 @@
 - storyboard:{"type":"storyboard","cps"?:4.5,"shots":[{"no"?,"shotType"?,"line","prompt"?,"image"?,"duration"?}]} —— 视频分镜脚本卡(按语速重算时长、可编辑台词)
 - flashcards:{"type":"flashcards","cards":[{"front","back","tag"?,"hint"?}]} —— 双面记忆闪卡(正反翻面与掌握进度)
 - browser_handoff:{"type":"browser_handoff","title"?,"url"?,"reason"?,"action_label"?,"continue_label"?,"continue_prompt"?} —— 云端浏览器人工接管卡(遇登录/2FA/验证码/敏感确认时保持 oc-browser 打开并输出此卡,用户一键放大接管、完成后自动带登录态交还继续)
+- studio_project_card:{"type":"studio_project_card","title"?,"subtitle"?,"projectId"?,"status"?,"aspect"?,"durationSec"?,"shotCount"?,"nodeCount"?,"creditsUsed"?,"summary"?,"outputs"?:[{"kind":"image"|"video"|"audio","label"?,"blobSha"?,"src"?,"takeId"?,"nodeId"?,"model"?,"durationSec"?,"resolution"?}],"actions"?:["open_canvas"|"open_timeline"|"export"|"run_dirty"]} —— 媒体工坊轻量成果总览卡(别名 `studio_media_card` / `studio_result`;传入 `oc-studio --json` 返回的真实 `projectId`/`blobSha` 可直连 `/api/studio/*` 实时联动并带「在工坊打开 ↗」)
+- 媒体工坊专业联动卡(均支持可选 `projectId` / `project_id` 字段在普通对话直连画布与操作):`studio_workflow_patch`(工作流节点/连线变更)、`studio_node_inspector`(节点检视)、`studio_take_compare`(多候选版本对比采纳)、`studio_storyboard_pro`(专业分镜脚本)、`studio_run_console`(运行队列与进度)、`studio_asset_picker`(素材/曲库/音色挑选),详见 `skill_view("media-studio")`
 
 ## 示例
 ```ui

@@ -7,6 +7,7 @@
 
 import {
   ArrowRight,
+  ArrowUpRight,
   AudioLines,
   Check,
   CheckCircle2,
@@ -24,12 +25,15 @@ import {
   Workflow,
 } from "lucide-react";
 import { type CSSProperties, type ReactNode, useEffect, useId, useMemo, useRef, useState } from "react";
-import { type StudioIuiActions, useStudioIui } from "../../lib/studio/iuiContext";
+import { studioHref } from "../../lib/studio/path";
 import type { MediaKind, StudioTake } from "../../lib/studio/types";
 import { WORKFLOW_NODE_SPECS, type WorkflowNode, type WorkflowNodeKind } from "../../lib/studio/workflowTypes";
+import type { AuthSession } from "../../lib/types";
 import { cn } from "../../lib/utils";
 import { MediaThumb } from "../studio/MediaThumb";
 import { Select } from "../ui/Select";
+import { useEffectiveStudioIui } from "./StudioChatBridge";
+import { StudioProjectCardBlock } from "./StudioProjectCardBlock";
 import { Frame, Segmented } from "./shell";
 import { studioWorkflowToMarkdown } from "./studioWorkflowMarkdown";
 import type {
@@ -100,7 +104,32 @@ export const STUDIO_WORKFLOW_WAIT_FOR_COMPLETE: ReadonlySet<StudioWorkflowIuiTyp
   "studio_take_compare",
   "studio_storyboard_pro",
   "studio_asset_picker",
+  "studio_project_card",
 ]);
+
+function OpenInStudioLink({
+  projectId,
+  inStudio,
+  canOpen,
+}: {
+  projectId: string | null;
+  inStudio: boolean;
+  canOpen: boolean;
+}) {
+  if (inStudio || !canOpen || !projectId) return null;
+  return (
+    <a
+      href={studioHref({ kind: "project", id: projectId, page: "board" })}
+      target="_blank"
+      rel="noreferrer"
+      className="oc-iui-text-btn no-underline"
+      aria-label="在工坊打开"
+    >
+      在工坊打开
+      <ArrowUpRight size={13} aria-hidden />
+    </a>
+  );
+}
 
 function fmtClock(sec: number): string {
   const total = Math.max(0, Math.round(sec));
@@ -115,10 +144,10 @@ function fmtError(err: unknown, fallback: string): string {
 }
 
 function syntheticTake(
-  studioIui: StudioIuiActions,
+  takes: readonly StudioTake[] | undefined,
   params: { takeId: string; ownerId: string; version: number; model?: string; blobSha: string; mediaKind: "image" | "video" | "audio" },
 ): StudioTake {
-  const existing = studioIui.view.takes.find((t) => t.id === params.takeId && t.blobSha);
+  const existing = takes?.find((t) => t.id === params.takeId && t.blobSha);
   if (existing) return existing;
   return {
     id: params.takeId,
@@ -147,8 +176,10 @@ export function StudioWorkflowPatchBlock({
   readOnly,
   nested,
 }: StudioWorkflowBlockProps<StudioWorkflowPatchSpec>) {
-  const studioIui = useStudioIui();
+  const bridge = useEffectiveStudioIui(spec.projectId, { readOnly, streaming, allowAutoCreate: true });
+  const studioIui = bridge.actions;
   const canAct = !readOnly && !streaming && !!studioIui;
+  const canOpenStudio = !readOnly && !streaming && Boolean(bridge.auth);
   const [applying, setApplying] = useState<"apply" | "run" | null>(null);
   const [applied, setApplied] = useState<{ mode: "apply" | "run"; nodeIds: string[] } | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -201,13 +232,19 @@ export function StudioWorkflowPatchBlock({
       nested={nested}
       copyText={() => studioWorkflowToMarkdown(spec)}
       actions={
-        spec.estimatedCredits !== undefined ? (
-          <span className="oc-iui-chip tabular-nums">预估 {spec.estimatedCredits} 积分</span>
+        spec.estimatedCredits !== undefined || (!bridge.inStudio && canOpenStudio && bridge.projectId) ? (
+          <>
+            {spec.estimatedCredits !== undefined && (
+              <span className="oc-iui-chip tabular-nums">预估 {spec.estimatedCredits} 积分</span>
+            )}
+            <OpenInStudioLink projectId={bridge.projectId} inStudio={bridge.inStudio} canOpen={canOpenStudio} />
+          </>
         ) : undefined
       }
     >
       <div className={SWI_BODY}>
         {spec.summary && <p className="text-body text-muted">{spec.summary}</p>}
+        {bridge.unavailableNote && <p className="text-meta text-muted">{bridge.unavailableNote}</p>}
 
         <div className="p-2.5 rounded-xl border border-border bg-hover flex flex-col gap-2.5" aria-label="拓扑预览">
           <div className="flex flex-wrap items-center gap-1.5">
@@ -328,9 +365,11 @@ export function StudioNodeInspectorBlock({
   readOnly,
   nested,
 }: StudioWorkflowBlockProps<StudioNodeInspectorSpec>) {
-  const studioIui = useStudioIui();
+  const bridge = useEffectiveStudioIui(spec.projectId, { readOnly, streaming });
+  const studioIui = bridge.actions;
   const baseId = useId();
   const canAct = !readOnly && !streaming && !!studioIui;
+  const canOpenStudio = !readOnly && !streaming && Boolean(bridge.auth);
   const locked = !!readOnly || streaming;
 
   const liveNode = studioIui?.nodes.find((n) => n.id === spec.nodeId);
@@ -471,20 +510,26 @@ export function StudioNodeInspectorBlock({
       nested={nested}
       copyText={() => studioWorkflowToMarkdown(currentSpecForMd)}
       actions={
-        canAct ? (
-          <button
-            type="button"
-            className="oc-iui-text-btn"
-            aria-label="定位节点"
-            onClick={() => studioIui?.focusNode(spec.nodeId)}
-          >
-            <Crosshair size={13} aria-hidden />
-            定位
-          </button>
+        canAct || (!bridge.inStudio && canOpenStudio && bridge.projectId) ? (
+          <>
+            {canAct && (
+              <button
+                type="button"
+                className="oc-iui-text-btn"
+                aria-label="定位节点"
+                onClick={() => studioIui?.focusNode(spec.nodeId)}
+              >
+                <Crosshair size={13} aria-hidden />
+                定位
+              </button>
+            )}
+            <OpenInStudioLink projectId={bridge.projectId} inStudio={bridge.inStudio} canOpen={canOpenStudio} />
+          </>
         ) : undefined
       }
     >
       <div className={SWI_BODY}>
+        {bridge.unavailableNote && <p className="text-meta text-muted">{bridge.unavailableNote}</p>}
         {kindMeta && (
           <div className="flex flex-wrap items-center gap-1.5">
             <span className={SWI_NODE_CLS} style={swiNodeStyle(kindMeta.category)} data-cat={kindMeta.category}>
@@ -834,14 +879,16 @@ function qaTone(score: number): "ok" | "warn" | "bad" {
 function TakeMediaPreview({
   take,
   nodeId,
-  studioIui,
+  auth,
+  takes,
 }: {
   take: StudioTakeCompareItem;
   nodeId: string;
-  studioIui: StudioIuiActions | null;
+  auth: AuthSession | null;
+  takes?: readonly StudioTake[];
 }) {
-  if (studioIui?.auth && take.blobSha && take.mediaKind !== "audio") {
-    const t = syntheticTake(studioIui, {
+  if (auth && take.blobSha && take.mediaKind !== "audio") {
+    const t = syntheticTake(takes, {
       takeId: take.takeId,
       ownerId: nodeId,
       version: take.version,
@@ -851,7 +898,7 @@ function TakeMediaPreview({
     });
     return (
       <div className="aspect-video [&_.st-media]:size-full rounded-lg bg-hover flex items-center justify-center overflow-hidden">
-        <MediaThumb auth={studioIui.auth} take={t} />
+        <MediaThumb auth={auth} take={t} />
       </div>
     );
   }
@@ -874,8 +921,10 @@ export function StudioTakeCompareBlock({
   readOnly,
   nested,
 }: StudioWorkflowBlockProps<StudioTakeCompareSpec>) {
-  const studioIui = useStudioIui();
+  const bridge = useEffectiveStudioIui(spec.projectId, { readOnly, streaming });
+  const studioIui = bridge.actions;
   const canAct = !readOnly && !streaming && !!studioIui;
+  const canOpenStudio = !readOnly && !streaming && Boolean(bridge.auth);
   const liveNode = studioIui?.nodes.find((n) => n.id === spec.nodeId);
 
   const [selectingId, setSelectingId] = useState<string | null>(null);
@@ -910,20 +959,26 @@ export function StudioTakeCompareBlock({
       nested={nested}
       copyText={() => studioWorkflowToMarkdown(spec)}
       actions={
-        canAct ? (
-          <button
-            type="button"
-            className="oc-iui-text-btn"
-            aria-label="定位节点"
-            onClick={() => studioIui?.focusNode(spec.nodeId)}
-          >
-            <Crosshair size={13} aria-hidden />
-            定位
-          </button>
+        canAct || (!bridge.inStudio && canOpenStudio && bridge.projectId) ? (
+          <>
+            {canAct && (
+              <button
+                type="button"
+                className="oc-iui-text-btn"
+                aria-label="定位节点"
+                onClick={() => studioIui?.focusNode(spec.nodeId)}
+              >
+                <Crosshair size={13} aria-hidden />
+                定位
+              </button>
+            )}
+            <OpenInStudioLink projectId={bridge.projectId} inStudio={bridge.inStudio} canOpen={canOpenStudio} />
+          </>
         ) : undefined
       }
     >
       <div className={SWI_BODY}>
+        {bridge.unavailableNote && <p className="text-meta text-muted">{bridge.unavailableNote}</p>}
         <div
           className={cn(
             "grid grid-cols-1 @[321px]:grid-cols-2 gap-2",
@@ -943,7 +998,7 @@ export function StudioTakeCompareBlock({
                   isAdopted && SWI_CARD_ADOPTED,
                 )}
               >
-                <TakeMediaPreview take={take} nodeId={spec.nodeId} studioIui={studioIui} />
+                <TakeMediaPreview take={take} nodeId={spec.nodeId} auth={bridge.auth} takes={bridge.view?.takes} />
 
                 <div className="flex flex-wrap items-center gap-1">
                   <span className={swiPillClass(undefined, "tabular-nums")}>v{take.version}</span>
@@ -1016,8 +1071,10 @@ export function StudioStoryboardProBlock({
   readOnly,
   nested,
 }: StudioWorkflowBlockProps<StudioStoryboardProSpec>) {
-  const studioIui = useStudioIui();
+  const bridge = useEffectiveStudioIui(spec.projectId, { readOnly, streaming, allowAutoCreate: true });
+  const studioIui = bridge.actions;
   const canAct = !readOnly && !streaming && !!studioIui;
+  const canOpenStudio = !readOnly && !streaming && Boolean(bridge.auth);
   const locked = !!readOnly || streaming;
 
   const [speedIdx, setSpeedIdx] = useState<number>(() => {
@@ -1110,21 +1167,25 @@ export function StudioStoryboardProBlock({
       }
       actions={
         !streaming ? (
-          <Segmented
-            role="radiogroup"
-            items={SPEED_LABELS}
-            value={speedIdx}
-            onChange={(i) => {
-              setSpeedIdx(i);
-              setSpeedDirty(true);
-            }}
-            label="语速"
-            className="is-compact"
-          />
+          <>
+            <Segmented
+              role="radiogroup"
+              items={SPEED_LABELS}
+              value={speedIdx}
+              onChange={(i) => {
+                setSpeedIdx(i);
+                setSpeedDirty(true);
+              }}
+              label="语速"
+              className="is-compact"
+            />
+            <OpenInStudioLink projectId={bridge.projectId} inStudio={bridge.inStudio} canOpen={canOpenStudio} />
+          </>
         ) : undefined
       }
     >
       <div className="oc-iui-shot-list">
+        {bridge.unavailableNote && <p className="text-meta text-muted px-3.5 pt-2">{bridge.unavailableNote}</p>}
         {spec.shots.map((sh, i) => {
           const text = lines[i] ?? sh.line;
           const prompt = prompts[i] ?? sh.prompt;
@@ -1249,8 +1310,10 @@ export function StudioRunConsoleBlock({
   readOnly,
   nested,
 }: StudioWorkflowBlockProps<StudioRunConsoleSpec>) {
-  const studioIui = useStudioIui();
+  const bridge = useEffectiveStudioIui(spec.projectId, { readOnly, streaming });
+  const studioIui = bridge.actions;
   const canAct = !readOnly && !streaming && !!studioIui;
+  const canOpenStudio = !readOnly && !streaming && Boolean(bridge.auth);
   const [retryingId, setRetryingId] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
@@ -1299,13 +1362,20 @@ export function StudioRunConsoleBlock({
       streaming={streaming}
       nested={nested}
       copyText={() => studioWorkflowToMarkdown(spec)}
+      actions={
+        !bridge.inStudio && canOpenStudio && bridge.projectId ? (
+          <OpenInStudioLink projectId={bridge.projectId} inStudio={bridge.inStudio} canOpen={canOpenStudio} />
+        ) : undefined
+      }
     >
       <div className={SWI_BODY}>
         {spec.summary && <p className="text-body text-muted">{spec.summary}</p>}
-
+        {bridge.unavailableNote && <p className="text-meta text-muted">{bridge.unavailableNote}</p>}
         {!studioIui ? (
           <div className="p-2.5 rounded-xl border border-border bg-hover flex flex-col gap-1.5 text-meta text-muted">
-            {spec.nodeIds.length > 0 ? (
+            {bridge.loading ? (
+              <span>正在同步项目实时进度…</span>
+            ) : spec.nodeIds.length > 0 ? (
               <div className="flex flex-wrap gap-1.5">
                 {spec.nodeIds.map((id) => (
                   <span key={id} className={swiPillClass()}>
@@ -1318,7 +1388,9 @@ export function StudioRunConsoleBlock({
             )}
           </div>
         ) : targetNodes.length === 0 ? (
-          <div className="p-2.5 rounded-xl border border-border bg-hover text-meta text-muted">当前暂无运行中的节点。</div>
+          <div className="p-2.5 rounded-xl border border-border bg-hover text-meta text-muted">
+            {bridge.loading ? "正在同步项目实时进度…" : "当前暂无运行中的节点。"}
+          </div>
         ) : (
           <div className="flex flex-col gap-2">
             {targetNodes.map((n) => {
@@ -1458,8 +1530,14 @@ export function StudioAssetPickerBlock({
   readOnly,
   nested,
 }: StudioWorkflowBlockProps<StudioAssetPickerSpec>) {
-  const studioIui = useStudioIui();
+  const bridge = useEffectiveStudioIui(spec.projectId, {
+    readOnly,
+    streaming,
+    allowAutoCreate: !spec.targetNodeId,
+  });
+  const studioIui = bridge.actions;
   const canAct = !readOnly && !streaming && !!studioIui;
+  const canOpenStudio = !readOnly && !streaming && Boolean(bridge.auth);
   const targetNode = spec.targetNodeId
     ? studioIui?.nodes.find((n) => n.id === spec.targetNodeId)
     : undefined;
@@ -1511,13 +1589,19 @@ export function StudioAssetPickerBlock({
       streaming={streaming}
       nested={nested}
       copyText={() => studioWorkflowToMarkdown(spec)}
+      actions={
+        !bridge.inStudio && canOpenStudio && bridge.projectId ? (
+          <OpenInStudioLink projectId={bridge.projectId} inStudio={bridge.inStudio} canOpen={canOpenStudio} />
+        ) : undefined
+      }
     >
       <div className={SWI_BODY}>
+        {bridge.unavailableNote && <p className="text-meta text-muted">{bridge.unavailableNote}</p>}
         <div className="flex flex-col gap-2">
           {spec.items.map((item) => {
             const isBound = boundIds.has(item.id);
             const isImgThumb =
-              !!studioIui?.auth && !!item.blobSha && (item.kind === "image" || item.kind === "character");
+              !!bridge.auth && !!item.blobSha && (item.kind === "image" || item.kind === "character");
             return (
               <div
                 key={item.id}
@@ -1525,10 +1609,10 @@ export function StudioAssetPickerBlock({
               >
                 <div className="flex items-center gap-2.5 min-w-0">
                   <div className="[&_.st-media]:size-full w-10 h-10 rounded-lg bg-hover flex items-center justify-center shrink-0 overflow-hidden text-muted">
-                    {isImgThumb && studioIui?.auth && item.blobSha ? (
+                    {isImgThumb && bridge.auth && item.blobSha ? (
                       <MediaThumb
-                        auth={studioIui.auth}
-                        take={syntheticTake(studioIui, {
+                        auth={bridge.auth}
+                        take={syntheticTake(bridge.view?.takes, {
                           takeId: item.id,
                           ownerId: item.id,
                           version: 1,
@@ -1607,6 +1691,8 @@ export function renderStudioWorkflowSpec(
       return <StudioRunConsoleBlock spec={spec} {...p} readOnly={readOnly} />;
     case "studio_asset_picker":
       return <StudioAssetPickerBlock spec={spec} {...p} readOnly={readOnly} />;
+    case "studio_project_card":
+      return <StudioProjectCardBlock spec={spec} {...p} readOnly={readOnly} />;
   }
 }
 
@@ -1624,5 +1710,7 @@ export function hasStudioWorkflowContent(spec: StudioWorkflowIuiSpec): boolean {
       return true;
     case "studio_asset_picker":
       return spec.items.length > 0;
+    case "studio_project_card":
+      return Boolean(spec.projectId || spec.title || spec.summary || spec.outputs.length > 0);
   }
 }

@@ -9,7 +9,7 @@
  * 由上层 App/MessageRenderer 注入，不污染 props，也不引入第二套传参机制。
  */
 import { createContext, type ReactNode, useContext } from "react";
-import type { CommunityTutorialCategory, CommunityTutorialMine, CommunityBlogPrecheck } from "../../types";
+import type { AuthSession, CommunityTutorialCategory, CommunityTutorialMine, CommunityBlogPrecheck } from "../../types";
 import type { ConnectorConfirmationDetail, ConnectorDecisionResult } from "../../connectors";
 import type { Ticket } from "../../taskboard";
 import type { LiveBrowserHandoffRequest } from "../inspectorState";
@@ -79,6 +79,10 @@ export type ToolCardActions = {
    * Agent 没有任何投稿能力。经验分享开关关闭、demo、未登录时不注入，草稿卡降级为只读预览。
    */
   communityBlog?: CommunityBlogActions;
+  /** 媒体工坊普通对话智能 UI 鉴权访问器（仅登录且身份已核验时注入，零首屏包体积增长）。 */
+  studio?: {
+    getAuth: () => AuthSession | null;
+  };
 };
 
 export type CommunityBlogDraftPayload = {

@@ -26,6 +26,9 @@ export type { BrowserHandoffSpec, CitationsSpec, DeliverablesSpec, FlashcardsSpe
 export type {
   StudioAssetPickerSpec,
   StudioNodeInspectorSpec,
+  StudioProjectCardAction,
+  StudioProjectCardOutput,
+  StudioProjectCardSpec,
   StudioRunConsoleSpec,
   StudioStoryboardProSpec,
   StudioTakeCompareSpec,

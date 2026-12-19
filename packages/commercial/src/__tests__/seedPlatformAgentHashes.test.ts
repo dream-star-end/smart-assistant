@@ -34,7 +34,7 @@ import {
 import { scanSkillArtifact } from '../marketplace/skillScanner.js'
 
 const PINNED: Record<string, string> = {
-  'studio-director@1.0.0': 'b3db44f77793d1db1908ead884a30fd1f2d6387857aad6073c7f09bb5b7cc25e',
+  'studio-director@1.0.1': '561eabb7283ae2e7c491b265799f5c8a2f45ba8ec83d20be1ebaecfa0ea3a9c2',
   'office-assistant@1.0.4': 'e27a8fd46b28cb6d4c368ab3340d86dc1384f8a668fa6392f17ef2a19a0759a6',
   'coding-assistant@1.0.7': '3e2a9f0f7a2ce83437f259c3ce2cc60960d2ff35cb19a4f7baa4d6fe9a196c77',
   'general-assistant@1.0.2': '0fd52ce670313fc6a05e830785d41a811385ad3740fc6713ad2a31efb697f32d',

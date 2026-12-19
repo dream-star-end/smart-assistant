@@ -9,7 +9,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const iconsTs = readFileSync(resolve(root, "src/components/iui/icons.ts"), "utf8");
-const names = [...new Set([...iconsTs.matchAll(/^\s+"?[a-z0-9-]+"?: "([a-z0-9-]+)",$/gm)].map((m) => m[1]))].sort();
+const names = [...new Set([...iconsTs.matchAll(/^\s+"?[a-z0-9_-]+"?: "([a-z0-9-]+)",$/gm)].map((m) => m[1]))].sort();
 if (names.length < 40) throw new Error(`only parsed ${names.length} icon names from icons.ts`);
 
 const require = createRequire(resolve(root, "package.json"));

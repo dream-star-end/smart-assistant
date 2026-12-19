@@ -1,0 +1,597 @@
+// OCV5-1392 Lightweight, high-craft Studio Project Summary & Inline Media Card (`studio_project_card`).
+// Zero new CSS: relies strictly on Tailwind v4 semantic utilities + existing iui.css classes,
+// Frame, Segmented, Media, and StatusPill. Auto-hydrates live project state/outputs in normal chat.
+
+import {
+  ArrowUpRight,
+  AudioLines,
+  CheckCircle2,
+  Download,
+  Film,
+  Image as ImageIcon,
+  Loader2,
+  Maximize2,
+  Play,
+  Scissors,
+  X,
+} from "lucide-react";
+import { useEffect, useMemo, useState } from "react";
+import { useBlobUrl } from "../../hooks/useBlobUrl";
+import { useSignedSrc } from "../../hooks/useSignedMedia";
+import { needsSignedSrc } from "../../lib/chat/media";
+import { studioErrorText } from "../../lib/studio/api";
+import { finalFilms } from "../../lib/studio/final";
+import { studioHref } from "../../lib/studio/path";
+import { ACTIVE_STATUSES, type StudioStatus, type StudioTake } from "../../lib/studio/types";
+import type { AuthSession } from "../../lib/types";
+import type { SemanticTone } from "../../lib/ui/statusTone";
+import { StatusPill } from "../ui/StatusPill";
+import { useEffectiveStudioIui } from "./StudioChatBridge";
+import { Frame, Media, Segmented } from "./shell";
+import { studioWorkflowToMarkdown } from "./studioWorkflowMarkdown";
+import type { StudioProjectCardOutput, StudioProjectCardSpec } from "./studioWorkflowSchema";
+
+export type StudioProjectCardBlockProps = {
+  spec: StudioProjectCardSpec;
+  notes: string[];
+  streaming: boolean;
+  readOnly?: boolean;
+  nested?: boolean;
+};
+
+const PROJECT_STATUS_META: Record<string, { label: string; tone: SemanticTone }> = {
+  draft: { label: "草稿", tone: "idle" },
+  planning: { label: "规划中", tone: "running" },
+  running: { label: "生成中", tone: "running" },
+  composing: { label: "合成中", tone: "running" },
+  awaiting_user: { label: "待确认", tone: "attention" },
+  paused: { label: "已暂停", tone: "attention" },
+  done: { label: "已完成", tone: "done" },
+  failed: { label: "生成失败", tone: "failed" },
+  canceled: { label: "已取消", tone: "idle" },
+};
+
+function fmtDuration(sec: number): string {
+  const total = Math.max(0, Math.round(sec));
+  const m = Math.floor(total / 60);
+  const s = total % 60;
+  return m > 0 ? `${m}:${String(s).padStart(2, "0")}` : `${s}s`;
+}
+
+function defaultOutputLabel(kind: StudioProjectCardOutput["kind"]): string {
+  return kind === "video" ? "视频" : kind === "audio" ? "音频" : "图像";
+}
+
+function takeToOutput(take: StudioTake, label?: string): StudioProjectCardOutput {
+  const kind: StudioProjectCardOutput["kind"] =
+    take.ownerKind === "final" || take.ownerKind === "shot_video"
+      ? "video"
+      : take.ownerKind === "line" || take.ownerKind === "music"
+        ? "audio"
+        : "image";
+  return {
+    kind,
+    label: label ?? (take.ownerKind === "final" ? "成片" : defaultOutputLabel(kind)),
+    blobSha: take.blobSha ?? undefined,
+    takeId: take.id,
+    model: take.model || undefined,
+    durationSec: take.durationMs ? Math.round((take.durationMs / 1000) * 10) / 10 : undefined,
+    resolution: take.final?.variant?.resolution,
+  };
+}
+
+function BlobUrlResolver({
+  auth,
+  blobSha,
+  onResolved,
+}: {
+  auth: AuthSession;
+  blobSha: string;
+  onResolved: (url: string | null) => void;
+}) {
+  const url = useBlobUrl(auth, blobSha);
+  useEffect(() => {
+    onResolved(url);
+  }, [url, onResolved]);
+  return null;
+}
+
+function OutputMediaStage({
+  output,
+  resolvedUrl,
+  loadingBlob,
+  onSignedError,
+  readOnly,
+}: {
+  output: StudioProjectCardOutput;
+  resolvedUrl: string | null;
+  loadingBlob: boolean;
+  onSignedError: () => void;
+  readOnly?: boolean;
+}) {
+  const [lightboxOpen, setLightboxOpen] = useState(false);
+
+  useEffect(() => {
+    if (!lightboxOpen) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setLightboxOpen(false);
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [lightboxOpen]);
+
+  const title = output.label ?? defaultOutputLabel(output.kind);
+  const metaParts = [
+    output.resolution,
+    output.durationSec !== undefined ? fmtDuration(output.durationSec) : undefined,
+    output.model,
+  ].filter(Boolean);
+
+  return (
+    <div className="flex flex-col gap-2 min-w-0">
+      {output.kind === "video" ? (
+        resolvedUrl ? (
+          <div className="rounded-xl border border-border bg-bg overflow-hidden">
+            <video
+              controls
+              playsInline
+              preload="metadata"
+              src={resolvedUrl}
+              className="block w-full max-h-[360px] object-contain"
+              aria-label={title}
+            />
+          </div>
+        ) : (
+          <div className="aspect-video rounded-xl border border-border bg-hover flex flex-col items-center justify-center gap-1.5 text-muted">
+            <Film size={22} aria-hidden />
+            <span className="text-meta">{loadingBlob ? "正在加载视频预览…" : `${title}（预览暂不可用）`}</span>
+          </div>
+        )
+      ) : output.kind === "audio" ? (
+        <div className="p-3 rounded-xl border border-border bg-surface flex flex-col gap-2">
+          <div className="flex items-center gap-2 min-w-0">
+            <span className="size-8 rounded-lg bg-hover text-muted flex items-center justify-center shrink-0">
+              <AudioLines size={16} aria-hidden />
+            </span>
+            <div className="min-w-0 flex-1">
+              <div className="text-section font-semibold text-fg truncate">{title}</div>
+              {metaParts.length > 0 && <div className="text-caption text-faint truncate">{metaParts.join(" · ")}</div>}
+            </div>
+          </div>
+          {resolvedUrl ? (
+            <audio controls preload="metadata" src={resolvedUrl} className="w-full" aria-label={title} />
+          ) : (
+            <div className="text-meta text-muted">{loadingBlob ? "正在加载音频…" : "音频预览暂不可用"}</div>
+          )}
+        </div>
+      ) : (
+        <div className="relative rounded-xl border border-border bg-hover overflow-hidden group">
+          {resolvedUrl ? (
+            <>
+              <button
+                type="button"
+                className="block w-full p-0 border-0 bg-transparent cursor-zoom-in text-left"
+                aria-label={`放大查看 ${title}`}
+                onClick={() => setLightboxOpen(true)}
+              >
+                <img
+                  src={resolvedUrl}
+                  alt={title}
+                  loading="lazy"
+                  decoding="async"
+                  onError={onSignedError}
+                  className="block w-full max-h-[360px] object-contain bg-bg"
+                />
+              </button>
+              <button
+                type="button"
+                aria-label={`全屏预览 ${title}`}
+                onClick={() => setLightboxOpen(true)}
+                className="oc-iui-icon-btn absolute top-2 right-2 bg-surface/90 border border-border"
+              >
+                <Maximize2 size={14} aria-hidden />
+              </button>
+            </>
+          ) : !loadingBlob && output.src && !readOnly ? (
+            <Media src={output.src} alt={title} className="w-full aspect-video" fallbackText={title} />
+          ) : (
+            <div className="aspect-video flex flex-col items-center justify-center gap-1.5 text-muted">
+              <ImageIcon size={22} aria-hidden />
+              <span className="text-meta">{loadingBlob ? "正在加载图像…" : `${title}（预览暂不可用）`}</span>
+            </div>
+          )}
+        </div>
+      )}
+
+      {output.kind !== "audio" && metaParts.length > 0 && (
+        <div className="flex flex-wrap items-center justify-between gap-2 text-caption text-faint px-0.5">
+          <span className="truncate font-medium text-muted">{title}</span>
+          <span className="truncate tabular-nums">{metaParts.join(" · ")}</span>
+        </div>
+      )}
+
+      {lightboxOpen && resolvedUrl && (
+        <div
+          className="oc-iui-lightbox"
+          role="dialog"
+          aria-modal="true"
+          aria-label={title}
+          onClick={() => setLightboxOpen(false)}
+        >
+          <div className="oc-iui-lightbox-bar" onClick={(e) => e.stopPropagation()}>
+            <span className="truncate">{title}</span>
+            <button
+              type="button"
+              className="oc-iui-lightbox-close"
+              aria-label="关闭预览"
+              onClick={() => setLightboxOpen(false)}
+            >
+              <X size={18} aria-hidden />
+            </button>
+          </div>
+          <div className="oc-iui-lightbox-stage">
+            <figure className="oc-iui-lightbox-figure" onClick={(e) => e.stopPropagation()}>
+              <div className="oc-iui-lightbox-img">
+                <img src={resolvedUrl} alt={title} />
+              </div>
+              {metaParts.length > 0 && <figcaption className="oc-iui-lightbox-cap">{metaParts.join(" · ")}</figcaption>}
+            </figure>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+export function StudioProjectCardBlock({
+  spec,
+  notes,
+  streaming,
+  readOnly,
+  nested,
+}: StudioProjectCardBlockProps) {
+  const bridge = useEffectiveStudioIui(spec.projectId, { readOnly, streaming });
+  const liveView = bridge.view;
+  const liveProject = liveView?.project;
+  const effectiveProjectId = bridge.projectId;
+
+  const [activeIdx, setActiveIdx] = useState(0);
+  const [blobUrl, setBlobUrl] = useState<string | null>(null);
+  const [busyAction, setBusyAction] = useState<"export" | "run" | null>(null);
+  const [actionNotice, setActionNotice] = useState<string | null>(null);
+  const [actionError, setActionError] = useState<string | null>(null);
+
+  const outputs = useMemo<StudioProjectCardOutput[]>(() => {
+    const merged: StudioProjectCardOutput[] = [];
+    const seenSha = new Set<string>();
+    const seenTake = new Set<string>();
+    const pushUnique = (item: StudioProjectCardOutput) => {
+      if (item.blobSha && seenSha.has(item.blobSha)) return;
+      if (item.takeId && seenTake.has(item.takeId)) return;
+      if (item.blobSha) seenSha.add(item.blobSha);
+      if (item.takeId) seenTake.add(item.takeId);
+      merged.push(item);
+    };
+
+    // Prioritize newest live composed film when project finishes.
+    if (liveView) {
+      const films = finalFilms(liveView);
+      if (films[0]) pushUnique(takeToOutput(films[0], "成片"));
+    }
+
+    for (const out of spec.outputs) pushUnique(out);
+
+    // If spec omitted outputs, surface completed workflow node takes automatically.
+    if (liveView && merged.length === 0) {
+      const takeById = new Map(liveView.takes.map((t) => [t.id, t]));
+      for (const node of liveView.workflow?.nodes ?? []) {
+        if (!node.activeTakeId) continue;
+        const t = takeById.get(node.activeTakeId);
+        if (t && t.status === "succeeded" && t.blobSha) {
+          pushUnique(takeToOutput(t, node.label));
+        }
+      }
+      if (merged.length === 0) {
+        for (const t of liveView.takes) {
+          if (t.status === "succeeded" && t.blobSha) pushUnique(takeToOutput(t));
+          if (merged.length >= 4) break;
+        }
+      }
+    }
+    return merged;
+  }, [liveView, spec.outputs]);
+
+  const safeIdx = outputs.length > 0 ? Math.min(activeIdx, outputs.length - 1) : 0;
+  const activeOutput = outputs[safeIdx] ?? null;
+
+  const canUseBlob = Boolean(!readOnly && !streaming && bridge.auth && activeOutput?.blobSha);
+  const signInput =
+    !canUseBlob && activeOutput?.src && (!readOnly || !needsSignedSrc(activeOutput.src))
+      ? activeOutput.src
+      : undefined;
+  const signed = useSignedSrc(signInput);
+  const activeMediaUrl = canUseBlob ? blobUrl : signed.url;
+
+  useEffect(() => {
+    if (!canUseBlob) setBlobUrl(null);
+  }, [canUseBlob, activeOutput?.blobSha]);
+
+  const tabLabels = useMemo(() => {
+    const counts = new Map<string, number>();
+    return outputs.map((o) => {
+      const base = o.label ?? defaultOutputLabel(o.kind);
+      const n = (counts.get(base) ?? 0) + 1;
+      counts.set(base, n);
+      return n > 1 ? `${base} ${n}` : base;
+    });
+  }, [outputs]);
+
+  const nodes = liveView?.workflow?.nodes ?? [];
+  const doneNodes = nodes.filter((n) => n.status === "succeeded").length;
+  const runningNodes = nodes.filter((n) => n.status === "queued" || n.status === "running");
+  const dirtyNodes = nodes.filter((n) => n.stale || n.status === "idle" || n.status === "failed");
+  const overallPct =
+    nodes.length > 0
+      ? Math.round(
+          nodes.reduce((sum, n) => sum + (n.status === "succeeded" ? 100 : Math.max(0, Math.min(100, n.progress))), 0) /
+            nodes.length,
+        )
+      : 0;
+
+  const rawStatus = (liveProject?.status ?? spec.status ?? (outputs.length > 0 ? "done" : "draft")).toLowerCase();
+  const statusInfo = PROJECT_STATUS_META[rawStatus] ?? { label: spec.status ?? "进行中", tone: "idle" as SemanticTone };
+  const isRunning = ACTIVE_STATUSES.has(rawStatus as StudioStatus) || runningNodes.length > 0;
+
+  const title = spec.title ?? (liveProject?.title || "媒体工坊作品");
+  const aspect = liveProject?.aspect ?? spec.aspect;
+  const durationSec = spec.durationSec ?? (liveProject?.targetSec || undefined);
+  const shotCount = spec.shotCount ?? (liveView && liveView.shots.length > 0 ? liveView.shots.length : undefined);
+  const nodeCount = nodes.length > 0 ? nodes.length : spec.nodeCount;
+  const creditsUsed =
+    liveProject && Number(liveProject.spentCredits) > 0
+      ? Number(liveProject.spentCredits)
+      : spec.creditsUsed;
+
+  const hasExplicitActions = Array.isArray(spec.actions) && spec.actions.length > 0;
+  const allowAction = (name: "open_canvas" | "open_timeline" | "export" | "run_dirty") =>
+    !hasExplicitActions || spec.actions!.includes(name);
+
+  const canWrite = !readOnly && !streaming && Boolean(effectiveProjectId) && !bridge.unavailableNote;
+  const canNavigateStudio = !readOnly && !streaming && Boolean(effectiveProjectId) && (bridge.inStudio || Boolean(bridge.auth));
+
+  const showExportBtn =
+    canWrite &&
+    Boolean(bridge.requestExport) &&
+    allowAction("export") &&
+    (hasExplicitActions || rawStatus === "done" || outputs.some((o) => o.kind === "video"));
+
+  const showRunDirtyBtn =
+    canWrite &&
+    Boolean(bridge.actions) &&
+    allowAction("run_dirty") &&
+    !isRunning &&
+    (hasExplicitActions ? spec.actions!.includes("run_dirty") : dirtyNodes.length > 0);
+
+  const handleExport = async () => {
+    if (!bridge.requestExport || busyAction) return;
+    setBusyAction("export");
+    setActionError(null);
+    setActionNotice(null);
+    try {
+      const res = await bridge.requestExport({ resolution: "1080p", subtitles: "burn" });
+      setActionNotice("reused" in res ? "已有最新 1080p 成片可直接下载" : "已加入 1080p 成片导出队列");
+    } catch (err) {
+      setActionError(studioErrorText(err));
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const handleRunDirty = async () => {
+    if (!bridge.actions || busyAction) return;
+    setBusyAction("run");
+    setActionError(null);
+    setActionNotice(null);
+    try {
+      await bridge.actions.runNodes("dirty");
+      setActionNotice("已启动待生成节点");
+    } catch (err) {
+      setActionError(studioErrorText(err));
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const downloadName = activeOutput
+    ? `${title.replace(/[\\/:*?"<>|]+/g, "_").slice(0, 48) || "studio-output"}.${
+        activeOutput.kind === "video" ? "mp4" : activeOutput.kind === "audio" ? "mp3" : "png"
+      }`
+    : "studio-output";
+
+  return (
+    <Frame
+      kind="studio_project_card"
+      title={title}
+      subtitle={spec.subtitle}
+      notes={notes}
+      streaming={streaming}
+      nested={nested}
+      copyText={() => studioWorkflowToMarkdown(spec)}
+      actions={
+        <StatusPill
+          variant="pill"
+          tone={isRunning ? "running" : statusInfo.tone}
+          mark={isRunning ? "ring" : "dot"}
+          label={statusInfo.label}
+        />
+      }
+    >
+      <div className="px-3.5 pt-1.5 pb-3.5 flex flex-col gap-3 min-w-0">
+        {(aspect || durationSec !== undefined || shotCount !== undefined || nodeCount !== undefined || creditsUsed !== undefined) && (
+          <div className="flex flex-wrap items-center gap-1.5">
+            {aspect && <span className="oc-iui-chip tabular-nums">{aspect}</span>}
+            {durationSec !== undefined && <span className="oc-iui-chip tabular-nums">{fmtDuration(durationSec)}</span>}
+            {shotCount !== undefined && <span className="oc-iui-chip tabular-nums">{shotCount} 镜</span>}
+            {nodeCount !== undefined && <span className="oc-iui-chip tabular-nums">{nodeCount} 节点</span>}
+            {creditsUsed !== undefined && <span className="oc-iui-chip tabular-nums">已用 {creditsUsed} 积分</span>}
+          </div>
+        )}
+
+        {spec.summary && <p className="text-body text-muted">{spec.summary}</p>}
+
+        {isRunning && (
+          <div className="p-2.5 rounded-xl border border-border bg-hover flex flex-col gap-1.5">
+            <div className="flex items-center justify-between gap-2 text-meta">
+              <span className="text-muted truncate">
+                {runningNodes[0]
+                  ? `正在处理：${runningNodes[0].label}${runningNodes[0].progressLabel ? ` · ${runningNodes[0].progressLabel}` : ""}`
+                  : "媒体工坊正在制作中，完成后自动展示成品"}
+              </span>
+              {nodes.length > 0 && (
+                <span className="font-semibold text-fg tabular-nums shrink-0">
+                  {doneNodes}/{nodes.length} · {overallPct}%
+                </span>
+              )}
+            </div>
+            {nodes.length > 0 && (
+              <div
+                className="h-1.5 rounded-full bg-[var(--iui-track)] overflow-hidden"
+                role="progressbar"
+                aria-label="项目制作进度"
+                aria-valuemin={0}
+                aria-valuemax={100}
+                aria-valuenow={overallPct}
+              >
+                <span
+                  className="block h-full rounded-full bg-accent transition-[width] duration-200 ease-out motion-reduce:transition-none"
+                  style={{ width: `${overallPct}%` }}
+                />
+              </div>
+            )}
+          </div>
+        )}
+
+        {outputs.length > 1 && (
+          <div className="overflow-x-auto">
+            <Segmented
+              items={tabLabels}
+              value={safeIdx}
+              onChange={setActiveIdx}
+              label="切换作品产物"
+              className="is-compact"
+            />
+          </div>
+        )}
+
+        {canUseBlob && bridge.auth && activeOutput?.blobSha && (
+          <BlobUrlResolver auth={bridge.auth} blobSha={activeOutput.blobSha} onResolved={setBlobUrl} />
+        )}
+
+        {activeOutput ? (
+          <OutputMediaStage
+            output={activeOutput}
+            resolvedUrl={activeMediaUrl}
+            loadingBlob={canUseBlob}
+            onSignedError={signed.onError}
+            readOnly={readOnly}
+          />
+        ) : !isRunning ? (
+          <div className="p-4 rounded-xl border border-border bg-hover text-center text-meta text-muted">
+            {bridge.loading ? "正在同步项目状态与产物…" : "暂无已生成的媒体产物，可在媒体工坊继续制作。"}
+          </div>
+        ) : null}
+
+        {bridge.unavailableNote && (
+          <div className="text-meta text-muted">{bridge.unavailableNote}</div>
+        )}
+
+        {actionError && (
+          <div className="px-2.5 py-[7px] rounded-md border oc-callout-danger text-danger text-meta" role="alert">
+            {actionError}
+          </div>
+        )}
+
+        {actionNotice && (
+          <div className="flex items-center gap-1.5 text-meta text-success">
+            <CheckCircle2 size={14} aria-hidden />
+            <span>{actionNotice}</span>
+          </div>
+        )}
+
+        {(activeMediaUrl || showExportBtn || showRunDirtyBtn || canNavigateStudio) && (
+          <div className="flex flex-wrap items-center gap-2 pt-0.5">
+            {activeMediaUrl && !readOnly && !streaming && (
+              <a
+                href={activeMediaUrl}
+                download={downloadName}
+                target="_blank"
+                rel="noreferrer"
+                className="oc-iui-btn no-underline"
+              >
+                <Download size={14} aria-hidden />
+                下载成品
+              </a>
+            )}
+
+            {showExportBtn && (
+              <button
+                type="button"
+                className="oc-iui-btn"
+                disabled={busyAction !== null}
+                onClick={() => void handleExport()}
+              >
+                {busyAction === "export" ? (
+                  <Loader2 size={14} className="animate-spin" aria-hidden />
+                ) : (
+                  <Film size={14} aria-hidden />
+                )}
+                {busyAction === "export" ? "导出中…" : "导出 1080p 成片"}
+              </button>
+            )}
+
+            {showRunDirtyBtn && (
+              <button
+                type="button"
+                className="oc-iui-btn"
+                disabled={busyAction !== null}
+                onClick={() => void handleRunDirty()}
+              >
+                {busyAction === "run" ? (
+                  <Loader2 size={14} className="animate-spin" aria-hidden />
+                ) : (
+                  <Play size={14} aria-hidden />
+                )}
+                {busyAction === "run" ? "启动中…" : "继续运行待生成节点"}
+              </button>
+            )}
+
+            {canNavigateStudio && effectiveProjectId && allowAction("open_canvas") && (
+              <a
+                href={studioHref({ kind: "project", id: effectiveProjectId, page: "board" })}
+                target="_blank"
+                rel="noreferrer"
+                className="oc-iui-btn is-primary no-underline"
+              >
+                在媒体工坊打开
+                <ArrowUpRight size={14} aria-hidden />
+              </a>
+            )}
+
+            {canNavigateStudio && effectiveProjectId && allowAction("open_timeline") && (
+              <a
+                href={studioHref({ kind: "project", id: effectiveProjectId, page: "final" })}
+                target="_blank"
+                rel="noreferrer"
+                className="oc-iui-btn no-underline"
+              >
+                <Scissors size={14} aria-hidden />
+                时间轴精剪
+                <ArrowUpRight size={13} aria-hidden />
+              </a>
+            )}
+          </div>
+        )}
+      </div>
+    </Frame>
+  );
+}

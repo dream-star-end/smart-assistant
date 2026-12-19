@@ -201,6 +201,7 @@ export function renderSpec(spec: IuiSpec, notes: string[], streaming: boolean, r
     case "studio_storyboard_pro":
     case "studio_run_console":
     case "studio_asset_picker":
+    case "studio_project_card":
       return renderStudioWorkflowSpec(spec, p, readOnly);
     default:
       return renderV2Spec(spec, p, readOnly);
@@ -289,6 +290,7 @@ function hasContent(spec: IuiSpec): boolean {
     case "studio_storyboard_pro":
     case "studio_run_console":
     case "studio_asset_picker":
+    case "studio_project_card":
       return hasStudioWorkflowContent(spec);
     default:
       return hasV2Content(spec);

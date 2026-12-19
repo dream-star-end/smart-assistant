@@ -148,6 +148,13 @@ export const KIND_ICON_SOURCES = {
   blog_draft: "pen-line",
   blog_status: "list-checks",
   blog_published: "book-open",
+  studio_workflow_patch: "workflow",
+  studio_node_inspector: "sliders-horizontal",
+  studio_take_compare: "columns-3",
+  studio_storyboard_pro: "clapperboard",
+  studio_run_console: "activity",
+  studio_asset_picker: "images",
+  studio_project_card: "film",
 } as const satisfies Record<string, LucideName>;
 
 /** 组件内部控件用、别处没有引过的图标(同样走生成的形状数据,不进首屏)。 */

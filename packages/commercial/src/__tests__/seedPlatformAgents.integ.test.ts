@@ -405,7 +405,7 @@ describe('seedPlatformGeneralAgents (integ) — 通用与预置专家', () => {
         'product-manager': { version: '1.0.0', model: 'auto' },
         'qa-automation-engineer': { version: '1.0.0', model: 'auto' },
         'security-architect': { version: '1.0.1', model: 'auto' },
-        'studio-director': { version: '1.0.0', model: 'gpt-6.3-astra' },
+        'studio-director': { version: '1.0.1', model: 'gpt-6.3-astra' },
       },
       '当前 approved 版本应体现不同助手的默认模型(办公/编程 DeepSeek V4 Flash,通用与 9 位成熟专家 auto=不锁模型)',
     )

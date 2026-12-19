@@ -331,6 +331,9 @@ export function useChatCardActions({
           getDetail: defer('connectorDetail'),
           decide: defer('connectorDecide'),
         },
+        studio: {
+          getAuth: () => (identityIsCurrent(identity, authRef.current) ? authRef.current : null),
+        },
       } : {}),
       ...(isTaskboardEnabled() ? {
         onOpenTaskboard: (identifier?: string) => {
