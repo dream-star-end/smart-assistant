@@ -2353,6 +2353,101 @@ describe('official Weibo Plugin', () => {
     assert.ok(!events.includes('send'))
   })
 
+  // Each case owns a browser and page. Bound the overlap to two and keep
+  // tests that replace global fetch or document outside this group.
+  describe('isolated Chromium sessions', { concurrency: 2 }, registerChromiumCases)
+
+  test('strict schemas reject forged server snapshots and oversized image metadata', () => {
+    const create = WEIBO_PLUGIN_CONTRACT.actions.find((action) => action.id === 'create_post')!
+    assert.doesNotThrow(() =>
+      validateRuntimePluginJson(
+        create.params,
+        { text: '汉'.repeat(2001), images: ['/home/agent/.openclaude/uploads/a.jpg'] },
+        'params',
+      ),
+    )
+    assert.throws(
+      () => validateRuntimePluginJson(create.params, { text: '汉'.repeat(20_001) }, 'params'),
+      (error: unknown) =>
+        error instanceof RuntimePluginContractError && error.code === 'INVALID_PARAMS',
+    )
+    assert.match(create.description, /带图长文/)
+    assert.throws(
+      () =>
+        validateRuntimePluginJson(
+          create.params,
+          {
+            text: 'hello',
+            mediaManifest: [
+              {
+                path: '/home/agent/.openclaude/uploads/a.jpg',
+                inputId: '123e4567-e89b-42d3-a456-426614174000',
+                filename: 'a.jpg',
+                sizeBytes: 16 * 1024 * 1024,
+                sha256: '0'.repeat(64),
+                mimeType: 'image/jpeg',
+                kind: 'image',
+              },
+            ],
+          },
+          'params',
+        ),
+      (error: unknown) =>
+        error instanceof RuntimePluginContractError && error.code === 'INVALID_PARAMS',
+    )
+    const edit = WEIBO_PLUGIN_CONTRACT.actions.find((action) => action.id === 'edit_post')!
+    assert.throws(
+      () =>
+        validateRuntimePluginJson(
+          edit.params,
+          {
+            userId: '12345',
+            postId: 'AbCdE',
+            text: 'changed',
+            editSnapshot: { expectedDigest: '0'.repeat(64), owned: false },
+          },
+          'params',
+        ),
+      (error: unknown) =>
+        error instanceof RuntimePluginContractError && error.code === 'INVALID_PARAMS',
+    )
+  })
+
+  test('search can return an honest mobile UI summary without inventing an author identity', () => {
+    const search = WEIBO_PLUGIN_CONTRACT.actions.find((action) => action.id === 'search_posts')!
+    assert.doesNotThrow(() =>
+      validateRuntimePluginJson(
+        search.result,
+        {
+          posts: [
+            {
+              id: '1234567890123456',
+              text: '公开搜索摘要',
+              url: 'https://m.weibo.cn/status/1234567890123456',
+              likeCount: 0,
+              commentCount: 0,
+              repostCount: 0,
+              images: [],
+              detailAvailable: false,
+              contentDigest: '0'.repeat(64),
+            },
+          ],
+        },
+        'result',
+      ),
+    )
+  })
+
+  test('frame decoder accepts coalesced bounded protocol frames', () => {
+    const chunk = Buffer.concat([
+      framed({ event: 'ready', runtime: 'weibo-worker-v1', playwrightMcpVersion: '0.0.76' }),
+      framed({ event: 'failed', code: 'WORKER_FAILED' }),
+    ])
+    assert.equal(decodeWeiboWorkerFramesForTest(chunk), 2)
+  })
+})
+
+function registerChromiumCases() {
   test(
     'real Chromium uses the lazy composer chooser and waits for delayed media readiness',
     { timeout: 30_000 },
@@ -2865,93 +2960,4 @@ describe('official Weibo Plugin', () => {
       }
     },
   )
-
-  test('strict schemas reject forged server snapshots and oversized image metadata', () => {
-    const create = WEIBO_PLUGIN_CONTRACT.actions.find((action) => action.id === 'create_post')!
-    assert.doesNotThrow(() =>
-      validateRuntimePluginJson(
-        create.params,
-        { text: '汉'.repeat(2001), images: ['/home/agent/.openclaude/uploads/a.jpg'] },
-        'params',
-      ),
-    )
-    assert.throws(
-      () => validateRuntimePluginJson(create.params, { text: '汉'.repeat(20_001) }, 'params'),
-      (error: unknown) =>
-        error instanceof RuntimePluginContractError && error.code === 'INVALID_PARAMS',
-    )
-    assert.match(create.description, /带图长文/)
-    assert.throws(
-      () =>
-        validateRuntimePluginJson(
-          create.params,
-          {
-            text: 'hello',
-            mediaManifest: [
-              {
-                path: '/home/agent/.openclaude/uploads/a.jpg',
-                inputId: '123e4567-e89b-42d3-a456-426614174000',
-                filename: 'a.jpg',
-                sizeBytes: 16 * 1024 * 1024,
-                sha256: '0'.repeat(64),
-                mimeType: 'image/jpeg',
-                kind: 'image',
-              },
-            ],
-          },
-          'params',
-        ),
-      (error: unknown) =>
-        error instanceof RuntimePluginContractError && error.code === 'INVALID_PARAMS',
-    )
-    const edit = WEIBO_PLUGIN_CONTRACT.actions.find((action) => action.id === 'edit_post')!
-    assert.throws(
-      () =>
-        validateRuntimePluginJson(
-          edit.params,
-          {
-            userId: '12345',
-            postId: 'AbCdE',
-            text: 'changed',
-            editSnapshot: { expectedDigest: '0'.repeat(64), owned: false },
-          },
-          'params',
-        ),
-      (error: unknown) =>
-        error instanceof RuntimePluginContractError && error.code === 'INVALID_PARAMS',
-    )
-  })
-
-  test('search can return an honest mobile UI summary without inventing an author identity', () => {
-    const search = WEIBO_PLUGIN_CONTRACT.actions.find((action) => action.id === 'search_posts')!
-    assert.doesNotThrow(() =>
-      validateRuntimePluginJson(
-        search.result,
-        {
-          posts: [
-            {
-              id: '1234567890123456',
-              text: '公开搜索摘要',
-              url: 'https://m.weibo.cn/status/1234567890123456',
-              likeCount: 0,
-              commentCount: 0,
-              repostCount: 0,
-              images: [],
-              detailAvailable: false,
-              contentDigest: '0'.repeat(64),
-            },
-          ],
-        },
-        'result',
-      ),
-    )
-  })
-
-  test('frame decoder accepts coalesced bounded protocol frames', () => {
-    const chunk = Buffer.concat([
-      framed({ event: 'ready', runtime: 'weibo-worker-v1', playwrightMcpVersion: '0.0.76' }),
-      framed({ event: 'failed', code: 'WORKER_FAILED' }),
-    ])
-    assert.equal(decodeWeiboWorkerFramesForTest(chunk), 2)
-  })
-})
+}
