@@ -135,7 +135,7 @@ export interface FrictionRow {
 export function normalizeToken(value: string | null | undefined, kind: "path" | "reason"): string {
   if (value == null) return "-";
   const trimmed = String(value).trim();
-  if (!trimmed) return "-";
+  if (!trimmed || trimmed === "-") return "-";
   const re = kind === "path" ? PATH_RE : REASON_RE;
   return re.test(trimmed) ? trimmed : "other";
 }
@@ -292,9 +292,11 @@ function formatPct(rate: number | null): string {
   return `${(rate * 100).toFixed(1)}%`;
 }
 
-function classifyFingerprint(fp: FingerprintAgg): string {
+export function classifyFingerprint(fp: FingerprintAgg): string {
   if (fp.stage === "visible_fallback") return "对账占位";
-  if (fp.stage === "recovery_decision" || fp.stage === "recovery_job") return "自恢复缺口";
+  if (fp.stage === "recovery_decision" || fp.stage === "recovery_job") {
+    return fp.h24.failed === 0 ? "已排期/已自愈" : "自恢复缺口";
+  }
   if (fp.stage === "problem_card" && fp.path === "immediate") return "真故障或不可恢复码";
   return "待归类";
 }
@@ -800,7 +802,27 @@ function toWindowCounts(row: SqlAggRow, traces: string[]): WindowCounts {
   };
 }
 
-async function queryAggregation(client: pg.Client, hours: number): Promise<{
+export function buildDistSql(reasonExpr: string): string {
+  return `
+    SELECT ${reasonExpr} AS key, COUNT(*)::int AS n
+      FROM product_friction_events
+     WHERE stage = $1 AND outcome = 'failed'
+       AND created_at > NOW() - ($2::int * INTERVAL '1 hour')
+     GROUP BY 1
+     ORDER BY n DESC
+     LIMIT 50`;
+}
+
+export function aggregateDistRows(rows: { key: string | null | undefined; n: number | string }[]): DistRow[] {
+  const counts = new Map<string, number>();
+  for (const r of rows) {
+    const k = normalizeToken(r.key, "reason");
+    counts.set(k, (counts.get(k) ?? 0) + n(r.n));
+  }
+  return [...counts.entries()].map(([key, count]) => ({ key, n: count })).sort((a, b) => b.n - a.n || a.key.localeCompare(b.key));
+}
+
+export async function queryAggregation(client: pg.Client, hours: number): Promise<{
   rows: SqlAggRow[];
   traces: Map<string, string[]>;
   decisions: DistRow[];
@@ -855,36 +877,13 @@ async function queryAggregation(client: pg.Client, hours: number): Promise<{
     ) s
     WHERE rn <= 3`;
 
-  const distSql = (stage: string) => `
-    SELECT COALESCE(${reasonExpr}, '-') AS key, COUNT(*)::int AS n
-      FROM product_friction_events
-     WHERE stage = $1
-       AND created_at > NOW() - ($2::int * INTERVAL '1 hour')
-     GROUP BY 1
-     ORDER BY n DESC
-     LIMIT 50`;
-
+  const distSql = buildDistSql(reasonExpr);
   // Single pg.Client cannot pipeline concurrent queries (deprecated in pg@9).
   const agg = await client.query<SqlAggRow>(aggSql, [STAGES, hours]);
-  const tracesRes = await client.query<{
-    stage: string;
-    code: string;
-    path: string | null;
-    reason: string | null;
-    trace_id: string;
-  }>(traceSql, [STAGES, hours]);
-  const decisions = await client.query<{ key: string; n: number | string }>(distSql("recovery_decision"), [
-    "recovery_decision",
-    hours,
-  ]);
-  const jobs = await client.query<{ key: string; n: number | string }>(distSql("recovery_job"), [
-    "recovery_job",
-    hours,
-  ]);
-  const fallbacks = await client.query<{ key: string; n: number | string }>(distSql("visible_fallback"), [
-    "visible_fallback",
-    hours,
-  ]);
+  const tracesRes = await client.query<{ stage: string; code: string; path: string | null; reason: string | null; trace_id: string }>(traceSql, [STAGES, hours]);
+  const decisions = await client.query<{ key: string | null; n: number | string }>(distSql, ["recovery_decision", hours]);
+  const jobs = await client.query<{ key: string | null; n: number | string }>(distSql, ["recovery_job", hours]);
+  const fallbacks = await client.query<{ key: string | null; n: number | string }>(distSql, ["visible_fallback", hours]);
 
   const traces = new Map<string, string[]>();
   for (const t of tracesRes.rows) {
@@ -894,15 +893,12 @@ async function queryAggregation(client: pg.Client, hours: number): Promise<{
     traces.set(fp, list);
   }
 
-  const toDist = (rows: { key: string; n: number | string }[]): DistRow[] =>
-    rows.map((r) => ({ key: normalizeToken(r.key, "reason"), n: n(r.n) }));
-
   return {
     rows: agg.rows,
     traces,
-    decisions: toDist(decisions.rows),
-    jobs: toDist(jobs.rows),
-    fallbacks: toDist(fallbacks.rows),
+    decisions: aggregateDistRows(decisions.rows),
+    jobs: aggregateDistRows(jobs.rows),
+    fallbacks: aggregateDistRows(fallbacks.rows),
   };
 }
 

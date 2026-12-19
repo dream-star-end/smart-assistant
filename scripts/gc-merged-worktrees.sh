@@ -13,9 +13,11 @@
 #        b) pure-Git `git patch-id --stable` cumulative Squash Merge equivalence, OR
 #        c) exact 40-char `headRefOid` match against merged GitHub PRs targeting `--target-branch`.
 #   4. `dirty=0`: `git status --porcelain` is completely empty (ignoring only expired
-#      `.oc-wt-lease.json` and `.v5-worktree-cache.json` metadata stamps).
-#   5. `mtime > 24h`: both the worktree root directory and its git index/HEAD are older than
-#      `--min-age-hours` (default: 24).
+#      `.oc-wt-lease.json`, `.v5-worktree-cache.json`, `.egress-hash`, and `.remote-relay-hash`
+#      regular-file stamps at the worktree root).
+#   5. `mtime > minAge`: both the worktree root directory and its git index/HEAD are older than
+#      `--min-age-hours` (default: 24; auto-tightened to 6 when `/` disk usage >= 85% and
+#      `--min-age-hours` was not explicitly passed).
 #
 # Usage:
 #   bash scripts/gc-merged-worktrees.sh [--dry-run | --apply]
@@ -33,6 +35,7 @@ MODE="dry-run"
 REPO_DIR=""
 TARGET_BRANCH=""
 MIN_AGE_HOURS=24
+MIN_AGE_EXPLICIT=0
 MERGED_OIDS_FILE="${OC_GC_MERGED_OIDS_FILE:-}"
 KEEP_NAMES=("wt-arch-rot-audit")
 
@@ -43,7 +46,7 @@ Usage: bash scripts/gc-merged-worktrees.sh [options]
   --apply                  Remove eligible worktrees via `git worktree remove`
   --repo <dir>             Canonical git repository path (default: /opt/openclaude/openclaude-v5-selfhost or git root)
   --target-branch <ref>    Merge target ref (default: origin/feat/v5-aurora-rewrite, fallback feat/v5-aurora-rewrite)
-  --min-age-hours <N>      Minimum age in hours before eligibility (default: 24)
+  --min-age-hours <N>      Minimum age in hours before eligibility (default: 24; 6 when / usage >= 85%)
   --merged-oids-file <f>   Optional JSON/newline file of merged PR 40-char headRefOids
   --keep <name>            Extra worktree basename to exempt (repeatable)
   -h, --help               Show this help
@@ -73,6 +76,7 @@ while [[ $# -gt 0 ]]; do
     --min-age-hours)
       MIN_AGE_HOURS="${2:-}"
       [[ "$MIN_AGE_HOURS" =~ ^[0-9]+$ ]] || { echo "[gc-worktrees] --min-age-hours must be a non-negative integer" >&2; exit 2; }
+      MIN_AGE_EXPLICIT=1
       shift 2
       ;;
     --merged-oids-file)
@@ -132,6 +136,25 @@ fi
 CWD_REAL="$(pwd -P)"
 MAIN_WT_REAL="$(cd "$REPO_DIR" && pwd -P)"
 NOW_EPOCH="$(date +%s)"
+
+detect_root_disk_use_pct() {
+  if [[ -n "${OC_GC_ROOT_DISK_USE_PCT:-}" && "${OC_GC_ROOT_DISK_USE_PCT}" =~ ^[0-9]+$ ]]; then
+    echo "$OC_GC_ROOT_DISK_USE_PCT"
+    return 0
+  fi
+  local pct=""
+  pct="$(df -P / 2>/dev/null | awk 'NR==2 {for (i=1; i<=NF; i++) if ($i ~ /^[0-9]+%$/) {sub(/%/, "", $i); print $i; exit}}' || true)"
+  if [[ "$pct" =~ ^[0-9]+$ ]]; then
+    echo "$pct"
+  else
+    echo "0"
+  fi
+}
+
+ROOT_USE_PCT="$(detect_root_disk_use_pct)"
+if (( MIN_AGE_EXPLICIT == 0 && ROOT_USE_PCT >= 85 )); then
+  MIN_AGE_HOURS=6
+fi
 MIN_AGE_SEC=$(( MIN_AGE_HOURS * 3600 ))
 
 declare -a ACTIVE_CWDS=()
@@ -358,10 +381,20 @@ detect_merge_proof() {
 
 count_meaningful_dirty() {
   local wt_path="$1"
-  git --no-optional-locks -C "$wt_path" status --porcelain 2>/dev/null \
-    | { grep -vxE '\?\? (\.oc-wt-lease\.json|\.v5-worktree-cache\.json)' || true; } \
-    | wc -l \
-    | tr -d ' '
+  local count
+  count="$(
+    git --no-optional-locks -C "$wt_path" status --porcelain 2>/dev/null \
+      | { grep -vxE '\?\? (\.oc-wt-lease\.json|\.v5-worktree-cache\.json|\.egress-hash|\.remote-relay-hash)' || true; } \
+      | wc -l \
+      | tr -d ' '
+  )"
+  local stamp
+  for stamp in .oc-wt-lease.json .v5-worktree-cache.json .egress-hash .remote-relay-hash; do
+    if [[ -L "$wt_path/$stamp" ]]; then
+      count=$(( count + 1 ))
+    fi
+  done
+  echo "$count"
 }
 
 remove_stamp_if_regular() {
@@ -433,7 +466,7 @@ while IFS= read -r line || [[ -n "$line" ]]; do
   fi
 done < <(git -C "$REPO_DIR" worktree list --porcelain; echo "")
 
-echo "[gc-worktrees] mode=${MODE} repo=${REPO_DIR} target=${TARGET_BRANCH} minAgeHours=${MIN_AGE_HOURS}"
+echo "[gc-worktrees] mode=${MODE} repo=${REPO_DIR} target=${TARGET_BRANCH} minAgeHours=${MIN_AGE_HOURS} rootDiskPct=${ROOT_USE_PCT}"
 
 for idx in "${!WT_PATHS[@]}"; do
   wt_path="${WT_PATHS[$idx]}"
@@ -506,6 +539,8 @@ for idx in "${!WT_PATHS[@]}"; do
     echo "  [REMOVE]        ${wt_path} (merged=YES:${merge_proof} dirty=0 age=${age_h}h size=${size_mb}MB)"
     remove_stamp_if_regular "$wt_path/.oc-wt-lease.json"
     remove_stamp_if_regular "$wt_path/.v5-worktree-cache.json"
+    remove_stamp_if_regular "$wt_path/.egress-hash"
+    remove_stamp_if_regular "$wt_path/.remote-relay-hash"
     if [[ -n "$(git --no-optional-locks -C "$wt_path" status --porcelain 2>/dev/null)" ]]; then
       echo "  [WARN]          worktree became dirty right before remove: ${wt_path}" >&2
       continue

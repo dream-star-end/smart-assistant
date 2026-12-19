@@ -13,14 +13,31 @@ import path from 'node:path'
 import { pathToFileURL } from 'node:url'
 import {
   type RsiHarborTickResult,
+  createDefaultHarborRegistry,
   resolveDefaultHarborArtifactDir,
   runRsiHarborTick,
 } from '../packages/commercial/src/observability/rsiHarborRunner.js'
-import type {
-  HarborArtifactRecord,
-  RsiIncidentInput,
+import {
+  type HarborSqlReader,
+  harvestHarborTelemetry,
+  synthesizeHarborKnobCandidates,
+} from '../packages/commercial/src/observability/rsiHarborSynthesis.js'
+import {
+  type HarborArtifactRecord,
+  type RsiIncidentInput,
+  redactSensitiveText,
 } from '../packages/commercial/src/observability/rsiLoopEngine.js'
-import type { LimitProfile } from '../packages/kernel/src/index.js'
+import { type LimitProfile, redactText } from '../packages/kernel/src/index.js'
+
+export interface HarborTickSqlClientHandle {
+  readonly reader: HarborSqlReader
+  readonly close: () => Promise<void>
+}
+
+export interface HarborTickCliDeps {
+  readonly env?: Readonly<Record<string, string | undefined>>
+  readonly sqlClientFactory?: (connectionString: string) => Promise<HarborTickSqlClientHandle>
+}
 
 export interface HarborTickCliOptions {
   dryRun: boolean
@@ -98,12 +115,110 @@ function loadInputFile(inputPath: string): HarborTickInputFile {
   }
 }
 
+function scrubPgError(err: unknown): string {
+  const raw = err instanceof Error ? err.message : String(err)
+  const withoutDsn = raw.replace(/\bpostgres(?:ql)?:\/\/[^\s'"`]+/gi, '[REDACTED_DSN]')
+  return redactSensitiveText(redactText(withoutDsn)) ?? 'pg_unavailable'
+}
+
+async function createDefaultPgClient(connectionString: string): Promise<HarborTickSqlClientHandle> {
+  const pgMod = await import('pg')
+  const ClientCtor = pgMod.default?.Client ?? pgMod.Client
+  if (!ClientCtor) throw new Error('pg Client constructor unavailable')
+  const client = new ClientCtor({
+    connectionString,
+    statement_timeout: 5000,
+    connectionTimeoutMillis: 5000,
+  })
+  try {
+    await client.connect()
+  } catch (err) {
+    try {
+      await client.end()
+    } catch {
+      /* ignore cleanup error after failed connect */
+    }
+    throw err
+  }
+  return {
+    reader: {
+      query: async <T = Record<string, unknown>>(
+        sql: string,
+        params?: readonly unknown[],
+      ): Promise<{ rows: readonly T[] }> => {
+        const res = await client.query(sql, params ? [...params] : undefined)
+        return { rows: res.rows as readonly T[] }
+      },
+    },
+    close: () => client.end(),
+  }
+}
+
+async function harvestFromPg(
+  databaseUrl: string,
+  deps: HarborTickCliDeps,
+): Promise<{
+  incidents: readonly RsiIncidentInput[]
+  candidates: readonly HarborArtifactRecord[]
+  baselineLatencyMs: number
+  totalTasks: number
+  notes: readonly string[]
+}> {
+  let handle: HarborTickSqlClientHandle | null = null
+  let txStarted = false
+  try {
+    handle = await (deps.sqlClientFactory ?? createDefaultPgClient)(databaseUrl)
+    await handle.reader.query('BEGIN TRANSACTION READ ONLY')
+    txStarted = true
+    const registry = createDefaultHarborRegistry()
+    const harvested = await harvestHarborTelemetry(handle.reader, {
+      windowDays: 7,
+      limitRegistry: registry,
+    })
+    await handle.reader.query('ROLLBACK')
+    txStarted = false
+    const candidates =
+      harvested.incidents.length > 0
+        ? synthesizeHarborKnobCandidates({
+            incidents: harvested.incidents,
+            baselineLatencyMs: harvested.baselineLatencyMs,
+            totalTasks: harvested.totalTasks,
+            limitRegistry: registry,
+          })
+        : []
+    return {
+      incidents: harvested.incidents,
+      candidates,
+      baselineLatencyMs: harvested.baselineLatencyMs,
+      totalTasks: harvested.totalTasks,
+      notes: harvested.notes,
+    }
+  } finally {
+    if (handle) {
+      if (txStarted) {
+        try {
+          await handle.reader.query('ROLLBACK')
+        } catch {
+          /* best-effort rollback on read-only cleanup */
+        }
+      }
+      try {
+        await handle.close()
+      } catch {
+        /* best-effort pg client close to prevent dangling sockets */
+      }
+    }
+  }
+}
+
 export async function runHarborTickCli(
   argv: readonly string[] = process.argv.slice(2),
+  deps: HarborTickCliDeps = {},
 ): Promise<{ exitCode: number; output: string; result?: RsiHarborTickResult }> {
+  const env = deps.env ?? process.env
   let opts: HarborTickCliOptions
   try {
-    opts = parseArgs(argv)
+    opts = parseArgs(argv, env)
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err)
     return { exitCode: 2, output: JSON.stringify({ ok: false, error: msg }) }
@@ -123,6 +238,11 @@ export async function runHarborTickCli(
   }
 
   let input: HarborTickInputFile = {}
+  let baselineLatencyMs: number | undefined
+  let totalTasks: number | undefined
+  let extraNotes: readonly string[] | undefined
+  let pgErrorNote: string | null = null
+
   if (opts.inputPath) {
     try {
       input = loadInputFile(opts.inputPath)
@@ -133,18 +253,42 @@ export async function runHarborTickCli(
         output: opts.json ? JSON.stringify({ ok: false, error: msg }) : `[oc-rsi-harbor-tick] ERROR: ${msg}`,
       }
     }
+  } else {
+    const databaseUrl = (env.OC_RSI_HARBOR_DATABASE_URL || env.DATABASE_URL)?.trim()
+    if (databaseUrl) {
+      try {
+        const harvested = await harvestFromPg(databaseUrl, deps)
+        input = {
+          incidents: harvested.incidents,
+          candidates: harvested.candidates,
+        }
+        baselineLatencyMs = harvested.baselineLatencyMs
+        totalTasks = harvested.totalTasks
+        extraNotes = harvested.notes
+      } catch (err) {
+        pgErrorNote = scrubPgError(err)
+        input = { incidents: [], candidates: [] }
+      }
+    }
   }
 
   const result = await runRsiHarborTick(
     {
-      incidentProvider: () => input.incidents ?? [],
+      incidentProvider: pgErrorNote
+        ? () => {
+            throw new Error(`pg telemetry unavailable: ${pgErrorNote}`)
+          }
+        : () => input.incidents ?? [],
       ...(opts.artifactDir ? { artifactDir: opts.artifactDir } : {}),
     },
     {
-      candidates: input.candidates ?? [],
+      ...(input.candidates !== undefined ? { candidates: input.candidates } : opts.inputPath ? {} : { candidates: [] }),
       dryRun: opts.dryRun,
       profile: input.profile,
       runId: input.runId,
+      baselineLatencyMs,
+      totalTasks,
+      notes: extraNotes,
     },
   )
 

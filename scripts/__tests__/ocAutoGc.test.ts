@@ -23,6 +23,7 @@ import {
   createAutoGcLimitRegistry,
   parseAutoGcArgs,
   runAutoGc,
+  main as runAutoGcCliMain,
 } from '../oc-auto-gc.js'
 
 const DAY_MS = 86_400_000
@@ -382,5 +383,63 @@ describe('oc-auto-gc safe disk governance', () => {
     assert.equal(liveSwitchReport.deletedPaths.length, 0)
     assert.equal(existsSync(bundleFile), true)
     assert.ok(liveSwitchReport.protectedSkipped.some((s) => s.reason === 'skipped_toctou'))
+  })
+
+  test('reports missingTargets count and emits zero-target warning when all targets are not_found', (t) => {
+    const emptyRoot = mkdtempSync(path.join(os.tmpdir(), 'oc-auto-gc-missing-'))
+    t.after(() => rmSync(emptyRoot, { recursive: true, force: true }))
+
+    const report = runAutoGc({ root: emptyRoot })
+    assert.equal(report.scannedFiles, 0)
+    assert.equal(report.targetCount, 7)
+    assert.equal(report.missingTargets.length, 7)
+    assert.equal(report.protectedSkipped.length, 0)
+
+    const logs: string[] = []
+    const warns: string[] = []
+    const origLog = console.log
+    const origWarn = console.warn
+    console.log = (...args: unknown[]) => logs.push(args.map(String).join(' '))
+    console.warn = (...args: unknown[]) => warns.push(args.map(String).join(' '))
+    try {
+      const code = runAutoGcCliMain(['--dry-run', '--root', emptyRoot])
+      assert.equal(code, 0)
+    } finally {
+      console.log = origLog
+      console.warn = origWarn
+    }
+    assert.equal(logs.length, 1)
+    assert.match(logs[0]!, /scanned=0 .* missingTargets=7/)
+    assert.equal(warns.length, 1)
+    assert.match(warns[0]!, /WARN: zero target directories matched .* \(missingTargets=7\/7\)/)
+
+    // Partial match: 1 existing target + 1 missing target -> logs missingTargets=1 without zero-target WARN
+    touchFile(
+      path.join(emptyRoot, 'host-memory', 'sample.jsonl'),
+      '{"ok":true}\n',
+      Date.now() - DAY_MS,
+    )
+    logs.length = 0
+    warns.length = 0
+    console.log = (...args: unknown[]) => logs.push(args.map(String).join(' '))
+    console.warn = (...args: unknown[]) => warns.push(args.map(String).join(' '))
+    try {
+      const code = runAutoGcCliMain([
+        '--dry-run',
+        '--root',
+        emptyRoot,
+        '--target',
+        'temp-logs:host-memory',
+        '--target',
+        'temp-logs:missing-dir',
+      ])
+      assert.equal(code, 0)
+    } finally {
+      console.log = origLog
+      console.warn = origWarn
+    }
+    assert.equal(logs.length, 1)
+    assert.match(logs[0]!, /scanned=1 .* missingTargets=1/)
+    assert.equal(warns.length, 0)
   })
 })
