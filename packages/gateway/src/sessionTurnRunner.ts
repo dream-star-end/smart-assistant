@@ -57,7 +57,7 @@ import {
 } from '@openclaude/protocol'
 import { summarizePromptSlotBreakdown } from './promptSlots.js'
 import { classifyRunError } from './errorClassify.js'
-import { extractRemoteAdmissionErrorCode } from './execEnv/remoteNodeMemory.js'
+import { runnerFailure } from './session/runnerFailure.js'
 import type { GatewayEngineErrorEvent } from './ccbMessageParser.js'
 import type { TurnModelAuthority } from './subprocessRunner.js'
 import { applyEfficiencyToolObservation } from './agentEfficiencyGuard.js'
@@ -438,12 +438,12 @@ function submitEngineTurnAttempt(args: {
     state.closeHelpAttempt?.()
     const planned = host.shouldClassifyExitAsServiceRestart(session, state.runnerExitInfo)
     const reason = err instanceof Error ? err.message : String(err)
-    const admissionCode = planned ? undefined : extractRemoteAdmissionErrorCode(err)
-    if (!planned) state.recordFailure?.({ stage: 'submitted', error: err, code: admissionCode })
+    const failure = runnerFailure(err, planned)
+    if (!planned) state.recordFailure?.({ stage: 'submitted', error: err, code: failure.code })
     const persistence = state.requestTerminalPersistence(
-      planned ? 'interrupted' : 'crashed',
+      failure.status,
       reason,
-      planned ? 'SERVICE_RESTART' : (admissionCode ?? 'RUNNER_CRASHED'),
+      failure.code,
       planned ? 'no_response' : undefined,
     )
     host._trackPersistence(persistence)

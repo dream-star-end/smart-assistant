@@ -120,6 +120,8 @@ export function assembleMcpAndSkillHandlers(
     broadcastToUser: (uid, payload) => deps.bridgeBroadcastRef.current(uid, payload),
   });
   const turnLeaseRenewHandler: TurnLeaseRenewHandler = makeTurnLeaseRenewHandler({
+    selfhostRemoteScopes: deps.runtimeChannel === "v5" &&
+      deps.flavorIdentity.status === "ok" && deps.flavorIdentity.flavor === "selfhost",
     identityRepo,
     pgPool: getPool(),
     getSigner: deps.getModelAuthoritySigner,

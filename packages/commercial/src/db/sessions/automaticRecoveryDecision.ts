@@ -4,6 +4,7 @@ import {
   AUTOMATIC_TURN_RETRY_LIMIT,
   SETTLED_TOOLS_CHECKPOINT_RETRY_MAX,
   allowUnsafeAutomaticCheckpoint,
+  unsafeRemoteLeaseCheckpoint,
   emptyRecoveryRepeatsModelPlaneFailure,
   hasMeaningfulAutomaticRecoveryProgress,
   isClientMessageId,
@@ -59,6 +60,9 @@ export function decideRecoveryEligibility(facts: {
     hasSuccessfulUpstreamUsage, confirmedContainerRebuildServiceRestart, leftoverTruncated,
   } = facts;
   const combinedRecords = [...recoveryRecords, ...leftoverRecords];
+  if (unsafeRemoteLeaseCheckpoint(errorCode, combinedRecords)) {
+    return { ok: false, reason: "checkpoint_unsafe" };
+  }
   const emptyOriginalReplay = shouldReplayOriginalAfterEmptyExecution({
     errorCode,
     records: combinedRecords,

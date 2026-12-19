@@ -1140,13 +1140,19 @@ export class RemotePoolRelay {
     })
     this.record('native-terminal', receipt)
     const outcome = await this.financeTurn.terminal(receipt)
+    // Never publish a bare pending result. Only the finance port can attest
+    // that the exact native receipt and its recovery journal committed together.
+    const proof = outcome.state === 'proven' ? outcome : outcome.execution
+    remotePoolNeed(proof !== undefined, 'REMOTE_BILLING_PENDING')
     remotePoolNeed(
-      outcome.state === 'proven' &&
-        outcome.requestId === this.financeTurn.requestId &&
-        (!this.admitted.payload.billingRequestId || outcome.requestId === this.admitted.payload.billingRequestId),
-      'REMOTE_BILLING_PENDING',
+      proof.requestId === this.financeTurn.requestId &&
+        (!this.admitted.payload.billingRequestId || proof.requestId === this.admitted.payload.billingRequestId) &&
+        (outcome.state === 'proven' || outcome.execution?.receiptDigest === receipt.receiptDigest),
+      'REMOTE_RECEIPT_CONFLICT',
     )
-    this.record('terminal-proven', { requestId: outcome.requestId, receiptDigest: receipt.receiptDigest })
+    this.record(outcome.state === 'proven' ? 'terminal-proven' : 'terminal-billing-deferred', {
+      requestId: proof.requestId, receiptDigest: receipt.receiptDigest,
+    })
 
     const canonicalHash = remoteCanonicalSha256({
       terminalId,

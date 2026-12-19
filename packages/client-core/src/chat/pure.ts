@@ -972,6 +972,10 @@ export const BRIDGE_ERROR_MESSAGES: Record<TurnErrorCode, string> = {
   stopped: "本轮生成已停止。",
   user_cancelled: "本轮已取消。",
   runner_crashed: "执行环境意外中断，你的消息已保留，可以在当前会话继续。",
+  remote_lease_expired: "远端执行凭证已过期。请先核对最后一步的结果，再从现有进度继续。",
+  remote_lease_revoked: "模型配置或访问权限已变更，本轮已停止。请核对已有结果和模型权限后继续。",
+  remote_billing_pending: "远端回执或结算尚未确认。请勿重复执行，稍后刷新查看结果。",
+  remote_receipt_conflict: "远端回执不一致，已暂停处理。请保留请求 ID 并联系管理员，不要重复执行。",
   // ── 免单类(waivable;errorPresentation 走 waiver 分支,此处仅供契约完备 + 兜底展示)──
   model_authority_expired: "任务暂时中断，已有进度已保留，可以从断点继续。",
   liveness_timeout: "任务长时间没有新输出，系统已中断，本轮不收费。",

@@ -36,7 +36,12 @@ export type Cc5NativeTerminalReceipt = Cc5NativeTerminalReceiptV1 | Cc5NativeTer
 
 export type Cc5FinanceTerminalOutcome =
   | { readonly state: 'proven'; readonly requestId: string }
-  | { readonly state: 'pending' }
+  | {
+      readonly state: 'pending'
+      /** V4 only: durable execution is independent from proof of ledger settlement.
+       * A bare pending outcome is NOT a terminal acknowledgement. */
+      readonly execution?: { readonly requestId: string; readonly receiptDigest: string }
+    }
 
 export interface Cc5FinanceTurn {
   /** Durable potentially billable-effect marker, strictly before host.start(). */

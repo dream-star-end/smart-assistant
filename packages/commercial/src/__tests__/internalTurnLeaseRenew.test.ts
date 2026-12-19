@@ -44,6 +44,7 @@ function mint(signer: AuthoritySigner) {
   }, { now: ORIGINAL })
 }
 interface DbOpts {
+  scope?: boolean; selfhost?: boolean;
   terminal?: boolean; waived?: boolean; dispatch?: boolean; turnKey?: string | null
   status?: string; containerId?: number | null; canonicalModel?: string; dispatchAttemptNo?: number
   fenced?: boolean; epoch?: bigint; conflicting?: boolean; matching?: boolean; bindable?: string[]
@@ -66,6 +67,7 @@ function fakePool(opts: DbOpts = {}) {
       if (/FROM authority_turn_dispatches atd/.test(text)) {
         const found = opts.dispatch !== false
         return { rowCount: found ? 1 : 0, rows: found ? [{
+          ...(opts.scope !== undefined ? { billing_request_id: 'req-1', dispatch_id: 'dispatch-1' } : {}),
           turn_key: boundKey, canonical_model: opts.canonicalModel ?? 'kimi-k3',
           attempt_no: 1, dispatch_attempt_no: opts.dispatchAttemptNo ?? 1,
           status: opts.status ?? 'accepted', terminal_at: null,
@@ -78,6 +80,7 @@ function fakePool(opts: DbOpts = {}) {
         boundContainerId = String(params[2])
         return { rowCount: 1, rows: [] }
       }
+      if (/FROM remote_lease_epoch_scope/.test(text)) return { rowCount: 1, rows: [{ bound: true, allowed: opts.scope }] }
       if (/FROM request_finalize_journal/.test(text))
         return { rowCount: 1, rows: [{ conflicting: opts.conflicting ?? false,
           matching: opts.matching ?? false, bindable: opts.bindable ?? [] }] }
@@ -97,7 +100,7 @@ function fakePool(opts: DbOpts = {}) {
 }
 async function run(signer: AuthoritySigner, lease: string, now: number, opts: DbOpts = {}, key = TURN_KEY) {
   const db = fakePool(opts)
-  const handler = makeTurnLeaseRenewHandler({ identityRepo, pgPool: db.pool,
+  const handler = makeTurnLeaseRenewHandler({ identityRepo, pgPool: db.pool, selfhostRemoteScopes: opts.selfhost,
     getSigner: () => signer, now: () => now })
   const req = new Req({ turnKey: key, lease }); const res = new Res()
   await handler(req as unknown as IncomingMessage, res as unknown as ServerResponse,
@@ -258,4 +261,29 @@ test('reads model_security_epoch without FOR SHARE or FOR UPDATE row locks (OCV5
   assert.equal(epochQuery.text, 'SELECT epoch::text AS epoch FROM model_security_epoch WHERE id')
   const renewed = verifyTurnLease(res.json().lease, signer.publicKeyring(), now)
   assert.equal(renewed.expiresAt, now + TURN_LEASE_TTL_MS)
+})
+
+test('OCV5-1390: scoped remote renewal preserves signed epoch, never rebinds an old lease or widens other deployments', async () => {
+  const signer = AuthoritySigner.createEphemeral()
+  const initial = mint(signer)
+  const now = ORIGINAL + 60_000
+  const opts = { selfhost: true, epoch: 10n, scope: true }
+  const renewed = await run(signer, initial.bundle.lease, now, opts)
+  assert.equal(renewed.res.statusCode, 200)
+  const lease = verifyTurnLease(renewed.res.json().lease, signer.publicKeyring(), now)
+  assert.equal(lease.securityEpoch, 9)
+  assert.equal(lease.authorityTurnId, initial.lease.authorityTurnId)
+  assert.equal(lease.expiresAt, now + TURN_LEASE_TTL_MS)
+  for (const [change, code] of [
+    [{ scope: false }, 'REMOTE_LEASE_REVOKED'],
+    [{ selfhost: false }, 'MODEL_CONFIG_CHANGED'],
+    [{ turnKey: null }, 'MODEL_CONFIG_CHANGED'],
+    [{ containerId: null }, 'MODEL_CONFIG_CHANGED'],
+    [{ fenced: true }, 'TURN_NOT_ACTIVE'],
+  ] as const) {
+    const result = await run(signer, initial.bundle.lease, now, { ...opts, ...change })
+    assert.equal(result.res.statusCode, 409)
+    assert.equal(result.res.json().error.code, code)
+    assert.equal(result.sql.at(-1)?.text, 'ROLLBACK')
+  }
 })

@@ -147,6 +147,10 @@ export const TURN_ERROR_TAXONOMY = {
   stopped: { retryable: false, cta: 'none', expected: true, reportable: false },
   user_cancelled: { retryable: false, cta: 'none', expected: true, reportable: false },
   runner_crashed: { retryable: true, automaticRecovery: true, cta: 'retry' },
+  remote_lease_expired: { retryable: false, automaticRecovery: true, cta: 'retry' },
+  remote_lease_revoked: { retryable: false, cta: 'switch_model' },
+  remote_billing_pending: { retryable: false, cta: 'refresh', expected: true },
+  remote_receipt_conflict: { retryable: false, cta: 'none' },
 
   // ── 免单类(tape 大写码归一化后落这里;waive 查询仍用大写原值)──
   model_authority_expired: { retryable: false, automaticRecovery: true, cta: 'retry', waivable: true },
@@ -1108,6 +1112,20 @@ export function assessTurnRecoveryTape(records: readonly unknown[]): {
       structured.every(recoveryRecordIsSafe) &&
       observedToolEffectsAreProven(structured),
   }
+}
+
+/**
+ * A remote lease may expire in the gap between tool delivery and its
+ * terminal receipt. Both scheduling and admission must inspect the union:
+ * a complete tape alone cannot disprove an open call in the live tail.
+ * Never replay the original prompt on loss of a remote lease.
+ */
+export function unsafeRemoteLeaseCheckpoint(code: string, records: readonly unknown[]): boolean {
+  if (normalizeTurnErrorCode(code) !== 'remote_lease_expired') return false
+  if (!hasMeaningfulAutomaticRecoveryProgress(records) ||
+      records.some(r => (r as { _leftoverTruncated?: unknown } | null)?._leftoverTruncated === true)) return true
+  const assessment = assessTurnRecoveryTape(records)
+  return assessment.mode !== 'checkpoint' || !assessment.checkpointSafe
 }
 
 /** 派生集合(前端 EXPECTED_TURN_ERR_CODES / WAIVED_ERROR_CODES 的权威源)。 */

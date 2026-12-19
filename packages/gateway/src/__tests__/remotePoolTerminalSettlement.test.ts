@@ -719,6 +719,23 @@ async function createScriptedSettlementHarness(t: TestContext, options: Scripted
   }
 }
 
+for (const code of ['REMOTE_LEASE_EXPIRED', 'REMOTE_LEASE_REVOKED', 'REMOTE_BILLING_PENDING', 'REMOTE_RECEIPT_CONFLICT']) {
+  test('OCV5-1390: ' + code + ' reaches durable tape and client without a runner crash', { timeout: 15_000 }, async t => {
+    const h = await createScriptedSettlementHarness(t, {
+      onNewTurn: async ({ pushPollFrame }) => { pushPollFrame({ kind: 'relay_error', code }) },
+      executeTool: async () => { throw new Error('no tool expected') },
+    })
+    const res = await h.submitDurableTurn('interrupt at relay')
+    assert.equal(h.sentPayloads.length, 1)
+    assert.equal(h.sentPayloads[0]?.status, 'interrupted')
+    assert.equal(h.sentPayloads[0]?.errorCode, code)
+    assert.equal(res.inboxRow?.outcome, 'interrupted')
+    const errors = res.events.filter(e => e.kind === 'error')
+    assert.equal(errors.length, 1)
+    assert.equal(errors[0]?.errorCode, code.toLowerCase())
+  })
+}
+
 test('native error code is retained before driver classification without replaying a tool or creating an extra tape',
   { timeout: 15_000 }, async (t) => {
     const h = await createScriptedSettlementHarness(t, {

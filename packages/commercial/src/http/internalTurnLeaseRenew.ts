@@ -24,6 +24,7 @@ import { lockTurnBillingKeys } from '../billing/turnLock.js'
 import { hasExtendableHeadlessLease, resolveDispatchRowExecutionSpan } from '../dispatch/executionSpanRegistry.js'
 import { type Logger, rootLogger } from '../logging/logger.js'
 import type { AuthoritySigner } from '../ws/authoritySigner.js'
+import { proveUnrelatedRemoteEpochs } from './remoteLeaseScope.js'
 import { REQUEST_ID_HEADER, ensureRequestId, isObj, setSecurityHeaders } from './util.js'
 
 export { TURN_LEASE_RENEW_PATH } from '@openclaude/protocol'
@@ -34,6 +35,7 @@ export interface TurnLeaseRenewHandlerDeps {
   identityRepo: ContainerIdentityRepo
   pgPool: Pool
   getSigner: () => AuthoritySigner | undefined
+  selfhostRemoteScopes?: boolean
   now?: () => number
   logger?: Logger
   verify?: (
@@ -151,6 +153,7 @@ export function makeTurnLeaseRenewHandler(deps: TurnLeaseRenewHandlerDeps): Turn
         turn_key: string | null
         canonical_model: string
         attempt_no: number
+        dispatch_id: string
         dispatch_attempt_no: number
         status: string
         terminal_at: Date | null
@@ -163,7 +166,7 @@ export function makeTurnLeaseRenewHandler(deps: TurnLeaseRenewHandlerDeps): Turn
         shutdown_ctx?: unknown
       }>(
         `SELECT atd.turn_key, atd.canonical_model, atd.attempt_no,
-                td.attempt_no AS dispatch_attempt_no, td.status, td.terminal_at,
+                td.dispatch_id::text, td.attempt_no AS dispatch_attempt_no, td.status, td.terminal_at,
                 td.producer_fenced_at, td.agent_container_id::text,
                 td.session_id, td.owner_id, td.client_message_id, td.billing_request_id, td.shutdown_ctx
            FROM authority_turn_dispatches atd
@@ -293,12 +296,24 @@ export function makeTurnLeaseRenewHandler(deps: TurnLeaseRenewHandlerDeps): Turn
       const epoch = await client.query<{ epoch: string }>(
         'SELECT epoch::text AS epoch FROM model_security_epoch WHERE id',
       )
-      if (!epoch.rowCount || BigInt(epoch.rows[0]!.epoch) !== BigInt(lease.securityEpoch)) {
-        await client.query('ROLLBACK')
-        sendJson(res, 409, {
-          error: { code: 'MODEL_CONFIG_CHANGED', message: 'model security epoch changed' },
+      const current = epoch.rowCount ? BigInt(epoch.rows[0]!.epoch) : null
+      if (current === null || current !== BigInt(lease.securityEpoch)) {
+        const allowed = deps.selfhostRemoteScopes && current !== null &&
+          active?.status === 'accepted' && active.turn_key === raw.turnKey &&
+          active.agent_container_id === String(identity.containerId) &&
+          active.billing_request_id && active.dispatch_id
+          ? await proveUnrelatedRemoteEpochs(client, lease, current, raw.turnKey,
+              active.billing_request_id, active.dispatch_id, active.attempt_no)
+          : null
+        if (allowed !== true || current === null) {
+          await client.query('ROLLBACK')
+          const code = allowed === false ? 'REMOTE_LEASE_REVOKED' : 'MODEL_CONFIG_CHANGED'
+          sendJson(res, 409, { error: { code, message: 'model security epoch changed' } })
+          return
+        }
+        log.info('remote_turn_scope_revalidated', {
+          requestId, dispatchId: active?.dispatch_id, from: lease.securityEpoch, current: current.toString(),
         })
-        return
       }
 
       const expiresAt = now + TURN_LEASE_TTL_MS

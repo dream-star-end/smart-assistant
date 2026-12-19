@@ -131,6 +131,7 @@ function makeFakeChild(): {
 }
 
 function createRelayTestHarness(opts: {
+  readonly settlement?: "deferred" | "unverified" | "conflict"
   readonly toolAckTimeoutMs?: number
   readonly authorizeTimeoutMs?: number
 } = {}) {
@@ -359,8 +360,13 @@ function createRelayTestHarness(opts: {
         },
         async beforeHostStart() {},
         async beforeDispatch() {},
-        async terminal() {
+        async terminal(receipt) {
           financeTerminalCalls += 1
+          if (opts.settlement === 'unverified') return { state: 'pending' as const }
+          if (opts.settlement) return {
+            state: 'pending' as const,
+            execution: { requestId, receiptDigest: opts.settlement === 'deferred' ? receipt.receiptDigest : '0'.repeat(64) },
+          }
           return { state: 'proven' as const, requestId }
         },
         async abandonUndispatched() {
@@ -942,3 +948,32 @@ test('OCV5-1250: SSE settlement releases the drain gate despite a trailing inter
     await h.cleanup()
   }
 })
+
+for (const settlement of ['deferred', 'unverified', 'conflict'] as const) {
+  test('OCV5-1390: relay execution proof vs finance ' + settlement, async () => {
+    const h = createRelayTestHarness({ settlement })
+    try {
+      const turn = await h.admitAndDispatch('finish without replay')
+      await h.executeToolRoundtrip('write-once', 'Edit', { file_path: '/ws/once.ts' })
+      h.emitStdout([
+        { kind: 'usage', semanticsId: 'agy-per-turn-v1', sampleId: 'u-1390', scopeId: 'turn-1390',
+          rawCounters: { input_tokens: 50, output_tokens: 10, cache_read_tokens: 0 } },
+        { kind: 'turnTerminal', terminalId: 'term-1390', status: 'success' },
+      ])
+      if (settlement === 'deferred') {
+        const frame = await h.waitForSettled(turn.seq)
+        assert.equal(frame.kind, 'turn_settled')
+        assert.equal(frame.receipt.nativeStatus, 'success')
+        assert.equal(frame.outcome.state, 'pending')
+        assert.equal(h.relay.fenceReason, undefined)
+        assert.ok(readdirSync(h.journalDir).some(f => f.endsWith('-terminal-billing-deferred.json')))
+      } else {
+        assert.equal(await h.waitForFence(), settlement === 'conflict' ? 'REMOTE_RECEIPT_CONFLICT' : 'REMOTE_BILLING_PENDING')
+      }
+      assert.equal(h.getFinanceTerminalCalls(), 1)
+      assert.ok(!readdirSync(h.journalDir).some(f => f.endsWith('-terminal-proven.json')))
+    } finally {
+      await h.cleanup()
+    }
+  })
+}

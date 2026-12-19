@@ -16,7 +16,7 @@ const { chromium } = require('playwright-core');
 const here = dirname(fileURLToPath(import.meta.url));
 
 test('Antigravity observation failure preserves partial output and offers no retry CTA, including reload',
-  { timeout: 180000 }, async () => {
+  { timeout: 180000 }, async (t) => {
     const assets = mkdtempSync(join(tmpdir(), 'agy-observation-browser-'));
     let preview;
     let browser;
@@ -84,6 +84,35 @@ test('Antigravity observation failure preserves partial output and offers no ret
           }
         } finally { await context.close(); }
       }
+      await t.test('INC-20261219-REMOTE-V4-FALSE-CRASH: lease expiry and unconfirmed receipts keep progress without blind replay', async () => {
+        for (const [code, title] of [
+          ['remote_lease_expired', '远端执行凭证已过期'],
+          ['remote_billing_pending', '正在核对远端回执'],
+        ]) {
+          preview.store.board = [
+            { id: 'remote-user', role: 'user', text: '核对长任务', status: 'error', ts: 101, _source: 'server' },
+            { id: 'remote-answer', role: 'assistant', text: '第一步已经完成。', ts: 102, status: 'interrupted',
+              _source: 'server', _clientMessageId: 'remote-user', _errorCode: code,
+              _turnTapeComplete: true, _dispatchOutcome: 'interrupted' },
+          ];
+          preview.store.revision++;
+          const context = await browser.newContext({ viewport: { width: 390, height: 844 } });
+          try {
+            const page = await context.newPage();
+            for (const reload of [false, true]) {
+              if (reload) await page.reload(); else await page.goto(preview.url);
+              await page.getByText(title, { exact: true }).waitFor({ timeout: 15000 });
+              await page.getByText('第一步已经完成。', { exact: true }).waitFor({ timeout: 15000 });
+              const body = await page.locator('body').innerText();
+              assert.doesNotMatch(body, /执行环境异常中断|正在自动重试|自动免单/);
+              if (code === 'remote_billing_pending') {
+                assert.match(body, /请勿重复执行/);
+                assert.equal(await page.getByRole('button', { name: /^(重试|继续)$/ }).count(), 0);
+              }
+            }
+          } finally { await context.close(); }
+        }
+      });
       assert.equal(sends, 0, 'view/reload must never send a recovery turn');
     } finally {
       await browser?.close();

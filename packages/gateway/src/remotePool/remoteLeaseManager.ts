@@ -339,7 +339,7 @@ export function startTurnLeaseRenewal(opts: StartTurnLeaseRenewalOptions): () =>
       // by which time the relay only knows REMOTE_LEASE_EXPIRED.
       opts.onRenewalFailure?.(err)
       if (err instanceof RenewTurnLeaseError && !err.retryable) {
-        if (FENCED_TURN_LEASE_CODES.has(err.code)) {
+        if (err.code === 'REMOTE_LEASE_REVOKED' || FENCED_TURN_LEASE_CODES.has(err.code)) {
           opts.onFence(err.code)
           return
         }
