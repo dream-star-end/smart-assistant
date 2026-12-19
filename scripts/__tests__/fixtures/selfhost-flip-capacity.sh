@@ -8,6 +8,7 @@ export OC_V5_LEASE_DB="$t/lease.db" OC_V5_RELEASE_POLICY_CONTEXT="$t/context"
 export V5_REMOTE_RELAY_STATE_FILE="$t/state" V5_REMOTE_RELAY_ACTIVE_SOCK="$t/active"
 export V5_REMOTE_RELAY_SOCK_PREFIX="$t/remote-relay" V5_DUAL_SLOT_RECOVERY_LOCK="$t/recovery"
 source "$SCRIPT_DIR/v5-lease-lib.sh"
+source "$SCRIPT_DIR/lib/v5-selfhost-prewarm.sh"
 source "$SCRIPT_DIR/v5-selfhost-remote-relay-lib.sh"
 source "$SCRIPT_DIR/lib/v5-selfhost-release-policy.sh"
 source "$SCRIPT_DIR/lib/v5-selfhost-flip-capacity.sh"
@@ -371,6 +372,10 @@ dispatch_train
   LEASE_DB="$t/drain.db"
   INVOCATION_ID=fixture
   LEASE_BRANCH=feat/v5-aurora-rewrite
+  OC_V5_PREWARM_PRESSURE_DIR="$t/psi"
+  mkdir "$t/psi"
+  echo 'full avg10=0.00 avg60=0.00 avg300=0.00 total=0' >"$t/psi/io"
+  cp "$t/psi/io" "$t/psi/memory"
   systemd-run() {
     [[ ! -e "/proc/$BASHPID/fd/8" ]] || exit 31
     flock -xn "$LEASE_DEPLOY_LOCK" true || exit 32
@@ -394,8 +399,38 @@ dispatch_train
   # A previous drain is not evidence of continuous waiting after a fence.
   dispatch_train
   [[ ! -f "$t/prepare-calls" ]]
-  lease_sql "UPDATE event SET created_at='2020-01-01T00:00:00Z' WHERE event='capacity-held';"
+  # A budget hold alone is not an old drain. A queued job is not a
+  # holder, but would veto speculation under the artifact lock.
+  worker_capacity_hold 80
+  lease_sql "UPDATE event SET created_at='2020-01-01T00:00:00Z' WHERE detail='host-budget';
+    INSERT INTO event(subject_id,event,actor,detail,created_at)
+    VALUES('other','capacity-held','worker:1','draining','2020-01-01T00:00:00Z');"
   dispatch_train
+  [[ ! -f "$t/prepare-calls" ]]
+  lease_sql "UPDATE event SET created_at='2020-01-01T00:00:00Z' WHERE event='capacity-held';"
+  touch "$OC_HOST_GATE_SLOTS_DIR/heavy.wait.1"
+  dispatch_train
+  [[ ! -f "$t/prepare-calls" ]] || { echo 'spent one-shot prepare on queued work'; exit 1; }
+  rm "$OC_HOST_GATE_SLOTS_DIR/heavy.wait.1"
+  echo 'full avg10=1.00 avg60=0.00 avg300=0.00 total=0' >"$t/psi/memory"
+  dispatch_train
+  [[ ! -f "$t/prepare-calls" && "$(lease_sql "SELECT count(*) FROM event WHERE event='drain-prepare';")" == 0 ]]
+  cp "$t/psi/io" "$t/psi/memory"
+  # #1915: DRAIN -> real heavy holder -> DRAIN on the first free tick.
+  # Voluntary contention does not erase the prior observation. A fresh
+  # probe must still find a drain and the same ride must still be pending.
+  (
+    exec 5>"$OC_HOST_GATE_SLOTS_DIR/heavy-1.lock"
+    flock -xn 5
+    echo cmd_kind=npm:run:typecheck >"$OC_HOST_GATE_SLOTS_DIR/heavy-1.meta"
+    dispatch_train
+    [[ "$(lease_sql "SELECT detail FROM event WHERE event='capacity-held' ORDER BY seq DESC LIMIT 1")" == host-budget ]]
+  )
+  rm "$OC_HOST_GATE_SLOTS_DIR/heavy-1.meta"
+  worker_prepare_during_drain "$sha" full
+  [[ ! -f "$t/prepare-calls" ]]
+  dispatch_train
+  [[ -s "$t/prepare-calls" ]] || { echo 'missed first idle tick after host-budget'; exit 1; }
   worker_prepare_during_drain "$sha" full
   touch "$t/prepare-running"
   test_tip="$(printf 'b%.0s' {1..40})" dispatch_train

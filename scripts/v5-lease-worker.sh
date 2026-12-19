@@ -1204,15 +1204,26 @@ worker_prepare_during_drain() { # <tip> <lane>; caller has already released fd 8
   receipts="${OC_V5_SELFHOST_PREPARED_ROOT:-/var/lib/openclaude-v5-selfhost/prepared}"
   unit="$(worker_drain_unit)" || return 1
   systemctl is-active --quiet "$unit" && return 0
-  # Allow a short drain to complete; don't rebuild serially for moving tips.
-  # Stale/failed hints are harmless: the real train still owns every gate.
+  # A budget hold prevents us from probing the relay; it is not proof that
+  # draining stopped. Keep the 30s observation on the SAME registered ride
+  # across those blind ticks only. Any other hold resets the window. Require
+  # the latest observation and the independent, locked probe below to agree.
   [[ "$(lease_sql "SELECT EXISTS(SELECT 1 FROM event e JOIN lease l ON l.id=e.subject_id
-    WHERE e.event='capacity-held' AND e.detail='draining' AND l.status='registered'
-    AND l.resource='deploy:selfhost' AND l.mode='ride' AND unixepoch(e.created_at)<=unixepoch('now')-30
-    AND e.seq=(SELECT MAX(h.seq) FROM event h WHERE h.subject_id=l.id AND h.event='capacity-held'))
+    WHERE e.event='capacity-held' AND l.status='registered'
+    AND l.resource='deploy:selfhost' AND l.mode='ride'
+    GROUP BY e.subject_id
+    HAVING MAX(e.seq)=MAX(CASE WHEN e.detail='draining' THEN e.seq END)
+       AND MAX(CASE WHEN e.detail='draining' AND unixepoch(e.created_at)<=unixepoch('now')-30
+                    THEN e.seq END) >
+           MAX(CASE WHEN e.detail IN ('draining','host-budget') THEN 0 ELSE e.seq END))
     AND NOT EXISTS(SELECT 1 FROM event WHERE event='drain-prepare' AND subject_id='$tip');")" == 1 ]] || return 0
-  git -C "$LEASE_REPO_ROOT" diff --quiet "$tip" -- scripts/deploy-v5-selfhost.sh \
-    scripts/v5-selfhost-master-release-lib.sh scripts/v5-runtime-release-lib.sh scripts/lib || return 0
+  if ! (
+    source "$SCRIPT_DIR/lib/v5-selfhost-prepare.sh" || exit 1
+    REPO_ROOT="$LEASE_REPO_ROOT" selfhost_prepare_controller_matches "$tip"
+  ); then
+    wlog "drain: controller changed or unverifiable for ${tip:0:12}; normal train only"
+    return 0
+  fi
   # Preserve the first seal. Only a proven failed ancestor can coexist
   # with one new tip, and prepare must prove it again under artifact.lock.
   [[ ! -L "$receipts" ]] || return 0
@@ -1237,6 +1248,10 @@ worker_prepare_during_drain() { # <tip> <lane>; caller has already released fd 8
     [[ "$rc" == 75 ]] || exit 1
     selfhost_build_space "$tip" || exit 1
   ) || return 0
+  # Planning can fit beside one medium holder; a speculative build cannot.
+  # Probe outside deploy.lock, before spending the one-shot claim. The child
+  # repeats the check under prepare.lock to catch races after dispatch.
+  prewarm_host_idle || { wlog "drain: host not idle; keep prepare opportunity for ${tip:0:12}"; return 0; }
   # Reserve once before launch, even if systemd is unavailable or we crash.
   claimed="$(lease_tx <<SQL
 .bail on
