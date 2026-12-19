@@ -259,6 +259,7 @@ export type AppChatViewportProps = {
   setContextHealthOpen: React.Dispatch<React.SetStateAction<boolean>>;
   modelPickerOpen: boolean;
   setModelPickerOpen: React.Dispatch<React.SetStateAction<boolean>>;
+  draftSessionId?: string;
   onComposerFocus?: () => void;
   onComposerInputStart?: () => void;
 };

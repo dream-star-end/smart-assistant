@@ -81,6 +81,8 @@ export interface ComposerPlusMenuProps {
   onSelectLibraryFile?: (file: ComposerLibraryFileRef) => void;
   websiteMode?: boolean;
   onToggleWebsiteMode?: () => void;
+  appMode?: boolean;
+  onToggleAppMode?: () => void;
   appDraftKey?: string;
   onAppDraft?: (brief: string) => void;
   /** 当前已启用的插件 / Remote MCP / 连接器摘要（收敛至「使用插件」二级面板）。 */

@@ -602,6 +602,7 @@ export function AppChatComposerSection(
         prefill={props.composerPrefill}
         lastUserText={props.lastUserText}
         prediction={props.inputPrediction}
+        buildModeKey={accountDraftKey(activeId ?? props.draftSessionId ?? NEW_COMPOSER_DRAFT_KEY, props.user?.id)}
         draftKey={accountDraftKey(
           assistantMode
             ? (props.assistant.primarySessionId ?? "assistant-primary")

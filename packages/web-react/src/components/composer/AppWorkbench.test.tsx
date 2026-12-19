@@ -11,9 +11,15 @@ async function openWorkbench() {
   fireEvent.pointerDown(plus, { button: 0, pointerType: "mouse" });
   fireEvent.click(plus);
   fireEvent.click(await screen.findByTestId("composer-menu-app-kit", {}, {timeout: 6000}));
+  await waitFor(() => expect(screen.queryByTestId("composer-plus-menu-content")).not.toBeInTheDocument());
+  expect(await screen.findByTestId("composer-app-mode-tray", {}, {timeout:6000})).toBeVisible();
+  expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+  fireEvent.pointerDown(plus, { button: 0, pointerType: "mouse" });
+  fireEvent.click(plus);
+  fireEvent.click(await screen.findByTestId("composer-menu-app-tools"));
   return screen.findByRole("button", { name: "加入对话草稿" }, {timeout: 6000});
 }
-test("应用开发走真实 + 菜单，分端写入草稿、保留原文字且不擅自发送", async () => {
+test("只有主动打开开发者工具后才手动生成草稿，保留原文字且不擅自发送", async () => {
   const send = vi.fn();
   render(<ToastProvider><Composer draftKey="sample" onSend={send} /></ToastProvider>);
   const input = screen.getByLabelText("消息输入框");
@@ -26,7 +32,7 @@ test("应用开发走真实 + 菜单，分端写入草稿、保留原文字且�
   await waitFor(() => expect((input as HTMLTextAreaElement).value).toContain("已有需求"));
   expect((input as HTMLTextAreaElement).value).toContain("原生鸿蒙、iOS / iPadOS");
   expect((input as HTMLTextAreaElement).value).toContain("appkit");
-  expect((input as HTMLTextAreaElement).value).toContain("oc-memory skill-view coding-suite --subfile references/app-development.md");
+  expect((input as HTMLTextAreaElement).value).not.toContain("oc-memory skill-view");
   expect(send).not.toHaveBeenCalled();
 }, 16000);
 

@@ -191,6 +191,7 @@ export interface GetOrCreateOpts {
 }
 
 export interface SubmitOpts extends EngineRouteOverrides {
+  appDevelopmentMode?: true
   historicalMessages?: unknown[]
   grokExecutionDescriptor?: GrokExecutionDescriptor
   resetNativeSession?: boolean

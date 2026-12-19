@@ -10,6 +10,7 @@ import { useCallback, useMemo, useRef } from "react";
 import { findStopTarget } from "../lib/implicitFeedback";
 import { api } from "../lib/api";
 import type { FeedbackContext, CardCallbacks } from "../components/chat/cards";
+import { appEditContent } from "../components/chat/userContextChips";
 import type { ConfirmChoice, ConfirmOpts } from "../components/ui/ConfirmDialog";
 import { accountDraftKey, NEW_COMPOSER_DRAFT_KEY, readDraft } from "../lib/composerDraft";
 import { composerAttachmentCache } from "../lib/composerAttachments";
@@ -93,7 +94,7 @@ export type ChatCardActionsInput = {
   setBusy: React.Dispatch<React.SetStateAction<boolean>>;
   setChatError: React.Dispatch<React.SetStateAction<ChatError | null>>;
   setCollapsed: React.Dispatch<React.SetStateAction<boolean>>;
-  setComposerPrefill: React.Dispatch<React.SetStateAction<{ text: string; nonce: number; } | null>>;
+  setComposerPrefill: React.Dispatch<React.SetStateAction<{ text: string; nonce: number; appMode?: boolean; } | null>>;
   setMessageFeedback: React.Dispatch<React.SetStateAction<FeedbackContext | null>>;
   setMessageReplyTarget: React.Dispatch<React.SetStateAction<{ sessionId: string; quote: { text: string; messageId: string; role: "user" | "assistant"; }; } | null>>;
   setModelPickerOpen: React.Dispatch<React.SetStateAction<boolean>>;
@@ -427,10 +428,10 @@ export function useChatCardActions({
       const draftKey = accountDraftKey(activeId ?? NEW_COMPOSER_DRAFT_KEY, identity?.userId);
       const existingDraft = readDraft(draftKey).trim();
       const existingAttachments = composerAttachmentCache.get(draftKey) ?? [];
-      const nextText = exact.text || "";
+      const next = appEditContent(exact.text || "");
       if (
         confirmDialog &&
-        ((existingDraft.length > 0 && existingDraft !== nextText.trim()) || existingAttachments.length > 0)
+        ((existingDraft.length > 0 && existingDraft !== next.text.trim()) || existingAttachments.length > 0)
       ) {
         const ok = await confirmDialog({
           title: "覆盖当前草稿？",
@@ -443,7 +444,7 @@ export function useChatCardActions({
       if (exact._replyTo && activeId) {
         setMessageReplyTarget?.({ sessionId: activeId, quote: exact._replyTo });
       }
-      setComposerPrefill({ text: nextText, nonce: Date.now() });
+      setComposerPrefill({ ...next, nonce: Date.now() });
       if (exact._media && exact._media.length > 0) {
         toast("原消息包含附件，文字已填入输入框，如需带附件发送请重新添加", "info");
       }
@@ -555,7 +556,7 @@ export function useChatCardActions({
         const text = activeId
           ? (sockRef.current?.editQueuedMessage(activeId, m.id) ?? m.text ?? "")
           : (m.text || "");
-        setComposerPrefill({ text, nonce: Date.now() });
+        setComposerPrefill({ ...appEditContent(text), nonce: Date.now() });
       },
       onDeleteQueued: (m) => {
         if (!activeId) return;

@@ -74,7 +74,7 @@ import {
   type ComposerPrefill,
 } from "./composer/useComposerSlashAndPrefill";
 import { useToast } from "./ui";
-import { SolarIcon } from "./ui/SolarIcons";
+import { useComposerBuildMode } from "./composer/useComposerBuildMode";
 import { createRetryableLazy } from "./ui/retryableLazy";
 
 export {
@@ -158,6 +158,7 @@ export type ComposerProps = {
   onStartNewSession?: () => void;
   recentSessions?: ComposerRecentSession[];
   auth?: ComposerAuthInput;
+  buildModeKey?: string;
   websiteMode?: boolean;
   onToggleWebsiteMode?: () => void;
   activeExpert?: ComposerActiveExpert | null;
@@ -197,13 +198,6 @@ export function Composer(props: ComposerProps) {
   const { annotate, annotateUnavailableReason } = useImageEditActions();
   const contextAuth = useOptionalAuth();
   const effectiveAuth = auth ?? contextAuth;
-  const [internalWebsiteMode, setInternalWebsiteMode] = useState(false);
-  const effectiveWebsiteMode = !assistantMode && (websiteMode ?? internalWebsiteMode);
-  const handleToggleWebsiteMode = useCallback(() => {
-    if (onToggleWebsiteMode) onToggleWebsiteMode();
-    else setInternalWebsiteMode((v) => !v);
-  }, [onToggleWebsiteMode]);
-
   const [mountedSkills, setMountedSkills] = useState<ComposerSkillRef[]>([]);
   const [mountedPlugins, setMountedPlugins] = useState<ComposerActivePluginSummary[]>([]);
   const [mountedTasks, setMountedTasks] = useState<ComposerRecentSession[]>([]);
@@ -254,6 +248,9 @@ export function Composer(props: ComposerProps) {
       window.matchMedia("(pointer: coarse)").matches,
   );
   const ref = useRef<HTMLTextAreaElement>(null);
+  const build = useComposerBuildMode(
+    props.buildModeKey ?? draftKey ?? "", assistantMode, ref, websiteMode, onToggleWebsiteMode,
+  );
   const canGoal = !assistantMode && !!onSetGoal && !!onGoalAction;
   const [plusOpen, setPlusOpen] = useState(false);
 
@@ -353,7 +350,7 @@ export function Composer(props: ComposerProps) {
     ref, setValue, addSkill, triggerGoalIntent, Boolean(modelSlot), !!props.persistentAvailable,
   );
   const [slashMenuId, , slashOpen, slashActiveIndex, setSlashIndex, setSlashDismissedFor] = slash;
-  useComposerPrefill(prefill, replyTo, ref, setValue, mergeLibraryFiles, setRoundtableHandoff);
+  useComposerPrefill(prefill, replyTo, ref, setValue, mergeLibraryFiles, setRoundtableHandoff, build.restoreApp);
 
   const prevDraftKeyRef = useRef(draftKey);
   useEffect(() => {
@@ -365,7 +362,6 @@ export function Composer(props: ComposerProps) {
     if (!isMaterializing) {
       setGoalDraftArmed(false);
       setGoalCardMode("collapsed");
-      setInternalWebsiteMode(false);
       clearMountedContext();
     }
     setPlusOpen(false);
@@ -421,7 +417,7 @@ export function Composer(props: ComposerProps) {
     const [, isGoalSubmit, effectiveRawText] = resolved;
     const request = persistent.prepare(effectiveRawText, isGoalSubmit || goal?.status === "active", doneMedia.length > 0, () => setValue(""));
     if (!request) return;
-    const ctxLines = assistantMode ? [] : buildComposerContextLines(effectiveWebsiteMode, mountedSkills, mountedPlugins, mountedTasks, mountedLibraryFiles);
+    const ctxLines = assistantMode ? [] : buildComposerContextLines(build.website, mountedSkills, mountedPlugins, mountedTasks, mountedLibraryFiles, build.app);
     const text = ctxLines.length === 0 ? request.text : request.text ? `${ctxLines.join("\n")}\n\n${request.text}` : ctxLines.join("\n");
     const snapshot = latestSubmitRef.current;
     submittingKeysRef.current.add(submitOwnerKey);
@@ -488,28 +484,14 @@ export function Composer(props: ComposerProps) {
   const hasBoundRepo = Boolean(onOpenRepo && repoSelection?.selected);
   const effectivePlaceholder = goalDraftActive
     ? GOAL_DRAFT_PLACEHOLDER
-    : (placeholder ??
-      (swarmMode
-        ? SWARM_PLACEHOLDER
-        : effectiveWebsiteMode
-          ? WEBSITE_MODE_PLACEHOLDER
-          : `给${BRAND.name}发消息…`));
+    : build.app
+      ? "想做什么应用，或想改哪里？"
+      : (placeholder ?? (swarmMode ? SWARM_PLACEHOLDER
+        : build.website ? WEBSITE_MODE_PLACEHOLDER : `给${BRAND.name}发消息…`));
 
   const resolvedTrayItems = useMemo(() => {
     const builtinTrayItems: (ComposerTrayItem | null)[] = [
-      effectiveWebsiteMode
-        ? {
-            id: "website-mode",
-            priority: COMPOSER_TRAY_PRIORITY.ACTIVE_MODE - 5,
-            tone: "info",
-            icon: <SolarIcon name="sites" size={14} />,
-            label: "网站构建模式",
-            detail: "按站点工程规范构建与预览",
-            onDismiss: handleToggleWebsiteMode,
-            dismissLabel: "关闭网站构建模式",
-            testId: "composer-website-mode-tray",
-          }
-        : null,
+      build.tray,
       projectSlot
         ? {
             id: "project",
@@ -541,7 +523,7 @@ export function Composer(props: ComposerProps) {
         : null,
     ];
     return resolveComposerTrayItems(builtinTrayItems, trayItems);
-  }, [effectiveWebsiteMode, handleToggleWebsiteMode, hasBoundRepo, onOpenRepo, projectSlot, repoSelection, trayItems]);
+  }, [build.tray, hasBoundRepo, onOpenRepo, projectSlot, repoSelection, trayItems]);
 
   const hasGoalCard = Boolean(visibleGoal && canGoal);
   const hasTray = resolvedTrayItems.length > 0 || hasGoalCard;
@@ -577,11 +559,12 @@ export function Composer(props: ComposerProps) {
       onOpenPluginsManage={onOpenPluginsManage}
       onSelectRecentSession={toggleTask}
       onSelectLibraryFile={toggleLibraryFile}
-      websiteMode={effectiveWebsiteMode}
-      onToggleWebsiteMode={handleToggleWebsiteMode}
-      appDraftKey={draftKey}
+      websiteMode={build.website}
+      onToggleWebsiteMode={build.toggleWebsite}
+      appMode={build.app}
+      onToggleAppMode={build.toggleApp}
+      appDraftKey={props.buildModeKey ?? draftKey}
       onAppDraft={(brief) => {
-        if (effectiveWebsiteMode) handleToggleWebsiteMode();
         setValue((old) => old.trim() ? `${old}\n\n${brief}` : brief);
       }}
       activePlugins={activePlugins}

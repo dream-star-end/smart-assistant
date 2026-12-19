@@ -2,6 +2,7 @@ import type { MessageReplyQuote, RoundtableHandoffPayload } from "@openclaude/pr
 import type { MediaRef } from "@openclaude/protocol/frames";
 import type { GoalStateSnapshot } from "@openclaude/protocol/goalState";
 import type { RefObject, SetStateAction } from "react";
+import { APP_MODE_MARKER } from "../chat/userContextChips";
 import { apiErrorMessage } from "../../lib/api";
 import { composerAttachmentCache, type OwnedAttach } from "../../lib/composerAttachments";
 import { clearDraft, readDraft } from "../../lib/composerDraft";
@@ -51,9 +52,12 @@ export function buildComposerContextLines(
   plugins: readonly ComposerActivePluginSummary[],
   tasks: readonly ComposerRecentSession[],
   libraryFiles: readonly ComposerLibraryFileRef[],
+  appMode = false,
 ): string[] {
   const lines: string[] = [];
-  if (websiteMode) {
+  if (appMode) {
+    lines.push(APP_MODE_MARKER);
+  } else if (websiteMode) {
     lines.push("[网站构建模式] 请以可预览、可发布的现代 Web 站点方式设计与实现以下需求。");
   }
   if (skills.length > 0) {
