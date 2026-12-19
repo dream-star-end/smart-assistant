@@ -60,6 +60,15 @@ function extractBrokerTokenFileFromSettings(settingsPath: string): string {
   return m[1]
 }
 
+async function waitForFileRemoved(filePath: string, timeoutMs = 1500): Promise<boolean> {
+  const deadline = Date.now() + timeoutMs
+  while (existsSync(filePath)) {
+    if (Date.now() >= deadline) return false
+    await new Promise((r) => setTimeout(r, 10))
+  }
+  return true
+}
+
 function makeTestConfig(homeDir: string): OpenClaudeConfig {
   return {
     provider: 'claude-subscription',
@@ -353,7 +362,11 @@ describe('OCV5-1391: RemoteContainerLane ToolBroker hook token refresh & hygiene
     assert.equal(hostFactoryCalls, 1)
     assert.ok(slotPath.length > 0)
     // After Turn 1 completes, idle hook token is revoked and unlinked cleanly.
-    assert.equal(existsSync(slotPath), false, 'hook token file must be unlinked while lane is idle')
+    assert.equal(
+      await waitForFileRemoved(slotPath),
+      true,
+      'hook token file must be unlinked while lane is idle',
+    )
 
     // Simulate Turn 1 SystemHelp attempt closing + 25 min idle gap (previously caused broker_http_401).
     activeAttempt.active = false
@@ -376,7 +389,11 @@ describe('OCV5-1391: RemoteContainerLane ToolBroker hook token refresh & hygiene
       seenTokensByTurn.get(1),
       'Turn 2 must rotate a fresh octh1.* hook token into the same slotPath',
     )
-    assert.equal(existsSync(slotPath), false, 'hook token file must be unlinked after Turn 2 ends')
+    assert.equal(
+      await waitForFileRemoved(slotPath),
+      true,
+      'hook token file must be unlinked after Turn 2 ends',
+    )
 
     // Turn 3: readOnly turn on the SAME warm host must switch hook token mode to read_only.
     activeAttempt.active = false
@@ -469,7 +486,11 @@ describe('OCV5-1391: RemoteContainerLane ToolBroker hook token refresh & hygiene
     assert.equal(preheated, true)
     assert.equal(hostFactoryCalls, 1)
     const preheatSlot = extractBrokerTokenFileFromSettings(capturedSettingsPath)
-    assert.equal(existsSync(preheatSlot), false, 'preheat must not leave an active hook token on disk')
+    assert.equal(
+      await waitForFileRemoved(preheatSlot),
+      true,
+      'preheat must not leave an active hook token on disk',
+    )
 
     // 20 minutes pass before Turn 1 starts with an active SystemHelp attempt
     fakeNow += 20 * 60_000

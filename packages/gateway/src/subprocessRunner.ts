@@ -1318,7 +1318,7 @@ export class SubprocessRunner extends EventEmitter {
         learning,
         profile: {
           cwd: learning.workingDir ?? this.opts.agentBaseDir,
-          mcpConfigPath: null,
+          mcpConfigPath: learning.mcpConfigFile ?? null,
           settingsPath: null,
           disallowedTools: [...CCB_LANE_DISALLOWED_TOOLS],
         },
@@ -1465,10 +1465,6 @@ export class SubprocessRunner extends EventEmitter {
       )
     }
 
-    if (promptOnly) {
-      return out
-    }
-
     try {
       const mcpWritten = writeLearningMcpConfig({
         sessionDir,
@@ -1491,6 +1487,9 @@ export class SubprocessRunner extends EventEmitter {
         { sessionKey: this.opts.sessionKey, agentId: this.opts.agentId },
         err,
       )
+    }
+    if (promptOnly) {
+      return out
     }
     const settingsFile = await this.setupInitialBrokerHookAndSettings(sessionDir, resolvedWorkspaceCwd)
     if (settingsFile) out.settingsFile = settingsFile
