@@ -44,12 +44,12 @@ describe('OCV5-1090 gateway Antigravity defaults & sticky failover', () => {
     assert.deepEqual([...DELEGATE_DEFAULT_PREFERRED_MODELS], [
       'antigravity-gemini-4-neon',
       'antigravity-gemini-4-carbon',
-      'antigravity-gemini-4-hydrogen',
     ])
     assert.equal(LEGACY_MODEL_POINTER_ALIASES['grok-build'], 'antigravity-gemini-4-neon')
-    assert.equal(LEGACY_MODEL_POINTER_ALIASES['grok-build-fast'], 'antigravity-gemini-4-hydrogen')
+    assert.equal(LEGACY_MODEL_POINTER_ALIASES['grok-build-fast'], 'antigravity-gemini-4-neon')
     assert.equal(LEGACY_MODEL_POINTER_ALIASES['box-gpt-6-astra-pro'], 'antigravity-gemini-4-neon')
-    assert.equal(LEGACY_MODEL_POINTER_ALIASES['cursor-auto'], 'antigravity-gemini-4-hydrogen')
+    assert.equal(LEGACY_MODEL_POINTER_ALIASES['cursor-auto'], 'antigravity-gemini-4-neon')
+    assert.equal(LEGACY_MODEL_POINTER_ALIASES['antigravity-gemini-4-hydrogen'], 'antigravity-gemini-4-neon')
     assert.equal(LEGACY_MODEL_POINTER_ALIASES['antigravity-claude-sonnet-5.5'], 'antigravity-gemini-4-neon')
     assert.equal(LEGACY_MODEL_POINTER_ALIASES['antigravity-claude-opus-5.5'], 'antigravity-gemini-4-carbon')
   })
@@ -95,7 +95,7 @@ describe('OCV5-1090 gateway Antigravity defaults & sticky failover', () => {
     const ctrl = new AntigravityFailoverController({ failureThreshold: 1 })
     const warnings: Array<{ msg: string; fields?: Record<string, unknown> }> = []
 
-    // 1. Disabled/unavailable fast model (deepseek-v4-flash) -> auto-failover to Hydrogen
+    // 1. Disabled/unavailable fast model (deepseek-v4-flash) -> auto-failover to Neon
     const d1 = decideLocalExecution({
       view,
       agent: { id: 'main', model: 'antigravity-gemini-4-neon' },
@@ -106,7 +106,7 @@ describe('OCV5-1090 gateway Antigravity defaults & sticky failover', () => {
       env: SELFHOST_ENV,
       warn: (msg, fields) => warnings.push({ msg, fields }),
     })
-    assert.equal(d1.canonicalModel, 'antigravity-gemini-4-hydrogen')
+    assert.equal(d1.canonicalModel, 'antigravity-gemini-4-neon')
     assert.equal(d1.failover?.fromModel, 'deepseek-v4-flash')
     assert.equal(d1.failover?.reason, 'model_unroutable')
 

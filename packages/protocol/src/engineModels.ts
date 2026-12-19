@@ -1935,3 +1935,17 @@ export const ASSISTANT_DEFAULT_MODEL_MAP = Object.freeze({
   standard: 'antigravity-gemini-4-carbon',
   heavy: 'gpt-6.3-astra',
 } as const)
+
+/**
+ * Preferred models and default effort for the Personal Assistant primary session
+ * (`web-assistant-*`, `assistant_orchestrator`), where the model/effort selector is
+ * intentionally hidden: prefer GPT-6.3-Astra 400K when available and healthy, then
+ * standard GPT-6.3-Astra, at medium reasoning effort.
+ */
+export const ASSISTANT_PRIMARY_MODEL_PREFERENCE = [
+  'gpt-6.3-astra-400k',
+  'gpt-6.3-astra',
+] as const
+
+export const ASSISTANT_PRIMARY_DEFAULT_MODEL = 'gpt-6.3-astra' as const
+export const ASSISTANT_PRIMARY_DEFAULT_EFFORT = 'medium' as const

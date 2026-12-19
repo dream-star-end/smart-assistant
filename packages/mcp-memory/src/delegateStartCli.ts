@@ -87,7 +87,7 @@ export function resolveDelegateCliArgs(input: {
   if (!workspaceNorm.ok) return { ok: false, error: workspaceNorm.error }
   const effortRaw = input.flags.effort
   const effort =
-    effortRaw === 'low' || effortRaw === 'medium' || effortRaw === 'high'
+    effortRaw === 'low' || effortRaw === 'medium' || effortRaw === 'high' || effortRaw === 'xhigh'
       ? effortRaw
       : undefined
   const toolsets = input.flags.toolsets

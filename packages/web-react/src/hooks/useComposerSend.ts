@@ -3,7 +3,11 @@ import { sessionDevice } from "../lib/sessionExecution";
 import { isModelIdRemotePool } from "../lib/modelExecutionEnv";
 import {mintMsgId} from '../lib/chat/model';
 import { canRunPersistent } from "../lib/persistentTurn";
-import { isAssistantPrimarySessionId } from "@openclaude/protocol/browser";
+import {
+  ASSISTANT_PRIMARY_DEFAULT_EFFORT,
+  ASSISTANT_PRIMARY_MODEL_PREFERENCE,
+  isAssistantPrimarySessionId,
+} from "@openclaude/protocol/browser";
 import { formatMessageReplyPrompt } from "@openclaude/protocol/messageReplyTypes";
 /**
  * Composer send pipeline: send, project start, media upload and image edit/comment actions
@@ -544,15 +548,25 @@ export function useComposerSend({
           });
         }
       }
-      const existingHasModel = Boolean(currentSessions.find((session) => session.id === sessionId)?.modelId);
-      if ((materializedDraft || (!createdSession && !existingHasModel)) && modelId) {
-        sockRef.current?.setSessionModel(sessionId, modelId);
+      const isAssistantSession = assistantMode || isAssistantPrimarySessionId(sessionId);
+      const effectiveModelId = isAssistantSession
+        ? (ASSISTANT_PRIMARY_MODEL_PREFERENCE.find((id) =>
+            models.some((m) => m.id === id && m.degraded !== true),
+          ) ?? modelId)
+        : modelId;
+      const existingSessionModelId = currentSessions.find((session) => session.id === sessionId)?.modelId;
+      const existingHasModel = Boolean(existingSessionModelId);
+      if ((materializedDraft || (!createdSession && !existingHasModel) || (isAssistantSession && existingSessionModelId !== effectiveModelId)) && effectiveModelId) {
+        sockRef.current?.setSessionModel(sessionId, effectiveModelId);
         // 与 selectModel 共用 queueModelPatch 同会话单飞队列/水位，避免首发在途 PATCH 后落库覆盖用户随后的显式换模。
-        if (!demo) queueModelPatch(sessionId, modelId);
+        if (!demo) queueModelPatch(sessionId, effectiveModelId);
       }
       // model / effortLevel / media / teamMode 随 inbound.message 发送（仅 main 队长启用 teamMode）。
       const selectedEffort = target && target.sessionId !== (activeId ?? draftSessionId)
         ? readSessionEffort(target.sessionId) : sessionEffort;
+      const effectiveEffort = isAssistantSession
+        ? ASSISTANT_PRIMARY_DEFAULT_EFFORT
+        : (selectedEffort !== undefined ? selectedEffort : preferenceEffort);
       const sent=await sockRef.current?.send({
         onLocalUser: (messageId) => {
           if (sessionId === selectedSessionIdRef.current && recoveryIdentityIsCurrent()) {
@@ -564,11 +578,11 @@ export function useComposerSend({
         agentId: agent.id,
         text,
         ...(displayText !== undefined && displayText !== text ? { displayText } : {}),
-        model: modelId,
+        model: effectiveModelId,
         effortLevel: persistentTurn ? "persistent" : effortForModel(
           models,
-          effectiveEffortModelId(modelId, teamLeaderTurn),
-          selectedEffort !== undefined ? selectedEffort : preferenceEffort,
+          effectiveEffortModelId(effectiveModelId, teamLeaderTurn),
+          effectiveEffort,
           {
             enabled: publicCfg?.featureCodexUltraOnce === true && !demo && !assistantMode &&
               !imageEdit && route?.executionEnv !== "desktop",

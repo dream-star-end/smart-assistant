@@ -30,6 +30,7 @@ import {
   ANTIGRAVITY_ORCHESTRATOR_CLAUDE_LEGACY_ALIAS,
   ANTIGRAVITY_ORCHESTRATOR_EXTRA_AUX_ALIASES,
   ANTIGRAVITY_ORCHESTRATOR_SUBCALL_UPSTREAM_MODELS,
+  ANTIGRAVITY_ORCHESTRATOR_TIERED_ALIASES,
 } from '../platformDefaults.js'
 
 export {
@@ -88,11 +89,14 @@ export function canonicalizeAntigravityMeteredUpstream(
   if (EXTRA_AUX_LIGHT_UPSTREAM_ALIASES.has(clean)) {
     return CANONICAL_AUX_UPSTREAM_MODEL
   }
-  if (
-    clean === ANTIGRAVITY_ORCHESTRATOR_CLAUDE_LEGACY_ALIAS &&
-    isCompositeAntigravityOrchestratorRoute(routeModelId)
-  ) {
-    return ANTIGRAVITY_ORCHESTRATOR_CLAUDE_CANONICAL
+  if (isCompositeAntigravityOrchestratorRoute(routeModelId)) {
+    if (clean === ANTIGRAVITY_ORCHESTRATOR_CLAUDE_LEGACY_ALIAS) {
+      return ANTIGRAVITY_ORCHESTRATOR_CLAUDE_CANONICAL
+    }
+    const tieredCanonical = ANTIGRAVITY_ORCHESTRATOR_TIERED_ALIASES[clean]
+    if (tieredCanonical) {
+      return tieredCanonical
+    }
   }
   return clean
 }

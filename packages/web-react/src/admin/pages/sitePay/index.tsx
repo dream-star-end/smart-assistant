@@ -661,7 +661,7 @@ export function ApplicationAiReviewCard({
           </div>
           <span className="inline-flex items-center gap-1 font-mono text-caption text-muted">
             <Bot size={12} aria-hidden="true" />
-            {application.aiModel || "antigravity-gemini-4-hydrogen"}
+            {application.aiModel || "antigravity-gemini-4-neon"}
           </span>
         </div>
 
@@ -915,7 +915,7 @@ export function PayoutAiReviewCard({
           </div>
           <span className="inline-flex items-center gap-1 font-mono text-caption text-muted">
             <Bot size={12} aria-hidden="true" />
-            {payout.aiModel || "antigravity-gemini-4-hydrogen"}
+            {payout.aiModel || "antigravity-gemini-4-neon"}
           </span>
         </div>
 
@@ -1754,7 +1754,7 @@ export function SitePayAdminPage() {
       <PageHeader
         icon={pageMeta.icon}
         title={pageMeta.title}
-        desc="双关口 AI 白话初审（Gemini 4 Hydrogen）与管理员终审工作台：入口开通、出口提现、退款凭证核验、三层巡检熔断。"
+        desc="双关口 AI 白话初审（Gemini 4 Neon）与管理员终审工作台：入口开通、出口提现、退款凭证核验、三层巡检熔断。"
         actions={
           <Button variant="secondary" size="sm" onClick={refreshAll}>
             <RefreshCw size={14} aria-hidden="true" />

@@ -222,7 +222,7 @@ export const SITE_PAY_SPECS: readonly ConfigKeySpec<any>[] = [
     description: 'Site-pay AI review model',
     parseEnv: parseStringEnv,
     schema: z.string().trim().min(1).max(128),
-    defaultValue: 'antigravity-gemini-4-hydrogen',
+    defaultValue: 'antigravity-gemini-4-neon',
     uiMeta: { kind: 'string' },
   } satisfies ConfigKeySpec<string>,
 ]

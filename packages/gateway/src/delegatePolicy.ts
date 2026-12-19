@@ -11,13 +11,12 @@ export { ALLOWED_INBOUND_MODELS, assertKnownExplicitDelegateModel }
 /**
  * delegate_task(s) 未显式指定 model 时的默认优先模型(OCV5-1090):
  * 个人版反重力池额度充裕，默认强模型统一优先 Antigravity Gemini 4 系列
- * (Neon 主力 / Carbon 备选 / Hydrogen 快档)，彻底移除退役的 grok-build。
+ * (Neon 主力 / Carbon 备选)，移除退役的 grok-build 与下线的 Hydrogen。
  * 只在 selfhost 豁免门(isEngineLocalTurnExempt)开着时插入候选;显式 model 完全不受影响。
  */
 export const DELEGATE_DEFAULT_PREFERRED_MODELS = [
   'antigravity-gemini-4-neon',
   'antigravity-gemini-4-carbon',
-  'antigravity-gemini-4-hydrogen',
 ] as const
 
 export const DELEGATE_GROK_FALLBACK_MODEL = 'antigravity-gemini-4-neon'

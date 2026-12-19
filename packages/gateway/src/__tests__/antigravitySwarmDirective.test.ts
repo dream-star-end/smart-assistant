@@ -1278,7 +1278,7 @@ test('OCV5-894: decentralized swarm directives enforce P2P handoff, #seq citatio
   assert.ok(localFresh.text.includes('显式分层'))
   assert.ok(localFresh.text.includes('≤1,500'))
   assert.ok(localFresh.text.includes('<3'))
-  assert.ok(localFresh.text.includes('gemini-4-hydrogen-medium'))
+  assert.ok(localFresh.text.includes('gemini-4-neon-low'))
 
   const localResumed = applyAntigravitySwarmTurnDirective({
     finalText: '继续下一阶段',

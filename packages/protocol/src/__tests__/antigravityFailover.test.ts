@@ -28,7 +28,8 @@ describe('OCV5-1090 antigravityFailover', () => {
 
     assert.equal(resolveAntigravityFailoverChain('gpt-6.2-astra')[0], 'antigravity-gemini-4-neon')
     assert.equal(resolveAntigravityFailoverChain('gpt-6.2-astra')[1], 'antigravity-gemini-4-carbon')
-    assert.equal(resolveAntigravityFailoverChain('deepseek-v4-flash')[0], 'antigravity-gemini-4-hydrogen')
+    assert.equal(resolveAntigravityFailoverChain('deepseek-v4-flash')[0], 'antigravity-gemini-4-neon')
+    assert.equal(resolveAntigravityFailoverChain('antigravity-gemini-4-hydrogen')[0], 'antigravity-gemini-4-neon')
     assert.equal(
       resolveAntigravityFailoverChain('antigravity-gemini-4-neon')[0],
       'antigravity-gemini-4-neon-remote',

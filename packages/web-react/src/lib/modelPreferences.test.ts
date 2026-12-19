@@ -6,6 +6,7 @@ import {
   extractAutoDreamFeature,
   extractPrefs,
   initialModelFromPreferences,
+  resolveAssistantPrimaryModel,
   resolveNewSessionModel,
   resolveSessionModel,
 } from "./modelPreferences";
@@ -193,5 +194,37 @@ describe("model preferences", () => {
         { modelId: "gpt-5.6-sol", messageCount: 2, lastAt: 2_000 },
       ]),
     ).toBe("deepseek-v4-flash");
+  });
+
+  test("个人助理主会话优先 GPT-6.3-Astra(400k 优先，次选标准 Astra，无权或降级回落会话默认)", () => {
+    const withBoth: PublicModel[] = [
+      { id: "deepseek-v4-flash", display_name: "DeepSeek V4 Flash" },
+      { id: "gpt-6.3-astra", display_name: "GPT-6.3-Astra", supported_efforts: ["low", "medium", "high", "xhigh"] },
+      { id: "gpt-6.3-astra-400k", display_name: "GPT-6.3-Astra 400K", supported_efforts: ["low", "medium", "high", "xhigh"] },
+    ];
+    expect(resolveAssistantPrimaryModel(withBoth, "deepseek-v4-flash", { default_model: "deepseek-v4-flash" })).toBe(
+      "gpt-6.3-astra-400k",
+    );
+
+    const onlyStandard: PublicModel[] = [
+      { id: "deepseek-v4-flash", display_name: "DeepSeek V4 Flash" },
+      { id: "gpt-6.3-astra", display_name: "GPT-6.3-Astra" },
+    ];
+    expect(resolveAssistantPrimaryModel(onlyStandard, undefined, { default_model: "deepseek-v4-flash" })).toBe(
+      "gpt-6.3-astra",
+    );
+
+    const degraded400k = withBoth.map((m) =>
+      m.id === "gpt-6.3-astra-400k" ? { ...m, degraded: true } : m,
+    );
+    expect(resolveAssistantPrimaryModel(degraded400k, undefined, {})).toBe("gpt-6.3-astra");
+
+    const withoutAstra: PublicModel[] = [
+      { id: "deepseek-v4-flash", display_name: "DeepSeek V4 Flash" },
+      { id: "antigravity-gemini-4-neon", display_name: "Gemini 4 Neon" },
+    ];
+    expect(
+      resolveAssistantPrimaryModel(withoutAstra, "antigravity-gemini-4-neon", { default_model: "deepseek-v4-flash" }),
+    ).toBe("antigravity-gemini-4-neon");
   });
 });

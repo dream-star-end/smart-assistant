@@ -79,7 +79,7 @@ const GOAL_SETTLE_TIMEOUT = 60_000;
 const PRE_J5_TIMEOUT = 240_000;
 /**
  * 旅程默认使用现役公开模型 DeepSeek（deepseek-v4-flash；原 grok-build 已在商业版下线隐藏）。
- * 双引擎真 turn 矩阵覆盖 Antigravity（antigravity-gemini-4-hydrogen）+ CCB（deepseek-v4-flash）；
+ * 双引擎真 turn 矩阵覆盖 Antigravity（antigravity-gemini-4-neon）+ CCB（deepseek-v4-flash）；
  * UI 旅程固定选公开稳定的 deepseek-v4-flash，既验证真实模型选择器与完整 J1-J5 路径，
  * 也避免并行跑门时与 Antigravity 单账号池竞争额度。
  */
