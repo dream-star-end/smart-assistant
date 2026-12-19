@@ -95,7 +95,6 @@ function PageBboxPreview({
             height: "135px",
             display: "block",
             borderRadius: "4px",
-            boxShadow: "0 1px 3px rgba(0, 0, 0, 0.08)",
           }}
         >
           <rect
@@ -104,8 +103,8 @@ function PageBboxPreview({
             width={pageW - 1}
             height={pageH - 1}
             rx={2}
-            fill="var(--surface, #ffffff)"
-            stroke="var(--border, #d4d4d8)"
+            fill="var(--surface)"
+            stroke="var(--border)"
             strokeWidth={1}
           />
           {[18, 30, 42, 54, 66, 78, 90, 102, 114, 124].map((ly) => (
@@ -115,7 +114,7 @@ function PageBboxPreview({
               y1={ly}
               x2={ly === 18 ? 62 : 90}
               y2={ly}
-              stroke="var(--border, #e4e4e7)"
+              stroke="var(--border)"
               strokeWidth={1.2}
               strokeOpacity={0.65}
             />
@@ -127,9 +126,9 @@ function PageBboxPreview({
             width={Number(rw.toFixed(2))}
             height={Number(rh.toFixed(2))}
             rx={1.5}
-            fill="var(--accent, #2563eb)"
+            fill="var(--accent)"
             fillOpacity={0.22}
-            stroke="var(--accent, #2563eb)"
+            stroke="var(--accent)"
             strokeWidth={1.4}
           />
         </svg>
