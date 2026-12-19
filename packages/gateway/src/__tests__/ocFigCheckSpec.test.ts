@@ -13,7 +13,7 @@ import { spawn } from 'node:child_process'
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
-import { after, describe, test } from 'node:test'
+import { describe, test, type TestContext } from 'node:test'
 import { fileURLToPath } from 'node:url'
 import { deflateSync } from 'node:zlib'
 
@@ -288,8 +288,11 @@ function publicationPng(width = 1200, height = 800): Buffer {
   ])
 }
 
-describe('oc-figcheck CLI --spec(真实 CLI + fake codex vision)', () => {
+// Each CLI case owns its counters, locks, reply, fake binary and call log.
+// Calls within one case stay serial, especially the cross-invocation vision cap.
+function cliFixture(t: TestContext, png: Buffer) {
   const work = mkdtempSync(join(tmpdir(), 'oc-figcheck-spec-'))
+  t.after(() => rmSync(work, { recursive: true, force: true }))
   const home = join(work, 'home')
   const uploads = join(home, 'uploads')
   const codexHome = join(work, 'codex-home')
@@ -299,7 +302,7 @@ describe('oc-figcheck CLI --spec(真实 CLI + fake codex vision)', () => {
   mkdirSync(lockDir, { recursive: true })
   writeFileSync(join(codexHome, 'auth.json'), '{}', { mode: 0o600 })
   const image = join(uploads, 'figure.png')
-  writeFileSync(image, publicationPng())
+  writeFileSync(image, png)
 
   const fakeCodex = join(work, 'fake-codex')
   writeFileSync(
@@ -335,9 +338,11 @@ fs.writeFileSync(output, fs.existsSync(reply) ? fs.readFileSync(reply, 'utf8') :
     CLAUDE_CODE_EXTRA_METADATA: undefined,
   }
 
-  after(() => {
-    rmSync(work, { recursive: true, force: true })
-  })
+  return { work, uploads, image, env }
+}
+
+describe('oc-figcheck CLI --spec(真实 CLI + fake codex vision)', { concurrency: 2 }, () => {
+  const png = publicationPng()
 
   function parseReport(stdout: string): Record<string, unknown> {
     const idx = stdout.lastIndexOf('\nVERDICT:')
@@ -345,7 +350,8 @@ fs.writeFileSync(output, fs.existsSync(reply) ? fs.readFileSync(reply, 'utf8') :
     return JSON.parse(stdout.slice(0, idx))
   }
 
-  test('无 --spec:输出结构与旧版完全一致(golden,无 spec 键)', async () => {
+  test('无 --spec:输出结构与旧版完全一致(golden,无 spec 键)', async (t) => {
+    const { image, env } = cliFixture(t, png)
     const r = await runTs('packages/gateway/src/ocFigCheckCli.ts', [image, '--kind', 'schematic'], env)
     assert.equal(r.code, 0, r.stderr)
     const report = parseReport(r.stdout)
@@ -375,7 +381,8 @@ fs.writeFileSync(output, fs.existsSync(reply) ? fs.readFileSync(reply, 'utf8') :
     assert.match(r.stdout, /\nVERDICT: PASS\n$/)
   })
 
-  test('无 --spec:vision prompt 不含 spec 定向问句(向后兼容)', async () => {
+  test('无 --spec:vision prompt 不含 spec 定向问句(向后兼容)', async (t) => {
+    const { work, image, env } = cliFixture(t, png)
     await runTs('packages/gateway/src/ocFigCheckCli.ts', [image, '--kind', 'figure'], env)
     const calls = readLogFile(join(work, 'codex-calls.log'))
     const last = calls[calls.length - 1]
@@ -383,7 +390,8 @@ fs.writeFileSync(output, fs.existsSync(reply) ? fs.readFileSync(reply, 'utf8') :
     assert.ok(!last.prompt.includes('声明对象'), 'prompt 不应包含 spec 派生问句')
   })
 
-  test('--spec 合法:PASS 且 report 带 spec 段与数据驱动定向问句', async () => {
+  test('--spec 合法:PASS 且 report 带 spec 段与数据驱动定向问句', async (t) => {
+    const { work, image, env } = cliFixture(t, png)
     const specFile = join(work, 'good.spec.json')
     writeFileSync(specFile, JSON.stringify(validCoverageSpec()))
     const r = await runTs('packages/gateway/src/ocFigCheckCli.ts', [image, '--kind', 'schematic', '--spec', specFile], env)
@@ -398,7 +406,8 @@ fs.writeFileSync(output, fs.existsSync(reply) ? fs.readFileSync(reply, 'utf8') :
     assert.ok(calls[calls.length - 1].prompt.includes('覆盖锥'), 'vision prompt 应含 spec 派生的覆盖锥核对问句')
   })
 
-  test('--spec 悬空对象:verdict FAIL 且 issue 定位到规则', async () => {
+  test('--spec 悬空对象:verdict FAIL 且 issue 定位到规则', async (t) => {
+    const { work, image, env } = cliFixture(t, png)
     const spec = validCoverageSpec()
     delete (spec.objects[2] as { supports?: string }).supports
     const specFile = join(work, 'dangling.spec.json')
@@ -411,7 +420,8 @@ fs.writeFileSync(output, fs.existsSync(reply) ? fs.readFileSync(reply, 'utf8') :
     assert.ok(issues.some((m) => m.includes('[spec:grounding-chain]') && m.includes("'S1'")), JSON.stringify(issues))
   })
 
-  test('--spec 目标在覆盖锥外:FAIL', async () => {
+  test('--spec 目标在覆盖锥外:FAIL', async (t) => {
+    const { work, image, env } = cliFixture(t, png)
     const spec = validCoverageSpec()
     spec.objects[3].anchor = [11, 1.5]
     const specFile = join(work, 'offbeam.spec.json')
@@ -422,7 +432,8 @@ fs.writeFileSync(output, fs.existsSync(reply) ? fs.readFileSync(reply, 'utf8') :
     assert.ok((report.deterministic as { issues: string[] }).issues.some((m) => m.includes('[spec:link-endpoints]')))
   })
 
-  test('--spec 坏 JSON:FAIL 并指明解析错误', async () => {
+  test('--spec 坏 JSON:FAIL 并指明解析错误', async (t) => {
+    const { work, image, env } = cliFixture(t, png)
     const specFile = join(work, 'broken.spec.json')
     writeFileSync(specFile, '{not json')
     const r = await runTs('packages/gateway/src/ocFigCheckCli.ts', [image, '--spec', specFile], env)
@@ -434,7 +445,8 @@ fs.writeFileSync(output, fs.existsSync(reply) ? fs.readFileSync(reply, 'utf8') :
   // OCV5-704: WARN = deterministic checks clean, vision only has suggestions. The skill says
   // WARN may be delivered; the hint must not tell the agent it failed and must redraw, or a
   // reviewer that always finds something keeps the agent redrawing the same chart.
-  test('WARN(确定性干净,vision 只有建议):hint 允许交付,不要求重画', async () => {
+  test('WARN(确定性干净,vision 只有建议):hint 允许交付,不要求重画', async (t) => {
+    const { work, image, env } = cliFixture(t, png)
     const reply = join(work, 'vision-reply.txt')
     writeFileSync(reply, '1) 图例与曲线末端轻微重叠(右下)。\n总体:建议把图例移到左上。')
     try {
@@ -451,7 +463,8 @@ fs.writeFileSync(output, fs.existsSync(reply) ? fs.readFileSync(reply, 'utf8') :
     }
   })
 
-  test('FAIL(确定性硬伤):hint 仍要求按 issues 改图重画', async () => {
+  test('FAIL(确定性硬伤):hint 仍要求按 issues 改图重画', async (t) => {
+    const { work, image, env } = cliFixture(t, png)
     const specFile = join(work, 'broken-for-hint.spec.json')
     writeFileSync(specFile, '{not json')
     const r = await runTs('packages/gateway/src/ocFigCheckCli.ts', [image, '--spec', specFile], env)
@@ -460,11 +473,12 @@ fs.writeFileSync(output, fs.existsSync(reply) ? fs.readFileSync(reply, 'utf8') :
     assert.match(String(report.hint), /重画/)
   })
 
-  test('OCV5-704 cap: 第 4 次不再视觉复核并要求按当前结果交付', async () => {
+  test('OCV5-704 cap: 第 4 次不再视觉复核并要求按当前结果交付', async (t) => {
+    const { work, uploads, image, env } = cliFixture(t, png)
     const turn = { ...env, OC_FIGCHECK_TURN_ID: 'turn-cap-main' }
     const nextTurn = { ...env, OC_FIGCHECK_TURN_ID: 'turn-cap-next' }
     const other = join(uploads, 'other-round.png')
-    writeFileSync(other, publicationPng())
+    writeFileSync(other, png)
     const before = readLogFile(join(work, 'codex-calls.log')).length
     for (let i = 0; i < 3; i++) {
       const r = await runTs('packages/gateway/src/ocFigCheckCli.ts', [image, '--kind', 'figure'], turn)
@@ -511,7 +525,8 @@ fs.writeFileSync(output, fs.existsSync(reply) ? fs.readFileSync(reply, 'utf8') :
     assert.equal((report.vision as { skipped?: boolean }).skipped, true)
   })
 
-  test('OCV5-704 cap: 视觉复核失败不计入上限', async () => {
+  test('OCV5-704 cap: 视觉复核失败不计入上限', async (t) => {
+    const { work, image, env } = cliFixture(t, png)
     const flag = join(work, 'vision-fail.flag')
     const cmd = join(work, 'fake-codex-fail')
     const log = join(work, 'codex-calls.log')
@@ -552,7 +567,8 @@ fs.writeFileSync(output, 'PASS: after failure')
     assert.match(String(parseReport(capped.stdout).hint), /已达上限，按当前结果交付/)
   })
 
-  test('--spec 文件不存在:FAIL 而非崩溃', async () => {
+  test('--spec 文件不存在:FAIL 而非崩溃', async (t) => {
+    const { work, image, env } = cliFixture(t, png)
     const r = await runTs('packages/gateway/src/ocFigCheckCli.ts', [image, '--spec', join(work, 'nope.json')], env)
     const report = parseReport(r.stdout)
     assert.equal(report.verdict, 'FAIL')
