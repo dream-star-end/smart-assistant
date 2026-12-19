@@ -6,8 +6,9 @@
  */
 import { afterEach, describe, test } from "node:test";
 import assert from "node:assert/strict";
-import { staticRouteFallback } from "@openclaude/protocol";
+import { getStaticProvider, staticRouteFallback } from "@openclaude/protocol";
 import { fetchPlatformFlash, setPlatformFlashFallbackKey } from "../http/proxy/shared.js";
+import { checkCapabilityWithinCeiling, providerCapabilityCeiling } from "../http/proxy/upstream.js";
 
 const GO = "https://opencode.ai/zen/go/v1/messages";
 const DS = "https://api.deepseek.com/anthropic/v1/messages";
@@ -46,6 +47,27 @@ describe("staticRouteFallback", () => {
     assert.equal(staticRouteFallback("opencodego", "deepseek-v4-pro"), undefined);
     assert.equal(staticRouteFallback("opencodego", "qwen3.7-plus"), undefined);
     assert.equal(staticRouteFallback("deepseek", "deepseek-flash"), undefined);
+  });
+
+  test("OCV5-1397: official deepseek-flash fallback satisfies vision capability ceiling while deepseek-v4-pro stays text-only", () => {
+    const fallback = staticRouteFallback("opencodego", "deepseek-v4.1-flash");
+    assert.ok(fallback);
+    const fallbackCeiling = providerCapabilityCeiling({
+      kind: "static",
+      provider: getStaticProvider(fallback.providerId),
+      upstreamModel: fallback.upstreamModel,
+    });
+    assert.equal(fallbackCeiling.supportsVision, true);
+    assert.equal(
+      checkCapabilityWithinCeiling({ supportsVision: true, supportedEfforts: [] }, fallbackCeiling),
+      null,
+    );
+    const proCeiling = providerCapabilityCeiling({
+      kind: "static",
+      provider: getStaticProvider("deepseek"),
+      upstreamModel: "deepseek-v4-pro",
+    });
+    assert.equal(proCeiling.supportsVision, false);
   });
 });
 

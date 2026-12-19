@@ -136,3 +136,119 @@ test('OCV5-1390: scopes are complete across coalesced bumps, revocation dominate
   assert.ok(await readSecurityEpoch() > beforeRollback)
   assert.equal(await lastScope(), undefined)
 })
+
+test('OCV5-1397: Helium public promotion promotes local+remote on selfhost, stays inert on commercial, and rolls back symmetrically', async t => {
+  if (db.skipIfUnavailable(t)) return
+  const promoVersion = '20261219063000_selfhost_antigravity_helium_public'
+  const remote = local + '-remote'
+  const rawSql = (dir: string, migration: string) =>
+    readFile(new URL('../db/' + dir + '/' + migration + '.sql', import.meta.url), 'utf8')
+  const selfhostSql = async (dir: string, migration: string) =>
+    (await rawSql(dir, migration)).replace("'openclaude_v5_selfhost'", "'" + name + "'")
+  const pricingRow = async (modelId: string) => (await query(
+    `SELECT model_id, visibility, lock_version, enabled FROM model_pricing WHERE model_id = $1`,
+    [modelId],
+  )).rows[0]
+
+  // Self-contained setup for both full-file and --test-name-pattern isolated runs:
+  // replay the historical OCV5-1385 migration (untouched) and seed the remote twin as admin.
+  await tx(async client => {
+    await client.query(await selfhostSql('migrations', version))
+  })
+  await query(
+    `UPDATE model_pricing SET visibility = 'admin' WHERE model_id = $1 AND visibility <> 'admin'`,
+    [local],
+  )
+  await query(
+    `INSERT INTO model_pricing(model_id, display_name, input_per_mtok, output_per_mtok,
+       cache_read_per_mtok, cache_write_per_mtok, multiplier, enabled, sort_order, visibility,
+       default_effort, lock_version, min_plan_code)
+     SELECT $2, 'Gemini Helium 远端', input_per_mtok, output_per_mtok,
+            cache_read_per_mtok, cache_write_per_mtok, multiplier, TRUE, sort_order, 'admin',
+            default_effort, 0, min_plan_code
+       FROM model_pricing WHERE model_id = $1
+     ON CONFLICT (model_id) DO UPDATE SET visibility = 'admin', enabled = TRUE`,
+    [local, remote],
+  )
+
+  const neonBefore = await pricingRow(neon)
+  const localBefore = await pricingRow(local)
+  const remoteBefore = await pricingRow(remote)
+  assert.equal(localBefore.visibility, 'admin')
+  assert.equal(remoteBefore.visibility, 'admin')
+
+  // Commercial / non-selfhost DB guard: unmodified SQL must be a strict no-op.
+  const epochBeforeCommercial = await readSecurityEpoch()
+  await tx(async client => {
+    await client.query(await rawSql('migrations', promoVersion))
+  })
+  assert.deepEqual(await pricingRow(local), localBefore)
+  assert.deepEqual(await pricingRow(remote), remoteBefore)
+  assert.equal(await readSecurityEpoch(), epochBeforeCommercial)
+
+  // Selfhost promotion: old migration + new migration promotes both local and remote to public.
+  const promote = await selfhostSql('migrations', promoVersion)
+  await tx(async client => {
+    await client.query(promote)
+    await client.query(
+      `INSERT INTO schema_migrations(version) VALUES ($1) ON CONFLICT (version) DO NOTHING`,
+      [promoVersion],
+    )
+  })
+  const localPublic = await pricingRow(local)
+  const remotePublic = await pricingRow(remote)
+  assert.equal(localPublic.visibility, 'public')
+  assert.equal(remotePublic.visibility, 'public')
+  assert.equal(localPublic.lock_version, localBefore.lock_version + 1)
+  assert.equal(remotePublic.lock_version, remoteBefore.lock_version + 1)
+  const epochAfterPromote = await readSecurityEpoch()
+  assert.ok(epochAfterPromote > epochBeforeCommercial, 'visibility promotion fences security epoch')
+  assert.deepEqual(await pricingRow(neon), neonBefore)
+
+  // Idempotent replay: second run touches 0 rows and keeps lock_version + security_epoch stable.
+  await tx(async client => {
+    await client.query(promote)
+  })
+  assert.deepEqual(await pricingRow(local), localPublic)
+  assert.deepEqual(await pricingRow(remote), remotePublic)
+  assert.equal(await readSecurityEpoch(), epochAfterPromote)
+
+  // Operator override guard: hidden rows are never forced back to public.
+  await query(`UPDATE model_pricing SET visibility = 'hidden' WHERE model_id = $1`, [remote])
+  await tx(async client => {
+    await client.query(promote)
+  })
+  assert.equal((await pricingRow(remote)).visibility, 'hidden')
+  await query(`UPDATE model_pricing SET visibility = 'public' WHERE model_id = $1`, [remote])
+  const remotePreRollback = await pricingRow(remote)
+
+  // Commercial rollback guard: unmodified rollback SQL leaves selfhost rows intact.
+  const rollbackRaw = await rawSql('rollbacks', promoVersion)
+  await query(rollbackRaw)
+  assert.equal((await pricingRow(local)).visibility, 'public')
+  assert.equal((await pricingRow(remote)).visibility, 'public')
+
+  // Selfhost rollback: reverts both local and remote back to admin and removes schema_migrations row.
+  await query(
+    `INSERT INTO schema_migrations(version) VALUES ($1) ON CONFLICT (version) DO NOTHING`,
+    [promoVersion],
+  )
+  const rollbackSelfhost = await selfhostSql('rollbacks', promoVersion)
+  await query(rollbackSelfhost)
+  const localReverted = await pricingRow(local)
+  const remoteReverted = await pricingRow(remote)
+  assert.equal(localReverted.visibility, 'admin')
+  assert.equal(remoteReverted.visibility, 'admin')
+  assert.equal(localReverted.lock_version, localPublic.lock_version + 1)
+  assert.equal(remoteReverted.lock_version, remotePreRollback.lock_version + 1)
+  assert.equal(
+    (await query(`SELECT 1 FROM schema_migrations WHERE version = $1`, [promoVersion])).rows.length,
+    0,
+  )
+  assert.deepEqual(await pricingRow(neon), neonBefore)
+
+  // Rollback replay is idempotent.
+  await query(rollbackSelfhost)
+  assert.deepEqual(await pricingRow(local), localReverted)
+  assert.deepEqual(await pricingRow(remote), remoteReverted)
+})
