@@ -1210,6 +1210,54 @@ describe('M-R1-1 ② — 周期 sweep 兜底:sink_staged 行按 master 三态收
       'unreachable → 不动(fail-closed 禁推断)',
     )
   })
+
+  test('OCV5-1409: bounded staged GETs preserve identity, skip live rows and isolate failures', async () => {
+    const ids = Array.from({ length: 60 }, (_, i) => 'cold-staged-' + i)
+    for (const id of ids) await seedSinkStaged(id, id, id)
+    let active = 0
+    let peak = 0
+    const queried = new Set<string>()
+    const live = new Set([ids[1]!])
+    const synthetic: string[] = []
+    await recoverTurnDispatchInboxOnBoot({
+      retryQueueHasDispatch: async () => false,
+      isDispatchLive: id => live.has(id),
+      queryMasterTapeState: async (id, attempt) => {
+        if (!ids.includes(id)) return { state: 'unreachable' }
+        if (attempt !== 1 || queried.has(id)) throw new Error('duplicate or wrong attempt')
+        queried.add(id)
+        peak = Math.max(peak, ++active)
+        try {
+          await new Promise<void>(resolve => setImmediate(resolve))
+          if (id === ids[3]) throw new Error('isolated lookup failure')
+          if (id === ids[5]) live.add(id)
+          if (id === ids[7]) return { state: 'partial' }
+          if (id === ids[8]) return { state: 'none', dispatchLeaseActive: false }
+          if (id === ids[9]) return { state: 'unreachable' }
+          if (id === ids[11]) {
+            await inboxTerminal({ userId: 'u1', sessionId: id, clientMessageId: id }, 'interrupted')
+          }
+          return { state: 'finalized', tapeStatus: id === ids[22] ? 'interrupted' : 'completed' }
+        } finally {
+          active--
+        }
+      },
+      stageSyntheticCrashedTape: async row => { synthetic.push(row.dispatchId) },
+    })
+    assert.equal(peak, 4)
+    assert.equal(active, 0, 'the boot barrier waits for all probes')
+    assert.equal(queried.size, ids.length - 1)
+    assert.equal(queried.has(ids[1]!), false)
+    assert.deepEqual(synthetic, [])
+    for (const [i, id] of ids.entries()) {
+      const row = await getTurnDispatchByLogicalKey('u1', id, id)
+      if ([1, 3, 5, 7, 8, 9].includes(i)) {
+        assert.equal(row?.state, 'sink_staged', id)
+      } else {
+        assert.equal(row?.outcome, i === 11 || i === 22 ? 'interrupted' : 'completed', id)
+      }
+    }
+  })
 })
 
 // ── M5(R3):resolveInboxTerminalAck — master ACK 落 terminal 的去重安全收口 ──────────────
