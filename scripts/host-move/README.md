@@ -121,7 +121,7 @@ the application, provision Docker workloads, or take ownership of a domain.
 2. While the source is fenced, the authorized database operator can collect
    the baseline on a **frozen** PG16 instance. PGHOST must be a canonical
    absolute local socket path, not a URL. Never run the scan on an unfenced
-   gateway: ordered hashes scan eleven whole tables. Capture the matching
+   gateway: ordered hashes scan all supported persistent relations. Capture the matching
    archive in the same write-free interval. Sequence reads, files and PG are
    not atomically frozen by this helper. Protect the baseline separately.
 3. Use the signed offline snapshot above. Include all referenced cold objects
@@ -175,14 +175,14 @@ directory and prepare a fresh root and request.
 The rehearsal passes the archive to pg_restore on stdin. A new Linux PID,
 user, mount, IPC and network namespace has only loopback, a scratch directory,
 a minimal runtime and read-only object access. No host PostgreSQL or Docker
-socket is exposed. It checks content multisets and counts for the eleven core
-tables (including per-user credits, orders, subscriptions, ledger and usage),
-public sequence definitions/last values, installed non-deleted Docker users,
+socket is exposed. [The PG16 v2 proof](DATABASE.md) checks user table
+contents across schemas and partitions, sequence state, extension versions,
+and reports the eleven core business counts separately. It checks installed non-deleted Docker users,
 invalid indexes/constraints and the bytes of every referenced CAS object.
 A disposable cluster is stopped and discarded. No fallback to an ambient DB.
 
 The resulting state 'restored' **only** describes this rehearsal. It does not
-prove full row equivalence for unlisted tables, role/ACL equivalence (restore
+prove complete schema or role/ACL equivalence (restore
 uses --no-owner --no-acl), external service continuity, actual isolation of
 a source, or permission to switch. The target is not started. A missing or
 unreadable independent proof is a blocker, never a reason to skip checks.

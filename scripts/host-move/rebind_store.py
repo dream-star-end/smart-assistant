@@ -9,7 +9,7 @@ import self_node
 from ledger_policy import RESTRICTED
 
 from snapshot import Refused, canonical, check, digest
-from database_proof import TABLES, proof_queries, read_proof
+from database_proof import locks, proof_queries, read_proof
 
 PSQL = "/usr/lib/postgresql/16/bin/psql"
 # Same pair as V3Supervisor/namingAndLocks.ts (uid | 0 is signed int32).
@@ -68,11 +68,11 @@ END $lock$;
 """
 
 
-def pg(socket, database, user, sql, *, write=False, proof=None):
+def pg(socket, database, user, sql, *, write=False, proof=None, admitted=None, gate=""):
     check(re.fullmatch(r"oc_move_[0-9a-f]{16}", database) and user in ("postgres", "restore_admin"),
           "invalid offline database")
     cmd = private_client(socket, database, user)
-    return transaction(cmd, socket, sql, write=write, proof=proof)
+    return transaction(cmd, socket, sql, write=write, proof=proof, admitted=admitted, gate=gate)
 
 
 def private_client(socket, database, user):
@@ -89,7 +89,7 @@ def private_client(socket, database, user):
             "-U", user, "-v", "ON_ERROR_STOP=1"]
 
 
-def transaction(cmd, socket, sql, *, write=False, proof=None):
+def transaction(cmd, socket, sql, *, write=False, proof=None, admitted=None, gate=""):
     header = ("BEGIN; SET LOCAL synchronous_commit=on;" if write else
               "BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY;")
     script = header + """
@@ -99,7 +99,7 @@ SET LOCAL statement_timeout='30s';
 SET LOCAL idle_in_transaction_session_timeout='10s';
 """ + sql + "\nCOMMIT;\n"
     if proof is not None:
-        fenced_commit(cmd, header, sql, proof, socket)
+        fenced_commit(cmd, header, sql, proof, socket, admitted, gate)
         return []
     proc = sp.run(cmd, input=script.encode(), env=ENV, stdout=sp.PIPE, stderr=sp.PIPE, timeout=50)
     ensure_success(proc.returncode, proc.stderr)
@@ -117,17 +117,17 @@ def ensure_success(code, err):
         check(False, "offline PostgreSQL refused operation; read status before retry")
 
 
-def fenced_commit(cmd, header, sql, proof, socket):
+def fenced_commit(cmd, header, sql, proof, socket, admitted, gate):
     # Hold the application lifecycle/table locks across the actual restored
     # row/sequence scan. Do not send the commit command until all ordered
     # fingerprints have reached Python and matched the approved readback.
     # No external RPC, Docker, or human interaction while these locks are held.
     marker = b"move-proof-complete\n"
-    names = ", ".join("public." + name for name in TABLES)
+    excluded = digest(canonical(admitted[0])) if admitted is not None else None
     prelude = (header + "SET LOCAL search_path=pg_catalog; SET LOCAL lock_timeout='2s';"
                "SET LOCAL statement_timeout='90s'; SET LOCAL idle_in_transaction_session_timeout='15s';"
-               + LOCKS + "LOCK TABLE " + names + " IN SHARE MODE;\n"
-               + proof_queries() + "SELECT 'move-proof-complete';\n")
+               + LOCKS + gate + locks() + proof_queries(admitted=excluded)
+               + "SELECT 'move-proof-complete';\n")
     # A server error may contain a long CONTEXT line. Avoid blocking both
     # pipes and never persist or forward raw diagnostics to caller logs.
     with tempfile.TemporaryFile(dir=socket) as errors, sp.Popen(
@@ -146,6 +146,19 @@ def fenced_commit(cmd, header, sql, proof, socket):
                 completed()
                 raise Refused("invalid locked PG proof") from None
             check(result["contentSha256"] == proof, "restored database content changed")
+            if admitted is not None:
+                # Only the current receipt was omitted from the original-image
+                # hash. Re-read that exact delta inside these same ledger locks.
+                grant, batch = admitted
+                proc.stdin.write((receipt_sql(grant)+"SELECT 'receipt-end';\n").encode())
+                proc.stdin.flush()
+                info = json.loads(proc.stdout.readline(65536))
+                check(info.pop("now") and info == grant["cluster"], "wrong receipt cluster")
+                row = proc.stdout.readline(16 << 20)
+                check(row.endswith(b"\n") and row.startswith(b"{"), "missing locked admission")
+                checked = validate_receipt([json.loads(row)], grant, batch)
+                check(checked["latest"] and proc.stdout.readline(64) == b"receipt-end\n",
+                      "stale or duplicate admission")
             proc.stdin.write((sql + "\nCOMMIT;\n").encode())
             proc.stdin.close()
             proc.wait(timeout=50)
@@ -284,7 +297,18 @@ BEGIN
     THEN RAISE EXCEPTION 'expired_approval'; END IF;
 END $consume$;
 """
-    pg(socket, database, user, sql, write=True, proof=approval["contentSha256"])
+    # The broader digest includes both compute_hosts and the ledger. Reject
+    # known replays and wrong endpoints explicitly before a long scan. Keep
+    # the final transaction checks as well (including quietness and expiry).
+    gate = f"""
+DO $early$
+BEGIN
+ IF EXISTS(SELECT FROM public.v5_move_batches WHERE receipt_sha256='{digest(canonical(approval))}')
+    THEN RAISE EXCEPTION 'authority_replay'; END IF;
+ IF NOT ({hosts_sql(batch)}) THEN RAISE EXCEPTION 'host_drift'; END IF;
+END $early$;
+"""
+    pg(socket, database, user, sql, write=True, proof=approval["contentSha256"], gate=gate)
 
 
 def readback(socket, database, user, approval, batch):

@@ -10,9 +10,10 @@ import time
 import unittest
 
 from inspect_source import ROLES
-from snapshot import digest, canonical
+from snapshot import digest, canonical, Refused
 from database_proof import TABLES
-from target_profile import eligible
+from rebind_fixture import LEDGER
+from target_profile import eligible, baseline as parse_baseline
 from target import advance
 from restore_lab import ENV, FLOOR, sandbox
 
@@ -55,6 +56,7 @@ def synthetic_pg(root, swap=False):
     INSERT INTO client_session_turn_tape_records(payload_encoding,visible_payload_encoding,cold_blob_ref)
         VALUES ('cold_cas','cold_cas','cas://sha256/{SHA}');
     """
+    sql += "BEGIN;"+LEDGER+"COMMIT;"
     seed = """
 set -eu
 export PATH=/usr/lib/postgresql/16/bin:/usr/bin:/bin
@@ -126,7 +128,8 @@ class RecoveryTest(unittest.TestCase):
         proof = Path(tempfile.mkdtemp(dir=self.root))
         context = proof / "ctx"
         context.write_text(json.dumps(ctx))
-        rows = dict(self.rows, users=999) if wrong_rows else self.rows
+        # Keep the total plausible to exercise the actual post-restore check.
+        rows = dict(self.rows, users=self.rows["users"]-1) if wrong_rows else self.rows
         baseline = proof / "baseline"
         b = dict(self.proof, rows=rows, checkpoint=ctx["checkpoint"])
         if wrong_hash:
@@ -247,6 +250,14 @@ class RecoveryTest(unittest.TestCase):
         self.assertEqual(result["rehearsal"]["contentSha256"], self.proof["contentSha256"])
         self.assertFalse(result["canCutover"])
         self.assertEqual({p.name for p in target.iterdir()}, {"snapshot", "state.json"})
+
+    def test_reject_impossible_counts_and_legacy_baseline_before_copy(self):
+        with self.assertRaisesRegex(Refused, "full relation proof required"):
+            parse_baseline(canonical(dict(self.proof, rows=dict(self.rows, users=999))))
+        legacy = dict(self.proof)
+        legacy.pop("scope")
+        with self.assertRaisesRegex(Refused, "wrong baseline"):
+            parse_baseline(canonical(legacy))
 
     def test_reject_different_rows_in_commercial_fixture(self):
         target, args = self.fixture(wrong_rows=True, edition="commercial")

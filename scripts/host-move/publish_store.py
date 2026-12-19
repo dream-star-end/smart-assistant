@@ -97,7 +97,8 @@ BEGIN
 END $seal$;
 GRANT SELECT ON TABLE public.v5_move_batches, public.v5_move_bindings TO oc_v5_selfhost;
 """
-    pg(Path(c["socket"]), c["database"], c["user"], sql, write=True, proof=grant["contentSha256"])
+    pg(Path(c["socket"]), c["database"], c["user"], sql, write=True,
+       proof=grant["contentSha256"], admitted=(grant, batch))
 
 
 def publish(grant, batch, expires):

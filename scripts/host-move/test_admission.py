@@ -16,11 +16,11 @@ if str(HERE) == "/code":
 from admission_proof import admitted_restore
 from proofs import pin, signed
 from rebind import admission
-from rebind_fixture import LEDGER, LEDGER_PATH
+from rebind_fixture import LEDGER_PATH
 from rebind_store import consume, prepare, readback
 from restore_lab import ENV, sandbox
 from snapshot import canonical, check
-from test_rebind import CONN, DB, USER, tool, write
+from test_rebind import CONN, DB, USER, tool
 
 
 def worker():
@@ -40,7 +40,6 @@ def worker():
     try:
         tool("createdb", DB)
         tool("pg_restore", "--exit-on-error", "--no-acl", "--no-owner", "-d", DB, "/frozen.dump")
-        write(LEDGER)
         cluster, owners = prepare(*CONN, batch)
         baseline = json.loads(Path("/baseline").read_bytes())
         approved = admission(batch, issuer, cluster, owners, baseline["contentSha256"])

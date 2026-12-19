@@ -148,8 +148,10 @@ def run_locked(args, lock):
         fresh(args, spec)
         advance(args.root, record, "restored", rehearsal=result, volumeSha256=volume_sha)
     check(record["phase"] == "restored" and record["manifestSha256"] == spec["manifestSha256"]
+          and canonical(record["rehearsal"]["scope"]) == canonical(base["scope"])
           and record["rehearsal"]["rows"] == base["rows"]
           and record["rehearsal"]["contentSha256"] == base["contentSha256"]
+          and record["rehearsal"]["dataSha256"] == base["dataSha256"]
           and record["rehearsal"]["rosterSha256"] == digest(canonical(ctx["uids"])),
           "invalid receipt")
     # Older receipts are still readable but cannot become a volume checkout

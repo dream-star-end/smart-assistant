@@ -71,9 +71,9 @@ python3 -B rebind.py status "${auth[@]}" "${pg[@]}" "${grant[@]}" > "$evidence/p
   No Docker or remote work happens in the transaction.
 - Consumption takes a serialized ledger lock, local table locks and the same
   two-int advisory keys as acquireUserLifecycleLock in the supervisor. It
-  refuses contention. The locked PG fingerprint scan covers the eleven
-  existing business tables and public sequences, not arbitrary extensions,
-  unlisted tables, ACLs, roles or external objects. Only if the fingerprint
+  refuses contention. The locked [PG16 v2 fingerprint](DATABASE.md) covers
+  persistent user tables, partitions, sequence state and extension versions,
+  not complete DDL, extension binaries, ACLs, roles or external objects. Only if the fingerprint
   matches does the client send the insertion and COMMIT. Any mismatch rolls
   back. The remaining SQL verifies the exact PG identity, historical rows,
   host states, expiry, monotonic epoch and previous consumption. A per-user
