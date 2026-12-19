@@ -292,6 +292,18 @@ export async function start(this: GatewayLifecycleHost): Promise<void> {
     )
   }
 
+  // Start the initial conditional GET before the asynchronous recovery
+  // barrier. Starting it right before the first synchronous SQLite retention
+  // pass can starve its timeout even on a healthy master. Still non-blocking.
+  // OCV5-1155 Wave 3: Non-blocking L2 runtime config client startup (container/standalone mode).
+  if (!this.deps.commercial) {
+    try {
+      this._runtimeConfigClient.start()
+    } catch (err) {
+      this.log.warn('runtime config client start failed', undefined, err)
+    }
+  }
+
   // V3 commercial: container → master sink for server-authored messages.
   // Wire only if env is configured (set by v3supervisor when spawning
   // commercial containers). Personal version + dev sandbox don't set
@@ -461,14 +473,6 @@ export async function start(this: GatewayLifecycleHost): Promise<void> {
   }).catch((err) => {
     this.log.warn('upload .tmp orphan cleanup background task failed', undefined, err)
   })
-  // OCV5-1155 Wave 3: Non-blocking L2 runtime config client startup (container/standalone mode).
-  if (!this.deps.commercial) {
-    try {
-      this._runtimeConfigClient.start()
-    } catch (err) {
-      this.log.warn('runtime config client start failed', undefined, err)
-    }
-  }
 
   try {
     startUploadRetention({
