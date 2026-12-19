@@ -11,7 +11,8 @@ Workflow:`.github/workflows/v5-ci.yml`
 使用相同的路径条件：只有明确不受影响才裁剪，路径判定失败或输出缺失时仍运行。
 调度不替代测试，仍由各 job 的 `if` 判定是否执行。互相独立的 npm 和系统依赖并行安装，
 包括浏览器的中文字体和集成 pr-2、pr-9 的独立 Redis；任一失败即阻断后续测试。Gateway 在仅复制源码和历史的临时目录安装一次依赖，再用 UID/GID 1000 测试。
-Gateway 与 commercial-unit 分别用 5、4 台独立 runner，按文件路径 C 序交替分配，
+Gateway 用 5 台独立 runner，按历史耗时从长到短分配给当前预计负载最小的一片，片内串行。
+权重只影响调度，不决定用例是否入选。commercial-unit 用 4 台独立 runner，按文件路径 C 序交替分配。
 每组需要运行时仅在全部分片成功后汇总为原 required 名（已命中同树复用除外）。本地不设分片变量仍全跑。
 同一 PR / ref 的新 push 会取消上一轮(concurrency cancel-in-progress)。
 
