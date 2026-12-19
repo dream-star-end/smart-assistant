@@ -380,6 +380,9 @@ test('install-needrestart-exclusions is idempotent and diffs before write', () =
     assert.match(first.stdout, /installed/)
     const body = readFileSync(dest, 'utf8')
     assert.match(body, /openclaude-v5-deploy-/)
+    assert.match(body, /\^oc-v5-lease-train-/)
+    assert.match(body, /\^oc-v5-drain-prepare-/)
+    assert.match(body, /\^postgresql@/)
     const second = spawnSync('bash', [installScript], {
       encoding: 'utf8',
       env: {
