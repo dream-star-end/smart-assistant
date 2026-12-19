@@ -151,9 +151,16 @@ tsum_write() { # <final:true|false> <exit-rc-or-empty>
   logf="$TSUM_DIR/$tid.log"
   cache_json="\"nodeModules\":$(tsum_json_str "$(tsum_clean "${MASTER_DEPS_MODE:-}")")"
   cache_json+=",\"frontend\":$(tsum_json_str "$(tsum_clean "${MASTER_FRONTEND_MODE:-}")")"
-  cache_json+=",\"runtimeDeps\":\"$(tsum_log_cache "$logf" 'depsCacheKey 命中' P.runtime-wait)\""
-  cache_json+=",\"runtimeCcbDist\":\"$(tsum_log_cache "$logf" 'ccbDistKey 命中' P.runtime-wait)\""
-  cache_json+=",\"runtimeRelease\":\"$(tsum_log_cache "$logf" 'release rel-[0-9a-f]+ 已存在' P.runtime-wait)\""
+  # A verified whole-runtime reuse bypasses both component lookups. Only
+  # count the builder's success line, never a candidate or a failed check.
+  local reused='^[[:space:]]*✓ runtime (release reused \(runtimeInputDigest unchanged\)|prewarm hit \(full digest reverified\)): .*/rel-[0-9a-f]{12}$'
+  if [[ "$(tsum_log_cache "$logf" "$reused" P.runtime-wait)" == hit ]]; then
+    cache_json+=',"runtimeDeps":"unknown","runtimeCcbDist":"unknown","runtimeRelease":"hit"'
+  else
+    cache_json+=",\"runtimeDeps\":\"$(tsum_log_cache "$logf" 'depsCacheKey 命中' P.runtime-wait)\""
+    cache_json+=",\"runtimeCcbDist\":\"$(tsum_log_cache "$logf" 'ccbDistKey 命中' P.runtime-wait)\""
+    cache_json+=",\"runtimeRelease\":\"$(tsum_log_cache "$logf" 'release rel-[0-9a-f]+ 已存在' P.runtime-wait)\""
+  fi
   cache_json+=",\"platformBundle\":\"$(tsum_log_cache "$logf" 'bundle rev=[0-9a-f]+ 已存在' P.platform-bundle)\""
   notes_json=""
   for i in "${!TSUM_NOTE_KEYS[@]}"; do

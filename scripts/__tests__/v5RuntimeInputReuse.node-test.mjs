@@ -195,6 +195,60 @@ test('pure frontend/master/docs commit reuses exact OC_RUNTIME_RELEASE path and 
   assert.equal(flavor.flavor, 'selfhost')
 })
 
+test('gateway test-only edits reuse the runtime, but nearby probes still invalidate it', (t) => {
+  const f = createFixture(t)
+  const commit = (label) => {
+    f.git('add', '.')
+    f.git('commit', '-qm', label)
+    return f.git('rev-parse', 'HEAD')
+  }
+  const root = 'packages/gateway/src/__tests__'
+  f.put(`${root}/helper.probe.mjs`, 'export const version = 1')
+  f.put('packages/gateway/src/keep.test.ts', 'outside the excluded directory')
+  const base = commit('probe and adjoining source')
+  f.put(`${root}/unit.test.ts`, 'unit test')
+  f.put(`${root}/fixtures/nested.test.ts`, 'nested test')
+  const tests = commit('test-only change')
+  f.put(`${root}/helper.probe.mjs`, 'export const version = 2')
+  const probe = commit('real probe change')
+
+  const result = runShell(f, `
+    build_runtime_release ${q(base)}
+    first="$BUILT_RUNTIME_RELEASE"
+    echo "OC_RUNTIME_RELEASE=$first" > "$V5_ENV"
+    build_runtime_release ${q(tests)}
+    test "$BUILT_RUNTIME_RELEASE" = "$first"
+    python3 "$SCRIPT_DIR/lib/v5-selfhost-digest.py" verify "$first" >/dev/null
+    build_runtime_release ${q(probe)}
+    test "$BUILT_RUNTIME_RELEASE" != "$first"
+    test -f "$BUILT_RUNTIME_RELEASE/packages/gateway/src/keep.test.ts"
+    test ! -e "$BUILT_RUNTIME_RELEASE/${root}/unit.test.ts"
+    test ! -e "$BUILT_RUNTIME_RELEASE/${root}/fixtures/nested.test.ts"
+    grep -q 'version = 2' "$BUILT_RUNTIME_RELEASE/${root}/helper.probe.mjs"
+  `)
+  assert.match(result.stderr, /runtime release reused \(runtimeInputDigest unchanged\)/)
+})
+
+test('train summary recognizes verified runtime reuse, not a rejected candidate', (t) => {
+  const f = createFixture(t)
+  const summarize = (line) => {
+    const result = runShell(f, `
+      source "$SCRIPT_DIR/lib/v5-selfhost-train-summary.sh"
+      OC_V5_TRAIN_SUMMARY_DIR="$T"
+      LEASE_TRAIN_ID=tr-reuse
+      printf '%s\\n' ${q(line)} > "$T/tr-reuse.log"
+      tsum_init
+      tsum_mark P.runtime-wait
+      tsum_finish 0
+      jq -r '.cache | [.runtimeRelease, .runtimeDeps, .runtimeCcbDist] | join("/")' "$T/tr-reuse.summary.json"
+    `)
+    return result.stdout.trim()
+  }
+  assert.equal(summarize('  ✓ runtime release reused (runtimeInputDigest unchanged): /r/rel-0123456789ab'), 'hit/unknown/unknown')
+  assert.equal(summarize('  ✓ runtime prewarm hit (full digest reverified): /r/rel-0123456789ab'), 'hit/unknown/unknown')
+  assert.equal(summarize('runtimeInputDigest 候选 /r/rel-0123456789ab 全量 MANIFEST 校验失败 → 跳过复用'), 'miss/miss/miss')
+})
+
 test('real runtime change, image change, capability change, and escape hatch all trigger fresh rebuild', (t) => {
   const f = createFixture(t)
   f.put('packages/gateway/src/server.ts', 'export const gatewayVersion = "v2-runtime-change"\n')
