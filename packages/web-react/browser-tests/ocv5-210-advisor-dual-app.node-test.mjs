@@ -678,9 +678,10 @@ async function fixtureIdle(page) {
 
 async function sendFixtureTurn(page, inbounds, text) {
   await page.getByPlaceholder(/和「全能助手」对话/).fill(text);
-  // The shared helper uses a trusted click without Playwright's unrelated
-  // navigation barrier; completion is established from the real frame and UI.
-  await clickSend(page);
+  // A late goal/layout update can move the button between a coordinate
+  // check and pointerdown. Keep Playwright's target interception enabled;
+  // issue one trusted click, then require the exact frame (never resend).
+  await page.getByRole("button", { name: "发送", exact: true }).click();
   const frame = await waitUntil(() => inbounds.find(f => f.content?.text === text), 20_000, "fixture did not receive the actual turn");
   await fixtureIdle(page);
   return frame;
