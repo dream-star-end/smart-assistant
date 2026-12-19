@@ -14,7 +14,15 @@ import {
   Video,
   X,
 } from 'lucide-react'
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
+import {
+  type ReactElement,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from 'react'
 
 import { StudioApiError, studioApi, studioErrorText } from '../../lib/studio/api'
 import {
@@ -110,23 +118,21 @@ function applyBlockedReason(status: StudioStatus, shotCount: number): string | n
   }
 }
 
-function latestFlowTake(takes: StudioTake[], assetId: string): StudioTake | null {
-  let best: StudioTake | null = null
+function latestFlowTakes(takes: StudioTake[]) {
+  const byAsset = new Map<string, StudioTake>()
   for (const take of takes) {
-    if (take.ownerKind !== 'bible' || take.ownerId !== assetId) continue
-    if (!best) {
-      best = take
-      continue
+    if (take.ownerKind !== 'bible') continue
+    const best = byAsset.get(take.ownerId)
+    if (
+      !best ||
+      take.version > best.version ||
+      (take.version === best.version &&
+        (Date.parse(take.createdAt) || 0) > (Date.parse(best.createdAt) || 0))
+    ) {
+      byAsset.set(take.ownerId, take)
     }
-    if (take.version !== best.version) {
-      if (take.version > best.version) best = take
-      continue
-    }
-    const curMs = Date.parse(take.createdAt) || 0
-    const bestMs = Date.parse(best.createdAt) || 0
-    if (curMs > bestMs) best = take
   }
-  return best
+  return byAsset
 }
 
 function flowFailureText(code: string | null): string {
@@ -331,7 +337,7 @@ function FlowItemCard({
   auth,
   item,
   highlighted,
-  shots,
+  shotOptions,
   shotById,
   effectiveShotId,
   applyDisabledReason,
@@ -353,7 +359,7 @@ function FlowItemCard({
   auth: AuthSession
   item: FlowItem
   highlighted: boolean
-  shots: StudioShot[]
+  shotOptions: ReactElement[]
   shotById: ReadonlyMap<string, StudioShot>
   effectiveShotId: string
   applyDisabledReason: string | null
@@ -566,15 +572,11 @@ function FlowItemCard({
                 className="sfl-shot-select"
                 aria-label="目标镜头"
                 value={effectiveShotId}
-                disabled={applyBlocked || isApplyingAny || !shots.length}
+                disabled={applyBlocked || isApplyingAny || !shotOptions.length}
                 onChange={(e) => onSelectShot(e.target.value)}
               >
                 <option value="">选择目标镜头…</option>
-                {shots.map((shot) => (
-                  <option key={shot.id} value={shot.id}>
-                    {shotLabel(shot)}
-                  </option>
-                ))}
+                {shotOptions}
               </select>
               <button
                 type="button"
@@ -589,7 +591,7 @@ function FlowItemCard({
               </button>
             </div>
 
-            {!applyBlocked && !effectiveShotId && shots.length > 0 && (
+            {!applyBlocked && !effectiveShotId && shotOptions.length > 0 && (
               <p className="sfl-hint">请先明确选择一个目标镜头后再采用。</p>
             )}
 
@@ -688,10 +690,12 @@ function FlowLibraryPanel(props: StudioFlowLibraryProps & { epoch: number }) {
   )
 
   const items = useMemo<FlowItem[]>(() => {
-    return view.assets
-      .filter(isFlowAsset)
+    const assets = view.assets.filter(isFlowAsset)
+    if (!assets.length) return []
+    const byAsset = latestFlowTakes(view.takes)
+    return assets
       .map((asset) => {
-        const take = latestFlowTake(view.takes, asset.id)
+        const take = byAsset.get(asset.id) ?? null
         const isVideo = isFlowVideoMode(asset.meta.flow.mode)
         const status: StudioTake['status'] = take
           ? take.status
@@ -711,6 +715,22 @@ function FlowLibraryPanel(props: StudioFlowLibraryProps & { epoch: number }) {
       })
   }, [view.assets, view.takes])
 
+  // Share immutable option elements, not the controlled value or the DOM of each card.
+  const hasResults = useMemo(
+    () => items.some((item) => item.status === 'succeeded' && item.blobSha),
+    [items],
+  )
+  const shotOptions = useMemo(
+    () =>
+      hasResults
+        ? shots.map((shot) => (
+            <option key={shot.id} value={shot.id}>
+              {shotLabel(shot)}
+            </option>
+          ))
+        : [],
+    [hasResults, shots],
+  )
   const imageCount = useMemo(() => items.filter((item) => !item.isVideo).length, [items])
   const videoCount = items.length - imageCount
 
@@ -835,7 +855,7 @@ function FlowLibraryPanel(props: StudioFlowLibraryProps & { epoch: number }) {
         </div>
       )}
 
-      {blockedReason && items.some((item) => item.status === 'succeeded' && item.blobSha) && (
+      {blockedReason && hasResults && (
         <output className="sfl-notice" data-testid="flow-apply-blocked">
           <CircleAlert size={15} />
           <span>{blockedReason}</span>
@@ -874,7 +894,7 @@ function FlowLibraryPanel(props: StudioFlowLibraryProps & { epoch: number }) {
                 auth={auth}
                 item={item}
                 highlighted={highlightedAssetId === item.asset.id}
-                shots={shots}
+                shotOptions={shotOptions}
                 shotById={shotById}
                 effectiveShotId={effectiveShotId}
                 applyDisabledReason={blockedReason}

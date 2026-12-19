@@ -16,7 +16,7 @@ import {
   WandSparkles,
   X,
 } from 'lucide-react'
-import { useState } from 'react'
+import { useMemo, useState } from 'react'
 import type { Tool } from '../../lib/studio/creative'
 import type { FlowDraft } from '../../lib/studio/flow'
 import type { ShotCardModel } from '../../lib/studio/model'
@@ -50,22 +50,41 @@ type Props = CanvasTools & {
   media: CanvasMedia[]
 }
 
+function resolveSelection(cards: ShotCardModel[], media: CanvasMedia[], selected: string[]) {
+  const sources: FlowDraft['sources'] = []
+  const shot = selected.length ? cards.find((c) => c.shot.id === selected[0]) : undefined
+  const item = selected.length === 1 ? media.find((m) => m.key === selected[0]) : undefined
+  if (selected.length <= 1) {
+    if (item?.kind === 'image' && item.sha) sources.push({ assetId: item.resource })
+    else if (shot?.frame?.blobSha) sources.push({ takeId: shot.frame.id })
+    return { shot, item, sources }
+  }
+  // Resolve each input once, then follow selection order (not canvas or library order).
+  const refs = new Map<string, FlowDraft['sources'][number]>()
+  for (const { shot, frame } of cards) {
+    if (frame?.blobSha) refs.set(shot.id, { takeId: frame.id })
+  }
+  for (const m of media) {
+    if (m.kind === 'image' && m.sha) refs.set(m.key, { assetId: m.resource })
+  }
+  for (const id of selected) {
+    const source = refs.get(id)
+    if (source) sources.push(source)
+  }
+  return { shot, item, sources }
+}
+
 export function StudioCanvasActions(props: Props) {
   const { flow, creative, menu, selected, cards, media, onTool, at, size, camera, close, inspect } =
     props
   const [audio, setAudio] = useState(false)
   const visual = !!flow && props.visual !== false
-  const shot = cards.find((c) => c.shot.id === selected[0])
+  const { shot, item, sources } = useMemo(
+    () => resolveSelection(cards, media, selected),
+    [cards, media, selected],
+  )
   const single = selected.length === 1
-  const item = single ? media.find((m) => m.key === selected[0]) : undefined
   const targetShotId = single ? (shot?.shot.id ?? item?.shot) : undefined
-  const sources: FlowDraft['sources'] = []
-  for (const id of selected) {
-    const frame = cards.find((c) => c.shot.id === id)?.frame
-    const image = media.find((m) => m.key === id && m.kind === 'image' && m.sha)
-    if (image) sources.push({ assetId: image.resource })
-    else if (frame?.blobSha) sources.push({ takeId: frame.id })
-  }
   function generate(mode: FlowDraft['mode']) {
     close()
     flow?.({

@@ -50,6 +50,19 @@ const pct = (value: number, total: number) => `${(100 * value) / total}%`
 const seconds = (value: number) => `${Number(value.toFixed(2))} 秒`
 const clock = (value: number) => formatTimecode(Math.floor(value)).split('.')[0]
 
+// timeline() lays clips out in order, end-exclusive except at the film's end.
+// Use the same boundary rule for a frame tick, the scrubber and a shot click.
+function clipIndexAt(clips: TimelineModel['clips'], at: number) {
+  let low = 0
+  let high = clips.length - 1
+  while (low < high) {
+    const mid = Math.floor((low + high) / 2)
+    if (clips[mid].end <= at) low = mid + 1
+    else high = mid
+  }
+  return high
+}
+
 function Peaks({ auth, take }: { auth: AuthSession; take: StudioTake }) {
   const sha = take.blobSha
   const url = useBlobUrl(auth, sha)
@@ -81,6 +94,9 @@ type TracksProps = Pick<StudioCutProps, 'auth' | 'selected' | 'view' | 'onOpenSh
   media: Map<string, StudioTake | null>
   seek: (time: number) => void
 }
+
+// Selecting a shot changes the track buttons, not the other thumbnails' media.
+const ClipThumb = memo(MediaThumb)
 
 // Keep decoded tracks and thumbnails out of the player clock's render path.
 const Tracks = memo(function Tracks({
@@ -132,7 +148,7 @@ const Tracks = memo(function Tracks({
               }}
               onDoubleClick={() => onOpenShot(shot.id)}
             >
-              <MediaThumb auth={auth} take={take} />
+              <ClipThumb auth={auth} take={take} />
               <span>{String(shot.ordinal + 1).padStart(2, '0')}</span>
               <small>{seconds(end - start)}</small>
             </button>
@@ -210,6 +226,16 @@ function Cut({
 }: StudioCutProps) {
   const model = useMemo(() => timeline(view), [view])
   const { total, clips, lines, music } = model
+  const byShot = useMemo(() => {
+    const index = new Map(
+      clips.map((clip) => [clip.shot.id, { clip, cues: [] as TimelineModel['lines'] }]),
+    )
+    for (const cue of lines) {
+      const id = cue.line.shotId
+      if (id) index.get(id)?.cues.push(cue)
+    }
+    return index
+  }, [clips, lines])
   const media = useMemo(() => new Map(cards.map((c) => [c.shot.id, c.shown])), [cards])
   const [folded, setFolded] = useState(false)
   const [muted, setMuted] = useState(false)
@@ -221,15 +247,15 @@ function Cut({
   const selection = selected.length === 1 ? selected[0] : null
   const lastSelection = useRef<string | null>(null)
   const at = Math.min(time, total)
-  const index = at === total ? clips.length - 1 : clips.findIndex((c) => c.end > at)
+  const index = clipIndexAt(clips, at)
   const clip = clips[index]
   const current = clip?.shot.id
-  const cue = lines.find((l) => l.line.shotId === current && l.start <= at && at < l.end)
+  const cue = byShot.get(current)?.cues.find((l) => l.start <= at && at < l.end)
   const pause = useCallback(() => setPlaying(false), [])
   const seek = useCallback(
     (t: number) => {
       const dest = Math.max(0, Math.min(t, total))
-      const id = (clips.find((c) => c.end > dest) ?? clips.at(-1))?.shot.id
+      const id = clips[clipIndexAt(clips, dest)]?.shot.id
       setTime(dest)
       setSeekId((i) => i + 1)
       if (id && id !== selection) {
@@ -242,7 +268,7 @@ function Cut({
   useLayoutEffect(() => {
     if (!preview) requested.current = null
     if (preview && requested.current !== preview.seq && clips.length) {
-      const target = preview.id ? clips.find((c) => c.shot.id === preview.id) : clips[0]
+      const target = preview.id ? byShot.get(preview.id)?.clip : clips[0]
       if (!target) return
       lastSelection.current = selection
       requested.current = preview.seq
@@ -253,10 +279,10 @@ function Cut({
     }
     if (selection !== lastSelection.current) {
       lastSelection.current = selection
-      const target = clips.find((c) => c.shot.id === selection)
+      const target = selection ? byShot.get(selection)?.clip : undefined
       if (target && target.shot.id !== current) seek(target.start)
     }
-  }, [preview, clips, editing, onEdit, selection, current, seek])
+  }, [preview, clips, byShot, editing, onEdit, selection, current, seek])
 
   useEffect(() => {
     if (!editing || time >= total) {
