@@ -10,8 +10,11 @@
 
 import {
   FLAG_FIN,
+  FLAG_MORE,
   MAX_HTTP_BODY,
   MAX_STREAMS_PER_TUNNEL,
+  MAX_WS_CHUNK_RAW_BYTES,
+  MAX_WS_MESSAGE_BYTES,
   MuxProtocolError,
   MuxType,
   createMuxDecoder,
@@ -38,6 +41,7 @@ export function attachMuxHttpServer({
   onHeartbeatAck,
   onGoaway,
   maxStreams = MAX_STREAMS_PER_TUNNEL,
+  maxWsMessageBytes = MAX_WS_MESSAGE_BYTES,
 }) {
   if (typeof handler !== 'function') {
     throw new Error('muxHttpServer requires handler(req) => res')
@@ -61,6 +65,8 @@ export function attachMuxHttpServer({
     } catch { /* */ }
     for (const s of streams.values()) {
       if (s.timer) clearTimeout(s.timer)
+      if (s.wsAssembly) s.wsAssembly = null
+      try { s.destroy?.() } catch { /* */ }
     }
     streams.clear()
     try { transport.close(4001, failReason.message.slice(0, 120)) } catch { /* */ }
@@ -71,13 +77,28 @@ export function attachMuxHttpServer({
     send(encodeJsonFrame(MuxType.RESET_STREAM, streamId, { code, message }))
     const s = streams.get(streamId)
     if (s?.timer) clearTimeout(s.timer)
+    if (s?.wsAssembly) s.wsAssembly = null
     streams.delete(streamId)
   }
 
   const dropStream = (streamId) => {
     const s = streams.get(streamId)
     if (s?.timer) clearTimeout(s.timer)
+    if (s?.wsAssembly) s.wsAssembly = null
     streams.delete(streamId)
+  }
+
+  const abortWsStream = (streamId, pending, resetCode, resetMsg, wsCode = 1009, wsReason = 'message_too_large') => {
+    dropStream(streamId)
+    if (pending) {
+      pending.wsAssembly = null
+      if (typeof pending.onMuxClose === 'function') {
+        try { pending.onMuxClose({ code: wsCode, reason: wsReason }) } catch { /* */ }
+      } else {
+        try { pending.destroy?.() } catch { /* */ }
+      }
+    }
+    send(encodeJsonFrame(MuxType.RESET_STREAM, streamId, { code: resetCode, message: resetMsg }))
   }
 
   async function finishHttp(streamId, pending) {
@@ -110,15 +131,12 @@ export function attachMuxHttpServer({
       dropStream(streamId)
       return
     }
+    if (closed || !streams.has(streamId)) return
     const status = Number(res?.status)
     if (!Number.isInteger(status) || status < 100 || status > 599) {
       reset(streamId, 'PROTOCOL', 'handler status required')
       return
     }
-    send(encodeJsonFrame(MuxType.HTTP_RESPONSE_START, streamId, {
-      status,
-      headers: headersToList(res.headers ?? []),
-    }))
     const outBody = res.body == null
       ? Buffer.alloc(0)
       : Buffer.isBuffer(res.body) ? res.body : Buffer.from(String(res.body), 'utf8')
@@ -126,6 +144,17 @@ export function attachMuxHttpServer({
       reset(streamId, 'BODY_TOO_LARGE', 'response body too large')
       return
     }
+    let startFrame
+    try {
+      startFrame = encodeJsonFrame(MuxType.HTTP_RESPONSE_START, streamId, {
+        status,
+        headers: headersToList(res.headers ?? []),
+      })
+    } catch (err) {
+      reset(streamId, err?.code || 'BODY_TOO_LARGE', err?.message || 'response headers too large')
+      return
+    }
+    send(startFrame)
     send(encodeFrame(MuxType.HTTP_DATA, FLAG_FIN, streamId, outBody))
     send(encodeFrame(MuxType.HTTP_END, 0, streamId, Buffer.alloc(0)))
     dropStream(streamId)
@@ -221,7 +250,9 @@ export function attachMuxHttpServer({
       return
     }
     if (frame.type === MuxType.RESET_STREAM) {
+      const s = streams.get(frame.streamId)
       dropStream(frame.streamId)
+      try { s?.destroy?.() } catch { /* */ }
       return
     }
     if (frame.type === MuxType.OPEN_WS) {
@@ -240,13 +271,45 @@ export function attachMuxHttpServer({
         const session = {
           kind: 'ws',
           path: String(obj.path ?? '/ws'),
+          wsAssembly: null,
           sendData(opcode, data) {
-            send(encodeJsonFrame(MuxType.WS_DATA, frame.streamId, {
-              opcode,
-              data: Buffer.isBuffer(data) ? data.toString('base64') : Buffer.from(String(data)).toString('base64'),
-            }))
+            if (!streams.has(frame.streamId)) return
+            const raw = Buffer.isBuffer(data)
+              ? data
+              : data instanceof Uint8Array
+                ? Buffer.from(data.buffer, data.byteOffset, data.byteLength)
+                : Buffer.from(String(data))
+            if (raw.length > maxWsMessageBytes) {
+              throw new MuxProtocolError(
+                'BODY_TOO_LARGE',
+                `ws message ${raw.length} > ${maxWsMessageBytes}`,
+                frame.streamId,
+              )
+            }
+            const op = Number(opcode) === 2 ? 2 : 1
+            if (raw.length <= MAX_WS_CHUNK_RAW_BYTES) {
+              send(encodeJsonFrame(MuxType.WS_DATA, frame.streamId, {
+                opcode: op,
+                data: raw.toString('base64'),
+              }))
+              return
+            }
+            for (let offset = 0; offset < raw.length; offset += MAX_WS_CHUNK_RAW_BYTES) {
+              const end = Math.min(offset + MAX_WS_CHUNK_RAW_BYTES, raw.length)
+              const more = end < raw.length
+              send(encodeJsonFrame(
+                MuxType.WS_DATA,
+                frame.streamId,
+                {
+                  opcode: op,
+                  data: raw.subarray(offset, end).toString('base64'),
+                },
+                more ? FLAG_MORE : 0,
+              ))
+            }
           },
           sendClose(code, reason) {
+            if (!streams.has(frame.streamId)) return
             send(encodeJsonFrame(MuxType.WS_CLOSE, frame.streamId, { code, reason }))
             dropStream(frame.streamId)
           },
@@ -285,7 +348,68 @@ export function attachMuxHttpServer({
         failClosed(err)
         return
       }
-      pending.onMuxData?.(payload)
+      const chunk = Buffer.from(typeof payload.data === 'string' ? payload.data : '', 'base64')
+      const opcode = Number(payload.opcode) === 2 ? 2 : 1
+      const more = (frame.flags & FLAG_MORE) !== 0
+      const existing = pending.wsAssembly
+
+      if (more) {
+        if (existing) {
+          if (payload.opcode !== undefined && opcode !== existing.opcode) {
+            abortWsStream(frame.streamId, pending, 'PROTOCOL', 'ws chunk opcode mismatch', 1002, 'ws_opcode_mismatch')
+            return
+          }
+          const nextBytes = existing.bytes + chunk.length
+          if (nextBytes > maxWsMessageBytes) {
+            abortWsStream(frame.streamId, pending, 'BODY_TOO_LARGE', 'ws message too large', 1009, 'message_too_large')
+            return
+          }
+          existing.chunks.push(chunk)
+          existing.bytes = nextBytes
+        } else {
+          if (chunk.length > maxWsMessageBytes) {
+            abortWsStream(frame.streamId, pending, 'BODY_TOO_LARGE', 'ws message too large', 1009, 'message_too_large')
+            return
+          }
+          pending.wsAssembly = {
+            opcode,
+            chunks: [chunk],
+            bytes: chunk.length,
+          }
+        }
+        return
+      }
+
+      if (existing) {
+        pending.wsAssembly = null
+        if (payload.opcode !== undefined && opcode !== existing.opcode) {
+          abortWsStream(frame.streamId, pending, 'PROTOCOL', 'ws chunk opcode mismatch', 1002, 'ws_opcode_mismatch')
+          return
+        }
+        const totalBytes = existing.bytes + chunk.length
+        if (totalBytes > maxWsMessageBytes) {
+          abortWsStream(frame.streamId, pending, 'BODY_TOO_LARGE', 'ws message too large', 1009, 'message_too_large')
+          return
+        }
+        existing.chunks.push(chunk)
+        const assembled = Buffer.concat(existing.chunks, totalBytes)
+        pending.onMuxData?.({
+          opcode: existing.opcode,
+          data: assembled.toString('base64'),
+          raw: assembled,
+        })
+        return
+      }
+
+      if (chunk.length > maxWsMessageBytes) {
+        abortWsStream(frame.streamId, pending, 'BODY_TOO_LARGE', 'ws message too large', 1009, 'message_too_large')
+        return
+      }
+      pending.onMuxData?.({
+        ...payload,
+        opcode,
+        raw: chunk,
+      })
       return
     }
     if (frame.type === MuxType.WS_CLOSE) {
@@ -300,9 +424,12 @@ export function attachMuxHttpServer({
       } catch {
         payload = {}
       }
-      pending.onMuxClose?.(payload)
-      pending.destroy?.()
       dropStream(frame.streamId)
+      if (typeof pending.onMuxClose === 'function') {
+        pending.onMuxClose(payload)
+      } else {
+        pending.destroy?.()
+      }
       return
     }
     reset(frame.streamId, 'PROTOCOL', `unexpected type ${frame.type}`)
@@ -325,6 +452,8 @@ export function attachMuxHttpServer({
     closed = true
     for (const s of streams.values()) {
       if (s.timer) clearTimeout(s.timer)
+      if (s.wsAssembly) s.wsAssembly = null
+      try { s.destroy?.() } catch { /* */ }
     }
     streams.clear()
   }
@@ -353,6 +482,7 @@ export function attachMuxHttpServer({
       closed = true
       for (const s of streams.values()) {
         if (s.timer) clearTimeout(s.timer)
+        if (s.wsAssembly) s.wsAssembly = null
         try { s.destroy?.() } catch { /* */ }
       }
       streams.clear()

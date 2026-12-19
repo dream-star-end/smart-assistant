@@ -8,6 +8,12 @@ import { createHash, randomBytes } from 'node:crypto'
 import https from 'node:https'
 
 const GUID = '258EAFA5-E914-47DA-95CA-C5AB0DC85B11'
+// limit-registered: desktop.tunnel.default_max_ws_frame_bytes
+export const DEFAULT_MAX_WS_FRAME_BYTES = 16 * 1024 * 1024
+// limit-registered: desktop.tunnel.close_destroy_grace_ms
+export const DEFAULT_CLOSE_DESTROY_GRACE_MS = 1_000
+// limit-registered: desktop.tunnel.rfc6455_control_payload_bytes
+const MAX_CONTROL_PAYLOAD_BYTES = 125
 
 export class WssClientError extends Error {
   constructor(code, message, extra = {}) {
@@ -56,7 +62,11 @@ export function encodeWsFrame(opcode, payload, { masked = true, fin = true } = {
   return buf
 }
 
-export function decodeWsFrames(buf) {
+export function decodeWsFrames(buf, { maxFrameBytes = DEFAULT_MAX_WS_FRAME_BYTES } = {}) {
+  const limit = Number.isFinite(maxFrameBytes) && maxFrameBytes > 0
+    ? Math.floor(maxFrameBytes)
+    : DEFAULT_MAX_WS_FRAME_BYTES
+  const bigLimit = BigInt(limit)
   const frames = []
   let offset = 0
   while (offset + 2 <= buf.length) {
@@ -74,11 +84,20 @@ export function decodeWsFrames(buf) {
     } else if (len === 127) {
       if (cursor + 8 > buf.length) break
       const big = buf.readBigUInt64BE(cursor)
-      if (big > 0xffffffffn) {
-        throw new WssClientError('WS_FRAME', 'ws payload too large')
+      if (big > bigLimit) {
+        throw new WssClientError('WS_FRAME_TOO_LARGE', `ws frame payload ${big} exceeds limit ${limit}`, {
+          closeCode: 1009,
+          reason: 'message_too_large',
+        })
       }
       len = Number(big)
       cursor += 8
+    }
+    if (len > limit) {
+      throw new WssClientError('WS_FRAME_TOO_LARGE', `ws frame payload ${len} exceeds limit ${limit}`, {
+        closeCode: 1009,
+        reason: 'message_too_large',
+      })
     }
     let maskKey = null
     if (masked) {
@@ -95,27 +114,166 @@ export function decodeWsFrames(buf) {
   return { frames, rest: offset === 0 ? buf : Buffer.from(buf.subarray(offset)) }
 }
 
+/**
+ * RFC6455 §5.4/§5.5 frame reassembler & control-frame validator.
+ * Shared by WssSocket, LoopbackWs, and TestWssConnection.
+ */
+export function createWsFrameReassembler({ maxMessageBytes = DEFAULT_MAX_WS_FRAME_BYTES } = {}) {
+  const limit = Number.isFinite(maxMessageBytes) && maxMessageBytes > 0
+    ? Math.floor(maxMessageBytes)
+    : DEFAULT_MAX_WS_FRAME_BYTES
+  let fragOpcode = null
+  let fragChunks = []
+  let fragBytes = 0
+
+  const reset = () => {
+    fragOpcode = null
+    fragChunks = []
+    fragBytes = 0
+  }
+
+  return {
+    reset,
+    push(frame) {
+      const { fin, opcode, payload } = frame
+      if (opcode >= 8) {
+        if (opcode !== 8 && opcode !== 9 && opcode !== 10) {
+          reset()
+          throw new WssClientError('WS_PROTOCOL_ERROR', `reserved control opcode ${opcode}`, {
+            closeCode: 1002,
+            reason: 'protocol_error',
+          })
+        }
+        if (!fin) {
+          reset()
+          throw new WssClientError('WS_PROTOCOL_ERROR', 'control frame must not be fragmented', {
+            closeCode: 1002,
+            reason: 'fragmented_control_frame',
+          })
+        }
+        if (payload.length > MAX_CONTROL_PAYLOAD_BYTES) {
+          reset()
+          throw new WssClientError('WS_PROTOCOL_ERROR', `control frame payload ${payload.length} > 125`, {
+            closeCode: 1002,
+            reason: 'control_frame_too_large',
+          })
+        }
+        return {
+          kind: opcode === 8 ? 'close' : opcode === 9 ? 'ping' : 'pong',
+          payload,
+        }
+      }
+
+      if (opcode === 0) {
+        if (fragOpcode === null) {
+          throw new WssClientError('WS_PROTOCOL_ERROR', 'unexpected continuation frame', {
+            closeCode: 1002,
+            reason: 'unexpected_continuation',
+          })
+        }
+        const nextBytes = fragBytes + payload.length
+        if (nextBytes > limit) {
+          reset()
+          throw new WssClientError('WS_FRAME_TOO_LARGE', `reassembled message ${nextBytes} exceeds limit ${limit}`, {
+            closeCode: 1009,
+            reason: 'message_too_large',
+          })
+        }
+        fragChunks.push(payload)
+        fragBytes = nextBytes
+        if (!fin) return null
+        const isBinary = fragOpcode === 2
+        const assembled = Buffer.concat(fragChunks, fragBytes)
+        reset()
+        return { kind: 'message', isBinary, payload: assembled }
+      }
+
+      if (opcode === 1 || opcode === 2) {
+        if (fragOpcode !== null) {
+          reset()
+          throw new WssClientError('WS_PROTOCOL_ERROR', 'data frame received before fragmented message completed', {
+            closeCode: 1002,
+            reason: 'interleaved_data_frame',
+          })
+        }
+        if (payload.length > limit) {
+          throw new WssClientError('WS_FRAME_TOO_LARGE', `message ${payload.length} exceeds limit ${limit}`, {
+            closeCode: 1009,
+            reason: 'message_too_large',
+          })
+        }
+        if (fin) {
+          return { kind: 'message', isBinary: opcode === 2, payload }
+        }
+        fragOpcode = opcode
+        fragChunks = [payload]
+        fragBytes = payload.length
+        return null
+      }
+
+      reset()
+      throw new WssClientError('WS_PROTOCOL_ERROR', `reserved data opcode ${opcode}`, {
+        closeCode: 1002,
+        reason: 'protocol_error',
+      })
+    },
+  }
+}
+
 function acceptFromKey(key) {
   return createHash('sha1').update(key + GUID).digest('base64')
 }
 
 export class WssSocket extends EventEmitter {
-  constructor(socket, leftover = Buffer.alloc(0)) {
+  constructor(
+    socket,
+    leftover = Buffer.alloc(0),
+    {
+      maxFrameBytes = DEFAULT_MAX_WS_FRAME_BYTES,
+      closeDestroyGraceMs = DEFAULT_CLOSE_DESTROY_GRACE_MS,
+    } = {},
+  ) {
     super()
     this._socket = socket
     this._buf = leftover?.length ? Buffer.from(leftover) : Buffer.alloc(0)
+    this._maxFrameBytes = maxFrameBytes
+    this._closeDestroyGraceMs = closeDestroyGraceMs
+    this._reassembler = createWsFrameReassembler({ maxMessageBytes: maxFrameBytes })
+    this._destroyTimer = null
     this._closed = false
     this.readyState = 1
     socket.on('data', (chunk) => this._onData(chunk))
     socket.on('error', (err) => this._onSocketError(err))
-    socket.on('close', () => this._onPeerClose(1006, 'socket_close'))
+    socket.on('close', () => {
+      this._clearDestroyTimer()
+      this._onPeerClose(1006, 'socket_close')
+    })
     socket.on('end', () => this._onPeerClose(1006, 'socket_end'))
+    if (this._buf.length > 0) {
+      setImmediate(() => this._drainLeftover())
+    }
+  }
+
+  _drainLeftover() {
+    if (this._closed || this._buf.length === 0) return
+    this._processBuf()
+  }
+
+  _clearDestroyTimer() {
+    if (this._destroyTimer) {
+      clearTimeout(this._destroyTimer)
+      this._destroyTimer = null
+    }
   }
 
   _onSocketError(err) {
-    if (this._closed) return
+    if (this._closed) {
+      this._clearDestroyTimer()
+      try { this._socket.destroy() } catch { /* */ }
+      return
+    }
     if (this.listenerCount('error') > 0) this.emit('error', err)
-    this._finish(1006, err?.code || err?.message || 'socket_error')
+    this._finish(1006, err?.code || err?.message || 'socket_error', { destroy: true })
   }
 
   sendText(text) {
@@ -138,18 +296,23 @@ export class WssSocket extends EventEmitter {
 
   close(code = 1000, reason = '') {
     if (this._closed) return
-    const why = Buffer.from(String(reason), 'utf8').subarray(0, 120)
+    const closeCode = Number.isInteger(code) && code >= 1000 && code <= 4999 ? code : 1000
+    const reasonText = String(reason ?? '')
+    const why = Buffer.from(reasonText, 'utf8').subarray(0, 120)
     const payload = Buffer.allocUnsafe(2 + why.length)
-    payload.writeUInt16BE(code >>> 0, 0)
+    payload.writeUInt16BE(closeCode, 0)
     why.copy(payload, 2)
     try { this._send(8, payload) } catch { /* already dead */ }
-    this._finish(code, reason)
+    this._finish(closeCode, reasonText, { destroy: false })
   }
 
   terminate() {
-    if (this._closed) return
-    this._finish(1006, 'terminated')
-    try { this._socket.destroy() } catch { /* */ }
+    this._clearDestroyTimer()
+    if (!this._closed) {
+      this._finish(1006, 'terminated', { destroy: true })
+    } else {
+      try { this._socket.destroy() } catch { /* */ }
+    }
   }
 
   _send(opcode, payload) {
@@ -159,58 +322,89 @@ export class WssSocket extends EventEmitter {
     this._socket.write(encodeWsFrame(opcode, payload, { masked: true, fin: true }))
   }
 
+  _failProtocol(err) {
+    if (this._closed) return
+    if (this.listenerCount('error') > 0) this.emit('error', err)
+    const closeCode = err?.closeCode ?? (err?.code === 'WS_FRAME_TOO_LARGE' ? 1009 : 1002)
+    const reason = err?.reason ?? (closeCode === 1009 ? 'message_too_large' : 'protocol_error')
+    this.close(closeCode, reason)
+  }
+
   _onData(chunk) {
     if (this._closed) return
     this._buf = this._buf.length === 0 ? Buffer.from(chunk) : Buffer.concat([this._buf, chunk])
+    this._processBuf()
+  }
+
+  _processBuf() {
+    if (this._closed || this._buf.length === 0) return
     let decoded
     try {
-      decoded = decodeWsFrames(this._buf)
+      decoded = decodeWsFrames(this._buf, { maxFrameBytes: this._maxFrameBytes })
     } catch (err) {
-      this.emit('error', err)
-      this.terminate()
+      this._failProtocol(err)
       return
     }
     this._buf = Buffer.from(decoded.rest)
-    for (const f of decoded.frames) this._onFrame(f)
+    for (const f of decoded.frames) {
+      if (this._closed) return
+      this._onFrame(f)
+    }
   }
 
   _onFrame(frame) {
-    if (frame.opcode === 8) {
+    let ev
+    try {
+      ev = this._reassembler.push(frame)
+    } catch (err) {
+      this._failProtocol(err)
+      return
+    }
+    if (!ev) return
+    if (ev.kind === 'close') {
       let code = 1005
       let reason = ''
-      if (frame.payload.length >= 2) {
-        code = frame.payload.readUInt16BE(0)
-        reason = frame.payload.subarray(2).toString('utf8')
+      if (ev.payload.length >= 2) {
+        code = ev.payload.readUInt16BE(0)
+        reason = ev.payload.subarray(2).toString('utf8')
       }
-      this._finish(code, reason)
-      try { this._socket.end() } catch { /* */ }
+      this._finish(code, reason, { destroy: false })
       return
     }
-    if (frame.opcode === 9) {
-      try { this._send(10, frame.payload) } catch { /* */ }
+    if (ev.kind === 'ping') {
+      try { this._send(10, ev.payload) } catch { /* */ }
       return
     }
-    if (frame.opcode === 10) return
-    if (frame.opcode === 1) {
-      this.emit('message', frame.payload, false)
-      return
-    }
-    if (frame.opcode === 2) {
-      this.emit('message', frame.payload, true)
-      return
+    if (ev.kind === 'pong') return
+    if (ev.kind === 'message') {
+      this.emit('message', ev.payload, ev.isBinary)
     }
   }
 
   _onPeerClose(code, reason) {
     if (this._closed) return
-    this._finish(code, reason)
+    this._finish(code, reason, { destroy: true })
   }
 
-  _finish(code, reason) {
+  _finish(code, reason, { destroy = true } = {}) {
     if (this._closed) return
     this._closed = true
     this.readyState = 3
-    try { this._socket.destroy() } catch { /* */ }
+    this._buf = Buffer.alloc(0)
+    this._reassembler.reset()
+    if (destroy) {
+      this._clearDestroyTimer()
+      try { this._socket.destroy() } catch { /* */ }
+    } else {
+      try { this._socket.end() } catch { /* */ }
+      if (!this._socket.destroyed) {
+        this._destroyTimer = setTimeout(() => {
+          this._destroyTimer = null
+          try { this._socket.destroy() } catch { /* */ }
+        }, this._closeDestroyGraceMs)
+        this._destroyTimer.unref?.()
+      }
+    }
     this.emit('close', code, Buffer.from(String(reason ?? ''), 'utf8'))
   }
 }
@@ -219,7 +413,14 @@ export class WssSocket extends EventEmitter {
  * Open a WSS connection. `tls` must already include rejectUnauthorized:true
  * and a real checkServerIdentity (see bootstrap.createOutboundTlsOptions).
  */
-export function connectWss({ url, tls, headers = {}, timeoutMs = 15_000 }) {
+export function connectWss({
+  url,
+  tls,
+  headers = {},
+  timeoutMs = 15_000,
+  maxFrameBytes = DEFAULT_MAX_WS_FRAME_BYTES,
+  closeDestroyGraceMs = DEFAULT_CLOSE_DESTROY_GRACE_MS,
+}) {
   const target = typeof url === 'string' ? new URL(url) : url
   if (target.protocol !== 'wss:' && target.protocol !== 'https:') {
     return Promise.reject(new WssClientError('TLS_REQUIRED', 'WSS URL required'))
@@ -278,7 +479,7 @@ export function connectWss({ url, tls, headers = {}, timeoutMs = 15_000 }) {
         return
       }
       const leftover = head?.length ? Buffer.from(head) : Buffer.alloc(0)
-      const ws = new WssSocket(socket, leftover)
+      const ws = new WssSocket(socket, leftover, { maxFrameBytes, closeDestroyGraceMs })
       done(null, ws)
     })
     req.on('response', (res) => {
@@ -315,18 +516,46 @@ export function attachWssUpgrade(req, socket, head, { onOpen }) {
 }
 
 export class TestWssConnection extends EventEmitter {
-  constructor(socket, leftover = Buffer.alloc(0)) {
+  constructor(
+    socket,
+    leftover = Buffer.alloc(0),
+    {
+      maxFrameBytes = DEFAULT_MAX_WS_FRAME_BYTES,
+      closeDestroyGraceMs = DEFAULT_CLOSE_DESTROY_GRACE_MS,
+    } = {},
+  ) {
     super()
     this._socket = socket
     this._buf = leftover.length ? leftover : Buffer.alloc(0)
+    this._maxFrameBytes = maxFrameBytes
+    this._closeDestroyGraceMs = closeDestroyGraceMs
+    this._reassembler = createWsFrameReassembler({ maxMessageBytes: maxFrameBytes })
+    this._destroyTimer = null
     this._closed = false
     socket.on('data', (chunk) => this._onData(chunk))
     socket.on('error', (err) => {
-      if (this._closed) return
+      if (this._closed) {
+        this._clearDestroyTimer()
+        try { this._socket.destroy() } catch { /* */ }
+        return
+      }
       if (this.listenerCount('error') > 0) this.emit('error', err)
       this._finish(1006, err?.code || err?.message || 'socket_error')
     })
-    socket.on('close', () => this._finish(1006, 'socket_close'))
+    socket.on('close', () => {
+      this._clearDestroyTimer()
+      this._finish(1006, 'socket_close')
+    })
+    if (this._buf.length > 0) {
+      setImmediate(() => this._processBuf())
+    }
+  }
+
+  _clearDestroyTimer() {
+    if (this._destroyTimer) {
+      clearTimeout(this._destroyTimer)
+      this._destroyTimer = null
+    }
   }
 
   sendText(text) {
@@ -337,18 +566,33 @@ export class TestWssConnection extends EventEmitter {
     this._send(2, Buffer.isBuffer(buf) ? buf : Buffer.from(buf))
   }
 
+  sendFrame(opcode, payload = Buffer.alloc(0), { fin = true } = {}) {
+    if (this._closed || this._socket.destroyed) return
+    this._socket.write(encodeWsFrame(opcode, payload, { masked: false, fin }))
+  }
+
   close(code = 1000, reason = '') {
     if (this._closed) return
-    const why = Buffer.from(String(reason), 'utf8').subarray(0, 120)
+    const closeCode = Number.isInteger(code) && code >= 1000 && code <= 4999 ? code : 1000
+    const reasonText = String(reason ?? '')
+    const why = Buffer.from(reasonText, 'utf8').subarray(0, 120)
     const payload = Buffer.allocUnsafe(2 + why.length)
-    payload.writeUInt16BE(code >>> 0, 0)
+    payload.writeUInt16BE(closeCode, 0)
     why.copy(payload, 2)
     try { this._send(8, payload) } catch { /* */ }
-    this._finish(code, reason)
+    this._finish(closeCode, reasonText)
     try { this._socket.end() } catch { /* */ }
+    if (!this._socket.destroyed) {
+      this._destroyTimer = setTimeout(() => {
+        this._destroyTimer = null
+        try { this._socket.destroy() } catch { /* */ }
+      }, this._closeDestroyGraceMs)
+      this._destroyTimer.unref?.()
+    }
   }
 
   terminate() {
+    this._clearDestroyTimer()
     this._finish(1006, 'terminated')
     try { this._socket.destroy() } catch { /* */ }
   }
@@ -361,40 +605,56 @@ export class TestWssConnection extends EventEmitter {
   _onData(chunk) {
     if (this._closed) return
     this._buf = this._buf.length === 0 ? Buffer.from(chunk) : Buffer.concat([this._buf, chunk])
+    this._processBuf()
+  }
+
+  _processBuf() {
+    if (this._closed || this._buf.length === 0) return
     let decoded
     try {
-      decoded = decodeWsFrames(this._buf)
+      decoded = decodeWsFrames(this._buf, { maxFrameBytes: this._maxFrameBytes })
     } catch (err) {
-      this.emit('error', err)
-      this.terminate()
+      if (this.listenerCount('error') > 0) this.emit('error', err)
+      this.close(err?.closeCode ?? 1002, err?.reason ?? 'protocol_error')
       return
     }
     this._buf = Buffer.from(decoded.rest)
     for (const f of decoded.frames) {
-      if (f.opcode === 8) {
+      if (this._closed) return
+      let ev
+      try {
+        ev = this._reassembler.push(f)
+      } catch (err) {
+        if (this.listenerCount('error') > 0) this.emit('error', err)
+        this.close(err?.closeCode ?? 1002, err?.reason ?? 'protocol_error')
+        return
+      }
+      if (!ev) continue
+      if (ev.kind === 'close') {
         let code = 1005
         let reason = ''
-        if (f.payload.length >= 2) {
-          code = f.payload.readUInt16BE(0)
-          reason = f.payload.subarray(2).toString('utf8')
+        if (ev.payload.length >= 2) {
+          code = ev.payload.readUInt16BE(0)
+          reason = ev.payload.subarray(2).toString('utf8')
         }
         this._finish(code, reason)
         try { this._socket.end() } catch { /* */ }
         return
       }
-      if (f.opcode === 9) {
-        try { this._send(10, f.payload) } catch { /* */ }
+      if (ev.kind === 'ping') {
+        try { this._send(10, ev.payload) } catch { /* */ }
         continue
       }
-      if (f.opcode === 10) continue
-      if (f.opcode === 1) this.emit('message', f.payload, false)
-      else if (f.opcode === 2) this.emit('message', f.payload, true)
+      if (ev.kind === 'pong') continue
+      if (ev.kind === 'message') this.emit('message', ev.payload, ev.isBinary)
     }
   }
 
   _finish(code, reason) {
     if (this._closed) return
     this._closed = true
+    this._buf = Buffer.alloc(0)
+    this._reassembler.reset()
     this.emit('close', code, Buffer.from(String(reason ?? ''), 'utf8'))
   }
 }

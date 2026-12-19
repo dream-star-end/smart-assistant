@@ -15,7 +15,7 @@ import * as defaultFs from 'node:fs/promises'
 import path from 'node:path'
 
 import { isLoopbackOAuthRedirectUri, startOAuthLoopbackServer } from './oauthLoopback.mjs'
-import { ProfileOriginRegistry, validateProfileOrigin } from './security-policy.mjs'
+import { ProfileOriginRegistry, isSafeExternalUrl, validateProfileOrigin } from './security-policy.mjs'
 
 const USER_ID_PATTERN = /^[A-Za-z0-9_-]{1,64}$/
 const STATE_PATTERN = /^nat_[0-9a-f]{32}$/
@@ -276,10 +276,63 @@ export function createSafeStorageSecureStore({
   }
 }
 
+function matchesProfileCredentialScope(
+  parsed,
+  { profileId, instanceUid, origin, excludeUserId } = {},
+) {
+  if (!parsed) return false
+  if (
+    excludeUserId !== undefined &&
+    excludeUserId !== null &&
+    String(excludeUserId).length > 0 &&
+    parsed.userId === String(excludeUserId)
+  ) {
+    return false
+  }
+  if (instanceUid) return parsed.instanceUid === instanceUid
+  if (profileId && origin) return parsed.profileId === profileId && parsed.origin === origin
+  if (profileId && !origin) return parsed.profileId === profileId
+  return false
+}
+
 /**
- * Delete all stored credentials belonging to a deleted profile. Never swallows storage errors.
+ * List stored refresh tokens matching a profile scope (used before purge so logout can revoke on
+ * the server without keeping stale entries on disk).
  */
-export async function purgeProfileCredentials(secureStore, { profileId, instanceUid, origin } = {}) {
+export async function listProfileCredentials(
+  secureStore,
+  { profileId, instanceUid, origin, excludeUserId } = {},
+) {
+  if (
+    !secureStore ||
+    typeof secureStore.keys !== 'function' ||
+    typeof secureStore.get !== 'function'
+  ) {
+    throw new TypeError('secureStore with keys() and get() required')
+  }
+  const allKeys = await secureStore.keys()
+  const entries = []
+  for (const key of allKeys) {
+    const parsed = parseSecureRefreshTokenKey(key)
+    if (!matchesProfileCredentialScope(parsed, { profileId, instanceUid, origin, excludeUserId })) {
+      continue
+    }
+    const refreshToken = await secureStore.get(key)
+    if (typeof refreshToken === 'string' && refreshToken.length > 0) {
+      entries.push({ key, ...parsed, refreshToken })
+    }
+  }
+  return entries
+}
+
+/**
+ * Delete all stored credentials belonging to a profile (optionally excluding `excludeUserId`).
+ * Never swallows storage errors.
+ */
+export async function purgeProfileCredentials(
+  secureStore,
+  { profileId, instanceUid, origin, excludeUserId } = {},
+) {
   if (!secureStore || typeof secureStore.keys !== 'function') {
     throw new TypeError('secureStore with keys() required for credential purge')
   }
@@ -287,14 +340,11 @@ export async function purgeProfileCredentials(secureStore, { profileId, instance
   let removed = 0
   for (const key of allKeys) {
     const parsed = parseSecureRefreshTokenKey(key)
-    if (!parsed) continue
-    const matchesInstance = instanceUid && parsed.instanceUid === instanceUid
-    const matchesOriginAndProfile = !instanceUid && profileId && origin && parsed.profileId === profileId && parsed.origin === origin
-    const matchesProfileOnly = !instanceUid && !origin && profileId && parsed.profileId === profileId
-    if (matchesInstance || matchesOriginAndProfile || matchesProfileOnly) {
-      await secureStore.delete(key)
-      removed += 1
+    if (!matchesProfileCredentialScope(parsed, { profileId, instanceUid, origin, excludeUserId })) {
+      continue
     }
+    await secureStore.delete(key)
+    removed += 1
   }
   return removed
 }
@@ -501,6 +551,7 @@ export function createNativeAuthController({
 
   const sessionTokens = new Map() // profileId -> { instanceUid, origin, userId, accessToken, accessExp }
   const activeLoopbacks = new Map() // state -> { profileId, instanceUid, handle }
+  const profileClearEpochs = new Map() // profileId -> number
 
   function closeLoopbackForState(state) {
     if (!state) return
@@ -515,6 +566,21 @@ export function createNativeAuthController({
       activeLoopbacks.delete(state)
       void Promise.resolve(entry.handle?.close?.()).catch(() => {})
     }
+  }
+
+  function clearProfileSession(profileId) {
+    if (typeof profileId !== 'string' || profileId.length === 0) return false
+    profileClearEpochs.set(profileId, (profileClearEpochs.get(profileId) ?? 0) + 1)
+    const hadToken = sessionTokens.delete(profileId)
+    let closedLoopbacks = 0
+    for (const [state, entry] of activeLoopbacks) {
+      if (entry.profileId === profileId) {
+        closeLoopbackForState(state)
+        closedLoopbacks += 1
+      }
+    }
+    const purgedFlows = authFlows.purgeForProfile({ profileId })
+    return hadToken || closedLoopbacks > 0 || purgedFlows > 0
   }
 
   const unsub = registry.onUnregister(({ profileId, instanceUid }) => {
@@ -678,6 +744,9 @@ export function createNativeAuthController({
       if (typeof body?.authorizeUrl !== 'string' || typeof body?.state !== 'string') {
         return { ok: false, error: 'invalid-start-response' }
       }
+      if (!isSafeExternalUrl(body.authorizeUrl, { allowMailto: false })) {
+        return { ok: false, error: 'invalid-authorize-url' }
+      }
       authFlows.begin({
         profileId,
         state: body.state,
@@ -714,6 +783,9 @@ export function createNativeAuthController({
     })
     const location = res.headers?.get?.('location') ?? res.headers?.location ?? ''
     if (!location) return { ok: false, status: res.status, error: 'missing-authorize-location' }
+    if (!isSafeExternalUrl(location, { allowMailto: false })) {
+      return { ok: false, error: 'invalid-authorize-url' }
+    }
     let authorizeUrl
     let state
     try {
@@ -746,6 +818,7 @@ export function createNativeAuthController({
 
   async function handleAuthExchange(parsed, { device } = {}) {
     closeLoopbackForState(parsed?.state)
+    const startEpoch = profileClearEpochs.get(parsed?.profileId) ?? 0
     const exchanged = await exchangeCode({
       registry,
       profileId: parsed.profileId,
@@ -761,6 +834,22 @@ export function createNativeAuthController({
     if (!exchanged.ok) {
       onAuthError?.(exchanged, parsed)
       return exchanged
+    }
+    if ((profileClearEpochs.get(parsed.profileId) ?? 0) !== startEpoch) {
+      if (exchanged.kind === 'session' && secureStore && typeof secureStore.delete === 'function') {
+        try {
+          const key = secureRefreshTokenKey(
+            parsed.profileId,
+            exchanged.userId,
+            parsed.instanceUid,
+            parsed.origin,
+          )
+          await secureStore.delete(key)
+        } catch {
+          /* ignore best-effort cleanup failure */
+        }
+      }
+      return { ok: false, error: 'session-cleared' }
     }
     if (exchanged.kind === 'link') {
       await onLinkComplete?.(exchanged, parsed)
@@ -791,6 +880,7 @@ export function createNativeAuthController({
     beginNativeOAuthLogin,
     handleAuthExchange,
     getSessionAccessToken,
+    clearProfileSession,
     closeLoopbackForState,
     activeLoopbackCount: () => activeLoopbacks.size,
     dispose() {

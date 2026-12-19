@@ -461,15 +461,21 @@ function isExactAppOriginValue(value, appOrigin) {
   )
 }
 
-export function isSafeExternalUrl(value) {
+export function isSafeExternalUrl(
+  value,
+  { allowMailto = true, allowLoopbackHttp = false } = {},
+) {
   if (typeof value !== 'string' || value.length > MAX_EXTERNAL_URL_LENGTH) return false
   const url = parseUrl(value)
   if (!url) return false
 
   if (url.protocol === 'https:') {
-    return !hasCredentials(url)
+    return !hasCredentials(url) && url.hostname.length > 0
   }
-  if (url.protocol === 'mailto:') {
+  if (allowLoopbackHttp && url.protocol === 'http:') {
+    return !hasCredentials(url) && LOOPBACK_HOSTS.has(url.hostname)
+  }
+  if (allowMailto && url.protocol === 'mailto:') {
     return (
       url.pathname.length > 0 &&
       !URL_CONTROL_CHARACTERS.test(value) &&
@@ -477,6 +483,27 @@ export function isSafeExternalUrl(value) {
     )
   }
   return false
+}
+
+/**
+ * Guarded wrapper around OS `shell.openExternal`: enforces `isSafeExternalUrl` before invoking
+ * `open`, returning `false` and invoking `onBlocked` without launching unsafe protocols.
+ */
+export function openSafeExternalUrl(
+  targetUrl,
+  {
+    open,
+    allowMailto = true,
+    allowLoopbackHttp = false,
+    onBlocked,
+  } = {},
+) {
+  if (!isSafeExternalUrl(targetUrl, { allowMailto, allowLoopbackHttp })) {
+    onBlocked?.(targetUrl)
+    return false
+  }
+  if (typeof open === 'function') open(targetUrl)
+  return true
 }
 
 function isPinnedBlobUrl(value, appOrigin = PINNED_APP_ORIGIN) {
