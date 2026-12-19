@@ -34,6 +34,15 @@
     <aside>
       <section class="panel" id="rtcPanel" hidden>
         <div class="line"><h2>视频传输</h2><button id="rtc">WebRTC 观看</button></div>
+        <div id="linkStats" hidden>
+          <dl class="telemetry">
+            <div><dt>取帧上限</dt><dd id="ceiling">—</dd></div>
+            <div><dt>浏览器解码</dt><dd id="decoded">—</dd></div>
+            <div><dt>等待核验</dt><dd id="verified">—</dd></div>
+            <div><dt>到发送端取图</dt><dd id="sent">—</dd></div>
+          </dl>
+          <p class="caption">两项耗时均从 SDK 帧入队起算，取近 3 秒均值。不能相加，不含网络和浏览器显示。</p>
+        </div>
         <p id="rtcNotice">仅观看 · 无音频 · 不使用外部中继</p>
       </section>
       <section class="panel">

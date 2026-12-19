@@ -178,18 +178,30 @@ def _unused_port():
         return sock.getsockname()[1]
 
 
+def _unclean(job,stage):
+    # Fixed, non-identifying check names only. Preserve the first failure.
+    job.clean=False
+    if not getattr(job,'cleanup_issue',None):
+        job.cleanup_issue=stage
+
+
 def _terminate(proc):
     # Only signal our still-owned process group. If the leader disappeared,
     # quarantine on any ambiguity instead of signalling a possibly reused pid.
     try:
         if proc.poll() is None:
-            _require(os.getpgid(proc.pid)==proc.pid,'avd_cleanup')
-            os.killpg(proc.pid,signal.SIGTERM)
             try:
-                proc.wait(timeout=4)
-            except subprocess.TimeoutExpired:
-                os.killpg(proc.pid,signal.SIGKILL)
-                proc.wait(timeout=3)
+                _require(os.getpgid(proc.pid)==proc.pid,'avd_cleanup')
+                os.killpg(proc.pid,signal.SIGTERM)
+                try:
+                    proc.wait(timeout=4)
+                except subprocess.TimeoutExpired:
+                    os.killpg(proc.pid,signal.SIGKILL)
+                    proc.wait(timeout=3)
+            except ProcessLookupError:
+                # EOF can end the leader between poll and getpgid/killpg.
+                # Reap that exact child; the group still has to disappear.
+                proc.wait(timeout=1)
         # A child may still be exiting when the group leader is reaped.
         # Observe briefly; never send a real signal after losing the leader.
         for _ in range(20):
@@ -270,7 +282,7 @@ class _Job:
         finally:
             proc.stdout.close()
             if proc.poll() is None and not _terminate(proc):
-                self.clean=False
+                _unclean(self,'adb_command')
 
     def wait_for(self, fn):
         while True:
@@ -457,13 +469,13 @@ class _Job:
     def close(self):
         for process in reversed(self.children):
             if not _terminate(process):
-                self.clean = False
+                _unclean(self,'adb_server_exit' if process is self.server else 'avd_exit')
         if self.children:
             try:
                 if _listeners((*self.ports,self.private,getattr(self,'sdk_port',None))):
-                    self.clean=False
+                    _unclean(self,'private_listeners')
             except (OSError,_Stop,ValueError,IndexError):
-                self.clean=False
+                _unclean(self,'private_listeners')
         return self.clean
 
 
@@ -492,12 +504,13 @@ def run_avd(slot:dict, apk:Path, app:str, timeout:int, cancel:threading.Event, w
         state,code='blocked','avd_runtime'
     if job and job.stage!='cleanup':
         checks.append(dict(id=job.stage,passed=False))
-    if job and job.children:
+    if job:
         try:
             if any(work.iterdir()):
-                clean=False
+                _unclean(job,'scratch')
         except OSError:
-            clean=False
+            _unclean(job,'scratch')
+        clean=clean and job.clean
     if not clean:
         # Preserve the first failure; dispatcher records cleanupCode separately.
         if state=='passed':
@@ -505,6 +518,8 @@ def run_avd(slot:dict, apk:Path, app:str, timeout:int, cancel:threading.Event, w
         state='blocked'
     checks.append(dict(id='cleanup',passed=clean))
     report=dict(state=state,code=code,checks=checks)
+    if not clean and job and getattr(job,'cleanup_issue',None):
+        report['cleanupIssue']=job.cleanup_issue
     if job and job.late_launch:
         report['lateLaunchVerified']=True
     if job and getattr(job,'first_frame',None):

@@ -16,6 +16,18 @@ function duration(ms: number) {
   return ms < 1000 ? ms + " 毫秒" : (ms / 1000).toFixed(1) + " 秒";
 }
 
+function streamHelp(code: string) {
+  switch (code) {
+    case "stream_focus_lost":
+      return <span className="text-muted">无法确认目标应用仍在前台，串流已停止。请核对应用状态。</span>;
+    case "stream_stalled":
+    case "sdk_stalled":
+      return <span className="text-muted">没有收到可确认的画面。请检查模拟器绘制状态与节点负载。</span>;
+    default:
+      return null;
+  }
+}
+
 function Results({ report }: { report: PoolReport }) {
   return (
     <section aria-label="云测批次结果" className="grid min-w-0 gap-3 text-meta">
@@ -33,7 +45,10 @@ function Results({ report }: { report: PoolReport }) {
         ))}
       </dl>
       {report.uncertain > 0
-        ? <strong className="text-warning-fg">清理待核实 · {report.uncertain}</strong>
+        ? <div className="grid gap-1 text-warning-fg">
+            <strong>清理待核实 · {report.uncertain}</strong>
+            <span>保持相关槽位隔离。请先人工核查进程、监听和临时目录，再按本次代际恢复。</span>
+          </div>
         : <p>没有待核实的清理项</p>}
       {report.rows.map(row => (
         <div key={row.slot} className="grid min-w-0 gap-1 border-t border-border pt-2">
@@ -53,6 +68,8 @@ function Results({ report }: { report: PoolReport }) {
             <span>{row.clean ? "无需清理或已清理" : "清理未确认"}</span>
           </div>
           {row.state !== "passed" && <code className="break-all text-caption">{row.code}</code>}
+          {row.state !== "passed" && row.kind === "Android AVD" && streamHelp(row.code)}
+          {row.cleanupHint && <span className="text-warning-fg">待核查：{row.cleanupHint}</span>}
         </div>
       ))}
     </section>

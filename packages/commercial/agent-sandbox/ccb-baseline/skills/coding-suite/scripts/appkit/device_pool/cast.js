@@ -16,11 +16,60 @@
   let rtc=null;
   const video=$("video");
   const toggle=$("rtc");
+  function clearStats(){
+    $("linkStats").hidden=true;
+    for (const id of ["ceiling","verified","sent","decoded"]) $(id).textContent="—";
+  }
+  function reportLink(s){
+    if(!rtc?.count) return;
+    $("linkStats").hidden=false;
+    const {frames,distinct}=s.source||{};
+    const detail=s.timing;
+    const ms=value=>Number.isSafeInteger(value)&&value>=0&&value<=15000?value+" ms":"—";
+    $("ceiling").textContent=Number.isInteger(s.fps) && s.fps>=4 && s.fps<=24 ? s.fps+" fps" : "单帧";
+    $("verified").textContent=ms(detail?.verificationMs);
+    $("sent").textContent=ms(detail?.toSenderMs);
+    if(Number.isSafeInteger(frames)&&Number.isSafeInteger(distinct)&&distinct>=0&&distinct<=frames&&frames<=64){
+      const rate="近 2 秒已核验 "+frames+" 帧，非重复 "+distinct+" 帧。";
+      const hint=!frames?"等待模拟器提供可核验的画面。":
+        distinct<=2?"静止画面会降帧；若应有动画，请检查模拟器绘制。":
+        detail?.verificationMs>=300?"前台核验等待较长，请检查模拟器的负载。":
+        detail?.toSenderMs>=400?"送帧有积压，可返回原图查看最新画面。":"";
+      $("rtcNotice").textContent=rate+hint;
+    }else{
+      $("rtcNotice").textContent="视频仅用于观看。操作或检查像素前请返回原图。";
+    }
+    // getStats is advisory. Never let an unsupported or slow statistics
+    // API block status, renew the video watchdog or change permissions.
+    const run=rtc;
+    if(run.measuring) return;
+    run.measuring=true;
+    void (async()=>{
+      try{
+        const stats=await run.pc.getStats();
+        if(rtc!==run) return;
+        const v=[...stats.values()].find(x=>x.type==="inbound-rtp" && x.kind==="video");
+        const t=performance.now();
+        const prev=run.sample;
+        if(!Number.isSafeInteger(v?.framesDecoded)) throw Error();
+        run.sample={n:v.framesDecoded,at:t};
+        if(prev && v.framesDecoded>=prev.n && t-prev.at>200 && t-prev.at<4000){
+          $("decoded").textContent=((v.framesDecoded-prev.n)*1000/(t-prev.at)).toFixed(1)+" fps";
+        }else{
+          $("decoded").textContent="—";
+        }
+      }catch{
+        if(rtc===run) $("decoded").textContent="—";
+      }finally{run.measuring=false;}
+    })();
+  }
   function stopVideo(message="") {
     if(!rtc)return;
     const old=rtc;
     rtc=null;
     clearInterval(old.timer);
+    clearStats();
+    after=0; // rejoin on the latest verified original, never replay the video backlog
     old.pc.close();
     if(video.srcObject)video.srcObject.getTracks().forEach(t=>t.stop());
     video.srcObject=null;
@@ -137,7 +186,7 @@
     $("control").textContent = manual ? "退出接管" : "接管操作";
     $("mode").textContent = rtc ? "视频只读" : manual ? "手动接管" : status?.state === "running" ? "AI 操作中" : "只读";
     $("mode").classList.toggle("active", manual);
-    $("guide").textContent = status && !status.control ? "此会话未授权手动操作。" :
+    $("guide").textContent = rtc ? "视频只读。触控与 AI 测试请先返回原图。" : status && !status.control ? "此会话未授权手动操作。" :
       manual ? "在画面上点按、拖动，或使用下方按键。" : "接管后可直接在画面上点按或拖动。";
     buttons.forEach(b => b.disabled = !canSend() || !!drag);
     $("run").disabled = !canRun();
@@ -162,6 +211,7 @@
   function reset(message) {
     if(rtc)stopVideo();
     status = null;
+    after = 0;
     planKey = "";
     $("plan").replaceChildren();
     $("result").textContent = "";
@@ -184,14 +234,7 @@
         !Number.isFinite(s.remaining)) throw Error();
     if (s.state === "closed") return closeView("本次会话已结束");
     status = s;
-    if(rtc && s.source){
-      const {frames,distinct}=s.source;
-      if(Number.isSafeInteger(frames)&&Number.isSafeInteger(distinct)&&distinct>=0&&distinct<=frames&&frames<=64){
-        const rate="近 2 秒已核验 "+frames+" 帧，非重复 "+distinct+" 帧。";
-        const hint=distinct<=2?"静止画面会降帧；若应有动画，请检查模拟器绘制。":"";
-        $("rtcNotice").textContent="视频只读。"+rate+hint+"操作或检查像素前请返回原图。";
-      }
-    }
+    reportLink(s);
     due = performance.now() + Math.max(0, s.remaining) * 1000;
     if (s.state === "waiting" && frame) clearView("等待模拟器重新就绪");
     if (s.busy) cancelDrag();

@@ -8,7 +8,7 @@ import shutil
 import subprocess
 import time
 
-from avd import _owns, _owns_all, _require, _terminate, _Stop, _has_content
+from avd import _owns, _owns_all, _require, _terminate, _Stop, _has_content, _unclean
 from cast_frames import Decoder,command
 
 
@@ -131,7 +131,7 @@ def capture_png(job,timeout):
     return proc.stdout[:-4]
 
 
-def pump(job,stop,publish):
+def pump(job,stop,publish,*,on_error=None):
     port,token=connect_info(job)
     binary=shutil.which('node',path='/usr/local/bin:/usr/bin:/bin')
     _require(binary,'sdk_node')
@@ -143,12 +143,12 @@ def pump(job,stop,publish):
     try:
         fps=job.live.fps
         batch=Buffer(fps or 1)
-        node.stdin.write(json.dumps(dict(port=port,token=token,fps=fps)).encode()+b'\n')
-        node.stdin.flush()
+        config=json.dumps(dict(port=port,token=token,fps=fps)).encode()+b'\n'
         target=[job.adb_bin,'-H','127.0.0.1','-P',str(job.private),'-s',job.serial]
         if fps:
             job.check_time()
-            guard=subprocess.Popen([*target,'shell','-T',guarded(job.app,True)],bufsize=0,
+            probe=guarded(job.app,True)
+            guard=subprocess.Popen([*target,'shell','-T',probe],bufsize=0,
                 env=job.env,cwd=job.home,stdin=subprocess.PIPE,stdout=subprocess.PIPE,
                 stderr=subprocess.DEVNULL,start_new_session=True,umask=0o077)
         else:
@@ -168,7 +168,10 @@ def pump(job,stop,publish):
                 # Continue draining the SDK pipe while the guard cools down.
                 now=time.monotonic()
                 if ack and now>=next_probe:
-                    _require(guard.stdin.write(b'\n')==1,'stream_focus_lost')
+                    try:
+                        _require(guard.stdin.write(b'\n')==1,'stream_focus_lost')
+                    except OSError:
+                        raise _Stop('stream_focus_lost') from None
                     next_probe=now+.08
                     ack=False
                 for key,_ in reader.select(max(0,next_probe-now) if ack else .2):
@@ -180,10 +183,15 @@ def pump(job,stop,publish):
                         ack=bool(fps)
                         _require(_owns_all((job.emu,(*job.ports,port)),
                                            (job.server,(job.private,))),'sdk_owner')
-                        for png,size in batch.confirm(time.monotonic()):
+                        if not batch.armed:
+                            # Do not subscribe or let a buffered SDK observation
+                            # cross the very first positive foreground check.
+                            node.stdin.write(config)
+                            node.stdin.flush()
+                        for png,size,arrived in batch.confirm(time.monotonic()):
                             if visible or _has_content(png):
                                 visible=True
-                                publish(png,size)
+                                publish(png,size,arrived=arrived)
                                 deadline=time.monotonic()+10
                         if not fps and not waiting:
                             node.stdin.write(b'frame\n')
@@ -194,16 +202,24 @@ def pump(job,stop,publish):
                         _require(data,'sdk_no_frame')
                         for frame in decoder.feed(data):
                             _require(fps or waiting,'sdk_sequence')
-                            batch.add(frame,time.monotonic())
+                            arrived=time.monotonic()
+                            batch.add((*frame,arrived),arrived)
                             waiting=False
+    except Exception as exc:
+        if on_error is not None:
+            on_error(exc)
+        raise
     finally:
         if guard is not None:
+            if guard.stdin is not None:
+                try:
+                    guard.stdin.close()  # EOF stops the single-flight probe loop.
+                except OSError:
+                    pass
             guard.stdout.close()
             if not _terminate(guard):
-                job.clean=False
-            if guard.stdin is not None:
-                guard.stdin.close()
+                _unclean(job,'focus_process')
         if not _terminate(node):
-            job.clean=False
+            _unclean(job,'sdk_reader')
         node.stdout.close()
         node.stdin.close()

@@ -38,6 +38,10 @@ p,label {font-size:14px;color:#566b65;margin-top:12px;overflow-wrap:anywhere}
 .keys {margin-top:16px;gap:6px}
 .keys button {flex:1;min-width:0;padding:4px 0;font-size:20px}
 .keys #back {flex:1.45;font-size:14px}
+.telemetry {display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px 14px;background:#f2f7f5;border-radius:12px;padding:14px;margin:14px 0 0}
+.telemetry dt,.caption {font-size:12px;color:#526761}
+.telemetry dd {margin:0;color:#144b40;font-size:16px;font-weight:600;font-variant-numeric:tabular-nums}
+.caption {margin:8px 0 0}
 #notice:empty,#plan:empty {display:none}
 #notice {color:#934a19}
 #progress {font-size:13px;font-weight:600;color:#216455}

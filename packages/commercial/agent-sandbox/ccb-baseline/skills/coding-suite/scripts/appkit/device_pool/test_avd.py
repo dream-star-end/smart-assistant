@@ -434,6 +434,19 @@ class AvdTest(TestCase):
         self.stop.side_effect=[False,True]
         self.assertEqual(self.run_worker(),('blocked','avd_identity',False))
 
+    def test_cleanup_diagnostic_is_separate_and_allowlisted(self):
+        from pool import checked
+        self.overrides['emu avd name']='foreign\nOK'
+        self.stop.side_effect=[False,True]
+        report,clean=avd.run_avd(self.slot,self.apk,APP,60,self.event,self.work)
+        self.assertFalse(clean)
+        self.assertEqual(report['code'],'avd_identity')
+        self.assertEqual(report['checks'][-1],dict(id='cleanup',passed=False))
+        self.assertEqual(checked(report)['cleanupIssue'],'avd_exit')
+        self.assertNotIn('cleanupIssue',checked(dict(report,cleanupIssue='/unknown/name')))
+        self.assertNotIn('cleanupIssue',checked(dict(report,checks=report['checks'][:-1])))
+        self.assertNotIn('cleanupIssue',checked(dict(report,state='failed')))
+
     def test_boot_deadline(self):
         with patch.object(avd.time,'monotonic',side_effect=[0,1,2,3,4,5,1000]):
             self.assertEqual(self.run_worker(),('blocked','timeout',True))
@@ -449,6 +462,19 @@ class EndpointTest(TestCase):
             self.assertTrue(avd._terminate(proc))
             self.assertEqual([c.args for c in probe.call_args_list],[(294,0),(294,0)])
         with patch.object(os,'killpg'), patch.object(avd.time,'sleep'):
+            self.assertFalse(avd._terminate(proc))
+
+    def test_exit_race_requires_wait_and_independent_group_probe(self):
+        proc=Mock(pid=294)
+        proc.poll.return_value=None
+        for error in (None,ProcessLookupError()):
+            with patch.object(os,'getpgid',side_effect=error,return_value=294), \
+                 patch.object(os,'killpg',side_effect=([ProcessLookupError()]*2)):
+                proc.wait.reset_mock()
+                self.assertTrue(avd._terminate(proc))
+                proc.wait.assert_called_once()
+        with patch.object(os,'getpgid',side_effect=ProcessLookupError()), \
+             patch.object(os,'killpg',side_effect=PermissionError()):
             self.assertFalse(avd._terminate(proc))
 
     def test_loopback_listeners_only(self):

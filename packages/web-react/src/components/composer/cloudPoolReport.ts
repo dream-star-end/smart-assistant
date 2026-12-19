@@ -34,8 +34,9 @@ export function poolBrief(ids: PoolTarget[], parallel: 1 | 2, goal: string, requ
       : "Android AVD 可按节点已有配置运行，不要求硬件加速。没有运行证据时不得声称使用 KVM。"),
     ids.includes("android-avd") && "不得给日常会话容器提权或透传设备，不修改宿主权限。",
     live && "仅在我授权查看画面后，使用 device_pool run --require-kvm --live-dir 指定本次私有目录。独立运行 preview 子命令，仅监听回环，走从简内置预览；禁止公开调试端口或转发 ADB。不得擅自留存画面。",
-    rtc && "查看器使用 preview --webrtc，显式切至 WebRTC 只读视频，分别报告浏览器解码帧率和实际显示帧率，静止保活不代表动画流畅度。禁止外部 STUN/TURN 或发布端口；不可达则明确显示退回原图，不把回退当作 WebRTC 成功。",
+    rtc && "查看器使用 preview --webrtc，显式切至 WebRTC 只读视频，分别报告浏览器解码帧率和实际显示帧率，内容停滞或静态保活不算动态帧。禁止外部 STUN/TURN 或发布端口；不可达则明确显示退回原图，不把回退当作 WebRTC 成功。",
     visual && "AI 视觉回归：先获取本地批准的基准图和区域、阈值、安装与采集授权。使用 checkloop/visual.py 冻结副本和基准，device_pool run --capture 在同一规格独立冷启动两次。用原始 PNG 而非视频帧比较。复现后先诊断，修复获准才在副本生成候选，重编译、验签后双次复验；不修改原工程、不放宽阈值。",
+    rtc && fast && "分别报告节点近 3 秒从 SDK 帧入队到前台核验通过、到发送端取图的平均耗时。两项起点相同，不可相加，不代表端到端延迟；无样本时标注暂无数据。",
     rtc && !fast && "已选择低负载模式，不启用 SDK 高帧率取帧。",
     live && fast && "仅在支持 SDK 取帧的授权隔离节点加 --sdk-stream --stream-fps 24。报告真实动态帧率、重复帧及阻塞，不以目标帧率冒充实测。",
     mode === "explore" && "AI 自主探索：根据目标生成绑定 APK 的 clarvy.explore/1 范围，明确按钮白名单、目标、失败标志与步数上限。先展示范围和计划摘要，获准后传 --explore --plan 与 --plan-digest，由本人在串流页启动一次。按当前控件树动态选路，禁止手动接管、敏感操作和自行扩大范围。分别报告覆盖、未达目标和阻塞。",
@@ -76,6 +77,19 @@ function hasKvmRun(checks: Map<string, boolean>, success: boolean) {
     && (checks.get(id) || index === stages.length - 1));
 }
 
+// Reports are untrusted. A cleanup hint can explain a failed check, not
+// create one, establish device ownership, or influence a future task.
+const cleanupLabels = {
+  adb_command: "ADB 命令进程",
+  adb_server_exit: "专用 ADB 服务",
+  avd_exit: "模拟器进程",
+  private_listeners: "私有监听端口",
+  focus_process: "前台核验进程",
+  sdk_reader: "SDK 取帧进程",
+  stream_reader: "串流取帧进程",
+  scratch: "临时工作目录",
+} as const;
+
 function result(value: unknown) {
   const row = object(value);
   const status = state(row.state);
@@ -95,6 +109,9 @@ function result(value: unknown) {
   if (status === "passed") ensure(row.clean && checks.size > 0 && passed === checks.size);
   if (status === "failed") ensure(passed < checks.size);
   const avd = row.kind === "android-avd";
+  const cleanupHint = avd && status === "blocked" && row.clean === false && checks.get("cleanup") === false
+    && typeof row.cleanupIssue === "string" && Object.hasOwn(cleanupLabels, row.cleanupIssue)
+    ? cleanupLabels[row.cleanupIssue as keyof typeof cleanupLabels] : undefined;
   const kvmActive = avd && hasKvmRun(checks, status === "passed");
   // Web suites may name their own cases "stream": never promote those to device evidence.
   const live = avd && liveStages.some(id => checks.has(id));
@@ -102,7 +119,7 @@ function result(value: unknown) {
   if (avd) ensure(!(checks.has("autopilot") && checks.has("exploration")));
   return {
     slot: row.slot, kind: kinds[row.kind as keyof typeof kinds], state: status, clean: row.clean,
-    kvmActive,
+    kvmActive, cleanupHint,
     stream: live ? checks.get("stream") : undefined,
     autopilot: live ? checks.get("autopilot") : undefined,
     explored: live ? checks.get("exploration") : undefined,
