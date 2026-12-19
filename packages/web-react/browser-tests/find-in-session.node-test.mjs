@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
+import { once } from "node:events";
+import { createServer } from "node:http";
 import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
@@ -396,8 +398,23 @@ async function cancelPendingWithRealInput(page, events, kind) {
   await installPendingCancelObserver(page);
   for (let attempt = 0; attempt < 4; attempt += 1) {
     // Fixture setup only. Never force-scroll or reset the pin after accepted input.
-    await page.getByTestId("find-chat-scroll").evaluate((s) => { s.scrollTop = s.scrollHeight; });
-    await page.waitForTimeout(40);
+    // mouse.wheel returns before Chromium has applied the scroll. Don't use
+    // the old bottom thumb position for either hit testing or proof of motion.
+    const scroller = page.getByTestId("find-chat-scroll");
+    const start = await scroller.evaluate(s => {
+      s.scrollTop = s.scrollHeight;
+      const r = s.getBoundingClientRect();
+      return { x: r.x + r.width / 2, y: r.y + s.clientHeight * 0.7, top: s.scrollTop };
+    });
+    await page.mouse.move(start.x, start.y);
+    await page.evaluate(() => { window.__findPendingCancelEvents = []; });
+    await page.mouse.wheel(0, -120);
+    events.wheels += 1;
+    await page.waitForFunction((top) => {
+      const s = document.querySelector("[data-testid=find-chat-scroll]");
+      const wheel = window.__findPendingCancelEvents.find(e => e.type === "wheel" && e.trusted && e.deltaY === -120);
+      return wheel && s && s.scrollTop < top && s.scrollTop + s.clientHeight < s.scrollHeight;
+    }, start.top, { timeout: 4000 });
     const point = await page.getByTestId("find-chat-scroll").evaluate((s, mode) => {
       const r = s.getBoundingClientRect();
       const style = getComputedStyle(s);
@@ -409,12 +426,12 @@ async function cancelPendingWithRealInput(page, events, kind) {
       const thumbTop = r.y + (Number.parseFloat(style.borderTopWidth) || 0)
         + (s.clientHeight - thumbHeight) * s.scrollTop / (s.scrollHeight - s.clientHeight);
       return { x: mode === "drag" ? r.right - right - gutter / 2 : r.x + r.width / 2,
-        y: mode === "drag" ? thumbTop + thumbHeight / 2 : r.y + s.clientHeight * 0.7 };
+        // Aim inside the native thumb even on tracks that reserve
+        // space for arrow buttons at the ends of the track.
+        y: mode === "drag" ? thumbTop + thumbHeight / 2 - gutter / 2 : r.y + s.clientHeight * 0.7 };
     }, kind);
     await page.mouse.move(point.x, point.y);
     await page.evaluate(() => { window.__findPendingCancelEvents = []; });
-    await page.mouse.wheel(0, -120);
-    events.wheels += 1;
     await page.keyboard.press("Enter");
     events.enters = (events.enters || 0) + 1;
     const pending = await snapshot(page);
@@ -524,7 +541,7 @@ test("OCV5-188 F4 find navigation (real MessageList, controller, production CSS)
   }
   const sources = sourceEvidence();
   t.diagnostic(`find-sources ${JSON.stringify(sources)}`);
-  let out;
+  let out, fixture;
   const bundle = await build({
     entryPoints: [join(here, "find-in-session-harness.tsx")],
     bundle: true,
@@ -555,6 +572,7 @@ test("OCV5-188 F4 find navigation (real MessageList, controller, production CSS)
       plugins: [tailwindcss()],
       build: {
         outDir: out,
+        copyPublicDir: false,
         emptyOutDir: true,
         cssCodeSplit: false,
         rollupOptions: { input: join(here, "preview-styles.ts"), output: { assetFileNames: "styles[extname]" } },
@@ -562,6 +580,23 @@ test("OCV5-188 F4 find navigation (real MessageList, controller, production CSS)
     });
     const cssFile = readdirSync(out).find((n) => n.endsWith(".css"));
     const css = readFileSync(join(out, cssFile));
+    // Send the exact built bytes once per fresh context over loopback instead
+    // of serializing the entire JS and CSS through CDP for every scenario.
+    const html = Buffer.from(`<!doctype html><meta charset="utf-8"><style>${css.toString()}
+[data-testid=find-chat-scroll]{overflow-y:scroll!important;}
+[data-testid=find-chat-scroll]::-webkit-scrollbar{width:12px;height:12px;}
+[data-testid=find-chat-scroll]::-webkit-scrollbar-thumb{background:#666;}
+</style><div id="root"></div>`);
+    fixture = createServer((req, res) => {
+      const script = req.url === "/app.js";
+      if (!script && req.url !== "/") { res.writeHead(404).end(); return; }
+      res.setHeader("Content-Type", script ? "text/javascript; charset=utf-8" : "text/html; charset=utf-8");
+      res.setHeader("Cache-Control", "no-store");
+      res.end(script ? bundle.outputFiles[0].contents : html);
+    });
+    fixture.listen(0, "127.0.0.1");
+    await once(fixture, "listening");
+    const origin = `http://127.0.0.1:${fixture.address().port}`;
     sources.styleSha256 = sha256(css);
     const browser = await chromium.launch({
       executablePath: resolveBrowserExecutable(),
@@ -582,14 +617,8 @@ test("OCV5-188 F4 find navigation (real MessageList, controller, production CSS)
         page.setDefaultTimeout(8000);
         const errors = [];
         page.on("pageerror", (error) => errors.push(error.message));
-        await page.setContent(
-          `<!doctype html><meta charset="utf-8"><style>${css.toString()}
-[data-testid=find-chat-scroll]{overflow-y:scroll!important;}
-[data-testid=find-chat-scroll]::-webkit-scrollbar{width:12px;height:12px;}
-[data-testid=find-chat-scroll]::-webkit-scrollbar-thumb{background:#666;}
-</style><div id="root"></div>`,
-        );
-        await page.addScriptTag({ content: bundle.outputFiles[0].text });
+        await page.goto(origin);
+        await page.addScriptTag({ url: origin + "/app.js" });
         await page.evaluate((s) => window.__findPage.setScene(s), scene);
         await page.getByTestId("scene").waitFor();
         await page.getByRole("textbox", { name: "在会话中查找" }).waitFor();
@@ -872,11 +901,12 @@ test("OCV5-188 F4 find navigation (real MessageList, controller, production CSS)
           const afterDrag = await snapshot(page);
           afterDrag.pageErrors = errors.length;
           record(rows, "scrollbar-drag-cancel", { findPin: "", visible: false }, afterDrag, { ...events, input: dragInput, topBeforeInput: pending2.scrollTop },
-            afterDrag.findPin === "" && !(afterDrag.key === "m250" && afterDrag.visible) && afterDrag.scrollTop !== pending2.scrollTop,
+            afterDrag.findPin === "" && !(afterDrag.key === "m250" && afterDrag.visible) && afterDrag.scrollTop < Math.min(pending2.scrollTop, dragInput.scrollTop),
             `drag pin=${afterDrag.findPin} key=${afterDrag.key} visible=${afterDrag.visible}`);
           assert.equal(afterDrag.findPin, "");
           assert.notEqual(afterDrag.key === "m250" && afterDrag.visible, true);
           assert.notEqual(afterDrag.scrollTop, pending2.scrollTop);
+          assert.ok(afterDrag.scrollTop < dragInput.scrollTop, "the native thumb must actually move upward from pointerdown");
           assert.equal(afterDrag.sessionId, sessionBefore);
           assert.deepEqual(errors, []);
         } finally {
@@ -1304,6 +1334,7 @@ test("OCV5-188 F4 find navigation (real MessageList, controller, production CSS)
       }
     }
   } finally {
+    if (fixture?.listening) await new Promise((done) => fixture.close(done));
     if (out) rmSync(out, { recursive: true, force: true });
   }
 });
