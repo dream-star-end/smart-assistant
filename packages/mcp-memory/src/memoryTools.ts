@@ -57,6 +57,14 @@ import {
   type CoreMemorySemanticOptions,
   rankCoreMemorySemantically,
 } from './coreMemorySemantic.js'
+import {
+  MarkdownHybridIndex,
+  type MarkdownHybridIndexOptions,
+  type MarkdownSearchHit,
+  type MarkdownSearchResult,
+  type MarkdownSourceDocument,
+  selectHybridSemanticFiles,
+} from './markdownHybridIndex.js'
 
 export interface MemoryToolResult {
   content: Array<{ type: 'text'; text: string }>
@@ -387,6 +395,44 @@ export async function hasStrongCoreMemoryHit(args: {
   return top ? { hit: true, path: top.path, label: top.label } : { hit: false }
 }
 
+async function runMarkdownHybridQuery(
+  scope: string,
+  documents: readonly MarkdownSourceDocument[],
+  query: string,
+  opts: {
+    limit: number
+    enableVectors: boolean
+    hybridIndexOptions?: MarkdownHybridIndexOptions
+  },
+): Promise<MarkdownSearchResult | null> {
+  let index: MarkdownHybridIndex | null = null
+  try {
+    index = new MarkdownHybridIndex(opts.hybridIndexOptions)
+    const { search } = await index.syncAndSearch(scope, documents, query, {
+      limit: opts.limit,
+      enableVectors: opts.enableVectors,
+      groupByFile: true,
+    })
+    return search
+  } catch {
+    return null
+  } finally {
+    index?.close()
+  }
+}
+
+function applyHybridHeadingExcerpts(hits: CoreHit[], hybridResult: MarkdownSearchResult | null): void {
+  if (!hybridResult || hybridResult.hits.length === 0) return
+  const byPath = new Map(hybridResult.hits.map((h) => [h.path, h]))
+  for (const hit of hits) {
+    const matched = byPath.get(hit.path)
+    if (!matched) continue
+    if (matched.headingPath || matched.startOffset > 0) {
+      hit.snippet = matched.excerpt
+    }
+  }
+}
+
 export async function handleCoreSearch(args: {
   agentId: string
   query: string
@@ -396,6 +442,8 @@ export async function handleCoreSearch(args: {
   today?: string
   /** Test seam for the authenticated master relay; omitted by the CLI. */
   semanticOptions?: CoreMemorySemanticOptions
+  /** Optional local qmd-lite hybrid index config/test seam (dbPath, embedder, modelDir). */
+  hybridIndexOptions?: MarkdownHybridIndexOptions
   /** Test seam: exercise weak lexical fallback archived supplement path directly. */
   _forceWeakLexicalFallback?: boolean
 }): Promise<MemoryToolResult> {
@@ -417,9 +465,37 @@ export async function handleCoreSearch(args: {
       today: args.today,
     })
 
+  const explicitMasterRelay = Boolean(
+    args.semanticOptions?.baseUrl?.trim() && args.semanticOptions?.token?.trim(),
+  )
+  const wantLocalHybridVectors = strongLexicalHits.length === 0 && !explicitMasterRelay
+  const hybridResult = await runMarkdownHybridQuery(
+    `core:${args.agentId}`,
+    documents,
+    query,
+    {
+      limit: Math.max(offset + limit, 20),
+      enableVectors: wantLocalHybridVectors,
+      hybridIndexOptions: args.hybridIndexOptions,
+    },
+  )
+
+  applyHybridHeadingExcerpts(strongLexicalHits, hybridResult)
+  applyHybridHeadingExcerpts(lexicalHits, hybridResult)
+
+  // Local qmd-lite persistent SQLite + sqlite-vec RRF path (zero API cost, full-file heading chunks).
+  const usedLocalQmdVector = Boolean(wantLocalHybridVectors && hybridResult?.vectorEnabled)
+  let localQmdHits: MarkdownSearchHit[] | null = null
+  if (usedLocalQmdVector && hybridResult) {
+    const admitted = selectHybridSemanticFiles(query, hybridResult.hits, hybridResult.modelId)
+    const admittedPaths = new Set(admitted.map((h) => h.path))
+    localQmdHits = hybridResult.hits.filter((h) => admittedPaths.has(h.path))
+  }
+
   // 词法强命中时语义不会改善结果，只作为失手时的 fallback，避免无谓的 embedding 往返。
+  // 当本地 qmd-lite 向量索引已完成本次语义检索时，不再冷调远端 API。
   const semanticFiles =
-    strongLexicalHits.length === 0
+    strongLexicalHits.length === 0 && !usedLocalQmdVector
       ? await rankCoreMemorySemantically(query, documents, args.semanticOptions)
       : null
   // Admit by half-coverage (or whole-query phrase). If nothing clears that bar,
@@ -427,7 +503,16 @@ export async function handleCoreSearch(args: {
   // otherwise return No match rather than "maybe unrelated" junk.
   let weakLexicalFallback = false
   let hits: CoreHit[]
-  if (semanticFiles === null) {
+  if (localQmdHits !== null) {
+    hits = localQmdHits.map((hit) => ({
+      score: hit.score,
+      path: hit.path,
+      label: hit.label,
+      size: hit.size,
+      snippet: hit.excerpt,
+      matchedCharacters: 0,
+    }))
+  } else if (semanticFiles === null) {
     if (strongLexicalHits.length > 0) {
       hits = strongLexicalHits
       if (args._forceWeakLexicalFallback) weakLexicalFallback = true
@@ -470,7 +555,13 @@ export async function handleCoreSearch(args: {
     })
   }
   const page = hits.slice(offset, offset + limit)
-  const retrievalMode = semanticFiles === null ? 'lexical' : 'semantic'
+  const retrievalMode: 'lexical' | 'semantic' | 'hybrid' = usedLocalQmdVector
+    ? hybridResult && hybridResult.bm25Count > 0
+      ? 'hybrid'
+      : 'semantic'
+    : semanticFiles === null
+      ? 'lexical'
+      : 'semantic'
   if (hits.length === 0) {
     const archivedHits = await searchArchivedMemories(paths.agentDir(args.agentId), query, 3).catch(
       () => [],
@@ -549,6 +640,8 @@ export async function handleProjectSearch(args: {
   limit?: number
   offset?: number
   today?: string
+  /** Optional local qmd-lite hybrid index config/test seam (dbPath, embedder, modelDir). */
+  hybridIndexOptions?: MarkdownHybridIndexOptions
 }): Promise<MemoryToolResult> {
   const projectId = (args.projectId || process.env.OPENCLAUDE_PROJECT_ID || '').trim().toLowerCase()
   if (!projectId) return toolError('project-search requires --project or OPENCLAUDE_PROJECT_ID')
@@ -556,33 +649,108 @@ export async function handleProjectSearch(args: {
   if (!query) return toolError('project-search requires a non-empty query string')
   const limit = args.limit ?? 5
   const offset = args.offset ?? 0
+  if (!Number.isInteger(limit) || limit < 1 || limit > 20)
+    return toolError('project-search --limit must be an integer from 1 to 20')
+  if (!Number.isInteger(offset) || offset < 0)
+    return toolError('project-search --offset must be a non-negative integer')
   try {
     const Database = (await import('better-sqlite3')).default
     const db = new Database(paths.taskboardDb, { readonly: true, fileMustExist: true, timeout: 5000 })
     try {
       const ledger = new ProjectMemoryLedger(db)
       const dir = new ProjectMemoryDir(projectId)
-      const hits: Array<{ score: number; path: string; label: string; size: number; snippet: string }> = []
+      const verifiedDocs: MarkdownSourceDocument[] = []
       for (const row of ledger.listOfficial(projectId)) {
+        // Security invariant: every project memory file MUST pass taskboard.db SHA-256 verification.
         const read = await dir.readOfficial(row.slug, row.contentSha256)
-        if (!read) continue
-        if (!isStrongOrWeak(query, read.content)) continue
-        const excerpt = read.content.slice(0, 400).replace(/\s+/g, ' ').trim()
-        hits.push({
-          score: 1,
+        if (!read || !read.content.trim() || !scanMemoryContent(read.content).ok) continue
+        verifiedDocs.push({
           path: dir.officialFile(row.slug),
           label: `${read.name} (scope:project)`,
-          size: read.content.length,
-          snippet: excerpt,
+          content: read.content,
+          size: Buffer.byteLength(read.content),
+          contentSha256: row.contentSha256,
         })
       }
+
+      const hybridResult = await runMarkdownHybridQuery(
+        `project:${projectId}`,
+        verifiedDocs,
+        query,
+        {
+          limit: Math.max(offset + limit, 20),
+          enableVectors: true,
+          hybridIndexOptions: args.hybridIndexOptions,
+        },
+      )
+
+      const hits: Array<{ score: number; path: string; label: string; size: number; snippet: string }> = []
+      if (hybridResult && hybridResult.hits.length > 0) {
+        const vecOnlyCandidates = hybridResult.hits.filter(
+          (h) => h.bm25Rank === null && h.vecRank !== null,
+        )
+        const admittedVecOnly = new Set(
+          selectHybridSemanticFiles(query, vecOnlyCandidates, hybridResult.modelId).map(
+            (h) => h.path,
+          ),
+        )
+        for (const h of hybridResult.hits) {
+          if (h.bm25Rank === null && !admittedVecOnly.has(h.path)) continue
+          hits.push({
+            score: h.score,
+            path: h.path,
+            label: h.label,
+            size: h.size,
+            snippet: h.excerpt,
+          })
+        }
+      }
+
+      // Substring safety fallback for symbol/punctuation-only queries FTS5 strips.
+      if (hits.length === 0) {
+        for (const doc of verifiedDocs) {
+          if (!isStrongOrWeak(query, doc.content)) continue
+          const q = query.normalize('NFKC').toLocaleLowerCase()
+          const at = doc.content.normalize('NFKC').toLocaleLowerCase().indexOf(q)
+          const from = Math.max(0, at - 140)
+          const excerpt = doc.content.slice(from, from + 500).replace(/\s+/g, ' ').trim()
+          hits.push({
+            score: 1 / 61,
+            path: doc.path,
+            label: doc.label,
+            size: doc.size ?? Buffer.byteLength(doc.content),
+            snippet: `${from > 0 ? '…' : ''}${excerpt}${from + 500 < doc.content.length ? '…' : ''}`,
+          })
+        }
+      }
+
+      hits.sort((a, b) => b.score - a.score || a.path.localeCompare(b.path))
+      const retrievalMode: 'hybrid' | 'semantic' | 'bm25' | 'lexical' = hybridResult
+        ? hybridResult.mode === 'hybrid'
+          ? 'hybrid'
+          : hybridResult.mode === 'vector'
+            ? 'semantic'
+            : 'bm25'
+        : 'lexical'
+
       const page = hits.slice(offset, offset + limit)
       if (hits.length === 0) {
         return toolOk(`No safe project memories match "${query}".`, {
           outcome: 'no_match',
-          retrievalMode: 'lexical',
+          retrievalMode,
           resultCount: 0,
         })
+      }
+      if (!page.length) {
+        return toolOk(
+          `Found ${hits.length} safe project matches for "${query}", but offset ${offset} is past the last result.`,
+          {
+            outcome: 'hit',
+            retrievalMode,
+            resultCount: hits.length,
+            topMatchKey: hits[0]?.path,
+          },
+        )
       }
       const lines = [
         `Found ${hits.length} safe project matches for "${query}". Showing ${offset + 1}-${offset + page.length}:`,
@@ -596,7 +764,7 @@ export async function handleProjectSearch(args: {
       })
       return toolOk(lines.join('\n'), {
         outcome: 'hit',
-        retrievalMode: 'lexical',
+        retrievalMode,
         resultCount: hits.length,
         topMatchKey: hits[0]?.path,
       })

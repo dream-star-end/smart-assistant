@@ -25,14 +25,18 @@ if [ -x "$ESBUILD" ]; then
     --target=node22 \
     --outfile="$OUT" \
     --external:better-sqlite3 \
-    --external:sqlite-vec
+    --external:sqlite-vec \
+    --external:@huggingface/transformers \
+    --external:onnxruntime-node
 elif command -v bun >/dev/null 2>&1; then
   bun build "$ENTRY" \
     --target=node \
     --format=cjs \
     --outfile="$OUT" \
     --external better-sqlite3 \
-    --external sqlite-vec
+    --external sqlite-vec \
+    --external @huggingface/transformers \
+    --external onnxruntime-node
 else
   echo "build-oc-memory-cli: need esbuild (repo node_modules) or bun" >&2
   exit 1
