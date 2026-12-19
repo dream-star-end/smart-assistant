@@ -4200,27 +4200,52 @@ rl.once('line', () => {
         workspaceCwd: r12Ws,
       })
       const locSteer = rtSteer.locationFor(r12SteerKey)
+      // The public call returns after scheduling, not after the worker posts its
+      // reply. Observe the real loop without advancing the roster or board cursor.
+      const waitForWorker = async () => {
+        const worker = rtSteer['sessions'].get(r12SteerKey)?.workers.get('w-evict')
+        assert.ok(worker, 'R12-B4: missing worker')
+        let guard: ReturnType<typeof setTimeout> | undefined
+        try {
+          await Promise.race([
+            worker.runPromise,
+            new Promise<never>((_, reject) => {
+              guard = setTimeout(() => reject(new Error('R12-B4: worker did not settle')), 3_000)
+            }),
+          ])
+        } finally {
+          clearTimeout(guard)
+        }
+        assert.equal(worker.running, false)
+        assert.equal(worker.pendingWake, false)
+      }
       await rtSteer.handleToolCall({
         sessionKey: r12SteerKey,
         callerMember: 'coordinator',
         tool: 'swarm',
         args: { action: 'add', name: 'w-evict', brief: 'initial brief' },
       })
-      await new Promise((r) => setTimeout(r, 80))
+      await waitForWorker()
       const wakesBeforeSteer = steerWorkerWakes
+      assert.equal(wakesBeforeSteer, 1, 'R12-B4: initial brief must wake the worker once')
 
       const steerKey = 'steer-r12-evict-across-2048-boundary'
       const firstSteer = await rtSteer.executeOperatorSteer(r12SteerKey, 'w-evict', 'check invariants', 'main', steerKey)
       const originalSeq = firstSteer.seq
-      await new Promise((r) => setTimeout(r, 80))
+      await waitForWorker()
       assert.equal(steerWorkerWakes, wakesBeforeSteer + 1)
 
-      // Append 2,055 filler posts directly via `appendBoardLineNoSymlink` + cache sync so `firstSteer` is evicted from the 2,048-post cache!
+      // Start after the worker reply, not the steer: the reply already owns originalSeq + 1.
+      const boardPath = path.join(locSteer.swarmDir, 'board.jsonl')
+      const lastLine = readFileSync(boardPath, 'utf8').trimEnd().split('\n').at(-1)!
+      const reply = JSON.parse(lastLine) as { seq: number; agent: string }
+      assert.equal(reply.agent, 'w-evict')
+      assert.equal(reply.seq, originalSeq + 1)
       const fillerLines: string[] = []
       for (let i = 1; i <= 2_055; i += 1) {
         fillerLines.push(
           JSON.stringify({
-            seq: originalSeq + i,
+            seq: reply.seq + i,
             agent: 'coordinator',
             channel: 'main',
             text: `filler-${i}`,
@@ -4228,14 +4253,15 @@ rl.once('line', () => {
           }),
         )
       }
-      appendFileSync(path.join(locSteer.swarmDir, 'board.jsonl'), `${fillerLines.join('\n')}\n`, 'utf8')
-      const boardBeforeRetry = readFileSync(path.join(locSteer.swarmDir, 'board.jsonl'), 'utf8')
+      appendFileSync(boardPath, `${fillerLines.join('\n')}\n`, 'utf8')
+      const boardBeforeRetry = readFileSync(boardPath, 'utf8')
 
       const retrySteer = await rtSteer.executeOperatorSteer(r12SteerKey, 'w-evict', 'check invariants', 'main', steerKey)
       await new Promise((r) => setTimeout(r, 60))
+      await waitForWorker()
       assert.equal(retrySteer.seq, originalSeq, 'R12-B4: retry after >2048 posts MUST return original seq')
       assert.equal(
-        readFileSync(path.join(locSteer.swarmDir, 'board.jsonl'), 'utf8'),
+        readFileSync(boardPath, 'utf8'),
         boardBeforeRetry,
         'R12-B4: board.jsonl MUST NOT append duplicate steer record after cache eviction',
       )

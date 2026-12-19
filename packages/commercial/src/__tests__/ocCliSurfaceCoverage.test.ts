@@ -74,7 +74,9 @@ function run(
 }
 
 function runTs(entry: string, args: string[], env: NodeJS.ProcessEnv = {}): Promise<RunResult> {
-  return run(process.execPath, [TSX, join(REPO_ROOT, entry), ...args], { env })
+  // A fresh process per probe, but no extra tsx CLI parent. The skill-list
+  // smoke below still runs the CLI itself; wrapper argv is checked separately.
+  return run(process.execPath, ['--import', 'tsx', join(REPO_ROOT, entry), ...args], { env })
 }
 
 function isolatedEnv(): { env: NodeJS.ProcessEnv; cleanup: () => void } {
@@ -96,6 +98,7 @@ function tsFailureProbe(entry: string, args: string[], expected: RegExp): Probe 
     const iso = isolatedEnv()
     try {
       const result = await runTs(entry, args, iso.env)
+      assert.notEqual(result.code, null, `${entry} terminated by signal`)
       assert.notEqual(result.code, 0, `${entry} ${args.join(' ')} unexpectedly succeeded`)
       assert.match(result.stderr, expected)
     } finally {
