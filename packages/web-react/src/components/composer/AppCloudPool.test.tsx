@@ -307,3 +307,47 @@ test("仅在双次检查一致且更换候选后展示视觉修复通过", async
   await screen.findByRole("alert");
   expect(screen.queryByText("视觉修复复验通过")).toBeNull();
 });
+
+test("WebRTC 只读草稿区分实显、解码和节点耗时，低负载模式不要求 SDK 指标", () => {
+  const video = poolBrief(["android-avd"], 1, "", true, "watch", true, true);
+  for (const text of ["浏览器解码帧率", "实际显示帧率", "静态保活不算动态帧", "SDK 帧入队", "前台核验通过",
+    "发送端取图", "不可相加", "不代表端到端延迟", "暂无数据"]) {
+    expect(video).toContain(text);
+  }
+  expect(video).not.toMatch(/--capture|--allow-control|--plan|--explore/);
+  expect(poolBrief(["android-avd"], 1, "", true, "watch", false, true)).not.toContain("发送端取图");
+  expect(poolBrief(["android-avd"], 1, "", true, "watch", true, false)).not.toContain("发送端取图");
+});
+
+const interrupted = {
+  ...cast("stream", "interaction"), state: "blocked", code: "stream_focus_lost", clean: false,
+  cleanupIssue: "focus_process",
+  checks: cast("stream", "interaction").checks.map(c => ({ ...c, passed: !["interaction", "cleanup"].includes(c.id) })),
+};
+const interruptedReport = { ...liveReport, state: "blocked", results: [interrupted] };
+
+test("已串流后失焦且清理未确认，分开提示，不触发自动重试或申请权限", async () => {
+  const draft = vi.fn();
+  render(<AppCloudPool onDraft={draft} onClose={vi.fn()} />);
+  chooseFile(interruptedReport);
+  await screen.findByText(/无法确认目标应用仍在前台/);
+  expect(screen.getByText("串流首帧已核实")).toBeVisible();
+  expect(screen.getByText("会话异常结束")).toBeVisible();
+  expect(screen.getByText("待核查：前台核验进程")).toBeVisible();
+  expect(screen.getByText(/人工核查/)).toBeVisible();
+  expect(draft).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByText("生成云测任务"));
+  expect(draft.mock.calls[0][0]).not.toMatch(/前台核验进程|focus_process|stream_focus_lost/);
+});
+
+test("仅模拟器阻塞且明确未清理时显示白名单提示，未知内容不进入解析结果", () => {
+  const report = (change: Record<string, unknown>) => read({ ...interruptedReport,
+    state: change.state ?? interrupted.state, results: [{ ...interrupted, ...change }] });
+  expect(report({ cleanupIssue: "sdk_reader" }).rows[0].cleanupHint).toBe("SDK 取帧进程");
+  for (const change of [
+    { clean: true }, { state: "failed" }, { kind: "web" }, { checks: [] },
+    { checks: cast("stream", "interaction").checks },
+    { cleanupIssue: "constructor" }, { cleanupIssue: ["private_listeners"] },
+  ]) expect(report(change).rows[0].cleanupHint).toBeUndefined();
+  expect(JSON.stringify(report({ cleanupIssue: "foreign-value" }))).not.toContain("foreign-value");
+});

@@ -177,3 +177,47 @@ class Delivery(unittest.TestCase):
         self.assertEqual(post({'X-Cast-Source':'bad'},dict(after=0)),403)
         self.assertEqual(post({'X-Cast-Source':'sender'},dict(after=0)),200)
         self.assertIs(entry.call_args.kwargs.get('video'),True)
+
+    def test_slow_sender_cannot_back_up_an_entire_second_of_continuous_motion(self):
+        s=self.s
+        now=time.monotonic()
+        with patch('cast_session.time.monotonic',return_value=now) as clock:
+            for i in range(14):
+                clock.return_value=now+i/24
+                s.publish(bytes([i]),(80,96))
+            # A verified original is independent of video-only catch-up.
+            self.assertEqual(s.request('/frame',dict(after=1))[1],2)
+            code,i,png=s.request('/frame',dict(after=1),video=True)
+            self.assertEqual((code,i,png),(200,13,b'\x0c'))
+            self.assertEqual(s.request('/frame',dict(after=i),video=True)[1],14)
+            self.assertFalse(s.valid(12))
+
+    def test_video_latency_limit_tracks_groups_not_individual_frames(self):
+        s=self.s
+        now=time.monotonic()
+        with patch('cast_session.time.monotonic',return_value=now) as clock:
+            for b in range(3):
+                for i in range(4):
+                    clock.return_value=now+.25*b+i*.002
+                    s.publish(bytes([b*4+i]),(80,96))
+            # Drop the superseded group only. Keep the entire next burst.
+            code,i,img=s.request('/frame',dict(after=1),video=True)
+            self.assertEqual((code,i,img),(200,5,b'\x04'))
+            self.assertEqual(s.request('/frame',dict(after=i),video=True)[1],6)
+            self.assertEqual(s.request('/frame',dict(after=0),video=True)[1],12)
+
+    def test_control_uses_fresh_original_not_unseen_frames_from_the_old_queue(self):
+        self.s=Live(Mock(deadline=time.monotonic()+60),Options(self.root,60,True,(),'',True,24))
+        self.batch(8)
+        self.assertEqual(self.s.request('/frame',dict(after=1))[1:],(8,bytes([7])))
+        self.assertFalse(self.s.valid(2))
+        self.assertTrue(self.s.valid(8))
+
+    def test_irregular_small_focus_batches_are_not_treated_as_overload(self):
+        s=self.s
+        now=time.monotonic()
+        with patch('cast_session.time.monotonic',return_value=now) as clock:
+            for i,offset in enumerate((0,.01,.185,.19,.31)):
+                clock.return_value=now+offset
+                s.publish(bytes([i]),(80,96))
+            self.assertEqual(s.request('/frame',dict(after=1),video=True)[1:],(2,bytes([1])))

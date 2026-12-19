@@ -115,6 +115,11 @@ def checked(data):
     report={k:data[k] for k in ('state','code','checks')}
     if data.get('lateLaunchVerified') is True and any(c['id']=='launch' and c['passed'] for c in rows):
         report['lateLaunchVerified']=True
+    issue=data.get('cleanupIssue')
+    if (data['state']=='blocked' and rows and rows[-1]==dict(id='cleanup',passed=False)
+            and issue in ('adb_command','adb_server_exit','avd_exit','private_listeners',
+                          'focus_process','sdk_reader','stream_reader','scratch')):
+        report['cleanupIssue']=issue
     frame=data.get('firstFrame')
     if frame is not None:
         require(type(frame) is dict and any(c['id']=='capture' for c in rows)
@@ -129,6 +134,8 @@ def perform(db,slot,run,*,wait,stop,timeout):
     start=time.monotonic()
     name=slot['id']
     def finish(data,clean):
+        if clean or slot['kind']!='android-avd':
+            data.pop('cleanupIssue',None)
         return dict(data,slot=name,kind=slot['kind'],clean=clean,
                     elapsedMs=round((time.monotonic()-start)*1000))
     job=secrets.token_hex(10)

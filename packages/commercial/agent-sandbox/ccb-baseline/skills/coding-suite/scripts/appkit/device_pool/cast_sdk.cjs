@@ -92,6 +92,54 @@ async function* messages(source) {
   if (used) throw Error();
 }
 
+// A stream callback can land just before the rate limit. Retain the most
+// recent observation until its slot, not a queue and never copies of old
+// pixels. Backpressure and the timer share the same one-frame bound.
+class FramePacer {
+  constructor(fps, out=process.stdout, clock=()=>performance.now(), later=setTimeout, cancel=clearTimeout) {
+    this.interval=1000/fps;
+    this.out=out;
+    this.clock=clock;
+    this.later=later;
+    this.cancel=cancel;
+    this.last=-Infinity;
+    this.revision=0;
+    this.drain=()=>{this.blocked=false;this.flush();};
+  }
+  offer(png){
+    if (this.closed) return;
+    this.revision++;
+    this.received=this.clock();
+    // The display may have reverted during the wait. Drop the pending
+    // change as well, rather than showing something no longer on screen.
+    this.pending=this.previous?.equals(png) && this.received-this.last<950 ? undefined : png;
+    this.flush();
+  }
+  flush(){
+    if (this.closed || this.blocked || !this.pending || this.timer!==undefined) return;
+    const now=this.clock();
+    if (now-this.received>1000){this.pending=undefined;return;}
+    const wait=this.last+this.interval-now;
+    if (wait>0){
+      this.timer=this.later(()=>{this.timer=undefined;this.flush();},Math.ceil(wait));
+      return;
+    }
+    this.previous=this.pending;
+    this.pending=undefined;
+    this.last=now;
+    if (!this.out.write(Buffer.concat([this.previous,Buffer.from("CLV1")]))){
+      this.blocked=true;
+      this.out.once("drain",this.drain);
+    }
+  }
+  close(){
+    this.closed=true;
+    if (this.timer!==undefined) this.cancel(this.timer);
+    this.out.off("drain",this.drain);
+    this.pending=this.previous=undefined;
+  }
+}
+
 async function continuous(client,token,fps) {
   const stream = client.request({
     ":method":"POST", ":path":"/android.emulation.control.EmulatorController/streamScreenshot",
@@ -99,32 +147,26 @@ async function continuous(client,token,fps) {
   });
   stream.on("response", headers => { if (headers[":status"] !== 200) stream.destroy(Error()); });
   stream.end(Buffer.alloc(5));
-  let last = -Infinity, previous, probe = false, writing = false;
-  async function send(png) {
-    const now = performance.now();
-    if (writing || now-last < 1000/fps-1 || (previous?.equals(png) && now-last < 950)) return;
-    writing = true;
-    previous = png; last = now;
-    if (!process.stdout.write(Buffer.concat([png,Buffer.from("CLV1")]))) await once(process.stdout, "drain");
-    writing = false;
-  }
+  const pacer = new FramePacer(fps);
+  let probe = false;
   // streamScreenshot is event driven. On a stationary page request one real
   // fresh screenshot for liveness instead of replaying an old image.
   const timer = setInterval(async () => {
-    if (probe || writing || performance.now()-last < 1000) return;
+    if (probe || pacer.blocked || pacer.pending || performance.now()-pacer.last < 1000) return;
     probe = true;
     try {
-      const before = last;
+      const before = pacer.revision;
       const png = await get(client,token);
-      if (last === before) await send(png);
+      if (pacer.revision === before) pacer.offer(png);
     } catch { process.exit(2); }
     finally { probe = false; }
   }, 250);
   try {
-    for await (const png of messages(stream)) await send(png);
+    for await (const png of messages(stream)) pacer.offer(png);
     throw Error(); // No silent downgrade after the SDK closes this stream.
   } finally {
     clearInterval(timer);
+    pacer.close();
     client.destroy();
   }
 }
@@ -154,4 +196,4 @@ async function main() {
 }
 
 if (require.main === module) main().catch(() => process.exit(2));
-module.exports = {image,messages};
+module.exports = {image,messages,FramePacer};

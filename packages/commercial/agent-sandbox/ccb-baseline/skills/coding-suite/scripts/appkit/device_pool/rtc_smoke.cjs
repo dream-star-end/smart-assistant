@@ -11,6 +11,10 @@ async function main(url,dir) {
     window.RTCPeerConnection=class extends RT{constructor(...args){super(...args);window.receivers.push(this);}};
   });
   let gets=0,actions=0;
+  const cursors=[];
+  page.on("request",r=>{
+    if(new URL(r.url()).pathname==="/frame" && r.method()==="POST") cursors.push(r.postDataJSON().after);
+  });
   page.on("response",r=>{
     const route=new URL(r.url()).pathname;
     if(route==="/rtc"||route==="/action"||r.status()>=400)console.log('endpoint',route.startsWith('/view/')?'page':route,r.status());
@@ -46,18 +50,33 @@ async function main(url,dir) {
     const display=await page.textContent("#stats");
     assert.match(display,/实显 [0-9]+\.[0-9] fps/);
     assert(parseFloat(display.split("实显 ")[1])>0);
-    if(!dir)assert.match(await page.textContent("#rtcNotice"),/已核验 2 帧，非重复 1 帧/);
+    if(!dir){
+      assert.match(await page.textContent("#rtcNotice"),/已核验 2 帧，非重复 1 帧/);
+      assert(await page.isVisible("#linkStats"));
+      for (const [key,expected] of [["ceiling","24 fps"],["verified","86 ms"],["sent","127 ms"]]){
+        assert.equal(await page.textContent("#"+key),expected);
+      }
+      await page.waitForFunction(()=>/^\d+\.\d fps$/.test(document.getElementById("decoded").textContent),null,{timeout:4000});
+      for (const width of [390,1280]){
+        await page.setViewportSize({width,height:844});
+        assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
+        assert(await page.isDisabled("#control"));
+      }
+    }
     const metrics={first,final,display,controlFrameRequests:gets-startGets,fps:(final.decoded-first.decoded)*1000/(final.at-first.at)};
     console.log(JSON.stringify(metrics));
     if(dir){
       await page.screenshot({path:path.join(dir,'video.png'),fullPage:true});
       fs.writeFileSync(path.join(dir,'rtc-metrics.json'),JSON.stringify(metrics,null,2));
     }
+    cursors.length=0;
     await page.click('#rtc');
     await page.waitForSelector('#screen:visible',{timeout:14000});
     assert.equal(await page.evaluate(()=>window.receivers.at(-1).connectionState),"closed");
     assert.equal(await page.evaluate(()=>document.querySelector('#video').srcObject),null);
     assert.doesNotMatch(await page.textContent('#stats'),/实显/);
+    assert(await page.isHidden("#linkStats"));
+    assert.equal(cursors[0],0,"return to the freshest verified original, not the pre-video cursor");
     assert.equal(actions,0);
     console.log('returned to verified frame');
   }catch(x){

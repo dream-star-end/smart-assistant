@@ -7,7 +7,7 @@ import re
 import struct
 import zlib
 
-from avd import _owns, _require, _terminate, _Stop, _has_content
+from avd import _owns, _require, _terminate, _Stop, _has_content, _unclean
 from session import png_size, Rejected
 
 MARK=b'CLV1'
@@ -91,7 +91,7 @@ def command(app,raw=False):
             "focus || exit 1; printf CLV1; sleep 0.08; done")
 
 
-def pump(job,stop,publish):
+def pump(job,stop,publish,*,on_error=None):
     def owner():
         _require(_owns(job.server,(job.private,)) and _owns(job.emu,job.ports),'avd_owner_lost')
     owner()
@@ -120,7 +120,11 @@ def pump(job,stop,publish):
                     visible=True
                     deadline=time.monotonic()+15
                     publish(png,size)
+    except Exception as exc:
+        if on_error is not None:
+            on_error(exc)
+        raise
     finally:
         proc.stdout.close()
         if not _terminate(proc):
-            job.clean=False
+            _unclean(job,'stream_reader')

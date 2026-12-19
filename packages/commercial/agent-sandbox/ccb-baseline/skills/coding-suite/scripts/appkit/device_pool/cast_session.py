@@ -69,6 +69,29 @@ def coordinates(args,size):
                                      for i,n in enumerate(args))
 
 
+def video_cursor(frames,after):
+    # Under pressure keep two release groups, not just two images.
+    # Don't sacrifice a few uneven focus batches for a small time saving.
+    if len(frames)<3 or frames[-1][0]-after<=2:
+        return after
+    pending=frames[-1][0]-max(after,frames[0][0]-1)
+    prev=None
+    groups=0
+    for i,at,_ in reversed(frames):
+        if i<=after:
+            break
+        if prev is None or prev-at>.025:
+            groups+=1
+            if groups>2:
+                # Three releases within three 24 Hz ticks, or at least
+                # a third of the maximum one-second queue left unread.
+                if frames[-1][1]-at<=.125 or pending>=8:
+                    return i
+                break
+        prev=at
+    return after
+
+
 def video_due(history,seq):
     """Earliest send time for one confirmed frame in a burst.
 
@@ -107,6 +130,10 @@ class Live:
         self.stop=threading.Event()
         self.deadline=min(job.deadline-2,time.monotonic()+options.duration)
         self.history=deque(maxlen=64)
+        # Three seconds at 24 fps plus one in-flight release group.
+        self.verified=deque(maxlen=96)
+        self.sent=deque(maxlen=96)
+        self.action_end=None
         self.frames=deque()
         self.buffered=0
         self.shown_frames=set()
@@ -122,11 +149,13 @@ class Live:
         self.error=None
         self.last_seen=None
 
-    def publish(self,png,size):
+    def publish(self,png,size,*,arrived=None):
         with self.lock:
             if self.stop.is_set():
                 return
             _require(not self.size or size==self.size,'stream_resized')
+            if arrived is not None and self.action_end is not None and arrived<=self.action_end:
+                return  # A delayed SDK batch from before a verified input.
             self.seq+=1
             self.size=size
             self.frame=png
@@ -137,6 +166,8 @@ class Live:
                     return
             now=time.monotonic()
             self.history.append((self.seq,now,hashlib.sha256(png).digest()))
+            if arrived is not None and 0<=now-arrived<=6:
+                self.verified.append((self.seq,arrived,now))
             if self.opt.fps:
                 self.frames.append((self.seq,now,png))
                 self.buffered+=len(png)
@@ -151,6 +182,8 @@ class Live:
         self.frames.clear()
         self.buffered=0
         self.history.clear()
+        self.verified.clear()
+        self.sent.clear()
         self.shown_frames.clear()
 
     def fail(self,exc):
@@ -161,22 +194,34 @@ class Live:
             self.stop.set()
             self.lock.notify_all()
 
+    def reader_failed(self,exc):
+        # Revoke reads before waiting for the guard/SDK process groups.
+        with self.lock:
+            if not self.stop.is_set():
+                self.fail(exc if isinstance(exc,_Stop) else _Stop('stream_error'))
+
     def read_frames(self):
         try:
             reader=pump
             if self.opt.sdk:
                 from cast_sdk import pump as reader
-            reader(self.job,self.stop,self.publish)
-        except _Stop as exc:
-            if not self.stop.is_set():
-                self.fail(exc)
-        except Exception:
-            self.fail(_Stop('stream_error'))
+            reader(self.job,self.stop,self.publish,on_error=self.reader_failed)
+        except Exception as exc:
+            self.reader_failed(exc)
 
     def valid(self,seq):
         now=time.monotonic()
         return (type(seq) is int and seq in self.shown_frames and self.history and
                 any(i==seq and now-at<6 and tag==self.history[-1][2] for i,at,tag in self.history))
+
+    def timing(self,now):
+        # One monotonic worker clock, SDK pipe ingress to approval and
+        # sender fetch. No claims about the guest or browser clock.
+        def average(history):
+            samples=[end-start for _,start,end in history if 0<=now-end<3]
+            return round(1000*sum(samples)/len(samples)) if samples else None
+        return dict(verificationMs=average(self.verified),
+                    toSenderMs=average(self.sent))
 
     def request(self,route,data,*,video=False):
         with self.lock:
@@ -189,6 +234,7 @@ class Live:
                 recent=[tag for _,at,tag in self.history if 0<=now-at<2]
                 return 200,0,dict(state=self.state,code=self.code,
                                   source=dict(frames=len(recent),distinct=len(set(recent))),
+                                  timing=self.timing(now) if self.opt.sdk and self.opt.fps else None,
                                   plan=self.scope.describe() if self.scope else describe(self.opt.plan),
                                   exploration=dict(self.scope.metrics) if self.scope else None,
                                   total=self.scope.limit if self.scope else len(self.opt.plan),
@@ -203,11 +249,13 @@ class Live:
                     # The first frame and skipped batches need no delay. Do
                     # not reserve pixels, advance a fence or mark a delivery
                     # until after the interruptible wait and fresh selection.
-                    due=min(self.deadline,video_due(self.history,after+1))
+                    cursor=video_cursor(self.frames,after)
+                    due=min(self.deadline,video_due(self.history,cursor+1))
                     wait=min(.105,due-time.monotonic())
                     if wait>0:
                         self.lock.wait_for(lambda:self.stop.is_set() or not self.frames or
-                                           self.frames[0][0]>after+1,timeout=wait)
+                                           self.frames[0][0]>cursor+1 or
+                                           video_cursor(self.frames,after)>cursor,timeout=wait)
                 if self.stop.is_set() or time.monotonic()>=self.deadline:
                     return 410,0,{}
                 if self.seq<=after or not self.history:
@@ -219,11 +267,20 @@ class Live:
                     self.busy=False
                     self.fence=None
                 seq,frame=self.seq,self.frame
-                if self.frames and after:
+                # Interactive originals must not lag behind a moving target.
+                # Video pacing and passive frame-by-frame reads remain separate.
+                interactive=self.opt.control or bool(self.opt.plan)
+                if self.frames and after and (video or not interactive):
                     now=time.monotonic()
+                    cursor=video_cursor(self.frames,after) if video else after
                     for i,at,data in self.frames:
-                        if i>after and now-at<=.85:
+                        if i>cursor and now-at<=.85:
                             seq,frame=i,data
+                            break
+                if video and self.verified and (not self.sent or seq>self.sent[-1][0]):
+                    for number,at,_ in reversed(self.verified):
+                        if number==seq:
+                            self.sent.append((seq,at,time.monotonic()))
                             break
                 if seq>self.shown:
                     self.shown=seq
@@ -328,6 +385,7 @@ class Live:
             self.code='ok' if self.act(op,args,seq) else 'frame_changed'
         with self.lock:
             self.discard()
+            self.action_end=time.monotonic()
             if op!='run':
                 self.fence=self.seq+1
             else:
