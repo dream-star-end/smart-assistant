@@ -719,6 +719,76 @@ test('required shard jobs: exact cover, preserved runtime contracts and fail-clo
   }
 })
 
+test('selfhost: reuse a verified full web typecheck only for the matching worker checkout', t => {
+  const { repo, baseSha } = initRepo(t)
+  git(repo, 'remote', 'add', 'origin', 'https://github.com/dream-star-end/smart-assistant.git')
+  const src = readFileSync(join(ROOT, 'scripts/v5-selfhost-master-release-lib.sh'), 'utf8')
+  const frontend = src.slice(src.indexOf('  master_job_frontend() {'), src.indexOf('  local job job_id job_fn'))
+  assert.match(frontend, /master_job_frontend\(\)/)
+  const bin = join(repo, 'node_modules/.bin')
+  const exe = (name: string, body: string) => {
+    writeRel(bin, name, '#!/bin/bash\nset -eu\n' + body)
+    chmodSync(join(bin, name), 0o755)
+  }
+  exe('tsc', 'test "$1" = -b; echo local-tsc; exit "$TSC_RC"')
+  exe('vite', `test "$1" = build; echo local-vite; mkdir -p dist
+echo '<meta name="oc-build" content="12345678">' >dist/index.html
+exit "$VITE_RC"`)
+  // Only the HTTP transport and compilers are substituted. Use the real
+  // git tree, shared artifact verifier, required contexts and launch path.
+  exe('gh', `
+case "$*" in
+  *"/commits/$TARGET/pulls")
+    echo '[{"head":{"sha":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","repo":{"full_name":"dream-star-end/smart-assistant"}},"base":{"ref":"feat/v5-aurora-rewrite","repo":{"full_name":"dream-star-end/smart-assistant"}},"merge_commit_sha":"'"$TARGET"'","merged_at":"now"}]' ;;
+  *"/protection/required_status_checks") echo '{"contexts":["typecheck","web-react","lint"]}' ;;
+  *"/actions/workflows/v5-ci.yml/runs?"*) printf 'completed\\tsuccess\\t405\\t1\\n' ;;
+  "run download 405 "*)
+    dir="$#"; dir="\${!dir}"; mkdir -p "$dir"
+    echo "$TREE" > "$dir/tree"; echo "$SCOPE" > "$dir/coverage"
+    echo 405 > "$dir/run_id"; echo 1 > "$dir/run_attempt" ;;
+  *"/actions/runs/405/attempts/1/jobs?per_page=100") echo "$JOBS" ;;
+  *) exit 1 ;;
+esac`)
+  const run = (options: Record<string, string> = {}, badStep = '') => {
+    const done = (name: string) => ({ name, status: 'completed', conclusion: name === badStep ? 'skipped' : 'success' })
+    const jobs = ['typecheck', 'tested-tree', 'web-react', 'lint'].map((name, id) => ({
+      ...done(name), id: id + 1, run_id: 405, run_attempt: 1, head_sha: 'a'.repeat(40),
+      steps: name === 'typecheck' ? ['Checkout', 'Install dependencies', 'Run typecheck',
+        'Bind web typecheck to this run and checkout'].map(done) : [],
+    }))
+    return spawnSync('bash', ['-euo', 'pipefail', '-c', `
+      REPO_ROOT=$PWD; staging=$PWD; MASTER_GATE_TMPDIR=$PWD
+      full_sha=$TARGET; donor=""; WEB_DIST_REUSE_RECORD=.web-dist-reuse.json
+      master_web_dist_key() { :; }; master_seed_frontend_buildinfo() { :; }
+      write_web_dist_reuse_record() { :; }; mlog() { echo "$*" >&2; }
+      ${frontend}
+      master_job_frontend
+    `], { cwd: repo, encoding: 'utf8', timeout: 20_000, env: {
+      PATH: bin + ':' + process.env.PATH, HOME: repo, SCRIPT_DIR: join(ROOT, 'scripts'),
+      TARGET: baseSha, TREE: git(repo, 'rev-parse', 'HEAD^{tree}'), SCOPE: 'full',
+      JOBS: JSON.stringify({ jobs, total_count: jobs.length }), LEASE_TRAIN_ACTIVE: '1',
+      LEASE_TARGET_SHA: baseSha, LEASE_CAPACITY_OWNER: 'worker:12', SELFHOST_EFFECTIVE_LANE: 'full',
+      VITE_RC: '0', TSC_RC: '0', ...options,
+    } })
+  }
+  const hit = run({ TSC_RC: '44' })
+  assert.equal(hit.status, 0, hit.stderr)
+  assert.match(hit.stdout, /verified full same-tree/)
+  assert.match(hit.stdout, /local-vite/)
+  assert.doesNotMatch(hit.stdout, /local-tsc/)
+  for (const miss of [
+    run({ TREE: 'f'.repeat(40) }), run({ SCOPE: 'filtered' }), run({}, 'Run typecheck'),
+    run({}, 'lint'), run({ LEASE_TARGET_SHA: 'e'.repeat(40) }), run({ LEASE_CAPACITY_OWNER: 'manual:12' }),
+    run({ SELFHOST_EFFECTIVE_LANE: 'fast' }), run({ OC_V5_FORCE_LOCAL_WEB_TSC: '1' }),
+  ]) {
+    assert.equal(miss.status, 0, miss.stderr)
+    assert.match(miss.stdout, /local-tsc/)
+    assert.match(miss.stdout, /local-vite/)
+  }
+  assert.equal(run({ VITE_RC: '51' }).status, 1)
+  assert.equal(run({ TSC_RC: '42', SCOPE: 'filtered' }).status, 1)
+})
+
 test('deploy-v5.sh assert_ci_green_for_source_commit rejects same-tree filtered PR evidence for pending/failing push and accepts full bound evidence (OCV5-962 B1)', (t) => {
   const { repo, baseSha } = initRepo(t)
   // Create a PR commit and a second commit with the EXACT same git tree (simulating a fast-forward/merge commit)
