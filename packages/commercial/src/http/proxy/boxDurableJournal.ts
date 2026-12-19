@@ -1,132 +1,142 @@
+/** Box invocation fence on the existing request_finalize_journal.ctx JSONB.
+ * No schema change. This is deliberately stricter than HTTP idempotency: an
+ * identical body in one signed turn remains ambiguous and is never re-run. */
+import type { BoxRunCapacity } from './boxCapacityPolicy.js'
+import type { BoxToolHandoffCandidate, BoxToolHandoffProof } from './boxCliToolHandoff.js'
+import {
+  BOX_RUN_EXPIRED_AFTER_MS,
+  type BoxDetachedUnknownRecovery,
+  type BoxJournalPool,
+  type BoxJournalPort,
+  type BoxNativeCandidate,
+  type BoxNativeGcCandidate,
+  type BoxPrelaunchRecoveryCandidate,
+  type BoxRecoveryRejectReason,
+  type BoxRecoveryWinner,
+  type BoxRemoteCleanupCandidate,
+  type BoxResumeDecision,
+  type BoxStaleResumePhase,
+  type BoxStoppedFailureProbeCandidate,
+} from './boxDurableJournalTypes.js'
+import type { BoxFallbackFailure, BoxFirstFailure } from './boxFailureEvidence.js'
+import type { BoxIdleProof } from './boxIdleChain.js'
+import {
+  admitBoxJournal,
+  armBoxGuardedLaunch,
+  armBoxTextLaunch,
+  markBoxGuardedPrestartStopped,
+  markBoxJournalRunning,
+  markBoxPrestartStopped,
+  markBoxUnknown,
+  recordBoxPrelaunchControl,
+} from './boxJournalAdmissionLifecycle.js'
+import {
+  attachBoxNativePointer,
+  claimBoxNativeGc,
+  claimBoxPrelaunchRecovery,
+  claimBoxRemoteCleanup,
+  findBoxNativeCandidate,
+  findBoxNativeTranscriptSources,
+  finishBoxNativeGc,
+  getBoxRemoteCleanupStatus,
+  isBoxPrelaunchCleanupDoneByRunIdentity,
+  isBoxRemoteCleanupDoneByRunIdentity,
+  listBoxNativeGcCandidates,
+  listBoxPrelaunchRecoveryCandidates,
+  listBoxRemoteCleanupCandidates,
+  markBoxRemoteCleaned,
+} from './boxJournalCleanupGc.js'
+import {
+  type BoxFailureLookupInput,
+  type BoxFirstFailureRecordInput,
+  type BoxReadOnlyFallbackOutcome,
+  readBoxFallbackOutcome,
+  recordBoxFirstFailure,
+} from './boxJournalFailure.js'
+import {
+  completeBoxJournal,
+  markBoxFirstRoundRejectedStream,
+  markBoxFirstRoundStoppedFailure,
+  recordBoxToolHandoff,
+  recordBoxUserCancelIntent,
+} from './boxJournalFirstRoundSettle.js'
+import {
+  claimBoxOrphanRecovery,
+  findBoxOrphanToolHandoff,
+  findBoxWaitingToolHandoff,
+  releaseBoxOrphanRecovery,
+} from './boxJournalOrphanHandoff.js'
 import {
   BoxDurableJournalError,
-  lock,
-  lockChainSession,
-  validUsageEvidence,
   type BoxExpiredCloseResult,
   type BoxJournalAdmission,
   type BoxReplayIdentity,
   type BoxToolResumeClaim,
   type BoxUsageEvidence,
-} from "./boxJournalPrimitives.js";
-import { BoxToolRolloverRequired, finishToolRollover, cancelToolRollovers,
-  assertToolRolloverLaunch, withToolRolloverLaunchFence, retiredToolRolloverSql,
-  type BoxToolRolloverClaim } from "./boxToolRollover.js";
-import { claimBoundBoxToolResume, type BoxToolResumeInput } from "./boxToolResumeClaim.js";
-import { completeBoxToolChain, markBoxRunExpiredUnproven,
-  markBoxToolChainStoppedFailure } from "./boxToolChainClose.js";
-import { deriveBoxImageIdentity } from './boxImageIdentity.js';
-/** Box invocation fence on the existing request_finalize_journal.ctx JSONB.
- * No schema change. This is deliberately stricter than HTTP idempotency: an
- * identical body in one signed turn remains ambiguous and is never re-run. */
-import { boxApiUpstreamModelFor, isBoxApiModel, isBoxApiModelPair,
-  isBoxApiUpstreamModel, type BoxApiModelId, type BoxApiUpstreamModelId } from "@openclaude/protocol";
-import { randomUUID } from "node:crypto";
-import { isDeepStrictEqual } from "node:util";
-import type { Pool, PoolClient } from "pg";
-import { rootLogger } from "../../logging/logger.js";
-import { BOX_RUNS_CEILING, validRunCapacity, type BoxRunCapacity } from "./boxCapacityPolicy.js";
-import type { BoxCallFingerprint } from "./boxCallFingerprint.js";
-import { parseBoxTerminalProof, type BoxTerminalProof } from "./boxTerminalProof.js";
-import { capsuleSummaryText, idleSetLeafIds, projectBoxIdleChain, validExpiredChainIds,
-  withVerifiedCapsule,
-  type BoxIdleProof, type IdleChainRow } from "./boxIdleChain.js";
-import { parseBillingPricing } from "../../billing/persistedBillingPricing.js";
-import { parseBoxBillingContext } from "./boxBillingContext.js";
-import { orphanRecoveryHolderIsStale, resumingParentWithUnsentChildSql,
-  sameTurnOrphanStoppedProofValid, stoppedUnsentChildCtxSql, supersededUnsentResumeSql,
-  unsentChildStopInflightSql, unsentResumeChildClaimSql } from "./boxOrphanRecovery.js";
-import type { BoxToolHandoffCandidate, BoxToolHandoffProof } from "./boxCliToolHandoff.js";
-import { deriveBoxCallFingerprint, deriveBoxContextHash,
-  deriveBoxFallbackAlias } from "./boxCallFingerprint.js";
-import type { BoxMatchedToolResult } from "./boxToolResultMatcher.js";
-import { hashBoxToolInput, type BoxToolUseDigest } from "./boxToolInputHash.js";
-import type { ProxyBody } from "./shared.js";
-import { parseBoxStoredToolHandoff } from "./boxStoredToolHandoff.js";
-import { projectRootCliSession } from "./boxToolProgress.js";
-import { BOX_TOOL_MAX_ROUNDS, BOX_TOOL_SPOOL_MAX_BYTES,
-  BOX_TOOL_MAX_WALL_MS } from "./boxToolCapacity.js";
-import { authorityFromJournalCtx, consumePrepared, isContinuationConflict,
-  PreparedConsumptionError, trustedIdentitiesBind,
-  type AuthorityProjection, type PreparedContinuation,
-  type PreparedConsumption } from "./boxPreparedContinuation.js";
-import { parseBoxPrelaunchBootstrap, type BoxPrelaunchReceipt } from "./boxPrelaunchControl.js";
-import { parseBoxNativePointer, type BoxNativePointer, BOX_PROMPT_LAYOUT_STATIC_FIRST } from "./boxNativePointer.js";
-import { parseBoxReplayMessagePointer,
-  type BoxReplayMessagePointer } from "./boxReplayMessageFile.js";
-import { BOX_MCP_TOOL_NAME, boxCatalogMatching } from "./boxToolCatalog.js";
-import { normalizeBoxResultImagesForCli } from "./boxToolResultImages.js";
-import type { BoxFirstFailure, BoxFallbackFailure } from "./boxFailureEvidence.js";
-import { recordBoxFirstFailure, readBoxFallbackOutcome, selectBoxReadOnlyCandidate,
-  requireBoxFirstFailure, assertBoxFailureTerminal, type BoxFirstFailureRecordInput,
-  type BoxFailureLookupInput, type BoxReadOnlyFallbackOutcome } from "./boxJournalFailure.js";
-export type { BoxReadOnlyFallbackOutcome } from "./boxJournalFailure.js";
-import { BOX_EXPIRED_UNPROVEN_STATE, isBoxUnknownPhase } from "./boxExpiredClose.js";
+  lock,
+  lockChainSession,
+  validUsageEvidence,
+} from './boxJournalPrimitives.js'
 import {
-  clearOrphanRecoveryClaim,
-  selectAdmitCapacityUsage,
-  selectAdmitDuplicateExists,
-  selectCancelableRunRow,
-  selectCancelLeafRow,
-  selectIdleProofExpiredRows,
-  selectIdleProofOpenRows,
-  selectIdleProofTurnRows,
-  selectLatestNativeOwnerForAdmit,
-  selectNativeCandidateRow,
-  selectNativeGcCandidateRows,
-  selectNativeTranscriptSourceRows,
-  selectOrphanToolHandoffRows,
-  selectPrelaunchCleanupDoneRow,
-  selectPrelaunchRecoveryCandidateRows,
-  selectRemoteCleanupCandidateRows,
-  selectRemoteCleanupDoneRow,
-  selectRemoteCleanupStatusRow,
-  selectRemoteCleanedAlreadyExists,
-  selectStoppedFailureProbeCandidateRows,
-  selectTextUnknownCandidateRows,
-  selectUsageRecordExists,
-  selectWaitingToolHandoffRows,
-  updateAdmitJournalRow,
-  updateAttachNativePointer,
-  updateClaimNativeGc,
-  updateClaimNativeOwnerForAdmit,
-  updateClaimOrphanRecovery,
-  updateClaimPrelaunchRecovery,
-  updateClaimRemoteCleanup,
-  updateClaimStoppedFailureProbe,
-  updateClaimTextUnknownCandidate,
-  updateFinishNativeGc,
-  updateFirstRoundHandoffStoppedFailure,
-  updateFirstRoundRejectedStream,
-  updateFirstRoundUnbilledStoppedFailure,
-  updateJournalArmGuardedLaunch,
-  updateJournalArmTextLaunch,
-  updateJournalCancelIntent,
-  updateJournalComplete,
-  updateJournalGuardedPrestartStopped,
-  updateJournalMarkPrestartStopped,
-  updateJournalMarkRunning,
-  updateJournalMarkUnknown,
-  updateJournalPrelaunchControl,
-  updateJournalRecordToolHandoff,
-  updateMarkRemoteCleaned,
-  updateQuarantinePrelaunchRecovery,
-  updateQuarantineRemoteCleanup,
-  updateRecordStaleResumeStop,
-  type BoxIdleQueryRow,
-} from "../../billing/boxBillingStore.js";
+  claimBoxStoppedFailureProbe,
+  findBoxCancelableRun,
+  getBoxCancelLeaf,
+  listBoxStoppedFailureProbeCandidates,
+  readBoxDetachedUnknownRecovery,
+  readBoxIdleProof,
+  readBoxRecoveryWinner,
+  recordBoxStaleResumeStop,
+} from './boxJournalRecoveryRead.js'
+import {
+  claimBoxTextUnknownCandidate,
+  findBoxReadOnlyIdentity,
+  findBoxSettledFailure,
+  listBoxTextUnknownCandidates,
+} from './boxJournalReplayLookup.js'
+import type { BoxNativePointer } from './boxNativePointer.js'
+import type { BoxPrelaunchReceipt } from './boxPrelaunchControl.js'
+import {
+  type AuthorityProjection,
+  type PreparedContinuation,
+  isContinuationConflict,
+} from './boxPreparedContinuation.js'
+import type { BoxReplayMessagePointer } from './boxReplayMessageFile.js'
+import type { BoxTerminalProof } from './boxTerminalProof.js'
+import {
+  completeBoxToolChain,
+  markBoxRunExpiredUnproven,
+  markBoxToolChainStoppedFailure,
+} from './boxToolChainClose.js'
+import { type BoxToolResumeInput, claimBoundBoxToolResume } from './boxToolResumeClaim.js'
+import {
+  type BoxToolRolloverClaim,
+  BoxToolRolloverRequired,
+  cancelToolRollovers,
+  finishToolRollover,
+} from './boxToolRollover.js'
+import type { ProxyBody } from './shared.js'
+
 export {
   BOX_MODEL_IDS_SQL,
   OWNER_CONTAINER_GONE,
   STOP_MODE_FENCE,
   STOP_PROBE_STATE_FENCE,
-} from "../../billing/boxBillingStore.js";
-
-const journalLog = rootLogger.child({ subsys: "box-journal" });
-const ACTIVE = ["reserved", "starting", "running", "unknown", "handoff", "resuming", "linked"];
-/** OCV5-322: past this age (from its first active row) a run cannot be alive. */
-export const BOX_RUN_EXPIRED_AFTER_MS = BOX_TOOL_MAX_WALL_MS + 15 * 60 * 1000;
-
+} from '../../billing/boxBillingStore.js'
+export type { BoxReadOnlyFallbackOutcome } from './boxJournalFailure.js'
+export {
+  BOX_RUN_EXPIRED_AFTER_MS,
+  type BoxDetachedUnknownRecovery,
+  type BoxJournalPort,
+  type BoxNativeCandidate,
+  type BoxNativeGcCandidate,
+  type BoxPrelaunchRecoveryCandidate,
+  type BoxRecoveryRejectReason,
+  type BoxRecoveryWinner,
+  type BoxRemoteCleanupCandidate,
+  type BoxResumeDecision,
+  type BoxStaleResumePhase,
+  type BoxStoppedFailureProbeCandidate,
+}
 export {
   BoxDurableJournalError,
   lock,
@@ -137,2278 +147,462 @@ export {
   type BoxReplayIdentity,
   type BoxToolResumeClaim,
   type BoxUsageEvidence,
-};
-
-function matchingReplayPointer(value: unknown, input: { uid: bigint; requestId: string;
-  runNonce: string; leaseEpoch: string; roundNo: number }): BoxReplayMessagePointer | null {
-  const pointer = parseBoxReplayMessagePointer(value);
-  return pointer && pointer.uid === input.uid.toString()
-    && pointer.requestId === input.requestId
-    && pointer.runNonce === input.runNonce
-    && pointer.leaseEpoch === input.leaseEpoch
-    && pointer.roundNo === input.roundNo ? pointer : null;
-}
-function validCancelIntent(value: unknown): value is {
-  v: 1; reason: "user_cancel"; requestId: string; atMs: number } {
-  if (!value || typeof value !== "object" || Array.isArray(value)) return false;
-  const intent = value as Record<string, unknown>;
-  return Object.keys(intent).sort().join(",") === "atMs,reason,requestId,v"
-    && intent.v === 1 && intent.reason === "user_cancel"
-    && typeof intent.requestId === "string"
-    && /^[A-Za-z0-9_-]{1,64}$/.test(intent.requestId)
-    && Number.isSafeInteger(intent.atMs) && Number(intent.atMs) > 0;
-}
-const UUID_V4 = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
-
-export interface BoxNativeCandidate {
-  readonly ownerRequestId: string;
-  readonly pointer: BoxNativePointer;
-}
-export type BoxResumeDecision =
-  | { readonly kind: "new_claim"; readonly claim: BoxToolResumeClaim }
-  | { readonly kind: "rollover_claim"; readonly claim: BoxToolRolloverClaim }
-  | { readonly kind: "in_progress_or_unknown"; readonly code: string }
-  | { readonly kind: "reject"; readonly code: string };
-export interface BoxRemoteCleanupCandidate {
-  readonly requestId: string;
-  readonly uid: bigint;
-  readonly accountId: bigint;
-  readonly runNonce: string;
-  readonly leaseEpoch: string;
-  readonly proof: BoxTerminalProof;
-  /** Exact optional pointer observed when this cleanup candidate was read. */
-  readonly nativePointer?: BoxNativePointer;
-}
-export interface BoxNativeGcCandidate {
-  readonly requestId: string;
-  readonly uid: bigint;
-  readonly sessionId: string;
-  readonly accountId: bigint;
-  readonly pointer: BoxNativePointer;
-}
-export interface BoxPrelaunchRecoveryCandidate {
-  readonly requestId: string;
-  readonly uid: bigint;
-  readonly accountId: bigint;
-  readonly runNonce: string;
-  readonly leaseEpoch: string;
-  readonly receipt: BoxPrelaunchReceipt;
-}
-export interface BoxStoppedFailureProbeCandidate {
-  readonly requestId: string;
-  readonly uid: bigint;
-  readonly accountId: bigint;
-  readonly runNonce: string;
-  readonly leaseEpoch: string;
-  readonly linked: boolean;
-  /** OCV5-334: the CLI cwd of a native-resumed run (journal boxNativeCliCwd)
-   * when it is not the run's own directory. The keeper runs there, so its
-   * stop must expect this cwd. */
-  readonly cliCwd?: string;
-  /** OCV5-323: an inflight unknown resume leaf without a handoff. Its CLI
-   * waits for tool results that no request will publish again.
-   * OCV5-313: every launched detached-tool unknown leaf, whatever its phase. */
-  readonly staleResume?: { readonly phase: BoxStaleResumePhase; readonly unknownForMs: number };
-  /** OCV5-488: a handoff leaf whose turn ran in a container that is no longer
-   * the user's active one (rebuilt, swept, removed), for over two minutes. */
-  readonly abandonedHandoff?: true;
-  /** OCV5-313: the row is older than BOX_RUN_EXPIRED_AFTER_MS, so its run
-   * cannot be alive any more (same rule as admission capacity). */
-  readonly expired?: boolean;
-}
-/** OCV5-334: boxNativeCliCwd of a native-resumed run, only when it is a
- * well-formed run directory other than the run's own. */
-function nativeKeeperCwd(ctx: Record<string, unknown>, runNonce: string): string | undefined {
-  const cwd = ctx.boxNativeCliCwd;
-  return typeof cwd === "string" && /^\/tmp\/ocv5-289-run-[a-f0-9]{24}$/.test(cwd)
-    && cwd !== `/tmp/ocv5-289-run-${runNonce}` ? cwd : undefined;
-}
-/** Any value isBoxUnknownPhase accepts. */
-export type BoxStaleResumePhase = string;
-export type BoxRecoveryRejectReason =
-  | "BOX_RECOVERY_NOT_UNKNOWN_LEAF"
-  | "BOX_RECOVERY_CHAIN_INVALID"
-  | "BOX_RECOVERY_ROOT_PERMIT_MISSING"
-  | "BOX_RECOVERY_PARENT_HASHES_MISSING"
-  | "BOX_RECOVERY_REVISION_MISMATCH"
-  | "BOX_RECOVERY_MODEL_UNMAPPED"
-  | "BOX_RECOVERY_EVIDENCE_MISSING";
-export interface BoxDetachedUnknownRecovery {
-  readonly requestId: string;
-  readonly uid: bigint;
-  readonly accountId: bigint;
-  readonly runNonce: string;
-  readonly leaseEpoch: string;
-  readonly sessionId: string;
-  readonly turnKey: string;
-  readonly model: BoxApiModelId;
-  readonly upstreamModel: BoxApiUpstreamModelId;
-  readonly roundNo: number;
-  readonly spoolOffset: number;
-  readonly catalogHash: string;
-  readonly detachedRunnerHash: string;
-  readonly rootRequestId: string;
-  readonly rootLaunchPermit: true;
-  readonly resultHashes: readonly { modelToolUseId: string; contentHash: string;
-    isError: boolean }[] | null;
-  /** Immediate owner's stored tool digests. Not persisted and not taken from
-   * the HTTP body. Omitted when that handoff does not match this leaf. */
-  readonly priorToolUses?: readonly BoxToolUseDigest[];
-  /** OCV5-328: that same handoff's hidden calls, answered by the CLI itself. */
-  readonly priorRejectedToolUses?: readonly { id: string; name: string }[];
-  /** Valid root CLI session only. A child value never fills a missing root. */
-  readonly nativeSessionId?: string;
-}
-export interface BoxRecoveryWinner {
-  readonly state: string;
-  readonly boxState: string;
-  readonly proofReason: string | null;
-}
-
-/** Cleanup never promotes a stopped failure to a successful model result. */
-function cleanupProofMatchesState(state: unknown, proof: BoxTerminalProof): boolean {
-  return state === "terminal" ? proof.reason === "worker_complete"
-    : state === "failed_stopped" && proof.reason !== "worker_complete";
-}
-
-function stoppedRunMode(ctx: Record<string, unknown>): boolean {
-  return ctx.boxInvocationMode === "detached_tool"
-    || (ctx.boxInvocationMode === "text" && ctx.boxLaunchPermit === true
-      && isBoxApiModelPair(ctx.model, ctx.boxUpstreamModel)
-      && typeof ctx.boxDetachedRunnerHash === "string"
-      && /^[a-f0-9]{64}$/.test(ctx.boxDetachedRunnerHash));
-}
-
-/** A handoff this recent may belong to a container being replaced right now. */
-const BOX_ABANDONED_HANDOFF_GRACE_MS = 2 * 60_000;
-
-export interface BoxJournalPort {
-  admit(input: BoxJournalAdmission): Promise<void>;
-  markRunning(input: Pick<BoxJournalAdmission, "requestId" | "uid" | "leaseEpoch">): Promise<void>;
-  armTextLaunch?(input: Pick<BoxJournalAdmission, "requestId" | "uid" |
-    "accountId" | "runNonce" | "leaseEpoch"> &
-    { detachedRunnerHash: string; upstreamModel: string }): Promise<void>;
-  markPrestartStopped(input: Pick<BoxJournalAdmission, "requestId" | "uid" | "leaseEpoch">): Promise<void>;
-  recordPrelaunchControl?(input: Pick<BoxJournalAdmission,
-    "requestId" | "uid" | "accountId" | "runNonce" | "leaseEpoch"> &
-    { receipt: BoxPrelaunchReceipt }): Promise<void>;
-  armGuardedLaunch?(input: Pick<BoxJournalAdmission,
-    "requestId" | "uid" | "accountId" | "runNonce" | "leaseEpoch"> &
-    { receipt: BoxPrelaunchReceipt }): Promise<void>;
-  markGuardedPrestartStopped?(input: Pick<BoxJournalAdmission,
-    "requestId" | "uid" | "accountId" | "runNonce" | "leaseEpoch"> &
-    { receipt: BoxPrelaunchReceipt; cleanedReceipt: string }): Promise<void>;
-  markUnknown(input: Pick<BoxJournalAdmission, "requestId" | "uid" | "leaseEpoch"> &
-    { phase: string }): Promise<void>;
-  recordFirstFailure?(input: BoxFirstFailureRecordInput): Promise<BoxFirstFailure | null>;
-  recordUserCancelIntent?(input: Pick<BoxJournalAdmission,
-    "requestId" | "uid" | "accountId" | "runNonce" | "leaseEpoch">): Promise<void>;
-  complete(input: Pick<BoxJournalAdmission, "requestId" | "uid" | "leaseEpoch"> &
-    { proof: BoxTerminalProof; usage: BoxUsageEvidence;
-      messagePointer?: BoxReplayMessagePointer }): Promise<void>;
-  claimRemoteCleanup?(input: BoxRemoteCleanupCandidate): Promise<boolean>;
-  markRemoteCleaned?(input: BoxRemoteCleanupCandidate): Promise<void>;
-  remoteCleanupStatus?(input: BoxRemoteCleanupCandidate): Promise<"done" | "pending" | "invalid">;
-  recordToolHandoff?(input: Pick<BoxJournalAdmission, "requestId" | "uid" | "leaseEpoch"> &
-    { candidate: BoxToolHandoffCandidate;
-      roundNo?: number;
-      spoolOffset: number;
-      detachedRunnerHash: string;
-       catalogHash: string;
-       verifiedPendingToolUseIds: readonly string[];
-       messagePointer?: BoxReplayMessagePointer }): Promise<BoxToolHandoffProof>;
-  claimToolResume?(input: { requestId: string; uid: bigint;
-    canonicalModel: string; canonicalBody: ProxyBody }): Promise<BoxToolResumeClaim>;
-  completeToolChain?(input: Pick<BoxJournalAdmission, "requestId" | "uid" | "leaseEpoch"> &
-    { proof: BoxTerminalProof; usage: BoxUsageEvidence;
-      messagePointer?: BoxReplayMessagePointer }): Promise<void>;
-  markToolChainStoppedFailure?(input: Pick<BoxJournalAdmission,
-    "requestId" | "uid" | "leaseEpoch"> & { proof: BoxTerminalProof; rejectedStream?: true }): Promise<void>;
-}
-
-function goodId(input: BoxJournalAdmission): void {
-  if (!/^[A-Za-z0-9_-]{1,64}$/.test(input.requestId)
-    || input.uid <= 0n || input.accountId <= 0n
-    || !/^[a-f0-9]{24}$/.test(input.runNonce)
-    || !/^[a-f0-9]{32}$/.test(input.leaseEpoch)
-    || !/^[a-f0-9]{64}$/.test(input.fingerprint.replayFingerprint)
-    || !/^[a-f0-9]{64}$/.test(input.fingerprint.requestHash)
-    || !/^[a-f0-9]{64}$/.test(input.fingerprint.turnKey)
-    || !/^[A-Za-z0-9._:-]{1,256}$/.test(input.fingerprint.sessionId)
-    || (input.invocationMode !== undefined && input.invocationMode !== "text"
-      && input.invocationMode !== "detached_tool")
-    || (input.invocationMode === "detached_tool"
-      && !/^[a-f0-9]{64}$/.test(input.contextHash ?? ""))
-    || (input.detachedRunnerHash !== undefined
-      && !/^[a-f0-9]{64}$/.test(input.detachedRunnerHash))
-    || (input.catalogHash !== undefined
-      && !/^[a-f0-9]{64}$/.test(input.catalogHash))
-    || (input.replayRequired === true && input.invocationMode === "detached_tool"
-      && (!input.detachedRunnerHash || !input.catalogHash))
-    || (input.nativeStart !== undefined && (input.nativeClaim !== undefined
-      || !UUID_V4.test(input.nativeStart.sessionId)
-      || input.nativeStart.cliCwd !== `/tmp/ocv5-289-run-${input.runNonce}`
-      || (input.nativeStart.cliVersion !== undefined
-        && !/^[0-9]{1,4}\.[0-9]{1,4}\.[0-9]{1,4}$/.test(input.nativeStart.cliVersion))
-      || (input.nativeStart.promptLayout !== undefined
-        && input.nativeStart.promptLayout !== BOX_PROMPT_LAYOUT_STATIC_FIRST)))
-    || !/^(?:box-(?:api-)?)?claude-[a-z0-9-]{3,64}$/.test(input.model)) {
-    throw new BoxDurableJournalError("BOX_JOURNAL_IDENTITY_INVALID");
-  }
-}
-
-function parseRecoveryResultHashes(raw: unknown):
-  BoxDetachedUnknownRecovery["resultHashes"] | null {
-  if (!Array.isArray(raw) || raw.length < 1 || raw.length > 32
-    || raw.some((item, index) => !Object.hasOwn(raw, index))) return null;
-  if (raw.some((item) => !item || typeof item !== "object" || Array.isArray(item)
-    || Object.keys(item).sort().join(",") !== "contentHash,isError,modelToolUseId"
-    || typeof (item as { modelToolUseId?: unknown }).modelToolUseId !== "string"
-    || !/^toolu_[A-Za-z0-9_-]{1,120}$/.test((item as { modelToolUseId: string }).modelToolUseId)
-    || typeof (item as { contentHash?: unknown }).contentHash !== "string"
-    || !/^[a-f0-9]{64}$/.test((item as { contentHash: string }).contentHash)
-    || typeof (item as { isError?: unknown }).isError !== "boolean")) return null;
-  const hashes = raw.map((item) => {
-    const row = item as { modelToolUseId: string; contentHash: string; isError: boolean };
-    return { modelToolUseId: row.modelToolUseId, contentHash: row.contentHash,
-      isError: row.isError };
-  });
-  if (new Set(hashes.map((item) => item.modelToolUseId)).size !== hashes.length) return null;
-  return hashes;
-}
-
-/** Read-only progress binding for one already validated recovery chain.
- * Tool digests come from the immediate owner. The CLI session comes only
- * from the root row. Nothing here is written back. */
-function recoveryProgress(rows: readonly { ctx: Record<string, unknown> }[],
-  roundNo: number, spoolOffset: number, catalogHash: unknown, runnerHash: unknown):
-  Pick<BoxDetachedUnknownRecovery, "priorToolUses" | "priorRejectedToolUses" | "nativeSessionId"> {
-  const root = rows[rows.length - 1];
-  const nativeSessionId = root ? projectRootCliSession(root.ctx.boxNativeSessionId,
-    rows.slice(0, -1).flatMap((row) => Object.hasOwn(row.ctx, "boxNativeSessionId")
-      ? [row.ctx.boxNativeSessionId] : [])) : undefined;
-  let priorToolUses: BoxDetachedUnknownRecovery["priorToolUses"];
-  let priorRejectedToolUses: BoxDetachedUnknownRecovery["priorRejectedToolUses"];
-  if (roundNo > 1 && rows[1]) {
-    const stored = parseBoxStoredToolHandoff(rows[1].ctx.boxToolHandoff);
-    if (stored && stored.catalogHash === catalogHash && stored.detachedRunnerHash === runnerHash
-      && stored.roundNo + 1 === roundNo && stored.spoolOffset === spoolOffset) {
-      priorToolUses = stored.toolUses;
-      priorRejectedToolUses = stored.rejectedToolUses;
-    }
-  }
-  return { ...(priorToolUses ? { priorToolUses } : {}),
-    ...(priorRejectedToolUses ? { priorRejectedToolUses } : {}),
-    ...(nativeSessionId ? { nativeSessionId } : {}) };
 }
 
 export class BoxDurableJournal implements BoxJournalPort {
   /** Test seam. Production leaves this null. Held inside the claim transaction
    * after the fingerprint lookup and before the owner mutation. */
-  resumeLookupBarrier: (() => Promise<void>) | null = null;
+  resumeLookupBarrier: (() => Promise<void>) | null = null
   /** `capacity` returns the BoxCapacityPolicy run caps. A bare number is the
    * legacy per-account cap and leaves the per-user cap at the ceiling. */
-  constructor(private readonly pool: Pick<Pool, "connect" | "query">,
-    private readonly capacity: (uid: bigint, accountId: bigint) => number | BoxRunCapacity = () => 1) {}
+  constructor(
+    private readonly pool: BoxJournalPool,
+    private readonly capacity: (uid: bigint, accountId: bigint) => number | BoxRunCapacity = () =>
+      1,
+  ) {}
 
-  /** An older pointer cannot be reused after an intervening uncached turn. */
-  /** OCV5-322 / OCV5-377: the handoff of this very turn that still waits for
-   * exactly these tool results. "waiting" carries the run identity a stop
-   * needs; "live" when it cannot be taken over (a Stop or another recovery is
-   * already on it, more than one row, or a malformed identity). */
-  async findWaitingToolHandoff(input: { uid: bigint; sessionId: string; turnKey: string;
-    toolIds: readonly string[] }): Promise<{ kind: "none" } | { kind: "live" }
-    | { kind: "waiting"; identity: { requestId: string; uid: bigint; accountId: bigint;
-      runNonce: string; leaseEpoch: string } }> {
-    const want = [...input.toolIds].sort().join(",");
-    const rows = await selectWaitingToolHandoffRows(this.pool, {
-      uid: input.uid, sessionId: input.sessionId, turnKey: input.turnKey,
-      unsentChildStopInflightSql: unsentChildStopInflightSql("handoff_row"),
-      resumingParentSql: resumingParentWithUnsentChildSql("handoff_row"),
-    });
-    const matches = rows.filter((row) => {
-      const handoff = parseBoxStoredToolHandoff(row.ctx.boxToolHandoff);
-      return handoff === null || handoff.toolUses.map((use) => use.id).sort().join(",") === want;
-    });
-    if (matches.length === 0) return { kind: "none" };
-    if (matches.length !== 1) return { kind: "live" };
-    const row = matches[0]!, ctx = row.ctx;
-    if (parseBoxStoredToolHandoff(ctx.boxToolHandoff) === null
-      || row.unsent_stop_inflight === true
-      || ctx.boxCancelIntent !== undefined || ctx.boxRecoveredBy !== undefined
-      || typeof ctx.boxAccountId !== "string" || !/^[1-9][0-9]{0,19}$/.test(ctx.boxAccountId)
-      || typeof ctx.boxRunNonce !== "string" || !/^[a-f0-9]{24}$/.test(ctx.boxRunNonce)
-      || typeof ctx.boxLeaseEpoch !== "string" || !/^[a-f0-9]{32}$/.test(ctx.boxLeaseEpoch)) {
-      return { kind: "live" };
-    }
-    return { kind: "waiting", identity: { requestId: row.request_id, uid: input.uid,
-      accountId: BigInt(ctx.boxAccountId), runNonce: ctx.boxRunNonce, leaseEpoch: ctx.boxLeaseEpoch } };
-  }
-
-  /**
-   * OCV5-304: a recovered dispatch ("从断点继续"/"重新尝试") resends the same
-   * tool results under a new turn key. A continuation belongs to its own
-   * dispatch, so the handoff of the earlier, finished dispatch can never
-   * receive them; its CLI waits until its deadline holding the session slot.
-   * Finds the single record of exactly this tool exchange under another turn
-   * key whose dispatch is terminal: still waiting ("handoff") or already
-   * stopped ("failed_stopped"). "claimed" when another recovery owns it,
-   * "live" when it cannot be proven finished, "none" when no such record.
-   */
-  async findOrphanToolHandoff(input: { uid: bigint; sessionId: string; turnKey: string;
-    toolIds: readonly string[] }): Promise<{ kind: "none" } | { kind: "live" } | { kind: "claimed" }
-    | { kind: "orphan"; stopped: boolean; staleClaim?: string; identity: { requestId: string;
-      uid: bigint; accountId: bigint; runNonce: string; leaseEpoch: string } }> {
-    if (input.toolIds.length < 1 || input.toolIds.length > 32
-      || input.toolIds.some((id) => !/^toolu_[A-Za-z0-9_-]{1,120}$/.test(id))) return { kind: "none" };
-    const want = [...input.toolIds].sort().join(",");
-    const rows = await selectOrphanToolHandoffRows(this.pool, {
-      uid: input.uid, sessionId: input.sessionId, turnKey: input.turnKey,
-      unsentChildStopInflightSql: unsentChildStopInflightSql("handoff_row"),
-      stoppedUnsentChildCtxSql: stoppedUnsentChildCtxSql("handoff_row"),
-      resumingParentSql: resumingParentWithUnsentChildSql("handoff_row"),
-    });
-    const matches = rows.filter((row) => {
-      const handoff = parseBoxStoredToolHandoff(row.ctx.boxToolHandoff);
-      return handoff !== null && handoff.toolUses.map((use) => use.id).sort().join(",") === want;
-    });
-    if (matches.length === 0) return { kind: "none" };
-    if (matches.length !== 1) return { kind: "live" };
-    const row = matches[0]!, ctx = row.ctx;
-    const sameTurn = ctx.boxTurnKey === input.turnKey;
-    const stopped = ctx.boxState === "failed_stopped";
-    // Same-turn live handoff belongs to claimToolResume; a user Stop (or
-    // supersedeWaiting stop) on this turn must not be resurrected by late tool
-    // results. Only a remote worker failure/keeper stop already proven while
-    // the container waited on the tool (e.g. AskUserQuestion) continues fresh.
-    if (sameTurn && !sameTurnOrphanStoppedProofValid(ctx, row.stopped_unsent_child_ctx)) {
-      return { kind: "none" };
-    }
-    // A failed recovery gives the exchange back only before admission or
-    // after its admitted invocation is proven stopped without a successor.
-    let staleClaim: string | undefined;
-    if (ctx.boxRecoveredBy !== undefined) {
-      if (typeof ctx.boxRecoveredBy !== "string") return { kind: "claimed" };
-      const claimer = await this.pool.query<{ state: string; ctx: Record<string, unknown> }>(
-        `SELECT state, ctx FROM request_finalize_journal WHERE request_id=$1 AND user_id=$2`,
-        [ctx.boxRecoveredBy, input.uid.toString()]);
-      const holder = claimer.rows[0];
-      if (!(await orphanRecoveryHolderIsStale(this.pool.query.bind(this.pool), input.uid, ctx, holder))) {
-        return { kind: "claimed" };
-      }
-      staleClaim = ctx.boxRecoveredBy;
-    }
-    // A Stop already in flight (cancel intent, not yet proven) is not ours.
-    if (!stopped && (ctx.boxCancelIntent !== undefined || row.unsent_stop_inflight === true)) {
-      return { kind: "live" };
-    }
-    const billing = parseBoxBillingContext(ctx.boxBillingContext);
-    if (!billing?.dispatchId || typeof ctx.boxAccountId !== "string"
-      || !/^[1-9][0-9]{0,19}$/.test(ctx.boxAccountId)
-      || typeof ctx.boxRunNonce !== "string" || !/^[a-f0-9]{24}$/.test(ctx.boxRunNonce)
-      || typeof ctx.boxLeaseEpoch !== "string" || !/^[a-f0-9]{32}$/.test(ctx.boxLeaseEpoch)) {
-      return { kind: "live" };
-    }
-    const dispatch = await this.pool.query<{ status: string }>(
-      `SELECT status FROM turn_dispatches WHERE user_id=$1 AND dispatch_id::text=$2`,
-      [input.uid.toString(), billing.dispatchId]);
-    const dispatchStatus = dispatch.rows[0]?.status;
-    if (sameTurn
-      ? !dispatchStatus || !["admitted", "accepted", "running", "terminal"].includes(dispatchStatus)
-      : dispatchStatus !== "terminal") return { kind: "live" };
-    return { kind: "orphan", stopped, ...(staleClaim ? { staleClaim } : {}),
-      identity: { requestId: row.request_id, uid: input.uid,
-      accountId: BigInt(ctx.boxAccountId), runNonce: ctx.boxRunNonce, leaseEpoch: ctx.boxLeaseEpoch } };
-  }
-
-  /** OCV5-304: exactly one recovery may continue an orphaned exchange. Taken
-   * under the same session advisory lock as recordUserCancelIntent, so a
-   * user Stop that lands first wins: a waiting handoff with a cancel intent is
-   * never claimed (an exchange already proven stopped may be). */
-  async claimOrphanRecovery(input: { requestId: string; uid: bigint; by: string;
-    replacing?: string }): Promise<boolean> {
-    const client = await this.pool.connect();
-    let committed = false;
-    try {
-      await client.query("BEGIN");
-      const peek = await client.query<{ ctx: Record<string, unknown> }>(
-        `SELECT ctx FROM request_finalize_journal WHERE request_id=$1 AND user_id=$2`,
-        [input.requestId, input.uid.toString()]);
-      const sessionId = peek.rows[0]?.ctx?.boxSessionId;
-      if (peek.rowCount !== 1 || typeof sessionId !== "string"
-        || !/^[A-Za-z0-9._:-]{1,256}$/.test(sessionId)) {
-        await client.query("ROLLBACK"); committed = true; return false;
-      }
-      await lock(client, [`box:session:${input.uid}:${sessionId}`]);
-      if (input.replacing !== undefined) {
-        const parent = await client.query<{ ctx: Record<string, unknown> }>(
-          "SELECT ctx FROM request_finalize_journal WHERE request_id=$1 AND user_id=$2 FOR UPDATE",
-          [input.requestId, input.uid.toString()]);
-        const ctx = parent.rows[0]?.ctx;
-        if (!ctx || ctx.boxRecoveredBy !== input.replacing) {
-          await client.query("ROLLBACK"); committed = true; return false;
-        }
-        const holder = await client.query<{ state: string; ctx: Record<string, unknown> }>(
-          "SELECT state,ctx FROM request_finalize_journal WHERE request_id=$1 AND user_id=$2 FOR UPDATE",
-          [input.replacing, input.uid.toString()]);
-        if (!(await orphanRecoveryHolderIsStale(client.query.bind(client), input.uid, ctx, holder.rows[0]))) {
-          await client.query("ROLLBACK"); committed = true; return false;
+  async findWaitingToolHandoff(input: {
+    uid: bigint
+    sessionId: string
+    turnKey: string
+    toolIds: readonly string[]
+  }): Promise<
+    | { kind: 'none' }
+    | { kind: 'live' }
+    | {
+        kind: 'waiting'
+        identity: {
+          requestId: string
+          uid: bigint
+          accountId: bigint
+          runNonce: string
+          leaseEpoch: string
         }
       }
-      const changed = await updateClaimOrphanRecovery(client, {
-        requestId: input.requestId, uid: input.uid, by: input.by,
-        sessionId, replacing: input.replacing ?? null,
-        resumingParentSql: resumingParentWithUnsentChildSql("handoff_row", unsentResumeChildClaimSql("resume_child")),
-      });
-      await client.query("COMMIT"); committed = true;
-      return changed;
-    } finally {
-      if (!committed) await client.query("ROLLBACK").catch(() => {});
-      client.release();
-    }
+  > {
+    return findBoxWaitingToolHandoff(this.pool, input)
   }
 
-  /** Give the exchange back when the claimed recovery could not stop it. */
-  async releaseOrphanRecovery(input: { requestId: string; uid: bigint; by: string }): Promise<void> {
-    await clearOrphanRecoveryClaim(this.pool, input);
+  async findOrphanToolHandoff(input: {
+    uid: bigint
+    sessionId: string
+    turnKey: string
+    toolIds: readonly string[]
+  }): Promise<
+    | { kind: 'none' }
+    | { kind: 'live' }
+    | { kind: 'claimed' }
+    | {
+        kind: 'orphan'
+        stopped: boolean
+        staleClaim?: string
+        identity: {
+          requestId: string
+          uid: bigint
+          accountId: bigint
+          runNonce: string
+          leaseEpoch: string
+        }
+      }
+  > {
+    return findBoxOrphanToolHandoff(this.pool, input)
   }
 
-  async findNativeCandidate(input: { uid: bigint; sessionId: string;
-    currentRequestId: string;
-    canonicalModel: string }): Promise<BoxNativeCandidate | null> {
-    if (input.uid <= 0n || !/^[A-Za-z0-9._:-]{1,256}$/.test(input.sessionId)
-      || !/^[A-Za-z0-9_-]{1,64}$/.test(input.currentRequestId)
-      || !/^(?:box-(?:api-)?)?claude-[a-z0-9-]{3,64}$/.test(input.canonicalModel)) return null;
-    const found = await selectNativeCandidateRow(this.pool, input);
-    const row = found.row;
-    if (found.rowCount !== 1 || !row || !row.ctx
-      || row.ctx.boxState !== "terminal" || row.ctx.boxNativeClaimRequestId !== undefined
-      || !/^[A-Za-z0-9_-]{1,64}$/.test(row.request_id)) return null;
-    const pointer = parseBoxNativePointer(row.ctx.boxNativePointer);
-    if (!pointer || row.ctx.boxAccountId !== pointer.accountId
-      || row.ctx.boxSessionId !== input.sessionId
-      || row.ctx.model !== input.canonicalModel) return null;
-    const proof = row.ctx.boxTerminalProof;
-    if (!proof || typeof proof !== "object" || Array.isArray(proof)
-      || (proof as { reason?: unknown }).reason !== "worker_complete") return null;
-    return { ownerRequestId: row.request_id, pointer };
+  async claimOrphanRecovery(input: {
+    requestId: string
+    uid: bigint
+    by: string
+    replacing?: string
+  }): Promise<boolean> {
+    return claimBoxOrphanRecovery(this.pool, input)
   }
 
-  /** OCV5-384: native transcripts Box runs of this session and model wrote (any outcome: a
-   * failed run's transcript still holds the first exchange), oldest first then newest. The
-   * oldest is the session's origin, where the CLI put its context records after the first user
-   * message; a transcript re-staged before this fix has them elsewhere. Used only to copy those
-   * records into a re-staged conversation; never a resume authority. */
-  async findNativeTranscriptSources(input: { uid: bigint; sessionId: string;
-    currentRequestId: string; canonicalModel: string }): Promise<{ cliCwd: string;
-    nativeSessionId: string; cliVersion: string }[]> {
-    if (input.uid <= 0n || !/^[A-Za-z0-9._:-]{1,256}$/.test(input.sessionId)
-      || !/^[A-Za-z0-9_-]{1,64}$/.test(input.currentRequestId)
-      || !/^(?:box-api-|box-)?claude-[a-z0-9-]{3,64}$/.test(input.canonicalModel)) return [];
-    const found = await selectNativeTranscriptSourceRows(this.pool, input);
-    const out: { cliCwd: string; nativeSessionId: string; cliVersion: string }[] = [];
-    for (const row of found) {
-      if (typeof row.cwd !== "string" || !/^\/tmp\/ocv5-289-run-[a-f0-9]{24}$/.test(row.cwd)
-        || typeof row.sid !== "string"
-        || !/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(row.sid)
-        || typeof row.version !== "string" || !/^[0-9]{1,4}\.[0-9]{1,4}\.[0-9]{1,4}$/.test(row.version)
-        || out.some((item) => item.nativeSessionId === row.sid)) continue;
-      out.push({ cliCwd: row.cwd, nativeSessionId: row.sid, cliVersion: row.version });
-    }
-    return out;
+  async releaseOrphanRecovery(input: {
+    requestId: string
+    uid: bigint
+    by: string
+  }): Promise<void> {
+    return releaseBoxOrphanRecovery(this.pool, input)
   }
 
-  /** At most one latest expired pointer per native project. A successful
-   * cleanup claim is still required before any remote file operation. */
+  async findNativeCandidate(input: {
+    uid: bigint
+    sessionId: string
+    currentRequestId: string
+    canonicalModel: string
+  }): Promise<BoxNativeCandidate | null> {
+    return findBoxNativeCandidate(this.pool, input)
+  }
+
+  async findNativeTranscriptSources(input: {
+    uid: bigint
+    sessionId: string
+    currentRequestId: string
+    canonicalModel: string
+  }): Promise<{ cliCwd: string; nativeSessionId: string; cliVersion: string }[]> {
+    return findBoxNativeTranscriptSources(this.pool, input)
+  }
+
   async listNativeGcCandidates(limit = 10): Promise<BoxNativeGcCandidate[]> {
-    const found = await selectNativeGcCandidateRows(
-      this.pool, Math.max(1, Math.min(10, Number.isSafeInteger(limit) ? limit : 10)));
-    const out: BoxNativeGcCandidate[] = [];
-    for (const row of found) {
-      const ctx = row.ctx;
-      const pointer = parseBoxNativePointer(ctx?.boxNativePointer, Date.now(), true);
-      if (!pointer || pointer.expiresAtMs > Date.now()
-        || typeof ctx.boxSessionId !== "string"
-        || !/^[A-Za-z0-9._:-]{1,256}$/.test(ctx.boxSessionId)
-        || ctx.boxAccountId !== pointer.accountId
-        || !/^[A-Za-z0-9_-]{1,64}$/.test(row.request_id)) continue;
-      out.push({ requestId: row.request_id, uid: BigInt(row.user_id),
-        sessionId: ctx.boxSessionId, accountId: BigInt(pointer.accountId), pointer });
-    }
-    return out;
+    return listBoxNativeGcCandidates(this.pool, limit)
   }
 
-  /** Same account/session locks as admit. All rows sharing the project are
-   * re-read under row locks before a durable claim authorizes remote deletion. */
   async claimNativeGc(input: BoxNativeGcCandidate): Promise<boolean> {
-    if (input.uid <= 0n || input.accountId <= 0n
-      || !/^[A-Za-z0-9_-]{1,64}$/.test(input.requestId)
-      || !/^[A-Za-z0-9._:-]{1,256}$/.test(input.sessionId)
-      || !parseBoxNativePointer(input.pointer, Date.now(), true)
-      || input.pointer.accountId !== input.accountId.toString()) return false;
-    const client = await this.pool.connect();
-    let committed = false;
-    try {
-      await client.query("BEGIN");
-      await lock(client, [`box:account:${input.accountId}`,
-        `box:session:${input.uid}:${input.sessionId}`]);
-      const found = await client.query<{ request_id: string;
-        ctx: Record<string, unknown> }>(
-        `SELECT request_id,ctx FROM request_finalize_journal
-          WHERE user_id=$1 AND ctx->>'boxAccountId'=$2
-            AND ctx->>'boxNativeCliCwd'=$3
-          ORDER BY request_id FOR UPDATE`,
-        [input.uid.toString(), input.accountId.toString(), input.pointer.cliCwd]);
-      const rows = found.rows;
-      const owner = rows.find((row) => row.request_id === input.requestId);
-      if (!owner || owner.ctx.boxSessionId !== input.sessionId
-        || !isDeepStrictEqual(owner.ctx.boxNativePointer, input.pointer)
-        || input.pointer.expiresAtMs > Date.now()
-        || owner.ctx.boxNativeGcQuarantine !== undefined
-        || owner.ctx.boxNativeGcStatus === "done") return false;
-      const retry = owner.ctx.boxNativeGcRetryAfterMs;
-      if (owner.ctx.boxNativeGcStatus === "claimed"
-        && (typeof retry !== "number" || !Number.isSafeInteger(retry)
-          || retry > Date.now())) return false;
-      const group = rows.filter((row) =>
-        row.ctx.boxNativeSessionId === input.pointer.nativeSessionId);
-      if (group.length === 0 || group.length !== rows.length) return false;
-      const pointers = group.flatMap((row) => {
-        const parsed = row.ctx.boxNativePointer === undefined ? null
-          : parseBoxNativePointer(row.ctx.boxNativePointer, Date.now(), true);
-        return parsed ? [{ row, pointer: parsed }] : [];
-      });
-      if (pointers.length === 0 || pointers.some(({ pointer }) =>
-        pointer.cliCwd !== input.pointer.cliCwd
-        || pointer.accountId !== input.pointer.accountId)) return false;
-      const latest = pointers.sort((a, b) => b.pointer.expiresAtMs - a.pointer.expiresAtMs
-        || b.row.request_id.localeCompare(a.row.request_id))[0];
-      if (latest?.row.request_id !== input.requestId) return false;
-      const byId = new Map(group.map((row) => [row.request_id, row]));
-      if (group.some((row) => ACTIVE.includes(String(row.ctx.boxState))
-        || row.ctx.boxSessionId !== input.sessionId
-        || row.ctx.boxNativePointer !== undefined
-          && !parseBoxNativePointer(row.ctx.boxNativePointer, Date.now(), true)
-        || typeof row.ctx.boxNativeClaimRequestId === "string"
-          && !byId.has(row.ctx.boxNativeClaimRequestId))) return false;
-      const proven = group.some((row) => row.ctx.boxState === "terminal"
-        && row.ctx.boxTerminalProof && typeof row.ctx.boxTerminalProof === "object"
-        && (row.ctx.boxTerminalProof as { reason?: unknown }).reason === "worker_complete"
-        && row.ctx.boxUsage !== undefined
-        && (row.ctx.boxInvocationMode === "detached_tool"
-          ? row.ctx.boxRemoteCleanup === "done" : row.ctx.boxInvocationMode === "text"));
-      if (!proven) return false;
-      const changed = await updateClaimNativeGc(client, {
-        requestId: input.requestId, uid: input.uid,
-        pointerJson: JSON.stringify(input.pointer),
-        updateJson: JSON.stringify({ boxNativeGcStatus: "claimed",
-          boxNativeGcRetryAfterMs: Date.now() + 120_000 }),
-      });
-      if (!changed) return false;
-      await client.query("COMMIT");
-      committed = true;
-      return true;
-    } finally {
-      if (!committed) await client.query("ROLLBACK").catch(() => {});
-      client.release();
-    }
+    return claimBoxNativeGc(this.pool, input)
   }
 
-  async finishNativeGc(input: BoxNativeGcCandidate,
-    outcome: "done" | "blocked"): Promise<boolean> {
-    const update = outcome === "done"
-      ? { boxNativeGcStatus: "done" }
-      : { boxNativeGcQuarantine: "remote_project_not_exclusive" };
-    return updateFinishNativeGc(this.pool, {
-      requestId: input.requestId, uid: input.uid,
-      pointerJson: JSON.stringify(input.pointer),
-      updateJson: JSON.stringify(update),
-    });
+  async finishNativeGc(input: BoxNativeGcCandidate, outcome: 'done' | 'blocked'): Promise<boolean> {
+    return finishBoxNativeGc(this.pool, input, outcome)
   }
 
   /** Failure observation never changes billing, launch or stop state. */
   async recordFirstFailure(input: BoxFirstFailureRecordInput): Promise<BoxFirstFailure | null> {
-    return recordBoxFirstFailure(this.pool, input, BoxDurableJournalError);
+    return recordBoxFirstFailure(this.pool, input, BoxDurableJournalError)
   }
 
-  /** Find the original round before precharge or account selection. This only
-   * reads committed evidence; the caller must separately observe the pinned
-   * spool/proof or load a completed Message before returning any answer.
-   * An attempt that settled as an aborted, unbilled stopped run (no completed
-   * Message) has nothing to replay and is not an original: the same call sent
-   * again is a new launch, and several such attempts must not read as an
-   * ambiguous call. */
   async findReplayIdentity(input: BoxFailureLookupInput): Promise<BoxReplayIdentity | null> {
-    return this.findReadOnlyIdentity(input, false);
+    return findBoxReadOnlyIdentity(this.pool, input, false)
   }
 
   /** Atomic fallback rechecks ready/live before a stopped failure under one lock. */
-  async findReadOnlyFallback(input: BoxFailureLookupInput): Promise<BoxReadOnlyFallbackOutcome | null> {
-    return readBoxFallbackOutcome(input, () => this.findReadOnlyIdentity(input, true), BoxDurableJournalError);
+  async findReadOnlyFallback(
+    input: BoxFailureLookupInput,
+  ): Promise<BoxReadOnlyFallbackOutcome | null> {
+    return readBoxFallbackOutcome(
+      input,
+      () => findBoxReadOnlyIdentity(this.pool, input, true),
+      BoxDurableJournalError,
+    )
   }
 
   /** Failure-only projection for observers; HTTP fallback uses the outcome above. */
   async findFallbackFailure(input: BoxFailureLookupInput): Promise<BoxFallbackFailure | null> {
-    const outcome = await this.findReadOnlyFallback(input);
-    return outcome?.kind === "failure" ? outcome.failure : null;
+    const outcome = await this.findReadOnlyFallback(input)
+    return outcome?.kind === 'failure' ? outcome.failure : null
   }
 
-  /** Both lookups consume the same prepared identity and verify the same full
-   * owner chain. Only the candidate predicate and returned safe evidence vary. */
-  private async findReadOnlyIdentity(input: BoxFailureLookupInput, includeFailure: boolean):
-    Promise<(BoxReplayIdentity & { firstFailure?: BoxFirstFailure }) | null> {
-    const stream = (input.canonicalBody as { stream?: boolean }).stream;
-    if (input.uid <= 0n || input.canonicalBody.model !== input.canonicalModel
-      || (stream !== true && stream !== false)) {
-      throw new BoxDurableJournalError("BOX_REPLAY_IDENTITY_INVALID");
-    }
-    let view: PreparedConsumption;
-    let fingerprint: BoxCallFingerprint;
-    let key: string;
-    try {
-      view = consumePrepared({
-        uid: input.uid, canonicalModel: input.canonicalModel,
-        canonicalBody: input.canonicalBody, prepared: input.prepared,
-        trustedAuthority: input.trustedAuthority,
-        allowPrepareOnce: input.prepared === undefined, replayAlias: true,
-      });
-      fingerprint = view.fingerprint;
-      key = stream === false ? view.fallbackAlias : fingerprint.replayFingerprint;
-    } catch (error) {
-      if (error instanceof PreparedConsumptionError
-        && (error.code === "BOX_AUTHORITY_MALFORMED" || error.code === "BOX_AUTHORITY_REJECTED"
-          || error.code === "BOX_PREPARED_STALE")) {
-        throw new BoxDurableJournalError(error.code);
-      }
-      throw new BoxDurableJournalError("BOX_REPLAY_IDENTITY_INVALID");
-    }
-    const client = await this.pool.connect();
-    let committed = false;
-    try {
-      await client.query("BEGIN");
-      await lock(client, [`box:session:${input.uid}:${fingerprint.sessionId}`]);
-      type Row = { request_id: string; ctx: Record<string, unknown> };
-      const candidate = await selectBoxReadOnlyCandidate(client, { uid: input.uid,
-        canonicalModel: input.canonicalModel, fingerprint, stream, key, includeFailure,
-        legacyUnsigned: view.prepared.authority.kind === "legacy_unsigned" }, BoxDurableJournalError);
-      if (!candidate) { await client.query("COMMIT"); committed = true; return null; }
-      const { row: matched, failureOnly } = candidate;
-      const original = matched.ctx;
-      const firstFailure = failureOnly
-        ? requireBoxFirstFailure(original.boxFirstFailure, BoxDurableJournalError) : null;
-      const accountId = original.boxAccountId;
-      const runNonce = original.boxRunNonce;
-      const leaseEpoch = original.boxLeaseEpoch;
-      const mode = original.boxInvocationMode;
-      const roundNo = original.boxRoundNo ?? 1;
-      const spoolOffset = original.boxResumeSpoolOffset ?? 0;
-      const detachedRunnerHash = original.boxDetachedRunnerHash;
-      const catalogHash = original.boxCatalogHash;
-      const upstreamModel = original.boxUpstreamModel;
-      let resultHashes: BoxReplayIdentity["resultHashes"];
-      const messagePointer = original.boxReplayMessage === undefined ? undefined
-        : matchingReplayPointer(original.boxReplayMessage, { uid: input.uid,
-          requestId: matched.request_id, runNonce: String(runNonce),
-          leaseEpoch: String(leaseEpoch), roundNo: Number(roundNo) });
-      if (original.boxInvocationRecovery !== "v1"
-        || typeof accountId !== "string" || !/^[1-9][0-9]{0,19}$/.test(accountId)
-        || typeof runNonce !== "string" || !/^[a-f0-9]{24}$/.test(runNonce)
-        || typeof leaseEpoch !== "string" || !/^[a-f0-9]{32}$/.test(leaseEpoch)
-        || (mode !== "text" && mode !== "detached_tool")
-        || !Number.isSafeInteger(roundNo) || Number(roundNo) < 1
-        || Number(roundNo) > BOX_TOOL_MAX_ROUNDS
-        || !Number.isSafeInteger(spoolOffset) || Number(spoolOffset) < 0
-        || Number(spoolOffset) > BOX_TOOL_SPOOL_MAX_BYTES
-        || (original.boxReplayMessage !== undefined && !messagePointer)
-        || (detachedRunnerHash !== undefined && (typeof detachedRunnerHash !== "string"
-          || !/^[a-f0-9]{64}$/.test(detachedRunnerHash)))
-        || (catalogHash !== undefined && (typeof catalogHash !== "string"
-          || !/^[a-f0-9]{64}$/.test(catalogHash)))
-        || (mode === "detached_tool" && Number(roundNo) > 1
-          && (!detachedRunnerHash || !catalogHash))
-        || (mode === "text" && (detachedRunnerHash !== undefined
-          || original.boxLaunchPermit !== undefined)
-          && !isBoxApiModelPair(original.model, upstreamModel))
-        || ![...ACTIVE, "terminal", "failed_stopped", "prestart_stopped"]
-          .includes(String(original.boxState))) {
-        throw new BoxDurableJournalError("BOX_REPLAY_EVIDENCE_INVALID");
-      }
-      if (failureOnly) assertBoxFailureTerminal(original, { runNonce, leaseEpoch }, BoxDurableJournalError);
-      let row = matched;
-      const seen = new Set<string>();
-      let priorToolUses: BoxReplayIdentity["priorToolUses"];
-      let priorRejectedToolUses: BoxReplayIdentity["priorRejectedToolUses"];
-      const descendantSessions: unknown[] = [];
-      for (let hop = 0; hop < BOX_TOOL_MAX_ROUNDS; hop++) {
-        if (seen.has(row.request_id)
-          || row.ctx.boxInvocationRecovery !== "v1"
-          || row.ctx.boxInvocationMode !== mode
-          || row.ctx.boxAccountId !== accountId
-          || row.ctx.boxRunNonce !== runNonce || row.ctx.boxLeaseEpoch !== leaseEpoch
-          || row.ctx.boxSessionId !== fingerprint.sessionId
-          || row.ctx.boxTurnKey !== fingerprint.turnKey
-          || row.ctx.model !== input.canonicalModel) {
-          throw new BoxDurableJournalError("BOX_REPLAY_EVIDENCE_INVALID");
-        }
-        const bound = trustedIdentitiesBind({
-          uid: view.prepared.uid, sessionId: fingerprint.sessionId,
-          canonicalModel: view.prepared.canonicalModel, turnKey: fingerprint.turnKey,
-          authority: view.prepared.authority,
-        }, {
-          uid: input.uid, sessionId: String(row.ctx.boxSessionId ?? ""),
-          canonicalModel: String(row.ctx.model ?? ""), turnKey: String(row.ctx.boxTurnKey ?? ""),
-          authority: authorityFromJournalCtx(row.ctx),
-        });
-        if (!bound.ok) throw new BoxDurableJournalError(bound.code);
-        seen.add(row.request_id);
-        const owner = row.ctx.boxOwnerRequestId;
-        if (owner === undefined) {
-          await client.query("COMMIT"); committed = true; // sast-ignore: SEC-SAST-UNBOUNDED-LOOP-AWAIT -- terminal commit returns immediately out of parent-chain loop
-          const nativeSessionId = projectRootCliSession(
-            row.ctx.boxNativeSessionId, descendantSessions);
-          return { requestId: matched.request_id, rootRequestId: row.request_id,
-            uid: input.uid, accountId: BigInt(accountId), runNonce, leaseEpoch,
-            invocationMode: mode, state: original.boxState as string,
-             roundNo: Number(roundNo), spoolOffset: Number(spoolOffset),
-             rootLaunchPermit: row.ctx.boxLaunchPermit === true,
-             ...(messagePointer ? { messagePointer } : {}),
-             ...(detachedRunnerHash ? { detachedRunnerHash } : {}),
-             ...(catalogHash ? { catalogHash } : {}),
-             ...(typeof upstreamModel === "string" ? { upstreamModel } : {}),
-             ...(resultHashes ? { resultHashes } : {}),
-             ...(priorToolUses ? { priorToolUses } : {}),
-             ...(priorRejectedToolUses ? { priorRejectedToolUses } : {}),
-             ...(nativeSessionId ? { nativeSessionId } : {}),
-             ...(firstFailure ? { firstFailure } : {}) };
-        }
-        if (Object.hasOwn(row.ctx, "boxNativeSessionId")) {
-          descendantSessions.push(row.ctx.boxNativeSessionId);
-        }
-        if (typeof owner !== "string" || !/^[A-Za-z0-9_-]{1,64}$/.test(owner)) {
-          throw new BoxDurableJournalError("BOX_REPLAY_EVIDENCE_INVALID");
-        }
-        const parent = await client.query<Row>( // sast-ignore: SEC-SAST-UNBOUNDED-LOOP-AWAIT -- sequential parent-chain walk (next owner id comes from child ctx)
-          "SELECT request_id,ctx FROM request_finalize_journal WHERE request_id=$1 AND user_id=$2",
-          [owner, input.uid.toString()]);
-        if (parent.rowCount !== 1 || !parent.rows[0]) {
-          throw new BoxDurableJournalError("BOX_REPLAY_EVIDENCE_INVALID");
-        }
-        if (hop === 0) {
-          const parentCtx = parent.rows[0].ctx;
-          const raw = parentCtx.boxResumeResultHashes;
-          if (parentCtx.boxResumeRequestId !== matched.request_id
-            || parentCtx.boxResumeRevision !== original.boxParentResumeRevision
-            || !Array.isArray(raw) || raw.length < 1 || raw.length > 32
-            || Array.from({ length: raw.length }, (_, i) => i)
-              .some((i) => !Object.hasOwn(raw, i))
-            || raw.some((item) => !item || typeof item !== "object"
-              || Array.isArray(item)
-              || Object.keys(item).sort().join(",") !== "contentHash,isError,modelToolUseId"
-              || typeof item.modelToolUseId !== "string"
-              || !/^toolu_[A-Za-z0-9_-]{1,120}$/.test(item.modelToolUseId)
-              || typeof item.contentHash !== "string"
-              || !/^[a-f0-9]{64}$/.test(item.contentHash)
-              || typeof item.isError !== "boolean")
-            || new Set(raw.map((item) => item.modelToolUseId)).size !== raw.length) {
-            throw new BoxDurableJournalError("BOX_REPLAY_EVIDENCE_INVALID");
-          }
-          resultHashes = raw.map((item) => ({ modelToolUseId: item.modelToolUseId,
-            contentHash: item.contentHash, isError: item.isError }));
-          if (mode === "detached_tool" && Number(roundNo) > 1
-            && typeof catalogHash === "string" && typeof detachedRunnerHash === "string") {
-            const stored = parseBoxStoredToolHandoff(parentCtx.boxToolHandoff);
-            if (stored && stored.catalogHash === catalogHash
-              && stored.detachedRunnerHash === detachedRunnerHash
-              && stored.roundNo + 1 === Number(roundNo)
-              && stored.spoolOffset === Number(spoolOffset)) {
-              priorToolUses = stored.toolUses;
-              priorRejectedToolUses = stored.rejectedToolUses;
-            }
-          }
-        }
-        row = parent.rows[0];
-      }
-      throw new BoxDurableJournalError("BOX_REPLAY_EVIDENCE_INVALID");
-    } finally {
-      if (!committed) await client.query("ROLLBACK").catch(() => {});
-      client.release();
-    }
+  async findSettledFailure(input: {
+    uid: bigint
+    canonicalModel: string
+    canonicalBody: ProxyBody
+    trustedAuthority?: AuthorityProjection
+    prepared?: PreparedContinuation
+  }): Promise<BoxRemoteCleanupCandidate | null> {
+    return findBoxSettledFailure(this.pool, input)
   }
 
-  /** A non-streaming fallback may explain an already settled failure, never
-   * resurrect it. Deliberately separate from admission / replay exclusions. */
-  async findSettledFailure(input: { uid: bigint; canonicalModel: string;
-    canonicalBody: ProxyBody; trustedAuthority?: AuthorityProjection;
-    prepared?: PreparedContinuation }): Promise<BoxRemoteCleanupCandidate | null> {
-    if ((input.canonicalBody as { stream?: boolean }).stream !== false) return null;
-    if (input.uid <= 0n || input.canonicalBody.model !== input.canonicalModel) {
-      throw new BoxDurableJournalError("BOX_REPLAY_IDENTITY_INVALID");
-    }
-    let view: PreparedConsumption;
-    try { view = consumePrepared({ ...input, allowPrepareOnce: input.prepared === undefined,
-      replayAlias: true }); }
-    catch (error) {
-      if (error instanceof PreparedConsumptionError
-        && ["BOX_AUTHORITY_MALFORMED", "BOX_AUTHORITY_REJECTED", "BOX_PREPARED_STALE"].includes(error.code)) {
-        throw new BoxDurableJournalError(error.code);
-      }
-      throw new BoxDurableJournalError("BOX_REPLAY_IDENTITY_INVALID");
-    }
-    const fp = view.fingerprint;
-    const invalid = (): never => { throw new BoxDurableJournalError("BOX_REPLAY_EVIDENCE_INVALID"); };
-    const client = await this.pool.connect();
-    let committed = false;
-    try {
-      await client.query("BEGIN");
-      await lock(client, [`box:session:${input.uid}:${fp.sessionId}`]);
-      type Row = { request_id: string; state: string; ctx: Record<string, unknown> };
-      const found = await client.query<Row>(`SELECT request_id,state,ctx FROM request_finalize_journal
-        WHERE user_id=$1 AND ctx->>'boxSessionId'=$2 AND ctx->>'boxTurnKey'=$3
-          AND ctx->>'model'=$4 AND ctx->>'boxFallbackAlias'=$5 LIMIT 2`,
-      [input.uid.toString(), fp.sessionId, fp.turnKey, input.canonicalModel, view.fallbackAlias]);
-      if (found.rows.length > 1) throw new BoxDurableJournalError("BOX_CALL_AMBIGUOUS");
-      const leaf = found.rows[0];
-      if (!leaf || leaf.state !== "aborted" || leaf.ctx.boxState !== "failed_stopped"
-        || Object.hasOwn(leaf.ctx, "boxReplayMessage")) {
-        await client.query("COMMIT"); committed = true; return null;
-      }
-      const basis = leaf.ctx;
-      const accountId = basis.boxAccountId, runNonce = basis.boxRunNonce, leaseEpoch = basis.boxLeaseEpoch;
-      const mode = basis.boxInvocationMode, round = basis.boxRoundNo ?? 1;
-      if (typeof accountId !== "string" || !/^[1-9][0-9]{0,19}$/.test(accountId)
-        || typeof runNonce !== "string" || !/^[a-f0-9]{24}$/.test(runNonce)
-        || typeof leaseEpoch !== "string" || !/^[a-f0-9]{32}$/.test(leaseEpoch)
-        || (mode !== "text" && mode !== "detached_tool")
-        || !Number.isSafeInteger(round) || Number(round) < 1 || Number(round) > BOX_TOOL_MAX_ROUNDS
-        || (mode === "text" && round !== 1)
-        || (Number(round) > 1 && (typeof basis.boxCatalogHash !== "string"
-          || !/^[a-f0-9]{64}$/.test(basis.boxCatalogHash)
-          || typeof basis.boxDetachedRunnerHash !== "string" || !/^[a-f0-9]{64}$/.test(basis.boxDetachedRunnerHash)))
-        || Object.hasOwn(basis, "boxToolHandoff") || Object.hasOwn(basis, "boxResumeRequestId")) invalid();
-      let proof: BoxTerminalProof;
-      try { proof = parseBoxTerminalProof(JSON.stringify(basis.boxTerminalProof) + "\n",
-        { runNonce: runNonce as string, leaseEpoch: leaseEpoch as string }); }
-      catch { return invalid(); }
-      if ((proof.reason === "worker_complete") !== (basis.boxStopOutcome === "rejected_stream")) invalid();
-      const rows: Row[] = [], seen = new Set<string>();
-      let row: Row | undefined = leaf;
-      while (row) {
-        const ctx = row.ctx;
-        if (rows.length >= BOX_TOOL_MAX_ROUNDS || seen.has(row.request_id)
-          || !/^[A-Za-z0-9_-]{1,64}$/.test(row.request_id)
-          || ctx.boxInvocationRecovery !== "v1" || ctx.boxInvocationMode !== mode
-          || ctx.boxAccountId !== accountId || ctx.boxRunNonce !== runNonce || ctx.boxLeaseEpoch !== leaseEpoch
-          || ctx.boxSessionId !== fp.sessionId || ctx.boxTurnKey !== fp.turnKey || ctx.model !== input.canonicalModel
-          || (ctx.boxUpstreamModel !== undefined && !isBoxApiModelPair(ctx.model, ctx.boxUpstreamModel))) invalid();
-        const bound = trustedIdentitiesBind({ uid: view.prepared.uid, sessionId: fp.sessionId,
-          canonicalModel: view.prepared.canonicalModel, turnKey: fp.turnKey, authority: view.prepared.authority },
-        { uid: input.uid, sessionId: String(ctx.boxSessionId), canonicalModel: String(ctx.model),
-          turnKey: String(ctx.boxTurnKey), authority: authorityFromJournalCtx(ctx) });
-        if (!bound.ok) throw new BoxDurableJournalError(bound.code);
-        seen.add(row.request_id); rows.push(row);
-        const child = rows[rows.length - 2];
-        if (child) {
-          const handoff = parseBoxStoredToolHandoff(ctx.boxToolHandoff);
-          const hashes = ctx.boxResumeResultHashes;
-          if (!Array.isArray(hashes) || hashes.length < 1 || hashes.length > 32
-            || hashes.some((item) => !item || typeof item !== "object" || Array.isArray(item)
-              || Object.keys(item).sort().join(",") !== "contentHash,isError,modelToolUseId"
-              || typeof item.modelToolUseId !== "string" || !/^toolu_[A-Za-z0-9_-]{1,120}$/.test(item.modelToolUseId)
-              || typeof item.contentHash !== "string" || !/^[a-f0-9]{64}$/.test(item.contentHash)
-              || typeof item.isError !== "boolean")
-            || new Set(hashes.map((item) => item.modelToolUseId)).size !== hashes.length) invalid();
-          if (!handoff || handoff.roundNo !== Number(round) - rows.length + 1
-            || handoff.catalogHash !== basis.boxCatalogHash
-            || handoff.detachedRunnerHash !== basis.boxDetachedRunnerHash
-            || !["inflight", "finalizing", "committed"].includes(row.state)
-            || ctx.boxState !== "failed_stopped" || ctx.boxResumeRequestId !== child.request_id
-            || typeof ctx.boxResumeRevision !== "string" || !UUID_V4.test(ctx.boxResumeRevision)
-            || ctx.boxResumeRevision !== child.ctx.boxParentResumeRevision) invalid();
-        }
-        const owner: unknown = ctx.boxOwnerRequestId;
-        if (owner === undefined) break;
-        if (typeof owner !== "string" || !/^[A-Za-z0-9_-]{1,64}$/.test(owner)) invalid();
-        const parent = await client.query<Row>( // sast-ignore: SEC-SAST-UNBOUNDED-LOOP-AWAIT -- sequential parent-chain walk (next owner id comes from child ctx)
-          "SELECT request_id,state,ctx FROM request_finalize_journal WHERE request_id=$1 AND user_id=$2",
-          [owner, input.uid.toString()]);
-        if (parent.rowCount !== 1) invalid();
-        row = parent.rows[0];
-      }
-      if (rows.length !== round) invalid();
-      await client.query("COMMIT"); committed = true;
-      return { uid: input.uid, requestId: leaf.request_id, accountId: BigInt(accountId as string),
-        runNonce: runNonce as string, leaseEpoch: leaseEpoch as string, proof };
-    } finally {
-      if (!committed) await client.query("ROLLBACK").catch(() => {});
-      client.release();
-    }
-  }
-
-  /** Background takeover of only armed, unknown detached text. This produces
-   * read identity, never another admission or paid launch permission. */
   async listTextUnknownCandidates(limit = 10): Promise<BoxReplayIdentity[]> {
-    if (!Number.isSafeInteger(limit) || limit < 1 || limit > 20) {
-      throw new BoxDurableJournalError("BOX_TEXT_OBSERVER_LIMIT_INVALID");
-    }
-    const found = await selectTextUnknownCandidateRows(this.pool, limit);
-    return found.flatMap((row): BoxReplayIdentity[] => {
-      const ctx = row.ctx;
-      if (!/^[A-Za-z0-9_-]{1,64}$/.test(row.request_id)
-        || !/^[1-9][0-9]{0,19}$/.test(row.user_id)
-        || !ctx || typeof ctx.boxAccountId !== "string"
-        || typeof ctx.boxRunNonce !== "string"
-        || typeof ctx.boxLeaseEpoch !== "string"
-        || typeof ctx.boxDetachedRunnerHash !== "string"
-        || !isBoxApiModelPair(ctx.model, ctx.boxUpstreamModel)) return [];
-      return [{ requestId: row.request_id, rootRequestId: row.request_id,
-        uid: BigInt(row.user_id), accountId: BigInt(ctx.boxAccountId),
-        runNonce: ctx.boxRunNonce, leaseEpoch: ctx.boxLeaseEpoch,
-        invocationMode: "text", state: "unknown", roundNo: 1,
-        spoolOffset: 0, rootLaunchPermit: true,
-        detachedRunnerHash: ctx.boxDetachedRunnerHash,
-        upstreamModel: ctx.boxUpstreamModel as BoxApiUpstreamModelId }];
-    });
+    return listBoxTextUnknownCandidates(this.pool, limit)
   }
 
   async claimTextUnknownCandidate(input: BoxReplayIdentity): Promise<boolean> {
-    if (input.invocationMode !== "text" || input.state !== "unknown"
-      || !input.rootLaunchPermit || input.requestId !== input.rootRequestId
-      || input.roundNo !== 1 || input.uid <= 0n || input.accountId <= 0n
-      || !/^[A-Za-z0-9_-]{1,64}$/.test(input.requestId)
-      || !/^[a-f0-9]{24}$/.test(input.runNonce)
-      || !/^[a-f0-9]{32}$/.test(input.leaseEpoch)
-      || typeof input.detachedRunnerHash !== "string"
-      || !/^[a-f0-9]{64}$/.test(input.detachedRunnerHash)
-      || !isBoxApiUpstreamModel(input.upstreamModel)) {
-      throw new BoxDurableJournalError("BOX_TEXT_OBSERVER_IDENTITY_INVALID");
-    }
-    return updateClaimTextUnknownCandidate(this.pool, {
-      requestId: input.requestId, uid: input.uid, accountId: input.accountId,
-      runNonce: input.runNonce, leaseEpoch: input.leaseEpoch,
-      detachedRunnerHash: input.detachedRunnerHash, upstreamModel: input.upstreamModel,
-    });
+    return claimBoxTextUnknownCandidate(this.pool, input)
   }
 
   async admit(input: BoxJournalAdmission): Promise<void> {
-    goodId(input);
-    const detachedText = (input.invocationMode ?? "text") === "text"
-      && input.detachedRunnerHash !== undefined;
-    if (detachedText ? (typeof input.detachedRunnerHash !== "string"
-      || !/^[a-f0-9]{64}$/.test(input.detachedRunnerHash)
-      || !isBoxApiModelPair(input.model, input.upstreamModel)
-      || input.catalogHash !== undefined)
-      : input.upstreamModel !== undefined) {
-      throw new BoxDurableJournalError("BOX_TEXT_DETACHED_BINDING_INVALID");
-    }
-    if (input.replayRequired === true && !input.canonicalBody) {
-      throw new BoxDurableJournalError("BOX_JOURNAL_IDENTITY_INVALID");
-    }
-    let fallbackAlias: string | undefined;
-    if (input.canonicalBody) {
-      try {
-        const derived = deriveBoxCallFingerprint(input.uid, input.canonicalBody);
-        if (!isDeepStrictEqual(derived, input.fingerprint)
-          || input.canonicalBody.model !== input.model) {
-          throw new Error("fingerprint mismatch");
-        }
-        fallbackAlias = deriveBoxFallbackAlias(input.uid, input.canonicalBody);
-      } catch { throw new BoxDurableJournalError("BOX_JOURNAL_IDENTITY_INVALID"); }
-    }
-    const imageIdentity = input.canonicalBody ? deriveBoxImageIdentity(input.canonicalBody) : undefined;
-    const native = input.nativeClaim;
-    if (native && (!/^[A-Za-z0-9_-]{1,64}$/.test(native.ownerRequestId)
-      || native.ownerRequestId === input.requestId
-      || parseBoxNativePointer(native.pointer) === null
-      || native.pointer.accountId !== input.accountId.toString()
-      || native.pointer.upstreamModel !== native.upstreamModel)) {
-      throw new BoxDurableJournalError("BOX_NATIVE_CLAIM_INVALID");
-    }
-    const client = await this.pool.connect();
-    let committed = false;
+    return admitBoxJournal(this.pool, this.capacity, input)
+  }
+
+  async markRunning(
+    input: Pick<BoxJournalAdmission, 'requestId' | 'uid' | 'leaseEpoch'>,
+  ): Promise<void> {
+    return markBoxJournalRunning(this.pool, input)
+  }
+
+  async armTextLaunch(
+    input: Pick<
+      BoxJournalAdmission,
+      'requestId' | 'uid' | 'accountId' | 'runNonce' | 'leaseEpoch'
+    > & {
+      detachedRunnerHash: string
+      upstreamModel: string
+    },
+  ): Promise<void> {
+    return armBoxTextLaunch(this.pool, input)
+  }
+
+  async markPrestartStopped(
+    input: Pick<BoxJournalAdmission, 'requestId' | 'uid' | 'leaseEpoch'>,
+  ): Promise<void> {
+    return markBoxPrestartStopped(this.pool, input)
+  }
+
+  async recordPrelaunchControl(
+    input: Pick<
+      BoxJournalAdmission,
+      'requestId' | 'uid' | 'accountId' | 'runNonce' | 'leaseEpoch'
+    > & {
+      receipt: BoxPrelaunchReceipt
+    },
+  ): Promise<void> {
+    return recordBoxPrelaunchControl(this.pool, input)
+  }
+
+  /** The unique durable launch permit (ctx.boxLaunchPermit). Recovery must not
+   * run prelaunch cleanup after this CAS, even if no paid CLI output was seen. */
+  async armGuardedLaunch(
+    input: Pick<
+      BoxJournalAdmission,
+      'requestId' | 'uid' | 'accountId' | 'runNonce' | 'leaseEpoch'
+    > & {
+      receipt: BoxPrelaunchReceipt
+    },
+  ): Promise<void> {
+    return armBoxGuardedLaunch(this.pool, input)
+  }
+
+  async markGuardedPrestartStopped(
+    input: Pick<
+      BoxJournalAdmission,
+      'requestId' | 'uid' | 'accountId' | 'runNonce' | 'leaseEpoch'
+    > & {
+      receipt: BoxPrelaunchReceipt
+      cleanedReceipt: string
+    },
+  ): Promise<void> {
+    return markBoxGuardedPrestartStopped(this.pool, input)
+  }
+
+  async markUnknown(
+    input: Pick<BoxJournalAdmission, 'requestId' | 'uid' | 'leaseEpoch'> & { phase: string },
+  ): Promise<void> {
+    return markBoxUnknown(this.pool, input)
+  }
+
+  async recordUserCancelIntent(
+    input: Pick<BoxJournalAdmission, 'requestId' | 'uid' | 'accountId' | 'runNonce' | 'leaseEpoch'>,
+  ): Promise<void> {
+    return recordBoxUserCancelIntent(this.pool, input)
+  }
+
+  async markFirstRoundStoppedFailure(
+    input: Pick<BoxJournalAdmission, 'requestId' | 'uid' | 'leaseEpoch'> & {
+      proof: BoxTerminalProof
+    },
+  ): Promise<void> {
+    return markBoxFirstRoundStoppedFailure(this.pool, input)
+  }
+
+  async markFirstRoundRejectedStream(
+    input: Pick<BoxJournalAdmission, 'requestId' | 'uid' | 'leaseEpoch'> & {
+      proof: BoxTerminalProof
+    },
+  ): Promise<void> {
+    return markBoxFirstRoundRejectedStream(this.pool, input)
+  }
+
+  async complete(
+    input: Pick<BoxJournalAdmission, 'requestId' | 'uid' | 'leaseEpoch'> & {
+      proof: BoxTerminalProof
+      usage: BoxUsageEvidence
+      messagePointer?: BoxReplayMessagePointer
+    },
+  ): Promise<void> {
+    return completeBoxJournal(this.pool, input)
+  }
+
+  async attachNativePointer(input: {
+    requestId: string
+    uid: bigint
+    accountId: bigint
+    proof: BoxTerminalProof
+    pointer: BoxNativePointer
+  }): Promise<boolean> {
+    return attachBoxNativePointer(this.pool, input)
+  }
+
+  async recordToolHandoff(
+    input: Pick<BoxJournalAdmission, 'requestId' | 'uid' | 'leaseEpoch'> & {
+      candidate: BoxToolHandoffCandidate
+      roundNo?: number
+      spoolOffset: number
+      detachedRunnerHash: string
+      catalogHash: string
+      verifiedPendingToolUseIds: readonly string[]
+      messagePointer?: BoxReplayMessagePointer
+    },
+  ): Promise<BoxToolHandoffProof> {
+    return recordBoxToolHandoff(this.pool, input)
+  }
+
+  async decideToolResume(input: {
+    requestId: string
+    uid: bigint
+    canonicalModel: string
+    canonicalBody: ProxyBody
+    trustedAuthority?: AuthorityProjection
+    prepared?: PreparedContinuation
+  }): Promise<BoxResumeDecision> {
     try {
-      await client.query("BEGIN");
-      // The user lock serializes cross-account admissions of one user so the
-      // per-user cap below cannot be passed by two accounts at once. lock()
-      // sorts keys, so every path takes these in the same order.
-      await lock(client, [
-        `box:account:${input.accountId}`, `box:fingerprint:${input.fingerprint.replayFingerprint}`,
-        `box:session:${input.uid}:${input.fingerprint.sessionId}`, `box:user:${input.uid}`,
-      ]);
-      // Fingerprint and fallback alias are both derived from the uid, so the
-      // user filter keeps the check exact and lets it use idx_rfj_user_time.
-      // A settled, unbilled stopped attempt without a completed Message is
-      // dead: the same call sent again is a new launch, not a duplicate.
-      const duplicate = await selectAdmitDuplicateExists(client, {
-        replayFingerprint: input.fingerprint.replayFingerprint,
-        fallbackAlias: fallbackAlias ?? null, uid: input.uid,
-      });
-      if (duplicate) throw new BoxDurableJournalError("BOX_CALL_AMBIGUOUS");
-      const policy = this.capacity(input.uid, input.accountId);
-      const caps: BoxRunCapacity = typeof policy === "number"
-        ? { maxRunsPerAccount: policy, maxRunsPerUser: BOX_RUNS_CEILING } : policy;
-      if (!validRunCapacity(caps.maxRunsPerAccount) || !validRunCapacity(caps.maxRunsPerUser)) {
-        throw new BoxDurableJournalError("BOX_CAPACITY_POLICY_INVALID");
-      }
-      // Linked HTTP rows of one tool chain share a remote run: valid rows are
-      // counted once per nonce:epoch. A malformed active row cannot be proven
-      // to share a run, so it occupies one slot by itself (never NULL, never
-      // merged) instead of blocking the whole account.
-      // OCV5-322: the Box supervisor kills every CLI at its --deadline
-      // (<= BOX_TOOL_MAX_WALL_MS after launch; a chain's rounds share one CLI).
-      // A run whose first active row is older than that plus a grace cannot
-      // still execute, so an unprovable unknown/handoff row no longer pins the
-      // session or eats account/user slots forever (#7da201bd: a 09:00 chain
-      // held its session for hours; 10-01 rows still held account 20).
-      const usage = await selectAdmitCapacityUsage(client, {
-        activeStates: ACTIVE, accountId: input.accountId, uid: input.uid,
-        sessionId: input.fingerprint.sessionId,
-        expiredAfterSec: BOX_RUN_EXPIRED_AFTER_MS / 1000, requestId: input.requestId,
-      });
-      if (!usage || usage.same_session) throw new BoxDurableJournalError("BOX_CAPACITY_HELD");
-      if (usage.malformed_ids?.length) {
-        journalLog.warn("box_capacity_malformed_active_rows", {
-          uid: input.uid.toString(), accountId: input.accountId.toString(),
-          requestIds: usage.malformed_ids,
-        });
-      }
-      if (Number(usage.account_occupied) >= caps.maxRunsPerAccount
-        || Number(usage.user_occupied) >= caps.maxRunsPerUser) {
-        throw new BoxDurableJournalError("BOX_CAPACITY_HELD");
-      }
-      if (native) {
-        // The remote preflight happens before these locks. A pointer can expire
-        // while waiting for another account/session transaction; never commit
-        // a claim that the expiry reaper is now allowed to delete.
-        if (!parseBoxNativePointer(native.pointer, Date.now())) {
-          throw new BoxDurableJournalError("BOX_NATIVE_CLAIM_LOST");
-        }
-        // The candidate was read before the account/turn locks. A completed
-        // intervening turn can make it stale without leaving ACTIVE capacity.
-        const latest = await selectLatestNativeOwnerForAdmit(client, {
-          uid: input.uid, sessionId: input.fingerprint.sessionId,
-          model: input.model, requestId: input.requestId,
-        });
-        if (latest.rowCount !== 1 || latest.requestId !== native.ownerRequestId) {
-          throw new BoxDurableJournalError("BOX_NATIVE_CLAIM_LOST");
-        }
-        const prior = await client.query<{ ctx: Record<string, unknown> }>(
-          `SELECT ctx FROM request_finalize_journal
-            WHERE request_id=$1 AND user_id=$2 FOR UPDATE`,
-          [native.ownerRequestId, input.uid.toString()]);
-        const ctx = prior.rows[0]?.ctx;
-        if (prior.rowCount !== 1 || !ctx || ctx.boxState !== "terminal"
-          || ctx.boxInvocationRecovery !== "v1"
-          || ctx.boxAccountId !== input.accountId.toString()
-          || ctx.boxSessionId !== input.fingerprint.sessionId
-          || ctx.model !== input.model
-          || ctx.boxNativeClaimRequestId !== undefined
-          || !isDeepStrictEqual(ctx.boxNativePointer, native.pointer)
-          || !ctx.boxTerminalProof || typeof ctx.boxTerminalProof !== "object"
-          || (ctx.boxTerminalProof as { reason?: unknown }).reason !== "worker_complete") {
-          throw new BoxDurableJournalError("BOX_NATIVE_CLAIM_LOST");
-        }
-        const claimed = await updateClaimNativeOwnerForAdmit(client, {
-          ownerRequestId: native.ownerRequestId, uid: input.uid,
-          claimRequestId: input.requestId,
-        });
-        if (!claimed) throw new BoxDurableJournalError("BOX_NATIVE_CLAIM_LOST");
-      }
-      const rolloverChild = await client.query<{ ctx: Record<string,unknown> }>(
-        `SELECT ctx FROM request_finalize_journal WHERE user_id=$1 AND request_id=$2 FOR UPDATE`,
-        [input.uid.toString(),input.requestId]);
-      if (rolloverChild.rowCount !== 1) throw new BoxDurableJournalError("BOX_JOURNAL_NOT_INFLIGHT");
-      await assertToolRolloverLaunch(client,input.uid,input.requestId,rolloverChild.rows[0]!.ctx,
-        { model: input.model,sessionId: input.fingerprint.sessionId,turnKey: input.fingerprint.turnKey,
-          contextHash: input.contextHash });
-      const identity = { boxInvocationRecovery: "v1", boxState: "reserved",
-        ...(input.replayRequired === true ? { boxReplayRequired: true } : {}),
-        boxInvocationMode: input.invocationMode ?? "text",
-        boxAccountId: input.accountId.toString(),
-        boxReplayFingerprint: input.fingerprint.replayFingerprint,
-        ...(fallbackAlias ? { boxFallbackAlias: fallbackAlias } : {}),
-        boxRequestHash: input.fingerprint.requestHash,
-        ...(imageIdentity ? { boxImageIdentity: imageIdentity } : {}),
-        boxTurnKey: input.fingerprint.turnKey,
-        boxSessionId: input.fingerprint.sessionId,
-        ...(input.invocationMode === "detached_tool"
-          ? { boxContextHash: input.contextHash,
-            ...(input.detachedRunnerHash ? { boxDetachedRunnerHash: input.detachedRunnerHash } : {}),
-            ...(input.catalogHash ? { boxCatalogHash: input.catalogHash } : {}) } : {}),
-        ...(detachedText ? { boxDetachedRunnerHash: input.detachedRunnerHash,
-          boxUpstreamModel: input.upstreamModel } : {}),
-        boxRunNonce: input.runNonce, boxLeaseEpoch: input.leaseEpoch,
-        ...(native ? { boxNativeOwnerRequestId: native.ownerRequestId,
-          boxNativeSessionId: native.pointer.nativeSessionId,
-          boxNativeCliCwd: native.pointer.cliCwd,
-          boxNativeCliVersion: native.pointer.cliVersion,
-          ...(native.pointer.promptLayout ? { boxNativePromptLayout: native.pointer.promptLayout } : {}) } : {}),
-        ...(input.nativeStart ? { boxNativeSessionId: input.nativeStart.sessionId,
-          boxNativeCliCwd: input.nativeStart.cliCwd,
-          ...(input.nativeStart.cliVersion ? { boxNativeCliVersion: input.nativeStart.cliVersion } : {}),
-          ...(input.nativeStart.promptLayout
-            ? { boxNativePromptLayout: input.nativeStart.promptLayout } : {}) } : {}) };
-      const updated = await updateAdmitJournalRow(client, {
-        requestId: input.requestId, uid: input.uid, model: input.model,
-        identityJson: JSON.stringify(identity),
-      });
-      if (updated.rowCount !== 1) throw new BoxDurableJournalError("BOX_JOURNAL_NOT_INFLIGHT");
-      const ctx = updated.ctx;
-      const billingContext = parseBoxBillingContext(ctx?.boxBillingContext);
-      if (!parseBillingPricing(ctx?.billingPricing, input.model)
-        || !billingContext || billingContext.turnKey !== input.fingerprint.turnKey) {
-        throw new BoxDurableJournalError("BOX_JOURNAL_BASIS_INVALID");
-      }
-      await client.query("COMMIT");
-      committed = true;
-    } finally {
-      if (!committed) await client.query("ROLLBACK").catch(() => {});
-      client.release();
-    }
-  }
-
-  async markRunning(input: Pick<BoxJournalAdmission, "requestId" | "uid" | "leaseEpoch">): Promise<void> {
-    const changed = await updateJournalMarkRunning(this.pool, input);
-    if (!changed) throw new BoxDurableJournalError("BOX_JOURNAL_START_FENCE_LOST");
-  }
-
-  /** One durable text launch permit. Once committed, a missing/ambiguous
-   * detached-runner acknowledgement is unknown, never prestart cleanup. */
-  async armTextLaunch(input: Pick<BoxJournalAdmission, "requestId" | "uid" |
-    "accountId" | "runNonce" | "leaseEpoch"> &
-    { detachedRunnerHash: string; upstreamModel: string }): Promise<void> {
-    if (!/^[A-Za-z0-9_-]{1,64}$/.test(input.requestId) || input.uid <= 0n
-      || input.accountId <= 0n || !/^[a-f0-9]{24}$/.test(input.runNonce)
-      || !/^[a-f0-9]{32}$/.test(input.leaseEpoch)
-      || !/^[a-f0-9]{64}$/.test(input.detachedRunnerHash)
-      || !isBoxApiUpstreamModel(input.upstreamModel)) {
-      throw new BoxDurableJournalError("BOX_TEXT_LAUNCH_IDENTITY_INVALID");
-    }
-    const changed = await updateJournalArmTextLaunch(this.pool, input);
-    if (!changed) {
-      throw new BoxDurableJournalError("BOX_TEXT_LAUNCH_FENCE_LOST");
-    }
-  }
-
-  /** Only the caller that has not invoked plan.run may use this transition. */
-  async markPrestartStopped(input: Pick<BoxJournalAdmission, "requestId" | "uid" | "leaseEpoch">): Promise<void> {
-    const changed = await updateJournalMarkPrestartStopped(this.pool, input);
-    if (!changed) throw new BoxDurableJournalError("BOX_JOURNAL_PRESTART_FENCE_LOST");
-  }
-
-  /** Persist the exact remote lock/control identity before the first private
-   * stage Exec. Failure or an ambiguous DB response must not dispatch input. */
-  async recordPrelaunchControl(input: Pick<BoxJournalAdmission,
-    "requestId" | "uid" | "accountId" | "runNonce" | "leaseEpoch"> &
-    { receipt: BoxPrelaunchReceipt }): Promise<void> {
-    this.validatePrelaunchReceipt(input);
-    const changed = await updateJournalPrelaunchControl(this.pool, {
-      requestId: input.requestId, uid: input.uid, accountId: input.accountId,
-      runNonce: input.runNonce, leaseEpoch: input.leaseEpoch,
-      receiptJson: JSON.stringify({ boxPrelaunchControl: input.receipt }),
-    });
-    if (!changed) {
-      throw new BoxDurableJournalError("BOX_PRELAUNCH_CONTROL_FENCE_LOST");
-    }
-  }
-
-  /** The unique durable launch permit. Recovery must not run prelaunch
-   * cleanup after this CAS, even if no paid CLI output has been observed. */
-  async armGuardedLaunch(input: Pick<BoxJournalAdmission,
-    "requestId" | "uid" | "accountId" | "runNonce" | "leaseEpoch"> &
-    { receipt: BoxPrelaunchReceipt }): Promise<void> {
-    this.validatePrelaunchReceipt(input);
-    await withToolRolloverLaunchFence(this.pool,input.uid,input.requestId,async (query) => {
-    const changed = await updateJournalArmGuardedLaunch({ query }, {
-      requestId: input.requestId, uid: input.uid, accountId: input.accountId,
-      runNonce: input.runNonce, leaseEpoch: input.leaseEpoch,
-      receiptJson: JSON.stringify(input.receipt),
-    });
-    if (!changed) {
-      throw new BoxDurableJournalError("BOX_PRELAUNCH_ARM_FENCE_LOST");
-    }
-    });
-  }
-
-  /** Remote CLEANED is necessary but not sufficient: this CAS also proves
-   * that the journal never armed a paid launch. */
-  async markGuardedPrestartStopped(input: Pick<BoxJournalAdmission,
-    "requestId" | "uid" | "accountId" | "runNonce" | "leaseEpoch"> &
-    { receipt: BoxPrelaunchReceipt; cleanedReceipt: string }): Promise<void> {
-    this.validatePrelaunchReceipt(input);
-    if (input.cleanedReceipt !== `cleaned:${input.receipt.identityHash}`) {
-      throw new BoxDurableJournalError("BOX_PRELAUNCH_CLEAN_EVIDENCE_INVALID");
-    }
-    const changed = await updateJournalGuardedPrestartStopped(this.pool, {
-      requestId: input.requestId, uid: input.uid, accountId: input.accountId,
-      runNonce: input.runNonce, leaseEpoch: input.leaseEpoch,
-      receiptJson: JSON.stringify(input.receipt),
-      cleanupPatchJson: JSON.stringify({ boxState: "prestart_stopped",
-        boxPrelaunchCleanup: { v: 1, receipt: input.cleanedReceipt } }),
-    });
-    if (!changed) {
-      throw new BoxDurableJournalError("BOX_PRELAUNCH_STOP_FENCE_LOST");
-    }
-  }
-
-  private validatePrelaunchReceipt(input: Pick<BoxJournalAdmission,
-    "requestId" | "uid" | "accountId" | "runNonce" | "leaseEpoch"> &
-    { receipt: BoxPrelaunchReceipt }): void {
-    if (!/^[A-Za-z0-9_-]{1,64}$/.test(input.requestId) || input.uid <= 0n
-      || input.accountId <= 0n || input.receipt.runNonce !== input.runNonce
-      || input.receipt.leaseEpoch !== input.leaseEpoch
-      || input.receipt.accountId !== input.accountId.toString()) {
-      throw new BoxDurableJournalError("BOX_PRELAUNCH_IDENTITY_INVALID");
-    }
-    try {
-      const sorted = Object.fromEntries(Object.entries(input.receipt)
-        .sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0));
-      parseBoxPrelaunchBootstrap(JSON.stringify(sorted), input.receipt);
-    }
-    catch { throw new BoxDurableJournalError("BOX_PRELAUNCH_IDENTITY_INVALID"); }
-  }
-
-  async markUnknown(input: Pick<BoxJournalAdmission, "requestId" | "uid" | "leaseEpoch"> &
-    { phase: string }): Promise<void> {
-    const changed = await updateJournalMarkUnknown(this.pool, {
-      requestId: input.requestId, uid: input.uid, leaseEpoch: input.leaseEpoch,
-      patchJson: JSON.stringify({ boxState: "unknown", boxUnknownPhase: input.phase.slice(0, 80) }),
-      activeStates: ["reserved", "starting", "running", "linked", "resuming", "unknown"],
-    });
-    if (changed) return;
-    // A late caller abort or stream error cannot turn already-published model
-    // evidence back into unknown. No UPDATE (or updated_at bump) on that path.
-    const found = await this.pool.query<{ ctx: Record<string, unknown> }>(
-      `SELECT ctx FROM request_finalize_journal WHERE request_id=$1 AND user_id=$2
-        AND ctx->>'boxLeaseEpoch'=$3`,
-      [input.requestId, input.uid.toString(), input.leaseEpoch]);
-    const ctx = found.rows[0]?.ctx;
-    if (found.rowCount === 1 && ctx && (
-      (ctx.boxState === "handoff" && ctx.boxToolHandoff !== undefined)
-      || (ctx.boxState === "terminal" && ctx.boxTerminalProof !== undefined
-        && ctx.boxUsage !== undefined)
-      || (ctx.boxState === "failed_stopped" && ctx.boxTerminalProof !== undefined))) return;
-    throw new BoxDurableJournalError("BOX_JOURNAL_UNKNOWN_FENCE_LOST");
-  }
-
-  /** A user stop is durable intent, not a terminal or release event. The
-   * original keeper must still prove all descendants stopped. */
-  async recordUserCancelIntent(input: Pick<BoxJournalAdmission,
-    "requestId" | "uid" | "accountId" | "runNonce" | "leaseEpoch">): Promise<void> {
-    if (!/^[A-Za-z0-9_-]{1,64}$/.test(input.requestId) || input.uid <= 0n
-      || input.accountId <= 0n || !/^[a-f0-9]{24}$/.test(input.runNonce)
-      || !/^[a-f0-9]{32}$/.test(input.leaseEpoch)) {
-      throw new BoxDurableJournalError("BOX_CANCEL_IDENTITY_INVALID");
-    }
-    const client = await this.pool.connect();
-    let committed = false;
-    try {
-      await client.query("BEGIN");
-      // claimToolResume acquires this same advisory lock before row locks. A
-      // pre-lock read only finds its key; all identity is rechecked below.
-      const peek = await client.query<{ ctx: Record<string, unknown> }>(
-        `SELECT ctx FROM request_finalize_journal WHERE request_id=$1 AND user_id=$2`,
-        [input.requestId, input.uid.toString()]);
-      const sessionId = peek.rows[0]?.ctx?.boxSessionId;
-      if (peek.rowCount !== 1 || typeof sessionId !== "string"
-        || !/^[A-Za-z0-9._:-]{1,256}$/.test(sessionId)) {
-        throw new BoxDurableJournalError("BOX_CANCEL_IDENTITY_INVALID");
-      }
-      await lock(client, [`box:session:${input.uid}:${sessionId}`]);
-      const found = await client.query<{ state: string; ctx: Record<string, unknown> }>(
-        `SELECT state,ctx FROM request_finalize_journal
-          WHERE request_id=$1 AND user_id=$2 FOR UPDATE`,
-        [input.requestId, input.uid.toString()]);
-      const row = found.rows[0], ctx = row?.ctx;
-      if (found.rowCount !== 1 || !row || !ctx
-        || ctx.boxInvocationRecovery !== "v1"
-        || !stoppedRunMode(ctx)
-        || ctx.boxAccountId !== input.accountId.toString()
-        || ctx.boxRunNonce !== input.runNonce
-        || ctx.boxLeaseEpoch !== input.leaseEpoch
-        || ctx.boxSessionId !== sessionId
-        || typeof ctx.boxTurnKey !== "string"
-        || !/^[a-f0-9]{64}$/.test(ctx.boxTurnKey)
-        || typeof ctx.model !== "string") {
-        throw new BoxDurableJournalError("BOX_CANCEL_IDENTITY_INVALID");
-      }
-      const prior = ctx.boxCancelIntent;
-      if (prior !== undefined && !validCancelIntent(prior)) {
-        throw new BoxDurableJournalError("BOX_CANCEL_CONFLICT");
-      }
-      if (prior === undefined && (!["inflight", "finalizing", "committed"].includes(row.state)
-        || !ACTIVE.includes(String(ctx.boxState))
-        || ctx.boxTerminalProof !== undefined)) {
-        throw new BoxDurableJournalError("BOX_CANCEL_NOT_ACTIVE");
-      }
-      const active = await client.query<{ request_id: string; state: string;
-        ctx: Record<string, unknown> }>(
-        `SELECT request_id,state,ctx FROM request_finalize_journal
-          WHERE user_id=$1 AND ctx->>'boxAccountId'=$2
-            AND ctx->>'boxRunNonce'=$3 AND ctx->>'boxLeaseEpoch'=$4
-            AND ctx->>'boxState'=ANY($5::text[])
-          ORDER BY request_id FOR UPDATE`,
-        [input.uid.toString(), input.accountId.toString(), input.runNonce,
-          input.leaseEpoch, ACTIVE]);
-      const intent = prior ?? { v: 1, reason: "user_cancel",
-        requestId: input.requestId, atMs: Date.now() };
-      for (const current of active.rows) {
-        const linked = current.ctx;
-        if (linked.boxInvocationRecovery !== "v1"
-          || !stoppedRunMode(linked)
-          || linked.boxInvocationMode !== ctx.boxInvocationMode
-          || linked.boxSessionId !== sessionId
-          || linked.boxTurnKey !== ctx.boxTurnKey
-          || linked.model !== ctx.model
-          || !["inflight", "finalizing", "committed"].includes(current.state)
-          || linked.boxTerminalProof !== undefined
-          || (linked.boxCancelIntent !== undefined
-            && (!validCancelIntent(linked.boxCancelIntent)
-              || !isDeepStrictEqual(linked.boxCancelIntent, intent)))) {
-          throw new BoxDurableJournalError("BOX_CANCEL_CHAIN_INVALID");
-        }
-        if (linked.boxCancelIntent !== undefined) continue;
-        const changed = await updateJournalCancelIntent(client, {
-          requestId: current.request_id, uid: input.uid, runNonce: input.runNonce,
-          leaseEpoch: input.leaseEpoch,
-          intentPatchJson: JSON.stringify({ boxCancelIntent: intent }),
-          activeStates: ACTIVE,
-        });
-        if (!changed) throw new BoxDurableJournalError("BOX_CANCEL_FENCE_LOST");
-      }
-      if (active.rowCount === 0 && prior === undefined) {
-        throw new BoxDurableJournalError("BOX_CANCEL_FENCE_LOST");
-      }
-      await client.query("COMMIT"); committed = true;
-    } finally {
-      if (!committed) await client.query("ROLLBACK").catch(() => {});
-      client.release();
-    }
-  }
-
-  /** A failed first detached round may release capacity only after the exact
-   * keeper proves every descendant stopped. No usage or success is inferred. */
-  async markFirstRoundStoppedFailure(input: Pick<BoxJournalAdmission,
-    "requestId" | "uid" | "leaseEpoch"> & { proof: BoxTerminalProof }): Promise<void> {
-    if (!/^[A-Za-z0-9_-]{1,64}$/.test(input.requestId) || input.uid <= 0n
-      || !/^[a-f0-9]{32}$/.test(input.leaseEpoch)
-      || !input.proof || input.proof.reason === "worker_complete") {
-      throw new BoxDurableJournalError("BOX_FAILED_STOP_EVIDENCE_INVALID");
-    }
-    try { parseBoxTerminalProof(JSON.stringify(input.proof) + "\n", {
-      runNonce: input.proof.runNonce, leaseEpoch: input.leaseEpoch }); }
-    catch { throw new BoxDurableJournalError("BOX_FAILED_STOP_EVIDENCE_INVALID"); }
-    const client = await this.pool.connect();
-    let committed = false;
-    try {
-      await client.query("BEGIN");
-      const found = await client.query<{ state: string; ctx: Record<string, unknown> }>(
-        `SELECT state,ctx FROM request_finalize_journal
-          WHERE request_id=$1 AND user_id=$2 FOR UPDATE`,
-        [input.requestId, input.uid.toString()]);
-      const row = found.rows[0], ctx = row?.ctx;
-      if (found.rowCount !== 1 || !row || !ctx
-        || ctx.boxInvocationRecovery !== "v1"
-        || !stoppedRunMode(ctx)
-        || ctx.boxRunNonce !== input.proof.runNonce
-        || ctx.boxLeaseEpoch !== input.leaseEpoch
-        || typeof ctx.boxAccountId !== "string"
-        || !/^[1-9][0-9]{0,19}$/.test(ctx.boxAccountId)
-        || ctx.boxOwnerRequestId !== undefined
-        || ctx.boxResumeRequestId !== undefined) {
-        throw new BoxDurableJournalError("BOX_FAILED_STOP_CHAIN_INVALID");
-      }
-      const handoff = ctx.boxToolHandoff === undefined ? null
-        : parseBoxStoredToolHandoff(ctx.boxToolHandoff);
-      if (ctx.boxToolHandoff !== undefined && (!handoff || handoff.roundNo !== 1
-        || typeof ctx.boxHandoffRevision !== "string"
-        || !UUID_V4.test(ctx.boxHandoffRevision))) {
-        throw new BoxDurableJournalError("BOX_FAILED_STOP_CHAIN_INVALID");
-      }
-      if ((handoff ? ["inflight", "finalizing", "committed"].includes(row.state)
-        : row.state === "aborted") && ctx.boxState === "failed_stopped"
-        && isDeepStrictEqual(ctx.boxTerminalProof, input.proof)) {
-        await client.query("COMMIT"); committed = true; return;
-      }
-      if (handoff) {
-        if (!["inflight", "finalizing", "committed"].includes(row.state)
-          || !["handoff", "unknown"].includes(String(ctx.boxState))) {
-          throw new BoxDurableJournalError("BOX_FAILED_STOP_FENCE_LOST");
-        }
-        const changed = await updateFirstRoundHandoffStoppedFailure(client, {
-          requestId: input.requestId, uid: input.uid, leaseEpoch: input.leaseEpoch,
-          patchJson: JSON.stringify({ boxState: "failed_stopped", boxTerminalProof: input.proof,
-            boxStopOutcome: "failed" }),
-          runNonce: input.proof.runNonce,
-        });
-        if (!changed) throw new BoxDurableJournalError("BOX_FAILED_STOP_FENCE_LOST");
-        await client.query("COMMIT"); committed = true; return;
-      }
-      if (row.state !== "inflight" || !["running", "unknown"].includes(String(ctx.boxState))) {
-        throw new BoxDurableJournalError("BOX_FAILED_STOP_FENCE_LOST");
-      }
-      if (await selectUsageRecordExists(client, input.requestId, input.uid)) {
-        throw new BoxDurableJournalError("BOX_FAILED_STOP_USAGE_CONFLICT");
-      }
-      const changed = await updateFirstRoundUnbilledStoppedFailure(client, {
-        requestId: input.requestId, uid: input.uid, leaseEpoch: input.leaseEpoch,
-        patchJson: JSON.stringify({ boxState: "failed_stopped", boxTerminalProof: input.proof,
-          boxStopOutcome: "failed" }),
-        runNonce: input.proof.runNonce,
-      });
-      if (!changed) throw new BoxDurableJournalError("BOX_FAILED_STOP_FENCE_LOST");
-      await client.query("COMMIT"); committed = true;
-    } finally {
-      if (!committed) await client.query("ROLLBACK").catch(() => {});
-      client.release();
-    }
-  }
-
-  /**
-   * OCV5-300: settle a launched first round whose output stream egress itself
-   * rejected (e.g. a tool name outside this invocation's catalog) once the
-   * remote keeper has written its terminal proof — including worker_complete,
-   * which the explicit-stop path cannot use. The run produced nothing that was
-   * delivered, so no usage is recorded and nothing is billed (final_credits 0,
-   * failure STREAM_FAILED, ctx.boxStopOutcome rejected_stream). Without this the row stayed inflight/unknown
-   * forever: it pinned the session (IDLE_HISTORY_PENDING -> "消息未开始处理")
-   * and an account slot. Exact identity, no handoff, no prior usage; idempotent.
-   */
-  async markFirstRoundRejectedStream(input: Pick<BoxJournalAdmission,
-    "requestId" | "uid" | "leaseEpoch"> & { proof: BoxTerminalProof }): Promise<void> {
-    if (!/^[A-Za-z0-9_-]{1,64}$/.test(input.requestId) || input.uid <= 0n
-      || !/^[a-f0-9]{32}$/.test(input.leaseEpoch) || !input.proof
-      || typeof input.proof.runNonce !== "string" || !/^[a-f0-9]{24}$/.test(input.proof.runNonce)) {
-      throw new BoxDurableJournalError("BOX_REJECTED_STREAM_EVIDENCE_INVALID");
-    }
-    try { parseBoxTerminalProof(JSON.stringify(input.proof) + "\n", {
-      runNonce: input.proof.runNonce, leaseEpoch: input.leaseEpoch }); }
-    catch { throw new BoxDurableJournalError("BOX_REJECTED_STREAM_EVIDENCE_INVALID"); }
-    const client = await this.pool.connect();
-    let committed = false;
-    try {
-      await client.query("BEGIN");
-      const found = await client.query<{ state: string; ctx: Record<string, unknown> }>(
-        `SELECT state,ctx FROM request_finalize_journal
-          WHERE request_id=$1 AND user_id=$2 FOR UPDATE`,
-        [input.requestId, input.uid.toString()]);
-      const row = found.rows[0], ctx = row?.ctx;
-      if (found.rowCount !== 1 || !row || !ctx
-        || ctx.boxInvocationRecovery !== "v1"
-        || ctx.boxInvocationMode !== "detached_tool"
-        || ctx.boxRunNonce !== input.proof.runNonce
-        || ctx.boxLeaseEpoch !== input.leaseEpoch
-        || typeof ctx.boxAccountId !== "string"
-        || !/^[1-9][0-9]{0,19}$/.test(ctx.boxAccountId)
-        || ctx.boxToolHandoff !== undefined
-        || ctx.boxOwnerRequestId !== undefined
-        || ctx.boxResumeRequestId !== undefined) {
-        throw new BoxDurableJournalError("BOX_REJECTED_STREAM_CHAIN_INVALID");
-      }
-      if (row.state === "aborted" && ctx.boxState === "failed_stopped"
-        && ctx.boxStopOutcome === "rejected_stream"
-        && isDeepStrictEqual(ctx.boxTerminalProof, input.proof)) {
-        await client.query("COMMIT"); committed = true; return;
-      }
-      if (row.state !== "inflight" || !["running", "unknown"].includes(String(ctx.boxState))) {
-        throw new BoxDurableJournalError("BOX_REJECTED_STREAM_FENCE_LOST");
-      }
-      if (await selectUsageRecordExists(client, input.requestId, input.uid)) {
-        throw new BoxDurableJournalError("BOX_REJECTED_STREAM_USAGE_CONFLICT");
-      }
-      const changed = await updateFirstRoundRejectedStream(client, {
-        requestId: input.requestId, uid: input.uid, leaseEpoch: input.leaseEpoch,
-        patchJson: JSON.stringify({ boxState: "failed_stopped", boxTerminalProof: input.proof,
-          boxStopOutcome: "rejected_stream" }),
-        runNonce: input.proof.runNonce,
-      });
-      if (!changed) throw new BoxDurableJournalError("BOX_REJECTED_STREAM_FENCE_LOST");
-      await client.query("COMMIT"); committed = true;
-    } finally {
-      if (!committed) await client.query("ROLLBACK").catch(() => {});
-      client.release();
-    }
-  }
-
-  async complete(input: Pick<BoxJournalAdmission, "requestId" | "uid" | "leaseEpoch"> &
-    { proof: BoxTerminalProof; usage: BoxUsageEvidence;
-      messagePointer?: BoxReplayMessagePointer }): Promise<void> {
-    const u = input.usage;
-    const pointer = input.messagePointer === undefined ? undefined
-      : matchingReplayPointer(input.messagePointer, { uid: input.uid,
-        requestId: input.requestId, runNonce: input.proof.runNonce,
-        leaseEpoch: input.leaseEpoch, roundNo: 1 });
-    if (input.proof.leaseEpoch !== input.leaseEpoch
-      || input.proof.reason !== "worker_complete"
-      || !validUsageEvidence(u)
-      || (input.messagePointer !== undefined && !pointer)) {
-      throw new BoxDurableJournalError("BOX_JOURNAL_EVIDENCE_INVALID");
-    }
-    const changed = await updateJournalComplete(this.pool, {
-      requestId: input.requestId, uid: input.uid, leaseEpoch: input.leaseEpoch,
-      patchJson: JSON.stringify({ boxState: "terminal", boxUsage: u, boxTerminalProof: input.proof,
-        ...(pointer ? { boxReplayMessage: pointer } : {}) }),
-      runNonce: input.proof.runNonce, hasPointer: pointer !== undefined,
-    });
-    if (!changed) throw new BoxDurableJournalError("BOX_JOURNAL_COMPLETE_FENCE_LOST");
-  }
-
-  /** Optional text cache publication AFTER exact terminal proof and billable
-   * usage are durable. Detached runs remain ineligible until their shared
-   * cleanup worker can preserve the native transcript. */
-  async attachNativePointer(input: { requestId: string; uid: bigint;
-    accountId: bigint; proof: BoxTerminalProof; pointer: BoxNativePointer }): Promise<boolean> {
-    const pointer = parseBoxNativePointer(input.pointer);
-    if (!/^[A-Za-z0-9_-]{1,64}$/.test(input.requestId) || input.uid <= 0n
-      || input.accountId <= 0n || !pointer
-      || pointer.accountId !== input.accountId.toString()
-      || input.proof.reason !== "worker_complete") return false;
-    const ownerCwd = `/tmp/ocv5-289-run-${input.proof.runNonce}`;
-    return updateAttachNativePointer(this.pool, {
-      requestId: input.requestId, uid: input.uid, accountId: input.accountId,
-      proofJson: JSON.stringify(input.proof),
-      pointerPatchJson: JSON.stringify({ boxNativePointer: pointer }),
-      cliCwd: pointer.cliCwd, runNonce: input.proof.runNonce,
-      nativeSessionId: pointer.nativeSessionId,
-      contextHashBeforeFinal: pointer.contextHashBeforeFinal,
-      catalogHash: pointer.catalogHash, ownerCwd,
-    });
-  }
-
-  /** The full model set and exact round usage must commit before the first
-   * tool-use terminal SSE. A pending subset proves the CLI began dispatch;
-   * later sidecar calls may appear only after earlier tool results. */
-  async recordToolHandoff(input: Pick<BoxJournalAdmission, "requestId" | "uid" | "leaseEpoch"> &
-    { candidate: BoxToolHandoffCandidate;
-      roundNo?: number;
-      spoolOffset: number;
-       detachedRunnerHash: string;
-       catalogHash: string;
-       verifiedPendingToolUseIds: readonly string[];
-       messagePointer?: BoxReplayMessagePointer }): Promise<BoxToolHandoffProof> {
-    const candidate = input.candidate;
-    const roundNo = input.roundNo ?? 1;
-    const pointer = input.messagePointer === undefined ? undefined
-      : matchingReplayPointer(input.messagePointer, { uid: input.uid,
-        requestId: input.requestId, runNonce: input.messagePointer.runNonce,
-        leaseEpoch: input.leaseEpoch, roundNo });
-    const toolUses = candidate && Array.isArray(candidate.toolUses) ? candidate.toolUses : [];
-    const ids = toolUses.map((use) => use?.id ?? "");
-    // OCV5-328: hidden calls of the same message; shape is checked by the
-    // shared stored-handoff validator below.
-    const rejected = candidate?.rejectedToolUses === undefined ? undefined
-      : Array.isArray(candidate.rejectedToolUses)
-        ? candidate.rejectedToolUses.map((use) => ({ id: use?.id, name: use?.name })) : null;
-    const pending = input.verifiedPendingToolUseIds;
-    const usage = { inputTokens: candidate?.inputTokens,
-      outputTokens: candidate?.outputTokens,
-      cacheReadTokens: candidate?.cacheReadTokens,
-      cacheWriteTokens: candidate?.cacheWriteTokens };
-    if (!Number.isSafeInteger(roundNo) || roundNo < 1
-      || roundNo > BOX_TOOL_MAX_ROUNDS
-      || (input.messagePointer !== undefined && !pointer)
-      || !candidate || typeof candidate.messageId !== "string"
-      || candidate.messageId.length < 1 || candidate.messageId.length > 128
-      || typeof candidate.assistantContentHash !== "string"
-      || !/^[a-f0-9]{64}$/.test(candidate.assistantContentHash)
-      || (candidate.assistantEchoHash !== undefined
-        && (typeof candidate.assistantEchoHash !== "string"
-          || !/^[a-f0-9]{64}$/.test(candidate.assistantEchoHash)))
-      || typeof candidate.assistantNoCallerHash !== "string"
-      || !/^[a-f0-9]{64}$/.test(candidate.assistantNoCallerHash)
-      || rejected === null || (rejected !== undefined && rejected.length < 1)
-      || ids.length < 1 || ids.length > 32 || new Set(ids).size !== ids.length
-      || ids.some((id) => typeof id !== "string"
-        || !/^toolu_[A-Za-z0-9_-]{1,120}$/.test(id))
-      || Array.from({ length: toolUses.length }, (_, index) => index)
-        .some((index) => !Object.hasOwn(toolUses, index))
-      || toolUses.some((use) => !use
-        || typeof use.boxName !== "string"
-        || !BOX_MCP_TOOL_NAME.test(use.boxName)
-        || typeof use.clientName !== "string" || use.clientName.length < 1
-        || !use.input || typeof use.input !== "object" || Array.isArray(use.input))
-      || !Array.isArray(pending) || pending.length < 1
-      || pending.length > ids.length || new Set(pending).size !== pending.length
-      || !Number.isSafeInteger(input.spoolOffset) || input.spoolOffset < 1
-      || input.spoolOffset > BOX_TOOL_SPOOL_MAX_BYTES
-      || typeof input.detachedRunnerHash !== "string"
-      || !/^[a-f0-9]{64}$/.test(input.detachedRunnerHash)
-      || typeof input.catalogHash !== "string"
-      || !/^[a-f0-9]{64}$/.test(input.catalogHash)
-      || Array.from({ length: pending.length }, (_, index) => index)
-        .some((index) => !Object.hasOwn(pending, index)
-          || typeof pending[index] !== "string" || !ids.includes(pending[index]!))
-      || Object.values(usage).some((n) => !Number.isSafeInteger(n) || Number(n) < 0)) {
-      throw new BoxDurableJournalError("BOX_TOOL_HANDOFF_EVIDENCE_INVALID");
-    }
-    const pendingIds = [...pending];
-    let digests: BoxToolUseDigest[];
-    try { digests = toolUses.map((use) => ({ id: use.id,
-      boxName: use.boxName, clientName: use.clientName,
-      inputHash: hashBoxToolInput(use.input),
-      ...(use.cliInput === undefined ? {} : { cliInputHash: hashBoxToolInput(use.cliInput) }) })); }
-    catch { throw new BoxDurableJournalError("BOX_TOOL_HANDOFF_EVIDENCE_INVALID"); }
-    const frozen = { version: 1, roundNo, messageId: candidate.messageId,
-      assistantContentHash: candidate.assistantContentHash,
-      ...(candidate.assistantEchoHash === undefined ? {}
-        : { assistantEchoHash: candidate.assistantEchoHash }),
-      assistantNoCallerHash: candidate.assistantNoCallerHash,
-      spoolOffset: input.spoolOffset,
-      detachedRunnerHash: input.detachedRunnerHash,
-      catalogHash: input.catalogHash,
-      toolUses: digests, ...(rejected ? { rejectedToolUses: rejected } : {}),
-      verifiedPendingToolUseIds: pendingIds, usage };
-    if (!parseBoxStoredToolHandoff(frozen)) {
-      throw new BoxDurableJournalError("BOX_TOOL_HANDOFF_EVIDENCE_INVALID");
-    }
-    let encoded: string;
-    try { encoded = JSON.stringify(frozen); }
-    catch { throw new BoxDurableJournalError("BOX_TOOL_HANDOFF_EVIDENCE_INVALID"); }
-    if (Buffer.byteLength(encoded) > 8 * 1024 * 1024) {
-      throw new BoxDurableJournalError("BOX_TOOL_HANDOFF_TOO_LARGE");
-    }
-    const durableRevision = randomUUID();
-    const changed = await updateJournalRecordToolHandoff(this.pool, {
-      requestId: input.requestId, uid: input.uid, leaseEpoch: input.leaseEpoch,
-      patchJson: JSON.stringify({ boxState: "handoff", boxHandoffRevision: durableRevision,
-        boxToolHandoff: frozen,
-        ...(pointer ? { boxReplayMessage: pointer } : {}) }),
-      roundNo, catalogHash: input.catalogHash,
-      detachedRunnerHash: input.detachedRunnerHash,
-      messageId: candidate.messageId, spoolOffset: input.spoolOffset,
-      pointerRunNonce: pointer?.runNonce ?? null,
-    });
-    if (!changed) throw new BoxDurableJournalError("BOX_TOOL_HANDOFF_FENCE_LOST");
-    return { durableRevision, journaledToolUseIds: ids,
-      verifiedPendingToolUseIds: pendingIds };
-  }
-
-  /** Claim the next HTTP request against a previous model tool message.
-   * This transaction runs BEFORE any pending result file is published. If its
-   * outcome is ambiguous, no tool result or model call is automatically retried. */
-  async decideToolResume(input: { requestId: string; uid: bigint;
-    canonicalModel: string; canonicalBody: ProxyBody;
-    trustedAuthority?: AuthorityProjection;
-    prepared?: PreparedContinuation }): Promise<BoxResumeDecision> {
-    try {
-      return { kind: "new_claim", claim: await this.claimToolResume(input) };
+      return { kind: 'new_claim', claim: await this.claimToolResume(input) }
     } catch (error) {
-      if (error instanceof BoxToolRolloverRequired) return { kind: "rollover_claim",claim: error.claim };
+      if (error instanceof BoxToolRolloverRequired) {
+        return { kind: 'rollover_claim', claim: error.claim }
+      }
       if (error instanceof BoxDurableJournalError && isContinuationConflict(error.code)) {
-        const kind = error.code === "BOX_CALL_AMBIGUOUS" || error.code === "BOX_RESUME_IN_PROGRESS"
-          ? "in_progress_or_unknown" : "reject";
-        return { kind, code: error.code };
+        const kind =
+          error.code === 'BOX_CALL_AMBIGUOUS' || error.code === 'BOX_RESUME_IN_PROGRESS'
+            ? 'in_progress_or_unknown'
+            : 'reject'
+        return { kind, code: error.code }
       }
-      throw error;
+      throw error
     }
   }
 
-  async finishToolRollover(input: { uid: bigint; requestId: string; claim: BoxToolRolloverClaim }): Promise<void> {
-    return finishToolRollover(this.pool,input);
+  async finishToolRollover(input: {
+    uid: bigint
+    requestId: string
+    claim: BoxToolRolloverClaim
+  }): Promise<void> {
+    return finishToolRollover(this.pool, input)
   }
-  async cancelToolRollovers(input: { uid: bigint; containerId: bigint; sessionId: string; turnKey: string }): Promise<boolean> {
-    return cancelToolRollovers(this.pool,input);
+
+  async cancelToolRollovers(input: {
+    uid: bigint
+    containerId: bigint
+    sessionId: string
+    turnKey: string
+  }): Promise<boolean> {
+    return cancelToolRollovers(this.pool, input)
   }
+
   async claimToolResume(input: BoxToolResumeInput): Promise<BoxToolResumeClaim> {
-    return claimBoundBoxToolResume(this.pool, input, this.resumeLookupBarrier);
+    return claimBoundBoxToolResume(this.pool, input, this.resumeLookupBarrier)
   }
 
-  /** A final model message closes every row in its one remote invocation.
-   * Earlier HTTP rows retain their own handoff usage for per-round settlement;
-   * only the final linked row receives final-message usage and terminal proof.
-   * Until this transaction commits, the original owner keeps account capacity. */
-  async completeToolChain(input: Pick<BoxJournalAdmission, "requestId" | "uid" | "leaseEpoch"> &
-    { proof: BoxTerminalProof; usage: BoxUsageEvidence;
-      messagePointer?: BoxReplayMessagePointer }): Promise<void> {
-    return completeBoxToolChain(this.pool, input);
+  async completeToolChain(
+    input: Pick<BoxJournalAdmission, 'requestId' | 'uid' | 'leaseEpoch'> & {
+      proof: BoxTerminalProof
+      usage: BoxUsageEvidence
+      messagePointer?: BoxReplayMessagePointer
+    },
+  ): Promise<void> {
+    return completeBoxToolChain(this.pool, input)
   }
 
-  /** A linked final round failed after earlier tool messages were durably
-   * handed off. Abort only the unbilled final row. Earlier rows retain their
-   * exact handoff usage and billing state, but cease holding remote capacity.
-   * No missing model usage is invented and no CLI/tool call is replayed. */
-  async markToolChainStoppedFailure(input: Pick<BoxJournalAdmission,
-    "requestId" | "uid" | "leaseEpoch"> & { proof: BoxTerminalProof;
-    rejectedStream?: true }): Promise<void> {
-    return markBoxToolChainStoppedFailure(this.pool, input);
+  async markToolChainStoppedFailure(
+    input: Pick<BoxJournalAdmission, 'requestId' | 'uid' | 'leaseEpoch'> & {
+      proof: BoxTerminalProof
+      rejectedStream?: true
+    },
+  ): Promise<void> {
+    return markBoxToolChainStoppedFailure(this.pool, input)
   }
 
-  /** OCV5-313: close a run that cannot be alive any more and whose keeper
-   * proof cannot be read (disabled or unreachable account, proof files gone).
-   * Nothing is proven and nothing remote is touched: the leaf and its waiting
-   * ancestors only stop being unknown forever. */
-  async markRunExpiredUnproven(input: Pick<BoxJournalAdmission,
-    "requestId" | "uid" | "accountId" | "runNonce" | "leaseEpoch"> & {
-    cause: string; operatorClosed?: true; apply?: boolean;
-    absence?: { boot: string } }): Promise<BoxExpiredCloseResult> {
-    return markBoxRunExpiredUnproven(this.pool, input);
+  async markRunExpiredUnproven(
+    input: Pick<
+      BoxJournalAdmission,
+      'requestId' | 'uid' | 'accountId' | 'runNonce' | 'leaseEpoch'
+    > & {
+      cause: string
+      operatorClosed?: true
+      apply?: boolean
+      absence?: { boot: string }
+    },
+  ): Promise<BoxExpiredCloseResult> {
+    return markBoxRunExpiredUnproven(this.pool, input)
   }
 
-  /** Bounded, shared-leader discovery only. These rows are unknown until a
-   * pinned Box read returns a valid terminal marker; no paid call is retried. */
   async listStoppedFailureProbeCandidates(limit = 10): Promise<BoxStoppedFailureProbeCandidate[]> {
-    const found = await selectStoppedFailureProbeCandidateRows(this.pool, {
-      limit: Math.max(1, Math.min(20, Number.isSafeInteger(limit) ? limit : 10)),
-      expiredAfterSec: BOX_RUN_EXPIRED_AFTER_MS / 1000,
-    });
-    const candidates: BoxStoppedFailureProbeCandidate[] = [];
-    for (const row of found) {
-      const ctx = row.ctx;
-      if (!ctx || !/^[A-Za-z0-9_-]{1,64}$/.test(row.request_id)
-        || !/^[1-9][0-9]{0,19}$/.test(row.user_id)
-        || typeof ctx.boxAccountId !== "string"
-        || !/^[1-9][0-9]{0,19}$/.test(ctx.boxAccountId)
-        || typeof ctx.boxRunNonce !== "string"
-        || !/^[a-f0-9]{24}$/.test(ctx.boxRunNonce)
-        || typeof ctx.boxLeaseEpoch !== "string"
-        || !/^[a-f0-9]{32}$/.test(ctx.boxLeaseEpoch)
-        || (ctx.boxOwnerRequestId !== undefined
-          && (typeof ctx.boxOwnerRequestId !== "string"
-            || !/^[A-Za-z0-9_-]{1,64}$/.test(ctx.boxOwnerRequestId)))) continue;
-      const unknownForMs = Number(row.unknown_for_ms);
-      const staleResume = row.state === "inflight" && ctx.boxState === "unknown"
-        && ctx.boxInvocationMode === "detached_tool"
-        && ctx.boxToolHandoff === undefined
-        // A first round is stoppable only once its launch permit was granted;
-        // before that no keeper exists and prelaunch recovery owns the row.
-        && (ctx.boxOwnerRequestId !== undefined || ctx.boxLaunchPermit === true)
-        && isBoxUnknownPhase(ctx.boxUnknownPhase)
-        && Number.isSafeInteger(unknownForMs)
-        ? { phase: ctx.boxUnknownPhase, unknownForMs } : undefined;
-      // OCV5-488: a leaf parked on a tool handoff whose turn ran in a container
-      // that is no longer the user's active one can never be answered.
-      const abandonedHandoff = row.owner_gone === true && ctx.boxState === "handoff"
-        && ctx.boxToolHandoff !== undefined && Number.isSafeInteger(unknownForMs)
-        && unknownForMs >= BOX_ABANDONED_HANDOFF_GRACE_MS;
-      const cliCwd = nativeKeeperCwd(ctx, ctx.boxRunNonce);
-      candidates.push({ requestId: row.request_id, uid: BigInt(row.user_id),
-        accountId: BigInt(ctx.boxAccountId), runNonce: ctx.boxRunNonce,
-        leaseEpoch: ctx.boxLeaseEpoch, linked: ctx.boxOwnerRequestId !== undefined,
-        ...(cliCwd ? { cliCwd } : {}),
-        ...(staleResume ? { staleResume } : {}),
-        ...(abandonedHandoff ? { abandonedHandoff: true as const } : {}),
-        ...(row.expired === true ? { expired: true } : {}) });
-    }
-    return candidates;
+    return listBoxStoppedFailureProbeCandidates(this.pool, limit)
   }
 
-  /** OCV5-323: durable intent before the worker asks the original keeper to
-   * stop an abandoned resume leaf (same rule as the explicit user stop: intent
-   * commits before the remote stop). Only the first marker is kept. A stop
-   * request is never terminal evidence. Does not change billing age. */
-  async recordStaleResumeStop(input: BoxStoppedFailureProbeCandidate &
-    { phase: BoxStaleResumePhase }): Promise<boolean> {
-    if (!/^[A-Za-z0-9_-]{1,64}$/.test(input.requestId) || input.uid <= 0n
-      || input.accountId <= 0n || !/^[a-f0-9]{24}$/.test(input.runNonce)
-      || !/^[a-f0-9]{32}$/.test(input.leaseEpoch) || !isBoxUnknownPhase(input.phase)) {
-      throw new BoxDurableJournalError("BOX_STALE_RESUME_IDENTITY_INVALID");
-    }
-    return updateRecordStaleResumeStop(this.pool, {
-      requestId: input.requestId, uid: input.uid, accountId: input.accountId,
-      runNonce: input.runNonce, leaseEpoch: input.leaseEpoch, phase: input.phase,
-    });
+  async recordStaleResumeStop(
+    input: BoxStoppedFailureProbeCandidate & { phase: BoxStaleResumePhase },
+  ): Promise<boolean> {
+    return recordBoxStaleResumeStop(this.pool, input)
   }
 
-  /** Cross-worker CAS with a durable retry clock; never changes billing age. */
   async claimStoppedFailureProbe(input: BoxStoppedFailureProbeCandidate): Promise<boolean> {
-    if (!/^[A-Za-z0-9_-]{1,64}$/.test(input.requestId) || input.uid <= 0n
-      || input.accountId <= 0n || !/^[a-f0-9]{24}$/.test(input.runNonce)
-      || !/^[a-f0-9]{32}$/.test(input.leaseEpoch)) {
-      throw new BoxDurableJournalError("BOX_STOP_PROBE_IDENTITY_INVALID");
-    }
-    return updateClaimStoppedFailureProbe(this.pool, {
-      requestId: input.requestId, uid: input.uid, accountId: input.accountId,
-      runNonce: input.runNonce, leaseEpoch: input.leaseEpoch, linked: input.linked,
-    });
+    return claimBoxStoppedFailureProbe(this.pool, input)
   }
 
-  /** Read-only chain evidence for one already selected unknown leaf.
-   * Does not admit, launch, or copy prompt bytes. resultHashes come from the
-   * direct parent row, never from the leaf. */
-  async readDetachedUnknownRecovery(input: BoxStoppedFailureProbeCandidate):
-    Promise<{ ok: true; evidence: BoxDetachedUnknownRecovery }
-      | { ok: false; reason: BoxRecoveryRejectReason }> {
-    if (!/^[A-Za-z0-9_-]{1,64}$/.test(input.requestId) || input.uid <= 0n
-      || input.accountId <= 0n || !/^[a-f0-9]{24}$/.test(input.runNonce)
-      || !/^[a-f0-9]{32}$/.test(input.leaseEpoch)) {
-      return { ok: false, reason: "BOX_RECOVERY_EVIDENCE_MISSING" };
-    }
-    type Row = { request_id: string; state: string; ctx: Record<string, unknown> };
-    const load = async (requestId: string): Promise<Row | null> => {
-      const found = await this.pool.query<Row>(
-        `SELECT request_id,state,ctx FROM request_finalize_journal
-          WHERE request_id=$1 AND user_id=$2`,
-        [requestId, input.uid.toString()]);
-      return found.rowCount === 1 ? found.rows[0] ?? null : null;
-    };
-    const leaf = await load(input.requestId);
-    if (!leaf?.ctx) return { ok: false, reason: "BOX_RECOVERY_NOT_UNKNOWN_LEAF" };
-    const ctx = leaf.ctx;
-    if (ctx.boxAccountId !== input.accountId.toString()
-      || ctx.boxRunNonce !== input.runNonce || ctx.boxLeaseEpoch !== input.leaseEpoch) {
-      return { ok: false, reason: "BOX_RECOVERY_CHAIN_INVALID" };
-    }
-    if (leaf.state !== "inflight" || ctx.boxInvocationMode !== "detached_tool"
-      || ctx.boxState !== "unknown" || ctx.boxInvocationRecovery !== "v1"
-      || ctx.boxResumeRequestId !== undefined || ctx.boxToolHandoff !== undefined
-      || ctx.boxReplayMessage !== undefined || ctx.boxTerminalProof !== undefined) {
-      return { ok: false, reason: "BOX_RECOVERY_NOT_UNKNOWN_LEAF" };
-    }
-    const recoveryUpstream = boxApiUpstreamModelFor(ctx.model);
-    if (!isBoxApiModel(ctx.model) || recoveryUpstream === undefined
-      || (ctx.boxUpstreamModel !== undefined && ctx.boxUpstreamModel !== recoveryUpstream)) {
-      return { ok: false, reason: "BOX_RECOVERY_MODEL_UNMAPPED" };
-    }
-    if (typeof ctx.boxSessionId !== "string" || ctx.boxSessionId.length < 1
-      || typeof ctx.boxTurnKey !== "string" || !/^[a-f0-9]{64}$/.test(ctx.boxTurnKey)
-      || typeof ctx.boxCatalogHash !== "string" || !/^[a-f0-9]{64}$/.test(ctx.boxCatalogHash)
-      || typeof ctx.boxDetachedRunnerHash !== "string"
-      || !/^[a-f0-9]{64}$/.test(ctx.boxDetachedRunnerHash)) {
-      return { ok: false, reason: "BOX_RECOVERY_EVIDENCE_MISSING" };
-    }
-    const rows: Row[] = [];
-    const seen = new Set<string>();
-    let cursor: string | null = leaf.request_id;
-    while (cursor !== null) {
-      if (rows.length >= BOX_TOOL_MAX_ROUNDS || seen.has(cursor)) {
-        return { ok: false, reason: "BOX_RECOVERY_CHAIN_INVALID" };
-      }
-      seen.add(cursor);
-      const row: Row | null = cursor === leaf.request_id ? leaf : await load(cursor);
-      if (!row?.ctx || row.ctx.boxInvocationRecovery !== "v1"
-        || row.ctx.boxInvocationMode !== "detached_tool"
-        || row.ctx.boxAccountId !== ctx.boxAccountId
-        || row.ctx.boxRunNonce !== ctx.boxRunNonce
-        || row.ctx.boxLeaseEpoch !== ctx.boxLeaseEpoch
-        || row.ctx.boxSessionId !== ctx.boxSessionId
-        || row.ctx.boxTurnKey !== ctx.boxTurnKey
-        || row.ctx.model !== ctx.model
-        || (row.ctx.boxUpstreamModel !== undefined
-          && row.ctx.boxUpstreamModel !== recoveryUpstream)) {
-        return { ok: false, reason: row?.ctx?.model !== undefined
-          && row.ctx.model !== ctx.model
-          ? "BOX_RECOVERY_MODEL_UNMAPPED" : "BOX_RECOVERY_CHAIN_INVALID" };
-      }
-      rows.push(row);
-      const owner: unknown = row.ctx.boxOwnerRequestId;
-      if (owner === undefined) cursor = null;
-      else if (typeof owner === "string" && /^[A-Za-z0-9_-]{1,64}$/.test(owner)) cursor = owner;
-      else return { ok: false, reason: "BOX_RECOVERY_CHAIN_INVALID" };
-    }
-    const root = rows[rows.length - 1]!;
-    if (root.ctx.boxLaunchPermit !== true) {
-      return { ok: false, reason: "BOX_RECOVERY_ROOT_PERMIT_MISSING" };
-    }
-    const roundNo = ctx.boxRoundNo === undefined
-      ? (rows.length === 1 ? 1 : Number.NaN) : ctx.boxRoundNo;
-    if (!Number.isSafeInteger(roundNo) || Number(roundNo) < 1
-      || Number(roundNo) > BOX_TOOL_MAX_ROUNDS || rows.length !== Number(roundNo)) {
-      return { ok: false, reason: "BOX_RECOVERY_CHAIN_INVALID" };
-    }
-    const spoolOffset = Number(roundNo) === 1 ? 0 : ctx.boxResumeSpoolOffset;
-    if (!Number.isSafeInteger(spoolOffset) || Number(spoolOffset) < 0
-      || Number(spoolOffset) > BOX_TOOL_SPOOL_MAX_BYTES
-      || (Number(roundNo) === 1 && spoolOffset !== 0)
-      || (Number(roundNo) > 1 && Number(spoolOffset) < 1)) {
-      return { ok: false, reason: "BOX_RECOVERY_EVIDENCE_MISSING" };
-    }
-    let resultHashes: BoxDetachedUnknownRecovery["resultHashes"] = null;
-    if (Number(roundNo) > 1) {
-      const parent = rows[1]!;
-      const parsed = parseRecoveryResultHashes(parent.ctx.boxResumeResultHashes);
-      if (!parsed) return { ok: false, reason: "BOX_RECOVERY_PARENT_HASHES_MISSING" };
-      resultHashes = parsed;
-    }
-    for (let index = 1; index < rows.length; index++) {
-      const child = rows[index - 1]!, parent = rows[index]!;
-      const handoff = parseBoxStoredToolHandoff(parent.ctx.boxToolHandoff);
-      if (!handoff || handoff.roundNo !== Number(roundNo) - index
-        || handoff.catalogHash !== ctx.boxCatalogHash
-        || handoff.detachedRunnerHash !== ctx.boxDetachedRunnerHash) {
-        return { ok: false, reason: "BOX_RECOVERY_CHAIN_INVALID" };
-      }
-      if (parent.ctx.boxResumeRequestId !== child.request_id
-        || typeof parent.ctx.boxResumeRevision !== "string"
-        || typeof child.ctx.boxParentResumeRevision !== "string"
-        || parent.ctx.boxResumeRevision !== child.ctx.boxParentResumeRevision) {
-        return { ok: false, reason: "BOX_RECOVERY_REVISION_MISMATCH" };
-      }
-    }
-    return { ok: true, evidence: {
-      requestId: leaf.request_id, uid: input.uid, accountId: input.accountId,
-      runNonce: input.runNonce, leaseEpoch: input.leaseEpoch,
-      sessionId: ctx.boxSessionId as string, turnKey: ctx.boxTurnKey as string,
-      model: ctx.model, upstreamModel: recoveryUpstream,
-      roundNo: Number(roundNo), spoolOffset: Number(spoolOffset),
-      catalogHash: ctx.boxCatalogHash as string,
-      detachedRunnerHash: ctx.boxDetachedRunnerHash as string,
-      rootRequestId: root.request_id, rootLaunchPermit: true, resultHashes,
-      ...recoveryProgress(rows, Number(roundNo), Number(spoolOffset),
-        ctx.boxCatalogHash, ctx.boxDetachedRunnerHash) } };
+  async readDetachedUnknownRecovery(
+    input: BoxStoppedFailureProbeCandidate,
+  ): Promise<
+    | { ok: true; evidence: BoxDetachedUnknownRecovery }
+    | { ok: false; reason: BoxRecoveryRejectReason }
+  > {
+    return readBoxDetachedUnknownRecovery(this.pool, input)
   }
 
-  /** Same-identity reread after a lost CAS. Not a second admission.
-   * request_finalize_journal.state is settlement, not the Box terminal. */
-  async readRecoveryWinner(input: Pick<BoxDetachedUnknownRecovery,
-    "requestId" | "uid" | "accountId" | "runNonce" | "leaseEpoch"
-    | "sessionId" | "turnKey" | "model" | "roundNo">):
-    Promise<BoxRecoveryWinner | null> {
-    const found = await this.pool.query<{ state: string; ctx: Record<string, unknown> }>(
-      `SELECT state,ctx FROM request_finalize_journal
-        WHERE request_id=$1 AND user_id=$2`,
-      [input.requestId, input.uid.toString()]);
-    const row = found.rows[0];
-    if (found.rowCount !== 1 || !row?.ctx
-      || row.ctx.boxAccountId !== input.accountId.toString()
-      || row.ctx.boxRunNonce !== input.runNonce
-      || row.ctx.boxLeaseEpoch !== input.leaseEpoch
-      || row.ctx.boxSessionId !== input.sessionId
-      || row.ctx.boxTurnKey !== input.turnKey
-      || row.ctx.model !== input.model
-      || !isBoxApiModel(input.model)
-      || row.ctx.boxInvocationRecovery !== "v1"
-      || row.ctx.boxInvocationMode !== "detached_tool") return null;
-    const storedRound = row.ctx.boxRoundNo === undefined ? 1 : row.ctx.boxRoundNo;
-    if (storedRound !== input.roundNo) return null;
-    let proofReason: string | null = null;
-    if (row.ctx.boxTerminalProof !== undefined) {
-      try {
-        proofReason = parseBoxTerminalProof(
-          JSON.stringify(row.ctx.boxTerminalProof) + "\n",
-          { runNonce: input.runNonce, leaseEpoch: input.leaseEpoch }).reason;
-      } catch { proofReason = null; }
-    }
-    const boxState = typeof row.ctx.boxState === "string" ? row.ctx.boxState : "";
-    return { state: row.state, boxState, proofReason };
+  async readRecoveryWinner(
+    input: Pick<
+      BoxDetachedUnknownRecovery,
+      | 'requestId'
+      | 'uid'
+      | 'accountId'
+      | 'runNonce'
+      | 'leaseEpoch'
+      | 'sessionId'
+      | 'turnKey'
+      | 'model'
+      | 'roundNo'
+    >,
+  ): Promise<BoxRecoveryWinner | null> {
+    return readBoxRecoveryWinner(this.pool, input)
   }
 
-  /** After a durable user stop, locate the one current HTTP leaf. The caller
-   * must never infer it from the request that originally received the stop. */
-  async getCancelLeaf(input: Pick<BoxJournalAdmission,
-    "uid" | "accountId" | "runNonce" | "leaseEpoch">): Promise<BoxStoppedFailureProbeCandidate> {
-    if (input.uid <= 0n || input.accountId <= 0n
-      || !/^[a-f0-9]{24}$/.test(input.runNonce)
-      || !/^[a-f0-9]{32}$/.test(input.leaseEpoch)) {
-      throw new BoxDurableJournalError("BOX_CANCEL_IDENTITY_INVALID");
-    }
-    const found = await selectCancelLeafRow(this.pool, input);
-    const row = found.row, ctx = row?.ctx;
-    if (found.rowCount !== 1 || !row || !ctx
-      || !/^[A-Za-z0-9_-]{1,64}$/.test(row.request_id)
-      || typeof ctx.boxAccountId !== "string"
-      || typeof ctx.boxRunNonce !== "string"
-      || typeof ctx.boxLeaseEpoch !== "string"
-      || !validCancelIntent(ctx.boxCancelIntent)
-      || (ctx.boxOwnerRequestId !== undefined
-        && (typeof ctx.boxOwnerRequestId !== "string"
-          || !/^[A-Za-z0-9_-]{1,64}$/.test(ctx.boxOwnerRequestId)))) {
-      throw new BoxDurableJournalError("BOX_CANCEL_LEAF_UNKNOWN");
-    }
-    const cliCwd = nativeKeeperCwd(ctx, input.runNonce);
-    return { requestId: row.request_id, uid: input.uid,
-      accountId: input.accountId, runNonce: input.runNonce,
-      leaseEpoch: input.leaseEpoch, linked: ctx.boxOwnerRequestId !== undefined,
-      ...(cliCwd ? { cliCwd } : {}) };
+  async getCancelLeaf(
+    input: Pick<BoxJournalAdmission, 'uid' | 'accountId' | 'runNonce' | 'leaseEpoch'>,
+  ): Promise<BoxStoppedFailureProbeCandidate> {
+    return getBoxCancelLeaf(this.pool, input)
   }
 
-  /** Resolve a stop only from the currently authenticated user container's
-   * active turn. No client-supplied account, nonce, epoch or request ID is
-   * trusted; a different user's or stale container's row cannot be stopped. */
-  async findCancelableRun(input: { uid: bigint; containerId: bigint;
-    sessionId: string; turnKey: string }): Promise<Pick<BoxJournalAdmission,
-      "requestId" | "uid" | "accountId" | "runNonce" | "leaseEpoch">> {
-    if (input.uid <= 0n || input.containerId <= 0n
-      || !/^[A-Za-z0-9._:-]{1,256}$/.test(input.sessionId)
-      || !/^[a-f0-9]{64}$/.test(input.turnKey)) {
-      throw new BoxDurableJournalError("BOX_CANCEL_IDENTITY_INVALID");
-    }
-    const found = await selectCancelableRunRow(this.pool, input);
-    const row = found.row, ctx = row?.ctx;
-    if (found.rowCount !== 1 || !row || !ctx
-      || !/^[A-Za-z0-9_-]{1,64}$/.test(row.request_id)
-      || typeof ctx.boxAccountId !== "string"
-      || !/^[1-9][0-9]{0,19}$/.test(ctx.boxAccountId)
-      || typeof ctx.boxRunNonce !== "string"
-      || !/^[a-f0-9]{24}$/.test(ctx.boxRunNonce)
-      || typeof ctx.boxLeaseEpoch !== "string"
-      || !/^[a-f0-9]{32}$/.test(ctx.boxLeaseEpoch)) {
-      throw new BoxDurableJournalError("BOX_CANCEL_RUN_UNKNOWN");
-    }
-    return { requestId: row.request_id, uid: input.uid,
-      accountId: BigInt(ctx.boxAccountId), runNonce: ctx.boxRunNonce,
-      leaseEpoch: ctx.boxLeaseEpoch };
+  async findCancelableRun(input: {
+    uid: bigint
+    containerId: bigint
+    sessionId: string
+    turnKey: string
+  }): Promise<
+    Pick<BoxJournalAdmission, 'requestId' | 'uid' | 'accountId' | 'runNonce' | 'leaseEpoch'>
+  > {
+    return findBoxCancelableRun(this.pool, input)
   }
 
-  /** Read-only chain projection for idle. Does not settle, stop, or touch a remote run. */
-  async readIdleProof(input: { uid: bigint; containerId: bigint;
-    sessionId: string; turnKey: string },
-    readCapsule?: (pointer: BoxReplayMessagePointer) => Promise<unknown>): Promise<BoxIdleProof> {
-    if (input.uid <= 0n || input.containerId <= 0n
-      || !/^[A-Za-z0-9._:-]{1,256}$/.test(input.sessionId)
-      || !/^[a-f0-9]{64}$/.test(input.turnKey)) {
-      throw new BoxDurableJournalError("BOX_CANCEL_IDENTITY_INVALID");
-    }
-    const client = await this.pool.connect();
-    try {
-      await client.query("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY");
-      const idleRow = (row: BoxIdleQueryRow): IdleChainRow => ({ requestId: row.request_id,
-        state: row.state, ctx: row.ctx, finalCredits: row.final_credits,
-        failureCode: row.failure_code });
-      const foundRows = await selectIdleProofTurnRows(client, {
-        uid: input.uid, containerId: input.containerId,
-        sessionId: input.sessionId, turnKey: input.turnKey,
-        retiredRolloverSql: retiredToolRolloverSql("current_row"),
-        supersededUnsentSql: supersededUnsentResumeSql("current_row"),
-      });
-      const openRows = await selectIdleProofOpenRows(client, {
-        uid: input.uid, containerId: input.containerId, sessionId: input.sessionId,
-      });
-      // OCV5-313: a run closed as expired_unproven stops holding the session,
-      // but only as a whole, structurally valid chain (exact marker, linkage,
-      // identity). The state name alone releases nothing.
-      const expiredRows = await selectIdleProofExpiredRows(client, {
-        uid: input.uid, containerId: input.containerId, sessionId: input.sessionId,
-        expiredState: BOX_EXPIRED_UNPROVEN_STATE,
-      });
-      await client.query("COMMIT");
-      const released = validExpiredChainIds(expiredRows.map(idleRow));
-      const rows: IdleChainRow[] = foundRows.map(idleRow);
-      const proof = projectBoxIdleChain({
-        sessionId: input.sessionId,
-        turnKey: input.turnKey,
-        rows,
-        otherOpenRequestIds: openRows.map((row) => row.request_id)
-          .filter((id) => !released.has(id)),
-      });
-      if (!readCapsule) return proof;
-      if (proof.status === "terminal") {
-        const leaf = foundRows.find((row) => row.request_id === proof.requestId);
-        return withVerifiedCapsule(proof, leaf?.ctx.boxReplayMessage, readCapsule);
-      }
-      if (proof.status !== "terminal_set") return proof;
-      for (const id of idleSetLeafIds(rows, proof.requestIds)) {
-        const row = rows.find((item) => item.requestId === id);
-        const parsed = parseBoxReplayMessagePointer(row?.ctx.boxReplayMessage);
-        if (!parsed) return { status: "pending", reason: "capsule" };
-        try {
-          if (!capsuleSummaryText(await readCapsule(parsed))) {
-            return { status: "pending", reason: "capsule" };
-          }
-        } catch {
-          return { status: "pending", reason: "capsule" };
-        }
-      }
-      return proof;
-    } catch (error) {
-      await client.query("ROLLBACK").catch(() => {});
-      throw error;
-    } finally {
-      client.release();
-    }
+  async readIdleProof(
+    input: { uid: bigint; containerId: bigint; sessionId: string; turnKey: string },
+    readCapsule?: (pointer: BoxReplayMessagePointer) => Promise<unknown>,
+  ): Promise<BoxIdleProof> {
+    return readBoxIdleProof(this.pool, input, readCapsule)
   }
 
-  /** Restart-safe privacy cleanup selection. Corrupt terminal evidence is
-   * durably quarantined (no remote touch) so it cannot starve newer runs. */
-  /** Restart takeover only for runs that have never received a durable paid
-   * launch permit. Reserved rows need to age past the entire HTTP budget so a
-   * still-live first-round cannot be preempted during normal staging. */
   async listPrelaunchRecoveryCandidates(limit = 10): Promise<BoxPrelaunchRecoveryCandidate[]> {
-    if (!Number.isSafeInteger(limit) || limit < 1 || limit > 100) {
-      throw new BoxDurableJournalError("BOX_PRELAUNCH_LIMIT_INVALID");
-    }
-    const found = await selectPrelaunchRecoveryCandidateRows(this.pool, {
-      limit, nowMs: Date.now(),
-    });
-    const out: BoxPrelaunchRecoveryCandidate[] = [];
-    for (const row of found) {
-      const ctx = row.ctx;
-      try {
-        const uid = BigInt(row.user_id);
-        if (typeof ctx.boxAccountId !== "string"
-          || !/^[1-9][0-9]{0,18}$/.test(ctx.boxAccountId)) {
-          throw new Error("noncanonical account");
-        }
-        const accountId = BigInt(ctx.boxAccountId);
-        const receipt = ctx.boxPrelaunchControl as BoxPrelaunchReceipt;
-        if (!/^[A-Za-z0-9_-]{1,64}$/.test(row.request_id)
-          || uid <= 0n || accountId <= 0n || !receipt
-          || receipt.runNonce !== ctx.boxRunNonce
-          || receipt.leaseEpoch !== ctx.boxLeaseEpoch
-          || receipt.accountId !== accountId.toString()) throw new Error("identity");
-        const sorted = Object.fromEntries(Object.entries(receipt)
-          .sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0));
-        parseBoxPrelaunchBootstrap(JSON.stringify(sorted), receipt);
-        out.push({ requestId: row.request_id, uid, accountId,
-          runNonce: receipt.runNonce, leaseEpoch: receipt.leaseEpoch, receipt });
-      } catch {
-        // A malformed row is held, not promoted or retried on every tick.
-        await updateQuarantinePrelaunchRecovery(this.pool, {
-          requestId: row.request_id, userId: row.user_id,
-        });
-      }
-    }
-    return out;
+    return listBoxPrelaunchRecoveryCandidates(this.pool, limit)
   }
 
-  /** Cross-worker backoff/claim. A second worker cannot dispatch cleanup for
-   * this run until the retry window expires; retries remain safe/idempotent. */
   async claimPrelaunchRecovery(input: BoxPrelaunchRecoveryCandidate): Promise<boolean> {
-    this.validatePrelaunchReceipt(input);
-    const now = Date.now();
-    return updateClaimPrelaunchRecovery(this.pool, {
-      requestId: input.requestId, uid: input.uid, accountId: input.accountId,
-      runNonce: input.runNonce, leaseEpoch: input.leaseEpoch,
-      receiptJson: JSON.stringify(input.receipt),
-      patchJson: JSON.stringify({ boxState: "unknown", boxPrelaunchLastAttemptMs: now,
-        boxPrelaunchRetryAfterMs: now + 60_000 }),
-      nowMs: now,
-    });
+    return claimBoxPrelaunchRecovery(this.pool, input)
   }
 
   async listRemoteCleanupCandidates(limit = 10): Promise<BoxRemoteCleanupCandidate[]> {
-    const found = await selectRemoteCleanupCandidateRows(
-      this.pool, Math.max(1, Math.min(20, Number.isSafeInteger(limit) ? limit : 10)));
-    const candidates: BoxRemoteCleanupCandidate[] = [];
-    for (const row of found) {
-      const ctx = row.ctx;
-      const quarantine = async (): Promise<void> => {
-        await updateQuarantineRemoteCleanup(this.pool, {
-          requestId: row.request_id, userId: row.user_id,
-          terminalProofJson: JSON.stringify(ctx?.boxTerminalProof),
-        });
-      };
-      if (!ctx || typeof ctx.boxRunNonce !== "string"
-        || !/^[a-f0-9]{24}$/.test(ctx.boxRunNonce)
-        || typeof ctx.boxLeaseEpoch !== "string"
-        || !/^[a-f0-9]{32}$/.test(ctx.boxLeaseEpoch)
-        || typeof ctx.boxAccountId !== "string"
-        || !/^[1-9][0-9]{0,19}$/.test(ctx.boxAccountId)
-        || !/^[1-9][0-9]{0,19}$/.test(row.user_id)) {
-        await quarantine();
-        continue;
-      }
-      try {
-        const proof = parseBoxTerminalProof(JSON.stringify(ctx.boxTerminalProof) + "\n",
-          { runNonce: ctx.boxRunNonce, leaseEpoch: ctx.boxLeaseEpoch });
-        if (!cleanupProofMatchesState(ctx.boxState, proof)) { await quarantine(); continue; }
-        const pointer = ctx.boxNativePointer === undefined ? undefined
-          : parseBoxNativePointer(ctx.boxNativePointer, Date.now(), true);
-        if (ctx.boxNativePointer !== undefined && (!pointer
-          || pointer.accountId !== ctx.boxAccountId)) {
-          await quarantine(); continue;
-        }
-        candidates.push({ requestId: row.request_id, uid: BigInt(row.user_id),
-          accountId: BigInt(ctx.boxAccountId), runNonce: ctx.boxRunNonce,
-          leaseEpoch: ctx.boxLeaseEpoch, proof,
-          ...(pointer ? { nativePointer: pointer } : {}) });
-      } catch { await quarantine(); /* Corrupt proof is manual, never automatic cleanup. */ }
-    }
-    return candidates;
+    return listBoxRemoteCleanupCandidates(this.pool, limit)
   }
 
-  /** Move a proven detached run to the back of the queue before a network
-   * attempt. A crashed worker becomes eligible again after two minutes. */
   async claimRemoteCleanup(input: BoxRemoteCleanupCandidate): Promise<boolean> {
-    if (!/^[A-Za-z0-9_-]{1,64}$/.test(input.requestId)
-      || input.uid <= 0n || input.accountId <= 0n
-      || !/^[a-f0-9]{24}$/.test(input.runNonce)
-      || !/^[a-f0-9]{32}$/.test(input.leaseEpoch)) {
-      throw new BoxDurableJournalError("BOX_CLEANUP_IDENTITY_INVALID");
-    }
-    try {
-      parseBoxTerminalProof(JSON.stringify(input.proof) + "\n", input);
-    } catch { throw new BoxDurableJournalError("BOX_CLEANUP_IDENTITY_INVALID"); }
-    if (input.nativePointer && (parseBoxNativePointer(input.nativePointer, Date.now(), true) === null
-      || input.nativePointer.accountId !== input.accountId.toString())) {
-      throw new BoxDurableJournalError("BOX_CLEANUP_IDENTITY_INVALID");
-    }
-    return updateClaimRemoteCleanup(this.pool, {
-      requestId: input.requestId, uid: input.uid, accountId: input.accountId,
-      runNonce: input.runNonce, leaseEpoch: input.leaseEpoch,
-      proofJson: JSON.stringify(input.proof),
-      nativePointerJson: input.nativePointer ? JSON.stringify(input.nativePointer) : null,
-    });
+    return claimBoxRemoteCleanup(this.pool, input)
   }
 
-  /** A losing worker may close only its local ProxyAgent after another worker
-   * has durably marked the exact same proven remote run cleaned. */
-  async remoteCleanupStatus(input: BoxRemoteCleanupCandidate): Promise<"done" | "pending" | "invalid"> {
-    try {
-      parseBoxTerminalProof(JSON.stringify(input.proof) + "\n", input);
-    } catch { return "invalid"; }
-    const found = await selectRemoteCleanupStatusRow(this.pool, {
-      requestId: input.requestId, uid: input.uid, accountId: input.accountId,
-      runNonce: input.runNonce, leaseEpoch: input.leaseEpoch,
-      proofJson: JSON.stringify(input.proof),
-    });
-    if (found.rowCount !== 1) return "invalid";
-    return found.status === "done" ? "done" : "pending";
+  async remoteCleanupStatus(
+    input: BoxRemoteCleanupCandidate,
+  ): Promise<'done' | 'pending' | 'invalid'> {
+    return getBoxRemoteCleanupStatus(this.pool, input)
   }
 
-  /** The original egress may still own a local ProxyAgent after the shared
-   * worker cleaned the remote run. Only this exact proven/done row permits
-   * disposing that local handle; this does not touch the remote Box. */
-  async remoteCleanupDoneByRunIdentity(input: Pick<BoxJournalAdmission,
-    "uid" | "accountId" | "runNonce" | "leaseEpoch">): Promise<boolean> {
-    if (input.uid <= 0n || input.accountId <= 0n
-      || !/^[a-f0-9]{24}$/.test(input.runNonce)
-      || !/^[a-f0-9]{32}$/.test(input.leaseEpoch)) return false;
-    const found = await selectRemoteCleanupDoneRow(this.pool, input);
-    const ctx = found.ctx;
-    if (found.rowCount !== 1 || !ctx) return false;
-    try {
-      const proof = parseBoxTerminalProof(JSON.stringify(ctx.boxTerminalProof) + "\n",
-        { runNonce: input.runNonce, leaseEpoch: input.leaseEpoch });
-      return cleanupProofMatchesState(ctx.boxState, proof);
-    } catch { return false; }
+  async remoteCleanupDoneByRunIdentity(
+    input: Pick<BoxJournalAdmission, 'uid' | 'accountId' | 'runNonce' | 'leaseEpoch'>,
+  ): Promise<boolean> {
+    return isBoxRemoteCleanupDoneByRunIdentity(this.pool, input)
   }
 
-  /** Exact durable proof for a still-live egress process to release its old
-   * local target after a different worker completed prelaunch cleanup. */
-  async prelaunchCleanupDoneByRunIdentity(input: Pick<BoxJournalAdmission,
-    "uid" | "accountId" | "runNonce" | "leaseEpoch">): Promise<boolean> {
-    if (input.uid <= 0n || input.accountId <= 0n
-      || !/^[a-f0-9]{24}$/.test(input.runNonce)
-      || !/^[a-f0-9]{32}$/.test(input.leaseEpoch)) return false;
-    const found = await selectPrelaunchCleanupDoneRow(this.pool, input);
-    const ctx = found.ctx;
-    if (found.rowCount !== 1 || !ctx) return false;
-    try {
-      const receipt = ctx.boxPrelaunchControl as BoxPrelaunchReceipt;
-      const sorted = Object.fromEntries(Object.entries(receipt)
-        .sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0));
-      parseBoxPrelaunchBootstrap(JSON.stringify(sorted), receipt);
-      const cleanup = ctx.boxPrelaunchCleanup as Record<string, unknown>;
-      return receipt.accountId === input.accountId.toString()
-        && receipt.runNonce === input.runNonce
-        && receipt.leaseEpoch === input.leaseEpoch
-        && cleanup.v === 1
-        && cleanup.receipt === `cleaned:${receipt.identityHash}`;
-    } catch { return false; }
+  async prelaunchCleanupDoneByRunIdentity(
+    input: Pick<BoxJournalAdmission, 'uid' | 'accountId' | 'runNonce' | 'leaseEpoch'>,
+  ): Promise<boolean> {
+    return isBoxPrelaunchCleanupDoneByRunIdentity(this.pool, input)
   }
 
   async markRemoteCleaned(input: BoxRemoteCleanupCandidate): Promise<void> {
-    if (!/^[A-Za-z0-9_-]{1,64}$/.test(input.requestId)
-      || input.uid <= 0n || input.accountId <= 0n
-      || !/^[a-f0-9]{24}$/.test(input.runNonce)
-      || !/^[a-f0-9]{32}$/.test(input.leaseEpoch)) {
-      throw new BoxDurableJournalError("BOX_CLEANUP_IDENTITY_INVALID");
-    }
-    try {
-      parseBoxTerminalProof(JSON.stringify(input.proof) + "\n", input);
-    } catch { throw new BoxDurableJournalError("BOX_CLEANUP_IDENTITY_INVALID"); }
-    if (input.nativePointer && (parseBoxNativePointer(input.nativePointer, Date.now(), true) === null
-      || input.nativePointer.accountId !== input.accountId.toString())) {
-      throw new BoxDurableJournalError("BOX_CLEANUP_IDENTITY_INVALID");
-    }
-    const args = {
-      requestId: input.requestId, uid: input.uid, accountId: input.accountId,
-      runNonce: input.runNonce, leaseEpoch: input.leaseEpoch,
-      proofJson: JSON.stringify(input.proof),
-      nativePointerJson: input.nativePointer ? JSON.stringify(input.nativePointer) : null,
-    };
-    if (await updateMarkRemoteCleaned(this.pool, args)) return;
-    if (!(await selectRemoteCleanedAlreadyExists(this.pool, args))) {
-      throw new BoxDurableJournalError("BOX_CLEANUP_FENCE_LOST");
-    }
+    return markBoxRemoteCleaned(this.pool, input)
   }
 }
