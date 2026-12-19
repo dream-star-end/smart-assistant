@@ -221,9 +221,30 @@ class E2E(unittest.TestCase):
         open(cls.argvlog, "w").close()
         cls.proc = subprocess.Popen([sys.executable, "-I", BRIDGE, "--state-dir", cls.home, "--cli", FAKE, "run", "--server", cls.url],
                                     stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, env=env)
+        # A selected retry case does not run test_13 (the normal stop path).
+        cls.addClassCleanup(cls.srv.server_close)
+        cls.addClassCleanup(cls.srv.shutdown)
+        cls.addClassCleanup(cls.stop_bridge)
         for _ in range(50):
             if mm.S.session: break
             time.sleep(0.2)
+    @classmethod
+    def stop_bridge(cls):
+        if cls.proc.poll() is None:
+            cls.proc.terminate()
+        try:
+            cls.proc.communicate(timeout=20)
+        except subprocess.TimeoutExpired:
+            cls.proc.kill()
+            cls.proc.communicate()
+            raise
+        if cls.proc.returncode != 0:
+            raise RuntimeError("bridge exited with %s" % cls.proc.returncode)
+        # The isolated cases must still prove the same cleanup and log hygiene
+        # as the cases sharing the long-lived bridge.
+        if any(name.startswith("muse-job-") for name in os.listdir(cls.tmp)):
+            raise AssertionError("bridge left a job directory")
+        cls().assert_log_hygiene()
     def job(self, jid, kind="image", prompt="ok", **kw):
         j = {"id": jid, "nonce": "n-" + jid, "kind": kind, "prompt": prompt}; j.update(kw); mm.S.jobs.put(j); return jid
     def res(self, jid, timeout=30):
@@ -342,6 +363,7 @@ class E2E(unittest.TestCase):
         # 8 chunk attempts with capped backoff can take ~40s+ of sleep alone.
         r = self.res(self.ref_job("ref3", WEBP), 120)
         self.assertEqual((r["ok"], r["error_code"], r["retryable"]), (False, "MUSE_SOURCE_FETCH_FAILED", True))
+        self.assertEqual(mm.S.src_flaky["ref3"], 99 - 8)
         self.assertEqual(len(argv_lines(self.argvlog)), n0, "CLI must not run without its source")
     def test_07h_source_checksum_mismatch(self):
         mm.S.src_corrupt.add("ref4")
@@ -352,6 +374,7 @@ class E2E(unittest.TestCase):
         mm.S.src_bad_cr.add("ref5")
         r = self.res(self.ref_job("ref5", WEBP), 120)
         self.assertEqual((r["ok"], r["error_code"], r["retryable"]), (False, "MUSE_SOURCE_FETCH_FAILED", True))
+        self.assertEqual(len([e for e in mm.S.events if e[:2] == ("src", "ref5")]), 8)
         self.assertEqual(len(argv_lines(self.argvlog)), n0, "CLI must not run without its source")
     def test_07d_never_mixes_legacy_and_subagent(self):
         for call in argv_lines(self.argvlog):
@@ -403,6 +426,8 @@ class E2E(unittest.TestCase):
         self.assertEqual(r.get("error_message"), "bridge 正在停止"); self.assertTrue(r.get("retryable"))
         self.assertEqual(self.proc.wait(20), 0)
     def test_14_log_hygiene(self):
+        self.assert_log_hygiene()
+    def assert_log_hygiene(self):
         log = open(os.path.join(self.home, "bridge.log")).read()
         for s in (mm.TOKEN, "红狐", "fbcdn", "sleep", "multi"):
             self.assertNotIn(s, log, s)
@@ -535,5 +560,56 @@ class MasterErrors(unittest.TestCase):
         finally:
             os.environ.clear(); os.environ.update(old)
 
+def case_names(suite):
+    for case in suite:
+        if isinstance(case, unittest.TestSuite):
+            yield from case_names(case)
+        else:
+            yield case.id().split(".", 1)[1]
+
+def parallel_ci():
+    # Two real 39s retry schedules. Separate interpreters keep the mock master,
+    # sessions, argv log and job directories private. No production timer changes.
+    slow = ("E2E.test_07g_source_download_failure_is_a_result",
+            "E2E.test_07i_content_range_mismatch_is_fetch_failed")
+    names = list(case_names(unittest.defaultTestLoader.loadTestsFromModule(sys.modules[__name__])))
+    batches = [[n for n in names if n not in slow], [slow[0]], [slow[1]]]
+    if sorted(sum(batches, [])) != sorted(set(names)) or not all(batches):
+        raise RuntimeError("invalid Muse test partition")
+
+    children = {}
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))
+    deadline = time.monotonic() + 260
+    try:
+        for batch in batches:
+            child = subprocess.Popen(
+                [sys.executable, "-I", "-B", "-W", "ignore", __file__, "--ci-worker", *batch],
+                start_new_session=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+            children[child] = len(batch)
+        for child, count in list(children.items()):
+            output, _ = child.communicate(timeout=max(1, deadline - time.monotonic()))
+            sys.stderr.buffer.write(output)
+            if child.returncode or not output.endswith(("MUSE_BATCH_OK %d\n" % count).encode()):
+                raise RuntimeError("Muse suite failed or exited without a receipt")
+            del children[child]
+        print("MUSE_CI_OK", len(names))
+    finally:
+        for child in children:
+            try: os.killpg(child.pid, signal.SIGKILL)
+            except ProcessLookupError: pass
+            child.wait()
+
 if __name__ == "__main__":
-    unittest.main(verbosity=2)
+    if sys.argv[1:] == ["--ci-parallel"]:
+        parallel_ci()
+    elif sys.argv[1:2] == ["--ci-worker"]:
+        names = sys.argv[2:]
+        suite = unittest.defaultTestLoader.loadTestsFromNames(names, sys.modules[__name__])
+        if not names or list(case_names(suite)) != names:
+            raise RuntimeError("unexpected Muse worker test list")
+        result = unittest.TextTestRunner(verbosity=2).run(suite)
+        if not result.wasSuccessful() or result.skipped or result.testsRun != len(names):
+            sys.exit(1)
+        print("MUSE_BATCH_OK", len(names))
+    else:
+        unittest.main(verbosity=2)

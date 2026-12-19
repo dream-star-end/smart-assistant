@@ -15,9 +15,10 @@ const BRIDGE_DIR = join(REPO_ROOT, 'packages/commercial/muse-bridge')
 test('muse bridge python suite passes', { timeout: 300_000 }, () => {
   const work = mkdtempSync(join(tmpdir(), 'muse-python-'))
   try {
+    const ci = process.env.CI === 'true'
     const r = spawnSync(
       'python3',
-      ['-I', '-W', 'ignore', join(BRIDGE_DIR, 'tests/test_muse_bridge.py')],
+      ['-I', '-B', '-W', 'ignore', join(BRIDGE_DIR, 'tests/test_muse_bridge.py'), ...(ci ? ['--ci-parallel'] : [])],
       {
         encoding: 'utf8',
         timeout: 280_000,
@@ -25,6 +26,7 @@ test('muse bridge python suite passes', { timeout: 300_000 }, () => {
       },
     )
     assert.equal(r.status, 0, `${r.stdout ?? ''}\n${r.stderr ?? ''}`.slice(-6000))
+    if (ci) assert.match(r.stdout.trim(), /^MUSE_CI_OK [1-9]\d*$/)
   } finally {
     rmSync(work, { recursive: true, force: true })
   }

@@ -1700,14 +1700,22 @@ build_master_release() {
       [[ -n "$web_key" ]] || mlog "  web dist key 取不到 → 照常构建"
       master_seed_frontend_buildinfo "${donor:-}" "$staging" 1 || return 1
       local _web_skip_local_tsc=0
-      if [[ "${SELFHOST_EFFECTIVE_LANE:-}" == "full" \
-         && -n "${OC_V5_CI_GREEN_SHA:-}" \
-         && "$OC_V5_CI_GREEN_SHA" == "$full_sha" \
-         && "${OC_V5_FORCE_LOCAL_WEB_TSC:-0}" != "1" ]]; then
-        _web_skip_local_tsc=1
+      if [[ "${SELFHOST_EFFECTIVE_LANE:-}" == full && "${OC_V5_FORCE_LOCAL_WEB_TSC:-0}" != 1 &&
+            -x "$staging/node_modules/.bin/vite" && "${OC_V5_SERIAL_WEB_BUILD:-0}" != 1 ]]; then
+        if [[ "${OC_V5_CI_GREEN_SHA:-}" == "$full_sha" ]]; then
+          _web_skip_local_tsc=1
+        elif [[ -z "${OC_V5_CI_GREEN_SHA:-}" && "${LEASE_TRAIN_ACTIVE:-0}" == 1 &&
+                "${LEASE_CAPACITY_OWNER:-}" =~ ^worker:[0-9]+$ && "${LEASE_TARGET_SHA:-}" == "$full_sha" &&
+                "${OC_V5_FORCE_WEB_BUILD:-0}" != 1 && "${OC_V5_ALLOW_WORKTREE_DONOR:-0}" != 1 ]]; then
+          if timeout -k 2s 15s bash "$SCRIPT_DIR/lib/v5-selfhost-web-typecheck.sh" "$REPO_ROOT" "$full_sha"; then
+            _web_skip_local_tsc=1
+          else
+            mlog "  web-react: 同树 CI 证据不足，执行本地 tsc -b"
+          fi
+        fi
       fi
-      if [[ "$_web_skip_local_tsc" == 1 && -x "$staging/node_modules/.bin/vite" && "${OC_V5_SERIAL_WEB_BUILD:-0}" != 1 ]]; then
-        mlog "  web-react: Full Lane CI 已通过同 SHA (${full_sha:0:12}) 完整 web-react build/typecheck，跳过本地重复 tsc -b，仅执行 vite build"
+      if [[ "$_web_skip_local_tsc" == 1 ]]; then
+        mlog "  web-react: Full Lane CI 已验证目标代码树 (${full_sha:0:12}) 的 typecheck，跳过本地重复 tsc -b，仅执行 vite build"
         if ! ( umask 022 && cd "$staging/packages/web-react" && TMPDIR="$MASTER_GATE_TMPDIR" \
             NODE_OPTIONS="--max-old-space-size=4096" \
             "$staging/node_modules/.bin/vite" build ); then

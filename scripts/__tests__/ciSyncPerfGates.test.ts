@@ -808,17 +808,57 @@ test("v5-ops: exact ordered argv, independent failures and three required receip
   assert.doesNotMatch(readFileSync(join(ROOT, safety), "utf8"), /(?:v5PrebuiltResume|v5CommercialCutoverIdle)\.test\./);
   assert.match(b.stdout, /ci-classify\.test\.mjs/);
   assert.match(c.stdout, /v5ValidationScopeShell\.test\.mjs/);
+  const longest = ["ocGovernor", "v5TrainRefereeAndDebounce", "archStewardGate"]
+    .map(name => "scripts/__tests__/" + name + ".test.ts");
+  const prefix = "node --import tsx .github/scripts/ops-unit.mjs --test ";
+  const ordered = c.stdout.split("\n").find(line => line.startsWith(prefix));
+  assert.ok(ordered);
+  const files = ordered.slice(prefix.length).split(" ");
+  assert.deepEqual(files.slice(0, 3), longest);
+  for (const file of files) {
+    assert.equal(full.stdout.split(/\s+/).filter(arg => arg === file).length, 1, file);
+  }
   for (const invalid of ["1", "1/2", "2/2", "3/2", "4/3", "x"]) {
     const r = run(invalid);
     assert.equal(r.status, 2);
     assert.equal(r.stdout, "");
   }
-  for (const [part, file] of [["1/3", "host-chat-pressure.test.sh"], ["1/3", peers[0]], ["1/3", peers[1]], ["2/3", "ci-classify.test.mjs"], ["3/3", "v5ValidationReceipt.test.py"]] as const) {
+  for (const [part, file] of [["1/3", "host-chat-pressure.test.sh"], ["1/3", peers[0]], ["1/3", peers[1]], ["2/3", "ci-classify.test.mjs"], ["3/3", longest[0]], ["3/3", "v5ValidationReceipt.test.py"]] as const) {
     for (const spec of [part, undefined]) {
       const stopped = run(spec, file);
       assert.equal(stopped.status, 41);
       assert.ok(stopped.stdout.trim().split("\n").pop()?.includes(file));
     }
+  }
+});
+
+test("v5-ops: ordered TS files run in isolated children, fail closed and report TAP", t => {
+  const cwd = mkdtempSync(join(tmpdir(), "ops-unit-"));
+  t.after(() => rmSync(cwd, { recursive: true, force: true }));
+  const entry = join(ROOT, ".github/scripts/ops-unit.mjs");
+  const { NODE_TEST_CONTEXT: _drop, ...env } = process.env;
+  const invoke = (...files: string[]) => spawnSync(process.execPath,
+    ["--import", import.meta.resolve("tsx"), entry, "--test", ...files],
+    { cwd, env, encoding: "utf8", timeout: 30_000 });
+  const first = "scripts/gardening/__tests__/z.test.ts", second = "scripts/__tests__/a.test.ts";
+  const unit = (name: string) => `
+    import { test } from "node:test";
+    const label: string = "${name}";
+    test(label, () => console.log("child-pid=" + process.pid));
+  `;
+  writeRel(cwd, first, unit("first"));
+  writeRel(cwd, second, unit("second"));
+  const result = invoke(first, second);
+  assert.equal(result.status, 0, result.stdout + result.stderr);
+  assert.match(result.stdout, /TAP version 13[\s\S]*ok 1 - first[\s\S]*ok 2 - second[\s\S]*# pass 2/);
+  assert.equal(new Set(result.stdout.match(/child-pid=\d+/g)).size, 2);
+  writeRel(cwd, second, 'import {test} from "node:test"; test("broken", () => { throw new Error("not green") });');
+  const failed = invoke(first, second);
+  assert.equal(failed.status, 1, failed.stderr);
+  assert.match(failed.stdout, /not ok 2 - broken/);
+  writeRel(cwd, second, "// No tests registered");
+  for (const args of [[], [first, first], [first, second], ["scripts/__tests__/missing.test.ts"]]) {
+    assert.equal(invoke(...args).status, 1, args.join(" "));
   }
 });
 
