@@ -601,6 +601,41 @@ test('empty matrices do not enqueue; only a proven no-op may satisfy the origina
   }
 })
 
+test('gateway weights schedule only discovered files, deterministically and without dropping new tests', t => {
+  const dir = mkdtempSync(join(tmpdir(), 'gateway-parts-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  for (const file of ['gateway-unit.sh', 'gateway-unit-plan.mjs']) {
+    writeRel(dir, '.github/scripts/' + file, readFileSync(join(ROOT, '.github/scripts', file), 'utf8'))
+  }
+  const prefix = 'packages/gateway/src/'
+  // Modulo would put all five slow tests together. The weights also
+  // contain a deleted test, and none of the 20 newer, short tests.
+  const files = Array.from({ length: 25 }, (_, i) => prefix + String(i).padStart(2, '0') + ' test.test.ts')
+  const slow = files.filter((_, i) => i % 5 === 0)
+  const weights = Object.fromEntries([...slow, prefix + 'gone.test.ts'].map(f => [f, 20_000]))
+  const save = () => writeRel(dir, '.github/scripts/gateway-unit-weights.json', JSON.stringify(weights))
+  save()
+  for (const f of [...files].reverse()) writeRel(dir, f, '')
+  writeRel(dir, prefix + 'excluded.integ.test.ts', '')
+  const run = (spec: string) => spawnSync('bash', ['.github/scripts/gateway-unit.sh', '--list-shard'], {
+    cwd: dir, env: { ...process.env, GATEWAY_UNIT_SHARD: spec }, encoding: 'utf8',
+  })
+  const select = (spec: string) => {
+    const result = run(spec)
+    assert.equal(result.status, 0, result.stderr)
+    return result.stdout.trim().split('\n')
+  }
+  const parts = Array.from({ length: 5 }, (_, i) => select((i + 1) + '/5'))
+  assert.deepEqual(parts.flat().sort(), files)
+  assert.deepEqual(parts.map(g => g.filter(f => slow.includes(f)).length), [1, 1, 1, 1, 1])
+  assert.deepEqual(select('1/2'), files.filter((_, i) => i % 2 === 0))
+  const first = parts[0]
+  assert.deepEqual(select('1/5'), first)
+  weights[slow[0]!] = -1
+  save()
+  assert.notEqual(run('1/5').status, 0)
+})
+
 test('required shard jobs: exact cover, preserved runtime contracts and fail-closed fan-in', () => {
   type Step = {
     name: string; run?: string; env?: Record<string, string>; with?: Record<string, string>
