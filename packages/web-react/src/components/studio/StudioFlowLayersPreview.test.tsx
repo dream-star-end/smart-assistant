@@ -68,7 +68,7 @@ describe('StudioFlowLayersPreview & StudioFlowLibrary layers/SVG flows (OCV5-139
   })
 
   test('renders SVG via isolated blob: <img> URL and supports grid/overlay toggle', async () => {
-    const auth = createMemoryAuthSession()
+    const auth = createMemoryAuthSession(() => {}, 'test-token')
     vi.spyOn(studioApi, 'blobTicket').mockImplementation(async (_a, sha) => ({
       url: `/api/studio/blobs/${sha}?ticket=t`,
       expiresInSeconds: 900,
@@ -117,7 +117,7 @@ describe('StudioFlowLayersPreview & StudioFlowLibrary layers/SVG flows (OCV5-139
   })
 
   test('StudioFlowLibrary offers layers & SVG actions on raster images and wires remix drafts', async () => {
-    const auth = createMemoryAuthSession()
+    const auth = createMemoryAuthSession(() => {}, 'test-token')
     vi.spyOn(studioApi, 'blobTicket').mockResolvedValue({
       url: `/api/studio/blobs/${PNG_SHA_1}?ticket=t`,
       expiresInSeconds: 900,
