@@ -430,6 +430,9 @@ function formatErrorLogSummary(entries: SiteRuntimeLogEntry[]): string {
     .join("\n");
 }
 
+// Coalesce 5s ticks during a slow fetch, but let polling recover from a hung connection.
+const POLL_RETRY_AFTER_MS = 30_000;
+
 export function SiteLogsTab({
   auth,
   slug,
@@ -449,6 +452,8 @@ export function SiteLogsTab({
   const slugRef = useRef(slug);
   slugRef.current = slug;
   const reqIdRef = useRef(0);
+  const acceptFromRef = useRef(0);
+  const pendingSinceRef = useRef<number | null>(null);
   const copyTimerRef = useRef<number | null>(null);
 
   useEffect(() => {
@@ -478,21 +483,30 @@ export function SiteLogsTab({
         return;
       }
       const reqSlug = slug;
+      const now = performance.now();
+      if (silent && pendingSinceRef.current !== null && now - pendingSinceRef.current < POLL_RETRY_AFTER_MS) return;
+      pendingSinceRef.current = now;
       const reqId = ++reqIdRef.current;
+      // Explicit refreshes and filter changes supersede earlier work immediately.
+      // A recovery poll supersedes it only after a response, so even a >30s
+      // connection can make progress without an older result undoing a newer one.
       if (!silent) {
+        acceptFromRef.current = reqId;
         setLoading(true);
         setErr(null);
       }
       try {
         const res = await sitesApi.getSiteLogs(auth, reqSlug, { limit: 200, level: targetLevel });
-        if (slugRef.current !== reqSlug || reqIdRef.current !== reqId) return;
+        if (slugRef.current !== reqSlug || reqId < acceptFromRef.current) return;
         setLogs(res.logs ?? []);
-        if (silent) setErr(null);
+        setErr(null);
       } catch (e) {
-        if (slugRef.current !== reqSlug || reqIdRef.current !== reqId) return;
+        if (slugRef.current !== reqSlug || reqId !== reqIdRef.current) return;
         setErr(apiErrorMessage(e, "加载网站运行日志失败"));
       } finally {
-        if (!silent && slugRef.current === reqSlug && reqIdRef.current === reqId) {
+        if (reqId === reqIdRef.current) pendingSinceRef.current = null;
+        if (slugRef.current === reqSlug && reqId >= acceptFromRef.current) {
+          acceptFromRef.current = reqId;
           setLoading(false);
         }
       }
@@ -506,6 +520,10 @@ export function SiteLogsTab({
       return;
     }
     void loadLogs(levelFilter);
+    return () => {
+      acceptFromRef.current = ++reqIdRef.current;
+      pendingSinceRef.current = null;
+    };
   }, [isStaticSite, loadLogs, levelFilter]);
 
   useEffect(() => {

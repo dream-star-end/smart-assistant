@@ -10,6 +10,30 @@ afterEach(() => {
 });
 
 describe("QuickLookupView", () => {
+  it("清空与空结果重置均返回输入框，只有准确命令的普通回车才打开说明", () => {
+    const pick = vi.fn();
+    render(<QuickLookupView topicId={null} onSelectTopic={pick} />);
+    const input = screen.getByRole("searchbox");
+    for (const name of ["清空搜索", "重置搜索"]) {
+      fireEvent.change(input, { target: { value: "不存在的功能xyz" } });
+      const clear = screen.getByRole("button", { name });
+      clear.focus();
+      fireEvent.click(clear);
+      expect(input).toHaveValue("");
+      expect(input).toHaveFocus();
+    }
+    fireEvent.change(input, { target: { value: "命令" } });
+    fireEvent.keyDown(input, { key: "Enter" });
+    fireEvent.change(input, { target: { value: "/btw" } });
+    fireEvent.keyDown(input, { key: "Enter", isComposing: true });
+    fireEvent.keyDown(input, { key: "Enter", keyCode: 229 });
+    fireEvent.keyDown(input, { key: "Enter", shiftKey: true });
+    expect(pick).not.toHaveBeenCalled();
+    fireEvent.keyDown(input, { key: "Enter" });
+    expect(pick).toHaveBeenCalledExactlyOnceWith("chat-basics");
+    expect(input).toHaveValue("");
+  });
+
   it("未搜索且未选 topic 时展示高频速查板：命令与快捷键（无 /compact）、高频能力直达与全部 26 项能力索引", () => {
     const onSelectTopic = vi.fn();
     const onOpenGuide = vi.fn();

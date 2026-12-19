@@ -8,7 +8,7 @@ import {
   Terminal,
   X,
 } from "lucide-react";
-import { type JSX, useCallback, useMemo, useState } from "react";
+import { type JSX, useCallback, useMemo, useRef, useState } from "react";
 import {
   capabilityById,
   isProductFeatureId,
@@ -161,6 +161,11 @@ export function QuickLookupView({
   onOpenGuide,
 }: QuickLookupViewProps): JSX.Element {
   const [query, setQuery] = useState("");
+  const inputRef = useRef<HTMLInputElement>(null);
+  const resetSearch = () => {
+    setQuery("");
+    inputRef.current?.focus();
+  };
   const topicVisible = useCallback(
     (id: string) => (taskboardEnabled || id !== "taskboard") && (sessionGoalsEnabled || id !== "session-goal"),
     [taskboardEnabled, sessionGoalsEnabled],
@@ -225,9 +230,20 @@ export function QuickLookupView({
           className="pointer-events-none absolute left-3.5 text-faint"
         />
         <input
+          ref={inputRef}
           type="search"
           value={query}
           onChange={(event) => setQuery(event.target.value)}
+          onKeyDown={(event) => {
+            if (event.key !== "Enter" || event.nativeEvent.isComposing || event.keyCode === 229 ||
+              event.repeat || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+            const key = trimmedQuery.toLowerCase();
+            if (!key.startsWith("/")) return;
+            const command = matchedCommands.find((item) => item.keys.includes(key));
+            if (!command) return;
+            event.preventDefault();
+            handlePickTopic(command.relatedTopicId);
+          }}
           placeholder="搜功能、斜杠命令或场景词，如 /btw、/swarm、审批、建站、记忆、工作台…"
           aria-label="搜索功能、命令或场景"
           className="oc-field-control min-h-11 w-full rounded-xl border border-border-control/30 py-2 pl-10 pr-10 text-base text-fg outline-none placeholder:text-fg/40 placeholder:text-sm focus:border-accent focus-visible:ring-2 focus-visible:ring-ring/20 md:min-h-10 md:text-body"
@@ -235,7 +251,7 @@ export function QuickLookupView({
         {trimmedQuery && (
           <button
             type="button"
-            onClick={() => setQuery("")}
+            onClick={resetSearch}
             aria-label="清空搜索"
             className="oc-btn-tactile absolute right-1.5 inline-flex min-h-11 min-w-11 items-center justify-center rounded-lg text-faint outline-none hover:bg-hover hover:text-fg focus-visible:ring-2 focus-visible:ring-ring sm:min-h-8 sm:min-w-8"
           >
@@ -260,7 +276,7 @@ export function QuickLookupView({
                   variant="secondary"
                   size="sm"
                   shape="pill"
-                  onClick={() => setQuery("")}
+                  onClick={resetSearch}
                   className="min-h-11 sm:min-h-8"
                 >
                   重置搜索
