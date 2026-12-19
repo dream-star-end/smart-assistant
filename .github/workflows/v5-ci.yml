@@ -845,6 +845,26 @@ jobs:
       COMMERCIAL_UNIT_IDLE_TIMEOUT: '240'
 
     steps:
+      # No repository input: run the OS install during checkout and Node setup.
+      # Take the lock before forking so even an immediate join cannot race startup.
+      - name: Start unit system dependencies
+        id: unit_apt
+        shell: bash
+        run: |
+          set -euo pipefail
+          state=$(mktemp -d "$RUNNER_TEMP/unit-apt.XXXXXXXX")
+          exec 9>"$state/barrier"
+          flock -x 9
+          (
+            cd "$state"
+            SECONDS=0
+            rc=0
+            sudo apt-get update -qq && sudo apt-get install -y --no-install-recommends redis-server python3-docx python3-pil python3-fonttools python3-brotli fonts-noto-cjk pandoc libreoffice-writer libreoffice-math poppler-utils || rc=$?
+            echo "[unit-apt] seconds=$SECONDS rc=$rc"
+            printf '%s\n' "$rc" > status
+          ) </dev/null >"$state/install.log" 2>&1 &
+          echo "state=$state" >> "$GITHUB_OUTPUT"
+
       - name: Checkout
         uses: actions/checkout@v4
 
@@ -855,10 +875,15 @@ jobs:
           cache: npm
 
       - name: Install dependencies
+        env:
+          UNIT_APT_DIR: ${{ steps.unit_apt.outputs.state }}
         run: |
           bash .github/scripts/run-parallel.sh \
             'npm ci --prefer-offline' \
-            'sudo apt-get update -qq && sudo apt-get install -y --no-install-recommends redis-server python3-docx python3-pil python3-fonttools python3-brotli fonts-noto-cjk pandoc libreoffice-writer libreoffice-math poppler-utils'
+            'cd "${UNIT_APT_DIR:?missing unit apt state}"
+             flock -s 9 9<barrier
+             cat install.log
+             printf "0\n" | cmp -s - status || { echo "::error::unit apt failed or incomplete"; exit 1; }'
 
       - name: Verify isolated proof runtimes
         run: |

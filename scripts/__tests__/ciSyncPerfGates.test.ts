@@ -150,8 +150,23 @@ test("required jobs: real parallel installer waits for both sides and cannot hid
     assert.match(step(job, "Install dependencies"), /run-parallel\.sh .*npm ci .*ripgrep/);
   }
   const install = step("commercial-unit", "Install dependencies");
-  assert.match(install, /libreoffice-writer.*poppler-utils/);
-  assert.match(step("commercial-unit", "Verify isolated proof runtimes"), /import docx, PIL, fontTools, brotli/);
+  const unitSteps = jobs["commercial-unit"].steps;
+  const start = unitSteps[0];
+  assert.equal(start.id, "unit_apt");
+  assert.match(unitSteps[1].uses, /^actions\/checkout@/);
+  assert.match(unitSteps[2].uses, /^actions\/setup-node@/);
+  assert.equal(unitSteps[3].run, install);
+  assert.equal(unitSteps[3].env.UNIT_APT_DIR, "${{ steps.unit_apt.outputs.state }}");
+  assert.equal(unitSteps[4].name, "Verify isolated proof runtimes");
+  for (const s of [start, unitSteps[3], unitSteps[4]]) {
+    assert.equal(s.if, undefined);
+    assert.equal(s["continue-on-error"], undefined);
+  }
+  const packages = "redis-server python3-docx python3-pil python3-fonttools python3-brotli fonts-noto-cjk pandoc libreoffice-writer libreoffice-math poppler-utils";
+  assert.ok(start.run.includes("sudo apt-get update -qq && sudo apt-get install -y --no-install-recommends " + packages));
+  assert.ok(unitSteps[4].run.includes("dpkg-query -W " + packages));
+  assert.match(unitSteps[4].run, /import docx, PIL, fontTools, brotli/);
+  assert.match(install, /npm ci --prefer-offline/);
   const browser = step("web-react-browser", "Install dependencies");
   const integration = step("commercial-integ", "Install dependencies");
   assert.match(browser, /apt-get install -y --no-install-recommends fonts-noto-cjk/);
@@ -160,26 +175,54 @@ test("required jobs: real parallel installer waits for both sides and cannot hid
     "${{ matrix.shard }}");
   assert.match(step("commercial-integ", "Verify isolated Redis proof runtime"), /redis-server --version\s+dpkg-query -W redis-server/);
   for (const [command, shard] of [[install, ""], [browser, ""], [integration, "pr-2"], [integration, "pr-9"]] as const) {
-    for (const fail of ["none", "npm", "sudo"]) {
+    const unit = command === install;
+    for (const fail of unit ? ["none", "npm", "sudo", "install"] : ["none", "npm", "sudo"]) {
       const dir = mkdtempSync(join(tmpdir(), "ci-install-"));
       t.after(() => rmSync(dir, { recursive: true, force: true }));
       for (const [name, other] of [["npm", "sudo"], ["sudo", "npm"]] as const) {
         const path = join(dir, name);
         writeFileSync(path, [
-          "#!/bin/bash", "set -eu", 'touch "$FIXTURE/' + name + '"',
-          'for i in {1..100}; do [[ ! -f "$FIXTURE/' + other + '" ]] || break; sleep .02; done',
-          '[[ -f "$FIXTURE/' + other + '" ]] || exit 24',
+          "#!/bin/bash", "set -eu", 'touch "$FIXTURE/' + name + '.started"',
+          'for i in {1..100}; do [[ ! -f "$FIXTURE/' + other + '.started" ]] || break; sleep .02; done',
+          '[[ -f "$FIXTURE/' + other + '.started" ]] || exit 24',
+          'if [[ "$FAIL" == install && "$1 ${2:-}" == "apt-get install" ]]; then exit 41; fi',
           '[[ "$FAIL" != ' + name + ' ]] || exit 41', "",
         ].join("\n"));
         chmodSync(path, 0o755);
       }
+      const env = {
+        PATH: dir + ":/usr/bin:/bin", FAIL: fail, FIXTURE: dir, SHARD: shard,
+        RUNNER_TEMP: dir, GITHUB_OUTPUT: join(dir, "output"), UNIT_APT_DIR: "",
+      };
+      if (unit) {
+        // Run the two steps in separate shells. No checkout exists at launch.
+        const launch = spawnSync("bash", ["-eo", "pipefail", "-c", start.run], {
+          cwd: dir, env, encoding: "utf8", timeout: 5_000,
+        });
+        assert.equal(launch.status, 0, launch.stderr);
+        const output = readFileSync(env.GITHUB_OUTPUT, "utf8").trim();
+        assert.ok(output.startsWith("state=" + dir + "/unit-apt."));
+        env.UNIT_APT_DIR = output.slice("state=".length);
+      }
       const r = spawnSync("bash", ["-eo", "pipefail", "-c", command], {
-        cwd: ROOT, encoding: "utf8", timeout: 10_000,
-        env: { PATH: dir + ":/usr/bin:/bin", FAIL: fail, FIXTURE: dir, SHARD: shard },
+        cwd: ROOT, encoding: "utf8", timeout: 10_000, env,
       });
       assert.equal(r.status, fail === "none" ? 0 : 1, r.stdout + r.stderr);
       assert.doesNotMatch(r.stdout, /rc=24/);
       if (fail !== "none") assert.match(r.stdout, /rc=41/);
+      if (unit && fail === "none") {
+        // A terminated writer releases its lock too. Only a complete success counts.
+        const status = join(env.UNIT_APT_DIR, "status");
+        for (const incomplete of [undefined, "0", "0\n1\n"]) {
+          if (incomplete === undefined) rmSync(status);
+          else writeFileSync(status, incomplete);
+          const missing = spawnSync("bash", ["-eo", "pipefail", "-c", command], {
+            cwd: ROOT, encoding: "utf8", timeout: 5_000, env,
+          });
+          assert.equal(missing.status, 1, missing.stdout + missing.stderr);
+          assert.match(missing.stdout, /unit apt failed or incomplete/);
+        }
+      }
     }
   }
   for (const shard of ["pr-1", "pr-3", "pr-4", "pr-5", "pr-8"]) {
