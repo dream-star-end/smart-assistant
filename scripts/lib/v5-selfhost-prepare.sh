@@ -35,6 +35,17 @@ _prepare_git() {
   fi
 }
 
+# The worker and prepare/flip must use the same controller boundary. Only
+# the tutorial generator imports these mock data modules. They still belong
+# to the pinned tree, cache inputs and gates; unknown helpers fail closed.
+selfhost_prepare_controller_matches() {
+  _prepare_git diff --quiet "$1" -- scripts/deploy-v5-selfhost.sh \
+    scripts/v5-selfhost-master-release-lib.sh scripts/v5-runtime-release-lib.sh scripts/lib \
+    ':(exclude,top,literal)scripts/lib/tutorial-media/fixtureData.ts' \
+    ':(exclude,top,literal)scripts/lib/tutorial-media/fixturesCore.ts' \
+    ':(exclude,top,literal)scripts/lib/tutorial-media/fixturesDomain.ts'
+}
+
 # A dropped connection after the build must not force another build. Retry
 # only the read, within 30s even at flip. Never use a cached or partial tip.
 _prepare_remote_tip() (
@@ -113,8 +124,7 @@ selfhost_prepare_assert_tip() { # <sha> [exact|allow-ancestor]; no local ref/HEA
   # Ahead-of-HEAD preparation may use this controller only when its build/guard
   # definitions are byte-identical to the target. Gate scripts themselves execute
   # from the pinned archive. Controller changes require refreshing the checkout.
-  _prepare_git diff --quiet "$sha" -- scripts/deploy-v5-selfhost.sh \
-    scripts/v5-selfhost-master-release-lib.sh scripts/v5-runtime-release-lib.sh scripts/lib \
+  selfhost_prepare_controller_matches "$sha" \
     || die "prepared source changes the build controller; refresh canonical before preparing"
 }
 

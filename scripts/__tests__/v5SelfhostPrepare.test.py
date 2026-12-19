@@ -423,6 +423,40 @@ cmd_prepare
         self.assertIn('changes the build controller', result.stderr)
         self.assertFalse((self.t / 'events').exists())
 
+    def test_tutorial_fixture_ahead_of_checkout_seals_and_reuses_exact_tip(self):
+        # #1916: the only scripts/lib delta was a tutorial mock. The worker
+        # and every prepare/flip recheck must agree; the receipt still pins
+        # the full target tree, including that mock.
+        lib = self.repo / 'scripts/lib'
+        media = lib / 'tutorial-media'
+        media.mkdir(parents=True)
+        fixture = media / 'fixturesCore.ts'
+        fixture.write_text('export const goals = true\n')
+        for path in [lib / 'unknown.ts', media / 'unexpected.sh']:
+            path.write_text('original\n')
+        self.git('add', '.')
+        self.git('commit', '-qm', 'base')
+        old = self.git('rev-parse', 'HEAD')
+        fixture.write_text('export const goals = false\n')
+        self.git('commit', '-qam', 'tutorial fixture')
+        self.git('push', '-q', 'origin', 'HEAD')
+        self.sha = self.git('rev-parse', 'HEAD')
+        tree = self.git('rev-parse', 'HEAD^{tree}')
+        self.git('reset', '-q', '--hard', old)
+        for path in [lib / 'unknown.ts', media / 'unexpected.sh']:
+            path.write_text('changed\n')
+            result = self.bash(f'selfhost_prepare_candidate {self.sha}', ok=False)
+            self.assertIn('changes the build controller', result.stderr)
+            self.git('restore', str(path))
+        self.assertFalse((self.t / 'events').exists())
+        self.bash(f'MODE=prepare OC_V5_SELFHOST_DRAIN_PREPARE=1 selfhost_prepare_candidate {self.sha}')
+        self.assertEqual(self.git('rev-parse', 'HEAD'), old)
+        self.assertEqual(json.loads(self.receipt.read_text())['sourceTree'], tree)
+        self.git('merge', '--ff-only', self.sha)
+        result = self.bash(f'selfhost_prepare_candidate {self.sha}; selfhost_prepared_enter_flip {self.sha}')
+        self.assertIn('reuse sealed prepared candidate', result.stdout)
+        self.assertEqual(self.build_count(), 1)
+
     def test_drain_prepare_rechecks_host_after_dispatch(self):
         cmd = 'MODE=prepare OC_V5_SELFHOST_DRAIN_PREPARE=1 selfhost_prepare_candidate "$SHA"'
         busy = self.bash('exec 5>"$T/slots/heavy-1.lock"; flock -xn 5; ' + cmd, ok=False)
@@ -468,7 +502,17 @@ lease_sql "UPDATE train SET status='failed',finished_at=datetime('now');
         return self.git('rev-parse', 'HEAD')
 
     def test_drain_prepare_preserves_verified_failed_ancestor_and_reuses_new_seal(self):
-        tip = self.failed_train()
+        previous = self.failed_train()
+        # Replay a tutorial-only delta against the real worker's git check
+        # with a pending, independently verified predecessor receipt.
+        media = self.repo / 'scripts/lib/tutorial-media'
+        media.mkdir(parents=True)
+        (media / 'fixturesCore.ts').write_text('export const goals = false\n')
+        self.git('add', '.')
+        self.git('commit', '-qm', 'tutorial mock')
+        self.git('push', '-q', 'origin', 'HEAD')
+        tip = self.git('rev-parse', 'HEAD')
+        self.git('reset', '-q', '--hard', previous)
         original = self.receipt.read_bytes()
         old_inode = self.receipt.stat().st_ino
         self.bash(f'TIP={tip}\n' + r'''
@@ -541,6 +585,7 @@ worker_prepare_during_drain "$TIP" fast
         new = self.receipt.with_name(tip + '.json')
         self.assertEqual(json.loads(new.read_text())['sourceCommit'], tip)
         self.bash(command, ok=False)
+        self.git('merge', '--ff-only', tip)
         self.bash(f'LOW_SPACE=1; selfhost_prepare_candidate {tip}; selfhost_prepared_enter_flip {tip}')
         self.assertEqual(self.build_count(), 2)
         self.assert_artifact_lock()
