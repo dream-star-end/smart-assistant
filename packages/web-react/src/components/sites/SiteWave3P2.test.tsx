@@ -204,6 +204,48 @@ describe("SiteLogsTab P2-4 (copy, export, auto-polling)", () => {
     expect(exportBtn).toBeDisabled();
   });
 
+  test("slow foreground and background log loads finish across ticks; user filtering wins", async () => {
+    vi.useFakeTimers();
+    const pending: Array<(response: ReturnType<typeof okJson>) => void> = [];
+    fetchMock.mockImplementation(() => new Promise((resolve) => pending.push(resolve)));
+    const finish = async (n: number, message: string) => {
+      await act(async () => pending[n]!(okJson({ logs: [{ ...LOG_ENTRIES[0], message }] })));
+    };
+    render(<SiteLogsTab auth={AUTH} slug={SERVER_SITE.slug} site={SERVER_SITE} />);
+    fireEvent.click(screen.getByRole("switch", { name: "自动刷新日志" }));
+    const tick = async (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms); });
+    await tick(10_000);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    await finish(0, "首屏慢结果");
+    expect(screen.getByText("首屏慢结果")).toBeVisible();
+    expect(screen.getByRole("button", { name: "刷新" })).toBeEnabled();
+    await tick(15_000);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    await finish(1, "后台慢结果");
+    expect(screen.getByText("后台慢结果")).toBeVisible();
+    await tick(5_000);
+    fireEvent.click(screen.getByRole("radio", { name: "仅看错误" }));
+    expect(fetchMock).toHaveBeenCalledTimes(4);
+    await finish(2, "旧筛选结果");
+    await tick(5_000);
+    expect(fetchMock).toHaveBeenCalledTimes(4);
+    expect(screen.queryByText("旧筛选结果")).toBeNull();
+    await finish(3, "错误筛选结果");
+    expect(screen.getByText("错误筛选结果")).toBeVisible();
+    expect(screen.getByRole("button", { name: "刷新" })).toBeEnabled();
+
+    await tick(35_000);
+    expect(fetchMock).toHaveBeenCalledTimes(6);
+    await finish(4, "恢复期间迟到的有效结果");
+    expect(screen.getByText("恢复期间迟到的有效结果")).toBeVisible();
+    await finish(5, "恢复后的新结果");
+    await tick(35_000);
+    await finish(7, "先返回的新结果");
+    await finish(6, "迟到的过期结果");
+    expect(screen.getByText("先返回的新结果")).toBeVisible();
+    expect(screen.queryByText("迟到的过期结果")).toBeNull();
+  });
+
   test("auto-refresh toggle defaults off, polls every 5s when visible, skips when document.hidden, and clears interval on off/unmount", async () => {
     vi.useFakeTimers();
     const clearIntervalSpy = vi.spyOn(window, "clearInterval");

@@ -571,6 +571,14 @@ describe("SkillsWorkspaceView 市场安全预检与服务端搜索（P0-6 / P0-7
     await new Promise((r) => setTimeout(r, 30));
     expect(screen.queryByText("过期的旧搜索结果")).not.toBeInTheDocument();
     expect(within(recList).getByText("长尾个税申报助手")).toBeInTheDocument();
+
+    // A completed result is just as stale as a late one once the query changes.
+    fireEvent.change(searchInput, { target: { value: "hubspot" } });
+    expect(screen.queryByText("长尾个税申报助手")).not.toBeInTheDocument();
+    expect(within(recList).queryByTestId("skill-quick-action-deep-research")).toBeNull();
+    expect(within(recList).getByTestId("skill-quick-action-hubspot-crm")).toBeEnabled();
+    await waitFor(() => expect(searchSpy).toHaveBeenCalledWith(auth, "hubspot", "skill", 60));
+    expect(screen.queryByText("长尾个税申报助手")).not.toBeInTheDocument();
   });
 });
 

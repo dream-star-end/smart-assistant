@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { api, apiErrorMessage } from "../../lib/api";
 import { MARKETPLACE_PAGE_SIZE, fetchAllMarketplaceCatalog } from "../../lib/marketplace";
 import { SKILL_STORE_CATEGORIES, type SkillStoreCategory } from "../../lib/skillCatalogMeta";
@@ -34,6 +34,8 @@ import {
   buildUnifiedCatalog,
 } from "./skillsWorkspaceCatalog";
 
+const NO_MATCHES: MarketplaceCard[] = [];
+
 export interface SkillReadyGuidance {
   slug: string;
   displayName: string;
@@ -60,8 +62,11 @@ export function useSkillsWorkspaceData({
 
   const [localSkills, setLocalSkills] = useState<SkillSummary[]>([]);
   const [marketplaceCards, setMarketplaceCards] = useState<MarketplaceCard[]>([]);
-  const [searchedMarketCards, setSearchedMarketCards] = useState<MarketplaceCard[]>([]);
-  const [searchingMarket, setSearchingMarket] = useState(false);
+  const [marketResult, setMarketResult] = useState<{
+    auth: AuthSession;
+    query: string;
+    cards: MarketplaceCard[];
+  } | null>(null);
   const [installedList, setInstalledList] = useState<MarketplaceInstalled[]>([]);
   const [agents, setAgents] = useState<MarketplaceMyAgent[]>([]);
   const [rates, setRates] = useState<ModelRates | null>(null);
@@ -74,8 +79,6 @@ export function useSkillsWorkspaceData({
   const [optimisticInstalled, setOptimisticInstalled] = useState<Record<string, boolean>>({});
   const [optimisticEnabled, setOptimisticEnabled] = useState<Record<string, boolean>>({});
   const [busySlugs, setBusySlugs] = useState<ReadonlySet<string>>(() => new Set());
-
-  const searchSeqRef = useRef(0);
 
   const markBusy = useCallback((key: string, busy: boolean) => {
     setBusySlugs((prev) => {
@@ -166,36 +169,31 @@ export function useSkillsWorkspaceData({
     };
   }, [auth, reloadTick]);
 
-  // 商店搜索：250ms 防抖请求服务端全量市场检索（突破首屏 Top 60 限制），请求序号防乱序回写
+  // 切词的第一帧就移除旧的远端命中，保留本地目录的即时匹配。
+  const query = auth && ws.subView === "home" && typeof api.searchMarketplace === "function"
+    ? ws.trimmedQuery : "";
+  const matchesQuery = marketResult !== null && marketResult.auth === auth && marketResult.query === query;
+  const searchedMarketCards = matchesQuery ? marketResult.cards : NO_MATCHES;
+  const searchingMarket = Boolean(query) && !matchesQuery;
   useEffect(() => {
-    const q = ws.trimmedQuery;
-    if (!auth || ws.subView !== "home" || !q || typeof api.searchMarketplace !== "function") {
-      searchSeqRef.current += 1;
-      setSearchedMarketCards([]);
-      setSearchingMarket(false);
-      return;
-    }
-    const seq = ++searchSeqRef.current;
-    setSearchingMarket(true);
+    setMarketResult(null);
+    if (!auth || !query) return;
+    let active = true;
     const timer = setTimeout(() => {
       void api
-        .searchMarketplace(auth, q, "skill", 60)
+        .searchMarketplace(auth, query, "skill", 60)
         .then((res) => {
-          if (searchSeqRef.current !== seq) return;
-          setSearchedMarketCards(res.results ?? []);
+          if (active) setMarketResult({ auth, query, cards: res.results ?? [] });
         })
         .catch(() => {
-          if (searchSeqRef.current !== seq) return;
-          setSearchedMarketCards([]);
-        })
-        .finally(() => {
-          if (searchSeqRef.current === seq) setSearchingMarket(false);
+          if (active) setMarketResult({ auth, query, cards: NO_MATCHES });
         });
     }, 250);
     return () => {
+      active = false;
       clearTimeout(timer);
     };
-  }, [auth, ws.trimmedQuery, ws.subView]);
+  }, [auth, query]);
 
   const refreshData = useCallback(() => {
     setReloadTick((n) => n + 1);
