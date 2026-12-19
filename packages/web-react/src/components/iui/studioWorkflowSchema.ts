@@ -8,8 +8,18 @@
  */
 
 import { WORKFLOW_NODE_KINDS, WORKFLOW_NODE_SPECS, type WorkflowNodeKind } from "../../lib/studio/workflowTypes";
+import {
+  type StudioProjectCardAction,
+  type StudioProjectCardOutput,
+  type StudioProjectCardSpec,
+  type StudioProjectOutputKind,
+  validateStudioProjectCard,
+} from "./studioProjectCardSchema";
+
+export type { StudioProjectCardAction, StudioProjectCardOutput, StudioProjectCardSpec, StudioProjectOutputKind };
 
 type Sub = { subtitle?: string };
+type ProjectScoped = { projectId?: string };
 type Ctx = { notes: string[]; partial: boolean };
 
 export type StudioWorkflowPatchNode = {
@@ -30,7 +40,7 @@ export type StudioWorkflowPatchEdge = {
   targetPort: string;
 };
 
-export type StudioWorkflowPatchSpec = Sub & {
+export type StudioWorkflowPatchSpec = Sub & ProjectScoped & {
   type: "studio_workflow_patch";
   title?: string;
   summary?: string;
@@ -60,7 +70,7 @@ export type StudioInspectorField = {
   options?: StudioInspectorFieldOption[];
 };
 
-export type StudioNodeInspectorSpec = Sub & {
+export type StudioNodeInspectorSpec = Sub & ProjectScoped & {
   type: "studio_node_inspector";
   title?: string;
   nodeId: string;
@@ -87,7 +97,7 @@ export type StudioTakeCompareItem = {
   recommended?: boolean;
 };
 
-export type StudioTakeCompareSpec = Sub & {
+export type StudioTakeCompareSpec = Sub & ProjectScoped & {
   type: "studio_take_compare";
   title?: string;
   nodeId: string;
@@ -106,7 +116,7 @@ export type StudioStoryboardProShot = {
   videoModel?: string;
 };
 
-export type StudioStoryboardProSpec = Sub & {
+export type StudioStoryboardProSpec = Sub & ProjectScoped & {
   type: "studio_storyboard_pro";
   title?: string;
   cps: number;
@@ -114,7 +124,7 @@ export type StudioStoryboardProSpec = Sub & {
   shots: StudioStoryboardProShot[];
 };
 
-export type StudioRunConsoleSpec = Sub & {
+export type StudioRunConsoleSpec = Sub & ProjectScoped & {
   type: "studio_run_console";
   title?: string;
   nodeIds: string[];
@@ -135,7 +145,7 @@ export type StudioAssetPickerItem = {
   durationSec?: number;
 };
 
-export type StudioAssetPickerSpec = Sub & {
+export type StudioAssetPickerSpec = Sub & ProjectScoped & {
   type: "studio_asset_picker";
   title?: string;
   targetNodeId?: string;
@@ -150,17 +160,23 @@ export type StudioWorkflowIuiSpec =
   | StudioTakeCompareSpec
   | StudioStoryboardProSpec
   | StudioRunConsoleSpec
-  | StudioAssetPickerSpec;
+  | StudioAssetPickerSpec
+  | StudioProjectCardSpec;
 
 export type StudioWorkflowIuiType = StudioWorkflowIuiSpec["type"];
 
-export const STUDIO_WORKFLOW_TYPES: readonly StudioWorkflowIuiType[] = [
+export const STUDIO_WORKFLOW_CANVAS_TYPES = [
   "studio_workflow_patch",
   "studio_node_inspector",
   "studio_take_compare",
   "studio_storyboard_pro",
   "studio_run_console",
   "studio_asset_picker",
+] as const;
+
+export const STUDIO_WORKFLOW_TYPES: readonly StudioWorkflowIuiType[] = [
+  ...STUDIO_WORKFLOW_CANVAS_TYPES,
+  "studio_project_card",
 ] as const;
 
 const STUDIO_WORKFLOW_LIMITS = {
@@ -176,6 +192,7 @@ const STUDIO_WORKFLOW_LIMITS = {
 } as const;
 
 const SAFE_SHA_RE = /^[A-Za-z0-9_-]{6,128}$/;
+const SAFE_PROJECT_ID_RE = /^[A-Za-z0-9._:-]{1,80}$/;
 
 const NODE_KIND_ALIASES: Record<string, WorkflowNodeKind> = {
   prompt: "source_prompt",
@@ -316,6 +333,11 @@ function safeSha(v: unknown): string | undefined {
   return s && SAFE_SHA_RE.test(s) ? s : undefined;
 }
 
+function safeProjectId(raw: Record<string, unknown>): string | undefined {
+  const s = str(raw.projectId ?? raw.project_id, 80);
+  return s && SAFE_PROJECT_ID_RE.test(s) ? s : undefined;
+}
+
 function resolveNodeKind(v: unknown): WorkflowNodeKind | undefined {
   if (typeof v !== "string") return undefined;
   const norm = v.trim().toLowerCase().replace(/[\s-]+/g, "_");
@@ -394,6 +416,7 @@ function workflowPatch(raw: Record<string, unknown>, ctx: Ctx): StudioWorkflowPa
   const credits = num(raw.estimatedCredits ?? raw.estimated_credits ?? raw.credits ?? raw.cost);
   return {
     type: "studio_workflow_patch",
+    ...optional("projectId", safeProjectId(raw)),
     ...optional("title", str(raw.title)),
     ...optional("summary", str(raw.summary ?? raw.description ?? raw.note, 600)),
     ...optional("estimatedCredits", credits !== undefined && credits >= 0 ? credits : undefined),
@@ -492,6 +515,7 @@ function nodeInspector(raw: Record<string, unknown>, ctx: Ctx): StudioNodeInspec
 
   return {
     type: "studio_node_inspector",
+    ...optional("projectId", safeProjectId(raw)),
     ...optional("title", str(raw.title)),
     nodeId: nodeId ?? "",
     ...optional("nodeLabel", str(raw.nodeLabel ?? raw.node_label ?? raw.label, 80)),
@@ -533,6 +557,7 @@ function takeCompare(raw: Record<string, unknown>, ctx: Ctx): StudioTakeCompareS
 
   return {
     type: "studio_take_compare",
+    ...optional("projectId", safeProjectId(raw)),
     ...optional("title", str(raw.title)),
     nodeId: nodeId ?? "",
     ...optional("nodeLabel", str(raw.nodeLabel ?? raw.node_label, 80)),
@@ -565,6 +590,7 @@ function storyboardPro(raw: Record<string, unknown>, ctx: Ctx): StudioStoryboard
   const rawCps = num(raw.cps);
   return {
     type: "studio_storyboard_pro",
+    ...optional("projectId", safeProjectId(raw)),
     ...optional("title", str(raw.title)),
     cps: rawCps !== undefined ? Math.max(2, Math.min(8, rawCps)) : 4.5,
     ...optional("aspect", str(raw.aspect ?? raw.aspectRatio ?? raw.aspect_ratio, 24)),
@@ -583,6 +609,7 @@ function runConsole(raw: Record<string, unknown>, ctx: Ctx): StudioRunConsoleSpe
   }
   return {
     type: "studio_run_console",
+    ...optional("projectId", safeProjectId(raw)),
     ...optional("title", str(raw.title)),
     nodeIds: cap(nodeIds, STUDIO_WORKFLOW_LIMITS.runNodeIds, ctx, "监控节点"),
     ...optional("summary", str(raw.summary ?? raw.note, 600)),
@@ -622,12 +649,27 @@ function assetPicker(raw: Record<string, unknown>, ctx: Ctx): StudioAssetPickerS
 
   return {
     type: "studio_asset_picker",
+    ...optional("projectId", safeProjectId(raw)),
     ...optional("title", str(raw.title)),
     ...optional("targetNodeId", str(raw.targetNodeId ?? raw.target_node_id ?? raw.nodeId, 64)),
     ...optional("targetPort", str(raw.targetPort ?? raw.target_port ?? raw.port, 40)),
     kind,
     items: cap(items, STUDIO_WORKFLOW_LIMITS.assets, ctx, "资产条目"),
   };
+}
+
+function projectCard(raw: Record<string, unknown>, ctx: Ctx): StudioProjectCardSpec | null {
+  return validateStudioProjectCard(raw, ctx, {
+    str,
+    num,
+    arr,
+    cap,
+    optional,
+    isPlainObject,
+    safeSha,
+    safeProjectId,
+    resolveMediaKind: resolveTakeMediaKind,
+  });
 }
 
 export const STUDIO_WORKFLOW_VALIDATORS: Record<
@@ -640,6 +682,7 @@ export const STUDIO_WORKFLOW_VALIDATORS: Record<
   studio_storyboard_pro: storyboardPro,
   studio_run_console: runConsole,
   studio_asset_picker: assetPicker,
+  studio_project_card: projectCard,
 };
 
 export const STUDIO_WORKFLOW_ALIASES: Record<string, StudioWorkflowIuiType> = {
@@ -656,6 +699,8 @@ export const STUDIO_WORKFLOW_ALIASES: Record<string, StudioWorkflowIuiType> = {
   studio_console: "studio_run_console",
   asset_picker: "studio_asset_picker",
   studio_assets: "studio_asset_picker",
+  studio_media_card: "studio_project_card",
+  studio_result: "studio_project_card",
 };
 
 export function resolveStudioWorkflowType(raw: unknown): StudioWorkflowIuiType | null {

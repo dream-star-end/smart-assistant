@@ -373,6 +373,7 @@ export function specToMarkdown(spec: IuiSpec, values?: Record<string, number>): 
     case "studio_storyboard_pro":
     case "studio_run_console":
     case "studio_asset_picker":
+    case "studio_project_card":
       return studioWorkflowToMarkdown(spec);
     default:
       return v2ToMarkdown(spec);

@@ -23,6 +23,7 @@ import { type CSSProperties, type PointerEvent, useCallback, useMemo, useRef, us
 import { useViewportClass } from "../../hooks/useMdViewport";
 import { useStudioWorkflow } from "../../hooks/useStudioWorkflow";
 import { studioApi, studioErrorText, UPLOAD_AUDIO_TYPES, UPLOAD_IMAGE_TYPES } from "../../lib/studio/api";
+import { buildStoryboardWorkflowPatch, materializeWorkflowPatch } from "../../lib/studio/storyboardExpand";
 import type {
   StudioAssetBindPayload,
   StudioIuiActions,
@@ -31,7 +32,6 @@ import type {
 } from "../../lib/studio/iuiContext";
 import type { StudioPage, StudioRoute } from "../../lib/studio/path";
 import type { ProvidersView, StudioProject, StudioProjectView } from "../../lib/studio/types";
-import type { WorkflowEdgeUpsert, WorkflowNodeUpsert } from "../../lib/studio/workflowTypes";
 import type { AuthSession } from "../../lib/types";
 import { StudioTakeCompareBlock } from "../iui/StudioWorkflowBlocks";
 import { StudioIuiContext } from "../../lib/studio/iuiContext";
@@ -236,46 +236,18 @@ export function StudioWorkflowShell(props: StudioWorkflowShellProps) {
 
   const applyWorkflowPatchAction = useCallback(
     async (patch: StudioWorkflowPatchPayload) => {
-      const idByRef = new Map<string, string>();
-      const offsetY =
-        patch.replace || wf.nodes.length === 0
-          ? 0
-          : Math.max(...wf.nodes.map((n) => n.position.y), 0) + 260;
-
-      const upsertNodes: WorkflowNodeUpsert[] = patch.nodes.map((n, idx) => {
-        const id = n.id ?? nextId();
-        if (n.refId) idByRef.set(n.refId, id);
-        return {
-          id,
-          kind: n.kind,
-          label: n.label,
-          position: n.position
-            ? { x: n.position.x, y: n.position.y + (patch.replace ? 0 : offsetY) }
-            : { x: 60 + (idx % 4) * 340, y: 80 + offsetY + Math.floor(idx / 4) * 240 },
-          config: n.config ?? {},
-        };
-      });
-
-      const upsertEdges: WorkflowEdgeUpsert[] = [];
-      for (const e of patch.edges) {
-        const src = e.sourceNodeId ?? (e.sourceRef ? idByRef.get(e.sourceRef) : undefined);
-        const dst = e.targetNodeId ?? (e.targetRef ? idByRef.get(e.targetRef) : undefined);
-        if (!src || !dst) continue;
-        upsertEdges.push({
-          sourceNodeId: src,
-          sourcePort: e.sourcePort,
-          targetNodeId: dst,
-          targetPort: e.targetPort,
-        });
-      }
+      const { deleteNodeIds, upsertNodes, upsertEdges, nodeIds } = materializeWorkflowPatch(
+        patch,
+        wf.nodes,
+        nextId,
+      );
 
       await wf.patchGraph({
-        deleteNodeIds: patch.replace ? wf.nodes.map((n) => n.id) : [],
+        deleteNodeIds,
         upsertNodes,
         upsertEdges,
       });
 
-      const nodeIds = upsertNodes.map((n) => n.id!).filter(Boolean);
       if (nodeIds.length > 0) {
         setMode("workflow");
         setSelectedNodeIds(nodeIds);
@@ -295,84 +267,16 @@ export function StudioWorkflowShell(props: StudioWorkflowShellProps) {
       aspect?: string;
       shots: StudioStoryboardExpandShot[];
       autoRun?: boolean;
-    }) => {
-      const aspect = input.aspect === "9:16" || input.aspect === "1:1" ? input.aspect : project.aspect;
-      const nodesToAdd: StudioWorkflowPatchPayload["nodes"] = [];
-      const edgesToAdd: StudioWorkflowPatchPayload["edges"] = [];
-      const cutRef = "compose_final";
-      const shots = input.shots.slice(0, 12);
-
-      shots.forEach((sh, i) => {
-        const y = 40 + i * 260;
-        const pRef = `p_${i}`;
-        const imgRef = `img_${i}`;
-        const vidRef = `vid_${i}`;
-        const prefix = sh.title ? `镜${sh.no} · ${sh.title}` : `镜头 ${sh.no}`;
-
-        nodesToAdd.push(
-          {
-            refId: pRef,
-            kind: "source_prompt",
-            label: `${prefix} 提示词`,
-            position: { x: 40, y },
-            config: { text: [sh.shotType, sh.prompt].filter(Boolean).join("，") || sh.line, role: "prompt" },
-          },
-          {
-            refId: imgRef,
-            kind: "gen_image",
-            label: `${prefix} 首帧`,
-            position: { x: 390, y },
-            config: { prompt: sh.prompt, aspect, model: sh.imageModel ?? "", mode: "t2i" },
-          },
-          {
-            refId: vidRef,
-            kind: "gen_video",
-            label: `${prefix} 视频`,
-            position: { x: 750, y },
-            config: {
-              prompt: sh.prompt,
-              aspect,
-              durationSec: Math.max(3, Math.min(10, Math.round(sh.duration ?? 5))),
-              model: sh.videoModel ?? "",
-              mode: "i2v",
-            },
-          },
-        );
-        edgesToAdd.push(
-          { sourceRef: pRef, sourcePort: "text", targetRef: imgRef, targetPort: "text" },
-          { sourceRef: imgRef, sourcePort: "image", targetRef: vidRef, targetPort: "image" },
-          { sourceRef: vidRef, sourcePort: "video", targetRef: cutRef, targetPort: "video" },
-        );
-      });
-
-      const fullLine = shots.map((s) => s.line).filter(Boolean).join("\n");
-      if (fullLine) {
-        const ttsRef = "tts_all";
-        nodesToAdd.push({
-          refId: ttsRef,
-          kind: "gen_tts",
-          label: "全片口播配音",
-          position: { x: 750, y: 40 + shots.length * 260 },
-          config: { text: fullLine, channel: "minimax", speed: 1 },
-        });
-        edgesToAdd.push({ sourceRef: ttsRef, sourcePort: "audio", targetRef: cutRef, targetPort: "audio" });
-      }
-
-      nodesToAdd.push({
-        refId: cutRef,
-        kind: "compose_cut",
-        label: input.title ? `${input.title} · 成片合成` : "多轨成片合成",
-        position: { x: 1140, y: Math.max(80, ((shots.length - 1) * 260) / 2) },
-        config: { resolution: "1080p", subtitles: "burn", ducking: true },
-      });
-
-      return applyWorkflowPatchAction({
-        replace: false,
-        autoRun: input.autoRun,
-        nodes: nodesToAdd,
-        edges: edgesToAdd,
-      });
-    },
+    }) =>
+      applyWorkflowPatchAction(
+        buildStoryboardWorkflowPatch({
+          title: input.title,
+          aspect: input.aspect,
+          defaultAspect: project.aspect,
+          shots: input.shots,
+          autoRun: input.autoRun,
+        }),
+      ),
     [project.aspect, applyWorkflowPatchAction],
   );
 

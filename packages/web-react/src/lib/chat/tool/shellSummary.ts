@@ -529,6 +529,48 @@ function describeStatementIntent(statement: string): string {
   if (lower === "oc-lit" || lower === "oc-cite" || lower === "oc-ingest") return "检索与处理文献";
   if (lower === "oc-site") return "管理公网站点";
   if (lower === "oc-muse") return "生成多媒体内容";
+  if (lower === "oc-studio") {
+    const { sub, nextIdx } = firstSubcommand(
+      tokens,
+      1,
+      new Set(["-p", "--project", "-f", "--format", "-o", "--output"]),
+    );
+    const s = sub.toLowerCase();
+    if (s === "status") return "查询媒体工坊状态";
+    if (s === "projects") return "列出媒体工坊项目";
+    if (s === "create") return "创建媒体工坊项目";
+    if (s === "inspect") return "查看媒体工坊项目";
+    if (s === "update") return "更新媒体工坊项目";
+    if (s === "delete") return "删除媒体工坊项目";
+    if (s === "lifecycle") return "切换项目运行状态";
+    if (s === "templates") return "管理工作流模板";
+    if (s === "workflow") {
+      const sub2 = (tokens[nextIdx] ?? "").toLowerCase();
+      if (sub2 === "run") return "运行媒体工作流";
+      if (sub2 === "apply-template") return "套用工作流模板";
+      if (sub2 === "select-take") return "采纳候选版本";
+      if (sub2 === "get") return "查看媒体工作流";
+      return "编排媒体工作流";
+    }
+    if (s === "image") return "生成工坊图像";
+    if (s === "video") return "生成工坊视频";
+    if (s === "tts") return "生成 AI 配音";
+    if (s === "dialogue") return "生成双人对话配音";
+    if (s === "music") return "创作 AI 原创配乐";
+    if (s === "music-search") return "检索配乐曲库";
+    if (s === "music-use") return "选用项目配乐";
+    if (s === "sfx") return "生成 AI 音效";
+    if (s === "ambient") return "合成环境音";
+    if (s === "voice-create") return "定制专属音色";
+    if (s === "stt") return "提取语音字幕";
+    if (s === "upscale") return "超分增强视频";
+    if (s === "place") return "编排时间轴音轨";
+    if (s === "upload") return "上传媒体素材";
+    if (s === "wait") return "等待工坊任务完成";
+    if (s === "export") return "导出合成成片";
+    if (s === "download") return "下载工坊产物";
+    return "调用媒体工坊";
+  }
 
   if (SAFE_FALLBACK_CLI.has(lower)) return bin;
   return "";

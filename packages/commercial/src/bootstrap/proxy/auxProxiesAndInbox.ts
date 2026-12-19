@@ -6,6 +6,7 @@ import {
   ARTIFACT_BLOB_INTERNAL_PREFIX,
   AUTHORITY_STATE_INTERNAL_PREFIX,
   SITES_AGENT_INTERNAL_PREFIX,
+  STUDIO_AGENT_INTERNAL_PREFIX,
 } from "@openclaude/protocol";
 import {
   appendServerAuthoredMessage,
@@ -124,6 +125,7 @@ import { makeMuseInternalHandler } from "../../muse/internalHttp.js";
 import { MUSE_INTERNAL_PREFIX } from "../../muse/protocol.js";
 import { makeFlowInternalHandler } from "../../flow/internalHttp.js";
 import { FLOW_INTERNAL_PREFIX } from "../../flow/protocol.js";
+import { makeStudioInternalHandler } from "../../media-studio/internalHttp.js";
 import { OCR_PREFIX, makeOcrProxyHandler, type OcrProxyHandler } from "../../ocr/ocrProxy.js";
 import { PgOcrJobStore } from "../../ocr/ocrStore.js";
 import { PREFS_PLUGIN_ENABLEMENT } from "../../plugins/enablement.js";
@@ -261,6 +263,11 @@ export function assembleAuxAndInboxHandlers(
     });
   const museInternalHandler = makeMuseInternalHandler({ identityRepo, hub: deps.museHub });
   const flowInternalHandler = makeFlowInternalHandler({ identityRepo, hub: deps.flowHub });
+  const studioInternalHandler = makeStudioInternalHandler({
+    identityRepo,
+    studio: deps.studioHttp,
+    pool: getPool(),
+  });
   defaultCutoverInFlightTracker.setMuseJobsGetter(
     () =>
       (deps.museHub?.activeNonDurableJobCount() ?? 0) + (deps.flowHub?.activeJobCount() ?? 0),
@@ -401,6 +408,12 @@ export function assembleAuxAndInboxHandlers(
     }
     if (path === FLOW_INTERNAL_PREFIX || path.startsWith(`${FLOW_INTERNAL_PREFIX}/`)) {
       return flowInternalHandler(req, res, ctx);
+    }
+    if (
+      path === STUDIO_AGENT_INTERNAL_PREFIX ||
+      path.startsWith(`${STUDIO_AGENT_INTERNAL_PREFIX}/`)
+    ) {
+      return studioInternalHandler(req, res, ctx);
     }
     if (path.startsWith(SITES_AGENT_INTERNAL_PREFIX)) {
       return sitesInternalHandler(req, res, ctx);

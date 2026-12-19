@@ -132,5 +132,36 @@ export function studioWorkflowToMarkdown(spec: StudioWorkflowIuiSpec): string {
         }),
       ].join("\n");
     }
+
+    case "studio_project_card": {
+      const kindLabel = (k: "image" | "video" | "audio") => (k === "video" ? "视频" : k === "audio" ? "音频" : "图像");
+      const meta = [
+        spec.status ? `状态：${spec.status}` : undefined,
+        spec.aspect ? `画幅 ${spec.aspect}` : undefined,
+        spec.durationSec !== undefined ? `时长 ${fmtSec(spec.durationSec)}` : undefined,
+        spec.shotCount !== undefined ? `${spec.shotCount} 镜` : undefined,
+        spec.nodeCount !== undefined ? `${spec.nodeCount} 节点` : undefined,
+        spec.creditsUsed !== undefined ? `消耗 ${spec.creditsUsed} 积分` : undefined,
+      ].filter(Boolean);
+      const lines = [
+        ...head(spec.title ?? "媒体工坊作品", spec.subtitle),
+        ...(meta.length > 0 ? [meta.join(" · "), ""] : []),
+        ...(spec.summary ? [spec.summary, ""] : []),
+        ...spec.outputs.map((out, idx) => {
+          const outMeta = [
+            kindLabel(out.kind),
+            out.resolution,
+            out.durationSec !== undefined ? fmtSec(out.durationSec) : undefined,
+            out.model,
+          ]
+            .filter(Boolean)
+            .join(" · ");
+          const label = out.label ?? `${kindLabel(out.kind)} ${idx + 1}`;
+          return `- **${label}** (${outMeta})${out.src ? ` · ${out.src}` : ""}`;
+        }),
+        ...(spec.projectId ? ["", `媒体工坊项目：\`/studio/p/${spec.projectId}\``] : []),
+      ];
+      return lines.join("\n").trim();
+    }
   }
 }

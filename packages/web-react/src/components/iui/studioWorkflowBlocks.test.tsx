@@ -3,10 +3,16 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-libra
 import type { ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createMemoryAuthSession } from "../../lib/authSession";
+import { ToolCardActionsContext } from "../../lib/chat/tool/context";
+import { extractShellStepIntent } from "../../lib/chat/tool/shellSummary";
 import { type StudioIuiActions, StudioIuiContext } from "../../lib/studio/iuiContext";
+import { emitStudioPush } from "../../lib/studio/push";
+import { buildStoryboardWorkflowPatch, materializeWorkflowPatch } from "../../lib/studio/storyboardExpand";
 import type { StudioProjectView } from "../../lib/studio/types";
 import type { WorkflowNode } from "../../lib/studio/workflowTypes";
 import { __resetBlobTickets } from "../../hooks/useBlobUrl";
+import { __resetStudioChatBridgeCache } from "./StudioChatBridge";
+import { StudioProjectCardBlock } from "./StudioProjectCardBlock";
 import {
   hasStudioWorkflowContent,
   renderStudioWorkflowSpec,
@@ -98,6 +104,7 @@ function wrapStudio(node: ReactNode, ctx: StudioIuiActions | null) {
 
 beforeEach(() => {
   __resetBlobTickets();
+  __resetStudioChatBridgeCache();
   Object.defineProperty(window, "matchMedia", {
     configurable: true,
     writable: true,
@@ -108,12 +115,15 @@ beforeEach(() => {
 afterEach(() => {
   cleanup();
   vi.unstubAllGlobals();
+  vi.restoreAllMocks();
 });
 
 describe("studioWorkflowSchema validation & aliases", () => {
-  it("validates all 6 component specs and resolves aliases", () => {
-    expect(Object.keys(STUDIO_WORKFLOW_VALIDATORS)).toHaveLength(6);
+  it("validates all 7 component specs and resolves aliases", () => {
+    expect(Object.keys(STUDIO_WORKFLOW_VALIDATORS)).toHaveLength(7);
     expect(STUDIO_WORKFLOW_ALIASES.workflow_patch).toBe("studio_workflow_patch");
+    expect(STUDIO_WORKFLOW_ALIASES.studio_media_card).toBe("studio_project_card");
+    expect(STUDIO_WORKFLOW_ALIASES.studio_result).toBe("studio_project_card");
 
     const patch = validateStudioWorkflowSpec(
       {
@@ -483,6 +493,19 @@ describe("graceful degradation (no context / readOnly) & Markdown export", () =>
       kind: "music",
       items: [{ id: "m1", name: "晨曲", kind: "music", durationSec: 30 }],
     },
+    {
+      type: "studio_project_card",
+      projectId: "proj-1",
+      title: "赛博霓虹短片",
+      status: "done",
+      aspect: "16:9",
+      durationSec: 15,
+      shotCount: 3,
+      nodeCount: 6,
+      creditsUsed: 48,
+      summary: "含配音与原创配乐的 1080p 成片",
+      outputs: [{ kind: "video", label: "成片", blobSha: "sha_final_001", model: "veo-lite", durationSec: 15, resolution: "1080p" }],
+    },
   ];
 
   it("renders pure preview without crashing or showing error alerts outside Studio or in readOnly mode", () => {
@@ -498,12 +521,12 @@ describe("graceful degradation (no context / readOnly) & Markdown export", () =>
         wrapStudio(<>{renderStudioWorkflowSpec(spec, { notes: [], streaming: false }, true)}</>, ctx),
       );
       expect(ro.queryByRole("alert")).toBeNull();
-      expect(ro.queryByRole("button", { name: /一键落画布|保存并重跑|采纳并通往下游|展开为工作流画布|绑定到目标节点/ })).toBeNull();
+      expect(ro.queryByRole("button", { name: /一键落画布|保存并重跑|采纳并通往下游|展开为工作流画布|绑定到目标节点|导出 1080p 成片|继续运行待生成节点/ })).toBeNull();
       ro.unmount();
     }
   });
 
-  it("exports readable Markdown for all 6 types", () => {
+  it("exports readable Markdown for all 7 types", () => {
     for (const spec of allSpecs) {
       const md = studioWorkflowToMarkdown(spec);
       expect(md.trim().length).toBeGreaterThan(10);
@@ -514,5 +537,485 @@ describe("graceful degradation (no context / readOnly) & Markdown export", () =>
     expect(studioWorkflowToMarkdown(allSpecs[3]!)).toContain("Sunrise over alpine valley");
     expect(studioWorkflowToMarkdown(allSpecs[4]!)).toContain("`n1`");
     expect(studioWorkflowToMarkdown(allSpecs[5]!)).toContain("晨曲");
+    expect(studioWorkflowToMarkdown(allSpecs[6]!)).toContain("赛博霓虹短片");
+    expect(studioWorkflowToMarkdown(allSpecs[6]!)).toContain("/studio/p/proj-1");
+  });
+});
+
+describe("OCV5-1392 studio_project_card, storyboardExpand, chat bridge & oc-studio summary", () => {
+  it("validates project_id aliases on existing specs and studio_project_card outputs/actions", () => {
+    const patch = validateStudioWorkflowSpec(
+      {
+        type: "studio_workflow_patch",
+        project_id: "11111111-2222-4333-8444-555555555555",
+        nodes: [{ refId: "a", kind: "prompt", label: "脚本" }],
+      },
+      false,
+    );
+    expect(patch.ok).toBe(true);
+    if (patch.ok && patch.spec.type === "studio_workflow_patch") {
+      expect(patch.spec.projectId).toBe("11111111-2222-4333-8444-555555555555");
+    }
+
+    const card = validateStudioWorkflowSpec(
+      {
+        type: "studio_media_card",
+        project_id: "proj-42",
+        title: "新品发布短片",
+        status: "done",
+        aspect_ratio: "9:16",
+        duration_sec: "20",
+        shot_count: "4",
+        node_count: "9",
+        credits_used: "65",
+        summary: "含口播和配乐",
+        outputs: [
+          { kind: "video", label: "主成片", blob_sha: "sha_video_01", duration_ms: 20000, resolution: "1080p" },
+          { kind: "image", label: "恶意链接", src: "javascript:alert(1)" },
+          { kind: "image", label: "海报帧", src: "/home/agent/.openclaude/generated/poster.png" },
+        ],
+        actions: ["open_canvas", "open_timeline", "export", "invalid_action"],
+      },
+      false,
+    );
+    expect(card.ok).toBe(true);
+    if (card.ok && card.spec.type === "studio_project_card") {
+      expect(card.spec.projectId).toBe("proj-42");
+      expect(card.spec.aspect).toBe("9:16");
+      expect(card.spec.durationSec).toBe(20);
+      expect(card.spec.shotCount).toBe(4);
+      expect(card.spec.nodeCount).toBe(9);
+      expect(card.spec.creditsUsed).toBe(65);
+      expect(card.spec.outputs).toHaveLength(3);
+      expect(card.spec.outputs[0]?.durationSec).toBe(20);
+      expect(card.spec.outputs[1]?.src).toBeUndefined();
+      expect(card.spec.outputs[2]?.src).toBe("/home/agent/.openclaude/generated/poster.png");
+      expect(card.spec.actions).toEqual(["open_canvas", "open_timeline", "export"]);
+      expect(hasStudioWorkflowContent(card.spec)).toBe(true);
+    }
+  });
+
+  it("expands storyboard shots into deterministic DAG patch and materializes refs", () => {
+    const patch = buildStoryboardWorkflowPatch({
+      title: "晨曦咖啡",
+      aspect: "9:16",
+      shots: [
+        { no: "01", title: "特写", shotType: "特写", line: "清晨第一杯", prompt: "Warm latte art pour", duration: 4 },
+        { no: "02", title: "拉远", line: "唤醒一整天", prompt: "Sunny cafe table", duration: 6 },
+      ],
+      autoRun: true,
+    });
+    // 2 shots * 3 nodes (prompt+image+video) + 1 tts + 1 compose = 8 nodes
+    expect(patch.nodes).toHaveLength(8);
+    expect(patch.nodes.find((n) => n.kind === "gen_tts")?.config?.text).toBe("清晨第一杯\n唤醒一整天");
+    expect(patch.nodes.find((n) => n.kind === "gen_image")?.config?.aspect).toBe("9:16");
+    let seq = 0;
+    const mat = materializeWorkflowPatch(patch, [], () => `id-${++seq}`);
+    expect(mat.nodeIds).toHaveLength(8);
+    expect(mat.upsertEdges).toHaveLength(7);
+  });
+
+  it("auto-creates project in normal chat from StudioWorkflowPatchBlock and exposes Open in Studio link", async () => {
+    const auth = createMemoryAuthSession(vi.fn(), "chat-token");
+    const createdId = "11111111-2222-4333-8444-555555555555";
+    const calls: string[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input);
+        const method = init?.method ?? "GET";
+        calls.push(`${method} ${url}`);
+        if (method === "POST" && url === "/api/studio/projects") {
+          return new Response(
+            JSON.stringify({
+              project: {
+                id: createdId,
+                title: "脚本节点",
+                brief: "",
+                status: "draft",
+                autonomy: "confirm",
+                aspect: "16:9",
+                fps: 24,
+                targetSec: 15,
+                budgetCredits: "500",
+                spentCredits: "0",
+                reservedCredits: "0",
+                settings: {},
+                rev: 1,
+                createdAt: "",
+                updatedAt: "",
+              },
+            }),
+            { status: 200, headers: { "content-type": "application/json" } },
+          );
+        }
+        if (method === "PATCH" && url === `/api/studio/projects/${createdId}/workflow`) {
+          return new Response(
+            JSON.stringify({
+              nodes: [makeNode({ id: "n-created", kind: "source_prompt", label: "脚本节点" })],
+              edges: [],
+              timeline: { clips: [], audioTracks: [], subtitles: "burn", resolution: "1080p" },
+              staleNodeIds: [],
+            }),
+            { status: 200, headers: { "content-type": "application/json" } },
+          );
+        }
+        if (method === "GET" && url === `/api/studio/projects/${createdId}`) {
+          return new Response(
+            JSON.stringify({
+              project: {
+                id: createdId,
+                title: "脚本节点",
+                brief: "",
+                status: "draft",
+                autonomy: "confirm",
+                aspect: "16:9",
+                fps: 24,
+                targetSec: 15,
+                budgetCredits: "500",
+                spentCredits: "0",
+                reservedCredits: "0",
+                settings: {},
+                rev: 1,
+                createdAt: "",
+                updatedAt: "",
+              },
+              shots: [],
+              lines: [],
+              assets: [],
+              takes: [],
+              events: [],
+              workflow: {
+                nodes: [makeNode({ id: "n-created", kind: "source_prompt", label: "脚本节点" })],
+                edges: [],
+                timeline: { clips: [], audioTracks: [], subtitles: "burn", resolution: "1080p" },
+                directorTurns: [],
+              },
+            }),
+            { status: 200, headers: { "content-type": "application/json" } },
+          );
+        }
+        if (method === "GET" && url === "/api/studio/providers") {
+          return new Response(JSON.stringify({ kinds: [] }), {
+            status: 200,
+            headers: { "content-type": "application/json" },
+          });
+        }
+        return new Response("{}", { status: 404 });
+      }),
+    );
+
+    const spec: StudioWorkflowIuiSpec = {
+      type: "studio_workflow_patch",
+      title: "一键开拍草案",
+      nodes: [{ refId: "p", kind: "source_prompt", label: "脚本节点" }],
+      edges: [],
+    };
+
+    render(
+      <ToolCardActionsContext.Provider value={{ studio: { getAuth: () => auth } }}>
+        <StudioWorkflowPatchBlock spec={spec} notes={[]} streaming={false} />
+      </ToolCardActionsContext.Provider>,
+    );
+
+    // No projectId yet -> 0 fetches on mount
+    expect(calls).toHaveLength(0);
+
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "一键落画布" }));
+    });
+
+    await waitFor(() => {
+      expect(screen.getByText("已应用到画布")).toBeInTheDocument();
+    });
+    expect(calls).toContain("POST /api/studio/projects");
+    expect(calls).toContain(`PATCH /api/studio/projects/${createdId}/workflow`);
+    const openLink = screen.getByRole("link", { name: "在工坊打开" });
+    expect(openLink).toHaveAttribute("href", `/studio/p/${createdId}`);
+  });
+
+  it("hydrates StudioRunConsoleBlock in normal chat, live-updates on sys.studio_event push, and retries failed node", async () => {
+    const auth = createMemoryAuthSession(vi.fn(), "chat-token");
+    const pid = "22222222-2222-4333-8444-555555555555";
+    let fetchCount = 0;
+    const runCalls: unknown[] = [];
+
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input);
+        const method = init?.method ?? "GET";
+        if (method === "GET" && url === `/api/studio/projects/${pid}`) {
+          fetchCount += 1;
+          const pct = fetchCount >= 2 ? 100 : 40;
+          const status = fetchCount >= 2 ? "succeeded" : "running";
+          return new Response(
+            JSON.stringify({
+              project: {
+                id: pid,
+                title: "实时监控项目",
+                brief: "",
+                status: fetchCount >= 2 ? "done" : "running",
+                autonomy: "confirm",
+                aspect: "16:9",
+                fps: 24,
+                targetSec: 15,
+                budgetCredits: "500",
+                spentCredits: "20",
+                reservedCredits: "0",
+                settings: {},
+                rev: fetchCount,
+                createdAt: "",
+                updatedAt: "",
+              },
+              shots: [],
+              lines: [],
+              assets: [],
+              takes: [],
+              events: [],
+              workflow: {
+                nodes: [
+                  makeNode({ id: "n-vid", kind: "gen_video", label: "视频镜头", status, progress: pct }),
+                  makeNode({ id: "n-tts", kind: "gen_tts", label: "口播配音", status: "failed", lastError: "配音超时" }),
+                ],
+                edges: [],
+                timeline: { clips: [], audioTracks: [], subtitles: "burn", resolution: "1080p" },
+                directorTurns: [],
+              },
+            }),
+            { status: 200, headers: { "content-type": "application/json" } },
+          );
+        }
+        if (method === "GET" && url === "/api/studio/providers") {
+          return new Response(JSON.stringify({ kinds: [] }), {
+            status: 200,
+            headers: { "content-type": "application/json" },
+          });
+        }
+        if (method === "POST" && url === `/api/studio/projects/${pid}/workflow/run`) {
+          runCalls.push(JSON.parse(String(init?.body ?? "{}")));
+          return new Response(JSON.stringify({ runId: "r-1", queuedNodeIds: ["n-tts"], immediateNodeIds: [] }), {
+            status: 200,
+            headers: { "content-type": "application/json" },
+          });
+        }
+        return new Response("{}", { status: 404 });
+      }),
+    );
+
+    render(
+      <ToolCardActionsContext.Provider value={{ studio: { getAuth: () => auth } }}>
+        <StudioRunConsoleBlock
+          spec={{ type: "studio_run_console", projectId: pid, nodeIds: [] }}
+          notes={[]}
+          streaming={false}
+        />
+      </ToolCardActionsContext.Provider>,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByText("视频镜头")).toBeInTheDocument();
+      expect(screen.getByText("40%")).toBeInTheDocument();
+    });
+    expect(screen.getByRole("link", { name: "在工坊打开" })).toHaveAttribute("href", `/studio/p/${pid}`);
+
+    // Push event refreshes progress to 100%
+    act(() => {
+      emitStudioPush(pid);
+    });
+    await waitFor(() => {
+      expect(screen.getByText("100%")).toBeInTheDocument();
+    });
+
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "重试 口播配音" }));
+    });
+    expect(runCalls).toHaveLength(1);
+    expect(runCalls[0]).toMatchObject({ mode: "single", nodeIds: ["n-tts"] });
+  });
+
+  it("renders StudioProjectCardBlock with multi-output switcher, inline playback, export, run_dirty, and Studio links", async () => {
+    const auth = createMemoryAuthSession(vi.fn(), "chat-token");
+    const pid = "33333333-2222-4333-8444-555555555555";
+    const exportCalls: unknown[] = [];
+
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input);
+        const method = init?.method ?? "GET";
+        if (method === "GET" && url === `/api/studio/projects/${pid}`) {
+          return new Response(
+            JSON.stringify({
+              project: {
+                id: pid,
+                title: "星际预告片",
+                brief: "",
+                status: "done",
+                autonomy: "confirm",
+                aspect: "16:9",
+                fps: 24,
+                targetSec: 20,
+                budgetCredits: "500",
+                spentCredits: "88",
+                reservedCredits: "0",
+                settings: {},
+                rev: 2,
+                createdAt: "",
+                updatedAt: "",
+              },
+              shots: [],
+              lines: [],
+              assets: [],
+              takes: [
+                {
+                  id: "t-final",
+                  ownerKind: "final",
+                  ownerId: pid,
+                  version: 1,
+                  provider: "compose",
+                  model: "ffmpeg",
+                  op: "compose",
+                  status: "succeeded",
+                  errorCode: null,
+                  costCredits: "0",
+                  qa: null,
+                  blobSha: "sha_final_video_01",
+                  createdAt: "",
+                  finishedAt: "",
+                  durationMs: 20000,
+                  final: { variant: { resolution: "1080p", subtitles: "burn" }, variantKey: "1080p-burn", credits: null, srtSha: null },
+                },
+              ],
+              events: [],
+              workflow: {
+                nodes: [makeNode({ id: "n-1", kind: "gen_image", label: "主图", status: "succeeded" })],
+                edges: [],
+                timeline: { clips: [], audioTracks: [], subtitles: "burn", resolution: "1080p" },
+                directorTurns: [],
+              },
+            }),
+            { status: 200, headers: { "content-type": "application/json" } },
+          );
+        }
+        if (method === "GET" && url === "/api/studio/providers") {
+          return new Response(JSON.stringify({ kinds: [] }), { status: 200, headers: { "content-type": "application/json" } });
+        }
+        if (method === "POST" && url.startsWith("/api/studio/blobs/") && url.endsWith("/ticket")) {
+          const sha = url.split("/")[4];
+          return new Response(JSON.stringify({ url: `https://cdn.example.test/${sha}`, expiresInSeconds: 900 }), {
+            status: 200,
+            headers: { "content-type": "application/json" },
+          });
+        }
+        if (method === "POST" && url === `/api/studio/projects/${pid}/export`) {
+          exportCalls.push(JSON.parse(String(init?.body ?? "{}")));
+          return new Response(JSON.stringify({ queued: true }), { status: 200, headers: { "content-type": "application/json" } });
+        }
+        return new Response("{}", { status: 404 });
+      }),
+    );
+
+    render(
+      <ToolCardActionsContext.Provider value={{ studio: { getAuth: () => auth } }}>
+        <StudioProjectCardBlock
+          spec={{
+            type: "studio_project_card",
+            projectId: pid,
+            title: "星际预告片",
+            summary: "20 秒科幻主题短片",
+            outputs: [
+              { kind: "image", label: "关键帧", blobSha: "sha_keyframe_01", model: "nano-pro" },
+              { kind: "audio", label: "配音", blobSha: "sha_voice_01", model: "minimax" },
+            ],
+          }}
+          notes={[]}
+          streaming={false}
+        />
+      </ToolCardActionsContext.Provider>,
+    );
+
+    // Final film from live project auto-prepends as tab 0 ("成片")
+    await waitFor(() => {
+      expect(screen.getByRole("tab", { name: "成片" })).toBeInTheDocument();
+      expect(screen.getByLabelText("成片").tagName).toBe("VIDEO");
+    });
+
+    expect(screen.getByText("已用 88 积分")).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: /下载成品/ })).toHaveAttribute("href", "https://cdn.example.test/sha_final_video_01");
+    expect(screen.getByRole("link", { name: /在媒体工坊打开/ })).toHaveAttribute("href", `/studio/p/${pid}`);
+    expect(screen.getByRole("link", { name: /时间轴精剪/ })).toHaveAttribute("href", `/studio/p/${pid}/final`);
+
+    // Switch to image output & open lightbox
+    fireEvent.click(screen.getByRole("tab", { name: "关键帧" }));
+    await waitFor(() => {
+      expect(screen.getByRole("button", { name: "放大查看 关键帧" })).toBeInTheDocument();
+    });
+    fireEvent.click(screen.getByRole("button", { name: "放大查看 关键帧" }));
+    expect(screen.getByRole("dialog", { name: "关键帧" })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "关闭预览" }));
+    expect(screen.queryByRole("dialog")).toBeNull();
+
+    // Switch to audio output
+    fireEvent.click(screen.getByRole("tab", { name: "配音" }));
+    await waitFor(() => {
+      expect(screen.getByLabelText("配音").tagName).toBe("AUDIO");
+    });
+
+    // Trigger 1080p export
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "导出 1080p 成片" }));
+    });
+    expect(exportCalls).toEqual([{ resolution: "1080p", subtitles: "burn" }]);
+    expect(screen.getByText("已加入 1080p 成片导出队列")).toBeInTheDocument();
+  });
+
+  it("guarantees 0 network requests and 0 write actions when readOnly, streaming, or unauthenticated", async () => {
+    const auth = createMemoryAuthSession(vi.fn(), "chat-token");
+    const fetcher = vi.fn<typeof fetch>();
+    vi.stubGlobal("fetch", fetcher);
+
+    const spec: StudioWorkflowIuiSpec = {
+      type: "studio_project_card",
+      projectId: "44444444-2222-4333-8444-555555555555",
+      title: "只读隔离测试",
+      status: "done",
+      outputs: [{ kind: "video", label: "成片", blobSha: "sha_iso_01" }],
+      actions: ["open_canvas", "open_timeline", "export", "run_dirty"],
+    };
+
+    const cases = [
+      { label: "readOnly", authVal: auth, readOnly: true, streaming: false },
+      { label: "streaming", authVal: auth, readOnly: false, streaming: true },
+      { label: "unauthenticated", authVal: null, readOnly: false, streaming: false },
+    ] as const;
+
+    for (const c of cases) {
+      const r = render(
+        <ToolCardActionsContext.Provider value={c.authVal ? { studio: { getAuth: () => c.authVal } } : {}}>
+          <StudioProjectCardBlock spec={spec} notes={[]} streaming={c.streaming} readOnly={c.readOnly} />
+        </ToolCardActionsContext.Provider>,
+      );
+      await act(async () => {
+        await new Promise((resolve) => setTimeout(resolve, 15));
+      });
+      expect(fetcher, c.label).not.toHaveBeenCalled();
+      expect(screen.queryByRole("button", { name: /导出 1080p 成片|继续运行待生成节点/ }), c.label).toBeNull();
+      expect(screen.queryByRole("link", { name: /在媒体工坊打开|时间轴精剪/ }), c.label).toBeNull();
+      r.unmount();
+    }
+  });
+
+  it("summarizes oc-studio CLI commands into natural Chinese step labels", () => {
+    expect(extractShellStepIntent("oc-studio status")).toBe("查询媒体工坊状态");
+    expect(extractShellStepIntent("oc-studio image --prompt 'cyberpunk rain' --wait")).toBe("生成工坊图像");
+    expect(extractShellStepIntent("oc-studio video -p proj-1 --image a.png")).toBe("生成工坊视频");
+    expect(extractShellStepIntent("oc-studio tts --text '你好'")).toBe("生成 AI 配音");
+    expect(extractShellStepIntent("oc-studio dialogue --script s.txt")).toBe("生成双人对话配音");
+    expect(extractShellStepIntent("oc-studio music --prompt 'ambient'")).toBe("创作 AI 原创配乐");
+    expect(extractShellStepIntent("oc-studio music-search --mood calm")).toBe("检索配乐曲库");
+    expect(extractShellStepIntent("oc-studio workflow run --project p1 --wait")).toBe("运行媒体工作流");
+    expect(extractShellStepIntent("oc-studio export -p p1 --download")).toBe("导出合成成片");
+    expect(extractShellStepIntent("oc-studio upscale --take t1")).toBe("超分增强视频");
   });
 });

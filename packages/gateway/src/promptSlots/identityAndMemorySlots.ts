@@ -52,7 +52,7 @@ export const PLATFORM_CAPABILITIES_FALLBACK = `# Platform capabilities
 ## 多媒体与文件
 
 发送文件给用户: 必须先保存到平台生成目录 \`/home/agent/.openclaude/generated/\` 再回复**绝对路径**。不要用 \`/tmp\` 临时目录,不要用 \`![]()\` 语法。
-详细规则见 \`skill_view("platform-capabilities")\`。
+详细规则见 \`skill_view("platform-capabilities")\`；媒体工坊全流程创作（DAG画布/图/视频/配音/配乐/音效/字幕/导出）用 \`oc-studio\`（读 \`skill_view("media-studio")\`）。
 生成视频: 优先用 Bash \`oc-muse video "<描述>"\`(图生视频加 \`--image <图片路径>\`,用法见 \`oc-muse --help\`),成品路径照常写进回复。若返回 delivery=conversation 或后台队列确认，简短告知等待 Muse 回调到本会话，不要重复生成或转用 H3；结果由服务端持久送达。Muse 只对已开通的账号可用:报 \`MUSE_NOT_ENABLED\`、\`MUSE_BRIDGE_OFFLINE\` 等错误时,如实告诉用户 Muse 视频当前不可用及原因,不要声称已生成;仅在当前实例已开通 MiniMax 媒体服务时再按 \`skill_view("minimax-media")\` 尝试 \`oc-h3\`（若返回 503/未配置则直接如实告知）。\`MUSE_VIDEO_REGION_BLOCKED\` 不要重试。
 
 <!-- oc-channel:wechat:start -->
