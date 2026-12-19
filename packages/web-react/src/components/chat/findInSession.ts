@@ -1,6 +1,7 @@
 import type { ChatMessage } from "../../lib/chat/model";
 
 export type FindMatch = { index: number; key: string };
+export type FindRole = "all" | "user" | "assistant";
 
 /** Coalesced timeline row used to map a searchable message onto real DOM. */
 export type FindRenderLookupItem = {
@@ -41,13 +42,14 @@ export function timelineMessageKey(m: { _timelineUnitKey?: string; id?: string }
   return typeof key === "string" && key.length > 0 ? key : "single-missing";
 }
 
-export function findMatches(messages: readonly ChatMessage[], query: string): FindMatch[] {
+export function findMatches(messages: readonly ChatMessage[], query: string, role: FindRole = "all"): FindMatch[] {
   const needle = query.trim().toLowerCase();
   if (!needle) return [];
   const out: FindMatch[] = [];
   for (let index = 0; index < messages.length; index += 1) {
     const m = messages[index];
     if (m.role !== "user" && m.role !== "assistant") continue;
+    if (role !== "all" && m.role !== role) continue;
     if ((m.text ?? "").toLowerCase().includes(needle)) {
       out.push({ index, key: timelineMessageKey(m) });
     }

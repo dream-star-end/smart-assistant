@@ -13,6 +13,7 @@ import {
   Star,
   Trash2,
 } from "lucide-react";
+import { memo } from "react";
 import type { ProjectAsset } from "../../lib/types";
 import { formatBytes } from "../../lib/chat/download";
 import { cn } from "../../lib/utils";
@@ -477,7 +478,7 @@ function ListRowQuickActions({
   );
 }
 
-export function LibraryListRow(props: AssetActionProps) {
+export const LibraryListRow = memo(function LibraryListRow(props: AssetActionProps) {
   const { asset, category, sessionTitle, project, showUnassignedProject = false, selectionMode = false, selected = false, onToggleSelect, pinning, mutating = false, onPreview, onCopyPath, onQuoteInChat, onQuoteInNewChat, onOpenSession, onOpenVersions, onTogglePin, onRename, onDelete } = props;
   const src = resolveAssetSrc(asset);
   const { state, start, cancel } = useSignedDownload(src, asset.name);
@@ -561,7 +562,7 @@ export function LibraryListRow(props: AssetActionProps) {
       </div>
     </li>
   );
-}
+});
 
 function GridCardLeftActions({
   asset,
@@ -703,7 +704,7 @@ function GridCardMetaBody({
   );
 }
 
-export function LibraryGridCard(props: AssetActionProps & { galleryMode?: boolean }) {
+export const LibraryGridCard = memo(function LibraryGridCard(props: AssetActionProps & { galleryMode?: boolean }) {
   const { asset, category, galleryMode = false, sessionTitle, project, showUnassignedProject = false, selectionMode = false, selected = false, onToggleSelect, pinning, mutating = false, onPreview, onCopyPath, onQuoteInChat, onQuoteInNewChat, onOpenSession, onOpenVersions, onTogglePin, onRename, onDelete } = props;
   const src = resolveAssetSrc(asset);
   const { state, start, cancel } = useSignedDownload(src, asset.name);
@@ -758,4 +759,4 @@ export function LibraryGridCard(props: AssetActionProps & { galleryMode?: boolea
       </div>
     </article>
   );
-}
+});

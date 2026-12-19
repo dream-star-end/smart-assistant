@@ -10,13 +10,13 @@ import {
   useRef,
   useState,
 } from "react";
-import type { ChatMessage } from "../../../lib/chat/model";
 import { overscanPx, PAINT_MIN_ITEMS } from "../../../lib/chat/timelinePaint";
-import { IconButton, Input, Spinner } from "../../ui";
+import { IconButton, Input, SegmentedControl, Spinner } from "../../ui";
 import { captureVisibleVirtualRowAnchor, type VisibleVirtualRowAnchor } from "../../../lib/chat/archivePaging";
 import {
   type FindMatch,
   type FindRenderLookupItem,
+  type FindRole,
   findMatches,
   locateFindMatch,
   stepMatch,
@@ -28,22 +28,17 @@ import {
   FIND_ALIGN_STABLE_FRAMES,
   type FindPinState,
   type FollowBottomControllerRef,
+  itemRows,
   type MessageListArchive,
   type RenderItem,
   renderItemKey,
 } from "./types";
 
 function findLookupItems(items: RenderItem[]): FindRenderLookupItem[] {
-  return items.map((item) => {
-    if (item.kind === "single") {
-      const key = renderItemKey(item);
-      return { key, memberKeys: [timelineMessageKey(item.m)] };
-    }
-    return {
-      key: renderItemKey(item),
-      memberKeys: item.members.map((member) => timelineMessageKey(member)),
-    };
-  });
+  return items.map((item) => ({
+    key: renderItemKey(item),
+    memberKeys: itemRows(item).map(timelineMessageKey),
+  }));
 }
 
 function findToolbarEl(scroller: HTMLElement): HTMLElement | null {
@@ -111,12 +106,7 @@ function runFindSettleFrames(
   });
 }
 
-function useFindFocusReturn(
-  find: { onClose: () => void } | undefined,
-  bumpFindGeneration: () => void,
-  setFindQuery: Dispatch<SetStateAction<string>>,
-  setFindCursor: Dispatch<SetStateAction<number>>,
-): void {
+function useFindFocusReturn(find: { onClose: () => void } | undefined): void {
   const findReturnFocusRef = useRef<HTMLElement | null>(null);
   const prevFindRef = useRef(find);
   if (!prevFindRef.current && find && typeof document !== "undefined") {
@@ -127,9 +117,6 @@ function useFindFocusReturn(
   prevFindRef.current = find;
   useEffect(() => {
     if (!find) {
-      bumpFindGeneration();
-      setFindQuery("");
-      setFindCursor(0);
       const target = findReturnFocusRef.current;
       findReturnFocusRef.current = null;
       if (
@@ -139,7 +126,7 @@ function useFindFocusReturn(
         target.focus({ preventScroll: true });
       }
     }
-  }, [find, bumpFindGeneration, setFindQuery, setFindCursor]);
+  }, [find]);
 }
 
 function useFindGestureCancel(
@@ -255,7 +242,6 @@ function useFindPinAlignment({
 
 export type SessionFindStateParams = {
   find: { onClose: () => void } | undefined;
-  messages: ChatMessage[];
   sessionId: string | undefined;
   sending: boolean;
   scrollParent: HTMLElement | null | undefined;
@@ -267,45 +253,46 @@ export type SessionFindStateParams = {
 export type SessionFindState = ReturnType<typeof useSessionFindState>;
 
 export function useSessionFindState(params: SessionFindStateParams) {
-  const { find, messages, sessionId, sending, scrollParent, followBottomRef, windowVersion, lastViewportAnchorRef } = params;
-  const [findQuery, setFindQuery] = useState("");
+  const { find, sessionId, sending, scrollParent, followBottomRef, windowVersion, lastViewportAnchorRef } = params;
+  const [criteria, setCriteria] = useState<{ sessionId?: string; query: string; role: FindRole } | null>(null);
+  // Don't project even one frame of the old search onto a new session with reused row keys.
+  const active = find && criteria?.sessionId === sessionId ? criteria : null;
+  const findQuery = active?.query ?? "";
+  const findRole = active?.role ?? "all";
   const [findCursor, setFindCursor] = useState(0);
-  const [findPin, setFindPin] = useState<FindPinState | null>(null);
+  const [pin, setFindPin] = useState<FindPinState | null>(null);
+  const findPin = active && !sending ? pin : null;
   const findGenRef = useRef(0);
   const findPinRef = useRef<FindPinState | null>(null);
   findPinRef.current = findPin;
 
-  const findMatchesList = useMemo(
-    () => (find ? findMatches(messages, findQuery) : []),
-    [find, messages, findQuery],
-  );
-  const findHitKeys = useMemo(() => new Set(findMatchesList.map((m) => m.key)), [findMatchesList]);
   const bumpFindGeneration = useCallback(() => {
     findGenRef.current += 1;
     findPinRef.current = null;
     setFindPin((prev) => (prev ? null : prev));
   }, []);
 
-  useEffect(() => {
-    void findQuery;
-    setFindCursor(0);
-    bumpFindGeneration();
-  }, [findQuery, bumpFindGeneration]);
-  useEffect(() => {
-    void sessionId;
+  const updateFind = (query: string, role: FindRole) => {
+    if (query === findQuery && role === findRole) return;
     bumpFindGeneration();
     setFindCursor(0);
-  }, [sessionId, bumpFindGeneration]);
-  useFindFocusReturn(find, bumpFindGeneration, setFindQuery, setFindCursor);
-  useEffect(() => {
+    setCriteria({ sessionId, query, role });
+  };
+  useLayoutEffect(() => () => {
+    // A keyed session switch unmounts the list but may reuse the scroller during settle frames.
+    findGenRef.current += 1;
+  }, []);
+  useLayoutEffect(() => {
+    if (!active) {
+      bumpFindGeneration();
+      setCriteria(null);
+      setFindCursor(0);
+    }
+  }, [active, bumpFindGeneration]);
+  useFindFocusReturn(find);
+  useLayoutEffect(() => {
     if (sending) bumpFindGeneration();
   }, [sending, bumpFindGeneration]);
-  useEffect(() => {
-    const pin = findPinRef.current;
-    if (!pin) return;
-    const stillHit = findMatchesList.some((match) => match.key === (pin.memberKey ?? pin.renderKey));
-    if (!stillHit) bumpFindGeneration();
-  }, [findMatchesList, bumpFindGeneration]);
   useFindGestureCancel(scrollParent, findPinRef, bumpFindGeneration);
   useFindPinAlignment({
     findPin, setFindPin, findGenRef, findPinRef, lastViewportAnchorRef,
@@ -313,39 +300,58 @@ export function useSessionFindState(params: SessionFindStateParams) {
   });
 
   return {
-    findQuery, setFindQuery, findCursor, setFindCursor,
-    findPin, setFindPin, findGenRef, findPinRef, findMatchesList, findHitKeys,
+    findQuery, setFindQuery: (query: string) => updateFind(query, findRole),
+    findRole, setFindRole: (role: FindRole) => updateFind(findQuery, role),
+    findCursor, setFindCursor, findPin, setFindPin, findGenRef, findPinRef, bumpFindGeneration,
   };
 }
 
+export type SessionFindResults = ReturnType<typeof useSessionFindResults>;
+
+export function useSessionFindResults(state: SessionFindState, renderItems: RenderItem[]) {
+  const { findQuery, findRole, findPinRef, bumpFindGeneration } = state;
+  // Search the full coalesced timeline, not just painted rows or suppressed input records.
+  const searching = !!findQuery.trim();
+  const { messages, findLookup } = useMemo(() => ({
+    messages: searching ? renderItems.flatMap(itemRows) : [],
+    findLookup: searching ? findLookupItems(renderItems) : [],
+  }), [searching, renderItems]);
+  const { findMatchesList, findHitKeys, findHitRowKeys } = useMemo(() => {
+    const matches = findMatches(messages, findQuery, findRole);
+    const keys = new Set(matches.map((m) => m.key));
+    const rows = new Set<string>();
+    if (keys.size) {
+      for (const entry of findLookup) {
+        if (entry.memberKeys.some((key) => keys.has(key))) rows.add(entry.key);
+      }
+    }
+    return { findMatchesList: matches, findHitKeys: keys, findHitRowKeys: rows };
+  }, [messages, findLookup, findQuery, findRole]);
+  useLayoutEffect(() => {
+    const pin = findPinRef.current;
+    if (pin && !findHitKeys.has(pin.memberKey ?? pin.renderKey)) bumpFindGeneration();
+  }, [findHitKeys, findPinRef, bumpFindGeneration]);
+  return { ...state, findMatchesList, findHitKeys, findHitRowKeys, findLookup };
+}
+
 export function projectSessionFind(
-  find: { onClose: () => void } | undefined,
-  findState: SessionFindState,
-  renderItems: RenderItem[],
+  findState: SessionFindResults,
   windowStart: number,
   sending: boolean,
   scrollParent: HTMLElement | null | undefined,
   followBottomRef: FollowBottomControllerRef | undefined,
   revealRenderIndex: (targetIndex: number) => void,
 ) {
-  const { findCursor, setFindCursor, setFindPin, findGenRef, findPinRef, findMatchesList, findHitKeys } = findState;
+  const { findCursor, setFindCursor, setFindPin, findGenRef, findPinRef, findMatchesList, findLookup } = findState;
   const findCurrent =
     findMatchesList.length === 0
       ? -1
       : Math.min(Math.max(0, findCursor), findMatchesList.length - 1);
-  const findLookup = find ? findLookupItems(renderItems) : [];
   const findCurrentTarget =
     findCurrent >= 0 ? locateFindMatch(findLookup, findMatchesList[findCurrent]) : null;
-  const findHitRowKeys = new Set(
-    findHitKeys.size > 0
-      ? findLookup
-          .filter((entry) => entry.memberKeys.some((member) => findHitKeys.has(member)))
-          .map((entry) => entry.key)
-      : [],
-  );
   const jumpTo = (match: FindMatch) => {
     if (!followBottomRef || !scrollParent) return;
-    const target = locateFindMatch(findLookupItems(renderItems), match);
+    const target = locateFindMatch(findLookup, match);
     const gen = findGenRef.current + 1;
     findGenRef.current = gen;
     if (!target) {
@@ -376,7 +382,7 @@ export function projectSessionFind(
     const match = findMatchesList[next];
     if (match) jumpTo(match);
   };
-  return { findCurrent, findCurrentTarget, findHitRowKeys, goFind };
+  return { findCurrent, findCurrentTarget, goFind };
 }
 
 function FindScopeHint({
@@ -482,6 +488,8 @@ export type SessionFindBarProps = {
   find: { onClose: () => void };
   findQuery: string;
   setFindQuery: (next: string) => void;
+  findRole: FindRole;
+  setFindRole: (next: FindRole) => void;
   findCurrent: number;
   matchCount: number;
   sending: boolean;
@@ -496,6 +504,8 @@ export function SessionFindBar({
   find,
   findQuery,
   setFindQuery,
+  findRole,
+  setFindRole,
   findCurrent,
   matchCount,
   sending,
@@ -511,41 +521,56 @@ export function SessionFindBar({
   return (
     <div
       className="oc-surface-glass sticky top-0 z-10 mx-auto flex max-w-3xl flex-wrap items-center gap-1.5 rounded-b-xl px-5 py-2 shadow-soft"
-      onKeyDown={stopFindKeys}
+      onKeyDown={(event) => {
+        stopFindKeys(event);
+        if (event.key === "Escape") {
+          event.preventDefault();
+          find.onClose();
+        }
+      }}
       onPointerDown={stopFindKeys}
       onTouchStart={stopFindKeys}
     >
-      <Input
-        aria-label="在会话中查找"
-        placeholder="在会话中查找…"
-        autoFocus
-        inputSize="sm"
-        value={findQuery}
-        onChange={(e) => setFindQuery(e.target.value)}
-        onKeyDown={(e) => {
-          stopFindKeys(e);
-          if (e.key === "Escape") {
-            e.preventDefault();
-            find.onClose();
-          } else if (e.key === "Enter") {
-            e.preventDefault();
-            goFind(e.shiftKey ? -1 : 1);
-          }
-        }}
-        className="min-w-0 flex-1"
+      <SegmentedControl<FindRole>
+        aria-label="查找范围"
+        size="sm"
+        value={findRole}
+        onValueChange={setFindRole}
+        options={[
+          { value: "all", label: "全部" },
+          { value: "user", label: "我的提问" },
+          { value: "assistant", label: "助手回答" },
+        ]}
       />
-      {findQuery.trim() ? (
-        <span className="shrink-0 text-caption tabular-nums text-muted" data-testid="find-count">
-          {matchCount === 0 ? "无匹配" : `${findCurrent + 1}/${matchCount}`}
-        </span>
-      ) : null}
-      <FindStepButtons
-        find={find}
-        sending={sending}
-        matchCount={matchCount}
-        goFind={goFind}
-        stopFindKeys={stopFindKeys}
-      />
+      <span className="flex min-w-0 flex-1 basis-64 items-center gap-1.5">
+        <Input
+          aria-label="在会话中查找"
+          placeholder="在会话中查找…"
+          autoFocus
+          inputSize="sm"
+          value={findQuery}
+          onChange={(e) => setFindQuery(e.target.value)}
+          onKeyDown={(e) => {
+            if (e.key === "Enter") {
+              e.preventDefault();
+              goFind(e.shiftKey ? -1 : 1);
+            }
+          }}
+          className="min-w-0 flex-1"
+        />
+        {findQuery.trim() ? (
+          <span className="shrink-0 text-caption tabular-nums text-muted" data-testid="find-count">
+            {matchCount === 0 ? "无匹配" : `${findCurrent + 1}/${matchCount}`}
+          </span>
+        ) : null}
+        <FindStepButtons
+          find={find}
+          sending={sending}
+          matchCount={matchCount}
+          goFind={goFind}
+          stopFindKeys={stopFindKeys}
+        />
+      </span>
       {findQuery.trim() && hasOlderHistory ? (
         <FindScopeHint
           matchCount={matchCount}

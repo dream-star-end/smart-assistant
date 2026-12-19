@@ -530,6 +530,7 @@ function useLibraryController(props: LibraryWorkspaceViewProps) {
   });
   const batch = useLibraryBatchSelection({
     auth, filteredAssets: derived.filteredAssets, projectMap, setAssets: data.setAssets, setPreviewAsset, confirm: actions.confirm,
+    loading: data.loading, listGroups: filters.effectiveViewMode === "list" ? derived.dateGroups : null,
   });
 
   const handleVersionRestored = useCallback(
@@ -615,21 +616,20 @@ function LibraryMainSection(p: {
         onBackToChat={p.onBackToChat}
         onToggleSelect={c.batch.toggleSelectAsset}
         onPreview={c.setPreviewAsset}
-        onCopyPath={(a) => void c.actions.handleCopyPath(a)}
+        onCopyPath={c.actions.handleCopyPath}
         onQuoteInChat={canQuoteInChat ? c.actions.handleQuoteInChat : undefined}
         onQuoteInNewChat={p.onAttachAssetToChat ? c.actions.handleQuoteInNewChat : undefined}
         onOpenSession={p.onOpenSession}
         onOpenVersions={c.setVersionHistoryAsset}
-        onTogglePin={(a) => void c.actions.handleTogglePin(a)}
-        onRename={(a) => void c.actions.handleRename(a)}
-        onDelete={(a) => void c.actions.handleDelete(a)}
+        onTogglePin={c.actions.handleTogglePin}
+        onRename={c.actions.handleRename}
+        onDelete={c.actions.handleDelete}
       />
       {c.batch.selectionMode && (
         <LibraryBatchBar
-          selectedCount={c.batch.selectedCount}
-          totalFilteredCount={c.derived.filteredAssets.length}
+          selectedAssets={c.batch.selectedVisibleAssets}
+          totalFilteredCount={c.batch.totalFilteredCount}
           allSelected={c.batch.allFilteredSelected}
-          someSelected={c.batch.someFilteredSelected}
           projects={c.effectiveProjects}
           targetProjectId={c.batch.batchTargetProject}
           assigning={c.batch.batchAssigning}

@@ -36,6 +36,13 @@ describe("findMatches", () => {
     ]);
   });
 
+  test("角色筛选保留原始下标与时间线键，全部仍只搜问答", () => {
+    expect(findMatches(messages, " hello ", "all")).toEqual(findMatches(messages, "hello"));
+    expect(findMatches(messages, " HELLO ", "user")).toEqual([{ index: 0, key: "u1" }]);
+    expect(findMatches(messages, " HELLO ", "assistant")).toEqual([{ index: 1, key: "unit:a1" }]);
+    expect(findMatches(messages, "其他", "assistant")).toEqual([]);
+  });
+
   test("不匹配 tool/thinking 即使正文包含 query", () => {
     expect(findMatches(messages, "tool")).toEqual([]);
     expect(findMatches(messages, "thinking")).toEqual([]);

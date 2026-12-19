@@ -15,6 +15,7 @@ import { TaskApprovalGroupSlot } from "../../tool/taskApprovalCoalesce";
 import { Alert, Button, Spinner } from "../../ui";
 import type { CardCallbacks } from "../cards";
 import { ThinkingCard } from "../cards";
+import { timelineMessageKey } from "../findInSession";
 import { PartialHistorySkeleton } from "../HistorySkeleton";
 import { GeneratingPlaceholderCard, TeamPanel } from "../lazyTimelineCards";
 import type { PermissionRespond } from "../permissionPromptState";
@@ -99,7 +100,7 @@ export type TimelineItemRenderContext = {
   readOnly: boolean;
   cb: CardCallbacks;
   onRespondPermission: PermissionRespond;
-  findQuery: string;
+  findHitKeys: ReadonlySet<string>;
   disclosureValues: Record<string, boolean>;
   setDisclosure: (key: string, open: boolean) => void;
   olderLiveStepsKey: string | null;
@@ -130,14 +131,8 @@ function renderProcessGroupItem(
   renderItem: (child: RenderItem, idx?: number) => ReactNode,
 ): ReactNode {
   const sections = processSections(it.items, itemMessages, renderItemKey);
-  const needle = ctx.findQuery.trim().toLowerCase();
-  const sectionHit = (section: { messages: ChatMessage[]; narrative: boolean }) =>
-    !!needle &&
-    section.messages.some(
-      (message) =>
-        (message.role === "assistant" || message.role === "user") &&
-        (message.text ?? "").toLowerCase().includes(needle),
-    );
+  const sectionHit = (section: { messages: ChatMessage[] }) =>
+    ctx.findHitKeys.size > 0 && section.messages.some((message) => ctx.findHitKeys.has(timelineMessageKey(message)));
   const explicit = ctx.disclosureValues[it.key];
   const open = sections.some(sectionHit) || (explicit === undefined ? it.active : explicit);
   const bounds = processTimeBounds(ctx.renderItems, it, renderIndex, ctx.turnLineageParents);
@@ -147,11 +142,10 @@ function renderProcessGroupItem(
     ? ""
     : [
         open ? 1 : 0,
-        needle,
         bounds.startedAt ?? "",
         bounds.endedAt ?? "",
         turnOutcome(bounds.following),
-        ...sections.map((section) => (ctx.disclosureValues[`detail:${section.key}`] === true ? 1 : 0)),
+        ...sections.map((section) => (ctx.disclosureValues[`detail:${section.key}`] || sectionHit(section) ? 1 : 0)),
         ...it.items.map((leaf) => computeLeafMemoKey(leaf, ctx)),
       ].join("\u0001");
 

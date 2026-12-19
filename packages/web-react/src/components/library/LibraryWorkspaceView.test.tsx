@@ -5,6 +5,7 @@ import { api } from "../../lib/api";
 import type { AuthSession, ProjectAsset } from "../../lib/types";
 import { MediaSignProvider } from "../chat/media";
 import { ToastProvider } from "../ui";
+import * as libraryUtils from "./libraryUtils";
 import {
   buildQuotePrompt,
   classifyAssetCategory,
@@ -1226,6 +1227,108 @@ describe("LibraryWorkspaceView", () => {
     expect(await screen.findByText("已删除 2 个文件")).toBeInTheDocument();
     expect(screen.queryByText("dashboard.tsx")).not.toBeInTheDocument();
     expect(screen.queryByText("revenue-2026.xlsx")).not.toBeInTheDocument();
+  });
+
+  test("batch copy follows the visible list/grid order, not click order, and keeps hidden selections", async () => {
+    render(
+      <ToastProvider>
+        <LibraryWorkspaceView auth={AUTH} projects={[]} />
+      </ToastProvider>,
+    );
+    await screen.findByText("dashboard.tsx");
+    expect(screen.queryByRole("button", { name: "复制清单" })).not.toBeInTheDocument();
+    fireEvent.click(screen.getByTestId("library-batch-toggle"));
+    const bar = screen.getByTestId("library-batch-bar");
+    const copy = within(bar).getByRole("button", { name: "复制清单" });
+    expect(copy).toBeDisabled();
+    fireEvent.click(copy);
+    expect(navigator.clipboard.writeText).not.toHaveBeenCalled();
+    expect(bar).toHaveClass("min-w-0", "max-w-full", "flex-wrap");
+    expect(copy.parentElement).toHaveClass("min-w-0", "max-w-full", "flex-wrap");
+    expect(copy).toHaveClass("[@media(hover:none)]:min-h-11");
+    expect(copy).not.toHaveClass("hidden");
+
+    fireEvent.click(screen.getByRole("checkbox", { name: "选择 dashboard.tsx" }));
+    fireEvent.click(screen.getByRole("checkbox", { name: "选择 architecture-diagram.png" }));
+    fireEvent.click(screen.getByRole("checkbox", { name: "选择 product-demo.mp4" }));
+    fireEvent.click(screen.getByRole("tab", { name: /^文档与 PDF/ }));
+    expect(bar).toHaveTextContent("已选 0 项");
+    expect(copy).toBeDisabled();
+    fireEvent.click(screen.getByRole("tab", { name: /^全部/ }));
+    fireEvent.click(screen.getByRole("button", { name: "会话产出" }));
+    expect(copy).toBeDisabled();
+    await screen.findByText("dashboard.tsx");
+    expect(screen.queryByText("architecture-diagram.png")).not.toBeInTheDocument();
+    expect(bar).toHaveTextContent("已选 2 项 · 6.2 MB");
+
+    const header = "名称\t类型\t来源\t大小";
+    const video = "product-demo.mp4\tMPEG-4 影片\t会话产出\t6.2 MB";
+    const code = "dashboard.tsx\tTSX 代码\t会话产出\t8 KB";
+    fireEvent.click(copy);
+    expect(navigator.clipboard.writeText).toHaveBeenLastCalledWith([header, video, code].join("\n"));
+    expect(await screen.findByText("已复制 2 个文件的清单")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "网格视图" }));
+    expect(screen.getByRole("checkbox", { name: "选择 product-demo.mp4" })).toBeChecked();
+    fireEvent.click(copy);
+    expect(navigator.clipboard.writeText).toHaveBeenLastCalledWith([header, code, video].join("\n"));
+    fireEvent.click(within(screen.getByRole("group", { name: "文件来源筛选" })).getByRole("button", { name: "全部" }));
+    expect(await screen.findByRole("checkbox", { name: "选择 architecture-diagram.png" })).toBeChecked();
+    expect(bar).toHaveTextContent("已选 3 项");
+  });
+
+  test("batch copy keeps four safe TSV cells, counts unknown sizes separately and allows retry", async () => {
+    fetchMock.mockResolvedValueOnce(okJson({ assets: [
+      { ...SAMPLE_ASSETS[0]!, name: '=汇总\tQ4\r\n"报价".pdf', sizeBytes: null },
+      { ...SAMPLE_ASSETS[1]!, name: "空.png", sizeBytes: 0 },
+      { ...SAMPLE_ASSETS[3]!, name: "C:\\private\\财务.xlsx", sizeBytes: 1024, sessionId: "private" },
+      { ...SAMPLE_ASSETS[2]!, name: "https://example.test/private.txt?token=secret", mime: "text/plain", sizeBytes: -1 },
+    ] }));
+    render(
+      <ToastProvider>
+        <LibraryWorkspaceView auth={AUTH} projects={[]} />
+      </ToastProvider>,
+    );
+    await screen.findByText("空.png");
+    fireEvent.click(screen.getByTestId("library-batch-toggle"));
+    const bar = screen.getByTestId("library-batch-bar");
+    const copy = within(bar).getByRole("button", { name: "复制清单" });
+    fireEvent.click(screen.getByRole("checkbox", { name: /^选择 =汇总/ }));
+    expect(bar).toHaveTextContent("已选 1 项 · 1 项大小未知");
+    fireEvent.click(within(bar).getByRole("checkbox", { name: "全选当前" }));
+    expect(bar).toHaveTextContent("已选 4 项 · 已知 1 KB · 2 项大小未知");
+
+    vi.mocked(navigator.clipboard.writeText).mockRejectedValueOnce(new Error("denied"));
+    fireEvent.click(copy);
+    expect(await screen.findByText("复制清单失败，请检查剪贴板权限")).toBeInTheDocument();
+    expect(within(bar).getByRole("checkbox", { name: "全选当前" })).toBeChecked();
+    fireEvent.click(copy);
+    expect(await screen.findByText("已复制 4 个文件的清单")).toBeInTheDocument();
+    expect(navigator.clipboard.writeText).toHaveBeenLastCalledWith([
+      "名称\t类型\t来源\t大小",
+      "'=汇总 Q4 \"报价\".pdf\tPDF 文档\t会话产出\t未知",
+      "空.png\tPNG 图片\t手动上传\t0 B",
+      "财务.xlsx\t表格文档\t对话发送\t1 KB",
+      "未命名文件\t纯文本\t会话产出\t未知",
+    ].join("\n"));
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  test.each(["list", "grid"])("selecting one %s item need not render other cards", async (mode) => {
+    window.localStorage.setItem("oc:library:view-mode", mode);
+    render(
+      <ToastProvider>
+        <LibraryWorkspaceView auth={AUTH} projects={[]} />
+      </ToastProvider>,
+    );
+    await screen.findByText("dashboard.tsx");
+    fireEvent.click(screen.getByTestId("library-batch-toggle"));
+    const rows = vi.spyOn(libraryUtils, "resolveAssetSrc");
+    try {
+      fireEvent.click(screen.getByRole("checkbox", { name: "选择 Q4市场调研报告.pdf" }));
+      expect(rows.mock.calls.map(([asset]) => asset.id)).toEqual(["asset-pdf"]);
+    } finally {
+      rows.mockRestore();
+    }
   });
 
   test("P1-6 versions: shows versionCount badge when >1, opens version history modal, and restores historical version", async () => {

@@ -29,7 +29,6 @@ import {
 } from "./ComposerPlusMenu";
 import { ComposerStatusStrip } from "./chat/ComposerSteeringBars";
 import {
-  clipboardFiles,
   isVoiceRecordingSupported,
   tryRunLocalComposerSlashCommand,
 } from "./chat/composerSteeringHelper";
@@ -66,6 +65,7 @@ import {
   type SubmitSnapshot,
 } from "./composer/composerSubmitHelpers";
 import { useComposerAttachments } from "./composer/useComposerAttachments";
+import { useComposerPaste } from "./composer/useComposerPaste";
 import {
   handleComposerKeyDown,
   useComposerPrediction,
@@ -341,9 +341,10 @@ export function Composer(props: ComposerProps) {
     attachments.length > 0, Boolean(replyTo), ref, setValue,
   );
   const [
-    predHintId, predScrollTop, setPredScrollTop, , setPredComposing, setPredCaretAtEnd,
+    predHintId, predScrollTop, setPredScrollTop, composing, setPredComposing, setPredCaretAtEnd,
     setPredDismissed, setPredDeletedTo, predGhostRest, predSendable, onPredShown, acceptPred,
   ] = pred;
+  const paste = useComposerPaste(props, ref, value, setValue, composing, onFiles);
   const slash = useComposerSlashMenu(
     value, disabled || assistantMode, effectiveAuth, canGoal, Boolean(swarmSupported),
     Boolean(onQuickAskCommand), Boolean(onCompactCommand), Boolean(onOpenContextHealth),
@@ -668,6 +669,7 @@ export function Composer(props: ComposerProps) {
             aria-describedby={predGhostRest ? predHintId : undefined}
             onFocus={() => onInputFocus?.()}
             onChange={(e) => {
+              paste.confirm(e);
               const wasEmpty = value.trim().length === 0;
               const nextValue = e.target.value;
               if (wasEmpty && nextValue.trim().length > 0) onInputFirstChar?.();
@@ -685,13 +687,7 @@ export function Composer(props: ComposerProps) {
             }}
             onCompositionStart={() => setPredComposing(true)}
             onCompositionEnd={() => setPredComposing(false)}
-            onPaste={(e) => {
-              if (!onUpload) return;
-              const files = clipboardFiles(e.clipboardData);
-              if (files.length === 0) return;
-              e.preventDefault();
-              void onFiles(files);
-            }}
+            onPaste={paste.onPaste}
             onKeyDown={(e) =>
               handleComposerKeyDown(
                 e, props, slash, pred, goalDraftActive, setGoalDraftArmed, value, setValue, ref,
@@ -720,6 +716,7 @@ export function Composer(props: ComposerProps) {
             </LazyBoundary>
           )}
         </div>
+        {paste.tableAction}
         {renderComposerBottomToolbar(
           disabled, busy, stopping, swarmMode, persistent.wrap(modelSlot), att, pred, voiceState,
           voiceUnavailableReason, handleVoiceClick, plusSlot, attachSlot, submitting, canSend,
