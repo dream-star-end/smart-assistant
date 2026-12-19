@@ -35,15 +35,33 @@ _prepare_git() {
   fi
 }
 
-# The worker and prepare/flip must use the same controller boundary. Only
-# the tutorial generator imports these mock data modules. They still belong
-# to the pinned tree, cache inputs and gates; unknown helpers fail closed.
+# One boundary for the worker and every prepare/flip check. Tutorial fixtures
+# and synthetic evaluation inputs remain in the pinned tree, gates and receipt.
 selfhost_prepare_controller_matches() {
-  _prepare_git diff --quiet "$1" -- scripts/deploy-v5-selfhost.sh \
-    scripts/v5-selfhost-master-release-lib.sh scripts/v5-runtime-release-lib.sh scripts/lib \
-    ':(exclude,top,literal)scripts/lib/tutorial-media/fixtureData.ts' \
-    ':(exclude,top,literal)scripts/lib/tutorial-media/fixturesCore.ts' \
+  local -a paths=(
+    scripts/deploy-v5-selfhost.sh scripts/v5-selfhost-master-release-lib.sh
+    scripts/v5-runtime-release-lib.sh scripts/lib
+    ':(exclude,top,literal)scripts/lib/tutorial-media/fixtureData.ts'
+    ':(exclude,top,literal)scripts/lib/tutorial-media/fixturesCore.ts'
     ':(exclude,top,literal)scripts/lib/tutorial-media/fixturesDomain.ts'
+  )
+  local rc=0
+  _prepare_git diff --quiet "$1" -- "${paths[@]}" || rc=$?
+  (( rc == 1 )) || return "$rc"  # identical or unverifiable
+
+  # #1930: only the standalone synthetic eval runner imports these modules.
+  # Admit the split (absent -> complete) or edits to the same regular files,
+  # never a directory wildcard, partial set, symlink or dirty checkout.
+  local dir=scripts/lib/v5-synthetic-eval expected inventory dirty
+  local -a modules=("$dir"/{argsAndInputs,invariantsAndEfficiency,shared,turnVerification,workspaceArtifact}.mjs)
+  expected="$(printf '100644 %s\n' "${modules[@]}")"
+  inventory="$(_prepare_git ls-tree --format='%(objectmode) %(path)' "$1" -- "$dir/")" || return 1
+  [[ "$inventory" == "$expected" ]] || return 1
+  inventory="$(_prepare_git ls-tree --format='%(objectmode) %(path)' HEAD -- "$dir/")" || return 1
+  [[ -z "$inventory" || "$inventory" == "$expected" ]] || return 1
+  dirty="$(_prepare_git --no-optional-locks status --porcelain --untracked-files=normal -- "${paths[@]}")" || return 1
+  [[ -z "$dirty" ]] || return 1
+  _prepare_git diff --quiet "$1" -- "${paths[@]}" "${modules[@]/#/:(exclude,top,literal)}"
 }
 
 # A dropped connection after the build must not force another build. Retry

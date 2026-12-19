@@ -358,6 +358,7 @@ if [[ "${1:-}" == --batch ]]; then
   batch_case
   exit 0
 fi
+bash "$SCRIPT_DIR/__tests__/fixtures/selfhost-prepare-controller.sh"
 dispatch_train
 dispatch_train
 [[ ! -e "$t/prewarm" && "$(lease_sql 'SELECT count(*) FROM train;')" == 0 ]]
