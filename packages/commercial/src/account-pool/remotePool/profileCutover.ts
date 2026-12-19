@@ -31,7 +31,22 @@ import { legacyProfileEngineForAuthority, loadRemoteDriverRegistry } from './reg
 
 const SHA256_RE = /^[a-f0-9]{64}$/
 const UUID_RE = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i
-const CONFORMANCE_SUITE_FILES = ['fixtures.ts', 'harness.ts', 'runner.ts', 'run.py'] as const
+const CONFORMANCE_SUITE_FILES = [
+  'fixtures.ts',
+  'harness.ts',
+  'harnessBootstrap.ts',
+  'harnessLane.ts',
+  'harnessRemoteFs.ts',
+  'harnessToolHost.ts',
+  'run.py',
+  'runner.ts',
+  'runnerGroup4.ts',
+  'runnerGroup5.ts',
+  'runnerGroups1To3.ts',
+  'runnerGroups6To7.ts',
+  'runnerHelpers.ts',
+  'types.ts',
+] as const
 const DEFAULT_CUTOVER_SNAPSHOT_DIR = '/var/lib/openclaude/remote-driver-cutover'
 
 function need(condition: unknown, code = 'REMOTE_CUTOVER_INVALID'): asserts condition {
