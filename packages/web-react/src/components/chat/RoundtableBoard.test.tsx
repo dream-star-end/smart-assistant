@@ -455,13 +455,19 @@ describe("Roundtable Phase 1 UI & Handoff (OCV5-1113)", () => {
       time: new Date().toISOString(),
       wakeDelivery: "woken",
     });
-    wave4Mocks.triggerRoundtableNextRound.mockResolvedValue({
-      ok: true,
-      action: "next_round",
-      roundtableId: "rt-1113-demo",
-      cycle: 2,
-      round: 4,
-    });
+    let finishRound!: () => void;
+    wave4Mocks.triggerRoundtableNextRound.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          finishRound = () => resolve({
+            ok: true,
+            action: "next_round",
+            roundtableId: "rt-1113-demo",
+            cycle: 2,
+            round: 4,
+          });
+        }),
+    );
     wave4Mocks.concludeRoundtable.mockResolvedValue({
       ok: true,
       action: "conclude",
@@ -504,18 +510,31 @@ describe("Roundtable Phase 1 UI & Handoff (OCV5-1113)", () => {
         message: "请优先保证首期上线速度",
         channel: "main",
       });
+      expect(wave4Mocks.sendSwarmSteer).toHaveBeenCalledTimes(1);
+      expect(screen.getByTestId("roundtable-command-input")).toHaveValue("");
     });
 
     // Next round
     fireEvent.click(screen.getByTestId("roundtable-next-round-btn"));
+    expect(wave4Mocks.triggerRoundtableNextRound).toHaveBeenCalledWith(MOCK_AUTH, "sess-rt-paused", {});
+    expect(wave4Mocks.triggerRoundtableNextRound).toHaveBeenCalledTimes(1);
+
+    // Dispatch does not mean the next round has settled. Conclude is locked in flight.
+    expect(screen.getByTestId("roundtable-conclude-btn")).toBeDisabled();
+    fireEvent.click(screen.getByTestId("roundtable-conclude-btn"));
+    expect(wave4Mocks.concludeRoundtable).not.toHaveBeenCalled();
+    finishRound();
     await waitFor(() => {
-      expect(wave4Mocks.triggerRoundtableNextRound).toHaveBeenCalledWith(MOCK_AUTH, "sess-rt-paused", {});
+      expect(screen.getByTestId("roundtable-conclude-btn")).toBeEnabled();
     });
+    expect(wave4Mocks.concludeRoundtable).not.toHaveBeenCalled();
 
     // Conclude
     fireEvent.click(screen.getByTestId("roundtable-conclude-btn"));
     await waitFor(() => {
       expect(wave4Mocks.concludeRoundtable).toHaveBeenCalledWith(MOCK_AUTH, "sess-rt-paused", {});
+      expect(wave4Mocks.concludeRoundtable).toHaveBeenCalledTimes(1);
+      expect(screen.getByText("已拍板结案，决议纪要已生成")).toBeInTheDocument();
     });
   });
 
