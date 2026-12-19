@@ -17,7 +17,7 @@ import { markCandidateRetiringProtectedInTx, resolveReadyDesiredRuntime } from "
 import {
   DRAIN_FENCE_TTL_MS, runStaleRollPrepareRequest, runStaleRollRetireRequest, stopDockerThenConvergeVanished,
 } from "./v3staleRuntimeRollStop.js";
-import { turnHostFull } from "./turnHostCapacity.js";
+import { turnHostFull, turnHostServing } from "./turnHostCapacity.js";
 import { getV3ContainerStatus } from "./v3supervisor.js";
 import {
   V3_MANAGED_LABEL_KEY, V3_UID_LABEL_KEY, supervisorLog,
@@ -199,7 +199,7 @@ async function handoff(
 
 export function makeImageHandoff(
   deps: V3SupervisorDeps, release: string, wake: Wake,
-  readPointer = sealedPointer, readAbi = sealedBootAbi,
+  readPointer = sealedPointer, readAbi = sealedBootAbi, serving = turnHostServing,
 ): NonNullable<V3SupervisorDeps["imageHandoff"]> {
   let afterId = "";
   const resume = async (uid: number, expected: string) => {
@@ -232,9 +232,25 @@ export function makeImageHandoff(
       const uid = Number(userId);
       if (!Number.isSafeInteger(uid) || uid <= 0 || !isV5Channel()) return false;
       const current = await getV3ContainerStatus(deps, uid);
-      if (!current || !await coldChange(deps, current, await readPointer(deps), readAbi)) return false;
+      if (!current || !deps.runtimeTuple?.releasePath) return false;
+      if (current.retiring && current.hostId === deps.selfHostId) return true;
+      if (!eligible(deps, current)) return false;
+
+      // The success outbox can be delivered after survivor commit but BEFORE
+      // the sealed pointer is published. Missing cold-change proof is NOT
+      // evidence of activation. Defer only the bounded verify callback; an
+      // old, absent or disabled pointer never grants permission to recycle.
+      const raw = await readPointer(deps);
+      if (!matchesImageReceipt(deps, raw)) return true;
       const snapshot = await inspectBoundary(deps, current, release);
-      if (!snapshot?.version) return false;
+      if (!snapshot?.version) return true;
+      const target = JSON.parse(raw);
+      const base = current.labels?.[RUNTIME_RELEASE_LABEL_KEY] ?? "";
+      if (current.imageId === target.image && current.labels?.[RUNTIME_BOOT_HASH_LABEL_KEY] === target.boot &&
+          RELEASE.test(base) && await serving(current, base, target.release)) {
+        return await readPointer(deps) !== raw;
+      }
+      if (!await coldChange(deps, current, raw, readAbi)) return true;
       const retry = () => resume(uid, current.dockerContainerId);
       atImageBoundary(current.containerId, retry);
       if (!snapshot.busy) void retry();
