@@ -9,6 +9,7 @@ import assert from 'node:assert/strict'
 import type { spawn } from 'node:child_process'
 import { EventEmitter } from 'node:events'
 import { mkdtempSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, test } from 'node:test'
@@ -23,6 +24,7 @@ import { _setCodexDelegateContextRefreshMsForTests } from '../engine/codexTurnEx
 import type { EngineCreateOpts } from '../engine/registry.js'
 import { type AgentSession, SessionManager } from '../sessionManager.js'
 import { _buildEngineErrorFrame } from '../turnFrames.js'
+import { handleV3CodexRelayLocal, V3_CODEX_RELAY_PREFIX } from '../v3CodexRelay.js'
 import {
   type V3MasterSink,
   type V3MasterSinkPayload,
@@ -616,6 +618,83 @@ describe('OCV5-1371: CodexAppServerRunner auth.json recycle & usage-limit retry'
       await runner.shutdown()
     }
   })
+
+  for (const status of ['failed', 'completed', 'interrupted'] as const) {
+    test(`relay replay before turn/start ACK: ${status} emits once without mixed quota or whole-turn retry`, async () => {
+      const auth = makeAuthSandbox({ tokens: { access_token: 'acct-A' } })
+      cleanups.push(() => auth.cleanup())
+      setCodexHome(auth.codexHome)
+      const threadId = 'thr-replayed'
+      const turnId = `turn-replayed-${status}`
+      const proc = new FakeCodexProc(46_900)
+      let started!: (req: JsonRpcRequest) => void
+      const start = new Promise<JsonRpcRequest>(resolve => { started = resolve })
+      let spawns = 0
+      __setCodexAppServerSpawnForTests((() => {
+        if (++spawns > 1) throw new Error('unexpected entire turn retry')
+        proc.onRequest = req => {
+          if (req.method === 'initialize') proc.respondTo(req.id, {})
+          if (req.method === 'thread/start') proc.respondTo(req.id, { thread: { id: threadId } })
+          if (req.method === 'turn/start') started(req)
+        }
+        return proc
+      }) as unknown as typeof spawn)
+      const runner = new CodexAppServerRunner({
+        sessionKey: 'agent:main:webchat:dm:relay-replay', agentId: 'main', cwd: auth.codexHome,
+      })
+      const results: Array<Record<string, unknown>> = []
+      runner.on('message', m => { if (m.type === 'result') results.push(m as Record<string, unknown>) })
+      const marker = 'x-openclaude-codex-replayed'
+      const server = createServer((req, res) => {
+        void handleV3CodexRelayLocal(req, res, { masterBaseUrl: 'http://master.internal', containerToken: 'test' }, {
+          fetchImpl: async () => new Response('from B', {
+            status: status === 'failed' ? 429 : 200, headers: { [marker]: '1' },
+          }),
+        })
+      })
+      try {
+        await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve))
+        const address = server.address()
+        assert.ok(address && typeof address !== 'string')
+        const completion = runner.submit('run', 'req-replay')
+        const req = await start
+        const metadata = status === 'completed'
+          ? { session_id: threadId, thread_id: 'child', turn_id: 'child-turn', root_turn_id: turnId }
+          : { thread_id: threadId, turn_id: turnId }
+        const response = await fetch(`http://127.0.0.1:${address.port}${V3_CODEX_RELAY_PREFIX}/backend-api/codex/responses`, {
+          method: 'POST', headers: { 'x-codex-turn-metadata': JSON.stringify(metadata) },
+        })
+        assert.equal(await response.text(), 'from B')
+        auth.writeAuth({ tokens: { access_token: 'acct-B' } })
+        proc.respondTo(req.id, { turn: { id: turnId, status: 'inProgress' } })
+        await new Promise<void>(resolve => setImmediate(resolve))
+        proc.notify('account/rateLimits/updated', {
+          rateLimits: { primary: { usedPercent: 100, windowDurationMins: 300, resetsAt: 1_900_000_000 } },
+        })
+        if (status === 'completed') {
+          proc.notify('item/agentMessage/delta', { threadId, turnId, itemId: 'msg-b', delta: 'answer B' })
+          const total = { inputTokens: 20, cachedInputTokens: 0, outputTokens: 5, reasoningOutputTokens: 0, totalTokens: 25 }
+          proc.notify('thread/tokenUsage/updated', { threadId, turnId, tokenUsage: { last: total, total } })
+        }
+        const error = status === 'failed' ? { message: 'usage limit', codexErrorInfo: 'usageLimitExceeded' } : undefined
+        proc.notify('turn/completed', { threadId, turn: { id: turnId, status, error } })
+        await completion
+        assert.equal(spawns, 1)
+        assert.equal(results.length, 1)
+        assert.equal(results[0]!.rateLimits, undefined)
+        assert.equal(response.headers.get(marker), null)
+        if (status === 'failed') assert.equal(results[0]!.errorClass, 'rate_limited')
+        if (status === 'interrupted') assert.equal(results[0]!.billing_terminal_code, 'USER_CANCELLED')
+        if (status === 'completed') {
+          assert.equal(results[0]!.result, 'answer B')
+          assert.equal((results[0]!.usage as { total_tokens: number }).total_tokens, 25)
+        }
+      } finally {
+        await runner.shutdown()
+        server.close()
+      }
+    })
+  }
 
   test('pool exhausted (auth.json unchanged past wait window) stops promptly and emits errorClass: rate_limited', async () => {
     const auth = makeAuthSandbox({ tokens: { access_token: 'only-acct' } })

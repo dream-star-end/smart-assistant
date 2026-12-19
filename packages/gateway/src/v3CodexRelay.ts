@@ -16,6 +16,7 @@ import { CODEX_RELAY_PREFIX, TRACE_ID_HEADER } from '@openclaude/protocol'
 
 import { codexRelayTrace } from './relayTrace.js'
 import { codexRelayEvidence } from './engine/codexRelayEvidence.js'
+import { CODEX_REPLAY_HEADER, noteCodexReplay } from './engine/codexReplayReceipt.js'
 
 export const V3_CODEX_RELAY_PREFIX = CODEX_RELAY_PREFIX
 export const V3_CODEX_UPSTREAM_AUTH_HEADER = 'x-openclaude-upstream-authorization'
@@ -78,7 +79,7 @@ function buildForwardHeaders(req: IncomingMessage, containerToken: string): Head
     if (key === 'authorization') continue
     // Never trust a caller-supplied private header; overwrite it below from
     // the original Authorization value observed on this loopback request.
-    if (key === V3_CODEX_UPSTREAM_AUTH_HEADER) continue
+    if (key === V3_CODEX_UPSTREAM_AUTH_HEADER || key === CODEX_REPLAY_HEADER) continue
     // The turn trace comes only from the registry below (OCV5-580), never from the caller.
     if (key === TRACE_ID_HEADER) continue
     appendHeader(headers, rawKey, rawValue)
@@ -96,7 +97,7 @@ function copyResponseHeaders(from: Headers, res: ServerResponse): void {
   from.forEach((value, rawKey) => {
     const key = rawKey.toLowerCase()
     if (HOP_BY_HOP_HEADERS.has(key)) return
-    if (key === 'content-length') return
+    if (key === 'content-length' || key === CODEX_REPLAY_HEADER) return
     res.setHeader(rawKey, value)
   })
 }
@@ -143,6 +144,10 @@ export async function handleV3CodexRelayLocal(
     })
     res.statusCode = upstream.status
     if (track) {
+      if (parsed.pathname === `${V3_CODEX_RELAY_PREFIX}/backend-api/codex/responses` &&
+          upstream.headers.get(CODEX_REPLAY_HEADER) === '1') {
+        noteCodexReplay(req.headers['x-codex-turn-metadata'])
+      }
       linked = true
       codexRelayEvidence.observe(req.headers, upstream.headers.get('x-openclaude-relay-request-id'))
     }

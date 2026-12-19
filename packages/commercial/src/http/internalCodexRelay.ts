@@ -99,6 +99,11 @@ export {
   readCodexUpstreamBaseUrl,
 }
 import { egressTraceFields } from './egressTrace.js'
+import { createCodexReplayBody } from './codexReplayBody.js'
+import {
+  CODEX_REPLAYED_HEADER, CodexHandoffs, hasCodexTurnId,
+  projectReplacement, waitForCodexReplacement,
+} from './codexRelayHandoff.js'
 
 export { CODEX_RELAY_PREFIX }
 
@@ -421,7 +426,7 @@ function copyResponseHeaders(from: Headers, res: ServerResponse, requestId: stri
   from.forEach((value, rawKey) => {
     const key = rawKey.toLowerCase()
     if (HOP_BY_HOP_HEADERS.has(key)) return
-    if (key === 'content-length') return
+    if (key === 'content-length' || key === CODEX_REPLAYED_HEADER) return
     res.setHeader(rawKey, value)
   })
   res.setHeader('x-openclaude-relay-request-id', requestId)
@@ -578,6 +583,8 @@ export function parseCodexQuotaHeaders(headers: Headers, now: Date = new Date())
 }
 
 export interface ClassifiedCodex429 {
+  /** Stronger than cooldown heuristics: no retry based on text or a far reset alone. */
+  explicitExhaustion: boolean
   outcome: PoolOutcome
   errorMsg: string
   quotaSnap: {
@@ -615,6 +622,7 @@ export function classifyCodex429Response(
   const rateLimitResetAt = parseResetAt(headers.get('x-ratelimit-reset'))
 
   const rawText = bodyBytes && bodyBytes.length > 0 ? bodyBytes.subarray(0, 65_536).toString('utf8') : ''
+  let explicitLimit = false
   let bodyType: string | null = null
   let bodyMessage: string | null = null
   let bodyResetsAt: Date | null = null
@@ -635,6 +643,8 @@ export function classifyCodex429Response(
         }
         candidates.push(parsed)
         for (const obj of candidates) {
+          if (obj.type === 'usage_limit_reached' || obj.code === 'usage_limit_reached' ||
+              obj.type === 'usage_limit_exceeded' || obj.code === 'usage_limit_exceeded') explicitLimit = true
           if (bodyType === null) {
             if (typeof obj.type === 'string' && obj.type.trim().length > 0) bodyType = obj.type.trim()
             else if (typeof obj.code === 'string' && obj.code.trim().length > 0) bodyType = obj.code.trim()
@@ -656,8 +666,8 @@ export function classifyCodex429Response(
     }
   }
 
-  const isUsageLimitBody =
-    bodyType === 'usage_limit_reached'
+  const isUsageLimitBody = explicitLimit
+    || bodyType === 'usage_limit_reached'
     || (bodyMessage !== null && /usage[\s_-]*limit/i.test(bodyMessage))
     || (rawText.length > 0 && /usage[\s_-]*limit/i.test(rawText.slice(0, 4096)))
 
@@ -709,6 +719,7 @@ export function classifyCodex429Response(
         ? 'http_429_codex_quota_100pct'
         : 'http_429_quota_reset_far'
     return {
+      explicitExhaustion: explicitLimit || codexHeaders.anyWindowExhausted,
       outcome: { kind: 'quota_exhausted', resetAt },
       errorMsg,
       quotaSnap: Object.keys(snap).length > 0 ? snap : null,
@@ -716,6 +727,7 @@ export function classifyCodex429Response(
   }
 
   return {
+    explicitExhaustion: false,
     outcome: { kind: 'rate_limited', retryAfterMs },
     errorMsg: 'http_429_rate_limited',
     quotaSnap: codexHeaders.snap,
@@ -733,7 +745,7 @@ async function handleOfficialCodex429(args: {
   triggerCodexDisableFanout?: (accountId: bigint) => void
   pgPool?: Pool
   relayLog: Logger
-}): Promise<{ name: string; value: string } | null> {
+}): Promise<{ name: string; value: string; replay?: boolean } | null> {
   const {
     accountId,
     hadContainerUpstreamAuth,
@@ -747,6 +759,8 @@ async function handleOfficialCodex429(args: {
     relayLog,
   } = args
 
+  // Only a server-sourced credential or exact match may authorize handoff.
+  let verified = !hadContainerUpstreamAuth
   // Anti-poisoning guard: compare container JWT chatgpt_account_id vs bound DB token.
   // If both are non-empty and differ, container is still using a stale token from a prior
   // account after rebind — never penalize the newly bound account.
@@ -761,6 +775,7 @@ async function handleOfficialCodex429(args: {
         boundToken = await readBoundAccountAccessToken(accountId)
         if (boundToken !== null && boundToken.length > 0) {
           boundChatGptId = extractChatGptAccountId(boundToken.toString('utf8'))
+          verified = boundToken.equals(Buffer.from(containerUpstreamAuth.trim().replace(/^bearer\s+/i, '').trim()))
         }
       } catch {
         /* best-effort identity check; never fail 429 passthrough */
@@ -787,7 +802,7 @@ async function handleOfficialCodex429(args: {
     })
     if (updated?.status === 'cooldown') {
       triggerCodexDisableFanout?.(accountId)
-      return { name: 'x-openclaude-codex-cooldown', value: '1' }
+      return { name: 'x-openclaude-codex-cooldown', value: '1', replay: verified && classified.explicitExhaustion }
     }
   } catch {
     /* best-effort health update; never fail 429 passthrough */
@@ -1149,6 +1164,7 @@ export function makeCodexRelayHandler(deps: CodexRelayDeps): CodexRelayHandler {
   const imageModelPolicy = deps.imageModelPolicy ?? parseImageModelPolicy(process.env, (msg) => log.warn(msg))
   const imageAttempts = new Map<string, number[]>()
   const modelsFallbackCache = new CodexModelsFallbackCache()
+  const handoffs = new CodexHandoffs()
   const modelsCacheHmacKey = randomBytes(32)
   const officialUpstreamUrl = new URL(CODEX_OFFICIAL_UPSTREAM_BASE_URL)
   const officialModelsPath = `${officialUpstreamUrl.pathname.replace(/\/+$/, '')}/models`
@@ -1387,6 +1403,8 @@ export function makeCodexRelayHandler(deps: CodexRelayDeps): CodexRelayHandler {
     let hadContainerUpstreamAuth = false
     let containerUpstreamAuth: string | null = null
     let fallbackAccessToken: Buffer | null = null
+    let handoffKey: string | undefined
+    let staleAuth = false
     if (routeReq.route === true) {
       try {
         routeContext = await resolveRoute({
@@ -1441,7 +1459,13 @@ export function makeCodexRelayHandler(deps: CodexRelayDeps): CodexRelayHandler {
       }
       mappedUrl = mapped as Exclude<typeof mapped, null | { error: unknown }>
 
-      const upstreamAuthRaw = req.headers[CODEX_UPSTREAM_AUTH_HEADER]
+      if (method === 'POST' && mappedSuffix === '/responses' && binding.accountGroupId != null &&
+          mappedUrl.upstreamHost === officialUpstreamUrl.host &&
+          mappedUrl.upstreamPath === officialUpstreamUrl.pathname + '/responses' && hasCodexTurnId(req)) {
+        handoffKey = handoffs.key(req, identity, binding.accountGroupId)
+        staleAuth = handoffs.matches(handoffKey, binding.codexAccountId)
+      }
+      const upstreamAuthRaw = staleAuth ? undefined : req.headers[CODEX_UPSTREAM_AUTH_HEADER]
       hadContainerUpstreamAuth =
         typeof upstreamAuthRaw === 'string' && upstreamAuthRaw.trim().length > 0
       containerUpstreamAuth = hadContainerUpstreamAuth ? (upstreamAuthRaw as string) : null
@@ -1477,7 +1501,7 @@ export function makeCodexRelayHandler(deps: CodexRelayDeps): CodexRelayHandler {
     req.once('aborted', abort)
     res.once('close', abort)
 
-    const relayLog = userLog.child({
+    const logForAccount = (egress: CodexRelayDispatcherInfo | null) => userLog.child({
       ...codexThreadFields(req.headers),
       codexAccountId: egress ? String(egress.accountId) : null,
       relayCredentialId: routeContext ? String(routeContext.credential.id) : null,
@@ -1486,6 +1510,7 @@ export function makeCodexRelayHandler(deps: CodexRelayDeps): CodexRelayHandler {
       upstreamPath: mappedUrl.upstreamPath,
     })
 
+    let relayLog = logForAccount(egress)
     const isAnnotatedImageRequest = method === 'POST' && mappedSuffix === '/images/annotated-edits'
     const isImageRequest = method === 'POST' && (
       mappedSuffix === '/images/generations'
@@ -1692,6 +1717,8 @@ export function makeCodexRelayHandler(deps: CodexRelayDeps): CodexRelayHandler {
 
     let upstreamStartedAt = 0
     const observeResponses = method === 'POST' && mappedSuffix === '/responses' && !needsBailianVisionCompat
+    const replayBody = handoffKey && deps.healthTracker && deps.triggerCodexDisableFanout
+      ? createCodexReplayBody(req) : undefined
     const observeModels = method === 'GET' && mappedSuffix === '/models'
     const observeRequest = observeResponses || observeModels
     // Personal route only, with bound account, trace and server-issued request id.
@@ -1726,7 +1753,7 @@ export function makeCodexRelayHandler(deps: CodexRelayDeps): CodexRelayHandler {
         body: method === 'GET' || method === 'HEAD'
           ? undefined
           : imageRequestBody ?? responsesRequestBody ?? (observeResponses
-            ? req.pipe(codexRequestTiming(observeTiming, () => performance.now(), relayReceivedAt)) as unknown as BodyInit
+            ? req.pipe(codexRequestTiming(observeTiming, () => performance.now(), relayReceivedAt, undefined, replayBody)) as unknown as BodyInit
             : req as unknown as BodyInit),
         dispatcher: egress?.dispatcher,
         duplex: 'half',
@@ -1743,14 +1770,21 @@ export function makeCodexRelayHandler(deps: CodexRelayDeps): CodexRelayHandler {
       }
       if (fallbackAccessToken !== null) {
         try {
-          init.headers = init.headers instanceof Headers ? init.headers : new Headers(init.headers as HeadersInit)
-          ;(init.headers as Headers).set('authorization', `Bearer ${fallbackAccessToken.toString('utf8')}`)
+          if (staleAuth) {
+            if (!projectReplacement(headers, fallbackAccessToken)) {
+              sendJsonError(res, 503, 'CODEX_ACCOUNT_TOKEN_UNAVAILABLE', 'codex account token unavailable', requestId)
+              return
+            }
+            res.setHeader(CODEX_REPLAYED_HEADER, '1')
+          } else {
+            headers.set('authorization', `Bearer ${fallbackAccessToken.toString('utf8')}`)
+          }
         } finally {
           zeroBuffer(fallbackAccessToken)
           fallbackAccessToken = null
         }
       }
-      const outgoingHeaders = init.headers instanceof Headers
+      let outgoingHeaders = init.headers instanceof Headers
         ? init.headers
         : new Headers(init.headers as HeadersInit)
       init.headers = outgoingHeaders
@@ -1872,6 +1906,60 @@ export function makeCodexRelayHandler(deps: CodexRelayDeps): CodexRelayHandler {
           upstream = await fetchUpstream()
         }
       }
+      let buffered429Body: Buffer | null = null
+      let extraCodexHeader: Awaited<ReturnType<typeof handleOfficialCodex429>> = null
+      if (egress && !routeContext && mappedSuffix === '/responses') {
+        // Only the refused HTTP call is repeated. No stream or tool can be replayed here.
+        for (let attempt = 0; upstream.status === 429; attempt++) {
+          const contentLen429 = Number(upstream.headers.get('content-length') ?? '0')
+          if (!Number.isFinite(contentLen429) || contentLen429 <= 1024 * 1024) {
+            try {
+              buffered429Body = await readBoundedResponseBody(upstream, 1024 * 1024)
+            } catch {
+              /* bounded 429 body read failed; continue with empty buffer */
+              buffered429Body = Buffer.alloc(0)
+            }
+          }
+          extraCodexHeader = await handleOfficialCodex429({
+            accountId: egress.accountId,
+            hadContainerUpstreamAuth,
+            containerUpstreamAuth,
+            headers: upstream.headers,
+            bodyBytes: buffered429Body,
+            readBoundAccountAccessToken,
+            healthTracker: deps.healthTracker,
+            triggerCodexDisableFanout: deps.triggerCodexDisableFanout,
+            pgPool: deps.pgPool,
+            relayLog,
+          })
+          if (attempt !== 0 || !extraCodexHeader?.replay || !handoffKey || binding.accountGroupId == null ||
+              !buffered429Body || res.headersSent || res.destroyed || controller.signal.aborted) break
+          const bytes = replayBody?.take()
+          if (!bytes) break
+          const next = await waitForCodexReplacement({
+            req, ctx, identity, group: binding.accountGroupId, from: egress.accountId, deps,
+            resolveDispatcher, readBoundAccountAccessToken, signal: controller.signal,
+          })
+          if (!next || res.headersSent || res.destroyed || controller.signal.aborted) break
+
+          relayLog.info('codex_quota_handoff', { nextAccountId: String(next.egress.accountId) })
+          handoffs.remember(handoffKey, next.egress.accountId)
+          egress = next.egress
+          relayLog = logForAccount(egress)
+          outgoingHeaders = next.headers
+          init.headers = outgoingHeaders
+          init.dispatcher = egress.dispatcher
+          init.body = bytes as unknown as BodyInit
+          hadContainerUpstreamAuth = false
+          containerUpstreamAuth = null
+          buffered429Body = null
+          extraCodexHeader = null
+          res.setHeader(CODEX_REPLAYED_HEADER, '1')
+          upstream = await fetchUpstream()
+          init.body = undefined
+        }
+      }
+      replayBody?.dispose()
       if (observeRequest) observeTiming({ stage: 'headers', elapsedMs: performance.now() - upstreamStartedAt,
         status: upstream.status,
         contentType: !upstream.headers.has('content-type') ? 'missing'
@@ -2042,8 +2130,6 @@ export function makeCodexRelayHandler(deps: CodexRelayDeps): CodexRelayHandler {
         res.end(responseBody)
         return
       }
-      let buffered429Body: Buffer | null = null
-      let extraCodexHeader: { name: string; value: string } | null = null
       if (officialAccountId !== null && isCodexResponsesEndpoint) {
         if (upstream.status >= 200 && upstream.status < 300) {
           if (deps.healthTracker) {
@@ -2055,28 +2141,6 @@ export function makeCodexRelayHandler(deps: CodexRelayDeps): CodexRelayHandler {
               void maybeUpdateAccountQuotaCodex(deps.pgPool, officialAccountId, qh.snap).catch(() => {})
             }
           }
-        } else if (upstream.status === 429) {
-          const contentLen429 = Number(upstream.headers.get('content-length') ?? '0')
-          if (!Number.isFinite(contentLen429) || contentLen429 <= 1024 * 1024) {
-            try {
-              buffered429Body = await readBoundedResponseBody(upstream, 1024 * 1024)
-            } catch {
-              /* bounded 429 body read failed; continue with empty buffer */
-              buffered429Body = Buffer.alloc(0)
-            }
-          }
-          extraCodexHeader = await handleOfficialCodex429({
-            accountId: officialAccountId,
-            hadContainerUpstreamAuth,
-            containerUpstreamAuth,
-            headers: upstream.headers,
-            bodyBytes: buffered429Body,
-            readBoundAccountAccessToken,
-            healthTracker: deps.healthTracker,
-            triggerCodexDisableFanout: deps.triggerCodexDisableFanout,
-            pgPool: deps.pgPool,
-            relayLog,
-          })
         } else if (upstream.status >= 500 && deps.healthTracker) {
           try {
             const updated = await deps.healthTracker.applyOutcome(officialAccountId, {
@@ -2231,6 +2295,7 @@ export function makeCodexRelayHandler(deps: CodexRelayDeps): CodexRelayHandler {
         sendJsonError(res, 502, 'CODEX_RELAY_UPSTREAM_FAILED', 'codex upstream request failed', requestId)
       }
     } finally {
+      replayBody?.dispose()
       detachBodyAbort?.()
       if (imageHeavySlot) activeImageHeavyWork--
       if (responsesRequestTempDir) await rm(responsesRequestTempDir, { recursive: true, force: true }).catch(() => {})
