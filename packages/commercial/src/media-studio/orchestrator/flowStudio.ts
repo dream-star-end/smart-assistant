@@ -20,11 +20,12 @@ const generate = z
   .object({
     requestId: uuid,
     targetShotId: uuid.optional(),
-    mode: z.enum(['t2i', 'i2i', 't2v', 'i2v', 'r2v']),
-    prompt: z.string().trim().min(1).max(FLOW_LIMITS.prompt_max_chars),
+    mode: z.enum(['t2i', 'i2i', 'layers', 'svg', 't2v', 'i2v', 'r2v']),
+    prompt: z.string().trim().max(FLOW_LIMITS.prompt_max_chars),
     model: z.string().min(1).max(64),
     aspect: z.enum(['16:9', '9:16', '1:1', '4:3', '3:4']),
     durationSec: z.number().int().positive().optional(),
+    embedSvg: z.boolean().optional(),
     sources: z.array(source).max(FLOW_LIMITS.max_source_images),
     maxCredits: z.number().int().nonnegative().safe(),
   })
@@ -39,7 +40,9 @@ export function parseStudioFlow(body: unknown) {
   const parsed = generate.safeParse(body)
   if (!parsed.success) throw invalid()
   const input = parsed.data
-  const { mode, aspect, sources, model, durationSec } = input
+  const { mode, aspect, sources, model, durationSec, prompt, embedSvg } = input
+  if (mode !== 'layers' && prompt.length === 0) throw invalid()
+  if (embedSvg !== undefined && mode !== 'svg') throw invalid()
   const video = mode === 'i2v' || mode === 'r2v' || mode === 't2v'
   const rule = FLOW_MODEL_CATALOG.find(
     (m) => m.id === model && m.kind === (video ? 'video' : 'image'),
@@ -56,14 +59,30 @@ export function parseStudioFlow(body: unknown) {
     // The installed bridge CLI has discrete Veo lengths; Omni limits interpolation.
     if (model === 'veo-lite' && ![4, 6, 8].includes(durationSec)) throw invalid()
     if (mode === 'i2v' && sources.length === 2 && durationSec > 10) throw invalid()
-  } else if (durationSec !== undefined || (model === 'imagen4' && sources.length > 3))
+  } else if (durationSec !== undefined) {
     throw invalid()
-  if ((mode === 't2v' || mode === 't2i') !== (sources.length === 0)) throw invalid()
-  if (
-    (mode === 'i2v' && sources.length > 2) ||
-    (mode === 'r2v' && model === 'veo-lite' && sources.length > 3)
-  )
-    throw invalid()
+  }
+  if (mode === 'layers') {
+    if (model !== 'nano3' || sources.length !== 1) throw invalid()
+  } else if (mode === 'svg') {
+    if (model !== 'nano3' || sources.length > FLOW_LIMITS.max_source_images) throw invalid()
+  } else if (mode === 'i2i') {
+    if (
+      sources.length === 0 ||
+      sources.length > (model === 'imagen4' ? 3 : FLOW_LIMITS.standard_max_source_images)
+    )
+      throw invalid()
+  } else if (mode === 't2i' || mode === 't2v') {
+    if (sources.length !== 0) throw invalid()
+  } else if (mode === 'i2v') {
+    if (sources.length === 0 || sources.length > 2) throw invalid()
+  } else if (mode === 'r2v') {
+    if (
+      sources.length === 0 ||
+      sources.length > (model === 'veo-lite' ? 3 : FLOW_LIMITS.standard_max_source_images)
+    )
+      throw invalid()
+  }
   return { input, providerId: video ? 'flow-video' : 'flow-image' }
 }
 
@@ -119,7 +138,14 @@ async function images(
     )
       throw invalid()
     return {
-      role: input.mode === 'i2v' ? (i === 0 ? 'first_frame' : 'last_frame') : 'reference',
+      role:
+        input.mode === 'i2v'
+          ? i === 0
+            ? 'first_frame'
+            : 'last_frame'
+          : input.mode === 'layers' || (input.mode === 'svg' && i === 0)
+            ? 'source'
+            : 'reference',
       blobSha: row.sha,
     }
   })
@@ -159,19 +185,23 @@ export async function queueStudioFlow(
   )
   if ((active.rowCount ?? 0) >= MAX_INFLIGHT_PER_PROJECT)
     throw new HttpError(409, 'STUDIO_FLOW_LIMIT', 'project queue full')
-  const { mode, aspect, model, prompt, durationSec } = input
+  const { mode, aspect, model, prompt, durationSec, embedSvg } = input
   const request: MediaRequest = {
     op:
       mode === 't2i'
         ? 'image.generate'
-        : mode === 'i2i'
+        : mode === 'i2i' || mode === 'layers'
           ? 'image.edit'
-          : mode === 't2v'
-            ? 'video.from_text'
-            : 'video.from_image',
+          : mode === 'svg'
+            ? input.sources.length > 0
+              ? 'image.edit'
+              : 'image.generate'
+            : mode === 't2v'
+              ? 'video.from_text'
+              : 'video.from_image',
     model,
     prompt,
-    flow: { mode, aspect },
+    flow: { mode, aspect, ...(embedSvg !== undefined ? { embedSvg } : {}) },
     inputs: await images(c, uid, projectId, input),
     ...(durationSec !== undefined ? { durationSec } : {}),
   }
@@ -188,6 +218,9 @@ export async function queueStudioFlow(
   if (selected.provider.estimateMaxCost(request) > BigInt(input.maxCredits))
     throw new HttpError(409, 'STUDIO_FLOW_PRICE_CHANGED', 'quote exceeds the confirmed credits')
   const assetId = randomUUID()
+  const assetName =
+    Array.from(prompt).slice(0, 80).join('') ||
+    (mode === 'layers' ? 'RGBA 图层拆解' : mode === 'svg' ? '分层 SVG 导出' : 'Google Flow')
   await c.query(
     `INSERT INTO studio_assets(id,project_id,user_id,kind,name,meta)
       VALUES($1,$2,$3,'reference',$4,$5::jsonb)`,
@@ -195,7 +228,7 @@ export async function queueStudioFlow(
       assetId,
       projectId,
       uid,
-      Array.from(prompt).slice(0, 80).join(''),
+      assetName,
       JSON.stringify({ source: 'google_flow', flow: input }),
     ],
   )
@@ -245,7 +278,8 @@ export async function applyStudioFlow(
     `SELECT t.id::text AS id,t.blob_sha,(t.provider='flow-video') AS video
        FROM studio_assets a JOIN studio_takes t ON t.owner_id=a.id AND t.project_id=a.project_id
       WHERE a.id=$1 AND a.user_id=$2 AND a.project_id=$3 AND a.kind='reference'
-        AND a.meta->>'source'='google_flow' AND t.owner_kind='bible'
+        AND a.meta->>'source'='google_flow' AND COALESCE(a.meta->>'mime', '') <> 'image/svg+xml'
+        AND t.owner_kind='bible'
         AND t.provider IN ('flow-video','flow-image') AND t.status='succeeded'
         AND a.blob_sha=t.blob_sha ORDER BY t.version DESC LIMIT 1`,
     [assetId, uid, projectId],

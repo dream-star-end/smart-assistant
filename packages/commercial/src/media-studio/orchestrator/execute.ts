@@ -364,6 +364,14 @@ async function adopt(
   out: MediaResult,
   /** A2-1b-1: QA judges this take first; runQa adopts it if it passes. */
   gated = false,
+  storedOutputs: Array<{
+    idx: number
+    sha: string
+    mime: string
+    bytes: number
+    name?: string
+    layerIndex?: number
+  }> = [],
 ): Promise<void> {
   const voiceId = typeof out.meta?.voiceId === 'string' ? out.meta.voiceId : null
   if (g.ownerKind === 'bible' && voiceId) {
@@ -378,10 +386,18 @@ async function adopt(
     })
   } else if (g.ownerKind === 'bible' && g.request.flow) {
     // An explicit Flow experiment is a reference, never a cast/scene lock or an auto-pick.
+    const includeOutputs =
+      storedOutputs.length > 1 ||
+      g.request.flow.mode === 'layers' ||
+      g.request.flow.mode === 'svg'
+    const patchMeta = {
+      mime: out.outputs[0]?.mime,
+      ...(includeOutputs ? { outputs: storedOutputs } : {}),
+    }
     await c.query(
-      `UPDATE studio_assets SET blob_sha = $2, meta = meta || jsonb_build_object('mime', $4::text)
+      `UPDATE studio_assets SET blob_sha = $2, meta = meta || $4::jsonb
         WHERE id = $1 AND project_id = $3 AND kind = 'reference' AND meta->>'source' = 'google_flow'`,
-      [g.ownerId, sha, projectId, out.outputs[0]?.mime],
+      [g.ownerId, sha, projectId, JSON.stringify(patchMeta)],
     )
   } else if (g.ownerKind === 'bible') {
     if (gated) return
@@ -557,15 +573,33 @@ async function runGen(deps: ExecuteDeps, task: StudioTask, signal: AbortSignal):
   }
   // Blob first (outside the lease transaction): a lost lease leaves an orphan ref the GC reclaims.
   // A new voice may come without preview audio; its voice id alone is the result then.
-  const stored = out
-    ? await deps.blobs.put({
-        userId,
-        mime: out.mime,
-        maxBytes: out.bytes.length,
-        source: out.bytes,
-        ref: { kind: 'take', id: g.takeId },
-      })
-    : null
+  const storedOutputs: Array<{
+    idx: number
+    sha: string
+    mime: string
+    bytes: number
+    name?: string
+    layerIndex?: number
+  }> = []
+  for (let i = 0; i < result.outputs.length; i++) {
+    const item = result.outputs[i]!
+    const put = await deps.blobs.put({
+      userId,
+      mime: item.mime,
+      maxBytes: item.bytes.length,
+      source: item.bytes,
+      ref: { kind: 'take', id: g.takeId },
+    })
+    storedOutputs.push({
+      idx: i,
+      sha: put.sha,
+      mime: put.mime,
+      bytes: put.bytes,
+      ...(item.name ? { name: item.name } : {}),
+      ...(item.layerIndex !== undefined ? { layerIndex: item.layerIndex } : {}),
+    })
+  }
+  const stored = storedOutputs[0] ?? null
   // A2-1b-1: which takes QA judges before use; a gateable take QA does not judge says so.
   const gates = qaGates(deps)
   const gateable =
@@ -600,7 +634,7 @@ async function runGen(deps: ExecuteDeps, task: StudioTask, signal: AbortSignal):
           : null,
       ],
     )
-    await adopt(c, task.projectId, g, g.takeId, stored?.sha ?? null, result, gated)
+    await adopt(c, task.projectId, g, g.takeId, stored?.sha ?? null, result, gated, storedOutputs)
     await bookTaskCharge(c, task, result.costCredits, { release: true })
     await appendStudioEvent(c, task.projectId, 'take.succeeded', {
       ownerKind: g.ownerKind,

@@ -33,8 +33,10 @@ import {
   isTerminalStatus,
   isVeoModel,
   maxSourcesFor,
+  modeAllowsSources,
   modeMetaOf,
   modeNeedsSources,
+  modePromptOptional,
   modelSupportsMode,
   pickDefaultModel,
   projectBlockReason,
@@ -158,6 +160,7 @@ function FlowComposerInner(props: StudioFlowComposerProps & { epoch: number }) {
     () => typeof seed?.draft.durationSec === 'number',
   )
   const [prompt, setPrompt] = useState<string>(() => seed?.draft.prompt ?? '')
+  const [embedSvg, setEmbedSvg] = useState<boolean>(() => seed?.draft.embedSvg ?? true)
   const [sources, setSources] = useState<FlowDraft['sources']>(() =>
     seed?.draft.sources ? cloneSources(seed.draft.sources) : [],
   )
@@ -238,9 +241,10 @@ function FlowComposerInner(props: StudioFlowComposerProps & { epoch: number }) {
       }
     }
     if (typeof d.prompt === 'string') setPrompt(d.prompt)
+    if (typeof d.embedSvg === 'boolean') setEmbedSvg(d.embedSvg)
     if (Array.isArray(d.sources)) setSources(cloneSources(d.sources))
     if ('targetShotId' in d) setBoundShotId(d.targetShotId)
-    if (!modeNeedsSources(nextMode)) setSourcesBusy(false)
+    if (!modeAllowsSources(nextMode)) setSourcesBusy(false)
     setError(null)
     setRetryState(null)
     // Intentionally keyed on seed identity/seq so user edits are never clobbered on polls.
@@ -273,10 +277,12 @@ function FlowComposerInner(props: StudioFlowComposerProps & { epoch: number }) {
   )
 
   const needsSources = modeNeedsSources(mode)
-  const effectiveSources = useMemo(() => (needsSources ? sources : []), [needsSources, sources])
+  const allowsSources = modeAllowsSources(mode)
+  const promptOptional = modePromptOptional(mode)
+  const effectiveSources = useMemo(() => (allowsSources ? sources : []), [allowsSources, sources])
   const maxSources = maxSourcesFor(mode, selectedModel?.id ?? '')
   const sourcesTooFew = needsSources && effectiveSources.length < 1
-  const sourcesTooMany = needsSources && effectiveSources.length > maxSources
+  const sourcesTooMany = allowsSources && effectiveSources.length > maxSources
 
   const promptTrimmed = prompt.trim()
   const promptTooLong = promptTrimmed.length > FLOW_PROMPT_MAX
@@ -307,6 +313,7 @@ function FlowComposerInner(props: StudioFlowComposerProps & { epoch: number }) {
         aspect,
         model: selectedModel?.id ?? '',
         durationSec: effectiveDuration ?? null,
+        embedSvg: mode === 'svg' ? embedSvg : null,
         sources: effectiveSources,
         targetShotId: boundShotId ?? null,
         maxCredits,
@@ -317,6 +324,7 @@ function FlowComposerInner(props: StudioFlowComposerProps & { epoch: number }) {
       aspect,
       selectedModel?.id,
       effectiveDuration,
+      embedSvg,
       effectiveSources,
       boundShotId,
       maxCredits,
@@ -331,7 +339,7 @@ function FlowComposerInner(props: StudioFlowComposerProps & { epoch: number }) {
     Boolean(selectedModel) &&
     maxCredits !== null &&
     !overBudget &&
-    promptTrimmed.length >= 1 &&
+    (promptOptional || promptTrimmed.length >= 1) &&
     !promptTooLong &&
     !sourcesTooFew &&
     !sourcesTooMany &&
@@ -361,7 +369,7 @@ function FlowComposerInner(props: StudioFlowComposerProps & { epoch: number }) {
         durationTouched ? clampInt(prev, nextSpec.min, nextSpec.max) : nextSpec.defaultSec,
       )
     }
-    if (!modeNeedsSources(nextMode)) setSourcesBusy(false)
+    if (!modeAllowsSources(nextMode)) setSourcesBusy(false)
     clearFeedback()
   }
 
@@ -419,6 +427,7 @@ function FlowComposerInner(props: StudioFlowComposerProps & { epoch: number }) {
           aspect,
           model: selectedModel.id,
           ...(effectiveDuration !== undefined ? { durationSec: effectiveDuration } : {}),
+          ...(mode === 'svg' ? { embedSvg } : {}),
           sources: cloneSources(effectiveSources),
           ...(boundShotId ? { targetShotId: boundShotId } : {}),
           requestId: newRequestId(),
@@ -451,13 +460,24 @@ function FlowComposerInner(props: StudioFlowComposerProps & { epoch: number }) {
   }
 
   const controlsLocked = submitting || Boolean(projectBlock)
-  const sourcesTitle = mode === 'i2v' ? '首尾帧图片' : '参考图片'
+  const sourcesTitle =
+    mode === 'i2v'
+      ? '首尾帧图片'
+      : mode === 'layers'
+        ? '待拆解图片'
+        : mode === 'svg'
+          ? '底图与参考图（可选）'
+          : '参考图片'
   const sourcesSubtitle =
     mode === 'i2v'
       ? `首帧必填，尾帧可选（已选 ${effectiveSources.length} / ${maxSources}）`
-      : mode === 'r2v' && isVeoModel(selectedModel?.id ?? '')
-        ? `已选 ${effectiveSources.length} / ${maxSources} 张（Veo 最多 3 张）`
-        : `已选 ${effectiveSources.length} / ${maxSources} 张（至少 1 张）`
+      : mode === 'layers'
+        ? `需选 1 张图片（已选 ${effectiveSources.length} / ${maxSources}）`
+        : mode === 'svg'
+          ? `已选 ${effectiveSources.length} / ${maxSources} 张（可留空，第 1 张为底图）`
+          : mode === 'r2v' && isVeoModel(selectedModel?.id ?? '')
+            ? `已选 ${effectiveSources.length} / ${maxSources} 张（Veo 最多 3 张）`
+            : `已选 ${effectiveSources.length} / ${maxSources} 张（至少 1 张）`
 
   const submitLabel = submitting
     ? '正在提交…'
@@ -465,9 +485,13 @@ function FlowComposerInner(props: StudioFlowComposerProps & { epoch: number }) {
       ? '等待素材处理…'
       : hasMatchingRetry
         ? '重试生成'
-        : kind === 'image'
-          ? '生成图片'
-          : '生成视频'
+        : mode === 'layers'
+          ? '拆解 RGBA 图层'
+          : mode === 'svg'
+            ? '导出分层 SVG'
+            : kind === 'image'
+              ? '生成图片'
+              : '生成视频'
 
   return (
     <div className="sfc-root" data-testid="studio-flow-composer">
@@ -504,7 +528,7 @@ function FlowComposerInner(props: StudioFlowComposerProps & { epoch: number }) {
       <div className="sfc-section">
         <div className="sfc-section-head">
           <label className="sfc-label" htmlFor={promptId}>
-            提示词
+            {mode === 'layers' ? '拆层说明（可选）' : '提示词'}
           </label>
           <span className="sfc-hint tnum" data-tone={promptTooLong ? 'danger' : undefined}>
             {promptTrimmed.length} / {FLOW_PROMPT_MAX}
@@ -551,7 +575,7 @@ function FlowComposerInner(props: StudioFlowComposerProps & { epoch: number }) {
         </div>
       </div>
 
-      {needsSources && (
+      {allowsSources && (
         <div className="sfc-section">
           <div className="sfc-section-head">
             <span className="sfc-label">{sourcesTitle}</span>
@@ -574,7 +598,9 @@ function FlowComposerInner(props: StudioFlowComposerProps & { epoch: number }) {
               <p className="sfc-policy-note">
                 {mode === 'i2v'
                   ? '请先选择或上传首帧图片（尾帧可选）。'
-                  : '请至少选择 1 张参考图。'}
+                  : mode === 'layers'
+                    ? '请先选择或上传 1 张待拆解图片。'
+                    : '请至少选择 1 张参考图。'}
               </p>
             )}
             {sourcesTooMany && (
@@ -593,6 +619,27 @@ function FlowComposerInner(props: StudioFlowComposerProps & { epoch: number }) {
               </div>
             )}
           </div>
+        </div>
+      )}
+
+      {mode === 'svg' && (
+        <div className="sfc-section">
+          <label
+            className="sfc-sources-wrap"
+            style={{ flexDirection: 'row', alignItems: 'center', fontSize: 'var(--text-meta)', cursor: 'pointer' }}
+          >
+            <input
+              type="checkbox"
+              style={{ width: 15, height: 15, accentColor: 'var(--sw-key)', flex: 'none' }}
+              checked={embedSvg}
+              disabled={controlsLocked}
+              onChange={(e) => {
+                setEmbedSvg(e.target.checked)
+                clearFeedback()
+              }}
+            />
+            <span>内嵌图层到单个 SVG（推荐，离线打开也能显示全部透明图层）</span>
+          </label>
         </div>
       )}
 

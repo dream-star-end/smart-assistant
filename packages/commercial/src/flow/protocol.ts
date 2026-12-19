@@ -11,8 +11,36 @@ import { createHash } from 'node:crypto'
 import { z } from 'zod'
 
 import { sniffMime } from '../muse/protocol.js'
+import { isSvgBuffer } from './svgSanitize.js'
 
 export { sniffMime }
+
+/** Sniff Flow output media MIME including sanitized layered SVG (`image/svg+xml`). */
+export function sniffFlowMime(head: Buffer): string | null {
+  const binary = sniffMime(head)
+  if (binary) return binary
+  if (isSvgBuffer(head)) return 'image/svg+xml'
+  return null
+}
+
+export function flowMimeExt(mime: string): string {
+  switch (mime) {
+    case 'image/jpeg':
+      return 'jpg'
+    case 'image/png':
+      return 'png'
+    case 'image/webp':
+      return 'webp'
+    case 'image/svg+xml':
+      return 'svg'
+    case 'video/mp4':
+      return 'mp4'
+    case 'video/webm':
+      return 'webm'
+    default:
+      return mime.split('/')[1] || 'bin'
+  }
+}
 
 export const FLOW_BRIDGE_PREFIX = '/api/flow-bridge/'
 export const FLOW_BRIDGE_API = '/api/flow-bridge/v1'
@@ -27,11 +55,12 @@ export const FLOW_DEFAULT_MAX_VIDEO_FLOW_CREDITS = 60
 
 export const FLOW_LIMITS = {
   prompt_max_chars: 4_000,
-  max_source_images: 7,
+  max_source_images: 14,
+  standard_max_source_images: 7,
   source_max_bytes: 10 * 1024 * 1024,
   chunk_max_bytes: 4 * 1024 * 1024,
   result_max_bytes: 120 * 1024 * 1024,
-  max_result_files: 4,
+  max_result_files: 24,
   poll_hold_sec: 15,
   heartbeat_sec: 15,
   default_timeout_sec: 420,
@@ -39,11 +68,16 @@ export const FLOW_LIMITS = {
 } as const
 
 export type FlowKind = 'image' | 'video'
-export type FlowMode = 't2i' | 'i2i' | 't2v' | 'i2v' | 'r2v'
+export type FlowMode = 't2i' | 'i2i' | 'layers' | 'svg' | 't2v' | 'i2v' | 'r2v'
+export type FlowSourceRole = 'initial_frame' | 'end_frame' | 'ref' | 'base'
 export type FlowJobStatus = 'queued' | 'dispatched' | 'running' | 'succeeded' | 'failed' | 'cancelled'
 export type FlowImageModel = 'nano3' | 'nano-pro' | 'nano2' | 'imagen4'
 export type FlowVideoModel = 'omni-1.2-flash' | 'veo-lite'
 export type FlowAspect = '16:9' | '9:16' | '1:1' | '4:3' | '3:4'
+
+export function isDirectFlowCliMode(mode: FlowMode): boolean {
+  return mode === 'layers' || mode === 'svg'
+}
 
 export const FLOW_IMAGE_MODELS: ReadonlySet<string> = new Set<FlowImageModel>([
   'nano3',
@@ -223,7 +257,7 @@ export interface FlowSourceInput {
   bytes: Buffer
   mime: string
   sha256: string
-  role?: 'initial_frame' | 'end_frame' | 'ref'
+  role?: FlowSourceRole
 }
 
 export interface FlowSubmission {
@@ -233,6 +267,7 @@ export interface FlowSubmission {
   prompt: string
   aspect: FlowAspect
   durationSec: number | null
+  embedSvg?: boolean
   sources: FlowSourceInput[]
   timeoutSec: number
   sessionKey?: string
@@ -240,16 +275,17 @@ export interface FlowSubmission {
 
 const sourceItemSchema = z.object({
   base64: z.string().min(1),
-  role: z.enum(['initial_frame', 'end_frame', 'ref']).optional(),
+  role: z.enum(['initial_frame', 'end_frame', 'ref', 'base']).optional(),
 })
 
 const submitSchema = z.object({
   kind: z.enum(['image', 'video']),
-  prompt: z.string().trim().min(1).max(FLOW_LIMITS.prompt_max_chars),
+  prompt: z.string().trim().max(FLOW_LIMITS.prompt_max_chars).optional(),
   model: z.string().trim().max(64).optional(),
-  mode: z.enum(['t2i', 'i2i', 't2v', 'i2v', 'r2v']).optional(),
+  mode: z.enum(['t2i', 'i2i', 'layers', 'svg', 't2v', 'i2v', 'r2v']).optional(),
   aspect: z.enum(['16:9', '9:16', '1:1', '4:3', '3:4']).optional(),
   duration_sec: z.number().int().min(3).max(15).optional(),
+  embed_svg: z.boolean().optional(),
   timeout_sec: z.number().int().min(30).max(FLOW_LIMITS.max_timeout_sec).optional(),
   sources: z.array(sourceItemSchema).max(FLOW_LIMITS.max_source_images).optional(),
   session_key: z.string().trim().max(256).optional(),
@@ -318,7 +354,7 @@ export function parseFlowSubmission(raw: unknown): FlowSubmission {
 
   let mode: FlowMode
   if (d.mode) {
-    if (kind === 'image' && d.mode !== 't2i' && d.mode !== 'i2i') {
+    if (kind === 'image' && d.mode !== 't2i' && d.mode !== 'i2i' && d.mode !== 'layers' && d.mode !== 'svg') {
       throw new FlowError(400, 'FLOW_INVALID_REQUEST', `mode '${d.mode}' invalid for image`)
     }
     if (kind === 'video' && d.mode !== 't2v' && d.mode !== 'i2v' && d.mode !== 'r2v') {
@@ -333,6 +369,42 @@ export function parseFlowSubmission(raw: unknown): FlowSubmission {
     mode = 'r2v'
   } else {
     mode = 'i2v'
+  }
+
+  const prompt = d.prompt ?? ''
+  if (mode !== 'layers' && prompt.length === 0) {
+    throw new FlowError(400, 'FLOW_INVALID_REQUEST', `mode '${mode}' requires a non-empty prompt`)
+  }
+
+  if ((mode === 'layers' || mode === 'svg') && model !== 'nano3') {
+    throw new FlowError(
+      400,
+      'FLOW_INVALID_REQUEST',
+      `mode '${mode}' requires model 'nano3' (got '${model}')`,
+    )
+  }
+
+  if (mode === 'layers' && sources.length !== 1) {
+    throw new FlowError(400, 'FLOW_INVALID_REQUEST', "mode 'layers' requires exactly 1 source image")
+  }
+  if (mode === 'svg') {
+    const baseCount = sources.filter((s) => s.role === 'base').length
+    if (baseCount > 1) {
+      throw new FlowError(400, 'FLOW_INVALID_REQUEST', "mode 'svg' accepts at most 1 base source image")
+    }
+    if (sources.length > FLOW_LIMITS.max_source_images) {
+      throw new FlowError(
+        400,
+        'FLOW_INVALID_REQUEST',
+        `mode 'svg' accepts at most ${FLOW_LIMITS.max_source_images} combined source images`,
+      )
+    }
+  } else if (sources.length > FLOW_LIMITS.standard_max_source_images) {
+    throw new FlowError(
+      400,
+      'FLOW_INVALID_REQUEST',
+      `mode '${mode}' accepts at most ${FLOW_LIMITS.standard_max_source_images} source images`,
+    )
   }
 
   if ((mode === 'i2i' || mode === 'i2v' || mode === 'r2v') && sources.length === 0) {
@@ -361,9 +433,10 @@ export function parseFlowSubmission(raw: unknown): FlowSubmission {
     kind,
     mode,
     model,
-    prompt: d.prompt,
+    prompt,
     aspect,
     durationSec,
+    ...(mode === 'svg' ? { embedSvg: d.embed_svg ?? true } : {}),
     sources,
     timeoutSec: d.timeout_sec ?? FLOW_LIMITS.default_timeout_sec,
     sessionKey: d.session_key,

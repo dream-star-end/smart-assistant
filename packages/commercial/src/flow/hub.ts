@@ -21,12 +21,16 @@ import {
   type FlowKind,
   FLOW_LIMITS,
   type FlowMode,
+  type FlowSourceRole,
   type FlowSubmission,
+  flowMimeExt,
+  isDirectFlowCliMode,
   sha256Hex,
-  sniffMime,
+  sniffFlowMime,
 } from './protocol.js'
 import { POOL_VERSION, type FlowServicePool, type Slot } from './servicePool.js'
 import type { FlowFileRecord, FlowStore } from './store.js'
+import { validateSanitizedSvg } from './svgSanitize.js'
 
 const SESSION_STALE_MS = 60_000
 const DISPATCH_ACK_TIMEOUT_MS = 35_000
@@ -41,7 +45,7 @@ export interface FlowWireSourceRef {
   mime: string
   bytes: number
   sha256: string
-  role?: 'initial_frame' | 'end_frame' | 'ref'
+  role?: FlowSourceRole
 }
 
 export interface FlowWireJob {
@@ -56,6 +60,7 @@ export interface FlowWireJob {
   prompt: string
   aspect: FlowAspect
   duration_sec: number | null
+  embed_svg?: boolean
   max_flow_credits: number
   timeout_sec: number
   source_refs: FlowWireSourceRef[]
@@ -73,7 +78,14 @@ export interface FlowJobView {
   queue_depth: number
   error_code: string | null
   upstream_error_code: string | null
-  files: Array<{ idx: number; mime: string; bytes: number; sha256: string }>
+  files: Array<{
+    idx: number
+    mime: string
+    bytes: number
+    sha256: string
+    name?: string
+    layer_index?: number
+  }>
   flow_media_ids: string[]
   flow_project_id: string | null
   flow_credits: number | null
@@ -90,7 +102,15 @@ export interface FlowResultBody {
   flow_credits?: number | null
   flow_media_ids?: string[]
   flow_project_id?: string | null
-  files?: Array<{ idx: number; mime: string; bytes: number; sha256: string; chunks: number }>
+  files?: Array<{
+    idx: number
+    mime: string
+    bytes: number
+    sha256: string
+    chunks: number
+    name?: string
+    layer_index?: number
+  }>
 }
 
 export interface FlowOwnerApproval {
@@ -366,13 +386,17 @@ export class FlowBridgeHub {
     return false
   }
 
-  bridgeOnline(): boolean {
-    if (this.pool?.managed) return this.pool.online && this.poolWorkerOnline()
+  private hasAnyActiveSession(): boolean {
     const now = Date.now()
     for (const s of this.sessions.values()) {
       if (now - s.lastSeenAt <= SESSION_STALE_MS) return true
     }
     return false
+  }
+
+  bridgeOnline(): boolean {
+    if (this.pool?.managed) return this.pool.online && this.poolWorkerOnline()
+    return this.hasAnyActiveSession()
   }
 
   activeJobCount(): number {
@@ -487,15 +511,18 @@ export class FlowBridgeHub {
       const id = this.queue[i]!
       const pending = this.jobs.get(id)
       if (pending?.status === 'queued') {
-        if (this.pool?.managed) pending.pooled = true
-        if (pending.pooled) {
-          const slot = sess.bridgeVersion === POOL_VERSION ? this.pool?.pick(this.occupiedSlots()) : undefined
-          if (!slot) { i++; continue }
-          pending.slot = slot
-        } else if (this.usesStudioBrowser(pending.userId) &&
-                   !['1.1-studio', POOL_VERSION].includes(sess.bridgeVersion)) {
-          i++
-          continue
+        const directCli = isDirectFlowCliMode(pending.spec.mode)
+        if (!directCli) {
+          if (this.pool?.managed) pending.pooled = true
+          if (pending.pooled) {
+            const slot = sess.bridgeVersion === POOL_VERSION ? this.pool?.pick(this.occupiedSlots()) : undefined
+            if (!slot) { i++; continue }
+            pending.slot = slot
+          } else if (this.usesStudioBrowser(pending.userId) &&
+                     !['1.1-studio', POOL_VERSION].includes(sess.bridgeVersion)) {
+            i++
+            continue
+          }
         }
       }
       this.queue.splice(i, 1)
@@ -521,17 +548,21 @@ export class FlowBridgeHub {
   }
 
   private toWireJob(job: LiveJob, nonce: string): FlowWireJob {
+    const directCli = isDirectFlowCliMode(job.spec.mode)
     return {
       job_id: job.id,
       job_nonce: nonce,
-      ...(job.slot || this.usesStudioBrowser(job.userId) ? { studio_browser: true as const } : {}),
-      ...(job.slot ? { pool_slot: job.slot } : {}),
+      ...(!directCli && (job.slot || this.usesStudioBrowser(job.userId))
+        ? { studio_browser: true as const }
+        : {}),
+      ...(!directCli && job.slot ? { pool_slot: job.slot } : {}),
       kind: job.spec.kind,
       mode: job.spec.mode,
       model: job.spec.model,
       prompt: job.spec.prompt,
       aspect: job.spec.aspect,
       duration_sec: job.spec.durationSec,
+      ...(job.spec.mode === 'svg' ? { embed_svg: job.spec.embedSvg ?? true } : {}),
       max_flow_credits:
         job.spec.kind === 'video'
           ? Math.min(this.billing.pricing.maxVideoFlowCredits, Math.max(1, job.estimatedFlowCredits))
@@ -779,7 +810,7 @@ export class FlowBridgeHub {
         if (full.length !== spec.bytes || sha256Hex(full) !== spec.sha256.toLowerCase()) {
           throw new FlowError(400, 'FLOW_RESULT_CORRUPT', `file ${spec.idx} checksum mismatch`)
         }
-        const detectedMime = sniffMime(full)
+        const detectedMime = sniffFlowMime(full)
         if (!detectedMime) {
           throw new FlowError(400, 'FLOW_RESULT_CORRUPT', `file ${spec.idx} unrecognized media format`)
         }
@@ -789,7 +820,16 @@ export class FlowBridgeHub {
         if (job.spec.kind === 'video' && !detectedMime.startsWith('video/')) {
           throw new FlowError(400, 'FLOW_RESULT_CORRUPT', `expected video, got ${detectedMime}`)
         }
-        const ext = detectedMime.split('/')[1] === 'jpeg' ? 'jpg' : detectedMime.split('/')[1]
+        if (detectedMime === 'image/svg+xml') {
+          if (job.spec.kind !== 'image' || job.spec.mode !== 'svg') {
+            throw new FlowError(400, 'FLOW_RESULT_CORRUPT', 'SVG output is only allowed for svg mode')
+          }
+          const check = validateSanitizedSvg(full)
+          if (!check.ok) {
+            throw new FlowError(400, 'FLOW_RESULT_CORRUPT', `unsafe SVG output: ${check.reason}`)
+          }
+        }
+        const ext = flowMimeExt(detectedMime)
         const tmpPath = join(jobDir, `file_${spec.idx}.${ext}.tmp`)
         const finalPath = join(jobDir, `file_${spec.idx}.${ext}`)
         const fh = await open(tmpPath, 'w', 0o600)
@@ -801,7 +841,30 @@ export class FlowBridgeHub {
         }
         await rename(tmpPath, finalPath)
         writtenPaths.push(finalPath)
-        records.push({ mime: detectedMime, bytes: full.length, sha256: spec.sha256.toLowerCase() })
+        const cleanName =
+          typeof spec.name === 'string'
+            ? spec.name
+                .replace(/\\/g, '/')
+                .split('/')
+                .pop()
+                ?.replace(/[^A-Za-z0-9._-]+/g, '_')
+                .replace(/^[._]+|[._]+$/g, '')
+                .slice(0, 128) || undefined
+            : undefined
+        const cleanLayerIdx =
+          typeof spec.layer_index === 'number' &&
+          Number.isInteger(spec.layer_index) &&
+          spec.layer_index >= 0 &&
+          spec.layer_index < FLOW_LIMITS.max_result_files
+            ? spec.layer_index
+            : undefined
+        records.push({
+          mime: detectedMime,
+          bytes: full.length,
+          sha256: spec.sha256.toLowerCase(),
+          ...(cleanName ? { name: cleanName } : {}),
+          ...(cleanLayerIdx !== undefined ? { layer_index: cleanLayerIdx } : {}),
+        })
       }
     } catch (err) {
       await rm(jobDir, { recursive: true, force: true }).catch((rmErr) => {
@@ -821,6 +884,7 @@ export class FlowBridgeHub {
       jobId: job.id,
       userId: job.userId,
       kind: job.spec.kind,
+      mode: job.spec.mode,
       model: job.spec.model,
       durationSec: job.spec.durationSec,
       reportedFlowCredits: body.flow_credits ?? null,
@@ -858,11 +922,12 @@ export class FlowBridgeHub {
     if (!this.isAllowed(userId)) {
       throw new FlowError(403, 'FLOW_NOT_ENABLED', 'Google Flow is not enabled for this account')
     }
-    const pooled = this.pool?.managed === true
+    const directCli = isDirectFlowCliMode(spec.mode)
+    const pooled = !directCli && this.pool?.managed === true
     if (pooled && !this.bridgeOnline()) {
       throw new FlowError(503, 'FLOW_POOL_UNAVAILABLE', 'Google Flow 暂不可用，请联系管理员')
     }
-    if (!this.bridgeOnline()) {
+    if (directCli ? !this.hasAnyActiveSession() : !this.bridgeOnline()) {
       throw new FlowError(503, 'FLOW_BRIDGE_OFFLINE', 'Google Flow bridge is offline', true)
     }
 
@@ -874,7 +939,7 @@ export class FlowBridgeHub {
       if (fromDb) return fromDb.id
     }
 
-    if (!pooled && this.usesStudioBrowser(userId) && !this.studioBrowserOnline(userId)) {
+    if (!directCli && !pooled && this.usesStudioBrowser(userId) && !this.studioBrowserOnline(userId)) {
       throw new FlowError(503, 'FLOW_STUDIO_BROWSER_OFFLINE', 'Studio browser worker is offline')
     }
     const quote = this.billing.quote({
@@ -1047,7 +1112,7 @@ export class FlowBridgeHub {
     const fromDb = await this.store.findJob(userId, jobId)
     if (!fromDb || fromDb.status !== 'succeeded' || !fromDb.files?.[idx]) return null
     const file = fromDb.files[idx]
-    const ext = file.mime.split('/')[1] === 'jpeg' ? 'jpg' : file.mime.split('/')[1]
+    const ext = flowMimeExt(file.mime)
     const filePath = join(this.stateRoot, 'files', jobId, `file_${idx}.${ext}`)
     try {
       await stat(filePath)

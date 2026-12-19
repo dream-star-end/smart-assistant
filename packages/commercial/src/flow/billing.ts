@@ -31,6 +31,7 @@ export interface FlowSettleInput {
   jobId: string
   userId: string
   kind: FlowKind
+  mode?: import('./protocol.js').FlowMode
   model: string
   durationSec: number | null
   reportedFlowCredits: number | null
@@ -107,6 +108,7 @@ export function createFlowBilling(
         const snapshot = {
           provider: 'google-flow',
           kind: input.kind,
+          ...(input.mode ? { mode: input.mode } : {}),
           model: input.model,
           duration_sec: input.durationSec,
           flow_credits: flowCredits,

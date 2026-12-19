@@ -26,6 +26,8 @@ Always call the platform CLI `oc-flow`. Container identity, credits billing, que
 | Check whether Flow & bridge are online and view models/pricing | `oc-flow status` |
 | Text-to-image (Nano Banana 3 default, 10 credits) | `oc-flow image "<prompt>" --aspect 16:9` |
 | High-detail image / image editing (`i2i`) | `oc-flow image "<edit instructions>" --model nano-pro --image source.png` |
+| Decompose an image into RGBA transparent layers (Nano Banana 3, 10 credits) | `oc-flow layers source.png [--prompt "Split into background, subject"] [--out-dir DIR]` |
+| Generate / export structured layered SVG + companion RGBA PNGs (Nano Banana 3, 10 credits) | `oc-flow svg "<prompt>" [--image base.png] [--ref ref.png] [--aspect 3:4] [--embed\|--no-embed]` |
 | Text-to-video, controllable duration 3–15 s (`omni-1.2-flash`, 30 credits/s) | `oc-flow video "<shot>" --duration 5 --aspect 16:9` |
 | First-frame image-to-video (`i2v`) | `oc-flow video "<motion>" --image start.png --duration 5` |
 | First + last frame interpolation (`i2v`) | `oc-flow video "<transition>" --image start.png --end-frame end.png --duration 5` |

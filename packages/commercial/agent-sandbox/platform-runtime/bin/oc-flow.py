@@ -4,6 +4,9 @@
   oc-flow status
   oc-flow image "a red fox in a snowy field, cinematic photo" --model nano3 --aspect 16:9
   oc-flow image "make the fox blue" --image fox.png
+  oc-flow layers character.png --prompt "Split into background, character, foreground"
+  oc-flow svg "TOKYO COFFEE minimalist poster" --aspect 3:4 --embed
+  oc-flow svg "Separate iris and lashes" --image eye.png --embed
   oc-flow video "a red fox running across a snowy field" --model omni-1.2-flash --duration 5 --aspect 16:9
   oc-flow video "camera smoothly pushes in" --image start.png --end-frame end.png --duration 5
   oc-flow video "character walks through a sunlit forest" --ref hero.png --ref style.png --duration 5
@@ -53,6 +56,7 @@ ACTIVE = {"queued", "dispatched", "running"}
 
 PROMPT_MAX_CHARS = 4000
 MAX_SOURCES = 7
+MAX_SVG_SOURCES = 14
 VEO_LITE_MAX_SOURCES = 3
 MAX_SOURCE_BYTES = 10 * 1024 * 1024
 
@@ -77,6 +81,7 @@ EXT = {
     "image/png": "png",
     "image/jpeg": "jpg",
     "image/webp": "webp",
+    "image/svg+xml": "svg",
     "video/mp4": "mp4",
     "video/webm": "webm",
 }
@@ -303,7 +308,13 @@ def cmd_status(ns: argparse.Namespace) -> int:
     return 0
 
 
-def deliver(job_id: str, view: dict, as_json: bool) -> int:
+def resolve_out_dir(override: str | None = None) -> Path:
+    if override:
+        return Path(override).expanduser()
+    return Path(os.environ.get(OUT_DIR_ENV) or DEFAULT_OUT_DIR)
+
+
+def deliver(job_id: str, view: dict, as_json: bool, *, out_dir: Path | None = None) -> int:
     """Download a finished job's files and print paths + billing summary (or raise failure)."""
     if view.get("status") != "succeeded":
         err = view.get("error") if isinstance(view.get("error"), dict) else {}
@@ -328,8 +339,8 @@ def deliver(job_id: str, view: dict, as_json: bool) -> int:
             job_id=job_id,
         )
 
-    out_dir = Path(os.environ.get(OUT_DIR_ENV) or DEFAULT_OUT_DIR)
-    paths = download(job_id, files, out_dir)
+    target_dir = out_dir or resolve_out_dir()
+    paths = download(job_id, files, target_dir)
 
     charged = view.get("debited_credits")
     if charged is None:
@@ -342,32 +353,55 @@ def deliver(job_id: str, view: dict, as_json: bool) -> int:
             print(f"# charged: {charged} credits", file=sys.stderr, flush=True)
 
     if as_json:
-        print(
-            json.dumps(
-                {
-                    "ok": True,
-                    "job_id": job_id,
-                    "kind": view.get("kind"),
-                    "mode": view.get("mode"),
-                    "model": view.get("model"),
-                    "aspect": view.get("aspect"),
-                    "duration_sec": view.get("duration_sec"),
-                    "files": [str(p) for p in paths],
-                    "charged_credits": charged,
-                    "flow_credits": flow_credits,
-                    "flow_media_ids": view.get("flow_media_ids") or [],
-                    "flow_project_id": view.get("flow_project_id"),
-                },
-                ensure_ascii=False,
-            )
-        )
+        outputs = []
+        svg_file = None
+        for f, p in zip(files, paths):
+            item = {
+                "idx": int(f["idx"]),
+                "path": str(p),
+                "mime": f.get("mime"),
+                "bytes": f.get("bytes"),
+                "sha256": f.get("sha256"),
+            }
+            if f.get("name") is not None:
+                item["name"] = f.get("name")
+            if f.get("layer_index") is not None:
+                item["layer_index"] = f.get("layer_index")
+            if f.get("mime") == "image/svg+xml" and svg_file is None:
+                svg_file = str(p)
+            outputs.append(item)
+        result_obj = {
+            "ok": True,
+            "job_id": job_id,
+            "kind": view.get("kind"),
+            "mode": view.get("mode"),
+            "model": view.get("model"),
+            "aspect": view.get("aspect"),
+            "duration_sec": view.get("duration_sec"),
+            "files": [str(p) for p in paths],
+            "outputs": outputs,
+            "charged_credits": charged,
+            "flow_credits": flow_credits,
+            "flow_media_ids": view.get("flow_media_ids") or [],
+            "flow_project_id": view.get("flow_project_id"),
+        }
+        if svg_file is not None:
+            result_obj["svg_file"] = svg_file
+        print(json.dumps(result_obj, ensure_ascii=False))
     else:
         for p in paths:
             print(p)
     return 0
 
 
-def poll_until_done(job_id: str, timeout_sec: int, as_json: bool, *, owner: bool = True) -> int:
+def poll_until_done(
+    job_id: str,
+    timeout_sec: int,
+    as_json: bool,
+    *,
+    owner: bool = True,
+    out_dir: Path | None = None,
+) -> int:
     def cancel_on_signal(signum, _frame):
         try:
             if owner:
@@ -435,7 +469,7 @@ def poll_until_done(job_id: str, timeout_sec: int, as_json: bool, *, owner: bool
             elif deadline is None:
                 deadline = time.monotonic() + timeout_sec
 
-        return deliver(job_id, view, as_json)
+        return deliver(job_id, view, as_json, out_dir=out_dir)
     except FlowFailure as exc:
         exc.payload.setdefault("job_id", job_id)
         raise
@@ -507,14 +541,94 @@ def run(kind: str, ns: argparse.Namespace) -> int:
     return poll_until_done(job_id, ns.timeout, ns.json)
 
 
+def _ensure_flow_ready() -> None:
+    status = call("GET", "/status")
+    if not status.get("enabled"):
+        raise FlowFailure("FLOW_NOT_ENABLED", "Google Flow is not enabled for this account")
+    if not status.get("bridge_online"):
+        raise FlowFailure(
+            "FLOW_BRIDGE_OFFLINE",
+            "Google Flow bridge is offline; retry shortly or contact the administrator",
+            True,
+        )
+
+
+def _submit_and_wait(payload: dict, timeout_sec: int, as_json: bool, out_dir: Path | None) -> int:
+    session_key = (os.environ.get("OPENCLAUDE_SESSION_KEY") or os.environ.get("OC_SESSION_KEY") or "").strip()
+    if session_key:
+        payload["session_key"] = session_key[:256]
+
+    submitted = call("POST", "/jobs", payload, timeout=120)
+    job_id = str(submitted.get("job_id") or "")
+    if not JOB_ID_RE.match(job_id):
+        raise FlowFailure("FLOW_INVALID_RESPONSE", f"unexpected job_id from gateway: {job_id!r}")
+
+    print(f"# Flow job: {job_id} (use fetch to retrieve, do not resubmit)", file=sys.stderr, flush=True)
+    return poll_until_done(job_id, timeout_sec, as_json, out_dir=out_dir)
+
+
+def cmd_layers(ns: argparse.Namespace) -> int:
+    prompt = (ns.prompt or "").strip()
+    if len(prompt) > PROMPT_MAX_CHARS:
+        raise FlowFailure("FLOW_INVALID_INPUT", f"prompt exceeds {PROMPT_MAX_CHARS} characters")
+    if ns.timeout <= 0:
+        raise FlowFailure("FLOW_INVALID_INPUT", "--timeout must be a positive integer")
+    sources = [encode_source(ns.image_path, "base")]
+    _ensure_flow_ready()
+    payload: dict = {
+        "kind": "image",
+        "mode": "layers",
+        "model": DEFAULT_IMAGE_MODEL,
+        "prompt": prompt,
+        "sources": sources,
+        "timeout_sec": max(SERVER_TIMEOUT_MIN_SEC, min(SERVER_TIMEOUT_MAX_SEC, ns.timeout)),
+    }
+    return _submit_and_wait(payload, ns.timeout, ns.json, resolve_out_dir(ns.out_dir))
+
+
+def cmd_svg(ns: argparse.Namespace) -> int:
+    prompt = (ns.prompt or "").strip()
+    if not prompt:
+        raise FlowFailure("FLOW_INVALID_INPUT", "prompt must not be empty")
+    if len(prompt) > PROMPT_MAX_CHARS:
+        raise FlowFailure("FLOW_INVALID_INPUT", f"prompt exceeds {PROMPT_MAX_CHARS} characters")
+    if ns.timeout <= 0:
+        raise FlowFailure("FLOW_INVALID_INPUT", "--timeout must be a positive integer")
+    sources: list[dict] = []
+    if ns.image:
+        sources.append(encode_source(ns.image, "base"))
+    for ref_path in (ns.ref or []):
+        sources.append(encode_source(ref_path, "ref"))
+    if len(sources) > MAX_SVG_SOURCES:
+        raise FlowFailure(
+            "FLOW_INVALID_INPUT",
+            f"svg accepts at most {MAX_SVG_SOURCES} combined source images (--image + --ref)",
+        )
+    _ensure_flow_ready()
+    payload: dict = {
+        "kind": "image",
+        "mode": "svg",
+        "model": DEFAULT_IMAGE_MODEL,
+        "prompt": prompt,
+        "embed_svg": bool(ns.embed),
+        "timeout_sec": max(SERVER_TIMEOUT_MIN_SEC, min(SERVER_TIMEOUT_MAX_SEC, ns.timeout)),
+    }
+    if ns.aspect:
+        payload["aspect"] = ns.aspect
+    if sources:
+        payload["sources"] = sources
+    return _submit_and_wait(payload, ns.timeout, ns.json, resolve_out_dir(ns.out_dir))
+
+
 def cmd_fetch(ns: argparse.Namespace) -> int:
     if not JOB_ID_RE.match(ns.job_id):
         raise FlowFailure("FLOW_INVALID_INPUT", "job_id must look like fj_<uuid>")
+    out_dir = resolve_out_dir(getattr(ns, "out_dir", None))
     if ns.wait:
         timeout_sec = ns.timeout if ns.timeout is not None else DEFAULT_VIDEO_TIMEOUT_SEC
         if timeout_sec <= 0:
             raise FlowFailure("FLOW_INVALID_INPUT", "--timeout must be a positive integer")
-        return poll_until_done(ns.job_id, timeout_sec, ns.json, owner=False)
+        return poll_until_done(ns.job_id, timeout_sec, ns.json, owner=False, out_dir=out_dir)
     view = call("GET", f"/jobs/{ns.job_id}?wait=25", timeout=60)
     if view.get("status") in ACTIVE:
         raise FlowFailure(
@@ -523,7 +637,7 @@ def cmd_fetch(ns: argparse.Namespace) -> int:
             True,
             job_id=ns.job_id,
         )
-    return deliver(ns.job_id, view, ns.json)
+    return deliver(ns.job_id, view, ns.json, out_dir=out_dir)
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -598,10 +712,54 @@ def build_parser() -> argparse.ArgumentParser:
     video_p.add_argument("--timeout", type=int, default=DEFAULT_VIDEO_TIMEOUT_SEC, help="seconds to wait once running")
     video_p.add_argument("--json", action="store_true", help="print one JSON line instead of paths")
 
+    layers_p = subparsers.add_parser(
+        "layers",
+        help="decompose an image into aligned background + transparent RGBA PNG layers via Nano Banana 3 (10 credits)",
+    )
+    layers_p.add_argument("image_path", help="source image path (png/jpg/webp <= 10 MiB)")
+    layers_p.add_argument(
+        "--prompt",
+        default="",
+        help="optional guidance describing which layers to separate (<= 4000 chars)",
+    )
+    layers_p.add_argument("--out-dir", dest="out_dir", default=None, metavar="DIR", help="output directory")
+    layers_p.add_argument("--timeout", type=int, default=DEFAULT_IMAGE_TIMEOUT_SEC, help="seconds to wait once running")
+    layers_p.add_argument("--json", action="store_true", help="print one JSON line instead of paths")
+
+    svg_p = subparsers.add_parser(
+        "svg",
+        help="generate a structured layered SVG + companion RGBA PNG layers via Nano Banana 3 (10 credits)",
+    )
+    svg_p.add_argument("prompt", help="what to generate or how to structure layers (<= 4000 chars)")
+    svg_p.add_argument(
+        "--image",
+        default=None,
+        metavar="PATH",
+        help="optional base image to convert into SVG layers (png/jpg/webp <= 10 MiB)",
+    )
+    svg_p.add_argument(
+        "--ref",
+        action="append",
+        default=[],
+        metavar="PATH",
+        help=f"additional reference image (repeatable, combined --image + --ref <= {MAX_SVG_SOURCES})",
+    )
+    svg_p.add_argument("--aspect", choices=IMAGE_ASPECTS, default=None, help="aspect ratio (default: 16:9)")
+    svg_p.add_argument(
+        "--embed",
+        action=argparse.BooleanOptionalAction,
+        default=True,
+        help="inline companion layer rasters as base64 data URIs inside the SVG (default: --embed)",
+    )
+    svg_p.add_argument("--out-dir", dest="out_dir", default=None, metavar="DIR", help="output directory")
+    svg_p.add_argument("--timeout", type=int, default=DEFAULT_IMAGE_TIMEOUT_SEC, help="seconds to wait once running")
+    svg_p.add_argument("--json", action="store_true", help="print one JSON line instead of paths")
+
     fetch_p = subparsers.add_parser("fetch", help="download an earlier Flow job's files by job_id")
     fetch_p.add_argument("job_id", help="Flow job id (fj_<uuid>)")
     fetch_p.add_argument("--wait", action="store_true", help="keep waiting if the job is still running")
     fetch_p.add_argument("--timeout", type=int, default=None, help="seconds to wait when --wait is set")
+    fetch_p.add_argument("--out-dir", dest="out_dir", default=None, metavar="DIR", help="output directory")
     fetch_p.add_argument("--json", action="store_true", help="print one JSON line instead of paths")
 
     return parser
@@ -615,6 +773,10 @@ def main(argv: list[str] | None = None) -> int:
             return cmd_status(ns)
         if ns.command == "fetch":
             return cmd_fetch(ns)
+        if ns.command == "layers":
+            return cmd_layers(ns)
+        if ns.command == "svg":
+            return cmd_svg(ns)
         return run(ns.command, ns)
     except FlowFailure as exc:
         print(json.dumps(exc.payload, ensure_ascii=False), file=sys.stderr)

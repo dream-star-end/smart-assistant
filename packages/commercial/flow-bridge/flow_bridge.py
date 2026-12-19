@@ -21,17 +21,47 @@ import tempfile
 import threading
 import time
 from urllib import error, parse, request
+import xml.etree.ElementTree as ET
 
 API = "/api/flow-bridge/v1"
 LOCAL_CLI = Path("/home/agent/.openclaude/bin/oc-flow")
 MIB = 1024 * 1024
 LIMITS = dict(chunk_max_bytes=4*MIB, result_max_bytes=120*MIB, source_max_bytes=10*MIB,
-              max_source_images=7, max_result_files=4)
+              max_source_images=14, max_result_files=24)
 IMAGES = {"image/png": "png", "image/jpeg": "jpg", "image/webp": "webp"}
 TOKEN = re.compile(r"fbr_[A-Za-z0-9_-]{20,200}")
 JOB = re.compile(r"fj_[0-9a-f-]{36}")
 IO_ERRORS = (OSError, http.client.HTTPException)
 LOG = logging.getLogger("flow-bridge")
+
+SVG_FORBIDDEN_TAGS = frozenset({
+    "script", "iframe", "foreignobject", "object", "embed", "applet",
+    "frame", "frameset", "meta", "link", "base", "form", "input",
+    "button", "textarea", "select", "handler", "listener",
+    "set", "animate", "animatemotion", "animatetransform", "animatecolor",
+    "discard", "mpath",
+})
+SVG_FORBIDDEN_ATTRS = frozenset({
+    "srcdoc", "formaction", "action", "ping", "dynsrc", "lowsrc",
+})
+SVG_URL_ATTRS = frozenset({
+    "href", "src", "action", "formaction", "poster", "background", "data",
+})
+SVG_PAINT_URL_ATTRS = frozenset({
+    "fill", "stroke", "filter", "clip-path", "mask",
+    "marker-start", "marker-mid", "marker-end", "cursor",
+})
+_SAFE_SVG_FRAGMENT = re.compile(r"^#[A-Za-z0-9_.:-]+$")
+_SAFE_SVG_DATA_URI = re.compile(r"^data:image/(?:png|jpeg|webp);base64,[A-Za-z0-9+/=]+$", re.IGNORECASE)
+_SAFE_SVG_COMPANION = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}\.(?:png|jpe?g|webp)$", re.IGNORECASE)
+_SAFE_LAYER_NAME = re.compile(r"[^A-Za-z0-9._-]+")
+_XML_BUILTIN_ENTITIES = frozenset({"amp", "lt", "gt", "quot", "apos"})
+_XML_ENTITY_REF = re.compile(r"&([A-Za-z_][A-Za-z0-9._-]*);")
+_CSS_URL_RE = re.compile(r"url\s*\(([^)]*)\)", re.IGNORECASE)
+_CSS_UNSAFE_RE = re.compile(
+    r"(?:@import\b|expression\s*\(|(?:java|vb)script\s*:|-moz-binding\s*:|behavior\s*:)",
+    re.IGNORECASE,
+)
 
 
 def parse_cli_json(raw):
@@ -128,6 +158,158 @@ def bounded_int(value, lo, hi):
     return value
 
 
+def _local_name(tag_or_attr):
+    if "}" in tag_or_attr:
+        return tag_or_attr.rsplit("}", 1)[1].lower()
+    if ":" in tag_or_attr:
+        return tag_or_attr.rsplit(":", 1)[1].lower()
+    return tag_or_attr.lower()
+
+
+def _strip_xml_prolog_and_dtd(text):
+    """Strip XML declarations, processing instructions, comments, DOCTYPE/ENTITY blocks."""
+    if text.startswith("\ufeff"):
+        text = text[1:]
+    # Remove XML comments and processing instructions (including <?xml-stylesheet ...?>).
+    text = re.sub(r"<!--[\s\S]*?-->", "", text)
+    text = re.sub(r"<\?[\s\S]*?\?>", "", text)
+    # Remove <!DOCTYPE ...> including optional [...] internal subset, plus stray <!ENTITY/<!ELEMENT/<!ATTLIST>.
+    out = []
+    i, n = 0, len(text)
+    upper = text.upper()
+    while i < n:
+        if upper.startswith("<!DOCTYPE", i) or upper.startswith("<!ENTITY", i) or upper.startswith("<!ELEMENT", i) or upper.startswith("<!ATTLIST", i):
+            bracket_depth = 0
+            in_quote = None
+            j = i + 2
+            while j < n:
+                ch = text[j]
+                if in_quote:
+                    if ch == in_quote:
+                        in_quote = None
+                elif ch in ('"', "'"):
+                    in_quote = ch
+                elif ch == "[":
+                    bracket_depth += 1
+                elif ch == "]" and bracket_depth > 0:
+                    bracket_depth -= 1
+                elif ch == ">" and bracket_depth == 0:
+                    j += 1
+                    break
+                j += 1
+            else:
+                raise Failure("FLOW_INVALID_SVG")
+            i = j
+            continue
+        out.append(text[i])
+        i += 1
+    cleaned = "".join(out)
+    # Neutralize any custom entity references (&xxe; etc.); keep XML builtins (&amp; &lt; &gt; &quot; &apos;).
+    cleaned = _XML_ENTITY_REF.sub(
+        lambda m: m.group(0) if m.group(1).lower() in _XML_BUILTIN_ENTITIES else "",
+        cleaned,
+    )
+    return cleaned.strip()
+
+
+def _is_safe_svg_url(raw_value, *, allow_companion=True):
+    compact = re.sub(r"[\x00-\x20]+", "", raw_value)
+    if not compact:
+        return False
+    if _SAFE_SVG_FRAGMENT.fullmatch(compact):
+        return True
+    if _SAFE_SVG_DATA_URI.fullmatch(compact):
+        return True
+    if allow_companion and _SAFE_SVG_COMPANION.fullmatch(compact):
+        return True
+    return False
+
+
+def _sanitize_svg_css(css_text):
+    if not css_text:
+        return ""
+    if _CSS_UNSAFE_RE.search(css_text):
+        # Strip unsafe directives/declarations conservatively.
+        css_text = re.sub(r"@import\b[^;{}]*;?", "", css_text, flags=re.IGNORECASE)
+        css_text = re.sub(r"[^;{}]*(?:expression\s*\(|(?:java|vb)script\s*:|-moz-binding\s*:|behavior\s*:)[^;{}]*;?", "", css_text, flags=re.IGNORECASE)
+    def _filter_url(m):
+        inner = m.group(1).strip().strip("\"'")
+        return f"url({inner})" if _SAFE_SVG_FRAGMENT.fullmatch(inner) else "none"
+    return _CSS_URL_RE.sub(_filter_url, css_text)
+
+
+def sanitize_svg_bytes(raw):
+    """Strictly sanitize an SVG document against XSS, XXE, and external resource loading."""
+    if not isinstance(raw, (bytes, bytearray)) or not raw or b"\x00" in raw:
+        raise Failure("FLOW_INVALID_SVG")
+    try:
+        text = raw.decode("utf-8")
+    except UnicodeError:
+        raise Failure("FLOW_INVALID_SVG") from None
+    cleaned = _strip_xml_prolog_and_dtd(text)
+    if not cleaned:
+        raise Failure("FLOW_INVALID_SVG")
+    try:
+        root = ET.fromstring(cleaned)
+    except ET.ParseError:
+        raise Failure("FLOW_INVALID_SVG") from None
+    if _local_name(root.tag) != "svg":
+        raise Failure("FLOW_INVALID_SVG")
+
+    def _clean_elem(elem):
+        # Clean children in place, dropping any forbidden element and its entire subtree.
+        for child in list(elem):
+            if _local_name(child.tag) in SVG_FORBIDDEN_TAGS:
+                elem.remove(child)
+            else:
+                _clean_elem(child)
+        # Clean attributes.
+        tag_local = _local_name(elem.tag)
+        for attr in list(elem.attrib):
+            local = _local_name(attr)
+            val = elem.attrib[attr]
+            if local.startswith("on") or local in SVG_FORBIDDEN_ATTRS:
+                del elem.attrib[attr]
+                continue
+            if local in SVG_URL_ATTRS:
+                allow_comp = tag_local == "image"
+                if not _is_safe_svg_url(val, allow_companion=allow_comp):
+                    del elem.attrib[attr]
+                else:
+                    compact = re.sub(r"[\x00-\x20]+", "", val)
+                    elem.attrib[attr] = compact
+                continue
+            if local == "style":
+                safe_css = _sanitize_svg_css(val).strip()
+                if safe_css:
+                    elem.attrib[attr] = safe_css
+                else:
+                    del elem.attrib[attr]
+                continue
+            if local in SVG_PAINT_URL_ATTRS and "url(" in val.lower():
+                elem.attrib[attr] = _sanitize_svg_css(val)
+                continue
+            if re.search(r"(?:java|vb)script\s*:", re.sub(r"[\x00-\x20]+", "", val), re.IGNORECASE):
+                del elem.attrib[attr]
+        if tag_local == "style" and elem.text:
+            elem.text = _sanitize_svg_css(elem.text)
+
+    _clean_elem(root)
+    ET.register_namespace("", "http://www.w3.org/2000/svg")
+    ET.register_namespace("xlink", "http://www.w3.org/1999/xlink")
+    return ET.tostring(root, encoding="utf-8", xml_declaration=False)
+
+
+def safe_layer_name(name, fallback):
+    if not isinstance(name, str) or not name.strip():
+        return fallback
+    leaf = name.replace("\\", "/").rsplit("/", 1)[-1].strip().strip(".")
+    cleaned = _SAFE_LAYER_NAME.sub("_", leaf).strip("._")[:128]
+    if not cleaned or cleaned in (".", ".."):
+        return fallback
+    return cleaned
+
+
 def mime_of(head):
     if head.startswith(b"\x89PNG\r\n\x1a\n"):
         return "image/png"
@@ -139,6 +321,16 @@ def mime_of(head):
         return "video/mp4"
     if head.startswith(b"\x1a\x45\xdf\xa3"):
         return "video/webm"
+    try:
+        snippet = head.decode("utf-8", "ignore")
+    except Exception:
+        return None
+    try:
+        snippet = _strip_xml_prolog_and_dtd(snippet)
+    except Failure:
+        return None
+    if re.match(r"^<svg(?:[\s>/]|$)", snippet, re.IGNORECASE):
+        return "image/svg+xml"
     return None
 
 
@@ -366,12 +558,29 @@ class Assignment:
     def generate(self, cli, profile, root):
         j = self.job
         kind, mode = j["kind"], j["mode"]
-        if mode not in {"image": ("i2i", "t2i"), "video": ("i2v", "r2v", "t2v")}.get(kind, ()):
+        if mode not in {"image": ("i2i", "t2i", "layers", "svg"), "video": ("i2v", "r2v", "t2v")}.get(kind, ()):
             raise Failure("FLOW_INVALID_INPUT")
         refs = j["source_refs"]
-        if len(refs) > self.limits["max_source_images"] or bool(refs) != (mode in ("i2i", "i2v", "r2v")):
+        if mode == "layers":
+            if len(refs) != 1:
+                raise Failure("FLOW_INVALID_INPUT")
+        elif mode == "svg":
+            if len(refs) > min(14, self.limits["max_source_images"]):
+                raise Failure("FLOW_INVALID_INPUT")
+            if sum(1 for r in refs if r.get("role") == "base") > 1:
+                raise Failure("FLOW_INVALID_INPUT")
+        else:
+            if len(refs) > min(7, self.limits["max_source_images"]) or bool(refs) != (mode in ("i2i", "i2v", "r2v")):
+                raise Failure("FLOW_INVALID_INPUT")
+        if "pool_slot" in j and j.get("studio_browser") is not True:
+            raise Failure("FLOW_INVALID_INPUT")
+        if mode in ("layers", "svg") and j.get("studio_browser") is True:
             raise Failure("FLOW_INVALID_INPUT")
         sources = [self.source(i, r, root) for i, r in enumerate(refs)]
+        if mode == "layers":
+            return self._generate_layers(cli, profile, root, sources[0])
+        if mode == "svg":
+            return self._generate_svg(cli, profile, root, sources, refs)
         output = root / ("result.mp4" if kind == "video" else "result.png")
         args = [kind, mode, "--profile", profile, "--model", j["model"], "--aspect", j["aspect"],
                 "--count", "1", "--json", "--out-file", str(output), "--project-name", j["job_id"]]
@@ -392,8 +601,6 @@ class Assignment:
         else:
             for src in sources:
                 args += ["--ref", str(src)]
-        if "pool_slot" in j and j.get("studio_browser") is not True:
-            raise Failure("FLOW_INVALID_INPUT")
         if j.get("studio_browser") is True:
             return self.studio_generate(sources, output)
         # End option parsing before tenant text, including prompts like '--help'.
@@ -441,6 +648,111 @@ class Assignment:
         return dict(ok=True, files=[self.upload(i, p, kind) for i, p in enumerate(files)],
                     flow_credits=quote if kind == "video" else 0, flow_media_ids=ids, flow_project_id=project)
 
+    def _generate_layers(self, cli, profile, root, source):
+        j = self.job
+        out_dir = root / "layers"
+        out_dir.mkdir()
+        args = ["image", "layers", "--profile", profile, "--out-dir", str(out_dir), "--json"]
+        prompt = (j.get("prompt") or "").strip()
+        if prompt:
+            args += ["--prompt", prompt]
+        rc, data = self.invoke(cli, args + ["--", str(source)], root)
+        if rc != 0 or data.get("status") != "ok":
+            raise Failure("FLOW_CLI_EXIT_%d" % rc)
+        raw_layers = data.get("layers")
+        if not isinstance(raw_layers, list) or not 1 <= len(raw_layers) <= self.limits["max_result_files"]:
+            raise Failure("FLOW_INVALID_RESULT")
+        ordered = sorted(
+            enumerate(raw_layers),
+            key=lambda pair: pair[1].get("index") if isinstance(pair[1], dict) and type(pair[1].get("index")) is int else pair[0],
+        )
+        uploaded = []
+        ids = []
+        for pos, (_, item) in enumerate(ordered):
+            if not isinstance(item, dict):
+                raise Failure("FLOW_INVALID_RESULT")
+            path = self.output_path(item.get("path"), root)
+            layer_idx = item.get("index") if type(item.get("index")) is int and item.get("index") >= 0 else pos
+            name = safe_layer_name(path.name, f"layer_{layer_idx:02d}.png")
+            uploaded.append(self.upload(pos, path, "image", allow_svg=False, layer_index=layer_idx, name=name))
+            mid = item.get("media_id")
+            if isinstance(mid, str) and mid and mid not in ids:
+                ids.append(mid)
+        return dict(
+            ok=True,
+            files=uploaded,
+            flow_credits=0,
+            flow_media_ids=ids,
+            flow_project_id=data.get("project_id"),
+        )
+
+    def _generate_svg(self, cli, profile, root, sources, refs):
+        j = self.job
+        prompt = (j.get("prompt") or "").strip()
+        if not prompt:
+            raise Failure("FLOW_INVALID_INPUT")
+        out_dir = root / "svg"
+        out_dir.mkdir()
+        args = ["image", "svg", "--profile", profile, "--out-dir", str(out_dir), "--json"]
+        if j.get("aspect"):
+            args += ["--aspect", j["aspect"]]
+        embed_svg = j.get("embed_svg", True)
+        if not isinstance(embed_svg, bool):
+            raise Failure("FLOW_INVALID_INPUT")
+        args.append("--embed" if embed_svg else "--no-embed")
+        base_seen = False
+        for src, ref in zip(sources, refs):
+            if ref.get("role") == "base" and not base_seen:
+                args += ["--image", str(src)]
+                base_seen = True
+            else:
+                args += ["--ref", str(src)]
+        rc, data = self.invoke(cli, args + ["--", prompt], root)
+        if rc != 0 or data.get("status") != "ok":
+            raise Failure("FLOW_CLI_EXIT_%d" % rc)
+        svg_path = self.output_path(data.get("svg_path"), root)
+        raw_layers = data.get("layers")
+        if raw_layers is None:
+            raw_layers = []
+        if not isinstance(raw_layers, list):
+            raise Failure("FLOW_INVALID_RESULT")
+        layer_entries = []
+        for item in raw_layers:
+            if not isinstance(item, dict):
+                raise Failure("FLOW_INVALID_RESULT")
+            p_raw = item.get("path")
+            if p_raw:
+                layer_entries.append((self.output_path(p_raw, root), item))
+        if 1 + len(layer_entries) > self.limits["max_result_files"]:
+            raise Failure("FLOW_INVALID_RESULT")
+        uploaded = [
+            self.upload(
+                0,
+                svg_path,
+                "image",
+                allow_svg=True,
+                layer_index=0,
+                name=safe_layer_name(svg_path.name, "layered.svg"),
+            )
+        ]
+        ids = []
+        top_mid = data.get("media_id")
+        if isinstance(top_mid, str) and top_mid:
+            ids.append(top_mid)
+        for pos, (lpath, item) in enumerate(layer_entries, start=1):
+            fname = safe_layer_name(item.get("filename") or lpath.name, f"layer_{pos:02d}.png")
+            uploaded.append(self.upload(pos, lpath, "image", allow_svg=False, layer_index=pos, name=fname))
+            mid = item.get("media_id")
+            if isinstance(mid, str) and mid and mid not in ids:
+                ids.append(mid)
+        return dict(
+            ok=True,
+            files=uploaded,
+            flow_credits=0,
+            flow_media_ids=ids,
+            flow_project_id=data.get("project_id"),
+        )
+
     @staticmethod
     def output_path(value, root):
         if not isinstance(value, str):
@@ -450,18 +762,23 @@ class Assignment:
             raise Failure("FLOW_INVALID_RESULT_PATH")
         return path
 
-    def upload(self, idx, path, kind):
-        size = bounded_int(path.stat().st_size, 1, self.limits["result_max_bytes"])
-        sha, count = hashlib.sha256(), 0
+    def upload(self, idx, path, kind, *, allow_svg=False, layer_index=None, name=None):
+        raw_size = bounded_int(path.stat().st_size, 1, self.limits["result_max_bytes"])
         with path.open("rb") as f:
-            mime = mime_of(f.read(16))
-            if not mime or mime.split("/")[0] != kind:
+            mime = mime_of(f.read(4096))
+        if not mime or mime.split("/")[0] != kind:
+            raise Failure("FLOW_INVALID_RESULT_MIME")
+        if mime == "image/svg+xml":
+            if not allow_svg:
                 raise Failure("FLOW_INVALID_RESULT_MIME")
-            f.seek(0)
-            for chunk in iter(lambda: f.read(self.limits["chunk_max_bytes"]), b""):
+            clean_bytes = sanitize_svg_bytes(path.read_bytes())
+            size = bounded_int(len(clean_bytes), 1, self.limits["result_max_bytes"])
+            sha, count = hashlib.sha256(), 0
+            step = self.limits["chunk_max_bytes"]
+            for offset in range(0, size, step):
+                chunk = clean_bytes[offset:offset + step]
                 self.guard()
                 headers = {**self.headers, "X-Chunk-Sha256": hashlib.sha256(chunk).hexdigest()}
-                # This PUT overwrites the same numbered chunk on the server.
                 for attempt in range(3):
                     try:
                         self.client.call("PUT", self.prefix + "/files/%d/chunks/%d" % (idx, count), chunk, headers)
@@ -472,7 +789,30 @@ class Assignment:
                         self.guard()
                 sha.update(chunk)
                 count += 1
-        return dict(idx=idx, bytes=size, mime=mime, sha256=sha.hexdigest(), chunks=count)
+        else:
+            size = raw_size
+            sha, count = hashlib.sha256(), 0
+            with path.open("rb") as f:
+                for chunk in iter(lambda: f.read(self.limits["chunk_max_bytes"]), b""):
+                    self.guard()
+                    headers = {**self.headers, "X-Chunk-Sha256": hashlib.sha256(chunk).hexdigest()}
+                    # This PUT overwrites the same numbered chunk on the server.
+                    for attempt in range(3):
+                        try:
+                            self.client.call("PUT", self.prefix + "/files/%d/chunks/%d" % (idx, count), chunk, headers)
+                            break
+                        except IO_ERRORS as exc:
+                            if attempt == 2 or isinstance(exc, error.HTTPError) and exc.code < 500:
+                                raise
+                            self.guard()
+                    sha.update(chunk)
+                    count += 1
+        meta = dict(idx=idx, bytes=size, mime=mime, sha256=sha.hexdigest(), chunks=count)
+        if layer_index is not None:
+            meta["layer_index"] = layer_index
+        if name is not None:
+            meta["name"] = name
+        return meta
 
     def execute(self, cli, profile):
         self.heartbeat()  # synchronous fence: NEVER generate on an unacknowledged dispatch
