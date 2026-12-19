@@ -12,6 +12,9 @@ import type {
   CitationVerdict,
   DocumentOutline,
   EvidenceManifest,
+  LitragQueryMode,
+  LitragTreeResult,
+  LitragTreeTraceEntry,
   NormalizedDocument,
   QuoteHandle,
 } from "@openclaude/protocol/research";
@@ -31,6 +34,12 @@ import {
   queryDocuments,
   queryDocumentsSemantic,
 } from "./litrag.js";
+import {
+  type TreeFlashDeps,
+  buildDocumentTreeIndex,
+  queryDocumentsTree,
+  shouldUseTreeAuto,
+} from "./litragTree.js";
 import { type CheckManifestDeps, checkManifest } from "./checkManifest.js";
 import { type CiteFixChange, realignUnsupportedClaims } from "./citeFix.js";
 import {
@@ -126,6 +135,7 @@ export async function ingestBlob(input: IngestInput, deps: IngestDeps): Promise<
     text: extracted.text,
     title: extracted.title,
     sourceBlobId: input.blobId,
+    layoutBlocks: extracted.layoutBlocks,
   });
   await deps.putDocument(input.userId, doc);
 
@@ -150,16 +160,37 @@ function buildOutline(doc: NormalizedDocument): DocumentOutline["sections"] {
   return out;
 }
 
-// ── litrag query ─────────────────────────────────────────────────────
+// ── litrag query & tree ──────────────────────────────────────────────
+
+export interface LitragQueryOpts extends QueryOpts {
+  /** 检索模式：auto（自适应）、hybrid（词面+向量）、tree（PageIndex 无向量树推理）。 */
+  mode?: LitragQueryMode;
+  /** 树推理最多选中的节点数。 */
+  maxNodes?: number;
+}
 
 export interface LitragDeps {
   getDocument: (userId: number, docId: string) => Promise<NormalizedDocument | null>;
+  /** 可选写回 normalized_json.treeIndex 缓存（零 DDL，best-effort）。 */
+  putDocument?: (userId: number, doc: NormalizedDocument) => Promise<void>;
   /**
    * 可选语义召回(master 侧 embedding + 内容 hash 缓存)。存在则先走语义 RRF,
    * 任何 embedding 失败 → **fail-soft 回落纯 TF `queryDocuments`**(字节一致,铁律①)。
    * 不存在(未开通/无平台 key)→ 直接纯 TF,行为完全不变。
    */
   semantic?: SemanticQueryDeps;
+  /**
+   * 可选无向量树状推理依赖（Master fetchPlatformFlash）。
+   * 异常/不可用时 100% 平滑回落 `queryDocumentsSemantic` / `queryDocuments`。
+   */
+  tree?: TreeFlashDeps;
+}
+
+export interface LitragQueryOutcome {
+  quotes: QuoteHandle[];
+  missing: string[];
+  modeUsed?: "tree" | "hybrid" | "lexical";
+  treeTrace?: LitragTreeTraceEntry[];
 }
 
 /** 在用户的权威文档集上检索 → quote handles(master 铸造 canonical 文本)。 */
@@ -167,9 +198,9 @@ export async function litragQuery(
   userId: number,
   docIds: string[],
   query: string,
-  opts: QueryOpts,
+  opts: LitragQueryOpts,
   deps: LitragDeps,
-): Promise<{ quotes: QuoteHandle[]; missing: string[] }> {
+): Promise<LitragQueryOutcome> {
   const docs: NormalizedDocument[] = [];
   const missing: string[] = [];
   for (const id of docIds) {
@@ -177,16 +208,82 @@ export async function litragQuery(
     if (d) docs.push(d);
     else missing.push(id);
   }
+
+  const requestedMode: LitragQueryMode = opts.mode ?? "auto";
+  const shouldTryTree =
+    Boolean(deps.tree?.flashFetch) &&
+    docs.length > 0 &&
+    (requestedMode === "tree" || (requestedMode === "auto" && shouldUseTreeAuto(docs)));
+
+  if (shouldTryTree && deps.tree) {
+    try {
+      const treeRes = await queryDocumentsTree(
+        docs,
+        query,
+        { topK: opts.topK, minScore: opts.minScore, maxNodes: opts.maxNodes },
+        deps.tree,
+      );
+      if (deps.putDocument && treeRes.updatedDocs.length > 0) {
+        for (const updated of treeRes.updatedDocs) {
+          await deps.putDocument(userId, updated).catch(() => {});
+        }
+      }
+      if (treeRes.quotes.length > 0) {
+        return {
+          quotes: treeRes.quotes,
+          missing,
+          modeUsed: "tree",
+          treeTrace: treeRes.trace,
+        };
+      }
+    } catch {
+      // 树推理异常/不可用 → 100% 平滑回落 semantic / lexical。
+    }
+  }
+
   // 语义路径 fail-soft:embedding 抖动/不可用绝不让检索变差 —— 回落确定性纯 TF。
   if (deps.semantic) {
     try {
       const quotes = await queryDocumentsSemantic(docs, query, opts, deps.semantic);
-      return { quotes, missing };
+      return { quotes, missing, modeUsed: "hybrid" };
     } catch {
       // 落回纯 TF(下方),保证与未开通语义时完全一致的兜底行为。
     }
   }
-  return { quotes: queryDocuments(docs, query, opts), missing };
+  return { quotes: queryDocuments(docs, query, opts), missing, modeUsed: "lexical" };
+}
+
+export interface DocumentTreeDeps {
+  getDocument: (userId: number, docId: string) => Promise<NormalizedDocument | null>;
+  putDocument?: (userId: number, doc: NormalizedDocument) => Promise<void>;
+  tree?: TreeFlashDeps;
+}
+
+/** 获取或按需构建文档无向量树状目录索引（缓存于 normalized_json.treeIndex，零 DDL）。 */
+export async function getDocumentTree(
+  userId: number,
+  docId: string,
+  opts: { rebuild?: boolean },
+  deps: DocumentTreeDeps,
+): Promise<LitragTreeResult | null> {
+  const doc = await deps.getDocument(userId, docId);
+  if (!doc) return null;
+
+  let treeIndex = doc.treeIndex;
+  if (opts.rebuild || !treeIndex || treeIndex.version !== 1) {
+    treeIndex = await buildDocumentTreeIndex(doc, deps.tree);
+    if (deps.putDocument) {
+      await deps.putDocument(userId, { ...doc, treeIndex }).catch(() => {});
+    }
+  }
+
+  return {
+    docId: doc.docId,
+    ...(doc.title ? { title: doc.title } : {}),
+    lang: doc.lang,
+    spanCount: doc.spans.length,
+    treeIndex,
+  };
 }
 
 // ── cite check ───────────────────────────────────────────────────────

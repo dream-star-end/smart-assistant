@@ -199,6 +199,8 @@ export interface LocatedSpan {
   charEnd: number;
   page: number;
   pageSource: SpanPageSource;
+  /** 可选归一化页内包围盒 [x0, y0, x1, y1]（0..1，左上角原点）。 */
+  bbox?: [number, number, number, number];
   quote: string;
   contextBefore: string;
   contextAfter: string;

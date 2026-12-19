@@ -23,7 +23,12 @@ import {
   readBoundedJson as kernelReadBoundedJson,
   sendJson as kernelSendJson,
 } from "@openclaude/kernel";
-import type { CitationStyle, EvidenceManifest, NormalizedDocument } from "@openclaude/protocol/research";
+import type {
+  CitationStyle,
+  EvidenceManifest,
+  LitragQueryMode,
+  NormalizedDocument,
+} from "@openclaude/protocol/research";
 import { resolveEvidenceGrade } from "@openclaude/protocol/research";
 import {
   getSkillEmbeddingProvider,
@@ -50,10 +55,12 @@ import { buildExternalPdfExtractor } from "./externalExtract.js";
 import type { FetchFulltextConfig, FetchRecordInput } from "./fetchFulltext.js";
 import { type LitSourceName, searchMultiSource } from "./litSearch.js";
 import { type SemanticQueryDeps, queryDocuments } from "./litrag.js";
+import type { TreeFlashDeps } from "./litragTree.js";
 import { type PlatformFlashFetch, type ResolveMinicheckDeps, resolveMinicheckEntail } from "./minicheck.js";
 import {
   type FetchRecordOutcome,
   fetchRecordIntoLibrary,
+  getDocumentTree,
   ingestBlob,
   litragQuery,
   runCheck,
@@ -415,7 +422,11 @@ export function makeResearchProxyHandler(deps: ResearchProxyDeps): ResearchProxy
         return;
       }
       if (reqPath === `${RESEARCH_PREFIX}litrag/query`) {
-        await handleLitragQuery(res, body, cfg, identity.userId, store, requestId);
+        await handleLitragQuery(res, body, cfg, identity.userId, store, deps, log, requestId);
+        return;
+      }
+      if (reqPath === `${RESEARCH_PREFIX}litrag/tree`) {
+        await handleLitragTree(res, body, identity.userId, store, deps, log, requestId);
         return;
       }
       if (isResearchWorkspaceEnabled()) {
@@ -844,12 +855,33 @@ async function buildLitragSemanticDeps(cfg: ResearchConfigPublic): Promise<Seman
   };
 }
 
+function buildLitragTreeDeps(
+  deps: ResearchProxyDeps,
+  log: (level: "warn" | "error", msg: string, fields?: Record<string, unknown>) => void,
+): TreeFlashDeps | undefined {
+  if (!deps.platformFlashFetch) return undefined;
+  return {
+    apiKey: deps.platformFlashApiKey,
+    flashFetch: deps.platformFlashFetch,
+    fetchImpl: deps.fetchImpl,
+    makeDispatcher: deps.minicheckDispatcher,
+    log,
+  };
+}
+
+function parseLitragMode(raw: unknown): LitragQueryMode | undefined {
+  if (raw === "auto" || raw === "hybrid" || raw === "tree") return raw;
+  return undefined;
+}
+
 async function handleLitragQuery(
   res: ServerResponse,
   body: Record<string, unknown>,
   cfg: ResearchConfigPublic,
   userId: number,
   store: ResearchStoreDeps,
+  deps: ResearchProxyDeps,
+  log: (level: "warn" | "error", msg: string, fields?: Record<string, unknown>) => void,
   requestId: string,
 ): Promise<void> {
   const explicitIds = Array.isArray(body.docIds)
@@ -896,14 +928,21 @@ async function handleLitragQuery(
   }
 
   const topK = typeof body.topK === "number" && Number.isFinite(body.topK) ? body.topK : undefined;
+  const mode = parseLitragMode(body.mode);
+  if (body.mode !== undefined && mode === undefined) {
+    sendErr(res, 400, "BAD_REQUEST", "mode must be auto | hybrid | tree", requestId);
+    return;
+  }
   const result = await litragQuery(
     userId,
     docIds,
     query,
-    { topK },
+    { topK, mode },
     {
       getDocument: store.getDocument,
+      putDocument: (uid, doc) => store.putDocument({ userId: uid, doc }),
       semantic: await buildLitragSemanticDeps(cfg),
+      tree: buildLitragTreeDeps(deps, log),
     },
   );
   if (projectId) {
@@ -911,6 +950,38 @@ async function handleLitragQuery(
     return;
   }
   sendJson(res, 200, result, requestId);
+}
+
+async function handleLitragTree(
+  res: ServerResponse,
+  body: Record<string, unknown>,
+  userId: number,
+  store: ResearchStoreDeps,
+  deps: ResearchProxyDeps,
+  log: (level: "warn" | "error", msg: string, fields?: Record<string, unknown>) => void,
+  requestId: string,
+): Promise<void> {
+  const docId = typeof body.docId === "string" ? body.docId.trim() : "";
+  if (!docId) {
+    sendErr(res, 400, "BAD_REQUEST", "docId required", requestId);
+    return;
+  }
+  const rebuild = body.rebuild === true;
+  const treeResult = await getDocumentTree(
+    userId,
+    docId,
+    { rebuild },
+    {
+      getDocument: store.getDocument,
+      putDocument: (uid, doc) => store.putDocument({ userId: uid, doc }),
+      tree: buildLitragTreeDeps(deps, log),
+    },
+  );
+  if (!treeResult) {
+    sendErr(res, 404, "NOT_FOUND", `document not found: ${docId}`, requestId);
+    return;
+  }
+  sendJson(res, 200, treeResult, requestId);
 }
 
 async function handleLibraryList(

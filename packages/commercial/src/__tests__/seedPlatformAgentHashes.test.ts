@@ -42,10 +42,10 @@ const PINNED: Record<string, string> = {
   'frontend-site-builder@1.0.0': 'e9d852979b71dc3728251bb162e5c51f8ea6b2e32f018c203550d167993fdb05',
   'product-manager@1.0.0': '4a20f441640b4e53b9739d0361696c2f09b58c3b15deda0a5f1b8313b268ae2d',
   'data-bi-analyst@1.0.0': '054021db52e62d7425cc438971c47289cd66b5df8422cf62f019c9827d9d1104',
-  'business-research-analyst@1.0.0': 'd70dec840839aed1059532e878e08e7f40c5342d959e38aef048204c2b5aac80',
+  'business-research-analyst@1.0.1': 'b6fdd1608f6a15a7d8aeeeab1d10c977ee44961b28fb1c480e9dc1f1288a25da',
   'qa-automation-engineer@1.0.0': '1ddbcd35361cbc16d670b1a995325d259fbee79d2b80d0d9c28cf0e3b88163c6',
   'growth-marketing-expert@1.0.0': '0a7f3d6f086420919b0986f3801f270d32fb2eeee367585cccb49f843c27d623',
-  'contract-compliance-reviewer@1.0.0': '858c428b0a978a008a1517ff1a469e94366f4cee902eb96c38204301847a48c9',
+  'contract-compliance-reviewer@1.0.1': '19c8da7455bf443dff93692dcf5a891e9629a2d874bf0964e9aa8090016ad00b',
   'deep-writer-knowledge@1.0.0': '822d0f807f57af547cad5ff3a81a6c82b8408eea27d9098a3d9adc61260efb0f',
   'research-assistant@1.0.5': 'ed02e7bb10ebafaba580d3b302470c9d9bc998aca236065530b490b34aab0c93',
   'platform-admin-ops@1.0.0': '31dcb39d8360aa51f1f3d652fcc910e4ef9a81b90f0537dbdc23955f2927ca48',
@@ -133,7 +133,12 @@ test('OCV5-1098: 9 mature preset experts use model=auto, valid taxonomy/toolsets
   for (const slug of MATURE_PRESET_EXPERT_SLUGS) {
     const def = PLATFORM_SEED_AGENT_DEFS.find((item) => item.slug === slug)
     assert.ok(def, `missing mature preset expert: ${slug}`)
-    const expectedVersion = slug === 'security-architect' ? '1.0.1' : '1.0.0'
+    const expectedVersion =
+      slug === 'security-architect' ||
+      slug === 'business-research-analyst' ||
+      slug === 'contract-compliance-reviewer'
+        ? '1.0.1'
+        : '1.0.0'
     assert.equal(def.body.version, expectedVersion, `${slug}: unexpected preset version`)
     assert.equal(def.body.model, AGENT_MODEL_AUTO, `${slug}: model must be auto`)
     assert.deepEqual(def.body.capabilities, [], `${slug}: capabilities must be empty`)

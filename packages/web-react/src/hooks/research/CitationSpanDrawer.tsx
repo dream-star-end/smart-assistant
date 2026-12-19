@@ -37,9 +37,106 @@ export type CitationSpanDrawerProps = {
   spanId: string | null;
   fallbackTitle?: string | null;
   fallbackQuote?: string | null;
+  fallbackPage?: number | null;
+  fallbackBbox?: [number, number, number, number] | null;
   auth?: AuthSession | null;
   onNavigateSpan?: (nextSpanId: string) => void;
 };
+
+function clampUnit(v: number): number {
+  if (!Number.isFinite(v)) return 0;
+  return Math.min(1, Math.max(0, v));
+}
+
+function PageBboxPreview({
+  page,
+  bbox,
+}: {
+  page: number;
+  bbox: [number, number, number, number];
+}) {
+  const x0 = clampUnit(Math.min(bbox[0], bbox[2]));
+  const y0 = clampUnit(Math.min(bbox[1], bbox[3]));
+  const x1 = clampUnit(Math.max(bbox[0], bbox[2]));
+  const y1 = clampUnit(Math.max(bbox[1], bbox[3]));
+  const pageW = 100;
+  const pageH = 141;
+  const rx = x0 * pageW;
+  const ry = y0 * pageH;
+  const rw = Math.max(2, (x1 - x0) * pageW);
+  const rh = Math.max(2, (y1 - y0) * pageH);
+  const pct = (n: number) => `${Math.round(n * 100)}%`;
+
+  return (
+    <section
+      aria-label="原文页内坐标定位"
+      data-testid="citation-bbox-preview"
+      className="rounded-xl border border-border bg-bg p-3"
+    >
+      <div className="mb-2 flex items-center justify-between gap-2">
+        <span className="text-caption font-medium text-muted">页内坐标定位预览</span>
+        <span
+          data-testid="citation-bbox-coords"
+          className="font-mono text-micro text-faint tabular-nums"
+        >
+          第 {page} 页 · X {pct(x0)}–{pct(x1)} · Y {pct(y0)}–{pct(y1)}
+        </span>
+      </div>
+      <div
+        className="flex items-center justify-center rounded-lg border border-border bg-surface p-2"
+        style={{ minHeight: "120px" }}
+      >
+        <svg
+          viewBox={`0 0 ${pageW} ${pageH}`}
+          role="img"
+          aria-label={`第 ${page} 页引文坐标高亮区域`}
+          style={{
+            width: "96px",
+            height: "135px",
+            display: "block",
+            borderRadius: "4px",
+            boxShadow: "0 1px 3px rgba(0, 0, 0, 0.08)",
+          }}
+        >
+          <rect
+            x={0.5}
+            y={0.5}
+            width={pageW - 1}
+            height={pageH - 1}
+            rx={2}
+            fill="var(--surface, #ffffff)"
+            stroke="var(--border, #d4d4d8)"
+            strokeWidth={1}
+          />
+          {[18, 30, 42, 54, 66, 78, 90, 102, 114, 124].map((ly) => (
+            <line
+              key={ly}
+              x1={10}
+              y1={ly}
+              x2={ly === 18 ? 62 : 90}
+              y2={ly}
+              stroke="var(--border, #e4e4e7)"
+              strokeWidth={1.2}
+              strokeOpacity={0.65}
+            />
+          ))}
+          <rect
+            data-testid="citation-bbox-rect"
+            x={Number(rx.toFixed(2))}
+            y={Number(ry.toFixed(2))}
+            width={Number(rw.toFixed(2))}
+            height={Number(rh.toFixed(2))}
+            rx={1.5}
+            fill="var(--accent, #2563eb)"
+            fillOpacity={0.22}
+            stroke="var(--accent, #2563eb)"
+            strokeWidth={1.4}
+          />
+        </svg>
+      </div>
+    </section>
+  );
+}
 
 function pageSourceLabel(source: SpanPageSource): string {
   switch (source) {
@@ -61,6 +158,8 @@ export function CitationSpanDrawer({
   spanId,
   fallbackTitle,
   fallbackQuote,
+  fallbackPage,
+  fallbackBbox,
   auth: authProp,
   onNavigateSpan,
 }: CitationSpanDrawerProps) {
@@ -325,6 +424,14 @@ export function CitationSpanDrawer({
                     </div>
                   )}
                 </div>
+
+                {/* 页内归一化 SVG 坐标高亮定位预览 */}
+                {(located.bbox ?? fallbackBbox) && (
+                  <PageBboxPreview
+                    page={located.page ?? fallbackPage ?? 1}
+                    bbox={(located.bbox ?? fallbackBbox)!}
+                  />
+                )}
 
                 {/* 前文片段 */}
                 {located.contextBefore && (

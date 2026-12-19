@@ -137,6 +137,15 @@ export type SourceRecord = Static<typeof SourceRecord>
 // 2) 不可变解析文档(oc-ingest,master 从字节铸造 — 证据权威源)
 // ───────────────────────────────────────────────
 
+/** 归一化页面包围盒 [x0, y0, x1, y1]，每项范围 [0, 1]（左上角原点）。 */
+export const NormalizedBbox = Type.Tuple([
+  Type.Number({ minimum: 0, maximum: 1 }),
+  Type.Number({ minimum: 0, maximum: 1 }),
+  Type.Number({ minimum: 0, maximum: 1 }),
+  Type.Number({ minimum: 0, maximum: 1 }),
+])
+export type NormalizedBbox = Static<typeof NormalizedBbox>
+
 /**
  * 可寻址 span。`text` 是 master 从源字节解析出的**权威副本**;quote 校验靠
  * 回查本 span + [charStart,charEnd] range 子串(非 hash 相等)。
@@ -148,8 +157,47 @@ export const Span = Type.Object({
   charStart: Type.Integer(),
   charEnd: Type.Integer(),
   text: Type.String(),
+  /** 可选 1-based 原文页码（由 PDF 版面提取器写入，供精确溯源与树索引使用）。 */
+  page: Type.Optional(Type.Integer({ minimum: 1 })),
+  /** 可选归一化页内包围盒 [x0, y0, x1, y1]（0..1，左上角原点）。 */
+  bbox: Type.Optional(NormalizedBbox),
 })
 export type Span = Static<typeof Span>
+
+/** 无向量树状目录索引节点（PageIndex 风格，缓存于 normalized_json.treeIndex，零 DDL）。 */
+export const DocumentTreeNode = Type.Object({
+  /** 节点 ID（如 "n0", "n1"）。 */
+  nodeId: Type.String(),
+  /** 父节点 ID（顶层节点省略）。 */
+  parentId: Type.Optional(Type.String()),
+  /** 子节点 ID 列表（有序）。 */
+  childIds: Type.Array(Type.String()),
+  /** 章节标题或页窗标题。 */
+  title: Type.String(),
+  /** 节点层级（1-based）。 */
+  level: Type.Integer({ minimum: 1 }),
+  /** 完整章节路径。 */
+  sectionPath: Type.Array(Type.String()),
+  /** 该节点直接归属的权威 spanId 列表。 */
+  spanIds: Type.Array(Type.String()),
+  /** 覆盖页码起始（1-based，可选）。 */
+  startPage: Type.Optional(Type.Integer({ minimum: 1 })),
+  /** 覆盖页码结束（1-based，可选）。 */
+  endPage: Type.Optional(Type.Integer({ minimum: 1 })),
+  /** 节点简明摘要（供无向量树状推理定位用）。 */
+  summary: Type.String(),
+})
+export type DocumentTreeNode = Static<typeof DocumentTreeNode>
+
+/** 文档无向量树状目录索引（缓存于 NormalizedDocument.treeIndex，零 DDL）。 */
+export const DocumentTreeIndex = Type.Object({
+  version: Type.Literal(1),
+  builtAt: Type.String(),
+  summarySource: Type.Union([Type.Literal('llm'), Type.Literal('extractive')]),
+  rootIds: Type.Array(Type.String()),
+  nodes: Type.Array(DocumentTreeNode),
+})
+export type DocumentTreeIndex = Static<typeof DocumentTreeIndex>
 
 /** GROBID 抽出的参考文献题录。 */
 export const ReferenceEntry = Type.Object({
@@ -172,6 +220,8 @@ export const NormalizedDocument = Type.Object({
   title: Type.Optional(Type.String()),
   spans: Type.Array(Span),
   references: Type.Array(ReferenceEntry),
+  /** 可选无向量树状目录索引缓存（零 DDL，存 JSONB）。 */
+  treeIndex: Type.Optional(DocumentTreeIndex),
   /**
    * **master 建立的**文档出版身份(含 DOI/arXiv 等)。只有 master 通过可信渠道确立
    * doc↔文献的对应(如 master 自己从 resolved DOI 的 OA 全文下载并解析)时才设。
@@ -224,8 +274,30 @@ export const QuoteHandle = Type.Object({
   score: Type.Optional(Type.Number()),
   /** 证据分级(绑定本地 docId+spanId 默认为 'A')。 */
   evidenceGrade: Type.Optional(EvidenceGrade),
+  /** 可选 1-based 原文页码。 */
+  page: Type.Optional(Type.Integer({ minimum: 1 })),
+  /** 可选归一化页内包围盒 [x0, y0, x1, y1]（0..1）。 */
+  bbox: Type.Optional(NormalizedBbox),
+  /** 可选章节路径（用于 UI 与长文档溯源）。 */
+  sectionPath: Type.Optional(Type.Array(Type.String())),
 })
 export type QuoteHandle = Static<typeof QuoteHandle>
+
+/** oc-litrag 检索模式：auto（按文档结构自适应）、hybrid（词面+向量）、tree（无向量树状推理）。 */
+export const LitragQueryMode = Type.Union([
+  Type.Literal('auto'),
+  Type.Literal('hybrid'),
+  Type.Literal('tree'),
+])
+export type LitragQueryMode = Static<typeof LitragQueryMode>
+
+/** 树状推理轨迹条目（记录每篇文档选中的章节节点与简短理由）。 */
+export const LitragTreeTraceEntry = Type.Object({
+  docId: Type.String(),
+  nodeIds: Type.Array(Type.String()),
+  reason: Type.Optional(Type.String()),
+})
+export type LitragTreeTraceEntry = Static<typeof LitragTreeTraceEntry>
 
 /** oc-litrag query 请求。docIds / projectId 均可选(flag 关时 proxy 仍要求 docIds)。 */
 export const LitragQueryRequest = Type.Object({
@@ -233,6 +305,7 @@ export const LitragQueryRequest = Type.Object({
   docIds: Type.Optional(Type.Array(Type.String())),
   projectId: Type.Optional(Type.String()),
   topK: Type.Optional(Type.Integer()),
+  mode: Type.Optional(LitragQueryMode),
 })
 export type LitragQueryRequest = Static<typeof LitragQueryRequest>
 
@@ -243,8 +316,28 @@ export const LitragQueryResult = Type.Object({
   truncated: Type.Optional(Type.Boolean()),
   docCount: Type.Optional(Type.Integer()),
   projectId: Type.Optional(Type.String()),
+  modeUsed: Type.Optional(
+    Type.Union([Type.Literal('tree'), Type.Literal('hybrid'), Type.Literal('lexical')]),
+  ),
+  treeTrace: Type.Optional(Type.Array(LitragTreeTraceEntry)),
 })
 export type LitragQueryResult = Static<typeof LitragQueryResult>
+
+/** oc-litrag tree 请求与响应。 */
+export const LitragTreeRequest = Type.Object({
+  docId: Type.String(),
+  rebuild: Type.Optional(Type.Boolean()),
+})
+export type LitragTreeRequest = Static<typeof LitragTreeRequest>
+
+export const LitragTreeResult = Type.Object({
+  docId: Type.String(),
+  title: Type.Optional(Type.String()),
+  lang: DocLang,
+  spanCount: Type.Integer(),
+  treeIndex: DocumentTreeIndex,
+})
+export type LitragTreeResult = Static<typeof LitragTreeResult>
 
 // ───────────────────────────────────────────────
 // 4) Claim 与证据 manifest

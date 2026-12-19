@@ -49,7 +49,7 @@ interface ScoredSpan {
  * 打分:**distinct 命中覆盖优先**(命中越多不同 query 词越靠前)+ tf 微调 + 极轻长度惩罚
  * (仅防超长段刷分,不压制信息密集段)。这样短标题(命中 1 词)不会压过命中多词的正文段。
  */
-function scoreSpan(queryTokens: Set<string>, spanTokens: string[]): number {
+export function scoreSpan(queryTokens: Set<string>, spanTokens: string[]): number {
   if (spanTokens.length === 0) return 0;
   const tf = new Map<string, number>();
   for (const t of spanTokens) tf.set(t, (tf.get(t) ?? 0) + 1);
@@ -73,11 +73,11 @@ export interface QueryOpts {
 }
 
 /**
- * **单一权威**:从权威 span 逐字铸造 QuoteHandle。TF 路径与语义路径共用,保证
+ * **单一权威**:从权威 span 逐字铸造 QuoteHandle。TF/语义/树状路径共用,保证
  * `text = span.text`(verbatim)只有一处实现,不会漂移。red-line:绝不改 `text` 来源。
  * sourceId = docId(上传文档作为其自身来源;若该文档有对应 SourceRecord 由调用方关联)。
  */
-function mintQuote(docId: string, span: Span, score: number): QuoteHandle {
+export function mintQuote(docId: string, span: Span, score: number): QuoteHandle {
   return {
     id: `${docId}#${span.spanId}`,
     sourceId: docId,
@@ -87,6 +87,11 @@ function mintQuote(docId: string, span: Span, score: number): QuoteHandle {
     charEnd: span.charEnd,
     text: span.text, // ← 权威 span 逐字,red-line 不动
     score,
+    ...(typeof span.page === "number" && Number.isInteger(span.page) && span.page >= 1
+      ? { page: span.page }
+      : {}),
+    ...(span.bbox ? { bbox: [...span.bbox] as [number, number, number, number] } : {}),
+    ...(span.sectionPath.length > 0 ? { sectionPath: [...span.sectionPath] } : {}),
   };
 }
 
