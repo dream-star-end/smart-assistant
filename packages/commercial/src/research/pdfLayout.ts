@@ -677,8 +677,7 @@ export async function extractPdfLayoutWithPdfjs(
   };
 
   try {
-    const modPath = "pdfjs-dist/legacy/build/pdf.mjs";
-    pdfjs = (await import(modPath)) as unknown as typeof pdfjs;
+    pdfjs = (await import("pdfjs-dist/legacy/build/pdf.mjs")) as unknown as typeof pdfjs;
   } catch {
     return null;
   }
