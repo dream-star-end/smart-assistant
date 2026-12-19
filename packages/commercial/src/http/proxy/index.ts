@@ -13,7 +13,11 @@
  *   8-11) inflight journal + finalizer + runUpstreamRoundTrip
  */
 
-import { staticProviderSupportsVision, usesM4StreamRecovery } from '@openclaude/protocol'
+import {
+  findRouteProviderForModel,
+  staticProviderSupportsVision,
+  usesM4StreamRecovery,
+} from '@openclaude/protocol'
 import { incrAnthropicProxyReject } from '../../admin/metrics.js'
 import {
   AuthzDeniedError,
@@ -56,7 +60,6 @@ import {
   buildProxyJournalCtxJson,
   checkProviderHealthGate,
   checkStaticProviderQuotaGate,
-  degradedAlternatives,
   deniedModelIdsForAlternatives,
   extractCcWorkload,
   selectAndCheckRouteCeiling,
@@ -89,7 +92,44 @@ import {
 } from './shared.js'
 import { isBoxRouteModelName, releaseUpstreamSession } from './upstream.js'
 
-export { buildProxyJournalCtxJson, degradedAlternatives, extractCcWorkload }
+export { buildProxyJournalCtxJson, extractCcWorkload }
+
+/** 建议清单上限(错误文案里列太多反而没人看)。 */
+const MAX_DEGRADED_ALTERNATIVES = 8
+
+/**
+ * provider 降级时的"建议改用"清单(MINOR-4,2026-07-12)。
+ * 导出仅为单测(纯函数,不碰 DB);handler 之外无其它调用方。
+ */
+export function degradedAlternatives(args: {
+  gate: ModelAuthorityDecision | null
+  pricing: AnthropicProxyDeps['pricing']
+  uid: bigint
+  deniedModelIds: ReadonlySet<string>
+  degraded: ReadonlySet<string>
+}): string[] {
+  if (args.gate) {
+    return args.gate.snapshot
+      .listForUser({
+        uid: args.uid.toString(),
+        role: 'user',
+        grantedModelIds: new Set<string>(),
+        deniedModelIds: args.deniedModelIds,
+      })
+      .filter((m) => !m.providerId || !args.degraded.has(m.providerId))
+      .map((m) => m.modelId)
+      .slice(0, MAX_DEGRADED_ALTERNATIVES)
+  }
+  return args.pricing
+    .listPublic()
+    .filter((m) => !args.deniedModelIds.has(m.id))
+    .filter((m) => {
+      const pid = findRouteProviderForModel(m.id)?.id
+      return !pid || !args.degraded.has(pid)
+    })
+    .map((m) => m.id)
+    .slice(0, MAX_DEGRADED_ALTERNATIVES)
+}
 
 // ─── handler 工厂 ─────────────────────────────────────────────────────────
 
