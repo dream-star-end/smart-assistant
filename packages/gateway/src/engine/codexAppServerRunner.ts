@@ -34,7 +34,7 @@ import {
   type TurnTokenUsageSnapshot,
   normalizeServiceTierForModel,
 } from '@openclaude/protocol'
-import { type OpenClaudeConfig } from '@openclaude/storage'
+import { type McpServerConfig, type OpenClaudeConfig } from '@openclaude/storage'
 import { AstraTurnRecall } from './astraTurnRecall.js'
 import { isRegisteredAssistantOrchestrator } from './assistantOrchestratorHook.js'
 import { type CodexLaunchOverrides, personalAstraOutputArgs, shouldOmitPlatformMcp } from '../codexLaunchOverrides.js'
@@ -214,6 +214,10 @@ export interface CodexAppServerRunnerOpts {
   effortLevel?: string
   /** Gateway config; required for platform context injection. */
   config?: OpenClaudeConfig
+  /** Resolved toolsets for this agent (filters projected MCP servers). */
+  agentToolsets?: string[]
+  /** Agent-specific MCP servers (override same id, bypass toolset filter). */
+  agentMcpServers?: McpServerConfig[]
   /** Forwarded to mcp-memory env so delegate_task can enforce recursion caps. */
   delegationDepth?: number
   /** Per-turn default. SessionManager resets this before every submit. */

@@ -171,6 +171,7 @@ export class AntigravityAdapter extends EventEmitter implements EngineAdapter {
       getNativeId: () => this.nativeId,
       getCurrentModel: () => this.currentModel,
       getCurrentEffort: () => this.currentEffort,
+      getToolsets: () => this.currentToolsets,
       getTraceId: () => this.traceId,
       getActive: () => this.active,
       getPersistentProc: () => this.persistentProc,

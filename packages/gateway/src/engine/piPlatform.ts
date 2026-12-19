@@ -33,9 +33,12 @@ import { ASSISTANT_ORCHESTRATOR_ALLOWED_MCP_TOOLS, PI_ENGINE_MODELS } from '@ope
 import { isRegisteredAssistantOrchestrator } from './assistantOrchestratorHook.js'
 import {
   type IdentityCompatRuntimeContext,
+  type McpServerConfig,
+  type OpenClaudeConfig,
   identityCompatEnvironment,
   paths,
 } from '@openclaude/storage'
+import { resolveProjectedMcpServers, toPiMcpServerEntry } from './mcpProjectionHelper.js'
 import { issueParentCallerToken } from '../delegateContext.js'
 import { delegateMcpBudgetEnvironment } from '../delegateMcpBudget.js'
 import { resolveMcpMemoryLaunch } from '../mcpMemoryEntry.js'
@@ -116,6 +119,14 @@ export interface PiPlatformInput {
   providerId?: string
   openClaudeHome?: string
   assistantOrchestrator?: boolean
+  /** Gateway config used to project configured global MCP servers + toolset filters. */
+  config?: Pick<OpenClaudeConfig, 'mcpServers' | 'toolsets' | 'defaults' | 'provider'>
+  /** Effective provider id for provider-scoped MCP servers. */
+  effectiveProvider?: string
+  /** Resolved toolsets for this agent (falls back to config.defaults.toolsets). */
+  agentToolsets?: readonly string[]
+  /** Agent-specific MCP servers (override same id, bypass toolset filter). */
+  agentMcpServers?: readonly McpServerConfig[]
 }
 
 export interface PiPlatformProjection {
@@ -441,6 +452,29 @@ export function projectPiPlatform(input: PiPlatformInput): PiPlatformProjection 
             env: buildRemoteMcpBridgeEnv({ openclaudeHome: openClaudeHome, env: probeEnv }),
           }
         }
+      }
+    }
+  }
+
+  const configuredMcps = resolveProjectedMcpServers({
+    config: input.config,
+    effectiveProvider: input.effectiveProvider ?? input.config?.provider ?? 'pi',
+    agentToolsets: input.agentToolsets,
+    agentMcpServers: input.agentMcpServers,
+    assistantOrchestrator,
+    stdioBaseEnv: {
+      OPENCLAUDE_AGENT_ID: input.agentId,
+      OC_AGENT_ID: input.agentId,
+      OPENCLAUDE_HOME: openClaudeHome,
+      OPENCLAUDE_SESSION_KEY: input.sessionKey,
+    },
+  })
+  for (const srv of configuredMcps) {
+    if (Object.prototype.hasOwnProperty.call(servers, srv.id)) continue
+    servers[srv.id] = toPiMcpServerEntry(srv, PI_MCP_TOOL_TIMEOUT_SEC)
+    if (srv.tools) {
+      for (const toolName of srv.tools) {
+        if (!advertisedMcpTools.includes(toolName)) advertisedMcpTools.push(toolName)
       }
     }
   }

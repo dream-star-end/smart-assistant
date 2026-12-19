@@ -9,6 +9,7 @@ import { join } from 'node:path'
 import { paths } from '@openclaude/storage'
 import { hashConsultTurnToken, issueConsultTurnToken, issueMcpCallerToken, issueParentCallerToken } from '../../delegateContext.js'
 import { hasRemoteMcpBridgeEndpoint } from '../../mcpRemoteBridgeEntry.js'
+import { projectedMcpServersFingerprint, resolveProjectedMcpServers } from '../mcpProjectionHelper.js'
 import { hasActiveAntigravityBrokerHookProvider } from '../antigravityBrokerHook.js'
 import {
   cleanupAntigravityLaunch,
@@ -261,6 +262,23 @@ export function buildAntigravityProjectionFingerprint(
   const hasBrokerHook = input.brokerHook !== undefined
     ? Boolean(input.brokerHook)
     : hasActiveAntigravityBrokerHookProvider()
+  const configuredMcpFp = projectedMcpServersFingerprint(
+    resolveProjectedMcpServers({
+      config: input.config,
+      effectiveProvider: input.effectiveProvider ?? input.config?.provider ?? 'antigravity',
+      agentToolsets: input.agentToolsets,
+      agentMcpServers: input.agentMcpServers,
+      readOnly,
+      assistantOrchestrator,
+      hermeticNoTools,
+      stdioBaseEnv: {
+        OPENCLAUDE_AGENT_ID: input.agentId,
+        OC_AGENT_ID: input.agentId,
+        OPENCLAUDE_HOME: openClaudeHome,
+        OPENCLAUDE_SESSION_KEY: input.sessionKey,
+      },
+    }),
+  )
   return createHash('sha256')
     .update(
       JSON.stringify([
@@ -289,6 +307,7 @@ export function buildAntigravityProjectionFingerprint(
         env.OC_MAX_CONCURRENT_LOCAL_SWARMS ?? null,
         remoteMcpEnabled,
         hasBrokerHook,
+        ...(configuredMcpFp ? [`mcp:${configuredMcpFp}`] : []),
         ...(assistantOrchestrator ? ['assistant_orchestrator'] : []),
       ]),
       'utf8',

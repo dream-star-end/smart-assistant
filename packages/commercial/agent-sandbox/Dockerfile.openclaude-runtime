@@ -917,6 +917,46 @@ RUN if [ "$OC_INCLUDE_PI" = "1" ]; then set -eux; \
     else echo "[runtime] skip Pi Coding Agent CLI install (OC_INCLUDE_PI=0)"; fi
 
 # ------------------------------------------------------------
+# Built-in Code Intelligence & Chrome DevTools MCP Servers (OCV5-1399)
+# ------------------------------------------------------------
+# Pinned trailing base-stage layer so heavy upstream layers stay cached.
+# Never pull packages at runtime via npx/uvx; all three servers are pinned here:
+#   - codebase-memory-mcp@v0.13.0 (static linux-amd64 binary + sha256 verification)
+#   - @upstash/context7-mcp@4.9.15 (global npm CLI: context7-mcp)
+#   - chrome-devtools-mcp@1.17.0 (global npm CLI: chrome-devtools-mcp)
+ARG OC_INCLUDE_CODEBASE_MEMORY=1
+ARG OC_CODEBASE_MEMORY_VERSION=v0.13.0
+ARG OC_CODEBASE_MEMORY_SHA256=599b1acb8330842e7a696265e33fbf00b9a251a52feb7e95fbb8fc84c9d20b89
+ARG OC_CONTEXT7_MCP_VERSION=4.9.15
+ARG OC_CHROME_DEVTOOLS_MCP_VERSION=1.17.0
+RUN if [ "$OC_INCLUDE_CODEBASE_MEMORY" = "1" ]; then set -eux; \
+      test "$(dpkg --print-architecture)" = amd64; \
+      archive="/tmp/codebase-memory-mcp-${OC_CODEBASE_MEMORY_VERSION}-linux-amd64.tar.gz"; \
+      curl -fsSL --retry 2 --retry-all-errors -o "$archive" \
+        "https://github.com/DeusData/codebase-memory-mcp/releases/download/${OC_CODEBASE_MEMORY_VERSION}/codebase-memory-mcp-linux-amd64.tar.gz"; \
+      echo "${OC_CODEBASE_MEMORY_SHA256}  ${archive}" | sha256sum -c -; \
+      extract_dir="$(mktemp -d)"; \
+      tar -xzf "$archive" -C "$extract_dir"; \
+      bin_src="$(find "$extract_dir" -maxdepth 3 -type f -name codebase-memory-mcp | head -n 1)"; \
+      test -n "$bin_src"; \
+      install -m 0755 "$bin_src" /usr/local/bin/codebase-memory-mcp; \
+      test -x /usr/local/bin/codebase-memory-mcp; \
+      rm -rf "$archive" "$extract_dir"; \
+    else echo "[runtime] skip codebase-memory-mcp install (OC_INCLUDE_CODEBASE_MEMORY=0)"; fi
+RUN set -eux; \
+    npm install -g \
+      "@upstash/context7-mcp@${OC_CONTEXT7_MCP_VERSION}" \
+      "chrome-devtools-mcp@${OC_CHROME_DEVTOOLS_MCP_VERSION}" \
+      --no-audit --no-fund; \
+    test -x /usr/local/bin/context7-mcp; \
+    test -x /usr/local/bin/chrome-devtools-mcp; \
+    npm cache clean --force; \
+    rm -rf /root/.npm
+COPY --chown=root:root ./platform-runtime/bin/oc-codebase-memory-mcp.sh /usr/local/bin/oc-codebase-memory-mcp
+COPY --chown=root:root ./platform-runtime/bin/oc-chrome-devtools-mcp.sh /usr/local/bin/oc-chrome-devtools-mcp
+RUN chmod 0755 /usr/local/bin/oc-codebase-memory-mcp /usr/local/bin/oc-chrome-devtools-mcp
+
+# ------------------------------------------------------------
 # 源码 embed(条件化 OC_EMBED_SOURCE,多阶段选择实现条件 COPY)
 # ------------------------------------------------------------
 # runtime hotcfg §3.2:v5 生产传 OC_EMBED_SOURCE=0 —— 不 COPY 个人版源码、不 npm install,只留

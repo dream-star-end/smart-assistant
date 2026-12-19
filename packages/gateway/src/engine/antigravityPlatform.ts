@@ -14,12 +14,19 @@ import {
   seedAntigravitySummaryCache, writePrivateBytes,
 } from './antigravity/summaryCache.js'
 import { ASSISTANT_ORCHESTRATOR_ALLOWED_MCP_TOOLS } from '@openclaude/protocol'
-import { type IdentityCompatRuntimeContext, identityCompatEnvironment, paths } from '@openclaude/storage'
+import {
+  type IdentityCompatRuntimeContext,
+  type McpServerConfig,
+  type OpenClaudeConfig,
+  identityCompatEnvironment,
+  paths,
+} from '@openclaude/storage'
 import { hashConsultTurnToken, issueConsultTurnToken, issueMcpCallerToken, issueParentCallerToken } from '../delegateContext.js'
 import { resolveMcpMemoryLaunch } from '../mcpMemoryEntry.js'
 import { OPENCLAUDE_REMOTE_MCP_SERVER_ID, OPENCLAUDE_REMOTE_MCP_TOOL_TIMEOUT_SEC, buildRemoteMcpBridgeEnv, hasRemoteMcpBridgeEndpoint, resolveMcpRemoteBridgeLaunch } from '../mcpRemoteBridgeEntry.js'
 import { isRegisteredAssistantOrchestrator } from './assistantOrchestratorHook.js'
 import { parseLocalSwarmConcurrencyCap } from './antigravitySwarmConcurrency.js'
+import { resolveProjectedMcpServers, toAntigravityMcpServerEntry } from './mcpProjectionHelper.js'
 import { PLATFORM_MEMORY_MCP_TOOLS } from './platformMemoryMcpTools.js'
 import {
   ANTIGRAVITY_READ_ONLY_EAGER_MCP_TOOLS, ANTIGRAVITY_READ_ONLY_GUARD_UNAVAILABLE, ANTIGRAVITY_READ_ONLY_MCP_TOOLS,
@@ -192,6 +199,14 @@ export interface AntigravityPlatformInput {
   brokerHook?: AntigravityBrokerHookBinding | null
   /** Explicit assistant orchestrator override; defaults to registered projector lookup. */
   assistantOrchestrator?: boolean
+  /** Gateway config used to project configured global MCP servers + toolset filters. */
+  config?: Pick<OpenClaudeConfig, 'mcpServers' | 'toolsets' | 'defaults' | 'provider'>
+  /** Effective provider id for provider-scoped MCP servers. */
+  effectiveProvider?: string
+  /** Resolved toolsets for this agent (falls back to config.defaults.toolsets). */
+  agentToolsets?: readonly string[]
+  /** Agent-specific MCP servers (override same id, bypass toolset filter). */
+  agentMcpServers?: readonly McpServerConfig[]
 }
 
 function writePrivate(path: string, value: string): void {
@@ -845,6 +860,30 @@ export function projectAntigravityPlatform(input: AntigravityPlatformInput): Ant
               env: buildRemoteMcpBridgeEnv({ openclaudeHome: openClaudeHome, env: probeEnv }),
             }
           }
+        }
+      }
+    }
+    const configuredMcps = resolveProjectedMcpServers({
+      config: input.config,
+      effectiveProvider: input.effectiveProvider ?? input.config?.provider ?? 'antigravity',
+      agentToolsets: input.agentToolsets,
+      agentMcpServers: input.agentMcpServers,
+      readOnly,
+      assistantOrchestrator,
+      hermeticNoTools,
+      stdioBaseEnv: {
+        OPENCLAUDE_AGENT_ID: input.agentId,
+        OC_AGENT_ID: input.agentId,
+        OPENCLAUDE_HOME: openClaudeHome,
+        OPENCLAUDE_SESSION_KEY: input.sessionKey,
+      },
+    })
+    for (const srv of configuredMcps) {
+      if (Object.prototype.hasOwnProperty.call(servers, srv.id)) continue
+      servers[srv.id] = toAntigravityMcpServerEntry(srv, ANTIGRAVITY_MCP_TOOL_TIMEOUT_SEC)
+      if (srv.tools) {
+        for (const toolName of srv.tools) {
+          if (!advertisedMcpTools.includes(toolName)) advertisedMcpTools.push(toolName)
         }
       }
     }

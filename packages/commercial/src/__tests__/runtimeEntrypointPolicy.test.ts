@@ -192,7 +192,7 @@ describe("openclaude-runtime entrypoint env-scrub policy", () => {
     );
   });
 
-  test("entrypoint.ts wires a core-only toolset with no MCP servers, and strips retired browser/scansci/web-context", () => {
+  test("entrypoint.ts registers core(codebase-memory+context7) and browser(chrome-devtools) MCPs and strips retired legacy MCPs", () => {
     const src = readFileSync(ENTRYPOINT_TS_PATH, "utf-8");
     assert.match(
       src,
@@ -207,21 +207,46 @@ describe("openclaude-runtime entrypoint env-scrub policy", () => {
     assert.match(
       src,
       /toolsets:\s*\[CORE_TOOLSET_ID\]/,
-      "minimal openclaude.json must default to core toolset only",
+      "minimal openclaude.json must default to core toolset",
     );
     assert.match(
       src,
-      /\[CORE_TOOLSET_ID\]:\s*\[\]/,
-      "core toolset must be empty so default turns stay lightweight",
+      /const CORE_TOOLSET_MCP_IDS\s*=\s*\[CODEBASE_MEMORY_MCP_ID,\s*CONTEXT7_MCP_ID\]\s*as const/,
+      "core toolset must bind codebase-memory and context7",
     );
     assert.match(
       src,
-      /mcpServers:\s*\[\]/,
-      "minimal openclaude.json must mount no MCP servers now (browser uses the official CLI)",
+      /const BROWSER_TOOLSET_MCP_IDS\s*=\s*\[CHROME_DEVTOOLS_MCP_ID\]\s*as const/,
+      "browser toolset must bind chrome-devtools",
     );
-    // browser + scansci-pdf + web-context all retired from MCP → CLI (baseline
-    // skills). The minimal config must not re-introduce them, and upsert must
-    // actively strip stale entries (servers + toolsets) from existing volumes.
+    assert.match(
+      src,
+      /\[CORE_TOOLSET_ID\]:\s*\[\.\.\.CORE_TOOLSET_MCP_IDS\]/,
+      "minimal openclaude.json must populate core toolset with CORE_TOOLSET_MCP_IDS",
+    );
+    assert.match(
+      src,
+      /\[BROWSER_TOOLSET_ID\]:\s*\[\.\.\.BROWSER_TOOLSET_MCP_IDS\]/,
+      "minimal openclaude.json must populate browser toolset with BROWSER_TOOLSET_MCP_IDS",
+    );
+    assert.match(
+      src,
+      /command:\s*"oc-codebase-memory-mcp"/,
+      "codebase-memory MCP must invoke oc-codebase-memory-mcp wrapper",
+    );
+    assert.match(
+      src,
+      /command:\s*"context7-mcp"/,
+      "context7 MCP must invoke pinned context7-mcp binary",
+    );
+    assert.match(
+      src,
+      /command:\s*"oc-chrome-devtools-mcp"/,
+      "chrome-devtools MCP must invoke oc-chrome-devtools-mcp wrapper",
+    );
+    // Legacy browser (@playwright/mcp) + scansci-pdf + web-context remain retired
+    // from MCP → CLI. The minimal config must not re-introduce them, and upsert must
+    // actively strip stale entries (servers + retired toolsets) from existing volumes.
     assert.doesNotMatch(
       src,
       /cloneScanSciPdfMcpServer\(\)|cloneWebContextMcpServer\(\)|cloneBrowserMcpServer\(\)/,
@@ -230,12 +255,17 @@ describe("openclaude-runtime entrypoint env-scrub policy", () => {
     assert.doesNotMatch(
       src,
       /@playwright\/mcp/,
-      "entrypoint must not reference @playwright/mcp (Agent browser uses the official CLI)",
+      "entrypoint must not reference @playwright/mcp (Agent browser uses the official CLI + CDP chrome-devtools)",
     );
     assert.doesNotMatch(
       src,
-      /setToolset\(toolsets,\s*(?:RESEARCH_TOOLSET_ID|WEB_CONTEXT_TOOLSET_ID|BROWSER_TOOLSET_ID)/,
-      "research / web_context / browser toolsets must no longer be provisioned",
+      /setToolset\(toolsets,\s*(?:RESEARCH_TOOLSET_ID|WEB_CONTEXT_TOOLSET_ID)/,
+      "research / web_context toolsets must no longer be provisioned",
+    );
+    assert.match(
+      src,
+      /setToolset\(toolsets,\s*CORE_TOOLSET_ID,\s*CORE_TOOLSET_MCP_IDS\)[\s\S]*setToolset\(toolsets,\s*BROWSER_TOOLSET_ID,\s*BROWSER_TOOLSET_MCP_IDS\)/,
+      "upsert must set core and browser toolsets authoritatively",
     );
     assert.match(
       src,
@@ -244,8 +274,8 @@ describe("openclaude-runtime entrypoint env-scrub policy", () => {
     );
     assert.match(
       src,
-      /deleteToolset\(toolsets,\s*BROWSER_TOOLSET_ID\)[\s\S]*deleteToolset\(toolsets,\s*RESEARCH_TOOLSET_ID\)[\s\S]*deleteToolset\(toolsets,\s*WEB_CONTEXT_TOOLSET_ID\)/,
-      "upsert must strip stale browser/research/web_context toolsets from existing volumes",
+      /deleteToolset\(toolsets,\s*RESEARCH_TOOLSET_ID\)[\s\S]*deleteToolset\(toolsets,\s*WEB_CONTEXT_TOOLSET_ID\)/,
+      "upsert must strip stale research/web_context toolsets from existing volumes",
     );
     assert.doesNotMatch(
       src,

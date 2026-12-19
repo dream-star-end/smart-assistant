@@ -265,6 +265,22 @@ const BROWSER_TOOLSET_ID = "browser";
 const RESEARCH_TOOLSET_ID = "research";
 const WEB_CONTEXT_TOOLSET_ID = "web_context";
 
+// Built-in platform MCP servers (OCV5-1399):
+//   - core: codebase-memory (Tree-sitter graph via oc-codebase-memory-mcp) + context7 (docs)
+//   - browser: chrome-devtools (CDP attach to oc-browser via oc-chrome-devtools-mcp)
+const CODEBASE_MEMORY_MCP_ID = "codebase-memory";
+const CONTEXT7_MCP_ID = "context7";
+const CHROME_DEVTOOLS_MCP_ID = "chrome-devtools";
+
+const CORE_TOOLSET_MCP_IDS = [CODEBASE_MEMORY_MCP_ID, CONTEXT7_MCP_ID] as const;
+const BROWSER_TOOLSET_MCP_IDS = [CHROME_DEVTOOLS_MCP_ID] as const;
+
+const BUILT_IN_PLATFORM_MCPS = [
+  { id: CODEBASE_MEMORY_MCP_ID, command: "oc-codebase-memory-mcp", label: "Codebase Memory" },
+  { id: CONTEXT7_MCP_ID, command: "context7-mcp", label: "Context7 Docs" },
+  { id: CHROME_DEVTOOLS_MCP_ID, command: "oc-chrome-devtools-mcp", label: "Chrome DevTools" },
+] as const;
+
 // 计费/引擎权威(model/provider/runnerKind)**已下沉到 platform-seed.yaml 声明**(schema v2,
 // 模型权威批次 §5 阶段 A):entrypoint 不再持 COMMERCIAL_DEFAULT_MODEL / _PROVIDER /
 // COMMERCIAL_CODEX_MODEL / COMMERCIAL_HIDDEN_REVIEWER_* 这些本地常量 —— 双端硬编码(entrypoint
@@ -395,27 +411,68 @@ function ensureCoreDefaults(defaults: Record<string, unknown>): boolean {
   return mutated;
 }
 
+function buildBuiltInStdioMcpServer(
+  id: string,
+  command: string,
+  label: string,
+): Record<string, unknown> {
+  return {
+    id,
+    type: "stdio",
+    command,
+    args: [],
+    label,
+    enabled: true,
+  };
+}
+
+function isDesiredBuiltInStdioMcpServer(
+  value: unknown,
+  id: string,
+  command: string,
+  label: string,
+): boolean {
+  return (
+    isRecord(value) &&
+    value.id === id &&
+    value.type === "stdio" &&
+    value.command === command &&
+    sameStringArray(value.args, []) &&
+    value.label === label &&
+    value.enabled === true
+  );
+}
+
 function upsertPlatformMcpIntegrations(config: Record<string, unknown>): boolean {
   let mutated = false;
 
   const existingServers = Array.isArray(config.mcpServers) ? [...config.mcpServers] : [];
-  // browser + scansci-pdf + web-context all retired from MCP → CLI: actively
-  // strip any stale platform-owned entries from existing user volumes.
+  // Retired legacy MCPs (browser, scansci-pdf, web-context):
+  // actively strip any stale platform-owned entries from existing user volumes.
   mutated = removePlatformMcpServer(existingServers, BROWSER_MCP_ID) || mutated;
   mutated = removePlatformMcpServer(existingServers, SCANSCI_PDF_MCP_ID) || mutated;
   mutated = removePlatformMcpServer(existingServers, WEB_CONTEXT_MCP_ID) || mutated;
+  // Built-in platform MCP servers (OCV5-1399): idempotently upsert authoritative entries.
+  for (const spec of BUILT_IN_PLATFORM_MCPS) {
+    mutated =
+      upsertPlatformMcpServer(
+        existingServers,
+        spec.id,
+        buildBuiltInStdioMcpServer(spec.id, spec.command, spec.label),
+        (value) => isDesiredBuiltInStdioMcpServer(value, spec.id, spec.command, spec.label),
+      ) || mutated;
+  }
   if (!Array.isArray(config.mcpServers) || mutated) {
     config.mcpServers = existingServers;
   }
 
-  // v3 runtime default is deliberately lightweight: `core` is the only toolset
-  // and mounts no MCP servers — browser/scansci-pdf/web-context all moved to the
-  // oc-browser(official Playwright CLI) / scansci-pdf / oc-web CLIs
-  // (documented by baseline skills).
+  // `core` mounts code intelligence (codebase-memory + context7);
+  // `browser` mounts chrome-devtools (CDP attach to oc-browser) for browser-enabled agents.
+  // Retired `research` / `web_context` toolsets remain stripped.
   const toolsets = isRecord(config.toolsets) ? { ...config.toolsets } : {};
   let toolsetsMutated = !isRecord(config.toolsets);
-  toolsetsMutated = setToolset(toolsets, CORE_TOOLSET_ID, []) || toolsetsMutated;
-  toolsetsMutated = deleteToolset(toolsets, BROWSER_TOOLSET_ID) || toolsetsMutated;
+  toolsetsMutated = setToolset(toolsets, CORE_TOOLSET_ID, CORE_TOOLSET_MCP_IDS) || toolsetsMutated;
+  toolsetsMutated = setToolset(toolsets, BROWSER_TOOLSET_ID, BROWSER_TOOLSET_MCP_IDS) || toolsetsMutated;
   toolsetsMutated = deleteToolset(toolsets, RESEARCH_TOOLSET_ID) || toolsetsMutated;
   toolsetsMutated = deleteToolset(toolsets, WEB_CONTEXT_TOOLSET_ID) || toolsetsMutated;
   if (toolsetsMutated) {
@@ -909,12 +966,13 @@ try {
         toolsets: [CORE_TOOLSET_ID],
       },
       toolsets: {
-        // `core` is the only toolset; browser/scansci-pdf/web-context all moved
-        // from MCP to oc-browser(official Playwright CLI) / scansci-pdf / oc-web
-        // (baseline skills).
-        [CORE_TOOLSET_ID]: [],
+        // `core` binds codebase-memory + context7; `browser` binds chrome-devtools.
+        [CORE_TOOLSET_ID]: [...CORE_TOOLSET_MCP_IDS],
+        [BROWSER_TOOLSET_ID]: [...BROWSER_TOOLSET_MCP_IDS],
       },
-      mcpServers: [],
+      mcpServers: BUILT_IN_PLATFORM_MCPS.map((spec) =>
+        buildBuiltInStdioMcpServer(spec.id, spec.command, spec.label),
+      ),
       // 必填占位:个人版 gateway.ts 在启动时直接读 config.channels.wechat / .telegram
       // 不存在会 TypeError。容器场景下我们不开任何外部 channel —— webchat 由商用版
       // userChatBridge 走 docker bridge 直连容器 18789(WS upgrade),无需 channel adapter。

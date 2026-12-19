@@ -17,6 +17,7 @@ import { decideEngineCwd } from '../engineCwd.js'
 import { createLogger } from '../logger.js'
 import { buildPromptContext } from '../promptSlots.js'
 import { isRegisteredAssistantOrchestrator } from './assistantOrchestratorHook.js'
+import { projectedMcpServersFingerprint, resolveProjectedMcpServers } from './mcpProjectionHelper.js'
 import type { ExecutionTarget } from '../remoteTarget.js'
 import { persistRunContextSnapshot } from '../runContextPersist.js'
 import {
@@ -236,12 +237,22 @@ export class PiAdapter extends EventEmitter implements EngineAdapter {
     const platformContext = platform.content || ''
     // buildPromptContext already hashes these exact UTF-8 bytes.
     const contextHash = platform.contentSha256.slice(0, 16)
+    const configuredMcpFp = projectedMcpServersFingerprint(
+      resolveProjectedMcpServers({
+        config: this.opts.config,
+        effectiveProvider: this.opts.agentProvider ?? this.opts.config?.provider ?? 'pi',
+        agentToolsets: this.currentToolsets,
+        agentMcpServers: this.opts.agentMcpServers,
+        assistantOrchestrator,
+      }),
+    )
     const desiredFingerprint = [
       provider,
       upstreamModel,
       effort ?? '',
       cwd,
       contextHash,
+      ...(configuredMcpFp ? [`mcp:${configuredMcpFp}`] : []),
       ...(assistantOrchestrator ? ['assistant_orchestrator'] : []),
     ].join('|')
 
@@ -454,6 +465,10 @@ export class PiAdapter extends EventEmitter implements EngineAdapter {
       skillTrainRunId: this.opts.skillTrainRunId,
       providerId: args.provider,
       assistantOrchestrator: isRegisteredAssistantOrchestrator(this.opts.sessionKey),
+      config: this.opts.config,
+      effectiveProvider: this.opts.agentProvider ?? this.opts.config?.provider ?? 'pi',
+      agentToolsets: this.currentToolsets,
+      agentMcpServers: this.opts.agentMcpServers,
     })
 
     if (!skipAuthPrecheck && !projection.hasAuth) {
