@@ -142,6 +142,26 @@ class Pure(unittest.TestCase):
         self.assertEqual(mb.effective_slots(64, 64), mb.MAX_CONCURRENCY_HARD)
         for bad in (0, -1, True, "5", 2.5):
             self.assertEqual(mb.effective_slots(bad, 10), 1, repr(bad))
+    def test_stop_during_job_cleanup_is_not_an_idle_stop(self):
+        from unittest.mock import Mock, patch
+        bridge = mb.Bridge({}, FAKE)
+        client = Mock()
+        remove = mb.shutil.rmtree
+
+        def stop_at_cleanup(path, **kwargs):
+            try:
+                client.result.assert_called_once()
+                # SIGTERM here must not let the main thread abandon the worker.
+                bridge.request_stop()
+            finally:
+                remove(path, **kwargs)
+            self.assertFalse(os.path.exists(path))
+
+        with patch.object(mb.shutil, "rmtree", stop_at_cleanup):
+            bridge.handle_job(client, {"id": "bad", "nonce": "n", "kind": "audio"}, self.L, 5)
+        self.assertTrue(bridge.stop.is_set())
+        with self.assertRaises(mb.StopRequested):
+            bridge.request_stop()  # Now idle; the runner was released.
     def test_server_limits_clamped(self):
         l = mb.effective_limits({"video_max_bytes": 10 ** 12, "chunk_bytes": "x", "max_files": 2})
         self.assertEqual(l["video_max_bytes"], mb.HARD_LIMITS["video_max_bytes"]); self.assertEqual(l["chunk_bytes"], 4 * mb.MIB)
