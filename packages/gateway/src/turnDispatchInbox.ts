@@ -7,6 +7,7 @@ import {
  * turnDispatchInbox(容器侧)—— durable turn dispatch 准入、状态机与恢复权威(RFC §3/§4/§7)。
  */
 
+import { createLimitRegistry } from '@openclaude/kernel'
 import {
   type AuthorityKeyring,
   DISPATCH_AUTHORITY_FIELD,
@@ -43,6 +44,14 @@ import { readV3MasterSinkConfig } from './v3MasterSink.js'
 export { DISPATCH_AUTHORITY_FIELD, DURABLE_TURN_DISPATCH_CAPABILITY, cancelQueuedTurnDispatchExact }
 
 const log = createLogger({ module: 'turnDispatchInbox' })
+
+const recoveryLimits = createLimitRegistry()
+const stagedReads = 'gateway.dispatch_recovery.staged_reads'
+recoveryLimits.register({
+  id: stagedReads, domain: 'gateway.dispatch_recovery', owner: 'gateway-runtime',
+  tier: 'L2_budget', unit: 'slots', value: 4, onHit: 'backpressure',
+  rationale: 'Overlap only independent staged receipt GETs; bound master pressure and keep inbox writes ordered.',
+})
 
 // ---------------------------------------------------------------------------
 // 容器身份 env(与 modelAuthority.ts 同源;dispatch payload 的 uid/containerId 是字符串)
@@ -686,7 +695,12 @@ export async function queryMasterTapeState(
       headers: { authorization: `Bearer ${cfg.bearer}` },
       signal: controller.signal,
     })
-    if (res.statusCode < 200 || res.statusCode >= 300) return { state: 'unreachable' }
+    if (res.statusCode < 200 || res.statusCode >= 300) {
+      // Even a rejected legacy lookup owns a connection until its body is
+      // drained or cancelled. Never interpret an error body as a tape.
+      await res.body.dump({ limit: 64 * 1024 })
+      return { state: 'unreachable' }
+    }
     let bodyText = ''
     for await (const chunk of res.body) {
       bodyText += typeof chunk === 'string' ? chunk : Buffer.from(chunk).toString('utf8')
@@ -954,11 +968,26 @@ export async function recoverTurnDispatchInboxOnBoot(
     leaseDeferred: 0,
   }
   const now = deps.now ?? (() => Date.now())
+  const started = performance.now()
   const rows = await scanOpenTurnDispatches()
-  for (const row of rows) {
+  const width = recoveryLimits.resolve(stagedReads)
+  let probes: PromiseSettledResult<MasterTapeStateResult | undefined>[] = []
+  for (const [index, row] of rows.entries()) {
     stats.scanned++
     try {
-      await recoverOneRow(row, deps, stats, now)
+      // Only sink_staged can be prefetched: it has no queue probe, lease
+      // decision or synthetic tape. Never read past another kind of row.
+      if (row.state === 'sink_staged' && !probes.length) {
+        let end = index + 1
+        while (end < index + width && rows[end]?.state === 'sink_staged') end++
+        probes = await Promise.allSettled(rows.slice(index, end).map(async r => {
+          if (deps.isDispatchLive?.(r.dispatchId, r.attemptNo)) return undefined
+          return deps.queryMasterTapeState(r.dispatchId, r.attemptNo)
+        }))
+      }
+      const probe = probes.shift()
+      if (probe?.status === 'rejected') throw probe.reason
+      await recoverOneRow(row, deps, stats, now, probe?.value)
     } catch (err) {
       log.error(
         'turn dispatch boot recovery: row failed',
@@ -967,7 +996,7 @@ export async function recoverTurnDispatchInboxOnBoot(
       )
     }
   }
-  log.info('turn dispatch boot recovery complete', { ...stats })
+  log.info('turn dispatch boot recovery complete', { ...stats, elapsedMs: Math.round(performance.now() - started) })
   return stats
 }
 
@@ -976,12 +1005,13 @@ async function recoverOneRow(
   deps: BootRecoveryDeps,
   stats: BootRecoveryStats,
   now: () => number,
+  stagedProof?: MasterTapeStateResult,
 ): Promise<void> {
   const key = keyOf(row)
 
   // Only live queued may consume a monotonic master terminal fact. Other live
   // states retain their existing protection; missing old-master fields are unknown.
-  if (deps.isDispatchLive?.(row.dispatchId, row.attemptNo)) {
+  if ((row.state === 'sink_staged' && !stagedProof) || deps.isDispatchLive?.(row.dispatchId, row.attemptNo)) {
     if (row.state === 'queued') {
       const master = await deps.queryMasterTapeState(row.dispatchId, row.attemptNo)
       if (master.state !== 'unreachable' && master.dispatchStatus === 'terminal') {
@@ -1008,9 +1038,8 @@ async function recoverOneRow(
   // sink_staged"的历史残留。非 finalized(partial/none/unreachable)→ 保持 sink_staged 不动
   // (retry queue 仍在送 / fail-closed 禁把不可达当 none),绝不合成异 hash tape 或推断终态。
   if (row.state === 'sink_staged') {
-    const result = await deps.queryMasterTapeState(row.dispatchId, row.attemptNo)
-    if (result.state === 'finalized') {
-      const outcome = outcomeFromTapeStatus(result.tapeStatus ?? 'completed')
+    if (stagedProof?.state === 'finalized') {
+      const outcome = outcomeFromTapeStatus(stagedProof.tapeStatus ?? 'completed')
       if (await inboxTerminal(key, outcome, now())) stats.terminal++
     }
     return

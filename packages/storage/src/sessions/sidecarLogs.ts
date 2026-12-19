@@ -485,22 +485,28 @@ export async function insertUsageLog(entry: UsageLogEntry): Promise<InsertUsageL
   return { status: 'duplicate', conflict }
 }
 
+// A sparse index of row identities, never preview data. SQLite maintains it
+// even for late events, old writers and in-place updates. CASE short-circuits
+// malformed legacy payloads before either JSON path is evaluated.
+const pendingToolPreview = `type = 'tool.called' AND CASE WHEN json_valid(payload) THEN
+  json_type(payload, '$.inputPreview') IS NOT NULL OR
+  json_type(payload, '$.outputPreview') IS NOT NULL ELSE 0 END`
+
 export async function pruneLocalObservability(input: {
   eventBeforeMs: number
   usageBeforeMs: number
 }): Promise<{ previewsScrubbed: number; eventsDeleted: number; usageDeleted: number }> {
   const db = await getSessionsDb()
   const run = db.transaction(() => {
+    // Build once on the first enabled sweep, instead of decoding the whole
+    // retained history on every gateway boot. Reuse the exact same predicate.
+    db.exec(`CREATE INDEX IF NOT EXISTS idx_event_log_pending_preview_v1
+      ON event_log(type) WHERE ${pendingToolPreview}`)
     const previews = db
       .prepare(`
-        UPDATE event_log
+        UPDATE event_log INDEXED BY idx_event_log_pending_preview_v1
            SET payload = json_remove(payload, '$.inputPreview', '$.outputPreview')
-         WHERE type = 'tool.called'
-           AND json_valid(payload) = 1
-           AND (
-             json_type(payload, '$.inputPreview') IS NOT NULL
-             OR json_type(payload, '$.outputPreview') IS NOT NULL
-           )
+         WHERE ${pendingToolPreview}
       `)
       .run()
     const events = db.prepare('DELETE FROM event_log WHERE timestamp < ?').run(input.eventBeforeMs)

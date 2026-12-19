@@ -50,3 +50,31 @@ test("prunes old raw events independently from longer-lived usage aggregates", a
   }]);
   assert.deepEqual(db.prepare("SELECT id FROM usage_log ORDER BY id").all(), [{ id: "new-usage" }]);
 });
+
+test("sparse preview cleanup covers late inserts, JSON null, edits and malformed legacy rows after reopen", async () => {
+  const event = (id: string, payload: string, type = "tool.called") => insertEvent({
+    id, type, timestamp: 80, agentId: "main", sessionKey: "s", schemaVersion: 1, payload,
+  });
+  const sweep = () => pruneLocalObservability({ eventBeforeMs: 0, usageBeforeMs: 0 });
+  await event("dirty-1", JSON.stringify({ inputPreview: null, kept: true }));
+  await event("dirty-2", JSON.stringify({ outputPreview: ["sensitive"], kept: 3 }));
+  await event("bad", "{invalid");
+  await event("nested", '{"args":{"outputPreview":"keep"}}');
+  await event("unrelated", '{"inputPreview":1}', "other");
+  assert.equal((await sweep()).previewsScrubbed, 2);
+  await closeSessionsDb();
+  const db = await getSessionsDb();
+  const read = (id: string) => db.prepare("SELECT payload FROM event_log WHERE id = ?").pluck().get(id);
+  assert.equal(read("dirty-1"), '{"kept":true}');
+  assert.equal(read("dirty-2"), '{"kept":3}');
+  assert.equal(read("bad"), "{invalid");
+  assert.equal(read("nested"), '{"args":{"outputPreview":"keep"}}');
+  assert.equal(read("unrelated"), '{"inputPreview":1}');
+  assert.equal((await sweep()).previewsScrubbed, 0);
+  db.prepare("UPDATE event_log SET payload = ? WHERE id = ?").run('{"outputPreview":"changed"}', "bad");
+  await event("late", '{"inputPreview":"late"}');
+  assert.equal((await sweep()).previewsScrubbed, 2);
+  assert.equal(read("bad"), "{}");
+  assert.equal(read("late"), "{}");
+  assert.equal(db.pragma("integrity_check", { simple: true }), "ok");
+});
