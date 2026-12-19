@@ -1140,10 +1140,21 @@ describe("OCV5-944 stale-runtime idle rolling upgrade", () => {
         probeHealthz: async () => true, probeWsUpgrade: async () => true,
         requestRuntimeRecycleDrain: async () => { legacy++; return "busy"; },
       }));
+      let serving = false;
+      let rollBack = false;
+      let probes = 0;
       deps.imageHandoff = makeImageHandoff(deps, "/live", async u => {
         wakes++;
         return ensure(u);
-      }, async () => pointer, async path => path === source ? abi : path === DESIRED_RELEASE_PATH ? targetAbi : "");
+      }, async () => pointer, async path => path === source ? abi : path === DESIRED_RELEASE_PATH ? targetAbi : "",
+        async (host, base, target) => {
+          probes++;
+          assert.equal(host.containerId, id);
+          assert.equal(base, OLD_RELEASE_NAME);
+          assert.equal(target, DESIRED_RELEASE_NAME);
+          if (rollBack) pointer = '{"disabled":true}';
+          return serving;
+        });
       const events: string[] = [];
       let joined: ReturnType<typeof ensure> | undefined;
       const off = registerImagePeer(id, {
@@ -1151,6 +1162,24 @@ describe("OCV5-944 stale-runtime idle rolling upgrade", () => {
         replace: () => { events.push("replace"); joined = ensure(BigInt(uid)); },
       });
       try {
+        // OCV5-1393 production order: success outbox at :47, dispatch at
+        // :50, sealed pointer published at :57. Do not admit into old code.
+        const verify = () => deps.imageHandoff!.beforeVerify!(BigInt(uid));
+        for (pointer of ["", "{}", '{"disabled":true}', JSON.stringify({ ...receipt, release: OLD_RELEASE_NAME })]) {
+          assert.equal(await verify(), true);
+        }
+        assert.equal(probes, 0);
+        pointer = JSON.stringify(receipt);
+        assert.equal(await verify(), true, "published but hot import still pending");
+        serving = true;
+        assert.equal(await verify(), false, "exact hot generation serves verification");
+        rollBack = true;
+        assert.equal(await verify(), true, "pointer changed while probing");
+        rollBack = false;
+        serving = false;
+        pointer = JSON.stringify(receipt);
+        assert.equal(wakes, 0);
+        assert.equal(rig.stopped.length, 0);
         // Release skew alone does not mean an incompatible gateway. Do not
         // wake on every discovery tick or bypass the hot code path on focus.
         assert.equal((await ensure(BigInt(uid))).containerId, id);
@@ -2565,9 +2594,9 @@ test("OCV5-1393: coalesced headless terminal edges survive an in-progress check 
 });
 
 test("OCV5-1393: ESM capacity requires an exact response for this boot, target and container", async t => {
-  const { turnHostFull } = await import("../agent-sandbox/turnHostCapacity.js");
+  const { turnHostFull, turnHostServing } = await import("../agent-sandbox/turnHostCapacity.js");
   const lane = { base: OLD_RELEASE_NAME, capacityTarget: DESIRED_RELEASE_NAME, state: "capacity" };
-  let reply = { ok: true, containerId: "23", turnRuntime: lane };
+  let reply: { ok: boolean; containerId: string; turnRuntime: Record<string, string> } = { ok: true, containerId: "23", turnRuntime: lane };
   const srv = createHttpServer((req, res) => {
     assert.equal(req.url, "/healthz");
     assert.equal(req.headers.authorization, undefined);
@@ -2587,4 +2616,14 @@ test("OCV5-1393: ESM capacity requires an exact response for this boot, target a
   }
   reply = { ok: true, containerId: "24", turnRuntime: lane };
   assert.equal(await probe(), false);
+  const serves = (base = OLD_RELEASE_NAME) => turnHostServing(status, base, DESIRED_RELEASE_NAME);
+  reply.turnRuntime = { base: OLD_RELEASE_NAME, active: DESIRED_RELEASE_NAME, state: "ready" };
+  assert.equal(await serves(), false, "wrong container");
+  reply.containerId = "23";
+  assert.equal(await serves(), true);
+  reply.turnRuntime.state = "incompatible";
+  assert.equal(await serves(), false);
+  reply.turnRuntime = { base: DESIRED_RELEASE_NAME, active: DESIRED_RELEASE_NAME, state: "boot" };
+  assert.equal(await serves(), false);
+  assert.equal(await serves(DESIRED_RELEASE_NAME), true);
 });
