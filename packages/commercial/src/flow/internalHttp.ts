@@ -160,6 +160,12 @@ export function makeFlowInternalHandler(deps: FlowInternalDeps): FlowInternalHan
           res.setHeader('Content-Length', String(found.file.bytes))
           res.setHeader('X-Content-SHA256', found.file.sha256)
           res.setHeader('Content-Disposition', 'attachment')
+          if (found.file.mime === 'image/svg+xml') {
+            res.setHeader(
+              'Content-Security-Policy',
+              "default-src 'none'; img-src data:; style-src 'unsafe-inline'; sandbox",
+            )
+          }
           await pipeline(createReadStream(found.path), res)
           return
         } finally {

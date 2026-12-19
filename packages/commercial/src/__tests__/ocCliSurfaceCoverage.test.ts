@@ -320,6 +320,8 @@ const OC_SURFACES: Record<string, Record<string, Probe>> = {
   'oc-flow': {
     status: scriptProbe('oc-flow.py', ['status', '--help'], { code: 0, stdout: /usage: oc-flow status/ }),
     image: scriptProbe('oc-flow.py', ['image', '--help'], { code: 0, stdout: /--model/ }),
+    layers: scriptProbe('oc-flow.py', ['layers', '--help'], { code: 0, stdout: /image_path/ }),
+    svg: scriptProbe('oc-flow.py', ['svg', '--help'], { code: 0, stdout: /--embed/ }),
     video: scriptProbe('oc-flow.py', ['video', '--help'], { code: 0, stdout: /--duration/ }),
     fetch: scriptProbe('oc-flow.py', ['fetch', '--help'], { code: 0, stdout: /job_id/ }),
   },

@@ -3,8 +3,10 @@ import {
   CircleAlert,
   Clock,
   Download,
+  FileCode2,
   Film,
   Image as ImageIcon,
+  Layers,
   Loader2,
   RotateCcw,
   ScanEye,
@@ -14,9 +16,14 @@ import {
 } from 'lucide-react'
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 
-import { useBlobUrl } from '../../hooks/useBlobUrl'
 import { StudioApiError, studioApi, studioErrorText } from '../../lib/studio/api'
-import { type FlowAsset, type FlowDraft, type FlowMode, isFlowAsset } from '../../lib/studio/flow'
+import {
+  type FlowAsset,
+  type FlowDraft,
+  type FlowMode,
+  type FlowOutputFile,
+  isFlowAsset,
+} from '../../lib/studio/flow'
 import { formatAgo, formatCredits, formatDuration } from '../../lib/studio/format'
 import { shotLabel } from '../../lib/studio/model'
 import type {
@@ -27,6 +34,11 @@ import type {
 } from '../../lib/studio/types'
 import type { AuthSession } from '../../lib/types'
 import { StudioDialog } from './Dialog'
+import {
+  FlowLayersInspector,
+  FlowLayersThumbStrip,
+  useSafeFlowMediaUrl,
+} from './StudioFlowLayersPreview'
 import './StudioFlowLibrary.css'
 
 export interface StudioFlowLibraryProps {
@@ -53,6 +65,8 @@ interface FlowItem {
 const MODE_LABEL: Record<FlowMode, string> = {
   t2i: '文生图',
   i2i: '图生图',
+  layers: 'RGBA 图层',
+  svg: '分层 SVG',
   t2v: '文生视频',
   i2v: '图生视频',
   r2v: '参考生视频',
@@ -135,6 +149,7 @@ function formatItemCost(item: FlowItem): string {
 
 function fileExtension(item: FlowItem): string {
   const mime = item.asset.meta.mime?.toLowerCase()
+  if (mime === 'image/svg+xml') return 'svg'
   if (mime === 'image/jpeg' || mime === 'image/jpg') return 'jpg'
   if (mime === 'image/webp') return 'webp'
   if (mime === 'image/png') return 'png'
@@ -143,9 +158,24 @@ function fileExtension(item: FlowItem): string {
   return item.isVideo ? 'mp4' : 'png'
 }
 
+function itemOutputs(item: FlowItem): FlowOutputFile[] {
+  const raw = item.asset.meta.outputs
+  if (Array.isArray(raw) && raw.length > 0) return raw
+  return []
+}
+
+function isSvgPrimary(item: FlowItem): boolean {
+  return item.asset.meta.mime?.toLowerCase() === 'image/svg+xml'
+}
+
 function downloadFileName(item: FlowItem): string {
   const shortId = item.asset.id.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 8) || 'asset'
   return `flow-${item.asset.meta.flow.mode}-${shortId}.${fileExtension(item)}`
+}
+
+function bundlePrefix(item: FlowItem): string {
+  const shortId = item.asset.id.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 8) || 'asset'
+  return `flow-${item.asset.meta.flow.mode}-${shortId}`
 }
 
 function buildRemixDraft(
@@ -159,6 +189,7 @@ function buildRemixDraft(
     aspect: flow.aspect,
     model: flow.model,
     ...(typeof flow.durationSec === 'number' ? { durationSec: flow.durationSec } : {}),
+    ...(typeof flow.embedSvg === 'boolean' ? { embedSvg: flow.embedSvg } : {}),
     sources: Array.isArray(flow.sources) ? flow.sources.map((s) => ({ ...s })) : [],
     ...(flow.targetShotId && shotById.has(flow.targetShotId)
       ? { targetShotId: flow.targetShotId }
@@ -174,6 +205,27 @@ function buildFirstFrameDraft(asset: FlowAsset, targetShotId: string): Partial<F
     aspect: flow.aspect,
     sources: [{ assetId: asset.id }],
     ...(targetShotId ? { targetShotId } : {}),
+  }
+}
+
+function buildLayersDraft(asset: FlowAsset): Partial<FlowDraft> {
+  return {
+    mode: 'layers',
+    model: 'nano3',
+    prompt: '',
+    aspect: asset.meta.flow.aspect,
+    sources: [{ assetId: asset.id }],
+  }
+}
+
+function buildSvgDraft(asset: FlowAsset): Partial<FlowDraft> {
+  return {
+    mode: 'svg',
+    model: 'nano3',
+    prompt: asset.meta.flow.prompt || '分层矢量拆解',
+    aspect: asset.meta.flow.aspect,
+    embedSvg: true,
+    sources: [{ assetId: asset.id }],
   }
 }
 
@@ -196,10 +248,16 @@ function PreviewDialog({
   item: FlowItem
   onClose: () => void
 }) {
-  const url = useBlobUrl(auth, item.status === 'succeeded' ? item.blobSha : null)
+  const url = useSafeFlowMediaUrl(
+    auth,
+    item.status === 'succeeded' ? item.blobSha : null,
+    item.asset.meta.mime,
+  )
   const flow = item.asset.meta.flow
   const modeLabel = MODE_LABEL[flow.mode]
   const duration = formatItemDuration(item)
+  const outputs = itemOutputs(item)
+  const hasLayers = outputs.length > 1 || flow.mode === 'layers' || flow.mode === 'svg'
 
   return (
     <StudioDialog label={`${modeLabel}预览`} onClose={onClose}>
@@ -207,12 +265,15 @@ function PreviewDialog({
         <div className="sfl-preview-head">
           <strong>
             {modeLabel} · {flow.model}
+            {outputs.length > 1 ? ` · ${outputs.length} 个文件` : ''}
           </strong>
           <button type="button" className="st-iconbtn" aria-label="关闭预览" onClick={onClose}>
             <X size={16} />
           </button>
         </div>
-        {url ? (
+        {hasLayers && outputs.length > 0 ? (
+          <FlowLayersInspector auth={auth} outputs={outputs} bundlePrefix={bundlePrefix(item)} />
+        ) : url ? (
           item.isVideo ? (
             <video
               className="sfl-preview-media"
@@ -257,7 +318,7 @@ function PreviewDialog({
               download={downloadFileName(item)}
             >
               <Download size={14} />
-              下载
+              {isSvgPrimary(item) ? '下载 SVG' : '下载'}
             </a>
           )}
         </div>
@@ -283,6 +344,8 @@ function FlowItemCard({
   onOpenPreview,
   onRemix,
   onFirstFrameVideo,
+  onDecomposeLayers,
+  onExportSvg,
   onRequestConfirm,
   onCancelConfirm,
   onConfirmApply,
@@ -303,13 +366,17 @@ function FlowItemCard({
   onOpenPreview: () => void
   onRemix: () => void
   onFirstFrameVideo: () => void
+  onDecomposeLayers: () => void
+  onExportSvg: () => void
   onRequestConfirm: () => void
   onCancelConfirm: () => void
   onConfirmApply: () => void
 }) {
   const { asset, take, isVideo, status, blobSha } = item
   const flow = asset.meta.flow
-  const url = useBlobUrl(auth, status === 'succeeded' ? blobSha : null)
+  const url = useSafeFlowMediaUrl(auth, status === 'succeeded' ? blobSha : null, asset.meta.mime)
+  const outputs = itemOutputs(item)
+  const svgPrimary = isSvgPrimary(item)
   const [expanded, setExpanded] = useState(false)
   const cardRef = useRef<HTMLElement>(null)
 
@@ -458,7 +525,7 @@ function FlowItemCard({
             <>
               <button type="button" className="st-btn st-btn-sm" onClick={onOpenPreview}>
                 <ScanEye size={14} />
-                预览
+                {outputs.length > 1 ? `查看 ${outputs.length} 层` : '预览'}
               </button>
               <a className="st-btn st-btn-sm" href={url} download={downloadFileName(item)}>
                 <Download size={14} />
@@ -470,15 +537,29 @@ function FlowItemCard({
             <RotateCcw size={14} />
             复用参数
           </button>
-          {!isVideo && canMedia && (
-            <button type="button" className="st-btn st-btn-sm" onClick={onFirstFrameVideo}>
-              <Film size={14} />
-              首帧转视频
-            </button>
+          {!isVideo && canMedia && !svgPrimary && (
+            <>
+              <button type="button" className="st-btn st-btn-sm" onClick={onFirstFrameVideo}>
+                <Film size={14} />
+                首帧转视频
+              </button>
+              <button type="button" className="st-btn st-btn-sm" onClick={onDecomposeLayers}>
+                <Layers size={14} />
+                拆解 RGBA 图层
+              </button>
+              <button type="button" className="st-btn st-btn-sm" onClick={onExportSvg}>
+                <FileCode2 size={14} />
+                导出分层 SVG
+              </button>
+            </>
           )}
         </div>
 
-        {canMedia && (
+        {canMedia && outputs.length > 1 && (
+          <FlowLayersThumbStrip auth={auth} outputs={outputs} onOpen={onOpenPreview} />
+        )}
+
+        {canMedia && !svgPrimary && (
           <div className="sfl-adopt">
             <div className="sfl-adopt-row">
               <select
@@ -815,6 +896,8 @@ function FlowLibraryPanel(props: StudioFlowLibraryProps & { epoch: number }) {
                 onOpenPreview={() => setPreviewAssetId(item.asset.id)}
                 onRemix={() => onRemix(buildRemixDraft(item.asset, shotById))}
                 onFirstFrameVideo={() => onRemix(buildFirstFrameDraft(item.asset, effectiveShotId))}
+                onDecomposeLayers={() => onRemix(buildLayersDraft(item.asset))}
+                onExportSvg={() => onRemix(buildSvgDraft(item.asset))}
                 onRequestConfirm={() => {
                   if (applyBlocked || !effectiveShotId || applyingAssetId !== null) return
                   setConfirming({ assetId: item.asset.id, shotId: effectiveShotId })

@@ -132,6 +132,7 @@ function flowFactory(kind: FlowKind): AdapterFactory<BuiltinAdapterDeps> {
                 prompt: req.prompt,
                 aspect: req.flow?.aspect ?? req.aspect,
                 mode: req.flow?.mode ?? (req.op === 'image.edit' ? 'i2i' : undefined),
+                ...(req.flow?.embedSvg !== undefined ? { embed_svg: req.flow.embedSvg } : {}),
                 duration_sec: kind === 'video' ? clipSeconds(model.id, req.durationSec) : undefined,
                 sources: await Promise.all(
                   inputs.map(async (input) => ({
@@ -140,7 +141,9 @@ function flowFactory(kind: FlowKind): AdapterFactory<BuiltinAdapterDeps> {
                         ? 'initial_frame'
                         : input.role === 'last_frame'
                           ? 'end_frame'
-                          : 'ref',
+                          : input.role === 'source'
+                            ? 'base'
+                            : 'ref',
                     base64: (await ctx.readInput(input.blobSha)).toString('base64'),
                   })),
                 ),
@@ -187,6 +190,8 @@ function flowFactory(kind: FlowKind): AdapterFactory<BuiltinAdapterDeps> {
             outputs.push({
               bytes: await readFile(found.path),
               mime: found.file.mime,
+              ...(found.file.name ? { name: found.file.name } : {}),
+              ...(found.file.layer_index !== undefined ? { layerIndex: found.file.layer_index } : {}),
               ...(kind === 'video' && view.duration_sec
                 ? { durationMs: view.duration_sec * 1000 }
                 : {}),

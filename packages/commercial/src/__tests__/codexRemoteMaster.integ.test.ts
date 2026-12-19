@@ -161,6 +161,7 @@ const expectedSuffix = [
         '20261218185127_selfhost_inert_catalog_price',
         '20261218194624_v5_move_ledger',
         '20261219020800_selfhost_remote_lease_scope',
+        '20261219063100_flow_media_layers_svg_modes',
       ]),
 ].sort()
 const url = process.env.TEST_DATABASE_URL

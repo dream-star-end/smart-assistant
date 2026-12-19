@@ -54,12 +54,13 @@ const ASSET_KIND_LABEL: Record<StudioAsset['kind'], string> = {
 const noSubscription = () => () => {}
 
 export function flowModeUsesSources(mode: FlowMode): boolean {
-  return mode === 'i2i' || mode === 'i2v' || mode === 'r2v'
+  return mode === 'i2i' || mode === 'layers' || mode === 'svg' || mode === 'i2v' || mode === 'r2v'
 }
 
 export function flowEffectiveMax(mode: FlowMode, max: number): number {
   if (!flowModeUsesSources(mode)) return 0
   const n = Number.isFinite(max) ? Math.max(0, Math.floor(max)) : 0
+  if (mode === 'layers') return Math.min(n, 1)
   return mode === 'i2v' ? Math.min(n, 2) : n
 }
 
@@ -75,9 +76,14 @@ export function isSelectableImageAsset(asset: StudioAsset): boolean {
   if (!asset.blobSha) return false
   if (asset.kind === 'voice' || asset.voiceId) return false
   const mime = assetMime(asset)
+  if (mime === 'image/svg+xml') return false
   if (mime) return mime.startsWith('image/')
   if (isFlowAsset(asset)) {
-    return asset.meta.flow.mode === 't2i' || asset.meta.flow.mode === 'i2i'
+    return (
+      asset.meta.flow.mode === 't2i' ||
+      asset.meta.flow.mode === 'i2i' ||
+      asset.meta.flow.mode === 'layers'
+    )
   }
   const metaKind =
     typeof asset.meta?.mediaKind === 'string'
@@ -490,13 +496,26 @@ export function StudioFlowSources(props: StudioFlowSourcesProps) {
   const showAssets = filter === 'all' || filter === 'assets'
   const showFrames = filter === 'all' || filter === 'frames'
   const hasBothGroups = imageAssets.length > 0 && shotFrames.length > 0
-  const headingText = mode === 'i2v' ? (effectiveMax >= 2 ? '首尾帧' : '首帧') : '参考图'
+  const headingText =
+    mode === 'i2v'
+      ? effectiveMax >= 2
+        ? '首尾帧'
+        : '首帧'
+      : mode === 'layers'
+        ? '待拆解图片'
+        : mode === 'svg'
+          ? '底图与参考图（可选）'
+          : '参考图'
   const hintText =
     mode === 'i2v'
       ? effectiveMax >= 2
         ? '第 1 张为首帧（必填），第 2 张为尾帧（可选）；支持 PNG / JPG / WebP，单张 ≤ 10 MiB。'
         : '选择 1 张图片作为首帧；支持 PNG / JPG / WebP，单张 ≤ 10 MiB。'
-      : `按顺序作为${mode === 'i2i' ? '编辑' : '视频'}参考图，最多 ${effectiveMax} 张；支持 PNG / JPG / WebP，单张 ≤ 10 MiB。`
+      : mode === 'layers'
+        ? '选择 1 张 PNG / JPG / WebP 图片拆解为背景与透明前景 RGBA 图层，单张 ≤ 10 MiB。'
+        : mode === 'svg'
+          ? `第 1 张将作为 SVG 转换底图，其余为参考图（最多 ${effectiveMax} 张，可留空纯文生 SVG）；支持 PNG / JPG / WebP，单张 ≤ 10 MiB。`
+          : `按顺序作为${mode === 'i2i' ? '编辑' : '视频'}参考图，最多 ${effectiveMax} 张；支持 PNG / JPG / WebP，单张 ≤ 10 MiB。`
 
   const firstFrame = mode === 'i2v' ? (resolvedSources[0] ?? null) : null
   const lastFrame = mode === 'i2v' && effectiveMax >= 2 ? (resolvedSources[1] ?? null) : null

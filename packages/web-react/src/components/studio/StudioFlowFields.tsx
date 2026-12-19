@@ -1,8 +1,10 @@
 import {
   Clapperboard,
+  FileCode2,
   Film,
   Image as ImageIcon,
   Images,
+  Layers,
   Minus,
   Plus,
   Sparkles,
@@ -50,6 +52,20 @@ export const FLOW_MODES: readonly FlowModeMeta[] = [
     placeholder: '描述基于参考图要做的风格、构图或内容调整…',
   },
   {
+    id: 'layers',
+    kind: 'image',
+    label: '拆解 RGBA 图层',
+    hint: '将 1 张图拆分为背景 + 透明前景 PNG 图层（Nano Banana 3）',
+    placeholder: '可选：说明希望拆出哪些图层，留空则自动拆解…',
+  },
+  {
+    id: 'svg',
+    kind: 'image',
+    label: '导出分层 SVG',
+    hint: '生成结构化分层 SVG 与透明图层（可选最多 14 张图，Nano Banana 3）',
+    placeholder: '描述分层矢量画面或希望拆出的图层结构…',
+  },
+  {
     id: 't2v',
     kind: 'video',
     label: '文生视频',
@@ -79,11 +95,19 @@ export function modeMetaOf(mode: FlowMode): FlowModeMeta {
 }
 
 export function flowKindOf(mode: FlowMode): 'image' | 'video' {
-  return mode === 't2i' || mode === 'i2i' ? 'image' : 'video'
+  return mode === 't2i' || mode === 'i2i' || mode === 'layers' || mode === 'svg' ? 'image' : 'video'
 }
 
 export function modeNeedsSources(mode: FlowMode): boolean {
-  return mode === 'i2i' || mode === 'i2v' || mode === 'r2v'
+  return mode === 'i2i' || mode === 'layers' || mode === 'i2v' || mode === 'r2v'
+}
+
+export function modeAllowsSources(mode: FlowMode): boolean {
+  return modeNeedsSources(mode) || mode === 'svg'
+}
+
+export function modePromptOptional(mode: FlowMode): boolean {
+  return mode === 'layers'
 }
 
 export function isVeoModel(modelId: string): boolean {
@@ -95,6 +119,9 @@ export function isImagen4Model(modelId: string): boolean {
 }
 
 export function modelSupportsMode(model: ProviderModel, mode: FlowMode): boolean {
+  if (mode === 'layers' || mode === 'svg') {
+    return model.id === 'nano3' && model.ops.includes('image.edit')
+  }
   const op = {
     t2i: 'image.generate',
     i2i: 'image.edit',
@@ -107,6 +134,8 @@ export function modelSupportsMode(model: ProviderModel, mode: FlowMode): boolean
 
 export function maxSourcesFor(mode: FlowMode, modelId: string): number {
   if (mode === 't2i' || mode === 't2v') return 0
+  if (mode === 'layers') return 1
+  if (mode === 'svg') return 14
   if (mode === 'i2v') return 2
   if (mode === 'i2i') return isImagen4Model(modelId) ? 3 : 7
   return isVeoModel(modelId) ? 3 : 7
@@ -248,6 +277,8 @@ export function cloneSources(sources: FlowDraft['sources']): FlowDraft['sources'
 const MODE_ICON = {
   t2i: ImageIcon,
   i2i: Images,
+  layers: Layers,
+  svg: FileCode2,
   t2v: Video,
   i2v: Film,
   r2v: Sparkles,

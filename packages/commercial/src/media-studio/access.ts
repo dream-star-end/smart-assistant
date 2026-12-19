@@ -166,6 +166,12 @@ export async function sendBlobFile(
   res.setHeader('Cache-Control', 'private, max-age=86400, immutable')
   res.setHeader('ETag', `"${file.sha}"`)
   res.setHeader('X-Content-Type-Options', 'nosniff')
+  if (file.mime === 'image/svg+xml') {
+    res.setHeader(
+      'Content-Security-Policy',
+      "default-src 'none'; img-src data:; style-src 'unsafe-inline'; sandbox",
+    )
+  }
   if (info.size === 0) {
     res.end()
     return

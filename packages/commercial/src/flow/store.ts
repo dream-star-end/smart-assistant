@@ -8,6 +8,8 @@ export interface FlowFileRecord {
   mime: string
   bytes: number
   sha256: string
+  name?: string
+  layer_index?: number
 }
 
 export interface FlowJobInsert {
