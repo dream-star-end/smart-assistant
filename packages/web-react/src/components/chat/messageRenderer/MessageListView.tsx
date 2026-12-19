@@ -28,7 +28,9 @@ import {
 import {
   projectSessionFind,
   SessionFindBar,
+  type SessionFindResults,
   type SessionFindState,
+  useSessionFindResults,
   useSessionFindState,
 } from "./SessionFindBar";
 import {
@@ -394,7 +396,7 @@ function TimelineScrollViewport({
 type MessageListTranscriptProps = {
   props: MessageListProps;
   core: SessionCore;
-  findState: SessionFindState;
+  findState: SessionFindResults;
   timeline: TimelineViewportData;
   footer: ReactNode;
   pendingSig: string;
@@ -430,7 +432,7 @@ function MessageListStickyChrome({
 }: {
   props: MessageListProps;
   core: SessionCore;
-  findState: SessionFindState;
+  findState: SessionFindResults;
   paging: TimelineViewportData["paging"];
   pendingSig: string;
   findCurrent: number;
@@ -454,6 +456,8 @@ function MessageListStickyChrome({
           find={find}
           findQuery={findState.findQuery}
           setFindQuery={findState.setFindQuery}
+          findRole={findState.findRole}
+          setFindRole={findState.setFindRole}
           findCurrent={findCurrent}
           matchCount={findState.findMatchesList.length}
           sending={sending}
@@ -499,7 +503,7 @@ function MessageListTranscript({
     />
   );
   const findProjection = projectSessionFind(
-    find, findState, pipeline.renderItems, paintWindow.windowStart,
+    findState, paintWindow.windowStart,
     sending, scrollParent, followBottomRef,
     (targetIndex) => {
       core.beginViewportPreserve();
@@ -512,7 +516,7 @@ function MessageListTranscript({
     turnLineageParents: projection.turnLineageParents,
     actionRowFinal: pipeline.actionRowFinal, failureIsPresentedBelow: projection.failureIsPresentedBelow,
     sending, sessionId, historyGeneration, processPaging: core.processPaging,
-    turnActivity, readOnly, cb, onRespondPermission, findQuery: findState.findQuery,
+    turnActivity, readOnly, cb, onRespondPermission, findHitKeys: findState.findHitKeys,
     disclosureValues: core.disclosureValues, setDisclosure: core.setDisclosure,
     olderLiveStepsKey, olderLiveStepsControl, eagerPayloadKeysRef: core.eagerPayloadKeysRef,
     renderRecord,
@@ -534,7 +538,7 @@ function MessageListTranscript({
         findPinRenderKey={findState.findPin?.renderKey}
         findActive={Boolean(find)}
         findCurrentRenderKey={findProjection.findCurrentTarget?.renderKey}
-        findHitRowKeys={findProjection.findHitRowKeys}
+        findHitRowKeys={findState.findHitRowKeys}
         showHistoryBoundary={showHistoryBoundary}
         archive={archive}
         paging={paging}
@@ -565,7 +569,6 @@ export function MessageListView({
   const core = useMessageListSessionCore(props);
   const findState = useSessionFindState({
     find,
-    messages: core.messages,
     sessionId,
     sending,
     scrollParent,
@@ -575,6 +578,7 @@ export function MessageListView({
   });
   syncSessionSwitchRefs(core, findState, sessionId);
   const timeline = useTimelineDataAndViewport(props, core, findState);
+  const findResults = useSessionFindResults(findState, timeline.pipeline.renderItems);
 
   const footer = (
     <TimelineFooter
@@ -610,7 +614,7 @@ export function MessageListView({
     <MessageListTranscript
       props={props}
       core={core}
-      findState={findState}
+      findState={findResults}
       timeline={timeline}
       footer={footer}
       pendingSig={pendingSig}

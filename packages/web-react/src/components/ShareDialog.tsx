@@ -14,6 +14,7 @@ import {
 } from "../lib/chat/shareCard";
 import type { AuthSession } from "../lib/types";
 import { ShareLinkPanel } from "./ShareLinkPanel";
+import { ShareRelay } from "./chat/ShareRelay";
 import { Button } from "./ui/Button";
 import { Modal } from "./ui/Modal";
 import { SegmentedControl } from "./ui/SegmentedControl";
@@ -99,22 +100,7 @@ function blobToDataUrl(blob: Blob, signal: AbortSignal): Promise<string> {
   });
 }
 
-/**
- * 分享会话(OCV5-369):把会话画成一张长图,配一段文字版,可系统分享 / 保存 / 复制。
- * 打开时对消息拍一次快照,流式更新不会让预览反复重画。
- * 动作按环境取舍(OCV5-371):触屏给系统分享;App 内置浏览器只留长按图片和复制文字。
- */
-export function ShareDialog({
-  open,
-  onOpenChange,
-  messages,
-  sending,
-  title,
-  agentName,
-  auth,
-  sessionId,
-  onExportMarkdown,
-}: {
+type ShareDialogProps = {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   messages: readonly ChatMessage[];
@@ -127,7 +113,29 @@ export function ShareDialog({
   sessionId?: string | null;
   /** 原「导出会话」Markdown 下载,保留为次要入口。 */
   onExportMarkdown?: () => void | Promise<void>;
-}) {
+};
+
+/**
+ * 分享会话(OCV5-369):把会话画成一张长图,配一段文字版,可系统分享 / 保存 / 复制。
+ * 打开时对消息拍一次快照,流式更新不会让预览反复重画。
+ * 动作按环境取舍(OCV5-371):触屏给系统分享;App 内置浏览器只留长按图片和复制文字。
+ */
+export function ShareDialog(props: ShareDialogProps) {
+  // 账号或会话变化时同步换掉快照和摘录状态，避免旧内容短暂可复制。
+  return <SessionShare key={`${props.auth?.snapshot().epoch}:${props.sessionId}`} {...props} />;
+}
+
+function SessionShare({
+  open,
+  onOpenChange,
+  messages,
+  sending,
+  title,
+  agentName,
+  auth,
+  sessionId,
+  onExportMarkdown,
+}: ShareDialogProps) {
   const toast = useToast();
   const env = useMemo(shareEnv, []);
   const [range, setRange] = useState<ShareRange>("last");
@@ -269,7 +277,10 @@ export function ShareDialog({
       }
     >
       <div data-share-body className="flex flex-col gap-3">
-        <SegmentedControl aria-label="分享范围" size="sm" value={range} onValueChange={setRange} options={RANGE_OPTIONS} />
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <SegmentedControl aria-label="分享范围" size="sm" value={range} onValueChange={setRange} options={RANGE_OPTIONS} />
+          {open && <ShareRelay snapshot={snapshot} />}
+        </div>
         {liveTurnSkipped && (
           <p className="oc-callout oc-callout-info rounded-xl px-3 py-2 text-meta text-muted">
             这一轮还在生成，分享内容不含进行中的回答。

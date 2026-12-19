@@ -1,4 +1,4 @@
-import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import "@testing-library/jest-dom/vitest";
 import type { ChatMessage } from "../lib/chat/model";
@@ -195,7 +195,7 @@ describe("ShareDialog", () => {
 
   it("打开后消息数组被就地追加、sending 变化,切换范围仍用打开时的快照(code r1 #4)", async () => {
     renderShareCard.mockResolvedValue({ blob: new Blob(["png"]), layout: {} });
-    const live = [...MESSAGES];
+    const live = MESSAGES.map((row) => ({ ...row }));
     const view = open({ messages: live });
     await screen.findByRole("img", { name: "分享长图预览" });
     live.push(
@@ -435,5 +435,160 @@ describe("ShareDialog", () => {
     const printedHtml = printHtmlDocument.mock.calls[0]?.[0] ?? "";
     expect(printedHtml).toContain("最新一轮公开回答");
     expect(printedHtml).not.toContain("第一轮敏感回答");
+  });
+});
+
+describe("ShareDialog · 接力摘录", () => {
+  beforeEach(() => {
+    renderShareCard.mockResolvedValue({ blob: new Blob(["png"]), layout: {} });
+  });
+
+  function enterRelay() {
+    fireEvent.click(screen.getByRole("button", { name: "接力摘录" }));
+    return within(screen.getByRole("dialog", { name: "接力摘录" }));
+  }
+
+  it("逆序勾选 9、1、4 轮：只复制打开时已加载的完整问答，预览与剪贴板逐字一致", async () => {
+    const rows = [
+      msg({ id: "orphan", role: "assistant", text: "孤立回答" }),
+      ...MESSAGES.map((row) => ({ ...row })),
+      msg({ id: "u2", role: "user", text: "只有过程" }),
+      msg({ id: "p2", role: "assistant", text: "准备执行" }),
+      msg({ id: "t2", role: "tool", text: "私有工具" }),
+      msg({ id: "u3", role: "user", text: "失败提问" }),
+      msg({ id: "a3", role: "assistant", text: "失败前片段" }),
+      msg({ id: "e3", role: "assistant", _errorCode: "USER_CANCELLED" }),
+      msg({ id: "u4", role: "user", text: "生成报告" }),
+      msg({ id: "k4", role: "thinking", text: "私有思考" }),
+      msg({ id: "u5", role: "user", text: "未选问题" }),
+      msg({ id: "a5", role: "assistant", text: "未选回答", _clientMessageId: "u5" }),
+      msg({ id: "a4", role: "assistant", text: "[报告](/home/agent/.openclaude/generated/result.csv)", _clientMessageId: "u4" }),
+      msg({ id: "u6", role: "user", text: "未加载全文", _userPayloadDeferred: true }),
+      msg({ id: "a6", role: "assistant", text: "回答" }),
+      msg({ id: "u7", role: "user", text: "中断" }),
+      msg({ id: "a7", role: "assistant", text: "中断内容", _dispatchOutcome: "interrupted" }),
+      msg({ id: "u8", role: "user", text: "截断" }),
+      msg({ id: "a8", role: "assistant", text: "截断内容", _truncated: "max_tokens" }),
+      msg({ id: "u9", role: "user", text: "复核" }),
+      msg({ id: "a9", role: "assistant", text: "第一行\r\n第二行" }),
+      msg({ id: "live", role: "user", text: "进行中" }),
+      msg({ id: "partial", role: "assistant", text: "半条回答" }),
+      msg({ id: "queued", role: "user", text: "排队", status: "queued" }),
+    ];
+    open({ messages: rows, sending: true, title: "不应带入的标题" });
+    await screen.findByRole("img", { name: "分享长图预览" });
+    rows[4].text = "打开后改写";
+    rows.push(msg({ id: "late", role: "user", text: "后来提问" }));
+    const relay = enterRelay();
+    expect(relay.getByText(/已加载 10 轮/)).toBeInTheDocument();
+    const options = relay.getAllByRole("checkbox");
+    expect(options.map((box) => box.closest("label")?.textContent)).toMatchObject([
+      expect.stringContaining("整理客户名单"), expect.stringContaining("生成报告"),
+      expect.stringContaining("未选问题"), expect.stringContaining("复核"),
+    ]);
+    const copy = relay.getByRole("button", { name: "复制摘录" });
+    const preview = relay.getByRole("textbox", { name: "Markdown 预览" });
+    const note = relay.getByRole("textbox", { name: /接续要求/ });
+    expect(copy).toBeDisabled();
+    for (const index of [3, 0, 1]) fireEvent.click(options[index]);
+    fireEvent.change(note, { target: { value: "请核对两份名单。" } });
+    const expected = [
+      "# 接力摘录（按已加载的提问编号）",
+      "## 第 1 轮", "### 用户", "整理客户名单", "### 助手", "整理好了，共 12 位。",
+      "## 第 4 轮", "### 用户", "生成报告", "### 助手", "报告（result.csv）",
+      "## 第 9 轮", "### 用户", "复核", "### 助手", "第一行\n第二行",
+      "## 接续要求", "请核对两份名单。",
+    ].join("\n\n");
+    await waitFor(() => expect(preview).toHaveValue(expected));
+    await act(async () => { fireEvent.click(copy); });
+    expect(writeText.mock.calls).toEqual([[expected]]);
+    fireEvent.click(options[1]);
+    expect(copy).toBeDisabled();
+    await waitFor(() => expect(copy).toBeEnabled());
+    expect((preview as HTMLTextAreaElement).value).not.toContain("报告");
+    expect(renderShareCard).toHaveBeenCalledTimes(1);
+  });
+
+  it("退出摘录保留普通范围；不重取公开链接，也不把摘录或接续要求带入普通分享", async () => {
+    const auth = { snapshot: () => ({ epoch: 1 }) } as never;
+    const messages = [...MESSAGES,
+      msg({ id: "other", role: "user", text: "最新问题" }),
+      msg({ id: "answer", role: "assistant", text: "最新回答" }),
+    ];
+    open({ messages, sessionId: "original", auth });
+    fireEvent.click(screen.getByRole("radio", { name: "最近三轮" }));
+    await screen.findByRole("img", { name: "分享长图预览" });
+    const trigger = screen.getByRole("button", { name: "接力摘录" });
+    const relay = enterRelay();
+    fireEvent.click(relay.getByRole("checkbox", { name: /最新问题/ }));
+    fireEvent.change(relay.getByRole("textbox", { name: /接续要求/ }), { target: { value: "仅供接力" } });
+    await waitFor(() => expect(relay.getByRole("button", { name: "复制摘录" })).toBeEnabled());
+    fireEvent.keyDown(document, { key: "Escape" });
+    await waitFor(() => expect(trigger).toHaveFocus());
+    expect(screen.getByRole("radio", { name: "最近三轮" })).toHaveAttribute("aria-checked", "true");
+    await act(async () => { fireEvent.click(screen.getByRole("button", { name: "复制文字" })); });
+    expect(writeText.mock.calls[0][0]).toContain("整理客户名单");
+    expect(writeText.mock.calls[0][0]).toContain("最新回答");
+    expect(writeText.mock.calls[0][0]).not.toContain("仅供接力");
+    expect(listSessionSharesMock).toHaveBeenCalledTimes(1);
+    expect(createSessionShareMock).not.toHaveBeenCalled();
+    expect(enterRelay().getByRole("button", { name: "复制摘录" })).toBeDisabled();
+  });
+
+  it("切会话与关闭重开都清空勾选和要求，迟到的剪贴板失败不能抢焦点", async () => {
+    let reject!: () => void;
+    writeText.mockImplementationOnce(() => new Promise<void>((_, fail) => { reject = () => fail(new Error("denied")); }));
+    const view = open({ sessionId: "A" });
+    const rerender = (isOpen: boolean) => view.rerender(
+      <ToastProvider>
+        <ShareDialog open={isOpen} onOpenChange={() => {}} sessionId="B" title="B" agentName="助手" sending={false}
+          messages={[msg({ id: "u1", role: "user", text: "新问题" }), msg({ id: "a2", role: "assistant", text: "新回答" })]} />
+      </ToastProvider>,
+    );
+    const first = enterRelay();
+    fireEvent.click(first.getByRole("checkbox"));
+    fireEvent.change(first.getByRole("textbox", { name: /接续要求/ }), { target: { value: "旧要求" } });
+    const copy = first.getByRole("button", { name: "复制摘录" });
+    await waitFor(() => expect(copy).toBeEnabled());
+    fireEvent.click(copy);
+    rerender(true);
+    const next = enterRelay();
+    expect(next.getByRole("textbox", { name: /接续要求/ })).toHaveValue("");
+    const box = next.getByRole("checkbox", { name: /新问题/ });
+    expect(box).not.toBeChecked();
+    fireEvent.click(box);
+    await waitFor(() => expect(next.getByRole("button", { name: "复制摘录" })).toBeEnabled());
+    await act(async () => reject());
+    expect(next.queryByText(/手动复制/)).toBeNull();
+    expect(next.getByRole("textbox", { name: "Markdown 预览" })).not.toHaveFocus();
+    rerender(false);
+    rerender(true);
+    expect(enterRelay().getByRole("checkbox")).not.toBeChecked();
+  });
+
+  it("剪贴板被拒时聚焦并全选只读预览，空白要求不产生接续段", async () => {
+    writeText.mockRejectedValueOnce(new Error("denied"));
+    open();
+    const relay = enterRelay();
+    fireEvent.click(relay.getByRole("checkbox"));
+    fireEvent.change(relay.getByRole("textbox", { name: /接续要求/ }), { target: { value: "   " } });
+    const copy = relay.getByRole("button", { name: "复制摘录" });
+    await waitFor(() => expect(copy).toBeEnabled());
+    fireEvent.click(copy);
+    await relay.findByText(/手动复制/);
+    const preview = relay.getByRole("textbox", { name: "Markdown 预览" }) as HTMLTextAreaElement;
+    expect(preview).toHaveFocus();
+    expect(preview).toHaveAttribute("readonly");
+    expect(preview.value).not.toContain("接续要求");
+    expect(preview.value.slice(preview.selectionStart, preview.selectionEnd)).toBe(writeText.mock.calls[0][0]);
+  });
+
+  it("只有生成中的问答时显示空态，不能复制", async () => {
+    open({ sending: true });
+    const relay = enterRelay();
+    expect(relay.getByText(/暂无可摘录的完整问答/)).toBeInTheDocument();
+    expect(relay.queryByRole("checkbox")).toBeNull();
+    expect(relay.getByRole("button", { name: "复制摘录" })).toBeDisabled();
+    expect(writeText).not.toHaveBeenCalled();
   });
 });

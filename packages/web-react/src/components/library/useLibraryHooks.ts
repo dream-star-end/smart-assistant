@@ -12,6 +12,7 @@ import type { AuthSession, ProjectAsset } from "../../lib/types";
 import { useToast } from "../ui";
 import type { LibraryUploadProgress } from "./LibraryUploadProgress";
 import {
+  type AssetDateGroup,
   LIBRARY_LIST_LIMIT,
   LIBRARY_SEARCH_LIMIT,
   type LibraryProjectFilter,
@@ -374,7 +375,6 @@ function useSelectionState(filteredAssets: ProjectAsset[]) {
   );
   const allFilteredSelected =
     filteredAssets.length > 0 && selectedVisibleAssets.length === filteredAssets.length;
-  const someFilteredSelected = selectedVisibleAssets.length > 0;
 
   const toggleSelectionMode = useCallback(() => {
     setSelectionMode((prev) => {
@@ -413,7 +413,6 @@ function useSelectionState(filteredAssets: ProjectAsset[]) {
     setSelectedIds,
     selectedVisibleAssets,
     allFilteredSelected,
-    someFilteredSelected,
     toggleSelectionMode,
     exitSelectionMode,
     toggleSelectAsset,
@@ -424,6 +423,8 @@ function useSelectionState(filteredAssets: ProjectAsset[]) {
 export function useLibraryBatchSelection(params: {
   auth: AuthSession;
   filteredAssets: ProjectAsset[];
+  listGroups: AssetDateGroup[] | null;
+  loading: boolean;
   projectMap: ReadonlyMap<string, LibraryProjectOption>;
   setAssets: React.Dispatch<React.SetStateAction<ProjectAsset[]>>;
   setPreviewAsset: React.Dispatch<React.SetStateAction<ProjectAsset | null>>;
@@ -434,9 +435,14 @@ export function useLibraryBatchSelection(params: {
     danger?: boolean;
   }) => Promise<boolean | "alt">;
 }) {
-  const { auth, filteredAssets, projectMap, setAssets, setPreviewAsset, confirm } = params;
+  const { auth, filteredAssets, listGroups, loading, projectMap, setAssets, setPreviewAsset, confirm } = params;
   const toast = useToast();
-  const sel = useSelectionState(filteredAssets);
+  // 与 LibraryContentBody 一致：加载时仅有骨架屏，列表按日期分组，网格沿用查询顺序。
+  const visibleAssets = useMemo(() => {
+    if (loading) return [];
+    return listGroups?.flatMap((group) => group.items) ?? filteredAssets;
+  }, [loading, listGroups, filteredAssets]);
+  const sel = useSelectionState(visibleAssets);
   const [batchTargetProject, setBatchTargetProject] = useState("");
   const [batchAssigning, setBatchAssigning] = useState(false);
   const [batchDeleting, setBatchDeleting] = useState(false);
@@ -488,9 +494,9 @@ export function useLibraryBatchSelection(params: {
   return {
     selectionMode: sel.selectionMode,
     selectedIds: sel.selectedIds,
-    selectedCount: sel.selectedVisibleAssets.length,
+    selectedVisibleAssets: sel.selectedVisibleAssets,
+    totalFilteredCount: visibleAssets.length,
     allFilteredSelected: sel.allFilteredSelected,
-    someFilteredSelected: sel.someFilteredSelected,
     batchTargetProject,
     setBatchTargetProject,
     batchAssigning,
