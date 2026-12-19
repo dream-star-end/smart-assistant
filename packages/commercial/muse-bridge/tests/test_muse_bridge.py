@@ -593,25 +593,38 @@ def parallel_ci():
     slow = ("E2E.test_07g_source_download_failure_is_a_result",
             "E2E.test_07i_content_range_mismatch_is_fetch_failed")
     names = list(case_names(unittest.defaultTestLoader.loadTestsFromModule(sys.modules[__name__])))
-    batches = [[n for n in names if n not in slow], [slow[0]], [slow[1]]]
-    if sorted(sum(batches, [])) != sorted(set(names)) or not all(batches):
+    # Retire each retry interpreter before reusing its slot: an outstanding
+    # mock /poll can otherwise consume another class's first job. Keep the
+    # long-lived bridge sequence and the three-slot sequence intact.
+    batches = [[slow[0]], [slow[1]],
+               [n for n in names if n.startswith("E2E.") and n not in slow],
+               [n for n in names if n.startswith("Concurrent.")],
+               [n for n in names if not n.startswith(("E2E.", "Concurrent."))]]
+    if len(names) != len(set(names)) or sorted(sum(batches, [])) != sorted(names) or not all(batches):
         raise RuntimeError("invalid Muse test partition")
 
     children = {}
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))
     deadline = time.monotonic() + 260
+    def collect_oldest():
+        child = next(iter(children))
+        count = children[child]
+        output, _ = child.communicate(timeout=max(1, deadline - time.monotonic()))
+        sys.stderr.buffer.write(output)
+        if child.returncode or not output.endswith(("MUSE_BATCH_OK %d\n" % count).encode()):
+            raise RuntimeError("Muse suite failed or exited without a receipt")
+        del children[child]
+
     try:
         for batch in batches:
+            if len(children) == 3:
+                collect_oldest()
             child = subprocess.Popen(
                 [sys.executable, "-I", "-B", "-W", "ignore", __file__, "--ci-worker", *batch],
                 start_new_session=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
             children[child] = len(batch)
-        for child, count in list(children.items()):
-            output, _ = child.communicate(timeout=max(1, deadline - time.monotonic()))
-            sys.stderr.buffer.write(output)
-            if child.returncode or not output.endswith(("MUSE_BATCH_OK %d\n" % count).encode()):
-                raise RuntimeError("Muse suite failed or exited without a receipt")
-            del children[child]
+        while children:
+            collect_oldest()
         print("MUSE_CI_OK", len(names))
     finally:
         for child in children:

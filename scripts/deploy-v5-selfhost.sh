@@ -729,8 +729,16 @@ build_platform_bundle() {
   rm -rf "$staging"
   mkdir -p "$staging"
   cp -a "$src/." "$staging/"
-  ( cd "$REPO_ROOT" && npx --no-install tsx "$SEED_CLI" "$staging" ) \
-    || { rm -rf "$staging"; die "seed 语义校验失败"; }
+  # Prepared releases pin the CLI. Resolve its loader from that same release
+  # without npx or the shared tsx cache scan. Never retry a failed validation.
+  (
+    if [[ -n "${BUILT_MASTER_RELEASE:-}" && "$SEED_CLI" == "$BUILT_MASTER_RELEASE/"* ]]; then
+      cd "$BUILT_MASTER_RELEASE" && [[ -f node_modules/tsx/package.json ]] &&
+        TSX_DISABLE_CACHE=1 node --import tsx "$SEED_CLI" "$staging"
+    else
+      cd "$REPO_ROOT" && npx --no-install tsx "$SEED_CLI" "$staging"
+    fi
+  ) || { rm -rf "$staging"; die "seed 语义校验失败"; }
   rev="$(oc_hotcfg_finalize_bundle "$staging" 1 "$sha")" \
     || die "bundle finalize 失败"
   rev="$(printf '%s' "$rev" | tr -d '[:space:]')"
