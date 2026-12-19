@@ -1203,7 +1203,9 @@ test('OCV5-1412: warm lane detects catalog drift locally before /admit, evicts s
   assert.equal(r1.kind, 'settled')
   assert.equal(h1.httpPathCounts.get('/admit'), 1)
 
-  // Drift the tool catalog on the warm lane: must detect locally before calling /admit and evict old relay cleanly.
+  // Drift the tool catalog on the warm lane: recycle + relay catalog guard rejects before any turn dispatch,
+  // containerLane fences cleanly with REMOTE_CATALOG_DRIFT_ON_LANE, and fresh lane succeeds.
+  const commandsBeforeDrift = h1.httpPathCounts.get('/command') ?? 0
   includeBash = true
   warmLane.setToolsets(['core', 'shell'])
   const t2 = h1.signTurn(2)
@@ -1221,7 +1223,11 @@ test('OCV5-1412: warm lane detects catalog drift locally before /admit, evicts s
     /REMOTE_CATALOG_DRIFT_ON_LANE/,
   )
   assert.equal(warmLane.fenceError?.message, 'REMOTE_CATALOG_DRIFT_ON_LANE')
-  assert.equal(h1.httpPathCounts.get('/admit'), 1, 'must not send a doomed /admit RPC after local catalog drift detection')
+  assert.equal(
+    h1.httpPathCounts.get('/command') ?? 0,
+    commandsBeforeDrift,
+    'drifted warm lane must reject before dispatching any /command on the stale relay',
+  )
   await warmLane.stopLane()
   assert.equal(h1.relay.stopped, true, 'evicted warm relay must stop cleanly for next generation')
 

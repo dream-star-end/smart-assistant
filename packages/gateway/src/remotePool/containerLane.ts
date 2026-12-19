@@ -264,6 +264,7 @@ export class RemoteContainerLane {
     const reply = await this.client.recycle()
     remotePoolNeed(reply.appStopped === true, 'REMOTE_APP_STOP_UNPROVEN')
     this.remoteAppStoppedProven = true
+    this.admittedCatalogHash = undefined
   }
 
   setEffortLevel(level: string | undefined): void {
