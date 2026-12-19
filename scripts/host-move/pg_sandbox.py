@@ -53,6 +53,64 @@ def cold_evidence():
     return {"unique": total, "digest": summary.hexdigest()}
 
 
+def settlement_outcomes():
+    # Only the isolated restored PG, never an ambient connection. Inputs go
+    # through stdin, not argv, and only a fixed disposition per file comes out.
+    raw = Path("/pending.json").read_bytes()
+    require(len(raw) <= (32 << 20))
+    requests = json.loads(raw)
+    require(isinstance(requests, list) and len(requests) <= 4096)
+    if not requests:
+        return []
+    sql = """
+BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY;
+SET LOCAL search_path=pg_catalog;
+SET LOCAL row_security=off;
+SET LOCAL statement_timeout='90s';
+WITH expected AS (
+  SELECT x, pos FROM jsonb_array_elements(
+    convert_from(decode('PAYLOAD_HEX','hex'),'UTF8')::jsonb) WITH ORDINALITY AS e(x,pos)
+), joined AS (
+  SELECT x,pos,u.*,count(u.id) OVER (PARTITION BY pos) AS hits,
+         row_number() OVER (PARTITION BY pos ORDER BY u.id) AS candidate
+    FROM expected LEFT JOIN public.usage_records u ON u.request_id=x->>'billingId'
+)
+SELECT CASE
+  WHEN hits=0 THEN x->>'phase'
+  WHEN hits<>1 OR x->>'phase'<>'ready' THEN 'conflict'
+  WHEN jsonb_build_array(user_id::text,account_id::text,api_key_id::text,model,mode,
+           session_id,turn_key,parent_turn_key,parent_session_id,delegate_agent_id,
+           status,cost_credits::text,price_snapshot,
+           jsonb_build_array(input_tokens,output_tokens,cache_read_tokens,cache_write_tokens))
+       IS DISTINCT FROM jsonb_build_array(x->>'userId',x->>'accountId',x->>'apiKeyId',
+           x->>'modelId',x->>'mode',x->>'sessionId',x->>'turnKey',x->>'parentTurnKey',
+           x->>'parentSessionId',x->>'delegateAgentId',x->>'status',x->>'cost',
+           (x->>'snapshot')::jsonb,x->'tokens') THEN 'conflict'
+  WHEN cost_credits=0 AND ledger_id IS NULL AND debits.n=0 THEN 'matched'
+  WHEN status='success' AND cost_credits>0 AND debits.valid AND debits.total=cost_credits
+       AND debits.n=debits.buckets AND ledger_id=debits.primary_id THEN 'matched'
+  ELSE 'conflict' END
+FROM joined j CROSS JOIN LATERAL (
+  SELECT count(*) AS n, count(DISTINCT l.bucket) AS buckets, -sum(l.delta) AS total,
+    bool_and((l.user_id=j.user_id AND l.delta<0 AND l.reason='chat' AND
+       ((l.bucket IN ('wallet','period') AND l.org_id IS NULL) OR
+        (l.bucket IN ('org_wallet','org_period') AND j.org_id IS NOT NULL AND l.org_id=j.org_id)))
+       IS TRUE) AS valid,
+    (array_agg(l.id ORDER BY CASE l.bucket WHEN 'wallet' THEN 1 WHEN 'period' THEN 2
+       WHEN 'org_wallet' THEN 3 WHEN 'org_period' THEN 4 END))[1] AS primary_id
+  FROM public.credit_ledger l WHERE l.ref_type='usage_record' AND l.ref_id::text=j.id::text
+) debits WHERE j.candidate=1 ORDER BY pos;
+COMMIT;
+"""
+    payload = json.dumps(requests, ensure_ascii=False, separators=(",", ":")).encode().hex()
+    proc = sp.run([PG+"psql", "-XqAtw", "-v", "ON_ERROR_STOP=1", "-d", DB],
+                  input=sql.replace("PAYLOAD_HEX", payload).encode(), stdout=sp.PIPE,
+                  stderr=sp.DEVNULL, timeout=100, check=True)
+    outcomes = proc.stdout.decode("ascii").splitlines()
+    require(len(outcomes) == len(requests))
+    return outcomes
+
+
 def evidence():
     proof = runpy.run_path("/database_proof.py")["collect"](DB, isolated_deps=Path("/deps").is_dir())
     owners = query("""SELECT DISTINCT a.user_id FROM public.agent_containers a
@@ -67,7 +125,7 @@ def evidence():
     raw = json.dumps(roster, separators=(",", ":")).encode()
     require(query("SELECT count(*) FROM pg_index WHERE NOT indisvalid OR NOT indisready") == ["0"])
     require(query("SELECT count(*) FROM pg_constraint WHERE NOT convalidated") == ["0"])
-    return {"rows": proof["rows"], "scope": proof["scope"], "contentSha256": proof["contentSha256"],
+    return {"settlements": settlement_outcomes(), "rows": proof["rows"], "scope": proof["scope"], "contentSha256": proof["contentSha256"],
             "dataSha256": proof["dataSha256"],
             "rosterSha256": hashlib.sha256(raw).hexdigest(),
             "cold": cold_evidence(), "network": "loopback-only", "externalWrites": "disabled"}

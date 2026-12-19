@@ -31,7 +31,7 @@ def execute(*args, success=True, data=None):
     return result.stdout
 
 
-def synthetic_pg(root, swap=False):
+def synthetic_pg(root, swap=False, *, extra_sql=""):
     # The synthetic postmaster itself is disposable, without a network or
     # access to the system cluster. Seed tables have the actual column names
     # used by restore checks, including the filtered user and blob records.
@@ -56,7 +56,7 @@ def synthetic_pg(root, swap=False):
     INSERT INTO client_session_turn_tape_records(payload_encoding,visible_payload_encoding,cold_blob_ref)
         VALUES ('cold_cas','cold_cas','cas://sha256/{SHA}');
     """
-    sql += "BEGIN;"+LEDGER+"COMMIT;"
+    sql += "BEGIN;"+LEDGER+extra_sql+"COMMIT;"
     seed = """
 set -eu
 export PATH=/usr/lib/postgresql/16/bin:/usr/bin:/bin
@@ -104,6 +104,7 @@ class RecoveryTest(unittest.TestCase):
                 volume = base / "volumes" / str(uid) / role
                 volume.mkdir(parents=True)
                 (volume / "data-file").write_text(f"{uid}-{role}")
+        (base / "host/cursor-external-api-outbox").mkdir()
         cls.cas = base / "objects" / SHA[:2] / SHA
         cls.cas.parent.mkdir()
         cls.cas.write_bytes(BLOB)

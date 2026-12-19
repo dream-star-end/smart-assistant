@@ -15,6 +15,7 @@ from unittest import mock
 from handoff import enroll, enrollment, locked, ZERO
 from handoff_policy import ROLES, attestation
 from proofs import pin
+import outbox_proof
 from database_proof import TABLES, DOMAIN as PROOF_DOMAIN
 from machine_identity import DOMAIN
 from admission_proof import admitted_restore
@@ -97,13 +98,15 @@ class RegistryTest(unittest.TestCase):
                                    records=len(TABLES), sequences=1, extensions=1),
                         sourceContentSha256=sha(), dataSha256=sha(),
                         arch="x86_64", pgMajor=16, checkpoint=seal["checkpoint"], contentSha256=sha())
-        spec = {**seal, "domain": DOMAIN, "mode": "standby", "edition": "selfhost",
+        settled = outbox_proof.inventory(ctx, True, [])
+        spec = {**seal, "outbox": settled, "domain": DOMAIN, "mode": "standby", "edition": "selfhost",
                 "identity": {"target": plan["target"]}, "source": plan["source"],
                 "release": plan["release"], "planSha256": digest(canonical(plan)),
                 "contextSha256": digest(canonical(ctx)), "baselineSha256": digest(canonical(baseline)),
                 "kitSha256": plan["kitSha256"], "installation": sha(), "expires": int(time.time())+600,
                 "authority": self.cfg["pins"]["authority"], "publisher": sha()}
-        evidence = {"rows": baseline["rows"], "scope": baseline["scope"], "rosterSha256": digest(canonical([7])),
+        evidence = {"outbox": outbox_proof.result(settled, []),
+                    "rows": baseline["rows"], "scope": baseline["scope"], "rosterSha256": digest(canonical([7])),
                     "dataSha256": baseline["dataSha256"],
                     "contentSha256": baseline["contentSha256"], "cold": {"unique": 0, "digest": sha()},
                     "network": "loopback-only", "externalWrites": "disabled"}
@@ -283,6 +286,15 @@ class RegistryTest(unittest.TestCase):
         self.readback = directory
         state = directory / "state.json"
         record = json.loads(state.read_bytes())
+        settled = record["rehearsal"].pop("outbox")
+        state.write_bytes(canonical(record))
+        with self.assertRaisesRegex(Refused, "missing settlement evidence"):
+            self.finish(intent, proofs)
+        record["rehearsal"]["outbox"] = dict(settled, clear=False)
+        state.write_bytes(canonical(record))
+        with self.assertRaisesRegex(Refused, "unresolved settlement"):
+            self.finish(intent, proofs)
+        record["rehearsal"]["outbox"] = settled
         record["rehearsal"]["scope"]["tables"] += 1
         state.write_bytes(canonical(record))
         with self.assertRaisesRegex(Refused, "unverified recovery readback"):

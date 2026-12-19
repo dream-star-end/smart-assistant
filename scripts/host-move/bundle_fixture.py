@@ -39,6 +39,7 @@ def exercise(case, archive):
     pack = [TOOL, "pack", "--root", base, "--output-parent", dest,
             "--context", path, "--key", key]
     (base / "db.dump").write_bytes(archive)
+    (base / "host/cursor-external-api-outbox").mkdir()
     name = json.loads(case.call(*pack))["created"]
     bundle = dest / name
     verify = [TOOL, "verify", "--root", bundle, "--context", path, "--key", pub]

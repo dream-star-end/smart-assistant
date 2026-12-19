@@ -15,6 +15,7 @@ from bootstrap import installed, tool_env
 from volume_proof import volume_digest
 from sparse_files import check_copy
 from restore_lab import ENV, FLOOR, free, restore
+import outbox_proof
 from snapshot import Refused, canonical, check, digest, private_dir, read_metadata, verify
 from target_profile import authorize, eligible, profile, public_pin, target_spec
 
@@ -142,9 +143,11 @@ def run_locked(args, lock):
         info = json.loads(read_metadata(capture))
         check(info["domain"] == "oc-v5-file-capture/v1" and info["checkpoint"] == ctx["checkpoint"]
               and info["volumeSha256"] == volume_sha, "wrong captured volumes")
+    outbox = outbox_proof.inspect(dest/"payload", ctx)
+    check(canonical(spec["outbox"]) == canonical(outbox[0]), "outbox inventory drift")
     if record["phase"] == "verified":
         check(free(args.root) >= FLOOR + 3*base["pgBytes"], "insufficient restore space")
-        result = restore(dest / "payload", args.root, ctx["uids"], base, args.runtime)
+        result = restore(dest / "payload", args.root, ctx["uids"], base, args.runtime, outbox=outbox)
         fresh(args, spec)
         advance(args.root, record, "restored", rehearsal=result, volumeSha256=volume_sha)
     check(record["phase"] == "restored" and record["manifestSha256"] == spec["manifestSha256"]
@@ -154,6 +157,7 @@ def run_locked(args, lock):
           and record["rehearsal"]["dataSha256"] == base["dataSha256"]
           and record["rehearsal"]["rosterSha256"] == digest(canonical(ctx["uids"])),
           "invalid receipt")
+    outbox_proof.validate(ctx, spec["outbox"], record["rehearsal"].get("outbox"))
     # Older receipts are still readable but cannot become a volume checkout
     # authorization without a new rehearsal.
     check(record.get("volumeSha256", volume_sha) == volume_sha, "volume receipt drift")

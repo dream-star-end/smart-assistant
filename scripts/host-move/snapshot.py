@@ -209,6 +209,10 @@ def pack(source, out_parent, ctx, key):
     check(stat.S_ISREG(key_stat.st_mode) and not key_stat.st_mode & 0o077 and
           key_stat.st_uid == os.getuid(), "private signing key required")
     raw = seal_body(source, ctx)
+    # New bundles must account for the outbox. Keep verification of older
+    # archives independent of the current admission policy.
+    from outbox_proof import inspect
+    inspect(source, ctx)
     # New private directory only; neither a pre-existing output nor a source
     # directory can become a deletion or rsync overwrite target.
     bundle = Path(tempfile.mkdtemp(prefix="recovery-", dir=out_parent))

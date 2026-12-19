@@ -6,6 +6,7 @@ import subprocess as sp
 import tempfile
 import time
 
+import outbox_proof
 from database_proof import TABLES
 from snapshot import check, canonical, digest
 
@@ -55,19 +56,25 @@ def sandbox(work, objects, runtime=None):
                    "/usr/bin/python3", "-IB", "/recovery.py"]
 
 
-def restore(payload, stage, uids, base, runtime=None):
+def restore(payload, stage, uids, base, runtime=None, *, outbox):
     rows = base["rows"]
     check(os.geteuid() == 0, "requires isolated target agent")
     check(set(rows) == set((*TABLES, "sequences")) and all(type(n) is int and n >= 0 for n in rows.values()),
           "missing row baseline")
     check(free(stage) > FLOOR, "stage reserve")
-    with tempfile.TemporaryDirectory(prefix=".drill-", dir=stage) as tmp:
+    scope, requests = outbox
+    with (tempfile.TemporaryDirectory(prefix=".drill-", dir=stage) as tmp,
+          tempfile.TemporaryDirectory(prefix=".settlement-", dir=stage) as evidence):
         work = Path(tmp)
         # bwrap maps the caller to uid 65534 in the new namespace.
         # Keep the scratch dir private and owned by the caller on the host.
+        view = Path(evidence)/"view.json"
+        view.write_bytes(json.dumps(requests, ensure_ascii=False, separators=(",", ":")).encode())
+        cmd = sandbox(work, payload / "objects", runtime)
+        cmd[-4:-4] = ["--ro-bind", str(view), "/pending.json"]
         start = time.monotonic()
         with (payload / "db.dump").open("rb") as archive, tempfile.TemporaryFile(dir=stage) as output:
-            with sp.Popen(sandbox(work, payload / "objects", runtime), cwd="/", stdin=archive, stdout=output,
+            with sp.Popen(cmd, cwd="/", stdin=archive, stdout=output,
                           stderr=sp.DEVNULL, env=ENV, close_fds=True) as proc:
                 try:
                     while proc.poll() is None:
@@ -88,4 +95,5 @@ def restore(payload, stage, uids, base, runtime=None):
           and canonical(report["scope"]) == canonical(base["scope"]), "database content mismatch")
     check(report["rows"] == rows and report["rosterSha256"] == digest(canonical(uids)),
           "restored counts or installed user set differ")
+    report["outbox"] = outbox_proof.result(scope, report.pop("settlements"))
     return report
