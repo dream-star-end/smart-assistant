@@ -1492,6 +1492,59 @@ describe("Sidebar 会话累计用时与单行布局", () => {
 });
 
 describe("Sidebar 服务端搜索三态", () => {
+  it("换词立即撤下旧消息，保留新标题命中；慢请求不能覆盖下一次搜索", async () => {
+    const hit = (title: string) => ({
+      sessionId: title, title, snippet: "正文", matchedAt: 1, kind: "message" as const,
+    });
+    let release!: (hits: ReturnType<typeof hit>[]) => void;
+    const slow = new Promise<ReturnType<typeof hit>[]>((resolve) => { release = resolve; });
+    const onSearchMessages = vi.fn(async (q: string) =>
+      q === "beta" ? slow : [hit(`消息-${q}`)],
+    );
+    const onSelect = vi.fn();
+    const onMarkRead = vi.fn();
+    renderSidebar({ sessions: listSessions, onSearchMessages, onSelect, onMarkRead });
+    const input = openSidebarSearch();
+    vi.useFakeTimers();
+    try {
+      const flush = () => act(async () => { await vi.advanceTimersByTimeAsync(250); });
+      fireEvent.change(input, { target: { value: "alpha" } });
+      await flush();
+      expect(screen.getByText("消息-alpha")).toBeInTheDocument();
+      fireEvent.change(input, { target: { value: "beta" } });
+      expect(screen.queryByText("消息-alpha")).toBeNull();
+      expect(screen.getByRole("button", { name: "Beta 上线检查" })).toBeInTheDocument();
+      expect(screen.getByText("正在搜索消息…")).toBeInTheDocument();
+      expect(onSearchMessages).toHaveBeenCalledTimes(1);
+      await flush();
+      expect(onSearchMessages).toHaveBeenCalledTimes(2);
+      fireEvent.change(input, { target: { value: "gamma" } });
+      await flush();
+      await act(async () => { release([hit("迟到的消息")]); });
+      expect(screen.queryByText("迟到的消息")).toBeNull();
+      fireEvent.click(screen.getByText("消息-gamma"));
+      expect(onMarkRead).toHaveBeenCalledExactlyOnceWith("消息-gamma");
+      expect(onSelect).toHaveBeenCalledExactlyOnceWith("消息-gamma");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("搜索范围变化后不展示旧范围的消息，取消远程搜索不残留提示", async () => {
+    const onSearchMessages = vi.fn(async () => [
+      { sessionId: "s1", title: "旧范围", snippet: "正文", matchedAt: 1, kind: "message" as const },
+    ]);
+    const { rerender } = renderSidebar({ onSearchMessages });
+    fireEvent.change(openSidebarSearch(), { target: { value: "标题" } });
+    expect(await screen.findByText("旧范围")).toBeInTheDocument();
+    rerender(sidebarEl({ onSearchMessages, searchProjectId: null }));
+    expect(screen.queryByText("旧范围")).toBeNull();
+    expect(screen.getByText("正在搜索消息…")).toBeInTheDocument();
+    rerender(sidebarEl({ searchProjectId: null }));
+    expect(screen.queryByText("正在搜索消息…")).toBeNull();
+    expect(screen.getByText("没有匹配的会话")).toBeInTheDocument();
+  });
+
   it("本地标题过滤立即生效，防抖后展示消息命中并高亮 snippet", async () => {
     const onSearchMessages = vi.fn(async () => [
       {

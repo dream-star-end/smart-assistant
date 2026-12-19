@@ -1,8 +1,57 @@
 import { describe, expect, test } from "vitest";
-import { hasMarkdownDefinitions, hasStatefulBlock, splitLiveMarkdown } from "./liveMarkdownChunks";
+import {
+  hasMarkdownDefinitions,
+  hasStatefulBlock,
+  LIVE_CHUNK_MIN_CHARS,
+  type LiveMarkdownFrame,
+  splitLiveMarkdown,
+  splitLiveMarkdownFrame,
+} from "./liveMarkdownChunks";
 
 const para = (n: number) => `段落 ${n}：${"这是正文内容。".repeat(30)}`;
 const join = (parts: string[]) => parts.join("");
+
+describe("splitLiveMarkdownFrame (OCV5-1413)", () => {
+  const head = `${"甲".repeat(LIVE_CHUNK_MIN_CHARS)}\r\n\r\n`;
+
+  test("matches a full split at each delta, including partial lines and closed/open blocks", () => {
+    const body = [
+      "正文以反引号结尾 `",
+      "<details><summary>详情</summary>\n\n<details>\n\n内层\n\n</details>\n\n外层\n\n</details>",
+      "````js\n\n```\n\n仍在围栏内\n\n````",
+      "$$\na+b\n\nc\n$$",
+      "\\[\na+b\n\nc\n\\]",
+      "- 列表\n\n> 引用\n\n| 表格 |\n\n    缩进",
+      "```options\n{\"options\":[\"A\",\"B\"]}\n```",
+      "多行 `code\nspan` 和脚注[^1]\n\n[^1]: 来源",
+      "结尾🚢\r\n\r\n未合拢的围栏\n\n~~~js\n\n尾",
+    ];
+    let text = "";
+    let frame: LiveMarkdownFrame | null = null;
+    for (const block of body) {
+      // Large deltas cross the threshold; one code unit at a time splits delimiters and CRLF.
+      for (const delta of [head, ...block.split(""), "\n\n"]) {
+        text += delta;
+        frame = splitLiveMarkdownFrame(text, frame);
+        expect(frame.chunks).toEqual(splitLiveMarkdown(text));
+      }
+    }
+    expect(frame?.chunks.length).toBeGreaterThan(3);
+  });
+
+  test("independent branches, edits and truncation do not mutate or trust a stale prefix", () => {
+    const text = `${head}尾段\n`;
+    const committed = splitLiveMarkdownFrame(text, null);
+    expect(committed.chunks).toHaveLength(2);
+    Object.freeze(committed.chunks);
+    Object.freeze(committed);
+    expect(splitLiveMarkdownFrame(text, committed)).toBe(committed);
+    const edit = `~~~${text.slice(3)}`;
+    for (const next of [text + head, edit, edit + head, head, "", `${text}另一条分支\n`]) {
+      expect(splitLiveMarkdownFrame(next, committed).chunks).toEqual(splitLiveMarkdown(next));
+    }
+  });
+});
 
 describe("splitLiveMarkdown (OCV5-421)", () => {
   test("short text stays one chunk", () => {

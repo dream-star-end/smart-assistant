@@ -65,7 +65,7 @@ import { reportClientFrictionOnce } from "../../lib/clientFriction";
 import { cn, groupDigits } from "../../lib/utils";
 import { useUiPlainText } from "../../lib/iuiPlainText";
 import { Markdown } from "../Markdown";
-import { hasMarkdownDefinitions, hasStatefulBlock, splitLiveMarkdown } from "./liveMarkdownChunks";
+import { hasMarkdownDefinitions, hasStatefulBlock, type LiveMarkdownFrame, splitLiveMarkdownFrame } from "./liveMarkdownChunks";
 import { OptionsGroupFooter, OptionsGroupProvider } from "../optionsGroup";
 import {
   Alert,
@@ -1013,20 +1013,20 @@ export function ProgressiveMarkdown({
   readOnly?: boolean;
 }) {
   const [visibleChars, setVisibleChars] = useState(LONG_MARKDOWN_STEP);
-  // OCV5-421: 这条正文出生时在流式 → 一直按顶层块分段渲染(结构从挂载起不变,生成结束也不重挂)。
-  // 已写完的块是独立的 memo 段,后续 delta 只重解析最后一段;段共用一个 .prose,DOM 与整段渲染相同。
+  // 流式挂载的正文一直分段。只在提交后发布本实例的快照，被放弃的并发渲染不改缓存。
   const [streamed] = useState(live);
+  const committed = useRef<LiveMarkdownFrame | null>(null);
   const headEnd = Math.min(visibleChars, text.length);
   const hasLiveGap = live && text.length > headEnd + LIVE_MARKDOWN_TAIL;
   const liveTailStart = hasLiveGap ? text.length - LIVE_MARKDOWN_TAIL : text.length;
   const primaryEnd = live && !hasLiveGap ? text.length : headEnd;
   const primary = text.slice(0, primaryEnd);
+  const frame = streamed ? splitLiveMarkdownFrame(primary, committed.current) : null;
+  useEffect(() => { committed.current = frame; }, [frame]);
   let primaryView: React.ReactNode;
-  if (streamed) {
-    // 脚注 / 引用定义要整篇解析:生成结束后合回单次渲染(沿用首段 key,首段内容不重挂)。但首段之后
-    // 若有选项卡 / 智能 UI / HTML 预览这类带状态的块,合并会把它们重挂、清掉用户的选择 —— 那就保持
-    // 分段(脚注在重新打开会话时按整篇解析)。
-    const live0 = splitLiveMarkdown(primary);
+  if (frame) {
+    // 收尾合并以整篇解析脚注/引用。首段外有带状态的块则保持分段，避免重挂清掉选择。
+    const live0 = frame.chunks;
     const mergeForDefinitions = !live && live0.length > 1 && hasMarkdownDefinitions(primary)
       && !hasStatefulBlock(primary.slice(live0[0].length));
     const chunks = mergeForDefinitions ? [primary] : live0;

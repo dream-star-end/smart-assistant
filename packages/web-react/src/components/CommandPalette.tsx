@@ -54,6 +54,7 @@ import {
   paletteLiveLabel,
   parsePaletteQuery,
 } from "./palette/paletteModel";
+import { usePaletteSearch } from "./palette/usePaletteSearch";
 import "./palette/paletteUpgrade.css";
 import { HighlightedText } from "./sidebar/highlight";
 import { Badge, StatusPill, useToast } from "./ui";
@@ -61,7 +62,7 @@ import { AtelierLazyIcon } from "./ui/AtelierLazyIcons";
 import { ModelFamilyIcon } from "./ui/ModelFamilyIcons";
 import { SolarIcon, type SolarIconName } from "./ui/SolarIcons";
 
-export const PALETTE_SEARCH_DEBOUNCE_MS = 200;
+export { PALETTE_SEARCH_DEBOUNCE_MS } from "./palette/usePaletteSearch";
 const ASSET_SEARCH_LIMIT = 20;
 
 export type CommandPaletteProps = {
@@ -128,8 +129,6 @@ export type CommandPaletteProps = {
   onOpenContextHealth?: () => void;
 };
 
-type RemoteResults = { q: string; hits: SessionSearchHit[]; assets: ProjectAsset[] };
-
 /**
  * Ctrl/⌘K: jump to a live chat, project, site, file, model switch, or workspace entry.
  * Lazy chunk (App mounts it on first open). Desktop: a top-anchored panel; under md: a
@@ -144,8 +143,6 @@ export function CommandPalette(props: CommandPaletteProps) {
     sessions,
     currentProjectId,
     activeSession,
-    searchMessages,
-    searchAssets,
   } = props;
   const toast = useToast();
   const [query, setQuery] = useState("");
@@ -156,8 +153,6 @@ export function CommandPalette(props: CommandPaletteProps) {
   modeRef.current = mode;
   // 按 item.key 锚定选中项，避免 200ms 异步远程结果回流时顶掉用户已选中的行。
   const [activeKeyState, setActiveKeyState] = useState<string | null>(null);
-  const [remote, setRemote] = useState<RemoteResults | null>(null);
-  const [searching, setSearching] = useState(false);
   const inputRef = useRef<HTMLInputElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
   const activatedRef = useRef(false);
@@ -171,42 +166,18 @@ export function CommandPalette(props: CommandPaletteProps) {
     setFilter("all");
     setMode("list");
     setActiveKeyState(null);
-    setRemote(null);
     activatedRef.current = false;
   }, [open]);
 
   const parsedQuery = useMemo(() => parsePaletteQuery(query), [query]);
   const q = parsedQuery.term;
 
-  // Message and file search are server side: debounce, abort the previous one.
-  // Both always run (the type filter is applied locally, so Tab never refetches).
   // `>` / `@` 前缀模式仅做本地命令/模型筛选，不触发远程消息与文件检索。
-  useEffect(() => {
-    if (!open || mode !== "list" || parsedQuery.mode !== "none" || !q || (!searchMessages && !searchAssets)) {
-      setSearching(false);
-      return;
-    }
-    const ac = new AbortController();
-    setSearching(true);
-    const timer = window.setTimeout(() => {
-      void Promise.allSettled([
-        searchMessages ? searchMessages(q, ac.signal) : Promise.resolve([]),
-        searchAssets ? searchAssets(q, ac.signal, ASSET_SEARCH_LIMIT) : Promise.resolve([]),
-      ]).then(([hits, assets]) => {
-        if (ac.signal.aborted) return;
-        setRemote({
-          q,
-          hits: hits.status === "fulfilled" ? hits.value : [],
-          assets: assets.status === "fulfilled" ? assets.value : [],
-        });
-        setSearching(false);
-      });
-    }, PALETTE_SEARCH_DEBOUNCE_MS);
-    return () => {
-      ac.abort();
-      window.clearTimeout(timer);
-    };
-  }, [open, mode, parsedQuery.mode, q, searchMessages, searchAssets]);
+  const { request, hits, assets, searching } = usePaletteSearch(
+    open && mode === "list" && parsedQuery.mode === "none" ? q : "",
+    props,
+    ASSET_SEARCH_LIMIT,
+  );
 
   const currentProject = currentProjectId
     ? (projects.find((p) => p.id === currentProjectId) ?? null)
@@ -215,14 +186,13 @@ export function CommandPalette(props: CommandPaletteProps) {
 
   const groups: PaletteGroup[] = useMemo(() => {
     if (mode === "move" && movable) return buildMoveTargets(projects, movable, query);
-    const fresh = remote && remote.q === q ? remote : null;
     return buildPaletteGroups({
       query,
       filter,
       projects,
       sessions,
-      messageHits: fresh?.hits,
-      assets: fresh?.assets,
+      messageHits: hits,
+      assets,
       currentProjectId: currentProject?.id ?? null,
       recents,
       isSending: props.isSending,
@@ -271,9 +241,9 @@ export function CommandPalette(props: CommandPaletteProps) {
     projects,
     sessions,
     query,
-    q,
     filter,
-    remote,
+    hits,
+    assets,
     currentProject,
     recents,
     props.isSending,
@@ -305,7 +275,20 @@ export function CommandPalette(props: CommandPaletteProps) {
 
   useEffect(() => {
     setActiveKeyState(null);
-  }, [query, filter, mode]);
+  }, [query, filter, mode, request]);
+
+  // 锚定已呈现的首批远程命中；慢源仍按原顺序插入，但不能让 Enter 跳到另一行。
+  // 空结果或单边失败时不要锚定「新建项目」等兜底操作。
+  useEffect(() => {
+    if (!searching || activeKeyState) return;
+    const first = flat[0];
+    if (
+      first?.kind === "asset" ||
+      (first?.kind === "session" && hits?.some((h) => h.sessionId === first.sessionId))
+    ) {
+      setActiveKeyState(first.key);
+    }
+  }, [searching, hits, flat, activeKeyState]);
 
   const isDisabledItem = (item: PaletteItem) => item.kind === "model" && Boolean(item.disabled);
 
@@ -325,7 +308,7 @@ export function CommandPalette(props: CommandPaletteProps) {
     const rows = listRef.current?.querySelectorAll<HTMLElement>("[data-palette-key]") ?? [];
     const el = Array.from(rows).find((r) => r.dataset.paletteKey === activeKey);
     el?.scrollIntoView?.({ block: "nearest" });
-  }, [activeKey]);
+  }, [activeKey, activeIndex]);
 
   const projectName = (id: string | null | undefined) =>
     id ? (projects.find((p) => p.id === id)?.name ?? null) : null;

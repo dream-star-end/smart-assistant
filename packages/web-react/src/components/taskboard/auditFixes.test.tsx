@@ -3,13 +3,14 @@
  * 每条逻辑改动至少一个用例;纯视觉项(T-09 / T-10 布局 / T-11 / T-24 / T-25 / T-28)以 ui-preview after 截图为证。
  */
 import '@testing-library/jest-dom/vitest'
-import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
-import type { ComponentProps, ReactNode } from 'react'
+import { act, cleanup, fireEvent, render, renderHook, screen, waitFor, within } from '@testing-library/react'
+import { type ComponentProps, type ReactNode, StrictMode, useState } from 'react'
 import { afterEach, describe, expect, test, vi } from 'vitest'
 import { api } from '../../lib/api'
 import { createMemoryAuthSession } from '../../lib/authSession'
 import {
   ACTIVE_LIST_STATUSES,
+  type BoardAgent,
   LAST_PROJECT_STORAGE_KEY,
   type PipelineStage,
   type Project,
@@ -24,6 +25,7 @@ import { BoardSettingsPanel } from './BoardSettingsPanel'
 import { CostStatsView } from './CostStatsView'
 import { ProjectSettings } from './ProjectSettings'
 import { TaskboardView } from './TaskboardView'
+import { useTaskboardWorkspace } from './useTaskboardWorkspace'
 import { TemplateLibrary } from './TemplateLibrary'
 import { TicketCard } from './TicketCard'
 import { TicketDrawer } from './TicketDrawer'
@@ -181,6 +183,15 @@ function renderBoard(over: Partial<ComponentProps<typeof TaskboardView>> = {}) {
   )
 }
 
+function renderWorkspace(session = auth) {
+  type Props = Pick<ComponentProps<typeof TaskboardView>, 'auth' | 'ticketType'>
+  const initialProps: Props = { auth: session }
+  return renderHook((props: Props) => useTaskboardWorkspace({
+    ...props, view: 'board', ticketId: null,
+    onViewChange: () => {}, onOpenTicket: () => {}, onOpenMobileNav: () => {},
+  }), { initialProps, wrapper: ToastProvider })
+}
+
 async function openConfigMenu() {
   const trigger = await screen.findByTestId('taskboard-config-menu')
   trigger.focus()
@@ -208,7 +219,7 @@ function wrap(node: ReactNode) {
 }
 
 describe('T-01 首屏一次加载即拿到 projects / agents', () => {
-  test('锁定项目后 listProjects 只被 Provider + hook 各调一次、看板恰一次；无需等对账即有「管理项目」与执行者筛选', async () => {
+  test('锁定项目复用首屏项目列表；无需等对账即有「管理项目」与执行者筛选', async () => {
     const { listProjects, listAgents, getProjectBoard } = stubBoard({
       columns: [{ stage: stage(), tickets: [ticket()] }],
     })
@@ -217,8 +228,8 @@ describe('T-01 首屏一次加载即拿到 projects / agents', () => {
     await waitFor(() => {
       expect(getProjectBoard).toHaveBeenCalledTimes(1)
     })
-    // Provider 拉一次工作项目列表,hook.loadInitial 拉一次;以前 selectProject 抢跑会多出第三次。
-    expect(listProjects).toHaveBeenCalledTimes(2)
+    // 工作区选项目和看板初始化共享同一份响应，不再串行重复请求。
+    expect(listProjects).toHaveBeenCalledTimes(1)
     expect(listAgents).toHaveBeenCalledTimes(1)
     // agents 没有被抢跑丢掉:执行者筛选里有具名 agent(jsdom 是窄屏,先展开筛选面板)。
     fireEvent.click(screen.getByRole('button', { name: /^筛选/ }))
@@ -232,11 +243,130 @@ describe('T-01 首屏一次加载即拿到 projects / agents', () => {
     await openConfigMenu()
     expect(await screen.findByTestId('project-edit-open')).toBeInTheDocument()
   })
+
+  test('执行者请求未返回时已显示任务和管理入口；返回后原位补齐筛选，无重复请求', async () => {
+    const { listProjects, listAgents, getProjectBoard, listTickets } = stubBoard({ list: [ticket()] })
+    let release!: (items: BoardAgent[]) => void
+    listAgents.mockImplementationOnce(() => new Promise((resolve) => { release = resolve }))
+    function Board() {
+      const [view, setView] = useState<ComponentProps<typeof TaskboardView>['view']>('board')
+      return (
+        <TaskboardView auth={auth} view={view} ticketId={null}
+          onViewChange={setView} onOpenTicket={() => {}} onOpenMobileNav={() => {}} />
+      )
+    }
+    render(
+      <StrictMode>
+        <ToastProvider><TooltipProvider><Board /></TooltipProvider></ToastProvider>
+      </StrictMode>,
+    )
+    expect(await screen.findByText('登录 500')).toBeInTheDocument()
+    await openConfigMenu()
+    expect(await screen.findByTestId('project-edit-open')).toBeInTheDocument()
+    fireEvent.click(screen.getByTestId('taskboard-layout-toggle'))
+    await waitFor(() => expect(screen.getByTestId('taskboard-config-menu')).toHaveFocus())
+    fireEvent.click(screen.getByRole('button', { name: /^筛选/ }))
+    const assignee = screen.getByLabelText('按执行助手筛选')
+    fireEvent.click(assignee)
+    expect(screen.getByRole('option', { name: '全部执行助手' })).toBeInTheDocument()
+    expect(screen.queryByRole('option', { name: '编码助手' })).not.toBeInTheDocument()
+    await act(async () => { release([{ id: 'coding-assistant', name: '编码助手' }]) })
+    expect(assignee).toHaveAttribute('aria-expanded', 'true')
+    expect(await screen.findByRole('option', { name: '编码助手' })).toBeInTheDocument()
+    expect(listProjects).toHaveBeenCalledTimes(1)
+    expect(listAgents).toHaveBeenCalledTimes(1)
+    expect(getProjectBoard).toHaveBeenCalledTimes(1)
+    expect(listTickets.mock.calls.map(([, query]) => query?.status).sort()).toEqual(
+      [ACTIVE_LIST_STATUSES, 'backlog', 'done,canceled'].sort(),
+    )
+  })
+
+  test('项目请求期间切换深链类型，首屏只拉最终类型且任务页正常落地', async () => {
+    const { listProjects, getProjectBoard } = stubBoard({ list: [ticket({ type: 'feature' })] })
+    let release!: (items: Project[]) => void
+    listProjects.mockImplementationOnce(() => new Promise((resolve) => { release = resolve }))
+    const { result, rerender } = renderWorkspace()
+    await waitFor(() => expect(listProjects).toHaveBeenCalledTimes(1))
+    rerender({ auth, ticketType: 'feature' })
+    await act(async () => { release([project()]) })
+    expect(getProjectBoard).toHaveBeenCalledTimes(1)
+    expect(getProjectBoard).toHaveBeenCalledWith(auth, 'p1', 'feature')
+    expect(result.current.board.tickets?.map((t) => t.identifier)).toEqual(['OCV5-42'])
+  })
+
+  test('切项目重新核对项目列表；对账不等执行者，旧名单不能覆盖新响应', async () => {
+    const { listProjects, listAgents, getProjectBoard } = stubBoard()
+    const p2 = project({ id: 'p2', name: '文档站', key: 'DOCS' })
+    getProjectBoard.mockImplementation(async (_a, id) => ({
+      project: id === p2.id ? p2 : project(),
+      pipeline: { ...pipeline, projectId: id }, ticketType: 'bug' as const,
+      columns: [], inbox: [], backlog: { tickets: [] },
+    }))
+    listProjects.mockResolvedValueOnce([project(), p2])
+      .mockResolvedValue([project(), { ...p2, name: '文档站新版' }])
+    let first!: (items: BoardAgent[]) => void
+    let slow!: (items: BoardAgent[]) => void
+    listAgents.mockImplementationOnce(() => new Promise((resolve) => { first = resolve }))
+      .mockResolvedValueOnce([{ id: 'p2', name: '二号' }])
+      .mockImplementationOnce(() => new Promise((resolve) => { slow = resolve }))
+    const { result } = renderWorkspace()
+    await waitFor(() => expect(result.current.board.board).not.toBeNull())
+    await act(async () => { result.current.setActiveBoardProjectId('p2') })
+    expect(result.current.currentProject?.name).toBe('文档站新版')
+    expect(result.current.board.board?.project.id).toBe('p2')
+    expect(getProjectBoard).toHaveBeenLastCalledWith(auth, 'p2', undefined)
+    expect(listProjects).toHaveBeenCalledTimes(2)
+    await act(async () => { first([{ id: 'old', name: '旧名单' }]) })
+    expect(result.current.board.agents.map((a) => a.id)).toEqual(['p2'])
+    await act(async () => { await result.current.board.reconcile() })
+    expect(getProjectBoard).toHaveBeenCalledTimes(3)
+    expect(result.current.board.agents.map((a) => a.id)).toEqual(['p2'])
+    await act(async () => { await result.current.board.refresh() })
+    await act(async () => { slow([]) })
+    expect(result.current.board.agents.map((a) => a.id)).toEqual(['coding-assistant'])
+    expect(listProjects).toHaveBeenCalledTimes(4)
+    expect(listAgents).toHaveBeenCalledTimes(4)
+  })
+
+  test('同一会话切换账号后不沿用旧项目或慢响应，空项目列表也只请求一次', async () => {
+    const session = createMemoryAuthSession(() => {}, 'first')
+    const { listProjects, listAgents, getProjectBoard } = stubBoard()
+    let first!: (items: BoardAgent[]) => void
+    listAgents.mockImplementationOnce(() => new Promise((resolve) => { first = resolve }))
+      .mockRejectedValueOnce(new Error('执行者暂不可用'))
+    const { result, rerender } = renderWorkspace(session)
+    await waitFor(() => expect(result.current.board.board).not.toBeNull())
+    listProjects.mockResolvedValue([])
+    session.commitToken(session.beginIdentity(), 'second')
+    rerender({ auth: session })
+    await waitFor(() => expect(result.current.board.projects).toEqual([]))
+    await act(async () => { first([{ id: 'old', name: '旧名单' }]) })
+    expect(result.current.board.agents).toEqual([])
+    expect(result.current.currentProject).toBeNull()
+    expect(result.current.board.error).toBeNull()
+    expect(result.current.board.loading).toBe(false)
+    expect(getProjectBoard).toHaveBeenCalledTimes(1)
+    expect(listProjects).toHaveBeenCalledTimes(2)
+    expect(listAgents).toHaveBeenCalledTimes(2)
+  })
 })
 
 describe('T-03 看板接口失败落到错误态并可重试', () => {
+  test('首个项目请求失败不提前拉看板；重试只重新拉一次项目', async () => {
+    const { listProjects, getProjectBoard, listAgents } = stubBoard({ list: [ticket()] })
+    listProjects.mockRejectedValueOnce(new Error('项目暂不可用'))
+    renderBoard()
+    expect(await screen.findByText('项目暂不可用')).toBeInTheDocument()
+    expect(getProjectBoard).not.toHaveBeenCalled()
+    expect(listAgents).not.toHaveBeenCalled()
+    fireEvent.click(screen.getByRole('button', { name: '重试' }))
+    expect(await screen.findByText('登录 500')).toBeInTheDocument()
+    expect(listProjects).toHaveBeenCalledTimes(2)
+    expect(getProjectBoard).toHaveBeenCalledTimes(1)
+  })
+
   test('getProjectBoard 502 → 「我的任务加载失败」+ 重试；重试成功后画出看板', async () => {
-    const { getProjectBoard } = stubBoard({ columns: [{ stage: stage(), tickets: [ticket()] }] })
+    const { getProjectBoard, listProjects, listAgents } = stubBoard({ columns: [{ stage: stage(), tickets: [ticket()] }] })
     getProjectBoard.mockRejectedValueOnce(new Error('网关 502：上游任务服务暂时不可用'))
     renderBoard()
     expect(await screen.findByText('我的任务加载失败')).toBeInTheDocument()
@@ -247,6 +377,8 @@ describe('T-03 看板接口失败落到错误态并可重试', () => {
     })
     expect(await screen.findByText('登录 500')).toBeInTheDocument()
     expect(getProjectBoard).toHaveBeenCalledTimes(2)
+    expect(listProjects).toHaveBeenCalledTimes(2)
+    expect(listAgents).toHaveBeenCalledTimes(2)
   })
 })
 

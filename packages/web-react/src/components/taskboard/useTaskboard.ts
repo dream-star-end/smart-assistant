@@ -71,6 +71,7 @@ export function useTaskboard(
   enabled: boolean,
   ticketTypeFromUrl?: TicketType | null,
   lockedProjectId?: string | null,
+  takeInitialProjects?: () => Project[] | null,
 ) {
   const toast = useToast()
   const [projects, setProjects] = useState<Project[] | null>(null)
@@ -131,6 +132,7 @@ export function useTaskboard(
   const mounted = useRef(true)
   const epoch = useRef(0)
   const initialLoadGeneration = useRef(0)
+  const agentsGeneration = useRef(0)
   const createInFlight = useRef(false)
   const loadMoreInFlight = useRef(false)
   const backlogMoreInFlight = useRef(false)
@@ -348,23 +350,41 @@ export function useTaskboard(
     return { items, total }
   }, [])
 
+  // 执行者不阻塞首屏或对账，也不因用户恰好筛选了任务而丢失（T-01）。
+  // 独立序号保证刷新后先前的慢响应不能覆盖新名单。
+  const refreshAgents = useCallback(async (a: AuthSession) => {
+    const generation = ++agentsGeneration.current
+    const owner = lockedProjectIdRef.current
+    const authEpoch = a.snapshot().epoch
+    try {
+      const items = await taskboardApi.listAgents(a)
+      if (mounted.current && agentsGeneration.current === generation &&
+        authRef.current === a && a.snapshot().epoch === authEpoch && lockedProjectIdRef.current === owner) {
+        setAgents(items)
+      }
+    } catch {
+      /* 辅助列表失败保留已有名单，下次刷新或对账重试 */
+    }
+  }, [])
+
   const reconcile = useCallback(async () => {
     const a = authRef.current
     if (!a) return
     const ticket = (epoch.current += 1)
+    const authEpoch = a.snapshot().epoch
     const scope = lockedProjectIdRef.current || projectIdRef.current
+    const current = () => mounted.current && epoch.current === ticket && authRef.current === a &&
+      a.snapshot().epoch === authEpoch && (lockedProjectIdRef.current || projectIdRef.current) === scope
     const query = scopedQuery({ offset: 0 })
+    void refreshAgents(a)
     try {
-      const [freshProjects, freshList, freshAgents] = await Promise.all([
+      const [freshProjects, freshList] = await Promise.all([
         taskboardApi.listProjects(a),
         fetchTicketWindow(a, query, ticketsRef.current?.length ?? 0),
-        taskboardApi.listAgents(a).catch(() => [] as BoardAgent[]),
       ])
-      if (!mounted.current || epoch.current !== ticket) return
-      if ((lockedProjectIdRef.current || projectIdRef.current) !== scope) return
+      if (!current()) return
       setProjects(freshProjects)
       applyListPage(freshList.items, freshList.total, false)
-      setAgents(freshAgents)
       if (freshProjects.length && !projectIdRef.current) {
         setProjectId(freshProjects[0].id)
       }
@@ -375,7 +395,7 @@ export function useTaskboard(
           fetchTicketWindow(a, { projectId: pid, status: 'backlog' }, backlogRef.current.length),
           fetchTerminal(a, pid).catch(() => ({ items: [] as Ticket[], total: 0 })),
         ])
-        if (mounted.current && epoch.current === ticket && (lockedProjectIdRef.current || projectIdRef.current) === scope) {
+        if (current()) {
           if (snap) applyBoardSnap(snap)
           else setBoard(null)
           setBacklogTickets(backlog.items)
@@ -387,7 +407,7 @@ export function useTaskboard(
       if (e instanceof AuthEpochStaleError) return
       /* 后台对账失败静默，保留乐观值 */
     }
-  }, [applyBoardSnap, applyListPage, boardQueryType, fetchBoardSoft, fetchTerminal, fetchTicketWindow, scopedQuery])
+  }, [applyBoardSnap, applyListPage, boardQueryType, fetchBoardSoft, fetchTerminal, fetchTicketWindow, refreshAgents, scopedQuery])
 
   // biome-ignore lint/correctness/useExhaustiveDependencies: lockedProjectId 变化必须让 loadInitial 换身份,才能驱动下面的 effect 为新项目重新加载(它是唯一的加载路径,见 TaskboardView)
   const loadInitial = useCallback(async () => {
@@ -396,22 +416,19 @@ export function useTaskboard(
     const initialEpoch = (epoch.current += 1)
     const initialGeneration = (initialLoadGeneration.current += 1)
     const initialOwner = lockedProjectIdRef.current
+    const authEpoch = a.snapshot().epoch
     const ownsLoading = () => mounted.current && initialLoadGeneration.current === initialGeneration &&
-      lockedProjectIdRef.current === initialOwner && authRef.current === a
+      lockedProjectIdRef.current === initialOwner && authRef.current === a && a.snapshot().epoch === authEpoch
     const isCurrent = () => ownsLoading() && epoch.current === initialEpoch
     setLoading(true)
     setError(null)
+    void refreshAgents(a)
     try {
-      const [freshProjects, freshAgents] = await Promise.all([
-        taskboardApi.listProjects(a),
-        taskboardApi.listAgents(a).catch(() => [] as BoardAgent[]),
-      ])
-      // projects / agents 与 epoch 无关：只要还是同一个锁定项目、同一份 auth，谁先到都可用。
-      // 以前把它们放在 isCurrent() 之后，任何一次并发写（选项目 / 筛选）都会让首屏的
-      // 「管理项目」入口与执行者下拉整整丢到下一次 60s 对账（审计 T-01）。
+      // 命中首屏列表也保留异步边界，让同轮 URL 类型同步先完成，避免抢跑两次看板。
+      const freshProjects = await (takeInitialProjects?.() ?? taskboardApi.listProjects(a))
+      // 项目管理入口不受筛选触发的任务 epoch 影响（T-01）。
       if (!ownsLoading()) return
       setProjects(freshProjects)
-      setAgents(freshAgents)
       if (!isCurrent()) return
       const first = initialOwner
         ? freshProjects.find((p) => p.id === initialOwner) ?? null
@@ -462,7 +479,7 @@ export function useTaskboard(
     } finally {
       if (ownsLoading()) setLoading(false)
     }
-  }, [applyBoardSnap, applyListPage, boardQueryType, fetchBacklog, fetchBoardSoft, fetchTerminal, lockedProjectId, scopedQuery])
+  }, [applyBoardSnap, applyListPage, boardQueryType, fetchBacklog, fetchBoardSoft, fetchTerminal, lockedProjectId, refreshAgents, scopedQuery, takeInitialProjects])
 
   useEffect(() => {
     if (!enabled || !auth) {
@@ -470,6 +487,7 @@ export function useTaskboard(
       setTickets(null)
       setListTotal(0)
       setProjects(null)
+      setAgents([])
       setBoard(null)
       setBacklogTickets([])
       setBacklogTotal(0)
@@ -491,6 +509,8 @@ export function useTaskboard(
     document.addEventListener('visibilitychange', onVis)
     return () => {
       epoch.current += 1
+      initialLoadGeneration.current += 1
+      agentsGeneration.current += 1
       window.clearInterval(timer)
       document.removeEventListener('visibilitychange', onVis)
     }

@@ -95,6 +95,7 @@ function canCutBefore(
 }
 
 export function splitLiveMarkdown(text: string, minChars = LIVE_CHUNK_MIN_CHARS): string[] {
+  if (text.length <= minChars) return [text];
   const out: string[] = [];
   let chunkStart = 0;
   let fence: string | null = null;
@@ -134,4 +135,28 @@ export function splitLiveMarkdown(text: string, minChars = LIVE_CHUNK_MIN_CHARS)
   }
   out.push(text.slice(chunkStart));
   return out;
+}
+
+export interface LiveMarkdownFrame {
+  readonly text: string;
+  readonly chunks: readonly string[];
+}
+
+/** A cut starts on a complete, non-blank line outside all blocks. The preceding blank
+ * reset codeTick, so rescanning from that line needs no state from earlier chunks.
+ * Only an exact append preserves this guarantee (e.g. a live gap can shrink the head). */
+export function splitLiveMarkdownFrame(text: string, previous: LiveMarkdownFrame | null): LiveMarkdownFrame {
+  if (previous?.text === text) return previous;
+  if (!previous || previous.chunks.length < 2 || text.slice(0, previous.text.length) !== previous.text) {
+    return { text, chunks: splitLiveMarkdown(text) };
+  }
+  // Reuse the cuts, not the old slices: retaining those can pin a whole earlier string per chunk.
+  const finished: string[] = [];
+  let start = 0;
+  for (let i = 0; i < previous.chunks.length - 1; i++) {
+    const end = start + previous.chunks[i].length;
+    finished.push(text.slice(start, end));
+    start = end;
+  }
+  return { text, chunks: finished.concat(splitLiveMarkdown(text.slice(start))) };
 }
