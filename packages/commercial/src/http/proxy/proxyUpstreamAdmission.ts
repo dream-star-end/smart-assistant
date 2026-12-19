@@ -15,8 +15,6 @@ import { type SettlementUnit, openSettlementUnit } from '../../billing/settlemen
 import {
   type VerificationSponsorshipSnapshot,
   admitVerificationSponsorship,
-  isVerificationModel,
-  resolveAuthorityTurnDispatchSponsorship,
 } from '../../billing/verificationSponsorship.js'
 import { getDispatchByBillingRequestId } from '../../dispatch/turnDispatchStore.js'
 import type { rootLogger } from '../../logging/logger.js'
@@ -393,95 +391,19 @@ export async function finalizeSessionSwitchRelabel(args: {
   return sessionId
 }
 
-export async function admitVerificationSponsorshipStage(args: {
+export async function admitStandardVerificationSponsorship(args: {
   deps: AnthropicProxyDeps
-  res: ServerResponse
   requestId: string
   uid: bigint
   model: string
-  gate: ModelAuthorityDecision | null
-  session: PreparedUpstreamSession
-  settlement: SettlementUnit
   dispatchIdentity: DispatchIdentity | null
-  userLog: ProxyLog
-}): Promise<
-  | {
-      ok: true
-      dispatchIdentity: DispatchIdentity | null
-      sponsorship: VerificationSponsorshipSnapshot | null
-    }
-  | { ok: false }
-> {
-  const { deps, res, requestId, uid, model, gate, session, settlement, userLog } = args
-  let dispatchIdentity = args.dispatchIdentity
-  let sponsorship: VerificationSponsorshipSnapshot | null = null
-  try {
-    if (
-      !gate?.billingRequestId &&
-      gate?.authorityKind === 'bridge_signed' &&
-      gate.authorityTurnId !== null
-    ) {
-      const leaseAdmission = await resolveAuthorityTurnDispatchSponsorship(deps.pgPool, {
-        requestId,
-        userId: uid,
-        model,
-        canonicalModel: gate.authorityCanonicalModel ?? gate.canonicalModel,
-        authorityTurnId: gate.authorityTurnId,
-      })
-      if (leaseAdmission.kind === 'conflict') {
-        userLog.error('verification_sponsorship_identity_conflict', {
-          reason: leaseAdmission.reason,
-          authorityTurnId: gate.authorityTurnId,
-        })
-        await rejectDispatchAndRelease({
-          deps,
-          res,
-          requestId,
-          session,
-          settlement,
-          status: 409,
-          code: 'VERIFICATION_SPONSORSHIP_CONFLICT',
-          message: 'billing verification identity conflict',
-          rejectKey: 'verification_sponsorship_conflict',
-          userLog,
-        })
-        return { ok: false }
-      }
-      if (leaseAdmission.kind === 'admitted') {
-        dispatchIdentity = leaseAdmission.dispatchIdentity
-        sponsorship = leaseAdmission.sponsorship
-      } else if (leaseAdmission.kind === 'ineligible') {
-        dispatchIdentity = leaseAdmission.dispatchIdentity
-        if (isVerificationModel(model)) {
-          userLog.warn('verification_sponsorship_ineligible', {
-            reason: leaseAdmission.reason,
-            authorityTurnId: gate.authorityTurnId,
-          })
-        }
-      }
-    } else {
-      sponsorship = await admitVerificationSponsorship(deps.pgPool, {
-        requestId,
-        userId: uid,
-        model,
-        sessionId: dispatchIdentity?.sessionId ?? null,
-      })
-    }
-    return { ok: true, dispatchIdentity, sponsorship }
-  } catch (err) {
-    await releaseUpstreamSession(deps.scheduler, session, { kind: 'client_error' }, userLog)
-    session.zeroizeSecrets()
-    await settlement.abort()
-    userLog.error('verification_sponsorship_admission_failed', { err: errSummary(err) })
-    sendJsonError(
-      res,
-      503,
-      'VERIFICATION_SPONSORSHIP_UNAVAILABLE',
-      'billing verification unavailable',
-      requestId,
-    )
-    return { ok: false }
-  }
+}): Promise<VerificationSponsorshipSnapshot | null> {
+  return admitVerificationSponsorship(args.deps.pgPool, {
+    requestId: args.requestId,
+    userId: args.uid,
+    model: args.model,
+    sessionId: args.dispatchIdentity?.sessionId ?? null,
+  })
 }
 
 export async function admitInflightJournalAndDispatchRoundTrip(args: {

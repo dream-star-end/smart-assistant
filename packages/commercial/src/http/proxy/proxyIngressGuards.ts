@@ -4,8 +4,10 @@ import {
   findRouteProviderForModel,
   isClassifierSideQuery,
   resolveCursorPublicModel,
+  usesM4StreamRecovery,
 } from '@openclaude/protocol'
 import { type ProxyRejectReason, incrAnthropicProxyReject } from '../../admin/metrics.js'
+import type { ProxyIdentity } from '../../auth/proxyIdentity.js'
 import type { rootLogger } from '../../logging/logger.js'
 import { type RateLimitConfig, checkRateLimit } from '../../middleware/rateLimit.js'
 import {
@@ -32,6 +34,7 @@ import {
   readBoundedJsonMeasured,
   sendJsonError,
 } from './shared.js'
+import { isBoxRouteModelName } from './upstream.js'
 
 type ProxyLog = ReturnType<typeof rootLogger.child>
 export type ProxyByteBudget = typeof PROXY_BYTE_BUDGET_LEGACY
@@ -447,4 +450,78 @@ export async function evaluateProxyModelAuthorityGate(args: {
     observeCatalogShadow(deps.modelCatalog, body.model, deps.pricing, userLog)
   }
   return { rejected: false, gate }
+}
+
+export function validateProxyBodyConstraints(args: {
+  deps: AnthropicProxyDeps
+  req: IncomingMessage
+  res: ServerResponse
+  requestId: string
+  isContextStage: boolean
+  identity: ProxyIdentity
+  body: ProxyBody
+  rawBodyBytes: number
+  userLog: ProxyLog
+}):
+  | {
+      rejected: true
+    }
+  | {
+      rejected: false
+      deferLegacyUntilVerifiedBox: boolean
+      contextRequest: boolean
+      rejectOverBudget: (budget: ProxyByteBudget) => boolean
+    } {
+  const { deps, req, res, requestId, isContextStage, identity, body, rawBodyBytes, userLog } = args
+  const deferLegacyUntilVerifiedBox =
+    deps.modelCatalog != null &&
+    deps.modelAuthorityEnforce === true &&
+    isBoxRouteModelName(body.model)
+  const rejectOverBudget = (budget: ProxyByteBudget): boolean =>
+    rejectProxyOverBudget({ body, rawBodyBytes, budget, res, requestId, userLog })
+  if (!deferLegacyUntilVerifiedBox && rejectOverBudget(PROXY_BYTE_BUDGET_LEGACY)) {
+    return { rejected: true }
+  }
+  const contextRequest = isContextStage || body.oc_context_transport !== undefined
+  if (contextRequest && (identity.apiKey != null || !isBoxRouteModelName(body.model))) {
+    sendJsonError(
+      res,
+      400,
+      'BOX_CONTEXT_TRANSPORT_UNAVAILABLE',
+      '当前模型不支持完整历史分块传输。文件与对话已保留。',
+      requestId,
+    )
+    return { rejected: true }
+  }
+  const legacyM4Fallback =
+    identity.containerId !== null &&
+    req.headers['x-app'] === 'cli' &&
+    body.stream === undefined &&
+    usesM4StreamRecovery(body.model)
+  if (legacyM4Fallback || (body.stream === false && !isBoxRouteModelName(body.model))) {
+    incrAnthropicProxyReject('bad_body')
+    sendJsonError(res, 400, 'BAD_BODY', 'invalid request body', requestId)
+    return { rejected: true }
+  }
+  if (
+    identity.apiKey &&
+    identity.apiKey.creditLimit !== null &&
+    identity.apiKey.spentCredits >= identity.apiKey.creditLimit
+  ) {
+    userLog.warn('proxy_api_key_limit_exceeded', {
+      apiKeyId: identity.apiKey.id.toString(),
+      creditLimit: identity.apiKey.creditLimit.toString(),
+      spentCredits: identity.apiKey.spentCredits.toString(),
+    })
+    incrAnthropicProxyReject('api_key_limit')
+    sendJsonError(
+      res,
+      402,
+      'API_KEY_LIMIT_EXCEEDED',
+      'this API key has reached its credit limit',
+      requestId,
+    )
+    return { rejected: true }
+  }
+  return { rejected: false, deferLegacyUntilVerifiedBox, contextRequest, rejectOverBudget }
 }

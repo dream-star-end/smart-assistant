@@ -13,11 +13,7 @@
  *   8-11) inflight journal + finalizer + runUpstreamRoundTrip
  */
 
-import {
-  findRouteProviderForModel,
-  staticProviderSupportsVision,
-  usesM4StreamRecovery,
-} from '@openclaude/protocol'
+import { findRouteProviderForModel, staticProviderSupportsVision } from '@openclaude/protocol'
 import { incrAnthropicProxyReject } from '../../admin/metrics.js'
 import {
   AuthzDeniedError,
@@ -26,6 +22,11 @@ import {
   type ProxyIdentity,
 } from '../../auth/proxyIdentity.js'
 import type { SettlementUnit } from '../../billing/settlementUnit.js'
+import {
+  type VerificationSponsorshipSnapshot,
+  isVerificationModel,
+  resolveAuthorityTurnDispatchSponsorship,
+} from '../../billing/verificationSponsorship.js'
 import { proxyRuntimeFlags } from '../../config.js'
 import { rootLogger } from '../../logging/logger.js'
 import { recordUserImpactBestEffort } from '../../selfheal/userImpact.js'
@@ -47,8 +48,8 @@ import {
   handleCountTokensRequest,
   passProxyClassRate,
   readAndValidateProxyBody,
-  rejectProxyOverBudget,
   tryDispatchCursorExternal,
+  validateProxyBodyConstraints,
 } from './proxyIngressGuards.js'
 import {
   applyPhase5PlatformEnvelope,
@@ -61,11 +62,12 @@ import {
 } from './proxyRouteAndQuota.js'
 import {
   admitInflightJournalAndDispatchRoundTrip,
-  admitVerificationSponsorshipStage,
+  admitStandardVerificationSponsorship,
   finalizeSessionSwitchRelabel,
   lookupBillingDispatchIdentity,
   openProxySettlementUnit,
   pickAndClassifyUpstream,
+  rejectDispatchAndRelease,
 } from './proxyUpstreamAdmission.js'
 import {
   type AnthropicProxyHandler,
@@ -83,7 +85,7 @@ import {
   sendJsonError,
   stripNonTextContentBlocks,
 } from './shared.js'
-import { isBoxRouteModelName } from './upstream.js'
+import { releaseUpstreamSession } from './upstream.js'
 
 export { extractCcWorkload }
 
@@ -284,58 +286,19 @@ export function makeAnthropicProxyHandler(deps: AnthropicProxyDeps): AnthropicPr
       let body = parsedBody.body
       const rawBodyBytes = parsedBody.rawBodyBytes
 
-      const deferLegacyUntilVerifiedBox =
-        deps.modelCatalog != null &&
-        deps.modelAuthorityEnforce === true &&
-        isBoxRouteModelName(body.model)
-      const rejectOverBudget = (budget: typeof PROXY_BYTE_BUDGET_LEGACY): boolean =>
-        rejectProxyOverBudget({ body, rawBodyBytes, budget, res, requestId, userLog })
-      if (!deferLegacyUntilVerifiedBox && rejectOverBudget(PROXY_BYTE_BUDGET_LEGACY)) return
-
-      const contextRequest = isContextStage || body.oc_context_transport !== undefined
-      if (contextRequest && (identity.apiKey != null || !isBoxRouteModelName(body.model))) {
-        sendJsonError(
-          res,
-          400,
-          'BOX_CONTEXT_TRANSPORT_UNAVAILABLE',
-          '当前模型不支持完整历史分块传输。文件与对话已保留。',
-          requestId,
-        )
-        return
-      }
-
-      const legacyM4Fallback =
-        identity.containerId !== null &&
-        req.headers['x-app'] === 'cli' &&
-        body.stream === undefined &&
-        usesM4StreamRecovery(body.model)
-      if (legacyM4Fallback || (body.stream === false && !isBoxRouteModelName(body.model))) {
-        incrAnthropicProxyReject('bad_body')
-        sendJsonError(res, 400, 'BAD_BODY', 'invalid request body', requestId)
-        return
-      }
-
-      // 4-pre) 0277 单 key 名义积分上限
-      if (
-        identity.apiKey &&
-        identity.apiKey.creditLimit !== null &&
-        identity.apiKey.spentCredits >= identity.apiKey.creditLimit
-      ) {
-        userLog.warn('proxy_api_key_limit_exceeded', {
-          apiKeyId: identity.apiKey.id.toString(),
-          creditLimit: identity.apiKey.creditLimit.toString(),
-          spentCredits: identity.apiKey.spentCredits.toString(),
-        })
-        incrAnthropicProxyReject('api_key_limit')
-        sendJsonError(
-          res,
-          402,
-          'API_KEY_LIMIT_EXCEEDED',
-          'this API key has reached its credit limit',
-          requestId,
-        )
-        return
-      }
+      const bodyConstraints = validateProxyBodyConstraints({
+        deps,
+        req,
+        res,
+        requestId,
+        isContextStage,
+        identity,
+        body,
+        rawBodyBytes,
+        userLog,
+      })
+      if (bodyConstraints.rejected) return
+      const { deferLegacyUntilVerifiedBox, contextRequest, rejectOverBudget } = bodyConstraints
 
       // 4a) 引擎模型(仅 external API-key 实例注入 cursorExternal)
       if (
@@ -671,21 +634,76 @@ export function makeAnthropicProxyHandler(deps: AnthropicProxyDeps): AnthropicPr
         userLog,
       })
       if (!lookupRes.ok) return
-      const sponsorRes = await admitVerificationSponsorshipStage({
-        deps,
-        res,
-        requestId,
-        uid,
-        model: body.model,
-        gate,
-        session,
-        settlement,
-        dispatchIdentity: lookupRes.dispatchIdentity,
-        userLog,
-      })
-      if (!sponsorRes.ok) return
-      const dispatchIdentity = sponsorRes.dispatchIdentity
-      const verificationSponsorship = sponsorRes.sponsorship
+      let dispatchIdentity = lookupRes.dispatchIdentity
+      let verificationSponsorship: VerificationSponsorshipSnapshot | null = null
+      try {
+        if (
+          !gate?.billingRequestId &&
+          gate?.authorityKind === 'bridge_signed' &&
+          gate.authorityTurnId !== null
+        ) {
+          // biome-ignore format: verificationSponsorshipWiring.test.ts source-text contract
+          const leaseAdmission = await resolveAuthorityTurnDispatchSponsorship(deps.pgPool, {
+            requestId,
+            userId: uid,
+            model: body.model,
+            canonicalModel: gate.authorityCanonicalModel ?? gate.canonicalModel,
+            authorityTurnId: gate.authorityTurnId,
+          });
+          if (leaseAdmission.kind === 'conflict') {
+            userLog.error('verification_sponsorship_identity_conflict', {
+              reason: leaseAdmission.reason,
+              authorityTurnId: gate.authorityTurnId,
+            })
+            await rejectDispatchAndRelease({
+              deps,
+              res,
+              requestId,
+              session,
+              settlement,
+              status: 409,
+              code: 'VERIFICATION_SPONSORSHIP_CONFLICT',
+              message: 'billing verification identity conflict',
+              rejectKey: 'verification_sponsorship_conflict',
+              userLog,
+            })
+            return
+          }
+          if (leaseAdmission.kind === 'admitted') {
+            dispatchIdentity = leaseAdmission.dispatchIdentity
+            verificationSponsorship = leaseAdmission.sponsorship
+          } else if (leaseAdmission.kind === 'ineligible') {
+            dispatchIdentity = leaseAdmission.dispatchIdentity
+            if (isVerificationModel(body.model)) {
+              userLog.warn('verification_sponsorship_ineligible', {
+                reason: leaseAdmission.reason,
+                authorityTurnId: gate.authorityTurnId,
+              })
+            }
+          }
+        } else {
+          verificationSponsorship = await admitStandardVerificationSponsorship({
+            deps,
+            requestId,
+            uid,
+            model: body.model,
+            dispatchIdentity,
+          })
+        }
+      } catch (err) {
+        await releaseUpstreamSession(deps.scheduler, session, { kind: 'client_error' }, userLog)
+        session.zeroizeSecrets()
+        await settlement.abort()
+        userLog.error('verification_sponsorship_admission_failed', { err: errSummary(err) })
+        sendJsonError(
+          res,
+          503,
+          'VERIFICATION_SPONSORSHIP_UNAVAILABLE',
+          'billing verification unavailable',
+          requestId,
+        )
+        return
+      }
 
       const sessionId = await finalizeSessionSwitchRelabel({
         deps,
