@@ -99,8 +99,8 @@ export function normalizeBbox(
     return undefined;
   }
 
-  let nx0 = rawX0 / pageWidth;
-  let nx1 = rawX1 / pageWidth;
+  const nx0 = rawX0 / pageWidth;
+  const nx1 = rawX1 / pageWidth;
   let ny0: number;
   let ny1: number;
   if (opts.bottomLeftOrigin) {

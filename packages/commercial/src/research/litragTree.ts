@@ -541,7 +541,7 @@ export async function buildDocumentTreeIndex(
         flashDeps,
       );
       const summaries =
-        parsed && parsed.summaries && typeof parsed.summaries === "object" && !Array.isArray(parsed.summaries)
+        parsed?.summaries && typeof parsed.summaries === "object" && !Array.isArray(parsed.summaries)
           ? (parsed.summaries as Record<string, unknown>)
           : null;
       if (summaries) {
