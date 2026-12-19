@@ -1,6 +1,8 @@
 # V5 migration: offline source and recovery checks (OCV5-1381)
 
-This slice has **no service, routing, startup, or production mutation authority**.
+The migration tools have **no production mutation or routing authority**.
+An explicitly paired personal host can launch a short-lived synthetic lab
+(never a business service) using [the isolated rehearsal control](DRILL.md).
 The commands never decide that an instance is safe to promote.
 
 ## One-click source preflight (personal only)

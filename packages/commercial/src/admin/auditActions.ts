@@ -170,6 +170,7 @@ export const ADMIN_AUDIT_ACTIONS = {
   "connector_platform_oauth.delete": { kind: "write", mode: "tx" },
 
   // ── 个人版自托管视觉治理控制面(OCV5-914)───────────────────────────
+  "governance.host_move.drill": { kind: "write", mode: "best-effort" },
   "governance.mode": { kind: "write", mode: "best-effort" },
   "governance.breaker.unlock": { kind: "write", mode: "best-effort" },
   "governance.breaker.auto_audit": { kind: "write", mode: "best-effort" },
