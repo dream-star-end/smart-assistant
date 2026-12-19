@@ -8,7 +8,7 @@
  *     PDF form-feed `\f` / 字符偏移估算)及前后文邻接 span 片段,供 UI 引用溯源弹窗展示。
  */
 
-import type { DocLang, NormalizedDocument, SourceRecord, Span } from "@openclaude/protocol/research";
+import type { DocLang, NormalizedBbox, NormalizedDocument, SourceRecord, Span } from "@openclaude/protocol/research";
 import { getDocument as storeGetDocument } from "./store.js";
 
 const DEFAULT_CONTEXT_WINDOW = 2;
@@ -38,6 +38,8 @@ export interface LocatedSpan {
   charEnd: number;
   page: number;
   pageSource: SpanPageSource;
+  /** 可选归一化页内包围盒 [x0, y0, x1, y1]（0..1，左上角原点）。 */
+  bbox?: NormalizedBbox;
   /** 权威原文 quote(verbatim span.text,不改写)。 */
   quote: string;
   contextBefore: string;
@@ -162,6 +164,7 @@ export function locateDocumentSpan(
     charEnd: span.charEnd,
     page,
     pageSource,
+    ...(span.bbox ? { bbox: [...span.bbox] as NormalizedBbox } : {}),
     quote: span.text,
     contextBefore,
     contextAfter,

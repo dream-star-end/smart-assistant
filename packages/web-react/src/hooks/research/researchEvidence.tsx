@@ -77,6 +77,8 @@ export function ClaimList({ manifest }: { manifest: EvidenceManifest }) {
     spanId: string
     title?: string
     quote?: string
+    page?: number
+    bbox?: [number, number, number, number]
   } | null>(null)
   // 每渲染重算(不 useMemo):调用方可能就地 mutate,useMemo 会 stale。
   // 引用顺序编号:sourceId → [N](仅 verified claim 的支撑来源参与)。
@@ -107,6 +109,8 @@ export function ClaimList({ manifest }: { manifest: EvidenceManifest }) {
                 spanId: quote.spanId,
                 title: source?.title,
                 quote: quote.text,
+                page: quote.page,
+                bbox: quote.bbox,
               })
             }
           />
@@ -122,6 +126,8 @@ export function ClaimList({ manifest }: { manifest: EvidenceManifest }) {
               spanId={traceTarget.spanId}
               fallbackTitle={traceTarget.title}
               fallbackQuote={traceTarget.quote}
+              fallbackPage={traceTarget.page}
+              fallbackBbox={traceTarget.bbox}
               onNavigateSpan={(nextSpanId) =>
                 setTraceTarget((prev) => (prev ? { ...prev, spanId: nextSpanId } : null))
               }
@@ -254,6 +260,16 @@ function EvidenceItem({
             )}
             {source.retracted === true && <Badge tone="danger">已撤稿</Badge>}
           </>
+        )}
+        {typeof quote.page === 'number' && quote.page >= 1 && (
+          <Badge tone="accent" size="sm" data-testid={`evidence-quote-page-${quote.spanId}`}>
+            第 {quote.page} 页
+          </Badge>
+        )}
+        {quote.bbox && (
+          <Badge tone="neutral" size="sm" data-testid={`evidence-quote-bbox-${quote.spanId}`}>
+            坐标定位
+          </Badge>
         )}
         {onTraceSpan && quote.docId && quote.spanId && (
           <button

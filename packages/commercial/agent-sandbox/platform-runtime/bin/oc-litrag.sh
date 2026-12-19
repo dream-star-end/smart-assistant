@@ -8,7 +8,8 @@ SELF_ROOT="$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd)"
 # help-fast-path: stdout usage + exit 0; do not start tsx/node/network.
 if [ "${1:-}" = "-h" ] || [ "${1:-}" = "--help" ] || [ "${1:-}" = "help" ]; then
   cat <<'EOF'
-usage: oc-litrag query "<问题>" [--docs <docId,...>] [--project <id>] [--top-k N]
+usage: oc-litrag query "<问题>" [--docs <docId,...>] [--project <id>] [--top-k N] [--mode auto|hybrid|tree]
+       oc-litrag tree <docId> [--rebuild]
 EOF
   exit 0
 fi

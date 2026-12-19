@@ -121,4 +121,78 @@ describe('CitationSpanDrawer · 对话报告原文溯源', () => {
       'Transformer architecture',
     )
   })
+
+  it('引用携带 page 与归一化 bbox 时展示页码标签与 SVG 坐标高亮定位预览', async () => {
+    const auth = createMemoryAuthSession(() => {}, 'test-token')
+    const spanWithBbox: LocatedSpan = {
+      ...MOCK_SPAN,
+      page: 5,
+      bbox: [0.12, 0.24, 0.88, 0.38],
+    }
+    globalThis.fetch = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input)
+      if (url.startsWith('/api/me/research/library/doc%3Aabc123/span/s0')) {
+        return new Response(JSON.stringify(spanWithBbox), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        })
+      }
+      return new Response(JSON.stringify({ projects: [] }), { status: 200 })
+    }) as typeof fetch
+
+    const manifest: EvidenceManifest = {
+      claims: [
+        {
+          id: 'c1',
+          text: 'Transformer 完全依赖自注意力机制。',
+          status: 'verified',
+          supports: [{ quoteId: 'q1' }],
+        },
+      ],
+      quotes: [
+        {
+          id: 'q1',
+          sourceId: 'src-1',
+          docId: 'doc:abc123',
+          spanId: 's0',
+          charStart: 0,
+          charEnd: 92,
+          text: MOCK_SPAN.quote,
+          page: 5,
+          bbox: [0.12, 0.24, 0.88, 0.38],
+          sectionPath: ['1', 'Introduction'],
+        },
+      ],
+      sources: [MOCK_VERIFIED_SOURCE],
+      coverage: { verifiedClaims: 1, totalClaims: 1 },
+      gates: {
+        quoteFirst: { passed: true, checked: 1, failed: 0 },
+        claimBound: { passed: true, checked: 1, failed: 0 },
+        identifier: { passed: true, checked: 1, failed: 0 },
+        retraction: { passed: true, checked: 1, failed: 0 },
+      },
+    }
+
+    render(
+      <ToastProvider>
+        <ProjectScopeProvider auth={auth} chatProjects={[]}>
+          <ClaimList manifest={manifest} />
+        </ProjectScopeProvider>
+      </ToastProvider>,
+    )
+
+    fireEvent.click(screen.getByRole('button', { name: '[1]' }))
+    expect(screen.getByTestId('evidence-quote-page-s0')).toHaveTextContent('第 5 页')
+    expect(screen.getByTestId('evidence-quote-bbox-s0')).toHaveTextContent('坐标定位')
+
+    fireEvent.click(screen.getByTestId('evidence-trace-span-s0'))
+
+    expect(await screen.findByTestId('citation-bbox-preview')).toBeInTheDocument()
+    expect(screen.getByTestId('citation-bbox-coords')).toHaveTextContent('第 5 页 · X 12%–88% · Y 24%–38%')
+    const rect = screen.getByTestId('citation-bbox-rect')
+    expect(rect.getAttribute('x')).toBe('12')
+    expect(rect.getAttribute('width')).toBe('76')
+    expect(Number(rect.getAttribute('y'))).toBeCloseTo(33.84, 1)
+    expect(Number(rect.getAttribute('height'))).toBeCloseTo(19.74, 1)
+  })
 })

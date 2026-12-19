@@ -451,6 +451,7 @@ const OC_SURFACES: Record<string, Record<string, Probe>> = {
   },
   'oc-litrag': {
     query: tsFailureProbe('packages/gateway/src/ocLitragCli.ts', ['query'], /query .*--docs/),
+    tree: tsFailureProbe('packages/gateway/src/ocLitragCli.ts', ['tree'], /tree <docId>/),
   },
   'oc-market': {
     search: marketNoContainerProbe(['search', 'query'], /not in a commercial container/),

@@ -14,6 +14,12 @@
 
 import { createHash } from "node:crypto";
 import type { DocLang, NormalizedDocument, ReferenceEntry, Span } from "@openclaude/protocol/research";
+import {
+  type PdfLayoutBlock,
+  type PdfLayoutDeps,
+  type PdfLayoutResult,
+  extractPdfLayout,
+} from "./pdfLayout.js";
 
 /** 抽取输出上限(防 master 内存/CPU DoS:25MB PDF 可膨胀成超大文本)。 */
 export const MAX_DOC_CHARS = 3_000_000;
@@ -35,6 +41,8 @@ function sha256(s: string | Buffer): string {
 export interface ExtractedText {
   text: string;
   title?: string;
+  /** 可选版面坐标段落（由 pdfLayout 快轨或 Docling 产出，供 mintDocument 写 page+bbox）。 */
+  layoutBlocks?: PdfLayoutBlock[];
 }
 export interface NeedsOcr {
   needsOcr: true;
@@ -317,7 +325,33 @@ type PdfParseV2Instance = {
 export async function extractPdf(
   bytes: Buffer,
   pdfImpl?: (b: Buffer) => Promise<{ text: string; info?: { Title?: string } }>,
+  layoutOpts?: {
+    layoutImpl?: (b: Buffer) => Promise<PdfLayoutResult | null>;
+    layoutDeps?: PdfLayoutDeps;
+    disableLayout?: boolean;
+  },
 ): Promise<ExtractResult> {
+  // 当显式注入 layoutImpl，或未注入 mock pdfImpl 且未禁用版面快轨时，先走 pdfLayout 快轨拿 page+bbox。
+  const shouldTryLayout =
+    Boolean(layoutOpts?.layoutImpl) || (!pdfImpl && layoutOpts?.disableLayout !== true);
+  if (shouldTryLayout) {
+    try {
+      ensurePdfJsDomMatrix();
+      const layout = layoutOpts?.layoutImpl
+        ? await layoutOpts.layoutImpl(bytes)
+        : await extractPdfLayout(bytes, layoutOpts?.layoutDeps);
+      if (layout && layout.text.replace(/\s/g, "").length >= 40) {
+        return {
+          text: layout.text,
+          title: extractPdfTitle(layout.text, layout.title),
+          layoutBlocks: layout.blocks,
+        };
+      }
+    } catch {
+      // 版面快轨失败时静默回落既有 pdf-parse，绝不破坏既有解析与 CI。
+    }
+  }
+
   if (pdfImpl) {
     try {
       const data = await pdfImpl(bytes);
@@ -387,6 +421,12 @@ export type IngestEngine = "auto" | "local" | "mineru" | "mistral";
 export interface ExtractDeps {
   /** 测试注入 pdf 抽取(避免真依赖 pdf-parse)。 */
   pdfImpl?: (b: Buffer) => Promise<{ text: string; info?: { Title?: string } }>;
+  /** 可选版面坐标抽取注入（测试/扩展用）。 */
+  layoutImpl?: (b: Buffer) => Promise<PdfLayoutResult | null>;
+  /** 透传给 extractPdfLayout 的依赖（如 pythonPath / enableDocling）。 */
+  layoutDeps?: PdfLayoutDeps;
+  /** 禁用版面坐标快轨，直接走既有 pdf-parse。 */
+  disableLayout?: boolean;
 }
 
 /** 按 mime/扩展名路由到 local 抽取器。外部引擎(mineru/mistral)由 proxy 层处理。 */
@@ -398,7 +438,13 @@ export async function extractLocal(
 ): Promise<ExtractResult> {
   const ext = (filename ?? "").toLowerCase().split(".").pop() ?? "";
   const m = mime.toLowerCase();
-  if (m.includes("pdf") || ext === "pdf") return extractPdf(bytes, deps.pdfImpl);
+  if (m.includes("pdf") || ext === "pdf") {
+    return extractPdf(bytes, deps.pdfImpl, {
+      layoutImpl: deps.layoutImpl,
+      layoutDeps: deps.layoutDeps,
+      disableLayout: deps.disableLayout,
+    });
+  }
   if (m.includes("html") || ext === "html" || ext === "htm") return extractHtml(bytes);
   if (
     m.startsWith("text/") ||
@@ -619,12 +665,72 @@ export interface MintDocInput {
   sourceBlobId?: string;
   references?: ReferenceEntry[];
   langOverride?: DocLang;
+  /** 可选版面坐标段落（存在时构造带 page + bbox + sectionPath 的权威 spans）。 */
+  layoutBlocks?: PdfLayoutBlock[];
+}
+
+function buildSpansFromLayoutBlocks(blocks: PdfLayoutBlock[]): { text: string; spans: Span[] } {
+  const spans: Span[] = [];
+  const textParts: string[] = [];
+  let section: string[] = [];
+  let inReferences = false;
+  let cursor = 0;
+  let idx = 0;
+
+  for (const blk of blocks) {
+    if (spans.length >= MAX_SPANS) break;
+    const raw = blk.text.trim();
+    if (!raw) continue;
+    const sep = textParts.length > 0 ? "\n\n" : "";
+    const paraStart = cursor + sep.length;
+    textParts.push(raw);
+    cursor = paraStart + raw.length;
+
+    const subChunks = splitParagraphOnHeadings(raw, paraStart, inReferences);
+    for (const chunk of subChunks) {
+      if (spans.length >= MAX_SPANS) break;
+      const trimmed = chunk.text.trim();
+      if (!trimmed) continue;
+      const firstLine = trimmed.split(/\r?\n/, 1)[0]!.trim();
+      const head = matchSectionHeading(firstLine, inReferences);
+      if (head) {
+        section = section.slice(0, head.level - 1);
+        section[head.level - 1] = head.heading;
+        section = section.filter((s) => s !== undefined);
+        if (head.entersReferences) inReferences = true;
+        else if (head.exitsReferences) inReferences = false;
+      } else if (blk.sectionPath && blk.sectionPath.length > 0) {
+        section = [...blk.sectionPath];
+      } else {
+        const inlineAbs = firstLine.match(INLINE_ABSTRACT_RE);
+        if (inlineAbs) {
+          section = [inlineAbs[1] === "摘要" ? "摘要" : "Abstract"];
+        }
+      }
+      spans.push({
+        spanId: `s${idx}`,
+        sectionPath: [...section],
+        charStart: chunk.start,
+        charEnd: chunk.end,
+        text: chunk.text,
+        page: blk.page,
+        ...(blk.bbox ? { bbox: [...blk.bbox] as [number, number, number, number] } : {}),
+      });
+      idx++;
+    }
+  }
+
+  return { text: textParts.join("\n\n"), spans };
 }
 
 /** 从抽出的文本铸造不可变 NormalizedDocument(docId 内容派生)。 */
 export function mintDocument(input: MintDocInput): NormalizedDocument {
-  const text = input.text;
-  const spans = splitSpans(text);
+  const fromLayout =
+    Array.isArray(input.layoutBlocks) && input.layoutBlocks.length > 0
+      ? buildSpansFromLayoutBlocks(input.layoutBlocks)
+      : null;
+  const text = fromLayout && fromLayout.spans.length > 0 ? fromLayout.text : input.text;
+  const spans = fromLayout && fromLayout.spans.length > 0 ? fromLayout.spans : splitSpans(text);
   const lang = input.langOverride ?? guessLang(text);
   const contentSha256 = sha256(text);
   // docId 内容派生:span 文本序列的 hash(同内容 → 同 docId,容器无法冒名换 id)
