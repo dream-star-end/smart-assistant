@@ -528,7 +528,7 @@ export async function executeCodexTurnLane(
     releaseCodexTurnState(ctx, codexTurnState, "failure");
   };
   const engineDisplayName = isGrokEngineModel(args.effectiveModelCapture) ? "Grok Build" : "GPT";
-  // Persistent is an explicit, budgeted native turn; another engine cannot honor it.
+  // Persistent is an explicit one-shot native turn; another engine cannot honor it.
   const persistent = args.inboundParsedCapture?.effortLevel === "persistent";
   const canFailoverToAgy =
     !persistent &&

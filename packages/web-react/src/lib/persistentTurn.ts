@@ -9,10 +9,10 @@ export function canRunPersistent(model: PublicModel | null | undefined, mode: st
     model?.engine === "codex" && model.placement !== "remote_pool" && !model.degraded && isCodexLocalPersistentModel(model.id);
 }
 
-/** The gateway rejects missing limits. Never substitute a fresh or larger budget. */
+/** Preserve one-turn persistent effort on explicit replay without mutating saved preferences. */
 export function replayEffort(routing: ChatRoutingSnapshot) {
   if (routing.effortLevel === "persistent") {
-    return { effortLevel: "persistent" as const, persistentLimits: routing.persistentLimits };
+    return { effortLevel: "persistent" as const };
   }
   return { effortLevel: routing.effortLevel === null ? null : parsePlatformReasoningEffort(routing.effortLevel) };
 }

@@ -106,11 +106,14 @@ describe('wsHandshake local-bridge attestation (OCV5-1274)', () => {
     const token = process.env[LOCAL_BRIDGE_TOKEN_ENV]
     process.env[LOCAL_BRIDGE_TOKEN_ENV] = TOKEN
     try {
+      assert.equal(CODEX_PERSISTENT_CAPABILITY, 'codex-persistent-v2')
       for (const mode of ['0', '1']) {
         process.env.OC_SELFHOST_ENGINE_LOCAL_TURNS = mode
         const { ws, sent } = makeMockWs()
         initializeWsConnection(makeHost(), ws, makeReq('127.0.0.1', { [LOCAL_BRIDGE_HEADER]: TOKEN }))
-        assert.equal(JSON.parse(sent[0]!).capabilities.includes(CODEX_PERSISTENT_CAPABILITY), mode === '1')
+        const capabilities = JSON.parse(sent[0]!).capabilities as unknown[]
+        assert.equal(capabilities.includes(CODEX_PERSISTENT_CAPABILITY), mode === '1')
+        assert.equal(capabilities.includes('codex-persistent-v1'), false)
         ws.emit('close')
       }
     } finally {

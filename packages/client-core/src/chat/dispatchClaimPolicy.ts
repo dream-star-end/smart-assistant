@@ -358,7 +358,6 @@ function buildJournalRouting(payload: InboundMessage): ChatRoutingSnapshot {
     ...(payload.swarmAllowCrossFamily === true ? { swarmAllowCrossFamily: true } : {}),
     effortLevel: payload.effortLevel ?? null,
     ...(payload.collabMode ? { collabMode: payload.collabMode } : {}),
-    ...(payload.persistentLimits ? { persistentLimits: { ...payload.persistentLimits } } : {}),
     ...(payload.contextTier ? { contextTier: payload.contextTier } : {}),
     ...(payload.serviceTier ? { serviceTier: payload.serviceTier } : {}),
   };

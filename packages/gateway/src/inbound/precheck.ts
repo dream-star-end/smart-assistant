@@ -157,8 +157,8 @@ export function allowsPersistentTurn(frame: ExtendedInboundMessage, model: strin
     authority: TurnExecutionDescriptor | undefined, agentId: string, sessionKey: string): boolean {
   return frame.effortLevel === 'persistent' && supportsLocalPersistent(model) &&
     allowsNativeRequest(frame, model, authority, agentId, sessionKey) &&
-    !!parsePersistentLimits(frame.persistentLimits) && !frame.content?.recovery?.automatic &&
-    !frame.content?.imageEdit
+    (frame.persistentLimits === undefined || !!parsePersistentLimits(frame.persistentLimits)) &&
+    !frame.content?.recovery?.automatic && !frame.content?.imageEdit
 }
 
 export async function resolveAgentAndModelRoute(
@@ -184,7 +184,7 @@ export async function resolveAgentAndModelRoute(
         : undefined
   if ((frame.effortLevel === 'persistent' || frame.persistentLimits !== undefined) &&
       !allowsPersistentTurn(frame, safeModelForRouting, turnAuthority, agent.id, sessionKey)) {
-    const message = '持续模式需要个人版标准速度的本地 Astra 主对话和有效预算，请重新选择后发送。'
+    const message = '持续模式需要个人版标准速度的本地 Astra 主对话，请重新选择后发送。'
     deps.deliverEarlyReject({ sessionKey, userId: readFrameUserId(frame), code: 'upstream_failed',
       message, legacyErrorText: `[error] ${message}` })
     return null

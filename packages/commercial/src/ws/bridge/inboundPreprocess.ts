@@ -543,7 +543,8 @@ function classifyInboundMessage(args: {
   if (parsed.effortLevel === "persistent" || parsed.persistentLimits !== undefined) {
     // Never let an old container interpret Persistent as an ordinary turn, or
     // bind it to a last-seen/remote model. Check before admission and billing.
-    const limits = parsePersistentLimits(parsed.persistentLimits);
+    const hasInvalidLimits =
+      parsed.persistentLimits !== undefined && !parsePersistentLimits(parsed.persistentLimits);
     const content = parsed.content as { imageEdit?: unknown; recovery?: { automatic?: unknown } } | undefined;
     if (ctx.shared.deps.codexPersistentEnabled !== true || ctx.endpoint?.desktop ||
         !authz.isCodex || authz.isRemoteNative || !isCodexLocalPersistentModel(parsed.model) ||
@@ -551,7 +552,7 @@ function classifyInboundMessage(args: {
         (parsed.peer as { kind?: unknown } | undefined)?.kind !== "dm" ||
         !isClientMessageId(parsed.clientMessageId) || isCronOriginDispatch ||
         isHiddenSystemAgentId(agentInfo.effectiveFrameAgentId?.trim() ?? "main") ||
-        parsed.effortLevel !== "persistent" || !limits || parsed.serviceTier != null ||
+        parsed.effortLevel !== "persistent" || hasInvalidLimits || parsed.serviceTier != null ||
         parsed.conversationMode === "plan" || content?.imageEdit || content?.recovery?.automatic ||
         (parsed.collabMode !== "solo" && parsed.collabMode !== "team" && parsed.collabMode !== "swarm")) {
       rejectPromptQueueDispatch("INVALID_REQUEST");
@@ -559,7 +560,7 @@ function classifyInboundMessage(args: {
         terminalizeEnrichmentDispatch(ctx, args.pretrackedEnrichment, "invalid_persistent_turn");
       } else {
         sendErrorFrame(ctx.userWs, "INVALID_REQUEST",
-          "持续模式仅支持个人版本地 GPT-6.3 Astra 的标准速度对话，请检查模式和预算。",
+          "持续模式仅支持个人版本地 GPT-6.3 Astra 的标准速度对话，请检查模型和模式。",
           { ...agentInfo.turnIdentity, retryable: false });
       }
       return null;
@@ -571,7 +572,9 @@ function classifyInboundMessage(args: {
         { ...agentInfo.turnIdentity, retryable: false });
       return null;
     }
-    parsed.persistentLimits = limits;
+    if (parsed.persistentLimits !== undefined) {
+      Reflect.deleteProperty(parsed, "persistentLimits");
+    }
   }
   if (ctx.firstUserFrameAtMs === null) ctx.firstUserFrameAtMs = args.receivedAtMs;
   const traceId = newTraceId();

@@ -245,8 +245,11 @@ function validateMutation(value: unknown, owner: PromptQueueOwner): void {
       assertOptionalString('model', value.requestedExecution.model, 256)
       assertOptionalString('effortLevel', value.requestedExecution.effortLevel, 64, true)
       const { effortLevel, persistentLimits } = value.requestedExecution
-      if (effortLevel === 'persistent' ? !parsePersistentLimits(persistentLimits) : persistentLimits !== undefined) {
-        throw new InvalidPromptQueueBodyError('persistentLimits invalid')
+      if (persistentLimits !== undefined) {
+        if (effortLevel !== 'persistent' || !parsePersistentLimits(persistentLimits)) {
+          throw new InvalidPromptQueueBodyError('persistentLimits invalid')
+        }
+        Reflect.deleteProperty(value.requestedExecution, 'persistentLimits')
       }
       if (value.requestedExecution.teamMode !== undefined && typeof value.requestedExecution.teamMode !== 'boolean') {
         throw new InvalidPromptQueueBodyError('teamMode invalid')

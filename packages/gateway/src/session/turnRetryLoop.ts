@@ -9,8 +9,7 @@ import {
   recordTurnDispatchRunning,
   reserveTurnIndex,
 } from '@openclaude/storage'
-import { isPersistentTurn, type AutomaticRetryState, type CollabAgentPolicy } from '../engine/engineAdapter.js'
-import { persistentBudget } from './persistentBudget.js'
+import type { AutomaticRetryState, CollabAgentPolicy } from '../engine/engineAdapter.js'
 import type {
   DurableRuntimeEvent,
   SegmentRecord,
@@ -541,8 +540,6 @@ export async function executeTurnWithRetryLoop(args: {
     persistsToMasterSink: !session._turnInternalCompact && MASTER_SINK_PERSIST_CHANNELS.has(session.channel),
     onZeroSubmitCancelled: args.onZeroSubmitCancelled,
   }
-  const budget = isPersistentTurn(args.collabAgentPolicy)
-    ? persistentBudget(cancelCtx, args.collabAgentPolicy.limits) : undefined
   try {
     for (;;) {
       await abortRetryLoopIfCancelled(cancelCtx, {
@@ -552,7 +549,7 @@ export async function executeTurnWithRetryLoop(args: {
       const attemptOutcome: AttemptTerminalOutcome = { terminalPersisted: false }
       try {
         await deps.runOneTurn({
-          session, retryInput: loop.retryInput, onEvent: budget?.attempt(onEvent) ?? onEvent, requestId, traceId,
+          session, retryInput: loop.retryInput, onEvent, requestId, traceId,
           collabAgentPolicy: args.collabAgentPolicy, assistantMessageId: reserved.assistantMessageId,
           thinkingMessageId: reserved.thinkingMessageId, toolMessageIdFactory: reserved.toolMessageIdFactory,
           turnKey: reserved.turnKey, clientMessageId: args.clientMessageId, modelAuthority: args.modelAuthority,
@@ -579,7 +576,6 @@ export async function executeTurnWithRetryLoop(args: {
     if (err instanceof LogicalTurnCancellationSettledError) return
     throw err
   } finally {
-    budget?.dispose()
     nativeRuns.finish(session.sessionKey, reserved.turnKey)
     if (reserved.memoryTrackingPromise) await reserved.memoryTrackingPromise
   }

@@ -239,7 +239,7 @@ export type AppChatViewportProps = {
     replyTo?: MessageReplyQuote,
     target?: { sessionId: string; projectId?: string | null },
     roundtableHandoff?: RoundtableHandoffPayload,
-    persistentLimits?: import("@openclaude/protocol/browser").PersistentLimits,
+    persistentTurn?: boolean,
   ) => unknown;
   retryErrorSend: (retryText: string) => void;
   uploadMedia: (file: File) => Promise<MediaRef>;

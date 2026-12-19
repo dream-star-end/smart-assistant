@@ -5,7 +5,6 @@ import {
   isCollaborationMode,
   isCursorContextTier,
   parsePersistentLimits,
-  type PersistentLimits,
   isServiceTier, sanitizeExpertTeamPayload, sanitizeRoundtableHandoffPayload,
   type CollaborationMode,
   type CursorContextTier,
@@ -719,7 +718,6 @@ export class PgPromptQueueStore {
         ? {
             model: execution.model,
             effortLevel: 'persistent',
-            persistentLimits: parsePersistentLimits(execution.persistentLimits),
             collabMode: execution.collabMode,
             teamMode: execution.teamMode === true,
             swarmMode: execution.swarmMode === true,
@@ -1019,7 +1017,6 @@ async function readSnapshot(
         model?: string
         modelSwitchConsent?:string
         effortLevel?: string | null
-        persistentLimits?: PersistentLimits
         teamMode?: boolean
         swarmMode?: boolean
         swarmAllowCrossFamily?: boolean
@@ -1264,6 +1261,12 @@ function validateRequestedExecution(value: Record<string, unknown>): void {
   assertOptionalString('requestedExecution.model', value.model, 256)
   assertOptionalString('requestedExecution.modelSwitchConsent',value.modelSwitchConsent,4096)
   if (value.effortLevel !== null) assertOptionalString('requestedExecution.effortLevel', value.effortLevel, 64)
+  if (value.persistentLimits !== undefined) {
+    if (value.effortLevel !== 'persistent' || !parsePersistentLimits(value.persistentLimits)) {
+      throw new PromptQueueStoreError('INVALID_REQUEST', 'requestedExecution.persistentLimits is invalid')
+    }
+    Reflect.deleteProperty(value, 'persistentLimits')
+  }
   if (value.teamMode !== undefined && typeof value.teamMode !== 'boolean') throw new PromptQueueStoreError('INVALID_REQUEST', 'requestedExecution.teamMode is invalid')
   if (value.swarmMode !== undefined && typeof value.swarmMode !== 'boolean') throw new PromptQueueStoreError('INVALID_REQUEST', 'requestedExecution.swarmMode is invalid')
   if (value.swarmAllowCrossFamily !== undefined && typeof value.swarmAllowCrossFamily !== 'boolean') throw new PromptQueueStoreError('INVALID_REQUEST', 'requestedExecution.swarmAllowCrossFamily is invalid')

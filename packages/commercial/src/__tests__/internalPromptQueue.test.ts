@@ -200,7 +200,7 @@ describe('internalPromptQueue mutation and claim parsing', () => {
     assert.equal(fake.calls[0]?.method, 'mutate')
   })
 
-  test('Persistent queue entries require a paired, bounded allowance and preserve both values', async () => {
+  test('Persistent queue entries allow omitted persistentLimits, strip valid legacy limits, and reject malformed or mismatched limits', async () => {
     const fake = fakeStore()
     const handler = makePromptQueueHandler({ identityRepo, store: fake.store })
     const persistentLimits = { minutes: 12, tokens: 123456 }
@@ -209,13 +209,15 @@ describe('internalPromptQueue mutation and claim parsing', () => {
       itemId: 'item-1368', clientMessageId: 'cm-1368', idempotencyKey: 'idem-1368',
       content: { text: 'hello' }, requestedExecution,
     } })
-    const valid = { model: 'gpt-6.3-astra', collabMode: 'solo', effortLevel: 'persistent', persistentLimits }
-    assert.equal((await enqueue({ ...valid, persistentLimits: undefined })).status, 400)
-    assert.equal((await enqueue({ ...valid, persistentLimits: { ...persistentLimits, tokens: -1 } })).status, 400)
-    assert.equal((await enqueue({ ...valid, effortLevel: 'max' })).status, 400)
-    assert.equal((await enqueue(valid)).status, 200)
-    assert.equal(fake.calls.length, 1)
-    assert.deepEqual((fake.calls[0]!.args[1] as { requestedExecution: unknown }).requestedExecution, valid)
+    const base = { model: 'gpt-6.3-astra', collabMode: 'solo', effortLevel: 'persistent' }
+    assert.equal((await enqueue({ ...base, persistentLimits: { ...persistentLimits, tokens: -1 } })).status, 400)
+    assert.equal((await enqueue({ ...base, persistentLimits: null })).status, 400)
+    assert.equal((await enqueue({ ...base, effortLevel: 'max', persistentLimits })).status, 400)
+    assert.equal((await enqueue(base)).status, 200)
+    assert.equal((await enqueue({ ...base, persistentLimits })).status, 200)
+    assert.equal(fake.calls.length, 2)
+    assert.deepEqual((fake.calls[0]!.args[1] as { requestedExecution: unknown }).requestedExecution, base)
+    assert.deepEqual((fake.calls[1]!.args[1] as { requestedExecution: unknown }).requestedExecution, base)
   })
 
   test('mutation requires Content-Length for bounded memory admission', async () => {

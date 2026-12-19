@@ -230,10 +230,10 @@ export function renderAuthenticatedWorkspace(
       canRetryConnect={derivedChat.canRetryConnect} isMdViewport={isMdViewport}
       updateBannerVisible={updateBannerVisible} bannersExpanded={overlays.bannersExpanded}
       setBannersExpanded={overlays.setBannersExpanded}
-      guardAndSend={(text, media, replyTo, target, roundtableHandoff, persistentLimits) => {
+      guardAndSend={(text, media, replyTo, target, roundtableHandoff, persistentTurn) => {
         siteAuth.flushActiveReferral(authRef);
         return backgroundTurn.guardSend(text, media, () =>
-          composerSend.send(text, media, undefined, undefined, replyTo, target, roundtableHandoff, persistentLimits));
+          composerSend.send(text, media, undefined, undefined, replyTo, target, roundtableHandoff, persistentTurn));
       }}
       retryErrorSend={(t) => {
         if (activeId) void composerSend.send(t, undefined, undefined, undefined, undefined, { sessionId: activeId });

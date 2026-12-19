@@ -11,7 +11,7 @@ import type { AgentSession } from '../sessionTypes.js'
 
 const MIN = 60_000
 const START = Date.UTC(2026, 11, 18)
-const policy = { effort: 'persistent', team: false, limits: { minutes: 120, tokens: 1_000_000 } } as const
+const policy = { effort: 'persistent', team: false } as const
 
 function harness(persistent = true) {
   const opts = { sessionKey: 'agent:main:webchat:dm:sleep', agentId: 'main',

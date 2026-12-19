@@ -1,4 +1,4 @@
-import type { GrokExecutionDescriptor, PersistentLimits, ServiceTier } from '@openclaude/protocol'
+import type { GrokExecutionDescriptor, ServiceTier } from '@openclaude/protocol'
 /**
  * engineAdapter — EngineAdapter 契约(形式化原 SubprocessRunner 的 de-facto
  * EventEmitter 契约,底座差异全部收口在 adapter 内)。
@@ -356,7 +356,7 @@ export interface EngineSessionTotals {
 }
 
 // Queued turns carry their own reasoning override and original delegation mode.
-export type PersistentTurn = Readonly<{ effort: 'persistent'; team: boolean; limits: PersistentLimits }>
+export type PersistentTurn = Readonly<{ effort: 'persistent'; team: boolean }>
 export type CollabAgentPolicy = 'team-mode-prefer-delegate' | Readonly<{ effort: 'ultra'; team: boolean }> | PersistentTurn
 
 export function isPersistentTurn(policy?: CollabAgentPolicy): policy is PersistentTurn {

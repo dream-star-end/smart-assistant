@@ -111,7 +111,6 @@ export type UseChatSocket = {
     replyTo?: MessageReplyQuote;
     model?: string;
     effortLevel?: InboundMessage["effortLevel"];
-    persistentLimits?: InboundMessage["persistentLimits"];
     teamMode?: boolean;
     swarmMode?: boolean;
     swarmAllowCrossFamily?: boolean;

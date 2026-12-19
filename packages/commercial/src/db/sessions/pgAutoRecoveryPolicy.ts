@@ -680,8 +680,8 @@ export async function scheduleAutomaticRecoveryForFinalizedTurn(
       terminals,
     };
   }
-  // A finalized turn may already have spent its budget. A new automatic
-  // checkpoint/replay would grant the entire allowance again.
+  // Persistent is an explicit one-shot turn; never automatically schedule
+  // checkpoint/replay recovery after finalization.
   if (resolved.route.effortLevel === "persistent" || resolved.route.persistentLimits !== undefined) {
     return { decision: makeDeclinedDecision(clientMessageId, "not_recoverable", errorCode), terminals };
   }

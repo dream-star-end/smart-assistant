@@ -335,9 +335,6 @@ export function routingWireFields(
   if (Object.prototype.hasOwnProperty.call(routing, "effortLevel")) {
     out.effortLevel = routing.effortLevel as InboundMessage["effortLevel"];
   }
-  if (routing.effortLevel === "persistent" && routing.persistentLimits) {
-    out.persistentLimits = { ...routing.persistentLimits };
-  }
   if (routing.model) out.model = routing.model;
   if (includeSwitchAuth && routing.modelSwitchId) out.modelSwitchId = routing.modelSwitchId;
   if (includeSwitchAuth && routing.modelSwitchConsent) {

@@ -4,7 +4,6 @@ import {
   getUserError,
   isCollaborationMode,
   modelHistorySemanticText,
-  parsePersistentLimits,
   parseSessionWorkspaceMode,
 } from "@openclaude/protocol";
 import type {
@@ -114,7 +113,6 @@ function extractDeferredRouting(
     advisorModel?: unknown;
     collabConfigVersion?: unknown;
     effortLevel?: unknown;
-    persistentLimits?: unknown;
   };
   const out: Record<string, unknown> = {};
   if (typeof src.model === "string") out.model = src.model;
@@ -126,7 +124,6 @@ function extractDeferredRouting(
   if (typeof src.collabConfigVersion === "string") out.collabConfigVersion = src.collabConfigVersion;
   if (typeof src.effortLevel === "string" || src.effortLevel === null) {
     out.effortLevel = src.effortLevel;
-    if (src.effortLevel === "persistent") out.persistentLimits = parsePersistentLimits(src.persistentLimits);
   }
   return out;
 }

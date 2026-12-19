@@ -3,7 +3,7 @@ import { sessionDevice } from "../lib/sessionExecution";
 import { isModelIdRemotePool } from "../lib/modelExecutionEnv";
 import {mintMsgId} from '../lib/chat/model';
 import { canRunPersistent } from "../lib/persistentTurn";
-import { isAssistantPrimarySessionId, parsePersistentLimits, type PersistentLimits } from "@openclaude/protocol/browser";
+import { isAssistantPrimarySessionId } from "@openclaude/protocol/browser";
 import { formatMessageReplyPrompt } from "@openclaude/protocol/messageReplyTypes";
 /**
  * Composer send pipeline: send, project start, media upload and image edit/comment actions
@@ -206,7 +206,7 @@ export function useComposerSend({
       replyTo?: MessageReplyQuote,
       target?: { sessionId: string; projectId?: string | null },
       roundtableHandoff?: RoundtableHandoffPayload,
-      persistentLimits?: PersistentLimits,
+      persistentTurn?: boolean,
     ) => {
       if (canSendInMode && !canSendInMode(target?.sessionId ?? activeId ?? draftSessionId)) return false;
       const route = sockRef.current?.execution;
@@ -231,7 +231,7 @@ export function useComposerSend({
         toast("当前模型不能在本机使用。请选择远程服务池模型，或切回云端容器。", "info");
         return false;
       }
-      if (persistentLimits !== undefined && (!parsePersistentLimits(persistentLimits) ||
+      if (persistentTurn === true && (
           !publicCfg?.featureCodexPersistent || demo || assistantMode || imageEdit || activeExpertTeam ||
           route?.executionEnv === "desktop" || !isTopLevelCollabAgent(agent.id) ||
           !canRunPersistent(models.find(row => row.id === modelId), collabUi.mode, serviceTier) ||
@@ -565,8 +565,7 @@ export function useComposerSend({
         text,
         ...(displayText !== undefined && displayText !== text ? { displayText } : {}),
         model: modelId,
-        ...(persistentLimits ? { persistentLimits } : {}),
-        effortLevel: persistentLimits ? "persistent" : effortForModel(
+        effortLevel: persistentTurn ? "persistent" : effortForModel(
           models,
           effectiveEffortModelId(modelId, teamLeaderTurn),
           selectedEffort !== undefined ? selectedEffort : preferenceEffort,

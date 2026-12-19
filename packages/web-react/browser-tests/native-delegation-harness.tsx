@@ -60,8 +60,8 @@ function Persistent() {
     <Composer activeModelId={model.id} activeModel={model} persistentAvailable={canRunPersistent(model, "solo")}
       modelSlot={<ModelSelector placement="composer" models={[model]} selectedId={model.id} onSelect={() => {}}
         effortSupported={["low", "medium", "high", "xhigh", "max", "ultra"]} effortActive="max" onSelectEffort={() => {}} />}
-      onSend={(text, _media, _reply, _target, _handoff, limits) => {
-        setSent(limits ? `${text}:${limits.minutes}/${limits.tokens}` : `${text}:normal`);
+      onSend={(text, _media, _reply, _target, _handoff, persistentTurn) => {
+        setSent(persistentTurn ? `${text}:persistent` : `${text}:normal`);
         return true;
       }} />
     <output>{sent}</output>

@@ -1,4 +1,4 @@
-import { codexTransportModelId, parsePersistentLimits, type ServiceTier } from '@openclaude/protocol'
+import { codexTransportModelId, type ServiceTier } from '@openclaude/protocol'
 import { isTopLevelCollabAgent, isTopLevelInteractiveSessionKey } from '../agentVisibility.js'
 import { isRegisteredAssistantOrchestrator } from './assistantOrchestratorHook.js'
 import { asRecord } from './codexAppServerProtocol.js'
@@ -15,13 +15,13 @@ export function assertPersistentContext(host: CodexTurnExecutionHost, tier: Serv
   if (host.platformGoal?.status === 'active') {
     throw new Error('请先暂停或清除当前目标，再使用持续模式。')
   }
-  if (!isPersistentTurn(policy) || !parsePersistentLimits(policy.limits) ||
+  if (!isPersistentTurn(policy) ||
       !supportsLocalPersistent(opts.model) || tier != null || host.conversationMode !== 'default' ||
       host.advisorReadOnly || opts.remote || opts.hermeticNoTools || opts.structuredOutputSchema ||
       (opts.delegationDepth ?? 0) !== 0 || managedProcessFor(host) ||
       !isTopLevelInteractiveSessionKey(opts.sessionKey) || !isTopLevelCollabAgent(opts.agentId) ||
       isRegisteredAssistantOrchestrator(opts.sessionKey)) {
-    throw new Error('持续模式仅适用于标准速度的本地 Astra 主对话，请检查模型、模式和预算。')
+    throw new Error('持续模式仅适用于标准速度的本地 Astra 主对话，请检查模型和模式。')
   }
 }
 
