@@ -1,8 +1,7 @@
-import type { MessageReplyQuote, RoundtableHandoffPayload } from "@openclaude/protocol/browser";
+import { APP_MODE_MARKER, WEBSITE_MODE_MARKER, type MessageReplyQuote, type RoundtableHandoffPayload } from "@openclaude/protocol/browser";
 import type { MediaRef } from "@openclaude/protocol/frames";
 import type { GoalStateSnapshot } from "@openclaude/protocol/goalState";
 import type { RefObject, SetStateAction } from "react";
-import { APP_MODE_MARKER } from "../chat/userContextChips";
 import { apiErrorMessage } from "../../lib/api";
 import { composerAttachmentCache, type OwnedAttach } from "../../lib/composerAttachments";
 import { clearDraft, readDraft } from "../../lib/composerDraft";
@@ -58,7 +57,7 @@ export function buildComposerContextLines(
   if (appMode) {
     lines.push(APP_MODE_MARKER);
   } else if (websiteMode) {
-    lines.push("[网站构建模式] 请以可预览、可发布的现代 Web 站点方式设计与实现以下需求。");
+    lines.push(WEBSITE_MODE_MARKER);
   }
   if (skills.length > 0) {
     lines.push(`[使用技能] ${skills.map((s) => `/${s.name}`).join("、")} — 请按对应技能规范执行。`);

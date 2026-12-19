@@ -13,6 +13,7 @@ import {
   type ServiceTier,
   type TurnPromptProof,
 } from '@openclaude/protocol'
+import { decideEngineCwd } from './engineCwd.js'
 import { readAssistantTail, withAssistantTail } from './assistant/contextPort.js'
 import { isCcbSlashCommandPrompt } from './ccbNativeCompaction.js'
 import { restartRunnerForConfigChange } from './runnerConfigRestart.js'
@@ -241,6 +242,11 @@ function buildContextPrepDeps(host: SessionSubmitHost): SubmitContextPrepDeps {
     forgetResumeEntry: (key) => host._forgetResumeEntry(key),
     saveResumeMap: () => host._saveResumeMap(),
     awaitResumeMapFlush: () => host.awaitResumeMapFlush(),
+    buildWorkspaceForSession: (s) => decideEngineCwd({
+      agentBaseDir: s.workspaceCwd,
+      repoSnapshot: host._getRepoSnapshot?.(s.repoSessionId ?? s.peerId),
+      projectBound: Boolean(s.projectId),
+    }).cwd,
     cursorWorkspacePathForSession: (s) => host._cursorWorkspacePathForSession(s),
     ccbJsonlExists: (id) => host._ccbJsonlExists(id),
     resumeIdFor: (key, wantProvider, cwd) => host._resumeIdFor(key, wantProvider, cwd),

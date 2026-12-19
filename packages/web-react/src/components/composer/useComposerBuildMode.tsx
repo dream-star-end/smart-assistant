@@ -1,9 +1,9 @@
+import type { BuildMode } from "@openclaude/protocol/browser";
 import { useCallback, useEffect, useMemo, useState, type RefObject } from "react";
 import { Smartphone } from "lucide-react";
 import { COMPOSER_TRAY_PRIORITY, type ComposerTrayItem } from "../chat/composerTray";
 import { SolarIcon } from "../ui/SolarIcons";
 
-type BuildMode = "app" | "website";
 type Selection = { owner: string; mode: BuildMode };
 
 export function useComposerBuildMode(
@@ -23,25 +23,28 @@ export function useComposerBuildMode(
     setSelection((prev) => !assistantMode && prev?.owner === owner ? prev : null);
   }, [owner, assistantMode]);
 
-  const toggleWebsite = useCallback(() => {
-    if (onToggleWebsiteMode) {
-      setSelection(null);
-      onToggleWebsiteMode();
-    } else {
-      setSelection(website ? null : { owner, mode: "website" });
-    }
-  }, [onToggleWebsiteMode, owner, website]);
-  const restoreApp = useCallback(() => {
-    if (assistantMode || app) return;
-    if (websiteMode) onToggleWebsiteMode?.();
-    setSelection({ owner, mode: "app" });
-  }, [app, assistantMode, onToggleWebsiteMode, owner, websiteMode]);
-  const toggleApp = useCallback(() => {
-    if (app) setSelection(null);
-    else restoreApp();
+  useEffect(() => {
+    // Fetch only preview code. Mounting opens a session / prompts for device
+    // access, so that stays on the existing, explicit preview path.
+    if (!app && !website) return;
+    const preview = app ? import("./AppLivePreview") : import("../ContainerWebPreview");
+    void preview.catch(() => { /* A failed warmup must not block typing. */ });
+  }, [app, website]);
+
+  const restoreMode = useCallback((next: BuildMode | null) => {
+    if (assistantMode) return;
+    if (website !== (next === "website")) onToggleWebsiteMode?.();
+    const controlled = next === "website" && websiteMode !== undefined;
+    setSelection(next && !controlled ? { owner, mode: next } : null);
+  }, [assistantMode, onToggleWebsiteMode, owner, website, websiteMode]);
+
+  const toggle = useCallback((next: BuildMode | null) => {
+    restoreMode(next);
     // Stay in the initiating gesture for mobile keyboard activation.
     input.current?.focus({ preventScroll: true });
-  }, [app, input, restoreApp]);
+  }, [input, restoreMode]);
+  const toggleWebsite = useCallback(() => toggle(website ? null : "website"), [toggle, website]);
+  const toggleApp = useCallback(() => toggle(app ? null : "app"), [toggle, app]);
 
   const tray = useMemo<ComposerTrayItem | null>(() => !app && !website ? null : {
     id: app ? "app-mode" : "website-mode",
@@ -49,10 +52,10 @@ export function useComposerBuildMode(
     tone: "info",
     icon: app ? <Smartphone size={14} aria-hidden /> : <SolarIcon name="sites" size={14} />,
     label: app ? "应用开发" : "网站构建模式",
-    detail: app ? "说说需求，或发一张参考图" : "按站点工程规范构建与预览",
+    detail: "说说需求，或发一张参考图",
     onDismiss: app ? toggleApp : toggleWebsite,
     dismissLabel: app ? "关闭应用开发模式" : "关闭网站构建模式",
     testId: app ? "composer-app-mode-tray" : "composer-website-mode-tray",
   }, [app, website, toggleApp, toggleWebsite]);
-  return { app, website, toggleApp, toggleWebsite, restoreApp, tray };
+  return { app, website, toggleApp, toggleWebsite, restoreMode, tray };
 }

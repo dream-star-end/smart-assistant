@@ -350,7 +350,7 @@ export function Composer(props: ComposerProps) {
     ref, setValue, addSkill, triggerGoalIntent, Boolean(modelSlot), !!props.persistentAvailable,
   );
   const [slashMenuId, , slashOpen, slashActiveIndex, setSlashIndex, setSlashDismissedFor] = slash;
-  useComposerPrefill(prefill, replyTo, ref, setValue, mergeLibraryFiles, setRoundtableHandoff, build.restoreApp);
+  useComposerPrefill(prefill, replyTo, ref, setValue, mergeLibraryFiles, setRoundtableHandoff, build.restoreMode);
 
   const prevDraftKeyRef = useRef(draftKey);
   useEffect(() => {
@@ -486,8 +486,8 @@ export function Composer(props: ComposerProps) {
     ? GOAL_DRAFT_PLACEHOLDER
     : build.app
       ? "想做什么应用，或想改哪里？"
-      : (placeholder ?? (swarmMode ? SWARM_PLACEHOLDER
-        : build.website ? WEBSITE_MODE_PLACEHOLDER : `给${BRAND.name}发消息…`));
+      : build.website ? WEBSITE_MODE_PLACEHOLDER
+        : (placeholder ?? (swarmMode ? SWARM_PLACEHOLDER : `给${BRAND.name}发消息…`));
 
   const resolvedTrayItems = useMemo(() => {
     const builtinTrayItems: (ComposerTrayItem | null)[] = [
