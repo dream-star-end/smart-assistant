@@ -188,6 +188,11 @@ Inspect rehearsal.outbox.counts and rehearsal.outbox.clear. An unresolved file,
 including a matched receipt awaiting cleanup, blocks checkout. Do not treat
 a successful restore or a missing usage record as permission to retry a charge.
 
+Inspect [in-flight work](DRAIN.md) in `rehearsal.drain` separately. A
+clear Cursor outbox does not clear a pending external intent, dispatch,
+queue item or finalizer. A signed busy database is refused even if all
+row digests match. Rebuild the recovery kit for this policy.
+
 The resulting state 'restored' **only** describes this rehearsal. It does not
 prove complete schema or role/ACL equivalence (restore
 uses --no-owner --no-acl), external service continuity, actual isolation of

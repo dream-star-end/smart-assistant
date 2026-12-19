@@ -16,6 +16,7 @@ from handoff import enroll, enrollment, locked, ZERO
 from handoff_policy import ROLES, attestation
 from proofs import pin
 import outbox_proof
+import drain_proof
 from database_proof import TABLES, DOMAIN as PROOF_DOMAIN
 from machine_identity import DOMAIN
 from admission_proof import admitted_restore
@@ -106,6 +107,7 @@ class RegistryTest(unittest.TestCase):
                 "kitSha256": plan["kitSha256"], "installation": sha(), "expires": int(time.time())+600,
                 "authority": self.cfg["pins"]["authority"], "publisher": sha()}
         evidence = {"outbox": outbox_proof.result(settled, []),
+                    "drain": drain_proof.report(baseline["contentSha256"], dict.fromkeys(drain_proof.RULES, 0)),
                     "rows": baseline["rows"], "scope": baseline["scope"], "rosterSha256": digest(canonical([7])),
                     "dataSha256": baseline["dataSha256"],
                     "contentSha256": baseline["contentSha256"], "cold": {"unique": 0, "digest": sha()},

@@ -49,7 +49,8 @@ def sandbox(work, objects, runtime=None):
     for name, value in {**ENV, "PGHOST": "/work", "PGPORT": "53218", "PGUSER": "restore_admin",
                         "HOME": "/work", "TMPDIR": "/work"}.items():
         argv += ["--setenv", name, value]
-    argv.extend(["--ro-bind", str(WORKER.with_name("database_proof.py")), "/database_proof.py"])
+    for module in ("database_proof.py", "drain_proof.py"):
+        argv.extend(["--ro-bind", str(WORKER.with_name(module)), "/" + module])
     return argv + ["--proc", "/proc", "--dev", "/dev", "--tmpfs", "/tmp",
                    "--ro-bind", str(WORKER), "/recovery.py", "--bind", str(work), "/work",
                    "--ro-bind", str(objects), "/objects", "--chdir", "/work", "--",

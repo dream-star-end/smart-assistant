@@ -17,7 +17,7 @@ from database_proof import collect, TABLES
 from publish import scope, validate
 from publish_store import FINAL, inspect, location, publish
 from rebind import admission, load_approved
-from rebind_fixture import FIXTURE, SINGLE_FIXTURE, LEDGER, LEDGER_PATH
+from rebind_fixture import DRAIN_FIXTURE, FIXTURE, SINGLE_FIXTURE, LEDGER, LEDGER_PATH
 import self_node
 from rebind_store import consume, pg, prepare, private_client, transaction
 from restore_lab import ENV, sandbox
@@ -105,7 +105,7 @@ class Publication(unittest.TestCase):
           ALTER TABLE public.compute_hosts ADD COLUMN name text UNIQUE;
           UPDATE public.compute_hosts SET name='self' WHERE id='22222222-2222-2222-2222-222222222222';
         """
-        write(schema+LEDGER+extra+"""
+        write(schema+LEDGER+DRAIN_FIXTURE+extra+"""
           CREATE ROLE oc_v5_selfhost NOLOGIN;
           GRANT EXECUTE ON FUNCTION pg_catalog.pg_control_system() TO oc_v5_selfhost;
           GRANT SELECT ON public.compute_hosts TO oc_v5_selfhost;
@@ -206,6 +206,13 @@ class Publication(unittest.TestCase):
         transaction(cmd, WORK, "REVOKE UPDATE(epoch) ON public.v5_move_batches FROM oc_v5_selfhost;"
                     "UPDATE public.v5_move_batches SET epoch=epoch+1;", write=True)
         sp.run(["/usr/bin/node", "/probe.cjs", "tampered"], check=True, timeout=15)
+
+    def test_new_work_blocks_publication(self):
+        write("INSERT INTO public.prompt_queue_items VALUES ('delivery_unknown');")
+        with self.assertRaisesRegex(Refused, "work_not_drained"):
+            self.apply()
+        self.assertEqual(location(self.grant["cluster"]), DB)
+        self.assertEqual(pg(*CONN, "SELECT count(*) FROM public.prompt_queue_items;"), [1])
 
     def test_admission_does_not_mask_unrelated_rows(self):
         baseline = collect(DB)

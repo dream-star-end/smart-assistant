@@ -70,6 +70,9 @@ export class RemoteContainerLane {
   private host?: LaneToolHost
   private cleanupContext?: () => void
   private refreshMcpCaller?: (traceId?: string) => void
+  private refreshBrokerHook?: (opts?: { readonly force?: boolean; readonly readOnly?: boolean }) => Promise<void>
+  private revokeBrokerHook?: () => void
+  private toolsInitFromPreheat = false
   private resolvedPlatformPrompt = ''
   private resolvedPromptCwd?: string
   private catalog?: Cc5ToolCatalog
@@ -187,7 +190,12 @@ export class RemoteContainerLane {
           if (this.remoteAdmissionAttempted && !this.remoteAppStoppedProven) this.promptRefreshRequired = true
           await this.resetToolsInternal()
         }
-        return await this.ensureTools(opts?.supportsVision, this.stagedPromptPrivacy)
+        if (!this.toolsInit) this.toolsInitFromPreheat = true
+        const compiled = await this.ensureTools(opts?.supportsVision, this.stagedPromptPrivacy)
+        // Preheat runs outside any turn (no active systemHelpAttempt); release the
+        // idle hook token immediately so Turn 1 always mints a fresh turn-bound token.
+        if (!this.activeTurn) this.revokeBrokerHook?.()
+        return compiled
       },
     })
   }
@@ -374,6 +382,9 @@ export class RemoteContainerLane {
     this.cleanupContext?.()
     this.cleanupContext = undefined
     this.refreshMcpCaller = undefined
+    this.refreshBrokerHook = undefined
+    this.revokeBrokerHook = undefined
+    this.toolsInitFromPreheat = false
     this.toolsInit = undefined
     this.catalog = undefined
     this.clientNameByRemoteName = {}
@@ -406,6 +417,8 @@ export class RemoteContainerLane {
           },
           onContextBuilt: (context) => {
             this.refreshMcpCaller = context.refreshMcpCaller
+            this.refreshBrokerHook = context.refreshBrokerHook
+            this.revokeBrokerHook = context.revokeBrokerHook
             this.applyBuiltPlatformPrompt(context, frozenPolicy)
           },
           onContextCleanupAttached: (cleanup) => {
@@ -544,6 +557,7 @@ export class RemoteContainerLane {
             this.stagedPromptPrivacy,
           )
           refreshScopedMcpCaller(this.refreshMcpCaller)
+          await this.refreshBrokerHook?.({ force: true, readOnly: this.activeTurn?.readOnly })
         },
         sendInterrupt: (activeTurn) => this.sendInterrupt(activeTurn),
         propagateToolCancel: (callId, reason) =>
@@ -560,6 +574,7 @@ export class RemoteContainerLane {
     } finally {
       this.pendingTurns.delete(turn)
       turn.stopLease?.()
+      this.revokeBrokerHook?.()
       if (this.activeTurn === turn) this.activeTurn = undefined
       releaseMutex()
     }
@@ -588,8 +603,15 @@ export class RemoteContainerLane {
     const hadToolsBefore = this.catalog !== undefined
     const catalog = await this.ensureTools(supportsVision, frozenPolicy)
     // Tool hosts may have preheated outside a turn, or survived a prior turn.
-    // Rotate the caller in the local host only, never on the inference node.
+    // Rotate both the MCP caller and the ToolBroker hook token in the local host
+    // so every turn binds to its live SystemHelp attempt without restarting cc5-toolhost.
     refreshScopedMcpCaller(this.refreshMcpCaller)
+    const forceBrokerHookRefresh = hadToolsBefore || this.toolsInitFromPreheat
+    this.toolsInitFromPreheat = false
+    await this.refreshBrokerHook?.({
+      force: forceBrokerHookRefresh,
+      readOnly: this.activeTurn?.readOnly,
+    })
     if (hadToolsBefore && (this.promptRefreshRequired || policyChanged || !this.promptInitialized)) {
       await this.refreshPlatformPrompt(supportsVision, frozenPolicy)
     }

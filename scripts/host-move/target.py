@@ -16,6 +16,7 @@ from volume_proof import volume_digest
 from sparse_files import check_copy
 from restore_lab import ENV, FLOOR, free, restore
 import outbox_proof
+import drain_proof
 from snapshot import Refused, canonical, check, digest, private_dir, read_metadata, verify
 from target_profile import authorize, eligible, profile, public_pin, target_spec
 
@@ -157,6 +158,7 @@ def run_locked(args, lock):
           and record["rehearsal"]["dataSha256"] == base["dataSha256"]
           and record["rehearsal"]["rosterSha256"] == digest(canonical(ctx["uids"])),
           "invalid receipt")
+    drain_proof.validate(record["rehearsal"])
     outbox_proof.validate(ctx, spec["outbox"], record["rehearsal"].get("outbox"))
     # Older receipts are still readable but cannot become a volume checkout
     # authorization without a new rehearsal.
