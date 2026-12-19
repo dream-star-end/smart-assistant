@@ -45,7 +45,6 @@ import {
   mkdir,
   open,
   readdir,
-  readFile,
   rename,
   stat,
   unlink,
@@ -212,6 +211,42 @@ export function makeV3MasterRetryQueue(deps: MakeV3MasterRetryQueueDeps): V3Mast
   let periodicTimer: ReturnType<typeof setInterval> | null = null
   const backoffCache = new Map<string, BackoffCacheEntry>()
 
+  // Keep only identity, never the tape/JSON, between sweeps. A filename
+  // alone is not a receipt: the drainer atomically replaces it on retries.
+  type Identity = { version: string; dispatchId?: string; attemptNo?: number }
+  type Decoded = { parsed: unknown; fingerprint: FileFingerprint | null; identity?: Identity }
+  const identities = new Map<string, Identity>()
+  const reading = new Map<string, Promise<Decoded>>()
+
+  async function versionOf(filepath: string): Promise<string> {
+    const s = await stat(filepath, { bigint: true })
+    return [s.dev, s.ino, s.ctimeNs, s.mtimeNs, s.size].join(':')
+  }
+
+  // Only coalesce concurrent reads of the same file generation. A send
+  // always reads the actual file; a cached identity can never authorize it.
+  function decode(name: string, version: string): Promise<Decoded> {
+    const key = name + '/' + version
+    const inFlight = reading.get(key)
+    if (inFlight) return inFlight
+    const filepath = join(dir, name)
+    const task = readEntryWithFingerprint(filepath).then(async ({ raw, fingerprint }): Promise<Decoded> => {
+      let parsed: unknown
+      try { parsed = JSON.parse(raw) } catch { /* drainer owns invalid-entry quarantine */ }
+      if (!fingerprint || await versionOf(filepath) !== version) return { parsed, fingerprint: null }
+      const payload = (parsed as { payload?: { dispatchId?: unknown; attemptNo?: unknown } } | null)?.payload
+      const identity: Identity = { version }
+      if (typeof payload?.dispatchId === 'string' && typeof payload.attemptNo === 'number') {
+        identity.dispatchId = payload.dispatchId
+        identity.attemptNo = payload.attemptNo
+      }
+      identities.set(name, identity)
+      return { parsed, fingerprint, identity }
+    }).finally(() => { reading.delete(key) })
+    reading.set(key, task)
+    return task
+  }
+
   function setBackoffCache(name: string, fp: FileFingerprint | null, nextRetryAt: number): void {
     if (!fp) {
       backoffCache.delete(name)
@@ -344,6 +379,7 @@ export function makeV3MasterRetryQueue(deps: MakeV3MasterRetryQueueDeps): V3Mast
       throw new Error('invalid v3 master retry receipt')
     }
     backoffCache.delete(receipt)
+    identities.delete(receipt)
     await unlinkIgnoreEnoent(join(dir, receipt))
     await fsyncDir().catch((err) => {
       if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err
@@ -416,6 +452,7 @@ export function makeV3MasterRetryQueue(deps: MakeV3MasterRetryQueueDeps): V3Mast
       if ((err as NodeJS.ErrnoException).code === 'ENOENT') {
         // Dir hasn't been created yet (no enqueues yet) — nothing to do.
         backoffCache.clear()
+        identities.clear()
         return stats
       }
       throw err
@@ -426,6 +463,7 @@ export function makeV3MasterRetryQueue(deps: MakeV3MasterRetryQueueDeps): V3Mast
     const entries = names.filter((n) => n.endsWith('.json') && !n.includes('.tmp-'))
     // Prune backoff cache keys whose files are no longer on disk (prevent unbounded growth).
     const activeNames = new Set(entries)
+    for (const name of identities.keys()) if (!activeNames.has(name)) identities.delete(name)
     for (const cachedName of backoffCache.keys()) {
       if (!activeNames.has(cachedName)) backoffCache.delete(cachedName)
     }
@@ -459,11 +497,18 @@ export function makeV3MasterRetryQueue(deps: MakeV3MasterRetryQueueDeps): V3Mast
           backoffCache.delete(name)
         }
       }
-      let raw: string
+      let parsed: unknown
       let readFp: FileFingerprint | null
       try {
-        const readRes = await readEntryWithFingerprint(filepath)
-        raw = readRes.raw
+        const readRes = await decode(name, await versionOf(filepath))
+        if (!readRes.fingerprint) {
+          // A replacement owns this path now. Never send, rewrite, unlink
+          // or quarantine it on the basis of bytes read from its predecessor.
+          identities.delete(name)
+          stats.pending++
+          continue
+        }
+        parsed = readRes.parsed
         readFp = readRes.fingerprint
       } catch (err) {
         if ((err as NodeJS.ErrnoException).code === 'ENOENT') {
@@ -477,7 +522,6 @@ export function makeV3MasterRetryQueue(deps: MakeV3MasterRetryQueueDeps): V3Mast
       }
       let entry: V3MasterRetryEntry
       try {
-        const parsed = JSON.parse(raw) as unknown
         if (!isV3MasterRetryEntry(parsed)) {
           throw new Error('schema mismatch')
         }
@@ -709,21 +753,24 @@ export function makeV3MasterRetryQueue(deps: MakeV3MasterRetryQueueDeps): V3Mast
       if ((err as NodeJS.ErrnoException).code === 'ENOENT') return false
       throw err
     }
-    for (const name of names.filter((n) => n.endsWith('.json') && !n.includes('.tmp-'))) {
-      let raw: string
+    // Keep discovery fresh: a new file can land between any two lookups.
+    // Sorting in drain order lets boot recovery share the initial reads.
+    for (const name of names.sort()) {
+      if (!name.endsWith('.json') || name.includes('.tmp-')) continue
+      const filepath = join(dir, name)
       try {
-        raw = await readFile(join(dir, name), 'utf8')
-      } catch (err) {
-        if ((err as NodeJS.ErrnoException).code === 'ENOENT') continue
-        continue
-      }
-      try {
-        const parsed = JSON.parse(raw) as { payload?: { dispatchId?: unknown; attemptNo?: unknown } }
-        if (parsed?.payload?.dispatchId === dispatchId && parsed?.payload?.attemptNo === attemptNo) {
-          return true
+        const version = await versionOf(filepath)
+        let identity = identities.get(name)
+        if (identity?.version !== version) {
+          identity = (await decode(name, version)).identity
+          // An inconclusive lookup must not become proof of absence. Let
+          // the single-flight recovery loop retry after the rename.
+          if (!identity) throw new Error('retry entry changed during dispatch lookup')
         }
-      } catch {
-        // malformed — irrelevant to this lookup
+        if (identity.dispatchId === dispatchId && identity.attemptNo === attemptNo) return true
+      } catch (err) {
+        if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err
+        identities.delete(name)
       }
     }
     return false

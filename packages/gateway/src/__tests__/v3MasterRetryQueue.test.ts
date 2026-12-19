@@ -98,6 +98,91 @@ async function listJsonFiles(): Promise<string[]> {
   return names.filter((n) => n.endsWith(".json") && !n.includes(".tmp-"));
 }
 
+describe("OCV5-1409 recovery lookup", () => {
+  test("cold drain and recovery share a single decode; warm misses retain no send authority", async () => {
+    let reads = 0;
+    let sends = 0;
+    let clock = Date.now();
+    let reading!: () => void;
+    const started = new Promise<void>(resolve => { reading = resolve; });
+    const q = makeV3MasterRetryQueue({
+      dir, now: () => clock, attemptSend: async () => { sends++; },
+      readEntryFile: async path => {
+        reads++;
+        reading();
+        return readFile(path, "utf8");
+      },
+    });
+    await q.stageDurable({ ...entry(basePayload({ dispatchId: "right", attemptNo: 2 })),
+      lastErrorAt: clock, attempts: 1 });
+    const drain = q.drainOnce();
+    await started;
+    const [pass, right, wrong] = await Promise.all([
+      drain, q.hasEntryForDispatch("right", 2), q.hasEntryForDispatch("right", 1),
+    ]);
+    assert.equal(pass.pending, 1);
+    assert.equal(right, true);
+    assert.equal(wrong, false);
+    assert.equal(await q.hasEntryForDispatch("absent", 1), false);
+    assert.equal(reads, 1);
+    assert.equal(sends, 0);
+    clock += RETRY_BACKOFF_MAX_MS;
+    assert.equal((await q.drainOnce()).drained, 1);
+    assert.equal(sends, 1);
+    assert.equal(reads, 2, "send must read the actual file");
+    assert.equal(await q.hasEntryForDispatch("right", 2), false);
+  });
+
+  test("changes at the same path, restored mtime, additions and ACKs cannot reuse old identities", async () => {
+    const q = makeV3MasterRetryQueue({ dir, attemptSend: neverResolves() });
+    const item = (dispatchId: string) => entry(basePayload({ dispatchId, attemptNo: 1 }));
+    const name = await q.stageDurable(item("aaa"));
+    const path = join(dir, name);
+    const time = new Date(1_700_000_000_000);
+    await utimes(path, time, time);
+    assert.equal(await q.hasEntryForDispatch("aaa", 1), true);
+    await writeFile(path, JSON.stringify(item("bbb")));
+    await utimes(path, time, time);
+    assert.equal(await q.hasEntryForDispatch("aaa", 1), false);
+    assert.equal(await q.hasEntryForDispatch("bbb", 1), true);
+    await writeFile(path + ".tmp-replace", JSON.stringify(item("ccc")));
+    await rename(path + ".tmp-replace", path);
+    assert.equal(await q.hasEntryForDispatch("ccc", 1), true);
+    const fresh = await q.stageDurable(item("ddd"));
+    assert.equal(await q.hasEntryForDispatch("ddd", 1), true);
+    await q.ackDurable(fresh);
+    assert.equal(await q.hasEntryForDispatch("ddd", 1), false);
+    assert.equal(await q.pendingCount(), 1);
+  });
+
+  test("unreadable or replaced entries defer lookup instead of proving absence; no stale send", async () => {
+    let mode = "error";
+    let sends = 0;
+    const q = makeV3MasterRetryQueue({
+      dir, attemptSend: async () => { sends++; },
+      readEntryFile: async path => {
+        if (mode === "error") throw new Error("unreadable");
+        const raw = await readFile(path, "utf8");
+        if (mode === "replace") {
+          const fresh = entry(basePayload({ dispatchId: "new", attemptNo: 3 }));
+          await writeFile(path + ".tmp-replace", JSON.stringify(fresh));
+          await rename(path + ".tmp-replace", path);
+        }
+        return raw;
+      },
+    });
+    await q.stageDurable(entry(basePayload({ dispatchId: "old", attemptNo: 1 })));
+    await assert.rejects(q.hasEntryForDispatch("old", 1), /unreadable/);
+    mode = "replace";
+    await assert.rejects(q.hasEntryForDispatch("old", 1), /changed during dispatch lookup/);
+    assert.equal((await q.drainOnce()).pending, 1);
+    assert.equal(sends, 0);
+    mode = "stable";
+    assert.equal(await q.hasEntryForDispatch("old", 1), false);
+    assert.equal(await q.hasEntryForDispatch("new", 3), true);
+  });
+});
+
 // ─── enqueue ────────────────────────────────────────────────────────────
 
 describe("enqueueDurable", () => {
