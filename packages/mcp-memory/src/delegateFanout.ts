@@ -45,13 +45,13 @@ export interface FanoutItemResult {
 
 /** delegate_tasks 单次并行子任务数上限。 */
 export const MAX_FANOUT_TASKS = 4
-const EFFORT_ALLOW = new Set(['low', 'medium', 'high'])
+const EFFORT_ALLOW = new Set(['low', 'medium', 'high', 'xhigh'])
 
 /**
  * 校验并规范化 delegate_tasks 的 tasks 入参。
  *   - 必须是非空数组,长度 1..MAX_FANOUT_TASKS;
  *   - 每项必须有非空 goal;
- *   - effort 仅接受 low/medium/high,其余(含缺省/非法)丢弃(不报错,退回成员默认);
+ *   - effort 仅接受 low/medium/high/xhigh,其余(含缺省/非法)丢弃(不报错,退回成员默认);
  *   - model / 非法 agentId(含点的型号)硬拒,避免打到 HTML 回退;
  *   - toolsets 仅接受字符串数组,其余忽略。
  * 校验不过返回 { ok:false, error }(供调用方转 toolError),成功返回规范化后的 tasks。

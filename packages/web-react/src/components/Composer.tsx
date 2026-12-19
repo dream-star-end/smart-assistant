@@ -350,7 +350,7 @@ export function Composer(props: ComposerProps) {
     ref, setValue, addSkill, triggerGoalIntent, Boolean(modelSlot), !!props.persistentAvailable,
   );
   const [slashMenuId, , slashOpen, slashActiveIndex, setSlashIndex, setSlashDismissedFor] = slash;
-  useComposerPrefill(prefill, replyTo, ref, setValue, mergeLibraryFiles, setRoundtableHandoff, build.restoreApp);
+  useComposerPrefill(prefill, replyTo, ref, setValue, mergeLibraryFiles, setRoundtableHandoff, build.restoreMode);
 
   const prevDraftKeyRef = useRef(draftKey);
   useEffect(() => {
@@ -404,6 +404,11 @@ export function Composer(props: ComposerProps) {
     const typed = value.trim().length > 0 || doneMedia.length > 0 || hasMountedContext;
     if (!typed && !sendPrediction) return;
     const rawText = typed ? value.trim() : (predSendable ?? "").trim();
+    // An obsolete shortcut must not turn into an unintended, billable chat send.
+    if (!canGoal && /^\/goal(?:\s|$)/i.test(rawText)) {
+      toast("此命令不可用，请去掉 /goal 后直接发送任务。", "info");
+      return;
+    }
     const slashRan = !assistantMode && tryRunLocalComposerSlashCommand({
       typed, text: rawText, hasAttachments: attachments.length > 0, draftKey,
       clearInput: () => setValue(""),
@@ -486,8 +491,8 @@ export function Composer(props: ComposerProps) {
     ? GOAL_DRAFT_PLACEHOLDER
     : build.app
       ? "想做什么应用，或想改哪里？"
-      : (placeholder ?? (swarmMode ? SWARM_PLACEHOLDER
-        : build.website ? WEBSITE_MODE_PLACEHOLDER : `给${BRAND.name}发消息…`));
+      : build.website ? WEBSITE_MODE_PLACEHOLDER
+        : (placeholder ?? (swarmMode ? SWARM_PLACEHOLDER : `给${BRAND.name}发消息…`));
 
   const resolvedTrayItems = useMemo(() => {
     const builtinTrayItems: (ComposerTrayItem | null)[] = [

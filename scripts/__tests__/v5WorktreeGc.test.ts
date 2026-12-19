@@ -605,3 +605,116 @@ test('gc-merged-worktrees.sh reclaims squash-merged ocv5-*/wt-* worktrees with g
     sb.cleanup()
   }
 })
+
+test('gc-merged-worktrees.sh ignores regular .egress-hash/.remote-relay-hash stamps, rejects symlink stamps, and tightens default min-age-hours from 24h to 6h when root disk >= 85%', () => {
+  const gcMergedScript = path.join(root, 'scripts/gc-merged-worktrees.sh')
+  const sb = makeSandbox()
+  try {
+    const nowSec = Math.floor(Date.now() / 1000)
+    const tenHoursAgo = nowSec - 10 * 3600
+    const threeHoursAgo = nowSec - 3 * 3600
+    const thirtyHoursAgo = nowSec - 30 * 3600
+
+    const backdate = (wtPath: string, epoch: number) => {
+      setOldTimes(wtPath, epoch)
+      const wtGitDir = git(wtPath, ['rev-parse', '--absolute-git-dir'])
+      for (const f of ['HEAD', 'index', 'logs/HEAD']) {
+        const p = path.join(wtGitDir, f)
+        if (existsSync(p)) utimesSync(p, epoch, epoch)
+      }
+    }
+
+    // 1) Merged worktree aged 10h containing untracked .egress-hash + .remote-relay-hash regular files
+    const hashStampWt = path.join(sb.base, 'wt-hash-stamps-10h')
+    git(sb.mainRepo, [
+      'worktree',
+      'add',
+      '-b',
+      'feat/hash-stamps-10h',
+      hashStampWt,
+      'feat/v5-aurora-rewrite',
+    ])
+    writeFileSync(path.join(hashStampWt, '.egress-hash'), 'aaa111\n')
+    writeFileSync(path.join(hashStampWt, '.remote-relay-hash'), 'bbb222\n')
+    utimesSync(path.join(hashStampWt, '.egress-hash'), tenHoursAgo, tenHoursAgo)
+    utimesSync(path.join(hashStampWt, '.remote-relay-hash'), tenHoursAgo, tenHoursAgo)
+    backdate(hashStampWt, tenHoursAgo)
+
+    // 2) Merged worktree aged 3h (< 6h) — must remain protected as recent even under >= 85% disk pressure
+    const young3hWt = path.join(sb.base, 'wt-young-3h')
+    git(sb.mainRepo, [
+      'worktree',
+      'add',
+      '-b',
+      'feat/young-3h',
+      young3hWt,
+      'feat/v5-aurora-rewrite',
+    ])
+    backdate(young3hWt, threeHoursAgo)
+
+    // 3) Safety counterexample: merged worktree aged 30h where .egress-hash is a symlink
+    const externalTarget = path.join(sb.sandbox, 'must-not-unlink.txt')
+    writeFileSync(externalTarget, 'precious-external-data\n')
+    const symlinkStampWt = path.join(sb.base, 'wt-symlink-stamp')
+    git(sb.mainRepo, [
+      'worktree',
+      'add',
+      '-b',
+      'feat/symlink-stamp',
+      symlinkStampWt,
+      'feat/v5-aurora-rewrite',
+    ])
+    symlinkSync(externalTarget, path.join(symlinkStampWt, '.egress-hash'))
+    backdate(symlinkStampWt, thirtyHoursAgo)
+
+    // A) Root disk 70% (< 85%), no --min-age-hours -> default 24h:
+    //    hashStampWt is NOT dirty (stamps ignored), skipped as recent (10h < 24h); symlinkStampWt is dirty
+    const lowDiskRes = spawnSync('bash', [gcMergedScript, '--dry-run', '--repo', sb.mainRepo], {
+      cwd: root,
+      encoding: 'utf8',
+      env: { ...process.env, OC_GC_ROOT_DISK_USE_PCT: '70', OC_GC_DISABLE_GH: '1' },
+    })
+    assert.equal(lowDiskRes.status, 0, `${lowDiskRes.stdout}\n${lowDiskRes.stderr}`)
+    assert.match(lowDiskRes.stdout, /minAgeHours=24 rootDiskPct=70/)
+    assert.match(lowDiskRes.stdout, /\[SKIP:recent\]\s+.*wt-hash-stamps-10h/)
+    assert.match(lowDiskRes.stdout, /\[SKIP:dirty\]\s+.*wt-symlink-stamp/)
+
+    // B) Root disk 85% (>= 85%), explicit --min-age-hours 24 -> explicit flag still wins
+    const explicitOverrideRes = spawnSync(
+      'bash',
+      [gcMergedScript, '--dry-run', '--repo', sb.mainRepo, '--min-age-hours', '24'],
+      {
+        cwd: root,
+        encoding: 'utf8',
+        env: { ...process.env, OC_GC_ROOT_DISK_USE_PCT: '93', OC_GC_DISABLE_GH: '1' },
+      },
+    )
+    assert.equal(explicitOverrideRes.status, 0, explicitOverrideRes.stderr)
+    assert.match(explicitOverrideRes.stdout, /minAgeHours=24 rootDiskPct=93/)
+    assert.match(explicitOverrideRes.stdout, /\[SKIP:recent\]\s+.*wt-hash-stamps-10h/)
+
+    // C) Root disk 85% (>= 85%), no --min-age-hours -> auto-tightens to 6h and reclaims 10h worktree with hash stamps
+    const highDiskApply = spawnSync('bash', [gcMergedScript, '--apply', '--repo', sb.mainRepo], {
+      cwd: root,
+      encoding: 'utf8',
+      env: { ...process.env, OC_GC_ROOT_DISK_USE_PCT: '85', OC_GC_DISABLE_GH: '1' },
+    })
+    assert.equal(highDiskApply.status, 0, `${highDiskApply.stdout}\n${highDiskApply.stderr}`)
+    assert.match(highDiskApply.stdout, /minAgeHours=6 rootDiskPct=85/)
+    assert.equal(
+      existsSync(hashStampWt),
+      false,
+      '10h merged worktree with only .egress-hash/.remote-relay-hash must be reclaimed under >=85% disk',
+    )
+    assert.equal(existsSync(young3hWt), true, '3h worktree (< 6h) must remain protected')
+    assert.match(highDiskApply.stdout, /\[SKIP:recent\]\s+.*wt-young-3h/)
+    assert.equal(
+      existsSync(symlinkStampWt),
+      true,
+      'worktree with symlink .egress-hash must fail closed as dirty',
+    )
+    assert.equal(readFileSync(externalTarget, 'utf8'), 'precious-external-data\n')
+  } finally {
+    sb.cleanup()
+  }
+})

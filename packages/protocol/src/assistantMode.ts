@@ -511,7 +511,12 @@ export function normalizeAssistantCanonicalUid(userId: string | null | undefined
   return trimmed
 }
 
-export { ASSISTANT_DEFAULT_MODEL_MAP } from './engineModels.js'
+export {
+  ASSISTANT_DEFAULT_MODEL_MAP,
+  ASSISTANT_PRIMARY_DEFAULT_EFFORT,
+  ASSISTANT_PRIMARY_DEFAULT_MODEL,
+  ASSISTANT_PRIMARY_MODEL_PREFERENCE,
+} from './engineModels.js'
 
 export const ASSISTANT_SPECIALIST_AGENT_MAP: Readonly<Record<AssistantSpecialistKey, string>> =
   Object.freeze({

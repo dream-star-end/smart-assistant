@@ -22,13 +22,14 @@ import {
 } from "../../admin/selfhostGovernanceTypes.js";
 import type { AuthedUser } from "../auth.js";
 import type { CommercialHttpDeps, RequestContext } from "../handlers.js";
-import { HttpError, isObj, readJsonBody, sendJson } from "../util.js";
+import { HttpError, isObj, readBinaryBody, readJsonBody, sendJson } from "../util.js";
 import { getVerifiedAdminForRequest } from "./modelPoolBindings.js";
 
 const GOVERNANCE_BASE = "/api/admin/governance";
 const SHA64_RE = /^[0-9a-f]{64}$/;
 
 const GOVERNANCE_AUDIT_ACTIONS = {
+  drill: "governance.host_move.drill",
   mode: "governance.mode",
   breakerUnlock: "governance.breaker.unlock",
   breakerAutoAudit: "governance.breaker.auto_audit",
@@ -330,6 +331,30 @@ async function dispatchGovernanceRoute(
   auditWriter: AdminGovernanceAuditWriter | undefined,
 ): Promise<void> {
   const { method, suffix } = parseGovernancePath(req);
+  if ((method === "GET" || method === "POST") && suffix === "/host-move/drill") {
+    const noStore = { "Cache-Control": "private, no-store" };
+    if (req.url !== `${GOVERNANCE_BASE}/host-move/drill`) {
+      throw new HttpError(400, "VALIDATION", "drill takes no query parameters");
+    }
+    if (method === "GET") {
+      await readBinaryBody(req, 0);
+      sendJson(res, 200, await service.getHostMoveDrill(), noStore);
+      return;
+    }
+    // Accept one bounded JSON literal, not arbitrary or duplicate keys.
+    const media = req.headers["content-type"] ?? "";
+    const raw = (await readBinaryBody(req, 128)).toString("utf8");
+    if (!/^application\/json(?:\s*;\s*charset=utf-8)?$/i.test(media) ||
+        !/^[\t\r\n ]*\{[\t\r\n ]*"confirm"[\t\r\n ]*:[\t\r\n ]*"synthetic-only"[\t\r\n ]*\}[\t\r\n ]*$/.test(raw)) {
+      throw new HttpError(400, "VALIDATION", "synthetic drill confirmation required");
+    }
+    const status = await service.startHostMoveDrill();
+    await recordGovernanceAudit(auditWriter, auditCtx, GOVERNANCE_AUDIT_ACTIONS.drill, "governance:host-move", null, {
+      state: status.state, runId: status.runId, runRelease: status.runRelease,
+    });
+    sendJson(res, 200, status, noStore);
+    return;
+  }
   if (method === "GET" && suffix === "/host-move") {
     res.setHeader("Cache-Control", "private, no-store");
     if (req.url !== GOVERNANCE_BASE + "/host-move") {

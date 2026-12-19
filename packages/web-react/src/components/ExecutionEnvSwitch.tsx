@@ -21,7 +21,7 @@ export function executionLabel(route: SessionExecution) {
   return route.devices.find(d => d.id === route.deviceId)?.public_name.trim() || "本机";
 }
 
-/** Both the + submenu and the persistent chip render these exact choices. */
+/** Shared by the + submenu and the local-device status control. */
 export function ExecutionChoices({ close }: { close: () => void }) {
   const menu = useContext(ExecutionMenuContext);
   const { isDesktopApp } = useClientEnv();
@@ -123,11 +123,15 @@ export function ExecutionChoices({ close }: { close: () => void }) {
 
 export function ExecutionEnvSwitch() {
   const menu = useContext(ExecutionMenuContext);
+  // Cloud is the default and already selectable via +. Keep the device visible
+  // only for local execution, including startup and unconfirmed devices.
+  if (menu?.route.executionEnv !== "desktop") return null;
+  return <LocalDeviceControl route={menu.route} />;
+}
+
+function LocalDeviceControl({ route }: { route: SessionExecution }) {
   const [open, setOpen] = useState(false);
-  if (!menu) return null;
-  const { route } = menu;
   const label = executionLabel(route);
-  const Icon = route.executionEnv === "desktop" ? Monitor : Cloud;
   return (
     <Popover open={open} onOpenChange={setOpen}>
       <PopoverTrigger asChild>
@@ -135,7 +139,7 @@ export function ExecutionEnvSwitch() {
           data-execution-env={route.executionEnv} aria-label={`切换运行环境：${label}`} title={`运行环境 · ${label}`}
           className={cn("oc-btn-tactile relative flex h-9 shrink-0 items-center justify-center gap-1.5 rounded-full px-2 text-meta font-medium text-muted hover:bg-hover hover:text-fg focus-visible:ring-2 focus-visible:ring-ring max-sm:size-11 [@media(hover:none)]:min-h-11 sm:border sm:border-border/70",
             open && "bg-hover text-fg", route.awaitingConfirmation && "text-warning-fg")}>
-          <Icon size={15} aria-hidden className="shrink-0" />
+          <Monitor size={15} aria-hidden className="shrink-0" />
           {route.deviceId && <span data-testid="execution-env-status-dot" aria-hidden
             data-online={!route.awaitingConfirmation} className={cn("size-1.5 shrink-0 rounded-full max-sm:absolute max-sm:right-1 max-sm:top-2",
               route.awaitingConfirmation ? "bg-warning" : "bg-success")} />}

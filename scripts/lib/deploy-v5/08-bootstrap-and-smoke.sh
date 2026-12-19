@@ -403,13 +403,13 @@ SELECT CASE WHEN COUNT(*) = 1 THEN 'ok' ELSE 'missing' END
   return 1
 }
 
-# 真 turn 矩阵默认 antigravity-gemini-4-hydrogen(Antigravity 引擎)+ deepseek-v4-flash(CCB)。
+# 真 turn 矩阵默认 antigravity-gemini-4-neon(Antigravity 引擎)+ deepseek-v4-flash(CCB)。
 # grok-build 已在商业版下线隐藏；不再默认消耗 GPT 额度，Codex 引擎覆盖改由显式 V5_TURN_MODELS 打开。
 # 稳定 lane 每个 turn 仍严格要求三信号(exactText='2' + isFinal + cost_charged)。
 # 只有 0% candidate/promote-candidate 的 deepseek-v4-flash 因 cost-event 必然投旧 active，
 # 才允许用同一 smoke session 的精确 usage+ledger 闭环替代 live cost frame；finalize
 # 交接 control VIP 后仍必须回到 live frame，不能把 candidate 拓扑例外扩散到稳定态。
-V5_TURN_ENGINE_MATRIX_DEFAULT="antigravity-gemini-4-hydrogen deepseek-v4-flash"
+V5_TURN_ENGINE_MATRIX_DEFAULT="antigravity-gemini-4-neon deepseek-v4-flash"
 smoke_turn_matrix() { # <pinned master release> [port] [lane]
   local release="$1" port="${2:-$ACTIVE_PORT}" lane="${3:-stable}" model models cost_evidence_mode
   local turn_model_rc=0 quota_degraded=0 deepseek_passed=0 primary_passed=0 ran_count=0 fallback_cost_mode=live
@@ -464,7 +464,7 @@ smoke_turn_matrix() { # <pinned master release> [port] [lane]
     if [[ "$turn_model_rc" == 0 ]]; then
       ran_count=$((ran_count + 1))
       case "$model" in
-        antigravity-gemini-4-hydrogen|grok-build) primary_passed=1 ;;
+        antigravity-gemini-4-neon|antigravity-gemini-4-hydrogen|grok-build) primary_passed=1 ;;
         deepseek-v4-flash) deepseek_passed=1 ;;
       esac
       continue

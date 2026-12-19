@@ -244,6 +244,12 @@ const DEEPSEEK: StaticKeyProviderSpec = {
   stripHeaders: ['anthropic-beta'],
   stripBodyFields: [],
   maxInputTokens: undefined,
+  // OCV5-1397 (2026-12-19 live probe on https://api.deepseek.com/anthropic/v1/messages):
+  // deepseek-flash natively accepts image blocks and parallel tool_use; deepseek-v4-pro
+  // still replaces images with "[Unsupported Image]" (keeps provider default false).
+  modelSupportsVision: {
+    'deepseek-flash': true,
+  },
 }
 
 export const MINIMAX_M4_MODEL_ID = 'MiniMax-M4'

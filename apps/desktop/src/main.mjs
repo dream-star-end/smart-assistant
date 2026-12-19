@@ -104,6 +104,7 @@ import {
 } from './ipc-contract.mjs'
 import { permissionDecision } from './permission-adapter.mjs'
 import {
+  clearNativeProfileSession,
   createSessionCookieFetch,
   establishNativeWebSession,
   exchangeNativeOAuthCode,
@@ -138,6 +139,7 @@ import {
   isOAuthFinalLanding,
   isOAuthReturn,
   isPinnedOrigin,
+  openSafeExternalUrl,
   resolveStartUrl,
   sanitizeWindowsFilename,
   validateProfileOrigin,
@@ -245,8 +247,12 @@ const profileOriginRegistry = defaultProfileOriginRegistry
 const authFlowRegistry = new AuthFlowRegistry({ registry: profileOriginRegistry })
 const profileMeta = new Map([['prod', { name: '生产版', deployEnv: 'prod' }]])
 const lastNativeUserIdByProfile = new Map()
+let authSessionGeneration = 0
 let profileCredentialStore = null
 let nativeAuthController = null
+profileOriginRegistry.onUnregister(({ profileId }) => {
+  lastNativeUserIdByProfile.delete(profileId)
+})
 
 function activeProductPartition() {
   return resolveProductPartition(profileOriginRegistry, PRODUCT_PARTITION)
@@ -404,11 +410,17 @@ function ensureNativeAuthController() {
     secureStore: ensureProfileCredentialStore(),
     exchangeCode: exchangeNativeOAuthCode,
     fetchImpl: (url, init) => net.fetch(url, init),
-    openExternal: (url) => openExternal(url),
+    openExternal: (url) => openExternal(url, { allowMailto: false }),
     onFocusWindow: () => showMainWindow(),
     onSessionAccessToken: async (exchanged) => {
       if (exchanged?.profileId && exchanged?.userId) {
-        lastNativeUserIdByProfile.set(exchanged.profileId, String(exchanged.userId))
+        const userId = String(exchanged.userId)
+        const prevUserId = lastNativeUserIdByProfile.get(exchanged.profileId)
+        lastNativeUserIdByProfile.set(exchanged.profileId, userId)
+        if (prevUserId && prevUserId !== userId) {
+          authSessionGeneration += 1
+        }
+        await clearProfileNativeAuth(exchanged.profileId, { excludeUserId: userId })
       }
       // Establish embedded WebView HttpOnly session via POST /api/auth/native/web-session
       // (with automatic 404 fallback to legacy POST /api/auth/session) without rotating native RT.
@@ -440,7 +452,11 @@ function ensureNativeAuthController() {
           error instanceof Error ? error.message : String(error),
         )
       }
-      if (hostSupervisor && profileOriginRegistry.activeProfileId === exchanged.profileId) {
+      if (
+        hostSupervisor &&
+        profileOriginRegistry.activeProfileId === exchanged.profileId &&
+        (!localLogin.current || localLogin.current.user === String(exchanged.userId))
+      ) {
         hostSupervisor.setConfig({
           publicOrigin: exchanged.origin,
           runtimeManifestToken: exchanged.accessToken,
@@ -554,6 +570,47 @@ function connectionWatch(owner) {
   }, 30000)
 }
 
+function clearProfileNativeAuth(
+  profileId = profileOriginRegistry.activeProfileId,
+  { excludeUserId } = {},
+) {
+  if (excludeUserId === undefined) authSessionGeneration += 1
+  return clearNativeProfileSession({
+    registry: profileOriginRegistry,
+    profileId,
+    secureStore: ensureProfileCredentialStore(),
+    lastNativeUserIdByProfile,
+    nativeAuthController,
+    fetchImpl: (url, init) => net.fetch(url, init),
+    excludeUserId,
+  })
+}
+
+async function handleWebLogout(appOrigin) {
+  const profileId =
+    (typeof appOrigin === 'string' && profileOriginRegistry.profileIdForOrigin(appOrigin)) ||
+    profileOriginRegistry.activeProfileId
+  const nativeCleanup = clearProfileNativeAuth(profileId)
+  await Promise.allSettled([nativeCleanup, localLogin.clear()])
+}
+
+async function reconcileNativeUserForProfile(profileId, observedUserId) {
+  const normalized =
+    typeof observedUserId === 'string' || typeof observedUserId === 'number'
+      ? String(observedUserId)
+      : ''
+  if (!profileId || !normalized) return
+  const tracked = lastNativeUserIdByProfile.get(profileId)
+  const cached = nativeAuthController?.getSessionAccessToken(profileId)?.userId
+  if (
+    (tracked !== undefined && String(tracked) !== normalized) ||
+    (cached !== undefined && String(cached) !== normalized)
+  ) {
+    authSessionGeneration += 1
+  }
+  await clearProfileNativeAuth(profileId, { excludeUserId: normalized })
+}
+
 async function resetLocalAccount() {
   pilot?.close()
   clearLocalTimers()
@@ -570,7 +627,15 @@ async function resetLocalAccount() {
 }
 
 const localLogin = createLoginDriver({
-  read: (auth) => readLocalAccount(activePublicOrigin(), auth),
+  read: async (auth) => {
+    const profileId = profileOriginRegistry.activeProfileId
+    const origin = activePublicOrigin()
+    const account = await readLocalAccount(origin, auth)
+    if (profileOriginRegistry.activeProfileId === profileId && activePublicOrigin() === origin) {
+      await reconcileNativeUserForProfile(profileId, account.user)
+    }
+    return account
+  },
   reset: resetLocalAccount,
   async activate(account, current, repair) {
     if (startingServices) await startingServices
@@ -854,14 +919,30 @@ function showMessageSync(owner, options) {
   return dialog.showMessageBoxSync(options)
 }
 
-function openExternal(targetUrl) {
-  void shell.openExternal(targetUrl, { activate: true }).catch(() => {
-    void showMessage(mainWindow, {
-      type: 'error',
-      title: APP_NAME,
-      message: '无法打开外部链接',
-      detail: '请确认系统已配置可用的默认浏览器或邮件应用。',
-    })
+function openExternal(
+  targetUrl,
+  { allowMailto = true, allowLoopbackHttp = !app.isPackaged } = {},
+) {
+  return openSafeExternalUrl(targetUrl, {
+    allowMailto,
+    allowLoopbackHttp,
+    onBlocked: (blocked) => {
+      const scheme =
+        typeof blocked === 'string'
+          ? (/^([a-zA-Z][a-zA-Z0-9+.-]*:)/.exec(blocked.trim())?.[1] ?? 'invalid')
+          : typeof blocked
+      console.warn('[windows] blocked unsafe external url:', scheme)
+    },
+    open: (safeUrl) => {
+      void shell.openExternal(safeUrl, { activate: true }).catch(() => {
+        void showMessage(mainWindow, {
+          type: 'error',
+          title: APP_NAME,
+          message: '无法打开外部链接',
+          detail: '请确认系统已配置可用的默认浏览器或邮件应用。',
+        })
+      })
+    },
   })
 }
 
@@ -889,8 +970,7 @@ function handleDesktopShellTrigger(trigger) {
       return true
     case 'open-in-browser':
       if (typeof trigger.targetUrl === 'string' && trigger.targetUrl.length > 0) {
-        openExternal(trigger.targetUrl)
-        return true
+        return openExternal(trigger.targetUrl, { allowMailto: false })
       }
       return false
     default:
@@ -1225,7 +1305,7 @@ function configureProductSession(desktopSession, appOrigin) {
     origin: appOrigin,
     current: () => productWebContents,
     observe: auth => { void localLogin.observe(auth) },
-    logout: () => { void localLogin.clear() },
+    logout: () => { void handleWebLogout(appOrigin) },
     getView: () => ({ state: localPhase, id: localLogin.current?.id, proof: localScope?.proof }),
   })
   installPermissionPolicy(desktopSession, appOrigin)
@@ -2119,7 +2199,7 @@ function installEnrollment() {
     origin: activePublicOrigin(),
     platform: enrollPlatformName(process.platform),
     identityStore: appIdentityStore,
-    openExternal: (targetUrl) => openExternal(targetUrl),
+    openExternal: (targetUrl) => openExternal(targetUrl, { allowMailto: false }),
     publicName: os.hostname().slice(0, 128),
     audit: (event, fields) => {
       ensureAppLogger().info(event, fields || {})
@@ -2667,6 +2747,7 @@ async function switchProfile(profileId) {
 }
 
 async function activateProfile(profileId) {
+  authSessionGeneration += 1
   pilot?.close()
   await localLogin.clear()
   // Stop the old process before changing its origin. No pending approval,
@@ -3043,8 +3124,7 @@ ipcMain.handle(SHELL_INVOKE_CHANNELS.update, async (event, payload) => {
     if (profileSwitching || checkingUpdate || !latestUpdateState?.newerRelease ||
         latestUpdateState.origin !== activePublicOrigin()) return { ok: false, error: 'no-download-url' }
     const url = latestUpdateState.downloadUrl || latestUpdateState.releasePageUrl
-    if (typeof url === 'string' && url.startsWith('https://')) {
-      openExternal(url)
+    if (typeof url === 'string' && openExternal(url, { allowMailto: false, allowLoopbackHttp: false })) {
       return { ok: true, url }
     }
     return { ok: false, error: 'no-download-url' }
@@ -3170,10 +3250,19 @@ if (!hasSingleInstanceLock) {
             getAuth: async () => {
               const origin = activePublicOrigin()
               const owner = localLogin.current
+              const gen = authSessionGeneration
               if (profileSwitching || isQuitting) return null
               if (owner?.auth) return { origin, accessToken: owner.auth.slice(7) }
               const result = await resolveCurrentAccessToken()
-              if (!result.ok || profileSwitching || activePublicOrigin() !== origin || owner !== localLogin.current) return null
+              if (
+                !result.ok ||
+                profileSwitching ||
+                activePublicOrigin() !== origin ||
+                owner !== localLogin.current ||
+                gen !== authSessionGeneration
+              ) {
+                return null
+              }
               return { origin, accessToken: result.accessToken }
             },
           },

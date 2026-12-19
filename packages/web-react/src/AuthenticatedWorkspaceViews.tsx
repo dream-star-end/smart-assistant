@@ -106,7 +106,7 @@ export function renderAuthenticatedWorkspace(
     activeExpertTeam, setActiveExpertTeam, chatAppsOwner, setChatAppsOwner, myAgents, chatError,
     setChatError, updateBannerVisible, isMdViewport, viewportClass, isWideViewport, overlays, pane,
     liveMediaJob, catalog, toast, confirmDialogEl, promptTextEl, localStore, models, lockedModels,
-    publicFlags, effectivePublicCfg, assistantModeEnabled, changelog, featureProbes, sessionList,
+    publicFlags, effectivePublicCfg, sessionGoalsEnabled, assistantModeEnabled, changelog, featureProbes, sessionList,
     selectSession, draftProjectId, setDraftProject, handleNew, newSessionInProject, projectOverlays,
     openProject, chatProjects, homeProject, prepareProjectBoard, chatViewActiveId, palette,
     sidebarWidth, authorizeSwitch, setSessionEffort, contextTier, setContextTier, serviceTier,
@@ -135,7 +135,7 @@ export function renderAuthenticatedWorkspace(
   const tutorialProps = {
     open: overlays.tutorialOpen, topic: overlays.tutorialTopic, caseId: overlays.tutorialCase,
     community: overlays.tutorialCommunity, tab: overlays.tutorialTab, work: overlays.tutorialWork,
-    step: overlays.tutorialStep, blogEnabled: publicFlags.communityBlogEnabled,
+    step: overlays.tutorialStep, sessionGoalsEnabled, blogEnabled: publicFlags.communityBlogEnabled,
     blogRequest: overlays.blogRequest, setOpen: overlays.setTutorialOpen,
     setTopic: overlays.setTutorialTopic, setCase: overlays.setTutorialCase,
     setCommunity: overlays.setTutorialCommunity, setTab: overlays.setTutorialTab,
@@ -241,7 +241,8 @@ export function renderAuthenticatedWorkspace(
       uploadMedia={composerSend.uploadMedia} composerPrefill={overlays.composerPrefill}
       setComposerPrefill={overlays.setComposerPrefill} lastUserText={lastUserText}
       inputPrediction={inputPrediction} composerReplyTo={derivedChat.composerReplyTo}
-      setMessageReplyTarget={overlays.setMessageReplyTarget} setSessionGoal={setSessionGoal}
+      setMessageReplyTarget={overlays.setMessageReplyTarget} sessionGoalsEnabled={sessionGoalsEnabled}
+      setSessionGoal={setSessionGoal}
       transitionSessionGoal={transitionSessionGoal} composerPrefs={composerPrefs}
       goalIntentNonce={overlays.goalIntentNonce} requestGoalIntent={overlays.requestGoalIntent}
       consumeGoalIntent={overlays.consumeGoalIntent}
@@ -363,6 +364,7 @@ export function renderAuthenticatedWorkspace(
         setContainerPreviewUrl={overlays.setContainerPreviewUrl}
       />}
       <AppDialogs
+        sessionGoalsEnabled={sessionGoalsEnabled}
         account={{ demo, authed, auth, authRef, user, refreshMe: refreshMeWithSub, setAuthMode, setView }}
         ui={{ theme, setTheme, onToggleTheme: cycle, toast, preferencesRevision }}
         session={{
@@ -400,6 +402,7 @@ export function renderAuthenticatedWorkspace(
         handleCompactSession={handleCompactSession}
       />
       <AppWorkspaceOverlays
+        sessionGoalsEnabled={sessionGoalsEnabled}
         views={ROUTER_VIEWS} tutorialProps={tutorialProps} confirmDialogEl={confirmDialogEl}
         stopShortcutDialog={stopShortcutDialog} promptTextEl={promptTextEl}
         quickAsk={overlays.quickAsk} inWorkspace={navActions.inWorkspace && !assistantMode} gated={gated}

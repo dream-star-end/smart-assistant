@@ -2,6 +2,7 @@ import type { Pool, PoolClient } from 'pg'
 import { createLimitRegistry, type LimitOnHit, type LimitTier } from '@openclaude/kernel'
 import { isClientMessageId } from '@openclaude/protocol'
 import { canonicalDigestHex } from '../connectors/canonicalJson.js'
+import { recordOcpDispatchTerminal } from './ocpProcessLifecycleHook.js'
 const _lim = createLimitRegistry(), reg = (id: string, value: number, unit: string, rationale: string, tier: LimitTier = 'L1_protocol', onHit: LimitOnHit = 'fail_loud') => (_lim.register({ id, domain: 'commercial.turn_control', tier, unit, rationale, onHit, owner: 'commercial-dispatch', value }), _lim.resolve(id))
 
 export type TurnControlKind = 'stop' | 'permission'
@@ -141,6 +142,15 @@ export async function persistPermissionAuthority(
   return outcome
 }
 
+async function cancelPreSendDispatchesTx(client: PoolClient, rows: Array<{ status: string; dispatch_id: string | null; dispatch_attempt_no: number | null }>): Promise<void> {
+  const pre = rows.filter((r) => r.status !== 'sent' && r.dispatch_id !== null)
+  if (pre.length === 0) return
+  const cancelled = pre.length === 1
+    ? await client.query<{ dispatch_id: string; lease_epoch: string | number }>(`UPDATE turn_dispatches SET status='terminal',outcome='not_accepted',failure_code='USER_CANCELLED',owner_id=NULL,lease_until=NULL,terminal_at=NOW(),last_attempt_at=NOW() WHERE dispatch_id=$1 AND attempt_no=$2 AND status='admitted' RETURNING dispatch_id, lease_epoch`, [pre[0]!.dispatch_id, pre[0]!.dispatch_attempt_no])
+    : await client.query<{ dispatch_id: string; lease_epoch: string | number }>(`UPDATE turn_dispatches d SET status='terminal',outcome='not_accepted',failure_code='USER_CANCELLED',owner_id=NULL,lease_until=NULL,terminal_at=NOW(),last_attempt_at=NOW() FROM unnest($1::uuid[],$2::int[]) AS u(dispatch_id,attempt_no) WHERE d.dispatch_id=u.dispatch_id AND d.attempt_no=u.attempt_no AND d.status='admitted' RETURNING d.dispatch_id, d.lease_epoch`, [pre.map((r) => r.dispatch_id), pre.map((r) => r.dispatch_attempt_no)])
+  for (const r of cancelled.rows) await recordOcpDispatchTerminal(client, { dispatchId: r.dispatch_id, expectedEpoch: Number(r.lease_epoch), outcome: 'not_accepted', failureCode: 'USER_CANCELLED' })
+}
+
 /** Commit a Stop/permission response before transport. Stop admission and
  * recovery cancellation share this transaction, so no scheduler owner can
  * create a younger semantic attempt after a persisted user cancellation. */
@@ -273,18 +283,8 @@ export async function admitDurableControl(
             AND status IN ('queued','leased','sent')`,
         [input.userId.toString(), input.sessionId, effectiveRootClientMessageId],
       )
-      // queued/leased means the root-fenced physical enqueue has not won yet.
-      // Close its admitted dispatch as not-accepted in the same transaction;
-      // sent jobs may already be executing and are stopped only by the
-      // ordered runtime control below.
-      const preSendDispatches = cancellable.rows.filter(
-        (row) => row.status !== 'sent' && row.dispatch_id !== null,
-      )
-      if (preSendDispatches.length === 1) {
-        await client.query(`UPDATE turn_dispatches SET status='terminal',outcome='not_accepted',failure_code='USER_CANCELLED',owner_id=NULL,lease_until=NULL,terminal_at=NOW(),last_attempt_at=NOW() WHERE dispatch_id=$1 AND attempt_no=$2 AND status='admitted'`, [preSendDispatches[0]!.dispatch_id, preSendDispatches[0]!.dispatch_attempt_no])
-      } else if (preSendDispatches.length > 1) {
-        await client.query(`UPDATE turn_dispatches d SET status='terminal',outcome='not_accepted',failure_code='USER_CANCELLED',owner_id=NULL,lease_until=NULL,terminal_at=NOW(),last_attempt_at=NOW() FROM unnest($1::uuid[],$2::int[]) AS u(dispatch_id,attempt_no) WHERE d.dispatch_id=u.dispatch_id AND d.attempt_no=u.attempt_no AND d.status='admitted'`, [preSendDispatches.map((r) => r.dispatch_id), preSendDispatches.map((r) => r.dispatch_attempt_no)])
-      }
+      // Close queued/leased admitted dispatches as not-accepted in the same tx; sent jobs cancel via runtime control.
+      await cancelPreSendDispatchesTx(client, cancellable.rows)
     } else {
       const permission = await client.query<{ status: string }>(
         `SELECT status FROM turn_permission_requests

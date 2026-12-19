@@ -31,6 +31,7 @@ import {
 import { admitVerificationTurnBudget } from '../account-pool/remotePool/verificationBudget.js'
 import { createRemoteRelayClient } from '../agent-sandbox/remoteRelayClient.js'
 import { hashSecret } from '../auth/containerIdentity.js'
+import { flushOcpProcessHooksForTest } from '../dispatch/ocpProcessLifecycleHook.js'
 import {
   DELEGATE_REMOTE_LANE_ENSURE_PATH,
   DELEGATE_REMOTE_LANE_RELEASE_PATH,
@@ -135,6 +136,8 @@ function makeHarness(overrides: {
 
   let storedDispatch: Record<string, unknown> | null = null
   const storedDispatches: Array<Record<string, unknown>> = []
+  const ocpProcesses = new Map<string, Record<string, unknown>>()
+  const ocpJournal: Array<Record<string, unknown>> = []
   let storedBinding: Record<string, unknown> | null = null
   let currentOp = overrides.currentOperationId ?? OP_ID_GEN1
   const activeParentDispatches = (overrides.activeParentDispatches ?? []).map((row) => ({ ...row }))
@@ -300,6 +303,46 @@ function makeHarness(overrides: {
       }
       return { rows: [], rowCount: 0 }
     }
+    if (sql.startsWith('SELECT * FROM ocp_agent_processes WHERE process_id = $1')) {
+      const rec = ocpProcesses.get(String(params[0]))
+      return { rows: rec ? [{ ...rec }] : [], rowCount: rec ? 1 : 0 }
+    }
+    if (sql.includes('INSERT INTO ocp_agent_processes')) {
+      const rec = {
+        process_id: String(params[0]),
+        root_task_id: String(params[1]),
+        lease_epoch: String(params[2]),
+        parent_process_id: params[3] ? String(params[3]) : null,
+        deadline_at: params[4] ?? null,
+        state: String(params[5]),
+        step_seq: String(params[6]),
+        event_seq: String(params[7]),
+      }
+      ocpProcesses.set(rec.process_id, rec)
+      ocpJournal.push({ ...rec })
+      return { rows: [], rowCount: 1 }
+    }
+    if (sql.includes('UPDATE ocp_agent_processes AS p')) {
+      const ids = params[0] as string[]
+      const epochs = params[1] as string[]
+      const newEpochs = params[2] as string[]
+      const newSteps = params[3] as number[]
+      const newEvents = params[4] as number[]
+      const nextState = String(params[5])
+      const updated: Array<{ process_id: string }> = []
+      for (let i = 0; i < ids.length; i++) {
+        const rec = ocpProcesses.get(ids[i]!)
+        if (rec && rec.lease_epoch === epochs[i] && Number(rec.step_seq) + 1 === newSteps[i]) {
+          rec.state = nextState
+          rec.lease_epoch = newEpochs[i]!
+          rec.step_seq = String(newSteps[i]!)
+          rec.event_seq = String(newEvents[i]!)
+          ocpJournal.push({ ...rec })
+          updated.push({ process_id: String(rec.process_id) })
+        }
+      }
+      return { rows: updated, rowCount: updated.length }
+    }
     return { rows: [], rowCount: 0 }
   }
 
@@ -436,6 +479,12 @@ function makeHarness(overrides: {
     },
     getStoredDispatches() {
       return storedDispatches
+    },
+    getOcpProcess(dispatchId: string) {
+      return ocpProcesses.get(dispatchId)
+    },
+    getOcpJournal() {
+      return ocpJournal
     },
     restore() {
       if (prevChannel === undefined) delete process.env.OC_RUNTIME_CHANNEL
@@ -1177,6 +1226,58 @@ describe('internalDelegateRemoteLane (OCV5-835)', () => {
             requestId: `rdv-${targetRunId}-g3-1`,
           }),
         /REMOTE_VERIFICATION_TURN_CAP_EXCEEDED/,
+      )
+    } finally {
+      h.restore()
+    }
+  })
+
+  it('OCV5-1403: /release terminateOwnedDispatch transitions ocp_agent_processes from CREATED to terminal', async () => {
+    const ctx = { hostUuid: 'host-1', boundIp: '172.18.0.5' }
+    const h = makeHarness()
+    try {
+      const rEnsure = makeRes()
+      await h.handler(
+        makeReq('POST', {
+          sessionKey: VALID_SWARM_KEY,
+          model: 'antigravity-gemini-4-neon-remote',
+          delegateAgentId: 'author-ocp02',
+          parentTurnKey: OWNED_PARENT_TURN_KEY,
+        }),
+        rEnsure.res,
+        ctx,
+        DELEGATE_REMOTE_LANE_ENSURE_PATH,
+      )
+      assert.equal(rEnsure.status, 200, JSON.stringify(rEnsure.json()))
+      const ensured = rEnsure.json() as { dispatchId: string; ownerId: string; leaseEpoch: number }
+      await flushOcpProcessHooksForTest()
+      assert.equal(h.getOcpProcess(ensured.dispatchId)?.state, 'CREATED')
+
+      const rRel = makeRes()
+      await h.handler(
+        makeReq('POST', {
+          sessionKey: VALID_SWARM_KEY,
+          dispatchId: ensured.dispatchId,
+          ownerId: ensured.ownerId,
+          leaseEpoch: ensured.leaseEpoch,
+          operationId: OP_ID_GEN1,
+          generation: '1',
+          outcome: 'completed',
+          releaseLane: true,
+        }),
+        rRel.res,
+        ctx,
+        DELEGATE_REMOTE_LANE_RELEASE_PATH,
+      )
+      assert.equal(rRel.status, 200)
+      assert.equal(rRel.json().dispatchUpdated, true)
+      await flushOcpProcessHooksForTest()
+      assert.equal(h.getOcpProcess(ensured.dispatchId)?.state, 'COMPLETED')
+      assert.deepEqual(
+        h.getOcpJournal()
+          .filter((j) => j.process_id === ensured.dispatchId)
+          .map((j) => `${j.step_seq}:${j.state}`),
+        ['0:CREATED', '1:RUNNING', '2:COMPLETED'],
       )
     } finally {
       h.restore()

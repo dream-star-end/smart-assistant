@@ -44,6 +44,7 @@ export * from './marketplaceArtifact.js'
 export * from './activeContent.js'
 export * from './modelHistory.js'
 export * from './messageReply.js'
+export * from './buildMode.js'
 export * from './mediaGeneration.js'
 export * from './tutorialSnapshot.js'
 export * from './delegation.js'
@@ -546,6 +547,9 @@ export {
   ASSISTANT_ORCHESTRATOR_DELEGATE_HOP_LIMIT,
   ASSISTANT_ORCHESTRATOR_MCP_TOOL_NAMES,
   ASSISTANT_ORCHESTRATOR_MODE,
+  ASSISTANT_PRIMARY_DEFAULT_EFFORT,
+  ASSISTANT_PRIMARY_DEFAULT_MODEL,
+  ASSISTANT_PRIMARY_MODEL_PREFERENCE,
   ASSISTANT_PRIMARY_SESSION_PREFIX,
   ASSISTANT_SPECIALIST_AGENT_MAP,
   isAssistantOrchestratorMcpTool,

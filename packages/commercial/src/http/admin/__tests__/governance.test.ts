@@ -9,7 +9,7 @@ import { after, afterEach, before, beforeEach, describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import type { Pool } from "pg";
-import { samplePreflight } from "../../../admin/__tests__/hostMoveFixture.js";
+import { sampleDrill, samplePreflight } from "../../../admin/__tests__/hostMoveFixture.js";
 import { computeApprovalSha256 } from "../../../admin/selfhostGovernanceFormat.js";
 import { createSelfhostGovernanceService } from "../../../admin/selfhostGovernanceService.js";
 import type {
@@ -40,7 +40,7 @@ const dbUsers = new Map<string, MockDbRow>();
 function makeReq(
   method: string,
   url: string,
-  options: { token?: string; body?: unknown } = {},
+  options: { token?: string; body?: unknown; contentType?: string } = {},
 ): IncomingMessage {
   const payload =
     options.body === undefined
@@ -53,6 +53,7 @@ function makeReq(
   stream.url = url;
   stream.headers = {
     host: "localhost",
+    ...(options.contentType ? { "content-type": options.contentType } : {}),
     ...(options.token ? { authorization: `Bearer ${options.token}` } : {}),
   };
   (stream as unknown as { socket: { remoteAddress: string } }).socket = { remoteAddress: "127.0.0.1" };
@@ -63,6 +64,7 @@ interface CapturedRes {
   res: ServerResponse;
   status: number;
   bodyText: string;
+  cacheControl?: string;
   json<T = Record<string, unknown>>(): T;
 }
 
@@ -84,7 +86,8 @@ function makeRes(): CapturedRes {
     },
     headersSent: false,
     writableEnded: false,
-    setHeader() {
+    setHeader(name: string, value: string) {
+      if (name.toLowerCase() === "cache-control") cap.cacheControl = value;
       return fake;
     },
     getHeader() {
@@ -187,7 +190,7 @@ describe("http/admin/governance (real createCommercialHandler router)", () => {
     handler: ReturnType<typeof createCommercialHandler>,
     method: string,
     url: string,
-    options: { token?: string; body?: unknown } = {},
+    options: { token?: string; body?: unknown; contentType?: string } = {},
   ): Promise<CapturedRes> {
     const req = makeReq(method, url, options);
     const res = makeRes();
@@ -362,6 +365,59 @@ describe("http/admin/governance (real createCommercialHandler router)", () => {
     assert.equal(unavailable.status, 503);
     assert.equal((unavailable.json().error as { code: string }).code, "PREFLIGHT_UNAVAILABLE");
     assert.ok(!unavailable.bodyText.includes("unexpected cmd"));
+    assert.equal(state.spawns.length, 0);
+  });
+
+  it("only the verified dogfood owner can request a fixed synthetic drill, without URL or body parameters", async () => {
+    const state = { lockBusy: false, headSha: VALID_SHA, unitProbe: { status: "unknown" as const }, spawns: [] as Array<Record<string, string>> };
+    const service = createServiceWithFakeGovernor(state);
+    const events: string[] = [];
+    const local = createCommercialHandler(baseDeps({
+      selfhostGovernance: {
+        ...service,
+        getHostMoveDrill: async () => { events.push("read"); return sampleDrill; },
+        startHostMoveDrill: async () => { events.push("start"); return sampleDrill; },
+      },
+      governanceAuditWriter: async (ctx, action, target, _before, after) => {
+        events.push(action);
+        assert.equal(String(ctx.adminId), "3");
+        assert.equal(target, "governance:host-move");
+        const { state, runId, runRelease } = sampleDrill;
+        assert.deepEqual(after, { state, runId, runRelease });
+      },
+    }));
+    const prod = createCommercialHandler(baseDeps());
+    const path = "/api/admin/governance/host-move/drill";
+    const proof = { body: { confirm: "synthetic-only" }, contentType: "application/json; charset=utf-8" };
+    const owner = { token: tokenUid3 };
+    for (const method of ["GET", "POST"]) {
+      const request = method === "POST" ? proof : {};
+      assert.equal((await dispatch(local, method, path, request)).status, 401);
+      for (const token of [tokenRegularUser, tokenUid7]) {
+        assert.equal((await dispatch(local, method, path, { ...request, token })).status, 403);
+      }
+      const allowed = { ...request, ...owner };
+      assert.equal((await dispatch(prod, method, path, allowed)).status, 404);
+      assert.equal((await dispatch(local, method, `${path}?host=x`, allowed)).status, 400);
+      assert.equal((await dispatch(local, method, `${path}/`, allowed)).status, 404);
+    }
+    assert.equal((await dispatch(local, "GET", path, { ...owner, ...proof })).status, 413);
+    for (const body of [
+      "", "not-json", null, [], {}, { confirm: true }, { confirm: "production" },
+      { ...proof.body, host: "custom" }, '{"confirm":"all","confirm":"synthetic-only"}',
+    ]) {
+      assert.equal((await dispatch(local, "POST", path, { ...owner, ...proof, body })).status, 400);
+    }
+    assert.equal((await dispatch(local, "POST", path, { ...owner, body: proof.body })).status, 400);
+    assert.deepEqual(events, []);
+    const status = await dispatch(local, "GET", path, owner);
+    const start = await dispatch(local, "POST", path, { ...owner, ...proof });
+    for (const reply of [status, start]) {
+      assert.equal(reply.status, 200);
+      assert.equal(reply.cacheControl, "private, no-store");
+      assert.deepEqual(reply.json(), sampleDrill);
+    }
+    assert.deepEqual(events, ["read", "start", "governance.host_move.drill"]);
     assert.equal(state.spawns.length, 0);
   });
 

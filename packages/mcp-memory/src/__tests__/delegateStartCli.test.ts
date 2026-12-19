@@ -56,6 +56,24 @@ describe('delegateStartCli', () => {
     assert.equal(body.allowSelf, true)
   })
 
+  it('resolveDelegateCliArgs preserves effort=xhigh and drops invalid effort', () => {
+    const okXhigh = resolveDelegateCliArgs({
+      flags: { 'agent-id': 'auditor', effort: 'xhigh' },
+      goal: '深审',
+      callerAgentId: 'main',
+    })
+    assert.equal(okXhigh.ok, true)
+    if (okXhigh.ok) assert.equal(okXhigh.args.effort, 'xhigh')
+
+    const dropped = resolveDelegateCliArgs({
+      flags: { 'agent-id': 'auditor', effort: 'ultra' },
+      goal: '深审',
+      callerAgentId: 'main',
+    })
+    assert.equal(dropped.ok, true)
+    if (dropped.ok) assert.equal(dropped.args.effort, undefined)
+  })
+
   it('resume start body carries an opaque per-request idempotencyKey, not a content hash', () => {
     const args = {
       agentId: 'auditor',

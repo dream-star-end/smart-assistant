@@ -249,6 +249,7 @@ export type AppChatViewportProps = {
   inputPrediction: ReturnType<typeof useSessionInputPrediction>;
   composerReplyTo: MessageReplyQuote | null;
   setMessageReplyTarget: React.Dispatch<React.SetStateAction<{ sessionId: string; quote: MessageReplyQuote } | null>>;
+  sessionGoalsEnabled: boolean;
   setSessionGoal: (input: GoalSetInput) => Promise<GoalSaveResult | void>;
   transitionSessionGoal: (action: "pause" | "resume" | "complete" | "clear") => Promise<void>;
   composerPrefs: ReturnType<typeof useLocalComposerPrefs>;
@@ -333,7 +334,7 @@ function AppChatTimeline(
           agent={props.agent}
           user={props.demo ? null : props.user}
           onPrefill={props.onPrefillStarter}
-          onOpenGoal={props.demo ? undefined : props.requestGoalIntent}
+          onOpenGoal={props.sessionGoalsEnabled ? props.requestGoalIntent : undefined}
           desktopHideStarters={props.isCenteredEmpty}
         />
       </LazyBoundary>
@@ -495,7 +496,7 @@ export function AppChatViewport(props: AppChatViewportProps) {
   const onPrefillStarter = (text: string) => {
     props.setComposerPrefill({ text, nonce: Date.now(), selectPlaceholder: true });
   };
-  const onOpenGoal = demo ? undefined : props.requestGoalIntent;
+  const onOpenGoal = props.sessionGoalsEnabled ? props.requestGoalIntent : undefined;
   return (
     <>
       <AppChatHeaderBar

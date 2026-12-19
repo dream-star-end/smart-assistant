@@ -14,7 +14,9 @@ import { requireAdmin } from '../../admin/requireAdmin.js'
 import { getPool } from '../../db/index.js'
 import {
   type RsiHarborRunSummary,
+  createDefaultHarborRegistry,
   getRsiHarborHistory,
+  readPersistedHarborReport,
   resolveDefaultHarborArtifactDir,
   runRsiHarborTick,
 } from '../../observability/rsiHarborRunner.js'
@@ -125,6 +127,20 @@ function toIsoStringOrNull(value: unknown): string | null {
   return null
 }
 
+function hydratePersistedHarborPareto(
+  artifactDir: string,
+  latest: RsiHarborRunSummary | null,
+): RsiParetoResult | null {
+  if (!latest || latest.dryRun || !latest.persisted) return null
+  const report = readPersistedHarborReport(artifactDir, latest.artifactDigest)
+  if (!report) return null
+  const totalPoints =
+    report.pareto.frontier.length +
+    report.pareto.dominated.length +
+    report.pareto.disqualified.length
+  return totalPoints > 0 ? report.pareto : null
+}
+
 function parseWindowDays(req: IncomingMessage): 7 | 30 {
   if (req.method !== 'GET') throw new HttpError(405, 'METHOD_NOT_ALLOWED', 'GET required')
   const params = new URL(req.url ?? '/', 'http://localhost').searchParams.getAll('windowDays')
@@ -181,9 +197,8 @@ export async function buildRsiCockpitOverview(
     notes.push('product_friction_events: unavailable (degraded empty queue)')
   }
 
-  const artifacts = opts.harborArtifacts ?? []
-  const paretoResult = selectParetoFrontier(replayHarborArtifacts(artifacts))
-  const tunableKnobs = summarizeTunableKnobs(opts.limitRegistry)
+  const knobRegistry = opts.limitRegistry ?? createDefaultHarborRegistry()
+  const tunableKnobs = summarizeTunableKnobs(knobRegistry)
 
   const artifactDir = opts.harborArtifactDir ?? resolveDefaultHarborArtifactDir()
   const existingHistory = getRsiHarborHistory(10, { artifactDir })
@@ -195,9 +210,9 @@ export async function buildRsiCockpitOverview(
       await runRsiHarborTick(
         {
           incidentProvider: () => incidentInputs,
-          ...(opts.limitRegistry ? { limitRegistry: opts.limitRegistry } : {}),
+          limitRegistry: knobRegistry,
         },
-        { dryRun: true, candidates: artifacts },
+        { dryRun: true, candidates: opts.harborArtifacts ?? [] },
       )
     } catch {
       // Fail-safe: overview stays available even if dry-run seed degrades.
@@ -206,12 +221,29 @@ export async function buildRsiCockpitOverview(
   const allHarborRuns =
     existingHistory.length > 0 ? existingHistory : getRsiHarborHistory(10, { artifactDir })
   const recentRuns = allHarborRuns.slice(0, 5)
+  const latestRun = allHarborRuns[0] ?? null
   const harborHistory: RsiHarborHistorySnapshot = {
-    latest: allHarborRuns[0] ?? null,
+    latest: latestRun,
     recentRuns,
     totalRecorded: allHarborRuns.length,
     artifactDir,
     timerBacked: recentRuns.some((r) => !r.dryRun && r.persisted),
+  }
+
+  let paretoResult: RsiParetoResult
+  let paretoSource: 'harbor_artifacts' | 'no_harbor_runs'
+  if (opts.harborArtifacts !== undefined) {
+    paretoResult = selectParetoFrontier(replayHarborArtifacts(opts.harborArtifacts))
+    paretoSource = opts.harborArtifacts.length > 0 ? 'harbor_artifacts' : 'no_harbor_runs'
+  } else {
+    const hydrated = hydratePersistedHarborPareto(artifactDir, latestRun)
+    if (hydrated) {
+      paretoResult = hydrated
+      paretoSource = 'harbor_artifacts'
+    } else {
+      paretoResult = selectParetoFrontier([])
+      paretoSource = 'no_harbor_runs'
+    }
   }
 
   const hasCritical = evalQueue.some((item) => item.severity === 'critical')
@@ -221,11 +253,12 @@ export async function buildRsiCockpitOverview(
       ? 'attention'
       : 'healthy'
 
+  const hasPareto = paretoSource === 'harbor_artifacts'
   const topFrontier = paretoResult.frontier[0]
   emitRuntimeRsiEvaluated({
     candidateId: paretoResult.recommendedId ?? evalQueue[0]?.caseId ?? `rsi-overview-${commitSha}`,
-    benchmarkId: artifacts.length > 0 ? 'harbor_pareto' : `friction_window_${windowDays}d`,
-    passed: artifacts.length > 0 ? paretoResult.frontier.length > 0 : !degraded && !hasCritical,
+    benchmarkId: hasPareto ? 'harbor_pareto' : `friction_window_${windowDays}d`,
+    passed: hasPareto ? paretoResult.frontier.length > 0 : !degraded && !hasCritical,
     scoreDelta: topFrontier ? Number(topFrontier.passRate.toFixed(4)) : (autoRecoveryRatePct ?? 0),
   })
 
@@ -253,7 +286,7 @@ export async function buildRsiCockpitOverview(
     },
     evalQueue,
     pareto: {
-      source: artifacts.length > 0 ? 'harbor_artifacts' : 'no_harbor_runs',
+      source: paretoSource,
       ...paretoResult,
     },
     tunableKnobs,

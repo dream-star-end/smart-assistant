@@ -20,7 +20,7 @@ import { projectCcbExecutionDescriptor } from '../subprocessRunner.js'
 import { PromptPrivacyUnavailableError } from '../promptPrivacyPolicy.js'
 import { notePrivacyRejection } from '../turnDispatchInbox.js'
 import { getSystemHelpBootstrap } from '../systemHelpFrames.js'
-import { isAppDevelopmentRequest } from './appDevelopmentMode.js'
+import { admittedBuildMode } from './appDevelopmentMode.js'
 import type {
   ExtendedInboundMessage,
   ExternalImageEditQueueState,
@@ -256,6 +256,8 @@ export function buildLeaderSubmitOptions(opts: {
 }) {
   const { frame, turnOpts, turnAuthority } = opts
   const systemHelpBootstrap = getSystemHelpBootstrap(frame)
+  const buildMode = !opts.adapter && !systemHelpBootstrap && turnOpts.safeClientMessageId
+    ? admittedBuildMode(frame, opts.sessionKey, opts.agent.id) : undefined
   const inboundRecovery = frame.content.recovery
   const automaticRetryState = buildAutomaticRetryState(inboundRecovery, turnOpts.safeClientMessageId)
   const resetNativeSession =
@@ -265,9 +267,7 @@ export function buildLeaderSubmitOptions(opts: {
   return {
     readOnly: opts.turnReadOnly,
     systemHelpBootstrap,
-    ...(!opts.adapter && !systemHelpBootstrap && turnOpts.safeClientMessageId &&
-      isAppDevelopmentRequest(frame, opts.sessionKey, opts.agent.id)
-      ? { appDevelopmentMode: true as const } : {}),
+    ...(buildMode ? { buildMode } : {}),
     historicalMessages: opts.masterHistoricalMessages,
     codexRoute: turnOpts.safeCodexRoute,
     grokRoute: turnOpts.safeGrokRoute,

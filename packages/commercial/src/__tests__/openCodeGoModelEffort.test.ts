@@ -75,15 +75,20 @@ describe('OpenCode Go vision ceiling', () => {
     assert.equal(providerCapabilityCeiling(route()).supportsVision, false)
   })
 
-  test('Flash canonical and legacy alias require the real Go upstream for native vision', () => {
+  test('Flash canonical and legacy alias accept vision on real Go and official deepseek-flash, rejecting non-vision routes', () => {
     for (const modelId of ['deepseek-v4-flash', 'deepseek-v4-flash-opencode-go']) {
       const entry = { modelId, engine: 'ccb', state: 'active', providerId: 'opencodego',
         upstreamModelId: 'deepseek-v4.1-flash',
         capabilityProfile: { supportsVision: true, reasoning: { supported: [] } } };
       assert.deepEqual(checkSnapshotCapabilities({ entries: [entry] }), []);
+      // OCV5-1397 (2026-12-19 live probe): official deepseek-flash supports vision natively.
+      assert.deepEqual(
+        checkSnapshotCapabilities({ entries: [{ ...entry, providerId: 'deepseek', upstreamModelId: 'deepseek-flash' }] }),
+        [],
+      );
       for (const route of [
         { providerId: 'opencodego', upstreamModelId: 'deepseek-v4-flash' },
-        { providerId: 'deepseek', upstreamModelId: 'deepseek-flash' },
+        { providerId: 'deepseek', upstreamModelId: 'deepseek-v4-pro' },
       ]) {
         assert.equal(checkSnapshotCapabilities({ entries: [{ ...entry, ...route }] }).length, 1);
       }

@@ -10,6 +10,11 @@ import {
   listCrashFencedContainerIds,
   markContainerCrashFenced,
 } from './containerStopFence.js'
+import {
+  dispatchOcpLifecycle,
+  recordOcpDispatchAccepted,
+  recordOcpDispatchTerminal,
+} from './ocpProcessLifecycleHook.js'
 import { durableRetryDelayMs } from './turnControlStore.js'
 import type { Queryable } from './turnDispatchStore.js'
 
@@ -456,7 +461,16 @@ export async function markRecoveryContainerReceipt(
         AND EXISTS (SELECT 1 FROM authoritative)`,
     [input.dispatchId, input.dispatchAttemptNo, input.expectedDispatchLeaseEpoch],
   )
-  return result.rowCount === 1
+  if (result.rowCount === 1) {
+    await dispatchOcpLifecycle(pool, input.dispatchId, () =>
+      recordOcpDispatchAccepted(pool, {
+        dispatchId: input.dispatchId,
+        leaseEpoch: input.expectedDispatchLeaseEpoch,
+      }),
+    )
+    return true
+  }
+  return false
 }
 
 /** Hold the exact recovery root and job row across the synchronous websocket
@@ -673,7 +687,18 @@ export async function pauseRecoveryPreReceipt(
       pauseReason,
     ],
   )
-  return result.rowCount === 1
+  if (result.rowCount === 1) {
+    await dispatchOcpLifecycle(pool, input.dispatchId, () =>
+      recordOcpDispatchTerminal(pool, {
+        dispatchId: input.dispatchId,
+        expectedEpoch: input.dispatchLeaseEpoch,
+        outcome: 'not_accepted',
+        failureCode: pauseReason,
+      }),
+    )
+    return true
+  }
+  return false
 }
 
 export type RecoveryJobTerminalRow = {

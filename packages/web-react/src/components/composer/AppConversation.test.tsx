@@ -2,6 +2,7 @@ import "@testing-library/jest-dom/vitest";
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, expect, test, vi } from "vitest";
 import { Composer } from "../Composer";
+import { appEditContent } from "../chat/userContextChips";
 import { ToastProvider } from "../ui";
 
 afterEach(() => { cleanup(); localStorage.clear(); sessionStorage.clear(); });
@@ -58,7 +59,7 @@ test("空模式不发空任务，与网站模式双向互斥；可再次点选�
   expect(screen.queryByTestId("composer-app-mode-tray")).not.toBeInTheDocument();
   expect(screen.getByLabelText("消息输入框")).toHaveValue("我的作品集");
   send();
-  expect(onSend.mock.calls[0][0]).toMatch(/^\[网站构建模式\]/);
+  expect(onSend.mock.calls[0][0]).toBe("[网站构建模式]\n\n我的作品集");
   expect(onSend.mock.calls[0][0]).not.toContain("[应用开发模式]");
   await select("app-kit");
   await select("app-kit");
@@ -86,3 +87,45 @@ test("新会话转正保留模式，跨会话和账号立即隔离；编辑恢�
   view.rerender(ui("bob:456","bob:456"));
   expect(screen.queryByTestId("composer-app-mode-tray")).not.toBeInTheDocument();
 },20000);
+
+test("网站模式保留选区、允许直接续写，多轮只发标记，切换会话即停止", async () => {
+  const onSend = vi.fn();
+  const ui = (scope: string) => <ToastProvider>
+    <Composer draftKey={scope} buildModeKey={scope} placeholder="普通消息" onSend={onSend} />
+  </ToastProvider>;
+  const view = render(ui("alice:site"));
+  const field = screen.getByLabelText("消息输入框") as HTMLTextAreaElement;
+  type("做个摄影网站");
+  field.setSelectionRange(2, 4);
+  await select("website-mode");
+  expect(screen.getByLabelText("消息输入框")).toBe(field);
+  expect([field.selectionStart, field.selectionEnd]).toEqual([2, 4]);
+  await waitFor(() => expect(field).toHaveFocus());
+  expect(field.placeholder).toContain("网站");
+  expect(screen.queryByRole("dialog")).toBeNull();
+  expect(onSend).not.toHaveBeenCalled();
+  send();
+  type("改成深色");
+  send();
+  expect(onSend.mock.calls.map((args) => args[0])).toEqual([
+    "[网站构建模式]\n\n做个摄影网站", "[网站构建模式]\n\n改成深色",
+  ]);
+  view.rerender(ui("alice:another"));
+  expect(screen.queryByTestId("composer-website-mode-tray")).toBeNull();
+  type("普通消息");
+  send();
+  expect(onSend.mock.calls[2][0]).toBe("普通消息");
+}, 22000);
+
+test("从应用模式编辑历史网站消息，恢复网站模式且不重复提示词", async () => {
+  const onSend = vi.fn();
+  const view = render(<ToastProvider><Composer onSend={onSend} /></ToastProvider>);
+  await select("app-kit");
+  const edit = appEditContent("[网站构建模式] 请以可预览、可发布的现代 Web 站点方式设计与实现以下需求。\r\n\r\n作品集");
+  view.rerender(<ToastProvider><Composer onSend={onSend} prefill={{ ...edit, nonce: 1 }} /></ToastProvider>);
+  expect(screen.getByTestId("composer-website-mode-tray")).toBeInTheDocument();
+  expect(screen.queryByTestId("composer-app-mode-tray")).toBeNull();
+  expect(screen.getByLabelText("消息输入框")).toHaveValue("作品集");
+  send();
+  expect(onSend.mock.calls[0][0]).toBe("[网站构建模式]\n\n作品集");
+}, 22000);

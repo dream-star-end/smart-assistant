@@ -1,14 +1,18 @@
 import "@testing-library/jest-dom/vitest";
-import type { HostMovePreflight } from "@openclaude/protocol/selfhostGovernance";
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
-import { afterEach, expect, test, vi } from "vitest";
+import type { HostMoveDrill, HostMovePreflight } from "@openclaude/protocol/selfhostGovernance";
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { getVisibleAdminGroups, getVisibleAdminPage, getSimpleAdminGroups } from "../../registry";
 import { parseAdminHash } from "../../router";
 import { ApiError } from "../../../lib/api/http";
 import HostMovePage from "./index";
 
 const inspect = vi.hoisted(() => vi.fn());
-vi.mock("../../../lib/api/governanceApi", () => ({ inspectHostMove: inspect }));
+const read = vi.hoisted(() => vi.fn());
+const start = vi.hoisted(() => vi.fn());
+vi.mock("../../../lib/api/governanceApi", () => ({
+  inspectHostMove: inspect, getHostMoveDrill: read, startHostMoveDrill: start,
+}));
 
 const ok = {
   result: "ok", fresh: true, passed: true, lastOkAt: "2026-12-18T10:01:20Z", receiptPresent: false,
@@ -23,10 +27,39 @@ const report: HostMovePreflight = {
   requires: ["dependencies", "registered_target", "isolated_restore", "single_writer_fence", "owner_approval"],
 };
 
+const idle: HostMoveDrill = {
+  domain: "oc-v5-drill/v1", release: report.release, configured: true, synthetic: true, canCutover: false,
+  state: "idle", phase: "none", runId: null, runRelease: null, updatedAt: null, reason: null, evidence: null,
+  capacity: null,
+};
+const running: HostMoveDrill = {
+  ...idle, state: "running", phase: "restore", runId: "b".repeat(32), runRelease: idle.release, updatedAt: ok.lastOkAt,
+};
+const passed: HostMoveDrill = {
+  ...running, state: "passed", phase: "complete",
+  evidence: {
+    profiles: 2, cases: 4, volumes: 10, missed: 3, peakMiB: 512, peakTasks: 17,
+    oom: 0, servicesStable: true, cleaned: true, sha256: "a".repeat(64),
+  },
+  capacity: {
+    measuredAt: ok.lastOkAt, capBytes: 9_500_000_000, usedBytes: 8_113_000_000,
+    coexistBytes: 16_144_000_000, shortfallBytes: 6_644_000_000,
+  },
+};
+const action = () => screen.getByRole("button", { name: "一键隔离演练" });
+const refresh = () => screen.getByRole("button", { name: "刷新状态" });
+
+beforeEach(() => {
+  read.mockResolvedValue(idle);
+});
+
 afterEach(() => {
   cleanup();
   inspect.mockReset();
+  read.mockReset();
+  start.mockReset();
   vi.restoreAllMocks();
+  vi.unstubAllGlobals();
 });
 
 test("navigation, quick search routes and deep links require the selfhost owner probe", () => {
@@ -80,4 +113,96 @@ test("no duplicate work, and unmount aborts the pending request", () => {
   expect(signal.aborted).toBe(false);
   page.unmount();
   expect(signal.aborted).toBe(true);
+});
+
+test("drill reads status only on mount, submits once and refreshes without resubmitting", async () => {
+  start.mockResolvedValueOnce(running);
+  render(<HostMovePage />);
+  expect(await screen.findByText("待演练")).toBeVisible();
+  expect(start).not.toHaveBeenCalled();
+  expect(inspect).not.toHaveBeenCalled();
+  fireEvent.click(action());
+  expect(action()).toBeDisabled();
+  expect(refresh()).toBeDisabled();
+  fireEvent.click(action());
+  expect(await screen.findByText("演练中")).toBeVisible();
+  expect(action()).toBeDisabled();
+  expect(screen.getByText(/正在恢复与核对/)).toBeVisible();
+  expect(screen.queryByRole("button", { name: /下载演练/ })).toBeNull();
+  read.mockResolvedValueOnce(passed);
+  fireEvent.click(refresh());
+  expect(await screen.findByText("合成演练通过")).toBeVisible();
+  expect(screen.getByText(/两版各检出 3 次漏触发/)).toBeVisible();
+  expect(screen.getByText(/还缺 6.644 GB/)).toBeVisible();
+  expect(screen.getByRole("button", { name: "下载演练报告" })).toBeEnabled();
+  expect(read).toHaveBeenCalledTimes(2);
+  expect(start).toHaveBeenCalledTimes(1);
+  expect(start.mock.calls[0]).toHaveLength(2);
+  expect(start.mock.calls[0]![1]).toBeInstanceOf(AbortSignal);
+});
+
+test("an unpaired host or a response that permits cutover cannot enable the drill", async () => {
+  read.mockResolvedValueOnce({ ...idle, configured: false, state: "unconfigured" })
+    .mockResolvedValueOnce({ ...passed, canCutover: true });
+  render(<HostMovePage />);
+  expect(await screen.findByText("未配置")).toBeVisible();
+  expect(action()).toBeDisabled();
+  expect(screen.queryByRole("textbox")).toBeNull();
+  fireEvent.click(refresh());
+  expect(await screen.findByRole("alert")).toHaveTextContent("无法读取");
+  expect(action()).toBeDisabled();
+  expect(screen.queryByText("合成演练通过")).toBeNull();
+  expect(start).not.toHaveBeenCalled();
+});
+
+test("older release is historical, a duplicate run is explicit, and failed refresh removes stale evidence", async () => {
+  const old = { ...passed, runRelease: "a".repeat(40) };
+  read.mockResolvedValueOnce(old).mockRejectedValueOnce(new Error("private diagnostic"));
+  start.mockResolvedValueOnce(old);
+  render(<HostMovePage />);
+  expect(await screen.findByText("历史记录")).toBeVisible();
+  expect(screen.queryByText("合成演练通过")).toBeNull();
+  expect(screen.getByText(/不能验证当前版本/)).toBeVisible();
+  expect(screen.getByRole("button", { name: "下载历史演练报告" })).toBeEnabled();
+  fireEvent.click(action());
+  expect(await screen.findByText(/未重复启动/)).toBeVisible();
+  fireEvent.click(refresh());
+  expect(await screen.findByRole("alert")).toHaveTextContent("无法读取");
+  expect(screen.queryByText(/历史演练报告|6.644 GB|private diagnostic/)).toBeNull();
+  expect(action()).toBeDisabled();
+});
+
+test("lost submission response requires a read before another attempt, and unmount aborts", async () => {
+  start.mockRejectedValueOnce(new Error("private diagnostic"));
+  render(<HostMovePage />);
+  await screen.findByText("待演练");
+  fireEvent.click(action());
+  expect(await screen.findByRole("alert")).toHaveTextContent("先刷新状态");
+  expect(action()).toBeDisabled();
+  read.mockReturnValueOnce(new Promise(() => {}));
+  fireEvent.click(refresh());
+  const signal = read.mock.calls[1]![1] as AbortSignal;
+  expect(signal.aborted).toBe(false);
+  cleanup();
+  expect(signal.aborted).toBe(true);
+  expect(start).toHaveBeenCalledTimes(1);
+});
+
+test("only an explicit download exports the allow-listed drill report, never diagnostic fields", async () => {
+  read.mockResolvedValueOnce({ ...passed, target: "sensitive", evidence: { ...passed.evidence, command: "private" } });
+  const make = vi.fn((_blob: Blob) => "blob:drill");
+  const revoke = vi.fn();
+  vi.stubGlobal("URL", Object.assign(class extends URL {}, { createObjectURL: make, revokeObjectURL: revoke }));
+  const click = vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => {});
+  render(<HostMovePage />);
+  const button = await screen.findByRole("button", { name: "下载演练报告" });
+  expect(make).not.toHaveBeenCalled();
+  fireEvent.click(button);
+  expect(click).toHaveBeenCalledTimes(1);
+  const reader = new FileReader();
+  reader.readAsText(make.mock.calls[0]![0]);
+  await waitFor(() => expect(reader.readyState).toBe(FileReader.DONE));
+  await waitFor(() => expect(revoke).toHaveBeenCalledWith("blob:drill"), { timeout: 2500 });
+  expect(JSON.parse(String(reader.result))).toEqual(passed);
+  expect(start).not.toHaveBeenCalled();
 });

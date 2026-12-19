@@ -35,6 +35,7 @@ export function LandingTutorialOverlay({
   const initial = readLocationRoute(location);
   const [open, setOpen] = useState(true);
   const [blogEnabled, setBlogEnabled] = useState(false);
+  const [sessionGoalsEnabled, setSessionGoalsEnabled] = useState(false);
   const [topic, setTopic] = useState<ProductFeatureId | null>(initial.tutorialTopic);
   const [caseId, setCase] = useState<TutorialCaseId | null>(initial.tutorialCase);
   const [community, setCommunity] = useState<string | null>(initial.tutorialCommunity);
@@ -47,7 +48,9 @@ export function LandingTutorialOverlay({
     api
       .getPublicConfig()
       .then((cfg) => {
-        if (!cancelled) setBlogEnabled(cfg.featureCommunityBlog === true);
+        if (cancelled) return;
+        setBlogEnabled(cfg.featureCommunityBlog === true);
+        setSessionGoalsEnabled(cfg.featureSessionGoals === true);
       })
       .catch(() => {});
     return () => {
@@ -93,6 +96,7 @@ export function LandingTutorialOverlay({
       tab={tab}
       work={work}
       step={step}
+      sessionGoalsEnabled={sessionGoalsEnabled}
       blogEnabled={blogEnabled}
       blogRequest={null}
       setOpen={handleSetOpen}

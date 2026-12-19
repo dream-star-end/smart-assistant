@@ -129,13 +129,14 @@ test("Persistent overrides a saved Ultra only for this submission, before queuei
   const fixture = {
     activeId: id, draftSessionId: id, user: { id: "u" }, auth, authRef: { current: auth },
     agent: { id: "main" }, demo: false, modelId: model, models: [{ id: model, engine: "codex", supported_efforts: ["max"] }],
-    publicCfg: { featureCodexUltraOnce: true, featureCodexPersistent: true }, sessionEffort: "ultra", collabUi: { ...EMPTY_COLLAB_UI, mode: "solo" },
+    publicCfg: { featureCodexUltraOnce: true, featureCodexPersistent: true, featureSessionGoals: false }, sessionEffort: "ultra", collabUi: { ...EMPTY_COLLAB_UI, mode: "solo" },
     sessions: [{ id, ownerUserId: "u", messageCount: 1, modelId: model }],
     collabEpochRef: { current: 0 }, selectedSessionIdRef: { current: id },
     draftProjectRef: { current: null }, stopRef: { current: false }, sendImplicitRatingRef: { current: null },
     sockRef: { current: {
       execution: { sessionId: id, deviceId: null, executionEnv: "cloud" },
-      getMessages: () => [], getSession: () => ({ id }), ensureSession: noop, send,
+      getMessages: () => [], // An old local snapshot must not block a new personal persistent turn.
+      getSession: () => ({ id, goalState: { status: "active" } }), ensureSession: noop, send,
     } },
     setSessions: noop, setChatError: noop, setCollabUi: noop, setCollabSaveError: noop, toast,
   } as unknown as ComposerSendInput;
@@ -150,6 +151,7 @@ test("Persistent overrides a saved Ultra only for this submission, before queuei
     expect(send).toHaveBeenLastCalledWith(expect.objectContaining({ effortLevel: "ultra" }));
     expect(send).not.toHaveBeenLastCalledWith(expect.objectContaining({ persistentLimits: expect.anything() }));
     for (const extra of [
+      { publicCfg: { ...fixture.publicCfg!, featureSessionGoals: true } },
       { publicCfg: null }, { publicCfg: { ...fixture.publicCfg!, featureCodexPersistent: false } },
       { serviceTier: "fast" as const }, { assistantMode: true }, { modelId: "gpt-6.2-sol" },
       { collabUi: { ...EMPTY_COLLAB_UI, mode: "advisor" as const } },

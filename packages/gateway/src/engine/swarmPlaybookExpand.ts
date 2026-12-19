@@ -240,7 +240,7 @@ export function renderExpandedSwarmPlaybook<T extends PlaybookTemplateLike>(
       ? [
           '- **P2P 交接防瓶颈**：`@name` 是唤醒门铃而非抄送（CC），上下游直接 `@下一环节负责人` 闭环交接与返修，仅在最终 `[done]` 交付、需要拍板或遇阻塞时唤醒 `@coordinator`。',
           '- **按角色前缀与 `#seq` 隔离（禁调 `channel`）**：本地原生 `swarm` 工具仅支持 `status|models|add|model|kill|title`，严禁调用 `swarm{action:"channel"}`；跨成员引用前文汇报一律写贴号 `#seq`（禁整段复制转述），非 `brief` 讨论贴严格 `≤1,500` 字（长报告落文件传路径）；需继承协调者已读热上下文时可传 `fork:"coordinator"`（必须在 `brief` 提醒该 worker 仅有原生工具，勿调 `oc_bash`/`oc_grep`/`skill_view`）。',
-          '- **收口与显式快慢分层选模**：只读侦察/审查（`scout`/`verifier`/`integrator`）默认显式指定放行列表中的轻量快档（如 `hydrogen-medium`/`low` 或当前家族 `medium`），仅核心复杂写手用 `high`/`xhigh`；多 `share` 写手收口可派专职 `integrator` 预合并跑完单测再交 `@coordinator` 终审。',
+          '- **收口与显式快慢分层选模**：只读侦察/审查（`scout`/`verifier`/`integrator`）默认显式指定放行列表中的轻量快档（如 `gemini-4-neon-low`/`medium` 或当前家族 `low`/`medium`），仅核心复杂写手用 `high`/`xhigh`；多 `share` 写手收口可派专职 `integrator` 预合并跑完单测再交 `@coordinator` 终审。',
         ].join('\n')
       : mode === 'remote'
         ? [

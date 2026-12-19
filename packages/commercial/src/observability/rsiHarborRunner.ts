@@ -5,54 +5,51 @@
  * fail-closed Exam Tamper Guard & LimitRegistry knob check -> 3D Pareto frontier ->
  * double-redacted ArtifactStore persistence -> LimitRegistry-bounded run history.
  */
-import { mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs'
+import {
+  lstatSync,
+  mkdirSync,
+  readFileSync,
+  realpathSync,
+  renameSync,
+  unlinkSync,
+  writeFileSync,
+} from 'node:fs'
 import path from 'node:path'
 import {
-  type LimitDeclaration, type LimitHitHandler, type LimitProfile, type LimitRegistry, type LimitResolveContext,
-  buildBoundedSlice, createDefaultKernelLimitRegistry, createLimitRegistry, redactText, sha256Hex,
+  type LimitHitHandler,
+  type LimitProfile,
+  type LimitRegistry,
+  buildBoundedSlice,
+  redactText,
+  sha256Hex,
 } from '@openclaude/kernel'
 import { ArtifactDigest } from '@openclaude/protocol/ocp'
 import { type ArtifactStore, createArtifactStore } from '@openclaude/storage'
 import {
-  EXAM_GUARD_RULES, type ExamTamperRule, type ExamTamperViolation, type HarborArtifactRecord,
-  type RsiEvalCase, type RsiIncidentInput, type RsiParetoPoint, type RsiParetoResult,
-  type RsiTunableKnob, buildEvalCaseFromIncident, evaluateExamTamperGuard,
-  redactSensitiveText, replayHarborArtifacts, selectParetoFrontier, summarizeTunableKnobs,
+  RSI_HARBOR_LIMIT_IDS,
+  RSI_HARBOR_LIMITS,
+  createDefaultHarborRegistry,
+  synthesizeHarborKnobCandidates,
+} from './rsiHarborSynthesis.js'
+import {
+  EXAM_GUARD_RULES,
+  type ExamTamperRule,
+  type ExamTamperViolation,
+  type HarborArtifactRecord,
+  type RsiEvalCase,
+  type RsiIncidentInput,
+  type RsiParetoPoint,
+  type RsiParetoResult,
+  type RsiTunableKnob,
+  buildEvalCaseFromIncident,
+  evaluateExamTamperGuard,
+  redactSensitiveText,
+  replayHarborArtifacts,
+  selectParetoFrontier,
+  summarizeTunableKnobs,
 } from './rsiLoopEngine.js'
 
-export const RSI_HARBOR_LIMIT_IDS = {
-  historyMaxRuns: 'commercial.rsi_harbor.history_max_runs',
-  maxIncidents: 'commercial.rsi_harbor.max_incidents',
-  maxCandidates: 'commercial.rsi_harbor.max_candidates',
-  maxArtifactBytes: 'commercial.rsi_harbor.max_artifact_bytes',
-} as const
-
-export const RSI_HARBOR_LIMITS: readonly LimitDeclaration[] = Object.freeze([
-  Object.freeze({
-    id: RSI_HARBOR_LIMIT_IDS.historyMaxRuns, domain: 'commercial.rsi_harbor', tier: 'L2_budget',
-    unit: 'runs', owner: 'commercial-observability', onHit: 'truncate_with_ref', tunable: true,
-    rationale: 'Bound in-memory RSI Harbor replay history ring buffer while retaining recent runs',
-    derive: (ctx: LimitResolveContext) => (ctx.profile === 'personal_admin' ? 64 : 32),
-  }),
-  Object.freeze({
-    id: RSI_HARBOR_LIMIT_IDS.maxIncidents, domain: 'commercial.rsi_harbor', tier: 'L2_budget',
-    unit: 'incidents', owner: 'commercial-observability', onHit: 'truncate_with_ref', tunable: true,
-    rationale: 'Cap incident inputs converted into frozen eval cases per Harbor tick',
-    value: 50,
-  }),
-  Object.freeze({
-    id: RSI_HARBOR_LIMIT_IDS.maxCandidates, domain: 'commercial.rsi_harbor', tier: 'L2_budget',
-    unit: 'candidates', owner: 'commercial-observability', onHit: 'truncate_with_ref', tunable: true,
-    rationale: 'Cap candidate artifacts evaluated in a single Harbor replay and Pareto frontier pass',
-    value: 24,
-  }),
-  Object.freeze({
-    id: RSI_HARBOR_LIMIT_IDS.maxArtifactBytes, domain: 'commercial.rsi_harbor', tier: 'L2_budget',
-    unit: 'bytes', owner: 'commercial-observability', onHit: 'fail_loud', tunable: true,
-    rationale: 'Bound serialized RSI Harbor replay report payload persisted to ArtifactStore',
-    value: 1048576,
-  }),
-])
+export { RSI_HARBOR_LIMIT_IDS, RSI_HARBOR_LIMITS, createDefaultHarborRegistry }
 
 export interface RsiHarborRejection {
   readonly candidateId: string
@@ -114,6 +111,9 @@ export interface RsiHarborTickOptions {
   readonly dryRun?: boolean
   readonly profile?: LimitProfile
   readonly runId?: string
+  readonly baselineLatencyMs?: number | null
+  readonly totalTasks?: number | null
+  readonly notes?: readonly string[]
 }
 
 export interface RsiHarborTickResult {
@@ -227,8 +227,141 @@ function persistRunSummaryToDiskIndex(
   }
 }
 
-function createDefaultHarborRegistry(onLimitHit?: LimitHitHandler): LimitRegistry {
-  return createLimitRegistry({ initial: [...createDefaultKernelLimitRegistry().list(), ...RSI_HARBOR_LIMITS], onLimitHit })
+function isValidPersistedKnobOverrides(raw: unknown): raw is Readonly<Record<string, number>> {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return false
+  for (const val of Object.values(raw as Record<string, unknown>)) {
+    if (typeof val !== 'number' || !Number.isFinite(val) || val < 0) return false
+  }
+  return true
+}
+
+function isValidPersistedParetoPoint(raw: unknown): raw is RsiParetoPoint {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return false
+  const p = raw as Record<string, unknown>
+  return (
+    typeof p.candidateId === 'string' &&
+    p.candidateId.length > 0 &&
+    typeof p.label === 'string' &&
+    typeof p.passRate === 'number' &&
+    Number.isFinite(p.passRate) &&
+    typeof p.latencyMs === 'number' &&
+    Number.isFinite(p.latencyMs) &&
+    typeof p.costUsd === 'number' &&
+    Number.isFinite(p.costUsd) &&
+    (p.status === 'frontier' || p.status === 'dominated' || p.status === 'disqualified') &&
+    (p.dominatedBy === null || typeof p.dominatedBy === 'string') &&
+    (p.disqualificationReason === null || typeof p.disqualificationReason === 'string') &&
+    isValidPersistedKnobOverrides(p.knobOverrides)
+  )
+}
+
+function normalizePersistedPareto(raw: unknown): RsiParetoResult | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null
+  const p = raw as Record<string, unknown>
+  if (!Array.isArray(p.frontier) || !Array.isArray(p.dominated) || !Array.isArray(p.disqualified)) {
+    return null
+  }
+  if (p.recommendedId !== null && typeof p.recommendedId !== 'string') return null
+  if (
+    !p.frontier.every(isValidPersistedParetoPoint) ||
+    !p.dominated.every(isValidPersistedParetoPoint) ||
+    !p.disqualified.every(isValidPersistedParetoPoint)
+  ) {
+    return null
+  }
+  return Object.freeze({
+    frontier: Object.freeze(p.frontier.map(sanitizeParetoPoint)),
+    dominated: Object.freeze(p.dominated.map(sanitizeParetoPoint)),
+    disqualified: Object.freeze(p.disqualified.map(sanitizeParetoPoint)),
+    recommendedId: p.recommendedId ? scrubFreeText(p.recommendedId) : null,
+  })
+}
+
+const HARBOR_DIGEST_RE = /^sha256:([a-f0-9]{64})$/
+
+/**
+ * Safely read and validate a persisted Harbor replay report from ArtifactStore on disk.
+ * Enforces strict digest syntax, path-traversal / symlink-escape guards, LimitRegistry
+ * maxArtifactBytes bound, SHA-256 content integrity, and structural report validation.
+ */
+export function readPersistedHarborReport(
+  artifactDir: string,
+  digest: string,
+): RsiHarborReplayReport | null {
+  if (typeof artifactDir !== 'string' || typeof digest !== 'string') return null
+  const trimmedDir = artifactDir.trim()
+  if (!trimmedDir || trimmedDir.includes('\0') || digest.includes('\0')) return null
+  const match = HARBOR_DIGEST_RE.exec(digest.trim())
+  if (!match) return null
+  const hex = match[1]!
+
+  try {
+    const rootDir = path.resolve(trimmedDir)
+    const candidatePath = path.resolve(rootDir, hex.slice(0, 2), hex)
+    const rel = path.relative(rootDir, candidatePath)
+    if (!rel || rel.startsWith('..') || path.isAbsolute(rel)) return null
+
+    const stat = lstatSync(candidatePath)
+    if (stat.isSymbolicLink() || !stat.isFile()) return null
+    const maxBytes = createDefaultHarborRegistry().resolve(RSI_HARBOR_LIMIT_IDS.maxArtifactBytes)
+    if (stat.size <= 0 || stat.size > maxBytes) return null
+
+    const realRoot = realpathSync(rootDir)
+    const realFile = realpathSync(candidatePath)
+    if (!realFile.startsWith(`${realRoot}${path.sep}`)) return null
+
+    const raw = readFileSync(realFile, 'utf8')
+    if (sha256Hex(raw) !== hex) return null
+
+    const parsed: unknown = JSON.parse(raw)
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null
+    const rec = parsed as Partial<RsiHarborReplayReport>
+    if (
+      rec.schemaVersion !== 1 ||
+      typeof rec.runId !== 'string' ||
+      !rec.runId.trim() ||
+      typeof rec.generatedAt !== 'string' ||
+      !rec.generatedAt.trim() ||
+      typeof rec.dryRun !== 'boolean' ||
+      typeof rec.evalSuiteHash !== 'string' ||
+      !Array.isArray(rec.evalCases) ||
+      !Array.isArray(rec.tunableKnobs) ||
+      !rec.examGuard ||
+      typeof rec.examGuard !== 'object' ||
+      Array.isArray(rec.examGuard)
+    ) {
+      return null
+    }
+    const pareto = normalizePersistedPareto(rec.pareto)
+    if (!pareto) return null
+
+    const examGuardObj = rec.examGuard
+    return Object.freeze({
+      schemaVersion: 1 as const,
+      runId: rec.runId,
+      generatedAt: rec.generatedAt,
+      dryRun: rec.dryRun,
+      evalSuiteHash: rec.evalSuiteHash,
+      evalCases: Object.freeze([...rec.evalCases]),
+      examGuard: Object.freeze({
+        enforced: true as const,
+        ruleCount: typeof examGuardObj.ruleCount === 'number' ? examGuardObj.ruleCount : EXAM_GUARD_RULES.length,
+        checkedCandidates: typeof examGuardObj.checkedCandidates === 'number' ? examGuardObj.checkedCandidates : 0,
+        rejectedCount: typeof examGuardObj.rejectedCount === 'number' ? examGuardObj.rejectedCount : 0,
+        rules: Array.isArray(examGuardObj.rules) ? Object.freeze([...examGuardObj.rules]) : EXAM_GUARD_RULES,
+        rejections: Array.isArray(examGuardObj.rejections) ? Object.freeze([...examGuardObj.rejections]) : Object.freeze([]),
+      }),
+      pareto,
+      tunableKnobs: Object.freeze([...rec.tunableKnobs]),
+      degraded: rec.degraded === true,
+      notes: Array.isArray(rec.notes)
+        ? Object.freeze(rec.notes.filter((n): n is string => typeof n === 'string'))
+        : Object.freeze([]),
+    })
+  } catch {
+    /* fail-safe on missing, unreadable, tampered, or malformed report artifact */
+    return null
+  }
 }
 
 function resolveAuthority(id: string, caller: LimitRegistry | undefined, fallback: LimitRegistry): LimitRegistry {
@@ -462,6 +595,12 @@ export async function runRsiHarborTick(
   const dryRun = options.dryRun === true
   const generatedAt = (deps.now ?? (() => new Date().toISOString()))()
   const notes: string[] = []
+  if (Array.isArray(options.notes)) {
+    for (const rawNote of options.notes) {
+      const clean = scrubFreeText(rawNote)
+      if (clean) notes.push(clean)
+    }
+  }
   let degraded = false
   let rawIncidents: readonly RsiIncidentInput[] = []
 
@@ -481,14 +620,27 @@ export async function runRsiHarborTick(
   )
   if (incidentSlice.truncated) notes.push(`incidents truncated to ${incidentSlice.shown}/${incidentSlice.total}`)
 
+  const { evalCases, evalSuiteHash } = buildFrozenEvalSuite(incidentSlice.items)
+  const rawCandidates =
+    options.candidates !== undefined
+      ? options.candidates
+      : evalCases.length > 0 && !degraded
+        ? synthesizeHarborKnobCandidates({
+            evalCases,
+            baselineLatencyMs: options.baselineLatencyMs,
+            totalTasks: options.totalTasks,
+            limitRegistry: knobRegistry,
+            profile: options.profile,
+          })
+        : []
+
   const candidateSlice = buildBoundedSlice(
-    options.candidates ?? [], RSI_HARBOR_LIMIT_IDS.maxCandidates,
+    rawCandidates, RSI_HARBOR_LIMIT_IDS.maxCandidates,
     resolveAuthority(RSI_HARBOR_LIMIT_IDS.maxCandidates, deps.limitRegistry, fallbackRegistry),
     { profile: options.profile },
   )
   if (candidateSlice.truncated) notes.push(`candidates truncated to ${candidateSlice.shown}/${candidateSlice.total}`)
 
-  const { evalCases, evalSuiteHash } = buildFrozenEvalSuite(incidentSlice.items)
   const { rejections, pareto, candidateIds } = auditAndEvaluateCandidates(candidateSlice.items, knobRegistry, degraded)
   const runId =
     scrubFreeText(options.runId) ??

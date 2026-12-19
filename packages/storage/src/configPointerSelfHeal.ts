@@ -87,6 +87,11 @@ export const LEGACY_MODEL_POINTER_ALIASES: Readonly<Record<string, string>> = Ob
   'cursor-grok-4.7-max': ANTIGRAVITY_DEFAULT_STRONG_MODEL,
   'antigravity-claude-sonnet-5.5': ANTIGRAVITY_DEFAULT_STRONG_MODEL,
   'antigravity-claude-opus-5.5': ANTIGRAVITY_DEFAULT_ARCHITECT_MODEL,
+  // When Hydrogen is disabled in a catalog (e.g. selfhost), heal stale local config pointers to Neon.
+  // When Hydrogen remains routable (e.g. commercial), resolveHealedModelPointer returns early before aliases.
+  'antigravity-gemini-4-hydrogen': ANTIGRAVITY_DEFAULT_FAST_MODEL,
+  'antigravity-gemini-4-hydrogen-remote': 'antigravity-gemini-4-neon-remote',
+  'pi-gemini-4-hydrogen': 'pi-gemini-4-neon',
 })
 
 export const DEPRECATED_PROVIDERS: ReadonlySet<string> = new Set([

@@ -89,14 +89,14 @@ async function copyTextSafe(text: string): Promise<boolean> {
 export function TopicOperationCard({
   topicId,
   stepNumber,
-  taskboardEnabled,
+  topicVisible,
   onSelectTopic,
   onRunAction,
   actionState,
 }: {
   topicId: ProductFeatureId;
   stepNumber: number | null;
-  taskboardEnabled: boolean;
+  topicVisible: (id: ProductFeatureId) => boolean;
   onSelectTopic: (topicId: ProductFeatureId | null) => void;
   onRunAction?: (topic: TutorialTopic) => void;
   actionState?: (topic: TutorialTopic) => {
@@ -405,9 +405,7 @@ export function TopicOperationCard({
 
       {/* 相关能力跳转 */}
       {(() => {
-        const visibleRelated = taskboardEnabled
-          ? topic.related
-          : topic.related.filter((relatedId) => relatedId !== "taskboard");
+        const visibleRelated = topic.related.filter(topicVisible);
         if (visibleRelated.length === 0) return null;
         return (
           <section aria-label="相关能力" className="flex flex-col gap-2.5">

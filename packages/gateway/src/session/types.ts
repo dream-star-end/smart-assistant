@@ -3,6 +3,7 @@
  * Type-only module: zero runtime imports, zero cycles.
  */
 import type {
+  BuildMode,
   DurableAgentGroup,
   GoalStateSnapshot,
   GrokExecutionDescriptor,
@@ -191,7 +192,7 @@ export interface GetOrCreateOpts {
 }
 
 export interface SubmitOpts extends EngineRouteOverrides {
-  appDevelopmentMode?: true
+  buildMode?: BuildMode
   historicalMessages?: unknown[]
   grokExecutionDescriptor?: GrokExecutionDescriptor
   resetNativeSession?: boolean

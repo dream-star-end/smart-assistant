@@ -40,6 +40,7 @@ export function AppTutorialModalContent(props: AppTutorialStateProps) {
         caseId={props.caseId}
         communityId={props.community}
         browseView={props.tab ?? "showcase"}
+        sessionGoalsEnabled={props.sessionGoalsEnabled}
         blogEnabled={props.blogEnabled}
         blogRequest={props.blogRequest}
         onBrowseViewChange={(next) => props.setTab(next === "showcase" ? null : next)}
@@ -652,7 +653,7 @@ export function AppDynamicOverlaysContent(props: AppWorkspaceOverlaysProps) {
             authorizeSwitch={demo ? undefined : props.authorizeSwitch}
             mainlineSessionId={activeId}
             mainlineTitle={mainlineTitle}
-            mainlineGoalObjective={activeSess?.goalState?.objective}
+            mainlineGoalObjective={props.sessionGoalsEnabled ? activeSess?.goalState?.objective : undefined}
             mainlineMessages={props.wsMessages}
             rightOffsetPx={rightDockedOpen ? props.paneWidthPx + 16 : 16}
             isMdViewport={props.isMdViewport}

@@ -2245,6 +2245,28 @@ describe("userChatBridge — model authorization", () => {
     }
   });
 
+  test("retired goals reject legacy controls and reset a warm engine on the next ordinary message", async () => {
+    const rig = await startRig({ loadGoalState: null });
+    try {
+      const ws = openClient(rig.gatewayPort, await makeJwt("209"));
+      await new Promise<void>((resolve) => ws.once("open", () => resolve()));
+      const target = { channel: "webchat", peer: { id: "sess-retired", kind: "dm" } };
+      ws.send(JSON.stringify({ ...target, type: "inbound.control.goal", action: "set", objective: "legacy-objective" }));
+      ws.send(JSON.stringify({
+        ...target, type: "inbound.message", _goalState: { objective: "legacy-objective" },
+        content: { text: "ordinary-message" },
+      }));
+      const received = () => rig.containerSeen.map(({ data }) => data.toString());
+      await waitFor(() => received().some(text => text.includes("ordinary-message")));
+      assert.equal(received().some(text => text.includes("legacy-objective")), false);
+      assert.equal(JSON.parse(received().find(text => text.includes("ordinary-message"))!)._goalState, null);
+      ws.close();
+      await waitClose(ws);
+    } finally {
+      await stopRig(rig);
+    }
+  });
+
   test("GoalState NOT_FOUND (fresh session without row) proceeds with null goal instead of rejecting", async () => {
     // 2026-07-17 生产实证:纯 WS 新会话(无 client_sessions 行)被 goal 加载的
     // NOT_FOUND 当作瞬态失败整轮拒掉。NOT_FOUND 是确定性答案(行不存在 →

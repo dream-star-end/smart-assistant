@@ -945,7 +945,7 @@ describe("OCV5-992 Composer + 全能上下文菜单 / 网站模式 / 运行中�
     const websiteTray = screen.getByTestId("composer-website-mode-tray");
     expect(screen.getByTestId("composer-tray-header")).toContainElement(websiteTray);
     expect(websiteTray).toHaveTextContent("网站构建模式");
-    expect(websiteTray).toHaveTextContent("按站点工程规范构建与预览");
+    expect(websiteTray).toHaveTextContent("说说需求，或发一张参考图");
     expect(screen.queryByTestId("composer-website-mode-pill")).toBeNull();
     expect(screen.getByLabelText("消息输入框")).toHaveAttribute("placeholder", WEBSITE_MODE_PLACEHOLDER);
 
@@ -954,7 +954,7 @@ describe("OCV5-992 Composer + 全能上下文菜单 / 网站模式 / 运行中�
     fireEvent.click(screen.getByRole("button", { name: "发送" }));
     expect(onSend).toHaveBeenCalledTimes(1);
     const sentText = onSend.mock.calls[0]?.[0] as string;
-    expect(sentText).toContain("[网站构建模式]");
+    expect(sentText.split("\n")[0]).toBe("[网站构建模式]");
     expect(sentText).toContain("[使用技能] /web-design");
     expect(sentText).toContain("[引用最近任务] 《竞品分析报告》(id:sess-1)");
     expect(sentText).toContain("[引用资料库文件] Q4-report.pdf (/api/media/q4.pdf)");

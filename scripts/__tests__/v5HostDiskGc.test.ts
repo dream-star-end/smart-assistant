@@ -1,10 +1,12 @@
 import assert from 'node:assert/strict'
-import { execFileSync, spawnSync } from 'node:child_process'
+import { execFileSync, spawn, spawnSync } from 'node:child_process'
 import {
   chmodSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
+  readFileSync,
+  rmSync,
   symlinkSync,
   utimesSync,
   writeFileSync,
@@ -198,5 +200,174 @@ describe('v5-host-disk-gc.sh', () => {
     assert.equal(existsSync(sb.retiredWt), false)
     assert.equal(existsSync(sb.staleCache), false)
     assert.equal(existsSync(sb.staleTmp), false)
+  })
+
+  test('reclaims /tmp stale artifacts (skipping process-busy), :55432 idle *_test DBs (refusing :5432), >14d session-brains (skipping symlinks & active transcripts), and invokes targeted oc-auto-gc', async (t) => {
+    const sb = makeSandbox()
+    t.after(() => rmSync(sb.base, { recursive: true, force: true }))
+
+    const sysTmpDir = path.join(sb.base, 'sys-tmp')
+    const logDir = path.join(sb.base, 'var-log-selfhost')
+    const brainsDir = path.join(sb.base, 'session-brains')
+    mkdirSync(sysTmpDir, { recursive: true })
+    mkdirSync(path.join(logDir, 'host-memory'), { recursive: true })
+    mkdirSync(brainsDir, { recursive: true })
+
+    const fiveDaysAgo = new Date(Date.now() - 5 * 86400 * 1000)
+    const twentyDaysAgo = new Date(Date.now() - 20 * 86400 * 1000)
+    const oneDayAgo = new Date(Date.now() - 1 * 86400 * 1000)
+
+    // 1) /tmp candidates & counterexamples
+    const staleQueued = path.join(sysTmpDir, 'queued-send-app-stale')
+    mkdirSync(staleQueued, { recursive: true })
+    const staleQueuedFile = path.join(staleQueued, 'bundle.js')
+    writeFileSync(staleQueuedFile, 'stale-bundle')
+    utimesSync(staleQueuedFile, fiveDaysAgo, fiveDaysAgo)
+    utimesSync(staleQueued, fiveDaysAgo, fiveDaysAgo)
+
+    const staleWorkerBuild = path.join(sysTmpDir, 'oc-profile-worker-build-stale')
+    mkdirSync(staleWorkerBuild, { recursive: true })
+    utimesSync(staleWorkerBuild, fiveDaysAgo, fiveDaysAgo)
+
+    const busyQueued = path.join(sysTmpDir, 'queued-send-app-busy')
+    mkdirSync(busyQueued, { recursive: true })
+    utimesSync(busyQueued, fiveDaysAgo, fiveDaysAgo)
+
+    const youngQueued = path.join(sysTmpDir, 'queued-send-app-young')
+    mkdirSync(youngQueued, { recursive: true })
+    utimesSync(youngQueued, oneDayAgo, oneDayAgo)
+
+    const unrelatedTmp = path.join(sysTmpDir, 'unrelated-scratch-dir')
+    mkdirSync(unrelatedTmp, { recursive: true })
+    utimesSync(unrelatedTmp, twentyDaysAgo, twentyDaysAgo)
+
+    // Spawn a real subprocess holding CWD inside busyQueued so /proc/<pid>/cwd marks it busy
+    const holder = spawn('sleep', ['180'], { cwd: busyQueued, stdio: 'ignore' })
+    t.after(() => {
+      holder.kill('SIGKILL')
+    })
+    await new Promise<void>((resolve, reject) => {
+      holder.once('spawn', () => resolve())
+      holder.once('error', reject)
+    })
+
+    // 2) :55432 octest PG mock (verifying non-*_test rows and :5432 are strictly rejected)
+    const pgLog = path.join(sb.base, 'pg.log')
+    const mockPgIsready = path.join(sb.base, 'bin', 'pg_isready')
+    writeFileSync(mockPgIsready, '#!/usr/bin/env bash\nexit 0\n')
+    chmodSync(mockPgIsready, 0o755)
+
+    const mockPsql = path.join(sb.base, 'bin', 'psql')
+    writeFileSync(
+      mockPsql,
+      `#!/usr/bin/env bash
+set -euo pipefail
+echo "$*" >> "${pgLog}"
+if [[ "$*" == *"FROM pg_database"* ]]; then
+  printf 'oc_remote_conf_1_test\\t26214400\\n'
+  printf 'openclaude_test\\t46137344\\n'
+  printf 'openclaude_v5_selfhost\\t999999999\\n'
+fi
+`,
+    )
+    chmodSync(mockPsql, 0o755)
+
+    // 3) session-brains (>14d) candidates & counterexamples
+    const oldIdleBrain = path.join(brainsDir, '11111111111111111111111111111111')
+    mkdirSync(path.join(oldIdleBrain, 'logs'), { recursive: true })
+    writeFileSync(path.join(oldIdleBrain, 'logs', 'transcript.jsonl'), '{"turn":1}\n')
+    utimesSync(path.join(oldIdleBrain, 'logs', 'transcript.jsonl'), twentyDaysAgo, twentyDaysAgo)
+    utimesSync(path.join(oldIdleBrain, 'logs'), twentyDaysAgo, twentyDaysAgo)
+    utimesSync(oldIdleBrain, twentyDaysAgo, twentyDaysAgo)
+
+    const activeNestedBrain = path.join(brainsDir, '22222222222222222222222222222222')
+    mkdirSync(path.join(activeNestedBrain, 'logs'), { recursive: true })
+    writeFileSync(path.join(activeNestedBrain, 'logs', 'transcript.jsonl'), '{"turn":99}\n')
+    utimesSync(path.join(activeNestedBrain, 'logs', 'transcript.jsonl'), oneDayAgo, oneDayAgo)
+    utimesSync(activeNestedBrain, twentyDaysAgo, twentyDaysAgo)
+
+    const externalBrainTarget = path.join(sb.base, 'external-brain-keep')
+    mkdirSync(externalBrainTarget, { recursive: true })
+    writeFileSync(path.join(externalBrainTarget, 'keep.md'), 'do-not-delete\n')
+    utimesSync(externalBrainTarget, twentyDaysAgo, twentyDaysAgo)
+    const symlinkBrain = path.join(brainsDir, 'symlink-brain')
+    symlinkSync(externalBrainTarget, symlinkBrain)
+
+    // 4) Targeted oc-auto-gc host-memory logs (>7d reclaimed, fresh preserved)
+    const oldHostMemLog = path.join(logDir, 'host-memory', 'host-memory-old.jsonl')
+    const freshHostMemLog = path.join(logDir, 'host-memory', 'host-memory-fresh.jsonl')
+    writeFileSync(oldHostMemLog, '{"rss":123}\n')
+    writeFileSync(freshHostMemLog, '{"rss":456}\n')
+    utimesSync(oldHostMemLog, twentyDaysAgo, twentyDaysAgo)
+    utimesSync(freshHostMemLog, oneDayAgo, oneDayAgo)
+
+    const extEnv: NodeJS.ProcessEnv = {
+      ...sb.env,
+      OC_DISK_GC_SYS_TMP_DIR: sysTmpDir,
+      OC_DISK_GC_LOG_DIR: logDir,
+      OC_DISK_GC_SESSION_BRAINS_DIR: brainsDir,
+      OC_DISK_GC_OCTEST_PG_ENABLED: '1',
+      OC_DISK_GC_OCTEST_PG_PORT: '55432',
+      OC_DISK_GC_PG_ISREADY_BIN: mockPgIsready,
+      OC_DISK_GC_PSQL_BIN: mockPsql,
+    }
+
+    // Forbidden port :5432 guard must refuse to query or drop anything on :5432
+    const forbiddenPortRes = spawnSync('bash', [gcScript, '--dry-run'], {
+      encoding: 'utf8',
+      env: { ...extEnv, OC_DISK_GC_OCTEST_PG_PORT: '5432' },
+    })
+    assert.equal(forbiddenPortRes.status, 0, forbiddenPortRes.stderr)
+    assert.match(forbiddenPortRes.stderr, /refusing octest PG GC on forbidden\/invalid port=5432/)
+    assert.equal(existsSync(pgLog), false, 'must never invoke psql when port is 5432')
+
+    // Dry-run: previews all 3 new tiers + targeted oc-auto-gc without mutating anything
+    const dryRes = spawnSync('bash', [gcScript, '--dry-run'], { encoding: 'utf8', env: extEnv })
+    assert.equal(dryRes.status, 0, `${dryRes.stdout}\n${dryRes.stderr}`)
+    assert.match(dryRes.stdout, /\[KEEP_BUSY\] sys_tmp=.*queued-send-app-busy/)
+    assert.match(
+      dryRes.stdout,
+      /delete_sys_tmp_entries=2 delete_octest_dbs=2 delete_session_brains=1/,
+    )
+    assert.match(dryRes.stdout, /\[oc-auto-gc\] mode=dry-run scanned=2 planned=1 deleted=0/)
+    assert.equal(existsSync(staleQueued), true)
+    assert.equal(existsSync(oldIdleBrain), true)
+    assert.equal(existsSync(oldHostMemLog), true)
+    assert.doesNotMatch(readFileSync(pgLog, 'utf8'), /DROP DATABASE/)
+
+    // Apply: reclaims only eligible targets and preserves every busy/protected/non-*_test item
+    const applyRes = spawnSync('bash', [gcScript, '--apply'], { encoding: 'utf8', env: extEnv })
+    assert.equal(applyRes.status, 0, `${applyRes.stdout}\n${applyRes.stderr}`)
+    assert.match(applyRes.stdout, /\[oc-auto-gc\] mode=apply scanned=2 planned=1 deleted=1/)
+
+    assert.equal(existsSync(staleQueued), false)
+    assert.equal(existsSync(staleWorkerBuild), false)
+    assert.equal(existsSync(busyQueued), true, 'process-busy /tmp dir must survive --apply')
+    assert.equal(existsSync(youngQueued), true, 'recent /tmp dir (<2d) must survive --apply')
+    assert.equal(existsSync(unrelatedTmp), true, 'unrelated /tmp dir must never be touched')
+
+    const psqlCalls = readFileSync(pgLog, 'utf8')
+    assert.match(psqlCalls, /-p 55432 .*DROP DATABASE "oc_remote_conf_1_test";/)
+    assert.match(psqlCalls, /-p 55432 .*DROP DATABASE "openclaude_test";/)
+    assert.doesNotMatch(
+      psqlCalls,
+      /DROP DATABASE "openclaude_v5_selfhost"/,
+      'non-*_test database must NEVER be dropped even if returned by server',
+    )
+
+    assert.equal(existsSync(oldIdleBrain), false)
+    assert.equal(
+      existsSync(activeNestedBrain),
+      true,
+      'brain dir with recent nested transcript must survive --apply',
+    )
+    assert.equal(
+      existsSync(path.join(externalBrainTarget, 'keep.md')),
+      true,
+      'symlinked brain target must never be followed or deleted',
+    )
+
+    assert.equal(existsSync(oldHostMemLog), false)
+    assert.equal(existsSync(freshHostMemLog), true)
   })
 })

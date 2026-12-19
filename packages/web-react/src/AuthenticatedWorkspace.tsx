@@ -79,7 +79,7 @@ function useWorkspaceInteractions(props: AuthenticatedWorkspaceProps, session: W
     isWideViewport, overlays, pane, liveMediaJobs, mediaJobVersion, onMediaJob, catalog, stopRef,
     sockRef, toast, confirmDialog, repoStatusHandlerRef, repoBindErrorHandlerRef,
     sendImplicitRatingRef, sendScrollRef, stoppedTurnRef, localStore, models, publicFlags,
-    effectivePublicCfg, sessionList, selectSession, draftProjectRef, setDraftProject, handleNew,
+    effectivePublicCfg, sessionGoalsEnabled, sessionList, selectSession, draftProjectRef, setDraftProject, handleNew,
     projectOverlays, chatProjects, chipsBoardProjectId, chipsProjectName, chatOpen, authorizeSwitch,
     sessionEffort, serviceTier, setAssistantArtifact, setAssistantBrowserTakeover, assistantModeRef,
     draftSessionId, desktopExecEnv, effectiveExecutionEnv, swarmStateRef, modelCollab, assistantMode,
@@ -90,6 +90,7 @@ function useWorkspaceInteractions(props: AuthenticatedWorkspaceProps, session: W
 
   const gate = useAgentGate(auth, navActions.inWorkspace && !demo);
   const chat = useChatSocket({
+    sessionGoalsEnabled,
     execution: desktopExecEnv,
     auth, authorizeSwitch, ready: gate.ready, laneReady, enabled: navActions.inWorkspace && !demo,
     defaultAgentId: "main", refreshBalance: refreshMe, refreshInbox: inbox.refreshUnread,
@@ -429,7 +430,8 @@ function useWorkspaceInteractions(props: AuthenticatedWorkspaceProps, session: W
 
   const activeSess = !demo && activeId ? chat.getSession(activeId) : undefined;
   const { setSessionGoal, transitionSessionGoal } = useSessionGoalController({
-    demo, activeId, activeSessTitle: activeSess?.title, agentId: agent.id, goalUserId: user?.id,
+    demo, activeId, activeSessTitle: activeSess?.title, agentId: agent.id,
+    goalUserId: sessionGoalsEnabled ? user?.id : undefined,
     authRef, draftProjectRef, sockRef, sessions, ensureActiveSession: navActions.ensureActiveSession,
     send: composerSend.send,
   });

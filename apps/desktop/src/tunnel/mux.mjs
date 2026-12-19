@@ -11,8 +11,13 @@ export const MUX_PROTOCOL_NAME = 'oc-desktop-mux/1'
 export const FRAME_HEADER_SIZE = 10
 export const MAX_FRAME_PAYLOAD = 64 * 1024
 export const MAX_HTTP_BODY = 64 * 1024
+// limit-registered: desktop.tunnel.max_ws_chunk_raw_bytes
+export const MAX_WS_CHUNK_RAW_BYTES = 44 * 1024
+// limit-registered: desktop.tunnel.max_ws_message_bytes
+export const MAX_WS_MESSAGE_BYTES = 4 * 1024 * 1024
 export const MAX_STREAMS_PER_TUNNEL = 32
 export const FLAG_FIN = 0x01
+export const FLAG_MORE = 0x02
 export const HEARTBEAT_INTERVAL_MS = 15_000
 export const HEARTBEAT_TIMEOUT_MS = 45_000
 export const HEARTBEAT_MIN_INTERVAL_MS = 5_000

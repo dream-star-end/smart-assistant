@@ -64,24 +64,26 @@ test("Composer session-owned drafts (real Chromium, no backend)", { timeout: 90_
       });
     }
 
-    await scenario("app mode hands focus to the draft before the pointer leaves the menu", {}, async ({ page, input }) => {
-      // The harness omits production CSS. Keep a normal exit animation alive
-      // long enough to catch a closed Radix item which could still take focus.
-      await page.addStyleTag({ content: `
-        @keyframes menu-exit { to { opacity: 0 } }
-        .oc-surface-popover[data-state="closed"] { animation: menu-exit 5s both }
-      ` });
-      await input.fill("做个记账应用");
-      await input.evaluate((el) => el.setSelectionRange(2, 4));
-      await page.getByRole("button", { name: "更多选项" }).click();
-      await page.getByTestId("composer-menu-app-kit").click();
-      await page.getByTestId("composer-app-mode-tray").waitFor();
-      assert.equal(await page.getByTestId("composer-plus-menu-content").count(), 0);
-      await page.mouse.move(0, 0);
-      assert.ok(await input.evaluate((el) => document.activeElement === el));
-      await page.keyboard.insertText("拍照");
-      assert.equal(await input.inputValue(), "做个拍照应用");
-    });
+    for (const [item, mode] of [["app-kit", "app"], ["website-mode", "website"]]) {
+      await scenario(`${mode} mode hands focus to the draft before the pointer leaves the menu`, {}, async ({ page, input }) => {
+        // The harness omits production CSS. Keep a normal exit animation alive
+        // long enough to catch a closed Radix item which could still take focus.
+        await page.addStyleTag({ content: `
+          @keyframes menu-exit { to { opacity: 0 } }
+          .oc-surface-popover[data-state="closed"] { animation: menu-exit 5s both }
+        ` });
+        await input.fill("做个记账应用");
+        await input.evaluate((el) => el.setSelectionRange(2, 4));
+        await page.getByRole("button", { name: "更多选项" }).click();
+        await page.getByTestId(`composer-menu-${item}`).click();
+        await page.getByTestId(`composer-${mode}-mode-tray`).waitFor();
+        assert.equal(await page.getByTestId("composer-plus-menu-content").count(), 0);
+        await page.mouse.move(0, 0);
+        assert.ok(await input.evaluate((el) => document.activeElement === el));
+        await page.keyboard.insertText("拍照");
+        assert.equal(await input.inputValue(), "做个拍照应用");
+      });
+    }
     await scenario("clean sessions never invent text", {}, async ({ input, select }) => {
       await select("B"); await select("A");
       assert.equal(await input.inputValue(), "");

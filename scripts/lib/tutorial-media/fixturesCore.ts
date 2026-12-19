@@ -42,6 +42,7 @@ export function handleCoreFixtureRoute(
       require_email_verified: false,
       feature_remote_ssh: false,
       feature_image2: true,
+      feature_session_goals: true,
       allow_registration: true,
     });
   if (method === "GET" && path === "/api/public/models") return json(MODELS);

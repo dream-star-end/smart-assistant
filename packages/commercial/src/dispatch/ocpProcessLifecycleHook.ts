@@ -12,11 +12,12 @@ import { type AgentProcessState, LeaseEpoch, ProcessId, RootTaskId } from '@open
 import type { QueryRunner } from '../db/queries.js'
 import { rootLogger } from '../logging/logger.js'
 import { emitRuntimeProcessTransition } from '../observability/runtimeEventBus.js'
-import { type AgentProcess, isTerminal } from './agentProcessKernel.js'
+import { type AgentProcess, ProcessConflict, isTerminal } from './agentProcessKernel.js'
 import { AgentProcessStore } from './agentProcessStore.js'
 import {
   type DispatchOutcome,
   type Queryable,
+  type TransactionalPoolLike,
   type TurnDispatchRow,
   isTransactionalPool,
 } from './turnDispatchAdmitHelpers.js'
@@ -71,6 +72,12 @@ export interface OcpTerminalDispatchInput {
 export interface OcpManualReconcileDispatchInput {
   dispatchId: string
   reason: string
+  expectedEpoch?: number
+}
+export interface OcpStaleReconcileResult {
+  readonly scanned: number
+  readonly transitioned: number
+  readonly skipped: number
 }
 
 const UUID_RE = /^[a-f0-9]{8}-[a-f0-9]{4}-[1-8][a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/
@@ -213,15 +220,16 @@ async function runInOcpTx<T>(q: Queryable, work: (store: AgentProcessStore) => P
 
 function isRetryableOcpConflict(err: unknown): boolean {
   if (!err || typeof err !== 'object') return false
+  if (err instanceof ProcessConflict) return true
   const e = err as { name?: string; code?: string }
-  return e.name === 'AgentProcessError' || e.code === '23505' || e.code === '40001'
+  return e.name === 'ProcessConflict' || e.code === '23505' || e.code === '40001'
 }
 
-async function runHook(
+async function runHookDetailed(
   op: string,
   dispatchId: string,
   fn: () => Promise<OcpProcessTransitionEvent[]>,
-): Promise<boolean> {
+): Promise<{ ok: boolean; transitioned: boolean }> {
   hookStats.attempted += 1
   try {
     let events: OcpProcessTransitionEvent[]
@@ -234,12 +242,20 @@ async function runHook(
     }
     hookStats.succeeded += 1
     notifyTransitionListeners(events)
-    return true
+    return { ok: true, transitioned: events.length > 0 }
   } catch (err) {
     hookStats.failed += 1
     ocpLog.warn('ocp process lifecycle hook degraded', { op, dispatchId, err })
-    return false
+    return { ok: false, transitioned: false }
   }
+}
+
+async function runHook(
+  op: string,
+  dispatchId: string,
+  fn: () => Promise<OcpProcessTransitionEvent[]>,
+): Promise<boolean> {
+  return (await runHookDetailed(op, dispatchId, fn)).ok
 }
 
 async function advanceToState(
@@ -296,8 +312,8 @@ export function recordOcpDispatchAdmitted(q: Queryable, row: OcpAdmittedDispatch
   )
 }
 
-export function recordOcpDispatchAccepted(q: Queryable, input: OcpAcceptedDispatchInput): Promise<boolean> {
-  return runHook('accepted', input.dispatchId, () =>
+function runAcceptedHook(q: Queryable, input: OcpAcceptedDispatchInput): Promise<{ ok: boolean; transitioned: boolean }> {
+  return runHookDetailed('accepted', input.dispatchId, () =>
     runInOcpTx(q, async (store) => {
       const current = await store.get(ProcessId(input.dispatchId))
       if (!current) return []
@@ -307,8 +323,8 @@ export function recordOcpDispatchAccepted(q: Queryable, input: OcpAcceptedDispat
   )
 }
 
-export function recordOcpDispatchTerminal(q: Queryable, input: OcpTerminalDispatchInput): Promise<boolean> {
-  return runHook('terminal', input.dispatchId, () =>
+function runTerminalHook(q: Queryable, input: OcpTerminalDispatchInput): Promise<{ ok: boolean; transitioned: boolean }> {
+  return runHookDetailed('terminal', input.dispatchId, () =>
     runInOcpTx(q, async (store) => {
       const current = await store.get(ProcessId(input.dispatchId))
       if (!current) return []
@@ -318,17 +334,125 @@ export function recordOcpDispatchTerminal(q: Queryable, input: OcpTerminalDispat
   )
 }
 
-export function recordOcpDispatchManualReconcile(
+function runManualReconcileHook(
   q: Queryable,
   input: OcpManualReconcileDispatchInput,
-): Promise<boolean> {
-  return runHook('manual_reconcile', input.dispatchId, () =>
+): Promise<{ ok: boolean; transitioned: boolean }> {
+  return runHookDetailed('manual_reconcile', input.dispatchId, () =>
     runInOcpTx(q, async (store) => {
       const current = await store.get(ProcessId(input.dispatchId))
       if (!current) return []
-      return advanceToState(store, current, 'WAITING_HUMAN', input.reason)
+      return advanceToState(store, current, 'WAITING_HUMAN', input.reason, input.expectedEpoch)
     }),
   )
+}
+
+export async function recordOcpDispatchAccepted(q: Queryable, input: OcpAcceptedDispatchInput): Promise<boolean> {
+  return (await runAcceptedHook(q, input)).ok
+}
+
+export async function recordOcpDispatchTerminal(q: Queryable, input: OcpTerminalDispatchInput): Promise<boolean> {
+  return (await runTerminalHook(q, input)).ok
+}
+
+export async function recordOcpDispatchManualReconcile(
+  q: Queryable,
+  input: OcpManualReconcileDispatchInput,
+): Promise<boolean> {
+  return (await runManualReconcileHook(q, input)).ok
+}
+
+interface StaleOcpDispatchRow {
+  dispatch_id: string
+  status: string
+  outcome: DispatchOutcome | null
+  failure_code: string | null
+  conflict_reason: string | null
+  resolution: string | null
+  lease_epoch: string
+  accepted_at: Date | string | null
+  agent_container_id: string | null
+  ocp_state: AgentProcessState
+}
+
+async function reconcileSingleStaleOcpRow(
+  pool: TransactionalPoolLike,
+  r: StaleOcpDispatchRow,
+): Promise<boolean> {
+  if (r.status === 'terminal' && r.outcome === null) return false
+  const epoch = Number(r.lease_epoch)
+  let allOk = true
+  let anyTransitioned = false
+  if (r.ocp_state === 'CREATED' && (r.accepted_at !== null || r.status === 'accepted')) {
+    const acc = await runAcceptedHook(pool, {
+      dispatchId: r.dispatch_id,
+      leaseEpoch: epoch,
+      containerId: r.agent_container_id === null ? null : Number(r.agent_container_id),
+    })
+    allOk = allOk && acc.ok
+    anyTransitioned = anyTransitioned || acc.transitioned
+  }
+  if (r.status === 'terminal' && r.outcome !== null) {
+    const term = await runTerminalHook(pool, {
+      dispatchId: r.dispatch_id,
+      expectedEpoch: epoch,
+      outcome: r.outcome,
+      failureCode: r.failure_code,
+      resolution: r.resolution,
+    })
+    allOk = allOk && term.ok
+    anyTransitioned = anyTransitioned || term.transitioned
+  } else if (r.status === 'manual_reconcile') {
+    const mr = await runManualReconcileHook(pool, {
+      dispatchId: r.dispatch_id,
+      expectedEpoch: epoch,
+      reason: r.conflict_reason ?? 'reconciled',
+    })
+    allOk = allOk && mr.ok
+    anyTransitioned = anyTransitioned || mr.transitioned
+  }
+  return allOk && anyTransitioned
+}
+
+export async function reconcileStaleOcpProcesses(
+  pool: TransactionalPoolLike,
+  opts?: { limit?: number },
+): Promise<OcpStaleReconcileResult> {
+  const rawLimit = opts?.limit ?? 100
+  const batchSize = Number.isFinite(rawLimit) ? Math.max(1, Math.trunc(rawLimit)) : 100
+  let rows: StaleOcpDispatchRow[]
+  try {
+    const res = await pool.query<StaleOcpDispatchRow>(
+      `/* ocp02:reconcile-stale-processes */
+       SELECT d.dispatch_id::text, d.status, d.outcome, d.failure_code, d.conflict_reason,
+              d.resolution, d.lease_epoch::text, d.accepted_at, d.agent_container_id::text,
+              p.state AS ocp_state
+         FROM ocp_agent_processes p
+         JOIN turn_dispatches d ON d.dispatch_id::text = p.process_id
+        WHERE p.state NOT IN ('COMPLETED', 'FAILED', 'CANCELLED')
+          AND (
+            (p.state = 'CREATED' AND d.status IN ('accepted', 'terminal', 'manual_reconcile'))
+            OR (p.state IN ('RUNNING', 'SUSPENDED', 'WAITING_HUMAN') AND d.status = 'terminal')
+            OR (p.state IN ('RUNNING', 'SUSPENDED') AND d.status = 'manual_reconcile')
+          )
+        ORDER BY d.admitted_at ASC
+        LIMIT $1`,
+      [batchSize],
+    )
+    rows = res.rows
+  } catch (err) {
+    if ((err as { code?: string } | null)?.code === '42P01') {
+      return { scanned: 0, transitioned: 0, skipped: 0 }
+    }
+    throw err
+  }
+  let transitioned = 0
+  let skipped = 0
+  for (const r of rows) {
+    if (await reconcileSingleStaleOcpRow(pool, r)) transitioned += 1
+    else skipped += 1
+  }
+  return { scanned: rows.length, transitioned, skipped }
 }
 
 export function dispatchOcpLifecycle(

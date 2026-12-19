@@ -180,9 +180,17 @@ describe('1. Antigravity composite orchestrator sub-call allowlist & billable ta
       for (const subcallModel of [
         ownPlanner,
         'gemini-flash-worker-agy',
+        'gemini-4-neon-low',
+        'gemini-4-neon-medium',
+        'gemini-4-neon-high',
+        'gemini-4-neon-xhigh',
+        'gemini-4-carbon-high',
+        'gemini-helium-xhigh',
         'gemini-4-hydrogen-low',
         'gemini-4-hydrogen-high',
         'gemini-4-hydrogen-xhigh',
+        'gemini-4-hydrogen-tiered-high',
+        'gemini-helium-tiered-xhigh',
         'gemini-3.8-flash-high',
         'claude-sonnet-5-5-medium',
         'claude-sonnet-4-6',
@@ -261,9 +269,29 @@ describe('1. Antigravity composite orchestrator sub-call allowlist & billable ta
       bucket: 'model',
       modelId: 'antigravity-claude-sonnet-5.5',
     })
+    assert.deepEqual(resolveAntigravityBillableTarget(route, 'gemini-4-neon-high'), {
+      bucket: 'model',
+      modelId: 'antigravity-gemini-4-neon',
+    })
+    assert.deepEqual(resolveAntigravityBillableTarget(route, 'gemini-4-carbon-high'), {
+      bucket: 'model',
+      modelId: 'antigravity-gemini-4-carbon',
+    })
+    assert.deepEqual(resolveAntigravityBillableTarget(route, 'gemini-4-hydrogen-tiered-high'), {
+      bucket: 'model',
+      modelId: 'antigravity-gemini-4-hydrogen',
+    })
+    assert.deepEqual(resolveAntigravityBillableTarget(route, 'gemini-helium-tiered-xhigh'), {
+      bucket: 'model',
+      modelId: 'antigravity-gemini-helium',
+    })
     assert.equal(
       canonicalizeAntigravityMeteredUpstream('antigravity-gemini-4-neon', 'claude-sonnet-4-6'),
       'claude-sonnet-4-6',
+    )
+    assert.equal(
+      canonicalizeAntigravityMeteredUpstream('antigravity-gemini-4-neon', 'gemini-helium-tiered-xhigh'),
+      'gemini-helium-tiered-xhigh',
     )
 
     const mkPrice = (id: string, inp: bigint, out: bigint) => ({

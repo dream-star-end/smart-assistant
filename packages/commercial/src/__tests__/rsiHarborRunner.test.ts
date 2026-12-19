@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { mkdtempSync, readdirSync, rmSync } from 'node:fs'
+import { mkdtempSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import test from 'node:test'
@@ -12,11 +12,19 @@ import { createArtifactStore } from '@openclaude/storage'
 import {
   RSI_HARBOR_LIMIT_IDS,
   RSI_HARBOR_LIMITS,
+  createDefaultHarborRegistry,
   getLatestRsiHarborSummary,
   getRecentRsiHarborRuns,
+  readPersistedHarborReport,
   resetRsiHarborHistoryForTest,
   runRsiHarborTick,
 } from '../observability/rsiHarborRunner.js'
+import {
+  type HarborSqlReader,
+  harvestHarborTelemetry,
+  synthesizeHarborKnobCandidates,
+} from '../observability/rsiHarborSynthesis.js'
+import { summarizeTunableKnobs } from '../observability/rsiLoopEngine.js'
 
 test('runRsiHarborTick freezes eval cases, double-redacts secrets/PII, and persists deduplicated report to ArtifactStore', async (t) => {
   resetRsiHarborHistoryForTest()
@@ -376,4 +384,233 @@ test('long padded paths cannot bypass ExamTamperGuard and invalid knob values ne
   for (const pt of res.report.pareto.disqualified) {
     assert.deepEqual(pt.knobOverrides, {})
   }
+})
+
+test('createDefaultHarborRegistry exposes 10 knobs (9 tunable + 1 fixed rollback guard)', () => {
+  const knobs = summarizeTunableKnobs(createDefaultHarborRegistry())
+  assert.equal(knobs.length, 10)
+  assert.equal(knobs.filter((k) => k.tunable).length, 9)
+  assert.equal(
+    knobs.find((k) => k.id === 'kernel.rollback.warm_slot_retention')?.tunable,
+    false,
+  )
+})
+
+test('harvestHarborTelemetry executes sanitized read-only queries with LimitRegistry row caps and redacts strings', async () => {
+  const seenSql: Array<{ sql: string; params?: readonly unknown[] }> = []
+  const reader: HarborSqlReader = {
+    async query(sql, params) {
+      seenSql.push({ sql, params })
+      if (sql.includes('FROM product_friction_events') && sql.includes('GROUP BY')) {
+        return {
+          rows: [
+            {
+              surface: 'chat_timeline',
+              stage: 'visible_fallback',
+              code: 'JS_ERROR',
+              outcome: 'failed',
+              reason: 'user=alice@example.com ip=10.20.30.40',
+              occurrences: 28,
+              avg_latency_ms: 910,
+              model: 'antigravity-gemini-4-neon',
+              provider: 'antigravity',
+              last_seen_at: new Date('2026-12-19T04:00:00.000Z'),
+            },
+          ] as never,
+        }
+      }
+      if (sql.includes('FROM turn_dispatches') && sql.includes('GROUP BY')) {
+        return {
+          rows: [
+            {
+              stage: 'manual_reconcile',
+              code: 'ENGINE_ERROR',
+              outcome: 'executed_error',
+              reason: 'late_tape_conflict',
+              occurrences: 17,
+              avg_latency_ms: 3400,
+              model: 'gpt-6.3-astra',
+              last_seen_at: new Date('2026-12-19T05:00:00.000Z'),
+            },
+          ] as never,
+        }
+      }
+      if (sql.includes('FROM telemetry_metric_rollups')) {
+        return { rows: [{ avg_ttft_ms: 1680, sample_count: 373 }] as never }
+      }
+      if (sql.includes('FROM product_friction_events')) {
+        return { rows: [{ total_count: 620 }] as never }
+      }
+      return { rows: [{ total_count: 410 }] as never }
+    },
+  }
+
+  const harvested = await harvestHarborTelemetry(reader, {
+    windowDays: 7,
+    nowMs: Date.parse('2026-12-19T06:00:00.000Z'),
+  })
+
+  // Strictly read-only aggregate SQL without PII columns
+  assert.equal(seenSql.length, 5)
+  for (const call of seenSql) {
+    assert.match(call.sql, /^SELECT /)
+    assert.doesNotMatch(call.sql, /\b(user_id|session_id|trace_id|insert|update|delete|drop)\b/i)
+  }
+  // LimitRegistry budget split: 32 primary + 18 secondary = 50 (commercial.rsi_harbor.max_incidents)
+  assert.equal(seenSql[0]?.params?.[2], 32)
+  assert.equal(seenSql[1]?.params?.[2], 18)
+
+  assert.equal(harvested.incidents.length, 2)
+  assert.equal(harvested.incidents[1]?.surface, 'turn_dispatch')
+  assert.equal(harvested.baselineLatencyMs, 1680)
+  assert.equal(harvested.totalTasks, 1030)
+  assert.equal(harvested.sources.frictionPatterns, 1)
+  assert.equal(harvested.sources.dispatchPatterns, 1)
+  assert.equal(harvested.sources.ttftSamples, 373)
+
+  const serialized = JSON.stringify(harvested)
+  assert.ok(!serialized.includes('alice@example.com'))
+  assert.ok(!serialized.includes('10.20.30.40'))
+
+  // Fallback latency to 1200ms when telemetry_metric_rollups is empty/unavailable
+  const fallbackReader: HarborSqlReader = {
+    async query(sql) {
+      if (sql.includes('FROM product_friction_events') && sql.includes('GROUP BY')) {
+        return {
+          rows: [
+            {
+              surface: 'chat_timeline',
+              stage: 'render',
+              code: 'TIMELINE_BLANK_VIEWPORT',
+              outcome: 'abandoned',
+              occurrences: 4,
+            },
+          ] as never,
+        }
+      }
+      if (sql.includes('telemetry_metric_rollups')) {
+        throw new Error('relation "telemetry_metric_rollups" does not exist')
+      }
+      return { rows: [] as never }
+    },
+  }
+  const fallbackHarvest = await harvestHarborTelemetry(fallbackReader)
+  assert.equal(fallbackHarvest.baselineLatencyMs, 1200)
+  assert.ok(fallbackHarvest.notes.some((n) => n.includes('telemetry_metric_rollups')))
+})
+
+test('synthesizeHarborKnobCandidates deterministically produces 5 tamper-safe candidates with frontier and dominated points across fault distributions', async (t) => {
+  resetRsiHarborHistoryForTest()
+  t.after(resetRsiHarborHistoryForTest)
+
+  assert.deepEqual(synthesizeHarborKnobCandidates({ evalCases: [] }), [])
+
+  const distributions = [
+    [
+      { surface: 'chat_timeline', stage: 'render', code: 'JS_ERROR', outcome: 'failed', occurrences: 28 },
+      { surface: 'turn_dispatch', stage: 'terminal', code: 'RUNNER_CRASHED', outcome: 'crashed', occurrences: 19 },
+      { surface: 'audit_log', stage: 'redact', code: 'REDACT_SLOW', outcome: 'failed', occurrences: 6, avgLatencyMs: 2400 },
+    ],
+    [{ surface: 'chat_timeline', stage: 'visible_fallback', code: 'TIMELINE_BLANK_VIEWPORT', outcome: 'abandoned', occurrences: 12 }],
+    [{ surface: 'turn_dispatch', stage: 'terminal', code: 'ENGINE_ERROR', outcome: 'executed_error', occurrences: 48 }],
+    [{ surface: 'custom_worker', stage: 'serialize', code: 'PAYLOAD_OVERFLOW', outcome: 'failed', occurrences: 9 }],
+  ] as const
+
+  for (const incidents of distributions) {
+    const first = synthesizeHarborKnobCandidates({
+      incidents,
+      baselineLatencyMs: 1400,
+      totalTasks: 500,
+    })
+    const second = synthesizeHarborKnobCandidates({
+      incidents,
+      baselineLatencyMs: 1400,
+      totalTasks: 500,
+    })
+    assert.deepEqual(first, second, 'candidate synthesis must be 100% deterministic')
+    assert.deepEqual(
+      first.map((c) => c.candidateId),
+      [
+        'knob-baseline-default',
+        'knob-ui-frame-compact',
+        'knob-runtime-concurrency-guard',
+        'knob-balanced-pareto',
+        'knob-overwide-control',
+      ],
+    )
+    for (const cand of first) {
+      assert.deepEqual(cand.changedPaths, [])
+      assert.equal(cand.knobOverrides?.['kernel.rollback.warm_slot_retention'], undefined)
+    }
+
+    const tick = await runRsiHarborTick(
+      { incidentProvider: () => incidents, now: () => '2026-12-19T06:00:00.000Z' },
+      { dryRun: true, baselineLatencyMs: 1400, totalTasks: 500 },
+    )
+    assert.equal(tick.summary.candidateCount, 5)
+    assert.ok(tick.summary.frontierCount >= 1)
+    assert.ok(tick.summary.dominatedCount >= 1)
+    assert.equal(tick.summary.disqualifiedCount, 0)
+    assert.equal(tick.report.examGuard.rejectedCount, 0)
+    assert.ok(tick.summary.recommendedId !== null)
+    assert.ok(
+      tick.report.pareto.dominated.some((p) => p.candidateId === 'knob-overwide-control'),
+      'knob-overwide-control must be strictly dominated',
+    )
+  }
+})
+
+test('readPersistedHarborReport round-trips valid ArtifactStore blobs and rejects traversal, symlinks, and tampered payloads', async (t) => {
+  resetRsiHarborHistoryForTest()
+  t.after(resetRsiHarborHistoryForTest)
+
+  const rootDir = mkdtempSync(path.join(tmpdir(), 'rsi-harbor-read-'))
+  const outsideDir = mkdtempSync(path.join(tmpdir(), 'rsi-harbor-outside-'))
+  t.after(() => {
+    rmSync(rootDir, { recursive: true, force: true })
+    rmSync(outsideDir, { recursive: true, force: true })
+  })
+
+  const tick = await runRsiHarborTick(
+    {
+      artifactDir: rootDir,
+      now: () => '2026-12-19T06:10:00.000Z',
+      incidentProvider: () => [
+        { surface: 'chat_timeline', stage: 'render', code: 'JS_ERROR', outcome: 'failed', occurrences: 15 },
+      ],
+    },
+    { dryRun: false, runId: 'persisted-read-01' },
+  )
+  assert.equal(tick.persisted, true)
+
+  const loaded = readPersistedHarborReport(rootDir, tick.artifactDigest)
+  assert.ok(loaded)
+  assert.equal(loaded.runId, 'persisted-read-01')
+  assert.equal(loaded.pareto.recommendedId, tick.summary.recommendedId)
+  assert.ok(loaded.pareto.frontier.length >= 1)
+  assert.ok(loaded.pareto.dominated.length >= 1)
+
+  // Reject path traversal & invalid digest strings
+  assert.equal(readPersistedHarborReport(rootDir, '../etc/passwd'), null)
+  assert.equal(readPersistedHarborReport(rootDir, 'sha256:../../secret'), null)
+  assert.equal(readPersistedHarborReport(rootDir, 'sha256:ABCDEF'), null)
+  assert.equal(readPersistedHarborReport('', tick.artifactDigest), null)
+
+  // Reject symlink pointing outside artifactDir
+  const outsideFile = path.join(outsideDir, 'fake.json')
+  writeFileSync(outsideFile, JSON.stringify(tick.report), 'utf8')
+  const fakeHex = 'a'.repeat(64)
+  const symlinkBucket = path.join(rootDir, 'aa')
+  rmSync(symlinkBucket, { recursive: true, force: true })
+  const store = createArtifactStore({ rootDir })
+  await store.put('seed')
+  const { mkdirSync } = await import('node:fs')
+  mkdirSync(symlinkBucket, { recursive: true })
+  symlinkSync(outsideFile, path.join(symlinkBucket, fakeHex))
+  assert.equal(readPersistedHarborReport(rootDir, `sha256:${fakeHex}`), null)
+
+  // Reject tampered artifact content (digest mismatch)
+  const hex = tick.artifactDigest.slice('sha256:'.length)
+  writeFileSync(path.join(rootDir, hex.slice(0, 2), hex), `${JSON.stringify(tick.report)}\n//tampered`, 'utf8')
+  assert.equal(readPersistedHarborReport(rootDir, tick.artifactDigest), null)
 })

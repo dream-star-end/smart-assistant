@@ -2,7 +2,13 @@ import http from 'node:http'
 import { EventEmitter } from 'node:events'
 import { createHash, randomBytes } from 'node:crypto'
 import { LOCAL_BRIDGE_HEADER, LOCAL_BRIDGE_HEADER_CANON } from './tokens.mjs'
-import { encodeWsFrame, decodeWsFrames } from '../tunnel/wss.mjs'
+import {
+  DEFAULT_CLOSE_DESTROY_GRACE_MS,
+  DEFAULT_MAX_WS_FRAME_BYTES,
+  createWsFrameReassembler,
+  decodeWsFrames,
+  encodeWsFrame,
+} from '../tunnel/wss.mjs'
 
 const GUID = '258EAFA5-E914-47DA-95CA-C5AB0DC85B11'
 const HOP = new Set([
@@ -154,6 +160,12 @@ export function createMuxHttpForwarder({
       path: path || '/ws',
       localBridgeToken,
     })
+    let streamClosed = false
+    const closeMuxStream = (code, reason) => {
+      if (streamClosed) return
+      streamClosed = true
+      try { session.sendClose(code, reason) } catch { /* */ }
+    }
     ws.on('open', () => {})
     ws.on('message', (data, isBinary) => {
       let forward = true
@@ -165,24 +177,36 @@ export function createMuxHttpForwarder({
         })
         if (decision === false) forward = false
       } catch { /* */ }
-      if (forward) session.sendData(isBinary ? 2 : 1, data)
+      if (forward) {
+        try {
+          session.sendData(isBinary ? 2 : 1, data)
+        } catch (err) {
+          const isTooLarge = err?.code === 'BODY_TOO_LARGE'
+          const code = isTooLarge ? 1009 : 1011
+          const reason = isTooLarge ? 'message_too_large' : 'mux_send_error'
+          try { ws.close(code, reason) } catch { /* */ }
+          closeMuxStream(code, reason)
+        }
+      }
     })
     ws.on('close', (code, reason) => {
-      session.sendClose(code || 1000, reason || '')
+      closeMuxStream(code || 1000, reason || '')
     })
     ws.on('error', () => {
-      session.sendClose(1011, 'gateway_ws_error')
+      closeMuxStream(1011, 'gateway_ws_error')
     })
     return {
       onMuxData(obj) {
         const opcode = Number(obj.opcode) === 2 ? 2 : 1
-        const buf = Buffer.from(String(obj.data || ''), 'base64')
+        const buf = Buffer.isBuffer(obj.raw) ? obj.raw : Buffer.from(String(obj.data || ''), 'base64')
         ws.send(opcode, buf)
       },
       onMuxClose(obj) {
+        streamClosed = true
         ws.close(Number(obj.code) || 1000, obj.reason || '')
       },
       destroy() {
+        streamClosed = true
         ws.terminate()
       },
     }
@@ -191,15 +215,43 @@ export function createMuxHttpForwarder({
   return { handler, onOpenWs }
 }
 
-class LoopbackWs extends EventEmitter {
-  constructor(socket, leftover) {
+export class LoopbackWs extends EventEmitter {
+  constructor(
+    socket,
+    leftover,
+    {
+      maxFrameBytes = DEFAULT_MAX_WS_FRAME_BYTES,
+      closeDestroyGraceMs = DEFAULT_CLOSE_DESTROY_GRACE_MS,
+    } = {},
+  ) {
     super()
     this._socket = socket
     this._buf = leftover?.length ? Buffer.from(leftover) : Buffer.alloc(0)
+    this._maxFrameBytes = maxFrameBytes
+    this._closeDestroyGraceMs = closeDestroyGraceMs
+    this._reassembler = createWsFrameReassembler({ maxMessageBytes: maxFrameBytes })
+    this._destroyTimer = null
     this._closed = false
     socket.on('data', (chunk) => this._onData(chunk))
-    socket.on('error', () => this.terminate())
-    socket.on('close', () => this._finish(1006, 'socket_close'))
+    socket.on('error', () => {
+      this._clearDestroyTimer()
+      this.terminate()
+    })
+    socket.on('close', () => {
+      this._clearDestroyTimer()
+      this._finish(1006, 'socket_close', { destroy: true })
+    })
+    socket.on('end', () => this._finish(1006, 'socket_end', { destroy: true }))
+    if (this._buf.length > 0) {
+      setImmediate(() => this._processBuf())
+    }
+  }
+
+  _clearDestroyTimer() {
+    if (this._destroyTimer) {
+      clearTimeout(this._destroyTimer)
+      this._destroyTimer = null
+    }
   }
 
   send(opcode, payload) {
@@ -209,61 +261,105 @@ class LoopbackWs extends EventEmitter {
 
   close(code = 1000, reason = '') {
     if (this._closed) return
-    const why = Buffer.from(String(reason), 'utf8').subarray(0, 120)
+    const closeCode = Number.isInteger(code) && code >= 1000 && code <= 4999 ? code : 1000
+    const reasonText = String(reason ?? '')
+    const why = Buffer.from(reasonText, 'utf8').subarray(0, 120)
     const payload = Buffer.allocUnsafe(2 + why.length)
-    payload.writeUInt16BE(code >>> 0, 0)
+    payload.writeUInt16BE(closeCode, 0)
     why.copy(payload, 2)
     try { this.send(8, payload) } catch { /* */ }
-    this._finish(code, reason)
-    try { this._socket.end() } catch { /* */ }
+    this._finish(closeCode, reasonText, { destroy: false })
   }
 
   terminate() {
-    this._finish(1006, 'terminated')
-    try { this._socket.destroy() } catch { /* */ }
+    this._clearDestroyTimer()
+    if (!this._closed) {
+      this._finish(1006, 'terminated', { destroy: true })
+    } else {
+      try { this._socket.destroy() } catch { /* */ }
+    }
   }
 
   _onData(chunk) {
     if (this._closed) return
     this._buf = this._buf.length === 0 ? Buffer.from(chunk) : Buffer.concat([this._buf, chunk])
+    this._processBuf()
+  }
+
+  _processBuf() {
+    if (this._closed || this._buf.length === 0) return
     let decoded
     try {
-      decoded = decodeWsFrames(this._buf)
-    } catch {
-      this.terminate()
+      decoded = decodeWsFrames(this._buf, { maxFrameBytes: this._maxFrameBytes })
+    } catch (err) {
+      const code = err?.closeCode ?? (err?.code === 'WS_FRAME_TOO_LARGE' ? 1009 : 1002)
+      const reason = err?.reason ?? (code === 1009 ? 'message_too_large' : 'protocol_error')
+      this.close(code, reason)
       return
     }
     this._buf = Buffer.from(decoded.rest)
     for (const f of decoded.frames) {
-      if (f.opcode === 8) {
-        let code = 1005
-        let reason = ''
-        if (f.payload.length >= 2) {
-          code = f.payload.readUInt16BE(0)
-          reason = f.payload.subarray(2).toString('utf8')
-        }
-        this._finish(code, reason)
-        try { this._socket.end() } catch { /* */ }
+      if (this._closed) return
+      let ev
+      try {
+        ev = this._reassembler.push(f)
+      } catch (err) {
+        const code = err?.closeCode ?? (err?.code === 'WS_FRAME_TOO_LARGE' ? 1009 : 1002)
+        const reason = err?.reason ?? (code === 1009 ? 'message_too_large' : 'protocol_error')
+        this.close(code, reason)
         return
       }
-      if (f.opcode === 9) {
-        try { this.send(10, f.payload) } catch { /* */ }
+      if (!ev) continue
+      if (ev.kind === 'close') {
+        let code = 1005
+        let reason = ''
+        if (ev.payload.length >= 2) {
+          code = ev.payload.readUInt16BE(0)
+          reason = ev.payload.subarray(2).toString('utf8')
+        }
+        this._finish(code, reason, { destroy: false })
+        return
+      }
+      if (ev.kind === 'ping') {
+        try { this.send(10, ev.payload) } catch { /* */ }
         continue
       }
-      if (f.opcode === 10) continue
-      if (f.opcode === 1) this.emit('message', f.payload, false)
-      else if (f.opcode === 2) this.emit('message', f.payload, true)
+      if (ev.kind === 'pong') continue
+      if (ev.kind === 'message') this.emit('message', ev.payload, ev.isBinary)
     }
   }
 
-  _finish(code, reason) {
+  _finish(code, reason, { destroy = true } = {}) {
     if (this._closed) return
     this._closed = true
+    this._buf = Buffer.alloc(0)
+    this._reassembler.reset()
+    if (destroy) {
+      this._clearDestroyTimer()
+      try { this._socket.destroy() } catch { /* */ }
+    } else {
+      try { this._socket.end() } catch { /* */ }
+      if (!this._socket.destroyed) {
+        this._destroyTimer = setTimeout(() => {
+          this._destroyTimer = null
+          try { this._socket.destroy() } catch { /* */ }
+        }, this._closeDestroyGraceMs)
+        this._destroyTimer.unref?.()
+      }
+    }
     this.emit('close', code, reason)
   }
 }
 
-export function connectLoopbackWs({ port, path, localBridgeToken, timeoutMs = 5_000, maxQueuedFrames = 1024 }) {
+export function connectLoopbackWs({
+  port,
+  path,
+  localBridgeToken,
+  timeoutMs = 5_000,
+  maxQueuedFrames = 1024,
+  maxFrameBytes = DEFAULT_MAX_WS_FRAME_BYTES,
+  closeDestroyGraceMs = DEFAULT_CLOSE_DESTROY_GRACE_MS,
+}) {
   const key = randomBytes(16).toString('base64')
   const expectedAccept = createHash('sha1').update(key + GUID).digest('base64')
   const emitter = new EventEmitter()
@@ -305,7 +401,7 @@ export function connectLoopbackWs({ port, path, localBridgeToken, timeoutMs = 5_
       failAndClear(new Error('sec-websocket-accept mismatch'))
       return
     }
-    const ws = new LoopbackWs(socket, head)
+    const ws = new LoopbackWs(socket, head, { maxFrameBytes, closeDestroyGraceMs })
     opened = true
     emitter.send = (opcode, payload) => ws.send(opcode, payload)
     emitter.close = (code, reason) => {

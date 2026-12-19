@@ -1,13 +1,18 @@
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
 import {
+  aggregateDistRows,
   buildOcTaskArgs,
+  buildDistSql,
+  classifyFingerprint,
   dockerCopyDigestArgv,
   dockerExecOcTaskArgv,
   fingerprintOf,
   inboxTitle,
   nextActions,
+  normalizeToken,
   parseWindowHours,
+  queryAggregation,
   renderDigest,
   renderTicketBody,
   safeDate,
@@ -445,5 +450,104 @@ describe("non-actionable ticket fingerprints (OCV5-278)", () => {
       ),
       true,
     );
+  });
+});
+
+describe("OCV5-1403: pending/recovered rows never pollute reason: other or recovery gaps", () => {
+  test("normalizeToken preserves '-' placeholder idempotently for path and reason", () => {
+    assert.equal(normalizeToken("-", "reason"), "-");
+    assert.equal(normalizeToken(" - ", "reason"), "-");
+    assert.equal(normalizeToken("-", "path"), "-");
+    assert.equal(normalizeToken(null, "reason"), "-");
+    assert.equal(normalizeToken("", "reason"), "-");
+    assert.equal(normalizeToken("not_recoverable", "reason"), "not_recoverable");
+    assert.equal(normalizeToken("invalid token!", "reason"), "other");
+  });
+
+  test("classifyFingerprint separates scheduled/recovered recovery rows (failed===0) from real recovery gaps", () => {
+    const recoveredJob = fpRow({
+      fingerprint: "recovery_job:engine_error:job_terminal:-",
+      h24: counts({ shown: 18, recovered: 18, failed: 0 }),
+    });
+    assert.equal(classifyFingerprint(recoveredJob), "已排期/已自愈");
+
+    const pendingDecision = fpRow({
+      fingerprint: "recovery_decision:upstream_failed:decision:-",
+      h24: counts({ shown: 44, pending: 44, failed: 0 }),
+    });
+    assert.equal(classifyFingerprint(pendingDecision), "已排期/已自愈");
+
+    const failedDecision = fpRow({
+      fingerprint: "recovery_decision:upstream_failed:decision:not_recoverable",
+      h24: counts({ shown: 5, failed: 5 }),
+    });
+    assert.equal(classifyFingerprint(failedDecision), "自恢复缺口");
+  });
+
+  test("buildDistSql filters outcome='failed' without SQL COALESCE and aggregateDistRows merges dirty tokens", () => {
+    const sql = buildDistSql("reason");
+    assert.match(sql, /outcome\s*=\s*'failed'/);
+    assert.doesNotMatch(sql, /COALESCE\(/i);
+
+    assert.deepEqual(
+      aggregateDistRows([
+        { key: "not_recoverable", n: 10 },
+        { key: "bad token 1", n: 2 },
+        { key: "bad token 2", n: 3 },
+        { key: null, n: 1 },
+        { key: "-", n: 2 },
+      ]),
+      [
+        { key: "not_recoverable", n: 10 },
+        { key: "other", n: 5 },
+        { key: "-", n: 3 },
+      ],
+    );
+  });
+
+  test("queryAggregation excludes pending/recovered NULL-reason rows from decision/job dist tables", async () => {
+    const events = [
+      ...Array.from({ length: 44 }, () => ({ stage: "recovery_decision", outcome: "pending", reason: null })),
+      ...Array.from({ length: 7 }, () => ({ stage: "recovery_decision", outcome: "failed", reason: "not_recoverable" })),
+      ...Array.from({ length: 18 }, () => ({ stage: "recovery_job", outcome: "recovered", reason: null })),
+    ];
+    const distSqlSeen: string[] = [];
+    const fakeClient = {
+      async query(sql: string, params: unknown[] = []) {
+        if (sql.includes("information_schema.columns")) {
+          return { rows: [{ column_name: "path" }, { column_name: "reason" }] };
+        }
+        if (sql.includes("WHERE stage = $1")) {
+          distSqlSeen.push(sql);
+          const stage = String(params[0]);
+          const filterFailed = /outcome\s*=\s*'failed'/.test(sql);
+          const buckets = new Map<string | null, number>();
+          for (const ev of events) {
+            if (ev.stage !== stage) continue;
+            if (filterFailed && ev.outcome !== "failed") continue;
+            buckets.set(ev.reason, (buckets.get(ev.reason) ?? 0) + 1);
+          }
+          return {
+            rows: [...buckets.entries()].map(([key, count]) => ({ key, n: count })),
+          };
+        }
+        return { rows: [] };
+      },
+    };
+
+    const res = await queryAggregation(fakeClient as never, 168);
+    assert.equal(distSqlSeen.length, 3);
+    assert.equal(
+      res.decisions.some((d) => d.key === "other"),
+      false,
+      "pending NULL-reason decisions must not pollute other",
+    );
+    assert.equal(
+      res.jobs.some((d) => d.key === "other"),
+      false,
+      "recovered NULL-reason jobs must not pollute other",
+    );
+    assert.deepEqual(res.decisions, [{ key: "not_recoverable", n: 7 }]);
+    assert.deepEqual(res.jobs, []);
   });
 });

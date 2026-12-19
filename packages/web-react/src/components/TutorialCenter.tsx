@@ -67,6 +67,7 @@ export interface TutorialCenterProps {
   blogEnabled?: boolean;
   /** 任务面板功能开关（商业版构建 VITE_TASKBOARD_ENABLED=0 为 false）。 */
   taskboardEnabled?: boolean;
+  sessionGoalsEnabled?: boolean;
   /** 对话内经验分享卡请求打开「我的投稿」或带草稿的编辑器。 */
   blogRequest?: BlogViewRequest | null;
 }
@@ -152,6 +153,7 @@ export function TutorialCenter({
   stepIndex = null,
   blogEnabled = true,
   taskboardEnabled = isTaskboardEnabled(),
+  sessionGoalsEnabled = true,
   blogRequest = null,
 }: TutorialCenterProps) {
   const [browseViewState, setBrowseViewState] = useState<TutorialBrowseView>("showcase");
@@ -182,7 +184,8 @@ export function TutorialCenter({
   const effectiveTopicId =
     topicId &&
     topicId !== dismissedTopicId &&
-    (taskboardEnabled || topicId !== "taskboard")
+    (taskboardEnabled || topicId !== "taskboard") &&
+    (sessionGoalsEnabled || topicId !== "session-goal")
       ? topicId
       : null;
   // 请求的是 blog 页签时 communityId 是经验分享文章 id，即使 blogEnabled 暂未就绪也不得误入旧教程工作室。
@@ -412,6 +415,7 @@ export function TutorialCenter({
           <QuickLookupView
             topicId={effectiveTopicId}
             stepNumber={stepIndex}
+            sessionGoalsEnabled={sessionGoalsEnabled}
             taskboardEnabled={taskboardEnabled}
             onSelectTopic={handleSelectTopic}
             onRunAction={handleRunTopicAction}

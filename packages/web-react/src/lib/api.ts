@@ -838,6 +838,7 @@ export const api = {
       feature_community_blog_ai_review?: boolean;
       feature_delegate_inflight?: boolean;
       feature_developer_api_public?: boolean;
+      feature_session_goals?: boolean;
       feature_assistant_mode?: boolean;
       feature_chat_apps?: boolean;
       feature_codex_ultra_once?: boolean;
@@ -853,6 +854,7 @@ export const api = {
         featureCommunityBlogAiReview: b.feature_community_blog_ai_review === true,
         featureDelegateInflight: b.feature_delegate_inflight === true,
         featureDeveloperApiPublic: b.feature_developer_api_public === true,
+        featureSessionGoals: b.feature_session_goals === true,
         featureAssistantMode: b.feature_assistant_mode === true,
         ...(b.feature_chat_apps === true ? { featureChatApps: true } : {}),
         ...(b.feature_codex_ultra_once === true ? { featureCodexUltraOnce: true } : {}),

@@ -95,6 +95,8 @@ export interface SelfhostGovernanceConfig {
 
 export interface SelfhostGovernanceService {
   getOverview(): Promise<GovernanceOverviewResponse>;
+  getHostMoveDrill(): Promise<import("@openclaude/protocol/selfhostGovernance").HostMoveDrill>;
+  startHostMoveDrill(): Promise<import("@openclaude/protocol/selfhostGovernance").HostMoveDrill>;
   inspectHostMove(): Promise<import("@openclaude/protocol/selfhostGovernance").HostMovePreflight>;
   getApproval(id: string): Promise<PendingGovernanceApproval>;
   setMode(mode: GovernanceMode, reason: string, actor: string): Promise<GovernanceModeState>;
@@ -113,6 +115,7 @@ export type GovernanceErrorCode =
   | "COMMERCIAL_BRANCH_FORBIDDEN"
   | "BREAKER_TRIPPED_USE_UNLOCK"
   | "PREFLIGHT_UNAVAILABLE"
+  | "DRILL_UNAVAILABLE"
   | "GOVERNOR_FAILED"
   | "INVALID_APPROVAL_FILE";
 

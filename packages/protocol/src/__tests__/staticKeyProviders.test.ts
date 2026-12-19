@@ -550,6 +550,14 @@ describe('staticKeyProviders — modelSupportsVision(OpenCode Go 按模型白名
     assert.equal(staticProviderSupportsVision(go, 'qwen3.8-max'), false)
     assert.equal(staticProviderSupportsVision(go), false)
   })
+
+  it('OCV5-1397: official deepseek-flash supports vision while deepseek-v4-pro stays text-only', () => {
+    const deepseek = getStaticProvider('deepseek')
+    assert.equal(staticProviderSupportsVision(deepseek, 'deepseek-flash'), true)
+    assert.equal(staticProviderSupportsVision(deepseek, 'DeepSeek-Flash'), true)
+    assert.equal(staticProviderSupportsVision(deepseek, 'deepseek-v4-pro'), false)
+    assert.equal(staticProviderSupportsVision(deepseek), false)
+  })
 })
 
 // ─── sessionIdHeader:上游要求的稳定会话 id 头 ─────────────────────────────
