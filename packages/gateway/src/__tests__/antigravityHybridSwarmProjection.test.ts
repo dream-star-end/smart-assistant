@@ -507,7 +507,7 @@ test('OCV5-1209: local native swarm directive includes hybrid cross-family deleg
     availableLocalSwarmModels: ['antigravity-gemini-4-neon'],
   })
   assert.equal(localFresh.mode, 'on')
-  assert.ok(localFresh.text.includes('gpt-6.2-astra'))
+  assert.ok(localFresh.text.includes('gpt-6.3-astra'))
   assert.ok(localFresh.text.includes('deepseek-v4-flash'))
   assert.ok(localFresh.text.includes('MiniMax-M4'))
   assert.ok(localFresh.text.includes('kimi-k3'))

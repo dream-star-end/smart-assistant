@@ -657,7 +657,7 @@ export function makeAntigravityRelayHandler(deps: AntigravityRelayDeps): Antigra
           upstreamModel,
         )
       ) {
-        stage('model_rejected', { statusCode: 403, upstreamModel })
+        stage('model_rejected', { statusCode: 403 })
         error(res, 403, 'ANTIGRAVITY_MODEL_NOT_ALLOWED', requestId)
         return
       }
