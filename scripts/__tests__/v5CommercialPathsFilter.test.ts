@@ -741,6 +741,8 @@ case "$*" in
   *"/commits/$TARGET/pulls")
     echo '[{"head":{"sha":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","repo":{"full_name":"dream-star-end/smart-assistant"}},"base":{"ref":"feat/v5-aurora-rewrite","repo":{"full_name":"dream-star-end/smart-assistant"}},"merge_commit_sha":"'"$TARGET"'","merged_at":"now"}]' ;;
   *"/protection/required_status_checks") echo '{"contexts":["typecheck","web-react","lint"]}' ;;
+  *"/actions/workflows/v5-ci.yml/runs?head_sha=$TARGET&event=push&branch=feat%2Fv5-aurora-rewrite&per_page=2") echo "$PUSH" ;;
+  *"/actions/runs/607/attempts/1/jobs?per_page=100") echo "$PUSH_JOBS" ;;
   *"/actions/workflows/v5-ci.yml/runs?"*) printf 'completed\\tsuccess\\t405\\t1\\n' ;;
   "run download 405 "*)
     dir="$#"; dir="\${!dir}"; mkdir -p "$dir"
@@ -766,6 +768,7 @@ esac`)
     `], { cwd: repo, encoding: 'utf8', timeout: 20_000, env: {
       PATH: bin + ':' + process.env.PATH, HOME: repo, SCRIPT_DIR: join(ROOT, 'scripts'),
       TARGET: baseSha, TREE: git(repo, 'rev-parse', 'HEAD^{tree}'), SCOPE: 'full',
+      PUSH: '{"total_count":0,"workflow_runs":[]}', PUSH_JOBS: '{}',
       JOBS: JSON.stringify({ jobs, total_count: jobs.length }), LEASE_TRAIN_ACTIVE: '1',
       LEASE_TARGET_SHA: baseSha, LEASE_CAPACITY_OWNER: 'worker:12', SELFHOST_EFFECTIVE_LANE: 'full',
       VITE_RC: '0', TSC_RC: '0', ...options,
@@ -787,6 +790,51 @@ esac`)
   }
   assert.equal(run({ VITE_RC: '51' }).status, 1)
   assert.equal(run({ TSC_RC: '42', SCOPE: 'filtered' }).status, 1)
+
+  // A filtered PR has no authority to skip tsc. A separate complete
+  // first-attempt push on the protected branch can prove this exact SHA.
+  const identity = { full_name: 'dream-star-end/smart-assistant' }
+  const success = { status: 'completed', conclusion: 'success' }
+  const binding = { head_sha: baseSha, head_branch: 'feat/v5-aurora-rewrite', run_attempt: 1 }
+  const pushRun = { ...success, ...binding, id: 607, event: 'push', repository: identity,
+    head_repository: identity, path: '.github/workflows/v5-ci.yml' }
+  const parts = Array.from({ length: 5 }, (_, i) => 'web-react (' + (i + 1) + '/5)')
+  const pushJobs = ['typecheck', 'web-react', 'lint', 'tested-tree', 'changes', 'same-tree-evidence',
+    'ci-classify', ...parts].map((name, i) => ({
+    ...binding, ...success, name, id: i + 1, run_id: 607, conclusion: name === 'tested-tree' ? 'skipped' : 'success',
+    steps: (name === 'typecheck' ? ['Checkout', 'Install dependencies', 'Run typecheck',
+      'Bind web typecheck to this run and checkout'] : parts.includes(name) ? ['Run web-react part'] : [])
+      .map(step => ({ name: step, ...success })),
+  }))
+  const payload = (change = {}, jobs = pushJobs, total = jobs.length) => ({
+    SCOPE: 'filtered', PUSH: JSON.stringify({ total_count: 1, workflow_runs: [{ ...pushRun, ...change }] }),
+    PUSH_JOBS: JSON.stringify({ jobs, total_count: total }),
+  })
+  const green = run({ ...payload(), TSC_RC: '42' })
+  assert.equal(green.status, 0, green.stderr)
+  assert.match(green.stdout, /verified full push run=607/)
+  assert.match(green.stdout, /local-vite/)
+  assert.doesNotMatch(green.stdout, /local-tsc/)
+  assert.equal(run({ ...payload(), VITE_RC: '51' }).status, 1)
+  const altered = (key: string, patch: Partial<typeof pushJobs[number]>) =>
+    payload({}, pushJobs.map(job => job.name === key ? { ...job, ...patch } : job))
+  for (const options of [
+    payload({ event: 'workflow_dispatch' }), payload({ head_branch: 'other' }),
+    payload({ head_repository: { full_name: 'fork/repo' } }), payload({ head_sha: 'b'.repeat(40) }),
+    payload({ run_attempt: 2 }), payload({ conclusion: 'failure' }), payload({ status: 'in_progress' }),
+    payload({ path: '.github/workflows/other.yml' }), payload({}, pushJobs, pushJobs.length + 1),
+    payload({}, pushJobs.filter(j => j.name !== 'lint')), payload({}, pushJobs.slice(0, -1)),
+    altered('lint', { id: 1 }), altered('lint', { run_id: 405 }), altered('lint', { conclusion: 'neutral' }),
+    altered('typecheck', { steps: pushJobs[0]!.steps.filter(s => s.name !== 'Run typecheck') }),
+    altered('typecheck', { run_attempt: 2 }), altered('typecheck', { head_sha: 'c'.repeat(40) }),
+    altered('web-react', { conclusion: 'skipped' }), altered('web-react (3/5)', { steps: [] }),
+    { ...payload(), OC_V5_FORCE_LOCAL_WEB_TSC: '1' }, { ...payload(), SELFHOST_EFFECTIVE_LANE: 'fast' },
+  ]) {
+    const miss = run(options)
+    assert.equal(miss.status, 0, miss.stderr)
+    assert.match(miss.stdout, /local-tsc/)
+    assert.match(miss.stdout, /local-vite/)
+  }
 })
 
 test('deploy-v5.sh assert_ci_green_for_source_commit rejects same-tree filtered PR evidence for pending/failing push and accepts full bound evidence (OCV5-962 B1)', (t) => {

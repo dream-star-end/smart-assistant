@@ -1432,6 +1432,24 @@ async function manualOwnedProcessSnapshot(fx: Awaited<ReturnType<typeof manualLe
   return [...owned.values()]
 }
 
+// The 3 s lease has only 1 s before local fencing. Don't run Debian's
+// Perl cluster selector three times inside that window for explicit test
+// DSNs. Pin the same real client in the fixture, never a mock or a new TTL.
+let manualPsql: string | undefined
+function directManualPsql(): string {
+  if (manualPsql !== undefined) return manualPsql
+  manualPsql = ''
+  const entry = spawnSync('sh', ['-c', 'readlink -f "$(command -v psql)"'], { encoding: 'utf8' })
+  if (entry.status !== 0 || entry.stdout.trim() !== '/usr/share/postgresql-common/pg_wrapper') return ''
+  const selected = spawnSync('psql', ['--version'], { encoding: 'utf8' })
+  const major = selected.stdout?.match(/^psql \(PostgreSQL\) (\d+)\./)?.[1]
+  if (selected.status !== 0 || !major) return ''
+  const candidate = `/usr/lib/postgresql/${major}/bin/psql`
+  const direct = spawnSync(candidate, ['--version'], { encoding: 'utf8' })
+  if (direct.status === 0 && direct.stdout === selected.stdout) manualPsql = candidate
+  return manualPsql
+}
+
 async function manualLeaseFixture(options?: ManualPgTransportOptions) {
   assert.equal(process.getuid?.(), 0, 'real root is required for the private admission env')
   const dir = await mkdtemp(path.join(tmpdir(), 'v5-manual-lease-'))
@@ -1454,6 +1472,8 @@ async function manualLeaseFixture(options?: ManualPgTransportOptions) {
   const envFile = path.join(dir, 'v5.env')
   const fixtureUrl = 'postgresql://test:test@127.0.0.1:55432/openclaude_test'
   const pgTransport = options ? await manualOsPgTransport(dir, bin, options.deployDelaySeconds) : undefined
+  const psql = pgTransport ? '' : directManualPsql()
+  if (psql) await symlink(psql, path.join(bin, 'psql'))
   await writeFile(envFile, `${[
     `DATABASE_URL=${JSON.stringify(pgTransport?.dsns.gateway ?? fixtureUrl)}`,
     `MODEL_AUTHORITY_DEPLOY_DATABASE_URL=${JSON.stringify(pgTransport?.dsns.deploy ?? fixtureUrl)}`,

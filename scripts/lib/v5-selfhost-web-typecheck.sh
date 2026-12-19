@@ -25,6 +25,41 @@ required="$(gh api "repos/$GH_REPO/branches/feat%2Fv5-aurora-rewrite/protection/
   jq -er '.contexts | select(type=="array" and index("typecheck") and index("web-react"))
     | select(all(.[]; type=="string" and length>0 and (test("[\\r\\n]")|not))) | .[]')"
 
+# A filtered PR cannot attest a full tree. Its protected-branch push can,
+# independently: it checks out the target SHA itself. A deduplicated push
+# has skipped jobs and must NOT count. Never pool results across attempts.
+verified_push() {
+  local branch=feat/v5-aurora-rewrite run
+  run="$(gh api "repos/$GH_REPO/actions/workflows/$CI_WORKFLOW_FILE/runs?head_sha=$sha&event=push&branch=feat%2Fv5-aurora-rewrite&per_page=2" |
+    jq -er --arg repo "$GH_REPO" --arg branch "$branch" --arg sha "$sha" '
+      select(.total_count == 1 and (.workflow_runs | length) == 1) | .workflow_runs[0]
+      | select(.event == "push" and .head_sha == $sha and .head_branch == $branch
+          and .repository.full_name == $repo and .head_repository.full_name == $repo
+          and .path == ".github/workflows/v5-ci.yml" and .run_attempt == 1
+          and .status == "completed" and .conclusion == "success") | .id')" || return 1
+  [[ "$run" =~ ^[1-9][0-9]*$ ]] || return 1
+  # One complete page or a miss. tested-tree is the only PR-only job.
+  gh api "repos/$GH_REPO/actions/runs/$run/attempts/1/jobs?per_page=100" |
+    jq -e --argjson run "$run" --arg sha "$sha" --arg branch "$branch" --arg required "$required" '
+      def passed($name): [.[] | select(.name == $name)] |
+        length == 1 and .[0].status == "completed" and .[0].conclusion == "success";
+      .total_count as $n | .jobs as $jobs |
+      ($jobs | type == "array" and length == $n) and
+      ([$jobs[].id] | unique | length == $n) and ([$jobs[].name] | unique | length == $n) and
+      all($jobs[]; (.id | type == "number" and . > 0 and floor == .) and
+        .run_id == $run and .run_attempt == 1 and .head_sha == $sha and .head_branch == $branch
+        and .status == "completed" and
+        (if .name == "tested-tree" then .conclusion == "skipped" else .conclusion == "success" end)) and
+      all(($required | split("\n") + ["same-tree-evidence", "changes", "ci-classify"])[]; . as $ctx | $jobs | passed($ctx)) and
+      ([$jobs[] | select(.name == "typecheck") | .steps[]] |
+        passed("Checkout") and passed("Install dependencies") and passed("Run typecheck")
+        and passed("Bind web typecheck to this run and checkout")) and
+      all(range(1;6); "web-react (\(.)/5)" as $part |
+        [$jobs[] | select(.name == $part) | .steps[]] | passed("Run web-react part"))' >/dev/null || return 1
+  printf 'web-typecheck: verified full push run=%s target=%.12s\n' "$run" "$sha"
+}
+if verified_push; then exit 0; fi
+
 # Reuse the existing full-coverage, exact-tree, run/attempt and required
 # context verifier. Its API adapter makes one request per resource (no
 # retries) and requires actual successful typecheck steps, not neutral,

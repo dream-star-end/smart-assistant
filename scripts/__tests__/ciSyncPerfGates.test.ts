@@ -799,10 +799,13 @@ test("v5-ops: exact ordered argv, independent failures and three required receip
   // node:test batch, not as side-effect imports in the release-safety process.
   const safety = "scripts/__tests__/v5ReleaseSafety.test.ts";
   const peers = ["scripts/__tests__/v5PrebuiltResume.test.ts", "scripts/__tests__/v5CommercialCutoverIdle.test.ts"];
-  const batch = a.stdout.split("\n").find(line => line.startsWith("npx tsx --test ") && line.split(" ").includes(safety));
+  const prefix = "node --import tsx .github/scripts/ops-unit.mjs --test ";
+  const batch = a.stdout.split("\n").find(line => line.startsWith(prefix) && line.split(" ").includes(safety));
   assert.ok(batch);
-  for (const file of [safety, ...peers]) {
-    assert.ok(batch.split(" ").includes(file), file);
+  const firstBatch = batch.slice(prefix.length).split(" ");
+  const mutation = "scripts/__tests__/v5MutationLease.test.ts";
+  assert.deepEqual(firstBatch.slice(0, 4), [safety, mutation, ...peers]);
+  for (const file of firstBatch) {
     assert.equal(full.stdout.split(/\s+/).filter(arg => arg === file).length, 1, file);
   }
   assert.doesNotMatch(readFileSync(join(ROOT, safety), "utf8"), /(?:v5PrebuiltResume|v5CommercialCutoverIdle)\.test\./);
@@ -810,7 +813,6 @@ test("v5-ops: exact ordered argv, independent failures and three required receip
   assert.match(c.stdout, /v5ValidationScopeShell\.test\.mjs/);
   const longest = ["ocGovernor", "v5TrainRefereeAndDebounce", "archStewardGate"]
     .map(name => "scripts/__tests__/" + name + ".test.ts");
-  const prefix = "node --import tsx .github/scripts/ops-unit.mjs --test ";
   const ordered = c.stdout.split("\n").find(line => line.startsWith(prefix));
   assert.ok(ordered);
   const files = ordered.slice(prefix.length).split(" ");
@@ -823,7 +825,7 @@ test("v5-ops: exact ordered argv, independent failures and three required receip
     assert.equal(r.status, 2);
     assert.equal(r.stdout, "");
   }
-  for (const [part, file] of [["1/3", "host-chat-pressure.test.sh"], ["1/3", peers[0]], ["1/3", peers[1]], ["2/3", "ci-classify.test.mjs"], ["3/3", longest[0]], ["3/3", "v5ValidationReceipt.test.py"]] as const) {
+  for (const [part, file] of [["1/3", "host-chat-pressure.test.sh"], ["1/3", safety], ["1/3", mutation], ["1/3", peers[0]], ["1/3", peers[1]], ["2/3", "ci-classify.test.mjs"], ["3/3", longest[0]], ["3/3", "v5ValidationReceipt.test.py"]] as const) {
     for (const spec of [part, undefined]) {
       const stopped = run(spec, file);
       assert.equal(stopped.status, 41);
