@@ -12,9 +12,10 @@ import { describe, test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { boxBridgeFailed, boxBridgeOutcome } from "../lib/boxBridgeFailureProof.js";
 import { gateLoadScale, scaledMs } from "../lib/gateLoadScale.js";
+import { readMasterReleaseLibSourceSync } from "../lib/masterReleaseLibSource.ts";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
-const lib = readFileSync(path.join(root, "scripts/v5-selfhost-master-release-lib.sh"), "utf8");
+const lib = readMasterReleaseLibSourceSync(root);
 const summaryLib = readFileSync(path.join(root, "scripts/lib/v5-selfhost-train-summary.sh"), "utf8");
 
 function fn(name: string): string {

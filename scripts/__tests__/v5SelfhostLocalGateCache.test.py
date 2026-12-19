@@ -9,11 +9,14 @@ from pathlib import Path
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
 import time
 import unittest
 
 ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "scripts/lib"))
+from masterReleaseLibSource import read_master_release_lib_source
 CACHE_PY = ROOT / "scripts/lib/v5-selfhost-local-gate-cache.py"
 RECEIPTS_SH = ROOT / "scripts/lib/v5-selfhost-gate-receipts.sh"
 BUILD_JOBS_SH = ROOT / "scripts/lib/v5-selfhost-build-jobs.sh"
@@ -353,7 +356,7 @@ class LocalGateCacheTest(unittest.TestCase):
         self.assertLessEqual(len(remaining), cache_mod.MAX_RECEIPTS)
 
     def test_production_shell_breakpoint_resume_and_cross_commit_frontend_fixup(self) -> None:
-        master_src = MASTER_LIB_SH.read_text(encoding="utf-8")
+        master_src = read_master_release_lib_source(ROOT)
         build_fn = extract_fn(master_src, "build_master_release")
         gates_body = build_fn[build_fn.index("  # P3:"):build_fn.index("  tsum_mark P.seal")]
         helpers = "\n".join(

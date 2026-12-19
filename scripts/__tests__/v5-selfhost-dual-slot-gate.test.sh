@@ -27,6 +27,9 @@ for f in \
   scripts/lib/v5-selfhost-release-policy.sh \
   scripts/deploy-v5-selfhost.sh \
   scripts/v5-selfhost-master-release-lib.sh \
+  scripts/lib/master-release/01-staging-and-artifact.sh \
+  scripts/lib/master-release/02-preflight-and-frontend.sh \
+  scripts/lib/master-release/03-cutover-and-migrations.sh \
   scripts/v5-selfhost-watch.sh \
   scripts/v5-selfhost-cutover-survivor.sh \
   scripts/v5-selfhost-boot-guard.sh \

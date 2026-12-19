@@ -19,6 +19,7 @@ import unittest
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / 'scripts/lib'))
 from deploySelfhostSource import read_deploy_selfhost_source
+from masterReleaseLibSource import read_master_release_lib_source
 DEPLOY = read_deploy_selfhost_source(ROOT)
 LIB = ROOT / 'scripts/lib/v5-selfhost-prepare.sh'
 
@@ -645,7 +646,7 @@ worker_prepare_during_drain "$TIP" fast
         self.advance()
         target = self.git('rev-parse', 'HEAD')
         self.git('reset', '-q', '--hard', self.sha)
-        source = (ROOT / 'scripts/v5-selfhost-master-release-lib.sh').read_text()
+        source = read_master_release_lib_source(ROOT)
         actual = re.search(r'^selfhost_release_preflight\(\) \{.*?^\}', source, re.M | re.S)[0]
         self.script += '\n' + actual
         self.bash('''

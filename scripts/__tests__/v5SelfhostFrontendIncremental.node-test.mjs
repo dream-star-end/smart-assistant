@@ -9,8 +9,10 @@ import { join } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 
+import { readMasterReleaseLibSourceSync } from '../lib/masterReleaseLibSource.mjs';
+
 const root = fileURLToPath(new URL('../../', import.meta.url));
-const lib = readFileSync(join(root, 'scripts/v5-selfhost-master-release-lib.sh'), 'utf8');
+const lib = readMasterReleaseLibSourceSync(root);
 const timer = join(root, 'scripts/lib/v5-selfhost-tsc-timer.cjs');
 const tsc = realpathSync(join(root, 'node_modules/typescript/bin/tsc'));
 const q = (s) => `'${s.replaceAll("'", "'\\''")}'`;

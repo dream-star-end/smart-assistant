@@ -8,8 +8,9 @@ import { fileURLToPath } from "node:url";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
 import { readDeploySelfhostSourceSync } from "../lib/deploySelfhostSource.ts";
+import { readMasterReleaseLibSourceSync } from "../lib/masterReleaseLibSource.ts";
 const deploy = () => readDeploySelfhostSourceSync(root);
-const lib = () => readFileSync(path.join(root, "scripts/v5-selfhost-master-release-lib.sh"), "utf8");
+const lib = () => readMasterReleaseLibSourceSync(root);
 const hotcfg = () => readFileSync(path.join(root, "scripts/v5-runtime-release-lib.sh"), "utf8");
 const survivor = () => readFileSync(path.join(root, "scripts/v5-selfhost-cutover-survivor.sh"), "utf8");
 const pgSessionsDir = path.join(root, "packages/commercial/src/db/sessions");

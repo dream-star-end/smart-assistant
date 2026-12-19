@@ -25,7 +25,7 @@ function fixture(t) {
   const env = { PATH: process.env.PATH, HOME: dir, TMPDIR: dir, LC_ALL: "C.UTF-8", GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1" };
   const git = (...args) => execFileSync("git", ["-C", repo, ...args], { env, encoding: "utf8" }).trim();
   const put = (path, text) => { mkdirSync(dirname(join(repo, path)), { recursive: true }); writeFileSync(join(repo, path), text); };
-  for (const path of ["scripts/deploy-v5-selfhost.sh", "scripts/lib/deploy-selfhost/01-preflight-and-bootstrap.sh", "scripts/lib/deploy-selfhost/02-egress-and-runtime-bg.sh", "scripts/lib/deploy-selfhost/03-cutover-and-recovery.sh", "scripts/v5-selfhost-master-release-lib.sh", "scripts/v5-runtime-release-lib.sh", "scripts/lib/v5-selfhost-runtime-build.sh", "scripts/lib/v5-selfhost-prewarm.sh", "scripts/lib/assert-flavor.sh", "packages/commercial/agent-sandbox/runtime-src-excludes.txt"]) {
+  for (const path of ["scripts/deploy-v5-selfhost.sh", "scripts/lib/deploy-selfhost/01-preflight-and-bootstrap.sh", "scripts/lib/deploy-selfhost/02-egress-and-runtime-bg.sh", "scripts/lib/deploy-selfhost/03-cutover-and-recovery.sh", "scripts/v5-selfhost-master-release-lib.sh", "scripts/lib/master-release/01-staging-and-artifact.sh", "scripts/lib/master-release/02-preflight-and-frontend.sh", "scripts/lib/master-release/03-cutover-and-migrations.sh", "scripts/v5-runtime-release-lib.sh", "scripts/lib/v5-selfhost-runtime-build.sh", "scripts/lib/v5-selfhost-prewarm.sh", "scripts/lib/assert-flavor.sh", "packages/commercial/agent-sandbox/runtime-src-excludes.txt"]) {
     put(path, readFileSync(join(root, path)));
   }
   put("packages/web-react/src/marker", "pinned-A");

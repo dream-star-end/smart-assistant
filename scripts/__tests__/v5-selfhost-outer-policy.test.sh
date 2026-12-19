@@ -31,6 +31,9 @@ mkdir "$WORK/functions" "$WORK/logs" "$WORK/bin"
 source "$SCRIPT_DIR/lib/deploy-selfhost-source.sh"
 deploy_selfhost_expand_source "$DEPLOY_SCRIPT" >"$WORK/deploy-expanded.sh"
 DEPLOY_SCRIPT="$WORK/deploy-expanded.sh"
+source "$SCRIPT_DIR/lib/master-release-source.sh"
+master_release_lib_expand_source "$MASTER_SCRIPT" >"$WORK/master-expanded.sh"
+MASTER_SCRIPT="$WORK/master-expanded.sh"
 
 # GNU Bash itself supplies parsing, no awk brace counting/new dependency.
 # A starting name only locates its unique definition; Bash -n determines the

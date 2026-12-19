@@ -149,6 +149,8 @@ GATE_EXTRA_INPUTS: dict[str, tuple[str, ...]] = {
         "scripts/lib/v5-selfhost-model-policy.sh",
         "scripts/lib/selfhost-model-policy.mjs",
         "scripts/v5-selfhost-master-release-lib.sh",
+        "scripts/lib/master-release",
+        "scripts/lib/masterReleaseLibSource.py",
     ),
     "model-policy-recovery": (
         "deploy/v5-selfhost/model-availability.json",

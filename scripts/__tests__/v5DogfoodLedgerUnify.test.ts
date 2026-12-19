@@ -4,6 +4,7 @@ import path from "node:path";
 import { describe, test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { readDeploySelfhostSourceSync } from "../lib/deploySelfhostSource.ts";
+import { readMasterReleaseLibSourceSync } from "../lib/masterReleaseLibSource.ts";
 
 import {
   CANONICAL_REPLACEMENT_VERSIONS,
@@ -101,7 +102,7 @@ describe("OCV5-1163 dogfood schema_migrations atomic ledger alignment", () => {
     assert.match(sql0210, /current_setting\('openclaude\.migration_profile', true\) = 'v5-selfhost'/);
 
     const deploySelfhost = readDeploySelfhostSourceSync(root);
-    const releaseLib = readFileSync(path.join(root, "scripts/v5-selfhost-master-release-lib.sh"), "utf8");
+    const releaseLib = readMasterReleaseLibSourceSync(root);
     assert.match(deploySelfhost, /-c openclaude\.migration_profile=v5-selfhost -c lock_timeout=15s/);
     assert.match(releaseLib, /-c openclaude\.migration_profile=v5-selfhost -c lock_timeout=15s/);
   });
