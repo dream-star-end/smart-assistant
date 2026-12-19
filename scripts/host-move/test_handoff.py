@@ -17,6 +17,7 @@ from handoff_policy import ROLES, attestation
 from proofs import pin
 import outbox_proof
 import drain_proof
+import cron_proof
 from database_proof import TABLES, DOMAIN as PROOF_DOMAIN
 from machine_identity import DOMAIN
 from admission_proof import admitted_restore
@@ -100,13 +101,14 @@ class RegistryTest(unittest.TestCase):
                         sourceContentSha256=sha(), dataSha256=sha(),
                         arch="x86_64", pgMajor=16, checkpoint=seal["checkpoint"], contentSha256=sha())
         settled = outbox_proof.inventory(ctx, True, [])
-        spec = {**seal, "outbox": settled, "domain": DOMAIN, "mode": "standby", "edition": "selfhost",
+        cron = cron_proof.report(ctx, seal["manifestSha256"], dict.fromkeys(cron_proof.FIELDS, 0))
+        spec = {**seal, "cron": cron, "outbox": settled, "domain": DOMAIN, "mode": "standby", "edition": "selfhost",
                 "identity": {"target": plan["target"]}, "source": plan["source"],
                 "release": plan["release"], "planSha256": digest(canonical(plan)),
                 "contextSha256": digest(canonical(ctx)), "baselineSha256": digest(canonical(baseline)),
                 "kitSha256": plan["kitSha256"], "installation": sha(), "expires": int(time.time())+600,
                 "authority": self.cfg["pins"]["authority"], "publisher": sha()}
-        evidence = {"outbox": outbox_proof.result(settled, []),
+        evidence = {"cron": cron, "outbox": outbox_proof.result(settled, []),
                     "drain": drain_proof.report(baseline["contentSha256"], dict.fromkeys(drain_proof.RULES, 0)),
                     "rows": baseline["rows"], "scope": baseline["scope"], "rosterSha256": digest(canonical([7])),
                     "dataSha256": baseline["dataSha256"],

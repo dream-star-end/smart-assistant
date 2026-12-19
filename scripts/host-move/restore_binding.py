@@ -4,6 +4,7 @@ import time
 
 import outbox_proof
 import drain_proof
+import cron_proof
 from handoff_policy import sha
 from checkout import check_batch
 from machine_identity import DOMAIN
@@ -47,6 +48,7 @@ def restore_binding(directory, authority, config, plan, seal):
           and record["canCutover"] is False and record["manifestSha256"] == seal["manifestSha256"],
           "wrong target record")
     evidence = record["rehearsal"]
+    cron_proof.validate(ctx, spec, evidence)
     drain_proof.validate(evidence, require_clear=True)
     outbox_proof.validate(ctx, spec.get("outbox"), evidence.get("outbox"), require_clear=True)
     check(evidence["network"] == "loopback-only" and evidence["externalWrites"] == "disabled"

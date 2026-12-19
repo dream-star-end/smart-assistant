@@ -12,6 +12,7 @@ import time
 import uuid
 import outbox_proof
 import drain_proof
+import cron_proof
 import self_node
 
 from bootstrap import installed
@@ -39,6 +40,7 @@ def hosts(document, context=None):
 
 def restore_scope(ctx, request, state):
     validate_context(ctx)
+    cron_proof.validate(ctx, request, state["rehearsal"])
     drain_proof.validate(state["rehearsal"], require_clear=True)
     outbox_proof.validate(ctx, request.get("outbox"), state["rehearsal"].get("outbox"), require_clear=True)
     check(request["domain"] == RESTORE and request["edition"] == ctx["edition"]
@@ -151,6 +153,8 @@ def restored_snapshot(args):
     check(runtime["approval"] == request["installation"] and
           verify(snapshot, ctx, args.publisher, args.kit_root / "installed/runtime/payload")
           == request["manifestSha256"], "changed snapshot")
+    check(canonical(cron_proof.inspect(snapshot/"payload", ctx, request["manifestSha256"]))
+          == canonical(request["cron"]), "cron inventory differs from signed snapshot")
     check(canonical(outbox_proof.inspect(snapshot/"payload", ctx)[0]) == canonical(request["outbox"]),
           "settlement inventory differs from signed snapshot")
     check(volume_digest(snapshot / "payload/volumes", ctx["uids"]) == state["volumeSha256"],

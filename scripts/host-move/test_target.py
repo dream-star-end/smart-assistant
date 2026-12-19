@@ -195,6 +195,43 @@ class RecoveryTest(unittest.TestCase):
         execute(CLI, "rehearse", *args, success=False)
         self.assertEqual(path.read_bytes(), b"xxxx")
 
+    def test_signed_timer_rehearsal_refuses_checkout_and_cached_zero(self):
+        import cron_proof
+        from checkout import restore_scope
+        # Reuse a synthetic cold source, but never edit the sealed bundle.
+        home = self.base/"volumes/5/data"
+        with tempfile.TemporaryDirectory(dir=home) as tmp:
+            folder = Path(tmp)
+            (folder/"occurrences").mkdir()
+            key = cron_proof.delivery("private-id", 200)
+            body = dict(version=1, deliveryId=key, jobId="private-id", dueMinuteKey=200,
+                        schedule="* * * * *", state="delivery_pending", sessionKey="private-dm")
+            (folder/"occurrences"/(key+".json")).write_bytes(json.dumps(body).encode())
+            folder.rename(home/"cron")
+            try:
+                stage, args = self.fixture(edition="commercial")
+            finally:
+                (home/"cron").rename(folder)
+        raw = execute(CLI,"rehearse",*args)
+        self.assertEqual(raw,execute(CLI,"rehearse",*args))
+        req = json.loads(args[args.index("--request")+1].read_bytes())
+        ctx = json.loads(args[args.index("--context")+1].read_bytes())
+        state = json.loads(raw)
+        evidence = state["rehearsal"]
+        self.assertTrue(evidence["drain"]["clear"] and evidence["outbox"]["clear"])
+        self.assertEqual(evidence["cron"],req["cron"])
+        self.assertEqual(evidence["cron"]["counts"]["active"],1)
+        for secret in (key, "private-id", "private-dm"):
+            self.assertNotIn(secret, str(req))
+            self.assertNotIn(secret, str(state))
+        with self.assertRaisesRegex(Refused,"unresolved scheduled work"):
+            restore_scope(ctx,req,state)
+        evidence["cron"]=cron_proof.report(ctx,req["manifestSha256"],dict.fromkeys(cron_proof.FIELDS,0))
+        with self.assertRaisesRegex(Refused,"cron rehearsal drift"):
+            restore_scope(ctx,req,state)
+        (stage/"state.json").write_bytes(json.dumps(state,sort_keys=True,separators=(",",":")).encode()+b"\n")
+        execute(CLI,"rehearse",*args,success=False)
+
     def test_unapproved_target_and_drift(self):
         target, args = self.fixture()
         for key, new in (("--authority", self.root / "wrong.pub"),
