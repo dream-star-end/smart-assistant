@@ -119,7 +119,8 @@ function sendPersistedDispatchItem(
   clearDispatchPersistTimer(ctx, item.sessId, item.msgId)
   item._persistingSince = undefined
   item._persistAuthorized = undefined
-  const transportReady = Boolean(ctx.ws && ctx.ws.readyState === 1 && ctx.relayReady)
+  // The bridge can claim the idle boundary during an async IDB write.
+  const transportReady = Boolean(ctx.ws && ctx.ws.readyState === 1 && ctx.relayReady && !yieldingToRuntime(ctx))
   if (
     !transportReady ||
     ctx.dispatchSlots.get(item.sessId) !== item.msgId ||

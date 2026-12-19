@@ -624,7 +624,7 @@ function dispatchSysRuntimeFrame(ctx: SocketCoreCtx, f: OutboundWire): boolean {
       return true
     }
     case 'sys.runtime_yield':
-      acceptRuntimeYield(ctx, f.containerId, f.waitMs)
+      acceptRuntimeYield(ctx, f.containerId, f.waitMs, false, f.holdMs)
       return true
     case 'sys.relay_ready':
       handleRelayReadyFrame(ctx, f as RelayReadyWire)

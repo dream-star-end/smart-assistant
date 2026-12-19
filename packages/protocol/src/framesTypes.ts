@@ -314,6 +314,8 @@ export type RuntimeYieldWire = {
   type: 'sys.runtime_yield'
   containerId: number
   waitMs: number
+  /** Only while the master actually holds this browser connection. Never an admission. */
+  holdMs?: number
 }
 
 /** 前端版本握手：bridge 在 userWs accept 时下发（服务端权威=dist/index.html 的 oc-build meta）。

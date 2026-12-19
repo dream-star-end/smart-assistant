@@ -418,7 +418,7 @@ test("OCV5-1393: browser gets writer preference only at a real edge; preview and
     tab = openClient(rig.gatewayPort, token);
     const ready = JSON.parse((await waitMessage(tab)).data.toString());
     assert.ok(ready.runtimeYieldMs > 0 && ready.runtimeYieldMs <= waits[0]!);
-    rig.containerSockets[0]!.send(JSON.stringify({ type: "sys.runtime_yield", containerId: id, waitMs: 42 }));
+    rig.containerSockets[0]!.send(JSON.stringify({ type: "sys.runtime_yield", containerId: id, waitMs: 42, holdMs: 45000 }));
     unpin = pinLocalPreview(id);
     await waitFor(() => waits.includes(0));
     assert.deepEqual(waits, [8000, 0]);
@@ -523,6 +523,10 @@ test("image handoff keeps the browser WS, preserves subscriptions and forwards o
     ws.send(frame(3));
     ws.send(JSON.stringify({ type: "ping", id: 735 }));
     await waitFor(() => received.some(s => JSON.parse(s).type === "pong" && JSON.parse(s).id === 735), 1400);
+    assert.deepEqual(received.map(s => JSON.parse(s)).filter(f => f.type === "sys.runtime_yield")
+      .map(f => [f.containerId, f.waitMs, f.holdMs]), [
+      [131101, 8000, 45000], [131101, 0, undefined], [131101, 8000, 45000],
+    ]);
     assert.deepEqual(rig.containerSeen.map(m => JSON.parse(m.data.toString()).type),
       ["inbound.hello", "inbound.message"], "nothing may reach old writer after barrier");
     allowReplacement();
@@ -596,6 +600,8 @@ test("image handoff never releases parked input onto an old endpoint", { timeout
     const fence = holdImagePeers(id);
     assert.ok(fence);
     const closed = waitClose(ws);
+    assert.deepEqual(JSON.parse((await waitMessage(ws)).data.toString()),
+      { type: "sys.runtime_yield", containerId: id, waitMs: 8000, holdMs: 45000 });
     ws.send(JSON.stringify({ type: "inbound.message", clientMessageId: "unstable-target" }));
     ws.send(JSON.stringify({ type: "ping", id: 9 }));
     assert.equal(JSON.parse((await waitMessage(ws)).data.toString()).type, "pong");
